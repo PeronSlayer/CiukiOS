@@ -208,7 +208,11 @@ int main(void)
         int was_visible=ui.visible;
         lui_tick(&ui);
         if (ui.visible && !was_visible) owed=1;
-        if (ui.visible && (ui.dirty || owed)) owed=present()!=0;
+        if (ui.visible && (ui.dirty || owed)) {
+            int e=present();
+            lui_presented(&ui,e);
+            owed=e!=0;
+        }
         sleep_ms(ui.visible ? (owed ? 10u : 20u) : 100u);
     }
 }

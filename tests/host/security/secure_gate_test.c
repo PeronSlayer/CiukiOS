@@ -492,6 +492,28 @@ static void test_activation_and_attention(struct gate *g, struct session *s)
     CHECK(leave_call(g->logon, &menu) == -EAGAIN); /* one-use cookie */
     puts("H09 activation/attention: suspended launch grants, initial activation, w32srv notification, mid-present conceal (no later row), neutral frame before trusted pixels, immediate input cut, trusted keystrokes discarded, one-use cookie, unchanged credential/progress PASS");
 }
+static void test_attention_restore(struct gate *g, struct session *s)
+{
+    struct ciuki_security_console menu;
+    struct security_session *state=session_find(s->id);CHECK(state);
+    /* Even the pre-commit fencing interval must retain SAS without
+     * needing a second physical chord or an ATTENTION relay from UI. */
+    state->fencing=true;
+    CHECK(security_console_attention(CIUKI_SECURITY_SECURE_ATTENTION)==-EBUSY);
+    CHECK(state->attention_reason==CIUKI_SECURITY_SECURE_ATTENTION);
+    state->fencing=false;fake_present_lease=true;
+    for(unsigned i=0;i<3;i++)pid1();
+    CHECK(state->attention_reason && !state->console.restore_cookie_lo && !state->console.restore_cookie_hi);
+    CHECK(input_secure_trusted() && present(g->ui_p,g->ui_display,g->ui_surface)==-EBUSY);
+    fake_present_lease=false;pid1();pid1();
+    CHECK(!state->attention_reason && (state->console.restore_cookie_lo || state->console.restore_cookie_hi));
+    CHECK(!enter_call(g->logon,s->id,CIUKI_SECURITY_SECURE_ATTENTION,&menu));
+    uint32_t generation=menu.console_generation;
+    pid1();CHECK(state->console.console_generation==generation);
+    CHECK(!leave_call(g->logon,&menu));pid1();
+    CHECK(!input_secure_trusted() && !state->attention_reason);
+    puts("H09 SAS restore: fenced SAS retained, autonomous completion, stable cookie, Cancel not reopened PASS");
+}
 static void test_lock_attention_cancel(struct gate *g, struct session *s)
 {
     /* Sequence (2): LOCK -> physical Ctrl+Alt+Delete -> Cancel. */
@@ -499,7 +521,11 @@ static void test_lock_attention_cancel(struct gate *g, struct session *s)
     int err = enter_call(g->logon, s->id, CIUKI_SECURITY_SECURE_LOCK, &lock);
     CHECK(err == -EBUSY); pid1();                 /* neutral frame owed */
     CHECK(!enter_call(g->logon, s->id, CIUKI_SECURITY_SECURE_LOCK, &lock) && lock.authentication_required);
-    ctrl_alt_del_usb(); pid1();
+    ctrl_alt_del_usb();
+    struct ciuki_security_console early;
+    CHECK(enter_call(g->logon,s->id,CIUKI_SECURITY_SECURE_ATTENTION,&early)==-EBUSY);
+    CHECK(leave_call(g->logon,&lock)==-EBUSY); /* physical request not committed by PID 1 yet */
+    pid1();
     CHECK(attention_result == 0); /* already trusted: no fence, new epochs/cookie */
     CHECK(session_find(s->id)->console.authentication_required && session_find(s->id)->console.authentication_epoch > lock.authentication_epoch);
     CHECK(leave_call(g->logon, &lock) == -EAGAIN);
@@ -716,6 +742,7 @@ int main(void)
     test_launch_rollback(&g);
     struct session s;
     test_activation_and_attention(&g, &s);
+    test_attention_restore(&g, &s);
     test_lock_attention_cancel(&g, &s);
     test_physical_producers(&g, &s);
     test_fences(&g, &s);

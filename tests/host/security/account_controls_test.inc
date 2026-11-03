@@ -192,9 +192,14 @@ static void scenario_saver(void)
     boot(0);
     logon_as("Alice", "password");
     uint32_t session = logon.session.id;
+    present_busy=true;
     struct lgn_session_event ev = desk_event(LGN_NOTICE_SAVER);
-    CHECK(gate_trusted() && logon.mode == LGN_MODE_LOCKED && !(ev.flags & LGN_EVENT_BLANK));
+    CHECK(gate_trusted() && !(ev.flags & LGN_EVENT_BLANK));
+    CHECK(logon.enter_reason==CIUKI_SECURITY_SECURE_SAVER && logon.mode==LGN_MODE_HIDDEN && !state().console);
+    CHECK(!(ev.flags&LGN_EVENT_LOCKED));
+    present_busy=false;
     RUN_UNTIL(desk_event(LGN_NOTICE_QUERY).flags & LGN_EVENT_LOCKED, 400);
+    CHECK(logon.mode==LGN_MODE_LOCKED && !logon.enter_reason);
     CHECK(logon.session.console.reason == CIUKI_SECURITY_SECURE_SAVER && logon.session.console.authentication_required);
     struct lgn_state st = attention(); CHECK(st.mode == LGN_MODE_LOCKED);
     struct lgn_progress p = authenticate(3, 1000, NULL, "wrongpassword");
@@ -204,9 +209,13 @@ static void scenario_saver(void)
     CHECK(p.disposition == LGN_AUTHENTICATED && !gate_trusted() && logon.session.id == session);
     puts("H12 saver: a protected saver's dismissal enters the trusted gate (SECURE_ENTER SAVER) before the desktop "
          "returns; attention and a wrong password keep it; the owner's password restores the same session PASS");
+    present_busy=true;
     ev = desk_event(LGN_NOTICE_STANDBY);
-    CHECK(gate_trusted() && logon.mode == LGN_MODE_LOCKED);
+    CHECK(gate_trusted());
+    CHECK(logon.enter_reason==CIUKI_SECURITY_SECURE_RESUME && logon.mode==LGN_MODE_HIDDEN && !state().console);
+    present_busy=false;
     RUN_UNTIL(desk_event(LGN_NOTICE_QUERY).flags & LGN_EVENT_LOCKED, 400);
+    CHECK(logon.mode==LGN_MODE_LOCKED && !logon.enter_reason);
     CHECK(logon.session.console.reason == CIUKI_SECURITY_SECURE_RESUME);
     CHECK(desk_event(LGN_NOTICE_STANDBY).flags & LGN_EVENT_LOCKED);   /* the post-resume notice is idempotent */
     p = authenticate(3, 1000, NULL, "password");
@@ -216,7 +225,12 @@ static void scenario_saver(void)
     /* sec-k08 (U4-3): a firmware-initiated suspend (APM Critical Suspend)
      * the desktop never armed: the kernel conceals the session through PID 1
      * and LOGON locks it; a plain Ctrl+Alt+Delete still shows the menu. */
+    present_busy=true;
     fw_resumes++; security_attention_resume(); pid1();
+    for(unsigned i=0;i<150;i++)world();
+    CHECK(logon.enter_reason && logon.mode==LGN_MODE_HIDDEN && !state().console);
+    g_ticks+=6000;world(); /* fence outlasts the firmware association window */
+    present_busy=false;
     RUN_UNTIL(logon.mode == LGN_MODE_LOCKED && !logon.enter_reason, 400);
     CHECK(gate_trusted() && logon.session.console.reason == CIUKI_SECURITY_SECURE_RESUME &&
           logon.session.console.authentication_required && logon.session.id == session);
@@ -239,7 +253,11 @@ static void scenario_saver_blank(void)
     CHECK(!desk_lock(&p) && p.status == LGN_STATUS_NO_PASSWORD && !gate_trusted());
     puts("H12 blank owner: saver dismissal and Stand by keep no false lock (BLANK), Lock gives the set-password guidance PASS");
     /* sec-k08 (U4-3): a firmware resume conceals, then restores a passwordless owner. */
+    present_busy=true;
     fw_resumes++; security_attention_resume(); pid1();
+    for(unsigned i=0;i<150;i++)world();
+    CHECK(logon.enter_reason && logon.enter_mode==LGN_MODE_HIDDEN);
+    g_ticks+=6000;world();present_busy=false;
     RUN_UNTIL(logon.mode == LGN_MODE_HIDDEN && !gate_trusted() && !logon.resume_until, 400);
     CHECK(logon.session.blank && grants_display_pid() == logon.session.launch[0].pid);
     puts("H12 firmware resume, blank owner (sec-k08): concealed by the kernel, restored by LOGON without a false lock PASS");
@@ -250,7 +268,7 @@ static void scenario_saver_blank(void)
     CHECK(logon.session.blank);
     ev = desk_event(LGN_NOTICE_PASSWORD);
     CHECK(!(ev.flags & LGN_EVENT_BLANK) && !logon.session.blank);
-    CHECK(!desk_lock(&p) && !p.status && gate_trusted() && logon.mode == LGN_MODE_LOCKED);
+    CHECK(!desk_lock(&p) && !p.status && gate_trusted());
     RUN_UNTIL(!logon.enter_reason, 100);
     p = authenticate(3, 1000, NULL, "ciukipass1");
     CHECK(p.disposition == LGN_AUTHENTICATED && !gate_trusted());

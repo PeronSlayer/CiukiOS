@@ -111,6 +111,7 @@ struct lgn {
     struct ciuki_security_console boot;     /* session-0 trusted gate */
     int boot_valid, safe, autologon_done, logged_off, accounts_ready, list_pending, power_issued, autologon_candidate;
     uint32_t own_generation, serial, mode, message, enter_reason, power_action;
+    uint32_t enter_mode; /* target screen deferred until SECURE_ENTER completes */
     int32_t error;
     uint64_t state_generation, accounts_generation, started, next_list, next_auth_connect, next_enter, unavailable_since;
     /* EBUSY with QUERY confirming no shutdown progress is

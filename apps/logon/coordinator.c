@@ -46,10 +46,19 @@ static const char *mode_name(uint32_t mode)
 }
 static void set_screen(struct lgn *g, uint32_t mode)
 {
+    /* A busy fence has no restoration cookie yet. Never publish its
+     * interactive target with the previous console's correlation tuple. */
+    if (g->enter_reason && (mode==LGN_MODE_SECURITY || mode==LGN_MODE_LOCKED)) {
+        g->enter_mode=mode;
+        return;
+    }
+    g->enter_mode=0;
     if (g->mode==mode) return;
     if (mode!=LGN_MODE_LOCKED) g->override=0;   /* sec-user-04: armed only on the locked screen */
     g->mode=mode; changed(g);
     lgn_note(g,"[logon] screen %s",mode_name(mode));   /* sec-user-06 */
+    if (g->selftest && !g->selftest_returned && !g->selftest_return_at && mode==LGN_MODE_SECURITY)
+        g->selftest_return_at=now_of(g)+3000;
 }
 
 /* ---- kernel calls --------------------------------------------------- */
@@ -128,7 +137,7 @@ static void begin_ending(struct lgn *g, uint32_t reason)
     struct lgn_session *s=&g->session;
     if (s->phase==LGN_ENDING) return;
     if (reason!=LGN_END_CRASH || s->end==LGN_END_CRASH) s->end=reason;
-    s->phase=LGN_ENDING; s->next_poll=0; g->enter_reason=0;
+    s->phase=LGN_ENDING; s->next_poll=0; g->enter_reason=0; g->enter_mode=0;
     set_screen(g,LGN_MODE_ENDING);
     lgn_note(g,"[logon] session %u ending reason=%u",s->id,s->end);
 }
@@ -137,7 +146,7 @@ static void begin_ending(struct lgn *g, uint32_t reason)
 static void session_clear(struct lgn *g)
 {
     lgn_wipe(&g->session,sizeof(g->session));
-    g->enter_reason=0;
+    g->enter_reason=0; g->enter_mode=0;
     changed(g);
 }
 static void start_session(struct lgn *g, const struct acct_auth_outcome *o, int blank)
@@ -253,36 +262,48 @@ static int firmware_resumed(struct lgn *g)
     }
     return now_of(g)<g->resume_until;
 }
-/* ACTIVE: a session generation the coordinator did not cause means the
- * kernel moved the gate (physical attention, a firmware resume, a trusted
- * role restart) or the pair ended. One idempotent ATTENTION entry reads the
- * current binding. */
-static void session_watch(struct lgn *g)
+/* Complete the watch's target only after its entry has a usable tuple.
+ * A delayed ATTENTION must still apply the firmware resume lock/return
+ * policy, just as an entry that completed in the first watch pass does. */
+static void session_gate_ready(struct lgn *g, int resumed)
 {
     struct lgn_session *s=&g->session;
-    uint32_t state=0, generation=0;
-    int resumed=firmware_resumed(g);   /* sec-k08: sampled on every watch */
-    int e=session_query(g,s->id,&state,&generation);
-    if (e || state!=CIUKI_SECURITY_SESSION_ACTIVE) { begin_ending(g,LGN_END_CRASH); return; }
-    if (generation==s->generation || g->enter_reason) return;
-    e=console_enter(g,s->id,CIUKI_SECURITY_SECURE_ATTENTION);
-    if (e && e!=-EBUSY) return;
-    if (g->mode==LGN_MODE_LOCKED) return;
-    if (e==-EBUSY) { set_screen(g,LGN_MODE_SECURITY); return; }
     if (s->console.authentication_required) {
         set_screen(g,LGN_MODE_LOCKED);
-        if (g->message==LGN_MSG_NONE) set_message(g,LGN_MSG_SERVICE_RESTART,0);
+        if (!resumed && g->message==LGN_MSG_NONE) set_message(g,LGN_MSG_SERVICE_RESTART,0);
     } else if (resumed && s->blank) {   /* sec-k08: nothing to unlock with */
         g->resume_until=0;
         if (menu_return(g)) set_screen(g,LGN_MODE_SECURITY);
         else lgn_note(g,"[logon] session %u resumed (no password)",s->id);
     } else if (resumed) {               /* sec-k08 */
         g->resume_until=0;
-        e=console_enter(g,s->id,CIUKI_SECURITY_SECURE_RESUME);
+        int e=console_enter(g,s->id,CIUKI_SECURITY_SECURE_RESUME);
         if (e && e!=-EBUSY) { set_screen(g,LGN_MODE_SECURITY); return; }
         set_screen(g,LGN_MODE_LOCKED);
         lgn_note(g,"[logon] session %u locked after a firmware resume",s->id);
     } else set_screen(g,LGN_MODE_SECURITY);
+}
+static void session_gate_pending(struct lgn *g, int resumed)
+{
+    /* Retain the resume continuation even if the fence outlasts the
+     * firmware-event association window. HIDDEN means restore a blank owner. */
+    g->enter_mode=resumed ? (g->session.blank ? LGN_MODE_HIDDEN : LGN_MODE_LOCKED) : LGN_MODE_SECURITY;
+}
+/* ACTIVE: a generation the coordinator did not cause means the kernel
+ * moved the gate or the pair ended. ATTENTION reads the current binding. */
+static void session_watch(struct lgn *g)
+{
+    struct lgn_session *s=&g->session;
+    uint32_t state=0, generation=0;
+    int resumed=firmware_resumed(g);
+    int e=session_query(g,s->id,&state,&generation);
+    if (e || state!=CIUKI_SECURITY_SESSION_ACTIVE) { begin_ending(g,LGN_END_CRASH); return; }
+    if (generation==s->generation || g->enter_reason) return;
+    e=console_enter(g,s->id,resumed && !s->blank ? CIUKI_SECURITY_SECURE_RESUME : CIUKI_SECURITY_SECURE_ATTENTION);
+    if (e && e!=-EBUSY) return;
+    if (g->mode==LGN_MODE_LOCKED) return;
+    if (e==-EBUSY) { session_gate_pending(g,resumed); return; }
+    session_gate_ready(g,resumed);
 }
 static void session_collect(struct lgn *g)
 {
@@ -505,7 +526,7 @@ void lgn_state(const struct lgn *g, struct lgn_state *st)
     for (unsigned i=0;i<LGN_LINKS;i++)
         if (g->links[i].occupied && !g->links[i].retiring && g->links[i].peer_role==LGN_ROLE_DESKTOP &&
             s->phase && g->links[i].session_id==s->id) st->flags|=LGN_STATE_DESKTOP;
-    st->session=s->id; st->console=current_console(g); st->owner_uid=s->phase ? s->uid : 0;
+    st->session=s->id; st->console=g->enter_reason ? 0 : current_console(g); st->owner_uid=s->phase ? s->uid : 0;
     st->message=g->message; st->error=g->error; st->generation=g->state_generation;
     memcpy(st->owner_name,s->name,31);
 }
@@ -656,6 +677,7 @@ static int security_target(const struct lgn *g, uint32_t session, uint32_t conso
 {
     const struct lgn_session *s=&g->session;
     if (s->phase!=LGN_ACTIVE || session!=s->id) return -EACCES;
+    if (g->enter_reason) return -EBUSY;
     return console==current_console(g) ? 0 : -EAGAIN;
 }
 static void attention(struct lgn *g)
@@ -664,12 +686,12 @@ static void attention(struct lgn *g)
     g->override=0;   /* sec-user-04 */
     if (!s->phase) { (void)console_enter(g,0,CIUKI_SECURITY_SECURE_ATTENTION); return; }
     if (s->phase!=LGN_ACTIVE) return;
-    int e=console_enter(g,s->id,CIUKI_SECURITY_SECURE_ATTENTION);
+    int resumed=firmware_resumed(g);
+    int e=console_enter(g,s->id,resumed && !s->blank ? CIUKI_SECURITY_SECURE_RESUME : CIUKI_SECURITY_SECURE_ATTENTION);
     if (g->mode==LGN_MODE_LOCKED || (e && e!=-EBUSY)) return;
-    set_screen(g,!e && s->console.authentication_required ? LGN_MODE_LOCKED : LGN_MODE_SECURITY);
-    /* sec-user-06: the self-test's secure attention (one per T boot). */
-    if (g->selftest && !g->selftest_returned && !g->selftest_return_at && g->mode==LGN_MODE_SECURITY)
-        g->selftest_return_at=now_of(g)+3000;
+    if (e==-EBUSY) session_gate_pending(g,resumed);
+    else if (resumed && !s->console.authentication_required) session_gate_ready(g,resumed);
+    else set_screen(g,s->console.authentication_required ? LGN_MODE_LOCKED : LGN_MODE_SECURITY);
 }
 static void ui_state(struct lgn *g, unsigned i)
 {
@@ -919,10 +941,16 @@ static void advance(struct lgn *g)
         else g->next_list=now+LGN_LIST_RETRY_MS;
     }
     if (g->enter_reason && s->phase==LGN_ACTIVE && now>=g->next_enter) {
+        uint32_t mode=g->enter_mode;
         int e=console_enter(g,s->id,g->enter_reason);
-        if (e && e!=-EBUSY) { lgn_note(g,"[logon] secure entry failed: %d",e); g->enter_reason=0; }
+        if (e && e!=-EBUSY) { lgn_note(g,"[logon] secure entry failed: %d",e); g->enter_reason=0; g->enter_mode=0; }
         /* A completed entry that kept or raised authentication is a lock. */
-        if (!e && s->console.authentication_required && g->mode!=LGN_MODE_LOCKED) set_screen(g,LGN_MODE_LOCKED);
+        if (!e) {
+            if (s->console.authentication_required) set_screen(g,LGN_MODE_LOCKED);
+            else if (mode==LGN_MODE_SECURITY || mode==LGN_MODE_HIDDEN)
+                session_gate_ready(g,mode==LGN_MODE_HIDDEN || firmware_resumed(g));
+            else if (mode) set_screen(g,mode);
+        }
     }
     switch (s->phase) {
     case LGN_NONE:

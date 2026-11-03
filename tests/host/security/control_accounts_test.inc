@@ -165,8 +165,9 @@ static void scenario_control_completion(const char *mode)
     if (!other) {
         CHECK(!(desk_event(LGN_NOTICE_QUERY).flags&LGN_EVENT_BLANK));
         struct lgn_progress p;
-        CHECK(!desk_lock(&p) && !p.status && gate_trusted() && logon.mode==LGN_MODE_LOCKED);
+        CHECK(!desk_lock(&p) && !p.status && gate_trusted());
         RUN_UNTIL(!logon.enter_reason,100);
+        CHECK(logon.mode==LGN_MODE_LOCKED);
         p=authenticate(3,1000,NULL,"ciukipass1");
         CHECK(p.disposition==LGN_AUTHENTICATED && !gate_trusted());
     }

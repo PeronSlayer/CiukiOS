@@ -34,15 +34,17 @@ class ConsoleWindowTests(unittest.TestCase):
         subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
                         '-D_POSIX_C_SOURCE=200809L','-ffunction-sections','-fdata-sections',
                         '-include',str(ROOT/'tests/host/desktop/replay_base.h'),
-                        '-Wl,--gc-sections','-Wl,--wrap=close','-fsanitize='+sanitizers,
+                        '-Wl,--gc-sections','-Wl,--wrap=close','-Wl,--wrap=clock_gettime','-fsanitize='+sanitizers,
                         '-fno-sanitize-recover=all',
                         '-I'+str(ROOT/'src/kernel/include'),'-I'+str(ROOT/'sdk/win32/include'),
                         '-idirafter',str(ROOT/'sdk/sysroot-overlay/include'),
                         str(ROOT/'tests/host/desktop/win32_console_channel_test.c'),
                         str(ROOT/'apps/desktop/win32_native.c'),'-pthread','-o',str(program)],check=True)
-        result=subprocess.run([program],capture_output=True,text=True,timeout=15)
-        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-        print(result.stdout,end='')
+        for scenario in ('ready','denied','transient'):
+            with self.subTest(scenario=scenario):
+                result=subprocess.run([program,scenario],capture_output=True,text=True,timeout=15)
+                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                print(result.stdout,end='')
     def test_native_notification_channel(self):self.native_channel('address,undefined')
     def test_native_notification_channel_ubsan(self):self.native_channel('undefined')
 if __name__=='__main__':unittest.main()
