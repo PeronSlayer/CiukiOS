@@ -173,7 +173,13 @@ class NetworkTests(unittest.TestCase):
         # and the settings/bridge units the stack links against).
         files=[source / "src" / name for name in build["SOURCES"]]+[port / name for name in ("sys_arch.c","stack.c","sockets.c","syscalls.c","control.c")]
         files += [ROOT / "src/kernel/net" / name for name in ("bridge.c","packet_pool.c","config.c")]+[ROOT / "src/kernel/lib/fmt.c"]
-        files += [HERE / "stack_fixture.c",ROOT / "tests/host/lwip/channel_fixture.c"]
+        # Keep this host stack's production dependencies in sync with
+        # tests/host/lwip/run.py: sockets.c includes IPX code even though the
+        # NetSurf fixture exercises only TCP, while channel.c now needs the
+        # production security predicates for process admission.
+        files += [HERE / "stack_fixture.c",ROOT / "tests/host/lwip/channel_fixture.c",
+            ROOT / "tests/host/lwip/ipx_port_fixture.c",ROOT / "tests/host/security/subject_fixture.c"]
+        files += [ROOT / "src/kernel/net" / name for name in ("ipx_config.c","ipx.c","ipx_runtime.c")]
         objects=[]
         for i,path in enumerate(files):
             obj=OUT / ("stack-"+str(i)+".o")

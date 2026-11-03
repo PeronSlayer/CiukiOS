@@ -412,6 +412,7 @@ static unsigned char *load(const char *name,size_t *bytes)
 void fixture_begin(const char *mode,const char *cert,const char *key)
 {
     fixture_mode=mode;wan=wire_options=!strcmp(mode,"web-http")||!strcmp(mode,"tls-web");client=(struct process){.pid=1,.state=PROC_LIVE,.fds=fds};
+    security_fixture_identity(&client,1000,1,true,0);
     for(unsigned i=0;i<32;i++)fds[i].object=&reserved;
     ciuki_lwip_seed(0x12345678);CHECK(!net_stack_init());
     CHECK(!net_stack_attach(0,client_mac,true));check_address(PP_HTONL(0xc0000264));
