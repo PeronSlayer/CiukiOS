@@ -33,6 +33,80 @@ _Static_assert(sizeof(((struct ciuki_system_font *)0)->leaf)==128,"ciuki_system_
 #undef ABI_LOCAL_HOST_MODEL
 #endif
 _Static_assert(GGI_MARK_NONEXISTING_GLYPHS == 1u, "fx-fonts-fallback GGI flag");
+
+#include "../../sdk/win32/include/w32/glu32.h"
+/* GLU objects are opaque DLL-owned pointers, never public wire records. */
+_Static_assert(__builtin_types_compatible_p(__typeof__(&gluNewQuadric),
+    GLUquadric *(W32API *)(void)), "fx-beta-glu opaque quadric factory");
+_Static_assert(__builtin_types_compatible_p(__typeof__(&gluNewTess),
+    GLUtesselator *(W32API *)(void)), "fx-beta-glu opaque tessellator factory");
+_Static_assert(GLU_INVALID_ENUM == 100900, "fx-beta-glu GLU_INVALID_ENUM");
+_Static_assert(GLU_INVALID_VALUE == 100901, "fx-beta-glu GLU_INVALID_VALUE");
+_Static_assert(GLU_OUT_OF_MEMORY == 100902, "fx-beta-glu GLU_OUT_OF_MEMORY");
+_Static_assert(GLU_INCOMPATIBLE_GL_VERSION == 100903, "fx-beta-glu GLU_INCOMPATIBLE_GL_VERSION");
+_Static_assert(GLU_VERSION == 100800, "fx-beta-glu GLU_VERSION");
+_Static_assert(GLU_EXTENSIONS == 100801, "fx-beta-glu GLU_EXTENSIONS");
+_Static_assert(GLU_TRUE == 1, "fx-beta-glu GLU_TRUE");
+_Static_assert(GLU_FALSE == 0, "fx-beta-glu GLU_FALSE");
+_Static_assert(GLU_SMOOTH == 100000, "fx-beta-glu GLU_SMOOTH");
+_Static_assert(GLU_FLAT == 100001, "fx-beta-glu GLU_FLAT");
+_Static_assert(GLU_NONE == 100002, "fx-beta-glu GLU_NONE");
+_Static_assert(GLU_POINT == 100010, "fx-beta-glu GLU_POINT");
+_Static_assert(GLU_LINE == 100011, "fx-beta-glu GLU_LINE");
+_Static_assert(GLU_FILL == 100012, "fx-beta-glu GLU_FILL");
+_Static_assert(GLU_SILHOUETTE == 100013, "fx-beta-glu GLU_SILHOUETTE");
+_Static_assert(GLU_OUTSIDE == 100020, "fx-beta-glu GLU_OUTSIDE");
+_Static_assert(GLU_INSIDE == 100021, "fx-beta-glu GLU_INSIDE");
+_Static_assert(GLU_TESS_MAX_COORD == 1.0e150, "fx-beta-glu GLU_TESS_MAX_COORD");
+_Static_assert(GLU_TESS_WINDING_RULE == 100140, "fx-beta-glu GLU_TESS_WINDING_RULE");
+_Static_assert(GLU_TESS_BOUNDARY_ONLY == 100141, "fx-beta-glu GLU_TESS_BOUNDARY_ONLY");
+_Static_assert(GLU_TESS_TOLERANCE == 100142, "fx-beta-glu GLU_TESS_TOLERANCE");
+_Static_assert(GLU_TESS_WINDING_ODD == 100130, "fx-beta-glu GLU_TESS_WINDING_ODD");
+_Static_assert(GLU_TESS_WINDING_NONZERO == 100131, "fx-beta-glu GLU_TESS_WINDING_NONZERO");
+_Static_assert(GLU_TESS_WINDING_POSITIVE == 100132, "fx-beta-glu GLU_TESS_WINDING_POSITIVE");
+_Static_assert(GLU_TESS_WINDING_NEGATIVE == 100133, "fx-beta-glu GLU_TESS_WINDING_NEGATIVE");
+_Static_assert(GLU_TESS_WINDING_ABS_GEQ_TWO == 100134, "fx-beta-glu GLU_TESS_WINDING_ABS_GEQ_TWO");
+_Static_assert(GLU_TESS_BEGIN == 100100, "fx-beta-glu GLU_TESS_BEGIN");
+_Static_assert(GLU_TESS_VERTEX == 100101, "fx-beta-glu GLU_TESS_VERTEX");
+_Static_assert(GLU_TESS_END == 100102, "fx-beta-glu GLU_TESS_END");
+_Static_assert(GLU_TESS_ERROR == 100103, "fx-beta-glu GLU_TESS_ERROR");
+_Static_assert(GLU_TESS_EDGE_FLAG == 100104, "fx-beta-glu GLU_TESS_EDGE_FLAG");
+_Static_assert(GLU_TESS_COMBINE == 100105, "fx-beta-glu GLU_TESS_COMBINE");
+_Static_assert(GLU_TESS_BEGIN_DATA == 100106, "fx-beta-glu GLU_TESS_BEGIN_DATA");
+_Static_assert(GLU_TESS_VERTEX_DATA == 100107, "fx-beta-glu GLU_TESS_VERTEX_DATA");
+_Static_assert(GLU_TESS_END_DATA == 100108, "fx-beta-glu GLU_TESS_END_DATA");
+_Static_assert(GLU_TESS_ERROR_DATA == 100109, "fx-beta-glu GLU_TESS_ERROR_DATA");
+_Static_assert(GLU_TESS_EDGE_FLAG_DATA == 100110, "fx-beta-glu GLU_TESS_EDGE_FLAG_DATA");
+_Static_assert(GLU_TESS_COMBINE_DATA == 100111, "fx-beta-glu GLU_TESS_COMBINE_DATA");
+_Static_assert(GLU_TESS_ERROR1 == 100151, "fx-beta-glu GLU_TESS_ERROR1");
+_Static_assert(GLU_TESS_ERROR2 == 100152, "fx-beta-glu GLU_TESS_ERROR2");
+_Static_assert(GLU_TESS_ERROR3 == 100153, "fx-beta-glu GLU_TESS_ERROR3");
+_Static_assert(GLU_TESS_ERROR4 == 100154, "fx-beta-glu GLU_TESS_ERROR4");
+_Static_assert(GLU_TESS_ERROR5 == 100155, "fx-beta-glu GLU_TESS_ERROR5");
+_Static_assert(GLU_TESS_ERROR6 == 100156, "fx-beta-glu GLU_TESS_ERROR6");
+_Static_assert(GLU_TESS_ERROR7 == 100157, "fx-beta-glu GLU_TESS_ERROR7");
+_Static_assert(GLU_TESS_ERROR8 == 100158, "fx-beta-glu GLU_TESS_ERROR8");
+_Static_assert(GLU_TESS_MISSING_BEGIN_POLYGON == 100151, "fx-beta-glu GLU_TESS_MISSING_BEGIN_POLYGON");
+_Static_assert(GLU_TESS_MISSING_BEGIN_CONTOUR == 100152, "fx-beta-glu GLU_TESS_MISSING_BEGIN_CONTOUR");
+_Static_assert(GLU_TESS_MISSING_END_POLYGON == 100153, "fx-beta-glu GLU_TESS_MISSING_END_POLYGON");
+_Static_assert(GLU_TESS_MISSING_END_CONTOUR == 100154, "fx-beta-glu GLU_TESS_MISSING_END_CONTOUR");
+_Static_assert(GLU_TESS_COORD_TOO_LARGE == 100155, "fx-beta-glu GLU_TESS_COORD_TOO_LARGE");
+_Static_assert(GLU_TESS_NEED_COMBINE_CALLBACK == 100156, "fx-beta-glu GLU_TESS_NEED_COMBINE_CALLBACK");
+_Static_assert(GLU_DISPLAY_MODE == 100204, "fx-beta-glu GLU_DISPLAY_MODE");
+_Static_assert(GLU_U_STEP == 100206, "fx-beta-glu GLU_U_STEP");
+_Static_assert(GLU_V_STEP == 100207, "fx-beta-glu GLU_V_STEP");
+_Static_assert(GLU_OUTLINE_POLYGON == 100240, "fx-beta-glu GLU_OUTLINE_POLYGON");
+_Static_assert(GLU_OUTLINE_PATCH == 100241, "fx-beta-glu GLU_OUTLINE_PATCH");
+_Static_assert(GLU_CW == 100120, "fx-beta-glu GLU_CW");
+_Static_assert(GLU_CCW == 100121, "fx-beta-glu GLU_CCW");
+_Static_assert(GLU_INTERIOR == 100122, "fx-beta-glu GLU_INTERIOR");
+_Static_assert(GLU_EXTERIOR == 100123, "fx-beta-glu GLU_EXTERIOR");
+_Static_assert(GLU_UNKNOWN == 100124, "fx-beta-glu GLU_UNKNOWN");
+_Static_assert(GLU_BEGIN == 100100, "fx-beta-glu GLU_BEGIN");
+_Static_assert(GLU_VERTEX == 100101, "fx-beta-glu GLU_VERTEX");
+_Static_assert(GLU_END == 100102, "fx-beta-glu GLU_END");
+_Static_assert(GLU_ERROR == 100103, "fx-beta-glu GLU_ERROR");
+_Static_assert(GLU_EDGE_FLAG == 100104, "fx-beta-glu GLU_EDGE_FLAG");
 #include <ciuki/present_abi.h>
 _Static_assert(W32_DISPLAY_CAPTURE == 6u, "fx-keys2 one-shot capture action");
 /* USER and GDI currently have independent handle/geometry declarations.

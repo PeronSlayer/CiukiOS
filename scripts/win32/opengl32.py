@@ -42,13 +42,14 @@ def build(out,base=0x76000000,flags=None):
  return {'name':'opengl32.dll','path':'opengl32.dll','base':base,'size':int.from_bytes(raw[pe+80:pe+84],'little'),'sha256':digest,'version':stubs.image_version(raw)}
 def build_exercise(out,dlls=None):
  out=Path(out);out.mkdir(parents=True,exist_ok=True);source=ROOT/'src/probes/win32_gl'
- objects=[];table={name:set() for name in ('kernel32','gdi32','user32','opengl32')}
- for name in ('exercise','scenes'):
+ objects=[];table={name:set() for name in ('kernel32','gdi32','user32','opengl32','glu32')}
+ for name in ('exercise','scenes','glu'):
   obj=out/('gl-'+name+'.obj');subprocess.run(['clang',*FLAGS,'-I'+str(ROOT/'sdk/win32/include'),'-c',str(source/(name+'.c')),'-o',str(obj)],check=True);objects.append(str(obj))
   nm=subprocess.check_output(['llvm-nm','-u',str(obj)],text=True)
   for symbol,arity in re.findall(r'\bU _([A-Za-z][A-Za-z0-9_]*)@(\d+)\s*$',nm,re.M):
-   if symbol in ('ExitProcess','VirtualAlloc','Sleep'):dll='kernel32'
+   if symbol in ('ExitProcess','VirtualAlloc','Sleep','GetModuleHandleA','GetProcAddress'):dll='kernel32'
    elif symbol in ('ChoosePixelFormat','SetPixelFormat','DescribePixelFormat','SwapBuffers'):dll='gdi32'
+   elif symbol.startswith('glu'):dll='glu32'
    elif symbol.startswith(('gl','wgl')) or symbol=='CiukiGLGetSizes':dll='opengl32'
    else:dll='user32'
    table[dll].add(f'{symbol}@{arity}')

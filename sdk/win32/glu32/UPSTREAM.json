@@ -1,0 +1,20 @@
+{
+  "project": "Wine",
+  "tag": "wine-10.0",
+  "url": "https://gitlab.winehq.org/wine/wine/-/tree/wine-10.0/dlls/glu32",
+  "license": "SGI-B-2.0 (C algorithms), public domain (glu.h)",
+  "original_sha256": {
+    "geom.c": "d1dc287d4aefafaa2ab8af68fa1bdb6b9e46c85fd7b7235be594f771a6d10ea0",
+    "mesh.c": "4b3f86dc1f4890c1599be100183601c8a71c8173a6eb8cbe8384870597b2f80a",
+    "mipmap.c": "0dbac15e4938e20a586f3399af37e0cb8404d82e52ff21d9266dc2802dc4a500",
+    "priorityq.c": "c3ce15dbcf7590213244807af7805de7d10e1247eac9251ef78210170799d066",
+    "project.c": "4765cca74aaedacd8b99ab367293e05f0fdf46e3b09d4692f253dd74de1ed384",
+    "quad.c": "3a359eb45cca115beaccdf9c25f4e96ddfaa38792db17ce7b1ee70854dd124ed",
+    "render.c": "ea0e059fdfcd0ff8a227fa4f363f869551b7ed4e715bd9ddd78f5c75815ccf0c",
+    "sweep.c": "eb10bb29757ca6dba048204be6ed2042c9d086ac7a5940a9425523835508c6f4",
+    "tess.c": "9dca001099a7e1a35f5196d2b7e70d7541c77f2a00f4368b38a2a61d2f19f006",
+    "mesh.h": "b2a40876e665d97f6deb9cc1999e643377d658e0219166090e2e5423b851f5cc",
+    "tess.h": "bcde93d19bbc8d0cbef8ea4433e9e828ddff0c4d3d533f8b11a48cde1110dc61",
+    "glu.h": "23a6639c8c3fe2cbbdd8e940a6062f7e7322238da58843abb7f73e306a522ca9"
+  }
+}

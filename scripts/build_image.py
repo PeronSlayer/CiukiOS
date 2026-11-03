@@ -870,6 +870,9 @@ def win32_payloads(folder=None):
              "/System/Win32/BUILTIN.BIN": folder / "BUILTIN.BIN",
              "/system/licenses/WIN32-LGPL.txt": ROOT / "sdk/win32/COPYING.LIB",
              "/system/licenses/WIN32-NOTICE.txt": ROOT / "sdk/win32/NOTICE.md",
+             "/system/licenses/GLU-SGI-B-2.0.txt": ROOT / "sdk/win32/glu32/LICENSE-SGI-B-2.0.txt",
+             "/system/licenses/GLU-UPSTREAM.json": ROOT / "sdk/win32/glu32/UPSTREAM.json",
+             "/system/licenses/GLU-PATCHES.txt": ROOT / "sdk/win32/glu32/PATCHES.md",
              "/system/licenses/TinySoundFont.txt":ROOT / "sdk/win32/audio/tsf/LICENSE"}
     if any(d.get("origin")=="CiukiOS bounded P5 implementation" for d in store["dlls"]):
         sources["/System/Win32/codecs-inventory.json"]=folder / "codecs-inventory.json"

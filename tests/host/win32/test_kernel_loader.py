@@ -135,6 +135,8 @@ class KernelLoaderTests(unittest.TestCase):
         self.assertIn('new result free commit RW zero GetModuleHandleA',out)
         store=json.loads((self.images/'System/Win32/builtin-store.json').read_text())
         self.assertEqual(sum(d['name']=='opengl32.dll' for d in store['dlls']),1)
+        self.assertEqual(sum(d['name']=='glu32.dll' for d in store['dlls']),1)
+        self.assertIn('PASS GLU builtin static import closure and kernel32 GetProcAddress; NURBS absent',out)
 
     def test_fixed_address_virtualalloc_on_kernel_model(self):
         self.assertIn('PASS kernel32 fixed VirtualAlloc exact rounding collision=487 invalid=87 zero RW release',
@@ -268,7 +270,7 @@ class KernelLoaderTests(unittest.TestCase):
             core=json.loads((folder/'builtin-store.json').read_text())['dlls']
             replaced={d['name'] for d in core if d['name'] in staged}
             # Includes ciukishell, OpenGL, G26 Winsock 2 and G15B HTML Help.
-            self.assertEqual(len(core),49)  # fx-hlutils: three WinINet optional providers
+            self.assertEqual(len(core),50)  # fx-beta-glu: deployed GLU runtime
             self.assertEqual(len(meta['builtins']),len(core)-len(replaced)+len(staged))
             self.assertIn('/System/Win32/ws2_32.dll',sources)
             self.assertIn('/System/Win32/hhctrl.ocx',sources)
