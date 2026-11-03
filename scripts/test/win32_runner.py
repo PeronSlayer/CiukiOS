@@ -31,6 +31,7 @@ import win32_evidence  # noqa: E402
 import win32_fixtures  # noqa: E402
 import win32_session  # noqa: E402
 import win32_inventory  # noqa: E402
+import win32_play  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -45,7 +46,7 @@ CASE_KEYS = {'id', 'kind', 'probe', 'profile', 'selector', 'timeout', 'expected'
 CALIBRATION_MODES = ('install', 'full')
 INSTALLER_SPECS = 'tests/win32/installers'
 WIN32_KEYS = {'workload', 'scene', 'script', 'screens', 'checkpoints', 'focus', 'uninstall', 'exit_codes',
-              'installer_exit_codes', 'launch', 'progress', 'edition'}
+              'installer_exit_codes', 'launch', 'progress', 'edition', 'play_gate'}
 SCREEN_KEYS = {'region', 'sha256', 'mode', 'channel_delta', 'max_bad_pixels', 'reference', 'role',
                'description', 'timeout_ms', 'poll_ms'}
 ROLES = {'install': 'install_screens', 'menu': 'menu_screen', 'play': 'play_screen',
@@ -92,6 +93,10 @@ def validate_case(case, root=ROOT):
     refuse(not extra, 'win32 case refuses keys: ' + ', '.join(extra))
     win32 = case.get('win32')
     refuse(isinstance(win32, dict), 'win32 case needs a win32 block')
+    if 'play_gate' in win32:
+        spec = win32['play_gate']
+        refuse(tier == 'titles' and isinstance(spec, dict) and set(spec) == {'manifest', 'record'} and
+               isinstance(spec['manifest'], str) and isinstance(spec['record'], str), 'private play gate reference')
     extra = sorted(set(win32) - WIN32_KEYS)
     refuse(not extra, 'win32 block refuses keys: ' + ', '.join(extra))
     workload, scene = win32.get('workload'), win32.get('scene')
@@ -373,6 +378,13 @@ def precheck(case, root=ROOT):
             raise Blocked(found)
         return
     blockers = blockers_of(case, case['win32'].get('screens', {}), needed_screens(case, script), root)
+    if 'play_gate' in case['win32']:
+        try:
+            record = win32_play.load(case['win32']['play_gate'], root)
+            refuse(record['probe'] == case['probe'] and record['scene'] == case['win32']['scene'], 'private play identity mismatch')
+            win32_play.static_demand(record, win32_play.resolver_for(record, root), root)
+        except (OSError, ValueError, res.Refusal) as error:
+            blockers.append({'kind': 'play_gate_pending', 'detail': str(error)})
     if tier == 'installers':
         from scripts.win32 import operator_program
         _, guest = operator_program.load(case['win32']['workload'], root)
@@ -616,6 +628,20 @@ class Session:
                                       timeout=result['timeout']['occurred'], tier=self.tier,
                                       exit_codes=tuple(self.win32.get('exit_codes', [0])),
                                       installer_exit_codes=tuple(self.win32.get('installer_exit_codes', [0])))
+        play_gate = None
+        if 'play_gate' in self.win32:
+            try:
+                record = win32_play.load(self.win32['play_gate'], self.root)
+                play_gate = win32_play.evaluate(record, self.parser, host,
+                    win32_play.resolver_for(record, self.root), self.root, focus=self.win32.get('focus', False),
+                    uninstall=self.win32.get('uninstall', False), timeout=result['timeout']['occurred'],
+                    installer_exit_codes=tuple(self.win32.get('installer_exit_codes', [0])))
+                verdict = dict(play_gate['base'])
+            except (OSError, ValueError, EvidenceError) as error:
+                play_gate = {'outcome': 'not_run', 'missing': [str(error)]}
+            if play_gate['outcome'] != 'pass' and verdict['outcome'] != 'fail':
+                verdict['outcome'] = play_gate['outcome']
+                verdict['reason'] = 'sustained_play_gate'
         untriggered = sorted(name for name, c in self.checkpoints.items() if c.get('required', True) and name not in self.triggered)
         if untriggered and verdict['outcome'] != 'fail':
             verdict['outcome'] = 'not_run'
@@ -651,6 +677,7 @@ class Session:
             'frames': self.frames, 'checkpoints_triggered': sorted(self.triggered),
             'input': {'receipts': self.player.observed, 'latency_ids': host.get('input_ids'), 'complete': self.player.complete},
             'installed_inventory': inventory, 'host_checks': host, 'verdict': verdict,
+            'play_gate': play_gate,
             'host_inventory': self.host_inventory, 'ui_frames': self.ui_frames, 'calibration_mode': self.calibrate,
             'clock_domains': {'host': 'monotonic ms since QEMU launch', 'guest_ms': 'guest elapsed ms from the records',
                               'icount': 'TCG instruction count from the records; never converted to host time'}}

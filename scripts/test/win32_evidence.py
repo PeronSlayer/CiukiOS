@@ -30,7 +30,11 @@ SCHEMAS = {
     'uninstall': ({'segment', 'key_removed', 'menu_removed'}, set()),
     'commit': ({'segment', 'pid', 'peak_bytes'}, set()),
     'shim': ({'segment', 'pid', 'name'}, set()),
-    'stub': ({'segment', 'pid', 'name', 'handled'}, set()),
+    'stub': ({'segment', 'pid', 'name', 'handled'}, {'dll'}),
+    # Generic sustained-play path observations; emitted only by a real
+    # workload observer. A lookup/export is never a completed media path.
+    'path': ({'segment', 'pid', 'kind', 'status'}, set()),
+    'cpu': ({'segment', 'pid', 'busy_ms', 'elapsed_ms'}, set()),
     'crash': ({'segment', 'pid', 'code'}, set()),
     # f5-17B installer/title inventory: one `installed` row per file, registry
     # key or Start-menu link the guest probe lists after the installer exits,
@@ -64,7 +68,7 @@ NUMBERS = {'pid', 'guest_ms', 'icount', 'width', 'height', 'bpp', 'duration_ms',
            'driver_failure'}
 INSTALLED_KINDS = ('file', 'directory', 'registry', 'link')
 LAUNCH_KINDS = ('start-menu', 'fixture-tree', 'command')
-KERNEL_KINDS = ('start', 'exit', 'crash', 'stub', 'refuse', 'load')
+KERNEL_KINDS = ('start', 'exit', 'crash', 'stub', 'refuse', 'load', 'demand')
 KERNEL_LINE_CAP = 256
 # Which guest segments and independent host checks each runner tier needs.
 # `gate` is the f5-17A whole-title verdict; `installers` and `titles` are the
@@ -209,6 +213,13 @@ class Parser:
             stages = self.loader_stages.setdefault(r['pid'], [])
             require(len(stages) < len(order) and r['stage'] == order[len(stages)], 'loader stage ordering')
             stages.append(r['stage'])
+        elif case == 'path':
+            require(r['kind'] in ('2d', '3d', 'network', 'audio', 'input', 'intro', 'exit') and
+                    r['status'] in ('PASS', 'FAIL', 'NOT_RUN'), 'invalid play path')
+        elif case == 'cpu':
+            require(all(re.fullmatch('[0-9]{1,10}', r[k]) for k in ('busy_ms', 'elapsed_ms')) and
+                    0 <= int(r['busy_ms']) <= int(r['elapsed_ms']) and int(r['elapsed_ms']) > 0,
+                    'invalid CPU counters')
         elif case == 'mode':
             require(0 < int(r['width']) <= 4096 and 0 < int(r['height']) <= 4096 and int(r['bpp']) in (8,16,24,32), 'invalid DirectDraw mode')
         elif case == 'frames':
@@ -281,7 +292,7 @@ class Parser:
                 observation['name'] = token
         if kind == 'start' and 'exe' not in observation:
             return None  # priority/check notes, not a process start
-        if len(self.kernel[kind]) >= KERNEL_LINE_CAP:
+        if len(self.kernel[kind]) >= (16384 if kind == 'demand' else KERNEL_LINE_CAP):
             self.kernel_dropped += 1
             return None
         self.kernel[kind].append(observation)
@@ -346,7 +357,7 @@ class Parser:
         return True
 
     def verdict(self, host, *, focus=False, uninstall=False, timeout=False, hardware=False,
-                policy=None, exit_codes=(0,), tier='gate', installer_exit_codes=(0,)):
+                policy=None, exit_codes=(0,), tier='gate', installer_exit_codes=(0,), optional_stubs=()):
         """Combine guest observations with independent host/operator evidence.
 
         Missing evidence never passes. Hardware policy must be a lead-disposed
@@ -362,7 +373,8 @@ class Parser:
             return {'outcome': 'not_run', 'reason': self.terminal['reason'], 'tier': tier}
         if self.outcome == 'fail':
             return {'outcome': 'fail', 'reason': 'guest_failure', 'tier': tier}
-        if any(r.get('case') == 'crash' or r.get('case') == 'stub' and r['handled'] == '0'
+        if any(r.get('case') == 'crash' or r.get('case') == 'stub' and r['handled'] == '0' and
+               (r.get('dll', '')+'!'+r['name'] if 'dll' in r else r['name']) not in optional_stubs
                or r.get('case') == 'loader' and r['status'] == 'FAIL' for r in self.records):
             return {'outcome': 'fail', 'reason': 'crash_stub_or_loader_failure', 'tier': tier}
         if self.kernel['crash']:

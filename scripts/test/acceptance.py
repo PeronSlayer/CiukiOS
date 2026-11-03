@@ -67,12 +67,13 @@ from evidence import EvidenceError, EvidenceNotRun  # noqa: E402
 import iso_fixtures  # noqa: E402
 import dos_games  # noqa: E402
 import acceptance_selftest  # noqa: E402
+import win32_play  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 KIND = 'acceptance'
 CASE_KEYS = {'id', 'kind', 'probe', 'profile', 'timeout', 'expected', 'item', 'items', 'title', 'gate', 'devices',
              'media', 'resets', 'forbid', 'steps', 'assertions', 'figures', 'disk', 'pending', 'note',
-             'blocking', '_run_id', '_prune_keep', 'dos_game', 'dos_install', 'guests', '_lan', 'lan_fixture', 'selftest'}
+             'blocking', '_run_id', '_prune_keep', 'dos_game', 'dos_install', 'guests', '_lan', 'lan_fixture', 'selftest', 'play_gate'}
 STEP_KEYS = {'name', 'check', 'wait', 'fail', 'since', 'timeout', 'wait_event', 'settle', 'actions',
              'screen_settle', 'screen', 'required', 'on_fail', 'known_failure', 'requires', 'unless', 'fallback',
              'arm', 'note', 'wizard'}
@@ -443,6 +444,10 @@ def validate_case(case, root=ROOT):
     refuse(case.get('kind') == KIND and case.get('probe') == KIND, 'kind and probe are "acceptance"')
     extra = sorted(set(case) - CASE_KEYS)
     refuse(not extra, 'refused keys: ' + ', '.join(extra))
+    if 'play_gate' in case:
+        spec = case['play_gate']
+        refuse(isinstance(spec, dict) and set(spec) == {'manifest', 'record', 'serial', 'identity'} and
+               all(isinstance(v, str) and v for v in spec.values()), 'private sustained-play capture reference')
     refuse(isinstance(case.get('id'), str) and re.fullmatch('[a-z0-9-]{1,48}', case['id']), 'id [a-z0-9-]')
     refuse(type(case.get('item')) is int and 1 <= case['item'] <= 20, 'item is the trial list number')
     refuse(isinstance(case.get('title'), str) and case['title'], 'title')
@@ -948,6 +953,15 @@ class Session:
 
     # -- run.py hooks --
     def precheck(self):
+        if 'play_gate' in self.case:
+            try:
+                spec = self.case['play_gate']
+                win32_play.load({k: spec[k] for k in ('manifest', 'record')}, self.root)
+                for key in ('serial', 'identity'):
+                    if not win32_play.local_file(spec[key], self.root).is_file():
+                        raise ValueError('private sustained-play capture absent: ' + key)
+            except (OSError, ValueError, KeyError) as error:
+                raise EvidenceNotRun('required sustained-play gate: ' + str(error)) from error
         if 'dos_game' in self.case:
             title, _, _ = dos_games.precheck(self.case['dos_game'], self.root)
             role = self.case['dos_game']['role']
@@ -1627,6 +1641,16 @@ class Session:
             note(disk['check'], disk['status'], disk['required'], False)
         if 'selftest' in self.case:
             note('selftest', selftest['status'] if selftest else 'fail', True, False)
+        play_gate = None
+        if 'play_gate' in self.case:
+            try:
+                play_gate = win32_play.verify_capture(self.case['play_gate'], result['image']['sha256'], self.root)
+            except (OSError, ValueError, KeyError, EvidenceError) as error:
+                play_gate = {'outcome': 'not_run', 'missing': [str(error)]}
+            note('game', play_gate['outcome'], True, False)
+            if result.get('outcome') == 'pass' and play_gate['outcome'] != 'pass':
+                result['outcome'] = play_gate['outcome']
+                result['reason'] = 'required sustained-play evidence incomplete or failed'
         failing = sorted(c for c, r in checks.items() if r['status'] == 'fail')
         summary = {'item': self.case['item'], 'title': self.case['title'], 'blocking': self.case.get('blocking', True),
                    'steps': self.state, 'checks': checks, 'variables': self.vars, 'observations': self.observations,
@@ -1649,6 +1673,8 @@ class Session:
         if changed:
             summary['media_changed'] = changed
         result['acceptance'] = summary
+        if play_gate is not None:
+            summary['play_gate'] = play_gate
         if result.get('outcome') == 'pass' and (failing or changed or self.failed):
             result['outcome'] = 'fail'
             result['reason'] = ('acceptance checks failed: ' + ', '.join(failing)) if failing else \

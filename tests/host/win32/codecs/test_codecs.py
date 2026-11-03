@@ -4,6 +4,7 @@ import ctypes as C
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import struct
 import subprocess
@@ -263,11 +264,36 @@ class Codecs(unittest.TestCase):
             self.assertEqual(row['resident_pages_store_model'],row['shared_seed_pages']+row['private_cow_credit_pages'])
             self.assertEqual(set(row['coverage']),{n for e in pe.exports() for n in e['names']})
             for imported in pe.imports():
-                self.assertIn(imported['dll'].lower(),('kernel32.dll','msvfw32.dll'))
+                self.assertIn(imported['dll'].lower(),('kernel32.dll','msvfw32.dll','ntdll.dll'))
                 self.assertNotIn('__wine',str(imported))
             asm=subprocess.run(['llvm-objdump','-d',str(OUT/'a'/row['name'])],capture_output=True,text=True,check=True).stdout
             self.assertNotRegex(asm,r'\b(?:xmm\d|mm[0-7])\b')
         self.assertLess(total,5*1024*1024)
+
+    def test_generated_clean_vfw_failure_traces_actual_call_once(self):
+        directory=OUT/'traced';records=codecs.build(directory)
+        record=next(r for r in records if r['name']=='msvfw32.dll')
+        self.assertEqual(record['coverage']['ICDraw'],'unsupported; clean error')
+        definition=(directory/'msvfw32.dll.def').read_text()
+        symbol=re.search(r'\bICDraw=(unsupported\d+)',definition)[1]
+        observer=directory/'trace-host.c'
+        observer.write_text('''#include <string.h>
+static unsigned calls;
+void w32_diag(const char *event,const char *dll,const char *name) {
+  if(!strcmp(event,"stub")&&!strcmp(dll,"msvfw32.dll")&&!strcmp(name,"ICDraw"))calls++;
+}
+unsigned trace_calls(void){return calls;}
+''')
+        subprocess.run(['clang','-shared','-fPIC','-fdeclspec','-Wno-ignored-attributes',
+            directory/'msvfw32-unsupported.c',observer,'-o',directory/'trace.so'],check=True)
+        lib=C.CDLL(str(directory/'trace.so'))
+        call=getattr(lib,symbol);call.restype=C.c_int32;call.argtypes=[H]*6
+        for _ in range(3): self.assertEqual(call(0,0,0,0,0,0),-1)
+        self.assertEqual(lib.trace_calls(),1)
+        from scripts.win32 import acceptance_census as ac
+        resolver=ac.Resolver([directory],[directory/'codecs-inventory.json'])
+        self.assertEqual(resolver.resolve('msvfw32.dll','ICDraw')['resolution'],'unsupported')
+        self.assertEqual(resolver.resolve('msvfw32.dll','ICOpen')['resolution'],'implemented')
 
     def test_store_t1_hash_license_and_production_loader_binding(self):
         from scripts.win32 import builtins,stubs

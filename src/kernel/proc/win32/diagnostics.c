@@ -9,6 +9,9 @@
 struct w32_stub_record {struct w32_stub_record *next;char name[212];};
 struct w32_diagnostic_state {
     struct w32_stub_record *stubs;
+    struct w32_stub_record *demands;
+    uint32_t demand_count;
+    bool demand_started,demand_overflow;
     uint32_t warnings,suppressed,stub_count,mask,cw;
     uint32_t timestamp,image_size;
     uint32_t refused;
@@ -88,14 +91,17 @@ static void diag_module(struct process *p,uint32_t eip,char name[64],uint32_t *b
         if(next==row[0])return;next=row[0];
     }
 }
+static void demand_lost(struct proc_thread *t,struct w32_diagnostic_state *s){
+    if(!s->demand_overflow){s->demand_overflow=true;klog("[win32] demand pid=%u op=overflow",t->process->pid);}
+}
 void w32_diagnostic_record(struct proc_thread *t,const struct ciuki_w32_diagnostic *a){
     struct w32_diagnostic_state *s=diag_state(t->process);if(!s)return;
     const char *p=(const char *)a->payload;
     if(a->kind==3){
         if(strncmp(p,"stub ",5)||!diag_token(p+5))return;
         for(struct w32_stub_record *r=s->stubs;r;r=r->next)if(!diag_cmp(r->name,p+5))return;
-        if(s->stub_count>=4096)return;
-        struct w32_stub_record *r=w32_alloc(sizeof(*r));if(!r)return;
+        if(s->stub_count>=4096){demand_lost(t,s);return;}
+        struct w32_stub_record *r=w32_alloc(sizeof(*r));if(!r){demand_lost(t,s);return;}
         unsigned n=(unsigned)strlen(p+5);if(n>=sizeof(r->name)){w32_free(r,sizeof(*r));return;}
         memcpy(r->name,p+5,n+1);r->next=s->stubs;s->stubs=r;s->stub_count++;
         klog("[win32] stub %s pid=%u tid=%u",r->name,t->process->pid,t->tid);return;
@@ -104,10 +110,37 @@ void w32_diagnostic_record(struct proc_thread *t,const struct ciuki_w32_diagnost
      * accept arbitrary debug/dialog text at this protected boundary. */
     char event[16],reason[128],module[64];unsigned i=0;
     while(p[i]&&p[i]!=' '&&i+1<sizeof(event)){event[i]=p[i];i++;}event[i]=0;
-    if(diag_cmp(event,"load")&&diag_cmp(event,"warning"))return;
+    bool demand=!diag_cmp(event,"library") || !diag_cmp(event,"library-miss") ||
+        !diag_cmp(event,"lookup") || !diag_cmp(event,"lookup-miss") ||
+        !diag_cmp(event,"demand-begin") || !diag_cmp(event,"demand-overflow");
+    if(!demand&&diag_cmp(event,"load")&&diag_cmp(event,"warning"))return;
     if(strncmp(p+i," check=",7))return;p+=i+7;i=0;
     while(p[i]&&p[i]!=' '&&i+1<sizeof(reason)){reason[i]=p[i];i++;}reason[i]=0;
     if(strncmp(p+i," module=",8)||!diag_token(reason))return;
+    if(demand){
+        const char *dll=p+i+8;
+        if(!diag_token(dll)||strlen(dll)>=sizeof(module))return;
+        if(!diag_cmp(event,"demand-begin")){
+            if(!s->demand_started){s->demand_started=true;klog("[win32] demand pid=%u op=begin version=1",t->process->pid);}
+            return;
+        }
+        /* Compare full bounded payloads, including success/miss. Repeated
+         * per-frame GetProcAddress calls allocate and emit only once. */
+        const char *payload=(const char *)a->payload;
+        for(struct w32_stub_record *r=s->demands;r;r=r->next)if(!diag_cmp(r->name,payload))return;
+        if(!diag_cmp(event,"demand-overflow")||s->demand_count>=4096)goto demand_overflow;
+        struct w32_stub_record *r=w32_alloc(sizeof(*r));
+        if(!r)goto demand_overflow;
+        memcpy(r->name,payload,strlen(payload)+1);r->next=s->demands;s->demands=r;s->demand_count++;
+        bool lookup=!diag_cmp(event,"lookup")||!diag_cmp(event,"lookup-miss");
+        bool ok=!diag_cmp(event,"lookup")||!diag_cmp(event,"library");
+        klog("[win32] demand pid=%u op=%s dll=%s symbol=%s ok=%u",t->process->pid,
+             lookup?"lookup":"library",dll,lookup?reason:"-",ok?1u:0u);
+        return;
+demand_overflow:
+        demand_lost(t,s);
+        return;
+    }
     diag_name(module,sizeof(module),p+i+8);
     bool warning=!diag_cmp(event,"warning")||!diag_cmp(reason,"newer-subsystem-version")||
         !diag_cmp(reason,"raw-data-zero-filled")||!diag_cmp(reason,"delay-iat-without-names")||
@@ -281,6 +314,7 @@ void w32_diagnostic_exit(struct process *p){
     struct w32_diagnostic_state *s=p->w32->diagnostics;
     if(p->personality!=PROC_WIN32||!p->published||!s||s->exited)return;s->exited=true;
     if(s->suppressed)klog("[win32] warning pid=%u suppressed=%u",p->pid,s->suppressed);
+    if(s->demand_started)klog("[win32] demand pid=%u op=end count=%u dropped=%u",p->pid,s->demand_count,s->demand_overflow?1u:0u);
     const char *reasons[]={"normal","crash","killed","restart"};unsigned reason=p->w32->exit_reason;if(reason>3)reason=2;
     klog("[win32] exit pid=%u code=%08x reason=%s peak_commit=%u peak_handles=%u threads=%u",p->pid,(uint32_t)p->raw_exit,reasons[reason],p->memory->peak_backing*PAGE_SIZE,p->w32->peak_handles,p->w32->peak_threads);
 }
@@ -296,5 +330,6 @@ void w32_process_stopping(struct process *p,uint32_t signal){
 void w32_diagnostic_cleanup(struct process *p){
     struct w32_diagnostic_state *s=p->w32->diagnostics;if(!s)return;
     while(s->stubs){struct w32_stub_record *r=s->stubs;s->stubs=r->next;w32_free(r,sizeof(*r));}
+    while(s->demands){struct w32_stub_record *r=s->demands;s->demands=r->next;w32_free(r,sizeof(*r));}
     w32_free(s,sizeof(*s));p->w32->diagnostics=0;
 }

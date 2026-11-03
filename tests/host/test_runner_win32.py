@@ -69,6 +69,7 @@ class TierTests(unittest.TestCase):
 
     def case(self, tier):
         case = copy.deepcopy(json.loads((ROOT / ('tests/suites/f5-' + tier + '.json')).read_text())['cases'][0])
+        case['win32'].pop('play_gate', None)  # private plan is tested separately
         case['win32']['screens'] = {}
         case['win32']['edition'] = 'authored-canned-fixture'
         case['win32']['checkpoints'] = []

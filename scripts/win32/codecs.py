@@ -22,7 +22,8 @@ KERNEL = {'GetProcessHeap': 0, 'HeapAlloc': 12, 'HeapFree': 12,
           'SetFilePointer': 16, 'ReadFile': 20, 'CloseHandle': 4,
           'GetModuleHandleA': 4, 'LoadLibraryA': 4, 'GetProcAddress': 8}
 # f5-12B: msvfw32 DrawDib and MCIWnd bind gdi32/user32/winmm at first use
-# (GetProcAddress); the codec images keep importing kernel32 (and msvfw32).
+# (GetProcAddress); codec images import kernel32, ntdll's diagnostic sink
+# and, for avifil32, msvfw32.
 BOUND = {'gdi32.dll': ('StretchDIBits', 'SetStretchBltMode'),
          'user32.dll': ('RegisterClassA', 'CreateWindowExA', 'DestroyWindow',
                         'DefWindowProcA', 'SendMessageA', 'GetParent', 'GetClientRect',
@@ -93,6 +94,7 @@ def build(out, base=0x72000000, flags=None):
     notices = {n: sha(ROOT/'third_party/wine'/n) for n in ('LICENSE','COPYING.LIB','AUTHORS','SOURCE-OFFER.txt','PATCHES.md')}
     interface_sha = sha(ROOT/'third_party/wine/codecs-sources.json')
     kernel = import_library(out, 'kernel32', KERNEL)
+    diagnostic = import_library(out, 'ntdll', {'w32_diag': None})
     vcm = import_library(out, 'msvfw32', VCM)
     result = []
     for module in MODULES:
@@ -115,7 +117,8 @@ def build(out, base=0x72000000, flags=None):
             for decoration in re.findall(r'\bT\s+(_[A-Za-z][\w@]*)', nm):
                 symbols[decoration[1:].split('@')[0]] = decoration
         specs = wine_audit.parse_spec((ROOT/'third_party/wine/codecs'/module/(module+'.spec')).read_text())
-        exports = []; fallback = ['#include <stdint.h>']; coverage = {}
+        exports = []; fallback = ['#include <stdint.h>',
+            '__declspec(dllimport) void w32_diag(const char *, const char *, const char *);']; coverage = {}
         for i, (export, spec) in enumerate(sorted(specs.items())):
             # Source aliases of public A/W APIs retain the same PE implementation.
             original_line = next((l for l in (ROOT/'third_party/wine/codecs'/module/(module+'.spec')).read_text().splitlines() if re.search(r'\b'+re.escape(export)+r'\s*\(', l)), '')
@@ -133,7 +136,10 @@ def build(out, base=0x72000000, flags=None):
                 count = len(args[1].split()) if args else 0
                 cc = '__attribute__((stdcall)) ' if spec['kind'] == 'stdcall' else ''
                 params = ','.join(f'uintptr_t a{n}' for n in range(count)) or 'void'
-                fallback.append(f'int32_t {cc}unsupported{i}({params})'+'{'+''.join(f'(void)a{n};' for n in range(count))+'return '+unsupported_return(module, export)+';}')
+                fallback.append(f'static volatile unsigned once{i};')
+                fallback.append(f'int32_t {cc}unsupported{i}({params})'+'{'+''.join(f'(void)a{n};' for n in range(count))+
+                    f'if(!__atomic_exchange_n(&once{i},1,__ATOMIC_RELAXED))w32_diag("stub","{name}","{export}");'+
+                    'return '+unsupported_return(module, export)+';}')
                 decoration = f'_unsupported{i}'+('@'+str(count*4) if cc else '')
                 coverage[export] = 'unsupported; clean error'
             if '@' not in decoration:
@@ -149,7 +155,7 @@ def build(out, base=0x72000000, flags=None):
         image = out/name
         run(['lld-link','/machine:x86','/dll','/noentry','/nodefaultlib','/safeseh:no',
              '/timestamp:0','/incremental:no','/base:'+hex(base),'/subsystem:windows,4.0',
-             '/osversion:4.0','/def:'+str(definition),'/out:'+str(image),*objects,res,kernel,
+             '/osversion:4.0','/def:'+str(definition),'/out:'+str(image),*objects,res,kernel,diagnostic,
              *([vcm] if module=='avifil32' else [])])
         pe = census.PE(image.read_bytes())
         # sections.c image_seed allocates header/raw backing pages; map_view

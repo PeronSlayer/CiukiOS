@@ -136,6 +136,25 @@ static void diagnostic(void *o, const char *event, const char *module, const cha
     if(!w32_strcmp(event,"debug")||!w32_strcmp(event,"dialog"))return;
     const char *base=module?module:"";
     for(const char *p=base;*p;p++)if(*p=='/'||*p=='\\')base=p+1;
+    /* The demand grammar is exact: never silently shorten a DLL/export and
+     * accidentally classify a different symbol. The kernel owns PID/TID. */
+    int demand = !w32_strcmp(event,"library") || !w32_strcmp(event,"library-miss") ||
+                 !w32_strcmp(event,"lookup") || !w32_strcmp(event,"lookup-miss") ||
+                 !w32_strcmp(event,"demand-begin");
+    if (demand) {
+        int valid = base[0] && detail && detail[0];
+        const char *tokens[] = {base, detail};
+        for (unsigned i=0; i<2 && valid; i++) {
+            unsigned n=0;
+            for (const unsigned char *p=(const void *)tokens[i]; *p; p++, n++)
+                if (!((*p>='a'&&*p<='z') || (*p>='A'&&*p<='Z') ||
+                      (*p>='0'&&*p<='9') || *p=='.' || *p=='_' || *p=='-' ||
+                      *p=='@' || *p=='?' || *p=='$' || *p==':' || *p=='#')) valid=0;
+            if (n >= (i ? 128u : 64u)) valid=0;
+        }
+        if (valid && w32_strlen(event)+w32_strlen(base)+w32_strlen(detail)+15 >= sizeof(a.payload)) valid=0;
+        if (!valid) { event="demand-overflow"; base="ntdll.dll"; detail="encoding"; }
+    }
     const char *parts[] = {event, " check=", detail, " module=", base};
     if(a.kind==3){parts[1]=" ";parts[2]=module;parts[3]="!";parts[4]=detail;}
     uint32_t at = 0;

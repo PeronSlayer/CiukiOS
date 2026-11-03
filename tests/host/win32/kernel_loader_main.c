@@ -434,6 +434,45 @@ int main(int argc, char **argv) {
     host.teb.ClientId.UniqueProcess = (void *)(uintptr_t)pid;
     host.teb.ClientId.UniqueThread = (void *)(uintptr_t)tid;
     w32_set_services(&host.services);
+    if(!w32_strcmp(argv[2],"play-demand")){
+        struct w32_loader loader;
+        w32_ldr_init(&loader,&host.services,&host.peb);w32_ldr_bind(&loader);
+        WCHAR text[64];UNICODE_STRING u;void *base=0,*address=0;
+        const char *dll="/provider.dll";
+        for(unsigned i=0;i<=w32_strlen(dll);i++)text[i]=(unsigned char)dll[i];
+        RtlInitUnicodeString(&u,text);
+        CHECK(!LdrLoadDll(0,0,&u,&base));
+        ANSI_STRING name;RtlInitAnsiString(&name,"FixtureValue");
+        for(unsigned i=0;i<20;i++)CHECK(!LdrGetProcedureAddress(base,&name,0,&address)&&address);
+        CHECK(!LdrGetProcedureAddress(base,0,7,&address)&&address);
+        CHECK(LdrGetProcedureAddress(base,0,65535,&address)==STATUS_ENTRYPOINT_NOT_FOUND&&!address);
+        RtlInitAnsiString(&name,"Optional");
+        CHECK(LdrGetProcedureAddress(base,&name,0,&address)==STATUS_ENTRYPOINT_NOT_FOUND&&!address);
+        dll="/absent.dll";
+        for(unsigned i=0;i<=w32_strlen(dll);i++)text[i]=(unsigned char)dll[i];
+        RtlInitUnicodeString(&u,text);
+        CHECK(LdrLoadDll(0,0,&u,&address)==STATUS_DLL_NOT_FOUND&&!address);
+        CHECK(!LdrUnloadDll(base));
+        w32_ldr_shutdown(&loader);host.peb.Ldr=0;
+        w32_kernel_model_finish();return 0;
+    }
+    if(!w32_strcmp(argv[2],"play-demand-overflow")||!w32_strcmp(argv[2],"play-stub-overflow")){
+        int stub=!w32_strcmp(argv[2],"play-stub-overflow");
+        host.services.diagnostic(0,"demand-begin","ntdll.dll","v1");
+        for(unsigned i=0;i<4100;i++){
+            char name[32];snprintf(name,sizeof(name),"Symbol%u",i);
+            host.services.diagnostic(0,stub?"stub":"lookup","fixture.dll",name);
+        }
+        host.services.diagnostic(0,"lookup","fixture.dll","invalid symbol");
+        w32_kernel_model_finish();return 0;
+    }
+    if(!w32_strcmp(argv[2],"play-demand-encoding")){
+        host.services.diagnostic(0,"demand-begin","ntdll.dll","v1");
+        host.services.diagnostic(0,"lookup","fixture.dll","invalid symbol");
+        char long_name[200];for(unsigned i=0;i<sizeof(long_name)-1;i++)long_name[i]='x';long_name[199]=0;
+        host.services.diagnostic(0,"lookup","fixture.dll",long_name);
+        w32_kernel_model_finish();return 0;
+    }
     if(!w32_strcmp(argv[2],"diagnostics")){
         for(unsigned i=0;i<70;i++)host.services.diagnostic(0,"stub","fixture.dll","FixtureMissing");
         host.services.diagnostic(0,"load","fixture.dll","missing-export");

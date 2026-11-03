@@ -15,7 +15,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from scripts.win32 import census, workloads
 
-RESOLUTIONS = ('implemented', 'W21 stub', 'W24 refusal', 'unresolved')
+RESOLUTIONS = ('implemented', 'W21 stub', 'W24 refusal', 'unsupported', 'unresolved')
 DIRECTIVES = {
     'ntdll': 'f5-03/f5-04/f5-05B', 'kernel32': 'f5-06/f5-20A',
     'advapi32': 'f5-07A/f5-20A', 'version': 'f5-07A/f5-20A', 'lz32': 'f5-07A/f5-20A',
@@ -24,6 +24,8 @@ DIRECTIVES = {
     'wsock32': 'f5-06 (offline)', 'dsetup': 'f5-15A', 'dsetup32': 'f5-15A',
     'mciavi32': 'f5-12B', 'msacm32': 'f5-12B', 'avifil32': 'f5-12B',
     'msvfw32': 'f5-12B',
+    'imaadp32': 'f5-12B', 'msadp32': 'f5-12B', 'msrle32': 'f5-12B',
+    'msvidc32': 'f5-12B', 'iccvid': 'f5-12B',
 }
 
 
@@ -32,11 +34,13 @@ def sha(path):
 
 
 def status(value):
+    if value.startswith('unsupported'):
+        return 'unsupported'
     if value.startswith('W21') or 'W21 stub' in value:
         return 'W21 stub'
     if value.startswith('W24'):
         return 'W24 refusal'
-    if value == 'implemented':
+    if value in ('implemented', 'constant'):
         return 'implemented'
     return 'unresolved'
 
@@ -45,6 +49,11 @@ def coverage_rows(data, dll=None):
     """Normalize the existing builders' coverage and stubs.json formats."""
     if 'dlls' in data:
         for entry in data['dlls']:
+            # Codec inventories describe real implementations and clean-error
+            # fallbacks. They are not the generated stubs.json export list.
+            if 'coverage' in entry:
+                for name, value in entry['coverage'].items():
+                    yield entry['name'].lower(), name, status(value), entry.get('directive')
             for export in entry.get('exports', []):
                 if export.get('implementation'):
                     continue  # actual PE forwarder resolves the target

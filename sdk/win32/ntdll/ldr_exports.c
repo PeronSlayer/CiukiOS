@@ -7,6 +7,7 @@
 static struct w32_loader *loader;
 void w32_ldr_bind(struct w32_loader *l) {
     loader = l;
+    if (l) w32_diag("demand-begin", "ntdll.dll", "v1");
 }
 /* Version comparisons must describe the protected provider actually selected
  * by the loader, including when no physical WINDOWS/SYSTEM copy exists. */
@@ -87,6 +88,7 @@ NTSTATUS W32API LdrLoadDll(const WCHAR *path, ULONG *flags, UNICODE_STRING *name
     if (ok)
         *base = m->pe.image;
     NTSTATUS status = ok ? 0 : result();
+    w32_diag(ok ? "library" : "library-miss", ok ? m->name : text, "load");
     RtlLeaveCriticalSection(&loader->lock);
     return status;
 }
@@ -116,20 +118,43 @@ NTSTATUS W32API LdrGetProcedureAddress(void *base, ANSI_STRING *name, ULONG ordi
                                        void **address) {
     if (address)
         *address = 0;
-    struct w32_module *m = handle(base);
-    if (!m || !address)
+    if (!loader)
         return STATUS_INVALID_PARAMETER;
+    NTSTATUS locked = RtlEnterCriticalSection(&loader->lock);
+    if (locked)
+        return locked;
+    struct w32_module *m = handle(base);
+    if (!m || !address) {
+        RtlLeaveCriticalSection(&loader->lock);
+        return STATUS_INVALID_PARAMETER;
+    }
     char text[256];
     const char *symbol = 0;
     if (name) {
-        if (name->Length >= sizeof(text) || (!name->Buffer && name->Length))
+        if (name->Length >= sizeof(text) || (!name->Buffer && name->Length)) {
+            RtlLeaveCriticalSection(&loader->lock);
             return STATUS_INVALID_PARAMETER;
+        }
         w32_copy(text, name->Buffer, name->Length);
         text[name->Length] = 0;
         symbol = text;
     }
     *address = w32_ldr_proc(loader, m, symbol, ordinal, 0xffffffffu);
-    return *address ? 0 : result();
+    NTSTATUS status = *address ? 0 : result();
+    char number[12];
+    if (!symbol) {
+        unsigned at = 0, value = ordinal;
+        char reverse[10];
+        do { reverse[at++] = (char)('0' + value % 10); value /= 10; } while (value);
+        number[0] = '#';
+        unsigned n = at;
+        while (at) { number[n - at + 1] = reverse[at - 1]; at--; }
+        number[n + 1] = 0;
+        symbol = number;
+    }
+    w32_diag(*address ? "lookup" : "lookup-miss", m->name, symbol);
+    RtlLeaveCriticalSection(&loader->lock);
+    return status;
 }
 NTSTATUS W32API LdrDisableThreadCalloutsForDll(void *base) {
     struct w32_module *m = handle(base);
