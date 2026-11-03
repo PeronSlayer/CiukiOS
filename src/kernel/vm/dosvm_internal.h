@@ -750,6 +750,7 @@ bool dosvm_fullscreen_pinned(const struct dosvm *);
 bool dosvm_fullscreen_service(void);
 #define DOSVM_FULLSCREEN_PIN_WAIT_MS 3000u
 bool dosvm_shell_idle(const struct dosvm *);
+bool dosvm_compat_rte200(struct dosvm *, struct v86_frame *);
 int dosvm_vga_fault(struct dosvm *, struct v86_frame *);
 void dosvm_vga_burst(struct dosvm *, struct v86_frame *);
 /* f3-06: a ring-3 DPMI client's access to the supervisor-only window. */

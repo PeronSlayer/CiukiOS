@@ -1401,6 +1401,36 @@ static int dosvm_deliver_irq(struct dosvm *v, struct v86_frame *f)
     return e;
 }
 
+/* fx-rte200: TP/BP7 CRT's 16-bit Delay calibration, including BP7's PM
+ * CRT. Host #DE resolution only; never a general DIV fix or a code patch.
+ * TPPATCH saturates DelayCnt on overflow. Research/signature and timing
+ * limits: docs/validation/fx-rte200.md. */
+bool dosvm_compat_rte200(struct dosvm *v, struct v86_frame *f)
+{
+    uint32_t ip = f->tf.eip, linear;
+    uint8_t code[19];
+    static const uint8_t setup[] = {0xB8, 0xE4, 0xFF, 0x99, 0xE8};
+    static const uint8_t calibration[] = {0xF7, 0xD0, 0xF7, 0xD2, 0xB9, 0x37, 0x00, 0xF7, 0xF1, 0xA3};
+    if (f->tf.vector || f->tf.err || ip < 14 || ip > 0xFFFB ||
+        (uint16_t)f->tf.ecx != 55 || (uint16_t)f->tf.edx < 55) return false;
+    if (f->tf.eflags & V86_VM) {
+        if (f->tf.cs > 0xFFFF) return false;
+        linear = (f->tf.cs << 4) + ip - 14;
+    } else {
+        struct dpmi_seg cs;
+        if (!v->dpmi.active || !dpmi_seg(v, (uint16_t)f->tf.cs, &cs) || !cs.code || cs.big ||
+            !dpmi_ptr(v, (uint16_t)f->tf.cs, ip - 14, sizeof(code), false, &linear)) return false;
+    }
+    if (dosvm_read(v, linear, code, sizeof(code)) ||
+        memcmp(code, setup, sizeof(setup)) ||
+        memcmp(code + 7, calibration, sizeof(calibration))) return false;
+    klog("[dosvm] compat rte200 %04x:%04x vm=%u gen=%u", f->tf.cs & 0xFFFF, ip,
+         v->info.key.id, v->info.key.generation);
+    f->tf.eax = (f->tf.eax & 0xFFFF0000u) | 0xFFFFu;
+    f->tf.eip = ip + 2;             /* retire DIV CX; the guest stores DelayCnt */
+    return true;
+}
+
 bool dosvm_trap(struct trap_frame *tf)
 {
     struct dosvm *v = owner(g_current);
@@ -1566,6 +1596,9 @@ bool dosvm_trap(struct trap_frame *tf)
             }
         }
         else if (tf->vector == 7) fpu_handle_nm();
+        else if (tf->vector == 0) {
+            if (!dosvm_compat_rte200(v, f)) e = v86_reflect(&v->monitor, f, 0);
+        }
         else if (tf->vector == 3 || tf->vector == 4) e = v86_reflect(&v->monitor, f, tf->vector);
         else if (tf->vector < 0x20 || tf->vector >= 0x30) e = -EFAULT;
     }

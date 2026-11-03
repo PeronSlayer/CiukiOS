@@ -1878,6 +1878,9 @@ static int pm_trap(struct dosvm *v, struct v86_frame *f, uint32_t cr2, uint32_t 
      * (a CLI, an INT, a host stub) sees the restored IF first. */
     if (!recovery_step && flags_restored(v, f, dr6) && vector == 1 && !(dr6 & (15u | (1u << 13) | (1u << 15)))) return 0;
     switch (vector) {
+    case 0:
+        if (dosvm_compat_rte200(v, f)) return 0;
+        return dpmi_exception(v, f, 0, f->tf.err);
     case 13:
         if ((f->tf.err & 3) == 2) {
             v->perf.cause = DOSVM_COST_PM_INT;
