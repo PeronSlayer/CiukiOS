@@ -30561,6 +30561,1216 @@
     }
    ],
    "note": "fx-acc-selftest: initial host ceiling within existing suite budget; derive TCG timing from this run BEGIN/END and SUMMARY records (docs/validation/acc-selftest.md)"
+  },
+  {
+   "kind": "acceptance",
+   "probe": "acceptance",
+   "profile": "qemu-t23",
+   "expected": {
+    "evidence_kind": "acceptance"
+   },
+   "id": "acc-indexed-ddraw-320",
+   "item": 2,
+   "title": "Authored DirectDraw 320x200x8: palette cycle, keyed blit/flip, ten loss/Restore/re-upload focus round trips and desktop input",
+   "timeout": 900,
+   "forbid": [
+    "^\\[user \\d+\\] \\[dd8\\] FAIL ",
+    "^\\[user \\d+\\] \\[desktop\\] notify icon=error "
+   ],
+   "steps": [
+    {
+     "template": "boot",
+     "prefix": "b1",
+     "check": "boot",
+     "settle": 10
+    },
+    {
+     "name": "desktop-before",
+     "screen": {
+      "geometry": [
+       1024,
+       768
+      ],
+      "desktop": true
+     },
+     "actions": [
+      {
+       "mouse": {
+        "dx": 1000,
+        "dy": 700
+       }
+      }
+     ]
+    },
+    {
+     "name": "run-open",
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ],
+     "settle": 1
+    },
+    {
+     "name": "run-command",
+     "actions": [
+      {
+       "text": "C:\\System\\Win32\\Fixtures\\indexed-ddraw.exe --320"
+      },
+      {
+       "keys": "ret"
+      }
+     ]
+    },
+    {
+     "name": "start",
+     "timeout": 60,
+     "wait": "^\\[win32\\] start pid=(?P<dd8_pid>\\d+) exe=\\S*[Ii][Nn][Dd][Ee][Xx][Ee][Dd]-[Dd][Dd][Rr][Aa][Ww]\\.[Ee][Xx][Ee] "
+    },
+    {
+     "name": "initial",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] initial round=0$",
+     "settle": 1,
+     "screen": {
+      "desktop": false,
+      "indexed_ddraw": {
+       "width": 320,
+       "height": 200,
+       "cycled": false
+      }
+     }
+    },
+    {
+     "name": "cycle-key",
+     "actions": [
+      {
+       "keys": "spc"
+      }
+     ]
+    },
+    {
+     "name": "cycled",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] cycled round=0$",
+     "settle": 1,
+     "screen": {
+      "desktop": false,
+      "indexed_ddraw": {
+       "width": 320,
+       "height": 200,
+       "cycled": true
+      }
+     }
+    },
+    {
+     "name": "leave-1",
+     "actions": [
+      {
+       "keys": "alt+tab"
+      }
+     ]
+    },
+    {
+     "name": "lost-1",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] lost round=1$",
+     "timeout": 30,
+     "settle": 1,
+     "screen": {
+      "geometry": [
+       1024,
+       768
+      ],
+      "desktop": true
+     }
+    },
+    {
+     "name": "return-1",
+     "actions": [
+      {
+       "keys": "alt+tab"
+      }
+     ]
+    },
+    {
+     "name": "restored-1",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] restored round=1$",
+     "timeout": 30,
+     "settle": 1,
+     "screen": {
+      "desktop": false,
+      "indexed_ddraw": {
+       "width": 320,
+       "height": 200,
+       "cycled": true
+      }
+     }
+    },
+    {
+     "name": "leave-2",
+     "actions": [
+      {
+       "keys": "alt+tab"
+      }
+     ]
+    },
+    {
+     "name": "lost-2",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] lost round=2$",
+     "timeout": 30,
+     "settle": 1,
+     "screen": {
+      "geometry": [
+       1024,
+       768
+      ],
+      "desktop": true
+     }
+    },
+    {
+     "name": "return-2",
+     "actions": [
+      {
+       "keys": "alt+tab"
+      }
+     ]
+    },
+    {
+     "name": "restored-2",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] restored round=2$",
+     "timeout": 30,
+     "settle": 1,
+     "screen": {
+      "desktop": false,
+      "indexed_ddraw": {
+       "width": 320,
+       "height": 200,
+       "cycled": true
+      }
+     }
+    },
+    {
+     "name": "leave-3",
+     "actions": [
+      {
+       "keys": "alt+tab"
+      }
+     ]
+    },
+    {
+     "name": "lost-3",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] lost round=3$",
+     "timeout": 30,
+     "settle": 1,
+     "screen": {
+      "geometry": [
+       1024,
+       768
+      ],
+      "desktop": true
+     }
+    },
+    {
+     "name": "return-3",
+     "actions": [
+      {
+       "keys": "alt+tab"
+      }
+     ]
+    },
+    {
+     "name": "restored-3",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] restored round=3$",
+     "timeout": 30,
+     "settle": 1,
+     "screen": {
+      "desktop": false,
+      "indexed_ddraw": {
+       "width": 320,
+       "height": 200,
+       "cycled": true
+      }
+     }
+    },
+    {
+     "name": "leave-4",
+     "actions": [
+      {
+       "keys": "alt+tab"
+      }
+     ]
+    },
+    {
+     "name": "lost-4",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] lost round=4$",
+     "timeout": 30,
+     "settle": 1,
+     "screen": {
+      "geometry": [
+       1024,
+       768
+      ],
+      "desktop": true
+     }
+    },
+    {
+     "name": "return-4",
+     "actions": [
+      {
+       "keys": "alt+tab"
+      }
+     ]
+    },
+    {
+     "name": "restored-4",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] restored round=4$",
+     "timeout": 30,
+     "settle": 1,
+     "screen": {
+      "desktop": false,
+      "indexed_ddraw": {
+       "width": 320,
+       "height": 200,
+       "cycled": true
+      }
+     }
+    },
+    {
+     "name": "leave-5",
+     "actions": [
+      {
+       "keys": "alt+tab"
+      }
+     ]
+    },
+    {
+     "name": "lost-5",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] lost round=5$",
+     "timeout": 30,
+     "settle": 1,
+     "screen": {
+      "geometry": [
+       1024,
+       768
+      ],
+      "desktop": true
+     }
+    },
+    {
+     "name": "return-5",
+     "actions": [
+      {
+       "keys": "alt+tab"
+      }
+     ]
+    },
+    {
+     "name": "restored-5",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] restored round=5$",
+     "timeout": 30,
+     "settle": 1,
+     "screen": {
+      "desktop": false,
+      "indexed_ddraw": {
+       "width": 320,
+       "height": 200,
+       "cycled": true
+      }
+     }
+    },
+    {
+     "name": "leave-6",
+     "actions": [
+      {
+       "keys": "alt+tab"
+      }
+     ]
+    },
+    {
+     "name": "lost-6",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] lost round=6$",
+     "timeout": 30,
+     "settle": 1,
+     "screen": {
+      "geometry": [
+       1024,
+       768
+      ],
+      "desktop": true
+     }
+    },
+    {
+     "name": "return-6",
+     "actions": [
+      {
+       "keys": "alt+tab"
+      }
+     ]
+    },
+    {
+     "name": "restored-6",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] restored round=6$",
+     "timeout": 30,
+     "settle": 1,
+     "screen": {
+      "desktop": false,
+      "indexed_ddraw": {
+       "width": 320,
+       "height": 200,
+       "cycled": true
+      }
+     }
+    },
+    {
+     "name": "leave-7",
+     "actions": [
+      {
+       "keys": "alt+tab"
+      }
+     ]
+    },
+    {
+     "name": "lost-7",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] lost round=7$",
+     "timeout": 30,
+     "settle": 1,
+     "screen": {
+      "geometry": [
+       1024,
+       768
+      ],
+      "desktop": true
+     }
+    },
+    {
+     "name": "return-7",
+     "actions": [
+      {
+       "keys": "alt+tab"
+      }
+     ]
+    },
+    {
+     "name": "restored-7",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] restored round=7$",
+     "timeout": 30,
+     "settle": 1,
+     "screen": {
+      "desktop": false,
+      "indexed_ddraw": {
+       "width": 320,
+       "height": 200,
+       "cycled": true
+      }
+     }
+    },
+    {
+     "name": "leave-8",
+     "actions": [
+      {
+       "keys": "alt+tab"
+      }
+     ]
+    },
+    {
+     "name": "lost-8",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] lost round=8$",
+     "timeout": 30,
+     "settle": 1,
+     "screen": {
+      "geometry": [
+       1024,
+       768
+      ],
+      "desktop": true
+     }
+    },
+    {
+     "name": "return-8",
+     "actions": [
+      {
+       "keys": "alt+tab"
+      }
+     ]
+    },
+    {
+     "name": "restored-8",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] restored round=8$",
+     "timeout": 30,
+     "settle": 1,
+     "screen": {
+      "desktop": false,
+      "indexed_ddraw": {
+       "width": 320,
+       "height": 200,
+       "cycled": true
+      }
+     }
+    },
+    {
+     "name": "leave-9",
+     "actions": [
+      {
+       "keys": "alt+tab"
+      }
+     ]
+    },
+    {
+     "name": "lost-9",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] lost round=9$",
+     "timeout": 30,
+     "settle": 1,
+     "screen": {
+      "geometry": [
+       1024,
+       768
+      ],
+      "desktop": true
+     }
+    },
+    {
+     "name": "return-9",
+     "actions": [
+      {
+       "keys": "alt+tab"
+      }
+     ]
+    },
+    {
+     "name": "restored-9",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] restored round=9$",
+     "timeout": 30,
+     "settle": 1,
+     "screen": {
+      "desktop": false,
+      "indexed_ddraw": {
+       "width": 320,
+       "height": 200,
+       "cycled": true
+      }
+     }
+    },
+    {
+     "name": "leave-10",
+     "actions": [
+      {
+       "keys": "alt+tab"
+      }
+     ]
+    },
+    {
+     "name": "lost-10",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] lost round=10$",
+     "timeout": 30,
+     "settle": 1,
+     "screen": {
+      "geometry": [
+       1024,
+       768
+      ],
+      "desktop": true
+     }
+    },
+    {
+     "name": "return-10",
+     "actions": [
+      {
+       "keys": "alt+tab"
+      }
+     ]
+    },
+    {
+     "name": "restored-10",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] restored round=10$",
+     "timeout": 30,
+     "settle": 1,
+     "screen": {
+      "desktop": false,
+      "indexed_ddraw": {
+       "width": 320,
+       "height": 200,
+       "cycled": true
+      }
+     }
+    },
+    {
+     "name": "quit",
+     "actions": [
+      {
+       "keys": "esc"
+      }
+     ]
+    },
+    {
+     "name": "done",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] done round=10$",
+     "timeout": 30
+    },
+    {
+     "name": "exit",
+     "wait": "^\\[win32\\] exit pid=<<dd8_pid>> code=00000000(?: |$)",
+     "timeout": 30,
+     "settle": 2,
+     "screen": {
+      "geometry": [
+       1024,
+       768
+      ],
+      "desktop": true
+     }
+    },
+    {
+     "name": "input-open",
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ]
+    },
+    {
+     "name": "input-command",
+     "settle": 1,
+     "actions": [
+      {
+       "text": "C:\\WINDOWS\\CDPLAYER.EXE"
+      },
+      {
+       "keys": "ret"
+      }
+     ]
+    },
+    {
+     "name": "input-start",
+     "wait": "^\\[win32\\] start pid=(?P<input_pid>\\d+) exe=\\S*[Cc][Dd][Pp][Ll][Aa][Yy][Ee][Rr]\\.[Ee][Xx][Ee] ",
+     "timeout": 60
+    },
+    {
+     "name": "input-window",
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=<<input_pid>> window=\\d+ titled=1 internal=0 app=\\S+$",
+     "timeout": 30,
+     "actions": [
+      {
+       "keys": "alt+f4"
+      }
+     ]
+    },
+    {
+     "name": "input-exit",
+     "wait": "^\\[win32\\] exit pid=<<input_pid>> code=00000000(?: |$)",
+     "timeout": 30,
+     "settle": 2,
+     "screen": {
+      "geometry": [
+       1024,
+       768
+      ],
+      "desktop": true
+     }
+    }
+   ]
+  },
+  {
+   "kind": "acceptance",
+   "probe": "acceptance",
+   "profile": "qemu-t23",
+   "expected": {
+    "evidence_kind": "acceptance"
+   },
+   "id": "acc-indexed-ddraw-640",
+   "item": 2,
+   "title": "Authored DirectDraw 640x480x8: palette cycle, keyed blit/flip, ten loss/Restore/re-upload focus round trips and desktop input",
+   "timeout": 900,
+   "forbid": [
+    "^\\[user \\d+\\] \\[dd8\\] FAIL ",
+    "^\\[user \\d+\\] \\[desktop\\] notify icon=error "
+   ],
+   "steps": [
+    {
+     "template": "boot",
+     "prefix": "b1",
+     "check": "boot",
+     "settle": 10
+    },
+    {
+     "name": "desktop-before",
+     "screen": {
+      "geometry": [
+       1024,
+       768
+      ],
+      "desktop": true
+     },
+     "actions": [
+      {
+       "mouse": {
+        "dx": 1000,
+        "dy": 700
+       }
+      }
+     ]
+    },
+    {
+     "name": "run-open",
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ],
+     "settle": 1
+    },
+    {
+     "name": "run-command",
+     "actions": [
+      {
+       "text": "C:\\System\\Win32\\Fixtures\\indexed-ddraw.exe --640"
+      },
+      {
+       "keys": "ret"
+      }
+     ]
+    },
+    {
+     "name": "start",
+     "timeout": 60,
+     "wait": "^\\[win32\\] start pid=(?P<dd8_pid>\\d+) exe=\\S*[Ii][Nn][Dd][Ee][Xx][Ee][Dd]-[Dd][Dd][Rr][Aa][Ww]\\.[Ee][Xx][Ee] "
+    },
+    {
+     "name": "initial",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] initial round=0$",
+     "settle": 1,
+     "screen": {
+      "desktop": false,
+      "indexed_ddraw": {
+       "width": 640,
+       "height": 480,
+       "cycled": false
+      }
+     }
+    },
+    {
+     "name": "cycle-key",
+     "actions": [
+      {
+       "keys": "spc"
+      }
+     ]
+    },
+    {
+     "name": "cycled",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] cycled round=0$",
+     "settle": 1,
+     "screen": {
+      "desktop": false,
+      "indexed_ddraw": {
+       "width": 640,
+       "height": 480,
+       "cycled": true
+      }
+     }
+    },
+    {
+     "name": "leave-1",
+     "actions": [
+      {
+       "keys": "alt+tab"
+      }
+     ]
+    },
+    {
+     "name": "lost-1",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] lost round=1$",
+     "timeout": 30,
+     "settle": 1,
+     "screen": {
+      "geometry": [
+       1024,
+       768
+      ],
+      "desktop": true
+     }
+    },
+    {
+     "name": "return-1",
+     "actions": [
+      {
+       "keys": "alt+tab"
+      }
+     ]
+    },
+    {
+     "name": "restored-1",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] restored round=1$",
+     "timeout": 30,
+     "settle": 1,
+     "screen": {
+      "desktop": false,
+      "indexed_ddraw": {
+       "width": 640,
+       "height": 480,
+       "cycled": true
+      }
+     }
+    },
+    {
+     "name": "leave-2",
+     "actions": [
+      {
+       "keys": "alt+tab"
+      }
+     ]
+    },
+    {
+     "name": "lost-2",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] lost round=2$",
+     "timeout": 30,
+     "settle": 1,
+     "screen": {
+      "geometry": [
+       1024,
+       768
+      ],
+      "desktop": true
+     }
+    },
+    {
+     "name": "return-2",
+     "actions": [
+      {
+       "keys": "alt+tab"
+      }
+     ]
+    },
+    {
+     "name": "restored-2",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] restored round=2$",
+     "timeout": 30,
+     "settle": 1,
+     "screen": {
+      "desktop": false,
+      "indexed_ddraw": {
+       "width": 640,
+       "height": 480,
+       "cycled": true
+      }
+     }
+    },
+    {
+     "name": "leave-3",
+     "actions": [
+      {
+       "keys": "alt+tab"
+      }
+     ]
+    },
+    {
+     "name": "lost-3",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] lost round=3$",
+     "timeout": 30,
+     "settle": 1,
+     "screen": {
+      "geometry": [
+       1024,
+       768
+      ],
+      "desktop": true
+     }
+    },
+    {
+     "name": "return-3",
+     "actions": [
+      {
+       "keys": "alt+tab"
+      }
+     ]
+    },
+    {
+     "name": "restored-3",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] restored round=3$",
+     "timeout": 30,
+     "settle": 1,
+     "screen": {
+      "desktop": false,
+      "indexed_ddraw": {
+       "width": 640,
+       "height": 480,
+       "cycled": true
+      }
+     }
+    },
+    {
+     "name": "leave-4",
+     "actions": [
+      {
+       "keys": "alt+tab"
+      }
+     ]
+    },
+    {
+     "name": "lost-4",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] lost round=4$",
+     "timeout": 30,
+     "settle": 1,
+     "screen": {
+      "geometry": [
+       1024,
+       768
+      ],
+      "desktop": true
+     }
+    },
+    {
+     "name": "return-4",
+     "actions": [
+      {
+       "keys": "alt+tab"
+      }
+     ]
+    },
+    {
+     "name": "restored-4",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] restored round=4$",
+     "timeout": 30,
+     "settle": 1,
+     "screen": {
+      "desktop": false,
+      "indexed_ddraw": {
+       "width": 640,
+       "height": 480,
+       "cycled": true
+      }
+     }
+    },
+    {
+     "name": "leave-5",
+     "actions": [
+      {
+       "keys": "alt+tab"
+      }
+     ]
+    },
+    {
+     "name": "lost-5",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] lost round=5$",
+     "timeout": 30,
+     "settle": 1,
+     "screen": {
+      "geometry": [
+       1024,
+       768
+      ],
+      "desktop": true
+     }
+    },
+    {
+     "name": "return-5",
+     "actions": [
+      {
+       "keys": "alt+tab"
+      }
+     ]
+    },
+    {
+     "name": "restored-5",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] restored round=5$",
+     "timeout": 30,
+     "settle": 1,
+     "screen": {
+      "desktop": false,
+      "indexed_ddraw": {
+       "width": 640,
+       "height": 480,
+       "cycled": true
+      }
+     }
+    },
+    {
+     "name": "leave-6",
+     "actions": [
+      {
+       "keys": "alt+tab"
+      }
+     ]
+    },
+    {
+     "name": "lost-6",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] lost round=6$",
+     "timeout": 30,
+     "settle": 1,
+     "screen": {
+      "geometry": [
+       1024,
+       768
+      ],
+      "desktop": true
+     }
+    },
+    {
+     "name": "return-6",
+     "actions": [
+      {
+       "keys": "alt+tab"
+      }
+     ]
+    },
+    {
+     "name": "restored-6",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] restored round=6$",
+     "timeout": 30,
+     "settle": 1,
+     "screen": {
+      "desktop": false,
+      "indexed_ddraw": {
+       "width": 640,
+       "height": 480,
+       "cycled": true
+      }
+     }
+    },
+    {
+     "name": "leave-7",
+     "actions": [
+      {
+       "keys": "alt+tab"
+      }
+     ]
+    },
+    {
+     "name": "lost-7",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] lost round=7$",
+     "timeout": 30,
+     "settle": 1,
+     "screen": {
+      "geometry": [
+       1024,
+       768
+      ],
+      "desktop": true
+     }
+    },
+    {
+     "name": "return-7",
+     "actions": [
+      {
+       "keys": "alt+tab"
+      }
+     ]
+    },
+    {
+     "name": "restored-7",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] restored round=7$",
+     "timeout": 30,
+     "settle": 1,
+     "screen": {
+      "desktop": false,
+      "indexed_ddraw": {
+       "width": 640,
+       "height": 480,
+       "cycled": true
+      }
+     }
+    },
+    {
+     "name": "leave-8",
+     "actions": [
+      {
+       "keys": "alt+tab"
+      }
+     ]
+    },
+    {
+     "name": "lost-8",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] lost round=8$",
+     "timeout": 30,
+     "settle": 1,
+     "screen": {
+      "geometry": [
+       1024,
+       768
+      ],
+      "desktop": true
+     }
+    },
+    {
+     "name": "return-8",
+     "actions": [
+      {
+       "keys": "alt+tab"
+      }
+     ]
+    },
+    {
+     "name": "restored-8",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] restored round=8$",
+     "timeout": 30,
+     "settle": 1,
+     "screen": {
+      "desktop": false,
+      "indexed_ddraw": {
+       "width": 640,
+       "height": 480,
+       "cycled": true
+      }
+     }
+    },
+    {
+     "name": "leave-9",
+     "actions": [
+      {
+       "keys": "alt+tab"
+      }
+     ]
+    },
+    {
+     "name": "lost-9",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] lost round=9$",
+     "timeout": 30,
+     "settle": 1,
+     "screen": {
+      "geometry": [
+       1024,
+       768
+      ],
+      "desktop": true
+     }
+    },
+    {
+     "name": "return-9",
+     "actions": [
+      {
+       "keys": "alt+tab"
+      }
+     ]
+    },
+    {
+     "name": "restored-9",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] restored round=9$",
+     "timeout": 30,
+     "settle": 1,
+     "screen": {
+      "desktop": false,
+      "indexed_ddraw": {
+       "width": 640,
+       "height": 480,
+       "cycled": true
+      }
+     }
+    },
+    {
+     "name": "leave-10",
+     "actions": [
+      {
+       "keys": "alt+tab"
+      }
+     ]
+    },
+    {
+     "name": "lost-10",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] lost round=10$",
+     "timeout": 30,
+     "settle": 1,
+     "screen": {
+      "geometry": [
+       1024,
+       768
+      ],
+      "desktop": true
+     }
+    },
+    {
+     "name": "return-10",
+     "actions": [
+      {
+       "keys": "alt+tab"
+      }
+     ]
+    },
+    {
+     "name": "restored-10",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] restored round=10$",
+     "timeout": 30,
+     "settle": 1,
+     "screen": {
+      "desktop": false,
+      "indexed_ddraw": {
+       "width": 640,
+       "height": 480,
+       "cycled": true
+      }
+     }
+    },
+    {
+     "name": "quit",
+     "actions": [
+      {
+       "keys": "esc"
+      }
+     ]
+    },
+    {
+     "name": "done",
+     "wait": "^\\[user \\d+\\] \\[dd8\\] done round=10$",
+     "timeout": 30
+    },
+    {
+     "name": "exit",
+     "wait": "^\\[win32\\] exit pid=<<dd8_pid>> code=00000000(?: |$)",
+     "timeout": 30,
+     "settle": 2,
+     "screen": {
+      "geometry": [
+       1024,
+       768
+      ],
+      "desktop": true
+     }
+    },
+    {
+     "name": "input-open",
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ]
+    },
+    {
+     "name": "input-command",
+     "settle": 1,
+     "actions": [
+      {
+       "text": "C:\\WINDOWS\\CDPLAYER.EXE"
+      },
+      {
+       "keys": "ret"
+      }
+     ]
+    },
+    {
+     "name": "input-start",
+     "wait": "^\\[win32\\] start pid=(?P<input_pid>\\d+) exe=\\S*[Cc][Dd][Pp][Ll][Aa][Yy][Ee][Rr]\\.[Ee][Xx][Ee] ",
+     "timeout": 60
+    },
+    {
+     "name": "input-window",
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=<<input_pid>> window=\\d+ titled=1 internal=0 app=\\S+$",
+     "timeout": 30,
+     "actions": [
+      {
+       "keys": "alt+f4"
+      }
+     ]
+    },
+    {
+     "name": "input-exit",
+     "wait": "^\\[win32\\] exit pid=<<input_pid>> code=00000000(?: |$)",
+     "timeout": 30,
+     "settle": 2,
+     "screen": {
+      "geometry": [
+       1024,
+       768
+      ],
+      "desktop": true
+     }
+    }
+   ]
   }
  ]
 }

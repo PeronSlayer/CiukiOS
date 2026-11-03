@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include "../../../win32/ddraw/scene.h"
 extern long host_allocations, host_bytes, host_fail_after;
 void host_canaries(void);
 int host_replay(const uint8_t *, DWORD, struct dd_lease *);
@@ -63,6 +64,9 @@ static BOOL benchmark_enabled;
 static DD *release_window_surface, *release_window_device;
 static uint8_t benchmark_sink[640 * 480];
 static struct dd_lease current;
+static BOOL indexed_capture;
+static DWORD indexed_palette[256];
+static uint8_t indexed_pixels[640*480*3];
 static DWORD budget = 4 * 1024 * 1024;
 static uint32_t digest(const void *data, DWORD bytes) {
   const uint8_t *p = data;
@@ -102,6 +106,16 @@ static DDRESULT frame(const struct dd_lease *l, const struct w32_dib *d) {
   assert(l->active && l->token == current.token &&
          l->generation == current.generation);
   frame_count++;
+  if (indexed_capture) {
+    assert(d->bpp==8 && d->width<=640 && d->height<=480);
+    for (DWORD y=0;y<d->height;y++) for (DWORD x=0;x<d->width;x++) {
+      DWORD c=indexed_palette[d->bits[y*d->pitch+x]];
+      DWORD at=(y*d->width+x)*3;
+      indexed_pixels[at]=(uint8_t)(c>>16);
+      indexed_pixels[at+1]=(uint8_t)(c>>8);
+      indexed_pixels[at+2]=(uint8_t)c;
+    }
+  }
   if (capture_enabled) {
     assert(d->width==640 && d->height==480);
     for (unsigned y=0;y<480;y++) for(unsigned x=0;x<640;x++)
@@ -120,6 +134,7 @@ static DDRESULT palette(const struct dd_lease *l, DWORD first, DWORD count,
                         const DWORD *colors) {
   assert(l->active && first + count <= 256 && colors);
   palette_count++;
+  if (indexed_capture) memcpy(indexed_palette+first,colors,count*sizeof(*colors));
   return 0;
 }
 static DDRESULT gamma(const struct dd_lease *l, const DDGAMMA *g) {
@@ -786,10 +801,59 @@ static void clipboard_capture(void) {
   desk_clip_destroy(desk);free(desk);capture_enabled=0;RELEASE(back);RELEASE(p);clean(d);
   puts("PASS fx-keys2 exclusive DirectDraw Flip -> Print Screen/Alt+Print Screen -> system CF_DIB exact pixels, unpresented back buffer and repeat isolation");
 }
+static void indexed_save(const char *folder,DWORD generation,DWORD width,DWORD height,DWORD stage) {
+  char path[1024];
+  snprintf(path,sizeof(path),"%s/indexed-%u-%u-%u.rgb",folder,generation,width,stage);
+  FILE *f=fopen(path,"wb"); assert(f);
+  assert(fwrite(indexed_pixels,3,width*height,f)==width*height);
+  assert(fclose(f)==0);
+}
+static void indexed(const char *folder,const char *recording_path) {
+  const DWORD generations[]={1,2,4,7};
+  indexed_capture=1;
+  for (unsigned g=0;g<4;g++) for (unsigned large=0;large<2;large++) {
+    DWORD width=large?640:320,height=large?480:200;
+    struct dd8_scene s;
+    assert(dd8_open(&s,1,width,height,generations[g])==0);
+    indexed_save(folder,generations[g],width,height,0);
+    now+=DD_SLOT_NS;
+    DWORD frames=frame_count,palettes=palette_count;
+    assert(dd8_cycle(&s,1)==0);
+    assert(frame_count>frames && palette_count>palettes);
+    indexed_save(folder,generations[g],width,height,1);
+    long allocations=host_allocations,bytes=host_bytes;
+    DWORD surface_bytes=w32_ddraw_surface_bytes();
+    FILE *recording=fopen(recording_path,"rb"); assert(recording);
+    for (DWORD i=0;i<10;i++) {
+      uint8_t wire[88];
+      assert(fread(wire,1,88,recording)==88 && host_replay(wire,88,&current));
+      current.width=width;current.height=height;current.pitch=width;
+      frames=frame_count;palettes=palette_count;
+      assert(dd8_loss(&s)==0);
+      assert(frame_count==frames && palette_count==palettes);
+      assert(fread(wire,1,88,recording)==88 && host_replay(wire,88,&current));
+      current.width=width;current.height=height;current.pitch=width;
+      /* A regrant alone never makes a lost surface usable. */
+      assert(DD8_LOST(s.primary)==DDERR_SURFACELOST);
+      now+=DD_SLOT_NS;
+      assert(dd8_restore(&s)==0);
+      indexed_save(folder,generations[g],width,height,i+2);
+      assert(host_allocations==allocations && host_bytes==bytes && w32_ddraw_surface_bytes()==surface_bytes);
+      host_canaries();
+    }
+    assert(fgetc(recording)==EOF && fclose(recording)==0);
+    assert(dd8_close(&s)==0);
+    w32_ddraw_process_exit(); w32_gdi_process_exit();
+    assert(host_allocations==0 && host_bytes==0 && w32_ddraw_surface_bytes()==0);
+  }
+  indexed_capture=0;
+  puts("PASS indexed generations=1,2,4,7 sizes=320x200,640x480 rounds=80 allocation_baseline=0");
+}
 int main(int argc, char **argv) {
   assert(argc >= 2);
   w32_ddraw_set_backend(&backend);
-  if (!strcmp(argv[1], "clipboard")) clipboard_capture();
+  if (!strcmp(argv[1], "indexed")) { assert(argc==4); indexed(argv[2],argv[3]); }
+  else if (!strcmp(argv[1], "clipboard")) clipboard_capture();
   else if (!strcmp(argv[1], "games")) {
     assert(argc == 3);
     game_scenes(argv[2]);
