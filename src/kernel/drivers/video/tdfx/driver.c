@@ -10,6 +10,7 @@
  * CiukiOS resource, marker, probe and validation glue; no Haiku OS host.
  * SPDX-License-Identifier: MIT
  */
+#include "../accel_recovery.h"
 #include <ciuki/kernel.h>
 #include <ciuki/mm.h>
 #include <ciuki/mtrr.h>
@@ -151,7 +152,10 @@ static int release_access(void)
 }
 static int runtime_stop(void *ctx)
 {
-    int err=tdfx3d_owner_stop(&engine);
+    int err=engine.io.read ? engine.ops.sync(ctx) : engine.cpu_safe ? 0 : -EIO;
+    if (err) { blocked=true; tdfx_engine_quarantine(&engine,"stop_unproved"); return err; }
+    if (engine.io.read && engine.ops.cursor_off) err=engine.ops.cursor_off(ctx);
+    if (!err) err=tdfx3d_owner_stop(&engine);
     if (!err) err=engine_stop ? engine_stop(ctx) : engine.cpu_safe ? 0 : -EIO;
     if (!err) err=release_access();
     if (err) { blocked=true; tdfx_engine_quarantine(&engine,"stop_failed"); }
@@ -307,6 +311,26 @@ static int attempt_end(struct vfs *vfs)
 }
 static int attempt_failed(struct vfs *vfs)
 { (void)vfs; authorized=false; blocked=true; return 0; /* retain committed marker */ }
+/* Only a shared-3D-owner charge earns a bounded fresh production activation.
+ * fbdev calls recover only after our stop has proved idle and released access. */
+static unsigned recoveries;
+static bool recoverable(const char *trigger,const char **why)
+{
+    (void)trigger;
+    return accel_recovery_allowed(engine.quarantined,engine.reason,"3d_fault",
+        blocked,recoveries,why);
+}
+static int recover(const char **why)
+{
+    if (!recoverable("mode_change",why)) return -EPERM;
+    if (!engine.cpu_safe || engine.io.read || register_claim>=0 || cursor_claim>=0) {
+        *why="unproven_stop"; return -EIO;
+    }
+    recoveries++;
+    engine.quarantined=false; engine.active=false; engine.reason=0;
+    *why="render3d_fault";
+    return 0;
+}
 static bool summary(bool *ready,bool *used,const char **reason)
 {
     *ready=engine.active && !engine.quarantined; *used=false;
@@ -340,6 +364,6 @@ const struct display_driver tdfx_driver={
     .match_count=ARRAY_SIZE(matches),.framebuffer_bar=1,
     .probe=probe,.eligible=eligible,.start=start,.fallback=fallback,
     .attempt_begin=attempt_begin,.attempt_end=attempt_end,.attempt_failed=attempt_failed,
-    .desktop_presented=tdfx3d_desktop_presented,.record=record,.quarantine=quarantine,.summary=summary,.snapshot=snapshot,
+    .desktop_presented=tdfx3d_desktop_presented,.record=record,.quarantine=quarantine,.recoverable=recoverable,.recover=recover,.summary=summary,.snapshot=snapshot,
     .cursor_test=tdfx_cursor_check
 };

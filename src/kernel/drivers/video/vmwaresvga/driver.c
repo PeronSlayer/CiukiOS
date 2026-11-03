@@ -2,6 +2,7 @@
  * No X.Org, QEMU or VirtualBox implementation code imported.
  * Origin and decisions: docs/design/vmware-svga.md.
  * SPDX-License-Identifier: GPL-2.0-only */
+#include "../accel_recovery.h"
 #include "engine.h"
 #include <ciuki/mm.h>
 #include <ciuki/mtrr.h>
@@ -96,11 +97,14 @@ static int release_resources(void)
 static int runtime_stop(void *ctx)
 {
     struct vmsvga_engine *s=ctx;
+    if (s->cpu_safe && !ports.fifo && claims[0]<0 && claims[1]<0) return 0;
+    int hidden=s->ops.cursor_off ? s->ops.cursor_off(s) : 0;
+    int idle=s->ops.sync(s);
+    if (idle || hidden) { s->cpu_safe=false; return idle ? idle : hidden; }
     /* The 3D owner closes its consumer and host context before the FIFO
      * mapping or registers can be revoked. */
     int stopped=vmsvga3d_owner_stop(s);
     if (stopped) return stopped;
-    if (s->cpu_safe && !ports.fifo && claims[0]<0 && claims[1]<0) return 0;
     /* Core stop is intentionally called once here: ops->stop is the single
      * authority, including mode transitions and failed-marker cleanup. */
     if (s->cursor) {
@@ -256,6 +260,26 @@ failure:
 }
 static void quarantine(const char *why)
 { blocked=true; vmsvga_engine_quarantine(&engine,why); }
+/* Only a shared-3D-owner charge earns a bounded fresh production activation.
+ * fbdev calls recover only after our stop has proved idle and released access. */
+static unsigned recoveries;
+static bool recoverable(const char *trigger,const char **why)
+{
+    (void)trigger;
+    return accel_recovery_allowed(engine.quarantined,engine.reason,"render3d_fault",
+        blocked,recoveries,why);
+}
+static int recover(const char **why)
+{
+    if (!recoverable("mode_change",why)) return -EPERM;
+    if (!engine.cpu_safe || ports.fifo || engine.pending || claims[0]>=0 || claims[1]>=0) {
+        *why="unproven_stop"; return -EIO;
+    }
+    recoveries++;
+    engine.quarantined=false; engine.active=false; engine.reason=0;
+    *why="render3d_fault";
+    return 0;
+}
 static bool summary(bool *ready,bool *used,const char **why)
 { *ready=engine.active && !engine.quarantined; *used=!!(engine.fills+engine.copies); *why=engine.reason; return true; }
 static void snapshot(struct ciuki_accel_info *out)
@@ -286,5 +310,5 @@ const struct display_driver vmwaresvga_driver={
     .id="vmwaresvga",.attempt_files={MARKER,MARKER_3D},.name="VMware SVGA II",.matches=matches,.match_count=1,.framebuffer_bar=1,
     .probe=probe,.eligible=eligible,.start=start,.fallback=fallback,
     .attempt_begin=attempt_begin,.attempt_end=attempt_end,.attempt_failed=attempt_failed,
-    .desktop_presented=vmsvga3d_desktop_presented,.record=record,.quarantine=quarantine,.summary=summary,.snapshot=snapshot,.cursor_test=cursor_test
+    .desktop_presented=vmsvga3d_desktop_presented,.record=record,.quarantine=quarantine,.recoverable=recoverable,.recover=recover,.summary=summary,.snapshot=snapshot,.cursor_test=cursor_test
 };

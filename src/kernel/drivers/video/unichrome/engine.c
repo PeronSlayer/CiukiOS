@@ -51,6 +51,14 @@ static int hide(struct uc_engine *e)
     cursor=rd(e,UC_CURSOR);
     return cursor==UINT32_MAX || (cursor&1u) ? -EIO : 0;
 }
+static int cursor_off(void *ctx)
+{
+    struct uc_engine *e=ctx;
+    if (!valid(e)) { e->cpu_safe=false; return -EIO; }
+    int err=hide(e);
+    if (err) e->cpu_safe=false;
+    return err;
+}
 void uc_engine_quarantine(struct uc_engine *e, const char *reason)
 {
     e->quarantined=true; e->active=false; e->verified_write=false;
@@ -250,7 +258,7 @@ int uc_engine_init(struct uc_engine *e, const struct fb_device *fb, const struct
     *e=(struct uc_engine){.io=*io,.fb=fb,.generation=fb->generation,.reason="pending"};
     e->ops=(struct accel_ops){.ctx=e,.sync=sync_engine,.copy_rect=copy,.fill_rect=fill,
         .cursor_set=cursor_set,.cursor_move=cursor_move,.cursor_show=cursor_show,
-        .stop=stop,.capabilities=caps,.cpu_ready=cpu_ready,.set_pause=set_pause};
+        .stop=stop,.capabilities=caps,.cpu_ready=cpu_ready,.set_pause=set_pause,.cursor_off=cursor_off};
     if (!valid(e)) return -ENODEV;
     if (!fb->present || !fb->mapped || (fb->bpp!=16 && fb->bpp!=32) ||
         !fb->width || !fb->height || fb->width>4096 || fb->height>4096 ||

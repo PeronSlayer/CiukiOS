@@ -9,6 +9,7 @@
 #include "matrox.h"
 
 #include "../render3d.h"
+#include "../accel_recovery.h"
 /* f7-25: the host-programmed trapezoid backend lives beside this adapter.
  * Weak references keep the fixtures that compile this file alone inert. */
 extern const struct render3d_backend *matrox3d_backend(void) __attribute__((weak));
@@ -177,16 +178,16 @@ static int runtime_sync(void *ctx)
 static int runtime_stop(void *ctx)
 {
     (void)ctx;
-    if (matrox3d_owner_stop) {
-        int stopped=matrox3d_owner_stop(&engine); if (stopped) return stopped;
-    }
-    engine.active=false; engine.shape=false;
     int e=registers ? matrox_engine_prove(&engine) : engine.cpu_safe ? 0 : -EIO;
     if (e) {
         if (registers) matrox_engine_quarantine(&engine,"stop_unproved");
         else { engine.quarantined=true; engine.reason="stop_unproved"; }
         blocked=true; return e;
     }
+    if (matrox3d_owner_stop) {
+        int stopped=matrox3d_owner_stop(&engine); if (stopped) return stopped;
+    }
+    engine.active=false; engine.shape=false;
     e=release_claim(&cursor_claim,cursor_generation,cursor_idle);
     if (!e) e=release_claim(&reg_claim,reg_generation,registers_idle);
     if (e) { blocked=true; reason="release_failed"; return e; }
@@ -291,6 +292,26 @@ static const struct accel_ops *start(const struct fb_device *fb,struct vfs *vfs)
     const struct matrox_io io={0,read32,write32,read8,write8,now_us,drain};
     return start_with_io(fb,vfs,&io);
 }
+/* Only a shared-3D-owner charge earns a bounded fresh production activation.
+ * fbdev calls recover only after our stop has proved idle and released access. */
+static unsigned recoveries;
+static bool recoverable(const char *trigger,const char **why)
+{
+    (void)trigger;
+    return accel_recovery_allowed(engine.quarantined,engine.reason,"render3d_fault",
+        blocked,recoveries,why);
+}
+static int recover(const char **why)
+{
+    if (!recoverable("mode_change",why)) return -EPERM;
+    if (!engine.cpu_safe || registers || reg_claim>=0 || cursor_claim>=0) {
+        *why="unproven_stop"; return -EIO;
+    }
+    recoveries++;
+    engine.quarantined=false; engine.active=false; engine.reason=0;
+    *why="render3d_fault";
+    return 0;
+}
 static bool summary(bool *ready,bool *used,const char **why)
 {
     *ready=engine.active && !engine.quarantined; *used=false;
@@ -340,5 +361,5 @@ const struct display_driver matrox_driver={
     .match_count=ARRAY_SIZE(matches),.framebuffer_bar=0,.probe=matrox_probe,.eligible=eligible,
     .start=start,.fallback=fallback,.attempt_begin=attempt_begin,.attempt_end=attempt_end,
     .attempt_failed=attempt_failed,.desktop_presented=matrox3d_desktop_presented,.record=record,.quarantine=quarantine,
-    .summary=summary,.snapshot=snapshot,.cursor_test=cursor_test
+    .recoverable=recoverable,.recover=recover,.summary=summary,.snapshot=snapshot,.cursor_test=cursor_test
 };

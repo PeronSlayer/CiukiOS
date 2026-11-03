@@ -15,6 +15,7 @@
 #include "sis3d.h"
 
 #include "../render3d.h"
+#include "../accel_recovery.h"
 static const struct render3d_family render_family = {
     .status=R3D_UNQUALIFIED, .potential_units=2, .potential_texture_size=1024,
     .backend=sis3d_backend
@@ -60,11 +61,18 @@ static uint64_t record_tick, record_operations;
 static bool record_seen, record_active, record_quarantined;
 static const char *record_reason;
 static int runtime_stop(void *);
+static int cursor_off(void *ctx)
+{
+    if (!registers) return engine.cpu_safe ? 0 : -EIO;
+    if (sis_cursor_hide(ctx)) return 0;
+    engine.cpu_safe=false;
+    return -EIO;
+}
 static const struct accel_ops ops={
     .ctx=&engine,.sync=sis_sync,.copy_rect=sis_copy,.fill_rect=sis_fill,
     .pattern_rect=sis_pattern,.cursor_set=sis_cursor_set,.cursor_move=sis_cursor_move,
     .cursor_show=sis_cursor_show,.stop=runtime_stop,.capabilities=sis_capabilities,
-    .cpu_ready=sis_cpu_ready,.set_pause=sis_pause
+    .cpu_ready=sis_cpu_ready,.set_pause=sis_pause,.cursor_off=cursor_off
 };
 static bool safe_extent(uint32_t base,uint32_t size)
 {
@@ -161,7 +169,13 @@ static void cleanup(void)
 }
 static int runtime_stop(void *ctx)
 {
-    int e=sis3d_owner_stop(ctx);
+    int e=registers ? sis_sync(ctx) : engine.cpu_safe ? 0 : -EIO;
+    bool hidden=!registers || sis_cursor_hide(ctx);
+    if (e || !hidden) {
+        engine.cpu_safe=false; sis_quarantine(ctx,"stop_unproved");
+        return e ? e : -EIO;
+    }
+    e=sis3d_owner_stop(ctx);
     if (!e) e=sis_stop(ctx);
     if (e) return e;
     /* The mode service must not enter firmware with native aliases or
@@ -321,6 +335,26 @@ static int attempt_end(struct vfs *vfs)
 static int attempt_failed(struct vfs *vfs)
 { (void)vfs; authorized=false; blocked=true; return 0; }
 static void quarantine(const char *why) { blocked=true; sis_quarantine(&engine,why); }
+/* Only a shared-3D-owner charge earns a bounded fresh production activation.
+ * fbdev calls recover only after our stop has proved idle and released access. */
+static unsigned recoveries;
+static bool recoverable(const char *trigger,const char **why)
+{
+    (void)trigger;
+    return accel_recovery_allowed(engine.quarantined,engine.reason,"render3d_fault",
+        blocked,recoveries,why);
+}
+static int recover(const char **why)
+{
+    if (!recoverable("mode_change",why)) return -EPERM;
+    if (!engine.cpu_safe || engine.configured || reg_claim>=0 || scratch_claim>=0 || port_claim>=0) {
+        *why="unproven_stop"; return -EIO;
+    }
+    recoveries++;
+    engine.quarantined=false; engine.active=false; engine.reason=0;
+    *why="render3d_fault";
+    return 0;
+}
 static bool summary(bool *ready,bool *used,const char **reason)
 { *ready=engine.active && !engine.quarantined; *used=false; *reason=engine.reason; return true; }
 static void snapshot(struct ciuki_accel_info *out)
@@ -342,7 +376,9 @@ static void record(void)
         record_reason=engine.reason; record_tick=g_ticks; record_operations=engine.operations;
     }
     cleanup();
-    if (engine.quarantined) {
+    /* A 3D charge retains the 2D access leases for a later idle-proven
+     * stop. Quarantined registry resources cannot be released/reacquired. */
+    if (engine.quarantined && (!engine.reason || strncmp(engine.reason,"render3d_fault",sizeof("render3d_fault")))) {
         if (reg_claim>=0) registry_quarantine(reg_claim,reg_gen);
         if (scratch_claim>=0) registry_quarantine(scratch_claim,scratch_gen);
         if (port_claim>=0) registry_quarantine(port_claim,port_gen);
@@ -367,6 +403,6 @@ static int cursor_test(const struct accel_ops *a,uint64_t deadline,bool (*cancel
     .render3d=family_,.id=id_,.attempt_files={"C:/system/settings/accel.cfg",marker_,three_},.name=name_,.matches=matches_,.match_count=ARRAY_SIZE(matches_),.framebuffer_bar=0, \
     .probe=probe_,.eligible=eligible,.start=start,.fallback=fallback, \
     .attempt_begin=attempt_begin,.attempt_end=attempt_end,.attempt_failed=attempt_failed, \
-    .desktop_presented=sis3d_desktop_presented,.record=record,.quarantine=quarantine,.summary=summary,.snapshot=snapshot,.cursor_test=cursor_test }
+    .desktop_presented=sis3d_desktop_presented,.record=record,.quarantine=quarantine,.recoverable=recoverable,.recover=recover,.summary=summary,.snapshot=snapshot,.cursor_test=cursor_test }
 const struct display_driver sis300_driver=SIS_DRIVER("sis300","SiS 300 / 540 / 630",matches300,probe300,"C:/system/settings/sis300.cfg",&render_family,"C:/system/settings/accel-3d-sis300-1039-%04x.cfg");
 const struct display_driver sis315_driver=SIS_DRIVER("sis315","SiS 315 / 330",matches315,probe315,"C:/system/settings/sis315.cfg",&software_family,0);

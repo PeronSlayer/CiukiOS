@@ -544,16 +544,20 @@ int uc3d_owner_stop(struct uc_engine *engine)
     /* A mode change revokes all resources; only raster evidence survives. */
     stopping=true;
     device.qualified=device.fullsize_qualified=device.perspective_qualified=false;
+    /* The idle-proven 2D stop does not collect a quarantined 3D service.
+     * Its retained claims/marker and lost generation remain unchanged. */
+    if (device.lost) {
+        if (device.consumer) device.consumer->admission=false;
+        stopping=false; return_pending=false; layout_key.valid=false;
+        return engine->cpu_safe ? 0 : -EIO;
+    }
     if (device.consumer) {
         int err=render3d_close(device.consumer);
         if (err) { stopping=false; return err; }
         device.consumer=0;
     }
     stopping=false; return_pending=false;
-    /* fx-3dquar (fx-accellost rule): a contained run-time loss keeps its
-     * claim quarantined and never blocks the stop of an idle 2D engine. */
-    if (device.lost && device.contained && engine->cpu_safe && !engine->quarantined) { layout_key.valid=false; return 0; }
-    if (device.lost || !engine->cpu_safe || engine->quarantined) { layout_key.valid=false; return -EIO; }
+    if (!engine->cpu_safe) { layout_key.valid=false; return -EIO; }
     int err=release_heap();
     if (err) layout_key.valid=false;
     return err;

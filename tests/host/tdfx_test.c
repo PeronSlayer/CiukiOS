@@ -163,7 +163,7 @@ static void launch(uint32_t cmd)
 void tdfx_host_write(void *ctx,uint32_t reg,uint32_t value)
 {
     (void)ctx; CHECK(reg<TDFX_MMIO_BYTES && reg%4==0);
-    CHECK((fake.status&31u)>0 && fake.status!=UINT32_MAX); /* never submit to full FIFO */
+    CHECK(reg==VIDEO_PROC_CONFIG || ((fake.status&31u)>0 && fake.status!=UINT32_MAX)); /* I/O control bypasses drawing FIFO */
     CHECK(fake.count<ARRAY_SIZE(fake.writes));
     fake.writes[fake.count].reg=reg; fake.writes[fake.count++].value=value;
     if ((fake.fail_hide && reg==VIDEO_PROC_CONFIG && !(value&CURSOR_ENABLE)) ||
@@ -474,6 +474,33 @@ static void lifecycle(const char *name)
     if (!strcmp(name,"diagnostic")) {
         exclusive++; CHECK(!tdfx_driver.cursor_test(live_ops,10,0,0)); exclusive--;
         CHECK(!(fake.regs[VIDEO_PROC_CONFIG/4]&CURSOR_ENABLE));
+    }
+    if (!strcmp(name,"accellost") || !strcmp(name,"accellost_busy")) {
+        struct tdfx_engine *shared=live_ops->ctx;
+        tdfx_engine_quarantine(shared,"3d_fault"); fake.regs[VIDEO_PROC_CONFIG/4]|=CURSOR_ENABLE;
+        const char *why=0;
+        if (!strcmp(name,"accellost_busy")) {
+            fake.status=0; fake.wedged=true; /* no FIFO room, even for a NOP */
+            CHECK(live_ops->stop(shared)==-ETIMEDOUT && !shared->cpu_safe && !revokes);
+            CHECK(!(fake.regs[VIDEO_PROC_CONFIG/4]&CURSOR_ENABLE) && !live_ops->capabilities(shared));
+            CHECK(tdfx_driver.fallback()==live_ops && !shared->cpu_safe);
+            CHECK(!tdfx_driver.recoverable("mode_change",&why));
+            fake.status=31; fake.wedged=false;
+            CHECK(!live_ops->stop(shared));
+        } else {
+            CHECK(!live_ops->cursor_off(shared) && !(fake.regs[VIDEO_PROC_CONFIG/4]&CURSOR_ENABLE));
+            CHECK(!live_ops->stop(shared) && revokes==2);
+            CHECK(tdfx_driver.recoverable("mode_change",&why) && !tdfx_driver.recover(&why));
+            resources[0].generation=++fb.generation;
+            CHECK(!tdfx_driver.attempt_begin(&vfs)); live_ops=tdfx_driver.start(&fb,0);
+            CHECK(live_ops && !tdfx_driver.attempt_end(&vfs) && live_ops->capabilities(live_ops->ctx)==3);
+            struct accel_cursor c={0};
+            CHECK(!live_ops->cursor_set(live_ops->ctx,&c) && !live_ops->cursor_move(live_ops->ctx,2,2));
+            CHECK(!live_ops->cursor_show(live_ops->ctx,true) && (fake.regs[VIDEO_PROC_CONFIG/4]&CURSOR_ENABLE));
+            CHECK(!live_ops->stop(live_ops->ctx));
+        }
+        puts("PASS 3dfx charged loss: idle stop/reinit, cursor off with a full FIFO, unsafe stop guarded");
+        return;
     }
     if (!strcmp(name,"stop_fault")) {
         fake.wedged=true; CHECK(live_ops->stop(live_ops->ctx)==-ETIMEDOUT && !revokes);

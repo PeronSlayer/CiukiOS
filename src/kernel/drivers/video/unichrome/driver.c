@@ -17,6 +17,7 @@
 #include "unichrome3d.h"
 
 #include "../render3d.h"
+#include "../accel_recovery.h"
 static const struct render3d_family render_family = {
     .status=R3D_UNQUALIFIED, .potential_units=2, .potential_texture_size=512,
     .backend=uc3d_backend
@@ -222,6 +223,8 @@ static int claim(uint32_t base, uint32_t bytes, const char *name, gen_t *gen)
 static int stop_adapter(void *ctx)
 {
     if (!registers && engine.cpu_safe) return 0;
+    int idle=engine.ops.sync(ctx);
+    if (idle) return idle; /* sync's fault path hides independently */
     int render_stop=uc3d_owner_stop(&engine);
     if (render_stop) return render_stop;
     int err=engine_stop(ctx);
@@ -355,6 +358,30 @@ static int attempt_end(struct vfs *vfs)
 }
 static int attempt_failed(struct vfs *vfs)
 { (void)vfs; blocked=true; marker_persisted=false; return 0; /* retain committed file */ }
+/* Only a shared-3D-owner charge earns a bounded fresh production activation.
+ * fbdev calls recover only after our stop has proved idle and released access. */
+static unsigned recoveries;
+static bool recoverable(const char *trigger,const char **why)
+{
+    (void)trigger;
+    /* The owner's failed heap release can charge the same shared engine.
+     * Keep that explicit attribution distinct from a 2D idle/lease failure. */
+    const char *cause=engine.reason && !strncmp(engine.reason,"render3d_release",sizeof("render3d_release")) ?
+        "render3d_release" : "render3d_fault";
+    return accel_recovery_allowed(engine.quarantined,engine.reason,cause,
+        blocked || marker_retained,recoveries,why);
+}
+static int recover(const char **why)
+{
+    if (!recoverable("mode_change",why)) return -EPERM;
+    if (!engine.cpu_safe || registers || engine.saved_valid || engine.transport_saved) {
+        *why="unproven_stop"; return -EIO;
+    }
+    recoveries++;
+    engine.quarantined=false; engine.active=false; engine.reason=0;
+    *why="render3d_fault";
+    return 0;
+}
 static bool summary(bool *ready, bool *used, const char **reason)
 {
     *ready=engine.active && !engine.quarantined;
@@ -407,6 +434,6 @@ const struct display_driver unichrome_driver={
         "C:/system/settings/accel-3d-unichrome-1106-%04x.cfg"},.name="VIA UniChrome / UniChrome Pro",.matches=matches,
     .match_count=ARRAY_SIZE(matches),.framebuffer_bar=0,.probe=uc_pci_supported,.eligible=eligible,
     .start=start,.fallback=fallback,.attempt_begin=attempt_begin,.attempt_end=attempt_end,
-    .attempt_failed=attempt_failed,.quarantine=quarantine,.summary=summary,.snapshot=snapshot,
+    .attempt_failed=attempt_failed,.quarantine=quarantine,.recoverable=recoverable,.recover=recover,.summary=summary,.snapshot=snapshot,
     .record=record,.desktop_presented=uc3d_desktop_presented,.check_begin=check_begin,.selftest=selftest
 };

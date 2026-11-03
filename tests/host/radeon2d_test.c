@@ -35,6 +35,12 @@
 #include "../../src/kernel/drivers/video/registry.c"
 const struct display_driver s3savage_driver={0};
 
+static bool charged3d;
+int radeon3d_owner_stop(struct radeon_engine *s)
+{
+    if (charged3d) CHECK(s->cpu_safe && s->cursor_hidden);
+    return 0;
+}
 static struct {
     uint32_t regs[RADEON_REGSIZE/4];
     uint8_t vram[65536];
@@ -281,7 +287,7 @@ static void setup(unsigned bpp)
     pci=(struct pci_func){.vendor=0x1002,.device=fixture_id,.class_code=3,.command=3,
         .bar={0xd0000008u,0,0xe0000000u}};
     pcis=1; claimed=released=revoked=0;
-    prepared=authorized=attempt_blocked=false; reg_claim=cursor_claim=-1; registers=0;
+    prepared=authorized=attempt_blocked=false; charged3d=false; recoveries=0; quarantine_block=false; reg_claim=cursor_claim=-1; registers=0;
     register_window=cursor_window=0; decision="pending";
     marker_size=commits=closes=marker_ios=destroyed=0; marker_error=0; short_write=false;
     cursor_conflict=map_failure=false;
@@ -302,7 +308,9 @@ static void setup(unsigned bpp)
 static void activate(void)
 {
     CHECK(!attempt_begin(&test_vfs)); CHECK(marker_size && authorized);
-    CHECK(start_with_io(&device,0,&io)==&engine.ops);
+    const struct accel_ops *started=start_with_io(&device,0,&io);
+    if (started!=&engine.ops) fprintf(stderr,"Radeon activation reason=%s engine=%s\n",decision,engine.reason);
+    CHECK(started==&engine.ops);
     CHECK(prepared && engine.active && engine.cpu_safe && !engine.quarantined);
     CHECK(engine.group->cache_bits==fixture_cache && engine.cache_mode==(fixture_cache ? 0x20110u : 0));
     CHECK(engine.verified==(fixture_id==0x5159 ? RADEON_RECT : RADEON_RECT | RADEON_PATTERN | RADEON_WRITE));
@@ -703,10 +711,43 @@ static void subgroup_gates(void)
     CHECK(engine.quarantined && !engine.cpu_safe && !released);
     end_draw();
 }
+static void charged_loss(void)
+{
+    setup(32); activate(); charged3d=true;
+    claim_draw();
+    model.regs[CRTC_GEN_CNTL/4]|=CRTC_CUR_EN;
+    radeon_engine_quarantine(&engine,"render3d_fault");
+    CHECK(!engine.ops.capabilities(&engine));
+    /* Also resolve an owed hide through the desktop's post-loss hook. */
+    model.regs[CRTC_GEN_CNTL/4]|=CRTC_CUR_EN;
+    CHECK(!engine.ops.cursor_off(&engine) && !(model.regs[CRTC_GEN_CNTL/4]&CRTC_CUR_EN));
+    CHECK(!engine.ops.stop(&engine) && !registers && released==claimed);
+    end_draw(); acceleration=0;
+    const char *why=0;
+    CHECK(recoverable("mode_change",&why) && !recover(&why));
+    accel_blocked=quarantine_block=false; /* fbdev clears these after recover */
+    accel_initializing=true;
+    resources[0].generation=++device.generation; /* desktop after full screen */
+    activate(); CHECK(engine.ops.capabilities(&engine)==3 && !engine.quarantined);
+    claim_draw();
+    struct accel_cursor c={.mask={0xc0000000u},.image={0x40000000u}};
+    CHECK(!engine.ops.cursor_set(&engine,&c) && !engine.ops.cursor_move(&engine,2,2));
+    CHECK(!engine.ops.cursor_show(&engine,true) && (model.regs[CRTC_GEN_CNTL/4]&CRTC_CUR_EN));
+    end_draw(); stop();
+    setup(32); activate(); charged3d=true; claim_draw();
+    radeon_engine_quarantine(&engine,"render3d_fault");
+    model.regs[CRTC_GEN_CNTL/4]|=CRTC_CUR_EN; model.busy=true;
+    CHECK(engine.ops.stop(&engine)==-ETIMEDOUT && !engine.cpu_safe && !released);
+    CHECK(!(model.regs[CRTC_GEN_CNTL/4]&CRTC_CUR_EN) && registers);
+    CHECK(fallback()==&engine.ops && !engine.cpu_safe);
+    CHECK(!recoverable("mode_change",&why));
+    model.busy=false; end_draw(); stop();
+    puts("PASS Radeon charged loss: idle stop, cursor off, production reactivation; busy stop guarded");
+}
 int main(void)
 {
     setbuf(stdout,0);
-    goldens(); cursors(); faults(); refusals();
+    goldens(); cursors(); faults(); refusals(); charged_loss();
     setup(32);
     struct radeon_engine temporary;
     struct fb_device large=device; large.height=1024; large.size=large.height*large.pitch;

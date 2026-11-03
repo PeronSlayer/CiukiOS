@@ -127,7 +127,7 @@ const struct fb_device *fbdev_get(void) { return &framebuffer; }
 bool fbdev_cpu_ready(void) { return engine.cpu_safe; }
 unsigned fbdev_native_capabilities(void) { return engine.ops.capabilities ? engine.ops.capabilities(&engine) : 0; }
 int fbdev_accel_probe(const struct fb_device *fb,int (*fn)(void *),void *ctx)
-{ CHECK(fb==&framebuffer && registers && !commands); probes++; return fn(ctx); }
+{ CHECK(fb==&framebuffer && registers && (!commands || probes)); probes++; return fn(ctx); }
 void framebuffer_write_drain(void) { drains++; }
 uint64_t ktime_cycles(void) { return test_now++; }
 void klog(const char *fmt,...) { CHECK(fmt); logs++; }
@@ -193,7 +193,7 @@ static void reset(unsigned bpp)
     test_now=0; time_step=1; g_ticks=0; g_cpu_tsc=false; g_tsc_per_ms=0;
     registers=0; register_window=scratch_window=0; scratch_mapping=0;
     register_claim=scratch_claim=-1; engine_stop=0;
-    blocked=marker_persisted=marker_retained=false; decision=software_reason="pending"; bound=0; owner=0;
+    blocked=marker_persisted=marker_retained=false; recoveries=0; decision=software_reason="pending"; bound=0; owner=0;
     memset(native_count,0,sizeof(native_count)); memset(software_count,0,sizeof(software_count));
     marker_size=legacy_size=file_writes=commits=closes=truncates=0;
     stat_failure=open_failure=short_write=commit_failure=close_failure=false;
@@ -523,12 +523,36 @@ static void test_unqualified_fallback(void)
     CHECK(!render3d_close(&service) && !service.ram_bytes && writes==before);
     puts("unichrome: actual family nomination, zero hardware caps, AUTO scalar completion, required-hardware refusal/no MMIO PASS");
 }
+static void charged_loss(void)
+{
+    const char *why=0;
+    const struct accel_ops *a;
+    const char *causes[]={"render3d_fault","render3d_release"};
+    for (unsigned i=0;i<ARRAY_SIZE(causes);i++) {
+        reset(32); CHECK(!attempt_begin(&vfs)); a=start(&framebuffer,0);
+        CHECK(a && !attempt_end(&vfs)); uc_engine_quarantine(&engine,causes[i]); regs[UC_CURSOR/4]|=1;
+        CHECK(!a->cursor_off(&engine) && !(regs[UC_CURSOR/4]&1));
+        CHECK(!a->stop(&engine) && !registers && !engine.saved_valid && !engine.transport_saved);
+        CHECK(recoverable("mode_change",&why) && !recover(&why));
+        resources[0].generation=++framebuffer.generation;
+        CHECK(!attempt_begin(&vfs)); a=start(&framebuffer,0);
+        CHECK(a && !attempt_end(&vfs) && a->capabilities(&engine)==1);
+        CHECK(a->cursor_show(&engine,true)==-EOPNOTSUPP); /* existing software pointer */
+        CHECK(!a->stop(&engine));
+    }
+    reset(32); CHECK(!attempt_begin(&vfs)); a=start(&framebuffer,0); CHECK(a && !attempt_end(&vfs));
+    uc_engine_quarantine(&engine,"render3d_fault"); regs[UC_CURSOR/4]|=1; stalled=true;
+    CHECK(a->stop(&engine)==-ETIMEDOUT && !engine.cpu_safe && registers && !revokes);
+    CHECK(!(regs[UC_CURSOR/4]&1) && fallback()==&engine.ops && !recoverable("mode_change",&why));
+    stalled=false; CHECK(!a->stop(&engine));
+    puts("PASS UniChrome 3D draw/release charges: idle stop, cursor off, production drawing reactivation; busy stop guarded");
+}
 int main(void)
 {
     CHECK(unichrome_driver.render3d->status==R3D_UNQUALIFIED);
     CHECK(unichrome_driver.render3d->backend==uc3d_backend);
     test_unqualified_fallback();
-    test_commands(); test_faults(); test_refusal_and_registry(); test_runtime(); test_markers();
+    test_commands(); test_faults(); test_refusal_and_registry(); test_runtime(); test_markers(); charged_loss();
     puts("unichrome: register traces, software goldens, ownership, markers, quarantine PASS");
     return 0;
 }

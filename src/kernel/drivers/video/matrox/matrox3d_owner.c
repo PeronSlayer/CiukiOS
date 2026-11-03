@@ -99,15 +99,19 @@ int matrox3d_owner_stop(struct matrox_engine *engine)
     if (device.engine!=engine) return 0;
     /* Called under presenter before its 2D mappings/lease can be revoked. */
     device.qualified=device.fullsize_qualified=device.perspective_qualified=false;
+    /* A lost service and its scratch remain quarantined for the boot.
+     * The caller has just proved 2D idle; a charged loss is safe to stop too.
+     * Closing a quarantined service returns EIO and retains its allocations. */
+    if (device.lost) {
+        if (device.consumer) device.consumer->admission=false;
+        return engine->cpu_safe ? 0 : -EIO;
+    }
     if (device.consumer) {
         int e=render3d_close(device.consumer);
         if (e) return e;
         device.consumer=0;
     }
-    /* fx-3dquar (fx-accellost rule): a contained run-time loss keeps its
-     * claims quarantined and never blocks the stop of an idle 2D engine. */
-    if (device.lost && device.contained && !engine->quarantined && engine->cpu_safe) return 0;
-    if (device.lost || engine->quarantined || !engine->cpu_safe) return -EIO;
+    if (!engine->cpu_safe) return -EIO;
     int e=release_claims();
     if (!e) device.lost=true; /* old generation cannot be reattached */
     return e;

@@ -100,17 +100,17 @@ int vmsvga3d_owner_stop(struct vmsvga_engine *engine)
     if (device.engine!=engine) return 0;
     if (claim<0 && !device.consumer && !device.context_live) return 0;
     device.qualified=device.fullsize_qualified=device.perspective_qualified=false;
-    /* fx-3dquar (fx-accellost rule): a contained run-time loss keeps its
-     * claim quarantined and never blocks the stop of an idle 2D engine. */
-    if (device.lost && device.contained && !engine->quarantined && engine->cpu_safe) {
-        if (device.consumer) { render3d_device_lost(device.consumer); (void)render3d_close(device.consumer); }
-        return 0;
+    /* A drained FIFO cannot execute more commands from the lost context.
+     * Keep its context, service and scratch quarantined, as on Savage. */
+    if (device.lost) {
+        if (device.consumer) device.consumer->admission=false;
+        return engine->cpu_safe && !engine->pending ? 0 : -EIO;
     }
-    if (device.lost || engine->quarantined || !engine->cpu_safe) {
-        /* Mark the consumer lost before close can collect its shadows. */
+    if (engine->quarantined || !engine->cpu_safe) {
+        /* An independent 2D fault also loses 3D, retaining its shadows. */
         if (device.consumer) {
             render3d_device_lost(device.consumer);
-            (void)render3d_close(device.consumer);
+            device.consumer->admission=false;
         }
         else vmsvga3d_backend()->quarantine(&device);
         return -EIO;

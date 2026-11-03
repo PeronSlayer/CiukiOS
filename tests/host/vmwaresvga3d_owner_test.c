@@ -197,6 +197,8 @@ int main(int argc,char **argv)
             assert(render3d_create_context(consumer,7,R3D_AUTO,&context)==-ENODEV);
             assert(render3d_close(consumer)==-EIO && consumer->ram_bytes==charged);
             assert(vmsvga3d_owner_attach(consumer,&h,42)==-ENODEV);
+            assert(!M.engine.ops.sync(&M.engine) && !vmsvga3d_owner_stop(&M.engine));
+            assert(!released3 && M.context && consumer->ram_bytes==charged && M.engine.quarantined);
             /* Test process teardown after the modeled device is abandoned. */
             free(shadow); free(consumer->contexts[0].resources);
             free(consumer);
