@@ -1,6 +1,7 @@
 /* Consumed PCM and callbacks through the real WinMM worker. LGPL-2.1-or-later */
 #include "../../../sdk/win32/audio/audio.h"
 #include "../win32_core/fixture.h"
+#include "dsound_com.h"
 extern uint32_t W32API waveOutOpen(uintptr_t *,uint32_t,const struct wa_format *,uintptr_t,uintptr_t,uint32_t);
 extern uint32_t W32API waveOutPrepareHeader(uintptr_t,struct wa_header *,uint32_t);
 extern uint32_t W32API waveOutUnprepareHeader(uintptr_t,struct wa_header *,uint32_t);
@@ -49,5 +50,6 @@ void W32API entry(void)
     CHECK(0,!waveOutReset(wave));
     CHECK(0,!waveOutUnprepareHeader(wave,&header,sizeof(header)));
     CHECK(0,!waveOutClose(wave));CHECK(0,!waveOutClose(other));
+    CHECK(0,probe_dsound_com(1)==0);
     fixture_finish();
 }

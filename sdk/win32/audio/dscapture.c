@@ -21,7 +21,7 @@ struct dc_com {
 };
 struct dc_device {
   struct dc_com com;
-  uint32_t refs, version8;
+  uint32_t refs, version8, initialized;
 };
 struct dc_buffer {
   struct dc_com com, notify;
@@ -43,6 +43,7 @@ struct dc_desc {
 static const void *const dc_device_vt[], *const dc_buffer_vt[],
                                              *const dc_notify_vt[];
 static struct dc_buffer *dc_active;
+static uint32_t dc_devices;
 static const struct dc_guid dc_unknown = {
     0, 0, 0, {0xc0, 0, 0, 0, 0, 0, 0, 0x46}};
 static const struct dc_guid dc_capture = {
@@ -120,8 +121,10 @@ static uint32_t W32API dc_release(struct dc_com *c) {
   if (c->kind == 1) {
     struct dc_device *d = c->owner;
     r = --d->refs;
-    if (!r)
+    if (!r) {
+      dc_devices--;
       wa_free(d);
+    }
   } else {
     struct dc_buffer *b = c->owner;
     r = --b->refs;
@@ -164,6 +167,8 @@ static int32_t W32API dc_create_buffer(struct dc_com *c,
   if (!out)
     return DC_INVALID;
   *out = 0;
+  if (!((struct dc_device *)c->owner)->initialized)
+    return (int32_t)0x887800aa;
   if (outer)
     return (int32_t)0x80040110;
   if (!d ||
@@ -212,6 +217,8 @@ static int32_t W32API dc_create_buffer(struct dc_com *c,
   return 0;
 }
 static int32_t W32API dc_caps(struct dc_com *c, uint32_t *p) {
+  if (c->kind == 1 && !((struct dc_device *)c->owner)->initialized)
+    return (int32_t)0x887800aa;
   if (!p || p[0] != 16)
     return DC_INVALID;
   CiukiAudioLock();
@@ -228,9 +235,36 @@ static int32_t W32API dc_caps(struct dc_com *c, uint32_t *p) {
   return 0;
 }
 static int32_t W32API dc_initialize(struct dc_com *c, const void *id) {
-  (void)c;
-  (void)id;
-  return (int32_t)0x88780082;
+  struct dc_device *d = c->owner;
+  CiukiAudioLock();
+  int initialized = d->initialized;
+  CiukiAudioUnlock();
+  if (initialized)
+    return (int32_t)0x88780082;
+  static const struct dc_guid zero = {0};
+  static const struct dc_guid default_capture = {
+      0xdef00001, 0x9c6d, 0x47ed,
+      {0xaa, 0xf1, 0x4d, 0xda, 0x8f, 0x2b, 0x5c, 3}};
+  static const struct dc_guid default_voice = {
+      0xdef00003, 0x9c6d, 0x47ed,
+      {0xaa, 0xf1, 0x4d, 0xda, 0x8f, 0x2b, 0x5c, 3}};
+  if (id && !dc_equal(id, &zero) && !dc_equal(id, &default_capture) &&
+      !dc_equal(id, &default_voice))
+    return DC_DRIVER;
+  struct ciuki_audio_capture caps;
+  int fd = dc_open(&caps);
+  if (fd < 0)
+    return dc_error(fd);
+  dc_close(fd);
+  uint32_t error;
+  if (!CiukiAudioAcquire(0, &error))
+    return error == WA_ALLOCATED ? DC_ALLOCATED : DC_DRIVER;
+  CiukiAudioLock();
+  int32_t r = d->initialized ? (int32_t)0x88780082 : 0;
+  if (!r)
+    d->initialized = 1;
+  CiukiAudioUnlock();
+  return r;
 }
 static int32_t W32API dc_buffer_initialize(struct dc_com *c, void *device,
                                            const void *desc) {
@@ -394,35 +428,17 @@ static const void *const dc_buffer_vt[] = {
     DC_V(dc_object),   DC_V(dc_fx_status)};
 static const void *const dc_notify_vt[] = {
     DC_V(dc_query), DC_V(dc_add), DC_V(dc_release), DC_V(dc_notifications)};
-int32_t W32API CiukiCaptureCreate(const void *id, void **out, void *outer,
-                                  uint32_t version8) {
+/* Internal WinMM/DSOUND bridge, not a public SDK interface. */
+uint32_t W32API CiukiCaptureCount(void) {
+  CiukiAudioLock();
+  uint32_t n = dc_devices;
+  CiukiAudioUnlock();
+  return n;
+}
+static int32_t dc_allocate_device(void **out, uint32_t version8) {
   if (!out)
     return DC_INVALID;
   *out = 0;
-  if (outer)
-    return (int32_t)0x80040110;
-  static const struct dc_guid zero = {0};
-  static const struct dc_guid default_capture = {
-      0xdef00001,
-      0x9c6d,
-      0x47ed,
-      {0xaa, 0xf1, 0x4d, 0xda, 0x8f, 0x2b, 0x5c, 3}};
-  static const struct dc_guid default_voice = {
-      0xdef00003,
-      0x9c6d,
-      0x47ed,
-      {0xaa, 0xf1, 0x4d, 0xda, 0x8f, 0x2b, 0x5c, 3}};
-  if (id && !dc_equal(id, &zero) && !dc_equal(id, &default_capture) &&
-      !dc_equal(id, &default_voice))
-    return DC_DRIVER;
-  struct ciuki_audio_capture caps;
-  int fd = dc_open(&caps);
-  if (fd < 0)
-    return DC_DRIVER;
-  dc_close(fd);
-  uint32_t error;
-  if (!CiukiAudioAcquire(0, &error))
-    return error == WA_ALLOCATED ? DC_ALLOCATED : DC_DRIVER;
   CiukiAudioLock();
   struct dc_device *d = wa_alloc(sizeof(*d));
   if (!d) {
@@ -432,9 +448,42 @@ int32_t W32API CiukiCaptureCreate(const void *id, void **out, void *outer,
   d->com = (struct dc_com){dc_device_vt, d, 1};
   d->refs = 1;
   d->version8 = version8;
+  dc_devices++;
   *out = &d->com;
   CiukiAudioUnlock();
   return 0;
+}
+int32_t W32API CiukiCaptureObject(const void *id, void **out, uint32_t version8) {
+  if (!out)
+    return DC_INVALID;
+  *out = 0;
+  if (!id)
+    return DC_INVALID;
+  struct dc_com *object;
+  int32_t r = dc_allocate_device((void **)&object, version8);
+  if (!r) {
+    r = dc_query(object, id, out);
+    dc_release(object);
+  }
+  return r;
+}
+int32_t W32API CiukiCaptureCreate(const void *id, void **out, void *outer,
+                                  uint32_t version8) {
+  if (!out)
+    return DC_INVALID;
+  *out = 0;
+  if (outer)
+    return (int32_t)0x80040110;
+  struct dc_com *object;
+  int32_t r = dc_allocate_device((void **)&object, version8);
+  if (!r) {
+    r = dc_initialize(object, id);
+    if (r)
+      dc_release(object);
+    else
+      *out = object;
+  }
+  return r;
 }
 int32_t W32API CiukiCaptureEnumerate(void *callback, void *context,
                                      uint32_t wide) {

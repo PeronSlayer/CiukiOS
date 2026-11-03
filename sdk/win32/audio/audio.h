@@ -157,6 +157,9 @@ void wa_wave_route(uintptr_t, unsigned);
 void wa_input_tick(void);
 int wa_capture_native(uint32_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
 void wa_capture_tick(void);
+/* Private bridge for uninitialized COM objects and unload accounting. */
+int32_t W32API CiukiCaptureObject(const void *, void **, uint32_t);
+uint32_t W32API CiukiCaptureCount(void);
 int32_t W32API CiukiCaptureCreate(const void *, void **, void *, uint32_t);
 int32_t W32API CiukiCaptureEnumerate(void *, void *, uint32_t);
 #endif

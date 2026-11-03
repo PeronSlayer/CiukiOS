@@ -9,6 +9,8 @@
 #define DSERR_CONTROLUNAVAIL ((int32_t)0x8878001e)
 #define DSERR_NODRIVER ((int32_t)0x88780078)
 #define E_NOINTERFACE ((int32_t)0x80004002)
+#define DSERR_UNINITIALIZED ((int32_t)0x887800aa)
+#define DSERR_ALREADYINITIALIZED ((int32_t)0x88780082)
 #define E_OUTOFMEMORY ((int32_t)0x8007000e)
 struct guid {
   uint32_t a;
@@ -39,7 +41,7 @@ struct listener {
 };
 struct device {
   struct com com, listener;
-  uint32_t refs, coop, speakers;
+  uint32_t refs, coop, speakers, version8;
   uintptr_t hwnd;
   struct wa_engine *engine;
   struct listener live, deferred;
@@ -68,6 +70,7 @@ static const void *const listener_vt[];
 static const void *const ks_vt[];
 
 static struct buffer *buffers[WA_SOURCES];
+static uint32_t live_devices, factory_refs, server_locks;
 static const struct guid iid_unknown = {
     0, 0, 0, {0xc0, 0, 0, 0, 0, 0, 0, 0x46}};
 static const struct guid iid_ds = {
@@ -114,8 +117,10 @@ static uint32_t API release(struct com *c) {
   if (c->kind == 1 || c->kind == 2) {
     struct device *d = dev(c);
     r = --d->refs;
-    if (!r)
+    if (!r) {
+      live_devices--;
       wa_free(d);
+    }
   } else {
     struct buffer *b = buf(c);
     r = --b->refs;
@@ -141,7 +146,8 @@ static int32_t API query(struct com *c, const struct guid *id, void **out) {
     return DSERR_INVALIDPARAM;
   if (c->kind <= 2) {
     struct device *d = dev(c);
-    if (equal(id, &iid_unknown) || equal(id, &iid_ds) || equal(id, &iid_ds8))
+    if (equal(id, &iid_unknown) || equal(id, &iid_ds) ||
+        (d->version8 && equal(id, &iid_ds8)))
       *out = &d->com;
   } else {
     struct buffer *b = buf(c);
@@ -285,6 +291,8 @@ static int32_t allocate_buffer(struct com *c, const struct desc *a,
   if (!out)
     return DSERR_INVALIDPARAM;
   *out = 0;
+  if (!dev(c)->engine)
+    return DSERR_UNINITIALIZED;
   if (!a || a->size < 20 || outer)
     return DSERR_INVALIDPARAM;
   struct device *d = dev(c);
@@ -379,6 +387,8 @@ static int32_t API create_buffer(struct com *c, const struct desc *a,
 }
 static int32_t API duplicate(struct com *c, struct com *original,
                              struct com **out) {
+  if (!dev(c)->engine)
+    return DSERR_UNINITIALIZED;
   if (!out || !original || original->vt != buffer_vt)
     return DSERR_INVALIDPARAM;
   struct buffer *a = buf(original);
@@ -405,6 +415,8 @@ static int32_t API duplicate(struct com *c, struct com *original,
   return 0;
 }
 static int32_t API cooperative(struct com *c, void *hwnd, uint32_t level) {
+  if (!dev(c)->engine)
+    return DSERR_UNINITIALIZED;
   if (level < 1 || level > 4)
     return DSERR_INVALIDPARAM;
   dev(c)->coop = level;
@@ -412,6 +424,8 @@ static int32_t API cooperative(struct com *c, void *hwnd, uint32_t level) {
   return 0;
 }
 static int32_t API ds_caps(struct com *c, uint32_t *p) {
+  if (!dev(c)->engine)
+    return DSERR_UNINITIALIZED;
   (void)c;
   if (!p || p[0] < 96)
     return DSERR_INVALIDPARAM;
@@ -425,25 +439,54 @@ static int32_t API ds_caps(struct com *c, uint32_t *p) {
   return 0;
 }
 static int32_t API compact(struct com *c) {
+  if (!dev(c)->engine)
+    return DSERR_UNINITIALIZED;
   (void)c;
   return 0;
 }
 static int32_t API get_speaker(struct com *c, uint32_t *p) {
+  if (!dev(c)->engine)
+    return DSERR_UNINITIALIZED;
   if (!p)
     return DSERR_INVALIDPARAM;
   *p = dev(c)->speakers;
   return 0;
 }
 static int32_t API set_speaker(struct com *c, uint32_t n) {
+  if (!dev(c)->engine)
+    return DSERR_UNINITIALIZED;
   dev(c)->speakers = n;
   return 0;
 }
 static int32_t API ds_initialize(struct com *c, const struct guid *g) {
-  (void)c;
-  (void)g;
-  return 0;
+  static const struct guid zero = {0};
+  static const struct guid playback = {
+      0xdef00000, 0x9c6d, 0x47ed, {0xaa, 0xf1, 0x4d, 0xda, 0x8f, 0x2b, 0x5c, 3}};
+  static const struct guid voice = {
+      0xdef00002, 0x9c6d, 0x47ed, {0xaa, 0xf1, 0x4d, 0xda, 0x8f, 0x2b, 0x5c, 3}};
+  struct device *d = dev(c);
+  CiukiAudioLock();
+  int initialized = d->engine != 0;
+  CiukiAudioUnlock();
+  if (initialized)
+    return DSERR_ALREADYINITIALIZED;
+  if (g && !equal(g, &zero) && !equal(g, &playback) && !equal(g, &voice))
+    return DSERR_NODRIVER;
+  /* Acquire outside the audio lock: it may take the loader lock. */
+  uint32_t error;
+  struct wa_engine *e = CiukiAudioAcquire(44100, &error);
+  if (!e)
+    return error == WA_ALLOCATED ? DSERR_ALLOCATED : DSERR_NODRIVER;
+  CiukiAudioLock();
+  int32_t r = d->engine ? DSERR_ALREADYINITIALIZED : 0;
+  if (!r)
+    d->engine = e;
+  CiukiAudioUnlock();
+  return r;
 }
 static int32_t API certify(struct com *c, uint32_t *p) {
+  if (!dev(c)->engine)
+    return DSERR_UNINITIALIZED;
   (void)c;
   if (!p)
     return DSERR_INVALIDPARAM;
@@ -1015,16 +1058,8 @@ static const void *const listener_vt[] = {V(query),
                                           V(commit)};
 static const void *const ks_vt[] = {V(query),  V(add),    V(release),
                                     V(ks_get), V(ks_set), V(ks_support)};
-int32_t API DirectSoundCreate(const struct guid *id, struct com **out,
-                              void *outer) {
-  (void)id;
-  if (!out || outer)
-    return DSERR_INVALIDPARAM;
+static int32_t device_object(uint32_t version8, struct com **out) {
   *out = 0;
-  uint32_t error;
-  struct wa_engine *e = CiukiAudioAcquire(44100, &error);
-  if (!e)
-    return error == 4 ? DSERR_ALLOCATED : DSERR_NODRIVER;
   CiukiAudioLock();
   struct device *d = wa_alloc(sizeof(*d));
   if (!d) {
@@ -1034,21 +1069,44 @@ int32_t API DirectSoundCreate(const struct guid *id, struct com **out,
   d->com = (struct com){device_vt, d, 1};
   d->listener = (struct com){listener_vt, d, 2};
   d->refs = 1;
+  d->version8 = version8;
   d->coop = 1;
   d->speakers = 4;
-  d->engine = e;
   d->live.size = sizeof(d->live);
   d->live.distance = d->live.rolloff = d->live.doppler = 1;
   d->live.front.z = 1;
   d->live.top.y = 1;
   d->deferred = d->live;
+  live_devices++;
   *out = &d->com;
   CiukiAudioUnlock();
   return 0;
 }
+static int32_t create_initialized(const struct guid *id, struct com **out,
+                                  void *outer, uint32_t version8) {
+  if (!out)
+    return DSERR_INVALIDPARAM;
+  *out = 0;
+  if (outer)
+    return DSERR_INVALIDPARAM;
+  struct com *object;
+  int32_t r = device_object(version8, &object);
+  if (!r) {
+    r = ds_initialize(object, id);
+    if (r)
+      release(object);
+    else
+      *out = object;
+  }
+  return r;
+}
+int32_t API DirectSoundCreate(const struct guid *id, struct com **out,
+                              void *outer) {
+  return create_initialized(id, out, outer, 0);
+}
 int32_t API DirectSoundCreate8(const struct guid *id, struct com **out,
                                void *outer) {
-  return DirectSoundCreate(id, out, outer);
+  return create_initialized(id, out, outer, 1);
 }
 int32_t API DirectSoundEnumerateA(int(API *callback)(const struct guid *,
                                                      const char *, const char *,
@@ -1084,4 +1142,102 @@ int32_t API DirectSoundCaptureEnumerateA(void *callback, void *context) {
 }
 int32_t API DirectSoundCaptureEnumerateW(void *callback, void *context) {
   return CiukiCaptureEnumerate(callback, context, 1);
+}
+
+/* Static factories have real external reference and LockServer accounting. */
+struct ds_factory {
+  const void *const *vt;
+  struct guid clsid;
+  uint32_t capture, version8, refs;
+};
+static const struct guid iid_factory = {
+    1, 0, 0, {0xc0, 0, 0, 0, 0, 0, 0, 0x46}};
+static uint32_t API factory_add(struct ds_factory *f) {
+  CiukiAudioLock();
+  factory_refs++;
+  uint32_t n = ++f->refs;
+  CiukiAudioUnlock();
+  return n;
+}
+static uint32_t API factory_release(struct ds_factory *f) {
+  CiukiAudioLock();
+  if (f->refs) {
+    f->refs--;
+    factory_refs--;
+  }
+  uint32_t n = f->refs;
+  CiukiAudioUnlock();
+  return n;
+}
+static int32_t API factory_query(struct ds_factory *f, const struct guid *id,
+                                 void **out) {
+  if (!out)
+    return (int32_t)0x80004003;
+  *out = 0;
+  if (!equal(id, &iid_unknown) && !equal(id, &iid_factory))
+    return E_NOINTERFACE;
+  *out = f;
+  factory_add(f);
+  return 0;
+}
+static int32_t API factory_create(struct ds_factory *f, void *outer,
+                                  const struct guid *id, void **out) {
+  if (!out)
+    return DSERR_INVALIDPARAM;
+  *out = 0;
+  if (outer)
+    return (int32_t)0x80040110;
+  if (!id)
+    return DSERR_INVALIDPARAM;
+  if (f->capture)
+    return CiukiCaptureObject(id, out, f->version8);
+  struct com *object = 0;
+  int32_t r = device_object(f->version8, &object);
+  if (r)
+    return r;
+  r = query(object, id, out);
+  release(object);
+  return r;
+}
+static int32_t API factory_lock(struct ds_factory *f, int lock) {
+  (void)f;
+  CiukiAudioLock();
+  if (lock)
+    server_locks++;
+  else if (server_locks)
+    server_locks--;
+  CiukiAudioUnlock();
+  return 0;
+}
+static const void *const factory_vt[] = {
+    V(factory_query), V(factory_add), V(factory_release),
+    V(factory_create), V(factory_lock)};
+static struct ds_factory factories[] = {
+    {factory_vt, {0x47d4d946, 0x62e8, 0x11cf,
+                 {0x93, 0xbc, 0x44, 0x45, 0x53, 0x54, 0, 0}}, 0, 0, 0},
+    {factory_vt, {0x3901cc3f, 0x84b5, 0x4fa4,
+                 {0xba, 0x35, 0xaa, 0x81, 0x72, 0xb8, 0xa0, 0x9b}}, 0, 1, 0},
+    {factory_vt, {0xb0210780, 0x89cd, 0x11d0,
+                 {0xaf, 8, 0, 0xa0, 0xc9, 0x25, 0xcd, 0x16}}, 1, 0, 0},
+    {factory_vt, {0xe4bcac13, 0x7f99, 0x4908,
+                 {0x9a, 0x8e, 0x74, 0xe3, 0xbf, 0x24, 0xb6, 0xe1}}, 1, 1, 0}};
+int32_t API DllGetClassObject(const struct guid *clsid, const struct guid *id,
+                              void **out) {
+  if (!out)
+    return DSERR_INVALIDPARAM;
+  *out = 0;
+  if (!clsid || !id)
+    return DSERR_INVALIDPARAM;
+  if (!equal(id, &iid_factory) && !equal(id, &iid_unknown))
+    return E_NOINTERFACE;
+  for (unsigned i = 0; i < sizeof(factories) / sizeof(*factories); i++)
+    if (equal(clsid, &factories[i].clsid))
+      return factory_query(&factories[i], id, out);
+  return (int32_t)0x80040111;
+}
+int32_t API DllCanUnloadNow(void) {
+  CiukiAudioLock();
+  int busy = live_devices || factory_refs || server_locks || CiukiCaptureCount();
+  CiukiAudioUnlock();
+  return busy ? 1 : 0;
 }
