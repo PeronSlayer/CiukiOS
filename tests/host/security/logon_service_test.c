@@ -40,7 +40,8 @@ void klog_periodic(const char *fmt, ...) __attribute__((alias("klog")));
 bool drivers_input_firmware(void) { return false; }
 bool gen_matches(gen_t current, gen_t supplied) { return supplied && current == supplied; }
 bool display_fullscreen_active(void) { return false; }
-bool display_present_active(void) { return false; }
+static bool present_busy;
+bool display_present_active(void) { return present_busy; }
 void display_worker_wake(void) {}
 static unsigned console_changes;
 void display_console_changed(void) { console_changes++; }
@@ -430,7 +431,7 @@ static int runtime_ui_call(void *p,unsigned service,uint32_t op,const void *body
 static void runtime_tile_click(struct lui *u)
 {
     static uint32_t pixels[LUI_W*LUI_H];struct du_canvas c={pixels,LUI_W,LUI_H,{0,0,LUI_W,LUI_H}};
-    lui_paint(u,&c);int found=0,x=0,y=0;
+    lui_paint(u,&c);lui_presented(u,0);int found=0,x=0,y=0;
     for(unsigned i=0;i<u->item_count;i++)if(u->items[i].action==LUI_TILE&&u->items[i].index==0){
         x=u->items[i].box.x+2;y=u->items[i].box.y+2;found=1;break;
     }
@@ -460,6 +461,50 @@ static void scenario_welcome_tile(void)
     CHECK(u.count==1&&!u.accounts[0].blank_logon);runtime_tile_click(&u);
     CHECK(u.view==LUI_VIEW_PASSWORD&&!logon.session.phase);lui_wipe(&u);
     puts("runtime Welcome tile: blank authenticated, protected prompts PASS");
+}
+
+static unsigned runtime_view_records;
+static void runtime_view_log(void *p,const char *line)
+{ (void)p; if(strstr(line,"[logon-ui] view"))runtime_view_records++; }
+static void scenario_attention_restore(void)
+{
+    boot(1);active();
+    uint32_t session=logon.session.id, desktop=logon.session.launch[0].pid;
+    static uint32_t pixels[LUI_W*LUI_H];
+    struct du_canvas c={pixels,LUI_W,LUI_H,{0,0,LUI_W,LUI_H}};
+    static const struct lui_host host={NULL,runtime_ui_now,runtime_ui_call,runtime_view_log};
+    struct lui u;lui_init(&u,&host,NULL,0);lui_tick(&u);
+    CHECK(u.state.mode==LGN_MODE_HIDDEN);
+    /* Restoration's display lease is still in flight when the physical
+     * chord arrives. Keep it draining longer than a UI query interval. */
+    present_busy=true;
+    usb_key(0x1d,1);usb_key(0x38,1);usb_key(0x153,1);pid1();
+    CHECK(attention_result==-EBUSY && gate_trusted());
+    usb_key(0x153,0);usb_key(0x38,0);usb_key(0x1d,0);
+    struct ciuki_input_event att={.type=CIUKI_INPUT_ATTENTION,.code=CIUKI_SECURITY_SECURE_ATTENTION};
+    lui_input(&u,&att);
+    CHECK(logon.enter_reason && logon.enter_mode==LGN_MODE_SECURITY);
+    CHECK(logon.mode==LGN_MODE_HIDDEN && u.state.mode==LGN_MODE_HIDDEN);
+    struct ciuki_input_event esc={.type=CIUKI_INPUT_KEY,.code=DU_KEY_ESC,.value=1};
+    lui_input(&u,&esc);
+    for(unsigned i=0;i<150;i++){world();lui_tick(&u);}
+    CHECK(logon.mode==LGN_MODE_HIDDEN && runtime_view_records==0 && gate_trusted());
+    present_busy=false;
+    RUN_UNTIL(!logon.enter_reason && logon.mode==LGN_MODE_SECURITY,1000);
+    lui_wake(&u);lui_tick(&u);
+    CHECK(u.state.console==logon.session.console.console_generation);
+    CHECK(logon.session.console.restore_cookie_lo || logon.session.console.restore_cookie_hi);
+    lui_paint(&u,&c);lui_presented(&u,-EBUSY);lui_input(&u,&esc);
+    CHECK(runtime_view_records==0 && gate_trusted());
+    lui_paint(&u,&c);lui_presented(&u,0);
+    CHECK(runtime_view_records==1 && u.input_ready);
+    lui_input(&u,&esc);
+    CHECK(logon.mode==LGN_MODE_HIDDEN && !gate_trusted());
+    CHECK(logon.session.id==session && logon.session.launch[0].pid==desktop);
+    /* No deferred kernel retry may reopen the menu after Cancel. */
+    for(unsigned i=0;i<150;i++)world();
+    CHECK(logon.mode==LGN_MODE_HIDDEN && !gate_trusted());lui_wipe(&u);
+    puts("H10 SAS restore: busy restore queued, no premature screen/view, pre-ready Esc discarded, ready Esc returns same session PASS");
 }
 
 #endif
@@ -661,8 +706,9 @@ static void scenario_setup(void)
     uint32_t session = logon.session.id, desktop = logon.session.launch[0].pid;
     CHECK(!logon.session.blank && desk_event(LGN_NOTICE_QUERY).flags == 0);
     /* Start > Lock: SESSION_LOCK from the session desktop. */
-    CHECK(!desk_lock(&p) && !p.status && gate_trusted() && logon.mode == LGN_MODE_LOCKED);
+    CHECK(!desk_lock(&p) && !p.status && gate_trusted());
     RUN_UNTIL(!logon.enter_reason, 100);   /* an EBUSY entry completes after PID 1's neutral frame */
+    CHECK(logon.mode==LGN_MODE_LOCKED);
     CHECK(!desk_lock(&p) && !p.status);                     /* coalesced */
     struct lgn_state st = state();
     CHECK(st.mode == LGN_MODE_LOCKED && st.owner_uid == 1000 && !strcmp(st.owner_name, "Alice"));
@@ -833,6 +879,7 @@ int main(int argc, char **argv)
     fake_init(&fake);
 #ifdef CIUKI_RUNTIME_UI
     if (!strcmp(argv[1], "welcome-tile")) scenario_welcome_tile();
+    else if (!strcmp(argv[1], "attention-restore")) scenario_attention_restore();
     else
 #endif
     if (!strcmp(argv[1], "ready")) scenario_ready();

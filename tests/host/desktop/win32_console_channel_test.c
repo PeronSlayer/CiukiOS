@@ -9,9 +9,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 extern int desk_w32_console_fd(void);
 extern int desk_w32_console_ready(void);
 static unsigned connects, pairs, sends, closes, pending, hungup;
+static uint32_t connect_error;
+static uint64_t now_ns;
+int __wrap_clock_gettime(clockid_t id,struct timespec *t)
+{ assert(id==CLOCK_MONOTONIC);t->tv_sec=(time_t)(now_ns/1000000000);t->tv_nsec=(long)(now_ns%1000000000);return 0; }
 /* ASan retains global function-pointer tables even when their callers are
  * discarded. These unrelated syscall seams must never run in this replay. */
 int ciuki_proc_list(void *p,uint32_t n) {(void)p;(void)n;abort();}
@@ -30,7 +35,7 @@ uint32_t desk_w32_record(void *record,uint32_t size)
 {
     struct w32r_service *a=record;
     assert(size==sizeof(*a) && a->action==2 && a->service==2);
-    connects++;a->result=1;a->endpoint=99;return 0;
+    connects++;a->error=connect_error;a->result=!connect_error;a->endpoint=99;return 0;
 }
 int ciuki_channel_pair(int pair[2])
 { pairs++;pair[0]=100;pair[1]=101;return 0; }
@@ -51,8 +56,28 @@ int ciuki_channel_recv(int fd,struct ciuki_message *m,uint32_t flags)
     pending--;memset(m,0,sizeof(*m));m->length=4;
     uint32_t magic=W32C_WATCH_MAGIC;memcpy(m->data,&magic,4);return 1;
 }
-int main(void)
+int main(int argc,char **argv)
 {
+    setvbuf(stdout,NULL,_IONBF,0);
+    assert(argc==2);
+    if(!strcmp(argv[1],"denied")){
+        connect_error=5;
+        for(unsigned ms=0;ms<120000;ms++){now_ns=(uint64_t)ms*1000000;assert(desk_w32_console_fd()<0);assert(!desk_w32_console_ready());}
+        assert(connects==1 && !pairs && !sends);
+        now_ns=UINT64_C(3600000000000);assert(desk_w32_console_fd()<0 && connects==1);
+        puts("PASS native console denied: one Access Denied, no retry for process credential lifetime");return 0;
+    }
+    if(!strcmp(argv[1],"transient")){
+        connect_error=1062;
+        for(unsigned ms=0;ms<31000;ms++){now_ns=(uint64_t)ms*1000000;assert(desk_w32_console_fd()<0);}
+        assert(connects==5 && !pairs); /* 0, 1, 3, 7, 15 seconds */
+        now_ns=UINT64_C(31000000000);assert(desk_w32_console_fd()<0 && connects==6);
+        now_ns=UINT64_C(60999000000);assert(desk_w32_console_fd()<0 && connects==6);
+        connect_error=0;now_ns=UINT64_C(61000000000);
+        assert(desk_w32_console_fd()==100 && connects==7 && pairs==1 && sends==1);
+        puts("PASS native console transient: exponential retry capped at 30 seconds, eventual recovery");return 0;
+    }
+    assert(!strcmp(argv[1],"ready"));
     assert(desk_w32_console_fd()==100 && connects==1 && pairs==1 && sends==1 && closes==1);
     for(unsigned ms=0;ms<60000;ms++)assert(!desk_w32_console_ready());
     assert(connects==1 && pairs==1 && sends==1);

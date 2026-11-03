@@ -92,10 +92,18 @@ static int packet_wait(int fd,short events,uint64_t deadline)
     int n=poll(&watch,1,ms);
     return n<0 && errno==EINTR ? 0 : n>0 && !(watch.revents&(POLLHUP|POLLERR|POLLNVAL)) ? 0 : -1;
 }
+/* The process credential cannot change in place. A denied legacy endpoint
+ * will remain denied; polling it again cannot discover service readiness. */
+static int legacy_service_denied;
 static uint32_t service(unsigned action,unsigned role,struct w32r_service *a)
 {
     *a=(struct w32r_service){.version=1,.size=sizeof(*a),.operation=0x200,.action=action,.service=role};
+    if(action==W32_SVC_CONNECT && role==2 && legacy_service_denied){a->error=5;return 5;}
     uint32_t e=desk_w32_record(a,sizeof(*a));
+    if(!e && action==W32_SVC_CONNECT && role==2 && a->error==5){
+        legacy_service_denied=1;
+        fprintf(stderr,"[win32] console service access denied; legacy connection disabled\n");
+    }
     return e ? 1062 : a->error;
 }
 static uint32_t packet(int fd,uint32_t pid,const struct w32r_packet *in,struct w32r_packet *out)
@@ -130,12 +138,16 @@ static uint32_t packet(int fd,uint32_t pid,const struct w32r_packet *in,struct w
 static pthread_mutex_t rpc_lock=PTHREAD_MUTEX_INITIALIZER;
 static uint32_t serial;
 static int console_watch=-1;
+static uint64_t console_retry_at;
+static unsigned console_retry_ms=1000;
 /* Enroll a channel through the established authenticated W32SRV connection.
  * Descriptor transfer is checked against compat_writer_pid by the server. */
 int desk_w32_console_fd(void)
 {
-    if(console_watch>=0)return console_watch;
     pthread_mutex_lock(&rpc_lock);
+    if(console_watch>=0 || legacy_service_denied || clock_ns()<console_retry_at){
+        int fd=console_watch;pthread_mutex_unlock(&rpc_lock);return fd;
+    }
     struct w32r_service a;int pair[2];
     if(!service(2,2,&a) && a.result && !ciuki_channel_pair(pair)){
         struct ciuki_message m={.length=8,.fd_count=1};
@@ -144,6 +156,10 @@ int desk_w32_console_fd(void)
         else close(pair[0]);
         close(pair[1]);
     }
+    if(console_watch<0){
+        console_retry_at=clock_ns()+(uint64_t)console_retry_ms*1000000;
+        if(console_retry_ms<30000){console_retry_ms*=2;if(console_retry_ms>30000)console_retry_ms=30000;}
+    }else{console_retry_at=0;console_retry_ms=1000;}
     pthread_mutex_unlock(&rpc_lock);
     return console_watch;
 }

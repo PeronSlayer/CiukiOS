@@ -113,8 +113,12 @@ static int query(struct lui *u, uint32_t command)
         return e;
     }
     uint32_t old=u->state_valid ? u->state.mode : 0;
+    if (!u->state_valid || st.mode!=old || st.console!=u->state.console) {
+        u->input_ready=0; u->recorded_valid=0; u->modifiers&=16u;
+    }
     u->state=st; u->state_valid=1;
     u->visible=st.mode!=LGN_MODE_HIDDEN;
+    u->next_query=now_of(u)+(u->visible ? LUI_QUERY_MS : LUI_HIDDEN_QUERY_MS);
     if (st.mode!=old) enter_mode(u,st.mode);
     if (st.generation!=u->last_generation) { u->last_generation=st.generation; u->dirty=1; }
     const char *text=message_text(st.message);
@@ -479,8 +483,14 @@ static void type_key(struct lui *u, unsigned code)
 void lui_input(struct lui *u, const struct ciuki_input_event *e)
 {
     if (e->type==CIUKI_INPUT_ATTENTION) { (void)query(u,LGN_CMD_ATTENTION); u->dirty=1; return; }
-    if (e->type==CIUKI_INPUT_RESYNC) { u->modifiers&=16u; lui_wake(u); return; }
+    if (e->type==CIUKI_INPUT_RESYNC) {
+        u->modifiers&=16u; u->input_ready=0; u->recorded_valid=0; lui_wake(u); return;
+    }
     if (!u->visible || u->busy) return;
+    /* Events read before the target has been presented are discarded.
+     * ATTENTION/RESYNC above always run, even across a concealed desktop. */
+    if (!u->state_valid || !u->input_ready || u->ready_mode!=u->state.mode || u->ready_console!=u->state.console ||
+        u->ready_view!=u->view) { u->modifiers&=16u; return; }
     layout(u);
     if (e->type==CIUKI_INPUT_MOTION) { u->mouse_x=e->value; u->mouse_y=e->value2; u->dirty=1; return; }
     if (e->type==CIUKI_INPUT_BUTTON && e->code==CIUKI_BUTTON_LEFT && e->value) {
@@ -625,10 +635,16 @@ static void view_record(struct lui *u)
              u->item_count,u->count,cls);
     note(u,line);
 }
+void lui_presented(struct lui *u, int error)
+{
+    u->input_ready=!error && u->state_valid && u->visible && u->state.console;
+    if (!u->input_ready) return;
+    u->ready_mode=u->state.mode; u->ready_console=u->state.console; u->ready_view=u->view;
+    view_record(u);
+}
 void lui_paint(struct lui *u, struct du_canvas *c)
 {
     layout(u);
-    view_record(u);   /* sec-user-06 */
     du_fill(c,(struct du_rect){0,0,LUI_W,LUI_H},LUI_BACKGROUND);
     du_fill(c,(struct du_rect){0,0,LUI_W,56},LUI_BAND);
     du_fill(c,(struct du_rect){0,424,LUI_W,56},LUI_BAND);

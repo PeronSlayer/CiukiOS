@@ -32,6 +32,7 @@ struct security_session {
     struct security_subject *controllers[2];
     struct proc_object *child_objects[2][5];
     bool fencing, fence_pending;
+    uint32_t attention_reason; /* physical SAS retained until a usable gate exists */
 };
 struct security_subject {
     struct ciuki_credential credential;
@@ -69,6 +70,17 @@ extern int proc_security_launch_prepare(struct process *, struct ciuki_security_
 /* sec-k07: the real device backend and the session drain, when linked. */
 #pragma weak secure_console_ops
 #pragma weak secure_session_retained
+#pragma weak secure_console_stats
+
+/* The input producer switches domains before PID 1 commits physical SAS.
+ * A UI relay cannot reuse the old trusted cookie in that interval. */
+static bool physical_attention_waiting(void)
+{
+    if (!secure_console_stats) return false;
+    struct secure_console_stats st;
+    secure_console_stats(&st);
+    return st.attention_pending!=0;
+}
 
 void security_init(struct process *p)
 {
@@ -614,10 +626,12 @@ static int console_enter_locked(struct process *logon, uint32_t id, const struct
     } else if (!s || s->state!=CIUKI_SECURITY_SESSION_ACTIVE) return -ESRCH;
     else if (in->session_generation!=s->generation) return -EAGAIN;
     struct ciuki_security_console *c=s ? &s->console : &boot_console;
+    if (s && physical) s->attention_reason=in->reason;
+    if (!physical && physical_attention_waiting()) return -EBUSY;
     if (s && s->fencing) return -EBUSY;
     uint32_t binding=security_role_generation(logon);
     uint32_t required=c->authentication_required || (in->reason!=4);
-    if (!physical && c->state==1 && c->reason==in->reason && required==c->authentication_required &&
+    if (!physical && (!s || !s->attention_reason) && c->state==1 && c->reason==in->reason && required==c->authentication_required &&
         binding && console_logon_generation==binding && (c->restore_cookie_lo || c->restore_cookie_hi)) {
         *out=*c; out->session_generation=s ? s->generation : 0; return 0;
     }
@@ -645,6 +659,7 @@ static int console_enter_locked(struct process *logon, uint32_t id, const struct
     if (fence) return fence;
     uint64_t cookie=++cookie_high_water;
     c->restore_cookie_lo=(uint32_t)cookie; c->restore_cookie_hi=(uint32_t)(cookie>>32);
+    if (s) s->attention_reason=0;
     *out=*c;
     return 0;
 }
@@ -673,7 +688,7 @@ static bool launch_pair_ready(struct security_session *s)
 static int console_activate(struct security_session *s)
 {
     if (!launch_pair_ready(s)) return -EBUSY;
-    if (s->fencing || s->fence_pending) return -EBUSY;
+    if (s->fencing || s->fence_pending || s->attention_reason || physical_attention_waiting()) return -EBUSY;
     if (s->generation==UINT32_MAX || s->console.console_epoch==UINT32_MAX ||
         s->console.console_generation==UINT32_MAX || s->console.grant_generation==UINT32_MAX) return -EAGAIN;
     if (!security_grants || !security_grants->activate) return -EIO;
@@ -781,6 +796,15 @@ void security_poll(void)
         struct security_session *s=&security_sessions[i];
         if (s->state==CIUKI_SECURITY_SESSION_CLOSING && s->fence_pending) session_conceal(s);
         if (s->state!=1 || s->constructing) continue;
+        /* A physical entry can meet an in-flight restore/present fence.
+         * Complete it even if LOGON_UI has already consumed ATTENTION.
+         * Nonphysical retries reuse a completed cookie rather than retiring
+         * it again; LOGON's own successful ENTER also consumes this work. */
+        if (s->attention_reason) {
+            struct process *logon=role_process(1,0,false);
+            struct ciuki_security_console in={.reason=s->attention_reason,.session_generation=s->generation}, out;
+            if (logon) (void)console_enter(logon,s->credential.session_id,&in,&out,false);
+        }
         for (unsigned j=0;j<2;j++) {
             struct ciuki_security_launch *l=&s->launches[j];
             if (!l->state || l->state==4) continue;

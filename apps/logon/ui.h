@@ -76,6 +76,8 @@ struct lui {
     /* sec-user-06: the last painted view the serial record named. */
     uint32_t recorded[5];
     int recorded_valid;
+    int input_ready, ready_view;
+    uint32_t ready_mode, ready_console;
 };
 
 void lui_init(struct lui *, const struct lui_host *, const uint32_t *portrait, int layout);
@@ -85,6 +87,9 @@ void lui_tick(struct lui *);
 void lui_input(struct lui *, const struct ciuki_input_event *);
 /* Paints the design canvas (LUI_W x LUI_H) when visible. */
 void lui_paint(struct lui *, struct du_canvas *);
+/* Commit a composed frame after its actual present. A failed present keeps
+ * ordinary input disabled; only a successful present emits the view record. */
+void lui_presented(struct lui *, int error);
 /* Word-wrapped text within w; '\n' breaks the line (fx-logonfs). Returns the next y. */
 int lui_paragraph(struct du_canvas *, int x, int y, int w, const char *, uint32_t ink);
 /* Forces a state query now (domain switch seen by the native loop). */

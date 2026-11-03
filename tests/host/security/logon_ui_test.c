@@ -109,18 +109,24 @@ static int host_call(void *ctx, unsigned service, uint32_t op, const void *body,
     }
     CHECK(0); return -EIO;
 }
-static const struct lui_host host = { NULL, host_now, host_call, NULL };
+static unsigned view_records;
+static void host_log(void *ctx, const char *line)
+{ (void)ctx; if (strstr(line,"[logon-ui] view")) view_records++; }
+static const struct lui_host host = { NULL, host_now, host_call, host_log };
 
 /* ---- helpers ------------------------------------------------------------ */
 static uint32_t pixels[LUI_W * LUI_H];
 static struct lui ui;
 static const char *frames;
-static void key(unsigned code) { struct ciuki_input_event e = { .type = CIUKI_INPUT_KEY, .code = code, .value = 1 }; lui_input(&ui, &e);
+static void paint_ready(void)
+{ struct du_canvas c = { pixels, LUI_W, LUI_H, { 0, 0, LUI_W, LUI_H } }; lui_paint(&ui,&c); lui_presented(&ui,0); }
+static void key(unsigned code) { paint_ready(); struct ciuki_input_event e = { .type = CIUKI_INPUT_KEY, .code = code, .value = 1 }; lui_input(&ui, &e);
                                  e.value = 0; lui_input(&ui, &e); }
 static void type(const char *s)
 {
     static const char row1[] = "qwertyuiop", row2[] = "asdfghjkl", row3[] = "zxcvbnm", digits[] = "1234567890";
     for (; *s; s++) {
+        paint_ready();
         const char *p; unsigned code = 0; int shift = 0; char c = *s;
         if (c >= 'A' && c <= 'Z') { shift = 1; c = (char)(c + 32); }
         if ((p = strchr(row1, c))) code = 0x10 + (unsigned)(p - row1);
@@ -143,6 +149,7 @@ static void click(int x, int y)
 static const struct lui_item *item(int action, int index)
 {
     struct du_canvas c = { pixels, LUI_W, LUI_H, { 0, 0, LUI_W, LUI_H } }; lui_paint(&ui, &c); /* lays out */
+    lui_presented(&ui,0);
     for (unsigned i = 0; i < ui.item_count; i++) if (ui.items[i].action == action && ui.items[i].index == index) return &ui.items[i];
     return NULL;
 }
@@ -159,6 +166,7 @@ static void frame(const char *name)
 {
     struct du_canvas c = { pixels, LUI_W, LUI_H, { 0, 0, LUI_W, LUI_H } };
     lui_paint(&ui, &c);
+    lui_presented(&ui,0);
     char path[512]; snprintf(path, sizeof(path), "%s/%s.ppm", frames, name);
     FILE *f = fopen(path, "wb"); CHECK(f);
     fprintf(f, "P6\n%d %d\n255\n", LUI_W, LUI_H);
@@ -171,6 +179,7 @@ static int zero(const void *p, size_t n) { const uint8_t *b = p; while (n--) if 
 
 int main(int argc, char **argv)
 {
+    setvbuf(stdout,NULL,_IONBF,0);
     CHECK(argc == 2); frames = argv[1];
     static uint32_t portrait[256 * 256];
     for (unsigned i = 0; i < 256 * 256; i++) portrait[i] = 0x00808080u | ((i * 7u) & 0xffu);
@@ -259,6 +268,31 @@ int main(int argc, char **argv)
     struct ciuki_input_event att = { .type = CIUKI_INPUT_ATTENTION, .code = CIUKI_SECURITY_SECURE_ATTENTION };
     lui_input(&ui, &att);
     CHECK(last_command == LGN_CMD_ATTENTION && ui.state.mode == LGN_MODE_SECURITY && ui.view == LUI_VIEW_MENU && ui.visible);
+    CHECK(ui.next_query==now+LUI_QUERY_MS); /* use returned visibility, not the old HIDDEN state */
+    /* Composing a view cannot announce readiness or consume Cancel. A
+     * failed native present keeps both properties false. */
+    unsigned records=view_records, cancels=calls[LGN_OP_LOCK_EVENT];
+    struct ciuki_input_event esc={.type=CIUKI_INPUT_KEY,.code=DU_KEY_ESC,.value=1};
+    lui_input(&ui,&esc);
+    lui_paint(&ui,&c); lui_presented(&ui,-EBUSY);
+    lui_input(&ui,&esc);
+    CHECK(!ui.input_ready && view_records==records && calls[LGN_OP_LOCK_EVENT]==cancels);
+    lui_presented(&ui,0);
+    CHECK(ui.input_ready && view_records==records+1);
+    lui_input(&ui,&esc);
+    CHECK(calls[LGN_OP_LOCK_EVENT]==cancels+1 && ui.state.mode==LGN_MODE_HIDDEN);
+    set_mode(LGN_MODE_SECURITY);
+    puts("H10 UI readiness: pre-ready Esc discarded, failed present unannounced, post-ready Esc returns PASS");
+    /* A new entry while the previous locked view is still visible has no
+     * usable console. Even a successful present cannot announce it ready. */
+    set_mode(LGN_MODE_LOCKED);script.console=0;lui_wake(&ui);lui_tick(&ui);
+    records=view_records;lui_paint(&ui,&c);lui_presented(&ui,0);lui_input(&ui,&esc);
+    CHECK(!ui.input_ready && view_records==records && ui.state.mode==LGN_MODE_LOCKED);
+    script.console=12;lui_wake(&ui);lui_tick(&ui);paint_ready();
+    CHECK(ui.input_ready && view_records==records+1 && ui.ready_console==12);
+    struct ciuki_input_event sync={.type=CIUKI_INPUT_RESYNC};lui_input(&ui,&sync);
+    CHECK(!ui.input_ready);lui_input(&ui,&esc);CHECK(ui.state.mode==LGN_MODE_LOCKED);
+    script.console=11;set_mode(LGN_MODE_SECURITY);
     frame("security");
     event_progress = LGN_STATUS_NO_PASSWORD;
     press(LUI_LOCK, 0);
