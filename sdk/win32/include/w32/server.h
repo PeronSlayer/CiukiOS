@@ -188,4 +188,7 @@ _Static_assert(sizeof(struct w32r_service) == 40, "service record");
 /* Process-wide serialized transport shared by USER, kernel32 and advapi32.
  * ntdll holds FastPebLock across every fragment, including response reads. */
 uint32_t w32_server_exchange(const void *,uint32_t,void *,uint32_t,uint32_t *);
+/* fx-exitproc: ExitProcess's loader-lock step and in-flight abandonment. */
+int w32_server_exit_lock(void);
+void w32_server_exit_abandon(void);
 #endif

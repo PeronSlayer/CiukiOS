@@ -46,11 +46,18 @@ static void wake_word(void *opaque, volatile uint32_t *at) {
   (void)opaque;
   syscall(SYS_futex, at, FUTEX_WAKE_PRIVATE, 0x7fffffff, 0, 0, 0);
 }
+/* fx-exitproc: set by user32_test.c once ExitProcess has terminated the
+ * fixture's other threads; that host thread is then the exit thread. */
+uint32_t host_exit_tid;
+static int process_exit(void *opaque) {
+  return host_exit_tid && thread_id(opaque) == host_exit_tid;
+}
 static const struct w32_services services = {.alloc = allocate,
                                              .free = release,
                                              .thread_id = thread_id,
                                              .wait_word = wait_word,
-                                             .wake_word = wake_word};
+                                             .wake_word = wake_word,
+                                             .process_exit = process_exit};
 const struct w32_services *w32_get_services(void) { return &services; }
 void *W32API MapViewOfFile(void *h, DWORD access, DWORD high, DWORD offset,
                            DWORD bytes) {

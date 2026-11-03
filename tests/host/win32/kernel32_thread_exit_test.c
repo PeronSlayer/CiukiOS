@@ -1,0 +1,86 @@
+/* fx-cdclose: ExitThread releases the thread's USER and OpenGL state before
+ * the DLL_THREAD_DETACH notifications, outside the loader lock, through the
+ * production kernel32 core.c. The loader lock is modelled by
+ * CiukiThreadDetach; the release callouts must never run while it is held
+ * (Microsoft, "Dynamic-Link Library Best Practices": the loader lock has the
+ * highest precedence, and USER/GL holders take it).
+ * SPDX-License-Identifier: LGPL-2.1-or-later */
+// clang-format off
+#include <w32/kernel32.h>
+#include <setjmp.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+// clang-format on
+#define CHECK(c)                                                               \
+  do {                                                                         \
+    if (!(c)) {                                                                \
+      fprintf(stderr, "thread exit line %u: %s\n", __LINE__, #c);              \
+      abort();                                                                 \
+    }                                                                          \
+  } while (0)
+_Thread_local struct w32_teb *w32_model_teb;
+void w32_diag(const char *a, const char *b, const char *c) { (void)a; (void)b; (void)c; }
+uint32_t w32_strlen(const char *s) { return (uint32_t)strlen(s); }
+ULONG W32API RtlNtStatusToDosError(NTSTATUS s) { return s ? 317 : 0; }
+
+static int loader_held, user_loaded, gl_loaded;
+static char order[64];
+static void note(char c) { size_t n = strlen(order); order[n] = c; order[n + 1] = 0; }
+static void W32API user_exit(void) { CHECK(!loader_held); note('U'); }
+static void W32API gl_exit(void) { CHECK(!loader_held); note('G'); }
+void W32API CiukiThreadDetach(void) {
+  loader_held = 1; /* DLL_THREAD_DETACH notifications run here */
+  note('D');
+  loader_held = 0;
+}
+/* fx-exitproc: ExitProcess hands the whole Windows order (loader lock, peers
+ * terminated, process detach) to ntdll and never runs a detach itself. */
+static uint32_t process_exit_code;
+W32_NORETURN void W32API ExitProcess(DWORD);
+void W32API CiukiProcessExit(ULONG code) { CHECK(!loader_held); note('P'); process_exit_code = code; }
+const struct w32_services *w32_get_services(void) { return 0; }
+HANDLE W32API GetModuleHandleA(const char *name) {
+  CHECK(!loader_held);
+  if (!strcmp(name, "user32.dll")) return user_loaded ? (HANDLE)(uintptr_t)0x100 : 0;
+  if (!strcmp(name, "opengl32.dll")) return gl_loaded ? (HANDLE)(uintptr_t)0x200 : 0;
+  return 0;
+}
+void *W32API GetProcAddress(HANDLE module, const char *name) {
+  if (module == (HANDLE)(uintptr_t)0x100 && !strcmp(name, "w32_user_thread_exit")) return (void *)user_exit;
+  if (module == (HANDLE)(uintptr_t)0x200 && !strcmp(name, "CiukiGlThreadExit")) return (void *)gl_exit;
+  return 0;
+}
+int32_t w32_ciuki_call(void *record, uint32_t n) {
+  struct ciuki_w32_header *h = record;
+  CHECK(h->operation == W32_SYSTEM && n == sizeof(struct ciuki_w32_system_args));
+  CHECK(((struct ciuki_w32_system_args *)record)->action == W32_S_THREAD_EXIT);
+  note('X');
+  return 0;
+}
+static jmp_buf exited;
+static uint32_t terminated_code;
+W32_NORETURN void w32_terminate(uint32_t code) { terminated_code = code; note('T'); longjmp(exited, 1); }
+static void exit_thread(void) {
+  order[0] = 0;
+  if (!setjmp(exited)) ExitThread(0);
+}
+int main(void) {
+  user_loaded = gl_loaded = 1;
+  exit_thread();
+  CHECK(!strcmp(order, "UGDXT"));
+  /* A program without USER or OpenGL loaded pays only the lookups. */
+  user_loaded = gl_loaded = 0;
+  exit_thread();
+  CHECK(!strcmp(order, "DXT"));
+  user_loaded = 1;
+  exit_thread();
+  CHECK(!strcmp(order, "UDXT"));
+  /* ExitProcess: ntdll's process exit, then the termination, nothing else. */
+  order[0] = 0;
+  if (!setjmp(exited)) ExitProcess(0x2a);
+  CHECK(!strcmp(order, "PT") && process_exit_code == 0x2a && terminated_code == 0x2a);
+  puts("PASS kernel32 ExitThread: USER and OpenGL thread state released before DLL_THREAD_DETACH, outside the loader lock");
+  puts("PASS kernel32 ExitProcess: ntdll terminates the peers before DLL_PROCESS_DETACH");
+  return 0;
+}

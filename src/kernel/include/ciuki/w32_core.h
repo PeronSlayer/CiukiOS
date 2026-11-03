@@ -82,8 +82,17 @@ enum w32_system_action {
    * extra=record size. value=0 joystick enumeration/query, 1 HID caps,
    * 2 joystick state (keyboard state is never exposed).
    * No calibration, routing or configuration. */
-  W32_S_JOYSTICK
+  W32_S_JOYSTICK,
+  /* fx-exitproc: ExitProcess step 1 (Microsoft ExitProcess remarks). Every
+   * other thread of the calling Win32 process is terminated with exit code
+   * `value`, without DLL_THREAD_DETACH, and the call returns when they have
+   * stopped (their thread objects signalled) or after
+   * W32_EXIT_THREADS_MS. result = threads terminated, extra = threads still
+   * inside a kernel call at the bound (they never return to user mode).
+   * error 5 when the caller is itself being terminated. */
+  W32_S_EXIT_THREADS
 };
+#define W32_EXIT_THREADS_MS 250u
 struct ciuki_w32_system_args {
   struct ciuki_w32_header header;
   uint32_t action, handle, value, low, high, extra, result, error;

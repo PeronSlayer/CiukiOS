@@ -18,8 +18,11 @@ extern DWORD W32API GetCurrentThreadId(void);
 static BOOL(W32API *handlers[64])(DWORD);
 static DWORD handler_count;
 static void lock_handlers(void) {
-  while (__atomic_exchange_n(&handler_lock, 1, __ATOMIC_ACQUIRE))
+  while (__atomic_exchange_n(&handler_lock, 1, __ATOMIC_ACQUIRE)) {
+    if (w32_exit_takeover()) /* fx-exitproc: the holder was terminated */
+      break;
     Sleep(0);
+  }
 }
 static void unlock_handlers(void) {
   __atomic_store_n(&handler_lock, 0, __ATOMIC_RELEASE);

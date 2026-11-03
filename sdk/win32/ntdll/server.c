@@ -35,7 +35,11 @@ static int unsent,modal_active;
 static uint32_t transport_lock(RTL_CRITICAL_SECTION *lock,int (*pump)(void *),void *context)
 {
     if(__atomic_load_n(&active,__ATOMIC_ACQUIRE)==NtCurrentTeb())return 170;
+    /* fx-cdclose: FastPebLock is the loader lock. A wait of about a second
+     * here is a lock-order fault (or a stalled transaction), so name it once. */
+    unsigned spins=0;
     while(!RtlTryEnterCriticalSection(lock)){
+        if(!pump && ++spins==1000)w32_diag("warning","ntdll.dll","server-transport-lock-wait");
         /* A GUI peer may own USER while asking for this channel. It must not
          * sleep on our modal transaction while our pump needs USER back. */
         if(__atomic_load_n(&modal_active,__ATOMIC_ACQUIRE))return 170;
@@ -151,6 +155,39 @@ done:
 }
 uint32_t w32_server_exchange(const void *in,uint32_t n,void *out,uint32_t cap,uint32_t *used)
 {return server_exchange(in,n,out,cap,used,NULL,NULL);}
+/* fx-exitproc: ExitProcess takes the loader lock before it terminates the
+ * other threads (Wine 10.0 RtlExitUserProcess; ReactOS kernel32 ExitProcess
+ * takes the PEB lock, which is this lock: FastPebLock), so no peer dies in
+ * the middle of a w32srv transaction or a DllMain. A non-modal holder
+ * releases it when its reply arrives. A modal transaction holds it while
+ * its pump runs a dialog for as long as the user keeps it open, so ExitProcess
+ * does not wait for it: the holder is terminated and its transaction is
+ * abandoned below. Returns 1 when the caller holds the lock. */
+int w32_server_exit_lock(void)
+{
+    RTL_CRITICAL_SECTION *lock=NtCurrentTeb()->ProcessEnvironmentBlock->FastPebLock;
+    if(!lock)return 0;
+    unsigned spins=0;
+    while(!RtlTryEnterCriticalSection(lock)){
+        struct w32_teb *holder=__atomic_load_n(&active,__ATOMIC_ACQUIRE);
+        if(holder && holder!=NtCurrentTeb() && __atomic_load_n(&modal_active,__ATOMIC_ACQUIRE))return 0;
+        if(++spins==1000)w32_diag("warning","ntdll.dll","exit-loader-lock-wait");
+        w32r_gate(CIUKI_SYS_SLEEP_MS,1,0,0);
+    }
+    return 1;
+}
+/* After the peers are terminated: a transaction another thread left in
+ * flight can never complete for it, and draining it could wait on a dialog
+ * nobody answers. Close the channel (w32srv retires the client as it does
+ * for a terminated process); the next request reconnects. */
+void w32_server_exit_abandon(void)
+{
+    struct w32_teb *holder=__atomic_load_n(&active,__ATOMIC_ACQUIRE);
+    if(!holder || holder==NtCurrentTeb())return;
+    retire();disconnect();
+    __atomic_store_n(&modal_active,0,__ATOMIC_RELEASE);
+    __atomic_store_n(&active,NULL,__ATOMIC_RELEASE);
+}
 /* Private builtin seam; deliberately not a new public SDK contract. */
 uint32_t w32_server_exchange_modal(const void *in,uint32_t n,void *out,uint32_t cap,uint32_t *used,
                                    int (*pump)(void *),void *context)

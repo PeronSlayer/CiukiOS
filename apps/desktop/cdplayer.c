@@ -19,8 +19,13 @@ static struct cdp_player cd;
 enum { IO_OPEN, IO_REFRESH, IO_COMMAND, IO_PLAY, IO_POSITION, IO_CLOSE };
 /* Only one device request at a time. The worker owns this snapshot until
  * its handle signals; the UI never waits for a device or touches its data.
- * Close hides the window immediately, cancels further queries, and closes
- * the device on the worker before exiting (including analog playback). */
+ * The message loop waits on that handle with the queue, so a completion is
+ * handled at once, never on a later poll. Close hides the window
+ * immediately, cancels further queries, and closes the device on the worker
+ * before exiting (Windows 9x: closing cdaudio stops analog playback).
+ * fx-cdclose: Close is bounded. A request that does not complete within
+ * CLOSE_GRACE_MS (a drive spinning up, in error or not answering) is
+ * abandoned: the window is destroyed and process exit ends the worker. */
 static HANDLE io_thread;
 static struct {
     HWND window;
@@ -30,7 +35,10 @@ static struct {
     char open[32],command[64],position[64];
 } io;
 static unsigned opened,empty_ticks,advance_pending;
-static unsigned closing;
+static unsigned closing,destroying;
+enum { POLL_TIMER=1, CLOSE_TIMER=2, CLOSE_GRACE_MS=2000 };
+#define CDP_INFINITE 0xffffffffu
+#define CDP_WAIT_FAILED 0xffffffffu
 static char open_command[32]="open cdaudio alias cd";
 static void db_get(void *ctx,const char *section,const char *key,char *out,unsigned cap)
 { (void)ctx; GetPrivateProfileStringA(section,key,"",out,cap,"C:\\System\\cdplayer.ini"); }
@@ -126,20 +134,27 @@ static void refresh(HWND h)
 {
     (void)device_start(h,opened ? IO_REFRESH : IO_OPEN,0);
 }
+static void finish_close(HWND h)
+{
+    if (destroying) return;
+    destroying=1; KillTimer(h,CLOSE_TIMER); DestroyWindow(h);
+}
+/* The device is closed on the worker; if that cannot start, exit anyway. */
+static void close_device(HWND h)
+{
+    if (!opened || !device_start(h,IO_CLOSE,0)) finish_close(h);
+}
 static void device_poll(HWND h,int query)
 {
-    if (!io_thread && __atomic_load_n(&closing,__ATOMIC_ACQUIRE)) {
-        if (opened) (void)device_start(h,IO_CLOSE,0);
-        else DestroyWindow(h);
-        return;
-    }
+    if (destroying) return;
+    if (!io_thread && __atomic_load_n(&closing,__ATOMIC_ACQUIRE)) { close_device(h); return; }
     if (io_thread) {
         if (WaitForSingleObject(io_thread,0)!=0) return;
         CloseHandle(io_thread); io_thread=0;
         cd=io.player; opened=io.opened;
         if (__atomic_load_n(&closing,__ATOMIC_ACQUIRE)) {
-            if (opened) (void)device_start(h,IO_CLOSE,0);
-            else DestroyWindow(h);
+            /* The completed request was the device close: done. */
+            if (io.operation==IO_CLOSE) finish_close(h); else close_device(h);
             return;
         }
         if (io.media_changed) advance_pending=0;
@@ -202,7 +217,9 @@ static LRESULT W32API window_proc(HWND h,UINT msg,WPARAM wp,LPARAM lp)
         advance_pending=1;
         return 0;
     }
-    if (msg==0x113) {
+    if (msg==WM_TIMER) {
+        /* Close deadline: the pending request is abandoned, not awaited. */
+        if (wp==CLOSE_TIMER) { if (__atomic_load_n(&closing,__ATOMIC_ACQUIRE)) finish_close(h); return 0; }
         device_poll(h,1);
         return 0;
     }
@@ -212,11 +229,33 @@ static LRESULT W32API window_proc(HWND h,UINT msg,WPARAM wp,LPARAM lp)
     if (msg==WM_CLOSE) {
         if (__atomic_load_n(&closing,__ATOMIC_ACQUIRE)) return 0;
         __atomic_store_n(&closing,1,__ATOMIC_RELEASE); ShowWindow(h,0);
+        SetTimer(h,CLOSE_TIMER,CLOSE_GRACE_MS,0);
         device_poll(h,0);
         return 0;
     }
     if (msg==WM_DESTROY) { PostQuitMessage(0); return 0; }
     return DefWindowProcA(h,msg,wp,lp);
+}
+/* GetMessage plus the worker handle (MsgWaitForMultipleObjectsEx, MWMO_
+ * INPUTAVAILABLE): a finished request is taken over immediately, also after
+ * Close, so no completion waits for the next timer tick. */
+static void message_loop(HWND h)
+{
+    for (;;) {
+        MSG m;
+        while (PeekMessageA(&m,0,0,0,PM_REMOVE)) {
+            if (m.message==WM_QUIT) return;
+            TranslateMessage(&m); DispatchMessageA(&m);
+        }
+        HANDLE worker=destroying ? 0 : io_thread; /* an abandoned worker no longer wakes us */
+        DWORD r=MsgWaitForMultipleObjectsEx(worker ? 1 : 0,&worker,CDP_INFINITE,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+        if (worker && r==0) device_poll(h,0);
+        else if (r==CDP_WAIT_FAILED) {
+            /* Never spin on a failing wait: block for the next message. */
+            if (GetMessageA(&m,0,0,0)<=0) return;
+            TranslateMessage(&m); DispatchMessageA(&m);
+        }
+    }
 }
 void W32API entry(void)
 {
@@ -248,7 +287,7 @@ void W32API entry(void)
     }
     CreateWindowExA(0,"BUTTON","Save disc names",0x50010000u,272,376,178,26,h,(HANDLE)(uintptr_t)15,instance,0);
     SetWindowTextA(display,"Opening CD drive...");
-    ShowWindow(h,1); SetTimer(h,1,250,0); refresh(h);
-    MSG m; while (GetMessageA(&m,0,0,0)>0) { TranslateMessage(&m); DispatchMessageA(&m); }
+    ShowWindow(h,1); SetTimer(h,POLL_TIMER,250,0); refresh(h);
+    message_loop(h);
     ExitProcess(0);
 }

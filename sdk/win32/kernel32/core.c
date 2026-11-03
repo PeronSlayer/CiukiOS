@@ -453,6 +453,10 @@ BOOL W32API FlushViewOfFile(const void *p, DWORD n) {
 static volatile DWORD tls_lock, tls_bits[2], tls_generation[64];
 static void tls_enter(void) {
   while (__atomic_exchange_n(&tls_lock, 1, __ATOMIC_ACQUIRE)) {
+    /* fx-exitproc: a CRT detach calls TlsFree; a terminated peer may have
+     * died inside this short section (ExitProcess). */
+    if (w32_exit_takeover())
+      break;
   }
 }
 static void tls_leave(void) {
@@ -529,18 +533,45 @@ BOOL W32API TerminateProcess(HANDLE h, DWORD code) {
   return 1;
 }
 extern void W32API CiukiThreadDetach(void);
-extern void W32API CiukiProcessDetach(void);
+extern void W32API CiukiProcessExit(ULONG);
 extern void k32_console_note_thread_exit(DWORD) __attribute__((weak));
+HANDLE W32API GetModuleHandleA(const char *);
+void *W32API GetProcAddress(HANDLE, const char *);
+/* fx-cdclose: per-thread USER and OpenGL state is released here, before the
+ * DLL_THREAD_DETACH notifications and outside the loader lock, as the
+ * Windows window manager releases a thread at its termination rather than
+ * in USER32's DllMain. Those libraries take the loader lock while they hold
+ * their own lock (FastPebLock is the loader lock and carries every w32srv
+ * transaction), so taking their lock under the loader lock deadlocked an
+ * exiting worker against its window thread (CD Player Close, acc-desktop-cd
+ * beta-img15). Microsoft, "Dynamic-Link Library Best Practices": the loader
+ * lock has the highest precedence in the lock hierarchy. */
+static void thread_exit_callouts(void) {
+  static const char *const modules[] = {"user32.dll", "opengl32.dll"};
+  static const char *const exports[] = {"w32_user_thread_exit", "CiukiGlThreadExit"};
+  for (unsigned i = 0; i < 2; i++) {
+    HANDLE module = GetModuleHandleA(modules[i]);
+    void(W32API * release)(void) = module ? GetProcAddress(module, exports[i]) : 0;
+    if (release)
+      release();
+  }
+}
 void W32API ExitThread(DWORD code) {
   if(k32_console_note_thread_exit)k32_console_note_thread_exit(code);
+  thread_exit_callouts();
   CiukiThreadDetach();
   struct ciuki_w32_system_args a = {.action = W32_S_THREAD_EXIT, .value = code};
   a.header = K32_HEADER(W32_SYSTEM, a);
   w32_ciuki_call(&a, sizeof(a));
   w32_terminate(code);
 }
+/* fx-exitproc: the other threads are terminated (no DLL_THREAD_DETACH)
+ * under the loader lock before DLL_PROCESS_DETACH runs, as Windows does
+ * (Microsoft, ExitProcess remarks); see ntdll CiukiProcessExit. Before, the
+ * detach ran beside live threads that could hold USER, GL, winmm or loader
+ * state. */
 void W32API ExitProcess(DWORD code) {
-  CiukiProcessDetach();
+  CiukiProcessExit(code);
   w32_terminate(code);
 }
 LONG W32API InterlockedIncrement(volatile LONG *p) {
@@ -587,8 +618,6 @@ static void W32API thread_entry(void *argument) {
  * the window manager still owns the victim's windows, timers, hooks and
  * clipboard lock. In-process USER releases them without calling the victim's
  * procedures; user32 is never loaded for this. */
-HANDLE W32API GetModuleHandleA(const char *);
-void *W32API GetProcAddress(HANDLE, const char *);
 static void user_thread_cleanup(DWORD tid) {
   extern void k32_console_thread_cleanup(DWORD) __attribute__((weak));
   if (k32_console_thread_cleanup) k32_console_thread_cleanup(tid);

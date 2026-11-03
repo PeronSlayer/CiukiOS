@@ -24,7 +24,11 @@ static uint32_t create_thread(struct proc_thread *self, struct ciuki_w32_thread 
     int err = proc_thread_prepare(p, a->entry, a->argument, a->trampoline,
         a->stack_bytes, CIUKI_THREAD_DETACHED | (a->flags & W32_THREAD_RESERVATION), self->mask, false, &t);
     if (err) return w32_status(err);
-    if (p->state != PROC_LIVE || !security_process_live(p)) { proc_thread_discard(t); return W32_STATUS_ACCESS_DENIED; }
+    /* fx-exitproc: a creator admitted for termination (ExitProcess of a
+     * peer, TerminateThread) never returns to user mode; publishing its new
+     * thread would leave one running beside DLL_PROCESS_DETACH. */
+    if (p->state != PROC_LIVE || !security_process_live(p) ||
+        (self->w32 && self->w32->terminate_requested)) { proc_thread_discard(t); return W32_STATUS_ACCESS_DENIED; }
     if(a->flags&W32_CREATE_SUSPENDED)t->w32->suspend=1;
     a->tid = t->tid; task_start(t->task);
     return 0;

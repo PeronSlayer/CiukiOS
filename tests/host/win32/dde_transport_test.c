@@ -7,6 +7,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+/* fx-cdclose: ntdll's transport-lock wait record (server.c). */
+void w32_diag(const char *event,const char *module,const char *symbol){(void)event;(void)module;(void)symbol;}
 _Thread_local struct w32_teb *w32_model_teb;
 extern uint32_t w32_server_exchange_modal(const void *,uint32_t,void *,uint32_t,uint32_t *,int (*)(void *),void *);
 static struct wr_server server;

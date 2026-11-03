@@ -22,6 +22,8 @@
 #include "session.h"
 #include <unistd.h>
 #include <pthread.h>
+#include <sched.h>
+#include <sys/syscall.h>
 #include <ciuki/present_abi.h>
 #define CHECK(x)                                                               \
   do {                                                                         \
@@ -275,6 +277,12 @@ void *W32API GetProcAddress(HANDLE h, const char *s) {
   return 0;
 }
 #endif
+/* fx-exitproc: DirectDraw's pacing worker is a handle only; the fixture
+ * drives w32_ddraw_tick itself. */
+#define PACING_WORKER ((HANDLE)(uintptr_t)0x7e570)
+static UINT pacing_starts;
+/* The dialogs build links this file without DirectDraw or gdi_host.c. */
+extern uint32_t host_exit_tid __attribute__((weak));
 HANDLE W32API CreateThread(SECURITY_ATTRIBUTES *security, DWORD stack,
                           DWORD(W32API *entry)(void *), void *argument,
                           DWORD flags, DWORD *id) {
@@ -284,11 +292,15 @@ HANDLE W32API CreateThread(SECURITY_ATTRIBUTES *security, DWORD stack,
   (void)argument;
   (void)flags;
   (void)id;
-  return 0; /* the fixture drives w32_ddraw_tick itself */
+  pacing_starts++;
+  return PACING_WORKER;
 }
 DWORD W32API WaitForSingleObject(HANDLE h, DWORD ms) {
-  (void)h;
   (void)ms;
+  if (h == PACING_WORKER && &host_exit_tid && host_exit_tid) {
+    puts("FAIL DLL_PROCESS_DETACH waited for the DirectDraw pacing worker ExitProcess terminated");
+    abort();
+  }
   return 0;
 }
 int32_t w32_ciuki_call(void *r, uint32_t n) { return ui_kernel_call(r, n); }
@@ -2791,7 +2803,115 @@ static void test_display(void) {
 }
 
 BOOL W32API UserDllMain(void *, DWORD, void *);
+/* fx-exitproc: ExitProcess has terminated the other threads (Microsoft,
+ * ExitProcess remarks, steps 1-2) while modelled thread 2 held USER (a CD
+ * Player worker inside ShowWindow) and a host thread, parked for good, held
+ * the GDI, DirectDraw and OpenGL locks (a game's render thread inside a GL
+ * call). DLL_PROCESS_DETACH on the exit thread, lpReserved non-NULL, runs
+ * with no other thread able to run and must finish without waiting for
+ * either: Windows XP lets the detaching thread into orphaned locks. The old
+ * code spun on USER and futex-waited on GDI forever (the watchdog fails). */
+extern void gdi_lock(void) __attribute__((weak));
+extern void dd_lock(void) __attribute__((weak));
+extern void dd_native_start(void) __attribute__((weak));
+extern BOOL W32API GdiDllMain(void *, DWORD, void *) __attribute__((weak));
+extern BOOL W32API DDrawDllMain(void *, DWORD, void *) __attribute__((weak));
+#ifdef U32_TEST_GL
+extern void gl_lock(void);
+extern BOOL W32API GlDllMain(void *, DWORD, void *);
+#endif
+static volatile int dead_ready;
+static void *dead_render_thread(void *unused) {
+  (void)unused;
+  gdi_lock();
+  dd_lock();
+#ifdef U32_TEST_GL
+  gl_lock();
+#endif
+  __atomic_store_n(&dead_ready, 1, __ATOMIC_RELEASE);
+  for (;;)
+    pause(); /* terminated: never runs user code again */
+  return 0;
+}
+static volatile int detach_done;
+static void exit_watchdog(int sig) {
+  (void)sig;
+  static const char m[] = "FAIL DLL_PROCESS_DETACH waited for a lock held by a thread ExitProcess terminated\n";
+  (void)!write(1, m, sizeof(m) - 1);
+  _exit(1);
+}
+static void *exit_watchdog_thread(void *unused) {
+  (void)unused;
+  for (unsigned i = 0; i < 200 && !__atomic_load_n(&detach_done, __ATOMIC_ACQUIRE); i++)
+    usleep(100000);
+  if (!__atomic_load_n(&detach_done, __ATOMIC_ACQUIRE))
+    exit_watchdog(0);
+  return 0;
+}
+static UINT exit_spins;
+static void exit_spin_guard(void) {
+  if (++exit_spins > 64)
+    exit_watchdog(0);
+}
+static void test_process_exit_detach(void) {
+  if (!&host_exit_tid || !dd_native_start || !DDrawDllMain || !GdiDllMain) {
+    CHECK(UserDllMain(0, 0, 0)); /* a build without the GDI/DirectDraw engine */
+    return;
+  }
+  UINT current = ui_kernel_current();
+  /* A game's DirectDraw device runs the pacing worker until the exit. */
+  UINT starts = pacing_starts;
+  dd_native_start();
+  CHECK(pacing_starts == starts + 1);
+  ui_kernel_switch(2);
+  u32_lock(); /* dies inside a USER call */
+  ui_kernel_switch(current);
+  pthread_t dead;
+  CHECK(!pthread_create(&dead, 0, dead_render_thread, 0));
+  while (!__atomic_load_n(&dead_ready, __ATOMIC_ACQUIRE))
+    sched_yield();
+  host_exit_tid = (uint32_t)syscall(SYS_gettid);
+  pthread_t watchdog;
+  CHECK(!pthread_create(&watchdog, 0, exit_watchdog_thread, 0));
+  ui_kernel_schedule(exit_spin_guard);
+  /* Reverse initialization order: the late-loaded DLLs first. */
+#ifdef U32_TEST_GL
+  CHECK(GlDllMain(0, 0, (void *)1));
+#endif
+  CHECK(DDrawDllMain(0, 0, (void *)1));
+  CHECK(UserDllMain(0, 0, (void *)1));
+  CHECK(GdiDllMain(0, 0, (void *)1));
+  ui_kernel_schedule(0);
+  __atomic_store_n(&detach_done, 1, __ATOMIC_RELEASE);
+  CHECK(!pthread_join(watchdog, 0));
+  CHECK(!exit_spins);
+  /* The exit thread released what it took over. */
+  ui_kernel_switch(1);
+  ui_kernel_schedule(exit_spin_guard);
+  u32_lock();
+  int unused = 0;
+  u32_unlock(&unused);
+  ui_kernel_schedule(0);
+  ui_kernel_switch(current);
+  printf("TRACE fx-exitproc process detach: USER, GDI, DirectDraw%s locks of terminated threads "
+         "taken over, pacing worker not joined (starts=%u)\n",
+#ifdef U32_TEST_GL
+         " and OpenGL",
+#else
+         "",
+#endif
+         pacing_starts);
+}
 static UINT hook_hits;
+/* fx-cdclose: a USER wait inside DLL_THREAD_DETACH (under the loader lock)
+ * would spin here forever; fail the test after a bounded number of pauses. */
+static UINT detach_spins;
+static void detach_spin_guard(void) {
+  if (++detach_spins > 64) {
+    puts("FAIL DLL_THREAD_DETACH waited for USER held by another thread (loader-lock order inversion)");
+    abort();
+  }
+}
 static LRESULT W32API hook_count(int code, WPARAM wp, LPARAM lp) {
   hook_hits++;
   return CallNextHookEx(0, code, wp, lp);
@@ -2836,18 +2956,38 @@ static void test_lifecycle(void) {
   hook_hits = 0;
   CHECK(PostMessageA(w1, WM_USER + 60, 0, 0) &&
         PeekMessageA(&msg, w1, WM_USER + 60, WM_USER + 60, 1) && !hook_hits);
-  /* Ordinary ExitThread: DLL_THREAD_DETACH destroys the exiting thread's
-   * windows on that thread, procedures included. */
-  traces = 0;
+  /* fx-cdclose: DLL_THREAD_DETACH runs under the loader lock, and USER
+   * callers take the loader lock (FastPebLock carries every w32srv
+   * transaction). It must not wait for USER: here another thread holds USER
+   * (as CD Player's window thread did inside ShowWindow's W32R_WINDOW_SET)
+   * and the detach returns at once without touching the exiting thread. */
+  ui_kernel_switch(2);
+  u32_lock();
+  ui_kernel_switch(1); /* the exiting thread, owner of w1 */
+  detach_spins = 0;
+  ui_kernel_schedule(detach_spin_guard);
   CHECK(UserDllMain(0, 3, 0));
+  ui_kernel_schedule(0);
+  CHECK(!detach_spins);
+  ui_kernel_switch(2);
+  int unused = 0;
+  u32_unlock(&unused);
+  ui_kernel_switch(1);
+  CHECK(IsWindow(w1));
+  /* Ordinary ExitThread: kernel32 releases the exiting thread's USER state
+   * before the DLL detach notifications, outside the loader lock, and its
+   * windows are destroyed on that thread, procedures included. */
+  traces = 0;
+  w32_user_thread_exit();
   CHECK(!IsWindow(w1) &&
         trace_index(w1, WM_DESTROY) < trace_index(w1, WM_NCDESTROY) &&
         trace_index(w1, WM_NCDESTROY) < 9999);
-  /* A thread without USER state (here: already detached) costs no service
-   * transaction at DLL_THREAD_DETACH. */
+  /* A thread without USER state (here: already released) costs no service
+   * transaction at thread exit, and DLL_THREAD_DETACH costs nothing. */
   ui_kernel_switch(2);
-  CHECK(UserDllMain(0, 3, 0));
+  w32_user_thread_exit();
   UINT before = exchanges;
+  w32_user_thread_exit();
   CHECK(UserDllMain(0, 3, 0) && exchanges == before);
   ui_kernel_switch(0);
   /* Service identity teardown: the per-thread request removes a record the
@@ -3902,7 +4042,7 @@ static void run(void) {
   #ifndef U32_TEST_EXTERNAL_MODULES
   shell_clients(dir);
   #endif
-  CHECK(UserDllMain(0,0,0)); /* process teardown precedes broker teardown */
+  test_process_exit_detach(); /* process teardown precedes broker teardown */
   clip_destroy(&fixture_clip_store);
   wr_destroy(&server);
   for (unsigned i = 0; i < 2; i++) {

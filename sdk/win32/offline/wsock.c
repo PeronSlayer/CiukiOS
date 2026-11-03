@@ -47,7 +47,9 @@ static int native(uint32_t op, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t 
     return result;
 #endif
 }
-static void lock(void) { while (__atomic_exchange_n(&guard,1,__ATOMIC_ACQUIRE)) {} }
+/* fx-exitproc: WSACleanup from a DLL detach or atexit handler after
+ * ExitProcess terminated a peer inside this section takes it over. */
+static void lock(void) { while (__atomic_exchange_n(&guard,1,__ATOMIC_ACQUIRE)) { if (w32_exit_takeover()) break; } }
 static void unlock(void) { __atomic_store_n(&guard,0,__ATOMIC_RELEASE); }
 static int fail(int error) { NtCurrentTeb()->CoreSocketError=(ULONG)error; return -1; }
 static int win_error(int e) {

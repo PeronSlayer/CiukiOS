@@ -2,6 +2,8 @@
  * Copyright 2026 CiukiOS contributors. */
 #include <w32/ldr.h>
 #include <w32/shims.h>
+#include <w32/server.h>
+#include <ciuki/w32_core.h>
 static struct w32_loader *loader;
 void w32_ldr_bind(struct w32_loader *l) {
     loader = l;
@@ -309,3 +311,25 @@ void *W32API RtlImageDirectoryEntryToData(void *base, BOOLEAN image, uint16_t in
 int W32API CiukiThreadAttach(void){return loader&&w32_ldr_thread_attach(loader,NtCurrentTeb());}
 void W32API CiukiThreadDetach(void){if(loader)w32_ldr_thread_detach(loader,NtCurrentTeb());}
 void W32API CiukiProcessDetach(void){if(loader)w32_ldr_shutdown(loader);}
+/* fx-exitproc: ExitProcess in the Windows order (Microsoft, ExitProcess
+ * remarks; Wine 10.0 RtlExitUserProcess: loader lock, NtTerminateProcess(0),
+ * LdrShutdownProcess; ReactOS kernel32 ExitProcess: PEB lock,
+ * NtTerminateProcess(NULL), LdrShutdownProcess).
+ *  1. The loader lock (FastPebLock, which also serializes w32srv
+ *     transactions), so no peer is left inside a DllMain or a transaction.
+ *  2. The kernel terminates every other thread, without DLL_THREAD_DETACH,
+ *     and signals them (W32_S_EXIT_THREADS).
+ *  3. This thread becomes the exit thread: a lock a terminated peer held is
+ *     orphaned and taken over instead of waited for, and a transaction it
+ *     left in flight is abandoned.
+ *  4. DLL_PROCESS_DETACH, lpReserved non-NULL, with no other thread alive.
+ * The caller then terminates the process (w32_terminate). */
+void W32API CiukiProcessExit(ULONG code){
+    w32_server_exit_lock();
+    struct ciuki_w32_system_args a={.header={1,sizeof(a),W32_SYSTEM,0},.action=W32_S_EXIT_THREADS,.value=code};
+    w32_ciuki_call(&a,sizeof(a));
+    const struct w32_services *s=w32_get_services();
+    if(s && s->thread_id)w32_process_exit_begin(s->thread_id(s->opaque));
+    w32_server_exit_abandon();
+    CiukiProcessDetach();
+}

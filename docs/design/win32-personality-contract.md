@@ -333,7 +333,15 @@ CiukiOS PID and TID, so Task Manager, `[win32]` records and Toolhelp agree.
 `TerminateProcess`, `ExitProcess` (with `DLL_PROCESS_DETACH` notifications
 on the normal path only) and termination by Task Manager MUST converge on the
 existing idempotent teardown, then close every Win32 handle, release
-sections, leases, endpoints and audio streams.
+sections, leases, endpoints and audio streams. `ExitProcess` (and an
+executable entry point that returns) MUST follow the Windows order
+(fx-exitproc, `docs/validation/fx-exitproc.md`): take the loader lock, have
+the kernel terminate every other thread of the process without
+`DLL_THREAD_DETACH` and signal them (`W32_S_EXIT_THREADS`, bounded by
+`W32_EXIT_THREADS_MS`), then run `DLL_PROCESS_DETACH` with `lpReserved`
+non-NULL on the calling thread alone. During that detach a lock held by a
+terminated thread is orphaned: the exiting thread enters it instead of
+waiting (Windows XP behaviour), and no detach waits for another thread.
 
 **[F5]** `CreateProcess` MUST support `bInheritHandles` with per-handle
 inheritance flags, `CREATE_SUSPENDED`, `CREATE_NEW_CONSOLE` (ignored),

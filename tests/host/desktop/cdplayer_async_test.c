@@ -9,6 +9,7 @@ static DWORD (W32API *pending)(void *);
 static void *pending_arg;
 static unsigned worker,complete,shown,hidden,boxes,destroyed,calls,fail_open,have_disc,closes;
 static unsigned plays,resumes,loads,swap_during_position,swap_during_load;
+static unsigned close_timer_ms,close_timer_killed,peeks,waits,loop_script,getmessages;
 static const char *fail_query;
 static uintptr_t next_window=1;
 static char displayed[160];
@@ -18,6 +19,7 @@ DWORD W32API WaitForSingleObject(HANDLE h,DWORD ms)
 { assert(h && !ms);return complete ? 0 : 258; }
 BOOL W32API CloseHandle(HANDLE h) { assert(h && complete);pending=0;return 1; }
 static void finish(void) { assert(pending);worker=1;pending(pending_arg);worker=0;complete=1; }
+static void reset_closed(void) { closing=0;destroying=0;opened=0;pending=0;io_thread=0;complete=0;fail_open=0; }
 uint32_t W32API mciSendStringA(const char *s,char *out,uint32_t cap,uintptr_t callback)
 {
     (void)callback;assert(worker);calls++;
@@ -76,9 +78,26 @@ LRESULT W32API SendMessageA(HWND h,UINT msg,WPARAM w,LPARAM l)
 { (void)h;(void)msg;(void)w;(void)l;assert(!worker);return 0; }
 BOOL W32API ShowWindow(HWND h,int how) { (void)h;if(how)shown=1;else hidden++;return 1; }
 uintptr_t W32API SetTimer(HWND h,uintptr_t id,UINT ms,TIMERPROC fn)
-{ (void)h;(void)ms;(void)fn;return id; }
+{ (void)h;(void)fn;if(id==CLOSE_TIMER)close_timer_ms=ms;return id; }
+BOOL W32API KillTimer(HWND h,uintptr_t id) { (void)h;if(id==CLOSE_TIMER)close_timer_killed++;return 1; }
 BOOL W32API GetMessageA(MSG *m,HWND h,UINT low,UINT high)
-{ (void)m;(void)h;(void)low;(void)high;assert(shown && io_thread && !calls);return 0; }
+{ (void)h;(void)low;(void)high;getmessages++;m->message=WM_QUIT;return 0; }
+/* The production loop: messages first, then one wait on the queue plus the
+ * worker. loop_script 0 ends at once (entry); 1 lets the worker finish while
+ * waiting, with no message and no timer, then quits. */
+BOOL W32API PeekMessageA(MSG *m,HWND h,UINT low,UINT high,UINT flags)
+{
+    (void)h;(void)low;(void)high;assert(flags==PM_REMOVE);peeks++;
+    if (!loop_script) { assert(shown && io_thread && !calls);m->message=WM_QUIT;return 1; }
+    if (waits) { m->message=WM_QUIT;return 1; }
+    return 0;
+}
+DWORD W32API MsgWaitForMultipleObjectsEx(DWORD n,const HANDLE *handles,DWORD ms,DWORD mask,DWORD flags)
+{
+    assert(ms==CDP_INFINITE && mask==QS_ALLINPUT && flags==MWMO_INPUTAVAILABLE);
+    assert(n==1 && handles[0]==io_thread && !complete);
+    waits++;finish();return 0; /* WAIT_OBJECT_0: the worker's handle */
+}
 BOOL W32API TranslateMessage(const MSG *m) { (void)m;return 1; }
 LRESULT W32API DispatchMessageA(const MSG *m) { (void)m;return 0; }
 BOOL W32API DestroyWindow(HWND h) { (void)h;assert(!worker);destroyed++;return 1; }
@@ -140,9 +159,47 @@ int main(void)
     finish();window_proc(h,0x113,0,0);assert(destroyed==1 && closes==1 && !boxes && !io_thread);
     /* A blocked OPEN and an empty Refresh both remain closeable without a
      * late box. The fake completes after Close, before simulated teardown. */
-    closing=0;opened=0;fail_open=1;refresh(h);before=calls;
+    closing=0;destroying=0;opened=0;fail_open=1;refresh(h);before=calls;
     window_proc(h,WM_CLOSE,0,0);assert(hidden==2 && destroyed==1 && calls==before && !boxes);
     finish();window_proc(h,0x113,0,0);assert(destroyed==2 && !io_thread && !boxes);
+    assert(close_timer_ms==CLOSE_GRACE_MS && close_timer_killed==2);
+    /* fx-cdclose 1: a request that never answers (drive spinning up, in error,
+     * a stalled system call) cannot hold Close. Poll ticks never finish it;
+     * the close deadline destroys the window without a box and without
+     * waiting for, or sending anything to, the device. */
+    reset_closed();fail_open=0;have_disc=1;refresh(h);before=calls;
+    window_proc(h,WM_CLOSE,0,0);assert(hidden==3 && destroyed==2 && io_thread && !complete);
+    for (unsigned i=0;i<8;i++) window_proc(h,WM_TIMER,POLL_TIMER,0);
+    assert(destroyed==2 && calls==before);
+    window_proc(h,WM_TIMER,CLOSE_TIMER,0);
+    assert(destroyed==3 && calls==before && !boxes && !complete);
+    window_proc(h,WM_TIMER,CLOSE_TIMER,0);window_proc(h,WM_TIMER,POLL_TIMER,0);
+    assert(destroyed==3 && calls==before);
+    /* 2: the device close itself hangs: the same deadline ends it. */
+    reset_closed();opened=1;unsigned closes_before=closes;
+    window_proc(h,WM_CLOSE,0,0);assert(hidden==4 && io.operation==IO_CLOSE && io_thread);
+    window_proc(h,WM_TIMER,CLOSE_TIMER,0);assert(destroyed==4 && closes==closes_before && !boxes);
+    /* 3: Close racing with the worker's exit. The worker finished before
+     * WM_CLOSE was dispatched: Close takes the completion, closes the device,
+     * and the worker handle (the message loop's wait) ends the program with
+     * no timer tick; a late deadline does not destroy twice. */
+    reset_closed();refresh(h);finish();
+    window_proc(h,WM_CLOSE,0,0);assert(hidden==5 && io.operation==IO_CLOSE && !complete);
+    finish();device_poll(h,0);assert(destroyed==5 && closes==closes_before+1 && !io_thread);
+    window_proc(h,WM_TIMER,CLOSE_TIMER,0);assert(destroyed==5 && !boxes);
+    /* ...and it finishes after WM_CLOSE, before the deadline: its remaining
+     * device calls are cancelled, nothing was opened, Close ends at once. */
+    reset_closed();refresh(h);before=calls;
+    window_proc(h,WM_CLOSE,0,0);assert(hidden==6 && io.operation==IO_OPEN);
+    finish();device_poll(h,0);assert(destroyed==6 && calls==before && !io_thread && !boxes);
+    /* 4: the loop takes a finished request from the worker handle at once:
+     * no WM_TIMER is dispatched between the start and the published model. */
+    reset_closed();refresh(h);loop_script=1;peeks=waits=0;displayed[0]=0;
+    message_loop(h);
+    assert(waits==1 && peeks==2 && opened && !strcmp(displayed,"Audio CD") && !getmessages);
+    assert(io_thread && io.operation==IO_PLAY); /* the opened disc starts at once */
+    finish();device_poll(h,0);assert(!io_thread && plays && !boxes);
+    puts("PASS CD Player: bounded Close with a hung request or device close, Close racing the worker's exit, event-driven completion");
     puts("PASS CD Player: deferred I/O, no-disc/Close, replacement during pending I/O and TOC load, stale Play discarded, incomplete TOC error preserved");
     return 0;
 }

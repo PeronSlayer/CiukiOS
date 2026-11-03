@@ -83,6 +83,10 @@ int32_t w32_ciuki_call(void *record, uint32_t size) {
     (void)size;
     return -38;
 }
+static int stub_process_exit(void *o) {
+    (void)o;
+    return w32_process_exit_current();
+}
 const struct w32_services w32_ciuki_services_stub = {
     .opaque = 0,
     .alloc = no_alloc,
@@ -99,4 +103,5 @@ const struct w32_services w32_ciuki_services_stub = {
     .continue_context = no_continue,
     .terminate = no_terminate,
     .invoke = 0, /* real i386 stdcall entry points */
+    .process_exit = stub_process_exit,
 };

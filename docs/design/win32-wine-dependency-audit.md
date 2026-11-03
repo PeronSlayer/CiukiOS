@@ -212,7 +212,8 @@ replaced during image staging; another same-named builtin is refused.
 [Microsoft's DllMain documentation](https://learn.microsoft.com/en-us/windows/win32/dlls/dllmain)
 defines attach on load and detach on unloading or process exit. CiukiOS
 builtins remain resident after `FreeLibrary`; `ExitProcess` calls
-`CiukiProcessDetach` and the production loader's shutdown. The fixture
+`CiukiProcessExit` (fx-exitproc: loader lock, the other threads terminated,
+then `CiukiProcessDetach` and the production loader's shutdown). The fixture
 therefore balances its loads, then exits normally so detach actually runs.
 The host dry-run observes the attach/detach calls; the guest controller
 waits for a clean process exit before publishing its result. Guest evidence

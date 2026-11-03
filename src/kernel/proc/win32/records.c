@@ -153,6 +153,8 @@ int w32_record_validate(const void *record, uint32_t bytes, bool win32)
                 a->result||a->error?-EINVAL:0;
         if (a->action==W32_S_READ_MEMORY || a->action==W32_S_WRITE_MEMORY)
             return a->result||a->error?-EINVAL:0;
+        if (a->action==W32_S_EXIT_THREADS)
+            return a->handle||a->low||a->high||a->extra||a->result||a->error?-EINVAL:0;
         return a->result||a->error||a->low||a->high||(a->extra&&(a->action!=W32_S_TERMINATE_THREAD||a->handle))||a->action<1||a->action>W32_S_WRITE_MEMORY?-EINVAL:0;
     }
     case W32_LOADER: {

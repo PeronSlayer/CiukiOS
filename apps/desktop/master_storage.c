@@ -209,7 +209,7 @@ int personal_root_repair(const char *settings)
 {
     struct stat st;
     if (!settings || settings[0]!='/' || strlen(settings)>=200) { errno=EINVAL; return -1; }
-    if (lstat(settings,&st)) return errno==ENOENT ? 0 : -1;
+    if (stat(settings,&st)) return errno==ENOENT ? 0 : -1;
     if (!S_ISDIR(st.st_mode)) return 0;
     char parent[PERSONAL_DIRECTORY_MAX], stray[PERSONAL_DIRECTORY_MAX+16], target[PERSONAL_DIRECTORY_MAX+16];
     if (reg_settings_directory(settings,parent,sizeof(parent))) return -1;
@@ -222,8 +222,8 @@ int personal_root_repair(const char *settings)
     int recovered=r!=NULL;
     reg_close_root(r);
     pthread_mutex_unlock(&workspace_lock);
-    if (recovered && !lstat(stray,&st) && S_ISREG(st.st_mode)) {
-        if (lstat(target,&st)) {
+    if (recovered && !stat(stray,&st) && S_ISREG(st.st_mode)) {
+        if (stat(target,&st)) {
             if (errno!=ENOENT) return -1;
             if (rename(stray,target)) return -1;
             (void)sync_installed(target);

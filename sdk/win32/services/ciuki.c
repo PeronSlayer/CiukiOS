@@ -237,6 +237,11 @@ static void terminate(void *o, uint32_t code) {
 #endif
     __builtin_trap();
 }
+/* fx-exitproc: the ExitProcess thread after its peers were terminated. */
+static int process_exit(void *o) {
+    (void)o;
+    return w32_process_exit_current();
+}
 const struct w32_services w32_ciuki_services = {.alloc = alloc,
                                                 .free = release,
                                                 .map = map,
@@ -255,4 +260,5 @@ const struct w32_services w32_ciuki_services = {.alloc = alloc,
                                                 .fingerprint=fingerprint,
                                                 .compat_database=compat_database,
                                                 .configure=configure,
-                                                .report=report};
+                                                .report=report,
+                                                .process_exit=process_exit};

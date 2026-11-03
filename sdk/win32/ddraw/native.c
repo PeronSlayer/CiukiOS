@@ -217,7 +217,13 @@ void dd_native_stop(void) {
   if (!worker)
     return;
   __atomic_store_n(&stopping, 1, __ATOMIC_RELEASE);
-  WaitForSingleObject(worker, 0xffffffffu);
+  /* fx-exitproc: at process exit ExitProcess already terminated the pacing
+   * worker (Microsoft, ExitProcess remarks, steps 1-2); a process detach
+   * never waits for another thread (DllMain: "entry-point functions should
+   * not attempt to communicate with other threads"). FreeLibrary still
+   * joins the live worker. */
+  if (!w32_exit_takeover())
+    WaitForSingleObject(worker, 0xffffffffu);
   CloseHandle(worker);
   worker = 0;
 }
