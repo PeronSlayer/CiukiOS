@@ -127,7 +127,7 @@ static uint32_t number(struct response *r,uint32_t key,const char *name,uint32_t
     if(r->header.type!=4 || r->header.data_bytes!=4 || r->header.name_bytes)return 13;
     *out=desk_get32(r->bytes);return 0;
 }
-int ciuki_win32_uninstall_list(struct desk_uninstall_entry *out, unsigned cap)
+static int uninstall_list(struct desk_uninstall_entry *out, unsigned cap,const struct desk_uninstall_entry *after,int paged)
 {
     if (!out && cap) return -EINVAL;
     if (!cap) return 0;
@@ -140,7 +140,7 @@ int ciuki_win32_uninstall_list(struct desk_uninstall_entry *out, unsigned cap)
         error=call(r,W32R_OPEN,hives[hive],uninstall,NULL,0);
         if(!error)root=r->header.key;
         else if(error==2)error=0;
-        for(unsigned index=0;root && !error && index<1024;index++) {
+        for(unsigned index=0;root && !error;index++) {
             error=call(r,W32R_ENUM_KEY,root,NULL,NULL,index);
             if(error==259){error=0;break;}
             if(error)break;
@@ -169,7 +169,8 @@ int ciuki_win32_uninstall_list(struct desk_uninstall_entry *out, unsigned cap)
             if(closed){error=closed;break;}
             if(e==1062){error=e;break;}
             if(!e && entry.name[0]){
-                if(count<cap){out[count++]=entry;if(hive)user_count++;}
+                if(paged){unsigned more=(unsigned)overflow;desk_program_offer(out,cap,&count,&more,after,&entry);overflow=(int)more;}
+                else if(count<cap){out[count++]=entry;if(hive)user_count++;}
                 else {
                     overflow=1;
                     if(entry.system_component || entry.no_remove || (hive && user_count<(cap+1)/2)){
@@ -183,7 +184,7 @@ int ciuki_win32_uninstall_list(struct desk_uninstall_entry *out, unsigned cap)
                     }
                 }
             }
-            if(index==1023)overflow=1;
+            if(index==UINT32_MAX)error=234;
         }
         if(root){uint32_t e=call(r,W32R_CLOSE,root,NULL,NULL,0);if(!error)error=e;}
     }
@@ -191,6 +192,10 @@ int ciuki_win32_uninstall_list(struct desk_uninstall_entry *out, unsigned cap)
     pthread_mutex_unlock(&registry_lock);free(r);
     return error ? native_error(error) : (int)count;
 }
+int ciuki_win32_uninstall_list(struct desk_uninstall_entry *out,unsigned cap)
+{ return uninstall_list(out,cap,NULL,0); }
+int ciuki_win32_uninstall_page(struct desk_uninstall_entry *out,unsigned cap,const struct desk_uninstall_entry *after)
+{ return uninstall_list(out,cap,after,1); }
 /* Uninstall completion must not depend on a truncated inventory snapshot. */
 int ciuki_win32_uninstall_registered(const char *key)
 {
@@ -234,6 +239,34 @@ int ciuki_win32_uninstall_run(const char *key)
         ciuki_win32_shell_launch_wait(record);
     free(record);return result;
 }
+/* Retire only a metadata-only registration. Existing uninstall commands and
+ * protected keys are rechecked at the service before the exact key is deleted. */
+static int uninstall_forget(const char *key,int remove)
+{
+    if(!key)return -EINVAL;
+    uint32_t hive=W32R_HKLM;if(!strncmp(key,"HKCU/",5)){hive=W32R_HKCU;key+=5;}
+    if(!*key || strlen(key)>=255 || strchr(key,'\\') || strchr(key,'/'))return -EINVAL;
+    char path[sizeof(uninstall)+260];snprintf(path,sizeof(path),"%s\\%s",uninstall,key);
+    struct response *r=malloc(sizeof(*r));if(!r)return -ENOMEM;
+    pthread_mutex_lock(&registry_lock);
+    uint32_t error=call_access(r,W32R_OPEN,hive,path,NULL,0,0x30019),handle=0;
+    if(error==2 || error==3)error=0;
+    else if(!error){
+        handle=r->header.key;uint32_t protected=0;char command[1284]={0};
+        error=number(r,handle,"NoRemove",&protected);if(!error && protected)error=5;
+        if(!error)error=number(r,handle,"SystemComponent",&protected);if(!error && protected)error=5;
+        if(!error){error=string(r,handle,"UninstallString",command,sizeof(command));if(error==2)error=0;}
+        if(!error && command[0])error=5;
+        if(!error && remove)error=call(r,W32R_DELETE_KEY,handle,NULL,NULL,0);
+    }
+    if(handle){uint32_t closed=call(r,W32R_CLOSE,handle,NULL,NULL,0);if(!error)error=closed;}
+    if(!error && remove)error=call(r,W32R_FLUSH,hive,NULL,NULL,0);
+    pthread_mutex_unlock(&registry_lock);free(r);return native_error(error);
+}
+int ciuki_win32_uninstall_forget(const char *key)
+{ return uninstall_forget(key,1); }
+int ciuki_win32_uninstall_manageable(const char *key)
+{ return uninstall_forget(key,0); }
 int desk_w32_flush(void)
 {
     struct response *r=malloc(sizeof(*r));if(!r)return -ENOMEM;

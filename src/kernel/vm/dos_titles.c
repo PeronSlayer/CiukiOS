@@ -78,62 +78,7 @@ static int finish(struct dos_titles_disk *t,int e,bool commit)
     if (!e && commit && t->wrote) e=dos_save_commit(t->save,true);
     return e;
 }
-static int folder(struct dos_titles_disk *t,struct fat_entry *out)
-{
-    int e=fat_lookup(&t->fat,t->fat.root,DOS_TITLES_FOLDER,out);
-    if (!e && !(out->attr&FAT_ATTR_DIR)) e=-FS_ENOTDIR;
-    return e;
-}
-static const char *entry_name(const struct fat_entry *e) { return e->alias[0] ? e->alias : e->name; }
-int dos_titles_list(struct dos_titles_disk *t,struct dos_title *out,unsigned cap,unsigned *count)
-{
-    if (!t || !count || (cap && !out)) return -FS_EINVAL;
-    *count=0;
-    int e=mount(t,false);
-    struct fat_entry dir,child; uint32_t cursor=0;
-    if (!e) e=folder(t,&dir);
-    if (e==-FS_ENOENT || e==-FS_ENOTDIR) { e=0; goto done; }
-    while (!e && !(e=fat_next(&t->fat,dir.first,&cursor,&child))) {
-        if (!(child.attr&FAT_ATTR_DIR) || path_equal(child.alias,".") || path_equal(child.alias,"..")) continue;
-        if (!dos_title_name_valid(entry_name(&child))) continue;
-        uint32_t size=0; unsigned programs=0;
-        e=program_tree_walk(&t->fat,&child,false,&size,&programs);
-        if (e) break;
-        if (!programs) continue;
-        if (*count==cap) { e=-FS_ENOSPC; break; }
-        struct dos_title *r=&out[(*count)++];
-        memset(r,0,sizeof(*r));
-        dos_title_copy(r->name,entry_name(&child));
-        r->kib=(size+1023u)/1024u; r->programs=programs;
-        fs_service();
-    }
-    if (e==-FS_ENOENT) e=0;
-done:
-    return finish(t,e,false);
-}
-int dos_titles_remove(struct dos_titles_disk *t,const char *name,uint32_t *kib)
-{
-    if (!t || !kib || !dos_title_name_valid(name)) return -FS_EINVAL;
-    *kib=0;
-    if (!t->save || t->save->readonly) return -FS_EROFS;
-    /* Find and prove the title read-only first: a refusal writes nothing. */
-    struct fat_entry dir,title; uint32_t size=0; unsigned programs=0;
-    int e=mount(t,false);
-    if (!e) e=folder(t,&dir);
-    if (!e) e=fat_lookup(&t->fat,dir.first,name,&title);
-    if (!e && !(title.attr&FAT_ATTR_DIR)) e=-FS_ENOTDIR;
-    if (!e) e=program_tree_walk(&t->fat,&title,false,&size,&programs);
-    if (!e && !programs) e=-FS_ENOENT;   /* not a listed title */
-    e=finish(t,e,false);
-    if (e) return e;
-    e=mount(t,true);
-    if (!e) e=folder(t,&dir);
-    if (!e) e=fat_lookup(&t->fat,dir.first,name,&title);
-    if (!e) e=program_tree_walk(&t->fat,&title,true,&size,0);
-    e=finish(t,e,true);
-    if (!e) *kib=(size+1023u)/1024u;
-    return e;
-}
+#include "dos_titles_owned.inc"
 int dos_titles_base_first(struct dos_titles_disk *t,const char *name,uint32_t *first)
 {
     if (!t || !first || !name) return -FS_EINVAL;

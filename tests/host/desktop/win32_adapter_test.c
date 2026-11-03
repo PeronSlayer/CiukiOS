@@ -99,7 +99,29 @@ static void registry(const char *dir)
     assert(ciuki_win32_uninstall_registered("missing-key")==0 && ciuki_win32_uninstall_registered("..\\bad")==-EINVAL);
     user->deleted=1;assert(ciuki_win32_uninstall_registered("HKCU/fixture")==0);user->deleted=0;
     struct desk_uninstall_entry large[64];assert(ciuki_win32_uninstall_list(large,64)==43 && !large[0].inventory_more);
+    /* Every HKLM/HKCU/protected registration is reachable without removal,
+     * even when provider enumeration order differs from display order. */
+    struct desk_uninstall_entry page[7],after={0};unsigned traversed=0;int has_after=0;
+    char visited[43][260];
+    do {
+        int got=ciuki_win32_uninstall_page(page,7,has_after ? &after : NULL);assert(got>0 && got<=7);
+        for(int i=0;i<got;i++){
+            if(has_after)assert(desk_program_order(&after,&page[i])<0);
+            for(unsigned j=0;j<traversed;j++)assert(strcmp(visited[j],page[i].key));
+            assert(traversed<43);strcpy(visited[traversed++],page[i].key);after=page[i];has_after=1;
+        }
+        if(!page[0].inventory_more)break;
+    }while(1);
+    assert(traversed==43);
+    puts("PASS fx-beta-uninstall: registry cursor reaches all 43 mixed HKLM/HKCU/protected entries");
     assert((unsigned char)list[32].key[0]==0xa5);
+    assert(ciuki_win32_uninstall_manageable("fixture")==-EACCES);
+    assert(ciuki_win32_uninstall_forget("fixture")==-EACCES); /* command wins */
+    assert(ciuki_win32_uninstall_forget("protected")==-EACCES);
+    fixture("no-command","Metadata-only","");
+    assert(ciuki_win32_uninstall_registered("no-command")==1 && !ciuki_win32_uninstall_manageable("no-command"));
+    assert(!ciuki_win32_uninstall_forget("no-command") && !ciuki_win32_uninstall_registered("no-command"));
+    assert(!ciuki_win32_uninstall_forget("no-command")); /* durable retry */
     assert(ciuki_win32_uninstall_run("..\\fixture")==-EINVAL);
     assert(ciuki_win32_uninstall_run("fixture")==123);
     assert(kind==DESK_W32_PE && !strcmp(launched.target,fixture_path) && !strcmp(launched.arguments,"/remove \"keep spaces\""));

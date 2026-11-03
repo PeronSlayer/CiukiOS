@@ -261,6 +261,18 @@ class CatalogTests(unittest.TestCase):
                 with self.subTest(begin=bad), self.assertRaises(ValueError):
                     games.load(root)
 
+    def test_ownership_batch_uses_actual_root_and_exact_files(self):
+        title = {'target': 'CUSTOM'}
+        for target in ('C:\\', r'C:\ODD', r'C:\TOOLS\SHARED'):
+            batch = games.ownership_batch(title, target, ['RUN.EXE', 'DATA/LEVEL.DAT']).decode('ascii')
+            self.assertIn('ECHO ' + target + '>>C:\\CIUKOWN\\CUSTOM.TMP', batch)
+            self.assertIn('REN C:\\CIUKOWN\\CUSTOM.TMP CUSTOM.OWN', batch)
+            self.assertIn('O\t' + target.rstrip('\\') + r'\RUN.EXE', batch)
+            self.assertNotIn('DELTREE', batch)
+        for target in (r'C:\..\OTHER', r'D:\OTHER', r'C:\SYSTEM', r'C:\BAD&PATH'):
+            with self.assertRaises(ValueError):
+                games.ownership_batch(title, target, ['RUN.EXE'])
+
     def test_installer_pin_policy_never_exempts_missing_files_or_game_binary(self):
         title = {'installed': {'files': [{'path': n, 'size': 1, 'sha256': 'a' * 64} for n in ('GAME.EXE', 'GAME.CFG', 'SETUP.LOG')]}}
         plan = {'comparison': {'config': ['GAME.CFG'], 'installer_only': ['SETUP.LOG', 'NEW.LOG'], 'reference_only': []}}

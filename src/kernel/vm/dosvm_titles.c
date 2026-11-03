@@ -2,8 +2,8 @@
  *
  * G1: a DOS program installed in a desktop DOS Box lives on the user's
  * private C: (the unified base plus the namespace-0 journal under
- * PROFILE\Settings\DOS, fx-dosc). TITLE_LIST names the directories
- * C:\GAME\<name> that hold a program file (dos_titles.c); TITLE_REMOVE
+ * PROFILE\Settings\DOS, fx-dosc). TITLE_LIST enumerates
+ * C:\CIUKOWN registrations and the existing C:\GAME fallback (dos_titles.c); TITLE_REMOVE
  * deletes one as a single journal transaction. Both are own-session: a user
  * lists and removes only his own DOS Box's programs, as the own-profile rule
  * of Add/Remove Programs (user-security contract) requires. The journal is
@@ -141,10 +141,10 @@ static struct storage *storage_ready(void)
 { struct storage *s=storage_get(); return s && s->ready && !s->stopped ? s : 0; }
 /* The caller's text buffer receives "NAME\tKIB\n" lines (user memory,
  * pinned by the caller's command record only: copied once at the end). */
-int dosvm_titles_list(const struct dos_identity *owner,uint32_t user_text,uint32_t cap,uint32_t *bytes,uint32_t *count,uint32_t *journal)
+int dosvm_titles_page(const struct dos_identity *owner,uint32_t user_text,uint32_t cap,uint32_t *bytes,uint32_t *count,uint32_t *journal,const char *after,uint32_t *more)
 {
     if (!owner || cap<16 || cap>CIUKI_DOSVM_TITLE_TEXT_MAX || !bytes || !count || !journal) return -EINVAL;
-    *bytes=*count=*journal=0;
+    *bytes=*count=*journal=*more=0;
     struct storage *s=storage_ready(); if (!s) return -FS_EIO;
     struct title_manager *m=fs_contig_alloc(sizeof(*m)); if (!m) return -FS_ENOMEM;
     memset(m,0,sizeof(*m));
@@ -155,9 +155,11 @@ int dosvm_titles_list(const struct dos_identity *owner,uint32_t user_text,uint32
         else if (!e) *journal=1;
     }
     unsigned n=0;
-    if (!e) e=dos_titles_list(&m->disk,m->titles,DOS_TITLES_MAX,&n);
+    bool next=false;
+    if (!e) e=dos_titles_page(&m->disk,m->titles,DOS_TITLES_PAGE,&n,after,&next);
+    *more=next ? 1u : 0u;
     for (unsigned i=0;!e && i<n;i++) {
-        int w=ksnprintf(m->text+*bytes,cap-*bytes,"%s\t%u\n",m->titles[i].name,m->titles[i].kib);
+        int w=ksnprintf(m->text+*bytes,cap-*bytes,"%s\t%u\t%s\n",m->titles[i].name,m->titles[i].kib,m->titles[i].location);
         if (w<0 || (unsigned)w>=cap-*bytes) { e=-FS_ENOSPC; break; }
         *bytes+=(uint32_t)w; (*count)++;
     }
@@ -166,9 +168,14 @@ int dosvm_titles_list(const struct dos_identity *owner,uint32_t user_text,uint32
     fs_contig_free(m,sizeof(*m));
     return e;
 }
+int dosvm_titles_list(const struct dos_identity *owner,uint32_t text,uint32_t cap,uint32_t *bytes,uint32_t *count,uint32_t *journal)
+{
+    uint32_t more=0;int e=dosvm_titles_page(owner,text,cap,bytes,count,journal,0,&more);
+    return !e && more ? -FS_ENOSPC : e;
+}
 int dosvm_titles_remove(const struct dos_identity *owner,const char *name,uint32_t *kib)
 {
-    if (!owner || !kib || !dos_title_name_valid(name)) return -EINVAL;
+    if (!owner || !kib || !dos_title_identity_valid(name)) return -EINVAL;
     *kib=0;
     struct storage *s=storage_ready(); if (!s) return -FS_EIO;
     struct title_manager *m=fs_contig_alloc(sizeof(*m)); if (!m) return -FS_ENOMEM;

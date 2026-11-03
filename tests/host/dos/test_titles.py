@@ -13,6 +13,7 @@ SPDX-License-Identifier: GPL-2.0-only
 """
 import hashlib
 import os
+import re
 from pathlib import Path
 import shutil
 import struct
@@ -117,6 +118,7 @@ class TitlesTests(unittest.TestCase):
     def test_list_names_titles_with_programs_only(self):
         out = self.run_driver(self.journal, 'list')
         self.assertIn('list error=0 count=2', out)
+        self.assertNotIn('OWN:', out)  # no ownership records from original installers
         self.assertRegex(out, r'title CIUKTEST kib=\d+ programs=1')
         self.assertRegex(out, r'title SECOND kib=\d+ programs=1')
         self.assertNotIn('KEEP', out)
@@ -139,6 +141,44 @@ class TitlesTests(unittest.TestCase):
         markers = [at for at in range(before, len(data), 512) if data[at:at + 8] == b'CSCOM01\0']
         self.assertEqual(markers, [len(data) - 512])
 
+    def test_root_custom_shared_parent_and_unregistered_files(self):
+        part = self.dir / 'custom.part'
+        shutil.copyfile(self.dir / 'user.part', part)
+        for folder in ('TOOLS', 'TOOLS/ODD', 'SHARED', 'CIUKOWN'):
+            tool('mmd', '-i', part, '::/' + folder)
+        for name in ('ROOT.EXE', 'TOOLS/ODD/RUN.EXE', 'SHARED/A.EXE', 'SHARED/B.EXE', 'SHARED/RT.DLL', 'HIDDEN.EXE'):
+            tool('mcopy', '-i', part, self.dir / 'payload.bin', '::/' + name)
+        records = {'ROOT': ('C:\\', [('O', r'C:\ROOT.EXE')]),
+                   'NEST': (r'C:\TOOLS\ODD', [('O', r'C:\TOOLS\ODD\RUN.EXE')]),
+                   'FIRST': (r'C:\SHARED', [('O', r'C:\SHARED\A.EXE'), ('S', r'C:\SHARED\RT.DLL')]),
+                   'LAST': (r'C:\SHARED', [('O', r'C:\SHARED\B.EXE'), ('S', r'C:\SHARED\RT.DLL')])}
+        for identity, (root, files) in records.items():
+            manifest = self.dir / (identity + '.OWN')
+            manifest.write_bytes(('CIUKDOS1\r\n' + root + '\r\n' + ''.join(k + '\t' + p + '\r\n' for k, p in files)).encode())
+            tool('mcopy', '-i', part, manifest, '::/CIUKOWN/' + manifest.name)
+        image, journal = self.dir / 'custom.img', self.dir / 'custom.cow'
+        image.write_bytes(self.base.read_bytes()[:PART_LBA * 512] + part.read_bytes())
+        tool(self.writer, self.base, image, self.sha, journal)
+        listing = self.run_driver(journal, 'list')
+        for identity in records:
+            self.assertIn('title OWN:' + identity + ' ', listing)
+        self.assertNotIn('HIDDEN', listing)
+        self.assertIn('title CIUKTEST ', listing)  # legacy discovery coexists
+        self.run_driver(journal, 'remove', 'OWN:FIRST')
+        files, status, report = self.view(journal)
+        self.assertEqual(status, 0, report)
+        self.assertNotIn(r'C:\SHARED\A.EXE', files)
+        for retained in (r'C:\SHARED\B.EXE', r'C:\SHARED\RT.DLL', r'C:\HIDDEN.EXE', r'C:\COMMAND.COM'):
+            self.assertIn(retained, files)
+        self.run_driver(journal, 'remove', 'OWN:ROOT')
+        self.run_driver(journal, 'remove', 'OWN:NEST')
+        files, status, report = self.view(journal)
+        self.assertEqual(status, 0, report)
+        self.assertNotIn(r'C:\ROOT.EXE', files)
+        self.assertNotIn(r'C:\TOOLS\ODD\RUN.EXE', files)
+        # A separately opened user's journal did not inherit the registrations.
+        self.assertNotIn('title OWN:ROOT ', self.run_driver(self.journal, 'list'))
+
     def test_refusals_write_nothing(self):
         journal = self.copy('refuse.cow')
         size, digest = journal.stat().st_size, hashlib.sha256(journal.read_bytes()).hexdigest()
@@ -147,6 +187,77 @@ class TitlesTests(unittest.TestCase):
                 self.assertIn('remove error=%d' % error, self.run_driver(journal, 'remove', name, expect=1))
         self.assertEqual((journal.stat().st_size, hashlib.sha256(journal.read_bytes()).hexdigest()), (size, digest))
         self.assertIn('remove error=-30', self.run_driver('-', 'remove', 'CIUKTEST', expect=1))
+
+    def publish(self, part, identity, root, files):
+        record = self.dir / (identity + '.OWN')
+        record.write_bytes(('CIUKDOS1\r\n' + root + '\r\n' + ''.join(k + '\t' + p + '\r\n' for k, p in files)).encode())
+        tool('mcopy', '-o', '-i', part, record, '::/CIUKOWN/' + record.name)
+
+    def journal_for(self, part, name):
+        image, journal = self.dir / (name + '.img'), self.dir / (name + '.cow')
+        image.write_bytes(self.base.read_bytes()[:PART_LBA * 512] + part.read_bytes())
+        tool(self.writer, self.base, image, self.sha, journal)
+        return journal
+
+    def test_records_do_not_broaden_shared_parent_or_shadow_legacy_identity(self):
+        part = self.dir / 'overlap.part'
+        shutil.copyfile(self.dir / 'user.part', part)
+        tool('mmd', '-i', part, '::/CIUKOWN')
+        # The id matches a legacy directory, but the actual destination is root.
+        tool('mcopy', '-i', part, self.dir / 'payload.bin', '::/ROOT.EXE')
+        self.publish(part, 'CIUKTEST', 'C:\\', [('O', r'C:\ROOT.EXE')])
+        self.publish(part, 'EXACT', r'C:\GAME\SECOND', [('O', r'C:\GAME\SECOND\RUN.BAT')])
+        journal = self.journal_for(part, 'overlap')
+        listing = self.run_driver(journal, 'page')
+        for identity in ('CIUKTEST', 'OWN:CIUKTEST', 'OWN:EXACT'):
+            self.assertIn('title ' + identity + ' ', listing)
+        self.assertNotIn('title SECOND ', listing)  # exact record supersedes tree inference
+        before = journal.read_bytes()
+        self.assertIn('remove error=-13', self.run_driver(journal, 'remove', 'SECOND', expect=1))
+        self.assertEqual(journal.read_bytes(), before)  # stale inferred selection is refused
+        self.run_driver(journal, 'remove', 'OWN:CIUKTEST')
+        files, fsck, report = self.view(journal)
+        self.assertEqual(fsck, 0, report)
+        self.assertNotIn(r'C:\ROOT.EXE', files)
+        self.assertIn(r'C:\GAME\CIUKTEST\CIUKTEST.COM', files)
+        self.run_driver(journal, 'remove', 'CIUKTEST')
+        self.assertNotIn(r'C:\GAME\CIUKTEST', self.view(journal)[0])
+        # An assertion against a base file never authorizes its deletion.
+        self.publish(part, 'BASE', 'C:\\', [('O', r'C:\COMMAND.COM')])
+        journal = self.journal_for(part, 'protected')
+        before = journal.read_bytes()
+        self.assertIn('remove error=-13', self.run_driver(journal, 'remove', 'OWN:BASE', expect=1))
+        self.assertEqual(journal.read_bytes(), before)
+
+    def test_pages_reach_mixed_records_and_inferred_installs(self):
+        part = self.dir / 'pages.part'
+        shutil.copyfile(self.dir / 'user.part', part)
+        tool('mmd', '-i', part, '::/CIUKOWN')
+        for i in reversed(range(36)):
+            identity = 'R%03d' % i
+            tool('mmd', '-i', part, '::/GAME/' + identity)
+            tool('mcopy', '-i', part, self.dir / 'payload.bin', '::/GAME/' + identity + '/RUN.EXE')
+            path = 'C:\\GAME\\' + identity + r'\RUN.EXE'
+            self.publish(part, identity, 'C:\\GAME\\' + identity, [('O', path)])
+            inferred = 'I%03d' % i
+            tool('mmd', '-i', part, '::/GAME/' + inferred)
+            tool('mcopy', '-i', part, self.dir / 'payload.bin', '::/GAME/' + inferred + '/RUN.EXE')
+        journal = self.journal_for(part, 'pages')
+        identities, after = [], ''
+        while True:
+            page = self.run_driver(journal, 'page', after)
+            current = re.findall(r'^title (\S+) ', page, re.M)
+            self.assertTrue(current)
+            self.assertLessEqual(len(current), 8)
+            identities += current
+            if 'more=0' in page:
+                break
+            after = current[-1]
+        expected = ['CIUKTEST', 'SECOND'] + ['I%03d' % i for i in range(36)] + ['OWN:R%03d' % i for i in range(36)]
+        self.assertEqual(identities, sorted(expected))
+        # A deleted cursor still has an unambiguous successor.
+        self.run_driver(journal, 'remove', 'I000')
+        self.assertIn('title I001 ', self.run_driver(journal, 'page', 'I000'))
 
     def test_power_cut_at_every_record_boundary(self):
         journal = self.copy('cut.cow')
@@ -177,6 +288,36 @@ class TitlesTests(unittest.TestCase):
         torn = bytearray(after); torn[-600] ^= 0x40
         torn_journal = self.dir / 'torn.cow'; torn_journal.write_bytes(bytes(torn))
         self.assertIn('CIUKTEST', self.run_driver(torn_journal, 'list'))
+
+    def test_explicit_removal_reboot_and_power_cut_preserve_shared_files(self):
+        part = self.dir / 'owned-cut.part'
+        shutil.copyfile(self.dir / 'user.part', part)
+        tool('mmd', '-i', part, '::/CIUKOWN')
+        tool('mcopy', '-i', part, self.dir / 'payload.bin', '::/CUSTOM.EXE')
+        self.publish(part, 'CRASH', 'C:\\', [('O', r'C:\CUSTOM.EXE'), ('S', r'C:\COMMAND.COM')])
+        journal = self.journal_for(part, 'owned-cut')
+        before = journal.stat().st_size
+        self.run_driver(journal, 'remove', 'OWN:CRASH')
+        after = journal.read_bytes()
+        self.assertEqual([at for at in range(before, len(after), 512) if after[at:at + 8] == b'CSCOM01\0'],
+                         [len(after) - 512])
+        for cut in range(before, len(after) + 1, 512):
+            interrupted = self.dir / 'owned-interrupted.cow'
+            interrupted.write_bytes(after[:cut])
+            files, fsck, report = self.view(interrupted)
+            self.assertEqual(fsck, 0, (cut, report))
+            for path in (r'C:\CUSTOM.EXE', r'C:\CIUKOWN\CRASH.OWN'):
+                self.assertEqual(path in files, cut < len(after), (cut, path))
+            for retained in (r'C:\COMMAND.COM', r'C:\GAME\CIUKTEST\CIUKTEST.COM'):
+                self.assertIn(retained, files)
+            listing = self.run_driver(interrupted, 'list')  # production reopen/replay
+            self.assertEqual('title OWN:CRASH ' in listing, cut < len(after), (cut, listing))
+            interrupted.unlink()
+        torn = bytearray(after);torn[-600] ^= 0x40
+        interrupted.write_bytes(torn)
+        self.assertIn('title OWN:CRASH ', self.run_driver(interrupted, 'list'))
+        # The other user's independently opened journal was never changed.
+        self.assertNotIn('OWN:CRASH', self.run_driver(self.journal, 'list'))
 
     def test_full_journal_refuses_without_a_partial_removal(self):
         journal = self.copy('full.cow')

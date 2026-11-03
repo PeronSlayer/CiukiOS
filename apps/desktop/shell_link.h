@@ -6,6 +6,7 @@
 #define CIUKI_SHELL_LINK_H
 #include "protocol.h"
 #include <string.h>
+#include <strings.h>
 /* Self-contained codec: model-only users do not need the desktop wire parser. */
 static inline uint32_t desk_link_get32(const uint8_t *p)
 { return p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24; }
@@ -30,7 +31,8 @@ static inline int desk_link_utf8(const uint8_t *p,unsigned n)
 #define DESK_LINKS 64u
 #define DESK_UNINSTALL_MAX 32u
 /* fx-accuninst: DOSC, an MS-DOS program installed in the user's DOS Box
- * (C:\GAME\<name> on its private C:, location "dosc:C:\GAME\<name>"). */
+ * (a registered root or the existing C:\GAME fallback on its private C:,
+ * location "dosc:C:\actual\root"). */
 enum desk_program_kind { DESK_PROGRAM_WIN32, DESK_PROGRAM_GAME, DESK_PROGRAM_DOS, DESK_PROGRAM_NATIVE, DESK_PROGRAM_DOSC };
 struct desk_launch_record {
     char label[64], target[260], arguments[1024], directory[260], icon[260];
@@ -55,7 +57,35 @@ struct desk_uninstall_entry {
      * icon key (POSIX path, "|index" for an explicit resource); empty: the
      * kind's default. */
     char icon[300];
+    char ownership[64]; /* private Add/Remove manifest identity, never a path */
 };
+/* Cursor order ends in a stable, namespaced identity. Registry locations may
+ * be canonicalized by the panel, so they are deliberately not a tie breaker
+ * for registry records. A refresh starts a new traversal. */
+static inline int desk_program_order(const struct desk_uninstall_entry *a,const struct desk_uninstall_entry *b)
+{
+    int n=strcasecmp(a->name,b->name);if(n)return n;
+    if(a->kind!=b->kind)return a->kind<b->kind ? -1 : 1;
+    return strcmp(a->key[0] ? a->key : a->location,b->key[0] ? b->key : b->location);
+}
+static inline int desk_program_identity(const struct desk_uninstall_entry *a,const struct desk_uninstall_entry *b)
+{
+    return a->kind==b->kind && !strcmp(a->key[0] ? a->key : a->location,b->key[0] ? b->key : b->location);
+}
+/* Retain the smallest cap records after a cursor, independent of provider
+ * enumeration order. Working memory is exactly the caller's page. */
+static inline void desk_program_offer(struct desk_uninstall_entry *out,unsigned cap,unsigned *count,unsigned *more,
+    const struct desk_uninstall_entry *after,const struct desk_uninstall_entry *entry)
+{
+    if(after && desk_program_order(entry,after)<=0)return;
+    unsigned at=0;while(at<*count && desk_program_order(out+at,entry)<0)at++;
+    if(at<*count && desk_program_identity(out+at,entry))return;
+    if(*count==cap)*more=1;
+    if(at==cap)return;
+    unsigned end=*count<cap ? (*count)++ : cap-1;
+    while(end>at){out[end]=out[end-1];end--;}
+    out[at]=*entry;out[at].inventory_more=0;
+}
 static inline int desk_target_url(const char *s)
 {
     if (!s || !((*s>='A' && *s<='Z') || (*s>='a' && *s<='z'))) return 0;
