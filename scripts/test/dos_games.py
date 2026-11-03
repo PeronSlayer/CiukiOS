@@ -107,21 +107,31 @@ def load(root=ROOT):
         calibration = title['calibration']
         if calibration is not None:
             validate_calibration(calibration)
+            for role, record in calibration.get('roles', {}).items():
+                steps = record['steps']
+                require(steps['title'] == title['id'] and title['lan'] is not None and
+                        all(title['lan'][role + '_' + k] == steps[s] for k, s in
+                            (('args', 'args'), ('executable', 'executable'), ('input', 'enter'))), 'IPX role/title inputs differ')
         if title['lan'] is not None:
-            lan = title['lan']
-            require(set(lan) == {'host_args', 'join_args', 'host_input', 'join_input', 'host_executable', 'join_executable'}, 'LAN fields')
-            for role in ('host', 'join'):
-                executable = lan[role + '_executable']
-                if executable is not None:
-                    dos_titles.dos_path(executable)
-                    require('/' not in executable and executable.endswith(('.EXE', '.COM', '.BAT')), 'LAN driver executable')
-                args = lan[role + '_args']
-                require(args is None or isinstance(args, str) and len(args) <= 70 and args.isascii() and all(ord(c) >= 32 for c in args) and not any(c in args for c in '\r\n"&|<>%'), 'bounded LAN arguments')
-                if lan[role + '_input'] is not None:
-                    validate_keys(lan[role + '_input'])
+            validate_lan(title['lan'])
     require(sum(t['lan'] is not None for t in data['titles']) >= 6, 'six IPX titles')
     installation_plans(root, data['titles'])
     return data['titles'], pins
+
+
+def validate_lan(lan):
+    require(isinstance(lan, dict) and set(lan) == {r + '_' + k for r in ('host', 'join')
+            for k in ('args', 'input', 'executable')}, 'LAN fields')
+    for role in ('host', 'join'):
+        executable = lan[role + '_executable']
+        if executable is not None:
+            dos_titles.dos_path(executable)
+            require('/' not in executable and executable.endswith(('.EXE', '.COM', '.BAT')), 'LAN driver executable')
+        args = lan[role + '_args']
+        require(args is None or isinstance(args, str) and len(args) <= 70 and args.isascii()
+                and all(ord(c) >= 32 for c in args) and not any(c in args for c in '\r\n"&|<>%'), 'bounded LAN arguments')
+        if lan[role + '_input'] is not None:
+            validate_inputs(lan[role + '_input'])
 
 
 def installation_plans(root=ROOT, titles=None):
@@ -282,7 +292,7 @@ def validate_files(files):
 def validate_calibration(c):
     fields = {'image_sha256', 'profile', 'reviewer', 'single', 'host', 'join'}
     provenance = {'run_id', 'when', 'steps_identity', 'captures'}
-    require(isinstance(c, dict) and set(c) in (fields, fields | provenance), 'calibration fields')
+    require(isinstance(c, dict) and set(c) in (fields, fields | provenance, fields | {'roles'}, fields | provenance | {'roles'}), 'calibration fields')
     if 'run_id' in c:
         import dos_gameplay
         dos_gameplay.validate_provenance(c)
@@ -295,6 +305,12 @@ def validate_calibration(c):
         region = screen['region']
         require(isinstance(region, list) and len(region) == 4 and all(type(v) is int and 0 <= v <= 2048 for v in region) and min(region[2:]) > 0, 'nonempty gameplay region')
         require(isinstance(screen['sha256'], str) and dos_titles.SHA.fullmatch(screen['sha256']), 'gameplay hash')
+    if 'roles' in c:
+        import dos_gameplay
+        require(isinstance(c['roles'], dict) and c['roles'] and set(c['roles']) <= {'host', 'join'}, 'role calibrations')
+        for role, record in c['roles'].items():
+            dos_gameplay.validate_role_record(record, role)
+            require(c[role] is not None, 'role provenance requires a checkpoint')
 
 
 def title_for(identity, root=ROOT):
@@ -350,6 +366,7 @@ def precheck(spec, root=ROOT, image_sha256=None):
         if lan is None or lan[spec['role'] + '_args'] is None or lan[spec['role'] + '_input'] is None or lan[spec['role'] + '_executable'] is None:
             raise EvidenceNotRun('ipx_host_join_calibration_pending: ' + title['id'])
         require(lan[spec['role'] + '_executable'] in files, 'installed LAN driver absent')
+        network_setup(title, spec['role'], files)
     return title, pin, files
 
 
@@ -398,6 +415,30 @@ def batch(title, role, files=()):
         lines.append(line)
     lines += ['CD \\GAME\\' + title['target'], executable + (' ' + args if args else '')]
     return ('\r\n'.join(lines) + '\r\n').encode('ascii')
+
+
+def network_setup(title, role, files):
+    """COMMIT's script format (pinned SETMAIN's WriteCommitFile and BUILD notes).
+    These bytes exist only in the private staged media and the guest's copy.
+    ~ selects a free interrupt vector; SETMAIN's default socket is 0x8849.
+    """
+    launch = {'duke3d': 'DUKE3D.EXE', 'shadowwarrior': 'SW.EXE', 'terminal': 'TV.EXE'}
+    if role == 'single' or title['id'] not in launch or 'COMMIT.DAT' in files:
+        return {}
+    require(role in ('host', 'join'), 'network setup role')
+    require('COMMIT.EXE' in files and launch[title['id']] in files, 'COMMIT driver/game missing from pins')
+    ident = title['id']
+    # Keep the full SETUP record, including the unused serial/modem fields;
+    # values are the pinned CFG defaults, never host connection settings.
+    lines = ['[Commit]', 'COMMTYPE = 3', 'NUMPLAYERS = 2', 'PAUSE = 0', 'VECTOR = ~',
+             'SOCKETNUMBER = 34889', 'INITSTRING = "ATZ"',
+             'HANGUPSTRING = "' + ('ATH0' if ident == 'terminal' else 'ATH0=0') + '"',
+             'PHONENUMBER = ""', 'LAUNCHNAME = "' + launch[ident] + '"',
+             'CONNECTTYPE = 0', 'USETONE = 1', 'COMPORT = 2', 'IRQNUMBER = ~',
+             'UARTADDRESS = ~', 'PORTSPEED = ' + ('19200' if ident == 'shadowwarrior' else '9600'), 'SHOWSTATS = 0']
+    if ident != 'terminal':
+        lines.append('SETUPFILE = "' + ('SW.CFG' if ident == 'shadowwarrior' else 'DUKE3D.CFG') + '"')
+    return {'COMMIT.DAT': ('\r\n'.join(lines) + '\r\n').encode('ascii')}
 
 
 def partition(image):
@@ -649,18 +690,25 @@ def stage_install_media(host, title, pin, plan, members, image, overlay, directo
             'redistribution': 'private-test-only', 'files': records}
 
 
-def stage(host, spec, image, overlay, directory, root=ROOT, identity=None, cancel_event=None, *, calibrating=False):
+def stage(host, spec, image, overlay, directory, root=ROOT, identity=None, cancel_event=None, *, calibrating=False, calibration_steps=None):
     """Lead runtime only: no whole-image copy, no rebuild, no canonical write."""
     if calibrating:
-        require(spec == {'title': spec.get('title'), 'role': 'single'}, 'single gameplay exploration only')
+        require(set(spec) == {'title', 'role'} and spec['role'] in ('single', 'host', 'join'), 'gameplay exploration role')
         title, pin = title_for(spec['title'], root)
         files = payload(title, pin, root)
+        if spec['role'] != 'single':
+            import dos_gameplay
+            require(calibration_steps is not None and calibration_steps.get('role') == spec['role'], 'IPX exploration steps required')
+            dos_gameplay.validate_steps(calibration_steps, title)
+            require(calibration_steps['executable'] in files, 'installed LAN driver absent')
+            title = dos_gameplay.with_inputs(title, calibration_steps)
     else:
         title, pin, files = precheck(spec, root, dos_fixtures.sha(image))
     directory = dos_fixtures.check_output(directory, root)
     require(Path(overlay).resolve().is_relative_to(directory) and Path(overlay).suffix == '.qcow2', 'run overlay only')
     require('G20RUN.BAT' not in files, 'reserved fixture batch name')
     folder = MEDIA + title['target']
+    files = {**files, **network_setup(title, spec['role'], files)}
     staged = {folder + '/' + path: source for path, source in files.items()}
     staged[folder + '/G20RUN.BAT'] = batch(title, spec['role'], files)
     staged['/Windows/Start Menu/Programs/Games/Trial.lnk'] = shortcut(title, spec['role'])
@@ -713,6 +761,12 @@ def verify_copied(host, image, overlay, directory, spec, root=ROOT):
                     missing.append(row['path']); continue
                 if hashlib.sha256(volume.content(record)).hexdigest() != row['sha256']:
                     (rewritten if row['path'] in mutable else changed).append(row['path'])
+            for name, content in network_setup(title, spec['role'], {r['path'] for r in title['installed']['files']}).items():
+                record = present.get(name)
+                if record is None:
+                    missing.append(name)
+                elif volume.content(record) != content:
+                    changed.append(name)
     pinned = {row['path'].upper() for row in title['installed']['files']}
     added = sorted(path for path in present if path not in pinned)
     require(not missing and not changed, 'installed tree on C: differs from the pins: missing %s, changed %s' % (missing, changed))
@@ -761,6 +815,13 @@ MAX_WAITS = 600   # all timed pauses of one input phase
 
 def acceptance_case(title, role='single'):
     """One menu launch and natural return; no kill can substitute for quitting."""
+    if role != 'single':
+        import dos_gameplay
+        record = (title.get('calibration') or {}).get('roles', {}).get(role)
+        if record:
+            title = dos_gameplay.with_inputs(title, record['steps'])
+        else:
+            title = {**title, 'enter': (title['lan'] or {}).get(role + '_input') or title['enter']}
     ident = title['id']
     base = {'id': 'acc-dos-' + ident + ('' if role == 'single' else '-' + role),
             'kind': 'acceptance', 'probe': 'acceptance', 'profile': 'qemu-t23', 'item': 3,

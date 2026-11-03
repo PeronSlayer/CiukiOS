@@ -1189,6 +1189,11 @@ def run_exploration(case, root=ROOT, image=None):
         # host has memory; each run holds one runner slot (CIUKI_RUNNER_SLOTS).
         locks.enter_context(res.SlotLock(res.common_lock(root)))
         result, directory = runner.run_case(root, SUITE, case, profile, image, executable, firmware)
+    if 'guests' in case:
+        print('%s: %s' % (result['outcome'].upper(), result['reason']))
+        print('Run directory:', directory)
+        print('Review: python3 -B scripts/test/dos_calibrate.py review --gameplay --ipx --title ' + case['guests'][0]['_dos_gameplay']['title'])
+        return 0 if result.get('dos_ipx_calibration') else 1
     if '_dos_gameplay' in case:
         report = result.get('dos_gameplay_calibration', {})
         print('%s: %s' % (result['outcome'].upper(), result['reason']))
@@ -1220,7 +1225,9 @@ def main(argv=None, root=ROOT):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('action', choices=('generate', 'validate', 'explore', 'review', 'promote'))
     parser.add_argument('--title')
-    parser.add_argument('--gameplay', action='store_true', help='single-player input/checkpoint calibration using the complete Games acceptance path')
+    parser.add_argument('--gameplay', action='store_true', help='input/checkpoint calibration using the complete Games acceptance path; --ipx selects a pair')
+    parser.add_argument('--ipx', action='store_true', help='gameplay: explore the isolated host/join pair')
+    parser.add_argument('--role', choices=('host', 'join'), help='IPX review/promote: select one role (promotion requires it)')
     parser.add_argument('--archive-dir', type=Path, help='explore: read-only pinned archive cache (default build/downloads/dos-titles)')
     parser.add_argument('--image', type=Path, help='explore: another canonical image (default build/f0/ciukios.img)')
     parser.add_argument('--text-records', action='store_true', help='explore: the image emits [dos-calibrate] text records')
@@ -1231,6 +1238,8 @@ def main(argv=None, root=ROOT):
     require(args.action in ('generate', 'explore', 'review', 'promote') or args.title is None, 'validate checks every title')
     require(args.action == 'explore' or not (args.archive_dir or args.image or args.text_records or args.replace), 'explore options')
     require(args.action == 'promote' or args.reviewer is None, '--reviewer is a promote option')
+    require(not args.ipx or args.gameplay, '--ipx requires --gameplay')
+    require(args.role is None or args.ipx and args.action in ('review', 'promote'), '--role requires IPX review/promote')
     if args.gameplay:
         import dos_gameplay
         return dos_gameplay.dispatch(args, root)
