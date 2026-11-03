@@ -1011,5 +1011,8 @@ bash "$root/tests/host/dos/run_dos_memory.sh"
 # Professional 1.97 (selector 40h, nested saved flags images), with and
 # without the EMMXXXX0 device (needs Open Watcom; uses the H57 qualification).
 bash "$root/tests/host/dos/run_dos_extenders.sh"
+# fx-beta-dosproof: exact supplemental clients; no QEMU or canonical build.
+python3 -B "$root/tests/host/dos/dosproof.py"
+python3 -B -m unittest discover -s "$root/tests/host" -p test_dosproof.py
 
 exit "$dosvm_status"

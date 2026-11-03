@@ -100,6 +100,7 @@ extern bool audio_vm_playing(void) __attribute__((weak));
 extern unsigned audio_vm_playing_count(void) __attribute__((weak));
 extern bool audio_vm_attached(void) __attribute__((weak));
 extern void audio_vm_published(void) __attribute__((weak));
+extern void audio_vm_delivered(const struct audio_frame *, unsigned) __attribute__((weak));
 extern void audio_vm_reanchor(void) __attribute__((weak));
 extern void serial_buffered(bool) __attribute__((weak));
 extern bool display_fullscreen_active(void) __attribute__((weak));
@@ -615,6 +616,7 @@ static void audio_service_locked(void)
         if (err == -EAGAIN) { cursor_retry = true; err = 0; break; } /* retain quantum */
         if (!err) quantum_pending = false;
         if (!err && mixed && audio_vm_published) audio_vm_published();
+        if (!err && mixed && audio_vm_delivered) audio_vm_delivered(quantum, AUDIO_QUANTUM);
         audio_backend_snapshot(&b);
         if (!err && mixed && !first_playback) {
             first_playback = true;

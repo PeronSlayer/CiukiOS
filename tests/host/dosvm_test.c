@@ -1294,9 +1294,12 @@ static void test_t23dosperf(void) {}
 #include "dosvm_raptorkbd_test.inc"  /* fx-raptorkbd: no IRQ inside a traced CLI region; IRQ after STI's shadow */
 #include "dosvm_jazznp_test.inc"     /* fx-jazznp: RTM demand loads with IRQ 0 at every boundary */
 #include "dosvm_q1track_test.inc"    /* fx-q1track: no seed demand for a client without PM CLI (DJGPP Quake) */
+#include "dosvm_dosproof_test.inc"
+
 int main(void)
 {
     ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram);
+    if (getenv("CIUKI_VM_DOSPROOF")) { test_dosproof_output(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_HOCUSVGA")) { test_hocusvga(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_EGABLANK")) { /* fx-egablank: 1, transport or sequence */
         const char *only = getenv("CIUKI_VM_EGABLANK");
@@ -1399,6 +1402,7 @@ int main(void)
     test_programmatic_clipboard();
     test_wait_present();
     test_vm_audio();
+    test_dosproof_output();
     test_game_audio();
     test_workloads();
     test_kernel_choice();

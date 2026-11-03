@@ -14,6 +14,7 @@
 #include <ciuki/audio_vm.h>
 #include <ciuki/timing.h>
 #include "dosvm_internal.h"
+extern void audio_vm_output_log(struct dosvm_key) __attribute__((weak));
 extern void audio_vm_diagnostic(struct dosvm_key, struct audio_vm_diagnostic *) __attribute__((weak));
 
 #define PCM_PER_PAGE (PAGE_SIZE / 4u)
@@ -892,6 +893,12 @@ bool dosvm_audio_midi_registers(struct dosvm_key key,uint8_t regs[512],uint64_t 
 void dosvm_audio_record(struct dosvm *v, unsigned kind, uint32_t a, uint32_t b, uint32_t c)
 {
     if (!kind || kind >= ARRAY_SIZE(v->audio.diag.used)) return;
+    /* Output evidence also covers OPL-only games; never gated on DSP DMA. */
+    bool in_irq = false;
+    for (unsigned i = 0; i < v->dpmi.depth; i++)
+        if (v->dpmi.rec[i].flags & DPMI_RF_HWINT) in_irq = true;
+    uint32_t output_flags = irq_save(); irq_restore(output_flags);
+    if (!in_irq && (output_flags & V86_IF) && audio_vm_output_log) audio_vm_output_log(v->info.key);
     bool verbose = g_boot.flags & CBI_F_VERBOSE;
     if (!verbose && kind != DOSVM_AUDIO_PLAY) return;
     uint32_t f = irq_save();

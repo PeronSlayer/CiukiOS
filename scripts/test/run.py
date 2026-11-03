@@ -1957,7 +1957,10 @@ def qemu_args(executable,profile,case,run_id,overlay,firmware):
     if audio_exception not in (None, 'none', *capture_devices): raise res.Refusal('unknown audio device exception')
     if profile.get('audio') or audio_exception in capture_devices:
         args += ['-audiodev', 'none,id=silent']
-    if audio_exception in capture_devices:
+    if case.get('dos_game'):
+        args += ['-audiodev', 'wav,id=doscap,path=audio.fifo,out.frequency=48000,out.channels=2,out.format=s16',
+                 '-device', 'AC97,audiodev=doscap']
+    elif audio_exception in capture_devices:
         args += ['-audiodev', 'wav,id=cap,path=audio.wav', '-device', capture_devices[audio_exception]+',audiodev=cap']
     elif profile.get('audio') and audio_exception != 'none':
         args += ['-device', profile['audio']+',audiodev=silent']
@@ -2109,6 +2112,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
         result['timeout'].update(basis='loader_source',loader_seconds=NORMAL_BOOT_LOADER_SECONDS,phase='loader')
     directory.mkdir(parents=True,exist_ok=False)
     launched=None
+    dos_capture=None
     process=qmp=cgroup=None;parser=(SweepParser if case.get('sweep') else NormalBootParser if normal else Parser)(run_id,case['probe']);fd=None;dirfd=None;logs=[]
     if accept:
         if '_dos_gameplay' in case:
@@ -2175,6 +2179,9 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
         result['overlay_path']=str(overlay)
         if '_dos_calibrate' in case or '_dos_gameplay' in case or 'dos_install' in case:
             result['dos_calibration_fixture']=accept_session.stage(overlay)
+        if case.get('dos_extenders'):
+            import dos_extender_matrix
+            result['dos_extender_fixture']=dos_extender_matrix.stage(host,image,overlay,directory,root)
         if case.get('dos_game'):
             identity=bytes.fromhex(case['_lan']['identity']) if '_lan' in case else None
             result['dos_game_fixture']=dos_games.stage(host,case['dos_game'],image,overlay,directory,root,identity,cancel_event)
@@ -2190,6 +2197,10 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
             # before any QEMU launch.
             session=win32_runner.Session(case,run_id,result['image']['sha256'],result['fixtures'],directory,ROOT,read_frame=read_ppm)
             parser=session.parser
+        if case.get('dos_game'):
+            import dos_output
+            dos_capture = dos_output.Capture(directory/'audio.fifo')
+            accept_session.audio_capture = dos_capture
         os.mkfifo(fifo,0o600);fd=os.open(fifo,os.O_RDWR|os.O_NONBLOCK)
         serial=(directory/'serial.log').open('wb');stderr=(directory/'stderr.log').open('wb');qlog=(directory/'qmp.log').open('wb');logs=[serial,stderr,qlog]
         if cancel_event is not None and cancel_event.is_set():raise EvidenceError('LAN peer failed before launch')
@@ -2197,6 +2208,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
         deadline=launched+(NORMAL_BOOT_LOADER_SECONDS if normal else case['timeout'])
         host_ms=lambda:int((time.monotonic()-launched)*1000)
         if normal or accept:parser.clock=lambda:time.monotonic()-launched
+        if accept:accept_session.output_clock_origin=launched
         process=host.launch(scoped,directory)
         os.set_blocking(process.stdout.fileno(),False)
         # The wrapper cannot exec QEMU until both systemd properties and kernel
@@ -2526,7 +2538,10 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
             try:qmp.command('screendump',{'filename':str(directory/'screen-fail.ppm')})
             except (OSError,RuntimeError,ValueError):pass
         # Ownership is held until this sequence finishes, including verification.
-        result['cleanup']=teardown(host,unit,process,qmp,cgroup)
+        try:
+            result['cleanup']=teardown(host,unit,process,qmp,cgroup)
+        finally:
+            if dos_capture is not None: dos_capture.close()
         if early_returncode is None:
             early_returncode = result['cleanup'].get('returncode_before_quit')
         if early_returncode is not None:
@@ -2695,7 +2710,14 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                     result['dos_game_tree']={'error':str(e)}
                     if result['outcome']=='pass':
                         result['outcome']='fail';result['reason']='installed tree on C: not verified: '+str(e)
-            try:accept_session.finish(result,disk,selftest)
+            try:
+                accept_session.finish(result,disk,selftest)
+                if case.get('dos_extenders'):
+                    import dos_extender_matrix
+                    result['extender_coverage']=dos_extender_matrix.qualify(result,root)
+                elif case.get('dos_game'):
+                    import dos_extender_matrix
+                    result['extender_coverage']=dos_extender_matrix.qualify_game(result,case,root)
             except (OSError,ValueError,RuntimeError,KeyError) as e:
                 result['outcome']='fail';result['reason']='acceptance summary failed: '+str(e)
         if session is not None and session.tier=='installers' and session.parser.started:
@@ -3155,7 +3177,7 @@ def main(argv=None):
             if accept_suite:
                 # fx-accept: the one-page summary next to summary.json.
                 print(acceptance.write_summary(options.suite,summary,dest.with_name('summary.txt')),end='',flush=True)
-                return 0 if acceptance.verdict(summary)[0]=='ACCEPTED' else 1
+                return 0 if acceptance.verdict(summary,require_dos=options.suite=='acc-t23')[0]=='ACCEPTED' else 1
             return 0 if all(r['outcome']=='pass' for r in summary) else 1
     except (res.Refusal,OSError,ValueError,subprocess.SubprocessError) as e:
         print('REFUSED: '+str(e),file=sys.stderr);return 2

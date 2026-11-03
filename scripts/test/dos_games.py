@@ -72,9 +72,11 @@ def load(root=ROOT):
             if phase in title:
                 validate_inputs(title[phase])
         coverage = title['coverage_targets']
-        require(isinstance(coverage, dict) and set(coverage) == {'video', 'extender', 'music', 'mouse', 'joystick'}, 'coverage fields')
+        require(isinstance(coverage, dict) and set(coverage) == {'video', 'extender', 'extender_version', 'extender_evidence', 'music', 'mouse', 'joystick'}, 'coverage fields')
         require(type(coverage['mouse']) is bool and type(coverage['joystick']) is bool, 'input coverage boolean')
         require(isinstance(coverage['video'], list) and coverage['video'] and set(coverage['video']) <= {'ega', 'mode13h', 'modex', 'vesa'}, 'video coverage')
+        require(coverage['extender'] in ('dos4gw', 'none', 'djgpp', 'borland-rtm'), 'explicit extender identity')
+        validate_extender(title)
         installed = title['installed']
         require(isinstance(installed, dict) and set(installed) == {'directory', 'files'}, 'installed fields')
         require(installed['directory'] == CACHE + '/' + title['id'] + '-installed', 'installed directory')
@@ -122,6 +124,60 @@ def load(root=ROOT):
     require(sum(t['lan'] is not None for t in data['titles']) >= 6, 'six IPX titles')
     installation_plans(root, data['titles'])
     return data['titles'], pins
+
+
+def validate_extender(title):
+    """Edition-specific identity; offsets identify versions in the pinned files."""
+    coverage = title['coverage_targets']
+    versions = {'dos4gw': ('DOS/4GW Professional 1.95', 'DOS/4GW Professional 1.97'),
+                'none': ('none (real-mode DOS)',),
+                'djgpp': ('go32stub 2.00T / CWSDPMI V0.90+ (r1)',),
+                'borland-rtm': ('Borland RTM loader 1.1',)}
+    require(coverage['extender_version'] in versions[coverage['extender']], 'extender version')
+    evidence = coverage['extender_evidence']
+    require(isinstance(evidence, dict) and set(evidence) == {'archive', 'archive_sha256', 'files'}, 'extender provenance')
+    require(isinstance(evidence['archive'], str) and re.fullmatch(r'[a-zA-Z0-9_.-]{1,64}', evidence['archive']) is not None
+            and isinstance(evidence['archive_sha256'], str) and dos_titles.SHA.fullmatch(evidence['archive_sha256']), 'extender archive pin')
+    files = evidence['files']
+    require(isinstance(files, list) and 1 <= len(files) <= 4, 'extender file census')
+    require(all(isinstance(f, dict) and set(f) == {'path', 'size', 'sha256', 'identifiers'} for f in files), 'extender file fields')
+    validate_files([{k:f[k] for k in ('path', 'size', 'sha256')} for f in files])
+    require(title['executable'] in {f['path'] for f in files}, 'extender executable identity')
+    for file in files:
+        require(isinstance(file['identifiers'], list) and len(file['identifiers']) <= 4, 'extender identifiers')
+        for ident in file['identifiers']:
+            require(isinstance(ident, dict) and set(ident) == {'offset', 'text'} and type(ident['offset']) is int
+                    and ident['offset'] >= 0 and isinstance(ident['text'], str) and ident['text'].isascii()
+                    and 1 <= len(ident['text']) <= 256 and ident['offset'] + len(ident['text']) <= file['size'], 'extender identifier bounds')
+    require(coverage['extender'] == 'none' or any(f['identifiers'] for f in files), 'extender version evidence')
+
+
+def verify_extender(title, pin, files):
+    """Check identity against the already verified archive/installed payload."""
+    evidence = title['coverage_targets']['extender_evidence']
+    require((evidence['archive'], evidence['archive_sha256']) == (pin['archive'], pin['sha256']), 'extender archive mismatch')
+    runtime_bytes = {}
+    for record in evidence['files']:
+        require(record['path'] in files, 'extender runtime missing: ' + record['path'])
+        source = files[record['path']]
+        data = source if isinstance(source, bytes) else Path(source).read_bytes()
+        require(len(data) == record['size'] and hashlib.sha256(data).hexdigest() == record['sha256'], 'extender file pin mismatch')
+        runtime_bytes[record['path']] = data
+        for ident in record['identifiers']:
+            start = ident['offset']; text = ident['text'].encode('ascii')
+            require(data[start:start+len(text)] == text, 'extender version identifier mismatch')
+    family = title['coverage_targets']['extender']
+    version = title['coverage_targets']['extender_version']
+    if family == 'dos4gw':
+        banners = [m[1].decode('ascii') for data in runtime_bytes.values() for m in
+                   re.finditer(rb'DOS/4GW Professional Protected Mode Run-time\x00+Copyright[^\x00]+\x00+[^\x00]+\x00+(1\.\d+)\x00', data)]
+        require(banners and set(banners) == {version.removeprefix('DOS/4GW Professional ')}, 'extender version does not match runtime')
+    elif family == 'djgpp':
+        require(b'go32stub, v 2.00T' in runtime_bytes.get(title['executable'], b'')
+                and b'V0.90+ (r1)' in runtime_bytes.get('CWSDPMI.EXE', b''), 'DJGPP/stub version')
+    elif family == 'borland-rtm':
+        require(b'RTM loader version 1.1' in runtime_bytes.get('RTM.000', b'')
+                and b'Borland DPMI (286) version $' in runtime_bytes.get('DPMI.000', b''), 'Borland runtime version')
 
 
 def installation_plans(root=ROOT, titles=None):
@@ -657,6 +713,7 @@ def stage(host, spec, image, overlay, directory, root=ROOT, identity=None, cance
         files = payload(title, pin, root)
     else:
         title, pin, files = precheck(spec, root, dos_fixtures.sha(image))
+    verify_extender(title, pin, files)
     directory = dos_fixtures.check_output(directory, root)
     require(Path(overlay).resolve().is_relative_to(directory) and Path(overlay).suffix == '.qcow2', 'run overlay only')
     require('G20RUN.BAT' not in files, 'reserved fixture batch name')
@@ -680,7 +737,9 @@ def stage(host, spec, image, overlay, directory, root=ROOT, identity=None, cance
                 (base_sha + '\n').encode(), 'UNIFIED.SHA does not match base bytes')
         records = copy_files(volume, staged, directory, cancel_event)
         dos_fixtures.run(['fsck.fat', '-n', volume])
+    from dos_extender_matrix import MANIFEST, digest
     return {'title': title['id'], 'role': spec['role'], 'archive_sha256': pin['sha256'], 'media': media_dos(title),
+            'matrix_sha256': digest((root / MANIFEST).read_bytes()),
             'base_sha256': base_sha, 'redistribution': 'private-test-only', 'files': records}
 
 
@@ -886,6 +945,8 @@ def acceptance_cases(titles, root=ROOT):
                           'guests': [acceptance_case(title, role) for role in ('host', 'join')]})
     plans = installation_plans(root)
     cases += [installation_case(t, plans[t['id']]) for t in titles]
+    import dos_extender_matrix
+    cases += dos_extender_matrix.cases()
     return cases
 
 

@@ -130,10 +130,13 @@ static void test_publication_retry(void)
      * happens before publication refuses that slot: retain exactly one block. */
     mock_advance(7*512); g_ticks+=38; hw.tick+=38;
     struct audio_frame before=ac97.pcm[8][0]; unsigned writes=hw.lvi_writes;
+    uint64_t deliveries=delivered_calls;
     audio_service();
     CHECK(!audio.error && quantum_pending && quantum_mixed && s->consumed==AUDIO_QUANTUM);
+    CHECK(delivered_calls==deliveries);
     CHECK(ac97.published==8 && hw.lvi_writes==writes && !memcmp(&before,&ac97.pcm[8][0],sizeof(before)));
     audio_service(); CHECK(s->consumed==AUDIO_QUANTUM && quantum_pending && ac97.published==8);
+    CHECK(delivered_calls==deliveries);
     /* The final fetch halts. Recovery publishes the retained PCM once,
      * then silence; no second mix and no loss of its output position.
      * 2026-10-24 lead decision: the underrun grows the lead to the gap
@@ -147,6 +150,7 @@ static void test_publication_retry(void)
     CHECK(lead==(inactive ? AUDIO_LEAD : audio.adaptive_lead));
     CHECK(!audio.error && audio.running && !quantum_pending && ac97.published==lead);
     CHECK(s->consumed==AUDIO_QUANTUM && ac97.pcm[0][0].left==1000);
+    CHECK(delivered_calls==deliveries+1 && delivered_frames==delivered_calls*AUDIO_QUANTUM);
     CHECK(ac97.frame_base==8*AUDIO_QUANTUM && s->last_output==9*AUDIO_QUANTUM);
     for(unsigned i=1;i<lead;i++) CHECK(!ac97.pcm[i][0].left && !ac97.pcm[i][0].right);
     mock_advance(512); g_ticks+=6; hw.tick+=6; audio_service();

@@ -1346,6 +1346,8 @@ class SelftestAcceptanceTests(Base):
             if 'dos_install' in c:
                 self.assertEqual(c['timeout'], min(7200, max(2400, -(-3 * c['dos_install']['measured_seconds'] // 2))), c['id'])
         allowance = sum(c['timeout'] if 'dos_install' in c else 2400 for c in extra)
+        # fx-beta-dosproof adds one bounded supplemental extender fixture.
+        allowance += sum(c['timeout'] for c in suite if c.get('dos_extenders'))
         self.assertEqual(7200 * 4 + allowance - sum(c['timeout'] for c in suite), 60)
 
     def test_pass_allowed_skip_known_fail_fail_and_summary(self):
@@ -1584,7 +1586,8 @@ class SuiteTests(unittest.TestCase):
         self.assertEqual(ids[:len(original)], original)
         additions = ids[len(original):]
         self.assertIn('acc-accounts', additions)
-        self.assertEqual(len([i for i in additions if i.startswith('acc-dos-')]), 20)
+        self.assertEqual(len([c for c in self.suite['cases'] if c.get('dos_game')]), 20)
+        self.assertEqual(len([c for c in self.suite['cases'] if c.get('dos_extenders')]), 1)
         self.assertGreaterEqual(len([i for i in additions if i.startswith('acc-ipx-')]), 6)
         covered = set()
         for c in self.suite['cases']:

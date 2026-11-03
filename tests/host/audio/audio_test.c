@@ -1193,6 +1193,12 @@ static void test_codec_failure_release(void)
 }
 /* f4-05 hooks (weak in audio_dev.c; the VM sources are not linked here). */
 static bool vm_attached_hook, vm_nonzero_hook;
+static uint64_t delivered_calls, delivered_frames;
+void audio_vm_delivered(const struct audio_frame *frames, unsigned count)
+{
+    CHECK(frames == quantum && count == AUDIO_QUANTUM);
+    delivered_calls++; delivered_frames += count;
+}
 bool audio_vm_active(void) { return vm_active_hook; }
 bool audio_vm_playing(void) { return vm_active_hook; }
 bool audio_vm_attached(void) { return vm_attached_hook; }
@@ -1866,6 +1872,7 @@ int main(int argc,char **argv)
     CHECK(!files_attach(&vfs,&space));client_thread=make_process(proc_supervisor(),&client);g_current=client_thread->task;g_current->state=T_RUNNING;
     client->cwd=space->root;px_retain(client->cwd);client->cwd_retain=px_retain;client->cwd_release=px_release;
     if(getenv("CIUKI_AUDIO_SECURITY")) { test_security_mixer(); goto security_done; }
+    if(getenv("CIUKI_AUDIO_DOSPROOF")) { test_publication_retry(); goto security_done; }
     test_sound_notifications();
     test_ich_input();
     test_transient_transport();
