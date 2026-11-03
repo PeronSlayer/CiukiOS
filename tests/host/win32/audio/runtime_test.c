@@ -604,6 +604,18 @@ int main(void) {
   assert(closed == 1);
   test_input();
   test_worker();
+  /* fx-exitproc audit: ExitProcess terminated the mixer worker inside an
+   * MCI/wave call, holding the audio lock. winmm's process detach
+   * (lpReserved non-NULL) neither takes that lock nor waits for the
+   * worker: the mock WaitForSingleObject asserts on the held lock. */
+  uint32_t entries = lock_entries, waited = waits;
+  guard.RecursionCount = 1;
+  guard.OwningThread = 9;
+  assert(AudioDllMain(0, 0, (void *)1));
+  assert(lock_entries == entries && waits == waited && quitting);
+  guard.RecursionCount = 0;
+  guard.OwningThread = 0;
+  puts("PASS fx-exitproc winmm process detach: no audio lock, no worker wait");
   printf("PASS native audio "
          "singleton/format/ENOMEM/priority/queue/callbacks/wave/timers/wrap; "
          "private=%u\n",

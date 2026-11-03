@@ -48,6 +48,10 @@ void gdi_lock(void) {
     DWORD owner = __sync_val_compare_and_swap(&lock_owner, 0, tid);
     if (!owner)
       break;
+    /* fx-exitproc: an owner other than the ExitProcess thread is dead. */
+    if (owner != tid && w32_exit_takeover() &&
+        __sync_bool_compare_and_swap(&lock_owner, owner, tid))
+      break;
     if (s->wait_word)
       s->wait_word(s->opaque, &lock_owner, owner);
   }

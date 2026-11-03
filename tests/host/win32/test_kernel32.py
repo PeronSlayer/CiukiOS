@@ -226,6 +226,17 @@ class Kernel32Files(unittest.TestCase):
         self._host('kernel32-thread-exit',['tests/host/win32/kernel32_thread_exit_test.c',k32+'core.c',k32+'wide.c',k32+'text.c'],
             'PASS kernel32 ExitThread: USER and OpenGL thread state released before DLL_THREAD_DETACH, outside the loader lock')
 
+    def test_fx_exitproc_peers_terminated_before_process_detach(self):
+        """fx-exitproc: ExitProcess takes the loader lock, has the kernel terminate
+        every other thread, then runs DLL_PROCESS_DETACH; orphaned locks are
+        entered (Windows XP), a modal holder is not waited for."""
+        k32='sdk/win32/kernel32/'
+        out=self._host('kernel32-process-exit',['tests/host/win32/kernel32_thread_exit_test.c',k32+'core.c',k32+'wide.c',k32+'text.c'],
+            'PASS kernel32 ExitProcess: ntdll terminates the peers before DLL_PROCESS_DETACH')
+        self._host('ntdll-process-exit',['tests/host/win32/process_exit_test.c','sdk/win32/ntdll/critical.c',
+            'sdk/win32/ntdll/ldr_exports.c','sdk/win32/ntdll/server.c','sdk/win32/services/bytes.c'],
+            'PASS ntdll ExitProcess: peers terminated before DLL_PROCESS_DETACH')
+
     def test_f5_20b_unicode_layer_and_collation(self):
         """Directive f5-20 amendment 1 item 1: the former Windows 9x Unicode
         refusals over the ANSI paths, and CompareString/LCMapString A/W."""

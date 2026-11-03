@@ -16,6 +16,11 @@ void gl_lock(void) {
     return;
   }
   while (__atomic_exchange_n(&mutex, 1, __ATOMIC_ACQUIRE)) {
+    /* fx-exitproc: the holder is a thread ExitProcess terminated (a game's
+     * render thread inside a GL call); GlDllMain's process detach takes
+     * the lock over instead of waiting for it forever. */
+    if (w32_exit_takeover())
+      break;
     const struct w32_services *s = w32_get_services();
     s->wait_word(s->opaque, &mutex, 1);
   }

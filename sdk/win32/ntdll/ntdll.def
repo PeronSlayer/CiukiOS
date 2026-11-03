@@ -49,6 +49,7 @@ EXPORTS
     LdrDisableThreadCalloutsForDll
     LdrLockLoaderLock
     LdrUnlockLoaderLock
+    RtlDllShutdownInProgress
     LdrFindResource_U
     LdrFindResourceDirectory_U
     LdrAccessResource
@@ -88,6 +89,7 @@ EXPORTS
     CiukiThreadAttach
     CiukiThreadDetach
     CiukiProcessDetach
+    CiukiProcessExit
     w32_server_exchange
     w32_server_exchange_modal
     ; sec-user-05: per-install machine SID over the existing REGISTRY link

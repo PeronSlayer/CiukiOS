@@ -70,6 +70,12 @@ void u32_lock(void) {
    * Name it once per acquisition instead of spinning silently. */
   unsigned spins = 0;
   while (!__sync_bool_compare_and_swap(&owner, 0, tid)) {
+    /* fx-exitproc: in DLL_PROCESS_DETACH after ExitProcess terminated the
+     * other threads, a held USER lock belongs to a dead thread. */
+    DWORD held = __atomic_load_n(&owner, __ATOMIC_ACQUIRE);
+    if (held && held != tid && w32_exit_takeover() &&
+        __sync_bool_compare_and_swap(&owner, held, tid))
+      break;
     if (++spins == 1000)
       w32_diag("warning", "user32.dll", "user-lock-wait");
     u32_backend.pause(1);

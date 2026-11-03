@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
 #include <ciuki/w32_core.h>
+#include <ciuki/cpu.h>
 #include <ciuki/w32_objects.h>
 #include <ciuki/security.h>
 #include <ciuki/security_device.h>
@@ -23,6 +24,89 @@ static void priority_apply(struct proc_thread *t) {
                         : t->w32->relative_priority == 15 ? P_INTERACTIVE
                                                           : P_NORMAL;
   task_set_base(t->task, kind, (unsigned)level);
+}
+/* fx-exitproc: ExitProcess terminates every other thread of the process
+ * before the DLL_PROCESS_DETACH notifications (Microsoft, ExitProcess
+ * remarks, steps 1-2: they "terminate their execution without receiving a
+ * DLL_THREAD_DETACH notification" and "become signaled"; Windows XP kills
+ * them TerminateThread-style, Raymond Chen, "Quick overview of how processes
+ * exit on Windows XP"). Each victim is admitted as TerminateThread admits
+ * one: it leaves at its next user return and never runs user code again,
+ * and w32_thread_died signals its thread object. A thread that stays inside
+ * a kernel call (a device request) past W32_EXIT_THREADS_MS can no longer
+ * return to user mode either, so the caller's detach never runs beside it. */
+static bool exit_victim(const struct proc_thread *self, const struct proc_thread *v)
+{
+  return v && v != self && v->process == self->process && v->w32 &&
+         !v->w32->ending && !v->stopped;
+}
+static bool exit_caller_gone(const struct proc_thread *self)
+{
+  return self->process->state != PROC_LIVE || self->stopped ||
+         self->w32->terminate_requested;
+}
+static unsigned exit_admit(struct proc_thread *self, uint32_t code)
+{
+  unsigned admitted = 0;
+  uint32_t f = irq_save();      /* one admission pass, no victim runs between */
+  for (unsigned i = 0; i < CIUKI_THREAD_MAX; i++) {
+    struct proc_thread *v = proc_thread_slot(i);
+    if (!exit_victim(self, v) || v->w32->terminate_requested)
+      continue;
+    v->w32->terminate_code = code;
+    v->w32->terminate_requested = true;
+    v->w32->suspend = 0;
+    admitted++;
+  }
+  irq_restore(f);
+  for (unsigned i = 0; admitted && i < CIUKI_THREAD_MAX; i++) {
+    struct proc_thread *v = proc_thread_slot(i);
+    if (exit_victim(self, v)) {
+      proc_interrupt(v);
+      w32_unpark(v);
+    }
+  }
+  if (admitted)
+    w32_changed_wake();
+  return admitted;
+}
+static unsigned exit_running(const struct proc_thread *self, bool *unadmitted)
+{
+  unsigned n = 0;
+  for (unsigned i = 0; i < CIUKI_THREAD_MAX; i++) {
+    struct proc_thread *v = proc_thread_slot(i);
+    if (!exit_victim(self, v))
+      continue;
+    n++;
+    if (!v->w32->terminate_requested && unadmitted)
+      *unadmitted = true;
+  }
+  return n;
+}
+/* Settled: every victim stopped, or one appeared (created inside a kernel
+ * call before its creator was admitted) and must be admitted too. */
+static bool exit_settled(void *arg)
+{
+  const struct proc_thread *self = arg;
+  bool unadmitted = false;
+  return exit_caller_gone(self) || !exit_running(self, &unadmitted) || unadmitted;
+}
+static void exit_threads(struct proc_thread *t, struct ciuki_w32_system_args *a)
+{
+  if (exit_caller_gone(t)) { a->error = 5; return; }
+  uint64_t start = w32_now(), deadline = start + W32_EXIT_THREADS_MS;
+  unsigned terminated = 0;
+  for (;;) {
+    terminated += exit_admit(t, a->value);
+    if (exit_caller_gone(t) || !exit_running(t, 0) || (int64_t)(w32_now() - deadline) >= 0)
+      break;
+    kwait_wait_until(&w32_changed, exit_settled, t, deadline);
+  }
+  a->result = terminated;
+  a->extra = exit_caller_gone(t) ? 0 : exit_running(t, 0);
+  if (terminated)
+    klog("[win32] exit-threads pid=%u tid=%u terminated=%u running=%u ms=%u",
+         t->process->pid, t->tid, terminated, a->extra, (uint32_t)(w32_now() - start));
 }
 uint32_t w32_system_call(struct proc_thread *t,
                          struct ciuki_w32_system_args *a) {
@@ -142,6 +226,8 @@ uint32_t w32_system_call(struct proc_thread *t,
     task_yield();
   else if (a->action == W32_S_THREAD_EXIT)
     proc_thread_exit(a->value);
+  else if (a->action == W32_S_EXIT_THREADS)
+    exit_threads(t, a);
   else if (a->action == W32_S_TERMINATE_PROCESS) {
     struct w32_object *o = w32_lookup(t, a->handle, W32_OBJ_PROCESS);
     struct process *p = o ? proc_find(o->id) : 0;

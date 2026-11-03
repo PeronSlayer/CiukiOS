@@ -581,6 +581,7 @@ static int blob_read(void *cookie, uint32_t off, void *dst, uint32_t bytes)
 }
 
 #include "kernel_objects_test.inc"
+#include "kernel_exit_threads_test.inc"
 
 static struct process *alias_loader_process;
 static uint32_t alias_loader_write;
@@ -758,6 +759,6 @@ int main(int argc, char **argv)
         CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;
     }
 #endif
-    test_memory();test_records();test_fpu();test_context();test_spawn_exceptions();test_objects_sections();test_loader_shared_alias();test_shared_tick();
+    test_memory();test_records();test_fpu();test_context();test_spawn_exceptions();test_objects_sections();test_exit_threads();test_loader_shared_alias();test_shared_tick();
     CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);printf("w32 core: checks=%u PASS\n",checks);free(ram);return 0;
 }

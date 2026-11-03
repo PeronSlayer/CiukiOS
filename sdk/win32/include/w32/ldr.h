@@ -121,4 +121,7 @@ NTSTATUS W32API LdrGetProcedureAddress(void *, ANSI_STRING *, ULONG, void **);
 NTSTATUS W32API LdrDisableThreadCalloutsForDll(void *);
 NTSTATUS W32API LdrLockLoaderLock(ULONG, ULONG *, ULONG *);
 NTSTATUS W32API LdrUnlockLoaderLock(ULONG, ULONG);
+BOOLEAN W32API RtlDllShutdownInProgress(void);
+/* fx-exitproc: ExitProcess steps 1-3 (ldr_exports.c); the caller terminates. */
+void W32API CiukiProcessExit(ULONG);
 #endif

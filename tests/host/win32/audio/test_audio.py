@@ -56,6 +56,7 @@ class Audio(unittest.TestCase):
             p=subprocess.run([exe],capture_output=True,text=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
             self.assertEqual(p.returncode,0,p.stdout+p.stderr)
             self.assertIn('PASS native audio',p.stdout)
+            self.assertIn('PASS fx-exitproc winmm process detach',p.stdout)
             print('Runtime optimized='+str(optimized))
             print(p.stdout, end='')
 

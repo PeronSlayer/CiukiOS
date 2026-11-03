@@ -102,6 +102,7 @@ class User32Tests(unittest.TestCase):
         code,output=run_fixture(out,build_fixture(out,gl=True))
         self.assertEqual(code,0,output)
         self.assertIn('TRACE fx-q3hang production GL',output)
+        self.assertIn('TRACE fx-exitproc process detach: USER, GDI, DirectDraw and OpenGL locks of terminated threads taken over',output)
         print(output,end='')
     def test_production_user32(self):
         out=ROOT/'build/host/win32/user32'
@@ -113,6 +114,7 @@ class User32Tests(unittest.TestCase):
                      'TRACE CF_BITMAP','TRACE DrawIconEx','TRACE palette callbacks','TRACE ddraw on USER seam'):
             self.assertIn(line,output)
         self.assertIn('PASS USER windows messages input paint clipboard',output)
+        self.assertIn('TRACE fx-exitproc process detach: USER, GDI, DirectDraw locks of terminated threads taken over',output)
         # fx-mdi (WM-15, KB-5, KB-9): mdi_test.inc
         for part in ('creation','activation','keyboard','maximize','arrangement','window menu',
                      'mouse','Alt+Hyphen','misc','conformance','review'):

@@ -42,6 +42,10 @@ void dd_lock(void) {
   }
   while (!__sync_bool_compare_and_swap(&lock_owner, 0, tid)) {
     DWORD observed = __atomic_load_n(&lock_owner, __ATOMIC_RELAXED);
+    /* fx-exitproc: the pacing worker or a game thread died holding it. */
+    if (observed && observed != tid && w32_exit_takeover() &&
+        __sync_bool_compare_and_swap(&lock_owner, observed, tid))
+      break;
     if (observed)
       s->wait_word(s->opaque, &lock_owner, observed);
   }

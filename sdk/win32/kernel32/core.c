@@ -453,6 +453,10 @@ BOOL W32API FlushViewOfFile(const void *p, DWORD n) {
 static volatile DWORD tls_lock, tls_bits[2], tls_generation[64];
 static void tls_enter(void) {
   while (__atomic_exchange_n(&tls_lock, 1, __ATOMIC_ACQUIRE)) {
+    /* fx-exitproc: a CRT detach calls TlsFree; a terminated peer may have
+     * died inside this short section (ExitProcess). */
+    if (w32_exit_takeover())
+      break;
   }
 }
 static void tls_leave(void) {
@@ -529,7 +533,7 @@ BOOL W32API TerminateProcess(HANDLE h, DWORD code) {
   return 1;
 }
 extern void W32API CiukiThreadDetach(void);
-extern void W32API CiukiProcessDetach(void);
+extern void W32API CiukiProcessExit(ULONG);
 extern void k32_console_note_thread_exit(DWORD) __attribute__((weak));
 HANDLE W32API GetModuleHandleA(const char *);
 void *W32API GetProcAddress(HANDLE, const char *);
@@ -561,8 +565,13 @@ void W32API ExitThread(DWORD code) {
   w32_ciuki_call(&a, sizeof(a));
   w32_terminate(code);
 }
+/* fx-exitproc: the other threads are terminated (no DLL_THREAD_DETACH)
+ * under the loader lock before DLL_PROCESS_DETACH runs, as Windows does
+ * (Microsoft, ExitProcess remarks); see ntdll CiukiProcessExit. Before, the
+ * detach ran beside live threads that could hold USER, GL, winmm or loader
+ * state. */
 void W32API ExitProcess(DWORD code) {
-  CiukiProcessDetach();
+  CiukiProcessExit(code);
   w32_terminate(code);
 }
 LONG W32API InterlockedIncrement(volatile LONG *p) {

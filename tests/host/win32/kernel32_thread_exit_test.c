@@ -34,7 +34,12 @@ void W32API CiukiThreadDetach(void) {
   note('D');
   loader_held = 0;
 }
-void W32API CiukiProcessDetach(void) {}
+/* fx-exitproc: ExitProcess hands the whole Windows order (loader lock, peers
+ * terminated, process detach) to ntdll and never runs a detach itself. */
+static uint32_t process_exit_code;
+W32_NORETURN void W32API ExitProcess(DWORD);
+void W32API CiukiProcessExit(ULONG code) { CHECK(!loader_held); note('P'); process_exit_code = code; }
+const struct w32_services *w32_get_services(void) { return 0; }
 HANDLE W32API GetModuleHandleA(const char *name) {
   CHECK(!loader_held);
   if (!strcmp(name, "user32.dll")) return user_loaded ? (HANDLE)(uintptr_t)0x100 : 0;
@@ -54,7 +59,8 @@ int32_t w32_ciuki_call(void *record, uint32_t n) {
   return 0;
 }
 static jmp_buf exited;
-W32_NORETURN void w32_terminate(uint32_t code) { (void)code; longjmp(exited, 1); }
+static uint32_t terminated_code;
+W32_NORETURN void w32_terminate(uint32_t code) { terminated_code = code; note('T'); longjmp(exited, 1); }
 static void exit_thread(void) {
   order[0] = 0;
   if (!setjmp(exited)) ExitThread(0);
@@ -62,14 +68,19 @@ static void exit_thread(void) {
 int main(void) {
   user_loaded = gl_loaded = 1;
   exit_thread();
-  CHECK(!strcmp(order, "UGDX"));
+  CHECK(!strcmp(order, "UGDXT"));
   /* A program without USER or OpenGL loaded pays only the lookups. */
   user_loaded = gl_loaded = 0;
   exit_thread();
-  CHECK(!strcmp(order, "DX"));
+  CHECK(!strcmp(order, "DXT"));
   user_loaded = 1;
   exit_thread();
-  CHECK(!strcmp(order, "UDX"));
+  CHECK(!strcmp(order, "UDXT"));
+  /* ExitProcess: ntdll's process exit, then the termination, nothing else. */
+  order[0] = 0;
+  if (!setjmp(exited)) ExitProcess(0x2a);
+  CHECK(!strcmp(order, "PT") && process_exit_code == 0x2a && terminated_code == 0x2a);
   puts("PASS kernel32 ExitThread: USER and OpenGL thread state released before DLL_THREAD_DETACH, outside the loader lock");
+  puts("PASS kernel32 ExitProcess: ntdll terminates the peers before DLL_PROCESS_DETACH");
   return 0;
 }

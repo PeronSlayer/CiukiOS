@@ -11,7 +11,9 @@ static LONG end(uint32_t e){__atomic_store_n(&busy,0,__ATOMIC_RELEASE);return (L
 static int string_type(uint32_t t){return t==1||t==2||t==7;}
 static uint32_t call(unsigned op,uint32_t key,const void *path,const void *name,int wide,uint32_t index,uint32_t type,uint32_t access,uint32_t flags,const void *data,uint32_t size)
 {
-    while(__atomic_exchange_n(&busy,1,__ATOMIC_ACQUIRE))w32r_pause();
+    /* fx-exitproc: a registry broker client terminated by ExitProcess in
+     * mid-call leaves `busy` set; the exit thread's detach takes it over. */
+    while(__atomic_exchange_n(&busy,1,__ATOMIC_ACQUIRE)){if(w32_exit_takeover())break;w32r_pause();}
     char p[W32R_PATH],n[W32R_NAME];
     if(!w32r_to_utf8(p,sizeof(p),path,wide)||!w32r_to_utf8(n,sizeof(n),name,wide)||size>W32R_DATA||(!data&&size))return 87;
     struct w32r_request a={W32R_VERSION,op,key,index,type,access,flags,w32_strlen(p)+1,w32_strlen(n)+1,size};

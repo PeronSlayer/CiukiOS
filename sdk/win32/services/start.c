@@ -273,7 +273,7 @@ W32_NORETURN void W32API CiukiProcessStart(struct w32_peb *peb) {
     /* A real child already exists, so the parent's process handle remains
      * waitable. Do not bind or execute the redistributable's original code. */
     if(w32_installer_intercept(&process_loader,(const char *)(uintptr_t)bootstrap.image_path)){
-        w32_ldr_shutdown(&process_loader);
+        CiukiProcessExit(0);
         w32_terminate(0);
     }
     const struct w32_builtin *builtins = process_loader.builtins;
@@ -304,7 +304,9 @@ W32_NORETURN void W32API CiukiProcessStart(struct w32_peb *peb) {
         }
     }
     ULONG result = ((ULONG(W32API *)(void))(main->pe.image + main->pe.entry))();
-    w32_ldr_shutdown(&process_loader);
+    /* fx-exitproc: an entry point that returns exits the process as
+     * ExitProcess does: the other threads first, then the DLL detach. */
+    CiukiProcessExit(result);
     w32_terminate(result);
 }
 #endif

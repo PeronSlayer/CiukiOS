@@ -23,7 +23,8 @@ static volatile ULONG tracked_lock;
 static ULONG tracked[TRACKED];
 static void lock(void) {
     while (__atomic_exchange_n(&tracked_lock, 1, __ATOMIC_ACQUIRE))
-        ;
+        if (w32_exit_takeover()) /* fx-exitproc: holder terminated */
+            break;
 }
 static void unlock(void) {
     __atomic_store_n(&tracked_lock, 0, __ATOMIC_RELEASE);
