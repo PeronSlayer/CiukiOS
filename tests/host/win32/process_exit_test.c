@@ -59,8 +59,9 @@ int32_t w32_ciuki_call(void *record, uint32_t n) {
 }
 static RTL_CRITICAL_SECTION heap_lock;
 static struct w32_loader fake_loader;
-/* LdrShutdownProcess: every DllMain(DLL_PROCESS_DETACH, lpReserved=1). */
-void w32_ldr_shutdown(struct w32_loader *l) {
+/* LdrShutdownProcess: every DllMain(DLL_PROCESS_DETACH, lpReserved=1);
+ * fx-exitq3: the notifications only (loader.c w32_ldr_process_detach). */
+void w32_ldr_process_detach(struct w32_loader *l) {
   CHECK(l == &fake_loader && current == 1);
   note('D');
   CHECK(!peers_alive);

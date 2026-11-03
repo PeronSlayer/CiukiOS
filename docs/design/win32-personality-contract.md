@@ -342,6 +342,12 @@ the kernel terminate every other thread of the process without
 non-NULL on the calling thread alone. During that detach a lock held by a
 terminated thread is orphaned: the exiting thread enters it instead of
 waiting (Windows XP behaviour), and no detach waits for another thread.
+That detach only sends the notifications (fx-exitq3,
+`docs/validation/fx-exitq3.md`): every image stays mapped and listed until
+the kernel ends the process, as `LdrShutdownProcess` leaves them; no record
+of a terminated thread (its TEB is already released) is touched; and no
+CiukiOS DLL calls application code from it (no window procedure, hook,
+multimedia or DirectSound callback, or `Release` of an application object).
 
 **[F5]** `CreateProcess` MUST support `bInheritHandles` with per-handle
 inheritance flags, `CREATE_SUSPENDED`, `CREATE_NEW_CONSOLE` (ignored),

@@ -451,6 +451,94 @@ static int loaders(const char *directory) {
     host_print("PASS loader-lifecycle\n");
     return 0;
 }
+/* fx-exitq3 (acc-quake3 beta-img16): Quake III's audio worker (the winmm
+ * mixer thread, which owns the mixer and callback state) is terminated by
+ * ExitProcess without DLL_THREAD_DETACH (kernel W32_S_EXIT_THREADS) and the
+ * kernel releases its TEB. The old process detach then unmapped every image,
+ * the EXE included, and wrote ThreadLocalStoragePointer in that freed TEB:
+ * the fault went to the CRT's _except_handler3 in the unmapped EXE, which
+ * faulted again, recursively, until the process crashed. Windows
+ * (LdrShutdownProcess; Wine 10.0 process_detach) only calls the detach
+ * notifications and leaves the images to process termination. The test
+ * also covers a new thread that gets the released TEB address back. */
+static int process_exit(const char *directory) {
+    host.services.invoke = quiet_invoke;
+    w32_ldr_init(&loader, &host.services, &host.peb);
+    w32_ldr_bind(&loader);
+    w32_copy_string(loader.exe_directory, sizeof(loader.exe_directory), directory);
+    REQUIRE(w32_ldr_thread_attach(&loader, &host.teb));
+    /* The EXE has static TLS and TLS callbacks; the DLLs have DllMain. */
+    struct w32_module *exe, *dll;
+    REQUIRE(load_file(directory, "compiled-tls.exe", W32_LOAD_EXECUTABLE, &exe));
+    REQUIRE(exe->tls_index < W32_MAX_TLS);
+    REQUIRE(load_file(directory, "consumer-dll.dll", 0, &dll));
+    ULONG slot = exe->tls_index;
+    void **main_tls = host.teb.ThreadLocalStoragePointer;
+    REQUIRE(main_tls && main_tls[slot]);
+    /* CreateThread: the worker's TEB is its own page (kernel w32_map_system). */
+    struct w32_teb *worker = host.services.alloc(&host, sizeof(*worker));
+    REQUIRE(worker);
+    trace_count = 0;
+    REQUIRE(w32_ldr_thread_attach(&loader, worker));
+    REQUIRE(worker->ThreadLocalStoragePointer && worker->ThreadLocalStoragePointer[slot]);
+    ULONG thread_attaches = 0;
+    for (ULONG i = 0; i < trace_count; i++)
+        thread_attaches += callback_trace[i].reason == 2 && callback_trace[i].dll;
+    REQUIRE(thread_attaches);
+    /* TerminateThread: no DLL_THREAD_DETACH. The kernel releases the TEB and
+     * maps a fresh, zero-filled one at the same address for the next thread
+     * (CreateThread). It is a new thread, with its own TLS array and
+     * DLL_THREAD_ATTACH, not the dead one's record. */
+    w32_fill(worker, 0, sizeof(*worker));
+    struct w32_teb *mixer = worker;
+    trace_count = 0;
+    REQUIRE(w32_ldr_thread_attach(&loader, mixer));
+    REQUIRE(mixer->ThreadLocalStoragePointer && mixer->ThreadLocalStoragePointer[slot]);
+    REQUIRE(((uint8_t *)mixer->ThreadLocalStoragePointer[slot])[0] ==
+            ((uint8_t *)main_tls[slot])[0]);
+    ULONG again = 0;
+    for (ULONG i = 0; i < trace_count; i++)
+        again += callback_trace[i].reason == 2 && callback_trace[i].dll;
+    REQUIRE(again == thread_attaches);
+    /* ExitProcess terminates the mixer thread (W32_S_EXIT_THREADS) and the
+     * kernel releases its TEB before the detach runs. */
+    host.services.free(&host, mixer, sizeof(*mixer));
+    ULONG dlls = 0, mappings = host.mappings, modules = loader.module_count;
+    for (struct w32_module *m = loader.modules; m; m = m->next)
+        dlls += (m->pe.flags & 0x2000) && m->pe.entry && m->initialization_order;
+    REQUIRE(dlls);
+    trace_count = 0;
+    w32_ldr_process_detach(&loader); /* faulted in the freed TEB before */
+    ULONG detaches = 0;
+    for (ULONG i = 0; i < trace_count; i++) {
+        REQUIRE(callback_trace[i].reason == 0);
+        REQUIRE(callback_trace[i].base != (ULONG)(uintptr_t)exe->pe.image || !callback_trace[i].dll);
+        detaches += callback_trace[i].dll;
+    }
+    REQUIRE(detaches == dlls);
+    /* The images stay mapped and listed until the process ends: the exit
+     * thread's SEH frames in the EXE stay callable, a crash record still
+     * names the module, and the exit thread keeps its TLS. */
+    REQUIRE(host.mappings == mappings && loader.module_count == modules && loader.main == exe);
+    REQUIRE(host.peb.ImageBaseAddress == exe->pe.image);
+    REQUIRE(((uint8_t *)exe->pe.image)[0] == 'M' && ((uint8_t *)exe->pe.image)[1] == 'Z');
+    REQUIRE(host.teb.ThreadLocalStoragePointer == main_tls && main_tls[slot]);
+    /* After the detach (Wine: process_detaching stays TRUE): FreeLibrary
+     * unmaps nothing, LoadLibrary attaches nothing, and a nested ExitProcess
+     * notifies no module twice. */
+    trace_count = 0;
+    struct w32_module *provider;
+    REQUIRE(w32_ldr_load(&loader, "provider.dll", 0, &provider));
+    REQUIRE(w32_ldr_free(&loader, provider) && w32_ldr_free(&loader, dll));
+    w32_ldr_process_detach(&loader);
+    REQUIRE(!trace_count && host.mappings == mappings && loader.module_count == modules);
+    /* A host teardown afterwards writes no dead thread's TEB either. */
+    w32_ldr_shutdown(&loader);
+    REQUIRE(!host.teb.ThreadLocalStoragePointer);
+    host_print("PASS process-exit-detach: worker terminated and TEB released, images kept mapped, "
+               "each DLL detached once, no dead TEB written, reused TEB attached afresh\n");
+    return 0;
+}
 static int relocations(const char *directory) {
     const char *names[] = {"reloc-highlow.exe", "reloc-high.exe", "reloc-low.exe",
                            "reloc-highadj.exe"};
@@ -779,6 +867,8 @@ int host_main(int argc, char **argv) {
         return seh();
     if (!w32_strcmp(argv[1], "loader") && argc >= 3)
         return loaders(argv[2]);
+    if (!w32_strcmp(argv[1], "process-exit") && argc >= 3)
+        return process_exit(argv[2]);
     if (!w32_strcmp(argv[1], "relocations") && argc >= 3)
         return relocations(argv[2]);
     if (!w32_strcmp(argv[1], "graphs") && argc >= 3)
