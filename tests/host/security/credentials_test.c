@@ -928,6 +928,86 @@ static void test_review_service_disconnect(struct proc_thread *logon,struct proc
     }
     puts("H01 review 3 (a): repeated unaccepted disconnects, cancellation, process/session death, timeout and duplicate cleanup reclaim exact server endpoints; retained peers and reused slots survive PASS");
 }
+/* fx-acceptwake: the POSIX listening-endpoint rule on call 101. POSIX
+ * accept(): a listening socket is readable while a connection is pending;
+ * poll() reports POLLIN for it. The listening descriptor's readiness
+ * (channel_listen_poll_events, what native poll() evaluates) must equal
+ * "SERVICE_ACCEPT would return a link", and publishing a link must wake the
+ * pollers. Old kernels have no SERVICE_LISTEN: the first LISTEN fails. */
+static unsigned poll_wakes;
+void net_fd_changed(struct process *p, unsigned fd) { (void)p; (void)fd; poll_wakes++; }
+static int listen_ready(struct process *p, int fd)
+{
+    struct desktop_description *d=desktop_fd(p,fd);
+    CHECK(d && d->kind==DESKTOP_LISTEN);
+    return channel_listen_poll_events(p,d);
+}
+static void test_service_listen(struct proc_thread *logon,struct proc_thread *at,struct proc_thread *uit)
+{
+    struct process *account=at->process;
+    unsigned heap_before=heap_blocks,pages_before=pages_used,descriptions=desktop_objects.descriptions;
+    struct ciuki_security_link in={.version=1,.size=64,.service=2},listener,auth,out;
+    /* The registered server role only; the same record rules as ACCEPT. */
+    CHECK(extended_call(logon,15,0,&in,&listener,64)==-EPERM);
+    CHECK(extended_call(uit,15,0,&in,&listener,64)==-EPERM);
+    in.service=7; CHECK(extended_call(at,15,0,&in,&listener,64)==-EINVAL); in.service=2;
+    in.endpoint_fd=3; CHECK(extended_call(at,15,0,&in,&listener,64)==-EINVAL); in.endpoint_fd=0;
+    struct ciuki_security_args beyond=security_args(16); CHECK(invoke(at,&beyond)==-EINVAL);
+    CHECK(desktop_objects.descriptions==descriptions);
+    CHECK(!extended_call(at,15,0,&in,&listener,64));
+    CHECK(listener.service==2 && listener.server_role==3 && listener.endpoint_fd>=0 &&
+          listener.service_generation==security_role_generation(account) && !listener.peer_pid);
+    CHECK(!desktop_fd(account,listener.endpoint_fd)->object.inheritable &&
+          (account->fds[listener.endpoint_fd].flags&FD_CLOEXEC));
+    struct ciuki_security_link auth_in={.version=1,.size=64,.service=1};
+    CHECK(!extended_call(at,15,0,&auth_in,&auth,64) && auth.endpoint_fd!=listener.endpoint_fd);
+    /* Idle: no readiness, no spurious POLLIN. */
+    CHECK(!listen_ready(account,listener.endpoint_fd) && !listen_ready(account,auth.endpoint_fd));
+    CHECK(extended_call(at,13,0,&in,&out,64)==-EAGAIN);
+    /* A connection arrives: the pollers are woken and the listener is
+     * readable; the other service's listener is not. */
+    unsigned wakes=poll_wakes;
+    struct ciuki_security_link client=connect_security(logon,2);
+    CHECK(poll_wakes>wakes);
+    CHECK(listen_ready(account,listener.endpoint_fd)==POLLIN && !listen_ready(account,auth.endpoint_fd));
+    /* The description names a service, not an authority: another process
+     * polling it (not the registered server) sees nothing. */
+    CHECK(!channel_listen_poll_events(logon->process,desktop_fd(account,listener.endpoint_fd)));
+    /* Readable exactly while ACCEPT returns a link. */
+    struct ciuki_security_link accepted=accept_security(at,2);
+    CHECK(accepted.peer_pid==logon->process->pid && !listen_ready(account,listener.endpoint_fd));
+    CHECK(extended_call(at,13,0,&in,&out,64)==-EAGAIN);
+    /* Two pending: readable until both are accepted. */
+    struct ciuki_security_link c2=connect_security(logon,2),c3=connect_security(logon,2);
+    CHECK(listen_ready(account,listener.endpoint_fd)==POLLIN);
+    struct ciuki_security_link a2=accept_security(at,2);
+    CHECK(listen_ready(account,listener.endpoint_fd)==POLLIN);
+    struct ciuki_security_link a3=accept_security(at,2);
+    CHECK(!listen_ready(account,listener.endpoint_fd));
+    /* A client that leaves before ACCEPT withdraws its connection. */
+    struct ciuki_security_link gone=connect_security(logon,2);
+    CHECK(listen_ready(account,listener.endpoint_fd)==POLLIN);
+    CHECK(!desktop_close(logon->process,gone.endpoint_fd));
+    CHECK(!listen_ready(account,listener.endpoint_fd) && extended_call(at,13,0,&in,&out,64)==-EAGAIN);
+    /* Noninheritable even with CLOEXEC cleared; a duplicate reports the same. */
+    account->fds[listener.endpoint_fd].flags=0;
+    struct process *child; CHECK(!proc_prepare(account,&child)); CHECK(!proc_inherit(child,account,0,0));
+    for (unsigned i=0;i<CIUKI_OPEN_MAX;i++) CHECK(child->fds[i].object!=account->fds[listener.endpoint_fd].object);
+    proc_discard(child);
+    int dup=desktop_dup(account,listener.endpoint_fd,0,false,0); CHECK(dup>=0);
+    struct ciuki_security_link late=connect_security(logon,2);
+    CHECK(listen_ready(account,dup)==POLLIN);
+    CHECK(!desktop_close(logon->process,late.endpoint_fd) && !listen_ready(account,dup));
+    CHECK(!desktop_close(account,dup));
+    desktop_select(logon);
+    CHECK(!desktop_close(logon->process,client.endpoint_fd) && !desktop_close(logon->process,c2.endpoint_fd) &&
+          !desktop_close(logon->process,c3.endpoint_fd));
+    CHECK(!desktop_close(account,accepted.endpoint_fd) && !desktop_close(account,a2.endpoint_fd) &&
+          !desktop_close(account,a3.endpoint_fd));
+    CHECK(!desktop_close(account,listener.endpoint_fd) && !desktop_close(account,auth.endpoint_fd));
+    CHECK(heap_blocks==heap_before && pages_used==pages_before && desktop_objects.descriptions==descriptions);
+    puts("fx-acceptwake H01: SERVICE_LISTEN only for the registered server; POLLIN exactly while ACCEPT returns a link (idle, pending, accepted, two pending, client gone, other service, other process); CONNECT wakes pollers; noninheritable, dup, no leak PASS");
+}
 static void test_amendment_service(struct proc_thread *logon)
 {
     struct process *account;struct proc_thread *at=role_fixture(3,&account);
@@ -935,6 +1015,7 @@ static void test_amendment_service(struct proc_thread *logon)
     test_review_same_link(logon,at);
     test_review_service_accept(logon,at);
     test_review_service_disconnect(logon,at);
+    test_service_listen(logon,at,uit);
     for (uint32_t operation=4;operation<=11;operation++) if (operation!=7) {
         struct ciuki_security_args denied=security_args(operation);
         CHECK(invoke(at,&denied)==-EPERM);

@@ -58,6 +58,7 @@ class AccountAdapterTests(unittest.TestCase):
         print(result.stdout, end="")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("sec-int-01 adapter integration: PASS", result.stdout)
+        self.assertIn("fx-acceptwake ACCOUNTS:", result.stdout)
 
 
 if __name__ == "__main__":

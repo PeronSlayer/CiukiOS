@@ -224,56 +224,77 @@ uint32_t pmm_alloc(void)
 /* Tentative pages are owned by this invocation before IF reopens. IRQ
  * allocators cannot take them. On fragmentation roll back only our prefix,
  * in bounded chunks too; never scan/reserve a whole zone with IF clear. */
+/* fx-q3kernel: the search starts at the zone's single-page hint. Every page
+ * below it was found used (alloc_zone advances it past used pages only and
+ * pmm_free lowers it to any page it frees), so the first fit is at or above
+ * it. Starting at the zone base re-skipped the whole occupied prefix on
+ * every run: 732 bitmap words, each its own IF-clear section, about 430 us
+ * per Win32 file call under TCG on beta-img7..14 (write-cost-pmm). An IRQ
+ * free between two chunks of a running alloc_zone scan can leave a free page
+ * below a raised hint, so a second pass covers [base, hint) when the first
+ * finds nothing: the result is never worse than the old first fit. The
+ * hint can trail the frontier (after a hole is refilled it points just past
+ * the hole); the words in between cost a load each, no IF-clear section. */
 static uint32_t alloc_run(int zone, uint32_t pages, uint32_t alignment)
 {
     uint32_t low = zone == ZONE_DMA ? PMM_DMA_START_PFN : PMM_NORMAL_START_PFN;
     uint32_t high = zone == ZONE_DMA ? PMM_NORMAL_START_PFN : PMM_MAX_PAGES;
     if (pages > high - low || zone_free[zone] < pages) return 0;
-    uint32_t start = (low + alignment - 1) & ~(alignment - 1);
+    uint32_t flags = irq_save(), floor = hint[zone];
+    irq_restore(flags);
+    if (floor < low) floor = low;
+    if (floor > high) floor = high;
     /* fx-q3io: this caller's first-fit work (task cost probe only): word
      * skips, tentative reservations and the pages they reserved. */
     struct cost_probe *cost = g_current ? g_current->cost : 0;
     uint32_t words = 0, holes = 0, tentative = 0;
     if (cost) cost->pmm_runs++;
-    while (start <= high - pages) {
-        /* Directory/parser workspaces repeatedly search past the same
-         * occupied kernel/cache prefix. Skip consecutive set bits a word
-         * at a time; first-fit, alignment and accounting stay identical.
-         * Read this hint under the same exclusion as used()/reservation. */
-        uint32_t flags=irq_save();
-        uint32_t occupied=bitmap[start>>5]>>(start&31);
-        irq_restore(flags);
-        if (occupied&1) {
-            unsigned skip=occupied==UINT32_MAX ? 32u : (unsigned)__builtin_ctz(~occupied);
-            start=(start+skip+alignment-1)&~(alignment-1);
-            words++;
-            continue;
-        }
-        uint32_t have = 0;
-        bool blocked = false;
-        while (have < pages && !blocked) {
-            uint32_t f = irq_save();
-            uint32_t end = pages - have > 32 ? have + 32 : pages;
-            for (; have < end; have++) {
-                if (used(start + have)) { blocked = true; break; }
-                set_used(start + have); zone_free[zone]--;
-                ledger_alloc_page(start + have);
+    for (unsigned pass = 0; pass < 2; pass++) {
+        uint32_t base = pass ? low : floor, limit = pass ? floor : high;
+        if (pass && floor == low) break;
+        uint32_t start = (base + alignment - 1) & ~(alignment - 1);
+        while (start < limit && start <= high - pages) {
+            /* Directory/parser workspaces repeatedly search past the same
+             * occupied kernel/cache prefix. Skip consecutive set bits a word
+             * at a time; first-fit, alignment and accounting stay identical.
+             * fx-q3kernel: the skip is only a hint, read without an IF-clear
+             * section (an aligned 32-bit load is atomic on x86 and the UP
+             * kernel's only other writers are IRQs). The reservation below
+             * re-tests every page with IF clear: a page freed after this read
+             * is merely not chosen, a page taken after it blocks the run. */
+            uint32_t occupied = __atomic_load_n(&bitmap[start >> 5], __ATOMIC_RELAXED) >> (start & 31);
+            if (occupied & 1) {
+                unsigned skip = occupied == UINT32_MAX ? 32u : (unsigned)__builtin_ctz(~occupied);
+                start = (start + skip + alignment - 1) & ~(alignment - 1);
+                words++;
+                continue;
             }
-            irq_restore(f);
+            uint32_t have = 0;
+            bool blocked = false;
+            while (have < pages && !blocked) {
+                uint32_t f = irq_save();
+                uint32_t end = pages - have > 32 ? have + 32 : pages;
+                for (; have < end; have++) {
+                    if (used(start + have)) { blocked = true; break; }
+                    set_used(start + have); zone_free[zone]--;
+                    ledger_alloc_page(start + have);
+                }
+                irq_restore(f);
+            }
+            if (!blocked) {
+                if (cost) { cost->pmm_words += words; cost->pmm_holes += holes; cost->pmm_tentative += tentative; }
+                return start << 12;
+            }
+            holes++; tentative += have;
+            uint32_t next = (start + have + alignment) & ~(alignment - 1);
+            for (uint32_t i = 0; i < have;) {
+                uint32_t f = irq_save();
+                uint32_t end = have - i > 32 ? i + 32 : have;
+                for (; i < end; i++) { ledger_free_page(start+i); set_free(start + i); zone_free[zone]++; }
+                irq_restore(f);
+            }
+            start = next;
         }
-        if (!blocked) {
-            if (cost) { cost->pmm_words += words; cost->pmm_holes += holes; cost->pmm_tentative += tentative; }
-            return start << 12;
-        }
-        holes++; tentative += have;
-        uint32_t next = (start + have + alignment) & ~(alignment - 1);
-        for (uint32_t i = 0; i < have;) {
-            uint32_t f = irq_save();
-            uint32_t end = have - i > 32 ? i + 32 : have;
-            for (; i < end; i++) { ledger_free_page(start+i); set_free(start + i); zone_free[zone]++; }
-            irq_restore(f);
-        }
-        start = next;
     }
     if (cost) { cost->pmm_words += words; cost->pmm_holes += holes; cost->pmm_tentative += tentative; }
     return 0;

@@ -374,6 +374,10 @@ int audio_power_quiesce(void)
     if (!e) power_stopped = true;
     kmutex_unlock(&audio_lock.control); kmutex_unlock(&audio_lock.service); return e;
 }
+/* fx-hlautorun: read-only preflight of audio_power_quiesce for call 73 (no
+ * lock, no state change): a quarantined device cannot prove its stop. */
+int audio_power_quiesce_blocked(void)
+{ return audio.initialized && !power_stopped && audio.quarantined ? -EIO : 0; }
 bool audio_power_resume_ready(void)
 { return !power_stopped && audio_backend_resume_ready(); }
 int audio_power_resume(void)

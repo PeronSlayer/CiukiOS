@@ -7,6 +7,7 @@
 #include <ciuki/w32_core.h>
 #include <ciuki/w32_objects.h>
 #include <ciuki/com.h>
+#include <ciuki/kheap_limits.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stdatomic.h>
@@ -37,8 +38,12 @@ int com_control(unsigned port,uint32_t generation,uint32_t op,void *record,unsig
   else return -ENOTTY;
   return 0;
 }
+/* fx-q3kernel: allocations the kernel serves with a contiguous PMM run
+ * (objects.c: anything above KHEAP_MAX_REQUEST). */
+unsigned w32_contiguous_runs; /* external: a fixture that never reads it stays warning-free */
 void *w32_alloc(uint32_t n) {
   if(probe_win32_allocs) {CHECK(n<=BLKDEV_READ_BYTES);if(n>relay_buffer_max)relay_buffer_max=n;}
+  if(n>KHEAP_MAX_REQUEST) w32_contiguous_runs++;
   void *p = calloc(1, n);
   if (p)
     core_allocations++;

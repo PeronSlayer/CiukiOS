@@ -805,6 +805,9 @@ enum ciuki_w32_syscall { CIUKI_SYS_W32 = 96 };
 #define CIUKI_SECURITY_SERVICE_CONNECT 12u
 #define CIUKI_SECURITY_SERVICE_ACCEPT 13u
 #define CIUKI_SECURITY_SERVICE_CANCEL 14u
+/* fx-acceptwake: a listening descriptor; poll reports POLLIN while a
+ * connection to the caller's registered service waits for ACCEPT. */
+#define CIUKI_SECURITY_SERVICE_LISTEN 15u
 #define CIUKI_SECURITY_LAUNCH_DESKTOP 1u
 #define CIUKI_SECURITY_LAUNCH_W32SRV 2u
 #define CIUKI_SECURITY_LAUNCH_PREPARING 1u
@@ -1595,7 +1598,14 @@ struct ciuki_media_cd_state {
     uint32_t audio_ready;    /* 1: first track audio: ready for CD audio, never mounted */
     uint32_t mounted;        /* 1: a data session is mounted as a drive letter */
     uint32_t drive;          /* letter index when mounted, else 26 */
-    uint32_t reserved[3];
+    /* fx-endsave (formerly reserved[0..1]): fault is 1 while the drive is
+     * quarantined after a device or transport error (a timed-out or failed
+     * packet stops its ATA channel); the disc is then unreadable but was not
+     * ejected. letter is the drive letter the drive owns from its first
+     * service pass (fx-emptydrive), mounted or not; 26 before it has one. */
+    uint32_t fault;
+    uint32_t letter;
+    uint32_t reserved[1];
 };
 struct ciuki_media_cd_info {
     uint32_t version;
@@ -2100,6 +2110,21 @@ _Static_assert(sizeof(struct ciuki_mixer_master) == 32, "mixer master");
 /* QUERY progress: after either bit is set, the session cannot resume. */
 #define CIUKI_POWER_STOPPED 4u
 #define CIUKI_POWER_UNCERTAIN 8u
+/* fx-hlautorun: QUERY bits 8-15 name the component that refused the last
+ * orderly REBOOT/OFF (NONE when nothing refused), bits 16-23 its instance
+ * (the ATA channel of DISK). The kernel logs the same refusal with its
+ * errno before it returns. */
+#define CIUKI_POWER_REFUSED_SHIFT 8u
+#define CIUKI_POWER_REFUSED_MASK 0xff00u
+#define CIUKI_POWER_INSTANCE_SHIFT 16u
+#define CIUKI_POWER_INSTANCE_MASK 0xff0000u
+#define CIUKI_POWER_COMPONENT_NONE 0u
+#define CIUKI_POWER_COMPONENT_STORAGE 1u
+#define CIUKI_POWER_COMPONENT_NETWORK 2u
+#define CIUKI_POWER_COMPONENT_AUDIO 3u
+#define CIUKI_POWER_COMPONENT_USB 4u
+#define CIUKI_POWER_COMPONENT_DISK 5u
+#define CIUKI_POWER_COMPONENT_PROVIDER 6u
 /* Call 73 B=STATUS, C=record, D=sizeof(record). Cached read-only facts of
  * the one active provider (ACPI or APM), available to native clients; never
  * evaluates AML or calls firmware in the caller. */

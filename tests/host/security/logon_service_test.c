@@ -614,6 +614,40 @@ static void scenario_power_terminal(int progress, unsigned action)
     puts("H10 terminal power: QUERY progress retained, no retry or logon after irreversible progress PASS");
 }
 
+/* fx-hlautorun (beta-img13 trial): the logon screen's Shut Down ended with
+ * "Shutdown could not complete (error 16)" and no name for the device.
+ * QUERY's component bits (8-23) reach UI_STATE: the terminal case keeps
+ * them; a refusal notice carries them until it is acknowledged. */
+static void scenario_power_refused(void)
+{
+    const uint32_t disk_ata1=CIUKI_POWER_COMPONENT_DISK<<CIUKI_POWER_REFUSED_SHIFT|1u<<CIUKI_POWER_INSTANCE_SHIFT;
+    CHECK(LGN_STATE_REFUSED_MASK==(CIUKI_POWER_REFUSED_MASK|CIUKI_POWER_INSTANCE_MASK));
+    CHECK(LGN_STATE_REFUSED_SHIFT==CIUKI_POWER_REFUSED_SHIFT && LGN_STATE_INSTANCE_SHIFT==CIUKI_POWER_INSTANCE_SHIFT);
+    boot(0); welcome();
+    struct lgn_state st=state();
+    struct lgn_progress p;
+    power_result=-EIO; power_progress=(int)(CIUKI_POWER_COMPONENT_PROVIDER<<CIUKI_POWER_REFUSED_SHIFT);
+    CHECK(!ui_event(LGN_OP_POWER_EVENT,LGN_EVENT_SHUTDOWN,0,st.console,&p) && !p.status);
+    RUN_UNTIL(power_calls==1,100);
+    RUN_UNTIL(logon.mode==LGN_MODE_WELCOME,100);
+    st=state();
+    CHECK(st.message==LGN_MSG_POWER_FAILED && st.error==-EIO);
+    CHECK((st.flags&LGN_STATE_REFUSED_MASK)==CIUKI_POWER_COMPONENT_PROVIDER<<CIUKI_POWER_REFUSED_SHIFT);
+    st=ui_state(LGN_CMD_ACKNOWLEDGE,0,0,NULL);
+    CHECK(st.message==LGN_MSG_NONE && !(st.flags&LGN_STATE_REFUSED_MASK));
+    /* The trial: EBUSY after the irreversible stage, ata1 refused. */
+    power_result=-EBUSY; power_progress=(int)(CIUKI_POWER_UNCERTAIN|disk_ata1);
+    CHECK(!ui_event(LGN_OP_POWER_EVENT,LGN_EVENT_SHUTDOWN,0,st.console,&p) && !p.status);
+    RUN_UNTIL(power_calls==2,100);
+    for (unsigned j=0;j<200;j++) world();
+    st=state();
+    CHECK(power_calls==2 && st.mode==LGN_MODE_POWER && st.error==-EBUSY && (st.flags&LGN_STATE_POWER_UNCERTAIN));
+    CHECK((st.flags&LGN_STATE_REFUSED_MASK)==disk_ata1);
+    st=ui_state(LGN_CMD_ACKNOWLEDGE,0,0,NULL);
+    CHECK((st.flags&LGN_STATE_REFUSED_MASK)==disk_ata1);   /* terminal: kept for the screen */
+    puts("H10 power refusal component: QUERY bits reach UI_STATE, notice cleared on acknowledge, terminal case keeps ata1 PASS");
+}
+
 static void scenario_setup(void)
 {
     boot(0);
@@ -811,6 +845,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "power-both-restart")) scenario_power_terminal(CIUKI_POWER_STOPPED|CIUKI_POWER_UNCERTAIN, LGN_EVENT_RESTART);
     else if (!strcmp(argv[1], "power-query-failed-off")) scenario_power_terminal(-EIO, LGN_EVENT_SHUTDOWN);
     else if (!strcmp(argv[1], "power-query-failed-restart")) scenario_power_terminal(-EIO, LGN_EVENT_RESTART);
+    else if (!strcmp(argv[1], "power-refused")) scenario_power_refused();
     else if (!strcmp(argv[1], "safe")) scenario_safe();
     else if (!strcmp(argv[1], "ready-safe")) scenario_ready_boot_safe();
     else if (!strcmp(argv[1], "safe-ready-restart")) scenario_safe_power(1, LGN_NOTICE_RESTART);

@@ -889,6 +889,13 @@ sec-k01: frozen credential/session transport; user-security-kernel.md.
 #define CIUKI_SECURITY_SERVICE_CONNECT 12u
 #define CIUKI_SECURITY_SERVICE_ACCEPT 13u
 #define CIUKI_SECURITY_SERVICE_CANCEL 14u
+```
+
+fx-acceptwake: a listening descriptor; poll reports POLLIN while a
+connection to the caller's registered service waits for ACCEPT.
+
+```c
+#define CIUKI_SECURITY_SERVICE_LISTEN 15u
 #define CIUKI_SECURITY_LAUNCH_DESKTOP 1u
 #define CIUKI_SECURITY_LAUNCH_W32SRV 2u
 #define CIUKI_SECURITY_LAUNCH_PREPARING 1u
@@ -1884,8 +1891,16 @@ uint32_t drive;
 
 letter index when mounted, else 26
 
+fx-endsave (formerly reserved[0..1]): fault is 1 while the drive is
+quarantined after a device or transport error (a timed-out or failed
+packet stops its ATA channel); the disc is then unreadable but was not
+ejected. letter is the drive letter the drive owns from its first
+service pass (fx-emptydrive), mounted or not; 26 before it has one.
+
 ```c
-uint32_t reserved[3];
+uint32_t fault;
+    uint32_t letter;
+    uint32_t reserved[1];
 };
 struct ciuki_media_cd_info {
     uint32_t version;
@@ -2708,6 +2723,25 @@ QUERY progress: after either bit is set, the session cannot resume.
 ```c
 #define CIUKI_POWER_STOPPED 4u
 #define CIUKI_POWER_UNCERTAIN 8u
+```
+
+fx-hlautorun: QUERY bits 8-15 name the component that refused the last
+orderly REBOOT/OFF (NONE when nothing refused), bits 16-23 its instance
+(the ATA channel of DISK). The kernel logs the same refusal with its
+errno before it returns.
+
+```c
+#define CIUKI_POWER_REFUSED_SHIFT 8u
+#define CIUKI_POWER_REFUSED_MASK 0xff00u
+#define CIUKI_POWER_INSTANCE_SHIFT 16u
+#define CIUKI_POWER_INSTANCE_MASK 0xff0000u
+#define CIUKI_POWER_COMPONENT_NONE 0u
+#define CIUKI_POWER_COMPONENT_STORAGE 1u
+#define CIUKI_POWER_COMPONENT_NETWORK 2u
+#define CIUKI_POWER_COMPONENT_AUDIO 3u
+#define CIUKI_POWER_COMPONENT_USB 4u
+#define CIUKI_POWER_COMPONENT_DISK 5u
+#define CIUKI_POWER_COMPONENT_PROVIDER 6u
 ```
 
 Call 73 B=STATUS, C=record, D=sizeof(record). Cached read-only facts of
@@ -8705,6 +8739,10 @@ after storage has stopped: show "It is now safe to turn off your
 computer" only when QUERY also reports STOPPED. EBUSY with no progress
 bit means open files prevented flushing; UNCERTAIN means a stop proof
 failed after shutdown began: retain a terminal diagnostic and require reset.
+fx-hlautorun: after a refused REBOOT/OFF, QUERY bits 8-15 name the
+refusing component (CIUKI_POWER_COMPONENT_*) and bits 16-23 its instance
+(the ATA channel of DISK); zero when nothing refused. Test bits, never
+compare QUERY's whole value.
 
 G11B: CANCEL_STANDBY rejects a pending APM BIOS sleep request after an
 application veto. Desktop only, idempotent, EBUSY once sleep starts.

@@ -60,9 +60,46 @@ int acct_sys_channel_recv(int fd, struct ciuki_message *m, int wait)
     return r;
 }
 int acct_sys_close(int fd) { return desktop_close(account_process(),fd); }
+/* fx-acceptwake: a native poll() model for measuring the serving loop.
+ * Readiness is the kernel's own (channel_poll_events and
+ * channel_listen_poll_events, what call 88 evaluates) for the ACCOUNT
+ * process; time passes only inside a wait: a scheduled client arrives at
+ * its tick (connect + one request, as GetUserName/getpwuid/Control Panel
+ * do), and a wait with nothing ready lasts its whole timeout. A wait that
+ * finds the measured caller's reply already sent ends the measurement. */
+static int poll_model;
+static uint64_t model_until, arrival_tick, reply_tick;
+static void (*arrival)(void);
+static unsigned model_wakes;
+static int caller_waiting(void);
+static int model_wait(const int *fds, unsigned count, unsigned timeout_ms)
+{
+    struct process *p=account_thread->process;
+    if (caller_waiting()) { reply_tick=g_ticks; return 0; }
+    uint64_t end=g_ticks+timeout_ms;
+    if (end>model_until) end=model_until;
+    for (;;) {
+        int ready=0;
+        for (unsigned i=0;i<count;i++) {
+            struct desktop_description *d=desktop_fd(p,fds[i]); CHECK(d);
+            int events=d->kind==DESKTOP_LISTEN ? channel_listen_poll_events(p,d) : channel_poll_events(d);
+            ready+=(events&(POLLIN|POLLHUP))!=0;
+        }
+        if (ready) { model_wakes++; return ready; }
+        if (arrival && arrival_tick<end) {
+            if (arrival_tick>g_ticks) g_ticks=arrival_tick;
+            void (*f)(void)=arrival; arrival=0; f(); desktop_select(account_thread);
+            continue;
+        }
+        if (end>g_ticks) g_ticks=end;
+        if (g_ticks<model_until) model_wakes++; /* a timeout before the budget: an idle wakeup */
+        return 0;
+    }
+}
 /* LOGON answers while ACCOUNT waits; without a responder time passes. */
 int acct_sys_wait_readable(const int *fds, unsigned count, unsigned timeout_ms)
 {
+    if (poll_model) return model_wait(fds,count,timeout_ms);
     (void)fds;
     if (logon_responder) { responder_calls++; logon_responder(); return (int)count; }
     idle_waits++; g_ticks+=timeout_ms<10 ? timeout_ms : 10;
@@ -643,6 +680,68 @@ static void test_step_and_timeout(void)
     serve_once(); acct_server_sweep(&acct_srv);
     puts("sec-int-01 adapter: production loop pass (accept/serve/work), unacknowledged AUTH_OUTCOME times out without faulting the service PASS");
 }
+/* fx-acceptwake: time per fresh-link ACCOUNTS call and idle wakeups of the
+ * production serving loop (server.c) on the real kernel channels. Before the
+ * fix the loop learnt of a new link only at its next pass (main.c waited
+ * IDLE_WAIT_MS=250 on the links already accepted, nanosleep without any), so
+ * a call cost up to 250 ms; now the listening descriptors end the wait. */
+#ifdef ACCT_SERVER_WAIT_FOREVER
+#define STEP_IDLE ACCT_SERVER_WAIT_FOREVER
+#else
+#define STEP_IDLE 250u /* the old main.c IDLE_WAIT_MS: the "before" measurement */
+#endif
+static struct proc_thread *caller;
+static struct ciuki_security_link caller_link;
+static uint64_t caller_id;
+static int caller_sent;
+static void caller_arrives(void)
+{
+    caller_link=peer_connect(caller,2);
+    CHECK(!peer_send(caller,&caller_link,6,++caller_id,1,NULL,0,0)); /* the public LOOKUP/LIST read of test_list_exchange */
+    caller_sent=1;
+}
+static int caller_waiting(void)
+{
+    if (!caller_sent) return 0;
+    struct desktop_description *d=desktop_fd(caller->process,caller_link.endpoint_fd);
+    return d && (channel_poll_events(d)&POLLIN);
+}
+static uint64_t fresh_call(unsigned offset)
+{
+    caller_sent=0; reply_tick=0; arrival=caller_arrives; arrival_tick=g_ticks+offset;
+    for (unsigned pass=0;pass<8 && !reply_tick;pass++) acct_server_step(&acct_srv,STEP_IDLE);
+    CHECK(reply_tick);
+    uint8_t reply[16+144*ACCT_MAX]; uint32_t bytes=0;
+    CHECK(!peer_reply(caller,caller_link.endpoint_fd,reply,&bytes) && bytes==160);
+    desktop_select(caller); CHECK(!desktop_close(caller->process,caller_link.endpoint_fd));
+    caller_sent=0;
+    return reply_tick-arrival_tick;
+}
+static void test_accept_wake(void)
+{
+    struct process *user; caller=make_process(logon->process,&user);
+    poll_model=1; model_until=UINT64_MAX;
+    /* Settle: retire links the earlier tests closed (POLLHUP wakes). */
+    for (unsigned i=0;i<4;i++) { model_until=g_ticks+1; acct_server_step(&acct_srv,STEP_IDLE); }
+    static const unsigned offsets[]={1,5,10,25,50,100,125,150,200,249};
+    uint64_t total=0,worst=0; unsigned calls=sizeof(offsets)/sizeof(offsets[0]);
+    for (unsigned i=0;i<calls;i++) {
+        model_until=g_ticks+10000;
+        uint64_t ms=fresh_call(offsets[i]); total+=ms; if (ms>worst) worst=ms;
+    }
+    /* Idle: one minute without clients. */
+    acct_server_step(&acct_srv,STEP_IDLE); /* retire the last caller's link */
+    uint64_t idle_start=g_ticks; model_until=idle_start+60000; model_wakes=0;
+    while (g_ticks<model_until) acct_server_step(&acct_srv,STEP_IDLE);
+    poll_model=0;
+    unsigned mean10=(unsigned)(total*10/calls);
+    printf("fx-acceptwake ACCOUNTS measurement: fresh-link call mean=%u.%u ms max=%llu ms over %u arrivals "
+           "(GetUserName 1 call, getpwuid 2 calls: %u.%u ms, Control Panel accounts read 1 call); idle wakeups=%u in 60 s (%u.%02u/s)\n",
+           mean10/10,mean10%10,(unsigned long long)worst,calls,mean10*2/10,mean10*2%10,model_wakes,model_wakes/60,model_wakes*100/60%100);
+    CHECK(worst==0 && model_wakes==0);
+    g_current=&controller; stop_collect(user);
+    puts("fx-acceptwake ACCOUNTS: a fresh link is accepted and answered in the pass its connection ends the wait; no idle wakeups PASS");
+}
 int main(int argc, char **argv)
 {
     setvbuf(stdout,0,_IONBF,0);
@@ -663,6 +762,7 @@ int main(int argc, char **argv)
     test_challenge_and_outcome();
     test_cancellation_and_death();
     test_step_and_timeout();
+    test_accept_wake();
     acct_server_close(&acct_srv);
     CHECK(!acct_srv.kernel.leased && !acct_srv.kernel.logon.occupied && acct_srv.kernel.allocations==0);
     CHECK(prod_srv.kernel.allocations==0);

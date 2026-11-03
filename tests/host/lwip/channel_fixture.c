@@ -14,6 +14,9 @@ volatile uint64_t g_ticks;
 void pmm_free(uint32_t page) { (void)page; abort(); }
 void kfree(void *p) { (void)p; abort(); }
 void kwait_wake_all(struct kwait *q) { (void)q; abort(); }
+/* fx-acceptwake: listener readiness reaches the role table; this fixture
+ * opens no listening descriptor (H01 and the native poll fixture do). */
+struct process *proc_supervisor(void) { abort(); }
 static void fixture_ref(struct proc_object *o) { (void)o; }
 struct desktop_description *cu_host_channel(unsigned input,unsigned output,bool peer)
 {

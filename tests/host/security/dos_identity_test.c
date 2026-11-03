@@ -555,6 +555,53 @@ static void test_private_stores(void)
     puts("H06 stores: PASS (Alice/Bob separate COW under their own profiles, persistence across sessions, Bob/Guest denied Alice's overlay, administrator file management)");
 }
 
+/* fx-acc12 B: the VM's own subject-bound table (dosvm_disk.c desktop-c
+ * step) reopens an existing desktop C: journal whose file is longer than
+ * its last commit: the zero capacity vfs_journal_write leaves (the kernel's
+ * title removal writes so) or an uncommitted tail of a forced end. Replay
+ * trims that tail; before fx-acc12 it went through the SYSTEM-only
+ * vfs_pagefile_trim and every such reopen failed with EACCES. */
+static int desktop_open(struct dos_identity *id,struct vfs_table *t,struct dos_save *save,struct dos_save_file *file,
+                        char root[DOS_IDENTITY_PATH],char path[DOS_SAVE_PATH])
+{
+    struct dos_save_identity desk={.game=DOS_SAVE_DESKTOP,.kernel=2}; memset(desk.base,'b',64); desk.base[64]=0;
+    unsigned archived=0; *save=(struct dos_save){0}; *file=(struct dos_save_file){.table=t};
+    CHECK(!vfs_table_init(host->vfs,t,2) && !dos_identity_bind(id,t));
+    CHECK(!dos_identity_root(id,DOS_ROOT_STORE,root,DOS_IDENTITY_PATH) && !dos_identity_prepare(id,t,DOS_ROOT_STORE));
+    int e=dos_save_store_open(file,save,&desk,root,path,&archived);
+    if (e) printf("fx-acc12 desktop reopen: store open error %d\n",e);
+    CHECK(!archived);
+    return e;
+}
+static void journal_close(struct vfs_table *t,struct dos_save *save,struct dos_save_file *file)
+{ dos_save_release(save); CHECK(!vfs_close(t,file->fd)); vfs_table_destroy(t); }
+static uint32_t journal_bytes(const char *path)
+{ struct fat_entry e; CHECK(!vfs_stat(host,path,&e)); return e.size; }
+static void test_desktop_reopen(void)
+{
+    static struct dos_save save; struct dos_save_file file; struct vfs_table t;
+    char root[DOS_IDENTITY_PATH],path[DOS_SAVE_PATH]; uint8_t sector[512],got[512]; memset(sector,0x6b,sizeof(sector));
+    logon(&alice,&ALICE,1); struct dos_identity a; CHECK(!dos_identity_capture(&a,&alice.process));
+    CHECK(!desktop_open(&a,&t,&save,&file,root,path));
+    CHECK(!dos_save_write(&save,200,sector) && !dos_save_commit(&save,true));
+    uint32_t committed=save.committed; journal_close(&t,&save,&file);
+    CHECK(journal_bytes(path)>committed);            /* zero capacity past the commit */
+    /* The next DOS Box of the same session trims it and sees the record. */
+    CHECK(!desktop_open(&a,&t,&save,&file,root,path)); CHECK(save.rows==1);
+    CHECK(!dos_save_read(&save,200,got) && !memcmp(got,sector,512)); CHECK(journal_bytes(path)==committed);
+    /* A forced end: a record written, never committed. */
+    sector[0]=0x6c; CHECK(!dos_save_write(&save,201,sector)); journal_close(&t,&save,&file);
+    CHECK(journal_bytes(path)>committed);
+    dos_identity_release(&a); logoff(&alice);
+    /* A new logon (restart): the replay drops the uncommitted tail. */
+    logon(&alice,&ALICE,1); CHECK(!dos_identity_capture(&a,&alice.process));
+    CHECK(!desktop_open(&a,&t,&save,&file,root,path)); CHECK(save.rows==1 && save.recovered_bytes>=512);
+    CHECK(dos_save_read(&save,201,got)==-FS_ENOENT && journal_bytes(path)==committed);
+    journal_close(&t,&save,&file);
+    dos_identity_release(&a); logoff(&alice);
+    puts("fx-acc12 desktop reopen: PASS (user-bound journal with zero capacity or an uncommitted tail reopens in the same and a later session)");
+}
+
 #ifdef CIUKI_POLICY_COVERAGE
 /* ---- sec-k08 H13 (tests/host/security/test_policy_coverage.py): the DOS
  * VM frontend. A Standard user's (Bob's) and Guest's VM try another user's
@@ -669,6 +716,7 @@ int main(int argc,char **argv)
     test_removable_view();
     test_gate_swap();
     test_private_stores();
+    test_desktop_reopen();
 #ifdef CIUKI_POLICY_COVERAGE
     h13_dos();   /* sec-k08 */
 #endif

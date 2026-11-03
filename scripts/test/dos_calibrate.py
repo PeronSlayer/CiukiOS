@@ -71,6 +71,17 @@ MAX_SETTLE = 1800
 CASE_TIMEOUT = 7200
 BOOT_BUDGET = 1500
 SAMPLE_PERIOD = 1.0     # one quiet-check sample per second (a 1024x768 PPM is 2.3 MB)
+# fx-bioquiet: a VGA text screen runs two phase clocks, the cursor blink and the
+# attribute blink (Attribute Mode Control bit 3), so a screen whose content does
+# not change shows up to 2 x 2 states. Their period is guest time
+# (src/kernel/vm/dosvm_internal.h DOSVM_CURSOR_TICKS/DOSVM_BLINK_TICKS: 1 s for
+# both), the samples are host time, and under -icount the guest clock runs at a
+# varying fraction of the host's (0.43-0.66 measured), so 1 Hz samples alias the
+# cycle into any order. See docs/validation/fx-bioquiet.md.
+TEXT_PHASES = 4
+# The DOS window's mode records stop after this many per VM (src/kernel/vm/dosvm_vga.c
+# DOSVM_WINDOW_VIDEO_RECORDS); after the last one the mode is no longer known.
+VIDEO_RECORDS_MAX = 32
 WINDOW = 'Calibration'  # the DOS Box title: a plain session, no game catalog command
 BOOT_SETTLE = 15        # after the desktop's display record, as the DOS game cases
 VM_SETTLE = 5           # after the DOS VM's first window record (CiukiDOS start)
@@ -426,6 +437,11 @@ class VideoWatch:
             self.records += 1
             self.latest = {'vbe': match[3], 'width': int(match[4]), 'height': int(match[5]), 'text': match[6] == '1'}
 
+    def text_phases(self):
+        """True while the window is known to show a text mode, whose cursor and
+        attribute blink make a static screen cycle through up to four states."""
+        return bool(self.latest and self.latest['text'] and self.records < VIDEO_RECORDS_MAX)
+
 
 class IdleWatch:
     """Whether the guest waited for input in each perf record of this VM: a
@@ -439,10 +455,23 @@ class IdleWatch:
             self.records.append(any(int(match[i]) for i in range(3, 7)))
 
 
-def quiet(samples, now, seconds):
+def phase_lookback(seconds):
+    """How far before a quiet window a text screen's states must already have
+    been seen. If the aliased samples walk the four phase states, each state
+    lasting less than a window (otherwise one state fills the window), one
+    walk takes less than TEXT_PHASES windows plus a sample each."""
+    return TEXT_PHASES * (seconds + SAMPLE_PERIOD)
+
+
+def quiet(samples, now, seconds, phases=False):
     """Quiet: for `seconds` the screen stayed one state, or toggled between two
     states with at least two transitions (a blinking cursor or attribute).
-    A single change A..A B..B is not quiet until A left the window."""
+    A single change A..A B..B is not quiet until A left the window.
+    With `phases` (a VGA text mode, VideoWatch.text_phases) the window may also
+    hold up to TEXT_PHASES states, the cursor x attribute blink cycle, when
+    every one of them was already seen in the phase_lookback before the
+    window: no new state appeared for `seconds`, the screen only revisits
+    states it showed before."""
     start = now - seconds
     upto = [v for t, v in samples if t <= start]     # the state at the window's start
     if not upto:
@@ -451,7 +480,12 @@ def quiet(samples, now, seconds):
     states = set(sequence)
     if len(states) == 1:
         return True
-    return len(states) == 2 and sum(a != b for a, b in zip(sequence, sequence[1:])) >= 2
+    if len(states) == 2 and sum(a != b for a, b in zip(sequence, sequence[1:])) >= 2:
+        return True
+    if not phases or len(states) > TEXT_PHASES:
+        return False
+    earlier = {v for t, v in samples if start - phase_lookback(seconds) <= t <= start}
+    return states <= earlier
 
 
 class Settle:
@@ -463,18 +497,20 @@ class Settle:
         self.changed = not self.baseline; self.samples = []
         self.idle_from = idle_from      # perf records before the settle started are not evidence
 
-    def poll(self, now, text, sample=None, idle=None):
+    def poll(self, now, text, sample=None, idle=None, phases=False):
+        """`phases`: the window shows a VGA text mode (VideoWatch.text_phases)."""
         if sample is not None:
             self.samples.append((now, sample))
             if sample not in self.baseline:
                 self.changed = True
-            horizon = now - max(self.spec['seconds'], 3 * SAMPLE_PERIOD) - SAMPLE_PERIOD
+            horizon = (now - max(self.spec['seconds'], 3 * SAMPLE_PERIOD) - SAMPLE_PERIOD
+                       - phase_lookback(self.spec['seconds']))
             while len(self.samples) > 2 and self.samples[1][0] < horizon:
                 self.samples.pop(0)
         kind = self.spec['kind']
         if kind == 'text' and text is not None and self.expectation in text:
             return 'matched'
-        if kind == 'quiet' and self.changed and quiet(self.samples, now, self.spec['seconds']):
+        if kind == 'quiet' and self.changed and quiet(self.samples, now, self.spec['seconds'], phases):
             return 'quiet'
         if kind == 'timeout' and now - self.start >= self.spec['seconds']:
             return 'elapsed'
@@ -482,7 +518,7 @@ class Settle:
             # The guest waits for input again (the last records since the settle
             # began) and the screen stayed quiet: a copy or extraction ended.
             fresh = idle.records[self.idle_from:]
-            if len(fresh) >= IDLE_RECORDS and all(fresh[-IDLE_RECORDS:]) and quiet(self.samples, now, self.spec['seconds']):
+            if len(fresh) >= IDLE_RECORDS and all(fresh[-IDLE_RECORDS:]) and quiet(self.samples, now, self.spec['seconds'], phases):
                 return 'idle'
         if now - self.start >= self.spec['timeout']:
             return 'unmatched'
@@ -636,7 +672,7 @@ class Session:
             if now >= ctx['next_sample']:
                 ctx['next_sample'] = now + SAMPLE_PERIOD
                 sample = ('text', text) if text is not None else self._frame(qmp)
-            status = ctx['settle'].poll(now, text, sample, self.idle)
+            status = ctx['settle'].poll(now, text, sample, self.idle, self.video.text_phases())
             if status is None and self.vm_stopped:
                 status = 'unmatched'
         if status is None:

@@ -2928,21 +2928,46 @@ int vfs_pagefile_extend(struct vfs_table *t, int h, uint32_t size) {
     }
     writer_unlock(t->vfs,turn); return e;
 }
+/* Shorter length first, then the trailing link and chain release: a cut
+ * leaves owned excess (reused by the next extension). Caller holds the
+ * handle's writer turn and validated the description. */
+static int trim_tail_locked(struct vfs_table *t, struct vfs_description *d, uint32_t size) {
+    if (size>d->node->entry.size) return -FS_EINVAL;
+    if (size==d->node->entry.size) return 0;
+    struct fat_entry before=d->node->entry;
+    d->node->entry.size=size;
+    int e=vfs_fat_transaction_locked(t->vfs,d->node->volume,(struct fat_transaction_args){.op=FAT_TX_PUBLISH,.entry=&d->node->entry,.flag=true});
+    if (px_legacy_changed) px_legacy_changed(t->vfs,d->node->volume,&before,&d->node->entry,false);
+    return e;
+}
 int vfs_pagefile_trim(struct vfs_table *t, int h, uint32_t size) {
     int live=table_live(t); if (live) return live;
     uint32_t turn;
     int admission=handle_lock_writer(t,h,&turn); if (admission) return admission; operation_tag(t->vfs,"truncate");
     struct vfs_description *d; int e=pagefile_handle(t,h,&d);
-    if (!e && t->subject && !(d->granted&POLICY_WRITE)) e=-FS_EACCES;
-    if (!e && size>d->node->entry.size) e=-FS_EINVAL;
-    if (!e && size<d->node->entry.size) {
-        /* Shorter length first, then the trailing link and chain release:
-         * a cut leaves owned excess (reused by the next extension). */
-        struct fat_entry before=d->node->entry;
-        d->node->entry.size=size;
-        e=vfs_fat_transaction_locked(t->vfs,d->node->volume,(struct fat_transaction_args){.op=FAT_TX_PUBLISH,.entry=&d->node->entry,.flag=true});
-        if (px_legacy_changed) px_legacy_changed(t->vfs,d->node->volume,&before,&d->node->entry,false);
-    }
+    if (!e) e=trim_tail_locked(t,d,size);
+    writer_unlock(t->vfs,turn); return e;
+}
+/* fx-acc12: the journal family's own trim (replay of dos_save_open cuts the
+ * zero capacity vfs_journal_write leaves, or an uncommitted tail). Same
+ * handle rules as vfs_journal_write: the deny-all read/write description of
+ * any table, a subject-bound one with WRITE granted at open. The pagefile
+ * primitives stay SYSTEM-only (pagefile_handle, sec-k03); routing a user's
+ * journal through vfs_pagefile_trim refused every reopen of a desktop C: or
+ * title store whose file had a tail (EACCES at the VM's desktop-c step). */
+int vfs_journal_trim(struct vfs_table *t, int h, uint32_t size) {
+    int live=table_live(t); if (live) return live;
+    uint32_t turn;
+    int admission=handle_lock_writer(t,h,&turn); if (admission) return admission; operation_tag(t->vfs,"truncate");
+    struct vfs_description *d=get(t,h); int e=0;
+    if (!d) e=-FS_EBADF;
+    else if (d->node->ro || !d->node->volume) e=-FS_EROFS;
+    else if ((d->access&(VFS_READ|VFS_WRITE))!=(VFS_READ|VFS_WRITE) || d->deny!=VFS_DENY_ALL ||
+             d->node->log_capacity) e=-FS_EACCES;
+    else if (d->node->generation!=t->vfs->generation[d->node->drive] ||
+             !vfs_identity_live(t->vfs,d->node->identity)) e=-FS_EIO;
+    else if (t->subject && !(d->granted&POLICY_WRITE)) e=-FS_EACCES;
+    if (!e) e=trim_tail_locked(t,d,size);
     writer_unlock(t->vfs,turn); return e;
 }
 static bool pagefile_end(const struct fat_volume *v, uint32_t n) {

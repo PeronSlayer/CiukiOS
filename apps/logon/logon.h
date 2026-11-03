@@ -117,6 +117,7 @@ struct lgn {
      * retried every LGN_POWER_RETRY_MS until power_deadline, as the desktop. */
     uint64_t power_next, power_deadline;
     uint32_t power_progress;             /* terminal LGN_STATE_POWER_* flags */
+    uint32_t power_refused;              /* fx-hlautorun: QUERY's refusing component bits (LGN_STATE_REFUSED_MASK) */
     char log_line[160];
     /* sec-user-04: the armed administrator log-off of the locked session
      * (UI_STATE OVERRIDE), the G32 enrollment workflow (LIST ENOENT or a
@@ -132,6 +133,7 @@ struct lgn {
     int selftest, selftest_returned;
     unsigned selftest_tries;
     uint64_t selftest_return_at;
+    int listener;   /* fx-acceptwake: service-5 listening descriptor + 1 (0: none yet) */
 };
 #define LGN_BOOT_SELF_TEST 0x00800000u   /* CBI_F_SELF_TEST in this start's CIUKI_BOOT_* flags */
 
@@ -159,6 +161,12 @@ int lgn_auth_queue(struct lgn *, uint32_t operation, uint64_t generation, const 
 void lgn_auth_pump(struct lgn *);
 void lgn_auth_poll(struct lgn *);   /* drain AUTH replies, then send the next request */
 int lgn_link_live(struct lgn *, unsigned link);
+/* fx-acceptwake: the service-5 listening descriptor (call 101
+ * SERVICE_LISTEN, created on first use): poll reports POLLIN on it while a
+ * connection waits for ACCEPT. 0 or -errno (accepting then only at passes). */
+int lgn_links_listen(struct lgn *);
+/* Accepted links, the AUTH client link and, while a link slot is free, the
+ * listening descriptor: a new connection ends the wait at once. */
 unsigned lgn_wait_fds(const struct lgn *, int *fds, unsigned capacity);
 int lgn_security(struct lgn *, uint32_t operation, uint32_t session, uint32_t flags,
                  const void *in, uint32_t in_bytes, void *out, uint32_t out_bytes, struct ciuki_security_args *result);

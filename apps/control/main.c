@@ -1065,7 +1065,7 @@ static void settle_pause(void *ctx)
 {(void)ctx;struct timespec t={.tv_sec=0,.tv_nsec=250000000};while(nanosleep(&t,&t) && errno==EINTR){}}
 static struct cp_program_store programs={.root="",.registry_list=registry_list,.registry_run=registry_run,.registry_check=registry_check,.game=game_program,.forget_icon=forget_icon,.persist=program_save,
     .unregister_game=unregister_game,.epoch=process_epoch,.newer=process_newer,.pause=settle_pause,
-    .dos_titles=dos_titles,.dos_remove=dos_remove};
+    .trace=program_log,.dos_titles=dos_titles,.dos_remove=dos_remove};
 static void scan_programs(void *ctx)
 {
     struct cp_main *m=ctx; struct cp_program_store store=programs;

@@ -63,7 +63,7 @@ class DosIdentityTests(unittest.TestCase):
                      env=env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         for line in ('H06 identity: PASS', 'H06 D: view: PASS', 'H06 E: view: PASS', 'H06 gate: PASS',
-                     'H06 stores: PASS', 'H06 final:'):
+                     'H06 stores: PASS', 'fx-acc12 desktop reopen: PASS', 'H06 final:'):
             self.assertIn(line, result.stdout)
 
     def test_title_stores(self):

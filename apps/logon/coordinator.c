@@ -500,7 +500,8 @@ void lgn_state(const struct lgn *g, struct lgn_state *st)
     st->mode=g->mode ? g->mode : LGN_MODE_STARTING;
     st->flags=(s->blank ? LGN_STATE_BLANK : 0)|(g->safe ? LGN_STATE_SAFE : 0)|(s->phase ? LGN_STATE_SESSION : 0)|
               (g->power_action==LGN_EVENT_RESTART ? LGN_STATE_RESTART : 0)|
-              (g->override && g->mode==LGN_MODE_LOCKED ? LGN_STATE_OVERRIDE : 0)|g->power_progress;   /* sec-user-04 */
+              (g->override && g->mode==LGN_MODE_LOCKED ? LGN_STATE_OVERRIDE : 0)|g->power_progress|   /* sec-user-04 */
+              (g->power_refused&LGN_STATE_REFUSED_MASK);   /* fx-hlautorun */
     for (unsigned i=0;i<LGN_LINKS;i++)
         if (g->links[i].occupied && !g->links[i].retiring && g->links[i].peer_role==LGN_ROLE_DESKTOP &&
             s->phase && g->links[i].session_id==s->id) st->flags|=LGN_STATE_DESKTOP;
@@ -680,7 +681,7 @@ static void ui_state(struct lgn *g, unsigned i)
     switch (c.command) {
     case LGN_CMD_QUERY: break;
     case LGN_CMD_ATTENTION: attention(g); break;
-    case LGN_CMD_ACKNOWLEDGE: if (!g->power_progress) set_message(g,LGN_MSG_NONE,0); break;
+    case LGN_CMD_ACKNOWLEDGE: if (!g->power_progress) { set_message(g,LGN_MSG_NONE,0); g->power_refused=0; } break;
     case LGN_CMD_OVERRIDE:   /* sec-user-04: armed on the current locked console only */
         e=security_target(g,c.session,c.console);
         if (!e && (g->mode!=LGN_MODE_LOCKED || g->enter_reason)) e=-EBUSY;
@@ -978,6 +979,11 @@ void lgn_pass(struct lgn *g)
         int e=g->sys->power ? g->sys->power(g->sys->ctx,action) : -ENOSYS;
         int progress=e ? (g->sys->power_query ? g->sys->power_query(g->sys->ctx) : -ENOSYS) : 0;
         now=now_of(g);
+        /* fx-hlautorun: QUERY names the refusing component (bits 8-23). */
+        g->power_refused=progress>0 ? ((uint32_t)progress&LGN_STATE_REFUSED_MASK) : 0;
+        if (e && g->power_refused)
+            lgn_note(g,"[logon] power refused component=%u instance=%u error=%d",
+                     (g->power_refused>>LGN_STATE_REFUSED_SHIFT)&255u,(g->power_refused>>LGN_STATE_INSTANCE_SHIFT)&255u,e);
         if (e && (progress<0 || (progress&(CIUKI_POWER_STOPPED|CIUKI_POWER_UNCERTAIN)))) {
             g->power_progress=progress<0 || (progress&CIUKI_POWER_UNCERTAIN) ?
                 LGN_STATE_POWER_UNCERTAIN : LGN_STATE_POWER_STOPPED;
@@ -997,8 +1003,9 @@ void lgn_pass(struct lgn *g)
 void lgn_step(struct lgn *g, unsigned idle_ms)
 {
     lgn_pass(g);
-    int fds[LGN_LINKS+1];
-    unsigned n=lgn_wait_fds(g,fds,LGN_LINKS+1);
+    (void)lgn_links_listen(g); /* fx-acceptwake: retried each pass until it exists */
+    int fds[LGN_LINKS+2];
+    unsigned n=lgn_wait_fds(g,fds,LGN_LINKS+2);
     unsigned wait=idle_ms;
     uint32_t phase=g->session.phase;
     if (phase==LGN_LAUNCH_W32 || phase==LGN_LAUNCH_DESKTOP || (phase==LGN_CREATE && g->session.next_poll<=g->sys->now_ms(g->sys->ctx))) wait=0;
@@ -1019,4 +1026,5 @@ void lgn_close(struct lgn *g)
         if (g->links[i].occupied && g->links[i].fd>=0) g->sys->close(g->sys->ctx,g->links[i].fd);
         g->links[i].occupied=0; g->links[i].fd=-1;
     }
+    if (g->listener) { g->sys->close(g->sys->ctx,g->listener-1); g->listener=0; }
 }

@@ -303,6 +303,22 @@ int main(int argc, char **argv)
     script.flags=LGN_STATE_POWER_UNCERTAIN;script.error=-EBUSY;set_mode(LGN_MODE_POWER);
     CHECK(!item(LUI_POWER_MENU,0) && ui.item_count==0 && ui.state.error==-EBUSY);
     CHECK(frame_hash()!=stopped_hash && frame_hash()!=waiting_hash);
+    /* fx-hlautorun: the refusing component named on the terminal screen and
+     * in the refusal notice (UI_STATE bits 8-23 = call 73 QUERY's). */
+    { uint64_t uncertain_hash=frame_hash();
+      script.flags=LGN_STATE_POWER_UNCERTAIN|5u<<LGN_STATE_REFUSED_SHIFT|1u<<LGN_STATE_INSTANCE_SHIFT;
+      set_mode(LGN_MODE_POWER);(void)item(LUI_POWER_MENU,0);
+      CHECK(ui.state.flags==script.flags && frame_hash()!=uncertain_hash); }
+    script.flags=6u<<LGN_STATE_REFUSED_SHIFT;script.error=-EIO;script.message=LGN_MSG_POWER_FAILED;
+    set_mode(LGN_MODE_POWER);
+    CHECK(strstr(ui.status,"could not shut down: the power-off firmware (ACPI or APM) did not stop (error 5)") &&
+          script.message==LGN_MSG_NONE);
+    script.flags=4u<<LGN_STATE_REFUSED_SHIFT;script.error=-EIO;script.message=LGN_MSG_POWER_FAILED;
+    set_mode(LGN_MODE_POWER);
+    CHECK(strstr(ui.status,"a USB controller did not stop"));
+    script.flags=0;script.error=-EIO;script.message=LGN_MSG_POWER_FAILED;
+    set_mode(LGN_MODE_POWER);
+    CHECK(!strcmp(ui.status,"CiukiOS could not shut down. Try again in a moment."));
     script.flags=0;script.error=0;
     { /* fx-logonfs: '\n' is a line break, not a '?' glyph on the line. */
         static uint32_t px[LUI_W*LUI_H]; struct du_canvas pc={px,LUI_W,LUI_H,{0,0,LUI_W,LUI_H}};

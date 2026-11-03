@@ -128,6 +128,7 @@ _Static_assert(W32_WAIT_SERVICE == 0x104u, "fx-w32idle internal transport result
 _Static_assert(W32_SVC_WAIT == 7u, "fx-w32idle native service wait");
 _Static_assert(W32_SVC_NOTIFY == 8u, "fx-w32idle session notification");
 _Static_assert(W32_SVC_SESSION == 9u, "fx-w32idle consume notification");
+_Static_assert(W32_SVC_LISTEN == 10u, "fx-acceptwake W32 listening descriptor");
 /* sec-k06: additive token kind; transport reuses the existing object record. */
 _Static_assert(W32_OBJ_TOKEN == 15, "sec-k06 query-token object kind");
 _Static_assert(W32_MSG_INPUT_IDLE == 13u, "fx-q3hang input-idle query action");
@@ -1910,6 +1911,7 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_SECURITY_SERVICE_CONNECT", CIUKI_SECURITY_SERVICE_CONNECT, 12u},
     {"constant.CIUKI_SECURITY_SERVICE_ACCEPT", CIUKI_SECURITY_SERVICE_ACCEPT, 13u},
     {"constant.CIUKI_SECURITY_SERVICE_CANCEL", CIUKI_SECURITY_SERVICE_CANCEL, 14u},
+    {"constant.CIUKI_SECURITY_SERVICE_LISTEN", CIUKI_SECURITY_SERVICE_LISTEN, 15u},
     {"constant.CIUKI_SECURITY_LAUNCH_DESKTOP", CIUKI_SECURITY_LAUNCH_DESKTOP, 1u},
     {"constant.CIUKI_SECURITY_LAUNCH_W32SRV", CIUKI_SECURITY_LAUNCH_W32SRV, 2u},
     {"constant.CIUKI_SECURITY_LAUNCH_PREPARING", CIUKI_SECURITY_LAUNCH_PREPARING, 1u},
@@ -2472,7 +2474,9 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_media_cd_state.audio_ready", __builtin_offsetof(struct ciuki_media_cd_state, audio_ready), 24u},
     {"offsetof.ciuki_media_cd_state.mounted", __builtin_offsetof(struct ciuki_media_cd_state, mounted), 28u},
     {"offsetof.ciuki_media_cd_state.drive", __builtin_offsetof(struct ciuki_media_cd_state, drive), 32u},
-    {"offsetof.ciuki_media_cd_state.reserved", __builtin_offsetof(struct ciuki_media_cd_state, reserved), 36u},
+    {"offsetof.ciuki_media_cd_state.fault", __builtin_offsetof(struct ciuki_media_cd_state, fault), 36u},
+    {"offsetof.ciuki_media_cd_state.letter", __builtin_offsetof(struct ciuki_media_cd_state, letter), 40u},
+    {"offsetof.ciuki_media_cd_state.reserved", __builtin_offsetof(struct ciuki_media_cd_state, reserved), 44u},
     {"sizeof.ciuki_media_cd_info", sizeof(struct ciuki_media_cd_info), 76u},
     {"alignof.ciuki_media_cd_info", _Alignof(struct ciuki_media_cd_info), 4u},
     {"offsetof.ciuki_media_cd_info.version", __builtin_offsetof(struct ciuki_media_cd_info, version), 0u},
@@ -3005,6 +3009,17 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_POWER_CAN_OFF", (uint32_t)(CIUKI_POWER_CAN_OFF), 2u},
     {"constant.CIUKI_POWER_STOPPED", CIUKI_POWER_STOPPED, 4u},
     {"constant.CIUKI_POWER_UNCERTAIN", CIUKI_POWER_UNCERTAIN, 8u},
+    {"constant.CIUKI_POWER_REFUSED_SHIFT", CIUKI_POWER_REFUSED_SHIFT, 8u},
+    {"constant.CIUKI_POWER_REFUSED_MASK", CIUKI_POWER_REFUSED_MASK, 65280u},
+    {"constant.CIUKI_POWER_INSTANCE_SHIFT", CIUKI_POWER_INSTANCE_SHIFT, 16u},
+    {"constant.CIUKI_POWER_INSTANCE_MASK", CIUKI_POWER_INSTANCE_MASK, 16711680u},
+    {"constant.CIUKI_POWER_COMPONENT_NONE", CIUKI_POWER_COMPONENT_NONE, 0u},
+    {"constant.CIUKI_POWER_COMPONENT_STORAGE", CIUKI_POWER_COMPONENT_STORAGE, 1u},
+    {"constant.CIUKI_POWER_COMPONENT_NETWORK", CIUKI_POWER_COMPONENT_NETWORK, 2u},
+    {"constant.CIUKI_POWER_COMPONENT_AUDIO", CIUKI_POWER_COMPONENT_AUDIO, 3u},
+    {"constant.CIUKI_POWER_COMPONENT_USB", CIUKI_POWER_COMPONENT_USB, 4u},
+    {"constant.CIUKI_POWER_COMPONENT_DISK", CIUKI_POWER_COMPONENT_DISK, 5u},
+    {"constant.CIUKI_POWER_COMPONENT_PROVIDER", CIUKI_POWER_COMPONENT_PROVIDER, 6u},
     {"constant.CIUKI_DOSVM_VERSION", (uint32_t)(CIUKI_DOSVM_VERSION), 1u},
     {"constant.CIUKI_DOSVM_CIUKIDOS", CIUKI_DOSVM_CIUKIDOS, 0u},
     {"constant.CIUKI_DOSVM_FREEDOS13", CIUKI_DOSVM_FREEDOS13, 1u},

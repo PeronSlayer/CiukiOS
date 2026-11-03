@@ -24,6 +24,12 @@ struct packet_fake {
     /* Round 2: deterministic phase boundaries and mid-command failures. */
     unsigned read_phase_bytes, fail_after_phase, failed_at, phase_errors;
     void (*phase_complete)(struct packet_fake *);
+    /* fx-hlautorun: a drive that idled and stopped its spindle holds BSY
+     * for spinup_ms after the next medium-access packet (one shot). */
+    unsigned spinup_ms; uint64_t busy_until;
+    /* ... or answers the next becoming_ready medium-access packets with
+     * CHECK CONDITION, NOT READY 04/01 (becoming ready) instead. */
+    unsigned becoming_ready, becoming_answers;
 };
 static void packet_be32_put(uint8_t *p, uint32_t v) { p[0]=(uint8_t)(v>>24); p[1]=(uint8_t)(v>>16); p[2]=(uint8_t)(v>>8); p[3]=(uint8_t)v; }
 static uint8_t packet_data_byte(unsigned offset) { return (uint8_t)(offset*13+offset/2048); }
@@ -35,7 +41,11 @@ static uint8_t packet_in8(void *ctx, uint16_t port)
     struct packet_fake *f=ctx;
     if (!f->packet_selected) return fake_in8(&f->disk,port);
     unsigned r=port-f->disk.channel.base;
-    if (port==f->disk.channel.control || r==7) { f->polls++; return f->timeout && f->command ? 0x80 : f->status; }
+    if (port==f->disk.channel.control || r==7) {
+        f->polls++;
+        if (f->busy_until && g_ticks<f->busy_until) return 0x80;
+        return f->timeout && f->command ? 0x80 : f->status;
+    }
     if (r==2) return f->reason;
     if (r==4) return (uint8_t)(f->zero_count ? 0 : f->over_count ? 4000 : f->phase_bytes);
     if (r==5) return (uint8_t)((f->over_count ? 4000 : f->phase_bytes)>>8);
@@ -98,6 +108,16 @@ static void packet_out16(void *ctx, uint16_t port, uint16_t value)
     fs_wr16(f->cdb+f->packet_words*2,value);
     if (++f->packet_words!=f->packet_length/2) return;
     f->packets++; f->phase_index=0; f->pos=0;
+    /* Media access per MMC (independent of the driver's deadline table). */
+    if (f->spinup_ms && (f->cdb[0]==0x28 || f->cdb[0]==0xbe || f->cdb[0]==0x43 || f->cdb[0]==0x25 ||
+                         f->cdb[0]==0x42 || f->cdb[0]==0x47 || f->cdb[0]==0x4b)) {
+        f->busy_until=g_ticks+f->spinup_ms; f->spinup_ms=0;
+    }
+    if (f->becoming_ready && (f->cdb[0]==0x28 || f->cdb[0]==0xbe || f->cdb[0]==0x43 || f->cdb[0]==0x25 ||
+                              f->cdb[0]==0x42 || f->cdb[0]==0x47 || f->cdb[0]==0x4b)) {
+        f->becoming_ready--; f->becoming_answers++;
+        f->sense_key=2; f->asc=4; f->ascq=1; f->status=0x41; f->reason=3; return;
+    }
     if (f->cdb[0]==0x1b && f->cdb[4]==2 && f->eject_check) f->eject_check();
     if (f->cdb[0]==0 && (f->attentions || f->no_medium || f->needs_start)) {
         f->sense_key=f->attentions ? 6 : 2; f->asc=f->attentions ? 0x29 : 0x3a;
@@ -301,6 +321,117 @@ static void test_packets(void)
     CHECK(atapi_ready(d)==-FS_EIO && !f.needs_start && f.packets==3 && f.cdb[0]==0x1b && f.cdb[4]==1);
     CHECK(!atapi_ready(d) && d->media==ATAPI_READY);
     puts("ATAPI production packets: PASS (12/16-byte identify, odd/short/multi-phase, canaries, sense, deadline, peer mutex/quarantine, ready/read/eject/start commands)");
+}
+/* fx-hlautorun (beta-img13 trial): a READ(10) issued after the drive had
+ * idled for two minutes stayed BSY past the 2 s ordinary deadline while the
+ * spindle restarted; the channel was quarantined, D: went away and the
+ * read returned ERROR_IO_DEVICE (1117). Medium-access packets now wait up
+ * to ATAPI_MEDIUM_MS; the poller's TEST UNIT READY and the other control
+ * packets keep two seconds; a stopped packet-only channel is contained for
+ * the power-off fence, a stopped channel with a fixed disk still refuses. */
+static void test_packet_spinup(void)
+{
+    /* The deadline table. */
+    struct { uint8_t opcode, byte1; uint32_t ms; } table[] = {
+        {0x28,0,ATAPI_MEDIUM_MS}, {0xbe,0,ATAPI_MEDIUM_MS}, {0x43,0,ATAPI_MEDIUM_MS}, {0x25,0,ATAPI_MEDIUM_MS},
+        {0x42,0,ATAPI_MEDIUM_MS}, {0x47,0,ATAPI_MEDIUM_MS}, {0x4b,0,ATAPI_MEDIUM_MS},
+        {0x00,0,ATAPI_COMMAND_MS}, {0x03,0,ATAPI_COMMAND_MS}, {0x12,0,ATAPI_COMMAND_MS}, {0x5a,0,ATAPI_COMMAND_MS},
+        {0x1e,0,ATAPI_COMMAND_MS}, {0x4e,0,ATAPI_COMMAND_MS}, {0x1b,1,ATAPI_COMMAND_MS}, {0x1b,0,ATAPI_START_MS},
+    };
+    for (unsigned i=0;i<sizeof(table)/sizeof(table[0]);i++) {
+        uint8_t p[12]={table[i].opcode,table[i].byte1};
+        CHECK(atapi_packet_deadline_ms(p,sizeof(p))==table[i].ms);
+    }
+    CHECK(ATAPI_MEDIUM_MS>ATAPI_START_MS && ATAPI_START_MS>ATAPI_COMMAND_MS);
+    static uint8_t data[2048]; struct packet_fake f; uint32_t done;
+    /* A 5 s spin-up: the read completes, nothing is quarantined. */
+    packet_fresh(&f,12); f.responses=true;
+    struct ata_device *d=&f.disk.channel.devices[1];
+    CHECK(!atapi_ready(d) && d->media==ATAPI_READY);
+    uint32_t gen=d->block.media_generation;
+    f.spinup_ms=5000; uint64_t start=g_ticks;
+    CHECK(!d->block.read(&d->block,7,1,data) && !memcmp(data,f.bytes,2048));
+    CHECK(g_ticks-start>=5000 && g_ticks-start<ATAPI_MEDIUM_MS);
+    CHECK(!f.disk.channel.stopped && !d->block.quarantined && !f.disk.channel.devices[0].block.quarantined);
+    CHECK(d->block.media_generation==gen && d->media==ATAPI_READY && d->max_packet_ms>=5000);
+    /* TEST UNIT READY stays bounded at two seconds: a drive that keeps BSY
+     * for it is a transport fault, exactly as before. */
+    packet_fresh(&f,12); f.responses=true; d=&f.disk.channel.devices[1];
+    CHECK(!atapi_ready(d));
+    f.timeout=true; start=g_ticks;
+    uint8_t tur[12]={0};
+    CHECK(atapi_packet(d,tur,sizeof(tur),0,0,&done)==-FS_EIO);
+    CHECK(g_ticks-start<=ATAPI_COMMAND_MS+1 && f.disk.channel.stopped && d->block.quarantined);
+    /* A READ(10) whose drive never leaves BSY still fails, after the
+     * medium deadline, and quarantines the channel. */
+    packet_fresh(&f,12); f.responses=true; d=&f.disk.channel.devices[1];
+    CHECK(!atapi_ready(d));
+    f.timeout=true; start=g_ticks;
+    CHECK(d->block.read(&d->block,7,1,data)==-FS_EIO);
+    CHECK(g_ticks-start>ATAPI_COMMAND_MS && g_ticks-start<=ATAPI_MEDIUM_MS+1 && f.disk.channel.stopped);
+    /* Power-off fence of that stopped channel: with its fixed-disk peer it
+     * refuses (the disk's data may not be durable) and names the channel;
+     * with only the packet device it is contained. */
+    CHECK(ata_channel_power_fence(&f.disk.channel)==-FS_EBUSY);
+    const char *cause=NULL;
+    CHECK(ata_power_refused_channel(&cause)==f.disk.channel.index && cause && !strcmp(cause,"stopped_disk"));
+    CHECK(f.disk.channel.quiescing && (f.disk.control & ATA_NIEN));
+    packet_fresh(&f,12); f.responses=true; d=&f.disk.channel.devices[1];
+    CHECK(!atapi_ready(d));
+    f.disk.channel.devices[0].present=false;   /* the CD-ROM alone on its channel */
+    f.timeout=true;
+    CHECK(d->block.read(&d->block,7,1,data)==-FS_EIO && f.disk.channel.stopped);
+    CHECK(!ata_channel_idle(&f.disk.channel));   /* never a release proof */
+    CHECK(!ata_channel_power_fence(&f.disk.channel));
+    CHECK(f.disk.channel.quiescing && (f.disk.control & ATA_NIEN));
+    /* A live (not stopped) channel whose device stays busy still refuses. */
+    packet_fresh(&f,12); f.responses=true; d=&f.disk.channel.devices[1];
+    f.disk.channel.devices[0].present=false;
+    f.busy_until=g_ticks+100000;
+    CHECK(ata_channel_power_fence(&f.disk.channel)==-FS_EBUSY);
+    CHECK(ata_power_refused_channel(&cause)==f.disk.channel.index && !strcmp(cause,"device_busy"));
+    puts("ATAPI spin-up: PASS (medium packets wait out a 5 s spin-up; TUR keeps 2 s; a wedged READ fails at the medium deadline; stopped packet-only channel contained for power-off, stopped disk channel and busy live channel refuse)");
+}
+/* fx-hlautorun, the same class: a drive that answers a medium access during
+ * spin-up with NOT READY 04/01 (becoming ready) instead of holding BSY. The
+ * old code took the sense as a medium change (new generation, D: dropped)
+ * and returned EIO, as the trial's timeout did. The READ is now repeated
+ * within the medium deadline; other senses and other packets are not. */
+static void test_packet_becoming_ready(void)
+{
+    static uint8_t data[2048]; struct packet_fake f; uint32_t done;
+    packet_fresh(&f,12); f.responses=true;
+    struct ata_device *d=&f.disk.channel.devices[1];
+    CHECK(!atapi_ready(d) && d->media==ATAPI_READY);
+    uint32_t gen=d->block.media_generation; unsigned before=f.packets;
+    f.becoming_ready=3; uint64_t start=g_ticks;
+    CHECK(!d->block.read(&d->block,7,1,data) && !memcmp(data,f.bytes,2048));
+    CHECK(f.becoming_answers==3 && f.packets-before==7);   /* 3 x (READ + REQUEST SENSE) + READ */
+    CHECK(g_ticks-start>=3*ATAPI_BECOMING_READY_MS && g_ticks-start<ATAPI_MEDIUM_MS);
+    CHECK(d->block.media_generation==gen && d->media==ATAPI_READY && !d->sense_key);
+    CHECK(!f.disk.channel.stopped && !d->block.quarantined);
+    /* A drive that never becomes ready: EIO within the medium deadline, as a
+     * NOT READY medium (new generation), never a transport fault. */
+    packet_fresh(&f,12); f.responses=true; d=&f.disk.channel.devices[1];
+    CHECK(!atapi_ready(d)); gen=d->block.media_generation;
+    f.becoming_ready=100000; start=g_ticks;
+    CHECK(d->block.read(&d->block,7,1,data)==-FS_EIO);
+    CHECK(g_ticks-start<=ATAPI_MEDIUM_MS+1 && g_ticks-start+2*ATAPI_BECOMING_READY_MS>=ATAPI_MEDIUM_MS);
+    CHECK(!f.disk.channel.stopped && !d->block.quarantined);
+    CHECK(d->block.media_generation==gen+1 && d->media==ATAPI_NOT_READY);
+    /* A control packet with the same sense keeps the single-shot rule. */
+    packet_fresh(&f,12); f.responses=true; d=&f.disk.channel.devices[1];
+    CHECK(!atapi_ready(d));
+    f.check=true; f.sense_key=2; f.asc=4; f.ascq=1; before=f.packets;
+    uint8_t inquiry[12]={0x12,0,0,0,36}, reply[36];
+    CHECK(atapi_packet(d,inquiry,sizeof(inquiry),reply,sizeof(reply),&done)==-FS_EIO);
+    CHECK(f.packets-before==2 && !f.disk.channel.stopped);
+    /* Any other NOT READY sense on a READ is not repeated either. */
+    packet_fresh(&f,12); f.responses=true; d=&f.disk.channel.devices[1];
+    CHECK(!atapi_ready(d));
+    f.check=true; f.sense_key=2; f.asc=0x3a; f.ascq=0; before=f.packets;
+    CHECK(d->block.read(&d->block,7,1,data)==-FS_EIO && f.packets-before==2 && d->media==ATAPI_NO_MEDIUM);
+    puts("ATAPI becoming ready: PASS (READ repeated through NOT READY 04/01 within the medium deadline, same generation; a drive that never becomes ready fails as NOT READY, no quarantine; control packets and other senses single-shot)");
 }
 /* fx-hlis5: with string I/O the data phases move as bursts of at most 1024
  * words (2048 bytes): odd, short and multi-phase transfers keep their bytes
@@ -768,6 +899,18 @@ static void test_media_cd(void)
     /* Record validation: version, size, slot; unknown operation. */
     CHECK(cd_ctl(&proc, MEDIA_CD_STATE, &st, sizeof(st)) == 0 && st.present && st.state == CIUKI_CD_READY && st.generation == gen);
     CHECK(!st.audio_ready && !st.mounted && st.drive == 26); /* mixed-mode: first track is data */
+    /* fx-endsave: a healthy drive reports no fault; its letter is the one the
+     * binding owns (none before the first service pass). */
+    CHECK(!st.fault && st.letter == 26 && !st.reserved[0]);
+    optical_store.optical_bindings[1].drive = 3;
+    CHECK(cd_ctl(&proc, MEDIA_CD_STATE, &st, sizeof(st)) == 0 && !st.fault && st.letter == 3);
+    /* A quarantined drive (an ATA failure() stopped its channel) says so:
+     * the desktop names "Drive error", not "Disc ejected". */
+    d->block.quarantined = true;
+    st = (struct ciuki_media_cd_state){ .version = 1, .size = sizeof(st), .slot = 1 };
+    CHECK(cd_ctl(&proc, MEDIA_CD_STATE, &st, sizeof(st)) == 0 && st.present && st.fault == 1 && st.letter == 3);
+    d->block.quarantined = false; optical_store.optical_bindings[1].drive = 0;
+    st = (struct ciuki_media_cd_state){ .version = 1, .size = sizeof(st), .slot = 1 };
     st = (struct ciuki_media_cd_state){ .version = 2, .size = sizeof(st), .slot = 1 };
     CHECK(cd_ctl(&proc, MEDIA_CD_STATE, &st, sizeof(st)) == -EOPNOTSUPP);
     st = (struct ciuki_media_cd_state){ .version = 1, .size = sizeof(st) - 4, .slot = 1 };
@@ -775,7 +918,7 @@ static void test_media_cd(void)
     st = (struct ciuki_media_cd_state){ .version = 1, .size = sizeof(st), .slot = STORAGE_DISKS };
     CHECK(cd_ctl(&proc, MEDIA_CD_STATE, &st, sizeof(st)) == -EINVAL);
     st = (struct ciuki_media_cd_state){ .version = 1, .size = sizeof(st), .slot = 0 };
-    CHECK(cd_ctl(&proc, MEDIA_CD_STATE, &st, sizeof(st)) == 0 && !st.present && st.drive == 26);
+    CHECK(cd_ctl(&proc, MEDIA_CD_STATE, &st, sizeof(st)) == 0 && !st.present && st.drive == 26 && st.letter == 26 && !st.fault);
     CHECK(media_cd_devctl(&proc, &optical_store, 0x4d1fu, CD_USER_BASE, 4) == -ENOTTY);
     struct ciuki_media_cd_info in = { .version = 1, .size = sizeof(in), .slot = 0 };
     CHECK(cd_ctl(&proc, MEDIA_CD_INFO, &in, sizeof(in)) == -ENODEV);

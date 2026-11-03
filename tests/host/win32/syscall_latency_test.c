@@ -23,6 +23,9 @@ void klog(const char *fmt,...) {
 volatile uint64_t g_ticks;
 static uint32_t irq_save(void) { CHECK(!irq_off); irq_off=true; return 0; }
 static void irq_restore(uint32_t flags) { (void)flags; CHECK(irq_off); irq_off=false; }
+/* fx-q3ping: the peer process an IPC call waited on, named in the record. */
+static struct process registry_process={.pid=33,.name="registry"};
+struct process *proc_find(uint32_t pid) { return pid==33 ? &registry_process : NULL; }
 #include "syscall_latency_policy.inc"
 #include "activity_poll.inc"
 int main(void) {
@@ -132,6 +135,20 @@ int main(void) {
     CHECK(activity==1 && strstr(last,"blocked_ms=4300 wait_ms=4000 longest=Wait:257:0:4000"));
     g_ticks=26000; w32_activity_tick(&task); w32_activity_poll();   /* the next window starts empty */
     CHECK(activity==2 && strstr(last,"blocked_ms=0 wait_ms=0") && !strstr(last,"longest="));
+    /* fx-q3ping: the longest call of a window was a channel receive from
+     * the registry service (acc-quake3 63fa5d2f: 515 ms registry COMMITs). */
+    w32_latency_begin(&task,26000); CHECK(!task.w32_call_peer);
+    task.w32_call_peer=33; task.blocked_ticks+=515; task.deliberate_blocked_ticks+=515;
+    w32_latency_record(&task,&thread,26000,26515,task.blocked_ticks-515,W32_NATIVE_DIAGNOSTIC,CIUKI_SYS_CHANNEL_RECV);
+    w32_latency_begin(&task,26515); CHECK(!task.w32_call_peer);
+    w32_latency_record(&task,&thread,26515,26520,task.blocked_ticks,W32_COUNTER,0);
+    g_ticks=27000; w32_activity_tick(&task); w32_activity_poll();
+    CHECK(activity==3 && strstr(last,"longest=IPCReceive:2147483648:64:515 peer=33:registry"));
+    task.w32_call_peer=34; w32_latency_record(&task,&thread,27000,27600,0,W32_NATIVE_DIAGNOSTIC,CIUKI_SYS_CHANNEL_SEND);
+    CHECK(strstr(last,"name=IPCSend") && strstr(last," peer=34"));
+    g_ticks=28000; w32_activity_tick(&task); w32_activity_poll();
+    CHECK(activity==4 && strstr(last,"longest=IPCSend:2147483648:63:600 peer=34:-"));
+    puts("PASS fx-q3ping activity peer: the process at the other end of the longest IPC call");
     puts("PASS fx-acc10 activity wait split: declared-wait blocked time and the longest call per window");
     puts("PASS Win32 independent activity: 6800 ms user work, one record/second, bounded IRQ capture, worker output, blocked time, overflow");
     puts("PASS Win32 syscall latency: 250/251 ms, wait classes, rate limit, suppression, activity CPU split");

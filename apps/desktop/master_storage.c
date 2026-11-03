@@ -91,21 +91,27 @@ struct rt *reg_hardware(uint64_t previous)
 
 /* sec-user-05 (user-security-contract.md K-Q8): mixer levels are a session
  * preference. A profile session saves them in its own personal Desktop root
- * (CIUKI_PROFILE_SETTINGS, owner-writable, under the committed profile) and
+ * (the directory of CIUKI_PROFILE_SETTINGS, <profile>/Settings/Desktop.reg,
+ * owner-writable, under the committed profile; fx-endsave) and
  * the desktop applies them again when the session starts. The machine
  * default (System\Audio, read by the kernel at boot, and SYSTEM/AUDIO.CFG) is
  * never written by an ordinary session; only a profile-less bootstrap
  * desktop keeps the machine root, which the registry broker admits for
  * administrators alone. */
 #define PERSONAL_AUDIO_KEY "Desktop\\Audio"
-static const char *personal_settings(void)
+#define PERSONAL_DIRECTORY_MAX 256u
+/* fx-endsave: CIUKI_PROFILE_SETTINGS is the desktop.cfg file; the personal
+ * root is the directory holding it (reg_settings_directory), never the file
+ * name itself, which sec-user-05 turned into a directory. */
+static const char *personal_settings(char out[PERSONAL_DIRECTORY_MAX])
 {
     const char *s=getenv("CIUKI_PROFILE_SETTINGS");
-    return s && s[0]=='/' && strlen(s)<200 ? s : NULL;
+    if (!s || s[0]!='/' || strlen(s)>=200) return NULL;
+    return reg_settings_directory(s,out,PERSONAL_DIRECTORY_MAX) ? NULL : out;
 }
-static struct reg_root *preference_root(const char *directory,const char **key)
+static struct reg_root *preference_root(const char *directory,const char **key,char personal_dir[PERSONAL_DIRECTORY_MAX])
 {
-    const char *personal=personal_settings();
+    const char *personal=personal_settings(personal_dir);
     *key=personal ? PERSONAL_AUDIO_KEY : CIUKI_MASTER_KEY;
     return personal ? reg_open_root_at("Desktop",personal) : reg_open_root_at("System",directory);
 }
@@ -120,8 +126,8 @@ int master_preference_save(const char *directory,unsigned left,unsigned right,un
     int error=pthread_mutex_lock(&workspace_lock);
     if (error) { errno=error; return -1; }
     workspace_reset();
-    const char *key;
-    struct reg_root *r=preference_root(directory,&key);
+    const char *key; char personal[PERSONAL_DIRECTORY_MAX];
+    struct reg_root *r=preference_root(directory,&key,personal);
     int result=r ? reg_set_int32(r,key,CIUKI_MASTER_VALUE,ciuki_master_pack(left,right,mute)) : -1;
     error=errno; reg_close_root(r);
     pthread_mutex_unlock(&workspace_lock); errno=error; return result;
@@ -144,8 +150,8 @@ int line_preference_save(const char *directory,const struct ciuki_mixer_line *li
     workspace_reset();
     char name[16]; line_value_name(name,line->line,line->recording);
     int32_t value=ciuki_master_pack(line->left,line->right,line->mute) | (line->recording ? (int32_t)(line->line<<24) : 0);
-    const char *key;
-    struct reg_root *r=preference_root(directory,&key);
+    const char *key; char personal[PERSONAL_DIRECTORY_MAX];
+    struct reg_root *r=preference_root(directory,&key,personal);
     int result=r ? reg_set_int32(r,key,name,value) : -1;
     error=errno; reg_close_root(r);
     pthread_mutex_unlock(&workspace_lock); errno=error; return result;
@@ -156,7 +162,8 @@ int line_preference_save(const char *directory,const struct ciuki_mixer_line *li
  * applied, or -1 with errno when the personal root cannot be read. */
 int mixer_preferences_restore(int fd,int (*apply)(int,unsigned,void *,size_t))
 {
-    const char *personal=personal_settings();
+    char directory[PERSONAL_DIRECTORY_MAX];
+    const char *personal=personal_settings(directory);
     if (!personal || fd<0 || !apply) return 0;
     int error=pthread_mutex_lock(&workspace_lock);
     if (error) { errno=error; return -1; }
@@ -181,4 +188,52 @@ int mixer_preferences_restore(int fd,int (*apply)(int,unsigned,void *,size_t))
     pthread_mutex_unlock(&workspace_lock);
     if (error) { errno=error; return -1; }
     return applied;
+}
+
+/* fx-endsave: repair a profile written by the sec-user-05 layout defect.
+ * Its personal Desktop root was created as <settings>/Desktop.reg, which made
+ * the settings FILE name (<profile>/Settings/desktop.cfg) a directory; every
+ * later replacement of desktop.cfg then failed with EISDIR (POSIX rename:
+ * "newpath is an existing directory, but oldpath is not a directory"), so
+ * the desktop said "Settings not saved: Is a directory (21)" at each log-off
+ * and could not read its settings at the next session start.
+ *
+ * The stray root is first recovered by libreg (an interrupted commit is
+ * completed or rolled back), then moved to its place beside desktop.cfg
+ * unless a root already lives there (that one is newer: only fixed code
+ * writes it). The emptied directory is removed; a directory still holding
+ * anything else is renamed aside to "<settings>.old", never deleted, so the
+ * settings file can be written again. Returns 1 repaired, 0 nothing to do,
+ * -1 with errno. Called at session start before any reader or writer. */
+int personal_root_repair(const char *settings)
+{
+    struct stat st;
+    if (!settings || settings[0]!='/' || strlen(settings)>=200) { errno=EINVAL; return -1; }
+    if (lstat(settings,&st)) return errno==ENOENT ? 0 : -1;
+    if (!S_ISDIR(st.st_mode)) return 0;
+    char parent[PERSONAL_DIRECTORY_MAX], stray[PERSONAL_DIRECTORY_MAX+16], target[PERSONAL_DIRECTORY_MAX+16];
+    if (reg_settings_directory(settings,parent,sizeof(parent))) return -1;
+    snprintf(stray,sizeof(stray),"%s/Desktop.reg",settings);
+    snprintf(target,sizeof(target),"%s/Desktop.reg",parent);
+    int error=pthread_mutex_lock(&workspace_lock);
+    if (error) { errno=error; return -1; }
+    workspace_reset();
+    struct reg_root *r=reg_open_root_at("Desktop",settings);   /* reg_load runs reg_recover */
+    int recovered=r!=NULL;
+    reg_close_root(r);
+    pthread_mutex_unlock(&workspace_lock);
+    if (recovered && !lstat(stray,&st) && S_ISREG(st.st_mode)) {
+        if (lstat(target,&st)) {
+            if (errno!=ENOENT) return -1;
+            if (rename(stray,target)) return -1;
+            (void)sync_installed(target);
+        }
+    }
+    if (!rmdir(settings)) { (void)sync_directory(settings); return 1; }
+    if (errno!=ENOTEMPTY && errno!=EEXIST) return -1;
+    char aside[PERSONAL_DIRECTORY_MAX+8];
+    snprintf(aside,sizeof(aside),"%s.old",settings);
+    if (rename(settings,aside)) return -1;
+    (void)sync_directory(settings);
+    return 1;
 }

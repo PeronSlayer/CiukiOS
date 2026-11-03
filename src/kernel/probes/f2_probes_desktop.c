@@ -469,6 +469,7 @@ static const char *native_handle_name(uint8_t kind)
     case 32+DESKTOP_CHANNEL: return "channel";
     case 32+DESKTOP_DISPLAY: return "display";
     case 32+DESKTOP_INPUT: return "input";
+    case 32+DESKTOP_LISTEN: return "listen";
     default: return "other";
     }
 }

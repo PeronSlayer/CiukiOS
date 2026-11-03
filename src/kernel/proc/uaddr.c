@@ -518,21 +518,50 @@ static void free_pages(struct uaddr *u, uint32_t base, uint32_t end, bool only_n
     }
 }
 
+/* fx-q3kernel: one commit admission for the range, as VMM's _PageCommit
+ * charges nPages at once and Linux's mmap/brk call __vm_enough_memory once
+ * per mapping. ledger_commit recomputes the whole commit capacity (every
+ * zone and owner) under IF clear, so one call per page made a 56 MiB
+ * VirtualAlloc(MEM_COMMIT) about 14,000 capacity sums (Quake III's 42 ms
+ * call on beta-img14). The count is taken under the caller's mutation pin;
+ * a slot found uncommitted beyond it is still admitted page by page, and a
+ * grant left over is returned. Failure before any slot changes is the old
+ * all-or-nothing result. */
+static uint32_t uncommitted_pages(struct uaddr *u, uint32_t base, uint32_t end)
+{
+    uint32_t want=0;
+    for (uint32_t va = base; va < end; va += PAGE_SIZE) {
+        struct ua_extent *e=ua_find(u,va);
+        if (object_area(e) && !(area_slot(e,va)->flags&SLOT_COMMIT)) want++;
+        if (!(((va-base)/PAGE_SIZE+1)&63u)) kpreempt_point();
+    }
+    return want;
+}
+static bool commit_admit(uint32_t pages)
+{
+    if (!ledger_commit) {
+        if (ledger_promise) ledger_promise(MM_USER_PRIVATE,0,(int32_t)pages);
+        return true;
+    }
+    if (ledger_commit(MM_USER_PRIVATE,pages)) return true;
+    /* Beyond RAM: let the pager grow its prevalidated extents (sleepable,
+     * no object/pager level held) and retry after each growth, as the
+     * per-page admission did; a wait that grows nothing ends it. */
+    while (pager_commit_wait && pager_commit_wait(pages))
+        if (ledger_commit(MM_USER_PRIVATE,pages)) return true;
+    return false;
+}
 static int reserve_pages(struct uaddr *u, uint32_t base, uint32_t end)
 {
+    uint32_t granted=uncommitted_pages(u,base,end);
+    if (granted && !commit_admit(granted)) return -ENOMEM;
     for (uint32_t va = base; va < end; va += PAGE_SIZE) {
         struct ua_extent *e=ua_find(u,va);
         if (object_area(e)) {
             struct ua_slot *slot=area_slot(e,va);
             if (!(slot->flags&SLOT_COMMIT)) {
-                if (ledger_commit) {
-                    /* Beyond RAM: let the pager grow its prevalidated extents
-                     * (sleepable, no object/pager level held), then retry once. */
-                    if (!ledger_commit(MM_USER_PRIVATE,1) &&
-                        !(pager_commit_wait && pager_commit_wait((end-va)/PAGE_SIZE) &&
-                          ledger_commit(MM_USER_PRIVATE,1))) goto fail;
-                }
-                else if (ledger_promise) ledger_promise(MM_USER_PRIVATE,0,1);
+                if (granted) granted--;
+                else if (!commit_admit(1)) goto fail;
                 slot->flags|=SLOT_COMMIT|SLOT_NEW;
             }
             if (!(((va-base)/PAGE_SIZE+1)&15u)) kpreempt_point();
@@ -556,8 +585,10 @@ static int reserve_pages(struct uaddr *u, uint32_t base, uint32_t end)
         if(u->backing>u->peak_backing)u->peak_backing=u->backing;
         if (((va - base) / PAGE_SIZE + 1) % 16 == 0) kpreempt_point();
     }
+    if (granted && ledger_promise) ledger_promise(MM_USER_PRIVATE,0,-(int32_t)granted);
     return 0;
 fail:
+    if (granted && ledger_promise) ledger_promise(MM_USER_PRIVATE,0,-(int32_t)granted);
     free_pages(u, base, end, true);
     return -ENOMEM;
 }

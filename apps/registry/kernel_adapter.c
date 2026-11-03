@@ -67,5 +67,14 @@ int rb_kernel_accept(struct rb_kernel *k,uintptr_t *lease,int *fd,uint32_t *gene
     k->links[i]=(struct rb_kernel_link){.wire=out,.credential=c,.serial=++k->serial,.refs=1};
     *lease=((uintptr_t)k->serial<<4)|(i+1);*fd=out.endpoint_fd;*generation=out.endpoint_generation;return 0;
 }
+int rb_kernel_listen(struct rb_kernel *k)
+{
+    if(k->listener)return k->listener-1;
+    struct ciuki_security_link in={.version=1,.size=64,.service=4},out={0};struct ciuki_security_args a={0};
+    int e=call(CIUKI_SECURITY_SERVICE_LISTEN,&a,&in,&out,64);if(e)return e;
+    if(out.service!=4||out.server_role!=CIUKI_SECURITY_ROLE_REGISTRY||out.endpoint_fd<0){acct_sys_close(out.endpoint_fd);return -EPERM;}
+    k->listener=out.endpoint_fd+1;return out.endpoint_fd;
+}
+void rb_kernel_shutdown(struct rb_kernel *k){if(k->listener){acct_sys_close(k->listener-1);k->listener=0;}}
 void rb_kernel_retire(struct rb_kernel *k,uintptr_t lease){struct rb_kernel_link *l=link(k,lease);if(l){l->retiring=1;release(k,lease);}}
 int rb_kernel_live(struct rb_kernel *k,uintptr_t lease){struct ciuki_credential c;return peer(link(k,lease),&c);}

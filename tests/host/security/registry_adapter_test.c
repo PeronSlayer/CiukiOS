@@ -20,10 +20,46 @@ int acct_sys_security(struct ciuki_security_args *a,const void *in,uint32_t in_b
     CHECK(!ua_read(p->memory,&copy,U_ARGS,64));copy.spawn_address=a->spawn_address;copy.output_address=a->output_address;copy.output_bytes=a->output_bytes;*a=copy;
     if(out)CHECK(!ua_read(p->memory,out,U_OUT,out_bytes));return 0;
 }
-int acct_sys_channel_send(int fd,const struct ciuki_message *m){struct process *p=current();CHECK(!ua_write(p->memory,U_MSG,m,sizeof(*m)));return channel_send(p,fd,U_MSG,DONTWAIT);}
+/* fx-acc12: a client woken by the server's reply that runs before the
+ * server's next receive (test_fairness); NULL elsewhere. */
+static void (*reply_sent)(int fd);
+int acct_sys_channel_send(int fd,const struct ciuki_message *m){struct process *p=current();CHECK(!ua_write(p->memory,U_MSG,m,sizeof(*m)));
+    int e=channel_send(p,fd,U_MSG,DONTWAIT);if(!e&&reply_sent)reply_sent(fd);return e;}
 int acct_sys_channel_recv(int fd,struct ciuki_message *m,int wait){(void)wait;struct process *p=current();int r=channel_recv(p,fd,U_MSG,DONTWAIT);if(r==1)CHECK(!ua_read(p->memory,m,U_MSG,sizeof(*m)));return r;}
 int acct_sys_close(int fd){return desktop_close(current(),fd);}
-int acct_sys_wait_readable(const int *fds,unsigned n,unsigned ms){(void)fds;g_ticks+=ms;return (int)n;}
+/* fx-acceptwake: a native poll() model for the service loop measurement
+ * (see adapter_test.c): kernel readiness of the REGISTRY process's fds,
+ * time passes only in waits, a scheduled client arrives inside one, and a
+ * wait that finds the measured caller's reply ends the measurement. */
+static int poll_model;
+static uint64_t model_until,arrival_tick,reply_tick;
+static void (*arrival)(void);
+static unsigned model_wakes;
+static struct proc_thread *model_server;
+static int caller_waiting(void);
+static int model_wait(const int *fds,unsigned n,unsigned ms)
+{
+    struct process *p=model_server->process;
+    if(caller_waiting()){reply_tick=g_ticks;return 0;}
+    uint64_t end=g_ticks+ms;if(end>model_until)end=model_until;
+    for(;;){
+        int ready=0;
+        for(unsigned i=0;i<n;i++){
+            struct desktop_description *d=desktop_fd(p,fds[i]);CHECK(d);
+            int events=d->kind==DESKTOP_LISTEN?channel_listen_poll_events(p,d):channel_poll_events(d);
+            ready+=(events&(POLLIN|POLLHUP))!=0;
+        }
+        if(ready){model_wakes++;return ready;}
+        if(arrival&&arrival_tick<end){
+            if(arrival_tick>g_ticks)g_ticks=arrival_tick;
+            void (*f)(void)=arrival;arrival=0;struct proc_thread *saved=acting;f();acting=saved;current();continue;
+        }
+        if(end>g_ticks)g_ticks=end;
+        if(g_ticks<model_until)model_wakes++;
+        return 0;
+    }
+}
+int acct_sys_wait_readable(const int *fds,unsigned n,unsigned ms){if(poll_model)return model_wait(fds,n,ms);(void)fds;g_ticks+=ms;return (int)n;}
 uint64_t acct_sys_monotonic_ms(void){return g_ticks;}
 uint32_t acct_sys_pid(void){return acting->process->pid;}
 static struct proc_thread *thread_of(struct process *p){for(unsigned i=0;i<CIUKI_THREAD_MAX;i++){struct proc_thread *t=proc_thread_slot(i);if(t&&t->process==p)return t;}CHECK(false);return NULL;}
@@ -58,6 +94,64 @@ static void checker_request(struct rb_server *s,struct proc_thread *server,struc
     CHECK(!acct_sys_channel_send(link->endpoint_fd,&m));acting=server;rb_server_step(s,0);acting=client;
     CHECK(acct_sys_channel_recv(link->endpoint_fd,&m,0)==1);
     CHECK(m.length==96 && !rb_get32(m.data+48) && rb_get32(m.data+64)==1);
+}
+/* fx-acc12 A: a link whose program sends its next request as soon as the
+ * reply wakes it (a foreground Win32 uninstaller outranks the service) must
+ * not keep the server for a burst of whole requests: the other links' 5 s
+ * client deadline (libreg transport) expired behind it, and Add/Remove
+ * Programs ended a removal with -EPIPE. One complete request per link per
+ * step; the fragments of one request still drain together. */
+static void fairness_read(struct proc_thread *t,const struct ciuki_security_link *l,uint64_t id)
+{
+    struct proc_thread *was=acting;acting=t;struct ciuki_message m={.length=96};uint8_t *h=m.data;
+    rb_put32(h,0x31435343);rb_put32(h+4,1);rb_put32(h+8,64);rb_put32(h+12,4);rb_put32(h+16,RB_NATIVE_READ);rb_put32(h+20,1);
+    rb_put64(h+24,id);rb_put32(h+32,l->endpoint_generation);rb_put32(h+36,32);rb_put32(h+52,32);
+    rb_put32(h+64,1);rb_put32(h+68,1);CHECK(!acct_sys_channel_send(l->endpoint_fd,&m));acting=was;
+}
+static unsigned fairness_replies(struct proc_thread *t,const struct ciuki_security_link *l)
+{
+    struct proc_thread *was=acting;acting=t;unsigned n=0;struct ciuki_message m;
+    while(acct_sys_channel_recv(l->endpoint_fd,&m,0)==1){CHECK(rb_get32(m.data+20)==2&&!rb_get32(m.data+48));n++;}
+    acting=was;return n;
+}
+/* The busy program: takes each reply at once and sends its next request
+ * before the server reads again, as many times as the test allows. */
+struct busy_link {struct proc_thread *server,*client;struct ciuki_security_link link;int server_fd;unsigned replies,left;uint64_t id;};
+static struct busy_link busy;
+static void busy_reply(int fd)
+{
+    if(acting!=busy.server||fd!=busy.server_fd)return;
+    void (*hook)(int)=reply_sent;reply_sent=NULL;
+    busy.replies+=fairness_replies(busy.client,&busy.link);
+    if(busy.left){busy.left--;fairness_read(busy.client,&busy.link,++busy.id);}
+    reply_sent=hook;
+}
+static void test_fairness(struct rb_server *s,struct proc_thread *server)
+{
+    struct process *users[2];struct proc_thread *threads[2];struct ciuki_security_link links[2];
+    for(unsigned w=0;w<2;w++){
+        threads[w]=make_process(proc_supervisor(),&users[w]);acting=threads[w];
+        struct ciuki_security_link in={.version=1,.size=64,.service=4};
+        struct ciuki_security_args a={.version=1,.size=64,.operation=CIUKI_SECURITY_SERVICE_CONNECT};
+        CHECK(!acct_sys_security(&a,&in,64,&links[w],64));
+    }
+    acting=server;rb_server_step(s,0);
+    busy=(struct busy_link){.server=server,.client=threads[0],.link=links[0],.server_fd=-1,.left=8,.id=1};
+    for(unsigned i=0;i<RB_LINK_MAX;i++)if(s->clients[i].lease&&s->clients[i].endpoint==links[0].endpoint_generation)busy.server_fd=s->clients[i].fd;
+    CHECK(busy.server_fd>=0);
+    fairness_read(threads[0],&links[0],1);fairness_read(threads[1],&links[1],1);
+    reply_sent=busy_reply;
+    acting=server;rb_server_step(s,0);
+    unsigned other=fairness_replies(threads[1],&links[1]);
+    if(busy.replies!=1||other!=1)printf("fx-acc12 fairness: first step served busy=%u other=%u\n",busy.replies,other);
+    CHECK(busy.replies==1&&other==1);
+    /* Each later step serves the busy link's next request, once. */
+    for(unsigned step=2;step<=4;step++){acting=server;rb_server_step(s,0);CHECK(busy.replies==step);}
+    reply_sent=NULL;
+    for(unsigned w=0;w<2;w++){acting=threads[w];CHECK(!acct_sys_close(links[w].endpoint_fd));}
+    acting=server;rb_server_step(s,0);
+    for(unsigned w=0;w<2;w++){g_current=&controller;stop_collect(users[w]);}
+    puts("fx-acc12 registry fairness: one whole request per link per step, a busy link never holds the others PASS");
 }
 #ifdef CIUKI_POLICY_COVERAGE
 /* ---- sec-k08 H13 (tests/host/security/test_policy_coverage.py): the
@@ -172,6 +266,84 @@ static void h13_channels(struct rb_server *s,struct proc_thread *server,struct p
 }
 /* ---- end sec-k08 ---- */
 #endif
+/* fx-acceptwake: time per fresh REGISTRY link (a Win32 process's first
+ * registry call, every native libreg client) and idle wakeups of the
+ * production loop: main.c waited 20 ms per pass; now it waits for its own
+ * timers (rb_server_wait_ms) and the listening descriptor. */
+static struct proc_thread *caller;
+static struct ciuki_security_link caller_link;
+static int caller_sent;
+static void caller_arrives(void)
+{
+    acting=caller;struct ciuki_security_link in={.version=1,.size=64,.service=4};
+    struct ciuki_security_args a={.version=1,.size=64,.operation=CIUKI_SECURITY_SERVICE_CONNECT};
+    CHECK(!acct_sys_security(&a,&in,64,&caller_link,64));
+    struct ciuki_message m={.length=96};uint8_t *h=m.data;
+    rb_put32(h,0x31435343);rb_put32(h+4,1);rb_put32(h+8,64);rb_put32(h+12,4);rb_put32(h+16,RB_NATIVE_READ);rb_put32(h+20,1);
+    rb_put64(h+24,1);rb_put32(h+32,caller_link.endpoint_generation);rb_put32(h+36,32);rb_put32(h+52,32);
+    rb_put32(h+64,1);rb_put32(h+68,1);CHECK(!acct_sys_channel_send(caller_link.endpoint_fd,&m));
+    caller_sent=1;
+}
+static int caller_waiting(void)
+{
+    if(!caller_sent)return 0;
+    struct desktop_description *d=desktop_fd(caller->process,caller_link.endpoint_fd);
+    return d&&(channel_poll_events(d)&POLLIN);
+}
+static unsigned main_wait(struct rb_server *s)
+{
+#ifdef RB_WAIT_FOREVER
+    return rb_server_wait_ms(s,g_ticks,0);
+#else
+    (void)s;return 20; /* the old main.c rb_server_step(&server,20): the "before" measurement */
+#endif
+}
+static void measure_accept_wake(struct rb_server *s,struct proc_thread *server_thread,struct proc_thread *client_thread)
+{
+    caller=client_thread;model_server=server_thread;poll_model=1;
+    static const unsigned offsets[]={1,2,5,8,10,12,15,18,19,3};
+    uint64_t total=0,worst=0;unsigned calls=sizeof(offsets)/sizeof(offsets[0]);
+    for(unsigned i=0;i<calls;i++){
+        caller_sent=0;reply_tick=0;arrival=caller_arrives;arrival_tick=g_ticks+offsets[i];model_until=g_ticks+10000;
+        for(unsigned pass=0;pass<8&&!reply_tick;pass++){acting=server_thread;rb_server_step(s,main_wait(s));}
+        CHECK(reply_tick);uint64_t ms=reply_tick-arrival_tick;total+=ms;if(ms>worst)worst=ms;
+        acting=client_thread;struct ciuki_message m;CHECK(acct_sys_channel_recv(caller_link.endpoint_fd,&m,0)==1&&!rb_get32(m.data+48));
+        CHECK(!acct_sys_close(caller_link.endpoint_fd));caller_sent=0;
+        model_until=g_ticks+1;acting=server_thread;rb_server_step(s,main_wait(s)); /* retire the closed link */
+    }
+    model_until=g_ticks+60000;model_wakes=0;
+    while(g_ticks<model_until){acting=server_thread;rb_server_step(s,main_wait(s));}
+    poll_model=0;
+    unsigned mean10=(unsigned)(total*10/calls);
+    printf("fx-acceptwake REGISTRY measurement: fresh-link call mean=%u.%u ms max=%llu ms over %u arrivals; idle wakeups=%u in 60 s (%u.%02u/s)\n",
+           mean10/10,mean10%10,(unsigned long long)worst,calls,model_wakes,model_wakes/60,model_wakes*100/60%100);
+    CHECK(worst==0&&model_wakes==0);
+    puts("fx-acceptwake REGISTRY: a fresh link is answered in the pass its connection ends the wait; no 20 ms accept poll, no idle wakeups PASS");
+}
+/* fx-acceptwake: main.c's wait bound covers only the timers rb_tick drives
+ * (directory and hive commits 2000 ms after dirty; after a failed tick not
+ * before not_before). A w32srv session-end deadline (struct wr_end, which the
+ * registry never advances) must not bound it: a past one made the old bound,
+ * wr_deadline, return 0 on every pass, a zero-time loop. The head below
+ * mirrors apps/w32srv/session_impl.h's struct wr_end; wr_deadline reads only
+ * these fields. */
+struct fake_end_head{uint32_t flags,count,at,stage,veto,hold,decided;uint64_t deadline;};
+static void check_wait_bounds(struct rb_server *s)
+{
+    struct wr_server *w=calloc(1,sizeof(*w));CHECK(w);s->broker.win32=w;
+    uint64_t now=100000;
+    CHECK(rb_server_wait_ms(s,now,0)==RB_WAIT_FOREVER);
+    w->hive[1].dirty=1;w->hive[1].dirty_since=now-500;
+    CHECK(rb_server_wait_ms(s,now,0)==1500);
+    CHECK(rb_server_wait_ms(s,now,now+2000)==2000); /* a failed tick: not before the retry */
+    w->session_only=1;CHECK(rb_server_wait_ms(s,now,0)==RB_WAIT_FOREVER); /* wr_tick leaves session_only hives */
+    w->session_only=0;w->hive[1].dirty=0;
+    struct fake_end_head *e=calloc(1,sizeof(*e));CHECK(e);
+    e->count=1;e->deadline=now-1;w->ending=(struct wr_end *)e;
+    CHECK(rb_server_wait_ms(s,now,0)==RB_WAIT_FOREVER);
+    w->ending=NULL;free(e);s->broker.win32=NULL;free(w);
+    puts("fx-acceptwake REGISTRY wait bound: commit deadlines only, retry honoured, no session-end deadline PASS");
+}
 int main(void)
 {
     setvbuf(stdout,NULL,_IONBF,0);ram=calloc(HOST_PAGES,PAGE_SIZE);CHECK(ram);controller.state=T_RUNNING;g_current=&controller;proc_init();
@@ -202,6 +374,7 @@ int main(void)
     g_ticks+=30000;checker_request(s,server_thread,client_thread,&out,RB_CHECKER_BACKUP,3);
     CHECK(checker_calls==2);
     puts("fx-accfix5 registry: startup backup, DOS-window channel/surface create and exit, later backup dispatched PASS");
+    test_fairness(s,server_thread);acting=client_thread;
     uintptr_t retained=0;for(unsigned i=0;i<RB_LINK_MAX;i++)if(s->clients[i].lease)retained=s->clients[i].lease;
     acting=server_thread;struct rb_identity identity;CHECK(!s->broker.authority.inspect(&s->kernel,retained,&identity)&&!identity.uid&&identity.volume==31&&identity.machine_sid[2]==3);
     acting=client_thread;CHECK(!acct_sys_close(out.endpoint_fd));acting=server_thread;
@@ -223,6 +396,8 @@ int main(void)
     {struct process *accounts_role;struct proc_thread *accounts_thread=registry_role_fixture(CIUKI_SECURITY_ROLE_ACCOUNT,&accounts_role);
      (void)accounts_thread;h13_channels(s,server_thread,accounts_role);g_current=&controller;proc_discard(accounts_role);proc_collect();} /* sec-k08 */
 #endif
+    measure_accept_wake(s,server_thread,client_thread);
+    check_wait_bounds(s);
     rb_server_destroy(s);free(s);g_current=&controller;proc_discard(client);proc_discard(service);proc_collect();
     CHECK(!desktop_objects.channels&&!desktop_objects.descriptions&&!desktop_objects.messages);
     CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);kfree(supervisor_task);supervisor_task=NULL;CHECK(!heap_blocks);free(ram);

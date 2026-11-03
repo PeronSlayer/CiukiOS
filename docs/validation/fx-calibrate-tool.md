@@ -115,7 +115,9 @@ versus the desktop VM's IRQ7 (`fx-games20.md`).
 
 Settles: `text` (the expectation appears in a text record frame), `quiet`
 (for `seconds` the screen stays one state, or toggles between two states, a
-blinking cursor; sampled once per second), `timeout` (a fixed wait), `idle`
+blinking cursor; sampled once per second; on a VGA text screen also up to
+four states, cursor x attribute blink, that all recurred within the
+lookback before the window, see `fx-bioquiet.md`), `timeout` (a fixed wait), `idle`
 (the guest waits for input again and the screen is quiet for `seconds`: the
 last two `[dosvm] perf vm= gen=` records of this VM since the settle began show
 DOS idle interrupts, INT 16h keyboard waits or an interruptible HLT,

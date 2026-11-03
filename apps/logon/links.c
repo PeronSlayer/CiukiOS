@@ -317,12 +317,30 @@ void lgn_links_receive(struct lgn *g)
         if (l->occupied && !l->retiring && !lgn_link_live(g,i)) link_retire(g,i);
     }
 }
+int lgn_links_listen(struct lgn *g)
+{
+    if (g->listener) return 0;
+    struct ciuki_security_link in, out;
+    memset(&in,0,sizeof(in)); memset(&out,0,sizeof(out));
+    in.version=1; in.size=64; in.service=LGN_SERVICE_LOGON;
+    int e=lgn_security(g,CIUKI_SECURITY_SERVICE_LISTEN,0,0,&in,64,&out,64,NULL);
+    if (e) return e;
+    if (out.service!=LGN_SERVICE_LOGON || out.server_role!=LGN_ROLE_LOGON || out.endpoint_fd<0) {
+        if (out.endpoint_fd>=0) g->sys->close(g->sys->ctx,out.endpoint_fd);
+        return -EPERM;
+    }
+    g->listener=out.endpoint_fd+1;
+    return 0;
+}
 unsigned lgn_wait_fds(const struct lgn *g, int *fds, unsigned capacity)
 {
-    unsigned n=0;
-    for (unsigned i=0;i<LGN_LINKS && n<capacity;i++)
-        if (g->links[i].occupied && !g->links[i].retiring) fds[n++]=g->links[i].fd;
+    unsigned n=0, free_slot=0;
+    for (unsigned i=0;i<LGN_LINKS && n<capacity;i++) {
+        if (!g->links[i].occupied) free_slot=1;
+        else if (!g->links[i].retiring) fds[n++]=g->links[i].fd;
+    }
     if (g->auth.fd>=0 && n<capacity) fds[n++]=g->auth.fd;
+    if (g->listener && free_slot && n<capacity) fds[n++]=g->listener-1; /* fx-acceptwake */
     return n;
 }
 

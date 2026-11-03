@@ -350,6 +350,24 @@ QUERY gains `CIUKI_POWER_CAN_STANDBY` (16). Actions 9 and 10 are specified in
 `execution-abi.md` ("Power control amendment") and modelled in
 `tests/host/power_runtime_test.c` (`test_forced`).
 
+Amendment fx-hlautorun (2026-11-02, `docs/validation/fx-hlautorun.md`):
+
+- QUERY bits 8-15 name the component that refused the last REBOOT/OFF
+  (`CIUKI_POWER_COMPONENT_*`: STORAGE 1, NETWORK 2, AUDIO 3, USB 4, DISK 5,
+  PROVIDER 6), bits 16-23 its instance (the ATA channel). Every refusal is
+  logged as `[power] shutdown refused stage=<flush|quiesce|soft-off>
+  component=<name> instance=<n> error=<errno>`. Before the storage flush
+  closes BOOT.LOG, a read-only preflight logs `[power] preflight refusal
+  expected stage=quiesce ...` for a step that will refuse whatever happens (a
+  quarantined NIC, sound device or USB host; a stopped ATA channel with a
+  fixed disk). The logon screen, the desktop and Setup name the component
+  in their messages (`apps/libdeskui/power_refusal.h`); for DISK the
+  instance is the first channel that refused in that attempt.
+- The ATA power fence (`ata_channel_power_fence`) accepts a channel that an
+  earlier transport fault stopped when it holds only packet devices, no task
+  owns it and its bus master is stopped or revoked: it runs no command and
+  holds no write cache. A stopped channel with a fixed disk still refuses.
+
 `struct ciuki_power_policy` (version 1, 32 bytes): `version`, `size`,
 `disk_seconds` (in), `disks`, `refused`, `applied_seconds`, `error`
 (negative errno of the first failure) (out), `reserved` (zero).

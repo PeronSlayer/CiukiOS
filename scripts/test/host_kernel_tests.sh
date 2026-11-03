@@ -285,7 +285,12 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections 
     "$root/tests/host/pager_test.c" -o "$out/pager_test"
 "$out/pager_test"
 
+# fx-q3kernel: the kernel formatter (flags, width, precision, '*') against
+# libc, and every format string in src/kernel uses only what it implements.
+python3 -B "$root/tests/host/test_klog_formats.py"
+
 # f4-04: the physical allocator's contiguous run behind the NTFS mount workspace.
+# fx-q3kernel: runs start at the zone hint (no IF-clear section per word).
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/pmm_contig_test.c" -o "$out/pmm_contig_test"
 "$out/pmm_contig_test"

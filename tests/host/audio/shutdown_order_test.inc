@@ -16,6 +16,12 @@ int net_power_quiesce(void)
 int usb_power_quiesce(void) { strcat(quiesce_order,"U"); return 0; }
 /* ATA fencing belongs to the storage driver, outside this audio fixture. */
 int ata_power_quiesce(void) { return 0; }
+/* fx-hlautorun: the other owners' read-only preflight predicates and the
+ * refusing ATA channel; their own suites test them. */
+int net_power_quiesce_blocked(void) { return 0; }
+int usb_power_quiesce_blocked(void) { return 0; }
+int ata_power_quiesce_blocked(uint32_t *channel) { (void)channel; return 0; }
+uint32_t ata_power_refused_channel(const char **cause) { if (cause) *cause=NULL; return UINT32_MAX; }
 /* Reversible sleep of the other device owners is outside this shutdown
  * fixture. Instrumentation retains these references even in an S5 replay. */
 bool net_power_resume_ready(void) { return false; }

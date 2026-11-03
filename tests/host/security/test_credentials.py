@@ -104,6 +104,7 @@ static inline int ciuki_error(uint32_t r) { return r >= (uint32_t)-4095 ? -(int3
         self.assertIn('H01 review 3 (a):', result.stdout)
         self.assertIn('H01 review 3 (b):', result.stdout)
         self.assertIn('H01 review 4:', result.stdout)
+        self.assertIn('fx-acceptwake H01:', result.stdout)
         if adapter_flags:
             self.assertIn('H01 review 4 adapter:', result.stdout)
 

@@ -189,6 +189,7 @@ struct ciuki_w32_service_args {
 #define W32_SVC_WAIT 7u /* native server: pid=timeout in ms, endpoint=0 */
 #define W32_SVC_NOTIFY 8u /* authenticated w32srv: pid=client, endpoint=tid */
 #define W32_SVC_SESSION 9u /* own thread: consume session notification latch */
+#define W32_SVC_LISTEN 10u /* fx-acceptwake: registered native server: listening fd in endpoint */
 _Static_assert(sizeof(struct ciuki_w32_object_args) == 72, "object wire");
 _Static_assert(sizeof(struct ciuki_w32_wait_args) == 56, "wait wire");
 _Static_assert(sizeof(struct ciuki_w32_apc_args) == 40, "APC wire");

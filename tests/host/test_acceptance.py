@@ -108,6 +108,41 @@ class ResponsivenessAttributionTests(unittest.TestCase):
         self.assertEqual(gap['declared_wait_ms'], 990)
         self.assertEqual(gap['longest_calls'], [('Sleep', 990)])
 
+    def test_blocked_split_names_the_ipc_peer(self):
+        """fx-q3ping: acc-quake3 63fa5d2f's installer gaps were chains of
+        515 ms IPCReceive calls; the record now names the service waited on."""
+        def waits(texts):
+            out = []
+            for s in texts:
+                if s.startswith('[win32] activity ') and 'start_ms=3000 ' in s:
+                    s = s.replace('user_ms=800 kernel_ms=10 blocked_ms=0',
+                                  'user_ms=0 kernel_ms=1 blocked_ms=990 wait_ms=990 '
+                                  'longest=IPCReceive:2147483648:64:515 peer=33:registry')
+                elif s.startswith('[win32] activity '):
+                    s += ' wait_ms=0'
+                out.append(s)
+            return out
+        gap = self.replay(waits)
+        self.assertEqual(gap['classification'], 'ciukios-wait')
+        self.assertEqual(gap['longest_calls'], [('IPCReceive@registry', 515)])
+
+    def test_blocked_split_ignores_an_unformatted_peer_name(self):
+        """fx-q3kernel: before klog had string precision, beta-img14's records
+        (acc-t23 5820ad31) printed `peer=6:%.15s`; the peer is its pid then."""
+        def waits(texts):
+            out = []
+            for s in texts:
+                if s.startswith('[win32] activity ') and 'start_ms=3000 ' in s:
+                    s = s.replace('user_ms=800 kernel_ms=10 blocked_ms=0',
+                                  'user_ms=0 kernel_ms=1 blocked_ms=990 wait_ms=990 '
+                                  'longest=IPCReceive:2147483648:64:515 peer=6:%.15s')
+                elif s.startswith('[win32] activity '):
+                    s += ' wait_ms=0'
+                out.append(s)
+            return out
+        gap = self.replay(waits)
+        self.assertEqual(gap['longest_calls'], [('IPCReceive@6', 515)])
+
     def test_missing_samples_recovery_or_thread_identity_fail_closed(self):
         for change in (lambda t: t[1:], lambda t: t[:-1],
                        lambda t: [s for s in t if 'start_ms=3000 ' not in s],
