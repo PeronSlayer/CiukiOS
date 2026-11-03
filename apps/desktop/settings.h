@@ -88,6 +88,9 @@ struct ciuki_settings {
     int repeat_delay, repeat_speed; /* Windows 0..3, 0..31 */
     int cursor_blink_ms;            /* 0 = steady; otherwise 100..1200 */
     int mouse_swap, mouse_trails;   /* boolean, 0/1 (off) or 2..7 */
+    int touchpad_tapping, touchpad_scrolling;
+    int audio_preferred[3]; /* stable endpoint IDs, 0 automatic */
+    int recording_gain[4]; /* independent software input attenuation */
     int wheel_lines;                /* 0..100, 101 = one page */
     int pointer_scheme;             /* supplied base; legacy IDs 0/1/2 retained */
     char pointer_name[32];

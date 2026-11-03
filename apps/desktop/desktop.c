@@ -1079,6 +1079,10 @@ static void startup_flush(void)
         }
     }
 }
+static int desktop_touchpad_query(struct desktop *d, struct ciuki_touchpad_settings *s)
+{
+    return ciuki_devctl(d->input,INPUT_TOUCHPAD_GET,s,sizeof(*s)) ? -errno : 0;
+}
 static int desktop_joystick_control(struct desktop *d, struct ciuki_joystick_control *c)
 {
 #ifdef __i386__
@@ -2504,6 +2508,32 @@ static void user_service(struct desktop *d)
 /* Serves the requests that shell.c raised while handling input. */
 static void input_settings_apply(struct desktop *d)
 {
+    static int tap=-1,scroll=-1;
+    if (tap!=d->sh.cfg.touchpad_tapping || scroll!=d->sh.cfg.touchpad_scrolling) {
+        struct ciuki_touchpad_settings t={.version=1,.size=sizeof(t),
+            .tapping=d->sh.cfg.touchpad_tapping,.scrolling=d->sh.cfg.touchpad_scrolling};
+        if (!ciuki_devctl(d->input,INPUT_TOUCHPAD_SET,&t,sizeof(t))) {
+            tap=d->sh.cfg.touchpad_tapping; scroll=d->sh.cfg.touchpad_scrolling;
+        }
+    }
+    int preference_fd=d->mixer_fd>=0 ? d->mixer_fd : d->mixer_observer_fd;
+    static int preferred[3]={-1,-1,-1},gain[4]={-1,-1,-1,-1};
+    if (preference_fd>=0 && memcmp(preferred,d->sh.cfg.audio_preferred,sizeof(preferred))) {
+        struct ciuki_audio_defaults a={.version=1,.size=sizeof(a),
+            .playback=d->sh.cfg.audio_preferred[0],.capture=d->sh.cfg.audio_preferred[1],.midi=d->sh.cfg.audio_preferred[2]};
+        if (!ciuki_devctl(preference_fd,MIXER_SET_DEFAULTS,&a,sizeof(a)))
+            memcpy(preferred,d->sh.cfg.audio_preferred,sizeof(preferred));
+    }
+    for (unsigned i=0;preference_fd>=0 && i<4;i++) if (gain[i]!=d->sh.cfg.recording_gain[i]) {
+        static const unsigned lines[]={CIUKI_MIXER_MIC,CIUKI_MIXER_LINE,CIUKI_MIXER_CD,CIUKI_MIXER_WAVE};
+        struct ciuki_mixer_line l={.version=1,.size=sizeof(l),.line=lines[i],.recording=1,
+            .left=d->sh.cfg.recording_gain[i],.right=d->sh.cfg.recording_gain[i]};
+        /* Unsupported inputs remain saved for a later device; don't retry
+         * every UI turn on a machine without that input. */
+        if (!ciuki_devctl(preference_fd,MIXER_SET_LINE,&l,sizeof(l)) || errno==EOPNOTSUPP)
+            gain[i]=d->sh.cfg.recording_gain[i];
+    }
+
     static int delay=-1,speed=-1;
     if(delay==d->sh.cfg.repeat_delay && speed==d->sh.cfg.repeat_speed)return;
     struct ciuki_keyboard_settings s={1,sizeof(s),(unsigned)d->sh.cfg.repeat_delay,(unsigned)d->sh.cfg.repeat_speed};
@@ -3416,6 +3446,7 @@ static void shell_setup(struct desktop *d, int gate)
     observers_prepare(d);
     d->mixer_set=mixer_apply; d->mixer_line=mixer_line_apply;
     d->joystick_control=desktop_joystick_control;
+    d->touchpad_query=desktop_touchpad_query;
     struct utsname u;
     strcpy(d->build_identity,"unavailable");
     strcpy(d->tz_env,"TZ=UTC0"); d->time_generation=UINT32_MAX; /* G1: until the first refresh */

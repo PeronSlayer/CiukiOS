@@ -57,6 +57,17 @@ static uint32_t fm_bytes(const uint8_t *p,uint32_t n) {
   if(fm_sent<fm_count)return WA_BUSY;
   fm_count=fm_sent=0;return 0;
 }
+/* A saved native MIDI endpoint selects the same FM port as native opens.
+ * Automatic keeps the existing SoundFont renderer and its qualified budget.
+ * Resolve once at open; changing preferences never interrupts a busy synth. */
+static int preferred_fm(void) {
+  int fd=wa_capture_native(CIUKI_SYS_OPEN,(uintptr_t)"/dev/mixer",O_RDONLY|O_CLOEXEC,0,0);
+  if(fd<0)return 0;
+  struct ciuki_audio_defaults defaults={.version=1,.size=sizeof(defaults)};
+  int error=wa_capture_native(CIUKI_SYS_DEVCTL,fd,MIXER_GET_DEFAULTS,(uintptr_t)&defaults,sizeof(defaults));
+  wa_capture_native(CIUKI_SYS_CLOSE,fd,0,0,0);
+  return !error && defaults.midi!=0;
+}
 static uint32_t fm_open(void) {
   fm_fd=wa_capture_native(CIUKI_SYS_OPEN,(uintptr_t)"/dev/audio",O_WRONLY|O_CLOEXEC,0,0);
   if(fm_fd<0)return 6;
@@ -70,6 +81,7 @@ static void fm_close(void) {
 }
 #else
 static uint32_t fm_bytes(const uint8_t *p,uint32_t n) {(void)p;(void)n;return 6;}
+static int preferred_fm(void) {return 0;}
 static uint32_t fm_open(void) {return 6;}
 static void fm_close(void) {fm_fd=-1;}
 #endif
@@ -98,6 +110,7 @@ static void synth_reset(void) {
 #endif
 }
 static uint32_t load_bank(void) {
+  if (preferred_fm()) return fm_open();
   if (bank)
     return 0;
   MEMORYSTATUS memory = {.length = sizeof(memory)};

@@ -2455,6 +2455,42 @@ struct ciuki_midi_data {
     uint8_t data[128];
     uint32_t reserved[2];
 };
+```
+
+fx-os-devices: stable identities of admitted endpoints, not PCI inventory.
+ENUM takes role/index; ENOENT ends the list. selected is the resolved
+default. SET_DEFAULTS retains absent identities and falls back at open.
+Only the trusted desktop/system may set defaults. No stream migration.
+
+```c
+#define MIXER_ENUM_ENDPOINT 0x420bu
+#define MIXER_GET_DEFAULTS 0x420cu
+#define MIXER_SET_DEFAULTS 0x420du
+#define CIUKI_ENDPOINT_PLAYBACK 0u
+#define CIUKI_ENDPOINT_CAPTURE 1u
+#define CIUKI_ENDPOINT_MIDI 2u
+#define CIUKI_ENDPOINT_GAIN 1u
+struct ciuki_audio_endpoint {
+    uint32_t version;
+    uint32_t size;
+    uint32_t role;
+    uint32_t index;
+    uint32_t identity;
+    uint32_t source;
+    uint32_t flags;
+    uint32_t selected;
+    char name[64];
+};
+struct ciuki_audio_defaults {
+    uint32_t version;
+    uint32_t size;
+    uint32_t playback;
+    uint32_t capture;
+    uint32_t midi;
+    uint32_t reserved;
+};
+
+
 #define MIXER_GET_LINE 0x4205u
 #define MIXER_SET_LINE 0x4206u
 #define CIUKI_MIXER_WAVE 1u
@@ -5818,6 +5854,22 @@ struct ciuki_display_engine_info {
 G12: input-grant-only keyboard policy; no new syscall.
 
 ```c
+#define INPUT_TOUCHPAD_GET 0x4906u
+#define INPUT_TOUCHPAD_SET 0x4907u
+struct ciuki_touchpad_settings {
+    uint32_t version;
+    uint32_t size;
+    uint32_t tapping;
+    uint32_t scrolling;
+    uint32_t supported;
+```
+
+GET: 1 for the admitted absolute touchpad
+
+```c
+uint32_t reserved;
+};
+
 #define INPUT_KEYBOARD_SET 0x4905u
 #pragma pack(push, 4)
 struct ciuki_keyboard_settings {
@@ -7895,7 +7947,13 @@ DESK_DOS_MODE = 100,
 Native v2, own window only, 8 bytes/no fds: DESK_NATIVE_* flags.
 
 ```c
-DESK_SET_WINDOW_FLAGS = 101
+DESK_SET_WINDOW_FLAGS = 101,
+```
+
+Control Panel capability query, serial plus touchpad record; no fds.
+
+```c
+DESK_TOUCHPAD_QUERY = 102, DESK_TOUCHPAD_RESULT = 103
 };
 #define DESK_DOS_SAVER 1u
 #define DESK_DOS_EXCLUSIVE 2u
@@ -8190,6 +8248,7 @@ int clipboard_fd;
 v3 GET reply only; receiver closes it
 
 ```c
+struct ciuki_touchpad_settings touchpad;
 };
 int desk_utf8_valid(const uint8_t *, unsigned);
 void desk_v3_message(struct ciuki_message *, unsigned op, unsigned payload,

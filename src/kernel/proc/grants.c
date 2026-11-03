@@ -603,6 +603,7 @@ struct input_operation {
     struct desktop_description *grant;
     struct ua_pin *pin;
 };
+extern int input_touchpad_settings(struct ciuki_touchpad_settings *, bool) __attribute__((weak));
 extern int input_keyboard_settings(const struct ciuki_keyboard_settings *) __attribute__((weak));
 extern int usb_hid_query(uint32_t, void *) __attribute__((weak));
 extern int joystick_hid_query(uint32_t, void *) __attribute__((weak));
@@ -622,6 +623,19 @@ int grant_input_devctl(struct process *p, int32_t fd, uint32_t command, uint32_t
         (err=joystick_settings_select(p))) return err;
     bool personal_store=joystick_settings_select!=0;
     if (command==INPUT_HID_CALIBRATE && !personal_store && !security_device_system(p)) return -EOPNOTSUPP;
+    if (command==INPUT_TOUCHPAD_GET || command==INPUT_TOUCHPAD_SET) {
+        struct ciuki_touchpad_settings settings;
+        if (bytes!=sizeof(settings)) return -EINVAL;
+        struct ua_pin pin;
+        err=ua_pin(p->memory,&pin,address,bytes,true);
+        if (err) return err;
+        err=copy_from_user(&settings,address,bytes);
+        if (!err) err=grant_check(p,fd,DESKTOP_INPUT,PROT_READ);
+        if (!err && !security_process_live(p)) err=-EACCES;
+        if (!err) err=input_touchpad_settings ? input_touchpad_settings(&settings,command==INPUT_TOUCHPAD_SET) : -ENODEV;
+        if (!err) err=copy_to_user(address,&settings,bytes);
+        ua_unpin(p->memory,&pin); return err;
+    }
     if (command == INPUT_KEYBOARD_SET) {
         struct ciuki_keyboard_settings settings;
         if (bytes != sizeof(settings)) return -EINVAL;

@@ -16,6 +16,7 @@ static int target_failure;
 static int write_blocked;
 static uint32_t write_limit, callback_cost;
 static void (*before_wait)(void);
+static unsigned preferred_capture=CIUKI_CAPTURE_MIC, opened_capture, started_capture;
 static unsigned capture_available=1, capture_running, capture_frames, capture_reads;
 static int capture_failure, reservation_failure;
 static uint64_t clock_us;
@@ -177,7 +178,7 @@ int wa_native_model(uint32_t n, uintptr_t a, uintptr_t b, uintptr_t c,
   if (n == CIUKI_SYS_OPEN) {
     if (!strcmp((const char *)a, "/dev/mixer")) return -19;
     assert(!strcmp((const char *)a, "/dev/audio"));
-    if (b == (O_RDONLY | O_NONBLOCK)) return capture_available ? 18 : -19;
+    if (b == (O_RDONLY | O_NONBLOCK)) { opened_capture=preferred_capture; return capture_available ? 18 : -19; }
     assert(b == (O_WRONLY | O_NONBLOCK));
     if (unavailable)
       return -12;
@@ -205,8 +206,8 @@ int wa_native_model(uint32_t n, uintptr_t a, uintptr_t b, uintptr_t c,
       struct ciuki_audio_capture *p=(void *)c;
       assert(d==sizeof(*p));
       if (b==AUDIO_CAPTURE_ACQUIRE) return reservation_failure;
-      if (b==AUDIO_CAPTURE_CAPS) p->available=capture_available;
-      else if (b==AUDIO_CAPTURE_START) { assert(p->gain==100 && p->rate==48000); capture_running=1; }
+      if (b==AUDIO_CAPTURE_CAPS) { p->available=capture_available; p->source=opened_capture; }
+      else if (b==AUDIO_CAPTURE_START) { assert(p->gain==100 && p->rate==48000); started_capture=p->source; capture_running=1; }
       else if (b==AUDIO_CAPTURE_STOP) capture_running=0;
       else assert(0);
       return 0;
@@ -286,7 +287,9 @@ static void test_input(void) {
   reservation_failure=-EBUSY;
   assert(waveInOpen(&h,0,&f,0,0,0)==4 && !h);
   reservation_failure=0;
+  preferred_capture=CIUKI_CAPTURE_LINE;
   assert(!waveInOpen(&h,UINT32_MAX,&f,123,0,WA_CALLBACK_EVENT) && h);
+  preferred_capture=CIUKI_CAPTURE_MIC; /* changes affect the next open */
   assert(waveInOpen(&other,0,&f,0,0,0)==4 && !other);
   uint32_t id=99; char error_text[16];
   assert(!waveInGetID(h,&id) && !id && waveInGetID(h,0)==11);
@@ -299,7 +302,7 @@ static void test_input(void) {
   assert(!waveInAddBuffer(h,&a,sizeof(a)));
   assert(waveInAddBuffer(h,&a,sizeof(a))==33 && waveInClose(h)==33);
   assert(waveInUnprepareHeader(h,&a,sizeof(a))==33);
-  assert(!waveInStart(h) && capture_running);
+  assert(!waveInStart(h) && capture_running && started_capture==CIUKI_CAPTURE_LINE);
   assert(wa_input_wait()==5);
   callback_cost=4;
   assert(worker_pass()==1); /* callback time counts against capture deadline */

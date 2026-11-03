@@ -439,10 +439,27 @@ static void pointer_browse_jobs(void)
     puts("PASS Browse validates off UI thread, preserves responsive navigation, discards stale page and settings generations");
 }
 
+static void touchpad_broker(void)
+{
+    static struct cp_main m; init_panel(&m,CP_MOUSE);
+    m.app.host.touchpad_query=touchpad_query;
+    assert(!touchpad_query(&m) && m.touchpad_serial);
+    unsigned serial=m.touchpad_serial, count=m.ui.count;
+    assert(!touchpad_query(&m) && m.touchpad_serial==serial);
+    struct desk_packet result={.opcode=DESK_TOUCHPAD_RESULT,.serial=serial,
+        .touchpad={.version=1,.size=sizeof(struct ciuki_touchpad_settings),.supported=1}};
+    m.ui.capture=0; on_message(&m.window,&result,&m);
+    assert(m.touchpad_supported && m.app.device_refresh_pending && m.ui.count==count);
+    m.ui.capture=-1; cp_jobs_poll(&m.app);
+    assert(!m.app.device_refresh_pending && m.ui.count==count+2 && !m.touchpad_serial);
+    finish_panel(&m);
+    puts("PASS touchpad broker: cached capability, one request, modal/capture-safe completion adoption without heartbeat");
+}
+
 int main(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IONBF,0);
     setvbuf(stdout,NULL,_IONBF,0);
-    assert(argc==2); input_properties();pointer_browse_jobs();idle_pages(); jobs(argv[1]); worker_pages(); component_worker(); independent_jobs(); guarded_adoption();
+    assert(argc==2); touchpad_broker(); input_properties();pointer_browse_jobs();idle_pages(); jobs(argv[1]); worker_pages(); component_worker(); independent_jobs(); guarded_adoption();
     puts("PASS Control Panel event-driven jobs"); fflush(stdout); return 0;
 }

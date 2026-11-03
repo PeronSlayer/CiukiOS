@@ -861,7 +861,11 @@ void audio_init(struct vfs *v)
 int audio_device_open(struct file_description *d, uint32_t flags)
 {
     if (d->node->kind == PX_AUDIO) {
-        if ((flags&O_ACCMODE)==O_RDONLY) return 0; /* explicit capture START, no DMA on open */
+        if ((flags&O_ACCMODE)==O_RDONLY) {
+            kmutex_lock(&audio_lock.control);
+            d->capture_source=audio_default_capture(); d->capture_gain=100;
+            kmutex_unlock(&audio_lock.control); return 0;
+        } /* explicit capture START, no DMA on open */
         return audio_stream_open(&d->audio);
     }
     (void)flags;
@@ -1023,6 +1027,8 @@ static uint32_t record_size(uint32_t op)
     case AUDIO_CAPTURE_READ: return sizeof(struct ciuki_audio_capture_data);
     case MIXER_GET_MASTER: case MIXER_SET_MASTER: case MIXER_REFRESH_MASTER: return sizeof(struct ciuki_mixer_master);
     case MIXER_GET_DIAGNOSTICS: return sizeof(struct ciuki_audio_diagnostics);
+    case MIXER_ENUM_ENDPOINT: return sizeof(struct ciuki_audio_endpoint);
+    case MIXER_GET_DEFAULTS: case MIXER_SET_DEFAULTS: return sizeof(struct ciuki_audio_defaults);
     default: return 0;
     }
 }
@@ -1032,7 +1038,7 @@ int audio_devctl(struct process *p, int32_t fd, uint32_t op, uint32_t address, u
     struct file_description *d = file_fd(p, fd);
     if (!d || (d->node->kind != PX_AUDIO && d->node->kind != PX_MIXER)) return -ENOTTY;
     if (!security_process_live(p)) return -EACCES;
-    if ((op==MIXER_SET_MASTER || op==MIXER_REFRESH_MASTER || op==MIXER_SET_LINE) &&
+    if ((op==MIXER_SET_MASTER || op==MIXER_REFRESH_MASTER || op==MIXER_SET_LINE || op==MIXER_SET_DEFAULTS) &&
         !security_device_desktop(p) && !security_device_system(p)) return -EACCES;
     unsigned size = record_size(op);
     if (!size || (d->node->kind == PX_AUDIO ? op >= MIXER_GET_MASTER : op < MIXER_GET_MASTER)) return -ENOTTY;
@@ -1047,11 +1053,12 @@ int audio_devctl(struct process *p, int32_t fd, uint32_t op, uint32_t address, u
     unsigned reserved = size / 4 - (op >= MIXER_GET_MASTER || op == AUDIO_SET_SOURCE ||
         op == AUDIO_SET_PRODUCER_TARGET ? 1 : observation ? 0 : 2);
     if (op==AUDIO_NOTIFY_SOUND || op==MIXER_REPORT_SOUND) reserved=size/4-1;
+    if (op==MIXER_ENUM_ENDPOINT) reserved=4; /* role/index in, rest zero */
     for (unsigned i = reserved; !err && i < size / 4; i++) if (record[i]) err = -EINVAL;
     if (!err) { err = ua_pin(p->memory, &o->pin, address, size, true); o->pinned = !err; }
     struct audio_stream *s = d->audio;
     if (!err && (!security_process_live(p) || file_fd(p,fd)!=d)) err=-EACCES;
-    if (!err && (op==MIXER_SET_MASTER || op==MIXER_REFRESH_MASTER || op==MIXER_SET_LINE) &&
+    if (!err && (op==MIXER_SET_MASTER || op==MIXER_REFRESH_MASTER || op==MIXER_SET_LINE || op==MIXER_SET_DEFAULTS) &&
         !security_device_desktop(p) && !security_device_system(p)) err=-EACCES;
     if (!err && (op==MIXER_GET_SOUND || op==MIXER_REPORT_SOUND || op==MIXER_SET_SENTRY) &&
         !security_device_desktop(p)) err=-EACCES;
@@ -1113,7 +1120,11 @@ int audio_devctl(struct process *p, int32_t fd, uint32_t op, uint32_t address, u
             else {
                 err=audio_capture_open(&audio_dma,&d->capture_generation);
                 if (!err) err=audio_capture_source(&audio_dma,d->capture_generation,c->source);
-                if (!err) audio.record_source=c->source;
+                if (!err) {
+                    audio.record_source=c->source;
+                    struct ciuki_mixer_line *line=&audio.recording[c->source];
+                    audio.record_gain=audio.lines_initialized ? (line->mute ? 0 : (line->left+line->right)/2) : 100;
+                }
                 if (err && d->capture_generation) {
                     (void)audio_capture_close(&audio_dma,d->capture_generation); d->capture_generation=0;
                 }
@@ -1123,7 +1134,7 @@ int audio_devctl(struct process *p, int32_t fd, uint32_t op, uint32_t address, u
             err=audio_capture_close(&audio_dma,d->capture_generation); d->capture_generation=0;
         }
         *c=(struct ciuki_audio_capture){.version=1,.size=sizeof(*c),
-            .source=audio.record_source,.gain=d->capture_gain,.rate=AUDIO_RATE,
+            .source=d->capture_source,.gain=d->capture_gain,.rate=AUDIO_RATE,
             .channels=2,.format=CIUKI_AUDIO_S16LE,
             .available=audio_dma.capture_ops && audio_dma.state.ready && !audio_dma.state.quarantine};
         kmutex_unlock(&audio_lock.control); break;
@@ -1226,6 +1237,14 @@ int audio_devctl(struct process *p, int32_t fd, uint32_t op, uint32_t address, u
         }
         break;
     }
+    case MIXER_ENUM_ENDPOINT:
+        kmutex_lock(&audio_lock.control);
+        err=audio_endpoint_control((void *)record);
+        kmutex_unlock(&audio_lock.control); break;
+    case MIXER_GET_DEFAULTS: case MIXER_SET_DEFAULTS:
+        kmutex_lock(&audio_lock.control);
+        err=audio_defaults_control((void *)record,op==MIXER_SET_DEFAULTS);
+        kmutex_unlock(&audio_lock.control); break;
     case MIXER_GET_MASTER: memcpy(record, &audio.master, size); master_observed(d, (struct ciuki_mixer_master *)record); break;
     case MIXER_REFRESH_MASTER:
         /* f1-100: an explicit user action (volume popup) asks the EC worker

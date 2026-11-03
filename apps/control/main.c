@@ -51,7 +51,8 @@ struct cp_main { unsigned icon_generation; /* fx-exeicons: du_file_icons_generat
     int writer_started, reload_pending, hwid_loaded, usb_hwid_loaded; char *hwid_pci, *hwid_usb; uint32_t portrait[256 * 256]; uint32_t install_serial, serial, display_serial, audio_serial, engine_serial;
     struct ciuki_display_engine_info generic_engine;
     struct ciuki_accel_info engine; int engine_ok; uint64_t engine_next; int title_page;
-    uint32_t joystick_serial;
+    uint32_t joystick_serial, touchpad_serial;
+    int touchpad_supported; uint64_t touchpad_next;
     struct cp_job menu_job;
     struct cp_menu_result menu_result;
     struct sh_edit_request menu_edit;
@@ -735,6 +736,27 @@ static int open_applet(void *ctx,int page)
 static int open_power(void *ctx) { return apply(ctx,DESK_SETTINGS_OPEN_POWER,0,0); }
 static int read_power_status(void *ctx, struct ciuki_power_status *out)
 { (void)ctx; return ciuki_power_status(out) ? -errno : 0; }
+static int audio_endpoint(void *ctx,struct ciuki_audio_endpoint *ep)
+{
+    (void)ctx; int fd=open("/dev/mixer",O_RDONLY|O_CLOEXEC);
+    if (fd<0) return -errno;
+    int error=ciuki_devctl(fd,MIXER_ENUM_ENDPOINT,ep,sizeof(*ep)) ? -errno : 0;
+    close(fd); return error;
+}
+static int touchpad_query(void *ctx)
+{
+    struct cp_main *m=ctx;
+    if (!m->touchpad_serial && du_now()>=m->touchpad_next) {
+        m->touchpad_next=du_now()+1000000000ull;
+        struct ciuki_message msg;
+        struct ciuki_touchpad_settings t={.version=1,.size=sizeof(t)};
+        if (!++m->serial) ++m->serial;
+        desk_message(&msg,DESK_TOUCHPAD_QUERY,32); msg.data[0]=DESK_SHELL_VERSION;
+        desk_put32(msg.data+4,m->serial); memcpy(msg.data+8,&t,sizeof(t));
+        if (!du_window_queue(&m->window,&msg)) m->touchpad_serial=m->serial;
+    }
+    return m->touchpad_supported;
+}
 static int capture_caps(void *ctx,struct ciuki_audio_capture *out)
 {
     (void)ctx; int fd=open("/dev/audio",O_RDONLY|O_CLOEXEC);
@@ -796,6 +818,11 @@ static void on_message(struct du_window *w, const struct desk_packet *p, void *u
     if (p->opcode==DESK_TASK_RESULT && (p->request==DESK_GFX_QUERY || p->request==DESK_GFX_QUERY_ENGINE) && p->serial==m->engine_serial) {
         m->engine_serial=0; m->engine_ok=0; m->engine_next=du_now()+2000000000ull;
         cp_engine_refresh(&m->app); return;
+    }
+    if (p->opcode==DESK_TOUCHPAD_RESULT && p->serial==m->touchpad_serial) {
+        m->touchpad_serial=0;
+        m->touchpad_supported=!p->result && p->touchpad.supported;
+        cp_device_refresh(&m->app); return;
     }
     if (p->opcode==DESK_JOYSTICK_RESULT && p->serial==m->joystick_serial) {
         m->joystick_serial=0; cp_joystick_result(&m->app,&p->joystick,p->result); return;
@@ -1249,7 +1276,7 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
     h->open_applet=open_applet; h->network=network_query; h->power=open_power; h->power_status=read_power_status; h->log_read=log_read;
     h->autoplay_list=autoplay_list; h->autoplay_forget=autoplay_forget;
     h->save_async=1; h->fonts_async=1; h->job_notify=notify_completion;
-    h->audio_diagnostics = audio_query; h->capture_caps=capture_caps; h->audio_line=audio_line; h->multimedia_open=multimedia_open;
+    h->audio_diagnostics = audio_query; h->capture_caps=capture_caps; h->audio_endpoint=audio_endpoint; h->touchpad_query=touchpad_query; h->audio_line=audio_line; h->multimedia_open=multimedia_open;
     h->game_begin=game_begin;h->game_poll=game_poll_result;
     h->joystick = joystick_request; h->joystick_save_game = joystick_save_game; h->devices = devices; h->firmware = firmware; h->hwid_name = hwid_name; h->usb_hwid_name = usb_hwid_name; h->monotonic = monotonic; h->boot_load = boot_load; h->boot_save = boot_save;
     h->hw_load = hw_load; h->hw_save = hw_save; h->boot_serial = boot_serial; h->perf_load = perf_load; h->perf_save = perf_save; h->memory = memory_query; h->driver_catalog = driver_catalog;

@@ -303,7 +303,9 @@ enum desk_opcode {
      * (G3, a veto cancels) and starts "dosbox --dos-mode COMMAND" itself. */
     DESK_DOS_MODE = 100,
     /* Native v2, own window only, 8 bytes/no fds: DESK_NATIVE_* flags. */
-    DESK_SET_WINDOW_FLAGS = 101
+    DESK_SET_WINDOW_FLAGS = 101,
+    /* Control Panel capability query, serial plus touchpad record; no fds. */
+    DESK_TOUCHPAD_QUERY = 102, DESK_TOUCHPAD_RESULT = 103
 };
 #define DESK_DOS_SAVER 1u
 #define DESK_DOS_EXCLUSIVE 2u
@@ -433,6 +435,7 @@ struct desk_packet {
     int attachment_fd; /* owned immutable DROP_FILES snapshot, -1 when absent */
     struct desk_clip_wire clip; /* G5 CLIPBOARD / CLIPBOARD_EVENT */
     int clipboard_fd; /* v3 GET reply only; receiver closes it */
+    struct ciuki_touchpad_settings touchpad;
 };
 int desk_utf8_valid(const uint8_t *, unsigned);
 void desk_v3_message(struct ciuki_message *, unsigned op, unsigned payload,

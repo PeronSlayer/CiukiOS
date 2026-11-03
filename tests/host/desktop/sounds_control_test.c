@@ -41,11 +41,27 @@ static int cd_line(void *ctx,struct ciuki_mixer_line *line,int set) {
 static int multimedia(void *c,unsigned which) { (void)c; mm_open=which+1; return 0; }
 static int capture_caps(void *c,struct ciuki_audio_capture *out)
 { (void)c; out->available=1; return 0; }
+static char desktop_saved[CFG_TEXT_MAX]; static size_t desktop_n;
+static int load_desktop(void *ctx,char *text,size_t cap,size_t *n)
+{ (void)ctx; assert(desktop_n<cap); memcpy(text,desktop_saved,desktop_n); *n=desktop_n; return 0; }
+static int save_desktop(void *ctx,const char *text,size_t n)
+{ (void)ctx; assert(n<sizeof(desktop_saved)); memcpy(desktop_saved,text,n); desktop_n=n; return 0; }
+static unsigned endpoint_limit=2;
+static int endpoint(void *ctx,struct ciuki_audio_endpoint *ep)
+{
+    (void)ctx;
+    if (ep->role>2 || ep->index>=(ep->role==2 ? 1u : endpoint_limit)) return -1;
+    ep->identity=100+ep->role*10+ep->index; ep->source=ep->index;
+    ep->selected=!ep->index; ep->flags=ep->role==1 ? CIUKI_ENDPOINT_GAIN : 0;
+    snprintf(ep->name,sizeof(ep->name),"Fake %s %c",ep->role==0 ? "playback" : ep->role==1 ? "capture" : "MIDI",'A'+ep->index);
+    return 0;
+}
+static int pad(void *ctx) { (void)ctx; return 1; }
 int main(int argc,char **argv)
 {
     assert(argc==2); static struct cp_app a; static struct du_ui u; static uint32_t pixels[CP_WIDTH*CP_HEIGHT];
     strcpy(saved,"enabled=1\nerror=custom.wav\n");saved_n=strlen(saved);
-    a.host=(struct cp_host){.mixer=mixer,.apply=apply,.load_sounds=load,.save_sounds=save,.audio_diagnostics=diagnostics,.sound_validate=validate,.sound_schemes=schemes,.sound_scheme=scheme,.multimedia_open=multimedia,.capture_caps=capture_caps,.audio_line=cd_line};
+    a.host=(struct cp_host){.load=load_desktop,.save=save_desktop,.audio_endpoint=endpoint,.touchpad_query=pad,.mixer=mixer,.apply=apply,.load_sounds=load,.save_sounds=save,.audio_diagnostics=diagnostics,.sound_validate=validate,.sound_schemes=schemes,.sound_scheme=scheme,.multimedia_open=multimedia,.capture_caps=capture_caps,.audio_line=cd_line};
     diag=(struct ciuki_audio_diagnostics){.version=1,.size=64,.codec_id=0x43525931,.controller=0x80862485,
         .flags=CIUKI_AUDIO_DIAG_READY,.irq_line=11,.fetched_frames=10,.irqs=1,.power=15,.master=0x0404,.pcm=0x0808,.rate=48000};
     du_init(&u,pixels,CP_WIDTH,CP_HEIGHT);u.focused_window=1;assert(!cp_attach(&a,&u,CP_SOUNDS));
@@ -117,11 +133,47 @@ int main(int argc,char **argv)
     ev=(struct du_event){.type=DU_EV_ACTIVATE,.id=find(&u,"Delete")->id};u.event(&u,&ev,u.user);
     assert(!have_named && !a.sound_name_count && !strcmp(a.sounds.file[SOUND_ERROR],"/Documents/My Sound.WAV"));
     cp_open(&a,CP_MULTIMEDIA); assert(cp_page_index("multimedia")==CP_MULTIMEDIA);
-    assert(find(&u,"Preferred recording: system capture device (microphone / line in)"));
+    assert(find(&u,"Preferred recording:"));
+    assert(a.endpoint_count[0]==2 && a.endpoint_count[1]==2 && a.endpoint_count[2]==1);
+    struct du_widget *capture_combo=NULL,*playback_combo=NULL,*midi_combo=NULL,*gain=NULL;
+    for (unsigned i=0;i<u.count;i++) {
+        struct du_widget *w=&u.widgets[i];
+        if (w->items==a.endpoint_items[0]) playback_combo=w;
+        if (w->items==a.endpoint_items[1]) capture_combo=w;
+        if (w->items==a.endpoint_items[2]) midi_combo=w;
+        if (w->kind==DU_TRACKBAR && !gain) gain=w;
+    }
+    assert(capture_combo && playback_combo && midi_combo && gain && !capture_combo->disabled && midi_combo->disabled);
+    unsigned capture_id=capture_combo->id, playback_id=playback_combo->id, gain_id=gain->id;
+    ev=(struct du_event){.type=DU_EV_SELECT,.id=capture_id,.index=1};u.event(&u,&ev,u.user);
+    assert(a.cfg.audio_preferred[1]==111 && request==DESK_SETTINGS_RELOAD);
+    ev=(struct du_event){.type=DU_EV_CHANGE,.id=gain_id,.index=27};u.event(&u,&ev,u.user);
+    assert(a.cfg.recording_gain[1]==27 && a.cfg.recording_gain[0]==100);
+    ev=(struct du_event){.type=DU_EV_SELECT,.id=playback_id,.index=1};u.event(&u,&ev,u.user);
+    struct ciuki_settings profile;cfg_defaults(&profile); assert(!cfg_parse(&profile,desktop_saved,desktop_n));
+    assert(profile.audio_preferred[0]==101 && profile.audio_preferred[1]==111 && profile.recording_gain[1]==27);
+    /* An unavailable preference falls back without overwriting the identity. */
+    endpoint_limit=1; cp_device_refresh(&a);
+    assert(a.endpoint_count[0]==1 && a.endpoint_selected[0]==0 && a.cfg.audio_preferred[0]==101);
+    endpoint_limit=0; cp_device_refresh(&a);
+    assert(!a.endpoint_count[0] && !a.endpoint_count[1] && find(&u,"No available device"));
+    assert(du_get(&u,capture_id)->kind==DU_LABEL && du_get(&u,gain_id)->disabled);
+    endpoint_limit=2; cp_device_refresh(&a); assert(a.endpoint_selected[0]==1);
+
     ev=(struct du_event){.type=DU_EV_ACTIVATE,.id=find(&u,"Sound Recorder")->id};u.event(&u,&ev,u.user);assert(mm_open==2);
     struct du_widget *cd_slider=NULL;
     for (unsigned i=0;i<u.count;i++) if (u.widgets[i].kind==DU_TRACKBAR) cd_slider=&u.widgets[i];
     assert(cd_slider && !cd_slider->disabled && cd_slider->value==75);
     cd_slider->value=40; ev=(struct du_event){.type=DU_EV_CHANGE,.id=cd_slider->id};u.event(&u,&ev,u.user);assert(cd_volume==40);
+    cp_open(&a,CP_MOUSE);
+    ev=(struct du_event){.type=DU_EV_CHANGE,.id=find(&u,"Touchpad tapping")->id,.index=0};u.event(&u,&ev,u.user);
+    ev=(struct du_event){.type=DU_EV_CHANGE,.id=find(&u,"Touchpad scrolling")->id,.index=0};u.event(&u,&ev,u.user);
+    cfg_defaults(&profile); assert(!cfg_parse(&profile,desktop_saved,desktop_n));
+    assert(!profile.touchpad_tapping && !profile.touchpad_scrolling && profile.audio_preferred[1]==111);
+    /* Another profile starts with independent choices and gain values. */
+    struct ciuki_settings other; cfg_defaults(&other);
+    assert(other.touchpad_tapping && other.touchpad_scrolling && !other.audio_preferred[1] && other.recording_gain[1]==100);
+    const char *bad="touchpad_tapping=2\ntouchpad_scrolling=-1\naudio_capture=2147483648\nrecording_gain_line=101\n";
+    assert(cfg_parse(&other,bad,strlen(bad))==4 && other.touchpad_tapping && other.touchpad_scrolling && !other.audio_preferred[1] && other.recording_gain[1]==100);
     cp_detach(&a);puts("PASS Sounds page: events/assignments, preview, hardware request, enable persistence/failure, render");
 }

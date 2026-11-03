@@ -1903,6 +1903,38 @@ struct ciuki_midi_data {
     uint8_t data[128];
     uint32_t reserved[2];
 };
+/* fx-os-devices: stable identities of admitted endpoints, not PCI inventory.
+ * ENUM takes role/index; ENOENT ends the list. selected is the resolved
+ * default. SET_DEFAULTS retains absent identities and falls back at open.
+ * Only the trusted desktop/system may set defaults. No stream migration. */
+#define MIXER_ENUM_ENDPOINT 0x420bu
+#define MIXER_GET_DEFAULTS 0x420cu
+#define MIXER_SET_DEFAULTS 0x420du
+#define CIUKI_ENDPOINT_PLAYBACK 0u
+#define CIUKI_ENDPOINT_CAPTURE 1u
+#define CIUKI_ENDPOINT_MIDI 2u
+#define CIUKI_ENDPOINT_GAIN 1u
+struct ciuki_audio_endpoint {
+    uint32_t version;
+    uint32_t size;
+    uint32_t role;
+    uint32_t index;
+    uint32_t identity;
+    uint32_t source;
+    uint32_t flags;
+    uint32_t selected;
+    char name[64];
+};
+struct ciuki_audio_defaults {
+    uint32_t version;
+    uint32_t size;
+    uint32_t playback;
+    uint32_t capture;
+    uint32_t midi;
+    uint32_t reserved;
+};
+_Static_assert(sizeof(struct ciuki_audio_endpoint)==96,"audio endpoint size");
+_Static_assert(sizeof(struct ciuki_audio_defaults)==24,"audio defaults size");
 #define MIXER_GET_LINE 0x4205u
 #define MIXER_SET_LINE 0x4206u
 #define CIUKI_MIXER_WAVE 1u
@@ -3245,6 +3277,17 @@ _Static_assert(_Alignof(struct ciuki_display_engine_info) == 4, "display engine 
 _Static_assert(__builtin_offsetof(struct ciuki_display_engine_info, native) == 168, "display engine counters");
 
 /* G12: input-grant-only keyboard policy; no new syscall. */
+#define INPUT_TOUCHPAD_GET 0x4906u
+#define INPUT_TOUCHPAD_SET 0x4907u
+struct ciuki_touchpad_settings {
+    uint32_t version;
+    uint32_t size;
+    uint32_t tapping;
+    uint32_t scrolling;
+    uint32_t supported; /* GET: 1 for the admitted absolute touchpad */
+    uint32_t reserved;
+};
+_Static_assert(sizeof(struct ciuki_touchpad_settings)==24,"touchpad settings size");
 #define INPUT_KEYBOARD_SET 0x4905u
 #pragma pack(push, 4)
 struct ciuki_keyboard_settings {

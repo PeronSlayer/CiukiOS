@@ -34,6 +34,9 @@
  * serio/input core, DMI matching, device resets or dynamic allocation.
  */
 
+/* Policy survives controller reinitialization and reconnect. */
+static bool touchpad_tapping = true, touchpad_scrolling = true;
+
 #define TP_ALPS_DUAL 0x02u
 #define TP_ALPS_PASS 0x04u
 #define TP_ALPS_WHEEL 0x08u
@@ -273,6 +276,21 @@ static void touchpad_loss(struct controller *c)
     c->touchpad.tap_blocked = true;
 }
 
+int input_touchpad_settings(struct ciuki_touchpad_settings *s, bool set)
+{
+    if (!s || s->version!=1 || s->size!=sizeof(*s) || s->reserved ||
+        (set && (s->tapping>1 || s->scrolling>1 || s->supported))) return -EINVAL;
+    uint32_t f=irq_save();
+    if (set && (touchpad_tapping!=!!s->tapping || touchpad_scrolling!=!!s->scrolling)) {
+        touchpad_tapping=!!s->tapping; touchpad_scrolling=!!s->scrolling;
+        touchpad_loss(&native); /* never complete a gesture under two policies */
+    }
+    *s=(struct ciuki_touchpad_settings){.version=1,.size=sizeof(*s),
+        .tapping=touchpad_tapping,.scrolling=touchpad_scrolling,
+        .supported=native.stats.active && !native.stats.quarantined && native.touchpad.info.protocol!=TOUCHPAD_NONE};
+    irq_restore(f); return 0;
+}
+
 static void touchpad_buttons(struct controller *c, uint64_t tick)
 {
     struct input_queue *q = &c->queue;
@@ -338,8 +356,8 @@ static void touchpad_sample(struct controller *c, int x, int y, int z, int w,
         c->touchpad.started = tick;
         c->touchpad.start_x = x; c->touchpad.start_y = y;
         c->touchpad.rem_x = c->touchpad.rem_y = c->touchpad.scroll = 0;
-        c->touchpad.scrolling = fingers >= 2 || x >= info->x_max - (info->x_max - info->x_min) / 10;
-        c->touchpad.tap = !c->touchpad.tap_blocked && !buttons && !c->touchpad.stick_buttons && !c->touchpad.scrolling;
+        c->touchpad.scrolling = touchpad_scrolling && (fingers >= 2 || x >= info->x_max - (info->x_max - info->x_min) / 10);
+        c->touchpad.tap = touchpad_tapping && !c->touchpad.tap_blocked && !buttons && !c->touchpad.stick_buttons && !c->touchpad.scrolling;
     } else if (contact) {
         int dx = x - c->touchpad.x, dy = y - c->touchpad.y;
         /* Scale-independent thresholds: 2% tap travel, 1/30 pad per wheel
@@ -347,7 +365,7 @@ static void touchpad_sample(struct controller *c, int x, int y, int z, int w,
         if (touchpad_abs(x - c->touchpad.start_x) > (info->x_max - info->x_min) / 50 ||
             touchpad_abs(y - c->touchpad.start_y) > (info->y_max - info->y_min) / 50)
             c->touchpad.tap = false;
-        if (fingers >= 2) { c->touchpad.scrolling = true; c->touchpad.tap = false; }
+        if (touchpad_scrolling && fingers >= 2) { c->touchpad.scrolling = true; c->touchpad.tap = false; }
         if (c->touchpad.scrolling) {
             int step = (info->y_max - info->y_min) / 30;
             c->touchpad.scroll -= dy;
@@ -428,7 +446,7 @@ static void touchpad_packet(struct controller *c, uint64_t tick)
         }
         if (back) buttons |= 8;
         if (forward) buttons |= 16;
-        if (c->touchpad.flags & TP_ALPS_WHEEL) {
+        if (touchpad_scrolling && (c->touchpad.flags & TP_ALPS_WHEEL)) {
             int wheel = ((p[2] << 1) & 8) - ((p[0] >> 4) & 7);
             if (wheel) enqueue(c, INPUT_REL, INPUT_WHEEL, wheel, tick);
         }

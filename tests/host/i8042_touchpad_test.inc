@@ -107,6 +107,34 @@ static void test_touchpad_protocols(void)
         CHECK(e.wheel > 0 && !e.x && !e.y);
         touchpad_position(protocol, 0, 0, 0, 4, 0);
         e = touchpad_events(); CHECK(!e.down && !e.up);
+        /* Personal policy gates synthesized events, never physical buttons.
+         * Replay the real packet decoder for all four admitted protocols. */
+        for (unsigned tap=0;tap<2;tap++) for (unsigned scroll=0;scroll<2;scroll++) {
+            struct ciuki_touchpad_settings pref={.version=1,.size=sizeof(pref),.tapping=tap,.scrolling=scroll};
+            CHECK(!input_touchpad_settings(&pref,true) && pref.supported);
+            /* End a contact first: a policy change cancels the old gesture. */
+            touchpad_position(protocol,0,0,0,4,0); touchpad_events();
+            touchpad_position(protocol,version<2 ? 2000 : 300,version<2 ? 2000 : 300,40,4,0);
+            touchpad_events(); g_ticks+=10;
+            touchpad_position(protocol,0,0,0,4,0);
+            e=touchpad_events(); CHECK(e.down==(tap ? 1u : 0u) && e.up==e.down);
+            touchpad_position(protocol,info.x_max-5,version<2 ? 2000 : 300,40,4,0);
+            touchpad_events(); g_ticks+=10;
+            touchpad_position(protocol,info.x_max-5,version<2 ? 2200 : 200,40,4,0);
+            e=touchpad_events(); CHECK(scroll ? e.wheel>0 && !e.y : !e.wheel && e.y);
+            touchpad_position(protocol,0,0,0,4,0); touchpad_events();
+            touchpad_position(protocol,version<2 ? 2000 : 300,version<2 ? 2000 : 300,40,4,1);
+            e=touchpad_events(); CHECK(e.down==1);
+            pref.supported=0; pref.tapping=!tap;
+            CHECK(!input_touchpad_settings(&pref,true));
+            e=touchpad_events(); CHECK(!e.down && !e.up);
+            touchpad_position(protocol,0,0,0,4,0); e=touchpad_events(); CHECK(e.up==1);
+        }
+        struct ciuki_touchpad_settings pref={.version=1,.size=sizeof(pref),.tapping=1,.scrolling=1};
+        CHECK(!input_touchpad_settings(&pref,true));
+        pref.tapping=2; pref.supported=0; CHECK(input_touchpad_settings(&pref,true)==-EINVAL);
+        pref=(struct ciuki_touchpad_settings){.version=1,.size=sizeof(pref)};
+        CHECK(!input_touchpad_settings(&pref,false) && pref.tapping && pref.scrolling);
         /* A physical press cancels tapping; a palm never moves/clicks. */
         touchpad_position(protocol, version < 2 ? 2000 : 300, version < 2 ? 2000 : 300, 40, 4, 1);
         e = touchpad_events(); CHECK(e.down == 1);
@@ -144,6 +172,21 @@ static void test_touchpad_protocols(void)
         native_packet(packets[version], 6);
         e = touchpad_events(); CHECK(e.absolute == 5 && !e.x && !e.y);
     }
+    for (unsigned scroll=0;scroll<2;scroll++) {
+        touchpad_boot(1,1);
+        struct ciuki_touchpad_settings pref={.version=1,.size=sizeof(pref),.tapping=1,.scrolling=scroll};
+        CHECK(!input_touchpad_settings(&pref,true));
+        touchpad_position(2,0,0,0,4,0); touchpad_events();
+        touchpad_position(2,2000,2000,40,0,0); touchpad_events();
+        touchpad_position(2,2000,2200,40,0,0);
+        struct touchpad_events result=touchpad_events();
+        CHECK(result.sample[3]==2 && (scroll ? result.wheel>0 && !result.y : !result.wheel && result.y));
+        pref=(struct ciuki_touchpad_settings){.version=2,.size=sizeof(pref)};
+        CHECK(input_touchpad_settings(&pref,true)==-EINVAL);
+        pref.version=1; pref.reserved=1; CHECK(input_touchpad_settings(&pref,true)==-EINVAL);
+    }
+    struct ciuki_touchpad_settings enabled={.version=1,.size=sizeof(enabled),.tapping=1,.scrolling=1};
+    CHECK(!input_touchpad_settings(&enabled,true));
     /* Capability-proven two-finger scroll, pressure hysteresis and long hold. */
     touchpad_boot(1, 1);
     touchpad_position(2, 2000, 2000, 40, 0, 0); touchpad_events();
@@ -228,6 +271,13 @@ static void test_touchpad_protocols(void)
     }
     reset_native(); hw.touchpad_kind = 1; hw.syn_major = 7; hw.rollback_bad = true;
     CHECK(i8042_init() == -I8042_EPROTO && native.stats.quarantined && !native.stats.active && !hw.resets);
+    struct ciuki_touchpad_settings pref={.version=1,.size=sizeof(pref)};
+    CHECK(!input_touchpad_settings(&pref,true));
+    touchpad_boot(1,1);
+    pref=(struct ciuki_touchpad_settings){.version=1,.size=sizeof(pref)};
+    CHECK(!input_touchpad_settings(&pref,false) && pref.supported && !pref.tapping && !pref.scrolling);
+    pref.supported=0; pref.tapping=pref.scrolling=1;
+    CHECK(!input_touchpad_settings(&pref,true));
     /* Firmware policy is an early return: no query and no port/PIC changes. */
     reset_native(); hw.touchpad_kind = 1; g_boot.input_policy = CBI_INPUT_FIRMWARE;
     CHECK(i8042_init() == -ENOSYS && !hw.writes && !hw.reads && !hw.aux_sends && !pic_changes);

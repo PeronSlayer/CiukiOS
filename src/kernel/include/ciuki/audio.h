@@ -98,6 +98,8 @@ struct audio_state {
     struct ciuki_mixer_line lines[6];
     bool lines_initialized;
     unsigned record_source, record_gain;
+    struct ciuki_mixer_line recording[4];
+    struct ciuki_audio_defaults defaults;
     struct kwait changed;
     uint64_t output, fetched, played_output, fifo, halts, deadlines, underruns, restarts;
     uint64_t last_service_cycles;
@@ -146,6 +148,9 @@ int audio_mixer_delegate(struct process *supervisor, struct process *trusted);
 int audio_master_set(struct ciuki_mixer_master *);
 void audio_lines_load(struct vfs *);
 int audio_lines_restore(void);
+int audio_endpoint_control(struct ciuki_audio_endpoint *);
+unsigned audio_default_capture(void);
+int audio_defaults_control(struct ciuki_audio_defaults *, bool set);
 int audio_line_control(struct ciuki_mixer_line *, bool set);
 static inline unsigned audio_source_gain(unsigned source, unsigned channel)
 {

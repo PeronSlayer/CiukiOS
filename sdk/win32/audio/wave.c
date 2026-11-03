@@ -282,7 +282,7 @@ struct wave_input {
   struct wa_format format;
   struct wa_callback callback;
   struct wa_header *prepared[WA_HEADERS], *queue[WA_HEADERS];
-  uint32_t count, phase, frames, running, failed;
+  uint32_t count, phase, frames, running, failed, preferred_source;
   int fd;
 };
 static struct wave_input *input;
@@ -352,6 +352,12 @@ uint32_t API waveInOpen(uintptr_t *out, uint32_t id, const struct wa_format *f,
   if (!w) { CiukiAudioUnlock(); return WA_NOMEM; }
   *w=(struct wave_input){0}; w->fd=input_fd();
   if (w->fd<0) { error=input_error(w->fd); wa_free(w); CiukiAudioUnlock(); return error; }
+  struct ciuki_audio_capture preferred={.version=1,.size=sizeof(preferred)};
+  int query=input_ctl(w->fd,AUDIO_CAPTURE_CAPS,&preferred,sizeof(preferred));
+  if (query<0 || !preferred.available || preferred.source>CIUKI_CAPTURE_MIX) {
+    input_close_fd(w->fd); wa_free(w); CiukiAudioUnlock(); return 6;
+  }
+  w->preferred_source=preferred.source;
   struct ciuki_audio_capture reservation={.version=1,.size=sizeof(reservation)};
   int reserve=input_ctl(w->fd,AUDIO_CAPTURE_ACQUIRE,&reservation,sizeof(reservation));
   if (reserve<0) { input_close_fd(w->fd); wa_free(w); CiukiAudioUnlock(); return input_error(reserve); }
@@ -415,10 +421,8 @@ uint32_t API waveInStart(uintptr_t h) {
   else if (!input->running) {
     struct ciuki_audio_capture c={.version=1,.size=sizeof(c),.gain=100,.rate=48000,
       .channels=2,.format=CIUKI_AUDIO_S16LE,.source=CIUKI_CAPTURE_MIC};
-    struct ciuki_audio_capture preferred={.version=1,.size=sizeof(preferred)};
-    int e=input_ctl(input->fd,AUDIO_CAPTURE_CAPS,&preferred,sizeof(preferred));
-    if (!e && preferred.source<=CIUKI_CAPTURE_MIX) c.source=preferred.source;
-    if (!e) e=input_ctl(input->fd,AUDIO_CAPTURE_START,&c,sizeof(c));
+    c.source=input->preferred_source;
+    int e=input_ctl(input->fd,AUDIO_CAPTURE_START,&c,sizeof(c));
     if (e<0) r=input_error(e); else input->running=1;
   }
   CiukiAudioUnlock(); return r;
