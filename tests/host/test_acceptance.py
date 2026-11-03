@@ -1363,6 +1363,8 @@ class SelftestAcceptanceTests(Base):
                 self.assertEqual(c['timeout'], min(7200, max(2400, -(-3 * c['dos_install']['measured_seconds'] // 2))), c['id'])
         allowance = sum(c['timeout'] if 'dos_install' in c else 2400 for c in extra)
         allowance += sum(c['timeout'] for c in suite if 'browser_download' in c)
+        # fx-beta-acc-dd8 (lead 2026-11-03): the indexed DirectDraw gates carry their own budget.
+        allowance += sum(c['timeout'] for c in suite if c['id'].startswith('acc-indexed-ddraw-'))
         self.assertEqual(7200 * 4 + allowance - sum(c['timeout'] for c in suite), 60)
 
     def test_pass_allowed_skip_known_fail_fail_and_summary(self):
