@@ -1,0 +1,652 @@
+CiukiOS Wine 10.0: bounded parent/child lobby messages and owned notification handles
+Pinned base: Wine 10.0 after patches 0012 and 0015. LGPL-2.1-or-later.
+See docs/design/directplay.md for source research and qualification boundaries.
+
+--- a/dlls/dplayx/dplayx_global.c
++++ b/dlls/dplayx/dplayx_global.c
+@@ -48,10 +48,10 @@
+ /* FIXME: Need to do all that fun other dll referencing type of stuff */
+ 
+ /* Static data for all processes */
+-static const char lpszDplayxSemaName[] = "WINE_DPLAYX_SM";
++static const char lpszDplayxSemaName[] = "CIUKI_DPLAYX_SM_2";
+ static HANDLE hDplayxSema;
+ 
+-static const char lpszDplayxFileMapping[] = "WINE_DPLAYX_FM";
++static const char lpszDplayxFileMapping[] = "CIUKI_DPLAYX_FM_2";
+ static HANDLE hDplayxSharedMem;
+ 
+ static LPVOID lpSharedStaticData = NULL;
+@@ -80,8 +80,8 @@
+ 
+ typedef struct
+ {
+-  BOOL used;
+-  BYTE data[dwBlockSize - sizeof(BOOL)];
++  ULONG_PTR used;
++  BYTE data[dwBlockSize - sizeof(ULONG_PTR)];
+ } DPLAYX_MEM_SLICE;
+ C_ASSERT(sizeof(DPLAYX_MEM_SLICE) == dwBlockSize);
+ 
+@@ -109,10 +109,10 @@
+   LPVOID lpvArea = NULL;
+   UINT   uBlockUsed;
+ 
+-  if( size > (dwBlockSize - sizeof(BOOL)) )
++  if( size > (dwBlockSize - sizeof(ULONG_PTR)) )
+   {
+     FIXME( "Size exceeded. Request of 0x%08lx\n", size );
+-    size = dwBlockSize - sizeof(BOOL);
++    return NULL;
+   }
+ 
+   /* Find blank area */
+@@ -141,6 +141,22 @@
+ 
+ 
+ enum { numSupportedLobbies = 32, numSupportedSessions = 32 };
++#define DPL_MESSAGE_BYTES 4096
++#define DPL_MESSAGE_COUNT 16
++#define DPL_SYSTEM_RESERVE 2
++struct dpl_message
++{
++    DWORD next, fragment, size, flags;
++    BYTE bytes[dwBlockSize - sizeof(ULONG_PTR) - 4 * sizeof(DWORD)];
++};
++C_ASSERT(sizeof(struct dpl_message) <= dwBlockSize - sizeof(ULONG_PTR));
++
++struct dpl_queue
++{
++    DWORD head, tail, count;
++    HANDLE event;        /* duplicated in the receiving process */
++    HANDLE remote_event; /* same object, duplicated in the sending process */
++};
+ typedef struct tagDPLAYX_LOBBYDATA
+ {
+   /* Points to lpConn + block of contiguous extra memory for dynamic parts
+@@ -162,10 +178,15 @@
+   /* Sundries */
+   BOOL bWaitForConnectionSettings;
+   DWORD dwLobbyMsgThreadId;
++  HANDLE peer[2]; /* [0] parent-owned child handle, [1] child-owned parent handle */
++  struct dpl_queue queue[2]; /* [0] to parent, [1] to child */
++  BOOL terminated, settings_read;
++  struct dpl_message system[2]; /* reserved: settings-read and termination */
+ 
+ 
+ } DPLAYX_LOBBYDATA, *LPDPLAYX_LOBBYDATA;
+ 
++C_ASSERT(sizeof(DPLAYX_LOBBYDATA) * numSupportedLobbies <= dwStaticSharedSize / 2);
+ static DPLAYX_LOBBYDATA* lobbyData = NULL;
+ /* static DPLAYX_LOBBYDATA lobbyData[ numSupportedLobbies ]; */
+ 
+@@ -208,56 +229,335 @@
+   return FALSE;
+ }
+ 
+-/* Reserve a spot for the new application. TRUE means success and FALSE failure.  */
+-BOOL DPLAYX_CreateLobbyApplication( DWORD dwAppID )
+-{
+-  UINT i;
+-
+-  /* 0 is the marker for unused application data slots */
+-  if( dwAppID == 0 )
+-  {
++/* The process handles bind cleanup and notifications to the original peer,
++ * even after a PID has been reused. No raw caller-owned event is retained. */
++/* All helpers below run with the shared semaphore held. Queue links are
++ * offsets, so message fragments never expose a process-private pointer. */
++static struct dpl_message *DPLAYX_Message(DWORD offset)
++{
++    return offset ? (struct dpl_message *)((BYTE *)lpSharedStaticData + offset) : NULL;
++}
++static DWORD DPLAYX_MessageOffset(struct dpl_message *message)
++{
++    return (BYTE *)message - (BYTE *)lpSharedStaticData;
++}
++static void DPLAYX_FreeMessage(DWORD offset)
++{
++    while (offset)
++    {
++        struct dpl_message *message = DPLAYX_Message(offset);
++        DWORD next = message->fragment;
++        if (offset >= dwStaticSharedSize) DPLAYX_PrivHeapFree(message);
++        offset = next;
++    }
++}
++static void DPLAYX_DrainQueue(struct dpl_queue *queue)
++{
++    while (queue->head)
++    {
++        DWORD next = DPLAYX_Message(queue->head)->next;
++        DPLAYX_FreeMessage(queue->head);
++        queue->head = next;
++    }
++    queue->tail = queue->count = 0;
++}
++static void DPLAYX_CloseRemote(HANDLE process, HANDLE handle)
++{
++    HANDLE local;
++    if (process && handle && DuplicateHandle(process, handle, GetCurrentProcess(),
++            &local, 0, FALSE, DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE))
++        CloseHandle(local);
++}
++static void DPLAYX_DeleteChannel(DPLAYX_LOBBYDATA *data, unsigned side)
++{
++    HANDLE peer = data->peer[side];
++    for (unsigned i = 0; i < 2; i++)
++    {
++        struct dpl_queue *queue = &data->queue[i];
++        HANDLE local = i == side ? queue->event : queue->remote_event;
++        HANDLE remote = i == side ? queue->remote_event : queue->event;
++        if (local) CloseHandle(local);
++        DPLAYX_CloseRemote(peer, remote);
++        DPLAYX_DrainQueue(queue);
++    }
++    HANDLE notices[] = {data->hInformOnAppStart, data->hInformOnAppDeath, data->hInformOnSettingRead};
++    for (unsigned i = 0; i < ARRAY_SIZE(notices); i++)
++        if (notices[i])
++        {
++            if (side) CloseHandle(notices[i]);
++            else DPLAYX_CloseRemote(peer, notices[i]);
++        }
++    DPLAYX_CloseRemote(peer, data->peer[!side]);
++    if (peer) CloseHandle(peer);
++    DPLAYX_PrivHeapFree(data->lpConn);
++    DPLAYX_InitializeLobbyDataEntry(data);
++}
++static HRESULT DPLAYX_Enqueue(DPLAYX_LOBBYDATA *data, unsigned destination,
++                              DWORD flags, const void *bytes, DWORD size)
++{
++    struct dpl_queue *queue = &data->queue[destination];
++    DWORD head = 0, remaining = size;
++    struct dpl_message *tail = NULL;
++    const BYTE *input = bytes;
++    if (queue->count >= DPL_MESSAGE_COUNT + ((flags & DPLMSG_SYSTEM) ? DPL_SYSTEM_RESERVE : 0))
++        return DPERR_OUTOFMEMORY;
++    do
++    {
++        struct dpl_message *message;
++        if (flags & DPLMSG_SYSTEM)
++        {
++            const DPLMSG_SYSTEMMESSAGE *system = bytes;
++            message = &data->system[system->dwType == DPLSYS_APPTERMINATED];
++            memset(message, 0, sizeof(*message));
++        }
++        else message = DPLAYX_PrivHeapAlloc(HEAP_ZERO_MEMORY, sizeof(*message));
++        DWORD chunk = min(remaining, sizeof(message->bytes));
++        if (!message)
++        {
++            DPLAYX_FreeMessage(head);
++            return DPERR_OUTOFMEMORY;
++        }
++        if (tail) tail->fragment = DPLAYX_MessageOffset(message);
++        else head = DPLAYX_MessageOffset(message);
++        message->size = size;
++        message->flags = flags;
++        if (chunk) memcpy(message->bytes, input, chunk);
++        input += chunk;
++        remaining -= chunk;
++        tail = message;
++    } while (remaining);
++    /* Signal before publishing. A receiver waits on the same semaphore.
++     * A notification failure therefore refuses the entire send. */
++    HANDLE event = destination == 0 ? queue->event : queue->remote_event;
++    if (GetCurrentProcessId() == data->dwAppID)
++        event = destination == 1 ? queue->event : queue->remote_event;
++    if (event && !SetEvent(event) && !(flags & DPLMSG_SYSTEM))
++    {
++        DPLAYX_FreeMessage(head);
++        return DPERR_GENERIC;
++    }
++    if (queue->tail) DPLAYX_Message(queue->tail)->next = head;
++    else queue->head = head;
++    queue->tail = head;
++    queue->count++;
++    return DP_OK;
++}
++/* Caller must already be authorized. Keep the final system notification in
++ * the parent's queue until received; all application-to-child data is freed. */
++static void DPLAYX_ChildDied(DPLAYX_LOBBYDATA *data, unsigned side)
++{
++    DPLMSG_SYSTEMMESSAGE message = {DPLSYS_APPTERMINATED, {0}};
++    if (data->terminated) return;
++    data->terminated = TRUE;
++    DPLAYX_DrainQueue(&data->queue[1]);
++    DPLAYX_PrivHeapFree(data->lpConn);
++    data->lpConn = NULL;
++    DPLAYX_Enqueue(data, 0, DPLMSG_SYSTEM, &message, sizeof(message));
++    HANDLE peer = data->peer[side];
++    HANDLE child_handles[] = {data->queue[0].remote_event, data->queue[1].event,
++                             data->hInformOnAppStart, data->hInformOnAppDeath,
++                             data->hInformOnSettingRead};
++    for (unsigned i = 0; i < ARRAY_SIZE(child_handles); i++)
++        if (child_handles[i])
++        {
++            if (side) CloseHandle(child_handles[i]);
++            else DPLAYX_CloseRemote(peer, child_handles[i]);
++        }
++    if (data->queue[1].remote_event)
++    {
++        if (side) DPLAYX_CloseRemote(peer, data->queue[1].remote_event);
++        else CloseHandle(data->queue[1].remote_event);
++    }
++    if (side) { if (peer) CloseHandle(peer); }
++    else DPLAYX_CloseRemote(peer, data->peer[1]);
++    data->queue[0].remote_event = data->queue[1].event = data->peer[1] = NULL;
++    data->queue[1].remote_event = NULL;
++    data->hInformOnAppStart = data->hInformOnAppDeath = data->hInformOnSettingRead = NULL;
++}
++static HRESULT DPLAYX_Channel(DWORD appid, DPLAYX_LOBBYDATA **out, unsigned *side)
++{
++    DPLAYX_LOBBYDATA *data;
++    DWORD current = GetCurrentProcessId();
++    if (!DPLAYX_IsAppIdLobbied(appid, &data))
++        return appid ? DPERR_APPNOTSTARTED : DPERR_NOTLOBBIED;
++    *side = appid ? 0 : 1;
++    if ((appid && data->dwAppLaunchedFromID != current) || (!appid && data->dwAppID != current))
++        return DPERR_NOTLOBBIED;
++    if (data->terminated && *side) return DPERR_APPNOTSTARTED;
++    if (!data->terminated)
++    {
++        DWORD wait = WaitForSingleObject(data->peer[*side], 0);
++        if (wait != WAIT_TIMEOUT)
++        {
++            if (*side) { DPLAYX_DeleteChannel(data, *side); return DPERR_NOTLOBBIED; }
++            DPLAYX_ChildDied(data, 0);
++        }
++    }
++    *out = data;
++    return DP_OK;
++}
++HRESULT DPLAYX_SendLobbyMessage(DWORD flags, DWORD appid, const void *bytes, DWORD size)
++{
++    DPLAYX_LOBBYDATA *data;
++    unsigned side;
++    HRESULT hr;
++    if (flags & ~DPLMSG_STANDARD) return DPERR_INVALIDFLAGS;
++    if (!bytes || !size) return DPERR_INVALIDPARAMS;
++    if (size > DPL_MESSAGE_BYTES) return DPERR_BUFFERTOOLARGE;
++    DPLAYX_AcquireSemaphore();
++    hr = DPLAYX_Channel(appid, &data, &side);
++    if (SUCCEEDED(hr))
++        hr = data->terminated ? DPERR_APPNOTSTARTED : DPLAYX_Enqueue(data, !side, flags, bytes, size);
++    DPLAYX_ReleaseSemaphore();
++    return hr;
++}
++HRESULT DPLAYX_ReceiveLobbyMessage(DWORD flags, DWORD appid, DWORD *message_flags,
++                                  void *bytes, DWORD *size)
++{
++    DPLAYX_LOBBYDATA *data;
++    unsigned side;
++    HRESULT hr;
++    if (flags) return DPERR_INVALIDFLAGS;
++    if (!message_flags || !size) return DPERR_INVALIDPARAMS;
++    DPLAYX_AcquireSemaphore();
++    hr = DPLAYX_Channel(appid, &data, &side);
++    if (SUCCEEDED(hr))
++    {
++        struct dpl_queue *queue = &data->queue[side];
++        struct dpl_message *first = DPLAYX_Message(queue->head);
++        if (!first) { *size = 0; *message_flags = 0; hr = DPERR_NOMESSAGES; }
++        else
++        {
++            DWORD capacity = *size;
++            *size = first->size;
++            *message_flags = first->flags;
++            if (!bytes || capacity < first->size) hr = DPERR_BUFFERTOOSMALL;
++            else
++            {
++                DWORD offset = queue->head, remaining = first->size;
++                BYTE *output = bytes;
++                while (offset)
++                {
++                    struct dpl_message *part = DPLAYX_Message(offset);
++                    DWORD chunk = min(remaining, sizeof(part->bytes));
++                    memcpy(output, part->bytes, chunk);
++                    output += chunk;
++                    remaining -= chunk;
++                    offset = part->fragment;
++                }
++                offset = queue->head;
++                queue->head = first->next;
++                if (!queue->head) queue->tail = 0;
++                queue->count--;
++                DPLAYX_FreeMessage(offset);
++                if (queue->event)
++                {
++                    if (queue->head) SetEvent(queue->event);
++                    else ResetEvent(queue->event);
++                }
++                if (data->terminated && !queue->head) DPLAYX_DeleteChannel(data, side);
++            }
++        }
++    }
++    DPLAYX_ReleaseSemaphore();
++    return hr;
++}
++HRESULT DPLAYX_SetLobbyMessageEvent(DWORD flags, DWORD appid, HANDLE event)
++{
++    DPLAYX_LOBBYDATA *data;
++    unsigned side;
++    HRESULT hr;
++    HANDLE local = NULL, remote = NULL;
++    if (flags) return DPERR_INVALIDFLAGS;
++    DPLAYX_AcquireSemaphore();
++    hr = DPLAYX_Channel(appid, &data, &side);
++    if (SUCCEEDED(hr))
++    {
++        struct dpl_queue *queue = &data->queue[side];
++        HANDLE self = GetCurrentProcess();
++        if (event && !DuplicateHandle(self, event, self, &local, 0, FALSE, DUPLICATE_SAME_ACCESS))
++            hr = DPERR_INVALIDPARAMS;
++        if (SUCCEEDED(hr) && local && !(queue->head ? SetEvent(local) : ResetEvent(local)))
++            hr = DPERR_INVALIDPARAMS;
++        if (SUCCEEDED(hr) && local && !data->terminated &&
++            !DuplicateHandle(self, local, data->peer[side], &remote, 0, FALSE, DUPLICATE_SAME_ACCESS))
++            hr = DPERR_INVALIDPARAMS;
++        if (FAILED(hr))
++        {
++            if (local) CloseHandle(local);
++            DPLAYX_CloseRemote(data->peer[side], remote);
++        }
++        else
++        {
++            if (queue->event) CloseHandle(queue->event);
++            DPLAYX_CloseRemote(data->peer[side], queue->remote_event);
++            queue->event = local;
++            queue->remote_event = remote;
++        }
++    }
++    DPLAYX_ReleaseSemaphore();
++    return hr;
++}
++void DPLAYX_LobbySystemMessage(DWORD appid, DWORD type)
++{
++    DPLAYX_LOBBYDATA *data;
++    unsigned side;
++    DPLMSG_SYSTEMMESSAGE message = {type, {0}};
++    DPLAYX_AcquireSemaphore();
++    if (SUCCEEDED(DPLAYX_Channel(appid, &data, &side)) && !side && !data->terminated)
++    {
++        if (type == DPLSYS_APPTERMINATED) DPLAYX_ChildDied(data, 0);
++        else if (type == DPLSYS_CONNECTIONSETTINGSREAD && !data->settings_read)
++        {
++            if (SUCCEEDED(DPLAYX_Enqueue(data, 0, DPLMSG_SYSTEM, &message, sizeof(message))))
++                data->settings_read = TRUE;
++        }
++    }
++    DPLAYX_ReleaseSemaphore();
++}
++
++
++BOOL DPLAYX_CreateLobbyApplication(DWORD appid)
++{
++    DPLAYX_LOBBYDATA *data;
++    HANDLE child, parent;
++    if (!appid || appid == GetCurrentProcessId()) return FALSE;
++    DPLAYX_AcquireSemaphore();
++    if (DPLAYX_IsAppIdLobbied(appid, &data)) goto failed;
++    for (unsigned i = 0; i < numSupportedLobbies; i++)
++    {
++        data = &lobbyData[i];
++        if (data->dwAppLaunchedFromID == GetCurrentProcessId() && data->dwAppID &&
++            data->terminated && !data->queue[0].head)
++            DPLAYX_DeleteChannel(data, 0);
++        if (data->dwAppID) continue;
++        child = OpenProcess(PROCESS_DUP_HANDLE | SYNCHRONIZE, FALSE, appid);
++        if (!child) goto failed;
++        if (!DuplicateHandle(GetCurrentProcess(), GetCurrentProcess(), child, &parent,
++                              PROCESS_DUP_HANDLE | SYNCHRONIZE, FALSE, 0))
++        {
++            CloseHandle(child);
++            goto failed;
++        }
++        data->dwAppID = appid;
++        data->dwAppLaunchedFromID = GetCurrentProcessId();
++        data->peer[0] = child;
++        data->peer[1] = parent;
++        DPLAYX_ReleaseSemaphore();
++        return TRUE;
++    }
++failed:
++    DPLAYX_ReleaseSemaphore();
+     return FALSE;
+-  }
+-
+-  DPLAYX_AcquireSemaphore();
+-
+-  /* Find an empty space in the list and insert the data */
+-  for( i=0; i < numSupportedLobbies; i++ )
+-  {
+-    if( lobbyData[ i ].dwAppID == 0 )
+-    {
+-      /* This process is now lobbied */
+-      TRACE( "Setting lobbyData[%u] for (0x%08lx,0x%08lx)\n",
+-              i, dwAppID, GetCurrentProcessId() );
+-
+-      lobbyData[ i ].dwAppID              = dwAppID;
+-      lobbyData[ i ].dwAppLaunchedFromID  = GetCurrentProcessId();
+-
+-      /* FIXME: Where is the best place for this? In interface or here? */
+-      lobbyData[ i ].hInformOnAppStart = 0;
+-      lobbyData[ i ].hInformOnAppDeath = 0;
+-      lobbyData[ i ].hInformOnSettingRead = 0;
+-
+-      DPLAYX_ReleaseSemaphore();
+-      return TRUE;
+-    }
+-  }
+-
+-  ERR( "No empty lobbies\n" );
+-
+-  DPLAYX_ReleaseSemaphore();
+-  return FALSE;
+-}
+-
+-void DPLAYX_ReleaseLobbyApplication(DWORD id)
+-{
+-    LPDPLAYX_LOBBYDATA data;
+-    if(!id) return;
++}
++void DPLAYX_ReleaseLobbyApplication(DWORD appid)
++{
++    DPLAYX_LOBBYDATA *data;
++    DWORD current = GetCurrentProcessId();
+     DPLAYX_AcquireSemaphore();
+-    if(DPLAYX_IsAppIdLobbied(id,&data)) {
+-        DPLAYX_PrivHeapFree(data->lpConn);
+-        DPLAYX_InitializeLobbyDataEntry(data);
+-    }
++    if (DPLAYX_IsAppIdLobbied(appid, &data) &&
++        (data->dwAppID == current || data->dwAppLaunchedFromID == current))
++        DPLAYX_DeleteChannel(data, data->dwAppID == current);
+     DPLAYX_ReleaseSemaphore();
+ }
+ 
+@@ -542,6 +842,16 @@
+     DPLAYX_GetThisLobbyHandles( NULL, &hInformOnDeath, NULL, TRUE );
+   }
+ 
++  DPLAYX_AcquireSemaphore();
++  for (unsigned i = 0; i < numSupportedLobbies; i++)
++      if (lobbyData[i].dwAppID && (lobbyData[i].dwAppID == GetCurrentProcessId() ||
++          lobbyData[i].dwAppLaunchedFromID == GetCurrentProcessId()))
++      {
++          if (lobbyData[i].dwAppID == GetCurrentProcessId()) DPLAYX_ChildDied(&lobbyData[i], 1);
++          else DPLAYX_DeleteChannel(&lobbyData[i], 0);
++      }
++  DPLAYX_ReleaseSemaphore();
++
+   /* DO CLEAN UP (LAST) */
+ 
+   /* Delete the semaphore */
+@@ -827,6 +1137,12 @@
+ 
+   DPLAYX_CopyConnStructA( lpData, lpDplData->lpConn );
+ 
++  if (lpDplData->dwAppID == GetCurrentProcessId() && !lpDplData->settings_read)
++  {
++      DPLMSG_SYSTEMMESSAGE message = {DPLSYS_CONNECTIONSETTINGSREAD, {0}};
++      if (SUCCEEDED(DPLAYX_Enqueue(lpDplData, 0, DPLMSG_SYSTEM, &message, sizeof(message))))
++          lpDplData->settings_read = TRUE;
++  }
+   DPLAYX_ReleaseSemaphore();
+ 
+   /* They have gotten the information - signal the event if required */
+@@ -881,6 +1197,12 @@
+ 
+   DPLAYX_CopyConnStructW( lpData, lpDplData->lpConn );
+ 
++  if (lpDplData->dwAppID == GetCurrentProcessId() && !lpDplData->settings_read)
++  {
++      DPLMSG_SYSTEMMESSAGE message = {DPLSYS_CONNECTIONSETTINGSREAD, {0}};
++      if (SUCCEEDED(DPLAYX_Enqueue(lpDplData, 0, DPLMSG_SYSTEM, &message, sizeof(message))))
++          lpDplData->settings_read = TRUE;
++  }
+   DPLAYX_ReleaseSemaphore();
+ 
+   /* They have gotten the information - signal the event if required */
+--- a/dlls/dplayx/dplayx_global.h
++++ b/dlls/dplayx/dplayx_global.h
+@@ -60,4 +60,9 @@
+ /* CiukiOS: failed launches and completed child lifetimes retire the reservation. */
+ void DPLAYX_ReleaseLobbyApplication(DWORD);
+ 
++HRESULT DPLAYX_SendLobbyMessage(DWORD, DWORD, const void *, DWORD);
++HRESULT DPLAYX_ReceiveLobbyMessage(DWORD, DWORD, DWORD *, void *, DWORD *);
++HRESULT DPLAYX_SetLobbyMessageEvent(DWORD, DWORD, HANDLE);
++void DPLAYX_LobbySystemMessage(DWORD, DWORD);
++
+ #endif /* __WINE_DPLAYX_GLOBAL */
+--- a/dlls/dplayx/dplobby.c
++++ b/dlls/dplayx/dplobby.c
+@@ -659,20 +659,14 @@
+         DWORD dwFlags, DWORD dwAppID, DWORD *lpdwMessageFlags, void *lpData,
+         DWORD *lpdwDataSize )
+ {
+-  IDirectPlayLobbyImpl *This = impl_from_IDirectPlayLobby3A( iface );
+-  FIXME(":stub %p %08lx %08lx %p %p %p\n", This, dwFlags, dwAppID, lpdwMessageFlags, lpData,
+-         lpdwDataSize );
+-  return DPERR_OUTOFMEMORY;
++    return DPLAYX_ReceiveLobbyMessage(dwFlags, dwAppID, lpdwMessageFlags, lpData, lpdwDataSize);
+ }
+ 
+ static HRESULT WINAPI IDirectPlayLobby3Impl_ReceiveLobbyMessage( IDirectPlayLobby3 *iface,
+         DWORD dwFlags, DWORD dwAppID, DWORD *lpdwMessageFlags, void *lpData,
+         DWORD *lpdwDataSize )
+ {
+-  IDirectPlayLobbyImpl *This = impl_from_IDirectPlayLobby3( iface );
+-  FIXME(":stub %p %08lx %08lx %p %p %p\n", This, dwFlags, dwAppID, lpdwMessageFlags, lpData,
+-         lpdwDataSize );
+-  return DPERR_OUTOFMEMORY;
++    return DPLAYX_ReceiveLobbyMessage(dwFlags, dwAppID, lpdwMessageFlags, lpData, lpdwDataSize);
+ }
+ 
+ typedef struct tagRunApplicationEnumStruct
+@@ -841,6 +835,8 @@
+ 
+   hr=DPERR_CANTCREATEPROCESS;
+   if (!(reserved=DPLAYX_CreateLobbyApplication(newProcessInfo.dwProcessId))) goto failed;
++  hr=DPLAYX_SetLobbyMessageEvent(0,newProcessInfo.dwProcessId,hReceiveEvent);
++  if (FAILED(hr)) goto failed;
+   hr=DPLAYX_SetConnectionSettingsA(0,newProcessInfo.dwProcessId,lpConn);
+   if (FAILED(hr)) goto failed;
+   hr=DPERR_CANTCREATEPROCESS;
+@@ -928,15 +924,13 @@
+ static HRESULT WINAPI IDirectPlayLobby3AImpl_SendLobbyMessage( IDirectPlayLobby3A *iface,
+         DWORD flags, DWORD appid, void *data, DWORD size )
+ {
+-  FIXME(":stub\n");
+-  return DPERR_OUTOFMEMORY;
++    return DPLAYX_SendLobbyMessage(flags, appid, data, size);
+ }
+ 
+ static HRESULT WINAPI IDirectPlayLobby3Impl_SendLobbyMessage( IDirectPlayLobby3 *iface,
+         DWORD flags, DWORD appid, void *data, DWORD size )
+ {
+-  FIXME(":stub\n");
+-  return DPERR_OUTOFMEMORY;
++    return DPLAYX_SendLobbyMessage(flags, appid, data, size);
+ }
+ 
+ /********************************************************************
+@@ -1013,15 +1007,13 @@
+ static HRESULT WINAPI IDirectPlayLobby3AImpl_SetLobbyMessageEvent( IDirectPlayLobby3A *iface,
+         DWORD flags, DWORD appid, HANDLE event )
+ {
+-  FIXME(":stub\n");
+-  return DPERR_OUTOFMEMORY;
++    return DPLAYX_SetLobbyMessageEvent(flags, appid, event);
+ }
+ 
+ static HRESULT WINAPI IDirectPlayLobby3Impl_SetLobbyMessageEvent( IDirectPlayLobby3 *iface,
+         DWORD flags, DWORD appid, HANDLE event )
+ {
+-  FIXME(":stub\n");
+-  return DPERR_OUTOFMEMORY;
++    return DPLAYX_SetLobbyMessageEvent(flags, appid, event);
+ }
+ 
+ static HRESULT WINAPI IDirectPlayLobby3Impl_CreateCompoundAddress( IDirectPlayLobby3 *iface,
+--- a/dlls/dplayx/dplayx_messages.c
++++ b/dlls/dplayx/dplayx_messages.c
+@@ -39,14 +39,16 @@
+ 
+ typedef struct tagMSGTHREADINFO
+ {
+-    HANDLE start,death,read,notify,process,abort;
++    HANDLE start,death,read,process,abort;
++    HMODULE module;
+     DWORD appid;
+ } MSGTHREADINFO;
+ 
+ static void DPL_MSG_Free(MSGTHREADINFO *info)
+ {
+-    HANDLE handles[]={info->start,info->death,info->read,info->notify,info->process,info->abort};
++    HANDLE handles[]={info->start,info->death,info->read,info->process,info->abort};
+     for(unsigned i=0;i<ARRAY_SIZE(handles);i++) if(handles[i]) CloseHandle(handles[i]);
++    if(info->module) FreeLibrary(info->module);
+     free(info);
+ }
+ static DWORD CALLBACK DPL_MSG_ThreadMain(void *context)
+@@ -54,17 +56,21 @@
+     MSGTHREADINFO *info=context;
+     HANDLE stages[]={info->start,info->read};
+     for(unsigned i=0;i<ARRAY_SIZE(stages);i++) {
+-        HANDLE wait[]={info->abort,info->process,stages[i]};
+-        if(WaitForMultipleObjects(3,wait,FALSE,INFINITE)!=WAIT_OBJECT_0+2) goto done;
+-        if(info->notify) SetEvent(info->notify);
++        HANDLE wait[]={info->abort,info->process,info->death,stages[i]};
++        if(WaitForMultipleObjects(4,wait,FALSE,INFINITE)!=WAIT_OBJECT_0+3) goto done;
++        if(i == 1) DPLAYX_LobbySystemMessage(info->appid,DPLSYS_CONNECTIONSETTINGSREAD);
+     }
+-    HANDLE wait[]={info->abort,info->process};
+-    WaitForMultipleObjects(2,wait,FALSE,INFINITE);
+-    if(info->notify) SetEvent(info->notify);
++    HANDLE wait[]={info->abort,info->process,info->death};
++    WaitForMultipleObjects(3,wait,FALSE,INFINITE);
++    DPLAYX_LobbySystemMessage(info->appid,DPLSYS_APPTERMINATED);
+ done:
+-    DPLAYX_ReleaseLobbyApplication(info->appid);
++    if (WaitForSingleObject(info->abort,0) == WAIT_OBJECT_0)
++        DPLAYX_ReleaseLobbyApplication(info->appid);
++    else DPLAYX_LobbySystemMessage(info->appid,DPLSYS_APPTERMINATED);
++    HMODULE module=info->module;
++    info->module=NULL;
+     DPL_MSG_Free(info);
+-    return 0;
++    FreeLibraryAndExitThread(module,0);
+ }
+ DWORD CreateLobbyMessageReceptionThread(HANDLE notify,HANDLE start,HANDLE death,HANDLE read,
+                                         HANDLE process,HANDLE abort,DWORD appid)
+@@ -73,7 +79,8 @@
+     HANDLE thread; DWORD id=0;
+     if(!info) return 0;
+     HANDLE self=GetCurrentProcess();
+-    if((notify && !DuplicateHandle(self,notify,self,&info->notify,0,FALSE,DUPLICATE_SAME_ACCESS)) ||
++    (void)notify; /* event ownership belongs to DPLAYX_SetLobbyMessageEvent */
++    if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,(const WCHAR *)DPL_MSG_ThreadMain,&info->module) ||
+        !DuplicateHandle(self,process,self,&info->process,0,FALSE,DUPLICATE_SAME_ACCESS) ||
+        !DuplicateHandle(self,abort,self,&info->abort,0,FALSE,DUPLICATE_SAME_ACCESS)) goto failed;
+     info->start=start;info->death=death;info->read=read;info->appid=appid;

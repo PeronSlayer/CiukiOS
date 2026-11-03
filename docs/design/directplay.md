@@ -150,3 +150,69 @@ machine is supported by this profile; additional concurrent hosts on the same
 machine are not advertised. The inherited lobby SendLobbyMessage and
 ReceiveLobbyMessage channel remains unqualified; event lifetime checks alone
 are not evidence for that channel.
+
+## fx-beta-dplay implementation contract
+
+[Microsoft's period Lobby interface description](https://patents.google.com/patent/US6463078B1/en#description)
+specifies queued messages, application ID zero in the child, the ID returned
+by RunApplication in the parent, a non-consuming size query, and notification
+events. The [pinned Lobby header](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/include/dplobby.h)
+also defines `DPLMSG_STANDARD`; application messages carry zero flags and
+system messages carry `DPLMSG_SYSTEM`. Receive and event-registration flags
+are reserved and must be zero. A/W methods transport the same opaque bytes.
+
+Implement two bounded copied FIFOs per reserved parent/child pair, serialized
+by the existing cross-process semaphore. Message links use shared-area
+offsets, never process-private pointers. Limit application messages to 4096
+bytes and 16 queued messages per direction; reserve two further queue entries
+for lifecycle messages. Exhaustion must refuse the whole send without changing
+the queue. Preserve the connection-settings handoff. Each endpoint owns a
+handle to the actual peer process object, plus duplicated notification events;
+remote cleanup uses that process handle rather than reopening its PID.
+Only the reserved parent or child may address a channel. Death/disconnect
+drains copied payloads and closes local/remote owned handles; a parent may
+receive the queued termination notification before its reservation is retired.
+
+The [MC-DPL4CS transport](https://learn.microsoft.com/en-us/openspecs/windows_protocols/mc-dpl4cs/e61a374b-be48-42a1-9fd4-c7a6efbd8b4b)
+and [overview](https://learn.microsoft.com/en-us/openspecs/windows_protocols/mc-dpl4cs/bf75488a-d4a6-4aa1-9292-e1b8a994b597)
+do not specify the missing Windows IPX framing. Keep the CiukiOS IPX profile
+explicitly unqualified until independent reference captures exist. Do not
+invent packet fixtures or infer Microsoft's reliable framing from SPX.
+DLL deployment remains conditional on exact-hash H0/H1 evidence; neither a
+host callback fake nor a sandbox-preflight skip qualifies a PE.
+
+The notification worker acquires an existing CiukiOS
+[GetModuleHandleExW](https://learn.microsoft.com/en-us/windows/win32/api/libloaderapi/nf-libloaderapi-getmodulehandleexw)
+reference by its code address and releases it through
+[FreeLibraryAndExitThread](https://learn.microsoft.com/en-us/windows/win32/api/libloaderapi/nf-libloaderapi-freelibraryandexitthread).
+This prevents DLL unload underneath a running worker; these are existing
+internal dependencies of the CiukiOS core, not a claim about Windows 98's
+export surface. [DuplicateHandle](https://learn.microsoft.com/en-us/windows/win32/api/handleapi/nf-handleapi-duplicatehandle)
+uses the process context that owns each handle. Only SYNCHRONIZE and
+PROCESS_DUP_HANDLE are requested for the channel's peer process references.
+Validate a local event duplicate before duplicating that copy into the peer;
+never reuse a caller's handle after acquiring the owned copy.
+
+## fx-beta-dplay H1 qualification (2026-11-03)
+
+The lead's host ran the confined i386 H1 adapter (it starts there; the
+implementer's sandbox killed it with SIGSYS). The exact-hash PEs
+`dplay.dll` `c68e4860…`, `dplayx.dll` `a0770312…` and `dpwsockx.dll`
+`0883cf48…` loaded through the production loader with every DllMain attach
+returning TRUE and every attached module detached; `wine_upper.py
+record-evidence` then qualified them and they join the staged builtin store
+(the qualified `dplayx.dll` replaces the census placeholder). OLEDLG and
+WININET stay pending. Upstream Wine's
+[`DPLAYX_DestructData`](https://gitlab.winehq.org/wine/wine/-/blob/wine-10.0/dlls/dplayx/dplayx_global.c)
+returns FALSE from `DLL_PROCESS_DETACH`; the
+[DllMain contract](https://learn.microsoft.com/en-us/windows/win32/dlls/dllmain)
+ignores that value, so the qualification rule checks attach results only.
+The w32-upper-dlls fixture gains one pure census entry per DLL (no registry,
+process or network service): the DPLAY `DirectPlayCreate` forwarder resolves
+to DPLAYX's export and refuses aggregation; DPLAYX creates and releases a
+`DirectPlayLobby` object and refuses non-zero reserved data; DPWSOCKX
+`SPInit` refuses a provider GUID other than TCP/IP or IPX before it fills the
+callback table or starts Winsock (pinned
+[dpwsockx_main.c](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/dpwsockx/dpwsockx_main.c)).
+This qualifies DLL loading and initialization only, not DirectPlay sessions,
+the guest lobby channel or Windows IPX interoperability.

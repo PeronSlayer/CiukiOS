@@ -87,11 +87,11 @@ No normal build downloads these inputs or falls back to an unpinned version.
 `make build-full` runs `make upper` between the apps and the image
 (`kernel -> apps -> upper -> image`). The step is
 `python3 scripts/win32/wine_upper.py cached-build`; `make apps` does not
-depend on it. It keeps the sixteen reused Wine 10.0 PEs (the qualified entries
-of `config/wine-upper.json`) in `build/win32/upper/pe`, which `make clean`
-leaves alone, and `scripts/build_image.py` stages them in the builtin store
-(they replace the census placeholders of comctl32, comdlg32, ole32 and
-shell32).
+depend on it. It keeps the reused Wine 10.0 PEs in `build/win32/upper/pe`,
+which `make clean` leaves alone, and `scripts/build_image.py` stages the
+nineteen qualified entries of `config/wine-upper.json` in the builtin store
+(they replace the census placeholders of comctl32, comdlg32, ole32, shell32
+and dplayx). OLEDLG and WININET are built but stay pending qualification.
 
 - The PEs are rebuilt (allow about 1–6 minutes, `scripts/win32/build-wine-dlls.sh
   --upper-build`) only when the cache key changes: the SHA-256 of the pinned

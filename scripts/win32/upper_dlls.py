@@ -569,7 +569,8 @@ def reject_unqualified_wine(folder, store):
     reused = [record for record in store['dlls'] if record.get('wine_reused') is True]
     if not reused:
         return
-    built = json.loads(UPPER_RECORD.read_text())['dlls'] if UPPER_RECORD.is_file() else {}
+    qualification = json.loads(UPPER_RECORD.read_text()) if UPPER_RECORD.is_file() else {}
+    built = qualification.get('dlls', {})
     for record in reused:
         name = record['name'].lower()
         entry = built.get(name)
@@ -580,8 +581,57 @@ def reject_unqualified_wine(folder, store):
         if (record.get('sha256') != entry['sha256'] or actual != entry['sha256']
                 or record.get('base') != entry['base'] or record.get('license') != entry['license']):
             raise ValueError('mismatched reused Wine PE: ' + record['name'])
-        if entry['qualified'] is not True:
+        from scripts.win32.wine_upper import qualified_by_evidence
+        if entry['qualified'] is not True or not qualified_by_evidence(qualification, name):
             raise ValueError('unqualified reused Wine PE: ' + record['name'])
+
+
+def verify_directplay_image(image, record=None):
+    """Read the actual FAT32 image. All three exact-hash qualified PEs,
+    their JSON records and BUILTIN.BIN must agree; placeholders fail closed.
+    Read only: no image creation, mount, extraction directory or guest run.
+    """
+    import struct
+    from scripts.win32 import wine_upper
+    record = record or json.loads(UPPER_RECORD.read_text())
+    image = Path(image)
+    with image.open('rb') as stream:
+        mbr = stream.read(512)
+    if len(mbr) != 512 or mbr[510:] != b'\x55\xaa':
+        raise ValueError('DirectPlay readback: invalid MBR')
+    parts = [struct.unpack_from('<II', mbr, 446 + 16 * i + 8) for i in range(4)
+             if mbr[446 + 16 * i + 4] in (0x0b, 0x0c)]
+    if len(parts) != 1 or not parts[0][0] or not parts[0][1] or (sum(parts[0]) * 512 > image.stat().st_size):
+        raise ValueError('DirectPlay readback: one bounded FAT32 partition required')
+    def read(name):
+        return subprocess.check_output(['mtype', '-i', str(image) + '@@' + str(parts[0][0] * 512),
+                                        '::/System/Win32/' + name])
+    store = json.loads(read('builtin-store.json'))
+    rows = store['dlls']
+    names = [row['name'].lower() for row in rows]
+    if len(names) != len(set(names)):
+        raise ValueError('DirectPlay readback: duplicate builtin')
+    binary = struct.pack('<II', 1, len(rows))
+    for row in rows:
+        binary += struct.pack('<64s65s3xII4H', row['name'].encode(), row['sha256'].encode(),
+                              row['base'], row['size'], *row['version'])
+    if read('BUILTIN.BIN') != binary:
+        raise ValueError('DirectPlay readback: binary manifest mismatch')
+    result = {}
+    for name in ('dplay.dll', 'dplayx.dll', 'dpwsockx.dll'):
+        row = next((r for r in rows if r['name'].lower() == name), None)
+        entry = record['dlls'].get(name)
+        if not entry or not wine_upper.qualified_by_evidence(record, name):
+            raise ValueError('DirectPlay readback: unqualified PE: ' + name)
+        if (not row or row.get('wine_reused') is not True or row.get('path') != name
+                or row['sha256'] != entry['sha256'] or row['base'] != entry['base']
+                or row['size'] != entry['size_of_image']):
+            raise ValueError('DirectPlay readback: placeholder or mismatched PE: ' + name)
+        actual = hashlib.sha256(read(name)).hexdigest()
+        if actual != entry['sha256']:
+            raise ValueError('DirectPlay readback: changed payload: ' + name)
+        result[name] = actual
+    return result
 
 
 def main():
@@ -589,6 +639,8 @@ def main():
     commands = parser.add_subparsers(dest='command', required=True)
     sub = commands.add_parser('build-builtins')
     sub.add_argument('output', type=Path)
+    sub = commands.add_parser('verify-directplay-image')
+    sub.add_argument('image', type=Path)
     for name in ('audit', 'source-audit'):
         sub = commands.add_parser(name)
         sub.add_argument('directory', type=Path)
@@ -598,6 +650,8 @@ def main():
         print(json.dumps({r['name']: r['sha256'] for r in build(args.output)}, indent=2))
     elif args.command == 'source-audit':
         dump(args.output, source_audit(args.directory))
+    elif args.command == 'verify-directplay-image':
+        print(json.dumps(verify_directplay_image(args.image), indent=2, sort_keys=True))
     else:
         evidence = audit_images(args.directory)
         dump(args.output, evidence)

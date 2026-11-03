@@ -48,11 +48,15 @@ class Base(unittest.TestCase):
         source_dir = self.root / 'tests/win32/lan'; source_dir.mkdir(parents=True)
         for name in ('build.py', 'common.h', 'ipx.c', 'directplay.c'):
             (source_dir / name).write_bytes((ROOT / 'tests/win32/lan' / name).read_bytes())
+        helper = self.root / 'scripts/win32/lobby_fixture.py'
+        helper.parent.mkdir(parents=True)
+        helper.write_bytes((ROOT / 'scripts/win32/lobby_fixture.py').read_bytes())
         rows = {}
         for name in live.PE_NAMES:
             data = b'MZ' + bytes(range(64))
             (directory / name).write_bytes(data)
             sources = ['tests/win32/lan/' + p for p in ('build.py', 'common.h', name[5:-4] + '.c')]
+            sources.append('scripts/win32/lobby_fixture.py')
             rows[name] = {'sha256': hashlib.sha256(data).hexdigest(), 'bytes': len(data), 'imports': {},
                           'sources': {p: hashlib.sha256((self.root / p).read_bytes()).hexdigest() for p in sources}}
         (directory / 'build.json').write_text(json.dumps(rows))

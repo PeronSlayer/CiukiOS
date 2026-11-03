@@ -50,7 +50,7 @@ PATCHES = ('0001-in-process-rpc-only.patch', '0002-disable-rpcss-activation.patc
            '0010-msvcrt-sbcs-code-page.patch',
            '0011-directplay-lan.patch', '0012-directplay-lobby.patch',
            '0013-directplay-enumeration.patch', '0014-directplay-ipx.patch', '0015-directplay-lobby-lifetime.patch', '0016-wininet-no-tls.patch',
-           '0017-comdlg32-mru-multiselect.patch')
+           '0017-comdlg32-mru-multiselect.patch', '0018-directplay-lobby-messages.patch')
 CFLAGS = '-O2 -g0 -march=pentiumpro -mno-sse -mno-sse2 -mno-mmx -fno-ident'
 LDFLAGS = '--no-default-config -Wl,-timestamp:0'
 # Fixed CiukiOS builtin-region bases, packed in MODULES order with 64 KiB
@@ -258,12 +258,10 @@ NOT_REUSED = {'imm32.dll': 'fx-beta-imm: the authored IMM32 facade forwards boun
               'system-call exports unavailable in CiukiOS.'}
 # Build candidates stay out of the image until the lead can execute their
 # DllMains and qualify the runtime paths. H0 binding is insufficient.
-PENDING_QUALIFICATION = {
-    name + '.dll': 'f6-26: H0 binds; H1 execution is blocked by sandbox SIGSYS; '
-                   'DirectPlay end-to-end and Windows 98 interoperability gates remain'
-    for name in ('dplayx', 'dplay', 'dpwsockx')}
-PENDING_QUALIFICATION.update({name + '.dll': 'fx-hlutils: import closure and H0/H1 qualification required'
-                              for name in ('oledlg', 'wininet')})
+# fx-beta-dplay: DPLAYX, DPLAY and DPWSOCKX left this list on the lead's
+# exact-hash H1 run (2026-11-03); record-evidence qualifies them.
+PENDING_QUALIFICATION = {name + '.dll': 'fx-hlutils: import closure and H0/H1 qualification required'
+                         for name in ('oledlg', 'wininet')}
 # Reused PEs that join the image's builtin store once their recorded host
 # evidence passes (record 'load': H0 binding and H1 DllMain attach/detach on
 # the PE with this exact hash; qualified_by_evidence). f5-20D (the cached
@@ -936,6 +934,8 @@ def record_evidence(output):
         for dll, digest in evidence[key]['pe_sha256'].items():
             if data['dlls'][dll]['sha256'] != digest:
                 raise ValueError(f'{name} ran on another {dll}')
+    # The reviewed candidate list is part of the policy this step applies.
+    data['pending_qualification'] = PENDING_QUALIFICATION
     data['load'] = {**evidence, 'adapter': 'H0: native production-loader model, DllMain observed. '
                     'H1: i386 Linux adapter, production loader and core PEs, every DllMain executed; '
                     'PE ntdll with the H1 transport (identity, w32srv atoms, console), seccomp-confined.'}

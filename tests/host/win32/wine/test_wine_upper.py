@@ -348,9 +348,15 @@ class StagingTests(unittest.TestCase):
             self.assertEqual(rows[0]['base'], RECORD['dlls']['comctl32.dll']['base'])
             self.assertEqual(rows[0]['replaces_census_placeholder_sha256'], placeholder['sha256'])
 
-    def test_directplay_candidates_are_not_staged_without_h1(self):
-        self.assertEqual(set(wu.PENDING_QUALIFICATION), {'dplay.dll', 'dplayx.dll', 'dpwsockx.dll',
-                                                       'oledlg.dll', 'wininet.dll'})
+    def test_directplay_qualified_on_exact_hash_h1_others_stay_pending(self):
+        # fx-beta-dplay: the trio left the pending list on the lead's
+        # exact-hash H1 run; OLEDLG and WININET keep their own gate.
+        for name in ('dplay.dll', 'dplayx.dll', 'dpwsockx.dll'):
+            self.assertIn(name, wu.QUALIFIED)
+            self.assertTrue(RECORD['dlls'][name]['qualified'], name)
+            self.assertTrue(wu.qualified_by_evidence(RECORD, name), name)
+            self.assertEqual(RECORD['load']['h1']['pe_sha256'][name], RECORD['dlls'][name]['sha256'])
+        self.assertEqual(set(wu.PENDING_QUALIFICATION), {'oledlg.dll', 'wininet.dll'})
         self.assertEqual(RECORD['pending_qualification'], wu.PENDING_QUALIFICATION)
         for name in wu.PENDING_QUALIFICATION:
             self.assertIn(name, RECORD['dlls'])
