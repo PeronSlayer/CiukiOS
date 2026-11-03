@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import tarfile
 import tempfile
@@ -218,6 +219,18 @@ class ImagePayloadTests(unittest.TestCase):
         self.assertEqual(manifest["kernel_sha256"], clock_record["kernel_sha256"])
         self.assertEqual(image.IMAGE_BYTES, 512 * 1024 * 1024)
         self.assertEqual(image.PART_LBA, 2048)
+
+    def test_base_dos_layout_defaults_remain_128_mib(self):
+        self.assertEqual((dos.SECTORS, dos.SPC, dos.RESERVED, dos.FAT_SECTORS, dos.ROOT_SECTORS, dos.DATA_LBA),
+                         (262144, 8, 73, 128, 32, 361))
+        boot = bytearray(512); boot[:3] = b"\xeb\x3c\x90"
+        struct.pack_into("<HBHBHHBHHHII", boot, 11, 512, 8, 73, 2, 512, 0, 0xf8, 128, 63, 16, 0, 262144)
+        boot[510:] = b"\x55\xaa"
+        fixture = self.work / "base-layout.img"
+        dos.write_fat16(fixture, bytes(boot), b"fixture loader", {"/BASE.TXT": b"Base recipe fixture\n"})
+        self.assertEqual(fixture.stat().st_size, 128 * 1024**2)
+        # Golden bytes from the pre-fx-relbeta2 recipe, including its zero tail.
+        self.assertEqual(dos.digest(fixture), "6cd94677b1d97fd331236563068d26960fc7ed407917ac37198a6f5b0c6a01b0")
 
     @unittest.skipUnless(all(shutil.which(t) for t in ("mkfs.fat", "mmd", "mcopy", "mdir", "mrd")),
                          "requires mtools and mkfs.fat")

@@ -32,6 +32,7 @@ import ciuki_version
 import build_cd
 import build_dos_image
 import build_games_disk
+import build_games_edition
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -283,7 +284,7 @@ def clean(value: object) -> bool:
     return value is False or (type(value) is int and value == 0)
 
 
-def inputs(root: Path, version: str, approved_sha: str) -> dict:
+def inputs(root: Path, version: str, approved_sha: str, approved_games_sha: str | None = None) -> dict:
     try:
         identity_info = ciuki_version.identity(version)
     except ValueError as error:
@@ -295,6 +296,11 @@ def inputs(root: Path, version: str, approved_sha: str) -> dict:
             and isinstance(policy.get("approval_record"), str) and policy["approval_record"].strip(),
             "explicit owner approval record required")
     require(policy.get("approved_image_sha256") == approved_sha, "policy approval SHA-256 mismatch")
+    games_sha = policy.get("approved_games_image_sha256")
+    require(isinstance(games_sha, str) and SHA256.fullmatch(games_sha),
+            "explicit games-edition SHA-256 approval required")
+    require(approved_games_sha is None or approved_games_sha == games_sha,
+            "games-edition approval SHA-256 mismatch")
     directory = root / "build/f0"
     image, iso = directory / "ciukios.img", directory / "ciukios-setup.iso"
     disk_path, cd_path = directory / "build-manifest.json", directory / "cd-manifest.json"
@@ -319,6 +325,20 @@ def inputs(root: Path, version: str, approved_sha: str) -> dict:
             "release version differs from built source")
     verify_file(image, {"sha256": approved_sha, "size": image.stat().st_size})
     verify_file(iso, {"sha256": cd["iso"]["sha256"], "size": cd["iso"]["bytes"]})
+    games_image = root / "build/games-edition/ciukios.img"
+    games_manifest = games_image.parent / "build-manifest.json"
+    games_disk = json.loads(games_manifest.read_text())
+    require(games_disk.get("schema_version") == 1, "unsupported games manifest schema")
+    require(games_disk.get("git_revision") == commit, "games/base source commit mismatch")
+    require(clean(games_disk.get("git_dirty")), "dirty or unknown games build source")
+    require(games_disk.get("version") == version and games_disk.get("version_full") == full,
+            "games/base version or build metadata mismatch")
+    require(games_disk.get("image_sha256") == games_sha, "games manifest image approval mismatch")
+    require(games_disk.get("edition") == "games" and
+            games_disk.get("base_image_sha256") == approved_sha, "games/base image binding mismatch")
+    require(games_image.stat().st_size >= image.stat().st_size and
+            games_image.stat().st_size % 512 == 0, "games disk size/alignment")
+    verify_file(games_image, {"sha256": games_sha, "size": games_image.stat().st_size})
     config = git_json(root, commit, "config/cd-components.json")
     changelog = git_bytes(root, commit, "CHANGELOG.md").decode()
     section = changelog_section(changelog, version)
@@ -330,7 +350,8 @@ def inputs(root: Path, version: str, approved_sha: str) -> dict:
             "disk_manifest": disk_path, "cd_manifest": cd_path, "commit": commit,
             "version": version, "sha256": approved_sha, "config": config,
             "policy": policy, "changelog": section, "channel": channel,
-            "channel_notes": channel_notes}
+            "channel_notes": channel_notes, "games_image": games_image, "games_disk": games_disk,
+            "games_manifest": games_manifest, "games_sha256": games_sha}
 
 
 def changelog_section(changelog: str, version: str) -> str:
@@ -417,7 +438,78 @@ def audit_inputs(info: dict, scratch: Path) -> tuple[Path, list[Path], list[Path
     for row in disk["payloads"]:
         if row["path"].casefold().startswith("/system/licenses/"):
             require(row["sha256"] in notice_hashes, f"missing installed notice: {row['path']}")
+    games_notices = audit_games(info, scratch, free, notice_hashes)
+    info["games_notices"] = games_notices
     return tree, sources, notices
+
+
+def audit_games(info: dict, scratch: Path, free: set[str], base_notices: set[str]) -> list[Path]:
+    """Audit variant bytes against the catalogue at the approved source commit."""
+    root, commit = info["root"], info["commit"]
+    catalogue = git_json(root, commit, build_games_edition.CATALOG)
+    pins = git_json(root, commit, build_games_edition.PINS)
+    titles = build_games_edition.validate_catalogue(catalogue, pins)
+    disk = info["games_disk"]
+    expected = records(disk["payloads"])
+    base = records(info["disk"]["payloads"])
+    replaced = {"system/dos/unified.img", "system/dos/unified.sha"}
+    require(all(name in expected and all(expected[name][k] == row[k] for k in ("sha256", "size"))
+                for name, row in base.items() if name not in replaced), "games edition changes a base payload")
+    free = free | {r["sha256"] for t, _ in titles for r in t["installed"]["files"]}
+    title_notices = {t["id"]: build_games_edition.notice_pins(t, p,
+                     lambda name: git_json(root, commit, name)) for t, p in titles}
+    free |= {r["sha256"] for rows in title_notices.values() for r in rows}
+    audit = PayloadAudit(root, info["policy"].get("private_roots", []), free)
+    audit.fat(info["games_image"], scratch, disk["payloads"])
+    metadata = disk.get("games_edition", {})
+    require(metadata.get("catalogue_sha256") == hashlib.sha256(git_bytes(root, commit, build_games_edition.CATALOG)).hexdigest(),
+            "games catalogue differs from source commit")
+    nested = scratch / "games-dos.img"
+    command("mcopy", "-i", fat_volume(info["games_image"]), "::/system/dos/UNIFIED.IMG", str(nested), root=root)
+    installed = audit.fat(nested, scratch)
+    original = scratch / "base-dos.img"
+    command("mcopy", "-i", fat_volume(info["image"]), "::/system/dos/UNIFIED.IMG", str(original), root=root)
+    original_rows = audit.fat(original, scratch)
+    require(all(name in installed and all(installed[name][k] == row[k] for k in ("size", "sha256"))
+                for name, row in original_rows.items()), "games edition changes a base DOS payload")
+    sidecar = scratch / "games-dos.sha"
+    command("mcopy", "-i", fat_volume(info["games_image"]), "::/system/dos/UNIFIED.SHA", str(sidecar), root=root)
+    require(sidecar.read_bytes() == (digest(nested) + "\n").encode(), "games DOS sidecar mismatch")
+    for title, _ in titles:
+        for row in title["installed"]["files"]:
+            name = build_games_edition.install_path(title, row["path"]).casefold().lstrip("/")
+            require(name in installed and all(installed[name][k] == row[k] for k in ("sha256", "size")),
+                    f"games edition installed pin mismatch: {title['id']}/{row['path']}")
+        link = f"windows/start menu/programs/games/{title['target']}.lnk".casefold()
+        data = build_games_edition.shortcut(title)
+        require(link in expected and expected[link]["sha256"] == hashlib.sha256(data).hexdigest() and
+                expected[link]["size"] == len(data), f"missing Games menu/registration: {title['id']}")
+    documents = disk.get("games_edition", {}).get("notices", [])
+    require(documents and {r["title"] for r in documents} == {t["id"] for t, _ in titles},
+            "missing games-edition title notices")
+    folder = scratch / "games-notices"
+    folder.mkdir()
+    notices = []
+    volume = fat_volume(info["games_image"])
+    for title, pin in titles:
+        rows = [r for r in documents if r["title"] == title["id"]]
+        required = title_notices[title["id"]]
+        require({r["sha256"] for r in rows} >= {r["sha256"] for r in required},
+                f"missing pinned game terms: {title['id']}")
+        for row in rows:
+            name = safe_name(row["path"])
+            require(name.startswith(f"system/licenses/games/{title['id']}/"), "game notice outside title licenses")
+            target = folder / name.removeprefix("system/licenses/")
+            require(not target.exists() and not target.is_symlink(), "duplicate game notice path")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            command("mcopy", "-i", volume, "::/" + name, str(target), root=root)
+            verify_file(target, row)
+            notices.append(target)
+    hashes = base_notices | {digest(p) for p in notices}
+    for row in disk["payloads"]:
+        if row["path"].casefold().startswith("/system/licenses/"):
+            require(row["sha256"] in hashes, f"missing games installed notice: {row['path']}")
+    return notices
 
 
 def release_tags(root: Path, version: str, remote: bool) -> list[str]:
@@ -430,10 +522,18 @@ def release_tags(root: Path, version: str, remote: bool) -> list[str]:
 
 
 def artifacts(info: dict) -> list[str]:
+    return [name for group in edition_artifacts(info).values() for name in group] + [
+        "RELEASE-NOTES.md", "SHA256SUMS"]
+
+
+def edition_artifacts(info: dict) -> dict[str, list[str]]:
     stem = "ciukios-" + info["version"]
-    return [stem + suffix for suffix in ("-disk.zip", "-setup.iso", "-qemu.zip", "-vm.ova",
-                                        "-vmware.zip", "-virtualbox.zip", "-sources.zip", "-notices.zip")] + [
-        "build-manifest.json", "cd-manifest.json", "RELEASE-NOTES.md", "SHA256SUMS"]
+    media = {"base": ["disk.zip", "setup.iso", "build-manifest.json", "cd-manifest.json"],
+             "games": ["disk.zip", "build-manifest.json"],
+             "vm": ["qemu.zip", "vmware.zip", "virtualbox.zip", "appliance.ova"]}
+    return {edition: [stem + "-" + edition + "-" + name for name in names +
+                     ["sources.zip", "notices.zip", "NOTES.md", "SHA256SUMS"]]
+            for edition, names in media.items()}
 
 
 def conversion_commands(image: Path, directory: Path) -> list[list[str]]:
@@ -651,11 +751,16 @@ and VirtualBox/VMware runtime qualification must be recorded separately.
 def notes(info: dict) -> str:
     return (f"# {info['title']}\n\nSource commit: `{info['commit']}`\n\n"
             f"Approved disk SHA-256: `{info['sha256']}`\n\n"
+            f"Approved Games disk SHA-256: `{info['games_sha256']}`\n\n"
             f"Owner approval: {info['policy']['approval_record']}\n\n"
             + ("This is a pre-release (" + info["channel"] + " channel): expect rough edges; see the known issues below.\n\n"
              if ciuki_version.identity(info["version"])["prerelease_number"] is not None else "")
             + (info["channel_notes"].rstrip() + "\n\n" if info.get("channel_notes") else "")
             + "## Try this release\n\n"
+            "Three GitHub releases share this version: Base (five bundled DOS titles and Setup CD), "
+            "Games (twenty calibrated DOS titles), and VM (Base only). Each group includes "
+            "sources, notices, notes and its own SHA256SUMS. The -games and -vm tag suffixes "
+            "label editions of the same SemVer identity.\n\n"
             "Verify SHA256SUMS before use. Extract the disk ZIP for Rufus (DD mode), "
             "balenaEtcher or dd; writing it erases the destination disk. "
             "The Setup ISO is an El Torito hard-disk-emulation CD, not a hybrid USB image; "
@@ -665,44 +770,98 @@ def notes(info: dict) -> str:
             "## Hardware scope\n\n" + DISK_README + "\n## Changelog\n\n" + info["changelog"] + "\n")
 
 
+def edition_notes(info: dict, edition: str) -> str:
+    text = {"base": "Base edition: the canonical disk and Setup CD, with the five bundled DOS titles.",
+            "games": "Games edition: the twenty pinned original DOS installations with their calibrated sound settings.",
+            "vm": "VM packages: QEMU, VMware, VirtualBox and OVA of the Base edition only."}[edition]
+    return text + "\n\n" + notes(dict(info, **release_identities(info)[edition]))
+
+
 def package(info: dict, directory: Path, scratch: Path, sources: list[Path], notices: list[Path]) -> None:
     version, root = info["version"], info["root"]
     stem = "ciukios-" + version
     convert_disks(info["image"], scratch, root)
-    zip_bundle(directory / (stem + "-disk.zip"), [(info["image"], "ciukios.img")], {"README.txt": DISK_README})
-    shutil.copyfile(info["iso"], directory / (stem + "-setup.iso"))
-    shell, cmd = qemu_launchers()
-    zip_bundle(directory / (stem + "-qemu.zip"), [(scratch / "ciukios.qcow2", "ciukios.qcow2")],
-               {"run-qemu.sh": shell, "run-qemu.cmd": cmd, "README.txt": VM_README})
-    make_ova(scratch, directory / (stem + "-vm.ova"), info["image"].stat().st_size, version)
-    zip_bundle(directory / (stem + "-vmware.zip"), [(scratch / "ciukios.vmdk", "ciukios.vmdk")],
-               {"ciukios.vmx": vmx(), "README.txt": VM_README})
-    shell_vbox, cmd_vbox = vbox_scripts()
-    zip_bundle(directory / (stem + "-virtualbox.zip"), [(scratch / "ciukios.vdi", "ciukios.vdi")],
-               {"create-vm.sh": shell_vbox, "create-vm.cmd": cmd_vbox, "README.txt": VBOX_README})
-    zip_bundle(directory / (stem + "-sources.zip"), [(p, "SOURCES/" + p.name) for p in sources])
-    zip_bundle(directory / (stem + "-notices.zip"), [(p, "LICENSES/" + p.name) for p in notices])
-    shutil.copyfile(info["disk_manifest"], directory / "build-manifest.json")
-    shutil.copyfile(info["cd_manifest"], directory / "cd-manifest.json")
-    require(json.loads((directory / "build-manifest.json").read_text()) == info["disk"]
-            and json.loads((directory / "cd-manifest.json").read_text()) == info["cd"],
-            "input manifests changed during packaging")
+    groups = edition_artifacts(info)
+    for edition in groups:
+        prefix = stem + "-" + edition + "-"
+        if edition in ("base", "games"):
+            image = info["games_image"] if edition == "games" else info["image"]
+            zip_bundle(directory / (prefix + "disk.zip"), [(image, "ciukios.img")], {"README.txt": DISK_README})
+            manifest = info["games_manifest"] if edition == "games" else info["disk_manifest"]
+            shutil.copyfile(manifest, directory / (prefix + "build-manifest.json"))
+            require(json.loads(manifest.read_text()) == info["games_disk" if edition == "games" else "disk"],
+                    "input manifest changed during packaging")
+        if edition == "base":
+            shutil.copyfile(info["iso"], directory / (prefix + "setup.iso"))
+            shutil.copyfile(info["cd_manifest"], directory / (prefix + "cd-manifest.json"))
+            require(json.loads(info["cd_manifest"].read_text()) == info["cd"], "CD manifest changed during packaging")
+        if edition == "vm":
+            shell, cmd = qemu_launchers()
+            zip_bundle(directory / (prefix + "qemu.zip"), [(scratch / "ciukios.qcow2", "ciukios.qcow2")],
+                       {"run-qemu.sh": shell, "run-qemu.cmd": cmd, "README.txt": VM_README})
+            make_ova(scratch, directory / (prefix + "appliance.ova"), info["image"].stat().st_size, version)
+            zip_bundle(directory / (prefix + "vmware.zip"), [(scratch / "ciukios.vmdk", "ciukios.vmdk")],
+                       {"ciukios.vmx": vmx(), "README.txt": VM_README})
+            shell_vbox, cmd_vbox = vbox_scripts()
+            zip_bundle(directory / (prefix + "virtualbox.zip"), [(scratch / "ciukios.vdi", "ciukios.vdi")],
+                       {"create-vm.sh": shell_vbox, "create-vm.cmd": cmd_vbox, "README.txt": VBOX_README})
+        zip_bundle(directory / (prefix + "sources.zip"), [(p, "SOURCES/" + p.name) for p in sources])
+        documents = [(p, "LICENSES/" + p.name) for p in notices]
+        if edition == "games":
+            documents += [(p, "LICENSES/" + p.relative_to(scratch / "games-notices").as_posix())
+                          for p in info["games_notices"]]
+        require(len({name for _, name in documents}) == len(documents), "duplicate notice archive path")
+        zip_bundle(directory / (prefix + "notices.zip"), documents)
+        (directory / (prefix + "NOTES.md")).write_text(edition_notes(info, edition), encoding="utf-8")
+        sums = "".join(f"{digest(directory / name)}  {name}\n" for name in groups[edition]
+                       if not name.endswith("-SHA256SUMS"))
+        (directory / (prefix + "SHA256SUMS")).write_text(sums, encoding="ascii")
     (directory / "RELEASE-NOTES.md").write_text(notes(info), encoding="utf-8")
-    # Detect input changes during packaging before finalising or publishing.
-    require(digest(info["image"]) == info["sha256"] and digest(info["iso"]) == info["cd"]["iso"]["sha256"],
-            "release input changed during packaging")
-    for text in (DISK_README, VM_README, (directory / "RELEASE-NOTES.md").read_text(encoding="utf-8")):
+    require(digest(info["image"]) == info["sha256"] and digest(info["iso"]) == info["cd"]["iso"]["sha256"]
+            and digest(info["games_image"]) == info["games_sha256"], "release input changed during packaging")
+    for text in (DISK_README, VM_README, *(p.read_text(encoding="utf-8") for p in directory.glob("*.md"))):
         found = PUBLIC_FORBIDDEN.search(text)
         require(not found, f"public text names a specific PC model: {found and found[0]}")
     sums = "".join(f"{digest(p)}  {p.name}\n" for p in sorted(directory.iterdir()))
     (directory / "SHA256SUMS").write_text(sums, encoding="ascii")
+    for edition, names in groups.items():
+        control = directory / edition; control.mkdir()
+        text = edition_notes(info, edition)
+        (control / "RELEASE-NOTES.md").write_text(text, encoding="utf-8")
+        sums = "".join(f"{digest(directory / name)}  {name}\n" for name in names)
+        sums += f"{digest(control / 'RELEASE-NOTES.md')}  RELEASE-NOTES.md\n"
+        (control / "SHA256SUMS").write_text(sums, encoding="ascii")
 
 
-def publication_command(info: dict, directory: Path) -> list[str]:
-    return ["gh", "release", "create", info["tag"],
-            *(str(directory / name) for name in artifacts(info)),
-            "--target", info["commit"], "--title", info["title"],
-            "--notes-file", str(directory / "RELEASE-NOTES.md"), "-R", REPO,
+def release_identities(info: dict) -> dict[str, dict[str, str]]:
+    title = release_title(info["version"])
+    return {edition: {"tag": "v" + info["version"] + suffix, "title": title + label}
+            for edition, suffix, label in (("base", "", ""),
+                ("games", "-games", " – Games edition"), ("vm", "-vm", " – Virtual machines"))}
+
+
+def prepared_releases(info: dict, directory: Path) -> None:
+    """All three complete, bound packages are required before the first upload."""
+    for edition, names in edition_artifacts(info).items():
+        control = directory / edition
+        for name in (*names, "RELEASE-NOTES.md", "SHA256SUMS"):
+            path = directory / name if name in names else control / name
+            require(path.is_file() and not path.is_symlink(), f"{edition} release not prepared: {name}")
+        expected = "".join(f"{digest(directory / name)}  {name}\n" for name in names)
+        expected += f"{digest(control / 'RELEASE-NOTES.md')}  RELEASE-NOTES.md\n"
+        require((control / "SHA256SUMS").read_text() == expected, f"{edition} release checksum mismatch")
+    stem = "ciukios-" + info["version"]
+    require(len({digest(directory / f"{stem}-{e}-sources.zip") for e in edition_artifacts(info)}) == 1,
+            "edition corresponding sources differ")
+
+
+def publication_command(info: dict, directory: Path, edition: str = "base") -> list[str]:
+    identity = release_identities(info)[edition]
+    return ["gh", "release", "create", identity["tag"],
+            *(str(directory / name) for name in edition_artifacts(info)[edition]),
+            str(directory / edition / "SHA256SUMS"), str(directory / edition / "RELEASE-NOTES.md"),
+            "--target", info["commit"], "--title", identity["title"],
+            "--notes-file", str(directory / edition / "RELEASE-NOTES.md"), "-R", REPO,
             *(["--prerelease"] if ciuki_version.identity(info["version"])["prerelease_number"] is not None else [])]
 
 
@@ -722,12 +881,18 @@ def release_lock(root: Path):
         yield
 
 
-def release(root: Path, version: str, approved_sha: str, dry_run: bool) -> Path:
+def release(root: Path, version: str, approved_sha: str, dry_run: bool,
+            approved_games_sha: str | None = None) -> Path:
     with release_lock(root):
-        info = inputs(root, version, approved_sha)
+        info = inputs(root, version, approved_sha, approved_games_sha)
         tag = "v" + version
-        require(tag not in release_tags(root, version, not dry_run), "release tag already exists locally or remotely")
+        existing = release_tags(root, version, not dry_run)
+        require(all(r["tag"] not in existing for r in release_identities(info).values()),
+                "release tag already exists locally or remotely")
         info.update(tag=tag, title=release_title(version))
+        for public in (DISK_README, VM_README, *(edition_notes(info, e) for e in edition_artifacts(info))):
+            found = PUBLIC_FORBIDDEN.search(public)
+            require(not found, f"public text names a specific PC model: {found and found[0]}")
         releases = root / "build/releases"
         destination = releases / info["tag"]
         require(not destination.exists(), "release destination already exists; inspect it before retrying")
@@ -739,12 +904,15 @@ def release(root: Path, version: str, approved_sha: str, dry_run: bool) -> Path:
             scratch = Path(temporary)
             _, sources, notices = audit_inputs(info, scratch)
             print(json.dumps({"tag": info["tag"], "title": info["title"], "source_commit": info["commit"],
-                              "approved_image_sha256": approved_sha, "artifacts": artifacts(info),
+                              "approved_image_sha256": approved_sha, "approved_games_image_sha256": info["games_sha256"],
+                              "editions": edition_artifacts(info), "artifacts": artifacts(info),
+                              "releases": release_identities(info),
                               "sources": [p.name for p in sources], "notices": [p.name for p in notices],
                               "remove_previous": [p.name for p in old]}, indent=2))
             for args in conversion_commands(info["image"], scratch):
                 print(shlex.join(args))
-            print(shlex.join(publication_command(info, destination)))
+            for edition in edition_artifacts(info):
+                print(shlex.join(publication_command(info, destination, edition)))
             if dry_run:
                 print("[stable-release] dry run: audits passed; no network or release output")
                 return destination
@@ -752,12 +920,15 @@ def release(root: Path, version: str, approved_sha: str, dry_run: bool) -> Path:
             staging = scratch / "release"
             staging.mkdir()
             package(info, staging, scratch, sources, notices)
+            prepared_releases(info, staging)
             staging.rename(destination)
         # Preparation succeeded; retain just this release, even if upload fails.
         for previous in old:
             shutil.rmtree(previous)
-        command(*publication_command(info, destination), root=root)
-        print(f"[stable-release] published {info['tag']}: {destination}")
+        prepared_releases(info, destination)
+        for edition, identity in release_identities(info).items():
+            command(*publication_command(info, destination, edition), root=root)
+            print(f"[stable-release] published {identity['tag']}: {destination}")
         return destination
 
 
@@ -765,10 +936,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", required=True)
     parser.add_argument("--approved-image-sha256", required=True)
+    parser.add_argument("--approved-games-image-sha256", required=True)
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     try:
-        release(ROOT, args.version, args.approved_image_sha256, args.dry_run)
+        release(ROOT, args.version, args.approved_image_sha256, args.dry_run, args.approved_games_image_sha256)
     except (Refusal, OSError, KeyError, TypeError, ValueError, zipfile.BadZipFile, tarfile.TarError) as error:
         raise SystemExit(f"[stable-release] refused: {error}") from error
 

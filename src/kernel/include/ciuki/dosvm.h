@@ -25,9 +25,9 @@ struct dosvm_config {
     bool disable_umb;
     const char *probe; /* record owner for admission/stop/guest rows; NULL = "vm-boot" */
     bool dpmi;         /* f3-04 staged testing: answer INT 2Fh/1687h before DOSVM_DPMI_PUBLIC */
-    /* f3-06: read-only base image (VFS path, the private FAT16 geometry:
-     * DOSVM_SECTORS sectors, or fewer when its trailing zero sectors were
-     * cut, which then read as zeros); NULL selects C:\SYSTEM\DOS\UNIFIED.IMG.
+    /* Read-only managed FAT16 disk (VFS path): capacity is validated from
+     * its BPB/partition at open. Omitted trailing zero sectors read as zeros;
+     * NULL selects C:\SYSTEM\DOS\UNIFIED.IMG.
      * sec-k05: the writable overlay and per-title data live in the owner's
      * profile (dos_identity.h); C:\SYSTEM\DOS only for internal VMs and the
      * interim bootstrap session (any base volume). */

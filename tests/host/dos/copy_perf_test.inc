@@ -141,8 +141,33 @@ static void copy_format(uint8_t *disk,unsigned sectors) {
     memcpy(b+54,"FAT16   ",8); b[510]=0x55; b[511]=0xaa;
     for (unsigned i=0;i<2;i++) { fs_wr16(disk+(1+i*fats)*512,0xfff8); fs_wr16(disk+(1+i*fats)*512+2,0xffff); }
 }
+static void provider_capacity_tests(void) {
+    for (unsigned sparse=0;sparse<=1;sparse++) {
+        commit_large_inner=sparse; commit_setup(); commit_large_inner=false;
+        struct blkdev *p=commit_volume->provider;
+        unsigned sectors=sparse ? 131072u : DISK_SECTORS;
+        assert(p->capacity==sectors && commit_volume->fat.sectors==sectors);
+        struct fat_entry entry; OK(vfs_stat(&table,"C:\\BASE.IMG",&entry));
+        assert(entry.size==sizeof(base_disk));
+        uint8_t got[512],bytes[512]; memset(bytes,0xe7,sizeof(bytes));
+        OK(p->read(p,sectors-1,1,got));
+        for (unsigned i=0;i<sizeof(got);i++) assert(!got[i]);
+        unsigned pending=durability_provider_save()->pending;
+        assert(p->read(p,sectors,1,got)==-FS_EINVAL);
+        assert(p->write(p,sectors,1,bytes)==-FS_EINVAL);
+        assert(durability_provider_save()->pending==pending);
+        OK(p->write(p,sectors-1,1,bytes)); OK(dos_file_volume_flush(commit_volume));
+        commit_abandon(); commit_reopen(); p=commit_volume->provider;
+        assert(p->capacity==sectors && commit_volume->fat.sectors==sectors);
+        OK(p->read(p,sectors-1,1,got)); assert(!memcmp(got,bytes,sizeof(got)));
+        commit_abandon();
+    }
+    puts("PASS provider geometry: full 4 MiB and sparse 64 MiB BPBs, zero tail, last-sector write/replay, boundary rejection without mutation");
+}
 static void buffer_capacity_tests(void) {
-    commit_setup(); struct dos_save *s=durability_provider_save();
+    /* The complete batch and repair reserve must fit inside the BPB. */
+    commit_large_inner=true; commit_setup(); commit_large_inner=false;
+    struct dos_save *s=durability_provider_save();
     uint8_t bytes[512]; memset(bytes,0xe7,sizeof(bytes));
     struct blkdev *provider=commit_volume->provider;
     unsigned count=0; int e=0;
@@ -265,7 +290,8 @@ static void progress_budget_tests(void) {
 }
 static void capacity_slice_retry_test(void) {
     for (unsigned prefix=0;prefix<=1;prefix++) {
-        commit_setup(); durability_provider_buffer(); durability_provider_bind(commit_volume);
+        commit_large_inner=true; commit_setup(); commit_large_inner=false;
+        durability_provider_buffer(); durability_provider_bind(commit_volume);
         commit_ifs_start(); commit_ifs.write_ready=copy_ready; commit_ifs.ops.pause=copy_pause;
         struct dfv2_critical c;
         struct dfv2_call k=commit_ifs_call(0x17,0,false,&c); assert(!(k.flags&1));
@@ -341,6 +367,7 @@ static struct dfv2_call copy_timed_call(unsigned sub,unsigned count,struct dfv2_
 }
 static void copy_perf_tests(void) {
     progress_budget_tests();
+    provider_capacity_tests();
     buffer_capacity_tests();
     capacity_slice_retry_test();
     journal_reader_fault_test();

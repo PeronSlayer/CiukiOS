@@ -449,7 +449,7 @@ static void test_bundled_games_base(void)
     CHECK(dosvm_disk_read(v, DOSVM_SECTORS, got) == -EINVAL);
     destroy(v, true); empty();
     /* Invalid bundled entries are errors, rather than optional absence. */
-    static const uint32_t bad[] = {DOSVM_SECTORS * 512u + 512u, (DOSVM_BASE_MIN_SECTORS - 1u) * 512u, 4096u * 512u + 1u, 0};
+    static const uint32_t bad[] = {DOSVM_MAX_SECTORS * 512u + 512u, (DOSVM_BASE_MIN_SECTORS - 1u) * 512u, 4096u * 512u + 1u, 0};
     for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
         bundled_bytes = bad[i];
         v = (void *)1;

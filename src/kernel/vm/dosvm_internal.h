@@ -26,7 +26,9 @@ int dosvm_game_program_checked(unsigned game, bool remove, uint32_t *size,
 struct ciuki_dosvm_command;
 int dosvm_game_data(unsigned game,unsigned op,struct ciuki_dosvm_command *,const struct dos_identity *);
 #define DOSVM_PAGES 272u
-#define DOSVM_SECTORS 262144u
+#define DOSVM_SECTORS 262144u /* Base recipe default, never a runtime I/O bound */
+/* Managed FAT16 boot media retain the qualified 16/63 CHS translation. */
+#define DOSVM_MAX_SECTORS (1024u * 16u * 63u)
 #define DOSVM_OVERLAY_SECTORS 1024u
 void dosvm_client_priority(struct dosvm *);
 /* A base image may stop before the geometry's end (owner decision
@@ -161,7 +163,7 @@ struct dosvm_perf_raw {
 struct dosvm_disk_cost {
     uint64_t bytes;
     uint32_t reads, writes, hits, misses, regions, latency[5];
-    uint8_t touched[256]; /* 128 MiB / 64 KiB / 8 */
+    uint8_t touched[DOSVM_MAX_SECTORS / 128u / 8u]; /* one bit per 64 KiB */
 };
 struct dosvm_memory_cost {
     uint32_t queries, first_largest, first_total, largest, total;
@@ -379,6 +381,7 @@ struct dosvm {
     struct vfs_table disk_table;
     int base, overlay;
     uint32_t base_sectors;   /* sectors the base image holds; zeros after them */
+    uint32_t disk_sectors;   /* logical capacity from the validated BPB/MBR */
     /* Private 64 KiB LRU blocks, merging base and authoritative overlay.
      * Buffers are PMM-owned MM_VM_PRIVATE pages inside the VM commitment.
      * f3-46: each block is a clean, reclaimable page of the f0-48 global

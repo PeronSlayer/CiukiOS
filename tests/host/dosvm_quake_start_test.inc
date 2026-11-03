@@ -16,6 +16,7 @@ static void quake_base_sector(uint32_t lba, void *data)
     if (!lba) {
         memset(b, 0, 512); w16(b + 11, 512); b[13] = 8;
         w16(b + 14, 73); b[16] = 2; w16(b + 17, 512);
+        b[21]=0xf8; w16(b+24,63); w16(b+26,16);
         w16(b + 22, 128); w32(b + 32, DOSVM_SECTORS); w16(b + 510, 0xAA55);
     } else if (lba == 329 || lba == 377) {
         memset(b, 0, 512);

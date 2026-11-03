@@ -147,7 +147,7 @@ static void snapshot_reader_order_test(void) {
     puts("PASS incremental journal digest: out-of-order, partial and repeated callback reads replay identical committed sectors");
 }
 static void snapshot_cached_capacity_test(void) {
-    snapshot_cached=true; snapshot_setup();
+    snapshot_cached=commit_large_inner=true; snapshot_setup(); commit_large_inner=false;
     struct dos_save *s=durability_provider_save();
     struct blkdev *p=commit_volume->provider;
     uint8_t got[512];
@@ -204,7 +204,7 @@ static void snapshot_cached_capacity_test(void) {
  * foreground, then retire, retry, commit, cut power and require the replay
  * to validate the whole committed journal. */
 static void snapshot_commit_during_writeback_test(void) {
-    snapshot_setup(); snapshot_io=0;
+    commit_large_inner=true; snapshot_setup(); commit_large_inner=false; snapshot_io=0;
     struct dos_save *s=durability_provider_save();
     struct blkdev *p=commit_volume->provider;
     unsigned row=8000; int e;

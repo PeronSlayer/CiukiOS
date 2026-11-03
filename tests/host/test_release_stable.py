@@ -27,6 +27,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import release_stable as release
+from games_edition_fixture import installed_fixture
 
 
 COMMIT = "a" * 40
@@ -55,7 +56,12 @@ def fixture(root, stage="stable"):
     run("mkfs.fat", "--invariant", "-F", "32", "-s", "1", volume)
     payloads = {"/system/VMM.ELF": b"synthetic fixture kernel\n",
                 "/system/licenses/WINE-LGPL.txt": b"fixture component notice\n"}
-    for name in ("/system", "/system/licenses"):
+    nested = root / "fixture-dos.img"
+    with nested.open("wb") as stream: stream.truncate(16 * 1024 * 1024)
+    run("mkfs.fat", "--invariant", "-F", "16", nested)
+    payloads["/system/dos/UNIFIED.IMG"] = nested.read_bytes()
+    payloads["/system/dos/UNIFIED.SHA"] = (release.digest(nested) + "\n").encode()
+    for name in ("/system", "/system/licenses", "/system/dos"):
         run("mmd", "-i", volume, "::" + name)
     source = root / "payload"
     for name, data in payloads.items():
@@ -101,6 +107,9 @@ def fixture(root, stage="stable"):
              "third_party/wine/SOURCE-OFFER.txt": b"fixture source offer\n",
              "third_party/wine/COPYING.LIB": b"fixture component notice\n",
              "CHANGELOG.md": f"# Changelog\n\n## {version} (unreleased)\n\nFixture release.\n\n## 0.9.2\nOld.\n".encode()}
+    installed_fixture(root, 20)
+    for name in (release.build_games_edition.CATALOG, release.build_games_edition.PINS):
+        blobs[name] = (root / name).read_bytes()
     source_files = {}
     with zipfile.ZipFile(tree / "SOURCES/CIUKIOS.ZIP", "w") as archive:
         for name, data in blobs.items():
@@ -135,6 +144,30 @@ def fixture(root, stage="stable"):
         "private_roots": list(release.PRIVATE_ROOTS)}}
     write_json(directory / "build-manifest.json", disk)
     write_json(directory / "cd-manifest.json", cd)
+    write_json(root / "config/release-policy.json", policy)
+    games_dir = root / "build/games-edition"
+    games_dir.mkdir()
+    games_image = games_dir / "ciukios.img"
+    shutil.copyfile(image, games_image)
+    sources, directories, metadata = release.build_games_edition.payloads(root / "staged", root)
+    installed = {n: p for n, p in sources.items() if n.startswith("/GAME/")}
+    sources = {n: p for n, p in sources.items() if not n.startswith("/GAME/")}
+    release.build_games_edition.seed_dos(nested, installed)
+    nested_sha = root / "fixture-dos.sha"; nested_sha.write_text(release.digest(nested) + "\n")
+    sources.update({"/system/dos/UNIFIED.IMG": nested, "/system/dos/UNIFIED.SHA": nested_sha})
+    volume_name = str(games_image) + "@@" + str(2048 * 512)
+    directories = set()
+    for n in sources:
+        parent = Path(n).parent
+        while str(parent) != "/": directories.add(str(parent)); parent = parent.parent
+    for name in sorted(directories - {"/system", "/system/licenses", "/system/dos"}, key=lambda n: (n.count("/"), n)):
+        run("mmd", "-i", volume_name, "::" + name)
+    for name, path in sources.items(): run("mcopy", "-o", "-i", volume_name, path, "::" + name)
+    games = dict(deepcopy(disk), edition="games", base_image_sha256=disk["image_sha256"],
+                 image_sha256=release.digest(games_image), games_edition=metadata,
+                 payloads=[r for r in disk["payloads"] if r["path"] not in sources] + [row(p, n) for n, p in sources.items()])
+    write_json(games_dir / "build-manifest.json", games)
+    policy["stable"]["approved_games_image_sha256"] = games["image_sha256"]
     write_json(root / "config/release-policy.json", policy)
     return disk, cd, policy, blobs, source_files
 
@@ -225,6 +258,7 @@ class StableReleaseTests(unittest.TestCase):
         cls.temporary = tempfile.TemporaryDirectory(dir=parent, prefix="stable-release-test-")
         cls.root = Path(cls.temporary.name)
         cls.disk, cls.cd, cls.policy, cls.blobs, cls.source_files = fixture(cls.root)
+        cls.games = json.loads((cls.root / "build/games-edition/build-manifest.json").read_text())
 
     @classmethod
     def tearDownClass(cls):
@@ -261,6 +295,7 @@ class StableReleaseTests(unittest.TestCase):
         write_json(self.root / "config/release-policy.json", self.policy)
         write_json(self.root / "build/f0/build-manifest.json", self.disk)
         write_json(self.root / "build/f0/cd-manifest.json", self.cd)
+        write_json(self.root / "build/games-edition/build-manifest.json", self.games)
 
     def info(self):
         return release.inputs(self.root, "1.0.0", self.disk["image_sha256"])
@@ -305,12 +340,56 @@ class StableReleaseTests(unittest.TestCase):
         self.assertFalse(release.clean(None))
         self.assertTrue(release.clean(0))
 
+    def test_larger_games_disk_is_accepted_without_changing_base(self):
+        image = self.root / "build/games-edition/ciukios.img"
+        original_size = image.stat().st_size
+        try:
+            with image.open("r+b") as stream: stream.truncate(original_size + 1024**2)
+            games = deepcopy(self.games); games["image_sha256"] = release.digest(image)
+            policy = deepcopy(self.policy); policy["stable"]["approved_games_image_sha256"] = games["image_sha256"]
+            write_json(image.with_name("build-manifest.json"), games)
+            write_json(self.root / "config/release-policy.json", policy)
+            info = self.info()
+            self.assertGreater(info["games_image"].stat().st_size, info["image"].stat().st_size)
+            self.assertEqual(release.digest(info["image"]), self.disk["image_sha256"])
+        finally:
+            with image.open("r+b") as stream: stream.truncate(original_size)
+
     def test_real_audit(self):
         with tempfile.TemporaryDirectory(dir=self.root) as temporary:
             tree, sources, notices = release.audit_inputs(self.info(), Path(temporary))
             self.assertTrue((tree / "CIUKBOOT.IMG").is_file())
             self.assertEqual({p.name for p in sources}, {"CIUKIOS.ZIP", "WINE100.TXZ"})
             self.assertEqual(len(notices), 3)
+
+    def test_games_approval_commit_and_missing_pin_refused(self):
+        for key, value, message in (("git_revision", "f" * 40, "source commit"),
+                                    ("git_dirty", True, "dirty"),
+                                    ("image_sha256", "f" * 64, "approval"),
+                                    ("base_image_sha256", "f" * 64, "binding")):
+            with self.subTest(key=key):
+                games = deepcopy(self.games); games[key] = value
+                write_json(self.root / "build/games-edition/build-manifest.json", games)
+                with self.assertRaisesRegex(release.Refusal, message): self.info()
+                self.reset_metadata()
+        policy = deepcopy(self.policy); policy["stable"]["approved_games_image_sha256"] = None
+        write_json(self.root / "config/release-policy.json", policy)
+        with self.assertRaisesRegex(release.Refusal, "games-edition.*approval"): self.info()
+        self.reset_metadata()
+        with self.assertRaisesRegex(release.Refusal, "games-edition approval"):
+            release.inputs(self.root, "1.0.0", self.disk["image_sha256"], "f" * 64)
+        info = self.info()
+        for case in ("pin", "notice", "changed-base"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory(dir=self.root) as temporary:
+                current = deepcopy(info)
+                catalogue = json.loads(self.blobs[release.build_games_edition.CATALOG])
+                if case == "pin": catalogue["titles"][0]["installed"]["files"] = []
+                elif case == "notice": current["games_disk"]["games_edition"]["notices"] = []
+                else: current["games_disk"]["payloads"][0]["sha256"] = "f" * 64
+                with patch.object(release, "git_json", side_effect=lambda root, commit, name:
+                        catalogue if name == release.build_games_edition.CATALOG else json.loads(self.blobs[name])):
+                    with self.assertRaises((ValueError, release.Refusal)):
+                        release.audit_inputs(current, Path(temporary))
 
     def test_dry_run_is_offline_and_does_not_package(self):
         with io.StringIO() as output, redirect_stdout(output), patch.object(release, "package") as package:
@@ -336,22 +415,37 @@ class StableReleaseTests(unittest.TestCase):
             destination = release.release(self.root, "1.0.0", self.disk["image_sha256"], False)
         self.assertEqual(destination.name, "v1.0.0")
         self.assertFalse(previous.exists())
-        self.assertEqual({p.name for p in destination.iterdir()}, set(release.artifacts({"version": "1.0.0"})))
+        self.assertEqual({p.name for p in destination.iterdir()}, set(release.artifacts({"version": "1.0.0"})) | {"base", "games", "vm"})
         for line in (destination / "SHA256SUMS").read_text().splitlines():
             sha, name = line.split("  ")
             self.assertEqual(sha, release.digest(destination / name))
+        groups = release.edition_artifacts({"version": "1.0.0"})
+        self.assertEqual(set(groups), {"base", "games", "vm"})
+        for edition, names in groups.items():
+            prefix = "ciukios-1.0.0-" + edition + "-"
+            sums = (destination / (prefix + "SHA256SUMS")).read_text().splitlines()
+            self.assertEqual({line.split("  ")[1] for line in sums}, set(names) - {prefix + "SHA256SUMS"})
+            for line in sums:
+                sha, name = line.split("  ")
+                self.assertEqual(sha, release.digest(destination / name))
+            with zipfile.ZipFile(destination / (prefix + "sources.zip")) as archive:
+                self.assertIn("SOURCES/WINE100.TXZ", archive.namelist())
+        with zipfile.ZipFile(destination / "ciukios-1.0.0-games-disk.zip") as archive:
+            self.assertEqual(hashlib.sha256(archive.read("ciukios.img")).hexdigest(), self.games["image_sha256"])
+        with zipfile.ZipFile(destination / "ciukios-1.0.0-games-notices.zip") as archive:
+            self.assertEqual(len([n for n in archive.namelist() if "/games/" in n]), 20)
         disk_hash = self.disk["image_sha256"]
         stem = "ciukios-1.0.0"
-        with zipfile.ZipFile(destination / (stem + "-disk.zip")) as archive:
+        with zipfile.ZipFile(destination / (stem + "-base-disk.zip")) as archive:
             self.assertEqual(set(archive.namelist()), {"ciukios.img", "README.txt"})
             with archive.open("ciukios.img") as stream:
                 self.assertEqual(hashlib.file_digest(stream, "sha256").hexdigest(), disk_hash)
             self.assertIn(b"CMOV", archive.read("README.txt"))
         with tempfile.TemporaryDirectory(dir=self.root) as temporary:
             temp = Path(temporary)
-            for suffix, disk_name, fmt in (("-qemu.zip", "ciukios.qcow2", "qcow2"),
-                                            ("-vmware.zip", "ciukios.vmdk", "vmdk"),
-                                            ("-virtualbox.zip", "ciukios.vdi", "vdi")):
+            for suffix, disk_name, fmt in (("-vm-qemu.zip", "ciukios.qcow2", "qcow2"),
+                                            ("-vm-vmware.zip", "ciukios.vmdk", "vmdk"),
+                                            ("-vm-virtualbox.zip", "ciukios.vdi", "vdi")):
                 with zipfile.ZipFile(destination / (stem + suffix)) as archive:
                     archive.extract(disk_name, temp)
                     self.assertEqual(archive.testzip(), None)
@@ -383,7 +477,7 @@ class StableReleaseTests(unittest.TestCase):
                 if fmt == "vmdk":
                     self.assertEqual(info["format-specific"]["data"]["create-type"], "monolithicSparse")
                 run("qemu-img", "compare", "-f", "raw", "-F", fmt, self.root / "build/f0/ciukios.img", temp / disk_name)
-            ova = destination / (stem + "-vm.ova")
+            ova = destination / (stem + "-vm-appliance.ova")
             with tarfile.open(ova) as archive:
                 self.assertEqual(archive.getnames(), ["ciukios.ovf", "ciukios.mf", "ciukios-stream.vmdk"])
                 xml = archive.extractfile("ciukios.ovf").read()
@@ -396,18 +490,24 @@ class StableReleaseTests(unittest.TestCase):
             self.assertEqual(ova.read_bytes()[257:263], b"ustar\0")
             validate_ovf(self, xml, temp / "ciukios-stream.vmdk", (self.root / "build/f0/ciukios.img").stat().st_size)
             run("qemu-img", "compare", "-f", "raw", "-F", "vmdk", self.root / "build/f0/ciukios.img", temp / "ciukios-stream.vmdk")
-        self.assertEqual(release.digest(destination / (stem + "-setup.iso")), self.cd["iso"]["sha256"])
-        with zipfile.ZipFile(destination / (stem + "-sources.zip")) as archive:
+        self.assertEqual(release.digest(destination / (stem + "-base-setup.iso")), self.cd["iso"]["sha256"])
+        with zipfile.ZipFile(destination / (stem + "-base-sources.zip")) as archive:
             self.assertEqual(set(archive.namelist()), {"SOURCES/CIUKIOS.ZIP", "SOURCES/WINE100.TXZ"})
-        with zipfile.ZipFile(destination / (stem + "-notices.zip")) as archive:
+        with zipfile.ZipFile(destination / (stem + "-base-notices.zip")) as archive:
             self.assertEqual(len(archive.namelist()), 3)
         notes = (destination / "RELEASE-NOTES.md").read_text()
         for value in (COMMIT, disk_hash, "Fixture release.", "not a hybrid USB", "runtime qualification"):
             self.assertIn(value, notes)
         self.assertNotIn("Old.", notes)
-        self.assertEqual(len(self.network), 2)
-        publish = self.network[-1]
-        self.assertEqual(publish[:4], ("gh", "release", "create", "v1.0.0"))
+        self.assertEqual(len(self.network), 4)
+        publications = [c for c in self.network if c[1:3] == ("release", "create")]
+        self.assertEqual([c[3] for c in publications], ["v1.0.0", "v1.0.0-games", "v1.0.0-vm"])
+        for edition, publish in zip(("base", "games", "vm"), publications):
+            self.assertIn(str(destination / edition / "SHA256SUMS"), publish)
+            for other in {"base", "games", "vm"} - {edition}:
+                self.assertFalse(any("ciukios-1.0.0-" + other + "-" in arg for arg in publish))
+        release.prepared_releases(self.info(), destination)
+        publish = publications[0]
         self.assertNotIn("--prerelease", publish)
         self.assertEqual(publish[publish.index("--target") + 1], COMMIT)
 
@@ -524,10 +624,11 @@ class StableReleaseTests(unittest.TestCase):
             self.assertEqual(calls[-1][-2:], ["-serial", "file:session.log"])
 
     def test_upload_failure_retains_prepared_release(self):
-        # The successful preparation path is exercised by the conversion test;
-        # here a small stand-in isolates failure after the final atomic rename.
+        # Keep the three-package preparation guard active during transport failure.
+        original_package = release.package
         def prepare(info, directory, scratch, sources, notices):
-            (directory / "prepared").write_text("complete preparation stand-in")
+            original_package(info, directory, scratch, sources, notices)
+            (directory / "prepared").write_text("all three packages prepared")
         original = release.command
         def fail_upload(*args, **kwargs):
             if args[:3] == ("gh", "release", "create"):
@@ -568,6 +669,20 @@ class StableReleaseTests(unittest.TestCase):
         self.assertFalse((previous.parent / "v1.0.0").exists())
         self.assertFalse(any(call[1:3] == ("release", "create") for call in self.network))
 
+    def test_missing_edition_prevents_any_publication(self):
+        original = release.package
+        for missing in ("base", "games", "vm"):
+            def incomplete(info, directory, *args):
+                original(info, directory, *args)
+                names = release.edition_artifacts(info)[missing]
+                (directory / names[0]).unlink()
+            with self.subTest(missing=missing), patch.object(release, "package", side_effect=incomplete), \
+                 io.StringIO() as output, redirect_stdout(output):
+                self.network.clear()
+                with self.assertRaisesRegex(release.Refusal, "release not prepared"):
+                    release.release(self.root, "1.0.0", self.disk["image_sha256"], False)
+                self.assertFalse(any(c[1:3] == ("release", "create") for c in self.network))
+
     def test_unrelated_output_and_existing_destination_refused(self):
         directory = self.root / "build/releases"
         directory.mkdir(parents=True)
@@ -593,6 +708,10 @@ class StableReleaseTests(unittest.TestCase):
                         printed = output.getvalue()
                     self.assertIn('"tag": "v' + version + '"', printed)
                     self.assertIn("--prerelease", printed)
+                    identities = release.release_identities({"version": version})
+                    self.assertEqual({r["tag"] for r in identities.values()},
+                                     {"v" + version, "v" + version + "-games", "v" + version + "-vm"})
+                    self.assertEqual(printed.count("gh release create "), 3)
                     self.assertIn("Fixture " + stage + " notes", release.inputs(root, version, disk["image_sha256"])["channel_notes"])
                     with patch.object(release, "git_bytes", side_effect=lambda root, commit, name: b" " if name.endswith(f"{stage}.md") else blobs[name]):
                         with self.assertRaisesRegex(release.Refusal, "empty .* release notes"):
@@ -606,9 +725,10 @@ class StableReleaseTests(unittest.TestCase):
 
     def test_exact_tag_refusal_local_and_remote(self):
         for remote in (False, True):
-            with patch.object(release, "release_tags", return_value=["v1.0.0"]):
-                with self.assertRaisesRegex(release.Refusal, "tag already exists"):
-                    release.release(self.root, "1.0.0", self.disk["image_sha256"], not remote)
+            for suffix in ("", "-games", "-vm"):
+                with self.subTest(remote=remote, suffix=suffix), patch.object(release, "release_tags", return_value=["v1.0.0" + suffix]):
+                    with self.assertRaisesRegex(release.Refusal, "tag already exists"):
+                        release.release(self.root, "1.0.0", self.disk["image_sha256"], not remote)
 
     def test_full_version_title_and_flag(self):
         for value, title in (("1.0.0", "CiukiOS 1.0.0"),
@@ -625,7 +745,7 @@ class StableReleaseTests(unittest.TestCase):
         with io.StringIO() as output, redirect_stdout(output):
             destination = release.release(self.root, "1.0.0", self.disk["image_sha256"], False)
         texts = [destination / "RELEASE-NOTES.md"]
-        for suffix in ("-disk.zip", "-qemu.zip", "-vmware.zip", "-virtualbox.zip"):
+        for suffix in ("-base-disk.zip", "-vm-qemu.zip", "-vm-vmware.zip", "-vm-virtualbox.zip"):
             with zipfile.ZipFile(destination / ("ciukios-1.0.0" + suffix)) as archive:
                 texts += [archive.read(n).decode() for n in archive.namelist() if n.endswith((".txt", ".sh", ".cmd", ".vmx"))]
         texts = [t.read_text() if isinstance(t, Path) else t for t in texts]
@@ -653,7 +773,8 @@ class StableReleaseTests(unittest.TestCase):
         self.assertIn(b"--dry-run", result.stdout)
         # Main entry point is the actual tracked default policy, never the fixture's grant.
         result = subprocess.run([sys.executable, str(ROOT / "scripts/release_stable.py"),
-                                 "--version", "1.0.0", "--approved-image-sha256", "f" * 64, "--dry-run"],
+                                 "--version", "1.0.0", "--approved-image-sha256", "f" * 64,
+                                 "--approved-games-image-sha256", "e" * 64, "--dry-run"],
                                 capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("explicit owner approval", result.stderr)

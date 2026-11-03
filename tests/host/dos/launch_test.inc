@@ -51,8 +51,7 @@ static void test_game_window_base_hash(void)
     struct sha256_ctx ctx; uint8_t sector[512], digest[32]; char expected[65];
     sha256_init(&ctx);
     for (uint32_t lba=0;lba<sectors;lba++) {
-        memset(sector,lba%251,512);
-        if (!lba) { sector[0]=0xEE; sector[510]=bad_signature ? 0 : 0x55; sector[511]=0xAA; }
+        synthetic_base_sector(lba,sector);
         sha256_update(&ctx,sector,512);
     }
     sha256_final(&ctx,digest); sha256_hex(digest,expected);
@@ -61,8 +60,8 @@ static void test_game_window_base_hash(void)
     struct ciuki_dosvm_command w=command_for(0,0);
     w.surface_fd=0; memcpy(w.name,"DOOM",4); w.launch.game=2; /* \DOOM\DOOM.EXE, CiukiDOS default */
     CHECK(!dosvm_call(CIUKI_DOSVM_CREATE,&w,sizeof(w)) && w.id && w.state==CIUKI_DOSVM_BOOTING);
-    /* Hash: one seek and ceil(size/64 KiB) reads; boot sector: one more each. */
-    CHECK(base_seeks-seeks==2 && disk_reads-reads==(bundled_bytes+block-1)/block+1);
+    /* BPB validation and boot: one seek/read each; hash: one seek plus blocks. */
+    CHECK(base_seeks-seeks==3 && disk_reads-reads==(bundled_bytes+block-1)/block+2);
     struct dosvm *v=dosvm_lookup((struct dosvm_key){w.id,w.generation});
     CHECK(v && v->game==2 && v->kernel==2 && v->disable_file_bridge && !strcmp(last_base,DOSVM_DEFAULT_BASE));
     CHECK(!strcmp(v->base_sha256,expected) && strstr(v->overlay_path,"G2K2") && strstr(v->overlay_path,expected));

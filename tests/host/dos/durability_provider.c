@@ -127,6 +127,15 @@ struct blkdev *durability_provider_open(struct vfs *outer,const struct dos_save_
     vm.base=vfs_open(&vm.disk_table,"C:\\BASE.IMG",VFS_READ,VFS_DENY_WRITE,0); assert(vm.base>=0);
     struct fat_entry entry; assert(!vfs_handle_stat(&vm.disk_table,vm.base,&entry,0));
     vm.base_open=true; vm.base_sectors=entry.size/512; vm.persistent=true;
+    /* These synthetic superfloppies bypass production disk opening. Like
+     * base_geometry(), distinguish stored sectors from the BPB's logical
+     * capacity: the 64 MiB fixture omits its unused zero tail. */
+    size_t done=0;
+    assert(!vfs_read(&vm.disk_table,vm.base,vm.sector,512,&done) && done==512);
+    assert(fs_rd16(vm.sector+11)==512 && fs_rd16(vm.sector+510)==0xaa55);
+    vm.disk_sectors=fs_rd16(vm.sector+19);
+    if (!vm.disk_sectors) vm.disk_sectors=fs_rd32(vm.sector+32);
+    assert(vm.disk_sectors>=vm.base_sectors && vm.disk_sectors<=DOSVM_MAX_SECTORS);
     vm.save_file=(struct dos_save_file){.table=&vm.disk_table};
     char path[DOS_SAVE_PATH]; unsigned archived=0;
     assert(!dos_save_store_open(&vm.save_file,&vm.save,id,DOS_SAVE_ROOT,path,&archived)); assert(!archived);
