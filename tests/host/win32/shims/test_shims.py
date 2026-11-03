@@ -24,8 +24,9 @@ class ShimTests(unittest.TestCase):
         self.assertIn('0x400fu',body('user32.dll','DdeInitializeA','dde',0)[0])
         self.assertIn('274u',body('winmm.dll','mciSendStringA','mci',0)[0])
         for dll,name in [('gdi32.dll','GetDeviceCaps'),('gdi32.dll','SelectObject'),
-                         ('user32.dll','CharLowerA'),('imm32.dll','ImmAssociateContext')]:
+                         ('user32.dll','CharLowerA')]:
             self.assertIn('__builtin_trap',body(dll,name,'fatal',0)[0])
+        self.assertNotIn('__builtin_trap',body('imm32.dll','ImmAssociateContext','imm',0)[0])
     def test_production_shims(self):
         out=ROOT/'build/host/win32/shims';out.mkdir(parents=True,exist_ok=True)
         sources=['tests/host/win32/shims/shims_test.c']+['sdk/win32/ntdll/'+s+'.c' for s in ('shims','shim_start','rtl','heap','critical')]

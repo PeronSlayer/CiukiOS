@@ -109,6 +109,8 @@ class User32Tests(unittest.TestCase):
         code,output=run_fixture(out,build_fixture(out))
         self.assertEqual(code,0,output)
         self.assertIn('PASS USER production kernel queues and teardown',output)
+        self.assertIn('PASS IMM production USER:',output)
+        self.assertNotIn('imm32.dll!',output)
         self.assertIn('[win32] exit pid=',output)
         for line in ('TRACE window order','TRACE display seam','TRACE lifecycle','TRACE SystemParametersInfo',
                      'TRACE CF_BITMAP','TRACE DrawIconEx','TRACE palette callbacks','TRACE ddraw on USER seam'):

@@ -304,7 +304,9 @@ DWORD W32API WaitForSingleObject(HANDLE h, DWORD ms) {
   return 0;
 }
 int32_t w32_ciuki_call(void *r, uint32_t n) { return ui_kernel_call(r, n); }
+static unsigned imm_diagnostics;
 void w32_diag(const char *a, const char *b, const char *c) {
+  if (!strcmp(b,"imm32.dll") || !strncmp(c,"Imm",3)) imm_diagnostics++;
   printf("[win32] %s %s!%s\n", a, b, c);
 }
 int W32API MultiByteToWideChar(DWORD page, DWORD flags, const char *s, int n,
@@ -3715,6 +3717,7 @@ static void test_production_gdi(void) {
   host_gdi_exit();
 }
 #include "idle_test.inc"
+#include "imm_test.inc"
 #ifndef U32_TEST_EXTERNAL_MODULES
 #include "../shell/clients.inc"
 #include "g18_test.inc"
@@ -4036,13 +4039,17 @@ static void run(void) {
   }
   ui_kernel_switch(0);
   test_desktop_close();
+  test_imm();
   test_modal_prompt_wire();
   test_lifecycle();
   CHECK(UnregisterClassA("USER fixture", 0));
   #ifndef U32_TEST_EXTERNAL_MODULES
   shell_clients(dir);
   #endif
+  HANDLE process_imm = ImmCreateContext();
+  CHECK(process_imm);
   test_process_exit_detach(); /* process teardown precedes broker teardown */
+  CHECK(!ImmSetOpenStatus(process_imm,0));
   clip_destroy(&fixture_clip_store);
   wr_destroy(&server);
   for (unsigned i = 0; i < 2; i++) {

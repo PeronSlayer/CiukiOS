@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 # These APIs use zero as success (or as a valid menu result). Their W21
 # failure must retain the published return convention as well as error 120.
 MINUS_ONE_FAILURES = {
+    'ImmGetCompositionStringW',
     'GetMessageW', 'VkKeyScanW', 'VkKeyScanExW', 'DialogBoxParamA', 'DialogBoxIndirectParamA',
     'ChangeDisplaySettingsA', 'ChangeDisplaySettingsW', 'WaitForInputIdle', 'GetMenuState',
     'GetMenuItemCount', 'GetMenuItemID', 'CheckMenuItem', 'EnableMenuItem',
