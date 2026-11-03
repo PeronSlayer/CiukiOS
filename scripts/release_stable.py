@@ -336,7 +336,9 @@ def inputs(root: Path, version: str, approved_sha: str, approved_games_sha: str 
     require(games_disk.get("image_sha256") == games_sha, "games manifest image approval mismatch")
     require(games_disk.get("edition") == "games" and
             games_disk.get("base_image_sha256") == approved_sha, "games/base image binding mismatch")
-    verify_file(games_image, {"sha256": games_sha, "size": image.stat().st_size})
+    require(games_image.stat().st_size >= image.stat().st_size and
+            games_image.stat().st_size % 512 == 0, "games disk size/alignment")
+    verify_file(games_image, {"sha256": games_sha, "size": games_image.stat().st_size})
     config = git_json(root, commit, "config/cd-components.json")
     changelog = git_bytes(root, commit, "CHANGELOG.md").decode()
     section = changelog_section(changelog, version)
@@ -755,9 +757,10 @@ def notes(info: dict) -> str:
              if ciuki_version.identity(info["version"])["prerelease_number"] is not None else "")
             + (info["channel_notes"].rstrip() + "\n\n" if info.get("channel_notes") else "")
             + "## Try this release\n\n"
-            "Three asset groups share this version: Base (five bundled DOS titles and Setup CD), "
+            "Three GitHub releases share this version: Base (five bundled DOS titles and Setup CD), "
             "Games (twenty calibrated DOS titles), and VM (Base only). Each group includes "
-            "sources, notices, notes and its own SHA256SUMS; the common SHA256SUMS covers all assets.\n\n"
+            "sources, notices, notes and its own SHA256SUMS. The -games and -vm tag suffixes "
+            "label editions of the same SemVer identity.\n\n"
             "Verify SHA256SUMS before use. Extract the disk ZIP for Rufus (DD mode), "
             "balenaEtcher or dd; writing it erases the destination disk. "
             "The Setup ISO is an El Torito hard-disk-emulation CD, not a hybrid USB image; "
@@ -771,7 +774,7 @@ def edition_notes(info: dict, edition: str) -> str:
     text = {"base": "Base edition: the canonical disk and Setup CD, with the five bundled DOS titles.",
             "games": "Games edition: the twenty pinned original DOS installations with their calibrated sound settings.",
             "vm": "VM packages: QEMU, VMware, VirtualBox and OVA of the Base edition only."}[edition]
-    return text + "\n\n" + notes(info)
+    return text + "\n\n" + notes(dict(info, **release_identities(info)[edition]))
 
 
 def package(info: dict, directory: Path, scratch: Path, sources: list[Path], notices: list[Path]) -> None:
@@ -821,13 +824,44 @@ def package(info: dict, directory: Path, scratch: Path, sources: list[Path], not
         require(not found, f"public text names a specific PC model: {found and found[0]}")
     sums = "".join(f"{digest(p)}  {p.name}\n" for p in sorted(directory.iterdir()))
     (directory / "SHA256SUMS").write_text(sums, encoding="ascii")
+    for edition, names in groups.items():
+        control = directory / edition; control.mkdir()
+        text = edition_notes(info, edition)
+        (control / "RELEASE-NOTES.md").write_text(text, encoding="utf-8")
+        sums = "".join(f"{digest(directory / name)}  {name}\n" for name in names)
+        sums += f"{digest(control / 'RELEASE-NOTES.md')}  RELEASE-NOTES.md\n"
+        (control / "SHA256SUMS").write_text(sums, encoding="ascii")
 
 
-def publication_command(info: dict, directory: Path) -> list[str]:
-    return ["gh", "release", "create", info["tag"],
-            *(str(directory / name) for name in artifacts(info)),
-            "--target", info["commit"], "--title", info["title"],
-            "--notes-file", str(directory / "RELEASE-NOTES.md"), "-R", REPO,
+def release_identities(info: dict) -> dict[str, dict[str, str]]:
+    title = release_title(info["version"])
+    return {edition: {"tag": "v" + info["version"] + suffix, "title": title + label}
+            for edition, suffix, label in (("base", "", ""),
+                ("games", "-games", " – Games edition"), ("vm", "-vm", " – Virtual machines"))}
+
+
+def prepared_releases(info: dict, directory: Path) -> None:
+    """All three complete, bound packages are required before the first upload."""
+    for edition, names in edition_artifacts(info).items():
+        control = directory / edition
+        for name in (*names, "RELEASE-NOTES.md", "SHA256SUMS"):
+            path = directory / name if name in names else control / name
+            require(path.is_file() and not path.is_symlink(), f"{edition} release not prepared: {name}")
+        expected = "".join(f"{digest(directory / name)}  {name}\n" for name in names)
+        expected += f"{digest(control / 'RELEASE-NOTES.md')}  RELEASE-NOTES.md\n"
+        require((control / "SHA256SUMS").read_text() == expected, f"{edition} release checksum mismatch")
+    stem = "ciukios-" + info["version"]
+    require(len({digest(directory / f"{stem}-{e}-sources.zip") for e in edition_artifacts(info)}) == 1,
+            "edition corresponding sources differ")
+
+
+def publication_command(info: dict, directory: Path, edition: str = "base") -> list[str]:
+    identity = release_identities(info)[edition]
+    return ["gh", "release", "create", identity["tag"],
+            *(str(directory / name) for name in edition_artifacts(info)[edition]),
+            str(directory / edition / "SHA256SUMS"), str(directory / edition / "RELEASE-NOTES.md"),
+            "--target", info["commit"], "--title", identity["title"],
+            "--notes-file", str(directory / edition / "RELEASE-NOTES.md"), "-R", REPO,
             *(["--prerelease"] if ciuki_version.identity(info["version"])["prerelease_number"] is not None else [])]
 
 
@@ -852,7 +886,9 @@ def release(root: Path, version: str, approved_sha: str, dry_run: bool,
     with release_lock(root):
         info = inputs(root, version, approved_sha, approved_games_sha)
         tag = "v" + version
-        require(tag not in release_tags(root, version, not dry_run), "release tag already exists locally or remotely")
+        existing = release_tags(root, version, not dry_run)
+        require(all(r["tag"] not in existing for r in release_identities(info).values()),
+                "release tag already exists locally or remotely")
         info.update(tag=tag, title=release_title(version))
         for public in (DISK_README, VM_README, *(edition_notes(info, e) for e in edition_artifacts(info))):
             found = PUBLIC_FORBIDDEN.search(public)
@@ -870,11 +906,13 @@ def release(root: Path, version: str, approved_sha: str, dry_run: bool,
             print(json.dumps({"tag": info["tag"], "title": info["title"], "source_commit": info["commit"],
                               "approved_image_sha256": approved_sha, "approved_games_image_sha256": info["games_sha256"],
                               "editions": edition_artifacts(info), "artifacts": artifacts(info),
+                              "releases": release_identities(info),
                               "sources": [p.name for p in sources], "notices": [p.name for p in notices],
                               "remove_previous": [p.name for p in old]}, indent=2))
             for args in conversion_commands(info["image"], scratch):
                 print(shlex.join(args))
-            print(shlex.join(publication_command(info, destination)))
+            for edition in edition_artifacts(info):
+                print(shlex.join(publication_command(info, destination, edition)))
             if dry_run:
                 print("[stable-release] dry run: audits passed; no network or release output")
                 return destination
@@ -882,12 +920,15 @@ def release(root: Path, version: str, approved_sha: str, dry_run: bool,
             staging = scratch / "release"
             staging.mkdir()
             package(info, staging, scratch, sources, notices)
+            prepared_releases(info, staging)
             staging.rename(destination)
         # Preparation succeeded; retain just this release, even if upload fails.
         for previous in old:
             shutil.rmtree(previous)
-        command(*publication_command(info, destination), root=root)
-        print(f"[stable-release] published {info['tag']}: {destination}")
+        prepared_releases(info, destination)
+        for edition, identity in release_identities(info).items():
+            command(*publication_command(info, destination, edition), root=root)
+            print(f"[stable-release] published {identity['tag']}: {destination}")
         return destination
 
 

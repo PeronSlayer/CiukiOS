@@ -75,7 +75,7 @@ static int disk_bios(struct dosvm *v, struct v86_frame *f)
     unsigned amount = 0;
     bool write = fn == 3 || fn == 0x43, verify = fn == 4 || fn == 0x44;
     bool fixture=(uint8_t)f->tf.edx==0x81 && v->conformance_media.mode;
-    unsigned sectors=fixture ? D48_DISK_SECTORS : DOSVM_SECTORS;
+    unsigned sectors=fixture ? D48_DISK_SECTORS : v->disk_sectors;
     if ((uint8_t)f->tf.edx != 0x80 && !fixture) return disk_result(v, f, 1);
     switch (fn) {
     case 0: return disk_result(v, f, 0);
@@ -89,7 +89,7 @@ static int disk_bios(struct dosvm *v, struct v86_frame *f)
     }
     case 0x15:
         if (fixture) { carry(f,false);ah(f,2);return 0; } /* removable, change line */
-        low(&f->tf.ecx, DOSVM_SECTORS >> 16); low(&f->tf.edx, (uint16_t)DOSVM_SECTORS);
+        low(&f->tf.ecx, sectors >> 16); low(&f->tf.edx, (uint16_t)sectors);
         carry(f, false); ah(f, 3); return 0;
     case 0x41:
         if ((uint16_t)f->tf.ebx != 0x55AA) return disk_result(v, f, 1);
@@ -111,7 +111,7 @@ static int disk_bios(struct dosvm *v, struct v86_frame *f)
     case 2: case 3: case 4: {
         unsigned cylinder = ((f->tf.ecx >> 8) & 255) | ((f->tf.ecx & 0xC0) << 2);
         unsigned sector = f->tf.ecx & 63, head = (f->tf.edx >> 8) & 255;
-        if (!sector || sector > 63 || head >= 16 || cylinder >= (DOSVM_SECTORS + 1007) / 1008)
+        if (!sector || sector > 63 || head >= 16 || cylinder >= (sectors + 1007) / 1008)
             return disk_result(v, f, 4);
         lba = (cylinder * 16 + head) * 63 + sector - 1;
         amount = count;

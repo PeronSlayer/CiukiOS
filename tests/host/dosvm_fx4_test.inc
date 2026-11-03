@@ -84,7 +84,7 @@ static void test_fx4_vm_create(void)
     CHECK(fake_surface[0].references == 1 && !creating[0]); empty();
     /* The next launch hashes the whole base again (nothing was cached). */
     reads = disk_reads; w = fx4_window("CiukiDOS", 0);
-    CHECK(!dosvm_call(CIUKI_DOSVM_CREATE, &w, sizeof(w)) && disk_reads - reads == blocks + 1);
+    CHECK(!dosvm_call(CIUKI_DOSVM_CREATE, &w, sizeof(w)) && disk_reads - reads == blocks + 2);
     struct dosvm *v = dosvm_lookup((struct dosvm_key){w.id, w.generation});
     CHECK(v && !v->base_cached && !v->create_cancelled && !v->create_cancel_arg);
     shut = command_for(w.id, w.generation); CHECK(!finish_test_vm(&shut, sizeof(shut))); empty();
@@ -155,7 +155,7 @@ static void test_fx4b_launch_paths(void)
     dosvm_game_digest_invalidate(); image_mode = 0; image_publishes = image_lookups = 0;
     unsigned reads = disk_reads;
     struct ciuki_dosvm_command w = fx4_window("DOOM", 2);
-    CHECK(!dosvm_call(CIUKI_DOSVM_CREATE, &w, sizeof(w)) && disk_reads - reads == blocks + 1);
+    CHECK(!dosvm_call(CIUKI_DOSVM_CREATE, &w, sizeof(w)) && disk_reads - reads == blocks + 2);
     CHECK(image_lookups == 1 && image_publishes == 1 && image_published_size == bundled_bytes);
     CHECK(strstr(game_launch_record, " cached=0 source=hash"));
     struct dosvm *v = dosvm_lookup((struct dosvm_key){w.id, w.generation});
@@ -163,14 +163,14 @@ static void test_fx4b_launch_paths(void)
     struct ciuki_dosvm_command shut = command_for(w.id, w.generation); CHECK(!finish_test_vm(&shut, sizeof(shut))); empty();
     /* The session cache: neither the verifier nor the hash. */
     reads = disk_reads; w = fx4_window("Quake", 3);
-    CHECK(!dosvm_call(CIUKI_DOSVM_CREATE, &w, sizeof(w)) && disk_reads - reads == 1 && image_lookups == 1);
+    CHECK(!dosvm_call(CIUKI_DOSVM_CREATE, &w, sizeof(w)) && disk_reads - reads == 2 && image_lookups == 1);
     CHECK(strstr(game_launch_record, " cached=1 source=session"));
     shut = command_for(w.id, w.generation); CHECK(!finish_test_vm(&shut, sizeof(shut))); empty();
     /* The in-flight/background result (or a stamp): no base block read. */
     for (int mode = 1; mode <= 3; mode += 2) {
         dosvm_game_digest_invalidate(); image_mode = mode; reads = disk_reads;
         w = fx4_window("DOOM", 2);
-        CHECK(!dosvm_call(CIUKI_DOSVM_CREATE, &w, sizeof(w)) && disk_reads - reads == 1);
+        CHECK(!dosvm_call(CIUKI_DOSVM_CREATE, &w, sizeof(w)) && disk_reads - reads == 2);
         CHECK(strstr(game_launch_record, mode == 1 ? " cached=1 source=background" : " cached=1 source=stamp"));
         CHECK(image_publishes == 1);                    /* reused results are not re-stamped */
         shut = command_for(w.id, w.generation); CHECK(!finish_test_vm(&shut, sizeof(shut))); empty();

@@ -1,5 +1,9 @@
 # Beta edition packaging
 
+The DOS capacity limit and single-tag publication decision below are superseded
+by [fx-relbeta2](fx-relbeta2.md) and the current [release procedure](../release-process.md).
+The original packaging audits and payload guards continue to apply.
+
 The owner-approved release variant in `docs/directives/fx-relbeta.md` adds the
 twenty calibrated DOS installations to a separate copy of the canonical disk.
 The base build, Setup CD and acceptance input remain canonical. Packaging

@@ -340,6 +340,21 @@ class StableReleaseTests(unittest.TestCase):
         self.assertFalse(release.clean(None))
         self.assertTrue(release.clean(0))
 
+    def test_larger_games_disk_is_accepted_without_changing_base(self):
+        image = self.root / "build/games-edition/ciukios.img"
+        original_size = image.stat().st_size
+        try:
+            with image.open("r+b") as stream: stream.truncate(original_size + 1024**2)
+            games = deepcopy(self.games); games["image_sha256"] = release.digest(image)
+            policy = deepcopy(self.policy); policy["stable"]["approved_games_image_sha256"] = games["image_sha256"]
+            write_json(image.with_name("build-manifest.json"), games)
+            write_json(self.root / "config/release-policy.json", policy)
+            info = self.info()
+            self.assertGreater(info["games_image"].stat().st_size, info["image"].stat().st_size)
+            self.assertEqual(release.digest(info["image"]), self.disk["image_sha256"])
+        finally:
+            with image.open("r+b") as stream: stream.truncate(original_size)
+
     def test_real_audit(self):
         with tempfile.TemporaryDirectory(dir=self.root) as temporary:
             tree, sources, notices = release.audit_inputs(self.info(), Path(temporary))
@@ -400,7 +415,7 @@ class StableReleaseTests(unittest.TestCase):
             destination = release.release(self.root, "1.0.0", self.disk["image_sha256"], False)
         self.assertEqual(destination.name, "v1.0.0")
         self.assertFalse(previous.exists())
-        self.assertEqual({p.name for p in destination.iterdir()}, set(release.artifacts({"version": "1.0.0"})))
+        self.assertEqual({p.name for p in destination.iterdir()}, set(release.artifacts({"version": "1.0.0"})) | {"base", "games", "vm"})
         for line in (destination / "SHA256SUMS").read_text().splitlines():
             sha, name = line.split("  ")
             self.assertEqual(sha, release.digest(destination / name))
@@ -484,9 +499,15 @@ class StableReleaseTests(unittest.TestCase):
         for value in (COMMIT, disk_hash, "Fixture release.", "not a hybrid USB", "runtime qualification"):
             self.assertIn(value, notes)
         self.assertNotIn("Old.", notes)
-        self.assertEqual(len(self.network), 2)
-        publish = self.network[-1]
-        self.assertEqual(publish[:4], ("gh", "release", "create", "v1.0.0"))
+        self.assertEqual(len(self.network), 4)
+        publications = [c for c in self.network if c[1:3] == ("release", "create")]
+        self.assertEqual([c[3] for c in publications], ["v1.0.0", "v1.0.0-games", "v1.0.0-vm"])
+        for edition, publish in zip(("base", "games", "vm"), publications):
+            self.assertIn(str(destination / edition / "SHA256SUMS"), publish)
+            for other in {"base", "games", "vm"} - {edition}:
+                self.assertFalse(any("ciukios-1.0.0-" + other + "-" in arg for arg in publish))
+        release.prepared_releases(self.info(), destination)
+        publish = publications[0]
         self.assertNotIn("--prerelease", publish)
         self.assertEqual(publish[publish.index("--target") + 1], COMMIT)
 
@@ -603,10 +624,11 @@ class StableReleaseTests(unittest.TestCase):
             self.assertEqual(calls[-1][-2:], ["-serial", "file:session.log"])
 
     def test_upload_failure_retains_prepared_release(self):
-        # The successful preparation path is exercised by the conversion test;
-        # here a small stand-in isolates failure after the final atomic rename.
+        # Keep the three-package preparation guard active during transport failure.
+        original_package = release.package
         def prepare(info, directory, scratch, sources, notices):
-            (directory / "prepared").write_text("complete preparation stand-in")
+            original_package(info, directory, scratch, sources, notices)
+            (directory / "prepared").write_text("all three packages prepared")
         original = release.command
         def fail_upload(*args, **kwargs):
             if args[:3] == ("gh", "release", "create"):
@@ -647,6 +669,20 @@ class StableReleaseTests(unittest.TestCase):
         self.assertFalse((previous.parent / "v1.0.0").exists())
         self.assertFalse(any(call[1:3] == ("release", "create") for call in self.network))
 
+    def test_missing_edition_prevents_any_publication(self):
+        original = release.package
+        for missing in ("base", "games", "vm"):
+            def incomplete(info, directory, *args):
+                original(info, directory, *args)
+                names = release.edition_artifacts(info)[missing]
+                (directory / names[0]).unlink()
+            with self.subTest(missing=missing), patch.object(release, "package", side_effect=incomplete), \
+                 io.StringIO() as output, redirect_stdout(output):
+                self.network.clear()
+                with self.assertRaisesRegex(release.Refusal, "release not prepared"):
+                    release.release(self.root, "1.0.0", self.disk["image_sha256"], False)
+                self.assertFalse(any(c[1:3] == ("release", "create") for c in self.network))
+
     def test_unrelated_output_and_existing_destination_refused(self):
         directory = self.root / "build/releases"
         directory.mkdir(parents=True)
@@ -672,6 +708,10 @@ class StableReleaseTests(unittest.TestCase):
                         printed = output.getvalue()
                     self.assertIn('"tag": "v' + version + '"', printed)
                     self.assertIn("--prerelease", printed)
+                    identities = release.release_identities({"version": version})
+                    self.assertEqual({r["tag"] for r in identities.values()},
+                                     {"v" + version, "v" + version + "-games", "v" + version + "-vm"})
+                    self.assertEqual(printed.count("gh release create "), 3)
                     self.assertIn("Fixture " + stage + " notes", release.inputs(root, version, disk["image_sha256"])["channel_notes"])
                     with patch.object(release, "git_bytes", side_effect=lambda root, commit, name: b" " if name.endswith(f"{stage}.md") else blobs[name]):
                         with self.assertRaisesRegex(release.Refusal, "empty .* release notes"):
@@ -685,9 +725,10 @@ class StableReleaseTests(unittest.TestCase):
 
     def test_exact_tag_refusal_local_and_remote(self):
         for remote in (False, True):
-            with patch.object(release, "release_tags", return_value=["v1.0.0"]):
-                with self.assertRaisesRegex(release.Refusal, "tag already exists"):
-                    release.release(self.root, "1.0.0", self.disk["image_sha256"], not remote)
+            for suffix in ("", "-games", "-vm"):
+                with self.subTest(remote=remote, suffix=suffix), patch.object(release, "release_tags", return_value=["v1.0.0" + suffix]):
+                    with self.assertRaisesRegex(release.Refusal, "tag already exists"):
+                        release.release(self.root, "1.0.0", self.disk["image_sha256"], not remote)
 
     def test_full_version_title_and_flag(self):
         for value, title in (("1.0.0", "CiukiOS 1.0.0"),

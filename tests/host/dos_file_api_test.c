@@ -926,6 +926,7 @@ static void unified_drive_tests(void) {
     back.destroy(back.arg); teardown();
     puts("fx-dosdrive unified IFS: PASS local C/D queries, resident DPBs/CDS/LoL, read-only D, floppy/unknown chaining, installer mkdir");
 }
+#include "dos_managed_capacity_test.inc"
 int main(int argc,char **argv) {
     bool continuation=argc==2 && !strcmp(argv[1],"--continuation");
     setup(); resident_allocations=1; frame_tests(); state_tests(); mutation_tests(); sharing_tests(); search_tests(); device_tests(); error_tests(continuation); wait_tests(); trace_tests(); CHECK(aborts==1); teardown();
@@ -934,7 +935,7 @@ int main(int argc,char **argv) {
         setup(); h50_hook(); teardown();
         setup(); h50_partial_retry(); teardown();
     }
-    provider_tests(); alias_tests(); failure_and_cycle_tests(); d48_fixture_tests();
+    provider_tests(); managed_capacity_ifs_tests(); alias_tests(); failure_and_cycle_tests(); d48_fixture_tests();
     if (continuation) continuation_tests();
     printf("PASS dos_file_api %s checks=%u reads=%u writes=%u flushes=%u bridge_bytes=%zu\n",continuation ? "H49-continuation" : "H50",checks,reads,writes,barriers,sizeof(bridge));
     if (!continuation) {

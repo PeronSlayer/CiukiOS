@@ -61,7 +61,7 @@ qualification; host conversions do not establish boot or driver compatibility.
 The lead builds the canonical Base disk and Setup CD from one clean source
 commit with `make build-full`, under the caps in [Build and run](build-and-run.md).
 The separate Games variant uses the same source revision and existing Base disk;
-see [edition validation](validation/fx-relbeta.md) for the DOS capacity decision.
+see [managed DOS capacity validation](validation/fx-relbeta2.md).
 It never replaces the canonical disk, CD, manifests or acceptance input.
 
 ```bash
@@ -75,8 +75,14 @@ paths. Missing files, hashes, sound configuration pins or original licence
 notices refuse the variant with the title id. No build downloads media or
 runs an installer. Copy the verified pins into this checkout before building;
 do not point the builder at private media or substitute extracted archive data.
-The outer disk remains 512 MiB FAT32; a capacity refusal requires a lead decision,
-not an automatic resize. VM conversions always use the Base disk.
+Base retains its 512 MiB FAT32 outer disk and 128 MiB managed DOS C: layout.
+Games rebuilds its private FAT16 C: at 256 MiB using the same recipe, preserving
+all Base file bytes and boot code, and reserves at least 32 MiB for saves.
+The current managed FAT16/BIOS contract accepts up to 504 MiB. Games measures
+allocated Base content and replacement payloads, reserves 64 MiB in the outer
+FAT32 volume, and rounds up to 64 MiB units (at least Base's size). The manifest
+records the measurements and geometry. Games can therefore exceed 512 MiB.
+VM conversions always use the Base disk.
 
 Record the owner's approval under `stable` in `config/release-policy.json`:
 `owner_approved: true`, the full `approved_image_sha256` (Base), full
@@ -85,7 +91,17 @@ Record the owner's approval under `stable` in `config/release-policy.json`:
 records, not cryptographic signatures. Publication readiness remains a separate
 lead/owner decision; this directive grants none.
 
-One tag, `v1.0.0-beta.1`, carries three clearly named asset groups:
+Three GitHub releases carry one SemVer identity, `1.0.0-beta.1`:
+
+| Release tag | Title | Media |
+| --- | --- | --- |
+| `v1.0.0-beta.1` | CiukiOS 1.0.0 Beta 1 | Base disk and Setup ISO |
+| `v1.0.0-beta.1-games` | CiukiOS 1.0.0 Beta 1 – Games edition | Games disk |
+| `v1.0.0-beta.1-vm` | CiukiOS 1.0.0 Beta 1 – Virtual machines | Base VM ZIPs and OVA |
+
+`-games` and `-vm` label editions on Git tags, not separate SemVer versions.
+The manifests, package names, sources and running OS retain `1.0.0-beta.1`.
+All three releases are GitHub prereleases. Their assets use these prefixes:
 
 | Group prefix | Media | Accompanying assets |
 | --- | --- | --- |
@@ -94,10 +110,12 @@ One tag, `v1.0.0-beta.1`, carries three clearly named asset groups:
 | `ciukios-1.0.0-beta.1-vm-` | `qemu.zip`, `vmware.zip`, `virtualbox.zip`, `appliance.ova` | Base sources, notices, notes and checksums |
 
 Each prefix has `sources.zip`, `notices.zip`, `NOTES.md` and `SHA256SUMS`.
-Common `RELEASE-NOTES.md` and `SHA256SUMS` describe and hash the entire release.
-The lead confirms this single-tag scheme before publication. SemVer edition
-suffixes would impose artificial precedence; they are not used as parallel tags.
-Titles use the human name, for example `CiukiOS 1.0.0 Beta 1`. Alpha/beta/rc
+Each release also uploads its own `RELEASE-NOTES.md` and `SHA256SUMS`, prepared
+under its `base`, `games` or `vm` subdirectory. The shared sources ZIP has
+identical bytes in all three releases; Games adds its original title notices.
+The preparation directory also retains common notes and checksums for inspection.
+Every edition must be fully prepared and checksum-verified before the first
+upload; an existing tag for any edition blocks all publication. Alpha/beta/rc
 use GitHub's prerelease flag; the suspended push hook remains unchanged.
 
 Install Python 3, mtools, xorriso, qemu-img, Git and authenticated GitHub CLI.
@@ -121,10 +139,13 @@ python3 scripts/release_stable.py --version 1.0.0-beta.1 \
 ```
 
 Fetch tags before an offline preview. Dry run validates both disks and the CD,
-prints all three groups and conversion/publication commands, and writes no
+prints all three release identities and conversion/publication commands, and writes no
 release outputs or network requests. Exact existing tags are refused locally;
 publication checks remote tags too. No GitHub CLI is invoked by the implementer.
-The lead checks `sha256sum -c SHA256SUMS` in the prepared release directory.
+The lead checks `sha256sum -c SHA256SUMS` in the prepared release directory and
+each release's uploaded checksums. Uploads run sequentially after complete local
+preparation. A transport failure can leave a subset published: inspect that
+state explicitly; automatic retries and overwriting existing tags are refused.
 
 Packaging stages under `build/codex`, never host tmpfs. A failed preparation
 preserves the old release. Success retains only the new directory under
@@ -156,8 +177,7 @@ only the full release version; stage and human name are derived. The native API
 in `docs/developer-api.md` and on-disk formats define the public compatibility
 boundary; breaking either after 1.0.0 requires a new MAJOR.
 
-Pass the full version to `--version`; there is no `--channel`. A tag is exactly
-`v<version>`. GitHub prerelease is true exactly when a pre-release part exists.
+Pass the full version to `--version`; there is no `--channel`. A Base tag is `v<version>`; Games and VM append their edition labels. GitHub prerelease is true exactly when a pre-release part exists.
 The same image-bound owner approval is mandatory for every channel. RC notes
 come from `docs/release-notes-1.0-rc.md`; alpha/beta notes keep their existing
 filenames. Metadata is `+build.<build id>.g<short commit>` and never affects

@@ -578,6 +578,19 @@ int vfs_seek(struct vfs_table *table, int handle, int64_t offset, enum vfs_whenc
 int vfs_handle_stat(struct vfs_table *table,int handle,struct fat_entry *entry,uint64_t *position)
 { unsigned i=file_slot(table); CHECK(handle==3);if(!files[i].floppy_open)return -FS_EBADF;
   if(entry){memset(entry,0,sizeof(*entry));entry->size=floppy_image_size;}if(position)*position=files[i].floppy_pos;return 0; }
+/* A valid sparse FAT16 oracle; physical zero tails may be cut. */
+static uint32_t managed_test_sectors = DOSVM_SECTORS;
+static void synthetic_base_sector(uint32_t lba, void *data)
+{
+    uint8_t *b=data; memset(b,lba%251,512);
+    if (lba) return;
+    memset(b,0,512); b[0]=0xEE;
+    fs_wr16(b+11,512); b[13]=managed_test_sectors>DOSVM_SECTORS ? 16 : 8;
+    fs_wr16(b+14,73); b[16]=2; fs_wr16(b+17,512); b[21]=0xf8;
+    fs_wr16(b+22,managed_test_sectors>DOSVM_SECTORS ? 256 : 128);
+    fs_wr16(b+24,63); fs_wr16(b+26,16); fs_wr32(b+32,managed_test_sectors);
+    fs_wr16(b+510,bad_signature ? 0 : 0xaa55);
+}
 int vfs_read(struct vfs_table *table, int handle, void *data, size_t bytes, size_t *done)
 {
     unsigned i=file_slot(table); disk_owned(table);
@@ -601,7 +614,7 @@ int vfs_read(struct vfs_table *table, int handle, void *data, size_t bytes, size
             sha256_init(&ctx);
             for (uint32_t lba=0;lba<files[i].base_bytes/512;lba++) {
                 if (files[i].base_sector) files[i].base_sector(lba,sector);
-                else { memset(sector,lba%251,512); if (!lba) { sector[0]=0xEE; sector[510]=bad_signature ? 0 : 0x55; sector[511]=0xAA; } }
+                else synthetic_base_sector(lba,sector);
                 sha256_update(&ctx,sector,sizeof(sector));
             }
             sha256_final(&ctx,binary); sha256_hex(binary,hex);
@@ -622,7 +635,7 @@ int vfs_read(struct vfs_table *table, int handle, void *data, size_t bytes, size
         for (size_t at=0;at<bytes;at+=512) {
             uint32_t lba=(uint32_t)(files[i].pos[0]/512+at/512);
             if (files[i].base_sector) files[i].base_sector(lba,(uint8_t *)data+at);
-            else memset((uint8_t *)data+at,lba%251,512);
+            else synthetic_base_sector(lba,(uint8_t *)data+at);
         }
         if (!files[i].base_sector && !files[i].pos[0]) { ((uint8_t *)data)[0]=0xEE; ((uint8_t *)data)[510]=bad_signature ? 0 : 0x55; ((uint8_t *)data)[511]=0xAA; }
     }
@@ -1383,7 +1396,7 @@ int main(void)
         fflush(stdout);free(ram);return 0;
     }
     test_serial_uart(); test_d48_bios_and_export();
-    test_disk_cache(); test_disk_provider_deadline(); test_disk_cache_sizing(); test_default_disk_admission(); test_disk_latency(); test_zone_memory();
+    test_managed_geometry(); test_disk_cache(); test_disk_provider_deadline(); test_disk_cache_sizing(); test_default_disk_admission(); test_disk_latency(); test_zone_memory();
     test_persistent_provider(); test_lazy_provider();
     test_maximum_creation();
     test_maximum_teardown();

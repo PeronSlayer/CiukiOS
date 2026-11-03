@@ -2,7 +2,7 @@
 """Offline Games release variant of an existing clean canonical FAT32 disk.
 
 This is an explicitly declared release variant, never a test input or a build
-dependency of make build-full. See docs/validation/fx-relbeta.md.
+dependency of make build-full. See docs/validation/fx-relbeta2.md.
 """
 # SPDX-License-Identifier: GPL-2.0-only
 from __future__ import annotations
@@ -17,9 +17,11 @@ import subprocess
 import tempfile
 import struct
 import os
+import shutil
 
 import build_image
 import build_games_disk
+import build_dos_image
 
 ROOT = Path(__file__).resolve().parents[1]
 CATALOG = "tests/dos-titles/games20.json"
@@ -27,6 +29,9 @@ PINS = "config/dos-titles.json"
 INSTALL_PLANS = "tests/dos-titles/install20.json"
 SHA = re.compile(r"[0-9a-f]{64}")
 DOS = re.compile(r"[A-Z0-9_-]{1,8}(?:\.[A-Z0-9_-]{1,3})?")
+GAMES_DOS_SECTORS = 256 * 1024**2 // 512
+SAVE_HEADROOM = 32 * 1024**2
+OUTER_HEADROOM = 64 * 1024**2
 
 
 def require(ok, message):
@@ -225,11 +230,15 @@ def volume_name(image):
     return name
 
 
-def seed_dos(image, sources):
-    """Populate a private copy of C:, or refuse its actual available capacity.
+def free_bytes(volume):
+    listing = run("mdir", "-i", volume, "::/").stdout.decode()
+    free = re.search(r"([\d ]+) bytes free", listing)
+    require(free, "cannot measure DOS free space")
+    return int(free[1].replace(" ", ""))
 
-    No geometry/VM-limit change: this also works on small host fixture volumes.
-    """
+
+def seed_dos(image, sources, headroom=0):
+    """Populate a private C: after measuring allocation and save headroom."""
     volume = volume_name(image)
     offset = int(volume.split("@@")[1]) if "@@" in volume else 0
     with Path(image).open("r+b") as stream:
@@ -237,10 +246,7 @@ def seed_dos(image, sources):
         cluster = boot[13] * 512
         sectors = struct.unpack_from("<H", boot, 19)[0] or struct.unpack_from("<I", boot, 32)[0]
         stream.truncate(offset + sectors * 512)  # restore implicit zero tail of the cut DOS base
-    listing = run("mdir", "-i", volume, "::/").stdout.decode()
-    free = re.search(r"([\d ]+) bytes free", listing)
-    require(free, "cannot measure DOS free space")
-    available = int(free[1].replace(" ", ""))
+    available = free_bytes(volume)
     dirs = set()
     for name in sources:
         parent = Path(name).parent
@@ -248,9 +254,9 @@ def seed_dos(image, sources):
             dirs.add(parent.as_posix()); parent = parent.parent
     # Include directory entries and a cluster rounding budget. Refuse before copying.
     required = sum((p.stat().st_size + cluster - 1) // cluster * cluster for p in sources.values()) + len(dirs) * 2 * cluster
-    require(required <= available,
+    require(required + headroom <= available,
             f"pinned installations need {required} allocated bytes; DOS C: has {available} free bytes. "
-            "A larger DOS geometry/runtime contract is required; no automatic resize.")
+            f"Insufficient DOS capacity including {headroom} bytes of save headroom.")
     for name in sorted(dirs, key=lambda n: (n.count("/"), n)):
         existing = run("mdir", "-b", "-i", volume, "::/").stdout.decode().splitlines()
         if name == "/GAME" and any(n.rstrip("/").upper() == "::/GAME" for n in existing):
@@ -258,13 +264,83 @@ def seed_dos(image, sources):
         run("mmd", "-i", volume, "::" + name)
     for name, source in sources.items():
         run("mcopy", "-i", volume, source, "::" + name)
-    for name, source in sources.items():
-        data = run("mcopy", "-i", volume, "::" + name, "-").stdout
-        require(len(data) == source.stat().st_size and hashlib.sha256(data).hexdigest() == digest(source),
-                f"DOS installed readback: {name}")
+    with tempfile.TemporaryDirectory(dir=Path(image).parent, prefix="dos-readback-") as temporary:
+        target = Path(temporary) / "payload"
+        for name, source in sources.items():
+            run("mcopy", "-o", "-i", volume, "::" + name, target)
+            require(target.stat().st_size == source.stat().st_size and digest(target) == digest(source),
+                    f"DOS installed readback: {name}")
     if not offset:
         run("fsck.fat", "-n", image)
-    return {"required_bytes": required, "available_bytes_before": available}
+    remaining = free_bytes(volume)
+    require(remaining >= headroom, "DOS save headroom exhausted")
+    return {"required_bytes": required, "available_bytes_before": available,
+            "available_bytes_after": remaining, "save_headroom_bytes": headroom}
+
+
+def copy_base_disk(base, image, sources, stage, base_payloads):
+    """Reformat only a larger release copy; retain Base files and boot areas."""
+    volume = volume_name(base)
+    offset = int(volume.split("@@")[1]) if "@@" in volume else 0
+    require(offset == build_image.PART_LBA * 512, "Base partition offset")
+    with Path(base).open("rb") as stream:
+        prefix = stream.read(offset)
+        boot = stream.read(512)
+        reserved = struct.unpack_from("<H", boot, 14)[0]
+        stream.seek(offset); reserved_bytes = stream.read(reserved * 512)
+    require(reserved == build_image.FAT_RESERVED and boot[13] == 8 and boot[16] == 2,
+            "Base FAT32 recipe mismatch")
+    old_nested = run("mdir", "-b", "-i", volume, "::/system/dos/UNIFIED.IMG")
+    require(old_nested.returncode == 0, "Base DOS payload missing")
+    # Use allocated Base content, including directories and FAT metadata;
+    # count all replacements again conservatively rather than subtracting them.
+    allocated = Path(base).stat().st_size - free_bytes(volume)
+    required = allocated + sum(p.stat().st_size + 4096 for p in sources.values()) + OUTER_HEADROOM
+    quantum = 64 * 1024**2
+    size = max(Path(base).stat().st_size, (required + quantum - 1) // quantum * quantum)
+    tree = stage / "base-tree"; tree.mkdir()
+    run("mcopy", "-s", "-m", "-p", "-i", volume, "::/*", tree)
+    new_volume = stage / "games.fat"
+    with new_volume.open("wb") as stream: stream.truncate(size - offset)
+    serial = struct.unpack_from("<I", boot, 67)[0]
+    run("mkfs.fat", "--invariant", "-a", "-F", "32", "-S", "512", "-s", "8", "-f", "2",
+        "-R", reserved, "-b", "6", "-h", offset // 512, "-i", f"{serial:08x}", "-n", "CIUKIOS", new_volume)
+    # Preserve the volume's boot code, identity and reserved records. Only
+    # size and FAT length differ; root cluster/cluster size stay in the recipe.
+    with new_volume.open("r+b") as stream:
+        new_boot = stream.read(512)
+        changed_boot = bytearray(boot)
+        changed_boot[32:40] = new_boot[32:40]
+        stream.seek(0); stream.write(reserved_bytes)
+        for sector in (0, 6):
+            stream.seek(sector * 512); stream.write(changed_boot)
+        # New filesystem starts empty; copied Base FSInfo is not valid here.
+        for sector in (1, 7):
+            stream.seek(sector * 512)
+            info = bytearray(reserved_bytes[512:1024])
+            struct.pack_into("<II", info, 488, 0xffffffff, 0xffffffff)
+            stream.write(info)
+    for path in sorted(tree.iterdir()):
+        run("mcopy", "-s", "-m", "-p", "-i", new_volume, path, "::/")
+    # A DOS -> host -> DOS copy loses DOS-only attributes even with -p.
+    # Restore them from the same approved records retained in the manifest.
+    replaced = {name.casefold() for name in sources}
+    for row in base_payloads:
+        if row["path"].casefold() in replaced:
+            continue
+        attributes = row.get("attributes", 32)
+        require(not attributes & ~0x27, "unsupported Base file attributes")
+        flags = ["+" + flag for flag, bit in (("r", 1), ("h", 2), ("s", 4)) if attributes & bit]
+        if not attributes & 32:
+            flags.append("-a")
+        if flags:
+            run("mattrib", "-i", new_volume, *flags, "::" + row["path"])
+    mbr_prefix = bytearray(prefix)
+    struct.pack_into("<I", mbr_prefix, 458, (size - offset) // 512)
+    with image.open("wb") as dest, new_volume.open("rb") as source:
+        dest.write(mbr_prefix); shutil.copyfileobj(source, dest, 1024 * 1024)
+    return {"base_allocated_bytes": allocated, "required_bytes_with_headroom": required,
+            "disk_bytes": size, "headroom_bytes": OUTER_HEADROOM}
 
 
 def build(root=ROOT):
@@ -288,12 +364,13 @@ def build(root=ROOT):
         sources = {n: p for n, p in sources.items() if not n.startswith("/GAME/")}
         nested = stage / "UNIFIED.IMG"
         run("mcopy", "-i", volume_name(base), "::/system/dos/UNIFIED.IMG", nested)
-        metadata["capacity"] = seed_dos(nested, installed)
+        metadata["geometry"] = build_dos_image.resize_fat16(nested, GAMES_DOS_SECTORS)
+        metadata["capacity"] = seed_dos(nested, installed, SAVE_HEADROOM)
         sidecar = stage / "UNIFIED.SHA"; sidecar.write_text(digest(nested) + "\n")
         sources.update({"/system/dos/UNIFIED.IMG": nested, "/system/dos/UNIFIED.SHA": sidecar})
         metadata["installed"] = [{"path": n, "sha256": digest(p), "size": p.stat().st_size} for n, p in installed.items()]
         image = stage / "ciukios.img"
-        run("cp", "--reflink=auto", "--sparse=always", "--", base, image)
+        metadata["outer_capacity"] = copy_base_disk(base, image, sources, stage, manifest["payloads"])
         volume = volume_name(image)
         for name in sources:
             parent_path = Path(name).parent
@@ -305,6 +382,9 @@ def build(root=ROOT):
                     run("mmd", "-i", volume, "::" + directory)
         for name, source in sources.items():
             run("mcopy", "-o", "-i", volume, source, "::" + name)
+        outer_free = free_bytes(volume)
+        require(outer_free >= OUTER_HEADROOM, "outer FAT32 reserve exhausted")
+        metadata["outer_capacity"]["available_bytes_after"] = outer_free
         # mtools updates the primary FAT32 allocation hint; keep its backup in
         # sync, as the canonical builder does. All other reserved bytes stay put.
         outer_offset = int(volume.split("@@")[1]) if "@@" in volume else 0

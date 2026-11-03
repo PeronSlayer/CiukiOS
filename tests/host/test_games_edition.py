@@ -25,7 +25,7 @@ def run(*args):
     return result
 
 
-@unittest.skipUnless(all(shutil.which(t) for t in ("mkfs.fat", "mcopy", "mmd", "mdir", "fsck.fat")), "requires FAT tools")
+@unittest.skipUnless(all(shutil.which(t) for t in ("mkfs.fat", "mcopy", "mmd", "mdir", "fsck.fat", "mattrib")), "requires FAT tools")
 class GamesEditionTests(unittest.TestCase):
     def setUp(self):
         parent = ROOT / "build/host"; parent.mkdir(parents=True, exist_ok=True)
@@ -131,22 +131,56 @@ class GamesEditionTests(unittest.TestCase):
         source = self.root / "huge"
         with source.open("wb") as stream: stream.truncate(17 * 1024**2)
         before = edition.digest(image)
-        with self.assertRaisesRegex(ValueError, "larger DOS geometry/runtime contract"):
+        with self.assertRaisesRegex(ValueError, "Insufficient DOS capacity"):
             edition.seed_dos(image, {"/GAME/FIX0/HUGE.DAT": source})
+        self.assertEqual(edition.digest(image), before)
+
+    def test_larger_c_preserves_boot_and_files_and_seeds_above_128_mib(self):
+        image = self.root / "larger.img"
+        with image.open("wb") as stream: stream.truncate(128 * 1024**2)
+        run("mkfs.fat", "--invariant", "-F", "16", "-s", "8", "-g", "16/63", image)
+        marker = self.root / "BASE.TXT"; marker.write_bytes(b"Base contents preserved\n")
+        run("mcopy", "-i", image, marker, "::/BASE.TXT")
+        with image.open("rb") as stream: before_boot = stream.read(512)
+        geometry = edition.build_dos_image.resize_fat16(image, edition.GAMES_DOS_SECTORS)
+        self.assertEqual(geometry["disk_sectors"], 524288)
+        self.assertEqual(run("mcopy", "-i", image, "::/BASE.TXT", "-").stdout, marker.read_bytes())
+        with image.open("rb") as stream: after_boot = stream.read(512)
+        self.assertEqual(before_boot[62:], after_boot[62:])
+        huge = self.root / "HUGE.DAT"
+        with huge.open("wb") as stream: stream.truncate(129 * 1024**2)
+        capacity = edition.seed_dos(image, {"/GAME/FIX0/HUGE.DAT": huge}, edition.SAVE_HEADROOM)
+        self.assertGreater(capacity["required_bytes"], 128 * 1024**2)
+        self.assertGreaterEqual(capacity["available_bytes_after"], edition.SAVE_HEADROOM)
+        self.assertEqual(image.stat().st_size, 256 * 1024**2)
+        before = edition.digest(image)
+        with self.assertRaisesRegex(ValueError, "128–504"):
+            edition.build_dos_image.resize_fat16(image, edition.build_dos_image.MAX_SECTORS + 1)
         self.assertEqual(edition.digest(image), before)
 
     def test_variant_fixture_preserves_canonical_bytes_and_manifest(self):
         # The real builder, with only the clean-Git oracle and expected title count replaced.
         nested = self.root / "dos.img"
         with nested.open("wb") as stream: stream.truncate(16 * 1024**2)
-        run("mkfs.fat", "--invariant", "-F", "16", nested)
+        run("mkfs.fat", "--invariant", "-F", "16", "-g", "16/63", "-h", "63", nested)
+        marker = self.root / "BASE.TXT"; marker.write_bytes(b"Original DOS payload\n")
+        run("mcopy", "-i", nested, marker, "::/BASE.TXT")
+        partitioned = self.root / "partitioned.img"
+        with partitioned.open("wb") as stream, nested.open("rb") as source:
+            mbr = bytearray(512); mbr[446] = 0x80; mbr[450] = 0x0e
+            struct.pack_into("<II", mbr, 454, 63, nested.stat().st_size // 512)
+            mbr[510:] = b"\x55\xaa"; stream.write(mbr); stream.seek(63 * 512)
+            shutil.copyfileobj(source, stream)
+        partitioned.replace(nested)
         volume = self.root / "outer.fat"
-        with volume.open("wb") as stream: stream.truncate(40 * 1024**2)
-        run("mkfs.fat", "--invariant", "-F", "32", "-s", "1", volume)
+        with volume.open("wb") as stream: stream.truncate(320 * 1024**2)
+        run("mkfs.fat", "--invariant", "-a", "-F", "32", "-s", "8", "-R", "160", volume)
         run("mmd", "-i", volume, "::/system"); run("mmd", "-i", volume, "::/system/dos")
         run("mcopy", "-i", volume, nested, "::/system/dos/UNIFIED.IMG")
         sidecar = self.root / "dos.sha"; sidecar.write_text(edition.digest(nested) + "\n")
         run("mcopy", "-i", volume, sidecar, "::/system/dos/UNIFIED.SHA")
+        run("mcopy", "-i", volume, marker, "::/system/dos/BASE.TXT")
+        run("mattrib", "-i", volume, "+r", "::/system/dos/BASE.TXT")
         folder = self.root / "build/f0"; folder.mkdir(parents=True)
         base = folder / "ciukios.img"
         with base.open("wb") as stream, volume.open("rb") as source:
@@ -154,7 +188,9 @@ class GamesEditionTests(unittest.TestCase):
             struct.pack_into("<II", mbr, 454, 2048, volume.stat().st_size // 512); mbr[510:] = b"\x55\xaa"
             stream.write(mbr); stream.seek(2048 * 512); shutil.copyfileobj(source, stream)
         payloads = [{"path": n, "size": p.stat().st_size, "sha256": edition.digest(p)} for n, p in
-                    (("/system/dos/UNIFIED.IMG", nested), ("/system/dos/UNIFIED.SHA", sidecar))]
+                    (("/system/dos/UNIFIED.IMG", nested), ("/system/dos/UNIFIED.SHA", sidecar),
+                     ("/system/dos/BASE.TXT", marker))]
+        payloads[-1]["attributes"] = 33
         manifest = folder / "build-manifest.json"
         manifest.write_text(json.dumps({"schema_version": 1, "git_revision": "a" * 40, "git_dirty": False,
             "version": "1.0.0-beta.1", "image_sha256": edition.digest(base), "payloads": payloads}))
@@ -169,6 +205,12 @@ class GamesEditionTests(unittest.TestCase):
         self.assertEqual(record["base_image_sha256"], before[base])
         self.assertNotEqual(record["image_sha256"], before[base])
         self.assertEqual(record["image_sha256"], edition.digest(output / "ciukios.img"))
+        self.assertEqual(record["games_edition"]["geometry"]["disk_sectors"], 524288)
+        self.assertEqual(record["games_edition"]["geometry"]["partition_start"], 63)
+        attributes = run("mattrib", "-i", edition.volume_name(output / "ciukios.img"), "::/system/dos/BASE.TXT").stdout.decode()
+        self.assertIn("R", attributes.split("::")[0])
+        self.assertGreaterEqual(record["games_edition"]["capacity"]["available_bytes_after"], edition.SAVE_HEADROOM)
+        self.assertEqual(record["games_edition"]["outer_capacity"]["disk_bytes"], (output / "ciukios.img").stat().st_size)
 
 
 if __name__ == "__main__":

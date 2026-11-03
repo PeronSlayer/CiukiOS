@@ -25,7 +25,48 @@ extern void proc_notify(void);
 /* A full image, or one cut after its last used sector (zeros follow). */
 static bool base_size_valid(uint32_t size)
 {
-    return !(size % 512u) && size >= DOSVM_BASE_MIN_SECTORS * 512u && size <= DOSVM_SECTORS * 512u;
+    return !(size % 512u) && size >= DOSVM_BASE_MIN_SECTORS * 512u && size <= DOSVM_MAX_SECTORS * 512u;
+}
+static int backing_io(struct dosvm *, int, uint32_t, void *, unsigned, bool);
+/* Only a FAT16 superfloppy or the recipe's single primary FAT16 partition.
+ * Physical files may omit zero tails, but never metadata. Subtraction checks
+ * keep malformed BPB/MBR values from wrapping sector or byte arithmetic. */
+static int base_geometry(struct dosvm *v)
+{
+    uint8_t *b=v->sector;
+    int e=backing_io(v,v->base,0,b,512,false);
+    if (e) return e;
+    if (fs_rd16(b+510)!=0xaa55) return -EINVAL;
+    uint32_t start=0, count=0;
+    if (fs_rd16(b+11)!=512) {
+        for (unsigned i=0;i<4;i++) {
+            const uint8_t *p=b+446+i*16;
+            if (!p[4] && !p[0] && !fs_rd32(p+8) && !fs_rd32(p+12)) continue;
+            if (start || (p[0]!=0 && p[0]!=0x80) ||
+                (p[4]!=4 && p[4]!=6 && p[4]!=0x0e)) return -EINVAL;
+            start=fs_rd32(p+8); count=fs_rd32(p+12);
+            if (!start || start>=v->base_sectors || start>=DOSVM_MAX_SECTORS ||
+                !count || count>DOSVM_MAX_SECTORS-start) return -EINVAL;
+        }
+        if (!start) return -EINVAL;
+        e=backing_io(v,v->base,start*512u,b,512,false);
+        if (e) return e;
+    }
+    uint32_t total=fs_rd16(b+19), reserved=fs_rd16(b+14), fat=fs_rd16(b+22);
+    if (!total) total=fs_rd32(b+32);
+    unsigned spc=b[13], roots=fs_rd16(b+17), fats=b[16];
+    if (fs_rd16(b+510)!=0xaa55 || fs_rd16(b+11)!=512 || !spc ||
+        (spc&(spc-1)) || spc>64 || !reserved || !fat || !roots || roots%16 ||
+        !fats || fats>2 || b[21]<0xf8 || fs_rd16(b+24)!=63 || fs_rd16(b+26)!=16 ||
+        fs_rd32(b+28)!=start || !total || total>DOSVM_MAX_SECTORS-start ||
+        (count && total!=count)) return -EINVAL;
+    uint32_t metadata=reserved+fats*fat+roots/16;
+    if (metadata>=total || metadata>v->base_sectors-start) return -EINVAL;
+    uint32_t clusters=(total-metadata)/spc;
+    if (clusters<4085 || clusters>=65525 || clusters+2>fat*256u ||
+        v->base_sectors>start+total) return -EINVAL;
+    v->disk_sectors=start+total;
+    return 0;
 }
 /* The lookup table (20596 bytes on i686) is larger than the kernel heap's
  * biggest class (2040 bytes, core/kheap.c), so a kmalloc'd table failed with
@@ -63,7 +104,7 @@ static int base_lookup(char *path, unsigned capacity, bool bundled)
          * into the next letter or the required bundled base. */
         for (unsigned d = 3; !bundled && d < 26 && e == -ENOENT; d++) {
             ksnprintf(path, capacity, "%c:\\CIUKIGAM.IMG", 'A' + d);
-            if (!vfs_stat(t, path, &entry) && entry.size == DOSVM_SECTORS * 512u && !(entry.attr & 0x10)) e = 0;
+            if (!vfs_stat(t, path, &entry) && base_size_valid(entry.size) && !(entry.attr & 0x10)) e = 0;
         }
         /* The bundled base is required for windows without a fixture. Keep
          * its real error, so a damaged boot volume cannot look like absence. */
@@ -375,6 +416,11 @@ int dosvm_disk_open_step(struct dosvm *v, const char *base, const char **step)
     v->base = vfs_open(&v->disk_table, base, VFS_READ, VFS_DENY_WRITE, 0);
     if (v->base < 0) return base_error(base, v->base, reason);
     v->base_open = true;
+    *step = "base-geometry";
+    disk_gate_take(v);
+    e = base_geometry(v);
+    disk_gate_drop(v);
+    if (e) return base_error(base,e,"geometry");
     *step = "read-cache";
     e = read_cache_open(v);
     if (e) return e; /* lifecycle failure unwinds the base/table as before */
@@ -780,7 +826,7 @@ static int read_sector_uncached(struct dosvm *v, uint32_t lba, void *sector)
 }
 static int disk_read_locked(struct dosvm *v, uint32_t lba, void *sector)
 {
-    if (!v->base_open || lba >= DOSVM_SECTORS) return -EINVAL;
+    if (!v->base_open || lba >= v->disk_sectors) return -EINVAL;
     disk_access(v, lba);
     const struct vfs_request *request=fs_request_current();
     if (request && request->bypass_vm_cache) {
@@ -835,7 +881,7 @@ static int disk_write_credit_locked(struct dosvm *v, uint32_t lba, const void *s
 }
 static int disk_write_body(struct dosvm *v, uint32_t lba, const void *sector,unsigned *credit)
 {
-    if (!v->base_open || lba >= DOSVM_SECTORS) return -EINVAL;
+    if (!v->base_open || lba >= v->disk_sectors) return -EINVAL;
     if (!v->overlay_open) return -FS_EROFS;
     if (v->persistent) {
         disk_access(v,lba);
@@ -1016,7 +1062,7 @@ void dosvm_disk_provider_init(struct dosvm *v,struct blkdev *provider)
     if (v->save.reserve) v->save.close_sectors=2;
     v->save.progressed=disk_progress_record; v->save.progress_arg=v;
     *provider=(struct blkdev){.read=provider_read,.write=provider_write,.flush=provider_flush,
-        .capacity=DOSVM_SECTORS,.sector_size=512,.media_generation=v->info.key.generation,
+        .capacity=v->disk_sectors,.sector_size=512,.media_generation=v->info.key.generation,
         .write_cache_state=BLKDEV_CACHE_ENABLED,.logical=true,.ctx=v};
 }
 int dosvm_disk_flush(struct dosvm *v)

@@ -134,7 +134,8 @@ static void admission_shrink_test(void) {
 }
 static void admission_slice_test(void) {
     for (unsigned room=0;room<=8;room++) {
-        commit_setup(); commit_ifs_start(); commit_ifs.write_ready=copy_ready; commit_ifs.ops.pause=copy_pause;
+        commit_large_inner=true; commit_setup(); commit_large_inner=false;
+        commit_ifs_start(); commit_ifs.write_ready=copy_ready; commit_ifs.ops.pause=copy_pause;
         struct dfv2_critical c; struct dfv2_call k=commit_ifs_call(0x17,0,false,&c); assert(!(k.flags&1));
         for (unsigned i=0;i<4096;i++) durability_guest[0x50800+i]=(uint8_t)(0x80u+i/512u);
         pthread_t worker; copy_lazy_due=copy_lazy_stop=false;
