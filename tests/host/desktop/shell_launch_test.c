@@ -1846,6 +1846,48 @@ static void test_failed_settings_snapshot(void)
     settings_snapshot_loaded=settings_snapshot_error=0; memset(&settings_writer,0,sizeof(settings_writer)); fake_reset();
     puts("PASS Round 2 desktop: failed initial/repeated snapshot reads block saves, preserve prior settings/file, retry succeeds, ENOENT only at first boot");
 }
+static void test_settings_end_session(void)
+{
+    const char *accounts[]={"administrator","user","guest"};
+    char directory[]="build/host/endsave-XXXXXX"; assert(mkdtemp(directory));
+    for (unsigned i=0;i<3;i++) {
+        es_setup(); struct desktop *d=&shutdown_desktop;
+        snprintf(d->sh.profile.name,sizeof(d->sh.profile.name),"%s",accounts[i]);
+        snprintf(d->sh.profile.settings,sizeof(d->sh.profile.settings),"%s/%s.cfg",directory,accounts[i]);
+        snprintf(d->sh.profile.temporary,sizeof(d->sh.profile.temporary),"%s/%s.new",directory,accounts[i]);
+        d->dosmode_restricted=i==2;
+        settings_snapshot_loaded=settings_snapshot_error=0;
+        settings_load(d); d->sh.cfg.clock_seconds=1;
+        memset(&settings_writer,0,sizeof(settings_writer));
+        assert(!cfg_writer_start(&settings_writer,d->sh.profile.settings,d->sh.profile.temporary));
+        settings_writer_started=1;
+        d->sh.want_power=3; shell_service(d); /* actual Log Off save submission */
+        assert(d->power.state && !d->sh.want_power);
+        cfg_writer_stop(&settings_writer); settings_writer_started=0;
+        assert(!settings_writer.error);
+        static char text[CFG_TEXT_MAX]; size_t n;
+        assert(!cfg_read_at(d->sh.profile.settings,text,sizeof(text),&n));
+        static struct ciuki_settings saved; cfg_defaults(&saved);
+        assert(!cfg_parse(&saved,text,n) && saved.clock_seconds==1);
+        assert(!unlink(d->sh.profile.settings)); shutdown_cleanup();
+    }
+    es_setup(); struct desktop *d=&shutdown_desktop;
+    snprintf(d->sh.profile.settings,sizeof(d->sh.profile.settings),"%s/directory.cfg",directory);
+    assert(!mkdir(d->sh.profile.settings,0700));
+    settings_directory_notice[0]=0;
+    settings_snapshot_loaded=settings_snapshot_error=0; settings_load(d);
+    assert(settings_snapshot_error==EISDIR);
+    assert(d->sh.notification.active && strstr(d->sh.notification.text,d->sh.profile.settings));
+    d->sh.notification.active=0;
+    d->sh.want_power=3; shell_service(d); assert(!d->sh.notification.active);
+    settings_save_failed(d,EISDIR); assert(!d->sh.notification.active);
+    /* A pending end-session retry cannot spin forever on an unresolved directory. */
+    d->sh.want_save=1; shell_service(d); assert(!d->sh.want_save && !d->sh.notification.active);
+    assert(!rmdir(d->sh.profile.settings)); shutdown_cleanup(); assert(!rmdir(directory));
+    settings_directory_notice[0]=0; settings_snapshot_loaded=settings_snapshot_error=0;
+    memset(&settings_writer,0,sizeof(settings_writer)); fake_reset();
+    puts("PASS fx-settingsdir end-session: administrator/user/guest saved through Log Off; directory named once, no retry loop");
+}
 int main(int argc,char **argv)
 {
     #ifndef DESK_FOOTPRINT_TEST
@@ -1853,6 +1895,7 @@ int main(int argc,char **argv)
     #endif
     test_initial_personal_programs();
     test_failed_settings_snapshot();
+    test_settings_end_session();
     if (argc==2 && !strcmp(argv[1],"--g26c-path")) { test_g26c_path_queue();return 0; }
     if (argc==2 && !strcmp(argv[1],"--slow-media-panel")) { test_slow_media_panel(); return 0; }
     if (argc==2 && !strcmp(argv[1],"--media-state-change")) { test_media_state_change(); return 0; }

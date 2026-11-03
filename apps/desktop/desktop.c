@@ -884,6 +884,7 @@ static void session_folders(struct user_profile *p)
 static int settings_writer_started, verbose_boot, statistics_boot;
 static int settings_reload_pending, settings_reload_request, settings_reload_wallpaper;
 static int settings_snapshot_loaded, settings_snapshot_error;
+static char settings_directory_notice[USERS_PATH];
 static int theme_read_pending;
 static struct desk_wall_worker wallpaper_worker;
 static int wallpaper_worker_started, wallpaper_worker_failed;
@@ -1183,6 +1184,7 @@ static void power_machine_load(struct desktop *d)
     if (!cfg_read_at(PP_MACHINE_FILE,text,sizeof(text),&n) && pp_machine_parse(&d->sh.power_machine,text,n))
         pp_machine_defaults(&d->sh.power_machine);
 }
+static void settings_save_failed(struct desktop *d,int error);
 static void settings_load(struct desktop *d)
 {
     static char text[CFG_TEXT_MAX]; size_t n;
@@ -1190,6 +1192,7 @@ static void settings_load(struct desktop *d)
     if (error && (error!=ENOENT || settings_snapshot_loaded)) {
         settings_snapshot_error=error;
         snprintf(d->notice,sizeof(d->notice),"Settings could not be read; saved preferences have been kept.");
+        if (error==EISDIR) settings_save_failed(d,error);
         return;
     }
     settings_snapshot_error=0;
@@ -1226,6 +1229,21 @@ static int theme_poll_async(struct desktop *d,uint64_t now)
     d->sh.cfg.pointer_scheme=incoming.pointer_scheme; d->sh.cfg.document_icon=incoming.document_icon; d->sh.cfg.recycle_icon=incoming.recycle_icon;
     desk_shell_apply(d);
     return 1;
+}
+static void settings_save_failed(struct desktop *d,int error)
+{
+    if (!d->shell) return; /* Initial startup reports after enabling the shell. */
+    if (error<0) error=-error;
+    const char *path=d->sh.profile.settings;
+    if (error==EISDIR) {
+        if (!strcmp(settings_directory_notice,path)) return;
+        snprintf(settings_directory_notice,sizeof(settings_directory_notice),"%s",path);
+    }
+    fprintf(stderr,"[desktop] settings operation=%s path=\"%s\" error=%d\n",
+        settings_snapshot_error ? "read-before-save" : "save",path,error);
+    char body[256];
+    snprintf(body,sizeof(body),"%s: %s (%d)",path,strerror(error),error);
+    desk_shell_notify(d,"Settings not saved",body,DU_DLG_ICON_ERROR,SH_NOTIFY_DETAILS);
 }
 static int settings_save(struct desktop *d)
 {
@@ -2456,6 +2474,7 @@ static void user_service(struct desktop *d)
     if (s->user_choose==1 && !s->users.authenticated) return;
     if (!user_switch_saving) {
         if (settings_save(d)) {
+            settings_save_failed(d,errno);
             s->user_choose=0;
             snprintf(s->user_status,sizeof(s->user_status),"Current settings could not be saved. Try again.");
             desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
@@ -2558,9 +2577,10 @@ static void shell_service(struct desktop *d)
     }
     int save_error;
     desktop_wait("settings-save-result");
-    if (settings_writer_started && cfg_writer_result(&settings_writer,&save_error) && save_error) {
-        desk_shell_notify_error(d,"Settings not saved",save_error);
-        if (sh->user_gate && user_switch_saving) {
+    if (settings_writer_started && cfg_writer_result(&settings_writer,&save_error)) {
+        if (!save_error) settings_directory_notice[0]=0;
+        else settings_save_failed(d,save_error);
+        if (save_error && sh->user_gate && user_switch_saving) {
             sh->user_choose=0; user_switch_saving=0;
             snprintf(sh->user_status,sizeof(sh->user_status),"Current settings could not be saved. Try again.");
             desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
@@ -2570,7 +2590,14 @@ static void shell_service(struct desktop *d)
     if (d->power.state) {
         links_service(d);
         custom_service(d);
-        if (sh->want_save && !custom_busy()) { sh->want_save=0;if (settings_save(d)) sh->want_save=1; }
+        if (sh->want_save && !custom_busy()) {
+            sh->want_save=0;
+            if (settings_save(d)) {
+                int error=errno;
+                if (error==EISDIR) settings_save_failed(d,error);
+                else sh->want_save=1;
+            }
+        }
         desk_power_tick(d);   /* review 2, finding 2: never gated by an auxiliary worker; power_request answers EAGAIN meanwhile */
         return;
     }
@@ -2582,7 +2609,7 @@ static void shell_service(struct desktop *d)
     if (sh->want_power) {
         int action=sh->want_power, force=sh->want_power_force; sh->want_power=sh->want_power_force=0;
         if (d->session.state) return;   /* G3: the programs are being asked already */
-        if (settings_save(d)) { /* still try: settings are a convenience */ }
+        if (settings_save(d)) settings_save_failed(d,errno);
         desk_session_begin(d,action);   /* G3: ask every program; power only when all agreed */
         if (force && d->session.state) d->session.force=1;   /* G11 alarm "Force" */
         return;
@@ -2610,7 +2637,8 @@ static void shell_service(struct desktop *d)
         settings_reload_pending=0;
         if (reload_error && (reload_error!=ENOENT || settings_snapshot_loaded)) {
             settings_snapshot_error=reload_error;
-            desk_shell_notify_error(d,"Settings not loaded",reload_error);
+            if (reload_error==EISDIR) settings_save_failed(d,reload_error);
+            else desk_shell_notify_error(d,"Settings not loaded",reload_error);
             settings_reload_wallpaper=0;
         } else {
             settings_snapshot_error=0;
@@ -2706,7 +2734,7 @@ static void shell_service(struct desktop *d)
         desktop_wait("settings-save-submit");
         sh->want_save=0;
         if (settings_save(d)) {
-            desk_shell_notify_error(d,"Settings not saved",errno);
+            settings_save_failed(d,errno);
         }
     }
     if (sh->want_mixer) { desktop_wait("mixer-submit"); sh->want_mixer=0; mixer_write(d); }
@@ -3442,6 +3470,9 @@ static void shell_setup(struct desktop *d, int gate)
     struct stat pictures;
     d->pictures_exists = !stat("/Documents/Pictures", &pictures) && S_ISDIR(pictures.st_mode);
     desk_shell_enable(d);
+    /* A repair failure belongs to profile startup, never a fresh balloon at
+     * each attempt to end this session. Successful writes re-arm the notice. */
+    if (!gate && settings_snapshot_error==EISDIR) settings_save_failed(d,EISDIR);
     if (!gate) desk_sound_init(d);
     if (!gate) {
         int result=desk_folder_init(d,fm_native_vfs());

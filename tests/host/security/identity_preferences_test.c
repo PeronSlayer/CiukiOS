@@ -6,6 +6,7 @@
  * root; session start re-applies the saved levels through the control fd.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "../../../apps/desktop/sound_storage.h"
+#include "../../../apps/desktop/settings_io.h"
 #include <ciuki/abi.h>
 #include <errno.h>
 #include <stdio.h>
@@ -113,7 +114,55 @@ int main(int argc, char **argv)
     CHECK(!mkdir(kept, 0700));
     { FILE *f = fopen(kept_file, "w"); CHECK(f && fputs("x", f) >= 0 && !fclose(f)); }
     CHECK(personal_root_repair(kept) == 1 && !is_dir(kept) && is_file(aside));
+    /* A second repair must keep the first backup and its contents. */
+    CHECK(!mkdir(kept, 0700));
+    { FILE *f = fopen(kept_file, "w"); CHECK(f && fputs("new", f) >= 0 && !fclose(f)); }
+    CHECK(personal_root_repair(kept) == 1 && is_file(aside));
+    snprintf(aside, sizeof(aside), "%s.old.1/notes.txt", kept);
+    CHECK(is_file(aside));
+    /* An empty .old directory is also an existing backup, never overwritten. */
+    snprintf(kept, sizeof(kept), "%s/empty-backup.cfg", old_folder);
+    snprintf(aside, sizeof(aside), "%s.old", kept);
+    CHECK(!mkdir(kept,0700) && !mkdir(aside,0700));
+    snprintf(kept_file,sizeof(kept_file),"%s/notes.txt",kept);
+    { FILE *f=fopen(kept_file,"w"); CHECK(f && fputs("kept",f)>=0 && !fclose(f)); }
+    CHECK(personal_root_repair(kept)==1 && is_dir(aside));
+    snprintf(aside,sizeof(aside),"%s.old.1/notes.txt",kept); CHECK(is_file(aside));
+    /* Exhaustion is a reported repair failure, never loss of older content. */
+    snprintf(kept,sizeof(kept),"%s/full.cfg",old_folder);
+    CHECK(!mkdir(kept,0700));
+    snprintf(kept_file,sizeof(kept_file),"%s/notes.txt",kept);
+    { FILE *f=fopen(kept_file,"w"); CHECK(f && fputs("kept",f)>=0 && !fclose(f)); }
+    for (unsigned slot=0;slot<100;slot++) {
+        if (slot) snprintf(aside,sizeof(aside),"%s.old.%u",kept,slot);
+        else snprintf(aside,sizeof(aside),"%s.old",kept);
+        CHECK(!mkdir(aside,0700));
+    }
+    CHECK(personal_root_repair(kept)==-1 && errno==EEXIST && is_file(kept_file));
+    /* End-session drains the real settings writer for every account type.
+     * The store is permission-neutral: the kernel owns account access checks.
+     * Give each profile its own directory collision and saved mixer levels. */
+    const char *accounts[]={"administrator","user","guest"};
+    for (unsigned i=0;i<3;i++) {
+        char account[256],cfg[300],temp[300];
+        snprintf(account,sizeof(account),"%s/%s",argv[1],accounts[i]);
+        snprintf(cfg,sizeof(cfg),"%s/desktop.cfg",account);
+        snprintf(temp,sizeof(temp),"%s/desktop.new",account);
+        CHECK(!mkdir(account,0700) && !mkdir(cfg,0700));
+        setenv("CIUKI_PROFILE_SETTINGS",cfg,1);
+        CHECK(personal_root_repair(cfg)==1);
+        CHECK(!master_preference_save(machine,30+i,40+i,0));
+        struct cfg_writer writer={0};
+        CHECK(!cfg_writer_start(&writer,cfg,temp));
+        CHECK(!cfg_writer_submit(&writer,"clock_24h=1\n",12));
+        cfg_writer_stop(&writer); CHECK(is_file(cfg) && !writer.error);
+        CHECK(!cfg_write_at(cfg,temp,"clock_24h=0\n",12));
+        CHECK(personal_root_repair(cfg)==0);
+        masters=lines=0; CHECK(mixer_preferences_restore(41,apply)==1 && applied_master.left==30+i);
+    }
+    puts("PASS fx-settingsdir: administrator/user/guest end-session writer drains after directory repair; occupied and empty backups survive");
     printf("H11 mixer preferences: profile session saves to its own Desktop root only, machine root untouched, session start restores master/source/recording; bootstrap keeps the machine root; checks=%u PASS\n", checks);
     printf("fx-endsave personal root: Desktop.reg beside desktop.cfg, settings file replaceable after mixer saves, sec-user-05 layout repaired (EISDIR before, saved after, levels kept, other content set aside) PASS\n");
+    fflush(stdout);
     return 0;
 }

@@ -243,6 +243,7 @@ struct cp_host {
     int (*font_remove)(void *, const struct cp_font_entry *);
 };
 struct cp_app {
+    int settings_directory_reported; /* same unresolved file collision: one dialog */
     struct users_view users;
     struct users_request user_request;
     struct du_item user_items[USERS_MAX];

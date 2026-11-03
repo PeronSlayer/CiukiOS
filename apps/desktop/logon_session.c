@@ -126,7 +126,7 @@ void desk_logon_profile(struct desktop *d)
      * settings writer use it (master_storage.c personal_root_repair). */
     if (p->settings[0] && personal_root_repair) {
         int repaired=personal_root_repair(p->settings);
-        if (repaired) fprintf(stderr,"[desktop] profile settings repair path=%s result=%d\n",p->settings,repaired<0 ? -errno : 0);
+        if (repaired) fprintf(stderr,"[desktop] profile settings repair operation=profile-repair path=%s result=%d\n",p->settings,repaired<0 ? -errno : 0);
     }
     /* fx-hlis5: the session's TEMP (profile.h profile_temp_ready_at). */
     const char *temp_root=profile_root_path();

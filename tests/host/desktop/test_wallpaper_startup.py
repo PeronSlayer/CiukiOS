@@ -44,6 +44,8 @@ class WallpaperStartupTests(unittest.TestCase):
             result = subprocess.run([str(binary)], check=True, capture_output=True, text=True)
             lines = [line for line in result.stderr.splitlines() if line.startswith("[desktop] stage=")]
             self.assertEqual(len(lines), 10)
+            self.assertRegex(result.stderr, r'\[settings\] operation=rename path="build/host/settings-directory-[^/]+/desktop.cfg" error=21')
+            self.assertRegex(result.stderr, r'\[settings\] operation=open-temporary path="build/host/settings-directory-[^/]+/desktop.new" error=21')
             names = ("entry", "settings_read", "fonts_icons_ready", "first_frame_presented", "wallpaper_file_read",
                      "wallpaper_decoded", "wallpaper_scaled", "wallpaper_applied", "first_input_handled", "wallpaper_cache_read")
             for i, name in enumerate(names):

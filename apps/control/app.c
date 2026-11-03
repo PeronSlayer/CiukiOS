@@ -2,6 +2,7 @@
  * Control Panel pages (control.h). Settings I/O goes through cp_host; the
  * optional Fonts page reads its trusted store through libfont. */
 #include "control.h"
+#include "../desktop/profile.h"
 #include "../desktop/saver.h"
 #include "../desktop/pointer_image.h"
 #include <stdio.h>
@@ -112,7 +113,10 @@ static int load(struct cp_app *a, struct ciuki_settings *out)
     int result=a->host.load ? a->host.load(a->host.ctx,buffer,sizeof(buffer),&n) : -1;
     int error=errno ? errno : EIO;
     if ((result && (error!=ENOENT || a->cfg_loaded)) || (!result && n>=sizeof(buffer))) {
-        text(a,C_STATUS,"Settings could not be read. Your saved preferences have been kept.");
+        if (result && error==EISDIR) {
+            char body[256]; snprintf(body,sizeof(body),"%s: %s (%d)",profile_settings(),strerror(error),error);
+            text(a,C_STATUS,body);
+        } else text(a,C_STATUS,"Settings could not be read. Your saved preferences have been kept.");
         errno=result ? error : EFBIG; return -1;
     }
     cfg_defaults(out);
@@ -318,6 +322,7 @@ void cp_program_removed(struct cp_app *a, int result)
 }
 void cp_settings_saved(struct cp_app *a, int error)
 {
+    if (!error) a->settings_directory_reported=0;
     if (a->regional_saving) {
         a->regional_saving=0;
         if (!error && a->regional_accept) a->quit=1;
@@ -335,10 +340,16 @@ void cp_settings_saved(struct cp_app *a, int error)
     if (!error && a->display_accept) cp_display_accept(a);
     if (error) {
         if (error<0) error=-error;
-        char body[256]; snprintf(body,sizeof(body),"%s (%d)",strerror(error),error);
+        char body[256];
+        if (error==EISDIR) snprintf(body,sizeof(body),"%s: %s (%d)",profile_settings(),strerror(error),error);
+        else snprintf(body,sizeof(body),"%s (%d)",strerror(error),error);
         text(a,C_STATUS,body);
-        du_message(a->ui,D_INFO,"Settings not saved",body,DU_DLG_ICON_ERROR,NULL,0,0,0);
-    } else text(a,C_STATUS,"Settings saved and applied.");
+        if (error!=EISDIR || !a->settings_directory_reported)
+            du_message(a->ui,D_INFO,"Settings not saved",body,DU_DLG_ICON_ERROR,NULL,0,0,0);
+        if (error==EISDIR) a->settings_directory_reported=1;
+    } else {
+        text(a,C_STATUS,"Settings saved and applied.");
+    }
     cp_display_sync(a);
 }
 

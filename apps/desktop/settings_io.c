@@ -12,6 +12,13 @@
 const char *const cfg_startup_stage_names[CFG_STARTUP_STAGES]={"entry","settings_read","fonts_icons_ready",
     "first_frame_presented","wallpaper_file_read","wallpaper_decoded","wallpaper_scaled",
     "wallpaper_applied","first_input_handled","wallpaper_cache_read"};
+static int io_error(const char *operation,const char *path,int error)
+{
+    if (!error) error=EIO;
+    fprintf(stderr,"[settings] operation=%s path=\"%s\" error=%d\n",operation,path,error);
+    errno=error;
+    return error;
+}
 int cfg_read_at(const char *path,char *text,size_t capacity,size_t *length)
 {
     *length=0;
@@ -27,10 +34,11 @@ int cfg_read_at(const char *path,char *text,size_t capacity,size_t *length)
 int cfg_write_at(const char *path,const char *temporary,const char *text,size_t n)
 {
     char parent[512];size_t length=strlen(path);
-    if(length>=sizeof(parent))return ENAMETOOLONG;
+    if(length>=sizeof(parent))return io_error("parent",path,ENAMETOOLONG);
     memcpy(parent,path,length+1);char *slash=strrchr(parent,'/');
-    if(slash && slash!=parent) { *slash=0; if(mkdir(parent,0755) && errno!=EEXIST)return errno; }
-    int fd=open(temporary,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0666);if(fd<0)return errno;
+    if(slash && slash!=parent) { *slash=0; if(mkdir(parent,0755) && errno!=EEXIST)return io_error("mkdir",parent,errno); }
+    int fd=open(temporary,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0666);if(fd<0)return io_error("open-temporary",temporary,errno);
+    const char *operation="write",*failed_path=temporary;
     int error=0;size_t done=0;
     while(done<n) {
         ssize_t bytes=write(fd,text+done,n-done);
@@ -38,21 +46,28 @@ int cfg_write_at(const char *path,const char *temporary,const char *text,size_t 
         if(bytes<=0) { error=bytes<0 ? errno : EIO;break; }
         done+=(size_t)bytes;
     }
-    if(!error && fsync(fd))error=errno;
-    if(close(fd) && !error)error=errno;
+    if(!error && fsync(fd)) { error=errno;operation="fsync-temporary"; }
+    if(close(fd) && !error) { error=errno;operation="close-temporary"; }
     if(!error && rename(temporary,path)) {
-        error=errno;
+        error=errno;operation="rename";failed_path=path;
         /* Native POSIX rename replaces atomically. Retain the established
          * fallback only for a non-replacing backend's explicit EEXIST. */
-        if(error==EEXIST && !unlink(path) && !rename(temporary,path))error=0;
-        else if(error==EEXIST)error=errno;
+        if(error==EEXIST) {
+            operation="unlink-destination";
+            if(unlink(path)) error=errno;
+            else { operation="rename";error=rename(temporary,path) ? errno : 0; }
+        }
     }
     if(!error) {
+        operation="open-installed";failed_path=path;
         fd=open(path,O_RDONLY|O_CLOEXEC);
         if(fd<0)error=errno;
-        else { if(fsync(fd))error=errno;if(close(fd) && !error)error=errno; }
+        else {
+            if(fsync(fd)) { error=errno;operation="fsync-installed"; }
+            if(close(fd) && !error) { error=errno;operation="close-installed"; }
+        }
     }
-    if(error)unlink(temporary);
+    if(error) { unlink(temporary);return io_error(operation,failed_path,error); }
     return error;
 }
 int cfg_write_file(struct cfg_writer *w,const char *text,size_t n)
