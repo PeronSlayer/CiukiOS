@@ -757,6 +757,36 @@ static void manual_limits(void)
     g30_performance = system_perf_default();
     puts("PASS G30B manual backing file minimum/maximum and shrink floor on production pager");
 }
+/* fx-q3kernel: a commit of N pages is one ledger admission, not N (each one
+ * sums every zone and owner with IF clear; Quake III's 56 MiB
+ * VirtualAlloc(MEM_COMMIT) took 42 ms under TCG on beta-img14). The ledger
+ * sequence moves once per admission or page accounting change: before
+ * fx-q3kernel this mapping moved it more than 4096 times. */
+static void commit_batch(void)
+{
+    start(128, 4096, 2048, false);
+    struct uaddr u; CHECK(!ua_init(&u, &u));
+    uint64_t before_commit = snapshot().commit_ram[MM_USER_PRIVATE];
+    uint32_t before = ledger.sequence;
+    CHECK(!ua_map_at(&u, CIUKI_MMAP_BASE, 4096 * PAGE_SIZE, 3, 3, UA_ANON, 0));
+    uint32_t moves = ledger.sequence - before;
+    CHECK(snapshot().commit_ram[MM_USER_PRIVATE] == before_commit + 4096);
+    printf("TRACE fx-q3kernel commit of 4096 pages: ledger updates=%u\n", moves);
+    CHECK(moves <= 4096 / 16);
+    /* Pages already committed are not charged again; the rest are. */
+    CHECK(!ua_munmap(&u, CIUKI_MMAP_BASE + 1024 * PAGE_SIZE, 1024 * PAGE_SIZE));
+    CHECK(snapshot().commit_ram[MM_USER_PRIVATE] == before_commit + 3072);
+    CHECK(!ua_map_at(&u, CIUKI_MMAP_BASE + 1024 * PAGE_SIZE, 1024 * PAGE_SIZE, 3, 3, UA_ANON, 0));
+    CHECK(snapshot().commit_ram[MM_USER_PRIVATE] == before_commit + 4096);
+    /* Over the headroom with no pager growth: refused, nothing admitted. */
+    pager.grow_blocked = true; disk.grow_error = -PAGER_EIO;
+    uint32_t over = (uint32_t)ledger_commit_headroom() + 4096;
+    CHECK(ua_map_at(&u, CIUKI_MMAP_BASE + 8192 * PAGE_SIZE, over * PAGE_SIZE, 3, 3, UA_ANON, 0) == -ENOMEM);
+    CHECK(snapshot().commit_ram[MM_USER_PRIVATE] == before_commit + 4096);
+    disk.grow_error = 0;
+    finish_process(&u);
+    CHECK(snapshot().commit_ram[MM_USER_PRIVATE] == before_commit && ledger_reconcile());
+}
 int main(void)
 {
     setvbuf(stdout, 0, _IOLBF, 0);
@@ -764,7 +794,7 @@ int main(void)
     held = calloc(512u * 256u, sizeof(*held)); CHECK(held);
     manual_limits(); boot_order(); profile(128); profile(256); profile(512);
     exhaustion(); io_failures(); prewrite_demand(); races(); order_control(); reboot(); bounds();
-    keep_maxima();
+    keep_maxima(); commit_batch();
     CHECK(worst_out_us < 1000 && worst_in_us < 1000 && worst_slice_us < 1000);
     printf("PASS M4 pager checks=%u max_out_step_us=%u max_in_us=%u max_prewrite_slice_us=%u (host ASan CPU, I/O wait excluded)\n",
            checks, worst_out_us, worst_in_us, worst_slice_us);

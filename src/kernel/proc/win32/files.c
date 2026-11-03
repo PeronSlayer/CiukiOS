@@ -298,21 +298,34 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
   struct px_namespace *s = cwd->space;
   struct cost_probe *cost = fs_cost(); /* fx-q3io */
   cost_switch(cost, COST_SETUP);
-  char *names = w32_alloc(FS_PATH_BYTES * 3 + CIUKI_PATH_MAX * 2);
-  if (!names) {
+  /* fx-q3kernel: a call on a handle names no path. Its 4,414-byte names
+   * buffer was a two-page contiguous PMM run and an 8 KiB zero fill on
+   * every ReadFile, WriteFile, SetFilePointer and FlushFileBuffers (the
+   * setup phase, 433-724 us per call under TCG on beta-img7..11). Path
+   * fields of such a call were never used by its action. */
+  bool by_handle = a->action == W32_F_READ || a->action == W32_F_WRITE ||
+                   a->action == W32_F_SEEK || a->action == W32_F_TRUNCATE ||
+                   a->action == W32_F_FLUSH || a->action == W32_F_LOCK ||
+                   a->action == W32_F_UNLOCK || a->action == W32_F_COMM ||
+                   a->action == W32_F_NEXT ||
+                   ((a->action == W32_F_STAT || a->action == W32_F_TIMES) && !a->path);
+  char none[5] = {0};
+  char *names = by_handle ? 0 : w32_alloc(FS_PATH_BYTES * 3 + CIUKI_PATH_MAX * 2);
+  if (!by_handle && !names) {
     a->error = 8;
     return 0;
   }
-  char *input = names, *full = input + FS_PATH_BYTES,
-       *full2 = full + FS_PATH_BYTES;
-  char *path = full2 + FS_PATH_BYTES, *path2 = path + CIUKI_PATH_MAX;
+  char *input = names ? names : none, *full = names ? input + FS_PATH_BYTES : none + 1,
+       *full2 = names ? full + FS_PATH_BYTES : none + 2;
+  char *path = names ? full2 + FS_PATH_BYTES : none + 3,
+       *path2 = names ? path + CIUKI_PATH_MAX : none + 4;
   uint32_t error = 0;
-  if (a->path) {
+  if (a->path && !by_handle) {
     int e = copy_path(a->path, input);
     error = e ? dos_error(e) : w32_native_path(p, input, path, full);
   } else
     path[0] = full[0] = 0;
-  if (!error && a->path2) {
+  if (!error && a->path2 && !by_handle) {
     int e = copy_path(a->path2, input);
     error = e ? dos_error(e) : w32_native_path(p, input, path2, full2);
   } else
@@ -1034,6 +1047,34 @@ static void w32_cost_publish(struct proc_thread *t, const struct ciuki_w32_file_
             c->barriers, c->barrier_bytes);
   w32_cost_line(line);
 }
+#ifndef FS_HOST
+/* fx-q3kernel: where a file-cost-window's kernel time went, for workloads
+ * of many calls under the 250 ms per-call record (the VISE installer's
+ * 290 calls a second, Quake III's pk3 reads): microseconds per phase (the
+ * per-call record's two lines), calls per action, PMM runs and the bitmap
+ * words they skipped, filesystem locks, donation-walk and scope visits. */
+static void w32_cost_window_publish(struct proc_thread *t, struct w32_thread *w) {
+  char line[240];
+  unsigned pid = t->process->pid, tid = t->tid, at;
+  at = (unsigned)ksnprintf(line, sizeof(line), "[win32] file-cost-window-us pid=%u tid=%u", pid, tid);
+  for (unsigned i = 0; i < COST_TX && at < sizeof(line); i++)
+    at += (unsigned)ksnprintf(line + at, sizeof(line) - at, " %s=%u", w32_cost_names[i], w32_cost_us(w->file_cycles[i]));
+  klog_periodic("%s", line);
+  at = (unsigned)ksnprintf(line, sizeof(line), "[win32] file-cost-window-us-fat pid=%u tid=%u", pid, tid);
+  for (unsigned i = COST_TX; i < COST_PHASES && at < sizeof(line); i++)
+    at += (unsigned)ksnprintf(line + at, sizeof(line) - at, " %s=%u", w32_cost_names[i], w32_cost_us(w->file_cycles[i]));
+  klog_periodic("%s", line);
+  const uint16_t *n = w->file_actions;
+  klog_periodic("[win32] file-cost-window-ops pid=%u tid=%u open=%u read=%u write=%u seek=%u flush=%u stat=%u attr=%u"
+                " times=%u delete=%u move=%u mkdir=%u find=%u other=%u", pid, tid, n[W32_F_OPEN], n[W32_F_READ],
+                n[W32_F_WRITE], n[W32_F_SEEK], n[W32_F_FLUSH], n[W32_F_STAT], n[W32_F_ATTR], n[W32_F_TIMES],
+                n[W32_F_DELETE], n[W32_F_MOVE], n[W32_F_MKDIR], n[W32_F_FIRST] + n[W32_F_NEXT],
+                n[0] + n[W32_F_TRUNCATE] + n[W32_F_RMDIR] + n[W32_F_CHDIR] + n[W32_F_CWD] + n[W32_F_FULLPATH] +
+                n[W32_F_DISK] + n[W32_F_LOCK] + n[W32_F_UNLOCK] + n[W32_F_COMM]);
+  klog_periodic("[win32] file-cost-window-work pid=%u tid=%u pmm_runs=%u pmm_words=%u locks=%u donations=%u scopes=%u",
+                pid, tid, w->file_pmm_runs, w->file_pmm_words, w->file_locks, w->file_donations, w->file_scopes);
+}
+#endif
 uint32_t w32_file_call(struct proc_thread *t, struct ciuki_w32_file_args *a)
 {
   struct vfs_wait_info wait={0};
@@ -1080,14 +1121,28 @@ uint32_t w32_file_call(struct proc_thread *t, struct ciuki_w32_file_args *a)
    * 500 ms of file calls. */
   if (g_current) {
     struct task *k=g_current;
+    struct w32_thread *w=t->w32;
     if (end-k->w32_sum_start>=4000) {
-      if (k->w32_sum_ms>=500)
+      if (k->w32_sum_ms>=500) {
         klog_periodic("[win32] file-cost-window pid=%u tid=%u start_ms=%u end_ms=%u calls=%u ms=%u max_ms=%u"
           " kernel_ms=%u chain_steps=%u fat_reads=%u lookups=%u barriers=%u",t->process->pid,t->tid,
           k->w32_sum_start,end,k->w32_sum_calls,k->w32_sum_ms,k->w32_sum_max,k->w32_sum_kernel,
           k->w32_sum_steps,k->w32_sum_fat_reads,k->w32_sum_lookups,k->w32_sum_barriers);
+        if (w) w32_cost_window_publish(t,w);
+      }
       k->w32_sum_start=start; k->w32_sum_calls=k->w32_sum_ms=k->w32_sum_max=k->w32_sum_kernel=0;
       k->w32_sum_steps=k->w32_sum_fat_reads=k->w32_sum_lookups=k->w32_sum_barriers=0;
+      if (w) {
+        memset(w->file_cycles,0,sizeof(w->file_cycles)); memset(w->file_actions,0,sizeof(w->file_actions));
+        w->file_pmm_runs=w->file_pmm_words=w->file_locks=w->file_donations=w->file_scopes=0;
+      }
+    }
+    if (w) {
+      for (unsigned i=0;i<COST_PHASES;i++) w->file_cycles[i]+=probe.cycles[i];
+      unsigned slot=a->action<sizeof(w->file_actions)/sizeof(w->file_actions[0]) ? a->action : 0;
+      if (w->file_actions[slot]<UINT16_MAX) w->file_actions[slot]++;
+      w->file_pmm_runs+=probe.pmm_runs; w->file_pmm_words+=probe.pmm_words;
+      w->file_locks+=probe.locks; w->file_donations+=probe.donations; w->file_scopes+=probe.scopes;
     }
     k->w32_sum_calls++; k->w32_sum_ms+=end-start; k->w32_sum_kernel+=kernel_ms;
     if (end-start>k->w32_sum_max) k->w32_sum_max=end-start;

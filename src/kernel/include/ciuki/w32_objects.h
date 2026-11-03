@@ -6,6 +6,7 @@
 #include <ciuki/win32.h>
 #include <ciuki/ledger.h>
 #include <ciuki/w32_diagnostics.h>
+#include <ciuki/cost_probe.h>
 struct w32_diagnostic_state;
 struct w32_object;
 struct w32_process;
@@ -53,6 +54,12 @@ struct w32_thread {
     bool font_pending;
     uint32_t terminate_code;
     int32_t relative_priority;
+    /* fx-q3kernel: the file-cost-window's breakdown (w32_file_call): kernel
+     * cycles per cost phase, calls per action (index W32_F_*, 0 = other),
+     * and the PMM and lock work of the window's calls. */
+    uint64_t file_cycles[COST_PHASES];
+    uint16_t file_actions[24];
+    uint32_t file_pmm_runs, file_pmm_words, file_locks, file_donations, file_scopes;
 };
 struct w32_object {
     struct w32_object *next;

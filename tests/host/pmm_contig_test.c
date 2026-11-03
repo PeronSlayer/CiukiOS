@@ -8,13 +8,19 @@
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
 #include <ciuki/mm.h>
+#include <ciuki/task.h>
+#include <ciuki/cost_probe.h>
 
 static unsigned checks, failures;
 #define CHECK(x) do { checks++; if (!(x)) { printf("FAIL pmm contig line %d: %s\n", __LINE__, #x); failures++; } } while (0)
 static uint32_t test_irq_save(void) { return 0; }
+/* fx-q3kernel: IF-clear sections (pushf/cli/popf); test_kernel_latency.py
+ * replaces test_irq_save and test_irq_restore with its audit. */
+static unsigned irq_sections;
+static uint32_t counted_irq_save(void) { irq_sections++; return test_irq_save(); }
 static void test_irq_restore(uint32_t f) { (void)f; }
 #undef irq_save
-#define irq_save test_irq_save
+#define irq_save counted_irq_save
 #define irq_restore test_irq_restore
 #undef P2V
 static uint8_t descriptor_ram[5u<<20] __attribute__((aligned(4096)));
@@ -110,6 +116,57 @@ int main(void)
     for (unsigned pfn = normal_first + 3; pfn < 4096 + 12288; pfn++) if (!used(pfn)) { set_used(pfn); zone_free[ZONE_NORMAL]--; ledger_alloc_page(pfn); }
     uint32_t over = pmm_alloc_contig(4); CHECK(!over);                               /* 3 pages left below the boundary */
     uint32_t last = pmm_alloc_contig(3); CHECK(last == 4093u * PAGE_SIZE);
+
+    /* fx-q3kernel: a run is searched from the zone's single-page hint, not
+     * from the zone base. The beta-img7..14 trials skipped 732 occupied
+     * bitmap words per run (write-cost-pmm pmm_words=1464 for two runs), about
+     * 430 us per Win32 file call under TCG. Here 10,000 single pages fill the
+     * NORMAL prefix the way the cache, page tables and heap do. */
+    fresh(); normal = zone_normal();
+    static struct task self; static struct cost_probe probe;
+    self.cost = &probe; g_current = &self;
+    for (unsigned i = 0; i < 10000; i++) CHECK(pmm_alloc());
+    uint32_t frontier = 0;
+    for (uint32_t pfn = normal_first; pfn < 4096 + 12288 && !frontier; pfn++) if (!used(pfn)) frontier = pfn;
+    CHECK(frontier == normal_first + 10000);
+    probe = (struct cost_probe){0}; irq_sections = 0;
+    uint32_t names = pmm_alloc_contig(2);
+    CHECK(names == frontier * PAGE_SIZE);                                  /* the same first fit */
+    printf("pmm_alloc_contig(2) after a 10,000-page prefix: bitmap words skipped=%u holes=%u IF-clear sections=%u\n",
+           probe.pmm_words, probe.pmm_holes, irq_sections);
+    CHECK(probe.pmm_runs == 1 && probe.pmm_words <= 2 && !probe.pmm_holes); /* 312 words from the zone base */
+    CHECK(irq_sections <= 3);                                              /* 314 before fx-q3kernel */
+    probe = (struct cost_probe){0};
+    uint32_t relay = pmm_alloc_contig(16);
+    CHECK(relay == names + 2 * PAGE_SIZE && probe.pmm_words <= 2);
+    release(relay, 16); release(names, 2);
+    /* A page freed below the frontier lowers the hint; single pages refill
+     * it and the next run again starts at the frontier. */
+    pmm_free((normal_first + 5000) * PAGE_SIZE);
+    probe = (struct cost_probe){0};
+    pair = pmm_alloc_contig(2);
+    CHECK(pair == frontier * PAGE_SIZE && probe.pmm_holes == 1);          /* first fit past the one-page hole */
+    CHECK(pmm_alloc() == (normal_first + 5000) * PAGE_SIZE);
+    release(pair, 2);
+    /* The hint now trails the frontier by the refilled hole's distance: those
+     * words are loads only, never an IF-clear section each. */
+    probe = (struct cost_probe){0}; irq_sections = 0;
+    pair = pmm_alloc_contig(2);
+    CHECK(pair == frontier * PAGE_SIZE && !probe.pmm_holes && probe.pmm_words <= 5000 / 32 + 2);
+    CHECK(irq_sections <= 3);
+    release(pair, 2);
+    /* A stale hint (an IRQ free between two chunks of a running single-page
+     * scan): the run below it is still found once nothing fits above. */
+    for (uint32_t pfn = frontier; pfn < 4096 + 12288; pfn++) if (!used(pfn)) { set_used(pfn); zone_free[ZONE_NORMAL]--; ledger_alloc_page(pfn); }
+    uint32_t below = normal_first + 100;
+    for (unsigned i = 0; i < 2; i++) pmm_free((below + i) * PAGE_SIZE);
+    hint[ZONE_NORMAL] = frontier;
+    probe = (struct cost_probe){0};
+    pair = pmm_alloc_contig(2);
+    CHECK(pair == below * PAGE_SIZE && zone_normal() == 0);
+    g_current = 0;
+    release(pair, 2);
+    CHECK(ledger_reconcile());
 
     CHECK(ledger_reconcile());
     printf("%s pmm_alloc_contig: zones, accounting, fragmentation, edges checks=%u failures=%u\n",

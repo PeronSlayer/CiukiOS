@@ -559,6 +559,14 @@ group_q3io() {
 python3 -B tests/host/fs/q3io.py
 }
 host_run_group q3io group_q3io
+group_q3kernel() {
+# fx-q3kernel: the VISE installer's file calls per call kind (CreateDirectory,
+# GetFileAttributes, SetFilePointer, ReadFile, CreateFile, WriteFile, flush,
+# SetFileTime, CloseHandle, SetFileAttributes): no contiguous PMM run on a
+# handle for a small transfer, C2 barriers kept, exact bytes.
+python3 -B tests/host/fs/q3kernel.py
+}
+host_run_group q3kernel group_q3kernel
 group_fatscan() {
 # fx-fatscan: the free-cluster search of a write on a busy 512 MiB FAT32
 # volume (100,000 used clusters, a rewritten file in a low hole, busy claims

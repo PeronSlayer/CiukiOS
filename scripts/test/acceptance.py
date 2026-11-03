@@ -752,10 +752,13 @@ def blocked_split(rows, pid, tid, start, end):
         parts = f.get('longest', '').split(':')
         if len(parts) == 4 and parts[3].isdigit():
             # fx-q3ping: an IPC call names the process it waited on
-            # (`peer=<pid>:<name>`), e.g. IPCReceive@registry.
+            # (`peer=<pid>:<name>`), e.g. IPCReceive@registry. fx-q3kernel:
+            # images before it printed the name field as the literal `%.15s`
+            # (klog had no string precision); such a name is absent, so the
+            # peer is named by its pid.
             name = parts[0]
             peer = f.get('peer', '').split(':', 1)
-            if len(peer) == 2 and peer[1] and peer[1] != '-':
+            if len(peer) == 2 and peer[1] and peer[1] != '-' and not peer[1].startswith('%'):
                 name += '@' + peer[1]
             elif peer[0].isdigit() and peer[0] != '0':
                 name += '@' + peer[0]
