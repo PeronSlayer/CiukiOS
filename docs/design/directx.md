@@ -86,6 +86,9 @@ f5-12A and the Win32 personality contract for the interfaces below.
   also polls WinMM joystick axes/buttons/POV while supporting a DirectInput
   mouse. Source releases include subsequent fixes and are not exact retail
   executable traces.
+- [RFC 9562 section 5.8](https://www.rfc-editor.org/rfc/rfc9562.html#name-uuid-version-8):
+  version 8 reserves a custom layout; version and variant bits separate these
+  persistent GUIDs from the previous locator format.
 - Windows 98 Resource Kit, local read-only `wrkc12_1.htm`, multimedia and
   WDM paragraphs, was checked: capture, HID/game-port input and software 3D
   belong to the Windows 98 multimedia model. No private text is redistributed.
@@ -97,9 +100,52 @@ with a native audio fixture, and USB/game-port enumeration/state. PE32 builds
 check imports and the i686 baseline. Original game, QEMU and physical-device
 qualification belong to the lead; this note does not claim that evidence.
 
-The current native read-only joystick transport exposes a boot locator, not a
-persistent hardware identity. Consequently the instance GUID is deliberately
-session-scoped: applications must re-enumerate after reboot or reconnect.
-Persistent saved DirectInput device selections need a lead-approved extension
-exposing the existing Game Controllers hardware identity through that transport.
-This compatibility limitation keeps MM-10 partial.
+The fx-beta-dinput directive authorizes the additive read-only identity query
+`W32_S_JOYSTICK`, value `CIUKI_JOY_IDENTITY_QUERY`. Its fixed-width record
+returns the exact 32-byte Game Controllers calibration key, current session,
+and uniqueness status for a validated device/generation. It never polls or
+writes settings. Duplicate keys are explicitly ambiguous. A serial-less USB
+device is identified by topology (host/port chain and interface); an analog
+controller by game-port base and stick. Exchanging indistinguishable devices
+at the same connector cannot be detected. Invalid advertised USB serials
+refuse durable identity. Calibration uses these same rules.
+
+DirectInput folds the two halves of the SHA-256 identity into a 128-bit GUID
+with a fixed version/variant namespace. The saved instance GUID therefore
+survives slot reordering, boot sessions and reconnect generations. Opening it
+resolves the current tuple; every subsequent read still validates that tuple.
+Ambiguous/unavailable identities retain an explicitly session-scoped locator
+GUID, and saved persistent GUIDs never resolve an ambiguous key. No force
+feedback is introduced.
+
+Research for fx-beta-dinput (2026-11-03):
+
+- [Microsoft IClassFactory](https://learn.microsoft.com/en-us/windows/win32/api/unknwn/nn-unknwn-iclassfactory)
+  and [CreateInstance](https://learn.microsoft.com/en-us/windows/win32/api/unknwn/nf-unknwn-iclassfactory-createinstance):
+  factory activation produces an uninitialized object; unsupported aggregation
+  fails, and factory/server references must prevent unload.
+- [Microsoft device creation](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/ee417803(v=vs.85))
+  and [DIDEVICEINSTANCE](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/ee416610(v=vs.85)):
+  enumerated instance GUIDs are saveable selections, distinct from live handles.
+- [Microsoft DirectX 8.1 SDK joystick enumeration tutorial](https://library.thedatadungeon.com/directx81-c/directx_cpp/Input/CPP_Tuts/Tut3/Step1EnumeratingJoysticks.content.htm)
+  (archived original Microsoft text): enumerate attached game controllers after
+  initialization, then create the enumerated device in the callback. Enumeration
+  order is not a durable selection key.
+- [Wine 10.0 dinput.c](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/dinput/dinput.c)
+  (repository pin b073859675060c9211fcbccfd90e4e87520dc2c2),
+  class_factory_CreateInstance/DllGetClassObject and dinput7/8_Initialize:
+  expose CLSID_DirectInput and CLSID_DirectInput8, with separate IID families;
+  device CLSIDs are not offered by this implementation. Initialize validates
+  instance/version and only publishes a successful initial version.
+- [Wine joystick_hid.c](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/dinput/joystick_hid.c),
+  hid_joystick_device_try_open/device_open: separates instance and product GUIDs
+  and resolves enumeration GUIDs to current devices. CiukiOS uses its existing
+  calibration key rather than Wine's raw-input handle discriminator.
+- [RFC 9562 section 5.8](https://www.rfc-editor.org/rfc/rfc9562.html#name-uuid-version-8):
+  version 8 reserves a custom layout; version and variant bits separate these
+  persistent GUIDs from the previous locator format.
+- Windows 98 Resource Kit, local read-only `wrkc28_3.htm`, Human Interface
+  Device Drivers: DirectInput 5 COM uses the common HID path. The implementation
+  continues routing keyboard, mouse and controllers through the existing engine.
+
+The transport and identity rules above require the lead's integration review.

@@ -7,6 +7,7 @@
  * library first. Units that need the ABI records include <ciuki/abi.h>. */
 #include <ciuki/registry.h>
 struct ciuki_joystick_control;
+struct ciuki_joystick_identity;
 struct joystick_route {
     uint32_t device, generation, second_device, second_generation, mode;
 };
@@ -39,6 +40,7 @@ int joystick_control(struct ciuki_joystick_control *);
 int joystick_route_validate(const struct joystick_route *);
 uint32_t joystick_session(void);
 int joystick_identity(uint32_t, uint32_t, uint8_t[32]);
+int joystick_identity_query(struct ciuki_joystick_identity *);
 int gameport_restore_mode(uint32_t, uint32_t, unsigned);
 void joystick_default_route(struct joystick_route *);
 /* Stable cache only; no physical I/O. Missing/stale identities give no axes. */

@@ -61,6 +61,26 @@ struct ciuki_joystick_control {
 };
 #pragma pack(pop)
 _Static_assert(sizeof(struct ciuki_joystick_control)==100, "joystick control ABI");
+/* fx-beta-dinput: W32_S_JOYSTICK value=3, retained read-only identity.
+ * Request: version/size/device/nonzero generation; all other bytes zero.
+ * Identity is exactly the calibration key. Ambiguous keys are not durable
+ * selections; clients must use session/generation locators instead. */
+#define CIUKI_JOY_IDENTITY_QUERY 3u
+#define CIUKI_JOY_IDENTITY_VERSION 1u
+#define CIUKI_JOY_IDENTITY_UNIQUE 1u
+#define CIUKI_JOY_IDENTITY_AMBIGUOUS 2u
+#pragma pack(push, 4)
+struct ciuki_joystick_identity {
+    uint32_t version;
+    uint32_t size;
+    uint32_t device;
+    uint32_t generation;
+    uint32_t session;
+    uint32_t flags;
+    uint8_t identity[32];
+};
+#pragma pack(pop)
+_Static_assert(sizeof(struct ciuki_joystick_identity)==56, "joystick identity ABI");
 /* CREATE reserved[1..6] are joystick device/generation/second device/
  * second generation/mode/session. Explicit selections require the current
  * nonzero boot session; stale saved locators never select a replacement.

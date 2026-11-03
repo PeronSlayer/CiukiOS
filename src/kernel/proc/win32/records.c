@@ -147,9 +147,10 @@ int w32_record_validate(const void *record, uint32_t bytes, bool win32)
                 (a->action==W32_S_LAUNCH_IDLE && (!win32 || a->value))?-EINVAL:0;
         if (!win32) return -EPERM;
         if (a->action==W32_S_JOYSTICK)
-            return a->handle||a->value>2||!a->low||a->high||
+            return a->handle||a->value>CIUKI_JOY_IDENTITY_QUERY||!a->low||a->high||
                 a->extra!=(a->value==1 ? sizeof(struct ciuki_hid_caps) :
-                    a->value==2 ? sizeof(struct ciuki_hid_state) : sizeof(struct ciuki_joystick_control))||
+                    a->value==2 ? sizeof(struct ciuki_hid_state) :
+                    a->value==CIUKI_JOY_IDENTITY_QUERY ? sizeof(struct ciuki_joystick_identity) : sizeof(struct ciuki_joystick_control))||
                 a->result||a->error?-EINVAL:0;
         if (a->action==W32_S_READ_MEMORY || a->action==W32_S_WRITE_MEMORY)
             return a->result||a->error?-EINVAL:0;

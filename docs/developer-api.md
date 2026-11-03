@@ -109,6 +109,29 @@ nonzero boot discriminator for saved explicit selections
 #pragma pack(pop)
 ```
 
+fx-beta-dinput: W32_S_JOYSTICK value=3, retained read-only identity.
+Request: version/size/device/nonzero generation; all other bytes zero.
+Identity is exactly the calibration key. Ambiguous keys are not durable
+selections; clients must use session/generation locators instead.
+
+```c
+#define CIUKI_JOY_IDENTITY_QUERY 3u
+#define CIUKI_JOY_IDENTITY_VERSION 1u
+#define CIUKI_JOY_IDENTITY_UNIQUE 1u
+#define CIUKI_JOY_IDENTITY_AMBIGUOUS 2u
+#pragma pack(push, 4)
+struct ciuki_joystick_identity {
+    uint32_t version;
+    uint32_t size;
+    uint32_t device;
+    uint32_t generation;
+    uint32_t session;
+    uint32_t flags;
+    uint8_t identity[32];
+};
+#pragma pack(pop)
+```
+
 CREATE reserved[1..6] are joystick device/generation/second device/
 second generation/mode/session. Explicit selections require the current
 nonzero boot session; stale saved locators never select a replacement.

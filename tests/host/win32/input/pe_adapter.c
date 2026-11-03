@@ -90,3 +90,8 @@ LONG W32API GetWindowLongA(HWND window, int index) {
   (void)index;
   return WS_VISIBLE;
 }
+
+/* Registration is tested by the native registry boundary fixture. */
+HANDLE W32API LoadLibraryA(const char *s) { (void)s;return 0; }
+BOOL W32API FreeLibrary(HANDLE h) { (void)h;return 1; }
+void *W32API GetProcAddress(HANDLE h,const char *s) { (void)h;(void)s;return 0; }

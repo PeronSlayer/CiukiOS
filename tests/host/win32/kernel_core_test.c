@@ -140,6 +140,12 @@ void task_yield(void){if(on_schedule)schedule();}
 static unsigned joystick_calls;
 int joystick_control(struct ciuki_joystick_control *) __attribute__((weak));
 int joystick_hid_query(uint32_t,void *) __attribute__((weak));
+int joystick_identity_query(struct ciuki_joystick_identity *q) __attribute__((weak));
+int joystick_identity_query(struct ciuki_joystick_identity *q) {
+    if(q->version!=1 || q->size!=sizeof(*q) || q->flags || q->session || !q->generation) return -EINVAL;
+    if(q->device!=257 || q->generation!=7) return -ENODEV;
+    q->flags=CIUKI_JOY_IDENTITY_UNIQUE;q->session=42;memset(q->identity,0x5a,32);return 0;
+}
 int joystick_control(struct ciuki_joystick_control *q) {
     joystick_calls++;q->device=257;q->attached=1;q->generation=7;q->axes=3;return 0;
 }
@@ -420,6 +426,15 @@ static void test_advpack_process_flags(struct proc_thread *parent)
     for(unsigned i=0;i<sizeof(js.keyboard);i++) CHECK(!js.keyboard[i]);
     js.device=1;CHECK(!ua_write(parent->process->memory,scratch.address,&js,sizeof(js)));
     ja.result=ja.error=0;CHECK(!w32_system_call(parent,&ja) && ja.error==5);
+    struct ciuki_joystick_identity ji={.version=1,.size=sizeof(ji),.device=257,.generation=7};
+    ja.value=CIUKI_JOY_IDENTITY_QUERY;ja.extra=sizeof(ji);ja.error=ja.result=0;
+    CHECK(!ua_write(parent->process->memory,scratch.address,&ji,sizeof(ji)));
+    CHECK(!w32_record_validate(&ja,sizeof(ja),true));
+    CHECK(!w32_system_call(parent,&ja) && !ja.error && ja.result);
+    CHECK(!ua_read(parent->process->memory,&ji,scratch.address,sizeof(ji)) && ji.flags==1 && ji.session==42 && ji.identity[0]==0x5a);
+    ja.result=ja.error=0;
+    CHECK(!w32_system_call(parent,&ja) && ja.error==87); /* nonzero output rejected */
+    ja.error=0;ja.extra--;CHECK(w32_record_validate(&ja,sizeof(ja),true)==-EINVAL);
     CHECK(!ua_write(parent->process->memory,scratch.address,"C:\\fixture.exe",15));
     const char command[]="\"C:\\fixture.exe\" /from-inf",env[]="A=B\0\0";
     CHECK(!ua_write(parent->process->memory,scratch.address+256,command,sizeof(command)));

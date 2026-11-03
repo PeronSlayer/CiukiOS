@@ -56,6 +56,19 @@ class CoreObserverTests(unittest.TestCase):
     def test_ddraw(self): self.dry_run('ddraw')
     def test_input(self): self.dry_run('input')
 
+    def test_dinput_suite_keeps_full_input_gate_and_adds_com_failure(self):
+        original=next(c for c in json.loads((ROOT/'tests/suites/f5-core.json').read_text())['cases']
+                      if c['probe']=='w32-input')
+        suite=json.loads((ROOT/'tests/suites/fx-beta-dinput.json').read_text())
+        case,=suite['cases']
+        expected=json.loads(json.dumps(original['expected']))
+        row=next(p for p in expected['predicates'] if p['where'].get('case')=='input_formats')
+        row['fields']['com_failure']={'eq':0}
+        self.assertEqual(case['expected'],expected)
+        self.assertEqual(case['selector'],original['selector'])
+        self.assertEqual(case['profile'],'qemu-t23')
+
+
     def test_guest_pes_are_reproducible_and_have_real_imports(self):
         images = core_observer_fixtures.build(self.out/'pe')
         first = {p.name: p.read_bytes() for p in images}

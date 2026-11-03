@@ -80,7 +80,8 @@ enum w32_system_action {
   W32_S_LAUNCH_IDLE,
   /* Read-only joystick enumeration/query. low=existing joystick record,
    * extra=record size. value=0 joystick enumeration/query, 1 HID caps,
-   * 2 joystick state (keyboard state is never exposed).
+   * 2 joystick state (keyboard state is never exposed),
+   * 3 ciuki_joystick_identity (read-only calibration key and ambiguity).
    * No calibration, routing or configuration. */
   W32_S_JOYSTICK,
   /* fx-exitproc: ExitProcess step 1 (Microsoft ExitProcess remarks). Every
