@@ -2,6 +2,7 @@
  * Display mode selection and confirmation; all I/O belongs to cp_host.
  * The desktop owns mode switching. f1-23 owns the framebuffer relayout. */
 #include "control.h"
+#include "../desktop/profile.h"
 #include <stdio.h>
 #include <string.h>
 #include <errno.h>
@@ -272,7 +273,8 @@ void cp_display_saved(struct cp_app *a, int error)
     if (error) {
         a->display_accept=0;
         char text[256]; if (error<0) error=-error;
-        snprintf(text,sizeof(text),"Restoring the previous mode: %s (%d)",strerror(error),error);
+        if (error==EISDIR) snprintf(text,sizeof(text),"Restoring the previous mode: %s: %s (%d)",profile_settings(),strerror(error),error);
+        else snprintf(text,sizeof(text),"Restoring the previous mode: %s (%d)",strerror(error),error);
         cp_display_cancel(a); label(a,3,text);
     } else {
         finish(a,"Display settings saved.");

@@ -232,7 +232,19 @@ int personal_root_repair(const char *settings)
     if (!rmdir(settings)) { (void)sync_directory(settings); return 1; }
     if (errno!=ENOTEMPTY && errno!=EEXIST) return -1;
     char aside[PERSONAL_DIRECTORY_MAX+8];
-    snprintf(aside,sizeof(aside),"%s.old",settings);
+    /* A previous repair may have kept unrelated content. Never replace its
+     * backup (even an empty directory); use the next free bounded name. The
+     * profile startup owns this migration before its writers are started. */
+    unsigned slot;
+    for (slot=0;slot<100;slot++) {
+        if (slot) snprintf(aside,sizeof(aside),"%s.old.%u",settings,slot);
+        else snprintf(aside,sizeof(aside),"%s.old",settings);
+        if (stat(aside,&st)) {
+            if (errno!=ENOENT) return -1;
+            break;
+        }
+    }
+    if (slot==100) { errno=EEXIST; return -1; }
     if (rename(settings,aside)) return -1;
     (void)sync_directory(settings);
     return 1;

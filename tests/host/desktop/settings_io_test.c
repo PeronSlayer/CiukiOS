@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <unistd.h>
 #include <time.h>
+#include <sys/stat.h>
 int __real_rename(const char *,const char *);
 FILE *__real_fopen(const char *,const char *);
 size_t __real_fread(void *,size_t,size_t,FILE *);
@@ -46,6 +47,27 @@ static void durable_destination(void)
     memset(text,0,sizeof(text));f=fopen(path,"rb");assert(f&&fread(text,1,sizeof(text),f)==7&&!memcmp(text,"second\n",7));assert(!fclose(f));
     assert(!unlink(path)&&!rmdir(directory));
     puts("PASS shared snapshot I/O: injected open/partial-read/close EIO and full buffer reject; prior durable file preserved");
+}
+static void directory_destination(void)
+{
+    char directory[]="build/host/settings-directory-XXXXXX";assert(mkdtemp(directory));
+    char path[512],temporary[512],child[540];
+    snprintf(path,sizeof(path),"%s/desktop.cfg",directory);
+    snprintf(temporary,sizeof(temporary),"%s/desktop.new",directory);
+    snprintf(child,sizeof(child),"%s/keep.txt",path);
+    assert(!mkdir(path,0700));
+    FILE *f=fopen(child,"w");assert(f && fputs("keep",f)>=0 && !fclose(f));
+    assert(cfg_write_at(path,temporary,"new\n",4)==EISDIR && errno==EISDIR);
+    assert(access(temporary,F_OK) && errno==ENOENT);
+    char text[16];size_t n=123;
+    assert(cfg_read_at(path,text,sizeof(text),&n)==EISDIR && !n);
+    assert(!unlink(child) && !rmdir(path));
+    assert(!cfg_write_at(path,temporary,"saved\n",6));
+    assert(!mkdir(temporary,0700));
+    assert(cfg_write_at(path,temporary,"lost\n",5)==EISDIR && errno==EISDIR);
+    assert(!cfg_read_at(path,text,sizeof(text),&n) && n==6 && !memcmp(text,"saved\n",6));
+    assert(!rmdir(temporary) && !unlink(path) && !rmdir(directory));
+    puts("PASS directory collision: destination and temporary errors identify operation/path, preserve contents, save after repair");
 }
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t changed=PTHREAD_COND_INITIALIZER;
@@ -128,6 +150,7 @@ int main(void)
     assert(!cfg_writer_result(&w,&read_error)); /* read errors are independent of write completion */
     cfg_writer_stop(&w);
     durable_destination();
+    directory_destination();
     puts("PASS settings worker: blocked I/O leaves mailbox/UI available, bounded latest snapshot/device job, copied records, independent read/write/device results, final durable/error result, idle stop");
     return 0;
 }

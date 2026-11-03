@@ -1071,6 +1071,16 @@ int main(int argc, char **argv)
     assert(!strcmp(u.dialog.text,"Read-only file system (30)"));
     assert(!strcmp(du_get(&u,3)->text,"Read-only file system (30)"));
     du_dialog_close(&u); cp_detach(&a);
+    /* A failed profile migration names the file once, including after a
+     * second Apply. A successful save re-arms reporting for a new failure. */
+    setenv("CIUKI_SETTINGS","/Windows/Profiles/Guest/Settings/desktop.cfg",1);
+    attach(CP_HOME); cp_settings_saved(&a,EISDIR);
+    assert(u.dialog.kind==DU_DLG_MESSAGE && strstr(u.dialog.text,"Guest/Settings/desktop.cfg"));
+    du_dialog_close(&u); cp_settings_saved(&a,-EISDIR);
+    assert(u.dialog.kind!=DU_DLG_MESSAGE && strstr(du_get(&u,3)->text,"desktop.cfg"));
+    cp_settings_saved(&a,0); cp_settings_saved(&a,EISDIR);
+    assert(u.dialog.kind==DU_DLG_MESSAGE);
+    du_dialog_close(&u); cp_detach(&a); unsetenv("CIUKI_SETTINGS");
     /* Apply is a preview across all tabs. Cancel restores only owned keys. */
     cfg_defaults(&parsed); strcpy(parsed.wallpaper,"none"); parsed.wallpaper_mode=CFG_WALL_CENTER;
     saved_n=cfg_format(&parsed,saved,sizeof(saved)); attach(CP_DISPLAY);
