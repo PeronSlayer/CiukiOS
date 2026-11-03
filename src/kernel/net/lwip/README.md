@@ -31,6 +31,10 @@ The five upstream patches have narrow purposes:
 5. Deliver DHCP DNS options to the interface owner. Each port retains its
    acquired list; only the primary updates the global resolver, and explicit
    DNS settings take precedence over DHCP. The bounded list now has three slots.
+6. With linger enabled, skip full TCP queue fields on listening PCBs; their
+   smaller allocation has no unsent/unacked queues. Also remove redundant
+   parentheses in that newly compiled branch. See
+   `docs/design/winsock-beta-completeness.md` for the real-stack regression.
 
 F2-100 adds privileged syscall 90 and the settings/apply boundary described in
 `docs/design/network-settings.md`. Core-thread callbacks own lwIP changes;
@@ -45,8 +49,11 @@ inventing an error. DHCP startup failures expose an internal error and retry
 after one monotonic second. `../lwip_handoff.c` owns copied ingress/output;
 `../bridge.c` remains reserved for f6-11's additive DOS tap.
 
-The close setting is 500 ms: pinned api_lib initializes ceil(ms/500)+1 polls,
-so this selects two 500 ms polls. A separate raw TCP path converts FIN-allocation
+The default close setting remains 500 ms. With native linger enabled,
+api_msg uses its elapsed-time close branch; before linger was enabled,
+api_lib initialized ceil(ms/500)+1 polls (two 500 ms polls). Positive linger
+is bounded to 30 seconds, and the Winsock facade owns its public blocking
+close wait. A separate raw TCP path converts FIN-allocation
 failure to success with TF_CLOSEPEND, bypassing those polls. The persistent
 exhaustion fixture records this distinction; the raw-PCB deadline still needs
 the lead's decision (see the validation note).

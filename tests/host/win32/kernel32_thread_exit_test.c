@@ -24,11 +24,12 @@ void w32_diag(const char *a, const char *b, const char *c) { (void)a; (void)b; (
 uint32_t w32_strlen(const char *s) { return (uint32_t)strlen(s); }
 ULONG W32API RtlNtStatusToDosError(NTSTATUS s) { return s ? 317 : 0; }
 
-static int loader_held, user_loaded, gl_loaded;
+static int loader_held, user_loaded, gl_loaded, winsock_loaded;
 static char order[64];
 static void note(char c) { size_t n = strlen(order); order[n] = c; order[n + 1] = 0; }
 static void W32API user_exit(void) { CHECK(!loader_held); note('U'); }
 static void W32API gl_exit(void) { CHECK(!loader_held); note('G'); }
+static void W32API winsock_exit(void) { CHECK(!loader_held && strchr(order,'D'));note('W'); }
 void W32API CiukiThreadDetach(void) {
   loader_held = 1; /* DLL_THREAD_DETACH notifications run here */
   note('D');
@@ -44,11 +45,13 @@ HANDLE W32API GetModuleHandleA(const char *name) {
   CHECK(!loader_held);
   if (!strcmp(name, "user32.dll")) return user_loaded ? (HANDLE)(uintptr_t)0x100 : 0;
   if (!strcmp(name, "opengl32.dll")) return gl_loaded ? (HANDLE)(uintptr_t)0x200 : 0;
+  if (!strcmp(name, "wsock32.dll")) return winsock_loaded ? (HANDLE)(uintptr_t)0x300 : 0;
   return 0;
 }
 void *W32API GetProcAddress(HANDLE module, const char *name) {
   if (module == (HANDLE)(uintptr_t)0x100 && !strcmp(name, "w32_user_thread_exit")) return (void *)user_exit;
   if (module == (HANDLE)(uintptr_t)0x200 && !strcmp(name, "CiukiGlThreadExit")) return (void *)gl_exit;
+  if (module == (HANDLE)(uintptr_t)0x300 && !strcmp(name, "CiukiWinsockThreadExit")) return (void *)winsock_exit;
   return 0;
 }
 int32_t w32_ciuki_call(void *record, uint32_t n) {
@@ -76,11 +79,13 @@ int main(void) {
   user_loaded = 1;
   exit_thread();
   CHECK(!strcmp(order, "UDXT"));
+  winsock_loaded=1;exit_thread();CHECK(!strcmp(order,"UDWXT"));winsock_loaded=0;
   /* ExitProcess: ntdll's process exit, then the termination, nothing else. */
   order[0] = 0;
   if (!setjmp(exited)) ExitProcess(0x2a);
   CHECK(!strcmp(order, "PT") && process_exit_code == 0x2a && terminated_code == 0x2a);
   puts("PASS kernel32 ExitThread: USER and OpenGL thread state released before DLL_THREAD_DETACH, outside the loader lock");
   puts("PASS kernel32 ExitProcess: ntdll terminates the peers before DLL_PROCESS_DETACH");
+  puts("PASS kernel32 Winsock resolver release after DLL_THREAD_DETACH, outside the loader lock");
   return 0;
 }

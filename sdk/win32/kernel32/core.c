@@ -560,6 +560,11 @@ void W32API ExitThread(DWORD code) {
   if(k32_console_note_thread_exit)k32_console_note_thread_exit(code);
   thread_exit_callouts();
   CiukiThreadDetach();
+  /* Resolver results remain available to DLL_THREAD_DETACH callbacks. The
+   * final release runs after those callbacks, outside the loader lock. */
+  HANDLE winsock = GetModuleHandleA("wsock32.dll");
+  void(W32API *release_winsock)(void) = winsock ? GetProcAddress(winsock,"CiukiWinsockThreadExit") : 0;
+  if(release_winsock)release_winsock();
   struct ciuki_w32_system_args a = {.action = W32_S_THREAD_EXIT, .value = code};
   a.header = K32_HEADER(W32_SYSTEM, a);
   w32_ciuki_call(&a, sizeof(a));

@@ -7106,9 +7106,13 @@ F6 approved extension, 2026-10-20; public integers are SDK-owned.
 #define SO_TYPE 3
 #define SO_ERROR 4
 #define SO_BROADCAST 6
+#define SO_SNDBUF 7
+#define SO_RCVBUF 8
+#define SO_KEEPALIVE 9
 #define SO_RCVTIMEO 20
 #define SO_SNDTIMEO 21
 #define SO_RX_BYTES 22
+#define SO_TX_BYTES 23
 #define SO_LINGER 13
 #define TCP_NODELAY 1
 #define POLLIN 1
