@@ -84,6 +84,7 @@ class DirectDrawTests(unittest.TestCase):
         units += [ROOT/'sdk/win32/gdi32'/s for s in gdi32.SOURCES if s not in ('compiler.c','compiler.S')]
         units += [ROOT/'sdk/win32/services/bytes.c',HERE/'support.c',ROOT/'tests/host/win32/no_environment.c',HERE/'shim.c',HERE/'replay.c',ROOT/'apps/desktop/protocol.c',HERE/'engine.c']
         units += [ROOT/'apps/desktop/clipboard.c',ROOT/'apps/libdeskui/clipstore.c']
+        units += [ROOT/'tests/win32/ddraw/scene.c']
         cls.env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0',TMPDIR=str(cls.out))
         cls.units=units
         cls.flags=['-std=c17','-D_GNU_SOURCE','-DW32_HOST_MODEL','-O2','-g','-fno-builtin','-fno-vectorize','-fno-slp-vectorize','-Wall','-Wextra','-Werror','-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-I'+str(ROOT/'sdk/win32/include'),'-idirafter',str(ROOT/'sdk/sysroot-overlay/include'),'-I'+str(ROOT/'src/kernel/include')]
@@ -100,6 +101,22 @@ class DirectDrawTests(unittest.TestCase):
         recording=self.out/'session.bin';recording.write_bytes(b''.join(bytes.fromhex(m) for m in session['messages']))
         self.execute('state',recording)
     def test_palette_partial_updates_present_without_flip(self):self.execute('palettes')
+    def test_indexed_generations_pixels_ten_focus_reuploads_and_baselines(self):
+        from scripts.test import indexed_ddraw_cases
+        folder=self.out/'indexed';folder.mkdir(exist_ok=True)
+        session=json.loads((HERE/'session.json').read_text())
+        recording=folder/'session.bin'
+        recording.write_bytes(b''.join(bytes.fromhex(m) for m in session['messages']))
+        self.execute('indexed',folder,recording)
+        try:
+            for generation in (1,2,4,7):
+                for width,height in ((320,200),(640,480)):
+                    for stage in range(12):
+                        actual=(folder/f'indexed-{generation}-{width}-{stage}.rgb').read_bytes()
+                        self.assertEqual(actual,indexed_ddraw_cases.logical_pixels(width,height,stage!=0),
+                                         (generation,width,stage))
+        finally:
+            for path in folder.glob('*.rgb'):path.unlink()
     def test_windowed_primary_clipping_and_gamma(self):self.execute('windowed')
     def test_modes_private_data_client_storage_and_bltfast(self):self.execute('operations')
     def test_reentrant_user_publication_release_and_pacing_worker_lifetime(self):self.execute('callback-lifetime')
@@ -161,3 +178,39 @@ class DirectDrawTests(unittest.TestCase):
         coverage=json.loads((self.out/'builtin/ddraw-coverage.json').read_text())
         self.assertTrue(coverage['exports'])
         self.assertTrue(all(e['status']=='implemented' for e in coverage['exports']))
+
+    def test_indexed_actual_pe_replay_loss_order_pixels_and_allocations(self):
+        import signal
+        import shutil
+        from tests.host.win32.adapter import build
+        out=self.out/'indexed-pe';out.mkdir(parents=True,exist_ok=True)
+        host=build.build(out/'core')
+        shutil.copyfile(out/'core/i686-pc-windows-msvc/ntdll.dll',out/'ntdll.dll')
+        sources=[ROOT/'sdk/win32/ddraw'/s for s in ddraw.SOURCES if s!='native.c']
+        sources += [ROOT/'sdk/win32/gdi32'/s for s in gdi32.SOURCES if not s.startswith('compiler')]
+        sources += [ROOT/'sdk/win32/services/bytes.c',ROOT/'sdk/win32/kernel32/compiler.c',
+                    ROOT/'sdk/win32/kernel32/compiler.S',ROOT/'tests/host/win32/no_environment.c',
+                    ROOT/'tests/win32/ddraw/scene.c',HERE/'shim.c',HERE/'pe_support.c',HERE/'pe_indexed.c']
+        objects=[]
+        for i,source in enumerate(sources):
+            obj=out/f'{i}.obj'
+            subprocess.run(['clang',*gdi32.FLAGS,'-ffunction-sections','-fdata-sections',
+                            '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
+                            '-c',str(source),'-o',str(obj)],check=True)
+            objects.append(str(obj))
+        image=out/'indexed-replay.exe'
+        subprocess.run(['lld-link','/machine:x86','/entry:entry@0','/nodefaultlib','/safeseh:no',
+                        # The PE replay links its transport stubs into the EXE;
+                        # production GDI declarations still mark them dllimport.
+                        '/ignore:4217','/timestamp:0','/incremental:no','/base:0x400000','/subsystem:console,4.0',
+                        '/out:'+str(image),*objects,str(out/'core/i686-pc-windows-msvc/ntdll.lib')],check=True)
+        self.assertEqual(census.inspect(image.read_bytes())['machine'],'i386')
+        probe=subprocess.run([host,'validate',image],capture_output=True,text=True,timeout=10)
+        if probe.returncode==-signal.SIGSYS:
+            self.skipTest('Sandbox denies baseline Linux i386 adapter syscall (SIGSYS); PE execution unverified')
+        self.assertEqual(probe.returncode,0,probe.stdout+probe.stderr)
+        result=subprocess.run([host,'exec-core',image,out],capture_output=True,text=True,timeout=60)
+        (out/'trace.log').write_text(result.stdout+result.stderr)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('RESULT 0',result.stdout)
+        self.assertIn('PASS load',result.stdout)

@@ -133,6 +133,9 @@ def build(out=None):
     hashes[peer_exe.name]=hashlib.sha256(peer_exe.read_bytes()).hexdigest()
     gl_exercise=opengl32.build_exercise(fixture_source,out)
     hashes[gl_exercise.name]=hashlib.sha256(gl_exercise.read_bytes()).hexdigest()
+    from scripts.win32 import indexed_ddraw
+    indexed=indexed_ddraw.build(fixture_source)
+    hashes[indexed.name]=hashlib.sha256(indexed.read_bytes()).hexdigest()
     # f5-10C2: the w32-dialogs guest fixture, its imports checked against the
     # builtins just built.
     from scripts.win32 import dialogs_fixture

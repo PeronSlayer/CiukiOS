@@ -22,8 +22,8 @@ keyboard and judged on serial lines:
   independent disk observation of the run's overlay after QEMU stopped
   (win32_inventory.overlay_delta). Screendumps pace the input (wait for a
   window to appear, for a wizard page to stay still) and are failure
-  evidence; a `screen` step checks only geometry and the desktop layout
-  colours of run.observe_normal_boot_screen, never a frame digest.
+  evidence; a `screen` step checks geometry and desktop layout colours,
+  reviewed region hashes, or the authored indexed DirectDraw pixel oracle.
 
 Steps run in order: `wait` (patterns that must all appear, in order; `fail`
 patterns end the step; `wait_event` a QMP guest event), `settle`, `actions`,
@@ -567,7 +567,14 @@ def validate_case(case, root=ROOT):
         refuse(settle is None or isinstance(settle, dict) and set(settle) <= {'stable', 'timeout', 'changed', 'region'},
                where + ': screen_settle stable, timeout, changed, region')
         screen = step.get('screen')
-        refuse(screen is None or isinstance(screen, dict) and set(screen) <= {'geometry', 'desktop', 'region', 'sha256'}, where + ': screen geometry, desktop, region, sha256')
+        refuse(screen is None or isinstance(screen, dict) and set(screen) <= {'geometry', 'desktop', 'region', 'sha256', 'indexed_ddraw'}, where + ': screen geometry, desktop, region, sha256, indexed_ddraw')
+        if screen and 'indexed_ddraw' in screen:
+            indexed = screen['indexed_ddraw']
+            refuse(isinstance(indexed, dict) and set(indexed) == {'width', 'height', 'cycled'}
+                   and type(indexed['width']) is int and type(indexed['height']) is int
+                   and (indexed['width'], indexed['height']) in ((320, 200), (640, 480))
+                   and type(indexed['cycled']) is bool and screen.get('desktop') is False
+                   and not {'region', 'sha256'} & set(screen), where + ': indexed_ddraw 320x200|640x480 and cycled boolean, desktop false')
         if screen and 'sha256' in screen:
             refuse(isinstance(screen['sha256'], str) and re.fullmatch('[0-9a-f]{64}', screen['sha256']), where + ': screen SHA-256')
             region = screen.get('region')
@@ -1520,6 +1527,14 @@ class Session:
     def _check_screen(self, step, qmp):
         path = self._screendump(qmp, step['name'])
         spec = step['screen']
+        if 'indexed_ddraw' in spec:
+            import indexed_ddraw_cases
+            width, height, _ = self.read_ppm(path)
+            model = spec['indexed_ddraw']
+            try:
+                spec = {**spec, **indexed_ddraw_cases.checkpoint(model['width'], model['height'], model['cycled'], width, height)}
+            except ValueError as error:
+                raise StepFailure(str(error), 'screen') from error
         if spec.get('desktop', True) and self.observe_screen:
             observed = self.observe_screen(path, {'geometry': spec.get('geometry')})
         else:
