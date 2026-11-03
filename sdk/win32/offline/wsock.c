@@ -5,7 +5,9 @@
 #include <ciuki/abi.h>
 #include "../../libciuki/hosts.h"
 #include "../../libciuki/name_wire.h"
+#ifndef WP
 #define WP(p) ((uint32_t)(uintptr_t)(p))
+#endif
 #define WS_INVALID (~(uintptr_t)0)
 #define WS_SLOTS CIUKI_SOCKET_PROCESS_MAX
 struct ws_slot {
@@ -16,23 +18,26 @@ struct ws_slot {
     UINT message;
     unsigned mask,armed,recorded;
     int errors[6];
-    int connecting,listening;
+    int connecting,listening,nonblocking,overlapped;
+    unsigned send_ms,receive_ms;
 };
 static void async_cleanup(void);
+static unsigned async_pending(void);
 static void async_rearm(uintptr_t,unsigned);
 static void async_connect(uintptr_t,int);
 static void async_inherit(uintptr_t,uintptr_t);
 static struct ws_slot sockets[WS_SLOTS];
 static volatile uint32_t guard;
-static uint32_t starts, next_handle = 0x10000;
+static uint32_t starts, generation, draining, creating, next_handle = 0x10000;
 struct ws_data { uint16_t version, high; char description[257], status[129]; uint16_t max_sockets, max_udp; uint32_t vendor; };
 struct ws_set { uint32_t count; uintptr_t socket[64]; };
 struct ws_timeval { int32_t seconds, microseconds; };
 struct ws_hostent { char *name, **aliases; int16_t family, length; char **addresses; };
 struct ws_servent { char *name, **aliases; int16_t port; char *protocol; };
 struct ws_protoent { char *name, **aliases; int16_t protocol; };
-struct ws_thread { uintptr_t owner; struct ws_hostent host; char name[254], text[16]; uint32_t address; char *aliases[1], *addresses[2]; struct ws_servent service; struct ws_protoent protocol; };
-static struct ws_thread *threads; /* lazily allocated process-lifetime resolver cache */
+struct ws_thread { uintptr_t owner,tid; uint32_t generation,dns_token; int resolving,cancelled,blocked; BOOL (W32API *hook)(void); struct ws_hostent host; char name[254], text[16]; uint32_t address; char *aliases[1], *addresses[2]; struct ws_servent service; struct ws_protoent protocol; };
+static struct ws_thread *threads[64];
+static uint32_t thread_generation;
 struct ws_buffer { uint32_t length; char *buffer; };
 struct ws_addrinfo { int flags, family, socktype, protocol; uint32_t length; char *canonname; void *address; struct ws_addrinfo *next; };
 struct ws_answer { struct ws_addrinfo info; struct ciuki_sockaddr_in address; };
@@ -49,7 +54,7 @@ static int native(uint32_t op, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t 
 }
 /* fx-exitproc: WSACleanup from a DLL detach or atexit handler after
  * ExitProcess terminated a peer inside this section takes it over. */
-static void lock(void) { while (__atomic_exchange_n(&guard,1,__ATOMIC_ACQUIRE)) { if (w32_exit_takeover()) break; } }
+static __attribute__((noinline)) void lock(void) { while (__atomic_exchange_n(&guard,1,__ATOMIC_ACQUIRE)) { if (w32_exit_takeover()) break; } }
 static void unlock(void) { __atomic_store_n(&guard,0,__ATOMIC_RELEASE); }
 static int fail(int error) { NtCurrentTeb()->CoreSocketError=(ULONG)error; return -1; }
 static int win_error(int e) {
@@ -67,37 +72,60 @@ static int win_error(int e) {
     default:return 10022;
     }
 }
-static int result(int r) { return r<0 ? fail(win_error(-r)) : r; }
-static int initialized(void) { lock(); int yes=starts!=0; unlock(); return yes ? 1 : (fail(10093),0); }
-static struct ws_thread *thread_data(void) {
-    uintptr_t owner=(uintptr_t)NtCurrentTeb(); struct ws_thread *found=0; lock();
-    if(!threads) {
-        const struct w32_services *s=w32_get_services();
-        threads=s && s->alloc?s->alloc(s->opaque,64*sizeof(*threads)):0;
-        if(threads)w32_fill(threads,0,64*sizeof(*threads));
+static __attribute__((noinline)) int result(int r) { return r<0 ? fail(win_error(-r)) : r; }
+static int blocking_current(void);
+static __attribute__((noinline)) int initialized(void) { lock(); int error=!starts?10093:blocking_current()?10036:0; unlock(); return error ? (fail(error),0) : 1; }
+static void thread_free(unsigned i) {
+    const struct w32_services *s=w32_get_services();
+    s->free(s->opaque,threads[i],sizeof(*threads[i]));threads[i]=0;
+}
+static __attribute__((noinline)) struct ws_thread *thread_data(void) {
+    uintptr_t owner=(uintptr_t)NtCurrentTeb(),tid=(uintptr_t)NtCurrentTeb()->ClientId.UniqueThread;
+    struct ws_thread *found=0; lock();
+    if(draining) { unlock();fail(10093);return 0; }
+    for(unsigned i=0;i<64;i++) if(threads[i] && threads[i]->owner==owner) {
+        if(threads[i]->tid==tid)found=threads[i];
+        else if(!threads[i]->resolving)thread_free(i);
+        break;
     }
-    if(!threads) { unlock();fail(10055);return 0; }
-    for(unsigned i=0;i<64;i++) if(threads[i].owner==owner) { found=&threads[i]; break; }
-    if(!found) for(unsigned i=0;i<64;i++) if(!threads[i].owner) { threads[i].owner=owner; found=&threads[i]; break; }
+    if(!found && thread_generation!=UINT32_MAX)for(unsigned i=0;i<64;i++) if(!threads[i]) {
+        const struct w32_services *s=w32_get_services();
+        if(s && s->alloc && s->free)found=s->alloc(s->opaque,sizeof(*found));
+        if(found) { w32_fill(found,0,sizeof(*found));found->owner=owner;found->tid=tid;found->generation=++thread_generation;threads[i]=found; }
+        break;
+    }
+    if(found)found->resolving++;
     unlock(); if(!found) fail(10055); return found;
 }
-static int acquire(uintptr_t socket_,int *type) {
+static void thread_done(struct ws_thread *t) { lock();t->resolving--;unlock(); }
+#include "wssync.inc"
+static __attribute__((noinline)) int acquire(uintptr_t socket_,int *type) {
     int fd=-1, error=10038; lock();
     if(!starts) error=10093;
+    else if(blocking_current())error=10036;
     else for(unsigned i=0;i<WS_SLOTS;i++) if(sockets[i].handle && sockets[i].handle==socket_) {
         fd=native(CIUKI_SYS_FCNTL,(uintptr_t)sockets[i].fd,F_DUPFD_CLOEXEC,0,0);
         if(fd<0) { error=win_error(-fd); fd=-1; }
-        else if(type) *type=sockets[i].type;
+        else { lease_add(fd,sockets[i].nonblocking,socket_);if(type) *type=sockets[i].type; }
         break;
     }
     unlock(); if(fd<0) fail(error); return fd;
 }
-static void release(int fd) { (void)native(CIUKI_SYS_CLOSE,(uintptr_t)fd,0,0,0); }
+static __attribute__((noinline)) int release(int fd) {
+    lock();int cancelled=leases[fd].used && (leases[fd].cancelled || leases[fd].generation!=generation);
+    (void)native(CIUKI_SYS_CLOSE,(uintptr_t)fd,0,0,0);leases[fd].used=0;unlock();return cancelled;
+}
+static __attribute__((noinline)) int finish(int fd,int r) { return release(fd)?-EINTR:r; }
+static int create_native(int family,int type,int protocol) {
+    lock();if(!starts) { unlock();return -EINTR; }creating++;unlock();
+    int fd=native(CIUKI_SYS_SOCKET,(uintptr_t)family,(uintptr_t)type|SOCK_NONBLOCK,(uintptr_t)protocol,0);
+    lock();if(fd>=0) { lease_add(fd,1,0);leases[fd].cancelled=!starts; }creating--;unlock();return fd;
+}
 static uintptr_t adopt(int fd,int type,int family) {
     uintptr_t handle=WS_INVALID; int error=10024; lock();
-    if(!starts) error=10093;
+    if(!starts || (leases[fd].used && (leases[fd].cancelled || leases[fd].generation!=generation))) error=10004;
     else if(next_handle<0x7fffffffU) for(unsigned i=0;i<WS_SLOTS;i++) if(!sockets[i].handle) {
-        handle=next_handle++; sockets[i]=(struct ws_slot){.handle=handle,.fd=fd,.type=type,.family=family}; break;
+        handle=next_handle++; sockets[i]=(struct ws_slot){.handle=handle,.fd=fd,.type=type,.family=family,.overlapped=1};leases[fd].used=0;break;
     }
     unlock(); if(handle==WS_INVALID) { release(fd); fail(error); } return handle;
 }
@@ -109,29 +137,82 @@ int W32API WSAStartup(uint16_t version,void *out) {
     struct ws_data data={.version=negotiated,.high=0x0202,.max_sockets=WS_SLOTS,.max_udp=CIUKI_UDP_MAX};
     static const char description[]="CiukiOS IPv4 and IPX sockets",status[]="Running";
     w32_copy(data.description,description,sizeof(description)); w32_copy(data.status,status,sizeof(status));
-    lock(); if(starts==UINT32_MAX) { unlock(); return 10067; } starts++; unlock(); w32_copy(out,&data,sizeof(data)); return 0;
+    lock(); if(draining || blocking_current()) { unlock();return 10036; }
+    if(starts==UINT32_MAX || (!starts && generation==UINT32_MAX)) { unlock(); return 10067; }
+    if(!starts)generation++;starts++; unlock(); w32_copy(out,&data,sizeof(data)); return 0;
 }
 int W32API WSACleanup(void) {
     int fds[WS_SLOTS]; unsigned count=0; lock();
     if(!starts) { unlock(); return fail(10093); }
+    if(blocking_current()) { unlock();return fail(10036); }
     if(!--starts) {
+        draining=1;
+        for(unsigned i=0;i<CIUKI_OPEN_MAX;i++)if(leases[i].used)leases[i].cancelled=1;
+        for(unsigned i=0;i<64;i++)if(threads[i])threads[i]->cancelled=1;
+        /* ExitProcess has already terminated peers without thread detach.
+         * Their private leases and cache references cannot unwind. */
+        if(w32_exit_takeover()) {
+            for(unsigned i=0;i<CIUKI_OPEN_MAX;i++)if(leases[i].used) {
+                (void)native(CIUKI_SYS_CLOSE,i,0,0,0);leases[i].used=0;
+            }
+            for(unsigned i=0;i<64;i++)if(threads[i])threads[i]->resolving=threads[i]->blocked=0;
+            creating=0;
+        }
         async_cleanup();
         for(unsigned i=0;i<WS_SLOTS;i++) if(sockets[i].handle) { fds[count++]=sockets[i].fd; sockets[i].handle=0; }
-        if(threads)for(unsigned i=0;i<64;i++) threads[i].owner=0;
+    } else { unlock();return 0; }
+    unlock(); for(unsigned i=0;i<count;i++) {
+        struct ciuki_socket_linger abortive={1,0};
+        struct ciuki_socket_option q={.size=sizeof(q),.version=1,.fd=fds[i],.operation=1,.level=SOL_SOCKET,
+            .name=SO_LINGER,.value=WP(&abortive),.length=sizeof(abortive)};
+        (void)native(CIUKI_SYS_SOCKOPT,(uintptr_t)&q,0,0,0);release(fds[i]);
     }
-    unlock(); for(unsigned i=0;i<count;i++) release(fds[i]); return 0;
+    for(;;) {
+        lock();unsigned active=async_pending()+creating;
+        for(unsigned i=0;i<CIUKI_OPEN_MAX;i++)active+=leases[i].used;
+        for(unsigned i=0;i<64;i++)if(threads[i])active+=threads[i]->resolving!=0;
+        if(!active) { for(unsigned i=0;i<64;i++)if(threads[i])thread_free(i);draining=0;unlock();break; }
+        unlock();(void)native(CIUKI_SYS_SLEEP_MS,1,0,0,0);
+    }
+    return 0;
 }
 uintptr_t W32API socket(int family,int type,int protocol) {
     if(!initialized()) return WS_INVALID;
     if(family!=AF_INET && family!=AF_IPX) return (uintptr_t)fail(10047);
     if(type!=SOCK_STREAM && type!=SOCK_DGRAM && type!=3 && !(family==AF_IPX && type==SOCK_SEQPACKET)) return (uintptr_t)fail(10044);
-    int fd=native(CIUKI_SYS_SOCKET,(uintptr_t)family,(uintptr_t)type,(uintptr_t)protocol,0);
+    int fd=create_native(family,type,protocol);
     return fd<0 ? (uintptr_t)result(fd) : adopt(fd,type,family);
 }
 int W32API closesocket(uintptr_t socket_) {
-    int fd=-1,error=10038; lock(); if(!starts) error=10093;
-    else for(unsigned i=0;i<WS_SLOTS;i++) if(sockets[i].handle && sockets[i].handle==socket_) { fd=sockets[i].fd; sockets[i].handle=0; break; }
-    unlock(); return fd<0 ? fail(error) : result(native(CIUKI_SYS_CLOSE,(uintptr_t)fd,0,0,0));
+    int type=0,fd=acquire(socket_,&type);if(fd<0)return -1;
+    int ipv4=0;lock();for(unsigned i=0;i<WS_SLOTS;i++)if(sockets[i].handle==socket_)ipv4=sockets[i].family==AF_INET;unlock();
+    if(ipv4 && type==SOCK_STREAM) {
+        struct ciuki_socket_linger linger={0};unsigned bytes=sizeof(linger);
+        struct ciuki_socket_option q={.size=sizeof(q),.version=1,.fd=fd,.level=SOL_SOCKET,.name=SO_LINGER,.value=WP(&linger),.length=WP(&bytes)};
+        if(!native(CIUKI_SYS_SOCKOPT,(uintptr_t)&q,0,0,0) && linger.on && linger.seconds) {
+            uint64_t deadline=sync_now()+(uint64_t)linger.seconds*1000;
+            for(;;) {
+                unsigned pending=0;bytes=4;q.name=SO_TX_BYTES;q.value=WP(&pending);
+                int r=native(CIUKI_SYS_SOCKOPT,(uintptr_t)&q,0,0,0);
+                if(r<0 || !pending)break;
+                if(leases[fd].nonblocking)return result(finish(fd,-EAGAIN));
+                r=sync_pause(fd,deadline);
+                if(r==-ETIMEDOUT) {
+                    linger.seconds=0;q.name=SO_LINGER;q.value=WP(&linger);q.operation=1;q.length=sizeof(linger);
+                    (void)native(CIUKI_SYS_SOCKOPT,(uintptr_t)&q,0,0,0);break;
+                }
+                if(r)return result(finish(fd,r));
+            }
+        }
+    }
+    int original=-1;lock();for(unsigned i=0;i<WS_SLOTS;i++)if(sockets[i].handle==socket_) {
+        original=sockets[i].fd;sockets[i].handle=0;
+        for(unsigned j=0;j<CIUKI_OPEN_MAX;j++)if(leases[j].used && leases[j].socket==socket_ && j!=(unsigned)fd)leases[j].cancelled=1;
+        break;
+    }
+    unlock();
+    int r=original<0?-EINTR:native(CIUKI_SYS_CLOSE,(uintptr_t)original,0,0,0);
+    return result(finish(fd,r));
 }
 static int family_of(uintptr_t s) {
     int family=AF_INET; lock();
@@ -149,7 +230,15 @@ static int addressed(uint32_t op,uintptr_t socket_,const void *address,int lengt
     struct ciuki_sockaddr_in carrier;
     int r=address_in(&carrier,address,length,family_of(socket_));
     if(!r)r=native(op,(uintptr_t)fd,(uintptr_t)&carrier,16,0);
-    release(fd); return result(r);
+    if(op==CIUKI_SYS_CONNECT && (r==-EINPROGRESS || r==-EAGAIN) && !leases[fd].nonblocking) {
+        r=sync_ready(fd,POLLOUT,sync_deadline(socket_,1));
+        if(!r) {
+            int error=0;unsigned bytes=4;
+            struct ciuki_socket_option q={.size=sizeof(q),.version=1,.fd=fd,.level=SOL_SOCKET,.name=SO_ERROR,.value=WP(&error),.length=WP(&bytes)};
+            r=native(CIUKI_SYS_SOCKOPT,(uintptr_t)&q,0,0,0);if(!r && error)r=-error;
+        }
+    }
+    return result(finish(fd,r));
 }
 int W32API bind(uintptr_t s,const void *a,int n) { return addressed(CIUKI_SYS_BIND,s,a,n); }
 int W32API connect(uintptr_t s,const void *a,int n) { int r=addressed(CIUKI_SYS_CONNECT,s,a,n);async_connect(s,r);return r; }
@@ -158,10 +247,21 @@ uintptr_t W32API accept(uintptr_t s,void *a,int *n) {
     int type=0,fd=acquire(s,&type); if(fd<0)return WS_INVALID;
     int family=family_of(s),need=family==AF_IPX?14:16,cap=16;
     struct ciuki_sockaddr_in carrier;
-    int r=(a && !n) || (!a && n) ? -EFAULT : n && *n<need ? -EFAULT :
-        native(CIUKI_SYS_ACCEPT,(uintptr_t)fd,a?(uintptr_t)&carrier:0,n?(uintptr_t)&cap:0,0);
+    int r=(a && !n) || (!a && n) ? -EFAULT : n && *n<need ? -EFAULT : 0;
+    if(!r) {
+        uint64_t deadline=sync_deadline(s,0);
+        for(;;) {
+            r=native(CIUKI_SYS_ACCEPT,(uintptr_t)fd,a?(uintptr_t)&carrier:0,n?(uintptr_t)&cap:0,0);
+            if(r>=0) { lock();lease_add(r,1,0);leases[r].cancelled=leases[fd].cancelled || !starts;unlock(); }
+            if(r!=-EAGAIN || leases[fd].nonblocking)break;
+            r=sync_ready(fd,POLLIN,deadline);if(r)break;
+        }
+    }
+    if(lease_cancelled(fd)) { if(r>=0)release(r);r=-EINTR; }
     if(r>=0 && a) { w32_copy(a,&carrier,(uint32_t)need);*n=need; }
-    release(fd);async_rearm(s,8);if(r<0)return (uintptr_t)result(r);
+    int cancelled=release(fd);async_rearm(s,8);if(cancelled) { if(r>=0)release(r);r=-EINTR; }if(r<0)return (uintptr_t)result(r);
+    int flags=native(CIUKI_SYS_FCNTL,(uintptr_t)r,F_GETFL,0,0);
+    if(flags>=0)(void)native(CIUKI_SYS_FCNTL,(uintptr_t)r,F_SETFL,(unsigned)flags|O_NONBLOCK,0);
     uintptr_t child=adopt(r,type,family);if(child!=WS_INVALID)async_inherit(s,child);return child;
 }
 int W32API shutdown(uintptr_t s,int how) { int fd=acquire(s,0); if(fd<0)return -1; int r=native(CIUKI_SYS_SHUTDOWN,(uintptr_t)fd,(uintptr_t)how,0,0); release(fd); return result(r); }
@@ -192,15 +292,22 @@ static int transfer_ex(uintptr_t s,void *data,int n,int flags,void *address,intp
         unsigned bytes=(unsigned)n;
         if(type==SOCK_STREAM && bytes>CIUKI_SOCKET_IO_MAX) bytes=CIUKI_SOCKET_IO_MAX;
         uint32_t output_flags=0;
-        struct ciuki_socket_io io={.size=sizeof(io),.version=CIUKI_SOCKET_IO_V2,.fd=fd,.buffer=WP(data),.bytes=bytes,.flags=(uint32_t)(sending?MSG_NOSIGNAL:flags)|extra,.address=WP(address),.address_length=(uint32_t)length,.reserved={sending?0:WP(&output_flags),0}};
-        r=native(sending?CIUKI_SYS_SENDTO:CIUKI_SYS_RECVFROM,(uintptr_t)&io,0,0,0);
+        struct ciuki_socket_io io={.size=sizeof(io),.version=CIUKI_SOCKET_IO_V2,.fd=fd,.buffer=WP(data),.bytes=bytes,.flags=(uint32_t)(sending?MSG_NOSIGNAL:flags)|extra,.address=WP(address),.address_length=sending?(uint32_t)length:WP((void *)length),.reserved={sending?0:WP(&output_flags),0}};
+        io.flags|=MSG_DONTWAIT;
+        uint64_t deadline=sync_deadline(s,sending);
+        for(;;) {
+            if(lease_cancelled(fd)) { r=-EINTR;break; }
+            r=native(sending?CIUKI_SYS_SENDTO:CIUKI_SYS_RECVFROM,(uintptr_t)&io,0,0,0);
+            if(r!=-EAGAIN || extra&MSG_DONTWAIT || leases[fd].nonblocking)break;
+            r=sync_ready(fd,sending?POLLOUT:POLLIN,deadline);if(r)break;
+        }
         if(r>=0 && ipx && original_address && !sending) {
             w32_copy(original_address,&carrier,14);*(int *)original_length=14;
         }
         if(r>=0) { if(moved)*moved=(unsigned)r;if(received_flags)*received_flags=output_flags; }
         if(r>=0 && (output_flags&MSG_TRUNC))r=-EMSGSIZE;
     }
-    release(fd);if(!sending)async_rearm(s,1);else if(r==-EAGAIN)async_rearm(s,2);return result(r);
+    r=finish(fd,r);if(!sending)async_rearm(s,1);else if(r==-EAGAIN)async_rearm(s,2);return result(r);
 }
 static int transfer(uintptr_t s,void *data,int n,int flags,void *address,intptr_t length,int sending)
 { return transfer_ex(s,data,n,flags,address,length,sending,0,0,0); }
@@ -214,11 +321,10 @@ int W32API ioctlsocket(uintptr_t s,int command,ULONG *arg) {
     else if((uint32_t)command==0x8004667eU && !*arg) {
         int selected=0;lock();for(unsigned i=0;i<WS_SLOTS;i++)if(sockets[i].handle==s && sockets[i].mask)selected=1;unlock();
         if(selected)r=-EINVAL;
-        else { r=native(CIUKI_SYS_FCNTL,(uintptr_t)fd,F_GETFL,0,0);if(r>=0)r=native(CIUKI_SYS_FCNTL,(uintptr_t)fd,F_SETFL,(unsigned)r&~O_NONBLOCK,0); }
+        else { lock();for(unsigned i=0;i<WS_SLOTS;i++)if(sockets[i].handle==s)sockets[i].nonblocking=0;unlock();r=0; }
     }
     else if((uint32_t)command==0x8004667eU) {
-        r=native(CIUKI_SYS_FCNTL,(uintptr_t)fd,F_GETFL,0,0);
-        if(r>=0) r=native(CIUKI_SYS_FCNTL,(uintptr_t)fd,F_SETFL,*arg ? (uint32_t)r|O_NONBLOCK : (uint32_t)r&~O_NONBLOCK,0);
+        lock();for(unsigned i=0;i<WS_SLOTS;i++)if(sockets[i].handle==s)sockets[i].nonblocking=1;unlock();r=0;
     } else if((uint32_t)command==0x4004667fU) {
         uint32_t bytes=4;
         struct ciuki_socket_option o={.size=sizeof(o),.version=1,.fd=fd,.level=SOL_SOCKET,
@@ -230,7 +336,8 @@ int W32API ioctlsocket(uintptr_t s,int command,ULONG *arg) {
 static int option_map(int *level,int name) {
     if(*level==0xffff) { *level=SOL_SOCKET; switch(name) {
         case 4:return SO_REUSEADDR; case 0x20:return SO_BROADCAST; case 0x1007:return SO_ERROR;
-        case 0x1008:return SO_TYPE; case 0x1005:return SO_SNDTIMEO; case 0x1006:return SO_RCVTIMEO; default:return -1;
+        case 0x1008:return SO_TYPE; case 0x1005:return SO_SNDTIMEO; case 0x1006:return SO_RCVTIMEO;
+        case 0x1001:return SO_SNDBUF;case 0x1002:return SO_RCVBUF;case 8:return SO_KEEPALIVE;default:return -1;
     }}
     if(*level==IPPROTO_TCP && name==1)return TCP_NODELAY;
     if(*level==IPPROTO_IP && name==4)return IP_TTL;
@@ -251,12 +358,12 @@ static int socket_option(uintptr_t s,int level,int option,void *value,intptr_t l
         }
         release(fd);return result(r);
     }
-    if(family_of(s)==AF_IPX && level==0xffff && option==0x80) {
+    if(level==0xffff && option==0x80) {
         int n=setting?(int)length:length?*(int *)length:0,r;uint16_t shorts[2]={0};
         if(!value || n<4)r=-EFAULT;
         else {
             if(setting)w32_copy(shorts,value,4);
-            struct ciuki_socket_linger linger={shorts[0],shorts[1]};unsigned cap=sizeof(linger);
+            struct ciuki_socket_linger linger={!!shorts[0],shorts[1]};unsigned cap=sizeof(linger);
             struct ciuki_socket_option q={.size=sizeof(q),.version=1,.fd=fd,.operation=(unsigned)setting,
                 .level=SOL_SOCKET,.name=SO_LINGER,.value=WP(&linger),.length=setting?cap:WP(&cap)};
             r=native(CIUKI_SYS_SOCKOPT,(uintptr_t)&q,0,0,0);
@@ -274,10 +381,16 @@ static int socket_option(uintptr_t s,int level,int option,void *value,intptr_t l
         if(setting) {
             w32_copy(&v,value,4);
             if(timeout) { time.seconds=(uint32_t)v/1000; time.microseconds=(int32_t)((uint32_t)v%1000)*1000; bytes=sizeof(time); }
-            else if(level==SOL_SOCKET && (name==SO_REUSEADDR||name==SO_BROADCAST)) v=!!v;
+            else if(level==SOL_SOCKET && (name==SO_REUSEADDR||name==SO_BROADCAST||name==SO_KEEPALIVE)) v=!!v;
         } else if(timeout) bytes=sizeof(time);
         struct ciuki_socket_option request={.size=sizeof(request),.version=1,.fd=fd,.operation=(uint32_t)setting,.level=level,.name=name,.value=timeout?WP(&time):WP(&v),.length=setting?bytes:WP(&bytes)};
         r=native(CIUKI_SYS_SOCKOPT,(uintptr_t)&request,0,0,0);
+        if(r>=0 && setting && timeout) {
+            lock();for(unsigned i=0;i<WS_SLOTS;i++)if(sockets[i].handle==s) {
+                if(name==SO_SNDTIMEO)sockets[i].send_ms=(unsigned)v;else sockets[i].receive_ms=(unsigned)v;
+            }
+            unlock();
+        }
         if(r>=0&&!setting) {
             if(timeout) v=(int)(time.seconds*1000+time.microseconds/1000);
             else if(level==SOL_SOCKET && name==SO_ERROR && v) v=win_error(v<0?-v:v);
@@ -311,7 +424,17 @@ int W32API select(int ignored,struct ws_set *read,struct ws_set *write,struct ws
     }
     if(!error&&!count) error=10022;
     int ready=0;
-    if(!error) { int r=native(CIUKI_SYS_POLL,(uintptr_t)pollfds,count,(uintptr_t)ms,0); if(r<0)error=win_error(-r); }
+    if(!error) {
+        uint64_t deadline=ms<0?UINT64_MAX:sync_now()+(unsigned)ms;
+        for(;;) {
+            int r=0;for(unsigned i=0;i<count;i++)if(lease_cancelled(pollfds[i].fd))r=-EINTR;
+            if(!r)r=native(CIUKI_SYS_POLL,(uintptr_t)pollfds,count,0,0);
+            if(r<0) { error=win_error(-r);break; }
+            if(r || !ms || sync_now()>=deadline)break;
+            r=sync_pause(pollfds[0].fd,deadline);
+            if(r) { if(r!=-ETIMEDOUT)error=win_error(-r);break; }
+        }
+    }
     if(!error) for(unsigned i=0;i<count;i++) if(pollfds[i].revents&POLLNVAL) { error=10038; break; }
     if(!error) for(unsigned set=0;set<3;set++) if(sets[set]) {
         unsigned out=0;
@@ -322,7 +445,7 @@ int W32API select(int ignored,struct ws_set *read,struct ws_set *write,struct ws
         }
         sets[set]->count=out;
     }
-    for(unsigned i=0;i<count;i++)release(pollfds[i].fd);
+    for(unsigned i=0;i<count;i++)if(release(pollfds[i].fd))error=10004;
     return error ? fail(error) : ready;
 }
 uint16_t W32API htons(uint16_t v) { return (uint16_t)((v<<8)|(v>>8)); }
@@ -360,7 +483,7 @@ ULONG W32API inet_addr(const char *text) {
     return htonl(address);
 }
 static char *decimal(char *p,unsigned n) { if(n>=100)*p++=(char)('0'+n/100); if(n>=10)*p++=(char)('0'+n/10%10); *p++=(char)('0'+n%10); return p; }
-char *W32API inet_ntoa(ULONG address) { struct ws_thread *t=thread_data(); if(!t)return 0; char *p=t->text; for(unsigned i=0;i<4;i++) { p=decimal(p,(address>>(i*8))&255); *p++=i==3?0:'.'; } return t->text; }
+char *W32API inet_ntoa(ULONG address) { struct ws_thread *t=thread_data(); if(!t)return 0; char *p=t->text; for(unsigned i=0;i<4;i++) { p=decimal(p,(address>>(i*8))&255); *p++=i==3?0:'.'; } char *out=t->text;thread_done(t);return out; }
 struct hosts_reader { int fd; unsigned at,count; char buffer[128]; };
 static int hosts_next(void *opaque) {
     struct hosts_reader *r=opaque; if(r->at==r->count) { int n=native(CIUKI_SYS_READ,(uintptr_t)r->fd,(uintptr_t)r->buffer,sizeof(r->buffer),0); if(n<=0)return -1; r->count=(unsigned)n; r->at=0; } return (unsigned char)r->buffer[r->at++];
@@ -376,19 +499,23 @@ static int resolve_local(const char *name,uint32_t *address) {
 }
 static int ws_name_exchange(const unsigned char *query,unsigned bytes,uint32_t server,unsigned port,int broadcast,uint32_t *address,char *hostname,unsigned capacity)
 {
-    int fd=native(CIUKI_SYS_SOCKET,AF_INET,SOCK_DGRAM|SOCK_NONBLOCK,IPPROTO_UDP,0);if(fd<0)return 0;
+    int fd=create_native(AF_INET,SOCK_DGRAM,IPPROTO_UDP);if(fd<0)return 0;
     struct ciuki_sockaddr_in peer={.family=AF_INET,.port=(uint16_t)((port<<8)|(port>>8)),.address=server};
     if(broadcast) {
         unsigned one=1;struct ciuki_socket_option o={.size=sizeof(o),.version=1,.fd=fd,.operation=1,.level=SOL_SOCKET,.name=SO_BROADCAST,.value=WP(&one),.length=4};
         if(native(CIUKI_SYS_SOCKOPT,(uintptr_t)&o,0,0,0)<0) { release(fd);return 0; }
     } else if(native(CIUKI_SYS_CONNECT,(uintptr_t)fd,(uintptr_t)&peer,16,0)<0) { release(fd);return 0; }
     for(unsigned attempt=0;attempt<3;attempt++) {
+        if(lease_cancelled(fd)) { release(fd);return 0; }
         struct ciuki_socket_io io={.size=sizeof(io),.version=1,.fd=fd,.buffer=WP(query),.bytes=bytes,
             .flags=MSG_NOSIGNAL,.address=broadcast?WP(&peer):0,.address_length=broadcast?16:0};
         if(native(CIUKI_SYS_SENDTO,(uintptr_t)&io,0,0,0)<0)break;
-        for(unsigned wait=0;wait<10;wait++) {
-            struct ciuki_pollfd p={fd,POLLIN,0};int r=native(CIUKI_SYS_POLL,(uintptr_t)&p,1,50,0);
-            if(r<0) { release(fd);return 0; }if(!r)continue;
+        uint64_t deadline=sync_now()+500;
+        while(sync_now()<deadline) {
+            if(lease_cancelled(fd)) { release(fd);return 0; }
+            struct ciuki_pollfd p={fd,POLLIN,0};int r=native(CIUKI_SYS_POLL,(uintptr_t)&p,1,0,0);
+            if(r<0) { release(fd);return 0; }
+            if(!r) { r=sync_pause(fd,deadline);if(r)break;continue; }
             unsigned char packet[1536];struct ciuki_sockaddr_in from;unsigned length=16;
             io=(struct ciuki_socket_io){.size=sizeof(io),.version=1,.fd=fd,.buffer=WP(packet),.bytes=sizeof(packet),.flags=MSG_DONTWAIT,.address=WP(&from),.address_length=WP(&length)};
             r=native(CIUKI_SYS_RECVFROM,(uintptr_t)&io,0,0,0);
@@ -430,20 +557,37 @@ static int ws_reverse(uint32_t address,char *name,unsigned cap)
     }
     return 0;
 }
-static int resolve(const char *name,uint32_t *address) {
+static int resolve_pending(const char *name,uint32_t *address,struct ws_thread *t) {
     if(!name||!*name)name="localhost";
     unsigned bytes=0;while(bytes<254 && name[bytes])bytes++;if(!bytes || bytes==254)return 11001;
     if(resolve_local(name,address))return 0;
-    struct ciuki_resolve4 request={.size=sizeof(request),.version=1,.name=WP(name),.name_bytes=bytes+1};
-    int r=native(CIUKI_SYS_RESOLVE4,(uintptr_t)&request,0,0,0); if(r<0)return win_error(-r);
-    if(request.status) { if(!cu_name_equal(name,"localhost") && ws_netbios(name,address))return 0;return request.status==1?11001:request.status==2?11002:11003; } *address=request.address; return 0;
+    struct ciuki_resolve_query q={.size=sizeof(q),.version=2,.action=CIUKI_RESOLVE_START,.name=WP(name),.name_bytes=bytes+1};
+    int r=native(CIUKI_SYS_RESOLVE4,(uintptr_t)&q,0,0,0);if(r<0)return win_error(-r);
+    lock();t->dns_token=q.token;unlock();
+    q.name=q.name_bytes=0;
+    while(q.status==4) {
+        lock();int cancelled=t->cancelled || !starts;t->blocked=1;unlock();
+        if(cancelled || call_hook(t,-1)) { q.action=CIUKI_RESOLVE_CANCEL;(void)native(CIUKI_SYS_RESOLVE4,(uintptr_t)&q,0,0,0);return 10004; }
+        (void)native(CIUKI_SYS_SLEEP_MS,1,0,0,0);
+        q.action=CIUKI_RESOLVE_POLL;r=native(CIUKI_SYS_RESOLVE4,(uintptr_t)&q,0,0,0);
+        if(r<0) { q.action=CIUKI_RESOLVE_CANCEL;(void)native(CIUKI_SYS_RESOLVE4,(uintptr_t)&q,0,0,0);return win_error(-r); }
+    }
+    if(q.status) { if(!cu_name_equal(name,"localhost") && ws_netbios(name,address))return 0;return q.status==1?11001:q.status==2?11002:11003; }
+    *address=q.address;return 0;
+}
+static int resolve(const char *name,uint32_t *address)
+{
+    struct ws_thread *t=thread_data();if(!t)return 10055;
+    lock();if(starts)t->cancelled=0;unlock();
+    int error=resolve_pending(name,address,t);
+    lock();if(t->cancelled || !starts)error=10004;t->blocked=0;t->dns_token=0;unlock();thread_done(t);return error;
 }
 void *W32API gethostbyname(const char *name) {
     if(!initialized())return 0; struct ws_thread *t=thread_data(); if(!t)return 0; uint32_t address;
-    int error=resolve(name,&address); if(error) { fail(error); return 0; }
+    int error=resolve(name,&address); if(error) { thread_done(t);fail(error); return 0; }
     if(!name||!*name)name="localhost"; unsigned length=w32_strlen(name); w32_copy(t->name,name,length+1);
     t->address=address; t->aliases[0]=0; t->addresses[0]=(char *)&t->address; t->addresses[1]=0;
-    t->host=(struct ws_hostent){t->name,t->aliases,AF_INET,4,t->addresses}; return &t->host;
+    t->host=(struct ws_hostent){t->name,t->aliases,AF_INET,4,t->addresses}; void *out=&t->host;thread_done(t);return out;
 }
 int W32API gethostname(char *out,int length) { if(!initialized())return -1; static const char name[]="CiukiOS"; if(!out||length<(int)sizeof(name))return fail(10014); w32_copy(out,name,sizeof(name)); return 0; }
 void *W32API getprotobyname(const char *name)
@@ -455,7 +599,7 @@ void *W32API getprotobyname(const char *name)
     struct ws_thread *t=thread_data();if(!t)return 0;
     const char *canonical=number==IPPROTO_TCP?"tcp":number==IPPROTO_UDP?"udp":"icmp";
     w32_copy(t->name,canonical,w32_strlen(canonical)+1);t->aliases[0]=0;
-    t->protocol=(struct ws_protoent){t->name,t->aliases,(int16_t)number};return &t->protocol;
+    t->protocol=(struct ws_protoent){t->name,t->aliases,(int16_t)number};void *out=&t->protocol;thread_done(t);return out;
 }
 void *W32API getprotobynumber(int number)
 {
@@ -474,7 +618,7 @@ void *W32API getservbyname(const char *name,const char *protocol)
         struct ws_thread *t=thread_data();if(!t)return 0;
         w32_copy(t->name,service_names[i].name,w32_strlen(service_names[i].name)+1);t->aliases[0]=0;
         t->service=(struct ws_servent){t->name,t->aliases,(int16_t)htons((uint16_t)service_names[i].port),
-            (char *)(protocol && !w32_stricmp(protocol,"udp")?"udp":"tcp")};return &t->service;
+            (char *)(protocol && !w32_stricmp(protocol,"udp")?"udp":"tcp")};void *out=&t->service;thread_done(t);return out;
     }
     fail(11004);return 0;
 }
@@ -488,12 +632,14 @@ void *W32API gethostbyaddr(const char *address,int length,int family)
     if(!initialized())return 0;
     if(!address || length!=4 || family!=AF_INET) { fail(family!=AF_INET?10047:10014);return 0; }
     struct ws_thread *t=thread_data();if(!t)return 0;uint32_t ip;w32_copy(&ip,address,4);
-    if(!ws_reverse(ip,t->name,sizeof(t->name))) { fail(11004);return 0; }
+    lock();if(starts)t->cancelled=0;unlock();
+    int found=ws_reverse(ip,t->name,sizeof(t->name));
+    lock();int cancelled=t->cancelled || !starts;unlock();
+    if(!found || cancelled) { thread_done(t);fail(cancelled?10004:11004);return 0; }
     t->address=ip;t->aliases[0]=0;t->addresses[0]=(char *)&t->address;t->addresses[1]=0;
-    t->host=(struct ws_hostent){t->name,t->aliases,AF_INET,4,t->addresses};return &t->host;
+    t->host=(struct ws_hostent){t->name,t->aliases,AF_INET,4,t->addresses};void *out=&t->host;thread_done(t);return out;
 }
-uintptr_t W32API WSASocketA(int family,int type,int protocol,void *info,unsigned group,unsigned flags) { if(info||group||(flags&~1u)) { fail(10045); return WS_INVALID; } return socket(family,type,protocol); }
-uintptr_t W32API WSASocketW(int family,int type,int protocol,void *info,unsigned group,unsigned flags) { return WSASocketA(family,type,protocol,info,group,flags); }
+#include "wscatalog.inc"
 int W32API WSAConnect(uintptr_t s,const void *a,int n,void *caller,void *callee,void *sqos,void *gqos) { if(caller||callee||sqos||gqos)return fail(10045); return connect(s,a,n); }
 uintptr_t W32API WSAJoinLeaf(uintptr_t s,const void *a,int n,void *caller,void *callee,void *sqos,void *gqos,unsigned flags) { (void)s;(void)a;(void)n;(void)caller;(void)callee;(void)sqos;(void)gqos;(void)flags; return fail(10045); }
 static int overlapped_io(uintptr_t,struct ws_buffer *,unsigned,ULONG *,ULONG *,unsigned,void *,intptr_t,void *,void *,int);
@@ -517,7 +663,7 @@ int W32API WSASend(uintptr_t s,struct ws_buffer *b,unsigned n,ULONG *done,unsign
 int W32API WSARecv(uintptr_t s,struct ws_buffer *b,unsigned n,ULONG *done,ULONG *flags,void *ov,void *completion) { return vector_io(s,b,n,done,flags,0,0,0,ov,completion,0); }
 int W32API WSASendTo(uintptr_t s,struct ws_buffer *b,unsigned n,ULONG *done,unsigned flags,const void *a,int length,void *ov,void *completion) { return vector_io(s,b,n,done,0,flags,(void *)a,length,ov,completion,1); }
 int W32API WSARecvFrom(uintptr_t s,struct ws_buffer *b,unsigned n,ULONG *done,ULONG *flags,void *a,int *length,void *ov,void *completion) { return vector_io(s,b,n,done,flags,0,a,(intptr_t)length,ov,completion,0); }
-int W32API getaddrinfo(const char *node,const char *service,const struct ws_addrinfo *hints,struct ws_addrinfo **out) {
+static int addrinfo_query(const char *node,const char *service,const struct ws_addrinfo *hints,struct ws_addrinfo **out) {
     if(!initialized())return 10093; if(!out)return 10014; *out=0;
     struct ws_addrinfo h={0}; if(hints)h=*hints;
     if(h.flags&~(1|4|8))return 10022; if(h.family!=0&&h.family!=AF_INET)return 10047;
@@ -534,6 +680,16 @@ int W32API getaddrinfo(const char *node,const char *service,const struct ws_addr
     answer->address=(struct ciuki_sockaddr_in){.family=AF_INET,.port=htons((uint16_t)port),.address=address};
     answer->info=(struct ws_addrinfo){.flags=h.flags,.family=AF_INET,.socktype=type,.protocol=type==SOCK_DGRAM?IPPROTO_UDP:IPPROTO_TCP,.length=16,.address=&answer->address};
     *out=&answer->info; return 0;
+}
+void W32API freeaddrinfo(struct ws_addrinfo *);
+int W32API getaddrinfo(const char *node,const char *service,const struct ws_addrinfo *hints,struct ws_addrinfo **out) {
+    if(!initialized())return 10093;if(!out)return 10014;*out=0;
+    struct ws_thread *t=thread_data();if(!t)return WSAGetLastError();
+    lock();if(starts)t->cancelled=0;unlock();
+    int error=addrinfo_query(node,service,hints,out);
+    lock();int cancelled=t->cancelled || !starts;unlock();
+    if(cancelled) { if(!error && *out) { freeaddrinfo(*out);*out=0; }error=10004; }
+    thread_done(t);return error;
 }
 void W32API freeaddrinfo(struct ws_addrinfo *info) { const struct w32_services *services=w32_get_services(); if(!services||!services->free)return; while(info) { struct ws_addrinfo *next=info->next; services->free(services->opaque,info,sizeof(struct ws_answer)); info=next; } }
 
@@ -558,7 +714,7 @@ const char *W32API inet_ntop(int family,const void *address,char *out,uint32_t c
   unsigned n=(unsigned)(p-text);if(cap<n) {fail(10014);return 0;}
   w32_copy(out,text,n);return out;
 }
-int W32API getnameinfo(const struct ciuki_sockaddr_in *address,int bytes,char *host,uint32_t hostcap,char *service,uint32_t servicecap,int flags) {
+static int nameinfo_query(const struct ciuki_sockaddr_in *address,int bytes,char *host,uint32_t hostcap,char *service,uint32_t servicecap,int flags) {
   if(!initialized()) return 10093;
   if(!address || bytes<16 || (host && !hostcap) || (service && !servicecap) || (!host && !service)) return 10014;
   if(address->family!=AF_INET) return 10047;
@@ -583,4 +739,14 @@ int W32API getnameinfo(const struct ciuki_sockaddr_in *address,int bytes,char *h
   if(host) w32_copy(host,name,w32_strlen(name)+1);
   if(service) w32_copy(service,port,w32_strlen(port)+1);
   return 0;
+}
+
+/* Hold the result lifetime through final output publication, including a
+ * reverse query which releases its private UDP lease before formatting. */
+int W32API getnameinfo(const struct ciuki_sockaddr_in *address,int bytes,char *host,uint32_t hostcap,char *service,uint32_t servicecap,int flags) {
+    if(!initialized())return 10093;
+    struct ws_thread *t=thread_data();if(!t)return WSAGetLastError();
+    lock();if(starts)t->cancelled=0;unlock();
+    int error=nameinfo_query(address,bytes,host,hostcap,service,servicecap,flags);
+    lock();if(t->cancelled || !starts)error=10004;unlock();thread_done(t);return error;
 }

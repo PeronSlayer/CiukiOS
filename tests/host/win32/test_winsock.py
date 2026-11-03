@@ -24,7 +24,10 @@ class WinsockBuild(unittest.TestCase):
         oldnames={name:e for e in old['exports'] for name in e['names']}
         newnames={name:e for e in new['exports'] for name in e['names']}
         for name in ('socket','bind','listen','accept','connect','send','recv','sendto','recvfrom','select',
-                     'WSAStartup','WSACleanup','WSAAsyncSelect','WSAAsyncGetHostByName','WSACancelAsyncRequest','WSAEventSelect','WSAEnumNetworkEvents','WSAGetOverlappedResult','gethostbyname','__WSAFDIsSet','WSASend','WSARecv','WSASocketA','getaddrinfo'):
+                     'WSAStartup','WSACleanup','WSAAsyncSelect','WSAAsyncGetHostByName','WSACancelAsyncRequest','WSAEventSelect','WSAEnumNetworkEvents','WSAGetOverlappedResult','gethostbyname','__WSAFDIsSet','WSASend','WSARecv','WSASocketA','getaddrinfo',
+                     'WSAAsyncGetHostByAddr','WSAAsyncGetProtoByNumber','WSAAsyncGetProtoByName',
+                     'WSAAsyncGetServByPort','WSAAsyncGetServByName','WSASetBlockingHook','WSAUnhookBlockingHook',
+                     'WSACancelBlockingCall','WSAIsBlocking','WSAEnumProtocolsA','WSAEnumProtocolsW','CiukiWinsockThreadExit'):
             self.assertIn(name,oldnames);self.assertEqual(newnames[name]['forwarder'],'wsock32.'+name)
         self.assertEqual(oldnames['socket']['ordinal'],23)
         self.assertEqual(oldnames['__WSAFDIsSet']['ordinal'],151)
@@ -37,6 +40,11 @@ class WinsockBuild(unittest.TestCase):
             self.assertEqual(names['WSAAsyncSelect']['ordinal'],101)
             self.assertEqual(names['WSAAsyncGetHostByName']['ordinal'],103)
             self.assertEqual(names['WSACancelAsyncRequest']['ordinal'],108)
+            for ordinal,name in enumerate(('WSAAsyncSelect','WSAAsyncGetHostByAddr','WSAAsyncGetHostByName',
+                    'WSAAsyncGetProtoByNumber','WSAAsyncGetProtoByName','WSAAsyncGetServByPort','WSAAsyncGetServByName',
+                    'WSACancelAsyncRequest','WSASetBlockingHook','WSAUnhookBlockingHook','WSAGetLastError','WSASetLastError',
+                    'WSACancelBlockingCall','WSAIsBlocking','WSAStartup','WSACleanup'),101):
+                self.assertEqual(names[name]['ordinal'],ordinal)
         self.assertLessEqual(first['size'],65536)  # its prior store slot has this alignment
         saved=[(out/name).read_bytes() for name in ('wsock32.dll','ws2_32.dll')]
         kernel32.build_offline(out,first['base'],flags);kernel32.build_winsock2(out,second['base'],flags)

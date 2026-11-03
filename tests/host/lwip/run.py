@@ -18,7 +18,7 @@ OUT.mkdir(parents=True, exist_ok=True)
 parser = argparse.ArgumentParser()
 parser.add_argument('--netctl', action='store_true', help='focused syscall 90 configuration checks')
 parser.add_argument('--kernel', action='store_true')
-parser.add_argument('--case', choices=('f6-24', 'f6-25'), help='run only the selected focused regression')
+parser.add_argument('--case', choices=('f6-24', 'f6-25', 'fx-beta-winsock'), help='run only the selected focused regression')
 args = parser.parse_args()
 if args.kernel and args.case: parser.error('--case is a host runtime selection')
 flags = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))['CFLAGS'] if args.kernel else [
@@ -32,6 +32,8 @@ files = [source / 'src' / n for n in recipe['SOURCES']] + [PORT / n for n in (
     'sys_arch.c', 'stack.c', 'sockets.c', 'syscalls.c', 'control.c')]
 if not args.kernel:
     files += [ROOT / 'tests/host/lwip/ipx_port_fixture.c']
+    files += [ROOT / 'tests/host/lwip/winsock_facade.c']
+    includes += ['-I', str(ROOT / 'sdk/win32/include')]
     files += [ROOT / 'src/kernel/net/bridge.c', ROOT / 'src/kernel/net/packet_pool.c']
 if args.kernel:
     files += [ROOT / 'src/kernel/net/bridge.c', ROOT / 'src/kernel/net/bridge_runtime.c', ROOT / 'src/kernel/vm/dosvm_ipx.c', ROOT / 'src/kernel/vm/dosvm_network.c']

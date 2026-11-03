@@ -19,7 +19,9 @@ static union { uint64_t alignment; unsigned char bytes[CIUKI_SOCKET_IO_MAX+128];
 static unsigned allocated[12],allocation_count;
 static void *model_alloc(void *opaque,uint32_t bytes) { (void)opaque; CHECK(bytes<=sizeof(allocations[0].bytes)); for(unsigned i=0;i<12;i++)if(!allocated[i]) { allocated[i]=1; allocation_count++; memset(allocations[i].bytes,0,bytes); return allocations[i].bytes; } return 0; }
 static void model_free(void *opaque,void *address,uint32_t bytes) { (void)opaque;(void)bytes; for(unsigned i=0;i<12;i++)if(address==allocations[i].bytes) { CHECK(allocated[i]); allocated[i]=0; allocation_count--; return; } CHECK(0); }
-static const struct w32_services services={.alloc=model_alloc,.free=model_free};
+static int model_exiting;
+static int model_exit(void *unused) { (void)unused;return model_exiting; }
+static const struct w32_services services={.alloc=model_alloc,.free=model_free,.process_exit=model_exit};
 const struct w32_services *w32_get_services(void) { return &services; }
 /* The wire stays 32-bit even when host stack/static pointers share low bits.
  * Tokens retain the full host pointer instead of guessing its upper bits. */
@@ -35,7 +37,7 @@ static uint32_t wire_pointer(uintptr_t pointer)
 }
 static void *field_pointer(uint32_t token,uintptr_t record)
 { (void)record; CHECK(token && token<=wire_pointer_count); return (void *)wire_pointers[token-1]; }
-struct object { int used,type,family,references,flags,ready; struct ciuki_socket_timeval timeout; uint32_t position; struct ciuki_sockaddr_in address; };
+struct object { int used,type,family,references,flags,ready; struct ciuki_socket_linger linger; int options[24]; struct ciuki_socket_timeval timeout; uint32_t position; struct ciuki_sockaddr_in address; };
 static struct object objects[32];
 static struct object *descriptors[128];
 static int failure_op=-1,failure_error;
@@ -55,7 +57,7 @@ int32_t w32_ciuki_call(void *record,uint32_t bytes_)
 }
 static unsigned posted,signaled;static WPARAM posted_w;static LPARAM posted_l;
 static HANDLE W32API fake_thread(void *sa,DWORD size,DWORD(W32API *start)(void *),void *arg,DWORD flags_,DWORD *id)
-{ (void)sa;(void)size;(void)start;(void)arg;(void)flags_;(void)id;return (HANDLE)1; }
+{ (void)sa;(void)size;(void)start;(void)arg;(void)flags_;(void)id;async_worker_live=0;return (HANDLE)1; }
 static BOOL W32API fake_close(HANDLE h) { (void)h;return 1; }
 static void W32API fake_sleep(DWORD ms) { (void)ms; }
 static BOOL W32API fake_post(HWND w,UINT m,WPARAM wp,LPARAM lp) { CHECK(w && m);posted++;posted_w=wp;posted_l=lp;return 1; }
@@ -79,6 +81,7 @@ void *ws_async_proc(const char *dll,const char *name)
     return 0;
 }
 static int last_native_fd,last_level,last_option,last_poll_timeout;
+static uint64_t model_millis;
 static struct ciuki_socket_timeval last_timeout;
 static char transmitted[128]; static unsigned transmitted_length;
 static const char hosts_text[]="# local test database\r\n10.20.30.40 sample.example ALIAS # note\r\n";
@@ -87,8 +90,10 @@ static int create(int type) { for(unsigned i=0;i<32;i++)if(!objects[i].used) { o
 static struct object *lookup(uintptr_t fd) { return fd<128 ? descriptors[fd] : 0; }
 int32_t ws_native_model(uint32_t op,uintptr_t a,uintptr_t b,uintptr_t c,uintptr_t d) {
     native_calls++; if((int)op==failure_op) { failure_op=-1; return -failure_error; }
+    if(op==CIUKI_SYS_CLOCK_GETTIME) { struct ciuki_timespec *t=(void *)b;t->tv_sec=(int64_t)(model_millis/1000);t->tv_nsec=(int)(model_millis%1000)*1000000;return 0; }
+    if(op==CIUKI_SYS_SLEEP_MS) { model_millis+=a;return 0; }
     struct object *object=lookup(a);
-    if(op==CIUKI_SYS_SOCKET) { CHECK(a==AF_INET || a==AF_IPX); int fd=create((int)b); if(fd>=0) { descriptors[fd]->family=(int)a; descriptors[fd]->address.family=(uint16_t)a; } created++; last_native_fd=fd; return fd; }
+    if(op==CIUKI_SYS_SOCKET) { CHECK(a==AF_INET || a==AF_IPX); int fd=create((int)b&0xf); if(fd>=0)descriptors[fd]->flags=b&SOCK_NONBLOCK?O_NONBLOCK:0; if(fd>=0) { descriptors[fd]->family=(int)a; descriptors[fd]->address.family=(uint16_t)a; } created++; last_native_fd=fd; return fd; }
     if(op==CIUKI_SYS_OPEN) { if(!strcmp((const char *)a,"/system/settings/LMHOSTS"))return -ENOENT;CHECK(!strcmp((const char *)a,"/system/settings/HOSTS")); CHECK(b==(O_RDONLY|O_CLOEXEC)); hosts_opens++; return create(0x100); }
     if(op==CIUKI_SYS_CLOSE) { if(!object)return -EBADF; descriptors[a]=0; closed++; if(!--object->references)object->used=0; return 0; }
     if(op==CIUKI_SYS_FCNTL) { if(!object)return -EBADF; if(b==F_DUPFD_CLOEXEC)return descriptor(object); if(b==F_GETFL)return object->flags; if(b==F_SETFL) { object->flags=(int)c; return 0; } return -EINVAL; }
@@ -118,6 +123,8 @@ int32_t ws_native_model(uint32_t op,uintptr_t a,uintptr_t b,uintptr_t c,uintptr_
             }
             return 0;
         }
+        if(request->level==SOL_SOCKET && request->name==SO_LINGER) { CHECK(n==8);if(request->operation)memcpy(&object->linger,value,8);else memcpy(value,&object->linger,8);return 0; }
+        if(request->level==SOL_SOCKET && request->name==SO_TX_BYTES) { int v=0;memcpy(value,&v,4);return 0; }
         if(request->level==SOL_SOCKET&&(request->name==SO_SNDTIMEO||request->name==SO_RCVTIMEO)) { CHECK(n==16); if(request->operation) { memcpy(&object->timeout,value,16); last_timeout=object->timeout; } else memcpy(value,&object->timeout,16); }
         else { CHECK(n==4); if(!request->operation) { int v=request->name==SO_ERROR?ECONNREFUSED:request->name==SO_TYPE?object->type:1; memcpy(value,&v,4); } }
         return 0;
@@ -126,8 +133,8 @@ int32_t ws_native_model(uint32_t op,uintptr_t a,uintptr_t b,uintptr_t c,uintptr_
     if(op==CIUKI_SYS_NET_INFO) { struct ciuki_net_control *c=(void *)b;c->count=0;return 0; }
     if(op==CIUKI_SYS_RESOLVE4 && ((uint32_t *)a)[1]==2) {
         struct ciuki_resolve_query *q=(void *)a;
-        if(q->action==CIUKI_RESOLVE_START) { q->token=123;q->status=4; }
-        else if(q->action==CIUKI_RESOLVE_POLL) { q->address=0x04030201;q->status=0; }
+        if(q->action==CIUKI_RESOLVE_START) { dns_queries++;q->address=!strcmp(field_pointer(q->name,a),"remote.example")?0x04030201:0;q->token=123;q->status=4; }
+        else if(q->action==CIUKI_RESOLVE_POLL) { q->status=q->address?0:1; }
         else CHECK(q->action==CIUKI_RESOLVE_CANCEL);
         return 0;
     }
@@ -162,13 +169,13 @@ int main(void) {
     address_length=16; CHECK(getsockname(a,&address,&address_length)==0&&address_length==16);
     address_length=4; CHECK(getpeername(a,&address,&address_length)==-1&&WSAGetLastError()==10014);
     ULONG nonblocking=1; CHECK(ioctlsocket(a,(int)0x8004667eU,&nonblocking)==0&&(descriptors[original]->flags&O_NONBLOCK));
-    nonblocking=0; CHECK(ioctlsocket(a,(int)0x8004667eU,&nonblocking)==0&&!(descriptors[original]->flags&O_NONBLOCK));
+    nonblocking=0; CHECK(ioctlsocket(a,(int)0x8004667eU,&nonblocking)==0&&!async_slot(a)->nonblocking);
     ULONG timeout=2345; CHECK(setsockopt(a,0xffff,0x1005,(char *)&timeout,4)==0); CHECK(last_level==SOL_SOCKET&&last_option==SO_SNDTIMEO&&last_timeout.seconds==2&&last_timeout.microseconds==345000);
     timeout=0; int n=4; CHECK(getsockopt(a,0xffff,0x1005,(char *)&timeout,&n)==0&&timeout==2345&&n==4);
     int error=0; n=4; CHECK(getsockopt(a,0xffff,0x1007,(char *)&error,&n)==0&&error==10061);
     CHECK(setsockopt(a,0xffff,1234,(char *)&error,4)==-1&&WSAGetLastError()==10042);
     struct ws_set read={.count=1,.socket={a}},write=read,except=read; struct ws_timeval wait={.microseconds=1};
-    descriptors[original]->ready=POLLIN|POLLOUT; CHECK(select(-99,&read,&write,&except,&wait)==2&&read.count==1&&write.count==1&&!except.count&&last_poll_timeout==1);
+    descriptors[original]->ready=POLLIN|POLLOUT; CHECK(select(-99,&read,&write,&except,&wait)==2&&read.count==1&&write.count==1&&!except.count&&last_poll_timeout==0);
     read=(struct ws_set){.count=1,.socket={a}};write=read;except=read; descriptors[original]->ready=POLLOUT|POLLERR;
     CHECK(select(0,&read,&write,&except,&wait)==2&&read.count==1&&!write.count&&except.count==1);
     CHECK(select(0,0,0,0,&wait)==-1&&WSAGetLastError()==10022);
@@ -206,14 +213,16 @@ int main(void) {
 
     CHECK(!WSASend(b,vector,2,&done,0,&ov,completion_) && !completion_calls && queued_apc.argument);
     CHECK(field_pointer(queued_apc.routine,0)==(void *)(uintptr_t)overlapped_apc);
-    overlapped_apc((uintptr_t)field_pointer(queued_apc.argument,0));CHECK(completion_calls==1);
+    overlapped_apc(queued_apc.argument);CHECK(completion_calls==1);
     failure_op=CIUKI_SYS_SENDTO;failure_error=ENETUNREACH;CHECK(send(b,"x",1,0)==-1&&WSAGetLastError()==10051);
+    nonblocking=1;CHECK(!ioctlsocket(b,(int)0x8004667eU,&nonblocking));
     failure_op=CIUKI_SYS_CONNECT;failure_error=EINPROGRESS;CHECK(connect(b,&address,16)==-1 && WSAGetLastError()==10035);
     CHECK(inet_addr("127.1")==0x0100007f&&inet_addr("0x7f.01")==0x0100007f&&inet_addr("0177.0.0.1")==0x0100007f&&inet_addr("")==0&&inet_addr("256.0.0.1")==~0u&&inet_addr("0x100000000")==~0u);
     CHECK(htons(0x1234)==0x3412&&htonl(0x12345678)==0x78563412&&!strcmp(inet_ntoa(0x0100007f),"127.0.0.1"));
-    struct ws_hostent *host=gethostbyname("ALIAS");CHECK(host&&host->family==AF_INET&&host->length==4&&*(uint32_t *)host->addresses[0]==0x281e140a&&hosts_opens==1&&!dns_queries);
-    host=gethostbyname("127.1");CHECK(host&&*(uint32_t *)host->addresses[0]==0x0100007f&&!dns_queries);
-    host=gethostbyname("remote.example");CHECK(host&&*(uint32_t *)host->addresses[0]==0x04030201&&dns_queries==1);
+    unsigned queries_before=dns_queries;
+    struct ws_hostent *host=gethostbyname("ALIAS");CHECK(host&&host->family==AF_INET&&host->length==4&&*(uint32_t *)host->addresses[0]==0x281e140a&&hosts_opens==1&&dns_queries==queries_before);
+    host=gethostbyname("127.1");CHECK(host&&*(uint32_t *)host->addresses[0]==0x0100007f&&dns_queries==queries_before);
+    host=gethostbyname("remote.example");CHECK(host&&*(uint32_t *)host->addresses[0]==0x04030201&&dns_queries==queries_before+1);
     CHECK(!gethostbyname("absent.example")&&WSAGetLastError()==11001);
     struct ws_addrinfo *info=0; CHECK(getaddrinfo("127.0.0.1","80",0,&info)==0&&info&&info->family==AF_INET&&((struct ciuki_sockaddr_in *)info->address)->port==htons(80));freeaddrinfo(info);
     const WCHAR wide_host[]={'1','2','7','.','0','.','0','.','1',0},wide_service[]={'8','0',0};
@@ -230,8 +239,8 @@ int main(void) {
     CHECK(getservbyname("http","udp")==0 && WSAGetLastError()==11004);
     CHECK(((struct ws_servent *)getservbyport(htons(443),"tcp"))->port==(int16_t)htons(443));
     CHECK(gethostname(bytes,sizeof(bytes))==0&&!strcmp(bytes,"CiukiOS"));
-    CHECK(WSACleanup()==0);no_descriptors();CHECK(send(b,"x",1,0)==-1&&WSAGetLastError()==10093&&test_teb.LastErrorValue==77&&allocation_count==1);
-    for(unsigned i=0;i<64;i++)CHECK(!threads[i].owner);
+    CHECK(WSACleanup()==0);no_descriptors();CHECK(send(b,"x",1,0)==-1&&WSAGetLastError()==10093&&test_teb.LastErrorValue==77&&allocation_count==0);
+    for(unsigned i=0;i<64;i++)CHECK(!threads[i]);
     CHECK(WSAStartup(0x202,&data)==0); uintptr_t c=socket(AF_INET,3,1);CHECK(c!=WS_INVALID);CHECK(closesocket(c)==0);CHECK(WSACleanup()==0);no_descriptors();
     for(unsigned i=0;i<128;i++) { CHECK(WSAStartup(0x202,&data)==0);CHECK(inet_ntoa(0x0100007f)!=0);CHECK(WSACleanup()==0); }
     CHECK(created==4&&sends==4&&native_calls>30&&closed>created);
@@ -252,8 +261,18 @@ int main(void) {
     CHECK(!WSASend(datagram,&full_vector,1,&short_done,0,&queued,completion_));
     unsigned callbacks_before=completion_calls;posts_before=posted;
     CHECK(!WSACleanup());async_step();CHECK(posted==posts_before);
-    overlapped_apc((uintptr_t)field_pointer(queued_apc.argument,0));CHECK(completion_calls==callbacks_before && allocation_count==1);
+    uintptr_t stale_apc=queued_apc.argument;
+    CHECK(queued.internal==995);overlapped_apc(stale_apc);CHECK(completion_calls==callbacks_before && allocation_count==0);
     no_descriptors();
+    CHECK(!WSAStartup(0x202,&data));uintptr_t replacement=socket(AF_INET,SOCK_DGRAM,0);CHECK(replacement!=WS_INVALID);
+    OVERLAPPED fresh={0},cancel_event={.event=(HANDLE)2};
+    CHECK(!WSASend(replacement,&full_vector,1,&short_done,0,&fresh,completion_));
+    uintptr_t fresh_apc=queued_apc.argument;CHECK(fresh_apc!=stale_apc);
+    overlapped_apc(stale_apc);CHECK(completion_calls==callbacks_before);
+    overlapped_apc(fresh_apc);CHECK(completion_calls==callbacks_before+1);
+    failure_op=CIUKI_SYS_SENDTO;failure_error=EAGAIN;
+    CHECK(WSASend(replacement,&full_vector,1,&short_done,0,&cancel_event,0)==-1 && WSAGetLastError()==997 && !signaled);
+    CHECK(!WSACleanup() && cancel_event.internal==995 && !signaled && !allocation_count);async_step();CHECK(!signaled);no_descriptors();
     CHECK(!WSAStartup(0x202,&data));
     uintptr_t ipx=socket(AF_IPX,SOCK_DGRAM,NSPROTO_IPX+4);CHECK(ipx!=WS_INVALID);int ipx_fd=last_native_fd;
     struct { uint8_t address[14],guard[8]; } ipx_address={0};
@@ -268,6 +287,11 @@ int main(void) {
     read=(struct ws_set){.count=1,.socket={ipx}};descriptors[ipx_fd]->ready=POLLIN;CHECK(select(0,&read,0,0,&wait)==1);
     old_posts=posted;CHECK(!WSAAsyncSelect(ipx,(HWND)1,0x412,1));async_step();CHECK(posted==old_posts+1);
     CHECK(!closesocket(ipx));CHECK(!WSACleanup());no_descriptors();
+    CHECK(!WSAStartup(0x101,&data));uintptr_t orphan=socket(AF_INET,SOCK_STREAM,0);CHECK(orphan!=WS_INVALID);
+    int orphan_fd=acquire(orphan,0);CHECK(orphan_fd>=0);leases[orphan_fd].owner=1;leases[orphan_fd].blocked=1;
+    struct ws_thread *orphan_cache=thread_data();CHECK(orphan_cache);orphan_cache->owner=1;
+    model_exiting=1;CHECK(!WSACleanup() && !allocation_count);model_exiting=0;no_descriptors();
+    puts("PASS Winsock ExitProcess takeover: dead peers' retained fd/cache references are reclaimed");
     puts("PASS f6-25 Winsock IPX 14-byte address conversion, datagrams, adapter/ptype options, select and WSAAsyncSelect");
     puts("PASS G26 Winsock G26B async/event/DNS cancellation/FIONREAD/truncation/overlapped startup handles refs fd-reuse options select HOSTS DNS numeric synchronous vectors errors cleanup");return 0;
 }

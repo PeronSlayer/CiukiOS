@@ -88,6 +88,8 @@ static unsigned last_dns_bytes;
 static _Atomic unsigned dhcp_declines;
 static unsigned lease_dns_count=2;
 static unsigned wire_syns, wire_packets, wire_data_transmits;
+static _Atomic bool wire_blackhole;
+static unsigned wire_resets;
 static uint32_t wire_ack, wire_first_seq;
 static unsigned wire_first_count;
 static unsigned char output_frame[1514];
@@ -181,6 +183,8 @@ int net_stack_transmit(unsigned index,const void *data,unsigned bytes)
     if(get16(f+12)==0x800 && bytes>=54 && f[23]==6 && get16(f+36)==33334) {
         CHECK(inet_chksum(f+14,20)==0);wire_packets++;
         unsigned flags=f[47],headers=(f[46]>>4)*4,length=get16(f+16)-20-headers;
+        if(flags&4)wire_resets++;
+        if(wire_blackhole && !(flags&2))return 0;
         if(flags&2) { wire_syns++;if(wire_syns>1)tcp_reply(f,1000,get32(f+38)+1,0x12,NULL,0); }
         else if(length) {
             if(!wire_data_transmits){wire_first_seq=get32(f+38);wire_ack=wire_first_seq;}
@@ -633,6 +637,7 @@ static void cycles(void)
 #include "ipx_sockets.inc"
 #include "netctl.inc"
 #include "f624.inc"
+#include "winsock_suite.inc"
 int main(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IOLBF,0);
@@ -646,6 +651,10 @@ int main(int argc,char **argv)
     }
     if(argc==2 && !strcmp(argv[1],"--f6-25")) {
         ipx_socket_tests();CHECK(!live_pins);cu_host_shutdown();return 0;
+    }
+    if(argc==2 && !strcmp(argv[1],"--fx-beta-winsock")) {
+        CHECK(!net_stack_attach(0,client_mac,true));check_address(PP_HTONL(0xc0000264));
+        winsock_tests();CHECK(!live_pins);cu_host_shutdown();return 0;
     }
     if(argc>1) {
         CHECK(!net_stack_attach(0,client_mac,true));retry_acquisition();netctl_tests();cu_host_shutdown();return 0;

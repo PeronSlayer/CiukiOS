@@ -195,9 +195,10 @@ static void notify(struct netconn *conn, enum netconn_evt evt, u16_t length)
             int e = error_number(conn->pending_err);
             /* SYN refused is RST before a connection has been established. */
             if (s->connecting && e == -ECONNRESET) e = -ECONNREFUSED;
-            /* tcp_slowtmr reports exhausted SYN retries as ERR_ABRT. Our
+            /* tcp_slowtmr reports SYN/data retry and keepalive exhaustion as
+             * ERR_ABRT. Our
              * adapter's local teardown is marked control/closing/down. */
-            if(s->connecting && e==-ECONNABORTED && !s->control && !s->closing && !s->network_down)e=-ETIMEDOUT;
+            if((s->connecting || s->connected) && e==-ECONNABORTED && !s->control && !s->closing && !s->network_down)e=-ETIMEDOUT;
             if (e) {
                 if(s->connecting)tcp_record(s,0,-e,2);
                 if(conn->pending_err==ERR_RST)tcp_record(s,1,-e,2);
@@ -345,7 +346,12 @@ static void option_core(void *arg)
     int32_t value = 0; memcpy(&value, r->buffer, sizeof(value));
     struct ip_pcb *pcb = s->conn->pcb.ip;
     if (!pcb) { r->result = -ENOPROTOOPT; return; }
-    if (r->level == IPPROTO_TCP) {
+    if (r->level == SOL_SOCKET && r->option == SO_TX_BYTES) {
+        value=s->type==SOCK_STREAM && !s->listening ? TCP_SND_BUF-tcp_sndbuf(s->conn->pcb.tcp) : 0;
+    } else if (r->level == SOL_SOCKET && r->option == SO_RCVBUF) {
+        if(r->which && s->type!=SOCK_STREAM)netconn_set_recvbufsize(s->conn,value);
+        value=s->type==SOCK_STREAM?TCP_WND:netconn_get_recvbufsize(s->conn);
+    } else if (r->level == IPPROTO_TCP) {
         /* Listening PCBs use the smaller tcp_pcb_listen allocation. */
         if (s->listening) { r->result = -ENOPROTOOPT; return; }
         if (r->which) { if (value) tcp_nagle_disable(s->conn->pcb.tcp); else tcp_nagle_enable(s->conn->pcb.tcp); }
@@ -354,7 +360,7 @@ static void option_core(void *arg)
         if (r->which) pcb->ttl = (u8_t)value;
         value = pcb->ttl;
     } else {
-        unsigned bit = r->option == SO_REUSEADDR ? SOF_REUSEADDR : SOF_BROADCAST;
+        unsigned bit = r->option == SO_REUSEADDR ? SOF_REUSEADDR : r->option==SO_KEEPALIVE?SOF_KEEPALIVE:SOF_BROADCAST;
         if (r->which) { if (value) ip_set_option(pcb, bit); else ip_reset_option(pcb, bit); }
         value = ip_get_option(pcb, bit) ? 1 : 0;
     }
@@ -363,6 +369,39 @@ static void option_core(void *arg)
 static int option(struct request *r)
 {
     struct socket_object *s = r->socket; int32_t value = 0;
+    if(r->level==SOL_SOCKET && r->option==SO_LINGER) {
+        if(s->type!=SOCK_STREAM)return -ENOPROTOOPT;
+        struct ciuki_socket_linger linger={0};
+        if(r->which) {
+            if(r->length!=sizeof(linger))return -EINVAL;
+            memcpy(&linger,r->buffer,sizeof(linger));
+            if(linger.on>1 || linger.seconds>30)return -EINVAL;
+            s->conn->linger=linger.on?(s16_t)linger.seconds:-1;
+        } else {
+            if(r->length<sizeof(linger))return -EINVAL;
+            linger.on=s->conn->linger>=0;linger.seconds=linger.on?(unsigned)s->conn->linger:0;
+            memcpy(r->buffer,&linger,sizeof(linger));
+        }
+        r->length=sizeof(linger);return 0;
+    }
+    if(r->level==SOL_SOCKET && r->option==SO_SNDBUF) {
+        if(r->length<4)return -EINVAL;
+        if(r->which) { memcpy(&value,r->buffer,4);if(value<=0)return -EINVAL; }
+        /* Fixed transport allocation, never promise the caller's requested
+         * size while retaining a different effective budget. */
+        value=s->type==SOCK_STREAM?TCP_SND_BUF:CIUKI_UDP_MAX;
+        memcpy(r->buffer,&value,4);r->length=4;return 0;
+    }
+    if(r->level==SOL_SOCKET && (r->option==SO_RCVBUF || r->option==SO_TX_BYTES)) {
+        if(r->length<4 || (r->option==SO_TX_BYTES && r->which))return -EINVAL;
+        if(r->which) {
+            memcpy(&value,r->buffer,4);if(value<=0)return -EINVAL;
+            if(value>DEFAULT_UDP_RECVMBOX_SIZE*CIUKI_UDP_MAX)value=DEFAULT_UDP_RECVMBOX_SIZE*CIUKI_UDP_MAX;
+            memcpy(r->buffer,&value,4);
+        }
+        r->result=0;err_t e=tcpip_callback_wait(option_core,r);
+        r->length=4;return e?error_number(e):r->result;
+    }
     if (r->level == SOL_SOCKET && r->option == SO_RX_BYTES) {
         if(r->which)return -ENOPROTOOPT;
         unsigned available=0;
@@ -401,7 +440,8 @@ static int option(struct request *r)
         } else memcpy(r->buffer, &t, sizeof(t));
         r->length = sizeof(t); return 0;
     }
-    if (!((r->level == SOL_SOCKET && (r->option == SO_REUSEADDR || r->option == SO_BROADCAST)) ||
+    if (!((r->level == SOL_SOCKET && (r->option == SO_REUSEADDR || r->option == SO_BROADCAST ||
+          (r->option==SO_KEEPALIVE && s->type==SOCK_STREAM && !s->listening))) ||
           (r->level == IPPROTO_TCP && r->option == TCP_NODELAY && s->type == SOCK_STREAM) ||
           (r->level == IPPROTO_IP && r->option == IP_TTL))) return -ENOPROTOOPT;
     if (r->which) {
@@ -524,6 +564,7 @@ static int attempt(struct request *r)
         s->conn = netconn_new_with_proto_and_callback(s->type == SOCK_STREAM ? NETCONN_TCP :
             s->type == SOCK_RAW ? NETCONN_RAW : NETCONN_UDP, s->type == SOCK_RAW ? IPPROTO_ICMP : 0, notify);
         if (!s->conn) return -ENOBUFS;
+        netconn_set_recvbufsize(s->conn,s->type==SOCK_STREAM?TCP_WND:DEFAULT_UDP_RECVMBOX_SIZE*CIUKI_UDP_MAX);
         netconn_set_nonblocking(s->conn, 1); s->send_events = s->type != SOCK_STREAM;
         return 0;
     case OP_BIND:
@@ -711,6 +752,9 @@ static void control_worker(void *unused)
             TEST_HOOK(4); /* host fixture pauses after the exclusive handoff */
             if (close) {
                 free_rx(s);
+                /* The facade emulates public blocking mode. Teardown owns
+                 * the netconn exclusively and must honour its linger time. */
+                if(s->conn)netconn_set_nonblocking(s->conn,0);
                 err_t e = ERR_OK;
                 int ipx_error=s->ipx ? net_ipx_close(s->ipx) : 0;
                 if(ipx_error)e=ERR_WOULDBLOCK;

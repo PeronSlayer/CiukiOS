@@ -2184,6 +2184,9 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
         if 'lan_fixture' in case:
             import lan_live
             result['lan_fixture']=lan_live.stage(host,case,image,overlay,directory,root,cancel_event)
+        if 'winsock_probe' in case:
+            import winsock_probe
+            result['winsock_probe']=winsock_probe.stage(host,case,image,overlay,directory,root,cancel_event)
         result['fixtures']=prepare_fixtures(host,case,directory,image,result['image']['sha256'])
         if 'browser_download' in case:
             import browser_download
