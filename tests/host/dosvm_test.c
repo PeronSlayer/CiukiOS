@@ -181,6 +181,8 @@ static char perf_hot_record[256]; /* fx-dosvm-beta1: the window's hottest INT */
 static unsigned perf_hot_records;
 static char dpmi_exception_log[256], dpmi_exit_log[256]; /* fx-dosvm-beta1 */
 static unsigned dpmi_exception_logs, dpmi_exit_logs;
+static char rte200_log[256];
+static unsigned rte200_logs;
 static char dpmi_resident_log[256]; static unsigned dpmi_resident_logs;
 static char dpmi_end_log[256]; static unsigned dpmi_end_logs;  /* fx-jazznp: "[dpmi] exit vm=" */
 static char dpmi_refused_log[256]; static unsigned dpmi_refused_logs; /* fx-dpmi21 */
@@ -202,6 +204,12 @@ void klog_periodic(const char *fmt, ...)
 void klog(const char *fmt, ...)
 {
     log_sequence++;
+    if (strstr(fmt, "[dosvm] compat rte200 ")) {
+        va_list ap; va_start(ap, fmt);
+        int n = vsnprintf(rte200_log, sizeof(rte200_log), fmt, ap); va_end(ap);
+        CHECK(n > 0 && n < (int)sizeof(rte200_log)); rte200_logs++;
+        return;
+    }
     if (!strncmp(fmt, "[dpmi] memory ", 14)) {
         va_list ap; va_start(ap, fmt);
         int n = vsnprintf(last_dpmi_memory_log, sizeof(last_dpmi_memory_log), fmt, ap);
@@ -1307,9 +1315,22 @@ static void test_t23dosperf(void) {}
 #include "dosvm_raptorkbd_test.inc"  /* fx-raptorkbd: no IRQ inside a traced CLI region; IRQ after STI's shadow */
 #include "dosvm_jazznp_test.inc"     /* fx-jazznp: RTM demand loads with IRQ 0 at every boundary */
 #include "dosvm_q1track_test.inc"    /* fx-q1track: no seed demand for a client without PM CLI (DJGPP Quake) */
+#include "dosvm_rte200_test.inc"
 int main(void)
 {
     ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram);
+    if (getenv("CIUKI_VM_RTE200") || getenv("CIUKI_VM_EXCEPTIONS")) {
+        test_rte200();
+        if (getenv("CIUKI_VM_EXCEPTIONS")) {
+            test_dpmi_irq_exceptions();
+            test_dpmi_nesting_chaining();
+            test_dpmi_stale_frames();
+            test_dpmi_32bit_nested();
+            test_irqcrash();
+        }
+        printf("DOS VM exceptions checks=%u PASS\n", checks);
+        free(ram); fflush(stdout); return 0;
+    }
     if (getenv("CIUKI_VM_HOCUSVGA")) { test_hocusvga(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_EGABLANK")) { /* fx-egablank: 1, transport or sequence */
         const char *only = getenv("CIUKI_VM_EGABLANK");
@@ -1410,6 +1431,9 @@ int main(void)
     test_maximum_teardown();
     test_vga_transaction_bound();
     test_admission(); test_creation_failures(); test_memory_disk(); test_bios_bounds(); test_vm_identity(); test_desktop_c(); test_lifecycle_records(); test_cleanup_errors(); test_memory_services(true); test_memory_services(false); test_devices(); test_audio(); test_dpmi(); test_dpmi21(""); test_dos_mouse();
+#ifdef CIUKI_DOSVM_GUEST_CPU
+    test_rte200();
+#endif
     test_dpmi_lock();
     test_dpmiconf();
     test_dpmi_memory();
