@@ -727,16 +727,65 @@ void opl3_generate(struct opl3_chip *c, int32_t *stereo, unsigned frames)
         generate_block3(c, frames, stereo);
     }
 }
+/* fx-dosaudioidle: an operator stays inaudible until the next register
+ * write when its attenuation is at or past ENV_LIMIT (get_sample returns 0
+ * there; tremolo only adds attenuation) and its envelope cannot fall: every
+ * state but ATTACK only raises the attenuation or holds it, and ATTACK with
+ * AR=0 holds it too. Unlike op_silent (DBOPL's Operator::Silent, a per-block
+ * shortcut) a decaying or released operator already past the limit counts:
+ * it can only grow quieter. */
+static bool op_inaudible(const struct opl3_op *o)
+{
+    if (!ENV_SILENT(o->total_level + o->volume)) return false;
+    return o->state != S_ATTACK || (o->rate_zero & (1u << S_ATTACK));
+}
+static bool op_rising(const struct opl3_op *o)
+{ return o->state == S_ATTACK && !(o->rate_zero & (1u << S_ATTACK)); }
+/* Walks the channels exactly as generate_block2/3 and block() render them and
+ * looks only at the operators whose samples reach the output: the carrier in
+ * FM, both operators in AM, the 4-op outputs, the five rhythm voices. A
+ * modulator is heard only through its carrier, so a keyed-off modulator with
+ * RR=0 (frozen, never reaching S_OFF) no longer keeps a silent chip "busy". */
+static bool chip_scan(const struct opl3_chip *c, bool *rising)
+{
+    bool silent = true;
+    *rising = false;
+    struct opl3_chan *base = (struct opl3_chan *)c->chan;
+    const struct opl3_chan *end = c->chan + (c->opl3_active ? 18 : 9);
+    for (struct opl3_chan *ch = base; ch < end;) {
+        const struct opl3_op *out[6];
+        unsigned n = 0, step = 1;
+        switch (ch->mode) {
+        case SM_2AM: case SM_3AM: out[n++] = chop(ch, 0); out[n++] = chop(ch, 1); break;
+        case SM_2FM: case SM_3FM: out[n++] = chop(ch, 1); break;
+        case SM_3FMFM: out[n++] = chop(ch, 3); step = 2; break;
+        case SM_3AMFM: out[n++] = chop(ch, 0); out[n++] = chop(ch, 3); step = 2; break;
+        case SM_3FMAM: out[n++] = chop(ch, 1); out[n++] = chop(ch, 3); step = 2; break;
+        case SM_3AMAM: out[n++] = chop(ch, 0); out[n++] = chop(ch, 2); out[n++] = chop(ch, 3); step = 2; break;
+        case SM_2PERC: case SM_3PERC:
+            /* Bass drum carrier (and its modulator in AM), hi-hat, snare,
+             * tom-tom, top cymbal: generate_percussion's five outputs. */
+            out[n++] = chop(ch, 1);
+            if (ch->regC0 & 1) out[n++] = chop(ch, 0);
+            for (unsigned i = 2; i < 6; i++) out[n++] = chop(ch, i);
+            step = 3; break;
+        default:
+            out[n++] = chop(ch, 0); out[n++] = chop(ch, 1); break; /* conservative */
+        }
+        for (unsigned i = 0; i < n; i++) {
+            if (!op_inaudible(out[i])) silent = false;
+            if (op_rising(out[i])) *rising = true;
+        }
+        ch += step;
+    }
+    return silent;
+}
 bool opl3_silent(const struct opl3_chip *c)
 {
-    /* Outside ATTACK the attenuation only grows until the next key on. */
-    for (unsigned i = 0; i < 18; i++)
-        for (unsigned j = 0; j < 2; j++) {
-            const struct opl3_op *o = &c->chan[i].op[j];
-            if (o->state == S_ATTACK || !ENV_SILENT(o->total_level + o->volume)) return false;
-        }
-    return true;
+    bool rising;
+    return chip_scan(c, &rising);
 }
+bool opl3_scan(const struct opl3_chip *c, bool *rising) { return chip_scan(c, rising); }
 void opl3_init(struct opl3_chip *c)
 {
     tables_init();

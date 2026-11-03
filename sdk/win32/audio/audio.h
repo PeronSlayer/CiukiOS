@@ -111,6 +111,7 @@ struct wa_engine {
   uint32_t pending_frames, pending_at;
   void (*synth)(void *, int32_t *, uint32_t, uint32_t);
   void *synth_context;
+  uint64_t audible; /* fx-dosaudioidle: e->rendered after the last nonzero frame */
 };
 void wa_init(struct wa_engine *, const struct wa_transport *);
 int wa_valid_format(const struct wa_format *);
@@ -122,6 +123,12 @@ void wa_unregister(struct wa_engine *, struct wa_source *);
 void wa_source_init(struct wa_source *, const struct wa_format *);
 uint32_t wa_poll(struct wa_engine *);
 uint32_t wa_pump(struct wa_engine *);
+/* fx-dosaudioidle: nothing can sound (no source playing unpaused, no MIDI
+ * output open, no callback or rendered frame pending) and the last second
+ * rendered was exact silence. The worker then stops feeding silence, so the
+ * native stream drains and the transport may stop; the next Play/Write
+ * signals the worker and feeding resumes. */
+int wa_idle(const struct wa_engine *);
 /* Offline production renderer: same function used by pump. Caller owns lock.
  * Never render >256 frames. Returns fewer when callback quota is exhausted. */
 uint32_t wa_render(struct wa_engine *, int16_t *, uint32_t);

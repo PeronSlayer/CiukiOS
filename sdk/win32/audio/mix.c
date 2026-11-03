@@ -31,6 +31,7 @@ uint32_t wa_open(struct wa_engine *e, uint32_t rate) {
     return 6;
   }
   e->opened = 1;
+  e->audible = e->rendered; /* a fresh second of silence before idling */
   e->base_consumed = n;
   e->generation = g;
   return 0;
@@ -371,8 +372,20 @@ uint32_t wa_render(struct wa_engine *e, int16_t *out, uint32_t n) {
         v = -32768;
       out[i * 2 + c] = (int16_t)v;
     }
+    if (out[i * 2] || out[i * 2 + 1])
+      e->audible = e->rendered;
   }
   return i;
+}
+int wa_idle(const struct wa_engine *e) {
+  if (!e->opened || e->synth || e->callback_count || e->pending_frames)
+    return 0;
+  for (unsigned k = 0; k < WA_SOURCES; k++) {
+    const struct wa_source *s = e->sources[k];
+    if (s && s->playing && !s->paused)
+      return 0;
+  }
+  return e->rendered - e->audible >= e->rate;
 }
 void wa_consumed(struct wa_engine *e, uint64_t n) {
   if (n > e->accepted)

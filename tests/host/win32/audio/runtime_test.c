@@ -478,6 +478,46 @@ static void test_pass_cpu_bound(void) {
          total*1000000.0/CLOCKS_PER_SEC/400,max_us);
   for (unsigned i=0;i<WA_SOURCES;i++) drop_source(&sources[i]);
 }
+/* fx-dosaudioidle: an open engine with nothing playing feeds silence for one
+ * second, then stops (as DirectSound stops its primary buffer when no
+ * secondary buffer plays) and waits at the 10 Hz idle cadence, so the native
+ * stream drains and the transport can stop. Play resumes feeding at once. */
+static void test_idle_engine(void) {
+  static const unsigned rates[]={22050,44100,48000};
+  for (unsigned n=0;n<3;n++) {
+    unsigned rate=rates[n];
+    reset_worker(rate); stop_at=3000;
+    mixer_thread(0);
+    uint64_t fed=native_accepted;
+    assert(engine.opened && wa_idle(&engine));
+    assert(fed>=rate && fed<=rate+2*WA_LEAD);   /* one second of silence, then none */
+    assert(native_accepted-native_consumed<=1); /* the stream drained (interpolation keeps one) */
+    stop_at=now+1000; quitting=0; waits=0;
+    mixer_thread(0);
+    assert(native_accepted==fed && waits<=11);  /* no 1 ms refill polling while idle */
+    struct wa_source source; looping_source(&source,rate);
+    for (unsigned i=0;i<8;i++) source.samples->data[i]=(uint8_t)(0x40+i); /* audible */
+    assert(!wa_idle(&engine));
+    stop_at=now+200; quitting=0; underruns=0;
+    mixer_thread(0);
+    assert(native_accepted>=fed+rate/5-2*WA_LEAD);   /* feeding resumed */
+    drop_source(&source);
+    assert(!wa_idle(&engine));                  /* a fresh second before idling again */
+    stop_at=now+1500; quitting=0;
+    mixer_thread(0);
+    assert(wa_idle(&engine));
+    printf("PASS idle engine rate=%u fed=%llu then stopped; resumed on play\n",rate,(unsigned long long)fed);
+  }
+  /* MIDI output open or a callback pending: never idle. */
+  reset_worker(48000);
+  engine.rendered=engine.audible+48000;
+  assert(wa_idle(&engine));
+  engine.synth=(void (*)(void *,int32_t *,uint32_t,uint32_t))1; assert(!wa_idle(&engine)); engine.synth=0;
+  engine.callback_count=1; assert(!wa_idle(&engine)); engine.callback_count=0;
+  struct wa_source paused; looping_source(&paused,48000); paused.paused=1;
+  assert(wa_idle(&engine)); drop_source(&paused);
+  reset_worker(0);
+}
 static void test_worker(void) {
   static const unsigned rates[]={11025,22050,44100,48000};
   for (unsigned n=0;n<4;n++) {
@@ -535,6 +575,7 @@ static void test_worker(void) {
   test_sleep_start_and_completion();
   test_capture_and_short_timers();
   test_pass_cpu_bound();
+  test_idle_engine();
   wa_close(&engine);
   unsigned close_before=closed;
   uint32_t target_error=0;

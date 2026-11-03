@@ -13,6 +13,7 @@ extern void audio_vm_reanchor(void) __attribute__((weak));
 #include "../../../src/kernel/audio/vm_source.c"
 struct audio_state audio;
 volatile uint64_t g_ticks;
+void klog_periodic(const char *fmt, ...) { (void)fmt; } /* fx-dosaudioidle release/held records */
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"FAIL line %u: %s\n",__LINE__,#x); exit(1); } } while (0)
 static unsigned sound_notifications;
 void dosvm_sound_played(struct dosvm_key key) { CHECK(key.id==1); sound_notifications++; }

@@ -11,6 +11,7 @@
 #include "../../../src/kernel/audio/vm_source.c"
 struct audio_state audio;
 volatile uint64_t g_ticks;
+void klog_periodic(const char *fmt, ...) { (void)fmt; } /* fx-dosaudioidle release/held records */
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"FAIL line %u: %s\n",__LINE__,#x); exit(1); } } while (0)
 int dosvm_audio_events(struct dosvm_key k, uint32_t token, struct dosvm_audio_event *e, unsigned n)
 { (void)k; (void)token; (void)e; (void)n; return 0; }

@@ -68,6 +68,12 @@ void opl3_write(struct opl3_chip *chip, unsigned reg, uint8_t value);
  * scale: one full-level operator is about +-4084). OPL2 mode is mono on both
  * channels; OPL3 mode honours C0h bits 4 (left) and 5 (right). */
 void opl3_generate(struct opl3_chip *chip, int32_t *stereo, unsigned frames);
-/* True when every operator is off (the chip produces exact silence). */
+/* True when the chip produces exact silence until its next register write:
+ * every operator that reaches the output (carriers, AM pairs, 4-op outputs,
+ * rhythm voices) is past the envelope limit and cannot rise (fx-dosaudioidle;
+ * modulators and channels the chip does not render do not count). */
 bool opl3_silent(const struct opl3_chip *chip);
+/* opl3_silent, and in *rising whether an output operator is in a running
+ * attack: the chip can then become audible without another register write. */
+bool opl3_scan(const struct opl3_chip *chip, bool *rising);
 #endif

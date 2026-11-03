@@ -17,6 +17,12 @@
 #define VM_EVENTS 128u
 #define VM_DAC_HOLD (DOSVM_AUDIO_HZ / 10u)  /* a direct-DAC level is held 100 ms */
 #define VM_HZ DOSVM_AUDIO_HZ                /* timeline and mixer rate: 48 kHz both */
+/* fx-dosaudioidle: armed DSP or synth state that has produced exact digital
+ * silence, with no queued input, for this long releases the source (and so
+ * the transport). The next queued PCM block or register event restarts it. */
+#define VM_QUIET_FRAMES VM_HZ               /* 1 s */
+/* A source sounding with no input for this long is named once ("held"). */
+#define VM_HELD_FRAMES (10u * VM_HZ)
 _Static_assert(DOSVM_AUDIO_HZ == AUDIO_RATE && OPL3_RATE == AUDIO_RATE, "one 48 kHz clock");
 /* WAVE_TABLEMUL has S16 waves and U16 attenuation. At most 36 operators,
  * conservatively all doubled as drums, plus S16 PCM and a held DAC level.
@@ -82,6 +88,12 @@ struct vm_slot {
     uint64_t dac_until;
     bool head_started;
     uint64_t published;
+    /* fx-dosaudioidle, owned by the refill worker: consecutive rendered
+     * frames of exact raw silence with no queued input; rendered frames
+     * that sounded with no input since the last input (one "held" record). */
+    uint32_t quiet, sounding;
+    bool held_logged;
+    uint64_t release_log_at; /* g_ticks: at most one release record per 10 s */
     struct vm_level level;
     struct audio_vm_stats stats;
 };
@@ -310,6 +322,7 @@ static void slot_reset(struct vm_slot *s, uint32_t epoch)
     s->seq_last = 0; s->ev_head = s->ev_count = 0; s->dac = 0; s->dac_until = 0;
     s->chip = chip_template;
     s->midi_chip = chip_template; s->midi_used = s->midi_resync = false;
+    s->quiet = s->sounding = 0; s->held_logged = false; s->release_log_at = 0;
 }
 /* Both calls fail with -EINVAL once the token is revoked (VM stopped,
  * another consumer attached): the source then ends. */
@@ -665,6 +678,50 @@ static bool mix_samples(struct vm_slot *s, const struct dosvm_audio_info *info, 
     }
     return sound;
 }
+/* fx-dosaudioidle: whether the source keeps the transport running. Queued
+ * or in-flight input (PCM, events, a held DAC level, a timeline hold) and
+ * any sample that is not exact zero keep it, and so does an output
+ * operator in a running attack. Otherwise armed state keeps it only for
+ * VM_QUIET_FRAMES of exact silence: a DSP transfer (running, paused by
+ * D0h/D5h or waiting for an unanswered DMA request) or a synth whose output
+ * operators can still sound. A game that quits without a DSP reset
+ * (Wolfenstein 3-D's SDL_SBStopSample sends only D0h) or with keyed-off FM
+ * voices frozen by RR=0 (its SDL_ShutAL loads a zero instrument) then
+ * releases its source; the Windows 98 model closes a stream that stopped
+ * producing, the device itself keeps its state. Register state alone never
+ * holds the transport, generated samples do. */
+static void source_activity(struct vm_slot *s, const struct dosvm_audio_info *info, uint32_t raw_peak, unsigned frames)
+{
+    bool input = s->stream || s->hold || s->ev_count || s->dac_until > s->next_t ||
+                 info->pcm_queued || info->blocks_queued || info->events_queued;
+    if (raw_peak || input) s->quiet = 0;
+    else s->quiet = s->quiet + frames > VM_QUIET_FRAMES ? VM_QUIET_FRAMES : s->quiet + frames;
+    bool synth = false, rising = false, up;
+    if (s->opl_used) { synth |= !opl3_scan(&s->chip, &up); rising |= up; }
+    if (s->midi_used) { synth |= !opl3_scan(&s->midi_chip, &up); rising |= up; }
+    bool armed = info->active || synth;
+    bool was = s->busy;
+    s->busy = raw_peak || input || rising || (armed && s->quiet < VM_QUIET_FRAMES);
+    const char *dsp = !info->active ? "off" : info->paused ? "paused" : "running";
+    if (was && !s->busy && armed) {
+        s->stats.quiet_releases++;
+        if (g_ticks >= s->release_log_at) {
+            s->release_log_at = g_ticks + 10000;
+            klog_periodic("[vm-audio] vm=%u gen=%u release=quiet dsp=%s synth=%s quiet_ms=%u releases=%u",
+                          s->key.id, s->key.generation, dsp, synth ? "held" : "silent",
+                          (unsigned)(s->quiet / (VM_HZ / 1000u)), s->stats.quiet_releases);
+        }
+    }
+    /* Evidence for a source that keeps sounding with no input at all (a
+     * held tone at the prompt): named once per input-free stretch. */
+    if (input) { s->sounding = 0; s->held_logged = false; }
+    else if (raw_peak && s->sounding < VM_HELD_FRAMES) s->sounding += frames;
+    if (!s->held_logged && s->sounding >= VM_HELD_FRAMES) {
+        s->held_logged = true; s->stats.held_records++;
+        klog_periodic("[vm-audio] vm=%u gen=%u held=sound dsp=%s synth=%s rising=%u raw_peak=%u",
+                      s->key.id, s->key.generation, dsp, synth ? "held" : "silent", (unsigned)rising, raw_peak);
+    }
+}
 static void render(struct vm_slot *s, uint32_t token, uint32_t epoch, int64_t (*sums)[2], unsigned frames, uint64_t output, uint64_t played)
 {
     s->probe_allow = !s->probe_jitter || g_ticks >= s->probe_next;
@@ -784,11 +841,19 @@ static void render(struct vm_slot *s, uint32_t token, uint32_t epoch, int64_t (*
     s->rendered_to = output + frames;
     s->stats.rendered += frames;
 
+    /* The source's own samples, before the CT1745, source and master
+     * gains: a muted or turned-down source still counts as sounding, so
+     * raising the level again needs no new guest input. */
+    uint32_t raw_peak = 0;
+    for (unsigned k = 0; k < frames * 2; k++) {
+        int32_t a = pcm_buf[k], b = opl_buf[k];
+        uint32_t m = (uint32_t)(a < 0 ? -(int64_t)a : a), o = (uint32_t)(b < 0 ? -(int64_t)b : b);
+        if (m > raw_peak) raw_peak = m;
+        if (o > raw_peak) raw_peak = o;
+    }
     bool sound = mix_samples(s, &info, sums, frames);
     if (sound && dosvm_sound_played) dosvm_sound_played(s->key);
-    s->busy = sound || s->stream || s->hold || s->ev_count || s->dac_until > s->next_t ||
-              (s->opl_used && !opl3_silent(&s->chip)) || (s->midi_used && !opl3_silent(&s->midi_chip)) ||
-              info.active || info.blocks_queued || info.events_queued;
+    source_activity(s, &info, raw_peak, frames);
 }
 static void vm_mix_48(int64_t (*sums)[2], unsigned frames, uint64_t output, uint64_t played)
 {
@@ -952,6 +1017,12 @@ void audio_vm_diagnostic(struct dosvm_key key, struct audio_vm_diagnostic *out)
     }
     irq_restore(f);
 }
+/* fx-dosaudioidle: a released (or not yet rendered) source starts again on
+ * queued input only. An armed DSP or synth state is no input: a transfer
+ * paused by D0h or stalled on a masked DMA channel queues nothing, and
+ * counting it restarted the transport for ever (start, idle-stop, start). */
+static bool queued_input(const struct dosvm_audio_info *info)
+{ return info->pcm_queued || info->blocks_queued || info->events_queued; }
 /* Public diagnostics must only observe; do not revoke tokens or arm wakeups. */
 unsigned audio_vm_playing_count(void)
 {
@@ -961,8 +1032,7 @@ unsigned audio_vm_playing_count(void)
         if (s->state == AUDIO_VM_FREE) continue;
         if (s->busy && s->live_epoch == s->epoch) { count++; continue; }
         struct dosvm_audio_info info;
-        if (dosvm_audio_info(s->key, &info) && (info.active || info.pcm_queued || info.blocks_queued || info.events_queued))
-            count++;
+        if (dosvm_audio_info(s->key, &info) && queued_input(&info)) count++;
     }
     return count;
 }
@@ -978,8 +1048,7 @@ bool audio_vm_active(void)
          * ends the source here: its queue is not ours to play. */
         if (dosvm_audio_events(s->key, s->token, 0, 0) < 0) { revoke(s, s->epoch); continue; }
         struct dosvm_audio_info info;
-        if (dosvm_audio_info(s->key, &info) && (info.active || info.pcm_queued || info.blocks_queued || info.events_queued))
-            any = true;
+        if (dosvm_audio_info(s->key, &info) && queued_input(&info)) any = true;
     }
     kick_armed = !any; /* an idle worker is woken once by the next VM tick with queued audio */
     return any;

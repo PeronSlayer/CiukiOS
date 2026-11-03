@@ -59,6 +59,7 @@ struct audio_vm_stats {
     uint32_t blocks, segments, streams, holds, skips, reanchors, seq_gaps;
     uint32_t late_blocks, stale_blocks, overrun_blocks, unsupported_blocks;
     uint32_t opl_events, late_events, opl_resyncs, dac_events, foreign_events, revoked;
+    uint32_t quiet_releases, held_records; /* fx-dosaudioidle: bounded-silence releases, held-sound records */
     int32_t lead, lead_min, lead_max; /* timeline-to-output latency in frames at each quantum */
     int32_t lag, lag_min;             /* VM clock minus the next rendered timeline frame */
     uint32_t opl_head_digest, opl_head_frames;

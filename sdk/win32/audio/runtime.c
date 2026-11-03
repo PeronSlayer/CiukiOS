@@ -219,7 +219,10 @@ static uint32_t worker_pass(void) {
   wa_capture_tick();
   uint32_t observed = GetTickCount();
   uint32_t r = wa_poll(&engine);
-  if (!r && engine.opened && engine.accepted - engine.consumed < WA_LEAD) {
+  /* fx-dosaudioidle: as DirectSound stops its primary buffer when no
+   * secondary buffer plays, an idle engine stops feeding silence. */
+  int idle = !r && wa_idle(&engine);
+  if (!r && !idle && engine.opened && engine.accepted - engine.consumed < WA_LEAD) {
     /* Output quanta retire fractional source quanta after resampling. Refill
      * any consumed frames; waiting for a whole source quantum would leave
      * 44.1 kHz streams retrying at 1 ms with 277 frames still queued. */
@@ -253,7 +256,7 @@ static uint32_t worker_pass(void) {
   for (unsigned i = 0; i < engine.callback_count; i++)
     if (engine.events[(engine.callback_head + i) % WA_CALLBACKS].due <= engine.consumed)
       wait = 1;
-  if (engine.opened) {
+  if (engine.opened && !idle) {
     uint32_t refill = wa_refill_wait((uint32_t)(engine.accepted - engine.consumed),
                                     engine.rate);
     /* Earliest completion can precede the refill. Keep the same consumed
