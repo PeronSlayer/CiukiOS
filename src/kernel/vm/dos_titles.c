@@ -49,18 +49,25 @@ static int view_write(struct blkdev *d,uint64_t lba,uint32_t count,const void *i
 static int view_flush(struct blkdev *d) { (void)d; return 0; }
 static int mount(struct dos_titles_disk *t,bool writable)
 {
-    t->dev=(struct blkdev){.read=view_read,.write=view_write,.flush=view_flush,.capacity=DOS_SAVE_SECTORS,
+    /* fx-relbeta2: the view is as large as the base's own C: (Base 128 MiB,
+     * Games edition 256 MiB), the journal space the VM gives it. */
+    uint32_t base_start,base_total;
+    int e=dos_save_base_layout(t->base_read,t->base_ctx,t->base_sectors,t->sector,&base_start,&base_total);
+    if (e) return e;
+    uint32_t sectors=dos_save_space(base_start+base_total);
+    if (t->save && t->save->sectors!=sectors) return -FS_EIO;
+    t->dev=(struct blkdev){.read=view_read,.write=view_write,.flush=view_flush,.capacity=sectors,
         .sector_size=512,.logical=true,.write_cache_state=BLKDEV_CACHE_ENABLED,.ctx=t};
     t->wrote=false;
     /* The unified base is an MBR with one FAT16 partition at LBA 63, the
      * volume DOS mounts as C: (dosvm_programs.c); a superfloppy keeps the
      * whole-image view. */
-    uint64_t start=0,count=DOS_SAVE_SECTORS;
+    uint64_t start=0,count=sectors;
     if (!partition_scan(&t->dev,&t->parts)) {
         const struct partition *p=partition_dos_primary(&t->parts);
         if (p) { start=p->start; count=p->count; }
     }
-    int e=fat_prepare_removable(&t->fat,t->cache,&t->dev,start,count);
+    e=fat_prepare_removable(&t->fat,t->cache,&t->dev,start,count);
     if (e) { cache_invalidate(t->cache,&t->dev,true); return e; }
     t->mounted=true;
     if (writable) e=fat_enable_write(&t->fat);

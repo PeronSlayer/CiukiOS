@@ -233,7 +233,8 @@ static struct blkdev *perf_source(void) {
     struct blkdev *p=durability_provider_open(&perf_space,&perf_id);
     durability_provider_buffer();
     durability_provider_read_cache();
-    struct partition part={.start=63,.count=262144u-63u};
+    /* The volume ends where the validated base geometry does (fx-relbeta2). */
+    struct partition part={.start=63,.count=p->capacity-63u};
     PERF_OK(blkpart_init(&perf_part,p,&part));
     struct blkdev *view=blkpart_device(&perf_part); view->logical=true; return view;
 }

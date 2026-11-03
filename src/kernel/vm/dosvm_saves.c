@@ -16,7 +16,7 @@ struct save_manager {
     struct dos_save save;
     struct dos_save_file file;
     int base;
-    uint32_t sectors;
+    uint32_t sectors, space; /* stored base sectors; journal sector space */
     uint8_t buffer[4096];
     /* Page-backed, not on the kernel stack. */
     char root[DOS_IDENTITY_PATH],destination[DOS_IDENTITY_PATH],path[DOS_SAVE_PATH],folder[DOS_SAVE_PATH];
@@ -32,6 +32,8 @@ static int manager_base_read(struct blkdev *d,uint64_t lba,uint32_t count,void *
     if (!e) e=vfs_read(&m->table,m->base,out,(size_t)count*512u,&got);
     return e ? e : got==(size_t)count*512u ? 0 : -FS_EIO;
 }
+static int manager_layout_read(void *ctx,uint32_t lba,uint32_t count,void *out)
+{ struct blkdev *d=ctx; return d->read(d,lba,count,out); }
 static int manager_merged_read(struct blkdev *d,uint64_t lba,uint32_t count,void *out)
 {
     struct save_manager *m=d->ctx; int e=blkdev_range(d,lba,count); if (e) return e;
@@ -47,7 +49,7 @@ static int manager_export(struct save_manager *m,unsigned game,struct ciuki_dosv
 {
     struct fat_entry entry;
     int e=vfs_stat(&m->table,"C:\\SYSTEM\\DOS\\UNIFIED.IMG",&entry); if (e) return e;
-    if ((entry.attr&FAT_ATTR_DIR) || !entry.size || entry.size%512u || entry.size/512u>DOS_SAVE_SECTORS) return -FS_EIO;
+    if ((entry.attr&FAT_ATTR_DIR) || !entry.size || entry.size%512u || entry.size/512u>DOS_SAVE_MAX_SECTORS) return -FS_EIO;
     m->sectors=entry.size/512u;
     m->base=vfs_open(&m->table,"C:\\SYSTEM\\DOS\\UNIFIED.IMG",VFS_READ,VFS_DENY_WRITE,0);
     if (m->base<0) return m->base;
@@ -60,6 +62,12 @@ static int manager_export(struct save_manager *m,unsigned game,struct ciuki_dosv
         if (!e) { sha256_update(&hash,m->buffer,n); at+=(uint32_t)n; fs_service(); }
     }
     uint8_t digest[32]; sha256_final(&hash,digest); sha256_hex(digest,id.base);
+    /* fx-relbeta2: the journal space and view the VM gives this base's C:
+     * (after the sequential hash: these reads move the handle). */
+    uint32_t start=0,total=0;
+    struct blkdev layout={.read=manager_base_read,.capacity=m->sectors,.sector_size=512,.logical=true,.ctx=m};
+    if (!e && dos_save_base_layout(manager_layout_read,&layout,m->sectors,m->buffer,&start,&total)) e=-FS_EIO;
+    m->space=dos_save_space(start+total);
     /* Export never archives a stale overlay or creates an empty replacement.
      * A changed installed base must first be resolved by the launch path. */
     ksnprintf(m->path,sizeof(m->path),"%s\\G%uK%u%s.COW",m->root,game,id.kernel,id.base);
@@ -71,10 +79,11 @@ static int manager_export(struct save_manager *m,unsigned game,struct ciuki_dosv
         if (m->file.fd<0) e=m->file.fd;
         else {
             struct dos_save_io io; dos_save_file_io(&m->file,&io);
+            m->save.sectors=m->space;
             e=dos_save_open(&m->save,&io,&id,entry.size);
             if (e==DOS_SAVE_MISMATCH) e=-FS_EIO;
             if (!e) {
-                struct blkdev base={.read=manager_base_read,.capacity=DOS_SAVE_SECTORS,.sector_size=512,
+                struct blkdev base={.read=manager_base_read,.capacity=m->space,.sector_size=512,
                     .logical=true,.ctx=m};
                 struct blkdev merged=base; merged.read=manager_merged_read;
                 e=dos_identity_prepare(owner,&m->table,DOS_ROOT_EXPORT);

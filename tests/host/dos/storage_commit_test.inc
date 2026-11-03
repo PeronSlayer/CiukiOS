@@ -393,3 +393,46 @@ static void storage_budget_test(void) {
     dos_save_release(&s); fs_lock_destroy(&b.gate); free(f);
     puts("PASS total storage budget: 6 s gate wait + 6 s timestamp scope + both 10 s journal barriers expire at original 30 s budget; retry/replay succeeds");
 }
+/* fx-relbeta2 regression: the recipe's partitioned base (MBR, one FAT16
+ * partition at LBA 63, BPB with 16/63 CHS and 63 hidden sectors) is what
+ * UNIFIED.IMG and the H57 BASE.IMG contain. The fixture provider took the
+ * capacity from a superfloppy BPB at LBA 0 and aborted on every partitioned
+ * base (H57 pakread/space/notifications/progress/growing-files). Base 128 MiB
+ * and Games 256 MiB, stored without their zero tails: the provider capacity
+ * is the partition end, the last sector reads zeros, takes a write and reads
+ * it back, and the first sector past the end is refused. */
+static void partitioned_provider_test(void) {
+    static uint8_t image[(63u+617u)*512u];
+    for (unsigned mib=128;mib<=256;mib*=2) {
+        uint32_t total=mib*2048u-63u, fats=mib==128 ? 128u : 256u, stored=63u+73u+2u*fats+32u;
+        memset(image,0,sizeof(image));
+        uint8_t *mbr=image, *b=image+63u*512u;
+        mbr[446]=0x80; mbr[450]=0x0e; fs_wr32(mbr+454,63); fs_wr32(mbr+458,total); fs_wr16(mbr+510,0xaa55);
+        b[0]=0xeb; b[1]=0x3c; b[2]=0x90; memcpy(b+3,"CIUPART ",8);
+        fs_wr16(b+11,512); b[13]=mib==128 ? 8 : 16; fs_wr16(b+14,73); b[16]=2; fs_wr16(b+17,512);
+        b[21]=0xf8; fs_wr16(b+22,(uint16_t)fats); fs_wr16(b+24,63); fs_wr16(b+26,16);
+        fs_wr32(b+28,63); fs_wr32(b+32,total); b[38]=0x29; memcpy(b+54,"FAT16   ",8); fs_wr16(b+510,0xaa55);
+        for (unsigned i=0;i<2;i++) { uint8_t *fat=b+(73u+i*fats)*512u; fs_wr16(fat,0xfff8); fs_wr16(fat+2,0xffff); }
+        format(system_disk,SYSTEM_SECTORS);
+        system_device=(struct blkdev){.read=memory_read,.write=memory_write,.flush=memory_flush,
+            .capacity=SYSTEM_SECTORS,.sector_size=512,.write_cache_state=BLKDEV_CACHE_ENABLED,.ctx=system_disk};
+        OK(cache_init(&cache,65536)); OK(fat_mount(&native,&cache,&system_device,0,SYSTEM_SECTORS,true));
+        vfs_init(&space); OK(vfs_attach(&space,2,&native)); OK(vfs_table_init(&space,&table,2));
+        OK(vfs_mkdir(&table,"C:\\SYSTEM",0)); OK(vfs_mkdir(&table,"C:\\SYSTEM\\DOS",0));
+        int base=vfs_open(&table,"C:\\BASE.IMG",VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0); assert(base>=0);
+        size_t done=0; OK(vfs_write(&table,base,image,stored*512u,&done)); assert(done==stored*512u);
+        OK(vfs_commit(&table,base)); OK(vfs_close(&table,base));
+        struct dos_save_identity id=identity(DOS_SAVE_DESKTOP,'c');
+        struct blkdev *p=durability_provider_open(&space,&id); durability_provider_buffer();
+        assert(p->capacity==63u+total);
+        uint8_t sector[512], got[512]; memset(got,0xee,sizeof(got));
+        OK(p->read(p,63,1,got)); assert(!memcmp(got,b,512));
+        OK(p->read(p,p->capacity-1,1,got));
+        for (unsigned i=0;i<512;i++) assert(!got[i]);
+        memset(sector,0x5c,sizeof(sector)); OK(p->write(p,p->capacity-1,1,sector));
+        OK(p->read(p,p->capacity-1,1,got)); assert(!memcmp(got,sector,512));
+        assert(p->read(p,p->capacity,1,got) && p->write(p,p->capacity,1,sector));
+        durability_provider_close(); vfs_table_destroy(&table); vfs_destroy(&space); cache_destroy(&cache);
+    }
+    puts("fx-relbeta2 provider: PASS partitioned 128/256 MiB bases, capacity from the partition, last-sector IO");
+}

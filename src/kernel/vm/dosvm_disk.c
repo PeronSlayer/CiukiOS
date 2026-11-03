@@ -27,44 +27,34 @@ static bool base_size_valid(uint32_t size)
 {
     return !(size % 512u) && size >= DOSVM_BASE_MIN_SECTORS * 512u && size <= DOSVM_MAX_SECTORS * 512u;
 }
+/* Only a FAT16 superfloppy or the recipe's single primary FAT16 partition
+ * (dos_save_base_layout, shared with the title and save managers), with the
+ * BIOS 16/63 translation dosvm_bios.c serves and a real FAT16 cluster count.
+ * Exported so host providers that bypass dosvm_disk_open_step validate the
+ * same layouts (fx-relbeta2 H57 regression), never a private copy of it. */
+_Static_assert(DOSVM_MAX_SECTORS==DOS_SAVE_MAX_SECTORS,"one managed C: limit");
 static int backing_io(struct dosvm *, int, uint32_t, void *, unsigned, bool);
-/* Only a FAT16 superfloppy or the recipe's single primary FAT16 partition.
- * Physical files may omit zero tails, but never metadata. Subtraction checks
- * keep malformed BPB/MBR values from wrapping sector or byte arithmetic. */
-static int base_geometry(struct dosvm *v)
+static int base_layout_read(void *ctx,uint32_t lba,uint32_t count,void *out)
+{
+    struct dosvm *v=ctx;
+    return lba>=v->base_sectors || count>v->base_sectors-lba ? -EINVAL :
+        backing_io(v,v->base,lba*512u,out,count*512u,false);
+}
+int dosvm_disk_base_geometry(struct dosvm *v)
 {
     uint8_t *b=v->sector;
-    int e=backing_io(v,v->base,0,b,512,false);
+    uint32_t start, total;
+    int e=dos_save_base_layout(base_layout_read,v,v->base_sectors,b,&start,&total);
     if (e) return e;
-    if (fs_rd16(b+510)!=0xaa55) return -EINVAL;
-    uint32_t start=0, count=0;
-    if (fs_rd16(b+11)!=512) {
-        for (unsigned i=0;i<4;i++) {
-            const uint8_t *p=b+446+i*16;
-            if (!p[4] && !p[0] && !fs_rd32(p+8) && !fs_rd32(p+12)) continue;
-            if (start || (p[0]!=0 && p[0]!=0x80) ||
-                (p[4]!=4 && p[4]!=6 && p[4]!=0x0e)) return -EINVAL;
-            start=fs_rd32(p+8); count=fs_rd32(p+12);
-            if (!start || start>=v->base_sectors || start>=DOSVM_MAX_SECTORS ||
-                !count || count>DOSVM_MAX_SECTORS-start) return -EINVAL;
-        }
-        if (!start) return -EINVAL;
-        e=backing_io(v,v->base,start*512u,b,512,false);
-        if (e) return e;
-    }
-    uint32_t total=fs_rd16(b+19), reserved=fs_rd16(b+14), fat=fs_rd16(b+22);
-    if (!total) total=fs_rd32(b+32);
+    uint32_t reserved=fs_rd16(b+14), fat=fs_rd16(b+22);
     unsigned spc=b[13], roots=fs_rd16(b+17), fats=b[16];
-    if (fs_rd16(b+510)!=0xaa55 || fs_rd16(b+11)!=512 || !spc ||
-        (spc&(spc-1)) || spc>64 || !reserved || !fat || !roots || roots%16 ||
+    if (!spc || (spc&(spc-1)) || spc>64 || !reserved || !fat || !roots || roots%16 ||
         !fats || fats>2 || b[21]<0xf8 || fs_rd16(b+24)!=63 || fs_rd16(b+26)!=16 ||
-        fs_rd32(b+28)!=start || !total || total>DOSVM_MAX_SECTORS-start ||
-        (count && total!=count)) return -EINVAL;
+        fs_rd32(b+28)!=start) return -EINVAL;
     uint32_t metadata=reserved+fats*fat+roots/16;
     if (metadata>=total || metadata>v->base_sectors-start) return -EINVAL;
     uint32_t clusters=(total-metadata)/spc;
-    if (clusters<4085 || clusters>=65525 || clusters+2>fat*256u ||
-        v->base_sectors>start+total) return -EINVAL;
+    if (clusters<4085 || clusters>=65525 || clusters+2>fat*256u) return -EINVAL;
     v->disk_sectors=start+total;
     return 0;
 }
@@ -418,7 +408,7 @@ int dosvm_disk_open_step(struct dosvm *v, const char *base, const char **step)
     v->base_open = true;
     *step = "base-geometry";
     disk_gate_take(v);
-    e = base_geometry(v);
+    e = dosvm_disk_base_geometry(v);
     disk_gate_drop(v);
     if (e) return base_error(base,e,"geometry");
     *step = "read-cache";
@@ -456,6 +446,7 @@ int dosvm_disk_open_step(struct dosvm *v, const char *base, const char **step)
         *step = desktop ? "desktop-c" : "game-data";
         v->persistent=true;
         v->save.alloc=save_index_alloc; v->save.release=save_index_release; v->save.memory=v;
+        v->save.sectors=dos_save_space(v->disk_sectors); /* fx-relbeta2: the whole C: */
         v->save_file.table=&v->disk_table;
         struct dos_save_identity identity={.game=v->game,.kernel=v->kernel};
         memcpy(identity.base,v->base_sha256,sizeof(identity.base));

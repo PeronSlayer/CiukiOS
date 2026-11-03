@@ -63,10 +63,39 @@ static int save_io(struct dos_save *s,uint32_t offset,void *data,unsigned bytes,
     if (!e && write) s->full=false;
     return e;
 }
+/* Subtraction checks keep malformed BPB/MBR values from wrapping sector
+ * arithmetic. */
+int dos_save_base_layout(int (*read)(void *,uint32_t,uint32_t,void *),void *ctx,
+                         uint32_t stored,uint8_t *b,uint32_t *start_out,uint32_t *total_out)
+{
+    if (!stored || stored>DOS_SAVE_MAX_SECTORS) return -FS_EINVAL;
+    int e=read(ctx,0,1,b); if (e) return e;
+    if (fs_rd16(b+510)!=0xaa55) return -FS_EINVAL;
+    uint32_t start=0, count=0;
+    if (fs_rd16(b+11)!=512) {
+        for (unsigned i=0;i<4;i++) {
+            const uint8_t *p=b+446+i*16;
+            if (!p[4] && !p[0] && !fs_rd32(p+8) && !fs_rd32(p+12)) continue;
+            if (start || (p[0]!=0 && p[0]!=0x80) ||
+                (p[4]!=4 && p[4]!=6 && p[4]!=0x0e)) return -FS_EINVAL;
+            start=fs_rd32(p+8); count=fs_rd32(p+12);
+            if (!start || start>=stored || start>=DOS_SAVE_MAX_SECTORS ||
+                !count || count>DOS_SAVE_MAX_SECTORS-start) return -FS_EINVAL;
+        }
+        if (!start) return -FS_EINVAL;
+        e=read(ctx,start,1,b); if (e) return e;
+    }
+    uint32_t total=fs_rd16(b+19);
+    if (!total) total=fs_rd32(b+32);
+    if (fs_rd16(b+510)!=0xaa55 || fs_rd16(b+11)!=512 || !total ||
+        total>DOS_SAVE_MAX_SECTORS-start || (count && total!=count) ||
+        stored>start+total) return -FS_EINVAL;
+    *start_out=start; *total_out=total; return 0;
+}
 static uint32_t *save_slot(struct dos_save *s,uint32_t lba,bool create)
 {
     FS_WORK(FS_WORK_INDEX,true,1);
-    if (lba>=DOS_SAVE_SECTORS) return 0;
+    if (lba>=s->sectors) return 0;
     unsigned page=lba/1024u;
     if (!s->index[page] && create) {
         s->index[page]=s->alloc ? s->alloc(s->memory) : fs_page_alloc();
@@ -78,7 +107,7 @@ void dos_save_release(struct dos_save *s)
 {
     buffer_release(s,s->buffer); buffer_release(s,s->frozen);
     s->buffer=s->frozen=0; s->writing=false; s->held_sectors=0;
-    for (unsigned i=0;i<DOS_SAVE_SECTORS/1024u;i++) if (s->index[i]) {
+    for (unsigned i=0;i<DOS_SAVE_MAX_SECTORS/1024u;i++) if (s->index[i]) {
         if (s->release) s->release(s->memory,s->index[i]); else fs_page_free(s->index[i]);
         s->index[i]=0; s->index_pages--; fs_service();
     }
@@ -248,7 +277,7 @@ int dos_save_open(struct dos_save *s,const struct dos_save_io *io,
                   const struct dos_save_identity *id,uint32_t size)
 {
     if (s->buffer || s->frozen || s->writing) return -FS_EBUSY;
-    for (unsigned i=0;i<DOS_SAVE_SECTORS/1024u;i++) if (s->index[i]) return -FS_EBUSY;
+    for (unsigned i=0;i<DOS_SAVE_MAX_SECTORS/1024u;i++) if (s->index[i]) return -FS_EBUSY;
     /* Buffering belongs to the current backing provider. Reopening a
      * released object must not retain another provider's append callback. */
     s->buffering=false; s->append=0; s->reserve=0; s->capacity_end=0; s->admission_need=s->close_sectors=s->held_sectors=0;
@@ -258,12 +287,16 @@ int dos_save_open(struct dos_save *s,const struct dos_save_io *io,
     s->progressed=0; s->progress_arg=0;
     s->index_pages=0;
     s->readonly=s->failed=s->sealed=s->full=false;
-    uint32_t bound=id->game==DOS_SAVE_DESKTOP ? DOS_SAVE_DESKTOP_QUOTA : DOS_SAVE_QUOTA;
+    if (!s->sectors) s->sectors=DOS_SAVE_SECTORS;
+    if (s->sectors<DOS_SAVE_SECTORS || s->sectors>DOS_SAVE_MAX_SECTORS) return -FS_EINVAL;
+    /* fx-dosc's one 1 KiB record per private-disk sector (Base: exactly
+     * DOS_SAVE_DESKTOP_QUOTA). */
+    uint32_t bound=id->game==DOS_SAVE_DESKTOP ? s->sectors*1024u : DOS_SAVE_QUOTA;
     if (!s->quota) s->quota=bound;
     if (s->quota<2048 || s->quota>bound || id->kernel>2) return -FS_EINVAL;
     uint8_t header[512]={0},block[512],data[512];
     memcpy(header,"CSAVE01",8); fs_wr32(header+8,1); fs_wr32(header+12,id->game);
-    fs_wr32(header+16,id->kernel); fs_wr32(header+20,DOS_SAVE_SECTORS);
+    fs_wr32(header+16,id->kernel); fs_wr32(header+20,s->sectors);
     memcpy(header+24,"DFV2-FAT16-1",12); memcpy(header+64,id->base,65); save_check(header);
     sha256_init(&s->hash);
     if (!size) {
@@ -282,7 +315,7 @@ int dos_save_open(struct dos_save *s,const struct dos_save_io *io,
         e=save_io(s,at,block,512,false); if (e) return e;
         if (!save_valid(block) || fs_rd32(block+8)!=at) break;
         if (!memcmp(block,"CSDAT01",8)) {
-            if (size-at<1024 || fs_rd32(block+12)>=DOS_SAVE_SECTORS) break;
+            if (size-at<1024 || fs_rd32(block+12)>=s->sectors) break;
             e=save_io(s,at+512,data,512,false); if (e) return e;
             uint8_t digest[32]; sha256(data,512,digest);
             if (memcmp(digest,block+32,32)) break;
@@ -316,7 +349,7 @@ fail:
 }
 int dos_save_read(struct dos_save *s,uint32_t lba,void *data)
 {
-    if (lba>=DOS_SAVE_SECTORS) return -FS_EINVAL;
+    if (lba>=s->sectors) return -FS_EINVAL;
     uint32_t *slot=save_slot(s,lba,false);
     if (slot && (*slot&SAVE_SLOT_MASK)) {
         struct dos_save_buffer *b=(*slot&SAVE_BUFFER_SLOT) ? s->buffer : s->frozen;
@@ -397,7 +430,7 @@ int dos_save_admit_credit(struct dos_save *s,unsigned sectors,const unsigned *cr
 int dos_save_admit(struct dos_save *s,unsigned sectors) { return dos_save_admit_credit(s,sectors,0); }
 static int save_write(struct dos_save *s,uint32_t lba,const void *data,unsigned *credit)
 {
-    if (lba>=DOS_SAVE_SECTORS) return -FS_EINVAL;
+    if (lba>=s->sectors) return -FS_EINVAL;
     if (s->readonly) return -FS_EROFS;
     uint32_t *previous=save_slot(s,lba,false);
     if (s->buffering && previous && (*previous&SAVE_BUFFER_SLOT)) {
