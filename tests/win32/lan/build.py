@@ -5,21 +5,24 @@ import hashlib
 import json
 import re
 import subprocess
+import sys
 ROOT=Path(__file__).resolve().parents[3]
 OUT=ROOT/'build/host/lan2-pe'
 SOURCE=ROOT/'build/external/wine-10.0'
-INCLUDE=ROOT/'build/win32/upper/objects/include'
+sys.path.insert(0, str(ROOT))
+from scripts.win32 import lobby_fixture
 
 def main():
     OUT.mkdir(parents=True,exist_ok=True)
     (OUT/'build.json').unlink(missing_ok=True)
+    include=lobby_fixture.prepare_com_headers(OUT/'include')
     results={}
     for name in ('ipx','directplay'):
         obj=OUT/(name+'.obj')
         subprocess.run(['clang','--target=i686-pc-windows-msvc','-march=pentiumpro',
             '-ffreestanding','-fno-builtin','-fno-stack-protector','-mno-sse','-mno-sse2','-mno-mmx',
             '-O1','-Wall','-Wextra','-Werror','-Wno-pragma-pack','-D__WINESRC__','-D__WINE_PE_BUILD','-D_MSVCR_VER=0','-D_ACRTIMP=',
-            '-I'+str(INCLUDE),'-I'+str(SOURCE/'include'),'-I'+str(SOURCE/'include/msvcrt'),'-I'+str(Path(__file__).parent),
+            '-include','stdarg.h','-I'+str(include),'-I'+str(SOURCE/'include'),'-I'+str(SOURCE/'include/msvcrt'),'-I'+str(Path(__file__).parent),
             '-c',str(Path(__file__).with_name(name+'.c')),'-o',str(obj)],check=True)
         undefined=subprocess.check_output(['llvm-nm','-u',obj],text=True)
         imports={}
@@ -39,7 +42,7 @@ def main():
         subprocess.run(['lld-link','/machine:x86','/entry:entry@0','/nodefaultlib','/safeseh:no',
             '/timestamp:0','/incremental:no','/base:0x00400000','/subsystem:console,4.0',
             '/osversion:4.0','/out:'+str(pe),str(obj),*libraries],check=True)
-        sources=[Path(__file__),Path(__file__).with_name(name+'.c'),Path(__file__).with_name('common.h')]
+        sources=[Path(__file__),Path(__file__).with_name(name+'.c'),Path(__file__).with_name('common.h'),ROOT/'scripts/win32/lobby_fixture.py']
         results[pe.name]={'sha256':hashlib.sha256(pe.read_bytes()).hexdigest(),'bytes':pe.stat().st_size,'imports':{k:sorted(v) for k,v in imports.items()},
                           'sources':{str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}}
     (OUT/'build.json').write_text(json.dumps(results,indent=2,sort_keys=True)+'\n')

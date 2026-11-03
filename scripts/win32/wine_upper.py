@@ -50,7 +50,7 @@ PATCHES = ('0001-in-process-rpc-only.patch', '0002-disable-rpcss-activation.patc
            '0010-msvcrt-sbcs-code-page.patch',
            '0011-directplay-lan.patch', '0012-directplay-lobby.patch',
            '0013-directplay-enumeration.patch', '0014-directplay-ipx.patch', '0015-directplay-lobby-lifetime.patch', '0016-wininet-no-tls.patch',
-           '0017-comdlg32-mru-multiselect.patch')
+           '0017-comdlg32-mru-multiselect.patch', '0018-directplay-lobby-messages.patch')
 CFLAGS = '-O2 -g0 -march=pentiumpro -mno-sse -mno-sse2 -mno-mmx -fno-ident'
 LDFLAGS = '--no-default-config -Wl,-timestamp:0'
 # Fixed CiukiOS builtin-region bases, packed in MODULES order with 64 KiB
@@ -259,8 +259,8 @@ NOT_REUSED = {'imm32.dll': 'The CiukiOS IMM32 W21 placeholder is smaller (3,072 
 # Build candidates stay out of the image until the lead can execute their
 # DllMains and qualify the runtime paths. H0 binding is insufficient.
 PENDING_QUALIFICATION = {
-    name + '.dll': 'f6-26: H0 binds; H1 execution is blocked by sandbox SIGSYS; '
-                   'DirectPlay end-to-end and Windows 98 interoperability gates remain'
+    name + '.dll': 'fx-beta-dplay: exact-hash H0 binds; H1 adapter startup/confinement is blocked by '
+                   'sandbox SIGSYS before PE execution; deployment, lobby runtime and Windows IPX capture gates remain'
     for name in ('dplayx', 'dplay', 'dpwsockx')}
 PENDING_QUALIFICATION.update({name + '.dll': 'fx-hlutils: import closure and H0/H1 qualification required'
                               for name in ('oledlg', 'wininet')})

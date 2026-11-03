@@ -28,7 +28,7 @@ class DirectPlayProvider(unittest.TestCase):
             target.mkdir(parents=True)
             for name in names:
                 shutil.copyfile(SOURCE / 'dlls' / module / name, target / name)
-        for patch in ('0011-directplay-lan.patch', '0012-directplay-lobby.patch', '0014-directplay-ipx.patch', '0015-directplay-lobby-lifetime.patch'):
+        for patch in ('0011-directplay-lan.patch', '0012-directplay-lobby.patch', '0014-directplay-ipx.patch', '0015-directplay-lobby-lifetime.patch', '0018-directplay-lobby-messages.patch'):
             subprocess.run(['patch', '--batch', '--fuzz=0', '-p1', '-i',
                             str(ROOT / 'third_party/wine/patches' / patch)],
                            cwd=self.directory, check=True, capture_output=True, text=True)
@@ -63,7 +63,17 @@ class DirectPlayProvider(unittest.TestCase):
         (self.directory / 'ole2.h').write_text('#include "objbase.h"\n')
 
     def compile_and_run(self, kind, include, expected):
-        if kind == 'lobby':
+        if kind == 'channel':
+            source = (self.directory / include).read_text()
+            body = '#include "dlls/dplayx/dplayx_global.c"\n'
+            body += source[:source.index('static void dplobby_destroy')]
+            # Verbatim ABI entry points, backed by the full shared queue engine.
+            for stem in ('IDirectPlayLobby3AImpl_', 'IDirectPlayLobby3Impl_'):
+                for method in ('SendLobbyMessage', 'ReceiveLobbyMessage', 'SetLobbyMessageEvent'):
+                    start = source.index('static HRESULT WINAPI ' + stem + method + '(')
+                    end = source.index('\n}', start) + 2
+                    body += source[start:end] + '\n'
+        elif kind == 'lobby':
             # Select the verbatim helper definitions under test. ASan keeps
             # the full file's COM vtables alive, which otherwise drags in the
             # unrelated lobby message/session engine and its OS services.
@@ -89,7 +99,7 @@ class DirectPlayProvider(unittest.TestCase):
                    '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                    '-Wno-pragma-pack', '-Wno-format', '-Wno-incompatible-pointer-types-discards-qualifiers',
                    '-I' + str(self.directory), '-I' + str(self.directory / 'dlls/dplayx'), '-I' + str(SOURCE / 'include'),
-                   '-I' + str(SOURCE / 'dlls/dplayx'),
+                   '-I' + str(SOURCE / 'dlls/dplayx'), '-pthread',
                    str(Path(__file__).with_name(kind + '_test.c')), '-o', str(program)]
         build = subprocess.run(command, capture_output=True, text=True)
         self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
@@ -108,3 +118,6 @@ class DirectPlayProvider(unittest.TestCase):
 
     def test_patched_wine_lobby_on_registry_model(self):
         self.compile_and_run('lobby', 'dlls/dplayx/dplobby.c', 'PASS patched Wine lobby')
+
+    def test_patched_wine_lobby_channel_across_processes(self):
+        self.compile_and_run('channel', 'dlls/dplayx/dplobby.c', 'PASS patched Wine lobby channel')

@@ -153,3 +153,24 @@ The same patch makes WinINet's optional legacy MPR password-cache helpers
 return ERROR_NOT_SUPPORTED and refuses non-Basic HTTP authentication with
 ERROR_INTERNET_LOGIN_FAILURE before SSPI delay imports. Credentials entered
 for a request can still use Wine's in-process Basic authentication path.
+
+## fx-beta-dplay
+
+Changes made by CiukiOS on 2026-11-03, under LGPL-2.1-or-later.
+
+18. `patches/0018-directplay-lobby-messages.patch`: implement the actual
+    Lobby 1–3 A/W message methods over copied, bounded parent/child queues.
+    Shared message fragments use offsets; independently owned event copies
+    are routed through pinned peer process handles. Size queries and short
+    receives preserve the front message. Registration, queue exhaustion and
+    failed sends roll back ownership. Settings-read and termination messages
+    use reserved storage. DLL unload, parent/child death and launch rollback
+    retire channel ownership; the notification worker holds a DLL reference
+    until FreeLibraryAndExitThread. The shared mapping has a new versioned
+    name because its private record layout changed. Oversized connection
+    settings fail allocation rather than copying past a truncated block.
+
+This source modification is covered by LGPL-2.1-or-later and the source
+offer. The three DirectPlay PEs still require exact-hash H1 execution and
+image readback before deployment, and independent Windows captures before
+claiming Windows IPX interoperability. See `docs/design/directplay.md`.

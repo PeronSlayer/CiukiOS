@@ -123,6 +123,7 @@ def precheck(root):
         if not data.startswith(b'MZ') or digest != row.get('sha256'):
             raise res.Refusal('LAN fixture PE/hash mismatch: ' + name)
         sources = ['tests/win32/lan/' + p for p in ('build.py', 'common.h', name[5:-4] + '.c')]
+        sources.append('scripts/win32/lobby_fixture.py')
         expected = {p: hashlib.sha256((root / p).read_bytes()).hexdigest() for p in sources}
         if row.get('sources') != expected:
             raise EvidenceNotRun('authored LAN fixture build is stale; rebuild ' + name)

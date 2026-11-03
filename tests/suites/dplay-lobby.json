@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "image": "full",
+  "acceptance": true,
+  "cases": [
+    {
+      "id": "dplay-lobby-channel",
+      "kind": "acceptance",
+      "probe": "acceptance",
+      "profile": "qemu-t23",
+      "timeout": 240,
+      "item": 18,
+      "title": "Authored DirectPlay Lobby parent/child channel",
+      "expected": {
+        "evidence_kind": "acceptance"
+      },
+      "forbid": [
+        "^\\[user \\d+\\] FAIL lobby ",
+        "^\\[win32\\] (?:crash|refused) ",
+        "^\\[win32\\] exit pid=\\d+ code=(?!00000000 )",
+        "^\\[win32\\] exit .* reason=(?!normal )"
+      ],
+      "steps": [
+        {
+          "template": "boot",
+          "prefix": "b1",
+          "check": "boot",
+          "settle": 2
+        },
+        {
+          "name": "launch",
+          "check": "lobby",
+          "actions": [
+            {
+              "keys": "meta_l+r",
+              "pause": 1
+            },
+            {
+              "text": "C:\\System\\Win32\\Fixtures\\lobby-channel.exe --ciuki-serial"
+            },
+            {
+              "keys": "ret"
+            }
+          ]
+        },
+        {
+          "name": "parent-start",
+          "check": "lobby",
+          "timeout": 60,
+          "wait": "^\\[win32\\] start pid=(?P<lobby_parent>[1-9]\\d*) exe=C:\\\\System\\\\Win32\\\\Fixtures\\\\lobby-channel\\.exe pe="
+        },
+        {
+          "name": "child-pass",
+          "check": "lobby",
+          "timeout": 90,
+          "wait": "^\\[user (?P<lobby_child>[1-9]\\d*)\\] PASS Lobby channel child A/W payload and notification$"
+        },
+        {
+          "name": "child-exit",
+          "check": "lobby",
+          "timeout": 30,
+          "wait": "^\\[win32\\] exit pid=<<lobby_child>> code=00000000 reason=normal "
+        },
+        {
+          "name": "parent-pass",
+          "check": "lobby",
+          "timeout": 30,
+          "wait": "^\\[user <<lobby_parent>>\\] PASS Lobby channel parent child A/W copied FIFO events and death$"
+        },
+        {
+          "name": "parent-exit",
+          "check": "lobby",
+          "timeout": 30,
+          "wait": "^\\[win32\\] exit pid=<<lobby_parent>> code=00000000 reason=normal "
+        }
+      ]
+    }
+  ]
+}

@@ -32,3 +32,10 @@ uint32_t w32_registry_machine(uint32_t out[8]) {
     (void)out;
     return 1062;
 }
+/* The H1 hook is synchronous and owns no server pipe or pending exchange.
+ * Match the production exit interface without introducing a fake lock. */
+int w32_server_exit_lock(void) {
+    return 1;
+}
+void w32_server_exit_abandon(void) {
+}

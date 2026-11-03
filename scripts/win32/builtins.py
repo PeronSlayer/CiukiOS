@@ -137,6 +137,9 @@ def build(out=None):
     from scripts.win32 import upper_fixture
     upper=upper_fixture.build(fixture_source,out)
     hashes[upper.name]=hashlib.sha256(upper.read_bytes()).hexdigest()
+    from scripts.win32 import lobby_fixture
+    lobby=lobby_fixture.build(fixture_source,out)
+    hashes[lobby.name]=hashlib.sha256(lobby.read_bytes()).hexdigest()
     from scripts.win32 import kernel32_fixture
     kernel32_exercise=kernel32_fixture.build(fixture_source,out)
     hashes[kernel32_exercise.name]=hashlib.sha256(kernel32_exercise.read_bytes()).hexdigest()
