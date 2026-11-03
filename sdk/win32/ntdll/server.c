@@ -35,7 +35,11 @@ static int unsent,modal_active;
 static uint32_t transport_lock(RTL_CRITICAL_SECTION *lock,int (*pump)(void *),void *context)
 {
     if(__atomic_load_n(&active,__ATOMIC_ACQUIRE)==NtCurrentTeb())return 170;
+    /* fx-cdclose: FastPebLock is the loader lock. A wait of about a second
+     * here is a lock-order fault (or a stalled transaction), so name it once. */
+    unsigned spins=0;
     while(!RtlTryEnterCriticalSection(lock)){
+        if(!pump && ++spins==1000)w32_diag("warning","ntdll.dll","server-transport-lock-wait");
         /* A GUI peer may own USER while asking for this channel. It must not
          * sleep on our modal transaction while our pump needs USER back. */
         if(__atomic_load_n(&modal_active,__ATOMIC_ACQUIRE))return 170;

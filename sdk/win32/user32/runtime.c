@@ -65,8 +65,15 @@ void u32_lock(void) {
     depth++;
     return;
   }
-  while (!__sync_bool_compare_and_swap(&owner, 0, tid))
+  /* fx-cdclose: a USER wait that lasts about a second is a lock-order
+   * fault, never a busy window (a holder releases USER around every wait).
+   * Name it once per acquisition instead of spinning silently. */
+  unsigned spins = 0;
+  while (!__sync_bool_compare_and_swap(&owner, 0, tid)) {
+    if (++spins == 1000)
+      w32_diag("warning", "user32.dll", "user-lock-wait");
     u32_backend.pause(1);
+  }
   depth = 1;
 }
 void u32_unlock(int *unused) {
@@ -494,12 +501,27 @@ void W32API w32_user_thread_cleanup(DWORD tid) {
   U32_GUARD;
   cleanup_thread(tid, U32_VICTIM);
 }
+/* fx-cdclose: the exiting thread's USER state is released by kernel32's
+ * ExitThread outside the loader lock, as the Windows window manager cleans a
+ * thread up at its termination and not in USER32's DllMain. DllMain runs
+ * with the loader lock held, and USER calls hold USER while they take the
+ * loader lock (every w32srv transaction holds FastPebLock, which is the
+ * loader lock; GetModuleHandle/GetProcAddress take it too). Taking USER in
+ * DLL_THREAD_DETACH inverted that order: CD Player hid its window (USER
+ * held, W32R_WINDOW_SET waiting for FastPebLock) while its worker exited
+ * (loader lock held, waiting for USER), and both spun forever. Microsoft,
+ * "Dynamic-Link Library Best Practices": the loader lock has the highest
+ * precedence; DllMain must not acquire a lock owned by code that waits for
+ * the loader lock. The exiting thread's windows are still destroyed on that
+ * thread, procedures included, just before the DLL detach notifications,
+ * while its TLS is alive and no lock is held. */
+void W32API w32_user_thread_exit(void) {
+  U32_GUARD;
+  cleanup_thread(u32_tid(), U32_NORMAL);
+}
 BOOL W32API UserDllMain(void *module, DWORD reason, void *reserved) {
   (void)module; (void)reserved;
-  if (reason == 3) {
-    U32_GUARD;
-    cleanup_thread(u32_tid(), U32_NORMAL);
-  } else if (!reason) {
+  if (!reason) {
     U32_GUARD;
     u32_exiting = 1;
     cleanup_thread(0, U32_TEARDOWN);

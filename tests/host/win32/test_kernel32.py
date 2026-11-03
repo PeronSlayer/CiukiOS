@@ -219,6 +219,13 @@ class Kernel32Files(unittest.TestCase):
         self._host('kernel32-core-upper',['tests/host/win32/kernel32_core_upper.c',k32+'core.c',k32+'wide.c',k32+'text.c'],
             'PASS kernel32 core f5-20A named semaphore event mapping records',extra=('-pthread',))
 
+    def test_fx_cdclose_thread_exit_outside_loader_lock(self):
+        """fx-cdclose: USER/OpenGL thread state is released by ExitThread before
+        DLL_THREAD_DETACH, never under the loader lock (CD Player Close deadlock)."""
+        k32='sdk/win32/kernel32/'
+        self._host('kernel32-thread-exit',['tests/host/win32/kernel32_thread_exit_test.c',k32+'core.c',k32+'wide.c',k32+'text.c'],
+            'PASS kernel32 ExitThread: USER and OpenGL thread state released before DLL_THREAD_DETACH, outside the loader lock')
+
     def test_f5_20b_unicode_layer_and_collation(self):
         """Directive f5-20 amendment 1 item 1: the former Windows 9x Unicode
         refusals over the ANSI paths, and CompareString/LCMapString A/W."""

@@ -2792,6 +2792,15 @@ static void test_display(void) {
 
 BOOL W32API UserDllMain(void *, DWORD, void *);
 static UINT hook_hits;
+/* fx-cdclose: a USER wait inside DLL_THREAD_DETACH (under the loader lock)
+ * would spin here forever; fail the test after a bounded number of pauses. */
+static UINT detach_spins;
+static void detach_spin_guard(void) {
+  if (++detach_spins > 64) {
+    puts("FAIL DLL_THREAD_DETACH waited for USER held by another thread (loader-lock order inversion)");
+    abort();
+  }
+}
 static LRESULT W32API hook_count(int code, WPARAM wp, LPARAM lp) {
   hook_hits++;
   return CallNextHookEx(0, code, wp, lp);
@@ -2836,18 +2845,38 @@ static void test_lifecycle(void) {
   hook_hits = 0;
   CHECK(PostMessageA(w1, WM_USER + 60, 0, 0) &&
         PeekMessageA(&msg, w1, WM_USER + 60, WM_USER + 60, 1) && !hook_hits);
-  /* Ordinary ExitThread: DLL_THREAD_DETACH destroys the exiting thread's
-   * windows on that thread, procedures included. */
-  traces = 0;
+  /* fx-cdclose: DLL_THREAD_DETACH runs under the loader lock, and USER
+   * callers take the loader lock (FastPebLock carries every w32srv
+   * transaction). It must not wait for USER: here another thread holds USER
+   * (as CD Player's window thread did inside ShowWindow's W32R_WINDOW_SET)
+   * and the detach returns at once without touching the exiting thread. */
+  ui_kernel_switch(2);
+  u32_lock();
+  ui_kernel_switch(1); /* the exiting thread, owner of w1 */
+  detach_spins = 0;
+  ui_kernel_schedule(detach_spin_guard);
   CHECK(UserDllMain(0, 3, 0));
+  ui_kernel_schedule(0);
+  CHECK(!detach_spins);
+  ui_kernel_switch(2);
+  int unused = 0;
+  u32_unlock(&unused);
+  ui_kernel_switch(1);
+  CHECK(IsWindow(w1));
+  /* Ordinary ExitThread: kernel32 releases the exiting thread's USER state
+   * before the DLL detach notifications, outside the loader lock, and its
+   * windows are destroyed on that thread, procedures included. */
+  traces = 0;
+  w32_user_thread_exit();
   CHECK(!IsWindow(w1) &&
         trace_index(w1, WM_DESTROY) < trace_index(w1, WM_NCDESTROY) &&
         trace_index(w1, WM_NCDESTROY) < 9999);
-  /* A thread without USER state (here: already detached) costs no service
-   * transaction at DLL_THREAD_DETACH. */
+  /* A thread without USER state (here: already released) costs no service
+   * transaction at thread exit, and DLL_THREAD_DETACH costs nothing. */
   ui_kernel_switch(2);
-  CHECK(UserDllMain(0, 3, 0));
+  w32_user_thread_exit();
   UINT before = exchanges;
+  w32_user_thread_exit();
   CHECK(UserDllMain(0, 3, 0) && exchanges == before);
   ui_kernel_switch(0);
   /* Service identity teardown: the per-thread request removes a record the

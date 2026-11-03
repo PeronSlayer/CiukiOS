@@ -60,4 +60,5 @@ BOOL W32API w32_user_display_mode(DWORD *);
 /* Forced teardown only: target has been admitted for termination by kernel32.
  * Ordinary ExitThread/ExitProcess use UserDllMain's detach path. */
 void W32API w32_user_thread_cleanup(DWORD);
+void W32API w32_user_thread_exit(void);
 #endif

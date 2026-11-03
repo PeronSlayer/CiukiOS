@@ -12,6 +12,10 @@ extern BOOL W32API ConvertFiberToThread(void);
 extern void *W32API GetFiberData(void);
 extern DWORD W32API SleepEx(DWORD,BOOL);
 extern DWORD W32API QueueUserAPC(void(W32API *)(uintptr_t),HANDLE,uintptr_t);
+/* fx-cdclose: ExitThread looks up the USER/OpenGL thread-exit callouts;
+ * this runtime loads neither DLL. */
+HANDLE W32API GetModuleHandleA(const char *name){(void)name;return 0;}
+void *W32API GetProcAddress(HANDLE module,const char *name){(void)module;(void)name;return 0;}
 static void *root,*fiber;
 static unsigned switches,callback_count;
 static uint16_t control(void){uint16_t v;__asm__ volatile("fnstcw %0":"=m"(v));return v;}

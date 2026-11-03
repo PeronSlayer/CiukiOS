@@ -353,15 +353,20 @@ BOOL W32API w32_gl_swap(HDC dc) {
   if (c->census) gl_census_frame(c);
   return 1;
 }
+/* fx-cdclose: the exiting thread releases its current context from kernel32's
+ * ExitThread, outside the loader lock. GL holders take the loader lock
+ * (GetModuleHandleA/GetProcAddress binding) and USER, so waiting for the GL
+ * lock in DLL_THREAD_DETACH, under the loader lock, inverted the lock order
+ * (Microsoft, "Dynamic-Link Library Best Practices"). */
+void W32API CiukiGlThreadExit(void) {
+  GL_GUARD;
+  struct gl_context *c = gl_current();
+  if (c)
+    c->tid = 0;
+}
 BOOL W32API GlDllMain(void *m, DWORD why, void *reserved) {
   (void)m;
   (void)reserved;
-  if (why == 3) {
-    GL_GUARD;
-    struct gl_context *c = gl_current();
-    if (c)
-      c->tid = 0;
-  }
   if (why == 0) {
     GL_GUARD;
     for (unsigned i = 0; i < 16; i++)
