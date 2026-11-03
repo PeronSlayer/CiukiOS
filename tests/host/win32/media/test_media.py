@@ -65,6 +65,9 @@ class Media(unittest.TestCase):
         OUT.mkdir(parents=True, exist_ok=True)
         cls.fixtures = F.write_all(OUT / 'fixtures')
         CD.write_all(cls.fixtures)
+        from scripts.test import cdaudio_fixtures
+        cdaudio_fixtures.generate(cls.fixtures / 'acceptance-disc')
+        CD.normalize(cls.fixtures / 'acceptance-disc/disc.cue', cls.fixtures / 'acceptance')
 
     def test_cd_audio_transport_and_mci(self):
         exe = compile_program('cd-audio', [HERE / 'cd_test.c', *MCI_SOURCES], ['-DMCI_TEST_CD'])
@@ -77,6 +80,16 @@ class Media(unittest.TestCase):
             self.assertIn(event + ' id=', trace)
         self.assertIn('LIVE allocations=0', trace)
         golden(self, 'cdaudio.txt', trace)
+
+    def test_cd_acceptance_probe_and_pcm(self):
+        exe = compile_program('cd-acceptance', [HERE / 'cd_accept_test.c', *MCI_SOURCES,
+                              ROOT / 'src/probes/win32_media/cdaccept.c'],
+                              ['-DMCI_TEST_CD', '-DCD_ACCEPT_HOST'])
+        stdout, trace = self.run_harness(exe, 'cd-acceptance')
+        self.assertIn('PASS mixed CD acceptance', stdout)
+        self.assertEqual(stdout.count('match=1'), 5)
+        self.assertIn('API PASS audible=operator-required', trace)
+        self.assertIn('[cdaccept] FAIL', trace)
 
     def test_cue_bin_tracks_and_pregaps(self):
         for name, starts, count in [('mixed', [0, 8, 44], 74), ('audio', [0, 40], 75),
@@ -114,6 +127,11 @@ class Media(unittest.TestCase):
             info = census.inspect(image.read_bytes())
             imports = {row['dll'].lower(): set(row['symbols']) for row in info['imports']}
             self.assertIn('mciSendCommandA' if image.name=='mplayer.exe' else 'mciSendStringA', imports['winmm.dll'])
+            if image.name == 'cdaccept.exe':
+                for name in ('waveOutOpen', 'waveOutWrite', 'waveOutSetVolume', 'mciSendCommandA'):
+                    self.assertIn(name, imports['winmm.dll'])
+                self.assertIn('OutputDebugStringA', imports['kernel32.dll'])
+                self.assertIn('PeekMessageA', imports['user32.dll'])
             self.assertIn('ExitProcess', imports['kernel32.dll'])
             if image.name == 'cdplayer.exe':
                 for name in ('CreateThread', 'WaitForSingleObject', 'CloseHandle'):

@@ -196,7 +196,13 @@ HANDLE CreateFileA(const char *name, DWORD access, DWORD share,
   int fd = hf_open(name);
   return fd < 0 ? K32_INVALID : (HANDLE)(uintptr_t)(fd + 0x1000);
 }
-void OutputDebugStringA(const char *s) { fprintf(stderr,"%s",s); }
+void OutputDebugStringA(const char *s) {
+#ifdef CD_ACCEPT_HOST
+  out("%s\n", s);
+#else
+  fprintf(stderr,"%s",s);
+#endif
+}
 BOOL ReadFile(HANDLE h, void *p, DWORD n, DWORD *done, OVERLAPPED *o) {
   (void)o;
   long r = hf_read((int)((uintptr_t)h - 0x1000), p, n);
@@ -325,6 +331,7 @@ void mci_host_post(uintptr_t window, uint32_t status, uint32_t id) {
   mci_notifications++; mci_last_notify = status;
 #ifdef MCI_TEST_CD
   cd_model.last_notify=status; cd_model.notifications++;
+  if (cd_model.notify) cd_model.notify(window, status, id);
 #endif
   static const char *names[] = {"?", "successful", "superseded", "?",
                                 "aborted", "?", "?", "?", "failure"};

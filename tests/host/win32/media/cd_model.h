@@ -7,8 +7,10 @@ struct cd_model {
   uint32_t generation, present, drive, caps, force, handles;
   uint32_t reads, plays, actions, positions, tray, analog, audio_status, absolute, play_from, play_to;
   uint32_t last_notify, notifications;
+  uint32_t auto_analog, play_ms, play_origin;
   int read_error, play_error;
   void (*during_read)(void);
+  void (*notify)(uintptr_t, uint32_t, uint32_t);
 };
 extern struct cd_model cd_model;
 void cd_reader_add(void *);
