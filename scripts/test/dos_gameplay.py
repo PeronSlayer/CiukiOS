@@ -21,6 +21,8 @@ import dos_titles
 PLANS = 'tests/dos-titles/gameplay'
 OUTPUT = 'build/calibration/gameplay'
 ARTIFACTS = {'checkpoint.ppm', 'checkpoint.png', 'checkpoint.log'}
+# Input phases whose screens an exploration captures before each key or wait (fx-gamecal).
+INPUT_STEPS = ('start-game', 'enter-game', 'begin-game', 'play', 'quit')
 
 
 def validate_steps(value, title):
@@ -97,6 +99,7 @@ class Session(acceptance.Session):
         self.checkpoint = None
         self.prepared = False
         self.installed = None
+        self.input_screens = {}
 
     def precheck(self):
         title, pin = games.title_for(self.spec['title'], self.root)
@@ -112,6 +115,21 @@ class Session(acceptance.Session):
     def stage(self, overlay):
         return games.stage(self.host, {'title': self.spec['title'], 'role': 'single'}, self.image, overlay,
                            self.directory, self.root, calibrating=True)
+
+    def _perform(self, item, qmp, now):
+        """Exploration only (fx-gamecal): before each key or timed wait of an input phase, a PNG
+        of the screen as that input meets it, so the lead reviews every screen of the route.
+        The recipe, its pacing and the acceptance case are unchanged; acceptance never dumps."""
+        step = self.steps[self.index]['name']
+        if step in INPUT_STEPS and ('chord' in item or 'sleep' in item):
+            ctx = self.input_screens.setdefault(step, [0])
+            ctx[0] += 1
+            what = '+'.join(item['chord']) if 'chord' in item else 'w%g' % item['sleep']
+            name = 'input-%02d-%s-%02d-%s.png' % (self.index, step, ctx[0], re.sub('[^a-z0-9.+-]', '-', what.lower()))
+            qmp.command('screendump', {'filename': str(self.directory / name), 'format': 'png'})
+            if name not in self.screens:
+                self.screens.append(name)   # kept with the run (run.py keeps the session's screens)
+        return super()._perform(item, qmp, now)
 
     def _check_screen(self, step, qmp):
         super()._check_screen(step, qmp)

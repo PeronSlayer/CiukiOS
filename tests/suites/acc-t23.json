@@ -6090,14 +6090,157 @@
      "settle": 5,
      "actions": [
       {
+       "sleep": 30
+      },
+      {
        "keys": [
-        "esc",
-        "ret",
-        "ret",
         "ret"
        ],
        "pause": 1,
        "hold": 0.2
+      },
+      {
+       "sleep": 6
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 6
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 6
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 6
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 6
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 6
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 6
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 40
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 20
       }
      ]
     },
@@ -6147,13 +6290,173 @@
      "actions": [
       {
        "keys": [
-        "esc",
-        "up",
-        "ret",
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "down"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 10
+      },
+      {
+       "keys": [
         "y"
        ],
        "pause": 1,
        "hold": 0.2
+      },
+      {
+       "sleep": 10
+      },
+      {
+       "keys": [
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "y"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 10
+      },
+      {
+       "keys": [
+        "down"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": [
+        "down"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": [
+        "down"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": [
+        "down"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": [
+        "down"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": [
+        "down"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": [
+        "down"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": [
+        "down"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 20
+      },
+      {
+       "keys": [
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
       }
      ]
     },
@@ -6804,14 +7107,153 @@
      "settle": 5,
      "actions": [
       {
+       "sleep": 25
+      },
+      {
        "keys": [
-        "esc",
-        "ret",
-        "ret",
         "ret"
        ],
        "pause": 1,
        "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 6
+      },
+      {
+       "keys": [
+        "a",
+        "c",
+        "e",
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 3
+      },
+      {
+       "keys": [
+        "a",
+        "c",
+        "e",
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "right"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 3
+      },
+      {
+       "keys": [
+        "left"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 3
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "right"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 3
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "down"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 3
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 40
       }
      ]
     },
@@ -6876,13 +7318,93 @@
      "actions": [
       {
        "keys": [
-        "esc",
-        "up",
-        "ret",
-        "y"
+        "esc"
        ],
        "pause": 1,
        "hold": 0.2
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 25
+      },
+      {
+       "keys": [
+        "up"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 3
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 10
+      },
+      {
+       "keys": [
+        "up"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 3
+      },
+      {
+       "keys": [
+        "up"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 3
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
       }
      ]
     },
@@ -8338,13 +8860,87 @@
      "settle": 5,
      "actions": [
       {
+       "sleep": 25
+      },
+      {
        "keys": [
-        "ret",
-        "ret",
+        "up"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 3
+      },
+      {
+       "keys": [
         "ret"
        ],
        "pause": 1,
        "hold": 0.2
+      },
+      {
+       "sleep": 20
+      },
+      {
+       "keys": [
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 10
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 90
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 20
       }
      ]
     },
@@ -8387,12 +8983,163 @@
      "actions": [
       {
        "keys": [
-        "esc",
-        "q",
-        "y"
+        "esc"
        ],
        "pause": 1,
        "hold": 0.2
+      },
+      {
+       "sleep": 6
+      },
+      {
+       "keys": [
+        "down"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 1
+      },
+      {
+       "keys": [
+        "down"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 1
+      },
+      {
+       "keys": [
+        "down"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 1
+      },
+      {
+       "keys": [
+        "down"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 1
+      },
+      {
+       "keys": [
+        "down"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 1
+      },
+      {
+       "keys": [
+        "down"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 1
+      },
+      {
+       "keys": [
+        "down"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 1
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 10
+      },
+      {
+       "keys": [
+        "down"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 1
+      },
+      {
+       "keys": [
+        "down"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 1
+      },
+      {
+       "keys": [
+        "down"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 1
+      },
+      {
+       "keys": [
+        "down"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 1
+      },
+      {
+       "keys": [
+        "down"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 1
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 15
+      },
+      {
+       "keys": [
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 10
       }
      ]
     },

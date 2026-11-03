@@ -1616,6 +1616,26 @@ class GameplayTests(Base):
         self.assertEqual([x['sleep'] for x in enter['stimuli'] if 'sleep' in x], [3, 2.5])
         self.assertEqual([x['keys'] for x in enter['stimuli'] if 'keys' in x], ['esc', 'ret', 'ret', 'ret'])
 
+    def test_exploration_dumps_a_png_before_every_key_and_wait_of_the_input_phases(self):
+        # fx-gamecal: the route is reviewed screen by screen; the recipe and acceptance stay unchanged.
+        self.value['enter'] = [{'wait': 3}, 'esc', 'ret', 'ret', 'ret']
+        self.value['quit'] = ['y', {'wait': 2}]
+        cal.write_json(self.path, self.value)
+        plain = gameplay.recipe(self.value, root=self.root)
+        self.assertNotIn('screendump', json.dumps(plain))
+        _, report = self.exploration()
+        self.assertTrue(report['complete'])
+        directory = self.root
+        names = sorted(p.name for p in directory.glob('input-*.png'))
+        enter = [n for n in names if '-enter-game-' in n]
+        self.assertEqual([n.split('-', 4)[-1] for n in enter], ['01-w3.png', '02-esc.png', '03-ret.png', '04-ret.png', '05-ret.png'])
+        self.assertEqual([n.split('-', 3)[-1] for n in names if '-quit-' in n], ['01-y.png', '02-w2.png'])
+        self.assertTrue(any('-play-' in n for n in names))
+        self.assertFalse(any('-gameplay-' in n or '-launch-' in n for n in names))
+        for name in names:
+            self.assertTrue((directory / name).read_bytes().startswith(PNG))
+        self.assertEqual(report['steps_identity'], gameplay.steps_identity(self.value))
+
     def test_refuses_changed_steps_changed_captures_and_incomplete_exploration(self):
         _, report = self.exploration()
         self.value.update(verified=True)

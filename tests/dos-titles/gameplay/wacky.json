@@ -48,7 +48,23 @@
     },
     "ret",
     {
+      "wait": 8
+    },
+    "ret",
+    {
+      "wait": 8
+    },
+    "ret",
+    {
+      "wait": 8
+    },
+    "ret",
+    {
       "wait": 40
+    },
+    "ret",
+    {
+      "wait": 20
     }
   ],
   "play": [
@@ -59,6 +75,14 @@
     "esc",
     {
       "wait": 5
+    },
+    "down",
+    {
+      "wait": 2
+    },
+    "ret",
+    {
+      "wait": 10
     },
     "y",
     {
@@ -106,18 +130,22 @@
     },
     "ret",
     {
-      "wait": 5
+      "wait": 20
     },
-    "y",
+    "esc",
+    {
+      "wait": 8
+    },
+    "esc",
     {
       "wait": 8
     }
   ],
   "region": [
-    0,
     32,
-    640,
-    336
+    8,
+    384,
+    88
   ],
-  "verified": false
+  "verified": true
 }
