@@ -1,5 +1,6 @@
 /* Production capture COM and native driver fixture. LGPL-2.1-or-later. */
 #include "../../../../sdk/win32/audio/dscapture.c"
+#include "../../../../sdk/win32/audio/dsound.c"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -8,16 +9,22 @@ static struct wa_engine engine;
 static unsigned available = 1, reserved, running, fd_next = 10, open_count,
                 allocated;
 static unsigned frames, sample_at, signals[5], enumeration, fail_read;
+static unsigned fail_allocate, fail_acquire, acquisitions;
 static int16_t left(unsigned i) { return (int16_t)(i * 997u + 123u); }
 static int16_t right(unsigned i) { return (int16_t)(i * 313u + 791u); }
+void W32API CiukiAudioNotify(uint32_t kind, uintptr_t hwnd) {
+  (void)kind; (void)hwnd;
+}
 void W32API CiukiAudioLock(void) {}
 void W32API CiukiAudioUnlock(void) {}
 struct wa_engine *W32API CiukiAudioAcquire(uint32_t rate, uint32_t *error) {
   (void)rate;
-  *error = 0;
-  return &engine;
+  acquisitions++;
+  *error = fail_acquire ? WA_ALLOCATED : 0;
+  return fail_acquire ? 0 : &engine;
 }
 void *wa_alloc(uint32_t bytes) {
+  if (fail_allocate) return 0;
   void *p = calloc(1, bytes);
   if (p)
     allocated++;
@@ -238,10 +245,112 @@ static void lifecycle(void) {
   dc_release(d);
   assert(!allocated && !open_count && !reserved);
 }
+static void com_activation(void) {
+  const struct guid unknown_class = {0x1234, 0, 0, {0}};
+  void *out = (void *)1;
+  assert(!DllCanUnloadNow());
+  assert(DllGetClassObject(&unknown_class, &iid_factory, &out) ==
+         (int32_t)0x80040111 && !out);
+  assert(DllGetClassObject(&factories[0].clsid, &iid_ds, &out) ==
+         E_NOINTERFACE && !out);
+  assert(DllGetClassObject(&factories[0].clsid, &iid_factory, 0) ==
+         DSERR_INVALIDPARAM);
+  struct ds_factory *locked;
+  assert(!DllGetClassObject(&factories[0].clsid, &iid_factory, (void **)&locked));
+  assert(!factory_lock(locked, 1));
+  assert(!factory_release(locked));
+  assert(DllCanUnloadNow() == 1); /* LockServer alone prevents unload */
+  assert(!factory_lock(locked, 0) && !DllCanUnloadNow());
+  for (unsigned i = 0; i < 4; i++) {
+    struct ds_factory *f = 0;
+    assert(!DllGetClassObject(&factories[i].clsid, &iid_factory, (void **)&f));
+    assert(DllCanUnloadNow() == 1);
+    assert(!factory_query(f, &iid_unknown, &out) && out == f);
+    factory_release(out);
+    assert(!factory_lock(f, 1));
+    assert(factory_create(f, f, &iid_unknown, &out) == (int32_t)0x80040110 && !out);
+    assert(factory_create(f, 0, &unknown_class, &out) == E_NOINTERFACE && !out);
+    assert(!allocated && !open_count);
+    unsigned before = acquisitions;
+    fail_allocate = 1;
+    assert(factory_create(f, 0, &iid_unknown, &out) == E_OUTOFMEMORY && !out);
+    fail_allocate = 0;
+    assert(acquisitions == before && !allocated && !open_count);
+    if (!f->capture) {
+      struct com *d = 0, *b = 0;
+      if (!f->version8)
+        assert(factory_create(f, 0, &iid_ds8, &out) == E_NOINTERFACE && !out);
+      assert(!factory_create(f, 0, f->version8 ? &iid_ds8 : &iid_ds, (void **)&d));
+      uint32_t caps[24] = {96};
+      struct wa_format format = {1, 1, 22050, 44100, 2, 16, 0};
+      struct desc desc = {sizeof(desc), 0x80, 128, 0, &format, {0}};
+      assert(ds_caps(d, caps) == DSERR_UNINITIALIZED);
+      assert(create_buffer(d, &desc, &b, 0) == DSERR_UNINITIALIZED && !b);
+      assert(cooperative(d, 0, 1) == DSERR_UNINITIALIZED);
+      assert(compact(d) == DSERR_UNINITIALIZED);
+      assert(get_speaker(d, caps) == DSERR_UNINITIALIZED);
+      assert(set_speaker(d, 4) == DSERR_UNINITIALIZED);
+      assert(certify(d, caps) == DSERR_UNINITIALIZED);
+      assert(ds_initialize(d, &unknown_class) == DSERR_NODRIVER);
+      fail_acquire = 1;
+      assert(ds_initialize(d, 0) == DSERR_ALLOCATED);
+      assert(ds_caps(d, caps) == DSERR_UNINITIALIZED);
+      fail_acquire = 0;
+      assert(!ds_initialize(d, 0));
+      assert(ds_initialize(d, 0) == DSERR_ALREADYINITIALIZED);
+      assert(!ds_caps(d, caps));
+      assert(!create_buffer(d, &desc, &b, 0));
+      assert(!play(b, 0, 0, 1));
+      assert(release(d) == 1); /* buffer keeps the device/server alive */
+      factory_release(f);
+      factory_lock(f, 0);
+      assert(DllCanUnloadNow() == 1);
+      assert(!release(b)); /* active playback release unregisters its source */
+      assert(!engine.source_count);
+    } else {
+      struct dc_com *d = 0, *b = 0;
+      assert(!factory_create(f, 0, (const void *)&dc_capture, (void **)&d));
+      uint32_t caps[4] = {16};
+      struct wa_format format = {1, 1, 22050, 44100, 2, 16, 0};
+      struct dc_desc desc = {sizeof(desc), 0, 128, 0, &format, 0, 0};
+      assert(dc_caps(d, caps) == DSERR_UNINITIALIZED);
+      assert(dc_create_buffer(d, &desc, (void **)&b, 0) == DSERR_UNINITIALIZED);
+      assert(dc_initialize(d, &unknown_class) == DC_DRIVER);
+      available = 0;
+      assert(dc_initialize(d, 0) == DC_DRIVER && !open_count);
+      available = 1;
+      fail_acquire = 1;
+      assert(dc_initialize(d, 0) == DC_ALLOCATED && !open_count);
+      assert(dc_caps(d, caps) == DSERR_UNINITIALIZED);
+      fail_acquire = 0;
+      assert(!dc_initialize(d, 0));
+      assert(dc_initialize(d, 0) == DSERR_ALREADYINITIALIZED);
+      assert(!dc_create_buffer(d, &desc, (void **)&b, 0));
+      assert(dc_query(b, &dc_capture_buffer8, &out) ==
+             (f->version8 ? 0 : DC_INTERFACE));
+      if (out) dc_release(out);
+      assert(!dc_start(b, 1));
+      assert(dc_release(d) == 1);
+      factory_release(f);
+      factory_lock(f, 0);
+      assert(DllCanUnloadNow() == 1);
+      assert(!dc_release(b)); /* closes native capture even while running */
+      assert(!running && !reserved && !open_count && !dc_active);
+    }
+    assert(!allocated && !DllCanUnloadNow());
+  }
+  assert(!DirectSoundCreate8(0, (struct com **)&out, 0));
+  assert(!release(out));
+  out = (void *)1;
+  assert(DirectSoundCreate(&unknown_class, (struct com **)&out, 0) == DSERR_NODRIVER && !out);
+  assert(!allocated && !DllCanUnloadNow());
+  puts("PASS DirectSound COM four classes, initialization retry, versions, aggregation and unload lifetime");
+}
 int main(void) {
   setvbuf(stdout, 0, _IONBF, 0);
   check_formats();
   lifecycle();
+  com_activation();
   puts("PASS capture PCM oracle, formats, notifications, wrap, COM identity, "
        "ownership, errors and 512-frame bound");
 }

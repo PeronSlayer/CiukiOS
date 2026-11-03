@@ -231,6 +231,21 @@ static int only_twenty(void *unused,uint32_t pid){(void)unused;return pid==20;}
 static void default_deletions(void)
 {
     struct disk d={0};struct wr_server s;start(&s,&d);
+    static const char *const ds_classes[] = {
+        "47D4D946-62E8-11CF-93BC-444553540000",
+        "3901CC3F-84B5-4FA4-BA35-AA8172B8A09B",
+        "B0210780-89CD-11D0-AF08-00A0C925CD16",
+        "E4BCAC13-7F99-4908-9A8E-74E3BF24B6E1"};
+    for (unsigned i=0;i<4;i++) {
+        char path[160];
+        snprintf(path,sizeof(path),"Software\\Classes\\CLSID\\{%s}\\InprocServer32",ds_classes[i]);
+        CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,path,"",0,NULL,0,0));
+        uint32_t cls=r.key;
+        CHECK(!get(&s,cls,"") && r.type==1);
+        static const unsigned char expected[]={'d',0,'s',0,'o',0,'u',0,'n',0,'d',0,'.',0,'d',0,'l',0,'l',0,0,0};
+        CHECK(!memcmp(result+40,expected,sizeof(expected)));
+        CHECK(!rpc(&s,10,W32R_CLOSE,cls,"","",0,NULL,0,0));
+    }
     /* --- sec-user-04: a new machine hive carries the Windows XP all-users
      * values (CSIDL_COMMON_STARTMENU/STARTUP/APPDATA/DOCUMENTS). --- */
     static const char *const common[][2]={{"Common Start Menu","C:\\WINDOWS\\Start Menu"},

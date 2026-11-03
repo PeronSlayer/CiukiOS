@@ -65,6 +65,7 @@ class Audio(unittest.TestCase):
         from scripts.win32 import builtins,census,stubs
         out=ROOT/'build/host/win32/audio/pe'
         manifest=builtins.build(out)
+        self.__class__.pe_store=out
         store=json.loads(manifest.read_text())
         export_sets={d['name']:{name for e in census.inspect((out/d['path']).read_bytes())['exports'] for name in e['names']} for d in store['dlls']}
         self.assertTrue({'CiukiAudioNotify','CiukiCaptureCreate','CiukiCaptureEnumerate'}
@@ -72,6 +73,7 @@ class Audio(unittest.TestCase):
         for dll in ('dsound.dll','winmm.dll'):
             if dll=='dsound.dll':
                 exports=census.inspect((out/dll).read_bytes())['exports']
+                self.assertTrue({'DllGetClassObject','DllCanUnloadNow'} <= export_sets[dll])
                 self.assertEqual(next(e['ordinal'] for e in exports if 'DirectSoundCreate' in e['names']),1)
                 self.assertEqual(next(e['ordinal'] for e in exports if 'DirectSoundCreate8' in e['names']),11)
                 for name,ordinal in {'DirectSoundCaptureCreate':6,'DirectSoundCaptureEnumerateA':7,
@@ -107,3 +109,67 @@ class Audio(unittest.TestCase):
         p=subprocess.run([exe],capture_output=True,text=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
         self.assertEqual(p.returncode,0,p.stdout+p.stderr)
         self.assertIn('PASS MMIO',p.stdout)
+
+    def test_real_pe_com_activation(self):
+        """Production OLE32/registry/DSOUND; H1 has no native audio worker.
+
+        The same probe's successful play/capture branch runs in w32-audio.
+        Skip only unavailable pinned PEs or a demonstrated pre-PE sandbox block.
+        """
+        import shutil,signal,tempfile
+        from scripts.win32 import builtins,census,gdi32
+        from tests.host.win32.adapter import build as adapter
+        from tests.host.win32.wine import test_wine_upper as upper
+        from tests.host.win32.installers import host_services
+        out=ROOT/'build/host/win32/audio/com-pe';out.mkdir(parents=True,exist_ok=True)
+        source=out/'com.c'
+        source.write_text('#include "'+str(ROOT/'src/probes/win32_audio/dsound_com.h')+'"\n'
+                          'extern void W32API ExitProcess(uint32_t);\n'
+                          'void W32API entry(void) { ExitProcess(probe_dsound_com(0)); }\n')
+        obj=out/'com.obj'
+        subprocess.run(['clang',*gdi32.FLAGS,'-I'+str(ROOT/'sdk/win32/include'),
+                        '-c',str(source),'-o',str(obj)],check=True)
+        libraries=[]
+        for dll,names in {'ole32':{'CoInitialize':4,'CoUninitialize':0,'CoCreateInstance':20},
+                          'kernel32':{'LoadLibraryA':4,'GetProcAddress':8,'FreeLibrary':4,'Sleep':4,'ExitProcess':4}}.items():
+            definition=out/(dll+'.def')
+            definition.write_text('LIBRARY '+dll+'.dll\nEXPORTS\n'+''.join(f' {n}@{a}\n' for n,a in names.items()))
+            library=out/(dll+'.lib');libraries.append(str(library))
+            subprocess.run(['llvm-dlltool','-m','i386','-k','-d',str(definition),'-l',str(library)],check=True)
+        image=out/'dsound-com.exe'
+        subprocess.run(['lld-link','/machine:x86','/entry:entry@0','/nodefaultlib','/safeseh:no',
+                        '/timestamp:0','/base:0x400000','/subsystem:console,4.0','/out:'+str(image),str(obj),*libraries],check=True)
+        imports={i['dll'].lower():set(i['symbols']) for i in census.inspect(image.read_bytes())['imports']}
+        self.assertEqual(imports['ole32.dll'],{'CoInitialize','CoUninitialize','CoCreateInstance'})
+        print('PASS real PE COM fixture compilation and OLE32 imports')
+        host=adapter.build(out/'preflight',windows=False)
+        probe=subprocess.run([host,'validate',image],capture_output=True,text=True,timeout=10)
+        (out/'preflight.log').write_text(probe.stdout+probe.stderr)
+        if probe.returncode==-signal.SIGSYS:
+            self.skipTest('i386 baseline adapter killed by SIGSYS before PE execution')
+        if not upper.local_build_matches():
+            self.skipTest('pinned qualified upper PE cache unavailable/stale; lead must run make upper')
+        old_core=upper.CORE
+        try:
+            upper.CORE=getattr(self.__class__,'pe_store',None)
+            if upper.CORE is None:
+                upper.CORE=out/'store';builtins.build(upper.CORE)
+            # Existing installer H1 supplies the production w32srv registry.
+            h1=out/'h1';h1.mkdir(exist_ok=True)
+            here=ROOT/'tests/host/win32/installers'
+            reused=[n for n,row in upper.RECORD['dlls'].items() if row['qualified']]
+            program,_=upper.build_h1(h1,reused,
+                extra_sources=[here/'h1_services.c',here/'h1_game.c'],
+                extra_flags=['-DH1_INSTALLERS','-I'+str(here)])
+            upper.require_h1_sandbox(self,program)
+            library,_,_=host_services.build_bridge(out/'services')
+            with tempfile.TemporaryDirectory(dir=out) as root:
+                service=host_services.Services(root,library,program)
+                try:
+                    target=Path(root)/'C/dsound-com.exe';shutil.copyfile(image,target)
+                    code,output=service.run('C:\\dsound-com.exe')
+                    (out/'trace.log').write_text(output)
+                    self.assertEqual(code,0,output[-12000:])
+                    service.assert_quiescent()
+                finally:service.close()
+        finally:upper.CORE=old_core
