@@ -1710,15 +1710,14 @@ void desk_shell_media_update(struct desktop *d,const struct ciuki_media_state *s
             for (unsigned i=3;i<26;i++) if ((added|removed)&(1u<<i)) {
                 int optical=(added&(1u<<i) ? state->type[i] : d->sh.media.type[i])==CIUKI_MEDIA_OPTICAL;
                 int safe=state->type[i]==CIUKI_MEDIA_SAFE_REMOVED && state->generation[i]==d->sh.media.generation[i];
-                /* fx-endsave: the disc went because the kernel quarantined its
-                 * drive after a device error (MEDIA_CD_STATE fault), not
-                 * because it was ejected. Windows' wording for that state is
-                 * ERROR_GEN_FAILURE, "A device attached to the system is not
-                 * functioning." (FormatMessage, error 31). */
+                int usb_fault=!(added&(1u<<i)) && state->type[i]==CIUKI_MEDIA_USB_QUARANTINED;
+                /* A media loss caused by a quarantined drive is a device
+                 * failure, not a user eject. */
                 int fault=optical && !(added&(1u<<i)) && (d->sh.media_fault&(1u<<i));
-                if (!(added&(1u<<i)) && ((!optical && !safe) || fault)) unsafe=1;
+                if (!(added&(1u<<i)) && ((!optical && !safe) || fault || usb_fault)) unsafe=1;
                 const char *event=added&(1u<<i) ? (optical ? "Disc inserted" : "Media connected") :
-                    fault ? "Drive error. A device attached to the system is not functioning." :
+                    fault ? "CD drive stopped responding" :
+                    usb_fault ? "USB drive stopped responding" :
                     optical ? "Disc ejected" : safe ? "Safe to unplug the USB device" : "Removed without safe removal";
                 int wrote=snprintf(text+n,sizeof(text)-n,"%s%c: %s",n ? "\n" : "",'A'+i,event);
                 if (wrote<0 || (size_t)wrote>=sizeof(text)-n) break;

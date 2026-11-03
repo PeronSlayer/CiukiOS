@@ -1474,6 +1474,12 @@ Retained successful USB removal: absent from removable_mask, same generation.
 
 ```c
 #define CIUKI_MEDIA_SAFE_REMOVED 3u
+```
+
+USB transport quarantined; absent from removable_mask, retained drive letter.
+
+```c
+#define CIUKI_MEDIA_USB_QUARANTINED 4u
 #define MEDIA_GET_STATE 0x4d01u
 #define MEDIA_SAFE_REMOVE 0x4d02u
 #define MEDIA_GET_BLOCKERS 0x4d04u
