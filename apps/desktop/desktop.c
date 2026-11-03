@@ -1737,6 +1737,10 @@ static void media_poll(struct desktop *d)
     /* A failed snapshot closes the watched description. Forget its confirmed
      * readiness support so the timed fallback can open and validate a new one. */
     if (!ok) media_events=-1;
+    /* fx-endsave: a disc that disappears because its drive was quarantined
+     * is a drive error. The CD states are read after the media state in the
+     * same snapshot, so the fault that removed the disc is already visible. */
+    if (ok) d->sh.media_fault=desk_media_fault_mask(cd_states,4);
     /* An unavailable observation never fabricates an eject. */
     if (observed) desk_shell_media_update(d,&state);
     if (ok) { desk_shell_media_labels(d,volumes); desk_autoplay_update(d,volumes); desk_autoplay_cd_update(d,cd_states); }

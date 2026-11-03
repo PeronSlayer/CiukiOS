@@ -1598,7 +1598,14 @@ struct ciuki_media_cd_state {
     uint32_t audio_ready;    /* 1: first track audio: ready for CD audio, never mounted */
     uint32_t mounted;        /* 1: a data session is mounted as a drive letter */
     uint32_t drive;          /* letter index when mounted, else 26 */
-    uint32_t reserved[3];
+    /* fx-endsave (formerly reserved[0..1]): fault is 1 while the drive is
+     * quarantined after a device or transport error (a timed-out or failed
+     * packet stops its ATA channel); the disc is then unreadable but was not
+     * ejected. letter is the drive letter the drive owns from its first
+     * service pass (fx-emptydrive), mounted or not; 26 before it has one. */
+    uint32_t fault;
+    uint32_t letter;
+    uint32_t reserved[1];
 };
 struct ciuki_media_cd_info {
     uint32_t version;

@@ -222,6 +222,11 @@ struct desk_shell {
     uint64_t power_sleep_notice_ns;
     int network_open;
     struct ciuki_media_state media;
+    /* fx-endsave: letters whose CD-ROM drive the kernel quarantined after a
+     * device error (MEDIA_CD_STATE fault/letter), set before the media state
+     * update that removes their disc: that removal is "Drive error", not
+     * "Disc ejected". */
+    uint32_t media_fault;
     char media_labels[26][33];
     struct desk_autoplay autoplay;
     int media_open, want_remove;

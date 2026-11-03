@@ -44,12 +44,15 @@ static int cd_state(struct storage *s, uint32_t address, uint32_t bytes)
     if (!s || !s->ready) return -ENODEV;
     struct ata_device *d = cd_device(s, r.slot);
     uint32_t slot = r.slot; memset(&r, 0, sizeof(r));
-    r.version = CIUKI_MEDIA_CD_VERSION; r.size = sizeof(r); r.slot = slot; r.drive = 26;
+    r.version = CIUKI_MEDIA_CD_VERSION; r.size = sizeof(r); r.slot = slot; r.drive = 26; r.letter = 26;
     if (d) {
         r.present = 1; r.generation = d->block.media_generation;
+        r.fault = d->block.quarantined;   /* fx-endsave: an ATA failure() quarantines the whole channel */
         r.state = d->media == ATAPI_READY ? CIUKI_CD_READY : d->media == ATAPI_NO_MEDIUM ? CIUKI_CD_NO_MEDIUM : CIUKI_CD_NOT_READY;
         r.audio_ready = d->media == ATAPI_READY && d->toc.valid && d->toc.generation == r.generation && d->toc.first_audio;
         vfs_lock(&s->vfs, 0);
+        r.letter = s->optical_bindings[slot].drive >= 3 && s->optical_bindings[slot].drive < 26 ?
+            s->optical_bindings[slot].drive : 26;
         for (unsigned drive = 3; drive < 26; drive++)
             if (s->vfs.ro_volumes[drive] == &s->optical[slot] && s->optical[slot].mounted &&
                 s->optical[slot].mount_generation == r.generation) { r.mounted = 1; r.drive = drive; }

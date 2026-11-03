@@ -899,6 +899,18 @@ static void test_media_cd(void)
     /* Record validation: version, size, slot; unknown operation. */
     CHECK(cd_ctl(&proc, MEDIA_CD_STATE, &st, sizeof(st)) == 0 && st.present && st.state == CIUKI_CD_READY && st.generation == gen);
     CHECK(!st.audio_ready && !st.mounted && st.drive == 26); /* mixed-mode: first track is data */
+    /* fx-endsave: a healthy drive reports no fault; its letter is the one the
+     * binding owns (none before the first service pass). */
+    CHECK(!st.fault && st.letter == 26 && !st.reserved[0]);
+    optical_store.optical_bindings[1].drive = 3;
+    CHECK(cd_ctl(&proc, MEDIA_CD_STATE, &st, sizeof(st)) == 0 && !st.fault && st.letter == 3);
+    /* A quarantined drive (an ATA failure() stopped its channel) says so:
+     * the desktop names "Drive error", not "Disc ejected". */
+    d->block.quarantined = true;
+    st = (struct ciuki_media_cd_state){ .version = 1, .size = sizeof(st), .slot = 1 };
+    CHECK(cd_ctl(&proc, MEDIA_CD_STATE, &st, sizeof(st)) == 0 && st.present && st.fault == 1 && st.letter == 3);
+    d->block.quarantined = false; optical_store.optical_bindings[1].drive = 0;
+    st = (struct ciuki_media_cd_state){ .version = 1, .size = sizeof(st), .slot = 1 };
     st = (struct ciuki_media_cd_state){ .version = 2, .size = sizeof(st), .slot = 1 };
     CHECK(cd_ctl(&proc, MEDIA_CD_STATE, &st, sizeof(st)) == -EOPNOTSUPP);
     st = (struct ciuki_media_cd_state){ .version = 1, .size = sizeof(st) - 4, .slot = 1 };
@@ -906,7 +918,7 @@ static void test_media_cd(void)
     st = (struct ciuki_media_cd_state){ .version = 1, .size = sizeof(st), .slot = STORAGE_DISKS };
     CHECK(cd_ctl(&proc, MEDIA_CD_STATE, &st, sizeof(st)) == -EINVAL);
     st = (struct ciuki_media_cd_state){ .version = 1, .size = sizeof(st), .slot = 0 };
-    CHECK(cd_ctl(&proc, MEDIA_CD_STATE, &st, sizeof(st)) == 0 && !st.present && st.drive == 26);
+    CHECK(cd_ctl(&proc, MEDIA_CD_STATE, &st, sizeof(st)) == 0 && !st.present && st.drive == 26 && st.letter == 26 && !st.fault);
     CHECK(media_cd_devctl(&proc, &optical_store, 0x4d1fu, CD_USER_BASE, 4) == -ENOTTY);
     struct ciuki_media_cd_info in = { .version = 1, .size = sizeof(in), .slot = 0 };
     CHECK(cd_ctl(&proc, MEDIA_CD_INFO, &in, sizeof(in)) == -ENODEV);

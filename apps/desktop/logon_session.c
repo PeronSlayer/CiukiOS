@@ -33,6 +33,10 @@
 #include <time.h>
 #include <unistd.h>
 
+/* fx-endsave: master_storage.c (the desktop's settings-worker libreg
+ * instance); weak only for harnesses that link this file without it. */
+extern int personal_root_repair(const char *settings) __attribute__((weak));
+
 #define CALL_MS 1500u
 #define W32_EXIT_MS 10000u
 
@@ -116,6 +120,14 @@ void desk_logon_profile(struct desktop *d)
     char dir[USERS_PATH]; snprintf(dir,sizeof(dir),"%s",p->settings);
     char *slash=strrchr(dir,'/');
     if (slash) { *slash=0; (void)mkdir(dir,0700); (void)copy_path(p->temporary,sizeof(p->temporary),dir,"/desktop.new"); }
+    /* fx-endsave: a profile saved by the sec-user-05 layout has desktop.cfg as
+     * a directory holding the personal Desktop root; give the settings file
+     * its name back before the settings reader, the mixer restore and the
+     * settings writer use it (master_storage.c personal_root_repair). */
+    if (p->settings[0] && personal_root_repair) {
+        int repaired=personal_root_repair(p->settings);
+        if (repaired) fprintf(stderr,"[desktop] profile settings repair path=%s result=%d\n",p->settings,repaired<0 ? -errno : 0);
+    }
     /* fx-hlis5: the session's TEMP (profile.h profile_temp_ready_at). */
     const char *temp_root=profile_root_path();
     if (temp_root && profile_temp_ready_at(temp_root,profile_temp()))

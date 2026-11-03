@@ -21,6 +21,15 @@ static inline struct du_rect desk_media_dialog_body(int width,int height)
     int w=width-8; if (w>300) w=300;
     return (struct du_rect){0,0,w-78,height-8-DESK_FRAME_TITLE-70};
 }
+/* fx-endsave: the letters whose CD-ROM drive is quarantined after a device
+ * error (MEDIA_CD_STATE fault, letter owned from boot). */
+static inline uint32_t desk_media_fault_mask(const struct ciuki_media_cd_state *s,unsigned n)
+{
+    uint32_t mask=0;
+    for (unsigned i=0;i<n;i++)
+        if (s[i].present && s[i].fault && s[i].letter>=3 && s[i].letter<26) mask|=1u<<s[i].letter;
+    return mask;
+}
 static inline int desk_media_text_fits(const char *text,struct du_rect body)
 {
     int pitch=desk_font_line(desk_theme->font_ui)+1;

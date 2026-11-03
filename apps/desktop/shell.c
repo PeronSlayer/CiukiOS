@@ -49,6 +49,14 @@ static void shell_notice_append(char *line, size_t *n, size_t cap, const char *t
     }
     line[*n] = 0;
 }
+/* fx-endsave: the record's own delimiters are copied verbatim. They went
+ * through the escaping above, so every record read title="...' text='...'
+ * (beta-img13 trial) and no pattern anchored on title="X" text= matched. */
+static void shell_notice_raw(char *line, size_t *n, size_t cap, const char *text)
+{
+    for (; *text && *n + 1 < cap; text++) line[(*n)++] = *text;
+    line[*n] = 0;
+}
 static void shell_notice_record(const char *kind, int icon, const char *title, const char *text)
 {
     static const char *const icons[] = { "none", "info", "warning", "error", "question" };
@@ -58,9 +66,9 @@ static void shell_notice_record(const char *kind, int icon, const char *title, c
     if (head < 0 || (size_t)head >= sizeof(line)) return;
     n = (size_t)head;
     shell_notice_append(line, &n, sizeof(line), title, 48);
-    shell_notice_append(line, &n, sizeof(line), "\" text=\"", 8);
-    shell_notice_append(line, &n, sizeof(line) - 1, text, sizeof(line));
-    shell_notice_append(line, &n, sizeof(line), "\"", 1);
+    shell_notice_raw(line, &n, sizeof(line), "\" text=\"");
+    shell_notice_append(line, &n, sizeof(line) - 1, text, sizeof(line));   /* one byte kept for the closing quote */
+    shell_notice_raw(line, &n, sizeof(line), "\"");
     desk_diag_record(line, (int)n);
 }
 
@@ -1702,8 +1710,15 @@ void desk_shell_media_update(struct desktop *d,const struct ciuki_media_state *s
             for (unsigned i=3;i<26;i++) if ((added|removed)&(1u<<i)) {
                 int optical=(added&(1u<<i) ? state->type[i] : d->sh.media.type[i])==CIUKI_MEDIA_OPTICAL;
                 int safe=state->type[i]==CIUKI_MEDIA_SAFE_REMOVED && state->generation[i]==d->sh.media.generation[i];
-                if (!(added&(1u<<i)) && !optical && !safe) unsafe=1;
+                /* fx-endsave: the disc went because the kernel quarantined its
+                 * drive after a device error (MEDIA_CD_STATE fault), not
+                 * because it was ejected. Windows' wording for that state is
+                 * ERROR_GEN_FAILURE, "A device attached to the system is not
+                 * functioning." (FormatMessage, error 31). */
+                int fault=optical && !(added&(1u<<i)) && (d->sh.media_fault&(1u<<i));
+                if (!(added&(1u<<i)) && ((!optical && !safe) || fault)) unsafe=1;
                 const char *event=added&(1u<<i) ? (optical ? "Disc inserted" : "Media connected") :
+                    fault ? "Drive error. A device attached to the system is not functioning." :
                     optical ? "Disc ejected" : safe ? "Safe to unplug the USB device" : "Removed without safe removal";
                 int wrote=snprintf(text+n,sizeof(text)-n,"%s%c: %s",n ? "\n" : "",'A'+i,event);
                 if (wrote<0 || (size_t)wrote>=sizeof(text)-n) break;

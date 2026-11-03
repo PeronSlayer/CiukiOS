@@ -516,11 +516,11 @@ int ciuki_devctl(int fd,uint32_t op,void *record,uint32_t size)
             assert(size==sizeof(*cd) && cd->version==CIUKI_MEDIA_CD_VERSION &&
                    cd->size==sizeof(*cd) && cd->slot<4);
             assert(!cd->present && !cd->state && !cd->generation && !cd->audio_ready &&
-                   !cd->mounted && !cd->drive && !cd->reserved[0] && !cd->reserved[1] && !cd->reserved[2]);
+                   !cd->mounted && !cd->drive && !cd->fault && !cd->letter && !cd->reserved[0]);
             if (media_cd_fixture[cd->slot].version) { *cd=media_cd_fixture[cd->slot]; return 0; }
             /* By default no ATAPI drive is bound to any optical slot. */
             cd->state=CIUKI_CD_NO_MEDIUM;
-            cd->drive=26;
+            cd->drive=26; cd->letter=26;
             return 0;
         }
         if (op==MEDIA_GET_BLOCKERS) {

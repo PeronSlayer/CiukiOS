@@ -352,6 +352,23 @@ int reg_load(struct reg_root *r)
     if (!t) return -1;
     reg_tree_free(r->tree); r->tree = t; return 0;
 }
+/* fx-endsave: CIUKI_PROFILE_SETTINGS names the session's desktop.cfg FILE
+ * (src/kernel/proc/spawn.c: <profile>/Settings/desktop.cfg, read and replaced
+ * by the desktop's settings writer). The personal Desktop root lives beside
+ * it, <profile>/Settings/Desktop.reg; using the file name itself as the
+ * root's directory made "desktop.cfg" a directory and every later save of
+ * the settings file failed with EISDIR (beta-img13 trial, "Settings not
+ * saved: Is a directory (21)" at log-off). out receives the directory that
+ * holds an absolute settings file name. 0, or -1 with errno. */
+static __attribute__((unused)) int reg_settings_directory(const char *settings, char *out, size_t cap)
+{
+    if (!settings || settings[0] != '/' || strstr(settings, "/..")) return reg_fail(EACCES);
+    const char *slash = strrchr(settings, '/');
+    size_t n = (size_t)(slash - settings);
+    if (!slash[1] || !n) return reg_fail(EINVAL);
+    if (n >= cap) return reg_fail(ENAMETOOLONG);
+    memcpy(out, settings, n); out[n] = 0; return 0;
+}
 struct reg_root *reg_open_root_at(const char *name, const char *directory)
 {
     static const char *const names[] = {"System", "Desktop", "Programs", "Users", "Hardware"};
@@ -359,9 +376,12 @@ struct reg_root *reg_open_root_at(const char *name, const char *directory)
     for (unsigned i = 0; i < 5; i++) if (reg_name_equal(names[i], name)) canonical = names[i];
     if (!canonical || !directory || *directory != '/') { reg_fail(EINVAL); return NULL; }
 #if defined(__CIUKIOS__) && !defined(__linux__)
+    char personal[256];
     if(!strcmp(canonical,"Desktop")&&!strcmp(directory,REG_DIRECTORY)){
-        directory=getenv("CIUKI_PROFILE_SETTINGS");
-        if(!directory||strncmp(directory,"/Windows/Profiles/",18)){reg_fail(EACCES);return NULL;}
+        const char *settings=getenv("CIUKI_PROFILE_SETTINGS");
+        if(!settings||strncmp(settings,"/Windows/Profiles/",18)){reg_fail(EACCES);return NULL;}
+        if(reg_settings_directory(settings,personal,sizeof(personal)))return NULL;
+        directory=personal;
     }
 #endif
     struct reg_root *r = calloc(1, sizeof(*r)); if (!r) return NULL;
