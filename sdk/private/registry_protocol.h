@@ -11,6 +11,13 @@ enum { RB_NATIVE_READ=1, RB_NATIVE_PAGE, RB_NATIVE_BEGIN, RB_NATIVE_PART,
        RB_NATIVE_COMMIT, RB_NATIVE_ABORT, RB_MACHINE_ID, RB_WIN32=16, RB_WIN32_BEGIN,
        RB_WIN32_PART, RB_WIN32_COMMIT, RB_WIN32_READ };
 enum { RB_SYSTEM=1, RB_PROGRAMS, RB_USERS };
+/* RB_WIN32 takes one complete request (<=RB_BODY_MAX) and dispatches once.
+ * A reply that fits is returned directly (>=sizeof(w32r_reply), 40 bytes).
+ * Otherwise return the existing 32-byte COMMIT descriptor: version=1,
+ * total length at +12, all other words zero. Fetch the retained reply with
+ * RB_WIN32_READ, without resending the request. A pending upload/reply
+ * refuses another operation with EBUSY; the final READ or disconnect frees
+ * it. Clients must close on transport failure, never replay a mutation. */
 /* sec-sysvc2: Registry Checker in the SYSTEM broker (apps/registry/checker.c,
  * apps/sysrecovery/regcheck.c). Requests: 32-byte header (u32 version=1, the
  * rest zero) and a tail: BACKUP char comment[40], RESTORE char name[16].

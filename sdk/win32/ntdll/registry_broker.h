@@ -3,6 +3,17 @@
 #include "../../private/registry_protocol.h"
 static uint32_t registry_fd=UINT32_MAX,registry_generation,registry_peer;
 static uint64_t registry_serial;
+/* Logical RPCs, excluding CSC1 message fragmentation and RB_MACHINE_ID.
+ * FastPebLock serializes the counters with each complete registry call. */
+static uint32_t registry_calls,registry_rpcs;
+static void broker_stats(void)
+{
+    if(++registry_calls!=256)return;
+    char text[32]="calls=256,rpcs=",digits[10];unsigned n=0,at=15;uint32_t value=registry_rpcs;
+    do{digits[n++]=(char)('0'+value%10);value/=10;}while(value);
+    while(n)text[at++]=digits[--n];text[at]=0;
+    w32_diag("registry-rpc","ntdll.dll",text);registry_calls=registry_rpcs=0;
+}
 static uint32_t br32(const void *v){const uint8_t *p=v;return p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}
 static uint64_t br64(const void *v){const uint8_t *p=v;return br32(p)|(uint64_t)br32(p+4)<<32;}
 static void bw32(void *v,uint32_t n){uint8_t *p=v;for(unsigned i=0;i<4;i++)p[i]=(uint8_t)(n>>(i*8));}
@@ -28,6 +39,7 @@ static uint32_t broker_rpc(unsigned op,const void *in,uint32_t n,void *out,uint3
         registry_fd=(uint32_t)r.endpoint_fd;registry_generation=r.endpoint_generation;registry_peer=r.peer_pid;registry_serial=0;
     }
     uint64_t id=++registry_serial;if(!id){broker_close();return 1062;}
+    if(op>=RB_WIN32&&op<=RB_WIN32_READ)registry_rpcs++;
     uint32_t at=0;
     do{
         struct ciuki_message m;w32_fill(&m,0,sizeof(m));uint8_t *h=m.data;uint32_t take=n-at;if(take>192)take=192;
@@ -61,18 +73,33 @@ static uint32_t broker_exchange(const void *in,uint32_t n,void *out,uint32_t cap
 {
     void *heap=NtCurrentTeb()->ProcessEnvironmentBlock->ProcessHeap;
     uint8_t *body=RtlAllocateHeap(heap,0,RB_BODY_MAX);if(!body)return 8;uint8_t reply[32];uint32_t bytes=0;
-    broker_header(body,0,n);uint32_t e=broker_rpc(RB_WIN32_BEGIN,body,32,reply,32,&bytes);
-    for(uint32_t at=0;!e&&at<n;){uint32_t take=n-at;if(take>RB_PAGE)take=RB_PAGE;
-        broker_header(body,at,n);w32_copy(body+32,(const uint8_t *)in+at,take);
-        e=broker_rpc(RB_WIN32_PART,body,32+take,reply,32,&bytes);at+=take;
+    uint32_t e=0;
+    if(n<=RB_BODY_MAX){
+        e=broker_rpc(RB_WIN32,in,n,body,RB_BODY_MAX,&bytes);
+        if(e)goto done; /* An executed mutation must never be replayed. */
+        if(bytes!=32){
+            if(bytes<sizeof(struct w32r_reply)||bytes>cap){e=13;goto done;}
+            w32_copy(out,body,bytes);*used=bytes;goto done;
+        }
+        w32_copy(reply,body,32);
+        if(br32(reply+12)<=RB_BODY_MAX){e=13;goto done;}
+    }else{
+        broker_header(body,0,n);e=broker_rpc(RB_WIN32_BEGIN,body,32,reply,32,&bytes);
+        for(uint32_t at=0;!e&&at<n;){uint32_t take=n-at;if(take>RB_PAGE)take=RB_PAGE;
+            broker_header(body,at,n);w32_copy(body+32,(const uint8_t *)in+at,take);
+            e=broker_rpc(RB_WIN32_PART,body,32+take,reply,32,&bytes);at+=take;
+        }
+        if(!e){broker_header(body,0,n);e=broker_rpc(RB_WIN32_COMMIT,body,32,reply,32,&bytes);}
     }
-    if(!e){broker_header(body,0,n);e=broker_rpc(RB_WIN32_COMMIT,body,32,reply,32,&bytes);}
     uint32_t total=!e&&bytes==32?br32(reply+12):0;
-    if(!e&&(bytes!=32||br32(reply)!=1||total<sizeof(struct w32r_reply)||total>cap))e=13;
+    if(!e&&(bytes!=32||br32(reply)!=1||br32(reply+4)||br32(reply+8)||br64(reply+16)||br64(reply+24)||
+            total<sizeof(struct w32r_reply)||total>W32R_MAX||total>cap))e=13;
     for(uint32_t at=0;!e&&at<total;){uint32_t take=total-at;if(take>RB_PAGE)take=RB_PAGE;
         broker_header(reply,at,total);e=broker_rpc(RB_WIN32_READ,reply,32,body,RB_BODY_MAX,&bytes);
-        if(!e&&(bytes!=32+take||br32(body)!=1||br32(body+8)!=at||br32(body+12)!=total))e=13;
+        if(!e&&(bytes!=32+take||br32(body)!=1||br32(body+4)||br32(body+8)!=at||br32(body+12)!=total||br64(body+16)||br64(body+24)))e=13;
         if(!e)w32_copy((uint8_t *)out+at,body+32,take);at+=take;
     }
-    if(e)broker_close();else *used=total;RtlFreeHeap(heap,0,body);return e;
+    if(!e)*used=total;
+done:
+    if(e)broker_close();RtlFreeHeap(heap,0,body);broker_stats();return e;
 }

@@ -220,7 +220,22 @@ static int win32_dispatch(struct rb_broker *b,struct rb_link *l,const struct rb_
 static int win32_stream(struct rb_broker *b,struct rb_link *l,const struct rb_identity *c,unsigned op,
                         const uint8_t *p,size_t n,uint8_t *out,size_t cap,size_t *used)
 {
-    if(op==RB_WIN32)return n>RB_BODY_MAX?-EINVAL:win32_dispatch(b,l,c,p,n,out,cap,used);
+    if(op==RB_WIN32){
+        if(n>RB_BODY_MAX||cap<32)return -EINVAL;
+        if(l->stage||l->reply)return -EBUSY;
+        /* Reserve the complete reply before dispatch: even a mutation whose
+         * reply cannot fit must execute once, never be retried to page it. */
+        l->reply=malloc(W32R_MAX);if(!l->reply)return -ENOMEM;
+        size_t bytes=0;int e=win32_dispatch(b,l,c,p,n,l->reply,W32R_MAX,&bytes);
+        if(e){free(l->reply);l->reply=NULL;return e;}
+        if(bytes<=RB_BODY_MAX&&bytes<=cap){
+            memcpy(out,l->reply,bytes);*used=bytes;free(l->reply);l->reply=NULL;
+        }else{
+            l->reply_bytes=(uint32_t)bytes;memset(out,0,32);rb_put32(out,1);
+            rb_put32(out+12,(uint32_t)bytes);*used=32;
+        }
+        return 0;
+    }
     if(n<32||n>RB_BODY_MAX||rb_get32(p)!=1||rb_get32(p+4)||rb_get64(p+16)||rb_get64(p+24))return -EINVAL;
     uint32_t at=rb_get32(p+8),total=rb_get32(p+12);
     if(op==RB_WIN32_BEGIN){
@@ -264,6 +279,6 @@ int rb_exchange(struct rb_broker *b,unsigned slot,unsigned op,const void *p,size
         if((op==RB_CHECKER_BACKUP||op==RB_CHECKER_DAILY)&&b->win32&&wr_flush(b->win32))e=-EIO;
         if(!e)e=b->checker&&rb_checker_exchange?rb_checker_exchange(b->checker,&c,op,p,n,out,cap,used):-EOPNOTSUPP;
     }else if(!e)e=op>=RB_WIN32?win32_stream(b,l,&c,op,p,n,out,cap,used):native(b,l,&c,op,p,n,out,cap,used);
-    if(e){*used=0;if(e==-ESRCH||e==-EACCES)discard(l);}
+    if(e){*used=0;if(e==-ESRCH||e==-EACCES){discard(l);free(l->reply);l->reply=NULL;l->reply_bytes=0;}}
     b->active_link=-1;b->busy=0;return e;
 }
