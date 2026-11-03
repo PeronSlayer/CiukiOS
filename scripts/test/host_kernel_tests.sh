@@ -43,6 +43,7 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sa
 python3 -B -m unittest discover -s "$root/tests/host" -p test_sysrecovery.py
 python3 -B -m unittest discover -s "$root/tests/host/reliability" -p 'test_*.py'
 python3 -B "$root/tests/host/test_display_driver_model.py"
+python3 -B "$root/tests/host/test_accellost.py"
 python3 -B "$root/tests/host/test_radeon2d.py"
 python3 -B "$root/tests/host/test_radeon3d.py"
 python3 -B "$root/tests/host/test_nv2d.py"

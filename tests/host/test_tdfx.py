@@ -44,7 +44,7 @@ class TdfxTests(unittest.TestCase):
                      'marker_read', 'marker_commit', 'marker_short', 'marker_close',
                      'marker_clear', 'safe_mode', 'accel_off', 'bad_vram', 'bad_sli',
                      'bad_layout', 'bad_pixels', 'unsafe_start', 'claim_fail',
-                     'map_fail', 'activate_fail', 'stop_fault', 'diagnostic'):
+                     'map_fail', 'activate_fail', 'stop_fault', 'diagnostic', 'accellost', 'accellost_busy'):
             with self.subTest(name=name):
                 self.scenario(name)
 

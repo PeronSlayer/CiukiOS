@@ -1,5 +1,6 @@
 /* Independent SiS MMIO interpreter plus production registry/resource glue.
  * SPDX-License-Identifier: GPL-2.0-only */
+#include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,7 +13,8 @@
 const struct render3d_backend *sis3d_backend(void) { return 0; }
 void sis3d_bind_vfs(struct vfs *v) { (void)v; }
 void sis3d_boot_diagnostic(struct sis_engine *s,const struct fb_device *fb) { (void)s; (void)fb; }
-int sis3d_owner_stop(struct sis_engine *s) { (void)s; return 0; }
+static bool charged3d;
+int sis3d_owner_stop(struct sis_engine *s) { if (charged3d) assert(s->cpu_safe && !s->cursor_enabled); return 0; }
 const struct display_driver s3savage_driver={0};
 struct ciuki_boot_info g_boot;
 volatile uint64_t g_ticks;
@@ -224,7 +226,7 @@ static void setup(enum sis_generation generation,unsigned bpp)
         .bar={0xe0000008,0xd0000000,0x1001}};
     g_boot.display.vram_bytes=16*1024*1024;
     model.seq[6]=bpp==16 ? 0x08 : 0x10; model.seq[0x20]=0x81;
-    authorized=marker_owned=blocked=false;
+    authorized=marker_owned=blocked=false; charged3d=false; recoveries=0;
     reg_claim=port_claim=scratch_claim=-1;
     registers=0; reg_window=cursor_window=0; cursor_mapping=cursor_bytes;
     presenter=probes=claims=maps=revokes=yields=0; claim_failure=mapping_failure=false;
@@ -430,13 +432,42 @@ static void failures_and_probe(void)
     setup(SIS_315,32); CHECK(!attempt_begin(&volume_fs)); model.reject_queue=true;
     CHECK(!start_with_io(&display,&fake_io) && engine.quarantined && !model.fires);
 }
+static void charged_loss(void)
+{
+    setup(SIS_300,32); const struct accel_ops *a=activate(); charged3d=true;
+    /* The backend can owe a hide until the presenter is acquired. */
+    engine.quarantined=true; engine.active=false; engine.cpu_safe=false; engine.reason="render3d_fault";
+    model.regs[0x8500/4]|=0x40000000u;
+    record(); CHECK(resources[reg_claim].state==RS_ACTIVE && resources[port_claim].state==RS_ACTIVE);
+    presenter=1;
+    CHECK(!a->cursor_off(&engine) && !(model.regs[0x8500/4]&0x40000000u));
+    CHECK(!runtime_stop(&engine) && !registers && revokes==2); presenter=0;
+    const char *why=0;
+    CHECK(recoverable("mode_change",&why) && !recover(&why));
+    resources[0].generation=++display.generation;
+    CHECK(!attempt_begin(&volume_fs) && map_resources());
+    CHECK(start_with_io(&display,&fake_io)==&ops && !attempt_end(&volume_fs));
+    CHECK(sis_capabilities(&engine)==3); presenter=1;
+    struct accel_cursor c={0};
+    CHECK(!sis_cursor_set(&engine,&c) && !sis_cursor_move(&engine,2,2) && !sis_cursor_show(&engine,true));
+    CHECK(engine.cursor_enabled && !runtime_stop(&engine)); presenter=0;
+    setup(SIS_300,32); a=activate(); charged3d=true;
+    engine.quarantined=true; engine.active=false; engine.cpu_safe=false; engine.reason="render3d_fault";
+    model.regs[0x8500/4]|=0x40000000u; model.busy=true; presenter=1;
+    CHECK(runtime_stop(&engine)==-ETIMEDOUT && !engine.cpu_safe && registers && !revokes);
+    CHECK(!(model.regs[0x8500/4]&0x40000000u) && !sis_capabilities(&engine));
+    CHECK(fallback()==&ops && !engine.cpu_safe);
+    CHECK(!recoverable("mode_change",&why)); model.busy=false;
+    CHECK(!runtime_stop(&engine)); presenter=0;
+    puts("PASS SiS charged loss: access leases kept, idle stop, cursor off, production reactivation; busy stop guarded");
+}
 int main(void)
 {
     CHECK(sis300_driver.render3d->status==R3D_UNQUALIFIED && sis300_driver.render3d->backend);
     CHECK(sis315_driver.render3d->status==R3D_SOFTWARE_ONLY && !sis315_driver.render3d->backend);
     for (unsigned gen=0;gen<2;gen++) for (unsigned bpp=16;bpp<=32;bpp+=16) { commands(gen,bpp); cursors(gen,bpp); }
     for (unsigned gen=0;gen<2;gen++) lifecycle_and_identity(gen);
-    failures_and_probe();
+    failures_and_probe(); charged_loss();
     printf("SiS 300 / 315 / 330: %u checks, %u failures (register sequences, pixels, ownership, markers, cursor, quarantine)\n",checks,failures);
     return failures ? 1 : 0;
 }

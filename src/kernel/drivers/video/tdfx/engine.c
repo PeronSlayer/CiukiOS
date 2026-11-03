@@ -83,7 +83,7 @@ static int fault(struct tdfx_engine *e, const char *reason, int error)
     e->reason=reason; e->fallbacks++;
     return error;
 }
-/* Every write reserves FIFO capacity first. The donor's low five STATUS
+/* Drawing writes reserve FIFO capacity first. The donor's low five STATUS
  * bits count empty slots. Never write a full FIFO (PCI stall risk), even
  * during recovery. Both the elapsed clock and frozen-clock cap apply.
  * No file I/O, logging, reset, or bus-master enable occurs in these waits. */
@@ -120,13 +120,22 @@ static int hide(struct tdfx_engine *e)
     uint32_t cfg=e->io.read(e->io.ctx,VIDEO_PROC_CONFIG);
     if (cfg==UINT32_MAX) return fault(e,"cursor_unavailable",-EIO);
     if (cfg&CURSOR_ENABLE) {
-        int err=wait_status(e,1,false); if (err) return err;
-        wr(e,VIDEO_PROC_CONFIG,cfg&~CURSOR_ENABLE);
+        /* VIDPROCCFG is an I/O control register, outside the drawing FIFO.
+         * Linux v6.12 tdfxfb_cursor writes its enable directly. A full or
+         * wedged FIFO must not prevent disabling a frozen sprite. */
+        e->touched=true;
+        e->io.write(e->io.ctx,VIDEO_PROC_CONFIG,cfg&~CURSOR_ENABLE);
     }
     cfg=e->io.read(e->io.ctx,VIDEO_PROC_CONFIG);
     if (cfg==UINT32_MAX || (cfg&CURSOR_ENABLE)) return fault(e,"cursor_disable_failed",-EIO);
     e->hidden=true;
     return 0;
+}
+static int cursor_off(void *ctx)
+{
+    struct tdfx_engine *e=ctx;
+    e->wanted=false;
+    return e->io.read ? hide(e) : e->cpu_safe ? 0 : -EIO;
 }
 static int sync_engine(void *ctx)
 {
@@ -361,7 +370,7 @@ int tdfx_engine_start(struct tdfx_engine *e,const struct tdfx_io *io,
     e->ops=(struct accel_ops){.ctx=e,.sync=sync_engine,.copy_rect=copy,.fill_rect=fill,
         .cursor_set=cursor_set,.cursor_move=cursor_move,.cursor_show=cursor_show,
         .stop=stop,.capabilities=caps,.cpu_ready=cpu_ready,.set_pause=set_pause,
-        .command_bits=command_bits,.command_features=command_features,.stretch_rect=stretch};
+        .command_bits=command_bits,.command_features=command_features,.stretch_rect=stretch,.cursor_off=cursor_off};
     uint32_t cfg=io->read(io->ctx,VIDEO_PROC_CONFIG);
     uint32_t misc=io->read(io->ctx,MISC_INIT1);
     uint32_t expected=1u|128u|(1u<<10)|((f->bpp/8u-1u)<<18);

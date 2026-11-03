@@ -90,7 +90,7 @@ static void setup(bool extended)
 {
     fake_setup(32,extended); fake.engine=&engine;
     memset(&engine,0,sizeof(engine)); engine.cpu_safe=true; engine.reason="pending";
-    claims[0]=claims[1]=-1; authorized=marker_owned=blocked=logged=logged_quarantine=false;
+    recoveries=0; claims[0]=claims[1]=-1; authorized=marker_owned=blocked=logged=logged_quarantine=false;
     ports=(struct vmsvga_ports){0}; fifo_window=0; fifo_capacity=fifo_bytes=0;
     claim_count=claim_failure=disk_failure=disk_step=commits=marker_size=probes=0;
     stale=probe_unsafe=readonly_marker=false;
@@ -176,11 +176,37 @@ static void failures(void)
     CHECK(attempt_end(&fs) && engine.quarantined && blocked && engine.cpu_safe && !fallback());
     CHECK(!engine.ops.stop(&engine));
 }
+static void charged_loss(void)
+{
+    setup(false); const struct accel_ops *a=activate();
+    vmsvga_engine_quarantine(&engine,"render3d_fault"); fake.regs[SVGA_REG_CURSOR_ON]=1;
+    CHECK(!a->cursor_off(&engine) && !fake.regs[SVGA_REG_CURSOR_ON]);
+    CHECK(!a->stop(&engine) && !ports.fifo);
+    const char *why=0;
+    CHECK(recoverable("mode_change",&why) && !recover(&why));
+    resources[0].generation=++fake.fb.generation;
+    CHECK(!attempt_begin(&fs)); a=start(&fake.fb,0);
+    CHECK(a && !attempt_end(&fs) && a->capabilities(&engine)==3);
+    struct accel_cursor c={0};
+    CHECK(!a->cursor_set(&engine,&c) && !a->cursor_move(&engine,2,2) && !a->cursor_show(&engine,true));
+    CHECK(engine.cursor_visible && !a->stop(&engine));
+    setup(false); a=activate();
+    vmsvga_engine_quarantine(&engine,"render3d_fault");
+    /* A queued writer, with the host no longer advancing its FIFO. */
+    engine.cpu_safe=false; engine.pending=true; fake.wedge=true; fake.regs[SVGA_REG_CURSOR_ON]=1;
+    fake.configured=true; fake.regs[SVGA_REG_CONFIG_DONE]=1;
+    CHECK(a->stop(&engine)==-ETIMEDOUT && !engine.cpu_safe && ports.fifo);
+    CHECK(!fake.regs[SVGA_REG_CURSOR_ON] && !a->capabilities(&engine));
+    CHECK(fallback()==&engine.ops && !engine.cpu_safe);
+    CHECK(!recoverable("mode_change",&why)); fake.wedge=false;
+    CHECK(!a->stop(&engine));
+    puts("PASS VMware charged loss: idle stop, cursor off, production reactivation; busy stop guarded");
+}
 int main(void)
 {
     CHECK(vmwaresvga_driver.render3d->status==R3D_UNQUALIFIED && vmwaresvga_driver.render3d->backend==vmsvga3d_backend);
     CHECK(!strcmp(vmwaresvga_driver.attempt_files[1],"C:/system/settings/accel-3d-vmwaresvga-15ad-%04x.cfg"));
-    lifecycle(); refusal(); failures();
+    lifecycle(); refusal(); failures(); charged_loss();
     CHECK(stops3d); /* every runtime stop first stops the 3D owner */
     puts("vmwaresvga registry/lifecycle: PASS (identity, claims, markers, activation, quarantine)"); return 0;
 }

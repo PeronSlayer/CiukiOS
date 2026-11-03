@@ -18,6 +18,9 @@ static bool own_marker, legacy_marker, bad_commit, bad_close, short_write, bad_c
 static bool refuse_mmio, refuse_cursor;
 static bool bad_mapping, bad_activation;
 static bool probing;
+static bool charged3d;
+int matrox3d_owner_stop(struct matrox_engine *s)
+{ if (charged3d) assert(s->cpu_safe && s->cursor_hidden); return 0; }
 unsigned pci_count(void) { return gpu_count; }
 const struct pci_func *pci_get(unsigned n) { return n<gpu_count ? &gpu[n] : 0; }
 const struct resource *registry_get(unsigned n) { return n<ARRAY_SIZE(resources) ? &resources[n] : 0; }
@@ -96,7 +99,7 @@ static void boot(void)
     memset(&volume,0,sizeof(volume)); memset(&disk,0,sizeof(disk));
     memset(&runtime_ops,0,sizeof(runtime_ops));
     bound=0; owner=0; registers=0; register_window=cursor_window=0;
-    reg_claim=cursor_claim=-1; blocked=armed=false; reason="pending";
+    reg_claim=cursor_claim=-1; blocked=armed=false; charged3d=false; recoveries=0; reason="pending";
     memset(native_count,0,sizeof(native_count)); memset(software_count,0,sizeof(software_count));
     claims=maps=revokes=commits=closes=destroys=file_writes=0; g_ticks=0;
     own_marker=legacy_marker=bad_commit=bad_close=short_write=bad_clear=refuse_probe=false;
@@ -201,4 +204,24 @@ static void marker_paths(void)
     quarantine("marker_clear_failed"); assert(!runtime_stop(&engine));
     puts("Matrox durable marker: retained legacy/own, read-only, short write, commit/close/clear failures and no I/O under presenter PASS");
 }
-int main(void) { pci_paths(); lifecycle(); marker_paths(); return 0; }
+static void charged_loss(void)
+{
+    boot(); const struct accel_ops *a=activate_fake(); assert(a && !attempt_end(&volume)); charged3d=true;
+    matrox_engine_quarantine(&engine,"render3d_fault"); fake.dac[XCURCTRL]=XCUR_XWIN;
+    assert(!a->cursor_off(&engine) && !fake.dac[XCURCTRL]);
+    assert(!runtime_stop(&engine) && !registers && revokes==2);
+    const char *why=0;
+    assert(recoverable("mode_change",&why) && !recover(&why));
+    resources[0].generation=++fake.fb.generation;
+    a=activate_fake(); assert(a && !attempt_end(&volume) && a->capabilities(&engine)==3);
+    struct accel_cursor c={0};
+    assert(!a->cursor_set(&engine,&c) && !a->cursor_move(&engine,2,2) && !a->cursor_show(&engine,true));
+    assert(fake.dac[XCURCTRL] && !runtime_stop(&engine));
+    boot(); a=activate_fake(); assert(a && !attempt_end(&volume)); charged3d=true;
+    matrox_engine_quarantine(&engine,"render3d_fault"); fake.dac[XCURCTRL]=XCUR_XWIN; fake.wedge=true;
+    assert(runtime_stop(&engine)==-ETIMEDOUT && !engine.cpu_safe && registers && !revokes);
+    assert(!fake.dac[XCURCTRL] && fallback()==&runtime_ops && !recoverable("mode_change",&why));
+    fake.wedge=false; assert(!runtime_stop(&engine));
+    puts("PASS Matrox charged loss: idle stop, cursor off, production reactivation; busy stop guarded");
+}
+int main(void) { pci_paths(); lifecycle(); marker_paths(); charged_loss(); return 0; }

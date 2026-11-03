@@ -62,6 +62,7 @@
 #include "engine.h"
 
 #include "../render3d.h"
+#include "../accel_recovery.h"
 extern const struct render3d_backend *radeon3d_backend(void) __attribute__((weak));
 extern void radeon3d_boot_diagnostic(struct radeon_engine *, const struct fb_device *) __attribute__((weak));
 extern void radeon3d_bind_vfs(struct vfs *) __attribute__((weak));
@@ -258,11 +259,16 @@ static int release_resources(void)
 static int runtime_stop(void *ctx)
 {
     struct radeon_engine *s=ctx;
+    /* Prove completion before the lost 3D owner's stop. Its quarantine is
+     * not itself evidence of a writer. Hide even when idle cannot be proven. */
+    int e=radeon_engine_idle(s);
+    int hidden=radeon_cursor_hide(s);
+    if (e || hidden) {
+        s->cpu_safe=false; radeon_engine_quarantine(s,"stop_unproved");
+        return e ? e : hidden;
+    }
     if (radeon3d_owner_stop) { int e=radeon3d_owner_stop(s); if (e) return e; }
     s->active=false;
-    int e=radeon_engine_idle(s);
-    if (!e) e=radeon_cursor_hide(s);
-    if (e) { s->cpu_safe=false; radeon_engine_quarantine(s,"stop_unproved"); return e; }
     return release_resources();
 }
 static const struct accel_ops *fallback(void)
@@ -395,6 +401,26 @@ static void quarantine(const char *reason)
     if (prepared) radeon_engine_quarantine(&engine,reason);
     else { engine.quarantined=true; decision=reason; }
 }
+/* Only a shared-3D-owner charge earns a bounded fresh production activation.
+ * fbdev calls recover only after our stop has proved idle and released access. */
+static unsigned recoveries;
+static bool recoverable(const char *trigger,const char **why)
+{
+    (void)trigger;
+    return accel_recovery_allowed(engine.quarantined,engine.reason,"render3d_fault",
+        attempt_blocked,recoveries,why);
+}
+static int recover(const char **why)
+{
+    if (!recoverable("mode_change",why)) return -EPERM;
+    if (!engine.cpu_safe || prepared || registers) {
+        *why="unproven_stop"; return -EIO;
+    }
+    recoveries++;
+    engine.quarantined=false; engine.active=false; engine.reason=0;
+    *why="render3d_fault";
+    return 0;
+}
 static bool summary(bool *ready, bool *used, const char **reason)
 {
     *ready=prepared && engine.active && !engine.quarantined;
@@ -439,6 +465,6 @@ const struct display_driver radeon2d_driver={
     .id="radeon2d", .attempt_files={ATTEMPT_PATH,"C:/system/settings/accel-3d-radeon-1002-%04x.cfg"}, .name="ATI Radeon R100/R200/R300/R4xx", .matches=matches,
     .match_count=ARRAY_SIZE(matches), .framebuffer_bar=0, .probe=probe, .eligible=eligible,
     .start=start, .fallback=fallback, .attempt_begin=attempt_begin, .attempt_end=attempt_end,
-    .attempt_failed=attempt_failed, .quarantine=quarantine, .summary=summary,
+    .attempt_failed=attempt_failed, .quarantine=quarantine, .recoverable=recoverable,.recover=recover,.summary=summary,
     .snapshot=snapshot, .desktop_presented=radeon3d_desktop_presented,.record=record, .cursor_test=cursor_test
 };

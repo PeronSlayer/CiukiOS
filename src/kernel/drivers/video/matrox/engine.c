@@ -273,6 +273,7 @@ static int cursor_show(void *ctx,bool show)
     s->cursor_hidden=!show;
     return 0;
 }
+static int cursor_off(void *ctx) { return cursor_show(ctx,false); }
 static int cursor_set(void *ctx,const struct accel_cursor *cursor)
 {
     struct matrox_engine *s=ctx;
@@ -361,7 +362,7 @@ int matrox_engine_init(struct matrox_engine *s,const struct fb_device *fb,
     s->maccess=fb->bpp==16 ? (fb->green_size==5 ? 0xc0000001u : 0x40000001u) : fb->bpp==24 ? 3u : 2u;
     s->ops=(struct accel_ops){.ctx=s,.sync=sync_engine,.copy_rect=copy,.fill_rect=fill,
         .cursor_set=cursor_set,.cursor_move=cursor_move,.cursor_show=cursor_show,
-        .stop=stop,.capabilities=capabilities,.cpu_ready=cpu_ready,.set_pause=set_pause};
+        .stop=stop,.capabilities=capabilities,.cpu_ready=cpu_ready,.set_pause=set_pause,.cursor_off=cursor_off};
     /* Before the first write, treat firmware activity as unsafe as well. */
     s->cpu_safe=false; s->touched=true;
     int e=matrox_engine_prove(s); if (e) return fault(s,e);

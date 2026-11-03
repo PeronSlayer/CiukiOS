@@ -369,7 +369,10 @@ int main(void)
             assert(device.lost && marker_fresh && !clears && !releases && !revokes && quarantines);
             /* fx-3dquar: a guard overrun is uncontained: 2D charged. */
             assert(strstr(result,"result=quarantined") && strstr(result,"marker=retained contained=0 accel2d=0"));
+            uc_engine.cpu_safe=false;
             assert(uc3d_owner_stop(&uc_engine)==-EIO);
+            uc_engine.cpu_safe=true; /* caller proof; real sync is in unichrome_test */
+            assert(!uc3d_owner_stop(&uc_engine) && device.lost && marker_fresh && !releases && !revokes);
         }
         if (fault==8) assert(marker_fresh && !uc_engine.quarantined && releases==1);
         uc_finish();

@@ -163,6 +163,13 @@ int radeon_engine_idle(struct radeon_engine *s)
     return e;
 }
 static int sync_engine(void *ctx) { return radeon_engine_idle(ctx); }
+static int cursor_off(void *ctx)
+{
+    struct radeon_engine *s=ctx;
+    int e=radeon_cursor_hide(s);
+    if (e) s->cpu_safe=false;
+    return e;
+}
 static bool cpu_ready(void *ctx) { return ((struct radeon_engine *)ctx)->cpu_safe; }
 static unsigned capabilities(void *ctx)
 {
@@ -394,7 +401,7 @@ int radeon_engine_prepare(struct radeon_engine *s, const struct fb_device *d, co
     s->ops = (struct accel_ops){.ctx=s, .sync=sync_engine, .copy_rect=copy_rect,
         .fill_rect=fill_rect, .cursor_set=radeon_cursor_set, .cursor_move=radeon_cursor_move,
         .cursor_show=radeon_cursor_show, .stop=stop_engine, .capabilities=capabilities,
-        .cpu_ready=cpu_ready, .set_pause=set_pause};
+        .cpu_ready=cpu_ready, .set_pause=set_pause, .cursor_off=cursor_off};
     if (s->group->features & RADEON_PATTERN) s->ops.pattern_rect=pattern_rect;
     if (s->group->features & RADEON_WRITE) s->ops.write_rect=write_rect;
     return 0;

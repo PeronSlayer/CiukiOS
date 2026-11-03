@@ -146,21 +146,28 @@ int tdfx3d_owner_stop(struct tdfx_engine *e)
         device.qualified=false;
         return e->cpu_safe ? 0 : -EIO;
     }
-    if (e->fb.generation!=device.generation) return -EIO;
     device.qualified=false; stopping=true;
+    /* Retain the lost service/claims; never require its close to succeed.
+     * The 2D caller has fenced and hidden the cursor before arriving here. */
+    if (device.lost) {
+        if (device.consumer) device.consumer->admission=false;
+        stopping=false;
+        if (!e->cpu_safe) return -EIO;
+        /* A contained loss did not call memory.quarantine. Keep its claims
+         * quarantined too; a charged loss already retired them there. */
+        for (unsigned i=0;i<2;i++) if (claims[i]>=0) {
+            const struct resource *r=registry_get(claims[i]);
+            if (r && r->state!=RS_QUARANTINED) registry_quarantine(claims[i],generations[i]);
+        }
+        return 0;
+    }
+    if (e->fb.generation!=device.generation) { stopping=false; return -EIO; }
     if (device.consumer) {
         int error=render3d_close(device.consumer); if (error) { stopping=false; return error; }
         device.consumer=0;
     }
     stopping=false;
-    /* fx-3dquar (fx-accellost rule): a contained run-time loss left nothing
-     * that can still write; its claims stay quarantined and it never blocks
-     * the stop of an idle 2D engine. */
-    if (device.lost && device.contained && !device.charged && e->cpu_safe) {
-        for (unsigned i=0;i<2;i++) if (claims[i]>=0) registry_quarantine(claims[i],generations[i]);
-        return 0;
-    }
-    if (device.lost || !e->cpu_safe) return -EIO;
+    if (!e->cpu_safe) return -EIO;
     int error=release();
     if (!error) device.lost=true;
     return error;

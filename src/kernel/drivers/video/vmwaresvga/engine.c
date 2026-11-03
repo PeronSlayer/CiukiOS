@@ -34,6 +34,13 @@ static bool hide(struct vmsvga_engine *s)
     s->cursor_visible=false;
     return true;
 }
+static int cursor_off(void *ctx)
+{
+    struct vmsvga_engine *s=ctx;
+    if (hide(s)) return 0;
+    s->cpu_safe=false; vmsvga_engine_quarantine(s,"cursor_disable_failed");
+    return -EIO;
+}
 void vmsvga_engine_quarantine(struct vmsvga_engine *s,const char *why)
 {
     if (!hide(s)) s->cpu_safe=false;
@@ -279,7 +286,7 @@ int vmsvga_engine_init(struct vmsvga_engine *s,const struct vmsvga_io *io,
     s->reason="unsupported_interface";
     s->ops=(struct accel_ops){.ctx=s,.sync=sync_engine,.fill_rect=fill,.copy_rect=copy,
         .cursor_set=cursor_set,.cursor_move=cursor_move,.cursor_show=cursor_show,
-        .stop=stop_engine,.capabilities=capabilities,.cpu_ready=cpu_ready,.set_pause=set_pause};
+        .stop=stop_engine,.capabilities=capabilities,.cpu_ready=cpu_ready,.set_pause=set_pause,.cursor_off=cursor_off};
     if (!valid(s) || !fb->present || !fb->mapped || !fb->width || !fb->height ||
         fb->width>INT32_MAX || fb->height>INT32_MAX ||
         (fb->bpp!=16 && fb->bpp!=24 && fb->bpp!=32) ||
