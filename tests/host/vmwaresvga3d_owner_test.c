@@ -16,6 +16,7 @@ static struct pci_func pci3={.vendor=0x15ad,.device=0x0405,.class_code=3,.comman
     .bar={0xc001,MODEL_FB_PHYS,0xe8000000u}};
 static struct resource claim3;
 static unsigned claimed3,released3,quarantined3,variant3,logs3,checks2d;
+static char result3[512];
 static bool prepared3,qualified_log3,refused_log3;
 static char last_log3[512];
 static void *allocations3[64]; static unsigned allocation_count3;
@@ -29,6 +30,7 @@ void klog(const char *fmt,...)
     bgqual_observe(line);
     /* Keep the result witness when the worker subsequently closes its gate. */
     if (!strstr(line," state=")) strcpy(last_log3,line);
+    if (strstr(line,"[3d] probe driver=vmwaresvga result=")) strcpy(result3,line);
     logs3++;
     if (strstr(last_log3,"[3d] probe driver=vmwaresvga result=qualified")) qualified_log3=true;
     if (strstr(last_log3,"[3d] probe driver=vmwaresvga result=") && !strstr(last_log3,"result=qualified")) refused_log3=true;
@@ -214,6 +216,12 @@ int main(int argc,char **argv)
         if (variant3==7 || variant3==18 || variant3==19)
             assert(M.engine.quarantined && quarantined3 && !released3 && size_of(THREE_KEY)==14);
         else assert(!claimed3 || released3==1);
+        /* fx-3dquar: uncontained failures keep the marker and charge 2D;
+         * a restored numeric refusal keeps 2D and clears the marker. */
+        if (variant3==7 || variant3==18 || variant3==19)
+            assert(strstr(result3,"result=failed") && strstr(result3,"marker=retained contained=0 accel2d=0"));
+        if (variant3==13 || variant3==15)
+            assert(strstr(result3,"result=refused") && strstr(result3,"marker=clear contained=1 accel2d=1"));
         if (variant3==18) assert(checks2d==1);
         if (variant3==19) assert(!checks2d && M.context_destroys==1);
         if (variant3==20) assert(checks2d==2 && !M.context && released3==1 && size_of(THREE_KEY)==14);

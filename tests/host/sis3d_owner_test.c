@@ -18,9 +18,11 @@ static bool prepared3;
 static void *allocations3[64];static unsigned allocation_count3;
 static uint32_t allocation_sizes3[64],page_bytes3;
 static void bgqual_observe(const char *line);
+static char result3[512];
 void klog(const char *fmt,...) {
     assert(!sis_model.locks); char line[512]; va_list ap; va_start(ap,fmt);
     vsnprintf(line,sizeof(line),fmt,ap); va_end(ap); bgqual_observe(line);
+    if(strstr(line,"[3d] probe driver=sis300 result=")) strcpy(result3,line);
 }
 static void *backing_alloc(size_t n) {
     assert(!sis_model.locks);
@@ -128,6 +130,11 @@ int main(int argc,char **argv) {
         assert(attached==-ENODEV);
         if(variant3==7) assert(sis_model.engine.quarantined && quarantined3 && !released3 && size_of(THREE_KEY)==14);
         else assert(!claimed3 || released3==1);
+        /* fx-3dquar: dead MMIO is uncontained; a restored numeric miss is a
+         * contained refusal with 2D kept and the marker cleared. */
+        if(variant3==7) assert(strstr(result3,"result=failed") && strstr(result3,"marker=retained contained=0 accel2d=0"));
+        if(variant3==13) assert(strstr(result3,"result=refused") && strstr(result3,"marker=clear contained=1 accel2d=1") &&
+            sis_model.engine.active);
         if(variant3==2) assert(!commits && size_of(THREE_KEY)==14);
         if(variant3==13) assert(sis_model.draws && !sis_model.engine.quarantined && !size_of(THREE_KEY));
         if(variant3!=13) assert(!sis_model.writes && !sis_model.memory_writes);

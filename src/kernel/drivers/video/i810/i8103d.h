@@ -62,7 +62,20 @@ struct i8103d_device {
     struct render3d_request baseline_request;
     uint64_t triangles, submissions;
     uint32_t max_color_error, max_depth_error, failed_phase;
+    /* fx-3dquar (render3d_contained): I8103D_DIRTY_RING from begin (the
+     * borrowed low ring, fences, status page and high-ring enable) until
+     * finish verified every register, guard and the idle proof. unproved:
+     * no completed idle proof or 2D pixel check since the job began.
+     * guard_overrun: a guard word was overwritten. refused: a contained
+     * qualification failure (3D off for this boot, 2D kept); contained:
+     * the last loss or refusal was contained. */
+    uint32_t dirty;
+    bool refused, contained, unproved, guard_overrun;
 };
+#define I8103D_DIRTY_RING 1u
+/* The containment decision; charge=true for a failed 2D self-check, which
+ * is a 2D fault and never contained. */
+void i8103d_fault(struct i8103d_device *, bool charge);
 int i8103d_probe(struct i8103d_device *, const struct render3d_host *);
 int i8103d_owner_attach(struct render3d_service *, const struct render3d_host *, uint32_t);
 struct i810_engine;

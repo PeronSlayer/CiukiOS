@@ -25,11 +25,14 @@ static void *allocations3[32];
 static unsigned allocations_count3, reserves3;
 static uint32_t page_sizes3[32], page_bytes3;
 static void bgqual_observe(const char *line);
+static char result3[512];
 void klog(const char *fmt,...)
 {
     assert(!locked3); logs3++;
     char line[512]; va_list ap; va_start(ap,fmt); vsnprintf(line,sizeof(line),fmt,ap); va_end(ap);
     bgqual_observe(line);
+    if (strstr(line,"[3d] probe result=")) strcpy(result3,line);
+    if (getenv("CIUKI_TEST_TRACE")) fprintf(stderr,"%s\n",line);
     assert(strstr(line,"[3d] probe") || strstr(line,"[3d] fullsize") || strstr(line,"[3d] precision") || strstr(line,"[accel] retry "));
 }
 static void *backing_alloc3(size_t bytes)
@@ -128,14 +131,26 @@ int fbdev_render3d_enter(uint32_t generation)
 }
 void fbdev_render3d_leave(void) { assert(locked3); locked3=0; }
 static uint32_t read_engine3(void *ctx,uint32_t reg)
-{ (void)ctx;(void)reg;assert(locked3 && size_of(THREE_KEY)==14 && !opened && !table_open);return UINT32_MAX; }
+{
+    (void)ctx;(void)reg;assert(locked3 && size_of(THREE_KEY)==14 && !opened && !table_open);
+    /* fx-3dquar variant 10: a readable, idle register file (64 free FIFO
+     * entries, caches idle) that draws nothing: the minimum completes and
+     * restores, then its pixels differ. */
+    if (variant3==10) return reg==0x0e40 ? 64u : 0u;
+    return UINT32_MAX;
+}
 static void write_engine3(void *ctx,uint32_t reg,uint32_t value)
 { (void)ctx;(void)reg;(void)value;assert(locked3);stores3++; }
 static void drain_engine3(void *ctx) { (void)ctx; }
 static uint64_t bgqual_clock3;
 static uint64_t clock_engine3(void *ctx) { (void)ctx;return bgqual_clock3; }
 static int delay_engine3(void *ctx,uint32_t us) { (void)ctx;(void)us;return 0; }
-int radeon_engine_idle(struct radeon_engine *s) { return s->cpu_safe ? 0 : -EIO; }
+int radeon_engine_idle(struct radeon_engine *s)
+{
+    /* Variant 10's idle register file proves idle like engine.c does. */
+    if (variant3==10 && s->active && !s->quarantined) s->cpu_safe=true;
+    return s->cpu_safe ? 0 : -EIO;
+}
 void radeon_engine_quarantine(struct radeon_engine *s,const char *reason)
 { s->active=false;s->quarantined=true;s->cpu_safe=false;s->reason=reason; }
 #define BGQUAL_CLOCK bgqual_clock3
@@ -172,7 +187,18 @@ int main(int argc,char **argv)
     }
     if (variant3==0) assert(!logs3 && !claimed3 && !commits);
     else if (variant3==1 || variant3==3 || variant3==8 || variant3==12 || variant3==13) assert(!claimed3 && !commits && !stores3);
-    else if (variant3==7 || variant3==10) assert(engine3.quarantined && !engine3.active && quarantined3==1 && !released3 && size_of(THREE_KEY)==14 && !stores3);
+    else if (variant3==7) {
+        /* fx-3dquar uncontained: state reading all ones gives no idle proof,
+         * so the 2D engine is charged, the claim quarantined, the marker kept. */
+        assert(engine3.quarantined && !engine3.active && quarantined3==1 && !released3 && size_of(THREE_KEY)==14 && !stores3);
+        assert(strstr(result3,"result=failed") && strstr(result3,"marker=retained contained=0 accel2d=0"));
+    } else if (variant3==10) {
+        /* fx-3dquar contained: a restored, idle engine with wrong pixels
+         * refuses 3D only; 2D kept, claim released, marker cleared. */
+        assert(!engine3.quarantined && engine3.active && engine3.cpu_safe && claimed3==1 && released3==1 &&
+            !quarantined3 && !size_of(THREE_KEY) && stores3);
+        assert(strstr(result3,"result=refused reason=engine_probe") && strstr(result3,"marker=clear contained=1 accel2d=1"));
+    }
     else {
         assert(claimed3==1 && released3==1 && !quarantined3 && !stores3);
         if (variant3==2) assert(size_of(THREE_KEY)==14 && !commits && !truncates);

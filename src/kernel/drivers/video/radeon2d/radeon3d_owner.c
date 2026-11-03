@@ -104,6 +104,9 @@ int radeon3d_owner_stop(struct radeon_engine *engine)
         if (e) return e;
         device.consumer=0;
     }
+    /* fx-3dquar (fx-accellost rule): a contained run-time loss keeps its
+     * claims quarantined and never blocks the stop of an idle 2D engine. */
+    if (device.lost && device.contained && !engine->quarantined && engine->cpu_safe) return 0;
     if (device.lost || engine->quarantined || !engine->cpu_safe) return -EIO;
     int e=release_claims();
     if (!e) device.lost=true; /* old generation cannot be reattached */
@@ -302,7 +305,7 @@ static void qualification(void *arg)
         device.consumer=0;
         if (!e) {
             fullsize_diagnostic(&scratch);
-            if (device.lost) e=-EIO;
+            if (device.lost || device.refused) e=-EIO;
         }
     }
     if (!e) e=r3d_probe_gate(&bg.control,"Q4");
@@ -334,14 +337,20 @@ static void qualification(void *arg)
     if (e && !device.lost && device.engine) {
         int released=bg_owner_restored(&engine->active,&engine->quarantined,&engine->cpu_safe);
         if (!released) released=release_claims();
-        if (released) { device.lost=true; engine->quarantined=true; engine->active=false; }
+        if (released) {
+            /* fx-3dquar: the claims stay quarantined (release_claims); the
+             * 2D engine is charged only without an idle proof. */
+            bg_charge_unproved(&engine->active,&engine->quarantined,&engine->cpu_safe,&engine->reason);
+            device.lost=true;
+        }
     }
     if (pinned) bg_prepared();
     bg.control.result=e;
-    klog("[3d] probe result=%s reason=%s error=%d hardware=%u phase=%u expected=%08x actual=%08x guard=%u status=%08x packets=%llu triangles=%llu copies=%llu marker=%s",
-        !e ? "qualified" : device.lost ? "failed" : "blocked",!e ? "pixel_depth_copy_guards_restore" : reason,e,
+    klog("[3d] probe result=%s reason=%s error=%d hardware=%u phase=%u expected=%08x actual=%08x guard=%u status=%08x packets=%llu triangles=%llu copies=%llu marker=%s contained=%u accel2d=%u",
+        render3d_probe_result(e,device.lost,device.refused,"blocked"),!e ? "pixel_depth_copy_guards_restore" : reason,e,
         engine->render3d_qualified,device.failed_phase,device.expected,device.actual,device.guard_offset,
-        engine->status,device.writes,device.triangles,device.copies,marker_fresh ? "retained" : "clear");
+        engine->status,device.writes,device.triangles,device.copies,marker_fresh ? "retained" : "clear",
+        device.contained,engine->active && !engine->quarantined);
 }
 
 void radeon3d_desktop_presented(uint32_t generation) { bg_presented(generation); }

@@ -52,13 +52,21 @@ static int drain(struct uc3d_device *d)
     }
     e->timeouts++; return -ETIMEDOUT;
 }
+/* fx-3dquar: the fx-savage3d2 rule (render3d_contained). Every internal
+ * caller (guard overrun, unverified 2D-bank restore, failed self-check, no
+ * idle proof, failed HC restore) is uncontained; a loss reported by the
+ * render3d service after a restored, idle job loses 3D only. */
 static void quarantine(void *owner)
 {
     struct uc3d_device *d=owner;
-    if (!d || d->lost) return;
+    if (!d || d->lost || d->refused) return;
     d->qualified=d->fullsize_qualified=d->perspective_qualified=false;
+    const struct uc_engine *e=d->engine;
+    d->contained=render3d_contained(d->dirty,d->guard_offset!=0,e->active && !e->quarantined && e->cpu_safe);
+    enum render3d_fault fault=render3d_fault_decide(d->contained,d->probing);
+    if (fault==R3D_FAULT_REFUSED) { d->refused=true; return; }
     d->lost=true;
-    uc_engine_quarantine(d->engine,"render3d_fault");
+    if (fault==R3D_FAULT_CHARGED) uc_engine_quarantine(d->engine,"render3d_fault");
     if (d->lost_notify) d->lost_notify(d->memory.ctx);
 }
 int uc3d_dispatch(struct uc3d_device *d,const uint32_t *p,unsigned count,const struct uc3d_bindings *b)
@@ -499,7 +507,7 @@ static int execute(void *owner,const struct render3d_request *q,struct render3d_
 {
     struct uc3d_device *d=owner;
     int err=validate(d,q,r); if (err) return err;
-    if (!d->locked || (!d->qualified && !d->probing) || !valid(d)) return -ENODEV;
+    if (!d->locked || (!d->qualified && !d->probing) || d->refused || !valid(d)) return -ENODEV;
     struct uc3d_bindings b;
     err=bindings(d,r,&b); if (err) return err;
     int count=encode(d,q,&b,d->commands,UC3D_COMMAND_WORDS,false);
@@ -523,7 +531,7 @@ static int execute(void *owner,const struct render3d_request *q,struct render3d_
     d->transfer_until=0;
     d->started=now(d); /* CPU transfers have their own absolute deadline. */
     d->execution_until=d->started+wait_bound(d);
-    d->failed_phase=2;
+    d->failed_phase=2; d->dirty|=UC3D_DIRTY_STATE;
     if (!err && (q->flags&R3D_CLEAR_COLOR)) err=blit(d,&b.color,0,q->clear_color,false);
     if (!err && (q->flags&R3D_CLEAR_DEPTH)) err=blit(d,&b.depth,0,q->clear_depth,true);
     d->failed_phase=3;
@@ -558,6 +566,7 @@ static int execute(void *owner,const struct render3d_request *q,struct render3d_
         for (unsigned i=0;!restored && !d->probing && i<R3D_REFS;i++) if (r[i] && r[i]->resident)
             restored=guards_sample(d,r[i]);
         if (restored) { quarantine(d); return restored; }
+        d->dirty=0;
     } else { quarantine(d); return err ? err : -EIO; }
     d->execution_until=d->restore_until=0;
     if (!err) d->failed_phase=0;

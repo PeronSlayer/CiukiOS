@@ -120,7 +120,7 @@ static int check_2d(void *ctx)
 { (void)ctx; self_checks++; assert(!model.locked); return fail_2d ? -EIO : 0; }
 static void probe_tests(void)
 {
-    for (unsigned variant=0;variant<13;variant++) {
+    for (unsigned variant=0;variant<14;variant++) {
         setup(); assert(!probe_allocations);
         marker_begins=marker_ends=self_checks=allocation_calls=fail_allocation=0;
         marker_retained=fail_2d=fail_clear=false; claim_ok=true;
@@ -141,6 +141,7 @@ static void probe_tests(void)
         case 10:fail_clear=true;break;
         case 11:fail_allocation=7;break;
         case 12:device.mode_width=device.mode_height=1024;break;
+        case 13:model.drop=true;break; /* restored, idle, wrong pixels */
         }
         int e=virge3d_probe(&device,&p);
         if (variant<2) {
@@ -154,6 +155,13 @@ static void probe_tests(void)
             if (variant==5 || variant==7 || variant==8 || variant==9)
                 assert(device.lost && marker_retained && !marker_ends);
             if (variant==6) assert(!device.lost && !marker_retained && marker_ends==1);
+            /* fx-3dquar: no idle proof, a guard overrun, a failed restore or
+             * 2D check charge the 2D owner; wrong pixels or a spent budget on
+             * a restored, idle engine refuse 3D only and clear the marker. */
+            if (variant==5 || variant==7 || variant==8 || variant==9)
+                assert(device.charged && model.quarantines==1 && !device.contained);
+            if (variant==6 || variant==13) assert(device.refused && device.contained && !device.charged &&
+                !model.quarantines && !device.lost && !marker_retained && marker_ends==1 && !device.dirty);
             if (variant==10) assert(marker_retained && marker_ends==1);
         }
         assert(!probe_allocations && !model.locked);
@@ -258,8 +266,13 @@ int main(void)
         if (i==5) model.restore_fault=true;
         assert(backend->execute(&device,&request,refs)<0);
         assert(device.lost || (!model.writes && !model.memory_writes));
+        /* fx-3dquar: none of these has an idle proof or a restored state. */
+        assert(!device.lost || (device.charged && model.quarantines==1 && !device.contained));
         assert(model.reads<20000); backend->leave(&device);
     }
+    /* fx-3dquar: a run-time loss of a restored, idle engine is contained. */
+    setup(); backend->quarantine(&device);
+    assert(device.lost && device.contained && !device.refused && !device.charged && !model.quarantines);
     for (unsigned i=1;i<81;i++) {
         setup(); model.fifo_after=i; assert(!backend->enter(&device));
         int e=backend->execute(&device,&request,refs);

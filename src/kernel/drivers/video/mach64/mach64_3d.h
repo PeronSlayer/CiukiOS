@@ -60,7 +60,21 @@ struct mach64_3d_device {
     struct m64_write writes[MACH64_3D_BATCH_WRITES + MACH64_3D_STATE_WRITES];
     struct render3d_service *consumer;
     void (*lost_notify)(void *);
+    /* fx-3dquar (render3d_contained): MACH64_3D_DIRTY_STATE once a job wrote
+     * an engine register (render3d_writes moved) until restore_state
+     * verified the saved set after an idle proof. refused: a contained
+     * qualification failure (3D off for this boot, 2D and claim kept);
+     * contained: the last loss or refusal left the engine idle and restored. */
+    uint32_t dirty;
+    bool refused, contained;
+    /* guard_offset also carries a coverage-mismatch pixel index; this is
+     * set only when a guard word was found overwritten. */
+    bool guard_overrun;
+    /* The job's read-only preflight found the engine busy, its FIFO in
+     * error or its registers unreadable: no idle proof, never contained. */
+    bool unproved;
 };
+#define MACH64_3D_DIRTY_STATE 1u
 /* Pure encoders, host-tested against the independent register decoder. */
 uint32_t mach64_3d_fixed_ieee(uint32_t, unsigned);
 uint32_t mach64_3d_ratio_ieee(uint64_t, uint64_t);

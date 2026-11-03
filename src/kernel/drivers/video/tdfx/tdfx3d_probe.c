@@ -145,6 +145,9 @@ int tdfx3d_qualify(struct tdfx3d_experiment *d,const struct render3d_host *host)
             d->record_phase(d->memory.ctx,phase+1,e,end>=phase_start ? end-phase_start : 0);
         }
     }
+    /* fx-3dquar: still probing, so a failure the last job contained (a
+     * restored numeric mismatch included) is a refusal with 2D kept. */
+    if (e && !d->lost) tdfx3d_fault(d,false);
     host->free(host->ctx,q); d->probing=false;
     if (!e) d->qualification_phase=4;
     return e;

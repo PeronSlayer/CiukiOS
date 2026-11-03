@@ -334,15 +334,26 @@ static void leave(void *device)
     struct intel3d_device *d=device;
     if (d && d->locked) { d->locked=false; d->io.leave(d->io.ctx); }
 }
-static void quarantine(void *device)
+/* fx-3dquar: the fx-savage3d2 rule (render3d_contained). The shared 2D
+ * owner is charged only when the job left 3D state unrestored, overwrote a
+ * guard, or the idle proof or 2D self-check failed; otherwise 3D alone is
+ * refused (qualification) or lost (run time). */
+void intel3d_fault(struct intel3d_device *d,bool charge)
 {
-    struct intel3d_device *d=device;
-    if (!d || d->lost) return;
-    d->qualified=d->probing=false; d->lost=true;
+    if (!d || d->lost || (d->refused && !charge)) return;
+    bool qualifying=d->probing || d->fullsize_testing || d->precision_testing;
+    d->qualified=d->probing=false;
     d->fullsize_qualified=d->precision_qualified=false;
     d->fullsize_testing=d->precision_testing=false;
-    if (d->io.quarantine) d->io.quarantine(d->io.ctx);
+    /* A revoked 2D lease (owns() false) is no idle proof either. */
+    d->contained=!charge && render3d_contained(d->dirty,d->guard_overrun,
+        !d->unproved && d->io.owns && d->io.owns(d->io.ctx,d->generation,d->heap));
+    enum render3d_fault fault=render3d_fault_decide(d->contained,qualifying);
+    if (fault==R3D_FAULT_REFUSED) { d->refused=true; return; }
+    d->refused=false; d->lost=true;
+    if (fault==R3D_FAULT_CHARGED && d->io.quarantine) d->io.quarantine(d->io.ctx);
 }
+static void quarantine(void *device) { intel3d_fault(device,false); }
 static int checkpoint(struct intel3d_device *d,uint64_t deadline)
 {
     if (!owner(d)) return -EIO;
@@ -370,7 +381,9 @@ static int guards(struct intel3d_device *d,const struct render3d_resource *r,boo
         uint32_t at=r->offset+(side ? r->reserved-4096 : 0)+off;
         if (initialize) for (unsigned i=0;i<ARRAY_SIZE(words);i++) words[i]=pattern;
         int e=memory(d,initialize,at,words,sizeof(words),deadline); if (e) return e;
-        if (!initialize) for (unsigned i=0;i<ARRAY_SIZE(words);i++) if (words[i]!=pattern) return -EIO;
+        if (!initialize) for (unsigned i=0;i<ARRAY_SIZE(words);i++) if (words[i]!=pattern) {
+            d->guard_overrun=true; return -EIO;
+        }
     }
     return 0;
 }
@@ -409,10 +422,11 @@ static int execute(void *device,const struct render3d_request *q,struct render3d
 {
     struct intel3d_device *d=device;
     int e=intel3d_validate(d,q,r); if (e) return e;
-    if (!owner(d) || !d->locked || (!d->qualified && !d->probing)) return -ENODEV;
+    if (!owner(d) || !d->locked || (!d->qualified && !d->probing) || d->refused) return -ENODEV;
     uint64_t deadline=d->io.now(d->io.ctx)+INTEL3D_WAIT_US;
     uint32_t saved[INTEL3D_SAVED_WORDS]={0};
     e=d->io.idle(d->io.ctx,deadline);
+    d->unproved=e!=0;
     if (e) { quarantine(d); return e; }
     e=d->shadow_baseline ? 0 : d->io.save(d->io.ctx,saved,ARRAY_SIZE(saved),deadline);
     if (e) return e; /* save is read-only, no transaction to restore */
@@ -426,13 +440,14 @@ static int execute(void *device,const struct render3d_request *q,struct render3d
         struct intel3d_packet packet;
         e=intel3d_encode(d,q,r,first,&packet);
         if (!e) e=checkpoint(d,deadline);
-        if (!e) e=d->io.submit(d->io.ctx,packet.words,packet.count,deadline);
+        if (!e) { d->dirty|=INTEL3D_DIRTY_STATE; e=d->io.submit(d->io.ctx,packet.words,packet.count,deadline); }
         if (!e) { d->packets++; d->triangles++; }
     }
     /* Even an error must obtain a fresh idle proof before touching CPU data
      * or restoring. An unretired submission retains every owner resource. */
     uint64_t recovery=d->io.now(d->io.ctx)+INTEL3D_WAIT_US;
     int proof=owner(d) ? d->io.idle(d->io.ctx,recovery) : -EIO;
+    d->unproved=proof!=0;
     if (!proof && !e) for (unsigned i=0;!e && i<R3D_REFS;i++) if (r[i]) {
         e=guards(d,r[i],false,deadline);
         if (!e && r[i]->kind!=R3D_TEXTURE) e=transfer(d,r[i],false,deadline);
@@ -447,6 +462,8 @@ static int execute(void *device,const struct render3d_request *q,struct render3d
             d->io.submit(d->io.ctx,d->baseline.words,d->baseline.count,recovery) :
             d->io.restore(d->io.ctx,saved,ARRAY_SIZE(saved),recovery);
         if (!restored) restored=d->io.idle(d->io.ctx,recovery);
+        if (!restored) d->dirty=0;
+        else if (d->dirty) d->unproved=true; /* restore never proved idle */
     }
     if (restored) e=restored;
     if (e) quarantine(d);

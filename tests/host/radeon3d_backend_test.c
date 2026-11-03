@@ -155,7 +155,15 @@ static void minimum3d(bool r200,unsigned fault)
         CHECK(!render3d_close(&scratch3d)); gpu3d.consumer=0; finish();
         printf("PASS Radeon R%u background restored budget %u\n",r200 ? 200 : 100,fault); return;
     }
-    CHECK(fault ? e && !gpu3d.qualified && gpu3d.lost : !e && gpu3d.qualified && !gpu3d.lost);
+    /* fx-3dquar: a restored, idle engine refuses 3D and keeps 2D; a guard
+     * overrun, an unverified restore or a missing idle proof charges it. */
+    printf("R%u fault=%u e=%d lost=%u refused=%u contained=%u dirty=%u guard=%u active=%u quarantined=%u cpu_safe=%u\n",
+        r200 ? 200 : 100,fault,e,gpu3d.lost,gpu3d.refused,gpu3d.contained,gpu3d.dirty,gpu3d.guard_offset!=0,
+        test_engine.active,test_engine.quarantined,test_engine.cpu_safe);
+    CHECK(fault ? e && !gpu3d.qualified && gpu3d.lost!=gpu3d.refused : !e && gpu3d.qualified && !gpu3d.lost && !gpu3d.refused);
+    if (fault==1 || fault==3 || fault==7) CHECK(gpu3d.refused && gpu3d.contained && !gpu3d.dirty && !gpu3d.guard_offset &&
+        test_engine.active && !test_engine.quarantined && test_engine.cpu_safe && m.reg[0x1c3c/4]==0);
+    else if (fault) CHECK(gpu3d.lost && !gpu3d.contained && test_engine.quarantined && !test_engine.active);
     if(!fault) { CHECK(draw3d==3 && copy3d==3);CHECK(m.reg[0x1c3c/4]==0); }
     if(fault==5) CHECK(writes3d==before && m.us<=3*RADEON_WAIT_US+100);
     if(fault==8) CHECK(delay_calls3d && delay_calls3d<4*RADEON_POLLS && !m.us);
@@ -172,6 +180,10 @@ static void watchdog3d(void)
     int e=radeon3d_backend()->execute(&gpu3d,&q,r);write_delay3d=0;radeon3d_backend()->leave(&gpu3d);
     CHECK(e==-ETIMEDOUT && draw3d<256 && test_engine.cpu_safe && !gpu3d.lost);
     CHECK(m.reg[0x1c3c/4]==0 && m.reg[0x142c/4]==0 && m.reg[0x1428/4]==0);
+    /* fx-3dquar: the service's run-time loss after that restored timeout is
+     * contained: 3D lost for the boot, the 2D engine keeps running. */
+    gpu3d.fullsize_testing=false; radeon3d_backend()->quarantine(&gpu3d);
+    CHECK(gpu3d.lost && gpu3d.contained && !gpu3d.refused && test_engine.active && !test_engine.quarantined && test_engine.cpu_safe);
     teardown3d();puts("continuously free FIFO: execution watchdog expires and state restores PASS");
 }
 static void fuzz3d(void)

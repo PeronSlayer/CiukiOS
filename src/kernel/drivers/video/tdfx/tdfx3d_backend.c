@@ -65,12 +65,21 @@ static int enter(void *ctx) { return qualified(ctx,((struct tdfx3d_experiment *)
 static void leave(void *ctx) { (void)ctx; }
 static int idle(void *ctx)
 { struct tdfx3d_experiment *d=ctx; return d->lost || !d->restored ? -EIO : 0; }
-static void quarantine(void *ctx)
+/* fx-3dquar: the fx-savage3d2 rule (render3d_contained). The 2D owner is
+ * charged (and the claims quarantined) only when the last job left the
+ * baseline unrestored, overwrote a guard or has no idle/2D proof; otherwise
+ * 3D alone is refused (qualification) or lost (run time). */
+void tdfx3d_fault(struct tdfx3d_experiment *d,bool charge)
 {
-    struct tdfx3d_experiment *d=ctx;
-    d->qualified=false; d->lost=true;
-    if (d->memory.quarantine) d->memory.quarantine(d->memory.ctx);
+    if (!d || d->lost || (d->refused && !charge)) return;
+    d->qualified=false;
+    d->contained=!charge && render3d_contained(d->dirty,d->guard_offset!=0,!d->unproved);
+    enum render3d_fault fault=render3d_fault_decide(d->contained,d->probing);
+    if (fault==R3D_FAULT_REFUSED) { d->refused=true; return; }
+    d->refused=false; d->lost=true;
+    if (fault==R3D_FAULT_CHARGED && d->memory.quarantine) { d->charged=true; d->memory.quarantine(d->memory.ctx); }
 }
+static void quarantine(void *ctx) { tdfx3d_fault(ctx,false); }
 static uint32_t pool(void *ctx) { return ((struct tdfx3d_experiment *)ctx)->texture_bytes; }
 static void detach(struct render3d_service *s,void *ctx)
 { struct tdfx3d_experiment *d=ctx; if (d->consumer==s) { d->consumer=0; if (d->detach_notify) d->detach_notify(d->memory.ctx); } }

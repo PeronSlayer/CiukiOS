@@ -29,7 +29,18 @@ struct virge3d_device {
     uint64_t packets, triangles, copies;
     uint32_t failed_reg, expected, actual, guard_offset;
     uint32_t failed_phase;
+    /* fx-3dquar (render3d_contained): VIRGE3D_DIRTY_STATE from the first 3D
+     * register write until the saved values were rewritten and read back
+     * equal on an idle engine. unproved: the job saw no idle proof or an
+     * unreadable register. probing: inside virge3d_probe. refused: a
+     * contained qualification failure; charged: io.quarantine was called
+     * (the 2D owner was charged); contained: the last decision. */
+    uint32_t dirty;
+    bool probing, refused, contained, unproved, charged;
 };
+#define VIRGE3D_DIRTY_STATE 1u
+/* The containment decision; charge=true for a failed 2D check. */
+void virge3d_fault(struct virge3d_device *, bool charge);
 /* Owner-only prerequisites. claim_valid must validate the active registry
  * claim and generation, marker_begin must persist a fresh 3d-s3virge marker,
  * and check_2d must test the same owner's real 2D path after restoration.

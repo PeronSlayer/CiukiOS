@@ -243,6 +243,10 @@ static void faults(unsigned variant)
     CHECK(e && !M.device.minimum_passed && !M.locks);
     if (variant==3) CHECK(e==-EILSEQ && !M.device.lost && M.engine.active && !M.engine.quarantined);
     else CHECK(M.device.lost && M.engine.quarantined && !M.engine.active);
+    /* fx-3dquar: wrong pixels from fenced batches are a contained refusal;
+     * a hang, a wrong fence or a guard overrun is never contained. */
+    if (variant==3) CHECK(M.device.refused && M.device.contained && !M.device.dirty);
+    else CHECK(!M.device.contained && !M.device.refused);
     if (variant==0 || variant==4) CHECK(e==-ETIMEDOUT && M.delay_calls<=VMSVGA3D_DEFINE_WAIT_US/10u+2u);
     if (variant==1 || variant==2) CHECK(e==-EIO);
     CHECK(!vmsvga3d_backend()->qualified(&M.device,42));
@@ -258,6 +262,14 @@ static void faults(unsigned variant)
     }
     CHECK(writes==M.fifo_writes && memory==M.memory_writes);
     CHECK(!render3d_close(&hardware)); svga_model_destroy();
+    if (variant==3) {
+        /* fx-3dquar: a run-time loss with every batch fenced and the 2D
+         * engine idle is contained: 3D lost, 2D kept. */
+        svga_model_init(64,64,SVGA_HOST_VMWARE);
+        vmsvga3d_backend()->quarantine(&M.device);
+        CHECK(M.device.lost && M.device.contained && M.engine.active && !M.engine.quarantined);
+        svga_model_destroy();
+    }
     printf("PASS SVGA3D fault %u: error=%d; bounded wait, %s\n",variant,e,variant==3 ? "clean numeric refusal" : "both domains quarantined");
 }
 static void hosts(void)

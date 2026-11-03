@@ -191,7 +191,7 @@ static void qualification(void *arg)
         scratch_free(s);
         /* A restored precision refusal keeps only the measured minimum/full
          * subset. Texture capabilities stay zero; engine failures quarantine. */
-        if (phase==INTEL3D_PRECISION && !device.lost) e=0;
+        if (phase==INTEL3D_PRECISION && !device.lost && !device.refused) e=0;
     }
     probe_free(q);
     if (!e) e=r3d_probe_gate(&bg.control,"Q4");
@@ -206,9 +206,13 @@ static void qualification(void *arg)
     if (!e && r3d_probe_check(&bg.control)) e=-ETIMEDOUT;
     if (e || marker_fresh || device.lost) device.qualified=device.fullsize_qualified=device.precision_qualified=false;
     bg.control.result=e;
-    klog("[3d] driver=intel2d result=%s error=%d heap=%u bytes=%u minimum=%u fullsize=%u precision=%u marker=%u",
-        device.qualified ? "qualified" : "software",e,device.heap.first,device.heap.bytes,
-        device.qualified,device.fullsize_qualified,device.precision_qualified,marker_fresh);
+    /* fx-3dquar: refused = a contained engine failure (2D kept, marker
+     * cleared); failed = the 2D owner was charged and the marker kept. */
+    klog("[3d] driver=intel2d result=%s error=%d heap=%u bytes=%u minimum=%u fullsize=%u precision=%u marker=%u contained=%u accel2d=%u",
+        device.qualified ? "qualified" : device.lost ? "failed" : device.refused ? "refused" : "software",
+        e,device.heap.first,device.heap.bytes,
+        device.qualified,device.fullsize_qualified,device.precision_qualified,marker_fresh,
+        device.contained,engine->active && !engine->quarantined);
     preparing=false; bg_prepared();
 }
 

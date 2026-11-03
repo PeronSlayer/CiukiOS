@@ -78,7 +78,18 @@ struct vmsvga3d_device {
     struct render3d_service *consumer;
     void (*lost_notify)(void *);
     uint32_t commands[VMSVGA3D_BATCH_WORDS];
+    /* fx-3dquar (render3d_contained): VMSVGA3D_DIRTY_FIFO while a submitted
+     * batch has not passed its fence (each batch defines and destroys its
+     * own surfaces; only an unfenced batch leaves host state behind).
+     * refused: a contained qualification failure (3D off for this boot, 2D
+     * kept); contained: the last loss or refusal was contained. */
+    uint32_t dirty;
+    bool refused, contained;
 };
+#define VMSVGA3D_DIRTY_FIFO 1u
+/* The containment decision; charge=true for a failed 2D self-test or an
+ * undestroyed host context, which are never contained. */
+void vmsvga3d_fault(struct vmsvga3d_device *, bool charge);
 
 const struct render3d_backend *vmsvga3d_backend(void);
 /* Integer-only IEEE-754 binary32 conversions, round-to-nearest-even. */

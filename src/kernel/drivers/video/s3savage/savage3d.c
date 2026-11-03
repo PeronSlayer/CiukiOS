@@ -986,7 +986,8 @@ extern void savage2d_render3d_fault(struct savage2d *,bool locked) __attribute__
 static bool contained(const struct savage3d_device *d)
 {
     const struct savage2d *s=d->engine;
-    return !d->dirty && !d->guard_offset && s->active && !s->quarantined && s->cpu_safe && !s->event_pending;
+    return render3d_contained(d->dirty,d->guard_offset!=0,
+        s->active && !s->quarantined && s->cpu_safe && !s->event_pending);
 }
 static bool qualifying(const struct savage3d_device *d)
 { return d->probing || d->fullsize_testing || d->depth24_testing || d->color565_testing; }
@@ -998,9 +999,10 @@ static void quarantine(void *device)
     d->depth24_qualified=d->color565_qualified=false;
     d->engine->render3d_qualified=false;
     d->contained=contained(d);
-    if (d->contained && qualifying(d)) { d->refused=true; return; }
+    enum render3d_fault fault=render3d_fault_decide(d->contained,qualifying(d));
+    if (fault==R3D_FAULT_REFUSED) { d->refused=true; return; }
     d->lost=true;
-    if (!d->contained) {
+    if (fault==R3D_FAULT_CHARGED) {
         if (savage2d_render3d_fault) savage2d_render3d_fault(d->engine,d->locked);
         else {
             d->engine->quarantined=true; d->engine->active=false;

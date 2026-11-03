@@ -265,9 +265,11 @@ done:
     if (error) device.qualified=false;
     if (pinned) bg_prepared();
     bg.control.result=error;
-    klog("[3d] probe result=%s reason=%s error=%d hardware=%u generation=%u phase=%u color_lsb=%u depth_lsb=%u",
-        device.qualified ? "qualified" : "refused",reason,error,device.qualified,fb->generation,
-        device.failed_phase,device.max_color_error,device.max_depth_error);
+    /* fx-3dquar: failed = the 2D owner was charged and the marker kept. */
+    klog("[3d] probe result=%s reason=%s error=%d hardware=%u generation=%u phase=%u color_lsb=%u depth_lsb=%u contained=%u accel2d=%u",
+        device.qualified ? "qualified" : device.lost ? "failed" : "refused",reason,error,device.qualified,fb->generation,
+        device.failed_phase,device.max_color_error,device.max_depth_error,
+        device.contained,e->native.ready && !e->native.quarantined);
 }
 int i8103d_owner_attach(struct render3d_service *s,const struct render3d_host *host,uint32_t generation)
 {

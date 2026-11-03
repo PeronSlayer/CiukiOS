@@ -89,6 +89,11 @@ static bool engine_restored(void)
     return !device.lost && device.engine && device.engine->active && device.engine->cpu_safe &&
         !device.engine->quarantined;
 }
+/* fx-3dquar: the shared 2D engine's idle proof, independent of the 3D loss. */
+static bool engine_idle(void)
+{
+    return device.engine && device.engine->active && device.engine->cpu_safe && !device.engine->quarantined;
+}
 /* After an optional gate: is its overrun contained (restored, idle engine)?
  * A phase overrun refuses only that gate; a total overrun also stops the
  * remaining optional gates. */
@@ -437,7 +442,7 @@ static void qualification(void)
             select_target(fb);
             if (!device.perspective_qualified || !device.fullsize_qualified) { e=-ENODEV; reason="mode_target"; }
         }
-        if (device.lost) { layout_key.valid=false; e=-EIO; }
+        if (device.lost || device.refused) { layout_key.valid=false; e=-EIO; }
     }
     if (!e) e=probe_check(0);
     if (budget_reason) { e=-ETIMEDOUT; reason=budget_reason; }
@@ -455,18 +460,27 @@ static void qualification(void)
      * context reserves the heap again (f7-15). A failed release keeps the
      * claim quarantined and loses this boot's 3D. */
     if (!device.lost && device.engine && heap_claim>=0) {
-        if (release_heap()) { device.lost=true; uc_engine_quarantine(engine,"render3d_release"); }
+        /* fx-3dquar: the claim stays quarantined; the 2D engine is charged
+         * only without an idle proof. */
+        if (release_heap()) {
+            device.lost=true;
+            if (!engine_idle()) uc_engine_quarantine(engine,"render3d_release");
+        }
     }
     if (pinned) fbdev_render3d_prepared();
     probe_active=false;
     device.probe_checkpoint=0;
     device.probe_check=0;
-    klog("[3d] probe driver=unichrome result=%s reason=%s error=%d phase=%u precision_phase=%u samples=%u channel_error=%u depth_error=%u expected=%08x actual=%08x guard=%u packets=%llu triangles=%llu copies=%llu texture_bytes=%u job_work=%u wait_us=%u fill_ns=%u transfer_ns=%u marker=%s elapsed_us=%llu",
+    /* fx-3dquar: a refusal is contained when the engine ended restored and
+     * idle (the marker was cleared); accel2d is the 2D engine's state. */
+    if (e && !device.lost && engine_restored()) device.contained=true;
+    klog("[3d] probe driver=unichrome result=%s reason=%s error=%d phase=%u precision_phase=%u samples=%u channel_error=%u depth_error=%u expected=%08x actual=%08x guard=%u packets=%llu triangles=%llu copies=%llu texture_bytes=%u job_work=%u wait_us=%u fill_ns=%u transfer_ns=%u marker=%s contained=%u accel2d=%u elapsed_us=%llu",
         !e ? "qualified" : device.lost ? "quarantined" : "refused",!e ? "Q1_Q4" : reason,e,device.failed_phase,
         device.precision_phase,device.samples,device.channel_error,device.depth_error,device.expected,device.actual,
         device.guard_offset,device.packets,device.triangles,device.copies,device.texture_bytes,device.job_work,
         device.wait_us,device.fill_ns,device.transfer_ns,
-        marker_fresh || marker_retained ? "retained" : marker_unknown ? "unknown" : "clear",probe_now()-probe_started);
+        marker_fresh || marker_retained ? "retained" : marker_unknown ? "unknown" : "clear",
+        device.contained,engine_idle(),probe_now()-probe_started);
 }
 /* First hardware context: claim and map the qualified heap again, at the
  * same addresses (a service's allocations cannot move behind its back). */
@@ -490,7 +504,10 @@ static int reserve_heap(void *ctx)
     if (!e) e=plan(device.engine,fb,pending_measured,&heap);
     if (!e && (heap.first!=device.heap.first || heap.bytes!=device.heap.bytes)) e=-EAGAIN;
     if (!e) e=claim_heap(fb,heap);
-    if (e && heap_claim>=0 && release_heap()) { device.lost=true; uc_engine_quarantine(device.engine,"render3d_release"); }
+    if (e && heap_claim>=0 && release_heap()) {
+        device.lost=true;
+        if (!engine_idle()) uc_engine_quarantine(device.engine,"render3d_release");
+    }
     fbdev_render3d_prepared();
     if (!e) {
         runtime_triangles=device.triangles; runtime_downloads=device.downloads;
@@ -514,7 +531,7 @@ static void return_heap(void *ctx)
     if (fbdev_render3d_prepare(device.generation)) { return_pending=true; return; }
     return_pending=false;
     int e=release_heap();
-    if (e) { device.lost=true; uc_engine_quarantine(device.engine,"render3d_release"); }
+    if (e) { device.lost=true; if (!engine_idle()) uc_engine_quarantine(device.engine,"render3d_release"); }
     fbdev_render3d_prepared();
     klog("[3d] runtime driver=unichrome state=release generation=%u triangles=%llu downloads=%llu download_pixels=%llu uploads=%llu upload_pixels=%llu upload_skips=%llu error=%d",
         device.generation,device.triangles-runtime_triangles,device.downloads-runtime_downloads,
@@ -533,6 +550,9 @@ int uc3d_owner_stop(struct uc_engine *engine)
         device.consumer=0;
     }
     stopping=false; return_pending=false;
+    /* fx-3dquar (fx-accellost rule): a contained run-time loss keeps its
+     * claim quarantined and never blocks the stop of an idle 2D engine. */
+    if (device.lost && device.contained && engine->cpu_safe && !engine->quarantined) { layout_key.valid=false; return 0; }
     if (device.lost || !engine->cpu_safe || engine->quarantined) { layout_key.valid=false; return -EIO; }
     int err=release_heap();
     if (err) layout_key.valid=false;

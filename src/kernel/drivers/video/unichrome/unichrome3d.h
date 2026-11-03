@@ -128,7 +128,15 @@ struct uc3d_device {
     uint32_t failed_phase, expected, actual, guard_offset, precision_phase, samples;
     uint32_t channel_error, depth_error;
     uint32_t filter_levels[2];
+    /* fx-3dquar (render3d_contained): UC3D_DIRTY_STATE from the job's first
+     * engine write until the HC baseline was redispatched, the 2D self-check
+     * passed and the engine proved idle (D-F2 restore chain). refused: a
+     * contained qualification failure (3D off for this boot, 2D kept);
+     * contained: the last loss or refusal left the engine idle and restored. */
+    uint32_t dirty;
+    bool refused, contained;
 };
+#define UC3D_DIRTY_STATE 1u
 const struct render3d_backend *uc3d_backend(void);
 int uc3d_dispatch(struct uc3d_device *, const uint32_t *, unsigned, const struct uc3d_bindings *);
 /* Offscreen self-check, never the scanout activation test. */

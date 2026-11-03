@@ -393,7 +393,7 @@ static void failures(void)
             assert(!(uc_fake.state[0]&(UC3D_TEXTURE|UC3D_ZWRITE|2|0x800)));
         } else if (fault==2) assert(!uc_device.lost && !uc_fake.writes && !uc_fake.memory_writes);
         else if (fault>=8) assert(!uc_device.lost && uc_engine.active && uc_fake.selfchecks);
-        else { if (!uc_device.lost) fprintf(stderr,"fault=%u err=%d phase=%u\n",fault,err,uc_device.failed_phase); assert(uc_device.lost && uc_engine.quarantined); }
+        else { if (!uc_device.lost) fprintf(stderr,"fault=%u err=%d phase=%u\n",fault,err,uc_device.failed_phase); assert(uc_device.lost && uc_engine.quarantined && !uc_device.contained); }
         if (fault<3) assert(!uc_fake.writes && !uc_fake.memory_writes);
         if (fault==4) assert(uc_device.guard_offset && uc_fake.selfchecks);
         uc_finish();
@@ -413,7 +413,13 @@ static void cumulative_clear_timeout(void)
     assert(uc_fake.clock-before>UC_WAIT_US && uc_fake.clock-before<2*UC_WAIT_US);
     assert(uc_engine.cpu_safe && !uc_engine.quarantined && !uc_device.lost && !service.quarantined);
     assert(uc_fake.regs[UC_MODE/4]==0x12340000 && !uc_device.execution_until && !uc_device.restore_until);
-    assert(!render3d_close(&service)); uc_finish();
+    assert(!render3d_close(&service));
+    /* fx-3dquar: a run-time loss of the restored, idle device is contained:
+     * 3D lost for the boot, the 2D engine keeps running. */
+    uc3d_backend()->quarantine(&uc_device);
+    assert(uc_device.lost && uc_device.contained && !uc_device.refused && !uc_device.dirty);
+    assert(uc_engine.active && !uc_engine.quarantined && uc_engine.cpu_safe);
+    uc_finish();
     puts("PASS absolute execution deadline: cumulative clear/depth-clear/copy timeout without triangles; separate bounded restoration, clean context failure");
 }
 static void qualification(void)

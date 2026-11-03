@@ -12,7 +12,7 @@ struct virge_model {
     uint32_t reg[0x10000/4];
     uint32_t first,end,reads,writes,memory_writes,draws,fragments,quarantines;
     unsigned fifo_after;
-    bool fifo_stuck,dead,clock_stuck,busy,damage,restore_fault,locked;
+    bool fifo_stuck,dead,clock_stuck,busy,damage,restore_fault,locked,drop;
     uint64_t clock;
 };
 static uint32_t vm_u32(const struct virge_model *m,unsigned at,unsigned bytes)
@@ -30,6 +30,7 @@ static bool vm_compare(unsigned src,unsigned dst,unsigned f)
 }
 static void vm_triangle(struct virge_model *m)
 {
+    if (m->drop) { m->draws++; return; } /* fx-3dquar: consumes, draws nothing */
 #define VR(reg_) m->reg[(reg_)/4]
     uint32_t cmd=VR(0xb500);
     if (((cmd>>27)&15)==15) return;

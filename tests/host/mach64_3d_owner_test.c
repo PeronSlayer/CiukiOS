@@ -172,10 +172,12 @@ int main(int argc,char **argv)
     case 16:
         assert(attached==-ENODEV && claimed3==1 && released3==1 && !quarantined3 && !m64m.engine.quarantined);
         assert(!size_of(THREE_KEY) && logged("reason=minimum_probe") && logged("coverage=1"));
+        /* fx-3dquar: a restored coverage miss is a contained refusal. */
+        assert(m64m.engine.active && logged("result=refused") && logged("marker=clear contained=1 accel2d=1"));
         break;
     case 17: case 19:
         assert(attached==-ENODEV && m64m.engine.quarantined && quarantined3 && !released3 && size_of(THREE_KEY)==14);
-        assert(logged("result=failed"));
+        assert(logged("result=failed") && logged("marker=retained contained=0 accel2d=0"));
         if (variant3==19) assert(logged("selfcheck_error=-5"));
         break;
     case 18:

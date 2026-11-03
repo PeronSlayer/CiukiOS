@@ -159,10 +159,14 @@ int i8103d_probe(struct i8103d_device *d,const struct render3d_host *host)
             if (!e) {
                 e=i8103d_backend()->execute(d,&p->q,p->h);
                 int check=d->io.check2d(d->io.ctx);
-                if (check) { i8103d_backend()->quarantine(d); if (!e) e=check; }
+                /* fx-3dquar: a failed 2D pixel check charges the 2D owner;
+                 * a passing one is the 2D health proof, and a restored 3D
+                 * failure is then a contained refusal. */
+                if (check) { i8103d_fault(d,true); if (!e) e=check; }
+                else if (e) { d->unproved=d->dirty!=0; i8103d_fault(d,false); }
                 i8103d_backend()->leave(d);
             }
-            if (!e) e=compare(p,d);
+            if (!e) { e=compare(p,d); if (e) i8103d_fault(d,false); }
             if (host->yield) host->yield(host->ctx);
         }
         for (unsigned i=0;i<R3D_REFS;i++) {

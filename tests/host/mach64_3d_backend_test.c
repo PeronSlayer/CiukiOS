@@ -509,6 +509,8 @@ static void faults(unsigned variant)
     case 3: CHECK(e==-EIO && quarantined && m64m_restored(before)); break;
     case 4: CHECK(e==-EIO && quarantined); break;
     case 5: CHECK(e==-EILSEQ && !quarantined && M.device.coverage_mismatches && m64m_restored(before)); break;
+    /* fx-3dquar: the numeric refusals are contained (3D refused, 2D kept);
+     * every other variant charges the 2D engine. */
     case 6: CHECK(e==-ETIMEDOUT && quarantined && M.writes>=20 && M.writes<36 && !m64m_restored(before)); break;
     case 10: case 11: CHECK(e==-EIO && quarantined && !M.writes && !M.memory_writes); break;
     case 8: CHECK(e==-EIO && quarantined && !M.writes); break;
@@ -516,6 +518,9 @@ static void faults(unsigned variant)
     case 12: CHECK(e==-EIO && quarantined && M.device.selfcheck_error && !M.device.minimum_qualified); break;
     case 13: CHECK(e==-EIO && quarantined && M.device.failed_register==0xdd4); break;
     }
+    if (variant==5 || variant==9) CHECK(M.device.refused && M.device.contained && !M.device.lost && M.engine.active &&
+        !M.engine.quarantined && M.engine.cpu_safe && !M.device.dirty);
+    else if (variant) CHECK(quarantined && !M.device.contained && !M.device.refused);
     printf("PASS mach64 containment variant %u: error %d, quarantine %u, writes %llu, failed phase %u\n",
         variant,e,quarantined,(unsigned long long)M.writes,M.device.failed_phase);
     m64m_destroy();
@@ -639,8 +644,16 @@ static void fallback(void)
     CHECK(mach64_3d_backend()->layout(&M.device,&too_large)==-EOPNOTSUPP && !M.writes);
     close_services();
     services(128,96,true,true,true);
+    /* fx-3dquar: a run-time loss of a restored, idle engine is contained:
+     * 3D is lost for the boot, the 2D engine keeps running. */
     mach64_3d_backend()->quarantine(&M.device); /* loss without an enter guard */
-    CHECK(M.device.lost && M.engine.quarantined && !M.engine.cpu_safe && !M.writes);
+    CHECK(M.device.lost && M.device.contained && !M.device.refused && M.engine.active && !M.engine.quarantined &&
+        M.engine.cpu_safe && !M.writes);
+    close_services();
+    services(128,96,true,true,true);
+    M.engine.cpu_safe=false; /* no idle proof: the loss charges the 2D engine */
+    mach64_3d_backend()->quarantine(&M.device);
+    CHECK(M.device.lost && !M.device.contained && M.engine.quarantined && !M.engine.cpu_safe && !M.writes);
     close_services();
     /* Whole-context fallback: one refused AUTO job retires hardware. */
     services(128,96,true,true,true);

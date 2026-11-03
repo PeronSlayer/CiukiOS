@@ -657,14 +657,16 @@ static int execute(void *device,const struct render3d_request *q,struct render3d
 {
     struct radeon3d_device *d=device;
     int e=validate(d,q,r); if (e) return e;
-    if (!d->locked || (!d->qualified && !d->probing) || d->lost) return -ENODEV;
+    if (!d->locked || (!d->qualified && !d->probing) || d->lost || d->refused) return -ENODEV;
     if (!d->engine->active || d->engine->quarantined || !d->engine->render3d_qualified) return -ENODEV;
     d->slice_started=d->engine->io.now(d->engine->io.ctx);
-    d->failed_phase=1; e=save_state(d); if (e) return e;
+    d->failed_phase=1; d->unproved=false;
+    e=save_state(d); if (e) { d->unproved=true; return e; }
     d->failed_phase=2;
     for (unsigned i=0;!e && i<R3D_REFS;i++) if (r[i]) e=upload(d,r[i]);
     d->slice_started=d->engine->io.now(d->engine->io.ctx);
-    if (!e) d->failed_phase=3;
+    /* Phases 1-2 only read registers and write guarded VRAM by CPU. */
+    if (!e) { d->failed_phase=3; d->dirty|=RADEON3D_DIRTY_STATE; }
     if (!e && (q->flags&R3D_CLEAR_COLOR)) e=clear_resource(d,r[0],q->clear_color);
     if (!e && (q->flags&R3D_CLEAR_DEPTH)) e=clear_resource(d,r[1],q->clear_depth);
     if (!e) d->failed_phase=4;
@@ -681,13 +683,14 @@ static int execute(void *device,const struct render3d_request *q,struct render3d
     }
     /* Restoration needs an idle proof even after a timed-out job; the
      * engine's own bounded proof quarantines when it cannot be given. */
-    if (d->failed_phase>=3 && !d->engine->quarantined) {
+    if (d->dirty && !d->engine->quarantined) {
         uint32_t phase=d->failed_phase;
         d->slice_started=d->engine->io.now(d->engine->io.ctx);
         d->failed_phase=6;
         int proof=idle3d(d);
         int restored=proof ? proof : restore_state(d);
         if (restored) { quarantine(d); return restored; }
+        d->dirty=0;
         d->failed_phase=phase;
     }
     if (!e) d->failed_phase=0;
@@ -711,14 +714,27 @@ static void leave(void *device)
 { struct radeon3d_device *d=device; d->locked=false; d->memory.leave(d->memory.ctx); }
 static int idle(void *device)
 { struct radeon3d_device *d=device; return d->engine->cpu_safe && !d->engine->quarantined ? 0 : -EIO; }
+/* fx-3dquar: the fx-savage3d2 rule (render3d_contained). The 2D engine is
+ * charged only when the job left the shared state unrestored, overwrote a
+ * guard or has no idle proof; otherwise 3D alone is refused (qualification)
+ * or lost (run time). */
+static bool qualifying(const struct radeon3d_device *d) { return d->probing || d->fullsize_testing; }
 static void quarantine(void *device)
 {
     struct radeon3d_device *d=device;
-    if (!d || d->lost) return;
-    d->qualified=d->fullsize_qualified=d->perspective_qualified=false; d->lost=true;
+    if (!d || d->lost || d->refused) return;
+    d->qualified=d->fullsize_qualified=d->perspective_qualified=false;
     d->engine->render3d_qualified=false;
-    radeon_engine_quarantine(d->engine,"render3d_fault");
-    d->engine->cpu_safe=false;
+    const struct radeon_engine *s=d->engine;
+    d->contained=render3d_contained(d->dirty,d->guard_offset!=0,
+        s->active && !s->quarantined && s->cpu_safe && !d->unproved);
+    enum render3d_fault fault=render3d_fault_decide(d->contained,qualifying(d));
+    if (fault==R3D_FAULT_REFUSED) { d->refused=true; return; }
+    d->lost=true;
+    if (fault==R3D_FAULT_CHARGED) {
+        radeon_engine_quarantine(d->engine,"render3d_fault");
+        d->engine->cpu_safe=false;
+    }
     if (d->lost_notify) d->lost_notify(d->memory.ctx);
 }
 extern int radeon3d_owner_attach(struct render3d_service *,const struct render3d_host *,uint32_t) __attribute__((weak));
@@ -772,7 +788,7 @@ static int probe_scene(struct radeon3d_device *d,const struct render3d_request *
 }
 static void probe_fault(struct radeon3d_device *d)
 {
-    if (d->lost) return;
+    if (d->lost || d->refused) return;
     int e=d->memory.enter(d->memory.ctx,d->generation);
     if (!e) {
         d->locked=true; quarantine(d); d->locked=false;
@@ -842,9 +858,10 @@ int radeon3d_probe(struct radeon3d_device *d)
     if (!e) for (unsigned i=0;i<64*64;i++)
         if ((((uint32_t *)r[0]->shadow)[i]&0xffffffu)!=(((uint32_t *)r[3]->shadow)[i]&0xffffffu)) { e=-EIO; break; }
     if (!e) e=idle(d);
-    d->probing=false;
+    /* Still probing: a contained failure is a refusal (fx-3dquar). */
     if (e && e!=-EBUSY && e!=-ENODEV && !(e==-ETIMEDOUT && d->qualification && d->qualification->reason)) probe_fault(d);
     else if (!e) { d->qualified=true; d->failed_phase=0; }
+    d->probing=false;
     if (e) d->engine->render3d_qualified=false;
     return e;
 }
@@ -1063,7 +1080,7 @@ int radeon3d_fullsize_probe(struct radeon3d_device *d,struct render3d_service *r
         d->precision_error=precision_probe(d,q,hw,ref);
         d->fullsize_testing=false;
         d->perspective_qualified=!d->precision_error;
-        if (d->lost || (d->precision_error && d->precision_error!=-EILSEQ && d->precision_error!=-ETIMEDOUT))
+        if (d->lost || d->refused || (d->precision_error && d->precision_error!=-EILSEQ && d->precision_error!=-ETIMEDOUT))
             e=d->precision_error;
     }
     if (!e) d->failed_phase=0;

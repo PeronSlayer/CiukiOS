@@ -24,11 +24,13 @@ static unsigned allocations_count3, reserves3;
 static uint32_t page_sizes3[64],page_bytes3;
 static unsigned page_attempts3;
 static void bgqual_observe(const char *line);
+static char result3[512];
 void klog(const char *fmt,...)
 {
     assert(!locked3); logs3++;
     char line[512]; va_list ap; va_start(ap,fmt); vsnprintf(line,sizeof(line),fmt,ap); va_end(ap);
     bgqual_observe(line);
+    if (strstr(line,"[3d] probe result=")) strcpy(result3,line);
     if (getenv("CIUKI_TEST_TRACE")) fprintf(stderr,"%s\n",line);
     assert(strstr(line,"[3d] probe") || strstr(line,"[3d] fullsize") || strstr(line,"[3d] precision") || strstr(line,"[accel] retry "));
 }
@@ -188,12 +190,22 @@ int main(int argc,char **argv)
     if (variant3==0) assert(!logs3 && !claimed3 && !commits);
     else if (variant3==1 || variant3==3 || variant3==8 || variant3==12 || variant3==13 || variant3==15)
         assert(!claimed3 && !commits && !model.writes);
-    else if (variant3==7) assert(engine3.quarantined && !engine3.active && quarantined3==1 && !released3 && size_of(THREE_KEY)==14);
+    else if (variant3==7) {
+        /* fx-3dquar uncontained: dead MMIO gives no idle proof. */
+        assert(engine3.quarantined && !engine3.active && quarantined3==1 && !released3 && size_of(THREE_KEY)==14);
+        assert(strstr(result3,"result=failed") && strstr(result3,"marker=retained contained=0 accel2d=0"));
+    }
     else if (variant3!=16) {
         assert(claimed3==1 && released3==1 && !quarantined3);
         if (variant3==2) assert(size_of(THREE_KEY)==14 && !commits && !truncates && !model.writes);
         if (variant3==6) assert(!size_of(THREE_KEY) && commits==2 && truncates==1 && !model.writes);
         if (variant3==11) assert(size_of(THREE_KEY)==14 && commits==1 && !truncates);
+        if (variant3==10) {
+            /* fx-3dquar contained: a restored numeric refusal keeps 2D,
+             * returns the claim and clears the marker. */
+            assert(engine3.active && !engine3.quarantined && engine3.cpu_safe && !size_of(THREE_KEY) && model.writes);
+            assert(strstr(result3,"result=refused reason=engine_probe") && strstr(result3,"marker=clear contained=1 accel2d=1"));
+        }
     }
     if (variant3==17) assert(!commits && !model.writes && released3==1);
     assert(variant3==7 ? page_bytes3>0 : page_bytes3==0);

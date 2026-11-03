@@ -55,7 +55,19 @@ struct intel3d_device {
      * The owner is the only 3D writer; the 2D path must not touch 3D state. */
     bool shadow_baseline, baseline_valid, fullsize_testing, precision_testing;
     struct intel3d_packet baseline;
+    /* fx-3dquar (render3d_contained): INTEL3D_DIRTY_STATE from the first
+     * submitted packet until the baseline (or saved state) was resubmitted
+     * and the engine proved idle again. unproved: the last idle proof or
+     * 2D self-check failed. guard_overrun: a guard word was overwritten.
+     * refused: a contained qualification failure (3D off for this boot, 2D
+     * kept); contained: the last loss or refusal was contained. */
+    uint32_t dirty;
+    bool refused, contained, unproved, guard_overrun;
 };
+#define INTEL3D_DIRTY_STATE 1u
+/* The containment decision; charge=true for a failed idle proof or 2D
+ * self-check after a job, which is never contained (even after a refusal). */
+void intel3d_fault(struct intel3d_device *, bool charge);
 enum intel3d_probe_phase { INTEL3D_MINIMUM, INTEL3D_FULLSIZE, INTEL3D_PRECISION };
 /* All storage is allocated by the owner before presenter entry. hw and scalar
  * have disjoint canonical shadows of identical shapes. The request is large:

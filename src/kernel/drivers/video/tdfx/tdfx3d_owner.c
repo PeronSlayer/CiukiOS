@@ -153,6 +153,13 @@ int tdfx3d_owner_stop(struct tdfx_engine *e)
         device.consumer=0;
     }
     stopping=false;
+    /* fx-3dquar (fx-accellost rule): a contained run-time loss left nothing
+     * that can still write; its claims stay quarantined and it never blocks
+     * the stop of an idle 2D engine. */
+    if (device.lost && device.contained && !device.charged && e->cpu_safe) {
+        for (unsigned i=0;i<2;i++) if (claims[i]>=0) registry_quarantine(claims[i],generations[i]);
+        return 0;
+    }
     if (device.lost || !e->cpu_safe) return -EIO;
     int error=release();
     if (!error) device.lost=true;
@@ -331,22 +338,24 @@ static void qualification(void *arg)
         if (!released) released=release();
         if (released) {
             /* The presenter is not held here: retain metadata without the
-             * cursor writes performed by the ordinary engine fault hook. */
-            device.lost=true; engine->active=false; engine->quarantined=true; engine->cpu_safe=false;
-            engine->reason="3d_fault";
+             * cursor writes performed by the ordinary engine fault hook.
+             * fx-3dquar: the 2D engine is charged only without an idle proof. */
+            device.lost=true;
+            if (engine->active && !engine->quarantined && !engine->cpu_safe) engine->reason="3d_fault";
+            bg_charge_unproved(&engine->active,&engine->quarantined,&engine->cpu_safe,0);
             for (unsigned i=0;i<2;i++) if (claims[i]>=0) registry_quarantine(claims[i],generations[i]);
         }
     }
     if (pinned) bg_prepared();
     uint64_t ended=now(0);
     bg.control.result=error;
-    klog("[3d] probe driver=tdfx result=%s reason=%s elapsed_us=%llu error=%d pci=%04x:%04x generation=%u width=%u height=%u Q1=%u Q2=%u Q3=%u Q4=%u phase=%u samples=%u expected=%08x actual=%08x guard=%u triangles=%llu cpu_copies=%llu uploads=%llu marker=%s",
+    klog("[3d] probe driver=tdfx result=%s reason=%s elapsed_us=%llu error=%d pci=%04x:%04x generation=%u width=%u height=%u Q1=%u Q2=%u Q3=%u Q4=%u phase=%u samples=%u expected=%08x actual=%08x guard=%u triangles=%llu cpu_copies=%llu uploads=%llu marker=%s contained=%u accel2d=%u",
         device.qualified ? "qualified" : device.lost ? "failed" : "refused",device.qualified ? "Q1_Q4" : reason,
         ended>=started ? ended-started : 0,error,pci->vendor,pci->device,
         device.generation,device.mode_width,device.mode_height,device.phase_pass[0],device.phase_pass[1],
         device.phase_pass[2],device.phase_pass[3],device.qualification_phase,device.samples,device.expected,
         device.actual,device.guard_offset,device.triangles,device.cpu_copies,device.uploads,
-        device.marker_fresh ? "retained" : "clear");
+        device.marker_fresh ? "retained" : "clear",device.contained,e->active && !e->quarantined);
 }
 
 void tdfx3d_desktop_presented(uint32_t generation) { bg_presented(generation); }

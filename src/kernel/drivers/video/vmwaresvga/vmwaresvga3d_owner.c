@@ -100,6 +100,12 @@ int vmsvga3d_owner_stop(struct vmsvga_engine *engine)
     if (device.engine!=engine) return 0;
     if (claim<0 && !device.consumer && !device.context_live) return 0;
     device.qualified=device.fullsize_qualified=device.perspective_qualified=false;
+    /* fx-3dquar (fx-accellost rule): a contained run-time loss keeps its
+     * claim quarantined and never blocks the stop of an idle 2D engine. */
+    if (device.lost && device.contained && !engine->quarantined && engine->cpu_safe) {
+        if (device.consumer) { render3d_device_lost(device.consumer); (void)render3d_close(device.consumer); }
+        return 0;
+    }
     if (device.lost || engine->quarantined || !engine->cpu_safe) {
         /* Mark the consumer lost before close can collect its shadows. */
         if (device.consumer) {
@@ -257,15 +263,19 @@ static int restore_owner(bool release)
     if (device.lost) return -EIO;
     if (release) destroy_context();
     int e=device.lost || (release && device.context_live) ? -EIO : 0;
+    /* fx-3dquar: an undestroyed host context or a failed 2D self-test is a
+     * 2D fault; a failed claim release charges 2D only without idle proof. */
+    bool charge=e!=0;
     if (!e && device.batches) {
         e=enter(0,device.generation);
         if (!e) {
             e=device.engine->self_test ? device.engine->self_test(device.engine) : -EOPNOTSUPP;
             leave(0);
         }
+        charge=e!=0;
     }
     if (!e && release) e=release_claim();
-    if (e) vmsvga3d_backend()->quarantine(&device);
+    if (e) vmsvga3d_fault(&device,charge);
     return e;
 }
 /* Boot qualification executes only on the idle worker after presentation. */
@@ -405,11 +415,12 @@ static void qualification(void *arg)
     device.qualified=!e && !device.lost && device.minimum_passed && device.fullsize_qualified;
     if (pinned) bg_prepared();
     bg.control.result=e;
-    klog("[3d] probe driver=vmwaresvga result=%s reason=%s error=%d hardware=%u phase=%u expected=%08x actual=%08x guard=%u batches=%llu triangles=%llu copies=%llu surfaces=%llu/%llu combine=%x marker=%s",
-        device.qualified ? "qualified" : device.lost ? "failed" : "blocked",device.qualified ? "q1_q2_q3_q4" : reason,e,
+    klog("[3d] probe driver=vmwaresvga result=%s reason=%s error=%d hardware=%u phase=%u expected=%08x actual=%08x guard=%u batches=%llu triangles=%llu copies=%llu surfaces=%llu/%llu combine=%x marker=%s contained=%u accel2d=%u",
+        device.qualified ? "qualified" : device.lost ? "failed" : device.refused ? "refused" : "blocked",
+        device.qualified ? "q1_q2_q3_q4" : reason,e,
         device.qualified,device.failed_phase,device.expected,device.actual,device.guard_offset,
         device.batches,device.triangles,device.copies,device.defined,device.destroyed,device.combine,
-        marker_state);
+        marker_state,device.contained,engine->active && !engine->quarantined);
 }
 
 void vmsvga3d_desktop_presented(uint32_t generation) { bg_presented(generation); }

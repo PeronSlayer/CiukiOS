@@ -37,6 +37,10 @@ class I810Tests(unittest.TestCase):
             for scenario in ('phase', 'q2', 'q3', 'total', 'late', 'stale'):
                 subprocess.run([str(binary), 'background'], check=True,
                                env={**os.environ, 'CIUKI_BGQUAL_TEST': scenario})
+            # fx-3dquar: contained refusal clears the marker, charged retains it.
+            for fault in ('contained', 'charged'):
+                subprocess.run([str(binary), 'background'], check=True,
+                               env={**os.environ, 'CIUKI_I810_FAULT': fault})
 
     def test_packets_precision_and_refusal(self):
         self.build_run('tests/host/i8103d_test.c')

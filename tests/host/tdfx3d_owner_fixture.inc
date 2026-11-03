@@ -67,9 +67,11 @@ void tdfx_engine_quarantine(struct tdfx_engine *e,const char *why)
 { assert(e==&owner_engine && why); e->active=e->cpu_safe=false; e->quarantined=true; m.quarantines++; }
 void kpreempt_point(void) { assert(m.locks==m.unlocks); }
 static void bgqual_observe(const char *line);
+static char owner_result[768];
 void klog(const char *fmt,...) {
-    assert(m.locks==m.unlocks); char line[512]; va_list ap; va_start(ap,fmt);
+    assert(m.locks==m.unlocks); char line[768]; va_list ap; va_start(ap,fmt);
     vsnprintf(line,sizeof(line),fmt,ap); va_end(ap); bgqual_observe(line);
+    if (strstr(line,"[3d] probe driver=tdfx result=")) strcpy(owner_result,line);
 }
 #define BGQUAL_CLOCK m.clock
 #define BGQUAL_LOCKED (m.locks!=m.unlocks)
@@ -99,6 +101,7 @@ int main(int argc,char **argv)
     if (strstr(scenario,"pin")) deny_pin=true;
     if (strstr(scenario,"inventory")) truncate_inventory=true;
     if (strstr(scenario,"fault")) m.after_launch=true;
+    if (strstr(scenario,"pixels")) m.drop=true; /* fx-3dquar: restored engine, wrong pixels */
     if (strstr(scenario,"format")) owner_engine.fb.red_pos=0;
     if (strstr(scenario,"fifo")) m.inherited_fifo=256;
     if (strstr(scenario,"noopt")) g_boot.options[0]=0;
@@ -145,6 +148,13 @@ int main(int argc,char **argv)
         if (previous_marker || fail_marker || fail_map || fail_activation || deny_pin || truncate_inventory ||
             strstr(scenario,"format") || strstr(scenario,"noopt") || strstr(scenario,"fifo")) assert(!m.draws && !m.writes);
         if (m.after_launch) { assert(owner_marker && owner_engine.quarantined && !revokes); }
+        /* fx-3dquar: uncontained keeps the marker and charges 2D; contained
+         * clears it, keeps 2D active and returns both claims. */
+        if (m.after_launch) assert(strstr(owner_result,"result=failed") && strstr(owner_result,"marker=retained contained=0 accel2d=0"));
+        if (m.drop) {
+            assert(!owner_marker && !owner_engine.quarantined && owner_engine.active && !m.quarantines && revokes==2 && m.draws);
+            assert(strstr(owner_result,"result=refused") && strstr(owner_result,"marker=clear contained=1 accel2d=1"));
+        }
         if (fail_clear) assert(owner_marker && !m.quarantines);
     }
     assert(!live_allocs && !pins && m.locks==m.unlocks);

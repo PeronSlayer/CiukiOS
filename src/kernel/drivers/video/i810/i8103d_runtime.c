@@ -63,13 +63,21 @@ static int validate(void *owner,const struct render3d_request *q,struct render3d
     }
     return 0;
 }
-static void quarantine(void *owner)
+/* fx-3dquar: the fx-savage3d2 rule (render3d_contained). The 2D owner is
+ * charged only when the job left the borrowed ring/fences unrestored,
+ * overwrote a guard, has no idle proof, or its 2D pixel check failed;
+ * otherwise 3D alone is refused (qualification) or lost (run time). */
+void i8103d_fault(struct i8103d_device *d,bool charge)
 {
-    struct i8103d_device *d=owner;
-    if (!d) return;
-    d->lost=true; d->qualified=false;
-    if (d->io.fault) d->io.fault(d->io.ctx);
+    if (!d || d->lost || (d->refused && !charge)) return;
+    d->qualified=false;
+    d->contained=!charge && render3d_contained(d->dirty,d->guard_overrun,!d->unproved);
+    enum render3d_fault fault=render3d_fault_decide(d->contained,d->probing);
+    if (fault==R3D_FAULT_REFUSED) { d->refused=true; return; }
+    d->refused=false; d->lost=true;
+    if (fault==R3D_FAULT_CHARGED && d->io.fault) d->io.fault(d->io.ctx);
 }
+static void quarantine(void *owner) { i8103d_fault(owner,false); }
 static int enter(void *owner)
 {
     struct i8103d_device *d=owner;
@@ -98,7 +106,7 @@ static int guard_check(struct i8103d_device *d,const struct render3d_resource *r
 {
     for (unsigned n=0;n<4096;n+=4) if (
         d->io.read(d->io.ctx,r->offset+n,4)!=0xa5a5a5a5 ||
-        d->io.read(d->io.ctx,r->offset+r->reserved-4096+n,4)!=0xa5a5a5a5) return -EIO;
+        d->io.read(d->io.ctx,r->offset+r->reserved-4096+n,4)!=0xa5a5a5a5) { d->guard_overrun=true; return -EIO; }
     return 0;
 }
 static void upload(struct i8103d_device *d,struct render3d_resource *r)
@@ -135,7 +143,7 @@ static int execute(void *owner,const struct render3d_request *q,struct render3d_
 {
     struct i8103d_device *d=owner;
     int e=validate(owner,q,r); if (e) return e;
-    if (!d->locked || (!d->qualified && !d->probing)) return -EIO;
+    if (!d->locked || (!d->qualified && !d->probing) || d->refused) return -EIO;
     /* Reserve command and baseline storage on the device, not the stack.
      * No allocations, logs or durable writes under presenter ownership. */
     size_t count=0,baseline_count=0;
@@ -149,9 +157,13 @@ static int execute(void *owner,const struct render3d_request *q,struct render3d_
     e=i8103d_encode(&d->heap,&d->baseline_request,baseline_refs,
         d->baseline,I8103D_WORDS,&baseline_count);
     if (e) return e;
+    d->dirty|=I8103D_DIRTY_RING; d->unproved=true;
     e=d->io.begin(d->io.ctx);
     if (e) {
+        /* finish restores whatever begin borrowed (nothing if it refused
+         * first); it proves idle only when it had something to restore. */
         if (d->io.finish(d->io.ctx,d->baseline,baseline_count)) quarantine(d);
+        else d->dirty=0;
         return e;
     }
     /* Fence IDs 0..2 are exclusively borrowed by this serialized owner.
@@ -180,6 +192,7 @@ static int execute(void *owner,const struct render3d_request *q,struct render3d_
     }
     int restored=d->io.finish(d->io.ctx,d->baseline,baseline_count);
     if (restored) { quarantine(d); return restored; }
+    d->dirty=0; d->unproved=false; /* finish verified and proved idle */
     if (e) { quarantine(d); return e; }
     for (unsigned i=0;i<R3D_REFS;i++) if (r[i]) r[i]->resident=true;
     d->triangles+=q->count/3; d->submissions++;

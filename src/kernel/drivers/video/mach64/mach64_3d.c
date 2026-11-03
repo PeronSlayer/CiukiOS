@@ -365,7 +365,7 @@ static int guards(struct mach64_3d_device *d,const struct render3d_resource *r,b
         if (initialize) vram_write(d,off,GUARD_WORD,4);
         else {
             uint32_t value=vram_read(d,off,4);
-            if (value!=GUARD_WORD) { d->expected=GUARD_WORD; d->actual=value; d->guard_offset=off; return -EIO; }
+            if (value!=GUARD_WORD) { d->expected=GUARD_WORD; d->actual=value; d->guard_offset=off; d->guard_overrun=true; return -EIO; }
             if (i%512==508 && now(d)-start>=1000) return -ETIMEDOUT;
         }
     }
@@ -544,15 +544,17 @@ static int draw(struct mach64_3d_device *d,const struct render3d_request *q,stru
     return emit(d,d->writes,n);
 }
 static void quarantine(void *device);
+static void fault(struct mach64_3d_device *d,bool charge);
 static int execute(void *device,const struct render3d_request *q,struct render3d_resource *const r[R3D_REFS])
 {
     struct mach64_3d_device *d=device;
     int e=validate(d,q,r); if (e) return e; /* no access on invalid extents */
-    if (!d->locked || (!d->qualified && !d->probing) || d->lost) return -ENODEV;
+    if (!d->locked || (!d->qualified && !d->probing) || d->lost || d->refused) return -ENODEV;
     if (!d->engine->active || d->engine->quarantined || !d->engine->cpu_safe) return -EIO;
     uint64_t before=d->engine->render3d_writes;
     window(d); d->written_textures=0;
-    d->failed_phase=1; e=save_state(d); if (e) return e; /* reads only */
+    d->failed_phase=1; d->unproved=false;
+    e=save_state(d); if (e) { d->unproved=e==-EIO; return e; } /* reads only */
     d->failed_phase=2;
     for (unsigned i=0;!e && i<R3D_REFS;i++) if (r[i]) e=upload(d,r[i]);
     /* CPU transfers are separate from the engine window below. */
@@ -569,6 +571,7 @@ static int execute(void *device,const struct render3d_request *q,struct render3d
     /* Any register write needs an idle proof and a verified restoration;
      * a writer that cannot be proven idle is never written again. */
     if (d->engine->render3d_writes!=before || !d->engine->cpu_safe) {
+        if (d->engine->render3d_writes!=before) d->dirty|=MACH64_3D_DIRTY_STATE;
         uint32_t phase=d->failed_phase;
         if (!d->engine->cpu_safe) {
             window(d); d->failed_phase=6;
@@ -579,6 +582,7 @@ static int execute(void *device,const struct render3d_request *q,struct render3d
         window(d); d->failed_phase=7;
         int restored=restore_state(d);
         if (restored) { quarantine(d); return restored; }
+        d->dirty=0;
         d->failed_phase=phase;
     }
     if (!e) d->failed_phase=0;
@@ -610,20 +614,33 @@ static int idle(void *device)
     struct mach64_3d_device *d=device;
     return d->engine->cpu_safe && !d->engine->quarantined ? 0 : -EIO;
 }
-static void quarantine(void *device)
+/* fx-3dquar: the fx-savage3d2 rule (render3d_contained). The 2D engine is
+ * charged only when the job left engine state unrestored, overwrote a guard
+ * or has no idle proof, or when the D-F2 2D self-check failed (charge);
+ * otherwise 3D alone is refused (qualification) or lost (run time). */
+static bool qualifying(const struct mach64_3d_device *d) { return d->probing || d->fullsize_testing; }
+static void quarantine(void *device) { fault(device,false); }
+static void fault(struct mach64_3d_device *d,bool charge)
 {
-    struct mach64_3d_device *d=device;
-    if (!d || d->lost) return;
+    if (!d || d->lost || (d->refused && !charge)) return;
     d->qualified=d->minimum_qualified=d->fullsize_qualified=d->perspective_qualified=false;
-    d->alpha_qualified=d->blend_qualified=false; d->lost=true;
+    d->alpha_qualified=d->blend_qualified=false;
     d->engine->render3d_qualified=false;
-    if (d->locked) m64_quarantine(d->engine,"render3d_fault");
-    else {
-        /* A failed enter/loss callback owns no presenter guard. Close both
-         * domains without even a cursor MMIO write; the normal guarded 2D
-         * stop proof may hide it later. CPU access remains forbidden. */
-        d->engine->active=false; d->engine->quarantined=true;
-        d->engine->cpu_safe=false; d->engine->reason="render3d_fault";
+    const struct m64_engine *s=d->engine;
+    d->contained=!charge && render3d_contained(d->dirty,d->guard_overrun,
+        s->active && !s->quarantined && s->cpu_safe && !d->unproved);
+    enum render3d_fault decision=render3d_fault_decide(d->contained,qualifying(d));
+    if (decision==R3D_FAULT_REFUSED) { d->refused=true; return; }
+    d->refused=false; d->lost=true;
+    if (decision==R3D_FAULT_CHARGED) {
+        if (d->locked) m64_quarantine(d->engine,"render3d_fault");
+        else {
+            /* A failed enter/loss callback owns no presenter guard. Close both
+             * domains without even a cursor MMIO write; the normal guarded 2D
+             * stop proof may hide it later. CPU access remains forbidden. */
+            d->engine->active=false; d->engine->quarantined=true;
+            d->engine->cpu_safe=false; d->engine->reason="render3d_fault";
+        }
     }
     if (d->lost_notify) d->lost_notify(d->memory.ctx);
 }
@@ -732,7 +749,7 @@ static int probe_job(struct mach64_3d_device *d,const struct render3d_request *q
 static int check_2d(struct mach64_3d_device *d,struct render3d_resource *const r[R3D_REFS])
 {
     int e=enter(d);
-    if (e) { d->selfcheck_error=e; quarantine(d); return e; }
+    if (e) { d->selfcheck_error=e; fault(d,true); return e; }
     struct m64_engine *s=d->engine;
     const unsigned bytes=s->fb.bpp/8u;
     const uint32_t pattern=bytes==2 ? 0x56a9u : 0xff56a98cu;
@@ -770,7 +787,7 @@ static int check_2d(struct mach64_3d_device *d,struct render3d_resource *const r
     }
     r[0]->resident=r[3]->resident=false;
     d->selfcheck_error=e;
-    if (e) quarantine(d);
+    if (e) fault(d,true); /* the 2D owner's own fill/copy failed */
     else { d->selfchecks++; d->failed_phase=0; }
     leave(d);
     return e;
@@ -877,6 +894,8 @@ int mach64_3d_probe(struct mach64_3d_device *d)
         if (checked) e=checked;
         else if (e) d->failed_phase=phase;
     }
+    /* fx-3dquar: a restored numeric/coverage miss is a contained refusal. */
+    if (e==-EILSEQ) quarantine(d);
     d->probing=false;
     d->minimum_qualified=!e;
     if (e) d->engine->render3d_qualified=false;
@@ -1058,7 +1077,7 @@ static int precision_phase(struct mach64_3d_device *d,struct render3d_request *q
     return 0;
 }
 static bool healthy(const struct mach64_3d_device *d,int e)
-{ return !d->lost && (e==-EILSEQ || e==-ETIMEDOUT || e==-EOPNOTSUPP); }
+{ return !d->lost && !d->refused && (e==-EILSEQ || e==-ETIMEDOUT || e==-EOPNOTSUPP); }
 static int precision_probe(struct mach64_3d_device *d,struct render3d_request *q,
     struct render3d_resource *const hardware[R3D_REFS],struct render3d_resource *const reference[R3D_REFS])
 {
@@ -1135,6 +1154,7 @@ int mach64_3d_fullsize_probe(struct mach64_3d_device *d,struct render3d_service 
         else if (e) d->failed_phase=phase;
     }
     if (!e && now(d)-d->qualification_started>=MACH64_3D_QUALIFY_US) e=-ETIMEDOUT;
+    if (e==-EILSEQ) quarantine(d); /* fx-3dquar: contained refusal */
     d->fullsize_testing=false; d->probing=false;
     if (e) {
         d->fullsize_qualified=d->perspective_qualified=d->alpha_qualified=d->blend_qualified=false;

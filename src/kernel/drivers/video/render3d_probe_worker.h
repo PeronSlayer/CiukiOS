@@ -130,6 +130,17 @@ static inline int bg_owner_restored(const volatile bool *active,
         task_sleep_ms(1);
     }
 }
+/* fx-3dquar (fx-savage3d2 rule): a failed qualification whose claims cannot
+ * be returned keeps them quarantined in the registry, but charges the shared
+ * 2D engine only when it has no idle proof. The presenter is not held here:
+ * only the owner's flags change, never a cursor or engine register. */
+static inline void bg_charge_unproved(volatile bool *active,volatile bool *quarantined,
+    const volatile bool *cpu_safe,const char **reason)
+{
+    if (!*active || *quarantined || *cpu_safe) return;
+    *active=false; *quarantined=true;
+    if (reason) *reason="render3d_fault";
+}
 static inline int bg_marker(struct vfs *vfs,const char *key,uint16_t vendor,uint16_t device,
                             const char *legacy,bool clear,bool *previous,const char *diagnostic)
 {

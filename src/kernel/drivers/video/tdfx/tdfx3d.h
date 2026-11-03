@@ -94,7 +94,19 @@ struct tdfx3d_experiment {
     void (*yield)(void *);
     bool (*owner_ready)(void *);
     void (*record_phase)(void *, unsigned, int, uint64_t);
+    /* fx-3dquar (render3d_contained): TDFX3D_DIRTY_STATE from the first
+     * register write until the baseline shadow was replayed, the engine
+     * fenced idle, guards/textures verified and the 2D check passed
+     * (restored). unproved: that restore or the initial fence failed.
+     * refused: a contained qualification failure (3D off for this boot, 2D
+     * and claims kept); charged: memory.quarantine ran; contained: the last
+     * decision. */
+    uint32_t dirty;
+    bool refused, contained, unproved, charged;
 };
+#define TDFX3D_DIRTY_STATE 1u
+/* The containment decision; charge=true for a failed 2D check. */
+void tdfx3d_fault(struct tdfx3d_experiment *, bool charge);
 /* Baseline whitelist enumeration; caller supplies the actual shadow values. */
 unsigned tdfx3d_shadow_registers(enum tdfx3d_chip, struct tdfx3d_register [TDFX3D_REGISTERS]);
 bool tdfx3d_register_allowed(enum tdfx3d_chip, uint32_t, bool command);

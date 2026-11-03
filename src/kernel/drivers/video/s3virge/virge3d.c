@@ -162,14 +162,21 @@ static int validate(void *ctx,const struct render3d_request *q,struct render3d_r
     struct virge3d_word words[V3D_WORDS]; unsigned n;
     return virge3d_encode(q,r,words,&n);
 }
-static void quarantine(void *ctx)
+/* fx-3dquar: the fx-savage3d2 rule (render3d_contained). The 2D owner is
+ * charged only when the job left 3D registers unrestored (a faulting engine
+ * is never blindly restored), overwrote a guard, has no idle proof, or the
+ * 2D check failed; otherwise 3D alone is refused (probe) or lost. */
+void virge3d_fault(struct virge3d_device *d,bool charge)
 {
-    struct virge3d_device *d=ctx;
-    if (!d) return;
+    if (!d || d->lost || (d->refused && !charge)) return;
     d->qualified=d->fullsize_qualified=d->precision_qualified=false;
-    if (!d->lost && d->io.quarantine) d->io.quarantine(d->io.ctx);
-    d->lost=true;
+    d->contained=!charge && render3d_contained(d->dirty,d->guard_offset!=0,!d->unproved);
+    enum render3d_fault fault=render3d_fault_decide(d->contained,d->probing);
+    if (fault==R3D_FAULT_REFUSED) { d->refused=true; return; }
+    d->refused=false; d->lost=true;
+    if (fault==R3D_FAULT_CHARGED && d->io.quarantine) { d->charged=true; d->io.quarantine(d->io.ctx); }
 }
+static void quarantine(void *ctx) { virge3d_fault(ctx,false); }
 static int wait_for(struct virge3d_device *d,bool idle)
 {
     uint64_t start=d->io.now(d->io.ctx);
@@ -242,7 +249,10 @@ static void leave(void *ctx)
 static int idle(void *ctx)
 {
     struct virge3d_device *d=ctx;
-    return !d || d->lost || !d->locked ? -EIO : wait_for(d,true);
+    if (!d || d->lost || !d->locked) return -EIO;
+    int e=wait_for(d,true);
+    if (e) d->unproved=true;
+    return e;
 }
 static int guards(struct virge3d_device *d,const struct render3d_resource *r,bool initialize)
 {
@@ -297,17 +307,18 @@ static int execute(void *ctx,const struct render3d_request *q,struct render3d_re
 {
     struct virge3d_device *d=ctx;
     int e=validate(ctx,q,r); if (e) return e;
-    if (!d->locked || d->lost) return -EIO;
+    if (!d->locked || d->lost || d->refused) return -EIO;
     struct virge3d_word words[V3D_WORDS]; unsigned n=0;
     e=virge3d_encode(q,r,words,&n); if (e) return e;
+    d->unproved=false;
     uint32_t saved[V3D_WORDS],saved_command=d->io.read(d->io.ctx,V3D_CMD);
-    if (saved_command==UINT32_MAX) { quarantine(d); return -EIO; }
+    if (saved_command==UINT32_MAX) { d->unproved=true; quarantine(d); return -EIO; }
     if (!restorable_command(saved_command))
         return -EOPNOTSUPP; /* restoring this command could trigger a draw */
-    if ((e=wait_for(d,true))) { quarantine(d); return e; }
+    if ((e=wait_for(d,true))) { d->unproved=true; quarantine(d); return e; }
     for (unsigned i=0;i<n;i++) {
         uint32_t value=d->io.read(d->io.ctx,words[i].reg);
-        if (value==UINT32_MAX) { quarantine(d); return -EIO; }
+        if (value==UINT32_MAX) { d->unproved=true; quarantine(d); return -EIO; }
         if (value&required_zero(words[i].reg)) return -EOPNOTSUPP;
         saved[i]=value&register_mask(words[i].reg);
     }
@@ -322,7 +333,7 @@ static int execute(void *ctx,const struct render3d_request *q,struct render3d_re
         ((uint16_t *)r[1]->shadow)[i]=(uint16_t)q->clear_depth;
     for (unsigned i=0;i<R3D_REFS && !e;i++) if (r[i]) e=upload(d,r[i]);
     bool changed=false;
-    if (!e && n) { e=write_word(d,V3D_CMD,V3D_NOP); changed=true; }
+    if (!e && n) { d->dirty|=VIRGE3D_DIRTY_STATE; e=write_word(d,V3D_CMD,V3D_NOP); changed=true; }
     for (unsigned i=0;i<n && !e;i++) e=write_word(d,words[i].reg,words[i].value);
     if (!e) e=wait_for(d,true);
     /* Do not blindly restore an executing or dead engine on a fault. The
@@ -338,6 +349,7 @@ static int execute(void *ctx,const struct render3d_request *q,struct render3d_re
             d->failed_reg=words[i].reg; d->expected=saved[i];
             d->actual=d->io.read(d->io.ctx,words[i].reg); e=-EIO;
         }
+        if (!e) d->dirty=0; /* rewritten and read back on an idle engine */
     }
     for (unsigned i=0;i<R3D_REFS && !e;i++) if (r[i]) e=guards(d,r[i],false);
     if (e) { quarantine(d); return e; }

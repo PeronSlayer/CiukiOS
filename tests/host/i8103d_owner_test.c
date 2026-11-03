@@ -56,9 +56,11 @@ static unsigned bgqual_markers,bgqual_clears,bgqual_pages;
 static struct pci_func bgqual_pci={.vendor=0x8086,.device=0x1132,.bar={0x10000000,0x20000000}};
 const struct pci_func *display_driver_owner(void) { return &bgqual_pci; }
 static void bgqual_observe(const char *line);
+static char result_line[512];
 void klog(const char *format,...) {
     assert(!depth); char line[512]; va_list ap; va_start(ap,format);
     vsnprintf(line,sizeof(line),format,ap); va_end(ap); bgqual_observe(line);
+    if (strstr(line,"[3d] probe result=")) strcpy(result_line,line);
 }
 int fbdev_render3d_prepare(uint32_t gen) { assert(gen==9 && !depth); return 0; }
 void fbdev_render3d_prepared(void) { assert(!depth); }
@@ -103,6 +105,14 @@ int i8103d_probe(struct i8103d_device *d,const struct render3d_host *host)
         e=r3d_probe_checkpoint(d->qualification);
         host->free(host->ctx,scratch);
     }
+    /* fx-3dquar seam: the runtime suite decides containment; here the owner
+     * must turn a contained refusal into a cleared marker with 2D kept, and
+     * a charged failure into a retained marker. */
+    const char *fault=getenv("CIUKI_I810_FAULT");
+    if (!e && fault && !strcmp(fault,"contained")) { d->refused=d->contained=true; e=-EIO; }
+    if (!e && fault && !strcmp(fault,"charged")) {
+        d->lost=true; (void)video_fault(&test_engine.native,"render3d_unproved",-EIO); e=-EIO;
+    }
     d->qualified=!e; return e;
 }
 static int common_idle(struct video_native *s)
@@ -141,8 +151,15 @@ int main(int argc,char **argv)
         i8103d_boot_diagnostic(&test_engine);
         assert(!memory_claims && !register_writes && !bgqual_markers);
         bgqual_drain(i8103d_desktop_presented,9);
+        const char *fault=getenv("CIUKI_I810_FAULT");
         if (bgqual_test && !strcmp(bgqual_test,"stale")) assert(!bgqual_markers && !memory_claims);
-        else {
+        else if (fault && !strcmp(fault,"contained")) {
+            assert(bgqual_markers==1 && bgqual_clears==1 && !device.lost && !test_engine.native.quarantined);
+            assert(strstr(result_line,"result=refused") && strstr(result_line,"contained=1 accel2d=1"));
+        } else if (fault && !strcmp(fault,"charged")) {
+            assert(bgqual_markers==1 && !bgqual_clears && device.lost && test_engine.native.quarantined);
+            assert(strstr(result_line,"result=failed") && strstr(result_line,"contained=0 accel2d=0"));
+        } else {
             assert(bgqual_markers==1 && bgqual_clears==1 && memory_claims==1 && !bgqual_pages);
             assert(device.qualified==!bgqual_jumped && !device.lost && !test_engine.native.quarantined);
         }

@@ -584,7 +584,11 @@ static void failures(void)
         assert(model.enters==model.leaves);
         if (fault==6) assert(!model.writes && !model.submits && !model.restores);
         else {
-            assert(device.lost && !device.qualified && model.quarantines==1);
+            /* fx-3dquar: a restored, idle-proved run-time failure loses 3D
+             * only; a failed restore, idle proof, guard or owner charges 2D. */
+            bool charged=fault==3 || fault==4 || fault==5 || fault==8;
+            assert(device.lost && !device.qualified && model.quarantines==(charged ? 1u : 0u));
+            assert(device.contained==!charged && !device.refused);
             assert(model.restores==(fault==4 || fault==8 ? 0u : 1u));
         }
     }
@@ -824,7 +828,8 @@ static void shadow_restoration(void)
         assert((e==0)==(fault==0));
         assert(!model.saves && !model.restores && model.enters==model.leaves);
         if (fault<4) assert(!memcmp(&baseline,&model.state,sizeof(baseline)));
-        if (fault) assert(device.lost && model.quarantines==1);
+        /* fx-3dquar: baseline restored and idle proved: 3D lost, 2D kept. */
+        if (fault) assert(device.lost && model.quarantines==(fault>=4 ? 1u : 0u) && device.contained==(fault<4));
         if (fault==5) assert(model.submits==1);
     }
     setup(); baseline_fixture(); request.count=1;
@@ -894,7 +899,7 @@ static void qualification(void)
                 probe.failed_case,probe.failed_resource,probe.failed_pixel,probe.expected,probe.actual);
         probe_free();
     }
-    for (unsigned fault=0;fault<7;fault++) {
+    for (unsigned fault=0;fault<8;fault++) {
         probe_fixture(INTEL3D_MINIMUM);
         if (fault==0) device.io.selfcheck2d=0;
         void *oracle=probe_scalar[0].shadow;
@@ -910,9 +915,17 @@ static void qualification(void)
             if (fault==4) model.fail_idle=3; /* post-draw proof fails; recovery self-check can still run */
             if (fault==5) model.live=false;
             if (fault==6) model.fail_submit=1;
+            /* fx-3dquar: a contained upload fault refuses 3D, then the 2D
+             * self-check fails: that 2D fault still charges the owner. */
+            if (fault==7) { model.fail_write=2; model.fail_selfcheck=1; }
             assert(intel3d_probe_step(&device,&probe)<0);
             assert(!probe.active && !device.qualified && !device.fullsize_qualified && !device.precision_qualified);
-            assert(device.lost && model.enters==model.leaves && model.quarantines==1);
+            /* fx-3dquar: restored upload/submit faults are contained refusals
+             * (2D kept); a failed self-check, idle proof or ownership charges. */
+            bool contained=fault==3 || fault==6;
+            assert(model.enters==model.leaves && !device.probing);
+            if (contained) assert(device.refused && device.contained && !device.lost && !model.quarantines);
+            else { if (!(device.lost && !device.contained && model.quarantines==1)) fprintf(stderr,"fault=%u lost=%u refused=%u contained=%u q=%u dirty=%u unproved=%u\n",fault,device.lost,device.refused,device.contained,model.quarantines,device.dirty,device.unproved); assert(device.lost && !device.contained && model.quarantines==1); }
             if (fault==3 || fault==6) assert(model.selfchecks==1);
             if (fault==5) assert(!model.submits && !model.writes);
         }

@@ -91,7 +91,8 @@ class Intel3DTests(unittest.TestCase):
         names = [line.split()[-1] for line in symbols.splitlines()]
         self.assertEqual(len(names), len(set(names)))
         self.assertEqual(set(names), {'intel3d_fixed_ieee', 'intel3d_layout', 'intel3d_mip_row', 'intel3d_validate',
-                                      'intel3d_encode', 'intel3d_backend', 'intel3d_baseline'})
+                                      'intel3d_encode', 'intel3d_backend', 'intel3d_baseline',
+                                      'intel3d_fault'})  # fx-3dquar: containment decision
         probe = OUT / 'intel3d_probe.o'
         subprocess.run(['clang', *module.CFLAGS, '-I', str(ROOT / 'src/kernel/include'),
                         '-c', str(ROOT / 'src/kernel/drivers/video/intel2d/intel3d_probe.c'),
@@ -108,9 +109,9 @@ class Intel3DTests(unittest.TestCase):
             symbols = subprocess.check_output(['nm', '--defined-only', '--extern-only', str(unit)], text=True)
             all_names += [line.split()[-1] for line in symbols.splitlines()]
         self.assertEqual(len(all_names), len(set(all_names)))
-        self.assertEqual(len(all_names), 16)
+        self.assertEqual(len(all_names), 17)  # fx-3dquar: + intel3d_fault
         self.assertIn('intel3d_desktop_presented', all_names)
-        print('PASS i686 target flags, 4096-byte frame limit, no FPU/SIMD, 16 unique backend/probe/owner definitions')
+        print('PASS i686 target flags, 4096-byte frame limit, no FPU/SIMD, 17 unique backend/probe/owner definitions')
         for source in ('engine.c', 'driver.c'):
             unit = OUT / source.replace('.c', '.o')
             subprocess.run(['clang', *module.CFLAGS, '-I', str(ROOT / 'src/kernel/include'),
@@ -121,8 +122,8 @@ class Intel3DTests(unittest.TestCase):
             symbols = subprocess.check_output(['nm', '--defined-only', '--extern-only', str(unit)], text=True)
             all_names += [line.split()[-1] for line in symbols.splitlines()]
         self.assertEqual(len(all_names), len(set(all_names)))
-        self.assertEqual(len(all_names), 33)
-        print('PASS all five Intel production units: 33 unique external definitions')
+        self.assertEqual(len(all_names), 34)  # fx-3dquar: + intel3d_fault
+        print('PASS all five Intel production units: 34 unique external definitions')
 
 
 if __name__ == '__main__':

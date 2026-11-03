@@ -98,7 +98,16 @@ struct matrox3d_device {
     uint64_t writes, triangles, copies, clears;
     uint64_t slice_started;
     uint32_t failed_phase, expected, actual, guard_offset;
+    /* fx-3dquar (render3d_contained): MATROX3D_DIRTY_STATE from the first
+     * drawing-register write (phase 3) until restore_state re-wrote the 2D
+     * owner's initialization set and the documented 3D reset values and
+     * the engine proved idle (write-only registers: no readback exists).
+     * refused: a contained qualification failure (3D off for this boot, 2D
+     * and claims kept); contained: the last loss or refusal was contained. */
+    uint32_t dirty;
+    bool refused, contained;
 };
+#define MATROX3D_DIRTY_STATE 1u
 /* Pure setup for one triangle (first vertex index), both encodings. */
 int matrox3d_setup(const struct render3d_request *, unsigned first, unsigned encoding,
                    struct matrox3d_trap out[2], unsigned *count);

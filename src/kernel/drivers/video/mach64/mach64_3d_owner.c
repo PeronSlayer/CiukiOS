@@ -362,19 +362,22 @@ static void qualification(void *arg)
         int released=bg_owner_restored(&engine->active,&engine->quarantined,&engine->cpu_safe);
         if (!released) released=release_claim();
         if (released) {
-            /* No cursor/register access without presenter ownership. */
-            device.lost=true; engine->active=false; engine->quarantined=true; engine->cpu_safe=false;
-            engine->reason="render3d_release";
+            /* fx-3dquar: the claim stays quarantined; the 2D engine is
+             * charged only without an idle proof (flags only: no cursor or
+             * register access without presenter ownership). */
+            device.lost=true;
+            if (engine->active && !engine->quarantined && !engine->cpu_safe) engine->reason="render3d_release";
+            bg_charge_unproved(&engine->active,&engine->quarantined,&engine->cpu_safe,0);
         }
     }
     if (pinned) bg_prepared();
     bg.control.result=e;
-    klog("[3d] probe result=%s reason=%s error=%d hardware=%u phase=%u register=%03x expected=%08x actual=%08x guard=%u coverage=%u packets=%llu triangles=%llu clears=%llu copies=%llu alpha=%u blend=%u perspective=%u selfchecks=%u selfcheck_error=%d marker=%s",
-        !e ? "qualified" : device.lost ? "failed" : "blocked",!e ? "q1_q2_q3_restore" : reason,e,
+    klog("[3d] probe result=%s reason=%s error=%d hardware=%u phase=%u register=%03x expected=%08x actual=%08x guard=%u coverage=%u packets=%llu triangles=%llu clears=%llu copies=%llu alpha=%u blend=%u perspective=%u selfchecks=%u selfcheck_error=%d marker=%s contained=%u accel2d=%u",
+        render3d_probe_result(e,device.lost,device.refused,"blocked"),!e ? "q1_q2_q3_restore" : reason,e,
         engine->render3d_qualified,device.failed_phase,device.failed_register,device.expected,device.actual,
         device.guard_offset,device.coverage_mismatches,device.packets,device.triangles,device.clears,device.copies,
         device.alpha_qualified,device.blend_qualified,device.perspective_qualified,device.selfchecks,device.selfcheck_error,
-        marker_fresh ? "retained" : "clear");
+        marker_fresh ? "retained" : "clear",device.contained,engine->active && !engine->quarantined);
 }
 
 void mach64_3d_desktop_presented(uint32_t generation) { bg_presented(generation); }

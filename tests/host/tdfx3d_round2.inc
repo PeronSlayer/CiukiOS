@@ -238,13 +238,19 @@ static void interrupted_transfers(void)
         texture_setup(chip,8,R3D_ARGB4444,true);
         deny_after_draw=late; device.yield=cancel_yield;
         assert(tdfx3d_experiment_run(&device,&request,refs)==-EIO);
-        assert(device.lost && m.quarantines && m.locks==m.unlocks && device.claimed && device.marker_fresh);
+        /* fx-3dquar: a readback that cannot re-enter after a verified
+         * restore is contained (3D lost, 2D not charged); losing ownership
+         * before the restore leaves no proof and charges the 2D owner. */
+        assert(device.lost && (late ? !m.quarantines && device.contained : m.quarantines && !device.contained) &&
+            m.locks==m.unlocks && device.claimed && device.marker_fresh);
         assert(late ? m.draws && device.restored : !m.draws && !device.restored);
     }
     for (unsigned chip=0;chip<2;chip++) {
         texture_setup(chip,8,R3D_ARGB4444,true); m.bad_copy=true;
         assert(tdfx3d_experiment_run(&device,&request,refs)==-EIO);
-        assert(device.lost && device.restored && m.quarantines && m.locks==m.unlocks);
+        /* fx-3dquar: a CPU copy that reads back wrong after a verified
+         * restore is contained: 3D lost, 2D not charged. */
+        assert(device.lost && device.restored && !m.quarantines && device.contained && m.locks==m.unlocks);
     }
     texture_setup(1,8,R3D_ARGB4444,true);
     request.count=6;

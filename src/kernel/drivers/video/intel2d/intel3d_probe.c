@@ -236,7 +236,9 @@ int intel3d_probe_step(struct intel3d_device *d,struct intel3d_probe *p)
             int proof=d->io.owns(d->io.ctx,d->generation,d->heap) ?
                 d->io.idle(d->io.ctx,deadline) : -EIO;
             if (!proof) proof=d->io.selfcheck2d(d->io.ctx,deadline);
-            if (proof) { b->quarantine(d); e=proof; }
+            /* fx-3dquar: no idle proof or a failed 2D self-check is never
+             * contained; it charges the shared 2D owner. */
+            if (proof) { d->unproved=true; intel3d_fault(d,true); e=proof; }
             b->leave(d);
         }
     }
@@ -249,13 +251,16 @@ int intel3d_probe_step(struct intel3d_device *d,struct intel3d_probe *p)
         if (e && p->phase==INTEL3D_PRECISION) { p->error=e; e=0; }
     }
     if (e || ++p->next==p->cases) {
-        p->active=false; d->probing=false;
+        p->active=false;
         if (e) {
             p->error=e;
+            /* Still probing: a contained failure is a refusal (fx-3dquar). */
             if (p->phase!=INTEL3D_PRECISION &&
                 !(e==-ETIMEDOUT && d->qualification && d->qualification->reason)) b->quarantine(d);
+            d->probing=false;
             return e;
         }
+        d->probing=false;
         if (p->phase==INTEL3D_MINIMUM) d->qualified=true;
         if (p->phase==INTEL3D_FULLSIZE) d->fullsize_qualified=true;
         /* Diagnostics alone cannot establish a gen2 sample/LOD/filter/depth

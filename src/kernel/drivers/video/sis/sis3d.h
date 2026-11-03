@@ -36,7 +36,17 @@ struct sis3d_device {
     uint64_t qualification_started;
     struct render3d_service *consumer;
     void (*lost_notify)(void *);
+    /* fx-3dquar (render3d_contained): SIS3D_DIRTY_STATE from the SR1E
+     * module write until restore_state verified every saved 3D/2D register
+     * and SR1E read back its saved value after a fresh all-engine idle.
+     * unproved: the job found no idle proof or an unreadable SR1E before
+     * any write. refused: a contained qualification failure (3D off for
+     * this boot, 2D and claims kept); contained: the last loss or refusal
+     * left the engine idle and restored. */
+    uint32_t dirty;
+    bool refused, contained, unproved;
 };
+#define SIS3D_DIRTY_STATE 1u
 struct sis3d_level { uint32_t offset, pitch, width, height; };
 const struct render3d_backend *sis3d_backend(void);
 int sis3d_mip_layout(const struct render3d_resource *, unsigned, struct sis3d_level *);

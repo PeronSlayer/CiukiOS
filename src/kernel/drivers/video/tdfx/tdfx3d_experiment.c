@@ -266,7 +266,7 @@ static int write_reg(struct tdfx3d_experiment *d,uint32_t r,uint32_t v,bool comm
     if (!tdfx3d_register_allowed(d->chip,r,command)) return -EINVAL;
     struct tdfx3d_wait_result wait;
     int e=tdfx3d_wait(&d->io,1,false,&wait);
-    if (!e) { d->cpu_idle=false; d->io.write(d->io.ctx,r,v); d->register_writes++; }
+    if (!e) { d->cpu_idle=false; d->dirty|=TDFX3D_DIRTY_STATE; d->io.write(d->io.ctx,r,v); d->register_writes++; }
     return e;
 }
 static int send(struct tdfx3d_experiment *d,const struct tdfx3d_register *r,unsigned n,bool triangle_cmd)
@@ -447,15 +447,17 @@ int tdfx3d_experiment_run(struct tdfx3d_experiment *d,const struct render3d_requ
 {
     struct tdfx3d_commands image;
     int e=tdfx3d_encode(d,q,r,&image); if (e) return e;
-    if (!d->claimed || (!d->marker_fresh && !tdfx3d_backend()->qualified(d,d->generation)) || d->lost || d->locked || !baseline_valid(d) ||
+    if (!d->claimed || (!d->marker_fresh && !tdfx3d_backend()->qualified(d,d->generation)) || d->lost || d->refused ||
+        d->locked || !baseline_valid(d) ||
         !d->io.read || !d->io.write || !d->io.now || !d->io.delay || !d->io.drain ||
         !d->memory.read || !d->memory.write || !d->memory.enter || !d->memory.leave ||
         !d->memory.check_2d || !d->memory.quarantine) return -ENODEV;
     e=d->memory.enter(d->memory.ctx,d->generation);
     if (e) return e;
-    d->locked=true; d->restored=false; d->failed_phase=1;
+    d->locked=true; d->restored=false; d->failed_phase=1; d->unproved=false;
     bool initialized=false;
     e=fence(d);
+    if (e) d->unproved=true;
     if (!e) {
         /* Initial idle precedes every CPU access to claimed VRAM. */
         guards(d,r,true); initialized=true;
@@ -483,6 +485,10 @@ int tdfx3d_experiment_run(struct tdfx3d_experiment *d,const struct render3d_requ
     if (!restore && initialized) restore=textures(d,r,&image,false);
     if (!restore) restore=d->memory.check_2d(d->memory.ctx);
     d->restored=!restore;
+    /* fx-3dquar: a verified restore with a fresh fence and 2D check is the
+     * idle proof; anything less keeps the job uncontained. */
+    if (restore) d->unproved=true;
+    else { d->dirty=0; d->unproved=false; }
     if (!e) e=restore;
     if (!e) {
         d->failed_phase=3;
@@ -492,7 +498,7 @@ int tdfx3d_experiment_run(struct tdfx3d_experiment *d,const struct render3d_requ
         /* The CPU conversion copy must preserve its own guards too. */
         if (!e) e=guards(d,r,false);
     }
-    if (e) { d->lost=true; d->memory.quarantine(d->memory.ctx); }
+    if (e) tdfx3d_fault(d,false);
     else d->failed_phase=0;
     if (d->locked) { d->locked=false; d->memory.leave(d->memory.ctx); }
     return e;

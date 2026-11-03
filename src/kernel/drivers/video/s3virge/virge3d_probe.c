@@ -142,6 +142,7 @@ int virge3d_probe(struct virge3d_device *d,const struct virge3d_probe_host *p)
     int e=prepare_scratch(d,s,&p->host,d->mode_width,d->mode_height);
     if (e) goto free_scratch;
     e=p->marker_begin(p->host.ctx,V3D_MARKER,0x5333,(uint16_t)d->device); if (e) goto free_scratch;
+    d->probing=true;
     uint64_t start=p->host.now_us(p->host.ctx);
     uint32_t budget=p->budget_us ? p->budget_us : 2000000;
     d->failed_phase=1;
@@ -178,7 +179,11 @@ int virge3d_probe(struct virge3d_device *d,const struct virge3d_probe_host *p)
     }
     /* RAM is never DMA-addressed; VRAM claims remain with the caller even
      * on loss. Releasing CPU-only oracle scratch cannot release a GPU heap. */
-    if (!d->lost && p->check_2d(p->host.ctx)) { virge3d_backend()->quarantine(d); if (!e) e=-EIO; }
+    /* fx-3dquar: a failed 2D check charges the 2D owner; after a passing
+     * one, a 3D failure on a restored, idle engine is a contained refusal. */
+    if (!d->lost && p->check_2d(p->host.ctx)) { virge3d_fault(d,true); if (!e) e=-EIO; }
+    else if (e && !d->lost) virge3d_fault(d,false);
+    d->probing=false;
     bool marker_cleared=false;
     if (!d->lost) {
         int clear=p->marker_end(p->host.ctx,V3D_MARKER,0x5333,(uint16_t)d->device);
@@ -187,8 +192,9 @@ int virge3d_probe(struct virge3d_device *d,const struct virge3d_probe_host *p)
     }
     if (!e && !d->lost) { d->failed_phase=0; d->qualified=true; }
     else d->qualified=d->fullsize_qualified=d->precision_qualified=false;
-    klog("[3d] driver=s3virge phase=Q4 error=%d candidate=%u native=0 lost=%u marker_retained=%u",e,
-        d->qualified,d->lost,!marker_cleared);
+    klog("[3d] driver=s3virge phase=Q4 result=%s error=%d candidate=%u native=0 lost=%u marker_retained=%u contained=%u accel2d=%u",
+        d->qualified ? "qualified" : d->lost ? "failed" : "refused",e,
+        d->qualified,d->lost,!marker_cleared,d->contained,!d->charged);
 free_scratch:
     release_scratch(s,&p->host); p->host.free(p->host.ctx,s);
     return e;

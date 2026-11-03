@@ -286,4 +286,26 @@ int render3d_scalar_sample_slice(const struct render3d_request *, struct render3
  * normalized UV Q16 and LOD Q8, bounded to the shared precision envelope. */
 int render3d_scalar_probe_pixel(const struct render3d_request *, struct render3d_resource *const [R3D_REFS],
     unsigned, unsigned, const int32_t [2][3], uint32_t *, uint32_t *);
+
+/* fx-3dquar: the 3D-failure containment rule of fx-savage3d2, shared by every
+ * family backend. A backend counts in its own `dirty` mask the shared
+ * registers its job changed and has not yet restored and verified. A 3D
+ * failure is CONTAINED when nothing is dirty, the engine wrote nothing
+ * outside its attachments (no guard overrun) and the shared 2D engine is
+ * proven idle (active, not quarantined, CPU-safe). Then only the 3D device
+ * stops: during qualification it is REFUSED for this boot (the 2D engine,
+ * the claims and the scratch are kept; the owner clears the marker and logs
+ * result=refused); at run time it is LOST and the 2D engine keeps running.
+ * Otherwise the failure is CHARGED: the 2D engine goes through its own fault
+ * path and the owner retains the marker. A failed 2D self-test after a probe
+ * is never contained: it is a 2D failure (the backend passes charge=true). */
+enum render3d_fault { R3D_FAULT_REFUSED, R3D_FAULT_LOST, R3D_FAULT_CHARGED };
+static inline bool render3d_contained(uint32_t dirty, bool guard_overrun, bool engine_idle)
+{ return !dirty && !guard_overrun && engine_idle; }
+static inline enum render3d_fault render3d_fault_decide(bool contained, bool qualifying)
+{ return contained ? (qualifying ? R3D_FAULT_REFUSED : R3D_FAULT_LOST) : R3D_FAULT_CHARGED; }
+/* The owner's result word: refused (contained) is distinct from failed
+ * (charged or owner lost) and from a pre-engine refusal (blocked). */
+static inline const char *render3d_probe_result(int error, bool lost, bool refused, const char *blocked)
+{ return !error ? "qualified" : lost ? "failed" : refused ? "refused" : blocked; }
 #endif

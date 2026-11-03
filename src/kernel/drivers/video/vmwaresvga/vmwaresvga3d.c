@@ -725,8 +725,9 @@ static uint32_t next_fence(struct vmsvga3d_device *d)
 static void quarantine(void *device);
 static int submit(struct vmsvga3d_device *d,unsigned words,unsigned wait_us)
 {
+    d->dirty|=VMSVGA3D_DIRTY_FIFO;
     int e=vmsvga_engine_submit3d(d->engine,d->commands,words,next_fence(d),wait_us);
-    if (!e) d->batches++;
+    if (!e) { d->batches++; d->dirty=0; } /* fenced: the batch is retired */
     else if (d->engine->quarantined || !d->engine->cpu_safe) quarantine(d);
     return e;
 }
@@ -734,7 +735,7 @@ static int execute(void *device,const struct render3d_request *q,struct render3d
 {
     struct vmsvga3d_device *d=device;
     int e=validate(d,q,r); if (e) return e; /* nothing is written for refused work */
-    if (!d->locked || (!d->qualified && !d->probing) || d->lost || !d->context_live) return -ENODEV;
+    if (!d->locked || (!d->qualified && !d->probing) || d->lost || d->refused || !d->context_live) return -ENODEV;
     d->slice_started=now(d);
     d->failed_phase=1;
     for (unsigned i=0;!e && i<R3D_REFS;i++) if (r[i] && !(i==4 && r[4]==r[2])) {
@@ -802,15 +803,24 @@ static int idle(void *device)
     struct vmsvga3d_device *d=device;
     return d->engine->cpu_safe && !d->engine->quarantined ? 0 : -EIO;
 }
-static void quarantine(void *device)
+/* fx-3dquar: the fx-savage3d2 rule (render3d_contained). The 2D engine is
+ * charged only when a batch never passed its fence, a guard was overwritten,
+ * the engine has no idle proof, or the owner's 2D self-test or context
+ * teardown failed (charge); otherwise 3D alone is refused or lost. */
+void vmsvga3d_fault(struct vmsvga3d_device *d,bool charge)
 {
-    struct vmsvga3d_device *d=device;
-    if (!d || d->lost) return;
+    if (!d || d->lost || (d->refused && !charge)) return;
     d->qualified=d->fullsize_qualified=d->perspective_qualified=d->minimum_passed=false;
-    d->lost=true; d->combine=0;
-    if (!d->engine->quarantined) vmsvga_engine_quarantine(d->engine,"render3d_fault");
+    d->combine=0;
+    const struct vmsvga_engine *s=d->engine;
+    d->contained=!charge && render3d_contained(d->dirty,d->guard_offset!=0,s->active && !s->quarantined && s->cpu_safe);
+    enum render3d_fault fault=render3d_fault_decide(d->contained,d->probing || d->fullsize_testing);
+    if (fault==R3D_FAULT_REFUSED) { d->refused=true; return; }
+    d->refused=false; d->lost=true;
+    if (fault==R3D_FAULT_CHARGED && !d->engine->quarantined) vmsvga_engine_quarantine(d->engine,"render3d_fault");
     if (d->lost_notify) d->lost_notify(d->memory.ctx);
 }
+static void quarantine(void *device) { vmsvga3d_fault(device,false); }
 extern int vmsvga3d_owner_attach(struct render3d_service *,const struct render3d_host *,uint32_t) __attribute__((weak));
 static void detach(struct render3d_service *s,void *owner)
 {
@@ -952,6 +962,8 @@ int vmsvga3d_probe(struct vmsvga3d_device *d)
     }
     if (!e) for (unsigned i=0;i<64*64;i++)
         if (((uint32_t *)r[0]->shadow)[i]!=((uint32_t *)r[3]->shadow)[i]) { d->failed_phase=7; e=-EILSEQ; break; }
+    /* fx-3dquar: a restored numeric mismatch is a contained refusal. */
+    if (e==-EILSEQ) quarantine(d);
     d->probing=false;
     if (!e) { d->minimum_passed=true; d->failed_phase=0; }
     return e;
@@ -1218,10 +1230,11 @@ int vmsvga3d_fullsize_probe(struct vmsvga3d_device *d,struct render3d_service *r
         d->precision_error=precision_probe(d,q,hw,ref);
         d->perspective_qualified=!d->precision_error;
         /* A clean numeric or budget refusal only reduces claims. */
-        if (d->lost || (d->precision_error && d->precision_error!=-EILSEQ && d->precision_error!=-ETIMEDOUT))
+        if (d->lost || d->refused || (d->precision_error && d->precision_error!=-EILSEQ && d->precision_error!=-ETIMEDOUT))
             e=d->precision_error;
     }
     if (!e && !d->lost) e=combiner_trials(d,q,hw,ref);
+    if (e==-EILSEQ) quarantine(d); /* fx-3dquar: contained refusal */
     d->fullsize_testing=d->probing=false;
     if (e) { d->fullsize_qualified=d->perspective_qualified=false; d->combine=0; }
     if (!e) d->failed_phase=0;

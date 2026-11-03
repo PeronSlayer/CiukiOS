@@ -31,9 +31,11 @@ void desktop_buffer_free(void *p,uint32_t n,enum mm_owner owner)
 }
 void kpreempt_point(void) { assert(!model.lock); }
 static void bgqual_observe(const char *line);
+static char result3[512];
 void klog(const char *fmt,...) {
     char line[512]; va_list ap; va_start(ap,fmt); vsnprintf(line,sizeof(line),fmt,ap);
     va_end(ap); bgqual_observe(line);
+    if (strstr(line,"[3d] driver=intel2d result=")) strcpy(result3,line);
 }
 int fbdev_render3d_prepare(uint32_t generation)
 { assert(generation==42 && !prepared && !model.lock); prepared=1; return 0; }
@@ -110,8 +112,14 @@ int main(int argc,char **argv)
     } else {
         assert(e==-ENODEV);
         if (variant==1 || variant==2 || variant==8) assert(!model.submits && !model.writes && !model.enters);
-        if (variant>=4 && variant<=7) assert(shared.quarantined);
-        if (variant==1 || variant==2 || (variant>=4 && variant<=8)) assert(!clear_calls);
+        /* fx-3dquar: a failed self-check (4) or a revoked lease (7) charges
+         * the 2D owner and keeps the marker; a restored submit fault (5) and
+         * a busy presenter before any write (6) refuse 3D only. */
+        if (variant==4 || variant==7) assert(shared.quarantined && strstr(result3,"result=failed") &&
+            strstr(result3,"contained=0 accel2d=0"));
+        if (variant==5 || variant==6) assert(!shared.quarantined && shared.active && clear_calls==1 &&
+            strstr(result3,"result=refused") && strstr(result3,"marker=0 contained=1 accel2d=1"));
+        if (variant==1 || variant==2 || variant==4 || variant==7 || variant==8) assert(!clear_calls);
         if (variant==9 || variant==10) assert(begin_calls==1 && clear_calls==1 && !shared.quarantined);
         if (variant==3) assert(begin_calls==1 && clear_calls==1 && !shared.quarantined);
     }

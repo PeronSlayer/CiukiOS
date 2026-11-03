@@ -133,11 +133,24 @@ static void faults(unsigned variant)
     int e=sis3d_probe(&sis_model.device);assert(e);
     assert(!sis3d_backend()->qualified(&sis_model.device,42));assert(!sis_model.locks);
     if(variant<2) assert(!memcmp(before,sis_model.regs,sizeof(before)));
-    if(variant==0) assert(!sis_model.device.lost && sis_model.engine.active);
-    else assert(sis_model.device.lost && sis_model.engine.quarantined && !sis_model.engine.active);
+    /* fx-3dquar: a restored numeric miss is a contained refusal (2D kept);
+     * a guard overrun, dead MMIO, no idle proof or a failed restore charges. */
+    if(variant==0) assert(!sis_model.device.lost && sis_model.engine.active && sis_model.device.refused &&
+        sis_model.device.contained && !sis_model.device.dirty && !sis_model.engine.quarantined);
+    else assert(sis_model.device.lost && sis_model.engine.quarantined && !sis_model.engine.active && !sis_model.device.contained);
     if(variant==2 || variant==3) assert(!sis_model.writes && !sis_model.memory_writes);
     if(variant==3 || variant==4) assert(sis_model.reads<=3*SIS3D_READ_LIMIT+1000);
     assert(!render3d_close(&hardware));sis_model_destroy();
+    if(variant==0) {
+        /* fx-3dquar: a run-time loss of an idle, untouched engine is
+         * contained (3D lost, 2D kept); without an idle proof it charges. */
+        sis_model_init(64,64); sis3d_backend()->quarantine(&sis_model.device);
+        assert(sis_model.device.lost && sis_model.device.contained && sis_model.engine.active && !sis_model.engine.quarantined);
+        sis_model_destroy();
+        sis_model_init(64,64); sis_model.engine.cpu_safe=false; sis3d_backend()->quarantine(&sis_model.device);
+        assert(sis_model.device.lost && !sis_model.device.contained && sis_model.engine.quarantined && !sis_model.engine.active);
+        sis_model_destroy();
+    }
     printf("PASS SiS probe fault %u: error=%d; bounded waits, admission closed, restoration or retained busy engine\n",variant,e);
 }
 static unsigned random_word(unsigned *s) {*s=*s*1664525u+1013904223u;return *s;}

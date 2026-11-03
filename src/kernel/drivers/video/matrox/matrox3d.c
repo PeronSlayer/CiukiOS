@@ -724,11 +724,12 @@ static int draw_trap(struct matrox3d_device *d,const struct matrox3d_trap *t,boo
 
 /* ---- backend hooks ------------------------------------------------------- */
 static void quarantine(void *device);
+static void fault(struct matrox3d_device *d,bool charge);
 static int execute(void *device,const struct render3d_request *q,struct render3d_resource *const r[R3D_REFS])
 {
     struct matrox3d_device *d=device;
     int e=validate(d,q,r); if (e) return e;
-    if (!d->locked || (!d->qualified && !d->probing) || d->lost) return -ENODEV;
+    if (!d->locked || (!d->qualified && !d->probing) || d->lost || d->refused) return -ENODEV;
     d->slice_started=d->engine->io.now_us(d->engine->io.ctx);
     pending_count=0;
     d->failed_phase=1;
@@ -736,7 +737,8 @@ static int execute(void *device,const struct render3d_request *q,struct render3d
     if (!e) d->failed_phase=2;
     for (unsigned i=0;!e && i<R3D_REFS;i++) if (r[i]) e=upload(d,r[i]);
     d->slice_started=d->engine->io.now_us(d->engine->io.ctx);
-    if (!e) d->failed_phase=3;
+    /* Phases 1-2 are the 2D idle proof and guarded CPU uploads. */
+    if (!e) { d->failed_phase=3; d->dirty|=MATROX3D_DIRTY_STATE; }
     if (!e && (q->flags&(R3D_CLEAR_COLOR|R3D_CLEAR_DEPTH))) {
         if (q->flags&R3D_CLEAR_COLOR) e=clear_resource(d,r[0],q->clear_color);
         if (!e && (q->flags&R3D_CLEAR_DEPTH)) e=clear_resource(d,r[1],q->clear_depth);
@@ -769,6 +771,7 @@ static int execute(void *device,const struct render3d_request *q,struct render3d
         d->failed_phase=6;
         int restored=restore_state(d);
         if (restored) { quarantine(d); return restored; }
+        d->dirty=0;
         d->failed_phase=phase;
     } else if (!idle) { quarantine(d); return e ? e : -EIO; }
     if (!e) d->failed_phase=0;
@@ -798,14 +801,24 @@ static int idle(void *device)
     struct matrox3d_device *d=device;
     return d->engine->cpu_safe && !d->engine->quarantined ? 0 : -EIO;
 }
-static void quarantine(void *device)
+/* fx-3dquar: the fx-savage3d2 rule (render3d_contained). The 2D engine is
+ * charged only when the job left drawing state unrestored, overwrote a
+ * guard or has no idle proof, or when the D-F2 2D packet itself failed
+ * (charge); otherwise 3D alone is refused (qualification) or lost. */
+static bool qualifying(const struct matrox3d_device *d) { return d->probing || d->fullsize_testing; }
+static void fault(struct matrox3d_device *d,bool charge)
 {
-    struct matrox3d_device *d=device;
-    if (!d || d->lost) return;
-    d->qualified=d->fullsize_qualified=d->perspective_qualified=false; d->lost=true;
-    matrox_engine_quarantine(d->engine,"render3d_fault");
+    if (!d || d->lost || (d->refused && !charge)) return;
+    d->qualified=d->fullsize_qualified=d->perspective_qualified=false;
+    const struct matrox_engine *s=d->engine;
+    d->contained=!charge && render3d_contained(d->dirty,d->guard_offset!=0,s->active && !s->quarantined && s->cpu_safe);
+    enum render3d_fault decision=render3d_fault_decide(d->contained,qualifying(d));
+    if (decision==R3D_FAULT_REFUSED) { d->refused=true; return; }
+    d->refused=false; d->lost=true;
+    if (decision==R3D_FAULT_CHARGED) matrox_engine_quarantine(d->engine,"render3d_fault");
     if (d->lost_notify) d->lost_notify(d->memory.ctx);
 }
+static void quarantine(void *device) { fault(device,false); }
 extern int matrox3d_owner_attach(struct render3d_service *,const struct render3d_host *,uint32_t) __attribute__((weak));
 static void detach(struct render3d_service *s,void *owner)
 {
@@ -868,7 +881,7 @@ static int post_probe_2d(struct matrox3d_device *d)
         d->slice_started=d->engine->io.now_us(d->engine->io.ctx);
         int restored=restore_state(d); if (restored) e=restored;
     }
-    if (e) quarantine(d);
+    if (e) fault(d,true); /* the 2D packet failed: a 2D fault */
     return e;
 }
 
@@ -937,7 +950,7 @@ static int minimum_scene(struct matrox3d_device *d,struct render3d_request *q,st
 }
 static void probe_fault(struct matrox3d_device *d)
 {
-    if (d->lost) return;
+    if (d->lost || d->refused) return;
     int e=d->memory.enter(d->memory.ctx,d->generation);
     if (!e) {
         d->locked=true; quarantine(d); d->locked=false;
@@ -976,9 +989,11 @@ int matrox3d_probe(struct matrox3d_device *d)
         if (!check) { check=post_probe_2d(d); leave(d); }
         if (check) e=check;
     }
-    d->probing=false;
-    if (e && e!=-EILSEQ && e!=-EBUSY && e!=-ENODEV && !(e==-ETIMEDOUT && d->qualification && d->qualification->reason)) probe_fault(d);
+    /* fx-3dquar: still probing, so a contained failure (a restored numeric
+     * mismatch included) is a refusal; anything else charges the 2D engine. */
+    if (e && e!=-EBUSY && e!=-ENODEV && !(e==-ETIMEDOUT && d->qualification && d->qualification->reason)) probe_fault(d);
     else if (!e) { d->qualified=true; d->failed_phase=0; }
+    d->probing=false;
     return e;
 }
 static void fullsize_scene(const struct matrox3d_device *d,struct render3d_request *q,unsigned w,unsigned h,unsigned phase)
@@ -1206,13 +1221,18 @@ int matrox3d_fullsize_probe(struct matrox3d_device *d,struct render3d_service *r
         d->precision_error=precision_probe(d,q,hw,ref);
         d->fullsize_testing=false;
         d->perspective_qualified=!d->precision_error;
-        if (d->lost || (d->precision_error && d->precision_error!=-EILSEQ && d->precision_error!=-ETIMEDOUT))
+        if (d->lost || d->refused || (d->precision_error && d->precision_error!=-EILSEQ && d->precision_error!=-ETIMEDOUT))
             e=d->precision_error;
     }
     if (!d->lost && d->engine->cpu_safe) {
+        /* fx-3dquar: the D-F2 packet targets the mode-size scratch, which
+         * stays admissible after a refused gate; it is still the probe. */
+        d->fullsize_testing=true;
         int check=enter(d);
         if (!check) { check=post_probe_2d(d); leave(d); }
-        if (check) { quarantine(d); e=check; }
+        d->fullsize_testing=false;
+        /* No D-F2 proof of the 2D engine: never contained. */
+        if (check) { fault(d,true); e=check; }
     }
     if (!e) d->failed_phase=0;
     else if (!d->precision_error) d->precision_error=e;

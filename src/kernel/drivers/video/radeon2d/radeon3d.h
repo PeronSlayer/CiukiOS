@@ -43,7 +43,19 @@ struct radeon3d_device {
     uint64_t slice_started;
     uint32_t failed_phase, expected, actual, guard_offset;
     uint32_t saved[RADEON3D_STATE_MAX], saved_2d[6];
+    /* fx-3dquar (render3d_contained): RADEON3D_DIRTY_STATE while the saved
+     * 3D state list and the six 2D GMC registers may differ from the saved
+     * values (phase 3 until restore_state verified them after an idle
+     * proof). refused: a contained qualification failure (3D off for this
+     * boot, 2D and claims kept); contained: the last loss or refusal left
+     * the engine idle and restored. */
+    uint32_t dirty;
+    bool refused, contained;
+    /* The job found the state unreadable (all ones) before any write: no
+     * idle proof of the shared engine, so its failure is not contained. */
+    bool unproved;
 };
+#define RADEON3D_DIRTY_STATE 1u
 /* Vertex serialization fixtures (no hardware access). */
 uint32_t radeon3d_fixed_ieee(uint32_t value, unsigned fractional);
 uint32_t radeon3d_signed_ieee(int32_t value);

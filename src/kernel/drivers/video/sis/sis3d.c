@@ -436,29 +436,44 @@ static int state(struct sis3d_device *d,const struct render3d_request *q,struct 
     if (!e) e=setreg(d,0x8a00,enable);
     return e;
 }
+/* fx-3dquar: the fx-savage3d2 rule (render3d_contained). The 2D engine is
+ * charged only when the job left shared state unrestored, overwrote a guard
+ * or has no idle proof; otherwise 3D alone is refused (qualification) or
+ * lost (run time). */
+static bool qualifying(const struct sis3d_device *d) { return d->probing || d->fullsize_testing; }
 static void quarantine(void *owner)
 {
     struct sis3d_device *d=owner;
-    if (!d || d->lost) return;
-    d->qualified=d->fullsize_qualified=d->perspective_qualified=false; d->lost=true;
+    if (!d || d->lost || d->refused) return;
+    d->qualified=d->fullsize_qualified=d->perspective_qualified=false;
+    const struct sis_engine *s=d->engine;
+    d->contained=render3d_contained(d->dirty,d->guard_offset!=0,
+        s->active && !s->quarantined && s->cpu_safe && !d->unproved);
+    enum render3d_fault fault=render3d_fault_decide(d->contained,qualifying(d));
+    if (fault==R3D_FAULT_REFUSED) { d->refused=true; return; }
+    d->lost=true;
     /* Retain the entire 2D domain without issuing cursor commands to a
      * potentially wedged shared engine. The owner keeps all mappings. */
-    d->engine->quarantined=true; d->engine->active=false; d->engine->reason="render3d_fault";
+    if (fault==R3D_FAULT_CHARGED) {
+        d->engine->quarantined=true; d->engine->active=false; d->engine->reason="render3d_fault";
+    }
     if (d->lost_notify) d->lost_notify(d->memory.ctx);
 }
 static int execute(void *owner,const struct render3d_request *q,struct render3d_resource *const r[R3D_REFS])
 {
     struct sis3d_device *d=owner;
     int e=validate(d,q,r); if (e) return e;
-    if (!d->locked || (!d->qualified && !d->probing) || d->lost ||
+    if (!d->locked || (!d->qualified && !d->probing) || d->lost || d->refused ||
         !d->engine->active || d->engine->quarantined) return -ENODEV;
-    e=wait_queue(d,0,true); if (e) { quarantine(d); return e; }
+    d->unproved=false;
+    e=wait_queue(d,0,true); if (e) { d->unproved=true; quarantine(d); return e; }
     struct saved_state saved;
     d->slice_started=now(d); save_state(d,&saved);
-    if (saved.module==0xff) return -EIO;
+    if (saved.module==0xff) { d->unproved=true; return -EIO; }
     d->failed_phase=1;
     e=wait_queue(d,1,false);
     if (!e) {
+        d->dirty|=SIS3D_DIRTY_STATE;
         d->engine->io.indexed_write(d->engine->io.ctx,false,0x1e,saved.module|0x5a);
         uint8_t value=d->engine->io.indexed_read(d->engine->io.ctx,false,0x1e);
         if (value!=(saved.module|0x5a)) { d->expected=saved.module|0x5a; d->actual=value; e=-EIO; }
@@ -496,6 +511,7 @@ static int execute(void *owner,const struct render3d_request *q,struct render3d_
         if (!restored) restored=queue;
     } else if (!restored) restored=-EIO;
     if (restored) { quarantine(d); return restored; }
+    d->dirty=0;
     d->failed_phase=phase;
     if (e && e!=-ETIMEDOUT) quarantine(d);
     if (!e) d->failed_phase=0;
@@ -631,9 +647,11 @@ int sis3d_probe(struct sis3d_device *d)
     if (!e) for (unsigned i=0;i<64*64;i++)
         if ((((uint32_t *)r[0]->shadow)[i]&0xffffffu)!=(((uint32_t *)r[3]->shadow)[i]&0xffffffu)) { e=-EILSEQ; break; }
     if (!e) e=idle(d);
-    d->probing=false;
-    if (e && e!=-EILSEQ && e!=-ETIMEDOUT && e!=-EBUSY && e!=-ENODEV) quarantine(d);
+    /* fx-3dquar: still probing, so a contained failure (a restored numeric
+     * mismatch included) is a refusal; anything else charges the 2D engine. */
+    if (e && e!=-ETIMEDOUT && e!=-EBUSY && e!=-ENODEV) quarantine(d);
     else if (!e) { d->minimum_passed=true; d->failed_phase=0; }
+    d->probing=false;
     return e;
 }
 
@@ -878,11 +896,12 @@ int sis3d_fullsize_probe(struct sis3d_device *d,struct render3d_service *referen
         d->perspective_qualified=!d->precision_error;
         /* A restored numeric mismatch refuses perspective only. Integrity,
          * engine and restoration failures keep their existing containment. */
-        if (d->lost || (d->precision_error && d->precision_error!=-EILSEQ && d->precision_error!=-ETIMEDOUT))
+        if (d->lost || d->refused || (d->precision_error && d->precision_error!=-EILSEQ && d->precision_error!=-ETIMEDOUT))
             e=d->precision_error;
     }
     if (!e && !d->perspective_qualified) e=d->precision_error ? d->precision_error : -EILSEQ;
     if (!e && now(d)-d->qualification_started>=SIS3D_QUALIFY_US) e=-ETIMEDOUT;
+    if (e==-EILSEQ) quarantine(d); /* fx-3dquar: a restored mismatch is contained */
     d->qualified=!e; d->probing=false;
     if (!e) d->failed_phase=0;
     else if (!d->precision_error) d->precision_error=e;

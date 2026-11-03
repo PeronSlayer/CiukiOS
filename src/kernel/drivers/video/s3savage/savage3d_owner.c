@@ -869,8 +869,7 @@ static void qualification(void)
         !marker_fresh && !marker_retained && !marker_unknown && !device.packets;
     /* fx-savage3d2: refused = a contained engine failure; the marker is
      * cleared like any clean refusal and the next boot probes again. */
-    const char *result=!e ? "qualified" : device.lost ? "failed" : device.refused ? "refused" :
-        probe_deferred ? "deferred" : "blocked";
+    const char *result=render3d_probe_result(e,device.lost,device.refused,probe_deferred ? "deferred" : "blocked");
     if (e==-ENXIO) state_unreadable=true;
     if (device.refused) refused_boot=true;
     {

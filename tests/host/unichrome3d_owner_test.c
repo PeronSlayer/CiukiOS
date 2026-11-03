@@ -363,10 +363,12 @@ int main(void)
         if (fault==6) {
             /* Clean budget refusal: restored, idle, marker cleared. */
             assert(!device.lost && clears==1 && !marker_fresh && releases==1 && !uc_engine.quarantined);
-            assert(strstr(result,"result=refused") && strstr(result,"marker=clear"));
+            assert(strstr(result,"result=refused") && strstr(result,"marker=clear contained=1 accel2d=1"));
         }
         if (fault==7) {
             assert(device.lost && marker_fresh && !clears && !releases && !revokes && quarantines);
+            /* fx-3dquar: a guard overrun is uncontained: 2D charged. */
+            assert(strstr(result,"result=quarantined") && strstr(result,"marker=retained contained=0 accel2d=0"));
             assert(uc3d_owner_stop(&uc_engine)==-EIO);
         }
         if (fault==8) assert(marker_fresh && !uc_engine.quarantined && releases==1);

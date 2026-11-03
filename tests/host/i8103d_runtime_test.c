@@ -15,7 +15,7 @@
 static struct i8103d_device device;
 static uint8_t *memory;
 static uint32_t fence_regs[3];
-static unsigned enters,leaves,begins,finishes,checks,writes,faults,hang,corrupt,fail_begin,fail_finish;
+static unsigned enters,leaves,begins,finishes,checks,writes,faults,hang,corrupt,fail_begin,fail_finish,drop;
 static uint64_t fragments;
 static bool active;
 static void *allocate(void *ctx,size_t bytes) { (void)ctx; return calloc(1,bytes); }
@@ -80,7 +80,7 @@ static int submit(void *ctx,const uint32_t *p,size_t n)
     (void)ctx; assert(active);
     if (hang) return -ETIMEDOUT;
     struct model_state state; assert(!decode(p,n,&state));
-    model_render(&state,memory,&fragments);
+    if (!drop) model_render(&state,memory,&fragments);
     if (corrupt) memory[device.heap.range.first]^=1;
     return 0;
 }
@@ -102,7 +102,7 @@ static void setup(unsigned width,unsigned height)
     device=(struct i8103d_device){.heap={{4096,32*1024*1024-4096},24*1024*1024,0x1132},
         .generation=9,.width=width,.height=height,
         .io={0,enter,leave,begin,fence,read_memory,write_memory,submit,finish,idle,check2d,fault}};
-    enters=leaves=begins=finishes=checks=writes=faults=hang=corrupt=fail_begin=fail_finish=0;
+    enters=leaves=begins=finishes=checks=writes=faults=hang=corrupt=fail_begin=fail_finish=drop=0;
     active=false;
 }
 static unsigned presented;
@@ -193,16 +193,23 @@ int main(void)
     assert(device.qualified && !device.lost && checks==168 && enters==leaves && begins==finishes && device.triangles==848);
     printf("i810 runtime: minimum/full-mode 168 phase scenes, RGB565/D16 scalar oracle, two stages, guards, copy, baseline, 2D checks; GPU triangles=%llu fragments=%llu PASS\n",
         (unsigned long long)device.triangles,(unsigned long long)fragments);
-    for (unsigned kind=0;kind<4;kind++) {
+    for (unsigned kind=0;kind<5;kind++) {
         setup(64,64);
         if (kind==0) fail_begin=1;
         if (kind==1) fail_finish=1;
         if (kind==2) corrupt=1;
         if (kind==3) hang=1;
+        if (kind==4) drop=1; /* restored, idle, 2D check passes, wrong pixels */
         assert(i8103d_probe(&device,&host)<0 && !device.qualified && enters==leaves);
-        if (kind) assert(device.lost && faults);
-        else assert(begins==finishes && !active);
+        /* fx-3dquar: an unrestored ring, a guard overrun or a hang charges
+         * the 2D owner; a refused begin or wrong pixels refuse 3D only. */
+        if (kind>=1 && kind<=3) assert(device.lost && faults && !device.contained && !device.refused);
+        else assert(begins==finishes && !active && !device.lost && !faults && device.refused && device.contained);
     }
+    /* fx-3dquar: a run-time loss with nothing borrowed is contained: 3D
+     * lost, the 2D owner not charged. */
+    setup(64,64); i8103d_backend()->quarantine(&device);
+    assert(device.lost && device.contained && !device.refused && !faults);
     service(); eviction(); free(memory);
     puts("i810 runtime: failed begin/baseline restore/guard/timeout containment, current generation caps, service/fences/readback PASS");
     return 0;

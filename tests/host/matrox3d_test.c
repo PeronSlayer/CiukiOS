@@ -135,6 +135,9 @@ static void minimum(bool dropped,bool g400,unsigned reject_encoding)
     int e=matrox3d_probe(&device);
     if (!dropped && e) fprintf(stderr,"minimum e=%d phase=%u exp=%08x got=%08x\n",e,device.failed_phase,device.expected,device.actual);
     assert(dropped ? e==-EILSEQ && !device.qualified : !e && device.qualified);
+    /* fx-3dquar: a restored numeric mismatch is a contained refusal. */
+    assert(dropped ? device.refused && device.contained && !device.dirty && engine.active && !engine.quarantined :
+        !device.refused);
     if (!dropped && reject_encoding==1) assert(device.encoding==0);
     assert(!device.lost && engine.cpu_safe && !model.locks); *t=saved; finish();
 }
@@ -205,10 +208,23 @@ static void fuzz_and_faults(void)
         model.step=1;
         assert(!b->enter(&device)); int e=b->execute(&device,&request,r); b->leave(&device);
         assert(e<0 && !model.locks);
-        if (fault!=3) assert(device.lost && engine.quarantined);
-        else { assert(e==-EIO && engine.cpu_safe && device.guard_offset==model.first+508); b->quarantine(&device); }
+        if (fault!=3) assert(device.lost && engine.quarantined && !device.contained);
+        else {
+            assert(e==-EIO && engine.cpu_safe && device.guard_offset==model.first+508); b->quarantine(&device);
+            /* fx-3dquar: a guard overrun is never contained. */
+            assert(device.lost && !device.contained && engine.quarantined && !engine.active);
+        }
         finish();
     }
+    /* fx-3dquar: a run-time failure before any drawing register (a guard
+     * read that runs out of time) on an idle engine loses 3D only. */
+    prepare(64,64,false); device.fullsize_testing=false; scene(); refs(&hardware,r);
+    model.read_delay=1000; model.step=1;
+    assert(!b->enter(&device)); int e=b->execute(&device,&request,r); b->leave(&device);
+    assert(e==-ETIMEDOUT && !device.dirty && engine.cpu_safe && !model.locks);
+    b->quarantine(&device);
+    assert(device.lost && device.contained && !device.refused && engine.active && !engine.quarantined && engine.cpu_safe);
+    finish();
     puts("Matrox validator: 10000 hostile records; FIFO/engine/dead MMIO/guard/restore faults and containment PASS");
 }
 static void packet_fuzz(void)

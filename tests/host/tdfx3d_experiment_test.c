@@ -30,6 +30,7 @@ static struct {
     unsigned checks2d;
     uint32_t inherited_fifo;
     bool bad_copy;
+    bool drop; /* fx-3dquar: the engine consumes a draw and renders nothing */
 } m;
 static uint8_t texture_cache[2][BYTES];
 static struct tdfx3d_experiment device;
@@ -133,6 +134,7 @@ static unsigned multiply_colors(unsigned a,unsigned b)
 }
 static void draw_engine(unsigned command)
 {
+    if (m.drop) { (void)command; m.draws++; return; }
     struct vertex v[3];
     for (unsigned i=0;i<3;i++) v[i]=(struct vertex){m.reg[(8+i*8)/4]/16.0,m.reg[(12+i*8)/4]/16.0};
     struct vertex anchor=v[0];
@@ -435,7 +437,10 @@ static void failures(void)
         default: m.reverse_clock=true; break;
         }
         assert(tdfx3d_experiment_run(&device,&request,refs));
-        assert(device.lost && m.quarantines==1 && m.locks==m.unlocks);
+        /* fx-3dquar: only the failure after a verified restore, fence and 2D
+         * check (6) is contained: 3D lost, the 2D owner not charged. */
+        assert(device.lost && m.quarantines==(i==6 ? 0u : 1u) && m.locks==m.unlocks);
+        assert(device.contained==(i==6) && device.charged==(i!=6) && !device.refused);
         assert(i==6 ? device.restored : !device.restored);
         assert(m.reads<10000);
         if (i==0 || i==1 || i==2 || i==6) assert(!m.memreads && !m.memwrites);
