@@ -125,7 +125,8 @@ struct fm_job {
     /* G8: private transfer bookkeeping; never part of the SDK ABI. */
     struct fm_undo_log *undo;
     char **targets;
-    int record_undo, undoing, undo_saved, undo_unsafe, undo_error;
+    int record_undo, undoing, undo_saved, undo_unsafe, undo_error, undo_locked;
+    unsigned undo_skips, undo_kept, undo_folders;
 };
 int fm_join(char *, const char *, const char *);
 int fm_beneath(const char *, const char *);
@@ -225,7 +226,7 @@ void fm_drag_free(char **paths, char *types, unsigned count);
 #define RB_HEADER 20
 #define RB_POLICY_FILE "/system/settings/recycle.cfg"
 #define RB_DEFAULT_PERCENT 10          /* Windows' default maximum size of the bin, percent of the drive */
-#define RB_ASSUMED_CAPACITY (512ull << 20)  /* until the ABI reports volume capacity (G6) */
+
 #define RB_LEGACY_TRASH "/Documents/Trash"  /* the pre-G2 desktop Trash folder, migrated into the bin */
 struct rb_item {
     uint32_t index;                    /* INFO2 record number, also in the stored name */

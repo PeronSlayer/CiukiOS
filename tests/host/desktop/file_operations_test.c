@@ -59,6 +59,144 @@ static __attribute__((noinline)) void undo_tests(void)
     fm_destroy(m); free(m); free(j); fake_assert_clean();
     puts("PASS G8 Undo: rename/case, multi-copy/move/recycled delete, changed copies/descendants, replacement and permanent-delete safety");
 }
+static void partial_and_concurrent_undo_tests(void)
+{
+    baseline();
+    struct fm_job *a=calloc(1,sizeof(*a)),*b=calloc(1,sizeof(*b)),*inverse=calloc(1,sizeof(*inverse)); assert(a && b && inverse);
+    char *paths[]={"/work/a.txt","/work/b.txt"};
+    fake_file("/dest/a.txt",7,99);
+    assert(!fm_job_start(a,&fake_vfs,FM_COPY,paths,2,"/dest")); a->record_undo=1;
+    for(unsigned i=0;a->state==FM_RUNNING || a->state==FM_REPLACE;i++) {
+        assert(i<30000);if(a->state==FM_REPLACE)fm_job_answer(a,FM_NO);else fm_job_step(a);
+    }
+    assert(a->state==FM_DONE && a->skipped==1);
+    undo(a);
+    assert(fake_nodes[fake_lookup("/dest/a.txt")].data[0]==99 && fake_lookup("/dest/b.txt")<0);
+    /* A merged/partially skipped folder cannot invalidate an independent root. */
+    fake_create("/work/tree",FM_DIR);fake_file("/work/tree/child",5,1);
+    fake_create("/dest/tree",FM_DIR);fake_file("/dest/tree/child",5,2);
+    char *mixed[]={"/work/tree","/work/b.txt"};
+    assert(!fm_job_start(a,&fake_vfs,FM_COPY,mixed,2,"/dest"));a->record_undo=1;
+    for(unsigned i=0;a->state==FM_RUNNING || a->state==FM_REPLACE;i++) {
+        assert(i<30000);if(a->state==FM_REPLACE)fm_job_answer(a,a->prompt_dir?FM_YES:FM_NO);else fm_job_step(a);
+    }
+    undo(a);assert(fake_lookup("/dest/b.txt")<0 && fake_nodes[fake_lookup("/dest/tree/child")].data[0]==2);
+    /* Two live writers overlap; the waiting one cannot mutate before the
+     * owner's publication. Undo then holds the same lock through execution. */
+    fake_nodes[fake_lookup("/dest/a.txt")].live=0;
+    assert(!fm_job_start(a,&fake_vfs,FM_COPY,paths,1,"/dest"));a->record_undo=1;
+    assert(!fm_job_start(b,&fake_vfs,FM_COPY,paths+1,1,"/dest"));b->record_undo=1;
+    fm_job_step(a);assert(a->undo_locked);
+    fm_job_step(b);assert(!b->undo_locked && fake_lookup("/dest/b.txt")<0);
+    fm_job_cancel(b);fm_job_step(b);assert(b->state==FM_CANCELLED && a->undo_locked);
+    fm_job_destroy(b);
+    assert(!fm_job_start(b,&fake_vfs,FM_COPY,paths+1,1,"/dest"));b->record_undo=1;
+    assert(fm_undo_start(inverse,&fake_vfs)==-EBUSY);
+    finish(a);assert(!a->undo_locked);
+    assert(!fm_undo_start(inverse,&fake_vfs));
+    fm_job_step(b);assert(!b->undo_locked && fake_lookup("/dest/b.txt")<0);
+    finish(inverse);fm_job_destroy(inverse);assert(fake_lookup("/dest/a.txt")<0);
+    finish(b);undo(b);assert(fake_lookup("/dest/b.txt")<0 && fake_lookup("/work/b.txt")>=0);
+    fm_job_destroy(a);
+    /* A source kept on a read-only volume has no inverse; a successful
+     * independent move still does. */
+    fake_create("/mnt/d",FM_DIR);fake_create("/mnt/d/dest",FM_DIR);
+    strcpy(fake_readonly,"/work/a.txt");
+    assert(!fm_job_start(a,&fake_vfs,FM_MOVE,paths,2,"/mnt/d/dest"));a->record_undo=1;finish(a);
+    assert(a->kept==1);undo(a);
+    assert(fake_lookup("/work/a.txt")>=0 && fake_lookup("/mnt/d/dest/a.txt")>=0 &&
+           fake_lookup("/work/b.txt")>=0 && fake_lookup("/mnt/d/dest/b.txt")<0);
+    fake_readonly[0]=0;
+    /* Conflicting originals still refuse the entire inverse before changes. */
+    assert(!fm_job_start(a,&fake_vfs,FM_MOVE,paths+1,1,"/dest"));a->record_undo=1;finish(a);fm_job_destroy(a);
+    fake_file("/work/b.txt",3,88);
+    assert(fm_undo_start(a,&fake_vfs)==-EEXIST);
+    assert(fake_nodes[fake_lookup("/work/b.txt")].data[0]==88 && fake_lookup("/dest/b.txt")>=0);
+    /* Dependent roots with the same basename cannot leave a destructive
+     * inverse for the first copy after the second overwrites it. */
+    fm_job_destroy(a);fake_create("/other",FM_DIR);fake_file("/other/a.txt",8,77);
+    fake_nodes[fake_lookup("/dest/b.txt")].live=0;
+    char *dependent[]={"/work/a.txt","/other/a.txt"};
+    assert(!fm_job_start(a,&fake_vfs,FM_COPY,dependent,2,"/dest"));a->record_undo=1;finish(a);fm_job_destroy(a);
+    assert(fm_undo_start(a,&fake_vfs)==-ENOENT && fake_nodes[fake_lookup("/dest/a.txt")].data[0]==77);
+    free(a);free(b);free(inverse);fake_assert_clean();
+    puts("PASS fx-os-fileops Undo: skipped/partial/kept roots, overlapping writers and inverse execution, conflicting originals");
+}
+static uint32_t owner_self=41;
+static uint64_t owner_start=UINT64_C(0x123456789);
+static int owner_status;
+static int owner_query(uint32_t pid,uint32_t *actual,uint64_t *start)
+{
+    if (!pid || pid==owner_self) { *actual=owner_self; *start=owner_start; return 0; }
+    if (owner_status<0) return owner_status;
+    if (!owner_status) return -ESRCH;
+    *actual=pid; *start=owner_start+(owner_status==1); return 0; /* 1: reused PID; 2: live owner */
+}
+static void abandoned_undo_tests(void)
+{
+    struct fm_job *a=calloc(1,sizeof(*a)),*b=calloc(1,sizeof(*b)); assert(a && b);
+    char *paths[]={"/work/a.txt","/work/b.txt"};
+    fm_undo_owner_hook=owner_query;
+    for (int reused=0;reused<2;reused++) {
+        baseline(); owner_self=41; owner_status=0;
+        fake_create("/previous",FM_DIR);
+        assert(!fm_job_start(a,&fake_vfs,FM_COPY,paths+1,1,"/previous"));a->record_undo=1;finish(a);fm_job_destroy(a);
+        assert(fake_lookup(FM_UNDO_FILE)>=0);
+        assert(!fm_job_start(a,&fake_vfs,FM_COPY,paths,2,"/dest"));a->record_undo=1;
+        for (unsigned i=0;!a->completed;i++) { assert(i<30000);fm_job_step(a); }
+        int lock=fake_lookup(FM_UNDO_FILE ".lck");assert(lock>=0 && a->undo_locked);
+        assert(fake_nodes[lock].meta.size==24);
+        assert(desk_link_get32(fake_nodes[lock].data+8)==41);
+        assert(desk_link_get32(fake_nodes[lock].data+16)==(uint32_t)owner_start);
+        assert(desk_link_get32(fake_nodes[lock].data+20)==(uint32_t)(owner_start>>32));
+        /* Kill after one completed root, leaving both the partial batch and
+         * the previous journal. Destruction here only frees host resources. */
+        a->undo_locked=0;fm_job_destroy(a);owner_self=42;owner_status=reused;
+        assert(fake_lookup("/dest/a.txt")>=0 && fake_lookup("/dest/b.txt")<0);
+        strcpy(fake_readonly,FM_UNDO_FILE);
+        assert(fm_undo_start(b,&fake_vfs)==-EROFS);
+        assert(fake_lookup(FM_UNDO_FILE)>=0 && fake_lookup(FM_UNDO_FILE ".lck")==lock);
+        fake_readonly[0]=0;
+        assert(fm_undo_start(b,&fake_vfs)==-ENOENT);
+        assert(fake_lookup(FM_UNDO_FILE)<0 && fake_lookup(FM_UNDO_FILE ".lck")<0);
+        assert(fake_lookup("/dest/a.txt")>=0 && fake_lookup("/previous/b.txt")>=0);
+        assert(fake_lookup("/work/a.txt")>=0 && fake_lookup("/work/b.txt")>=0);
+        assert(!fm_job_start(b,&fake_vfs,FM_COPY,paths+1,1,"/dest"));b->record_undo=1;finish(b);undo(b);
+        assert(fake_lookup("/dest/a.txt")>=0 && fake_lookup("/dest/b.txt")<0);
+    }
+    baseline(); owner_self=41;owner_status=0;
+    assert(!fm_job_start(a,&fake_vfs,FM_COPY,paths,1,"/dest"));a->record_undo=1;fm_job_step(a);
+    int lock=fake_lookup(FM_UNDO_FILE ".lck");assert(lock>=0);
+    fake_nodes[lock].meta.modified=1; /* arbitrarily old: never a stealing criterion */
+    owner_self=42;owner_status=-EIO;
+    assert(fm_undo_start(b,&fake_vfs)==-EIO && fake_lookup(FM_UNDO_FILE ".lck")==lock);
+    owner_status=2; /* another process sees the live copy's original start identity */
+    assert(!fm_job_start(b,&fake_vfs,FM_COPY,paths+1,1,"/dest"));b->record_undo=1;
+    for (unsigned i=0;i<3;i++) {
+        fm_job_step(b);assert(!b->undo_locked && a->undo_locked);
+        assert(fake_lookup(FM_UNDO_FILE ".lck")==lock && fake_lookup("/dest/b.txt")<0);
+    }
+    fm_job_cancel(b);fm_job_step(b);fm_job_destroy(b);finish(a);undo(a);
+    /* Death partway through executing Undo cannot replay its remaining roots. */
+    baseline();owner_self=41;owner_status=0;
+    assert(!fm_job_start(a,&fake_vfs,FM_COPY,paths,2,"/dest"));a->record_undo=1;finish(a);fm_job_destroy(a);
+    assert(!fm_undo_start(a,&fake_vfs));
+    for (unsigned i=0;!a->completed;i++) { assert(i<30000);fm_job_step(a); }
+    a->undo_locked=0;fm_job_destroy(a);owner_self=42;
+    assert(fm_undo_start(b,&fake_vfs)==-ENOENT);
+    assert(fake_lookup("/dest/a.txt")<0 && fake_lookup("/dest/b.txt")>=0);
+    assert(fake_lookup("/work/a.txt")>=0 && fake_lookup("/work/b.txt")>=0);
+    /* Bootstrap clears both a recorded history and an abandoned lock. */
+    baseline();
+    assert(!fm_job_start(a,&fake_vfs,FM_COPY,paths,1,"/dest"));a->record_undo=1;finish(a);fm_job_destroy(a);
+    assert(!fm_job_start(a,&fake_vfs,FM_COPY,paths+1,1,"/dest"));a->record_undo=1;fm_job_step(a);
+    a->undo_locked=0;fm_job_destroy(a);
+    assert(!fm_undo_session_start(&fake_vfs));assert(!fm_undo_session_start(&fake_vfs));
+    assert(fake_lookup(FM_UNDO_FILE)<0 && fake_lookup(FM_UNDO_FILE ".lck")<0);
+    assert(fm_undo_start(b,&fake_vfs)==-ENOENT && fake_lookup("/dest/a.txt")>=0);
+    fm_undo_owner_hook=NULL;free(a);free(b);fake_assert_clean();
+    puts("PASS fx-os-fileops abandoned Undo: dead/reused PID, partial recording/inverse discarded, live old lock retained, query/cleanup errors, logon reset");
+}
 static __attribute__((noinline)) void link_tests(void)
 {
     baseline(); struct fm_model *m=calloc(1,sizeof(*m)); struct desk_launch_record *r=calloc(1,sizeof(*r)),*decoded=calloc(1,sizeof(*decoded)); assert(m && r && decoded);
@@ -196,6 +334,23 @@ static __attribute__((noinline)) void association_tests(const char *directory)
     for(unsigned i=0;i<strlen(newcommand);i++)text[i*2]=(uint8_t)newcommand[i];
     assert(!wr_put(&registry,command,"",1,text,(uint32_t)(strlen(newcommand)+1)*2));
     assert(!fm_launch_resolve(&fake_vfs,"/work/a.txt",NULL,r) && !strcmp(r->target,"/Programs/viewer"));
+    assert(!setenv("CIUKI_ASSOC_PROGRAM","/Programs/with space",1));
+    assert(!setenv("CIUKI_ASSOC_ARG","literal %1 with space",1));
+    assert(!unsetenv("CIUKI_ASSOC_UNSET"));
+    const char *expanded="\"%ciuki_assoc_program%/viewer\" \"%1\" \"%CIUKI_ASSOC_ARG%\" \"%CIUKI_ASSOC_UNSET%\"";
+    uint8_t widecommand[512]={0};
+    for(unsigned i=0;i<strlen(expanded);i++)widecommand[i*2]=(uint8_t)expanded[i];
+    assert(!wr_put(&registry,command,"",2,widecommand,(uint32_t)(strlen(expanded)+1)*2));
+    assert(!fm_association("/work/a b.txt","edit",r));
+    assert(!strcmp(r->target,"/Programs/with space/viewer"));
+    assert(!strcmp(r->arguments,"\"/work/a b.txt\" \"literal %1 with space\" \"%CIUKI_ASSOC_UNSET%\""));
+    assert(!setenv("CIUKI_ASSOC_PROGRAM","/Programs/another user",1));
+    assert(!fm_association("/work/a.txt","edit",r) && !strcmp(r->target,"/Programs/another user/viewer"));
+    memset(t,0,sizeof(*t));strcpy(t->extension,".txt");assert(!fm_filetype_get(t));
+    assert(t->command_types[1]==2 && !strcmp(t->commands[1],expanded));
+    assert(!fm_filetype_set(t));
+    assert(!fm_association("/work/a.txt","edit",r));
+    assert(!unsetenv("CIUKI_ASSOC_PROGRAM") && !unsetenv("CIUKI_ASSOC_ARG"));
     assert(!fm_registry_set("CiukiOS.txt\\shell\\edit\\command","","bad %q"));
     assert(fm_launch_resolve(&fake_vfs,"/work/a.txt",NULL,r)<0); /* no catalogue bypass */
     assert(!fm_registry_set(".xyz\\ShellNew","NullFile",""));
@@ -238,4 +393,4 @@ static __attribute__((noinline)) void launch_tests(void)
     free(r); fake_assert_clean(); puts("PASS G8 shared launcher: native ELF, EXE/COM/BAT/PIF, folder, URL, arguments and typed failures");
 }
 int main(int argc,char **argv)
-{ setvbuf(stdout,NULL,_IONBF,0); assert(argc==2); undo_tests(); link_tests(); association_tests(argv[1]); launch_tests(); run_resolver_tests(); fake_reset(); return 0; }
+{ setvbuf(stdout,NULL,_IONBF,0); assert(argc==2); undo_tests(); partial_and_concurrent_undo_tests(); abandoned_undo_tests(); link_tests(); association_tests(argv[1]); launch_tests(); run_resolver_tests(); fake_reset(); return 0; }

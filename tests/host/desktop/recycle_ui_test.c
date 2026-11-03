@@ -86,7 +86,7 @@ static void setup(const char *path)
 {
     fake_image_tree();
     fake_create("/mnt/d", FM_DIR); fake_create("/mnt/e", FM_DIR);
-    rb_clock_hook = clock_now; rb_capacity_hook = NULL; rb_time = 1792000000;
+    rb_clock_hook = clock_now; rb_time = 1792000000;
     memset(&app, 0, sizeof(app)); du_init(&ui, pixels, WIDTH, HEIGHT);
     ui.sound = on_sound; sound_count = 0;
     assert(!files_setup(&app, &ui, &fake_vfs, path));
@@ -132,6 +132,8 @@ static void delete_tests(void)
     assert(fake_lookup("/RECYCLED/Dc3.dat") >= 0 && fake_lookup("/RECYCLED/Dc2") >= 0 && fake_lookup("/RECYCLED/Dc2/in.txt") >= 0 && app.model.count == 0);
     /* Shift+Delete asks about a permanent delete and bypasses the bin. */
     fake_file("/Documents/Desktop/sh.txt", 9, 1);
+    /* Pin the displayed time, independent of temporary/journal lock slots. */
+    fake_nodes[fake_lookup("/Documents/Desktop/sh.txt")].meta.modified=1791700000+40*60;
     assert(!files_navigate(&app, "/Documents/Desktop"));
     select_row(list_find("sh.txt"));
     chord(DU_KEY_LSHIFT, DU_KEY_DELETE);
@@ -280,7 +282,7 @@ static void properties_tests(void)
     assert(du_dialog_id(&ui) == D_BIN_PROPS);
     struct du_dialog *d = &ui.dialog;
     assert(d->items[6].value == 0 && !strcmp(d->items[8].text, "10") && d->items[9].value == 1 && d->items[4].value == 1 && d->items[5].value == 0);
-    assert(strstr(d->items[7].text, "Maximum size") && strstr(d->items[7].text, "51.1 MB"));    /* 10 % of the assumed 512 MiB (the size text truncates) */
+    assert(strstr(d->items[7].text, "Maximum size") && strstr(d->items[7].text, "51.1 MB"));    /* 10 % of the fixture's 512 MiB (the size text truncates) */
     dump("bin-properties");
     /* One setting for all drives: the global values. */
     du_set_text(&d->items[8], "25"); d->items[6].value = 1; d->items[9].value = 0;

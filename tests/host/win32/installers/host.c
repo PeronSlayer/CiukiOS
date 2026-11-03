@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #pragma clang diagnostic push
@@ -22,6 +23,9 @@
 char host_root[1024];
 unsigned host_cancel,host_full,host_refusals,host_spawned,host_closed;
 static DWORD error;
+unsigned host_info_failure;
+static HANDLE info_handle;
+char host_last_exe[260],host_last_command[32768];
 static struct wr_server registry;
 static unsigned registry_live;
 static char hive_path[1200];
@@ -42,7 +46,13 @@ DWORD W32API HeapSize(HANDLE h,DWORD flags,const void *p){(void)h;(void)flags;(v
 BOOL W32API CreateDirectoryA(const char *w,SECURITY_ATTRIBUTES *sa){(void)sa;char p[1400];return path(w,p) && (!mkdir(p,0700) || fail());}
 BOOL W32API RemoveDirectoryA(const char *w){char p[1400];return path(w,p) && (!rmdir(p) || fail());}
 BOOL W32API DeleteFileA(const char *w){char p[1400];return path(w,p) && (!unlink(p) || fail());}
-BOOL W32API MoveFileA(const char *a,const char *b){char p[1400],q[1400];return path(a,p) && path(b,q) && (!rename(p,q) || fail());}
+BOOL W32API MoveFileA(const char *a,const char *b){
+  char p[1400],q[1400];
+  if(host_info_failure==1 && strstr(a,"INFO2.tmp")){host_info_failure=0;error=1117;return 0;}
+  if(!path(a,p) || !path(b,q))return 0;
+  struct stat st;if(!stat(q,&st)){error=183;return 0;} /* MoveFileA never replaces */
+  return !rename(p,q) || fail();
+}
 DWORD W32API GetFileAttributesA(const char *w){char p[1400];struct stat st;if(!path(w,p) || stat(p,&st)){fail();return ~0u;}
   /* A host mode without owner write is FILE_ATTRIBUTE_READONLY (fx-exeicons: desktop.ini folders). */
   DWORD ro=st.st_mode&0200?0:1;return S_ISDIR(st.st_mode)?16|ro:ro?ro:128;}
@@ -70,7 +80,9 @@ HANDLE W32API CreateFileA(const char *w,DWORD access,DWORD share,SECURITY_ATTRIB
   int of=access&0x40000000u?O_WRONLY:O_RDONLY;
   if(disposition==1)of|=O_CREAT|O_EXCL;else if(disposition==2)of|=O_CREAT|O_TRUNC;
   int fd=open(p,of,0600);if(fd<0){fail();if(error==183)error=80;return K32_INVALID;}
-  return (HANDLE)(intptr_t)(fd+16);
+  HANDLE h=(HANDLE)(intptr_t)(fd+16);
+  if(strstr(w,"INFO2.tmp"))info_handle=h;
+  return h;
 }
 BOOL W32API CloseHandle(HANDLE h){
   host_file_model_us+=500;
@@ -81,13 +93,20 @@ BOOL W32API CloseHandle(HANDLE h){
 }
 BOOL W32API ReadFile(HANDLE h,void *p,DWORD n,DWORD *done,OVERLAPPED *ov){(void)ov;ssize_t r=read((int)(intptr_t)h-16,p,n);*done=r<0?0:(DWORD)r;return r>=0?1:fail();}
 BOOL W32API WriteFile(HANDLE h,const void *p,DWORD n,DWORD *done,OVERLAPPED *ov){host_file_model_us+=500+(n+511)/512;(void)ov;if(host_full){*done=0;error=112;return 0;}ssize_t r=write((int)(intptr_t)h-16,p,n);*done=r<0?0:(DWORD)r;return r>=0?1:fail();}
-BOOL W32API FlushFileBuffers(HANDLE h){host_file_model_us+=100000;host_file_barriers++;return !fsync((int)(intptr_t)h-16);}
+BOOL W32API FlushFileBuffers(HANDLE h){
+  if(host_info_failure==2 && h==info_handle){host_info_failure=0;error=1117;return 0;}
+  host_file_model_us+=100000;host_file_barriers++;return !fsync((int)(intptr_t)h-16);}
 /* G2: drives C: and E: are fixed disks, D: is a CD-ROM, everything else removable; the clock is fixed. */
 DWORD W32API GetDriveTypeA(const char *w){return w && (w[0]=='C' || w[0]=='E')?3:w && w[0]=='D'?5:2;}
+uint64_t host_capacity=512ull<<20,host_secondary_capacity;
+BOOL W32API GetDiskFreeSpaceExA(const char *root,uint64_t *available,uint64_t *total,uint64_t *free){
+  uint64_t capacity=root && root[0]=='E' && host_secondary_capacity?host_secondary_capacity:host_capacity;
+  if(available)*available=0;if(total)*total=capacity;if(free)*free=0;return 1;
+}
 void W32API Sleep(DWORD ms){(void)ms;}
 void W32API GetSystemTime(SYSTEMTIME *t){*t=(SYSTEMTIME){2026,10,3,14,17,46,40,0};}
 BOOL W32API SystemTimeToFileTime(const SYSTEMTIME *t,FILETIME *f){(void)t;uint64_t v=(1792000000ull+11644473600ull)*10000000ull;f->low=(DWORD)v;f->high=(DWORD)(v>>32);return 1;}   /* the fixed clock above */
-DWORD W32API GetFileSize(HANDLE h,DWORD *high){struct stat st;assert(!fstat((int)(intptr_t)h-16,&st));if(high)*high=0;return (DWORD)st.st_size;}
+DWORD W32API GetFileSize(HANDLE h,DWORD *high){struct stat st;assert(!fstat((int)(intptr_t)h-16,&st));if(high)*high=(DWORD)((uint64_t)st.st_size>>32);return (DWORD)st.st_size;}
 int w32v_open(const void *name,int wide,struct w32v_file *f){char a[260];if(wide){if(!shell_ansi(name,a,260))return 0;name=a;}HANDLE h=CreateFileA(name,0x80000000u,7,0,3,0,0);if(h==K32_INVALID)return 0;f->handle=(uintptr_t)h;f->size=GetFileSize(h,0);return 1;}
 int w32v_read(struct w32v_file *f,uint32_t off,void *out,uint32_t n){if(off>f->size || n>f->size-off)return 0;if(lseek((int)f->handle-16,off,SEEK_SET)!=(off_t)off)return 0;DWORD done;return ReadFile((HANDLE)f->handle,out,n,&done,0) && done==n;}
 void w32v_close(struct w32v_file *f){CloseHandle((HANDLE)f->handle);}
@@ -105,7 +124,8 @@ static BOOL next(struct find *f,WIN32_FIND_DATAA *d){
   struct dirent *e;
   while((e=readdir(f->dir))){if(!strcmp(e->d_name,".") || !strcmp(e->d_name,".."))continue;
     memset(d,0,sizeof(*d));assert(strlen(e->d_name)<sizeof(d->name));strcpy(d->name,e->d_name);
-    char p[1700];snprintf(p,sizeof(p),"%s/%s",f->path,e->d_name);struct stat st;assert(!stat(p,&st));d->attributes=S_ISDIR(st.st_mode)?16:128;d->size_low=(DWORD)st.st_size;return 1;}
+    char p[1700];snprintf(p,sizeof(p),"%s/%s",f->path,e->d_name);struct stat st;assert(!stat(p,&st));d->attributes=S_ISDIR(st.st_mode)?16:128;d->size_low=(DWORD)st.st_size;d->size_high=(DWORD)((uint64_t)st.st_size>>32);
+    uint64_t ft=(1791700000ull+11644473600ull)*10000000ull;d->write.low=(DWORD)ft;d->write.high=(DWORD)(ft>>32);return 1;}
   error=18;return 0;
 }
 HANDLE W32API FindFirstFileA(const char *w,WIN32_FIND_DATAA *d){
@@ -124,6 +144,8 @@ void shell_progress_end(struct shell_progress *p){assert(!p);}
 BOOL W32API CreateProcessA(const char *exe,char *command,SECURITY_ATTRIBUTES *ps,SECURITY_ATTRIBUTES *ts,BOOL inherit,DWORD flags,void *env,const char *cwd,struct shell_startup *s,struct shell_process *p){
   (void)ps;(void)ts;(void)inherit;(void)flags;(void)env;
   assert(s->size==sizeof(*s));assert(exe && command && !strstr(command,"/bin/sh"));
+  assert(strlen(exe)<sizeof(host_last_exe) && strlen(command)<sizeof(host_last_command));
+  strcpy(host_last_exe,exe);strcpy(host_last_command,command);
   FILE *f=fopen(hive_path,"a");assert(f);fprintf(f,"spawn exe=%s command=%s cwd=%s\n",exe,command,cwd?cwd:"");fclose(f);
   host_spawned++;*p=(struct shell_process){(HANDLE)(uintptr_t)(0x100000+host_spawned*2),(HANDLE)(uintptr_t)(0x100001+host_spawned*2),100,101};return 1;
 }
@@ -174,6 +196,7 @@ uint32_t w32r_exchange(const void *in,uint32_t n,void *out,uint32_t cap,uint32_t
 extern LONG RegCreateKeyA(DWORD,const char *,DWORD *);
 extern LONG RegSetValueExA(DWORD,const char *,DWORD,DWORD,const void *,DWORD);
 extern LONG RegCloseKey(DWORD);
+void host_registry_expand(const char *key,const char *value){DWORD h;assert(!RegCreateKeyA(W32R_HKLM,key,&h));assert(!RegSetValueExA(h,"",0,2,value,(DWORD)strlen(value)+1));assert(!RegCloseKey(h));}
 void host_registry(const char *key,const char *name,const char *value){DWORD h;assert(!RegCreateKeyA(W32R_HKLM,key,&h));assert(!RegSetValueExA(h,name,0,1,value,(DWORD)strlen(value)+1));assert(!RegCloseKey(h));}
 void host_init(const char *root){
   assert(strlen(root)<sizeof(host_root));strcpy(host_root,root);char p[1400];snprintf(p,sizeof(p),"%s/C",root);assert(!mkdir(p,0700));snprintf(p,sizeof(p),"%s/D",root);assert(!mkdir(p,0700));snprintf(p,sizeof(p),"%s/E",root);assert(!mkdir(p,0700));snprintf(p,sizeof(p),"%s/F",root);assert(!mkdir(p,0700));
@@ -181,6 +204,7 @@ void host_init(const char *root){
   snprintf(hive_path,sizeof(hive_path),"%s/spawn.txt",root);
 }
 void host_finish(void){if(registry_live){assert(!wr_flush(&registry));wr_destroy(&registry);registry_live=0;}}
+void host_sparse(const char *w,uint64_t size){char p[1400];assert(path(w,p));int fd=open(p,O_WRONLY|O_CREAT|O_TRUNC,0600);assert(fd>=0);assert(!ftruncate(fd,(off_t)size));assert(!close(fd));}
 void host_put(const char *w,const char *s){char p[1400];assert(path(w,p));FILE *f=fopen(p,"wb");assert(f);assert(fwrite(s,1,strlen(s),f)==strlen(s));assert(!fclose(f));}
 
 /* sec-user-05: a profile session's DOS-spelled USERPROFILE (Win32 startup
@@ -188,9 +212,13 @@ void host_put(const char *w,const char *s){char p[1400];assert(path(w,p));FILE *
 static char host_userprofile[200];
 DWORD W32API GetEnvironmentVariableA(const char *name,char *out,DWORD cap)
 {
-  if(strcmp(name,"USERPROFILE") || !host_userprofile[0]){error=203;return 0;}
-  DWORD n=(DWORD)strlen(host_userprofile);if(cap<=n)return n+1;
-  memcpy(out,host_userprofile,n+1);return n;
+  const char *value=NULL;
+  if(!w32_stricmp(name,"USERPROFILE") && host_userprofile[0])value=host_userprofile;
+  else { extern char **environ;size_t n=strlen(name);
+    for(char **v=environ;v && *v;v++)if(!strncasecmp(*v,name,n) && (*v)[n]=='='){value=*v+n+1;break;}}
+  if(!value){error=203;return 0;}
+  DWORD n=(DWORD)strlen(value);if(cap<=n)return n+1;
+  memcpy(out,value,n+1);return n;
 }
 void host_profile(const char *name,const char *root)
 {

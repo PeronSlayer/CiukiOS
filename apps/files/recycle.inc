@@ -10,8 +10,19 @@ uint64_t (*rb_capacity_hook)(char drive);
 static int64_t rb_now(void) { return rb_clock_hook ? rb_clock_hook() : (int64_t)time(NULL); }
 uint64_t rb_capacity(char drive)
 {
-    uint64_t bytes = rb_capacity_hook ? rb_capacity_hook(drive) : 0;
-    return bytes ? bytes : RB_ASSUMED_CAPACITY;
+    if (rb_capacity_hook) return rb_capacity_hook(drive);
+#if defined(__ciuki__) || defined(__i386__)
+    unsigned d = (unsigned)(drive >= 'a' && drive <= 'z' ? drive-'a' : drive-'A');
+    if (d >= 26) return 0;
+    struct ciuki_media_space sp = {.version=CIUKI_MEDIA_VERSION,.size=sizeof(sp),.drive=d};
+    int fd = open("/dev/media", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    int e = ciuki_devctl(fd, MEDIA_GET_SPACE, &sp, sizeof(sp));
+    close(fd);
+    return e ? 0 : (uint64_t)sp.total_clusters * sp.cluster_bytes;
+#else
+    return 0; /* unknown capacity: never invent a destructive quota */
+#endif
 }
 int fm_is_recycle(const char *path) { return path && !compare(path, FM_RECYCLE); }
 
@@ -229,7 +240,7 @@ struct rb_dirent { char name[RB_NAME]; struct fm_meta meta; uint8_t used; };
 struct rb_dirs { struct rb_dirent *v; unsigned count, capacity; };
 static int rb_reserved(const char *name)
 {
-    return !compare(name, RB_INFO) || !compare(name, RB_INFO ".tmp") || !compare(name, RB_INFO ".lck") || !compare(name, "desktop.ini");
+    return !compare(name, RB_INFO) || !compare(name, RB_INFO ".bak") || !compare(name, RB_INFO ".tmp") || !compare(name, RB_INFO ".lck") || !compare(name, "desktop.ini");
 }
 static int rb_dirs_emit(const char *name, const struct fm_meta *meta, void *ctx)
 {
@@ -266,6 +277,23 @@ static uint32_t rb_parse_stored(const char *name, char drive)
 /* Reads INFO2, keeps the records whose stored item exists, adopts stored
  * items that have no record (a crash between the rename and the INFO2 write)
  * as unrestorable "orphans". The caller holds the lock when it will save. */
+/* Measure trees through the incremental worker's heap frames: no
+ * directory-sized recursion on the native 4 KiB thread stack. */
+struct rb_walk { const struct fm_vfs *fs; uint64_t bytes; int error; };
+static void rb_tree_bytes(struct rb_walk *w, const char *path, unsigned depth)
+{
+    (void)depth;
+    struct fm_job *job=calloc(1,sizeof(*job));
+    if (!job) { w->error=-ENOMEM; return; }
+    char *paths[]={(char *)path};
+    w->error=fm_job_start(job,w->fs,FM_PROPERTIES,paths,1,NULL);
+    if (!w->error) {
+        for (unsigned i=0;i<50000000u && job->state==FM_RUNNING;i++) fm_job_step(job);
+        if (job->state!=FM_DONE) w->error=job->error ? -job->error : -EIO;
+        else w->bytes=job->bytes;
+    }
+    fm_job_destroy(job); free(job);
+}
 static int rb_load(const struct fm_vfs *fs, char drive, struct rb_bin *b)
 {
     memset(b, 0, sizeof(*b)); b->drive = rb_upper(drive);
@@ -297,6 +325,11 @@ static int rb_load(const struct fm_vfs *fs, char drive, struct rb_bin *b)
             struct rb_dirent *e = rb_dirent_find(&dirs, item.stored);
             if (!e || e->used) { b->dirty = 1; continue; }      /* emptied behind our back, or a duplicate number */
             e->used = 1; item.directory = e->meta.type == FM_DIR; item.modified = e->meta.modified;
+            if (!item.directory) item.size = e->meta.size; /* INFO2 saturates at 4 GiB */
+            else { if (!rb_join(path,b->dir,item.stored)) {
+                struct rb_walk w={fs,0,0}; rb_tree_bytes(&w,path,0);
+                if (w.error) { free(data); free(dirs.v); return w.error; } item.size=w.bytes;
+            } }
             if (item.index >= b->next) b->next = item.index + 1;
             if ((r = rb_add(b, &item))) { free(data); free(dirs.v); return r; }
         }
@@ -308,6 +341,10 @@ static int rb_load(const struct fm_vfs *fs, char drive, struct rb_bin *b)
         item.drive = b->drive; item.directory = dirs.v[i].meta.type == FM_DIR; item.size = dirs.v[i].meta.size;
         item.deleted = item.modified = dirs.v[i].meta.modified;
         snprintf(item.stored, sizeof(item.stored), "%s", dirs.v[i].name);
+        if (item.directory) { if (!rb_join(path,b->dir,item.stored)) {
+            struct rb_walk w={fs,0,0}; rb_tree_bytes(&w,path,0);
+            if (w.error) { free(dirs.v); return w.error; } item.size=w.bytes;
+        } }
         item.index = index != UINT32_MAX ? index : 0xffff0000u + i;
         if (index != UINT32_MAX && index >= b->next) b->next = index + 1;
         if ((r = rb_add(b, &item))) { free(dirs.v); return r; }
@@ -378,24 +415,7 @@ static unsigned rb_legacy_count(const struct fm_vfs *fs)
     if (fs->list(fs->ctx, RB_LEGACY_TRASH, FM_LIST_NAMES_ONLY, rb_count_emit, &n)) return 0;
     return n;
 }
-struct rb_walk { const struct fm_vfs *fs; uint64_t bytes; unsigned visited; };
-static void rb_tree_bytes(struct rb_walk *w, const char *path, unsigned depth)
-{
-    if (depth > FM_DEPTH) return;
-    struct listing l = {0};
-    if (w->fs->list(w->fs->ctx, path, FM_LIST_METADATA, collect, &l)) { free(l.entries); return; }
-    for (unsigned i = 0; i < l.count && w->visited < 200000; i++) {
-        w->visited++;
-        if (l.entries[i].meta.type == FM_FILE) w->bytes += l.entries[i].meta.size;
-        else if (l.entries[i].meta.type == FM_DIR) {
-            char child[FM_PATH];
-            if (!rb_join(child, path, l.entries[i].name)) rb_tree_bytes(w, child, depth + 1);
-        }
-    }
-    free(l.entries);
-}
-/* The old Trash only ever received Desktop items: their original folder is
- * the Desktop. Items keep their content and become ordinary bin records. */
+
 static int rb_migrate_into(const struct fm_vfs *fs, struct rb_bin *b)
 {
     struct listing l = {0};
@@ -416,7 +436,7 @@ static int rb_migrate_into(const struct fm_vfs *fs, struct rb_bin *b)
         if (e->meta.type == FM_FILE) item.size = e->meta.size;
         rb_stored_name(b->drive, item.index, original, item.stored);
         if (rb_join(source, RB_LEGACY_TRASH, e->name) || rb_join(target, b->dir, item.stored)) continue;
-        if (e->meta.type == FM_DIR) { struct rb_walk w = {fs, 0, 0}; rb_tree_bytes(&w, source, 0); item.size = w.bytes; }
+        if (e->meta.type == FM_DIR) { struct rb_walk w = {fs, 0, 0}; rb_tree_bytes(&w, source, 0); if (w.error) continue; item.size = w.bytes; }
         if (fs->rename(fs->ctx, source, target)) continue;       /* stays in the Trash folder; tried again later */
         b->next++;
         if ((r = rb_add(b, &item))) { free(l.entries); free(scratch); return r; }
@@ -439,8 +459,17 @@ static int rb_open(const struct fm_vfs *fs, char drive, int write, struct rb_bin
     struct rb_bin lock = {0};
     memcpy(lock.dir, dir, strnlen(dir, RB_DIRLEN - 1)); lock.dir[RB_DIRLEN - 1] = 0;   /* "/mnt/x/RECYCLED" */
     if (write) { r = rb_lock(fs, &lock); if (r) return r; }
+    if (write) {
+        char info[RB_DIRLEN+16],backup[RB_DIRLEN+16];struct fm_meta m;
+        rb_join(info,dir,RB_INFO);rb_join(backup,dir,RB_INFO ".bak");
+        int has_info=fs->stat_path(fs->ctx,info,&m);
+        if (!fs->stat_path(fs->ctx,backup,&m)) {
+            r=has_info==-ENOENT ? fs->rename(fs->ctx,backup,info) : !has_info ? fs->unlink(fs->ctx,backup) : has_info;
+            if (r) { rb_unlock(fs,&lock); return r; }
+        }
+    }
     r = rb_load(fs, drive, b);
-    if (r) { rb_unlock(fs, &lock); return r; }
+    if (r) { rb_unlock(fs, &lock); rb_bin_free(b); return r; }
     b->locked = lock.locked;
     if (write && rb_upper(drive) == 'C' && rb_legacy_count(fs)) {
         r = rb_migrate_into(fs, b);
@@ -465,7 +494,9 @@ static int rb_peek(const struct fm_vfs *fs, char drive, struct rb_bin *b)
         r = rb_close(fs, &w, 1);
         if (r) return r;
     }
-    return rb_load(fs, drive, b);
+    int r=rb_load(fs, drive, b);
+    if (r) rb_bin_free(b);
+    return r;
 }
 int rb_migrate(const struct fm_vfs *fs)
 {
@@ -771,6 +802,7 @@ __attribute__((noinline)) static int rb_job_begin(struct fm_job *j)
         struct rb_bin bin; int r = rb_open(&j->fs, drive, 1, &bin);
         if (r) return r;
         uint64_t budget = rb_limit(&b->policy, drive);
+        if (!budget) { rb_close(&j->fs, &bin, 0); return -EIO; }
         b->limit_drive = rb_upper(drive); b->limit_percent = rb_policy_percent(&b->policy, drive); b->limit_bytes = budget;
         for (unsigned k = i; k < j->count; k++) {
             if (!b->recycle[k] || fm_drive_letter(j->sources[k]) != drive) continue;
@@ -778,7 +810,6 @@ __attribute__((noinline)) static int rb_job_begin(struct fm_job *j)
             if (fm_display_path(display, j->sources[k]) || strlen(display) >= RB_PATH) { rb_refuse(j, k, RB_REFUSE_LONG); continue; }
             uint64_t size = j->totals[k].bytes;
             if (size > budget) { rb_refuse(j, k, RB_REFUSE_LARGE); continue; }
-            budget -= size;
             struct rb_item *item = &b->item[k];
             item->drive = rb_upper(drive); item->index = bin.next++; item->size = size; item->deleted = b->now;
             item->directory = 0; memcpy(item->original, display, strlen(display) + 1);   /* shorter than RB_PATH: checked above */
@@ -805,16 +836,28 @@ static int rb_oldest(const struct rb_bin *b, const uint8_t *keep)
     return best;
 }
 /* Removes stored items from disk for good: an ordinary job, run here. */
-static void rb_destroy_stored(const struct fm_vfs *fs, char **paths, unsigned count)
+static int rb_destroy_stored(const struct fm_vfs *fs, char **paths, unsigned count)
 {
-    if (!count) return;
+    if (!count) return 0;
     struct fm_job *sub = calloc(1, sizeof(*sub));
-    if (!sub) return;
-    if (!fm_job_start(sub, fs, FM_DELETE, paths, count, NULL)) {
+    if (!sub) return -ENOMEM;
+    int e=fm_job_start(sub, fs, FM_DELETE, paths, count, NULL);
+    if (!e) {
         for (unsigned i = 0; i < 50000000u && sub->state == FM_RUNNING; i++) fm_job_step(sub);
-        fm_job_destroy(sub);
+        if (sub->state!=FM_DONE) e=sub->error ? -sub->error : -EIO;
     }
-    free(sub);
+    fm_job_destroy(sub); free(sub); return e;
+}
+static void rb_rollback(struct fm_job *j,char drive)
+{
+    struct rb_job *b=j->bin;
+    for (unsigned k=0;k<j->count;k++) {
+        if (!b->done[k] || !b->recycle[k] || fm_drive_letter(j->sources[k])!=drive) continue;
+        struct fm_meta m; int e=j->fs.stat_path(j->fs.ctx,j->sources[k],&m);
+        if (e==-ENOENT) e=j->fs.rename(j->fs.ctx,b->target[k],j->sources[k]);
+        else if (!e) e=-EEXIST;
+        if (e && !j->cleanup_error) j->cleanup_error=-e;
+    }
 }
 __attribute__((noinline)) static void rb_job_finish(struct fm_job *j)
 {
@@ -828,7 +871,12 @@ __attribute__((noinline)) static void rb_job_finish(struct fm_job *j)
         if (di < 0 || (seen & (1u << di)) || !b->done[i] || (b->mode == RB_RECYCLE && !b->recycle[i])) continue;
         seen |= 1u << di;
         struct rb_bin bin;
-        if (rb_open(&j->fs, drive, 1, &bin)) continue;
+        int opened=rb_open(&j->fs, drive, 1, &bin);
+        if (opened) {
+            j->error=-opened; j->state=FM_FAILED; j->undo_error=opened;
+            if (b->mode==RB_RECYCLE) rb_rollback(j,drive);
+            continue;
+        }
         if (b->mode == RB_RECYCLE) {
             uint8_t *keep = NULL; char **gone = NULL; unsigned ngone = 0; int ok = 1;
             for (unsigned k = i; k < j->count; k++) {
@@ -847,17 +895,14 @@ __attribute__((noinline)) static void rb_job_finish(struct fm_job *j)
             if (keep && gone) {
                 uint64_t total = 0, limit = rb_limit(&b->policy, drive);
                 for (unsigned k = 0; k < bin.count; k++) total += bin.items[k].size;
-                /* This job's own items are never purged (they fit the limit when vetted). */
-                for (unsigned k = 0; k < bin.count; k++) for (unsigned s = 0; s < j->count; s++)
-                    if (b->done[s] && b->recycle[s] && bin.items[k].index == b->item[s].index && bin.items[k].drive == b->item[s].drive &&
-                        !strcmp(bin.items[k].stored, b->item[s].stored)) keep[k] = 1;
                 while (total > limit) {
                     int victim = rb_oldest(&bin, keep);
                     if (victim < 0) break;
                     char path[FM_PATH];
                     if (!rb_join(path, bin.dir, bin.items[victim].stored)) {
+                        if (j->record_undo) undo_forget(j,path);
                         gone[ngone] = strdup(path);
-                        if (gone[ngone]) ngone++;
+                        if (gone[ngone]) ngone++; else { ok = 0; break; }
                     }
                     total -= bin.items[victim].size < total ? bin.items[victim].size : total;
                     keep[victim] = 1;                              /* handled; remove from the list below */
@@ -869,8 +914,18 @@ __attribute__((noinline)) static void rb_job_finish(struct fm_job *j)
                 bin.count = out;
             }
             bin.dirty = 1;
-            rb_close(&j->fs, &bin, 1);
-            rb_destroy_stored(&j->fs, gone, ngone);
+            int saved = ok && keep && gone ? rb_save(&j->fs, &bin) : -ENOMEM;
+            if (saved) {
+                j->error = -saved; j->state = FM_FAILED; j->undo_error = saved;
+                /* No victim has been removed. Return newly moved objects to
+                 * their originals; never overwrite a conflicting original. */
+                rb_rollback(j,drive);
+            } else {
+                int purged=rb_destroy_stored(&j->fs, gone, ngone);
+                if (purged) { j->error=-purged; j->state=FM_FAILED; j->undo_error=purged; }
+            }
+            bin.dirty=0; /* already published, or deliberately rolled back */
+            rb_close(&j->fs, &bin, 0);
             for (unsigned k = 0; gone && k < ngone; k++) free(gone[k]);
             free(gone); free(keep);
         } else {

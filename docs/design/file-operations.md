@@ -254,12 +254,36 @@ no mail attachment or Briefcase synchronization service. G18 still owns the
 Win32 SendTo/Recent CSIDL wiring. These two built-in destinations remain gaps.
 
 Undo is one shared last-operation journal. Replacements, directory merges,
-permanent deletion, and operations with skipped/kept or partial trees invalidate
-it rather than fabricate an inverse. Undo Copy checks descendants and contents
+permanent deletion, and skipped/kept or partial trees have no inverse; complete
+independent roots in the same batch can still be undone. Undo Copy checks descendants and contents
 on the transfer worker before removing anything; changed copies are refused.
 Rename, move and restore check identity, allowing edits to travel with the item.
-The shared last-operation journal does not add multi-process operation locking;
-concurrent transfers/Undo still need qualification and serialization.
+An exclusive journal file lock serializes recording jobs, rename publication
+and inverse execution across processes. Destroying a cancelled worker releases
+its lock. `files.undo.lck` records the owner's PID and 64-bit process start
+tick from the existing `PROC_LIST` ABI. A missing/zombie owner or a different
+start tick is stale; recovery discards the journal before removing the lock,
+so an interrupted batch is never replayed. Live and stopping owners retain
+their lock regardless of age. Failed process queries refuse recovery.
+The existing broker `PROFILE_ACQUIRE`/`PROFILE_RELEASE` lease guards only the
+short inspect/recover/create transaction; it prevents competing stale-lock
+removers and partially published owner records. It is released before any
+transfer or Recycle Bin locking and is itself released on client death.
+The desktop clears journal and lock once at session bootstrap, before its
+file/discovery workers start. Linux model replays use a process-local atomic
+guard; the target adapter and broker guard have a separate host fixture.
+
+The lead's fx-os-fileops follow-up specifies Windows 98 Explorer's
+session-lifetime Undo and its loss when Explorer dies. This is the recovery
+policy authority; the Resource Kit `wrkappg_1.htm` only establishes Ctrl+Z
+as Undo. Rechecked primary sources are the owner's read-only
+`wrkc10_5.htm` (per-drive percentage capacity), Microsoft's
+[File Types](https://learn.microsoft.com/en-us/windows/win32/shell/fa-file-types)
+and [Shell verbs](https://learn.microsoft.com/en-us/windows/win32/shell/context).
+The existing kernel implementation publishes `ciuki_proc_record.start_tick`
+in `proc_list_snapshot`; it does not recycle PIDs within a boot. No ABI change
+is needed. The bootstrap reset prevents previous-boot history/owners from
+crossing sessions; the start tick distinguishes a reused PID within a session.
 The existing native launcher retains its six-argument and working-directory
 restrictions. DOS autorun retains its 96-character printable command bound;
 DOS cwd differing from the executable's folder is rejected. PIF memory/video
@@ -368,3 +392,30 @@ on opening the file in its associated application. The scan worker's existing
 1 MiB default stack accommodates stb's GIF state; the decoder runs at shallow
 depth. Host tests cover bounds and asynchronous publication; guest/hardware
 qualification belongs to the lead.
+
+## fx-os-fileops policy and safety
+
+Primary sources checked before implementation:
+
+- Windows 98 Resource Kit, local `wrkc10_5.htm`, “Managing the Recycle Bin
+  to Free Disk Space”: recycled objects still occupy disk space; the percentage
+  limit can be configured independently for each drive. `wrkappg_1.htm`
+  identifies Ctrl+Z as Undo. These passages do not establish overwrite recovery.
+- Microsoft [File Types](https://learn.microsoft.com/en-us/windows/win32/shell/fa-file-types)
+  and [Shell verbs](https://learn.microsoft.com/en-us/windows/win32/shell/context):
+  extension-to-ProgID registration and verb command strings, including quoted `%1`.
+- [Registry value types](https://learn.microsoft.com/en-us/windows/win32/sysinfo/registry-value-types)
+  and [ExpandEnvironmentStrings](https://learn.microsoft.com/en-us/windows/win32/api/processenv/nf-processenv-expandenvironmentstringsa):
+  expand REG_EXPAND_SZ using the current user's environment, case-insensitively;
+  preserve unknown variables. Expand before substituting file arguments.
+- [GetDiskFreeSpaceEx](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getdiskfreespaceexa):
+  preserve the full 64-bit capacity; free space is not volume capacity.
+
+Implementation decisions: query the existing disk transport instead of assuming
+512 MiB. Refuse an individually oversized object without deleting it. Trim by
+oldest deletion time, then lowest INFO2 index, on both native and Win32 paths.
+Journal publication and inverse execution share an exclusive filesystem lock.
+Only complete independent roots without replacements, merges, skipped descendants
+or kept originals contribute inverses. Permanent deletion and overwritten content
+remain non-undoable. Changed copies and conflicting original paths still refuse
+Undo. DDE and overwritten-content recovery remain outside this contract.

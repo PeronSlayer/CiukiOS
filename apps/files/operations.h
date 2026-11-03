@@ -14,6 +14,11 @@ int fm_undo_supported(const struct fm_vfs *);
 void fm_undo_free(struct fm_undo_log *);
 int fm_undo_load(const struct fm_vfs *, struct fm_undo_log *);
 int fm_undo_start(struct fm_job *, const struct fm_vfs *);
+/* Session bootstrap only, before starting file workers. Discards history. */
+int fm_undo_session_start(const struct fm_vfs *);
+/* Private host seam: pid 0 queries self; -ESRCH means dead, other errors
+ * refuse recovery. A successful query returns the current start identity. */
+extern int (*fm_undo_owner_hook)(uint32_t, uint32_t *, uint64_t *);
 int fm_rename_undo(struct fm_model *, unsigned, const char *);
 int fm_write_new(const struct fm_vfs *, const char *, const void *, unsigned);
 int fm_bitmap(struct fm_model *, const char *);
@@ -33,7 +38,8 @@ int fm_registry_enum(const char *key, unsigned index, char *out, unsigned cap);
 void fm_registered_types(struct fm_entry *, unsigned);
 struct fm_filetype {
     char extension[64], progid[260], description[260], icon[260], verb[64];
-    char commands[3][1024]; /* open, edit, print */
+    char commands[3][1024]; /* open, edit, print; raw registry templates */
+    unsigned command_types[3]; /* 0/new and 1 = REG_SZ; 2 = REG_EXPAND_SZ */
     uint32_t edit_flags;
 };
 int fm_filetype_get(struct fm_filetype *);

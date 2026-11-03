@@ -3389,7 +3389,15 @@ static void shell_discovery_start(struct desktop *d, int gate)
     if (!gate) session_folders(&d->sh.profile);
     if (!gate) {
         if (du_file_icons_start(icons_wake,d)) fprintf(stderr,"[desktop] icon worker unavailable\n");
-        desk_w32_start(d); links_start(d); d->v3_lease=win32_lease; d->v3_lease_poll=desk_w32_presenter_poll;
+        desk_w32_start(d);
+#ifdef __i386__
+        /* A fresh Explorer/logon session has no Undo history. Do this before
+         * discovery/file workers start; a second profile load is not a reset. */
+        fm_registry_exchange=desk_w32_exchange;
+        int undo_reset=fm_undo_session_start(fm_native_vfs());
+        if (undo_reset) fprintf(stderr,"[desktop] Undo session reset failed error=%d\n",undo_reset);
+#endif
+        links_start(d); d->v3_lease=win32_lease; d->v3_lease_poll=desk_w32_presenter_poll;
         d->v3_restart=win32_restart;
     }
 }

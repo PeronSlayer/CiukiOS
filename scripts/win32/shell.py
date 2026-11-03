@@ -20,7 +20,7 @@ KERNEL = dict(codecs.KERNEL, SetLastError=4, GetLastError=0,
     LoadResource=8, SizeofResource=8)
 KERNEL.update(GlobalLock=4, GlobalUnlock=4, GlobalSize=4, GlobalFree=4,
     HeapReAlloc=16, HeapSize=12,
-    GetDriveTypeA=4, GetSystemTime=4, SystemTimeToFileTime=8, Sleep=4)   # G2: SHFileOperation's Recycle Bin
+    GetDriveTypeA=4, GetDiskFreeSpaceExA=16, GetSystemTime=4, SystemTimeToFileTime=8, Sleep=4)   # G2: SHFileOperation's Recycle Bin
 KERNEL.update(GetEnvironmentVariableA=12)   # sec-user-05: USERPROFILE-derived personal folders
 
 def build(out, base, flags):

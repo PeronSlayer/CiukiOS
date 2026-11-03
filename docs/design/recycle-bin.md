@@ -93,15 +93,17 @@ The Win32 `SHFileOperation` side is described under "Win32".
    (Windows 98 has no separate nuke prompt; `FOF_WANTNUKEWARNING` is NT 5).
 9. **Size limit.** The maximum is `percent` of the drive. When the limit is
    exceeded the oldest items are removed for good (oldest deletion time, then
-   lowest record number), never the items of the running job. An item (or the
-   rest of a batch) that cannot fit even in an emptied bin is **refused**: it is
-   left where it was and a report says so ("... is too large for the Recycle Bin
-   and was not deleted. Increase the maximum size, or hold Shift ..."). Windows 98
-   offers to delete it permanently instead; refusing never loses data. The drive
-   capacity has no ABI source yet (G6, FM-22): until it exists the limit uses
-   `RB_ASSUMED_CAPACITY` (512 MiB, the canonical image's size), so on a larger disk
-   the bin is smaller than Windows would make it, never larger. `rb_capacity_hook`
-   is the seam G6 fills.
+   lowest record number), including earlier items in the same batch. Each item
+   that exceeds the entire quota is refused and stays at its original location;
+   the report offers increasing the limit or using Shift+Delete explicitly.
+   Native code queries `MEDIA_GET_SPACE` for the selected drive; Win32 uses
+   `GetDiskFreeSpaceExA`. Both multiply total clusters/bytes using 64-bit
+   arithmetic and fail safely when capacity is unavailable. `rb_capacity_hook`
+   supplies explicit fixture capacities in host tests. Live tree sizes, rather
+   than INFO2's saturated 32-bit size field, account for objects above 4 GiB.
+   INFO2 publication precedes victim removal under the shared bin lock; a failed
+   publication restores newly moved originals before removing any victim. A
+   conflicting original is never overwritten during rollback.
 10. **A path longer than INFO2's 260 bytes** (a CiukiOS path can be up to 1039) is
     refused with a report, like a too-large item.
 11. **Migration of the old Trash.** Items in `/Documents/Trash` (the pre-G2
@@ -140,20 +142,28 @@ percentage: an item above the limit fails with ERROR_DISK_FULL, never lost).
 Items go to the bin only when the drive is `DRIVE_FIXED`, the path is absolute
 and not already in a bin; everything else, and every delete without
 `FOF_ALLOWUNDO`, is deleted at once as before. The confirmation says "Send ... to
-the Recycle Bin" when the items will be recycled. Win32 deletes do not trim the
-bin to its limit (the next native delete does); `FOF_WANTNUKEWARNING` and name
+the Recycle Bin" when the items will be recycled. Win32 deletes trim immediately
+using the same deletion-time/index order and actual per-volume quota as native
+operations; `FOF_WANTNUKEWARNING` and name
 mappings (`0x20` = `FOF_WANTMAPPINGHANDLE`) are not provided (error 120). The
 loader's shell import table gains `GetDriveTypeA`, `GetSystemTime`,
-`SystemTimeToFileTime` and `Sleep` (`scripts/win32/shell.py`). Tested in
+`SystemTimeToFileTime`, `GetDiskFreeSpaceExA` and `Sleep` (`scripts/win32/shell.py`). Tested in
 `tests/host/win32/installers/shell_test.c` (INFO2 bytes, FILETIME, numbering).
 
 ## Remaining gaps (explicit)
 
 - Dragging items out of the bin (Windows allows it) and Cut/Copy in the bin are not
   offered; Restore is the way out. An orphan (no record) can only be deleted.
-- No "Undo Delete" (Edit menu) and no Create Shortcut/Properties of the bin's own
-  Rename/Size options; undo of a delete belongs to G8.
-- Maximum size relative to the real drive capacity waits for G6 (see 9).
+- No Create Shortcut/Properties of the bin's own Rename/Size options. Recycled
+  delete Undo is provided by the shared G8 journal (see `file-operations.md`).
 - Network drives are not a CiukiOS concept yet (NW-12); they would be removable.
 - Each drive's bin settings of drives without a letter in the drive walk (the
   Drive button lists the drives that exist when the dialog opens).
+
+The fx-os-fileops research record and primary-source links are in
+[file-operations.md](file-operations.md#fx-os-fileops-policy-and-safety).
+Win32 stages a durable `INFO2.tmp`, renames the previous INFO2 to `INFO2.bak`
+under the shared lock, then publishes the temporary. Synchronous failures restore
+the backup and original source. A later writer recovers an interrupted backup;
+a crash after moving an object can still leave an orphan with no original-path
+record. This is recovery, not a multi-file power-loss transaction.
