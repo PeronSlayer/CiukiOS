@@ -30,6 +30,12 @@ python3 "$root/tests/host/fs/fixtures.py"
 "$out/audio_test" "$out/fs/fat32.img" "$out/fs/fat16.img"
 
 }
+if [[ ${1:-} == --dosproof ]]; then
+ export CIUKI_AUDIO_DOSPROOF=1
+ host_run_group audio-publication group_audio
+ host_summary audio-publication
+ exit
+fi
 host_run_group audio group_audio
 group_recovery() {
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \

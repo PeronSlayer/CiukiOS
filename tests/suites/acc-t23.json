@@ -33497,6 +33497,97 @@
      }
     }
    ]
+  },
+  {
+   "id": "acc-dos-extenders",
+   "kind": "acceptance",
+   "probe": "acceptance",
+   "profile": "qemu-t23",
+   "item": 3,
+   "title": "DOS/4GW 1.97 and PMODE/W 1.33 protected-mode/VESA fixtures",
+   "forbid": [
+    "^\\[dosproof\\] vm=\\d+ gen=\\d+ fixture=(?:GWPROOF|PMWPROOF) result=fail$"
+   ],
+   "timeout": 600,
+   "expected": {
+    "evidence_kind": "acceptance"
+   },
+   "dos_extenders": true,
+   "steps": [
+    {
+     "template": "boot",
+     "prefix": "b1",
+     "check": "boot",
+     "settle": 15
+    },
+    {
+     "name": "launch",
+     "check": "extenders",
+     "actions": [
+      {
+       "keys": [
+        "ctrl+esc",
+        "p",
+        "g",
+        "ret",
+        "t",
+        "ret"
+       ],
+       "pause": 1
+      }
+     ]
+    },
+    {
+     "name": "vm",
+     "check": "extenders",
+     "timeout": 180,
+     "wait": "^\\[launch-stage\\] name=dosbox pid=\\d+ stage=vm-create window=DOS Extender Proof$"
+    },
+    {
+     "name": "gw-vesa",
+     "check": "extenders",
+     "timeout": 180,
+     "settle": 2,
+     "screen": {
+      "desktop": false
+     },
+     "wait": "^\\[dosvm\\] fullscreen=1 vm=(?P<proof_vm>\\d+) generation=(?P<proof_gen>\\d+) mode=257$"
+    },
+    {
+     "name": "gwproof",
+     "check": "extenders",
+     "timeout": 180,
+     "wait": "^\\[dosproof\\] vm=<<proof_vm>> gen=<<proof_gen>> fixture=GWPROOF result=pass$"
+    },
+    {
+     "name": "pmw-vesa",
+     "check": "extenders",
+     "timeout": 180,
+     "settle": 2,
+     "screen": {
+      "desktop": false
+     },
+     "wait": "^\\[dosvm\\] fullscreen=1 vm=<<proof_vm>> generation=<<proof_gen>> mode=257$"
+    },
+    {
+     "name": "pmwproof",
+     "check": "extenders",
+     "timeout": 180,
+     "wait": "^\\[dosproof\\] vm=<<proof_vm>> gen=<<proof_gen>> fixture=PMWPROOF result=pass$"
+    },
+    {
+     "name": "returned",
+     "check": "extenders",
+     "timeout": 120,
+     "wait": "^\\[console\\] dosbox: program returned vm=<<proof_vm>> generation=<<proof_gen>> early=0$"
+    },
+    {
+     "name": "cleanup",
+     "check": "extenders",
+     "timeout": 120,
+     "wait": "^\\[dosvm\\] lifecycle stage=cleanup vm=<<proof_vm>> generation=<<proof_gen>> result=0 data_loss=0 retained=0$"
+    }
+   ]
   }
  ]
 }

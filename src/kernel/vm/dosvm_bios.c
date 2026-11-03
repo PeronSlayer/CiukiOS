@@ -593,6 +593,17 @@ int dosvm_record_byte(struct dosvm *v, uint8_t byte)
             v->info.video_stage = (uint32_t)(v->line[8] - '0');
         }
         verdict_line(v);
+        /* Independent acceptance fixtures: expose a short every-boot result
+         * without requiring verbose CIUKI_TEST guest envelopes. Guest text
+         * remains data; the runner separately pins/stages the executable. */
+        static const char *const proof_names[] = {"GWPROOF", "PMWPROOF"};
+        for (unsigned i = 0; i < ARRAY_SIZE(proof_names); i++) {
+            unsigned n = (unsigned)strlen(proof_names[i]);
+            if (v->line_length == n + 5 && !memcmp(v->line, proof_names[i], n) &&
+                (!memcmp(v->line + n, " PASS", 5) || !memcmp(v->line + n, " FAIL", 5)))
+                klog("[dosproof] vm=%u gen=%u fixture=%s result=%s", v->info.key.id,
+                     v->info.key.generation, proof_names[i], v->line[n+1] == 'P' ? "pass" : "fail");
+        }
         if (v->record_observer) v->record_observer(v,v->line,v->line_length,v->record_arg);
         unsigned parts = (v->line_length + 47) / 48;
         for (unsigned part = 0; part < parts; part++) {

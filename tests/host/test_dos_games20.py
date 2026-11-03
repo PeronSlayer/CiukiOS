@@ -37,7 +37,7 @@ SCRATCH.mkdir(parents=True, exist_ok=True)
 def catalog_root(folder):
     """Copy small manifests, never game bytes or existing installed trees."""
     folder = Path(folder)
-    for path in (games.CATALOG, games.PINS, games.INSTALL_PLANS):
+    for path in (games.CATALOG, games.PINS, games.INSTALL_PLANS, 'tests/dos-titles/extenders.json'):
         dest = folder / path; dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes((ROOT / path).read_bytes())
     pins = json.loads((ROOT / games.PINS).read_text())['titles']
@@ -90,8 +90,13 @@ def ready_title(root, ident='heretic', image_sha='a' * 64):
     path = root / pin.get('provenance', pin['licence']['source']); upstream = json.loads(path.read_text())
     upstream.update(status='pinned', sha256=pin['sha256'], size=pin['size']); path.write_text(json.dumps(upstream))
     directory = root / title['installed']['directory']; directory.mkdir()
-    executable = b'MZ synthetic fixture'; (directory / title['executable']).write_bytes(executable)
+    executable = (b'MZ synthetic fixture DOS/4GW Professional Protected Mode Run-time\x00Copyright synthetic\x00date\x00'
+                  + title['coverage_targets']['extender_version'].split()[-1].encode() + b'\x00')
+    (directory / title['executable']).write_bytes(executable)
     title['installed']['files'] = [{'path': title['executable'], 'size': len(executable), 'sha256': hashlib.sha256(executable).hexdigest()}]
+    title['coverage_targets']['extender_evidence'] = {
+        'archive':pin['archive'], 'archive_sha256':pin['sha256'],
+        'files':[dict(title['installed']['files'][0], identifiers=[{'offset':0,'text':'MZ'}])]}
     title['terms_reviewed'] = True
     frame = {'region': [0, 0, 4, 4], 'sha256': hashlib.sha256(bytes((10, 20, 30)) * 16).hexdigest()}
     title['calibration'] = {'image_sha256': image_sha, 'profile': 'qemu-t23', 'reviewer': 'synthetic host fixture',
@@ -303,7 +308,7 @@ class CatalogTests(unittest.TestCase):
         self.assertTrue({'mode13h', 'modex', 'vesa'} <= {v for t in titles for v in t['coverage_targets']['video']})
         self.assertTrue({'general-midi', 'opl', 'digital'} <= {t['music'] for t in titles})
         suite = json.loads((ROOT / 'tests/suites/acc-t23.json').read_text())
-        actual = [c for c in suite['cases'] if 'dos_game' in c or 'guests' in c or c['id'].startswith('acc-install-')]
+        actual = [c for c in suite['cases'] if 'dos_game' in c or 'guests' in c or c['id'].startswith('acc-install-') or c.get('dos_extenders')]
         self.assertEqual(actual, games.acceptance_cases(titles))
         for case in actual:
             self.assertEqual(runner.case_kind(case), 'acceptance')

@@ -9,6 +9,7 @@
 #include <ciuki/cpu.h>
 #include <ciuki/audio.h>
 #include <ciuki/audio_vm.h>
+#include "dosproof.h"
 #include <ciuki/dosvm_audio.h>
 #include <ciuki/opl3.h>
 #pragma weak dosvm_audio_midi_registers /* old renderer-only host fixtures */
@@ -40,6 +41,9 @@ struct vm_level {
 };
 
 struct vm_slot {
+    struct dosproof_output proof;
+    struct dosproof_energy pending_proof[2];
+    uint64_t proof_log;
     /* Control: written by attach/detach/revoke under irq_save. */
     struct dosvm_key key;
     uint32_t token, epoch;
@@ -211,6 +215,24 @@ static void tap_frame(struct audio_vm_tap *t, int32_t left, int32_t right)
     }
 }
 
+/* Each counter is bounded by the lifetime of one VM. No samples retained. */
+static void proof_frame(struct dosproof_energy *e, int32_t l, int32_t r)
+{
+    int16_t v[2] = {sat16(l), sat16(r)};
+    e->frames++;
+    for (unsigned c = 0; c < 2; c++) {
+        e->energy[c] += (uint32_t)((int32_t)v[c] * v[c]);
+        e->nonzero[c] += v[c] != 0;
+    }
+}
+static void proof_add(struct dosproof_energy *a, const struct dosproof_energy *b)
+{
+    a->frames += b->frames;
+    for (unsigned c = 0; c < 2; c++) {
+        a->energy[c] += b->energy[c]; a->nonzero[c] += b->nonzero[c];
+    }
+}
+
 /* ---- control (thread context) ---- */
 int audio_vm_attach(struct dosvm_key key)
 {
@@ -229,6 +251,9 @@ int audio_vm_attach(struct dosvm_key key)
     s->recover_anchor = false;
     s->probe_jitter = false; s->probe_allow = true;
     s->published = 0;
+    memset(&s->proof, 0, sizeof(s->proof));
+    memset(s->pending_proof, 0, sizeof(s->pending_proof));
+    s->proof_log = g_ticks + 1000;
     memset(&s->level, 0, sizeof(s->level)); s->level.start = g_ticks;
     if (first) { memset(&ring_level, 0, sizeof(ring_level)); ring_level.start = g_ticks; }
     memset(&s->stats, 0, sizeof(s->stats));
@@ -668,6 +693,12 @@ static bool mix_samples(struct vm_slot *s, const struct dosvm_audio_info *info, 
             level_peak(&s->level.pending[2], combined * (int32_t)master[c] / 100);
         }
         if (p[0] || p[1] || o[0] || o[1]) sound = true;
+        /* Project each component through the logical master, including codec
+         * gain; the actual summed digital output is sampled at publication. */
+        unsigned ml = audio.master.mute ? 0 : audio.master.left;
+        unsigned mr = audio.master.mute ? 0 : audio.master.right;
+        proof_frame(&s->pending_proof[0], p[0] * (int32_t)ml / 100, p[1] * (int32_t)mr / 100);
+        proof_frame(&s->pending_proof[1], o[0] * (int32_t)ml / 100, o[1] * (int32_t)mr / 100);
         tap_frame(&s->stats.pcm, p[0], p[1]);
         tap_frame(&s->stats.opl, o[0], o[1]);
         if (!s->head_started && (o[0] || o[1])) s->head_started = true;
@@ -916,6 +947,8 @@ unsigned audio_vm_probe_jitter(struct dosvm_key key, bool enabled)
 }
 void audio_vm_mix(int64_t (*sums)[2], unsigned frames)
 {
+    for (unsigned i = 0; i < DOSVM_LIMIT; i++)
+        memset(vm_slots[i].pending_proof, 0, sizeof(vm_slots[i].pending_proof));
     if (frames > AUDIO_QUANTUM) frames=AUDIO_QUANTUM;
     unsigned rate=audio_output_rate();
     if (vm_rate_recover) {
@@ -1052,4 +1085,57 @@ bool audio_vm_active(void)
     }
     kick_armed = !any; /* an idle worker is woken once by the next VM tick with queued audio */
     return any;
+}
+
+/* Backend acceptance is separate from mixing: refused/retried publications
+ * cannot advance these counters. A sink is shared with other VM/native audio;
+ * component projections prevent another source from hiding mute/drop faults. */
+void audio_vm_delivered(const struct audio_frame *frames, unsigned count)
+{
+    if (!audio_vm_attached()) return;
+    struct dosproof_energy sink = {0};
+    for (unsigned k = 0; k < count; k++) proof_frame(&sink, frames[k].left, frames[k].right);
+    uint32_t f = irq_save();
+    for (unsigned i = 0; i < DOSVM_LIMIT; i++) {
+        struct vm_slot *s = &vm_slots[i];
+        if (s->state != AUDIO_VM_ACTIVE || s->live_epoch != s->epoch) continue;
+        proof_add(&s->proof.pcm, &s->pending_proof[0]);
+        proof_add(&s->proof.opl, &s->pending_proof[1]);
+        memset(s->pending_proof, 0, sizeof(s->pending_proof));
+        proof_add(&s->proof.sink, &sink);
+        s->proof.starved = s->stats.starved;
+        s->proof.fifo = audio.fifo; s->proof.halts = audio.halts;
+        s->proof.rate = audio_output_rate();
+    }
+    irq_restore(f);
+}
+bool audio_vm_output(struct dosvm_key key, struct dosproof_output *out)
+{
+    uint32_t f = irq_save();
+    bool valid = key.id && key.id <= DOSVM_LIMIT;
+    struct vm_slot *s = valid ? &vm_slots[key.id - 1] : 0;
+    valid = valid && s->key.generation == key.generation && s->state != AUDIO_VM_FREE;
+    if (valid) *out = s->proof;
+    irq_restore(f); return valid;
+}
+void audio_vm_output_log(struct dosvm_key key)
+{
+    if (!key.id || key.id > DOSVM_LIMIT) return;
+    struct dosproof_output out;
+    uint32_t f = irq_save();
+    struct vm_slot *s = &vm_slots[key.id - 1];
+    bool due = s->state != AUDIO_VM_FREE && s->key.generation == key.generation && g_ticks >= s->proof_log;
+    if (due) { s->proof_log = g_ticks + 1000; out = s->proof; }
+    irq_restore(f);
+    if (!due) return;
+    const struct dosproof_energy *paths[] = {&out.pcm, &out.opl, &out.sink};
+    const char *names[] = {"pcm", "opl", "sink"};
+    for (unsigned i = 0; i < 3; i++) {
+        const struct dosproof_energy *e = paths[i];
+        klog("[dos-output] vm=%u gen=%u path=%s frames=%llu energy=%llu,%llu nonzero=%llu,%llu rate=%u starved=%llu fifo=%llu halts=%llu",
+             key.id, key.generation, names[i], (unsigned long long)e->frames,
+             (unsigned long long)e->energy[0], (unsigned long long)e->energy[1],
+             (unsigned long long)e->nonzero[0], (unsigned long long)e->nonzero[1], out.rate,
+             (unsigned long long)out.starved, (unsigned long long)out.fifo, (unsigned long long)out.halts);
+    }
 }

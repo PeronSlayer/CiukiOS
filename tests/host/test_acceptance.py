@@ -1365,6 +1365,8 @@ class SelftestAcceptanceTests(Base):
         allowance += sum(c['timeout'] for c in suite if 'browser_download' in c)
         # fx-beta-acc-dd8 (lead 2026-11-03): the indexed DirectDraw gates carry their own budget.
         allowance += sum(c['timeout'] for c in suite if c['id'].startswith('acc-indexed-ddraw-'))
+        # fx-beta-dosproof adds one bounded supplemental extender fixture.
+        allowance += sum(c['timeout'] for c in suite if c.get('dos_extenders'))
         self.assertEqual(7200 * 4 + allowance - sum(c['timeout'] for c in suite), 60)
 
     def test_pass_allowed_skip_known_fail_fail_and_summary(self):
@@ -1603,7 +1605,8 @@ class SuiteTests(unittest.TestCase):
         self.assertEqual(ids[:len(original)], original)
         additions = ids[len(original):]
         self.assertIn('acc-accounts', additions)
-        self.assertEqual(len([i for i in additions if i.startswith('acc-dos-')]), 20)
+        self.assertEqual(len([c for c in self.suite['cases'] if c.get('dos_game')]), 20)
+        self.assertEqual(len([c for c in self.suite['cases'] if c.get('dos_extenders')]), 1)
         self.assertGreaterEqual(len([i for i in additions if i.startswith('acc-ipx-')]), 6)
         covered = set()
         for c in self.suite['cases']:

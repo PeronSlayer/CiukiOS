@@ -17,7 +17,25 @@
           "general-midi"
         ],
         "mouse": true,
-        "joystick": true
+        "joystick": true,
+        "extender_version": "DOS/4GW Professional 1.95",
+        "extender_evidence": {
+          "archive": "doom19s.zip",
+          "archive_sha256": "cacf0142b31ca1af00796b4a0339e07992ac5f21bc3f81e7532fe1b5e1b486e6",
+          "files": [
+            {
+              "path": "DOOM.EXE",
+              "size": 709905,
+              "sha256": "b8020523561a5ad9706e009a52d61c578f37faafd85ac471962308406292ce27",
+              "identifiers": [
+                {
+                  "offset": 137438,
+                  "text": "DOS/4GW Professional Protected Mode Run-time\u0000\u0000Copyright (c) Rational Systems, Inc. 1990-1993\u0000\u0000Nov 23 1993 20:36:03\u0000\u00001.95"
+                }
+              ]
+            }
+          ]
+        }
       },
       "audio": "both",
       "enter": [
@@ -208,12 +226,41 @@
           "mode13h",
           "vesa"
         ],
-        "extender": "native",
+        "extender": "djgpp",
         "music": [
           "cd-audio"
         ],
         "mouse": true,
-        "joystick": true
+        "joystick": true,
+        "extender_version": "go32stub 2.00T / CWSDPMI V0.90+ (r1)",
+        "extender_evidence": {
+          "archive": "quake106.zip",
+          "archive_sha256": "ec6c9d34b1ae0252ac0066045b6611a7919c2a0d78a3a66d9387a8f597553239",
+          "files": [
+            {
+              "path": "QUAKE.EXE",
+              "size": 404480,
+              "sha256": "7cdb244122cc607cc6f162524bfcac60f6d11d8ca2ff07473d6cd962311161fb",
+              "identifiers": [
+                {
+                  "offset": 512,
+                  "text": "go32stub, v 2.00T"
+                }
+              ]
+            },
+            {
+              "path": "CWSDPMI.EXE",
+              "size": 25920,
+              "sha256": "0a890815df6cbdc052915a856c16944cedec825267e7b6e453c351a0cdc695f2",
+              "identifiers": [
+                {
+                  "offset": 24855,
+                  "text": "V0.90+ (r1)"
+                }
+              ]
+            }
+          ]
+        }
       },
       "audio": "digital",
       "enter": [
@@ -389,7 +436,20 @@
           "opl"
         ],
         "mouse": true,
-        "joystick": true
+        "joystick": true,
+        "extender_version": "none (real-mode DOS)",
+        "extender_evidence": {
+          "archive": "1wolf14.zip",
+          "archive_sha256": "cb2a2ef7ecef14152c65ff93cc3b84fbd3e8eb0c5c1de41a6fc8cdef559451a8",
+          "files": [
+            {
+              "path": "WOLF3D.EXE",
+              "size": 109959,
+              "sha256": "75bd63f1db75be77a9dfd317144fec2a86d2a409dd3b6847a251a2565b646280",
+              "identifiers": []
+            }
+          ]
+        }
       },
       "audio": "both",
       "enter": [
@@ -546,7 +606,25 @@
           "opl"
         ],
         "mouse": true,
-        "joystick": true
+        "joystick": true,
+        "extender_version": "DOS/4GW Professional 1.97",
+        "extender_evidence": {
+          "archive": "1rott13.zip",
+          "archive_sha256": "eea67a85845d52fa0ee7272e3ae24b79769ed1e8bdff7b1360904078bc51ad1e",
+          "files": [
+            {
+              "path": "ROTT.EXE",
+              "size": 1076849,
+              "sha256": "2deedf54c45178792483114c017223407e3044abcc0863526aa477654a78569a",
+              "identifiers": [
+                {
+                  "offset": 141790,
+                  "text": "DOS/4GW Professional Protected Mode Run-time\u0000\u0000Copyright (c) Rational Systems, Inc. 1990-1994\u0000\u0000May 19 1994 14:44:26\u0000\u00001.97"
+                }
+              ]
+            }
+          ]
+        }
       },
       "audio": "both",
       "enter": [
@@ -765,7 +843,20 @@
           "opl"
         ],
         "mouse": false,
-        "joystick": true
+        "joystick": true,
+        "extender_version": "none (real-mode DOS)",
+        "extender_evidence": {
+          "archive": "4keen.zip",
+          "archive_sha256": "f7c63feb8bbec817646d95aa26313df1654c01eda8f7ccc5cfd0c0bc0b5e305e",
+          "files": [
+            {
+              "path": "KEEN4E.EXE",
+              "size": 105108,
+              "sha256": "bdbb46746e02c0dddcba9b24fa464c26cc7e3514a3b3931267c8c17b9fb9c405",
+              "identifiers": []
+            }
+          ]
+        }
       },
       "audio": "opl",
       "enter": [
@@ -903,7 +994,25 @@
           "general-midi"
         ],
         "mouse": true,
-        "joystick": true
+        "joystick": true,
+        "extender_version": "DOS/4GW Professional 1.97",
+        "extender_evidence": {
+          "archive": "3dduke13.zip",
+          "archive_sha256": "c67efd179022bc6d9bde54f404c707cbcbdc15423c20be72e277bc2bdddf3d0e",
+          "files": [
+            {
+              "path": "DUKE3D.EXE",
+              "size": 1178963,
+              "sha256": "6e6f5159f21e795302221622df8be89325ede968c099126d5421dbec589ab3be",
+              "identifiers": [
+                {
+                  "offset": 202286,
+                  "text": "DOS/4GW Professional Protected Mode Run-time\u0000\u0000Copyright (c) Rational Systems, Inc. 1990-1994\u0000\u0000May 19 1994 14:44:26\u0000\u00001.97"
+                }
+              ]
+            }
+          ]
+        }
       },
       "audio": "both",
       "enter": [
@@ -1111,7 +1220,25 @@
           "general-midi"
         ],
         "mouse": true,
-        "joystick": true
+        "joystick": true,
+        "extender_version": "DOS/4GW Professional 1.97",
+        "extender_evidence": {
+          "archive": "htic_v12.zip",
+          "archive_sha256": "5ffbb47e4a5750fef144c312973ee5782266b4a63474b77478103b6c1aaed39d",
+          "files": [
+            {
+              "path": "HERETIC.EXE",
+              "size": 728031,
+              "sha256": "9e8a99cf4bfcb7319a1b7360d938946700e76c3f7df3c6b1faf78614cf565fde",
+              "identifiers": [
+                {
+                  "offset": 141790,
+                  "text": "DOS/4GW Professional Protected Mode Run-time\u0000\u0000Copyright (c) Rational Systems, Inc. 1990-1994\u0000\u0000May 19 1994 14:44:26\u0000\u00001.97"
+                }
+              ]
+            }
+          ]
+        }
       },
       "audio": "both",
       "enter": [
@@ -1317,7 +1444,25 @@
           "general-midi"
         ],
         "mouse": true,
-        "joystick": true
+        "joystick": true,
+        "extender_version": "DOS/4GW Professional 1.97",
+        "extender_evidence": {
+          "archive": "hexndemo.zip",
+          "archive_sha256": "469ee3a254959d2fca624aec7391292fbd1ac3ebd9074b65f05cbc74de3c4572",
+          "files": [
+            {
+              "path": "HEXEN.EXE",
+              "size": 875885,
+              "sha256": "9a29f526d7e307ccb4157e9672c0542fd90c4393304bda354392fada7830de8a",
+              "identifiers": [
+                {
+                  "offset": 141790,
+                  "text": "DOS/4GW Professional Protected Mode Run-time\u0000\u0000Copyright (c) Rational Systems, Inc. 1990-1994\u0000\u0000May 19 1994 14:44:26\u0000\u00001.97"
+                }
+              ]
+            }
+          ]
+        }
       },
       "audio": "both",
       "enter": [
@@ -1477,7 +1622,25 @@
           "general-midi"
         ],
         "mouse": true,
-        "joystick": true
+        "joystick": true,
+        "extender_version": "DOS/4GW Professional 1.97",
+        "extender_evidence": {
+          "archive": "desc14sw.zip",
+          "archive_sha256": "64741386ad88d7a60a9529383affb4d2415e11d907ea6dbab8a8a66e1c20b745",
+          "files": [
+            {
+              "path": "DCNTSHR.EXE",
+              "size": 1053605,
+              "sha256": "e0d19438c3cff4449ff0a4bfd5636553281c4239accf194063e35619d8736262",
+              "identifiers": [
+                {
+                  "offset": 202286,
+                  "text": "DOS/4GW Professional Protected Mode Run-time\u0000\u0000Copyright (c) Rational Systems, Inc. 1990-1994\u0000\u0000May 19 1994 14:44:26\u0000\u00001.97"
+                }
+              ]
+            }
+          ]
+        }
       },
       "audio": "both",
       "enter": [
@@ -1676,7 +1839,25 @@
           "general-midi"
         ],
         "mouse": true,
-        "joystick": true
+        "joystick": true,
+        "extender_version": "DOS/4GW Professional 1.97",
+        "extender_evidence": {
+          "archive": "d2demo10.zip",
+          "archive_sha256": "a7c31eae6dfd22e1f6a4c0b9fb2dfb2e25197831bc43c3e9d65734c7fa446c4d",
+          "files": [
+            {
+              "path": "D2DEMO.EXE",
+              "size": 1297237,
+              "sha256": "d5e495dccc0317317cbc7f722575a08c991f81c499171d37b9657387c064128f",
+              "identifiers": [
+                {
+                  "offset": 202286,
+                  "text": "DOS/4GW Professional Protected Mode Run-time\u0000\u0000Copyright (c) Rational Systems, Inc. 1990-1994\u0000\u0000May 19 1994 14:44:26\u0000\u00001.97"
+                }
+              ]
+            }
+          ]
+        }
       },
       "audio": "both",
       "enter": [
@@ -1855,7 +2036,25 @@
           "general-midi"
         ],
         "mouse": true,
-        "joystick": true
+        "joystick": true,
+        "extender_version": "DOS/4GW Professional 1.97",
+        "extender_evidence": {
+          "archive": "3dsw12.zip",
+          "archive_sha256": "6e41b3769d0373fc160c2113469c6f8bc2932dc1a77b69c81c1bd9644a189a8f",
+          "files": [
+            {
+              "path": "SW.EXE",
+              "size": 2324603,
+              "sha256": "af6adf3ea580622007d852f9f346faf55059f318d00d5d3f3bea55e821c9c50f",
+              "identifiers": [
+                {
+                  "offset": 141790,
+                  "text": "DOS/4GW Professional Protected Mode Run-time\u0000\u0000Copyright (c) Rational Systems, Inc. 1990-1994\u0000\u0000May 19 1994 14:44:26\u0000\u00001.97"
+                }
+              ]
+            }
+          ]
+        }
       },
       "audio": "both",
       "enter": [
@@ -2044,12 +2243,30 @@
         "video": [
           "mode13h"
         ],
-        "extender": "none",
+        "extender": "dos4gw",
         "music": [
           "opl"
         ],
         "mouse": false,
-        "joystick": true
+        "joystick": true,
+        "extender_version": "DOS/4GW Professional 1.97",
+        "extender_evidence": {
+          "archive": "1wacky.zip",
+          "archive_sha256": "3c3c35bb696194b420c5156ac9641819213f01812801f5c1683817c8bb70f4a3",
+          "files": [
+            {
+              "path": "WW.EXE",
+              "size": 650437,
+              "sha256": "376260464dd60c1ac8ac1f88bb66f0e27b73458b855899e305518ea117a678bb",
+              "identifiers": [
+                {
+                  "offset": 141790,
+                  "text": "DOS/4GW Professional Protected Mode Run-time\u0000\u0000Copyright (c) Rational Systems, Inc. 1990-1994\u0000\u0000May 19 1994 14:44:26\u0000\u00001.97"
+                }
+              ]
+            }
+          ]
+        }
       },
       "audio": "both",
       "enter": [
@@ -2279,7 +2496,20 @@
           "opl"
         ],
         "mouse": false,
-        "joystick": true
+        "joystick": true,
+        "extender_version": "none (real-mode DOS)",
+        "extender_evidence": {
+          "archive": "1cosmo.zip",
+          "archive_sha256": "45e30c651e2676b818187d466a1135701b0b26145c7ad2f40775ed2d43acec4c",
+          "files": [
+            {
+              "path": "COSMO1.EXE",
+              "size": 62081,
+              "sha256": "9babfd342683bffea1cc272805f3beda54c2b1f2620c167688b6ac8bf38f6047",
+              "identifiers": []
+            }
+          ]
+        }
       },
       "audio": "opl",
       "enter": [
@@ -2407,7 +2637,20 @@
           "opl"
         ],
         "mouse": false,
-        "joystick": true
+        "joystick": true,
+        "extender_version": "none (real-mode DOS)",
+        "extender_evidence": {
+          "archive": "4duke.zip",
+          "archive_sha256": "c94479ace93a8923615ddebea96bcd18242a3a31f54cdcbc84e02ca0ab685829",
+          "files": [
+            {
+              "path": "NUKEM2.EXE",
+              "size": 58852,
+              "sha256": "e31bfb7f1cf0cb9df0bd89bdeb3e9b3efd6541fe847f32366a403ed739596f1c",
+              "identifiers": []
+            }
+          ]
+        }
       },
       "audio": "both",
       "enter": [
@@ -2573,7 +2816,25 @@
           "opl"
         ],
         "mouse": true,
-        "joystick": true
+        "joystick": true,
+        "extender_version": "DOS/4GW Professional 1.97",
+        "extender_evidence": {
+          "archive": "1rap12.zip",
+          "archive_sha256": "7d6b062dcdc76d9ea02d8d71af14e5043223581d792f6ead4eb1316fd0351552",
+          "files": [
+            {
+              "path": "RAP.EXE",
+              "size": 474343,
+              "sha256": "a0af546f7f348d529d0da1774755b4bb6c3826c4fc1a893ac7683f001b8431f5",
+              "identifiers": [
+                {
+                  "offset": 141790,
+                  "text": "DOS/4GW Professional Protected Mode Run-time\u0000\u0000Copyright (c) Rational Systems, Inc. 1990-1994\u0000\u0000May 19 1994 14:44:26\u0000\u00001.97"
+                }
+              ]
+            }
+          ]
+        }
       },
       "audio": "both",
       "enter": [
@@ -2773,7 +3034,20 @@
           "opl"
         ],
         "mouse": false,
-        "joystick": true
+        "joystick": true,
+        "extender_version": "none (real-mode DOS)",
+        "extender_evidence": {
+          "archive": "1hp11.zip",
+          "archive_sha256": "83352f33279c05f8e6137c285e2432d0500cb07623a9d3875a17829ec7a342a4",
+          "files": [
+            {
+              "path": "HOCUS.EXE",
+              "size": 179360,
+              "sha256": "d7386519ab78674d7598140d979dc58e43025cf073fd782668d38f242d79fdbe",
+              "identifiers": []
+            }
+          ]
+        }
       },
       "audio": "both",
       "enter": [
@@ -2938,7 +3212,20 @@
           "opl"
         ],
         "mouse": false,
-        "joystick": true
+        "joystick": true,
+        "extender_version": "none (real-mode DOS)",
+        "extender_evidence": {
+          "archive": "1bio11.zip",
+          "archive_sha256": "3c5e4e5774b13f2d233b9b532cd34b5708b8fcec14b27824b75d16563298b719",
+          "files": [
+            {
+              "path": "BMENACE1.EXE",
+              "size": 89166,
+              "sha256": "c47d1114263b8cf3f27b776c8a858b4f89dc59d1a2cccfdddffc194277adc008",
+              "identifiers": []
+            }
+          ]
+        }
       },
       "audio": "opl",
       "enter": [
@@ -3109,7 +3396,20 @@
           "opl"
         ],
         "mouse": true,
-        "joystick": true
+        "joystick": true,
+        "extender_version": "none (real-mode DOS)",
+        "extender_evidence": {
+          "archive": "1bs30.zip",
+          "archive_sha256": "9a7e39037689cb84054bd3ddca290ab3644e327f951eb08e7ad79500e9c0dfb3",
+          "files": [
+            {
+              "path": "BS_AOG.EXE",
+              "size": 138340,
+              "sha256": "ce2ea135dae9bbbdb75a8e8cd827f1adb8e79c4b65611e569e2b4485713afcfd",
+              "identifiers": []
+            }
+          ]
+        }
       },
       "audio": "both",
       "enter": [
@@ -3321,7 +3621,31 @@
           "digital"
         ],
         "mouse": true,
-        "joystick": true
+        "joystick": true,
+        "extender_version": "DOS/4GW Professional 1.97",
+        "extender_evidence": {
+          "archive": "3dtv12.zip",
+          "archive_sha256": "ff55a2a54be15f73899cc591310a226ded1f652c1a73ceeaeeb72e9881346ca4",
+          "files": [
+            {
+              "path": "TV.EXE",
+              "size": 29238,
+              "sha256": "154fce0f8cba88111eb82de6303d43155e9e8682aa47c8e332e1ffd9e968ee71",
+              "identifiers": []
+            },
+            {
+              "path": "GAME.EXE",
+              "size": 620459,
+              "sha256": "28c4b7bc5e3f9fd64a0c9390fa62259e480ffc7bfc3d47496cb11188d2105cad",
+              "identifiers": [
+                {
+                  "offset": 141790,
+                  "text": "DOS/4GW Professional Protected Mode Run-time\u0000\u0000Copyright (c) Rational Systems, Inc. 1990-1994\u0000\u0000May 19 1994 14:44:26\u0000\u00001.97"
+                }
+              ]
+            }
+          ]
+        }
       },
       "audio": "digital",
       "enter": [
@@ -3685,12 +4009,52 @@
         "video": [
           "modex"
         ],
-        "extender": "native",
+        "extender": "borland-rtm",
         "music": [
           "digital"
         ],
         "mouse": false,
-        "joystick": true
+        "joystick": true,
+        "extender_version": "Borland RTM loader 1.1",
+        "extender_evidence": {
+          "archive": "jazz.zip",
+          "archive_sha256": "ed025415c0bc5ebc3a41e7a070551bdfdfb0b65b5314241152d8bd31f87c22da",
+          "files": [
+            {
+              "path": "JAZZ.EXE",
+              "size": 227328,
+              "sha256": "b4468a872bcd9e57769276fa53e63b6b7356879e78e8fa87fffbbd365e688a70",
+              "identifiers": [
+                {
+                  "offset": 2980,
+                  "text": "rtm.000"
+                }
+              ]
+            },
+            {
+              "path": "RTM.000",
+              "size": 108846,
+              "sha256": "bf42b4a18cdc579314fa31aee5beb99e339c6023b2367f143360fede9283b421",
+              "identifiers": [
+                {
+                  "offset": 1686,
+                  "text": "RTM loader version 1.1"
+                }
+              ]
+            },
+            {
+              "path": "DPMI.000",
+              "size": 65376,
+              "sha256": "d6dddcdbcc7a14f6dfb8a363e2205af2ff06aba69c29f3e2f2aeb2ed66d48eb5",
+              "identifiers": [
+                {
+                  "offset": 14220,
+                  "text": "Borland DPMI (286) version $"
+                }
+              ]
+            }
+          ]
+        }
       },
       "audio": "digital",
       "enter": [

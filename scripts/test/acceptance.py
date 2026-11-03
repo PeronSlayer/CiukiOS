@@ -66,13 +66,15 @@ import resources as res  # noqa: E402
 from evidence import EvidenceError, EvidenceNotRun  # noqa: E402
 import iso_fixtures  # noqa: E402
 import dos_games  # noqa: E402
+import dos_output  # noqa: E402
+import dos_extender_matrix  # noqa: E402
 import acceptance_selftest  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 KIND = 'acceptance'
 CASE_KEYS = {'id', 'kind', 'probe', 'profile', 'timeout', 'expected', 'item', 'items', 'title', 'gate', 'devices',
              'media', 'resets', 'forbid', 'steps', 'assertions', 'figures', 'disk', 'pending', 'note',
-             'browser_download', '_browser_ports', 'blocking', '_run_id', '_prune_keep', 'dos_game', 'dos_install', 'guests', '_lan', 'lan_fixture', 'winsock_probe', 'selftest'}
+             'browser_download', '_browser_ports', 'blocking', '_run_id', '_prune_keep', 'dos_game', 'dos_install', 'guests', '_lan', 'lan_fixture', 'winsock_probe', 'selftest', 'dos_extenders'}
 STEP_KEYS = {'name', 'check', 'wait', 'fail', 'since', 'timeout', 'wait_event', 'settle', 'actions',
              'screen_settle', 'screen', 'required', 'on_fail', 'known_failure', 'requires', 'unless', 'fallback',
              'arm', 'note', 'wizard'}
@@ -464,6 +466,9 @@ def validate_case(case, root=ROOT):
     refuse(isinstance(devices, dict) and set(devices) <= {'optical', 'network'}, 'devices: optical, network')
     refuse(devices.get('optical') in (None, 'empty'), 'devices.optical is "empty" (media come from steps)')
     refuse(devices.get('network') in NICS, 'devices.network: ' + ', '.join(n for n in NICS if n))
+    if 'dos_extenders' in case:
+        refuse({k:v for k,v in case.items() if k not in ('_run_id','_prune_keep')} == dos_extender_matrix.cases()[0],
+               'DOS extenders require the complete pinned probe recipe')
     if 'dos_install' in case:
         try:
             spec = case['dos_install']
@@ -966,6 +971,7 @@ class Session:
         self.restart_from = 0; self.firmware_reset = None
         self.done = not self.steps; self.failed = None; self.observations = []; self.launched = None
         self.screens = []
+        self.audio_capture = None; self.audio_waveform = None; self.output_clock_origin = None
 
     # -- run.py hooks --
     def precheck(self):
@@ -1127,6 +1133,8 @@ class Session:
             start = self._window_start(step)
             self.ctx = ctx = {'deadline': now + step.get('timeout', DEFAULT_TIMEOUT), 'wait_index': 0, 'wait_from': start,
                               'fail_from': start, 'scan': {}, 'queue': [], 'due': now, 'fallback': False}
+            if step['name'] == 'play' and self.case.get('dos_game') and self.audio_capture:
+                self.audio_capture.arm()
             self._record(started=self._rel(now), first_line=start)
             if step.get('arm') == 'reset':
                 self.reset_armed = True; self.reset_base = self.resets
@@ -1181,6 +1189,9 @@ class Session:
             self.phase = 'screen'
             return True
         if phase == 'screen':
+            if step['name'] == 'play' and self.case.get('dos_game') and self.audio_capture:
+                title, _ = dos_games.title_for(self.case['dos_game']['title'], self.root)
+                self.audio_waveform = self.audio_capture.finish(continuous=title['music']!='cd-audio')
             if step.get('screen'):
                 self._check_screen(step, qmp)
             status = 'fail' if ctx.get('fallback') and step.get('fallback', {}).get('counts_as', 'fail') == 'fail' else 'pass'
@@ -1652,6 +1663,27 @@ class Session:
             note(row['check'], row['status'], row['required'], 'known_failure' in row)
         if disk is not None:
             note(disk['check'], disk['status'], disk['required'], False)
+        if self.case.get('dos_game'):
+            title, _ = dos_games.title_for(self.case['dos_game']['title'], self.root)
+            start, end = self.window('play', False), self.window('play', True)
+            play=next((s for s in self.state if s['name']=='play'),{})
+            timed=self.launched is not None and self.output_clock_origin is not None and type(play.get('finished')) in (int,float)
+            end_time=play['finished']+self.launched-self.output_clock_origin if timed else None
+            output = dos_output.assess(self.parser.lines[start:end] if start is not None and end is not None else [],
+                                       int(self.vars.get('game_vm', 0)), int(self.vars.get('game_gen', 0)), title['audio'], end_time=end_time)
+            if end_time is None:
+                output['failures'].append('missing gameplay timing'); output['status']='fail'
+            output['waveform'] = self.audio_waveform or {'status': 'fail', 'failures': ['no gameplay sink capture']}
+            if output['waveform']['status'] != 'pass': output['status'] = 'fail'
+            evaluation['dos_output'] = output
+            note('delivered-audio', output['status'], True, False)
+            if title['coverage_targets']['extender'] != 'none':
+                first, last = self.window('vm', False), self.window('returned', True)
+                client = dos_extender_matrix.client_evidence(
+                    self.parser.lines[first:last] if first is not None and last is not None else [],
+                    int(self.vars.get('game_vm',0)), int(self.vars.get('game_gen',0)))
+                evaluation['dos_dpmi'] = client
+                note('dpmi-host', client['status'], True, False)
         if 'selftest' in self.case:
             note('selftest', selftest['status'] if selftest else 'fail', True, False)
         failing = sorted(c for c, r in checks.items() if r['status'] == 'fail')
@@ -1938,7 +1970,7 @@ def item_rows(row):
     return [(item, label, acc.get('title') or row.get('title') or '')]
 
 
-def verdict(rows):
+def verdict(rows, *, require_dos=False):
     """BLOCKED (a blocking failure), INCOMPLETE (a case not run that is not
     pending), ACCEPTED otherwise."""
     blocking, missing = [], []
@@ -1949,6 +1981,7 @@ def verdict(rows):
             blocking.append(row['case'])
         elif label == 'NOT_RUN' and not str((row.get('evidence') or {}).get('reason') or row.get('reason') or '').startswith('pending'):
             missing.append(row['case'])
+    if require_dos: missing += dos_extender_matrix.coverage(rows)
     return ('BLOCKED' if blocking else 'INCOMPLETE' if missing or not rows else 'ACCEPTED'), blocking, missing
 
 
@@ -1961,7 +1994,7 @@ def write_summary(suite, rows, out, image=None):
     lines.append('CiukiOS acceptance %s  -  %s' % (suite, time.strftime('%Y-%m-%d %H:%M:%S %Z')))
     lines.append('image %s  build %s%s' % (image.get('sha256', 'unknown'), manifest.get('revision', 'unknown'),
                                           ' (dirty)' if manifest.get('dirty') is True else ''))
-    state, blocking, missing = verdict(rows)
+    state, blocking, missing = verdict(rows, require_dos=suite=='acc-t23')
     counts = {}
     for row in rows:
         counts[outcome_label(row)] = counts.get(outcome_label(row), 0) + 1

@@ -6,6 +6,7 @@
  * dosvm_audio_test.inc, whose device helpers it uses. */
 #include <ciuki/audio.h>
 #include <ciuki/audio_vm.h>
+#include "../../src/kernel/audio/dosproof.h"
 #include <ciuki/opl3.h>
 #include <time.h>
 
@@ -36,6 +37,7 @@ static void vq_mix_cursor(void)
 {
     audio_mix(vq_out, AUDIO_QUANTUM);
     audio_vm_published(); /* this fake transport accepts the complete period */
+    audio_vm_delivered(vq_out, AUDIO_QUANTUM);
     for (unsigned k = 0; k < AUDIO_QUANTUM; k++) if (vq_n < VQ_CAP) {
         vq_cap[vq_n][0] = vq_out[k].left; vq_cap[vq_n][1] = vq_out[k].right; vq_n++;
     }
