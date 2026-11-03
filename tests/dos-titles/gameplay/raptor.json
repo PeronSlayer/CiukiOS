@@ -78,37 +78,33 @@
     {
       "wait": 4
     },
-    "left",
+    "ret",
     {
-      "wait": 2
+      "wait": 25
+    },
+    "up",
+    {
+      "wait": 3
     },
     "ret",
     {
-      "wait": 20
+      "wait": 10
     },
-    "esc",
+    "up",
     {
-      "wait": 4
+      "wait": 3
+    },
+    "up",
+    {
+      "wait": 3
     },
     "ret",
     {
       "wait": 8
     },
-    "up",
-    {
-      "wait": 2
-    },
-    "up",
-    {
-      "wait": 2
-    },
     "ret",
     {
-      "wait": 6
-    },
-    "left",
-    {
-      "wait": 2
+      "wait": 8
     },
     "ret",
     {
@@ -116,10 +112,10 @@
     }
   ],
   "region": [
+    608,
     0,
     32,
-    640,
-    336
+    400
   ],
-  "verified": false
+  "verified": true
 }

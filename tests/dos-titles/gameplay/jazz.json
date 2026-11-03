@@ -48,24 +48,72 @@
     {
       "wait": 6
     },
-    "esc",
+    "down",
     {
-      "wait": 6
+      "wait": 1
     },
-    "y",
+    "down",
     {
-      "wait": 6
+      "wait": 1
+    },
+    "down",
+    {
+      "wait": 1
+    },
+    "down",
+    {
+      "wait": 1
+    },
+    "down",
+    {
+      "wait": 1
+    },
+    "down",
+    {
+      "wait": 1
+    },
+    "down",
+    {
+      "wait": 1
     },
     "ret",
     {
-      "wait": 6
+      "wait": 10
+    },
+    "down",
+    {
+      "wait": 1
+    },
+    "down",
+    {
+      "wait": 1
+    },
+    "down",
+    {
+      "wait": 1
+    },
+    "down",
+    {
+      "wait": 1
+    },
+    "down",
+    {
+      "wait": 1
+    },
+    "ret",
+    {
+      "wait": 15
+    },
+    "esc",
+    {
+      "wait": 10
     }
   ],
   "region": [
     0,
-    32,
-    640,
-    336
+    362,
+    400,
+    36
   ],
-  "verified": false
+  "verified": true
 }

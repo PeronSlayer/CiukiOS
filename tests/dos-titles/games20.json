@@ -2053,10 +2053,69 @@
       },
       "audio": "both",
       "enter": [
+        {
+          "wait": 30
+        },
+        "ret",
+        {
+          "wait": 6
+        },
+        "ret",
+        {
+          "wait": 6
+        },
+        "ret",
+        {
+          "wait": 8
+        },
         "esc",
+        {
+          "wait": 5
+        },
         "ret",
+        {
+          "wait": 6
+        },
         "ret",
-        "ret"
+        {
+          "wait": 6
+        },
+        "ret",
+        {
+          "wait": 6
+        },
+        "ret",
+        {
+          "wait": 6
+        },
+        "ret",
+        {
+          "wait": 6
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 40
+        },
+        "ret",
+        {
+          "wait": 20
+        }
       ],
       "play": [
         "up",
@@ -2064,12 +2123,99 @@
       ],
       "quit": [
         "esc",
-        "up",
+        {
+          "wait": 5
+        },
+        "down",
+        {
+          "wait": 2
+        },
         "ret",
-        "y"
+        {
+          "wait": 10
+        },
+        "y",
+        {
+          "wait": 10
+        },
+        "esc",
+        {
+          "wait": 5
+        },
+        "y",
+        {
+          "wait": 10
+        },
+        "down",
+        {
+          "wait": 2
+        },
+        "down",
+        {
+          "wait": 2
+        },
+        "down",
+        {
+          "wait": 2
+        },
+        "down",
+        {
+          "wait": 2
+        },
+        "down",
+        {
+          "wait": 2
+        },
+        "down",
+        {
+          "wait": 2
+        },
+        "down",
+        {
+          "wait": 2
+        },
+        "down",
+        {
+          "wait": 2
+        },
+        "ret",
+        {
+          "wait": 20
+        },
+        "esc",
+        {
+          "wait": 8
+        },
+        "esc",
+        {
+          "wait": 8
+        }
       ],
       "lan": null,
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "efc553658fedbf725e31eb17768f24ce3c52512b1103a3cf6fe74d41d4130c43",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-11-03T21:19:55Z",
+        "run_id": "421d7668",
+        "steps_identity": "9be7c06c76d3be752431a1cb9c98728d0807fca99b134e3a606f4bce0fbc0c61",
+        "captures": {
+          "checkpoint.log": "3e97ffc502432702fb077acfeeee2a87e71566883ab4fd42b36610cd1c39b185",
+          "checkpoint.png": "43532b4d047841b66a663a38978827caccbac81f5d312941f1013bc13c4520be",
+          "checkpoint.ppm": "347bea74d40fc34dbd18ba4bb01f1bc73da7599d2e6f6afe236b09f8cdc7ff9d"
+        },
+        "single": {
+          "region": [
+            32,
+            8,
+            384,
+            88
+          ],
+          "sha256": "a0eb371a1142182f0653218aa2d2ca068db6a0b6802e14c110358167c226bff5"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/wacky-installed",
         "files": [
@@ -2431,10 +2577,71 @@
       },
       "audio": "both",
       "enter": [
-        "esc",
+        {
+          "wait": 25
+        },
         "ret",
+        {
+          "wait": 5
+        },
         "ret",
-        "ret"
+        {
+          "wait": 5
+        },
+        "ret",
+        {
+          "wait": 5
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 6
+        },
+        "a",
+        "c",
+        "e",
+        "ret",
+        {
+          "wait": 3
+        },
+        "a",
+        "c",
+        "e",
+        "ret",
+        {
+          "wait": 8
+        },
+        "right",
+        {
+          "wait": 3
+        },
+        "left",
+        {
+          "wait": 3
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "right",
+        {
+          "wait": 3
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "down",
+        {
+          "wait": 3
+        },
+        "ret",
+        {
+          "wait": 40
+        }
       ],
       "play": [
         "up",
@@ -2442,12 +2649,67 @@
       ],
       "quit": [
         "esc",
-        "up",
+        {
+          "wait": 4
+        },
         "ret",
-        "y"
+        {
+          "wait": 25
+        },
+        "up",
+        {
+          "wait": 3
+        },
+        "ret",
+        {
+          "wait": 10
+        },
+        "up",
+        {
+          "wait": 3
+        },
+        "up",
+        {
+          "wait": 3
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        }
       ],
       "lan": null,
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "efc553658fedbf725e31eb17768f24ce3c52512b1103a3cf6fe74d41d4130c43",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-11-03T21:09:35Z",
+        "run_id": "c2ad301f",
+        "steps_identity": "5008fdb97b3e60b93ccfe0fd583d56bcdbcaf08452b33a614c393b453617e4f5",
+        "captures": {
+          "checkpoint.log": "8a295371f5fd75809b6075304d39a8079557fd75a3e4b8233b10943c961dffe8",
+          "checkpoint.png": "891ebf8d6349526dfc8afc97f5b9090623def3ec7a09d65ff58b920fc07dd055",
+          "checkpoint.ppm": "318650546a6a651cc8edf9428897bfe4459ebf044685724b0c9ad42fe11135ca"
+        },
+        "single": {
+          "region": [
+            608,
+            0,
+            32,
+            400
+          ],
+          "sha256": "bd548f0128d4ccbf7e14b99a1276e79235aa4677f28f824dc12e445332535a5e"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/raptor-installed",
         "files": [
@@ -3432,9 +3694,41 @@
       },
       "audio": "digital",
       "enter": [
+        {
+          "wait": 25
+        },
+        "up",
+        {
+          "wait": 3
+        },
         "ret",
+        {
+          "wait": 20
+        },
+        "esc",
+        {
+          "wait": 10
+        },
         "ret",
-        "ret"
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 90
+        },
+        "ret",
+        {
+          "wait": 20
+        }
       ],
       "play": [
         "up",
@@ -3442,11 +3736,95 @@
       ],
       "quit": [
         "esc",
-        "q",
-        "y"
+        {
+          "wait": 6
+        },
+        "down",
+        {
+          "wait": 1
+        },
+        "down",
+        {
+          "wait": 1
+        },
+        "down",
+        {
+          "wait": 1
+        },
+        "down",
+        {
+          "wait": 1
+        },
+        "down",
+        {
+          "wait": 1
+        },
+        "down",
+        {
+          "wait": 1
+        },
+        "down",
+        {
+          "wait": 1
+        },
+        "ret",
+        {
+          "wait": 10
+        },
+        "down",
+        {
+          "wait": 1
+        },
+        "down",
+        {
+          "wait": 1
+        },
+        "down",
+        {
+          "wait": 1
+        },
+        "down",
+        {
+          "wait": 1
+        },
+        "down",
+        {
+          "wait": 1
+        },
+        "ret",
+        {
+          "wait": 15
+        },
+        "esc",
+        {
+          "wait": 10
+        }
       ],
       "lan": null,
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "efc553658fedbf725e31eb17768f24ce3c52512b1103a3cf6fe74d41d4130c43",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-11-03T21:57:09Z",
+        "run_id": "9465dd83",
+        "steps_identity": "f9fa1b9c90b8f4a12f0120202192969f76c06eacf5be60bc295e6a6caab85cff",
+        "captures": {
+          "checkpoint.log": "473d74251a29fd12517e9936ee06848b46001c421778a642d5bcb19ba5724af1",
+          "checkpoint.png": "8b22579a5c0c456f0aace5ad959377d005d03c68e413ce7810d14d9d23dfbd35",
+          "checkpoint.ppm": "adca000f68c0a743537b3a1403fad131f701199d534cc87eb5830121bd8b1b72"
+        },
+        "single": {
+          "region": [
+            0,
+            362,
+            400,
+            36
+          ],
+          "sha256": "5b09adb5016e05ba541a0624c933b811eff31fa90a19ad63d8aec7a86890cca7"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/jazz-installed",
         "files": [
