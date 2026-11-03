@@ -68,11 +68,19 @@ static void wake_word(void *p, volatile DWORD *at) {
   (void)p;
   syscall(SYS_futex, at, 129, 0x7fffffff, 0, 0, 0);
 }
+/* fx-exitq3: nonzero models ExitProcess's exit thread after the kernel
+ * terminated the other threads (w32_exit_takeover). */
+int host_process_exiting;
+static int process_exit(void *p) {
+  (void)p;
+  return host_process_exiting;
+}
 static const struct w32_services services = {.alloc = allocate,
                                              .free = release,
                                              .thread_id = tid,
                                              .wait_word = wait_word,
-                                             .wake_word = wake_word};
+                                             .wake_word = wake_word,
+                                             .process_exit = process_exit};
 const struct w32_services *w32_get_services(void) { return &services; }
 const struct dd_backend dd_native_backend = {0};
 void dd_native_start(void) {}

@@ -213,7 +213,8 @@ replaced during image staging; another same-named builtin is refused.
 defines attach on load and detach on unloading or process exit. CiukiOS
 builtins remain resident after `FreeLibrary`; `ExitProcess` calls
 `CiukiProcessExit` (fx-exitproc: loader lock, the other threads terminated,
-then `CiukiProcessDetach` and the production loader's shutdown). The fixture
+then `CiukiProcessDetach`: the production loader's process detach, which
+since fx-exitq3 sends the notifications and leaves the images mapped). The fixture
 therefore balances its loads, then exits normally so detach actually runs.
 The host dry-run observes the attach/detach calls; the guest controller
 waits for a clean process exit before publishing its result. Guest evidence

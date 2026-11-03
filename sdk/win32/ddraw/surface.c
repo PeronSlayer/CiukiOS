@@ -214,9 +214,18 @@ void dd_surface_destroy(struct dd_surface *s) {
     struct dd_private *p = s->private_data;
     s->private_data = p->next;
     if (p->flags & DDSPD_IUNKNOWNPOINTER) {
+      /* fx-exitq3: in ExitProcess's DLL_PROCESS_DETACH the object belongs
+       * to the application and may be owned by a thread ExitProcess
+       * terminated; Release would run application code from DllMain. The
+       * process ends, so the reference is dropped (Wine 10.0
+       * dlls/ddraw/main.c DllMain releases no object when lpReserved is
+       * non-NULL; Microsoft, DllMain: no cleanup when the process
+       * terminates). FreeLibrary and IDirectDrawSurface::Release still
+       * release it. */
       DD *obj = p->data;
       DWORD(API * release)(DD *) = (void *)obj->vt[2];
-      release(obj);
+      if (!w32_exit_takeover())
+        release(obj);
     } else
       dd_free(p->data);
     dd_free(p);

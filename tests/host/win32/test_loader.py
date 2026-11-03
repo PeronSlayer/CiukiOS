@@ -93,7 +93,7 @@ class LoaderTests(unittest.TestCase):
                 self.assertNotIn('[win32] load image newer-subsystem-version',out)
 
     def test_runtime_models(self):
-        for mode in ('heap','critical','strings','seh','loader','relocations','resources','stubs','heap-exceptions'):
+        for mode in ('heap','critical','strings','seh','loader','relocations','resources','stubs','heap-exceptions','process-exit'):
             with self.subTest(mode=mode): self.assertIn('PASS ',self.command(self.units,mode,self.images))
         self.assertIn('PASS cyclic-imports-forwarders',self.command(self.units,'graphs',self.graphs))
 
@@ -122,7 +122,7 @@ class LoaderTests(unittest.TestCase):
 
     def test_real_i386_runtime_models(self):
         if not self.i386_available: self.skipTest(self.i386_reason)
-        for mode in ('heap','critical','strings','seh','loader','relocations','resources','ciuki-stub'):
+        for mode in ('heap','critical','strings','seh','loader','relocations','resources','ciuki-stub','process-exit'):
             with self.subTest(mode=mode): self.assertIn('PASS ',self.command(self.i386_units,mode,self.images))
         self.assertIn('PASS cyclic-imports-forwarders',self.command(self.i386_units,'graphs',self.graphs))
 

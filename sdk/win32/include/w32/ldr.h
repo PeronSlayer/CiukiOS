@@ -100,6 +100,8 @@ void w32_ldr_init(struct w32_loader *, const struct w32_services *, struct w32_p
 int w32_ldr_load(struct w32_loader *, const char *, ULONG, struct w32_module **);
 int w32_ldr_free(struct w32_loader *, struct w32_module *);
 void w32_ldr_shutdown(struct w32_loader *);
+/* fx-exitq3: ExitProcess's DLL_PROCESS_DETACH only; images stay mapped. */
+void w32_ldr_process_detach(struct w32_loader *);
 struct w32_module *w32_ldr_module(struct w32_loader *, const char *);
 void *w32_ldr_proc(struct w32_loader *, struct w32_module *, const char *, ULONG, ULONG);
 int w32_ldr_thread_attach(struct w32_loader *, struct w32_teb *);

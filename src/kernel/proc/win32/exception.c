@@ -28,9 +28,13 @@ void w32_deliver(struct proc_thread *t, struct trap_frame *tf, const struct ciuk
         crash(t, tf, exc->code);
     uint32_t sp = tf->user_esp >= sizeof(struct w32_frame) ?
         (tf->user_esp - sizeof(struct w32_frame)) & ~15u : 0;
-    /* Stack probing may need several guard transitions for a large frame. */
+    /* Stack probing may need several guard transitions for a large frame.
+     * fx-exitq3: a frame that starts inside the guard page needs it too; the
+     * old test (sp <= guard) sent every such delivery to the emergency stack,
+     * where the next nested exception was fatal. Windows grows the stack for
+     * the exception frame (the guard page is committed and moved down). */
     while (!ua_range(p->memory, sp, sizeof(struct w32_frame), PROT_READ | PROT_WRITE) &&
-           t->stack_guard && sp >= t->stack_base + 2 * PAGE_SIZE && sp <= t->stack_guard &&
+           t->stack_guard && sp >= t->stack_base + 2 * PAGE_SIZE && sp < t->stack_guard + PAGE_SIZE &&
            tf->user_esp <= t->stack_base + t->stack_bytes) {
         bool retry;
         if (w32_guard_fault(t, t->stack_guard, &retry) || !retry) break;

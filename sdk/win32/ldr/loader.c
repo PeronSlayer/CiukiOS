@@ -643,6 +643,44 @@ static void collect(struct w32_loader *l, int shutdown) {
     l->transaction_depth--;
     l->collecting = 0;
 }
+/* fx-exitq3: the process detach of ExitProcess (ntdll CiukiProcessDetach),
+ * as Windows LdrShutdownProcess and Wine 10.0 dlls/ntdll/loader.c
+ * LdrShutdownProcess/process_detach do it: every DllMain(DLL_PROCESS_DETACH,
+ * lpReserved non-NULL) in reverse initialization order and nothing else.
+ *  - No image is unmapped. The exit thread keeps running after the detach,
+ *    and its SEH chain still points into the EXE (the CRT's
+ *    _except_handler3 frame of mainCRTStartup), so a fault after an unmapped
+ *    detach recursed through a handler that no longer existed (Quake III,
+ *    acc-quake3 beta-img16). The kernel releases the views with the address
+ *    space (w32_terminate), as NtTerminateProcess does.
+ *  - No per-thread record is touched. ExitProcess terminated the other
+ *    threads without DLL_THREAD_DETACH (Microsoft, ExitProcess remarks) and
+ *    the kernel released their TEBs; the old teardown wrote
+ *    ThreadLocalStoragePointer in a terminated worker's freed TEB.
+ *  - terminating and collecting stay set: no DLL_PROCESS_ATTACH (Wine keeps
+ *    process_detaching TRUE) and no FreeLibrary unmap until the process ends.
+ * A nested ExitProcess from a DllMain continues with the modules not yet
+ * detached; each module is detached once. */
+void w32_ldr_process_detach(struct w32_loader *l) {
+    if (RtlEnterCriticalSection(&l->lock))
+        return;
+    l->terminating = 1;
+    l->collecting = 1;
+    l->transaction_depth++;
+    for (;;) {
+        struct w32_module *latest = 0;
+        for (struct w32_module *m = l->modules; m; m = m->next)
+            if (m->state == M_READY &&
+                (!latest || m->initialization_order > latest->initialization_order))
+                latest = m;
+        if (!latest)
+            break;
+        latest->state = M_BOUND;
+        notify(l, latest, 0);
+    }
+    l->transaction_depth--;
+    RtlLeaveCriticalSection(&l->lock);
+}
 int w32_ldr_load(struct w32_loader *l, const char *name, ULONG flags, struct w32_module **out) {
     if (out)
         *out = 0;
@@ -779,10 +817,27 @@ int w32_ldr_free(struct w32_loader *l, struct w32_module *m) {
 int w32_ldr_thread_attach(struct w32_loader *l, struct w32_teb *teb) {
     if (!teb || RtlEnterCriticalSection(&l->lock))
         return 0;
-    for (struct w32_ldr_thread *n = l->threads; n; n = n->next)
-        if (n->teb == teb) {
-            RtlLeaveCriticalSection(&l->lock);
-            return 1;
+    /* fx-exitq3: a thread that ended without DLL_THREAD_DETACH
+     * (TerminateThread, or ExitProcess's W32_S_EXIT_THREADS) leaves its
+     * record behind, and the kernel may give its released TEB address to a
+     * new thread. A fresh TEB has no TLS array yet, so a record whose TEB no
+     * longer points at its array belongs to a dead thread: drop it (its TLS
+     * blocks are the loader's, never used again) and attach the new thread
+     * fully, with its TLS and DLL_THREAD_ATTACH. Before, the new thread was
+     * taken for an attached one and ran with no TLS array at all. */
+    for (struct w32_ldr_thread **link = &l->threads; *link; link = &(*link)->next)
+        if ((*link)->teb == teb) {
+            struct w32_ldr_thread *n = *link;
+            if (teb->ThreadLocalStoragePointer == n->tls) {
+                RtlLeaveCriticalSection(&l->lock);
+                return 1;
+            }
+            *link = n->next;
+            for (ULONG i = 0; i < W32_MAX_TLS; i++)
+                if (n->tls[i])
+                    l->services->free(l->services->opaque, n->tls[i], n->sizes[i]);
+            l->services->free(l->services->opaque, n, sizeof(*n));
+            break;
         }
     struct w32_ldr_thread *t = l->services->alloc(l->services->opaque, sizeof(*t));
     if (!t) {
@@ -842,6 +897,10 @@ void w32_ldr_thread_detach(struct w32_loader *l, struct w32_teb *teb) {
     }
     RtlLeaveCriticalSection(&l->lock);
 }
+/* Full teardown of a loader (host fixtures): detach, unmap every module and
+ * drop the thread records. A process exit uses w32_ldr_process_detach. Only
+ * the caller's TEB is written: another record may belong to a thread that
+ * ended without DLL_THREAD_DETACH and whose TEB is gone (fx-exitq3). */
 void w32_ldr_shutdown(struct w32_loader *l) {
     if (RtlEnterCriticalSection(&l->lock))
         return;
@@ -851,7 +910,8 @@ void w32_ldr_shutdown(struct w32_loader *l) {
     while (l->threads) {
         struct w32_ldr_thread *t = l->threads;
         l->threads = t->next;
-        t->teb->ThreadLocalStoragePointer = 0;
+        if (t->teb == NtCurrentTeb())
+            t->teb->ThreadLocalStoragePointer = 0;
         l->services->free(l->services->opaque, t, sizeof(*t));
     }
     RtlLeaveCriticalSection(&l->lock);

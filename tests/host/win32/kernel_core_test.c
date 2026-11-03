@@ -559,6 +559,14 @@ static void test_spawn_exceptions(void)
     exc.code=W32_EXCEPTION_STACK;w32_context_restore(&tf,&ctx);
     w32_deliver(t,&tf,&exc,&ctx);CHECK(t->w32_delivery->emergency);CHECK(w32_continue(t,&tf,&ctx));exc.code=W32_EXCEPTION_ILLEGAL;
     uint32_t guard=t->stack_guard;bool retry;CHECK(!w32_guard_fault(t,guard,&retry)&&retry&&t->stack_guard==guard-4096);
+    /* fx-exitq3: an exception taken 64 bytes above the guard page: the frame
+     * starts inside the guard page, which is committed (the stack grows), not
+     * replaced by the emergency stack (Quake III's exit, acc-quake3). */
+    w32_context_restore(&tf,&ctx);tf.vector=6;guard=t->stack_guard;tf.user_esp=guard+4096+64;
+    w32_deliver(t,&tf,&exc,&ctx);
+    CHECK(t->w32_delivery&&!t->w32_delivery->emergency&&tf.user_esp>=guard&&tf.user_esp<guard+4096);
+    CHECK(t->stack_guard==guard-4096&&t->stack_limit==guard);
+    CHECK(w32_continue(t,&tf,&ctx)&&!t->w32_delivery);
     struct ciuki_w32_identity id={.header={1,sizeof(id),W32_IDENTITY,0}};uint32_t va=t->teb+256;CHECK(!ua_write(p->memory,va,&id,sizeof(id)));
     tf=(struct trap_frame){.eax=96,.ebx=va,.ecx=sizeof(id)};CHECK(!w32_syscall(&tf));CHECK(!ua_read(p->memory,&id,va,sizeof(id))&&id.build==2222&&!p->memory->pins);
     tf=(struct trap_frame){.eax=CIUKI_SYS_BRK};CHECK(proc_syscall(&tf)==-EPERM);

@@ -538,6 +538,38 @@ static void operations(void) {
   clean(d);
   puts("PASS modes clippers private data client storage bltfast");
 }
+/* fx-exitq3: an application object stored with DDSPD_IUNKNOWNPOINTER is
+ * application code. ExitProcess's DLL_PROCESS_DETACH (lpReserved non-NULL,
+ * the other threads terminated) drops the reference without calling its
+ * Release, as Wine's ddraw releases no object then; FreeLibrary-time
+ * teardown and FreePrivateData still release it. */
+extern int host_process_exiting;
+static unsigned app_refs, app_releases;
+static DWORD API app_add(DD *o) { (void)o; return ++app_refs; }
+static DWORD API app_release(DD *o) { (void)o; app_releases++; return --app_refs; }
+static const void *const app_vt[] = {0, (const void *)app_add, (const void *)app_release};
+static void exit_private(void) {
+  DD app = {.vt = app_vt};
+  DDGUID key = {7, 8, 9, {1}};
+  for (int exiting = 1; exiting >= 0; exiting--) {
+    DD *d = device();
+    DD *s = surface(d, 8, 8, 32, DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY);
+    assert(METHOD(s, 40, DDRESULT (*)(DD *, const DDGUID *, void *, DWORD, DWORD))(
+               s, &key, &app, sizeof(DD *), DDSPD_IUNKNOWNPOINTER) == 0 &&
+           app_refs == 1);
+    app_releases = 0;
+    RELEASE(d); /* the surface outlives its device until the detach */
+    host_process_exiting = exiting;
+    w32_ddraw_process_exit();
+    host_process_exiting = 0;
+    assert(app_releases == (exiting ? 0u : 1u));
+    app_refs = 0;
+    w32_gdi_process_exit();
+    host_canaries();
+    assert(host_allocations == 0 && host_bytes == 0 && w32_ddraw_surface_bytes() == 0);
+  }
+  puts("PASS process-exit detach makes no call into an application IUnknown");
+}
 static void shims(void) {
   host_shim_mask((1u << 3) | (1u << 1));
   DD *d = device();
@@ -812,6 +844,8 @@ int main(int argc, char **argv) {
     windowed();
   else if (!strcmp(argv[1], "operations"))
     operations();
+  else if (!strcmp(argv[1], "exit-private"))
+    exit_private();
   else if (!strcmp(argv[1], "shims"))
     shims();
   else if (!strcmp(argv[1], "frames")) {

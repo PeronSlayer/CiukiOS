@@ -310,7 +310,10 @@ void *W32API RtlImageDirectoryEntryToData(void *base, BOOLEAN image, uint16_t in
 
 int W32API CiukiThreadAttach(void){return loader&&w32_ldr_thread_attach(loader,NtCurrentTeb());}
 void W32API CiukiThreadDetach(void){if(loader)w32_ldr_thread_detach(loader,NtCurrentTeb());}
-void W32API CiukiProcessDetach(void){if(loader)w32_ldr_shutdown(loader);}
+/* fx-exitq3: LdrShutdownProcess. Only the DLL_PROCESS_DETACH notifications:
+ * the images stay mapped and no other thread's record is touched until the
+ * kernel ends the process (loader.c w32_ldr_process_detach). */
+void W32API CiukiProcessDetach(void){if(loader)w32_ldr_process_detach(loader);}
 /* fx-exitproc: ExitProcess in the Windows order (Microsoft, ExitProcess
  * remarks; Wine 10.0 RtlExitUserProcess: loader lock, NtTerminateProcess(0),
  * LdrShutdownProcess; ReactOS kernel32 ExitProcess: PEB lock,
