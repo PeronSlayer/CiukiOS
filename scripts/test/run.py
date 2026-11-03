@@ -2117,7 +2117,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
         if '_dos_gameplay' in case:
             import dos_gameplay
             accept_session=dos_gameplay.Session(case,run_id,directory,root,read_ppm=read_ppm,
-                                                observe_screen=observe_normal_boot_screen,host=host,image=image)
+                                                observe_screen=observe_normal_boot_screen,host=host,image=image,cancel_event=cancel_event)
         elif '_dos_calibrate' in case:
             # fx-calibrate-tool: the acceptance boot, then the explorer's own
             # nonfatal per-step settles, captures and the installed-tree copy.
@@ -2695,7 +2695,8 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
             if case.get('dos_game') or '_dos_gameplay' in case:
                 # Gameplay staging (option A, 2026-10-30): G20RUN.BAT copied the pinned
                 # tree from D: to C:; the desktop C: journal must hold it byte for byte.
-                spec=case.get('dos_game') or {'title':case['_dos_gameplay']['title'],'role':'single'}
+                spec=case.get('dos_game') or {'title':case['_dos_gameplay']['title'],
+                                             'role':case['_dos_gameplay']['steps'].get('role','single')}
                 try:
                     if not result['cleanup']['clean']:raise EvidenceError('QEMU must stop before the C: tree check')
                     if not overlay.is_file():raise EvidenceError('no overlay for the C: tree check')

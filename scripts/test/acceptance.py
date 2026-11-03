@@ -976,8 +976,6 @@ class Session:
             for step in self.steps:
                 if step['name'] == 'gameplay':
                     step['screen'] = {'desktop': False, **title['calibration'][role]}
-                if step['name'] == 'enter-game' and role != 'single':
-                    step['actions'] = [{'keys': title['lan'][role + '_input'], 'pause': 1}]
         pending = self.case.get('pending')
         if pending:
             missing = [p for p in pending.get('requires', []) if not (self.root / p).exists()]
