@@ -32,6 +32,21 @@ static void sanitise_cases(void)
     assert(ciuki_test_sanitise_url(NULL,out,sizeof(out))==0 && !out[0]);
     char tiny[4];assert(ciuki_test_sanitise_url("abcdef",tiny,sizeof(tiny))==3 && !strcmp(tiny,"abc"));
 }
+static void refusal_inputs(void)
+{
+    const char *paths[]={"clock","entropy","expired","future","page","clock/","clock now=1"};
+    for(unsigned i=0;i<sizeof(paths)/sizeof(*paths);i++){
+        char request[100];snprintf(request,sizeof(request),"f6:browser run=12345678 url=https://fixture.test/%s",paths[i]);
+        uint32_t days=740000,seconds=100;
+        enum ciuki_tls_error error=ciuki_test_inputs(request,strlen(request),&days,&seconds);
+        assert(error==(i==0?CIUKI_TLS_CLOCK:i==1?CIUKI_TLS_NOT_READY:CIUKI_TLS_OK));
+        assert(days==(i==2?747652:i==3?739981:740000));
+        assert(seconds==(i==2?0:i==3?86399:100));
+        request[1]='5';days=740000;seconds=100;
+        assert(ciuki_test_inputs(request,strlen(request),&days,&seconds)==CIUKI_TLS_OK);
+        assert(days==740000 && seconds==100);
+    }
+}
 static void format_cases(void)
 {
     char line[241];
@@ -92,7 +107,7 @@ static void outcome_cases(void)
 }
 int main(void)
 {
-    gate_cases();sanitise_cases();format_cases();outcome_cases();
+    gate_cases();sanitise_cases();format_cases();outcome_cases();refusal_inputs();
     puts("PASS browser test profile: gate, sanitiser, report format, page outcome history");
     return 0;
 }

@@ -17,6 +17,10 @@ bool ciuki_host_clock_rtc(void) __attribute__((weak));
 #include <sys/utsname.h>
 #endif
 int getentropy(void *,size_t);
+/* Optional browser test controller. It can force refusal or change only the
+ * verifier's time, after the ordinary qualified-clock gate. Normal boots have
+ * no armed controller. Host TLS unit harnesses need not link the frontend. */
+enum ciuki_tls_error ciuki_test_tls_inputs(uint32_t *,uint32_t *) __attribute__((weak));
 struct cert_proxy { const br_x509_class *vtable;struct ciuki_tls *owner; };
 struct ciuki_tls {
     br_ssl_client_context client;
@@ -86,6 +90,10 @@ struct ciuki_tls *ciuki_tls_create(const char *host,const br_x509_trust_anchor *
     uint32_t days,seconds;struct in_addr numeric;
     *error=CIUKI_TLS_CLOCK;
     if(!ciuki_tls_clock(&days,&seconds))return NULL;
+    if(ciuki_test_tls_inputs){
+        *error=ciuki_test_tls_inputs(&days,&seconds);
+        if(*error!=CIUKI_TLS_OK)return NULL;
+    }
     *error=CIUKI_TLS_HOST;if(inet_pton(AF_INET,host,&numeric)==1)return NULL;
     /* A fresh kernel seed is mandatory for each connection, before reset can
      * generate ClientHello. Never wait on the browser thread or let BearSSL's

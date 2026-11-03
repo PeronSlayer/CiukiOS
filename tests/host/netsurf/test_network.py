@@ -161,7 +161,7 @@ class NetworkTests(unittest.TestCase):
         libraries=["-Wl,--start-group",*[str(p) for p in sorted((BASE / "prefix/lib").glob("*.a")) if p.name!="libnsfb.a"],"-Wl,--end-group",
                    "-Wl,--whole-archive","-lnsfb","-Wl,--no-whole-archive","-lm","-pthread"]
         subprocess.run([*cls.flags,*cls.port_flags,str(HERE / "browser_network_test.c"),*map(str,objects),*cls.stack,
-            "-L"+str(BASE / "prefix/lib"),*libraries,*cls.wraps,"-Wl,--wrap=main,--wrap=nsfb_event,--wrap=clock_gettime,--wrap=pthread_cond_wait,--wrap=ciuki_tls_create,--wrap=getentropy","-o",str(OUT / "browser")],check=True)
+            "-L"+str(BASE / "prefix/lib"),*libraries,*cls.wraps,"-Wl,--wrap=main,--wrap=nsfb_event,--wrap=clock_gettime,--wrap=pthread_cond_wait,--wrap=ciuki_tls_create,--wrap=getentropy,--wrap=ciuki_download_begin","-o",str(OUT / "browser")],check=True)
 
     @classmethod
     def compile_stack(cls):
@@ -172,7 +172,8 @@ class NetworkTests(unittest.TestCase):
         # The host file list of tests/host/lwip/run.py (f2-100 added control.c
         # and the settings/bridge units the stack links against).
         files=[source / "src" / name for name in build["SOURCES"]]+[port / name for name in ("sys_arch.c","stack.c","sockets.c","syscalls.c","control.c")]
-        files += [ROOT / "src/kernel/net" / name for name in ("bridge.c","packet_pool.c","config.c")]+[ROOT / "src/kernel/lib/fmt.c"]
+        files += [ROOT / "src/kernel/net" / name for name in ("bridge.c","packet_pool.c","config.c","ipx_config.c","ipx.c","ipx_runtime.c")]+[ROOT / "src/kernel/lib/fmt.c"]
+        files += [ROOT / "tests/host/lwip/ipx_port_fixture.c",ROOT / "tests/host/security/subject_fixture.c"]
         files += [HERE / "stack_fixture.c",ROOT / "tests/host/lwip/channel_fixture.c"]
         objects=[]
         for i,path in enumerate(files):
@@ -301,15 +302,15 @@ class NetworkTests(unittest.TestCase):
         for mode in ("stale-retry","post-no-replay","tls-stale-retry","tls-post-no-replay"):
             with self.subTest(mode=mode):self.engine(mode)
 
-    def browser(self,path,mode="browser",scheme="http",host="fixture.example",error=None,expected=None,port=None,inspect=None,test_mode=False,extra_env=None):
+    def browser(self,path,mode="browser",scheme="http",host="fixture.example",error=None,expected=None,port=None,inspect=None,test_mode=False,extra_env=None,cert="valid",test_request=None):
         with tempfile.TemporaryDirectory(dir=OUT) as folder:
             capture=Path(folder) / "page.xrgb"
             log=Path(folder) / "NETSURF.LOG"
             url=f"{scheme}://{host}:{port or (8443 if scheme=='https' else 8080)}{path}"
-            env=dict(SAN,CIUKI_FIXTURE_MODE=mode,CIUKI_FIXTURE_CERT=str(self.folder / "valid.der"),CIUKI_FIXTURE_KEY=str(self.folder / "valid-key.der"),**(extra_env or {}))
+            env=dict(SAN,CIUKI_FIXTURE_MODE=mode,CIUKI_FIXTURE_CERT=str(self.folder / (cert+".der")),CIUKI_FIXTURE_KEY=str(self.folder / (cert+"-key.der")),**(extra_env or {}))
             # f6-18 test profile: --test=browser plus the kernel test request
             # (probe call 5 on CiukiOS; this environment variable on the host).
-            if test_mode:env["CIUKI_TEST_REQUEST"]="f6:browser run=0123abcd url="+url;self.assertLessEqual(len(env["CIUKI_TEST_REQUEST"]),64)
+            if test_mode:env["CIUKI_TEST_REQUEST"]=test_request or "f6:browser run=0123abcd url="+url;self.assertLessEqual(len(env["CIUKI_TEST_REQUEST"]),64)
             result=subprocess.run([str(OUT / "browser"),"-w","640","-h","480",
                 "--ciuki-resources="+str(BASE / "stage/system/netsurf"),"--ciuki-profile="+folder,"--ciuki-log="+str(log),
                 *(["--test=browser"] if test_mode else []),"--ciuki-capture="+str(capture),url],capture_output=True,text=True,timeout=25,env=env)
@@ -574,6 +575,49 @@ class NetworkTests(unittest.TestCase):
             ("/page",{"scheme":"https","mode":"browser-entropy-reload","expected":"fixture_entropy_reload=1"})]
         for path,options in cases:
             with self.subTest(path=path,options=options):self.browser(path,**options)
+
+    def test_candidate_certificate_refusal_matrix(self):
+        """Real native fetcher/core, DER verifier, HTTP peer and download store.
+
+        A refusal must never send an HTTP request, start a download, or offer
+        a certificate override control on its rendered error page.
+        """
+        def refusal(result):
+            self.assertIn("fixture_requests=0 ",result.stdout)
+            self.assertIn("fixture_download_attempts=0",result.stdout)
+            page=result.stdout.split("fixture_page_begin\n",1)[1].split("\nfixture_page_end",1)[0]
+            self.assertNotIn("<h1>Ciuki</h1>",page)
+            from html.parser import HTMLParser
+            class Controls(HTMLParser):
+                names=[]
+                def handle_starttag(self,tag,attrs):
+                    if tag in ('input','button'):self.names.append(dict(attrs).get('name',''))
+            parser=Controls();parser.names=[];parser.feed(page)
+            self.assertTrue(set(parser.names)<={'back','retry','cancel','siteurl','reason'},parser.names)
+            lines=self.fetch_records(result)
+            self.assertFalse(any(' stage=request ' in line for line in lines),lines)
+            # net.c emits a terminal done record on cleanup too; it is a
+            # successful fetch only when it has a successful response code.
+            for line in lines:
+                if ' stage=done ' in line:
+                    self.assertIn(' code=0 ',line);self.assertIn(' bytes=0 ',line)
+        cases=[('wrong',{},'TLS certificate'),('expired',{},'TLS certificate'),
+               ('future',{},'TLS certificate'),('valid',{'mode':'browser-untrusted'},'TLS certificate'),
+               ('valid',{'mode':'fallback-clock'},'qualified RTC'),
+               ('valid',{'mode':'browser-entropy'},'Secure connections are not ready yet.'),
+               ('intermediate',{'mode':'malformed-chain'},'TLS certificate')]
+        (self.folder / 'intermediate-chain.der').write_bytes(b'\x30\x03\x02\x01')
+        for cert,options,error in cases:
+            with self.subTest(cert=cert,options=options):
+                self.browser('/page',scheme='https',cert=cert,error=error,inspect=refusal,**options)
+        # The exact candidate inputs are armed only by the test profile. They
+        # pass through ciuki_tls_create and the ordinary fetch-error page.
+        for path,error in [('clock','qualified RTC'),('entropy','Secure connections are not ready yet.'),
+                           ('expired','TLS certificate'),('future','TLS certificate')]:
+            request='f6:browser run=0123abcd url=https://fixture.test/'+path
+            with self.subTest(injected=path):
+                self.browser('/page',scheme='https',test_mode=True,test_request=request,error=error,inspect=refusal)
+        self.browser('/page',scheme='https',expected='<h1>Ciuki</h1>')
 
     def test_failure_and_readiness_pages_state_the_network(self):
         """f6-22: the T23 had a running e100 with link and no DHCP lease; the

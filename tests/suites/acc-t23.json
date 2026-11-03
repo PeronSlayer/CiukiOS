@@ -84,13 +84,28 @@
     {
      "name": "b1-win32-run",
      "check": "boot",
-     "actions": [{"keys": "meta_l+r"}],
-     "screen_settle": {"changed": true, "stable": 1.5, "timeout": 30}
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 1.5,
+      "timeout": 30
+     }
     },
     {
      "name": "b1-win32-command",
      "check": "boot",
-     "actions": [{"text": "C:\\WINDOWS\\CDPLAYER.EXE"}, {"keys": "ret"}]
+     "actions": [
+      {
+       "text": "C:\\WINDOWS\\CDPLAYER.EXE"
+      },
+      {
+       "keys": "ret"
+      }
+     ]
     },
     {
      "name": "b1-win32-start",
@@ -103,7 +118,11 @@
      "check": "boot",
      "timeout": 60,
      "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=<<boot_win32>> window=\\d+ titled=1 internal=0 app=\\S+$",
-     "actions": [{"keys": "alt+f4"}]
+     "actions": [
+      {
+       "keys": "alt+f4"
+      }
+     ]
     },
     {
      "name": "b1-win32-closed",
@@ -459,7 +478,9 @@
    },
    "timeout": 5400,
    "title": "Quake III Arena demo: VISE install, files and shortcuts; game from the Start menu to its first frame and quit; no CiukiOS-blocked gaps (TCG user work reported)",
-   "forbid": ["^\\[user \\d+\\] \\[desktop\\] notify icon=error "],
+   "forbid": [
+    "^\\[user \\d+\\] \\[desktop\\] notify icon=error "
+   ],
    "steps": [
     {
      "template": "boot",
@@ -30561,6 +30582,982 @@
     }
    ],
    "note": "fx-acc-selftest: initial host ceiling within existing suite budget; derive TCG timing from this run BEGIN/END and SUMMARY records (docs/validation/acc-selftest.md)"
+  },
+  {
+   "id": "acc-https-trusted",
+   "probe": "browser",
+   "profile": "qemu-t23",
+   "selector": "f6:browser run={run_id} url=https://fixture.test/page",
+   "device_exceptions": {
+    "network": "i82559er"
+   },
+   "timeout": 300,
+   "expected": {
+    "terminal": "END",
+    "predicates": [
+     {
+      "where": {
+       "event": "DATA",
+       "case": "write-gate"
+      },
+      "fields": {
+       "observed": {
+        "eq": 0
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "network"
+      },
+      "fields": {
+       "address": "10.0.2.15",
+       "dhcp_error": {
+        "eq": 0
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "resolver"
+      },
+      "fields": {
+       "names": "fixture.test,untrusted.test",
+       "address": "10.0.2.100",
+       "armed": {
+        "eq": 0
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "entropy"
+      },
+      "fields": {
+       "waited": {
+        "eq": 1
+       },
+       "ready": {
+        "eq": 1
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "fixture"
+      },
+      "fields": {
+       "path": "/Programs/netsurf",
+       "now": {
+        "eq": 0
+       },
+       "pid": {
+        "ge": 2
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "ledger"
+      },
+      "fields": {
+       "objects_equal": {
+        "eq": 1
+       },
+       "processes_equal": {
+        "eq": 1
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "page"
+      },
+      "fields": {
+       "status": {
+        "eq": 200
+       },
+       "tls": "ok",
+       "bytes": {
+        "ge": 100
+       },
+       "url": "https://fixture.test/page"
+      },
+      "exact_count": 1
+     }
+    ]
+   },
+   "note": "fx-beta-wan: real native fetcher; peer transmission observations are required. Date/readiness inputs are test-profile only; physical provenance is qualified by the live operator gate.",
+   "item": 5,
+   "title": "Native HTTPS trusted (no insecure bypass)",
+   "browser_certificate": "trusted"
+  },
+  {
+   "id": "acc-https-wrong-host",
+   "probe": "browser",
+   "profile": "qemu-t23",
+   "selector": "f6:browser run={run_id} url=https://untrusted.test/page",
+   "device_exceptions": {
+    "network": "i82559er"
+   },
+   "timeout": 300,
+   "expected": {
+    "terminal": "END",
+    "predicates": [
+     {
+      "where": {
+       "event": "DATA",
+       "case": "write-gate"
+      },
+      "fields": {
+       "observed": {
+        "eq": 0
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "network"
+      },
+      "fields": {
+       "address": "10.0.2.15",
+       "dhcp_error": {
+        "eq": 0
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "resolver"
+      },
+      "fields": {
+       "names": "fixture.test,untrusted.test",
+       "address": "10.0.2.100",
+       "armed": {
+        "eq": 0
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "entropy"
+      },
+      "fields": {
+       "waited": {
+        "eq": 1
+       },
+       "ready": {
+        "eq": 1
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "fixture"
+      },
+      "fields": {
+       "path": "/Programs/netsurf",
+       "now": {
+        "eq": 0
+       },
+       "pid": {
+        "ge": 2
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "ledger"
+      },
+      "fields": {
+       "objects_equal": {
+        "eq": 1
+       },
+       "processes_equal": {
+        "eq": 1
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "page"
+      },
+      "fields": {
+       "status": {
+        "eq": 0
+       },
+       "tls": "host",
+       "bytes": {
+        "eq": 0
+       },
+       "url": "about:query/fetcherror"
+      },
+      "exact_count": 1
+     }
+    ]
+   },
+   "note": "fx-beta-wan: real native fetcher; peer transmission observations are required. Date/readiness inputs are test-profile only; physical provenance is qualified by the live operator gate.",
+   "item": 5,
+   "title": "Native HTTPS wrong-host (no insecure bypass)",
+   "browser_certificate": "wrong-host"
+  },
+  {
+   "id": "acc-https-untrusted",
+   "probe": "browser",
+   "profile": "qemu-t23",
+   "selector": "f6:browser run={run_id} url=https://untrusted.test/page",
+   "device_exceptions": {
+    "network": "i82559er"
+   },
+   "timeout": 300,
+   "expected": {
+    "terminal": "END",
+    "predicates": [
+     {
+      "where": {
+       "event": "DATA",
+       "case": "write-gate"
+      },
+      "fields": {
+       "observed": {
+        "eq": 0
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "network"
+      },
+      "fields": {
+       "address": "10.0.2.15",
+       "dhcp_error": {
+        "eq": 0
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "resolver"
+      },
+      "fields": {
+       "names": "fixture.test,untrusted.test",
+       "address": "10.0.2.100",
+       "armed": {
+        "eq": 0
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "entropy"
+      },
+      "fields": {
+       "waited": {
+        "eq": 1
+       },
+       "ready": {
+        "eq": 1
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "fixture"
+      },
+      "fields": {
+       "path": "/Programs/netsurf",
+       "now": {
+        "eq": 0
+       },
+       "pid": {
+        "ge": 2
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "ledger"
+      },
+      "fields": {
+       "objects_equal": {
+        "eq": 1
+       },
+       "processes_equal": {
+        "eq": 1
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "page"
+      },
+      "fields": {
+       "status": {
+        "eq": 0
+       },
+       "tls": "cert",
+       "bytes": {
+        "eq": 0
+       },
+       "url": "about:query/fetcherror"
+      },
+      "exact_count": 1
+     }
+    ]
+   },
+   "note": "fx-beta-wan: real native fetcher; peer transmission observations are required. Date/readiness inputs are test-profile only; physical provenance is qualified by the live operator gate.",
+   "item": 5,
+   "title": "Native HTTPS untrusted (no insecure bypass)",
+   "browser_certificate": "untrusted"
+  },
+  {
+   "id": "acc-https-expired",
+   "probe": "browser",
+   "profile": "qemu-t23",
+   "selector": "f6:browser run={run_id} url=https://fixture.test/expired",
+   "device_exceptions": {
+    "network": "i82559er"
+   },
+   "timeout": 300,
+   "expected": {
+    "terminal": "END",
+    "predicates": [
+     {
+      "where": {
+       "event": "DATA",
+       "case": "write-gate"
+      },
+      "fields": {
+       "observed": {
+        "eq": 0
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "network"
+      },
+      "fields": {
+       "address": "10.0.2.15",
+       "dhcp_error": {
+        "eq": 0
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "resolver"
+      },
+      "fields": {
+       "names": "fixture.test,untrusted.test",
+       "address": "10.0.2.100",
+       "armed": {
+        "eq": 0
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "entropy"
+      },
+      "fields": {
+       "waited": {
+        "eq": 1
+       },
+       "ready": {
+        "eq": 1
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "fixture"
+      },
+      "fields": {
+       "path": "/Programs/netsurf",
+       "now": {
+        "eq": 0
+       },
+       "pid": {
+        "ge": 2
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "ledger"
+      },
+      "fields": {
+       "objects_equal": {
+        "eq": 1
+       },
+       "processes_equal": {
+        "eq": 1
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "page"
+      },
+      "fields": {
+       "status": {
+        "eq": 0
+       },
+       "tls": "date",
+       "bytes": {
+        "eq": 0
+       },
+       "url": "about:query/fetcherror"
+      },
+      "exact_count": 1
+     }
+    ]
+   },
+   "note": "fx-beta-wan: real native fetcher; peer transmission observations are required. Date/readiness inputs are test-profile only; physical provenance is qualified by the live operator gate.",
+   "item": 5,
+   "title": "Native HTTPS expired (no insecure bypass)",
+   "browser_certificate": "expired"
+  },
+  {
+   "id": "acc-https-future",
+   "probe": "browser",
+   "profile": "qemu-t23",
+   "selector": "f6:browser run={run_id} url=https://fixture.test/future",
+   "device_exceptions": {
+    "network": "i82559er"
+   },
+   "timeout": 300,
+   "expected": {
+    "terminal": "END",
+    "predicates": [
+     {
+      "where": {
+       "event": "DATA",
+       "case": "write-gate"
+      },
+      "fields": {
+       "observed": {
+        "eq": 0
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "network"
+      },
+      "fields": {
+       "address": "10.0.2.15",
+       "dhcp_error": {
+        "eq": 0
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "resolver"
+      },
+      "fields": {
+       "names": "fixture.test,untrusted.test",
+       "address": "10.0.2.100",
+       "armed": {
+        "eq": 0
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "entropy"
+      },
+      "fields": {
+       "waited": {
+        "eq": 1
+       },
+       "ready": {
+        "eq": 1
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "fixture"
+      },
+      "fields": {
+       "path": "/Programs/netsurf",
+       "now": {
+        "eq": 0
+       },
+       "pid": {
+        "ge": 2
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "ledger"
+      },
+      "fields": {
+       "objects_equal": {
+        "eq": 1
+       },
+       "processes_equal": {
+        "eq": 1
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "page"
+      },
+      "fields": {
+       "status": {
+        "eq": 0
+       },
+       "tls": "date",
+       "bytes": {
+        "eq": 0
+       },
+       "url": "about:query/fetcherror"
+      },
+      "exact_count": 1
+     }
+    ]
+   },
+   "note": "fx-beta-wan: real native fetcher; peer transmission observations are required. Date/readiness inputs are test-profile only; physical provenance is qualified by the live operator gate.",
+   "item": 5,
+   "title": "Native HTTPS future (no insecure bypass)",
+   "browser_certificate": "future"
+  },
+  {
+   "id": "acc-https-malformed-chain",
+   "probe": "browser",
+   "profile": "qemu-t23",
+   "selector": "f6:browser run={run_id} url=https://fixture.test/page",
+   "device_exceptions": {
+    "network": "i82559er"
+   },
+   "timeout": 300,
+   "expected": {
+    "terminal": "END",
+    "predicates": [
+     {
+      "where": {
+       "event": "DATA",
+       "case": "write-gate"
+      },
+      "fields": {
+       "observed": {
+        "eq": 0
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "network"
+      },
+      "fields": {
+       "address": "10.0.2.15",
+       "dhcp_error": {
+        "eq": 0
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "resolver"
+      },
+      "fields": {
+       "names": "fixture.test,untrusted.test",
+       "address": "10.0.2.100",
+       "armed": {
+        "eq": 0
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "entropy"
+      },
+      "fields": {
+       "waited": {
+        "eq": 1
+       },
+       "ready": {
+        "eq": 1
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "fixture"
+      },
+      "fields": {
+       "path": "/Programs/netsurf",
+       "now": {
+        "eq": 0
+       },
+       "pid": {
+        "ge": 2
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "ledger"
+      },
+      "fields": {
+       "objects_equal": {
+        "eq": 1
+       },
+       "processes_equal": {
+        "eq": 1
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "page"
+      },
+      "fields": {
+       "status": {
+        "eq": 0
+       },
+       "tls": "cert",
+       "bytes": {
+        "eq": 0
+       },
+       "url": "about:query/fetcherror"
+      },
+      "exact_count": 1
+     }
+    ]
+   },
+   "note": "fx-beta-wan: real native fetcher; peer transmission observations are required. Date/readiness inputs are test-profile only; physical provenance is qualified by the live operator gate.",
+   "item": 5,
+   "title": "Native HTTPS malformed-chain (no insecure bypass)",
+   "browser_certificate": "malformed-chain"
+  },
+  {
+   "id": "acc-https-bad-clock",
+   "probe": "browser",
+   "profile": "qemu-t23",
+   "selector": "f6:browser run={run_id} url=https://fixture.test/clock",
+   "device_exceptions": {
+    "network": "i82559er"
+   },
+   "timeout": 300,
+   "expected": {
+    "terminal": "END",
+    "predicates": [
+     {
+      "where": {
+       "event": "DATA",
+       "case": "write-gate"
+      },
+      "fields": {
+       "observed": {
+        "eq": 0
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "network"
+      },
+      "fields": {
+       "address": "10.0.2.15",
+       "dhcp_error": {
+        "eq": 0
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "resolver"
+      },
+      "fields": {
+       "names": "fixture.test,untrusted.test",
+       "address": "10.0.2.100",
+       "armed": {
+        "eq": 0
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "entropy"
+      },
+      "fields": {
+       "waited": {
+        "eq": 1
+       },
+       "ready": {
+        "eq": 1
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "fixture"
+      },
+      "fields": {
+       "path": "/Programs/netsurf",
+       "now": {
+        "eq": 0
+       },
+       "pid": {
+        "ge": 2
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "ledger"
+      },
+      "fields": {
+       "objects_equal": {
+        "eq": 1
+       },
+       "processes_equal": {
+        "eq": 1
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "page"
+      },
+      "fields": {
+       "status": {
+        "eq": 0
+       },
+       "tls": "clock",
+       "bytes": {
+        "eq": 0
+       },
+       "url": "about:query/fetcherror"
+      },
+      "exact_count": 1
+     }
+    ]
+   },
+   "note": "fx-beta-wan: real native fetcher; peer transmission observations are required. Date/readiness inputs are test-profile only; physical provenance is qualified by the live operator gate.",
+   "item": 5,
+   "title": "Native HTTPS bad-clock (no insecure bypass)",
+   "browser_certificate": "bad-clock"
+  },
+  {
+   "id": "acc-https-entropy-unready",
+   "probe": "browser",
+   "profile": "qemu-t23",
+   "selector": "f6:browser run={run_id} url=https://fixture.test/entropy",
+   "device_exceptions": {
+    "network": "i82559er"
+   },
+   "timeout": 300,
+   "expected": {
+    "terminal": "END",
+    "predicates": [
+     {
+      "where": {
+       "event": "DATA",
+       "case": "write-gate"
+      },
+      "fields": {
+       "observed": {
+        "eq": 0
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "network"
+      },
+      "fields": {
+       "address": "10.0.2.15",
+       "dhcp_error": {
+        "eq": 0
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "resolver"
+      },
+      "fields": {
+       "names": "fixture.test,untrusted.test",
+       "address": "10.0.2.100",
+       "armed": {
+        "eq": 0
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "entropy"
+      },
+      "fields": {
+       "waited": {
+        "eq": 1
+       },
+       "ready": {
+        "eq": 1
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "fixture"
+      },
+      "fields": {
+       "path": "/Programs/netsurf",
+       "now": {
+        "eq": 0
+       },
+       "pid": {
+        "ge": 2
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "ledger"
+      },
+      "fields": {
+       "objects_equal": {
+        "eq": 1
+       },
+       "processes_equal": {
+        "eq": 1
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "page"
+      },
+      "fields": {
+       "status": {
+        "eq": 0
+       },
+       "tls": "not_ready",
+       "bytes": {
+        "eq": 0
+       },
+       "url": "about:query/fetcherror"
+      },
+      "exact_count": 1
+     }
+    ]
+   },
+   "note": "fx-beta-wan: real native fetcher; peer transmission observations are required. Date/readiness inputs are test-profile only; physical provenance is qualified by the live operator gate.",
+   "item": 5,
+   "title": "Native HTTPS entropy-unready (no insecure bypass)",
+   "browser_certificate": "entropy-unready"
   }
- ]
+ ],
+ "browser_wan": {
+  "required": true,
+  "sites_env": "CIUKI_WAN_SITES",
+  "evidence_env": "CIUKI_WAN_EVIDENCE",
+  "environments": [
+   "qemu-t23"
+  ]
+ }
 }

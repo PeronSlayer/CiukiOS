@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import sys
 import unittest
+import tempfile
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -35,3 +36,21 @@ class ProbeTests(unittest.TestCase):
                     'http:///missing-host', 'http://example.com/\n', 'https://example.com/' + 'x' * 4096):
             with self.subTest(url=url[:40]), self.assertRaises(ValueError):
                 probe.url_keys(url)
+
+    def test_private_form_navigation_plan(self):
+        plan=[{'url':'https://example.com/form'},{'click':[300,200]},
+              {'text':'Ciuki test'},{'keys':['tab']},{'keys':['ret']},
+              {'wait':1},{'keys':['alt','left']}]
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'actions.json';path.write_text(json.dumps(plan))
+            self.assertEqual(probe.load_actions(path),plan)
+            client=unittest.mock.Mock()
+            args=unittest.mock.Mock(bar_x=430,bar_y=112)
+            with patch.object(probe,'click') as click,patch.object(probe,'tap') as tap,patch.object(probe.time,'sleep'):
+                for step in plan:probe.perform(client,step,args)
+            click.assert_any_call(client,300,200)
+            tap.assert_any_call(client,['alt','left'])
+            for bad in ([{'wait':61}],[{'click':[1024,0]}],[{'keys':['ret,system_reset']}],
+                        [{'url':'file:///x'}],[{'wait':0,'keys':['ret']}],[{'wait':60}]*6):
+                path.write_text(json.dumps(bad))
+                with self.subTest(plan=bad),self.assertRaises(ValueError):probe.load_actions(path)

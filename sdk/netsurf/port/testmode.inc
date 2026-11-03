@@ -58,6 +58,23 @@ static bool ciuki_test_gate(const char *request,size_t length)
     return !memcmp(request+sizeof(prefix)-1+8," url=",5);
 }
 
+/* Exact fixture URLs only. No setting can suppress the real RTC gate,
+ * supply entropy, or accept a certificate the verifier rejects. */
+static enum ciuki_tls_error ciuki_test_inputs(const char *request,size_t length,uint32_t *days,uint32_t *seconds)
+{
+    if(!ciuki_test_gate(request,length))return CIUKI_TLS_OK;
+    const size_t prefix=sizeof("f6:browser run=12345678 url=")-1;
+    const char *url=request+prefix;
+    size_t n=length-prefix;
+#define FIXTURE_PATH(path) (n==sizeof("https://fixture.test/" path)-1 && !memcmp(url,"https://fixture.test/" path,n))
+    if(FIXTURE_PATH("clock"))return CIUKI_TLS_CLOCK;
+    if(FIXTURE_PATH("entropy"))return CIUKI_TLS_NOT_READY;
+    if(FIXTURE_PATH("expired")){*days=719528+28124;*seconds=0;} /* 2047-01-01 */
+    if(FIXTURE_PATH("future")){*days=719528+20453;*seconds=86399;} /* 2025-12-31 */
+#undef FIXTURE_PATH
+    return CIUKI_TLS_OK;
+}
+
 /* Verdict tokens: [a-z_] only (kernel report_token). f6-17's
  * CIUKI_TLS_NOT_READY (getentropy EAGAIN) is "not_ready" (https-not-ready case). */
 static const char *ciuki_test_verdict(int tls_error,const char *error)
@@ -163,6 +180,13 @@ static void ciuki_test_arm(void)
 }
 
 bool ciuki_test_active(void) { return test_active; }
+enum ciuki_tls_error ciuki_test_tls_inputs(uint32_t *days,uint32_t *seconds)
+{
+    if(!test_active)return CIUKI_TLS_OK;
+    char request[CIUKI_TEST_REQUEST_MAX+1];
+    size_t n=ciuki_test_request(request,sizeof(request));
+    return ciuki_test_inputs(request,n,days,seconds);
+}
 const br_x509_trust_anchor *ciuki_test_anchors(size_t *count)
 {
     if(!test_active){*count=0;return NULL;}
