@@ -156,6 +156,10 @@
             "progress-later"
           ],
           "must_differ": true
+        },
+        "play_gate": {
+          "manifest": "legacy/local/win32-play/workloads.json",
+          "record": "play-01"
         }
       },
       "expected": {
@@ -480,6 +484,10 @@
             "progress-later"
           ],
           "must_differ": true
+        },
+        "play_gate": {
+          "manifest": "legacy/local/win32-play/workloads.json",
+          "record": "play-02"
         }
       },
       "expected": {
@@ -781,6 +789,10 @@
             "progress-later"
           ],
           "must_differ": true
+        },
+        "play_gate": {
+          "manifest": "legacy/local/win32-play/workloads.json",
+          "record": "play-03"
         }
       },
       "expected": {
@@ -1066,6 +1078,10 @@
             "progress-later"
           ],
           "must_differ": true
+        },
+        "play_gate": {
+          "manifest": "legacy/local/win32-play/workloads.json",
+          "record": "play-04"
         }
       },
       "expected": {
@@ -1351,6 +1367,10 @@
             "progress-later"
           ],
           "must_differ": true
+        },
+        "play_gate": {
+          "manifest": "legacy/local/win32-play/workloads.json",
+          "record": "play-05"
         }
       },
       "expected": {
@@ -1636,6 +1656,10 @@
             "progress-later"
           ],
           "must_differ": true
+        },
+        "play_gate": {
+          "manifest": "legacy/local/win32-play/workloads.json",
+          "record": "play-06"
         }
       },
       "expected": {
@@ -1921,6 +1945,10 @@
             "progress-later"
           ],
           "must_differ": true
+        },
+        "play_gate": {
+          "manifest": "legacy/local/win32-play/workloads.json",
+          "record": "play-07"
         }
       },
       "expected": {
@@ -2229,6 +2257,10 @@
             "progress-later"
           ],
           "must_differ": true
+        },
+        "play_gate": {
+          "manifest": "legacy/local/win32-play/workloads.json",
+          "record": "play-08"
         }
       },
       "expected": {
@@ -2530,6 +2562,10 @@
             "progress-later"
           ],
           "must_differ": true
+        },
+        "play_gate": {
+          "manifest": "legacy/local/win32-play/workloads.json",
+          "record": "play-09"
         }
       },
       "expected": {
@@ -2815,6 +2851,10 @@
             "progress-later"
           ],
           "must_differ": true
+        },
+        "play_gate": {
+          "manifest": "legacy/local/win32-play/workloads.json",
+          "record": "play-10"
         }
       },
       "expected": {

@@ -467,6 +467,12 @@
     "evidence_kind": "acceptance"
    },
    "id": "acc-quake3",
+   "play_gate": {
+    "manifest": "legacy/local/win32-play/workloads.json",
+    "record": "play-11",
+    "serial": "legacy/local/win32-play/play-11-serial.log",
+    "identity": "legacy/local/win32-play/play-11-identity.json"
+   },
    "item": 2,
    "items": {
     "2": [
@@ -477,7 +483,7 @@
     ]
    },
    "timeout": 5400,
-   "title": "Quake III Arena demo: VISE install, files and shortcuts; game from the Start menu to its first frame and quit; no CiukiOS-blocked gaps (TCG user work reported)",
+   "title": "Quake III Arena demo: VISE install, files and shortcuts; game from the Start menu, natural quit and same-image sustained-play gate; no CiukiOS-blocked gaps (TCG user work reported)",
    "forbid": [
     "^\\[user \\d+\\] \\[desktop\\] notify icon=error "
    ],

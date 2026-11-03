@@ -76,6 +76,31 @@ class KernelLoaderTests(unittest.TestCase):
         self.assertIn('[win32] load check=missing-export',out)
         self.assertIn('pid=2 tid=1',out)
 
+    def test_play_demand_actual_loader_named_ordinal_missing_and_deduplicated(self):
+        out=self.command('play-demand',self.images/'console.exe')
+        self.assertEqual(out.count('op=begin version=1'),1)
+        self.assertEqual(out.count('op=lookup dll=provider.dll symbol=FixtureValue ok=1'),1)
+        self.assertIn('op=lookup dll=provider.dll symbol=#7 ok=1',out)
+        self.assertIn('op=lookup dll=provider.dll symbol=#65535 ok=0',out)
+        self.assertIn('op=lookup dll=provider.dll symbol=Optional ok=0',out)
+        self.assertIn('op=library dll=absent.dll symbol=- ok=0',out)
+        self.assertIn('op=end count=6 dropped=0',out)
+
+    def test_play_demand_overflow_is_explicit_and_storage_is_released(self):
+        out=self.command('play-demand-overflow',self.images/'console.exe')
+        self.assertEqual(out.count('op=lookup '),4096)
+        self.assertEqual(out.count('op=overflow'),1)
+        self.assertIn('op=end count=4096 dropped=1',out)
+
+    def test_play_stub_overflow_and_unrepresentable_symbols_cannot_hide_demand(self):
+        out=self.command('play-stub-overflow',self.images/'console.exe')
+        self.assertEqual(out.count('stub fixture.dll!Symbol'),4096)
+        self.assertEqual(out.count('op=overflow'),1)
+        self.assertIn('op=end count=0 dropped=1',out)
+        out=self.command('play-demand-encoding',self.images/'console.exe')
+        self.assertEqual(out.count('op=overflow'),1)
+        self.assertIn('op=end count=0 dropped=1',out)
+
     def test_kernel32_wrappers_on_kernel_model(self):
         out=self.command("kernel32",self.images/"console.exe")
         self.assertIn("PASS kernel32 VM heap objects waits TLS codepages time environment",out)
