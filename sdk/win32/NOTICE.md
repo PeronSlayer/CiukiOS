@@ -8,12 +8,21 @@ redistributing it; provide relinking/source access as the licence requires.
 
 Microsoft's public PE/ABI documentation, upstream Wine's public layouts and
 ordinal specifications, and Linux's syscall documentation were consulted as
-behavioural references. No Wine implementation or conformance-test source was
-copied. The self-authored PE comparison fixture contains no vendor game code.
+behavioural references for the authored PE parser and loader. The self-authored
+PE comparison fixture contains no vendor game code.
 Linux UAPI headers used by the host adapter carry the Linux syscall exception;
 they are not included in the freestanding PE DLL builds. The research links and
 implementation decisions are recorded in
 `docs/design/win32-pe-host-evidence.md`.
+
+The GLU facade ports SGI algorithms from Wine 10.0 under SGI Free Software
+License B 2.0. Retain `glu32/LICENSE-SGI-B-2.0.txt`, original copyright
+notices and the provenance/modification records `glu32/UPSTREAM.json` and
+`glu32/PATCHES.md`. The private glue uses LGPL-2.1-or-later and MIT as marked
+in its files. The public GLU declaration header is adapted from Wine's
+public-domain mingw-w64 header. Images carry GLU-SGI-B-2.0.txt,
+GLU-UPSTREAM.json and GLU-PATCHES.txt under `/system/licenses/`. This bounded
+port does not implement NURBS; see `docs/design/win32-glu.md`.
 
 The generated placeholder DLLs have project version **0.0.0.0**, including an
 actual VERSIONINFO resource. These are not qualified Windows 98 compatibility

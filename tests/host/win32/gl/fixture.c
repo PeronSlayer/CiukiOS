@@ -54,9 +54,12 @@ void gl_fixture_tests(void) {
     assert(result.done && result.render_width==320 && result.render_height==240 &&
            result.drawable_width==320 && result.drawable_height==240 && result.display_width==320);
     for(int i=0;i<7;i++)assert(result.checksum[i]==w32_gl_expected[i]);
-    if(failed)assert(result.frames==0 && result.errors==7 && code==1 && !w32_gl_valid(&result));
+    if(failed)assert(result.frames==0 && result.errors==8 && code==1 && !w32_gl_valid(&result));
     else {
+      if(code || result.errors || !w32_gl_valid(&result))
+        fprintf(stderr,"GL fixture code=%u errors=%u first=%u GLU=%u coverage=%u failures=%u\n",code,result.errors,result.first_error,result.reserved[0],result.reserved[1],result.reserved[2]);
       assert(code==0 && !result.errors && w32_gl_valid(&result));
+      printf("PASS GLU client coverage=%u checksum=%u completed presentation\n",result.reserved[1],result.reserved[4]);
       result.pixel_formats=4;assert(!w32_gl_valid(&result));result.pixel_formats=10;
       result.checksum[0]^=1;assert(!w32_gl_valid(&result));result.checksum[0]^=1;
       result.render_width=1;assert(!w32_gl_valid(&result));result.render_width=320;

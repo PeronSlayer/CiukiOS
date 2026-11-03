@@ -12,6 +12,7 @@
 #include "../../../src/probes/win32_gl/controller.h"
 extern void w32_kernel_model_init(const char *, uint32_t *, uint32_t *);
 extern void w32_kernel_model_finish(void);
+extern void *W32API GetProcAddress(HANDLE,const char *);
 
 extern void w32_kernel_model_release_word(uint32_t);
 #define CHECK(c)                                                                                   \
@@ -210,6 +211,19 @@ static int dialogs_startup(const char *path, uint32_t address) {
     struct w32_module *main;
     CHECK(!w32_ciuki_start(&loader, &host.peb, path, "", "C:\\", "\0\0", &main));
     CHECK(GetModuleHandleA(0) == main->pe.image);
+    if (!w32_strcmp(path,W32_GL_PATH)) {
+        struct w32_module *glu=w32_ldr_module(&loader,"glu32.dll");
+        CHECK(glu && glu->builtin && w32_ldr_module(&loader,"opengl32.dll"));
+        const char *names[]={"gluPerspective","gluLookAt","gluProject","gluUnProject",
+            "gluBuild1DMipmaps","gluBuild2DMipmaps","gluNewQuadric","gluSphere",
+            "gluNewTess","gluTessCallback","gluTessVertex"};
+        for(unsigned i=0;i<sizeof(names)/sizeof(names[0]);i++) {
+            CHECK(GetProcAddress(glu->pe.image,names[i])==w32_ldr_proc(&loader,glu,names[i],0,0xffffffffu));
+            CHECK(GetProcAddress(glu->pe.image,names[i]));
+        }
+        CHECK(!GetProcAddress(glu->pe.image,"gluNewNurbsRenderer"));
+        puts("PASS GLU builtin static import closure and kernel32 GetProcAddress; NURBS absent");
+    }
     if (!w32_strcmp(path, W32_DIALOGS_PATH)) {
         dialogs_resources(main->pe.image); /* only this fixture carries RT_DIALOG 600 */
         resource_protection(main);
@@ -258,7 +272,7 @@ static int store_test(void) {
     struct w32_file manifest;
     CHECK(w32_ciuki_store(&loader,&manifest));
     /* Includes ciukishell, OpenGL, G26 Winsock 2 and G15B HTML Help. */
-    CHECK(loader.builtin_count==49); /* fx-hlutils optional WinINet providers */
+    CHECK(loader.builtin_count==50); /* fx-beta-glu adds the GLU runtime */
     struct w32_module *main;
     CHECK(!w32_ciuki_start(&loader,&host.peb,"/builtin-import.exe","","C:\\","\0\0",&main));
     struct w32_module *core=w32_ldr_module(&loader,"ntdll.dll");

@@ -106,6 +106,13 @@ class GLTests(unittest.TestCase):
     '-DwglUseFontBitmapsA=gl_fixture_font','-c',str(ROOT/'src/probes/win32_gl/exercise.c'),'-o',str(fixture)],check=True)
   units+=[fixture]
   units += [ROOT/'src/probes/win32_gl/scenes.c']
+  from scripts.win32 import glu32
+  units += glu32.host_objects(out,flags,production_gl=True)
+  units += [ROOT/'tests/host/win32/glu/heap.c']
+  glu_fixture=out/'glu-fixture.o'
+  subprocess.run(['clang',*flags,'-include',str(HERE/'aliases.h'),'-c',
+    str(ROOT/'src/probes/win32_gl/glu.c'),'-o',str(glu_fixture)],check=True)
+  units += [glu_fixture]
   subprocess.run(['clang',*flags,*map(str,units),str(lib),'-lm','-pthread','-o',str(cls.binary)],check=True)
   # The differential oracle includes the authored scalar backend, with every
   # external definition renamed. Audit the linked symbol table for collisions.
@@ -152,8 +159,11 @@ class GLTests(unittest.TestCase):
   for field,value in (('checksum','1'),('frames','6')):
    bad=[dict(r) for r in records];bad[0][field]=value
    with self.assertRaises(EvidenceError):evaluate_predicates(bad,case['expected'])
-  bad=[dict(r) for r in records];bad[-2]['display_width']='0'
+  bad=[dict(r) for r in records];next(r for r in bad if r.get('case')=='capabilities')['display_width']='0'
   with self.assertRaises(EvidenceError):evaluate_predicates(bad,case['expected'])
+  for field in ('completed','coverage','presented'):
+   bad=[dict(r) for r in records];next(r for r in bad if r.get('case')=='glu')[field]='0'
+   with self.assertRaises(EvidenceError):evaluate_predicates(bad,case['expected'])
  @classmethod
  def build_compositor(cls,sanitize=True):
   from tests.host.desktop.test_desktop import SHELL_SOURCES

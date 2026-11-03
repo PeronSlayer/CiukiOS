@@ -20,7 +20,8 @@ static inline int w32_gl_valid(const struct w32_gl_result *r) {
       r->frames != 7 || r->pixel_formats != 10 || r->extensions != 8 ||
       r->render_width != 320 || r->render_height != 240 ||
       r->drawable_width != 320 || r->drawable_height != 240 ||
-      !r->display_width || !r->display_height) return 0;
+      !r->display_width || !r->display_height || r->reserved[0]!=1 ||
+      !r->reserved[1] || r->reserved[3]!=1) return 0;
   for (unsigned i = 0; i < 7; i++) if (r->checksum[i] != w32_gl_expected[i]) return 0;
   return 1;
 }
@@ -39,5 +40,7 @@ w32_gl_publish(const struct w32_gl_result *r, uint32_t exit_code,
        r->display_width, r->display_height);
   emit("w32-gl", "DATA", "case=fixture errors=%u first_error=%u exit=%u",
        r->errors, r->first_error, exit_code);
+  emit("w32-gl", "DATA", "case=glu completed=%u coverage=%u failures=%u presented=%u checksum=%u",
+       r->reserved[0],r->reserved[1],r->reserved[2],r->reserved[3],r->reserved[4]);
 }
 #endif
