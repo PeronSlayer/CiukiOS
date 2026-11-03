@@ -133,39 +133,36 @@ int reg_remote_commit(struct reg_remote *r,struct rt *tree,uint64_t generation)
 int reg_remote_win32(struct reg_remote *r,const void *input,size_t n,void *output,size_t cap,size_t *used)
 {
     if(!input||!output||!used||n>72000)return reg_fail(EINVAL);*used=0;
-    /* fx-acc-accounts: logon enumerates even an empty Run/StartUp batch.
-     * Do not turn a fixed-size reply into four separately authenticated
-     * registry round trips. Variable replies and large requests still use
-     * the streaming protocol below. Never replay a failed direct mutation. */
-    if(n>=sizeof(struct w32r_request)+2&&n<=RB_BODY_MAX&&cap>=sizeof(struct w32r_reply)){
-        struct w32r_request request;memcpy(&request,input,sizeof(request));
-        switch(request.op){
-        case W32R_OPEN:case W32R_CREATE:case W32R_CLOSE:case W32R_SET:
-        case W32R_DELETE_KEY:case W32R_DELETE_VALUE:case W32R_INFO:case W32R_FLUSH:
-            if(reg_registry_rpc(r,RB_WIN32,input,n,output,sizeof(struct w32r_reply),used)){
-                int error=errno;reg_remote_close(r);return reg_fail(error);
-            }
-            return 0;
-        default:break;
+    uint8_t *body=malloc(RB_BODY_MAX);if(!body)return -1;uint8_t reply[32];size_t bytes=0;int error=0;
+    if(n<=RB_BODY_MAX){
+        if(reg_registry_rpc(r,RB_WIN32,input,n,body,RB_BODY_MAX,&bytes)){error=errno;goto done;}
+        if(bytes!=32){
+            if(bytes<sizeof(struct w32r_reply)||bytes>cap){error=EINVAL;goto done;}
+            memcpy(output,body,bytes);*used=bytes;goto done;
+        }
+        memcpy(reply,body,32);
+        if(rd32(reply+12)<=RB_BODY_MAX){error=EINVAL;goto done;}
+    }else{
+        memset(body,0,32);wr32(body,1);wr32(body+12,(uint32_t)n);
+        if(reg_registry_rpc(r,RB_WIN32_BEGIN,body,32,reply,32,&bytes))error=errno;
+        for(size_t at=0;!error&&at<n;){size_t take=n-at;if(take>RB_PAGE)take=RB_PAGE;
+            memset(body,0,32);wr32(body,1);wr32(body+8,(uint32_t)at);wr32(body+12,(uint32_t)n);memcpy(body+32,(const uint8_t *)input+at,take);
+            if(reg_registry_rpc(r,RB_WIN32_PART,body,32+take,reply,32,&bytes))error=errno;at+=take;
+        }
+        if(!error){memset(body,0,32);wr32(body,1);wr32(body+12,(uint32_t)n);
+            if(reg_registry_rpc(r,RB_WIN32_COMMIT,body,32,reply,32,&bytes))error=errno;
         }
     }
-    uint8_t *body=malloc(RB_BODY_MAX);if(!body)return -1;uint8_t reply[32];size_t bytes=0;int error=0;
-    memset(body,0,32);wr32(body,1);wr32(body+12,(uint32_t)n);
-    if(reg_registry_rpc(r,RB_WIN32_BEGIN,body,32,reply,32,&bytes))error=errno;
-    for(size_t at=0;!error&&at<n;){size_t take=n-at;if(take>RB_PAGE)take=RB_PAGE;
-        memset(body,0,32);wr32(body,1);wr32(body+8,(uint32_t)at);wr32(body+12,(uint32_t)n);memcpy(body+32,(const uint8_t *)input+at,take);
-        if(reg_registry_rpc(r,RB_WIN32_PART,body,32+take,reply,32,&bytes))error=errno;at+=take;
-    }
-    if(!error){memset(body,0,32);wr32(body,1);wr32(body+12,(uint32_t)n);
-        if(reg_registry_rpc(r,RB_WIN32_COMMIT,body,32,reply,32,&bytes))error=errno;
-    }
     uint32_t total=!error&&bytes==32?rd32(reply+12):0;
-    if(!error&&(bytes!=32||rd32(reply)!=1||total>cap||total>72000))error=EINVAL;
+    if(!error&&(bytes!=32||rd32(reply)!=1||rd32(reply+4)||rd32(reply+8)||rd64(reply+16)||rd64(reply+24)||
+               total<sizeof(struct w32r_reply)||total>cap||total>W32R_MAX))error=EINVAL;
     for(uint32_t at=0;!error&&at<total;){uint32_t take=total-at;if(take>RB_PAGE)take=RB_PAGE;
         memset(reply,0,32);wr32(reply,1);wr32(reply+8,at);wr32(reply+12,total);
         if(reg_registry_rpc(r,RB_WIN32_READ,reply,32,body,RB_BODY_MAX,&bytes))error=errno;
-        else if(bytes!=32+take||rd32(body)!=1||rd32(body+8)!=at||rd32(body+12)!=total)error=EINVAL;
+        else if(bytes!=32+take||rd32(body)!=1||rd32(body+4)||rd32(body+8)!=at||rd32(body+12)!=total||rd64(body+16)||rd64(body+24))error=EINVAL;
         if(!error)memcpy((uint8_t *)output+at,body+32,take);at+=take;
     }
-    free(body);if(error){reg_remote_close(r);return reg_fail(error);}*used=total;return 0;
+    if(!error)*used=total;
+done:
+    free(body);if(error){reg_remote_close(r);return reg_fail(error);}return 0;
 }

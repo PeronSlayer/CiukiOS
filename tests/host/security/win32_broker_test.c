@@ -121,7 +121,8 @@ static int transport_call(struct reg_remote *link,unsigned op,uint32_t key,const
 static void transport_cases(unsigned slot)
 {
     struct reg_remote link={.fd=(int)slot};size_t used=0;
-    uint8_t *out=malloc(W32R_MAX),*data=malloc(9000);assert(out&&data);memset(data,0x5a,9000);
+    uint8_t *out=malloc(W32R_MAX),*data=malloc(W32R_DATA);assert(out&&data);
+    for(unsigned i=0;i<W32R_DATA;i++)data[i]=(uint8_t)(i*13+i/251);
     unsigned before=wire_calls,direct=direct_calls;
     assert(!transport_call(&link,W32R_CREATE,W32R_HKCU,"Transport",NULL,0,out,&used));
     struct w32r_reply r;memcpy(&r,out,sizeof(r));assert(used==sizeof(r)&&!r.error);uint32_t key=r.key;
@@ -129,10 +130,34 @@ static void transport_cases(unsigned slot)
     /* Large SET and QUERY retain streaming and their complete data. */
     before=direct_calls;unsigned calls=wire_calls;
     assert(!transport_call(&link,W32R_SET,key,"",data,9000,out,&used));
-    memcpy(&r,out,sizeof(r));assert(!r.error&&direct_calls==before&&wire_calls>calls+1);
+    memcpy(&r,out,sizeof(r));assert(!r.error&&direct_calls==before&&wire_calls==calls+5);
+    calls=wire_calls;
     assert(!transport_call(&link,W32R_QUERY,key,"",NULL,0,out,&used));
     memcpy(&r,out,sizeof(r));assert(!r.error&&r.data_bytes==9000&&used==sizeof(r)+9000);
-    assert(!memcmp(out+sizeof(r),data,9000)&&direct_calls==before);
+    assert(!memcmp(out+sizeof(r),data,9000)&&direct_calls==before+1&&wire_calls==calls+3);
+    /* Exact boundary: an 8192-byte request fits; an 8192-byte reply fits;
+     * an enum's extra NUL pushes that reply into paging. Also cover empty
+     * binary data, multi-fragment direct bodies and the full 64 KiB value. */
+    const unsigned sizes[]={0,1,RB_BODY_MAX-42,RB_BODY_MAX-40,RB_BODY_MAX-39,W32R_DATA};
+    for(unsigned i=0;i<sizeof(sizes)/sizeof(sizes[0]);i++){
+        unsigned size=sizes[i];calls=wire_calls;
+        assert(!transport_call(&link,W32R_SET,key,"",data,size,out,&used));
+        memcpy(&r,out,sizeof(r));assert(!r.error&&used==sizeof(r));
+        unsigned expected=size+42<=RB_BODY_MAX?1:3+(size+42+RB_PAGE-1)/RB_PAGE;
+        assert(wire_calls==calls+expected);
+        calls=wire_calls;
+        assert(!transport_call(&link,W32R_QUERY,key,"",NULL,0,out,&used));
+        memcpy(&r,out,sizeof(r));assert(!r.error&&used==sizeof(r)+size&&r.data_bytes==size);
+        assert(!memcmp(out+sizeof(r),data,size));
+        expected=size+sizeof(r)<=RB_BODY_MAX?1:1+(size+sizeof(r)+RB_PAGE-1)/RB_PAGE;
+        assert(wire_calls==calls+expected);
+        calls=wire_calls;
+        assert(!transport_call(&link,W32R_ENUM_VALUE,key,"",NULL,0,out,&used));
+        memcpy(&r,out,sizeof(r));assert(!r.error&&used==sizeof(r)+1+size&&!r.name_bytes&&r.data_bytes==size);
+        assert(!out[sizeof(r)]&&!memcmp(out+sizeof(r)+1,data,size));
+        expected=size+sizeof(r)+1<=RB_BODY_MAX?1:1+(size+sizeof(r)+1+RB_PAGE-1)/RB_PAGE;
+        assert(wire_calls==calls+expected);
+    }
     /* The direct route preserves machine write refusals. */
     f.peer[0].groups[0]=545;before=hive_writes;calls=wire_calls;
     assert(!transport_call(&link,W32R_CREATE,W32R_HKLM,"StillForbidden",NULL,0,out,&used));
@@ -144,9 +169,44 @@ static void transport_cases(unsigned slot)
     assert(transport_call(&link,W32R_SET,key,"",data,1,out,&used)==-1&&errno==EIO);
     assert(link.fd==-1&&wire_calls==calls+1&&!lose_direct_reply);
     struct wr_key *changed=wr_walk(broker.win32,1,"S-1-5-21-1-2-3-1000\\Transport");
-    assert(changed&&changed->values&&changed->values->bytes==1&&changed->values->data[0]==0x5a);
+    assert(changed&&changed->values&&changed->values->bytes==1&&changed->values->data[0]==data[0]);
     free(out);free(data);
-    puts("H07 transport: direct controls, large SET/QUERY streaming, denied machine write, lost mutation reply without replay PASS");
+    puts("H07 transport: one-RPC controls/query/enum, exact 8KiB boundaries, 64KiB SET/QUERY/ENUM, denied machine write, lost mutation reply without replay PASS");
+}
+static void mutation_fallback(unsigned slot)
+{
+    struct {struct w32r_request q;char text[16];} wire={.q={.version=1,.op=W32R_CREATE,.key=W32R_HKCU,
+        .access=0xf003f,.path_bytes=12,.name_bytes=1},.text="OneMutation"};
+    uint8_t *out=malloc(RB_BODY_MAX);assert(out);size_t n=sizeof(wire.q)+13,used=0;
+    uint32_t before=broker.win32->next_id;
+    /* Writes return 40 bytes today. A 32-byte receive capacity forces the
+     * identical retained-reply path without inventing a mutating opcode. */
+    assert(rb_exchange(&broker,slot,RB_WIN32,&wire,n,out,31,&used)==-EINVAL);
+    assert(broker.win32->next_id==before&&!used);
+    assert(!rb_exchange(&broker,slot,RB_WIN32,&wire,n,out,32,&used)&&used==32);
+    assert(broker.win32->next_id==before+1&&broker.links[slot].reply);
+    assert(rb_get32(out)==1&&rb_get32(out+12)==sizeof(struct w32r_reply));
+    assert(rb_exchange(&broker,slot,RB_WIN32,&wire,n,out,RB_BODY_MAX,&used)==-EBUSY);
+    uint8_t read[32]={0};rb_put32(read,1);rb_put32(read+12,sizeof(struct w32r_reply));
+    unsigned other;assert(!rb_connect(&broker,1,&other));
+    assert(rb_exchange(&broker,other,RB_WIN32_READ,read,32,out,RB_BODY_MAX,&used)==-EINVAL);
+    rb_disconnect(&broker,other);
+    assert(!rb_exchange(&broker,slot,RB_WIN32_READ,read,32,out,RB_BODY_MAX,&used)&&used==32+sizeof(struct w32r_reply));
+    struct w32r_reply reply;memcpy(&reply,out+32,sizeof(reply));
+    assert(!reply.error&&reply.disposition==1&&broker.win32->next_id==before+1&&!broker.links[slot].reply);
+    struct w32r_reply expected={.version=1,.key=before+1,.disposition=1};
+    assert(!memcmp(out+32,&expected,sizeof(expected)));
+    unsigned handles=0;for(struct wr_handle *h=broker.win32->handles;h;h=h->next)if(h->id==reply.key)handles++;
+    assert(handles==1);
+    assert(rb_exchange(&broker,slot,RB_WIN32_READ,read,32,out,RB_BODY_MAX,&used)==-EINVAL);
+    assert(broker.win32->next_id==before+1);
+    assert(!rb_connect(&broker,1,&other));
+    assert(!rb_exchange(&broker,other,RB_WIN32,&wire,n,out,32,&used)&&broker.links[other].reply);
+    f.live[0]=0;
+    assert(rb_exchange(&broker,other,RB_WIN32_READ,read,32,out,RB_BODY_MAX,&used)==-ESRCH);
+    assert(!used&&!broker.links[other].reply&&!broker.links[other].reply_bytes);
+    f.live[0]=1;rb_disconnect(&broker,other);
+    free(out);puts("H07 mutation fallback: CREATE executed once, reply exact, isolated to link, freed after READ/revocation PASS");
 }
 static void win32_cases(void)
 {
@@ -213,7 +273,7 @@ static void win32_cases(void)
     assert(rb_stop_step(&broker,&stop,26000)==1&&!s.hive[0].dirty);
     broker.faulted=1;assert(rb_flush(&broker)==1016);broker.faulted=0;
     puts("H07 SIGTERM: bounded stop retries, persistent failure preserves dirty state, later recovery permits teardown PASS");
-    transport_cases(slot);rb_destroy(&broker);wr_destroy(&s);
+    mutation_fallback(slot);transport_cases(slot);rb_destroy(&broker);wr_destroy(&s);
     for(unsigned i=0;i<8;i++)free(hive_files[i].bytes);
     puts("H07 Win32: retained rights, HKCU, .DEFAULT/foreign HKU, connection handles and machine admin admission PASS");
 }

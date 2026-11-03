@@ -35,6 +35,48 @@ retain a backup and a durable intent record instead of unlinking the old root.
 Control Panel; querying Hardware must never probe or configure a device.
 `libdeskui` already implements tree/list views, input and file dialogs.
 
+## Single-shot Win32 broker exchange (fx-regrpc)
+
+Research: Microsoft's [RegQueryValueExA](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regqueryvalueexa)
+and [RegEnumValueA](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regenumvaluea)
+return value data and its exact length; application buffer errors must remain
+distinct from transport paging. [RegSetValueExA](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regsetvalueexa)
+changes a value, while [RegFlushKey](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regflushkey)
+waits for hive persistence. These API references describe current Windows;
+the owner's Windows 98 Resource Kit `wrkc31_4.htm` supplies the historical
+key/value/type model. Neither specifies Ciuki's private RPC framing.
+
+Repository comparison: ntdll's `registry_broker.h` always used
+BEGIN/PART/COMMIT/READ; libreg's `reg_remote_win32` used `RB_WIN32` only for
+fixed-size replies. Both can use a single `RB_WIN32` for every request up to
+`RB_BODY_MAX`. The broker dispatches once into its existing bounded reply
+buffer, returns the whole reply if it fits, and otherwise retains it on the
+authenticated link and returns the existing 32-byte COMMIT descriptor.
+Clients distinguish that descriptor from a Win32 reply (at least 40 bytes)
+and fetch only `RB_WIN32_READ` pages. A transport failure closes the link
+without replay. Larger requests keep the staged upload. All pages keep the
+existing current-identity check; disconnect releases the retained reply.
+An unfinished reply or upload prevents a second operation on the link.
+
+This is a private protocol extension; the public ABI is unchanged. Preserve
+`win32_dispatch`, role/profile checks, Win32 errors, the lazy writer and
+explicit FLUSH, and every [C2 durability boundary](win98-class-resource-management.md#c2-ordering-errors-and-removable-media-s05s07s08).
+No fsync or publication rule changes are part of this transport optimization.
+This extends the earlier fixed-reply restriction in
+[startup-programs.md](startup-programs.md) to variable replies too.
+
+The production ntdll/broker host fixture performs 200 repetitions of
+OPEN/SET/QUERY/ENUM_VALUE/CLOSE: 1,000 calls used 4,000 logical RPCs before
+the change and 1,000 afterwards (4.00 to 1.00 RPCs/call). Channel fragments
+are not counted as independent RPCs. ntdll records `registry-rpc` diagnostics
+every 256 calls with `calls=256,rpcs=N`; the fixture verifies the one-RPC
+records. The production desktop/ACCOUNTS/REGISTRY fixture reports 11 registry
+and 86 account RPCs for empty startup under administrator, Standard and Guest.
+Functional assertions completed, but these two ASan/UBSan harnesses cannot
+exit green here: LeakSanitizer's final process inspection is blocked by the
+sandbox. Keep leak detection enabled and rerun them on the lead's host before
+integration; these measurements do not qualify an image or its timing.
+
 ## Namespace and bounds
 
 Roots: System, Desktop, Programs, Users (persistent), Hardware (volatile,
