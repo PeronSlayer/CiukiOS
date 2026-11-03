@@ -1,7 +1,7 @@
 # Stable image releases
 
 Stable releases are separate from the suspended push prereleases. Only the lead
-runs `scripts/release_stable.py`, after the owner approves a named disk SHA-256.
+runs `scripts/release_stable.py`, after the owner approves the Base and Games disk SHA-256 values.
 The pre-push hook and `main: suspended` policy remain in force.
 
 ## Research and implementation contract
@@ -58,74 +58,92 @@ qualification; host conversions do not establish boot or driver compatibility.
 
 ## Procedure
 
-The following procedure is completed by the lead after integration. Install
-Python 3, mtools, xorriso, qemu-img, Git and authenticated GitHub CLI. Build the
-canonical disk and Setup CD from the same clean source commit using the normal
-capped, sequential build procedure in [Build and run](build-and-run.md).
-Do not package a mounted, running or modified image.
-
-Record the owner's explicit approval in `config/release-policy.json` under
-`stable`: set `owner_approved` to `true`, `approved_image_sha256` to the full
-64-digit disk digest, `source_commit` to its full Git commit, and
-`approval_record` to the owner decision reference. The shipped default grants
-no approval. These fields are an operator record, not a cryptographic signature.
-The tool refuses missing approval, mismatched/dirty manifests, unlisted files,
-unrecognised components, missing sources/notices, private or commercial payloads.
-It audits FAT files (including nested guest images), ISO contents and source
-archives; private bytes are also checked by content against the configured
-private roots on the release workstation. Keep those roots available for audit.
-
-Release channels are derived from the full SemVer version. Tags are exactly
-`v<version>`; titles use the human name, for example `CiukiOS 1.0.0 Beta 1`.
-Alpha, beta and rc use GitHub's prerelease flag. Approval and audits apply to
-every channel. Existing tags are refused locally and, during publication, remotely.
-
-Alpha, beta and release-candidate releases also include `docs/release-notes-1.0-<channel>.md`
-from the built source commit in `RELEASE-NOTES.md`; empty or missing notes
-are refused. Stable retains its generated notes and matching changelog section.
-This keeps qualification limits and source terms tied to the approved revision.
-GitHub's [release documentation](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)
-defines the prerelease flag; the channel-to-document selection is CiukiOS policy.
-
-Public text rule: the tool's disk README, VM README and `RELEASE-NOTES.md`
-describe hardware generically (late-1990s/early-2000s desktops and laptops,
-component classes). Packaging refuses if they name a specific PC model, and a
-host test fails if the CHANGELOG section of the version or
-either `docs/release-notes-1.0-alpha.md` or `docs/release-notes-1.0-beta.md` does.
-
-Fetch release tags before an offline preview. For example:
+The lead builds the canonical Base disk and Setup CD from one clean source
+commit with `make build-full`, under the caps in [Build and run](build-and-run.md).
+The separate Games variant uses the same source revision and existing Base disk;
+see [edition validation](validation/fx-relbeta.md) for the DOS capacity decision.
+It never replaces the canonical disk, CD, manifests or acceptance input.
 
 ```bash
-python3 scripts/release_stable.py --version 1.0.0 --approved-image-sha256 <sha256> --dry-run
-python3 scripts/release_stable.py --version 1.0.0 --approved-image-sha256 <sha256>
-# alpha pre-release (tag v1.0.0-alpha.1, GitHub prerelease):
-python3 scripts/release_stable.py --version 1.0.0-alpha.1 --approved-image-sha256 <sha256> --dry-run
-python3 scripts/release_stable.py --version 1.0.0-alpha.1 --approved-image-sha256 <sha256>
+# Lead only, after checking memory; run sequentially with all other heavy jobs:
+systemd-run --user --scope -p MemoryMax=3G -p MemorySwapMax=1G -- \
+  nice -n 19 python3 scripts/build_games_edition.py
 ```
 
-Dry run validates approval and both inputs and prints the planned artifacts,
-conversions and publication command without writing release outputs or using
-the network. It refuses an existing exact tag locally. Publication checks remote
-tags too, uses `v<version>` and the human title (for example `CiukiOS 1.0.0 Beta 1`),
-and refuses an existing destination. Packaging stages on disk, then retains
-only the new stable release directory under `build/releases/`; unrelated files
-there must be relocated by the lead first. Failed preparation preserves the
-previous release. A publication failure retains the complete prepared artifacts
-for inspection; the tool does not overwrite an existing release or retry upload.
+All twenty calibrated trees must be present at their `games20.json` installed
+paths. Missing files, hashes, sound configuration pins or original licence
+notices refuse the variant with the title id. No build downloads media or
+runs an installer. Copy the verified pins into this checkout before building;
+do not point the builder at private media or substitute extracted archive data.
+The outer disk remains 512 MiB FAT32; a capacity refusal requires a lead decision,
+not an automatic resize. VM conversions always use the Base disk.
 
-Each release contains disk/QEMU/VMware/VirtualBox ZIPs (VMDK+VMX; VDI+VBoxManage scripts and README), Setup ISO, OVF OVA, corresponding
-sources ZIP, notices ZIP, both input manifests, checksums and release notes.
-The notes quote the matching CHANGELOG section, disk digest and source commit,
-with instructions and qualification limits. Verify `sha256sum -c SHA256SUMS`
-before publication or writing physical media. The disk README covers Rufus,
-balenaEtcher and `dd`, and the generic late-1990s/early-2000s i686/CMOV BIOS targets
-from [the hardware baseline](design/hardware-baseline.md). Always select the
-whole destination disk carefully: writing the raw image erases it.
+Record the owner's approval under `stable` in `config/release-policy.json`:
+`owner_approved: true`, the full `approved_image_sha256` (Base), full
+`approved_games_image_sha256` (Games), their shared full `source_commit`, and
+`approval_record`. The shipped defaults grant no approval. These are operator
+records, not cryptographic signatures. Publication readiness remains a separate
+lead/owner decision; this directive grants none.
+
+One tag, `v1.0.0-beta.1`, carries three clearly named asset groups:
+
+| Group prefix | Media | Accompanying assets |
+| --- | --- | --- |
+| `ciukios-1.0.0-beta.1-base-` | `disk.zip`, `setup.iso` | Sources, notices, notes, checksums, disk/CD manifests |
+| `ciukios-1.0.0-beta.1-games-` | `disk.zip` | Sources, notices including all twenty original game terms, notes, checksums, variant manifest |
+| `ciukios-1.0.0-beta.1-vm-` | `qemu.zip`, `vmware.zip`, `virtualbox.zip`, `appliance.ova` | Base sources, notices, notes and checksums |
+
+Each prefix has `sources.zip`, `notices.zip`, `NOTES.md` and `SHA256SUMS`.
+Common `RELEASE-NOTES.md` and `SHA256SUMS` describe and hash the entire release.
+The lead confirms this single-tag scheme before publication. SemVer edition
+suffixes would impose artificial precedence; they are not used as parallel tags.
+Titles use the human name, for example `CiukiOS 1.0.0 Beta 1`. Alpha/beta/rc
+use GitHub's prerelease flag; the suspended push hook remains unchanged.
+
+Install Python 3, mtools, xorriso, qemu-img, Git and authenticated GitHub CLI.
+Keep the configured private roots available for the existing content audit.
+Packaging refuses absent approval, mismatched hashes/commits or dirty source,
+unlisted FAT/ISO files, private roots or bytes, commercial data, missing component
+notices, missing pinned game terms, and incomplete Wine corresponding source.
+It audits both disks, nested images, the CD and source archives. It does not
+modify or scrub the approved inputs. Converted disks must compare sector-for-sector
+with Base. Public generated text must use generic hardware classes; specific PC
+models are refused. Channel notes and CHANGELOG text come from the built commit.
+
+```bash
+python3 scripts/release_stable.py --version 1.0.0-beta.1 \
+  --approved-image-sha256 <base-sha256> \
+  --approved-games-image-sha256 <games-sha256> --dry-run
+# Only after the lead confirms readiness and publication approval:
+python3 scripts/release_stable.py --version 1.0.0-beta.1 \
+  --approved-image-sha256 <base-sha256> \
+  --approved-games-image-sha256 <games-sha256>
+```
+
+Fetch tags before an offline preview. Dry run validates both disks and the CD,
+prints all three groups and conversion/publication commands, and writes no
+release outputs or network requests. Exact existing tags are refused locally;
+publication checks remote tags too. No GitHub CLI is invoked by the implementer.
+The lead checks `sha256sum -c SHA256SUMS` in the prepared release directory.
+
+Packaging stages under `build/codex`, never host tmpfs. A failed preparation
+preserves the old release. Success retains only the new directory under
+`build/releases/`; unrelated outputs there are refused. Upload failure retains
+complete prepared artifacts for inspection. Existing destinations are never
+overwritten or automatically retried.
+
+The Setup ISO is an El Torito hard-disk-emulation CD, not a hybrid USB image.
+Use the raw disk ZIP with Rufus DD mode, balenaEtcher or dd for whole-disk writing,
+which erases its destination. Windows/macOS launchers and VMware/VirtualBox imports
+still require lead runtime qualification; host conversions alone do not certify
+boot, drivers or game compatibility.
 
 Host verification (one suite at a time):
 
 ```bash
+nice -n 19 python3 -m unittest discover -s tests/host -p 'test_games_edition.py' -v
 nice -n 19 python3 -m unittest discover -s tests/host -p 'test_release_stable.py' -v
+nice -n 19 python3 -m unittest discover -s tests/host -p 'test_image_*.py' -v
 ```
 
 ## Semantic version identity

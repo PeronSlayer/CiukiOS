@@ -4,6 +4,7 @@
     "requires_owner_approval": true,
     "owner_approved": false,
     "approved_image_sha256": null,
+    "approved_games_image_sha256": null,
     "source_commit": null,
     "approval_record": null,
     "private_roots": ["legacy/local", "third_party/mswin98rskt", "third_party/drivers"]

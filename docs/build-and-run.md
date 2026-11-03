@@ -5,6 +5,29 @@ built from the Ciuki VMM kernel (`src/kernel/`) and the F0 loader
 (`src/boot/mbr.asm`, `src/boot/ciukldr.asm`). The 0.8 image is built only on
 branch `legacy-0.8` (`docs/design/foundations-transition.md`).
 
+The Games release edition is a declared, owner-approved variant, separate from
+the canonical build and its acceptance image. After a clean Base build, the
+lead can prepare it sequentially under the normal memory cap:
+
+```bash
+systemd-run --user --scope -p MemoryMax=3G -p MemorySwapMax=1G -- \
+  nice -n 19 python3 scripts/build_games_edition.py
+```
+
+It verifies the twenty calibrated trees at
+`build/downloads/dos-titles/*-installed` against `tests/dos-titles/games20.json`,
+retains sound settings, installs original terms and Games shortcuts, and uses
+the existing DOS C: inventory/removal contract. It reads no network resources.
+Output is isolated under `build/games-edition`; Base files and hash stay intact.
+It refuses existing output or insufficient DOS/outer-disk space. **The current
+twenty trees exceed the fixed 128 MiB DOS C: disk, so the full Games build is
+blocked pending the capacity decision in [edition validation](validation/fx-relbeta.md).**
+The builder never silently enlarges DOS geometry or the 512 MiB outer disk.
+Tests and acceptance continue to use `build/f0/ciukios.img` exclusively.
+
+Base, Games and Base-only VM packages share one SemVer tag with three asset
+groups and two approved disk hashes; see [Release process](release-process.md).
+
 ## Dependencies (Linux host)
 
 | Purpose | Tools |
