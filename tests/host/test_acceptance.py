@@ -1346,6 +1346,7 @@ class SelftestAcceptanceTests(Base):
             if 'dos_install' in c:
                 self.assertEqual(c['timeout'], min(7200, max(2400, -(-3 * c['dos_install']['measured_seconds'] // 2))), c['id'])
         allowance = sum(c['timeout'] if 'dos_install' in c else 2400 for c in extra)
+        allowance += sum(c['timeout'] for c in suite if 'browser_download' in c)
         self.assertEqual(7200 * 4 + allowance - sum(c['timeout'] for c in suite), 60)
 
     def test_pass_allowed_skip_known_fail_fail_and_summary(self):
@@ -1618,7 +1619,7 @@ class SuiteTests(unittest.TestCase):
                             self.assertEqual(c['pending']['requires'], [])
                     else:
                         self.assertEqual(bool(steps), not c.get('pending'))
-                    if steps:
+                    if steps and 'browser_download' not in c:
                         self.assertIn(c['steps'][0].get('template'), ('boot', 'boot-safe', 'boot-selftest'))
                     for step in steps:
                         for action in step.get('actions', []):
@@ -1637,7 +1638,8 @@ class SuiteTests(unittest.TestCase):
         # fx-accuninst the independent uninstall cases, each one bounded boot.
         extra = [c for c in self.suite['cases'] if 'dos_game' in c or 'guests' in c or c['id'].startswith(('acc-install-', 'acc-uninstall-'))]
         self.assertTrue(all(c['timeout'] <= (7200 if 'dos_install' in c else 2400) for c in extra))
-        self.assertLessEqual(total, 7200 * 4 + sum(7200 if 'dos_install' in c else 2400 for c in extra))
+        self.assertLessEqual(total, 7200 * 4 + sum(7200 if 'dos_install' in c else 2400 for c in extra)
+                             + sum(c['timeout'] for c in self.suite['cases'] if 'browser_download' in c))
 
     def test_no_site_host_names_in_tracked_files(self):
         # The owner's site list is private: snapshots are served by number.

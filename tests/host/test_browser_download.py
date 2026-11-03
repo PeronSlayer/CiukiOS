@@ -1,0 +1,161 @@
+"""Download acceptance fixture/runner and hostile disk-oracle controls; no guest."""
+import copy
+import hashlib
+import http.client
+import io
+from contextlib import contextmanager
+import tempfile
+from unittest.mock import patch
+import json
+from pathlib import Path
+import ssl
+import sys
+import unittest
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'scripts/test'))
+import acceptance
+import browser_download as dl
+import https_fixture
+import run as runner
+
+
+class DownloadAcceptance(unittest.TestCase):
+    def cases(self):
+        return json.loads((ROOT / 'tests/suites/beta-download.json').read_text())['cases']
+
+    def test_cases_and_fixture_gate(self):
+        profile = json.loads((ROOT / 'tests/profiles/qemu-t23.json').read_text())
+        cases = self.cases()
+        self.assertEqual(len(cases), 9)
+        for c in cases:
+            acceptance.validate_case(c)
+            self.assertTrue(runner.browser_case(c))
+            args, request = runner.qemu_args('/qemu', profile, {**c, '_browser_ports': (1234, 1235)}, '12345678',
+                                            ROOT / 'build/test-runs/fake/run.qcow2', Path('/bios'))
+            self.assertEqual(request, dl.selector(c).format(run_id='12345678'))
+            self.assertEqual(args.count('-netdev'), 1)
+            self.assertIn('guestfwd=', args[args.index('-netdev') + 1])
+            self.assertTrue(any('opt/it.alcybercloud.ciukios/test,string=f6:browser' in a for a in args))
+            self.assertTrue(c['disk'].get('absent'))
+        integrated = {c['id']: c for c in runner.load_suite('acc-t23')['cases']}
+        for c in cases:self.assertEqual(c, integrated[c['id']])
+        with self.assertRaises(ValueError):dl.validate({'route': '../../private'})
+
+    def test_probe_allowlist_is_narrow(self):
+        for text, good in [
+            ('L:SELECT_SOURCE=fw_cfg', True), ('L:SELECT_SOURCE=bootcfg', False),
+            ('CIUKI_TEST v=1 run=12345678 seq=000001 probe=browser event=BEGIN', True),
+            ('CIUKI_TEST v=1 run=87654321 seq=000001 probe=browser event=DATA case=x', False),
+            ('CIUKI_TEST v=1 run=12345678 seq=000003 probe=browser event=END status=FAIL', False),
+            ('CIUKI_TEST v=1 run=12345678 seq=000002 probe=other event=DATA case=x', False),
+            ('Ciuki VMM panic: failure', False)]:
+            t = acceptance.Timeline('12345678', browser_download=True)
+            t.feed(text.encode())
+            self.assertEqual(t.failure is None, good, text)
+        t = acceptance.Timeline('12345678')
+        t.feed(b'L:SELECT_SOURCE=fw_cfg')
+        self.assertIsNotNone(t.failure)
+
+    def test_disk_failure_controls(self):
+        c = next(c for c in self.cases() if c['id'] == 'beta-download-large')
+        want = c['disk']['files'][0]
+        absence = {'absent': [{'pattern': p, 'count': 0, 'present': []} for p in c['disk']['absent']]}
+        delta = {'added': [{'kind': 'file', **want}], 'probe': absence}
+        self.assertEqual(acceptance.disk_check(c['disk'], delta)['status'], 'pass')
+        for field, value in [('sha256', '0' * 64), ('size', want['size'] - 1)]:
+            bad = copy.deepcopy(delta)
+            bad['added'][0][field] = value
+            self.assertEqual(acceptance.disk_check(c['disk'], bad)['status'], 'fail')
+        for bad in ({}, {'probe': absence}, {'error': 'unreadable overlay'}, {**delta, 'probe': {}}):
+            self.assertEqual(acceptance.disk_check(c['disk'], bad)['status'], 'fail')
+        bad = copy.deepcopy(delta)
+        bad['probe']['absent'][0].update(count=1, present=[r'C:\Documents\.netsurf-left'])
+        self.assertEqual(acceptance.disk_check(c['disk'], bad)['status'], 'fail')
+
+    def test_fixture_wire_without_sockets(self):
+        class Socket:
+            def __init__(self, data):self.data=data
+            def makefile(self, *args):return io.BytesIO(self.data)
+        for route in ('small', 'chunked', 'truncated'):
+            handler=https_fixture.Handler.__new__(https_fixture.Handler)
+            records=[]
+            class Server:
+                scheme='https'
+                observe=staticmethod(records.append)
+            handler.server=Server();handler.connection=object()
+            handler.request_version='HTTP/1.1';handler.requestline='GET /dl/'+route+' HTTP/1.1'
+            handler.command='GET';handler.path='/dl/'+route;handler.wfile=io.BytesIO()
+            handler._download(route)
+            response=http.client.HTTPResponse(Socket(handler.wfile.getvalue()));response.begin()
+            self.assertEqual(response.status,200)
+            self.assertIn('attachment;',response.getheader('Content-Disposition'))
+            h=hashlib.sha256();count=0
+            try:
+                while data:=response.read(16384):h.update(data);count+=len(data)
+            except http.client.IncompleteRead:
+                self.assertEqual(route,'truncated')
+            if route=='truncated':self.assertEqual(count,dl.ROUTES[route]//2)
+            else:self.assertEqual((count,h.hexdigest()),(dl.ROUTES[route],dl.digest(count)))
+            self.assertEqual(records[0]['bytes'],count)
+
+    def test_full_disk_fixture_staging_and_failure_cleanup(self):
+        import dos_games,dos_fixtures,win32_inventory
+        out=ROOT/'build/host/beta-download';out.mkdir(parents=True,exist_ok=True)
+        class Fat:
+            kind=32;clusters=16;cluster_bytes=1024*1024
+            def __init__(self, stream):
+                self.fat=b'\0'*72
+                if Fat.calls:self.fat=b'\0'*8+b'\xff\xff\xff\x0f'*12+b'\0'*16
+                Fat.calls+=1
+        class Host:
+            @contextmanager
+            def export_writable(self, overlay, directory, offset, size):
+                self.args=(overlay,directory,offset,size)
+                volume=Path(directory)/'volume';volume.write_bytes(b'fixture');yield volume
+        case={'browser_download':{'route':'full'}}
+        with tempfile.TemporaryDirectory(dir=out) as name:
+            directory=Path(name);overlay=directory/'run.qcow2';host=Host()
+            for failure in (False,True):
+                Fat.calls=0
+                def copy(args):
+                    self.assertEqual(args[0],'mcopy')
+                    self.assertEqual(Path(args[3]).stat().st_size,12*1024*1024)
+                    if failure:raise ValueError('injected copy failure')
+                with patch.object(dos_games,'partition',return_value=(512,32*1024*1024)), \
+                     patch.object(dos_fixtures,'run',side_effect=copy),patch.object(win32_inventory,'FatVolume',Fat):
+                    if failure:
+                        with self.assertRaisesRegex(ValueError,'injected'):dl.stage(host,case,Path('canonical'),overlay,directory)
+                    else:self.assertEqual(dl.stage(host,case,Path('canonical'),overlay,directory)['free_bytes'],4*1024*1024)
+                self.assertFalse((directory/'download-fill.bin').exists())
+                self.assertEqual(host.args,(overlay,directory,512,32*1024*1024))
+
+    def test_fixture_https_streams(self):
+        server = https_fixture.FixtureServer(ROOT / 'tests/suites/fixtures/f6-browser').start()
+        self.addCleanup(server.stop)
+        # Trust only the authored fixture CA, with its fixture.test SNI/name.
+        context = ssl.create_default_context(cafile=str(ROOT / 'tests/suites/fixtures/f6-browser/ca.pem'))
+        import socket
+        for route in ('small', 'large', 'chunked', 'truncated'):
+            connection = http.client.HTTPSConnection('fixture.test', server.https_port, context=context, timeout=30)
+            connection._create_connection = lambda addr, timeout, source_address=None: socket.create_connection(('127.0.0.1', addr[1]), timeout)
+            try:
+                connection.request('GET', '/dl/' + route)
+                response = connection.getresponse()
+                self.assertEqual(response.status, 200)
+                self.assertIn('attachment;', response.getheader('Content-Disposition'))
+                digest = hashlib.sha256()
+                count = 0
+                while data := response.read(16384):
+                    digest.update(data);count += len(data)
+                size = dl.ROUTES[route]
+                if route == 'truncated':
+                    self.assertLess(count, size)
+                else:
+                    self.assertEqual(count, size)
+                    self.assertEqual(digest.hexdigest(), dl.digest(size))
+            finally:
+                connection.close()
+
+
+if __name__ == '__main__':
+    unittest.main()

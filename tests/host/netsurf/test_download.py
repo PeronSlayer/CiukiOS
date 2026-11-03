@@ -1,0 +1,160 @@
+"""fx-beta-download production framing/storage and independent hash readback."""
+from pathlib import Path
+import errno
+import hashlib
+import os
+import subprocess
+import tempfile
+import unittest
+ROOT = Path(__file__).resolve().parents[3]
+OUT = ROOT / 'build/host/beta-download'
+
+
+class Downloads(unittest.TestCase):
+    def test_native_space_query(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        binary = OUT / 'native-space'
+        subprocess.run(['clang', '-std=c17', '-D__ciuki__', '-D_POSIX_C_SOURCE=200809L', '-D_DEFAULT_SOURCE',
+                        '-Wall', '-Wextra', '-Werror', '-fsanitize=undefined', '-fno-sanitize-recover=all',
+                        '-I' + str(ROOT), '-I' + str(ROOT / 'src/kernel/include'),
+                        '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include'),
+                        str(ROOT / 'tests/host/netsurf/download_space_test.c'), '-Wl,--wrap=open', '-o', str(binary)], check=True)
+        subprocess.run([binary], check=True)
+        print('PASS native free-space query, C:/D:/E: mapping, counting/EIO/reserve/ENOSPC')
+
+    def test_stream_and_storage(self):
+        self.stream_and_storage('address,undefined')
+
+    def test_stream_and_storage_ubsan(self):
+        self.stream_and_storage('undefined')
+
+    def stream_and_storage(self, sanitizer):
+        OUT.mkdir(parents=True, exist_ok=True)
+        binary = OUT / ('download-' + sanitizer.replace(',', '-'))
+        subprocess.run(['clang', '-std=c17', '-D_POSIX_C_SOURCE=200809L', '-D_DEFAULT_SOURCE',
+                        '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=' + sanitizer,
+                        '-fno-sanitize-recover=all', '-I' + str(ROOT),
+                        str(ROOT / 'tests/host/netsurf/download_test.c'),
+                        str(ROOT / 'sdk/netsurf/port/http.c'), str(ROOT / 'sdk/netsurf/port/download_store.c'),
+                        '-Wl,--wrap=write,--wrap=read,--wrap=fsync,--wrap=statvfs,--wrap=open,--wrap=close', '-lz', '-o', str(binary)], check=True)
+        with tempfile.TemporaryDirectory(dir=OUT) as folder:
+            result = subprocess.run([binary, folder], capture_output=True, text=True,
+                                    env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'), timeout=120)
+            print(result.stdout, end='')
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            pattern = bytes((i * 17 + 3) & 255 for i in range(4096))
+            for size in (8388608, 8388609, 33554432):
+                expected = hashlib.sha256()
+                left = size
+                while left:
+                    piece = pattern[:min(left, 4096)]
+                    expected.update(piece)
+                    left -= len(piece)
+                for chunk in (0, 1):
+                    actual = hashlib.sha256()
+                    path = Path(folder) / f'{size}-{chunk}.bin'
+                    with path.open('rb') as stream:
+                        while piece := stream.read(16384):
+                            actual.update(piece)
+                    self.assertEqual(path.stat().st_size, size)
+                    self.assertEqual(actual.digest(), expected.digest())
+            self.assertEqual(len(list(Path(folder).iterdir())), 6)
+            print('PASS independent SHA-256 readback of all six streamed files; no temporary leftovers')
+
+
+class BrowserDownloads(unittest.TestCase):
+    def test_real_https_callbacks_and_dialogs(self):
+        import importlib.util
+        import sys
+        sys.path.insert(0, str(ROOT / 'scripts/test'))
+        import https_fixture
+        import browser_download
+        spec = importlib.util.spec_from_file_location('beta_download_recipe', ROOT / 'sdk/netsurf/build.py')
+        recipe = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(recipe)
+        recipe.build(host=True)
+        base = ROOT / 'build/external/netsurf-host'
+        source = base / 'source/netsurf'
+        OUT.mkdir(parents=True, exist_ok=True)
+        binary = OUT / 'browser'
+        objects = [p for p in sorted((source / 'build/Linux-framebuffer').glob('*.o'))
+                   if p.name != 'frontends_framebuffer_ciuki_chrome.o']
+        subprocess.run(['clang', '-std=c17', '-D_POSIX_C_SOURCE=200809L', '-D_DEFAULT_SOURCE', '-DCIUKI_HOST',
+                        '-DCIUKI_NETSURF', '-Dnsframebuffer', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-I' + str(ROOT), '-I' + str(base / 'native-headers'), '-I' + str(base / 'prefix/include'),
+                        '-I' + str(source), '-I' + str(source / 'include'), '-I' + str(source / 'frontends'),
+                        '-I' + str(source / 'content/handlers'), '-I' + str(source / 'frontends/framebuffer/ciuki'),
+                        '-include', str(ROOT / 'sdk/netsurf/port/host_network.h'),
+                        str(ROOT / 'tests/host/netsurf/download_browser_test.c'), *map(str, objects),
+                        '-L' + str(base / 'prefix/lib'), '-Wl,--start-group',
+                        *[str(p) for p in sorted((base / 'prefix/lib').glob('*.a')) if p.name != 'libnsfb.a'],
+                        '-Wl,--end-group', '-Wl,--whole-archive', '-lnsfb', '-Wl,--no-whole-archive', '-ldeskui', '-lm', '-pthread',
+                        '-Wl,--wrap=main,--wrap=nsfb_event,--wrap=ciuki_browser_present,--wrap=getaddrinfo,--wrap=realloc,--wrap=fetch_send_callback,--wrap=download_context_get_filename,--wrap=download_context_get_total_length,--wrap=download_context_abort,--wrap=download_context_destroy', '-o', str(binary)], check=True)
+        if os.environ.get('CIUKI_DOWNLOAD_OFFLINE_CALLBACKS') == '1':
+            with tempfile.TemporaryDirectory(dir=OUT) as folder:
+                page = Path(folder) / 'page.html'
+                page.write_text('<!doctype html><title>Download callbacks</title><p>Ciuki</p>')
+                result = subprocess.run([binary, '-w', '640', '-h', '480', '-f', 'ram',
+                                         '--ciuki-resources=' + str(base / 'stage/system/netsurf'),
+                                         '--ciuki-profile=' + folder, page.as_uri()], capture_output=True, text=True, timeout=45,
+                                        env=dict(os.environ, CIUKI_DOWNLOAD_DIRECTORY=folder, CIUKI_DOWNLOAD_TEST='callbacks'))
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual((Path(folder) / 'result.txt').read_bytes(), b'Ciuki')
+                print(result.stdout, end='')
+            return
+        if os.environ.get('CIUKI_DOWNLOAD_LOCAL_FILE') == '1':
+            for mode in ('small', 'duplicate', 'denied', 'cancel-save', 'cancel'):
+                with self.subTest(mode=mode), tempfile.TemporaryDirectory(dir=OUT) as folder:
+                    page = Path(folder) / 'payload.txt'
+                    size = 1024 if mode != 'cancel' else 1024*1024
+                    with page.open('wb') as stream:
+                        left=size
+                        while left:
+                            piece=browser_download.BLOCK[:min(left,len(browser_download.BLOCK))]
+                            stream.write(piece);left-=len(piece)
+                    result = subprocess.run([binary, '-w', '640', '-h', '480', '-f', 'ram',
+                                             '--ciuki-resources=' + str(base / 'stage/system/netsurf'),
+                                             '--ciuki-profile=' + folder, page.as_uri()], capture_output=True, text=True, timeout=45,
+                                            env=dict(os.environ, CIUKI_DOWNLOAD_DIRECTORY=folder, CIUKI_DOWNLOAD_TEST=mode))
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    saved=Path(folder)/'result.txt'
+                    if mode in ('cancel', 'cancel-save'):self.assertFalse(saved.exists())
+                    else:self.assertEqual(hashlib.sha256(saved.read_bytes()).hexdigest(),browser_download.digest(size))
+                    print(result.stdout,end='')
+            return
+        fixture = https_fixture.FixtureServer(ROOT / 'tests/suites/fixtures/f6-browser').start()
+        self.addCleanup(fixture.stop)
+        for mode in ('small', 'large', 'chunked', 'duplicate', 'denied', 'cancel-save', 'cancel', 'truncated'):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory(dir=OUT) as folder:
+                route = 'small' if mode == 'cancel-save' else mode
+                url = f'https://fixture.test:{fixture.https_port}/dl/{route}'
+                result = subprocess.run([binary, '-w', '640', '-h', '480', '-f', 'ram', '--test=browser',
+                                         '--ciuki-resources=' + str(base / 'stage/system/netsurf'),
+                                         '--ciuki-profile=' + folder, url], capture_output=True, text=True, timeout=90,
+                                        env=dict(os.environ, CIUKI_TEST_REQUEST='f6:browser run=12345678 url=https://fixture.test/dl/small',
+                                                 CIUKI_DOWNLOAD_DIRECTORY=folder, CIUKI_DOWNLOAD_TEST=mode))
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn('PASS production download callbacks/dialogs', result.stdout)
+                # Every mode starts from a real HTTPS fetch of the attachment.
+                self.assertIn(f'fetch url=https://fixture.test/dl/{route} stage=response code=200', result.stderr)
+                self.assertIn('download event=create', result.stderr)
+                if mode == 'denied':
+                    self.assertIn('download event=save-error errno=%d' % errno.EACCES, result.stderr)
+                if mode == 'duplicate':
+                    self.assertIn('download event=save-error errno=%d' % errno.EEXIST, result.stderr)
+                saved = Path(folder) / 'result.txt'
+                if mode in ('cancel', 'cancel-save', 'truncated'):
+                    self.assertFalse(saved.exists())
+                else:
+                    size = browser_download.ROUTES[route]
+                    h = hashlib.sha256()
+                    with saved.open('rb') as stream:
+                        while piece := stream.read(16384):h.update(piece)
+                    self.assertEqual(saved.stat().st_size, size)
+                    self.assertEqual(h.hexdigest(), browser_download.digest(size))
+                self.assertFalse(list(Path(folder).glob('.netsurf-*')))
+                print(result.stdout, end='')
+
+
+if __name__ == '__main__':
+    unittest.main()

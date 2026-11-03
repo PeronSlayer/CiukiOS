@@ -51,11 +51,13 @@ import socket
 import ssl
 import sys
 import threading
+import time
 from pathlib import Path
 from urllib.parse import unquote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from evidence import EvidenceNotRun  # noqa: E402
+import browser_download  # noqa: E402
 
 GUEST_ADDRESS = '10.0.2.100'
 FIXTURE_HOST = 'fixture.test'
@@ -209,10 +211,42 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     extra={'site': name, 'file': target.relative_to(site['directory']).as_posix(),
                            'alias': alias, 'bytes': len(body)})
 
+    def _download(self, route):
+        if route not in browser_download.ROUTES:
+            self._reply(404);return
+        size=browser_download.ROUTES[route]
+        chunked=route=='chunked'
+        self.send_response(200)
+        self.send_header('Content-Type','text/plain')
+        self.send_header('Content-Disposition','attachment; filename="beta-%s.txt"' % route)
+        self.send_header('Cache-Control','no-store')
+        self.send_header('Transfer-Encoding' if chunked else 'Content-Length','chunked' if chunked else str(size))
+        self.end_headers()
+        sent=0
+        target=size//2 if route=='truncated' else size
+        try:
+            if self.command!='HEAD':
+                while sent<target:
+                    data=browser_download.BLOCK[:min(target-sent,len(browser_download.BLOCK))]
+                    if chunked:self.wfile.write(('%x\r\n' % len(data)).encode())
+                    self.wfile.write(data)
+                    if chunked:self.wfile.write(b'\r\n')
+                    sent+=len(data)
+                    if route=='cancel':self.wfile.flush();time.sleep(.01)
+                if chunked:self.wfile.write(b'0\r\n\r\n')
+            self.wfile.flush()
+        except (OSError,ssl.SSLError):
+            pass
+        self.close_connection=True
+        self.server.observe({'scheme':self.server.scheme,'method':self.command,'path':self.path,
+                             'status':200,'bytes':sent,'attachment':True})
+
     def do_GET(self):
         path = self.path.split('?', 1)[0]
         secure = self.server.scheme == 'https'
-        if path.startswith(SITE_PREFIX) and self.server.sites:
+        if path.startswith('/dl/'):
+            self._download(path[4:])
+        elif path.startswith(SITE_PREFIX) and self.server.sites:
             self._site(path)
         elif path == '/page':
             self._reply(200, (PAGE % self.server.scheme).encode())

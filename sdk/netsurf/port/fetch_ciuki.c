@@ -65,6 +65,15 @@ static int completion_live;
 static struct ciuki_fetch *jobs;
 static unsigned references;
 static bool in_poll;
+/* Called only by llcache's successful single-user streaming promotion.
+ * Keep document fetches at their original encoded and decoded admission. */
+void ciuki_fetch_download_stream(struct fetch *parent)
+{
+    for(struct ciuki_fetch *f=jobs;f;f=f->next)
+        if(f->parent==parent && f->job && f->job->http)
+            f->job->http->body_limit=CIUKI_HTTP_DOWNLOAD;
+}
+
 static unsigned cookie_count;
 static const struct cookie_data *oldest_cookie;
 static char cookie_keys[3][CIUKI_HTTP_LINE+1];
