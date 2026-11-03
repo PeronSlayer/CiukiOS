@@ -5,9 +5,10 @@ primary-source decisions: [DirectPlay design](../design/directplay.md).
 The implementer's command/results table is in
 `build/codex/fx-beta-dplay-report.md`.
 
-The lobby message channel is implemented in patch 0018. The exact-hash
-DirectPlay PEs remain **unqualified** because this sandbox kills the confined
-H1 adapter at startup, before any PE runs. No canonical image was built and no guest was run by the implementer. An H0 bind, a native callback harness, and a
+The lobby message channel is implemented in patch 0018. The implementer's
+sandbox killed the confined H1 adapter at startup, before any PE ran; the
+lead's host then ran it and the exact-hash DirectPlay PEs are **qualified**
+(see "Lead H1 qualification" below). No canonical image was built and no guest was run by the implementer. An H0 bind, a native callback harness, and a
 CiukiOS-to-CiukiOS LAN pair each have distinct evidence boundaries.
 
 ## Host and deployment gates for the lead
@@ -41,6 +42,42 @@ dplayx.dll and dpwsockx.dll, verifies both builtin manifests, rejects census
 placeholders and hashes the three files read from the FAT32 image. It does
 not copy, rebuild, mount or mutate the image. A rejection while the trio is
 pending is expected and must not be bypassed.
+
+## Lead H1 qualification (2026-11-03)
+
+Run on the lead's host, worktree `wt/fx-beta-dplay` at `f1dac1e52`, with
+`ASAN_OPTIONS=detect_leaks=1` and `nice -n 19`. `tests.host.test_lan_live`
+was not run (it takes the runner lock while a calibration QEMU was active).
+
+| Gate | Before promotion | After promotion |
+| --- | --- | --- |
+| directplay `test_directplay`, `test_deployment`, `test_lobby_fixture`, `test_wire` | 9 tests OK | 9 tests OK |
+| wine `test_wine_upper` | 24 tests OK, 1 skip (conformance programs not built) | 24 tests OK, 1 skip (same) |
+| wine `test_upper_dlls`, `test_cached_upper` | 25 tests OK | 25 tests OK |
+| `tests.host.win32.test_kernel_core`, `test_probe_registry` | - | 14 tests OK |
+| `scripts/test/acceptance.py validate f5-core` / `dplay-lobby` | - | 21 / 1 cases valid |
+
+H1 (`build/win32/upper/h1-load.json`, adapter ntdll
+`e1fe72296a1a0dce0a2f74a227dee634835a2450e2f16749aaae39a9d7ddfa0c`, core
+KERNEL32 `77b25f4f…`, NTDLL `5dbde4c2…`): all 21 reused candidates
+`loaded`, every attach TRUE, attach and detach sets equal, no mapping or
+shared object left. The trio:
+
+| PE | SHA-256 | H1 attach (TRUE) | Detach |
+| --- | --- | --- | --- |
+| dplay.dll | `c68e48608b85b6b842814e02ea0d52a222e8c5eed142c92799366e2e78a62bad` | dplay | 1 |
+| dplayx.dll | `a0770312e04b3bee66f319c19fb36168e9f035c88570ace84d7fe5d71b305138` | winmm, user32, gdi32, msvcrt, rpcrt4, combase, coml2, ole32, dplayx | 9 (DPLAYX returns FALSE, as upstream) |
+| dpwsockx.dll | `0883cf48a85464f0da41fdec3c9e9639619c4910a5893f60feb07f8e34ebe7d9` | user32, msvcrt, dpwsockx | 3 |
+
+H0 binds all three at the same hashes. Promotion: the trio left
+`PENDING_QUALIFICATION` (OLEDLG and WININET keep it), `record-evidence`
+now also writes the reviewed pending list into the record (before, a policy
+change failed `validate`), the qualified set is 19, the w32-upper-dlls
+fixture has census entries for the trio and `tests/suites/f5-core.json`
+expects 19 DLLs. The H1 fixture dry-run passes the case predicates with
+`dlls=19 loaded=19 entries=19 freed=19 exit=0 clean=1`. Staging the record
+into a scratch copy of the current core store gives 63 builtins, 19 reused,
+`dplayx.dll` replacing the census placeholder `5ba9965d…`, and passes T1.
 
 ## Authored guest checks
 

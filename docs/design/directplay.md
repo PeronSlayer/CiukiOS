@@ -192,3 +192,27 @@ uses the process context that owns each handle. Only SYNCHRONIZE and
 PROCESS_DUP_HANDLE are requested for the channel's peer process references.
 Validate a local event duplicate before duplicating that copy into the peer;
 never reuse a caller's handle after acquiring the owned copy.
+
+## fx-beta-dplay H1 qualification (2026-11-03)
+
+The lead's host ran the confined i386 H1 adapter (it starts there; the
+implementer's sandbox killed it with SIGSYS). The exact-hash PEs
+`dplay.dll` `c68e4860…`, `dplayx.dll` `a0770312…` and `dpwsockx.dll`
+`0883cf48…` loaded through the production loader with every DllMain attach
+returning TRUE and every attached module detached; `wine_upper.py
+record-evidence` then qualified them and they join the staged builtin store
+(the qualified `dplayx.dll` replaces the census placeholder). OLEDLG and
+WININET stay pending. Upstream Wine's
+[`DPLAYX_DestructData`](https://gitlab.winehq.org/wine/wine/-/blob/wine-10.0/dlls/dplayx/dplayx_global.c)
+returns FALSE from `DLL_PROCESS_DETACH`; the
+[DllMain contract](https://learn.microsoft.com/en-us/windows/win32/dlls/dllmain)
+ignores that value, so the qualification rule checks attach results only.
+The w32-upper-dlls fixture gains one pure census entry per DLL (no registry,
+process or network service): the DPLAY `DirectPlayCreate` forwarder resolves
+to DPLAYX's export and refuses aggregation; DPLAYX creates and releases a
+`DirectPlayLobby` object and refuses non-zero reserved data; DPWSOCKX
+`SPInit` refuses a provider GUID other than TCP/IP or IPX before it fills the
+callback table or starts Winsock (pinned
+[dpwsockx_main.c](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/dpwsockx/dpwsockx_main.c)).
+This qualifies DLL loading and initialization only, not DirectPlay sessions,
+the guest lobby channel or Windows IPX interoperability.

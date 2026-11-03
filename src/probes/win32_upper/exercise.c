@@ -112,6 +112,49 @@ static int exercise(const char *name, void *m, const struct w32_upper_env *e, ui
         STEP(RELEASE(bytes) == 0);
         return 1;
     }
+    if (same(name, "dplay.dll")) {
+        /* The legacy DLL forwards to DPLAYX (Wine dplay.spec): the loader
+         * resolves the forwarder to DPLAYX's own export, and aggregation is
+         * refused there before any object exists. */
+        PROC(DirectPlayCreate, HRESULT, W32API, (UUID *, void **, void *));
+        STEP(DirectPlayCreate);
+        void *dplayx = e->handle("dplayx.dll");
+        STEP(dplayx && (void *)DirectPlayCreate == e->proc(dplayx, "DirectPlayCreate"));
+        UUID provider = {0, 0, 0, {0}};
+        void *dp = (void *)fdi_arena;
+        STEP(DirectPlayCreate(&provider, &dp, (void *)fdi_arena) == (HRESULT)0x80040110u /* CLASS_E_NOAGGREGATION */
+             && dp == (void *)fdi_arena);
+        return 1;
+    }
+    if (same(name, "dplayx.dll")) {
+        /* A DirectPlayLobby object in memory (the patch 0018 message queues
+         * start empty): no registry, process or network service. */
+        PROC(DirectPlayLobbyCreateA, HRESULT, W32API, (UUID *, void **, void *, void *, DWORD));
+        STEP(DirectPlayLobbyCreateA);
+        void *lobby = (void *)fdi_arena;
+        STEP(DirectPlayLobbyCreateA(0, &lobby, 0, 0, 4) == (HRESULT)0x80070057u /* DPERR_INVALIDPARAMS */ && !lobby);
+        STEP(DirectPlayLobbyCreateA(0, &lobby, 0, 0, 0) == 0 && lobby);
+        STEP(RELEASE(lobby) == 0);
+        return 1;
+    }
+    if (same(name, "dpwsockx.dll")) {
+        /* SPInit refuses a provider GUID other than TCP/IP or IPX before it
+         * fills the callback table or starts Winsock. */
+        typedef struct { void *cb, *isp; WCHAR *name; UUID *guid; DWORD reserved1, reserved2, header;
+                         void *address; DWORD address_size, version; } SPINITDATA;
+        PROC(SPInit, HRESULT, W32API, (SPINITDATA *));
+        STEP(SPInit);
+        static WCHAR provider_name[] = {'C', 'i', 'u', 'k', 'i', 0};
+        uint32_t callbacks[24] = {sizeof(callbacks)};
+        UUID guid = {0, 0, 0, {0}};
+        SPINITDATA data = {callbacks, 0, provider_name, &guid, 0, 0, 0, 0, 0, 0};
+        STEP(SPInit(&data) == (HRESULT)0x887700fau /* DPERR_UNAVAILABLE */);
+        uint32_t untouched = 1;
+        for (unsigned i = 1; i < 24; i++)
+            untouched &= callbacks[i] == 0;
+        STEP(untouched && data.header == 0);
+        return 1;
+    }
     if (same(name, "msvcrt.dll")) {
         PROC(malloc, void *, CDECL, (uint32_t));
         PROC(free, void, CDECL, (void *));

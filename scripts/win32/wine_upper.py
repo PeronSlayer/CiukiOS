@@ -258,12 +258,10 @@ NOT_REUSED = {'imm32.dll': 'The CiukiOS IMM32 W21 placeholder is smaller (3,072 
               'Windows 10 provide.'}
 # Build candidates stay out of the image until the lead can execute their
 # DllMains and qualify the runtime paths. H0 binding is insufficient.
-PENDING_QUALIFICATION = {
-    name + '.dll': 'fx-beta-dplay: exact-hash H0 binds; H1 adapter startup/confinement is blocked by '
-                   'sandbox SIGSYS before PE execution; deployment, lobby runtime and Windows IPX capture gates remain'
-    for name in ('dplayx', 'dplay', 'dpwsockx')}
-PENDING_QUALIFICATION.update({name + '.dll': 'fx-hlutils: import closure and H0/H1 qualification required'
-                              for name in ('oledlg', 'wininet')})
+# fx-beta-dplay: DPLAYX, DPLAY and DPWSOCKX left this list on the lead's
+# exact-hash H1 run (2026-11-03); record-evidence qualifies them.
+PENDING_QUALIFICATION = {name + '.dll': 'fx-hlutils: import closure and H0/H1 qualification required'
+                         for name in ('oledlg', 'wininet')}
 # Reused PEs that join the image's builtin store once their recorded host
 # evidence passes (record 'load': H0 binding and H1 DllMain attach/detach on
 # the PE with this exact hash; qualified_by_evidence). f5-20D (the cached
@@ -936,6 +934,8 @@ def record_evidence(output):
         for dll, digest in evidence[key]['pe_sha256'].items():
             if data['dlls'][dll]['sha256'] != digest:
                 raise ValueError(f'{name} ran on another {dll}')
+    # The reviewed candidate list is part of the policy this step applies.
+    data['pending_qualification'] = PENDING_QUALIFICATION
     data['load'] = {**evidence, 'adapter': 'H0: native production-loader model, DllMain observed. '
                     'H1: i386 Linux adapter, production loader and core PEs, every DllMain executed; '
                     'PE ntdll with the H1 transport (identity, w32srv atoms, console), seccomp-confined.'}

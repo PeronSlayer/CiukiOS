@@ -76,8 +76,8 @@ class Deployment(unittest.TestCase):
                 self.assertTrue(args[3].startswith('::/System/Win32/'))
                 return payloads[args[3].removeprefix('::/System/Win32/')]
             manifests()
-            # Model future genuine H1 qualification in an isolated test only.
-            # The real DirectPlay entries stay pending in the production record.
+            # Synthetic payloads and evidence, isolated from the production
+            # record (where the real trio is qualified by its exact-hash H1).
             with mock.patch.object(wine_upper, 'QUALIFIED', set(names)), mock.patch.object(upper_dlls.subprocess, 'check_output', side_effect=mtype):
                 self.assertEqual(upper_dlls.verify_directplay_image(image, record),
                                  {n: record['dlls'][n]['sha256'] for n in names})

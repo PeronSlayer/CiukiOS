@@ -277,17 +277,11 @@ Wine `b073859675060c9211fcbccfd90e4e87520dc2c2`, archive SHA-256 `c5e0b3f5f7efaf
 | msvcrt.dll | `0x748e0000` | 606,208 | 614,400 | 148 | 5 | 3 | `cad64c71decbc34a` | reused, qualified (staged builtin) |
 | coml2.dll | `0x74980000` | 86,016 | 86,016 | 21 | 2 | 0 | `ea2084426793213f` | reused, qualified (staged builtin) |
 | shcore.dll | `0x749a0000` | 77,824 | 77,824 | 19 | 3 | 0 | `faf6c059247cafe6` | reused, qualified (staged builtin) |
-| dplayx.dll | `0x749c0000` | 200,704 | 200,704 | 49 | 2 | 6 | `a0770312e04b3bee` | build candidate, pending H1 |
-| dplay.dll | `0x74a00000` | 24,576 | 24,576 | 6 | 1 | 3 | `c68e48608b85b6b8` | build candidate, pending H1 |
-| dpwsockx.dll | `0x74a10000` | 57,344 | 57,344 | 14 | 2 | 6 | `0883cf48a85464f0` | build candidate, pending H1 |
+| dplayx.dll | `0x749c0000` | 200,704 | 200,704 | 49 | 2 | 6 | `a0770312e04b3bee` | reused, qualified (staged builtin) |
+| dplay.dll | `0x74a00000` | 24,576 | 24,576 | 6 | 1 | 3 | `c68e48608b85b6b8` | reused, qualified (staged builtin) |
+| dpwsockx.dll | `0x74a10000` | 57,344 | 57,344 | 14 | 2 | 6 | `0883cf48a85464f0` | reused, qualified (staged builtin) |
 | oledlg.dll | `0x74a20000` | 196,608 | 196,608 | 48 | 2 | 199 | `ffbdc92a3e110d35` | build candidate, pending H1 |
 | wininet.dll | `0x74a50000` | 430,080 | 430,080 | 105 | 2 | 201 | `91737d024af062a9` | build candidate, pending H1 |
-
-`dplay.dll`: fx-beta-dplay: exact-hash H0 binds; H1 adapter startup/confinement is blocked by sandbox SIGSYS before PE execution; deployment, lobby runtime and Windows IPX capture gates remain.
-
-`dplayx.dll`: fx-beta-dplay: exact-hash H0 binds; H1 adapter startup/confinement is blocked by sandbox SIGSYS before PE execution; deployment, lobby runtime and Windows IPX capture gates remain.
-
-`dpwsockx.dll`: fx-beta-dplay: exact-hash H0 binds; H1 adapter startup/confinement is blocked by sandbox SIGSYS before PE execution; deployment, lobby runtime and Windows IPX capture gates remain.
 
 `oledlg.dll`: fx-hlutils: import closure and H0/H1 qualification required.
 
@@ -464,16 +458,16 @@ H0: native production-loader model, DllMain observed. H1: i386 Linux adapter, pr
 | advpack.dll | bound | 12/12 | loaded | 11/11 | 11 | 13 | 0 |
 | cabinet.dll | bound | 3/3 | loaded | 2/2 | 2 | 11 | 0 |
 | combase.dll | bound | 8/8 | loaded | 7/7 | 7 | 11 | 0 |
-| comctl32.dll | bound | 7/7 | loaded | 6/6 | 6 | 51 | 44 |
-| comdlg32.dll | bound | 9/9 | loaded | 8/8 | 8 | 51 | 44 |
+| comctl32.dll | bound | 7/7 | loaded | 6/6 | 6 | 31 | 44 |
+| comdlg32.dll | bound | 9/9 | loaded | 8/8 | 8 | 31 | 44 |
 | coml2.dll | bound | 3/3 | loaded | 2/2 | 2 | 11 | 0 |
-| dplay.dll | bound | 2/2 | not executed (sandbox SIGSYS) | - | - | - | - |
-| dplayx.dll | bound | 10/10 | not executed (sandbox SIGSYS) | - | - | - | - |
-| dpwsockx.dll | bound | 4/4 | not executed (sandbox SIGSYS) | - | - | - | - |
+| dplay.dll | bound | 2/2 | loaded | 1/1 | 1 | 0 | 0 |
+| dplayx.dll | bound | 10/10 | loaded | 9/9 | 9 | 11 | 0 |
+| dpwsockx.dll | bound | 4/4 | loaded | 3/3 | 3 | 11 | 0 |
 | msvcrt.dll | bound | 2/2 | loaded | 1/1 | 1 | 11 | 0 |
 | ole32.dll | bound | 8/8 | loaded | 7/7 | 7 | 11 | 0 |
 | oleaut32.dll | bound | 9/9 | loaded | 8/8 | 8 | 11 | 0 |
-| oledlg.dll | bound | 14/14 | not executed (sandbox SIGSYS) | - | - | - | - |
+| oledlg.dll | bound | 14/14 | loaded | 13/13 | 13 | 31 | 54 |
 | riched20.dll | bound | 10/10 | loaded | 9/9 | 9 | 11 | 8 |
 | riched32.dll | bound | 11/11 | loaded | 10/10 | 10 | 11 | 10 |
 | rpcrt4.dll | bound | 3/3 | loaded | 2/2 | 2 | 11 | 0 |
@@ -481,7 +475,7 @@ H0: native production-loader model, DllMain observed. H1: i386 Linux adapter, pr
 | shcore.dll | bound | 3/3 | loaded | 2/2 | 2 | 11 | 0 |
 | shell32.dll | bound | 7/7 | loaded | 6/6 | 6 | 11 | 0 |
 | shlwapi.dll | bound | 6/6 | loaded | 5/5 | 5 | 11 | 0 |
-| wininet.dll | bound | 8/8 | not executed (sandbox SIGSYS) | - | - | - | - |
+| wininet.dll | bound | 8/8 | loaded | 7/7 | 7 | 12 | 3 |
 
 ### Upstream conformance units on the H1 adapter (generated)
 
