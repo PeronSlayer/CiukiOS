@@ -44,6 +44,11 @@ int main(int argc,char **argv)
         e=dos_titles_list(&disk,titles,DOS_TITLES_MAX,&n);
         printf("list error=%d count=%u\n",e,n);
         for (unsigned i=0;!e && i<n;i++) printf("title %s kib=%u programs=%u\n",titles[i].name,titles[i].kib,titles[i].programs);
+    } else if (!strcmp(op,"page")) {
+        struct dos_title titles[DOS_TITLES_PAGE];unsigned n=0;bool more=false;
+        e=dos_titles_page(&disk,titles,DOS_TITLES_PAGE,&n,argc>=6 ? argv[5] : 0,&more);
+        printf("page error=%d count=%u more=%u\n",e,n,more);
+        for(unsigned i=0;!e && i<n;i++)printf("title %s kib=%u programs=%u root=%s\n",titles[i].name,titles[i].kib,titles[i].programs,titles[i].location);
     } else if (!strcmp(op,"remove") && argc>=6) {
         uint32_t kib=0; e=dos_titles_remove(&disk,argv[5],&kib);
         printf("remove error=%d kib=%u\n",e,kib);

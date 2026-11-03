@@ -150,6 +150,13 @@ static int installed_programs(void *ctx,struct desk_uninstall_entry *out,unsigne
     strcpy(out[0].version,"1.9");strcpy(out[0].publisher,"id Software");out[0].disk_bytes=8192;out[0].inventory_more=program_overflow;
     strcpy(out[1].name,"Desktop");out[1].no_remove=1;out[1].system_component=1;return 2;
 }
+static unsigned page_first,page_next,page_variant;
+static int page_programs(void *ctx,int next){(void)ctx;if(next)page_next++;else page_first++;return 0;}
+static int reordered_programs(void *ctx,struct desk_uninstall_entry *out,unsigned cap)
+{
+    int n=installed_programs(ctx,out,cap);strcpy(out[0].key,"game/2");strcpy(out[1].key,"native/desktop");
+    if(page_variant){struct desk_uninstall_entry r=out[0];out[0]=out[1];out[1]=r;}out[0].inventory_more=program_overflow;out[1].inventory_more=0;return n;
+}
 static int remove_program(void *ctx,const struct desk_uninstall_entry *r)
 {(void)ctx;assert(r->game==2);program_removes++;return 0;}
 static int install_program(void *ctx,const char *path)
@@ -267,6 +274,12 @@ static void programs_page(void)
     assert(program_installs==1);
     program_overflow=1;cp_open(&a,CP_UNINSTALL);
     assert(a.uninstall_count==2 && strstr(du_get(&u,985)->text,"More programs exist"));
+    a.host.programs_page=page_programs;a.host.uninstall_list=reordered_programs;cp_open(&a,CP_UNINSTALL);
+    struct du_event preserve={.type=DU_EV_SELECT,.id=982,.index=0};u.event(&u,&preserve,u.user);
+    page_variant=1;cp_open(&a,CP_UNINSTALL);
+    assert(a.uninstall_selected==1 && !strcmp(a.uninstall[a.uninstall_selected].key,"game/2") && !du_get(&u,983)->disabled);
+    at_click_widget(&u,990);assert(page_next==1);at_click_widget(&u,989);assert(page_first==1);
+    page_variant=0;
     program_overflow=0;
     cp_detach(&a);du_release(&u);
     /* sec-user-04: a Standard user sees the all-users bundled game but cannot remove it. */

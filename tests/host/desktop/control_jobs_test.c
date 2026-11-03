@@ -101,6 +101,16 @@ int ciuki_devctl(int fd,uint32_t op,void *record,uint32_t size)
 { (void)fd; (void)op; (void)record; (void)size; errno=ENODEV; return -1; }
 int cp_program_list(struct cp_program_store *store,struct desk_uninstall_entry *out,unsigned cap)
 { (void)store; assert(cap); memset(out,0,sizeof(*out)); strcpy(out->name,"Fixture"); return 1; }
+static unsigned program_page_variant;
+int cp_program_page(struct cp_program_store *store,struct desk_uninstall_entry *out,unsigned cap,const struct desk_uninstall_entry *after)
+{
+    if(!program_page_variant)return cp_program_list(store,out,cap);
+    assert(cap>=2);memset(out,0,2*sizeof(*out));
+    if(!after){strcpy(out[0].name,"Alpha");strcpy(out[0].key,"alpha");out[0].inventory_more=1;strcpy(out[1].name,"Beta");strcpy(out[1].key,"beta");return 2;}
+    assert(!strcmp(after->key,"beta"));strcpy(out[0].name,"Zulu renamed");strcpy(out[0].key,"selected");return 1;
+}
+int cp_program_import(struct cp_program_store *store,const char *path)
+{ (void)store;(void)path;return -ENOSYS; }
 int cp_program_shortcuts(struct cp_program_store *store,const char *path)
 { (void)store; (void)path; assert(!"list-only worker must not remove shortcuts"); return -ENOSYS; }
 int cp_program_restore_shortcut(struct cp_program_store *store,const char *path)
@@ -136,7 +146,7 @@ static void init_panel(struct cp_main *m,int page)
 }
 static void finish_panel(struct cp_main *m)
 {
-    cp_job_finish(&m->assets); cp_job_finish(&m->program_scan); cp_job_finish(&m->setup_job); free(m->setup_cfg);
+    cp_job_finish(&m->registration_job);cp_job_finish(&m->assets); cp_job_finish(&m->program_scan); cp_job_finish(&m->setup_job); free(m->setup_cfg);
     cp_detach(&m->app); completion_stop(m);
     free(m->program_next); free(m->hwid_pci); free(m->hwid_usb);
 }
@@ -226,6 +236,14 @@ static void jobs(const char *fonts)
     m.ui.dialog.kind=DU_DLG_MESSAGE; idle(&m); assert(!m.programs_ready);
     m.ui.dialog.kind=0; idle(&m); assert(m.programs_ready && m.program_count==1 && !m.program_scan.started);
     assert(program_reports>=1); /* fx-accuninst: every adopted inventory is reported */
+    /* A refresh whose insertion/rename moved the selected key to another
+     * page retains that identity, instead of selecting a different row. */
+    program_page_variant=1;m.program_has_focus=1;m.program_has_after=0;
+    memset(&m.program_focus,0,sizeof(m.program_focus));strcpy(m.program_focus.key,"selected");strcpy(m.program_focus.name,"Old name");
+    m.program_next=calloc(CP_PROGRAM_MAX,sizeof(*m.program_next));assert(m.program_next);
+    scan_programs(&m);assert(m.next_program_count==1 && !strcmp(m.program_next[0].key,"selected"));
+    assert(m.next_program_has_after && !strcmp(m.next_program_after.key,"beta"));
+    free(m.program_next);m.program_next=NULL;m.program_has_focus=0;program_page_variant=0;
     /* Fonts complete away from Appearance and stay retained when returning. */
     m.app.host.fonts_async=1; m.app.host.fonts_path=fonts;
     cp_open(&m.app,CP_FONTS); du_render(&m.ui); idle(&m); assert(m.app.font_job);

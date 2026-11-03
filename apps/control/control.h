@@ -206,6 +206,7 @@ struct cp_host {
     int (*startup_list)(void *, struct desk_startup_entry *, unsigned);
     int (*startup_enable)(void *, const struct desk_startup_entry *, int);
     int (*uninstall_list)(void *, struct desk_uninstall_entry *, unsigned);
+    int (*programs_page)(void *,int next); /* 0 first page, 1 next page */
     int (*uninstall_run)(void *, const char *key);
     /* 0/-errno synchronously, or -EINPROGRESS: a worker runs the removal and
      * the host calls cp_program_removed with its result (fx-accuninst G9). */

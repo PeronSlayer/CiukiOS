@@ -19,6 +19,7 @@
 /* fx-accuninst (dosvm_titles.c): weak, DOSVM host harnesses link without it. */
 extern int dosvm_titles_list(const struct dos_identity *, uint32_t user_text, uint32_t cap, uint32_t *bytes,
                              uint32_t *count, uint32_t *journal) __attribute__((weak));
+int dosvm_titles_page(const struct dos_identity *,uint32_t,uint32_t,uint32_t *,uint32_t *,uint32_t *,const char *,uint32_t *) __attribute__((weak));
 extern int dosvm_titles_remove(const struct dos_identity *, const char *name, uint32_t *kib) __attribute__((weak));
 extern uint32_t joystick_session(void) __attribute__((weak));
 extern int joystick_route_validate(const struct joystick_route *) __attribute__((weak));
@@ -413,17 +414,21 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
         int e=copy_from_user(&c,tf->ecx,sizeof(c)); if (e) return e;
         if (c.version!=CIUKI_DOSVM_VERSION) return -EOPNOTSUPP;
         valid.version=CIUKI_DOSVM_VERSION; valid.size=sizeof(valid);
-        if (op==CIUKI_DOSVM_TITLE_LIST) { valid.text.buffer=c.text.buffer; valid.text.capacity=c.text.capacity; }
+        if (op==CIUKI_DOSVM_TITLE_LIST) { valid.text.buffer=c.text.buffer; valid.text.capacity=c.text.capacity; memcpy(valid.name,c.name,sizeof(valid.name)); }
         else memcpy(valid.name,c.name,sizeof(valid.name));
         if (memcmp(&c,&valid,sizeof(c))) return -EINVAL;
-        if (op==CIUKI_DOSVM_TITLE_LIST && (c.text.capacity<16 || c.text.capacity>CIUKI_DOSVM_TITLE_TEXT_MAX)) return -EINVAL;
+        if (op==CIUKI_DOSVM_TITLE_LIST && (c.name[sizeof(c.name)-1] || c.text.capacity<16 || c.text.capacity>CIUKI_DOSVM_TITLE_TEXT_MAX)) return -EINVAL;
         if (op==CIUKI_DOSVM_TITLE_REMOVE && (!c.name[0] || c.name[sizeof(c.name)-1])) return -EINVAL;
         if ((op==CIUKI_DOSVM_TITLE_LIST && !dosvm_titles_list) || (op==CIUKI_DOSVM_TITLE_REMOVE && !dosvm_titles_remove)) return -ENOSYS;
         struct ua_pin pin; e=ua_pin(p->memory,&pin,tf->ecx,sizeof(c),true); if (e) return e;
         struct dos_identity owner;
         e=dos_identity_capture(&owner,p);
         if (!e) {
-            if (op==CIUKI_DOSVM_TITLE_LIST) e=dosvm_titles_list(&owner,c.text.buffer,c.text.capacity,&c.changed,&c.reason,&c.state);
+            if (op==CIUKI_DOSVM_TITLE_LIST) {
+                if(dosvm_titles_page)e=dosvm_titles_page(&owner,c.text.buffer,c.text.capacity,&c.changed,&c.reason,&c.state,c.name,&c.focused);
+                else if(c.name[0])e=-ENOSYS;
+                else e=dosvm_titles_list(&owner,c.text.buffer,c.text.capacity,&c.changed,&c.reason,&c.state);
+            }
             else e=dosvm_titles_remove(&owner,c.name,&c.changed);
             dos_identity_release(&owner);
         }

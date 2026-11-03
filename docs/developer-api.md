@@ -6113,13 +6113,17 @@ G17 owner-bound visible OEM text and window execution policy. No pointers.
 #define CIUKI_DOSVM_POLICY 23u
 ```
 
-fx-accuninst: MS-DOS programs installed in the caller's own desktop DOS
-Box (C:\GAME\<name> holding an .EXE/.COM/.BAT on its private C:).
-Own-session; no VM handle. TITLE_LIST: text.buffer/text.capacity
-(16..4096) receive "NAME\tKIB\n" lines; changed=bytes, reason=count,
-state=1 when the DOS Box C: exists. TITLE_REMOVE: name (an 8.3 name)
-input; one journal transaction; changed=KiB. EBUSY while a DOS window of
-the user holds its C:, ENOENT for no such program.
+Installed MS-DOS programs on the caller's private DOS Box C: explicit
+C:\CIUKOWN records plus the existing C:\GAME directory discovery fallback.
+Own-session; no VM handle. TITLE_LIST: text.buffer/text.capacity (16..4096)
+receive "ID\tKIB\tC:\\actual\\root\n" lines. name is an optional exclusive
+identity cursor (empty starts enumeration); changed=bytes, reason=count,
+state=1 when the journal exists, focused=1 when another page exists.
+TITLE_REMOVE: name is OWN:<id> for a record (id: up to eight DOS characters)
+or an inferred 8.3 directory name. changed=KiB; exact owned files/metadata
+or the inferred tree commit in one transaction. Record claims and base
+paths exclude inferred tree removal. EBUSY while a DOS window holds C:,
+ENOENT for no such program. No record is retroactively attributed.
 
 ```c
 #define CIUKI_DOSVM_TITLE_LIST 24u

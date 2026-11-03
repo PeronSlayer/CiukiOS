@@ -1148,8 +1148,24 @@ class UninstallTests(unittest.TestCase):
         self.assertTrue(self.match(assertions['listed-once-as-title']['pattern'], r['summary-dos'](1), values))
         typed = [a['text'] for a in steps['dos-commands']['actions'] if 'text' in a]
         self.assertIn(r'COPY C:\COMMAND.COM C:\GAME\CIUKTEST\CIUKTEST.COM', typed)
+        self.assertFalse(any('CIUKOWN' in line for line in typed))  # inferred original-installer regression
         self.assertEqual(c['disk']['dos_c'], {'absent': [r'C:\GAME\CIUKTEST'],
                                               'present': [r'C:\GAME\KEEP\NOTE.TXT', r'C:\COMMAND.COM']})
+
+    def test_custom_dos_ownership_probe(self):
+        c = self.cases['acc-uninstall-dos-custom']
+        acceptance.validate_case(c)
+        commands = next(s['actions'] for s in c['steps'] if s.get('name') == 'dos-commands')
+        typed = [a['text'] for a in commands if 'text' in a]
+        self.assertIn(r'ECHO C:\TOOLS\SHARED>>C:\CIUKOWN\CIUKTEST.TMP', typed)
+        self.assertIn(r'ECHO O C:\TOOLS\SHARED\CIUKTEST.COM>>C:\CIUKOWN\CIUKTEST.TMP', typed)
+        self.assertFalse(any('NOTE.TXT>>' in line for line in typed))
+        self.assertEqual(c['disk']['dos_c']['present'], [r'C:\TOOLS\SHARED\NOTE.TXT', r'C:\COMMAND.COM'])
+        self.assertIn(r'C:\CIUKOWN\CIUKTEST.OWN', c['disk']['dos_c']['absent'])
+        self.records()
+        steps = {s['name']: s for s in acceptance.expand_steps(c['steps'])}
+        self.assertTrue(self.match(steps['rm-result']['wait'][0],
+                                   self.kernel['remove'] % ('OWN:CIUKTEST', 96, 0), {'cp': '61'}))
 
     def test_dos_c_and_unchanged_checks(self):
         spec = {'menu_links': False, 'unchanged': [r'C:\SYSTEM\DOS\UNIFIED.IMG'],

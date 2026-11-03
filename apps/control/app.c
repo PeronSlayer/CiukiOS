@@ -130,6 +130,7 @@ static int uninstall_locked(const struct cp_app *a, const struct desk_uninstall_
      * caller's own, as Windows XP lets a limited user remove it: its
      * UninstallString runs with the user's rights and the kernel still
      * refuses any machine-wide file or HKLM write it attempts. */
+    if(r->ownership[0])return r->kind==DESK_PROGRAM_WIN32 && strncmp(r->key,"HKCU/",5) && strncmp(r->key,"OWN/",4);
     if (r->kind==DESK_PROGRAM_WIN32) return strncmp(r->key,"HKCU/",5)!=0;
     if (r->kind==DESK_PROGRAM_DOSC) return 0;   /* fx-accuninst: the caller's own DOS Box C: */
     const char *profile=getenv("USERPROFILE");
@@ -1176,6 +1177,12 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
             text(a,C_STATUS,status);
         }
         break;
+    case 989: case 990:
+        if(e->type==DU_EV_ACTIVATE && !a->remove_busy && a->host.programs_page){
+            int error=a->host.programs_page(a->host.ctx,e->id==990);
+            if(!error)build(a);
+        }
+        break;
     case 984: if (e->type==DU_EV_ACTIVATE) build(a); break;
     case 986:
         if(e->type==DU_EV_ACTIVATE)du_file_dialog(u,988,0,"Install a program from removable media or CD-ROM","/", "",NULL,NULL);
@@ -1183,7 +1190,7 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
     case 988:
         if(e->type==DU_EV_DIALOG && !e->index && e->text){
             int result=a->host.program_install ? a->host.program_install(a->host.ctx,e->text) : -ENOSYS;
-            text(a,C_STATUS,result ? "Select SETUP.EXE, INSTALL.EXE or a .BAT installer on removable media." : "Installer requested.");
+            text(a,C_STATUS,result==-EINPROGRESS ? "Registering program..." : result ? "Select an installer or a .ciuki-owned registration file." : "Installer requested.");
         }
         break;
     case C_BACK: if (e->type == DU_EV_ACTIVATE) cp_open(a, CP_HOME); break;
@@ -2476,9 +2483,15 @@ static void build(struct cp_app *a)
         setup_tabs(a);
         if (a->setup_tab) setup_build(a);
         else {
+        struct desk_uninstall_entry *selected=malloc(sizeof(*selected));
+        int had_selected=selected && a->uninstall_selected<a->uninstall_count;
+        if(had_selected)*selected=a->uninstall[a->uninstall_selected];
         int count=a->host.uninstall_list ? a->host.uninstall_list(a->host.ctx,a->uninstall,CP_PROGRAM_MAX) : -ENOSYS;
         a->uninstall_count=count>=0 && count<=(int)CP_PROGRAM_MAX ? (unsigned)count : 0;
         a->uninstall_selected=0;
+        for(unsigned k=0;had_selected && k<a->uninstall_count;k++)
+            if(desk_program_identity(selected,&a->uninstall[k])){a->uninstall_selected=k;break;}
+        free(selected);
         for (unsigned k=0;k<a->uninstall_count;k++) {
             struct desk_uninstall_entry *r=&a->uninstall[k];
             r->name[sizeof(r->name)-1]=0; r->key[sizeof(r->key)-1]=0;
@@ -2494,7 +2507,7 @@ static void build(struct cp_app *a)
         }
         add(a,DU_LABEL,981,24,48,508,16,"Install/Uninstall: select a program to remove.");
         w=add(a,DU_LISTVIEW,982,24,76,508,224,"");
-        w->items=a->uninstall_items; w->count=a->uninstall_count; list_style(w,"Name");
+        w->items=a->uninstall_items; w->count=a->uninstall_count; w->active=a->uninstall_selected; list_style(w,"Name");
         w->column_count=4;
         w->columns[0]=(struct du_column){"Name",170,0};
         w->columns[1]=(struct du_column){"Version",64,0};
@@ -2503,13 +2516,15 @@ static void build(struct cp_app *a)
         w->anchors=DU_ANCHOR_GROW_X|DU_ANCHOR_GROW_Y;
         du_set_text(w,count<0 ? "Program inventory unavailable. Refresh to try again." : "No programs are registered.");
         add(a,DU_BUTTON,983,24,316,100,24,"Remove")->disabled=!a->uninstall_count || a->remove_busy ||
-            (!a->host.program_remove && !a->host.uninstall_run) || a->uninstall[0].no_remove || a->uninstall[0].system_component ||
-            uninstall_locked(a,&a->uninstall[0]);   /* sec-user-04 */
+            (!a->host.program_remove && !a->host.uninstall_run) || a->uninstall[a->uninstall_selected].no_remove || a->uninstall[a->uninstall_selected].system_component ||
+            uninstall_locked(a,&a->uninstall[a->uninstall_selected]);   /* sec-user-04 */
         add(a,DU_BUTTON,984,136,316,96,24,"Refresh")->disabled=a->remove_busy;
         add(a,DU_BUTTON,986,244,316,100,24,"Install")->disabled=!a->host.program_install || a->remove_busy;
+        add(a,DU_BUTTON,989,356,316,76,24,"First")->disabled=!a->host.programs_page || a->remove_busy;
+        add(a,DU_BUTTON,990,444,316,76,24,"Next")->disabled=!a->host.programs_page || a->remove_busy || !a->uninstall_count || !a->uninstall[0].inventory_more;
         int dos_busy=a->host.dos_programs_state && a->host.dos_programs_state(a->host.ctx)==-EBUSY;
         add(a,DU_LABEL,985,24,350,508,16,a->remove_busy ? "A program is being removed. The list refreshes when it is done." :
-            a->uninstall_count && a->uninstall[0].inventory_more ? "More programs exist. Remove entries and refresh to see more." :
+            a->uninstall_count && a->uninstall[0].inventory_more ? "More programs exist. Select Next to continue." :
             dos_busy ? "Close every DOS window to list the programs installed in your DOS Box." :
             a->uninstall_count && uninstall_locked(a,&a->uninstall[0]) ? "You must be an administrator to change this setting." :
             "Protected components cannot be removed.");   /* sec-user-04, fx-accuninst */

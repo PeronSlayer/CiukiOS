@@ -5,10 +5,15 @@
 struct cp_program_store {
     const char *root; /* empty on CiukiOS, fixture root on the host */
     void *ctx;
-    unsigned overflow; /* bounded inventory omitted entries; refresh after removal */
+    unsigned overflow; /* another page exists */
     int (*registry_list)(void *,struct desk_uninstall_entry *,unsigned);
+    int (*registry_page)(void *,struct desk_uninstall_entry *,unsigned,const struct desk_uninstall_entry *);
+    const struct desk_uninstall_entry *after; /* private during cp_program_page */
+    unsigned paged;
     int (*registry_check)(void *,const char *); /* exact key presence; avoids bounded-list ambiguity */
     int (*registry_run)(void *,const char *);
+    int (*registry_manageable)(void *,const char *); /* current command/protection guard */
+    int (*registry_forget)(void *,const char *); /* exact metadata-only key, rechecked and flushed */
     int (*game)(void *,unsigned,int,uint32_t *); /* query: 0 absent, 1 present, 2 pending cleanup, or -errno */
     void (*log)(void *,const char *);
     int (*persist)(void *); /* durable icon/settings cleanup before deleting records */
@@ -31,13 +36,14 @@ struct cp_program_store {
     int (*newer)(void *,uint64_t);
     void (*pause)(void *);
     /* fx-accuninst G1: the MS-DOS programs of the user's DOS Box
-     * (CIUKI_DOSVM_TITLE_LIST: "NAME\tKIB\n" lines, returns the count or
+     * (CIUKI_DOSVM_TITLE_LIST: "ID\tKIB\tROOT\n" lines, returns the count or
      * -errno; -EBUSY while a DOS window holds its C:) and their removal
      * (CIUKI_DOSVM_TITLE_REMOVE, one journal transaction). */
     /* fx-acc12: optional diagnostic sink of the worker (the removal's
      * transient registry answers); never the result record. */
     void (*trace)(void *,const char *);
     int (*dos_titles)(void *,char *,unsigned);
+    int (*dos_page)(void *,char *,unsigned,const char *after,unsigned *more);
     int (*dos_remove)(void *,const char *,uint32_t *);
     int dos_state; /* last listing: count, or -errno (summary record) */
 };
@@ -45,6 +51,15 @@ struct cp_program_store {
 #define CP_PROGRAM_CHECK_RETRIES 40u /* 10 s of unanswered key checks after the delegate ended */
 int cp_program_transient(int);
 int cp_program_list(struct cp_program_store *,struct desk_uninstall_entry *,unsigned);
+int cp_program_page(struct cp_program_store *,struct desk_uninstall_entry *,unsigned,const struct desk_uninstall_entry *after);
+/* Installer registration: exact regular files, including exact shortcuts.
+ * Shared/pre-existing files must be marked shared and are never deleted.
+ * The caller serializes installation and removal. Metadata lives exclusively
+ * in store.profile; no profile means no registration authority. */
+struct cp_program_file { const char *path; unsigned shared; };
+#define CP_PROGRAM_FILES_MAX 1024u
+int cp_program_register(struct cp_program_store *,const char *id,const struct desk_uninstall_entry *,const struct cp_program_file *,unsigned);
+int cp_program_import(struct cp_program_store *,const char *manifest);
 int cp_program_remove(struct cp_program_store *,const struct desk_uninstall_entry *);
 /* fx-accuninst G9: remove = finish(begin). begin runs the uninstaller, the
  * kernel removal or the deletion and may take minutes: it touches neither

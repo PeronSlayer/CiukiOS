@@ -376,6 +376,40 @@ def shortcut(title, role):
     return b'CIUKLNK3' + struct.pack('<7Ii', 1, 0, *(len(p) for p in parts), 0) + b''.join(parts)
 
 
+def ownership_batch(title, target, files):
+    """Publish an exact DOS ownership record after a successful installation.
+
+    The caller supplies the actual destination, including a user-selected root.
+    Unlisted/shared files are retained. Temporary metadata is renamed last.
+    """
+    target = target.upper()
+    component = r'[A-Z0-9_~-]{1,8}(?:\.[A-Z0-9_~-]{1,3})?'
+    require(re.fullmatch(r'C:\\(?:' + component + r'(?:\\' + component + r')*)?', target),
+            'ownership target must be a canonical C: DOS path')
+    identity = title['target'].upper()
+    require(re.fullmatch(r'[A-Z0-9_~-]{1,8}', identity), 'ownership record id')
+    paths = sorted({(target.rstrip('\\') + '\\' + name.replace('/', '\\')).upper() for name in files})
+    require(paths and len(paths) <= 1024 and len(paths) == len(files), 'ownership file count/duplicates')
+    for owned in paths:
+        require(re.fullmatch(r'C:\\' + component + r'(?:\\' + component + r')*', owned), 'ownership DOS filename')
+        require(not any(owned == base or owned.startswith(base + '\\') for base in
+                        (r'C:\SYSTEM', r'C:\WINDOWS', r'C:\DOS', r'C:\CIUKOWN', r'C:\COMMAND.COM', r'C:\CONFIG.SYS', r'C:\AUTOEXEC.BAT')),
+                'ownership system path')
+    record = 'C:\\CIUKOWN\\' + identity
+    lines = ['@ECHO OFF', 'IF NOT EXIST C:\\CIUKOWN\\NUL MD C:\\CIUKOWN',
+             'IF EXIST ' + record + '.OWN GOTO OWNEND']
+    lines += ['IF NOT EXIST ' + owned + ' GOTO OWNFAIL' for owned in paths]
+    lines += ['ECHO CIUKDOS1>' + record + '.TMP', 'IF ERRORLEVEL 1 GOTO OWNFAIL',
+              'ECHO ' + target + '>>' + record + '.TMP', 'IF ERRORLEVEL 1 GOTO OWNFAIL']
+    for owned in paths:
+        lines += ['ECHO O\t' + owned + '>>' + record + '.TMP', 'IF ERRORLEVEL 1 GOTO OWNFAIL']
+    lines += ['REN ' + record + '.TMP ' + identity + '.OWN', 'IF ERRORLEVEL 1 GOTO OWNFAIL',
+              'ECHO CiukiOS ownership registered', 'GOTO OWNEND', ':OWNFAIL',
+              'ECHO CiukiOS ownership registration failed', ':OWNEND']
+    require(all(len(line) <= 120 for line in lines), 'ownership command tail')
+    return ('\r\n'.join(lines) + '\r\n').encode('ascii')
+
+
 def batch(title, role, files=()):
     """G20RUN.BAT on D:: create C:\\GAME\\<DIR> (and its subdirectories), copy every pinned
     file from the read-only media to it, then start the game from C:. Exact names from
@@ -396,6 +430,7 @@ def batch(title, role, files=()):
         line = 'COPY /B ' + source + '\\' + dos + ' ' + target + '\\' + dos + ' > NUL'
         require(len(line) <= 120, 'copy line exceeds the DOS command tail: ' + name)
         lines.append(line)
+    if files: lines += ownership_batch(title,target,files).decode('ascii').splitlines()
     lines += ['CD \\GAME\\' + title['target'], executable + (' ' + args if args else '')]
     return ('\r\n'.join(lines) + '\r\n').encode('ascii')
 
@@ -618,6 +653,8 @@ def stage_install_media(host, title, pin, plan, members, image, overlay, directo
     require(not direct or plan['extract'] == {'format': 'zip'}, 'direct ZIP exception only for direct ZIP editions')
     folder = '/SYSTEM/MEDIA/' + title['target']
     files = {folder + '/' + name: data for name, data in members.items()}
+    require('OWNREG.BAT' not in members, 'reserved ownership registration batch')
+    files[folder + '/OWNREG.BAT'] = ownership_batch(title, plan['target'], [f['path'] for f in title['installed']['files']])
     if direct:
         require('CALCOPY.BAT' not in members, 'reserved direct ZIP copy batch name')
         target = plan['target']
@@ -632,6 +669,7 @@ def stage_install_media(host, title, pin, plan, members, image, overlay, directo
                      for path in sorted(parents, key=lambda p: (p.count('\\'), p))]
         commands += ['COPY /B ' + plan['media'] + '\\' + name.replace('/', '\\') + ' ' +
                      target + '\\' + name.replace('/', '\\') for name in sorted(members)]
+        commands += ownership_batch(title, target, members).decode('ascii').splitlines()
         files[folder + '/CALCOPY.BAT'] = ('\r\n'.join(commands) + '\r\n').encode('ascii')
     offset, size = partition(image)
     with host.export_writable(overlay, directory, offset, size) as volume:

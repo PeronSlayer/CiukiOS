@@ -9,8 +9,11 @@
 #include "../fs/fat.h"
 #include "../fs/partition.h"
 #define DOS_TITLES_MAX 64u
-#define DOS_TITLES_FOLDER "GAME" /* C:\GAME: where the CiukiOS DOS install routes put titles */
-struct dos_title { char name[13]; uint32_t kib, programs; };
+#define DOS_TITLES_FOLDER "GAME" /* original installer discovery fallback */
+#define DOS_TITLES_RECORDS "CIUKOWN" /* explicit per-user installer records */
+#define DOS_TITLES_PAGE 8u
+#define DOS_TITLE_FILES_MAX 1024u
+struct dos_title { char name[13]; uint32_t kib, programs; char location[260]; };
 /* A removed bundled title: its root directory and the first cluster the
  * unified base gives it. Only that untouched copy is removed from a view. */
 struct dos_title_gone { char name[13]; uint32_t first; };
@@ -29,11 +32,15 @@ struct dos_titles_disk {
 /* 1-8 characters, optional '.' and 1-3 more, from the DOS file-name set
  * (upper case letters, digits, $ % ' - _ @ ~ ` ! ( ) { } ^ # &). */
 bool dos_title_name_valid(const char *);
+/* Inferred 8.3 directory name, or OWN:<id> for an explicit registration. */
+bool dos_title_identity_valid(const char *);
 static inline void dos_title_copy(char out[13], const char *in)
 { unsigned n=0; while (in && in[n] && n<12) { out[n]=in[n]; n++; } out[n]=0; }
-/* Directories C:\GAME\<name> holding at least one .EXE/.COM/.BAT file. */
+/* Explicit records plus the existing C:\GAME\<name> fallback. */
 int dos_titles_list(struct dos_titles_disk *, struct dos_title *, unsigned cap, unsigned *count);
-/* Removes C:\GAME\<name> (a title, as listed) and commits once. */
+int dos_titles_page(struct dos_titles_disk *,struct dos_title *,unsigned cap,unsigned *count,const char *after,bool *more);
+/* Explicit: exact files and record. Fallback: the existing bounded tree.
+ * Both use one journal transaction and exclude base/shared record paths. */
 int dos_titles_remove(struct dos_titles_disk *, const char *name, uint32_t *kib);
 /* Removes each still-untouched bundled title directory, committing once
  * when anything was removed; *removed counts them. */

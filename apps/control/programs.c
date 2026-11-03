@@ -25,14 +25,18 @@ static int path(struct cp_program_store *s,const char *relative,char *out,size_t
     int n=snprintf(out,cap,"%s%s",s->root ? s->root : "",relative);
     return n<0 || (size_t)n>=cap ? -ENAMETOOLONG : 0;
 }
-/* Canonical absolute native/C: paths only. Reject traversal, alternate drives
- * and ambiguous separators before comparing path components. */
+/* Canonical absolute native/drive paths. Other drives map to /mnt/<letter>;
+ * reject traversal and ambiguous separators before comparing components. */
 static int normal(const char *in,char out[260])
 {
     if(!in)return 0;
+    unsigned n=0;
+    if(in[0] && in[1]==':' && ((in[0]>='D' && in[0]<='Z') || (in[0]>='d' && in[0]<='z'))){
+        char drive=in[0];if(drive<'a')drive+=('a'-'A');
+        memcpy(out,"/mnt/",5);out[5]=drive;n=6;in+=2;
+    }
     if((in[0]=='C' || in[0]=='c') && in[1]==':')in+=2;
     if(*in!='/' && *in!='\\')return 0;
-    unsigned n=0;
     do {
         unsigned c=(unsigned char)*in++;
         if(c=='\\')c='/';
@@ -70,6 +74,7 @@ static int system_name(const char *location,const char *name)
 }
 static int system_path(const char *location)
 {
+    if(!strncasecmp(location,"/mnt/",5) && location[5] && location[6]=='/')location+=6;
     static const char *const names[]={"desktop","shell-launch","demo","gfxdemo","dosbox","files","tasks","ciuknote","ciukide","control","terminal","regedit","hwreport","resmeter","schedtask","sysinfo","sysmon","logview","calc","charmap","clock","help","mixer","music","paint","viewer","wordpad","lua","quickview",
         "printspool","sectest","tcc","hello","libc_smoke","setup","Installers"};
     if(cp_program_contains("/System",location) || cp_program_contains("/Windows",location))return 1;
@@ -287,7 +292,10 @@ static __attribute__((noinline)) int game_metadata(struct cp_program_store *s,un
  * system directory, and never use this inference for deleting files. */
 static __attribute__((noinline)) void uninstall_location(struct desk_uninstall_entry *entry)
 {
-    if(entry->location[0])return;
+    if(entry->location[0]){
+        char canonical[260];if(normal(entry->location,canonical))strcpy(entry->location,canonical);
+        return;
+    }
     struct desk_launch_record record;char directory[260];
     if(!desk_uninstall_command(entry->command,&record) || !normal(record.target,directory))return;
     char *slash=strrchr(directory,'/');if(!slash || slash==directory)return;*slash=0;
@@ -387,6 +395,35 @@ static int compare(const void *a,const void *b)
 }
 /* Keep the launch record workspace separate from the inventory candidate;
  * both fit the existing native 4 KiB frame budget without changing flags. */
+static int own_attach(struct cp_program_store *,struct desk_uninstall_entry *);
+static int own_blocks_inferred(struct cp_program_store *,const char *);
+/* A bounded registry page is not the complete set of directories claimed by
+ * uninstallers. Probe every page before offering an inferred parent. */
+static int registry_contains(struct cp_program_store *s,const char *location,
+    const struct desk_uninstall_entry *out,int n)
+{
+    for(int i=0;i<n;i++)if(out[i].kind==DESK_PROGRAM_WIN32 && cp_program_contains(location,out[i].location))return 1;
+    if(!s->registry_page)return 0;
+    struct desk_uninstall_entry *records=calloc(DESK_UNINSTALL_MAX+1,sizeof(*records));if(!records)return -ENOMEM;
+    struct desk_uninstall_entry *cursor=records+DESK_UNINSTALL_MAX;
+    int result=0,have=0;unsigned budget=WALK_ENTRIES;
+    for(;;){
+        int count=s->registry_page(s->ctx,records,DESK_UNINSTALL_MAX,have ? cursor : NULL);
+        if(count==-EPIPE || count==-ENOSYS || count==-EAGAIN)break;
+        if(count<0){result=count;break;}if(!count)break;
+        if((unsigned)count>DESK_UNINSTALL_MAX){result=-EIO;break;}
+        for(int i=0;i<count;i++){
+            uninstall_location(records+i);
+            if(cp_program_contains(location,records[i].location)){result=1;break;}
+        }
+        if(result)break;
+        if(!records->inventory_more)break;
+        if(!budget--){result=-E2BIG;break;}
+        if(have && desk_program_order(cursor,records+count-1)>=0){result=-EIO;break;}
+        *cursor=records[count-1];have=1;
+    }
+    free(records);return result;
+}
 static __attribute__((noinline)) int user_program(struct cp_program_store *s,
     const char *root_path,const char *name,unsigned root,struct desk_uninstall_entry *r,
     const struct desk_uninstall_entry *out,int n)
@@ -400,6 +437,8 @@ static __attribute__((noinline)) int user_program(struct cp_program_store *s,
     e=path(s,r->location,full,sizeof(full));if(e)return e;
     struct stat st;if(program_stat(full,&st)){e=-errno;return e;}
     if(!S_ISDIR(st.st_mode) && !S_ISREG(st.st_mode))return 0;
+    int owned=own_attach(s,r);if(owned)return owned;if(r->ownership[0])return 0;
+    owned=own_blocks_inferred(s,r->location);if(owned)return owned<0 ? owned : 0;
     r->no_remove=r->system_component=system_path(r->location);
     struct desk_launch_record record={0};int have=0;
     if(!r->no_remove){
@@ -410,18 +449,33 @@ static __attribute__((noinline)) int user_program(struct cp_program_store *s,
         FILE *f=fopen(full,"rb");char magic[4];int elf=f && fread(magic,1,4,f)==4 && !memcmp(magic,"\177ELF",4);if(f)fclose(f);if(!elf && !have)return 0;
     }
     /* Registry entries already own their installation directory. */
-    int duplicate=0;for(int i=0;i<n;i++)if(out[i].kind==DESK_PROGRAM_WIN32 && cp_program_contains(r->location,out[i].location))duplicate=1;
-    if(duplicate)return 0;
+    int duplicate=registry_contains(s,r->location,out,n);if(duplicate)return duplicate<0 ? duplicate : 0;
     snprintf(r->name,sizeof(r->name),"%.63s",have ? record.label : name);
     if(have){const char *ext=strrchr(record.target,'.');if(ext && (strcasecmp(ext,".exe")==0 || strcasecmp(ext,".com")==0 || strcasecmp(ext,".bat")==0))r->kind=DESK_PROGRAM_DOS;}
     unsigned budget=WALK_ENTRIES;e=walk(full,WALK_DEPTH,&budget,0,&r->disk_bytes);if(e)return e;
     return 1;
 }
+static void offer(struct cp_program_store *s,struct desk_uninstall_entry *out,unsigned cap,int *n,const struct desk_uninstall_entry *r)
+{
+    if(s->paged){unsigned count=(unsigned)*n;desk_program_offer(out,cap,&count,&s->overflow,s->after,r);*n=(int)count;}
+    else if((unsigned)*n<cap)out[(*n)++]=*r;
+    else {s->overflow=1;if(r->system_component){unsigned at=cap;while(at && out[at-1].system_component)at--;if(at)out[at-1]=*r;}}
+}
+#include "programs_owned.inc"
+int cp_program_page(struct cp_program_store *s,struct desk_uninstall_entry *out,unsigned cap,const struct desk_uninstall_entry *after)
+{
+    if(!s)return -EINVAL;
+    s->paged=1;s->after=after;
+    int n=cp_program_list(s,out,cap);
+    s->paged=0;s->after=NULL;return n;
+}
 int cp_program_list(struct cp_program_store *s,struct desk_uninstall_entry *out,unsigned cap)
 {
     if(!s || !out || !cap)return -EINVAL;
     s->overflow=0;
-    int n=s->registry_list ? s->registry_list(s->ctx,out,cap) : 0;
+    int n=s->paged && s->registry_page ? s->registry_page(s->ctx,out,cap,s->after) :
+        s->registry_list ? s->registry_list(s->ctx,out,cap) : 0;
+    if(s->paged && !s->registry_page && n>0 && out[0].inventory_more)return -EOVERFLOW;
     /* Registry service absence must not hide DOS/native programs. */
     if(n==-EPIPE || n==-ENOSYS || n==-EAGAIN)n=0;
     if(n<0 || (unsigned)n>cap)return n<0 ? n : -EIO;
@@ -431,41 +485,57 @@ int cp_program_list(struct cp_program_store *s,struct desk_uninstall_entry *out,
         program_icon(s,&out[i]);
         out[i].kind=DESK_PROGRAM_WIN32;out[i].disk_bytes=(uint64_t)out[i].estimated_kb*1024;
         if(out[i].system_component || system_path(out[i].location))out[i].no_remove=1;
-        if(!out[i].command[0])out[i].no_remove=1;
+        int owned=own_attach(s,&out[i]);if(owned)return owned;
+        if(!out[i].command[0] && !out[i].ownership[0])out[i].no_remove=1;
+    }
+    if(s->paged && !s->registry_page && n){
+        struct desk_uninstall_entry *snapshot=malloc((unsigned)n*sizeof(*snapshot));if(!snapshot)return -ENOMEM;
+        unsigned count=(unsigned)n;memcpy(snapshot,out,count*sizeof(*snapshot));n=0;
+        for(unsigned i=0;i<count;i++)offer(s,out,cap,&n,snapshot+i);free(snapshot);
     }
     for(unsigned game=1;game<=DESK_GAME_COUNT;game++){
         uint32_t bytes=0;int present=s->game ? s->game(s->ctx,game,0,&bytes) : 0;
         if(present<0)return present;if(!present)continue;
-        if((unsigned)n==cap){s->overflow=1;continue;}
-        struct desk_uninstall_entry *r=&out[n];
+        struct desk_uninstall_entry candidate;
+        struct desk_uninstall_entry *r=&candidate;
         *r=(struct desk_uninstall_entry){.kind=DESK_PROGRAM_GAME,.game=game,.disk_bytes=bytes};
         snprintf(r->name,sizeof(r->name),"%s",desk_games[game-1].label);
         snprintf(r->location,sizeof(r->location),"/%s",game==1 ? "WOLF3D" : game==2 ? "DOOM" : game==3 ? "QUAKE" : game==4 ? "WAR2" : "DUKE3D");
-        int e=game_metadata(s,game,r);if(e)return e;n++;
+        int e=game_metadata(s,game,r);if(e)return e;offer(s,out,cap,&n,r);
     }
     /* fx-accuninst G1: programs installed in the user's DOS Box. Windows 98
      * lists only registered programs; CiukiOS also lists these, deliberately. */
     s->dos_state=0;
-    if(s->dos_titles){
-        char *text=malloc(4096);
-        int count=text ? s->dos_titles(s->ctx,text,4096) : -ENOMEM;
-        s->dos_state=count;
-        const char *line=text;
-        for(int k=0;count>0 && k<count && line && *line;k++){
-            const char *tab=strchr(line,'\t'),*end=tab ? strchr(tab,'\n') : NULL;
-            if(!tab || !end)break;
-            char name[13];unsigned len=(unsigned)(tab-line);
-            if(!len || len>=sizeof(name)){line=end+1;continue;}
-            memcpy(name,line,len);name[len]=0;
-            unsigned long kib=strtoul(tab+1,NULL,10);line=end+1;
-            if((unsigned)n==cap){s->overflow=1;continue;}
-            struct desk_uninstall_entry *r=&out[n++];
-            *r=(struct desk_uninstall_entry){.kind=DESK_PROGRAM_DOSC,.disk_bytes=(uint64_t)kib*1024u};
-            snprintf(r->name,sizeof(r->name),"%s (MS-DOS program)",name);
-            snprintf(r->key,sizeof(r->key),"DOSC/%s",name);
-            snprintf(r->location,sizeof(r->location),DOSC_PREFIX "C:\\GAME\\%s",name);
-            snprintf(r->publisher,sizeof(r->publisher),"DOS Box C:\\GAME\\%s",name);
-        }
+    if(s->dos_titles || s->dos_page){
+        char *text=malloc(4096);if(!text)return -ENOMEM;
+        char after[13]={0};unsigned more=0,pages=0;
+        do {
+            text[0]=0;
+            int count=s->dos_page ? s->dos_page(s->ctx,text,4096,after,&more) : s->dos_titles(s->ctx,text,4096);
+            if(count<0){s->dos_state=count;break;}
+            s->dos_state+=count;
+            const char *line=text;char last[13]={0};
+            for(int k=0;k<count;k++){
+                const char *tab=strchr(line,'\t'),*end=tab ? strchr(tab,'\n') : NULL;
+                if(!tab || !end){free(text);return -EIO;}
+                char name[13];unsigned len=(unsigned)(tab-line);
+                if(!len || len>=sizeof(name)){free(text);return -EIO;}
+                memcpy(name,line,len);name[len]=0;strcpy(last,name);
+                const char *root=memchr(tab+1,'\t',(size_t)(end-tab-1));
+                struct desk_uninstall_entry candidate={.kind=DESK_PROGRAM_DOSC};
+                struct desk_uninstall_entry *r=&candidate;
+                r->disk_bytes=(uint64_t)strtoul(tab+1,NULL,10)*1024u;
+                snprintf(r->name,sizeof(r->name),"%s (MS-DOS program)",!strncmp(name,"OWN:",4) ? name+4 : name);
+                snprintf(r->key,sizeof(r->key),"DOSC/%s",name);
+                if(root){unsigned size=(unsigned)(end-root-1);if(!size || size+5>=sizeof(r->location)){free(text);return -EIO;}
+                    memcpy(r->location,DOSC_PREFIX,5);memcpy(r->location+5,root+1,size);r->location[5+size]=0;
+                }else snprintf(r->location,sizeof(r->location),DOSC_PREFIX "C:\\GAME\\%s",name);
+                snprintf(r->publisher,sizeof(r->publisher),"DOS Box %.112s",r->location+5);
+                offer(s,out,cap,&n,r);line=end+1;
+            }
+            if(more && (!*last || strcmp(after,last)>=0 || ++pages>16384)){free(text);return -EIO;}
+            strcpy(after,last);
+        }while(more);
         free(text);
     }
     const char *const roots[]={"/Games","/Programs"};
@@ -480,12 +550,7 @@ int cp_program_list(struct cp_program_store *s,struct desk_uninstall_entry *out,
             struct desk_uninstall_entry *r=&candidate;
             int present=user_program(s,roots[root],ent->d_name,root,r,out,n);
             if(present<0){e=present;break;}if(!present)continue;
-            if((unsigned)n==cap){
-                s->overflow=1;
-                if(!r->system_component)continue;
-                unsigned replace=cap;while(replace && out[replace-1].system_component)replace--;
-                if(!replace)continue;out[replace-1]=*r;
-            }else out[n++]=*r;
+            offer(s,out,cap,&n,r);
         }
         if(closedir(d) && !e)e=-errno;if(e)return e;
     }
@@ -499,12 +564,10 @@ int cp_program_list(struct cp_program_store *s,struct desk_uninstall_entry *out,
         char full[1024];unsigned budget=WALK_ENTRIES;
         int e=path(s,r->location,full,sizeof(full));if(e)return e;
         e=walk(full,WALK_DEPTH,&budget,0,&r->disk_bytes);if(e && e!=-ENOENT)return e;
-        if((unsigned)n==cap){
-            s->overflow=1;unsigned replace=cap;while(replace && out[replace-1].system_component)replace--;
-            if(replace)out[replace-1]=*r;
-        }else out[n++]=*r;
+        offer(s,out,cap,&n,r);
     }
-    qsort(out,(unsigned)n,sizeof(*out),compare);
+    int owned=own_scan(s,out,cap,&n);if(owned)return owned;
+    if(!s->paged)qsort(out,(unsigned)n,sizeof(*out),compare);
     if(n)out[0].inventory_more=s->overflow;
     return n;
 }
@@ -586,6 +649,7 @@ int cp_program_remove_begin(struct cp_program_store *s,const struct desk_uninsta
     if(!s || !r)return -EINVAL;
     int result=0;uint64_t epoch=0;
     if(r->no_remove || r->system_component || (r->kind!=DESK_PROGRAM_DOSC && system_path(r->location)))result=-EPERM;
+    else if(r->ownership[0] && (r->kind!=DESK_PROGRAM_WIN32 || !r->command[0]))return own_remove(s,r);
     else if(r->kind==DESK_PROGRAM_WIN32){
         epoch=s->epoch ? s->epoch(s->ctx) : 0;
         result=s->registry_run ? s->registry_run(s->ctx,r->key) : -ENOSYS;
@@ -610,7 +674,9 @@ int cp_program_remove_begin(struct cp_program_store *s,const struct desk_uninsta
            (!cp_program_contains("/Games",normalized) && !cp_program_contains("/Programs",normalized)) ||
            !strcasecmp(normalized,"/Games") || !strcasecmp(normalized,"/Programs"))result=-EPERM;
         else {
-            result=path(s,normalized,full,sizeof(full));uint64_t bytes=0;unsigned budget=WALK_ENTRIES;
+            result=own_blocks_inferred(s,normalized);
+            if(result>0)result=-EPERM;
+            if(!result)result=path(s,normalized,full,sizeof(full));uint64_t bytes=0;unsigned budget=WALK_ENTRIES;
             if(!result)result=walk(full,WALK_DEPTH,&budget,WALK_PROBE,&bytes); /* preflight: bounds and write access */
             budget=WALK_ENTRIES;if(!result)result=walk(full,WALK_DEPTH,&budget,1,&bytes);
         }
@@ -659,6 +725,7 @@ int cp_program_remove_begin(struct cp_program_store *s,const struct desk_uninsta
             free(fresh);
         }
     }
+    if(!result && r->kind==DESK_PROGRAM_WIN32 && r->ownership[0])result=own_remove(s,r);
     return result;
 }
 /* The UI thread's part: shortcuts (icon identities persisted before any
@@ -667,7 +734,8 @@ int cp_program_remove_begin(struct cp_program_store *s,const struct desk_uninsta
 int cp_program_remove_finish(struct cp_program_store *s,const struct desk_uninstall_entry *r,int result)
 {
     if(!s || !r)return -EINVAL;
-    if(!result)result=cp_program_shortcuts(s,r->location);
+    if(!result && r->ownership[0])result=own_finish(s,r);
+    else if(!result && !(r->kind==DESK_PROGRAM_DOSC && !strncmp(r->key,"DOSC/OWN:",9)))result=cp_program_shortcuts(s,r->location);
     if(!result && r->kind==DESK_PROGRAM_GAME){
         char rel[64],full[1024];snprintf(rel,sizeof(rel),"/System/REMOVE%u.PND",r->game);
         result=path(s,rel,full,sizeof(full));
