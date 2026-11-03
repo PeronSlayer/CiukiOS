@@ -1,26 +1,67 @@
 /* SPDX-License-Identifier: MIT
  * Run actual host children through the production native-command controller;
  * exercise libreg against real scratch roots and G29 format via a fake lease. */
+#ifdef TERM_NATIVE_FIXTURE
+#include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <string.h>
+#include <unistd.h>
+int main(int argc,char **argv)
+{
+    assert(argc==2 && !strcmp(argv[1],"--fixture"));
+    assert(!(fcntl(0,F_GETFL)&O_NONBLOCK));
+    assert(write(1,"prompt>",7)==7);char line[4096];size_t length=0;char c;
+    for(;;) {
+        ssize_t n=read(0,&c,1);if(n<0 && errno==EINTR)continue;assert(n>=0);
+        if(!n || c=='\n') {
+            if(length || n) { assert(write(1,"echo:",5)==5);assert(write(1,line,length)==(ssize_t)length);assert(write(1,"\n",1)==1);length=0; }
+            if(!n)break;
+        } else { assert(length<sizeof(line));line[length++]=c; }
+    }
+    assert(write(1,"EOF\n",4)==4);return 0;
+}
+#else
 #include "../../../apps/terminal/terminal.h"
+#include "fake_vfs.h"
+#include "acc_test.h"
 #include <ciuki/spawn.h>
 #include "../../../sdk/sysroot-overlay/include/ciuki/registry.h"
 #include <ciuki/devices.h>
 #include <assert.h>
-#include <stdarg.h>
 #include <strings.h>
 static struct terminal app;
+static struct du_ui ui;
+static uint32_t pixels[TERM_WIDTH*TERM_HEIGHT],resized[800*600];
 static char output[2*TERM_CAPTURE];static size_t used;
 static unsigned pumps,interrupt_at,queries,writes;static int format_error;
-void term_write(struct terminal *t,const char *s)
-{ (void)t;size_t n=strlen(s);assert(n<sizeof(output)-used);memcpy(output+used,s,n+1);used+=n; }
-void term_printf(struct terminal *t,const char *s,...)
-{ char b[20000];va_list args;va_start(args,s);vsnprintf(b,sizeof(b),s,args);va_end(args);term_write(t,b); }
-int term_path(struct terminal *t,const char *in,char *out)
-{ (void)t;if(strlen(in)>=FM_PATH)return -ENAMETOOLONG;strcpy(out,in);return 0; }
+static int controller,input_writer=-1,inject_writes,stall_writes,spawn_error,write_failure;
+static unsigned closed_pipes;
+static unsigned short_writes,would_blocks,write_interrupts,write_calls;
+ssize_t __real_write(int,const void *,size_t);
+ssize_t __wrap_write(int fd,const void *data,size_t bytes)
+{
+    if(getpid()==controller && fd==input_writer && write_failure) { errno=write_failure;return -1; }
+    if(getpid()==controller && fd==input_writer && inject_writes) {
+        write_calls++;
+        if(write_calls==1) { write_interrupts++;errno=EINTR;return -1; }
+        if(stall_writes || write_calls==2) { would_blocks++;errno=EAGAIN;return -1; }
+        if(bytes>7) { bytes=7;short_writes++; }
+    }
+    ssize_t result=__real_write(fd,data,bytes);
+    if(getpid()==controller && fd==input_writer && result<0 && errno==EPIPE)closed_pipes++;
+    return result;
+}
 int ciuki_devices(struct ciuki_devices_info *p) { (void)p;errno=ENOSYS;return -1; }
 ciuki_pid_t ciuki_spawn(const char *path,char *const args[],char *const env[],const struct ciuki_spawn_fd *maps,uint32_t count,uint32_t flags)
 {
-    (void)flags;int pid=fork();
+    assert(flags==CIUKI_SPAWN_NEW_GROUP && count==3);
+    if(spawn_error) { errno=spawn_error;return -1; }
+    struct stat info,other;assert(!fstat(maps[0].source,&info));input_writer=-1;
+    for(int fd=3;fd<256;fd++)if(fd!=maps[0].source && !fstat(fd,&other) &&
+        info.st_dev==other.st_dev && info.st_ino==other.st_ino)input_writer=fd;
+    assert(input_writer>=0 && (fcntl(input_writer,F_GETFL)&O_NONBLOCK));
+    int pid=fork();
     if(!pid) {
         for(unsigned i=0;i<count;i++)assert(dup2(maps[i].source,maps[i].target)>=0);
         for(int fd=3;fd<256;fd++)close(fd);
@@ -30,8 +71,56 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const args[],char *const env[],co
 }
 int ciuki_proc_terminate(ciuki_pid_t pid,int signo,int auth)
 { assert(auth==-1);return kill(pid,signo); }
+enum { NO_KEYS, LINE_EOF, PARTIAL_EOF, EMPTY_EOF, CANCEL, CLOSE, QUEUE, CLOSED_READER };
+static unsigned action,step,idle_pumps;
+static uint64_t idle_deadline;
+static uint64_t ticks(void)
+{ struct timespec now;assert(!clock_gettime(CLOCK_MONOTONIC,&now));return (uint64_t)now.tv_sec*1000000000+now.tv_nsec; }
+static void eof_key(void) { at_chord(&ui,DU_KEY_LCTRL,0x2c);at_tap(&ui,DU_KEY_ENTER); }
 static void pump(void *arg)
-{ (void)arg;pumps++;if(interrupt_at && pumps>=interrupt_at)app.interrupted=1; }
+{
+    (void)arg;pumps++;assert(pumps<100000);
+    if(interrupt_at && pumps>=interrupt_at)at_chord(&ui,DU_KEY_LCTRL,0x2e);
+    du_render(&ui);
+    if(action==QUEUE) {
+        if(!step) {
+            char line[DU_TEXT_MAX-1];memset(line,'k',sizeof(line)-1);line[sizeof(line)-1]=0;
+            du_clipboard_set(line);
+            for(unsigned i=0;i<4;i++) { at_chord(&ui,DU_KEY_LCTRL,0x2f);at_tap(&ui,DU_KEY_ENTER); }
+            assert(app.child_length==4*sizeof(line));
+            du_clipboard_set("blocked");at_chord(&ui,DU_KEY_LCTRL,0x2f);
+            size_t before=app.child_length;at_tap(&ui,DU_KEY_ENTER);
+            assert(app.child_length==before && !strcmp(app.input,"blocked"));step++;
+        } else if(step==1 && app.child_length+8<=sizeof(app.child_input)) {
+            at_tap(&ui,DU_KEY_ENTER);assert(!app.input[0]);step++;
+        } else if(step==2) { eof_key();step++; }
+        if(pumps>5)stall_writes=0;
+        return;
+    }
+    if(action==CLOSED_READER) {
+        if(!step && strstr(output,"ready")) { du_clipboard_set("discarded");at_chord(&ui,DU_KEY_LCTRL,0x2f);at_tap(&ui,DU_KEY_ENTER);step++; }
+        return;
+    }
+    if(action==NO_KEYS || !strstr(app.capture ? app.capture : output,"prompt>"))return;
+    assert(app.busy && app.foreground==TERM_FOREGROUND_CHILD);
+    if(!idle_deadline)idle_deadline=ticks()+80000000;
+    if(ticks()<idle_deadline) { idle_pumps++;return; }
+    if(action==CANCEL) { at_chord(&ui,DU_KEY_LCTRL,0x2e);return; }
+    if(action==CLOSE) { app.quit=1;return; }
+    if(!step) {
+        if(action==LINE_EOF) {
+            at_tap(&ui,0x1e);at_tap(&ui,0x30);at_tap(&ui,DU_KEY_BACKSPACE);at_tap(&ui,0x2e);
+            assert(!strcmp(app.input,"ac"));
+            du_window_focus(&ui,0);du_resize(&ui,resized,800,600);du_render(&ui);
+            du_window_focus(&ui,1);du_resize(&ui,pixels,TERM_WIDTH,TERM_HEIGHT);
+            assert(!strcmp(app.input,"ac") && app.cursor==2);at_tap(&ui,DU_KEY_ENTER);
+        } else {
+            if(action==PARTIAL_EOF)at_tap(&ui,0x2d);
+            eof_key();
+        }
+        step++;
+    } else if(action==LINE_EOF && step==1 && strstr(app.capture ? app.capture : output,"echo:ac\n")) { eof_key();step++; }
+}
 static int format(void *ctx,int write,struct ciuki_media_format *f)
 {
     (void)ctx;assert(f->drive==0);if(format_error)return format_error;
@@ -39,21 +128,87 @@ static int format(void *ctx,int write,struct ciuki_media_format *f)
     else { writes++;assert(f->generation==55 && f->flags==CIUKI_FORMAT_QUICK && !strcmp(f->label,"TEST"));f->cluster_bytes=512; }
     return 0;
 }
-static void clear(void) { used=0;output[0]=0; }
+static void clear(void)
+{
+    used=0;output[0]=0;app.capture=output;app.captured=0;app.capture_error=0;
+    pumps=0;step=0;idle_pumps=0;idle_deadline=0;
+}
+static unsigned descriptors(void)
+{ unsigned n=0;for(int fd=0;fd<256;fd++)n+=fcntl(fd,F_GETFD)>=0;return n; }
+static int checked_run(int n,char **args)
+{
+    unsigned before=descriptors(),history=app.history_count;int busy=app.busy;
+    int result=term_run_command(&app,n,args);used=app.captured;
+    assert(descriptors()==before && app.history_count==history && app.busy==busy);
+    assert(!app.foreground && !app.child_length && !app.capture_error);
+    int status;assert(waitpid(-1,&status,WNOHANG)==-1 && errno==ECHILD);
+    fake_assert_clean();return result;
+}
 static void run(void)
 {
     app.host.pump=pump;
     static char input[200001];memset(input,'a',sizeof(input)-1);app.in_data=input;app.in_length=sizeof(input)-1;
-    char *cat[]={"/bin/cat"};clear();assert(!term_run_command(&app,1,cat));assert(used==sizeof(input)-1 && pumps>1);
+    char *cat[]={"/bin/cat"};clear();assert(!checked_run(1,cat));assert(used==sizeof(input)-1 && pumps>1);
+    assert(!memcmp(output,input,used));
     app.in_data=NULL;app.in_length=0;
     char *error[]={"/bin/sh","-c","echo stdout; echo stderr >&2; exit 7"};clear();
-    assert(term_run_command(&app,3,error)==7 && strstr(output,"stdout") && strstr(output,"stderr"));
+    assert(checked_run(3,error)==7 && strstr(output,"stdout") && strstr(output,"stderr"));
     char env[]="G27_NATIVE_TEST=visible";app.env[0]=env;app.env_count=1;
     char *echo[]={"/bin/sh","-c","printf '%s' \"$G27_NATIVE_TEST\""};clear();
-    assert(!term_run_command(&app,3,echo) && !strcmp(output,"visible"));app.env_count=0;
-    char *sleep[]={"/bin/sleep","30"};interrupt_at=pumps+5;clear();
-    assert(term_run_command(&app,2,sleep)==-EINTR);app.interrupted=0;interrupt_at=0;
-    assert(term_run_command(&app,0,cat)==-EINVAL);
+    assert(!checked_run(3,echo) && !strcmp(output,"visible"));app.env_count=0;
+    char *sleep[]={"/bin/sleep","30"};clear();interrupt_at=5;
+    assert(checked_run(2,sleep)==-EINTR);app.interrupted=0;interrupt_at=0;
+    assert(checked_run(0,cat)==-EINVAL);
+}
+static void interactive(const char *self)
+{
+    char *fixture[]={(char *)self,"--fixture"};
+    strcpy(app.input,"saved draft");app.cursor=4;app.anchor=2;
+    for(action=LINE_EOF;action<=CLOSE;action++) {
+        clear();int expected=action==CANCEL || action==CLOSE ? -EINTR : 0;
+        int result=checked_run(2,fixture);
+        if(result!=expected)fprintf(stderr,"interactive action %u: status %d expected %d output [%s]\n",action,result,expected,output);
+        assert(result==expected);
+        assert(idle_pumps>=1 && idle_pumps<50);
+        assert(!strcmp(app.input,"saved draft") && app.cursor==4 && app.anchor==2);
+        if(action==LINE_EOF)assert(!strcmp(output,"prompt>echo:ac\nEOF\n"));
+        if(action==PARTIAL_EOF)assert(!strcmp(output,"prompt>echo:x\nEOF\n"));
+        if(action==EMPTY_EOF)assert(!strcmp(output,"prompt>EOF\n"));
+        app.interrupted=app.quit=0;
+    }
+    action=NO_KEYS;char *early[]={"/bin/true"};clear();assert(!checked_run(1,early));
+    action=CLOSED_READER;char *closed[]={"/bin/sh","-c","exec 0<&-; echo ready; sleep 0.05; exit 3"};
+    clear();assert(checked_run(3,closed)==3 && step==1 && closed_pipes);
+    action=QUEUE;inject_writes=stall_writes=1;write_calls=0;
+    char *cat[]={"/bin/cat"};clear();assert(!checked_run(1,cat));
+    assert(step==3 && short_writes && would_blocks && write_interrupts);
+    assert(used==4*(DU_TEXT_MAX-1)+8 && !strcmp(output+used-8,"blocked\n"));
+    for(size_t i=0;i<used-8;i++)assert(output[i]==((i+1)%(DU_TEXT_MAX-1) ? 'k' : '\n'));
+    action=NO_KEYS;inject_writes=stall_writes=0;
+    /* Empty redirected input and pipe stages must close stdin without keys. */
+    assert(fake_file("/Documents/empty",0,0)>=0);
+    char command[FM_PATH+80];snprintf(command,sizeof(command),"RUN %s --fixture < empty",self);
+    clear();unsigned before=descriptors();assert(!term_execute(&app,command));
+    assert(!strcmp(output,"prompt>EOF\n") && descriptors()==before && !app.in_finite);
+    snprintf(command,sizeof(command),"ECHO pipe | RUN %s --fixture",self);
+    clear();assert(!term_execute(&app,command));assert(!strcmp(output,"prompt>echo:pipe\nEOF\n"));
+    assert(descriptors()==before && !app.in_finite);fake_assert_clean();
+    /* A RUN launched through the actual shell event keeps its busy state,
+     * adds only the shell command to history, and accepts child Enter/EOF. */
+    action=LINE_EOF;snprintf(command,sizeof(command),"RUN %s --fixture",self);
+    clear();strcpy(app.input,command);app.cursor=app.anchor=strlen(command);
+    unsigned history=app.history_count;at_tap(&ui,DU_KEY_ENTER);
+    assert(!app.busy && !app.foreground && !app.input[0] && app.history_count==history+1);
+    assert(strstr(output,"prompt>echo:ac\nEOF\n") && descriptors()==before);
+    /* Cancellation must not execute a later stage's file side effect. */
+    action=CANCEL;snprintf(command,sizeof(command),"RUN %s --fixture | ECHO bad > after.txt",self);
+    clear();assert(term_execute(&app,command)==-EINTR && fake_lookup("/Documents/after.txt")<0);
+    app.interrupted=0;assert(descriptors()==before);
+    action=LINE_EOF;write_failure=EIO;clear();assert(checked_run(2,fixture)==-EIO);write_failure=0;
+    action=NO_KEYS;
+    spawn_error=ENOENT;clear();assert(checked_run(2,fixture)==-ENOENT);spawn_error=0;
+    app.capture=NULL;
+    puts("terminal interactive: PASS keyboard lines, EOF, Ctrl+C, close, early exit/EPIPE, short writes/EAGAIN/EINTR, bounded queue, idle turns, resize/focus, finite stdin and descriptor/reap cleanup");
 }
 static void formats(void)
 {
@@ -84,6 +239,13 @@ static void registry(const char *scratch)
 }
 int main(int argc,char **argv)
 {
-    assert(argc==2);setvbuf(stdout,NULL,_IONBF,0);run();formats();registry(argv[1]);
+    assert(argc==3);controller=getpid();setvbuf(stdout,NULL,_IONBF,0);
+    fake_reset();assert(fake_create("/Documents",FM_DIR)>=0);
+    struct term_host host={.fs=fake_vfs,.pump=pump,.run=term_run_command};
+    du_init(&ui,pixels,TERM_WIDTH,TERM_HEIGHT);assert(!term_attach(&app,&ui,&host));
+    run();interactive(argv[2]);formats();registry(argv[1]);
+    app.capture=NULL;term_detach(&app);fake_assert_clean();du_release(&ui);
     puts("terminal-native: PASS (child streams, exit code, environment, cancellation, format confirmation/generation, registry CRUD/import/export)");
 }
+
+#endif

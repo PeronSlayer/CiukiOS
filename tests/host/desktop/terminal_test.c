@@ -44,7 +44,30 @@ static int kill(void *ctx,uint32_t pid) { (void)ctx; kills++; killed=pid; return
 static int power(void *ctx,unsigned action) { (void)ctx; powers++; powered=action; return 0; }
 static time_t now(void *ctx) { (void)ctx; return 1791892800; }
 static void quit(void *ctx) { (void)ctx; exits++; }
-static void pump(void *ctx) { (void)ctx; if(cancel_after && ++pumps==cancel_after)at_chord(&ui,DU_KEY_LCTRL,0x2e); }
+static unsigned pause_turns, pause_action, pause_check;
+static int output_has(const char *s);
+static void pump(void *ctx)
+{
+    (void)ctx;
+    if(cancel_after && ++pumps==cancel_after)at_chord(&ui,DU_KEY_LCTRL,0x2e);
+    if(app.foreground==TERM_FOREGROUND_PAUSE) {
+        if(pause_check) {
+            assert(fake_lookup("/Documents/s_after.txt")<0);
+            assert(app.capture ? strstr(app.capture,"Press any key to continue")!=NULL : output_has("Press any key to continue"));
+        }
+        assert(app.busy);
+        if(pause_turns++<3) {
+            at_key(&ui,DU_KEY_LSHIFT,1); at_key(&ui,DU_KEY_LSHIFT,0);
+            at_chord(&ui,DU_KEY_LCTRL,DU_KEY_LALT);
+            du_window_focus(&ui,0); du_window_focus(&ui,1);
+            du_resize(&ui,resized,800,600); du_render(&ui);
+            du_resize(&ui,pixels,TERM_WIDTH,TERM_HEIGHT);
+            assert(!app.pause_key);
+        } else if(pause_action==1)at_chord(&ui,DU_KEY_LCTRL,0x2e);
+        else if(pause_action==2)app.quit=1;
+        else at_tap(&ui,DU_KEY_F2);
+    }
+}
 /* G27 fakes: attribute bits on the fake nodes, volume labels and drive space. */
 static char labels[26][33]={"","","CIUKI"}; static int label_sets;
 static int attributes(void *ctx,const char *path,uint32_t value)
@@ -135,6 +158,25 @@ static void scripting(void)
     exact("s_for",0,"found s_b.bat\nn1\nn2\nn3\n");
     file("/Documents/s_redir.bat","@ECHO OFF\r\nECHO from batch > s_made.txt\r\nTYPE s_made.txt | FIND \"batch\"\r\nPAUSE\r\n");
     exact("s_redir",0,"from batch\nPress any key to continue . . .\n"); assert(!strcmp(contents("/Documents/s_made.txt"),"from batch\n"));
+    assert(pause_turns==4 && !app.foreground && !app.busy);
+    file("/Documents/s_pause.bat","@ECHO OFF\nPAUSE\nECHO after > s_after.txt\n");
+    pause_check=1; pause_turns=0;
+    exact("s_pause",0,"Press any key to continue . . .\n");
+    assert(pause_turns==4 && !strcmp(contents("/Documents/s_after.txt"),"after\n"));
+    assert(!app.host.fs.unlink(app.host.fs.ctx,"/Documents/s_after.txt"));
+    pause_action=1; pause_turns=0;
+    contains("s_pause",-EINTR,"Press any key",1);
+    assert(pause_turns==4 && app.interrupted && !app.foreground && !app.busy); app.interrupted=0;
+    pause_action=2; pause_turns=0;
+    contains("s_pause",-EINTR,"Press any key",1);
+    assert(app.quit && !app.foreground && !app.busy); app.quit=0;
+    pause_action=pause_check=0; pause_turns=0;
+    exact("PAUSE",0,"Press any key to continue . . .\n");
+    assert(pause_turns==4);
+    pause_check=1;pause_turns=0;submit("s_pause");
+    assert(pause_turns==4 && !app.busy && !strcmp(contents("/Documents/s_after.txt"),"after\n"));
+    pause_check=0;fake_assert_clean();
+    puts("terminal pause: PASS visible prompt, blocked batch side effect, modifier/focus/resize events, resume key, Ctrl+C and close");
     file("/Documents/s_loop.bat","@ECHO OFF\r\n:again\r\nGOTO again\r\n");
     contains("s_loop",-EIO,"ran too long",1);
     file("/Documents/s_rec.bat","@ECHO OFF\r\nCALL s_rec.bat\r\n");

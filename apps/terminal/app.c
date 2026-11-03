@@ -28,6 +28,10 @@ void term_row(const struct terminal *t,unsigned index,char *out,size_t size)
 }
 static void prompt(struct terminal *t,char *out,size_t size)
 {
+    if(t->foreground) {
+        snprintf(out,size,"%s",t->foreground==TERM_FOREGROUND_CHILD ? t->input : "");
+        return;
+    }
     char cwd[FM_PATH];
     if(fm_display_path(cwd,t->cwd))snprintf(cwd,sizeof(cwd),"%s",t->cwd);
     snprintf(out,size,"%s%s",t->lua_mode ? (t->chunk_length ? ">> " : "lua> ") : cwd,t->lua_mode ? t->input : "> ");
@@ -48,6 +52,38 @@ static void update(struct terminal *t)
         if (first<t->rows) du_invalidate(t->ui,(struct du_rect){grid.x,grid.y+(int)first*TERM_CELL_H,grid.w,grid.h-(int)first*TERM_CELL_H});
     }
     du_invalidate(t->ui,s->box); t->view_top=t->top; t->updated_serial=t->output_serial;
+}
+int term_foreground_begin(struct terminal *t,enum term_foreground mode)
+{
+    if(t->foreground)return -EBUSY;
+    strcpy(t->saved_input,t->input); t->saved_cursor=t->cursor; t->saved_anchor=t->anchor; t->saved_busy=t->busy;
+    t->foreground=mode; t->busy=1; t->input[0]=0; t->cursor=t->anchor=0;
+    t->child_length=0; t->child_eof=t->child_eof_pending=t->pause_key=0;
+    t->selection_a=t->selection_b=0; t->output_focus=0; t->follow=1;
+    if(t->ui)update(t);
+    return 0;
+}
+void term_foreground_end(struct terminal *t)
+{
+    t->foreground=TERM_FOREGROUND_NONE; t->busy=t->saved_busy;
+    strcpy(t->input,t->saved_input); t->cursor=t->saved_cursor; t->anchor=t->saved_anchor;
+    t->child_length=0; t->child_eof=t->child_eof_pending=t->pause_key=0;
+    t->selection_a=t->selection_b=0; t->output_focus=0;
+    if(t->ui)update(t);
+}
+int term_pause(struct terminal *t)
+{
+    if(!t->host.pump)return -ENOSYS;
+    int r=term_foreground_begin(t,TERM_FOREGROUND_PAUSE); if(r)return r;
+    term_write(t,"Press any key to continue . . .\n");
+    while(!t->pause_key && !t->interrupted && !t->quit) {
+        t->host.pump(t->host.ctx);
+        if(!t->pause_key && !t->interrupted && !t->quit) {
+            struct timespec delay={.tv_sec=0,.tv_nsec=10000000}; nanosleep(&delay,NULL);
+        }
+    }
+    r=t->interrupted || t->quit ? -EINTR : 0;
+    term_foreground_end(t); return r;
 }
 static int finish_line(struct terminal *t)
 {
@@ -234,7 +270,7 @@ static void paint(struct du_ui *u,void *ctx)
             char letter[]={text[x],0}; du_text_font(&c,DESK_FONT_MONO,box.x+(int)x*TERM_CELL_W,box.y+(int)y*TERM_CELL_H+2,letter,selected ? DU_SELECT_INK : 0xe8f0e8);
         }
     }
-    if(!t->busy && t->follow && t->anchor==t->cursor && a==b) {
+    if((!t->busy || (t->foreground==TERM_FOREGROUND_CHILD && !t->child_eof)) && t->follow && t->anchor==t->cursor && a==b) {
         size_t at=strlen(p)-strlen(t->input)+t->cursor; unsigned row=output+(unsigned)(at/t->columns);
         if(row>=t->top && row-t->top<t->rows)du_fill(&c,(struct du_rect){box.x+(int)(at%t->columns)*TERM_CELL_W,box.y+(int)(row-t->top)*TERM_CELL_H+13,TERM_CELL_W,2},0xe8f0e8);
     }
@@ -245,6 +281,22 @@ static void insert(struct terminal *t,unsigned ch)
     if(ch<32 || ch>=127 || n-(b-a)+1>=sizeof(t->input))return;
     memmove(t->input+a+1,t->input+b,n-b+1); t->input[a]=(char)ch; t->anchor=t->cursor=a+1;
     t->selection_a=t->selection_b=0; t->output_focus=0;
+}
+/* Commit a complete line atomically. If the pipe/queue is full, preserve the
+ * editable draft so Enter can be retried after the child consumes input. */
+static void child_submit(struct terminal *t)
+{
+    if(t->child_eof)return;
+    size_t n=strlen(t->input),bytes=n+(t->child_eof_pending ? 0 : 1);
+    if(bytes>sizeof(t->child_input)-t->child_length)return;
+    memcpy(t->child_input+t->child_length,t->input,n); t->child_length+=n;
+    if(t->child_eof_pending)t->child_eof=1;
+    else t->child_input[t->child_length++]='\n';
+    /* Keyboard echo belongs to the grid, even when stdout is captured. */
+    char *capture=t->capture; t->capture=NULL;
+    term_write(t,t->input); if(t->child_eof_pending)term_write(t,"^Z"); term_write(t,"\n");
+    t->capture=capture; t->input[0]=0; t->cursor=t->anchor=0;
+    t->child_eof_pending=0; t->follow=1; update(t);
 }
 void term_event(struct du_ui *u,const struct du_event *e,void *ctx)
 {
@@ -257,14 +309,14 @@ void term_event(struct du_ui *u,const struct du_event *e,void *ctx)
     }
     if(e->type==DU_EV_CHANGE && e->id==SCROLL) { t->top=(unsigned)du_get(u,SCROLL)->value; t->follow=0; update(t); return; }
     if(e->type==DU_EV_CONTEXT && e->id==GRID) { du_popup(u,t->menu_items,3,e->x,e->y,GRID); return; }
-    if(e->type==DU_EV_ACTIVATE) { if(e->id==COPY)copy_selection(t); else if(e->id==CLEAR)term_execute(t,"CLS"); else if(e->id==HELP)term_execute(t,"HELP"); return; }
+    if(e->type==DU_EV_ACTIVATE) { if(e->id==COPY)copy_selection(t); else if(!t->busy && e->id==CLEAR)term_execute(t,"CLS"); else if(!t->busy && e->id==HELP)term_execute(t,"HELP"); return; }
     if(e->type==DU_EV_POINTER && e->id==GRID) {
         struct du_rect b=du_get(u,GRID)->box; int x=(e->x-b.x)/TERM_CELL_W,y=(e->y-b.y)/TERM_CELL_H;
         if(x<0)x=0; if(y<0)y=0; if((unsigned)x>t->columns)x=(int)t->columns; if((unsigned)y>=t->rows)y=(int)t->rows-1;
         size_t at=(size_t)(t->top+(unsigned)y)*t->columns+(unsigned)x;
         size_t start=input_start(t),limit=start+strlen(t->input);
         if(e->index==DU_POINTER_DOWN && e->key==1) {
-            t->selecting=at>=start && !t->busy?2:1;
+            t->selecting=at>=start && (!t->busy || t->foreground==TERM_FOREGROUND_CHILD)?2:1;
             t->output_focus=t->selecting==1;
             if(t->selecting==2) {
                 t->selection_a=t->selection_b=0;
@@ -298,6 +350,15 @@ void term_event(struct du_ui *u,const struct du_event *e,void *ctx)
     }
     if(e->type!=DU_EV_KEY)return;
     t->text_selection.ns=0;
+    if((e->modifiers&DU_CTRL) && e->key==0x2e && t->busy) { t->interrupted=1; return; }
+    if(t->foreground==TERM_FOREGROUND_PAUSE) {
+        if(e->key && e->key!=DU_KEY_LCTRL && e->key!=DU_KEY_RCTRL &&
+           e->key!=DU_KEY_LSHIFT && e->key!=DU_KEY_RSHIFT &&
+           e->key!=DU_KEY_LALT && e->key!=DU_KEY_RALT && e->key!=DU_KEY_CAPS &&
+           e->key!=0x45 && e->key!=0x46 && e->key!=0x15b && e->key!=0x15c)t->pause_key=1;
+        return;
+    }
+    int child=t->foreground==TERM_FOREGROUND_CHILD;
     if(t->output_focus && (e->modifiers&DU_SHIFT) &&
        (e->key==DU_KEY_LEFT || e->key==DU_KEY_RIGHT || e->key==DU_KEY_UP || e->key==DU_KEY_DOWN || e->key==DU_KEY_HOME || e->key==DU_KEY_END)) {
         size_t at=t->selection_b,last=(size_t)total(t)*t->columns;
@@ -312,10 +373,11 @@ void term_event(struct du_ui *u,const struct du_event *e,void *ctx)
         t->follow=0; update(t); return;
     }
     if(e->modifiers & DU_CTRL) {
+        if(child && e->key==0x2c && !t->child_eof) { t->child_eof_pending=1; return; }
         if(e->key==0x2e) { if(t->busy)t->interrupted=1; else copy_selection(t); }
         else if(t->output_focus && e->key==0x1e) { t->selection_a=0; t->selection_b=(size_t)total(t)*t->columns; du_invalidate_widget(u,GRID); }
         else if(t->output_focus && e->key==0x2d)copy_selection(t);
-        else if(!t->busy && (e->key==0x1e || e->key==0x2d || e->key==0x2f)) {
+        else if((!t->busy || (child && !t->child_eof)) && (e->key==0x1e || e->key==0x2d || e->key==0x2f)) {
             struct du_widget edit={.kind=DU_EDIT,.id=GRID,.cursor=t->cursor,.anchor=t->anchor};
             strcpy(edit.text,t->input); du_edit_key(u,&edit,e->key);
             strcpy(t->input,edit.text); t->cursor=edit.cursor; t->anchor=edit.anchor;
@@ -323,20 +385,22 @@ void term_event(struct du_ui *u,const struct du_event *e,void *ctx)
         }
         return;
     }
-    if(t->busy)return;
+    if(t->busy && !child)return;
+    if(child && t->child_eof)return;
     if(t->output_focus && (e->key==DU_KEY_DELETE || e->key==DU_KEY_BACKSPACE))return;
-    if(e->key==DU_KEY_ENTER) { term_submit(t); return; }
-    if(e->key==DU_KEY_TAB) { term_complete(t); return; }
+    if(e->key==DU_KEY_ENTER) { if(child)child_submit(t); else term_submit(t); return; }
+    if(e->key==DU_KEY_TAB) { if(!child)term_complete(t); return; }
     if(e->key==DU_KEY_PGUP || e->key==DU_KEY_PGDN) {
         if(e->key==DU_KEY_PGUP)t->top=t->top>t->rows ? t->top-t->rows : 0; else t->top+=t->rows;
         t->follow=0; update(t); return;
     }
+    if(child && (e->key==DU_KEY_UP || e->key==DU_KEY_DOWN))return;
     if((e->key==DU_KEY_UP || e->key==DU_KEY_DOWN) && !(e->modifiers&DU_SHIFT)) {
         if(t->history_at==t->history_count)strcpy(t->draft,t->input);
         if(e->key==DU_KEY_UP && t->history_at)t->history_at--; else if(e->key==DU_KEY_DOWN && t->history_at<t->history_count)t->history_at++;
         strcpy(t->input,t->history_at<t->history_count ? t->history[t->history_at] : t->draft); t->anchor=t->cursor=strlen(t->input);
     }
-    else if(e->key==DU_KEY_ESC) { t->input[0]=0; t->anchor=t->cursor=0; }
+    else if(e->key==DU_KEY_ESC) { t->input[0]=0; t->anchor=t->cursor=0; t->child_eof_pending=0; }
     else if(e->ch)insert(t,e->ch);
     else {
         struct du_widget edit={.kind=DU_EDIT,.id=GRID,.cursor=t->cursor,.anchor=t->anchor};

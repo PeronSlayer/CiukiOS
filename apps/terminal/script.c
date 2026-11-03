@@ -218,8 +218,10 @@ static int run_pipeline(struct terminal *t, const char *line)
             if (!r) r = read_file(t, path, &input, &input_length);
             if (r) { term_printf(t, "%s: %s (error %d)\n", st[i].in, strerror(-r), -r); break; }
         } else if (i > 0) { input = carry; input_length = carry_length; carry = NULL; }
-        const char *saved_in = t->in_data; size_t saved_length = t->in_length;
-        t->in_data = input; t->in_length = input_length;
+        const char *saved_in = t->in_data; size_t saved_length = t->in_length; int saved_finite=t->in_finite;
+        int inherit=i==0 && !st[i].has_in;
+        t->in_data = inherit ? saved_in : input; t->in_length = inherit ? saved_length : input_length;
+        t->in_finite = saved_finite || st[i].has_in || i>0;
         int capturing = !last || st[i].has_out;
         char *saved = t->capture; size_t saved_size = t->captured; int saved_error = t->capture_error, error;
         char *out = NULL;
@@ -234,7 +236,7 @@ static int run_pipeline(struct terminal *t, const char *line)
         } else error = 0;
         size_t produced = t->captured;
         if (capturing) { t->capture = saved; t->captured = saved_size; t->capture_error = saved_error; }   /* a last stage writes straight into the outer output */
-        t->in_data = saved_in; t->in_length = saved_length;
+        t->in_data = saved_in; t->in_length = saved_length; t->in_finite=saved_finite;
         free(input);
         if (capturing && out) {
             if (error && !r) r = error;
@@ -246,6 +248,7 @@ static int run_pipeline(struct terminal *t, const char *line)
                 free(out);
             } else { carry = out; carry_length = produced; }
         }
+        if (t->interrupted || t->quit) { r=-EINTR; break; }
         if (r && !last) r = 0;   /* DOS keeps the pipeline going: what a failing stage printed is the next one's data */
     }
     free(carry); free(st); free(copy);
@@ -408,7 +411,7 @@ static int exec_line(struct terminal *t, unsigned *pc, char *line)
         b->args[9] = NULL;
         return 0;
     }
-    if (word_is(s, "PAUSE")) { term_write(t, "Press any key to continue . . .\n"); return 0; }   /* the batch runs to completion: no key is awaited */
+    if (word_is(s, "PAUSE")) return term_pause(t);
     if (word_is(s, "IF")) return exec_if(t, pc, s + 2);
     if (word_is(s, "FOR")) return exec_for(t, pc, s + 3);
     if (word_is(s, "CALL")) return call_batch(t, s + 4);

@@ -19,26 +19,7 @@ class TerminalTests(unittest.TestCase):
         parent = ROOT / 'build/host'; parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='terminal-', dir=parent) as temp:
             temp = Path(temp)
-            spec = importlib.util.spec_from_file_location('terminal_lua', ROOT / 'apps/lua/build_lua.py')
-            lua = importlib.util.module_from_spec(spec); spec.loader.exec_module(lua)
-            archive = ROOT / 'build/downloads/newlib/lua-5.4.8.tar.gz'
-            pin = json.loads((ROOT / 'config/sdk-pins.json').read_text())['lua']['source']['sha256']
-            self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(), pin)
-            source = lua.extract(archive, temp, 'lua-5.4.8') / 'src'
-            upstream = sorted(p for p in source.glob('*.c') if p.name not in ('lua.c', 'luac.c'))
-            toolkit = ['draw', 'widgets', 'list', 'menu', 'dialog', 'controls', 'commdlg', 'textarea', 'icons', 'icon_map', 'iconx', 'fileicon']
-            sources = [*(ROOT / f'apps/libdeskui/{s}.c' for s in toolkit),
-                       *(ROOT / f'apps/terminal/{s}.c' for s in ('app', 'commands', 'format', 'script', 'lua')),
-                       ROOT / 'apps/tasks/model.c', ROOT / 'apps/files/model.c',
-                       ROOT / 'apps/desktop/compositor.c', ROOT / 'apps/desktop/theme.c',
-                       ROOT / 'tests/host/desktop/fake_vfs.c', ROOT / 'tests/host/desktop/terminal_test.c', *upstream]
-            binary = temp / 'terminal'
-            env = dict(os.environ, TMPDIR=str(temp), ASAN_OPTIONS='detect_leaks=0', TZ='UTC0')
-            flags = ['clang', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
-                     '-D_POSIX_C_SOURCE=200809L', '-DLUA_COMPAT_5_3', '-fsanitize=address,undefined',
-                     '-fno-sanitize-recover=undefined', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
-                     '-I', str(source), '-I', str(ROOT / 'src/kernel/include')]
-            subprocess.run([*flags, *(str(s) for s in sources), '-lm', '-o', str(binary)], check=True, env=env)
+            binary, env = self.build_fixture(temp, 'terminal_test')
             frame = temp / "terminal.xrgb"
             env["CIUKI_TERMINAL_FRAME"] = str(frame)
             env["CIUKI_TERMINAL_SELECTION"] = str(temp / "selection")
@@ -58,6 +39,55 @@ class TerminalTests(unittest.TestCase):
             pins = ROOT / "tests/host/desktop/terminal-selection-goldens.json"
             self.assertTrue(pins.exists(), json.dumps(selections, indent=2))
             self.assertEqual(selections, json.loads(pins.read_text()))
+
+    def build_fixture(self, temp, fixture):
+        spec = importlib.util.spec_from_file_location('terminal_lua', ROOT / 'apps/lua/build_lua.py')
+        lua = importlib.util.module_from_spec(spec); spec.loader.exec_module(lua)
+        archive = ROOT / 'build/downloads/newlib/lua-5.4.8.tar.gz'
+        pin = json.loads((ROOT / 'config/sdk-pins.json').read_text())['lua']['source']['sha256']
+        self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(), pin)
+        source = lua.extract(archive, temp, 'lua-5.4.8') / 'src'
+        upstream = sorted(p for p in source.glob('*.c') if p.name not in ('lua.c', 'luac.c'))
+        toolkit = ['draw', 'widgets', 'list', 'menu', 'dialog', 'controls', 'commdlg', 'textarea', 'icons', 'icon_map', 'iconx', 'fileicon']
+        sources = [*(ROOT / f'apps/libdeskui/{s}.c' for s in toolkit),
+                   *(ROOT / f'apps/terminal/{s}.c' for s in ('app', 'commands', 'format', 'script', 'lua')),
+                   ROOT / 'apps/tasks/model.c', ROOT / 'apps/files/model.c',
+                   ROOT / 'apps/desktop/compositor.c', ROOT / 'apps/desktop/theme.c',
+                   ROOT / 'tests/host/desktop/fake_vfs.c', ROOT / f'tests/host/desktop/{fixture}.c', *upstream]
+        binary = temp / 'terminal'
+        env = dict(os.environ, TMPDIR=str(temp), TZ='UTC0')
+        if fixture == 'terminal_test':
+            env['ASAN_OPTIONS'] = 'detect_leaks=0'  # existing application harness policy
+        flags = ['clang', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                 '-D_POSIX_C_SOURCE=200809L', '-DLUA_COMPAT_5_3', '-fsanitize=address,undefined',
+                 '-fno-sanitize-recover=undefined', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+                 '-I', str(source), '-I', str(ROOT / 'src/kernel/include')]
+        if fixture == 'terminal_native_test':
+            include = temp / 'include'; include.mkdir()
+            (include / 'ciuki').symlink_to(ROOT / 'sdk/sysroot-overlay/include/ciuki', target_is_directory=True)
+            flags = [flags[0], '-I', str(include), *flags[1:],
+                      '-include', str(ROOT / 'tests/host/desktop/replay_base.h'),
+                      '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include'),
+                      '-Wl,--wrap=write']
+            sources += [ROOT / 'apps/terminal/native_commands.c', *sorted((ROOT / 'sdk/libreg').glob('*.c'))]
+        subprocess.run([*flags, *(str(s) for s in sources), '-lm', '-o', str(binary)], check=True, env=env)
+        return binary, env
+
+
+    def test_native_terminal(self):
+        parent = ROOT / 'build/host'; parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='terminal-native-', dir=parent) as scratch:
+            binary, env = self.build_fixture(Path(scratch), 'terminal_native_test')
+            child = Path(scratch) / 'child'
+            # A standalone native fixture: it has no GUI or library state to
+            # inherit from the ASan/UBSan-instrumented controller process.
+            subprocess.run(['clang', '-std=c11', '-D_POSIX_C_SOURCE=200809L',
+                            '-DTERM_NATIVE_FIXTURE', '-Wall', '-Wextra', '-Werror',
+                            str(ROOT / 'tests/host/desktop/terminal_native_test.c'), '-o', str(child)], check=True)
+            result = subprocess.run([str(binary), scratch, str(child)], env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('terminal-native: PASS', result.stdout)
+            print(result.stdout.strip())
 
     def test_registration(self):
         for path in ('apps/build_apps.py', 'scripts/build_image.py'):

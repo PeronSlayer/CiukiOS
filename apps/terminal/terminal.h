@@ -17,6 +17,8 @@
 #define TERM_CELL_H 16
 #define TERM_WIDTH (80 * TERM_CELL_W + 24)
 #define TERM_HEIGHT (25 * TERM_CELL_H + 8)
+#define TERM_INPUT_QUEUE (4 * DU_TEXT_MAX)
+enum term_foreground { TERM_FOREGROUND_NONE, TERM_FOREGROUND_CHILD, TERM_FOREGROUND_PAUSE };
 struct lua_State;
 struct terminal;
 /* Providers return 0 or -errno, except processes (record count). Requests
@@ -69,6 +71,12 @@ struct terminal {
     struct du_menu_item menu_items[3]; struct du_menu menu;
     /* G27: pipes, redirection, environment and batch files (script.c). */
     const char *in_data; size_t in_length;   /* standard input of the command being run */
+    int in_finite;                          /* also distinguishes an empty redirected input */
+    enum term_foreground foreground;
+    char child_input[TERM_INPUT_QUEUE]; size_t child_length;
+    int child_eof, child_eof_pending, pause_key;
+    char saved_input[DU_TEXT_MAX]; size_t saved_cursor, saved_anchor;
+    int saved_busy;
     char *env[TERM_ENV]; unsigned env_count;
     int errorlevel, echo_off;
     void *batch; unsigned batch_depth;       /* the running batch file frame, NULL at the prompt */
@@ -104,6 +112,9 @@ void term_row(const struct terminal *, unsigned, char *, size_t);
 void term_submit(struct terminal *);
 void term_complete(struct terminal *);
 void term_event(struct du_ui *, const struct du_event *, void *);
+int term_foreground_begin(struct terminal *, enum term_foreground);
+void term_foreground_end(struct terminal *);
+int term_pause(struct terminal *);
 int term_history_load(struct terminal *);
 int term_history_save(struct terminal *);
 int term_lua(struct terminal *, const char *, int, char **);
