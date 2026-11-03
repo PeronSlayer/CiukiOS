@@ -36,7 +36,7 @@ GetPrivateProfileIntA GetProfileIntA GetTimeZoneInformation MulDiv lstrcmpA lstr
 FATAL.update(('VerFindFileA','VerInstallFileA'))
 FATAL.update(('lstrlenA','GetPrivateProfileStringA','GetProfileStringA'))
 FATAL.update(('GetDeviceCaps','CharNextA','CharPrevA','CharLowerA','CharUpperA',
-              'CharLowerBuffA','ImmAssociateContext','GetDesktopWindow','GetLastActivePopup','SelectObject'))
+              'CharLowerBuffA','GetDesktopWindow','GetLastActivePopup','SelectObject'))
 MINUS_ONE=set('''CreateFileA CreateFileW FindFirstFileA FindFirstFileW GetFileAttributesA
 GetFileAttributesW GetFileSize SetFilePointer ResumeThread
 SuspendThread WaitForSingleObject WaitForMultipleObjects MsgWaitForMultipleObjects WaitForInputIdle

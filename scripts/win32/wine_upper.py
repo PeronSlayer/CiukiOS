@@ -252,10 +252,10 @@ def build(output, archive=None):
 
 RECORD = ROOT / 'config/wine-upper.json'
 # Built and measured, but not reused (decision recorded in the record).
-NOT_REUSED = {'imm32.dll': 'The CiukiOS IMM32 W21 placeholder is smaller (3,072 file bytes, '
-              '20,480 SizeOfImage versus 102,400) with the same no-IME behaviour; the Wine '
-              'build also needs twelve WIN32U system-call exports that only Wine and '
-              'Windows 10 provide.'}
+NOT_REUSED = {'imm32.dll': 'fx-beta-imm: the authored IMM32 facade forwards bounded context '
+              'association and no-active-IME calls to USER32 and its lifetime cleanup. '
+              'The measured Wine candidate remains unqualified and needs twelve WIN32U '
+              'system-call exports unavailable in CiukiOS.'}
 # Build candidates stay out of the image until the lead can execute their
 # DllMains and qualify the runtime paths. H0 binding is insufficient.
 PENDING_QUALIFICATION = {

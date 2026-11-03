@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "internal.h"
+#include "imm.h"
 #include "../../../apps/desktop/high_contrast.h"
 struct u32_window u32_windows[U32_WINDOWS];
 struct u32_class u32_classes[U32_CLASSES];
@@ -476,6 +477,7 @@ static void cleanup_thread(DWORD tid, UINT mode) {
   u32_hooks_cleanup(tid);
   u32_clipboard_cleanup(tid);
   u32_desktop_cleanup(tid);
+  u32_imm_cleanup(tid);
   for (UINT i = 0; i < U32_THREADS; i++) {
     struct u32_thread *t = &threads[i];
     if (t->id && (!tid || t->id == tid)) {

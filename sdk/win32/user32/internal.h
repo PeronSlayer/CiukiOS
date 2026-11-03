@@ -52,6 +52,8 @@ struct u32_prop {
 };
 struct u32_window {
   HWND handle, parent, owner;
+  HANDLE imm_context;
+  BOOL imm_assigned; /* explicit NULL association disables the default */
   DWORD tid, pid, style, exstyle, id;
   DWORD help_id; /* G15: SetWindowContextHelpId, reported in HELPINFO.dwContextId */
   WNDPROC proc;
@@ -139,6 +141,7 @@ struct u32_thread {
   BOOL session_active;
   BOOL session_deferred;
   DWORD id;
+  HANDLE imm_default;
   HWND focus, active;
   MSG last;
   uint8_t keys[256];

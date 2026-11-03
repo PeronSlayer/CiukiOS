@@ -44,7 +44,10 @@ def build(out=None):
     # G31: the original printer facade shares GDI's native spool producer.
     from scripts.win32.printing import FORWARDERS
     extra.setdefault('winspool.drv',set()).update(FORWARDERS)
-    stubs.generate([research],generated,implemented={'winspool.drv': FORWARDERS},extra={dll:sorted(names) for dll,names in extra.items()})
+    from scripts.win32 import imm32
+    extra.setdefault('imm32.dll',set()).update(imm32.FORWARDERS)
+    stubs.generate([research],generated,implemented={'winspool.drv': FORWARDERS,
+        'imm32.dll': imm32.FORWARDERS},extra={dll:sorted(names) for dll,names in extra.items()})
     store=stubs.build(generated,out/'ntdll.lib')
     import shutil
     for dll in store['dlls']:shutil.copyfile(generated/dll['path'],out/dll['path'])
