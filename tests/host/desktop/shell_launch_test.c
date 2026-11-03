@@ -453,6 +453,8 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],
         help_spawns++;
     } else if (!strcmp(path,"/Programs/hello")) assert(!strcmp(argv[0],"hello") && !argv[1] && count==1);
     else if (!strcmp(path,"/Programs/music")) assert(!strcmp(argv[0],"music") && !strcmp(argv[1],"--channel-fd=3") && !argv[2] && count==1);
+    else if (!strcmp(path,"/Programs/printers") || !strcmp(path,"/Programs/schedtask"))
+        assert(!strcmp(argv[1],"--channel-fd=3") && !argv[2] && count==1);
     else if (!strcmp(path,"/Programs/tasks")) {
         /* f2-33: only the Task Manager receives the authority, at fd 4. */
         assert(!strcmp(argv[0],"tasks") && !strcmp(argv[1],"--channel-fd=3"));
@@ -883,6 +885,28 @@ static int32_t launch_request(struct desktop *d,int index,uint32_t pid,const cha
     static struct desk_packet r[DESK_TX_MAX];
     assert(queued(d,index,DESK_TASK_RESULT,r)==1 && r[0].serial==0x4321 && r[0].request==DESK_LAUNCH);
     return r[0].result;
+}
+static void test_files_computer_launchers(void)
+{
+    static struct desktop d; fake_reset(); desk_init(&d,&fake_ops,1024,768); desk_shell_enable(&d);
+    d.launch=launch_program; pid_source=2400; next_pair=120; d.self_pid=50;
+    uint8_t elf[52]={0x7f,'E','L','F',1,1,1}; elf[16]=2; elf[18]=3; elf[20]=1; elf[40]=52;
+    static const char *const names[]={"files","control","printers","schedtask","hello"};
+    for (unsigned i=0;i<5;i++) desk_program_add(&d,names[i],elf,sizeof(elf));
+    const struct desk_program *program=NULL;
+    for (unsigned i=0;i<d.program_count;i++) if (!strcmp(d.programs[i].name,"files")) program=&d.programs[i];
+    assert(program); int pid=launch_program(&d,program); assert(pid>0); window(&d,0,(uint32_t)pid,100,"Files");
+    expect_control_arg="--panel=home";
+    assert(launch_request(&d,0,(uint32_t)pid,"control","--panel=home")>0); expect_control_arg=NULL;
+    assert(launch_request(&d,0,(uint32_t)pid,"printers",NULL)>0);
+    assert(launch_request(&d,0,(uint32_t)pid,"schedtask",NULL)>0);
+    assert(launch_request(&d,0,(uint32_t)pid,"printers","/bad")==-EPERM);
+    assert(launch_request(&d,0,(uint32_t)pid,"schedtask","run:bad")==-EPERM);
+    assert(launch_request(&d,0,(uint32_t)pid,"control","--panel=passwords")==-EPERM);
+    assert(launch_request(&d,0,(uint32_t)pid,"hello",NULL)==-EPERM);
+    window(&d,1,(uint32_t)d.clients[1].pid,101,"Control Panel");
+    assert(launch_request(&d,1,(uint32_t)d.clients[1].pid,"printers",NULL)==-EPERM);
+    drop_all(&d); fake_reset(); puts("PASS Files Computer launch channel: three system windows, restricted arguments and caller");
 }
 __attribute__((noinline)) static void test_note_scenario(void)
 {
@@ -1848,6 +1872,7 @@ static void test_failed_settings_snapshot(void)
 }
 int main(int argc,char **argv)
 {
+    if (argc==2 && !strcmp(argv[1],"--files-computer")) { test_files_computer_launchers(); return 0; }
     #ifndef DESK_FOOTPRINT_TEST
     test_custom_launch_result();
     #endif

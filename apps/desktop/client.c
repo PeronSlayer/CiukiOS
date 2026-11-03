@@ -1219,6 +1219,10 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
          * LAUNCH /Programs/ciuknote with one absolute path argument (opening a text file). */
         int files_open = p.opcode == DESK_LAUNCH && c->program == DESK_APP_FILES && !c->taskman &&
                          (!strcmp(p.title, "ciuknote") || desk_catalog_takes_file(p.title)) && p.argument[0] == '/';
+        /* Computer's existing system windows need the desktop channel. */
+        int files_system=p.opcode==DESK_LAUNCH && c->program==DESK_APP_FILES && !c->taskman &&
+            ((!strcmp(p.title,"control") && !strcmp(p.argument,"--panel=home")) ||
+             ((!strcmp(p.title,"printers") || !strcmp(p.title,"schedtask")) && !p.argument[0]));
         int shell_open = p.opcode==DESK_LAUNCH && c->program==DESK_APP_FILES && !c->taskman &&
                          !strcmp(p.title,"shell-open") && p.argument[0]=='/';
         /* fx-pif: Files' Properties of an MS-DOS program opens its PIF pages
@@ -1263,7 +1267,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
             r->recent = files_open; snprintf(r->argument, sizeof(r->argument), "%s", p.argument);
         }
         int32_t result = terminal_win ? (desk_recovery_win ? desk_recovery_win(d) : -ENOSYS) :
-            !c->taskman && !files_open && !shell_open && !dos_settings && !note_wordpad && !quickview_edit && !ide_run && !ide_guide && !terminal_launch && !terminal_end && !install && !panel_launch && !help_open && !sysapp_launch && !scheduled_run && !browser_wallpaper ? -EPERM :
+            !c->taskman && !files_open && !files_system && !shell_open && !dos_settings && !note_wordpad && !quickview_edit && !ide_run && !ide_guide && !terminal_launch && !terminal_end && !install && !panel_launch && !help_open && !sysapp_launch && !scheduled_run && !browser_wallpaper ? -EPERM :
             p.opcode == DESK_END_TASK ? (terminal_end && p.pid == 1 ? -EPERM : desk_task_end(d, p.window_id, p.pid)) :
             p.opcode == DESK_SWITCH_TO ? desk_task_switch(d, p.window_id) :
             shell_open ? (d->power.state ? -EBUSY : d->open_path ? d->open_path(d,p.argument) : -ENOSYS) :

@@ -368,3 +368,57 @@ on opening the file in its associated application. The scan worker's existing
 1 MiB default stack accommodates stb's GIF state; the decoder runs at shallow
 depth. Host tests cover bounds and asynchronous publication; guest/hardware
 qualification belongs to the lead.
+
+## Explorer navigation surface (fx-os-filesnav)
+
+Research before implementation: the owner's Windows 98 Resource Kit,
+`wrkappg_1.htm` lines 213, 244–253, specifies F6 pane cycling, keypad +
+(expand selection), minus (collapse selection), and * (expand descendants).
+`wrkc06_2.htm`, Configuring the Active Desktop, describes configurable
+toolbars and shared Favorites customization. These local texts are not copied.
+Microsoft's [Shell launching documentation](https://learn.microsoft.com/en-us/windows/win32/shell/launch)
+and [canonical verbs](https://github.com/MicrosoftDocs/win32/blob/docs/desktop-src/shell/context.md)
+distinguish open and explore. Modern documentation supports verb semantics,
+not Windows 98 availability.
+
+Use the existing Files worker and cancellation adapter for bounded tree
+expansion. Open hides the folder pane; Explore shows it. Explicit launch
+parameters override the saved pane choice. Toolbar, address, status and
+Explorer Bar visibility share the per-user navigation record; old records
+retain the approved default layout. F6 visits only visible content panes.
+Favorites uses the shell's existing Favorites directory and native shortcut
+format, with the existing profile Favorites directory for logged-on users.
+Organize and Open Favorites Folder open that directory in Files. Computer's
+system launchers have no filesystem identity and cannot become file jobs.
+
+The original Windows 98 UI captures of [Find: All Files](https://guidebookgallery.org/pics/gui/system/features/search/win98-1-1.png)
+and [Windows Explorer](https://guidebookgallery.org/pics/gui/system/managers/filemanager/win98.png)
+show distinct menu bars. Find results use File, Edit, View, Options, Help;
+folder/Computer/Recycle Bin views use File, Edit, View, Go, Favorites, Help.
+Keep separate menu arrays sharing the existing action records, and switch
+when a published listing enters or leaves search mode. Close an open menu
+before switching so its index cannot refer to a different menu. Favorites
+refresh and resize update only the Explorer menu. The old shared Tools menu
+was incorrect for both bars; retain Find/Stop actions under Find's Options
+and expose Find from Explorer's File menu and F3. The Resource Kit chapter 6
+also places Folder Options under View, as the existing controller does.
+
+Expansion publishes at most 256 visible nodes, enumerates at most 256 child
+names per directory, and stops descending at the existing `FM_DEPTH` (32).
+All directory I/O remains on the existing worker. Escape, collapse, another
+navigation and hiding the folder pane supersede stale expansion results via
+the worker revision. Expanded/collapsed/leaf caches are bounded to the visible
+node limit. F6 and Shift+F6 skip hidden panes; hidden focus returns to contents.
+The private `CIUKNAV2` record adds the visibility mask; `CIUKNAV1` remains
+readable with all bars visible. A switch made during the initial read wins
+over the stored mask when that read completes.
+
+Computer launches Control Panel (`--panel=home`), Printers and Scheduled Tasks
+through the existing desktop launch channel, including argument-free wire
+messages for the latter two. The desktop accepts exactly those requests from
+a Files client; it does not grant arbitrary system-program launches or
+Scheduled Tasks `run:` requests. This also repairs the old Control Panel
+button's missing dispatcher permission. No public SDK/ABI record changes.
+Favorites Add uses the existing shortcut writer; the menu re-resolves links
+on use and reports missing targets. Organize uses ordinary Files rename,
+delete, folder and shortcut operations on the same Favorites directory.

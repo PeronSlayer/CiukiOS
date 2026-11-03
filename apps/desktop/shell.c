@@ -3425,8 +3425,9 @@ static void dnd_evaluate(struct desktop *d)
     }
     if (g->count && (desk_start_contains(d,x,y) || menu_folder>=0)) {
         kind=SH_DROP_START;allowed=effect=FM_EFFECT_LINK;
+        char favorites[CFG_PATH_MAX]; sh_favorites_path(favorites,sizeof(favorites));
         const char *path=menu_folder>=0 && d->sh.custom ? d->sh.custom->folders[menu_folder] :
-            menu_folder==SH_ROOT_PROGRAMS ? SH_PROGRAMS_FOLDER : menu_folder==SH_ROOT_FAVORITES ? SH_FAVORITES_FOLDER : SH_START_FOLDER;
+            menu_folder==SH_ROOT_PROGRAMS ? SH_PROGRAMS_FOLDER : menu_folder==SH_ROOT_FAVORITES ? favorites : SH_START_FOLDER;
         snprintf(destination,sizeof(destination),"%s",path);
     } else if (y < DESK_BAR) kind = SH_DROP_NONE;
     else if (d->shell && desk_contains(desk_taskbar(d), x, y)) {

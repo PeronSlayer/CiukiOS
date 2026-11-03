@@ -177,9 +177,19 @@ int fm_volumes_slots(const struct fm_vfs *fs, uint32_t slots, fm_emit emit, void
 }
 int fm_volumes(const struct fm_vfs *fs, fm_emit emit, void *ctx) { return fm_volumes_slots(fs, 0, emit, ctx); }
 
+static const char *const computer_names[]={"Control Panel","Printers","Scheduled Tasks"};
+static const char *const computer_programs[]={"control","printers","schedtask"};
+const char *fm_computer_program(const struct fm_model *m,unsigned index)
+{
+    if (m->path[0] || m->searching || index>=m->count || m->entries[index].meta.type!=FM_OTHER) return NULL;
+    for (unsigned i=0;i<3;i++) if (!strcmp(m->entries[index].name,computer_names[i])) return computer_programs[i];
+    return NULL;
+}
+
 int fm_entry_path(const struct fm_model *m, unsigned index, char *out)
 {
     if (index >= m->count) return -ENOENT;
+    if (fm_computer_program(m,index)) return -EPERM;
     if (m->entries[index].result) {
         unsigned n = m->entries[index].result - 1;
         if (n >= m->result_count || !m->result_paths) return -ENOENT;
@@ -326,6 +336,8 @@ static int browser_listing(struct fm_vfs *fs, const char *path, uint32_t fixed, 
     if (!path[0]) {
         memset(l, 0, sizeof(*l));
         r = fm_volumes_slots(fs, slots, collect, l);
+        struct fm_meta launcher={.type=FM_OTHER};
+        for (unsigned i=0;!r && i<3;i++) r=collect(computer_names[i],&launcher,l);
         if (r) { free(l->entries); memset(l, 0, sizeof(*l)); }
     } else {
         memset(l, 0, sizeof(*l));

@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: MIT -- fx-files-nav, production controller and toolkit. */
+#include "replay_base.h"
 #include "fake_vfs.h"
 #include "../../../apps/files/app.h"
 #include <assert.h>
@@ -6,6 +7,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <pthread.h>
+#include "../../../apps/desktop/customize_io.h"
+static int raw_setup(struct files_app *a,struct du_ui *u,const struct fm_vfs *fs,const char *path) { return files_setup(a,u,fs,path); }
 static void raw_event(struct du_ui *u,const struct du_event *e,void *arg) { files_event(u,e,arg); }
 #include "files_wait.h"
 static struct files_app app;
@@ -22,8 +26,8 @@ static void frame(const char *name)
     ui.dirty=1; du_render(&ui); assert(!memcmp(before,pixels,sizeof(pixels))); free(before);
     if (!frame_dir) return;
     char path[1200]; snprintf(path,sizeof(path),"%s/%s.xrgb",frame_dir,name);
-    FILE *f=fopen(path,"wb"); assert(f); assert(fwrite(pixels,1,sizeof(pixels),f)==sizeof(pixels)); fclose(f);
-    snprintf(path,sizeof(path),"%s/%s.size",frame_dir,name); f=fopen(path,"w"); assert(f); fputs("760 520\n",f); fclose(f);
+    FILE *f=fopen(path,"wb"); assert(f); size_t bytes=(size_t)ui.canvas.width*ui.canvas.height*4; assert(fwrite(pixels,1,bytes,f)==bytes); fclose(f);
+    snprintf(path,sizeof(path),"%s/%s.size",frame_dir,name); f=fopen(path,"w"); assert(f); fprintf(f,"%d %d\n",ui.canvas.width,ui.canvas.height); fclose(f);
 }
 static int shell_open(struct files_app *a,const char *path)
 { (void)a; opened++; snprintf(opened_path,sizeof(opened_path),"%s",path); return 0; }
@@ -92,15 +96,22 @@ static void model_tests(void)
     fake_short_io=1; assert(!fm_navigation_save(&fake_vfs,n)); assert(!fm_navigation_load(&fake_vfs,loaded));
     assert(!memcmp(n,loaded,sizeof(*n))); fake_short_io=0;
     int record=fake_lookup("/system/settings/files.navigation"); assert(record>=0);
-    fake_nodes[record].data[0]='x';
+    struct fake_node *stored=&fake_nodes[record]; unsigned bytes=(unsigned)stored->meta.size;
+    memmove(stored->data+16,stored->data+20,bytes-20); memcpy(stored->data,"CIUKNAV1",8); stored->meta.size-=4;
+    assert(!fm_navigation_load(&fake_vfs,loaded) && !loaded->hidden && loaded->count==25 && loaded->folder[0].widths[0]==287);
+    assert(!fm_navigation_save(&fake_vfs,n));
+    record=fake_lookup("/system/settings/files.navigation"); stored=&fake_nodes[record];
+    stored->data[16]=0x80; assert(fm_navigation_load(&fake_vfs,loaded)==-EINVAL);
+    assert(!fm_navigation_save(&fake_vfs,n));
+    record=fake_lookup("/system/settings/files.navigation"); fake_nodes[record].data[0]='x';
     assert(fm_navigation_load(&fake_vfs,loaded)==-EINVAL && !memcmp(n,loaded,sizeof(*n)));
     assert(!fm_navigation_save(&fake_vfs,n));
     fake_create("/Windows",FM_DIR); fake_create("/Windows/Profiles",FM_DIR);
     fake_create("/Windows/Profiles/alice",FM_DIR); fake_create("/Windows/Profiles/bob",FM_DIR);
-    assert(!setenv("USERPROFILE","/Windows/Profiles/alice",1)); assert(!fm_navigation_save(&fake_vfs,n));
+    assert(!setenv("USERPROFILE","/Windows/Profiles/alice",1)); n->hidden=15; assert(!fm_navigation_save(&fake_vfs,n));
     assert(!setenv("USERPROFILE","/Windows/Profiles/bob",1)); assert(fm_navigation_load(&fake_vfs,loaded)==-ENOENT);
     assert(!setenv("USERPROFILE","/Windows/Profiles/alice",1)); assert(!fm_navigation_load(&fake_vfs,loaded));
-    assert(loaded->count==25); unsetenv("USERPROFILE");
+    assert(loaded->count==25 && loaded->hidden==15); unsetenv("USERPROFILE");
     struct fm_model *m=calloc(1,sizeof(*m)); assert(m); fm_init(m,&fake_vfs);
     fake_file("/Documents/known.txt",1,0);
     assert(!fm_navigate(m,"/Documents")); int at=-1;
@@ -255,4 +266,182 @@ static void missing_start_tests(void)
     files_destroy(&app); fake_assert_clean();
     puts("PASS missing start folder: the error is shown and C:\\ is listed");
 }
-int main(int argc,char **argv) { frame_dir=argc>1?argv[1]:NULL; model_tests(); ui_tests(); missing_start_tests(); return 0; }
+enum { TREE=105,PLACES=103,STATUS=108,TOOLBARS=381,STATUS_BAR=382,
+       BAR_NONE=383,BAR_FOLDERS=384,STANDARD_BAR=385,ADDRESS_BAR=386,
+       EXPLORE=387,PRESENT_OPEN=388,EXPLORE_SELECTION=389,
+       FAVORITE_ADD=700,FAVORITE_ORGANIZE=701,FAVORITE_FOLDER=702,FAVORITE_REFRESH=703,FAVORITE_BASE=720 };
+static void settle(void) { files_test_wait(&app); }
+static void pick(int id) { activate(id); settle(); }
+static void start_mode(const char *path,const char *mode)
+{
+    memset(&app,0,sizeof(app)); app.shell_open=shell_open;
+    app.presentation=files_presentation_argument(mode);
+    du_init(&ui,pixels,760,520); assert(!files_setup(&app,&ui,&fake_vfs,path));
+}
+static void presentation_tests(void)
+{
+    fake_image_tree(); fake_create("/Documents/Child",FM_DIR); start_mode("/Documents","--open");
+    assert(widget(TREE)->hidden && widget(PLACES)->hidden && widget(LIST)->box.x==0);
+    assert(files_presentation_argument("--explore")==2 && !files_presentation_argument("--invalid"));
+    frame("surface-open");
+    fm_select(&app.model,(unsigned)find("Child"),0); pick(EXPLORE_SELECTION);
+    assert(!widget(TREE)->hidden && !strcmp(app.model.path,"/Documents/Child"));
+    assert(!files_navigate(&app,"/Documents")); fm_select(&app.model,(unsigned)find("Child"),0); pick(10);
+    assert(widget(TREE)->hidden && !strcmp(app.model.path,"/Documents/Child"));
+    assert(!files_navigate(&app,"/Documents"));
+    pick(EXPLORE); assert(!widget(TREE)->hidden && widget(LIST)->box.x>0);
+    du_focus(&ui,TREE); key(0x40); assert(du_focused(&ui)==ADDRESS);
+    key(0x40); assert(du_focused(&ui)==LIST);
+    chord(DU_KEY_LSHIFT,0x40); assert(du_focused(&ui)==ADDRESS);
+    du_focus(&ui,TREE); pick(BAR_NONE); assert(du_focused(&ui)==LIST);
+    key(0x40); assert(du_focused(&ui)==ADDRESS);
+    pick(STANDARD_BAR); pick(ADDRESS_BAR); pick(STATUS_BAR);
+    assert(widget(ADDRESS)->hidden && widget(STATUS)->hidden && widget(BACK)->hidden);
+    assert(du_focused(&ui)==LIST); key(0x40); assert(du_focused(&ui)==LIST);
+    assert(widget(LIST)->box.y==22 && widget(LIST)->box.h==497);
+    frame("surface-hidden-bars"); files_destroy(&app);
+    start_mode("/Documents","");
+    assert(app.navigation.hidden==15 && widget(TREE)->hidden && widget(ADDRESS)->hidden);
+    files_destroy(&app); start_mode("/Documents","--explore");
+    assert(!widget(TREE)->hidden && widget(ADDRESS)->hidden && widget(STATUS)->hidden);
+    pick(STANDARD_BAR); pick(ADDRESS_BAR); pick(STATUS_BAR);
+    assert(!widget(BACK)->hidden && !widget(ADDRESS)->hidden && !widget(STATUS)->hidden);
+    activate(380); frame("surface-explorer-bar"); key(DU_KEY_ESC);
+    frame("surface-explore"); files_destroy(&app); fake_assert_clean();
+    puts("PASS surface presentation: launch Open/Explore, visibility/reopen persistence, F6 and Shift+F6 skip hidden panes");
+}
+static int node(const char *path)
+{ for (unsigned i=0;i<app.tree_count;i++) if (!strcmp(app.tree[i].path,path)) return (int)i; return -1; }
+static void tree_focus(const char *path)
+{ int i=node(path); assert(i>=0); widget(TREE)->active=(unsigned)i; du_focus(&ui,TREE); }
+static pthread_mutex_t block_lock=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t block_cond=PTHREAD_COND_INITIALIZER;
+static int block_once,block_entered,block_release;
+static char block_path[FM_PATH]="/Documents/Deep";
+static int blocking_list(void *ctx,const char *path,unsigned flags,fm_emit emit,void *arg)
+{
+    pthread_mutex_lock(&block_lock);
+    if (block_once && !strcmp(path,block_path)) {
+        block_once=0; block_entered=1; pthread_cond_broadcast(&block_cond);
+        while (!block_release) pthread_cond_wait(&block_cond,&block_lock);
+    }
+    pthread_mutex_unlock(&block_lock);
+    if (!strcmp(path,"/Documents/Wide")) {
+        struct fm_meta directory={.type=FM_DIR};
+        for (unsigned i=0;i<400;i++) { char name[32]; snprintf(name,sizeof(name),"Folder%03u",i); int r=emit(name,&directory,arg); if (r) return r; }
+        return 0;
+    }
+    if (!strncmp(path,"/Documents/Wide/",16)) return 0;
+    return fake_vfs.list(ctx,path,flags,emit,arg);
+}
+static void raw_key(unsigned code)
+{
+    struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=code,.value=1,.monotonic_ns=++clock_ns};
+    du_input(&ui,&e); e.value=0; du_input(&ui,&e);
+}
+static void expansion_tests(void)
+{
+    fake_image_tree(); fake_create("/Documents/Deep",FM_DIR); fake_create("/Documents/Empty",FM_DIR);
+    char path[FM_PATH]="/Documents/Deep";
+    for (unsigned i=0;i<40;i++) { strcat(path,"/d"); fake_create(path,FM_DIR); }
+    start("/Documents"); tree_focus("/Documents/Deep"); key(0x4e);
+    assert(app.tree[node("/Documents/Deep")].expanded && node("/Documents/Deep/d")>=0);
+    key(0x4e); assert(app.tree[node("/Documents/Deep")].expanded); /* idempotent + */
+    key(0x37); unsigned max_depth=0;
+    for (unsigned i=0;i<app.tree_count;i++) if(app.tree[i].depth>max_depth) max_depth=app.tree[i].depth;
+    assert(max_depth==FM_DEPTH && app.tree_count<=FILES_TREE);
+    assert(!strcmp(app.model.path,"/Documents") && du_focused(&ui)==TREE);
+    frame("surface-expand-all");
+    int old_split=app.split; app.split=650; ui.canvas.width=700; ui.canvas.height=470; files_layout(&app);
+    assert(widget(LIST)->box.x==444); app.split=old_split; files_layout(&app); frame("surface-expansion-resize");
+    ui.canvas.width=760; ui.canvas.height=520; files_layout(&app);
+    tree_focus("/Documents/Deep"); key(0x4a); assert(node("/Documents/Deep/d")==-1);
+    key(0x4a); assert(!app.tree[node("/Documents/Deep")].expanded); /* idempotent minus */
+    tree_focus("/Documents/Empty"); key(0x37); assert(!app.tree[node("/Documents/Empty")].children);
+    fake_create("/Documents/Empty/Appeared",FM_DIR); pick(25); tree_focus("/Documents/Empty"); key(0x37);
+    assert(node("/Documents/Empty/Appeared")>=0);
+    assert(!fake_vfs.rmdir(fake_vfs.ctx,"/Documents/Empty/Appeared")); pick(25);
+    assert(node("/Documents/Empty/Appeared")==-1);
+    files_destroy(&app);
+    fake_create("/Documents/Wide",FM_DIR);
+    memset(&app,0,sizeof(app)); du_init(&ui,pixels,760,520);
+    struct fm_vfs blocked=fake_vfs; blocked.list=blocking_list;
+    assert(!files_setup(&app,&ui,&blocked,"/Documents"));
+    tree_focus("/Documents/Wide"); key(0x37); assert(app.tree_count==FILES_TREE); key(0x4a);
+    tree_focus("/Documents/Deep");
+    pthread_mutex_lock(&block_lock); block_once=1; block_entered=block_release=0; pthread_mutex_unlock(&block_lock);
+    raw_key(0x37); /* Do not use the waiting event helper: prove the UI stays live. */
+    pthread_mutex_lock(&block_lock);
+    struct timespec deadline={.tv_sec=time(NULL)+5};
+    while (!block_entered) assert(!pthread_cond_timedwait(&block_cond,&block_lock,&deadline));
+    pthread_mutex_unlock(&block_lock);
+    assert(app.reading); frame("surface-expansion-pending"); raw_key(DU_KEY_ESC); raw_key(0x4a);
+    pthread_mutex_lock(&block_lock); block_release=1; pthread_cond_broadcast(&block_cond); pthread_mutex_unlock(&block_lock);
+    settle(); assert(!app.tree[node("/Documents/Deep")].expanded && node("/Documents/Deep/d")==-1);
+    frame("surface-cancel-expansion"); files_destroy(&app);
+    memset(&app,0,sizeof(app)); du_init(&ui,pixels,760,520);
+    pthread_mutex_lock(&block_lock); strcpy(block_path,"/Documents"); block_once=1; block_entered=block_release=0; pthread_mutex_unlock(&block_lock);
+    assert(!raw_setup(&app,&ui,&blocked,"/Documents"));
+    pthread_mutex_lock(&block_lock); deadline.tv_sec=time(NULL)+5;
+    while (!block_entered) assert(!pthread_cond_timedwait(&block_cond,&block_lock,&deadline));
+    pthread_mutex_unlock(&block_lock);
+    struct du_event hide={.type=DU_EV_ACTIVATE,.id=BAR_NONE}; raw_event(&ui,&hide,&app);
+    assert(widget(TREE)->hidden);
+    pthread_mutex_lock(&block_lock); block_release=1; pthread_cond_broadcast(&block_cond); pthread_mutex_unlock(&block_lock);
+    settle(); assert(widget(TREE)->hidden && (app.navigation.hidden&FM_HIDE_TREE));
+    files_destroy(&app); fake_assert_clean();
+    puts("PASS surface tree: keypad +/minus/*, deep bound, empty/changing branches, asynchronous cancellation, expansion/resize redraw equivalence");
+}
+static int launched, launch_error;
+static char launched_program[64], launched_argument[64];
+static int launch_program(struct files_app *a,const char *program,char *const argv[])
+{
+    (void)a; launched++; snprintf(launched_program,sizeof(launched_program),"%s",program);
+    snprintf(launched_argument,sizeof(launched_argument),"%s",argv[1]?argv[1]:""); return launch_error;
+}
+static void computer_tests(void)
+{
+    fake_image_tree(); start(FM_COMPUTER); app.spawn=launch_program;
+    const char *const names[]={"Control Panel","Printers","Scheduled Tasks"};
+    const char *const programs[]={"/Programs/control","/Programs/printers","/Programs/schedtask"};
+    for (unsigned i=0;i<3;i++) {
+        int at=find(names[i]); assert(at>=0); char path[FM_PATH]; assert(fm_entry_path(&app.model,(unsigned)at,path)==-EPERM);
+        fm_select_none(&app.model); fm_select(&app.model,(unsigned)at,0); launched=0; pick(10);
+        assert(launched==1 && !strcmp(launched_program,programs[i]));
+        assert(!strcmp(launched_argument,i?"":"--panel=home"));
+    }
+    launch_error=-ENOENT; pick(10); assert(du_dialog_id(&ui)); du_dialog_close(&ui); launch_error=0;
+    frame("surface-computer"); pick(18); frame("surface-computer-icons"); files_destroy(&app); fake_assert_clean();
+    puts("PASS surface Computer: Control Panel, Printers, Scheduled Tasks, launch failure and non-file identity");
+}
+static void favorites_tests(void)
+{
+    fake_image_tree(); fake_create("/Windows",FM_DIR); fake_create("/Windows/Profiles",FM_DIR);
+    fake_create("/Windows/Profiles/alice",FM_DIR); fake_create("/Windows/Profiles/bob",FM_DIR);
+    setenv("USERPROFILE","/Windows/Profiles/alice",1); start("/Documents");
+    char root[FM_PATH]; sh_favorites_path(root,sizeof(root)); assert(!strcmp(root,"/Windows/Profiles/alice/Favorites"));
+    struct sh_folder_snapshot *snapshot=calloc(1,sizeof(*snapshot));
+    struct ciuki_settings *settings=calloc(1,sizeof(*settings)); assert(snapshot && settings);
+    sh_snapshot_load(snapshot,settings); assert(!strcmp(snapshot->folders[SH_ROOT_FAVORITES],root)); free(snapshot); free(settings);
+    assert(!app.favorite_count); pick(FAVORITE_ADD); assert(app.favorite_count==1);
+    assert(!strncmp(app.favorite_paths[0],root,strlen(root)));
+    du_menu_open(&ui,6,1); frame("surface-favorites"); du_menu_close(&ui);
+    char favorite[FM_PATH]; strcpy(favorite,app.favorite_paths[0]);
+    assert(!files_navigate(&app,"/system")); pick(FAVORITE_BASE); assert(!strcmp(app.model.path,"/Documents"));
+    pick(FAVORITE_ORGANIZE); assert(!strcmp(app.model.path,root));
+    assert(!files_navigate(&app,"/system")); pick(FAVORITE_FOLDER); assert(!strcmp(app.model.path,root));
+    struct desk_launch_record record={.target="/Documents/NoSuchFolder",.label="Missing",.show=1}; char broken[FM_PATH];
+    assert(!fm_shortcut(&app.model,&record,broken)); pick(FAVORITE_REFRESH);
+    unsigned missing=0; while (missing<app.favorite_count && strcmp(app.favorite_paths[missing],broken)) missing++;
+    assert(missing<app.favorite_count); pick(FAVORITE_BASE+(int)missing); assert(du_dialog_id(&ui)); du_dialog_close(&ui);
+    assert(!fake_vfs.unlink(fake_vfs.ctx,favorite)); pick(FAVORITE_BASE); assert(du_dialog_id(&ui)); du_dialog_close(&ui);
+    files_destroy(&app);
+    setenv("USERPROFILE","/Windows/Profiles/bob",1); start("/system"); assert(!app.favorite_count); pick(FAVORITE_ADD); assert(app.favorite_count==1);
+    assert(!strncmp(app.favorite_paths[0],"/Windows/Profiles/bob/Favorites/",30)); files_destroy(&app);
+    setenv("USERPROFILE","/Windows/Profiles/alice",1); start("/Documents"); assert(app.favorite_count==1 && !strcmp(app.favorite_paths[0],broken)); files_destroy(&app);
+    unsetenv("USERPROFILE"); start("/Documents"); sh_favorites_path(root,sizeof(root)); assert(!strcmp(root,SH_FAVORITES_FOLDER));
+    strcpy(fake_readonly,"/Windows/Favorites"); pick(FAVORITE_ADD); assert(du_dialog_id(&ui)); du_dialog_close(&ui); fake_readonly[0]=0;
+    files_destroy(&app); fake_assert_clean();
+    puts("PASS surface Favorites: shared/profile-isolated shortcuts, add/organize/open folder, missing targets/links and read-only errors");
+}
+int main(int argc,char **argv) { setvbuf(stdout,NULL,_IONBF,0); frame_dir=argc>1?argv[1]:NULL; model_tests(); ui_tests(); missing_start_tests(); presentation_tests(); expansion_tests(); computer_tests(); favorites_tests(); return 0; }

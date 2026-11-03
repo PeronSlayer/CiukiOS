@@ -48,6 +48,20 @@ static unsigned row(const char *path)
     for (unsigned i=0;i<app.model.count;i++) { char p[FM_PATH]; assert(!fm_entry_path(&app.model,i,p)); if (!strcmp(p,path)) return i; }
     assert(!"missing result"); return 0;
 }
+static void check_menus(int searching)
+{
+    static const char *const explorer[]={"&File","&Edit","&View","&Go","F&avorites","&Help"};
+    static const char *const find[]={"&File","&Edit","&View","&Options","&Help"};
+    unsigned count=searching?5:6;
+    const char *const *expected=searching?find:explorer;
+    assert(ui.menu_count==count);
+    for (unsigned i=0;i<count;i++) assert(!strcmp(ui.menus[i].label,expected[i]));
+    if (searching) {
+        assert(ui.menus[3].items==app.find_items && ui.menus[3].count==2);
+        assert(app.find_items[0].id==C_FIND && app.find_items[1].id==C_FIND_STOP);
+        assert(!!(app.find_items[1].flags&DU_ITEM_DISABLED)==!app.find_running);
+    } else assert(ui.menus[4].items==app.favorite_items);
+}
 static void tree(void)
 {
     fake_reset(); assert(fake_create("/system",FM_DIR)>=0); assert(fake_create("/system/settings",FM_DIR)>=0); assert(fake_create("/Documents",FM_DIR)>=0); assert(fake_create("/Documents/Desktop",FM_DIR)>=0); assert(fake_create("/tmp",FM_DIR)>=0); assert(fake_create("/out",FM_DIR)>=0); assert(fake_create("/one",FM_DIR)>=0); assert(fake_create("/two",FM_DIR)>=0);
@@ -154,6 +168,7 @@ static void ui_tests(void)
     struct fm_vfs fs=fake_vfs; fs.read=slow_read;
     du_init(&ui,pixels,620,380); app.spawn=on_spawn;
     assert(!files_setup(&app,&ui,&fs,"/one")); wait_worker(); frame();
+    check_menus(0);
     struct ciuki_input_event key={.type=CIUKI_INPUT_KEY,.code=FM_FIND_KEY,.value=1}; du_input(&ui,&key); key.value=0; du_input(&ui,&key);
     assert(ui.dialog.id==D_FIND && ui.dialog.count==10); frame();
     assert(!strcmp(ui.dialog.items[8].text,"C:\\one"));
@@ -161,8 +176,12 @@ static void ui_tests(void)
     button(2); assert(app.find_page==1); frame();
     du_set_text(&ui.dialog.items[4],"2023-02-29"); button(0); assert(ui.dialog.id==D_FIND && strstr(ui.dialog.title,"Check dates"));
     du_set_text(&ui.dialog.items[4],""); button(2); assert(app.find_page==2); frame();
-    du_set_text(&ui.dialog.items[4],"files"); button(0); assert(app.loading); wait_worker();
+    du_set_text(&ui.dialog.items[4],"files"); button(0); assert(app.loading);
+    du_menu_open(&ui,5,1); wait_worker(); assert(ui.menu==-1);
     assert(app.model.searching && app.model.count==4); assert(W(&app,W_LIST)->column_count==5); frame();
+    check_menus(1);
+    /* Favorites publication and resizing cannot replace Find's Options/Help. */
+    favorites_menu(&app); files_layout(&app); check_menus(1); frame();
     /* Both Details columns survive, and their header mapping keeps main's key 4. */
     app.attribute_column=1; files_layout(&app); files_update(&app);
     assert(W(&app,W_LIST)->column_count==6);
@@ -180,7 +199,7 @@ static void ui_tests(void)
     for (unsigned i=0;i<sizeof(new_commands)/sizeof(*new_commands);i++) {
         command(&app,new_commands[i]); assert(!app.job_active && !ui.dialog.kind);
     }
-    assert(ui.menu_count==6 && !strcmp(ui.menus[4].label,"&Tools"));
+    check_menus(1);
     struct du_event background={.type=DU_EV_CONTEXT,.id=W_LIST,.index=-1,.x=300,.y=150}; context(&app,&background);
     for(unsigned i=0;i<app.popup_count;i++) if (app.popup[i].id==C_PASTE || app.popup[i].id==C_NEW_FOLDER || app.popup[i].id==C_NEW_TEXT || app.popup[i].id==C_PROPERTIES) assert(app.popup[i].flags & DU_ITEM_DISABLED);
     frame(); struct ciuki_input_event escape={.type=CIUKI_INPUT_KEY,.code=DU_KEY_ESC,.value=1}; du_input(&ui,&escape); escape.value=0; du_input(&ui,&escape); frame();
@@ -228,7 +247,9 @@ static void ui_tests(void)
     fm_select(&app.model,row("/two/changed.txt"),0); command(&app,C_DELETE_NOW); assert(ui.dialog.id==D_DELETE); button(0); wait_worker();
     assert(fake_lookup("/two/changed.txt")<0 && fake_lookup("/out/changed.txt")>=0 && fake_lookup("/one/same.txt")<0); frame();
     fm_select(&app.model,row("/out/changed.txt"),0);
-    command(&app,C_FIND_FOLDER); wait_worker(); assert(!strcmp(app.model.path,"/out") && !app.model.searching); frame();
+    command(&app,C_FIND_FOLDER); du_menu_open(&ui,3,1); wait_worker();
+    assert(ui.menu==-1); check_menus(0);
+    assert(!strcmp(app.model.path,"/out") && !app.model.searching); frame();
     /* Search cancellation is nonblocking; a subsequent navigation wins. */
     files_find(&app); du_set_text(&ui.dialog.items[4],"*.txt"); du_set_text(&ui.dialog.items[6],"never matches"); du_set_text(&ui.dialog.items[8],"C:\\one");
     __atomic_store_n(&slow_reads,1,__ATOMIC_RELEASE); button(0);
@@ -236,15 +257,18 @@ static void ui_tests(void)
     assert(read_entered && app.loading); files_find(&app); assert(!app.loading);
     assert(!files_navigate(&app,"/two")); __atomic_store_n(&released,1,__ATOMIC_RELEASE); wait_worker();
     assert(!app.model.searching && !strcmp(app.model.path,"/two")); frame();
+    check_menus(0);
     files_destroy(&app); du_release(&ui); fake_assert_clean();
     memset(&app,0,sizeof(app)); du_init(&ui,pixels,620,380); app.find_initial=1;
     assert(!files_setup(&app,&ui,&fake_vfs,FM_COMPUTER)); wait_worker();
     assert(ui.dialog.id==D_FIND && !strcmp(ui.dialog.items[8].text,"Computer")); frame();
     button(0); wait_worker(); assert(app.model.searching);
+    check_menus(1);
     unsigned drive=0; while (drive<app.tree_count && strcmp(app.tree[drive].path,"/")) drive++;
     assert(drive<app.tree_count);
     struct du_event select={.type=DU_EV_SELECT,.id=W_TREE,.index=(int)drive}; files_event(&ui,&select,&app); wait_worker();
     assert(!app.model.searching && !strcmp(app.model.path,"/")); frame();
+    check_menus(0);
     files_destroy(&app); du_release(&ui); fake_assert_clean();
     puts("PASS G7 UI: F3, all criteria pages, validation, results/actions, full-redraw equivalence, cancellation and stale-result exclusion");
 }

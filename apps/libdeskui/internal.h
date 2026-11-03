@@ -4,6 +4,7 @@
 #define CIUKI_DESKUI_INTERNAL_H
 #include "deskui.h"
 void du_control_help(struct du_widget *);
+int du_tree_command(struct du_ui *, struct du_widget *, unsigned);
 
 #define DU_MENUBAR (desk_appearance_active ? desk_metric(AP_MENU,20) : 20)
 #define DU_DOUBLE_CLICK_NS 500000000ull

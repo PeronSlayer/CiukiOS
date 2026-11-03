@@ -448,7 +448,7 @@ static void computer_ui_tests(void)
     fake_image_tree(); memset(&app, 0, sizeof(app));
     du_init(&ui, pixels, WIDTH, HEIGHT); app.portrait = portrait; app.spawn = control_spawn;
     assert(!files_setup(&app, &ui, &fake_vfs, NULL));
-    assert(!app.model.path[0] && app.model.count == 1 && app.place_count == 7);
+    assert(!app.model.path[0] && app.model.count == 4 && app.place_count == 7);
     assert(!strcmp(du_get(&ui, 100)->text, "Computer"));
     fm_select(&app.model, 0, 0); files_update(&app);
     assert(app.rows[0].icon16 && app.rows[0].icon32 && !strcmp(app.rows[0].text[2], "Disk Drive"));
@@ -477,7 +477,7 @@ static void computer_ui_tests(void)
     }
     assert(control_spawned == 1); activate(302); assert(control_spawned == 2);
     fake_create("/mnt/d", FM_DIR); fake_create("/mnt/d/Games", FM_DIR); fake_create("/mnt/d/Games/tmp", FM_DIR);
-    assert(!files_navigate(&app, "Computer") && app.model.count == 2);
+    assert(!files_navigate(&app, "Computer") && app.model.count == 5);
     fm_select_none(&app.model); files_update(&app); dump("computer");
     fm_select(&app.model, 1, 0); files_update(&app); du_focus(&ui, 107); key(DU_KEY_ENTER);
     assert(!strcmp(app.model.path, "/mnt/d") && !strcmp(du_get(&ui, 100)->text, "D:\\"));

@@ -735,3 +735,13 @@ void du_overlays_forget(struct du_ui *u, const struct du_widget *items, unsigned
     if (u->repeat.w >= items && u->repeat.w < items + count) { u->repeat.w = NULL; du_timer_stop(u, DU_TIMER_REPEAT); }
     if (u->undo.w >= items && u->undo.w < items + count) u->undo.w = NULL;
 }
+
+/* Tree expansion uses command identity rather than typing an asterisk into
+ * incremental search. The owner schedules descendant enumeration. */
+int du_tree_command(struct du_ui *u, struct du_widget *w, unsigned code)
+{
+    if (w->kind!=DU_TREE || !w->count || code!=0x37) return 0;
+    if (w->active>=w->count || !w->items[w->active].children) return 1;
+    du_emit(u,(struct du_event){.type=DU_EV_CHANGE,.id=w->id,.index=(int)w->active,.key=code,.keyboard=1});
+    return 1;
+}

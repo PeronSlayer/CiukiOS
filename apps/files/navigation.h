@@ -10,7 +10,9 @@ struct fm_folder_view {
     unsigned search, auto_arrange;
     int widths[FM_VIEW_COLUMNS]; /* Name, Size, Type, Modified, Attributes, Location; bin uses its own order */
 };
+enum { FM_HIDE_TREE=1, FM_HIDE_TOOLBAR=2, FM_HIDE_ADDRESS=4, FM_HIDE_STATUS=8 };
 struct fm_navigation {
+    unsigned hidden;
     unsigned count, folders;
     char addresses[FM_ADDRESSES][FM_PATH]; /* newest first, canonical paths */
     struct fm_folder_view folder[FM_FOLDER_VIEWS];

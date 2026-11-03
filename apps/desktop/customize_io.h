@@ -256,7 +256,7 @@ static inline void sh_snapshot_load_user(struct sh_folder_snapshot *s,const stru
     const char *roots[]={SH_START_FOLDER,SH_PROGRAMS_FOLDER,SH_QUICK_FOLDER,SH_LINKS_FOLDER,SH_DESKTOP_FOLDER};
     for (unsigned k=0;k<SH_ROOT_CUSTOM;k++) snprintf(s->folders[k],CFG_PATH_MAX,"%s",roots[k]);
     for (unsigned k=0;k<CFG_TOOLBARS;k++) strcpy(s->folders[SH_ROOT_CUSTOM+k],cfg->toolbar_folder[k]);
-    strcpy(s->folders[SH_ROOT_FAVORITES],SH_FAVORITES_FOLDER);
+    sh_favorites_path(s->folders[SH_ROOT_FAVORITES],CFG_PATH_MAX);
     if (user_programs && *user_programs && strlen(user_programs)<CFG_PATH_MAX && sh_path_valid(user_programs) &&
         strcasecmp(user_programs,SH_PROGRAMS_FOLDER))
         strcpy(s->folders[SH_ROOT_USER_PROGRAMS],user_programs);
