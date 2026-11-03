@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "../../../../sdk/win32/gdi32/native_font.h"
 #include "support.h"
+#include "../../desktop/legacy_dib_fixtures.h"
 #include <ciuki/font.h>
 #include <assert.h>
 #include <pthread.h>
@@ -1279,9 +1280,73 @@ static void utility_paths(void) {
   DeleteObject(brush);DeleteDC(dc);w32_gdi_process_exit();
   puts("PASS utility path pixels, mapping, flattening, clips, widening, EMF and WMF callbacks");
 }
+static void legacy_dib(void) {
+  uint32_t pixels[21]={0}; struct w32_dib surface=test_dib(pixels,7,3,32,0,1);
+  HDC dc=dc_for(&surface);
+  for (unsigned kind=0;kind<8;kind++) {
+    struct legacy_fixture f=legacy_fixture(kind);
+    const BITMAPINFO *info=(const BITMAPINFO *)f.data;
+    const void *bits=f.data+f.offset;
+    memset(pixels,0,sizeof(pixels));
+    assert(StretchDIBits(dc,0,0,f.width,f.height,0,0,f.width,f.height,bits,info,0,SRCCOPY)==(int)f.height);
+    for (unsigned y=0;y<f.height;y++) for (unsigned x=0;x<f.width;x++)
+      assert((pixels[y*7+x]&0xffffff)==f.rgb[y*f.width+x]);
+    if (kind!=5) {
+      unsigned colors=kind==0 ? 16 : kind==3 ? 2 : kind==4 ? 256 : 4;
+      struct { uint16_t version,count; PALETTEENTRY entry[256]; } logical={.version=0x300,.count=256};
+      logical.entry[2].peRed=255; logical.entry[1].peGreen=255; logical.entry[0].peBlue=255;
+      HPALETTE pal=CreatePalette((const LOGPALETTE *)&logical); assert(pal);
+      HPALETTE old=SelectPalette(dc,pal,0);
+      uint8_t indexed[124+512]={0}; unsigned header=kind==0 || kind==3 || kind==4 ? 12 : 40;
+      memcpy(indexed,f.data,header);
+      for (unsigned i=0;i<colors;i++) fixture16(indexed+header+i*2,i<4 ? 3-i : 3);
+      memset(pixels,0,sizeof(pixels));
+      assert(StretchDIBits(dc,0,0,f.width,f.height,0,0,f.width,f.height,bits,(const BITMAPINFO *)indexed,1,SRCCOPY)==(int)f.height);
+      for (unsigned y=0;y<f.height;y++) for (unsigned x=0;x<f.width;x++)
+        assert((pixels[y*7+x]&0xffffff)==f.rgb[y*f.width+x]);
+      SelectPalette(dc,old,0); assert(DeleteObject(pal));
+    }
+    memset(pixels,0,sizeof(pixels));
+    assert(SetDIBitsToDevice(dc,0,0,f.width,f.height,0,0,0,f.height,bits,info,0)==(int)f.height);
+    for (unsigned y=0;y<f.height;y++) for (unsigned x=0;x<f.width;x++)
+      assert((pixels[y*7+x]&0xffffff)==f.rgb[y*f.width+x]);
+    HBITMAP bitmap=CreateDIBitmap(dc,(const BITMAPINFOHEADER *)info,CBM_INIT,bits,info,0);
+    assert(bitmap);
+    uint32_t readback[21]={0}; BITMAPINFO out={.bmiHeader={.biSize=40,.biWidth=(LONG)f.width,.biHeight=-(LONG)f.height,.biPlanes=1,.biBitCount=32,.biCompression=BI_RGB}};
+    assert(GetDIBits(dc,bitmap,0,f.height,readback,&out,0)==(int)f.height);
+    assert(!memcmp(readback,f.rgb,f.width*f.height*4));
+    assert(DeleteObject(bitmap));
+    HBRUSH brush=CreateDIBPatternBrushPt(f.data,0); assert(brush && DeleteObject(brush));
+    if (kind==1 || kind==2 || kind>=6) {
+      for (unsigned n=1;n<f.bytes-f.offset;n++) {
+        fixture32(f.data+20,n); memset(pixels,0x5a,sizeof(pixels));
+        assert(!StretchDIBits(dc,0,0,7,3,0,0,7,3,bits,info,0,SRCCOPY));
+        for (unsigned i=0;i<21;i++) assert(pixels[i]==0x5a5a5a5a);
+      }
+      fixture32(f.data+20,f.bytes-f.offset);
+      uint8_t first=f.data[f.offset]; f.data[f.offset]=8;
+      memset(pixels,0x5a,sizeof(pixels));
+      assert(!StretchDIBits(dc,0,0,7,3,0,0,7,3,bits,info,0,SRCCOPY));
+      for (unsigned i=0;i<21;i++) assert(pixels[i]==0x5a5a5a5a);
+      DWORD live=w32_gdi_live_objects(); long bytes_before=test_bytes;
+      assert(!CreateDIBitmap(dc,(const BITMAPINFOHEADER *)info,CBM_INIT,bits,info,0));
+      assert(w32_gdi_live_objects()==live && test_bytes==bytes_before);
+      f.data[f.offset]=first;
+      void *section_bits=(void *)1;
+      assert(!CreateDIBSection(dc,info,0,&section_bits,0,0) && !section_bits);
+      test_fail_after=0;
+      assert(!StretchDIBits(dc,0,0,7,3,0,0,7,3,bits,info,0,SRCCOPY));
+      test_fail_after=-1;
+    }
+  }
+  assert(DeleteDC(dc)); test_reset();
+  puts("PASS fx-os-dib GDI CORE/RLE independent pixels, DDB and pattern input, truncated streams atomic and OOM");
+}
 int main(int argc, char **argv) {
   assert(argc >= 2);
-  if (!strcmp(argv[1], "utility-paths"))
+  if (!strcmp(argv[1], "legacy-dib"))
+    legacy_dib();
+  else if (!strcmp(argv[1], "utility-paths"))
     utility_paths();
   else if (!strcmp(argv[1], "lifetime"))
     lifetime();

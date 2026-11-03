@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "ciuki-icon32.h"
 #include "unicode.h"
+#include "../../../apps/libdeskui/dibparse.h"
 #include "../../../apps/libdeskui/iconx.h"
 #include "../../../apps/libdeskui/cursorx.h"
 /* fx-exeicons: small[] is the icon's own 16x16 image (straight ARGB) when its
@@ -231,10 +232,8 @@ BOOL W32API DestroyIcon(HICON h) {
     w32_fill(i, 0, sizeof(*i));
   return 1;
 }
-/* f5-20B: one RT_ICON/RT_CURSOR image (BITMAPINFOHEADER, XOR image, AND
- * mask; cursors start with the hotspot) with each dimension up to 256
- * pixels and 1/4/8/24/32 bits, resampled to USER's 32x32 icon by nearest
- * neighbour. PNG images (Windows Vista) are refused as on Windows 98. */
+/* Classic CORE/INFO-family RT_ICON/RT_CURSOR XOR and AND images. Each
+ * rectangular dimension is resampled independently. No Vista PNG images. */
 static struct icon *from_bits(const uint8_t *b, DWORD n, BOOL cursor) {
   UINT hotx = 0, hoty = 0;
   if (!b)
@@ -247,55 +246,25 @@ static struct icon *from_bits(const uint8_t *b, DWORD n, BOOL cursor) {
     b += 4;
     n -= 4;
   }
-  if (n < 40 || w32_u32(b) != 40 || w32_u16(b + 12) != 1 || w32_u32(b + 16))
+  struct dib_layout d;
+  if (!dib_layout_read(b,n,0,&d) || d.top_down ||
+      (d.compression!=0 && d.compression!=3) || d.width>256 || d.height>512 || (d.height&1))
     return (struct icon *)(uintptr_t)u32_fail(13);
-  LONG width = (LONG)w32_u32(b + 4), height2 = (LONG)w32_u32(b + 8);
-  UINT depth = w32_u16(b + 14);
-  if (width <= 0 || width > 256 || height2 <= 0 || height2 > 512 || (height2 & 1) ||
-      (depth != 1 && depth != 4 && depth != 8 && depth != 24 && depth != 32))
+  d.height/=2; d.size=d.pitch*d.height;
+  UINT mask_pitch=((d.width+31)/32)*4;
+  if (d.size>n-d.offset || mask_pitch*d.height>n-d.offset-d.size ||
+      (cursor && (hotx>=d.width || hoty>=d.height)) ||
+      !dib_pixels_valid(&d,b+d.offset,d.size))
     return (struct icon *)(uintptr_t)u32_fail(13);
-  UINT size = (UINT)width, height = (UINT)height2 / 2;
-  UINT colors =
-      depth <= 8 ? (w32_u32(b + 32) ? w32_u32(b + 32) : 1u << depth) : 0;
-  if (colors > 256)
-    return (struct icon *)(uintptr_t)u32_fail(13);
-  UINT pitch = ((size * depth + 31) / 32) * 4, offset = 40 + colors * 4,
-       mask_pitch = ((size + 31) / 32) * 4;
-  if ((uint64_t)offset + (uint64_t)pitch * height + (uint64_t)mask_pitch * height >
-      n)
-    return (struct icon *)(uintptr_t)u32_fail(13);
-  struct icon *i = allocate(cursor);
-  if (!i)
-    return 0;
-  i->hotx = size == 32 ? hotx : hotx * 32 / size;
-  i->hoty = height == 32 ? hoty : hoty * 32 / height;
-  for (UINT y = 0; y < 32; y++)
-    for (UINT x = 0; x < 32; x++) {
-      UINT sx = x * size / 32, sy = y * height / 32;
-      const uint8_t *row = b + offset + (height - 1 - sy) * pitch;
-      UINT p = y * 32 + x;
-      DWORD c = 0;
-      if (depth == 32)
-        c = w32_u32(row + sx * 4);
-      else if (depth == 24)
-        c = row[sx * 3] | (DWORD)row[sx * 3 + 1] << 8 |
-            (DWORD)row[sx * 3 + 2] << 16;
-      else {
-        UINT idx = depth == 8   ? row[sx]
-                   : depth == 4 ? (row[sx / 2] >> (sx & 1 ? 0 : 4)) & 15
-                                : (row[sx / 8] >> (7 - (sx & 7))) & 1;
-        if (idx >= colors) {
-          i->id = 0;
-          return (struct icon *)(uintptr_t)u32_fail(13);
-        }
-        c = w32_u32(b + 40 + idx * 4);
-      }
-      BOOL mask = !!(b[offset + pitch * height + (height - 1 - sy) * mask_pitch +
-                       sx / 8] &
-                     (128 >> (sx & 7)));
-      i->mask[p] = mask;
-      i->pixels[p] = mask ? 0 : (c & 0xffffff) | 0xff000000;
-    }
+  struct icon *i=allocate(cursor);
+  if (!i) return 0;
+  i->hotx=hotx*32/d.width; i->hoty=hoty*32/d.height;
+  for (UINT y=0;y<32;y++) for (UINT x=0;x<32;x++) {
+    UINT sx=x*d.width/32, sy=y*d.height/32, p=y*32+x;
+    const uint8_t *row=b+d.offset+(d.height-1-sy)*d.pitch;
+    i->mask[p]=!!(b[d.offset+d.size+(d.height-1-sy)*mask_pitch+sx/8] & (128>>(sx&7)));
+    i->pixels[p]=dib_rgb(b,&d,row,sx)|0xff000000u;
+  }
   return i;
 }
 /* An iconx image (straight ARGB, 32x32) as USER's colour image and AND

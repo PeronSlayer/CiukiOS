@@ -8,6 +8,7 @@
 #include "../../../../apps/desktop/help_request.h"
 #include "../../../../apps/desktop/sounds.h"
 #include <assert.h>
+#include "../../desktop/legacy_dib_fixtures.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -3454,6 +3455,47 @@ static void clipboard_bitmap(const uint8_t *dib, DWORD n,
   }
   CHECK(CloseClipboard());
 }
+static void test_legacy_clipboard(void) {
+  for (unsigned kind=0;kind<8;kind++) {
+    struct legacy_fixture f=legacy_fixture(kind);
+    if (kind>=6) fixture32(f.data+20,0); /* packed block supplies the bound */
+    CHECK(OpenClipboard(windows[0]) && EmptyClipboard());
+    HANDLE block=GlobalAlloc(2,f.bytes); CHECK(block);
+    memcpy(GlobalLock(block),f.data,f.bytes); GlobalUnlock(block);
+    CHECK(SetClipboardData(CF_DIB,block)==block && CloseClipboard());
+    /* Win32 producer -> actual shared store -> native decoder -> canonical
+     * native DIB encoder -> GDI through USER's CF_BITMAP reconstruction. */
+    struct desk_clip_wire q={.op=DESK_CLIP_OPEN},r; void *packed=NULL;
+    CHECK(!clip_request(&fixture_clip_store,999,&q,NULL,&r,&packed));
+    q=(struct desk_clip_wire){.op=DESK_CLIP_GET,.format=8};
+    CHECK(!clip_request(&fixture_clip_store,999,&q,NULL,&r,&packed));
+    uint32_t *native=NULL; unsigned w,h;
+    CHECK(r.bytes==f.bytes && !clip_dib_decode(packed,r.bytes,&native,&w,&h)); free(packed); packed=NULL;
+    CHECK(w==f.width && h==f.height && !memcmp(native,f.rgb,w*h*4));
+    void *encoded=NULL; uint32_t bytes;
+    CHECK(!clip_dib_encode(native,w,w,h,&encoded,&bytes)); free(native);
+    q=(struct desk_clip_wire){.op=DESK_CLIP_CLOSE};
+    CHECK(!clip_request(&fixture_clip_store,999,&q,NULL,&r,&packed));
+    CHECK(OpenClipboard(windows[0]));
+    HANDLE bitmap=GetClipboardData(CF_BITMAP); int bw,bh,bpp; uint32_t pixels[21]={0};
+    CHECK(bitmap && host_bitmap(U32_PTR(bitmap),&bw,&bh,&bpp,pixels,21));
+    CHECK(bw==(int)w && bh==(int)h && bpp==32 && !memcmp(pixels,f.rgb,w*h*4));
+    CHECK(EmptyClipboard());
+    block=GlobalAlloc(2,bytes); CHECK(block); memcpy(GlobalLock(block),encoded,bytes); GlobalUnlock(block); free(encoded);
+    CHECK(SetClipboardData(CF_DIB,block)==block);
+    bitmap=GetClipboardData(CF_BITMAP);
+    CHECK(bitmap && host_bitmap(U32_PTR(bitmap),&bw,&bh,&bpp,pixels,21) && !memcmp(pixels,f.rgb,w*h*4));
+    CHECK(EmptyClipboard() && CloseClipboard());
+    if (kind==1 || kind==2) {
+      CHECK(OpenClipboard(windows[0]) && EmptyClipboard());
+      block=GlobalAlloc(2,f.bytes-1); CHECK(block);
+      memcpy(GlobalLock(block),f.data,f.bytes-1); GlobalUnlock(block);
+      CHECK(SetClipboardData(CF_DIB,block)==block && !GetClipboardData(CF_BITMAP));
+      CHECK(GetClipboardData(CF_DIB) && EmptyClipboard() && CloseClipboard());
+    }
+  }
+  puts("TRACE fx-os-dib Win32 CORE/RLE4/RLE8 -> shared store -> native decoder/encoder -> GDI independent pixels");
+}
 static void test_cf_bitmap(void) {
   uint8_t b[256];
   /* 32 bpp top-down BI_RGB. */
@@ -3528,6 +3570,19 @@ static void icon_case(HICON icon, HBRUSH brush, UINT flags, DWORD background,
   for (UINT i = 0; i < 4; i++)
     CHECK((bits[at[i]] & 0xffffff) == expected[i]);
   host_canvas_free(dc, canvas);
+}
+static void test_legacy_icon(void) {
+  struct legacy_fixture f=legacy_fixture(0); fixture16(f.data+6,4);
+  f.data[f.bytes+4]=0x40;
+  HICON icon=u32_icon_from_resource(f.data,f.bytes+8,1,0); CHECK(icon);
+  icon_case(icon,0,3,0x0000ff,(const uint32_t[]){0xff0000,0x00ffff,0x0000ff,0x00ff00});
+  icon_case(icon,0,2,0x0000ff,(const uint32_t[]){0xff0000,0x00ff00,0x0000ff,0x00ff00});
+  CHECK(DestroyIcon(icon));
+  uint8_t cursor[100]={0}; fixture16(cursor,2); fixture16(cursor+2,1);
+  memcpy(cursor+4,f.data,f.bytes+8);
+  HCURSOR c=(HCURSOR)u32_icon_from_resource(cursor,f.bytes+12,0,0);
+  CHECK(c && DestroyCursor(c));
+  puts("TRACE fx-os-dib rectangular CORE icon DrawIconEx AND/XOR and cursor resource creation");
 }
 static void test_draw_icon(void) {
   uint32_t color[32 * 32];
@@ -3695,8 +3750,10 @@ static void test_production_gdi(void) {
     puts("TRACE GetFreeSystemResources: USER and GDI table shares, system is the lower, selector 3 fails");
   }
   test_cf_bitmap();
+  test_legacy_clipboard();
   test_g5b_handles();
   test_draw_icon();
+  test_legacy_icon();
   test_palette();
   dd_window = CreateWindowExA(0, "USER fixture", "dd", WS_VISIBLE | WS_POPUP,
                               0, 0, 320, 200, 0, 0, 0, 0);
