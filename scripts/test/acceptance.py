@@ -72,7 +72,7 @@ ROOT = Path(__file__).resolve().parents[2]
 KIND = 'acceptance'
 CASE_KEYS = {'id', 'kind', 'probe', 'profile', 'timeout', 'expected', 'item', 'items', 'title', 'gate', 'devices',
              'media', 'resets', 'forbid', 'steps', 'assertions', 'figures', 'disk', 'pending', 'note',
-             'blocking', '_run_id', '_prune_keep', 'dos_game', 'dos_install', 'guests', '_lan', 'lan_fixture', 'selftest'}
+             'browser_download', '_browser_ports', 'blocking', '_run_id', '_prune_keep', 'dos_game', 'dos_install', 'guests', '_lan', 'lan_fixture', 'selftest'}
 STEP_KEYS = {'name', 'check', 'wait', 'fail', 'since', 'timeout', 'wait_event', 'settle', 'actions',
              'screen_settle', 'screen', 'required', 'on_fail', 'known_failure', 'requires', 'unless', 'fallback',
              'arm', 'note', 'wizard'}
@@ -448,6 +448,11 @@ def validate_case(case, root=ROOT):
     refuse(isinstance(case.get('title'), str) and case['title'], 'title')
     refuse(type(case.get('timeout')) is int and 30 <= case['timeout'] <= 7200, 'timeout 30..7200 s')
     refuse(case.get('expected') == {'evidence_kind': KIND}, 'expected is {"evidence_kind": "acceptance"}')
+    if 'browser_download' in case:
+        import browser_download
+        refuse(case.get('profile')=='qemu-t23' and case.get('devices',{}).get('network')=='i82559er', 'browser_download requires qemu-t23 and i82559er')
+        try:browser_download.validate(case['browser_download'])
+        except ValueError as error:raise res.Refusal(str(error)) from error
     if 'selftest' in case:
         try:
             acceptance_selftest.validate(case)
@@ -695,6 +700,7 @@ def selector(case):
 def qemu_args(case):
     """Extra QEMU arguments for the declared devices (appended by run.qemu_args)."""
     devices = case.get('devices', {})
+    if 'browser_download' in case:devices={**devices,'network':None}  # run.py supplies guestfwd NIC
     args = []
     if devices.get('network'):
         # The T23's NIC model on a restricted user network: DHCP from slirp,
@@ -856,7 +862,7 @@ class Timeline:
     Lines are kept with their host arrival time and boot number; a boot starts
     at each loader banner. A forbidden line is recorded as the failure; the
     runner raises it after a one-second grace that collects what follows."""
-    def __init__(self, run_id, probe=KIND, forbid=(), clock=None, selftest=False):
+    def __init__(self, run_id, probe=KIND, forbid=(), clock=None, selftest=False, browser_download=False):
         self.run_id = run_id; self.probe = probe; self.clock = clock
         self.lines = []; self.boot = 0; self.boot_starts = []; self.dropped = 0
         self.records = []; self.terminal = None; self.not_run_subcases = []
@@ -867,6 +873,11 @@ class Timeline:
                            r'(?:selftest event=|vm-window event=DATA group=[a-z][a-z0-9_]* ))')
         base = tuple(selftest_forbid if selftest and p == r'^CIUKI_TEST '
                      else p for p in BASE_FORBID)
+        if browser_download:
+            # This isolated fixture boot deliberately uses f6:browser. Only
+            # this run's nonterminal records are allowed; timeout/END fail.
+            base=tuple((r'^CIUKI_TEST (?!v=1 run='+re.escape(run_id)+r' seq=[0-9]{6} probe=browser event=(?:BEGIN$|DATA ))')
+                       if p==r'^CIUKI_TEST ' else r'^L:SELECT_SOURCE=(?!fw_cfg$)' if p==r'^L:SELECT_SOURCE=(?!menu$)' else p for p in base)
         self.forbid = [re.compile(p) for p in (*base, *forbid)]
         self.failure = None
 
@@ -935,7 +946,7 @@ class Session:
     def __init__(self, case, run_id, directory, root=ROOT, read_ppm=None, observe_screen=None):
         self.case = case; self.run_id = run_id; self.directory = Path(directory); self.root = Path(root)
         self.read_ppm = read_ppm; self.observe_screen = observe_screen
-        self.parser = Timeline(run_id, forbid=patterns(case.get('forbid'), 'forbid'), selftest='selftest' in case)
+        self.parser = Timeline(run_id, forbid=patterns(case.get('forbid'), 'forbid'), selftest='selftest' in case, browser_download='browser_download' in case)
         self.steps = expand_steps(case.get('steps', []))
         self.state = [{'name': s['name'], 'check': s.get('check', 'main'), 'status': 'pending', 'required': s.get('required', True)}
                       for s in self.steps]

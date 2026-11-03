@@ -29,7 +29,7 @@ bool ciuki_http_field(const char *s,size_t n,bool request)
     return true;
 }
 void ciuki_http_init(struct ciuki_http *p,bool head,ciuki_http_callback cb,void *ctx)
-{ memset(p,0,sizeof(*p));p->head=head;p->callback=cb;p->context=ctx; }
+{ memset(p,0,sizeof(*p));p->head=head;p->body_limit=CIUKI_HTTP_BODY;p->callback=cb;p->context=ctx; }
 void ciuki_http_destroy(struct ciuki_http *p)
 { if (p->zactive) inflateEnd(&p->z);p->zactive=false; }
 static bool complete(struct ciuki_http *p)
@@ -39,14 +39,14 @@ static bool complete(struct ciuki_http *p)
 }
 static bool decoded(struct ciuki_http *p,const void *bytes,size_t n)
 {
-    if (n>CIUKI_HTTP_BODY-p->body_bytes) return fail(p,"HTTP decoded body exceeds 8 MiB.");
+    if (n>p->body_limit-p->body_bytes) return fail(p,"HTTP decoded body exceeds its admission limit.");
     p->body_bytes+=n;
     return !n || emit(p,CIUKI_HTTP_DATA,bytes,n);
 }
 static bool body(struct ciuki_http *p,const unsigned char *s,size_t n,size_t *used,size_t *budget)
 {
     *used=0;
-    if (n>CIUKI_HTTP_BODY-p->wire_bytes) return fail(p,"HTTP encoded body exceeds 8 MiB.");
+    if (n>p->body_limit-p->wire_bytes) return fail(p,"HTTP encoded body exceeds its admission limit.");
     if (!p->zactive) {
         if(n>*budget)n=*budget;
         *used=n;*budget-=n;p->wire_bytes+=n;return decoded(p,s,n);
@@ -72,7 +72,7 @@ static bool number(const char *s,size_t *out,unsigned base)
     size_t n=0;bool any=false;
     for (;*s;s++) {
         unsigned c=(unsigned char)*s,d=c>='0'&&c<='9'?c-'0':c>='a'&&c<='f'?c-'a'+10:c>='A'&&c<='F'?c-'A'+10:base;
-        if (d>=base || n>(CIUKI_HTTP_BODY-d)/base) return false;
+        if (d>=base || n>(SIZE_MAX-d)/base) return false;
         n=n*base+d;any=true;
     }
     *out=n;return any;

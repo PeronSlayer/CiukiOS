@@ -1845,7 +1845,7 @@ def require_input_counter_source(inputs,profile,case,requested):
 
 def browser_case(case):
     """f6-18: a probe case selecting f6:browser (host HTTPS fixture, guestfwd)."""
-    return case.get('probe')=='browser' and str(case.get('selector','')).startswith('f6:browser ')
+    return 'browser_download' in case or case.get('probe')=='browser' and str(case.get('selector','')).startswith('f6:browser ')
 
 
 def qemu_args(executable,profile,case,run_id,overlay,firmware):
@@ -1854,7 +1854,7 @@ def qemu_args(executable,profile,case,run_id,overlay,firmware):
     serial_patterns(case.get('expected',{}))
     requested=None
     accept=case_kind(case)==acceptance.KIND
-    normal=case_kind(case)==NORMAL_BOOT_KIND or accept
+    normal=(case_kind(case)==NORMAL_BOOT_KIND or accept) and 'browser_download' not in case
     if normal:
         # No fw_cfg item and no BOOT.CFG probe line: the loader menu times out
         # into a normal boot, as on a physical PC. A profile platform override
@@ -1862,10 +1862,13 @@ def qemu_args(executable,profile,case,run_id,overlay,firmware):
         if profile.get('platform'):raise res.Refusal('normal boot has no fw_cfg request; profile platform override unavailable')
         request=None;source='none'
     else:
-        request=case.get('selector',f"f0:{case['probe']} run={{run_id}}").format(run_id=run_id)
+        if 'browser_download' in case:
+            import browser_download
+            request=browser_download.selector(case).format(run_id=run_id)
+        else:request=case.get('selector',f"f0:{case['probe']} run={{run_id}}").format(run_id=run_id)
         source = case.get('selector_source', 'fw_cfg')
         requested=selector(request,source,True)
-        if requested['probe']!=case['probe']:raise res.Refusal('suite selector/probe mismatch')
+        if requested['probe']!=case['probe'] and 'browser_download' not in case:raise res.Refusal('suite selector/probe mismatch')
         request=f"f{requested['phase']}:{requested['probe']} run={requested['run']}"
         # f3-61d: the vm-game DOS kernel precedes the ordinary suffixes (the
         # kernel selector, loader menu and model grammar); rebuilding the
@@ -1903,7 +1906,7 @@ def qemu_args(executable,profile,case,run_id,overlay,firmware):
     drive_id=',id=ciuki-cut-drive' if case.get('crash_cut') else ''
     if not normal:selector(request,source,True)
     devices=case.get('device_exceptions',{})
-    nic = devices.get('network')
+    nic = case.get('devices',{}).get('network') if 'browser_download' in case else devices.get('network')
     if nic not in (None, 'rtl8139', 'ne2k_pci', 'i82559er', 'e1000', 'pcnet', 'tulip'):
         raise res.Refusal('unknown network device exception')
     browser=browser_case(case)
@@ -2182,6 +2185,9 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
             import lan_live
             result['lan_fixture']=lan_live.stage(host,case,image,overlay,directory,root,cancel_event)
         result['fixtures']=prepare_fixtures(host,case,directory,image,result['image']['sha256'])
+        if 'browser_download' in case:
+            import browser_download
+            result['download_fixture']=browser_download.stage(host,case,image,overlay,directory)
         if accept:result['acceptance_media']=accept_session.prepare()
         if win32:
             # The session binds the parser to the image hash, the fixture's

@@ -1,0 +1,535 @@
+{
+ "schema_version": 1,
+ "image": "full",
+ "acceptance": true,
+ "directive": "fx-beta-download: streaming size and separate native Save/Cancel/disk gate",
+ "cases": [
+  {
+   "kind": "acceptance",
+   "probe": "acceptance",
+   "profile": "qemu-t23",
+   "expected": {
+    "evidence_kind": "acceptance"
+   },
+   "timeout": 180,
+   "item": 5,
+   "devices": {
+    "network": "i82559er"
+   },
+   "gate": true,
+   "id": "beta-download-small",
+   "title": "Browser HTTPS download: small",
+   "browser_download": {
+    "route": "small"
+   },
+   "steps": [
+    {
+     "name": "download-created",
+     "wait": "^(?:\\[console\\] )?\\[netsurf\\] download event=create quota=268435456$",
+     "timeout": 90
+    },
+    {
+     "name": "download-complete",
+     "wait": "^(?:\\[console\\] )?\\[netsurf\\] download event=complete bytes=1024$",
+     "timeout": 90
+    },
+    {
+     "name": "save",
+     "settle": 1,
+     "actions": [
+      {
+       "keys": "ctrl+a"
+      },
+      {
+       "text": "/Documents/beta-small.txt"
+      },
+      {
+       "keys": "enter"
+      }
+     ],
+     "wait": "^(?:\\[console\\] )?\\[netsurf\\] download event=saved bytes=1024$",
+     "timeout": 30
+    },
+    {
+     "name": "reopen",
+     "settle": 1,
+     "actions": [
+      {
+       "keys": [
+        "shift+tab",
+        "shift+tab",
+        "enter"
+       ]
+      }
+     ],
+     "wait": "^\\[user \\d+\\] \\[desktop\\] window .*state=shown title=CiukNote_-_beta-small[.]txt$",
+     "timeout": 30
+    }
+   ],
+   "disk": {
+    "menu_links": false,
+    "files": [
+     {
+      "path": "C:\\Documents\\beta-small.txt",
+      "size": 1024,
+      "sha256": "46a8d82b1cb420d46b32c5f1b4fd439b8e47523a076360ad19d232493e919402"
+     }
+    ],
+    "absent": [
+     "^C:\\\\Documents\\\\\\.netsurf-"
+    ]
+   },
+   "note": "Uses the isolated f6:browser fixture gate and real browser dialogs; the independent stopped-overlay file/hash and absence oracle is required. The existing probe has a 120 guest-second deadline."
+  },
+  {
+   "kind": "acceptance",
+   "probe": "acceptance",
+   "profile": "qemu-t23",
+   "expected": {
+    "evidence_kind": "acceptance"
+   },
+   "timeout": 180,
+   "item": 5,
+   "devices": {
+    "network": "i82559er"
+   },
+   "gate": true,
+   "id": "beta-download-large",
+   "title": "Browser HTTPS download: large",
+   "browser_download": {
+    "route": "large"
+   },
+   "steps": [
+    {
+     "name": "download-created",
+     "wait": "^(?:\\[console\\] )?\\[netsurf\\] download event=create quota=268435456$",
+     "timeout": 90
+    },
+    {
+     "name": "download-complete",
+     "wait": "^(?:\\[console\\] )?\\[netsurf\\] download event=complete bytes=33554432$",
+     "timeout": 90
+    },
+    {
+     "name": "save",
+     "settle": 1,
+     "actions": [
+      {
+       "keys": "ctrl+a"
+      },
+      {
+       "text": "/Documents/beta-large.txt"
+      },
+      {
+       "keys": "enter"
+      }
+     ],
+     "wait": "^(?:\\[console\\] )?\\[netsurf\\] download event=saved bytes=33554432$",
+     "timeout": 30
+    }
+   ],
+   "disk": {
+    "menu_links": false,
+    "files": [
+     {
+      "path": "C:\\Documents\\beta-large.txt",
+      "size": 33554432,
+      "sha256": "e0773ed8c1b04a274b541de7e59a88da75ba784b674b00332a5cebb896262d04"
+     }
+    ],
+    "absent": [
+     "^C:\\\\Documents\\\\\\.netsurf-"
+    ]
+   },
+   "note": "Uses the isolated f6:browser fixture gate and real browser dialogs; the independent stopped-overlay file/hash and absence oracle is required. The existing probe has a 120 guest-second deadline."
+  },
+  {
+   "kind": "acceptance",
+   "probe": "acceptance",
+   "profile": "qemu-t23",
+   "expected": {
+    "evidence_kind": "acceptance"
+   },
+   "timeout": 180,
+   "item": 5,
+   "devices": {
+    "network": "i82559er"
+   },
+   "gate": true,
+   "id": "beta-download-chunked",
+   "title": "Browser HTTPS download: chunked",
+   "browser_download": {
+    "route": "chunked"
+   },
+   "steps": [
+    {
+     "name": "download-created",
+     "wait": "^(?:\\[console\\] )?\\[netsurf\\] download event=create quota=268435456$",
+     "timeout": 90
+    },
+    {
+     "name": "download-complete",
+     "wait": "^(?:\\[console\\] )?\\[netsurf\\] download event=complete bytes=33554432$",
+     "timeout": 90
+    },
+    {
+     "name": "save",
+     "settle": 1,
+     "actions": [
+      {
+       "keys": "ctrl+a"
+      },
+      {
+       "text": "/Documents/beta-chunked.txt"
+      },
+      {
+       "keys": "enter"
+      }
+     ],
+     "wait": "^(?:\\[console\\] )?\\[netsurf\\] download event=saved bytes=33554432$",
+     "timeout": 30
+    }
+   ],
+   "disk": {
+    "menu_links": false,
+    "files": [
+     {
+      "path": "C:\\Documents\\beta-chunked.txt",
+      "size": 33554432,
+      "sha256": "e0773ed8c1b04a274b541de7e59a88da75ba784b674b00332a5cebb896262d04"
+     }
+    ],
+    "absent": [
+     "^C:\\\\Documents\\\\\\.netsurf-"
+    ]
+   },
+   "note": "Uses the isolated f6:browser fixture gate and real browser dialogs; the independent stopped-overlay file/hash and absence oracle is required. The existing probe has a 120 guest-second deadline."
+  },
+  {
+   "kind": "acceptance",
+   "probe": "acceptance",
+   "profile": "qemu-t23",
+   "expected": {
+    "evidence_kind": "acceptance"
+   },
+   "timeout": 180,
+   "item": 5,
+   "devices": {
+    "network": "i82559er"
+   },
+   "gate": true,
+   "id": "beta-download-cancel",
+   "title": "Browser HTTPS download: cancel",
+   "browser_download": {
+    "route": "cancel"
+   },
+   "steps": [
+    {
+     "name": "download-created",
+     "wait": "^(?:\\[console\\] )?\\[netsurf\\] download event=create quota=268435456$",
+     "timeout": 90
+    },
+    {
+     "name": "cancel-progress",
+     "settle": 1,
+     "actions": [
+      {
+       "keys": "esc"
+      }
+     ],
+     "wait": "^(?:\\[console\\] )?\\[netsurf\\] download event=cancel phase=progress$",
+     "timeout": 15
+    }
+   ],
+   "disk": {
+    "menu_links": false,
+    "files": [],
+    "absent": [
+     "^C:\\\\Documents\\\\\\.netsurf-",
+     "^C:\\\\Documents\\\\beta-cancel\\.txt$"
+    ]
+   },
+   "note": "Uses the isolated f6:browser fixture gate and real browser dialogs; the independent stopped-overlay file/hash and absence oracle is required. The existing probe has a 120 guest-second deadline."
+  },
+  {
+   "kind": "acceptance",
+   "probe": "acceptance",
+   "profile": "qemu-t23",
+   "expected": {
+    "evidence_kind": "acceptance"
+   },
+   "timeout": 180,
+   "item": 5,
+   "devices": {
+    "network": "i82559er"
+   },
+   "gate": true,
+   "id": "beta-download-truncated",
+   "title": "Browser HTTPS download: truncated",
+   "browser_download": {
+    "route": "truncated"
+   },
+   "steps": [
+    {
+     "name": "download-created",
+     "wait": "^(?:\\[console\\] )?\\[netsurf\\] download event=create quota=268435456$",
+     "timeout": 90
+    },
+    {
+     "name": "failure-cleanup",
+     "wait": "^(?:\\[console\\] )?\\[netsurf\\] download event=transport-error$",
+     "timeout": 90
+    }
+   ],
+   "disk": {
+    "menu_links": false,
+    "files": [],
+    "absent": [
+     "^C:\\\\Documents\\\\\\.netsurf-",
+     "^C:\\\\Documents\\\\beta-truncated\\.txt$"
+    ]
+   },
+   "note": "Uses the isolated f6:browser fixture gate and real browser dialogs; the independent stopped-overlay file/hash and absence oracle is required. The existing probe has a 120 guest-second deadline."
+  },
+  {
+   "kind": "acceptance",
+   "probe": "acceptance",
+   "profile": "qemu-t23",
+   "expected": {
+    "evidence_kind": "acceptance"
+   },
+   "timeout": 180,
+   "item": 5,
+   "devices": {
+    "network": "i82559er"
+   },
+   "gate": true,
+   "id": "beta-download-duplicate",
+   "title": "Browser HTTPS download: duplicate",
+   "browser_download": {
+    "route": "duplicate"
+   },
+   "steps": [
+    {
+     "name": "download-created",
+     "wait": "^(?:\\[console\\] )?\\[netsurf\\] download event=create quota=268435456$",
+     "timeout": 90
+    },
+    {
+     "name": "download-complete",
+     "wait": "^(?:\\[console\\] )?\\[netsurf\\] download event=complete bytes=1024$",
+     "timeout": 90
+    },
+    {
+     "name": "duplicate-refused",
+     "settle": 1,
+     "actions": [
+      {
+       "keys": "enter"
+      }
+     ],
+     "wait": "^(?:\\[console\\] )?\\[netsurf\\] download event=save-error errno=17$",
+     "timeout": 15
+    },
+    {
+     "name": "save",
+     "settle": 1,
+     "actions": [
+      {
+       "keys": "ctrl+a"
+      },
+      {
+       "text": "/Documents/beta-renamed.txt"
+      },
+      {
+       "keys": "enter"
+      }
+     ],
+     "wait": "^(?:\\[console\\] )?\\[netsurf\\] download event=saved bytes=1024$",
+     "timeout": 30
+    }
+   ],
+   "disk": {
+    "menu_links": false,
+    "files": [
+     {
+      "path": "C:\\Documents\\beta-duplicate.txt",
+      "size": 27,
+      "sha256": "f13a07f06190db46d497341fa83b6a429852f883359e60dc897536aecdaa46c9"
+     },
+     {
+      "path": "C:\\Documents\\beta-renamed.txt",
+      "size": 1024,
+      "sha256": "46a8d82b1cb420d46b32c5f1b4fd439b8e47523a076360ad19d232493e919402"
+     }
+    ],
+    "absent": [
+     "^C:\\\\Documents\\\\\\.netsurf-"
+    ]
+   },
+   "note": "Uses the isolated f6:browser fixture gate and real browser dialogs; the independent stopped-overlay file/hash and absence oracle is required. The existing probe has a 120 guest-second deadline."
+  },
+  {
+   "kind": "acceptance",
+   "probe": "acceptance",
+   "profile": "qemu-t23",
+   "expected": {
+    "evidence_kind": "acceptance"
+   },
+   "timeout": 180,
+   "item": 5,
+   "devices": {
+    "network": "i82559er"
+   },
+   "gate": true,
+   "id": "beta-download-denied",
+   "title": "Browser HTTPS download: denied",
+   "browser_download": {
+    "route": "denied"
+   },
+   "steps": [
+    {
+     "name": "download-created",
+     "wait": "^(?:\\[console\\] )?\\[netsurf\\] download event=create quota=268435456$",
+     "timeout": 90
+    },
+    {
+     "name": "download-complete",
+     "wait": "^(?:\\[console\\] )?\\[netsurf\\] download event=complete bytes=1024$",
+     "timeout": 90
+    },
+    {
+     "name": "permission-refused",
+     "settle": 1,
+     "actions": [
+      {
+       "keys": "ctrl+a"
+      },
+      {
+       "text": "/System/Services/beta-denied.txt"
+      },
+      {
+       "keys": "enter"
+      }
+     ],
+     "wait": "^(?:\\[console\\] )?\\[netsurf\\] download event=save-error errno=(?:13|30)$",
+     "timeout": 15
+    },
+    {
+     "name": "save",
+     "settle": 1,
+     "actions": [
+      {
+       "keys": "ctrl+a"
+      },
+      {
+       "text": "/Documents/beta-denied.txt"
+      },
+      {
+       "keys": "enter"
+      }
+     ],
+     "wait": "^(?:\\[console\\] )?\\[netsurf\\] download event=saved bytes=1024$",
+     "timeout": 30
+    }
+   ],
+   "disk": {
+    "menu_links": false,
+    "files": [
+     {
+      "path": "C:\\Documents\\beta-denied.txt",
+      "size": 1024,
+      "sha256": "46a8d82b1cb420d46b32c5f1b4fd439b8e47523a076360ad19d232493e919402"
+     }
+    ],
+    "absent": [
+     "^C:\\\\Documents\\\\\\.netsurf-"
+    ]
+   },
+   "note": "Uses the isolated f6:browser fixture gate and real browser dialogs; the independent stopped-overlay file/hash and absence oracle is required. The existing probe has a 120 guest-second deadline."
+  },
+  {
+   "kind": "acceptance",
+   "probe": "acceptance",
+   "profile": "qemu-t23",
+   "expected": {
+    "evidence_kind": "acceptance"
+   },
+   "timeout": 180,
+   "item": 5,
+   "devices": {
+    "network": "i82559er"
+   },
+   "gate": true,
+   "id": "beta-download-full",
+   "title": "Browser HTTPS download: full",
+   "browser_download": {
+    "route": "full"
+   },
+   "steps": [
+    {
+     "name": "download-created",
+     "wait": "^(?:\\[console\\] )?\\[netsurf\\] download event=create quota=268435456$",
+     "timeout": 90
+    },
+    {
+     "name": "failure-cleanup",
+     "wait": "^(?:\\[console\\] )?\\[netsurf\\] download event=storage-error errno=28$",
+     "timeout": 90
+    }
+   ],
+   "disk": {
+    "menu_links": false,
+    "files": [],
+    "absent": [
+     "^C:\\\\Documents\\\\\\.netsurf-",
+     "^C:\\\\Documents\\\\beta-full\\.txt$"
+    ]
+   },
+   "note": "Uses the isolated f6:browser fixture gate and real browser dialogs; the independent stopped-overlay file/hash and absence oracle is required. The existing probe has a 120 guest-second deadline."
+  },
+  {
+   "kind": "acceptance",
+   "probe": "acceptance",
+   "profile": "qemu-t23",
+   "expected": {
+    "evidence_kind": "acceptance"
+   },
+   "timeout": 180,
+   "item": 5,
+   "devices": {
+    "network": "i82559er"
+   },
+   "gate": true,
+   "id": "beta-download-cancel-save",
+   "title": "Browser completed download Cancel",
+   "browser_download": {
+    "route": "small"
+   },
+   "steps": [
+    {
+     "name": "complete",
+     "wait": "^(?:\\[console\\] )?\\[netsurf\\] download event=complete bytes=1024$",
+     "timeout": 90
+    },
+    {
+     "name": "cancel-save",
+     "settle": 1,
+     "actions": [
+      {
+       "keys": "esc"
+      }
+     ],
+     "wait": "^(?:\\[console\\] )?\\[netsurf\\] download event=cancel phase=save$",
+     "timeout": 15
+    }
+   ],
+   "disk": {
+    "menu_links": false,
+    "absent": [
+     "^C:\\\\Documents\\\\(?:\\.netsurf-|beta-small\\.txt$)"
+    ]
+   }
+  }
+ ]
+}

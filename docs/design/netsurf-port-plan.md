@@ -1004,3 +1004,11 @@ The framebuffer `Messages` file lacks the 27 keys `netsurf_err_to_str` (utils/me
 up, so an error page printed the bare key ("BoxConvert"). `sdk/netsurf/port/messages_ciuki.txt` carries plain-language
 text for them and `merge_messages` in `sdk/netsurf/build.py` adds the keys upstream lacks, keeping the gzip format and a
 deterministic output. Test: `tests/host/netsurf/test_amendment.py` `MessagesTests`.
+
+### Streamed-download size amendment (fx-beta-download)
+
+[The download policy amendment](browser-fx-beta-download.md) supersedes the
+G26 download-only 8 MiB ceilings. Documents keep their existing admission;
+downloads use a bounded stream, explicit per-file quota and free-space checks.
+The separate Save/Cancel UI and stopped-overlay gate is `beta-download`, also
+appended to `acc-t23`; its runtime results remain the lead's responsibility.
