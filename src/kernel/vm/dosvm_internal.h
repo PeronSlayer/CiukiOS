@@ -786,6 +786,9 @@ int dosvm_disk_open(struct dosvm *, const char *base);
 /* fx-4: the same, naming the failed step (a static string) for the
  * creation refusal record. */
 int dosvm_disk_open_step(struct dosvm *, const char *base, const char **step);
+/* fx-relbeta2: v->disk_sectors from the open base's BPB/MBR (v->base,
+ * v->base_sectors and v->disk_table set); -EINVAL for any other layout. */
+int dosvm_disk_base_geometry(struct dosvm *);
 /* Fallible orderly preparation; retains all files and provider ownership. */
 int dosvm_disk_seal(struct dosvm *);
 int dosvm_disk_close(struct dosvm *, bool forced);

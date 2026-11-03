@@ -82,3 +82,77 @@ LeakSanitizer exit scans). Sandbox ptrace restrictions prevent the affected
 sanitizer scans from completing; the full kernel script stops at the COM test
 for that same reason. These are not fully green host qualifications; the lead
 must rerun the affected suites with normal LeakSanitizer support.
+
+## Follow-up: H57 regression and the remaining 128 MiB bounds
+
+H57 (`tests/host/dos/run_unified_file.sh --deice`) failed on this branch in
+five groups (pakread, space, notifications, progress, growing-files) with
+`missing H56 CPU`: the CPU harness aborted before printing its CPU line.
+Its logs show the assertion in `tests/host/dos/durability_provider.c`, which
+expected a superfloppy BPB at LBA 0. The H57 DOSPERF base (`BASE.IMG`) is the
+recipe's partitioned layout (MBR, FAT16 at LBA 63, from
+`tests/host/dos/unified_binding.py` `disk()` and the FreeDOS boot sector with
+63 hidden sectors and 16/63 CHS from `scripts/dos_conformance.py`). The
+production validator already accepted that layout; the fixture's private
+copy of the geometry parser did not. Root cause: a test provider that
+bypasses `dosvm_disk_open_step` re-implemented the geometry decision with a
+subset of the production layouts.
+
+A regression for that defect (128 and 256 MiB partitioned bases through the
+same provider, last-sector I/O) then exposed the same class in production:
+the 128 MiB bound was still compiled into the persistent journal and its
+managers.
+
+- `dos_save` (every title's and the desktop DOS Box's writable C:) refused
+  every sector from LBA 262,144 on with `-FS_EINVAL`, reads included
+  (`dos_save_read` runs before the base read). In the Games edition any file
+  or FAT sector in the upper half of its 256 MiB C: was unreadable in every
+  persistent session.
+- The save manager (`dosvm_saves.c`) and the title manager
+  (`dosvm_titles.c`) refused a base file over 128 MiB with `-FS_EIO`, and the
+  title view (`dos_titles.c`) and save export presented a 128 MiB device.
+
+Decisions:
+
+1. One layout parser, `dos_save_base_layout()` in `dos_save.c`: superfloppy
+   or the single primary FAT16 partition (types 04h, 06h, 0Eh), BPB at its
+   start, BPB_TotSec16 or BPB_TotSec32 (Microsoft FAT specification section
+   3.1), partition length equal to the BPB total, stored sectors never past
+   the logical end. The VM (`dosvm_disk_base_geometry`), the title view, the
+   title and save managers and the host provider fixture use it. The VM adds
+   its BIOS-geometry (16 heads, 63 sectors, hidden sectors equal to the
+   partition start) and FAT16 cluster-count checks (section 3.5) on top, as
+   before. The fixture now runs the complete production validator for
+   partitioned bases and the production parser for its synthetic
+   superfloppies, whose 4-head/32-sector BPBs the VM refuses.
+2. A journal's sector space is `dos_save_space(disk) = max(262,144, disk
+   sectors)`, recorded in its header word (offset 20), which held the fixed
+   value 262,144 before. Base (exactly 262,144 sectors) and every smaller disk
+   keep byte-identical journals, so existing users' saves and desktop C:
+   journals stay valid. A Games edition journal records 524,288. The index
+   directory covers `DOS_SAVE_MAX_SECTORS` = 1024 x 16 x 63 sectors (the
+   504 MiB limit decided above; a static assertion ties it to
+   `DOSVM_MAX_SECTORS`). That adds 752 pointers (3,008 bytes on i686) to
+   `struct dos_save`; index pages are still allocated per touched
+   1024-sector range and charged to the VM commitment.
+3. The desktop DOS Box bound stays fx-dosc's one 1 KiB record per private-disk
+   sector: `sectors x 1024`, exactly `DOS_SAVE_DESKTOP_QUOTA` (256 MiB) on Base,
+   512 MiB on the Games edition. Title journals keep `DOS_SAVE_QUOTA` (64 MiB).
+   This is the only quota that changes, and only above 128 MiB.
+4. The title view checks that an open journal's space equals its base's
+   space (`-FS_EIO` otherwise) and mounts the partition with the view sized to
+   that space. The save export hashes the base first, then reads its layout
+   (the layout reads move the handle).
+
+Windows 98 behaviour for comparison, as the directive states it: a Windows
+9x V86 DOS box writes the real disk and sees all of it (NTVDM is not
+involved). The CiukiDOS C: is a private image with a journal overlay, so the
+journal must cover the whole image for the same behaviour.
+
+Tests added: `partitioned_provider_test` (persistent saves: 128 and 256 MiB
+partitioned bases, provider capacity, zero tail, last-sector write and
+read-back, refusal past the end; it aborts on the old fixture with the H57
+assertion and fails with `-22` at LBA 524,287 on the old journal) and a
+256 MiB case in `tests/host/dosvm_desktop_c_test.inc` that opens the desktop
+C: through production `dosvm_create`, checks the journal space and quota,
+writes and reads LBA 262,144 and 524,287 and refuses 524,288.

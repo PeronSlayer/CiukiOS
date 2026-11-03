@@ -27,6 +27,7 @@ struct dos_titles_disk {
     struct blkdev dev;
     struct partition_table parts;
     struct fat_volume fat;
+    uint8_t sector[512]; /* the base layout's MBR/BPB scratch */
     bool mounted, wrote;
 };
 /* 1-8 characters, optional '.' and 1-3 more, from the DOS file-name set

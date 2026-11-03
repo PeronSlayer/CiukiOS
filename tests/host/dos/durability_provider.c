@@ -120,6 +120,13 @@ bool durability_teardown_free(uint32_t) __attribute__((weak));
 void pmm_free(uint32_t phys) { assert(durability_teardown_free && durability_teardown_free(phys)); }
 void *(kmalloc)(size_t bytes) { (void)bytes; assert(0); return 0; }
 void kfree(void *p) { (void)p; assert(0); }
+static int provider_base_read(void *ctx,uint32_t lba,uint32_t count,void *out) {
+    (void)ctx; uint64_t position; size_t done=0;
+    if (lba>=vm.base_sectors || count>vm.base_sectors-lba) return -FS_EINVAL;
+    int e=vfs_seek(&vm.disk_table,vm.base,(int64_t)lba*512,VFS_SEEK_SET,&position);
+    if (!e) e=vfs_read(&vm.disk_table,vm.base,out,(size_t)count*512u,&done);
+    return e ? e : done==(size_t)count*512u ? 0 : -FS_EIO;
+}
 struct blkdev *durability_provider_open(struct vfs *outer,const struct dos_save_identity *id) {
     memset(&vm,0,sizeof(vm)); vm.info.key.generation=1;
     supervisor_pending=false; supervisor_notifications=vm_tick_calls=0;
@@ -127,15 +134,24 @@ struct blkdev *durability_provider_open(struct vfs *outer,const struct dos_save_
     vm.base=vfs_open(&vm.disk_table,"C:\\BASE.IMG",VFS_READ,VFS_DENY_WRITE,0); assert(vm.base>=0);
     struct fat_entry entry; assert(!vfs_handle_stat(&vm.disk_table,vm.base,&entry,0));
     vm.base_open=true; vm.base_sectors=entry.size/512; vm.persistent=true;
-    /* These synthetic superfloppies bypass production disk opening. Like
-     * base_geometry(), distinguish stored sectors from the BPB's logical
-     * capacity: the 64 MiB fixture omits its unused zero tail. */
+    /* Distinguish stored sectors from the logical capacity: bases may omit
+     * their unused zero tail. The recipe's partitioned layout (MBR, FAT16 at
+     * LBA 63: UNIFIED.IMG and the H57 BASE.IMG) goes through the complete
+     * production validator, as dosvm_disk_open_step does. The synthetic
+     * superfloppies use non-16/63 CHS values that validator refuses; they go
+     * through the production layout parser only. Before fx-relbeta2's fix
+     * this fixture read its own superfloppy BPB at LBA 0 and aborted every
+     * partitioned base (H57 pakread/space/notifications/progress/growing). */
     size_t done=0;
     assert(!vfs_read(&vm.disk_table,vm.base,vm.sector,512,&done) && done==512);
-    assert(fs_rd16(vm.sector+11)==512 && fs_rd16(vm.sector+510)==0xaa55);
-    vm.disk_sectors=fs_rd16(vm.sector+19);
-    if (!vm.disk_sectors) vm.disk_sectors=fs_rd32(vm.sector+32);
+    if (fs_rd16(vm.sector+11)!=512) assert(!dosvm_disk_base_geometry(&vm));
+    else {
+        uint32_t start=0,total=0;
+        assert(!dos_save_base_layout(provider_base_read,0,vm.base_sectors,vm.sector,&start,&total) && !start);
+        vm.disk_sectors=total;
+    }
     assert(vm.disk_sectors>=vm.base_sectors && vm.disk_sectors<=DOSVM_MAX_SECTORS);
+    vm.save.sectors=dos_save_space(vm.disk_sectors); /* as dosvm_disk_open_step */
     vm.save_file=(struct dos_save_file){.table=&vm.disk_table};
     char path[DOS_SAVE_PATH]; unsigned archived=0;
     assert(!dos_save_store_open(&vm.save_file,&vm.save,id,DOS_SAVE_ROOT,path,&archived)); assert(!archived);

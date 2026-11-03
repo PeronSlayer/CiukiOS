@@ -40,7 +40,7 @@ struct title_manager {
     struct dos_title titles[DOS_TITLES_MAX];
     struct dos_title_gone gone[CIUKI_DOSVM_GAME_COUNT];
     int base;
-    uint32_t sectors;
+    uint32_t sectors, space; /* stored base sectors; journal sector space */
     bool table_ready, base_open, journal_open, save_open;
     char sha[65];
     char root[DOS_IDENTITY_PATH], path[DOS_SAVE_PATH], sidecar[DOS_SAVE_PATH];
@@ -94,11 +94,15 @@ static int manager_begin(struct title_manager *m,struct storage *s,const struct 
     if ((e=dos_identity_root(owner,DOS_ROOT_STORE,m->root,sizeof(m->root)))) return e;
     struct fat_entry entry;
     if ((e=vfs_stat(&m->table,TITLES_BASE,&entry))) return e;
-    if ((entry.attr&FAT_ATTR_DIR) || !entry.size || entry.size%512u || entry.size/512u>DOS_SAVE_SECTORS) return -FS_EIO;
+    if ((entry.attr&FAT_ATTR_DIR) || !entry.size || entry.size%512u || entry.size/512u>DOS_SAVE_MAX_SECTORS) return -FS_EIO;
     m->sectors=entry.size/512u;
     m->base=vfs_open(&m->table,TITLES_BASE,VFS_READ,VFS_DENY_WRITE,0);
     if (m->base<0) return m->base;
     m->base_open=true;
+    /* fx-relbeta2: the journal space the VM gives this base's C:. */
+    uint32_t start,total;
+    if (dos_save_base_layout(base_read,m,m->sectors,m->buffer,&start,&total)) return -FS_EIO;
+    m->space=dos_save_space(start+total);
     if (known_sha) memcpy(m->sha,known_sha,65);
     else if ((e=base_identity(m,entry.size))) return e;
     m->sha[64]=0;
@@ -128,7 +132,8 @@ static int journal_open(struct title_manager *m,unsigned game,bool writable,bool
     struct dos_save_identity id={.game=game,.kernel=TITLES_KERNEL};
     memcpy(id.base,m->sha,sizeof(id.base));
     struct dos_save_io io; dos_save_file_io(&m->file,&io);
-    m->save=(struct dos_save){0};
+    memset(&m->save,0,sizeof(m->save)); /* no struct temporary on the kernel stack */
+    m->save.sectors=m->space;
     e=dos_save_open(&m->save,&io,&id,entry.size);
     if (e==DOS_SAVE_MISMATCH) return -FS_EIO;   /* never archived here: the launch path owns that */
     if (e) return e;

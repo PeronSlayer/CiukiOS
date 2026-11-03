@@ -88,10 +88,30 @@ static void test_desktop_c(void)
     destroy(v, false); CHECK(desktop_kept == kept + 2); empty();
     desktop_spread = 0;
 
+    /* fx-relbeta2: the Games edition's 256 MiB C: in the persistent journal.
+     * The space is the disk (the Base 128 MiB keeps DOS_SAVE_SECTORS and its
+     * journal bytes); the upper half reads, writes and reads back, and the
+     * desktop bound stays one 1 KiB record per sector. Before the fix the
+     * journal refused every sector from 128 MiB on with -EINVAL, reads too. */
+    managed_test_sectors = 524288u; bundled_bytes = 524288u * 512u;
+    desktop_store = DESKTOP_FRESH;
+    CHECK(!dosvm_create(&config, &v) && v->persistent && v->overlay_open && v->disk_sectors == 524288u);
+    CHECK(v->save.sectors == 524288u && v->save.quota == 524288u * 1024u);
+    v->started = true; v->save_lazy_next = g_ticks + DOSVM_SAVE_INTERVAL_MS;
+    for (uint32_t lba = DOS_SAVE_SECTORS; lba < 524288u; lba += 524288u - DOS_SAVE_SECTORS - 1u) {
+        memset(sector, (int)(lba % 251u), sizeof(sector));
+        CHECK(!dosvm_disk_read(v, lba, got));
+        CHECK(!dosvm_disk_write(v, lba, sector) && !dosvm_disk_read(v, lba, got) && !memcmp(got, sector, sizeof(got)));
+    }
+    CHECK(dosvm_disk_read(v, 524288u, got) == -EINVAL && dosvm_disk_write(v, 524288u, sector) == -EINVAL);
+    CHECK(v->save.rows == 2);
+    destroy(v, false); CHECK(v->save.sealed && !v->info.data_loss && desktop_kept == kept + 3); empty();
+    managed_test_sectors = DOSVM_SECTORS; bundled_bytes = DOSVM_SECTORS * 512u;
+
     /* A kernel-internal VM (no user caller) never opens the desktop journal. */
     config.identity = 0;
     CHECK(!dosvm_create(&config, &v) && v->identity.system && !v->persistent && v->overlay_created);
-    CHECK(desktop_opens == opens + 4);
+    CHECK(desktop_opens == opens + 5); /* + the fx-relbeta2 256 MiB window */
     snprintf(transient, sizeof(transient), "C:\\SYSTEM\\DOS\\VM%08x.COW", v->info.key.generation);
     CHECK(!strcmp(v->overlay_path, transient));
     destroy(v, false); empty();
