@@ -447,6 +447,39 @@ static void log_registers(const struct pci_func *pci)
             i,t->name,t->reg,t->value,t->status_before,t->status_before&fifo,t->status_after,t->status_after&fifo,
             t->event_after,t->us,t->error);
     }
+    if (v->sample_count) {
+        klog("[3d] probe phase=targets color=%08x depth=%08x texture=%08x copy=%08x size=64x64 native_z=inverted_d16",
+            v->bases[0],v->bases[1],v->bases[2],v->bases[3]);
+        klog("[3d] probe phase=texture_uploaded xy=0:0,8:8,16:0,24:8 values=%08x,%08x,%08x,%08x layout=pro_8x8",
+            v->texture[0],v->texture[1],v->texture[2],v->texture[3]);
+    }
+    /* Groups stay well below the 256-byte log line limit. These are the
+     * successfully emitted BCI values, never reads of dead MM485xx state. */
+    for (unsigned i=0;i<v->state_count;i+=4) {
+        unsigned n=v->state_count-i; if (n>4) n=4;
+        klog("[3d] probe phase=state_words first=%u count=%u values=%08x,%08x,%08x,%08x",
+            i,n,v->state[i],n>1 ? v->state[i+1] : 0,n>2 ? v->state[i+2] : 0,n>3 ? v->state[i+3] : 0);
+    }
+    for (unsigned i=0;i<v->vertex_count;i+=4) {
+        unsigned n=v->vertex_count-i; if (n>4) n=4;
+        klog("[3d] probe phase=vertex_words first=%u count=%u values=%08x,%08x,%08x,%08x",
+            i,n,v->vertex[i],n>1 ? v->vertex[i+1] : 0,n>2 ? v->vertex[i+2] : 0,n>3 ? v->vertex[i+3] : 0);
+    }
+    static const uint8_t xy[SAVAGE3D_PROBE_POINTS][2]={{16,16},{48,12},{12,48},{63,63}};
+    for (unsigned i=0;i<v->sample_count;i++) {
+        const struct savage3d_probe_sample *s=&v->samples[i];
+        klog("[3d] probe phase=sample stage=%s valid=%x status=%08x fifo=%u event=%08x tile_color=%08x tile_depth=%08x us=%u error=%d",
+            s->stage,s->valid,s->status,s->status&fifo,s->event,s->tile_color,s->tile_depth,s->us,s->error);
+        for (unsigned j=0;j<SAVAGE3D_PROBE_POINTS;j++)
+            klog("[3d] probe phase=pixel stage=%s xy=%u:%u color=%08x physical=%08x copy=%08x z_native=%04x",
+                s->stage,xy[j][0],xy[j][1],s->color[j],s->physical_color[j],s->copy[j],s->depth[j]);
+    }
+    for (unsigned i=0;i<3;i++) {
+        const struct savage3d_probe_result *s=&v->results[i];
+        if (s->valid)
+            klog("[3d] probe phase=minimum_result round=%u color=%08x copy=%08x z=%u edge=%08x outside=%08x outside_z=%u failures=%02x",
+                i+1,s->color,s->copy,s->depth,s->edge,s->outside_color,s->outside_depth,s->failures);
+    }
 }
 int savage3d_owner_prepare(uint32_t generation)
 {
@@ -736,6 +769,7 @@ static void qualification(void)
         e=claim_heap(fb,alias); reason="claim_mapping";
     }
     struct render3d_service *scratch=0;
+    bool minimum_ran=false;
     if (!e) { e=scratch_create(&scratch,64,64,false,true); reason="scratch"; }
     if (!e) e=probe_checkpoint(0);
     probe_phase(0,"prepare",0,false,e);
@@ -757,8 +791,8 @@ static void qualification(void)
         if (layout_key.valid) revalidate_deadline=probe_now()+SAVAGE3D_REVALIDATE_US;
         probe_phase(0,"minimum",0,true,0);
         e=savage3d_probe(&device);
+        minimum_ran=true;
         reason=e==-ENXIO ? (device.refusal ? device.refusal : "state_unreadable") : "engine_probe";
-        log_registers(pci);
         if (!e) e=probe_checkpoint(0);
         probe_phase(0,"minimum",0,false,e);
         device.consumer=0;
@@ -892,6 +926,10 @@ static void qualification(void)
         engine->status,device.packets,device.triangles,device.copies,
         marker_fresh || marker_retained ? "retained" : marker_unknown ? "unknown" : "clear",
         device.contained,engine->active && !engine->quarantined,probe_now()-probe_started);
+    /* Probe2 P2: this buffered dump can wait for UART capacity. Finish all
+     * deadline checks, marker decisions and cleanup first, including the
+     * cached minimum's 50 ms gate. Output latency is not an engine failure. */
+    if (minimum_ran) log_registers(pci);
 }
 static bool probe_ready(void *ctx) { (void)ctx; return desktop_ready; }
 static void probe_main(void *ctx)

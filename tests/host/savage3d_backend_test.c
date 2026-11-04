@@ -18,6 +18,11 @@ static bool dropping3d, bad_restore3d;
 static bool state_block_dead3d, power_stuck3d;
 static unsigned power_writes3d, probe_power_writes3d;
 static uint32_t firmware_power3d;
+static unsigned probe_fault3d,probe_packets3d;
+static bool probe_capture3d;
+static uint32_t probe_stream3d[24][30];
+static unsigned probe_sizes3d[24];
+static void probe2_no_texture3d(void);
 /* fx-savage3d2, T23 beta-img13 (e53ffd38): MM48C24 reads bit 13 back as 1
  * whatever is written (firmware 3F00h, 1F17h -> 3F17h); MM850C reads 0 and
  * keeps no write (bit 15 of the old AGD write failed its readback, -5 in
@@ -106,7 +111,10 @@ static void raster3d(void)
     CHECK(!!(td&0x01000000u)==second); /* required texture blending loop */
     uint32_t cb=((dc>>8)&0x3fff)*2048,zb=(zc&0x3fff)*2048;
     unsigned cp=(dc&127)*128,zp=((zc>>25)&63)*128;
-    bool color565=!(dc&128u); unsigned colorbytes=color565 ? 2 : 4;
+    /* RE046-B p. 204, Mesa savageRegDestCtrl, vendor ICD 6957f2a3:
+     * bit 31 is DPF. Bit 7 is reserved, never a format selector. */
+    CHECK(!(dc&0x7fc00080u));
+    bool color565=!(dc&0x80000000u); unsigned colorbytes=color565 ? 2 : 4;
     uint32_t scissor=m.reg[0x485e4/4];
     unsigned width=(scissor&0x7ff)+1,height=((scissor>>12)&0xfff)+1;
     CHECK(width<=1024 && height<=1024 && cp==((width*colorbytes+127)&~127u));
@@ -212,6 +220,10 @@ static void raster3d(void)
 static void interpret3d(void)
 {
     uint32_t cmd=batch3d[0];
+    if (probe_capture3d && probe_packets3d<24) {
+        memcpy(probe_stream3d[probe_packets3d],batch3d,need3d*sizeof(uint32_t));
+        probe_sizes3d[probe_packets3d++]=need3d;
+    }
     if ((cmd&0xff000000)==0x96000000) {
         unsigned n=(cmd>>16)&255,reg=cmd&65535;
         CHECK(n+1==need3d);
@@ -255,7 +267,19 @@ static void interpret3d(void)
             } else store3d(batch3d[1]+(y*w+x)*bytes,value^(corruption3d==2 ? 1u : 0u),bytes);
         }
         copy3d++; if (front) scanout_copies3d++;
-    } else if ((cmd==0x800300c8 || cmd==0x80030008)) raster3d();
+        if (probe_fault3d==8) store3d(batch3d[1]+(16*64+16)*4,0,4);
+        if (probe_fault3d==13) store3d(batch3d[1],1,4);
+        if (probe_fault3d==14) store3d(destination3d(0x801000,256,4,16,16),0,4);
+    } else if ((cmd==0x800300c8 || cmd==0x80030008)) {
+        raster3d();
+        if (probe_fault3d==7 || (probe_fault3d==16 && draw3d==3))
+            store3d(destination3d(0x801000,256,4,16,16),0,4);
+        if (probe_fault3d==9 || (probe_fault3d==15 && draw3d==2))
+            store3d(destination3d(0x807000,128,2,16,16),65000,2);
+        if (probe_fault3d==10) store3d(destination3d(0x801000,256,4,63,63),1,4);
+        if (probe_fault3d==11) store3d(destination3d(0x807000,128,2,63,63),1,2);
+        if (probe_fault3d==12) store3d(destination3d(0x801000,256,4,48,12),0,4);
+    }
     else CHECK(false);
     if (corruption3d==1 && draw3d) ram3d[0]=0;
     if (corruption3d==3 && draw3d) ram3d[508]=0;
@@ -268,6 +292,7 @@ static void write_engine3d(void *ctx,uint32_t off,uint32_t value)
         CHECK(off==0x48c40 || off==SAVAGE3D_BCI_POWER || test_engine.quarantined);
         if (off==SAVAGE3D_BCI_POWER) { power_writes3d++; if (power_stuck3d) return; }
         if (off==0x48c40 && tile_dead3d) return;
+        if (off==0x48c40 && probe_fault3d==18 && gpu3d.evidence.sample_count==1 && value) return;
         model_write(ctx,off,value); return;
     }
     CHECK(off>=SAVAGE_BCI && off<SAVAGE_BCI+128 && !(off&3));
@@ -294,6 +319,7 @@ static uint32_t memory_read3d(void *ctx,bool alias,uint32_t offset,unsigned byte
 {
     (void)ctx; CHECK(locks==1 || (gpu3d.probe_checkpoint && !alias)); memory3d++;
     m.us+=read_delay3d;
+    if (probe_fault3d==17 && gpu3d.evidence.sample_count==1) m.us+=300;
     if (slow_guard3d && !alias && offset>=gpu3d.heap.first && offset<gpu3d.heap.first+4096) m.us+=9;
     if (alias) {
         uint32_t desc=m.reg[0x48c40/4]; unsigned bpp=desc>>30,physical_pitch=(desc>>20&63)*128;
@@ -473,6 +499,7 @@ static void backend3d(unsigned fault,bool variants)
     uint32_t old_gbd[2]={m.reg[0x8168/4],m.reg[0x816c/4]};
     memset(ram3d,0x7a,sizeof(ram3d)); draw3d=copy3d=writes3d=memory3d=count3d=0;
     corruption3d=fault==1 || fault==2 ? fault : 0; dropping3d=fault==3; bad_restore3d=fault==4;
+    probe_fault3d=fault>=7 ? fault : 0; probe_packets3d=0;
     gpu3d=(struct savage3d_device){.engine=&test_engine,.heap={0x800000,sizeof(ram3d)},.generation=42,
         .memory={0,memory_read3d,memory_write3d,lock3d,unlock3d}};
     struct render3d_host host={0,allocate3d,free3d,clock3d,0};
@@ -514,12 +541,18 @@ static void backend3d(unsigned fault,bool variants)
         unsigned before=writes3d; r[0]->offset-=4096;
         CHECK(savage3d_backend()->validate(&gpu3d,&q,r)==-EINVAL && writes3d==before);
         r[0]->offset+=4096;
+        if (probe_capture3d) probe2_no_texture3d();
         if (variants) { variants3d(&host); fixed_function3d(&host); texture_security3d(&host); texture_lru3d(&host); mip_addresses3d(); }
         native_consumer3d(&host,texture);
         test_engine.io.write32=model_write;
         struct fb_rect pixel={0,0,1,1}; CHECK(!test_engine.ops.fill_rect(&test_engine,&pixel,0xabcdef));
     } else if (fault==5) CHECK(!writes3d && !memory3d && !gpu3d.lost);
-    else if (fault==2 || fault==3) {
+    else if (fault==17) {
+        CHECK(e==-ETIMEDOUT && !gpu3d.refused && !gpu3d.lost && !gpu3d.qualified && !gpu3d.dirty &&
+            test_engine.active && !test_engine.quarantined && test_engine.cpu_safe &&
+            !m.reg[0x48c40/4] && m.reg[0x48c24/4]==firmware_power3d);
+    }
+    else if (fault==2 || fault==3 || fault>=7) {
         /* fx-savage3d2: wrong pixels inside the attachments from a restored,
          * idle engine are a contained failure: 3D refused, nothing lost, the
          * 2D engine active with every shared register as it began. */
@@ -540,6 +573,7 @@ static void backend3d(unsigned fault,bool variants)
     else CHECK(gpu3d.lost && !gpu3d.contained && test_engine.quarantined && !test_engine.active);
     /* Engine destroyed before fixture frees (models reboot, no recovery API). */
     CHECK(!render3d_close(&scratch3d) && !allocations3d && !scratch3d.ram_bytes); finish();
+    probe_fault3d=0;
 }
 static int cache_rows3d(void *ctx,bool take)
 {
@@ -786,6 +820,7 @@ static void t23_phase2_3d(void)
     agd_dead3d=tile_dead3d=false; power_reserved3d=0; finish();
     puts("T23 runtime phase-2 failure: MM48C24 3F00h and MM48C40 restored by MMIO, 3D lost, 2D engine kept PASS");
 }
+#include "savage3d_probe2.inc"
 int main(int argc,char **argv)
 {
     setvbuf(stdout,0,_IONBF,0);
@@ -795,6 +830,9 @@ int main(int argc,char **argv)
     else if (argc==2 && !strcmp(argv[1],"scanout")) { scanout_receipt3d(); scanout_5653d(); resident3d(); }
     else if (argc==2 && !strcmp(argv[1],"cache")) cache_epoch3d();
     else if (argc==2 && !strcmp(argv[1],"power")) { t23_power3d(); t23_img13_3d(); t23_phase2_3d(); }
+    else if (argc==2 && !strcmp(argv[1],"probe2")) { probe2_golden3d(); probe2_decisions3d(); probe2_subtiles3d(); }
+    else if (argc==2 && !strcmp(argv[1],"probe2-format")) backend3d(0,false);
+    else if (argc==2 && !strcmp(argv[1],"probe2-decisions")) probe2_decisions3d();
     else if (argc==2 && !strcmp(argv[1],"t23")) {
         attachments3d(1024,768,true,0,false); attachments3d(1024,768,true,0,true);
     }

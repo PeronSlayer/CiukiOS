@@ -71,6 +71,35 @@ struct savage3d_step {
     uint32_t us;
     int error;
 };
+/* First minimum job only: bounded, idle CPU observations around each GPU
+ * stage. Values are native VRAM (D16 is reversed), not shadow expectations.
+ * The physical color read independently checks the MM48C40 aperture alias. */
+#define SAVAGE3D_PROBE_POINTS 4u
+#define SAVAGE3D_PROBE_STAGES 4u
+struct savage3d_probe_sample {
+    const char *stage;
+    uint32_t status, event, tile_color, tile_depth;
+    uint32_t color[SAVAGE3D_PROBE_POINTS];
+    uint32_t physical_color[SAVAGE3D_PROBE_POINTS];
+    uint32_t copy[SAVAGE3D_PROBE_POINTS];
+    uint32_t depth[SAVAGE3D_PROBE_POINTS];
+    uint32_t valid; /* bit 0 color/physical, bit 1 copy, bit 2 depth */
+    uint32_t us;
+    int error;
+};
+struct savage3d_probe_result {
+    bool valid;
+    uint32_t color, copy, depth, edge, outside_color, outside_depth;
+    uint32_t failures;
+};
+#define SAVAGE3D_CHECK_COLOR 1u
+#define SAVAGE3D_CHECK_COPY 2u
+#define SAVAGE3D_CHECK_DEPTH 4u
+#define SAVAGE3D_CHECK_EDGE 8u
+#define SAVAGE3D_CHECK_OUTSIDE_COLOR 16u
+#define SAVAGE3D_CHECK_OUTSIDE_DEPTH 32u
+#define SAVAGE3D_CHECK_GOURAUD 64u
+#define SAVAGE3D_CHECK_FULL_COPY 128u
 /* Read-only register evidence of the first qualification job (T23 trial
  * records; never a decision input beyond the documented checks). */
 struct savage3d_evidence {
@@ -81,6 +110,11 @@ struct savage3d_evidence {
     uint64_t job_us;
     unsigned step_count;
     struct savage3d_step steps[SAVAGE3D_STEPS];
+    uint32_t bases[4], texture[4];
+    uint32_t state[17], vertex[22];
+    unsigned state_count, vertex_count, sample_count;
+    struct savage3d_probe_sample samples[SAVAGE3D_PROBE_STAGES];
+    struct savage3d_probe_result results[3];
 };
 /* Linear offsets are absolute VRAM bytes; aperture offsets are alias-local.
  * Only the owner creates these callbacks/mappings. No client sees them. */
@@ -130,6 +164,7 @@ struct savage3d_device {
     uint32_t dirty;
     bool refused, contained;
     struct savage3d_evidence evidence;
+    unsigned minimum_round;
     /* Private qualification callbacks: called only outside engine ownership. */
     void *probe_ctx;
     int (*probe_checkpoint)(void *);

@@ -11,6 +11,7 @@
 #include <ciuki/mm.h>
 #include <ciuki/desktop.h>
 #include <ciuki/task.h>
+#include <ciuki/selftest.h>
 #include "../../src/kernel/drivers/video/s3savage/savage3d.h"
 #define THREE_KEY "C:/system/settings/accel-3d-s3savage-5333-8c2e.cfg"
 struct ciuki_boot_info g_boot;
@@ -49,8 +50,12 @@ static bool injected29;
 /* fx-savage3d2: variant 30 is a minimum that runs every command on a
  * readable register file and draws nothing (wrong pixels): a contained
  * failure, refused without charging the 2D engine or keeping the marker. */
-static unsigned refused30, steps30;
+static unsigned refused30, steps30, samples30, pixels30, states30, vertices30, results30;
 static uint32_t regs30[0x80000/4];
+/* Probe2 P2: UART backpressure while dumping buffered samples must not
+ * change first qualification or the cached minimum's 50 ms result. */
+static unsigned slow_logs3, slow_results3;
+static bool slow_dump_closed3=true;
 void task_reap(struct task *t)
 { assert(t==&worker_task3 && t!=g_current && t->state==T_ZOMBIE && !reaped3); reaped3++; t->state=T_DEAD; }
 void kwait_init(struct kwait *q) { memset(q,0,sizeof(*q)); }
@@ -101,6 +106,26 @@ void klog(const char *fmt,...)
         strstr(line,"[3d] stop_failed") || strstr(line,"[3d] release_failed") || strstr(line,"[3d] stop state="));
     if (strstr(line,"[3d] stop_failed")) memcpy(stop_record3,line,strlen(line)+1);
     if (strstr(line,"[3d] stop state=")) memcpy(lost_record3,line,strlen(line)+1);
+    if ((variant3==31 || variant3==32) && strstr(line,"phase=sample stage=slow_log")) {
+        /* Variant 31 reproduces the reviewed first-minimum 600 ms delay.
+         * Variant 32 isolates the cached 50 ms bound, then exceeds the
+         * phase and total budgets too, without delaying the first dump. */
+        if (variant3==31 || minimum_calls3>1) {
+            struct render3d_qualification_report r;
+            render3d_qualification_report(&r);
+            slow_dump_closed3=slow_dump_closed3 && !r.active && r.qualified && !r.error &&
+                r.marker && !strcmp(r.marker,"clear") && !prepared3 &&
+                claimed3==released3 && !size_of(THREE_KEY) && engine3.render3d_qualified;
+            now3+=variant3==31 || minimum_calls3==3 ? 600000 :
+                minimum_calls3==2 ? SAVAGE3D_REVALIDATE_US+1000 : SAVAGE3D_PROBE_TOTAL_US+1000;
+            slow_logs3++;
+        }
+    }
+    if ((variant3==31 || variant3==32) && strstr(line,"[3d] probe result=")) {
+        assert(strstr(line,"result=qualified") && strstr(line,"error=0 hardware=1") &&
+            strstr(line,"marker=clear") && strstr(line,"accel2d=1"));
+        slow_results3++;
+    }
     if (variant3==7 && strstr(line,"[3d] probe result=")) {
         assert(strstr(line,"result=blocked reason=state_unreadable error=-6 hardware=0 phase=1 expected=00048c40 actual=ffffffff"));
         assert(strstr(line,"packets=0") && strstr(line,"marker=clear")); refusals7++;
@@ -117,6 +142,17 @@ void klog(const char *fmt,...)
         (strstr(line,"[3d] probe result=failed reason=engine_probe error=-5 hardware=0 phase=3") &&
          strstr(line,"marker=retained contained=0 accel2d=0")))) registers10++;
     if (variant3==30 && strstr(line,"phase=step index=")) steps30++;
+    if (variant3==30 && (strstr(line,"phase=sample ") || strstr(line,"phase=pixel ") ||
+        strstr(line,"phase=state_words ") || strstr(line,"phase=vertex_words ") || strstr(line,"phase=minimum_result "))) {
+        assert(strlen(line)<256); /* production log buffer, outside presenter */
+        if (strstr(line,"phase=sample ")) { assert(strstr(line,"valid=7") && strstr(line,"error=0")); samples30++; }
+        if (strstr(line,"phase=pixel ")) { assert(strstr(line,"color=00000000 physical=00000000 copy=00000000 z_native=0000")); pixels30++; }
+        if (strstr(line,"phase=state_words ")) states30++;
+        if (strstr(line,"phase=vertex_words ")) vertices30++;
+        if (strstr(line,"phase=minimum_result ")) {
+            assert(strstr(line,"round=1 color=00000000 copy=00000000 z=65535") && strstr(line,"failures=0f")); results30++;
+        }
+    }
     if (variant3==30 && strstr(line,"[3d] probe result=")) {
         assert(strstr(line,"result=refused reason=engine_probe error=-5 hardware=0 phase=7") && strstr(line,"packets=24 triangles=1 copies=1"));
         assert(strstr(line,"marker=clear contained=1 accel2d=1")); refused30++;
@@ -267,6 +303,7 @@ static uint32_t read_engine3(void *ctx,uint32_t reg)
 {
     (void)ctx; assert(locked3 && size_of(THREE_KEY)==14 && !opened && !table_open);
     if (variant3==30) return reg==SAVAGE3D_BCI_POWER ? power3 : reg<sizeof(regs30) ? regs30[reg/4] : 0;
+    if (variant3!=7 && reg==0x48c40) return regs30[reg/4];
     return variant3==7 ? UINT32_MAX : reg==SAVAGE3D_BCI_POWER ? power3 : 0;
 }
 static uint16_t read16_engine3(void *ctx,uint32_t reg) { return (uint16_t)read_engine3(ctx,reg); }
@@ -275,7 +312,7 @@ static void write_engine3(void *ctx,uint32_t reg,uint32_t value)
     (void)ctx; assert(locked3 && size_of(THREE_KEY)==14 && !opened && !table_open); stores3++;
     assert(reg==SAVAGE3D_BCI_POWER || reg==0x48c40); /* never MM850C (fx-savage3d2) */
     if (reg==SAVAGE3D_BCI_POWER) power3=value;
-    else if (variant3==30) regs30[reg/4]=value;
+    else regs30[reg/4]=value;
 }
 static void drain_engine3(void *ctx) { (void)ctx; }
 static uint64_t clock_engine3(void *ctx) { (void)ctx; return now3; }
@@ -303,6 +340,12 @@ int __wrap_savage3d_probe(struct savage3d_device *d)
     if (variant3==28) assert(deferred28==1 && retry_sleeps28==1); /* only the retry reaches hardware */
     assert(!locked3 && prepared3 && d->consumer && d->probe_checkpoint && d->job_yield && size_of(THREE_KEY)==14);
     observed3=d;
+    if (variant3==31 || variant3==32) {
+        minimum_calls3++;
+        d->evidence.valid=true;
+        d->evidence.sample_count=1;
+        d->evidence.samples[0].stage="slow_log";
+    }
     if (variant3==25 && minimum_calls3++) {
         now3+=SAVAGE3D_REVALIDATE_US;
         return d->probe_checkpoint(d->probe_ctx);
@@ -363,7 +406,7 @@ int main(int argc,char **argv)
     /* Variants 22-23, 26-27: fewer 2D rows leave room for full-size and D24 scratch. */
     if (variant3==22 || variant3==23 || variant3==26 || variant3==27) { engine3.rows=768; heap_first3=0x300000; }
     storage_observer=marker_deadline3;
-    if (variant3==17 || variant3==24 || variant3==25) { g_boot.display.vram_bytes=15532032; engine3.cursor_offset=15532032-4096; }
+    if (variant3==17 || variant3==24 || variant3==25 || variant3==32) { g_boot.display.vram_bytes=15532032; engine3.cursor_offset=15532032-4096; }
     if (variant3==2) put(THREE_KEY,"accel=attempt\n");
     if (variant3==5) fail_step=5; /* commit cut */
     if (variant3==11) fail_step=6; /* committed BEGIN, failed close */
@@ -398,7 +441,7 @@ int main(int argc,char **argv)
         goto teardown;
     }
     bool admitted=variant3==21 || variant3==22 || variant3==23 || variant3==24 || variant3==25 || variant3==26 ||
-        variant3==28 || variant3==29;
+        variant3==28 || variant3==29 || variant3==31 || variant3==32;
     assert(!locked3 && !prepared3 && engine3.render3d_qualified==admitted);
     if (variant3==21) {
         assert(prepare_ok3 && minimum_started3 && !page_live3);
@@ -464,6 +507,7 @@ int main(int argc,char **argv)
         assert(refused30==1 && steps30>=10 && !engine3.quarantined && engine3.active && engine3.cpu_safe &&
             !engine3.render3d_qualified && !quarantined3 && claimed3==2 && released3==2 &&
             !size_of(THREE_KEY) && commits==2 && truncates==1 && engine3.rows==2048 && !power3);
+        assert(samples30==4 && pixels30==16 && states30==5 && vertices30==6 && results30==1);
         assert(!savage3d_owner_stop(&engine3) && !lost_record3[0] && !stop_record3[0]);
         fb3.generation++; unsigned logs=logs3; savage3d_boot_diagnostic(&engine3,&fb3);
         assert(logs3==logs); fb3.generation--;
@@ -471,9 +515,9 @@ int main(int argc,char **argv)
     }
     else if (variant3==10 || variant3==18 || variant3==19 || variant3==17) {
         assert(engine3.quarantined && !engine3.active && quarantined3==2 && !released3 &&
-            size_of(THREE_KEY)==14 && stores3==1 && packets3==1);
-        /* fx-savage3d2: the store is MM48C24 (S3's clock configuration,
-         * verified); the first BCI command then fails without idle proof.
+            size_of(THREE_KEY)==14 && stores3==4 && packets3==1);
+        /* MM48C24 (S3 clock) plus three before-clear tile writes, all
+         * verified/restored; the first BCI command then fails without idle proof.
          * fx-accellost (c): the minimum phase failed after its first write
          * (device lost). The owner still refuses while 2D idle is unproven;
          * once the 2D stop's sync or bounded reset proves it, the stop is
@@ -533,7 +577,7 @@ int main(int argc,char **argv)
         assert(!savage3d_owner_stop(&engine3) && !engine3.render3d_qualified);
         puts("Savage fullscreen shared owner: consumer busy, cached idle/event, idle quarantine/loss accepted, clean stop diagnostics PASS");
     }
-    if (variant3==24 || variant3==25) {
+    if (variant3==24 || variant3==25 || variant3==32) {
         struct render3d_service *client=calloc(1,sizeof(*client)); assert(client);
         struct render3d_host h={.alloc=owner_alloc3,.free=owner_free3,.now_us=clock_engine3};
         for (unsigned mode=0;mode<4;mode++) {
@@ -593,6 +637,14 @@ int main(int argc,char **argv)
             assert(!render3d_close(client));
         }
         free(client);
+    }
+    if (variant3==31 || variant3==32) {
+        assert(slow_dump_closed3 && slow_logs3==(variant3==31 ? 1u : 3u) &&
+            slow_results3==(variant3==31 ? 1u : 4u) && minimum_calls3==slow_results3);
+        assert(!size_of(THREE_KEY) && claimed3==released3 && !quarantined3 &&
+            engine3.active && !engine3.quarantined && !page_live3 && !prepared3);
+        printf("slow diagnostic dump: %s, deadlines closed before logging, qualified, marker clear, claims/cache returned PASS\n",
+            variant3==31 ? "first minimum 600 ms" : "cached minimum 51 ms/600 ms/5001 ms");
     }
     if (variant3==29) {
         assert(injected29 && retries29==1 && retry_sleeps29==1);
