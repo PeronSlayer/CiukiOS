@@ -1102,6 +1102,35 @@ const struct task *dosvm_task_focus(void)
            v->info.state != DOSVM_BLOCKED && !v->window_marking && !v->fullscreen_suspended && !idle_recent(v) ?
            v->task : 0;
 }
+const struct task *dosvm_task_foreground(void)
+{
+    struct dosvm *v = dosvm_lookup(input_focus);
+    return v && (v->fullscreen || v->exclusive_foreground) && !v->fullscreen_hold &&
+           !v->fullscreen_parked && dosvm_task_focus() == v->task ? v->task : 0;
+}
+/* IF is physically clear in rq_pop. Consume the host dispatch token only
+ * when the VM is runnable; virtual eligibility is still checked on entry.
+ * Background VMs have the same hardware-IRQ right as the focused one. */
+const struct task *dosvm_task_audio_irq(void)
+{
+    struct dosvm *due = 0;
+    for (unsigned i = 0; i < DOSVM_LIMIT; i++) {
+        struct dosvm *v = &slots[i];
+        const struct dosvm_sb16 *s = &v->audio.sb;
+        if (!v->started || !dosvm_valid(v->info.key) || !v->task || v->task->state != T_READY ||
+            v->fullscreen_hold || v->fullscreen_parked || v->fullscreen_suspended ||
+            v->window_marking || !s->irq_entry_pending || !v->sb_irq_dispatch_pending) continue;
+        unsigned line = 1u << (s->irq & 7u);
+        const struct v86_pic *pic = &v->monitor.pic[s->irq >> 3];
+        if ((pic->imr & line) || (s->irq >= 8 && (v->monitor.pic[0].imr & 4u)) ||
+            (!(pic->irr & line) && !(v->irq.owed & (1u << s->irq)))) continue;
+        if (!due || s->irq_tick < due->audio.sb.irq_tick ||
+            (s->irq_tick == due->audio.sb.irq_tick && s->irq_tsc < due->audio.sb.irq_tsc)) due = v;
+    }
+    if (!due) return 0;
+    due->sb_irq_dispatch_pending = false;
+    return due->task;
+}
 /* fx-doswin3 round 3: the presenter the scheduler may run ahead of the
  * focused VM's preference (task.c rq_pop), for at most PRESENT_SLICE ticks;
  * the VM stays the focus, so every other task picked while it is ready
@@ -1122,7 +1151,7 @@ const struct task *dosvm_task_irq(void)
      * This is only a scheduling hint: virtual IF and acknowledgement rules
      * still belong entirely to the monitor's existing delivery path. */
     int irq = dosvm_pic_pending(&v->monitor);
-    return irq == 0 || irq == DOSVM_SB_IRQ ? v->task : 0;
+    return irq == 0 || irq == v->audio.sb.irq ? v->task : 0;
 }
 bool dosvm_client(const struct task *t)
 {
@@ -2555,6 +2584,9 @@ bool dosvm_input_focus(struct dosvm_key key, bool focused)
         if (v->fullscreen_pause && !v->fullscreen) v->fullscreen_suspended=true;
     }
     if (resumed) kwait_wake_all(&v->wake); /* fx-22: a parked VM blocks on it */
+    if (previous && previous != v) dosvm_client_priority(previous);
+    dosvm_client_priority(v);
+    g_need_resched = true;
     irq_restore(flags);
     return true;
 }

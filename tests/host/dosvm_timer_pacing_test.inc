@@ -148,7 +148,7 @@ static void test_timer_mask_pacing(void)
         CHECK(v->monitor.stats.delivered[0] == 1);
         device_out(v, 0x21, 0x7F); device_out(v, 0x20, 0x20);
         timer_cpu(v, 20000); /* masked edges while IRQ0's handler is held */
-        CHECK(v->pit.owed == 2 && !(v->irq.owed & 1) && !(v->monitor.pic[0].irr & 1));
+        CHECK(v->pit.owed == 1 && v->pit_coalesced >= 18 && !(v->irq.owed & 1) && !(v->monitor.pic[0].irr & 1));
         dospic_iret(v, mode);
         /* Unmask/clock service/return alone cannot bypass completion. */
         device_out(v, 0x21, 0x7E); dosvm_irq_release(v); step(v, 0x20, 0);

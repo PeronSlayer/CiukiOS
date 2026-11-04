@@ -17,7 +17,7 @@ struct dosvm_pit_channel {
     uint8_t access, mode, write_phase, read_phase, latch_phase, write_byte, status;
     bool latched, status_latched, null_count, bcd, gate, running, out, load;
 };
-/* At most two pending edges, including PIC IRR. Architectural HLT may
+/* One PIC request and at most one following coalesced request. HLT may
  * wait for a future edge; an off-CPU runnable VM cannot earn that wakeup. */
 #define DOSVM_PIT_OWED_MAX 2u
 #define DOSVM_PIT_HZ 1193182u

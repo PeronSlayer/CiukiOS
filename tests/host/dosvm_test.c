@@ -1351,9 +1351,14 @@ static void test_t23dosperf(void) {}
 #include "dosvm_q1track_test.inc"    /* fx-q1track: no seed demand for a client without PM CLI (DJGPP Quake) */
 #include "dosvm_rte200_test.inc"
 #include "dosvm_dosproof_test.inc"
+#include "dosvm_dossched_test.inc"
 int main(void)
 {
     ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram);
+    if (getenv("CIUKI_VM_DOSSCHED")) {
+        test_dossched_pit(); test_dossched_sb();
+        free(ram); fflush(stdout); return 0;
+    }
     if (getenv("CIUKI_VM_DOSPROOF")) { test_dosproof_output(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_RTE200") || getenv("CIUKI_VM_EXCEPTIONS")) {
         test_rte200();

@@ -9,6 +9,7 @@ static inline void irq_restore(uint32_t f) { (void)f; }
 #include "../../src/kernel/vm/dosvm_sb16.c"
 #include "../../src/kernel/vm/dosvm_opl.c"
 volatile uint64_t g_ticks;
+volatile bool g_need_resched;
 struct ciuki_boot_info g_boot;
 uint64_t g_tsc_per_ms;
 uint64_t dosvm_perf_clock(void) { return 0; }

@@ -1,4 +1,5 @@
 /* The guest instruction runner has no physical VGA or desktop. */
+void dosvm_client_priority(struct dosvm *v) { (void)v; }
 void dosvm_fullscreen_switch(const struct task *t) { (void)t; }
 void dosvm_fullscreen_stopping(struct dosvm *v) { (void)v; }
 void dosvm_fullscreen_checkpoint(struct dosvm *v) { (void)v; }

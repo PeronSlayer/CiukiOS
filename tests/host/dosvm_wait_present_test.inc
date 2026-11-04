@@ -250,11 +250,11 @@ static void test_wait_present(void)
     priority_transition_task=producer->task; priority_transition_hold=&producer->fullscreen_hold;
     int10(producer,3,0,0,0);
     producer->fullscreen_parked=true;
-    CHECK(!dosvm_fullscreen_enter(producer->info.key) && producer->task->base_priority==5);
+    CHECK(!dosvm_fullscreen_enter(producer->info.key) && producer->task->base_priority==SCHED_FOREGROUND);
     CHECK(!dosvm_fullscreen_leave(producer->info.key,false) && producer->task->base_priority==7);
     dosvm_fullscreen_input(INPUT_KEY,0x38,1); dosvm_fullscreen_input(INPUT_KEY,0x1c,1);
     producer->fullscreen_parked=true; dosvm_fullscreen_poll();
-    CHECK(producer->fullscreen && producer->task->base_priority==5);
+    CHECK(producer->fullscreen && producer->task->base_priority==SCHED_FOREGROUND);
     dosvm_fullscreen_input(INPUT_KEY,0x1c,0); dosvm_fullscreen_input(INPUT_KEY,0x38,0);
     producer->idle.sleeping=producer->idle.seen=false; producer->monitor.state=V86_RUNNING;
     g_ticks+=15000; producer->fullscreen_parked=true; dosvm_fullscreen_poll();

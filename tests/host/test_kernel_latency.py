@@ -402,8 +402,9 @@ static void test_irq_restore(uint32_t f) {
                         end += 1
                     result += text[match.start():end] + '\n'
                 return result
-            (temp / 'native_poll_process.inc').write_text(functions(
-                'src/kernel/proc/process.c', ('proc_interrupt', 'proc_stop')))
+            (temp / 'native_poll_process.inc').write_text(
+                'extern void play_runtime_stopping(struct process *) __attribute__((weak));\n' +
+                functions('src/kernel/proc/process.c', ('proc_interrupt', 'proc_stop')))
             (temp / 'native_poll_fd.inc').write_text(functions(
                 'src/kernel/proc/fdtable.c', ('file_fd_slot', 'file_fd_object', 'file_close')))
             lwip = runpy.run_path(str(ROOT / 'src/kernel/net/lwip/build.py'))
@@ -422,6 +423,7 @@ static void test_irq_restore(uint32_t f) {
                 ('kernel_latency_test.c', []),
                 ('jitter_collector_latency_test.c', []),
                 ('scheduler_irqoff_test.c', []),
+                ('dos_foreground_share_test.c', []),
                 ('general_speed_stats_test.c', []),
                 ('general_speed_irqoff_test.c', []),
                 ('acc_serialcap_test.c', []),
@@ -449,6 +451,7 @@ static void test_irq_restore(uint32_t f) {
                 subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                                 '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                                 '-fsanitize=address,undefined', '-I', str(ROOT / 'src/kernel/include'),
+                                *(['-fsanitize-coverage=trace-pc-guard'] if unit == 'dos_foreground_share_test.c' else []),
                                 '-I', str(temp),
                                 *(poll_includes if unit == 'control_display_wait_test.c' else []),
                                 *(['-idirafter', str(ROOT / 'sdk/sysroot-overlay/include')] if unit == 'control_display_wait_test.c' else []),

@@ -40,7 +40,7 @@ static void test_pif_limits(void)
     /* POLICY guest_keys: only the PIF key bits. */
     c=command_for(w.id,w.generation); c.policy.guest_keys=0x10; CHECK(dosvm_call(CIUKI_DOSVM_POLICY,&c,sizeof(c))==-EINVAL);
     c=command_for(w.id,w.generation); c.policy.guest_keys=0x1000; CHECK(dosvm_call(CIUKI_DOSVM_POLICY,&c,sizeof(c))==-EINVAL);
-    c=command_for(w.id,w.generation); c.policy.reserved[6]=1; CHECK(dosvm_call(CIUKI_DOSVM_POLICY,&c,sizeof(c))==-EINVAL);
+    c=command_for(w.id,w.generation); c.policy.reserved[5]=1; CHECK(dosvm_call(CIUKI_DOSVM_POLICY,&c,sizeof(c))==-EINVAL);
     c=command_for(w.id,w.generation); c.policy.idle_sensitivity=50;
     c.policy.guest_keys=CIUKI_DOSVM_KEY_ALT_ENTER|CIUKI_DOSVM_KEY_PRTSC|CIUKI_DOSVM_KEY_ALT_TAB;
     CHECK(!dosvm_call(CIUKI_DOSVM_POLICY,&c,sizeof(c)) && v->guest_keys==(CIUKI_DOSVM_KEY_ALT_ENTER|CIUKI_DOSVM_KEY_PRTSC|CIUKI_DOSVM_KEY_ALT_TAB));

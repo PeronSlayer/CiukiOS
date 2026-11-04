@@ -601,7 +601,7 @@ static void cpu_emit(void)
     if (long_section.cycles && g_tsc_per_ms) {
         static const char *const phases[CPU_IRQOFF_PHASES]={"other","pick","fpu","address_space",
             "ldt/debug","vm-enter","other","queue","proc","resume","irq-entry","irq-handler",
-            "irq-eoi","irq-exit","tick-timing","tick-sched","tick-timers","tick-serial"};
+            "irq-eoi","irq-exit","tick-timing","tick-sched","tick-timers","tick-serial","device-refresh"};
         klog_periodic("[kernel] irqoff_long site=%08x us=%llu phase=%s phase_us=%llu from=%s to=%s",
             long_section.site,long_section.cycles*1000/g_tsc_per_ms,
             long_section.gap ? "gap" : phases[long_section.phase],

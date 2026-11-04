@@ -41,6 +41,8 @@ extern void w32_activity_tick(struct task *) __attribute__((weak));
 extern uint32_t dosvm_task_quantum(const struct task *, uint32_t) __attribute__((weak));
 extern const struct task *dosvm_task_focus(void) __attribute__((weak));
 extern const struct task *dosvm_task_irq(void) __attribute__((weak));
+extern const struct task *dosvm_task_foreground(void) __attribute__((weak));
+extern const struct task *dosvm_task_audio_irq(void) __attribute__((weak));
 /* fx-doswin3 round 3: the focused VM's own presenter, woken for a frame and
  * not yet run (dosvm.c dosvm_task_present), or 0. */
 extern const struct task *dosvm_task_present(void) __attribute__((weak));
@@ -52,13 +54,35 @@ static const struct task *focus_task;
  * timer period (DOOM's sound driver re-enters its IRQ0 service when edges
  * arrive while it is off the CPU, f3-12). */
 static const struct task *present_turn;
+static const struct task *audio_irq_turn;
 #define PRESENT_SLICE 4u
 static struct task *ui_focus;
 static struct task *input_proxy;
 static uint32_t focus_ticks, ordinary_ticks;
 #define FOCUS_PERIOD 10u
 #define FOCUS_BUDGET 8u
+static unsigned focus_budget = FOCUS_BUDGET;
 #define DEVICE_BUDGET 4u
+/* A guest can acknowledge and rearm arbitrarily tiny blocks. Bound host
+ * preference as well as each turn: two one-tick dispatches in a sliding
+ * ten-tick window, independently of ordinary VM CPU and physical service. */
+static uint8_t audio_irq_history[FOCUS_PERIOD];
+static unsigned audio_irq_used, audio_irq_slot;
+static uint64_t audio_irq_tick;
+static bool audio_irq_available(void)
+{
+    uint64_t elapsed = g_ticks - audio_irq_tick;
+    if (elapsed >= FOCUS_PERIOD) {
+        memset(audio_irq_history, 0, sizeof(audio_irq_history));
+        audio_irq_used = audio_irq_slot = 0;
+    } else while (elapsed--) {
+        if (++audio_irq_slot == FOCUS_PERIOD) audio_irq_slot = 0;
+        audio_irq_used -= audio_irq_history[audio_irq_slot];
+        audio_irq_history[audio_irq_slot] = 0;
+    }
+    audio_irq_tick = g_ticks;
+    return audio_irq_used < 2;
+}
 static uint16_t device_history;
 static unsigned device_used;
 static uint64_t device_cpu[FOCUS_PERIOD], device_cpu_total, device_cpu_tick, device_cpu_scale = 1;
@@ -81,6 +105,12 @@ static struct sched_stats scheduler_stats;
  * Evidence: docs/validation/f1-98-reservation-boost-desktop-share.md. */
 #define SHARE_PERMILLE 250u
 #define SHARE_BURST_US 2500u
+/* A focused full-screen/exclusive VM is the interactive foreground. The
+ * System VM still gets a bounded background share; urgent service, native
+ * input, inheritance and starvation dispatch retain their precedence.
+ * These are Ciuki policy values, not undocumented Win98 constants. */
+#define FOREGROUND_SHARE_PERMILLE 50u
+static unsigned share_rate = SHARE_PERMILLE;
 static unsigned share_ready;          /* members in the run queues */
 static int64_t share_credit;          /* milli-cycles (cycles x 1000) */
 static uint64_t share_tick, share_scale = 1;
@@ -89,7 +119,8 @@ static bool share_turn, share_picked;
 static bool desktop_share = true;
 static struct sched_share_stats share_stats;
 static bool share_member(const struct task *t) { return t->share_group || t->share_lent; }
-static int64_t share_cap(void) { return (int64_t)SHARE_BURST_US * (int64_t)share_scale; }
+static int64_t share_cap(void)
+{ return (int64_t)(share_rate == SHARE_PERMILLE ? SHARE_BURST_US : 1000u) * (int64_t)share_scale; }
 static void share_advance(void)
 {
     uint64_t elapsed = g_ticks - share_tick;
@@ -98,7 +129,7 @@ static void share_advance(void)
     int64_t cap = share_cap();
     /* elapsed also covers a clock that moved backwards: a full bucket. */
     if (elapsed >= 1000u) { share_credit = cap; return; }
-    share_credit += (int64_t)elapsed * SHARE_PERMILLE * (int64_t)share_scale;
+    share_credit += (int64_t)elapsed * share_rate * (int64_t)share_scale;
     if (share_credit > cap) share_credit = cap;
 }
 /* The highest ready member, when the group has credit and some other ready
@@ -773,6 +804,16 @@ static struct task *rq_pop(void)
     bool irq_focus = focus != 0;
     if (!focus) focus = dosvm_task_focus ? dosvm_task_focus() : 0;
     focus_task = focus;
+    const struct task *foreground = dosvm_task_foreground ? dosvm_task_foreground() : 0;
+    unsigned rate = foreground && foreground == focus ? FOREGROUND_SHARE_PERMILLE : SHARE_PERMILLE;
+    if (rate != share_rate) {
+        share_advance(); /* settle the old policy before changing its rate */
+        share_rate = rate;
+        int64_t cap = share_cap();
+        if (share_credit > cap) share_credit = cap;
+        if (share_credit < -cap) share_credit = -cap;
+    }
+    focus_budget = rate == FOREGROUND_SHARE_PERMILLE ? FOCUS_PERIOD : FOCUS_BUDGET;
     /* Starvation dispatch and native input/inheritance take precedence over
      * DOS preference. Service budget is aggregate, including voluntary yields. */
     for (int p = SCHED_LEVELS - 1; p >= 0; p--) {
@@ -781,6 +822,16 @@ static struct task *rq_pop(void)
             if (device_throttled()) scheduler_stats.audio_urgent++;
             return t;
         }
+    }
+    /* VPICD-style execution boost, once per rising DSP IRQ edge. It never
+     * acknowledges the PIC/DSP and cannot continuously boost a CLI loop.
+     * A real device deadline or service-level lock donation wins above. */
+    const struct task *audio = audio_irq_available() && dosvm_task_audio_irq ? dosvm_task_audio_irq() : 0;
+    if (audio && audio->state == T_READY) {
+        struct task *t = (struct task *)audio;
+        audio_irq_history[audio_irq_slot]++; audio_irq_used++;
+        ktimer_cancel(&t->ready_timer); rq_remove(t); audio_irq_turn = t;
+        return t;
     }
     /* Reserve a bounded overdue dispatch before nonurgent device work;
      * actual service deadlines above retain precedence. */
@@ -797,7 +848,7 @@ static struct task *rq_pop(void)
         if (!member->share_group) share_stats.lent_turns++;
         return member;
     }
-    if (focus && focus->state == T_READY && focus_ticks < FOCUS_BUDGET &&
+    if (focus && focus->state == T_READY && focus_ticks < focus_budget &&
         focus->effective_priority >= CIUKI_SCHED_NORMAL) {
         /* A foreground native input boost or donated lock owner beats a VM. */
         for (int p = SCHED_BOOST_CAP - 1; p > (int)focus->effective_priority; p--)
@@ -817,7 +868,7 @@ static struct task *rq_pop(void)
      * delivery must not promote a base-7 VM over the desktop indefinitely
      * after that preference has been spent. WAIT dependency donation retains
      * its normal precedence and withdrawal. */
-    if (focus && focus->state==T_READY && focus_ticks>=FOCUS_BUDGET &&
+    if (focus && focus->state==T_READY && focus_ticks>=focus_budget &&
         focus->input_forwarded && !focus->inherited_priority && !focus->boosted) {
         for (int p=SCHED_LEVELS-1;p>=(int)focus->base_priority;p--)
             for (struct task *t=rq_head[p];t;t=t->next) if (t!=focus) {
@@ -1008,12 +1059,18 @@ void schedule(void)
      * next task. This also covers repeated voluntary device yields. */
     if (cpu_account) cpu_account();
     device_cpu_advance();
+    if (cpu_irqoff_mark) cpu_irqoff_mark(CPU_IRQOFF_DEVICE_REFRESH);
     if (device_cpu_refresh) {
         device_cpu_refresh = false;
         for (struct task *t = all_tasks; t; t = t->all_next) if (t->prio == P_DEVICE) {
-            bool was_demoted = t->device_demoted;
+            /* Sleepers without an outgoing dependency cannot affect a ready
+             * task. Lock/request waiters still need refresh: recovery of their
+             * budget must immediately propagate to the runnable lock owner. */
+            if (device_attribution && t->state == T_BLOCKED &&
+                !t->waiting_on && !t->depends_on) continue;
+            bool demoted = t->device_demoted;
             priority_update(t);
-            if (!was_demoted && t->device_demoted) device_overrun_record(t);
+            if (!demoted && t->device_demoted) device_overrun_record(t);
         }
     }
     if (cpu_irqoff_mark) cpu_irqoff_mark(CPU_IRQOFF_QUEUE);
@@ -1040,17 +1097,18 @@ void schedule(void)
             rq_push(prev);
         }
     }
-    share_picked = false; present_turn = 0;
+    share_picked = false; present_turn = audio_irq_turn = 0;
     struct task *next = rq_pop();
     if (!next)
         next = idle_task;
     g_need_resched = false;
     slice_left = dosvm_task_quantum ? dosvm_task_quantum(next, g_quantum_ticks) : g_quantum_ticks;
+    if (next == audio_irq_turn && slice_left > 1) slice_left = 1;
     if (next->boosted || next->prio == P_DEVICE || next->effective_priority >= SCHED_SERVICE_MIN) {
         if (slice_left > 2) slice_left = 2;
     }
-    if (next == focus_task && focus_ticks < FOCUS_BUDGET && slice_left > FOCUS_BUDGET - focus_ticks)
-        slice_left = FOCUS_BUDGET - focus_ticks;
+    if (next == focus_task && focus_ticks < focus_budget && slice_left > focus_budget - focus_ticks)
+        slice_left = focus_budget - focus_ticks;
     if (focus_task && focus_task->state == T_READY && next != focus_task && next->prio != P_DEVICE && slice_left > 2)
         slice_left = next == present_turn ? (slice_left > PRESENT_SLICE ? PRESENT_SLICE : slice_left) : 2;
     if (share_picked) { /* a share turn lasts at most its credit (>= one tick) */
@@ -1188,7 +1246,7 @@ void sched_tick(void)
         g_idle_ticks++;
         if (rq_any()) g_need_resched = true;
     } else if (slice_left && --slice_left == 0) g_need_resched = true;
-    if (g_current == focus_task && focus_ticks >= FOCUS_BUDGET) g_need_resched = true;
+    if (g_current == focus_task && focus_ticks >= focus_budget) g_need_resched = true;
 }
 
 struct task *sched_tasks(void) { return all_tasks; }
@@ -1200,11 +1258,11 @@ void kpreempt_point(void)
     if (cpu_point) cpu_point();
     /* A virtual timer/SB IRQ is an earlier service deadline than another
      * same-class presentation tile, even before that tile's slice expires.
-     * Never renew the focused VM's 8/10 budget or bypass device work. */
+     * Never renew the focused VM's active budget or bypass device work. */
     const struct task *urgent = dosvm_task_irq ? dosvm_task_irq() : 0;
     if (urgent && urgent != g_current && urgent->state == T_READY &&
         urgent->effective_priority >= g_current->effective_priority &&
-        (urgent != focus_task || focus_ticks < FOCUS_BUDGET))
+        (urgent != focus_task || focus_ticks < focus_budget))
         g_need_resched = true;
     if (g_need_resched) schedule();
 }

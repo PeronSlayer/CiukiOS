@@ -9,6 +9,8 @@
 extern uint32_t dosvm_task_quantum(const struct task *, uint32_t) __attribute__((weak));
 extern const struct task *dosvm_task_focus(void) __attribute__((weak));
 extern const struct task *dosvm_task_irq(void) __attribute__((weak));
+extern const struct task *dosvm_task_foreground(void) __attribute__((weak));
+extern const struct task *dosvm_task_audio_irq(void) __attribute__((weak));
 extern const struct task *dosvm_task_present(void) __attribute__((weak));
 extern uint32_t dosvm_task_cr3(const struct task *, uint32_t) __attribute__((weak));
 extern uint32_t dosvm_task_esp0(const struct task *, uint32_t) __attribute__((weak));
@@ -35,10 +37,47 @@ void file_clock_tick(void) { }
 extern void ndis_user_switch(const struct task *) __attribute__((weak));
 #include "dosvm_scheduler.inc"
 
+/* Completion -> actual rq_pop -> real V86 IRQ entry, competing with a
+ * continuously ready nonurgent device worker. The modeled safe-point delay
+ * is <=799 us. This is a conditional host bound, not a physical SMI bound. */
+static void audio_deadlines(void)
+{
+    struct dosvm *v = dospic_vm(0);
+    v->started = true; v->ticks = g_ticks;
+    v->owner_pid = 1; v->window_input = true;
+    device_out(v, 0x21, 0x7F); /* DSP only */
+    v->audio.diag.next_cadence = g_ticks + 100000;
+    struct task background = {.id=101, .state=T_READY, .prio=P_DEVICE};
+    scheduler_idle = (struct task){.id=100, .state=T_RUNNING, .prio=P_IDLE};
+    all_tasks = idle_task = g_current = &scheduler_idle;
+    scheduler_idle.all_next = &background; background.all_next = v->task;
+    v->task->state = T_READY;
+    rq_push(&background); rq_push(v->task); replay_schedule();
+    CHECK(g_current == &background);
+    for (unsigned i = 0; i < 200; i++) {
+        dsp(v, 0x80); dsp(v, 219); dsp(v, 0); ms(10);
+        CHECK(v->audio.sb.irq_entry_pending && g_need_resched);
+        fake_tsc += i * 37 % 800;
+        replay_schedule(); CHECK(g_current == v->task && slice_left == 1);
+        step(v, 0x20, 0);
+        CHECK(v->audio.sb.cadence.irq_entries == i + 1);
+        CHECK(v->audio.sb.cadence.irq_latency_max_us < 1000);
+        rottirq_service(v, 0, false);
+        g_current = v->task; replay_schedule(); CHECK(g_current == &background);
+    }
+    CHECK(!v->irq_delivery.over_2ms);
+    printf("fx-dossched real scheduler/DSP/PIC: entries=%u max_us=%u hist_lt1=%u over_2ms=0 safe_point_bound_us=799 PASS\n",
+           v->audio.sb.cadence.irq_entries, v->audio.sb.cadence.irq_latency_max_us,
+           v->irq_delivery.hist[0]);
+    ktimer_cancel(&v->task->ready_timer); rq_remove(v->task);
+    g_current = &caller; destroy(v, true); empty();
+}
+
 int main(void)
 {
     ram = calloc(HOST_PAGES, PAGE_SIZE); CHECK(ram);
     g_tsc_per_ms = 1000;
+    if (getenv("CIUKI_VM_DOSSCHED")) { audio_deadlines(); free(ram); fflush(stdout); return 0; }
     struct dosvm *v[2]; struct v86_frame frame[2];
     for (unsigned i = 0; i < 2; i++) {
         v[i] = dospic_vm(0); frame[i] = cur;

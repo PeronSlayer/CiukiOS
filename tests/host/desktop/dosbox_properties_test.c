@@ -54,6 +54,7 @@ int ciuki_channel_send(int fd,const struct ciuki_message *m,uint32_t flags)
 static uint64_t tick;
 static unsigned startup_launches;
 static unsigned input_events, queue_full, focus_refused, calls, marking, sensitivity, background, fs, guest_keys;
+static unsigned exclusive_foreground;
 static struct dosbox_key observed[10000];
 static int graphics, fs_refuse;
 /* fx-pif: the visible text cells the TEXT operation returns (80 x 25, 16
@@ -93,7 +94,7 @@ int ciuki_dosvm(uint32_t op,struct ciuki_dosvm_command *c)
         if(c->text.capacity){assert(c->text.buffer==(uint32_t)(uintptr_t)startup_guest_directory);strcpy(startup_guest_directory,"E:\\DATA");}return 0;}
     assert(c->version==1 && c->size==136 && c->id==7 && c->generation==3); calls++;
     if(op==CIUKI_DOSVM_LAUNCH){startup_launches++;return 0;}
-    if (op==CIUKI_DOSVM_POLICY) { marking=c->policy.marking; sensitivity=c->policy.idle_sensitivity; guest_keys=c->policy.guest_keys; return 0; }
+    if (op==CIUKI_DOSVM_POLICY) { marking=c->policy.marking; sensitivity=c->policy.idle_sensitivity; guest_keys=c->policy.guest_keys; exclusive_foreground=c->policy.exclusive_foreground; return 0; }
     if (op==CIUKI_DOSVM_TEXT) {
         if (graphics) { errno=EOPNOTSUPP; return -1; }
         /* The i686 record holds a 32-bit pointer: on this host it names tt.cells. */
@@ -1065,5 +1066,9 @@ int main(int argc, char **argv)
     fit_tests(argc>1 ? argv[1] : NULL);
     assert(calls>0);
     assert(!unlink(clip)); du_clipboard_path(NULL); assert(!rmdir(DOSBOX_SETTINGS_DIR));
+    window.profile.screen=DOSBOX_SCREEN_EXCLUSIVE;
+    assert(!db_policy(&window,7,3) && exclusive_foreground==1);
+    window.profile.screen=DOSBOX_SCREEN_WINDOW;
+    assert(!db_policy(&window,7,3) && !exclusive_foreground);
     puts("PASS G17 DOS program properties and window controls"); return 0;
 }

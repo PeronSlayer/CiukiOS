@@ -177,7 +177,7 @@ static void test_dospic_slow_calibration(void)
         /* ISR execution now advances the same PIT as readback. Its 200 us
          * per callback can coalesce a few additional edges at 1 kHz. */
         CHECK(v->pit.lost_edges <= 4);
-        CHECK(v->pit.edges == services + v->pit.owed + !!(v->monitor.pic[0].irr & 1) + v->pit.lost_edges);
+        CHECK(v->pit.edges == services + v->pit.owed + !!(v->monitor.pic[0].irr & 1) + v->pit.lost_edges + v->pit_coalesced);
         CHECK(g_ticks - start <= 22000);
         CHECK(v->audio.clock - audio == (g_ticks - start) * DOSVM_AUDIO_PER_MS);
         CHECK(v->pit.clocks - clocks == (dosvm_guest_clock(v) - guest) * 1193182u / 1000000u);
@@ -268,7 +268,7 @@ static void test_dospic_dmx_stalls(void)
                 dospic_iret(v, mode);
             }
             CHECK(v->pit.edges - edges0 == v->monitor.stats.delivered[0] + v->pit.owed +
-                  !!(v->monitor.pic[0].irr & 1) + v->pit.lost_edges);
+                  !!(v->monitor.pic[0].irr & 1) + v->pit.lost_edges + v->pit_coalesced);
         }
         uint64_t edges = v->pit.edges - edges0;
         printf("fx-dospic DMX mode=%u stall_ms=%u stalls=%u edges=%llu ticks=%u gametics=%u reinjected=%llu lost=%llu owed_max=%u depth_max=%u\n",
@@ -277,7 +277,7 @@ static void test_dospic_dmx_stalls(void)
                v->pit.owed_max, v->perf.isr_max_depth);
         /* Amendment 2 coalesces overload beyond two pending requests.
          * Still account for every edge and fully drain the bounded queue. */
-        CHECK(injected == 50 && started + v->pit.lost_edges == edges && edges >= 700 && !open && !dosvm_irq_held(v, 0));
+        CHECK(injected == 50 && started + v->pit.lost_edges + v->pit_coalesced == edges && edges >= 700 && !open && !dosvm_irq_held(v, 0));
         CHECK(!v->pit.owed && v->pit.owed_max <= 2 && !v->perf.isr_expired);
         if (stalls[s] <= 8) CHECK(!v->pit.lost_edges);
         CHECK(v->pit.lost_edges <= injected * 3u);
@@ -353,24 +353,21 @@ static void test_dospic_pacing(void)
         device_out(v, 0x40, 8523 & 255); device_out(v, 0x40, 8523 >> 8);
         v->started = true; v->ticks = g_ticks;
         ms(8); step(v, 0x20, 0); dospic_eoi_sti(v, 0);
-        ms(15); CHECK(v->pit.owed == 2 && !(v->monitor.pic[0].irr & 1));
+        ms(15);
+        CHECK(v->pit.owed == 1 && !(v->monitor.pic[0].irr & 1) && v->pit_coalesced == 1);
         dospic_iret(v, mode);
-        CHECK(!dosvm_irq_held(v, 0) && v->monitor.stats.delivered[0] == 1 && v->pit.owed == 2);
+        CHECK(!dosvm_irq_held(v, 0) && v->monitor.stats.delivered[0] == 1);
+        ms(3); step(v, 0x20, 0); CHECK(v->monitor.stats.delivered[0] == 1);
         ms(3); step(v, 0x20, 0);
-        CHECK(v->monitor.stats.delivered[0] == 1 && !(v->monitor.pic[0].irr & 1));
-        ms(1); step(v, 0x20, 0);
         CHECK(v->monitor.stats.delivered[0] == 2 && v->pit.owed == 1);
         dospic_eoi_sti(v, 0); dospic_iret(v, mode);
-        /* Amendment 2: even a fresh edge respects completion pacing. */
-        ms(2); step(v, 0x20, 0);
-        CHECK(v->monitor.stats.delivered[0] == 2 && v->pit.owed == 2);
-        ms(2); step(v, 0x20, 0);
+        ms(3); step(v, 0x20, 0); CHECK(v->monitor.stats.delivered[0] == 2);
+        ms(5); step(v, 0x20, 0);
         CHECK(v->monitor.stats.delivered[0] == 3 && v->pit.owed == 1);
         dospic_eoi_sti(v, 0); dospic_iret(v, mode);
-        ms(3); step(v, 0x20, 0);
-        CHECK(v->monitor.stats.delivered[0] == 3);
-        ms(1); step(v, 0x20, 0);
-        CHECK(v->monitor.stats.delivered[0] == 4 && !v->pit.owed);
+        ms(3); step(v, 0x20, 0); CHECK(v->monitor.stats.delivered[0] == 3);
+        ms(4); step(v, 0x20, 0);
+        CHECK(v->monitor.stats.delivered[0] == 4 && v->pit.owed == 1 && !v->pit.lost_edges);
         dospic_eoi_sti(v, 0); dospic_iret(v, mode);
         destroy(v, true); empty();
     }
@@ -382,16 +379,16 @@ static void test_dospic_pacing(void)
     v->started = true; v->ticks = g_ticks;
     ms(8); step(v, 0x20, 0); dospic_eoi_sti(v, 0);
     ms(40);
-    CHECK(v->pit.owed == DOSVM_PIT_OWED_MAX && v->pit.lost_edges == 3);
+    CHECK(v->pit.owed == 1 && !v->pit.lost_edges && v->pit_coalesced >= 4);
     dospic_iret(v, 2);
     for (unsigned t = 0; t < 40; t++) {
         if (dosvm_irq_held(v, 0)) { dospic_eoi_sti(v, 0); dospic_iret(v, 2); }
         ms(1); step(v, 0x20, 0);
     }
     if (dosvm_irq_held(v, 0)) { dospic_eoi_sti(v, 0); dospic_iret(v, 2); }
-    CHECK(!v->pit.owed && v->pit.edges == v->monitor.stats.delivered[0] + v->pit.lost_edges);
+    CHECK(!v->pit.owed && v->pit.edges == v->monitor.stats.delivered[0] + v->pit.lost_edges + v->pit_coalesced);
     destroy(v, true); empty();
-    puts("fx-dospic overflow: two pending ticks retained, excess counted once, backlog drains without stall PASS");
+    puts("fx-dospic overflow: held ticks coalesced into BIOS time, no lost time or catch-up ISR storm PASS");
 }
 
 static void test_dospic_cancellation(void)
@@ -445,10 +442,10 @@ static void test_dospic_exact_return(void)
         ms(8); step(v, 0x20, 0);
         saved = v->dpmi.rec[0].saved;
         dospic_eoi_sti(v, 0); ms(15);
-        CHECK(v->pit.owed == 2);
+        CHECK(v->pit.owed == 1 && v->pit_coalesced == 1);
         cur = saved; step(v, 0x20, 0);
         CHECK(v->perf.isr_retired == 1 && !dosvm_irq_held(v, 0) &&
-              v->monitor.stats.delivered[0] == 1 && v->pit.owed == 2);
+              v->monitor.stats.delivered[0] == 1 && v->pit.owed == 1);
         ms(3); step(v, 0x20, 0); CHECK(v->monitor.stats.delivered[0] == 1);
         ms(1); step(v, 0x20, 0); CHECK(v->monitor.stats.delivered[0] == 2);
         dospic_eoi_sti(v, 0); dospic_iret(v, mode);

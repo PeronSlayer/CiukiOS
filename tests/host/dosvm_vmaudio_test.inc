@@ -949,18 +949,18 @@ static void test_sb_cadence_record(void)
     CHECK(c.descheduled && c.parked == 1701 && c.if_clear && v->parked_ms == 1701);
     CHECK(v->audio.clock == 3299ull * DOSVM_AUDIO_PER_MS && v->audio.sb.pos == v->audio.clock);
     dosvm_audio_log(v); /* fx-9: cadence_clock, then the cadence line */
-    CHECK(vm_audio_logs == logs + 2 && !v->audio.diag.cadence_pending);
+    CHECK(vm_audio_logs == logs + 3 && !v->audio.diag.cadence_pending);
     CHECK(strstr(last_vm_audio_log, "cadence blocks=284 late_acks=1 merged=282 ack_max_ms=") &&
           strstr(last_vm_audio_log, "irq_latency_max_us=0 underruns=0 irq_latency_avg_us=0") &&
           strstr(last_vm_audio_log, "descheduled=") && strstr(last_vm_audio_log, "parked=") &&
           strstr(last_vm_audio_log, "if_clear="));
-    dosvm_audio_log(v); CHECK(vm_audio_logs == logs + 2);
+    dosvm_audio_log(v); CHECK(vm_audio_logs == logs + 3);
     ms(4999); CHECK(!v->audio.diag.cadence_pending);
     ms(1); CHECK(v->audio.diag.cadence_pending);
     v->dpmi.depth = 1; v->dpmi.rec[0].flags = DPMI_RF_HWINT;
-    dosvm_audio_log(v); CHECK(vm_audio_logs == logs + 2 && v->audio.diag.cadence_pending);
+    dosvm_audio_log(v); CHECK(vm_audio_logs == logs + 3 && v->audio.diag.cadence_pending);
     v->dpmi.depth = 0;
-    dosvm_audio_log(v); CHECK(vm_audio_logs == logs + 4 && !v->audio.diag.cadence_pending);
+    dosvm_audio_log(v); CHECK(vm_audio_logs == logs + 6 && !v->audio.diag.cadence_pending);
     /* fx-16: the 1701 ms park shifted the DSP phase by 146.5 blocks. */
     CHECK(v->audio.diag.cadence.blocks == 430 && !v->audio.diag.cadence.late_acks);
     dsp_reset(v); destroy(v, true); empty();

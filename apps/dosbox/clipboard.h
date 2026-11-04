@@ -16,6 +16,7 @@ static inline int db_policy(const struct dosbox_window *w, uint32_t id, uint32_t
     struct ciuki_dosvm_command c; db_command(&c,id,generation);
     c.policy.marking=(unsigned)w->marking; c.policy.idle_sensitivity=w->profile.idle;
     c.policy.guest_keys=DOSBOX_WINDOWS_KEYS&~w->profile.windows_keys;   /* fx-pif: keys the program gets */
+    c.policy.exclusive_foreground=w->profile.screen==DOSBOX_SCREEN_EXCLUSIVE;
     return ciuki_dosvm(CIUKI_DOSVM_POLICY,&c);
 }
 static inline void db_end_mark(struct dosbox_window *w, uint32_t id, uint32_t generation)
