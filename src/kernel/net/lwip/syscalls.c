@@ -8,6 +8,7 @@
 #include <ciuki/files.h>
 #include <ciuki/signal.h>
 #include "lwip/sys.h"
+#include "poll.h"
 #include "../../probes/play_observer.h"
 #pragma weak play_runtime_network
 struct user_operation {
@@ -48,6 +49,29 @@ static int address_input(uint32_t pointer, uint32_t length, struct ciuki_sockadd
     if (length != sizeof(*a)) return -EINVAL;
     if (!pointer) return -EFAULT;
     return copy_from_user(a, pointer, sizeof(*a));
+}
+static int poll_call(struct process *p, struct trap_frame *tf)
+{
+    if (tf->esi || tf->edi || tf->ebp || tf->ecx > CIUKI_OPEN_MAX || (int32_t)tf->edx < -1) return -EINVAL;
+    struct ciuki_pollfd fds[CIUKI_OPEN_MAX];
+    struct poll_operation capture;
+    struct user_operation output = { .process = p };
+    struct proc_thread *t = proc_thread_for(g_current);
+    if (t) { t->cleanup = user_free; t->operation = &output; }
+    unsigned bytes = tf->ecx * sizeof(*fds);
+    int e = bytes ? copy_from_user(fds, tf->ebx, bytes) : 0;
+    if (!e) {
+        e = net_poll_capture(p, fds, tf->ecx, &capture);
+        if (!e) output.poll = &capture;
+    }
+    /* Retain descriptor identity before a writable pin can sleep or a
+     * concurrent close/reuse can replace the user's descriptor. */
+    if (!e) e = pin(&output, tf->ebx, bytes);
+    if (!e) e = net_poll(p, fds, tf->ecx, (int32_t)tf->edx, &capture);
+    if (e >= 0 && bytes) { int c = copy_to_user(tf->ebx, fds, bytes); if (c) e = c; }
+    if (t) { t->cleanup = NULL; t->operation = NULL; }
+    user_free(&output);
+    return e;
 }
 static int address_output(struct user_operation *o, uint32_t address, uint32_t length, unsigned *capacity)
 {
@@ -138,17 +162,6 @@ static int dispatch(struct user_operation *o, struct trap_frame *tf)
         if (tf->ecx || tf->edx) return -EINVAL;
         struct ciuki_socket_io io; int e = copy_from_user(&io, tf->ebx, sizeof(io));
         return e ? e : io_call(o, &io, nr == CIUKI_SYS_SENDTO);
-    }
-    if (nr == CIUKI_SYS_POLL) {
-        if (tf->ecx > CIUKI_OPEN_MAX || (int32_t)tf->edx < -1) return -EINVAL;
-        unsigned bytes = tf->ecx * sizeof(struct ciuki_pollfd);
-        int e = bytes ? copy_from_user(o->buffer, tf->ebx, bytes) : 0;
-        if (!e) e = net_poll_capture(p, (void *)o->buffer, tf->ecx, &o->poll);
-        if (!e) e = pin(o, tf->ebx, bytes);
-        if (e) return e;
-        e = net_poll(p, (void *)o->buffer, tf->ecx, (int32_t)tf->edx, o->poll);
-        if (e >= 0 && bytes) { int c = copy_to_user(tf->ebx, o->buffer, bytes); if (c) return c; }
-        return e;
     }
     if (nr == CIUKI_SYS_RESOLVE4) {
         if (tf->ecx || tf->edx) return -EINVAL;
@@ -265,8 +278,9 @@ int32_t net_socket_call(struct trap_frame *tf)
     }
     struct process *p = proc_current(); if (!p) return -ENOSYS;
     if (!security_process_live(p)) return -EACCES;
+    if (tf->eax == CIUKI_SYS_POLL) return poll_call(p, tf);
     struct user_operation local = { .process = p };
-    bool data = tf->eax == CIUKI_SYS_SENDTO || tf->eax == CIUKI_SYS_RECVFROM || tf->eax == CIUKI_SYS_POLL || tf->eax==CIUKI_SYS_NET_INFO;
+    bool data = tf->eax == CIUKI_SYS_SENDTO || tf->eax == CIUKI_SYS_RECVFROM || tf->eax==CIUKI_SYS_NET_INFO;
     struct user_operation *o = data ? user_new(p) : &local;
     if (!o) return -ENOMEM;
     struct proc_thread *t = proc_thread_for(g_current);

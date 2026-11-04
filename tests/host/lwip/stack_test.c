@@ -24,6 +24,7 @@
 #include <string.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <setjmp.h>
 #define CHECK(e) do { if (!(e)) { fprintf(stderr,"FAIL line %u: %s\n",__LINE__,#e); abort(); } } while (0)
 struct task *g_current;
 struct desktop_ledger desktop_objects;
@@ -31,6 +32,8 @@ static struct process client;
 static struct proc_fd fds[CIUKI_OPEN_MAX];
 static _Thread_local struct proc_thread thread;
 static _Thread_local bool caught;
+static _Thread_local _Atomic bool *poll_interrupted;
+static _Thread_local void (*signal_hook)(void);
 static _Atomic unsigned live_pins;
 static struct file_description regular, directory;
 static struct desktop_description input_description, unsupported_description;
@@ -38,7 +41,11 @@ static struct desktop_description *channel_description;
 static _Atomic unsigned input_pending;
 struct proc_thread *proc_thread_for(const struct task *t) { (void)t; thread.process=&client; return &thread; }
 struct process *proc_current(void) { return &client; }
-bool proc_signal_caught(struct proc_thread *t) { return t->pending || (t==&thread && caught); }
+bool proc_signal_caught(struct proc_thread *t)
+{
+    if (signal_hook) signal_hook();
+    return t->pending || (t==&thread && (caught || (poll_interrupted && atomic_load(poll_interrupted))));
+}
 void proc_signal_pipe(struct proc_thread *t) { (void)t; }
 struct proc_object *file_fd_object(const struct process *p,int32_t fd) { return fd<0 || fd>=CIUKI_OPEN_MAX ? NULL : p->fds[fd].object; }
 int file_fd_slot(const struct process *p,unsigned start) { for (unsigned i=start;i<CIUKI_OPEN_MAX;i++) if (!p->fds[i].object) return (int)i; return -EMFILE; }
@@ -638,6 +645,7 @@ static void cycles(void)
 #include "netctl.inc"
 #include "f624.inc"
 #include "winsock_suite.inc"
+#include "poll_concurrency.inc"
 int main(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IOLBF,0);
@@ -645,6 +653,10 @@ int main(int argc,char **argv)
     security_fixture_identity(&client,1000,1,true,0);arch_tests();
     ciuki_lwip_seed(0x12345678);CHECK(!net_stack_init());
     CHECK(entropy_before_transport);
+    if(argc==2 && !strcmp(argv[1],"--q3logoff")) {
+        concurrent_poll_tests();refusal_tests();mixed_tests();lifecycle_tests();preparation_races();
+        CHECK(!live_pins);cu_host_shutdown();return 0;
+    }
     if(argc==2 && !strcmp(argv[1],"--f6-24")){
         CHECK(!net_stack_attach(0,client_mac,true));check_address(PP_HTONL(0xc0000264));
         f624_tcp_tests();CHECK(!live_pins);cu_host_shutdown();return 0;
@@ -659,6 +671,7 @@ int main(int argc,char **argv)
     if(argc>1) {
         CHECK(!net_stack_attach(0,client_mac,true));retry_acquisition();netctl_tests();cu_host_shutdown();return 0;
     }
+    concurrent_poll_tests();
     raw_tests();refusal_tests();limits_tests();mixed_tests();udp_tests();tcp_tests();lifecycle_tests();
     preparation_races();queue_races();connect_error_race();shutdown_close_tests();
     cycles();dns_dhcp_tests();f624_tcp_tests();dos_bridge_pool_test();ipx_socket_tests();CHECK(!live_pins);

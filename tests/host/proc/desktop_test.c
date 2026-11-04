@@ -78,7 +78,9 @@ static uint8_t frame_bytes[8192];
 static unsigned frame_length;
 static char frame_probe[24];
 #ifndef CIUKI_DESKTOP_REAL_INPUT
+#ifndef CIUKI_HOST_KLOG
 void klog(const char *fmt, ...) { (void)fmt; }
+#endif
 void klog_periodic(const char *fmt, ...) __attribute__((alias("klog")));
 #endif
 bool g_cpu_tsc;

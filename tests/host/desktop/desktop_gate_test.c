@@ -37,6 +37,8 @@
 #include <unistd.h>
 #define CU_PTR(p) ((uintptr_t)(p))
 static int output_fd=-1;
+static bool poll_resources,poll_invalid,expect_resource_sleep;
+static unsigned poll_resource_step,poll_resource_sleeps;
 static int ciuki_error(uint32_t r) { return r >= (uint32_t)-4095 ? -(int32_t)r : 0; }
 static uint32_t ciuki_raw_probe_report(uintptr_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t);
 static void *gate_mmap(void *,size_t,int,int,int,off_t);
@@ -395,6 +397,9 @@ int nanosleep(const struct timespec *t,struct timespec *rest)
      * or longjmp through a checkpoint owned by the main thread. */
     if (!pthread_equal(pthread_self(),gate_main_thread)) return (int)syscall(SYS_nanosleep,t,rest);
     (void)rest;assert(!t->tv_sec && t->tv_nsec>0 && t->tv_nsec<=10000000);
+    if (expect_resource_sleep) {
+        assert(t->tv_nsec==10000000);expect_resource_sleep=false;poll_resource_sleeps++;
+    }
     if (no_input && host_now>=3000000000ull && host_now<4000000000ull) {
         assert(t->tv_nsec==10000000); idle_turns++;
     }
@@ -412,9 +417,24 @@ int nanosleep(const struct timespec *t,struct timespec *rest)
  * input/channel receive. Probe-controller deadlines advance model time. */
 int poll(struct pollfd *fds,nfds_t n,int timeout)
 {
-    (void)fds;(void)n;assert(timeout>=0 && timeout<=10);
+    assert(timeout>=0 && timeout<=10);
+    assert(!expect_resource_sleep);
+    if (poll_invalid) { errno=EINVAL;return -1; }
+    if (poll_resources && poll_resource_step<4) {
+        const int errors[]={ENOMEM,EAGAIN,EINTR,ENOMEM};
+        errno=errors[poll_resource_step++];expect_resource_sleep=errno!=EINTR;
+        assert(n);fds[0].revents=POLLNVAL; /* failed outputs must be ignored */
+        return -1;
+    }
     if(timeout){struct timespec t={.tv_nsec=(long)timeout*1000000};nanosleep(&t,NULL);}
     return 0;
+}
+/* This display/IPC fixture has no working-directory backend. A future
+ * scenario requiring one must extend the kernel bridge explicitly. */
+ciuki_pid_t ciuki_spawn_cwd(const char *path,char *const argv[],char *const env[],const struct ciuki_spawn_fd *mapping,uint32_t count,uint32_t flags,const char *cwd)
+{
+    (void)path;(void)argv;(void)env;(void)mapping;(void)count;(void)flags;(void)cwd;
+    errno=ENOSYS;return -1;
 }
 static int run_desktop(int argc,char **argv)
 {
@@ -763,6 +783,8 @@ int main(int argc,char **argv)
     else if (argc==2 && !strcmp(argv[1],"--burst")) burst=true;
     else if (argc==2 && !strcmp(argv[1],"--flush-timeout")) flush_timeout=true;
     else if (argc==2 && !strcmp(argv[1],"--bad-command")) bad_command=true;
+    else if (argc==2 && !strcmp(argv[1],"--poll-resource")) poll_resources=true;
+    else if (argc==2 && !strcmp(argv[1],"--poll-invalid")) poll_invalid=true;
     else if (argc==2 && (!strcmp(argv[1],"--normal-spawn") || !strcmp(argv[1],"--capacity"))) normal_spawn=true;
     else assert(argc==1);
     desktop_spawn_host_init(!normal_spawn && !normal_first_frame);
@@ -792,7 +814,7 @@ int main(int argc,char **argv)
     char *args[]={"desktop","--test=crash-isolation","--gate",NULL};
     if (!setjmp(done)) {
         int result=run_desktop(3,args);
-        if (input_error || inherit_error || spawn_error || flush_timeout || bad_command) { assert(result==1); desktop_spawn_host_finish(); return result; }
+        if (input_error || inherit_error || spawn_error || flush_timeout || bad_command || poll_invalid) { assert(result==1); desktop_spawn_host_finish(); return result; }
         fprintf(stderr,"desktop_main returned %d errno=%d\n",result,errno);
         assert(0);
     }
@@ -809,6 +831,10 @@ int main(int argc,char **argv)
         return 0;
     }
     assert(faults==5 && reaped==5 && running==5 && pongs==500 && presents>0 && summary_count>=26);
+    if (poll_resources) {
+        assert(poll_resource_step==4 && poll_resource_sleeps==3 && !expect_resource_sleep);
+        puts("PASS q3logoff desktop: ENOMEM/EAGAIN/EINTR, bounded sleeps, invalid failed outputs ignored, input/IPC survive");
+    }
     desktop_spawn_host_finish();
     puts("desktop production gate: five fault kinds, spawn mappings/groups, controller pacing, flush barriers, input summaries PASS");
     return 0;

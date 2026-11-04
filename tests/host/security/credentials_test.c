@@ -2,7 +2,18 @@
  * All security decisions, copying, channels and lifecycle are production C.
  * SPDX-License-Identifier: GPL-2.0-only */
 #define CIUKI_DESKTOP_HOST_MAIN security_unused_desktop_main
+#define CIUKI_HOST_KLOG
 #include "../proc/desktop_test.c"
+#include <stdarg.h>
+static unsigned critical_role_records;
+static char critical_role_record[256];
+void klog(const char *format, ...)
+{
+    if (strncmp(format,"[security] critical-role ",25)) return;
+    va_list args;va_start(args,format);
+    vsnprintf(critical_role_record,sizeof(critical_role_record),format,args);
+    va_end(args);critical_role_records++;
+}
 #ifdef CIUKI_ACCOUNTS_LINK_ADAPTER
 #include "adapter.h"
 #include "accounts_link.h"
@@ -1148,6 +1159,30 @@ static void test_amendment_restart_matrix(struct proc_thread **current)
     puts("H01 restart matrix: LOGON/UI/ACCOUNT before readiness and before LEAVE, fresh control binding, no POLL unlock; failed-fence containment PASS");
 }
 
+static void test_critical_role_exit(struct proc_thread *logon)
+{
+    security_set_grant_ops(&fake_grants);expected_uid=1460;
+    struct ciuki_credential c=standard(expected_uid);struct ciuki_security_profile profile=profile_for(c.uid);
+    for (unsigned purpose=1;purpose<=2;purpose++) for (unsigned fault=0;fault<2;fault++) {
+        uint32_t id;CHECK(!security_session_create(&c,&profile,&id));
+        struct ciuki_security_launch desk,server;
+        CHECK(!launch_call(logon,id,2,&server) && !launch_call(logon,id,1,&desk));
+        struct process *victim=proc_find(purpose==1 ? desk.pid : server.pid);CHECK(victim);
+        int raw=fault ? EXIT_FAULT_BASE+14 : 1;
+        uint32_t signal=fault ? SIGSEGV : 0;
+        int status=fault ? SIGSEGV : 256;
+        unsigned baseline=critical_role_records;
+        proc_stop(victim,raw,signal);
+        CHECK(critical_role_records==baseline+1 && session_find(id)->state==CIUKI_SECURITY_SESSION_CLOSING);
+        char expected[256];
+        snprintf(expected,sizeof(expected),"[security] critical-role role=%s pid=%u session=%u status=%d raw=%d signal=%u action=close-session",
+                 purpose==1 ? "desktop" : "w32srv",victim->pid,id,status,raw,signal);
+        CHECK(!strcmp(critical_role_record,expected));
+        proc_stop(victim,99,0);CHECK(critical_role_records==baseline+1 && victim->status==status);
+        retire(id);CHECK(critical_role_records==baseline+1);
+    }
+    puts("PASS q3logoff security: desktop/w32srv exit and signal status recorded once before paired session drain");
+}
 int main(void)
 {
     setvbuf(stdout,0,_IONBF,0);
@@ -1171,6 +1206,7 @@ int main(void)
     test_security_boot_service(system);
     test_amendment_environment(system); test_amendment_launch(system); test_amendment_service(system);
     test_amendment_restart_matrix(&system); system_process=system->process;
+    test_critical_role_exit(system);
     stop_collect(system_process);
     CHECK(!pages_used && !g_user_mappings && heap_blocks==1 && owner_calls);
     CHECK(!desktop_objects.channels && !desktop_objects.descriptions && !desktop_objects.messages);

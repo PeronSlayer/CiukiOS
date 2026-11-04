@@ -598,6 +598,9 @@ static void security_role_stopping(struct process *p)
     if (role==6 || role==7) {
         struct security_session *s=p->subject->session;
         if (s && s->state==CIUKI_SECURITY_SESSION_ACTIVE) {
+            if (klog) klog("[security] critical-role role=%s pid=%u session=%u status=%d raw=%d signal=%u action=close-session",
+                          role==CIUKI_SECURITY_ROLE_DESKTOP ? "desktop" : "w32srv",p->pid,s->credential.session_id,
+                          p->status,p->raw_exit,(uint32_t)p->status&0x7f);
             s->state=CIUKI_SECURITY_SESSION_CLOSING;
             session_conceal(s);
             for (unsigned i=0;i<2;i++) if (s->launches[i].pid==p->pid) {

@@ -3702,6 +3702,7 @@ int main(int argc, char **argv)
     if (devices.boot_flags & ((1u<<0)|(1u<<6))) d->startup.skip=1; /* safe/test boot */
 #endif
     uint64_t shift_base=0, shift_release=0, mixer_poll_next=0;
+    unsigned poll_resource_failures=0;
     for (;;) {
         uint64_t now = monotonic();
         d->now_ns=now;
@@ -4083,7 +4084,25 @@ int main(int argc, char **argv)
         watch=gate ? -1 : desk_w32_listen_fd();
         if (watch>=0) fds[nfds++]=(struct pollfd){watch,POLLIN,0};
         int ready=poll(fds,nfds,du_wait_ms(sleep_now,wait==UINT64_MAX ? UINT64_MAX : sleep_now+wait));
-        if (ready<0 && errno!=EINTR) { int saved=errno; fprintf(stderr,"desktop: exit: poll errno=%d nfds=%u\n",saved,nfds); return 1; }
+        if (ready<0) {
+            int saved=errno;
+            if (saved==EINTR) continue;
+            if (saved==ENOMEM || saved==EAGAIN) {
+                /* Temporary kernel resource pressure must not kill the
+                 * session's desktop. Sleep without poll, then service input
+                 * and completed work again; failed revents are not valid. */
+                if (!poll_resource_failures) fprintf(stderr,"[desktop] poll-resource errno=%d nfds=%u retry_ms=10\n",saved,nfds);
+                if (poll_resource_failures<UINT32_MAX) poll_resource_failures++;
+                const struct timespec pause={.tv_nsec=10000000};
+                (void)nanosleep(&pause,NULL);
+                continue;
+            }
+            fprintf(stderr,"desktop: exit: poll errno=%d nfds=%u\n",saved,nfds); return 1;
+        }
+        if (poll_resource_failures) {
+            fprintf(stderr,"[desktop] poll-recovered failures=%u nfds=%u\n",poll_resource_failures,nfds);
+            poll_resource_failures=0;
+        }
         if (ready>=0) watch_result(d,mixer_at>=0 ? fds[mixer_at].revents : -1,media_at>=0 ? fds[media_at].revents : -1);
         /* A client whose channel is no longer open is dropped (q3crash
          * 2026-10-25: the kernel closed the desktop's end when the Win32

@@ -14,6 +14,7 @@
 #include <ciuki/kernel.h>
 #include <ciuki/security_device.h>
 #include <ciuki/ipx.h>
+#include "poll.h"
 
 #define REQUESTS 8u
 struct socket_object {
@@ -1082,15 +1083,6 @@ static int readiness(struct process *p, int fd, struct proc_object *o)
     }
     return POLLNVAL;
 }
-struct poll_operation {
-    struct proc_object *objects[CIUKI_OPEN_MAX];
-    unsigned generations[CIUKI_OPEN_MAX], count;
-    bool used;
-    struct proc_thread *thread;
-    void (*outer_cleanup)(void *);
-    void *outer_operation;
-};
-static struct poll_operation polls[16];
 static void poll_free(void *arg)
 {
     struct poll_operation *op = arg;
@@ -1099,7 +1091,7 @@ static void poll_free(void *arg)
             sys_prot_t f = sys_arch_protect(); ((struct socket_object *)op->objects[i])->watchers--; sys_arch_unprotect(f);
         } else op->objects[i]->release(op->objects[i]);
     }
-    op->used = false; cu_changed();
+    op->count = 0; cu_changed();
 }
 void net_poll_drop(void *arg) { poll_free(arg); }
 static void poll_abandon(void *arg)
@@ -1107,16 +1099,16 @@ static void poll_abandon(void *arg)
     struct poll_operation *op = arg; void (*outer)(void *) = op->outer_cleanup; void *value = op->outer_operation;
     poll_free(op); if (outer) outer(value);
 }
-int net_poll_capture(struct process *p, const struct ciuki_pollfd *fds, unsigned count, void **capture)
+int net_poll_capture(struct process *p, const struct ciuki_pollfd *fds, unsigned count, struct poll_operation *op)
 {
     if (count > CIUKI_OPEN_MAX) return -EINVAL;
     for (unsigned i = 0; i < count; i++)
         if ((unsigned)(uint16_t)fds[i].events & ~(POLLIN | POLLOUT | POLLERR | POLLHUP | POLLNVAL)) return -EINVAL;
-    struct poll_operation *op = NULL; sys_prot_t f = sys_arch_protect();
-    for (unsigned i = 0; i < 16; i++) if (!polls[i].used) { op = &polls[i]; memset(op, 0, sizeof(*op)); op->used = true; break; }
-    sys_arch_unprotect(f); if (!op) return -ENOMEM;
+    /* Every caller already owns a kernel stack. A blocked shell wait must
+     * not consume a scarce shared socket buffer or global capture slot. */
+    memset(op, 0, sizeof(*op));
     op->count = count;
-    f = sys_arch_protect();
+    sys_prot_t f = sys_arch_protect();
     for (unsigned i = 0; i < count; i++) {
         struct proc_object *o = file_fd_object(p, fds[i].fd); op->objects[i] = o;
         if (o) {
@@ -1126,13 +1118,14 @@ int net_poll_capture(struct process *p, const struct ciuki_pollfd *fds, unsigned
         }
     }
     sys_arch_unprotect(f);
-    *capture = op; return 0;
+    return 0;
 }
-int net_poll(struct process *p, struct ciuki_pollfd *fds, unsigned count, int timeout, void *capture)
+int net_poll(struct process *p, struct ciuki_pollfd *fds, unsigned count, int timeout, struct poll_operation *capture)
 {
     if (count > CIUKI_OPEN_MAX || timeout < -1) return -EINVAL;
     bool owned = !capture;
-    if (owned) { int e = net_poll_capture(p, fds, count, &capture); if (e) return e; }
+    struct poll_operation local;
+    if (owned) { capture = &local; int e = net_poll_capture(p, fds, count, capture); if (e) return e; }
     struct poll_operation *op = capture;
     if (owned) {
         op->thread = proc_thread_for(g_current);
@@ -1396,7 +1389,7 @@ int net_resolve_query(struct process *p,struct ciuki_resolve_query *q,const char
     }
     sys_arch_unprotect(f);return 0;
 }
-unsigned cu_socket_bytes(void) { return sizeof(sockets) + sizeof(polls) + sizeof(lookups); }
+unsigned cu_socket_bytes(void) { return sizeof(sockets) + sizeof(lookups); }
 unsigned cu_socket_object_bytes(void) { return sizeof(struct socket_object); }
 unsigned cu_request_bytes(void) { return sizeof(struct request); }
 #ifdef LWIP_HOST
