@@ -98,6 +98,8 @@ struct gl_context {
   M4 *texture_base[2], *texture_ptr[2];
   int primitive, locked_first, locked_count;
   unsigned frames, leased_window;
+  unsigned logged_present_path;
+  uint64_t logged_presents;
   unsigned gamma_registered, gamma_valid, gamma_serial, gamma_token, gamma_generation;
   HBITMAP back;
   /* f7-14 completion accounting shared by SwapBuffers and the native frame
@@ -115,6 +117,7 @@ void gl_census_frame(struct gl_context *);
 void gl_census_other(struct gl_context *);
 void gl_census_close(struct gl_context *);
 void gl_census_exit(struct gl_context *);
+void gl_debug_write(const char *, unsigned);
 void gl_prepare_present(struct gl_context *, HDC);
 int gl_refresh_target(struct gl_context *, HDC);
 void gl_select_buffer(struct gl_context *);

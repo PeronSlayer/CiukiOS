@@ -474,42 +474,8 @@ static int footprint_ge(uint64_t n, uint64_t d, unsigned rho,
   return (rho >> octave) >= threshold ||
          (d <= UINT64_MAX / threshold && (n >> octave) >= d * threshold);
 }
-static int mip_lod(const struct sw_texture *t, const struct gradient g[2],
-                   const int uv[2], int q) {
-  SW_COUNT(SW_LOD, 1);
-  if (!q)
-    return 11 * 256;
-  unsigned rho = 0;
-  uint64_t largest = 0;
-  uint64_t den = (uint64_t)((int64_t)q * q);
-  for (int axis = 0; axis < 2; axis++)
-    for (int k = 0; k < (t->target == GL_TEXTURE_1D ? 1 : 2); k++) {
-      int64_t du = g[axis].u[k], dq = g[axis].q;
-      unsigned shift = 12, size = k ? t->image[0].h : t->image[0].w;
-      /* Sliver triangles may have enormous per-pixel gradients. Scale both
-       * gradients together before the determinant, restore scale in ratio. */
-      while (du > (1LL << 30) || du < -(1LL << 30) || dq > (1LL << 30) ||
-             dq < -(1LL << 30)) {
-        du /= 2;
-        dq /= 2;
-        shift++;
-      }
-      if (size > 1)
-        shift += 31u - (unsigned)__builtin_clz(size);
-      int64_t det = du * q - (int64_t)uv[k] * dq;
-      uint64_t n = det < 0 ? (uint64_t)-det : (uint64_t)det;
-      /* All four derivatives share Q^2. Max and floor-division commute,
-       * so ordinary footprints need one division rather than four. */
-      if (shift < 64 && n <= (UINT64_MAX >> shift)) {
-        n <<= shift;
-        if (n > largest)
-          largest = n;
-      } else {
-        unsigned r = ratio(n, den, shift);
-        if (r > rho)
-          rho = r;
-      }
-    }
+static int footprint_lod(const struct sw_texture *t, uint64_t largest,
+                          uint64_t den, unsigned rho) {
   /* Nonmip and nearest-mip filters need only threshold decisions. Preserve
    * exactly the old floor, half-octave threshold (363) and saturation. The
    * fractional trilinear path below still computes the original quotient. */
@@ -556,6 +522,92 @@ static int mip_lod(const struct sw_texture *t, const struct gradient g[2],
     }
   }
   return lod;
+}
+static int mip_lod(const struct sw_texture *t, const struct gradient g[2],
+                   const int uv[2], int q) {
+  SW_COUNT(SW_LOD, 1);
+  if (!q)
+    return 11 * 256;
+  unsigned rho = 0;
+  uint64_t largest = 0;
+  uint64_t den = (uint64_t)((int64_t)q * q);
+  for (int axis = 0; axis < 2; axis++)
+    for (int k = 0; k < (t->target == GL_TEXTURE_1D ? 1 : 2); k++) {
+      int64_t du = g[axis].u[k], dq = g[axis].q;
+      unsigned shift = 12, size = k ? t->image[0].h : t->image[0].w;
+      /* Sliver triangles may have enormous per-pixel gradients. Scale both
+       * gradients together before the determinant, restore scale in ratio. */
+      while (du > (1LL << 30) || du < -(1LL << 30) || dq > (1LL << 30) ||
+             dq < -(1LL << 30)) {
+        du /= 2;
+        dq /= 2;
+        shift++;
+      }
+      if (size > 1)
+        shift += 31u - (unsigned)__builtin_clz(size);
+      int64_t det = du * q - (int64_t)uv[k] * dq;
+      uint64_t n = det < 0 ? (uint64_t)-det : (uint64_t)det;
+      if (shift < 64 && n <= (UINT64_MAX >> shift)) {
+        n <<= shift;
+        if (n > largest)
+          largest = n;
+      } else {
+        unsigned r = ratio(n, den, shift);
+        if (r > rho)
+          rho = r;
+      }
+    }
+  return footprint_lod(t, largest, den, rho);
+}
+/* Nearest-mip encodings that select the same level/filter are equivalent.
+ * Keep fractional LOD untouched for trilinear filters. */
+static int sample_lod(const struct sw_texture *t, int lod) {
+  if (t->min != GL_NEAREST_MIPMAP_NEAREST && t->min != GL_LINEAR_MIPMAP_NEAREST)
+    return lod;
+  int crossover = t->mag == GL_LINEAR && t->min == GL_NEAREST_MIPMAP_NEAREST ? 128 : 0;
+  if (lod <= crossover) return 0;
+  unsigned size = t->image[0].w > t->image[0].h ? t->image[0].w : t->image[0].h;
+  int last = size ? clamp(31 - (int)__builtin_clz(size), 0, SW_LEVELS - 1) : 0;
+  int level = clamp((lod + 128) >> 8, 0, last);
+  if (!level && (t->min == GL_LINEAR_MIPMAP_NEAREST ? GL_LINEAR : GL_NEAREST) == t->mag)
+    return 0;
+  return level ? level * 256 : crossover + 1;
+}
+/* Certify one exact sample decision for a span with constant Q.
+ * Each truncated UV plane is monotone along the row. With constant Q,
+ * du*Q-UV*dq therefore has its exact extrema at the span's endpoints.
+ * Bound |det|/Q^2 for all four derivatives and
+ * reuse a decision only when both ends have the same quantized LOD.
+ * Zero Q, scaled sliver gradients and overflowing shifts simply retain
+ * per-fragment evaluation. No reciprocal or perspective approximation. */
+static int span_lod(const struct sw_texture *t, const struct gradient g[2],
+                     const int start[2], const int end[2], int q) {
+  SW_COUNT(SW_LOD_BOUND, 1);
+  if (!q) return -1;
+  uint64_t lower = 0, upper = 0;
+  for (int axis = 0; axis < 2; axis++)
+    for (int k = 0; k < (t->target == GL_TEXTURE_1D ? 1 : 2); k++) {
+      int64_t du = g[axis].u[k], dq = g[axis].q;
+      if (du > (1LL << 30) || du < -(1LL << 30) ||
+          dq > (1LL << 30) || dq < -(1LL << 30)) return -1;
+      int64_t lo = du * q - (int64_t)start[k] * dq;
+      int64_t hi = du * q - (int64_t)end[k] * dq;
+      if (hi < lo) { int64_t tmp = lo; lo = hi; hi = tmp; }
+      uint64_t low = lo > 0 ? (uint64_t)lo : hi < 0 ? (uint64_t)-hi : 0;
+      uint64_t high = (uint64_t)(lo < 0 ? -lo : lo);
+      uint64_t endpoint = (uint64_t)(hi < 0 ? -hi : hi);
+      if (endpoint > high) high = endpoint;
+      unsigned size = k ? t->image[0].h : t->image[0].w;
+      unsigned shift = 12 + (size > 1 ? 31u - (unsigned)__builtin_clz(size) : 0);
+      if (high > (UINT64_MAX >> shift)) return -1;
+      low <<= shift; high <<= shift;
+      if (low > lower) lower = low;
+      if (high > upper) upper = high;
+    }
+  uint64_t den = (uint64_t)((int64_t)q * q);
+  int low = sample_lod(t, footprint_lod(t, lower, den, 0));
+  int high = sample_lod(t, footprint_lod(t, upper, den, 0));
+  return low == high ? low : -1;
 }
 /* Exact rational planes. Each span starts with one quotient/remainder per
  * varying attribute, then advances with additions. Floor-normalized residues
@@ -773,6 +825,8 @@ void sw_triangle(struct sw_state *s, const struct sw_vertex *a,
       SW_COUNT(SW_ATTRIBUTE_SETUP, varying_count);
       for (int j = 0; j < varying_count; j++)
         plane_start(&planes[varying[j]], first, area);
+      int row_lod[2] = {fixed_lod[0], fixed_lod[1]};
+      int row_checked[2] = {0, 0};
       for (int x = x0 + first; x <= x0 + last; x++) {
         SW_COUNT(SW_COVERED, 1);
         int z = plane_value(&planes[0]);
@@ -793,6 +847,21 @@ void sw_triangle(struct sw_state *s, const struct sw_vertex *a,
             const struct sw_texture *tex = s->unit[t].texture;
             int q = plane_value(&planes[8 + t * 3]), uv[2], projected[2],
                 pixel[4];
+            /* Delay the certificate until a fragment survives early depth.
+             * Occluded rows do no extra texture/LOD work. The current planes
+             * and last covered pixel bound every remaining shaded fragment. */
+            if (row_lod[t] < 0 && !row_checked[t]) {
+              row_checked[t] = 1;
+              if (x0 + last - x >= 7 && !planes[8 + t * 3].dx) {
+                int start[2], end[2];
+                for (int k = 0; k < 2; k++) {
+                  const struct plane *p = &planes[6 + t * 3 + k];
+                  start[k] = plane_value(p);
+                  end[k] = p->dx ? (int)((p->row + p->dx * last) / area) : start[k];
+                }
+                row_lod[t] = span_lod(tex, gradients[t], start, end, q);
+              }
+            }
             unsigned den = q < 0 ? (unsigned)-q : (unsigned)q;
             if (den >= 4096 && den != 1048576 &&
                 den != reciprocal_q[t]) {
@@ -809,7 +878,7 @@ void sw_triangle(struct sw_state *s, const struct sw_vertex *a,
               projected[k] = coordinate(project(uv[k], q, reciprocal[t]),
                                         k ? tex->wrap_t : tex->wrap_s);
             }
-            int lod = fixed_lod[t] >= 0 ? fixed_lod[t]
+            int lod = row_lod[t] >= 0 ? row_lod[t]
                                         : mip_lod(tex, gradients[t], uv, q);
             sample(tex, projected[0], projected[1], lod, pixel);
             if (sw_base_format(tex->image[0].internal) == GL_ALPHA)

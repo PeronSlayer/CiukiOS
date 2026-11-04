@@ -745,6 +745,10 @@ static int state(struct savage3d_device *d,const struct render3d_request *q,stru
         0x800u|(q->state.alpha_ref<<24),(1u<<26)|(r[0]->width-1)|((r[0]->height-1)<<12)|
         (q->state.alpha_test ? 0x80000000u|((uint32_t)alpha_func[q->state.alpha_func]<<28) : 0),0x1818u,0x4f000000u};
     for (unsigned i=0;i<17;i++) { int e=setreg(d,selectors[i],values[i]); if (e) return e; }
+    if (tracing(d)) {
+        memcpy(d->evidence.minimum_state,values,sizeof(values));
+        d->evidence.minimum_state_valid=true;
+    }
     return 0;
 }
 /* Physical layout and canonical shadow conversion shared by the ordinary
@@ -840,6 +844,10 @@ static int execute(void *device,const struct render3d_request *q,struct render3d
         for (unsigned first=0;!e && first<q->count;first+=3) {
             unsigned count=0;
             e=draw_packet(q,r[1] && r[1]->kind==R3D_D24S8 ? 16777215u : 65535u,first,d->commands+total,&count); total+=count;
+        }
+        if (!e && tracing(d) && total==22) {
+            memcpy(d->evidence.minimum_draw,d->commands,22*4);
+            d->evidence.minimum_draw_valid=true;
         }
         before=d->engine->status; started=now_us(d);
         if (!e && q->count<=3) e=packet(d,d->commands,total);
@@ -1199,6 +1207,13 @@ int savage3d_probe(struct savage3d_device *d)
         uint32_t color=((uint32_t *)r[0]->shadow)[16*64+16]&0xffffffu;
         uint32_t copy=((uint32_t *)r[3]->shadow)[16*64+16]&0xffffffu;
         uint32_t depth=((uint16_t *)r[1]->shadow)[16*64+16];
+        struct savage3d_evidence *v=&d->evidence;
+        v->minimum_read=true; v->minimum_color=color; v->minimum_copy=copy; v->minimum_depth=depth;
+        v->minimum_second=((uint32_t *)r[0]->shadow)[12*64+48]&0xffffffu;
+        v->minimum_outside=((uint32_t *)r[0]->shadow)[63*64+63]&0xffffffu;
+        v->minimum_depth_outside=((uint16_t *)r[1]->shadow)[63*64+63];
+        for (unsigned i=0;i<4;i++) v->minimum_base[i]=base(r[i]);
+        v->minimum_texel=((uint32_t *)r[2]->shadow)[0];
         d->expected=0x4080c0u; d->actual=color;
         if (color!=d->expected || copy!=d->expected || depth<16383 || depth>16385 ||
             (((uint32_t *)r[0]->shadow)[12*64+48]&0xffffffu)!=0xc04080u ||
@@ -1206,6 +1221,36 @@ int savage3d_probe(struct savage3d_device *d)
             ((uint16_t *)r[1]->shadow)[63*64+63]!=65535) e=-EIO;
         if (copy!=0x4080c0u) d->actual=copy;
         if (depth<16383 || depth>16385) { d->expected=16384; d->actual=depth; }
+        if (e) {
+            /* A clean pixel failure has already restored the shared engine.
+             * Diagnose texture/Z independently within the same 64x64 owned
+             * targets and unchanged worker budget. The original mismatch
+             * stays a refusal even if either diagnostic triangle succeeds. */
+            uint32_t expected=d->expected,actual=d->actual;
+            struct render3d_resource *diagnostic[R3D_REFS];
+            memcpy(diagnostic,r,sizeof(diagnostic)); diagnostic[2]=0;
+            d->diagnosing=true;
+            for (unsigned i=0;i<2;i++) {
+                q->flags=R3D_CLEAR_COLOR|R3D_CLEAR_DEPTH|R3D_COPY|
+                    (i ? R3D_DEPTH_TEST|R3D_DEPTH_WRITE : 0);
+                for (unsigned j=0;j<3;j++) q->vertices[j].color=0xff4080c0u;
+                int error=probe_draw(d,q,diagnostic);
+                v->diagnostic[i].error=error; v->diagnostic_count=i+1;
+                if (error) {
+                    /* Expiry after restored CPU work adds no admission
+                     * evidence. Keep the original mismatch; an uncontained
+                     * hardware failure still takes the ordinary fault path. */
+                    if (error!=-ETIMEDOUT || !contained(d)) e=error;
+                    break;
+                }
+                v->diagnostic[i].color=((uint32_t *)r[0]->shadow)[16*64+16]&0xffffffu;
+                v->diagnostic[i].copy=((uint32_t *)r[3]->shadow)[16*64+16]&0xffffffu;
+                v->diagnostic[i].depth=((uint16_t *)r[1]->shadow)[16*64+16];
+            }
+            d->diagnosing=false;
+            d->expected=expected; d->actual=actual;
+            if (e==-EIO && !d->dirty && !d->lost) d->failed_phase=7;
+        }
     }
     /* A farther triangle must fail LESS without altering the previous pixel. */
     if (!e) {

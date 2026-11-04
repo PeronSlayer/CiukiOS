@@ -302,6 +302,9 @@ static uint64_t now(void) {
 }
 int main(int argc, char **argv) {
   setvbuf(stdout,0,_IONBF,0); /* Keep evidence even if a sanitizer exit scan fails. */
+  if (argc>1 && !strcmp(argv[1],"--perfgl")) {
+    extern void gl_perfgl_tests(void); gl_perfgl_tests(); test_reset(); return 0;
+  }
   if (argc>1 && !strcmp(argv[1],"--census-exit")) {
     extern void gl_census_exit_tests(void); gl_census_exit_tests(); test_reset(); return 0;
   }
