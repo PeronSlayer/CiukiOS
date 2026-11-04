@@ -1197,7 +1197,19 @@ static int favorites_read(struct files_app *a)
     int r=a->model.fs.list(a->model.fs.ctx,root,FM_LIST_NAMES_ONLY,favorites_emit,a);
     return r==-ENOENT?0:r;
 }
-static int favorites_work(struct files_scan *s)
+/* Its launch record and path stay out of the worker's frame (4 KiB limit). */
+static __attribute__((noinline)) int favorite_add(struct files_app *a,const char *root)
+{
+    struct desk_launch_record record={.show=1}; char path[FM_PATH];
+    if (!a->model.path[0] || a->model.searching || fm_is_recycle(a->model.path)) return -EINVAL;
+    if (strlen(a->model.path)>=sizeof(record.target)) return -ENAMETOOLONG;
+    strcpy(record.target,a->model.path); snprintf(record.label,sizeof(record.label),"%.63s",fm_basename(a->model.path));
+    if (!record.label[0]) strcpy(record.label,"C drive");
+    struct fm_model *m=calloc(1,sizeof(*m)); if (!m) return -ENOMEM;
+    fm_init(m,&a->model.fs); strcpy(m->path,root);
+    int r=fm_shortcut(m,&record,path); fm_destroy(m); free(m); return r;
+}
+static __attribute__((noinline)) int favorites_work(struct files_scan *s)
 {
     struct files_app *a=&s->state; char root[FM_PATH]; sh_favorites_path(root,sizeof(root));
     if (s->kind==SCAN_FAVORITE_OPEN) {
@@ -1211,16 +1223,7 @@ static int favorites_work(struct files_scan *s)
             if (r && r!=-EEXIST) return r;
             if (!c) break;
         }
-        if (s->delta==1) {
-            struct desk_launch_record record={.show=1}; char path[FM_PATH];
-            if (!a->model.path[0] || a->model.searching || fm_is_recycle(a->model.path)) return -EINVAL;
-            if (strlen(a->model.path)>=sizeof(record.target)) return -ENAMETOOLONG;
-            strcpy(record.target,a->model.path); snprintf(record.label,sizeof(record.label),"%.63s",fm_basename(a->model.path));
-            if (!record.label[0]) strcpy(record.label,"C drive");
-            struct fm_model *m=calloc(1,sizeof(*m)); if (!m) return -ENOMEM;
-            fm_init(m,&a->model.fs); strcpy(m->path,root);
-            int r=fm_shortcut(m,&record,path); fm_destroy(m); free(m); if (r) return r;
-        }
+        if (s->delta==1) { int r=favorite_add(a,root); if (r) return r; }
     }
     return favorites_read(a);
 }

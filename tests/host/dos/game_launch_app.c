@@ -95,6 +95,9 @@ int dos_clip_marking(void) { return 0; }
 int dos_clip_pasting(void) { return 0; }
 int dos_clip_dirty(void) { return 0; }
 void dos_clip_destroy(void) {}
+void dos_clip_policy(int fast) { (void)fast; }
+void dos_clip_focus(int focused) { (void)focused; }
+int dos_clip_error(void) { return 0; }
 void dos_clip_settings(const char *typed) { (void)typed; }
 int dos_clip_service(void) { assert(0); return 0; }
 /* fx-pif: the profile's QuickEdit/Exclusive mode and the TrueType font of

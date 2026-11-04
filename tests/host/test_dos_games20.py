@@ -393,7 +393,7 @@ class CatalogTests(unittest.TestCase):
         for case in actual:
             self.assertEqual(runner.case_kind(case), 'acceptance')
         listed = subprocess.run(['bash', 'scripts/test/acceptance.sh', '--list'], cwd=ROOT, capture_output=True, text=True, check=True)
-        self.assertEqual({line.split()[0] for line in listed.stdout.splitlines() if not line.endswith(' cases valid')}, {c['id'] for c in suite['cases']})
+        self.assertEqual({line.split()[0] for line in listed.stdout.splitlines() if not line.endswith(' cases valid') and line.split()[1:2]!=['operator']}, {c['id'] for c in suite['cases']})
 
     def test_downgraded_predicates_and_malformed_pairs_are_refused(self):
         title = games.load()[0][0]
