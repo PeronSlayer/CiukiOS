@@ -155,6 +155,12 @@ int gdi_fill(struct dc *, RECT, HBRUSH, int);
 int gdi_brush_pixel(struct dc *, HBRUSH, int, int, DWORD *);
 BOOL gdi_blt(struct dc *, int, int, int, int, const struct w32_dib *, int, int,
              int, int, DWORD, int64_t);
+/* Private source coverage: set bits mark pixels written by RLE runs. */
+BOOL gdi_dib_blt_covered(struct w32_dib *, int, int, int, int,
+    const struct w32_dib *, int, int, int, int, unsigned, unsigned,
+    const struct w32_dib *, POINT, DWORD, int64_t,
+    int (*)(void *, int, int), void *, const struct w32_dib *);
+int gdi_source(HDC, const BITMAPINFO *, unsigned, const void *, struct w32_dib *, void **);
 int gdi_info(HDC, const BITMAPINFO *, unsigned, void *, struct w32_dib *);
 void gdi_system_palette(DWORD *);
 void gdi_palette_targets(void);

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Desktop-owned clipboard. See docs/design/system-clipboard.md. */
 #include "clipstore.h"
+#include "dibparse.h"
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -247,52 +248,25 @@ int clip_dib_encode(const uint32_t *pixels, unsigned stride, unsigned w, unsigne
     for (unsigned y=0;y<h;y++) for (unsigned x=0;x<w;x++) { unsigned c=pixels[(h-1-y)*stride+x], k=40+y*pitch+3*x; b[k]=c; b[k+1]=c>>8; b[k+2]=c>>16; }
     *out=b; *bytes=n; return 0;
 }
-static unsigned component(unsigned value, unsigned mask)
-{
-    if (!mask) return 0;
-    while (!(mask&1)) { value>>=1; mask>>=1; }
-    return (unsigned)(((uint64_t)(value&mask)*255)/mask);
-}
 int clip_dib_decode(const void *data, uint32_t n, uint32_t **out, unsigned *width, unsigned *height)
 {
-    const unsigned char *b=data;
-    if (!b || n<40 || desk_get32(b)<40 || desk_get32(b)>n || b[12]!=1 || b[13]) return -EINVAL;
-    int32_t wi=desk_get32(b+4), hi=desk_get32(b+8);
-    unsigned bits=b[14]|((unsigned)b[15]<<8), compression=desk_get32(b+16), header=desk_get32(b);
-    if (wi<=0 || wi>2048 || !hi || hi< -2048 || hi>2048 ||
-        (bits!=1 && bits!=4 && bits!=8 && bits!=16 && bits!=24 && bits!=32) ||
-        (compression!=0 && compression!=3) || (compression==3 && bits!=16 && bits!=32)) return -EINVAL;
-    unsigned masks[3]={bits==16 ? 0x7c00 : 0xff0000,bits==16 ? 0x3e0 : 0xff00,bits==16 ? 31 : 255};
-    unsigned offset=header;
-    if (compression==3) {
-        if (header==40) { if (n<52) return -EINVAL; offset+=12; }
-        else if (header<52) return -EINVAL;
-        for (unsigned i=0;i<3;i++) {
-            masks[i]=desk_get32(b+40+4*i);
-            if (!masks[i] || (bits==16 && masks[i]>65535)) return -EINVAL;
-            unsigned mask=masks[i]; while (!(mask&1)) mask>>=1;
-            if (mask&(mask+1)) return -EINVAL;
-        }
-        if ((masks[0]&masks[1]) || (masks[0]&masks[2]) || (masks[1]&masks[2])) return -EINVAL;
+    struct dib_layout d;
+    const uint8_t *b = data;
+    if (!out || !width || !height || !dib_layout_read(data,n,0,&d) ||
+        d.width>2048 || d.height>2048 || !dib_pixels_valid(&d,b+d.offset,n-d.offset)) return -EINVAL;
+    uint8_t *unpacked = NULL;
+    const uint8_t *bits = b+d.offset;
+    if (d.compression==1 || d.compression==2) {
+        unpacked=malloc(d.size); if (!unpacked) return -ENOMEM;
+        if (!dib_rle(&d,bits,n-d.offset,unpacked)) { free(unpacked); return -EINVAL; }
+        bits=unpacked;
     }
-    unsigned colors=desk_get32(b+32), table=offset;
-    if (bits<=8) { if (!colors) colors=1u<<bits; if (colors>(1u<<bits) || colors>(n-offset)/4) return -EINVAL; offset+=colors*4; }
-    else if (colors) { if (colors>(n-offset)/4) return -EINVAL; offset+=colors*4; }
-    unsigned w=wi,h=hi<0 ? -hi : hi,pitch=((w*bits+31)/32)*4;
-    if (offset>n || pitch*h>n-offset) return -EINVAL;
-    uint32_t *p=malloc(w*h*4); if (!p) return -ENOMEM;
-    for (unsigned y=0;y<h;y++) for (unsigned x=0;x<w;x++) {
-        unsigned row=offset+(hi<0 ? y : h-y-1)*pitch,c;
-        if (bits<=8) {
-            unsigned v=bits==8 ? b[row+x] : bits==4 ? (b[row+x/2]>>(x%2 ? 0 : 4))&15 : (b[row+x/8]>>(7-x%8))&1;
-            if (v>=colors) { free(p); return -EINVAL; }
-            unsigned k=table+4*v; c=b[k]|((unsigned)b[k+1]<<8)|((unsigned)b[k+2]<<16);
-        } else if (bits==24) { unsigned k=row+3*x; c=b[k]|((unsigned)b[k+1]<<8)|((unsigned)b[k+2]<<16); }
-        else {
-            unsigned k=row+x*(bits/8), v=bits==16 ? b[k]|((unsigned)b[k+1]<<8) : desk_get32(b+k);
-            c=(component(v,masks[0])<<16)|(component(v,masks[1])<<8)|component(v,masks[2]);
-        }
-        p[y*w+x]=c;
+    uint32_t *pixels=malloc(d.width*d.height*4);
+    if (!pixels) { free(unpacked); return -ENOMEM; }
+    for (unsigned y=0;y<d.height;y++) for (unsigned x=0;x<d.width;x++) {
+        const uint8_t *row=bits+(d.top_down ? y : d.height-1-y)*d.pitch;
+        pixels[y*d.width+x]=dib_rgb(b,&d,row,x);
     }
-    *out=p; *width=w; *height=h; return 0;
+    free(unpacked);
+    *out=pixels; *width=d.width; *height=d.height; return 0;
 }

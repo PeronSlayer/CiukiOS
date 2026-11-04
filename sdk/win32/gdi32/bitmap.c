@@ -1,70 +1,69 @@
 /* DIB/DDB object and transfer facades. SPDX-License-Identifier:
  * LGPL-2.1-or-later */
 #include "internal.h"
-int gdi_info(HDC h, const BITMAPINFO *info, unsigned usage, void *bits,
-             struct w32_dib *d) {
-  if (!info || usage > 1)
-    return 0;
-  const BITMAPINFOHEADER *b = &info->bmiHeader;
-  if (b->biSize < 40 || b->biSize > 124 || b->biWidth <= 0 ||
-      b->biWidth > 8192 || !b->biHeight || b->biHeight < -8192 ||
-      b->biHeight > 8192 || b->biPlanes != 1 ||
-      (b->biCompression != BI_RGB && b->biCompression != BI_BITFIELDS) ||
-      (b->biCompression == BI_BITFIELDS && b->biBitCount != 16 &&
-       b->biBitCount != 32))
-    return 0;
-  if (b->biBitCount != 1 && b->biBitCount != 4 && b->biBitCount != 8 &&
-      b->biBitCount != 16 && b->biBitCount != 24 && b->biBitCount != 32)
-    return 0;
-  *d = (struct w32_dib){
-      .bits = bits,
-      .width = (DWORD)b->biWidth,
-      .height = (DWORD)(b->biHeight < 0 ? -b->biHeight : b->biHeight),
-      .bpp = b->biBitCount,
-      .top_down = b->biHeight < 0};
-  d->pitch = ((d->width * d->bpp + 31) / 32) * 4;
-  d->size = d->pitch * d->height;
-  const uint8_t *colors = (const uint8_t *)info + b->biSize;
-  if (d->bpp > 8) {
-    if (b->biCompression == BI_BITFIELDS) {
-      for (unsigned i = 0; i < 3; i++)
-        d->masks[i] = w32_u32((const uint8_t *)info + 40 + i * 4);
-      if (b->biSize == 40)
-        colors += 12;
-    } else if (d->bpp == 16) {
-      d->masks[0] = 0x7c00;
-      d->masks[1] = 0x3e0;
-      d->masks[2] = 0x1f;
-    } else {
-      d->masks[0] = 0xff0000;
-      d->masks[1] = 0xff00;
-      d->masks[2] = 0xff;
-    }
-  } else {
-    d->color_count = b->biClrUsed ? b->biClrUsed : 1u << d->bpp;
-    if (d->color_count > (1u << d->bpp))
-      return 0;
-    struct dc *dc = gdi_dc(h);
-    struct object *palette = dc ? gdi_object(dc->s.palette, GDI_PALETTE) : 0;
-    for (unsigned i = 0; i < d->color_count; i++) {
-      if (usage == DIB_PAL_COLORS) {
-        unsigned index = w32_u16(colors + i * 2);
-        if (!palette || index >= palette->u.palette.count)
-          return 0;
-        PALETTEENTRY c = palette->u.palette.entries[index];
-        d->colors[i] =
-            ((DWORD)c.peRed << 16) | ((DWORD)c.peGreen << 8) | c.peBlue;
-      } else {
-        const uint8_t *c = colors + i * 4;
-        d->colors[i] = ((DWORD)c[2] << 16) | ((DWORD)c[1] << 8) | c[0];
-      }
+#include "../../../apps/libdeskui/dibparse.h"
+static int gdi_layout(HDC h, const BITMAPINFO *info, unsigned usage, void *bits,
+                      struct w32_dib *d, struct dib_layout *layout) {
+  /* Pointer APIs have no allocation-length parameter. The caller supplies a
+   * complete header/table; compressed bits are bounded by biSizeImage. */
+  if (usage > 1 || !dib_layout_read(info, UINT32_MAX, usage, layout)) return 0;
+  const struct dib_layout *l = layout;
+  *d = (struct w32_dib){.bits=bits, .width=l->width, .height=l->height,
+      .bpp=l->bpp, .top_down=l->top_down, .pitch=l->pitch, .size=l->size};
+  for (unsigned i=0;i<3;i++) d->masks[i]=l->masks[i];
+  if (d->bpp<=8) {
+    d->color_count=l->colors;
+    struct dc *dc=gdi_dc(h);
+    struct object *palette=dc ? gdi_object(dc->s.palette,GDI_PALETTE) : 0;
+    for (unsigned i=0;i<d->color_count;i++) {
+      if (usage==DIB_PAL_COLORS) {
+        unsigned index=dib_u16((const uint8_t *)info+l->table+i*2);
+        if (!palette || index>=palette->u.palette.count) return 0;
+        PALETTEENTRY c=palette->u.palette.entries[index];
+        d->colors[i]=((DWORD)c.peRed<<16)|((DWORD)c.peGreen<<8)|c.peBlue;
+      } else d->colors[i]=dib_palette_rgb((const uint8_t *)info,l,i);
     }
   }
-  uint8_t dummy;
-  struct w32_dib check = *d;
-  if (!check.bits)
-    check.bits = &dummy;
-  return w32_dib_validate(&check);
+  return 1;
+}
+int gdi_info(HDC h, const BITMAPINFO *info, unsigned usage, void *bits,
+             struct w32_dib *d) {
+  struct dib_layout l;
+  return gdi_layout(h,info,usage,bits,d,&l) && l.compression!=1 && l.compression!=2;
+}
+/* Temporary decoded storage and write coverage belong to the input API. */
+struct dib_input {
+  struct w32_dib dib, coverage;
+  void *allocation;
+  DWORD allocation_size;
+};
+static int input_read(HDC h, const BITMAPINFO *info, unsigned usage,
+                       const void *bits, struct dib_input *input, int covered) {
+  struct dib_layout l;
+  *input=(struct dib_input){0};
+  if (!bits || !gdi_layout(h,info,usage,(void *)bits,&input->dib,&l)) return 0;
+  if (l.compression!=1 && l.compression!=2) return 1;
+  if (!l.image_bytes || !dib_rle(&l,bits,l.image_bytes,0)) return 0;
+  DWORD pitch=(l.width+7)/8, mask_size=covered ? pitch*l.height : 0;
+  input->allocation_size=l.size+mask_size;
+  uint8_t *p=gdi_alloc(input->allocation_size);
+  if (!p) return 0;
+  if (!dib_rle_covered(&l,bits,l.image_bytes,p,covered ? p+l.size : 0)) {
+    gdi_free(p,input->allocation_size); return 0;
+  }
+  input->dib.bits=p; input->allocation=p;
+  if (covered) input->coverage=(struct w32_dib){.bits=p+l.size,
+      .width=l.width,.height=l.height,.pitch=pitch,.size=mask_size,
+      .bpp=1,.color_count=2,.colors={0,0xffffff}};
+  return 1;
+}
+int gdi_source(HDC h, const BITMAPINFO *info, unsigned usage, const void *bits,
+                struct w32_dib *d, void **allocation) {
+  struct dib_input input;
+  *allocation=0;
+  if (!input_read(h,info,usage,bits,&input,0)) return 0;
+  *d=input.dib; *allocation=input.allocation;
+  return 1;
 }
 #ifndef W32_HOST_MODEL
 __declspec(dllimport) void *W32API MapViewOfFile(void *, DWORD, DWORD, DWORD,
@@ -184,19 +183,20 @@ HBITMAP W32API CreateDIBitmap(HDC h, const BITMAPINFOHEADER *header, DWORD init,
                               const void *bits, const BITMAPINFO *info,
                               unsigned usage) {
   GDI_GUARD;
-  if (!header || header->biSize < 40 || header->biWidth <= 0 ||
-      header->biHeight == (-2147483647 - 1))
-    return 0;
-  /* fx-hlrun: without a DC the bitmap is monochrome (Wine 10.0
-   * dlls/gdi32/dib.c CreateDIBitmap: CreateBitmap(width, height, 1, 1)). */
-  int lines = header->biHeight < 0 ? -header->biHeight : header->biHeight;
-  HBITMAP b = h ? CreateCompatibleBitmap(h, header->biWidth, lines)
-                : CreateBitmap(header->biWidth, lines, 1, 1, 0);
+  if (!header) return 0;
+  const uint8_t *raw=(const uint8_t *)header;
+  DWORD size=dib_u32(raw);
+  if (size!=12 && size!=40 && size!=52 && size!=56 && size!=108 && size!=124) return 0;
+  int width=size==12 ? (int)dib_u16(raw+4) : (LONG)dib_u32(raw+4);
+  int height=size==12 ? (int)dib_u16(raw+6) : (LONG)dib_u32(raw+8);
+  if (width<=0 || width>8192 || !height || height < -8192 || height>8192) return 0;
+  int lines=height<0 ? -height : height;
+  /* Without a DC Windows creates a monochrome bitmap. */
+  HBITMAP b=h ? CreateCompatibleBitmap(h,width,lines) : CreateBitmap(width,lines,1,1,0);
   if (b && (init & CBM_INIT) &&
       (!info || !bits ||
        !SetDIBits(h, b, 0,
-                  (unsigned)(header->biHeight < 0 ? -header->biHeight
-                                                  : header->biHeight),
+                  (unsigned)lines,
                   bits, info, usage))) {
     DeleteObject(b);
     return 0;
@@ -240,19 +240,29 @@ int W32API SetDIBits(HDC h, HBITMAP bitmap, unsigned start, unsigned lines,
                      const void *bits, const BITMAPINFO *info, unsigned usage) {
   GDI_GUARD;
   struct object *o = gdi_object(bitmap, GDI_BITMAP);
-  struct w32_dib src;
-  if (!o || !bits || !gdi_info(h, info, usage, (void *)bits, &src))
-    return 0;
-  if (start >= o->u.bitmap.dib.height)
-    return 0;
-  if (lines > o->u.bitmap.dib.height - start)
-    lines = o->u.bitmap.dib.height - start;
-  if (lines > src.height)
-    lines = src.height;
-  src.height = lines;
-  if (!lines)
-    return 0;
-  return scan_transfer(&o->u.bitmap.dib, start, lines, &src, 0);
+  struct dib_input input;
+  if (!o || !lines || !input_read(h,info,usage,bits,&input,1)) return 0;
+  struct w32_dib *dst=&o->u.bitmap.dib, *src=&input.dib;
+  int result;
+  if (input.allocation) {
+    /* RLE is a whole-image transfer: start/nonzero lines are ignored. */
+    lines=src->height<dst->height ? src->height : dst->height;
+    unsigned width=src->width<dst->width ? src->width : dst->width;
+    for (unsigned y=0;y<lines;y++) for (unsigned x=0;x<width;x++) {
+      if (w32_dib_raw(&input.coverage,(int)x,(int)y))
+        w32_dib_put(dst,(int)x,(int)y,
+            w32_dib_encode(dst,w32_dib_rgb(src,(int)x,(int)y)));
+    }
+    result=(int)src->height;
+  } else {
+    if (start>=dst->height) return 0;
+    if (lines>dst->height-start) lines=dst->height-start;
+    if (lines>src->height) lines=src->height;
+    src->height=lines;
+    result=scan_transfer(dst,start,lines,src,0);
+  }
+  gdi_free(input.allocation,input.allocation_size);
+  return result;
 }
 int W32API GetDIBits(HDC h, HBITMAP bitmap, unsigned start, unsigned lines,
                      void *bits, BITMAPINFO *info, unsigned usage) {
@@ -324,9 +334,9 @@ static int blt_visible(void *opaque, int x, int y) {
          (!clip->pattern_used ||
           gdi_brush_pixel(clip->dc, clip->brush, x, y, &c));
 }
-BOOL gdi_blt(struct dc *d, int x, int y, int w, int height,
+static BOOL blt_covered(struct dc *d, int x, int y, int w, int height,
              const struct w32_dib *src, int sx, int sy, int sw, int sh,
-             DWORD rop, int64_t key) {
+             DWORD rop, int64_t key, const struct w32_dib *coverage) {
   POINT p[2] = {{x, y}, {0, 0}};
   if ((int64_t)x + w < -GDI_LIMIT || (int64_t)x + w > GDI_LIMIT ||
       (int64_t)y + height < -GDI_LIMIT || (int64_t)y + height > GDI_LIMIT)
@@ -342,11 +352,11 @@ BOOL gdi_blt(struct dc *d, int x, int y, int w, int height,
   if (uses_pattern)
     gdi_brush_pattern(d, &pattern, pixels);
   struct blt_clip clip = {d, d->s.brush, uses_pattern};
-  BOOL good = w32_dib_blt(
+  BOOL good = gdi_dib_blt_covered(
       gdi_target(d), p[0].x, p[0].y, dw, dh, src, sx, sy, sw, sh, r,
       (unsigned)d->s.stretch, uses_pattern ? &pattern : 0,
       (POINT){d->s.brush_org.x + d->origin.x, d->s.brush_org.y + d->origin.y},
-      0, key, blt_visible, &clip);
+      0, key, blt_visible, &clip, coverage);
   if (good)
     gdi_damage(d, (RECT){p[0].x < p[1].x ? p[0].x : p[1].x,
                          p[0].y < p[1].y ? p[0].y : p[1].y,
@@ -354,25 +364,27 @@ BOOL gdi_blt(struct dc *d, int x, int y, int w, int height,
                          p[0].y > p[1].y ? p[0].y : p[1].y});
   return good;
 }
+BOOL gdi_blt(struct dc *d, int x, int y, int w, int height,
+             const struct w32_dib *src, int sx, int sy, int sw, int sh,
+             DWORD rop, int64_t key) {
+  return blt_covered(d,x,y,w,height,src,sx,sy,sw,sh,rop,key,0);
+}
 int W32API StretchDIBits(HDC h, int x, int y, int w, int height, int sx, int sy,
                          int sw, int sh, const void *bits,
                          const BITMAPINFO *info, unsigned usage, DWORD rop) {
   GDI_GUARD;
   struct dc *d = gdi_dc(h);
-  struct w32_dib src;
-  if (d && d->record) /* f5-20B metafile DC */
-    return gdi_record_dib(d, x, y, w, height, sx, sy, sw, sh, bits, info,
-                          usage, rop)
-               ? (sh < 0 ? -sh : sh)
-               : 0;
-  if (!d || !bits || !gdi_info(h, info, usage, (void *)bits, &src) ||
-      sy < -GDI_LIMIT || sy > GDI_LIMIT || sh < -GDI_LIMIT || sh > GDI_LIMIT)
-    return 0;
-  if (!src.top_down)
-    sy = (int)src.height - sy - sh;
-  return gdi_blt(d, x, y, w, height, &src, sx, sy, sw, sh, rop, -1)
-             ? (sh < 0 ? -sh : sh)
-             : 0;
+  struct dib_input input;
+  if (!d || sy < -GDI_LIMIT || sy > GDI_LIMIT || sh < -GDI_LIMIT || sh > GDI_LIMIT ||
+      !input_read(h,info,usage,bits,&input,1)) return 0;
+  struct w32_dib *src=&input.dib;
+  if (!src->top_down) sy=(int)src->height-sy-sh;
+  int good=d->record ? gdi_record_bitmap(d,x,y,w,height,src,sx,sy,sw,sh,rop)
+      : blt_covered(d,x,y,w,height,src,sx,sy,sw,sh,rop,-1,
+                    input.allocation ? &input.coverage : 0);
+  int result=good ? (sh<0 ? -sh : sh) : 0;
+  gdi_free(input.allocation,input.allocation_size);
+  return result;
 }
 int W32API SetDIBitsToDevice(HDC h, int x, int y, DWORD w, DWORD height, int sx,
                              int sy, unsigned start, unsigned lines,
@@ -380,32 +392,27 @@ int W32API SetDIBitsToDevice(HDC h, int x, int y, DWORD w, DWORD height, int sx,
                              unsigned usage) {
   GDI_GUARD;
   struct dc *d = gdi_dc(h);
-  struct w32_dib src;
-  if (!d || w > GDI_LIMIT || height > GDI_LIMIT || !bits || x < -GDI_LIMIT ||
+  struct dib_input input;
+  if (!d || !lines || w > GDI_LIMIT || height > GDI_LIMIT || !bits || x < -GDI_LIMIT ||
       x > GDI_LIMIT || y < -GDI_LIMIT || y > GDI_LIMIT || sy < -GDI_LIMIT ||
-      sy > GDI_LIMIT || !gdi_info(h, info, usage, (void *)bits, &src) ||
-      start >= src.height)
-    return 0;
-  if (lines > src.height - start)
-    lines = src.height - start;
-  if (!lines)
-    return 0;
-  /* Input consists only of the requested scan band, beginning at start. */
-  DWORD full_height = src.height;
-  src.height = lines;
-  src.size = src.pitch * lines;
-  int top = src.top_down ? (int)start : (int)(full_height - start - lines);
-  int requested_top = src.top_down ? sy : (int)full_height - sy - (int)height;
-  int first = requested_top > top ? requested_top : top,
-      last = requested_top + (int)height;
-  if (last > top + (int)lines)
-    last = top + (int)lines;
-  if (last <= first)
-    return 0;
-  return gdi_blt(d, x, y + first - requested_top, (int)w, last - first, &src,
-                 sx, first - top, (int)w, last - first, SRCCOPY, -1)
-             ? last - first
-             : 0;
+      sy > GDI_LIMIT || !input_read(h,info,usage,bits,&input,1)) return 0;
+  struct w32_dib src=input.dib;
+  if (input.allocation) { start=0; lines=src.height; }
+  if (start>=src.height) { gdi_free(input.allocation,input.allocation_size); return 0; }
+  if (lines>src.height-start) lines=src.height-start;
+  /* Uncompressed input is a scan band; RLE describes the complete image. */
+  DWORD full_height=src.height;
+  src.height=lines; src.size=src.pitch*lines;
+  int top=src.top_down ? (int)start : (int)(full_height-start-lines);
+  int requested_top=src.top_down ? sy : (int)full_height-sy-(int)height;
+  int first=requested_top>top ? requested_top : top, last=requested_top+(int)height;
+  if (last>top+(int)lines) last=top+(int)lines;
+  int result=last>first && blt_covered(d,x,y+first-requested_top,(int)w,last-first,&src,
+      sx,first-top,(int)w,last-first,SRCCOPY,-1,
+      input.allocation ? &input.coverage : 0) ? last-first : 0;
+  if (result && input.allocation) result=(int)full_height;
+  gdi_free(input.allocation,input.allocation_size);
+  return result;
 }
 BOOL W32API StretchBlt(HDC dst, int x, int y, int w, int height, HDC source,
                        int sx, int sy, int sw, int sh, DWORD rop) {

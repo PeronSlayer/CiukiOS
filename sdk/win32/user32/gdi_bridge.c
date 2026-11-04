@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later
  * Adapter to f5-10B's published w32_gdi_surface_dc boundary. No engine copy. */
 #include "internal.h"
+#include "../../../apps/libdeskui/dibparse.h"
 extern HANDLE W32API GetModuleHandleA(const char *);
 extern HANDLE W32API LoadLibraryA(const char *);
 extern void *W32API GetProcAddress(HANDLE, const char *);
@@ -285,37 +286,21 @@ static const struct u32_gdi adapter = {3,          acquire,     release,
  * desktop is XRGB8888, so the result is a 32-bpp top-down GDI bitmap. */
 HANDLE u32_dib_bitmap(const void *data, DWORD bytes) {
   u32_gdi_ensure();
-  if (!data || bytes < 40 || !g.set_dibits)
-    return 0;
-  const uint8_t *p = data;
-  DWORD header = w32_u32(p), depth = w32_u16(p + 14),
-        compression = w32_u32(p + 16);
-  LONG width = (LONG)w32_u32(p + 4), height = (LONG)w32_u32(p + 8);
-  if (header < 40 || header > 124 || header > bytes || width <= 0 ||
-      width > 2048 || !height || height < -2048 || height > 2048 ||
-      w32_u16(p + 12) != 1 ||
-      (depth != 1 && depth != 4 && depth != 8 && depth != 16 && depth != 24 &&
-       depth != 32) ||
-      (compression != 0 && compression != 3) ||
-      (compression == 3 && depth != 16 && depth != 32) ||
-      (compression == 3 && header > 40 && header < 52))
-    return 0;
-  DWORD colors = w32_u32(p + 32);
-  if (depth <= 8) {
-    if (!colors)
-      colors = 1u << depth;
-    if (colors > (1u << depth))
-      return 0;
-  } else if (colors > 256)
-    return 0;
-  uint64_t offset = header + (compression == 3 && header == 40 ? 12 : 0) +
-                    (uint64_t)colors * 4;
-  uint64_t pitch = (((uint64_t)width * depth + 31) / 32) * 4;
-  UINT lines = (UINT)(height < 0 ? -height : height);
-  if (offset + pitch * lines > bytes)
-    return 0;
+  struct dib_layout d;
+  const uint8_t *p=data;
+  if (!g.set_dibits || !dib_layout_read(data,bytes,0,&d) || d.width>2048 || d.height>2048 ||
+      !dib_pixels_valid(&d,p+d.offset,bytes-d.offset)) return 0;
+  /* A packed RLE DIB with zero biSizeImage can still be bounded by the
+   * clipboard block. Give GDI a private header carrying that real bound. */
+  uint8_t header[124+256*4];
+  const void *source=data;
+  if ((d.compression==1 || d.compression==2) && !d.image_bytes) {
+    if (d.offset>sizeof(header)) return 0;
+    w32_copy(header,data,d.offset); w32_put32(header+20,bytes-d.offset); source=header;
+  }
+  UINT lines=d.height;
   struct bitmap_info info = {.size = 40,
-                             .width = width,
+                             .width = (LONG)d.width,
                              .height = -(LONG)lines,
                              .planes = 1,
                              .bpp = 32};
@@ -326,7 +311,7 @@ HANDLE u32_dib_bitmap(const void *data, DWORD bytes) {
       g.delete_object(h);
     return 0;
   }
-  if (g.set_dibits(0, h, 0, lines, p + offset, data, 0) != (int)lines) {
+  if (g.set_dibits(0, h, 0, lines, p + d.offset, source, 0) != (int)lines) {
     g.delete_object(h);
     return 0;
   }

@@ -4,6 +4,7 @@
 #include "../../../apps/libdeskui/clipfile.h"
 #include "../../../apps/files/model.h"
 #include <assert.h>
+#include "legacy_dib_fixtures.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -110,6 +111,66 @@ static void test_dib(void)
     assert(!clip_dib_decode(bitfields,56,&pixels,&w,&h) && pixels[0]==0xff0000); free(pixels);
     desk_put32(bitfields+44,0xf800); assert(clip_dib_decode(bitfields,56,&pixels,&w,&h)==-EINVAL);
 }
+static void test_legacy_dib(void)
+{
+    for (unsigned kind=0;kind<8;kind++) {
+        struct legacy_fixture f=legacy_fixture(kind);
+        uint32_t *pixels=NULL; unsigned w=0,h=0;
+        assert(!clip_dib_decode(f.data,f.bytes,&pixels,&w,&h));
+        assert(w==f.width && h==f.height && !memcmp(pixels,f.rgb,w*h*4)); free(pixels);
+        for (unsigned n=0;n<f.bytes;n++) {
+            pixels=(void *)(uintptr_t)1; w=99; h=99;
+            assert(clip_dib_decode(f.data,n,&pixels,&w,&h)==-EINVAL);
+            assert(pixels==(void *)(uintptr_t)1 && w==99 && h==99);
+        }
+        /* Shared store preserves compressed bytes between two clients. */
+        client=1; assert(!du_clip_open() && !du_clip_empty());
+        assert(!du_clip_put(8,f.data,f.bytes) && !du_clip_close());
+        client=2; void *packed=NULL; uint32_t n;
+        assert(!du_clip_open() && !du_clip_get(8,&packed,&n) && !du_clip_close());
+        assert(n==f.bytes && !memcmp(packed,f.data,n));
+        assert(!clip_dib_decode(packed,n,&pixels,&w,&h)); free(packed);
+        void *encoded=NULL; uint32_t bytes;
+        assert(!clip_dib_encode(pixels,w,w,h,&encoded,&bytes)); free(pixels);
+        assert(!clip_dib_decode(encoded,bytes,&pixels,&w,&h));
+        assert(!memcmp(pixels,f.rgb,w*h*4)); free(pixels); free(encoded);
+        if (kind==1 || kind==2 || kind>=6) {
+            /* Final EOL before EOB is legal even after the last image row. */
+            f.data[f.bytes-1]=0; f.data[f.bytes]=0; f.data[f.bytes+1]=1;
+            fixture32(f.data+20,f.bytes-f.offset+2);
+            assert(!clip_dib_decode(f.data,f.bytes+2,&pixels,&w,&h));
+            assert(!memcmp(pixels,f.rgb,w*h*4)); free(pixels);
+            f.data[f.bytes-1]=1; fixture32(f.data+20,f.bytes-f.offset);
+            fixture32(f.data+8,(uint32_t)-3); assert(clip_dib_decode(f.data,f.bytes,&pixels,&w,&h)==-EINVAL);
+            fixture32(f.data+8,3);
+            f.data[f.offset+3]=255; /* invalid palette reference / packed nibbles */
+            assert(clip_dib_decode(f.data,f.bytes,&pixels,&w,&h)==-EINVAL);
+        }
+    }
+    struct legacy_fixture f=legacy_fixture(1);
+    uint32_t *sentinel=(void *)(uintptr_t)1; unsigned w=99,h=99;
+    const unsigned offsets[]={0,4,8,12,14,16,20,32};
+    const uint32_t invalid[]={41,0xffffffff,0x80000000,2,4,2,0xffffffff,0xffffffff};
+    for (unsigned i=0;i<sizeof(offsets)/sizeof(offsets[0]);i++) {
+        struct legacy_fixture bad=f; fixture32(bad.data+offsets[i],invalid[i]);
+        assert(clip_dib_decode(bad.data,bad.bytes,&sentinel,&w,&h)==-EINVAL);
+        assert(sentinel==(void *)(uintptr_t)1 && w==99 && h==99);
+    }
+    /* A valid prefix must not publish anything when a later run or delta
+     * escapes the image. Test both dimensions and both compressed depths. */
+    for (unsigned kind=1;kind<=2;kind++) for (unsigned which=0;which<3;which++) {
+        f=legacy_fixture(kind); unsigned at=f.offset;
+        const uint8_t bad[]={1,kind==1 ? 1 : 0x10,0,2,0,0,0,1};
+        memcpy(f.data+at,bad,sizeof(bad)); fixture32(f.data+20,sizeof(bad));
+        if (which==0) f.data[at]=8;
+        if (which==1) f.data[at+4]=255;
+        if (which==2) f.data[at+5]=255;
+        assert(clip_dib_decode(f.data,at+sizeof(bad),&sentinel,&w,&h)==-EINVAL);
+        assert(sentinel==(void *)(uintptr_t)1 && w==99 && h==99);
+    }
+    client=1;
+    puts("PASS fx-os-dib CORE triples, RLE4/8 encoded/absolute padding EOL/EOB/deltas, all truncations, shared-store round trip");
+}
 static void test_files_and_clp(void)
 {
     static struct fm_model m,other; m.clipboard=calloc(2,sizeof(char *)); assert(m.clipboard);
@@ -176,7 +237,7 @@ int main(void)
     clip_init(&store); test_g5b(); clip_destroy(&store);
 
     client=1; clip_init(&store); du_clip_bind(transport,&store);
-    test_protocol(); test_text(); test_delayed_and_limits(); test_menu_cache(); test_dib(); test_files_and_clp();
+    test_protocol(); test_text(); test_delayed_and_limits(); test_menu_cache(); test_dib(); test_legacy_dib(); test_files_and_clp();
     du_clip_bind(NULL,NULL); clip_destroy(&store);
     puts("PASS G5 protocol IDs, descriptors, cross-client native/ANSI/Unicode/OEM+locale, exclusive access, owner death, delayed rendering, quotas, DIB, CF_HDROP move sequence, CLP round-trip and malformed files"); fflush(stdout);
     return 0;
