@@ -112,7 +112,9 @@ static void sb_cause(struct dosvm *v, uint8_t cause, uint64_t at)
         s->irq_at = at; s->irq_tsc = dosvm_perf_clock();
         s->irq_backlog_us = (v->audio.clock - at) * 1000000u / DOSVM_AUDIO_HZ;
         s->irq_entry_pending = true; s->irq_entry_ready = false;
+        v->sb_irq_dispatch_pending = true;
         s->irq_edges++; dosvm_irq_raise(v->info.key, s->irq);
+        g_need_resched = true; /* wake-to-dispatch includes a running clock task */
     }
 }
 void dosvm_audio_irq_enter(struct dosvm *v, unsigned irq)
@@ -124,7 +126,11 @@ void dosvm_audio_irq_enter(struct dosvm *v, unsigned irq)
         (v->audio.clock - s->irq_at) * 1000000u / DOSVM_AUDIO_HZ;
     uint32_t latency = us > UINT32_MAX ? UINT32_MAX : (uint32_t)us;
     s->irq_entry_pending = s->irq_entry_ready = false;
+    v->sb_irq_dispatch_pending = false;
     s->cadence.irq_entries++;
+    unsigned bin = latency < 1000u ? 0 : latency < 5000u ? 1 : latency < 20000u ? 2 : 3;
+    v->irq_delivery.hist[bin]++;
+    if (latency > 2000u) v->irq_delivery.over_2ms++;
     v->audio.cadence_irq_entries++;
     if (latency > v->audio.cadence_irq_latency_max_us) v->audio.cadence_irq_latency_max_us = latency;
     if (v->audio.title_interval && latency > v->audio.title_irq_latency_max_us)
@@ -145,7 +151,10 @@ static void sb_ack(struct dosvm *v, uint8_t bit)
         if (latency > s->max_service) s->max_service = latency;
         if (latency > s->cadence.ack_max_frames) s->cadence.ack_max_frames = latency;
     }
-    if (!(s->causes & 3)) s->irq_entry_pending = s->irq_entry_ready = false;
+    if (!(s->causes & 3)) {
+        s->irq_entry_pending = s->irq_entry_ready = false;
+        v->sb_irq_dispatch_pending = false;
+    }
     /* Status acknowledges the line only. It cannot clock DMA or PCM. */
     if (s->x.waiting && bit == (SB_IS16(&s->x) ? 2 : 1)) {
         s->x.waiting = !!(s->causes & bit);
@@ -615,6 +624,7 @@ static void sb_reset_port(struct dosvm *v, uint8_t value)
     sb_stop(v, DOSVM_BLOCK_ABORTED, DOSVM_SB_RESET);
     s->uart = false;
     s->causes = 0; s->unserviced = 0; s->irq_entry_pending = s->irq_entry_ready = false;
+    v->sb_irq_dispatch_pending = false;
     s->in_need = s->in_count = 0; s->out_count = 0;
     s->adpcm_sample = 128; s->adpcm_step = 1;
     if (!restore) { s->rate = 22050; s->rate_from_tc = false; s->speaker = false; }
@@ -721,6 +731,9 @@ int dosvm_audio_init(struct dosvm *v)
 {
     struct dosvm_audio *a = &v->audio;
     memset(a, 0, sizeof(*a));
+    v->sb_irq_dispatch_pending = false;
+    memset(&v->irq_delivery, 0, sizeof(v->irq_delivery));
+    memset(&v->irq_delivery_snapshot, 0, sizeof(v->irq_delivery_snapshot));
     a->diag.last_summary = g_ticks; a->diag.next_summary = g_ticks + 2000;
     a->diag.next_level = g_ticks + 1000;
     for (unsigned i = 0; i < DOSVM_AUDIO_PAGES; i++) {
@@ -800,6 +813,8 @@ bool dosvm_audio_advance(struct dosvm *v, uint64_t elapsed)
         /* The PIT top half adds the pending-entry samples (dosvm_audio_sample). */
         uint32_t f = irq_save();
         v->audio.diag.cadence = s->cadence;
+        v->irq_delivery_snapshot = v->irq_delivery;
+        memset(&v->irq_delivery, 0, sizeof(v->irq_delivery));
         memset(&s->cadence, 0, sizeof(s->cadence));
         irq_restore(f);
         v->audio.diag.cadence_pending = true;
@@ -1051,6 +1066,7 @@ void dosvm_audio_log(struct dosvm *v)
     v->audio.diag.next_log = now + 100;
     if (v->audio.diag.cadence_pending) {
         struct dosvm_sb_cadence c = v->audio.diag.cadence;
+        struct dosvm_irq_delivery delivery = v->irq_delivery_snapshot;
         v->audio.diag.cadence_pending = false;
         irq_restore(f);
         struct audio_vm_diagnostic d = {0};
@@ -1075,6 +1091,10 @@ void dosvm_audio_log(struct dosvm *v)
              (unsigned long long)v->pit.reinjected, (unsigned long long)v->pit.lost_edges, v->pit.owed_max,
              (unsigned long long)v->parked_ms, cli->hits, cli->proved + cli->pattern, cli->missed,
              cli->seeds_skipped, cli->control, cli->loose, cli->loose_claimed);
+        klog("[vm-audio] vm=%u irq_delivery entries=%u hist_lt1=%u hist_1_5=%u hist_5_20=%u hist_gt20=%u over_2ms=%u irq0_coalesced=%llu",
+             v->info.key.id, c.irq_entries, delivery.hist[0], delivery.hist[1],
+             delivery.hist[2], delivery.hist[3], delivery.over_2ms,
+             (unsigned long long)v->pit_coalesced);
         klog("[vm-audio] vm=%u cadence blocks=%u late_acks=%u merged=%u ack_max_ms=%u irq_latency_max_us=%u underruns=%llu irq_latency_avg_us=%llu descheduled=%u parked=%u if_clear=%u",
              v->info.key.id, c.blocks, c.late_acks, c.merged,
              (unsigned)((c.ack_max_frames + DOSVM_AUDIO_PER_MS - 1ull) / DOSVM_AUDIO_PER_MS),

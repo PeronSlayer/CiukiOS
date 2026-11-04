@@ -1354,10 +1354,15 @@ static void test_t23dosperf(void) {}
 #include "dosvm_rte200_test.inc"
 #include "dosvm_dosproof_test.inc"
 #include "dosvm_adpcm_test.inc"
+#include "dosvm_dossched_test.inc"
 int main(void)
 {
     ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram);
     if (getenv("CIUKI_VM_ACC18_AUDIO")) { test_audio_adpcm(); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_DOSSCHED")) {
+        test_dossched_pit(); test_dossched_sb();
+        free(ram); fflush(stdout); return 0;
+    }
     if (getenv("CIUKI_VM_KEYBOARD")) {
         test_device_input(); test_device_irq_delivery(); test_kbdloss();
         test_keyhold(); test_wackyesc(); test_raptorkbd();

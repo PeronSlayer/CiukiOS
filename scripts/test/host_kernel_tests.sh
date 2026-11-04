@@ -504,6 +504,10 @@ if ((dosvm_exceptions)); then
     exit
 fi
 host_run_group dosvm-default group_dosvm_default
+group_dosvm_dossched() {
+CIUKI_VM_DOSSCHED=1 "$out/dosvm_test"
+}
+host_run_group dosvm-dossched group_dosvm_dossched
 group_dosvm_trace() {
 CIUKI_VM_DISK_TRACE=1 "$out/dosvm_test"
 
@@ -522,6 +526,7 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -Wno-pointer-to-int-cast -fsanitize=
     "$out/dosvm_audio_vm_source.o" "$out/dosvm_audio_opl3.o" "$out/dosvm_audio_mixer.o" \
     "${guest_cpu[@]}" "$pool" -pthread -Wl,-u,pool_fixture_start -o "$out/dosvm_scheduler_replay"
 "$out/dosvm_scheduler_replay"
+CIUKI_VM_DOSSCHED=1 "$out/dosvm_scheduler_replay"
 
 }
 host_run_group dosvm-scheduler group_dosvm_scheduler

@@ -20,8 +20,8 @@
  * ch. 25 "Running Games"). GRAPHICS is the default of every DOS program, as
  * the owner decided on 2026-10-27: its text screens stay in the window and its
  * first graphics mode switches to full screen. The DOS prompt itself starts
- * in a window. FULL is the whole session, text included; EXCLUSIVE also pauses
- * in the background (the MS-DOS mode equivalent, G17). */
+ * in a window. FULL is the whole session, text included; EXCLUSIVE requests
+ * foreground preference and also pauses this program in the background. */
 enum { DOSBOX_SCREEN_WINDOW, DOSBOX_SCREEN_FULL, DOSBOX_SCREEN_EXCLUSIVE, DOSBOX_SCREEN_GRAPHICS };
 #define DOSBOX_SCREEN_MAX DOSBOX_SCREEN_GRAPHICS
 /* fx-pif (docs/design/dos-program-properties.md "PIF settings"): Program

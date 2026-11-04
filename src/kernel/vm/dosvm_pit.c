@@ -61,6 +61,7 @@ static void pit_gate(struct dosvm_pit_channel *c, bool gate)
 void dosvm_pit_init(struct dosvm *v)
 {
     memset(&v->pit, 0, sizeof(v->pit));
+    v->pit_coalesced = 0;
     v->pit.guest_at = dosvm_guest_clock(v) + dosvm_io_clock(v);
     for (unsigned i = 0; i < 3; i++) {
         struct dosvm_pit_channel *c = &v->pit.channel[i];
@@ -212,8 +213,25 @@ static void pit_irq0(struct dosvm *v, uint64_t edges)
     irq_restore(flags);
     uint64_t owed = v->pit.owed + edges;
     if (!owed) return;
-    /* New edges cannot bypass completion pacing. At most two pending
-     * edges survive, including a request already latched in the PIC. */
+    /* A latched request already represents this interval. Retain only one
+     * following request behind an unfinished handler, never a replay train:
+     * the oscillator and dosvm_bios_clock retain all elapsed time. An early
+     * EOI cannot re-enter a still-held PM/RM handler. */
+    if (requested) {
+        if (owed > 1) v->pit_coalesced += owed - 1;
+        v->pit.owed = 1;
+        if (!v->pit.owed_max) v->pit.owed_max = 1;
+        return;
+    }
+    if (in_service || held) {
+        /* Like an edge-triggered PIC, retain one following request while
+         * the current ISR is active. More edges coalesce; an early EOI
+         * still cannot re-enter the monitor's held interrupt record. */
+        if (owed > 1) v->pit_coalesced += owed - 1;
+        v->pit.owed = 1;
+        if (!v->pit.owed_max) v->pit.owed_max = 1;
+        return;
+    }
     uint32_t half = (v->pit.channel[0].reload + 1u) / 2u; /* at least one CLK */
     bool paced = edges || (!in_service && v->pit.clocks - v->pit.irq0_clock >= half);
     if (!v->fullscreen_parked && !masked && !held && !requested && paced && pit_foreground_ready(v, half)) {
@@ -227,7 +245,7 @@ static void pit_irq0(struct dosvm *v, uint64_t edges)
         owed--;
     }
     uint32_t limit = DOSVM_PIT_OWED_MAX - !!(v->monitor.pic[0].irr & 1u);
-    if (owed > limit) { v->pit.lost_edges += owed - limit; owed = limit; }
+    if (owed > limit) { v->pit_coalesced += owed - limit; owed = limit; }
     if (owed > v->pit.owed_max) v->pit.owed_max = owed;
     v->pit.owed = owed;
 }

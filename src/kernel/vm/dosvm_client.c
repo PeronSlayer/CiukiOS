@@ -43,6 +43,8 @@ static struct binding bindings[DOSVM_LIMIT];
 static void binding_priority(const struct binding *b,struct dosvm *v) {
     if (!b->window_base || !v->task) return;
     unsigned base=v->fullscreen ? b->vm_base : b->window_base;
+    if ((v->fullscreen || v->exclusive_foreground) && dosvm_task_focus()==v->task && base<SCHED_FOREGROUND)
+        base=SCHED_FOREGROUND;
     if (v->task->base_priority!=base) task_set_base(v->task,P_NORMAL,base);
 }
 /* Called at the actual display transition, including hotkey/watchdog paths,
@@ -536,10 +538,12 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
         allowed.text_chunk.column=c.text_chunk.column;
     }
     if (op == CIUKI_DOSVM_POLICY) {
-        if (c.policy.marking>1 || c.policy.idle_sensitivity>100 || (c.policy.guest_keys&~CIUKI_DOSVM_KEYS)) return -EINVAL;
+        if (c.policy.marking>1 || c.policy.idle_sensitivity>100 || c.policy.exclusive_foreground>1 ||
+            (c.policy.guest_keys&~CIUKI_DOSVM_KEYS)) return -EINVAL;
         allowed.policy.marking=c.policy.marking;
         allowed.policy.idle_sensitivity=c.policy.idle_sensitivity;
         allowed.policy.guest_keys=c.policy.guest_keys;
+        allowed.policy.exclusive_foreground=c.policy.exclusive_foreground;
     }
     if (op == CIUKI_DOSVM_WAIT_PRESENT) {
         if (!c.wait.timeout_ms || c.wait.timeout_ms > CIUKI_DOSVM_WAIT_MAX_MS) return -EINVAL;
@@ -693,9 +697,12 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
         } else if (op == CIUKI_DOSVM_POLICY) {
             v->window_marking=c.policy.marking!=0;
             v->window_idle=(uint8_t)(c.policy.idle_sensitivity+1);
+            v->exclusive_foreground=c.policy.exclusive_foreground!=0;
+            binding_priority(b,v);
             v->guest_keys=(uint16_t)c.policy.guest_keys;   /* fx-pif: PIF Windows shortcut keys */
             if (v->window_marking) dosvm_kbd_release(v);
             dosvm_idle_wake(v);
+            g_need_resched=true;
         } else if (op == CIUKI_DOSVM_SESSION) {
             char directory[68];uint32_t page=0;
             e=dosvm_file_session ? dosvm_file_session(v,directory,c.text.capacity,&page) : -EOPNOTSUPP;

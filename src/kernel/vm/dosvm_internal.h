@@ -209,6 +209,10 @@ struct vm_cache_block;
 struct dos_file_volume;
 struct dos_unified;
 #include <ciuki/joystick.h>
+struct dosvm_irq_delivery {
+    uint32_t hist[4];
+    uint32_t over_2ms;
+};
 struct dosvm {
     struct dosvm_info info;
     struct aspace as;
@@ -630,6 +634,11 @@ struct dosvm {
         uint16_t boundary_cs, injected_cs;
         uint32_t boundary_eip, injected_eip;
     } trace;
+    /* Keep cold scheduling evidence outside the hot PIT/perf field layout. */
+    uint64_t pit_coalesced; /* oscillator/BDA time, not replayed handlers */
+    bool exclusive_foreground;
+    bool sb_irq_dispatch_pending; /* one bounded host preference per rising edge */
+    struct dosvm_irq_delivery irq_delivery, irq_delivery_snapshot;
 };
 /* Weak only for existing standalone monitor fixtures, which deliberately do
  * not link storage. The kernel links the production adapter unconditionally. */
@@ -690,6 +699,8 @@ void dosvm_console_byte(struct dosvm *, uint8_t);
 void dosvm_launch_video(struct dosvm *);
 uint32_t dosvm_task_quantum(const struct task *, uint32_t normal);
 const struct task *dosvm_task_focus(void);
+const struct task *dosvm_task_foreground(void);
+const struct task *dosvm_task_audio_irq(void);
 const struct task *dosvm_task_irq(void);
 const struct task *dosvm_task_present(void);
 int dosvm_io_burst(struct dosvm *, struct v86_frame *);

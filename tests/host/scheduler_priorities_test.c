@@ -418,10 +418,39 @@ static int benchmark(void)
     return 0;
 }
 #include "proc/dosvm_wait_test.inc"
+/* fx-dossched: a blocked device's recovered service budget must raise its
+ * runnable dependency owner immediately, without waiting for the blocked
+ * consumer to wake. Exercise both real sync.c dependency mechanisms. */
+static void device_donation_recovery(void)
+{
+    for (unsigned kind = 0; kind < 2; kind++) {
+        priority_reset(); running(&hog); task_set_audio_class(&hog);
+        sched_charge_runtime(&hog, 2000, 1000); priority_update(&hog);
+        CHECK(hog.device_demoted && hog.effective_priority == CIUKI_SCHED_NORMAL);
+        task_start(&normal);
+        struct kwait queue = {.owner = &normal};
+        struct kwaiter waiter = {.task = &hog, .queue = &queue, .donating = true};
+        if (!kind) ksync_depend(&normal, &queue, KSYNC_DEPEND_IO);
+        else {
+            queue.head = waiters = &waiter; hog.waiting_on = &queue;
+            donation_update(&normal);
+        }
+        CHECK(normal.inherited_priority == CIUKI_SCHED_NORMAL);
+        hog.state = T_BLOCKED; running(&idle);
+        g_ticks = 10; device_cpu_refresh = true; schedule();
+        CHECK(hog.state == T_BLOCKED && !hog.device_demoted && hog.effective_priority == SCHED_DEVICE);
+        CHECK(normal.inherited_priority == SCHED_DEVICE && g_current == &normal);
+        if (!kind) { running(&hog); ksync_depend(0, 0, 0); hog.state = T_BLOCKED; }
+        else { waiters = 0; hog.waiting_on = 0; donation_update(&normal); }
+        CHECK(!normal.inherited_priority);
+    }
+    puts("fx-dossched blocked device recovery: real kwait/reservation donation raises the runnable owner before waiter wake PASS");
+}
 int main(int argc,char **argv)
 {
     if(argc==2 && !strcmp(argv[1],"--benchmark"))return benchmark();
     mappings();
+    device_donation_recovery();
     input_and_io();completion_test();inversion_test();withdrawal_tests();cycle_test();fifo_test();fifo_cancellation();combined_load();saturation_test();
     input_forwarding();dosvm_wait_dependency_test();dosvm_wait_combined_load();
     reservation_inheritance_test();holder_dispatch_test();

@@ -6351,7 +6351,13 @@ uint32_t guest_keys;
 fx-pif: CIUKI_DOSVM_KEY_* bits
 
 ```c
-uint32_t reserved[7];
+uint32_t exclusive_foreground;
+```
+
+0/1: foreground VM preference, independent of background suspension
+
+```c
+uint32_t reserved[6];
 };
 ```
 

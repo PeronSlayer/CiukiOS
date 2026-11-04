@@ -427,7 +427,9 @@ static void attribution_test(void)
     CHECK(strstr(records,"[sched] audio_refill_overrun task=audio-refill#10 count=1 consumed_us=") && !strstr(records,"device_overrun"));
     task_sleep_ms(50); CHECK(g_current==&normal);
     for (unsigned i=0;i<10;i++) run_tick(0);
-    CHECK(!audio_over && device_cpu_refresh); schedule(); CHECK(!refill.device_demoted);
+    CHECK(!audio_over && device_cpu_refresh); schedule();
+    /* fx-dossched: sleeping consumers refresh when they next become ready. */
+    task_start(&refill); CHECK(!refill.device_demoted);
     puts("f1-90 device budget: consumer alone demoted and named consumed_us, max-min share, refill own budget/record/recovery, aggregate negative control PASS");
 }
 #ifndef HOST_SYNC_TIMERS

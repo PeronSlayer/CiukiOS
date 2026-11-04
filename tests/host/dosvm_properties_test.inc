@@ -15,8 +15,18 @@ static void test_dos_properties(void)
     CHECK(dosvm_call(CIUKI_DOSVM_POLICY,&c,sizeof(c))==-EINVAL);
     c=command_for(w.id,w.generation); c.policy.idle_sensitivity=101;
     CHECK(dosvm_call(CIUKI_DOSVM_POLICY,&c,sizeof(c))==-EINVAL);
-    c=command_for(w.id,w.generation); c.policy.reserved[6]=1;   /* fx-pif: guest_keys took reserved[0] */
+    c=command_for(w.id,w.generation); c.policy.reserved[5]=1;
     CHECK(dosvm_call(CIUKI_DOSVM_POLICY,&c,sizeof(c))==-EINVAL);
+    c=command_for(w.id,w.generation); c.policy.exclusive_foreground=2;
+    CHECK(dosvm_call(CIUKI_DOSVM_POLICY,&c,sizeof(c))==-EINVAL);
+    c=command_for(w.id,w.generation); c.policy.exclusive_foreground=1;
+    CHECK(!dosvm_call(CIUKI_DOSVM_POLICY,&c,sizeof(c)) && v->exclusive_foreground);
+    CHECK(dosvm_task_foreground()==v->task && v->task->base_priority>=SCHED_FOREGROUND);
+    CHECK(dosvm_input_focus(key,false) && !dosvm_task_foreground());
+    CHECK(v->task->base_priority==bindings[key.id-1].vm_base);
+    CHECK(dosvm_input_focus(key,true) && dosvm_task_foreground()==v->task);
+    c=command_for(w.id,w.generation);
+    CHECK(!dosvm_call(CIUKI_DOSVM_POLICY,&c,sizeof(c)) && !v->exclusive_foreground && !dosvm_task_foreground());
     c=command_for(w.id,w.generation); fake_current=&fake_proc[1];
     CHECK(dosvm_call(CIUKI_DOSVM_POLICY,&c,sizeof(c))==-ESRCH);
     CHECK(dosvm_call(CIUKI_DOSVM_TEXT_CHUNK,&c,sizeof(c))==-ESRCH);
