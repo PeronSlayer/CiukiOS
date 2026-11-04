@@ -65,6 +65,55 @@ REG is reserved for f2-47. Interactive LUA accepts chunks and continuation
 lines; `.exit` returns to the command prompt. Syntax errors are visible.
 No pipelines, redirection or batch language is promised by this release.
 
+## Foreground keyboard input (fx-os-terminal)
+
+Research checked 2026-11-04 against the implementation in `native_commands.c`,
+`script.c`, `app.c` and libdeskui's key dispatch. The G27/G27B implementations
+supersede the original no-pipe/no-RUN limits above.
+
+- The Windows 98 Resource Kit, chapter 25, “Using Applications”, local
+  `wrkc25_4.htm`, describes launching executable applications, including the
+  Run dialog. It does not specify a native pipe or console architecture;
+  keep Ciuki's existing spawn, pipe and process-termination interfaces.
+- Microsoft's [PAUSE reference](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/pause)
+  specifies suspending batch processing pending a key. Its current Windows
+  applicability is not evidence about Win9x process architecture. PAUSE now
+  waits for a fresh non-modifier key while servicing GUI events. Ctrl+C and
+  window close cancel the wait and batch using Terminal's existing immediate
+  cancellation policy (no additional Y/N prompt).
+- Foreground RUN receives edited ASCII lines on Enter. Ctrl+Z followed by
+  Enter sends any remaining draft without a newline, then EOF after queued
+  bytes drain. Ctrl+C terminates the direct child using the existing API.
+  Child editing is separate from shell history and completion. A bounded
+  queue retains unwritten bytes; when full, Enter leaves the draft intact
+  for retry. Input echo is grid output, never pipeline/capture data.
+- Explicit redirected or piped stdin remains finite, including empty input.
+  Output redirection alone does not replace stdin. Nonblocking writes retain
+  their suffix across short writes/EAGAIN/EINTR; a closed reader ends input
+  without overriding the child's exit status. The existing loop drains
+  output, reaps the child and closes all parent descriptors on every exit.
+  Idle waits sleep between GUI turns rather than spinning.
+
+No native process ABI changes and no DOS/Win32 console bridge are involved. Host
+acceptance uses actual host child processes with production Terminal input
+dispatch; target runtime qualification remains with the lead.
+
+The fx-os-terminal review follow-up (checked 2026-11-04) found that libdeskui
+handles F1 Help and F10 menu activation before `DU_EV_KEY`. With Terminal's
+production Help topic registered, neither key reached PAUSE. Microsoft's
+[PAUSE reference](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/pause)
+still requires a key wait; the local Windows 98 Resource Kit
+`wrkc25_4.htm`, “Starting Applications”, supplies no competing key-routing
+requirement. PAUSE therefore temporarily enables libdeskui's `key_wait`
+route: key presses reach the application before text composition and toolkit
+shortcuts. Modifier bookkeeping remains active. Terminal retains its existing
+modifier exclusions and Ctrl+C cancellation. The route ends on resume or
+cancellation, restoring ordinary Help and menu handling. This adds one field
+to the public native toolkit state; kernel and wire records remain unchanged.
+Regression tests register the production `terminal` Help topic and send F1
+and F10 through `du_input`, proving the next batch file write stays blocked
+before the key and completes afterward. Both tests fail on the reviewed code.
+
 Input is bounded to 1039 bytes and 32 arguments; output lines split at 1024
 bytes. Lua command captures are bounded to 1 MiB and report overflow. The
 command loop and Lua hook remain responsive to desktop messages. Errors are

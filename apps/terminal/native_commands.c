@@ -19,6 +19,9 @@ extern char **environ;
 int term_run_command(struct terminal *t,int n,char **a)
 {
     if (n<1 || n>=TERM_ARGS) return -EINVAL;
+    if (t->foreground) return -EBUSY;
+    int interactive=!t->in_finite && !t->in_data;
+    if (interactive && !t->host.pump) return -ENOSYS;
     char path[FM_PATH]; int e=0;
     if (!strpbrk(a[0],"/\\:")) {
         int len=snprintf(path,sizeof(path),"/Programs/%s",a[0]);
@@ -51,21 +54,38 @@ int term_run_command(struct terminal *t,int n,char **a)
     size_t sent=0; int exited=0,eof=0,status=0,killed=0;
     void (*old_pipe)(int)=signal(SIGPIPE,SIG_IGN);
     int old_busy=t->busy;t->busy=1;
+    if (interactive) { t->busy=old_busy;term_foreground_begin(t,TERM_FOREGROUND_CHILD); }
     while (!exited || !eof) {
+        int progress=0;
         if (t->host.pump) t->host.pump(t->host.ctx);
         if ((t->interrupted || t->quit || e) && !killed && !exited) {
             if (ciuki_proc_terminate(pid,SIGKILL,-1)<0 && errno!=ESRCH && !e) e=-errno;
             killed=1;
         }
         if (input[1]>=0) {
-            if (sent<t->in_length && !killed && !e) {
-                ssize_t written=write(input[1],t->in_data+sent,t->in_length-sent);
-                if (written>0) sent+=(size_t)written;
-                else if (written<0 && errno!=EAGAIN && errno!=EINTR) e=-errno;
+            size_t available=interactive ? t->child_length : t->in_length-sent;
+            if (available && !killed && !e && !exited) {
+                const char *data=interactive ? t->child_input : t->in_data+sent;
+                ssize_t written=write(input[1],data,available);
+                if (written>0) {
+                    progress=1;
+                    if (interactive) {
+                        t->child_length-=(size_t)written;
+                        memmove(t->child_input,t->child_input+written,t->child_length);
+                    } else sent+=(size_t)written;
+                } else if (written<0 && errno==EPIPE) {
+                    /* Closing stdin early is legal; preserve the child status. */
+                    close(input[1]);input[1]=-1;
+                    if (interactive) { t->child_eof=1;t->child_length=0; }
+                } else if (written<0 && errno!=EAGAIN && errno!=EINTR) e=-errno;
             }
-            if (sent==t->in_length || killed || e || exited) { close(input[1]);input[1]=-1; }
+            int drained=interactive ? t->child_eof && !t->child_length : sent==t->in_length;
+            if (input[1]>=0 && (drained || killed || e || exited)) {
+                close(input[1]);input[1]=-1;
+            }
         }
         char buffer[1025];ssize_t got=read(output[0],buffer,sizeof(buffer)-1);
+        int would_block=got<0 && errno==EAGAIN;
         if (got>0) { buffer[got]=0;term_write(t,buffer); }
         else if (!got) eof=1;
         else if (errno!=EAGAIN && errno!=EINTR) { eof=1;if(!e)e=-errno; }
@@ -76,10 +96,11 @@ int term_run_command(struct terminal *t,int n,char **a)
         }
         /* A descendant may retain stdout after the direct child exits. Drain
          * available bytes but never wait indefinitely for an unrelated writer. */
-        if (exited && got<0 && errno==EAGAIN) eof=1;
-        if (!exited && got<=0) { struct timespec pause={.tv_sec=0,.tv_nsec=1000000};nanosleep(&pause,NULL); }
+        if (exited && would_block) eof=1;
+        if (!exited && got<=0 && !progress) { struct timespec pause={.tv_sec=0,.tv_nsec=10000000};nanosleep(&pause,NULL); }
     }
-    t->busy=old_busy;signal(SIGPIPE,old_pipe);
+    if (interactive) term_foreground_end(t); else t->busy=old_busy;
+    if (old_pipe!=SIG_ERR)signal(SIGPIPE,old_pipe);
     if (!e) e=killed ? -EINTR : (status & 0x7f) ? 128+(status & 0x7f) : (status>>8)&255;
     /* Positive child exit status is a shell result, not a native errno. */
     if (e>0) { t->errorlevel=e;term_printf(t,"Process exited with code %d.\n",e); }

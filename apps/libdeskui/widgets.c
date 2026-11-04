@@ -1600,6 +1600,11 @@ void du_input(struct du_ui *u, const struct ciuki_input_event *e)
         u->menu_armed = 0; du_tip_hide(u);
         if (code == DU_KEY_CAPS && e->value == 1) { u->caps = !u->caps; return; }
         if (code == DU_KEY_LSHIFT || code == DU_KEY_RSHIFT || code == DU_KEY_LCTRL || code == DU_KEY_RCTRL) return;
+        if (u->key_wait) {
+            du_help_tip_hide(u); u->input_dead=0;
+            du_emit(u,(struct du_event){.type=DU_EV_KEY,.id=du_focused(u),.key=code});
+            return;
+        }
         unsigned ch=du_key_char(u,code);
         u->input_text_count=ciuki_input_compose_layout((int)u->input_layout,&u->input_dead,ch,ciuki_input_dead((int)u->input_layout,code,(u->modifiers&DU_SHIFT ? CIUKI_KEYMAP_SHIFT : 0) | (u->keys[0x138] ? CIUKI_KEYMAP_ALTGR : 0) | (u->caps ? CIUKI_KEYMAP_CAPS : 0)),u->input_text);
         if(ch && !u->input_text_count)return;

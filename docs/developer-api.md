@@ -10716,6 +10716,14 @@ struct du_widget *combo_open;
              struct du_rect box; char text[96]; } tip;
     struct { struct du_widget *w; uint64_t start; int dir, step; } repeat;
     struct { const struct du_widget *w; int kind; size_t cursor, anchor; char text[DU_TEXT_MAX]; } undo;
+```
+
+Temporary application key wait: emit DU_EV_KEY with scan code and
+modifiers before text composition, Help, menus or widget shortcuts.
+Modifier/lock bookkeeping still runs; ch is zero. Clear after the wait.
+
+```c
+int key_wait;
 };
 static inline void du_wake(struct du_ui *u)
 { if (u && u->wake) u->wake(u->wake_ctx); }

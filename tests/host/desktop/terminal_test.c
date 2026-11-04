@@ -2,6 +2,7 @@
 #include "../../../apps/terminal/terminal.h"
 #include "fake_vfs.h"
 #include "acc_test.h"
+#include "../../../apps/libdeskui/keymap.h"
 #include <errno.h>
 static struct terminal app;
 static struct du_ui ui;
@@ -44,7 +45,42 @@ static int kill(void *ctx,uint32_t pid) { (void)ctx; kills++; killed=pid; return
 static int power(void *ctx,unsigned action) { (void)ctx; powers++; powered=action; return 0; }
 static time_t now(void *ctx) { (void)ctx; return 1791892800; }
 static void quit(void *ctx) { (void)ctx; exits++; }
-static void pump(void *ctx) { (void)ctx; if(cancel_after && ++pumps==cancel_after)at_chord(&ui,DU_KEY_LCTRL,0x2e); }
+static unsigned pause_turns, pause_action, pause_check;
+static unsigned pause_resume_key=DU_KEY_F2, pause_resume_modifier, help_calls;
+static int help_open(struct du_ui *u,const char *topic,void *ctx)
+{ (void)u; (void)ctx; assert(!strcmp(topic,"terminal")); help_calls++; return 0; }
+static int output_has(const char *s);
+static void pump(void *ctx)
+{
+    (void)ctx;
+    if(cancel_after && ++pumps==cancel_after)at_chord(&ui,DU_KEY_LCTRL,0x2e);
+    if(app.foreground==TERM_FOREGROUND_PAUSE) {
+        if(pause_check) {
+            assert(fake_lookup("/Documents/s_after.txt")<0);
+            assert(app.capture ? strstr(app.capture,"Press any key to continue")!=NULL : output_has("Press any key to continue"));
+        }
+        assert(app.busy);
+        if(pause_turns++<3) {
+            at_key(&ui,DU_KEY_LSHIFT,1); at_key(&ui,DU_KEY_LSHIFT,0);
+            at_chord(&ui,DU_KEY_LCTRL,DU_KEY_LALT);
+            at_key(&ui,DU_KEY_CAPS,1); at_key(&ui,DU_KEY_CAPS,0);
+            at_tap(&ui,DU_KEY_CAPS); /* Leave the initial lock state intact. */
+            at_tap(&ui,CIUKI_KEY_NUMLOCK); at_tap(&ui,CIUKI_KEY_SCROLLLOCK);
+            at_tap(&ui,0x15b); at_tap(&ui,0x15c);
+            at_key(&ui,DU_KEY_F2,0); /* A key release is not a resume key. */
+            du_window_focus(&ui,0); du_window_focus(&ui,1);
+            du_resize(&ui,resized,800,600); du_render(&ui);
+            du_resize(&ui,pixels,TERM_WIDTH,TERM_HEIGHT);
+            assert(!app.pause_key);
+        } else if(pause_action==1)at_chord(&ui,DU_KEY_LCTRL,0x2e);
+        else if(pause_action==2)app.quit=1;
+        else {
+            if(pause_resume_modifier)at_chord(&ui,pause_resume_modifier,pause_resume_key);
+            else at_tap(&ui,pause_resume_key);
+            assert(app.pause_key); /* Fail promptly if the toolkit consumed the key. */
+        }
+    }
+}
 /* G27 fakes: attribute bits on the fake nodes, volume labels and drive space. */
 static char labels[26][33]={"","","CIUKI"}; static int label_sets;
 static int attributes(void *ctx,const char *path,uint32_t value)
@@ -135,6 +171,25 @@ static void scripting(void)
     exact("s_for",0,"found s_b.bat\nn1\nn2\nn3\n");
     file("/Documents/s_redir.bat","@ECHO OFF\r\nECHO from batch > s_made.txt\r\nTYPE s_made.txt | FIND \"batch\"\r\nPAUSE\r\n");
     exact("s_redir",0,"from batch\nPress any key to continue . . .\n"); assert(!strcmp(contents("/Documents/s_made.txt"),"from batch\n"));
+    assert(pause_turns==4 && !app.foreground && !app.busy && !ui.key_wait);
+    file("/Documents/s_pause.bat","@ECHO OFF\nPAUSE\nECHO after > s_after.txt\n");
+    pause_check=1; pause_turns=0;
+    exact("s_pause",0,"Press any key to continue . . .\n");
+    assert(pause_turns==4 && !strcmp(contents("/Documents/s_after.txt"),"after\n"));
+    assert(!app.host.fs.unlink(app.host.fs.ctx,"/Documents/s_after.txt"));
+    pause_action=1; pause_turns=0;
+    contains("s_pause",-EINTR,"Press any key",1);
+    assert(pause_turns==4 && app.interrupted && !app.foreground && !app.busy && !ui.key_wait); app.interrupted=0;
+    pause_action=2; pause_turns=0;
+    contains("s_pause",-EINTR,"Press any key",1);
+    assert(app.quit && !app.foreground && !app.busy && !ui.key_wait); app.quit=0;
+    pause_action=pause_check=0; pause_turns=0;
+    exact("PAUSE",0,"Press any key to continue . . .\n");
+    assert(pause_turns==4);
+    pause_check=1;pause_turns=0;submit("s_pause");
+    assert(pause_turns==4 && !app.busy && !strcmp(contents("/Documents/s_after.txt"),"after\n"));
+    pause_check=0;fake_assert_clean();
+    puts("terminal pause: PASS visible prompt, blocked batch side effect, modifier/focus/resize events, resume key, Ctrl+C and close");
     file("/Documents/s_loop.bat","@ECHO OFF\r\n:again\r\nGOTO again\r\n");
     contains("s_loop",-EIO,"ran too long",1);
     file("/Documents/s_rec.bat","@ECHO OFF\r\nCALL s_rec.bat\r\n");
@@ -288,12 +343,37 @@ static void lua_and_ui(void)
     assert(app.history_count==TERM_HISTORY && !strcmp(app.history[0],"ECHO history 20"));
     assert(!term_execute(&app,"EXIT") && app.quit);
 }
-int main(void)
+static void pause_function_key(const char *name)
+{
+    if(!strcmp(name,"f1"))pause_resume_key=DU_KEY_F1;
+    else if(!strcmp(name,"f10"))pause_resume_key=DU_KEY_F10;
+    else if(!strcmp(name,"shift-f1")) { pause_resume_key=DU_KEY_F1; pause_resume_modifier=DU_KEY_LSHIFT; }
+    else if(!strcmp(name,"shift-f10")) { pause_resume_key=DU_KEY_F10; pause_resume_modifier=DU_KEY_LSHIFT; }
+    else if(!strcmp(name,"tab"))pause_resume_key=DU_KEY_TAB;
+    else if(!strcmp(name,"dead-key")) { pause_resume_key=0x28; ui.input_layout=DU_LAYOUT_US_INTL; }
+    else { assert(!strcmp(name,"menu")); pause_resume_key=DU_KEY_MENU; }
+    /* Match main.c: a registered Help topic consumes F1 before DU_EV_KEY. */
+    du_help_topic(&ui,"terminal"); ui.help_open=help_open;
+    file("/Documents/s_pause.bat","@ECHO OFF\nPAUSE\nECHO resumed > s_after.txt\n");
+    pause_check=1;
+    submit("s_pause");
+    assert(pause_turns==4 && !app.foreground && !app.busy && !ui.key_wait);
+    assert(!strcmp(contents("/Documents/s_after.txt"),"resumed\n"));
+    assert(!help_calls && !ui.whats_this && ui.menu<0 && !ui.input_dead);
+    at_tap(&ui,DU_KEY_F1); assert(help_calls==1); /* Idle Help still works. */
+    fake_assert_clean();
+    printf("terminal pause %s: PASS blocked batch side effect until du_input key, then resumed; idle Help restored\n",name);
+}
+int main(int argc,char **argv)
 {
     fake_reset(); assert(fake_create("/Documents",FM_DIR)>=0); assert(fake_create("/Documents/sub",FM_DIR)>=0);
     assert(fake_create("/mnt",FM_DIR)>=0); assert(fake_create("/mnt/d",FM_DIR)>=0); file("/Documents/one.txt","first\n"); file("/Documents/space name.txt","spaces\n"); file("/Documents/plain","plain"); file("/Documents/sub/child","child");
     struct term_host host={.fs=fake_vfs,.attributes=attributes,.label_get=label_get,.label_set=label_set,.space=space,.net=net,.mixer=mixer,.volume=volume,.processes=processes,.display=display,.launch=launch,.kill=kill,.power=power,.now=now,.pump=pump,.quit=quit};
     du_init(&ui,pixels,TERM_WIDTH,TERM_HEIGHT); assert(!term_attach(&app,&ui,&host)); assert(app.columns==80 && app.rows==25);
+    if(argc==2) {
+        pause_function_key(argv[1]); term_detach(&app); fake_assert_clean(); du_release(&ui); return 0;
+    }
+    assert(argc==1);
     app.host.disktool=disktool;
     command("BACKUP FULL set.cbk one.txt",0,NULL); command("RESTORE set.cbk ORIGINAL OLDER",0,NULL); command("FDISK 1",0,NULL);
     assert(disktool_calls==3);
