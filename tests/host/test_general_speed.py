@@ -119,14 +119,20 @@ int main(void) {
             source += '#include "' + str(ROOT / 'src/kernel/arch/io_permissions.h') + '"\n'
             source += '#include "' + str(ROOT / 'src/kernel/arch/vga_io.h') + '"\n'
             source += r'''
-static struct { uint8_t io_bitmap[ARCH_IO_BYTES]; } g_tss;
-static bool io_denied __attribute__((unused))=true;
+static struct { uint8_t int_redirection[32], io_bitmap[ARCH_IO_BYTES]; } g_tss;
+static bool g_cpu_vme;
+static uint32_t cr4;
+static uint32_t read_cr4(void) { return cr4; }
+static void write_cr4(uint32_t value) { cr4=value; }
 static unsigned bitmap_calls;
 static bool measured_bitmap(uint8_t *m,const struct arch_io_range *r,unsigned n)
 { bitmap_calls++; return arch_io_bitmap(m,r,n); }
 #define arch_io_bitmap measured_bitmap
 '''
-            source += function(desc, 'arch_io_install') + '\n' + function(desc, 'arch_vga_io')
+            # fx-vme moved the installer and its deny cache into this shared
+            # production include. Only CR4 access is faked on the host.
+            source += '#include "' + str(ROOT / 'src/kernel/arch/vme_install.inc') + '"\n'
+            source += function(desc, 'arch_vga_io')
             source += r'''
 int main(void) {
     setvbuf(stdout,NULL,_IONBF,0);
@@ -137,7 +143,9 @@ int main(void) {
     struct arch_io_range grant={0x300,0x310}, invalid={65535,65537};
     arch_io_install(&grant,1); assert(g_tss.io_bitmap[0x300/8]==0);
     arch_io_install(NULL,0); assert(g_tss.io_bitmap[0x300/8]==0xff);
-    arch_vga_io(true); assert(g_tss.io_bitmap[0x3c0/8]!=0xff);
+    /* fx-dosvga permits the misc read alias, while indexed AC stays trapped. */
+    arch_vga_io(true); assert(!(g_tss.io_bitmap[0x3cc/8] & (1u<<(0x3cc%8))));
+    assert(g_tss.io_bitmap[0x3c0/8]==0xff);
     arch_io_install(NULL,0);
     for (unsigned i=0;i<ARCH_IO_BYTES;i++) assert(g_tss.io_bitmap[i]==0xff);
     arch_io_install(&grant,1); arch_io_install(&invalid,1);
