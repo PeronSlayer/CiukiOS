@@ -12,6 +12,7 @@ extern unsigned W32API GetEnhMetaFileBits(DWORD,unsigned,void *);
 extern DWORD W32API SetEnhMetaFileBits(unsigned,const void *);
 extern BOOL W32API DeleteMetaFile(DWORD);
 extern BOOL W32API DeleteEnhMetaFile(DWORD);
+extern DWORD W32API w32_gdi_display_dc(void);
 #include <linux/futex.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -133,6 +134,14 @@ static const struct {
                EXPORT(GetRegionData),      EXPORT(DeleteObject),
                EXPORT(DeleteDC),           EXPORT(SelectObject),
                EXPORT(PatBlt),             EXPORT(CreateSolidBrush),
+               /* USER's classic renderer, including the XOR tracking outline. */
+               EXPORT(SetTextColor),      EXPORT(SetBkColor), EXPORT(SetBkMode),
+               EXPORT(w32_gdi_draw_text), EXPORT(TextOutA), EXPORT(CreateFontIndirectA),
+               EXPORT(GetTextMetricsA), EXPORT(GetTextExtentPoint32A), EXPORT(GetCharWidth32A),
+               EXPORT(GetStockObject), EXPORT(BitBlt), EXPORT(CreatePen),
+               EXPORT(MoveToEx), EXPORT(LineTo), EXPORT(CreatePatternBrush),
+               EXPORT(GetTextColor), EXPORT(GetBkColor), EXPORT(CreateDIBitmap),
+               EXPORT(w32_gdi_display_dc),
                EXPORT(CreateDIBSection),   EXPORT(CreateBitmap),
                EXPORT(GetObjectA),         EXPORT(GetDIBits),
                EXPORT(w32_gdi_draw_icon),  EXPORT(SetDIBits),

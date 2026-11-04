@@ -125,6 +125,10 @@ class User32Tests(unittest.TestCase):
                      'mouse','Alt+Hyphen','misc','conformance','review'):
             self.assertIn('TRACE fx-mdi '+part+':',output)
         self.assertIn('PASS fx-mdi MDICLIENT, DefFrameProc, DefMDIChildProc, CreateMDIWindow, TranslateMDISysAccel',output)
+        self.assertIn('TRACE fx-os-mdi boundaries:',output)
+        self.assertIn('TRACE fx-os-mdi drag:',output)
+        for part in ('cancellation', 'repaint', 'bordered client'):
+            self.assertIn('TRACE fx-os-mdi review '+part+':',output)
         # fx-winpos: winpos_test.inc
         for part in ('child','track sizes','states','SWP_NOREDRAW','enumeration','top-level','menu bar'):
             self.assertIn('TRACE fx-winpos '+part+':',output)

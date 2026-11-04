@@ -82,6 +82,8 @@ LRESULT W32API CallWindowProcA(WNDPROC proc, HWND h, UINT m, WPARAM wp,
   return u32_call_proc(p, wide, 0, h, m, wp, lp);
 }
 LRESULT u32_invoke(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  struct u32_child_outline *outline __attribute__((cleanup(u32_child_outline_resume))) =
+      u32_child_outline_suspend();
   struct u32_window *w = u32_window(h);
   if (!w)
     return 0;
