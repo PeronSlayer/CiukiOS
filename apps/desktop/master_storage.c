@@ -173,6 +173,11 @@ int line_preference_save(const char *directory,const struct ciuki_mixer_line *li
             saved.levels[i]=ciuki_master_pack(line->left,line->right,line->mute);
         if (line->selected) saved.selected=line->line;
         result=reg_set_binary(r,key,"RecordingLevels",&saved,sizeof(saved));
+        /* audio_lines_load() restores the machine's recording source at boot
+         * from the legacy packed value: keep it for the selected line. */
+        for (unsigned i=0;!result && saved.selected && i<4;i++)
+            if (recording_lines[i]==saved.selected && saved.levels[i]>=0)
+                result=reg_set_int32(r,key,"Recording",saved.levels[i]|(int32_t)(saved.selected<<24));
     } else if (r) {
         char name[16]; snprintf(name,sizeof(name),"Source%u",line->line);
         result=reg_set_int32(r,key,name,ciuki_master_pack(line->left,line->right,line->mute));
