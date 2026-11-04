@@ -10,6 +10,8 @@ static struct du_ui ui;
 static uint32_t pixels[CP_WIDTH * CP_HEIGHT];
 static struct ciuki_devices_info sample;
 static const char *renders;
+static unsigned disk_launches;
+static int disk_management(void *ctx) { (void)ctx;disk_launches++;return 0; }
 
 /* in-memory hwprofiles.cfg */
 static char file[HW_TEXT_TEST];
@@ -59,7 +61,7 @@ static void attach(int page)
 {
     memset(&app, 0, sizeof(app));
     app.host = (struct cp_host){.load = settings_load, .devices = devices, .hw_load = hw_load, .hw_save = hw_save, .boot_serial = boot_serial, .perf_save = perf_save, .power = power,
-        .memory = memory, .engine_info = engine_info, .driver_catalog = catalog, .screen_w = 1024, .screen_h = 768,
+        .memory = memory, .engine_info = engine_info, .driver_catalog = catalog, .disk_management=disk_management, .screen_w = 1024, .screen_h = 768,
         .mem_total_k = 512 * 1024, .mem_free_k = 400 * 1024, .version = "0.9.0", .build = "host", .machine = "i686"};
     du_init(&ui, pixels, CP_WIDTH, CP_HEIGHT); ui.focused_window = 1;
     assert(!cp_attach(&app, &ui, page));
@@ -323,6 +325,8 @@ int main(int argc, char **argv)
 {
     assert(argc == 2); renders = argv[1];
     device_actions(); update_driver(); add_hardware(); add_hardware_more(); performance(); profiles(); reboot_state();
+    device_fixture(&sample);reset_file();attach(CP_SYSTEM);
+    render("g30-disk-management");click("Disk Management...");assert(disk_launches==1);
     cp_detach(&app);
     puts("PASS G30 control: device actions, update driver, Add New Hardware, Performance and Hardware Profiles");
     return 0;

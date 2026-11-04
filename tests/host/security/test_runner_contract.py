@@ -671,7 +671,8 @@ class SectestModel(unittest.TestCase):
         self.assertLess(sysvc.index('if (!sysvc_admin(s)) return -EPERM;'), sysvc.index('char *text = buffer_alloc(r.length);'))
         self.assertEqual(table['machine-setting'], {'admin': 'none', 'standard': 'deny', 'guest': 'deny'})
         lease = (ROOT / 'src/kernel/fs/disklease.c').read_text()
-        self.assertIn('if (!c->system && system_disk(s,disk)) return -EPERM;', lease)
+        self.assertIn('if (!l->partition_tool && !c->system && system_disk(s,disk)) return -EPERM;', lease)
+        self.assertIn('editor_table_io(s,disk,write,lba,buffer)', lease)
         self.assertEqual(table['raw-disk'], table['account-store'])
 
     def test_kdf_equals_the_account_service_and_pbkdf2(self):

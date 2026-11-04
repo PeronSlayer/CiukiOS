@@ -3955,6 +3955,17 @@
     "status": "retained"
   },
   {
+    "icon": "drive-harddisk",
+    "object": "program:diskmgmt",
+    "previous": "drive-harddisk",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "retained"
+  },
+  {
     "icon": "media-floppy",
     "object": "program:dosbox",
     "previous": "media-floppy",

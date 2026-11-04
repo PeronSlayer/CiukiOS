@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "terminal.h"
+#include "../../sdk/libdisk/partition_tool.h"
 #include "../desktop/profile.h" /* sec-user-04: My Documents is per user */
 #include <ciuki/net.h>
 #include <ciuki/audio.h>
@@ -24,7 +25,23 @@ static int device(const char *path,uint32_t op,void *record,unsigned bytes)
     int r=ciuki_devctl(fd,op,record,bytes); int error=errno; close(fd); return r ? -error : 0;
 }
 static int format(void *ctx,int write,struct ciuki_media_format *r)
-{ (void)ctx; return device("/dev/media",write ? MEDIA_FORMAT : MEDIA_GET_FORMAT,r,sizeof(*r)); }
+{
+    /* An unmounted fixed partition retains its boot-assigned letter. The
+     * shared editor path refuses mounted/system volumes under its lease. */
+    if (r->drive>=3) {
+        int fixed=pt_format_drive(r->drive,write!=0,r);
+        if (fixed!=-ENOENT) {
+            if(fixed==1) { term_write(&((struct native_terminal *)ctx)->app,"Restart the computer to use the new drive\n");return 0; }
+            return fixed;
+        }
+    }
+    if (!write && !r->generation) {
+        struct ciuki_media_state state={.version=CIUKI_MEDIA_VERSION,.size=sizeof(state)};
+        int e=device("/dev/media",MEDIA_GET_STATE,&state,sizeof(state)); if(e)return e;
+        r->generation=state.generation[r->drive];
+    }
+    return device("/dev/media",write ? MEDIA_FORMAT : MEDIA_GET_FORMAT,r,sizeof(*r));
+}
 static int net(void *ctx,struct ciuki_net_state *s) { (void)ctx; return device("/dev/net",NET_GET_STATE,s,sizeof(*s)); }
 static int mixer(void *ctx,struct ciuki_mixer_master *s) { (void)ctx; return device("/dev/mixer",MIXER_GET_MASTER,s,sizeof(*s)); }
 static int processes(void *ctx,void *s,unsigned bytes) { (void)ctx; int n=ciuki_proc_list(s,bytes); return n<0 ? -errno : n; }

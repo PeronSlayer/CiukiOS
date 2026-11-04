@@ -236,7 +236,7 @@ class AccessoriesTests(unittest.TestCase):
         entries = re.findall(r'\{"([a-z]+)", "([^"]+)", "([a-z-]+)", ([01]),', catalog)
         names = [e[0] for e in entries]
         # Catalogue order selects defaults: Viewer precedes its Paint alternative.
-        self.assertEqual(sorted(names), ["calc", "charmap", "clipbrd", "clock", "freecell", "gfxdemo", "hearts", "help", "hwreport", "logview", "mines", "mixer", "mplayer", "msconfig", "music", "paint", "printers", "quickview", "recorder", "regedit", "resmeter", "scandisk", "schedtask", "serial", "solitaire", "sysinfo", "sysmon", "viewer", "wordpad"])
+        self.assertEqual(sorted(names), ["calc", "charmap", "clipbrd", "clock", "diskmgmt", "freecell", "gfxdemo", "hearts", "help", "hwreport", "logview", "mines", "mixer", "mplayer", "msconfig", "music", "paint", "printers", "quickview", "recorder", "regedit", "resmeter", "scandisk", "schedtask", "serial", "solitaire", "sysinfo", "sysmon", "viewer", "wordpad"])
         build = load("acc_build", ROOT / "apps/desktop/build_desktop.py")
         self.assertEqual(set(build.ACCESSORIES) | set(build.SYSTOOLS) | {"regedit", "gfxdemo", "hwreport", "printers"}, set(names))
         self.assertIn("regedit", build.PROGRAMS)

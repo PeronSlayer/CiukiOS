@@ -1256,7 +1256,8 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         char file_types[40];snprintf(file_types,sizeof(file_types),"--file-action=%d:",FILES_TYPES);
         int panel_launch=p.opcode==DESK_LAUNCH && c->program==DESK_APP_CONTROL &&
                          ((!strcmp(p.title,"control") && (!strcmp(p.argument,"--panel=display") || !strcmp(p.argument,"--panel=power"))) ||
-                          (!strcmp(p.title,"files") && !strcmp(p.argument,file_types)));
+                          (!strcmp(p.title,"files") && !strcmp(p.argument,file_types)) ||
+                          (!strcmp(p.title,"diskmgmt") && !p.argument[0]));
         int install=p.opcode==DESK_LAUNCH && c->program==DESK_APP_CONTROL && !strcmp(p.title,"install") && p.argument[0];
         /* G15: every program's F1 and Help menu opens CiukiOS Help (topic:<id> or no argument). */
         int help_open = p.opcode == DESK_LAUNCH && !c->taskman && !strcmp(p.title, "help") && desk_help_argument(p.argument);

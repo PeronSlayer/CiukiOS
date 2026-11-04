@@ -1,5 +1,107 @@
 # Disk Defragmenter and Drive Converter (G29b)
 
+## Disk Management (fx-diskmgmt)
+
+Research: the owner's Windows 98 Resource Kit, `wrkc10_5.htm`,
+“Using Fdisk to Partition Hard Disks” and “Formatting a Hard Disk”, describes
+separate partition creation and formatting, backup warnings, primary and
+extended/logical drives and rebooting after FDISK. Microsoft's
+[Disk Management guidance, KB 323442](https://learn.microsoft.com/en-us/troubleshoot/windows-server/backup-and-storage/disk-management-snap-in-basic-dynamic-disks)
+describes the XP/Server 2003 basic-disk workflow: select unallocated space,
+choose primary/logical and size, then format; administrators only; system,
+boot and pagefile partitions cannot be deleted. Most changes become usable
+without restarting. Microsoft's
+[basic disk documentation](https://learn.microsoft.com/en-us/windows/win32/fileio/basic-and-dynamic-disks)
+distinguishes an MBR extended container from its logical data partitions.
+The [FAT specification](https://www.pcjs.org/documents/papers/microsoft/MS_FAT_OVERVIEW_103-2000-12-06.pdf)
+defines FAT32 by cluster count, with both FAT copies, FSInfo and backup BPB.
+Its FAT Data Structure section also defines FAT[1]'s clean-shutdown and I/O-error
+flags. Repository comparison: `storage_publish_locked()` calls
+`fat_enable_write()`, which updates these flags and can repair the filesystem;
+mount publication therefore belongs inside the selected-target write boundary.
+The contemporary [Seagate guide, pp. 5–6](https://www.seagate.com/files/support/disc/iguides/external/100412920.pdf)
+documents the built-in Disk Management route specifically for Windows 2000
+Pro and XP. The [LaCie manual, section 4.1.2](https://www.seagate.com/lacie-content/manual/biggerdisk_extreme_en.pdf)
+describes that generation's partition wizard, size, drive letter and formatting
+options. These vendor procedures support the Windows 2000/XP workflow;
+the Microsoft guidance above supplies the administrator and protected-volume
+rules. CiukiOS's live-system rescan fallback is its own explicit safety policy.
+
+Repository decision: reuse `pt_*` for MBR/EBR publication and the kernel's
+existing `format_write` for FAT initialization. A partition-editor lease
+does not detach mounted filesystems. The kernel validates every editor write
+as a partition-table sector, preserves boot code, the system/active entries
+and every mounted volume, and rejects overlaps and the LBA28 ceiling. Raw
+system-volume data remain inaccessible through the disk node. Formatting
+requires the lease and an exact, currently unmounted FAT data extent.
+Leases exclude every slot alias of the physical device. New NTFS mounts
+check that reservation before and after waiting for a drive-letter hold;
+an already preparing mount excludes lease acquisition. This exclusion lasts
+through unlocked validation, format/delete I/O, error cleanup and release.
+An administrator-only typed metadata query runs the existing read-only FAT
+parser on an exact partition extent to display unmounted labels. It exposes
+only family/label metadata, never raw sectors or file contents. Free space
+is shown as unknown when a mounted-volume space query is unavailable.
+An unmounted data target, including a non-FAT partition, can be destructively
+formatted FAT32 when its geometry permits; libdisk then publishes its FAT32 partition type with the existing
+revalidated one-sector commit, without releasing its lease between formatting
+and type publication. Competing rescans and mounts remain excluded throughout.
+Deleting or changing the type of an unmounted NTFS extent discards its retained
+record and invalidates its cached sectors before releasing that lease, including
+an attempted table write that reports an error after possibly becoming durable.
+If the old table survived, rediscovery may recreate the record; an ambiguous
+write must never allow a deleted extent to remount through stale identity.
+FAT identities follow the same rule. After a table write reports failure, an
+unmounted record survives only if its extent, FAT type and ordinal still match
+the proposed table. A deleted record or shifted ordinal is invalidated before
+lease release, since either the old or new table may have persisted. Mounted
+records keep their filesystem but lose an ambiguous ordinal; a later FORMAT
+must never resolve a retained letter to a different partition.
+Full format reads the surface, as the existing Windows 98-style formatter
+does; it is not a secure erase. Existing data on an explicitly formatted or
+deleted target are destructive by design; unrelated partitions are preserved.
+
+The mounted-system-disk rescan remains unsupported: after creating and
+formatting there, report “Restart the computer to use the new drive”. Boot
+uses the existing partition scanner and mount path. Non-system rescans use
+the existing mount publication path and the first unoccupied letter, including
+reserved optical/floppy letters. Failed publication restores any retained
+unmounted identity so its letter remains usable by Terminal FORMAT. Disk
+Management and Terminal FORMAT pass the selected disk/start/count to the kernel
+rescan. Only that exact extent may enter writable mount publication, which can
+write FAT dirty flags or repairs. Other unmounted volumes retain their identities
+and sectors untouched. The rescan returns the selected target's letter directly;
+it never publishes every partition merely to find that letter. This enforces
+the amendment's unrelated-data guarantee through the complete format workflow,
+including the existing mount writer, rather than just through FAT initialization.
+No resize, GPT, dynamic disks or new disk
+writer is introduced.
+
+The lead's failure-atomicity amendment in `docs/directives/fx-diskmgmt.md`
+defines publication as follows. Every unrelated partition's data is never
+written. After any failed command or power cut, the reachable MBR/EBR table
+is either the complete old table or the complete new table. New child EBRs
+are flushed before the one changed existing parent sector is written last;
+that atomic sector is the commit point. Unlinked sectors in unallocated space
+are not part of the reachable table. A failed flush/readback may follow a
+durable commit, so an error does not promise rollback. This assumes atomic
+512-byte sectors and truthful completed flushes, as the existing storage
+contract does; torn sectors and devices lying about durability are outside
+that guarantee.
+
+The confirmed target region may contain partial content after interruption.
+The existing formatter invalidates and flushes its primary boot sector before
+changing FAT metadata, flushes complete metadata, then publishes the primary
+boot sector last. Thus an interrupted destructive format retains the untouched
+old filesystem, an invalid boot sector, or the fully initialized new filesystem
+if its final publication became durable before an error. It never exposes
+half-initialized FAT metadata through a valid primary boot sector. Partition
+type publication uses the same one-sector table commit while the lease is
+still held. These are CiukiOS's amended guarantees, not a claim that the
+Microsoft workflow documents specify a crash-recovery protocol. Host tests
+require exact old/new reachable tables at every write/flush boundary and
+preserve populated unrelated primary/logical files and the system partition.
+
 ## G29D implementation contract (2026-10-24)
 
 Research: the read-only Resource Kit `wrkc10_3.htm`, “Disk
@@ -304,4 +406,3 @@ Host evidence (`--startup-image`): the quiet period runs from the newest
 start (a start 150 ms old ends a 200 ms quiet period within 150 ms), the
 maximum bounds a longer one (80 ms), and 12 queued starts end the wait at
 once. Record: `docs/validation/fx-launch-latency-2026-10-25.md`.
-

@@ -1237,6 +1237,10 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
             } else cp_open(a,page);
         }
         break;
+    case CP_DISK_MANAGEMENT:
+        if (e->type==DU_EV_ACTIVATE && a->host.disk_management && a->host.disk_management(a->host.ctx))
+            text(a,C_STATUS,"Disk Management could not be opened.");
+        break;
     case 976:
         if(e->type==DU_EV_ACTIVATE && a->host.accel_retry){
             int r=a->host.accel_retry(a->host.ctx);
@@ -2056,6 +2060,7 @@ static void system_pages(struct cp_app *a)
             add(a, DU_LABEL, C_SYS3, 24, 240, 452, 14, line);
             add(a, DU_LABEL, C_UPTIME, 24, 266, 452, 14, "Uptime unavailable.");
             add(a, DU_LABEL, CP_SUMMARY, 24, 296, CP_WIDTH - 48, 14, "");
+            add(a, DU_BUTTON, CP_DISK_MANAGEMENT, 24, 322, 180, 26, "Disk Management...")->disabled=!a->host.disk_management;
         } else {
             snprintf(line, sizeof(line), "Current boot flags: 0x%08X", a->devices.boot_flags); add(a, DU_LABEL, C_FLAGS, 24, 80, 280, 14, a->devices_ok ? line : "Boot flags unavailable.");
             snprintf(line, sizeof(line), "Input policy: %s", a->devices.input_policy ? "firmware-first" : "native"); add(a, DU_LABEL, C_SYS0, 320, 80, 212, 14, a->devices_ok ? line : "Input policy unavailable.");

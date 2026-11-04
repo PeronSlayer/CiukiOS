@@ -18,6 +18,7 @@ static const struct desk_catalog_entry desk_catalog[] = {
     {"resmeter", "Resource Meter", "haiku-resource-meter", 0, ""},
     {"schedtask", "Scheduled Tasks", "x-office-calendar", 0, ""},
     {"sysinfo", "System Information", "haiku-system-info", 0, ""},
+    {"diskmgmt", "Disk Management", "drive-harddisk", 0, ""},
     {"sysmon", "System Monitor", "haiku-system-monitor", 0, ""},
     {"regedit", "Registry Editor", "haiku-registry", 0, ""},
     {"logview", "Log Viewer", "haiku-log-viewer", 0, ""},   /* G13: boot, NetSurf, Setup and crash logs */

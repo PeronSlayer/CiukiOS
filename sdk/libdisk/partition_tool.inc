@@ -147,26 +147,23 @@ int pt_active(struct pt_table *t,unsigned number)
     for(unsigned i=0;i<4;i++)pt_slot(t,0,i)[0]=i==number-1 ? 0x80 : 0;
     return 0;
 }
-int pt_commit(struct pt_table *t)
+/* The caller owns the editor session for the entire transaction. Formatting
+ * uses this publisher before releasing its existing lease. */
+static int pt_commit_leased(struct pt_table *t)
 {
     int e=t ? pt_validate(t) : DISK_EINTERNAL; if(e)return e;
-    if(session.open)return pt_error(t,EBUSY,"another libdisk session");
-    const struct disk_backend *b=backend(); int h=b->open(b->ctx,t->disk,true); if(h<0)return pt_error(t,h,"open editor");
-    session.open=true; session.disk=t->disk; session.handle=h;
-    struct ciuki_disk_info info={.version=CIUKI_DISK_VERSION,.size=sizeof(info)};
-    e=control(DISK_PARTITION_ACQUIRE,&info,sizeof(info));
-    if(e) { session.open=false; b->close(b->ctx,h); return fail(DISK_ELEASE,e,t->disk,0,0,"partition lease"); }
-    session.leased=true;
+    int h=session.handle;
     struct pt_table *current=malloc(sizeof(*current));
     if(!current)e=pt_error(t,ENOMEM,"editor validation");
     if(!e)e=pt_read(t->disk,current);
     if(!e && (memcmp(&current->id,&t->id,sizeof(t->id))))e=fail(DISK_ECHANGED,0,t->disk,0,0,"disk/table changed");
     unsigned parent=PT_SECTORS,changed=0;
     for(unsigned i=0;!e && i<t->count;i++) {
-        uint8_t check[512]; e=raw_read(h,t->disk,t->lba[i],1,check); if(e)break;
+        uint8_t check[512];
         bool existed=false;
         for(unsigned j=0;j<current->count;j++)if(t->lba[i]==current->lba[j]) {
             existed=true;
+            e=raw_read(h,t->disk,t->lba[i],1,check); if(e)break;
             if(memcmp(check,t->original[i],512))e=fail(DISK_ECHANGED,0,t->disk,t->lba[i],1,"table changed");
         }
         if(existed && memcmp(t->sector[i],t->original[i],512)) { parent=i; changed++; }
@@ -182,6 +179,114 @@ int pt_commit(struct pt_table *t)
         uint8_t check[512]; e=raw_read(h,t->disk,t->lba[i],1,check);
         if(!e && memcmp(check,t->sector[i],512))e=fail(DISK_EIO,EIO,t->disk,t->lba[i],1,"table read-back");
     }
-    free(current); struct disk_error_info saved=last;
+    free(current); return e;
+}
+int pt_commit(struct pt_table *t)
+{
+    int e=t ? pt_validate(t) : DISK_EINTERNAL; if(e)return e;
+    if(session.open)return pt_error(t,EBUSY,"another libdisk session");
+    const struct disk_backend *b=backend(); int h=b->open(b->ctx,t->disk,true); if(h<0)return pt_error(t,h,"open editor");
+    session.open=true; session.disk=t->disk; session.handle=h;
+    struct ciuki_disk_info info={.version=CIUKI_DISK_VERSION,.size=sizeof(info)};
+    e=control(DISK_PARTITION_ACQUIRE,&info,sizeof(info));
+    if(e) { session.open=false; b->close(b->ctx,h); return fail(DISK_ELEASE,e,t->disk,0,0,"partition lease"); }
+    session.leased=true;
+    e=pt_commit_leased(t);
+    struct disk_error_info saved=last;
     int released=disk_release(t->disk); if(e)last=saved; return e ? e : released;
+}
+/* The formatter and rescan share the same kernel editor lease. No raw FAT
+ * writes, no implicit detach and no whole-disk Setup publication. */
+int pt_format(struct pt_table *t,uint32_t start,uint32_t sectors,unsigned filesystem,unsigned flags,const char *label)
+{
+    if (!t || session.open || (label && strlen(label)>11)) return pt_error(0,EINVAL,"format arguments/session");
+    unsigned disk=t->disk;
+    const struct disk_backend *b=backend(); int h=b->open(b->ctx,disk,true);
+    if (h<0) return fail(DISK_ELEASE,h,disk,start,sectors,"open formatter");
+    struct ciuki_disk_info info={.version=CIUKI_DISK_VERSION,.size=sizeof(info)};
+    int e=b->devctl(b->ctx,h,DISK_PARTITION_ACQUIRE,&info,sizeof(info));
+    if (e) { b->close(b->ctx,h);return fail(DISK_ELEASE,e,disk,start,sectors,"partition lease"); }
+    session.open=true;session.leased=true;session.handle=h;session.disk=disk;
+    struct ciuki_disk_format f={.version=CIUKI_DISK_VERSION,.size=sizeof(f),.start=start,.sectors=sectors,.filesystem=filesystem,.flags=flags};
+    if (label) memcpy(f.label,label,strlen(label)+1);
+    struct pt_table *current=malloc(sizeof(*current));
+    e=current ? pt_read(disk,current) : DISK_ENOMEM;
+    if (!e && memcmp(&current->id,&t->id,sizeof(t->id))) e=-EAGAIN;
+    free(current);
+    if (!e) e=b->devctl(b->ctx,h,DISK_PARTITION_FORMAT,&f,sizeof(f));
+    if (e) e=fail(DISK_EIO,e,disk,start,sectors,"partition format");
+    bool type_changed=false;
+    if (!e && filesystem==32) for (unsigned i=0;i<t->count;i++) for (unsigned k=0;k<(i ? 1u : 4u);k++) {
+        uint8_t *p=pt_slot(t,i,k);
+        if (p[4] && !extended_type(p[4]) && t->lba[i]+disk_rd32(p+8)==start && disk_rd32(p+12)==sectors &&
+            p[4]!=0x0b && p[4]!=0x0c) { p[4]=0x0c;type_changed=true; }
+    }
+    if (!e && type_changed) e=pt_commit_leased(t);
+    struct disk_error_info saved=last;
+    int released=disk_release(disk);if(e)last=saved;return e ? e : released;
+}
+int pt_rescan(unsigned disk,uint32_t start,uint32_t sectors,char *letter)
+{
+    if (letter) *letter=0;
+    if (session.open) return -EBUSY;
+    const struct disk_backend *b=backend(); int h=b->open(b->ctx,disk,true); if(h<0)return h;
+    struct ciuki_disk_info info={.version=CIUKI_DISK_VERSION,.size=sizeof(info)};
+    int e=b->devctl(b->ctx,h,DISK_PARTITION_ACQUIRE,&info,sizeof(info));
+    if (!e) {
+        struct ciuki_disk_rescan r={.version=CIUKI_DISK_VERSION,.size=sizeof(r),.start=start,.sectors=sectors};
+        e=b->devctl(b->ctx,h,DISK_PARTITION_RESCAN,&r,sizeof(r));
+        if (!e && letter) *letter=r.drive>=3 && r.drive<26 ? (char)('A'+r.drive) : 0;
+        struct ciuki_disk_request q={.version=CIUKI_DISK_VERSION,.size=sizeof(q)};
+        int release=b->devctl(b->ctx,h,DISK_LEASE_RELEASE,&q,sizeof(q)); if (!e) e=release;
+    }
+    b->close(b->ctx,h); return e;
+}
+int pt_rescan_target(unsigned disk,uint32_t start,uint32_t sectors,char *letter)
+{
+    return pt_rescan(disk,start,sectors,letter);
+}
+int pt_format_drive(unsigned drive,bool execute,struct ciuki_media_format *f)
+{
+    if (!f || drive<3 || drive>=26) return -EINVAL;
+    struct disk_entry *entry=malloc(sizeof(*entry));
+    struct pt_table *t=malloc(sizeof(*t));
+    if (!entry || !t) { free(entry);free(t);return -ENOMEM; }
+    int e=-ENOENT;
+    for (unsigned d=0;d<DISK_SLOTS;d++) {
+        e=disk_probe(d,entry); if(e)break;
+        for (unsigned v=0;v<entry->volumes;v++) if(entry->volume[v].letter==(char)('A'+drive)) {
+            if (!entry->volume[v].unmounted) { e=-EBUSY; goto done; }
+            unsigned ordinal=0;
+            for(unsigned p=0;p<entry->partitions;p++) {
+                const struct disk_partition *part=&entry->partition[p]; if(part->extended)continue;
+                if(++ordinal!=entry->volume[v].partition)continue;
+                unsigned fs=part->type==0x0b || part->type==0x0c ? 32 : part->type==0x0e || part->type==6 || part->type==4 ? 16 : part->type==1 ? 12 : 0;
+                if (!fs || part->bootable) { e=-EBUSY;goto done; }
+                e=pt_read(d,t); if(e)goto done;
+                uint32_t generation=disk_rd32(t->id.table_fingerprint); if(!generation)generation=1;
+                if (execute) {
+                    if(f->generation!=generation || f->filesystem!=fs || f->sectors!=part->count) e=-EAGAIN;
+                    else {
+                        e=pt_format(t,(uint32_t)part->start,(uint32_t)part->count,fs,f->flags,f->label);
+                        if(!e) { char letter; e=pt_rescan_target(d,(uint32_t)part->start,(uint32_t)part->count,&letter); if(e==-EOPNOTSUPP)e=1; }
+                    }
+                } else {
+                    f->generation=generation;f->sectors=(uint32_t)part->count;f->filesystem=fs;f->cluster_bytes=0;
+                    f->supported_filesystems=fs==32 ? CIUKI_FORMAT_FAT32 : fs==16 ? CIUKI_FORMAT_FAT16 : CIUKI_FORMAT_FAT12;
+                    f->flags=CIUKI_FORMAT_UNFORMATTED;memset(f->label,0,sizeof(f->label));e=0;
+                }
+                goto done;
+            }
+        }
+        e=-ENOENT;
+    }
+done:
+    free(entry);free(t);return e;
+}
+int pt_info(unsigned disk,uint32_t start,uint32_t sectors,unsigned *filesystem,char label[12])
+{
+    const struct disk_backend *b=backend();int h=b->open(b->ctx,disk,false);if(h<0)return h;
+    struct ciuki_disk_format r={.version=CIUKI_DISK_VERSION,.size=sizeof(r),.start=start,.sectors=sectors};
+    int e=b->devctl(b->ctx,h,DISK_PARTITION_INFO,&r,sizeof(r));b->close(b->ctx,h);
+    if(!e) { *filesystem=r.filesystem;memcpy(label,r.label,12);label[11]=0; }return e;
 }

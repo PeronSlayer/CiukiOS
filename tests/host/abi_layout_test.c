@@ -4,6 +4,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ciuki/abi.h>
+#include "../../sdk/libdisk/include/libdisk.h"
+_Static_assert(sizeof(struct disk_volume)==20,"libdisk disk_volume ABI");
+_Static_assert(__builtin_offsetof(struct disk_volume,unmounted)==3,"libdisk unmounted offset");
 #include "../../sdk/sysroot-overlay/include/ciuki/font.h"
 /* fx-fontviews: additive libfont metadata; no kernel/wire layout changes. */
 _Static_assert(sizeof(struct ciuki_font_classification)==16,"font classification size");
@@ -1059,6 +1062,10 @@ static const struct expectation expectations[] = {
     {"constant.MEDIA_FLOPPY_READ", MEDIA_FLOPPY_READ, 0x4d1cu},
     {"constant.MEDIA_FLOPPY_WRITE", MEDIA_FLOPPY_WRITE, 0x4d1du},
     {"constant.DISK_PARTITION_ACQUIRE", DISK_PARTITION_ACQUIRE, 0x4409u},
+    {"constant.CIUKI_DISK_VOLUME_UNMOUNTED", CIUKI_DISK_VOLUME_UNMOUNTED, 2u},
+    {"constant.DISK_PARTITION_FORMAT", DISK_PARTITION_FORMAT, 0x440au},
+    {"constant.DISK_PARTITION_RESCAN", DISK_PARTITION_RESCAN, 0x440bu},
+    {"constant.DISK_PARTITION_INFO", DISK_PARTITION_INFO, 0x440cu},
     {"sizeof.ciuki_floppy_image", sizeof(struct ciuki_floppy_image), 32u},
     {"alignof.ciuki_floppy_image", _Alignof(struct ciuki_floppy_image), 4u},
     {"offsetof.ciuki_floppy_image.version", __builtin_offsetof(struct ciuki_floppy_image, version), 0u},
@@ -2806,6 +2813,22 @@ static const struct expectation expectations[] = {
     {"constant.DISK_PUBLISH", DISK_PUBLISH, 17413u},
     {"constant.DISK_RECHECK", DISK_RECHECK, 17416u},
     {"constant.DISK_SET_PHASE", DISK_SET_PHASE, 17415u},
+    {"sizeof.ciuki_disk_format", sizeof(struct ciuki_disk_format), 36u},
+    {"alignof.ciuki_disk_format", _Alignof(struct ciuki_disk_format), 4u},
+    {"offsetof.ciuki_disk_format.version", __builtin_offsetof(struct ciuki_disk_format, version), 0u},
+    {"offsetof.ciuki_disk_format.size", __builtin_offsetof(struct ciuki_disk_format, size), 4u},
+    {"offsetof.ciuki_disk_format.start", __builtin_offsetof(struct ciuki_disk_format, start), 8u},
+    {"offsetof.ciuki_disk_format.sectors", __builtin_offsetof(struct ciuki_disk_format, sectors), 12u},
+    {"offsetof.ciuki_disk_format.flags", __builtin_offsetof(struct ciuki_disk_format, flags), 16u},
+    {"offsetof.ciuki_disk_format.filesystem", __builtin_offsetof(struct ciuki_disk_format, filesystem), 20u},
+    {"offsetof.ciuki_disk_format.label", __builtin_offsetof(struct ciuki_disk_format, label), 24u},
+    {"sizeof.ciuki_disk_rescan", sizeof(struct ciuki_disk_rescan), 20u},
+    {"alignof.ciuki_disk_rescan", _Alignof(struct ciuki_disk_rescan), 4u},
+    {"offsetof.ciuki_disk_rescan.version", __builtin_offsetof(struct ciuki_disk_rescan, version), 0u},
+    {"offsetof.ciuki_disk_rescan.size", __builtin_offsetof(struct ciuki_disk_rescan, size), 4u},
+    {"offsetof.ciuki_disk_rescan.start", __builtin_offsetof(struct ciuki_disk_rescan, start), 8u},
+    {"offsetof.ciuki_disk_rescan.sectors", __builtin_offsetof(struct ciuki_disk_rescan, sectors), 12u},
+    {"offsetof.ciuki_disk_rescan.drive", __builtin_offsetof(struct ciuki_disk_rescan, drive), 16u},
     {"alignof.ciuki_disk_info", _Alignof(struct ciuki_disk_info), 4u},
     {"offsetof.ciuki_disk_info.lba_limit", __builtin_offsetof(struct ciuki_disk_info, lba_limit), 32u},
     {"offsetof.ciuki_disk_info.version", __builtin_offsetof(struct ciuki_disk_info, version), 0u},

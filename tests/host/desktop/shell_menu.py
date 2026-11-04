@@ -29,7 +29,7 @@ import sys
 PROGRAM_ORDER = ["ciuknote", "files", "netsurf", "tasks", "dosbox", "demo", "lua", "printers", "control", "music", "viewer", "paint", "terminal"]
 ACCESSORIES = ["calc", "gfxdemo", "charmap", "wordpad", "clock", "help", "mixer", "serial", "regedit", "viewer"]
 GAMES = ["mines", "solitaire", "freecell", "hearts"]
-SYSTEM_TOOLS = ["hwreport", "scandisk", "msconfig", "logview", "clipbrd", "resmeter", "schedtask", "sysinfo", "sysmon"]
+SYSTEM_TOOLS = ["hwreport", "scandisk", "msconfig", "logview", "clipbrd", "resmeter", "schedtask", "diskmgmt", "sysinfo", "sysmon"]
 SCREEN_W, SCREEN_H = 1024, 768
 ORB = json.loads((Path(__file__).resolve().parents[3] / "apps/desktop/start-orb.json").read_text())
 TOP_BAR = ORB["bar_height"]

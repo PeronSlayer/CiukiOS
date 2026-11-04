@@ -236,11 +236,23 @@ static int ntfs_add(struct storage *s, unsigned disk, unsigned partition, struct
     if (!e) storage_ntfs_mount(s, slot);
     return 0;
 }
+/* Namespace held. Editor/Setup leases reserve a physical device against
+ * new mounts for their entire lifetime, including every unlocked I/O. */
+static bool disk_mount_reserved(const struct storage *s,const struct blkdev *dev)
+{
+    for (unsigned i=0;dev && i<STORAGE_DISKS;i++) {
+        const struct storage_lease *l=&s->raw[i].lease;
+        if (s->raw[i].dev==dev && (l->state==CIUKI_DISK_LEASE_HELD ||
+            l->state==CIUKI_DISK_LEASE_PUBLISHED || l->io_active)) return true;
+    }
+    return false;
+}
 int storage_ntfs_mount(struct storage *s, unsigned slot)
 {
     if (!s || !s->ready || s->stopped || slot >= STORAGE_NTFS || !s->ntfs[slot].present) return -FS_EINVAL;
     struct storage_ntfs *n = &s->ntfs[slot];
     vfs_lock(&s->vfs,0);
+    if (!n->present || n->mounting || disk_mount_reserved(s,n->part.parent)) { vfs_unlock(&s->vfs); return -FS_EBUSY; }
     for (unsigned d=3;d<26;d++) if (s->vfs.ro_volumes[d]==&n->ro) { vfs_unlock(&s->vfs); return -FS_EBUSY; }
     if (n->ro.mounted) { vfs_unlock(&s->vfs); return -FS_EBUSY; }
     unsigned d = n->drive;
@@ -249,12 +261,15 @@ int storage_ntfs_mount(struct storage *s, unsigned slot)
         if (d >= 26) { n->error=-FS_ENOSPC; vfs_unlock(&s->vfs); return n->error; }
     }
     vfs_reserve_locked(&s->vfs,vfs_drive_mask(d)); vfs_tag_locked(&s->vfs,"mount"); vfs_site_locked(&s->vfs,"mount");
-    if (s->stopped || n->ro.mounted || vfs_drive_present(&s->vfs,d)) { vfs_unlock(&s->vfs); return -FS_EBUSY; }
+    if (s->stopped || !n->present || n->ro.mounted || n->mounting || disk_mount_reserved(s,n->part.parent) ||
+        vfs_drive_present(&s->vfs,d)) { vfs_unlock(&s->vfs); return -FS_EBUSY; }
+    n->mounting=true;
     n->drive=d; /* also serializes concurrent preparation of this slot */
     refresh_ntfs(n);
     int e = VFS_IO(&s->vfs,fs_ro_mount(&n->ro, &ntfs_ops, &s->cache, &n->io, 0, n->io.capacity));
     if (!e) e = vfs_attach_ro_locked(&s->vfs, d, &n->ro);
     if (e && n->ro.mounted) VFS_IO_VOID(&s->vfs,fs_ro_unmount(&n->ro));
+    n->mounting=false;
     n->error = e;
     vfs_unlock(&s->vfs); return e ? e : (int)d;
 }
@@ -381,6 +396,7 @@ int storage_publish_locked(struct storage *s, unsigned disk, unsigned d,
     }
     if (!e) { v->write_sequence = ++s->sequence; e = vfs_attach_locked(&s->vfs, d, &v->fat); }
     if (e) {
+        fat_census_end(&v->fat);
         v->fat.mounted = false;
         cache_invalidate(&s->cache, &v->io, true);
         memset(v, 0, sizeof(*v));
@@ -777,7 +793,13 @@ static int format_write(struct storage_volume *v, const struct ciuki_media_forma
     }
     e=format_transfer(v,r->generation,0,1,b,false);
     if (e) return e;
-    if (v->drive>=2) { sectors_per_track=fs_rd16(b+24); heads=fs_rd16(b+26); }
+    if (v->drive>=2) {
+        sectors_per_track=fs_rd16(b+24); heads=fs_rd16(b+26);
+        /* Blank fixed/USB partitions have no previous BPB geometry.
+         * Saturated LBA-assist CHS is advisory; all I/O remains bounded LBA. */
+        if (!sectors_per_track || sectors_per_track>63) sectors_per_track=63;
+        if (!heads || heads>255) heads=255;
+    }
     else if (!(r->flags&CIUKI_FORMAT_LOW_LEVEL) && fs_rd16(b+11)==512 && fs_rd16(b+26)==2 &&
              (fs_rd16(b+24)==9 || fs_rd16(b+24)==15 || fs_rd16(b+24)==18 || fs_rd16(b+24)==36))
         sectors_per_track=fs_rd16(b+24);
@@ -832,6 +854,50 @@ static int format_write(struct storage_volume *v, const struct ciuki_media_forma
     format_boot(b,g,v,label,serial,sectors_per_track,heads);
     if (g->type==32) e=format_transfer(v,r->generation,6,1,b,true);
     if (!e) e=format_publish_boot(v,r->generation,b,b+512);
+    return e;
+}
+/* Typed metadata only. Mount a private read-only view with the existing FAT
+ * parser; expose no file contents or raw data. Namespace is held on entry. */
+int storage_partition_info(struct storage *s,unsigned disk,const struct partition *p,struct ciuki_disk_format *r)
+{
+    struct storage_volume *v=fs_page_alloc(); if(!v)return -FS_ENOMEM;
+    memset(v,0,sizeof(*v));
+    int e=blkpart_init(&v->part,s->raw[disk].dev,p);
+    struct blkdev *view=e ? 0 : blkpart_device(&v->part);
+    if(!e) {
+        struct vfs_io_state io=vfs_io_begin_locked(&s->vfs);
+        e=fat_mount(&v->fat,&s->cache,view,0,p->count,false);
+        vfs_io_end_locked(&s->vfs,io);
+    }
+    r->filesystem=e ? 0 : v->fat.type;memset(r->label,0,sizeof(r->label));
+    if(!e) memcpy(r->label,v->fat.volume_label,11);
+    fat_census_end(&v->fat);if(view)cache_invalidate(&s->cache,view,true);fs_page_free(v);
+    return e==-FS_EINVAL ? 0 : e;
+}
+/* Namespace held by disklease.c, which validates the exact live partition
+ * and excludes every mounted/active/system extent under the editor lease.
+ * Reuse the removable formatter's geometry, surface check and boot-last
+ * publication on a private bounded blkpart; never publish a transient FAT. */
+int storage_format_partition(struct storage *s,unsigned disk,const struct partition *p,struct ciuki_disk_format *r)
+{
+    unsigned family=p->type==0x0b || p->type==0x0c ? 32 : p->type==0x0e || p->type==6 || p->type==4 ? 16 : p->type==1 ? 12 : 0;
+    struct removable_geometry g;
+    char label[11];
+    if ((r->filesystem!=32 && (!family || r->filesystem!=family)) || (r->flags&~CIUKI_FORMAT_QUICK) ||
+        format_label(r->label,label) || !format_geometry(p->count,r->filesystem,false,&g)) return -FS_EINVAL;
+    _Static_assert(sizeof(struct storage_volume)<=4096,"format view fits one page");
+    struct storage_volume *v=fs_page_alloc();
+    uint8_t *buffer=fs_page_alloc();
+    if (!v || !buffer) { fs_page_free(v); fs_page_free(buffer); return -FS_ENOMEM; }
+    memset(v,0,sizeof(*v)); v->drive=4;
+    int e=blkpart_init(&v->part,s->raw[disk].dev,p);
+    struct ciuki_media_format f={.generation=s->raw[disk].dev->media_generation,.flags=r->flags};
+    if (!e) {
+        struct vfs_io_state io=vfs_io_begin_locked(&s->vfs);
+        e=format_write(v,&f,&g,label,buffer);
+        vfs_io_end_locked(&s->vfs,io);
+    }
+    fs_page_free(buffer); fs_page_free(v);
     return e;
 }
 int storage_format_removable(struct storage *s, struct ciuki_media_format *r, bool execute)
