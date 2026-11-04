@@ -47,6 +47,11 @@ It records prior stand-ins, intentional generic fallbacks and missing native
 source sizes (as distinct from available derived runtime sizes). Unknown
 file/program fallbacks remain intentional. Solitaire and FreeCell share
 Tango's games category rather than using a face as FreeCell's icon.
+Disk Management and ScanDisk intentionally share Tango's `drive-harddisk`
+subject, matching their explicit program mappings and shell rows. The
+[freedesktop Icon Naming Specification](https://specifications.freedesktop.org/icon-naming/latest/)
+defines this name for hard-disk drives. Regenerate the inventory when adding
+a program mapping; this does not change the store pixels or its hash.
 External application's own embedded artwork and user-provided shortcut
 artwork are outside this system asset catalogue.
 

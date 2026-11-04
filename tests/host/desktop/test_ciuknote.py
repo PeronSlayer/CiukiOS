@@ -221,7 +221,8 @@ class CiuknoteTests(unittest.TestCase):
         Programs submenu (tests/host/desktop/shell_menu.py). Adding or removing a /Programs program can move a
         submenu row; this test names the inventory, and the desktop cases must follow."""
         programs = bin_programs()
-        expected = ["calc", "charmap", "ciukide", "ciuknote", "clipbrd", "clock", "control", "demo", "dosbox", "files", "freecell", "gfxdemo", "hearts", "hello", "help", "hwreport", "libc_smoke", "logview", "lua", "mines", "mixer", "mplayer", "msconfig", "music", "paint", "printers", "quickview", "recorder", "regedit", "resmeter", "scandisk", "schedtask", "sectest", "serial", "solitaire", "sysinfo", "sysmon", "tasks", "tcc", "terminal", "viewer", "wordpad"]
+        # Disk Management belongs to the existing System Tools group, so it adds no Programs row.
+        expected = ["calc", "charmap", "ciukide", "ciuknote", "clipbrd", "clock", "control", "demo", "diskmgmt", "dosbox", "files", "freecell", "gfxdemo", "hearts", "hello", "help", "hwreport", "libc_smoke", "logview", "lua", "mines", "mixer", "mplayer", "msconfig", "music", "paint", "printers", "quickview", "recorder", "regedit", "resmeter", "scandisk", "schedtask", "sectest", "serial", "solitaire", "sysinfo", "sysmon", "tasks", "tcc", "terminal", "viewer", "wordpad"]
         self.assertEqual(programs, expected,
                          "the image's /Programs changed: check the Programs submenu rows of the desktop cases")
         menu = load("note_shell_menu", ROOT / "tests/host/desktop/shell_menu.py")
