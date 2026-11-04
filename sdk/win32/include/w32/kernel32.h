@@ -157,6 +157,11 @@ DWORD W32API GetPrivateProfileSectionA(const char *, char *, DWORD,
 DWORD W32API GetPrivateProfileSectionNamesA(char *, DWORD, const char *);
 BOOL W32API SystemTimeToFileTime(const SYSTEMTIME *, FILETIME *);
 BOOL W32API FileTimeToSystemTime(const FILETIME *, SYSTEMTIME *);
+DWORD W32API GetTimeZoneInformation(TIME_ZONE_INFORMATION *);
+BOOL W32API SystemTimeToTzSpecificLocalTime(const TIME_ZONE_INFORMATION *,
+                                         const SYSTEMTIME *, SYSTEMTIME *);
+BOOL W32API TzSpecificLocalTimeToSystemTime(const TIME_ZONE_INFORMATION *,
+                                         const SYSTEMTIME *, SYSTEMTIME *);
 void W32API GetSystemTime(SYSTEMTIME *);
 DWORD W32API TlsAlloc(void);
 BOOL W32API TlsFree(DWORD);
