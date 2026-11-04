@@ -524,7 +524,17 @@ static void race_hook(struct pager_io *io)
     if (race_kind == 0) { cr3 = 0; ua_destroy(race_space); }
     else if (race_kind == 1) for (uint32_t i = 0; i < 8; i++) store_page(race_space, CIUKI_MMAP_BASE + i * PAGE_SIZE, pattern(i, 55));
     else if (race_kind == 2) CHECK(!ua_munmap(race_space, CIUKI_MMAP_BASE + 2 * PAGE_SIZE, 2 * PAGE_SIZE));
-    else if (race_kind == 3) shutdown_result = pager_shutdown();
+    else if (race_kind == 3) {
+        /* This synchronous I/O hook holds the page-out worker until it
+         * returns. Advance the timeout without recursively driving that
+         * blocked worker or scanning memory that it cannot reclaim yet. */
+        void (*saved_sleep)(void) = memory_sleep;
+        uint64_t started = g_ticks;
+        memory_sleep = stalled_manager;
+        shutdown_result = pager_shutdown();
+        CHECK(g_ticks - started == DRAIN_MS);
+        memory_sleep = saved_sleep;
+    }
     else if (race_kind == 4) {
         /* Second fault on the page being read: coalesced, no second I/O. */
         CHECK(!io->write);
