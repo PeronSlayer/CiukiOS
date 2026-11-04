@@ -116,7 +116,7 @@ class WordpadTests(unittest.TestCase):
         with self.scratch() as temp:
             folder = Path(temp)
             fixtures.generate_images(folder / "img")
-            binary = self.compile(folder, "image", [*CORE, "apps/wordpad/image.c", "tests/host/desktop/wordpad_image_test.c"])
+            binary = self.compile(folder, "image", [*CORE, "apps/wordpad/image.c", "apps/libdeskui/metafile.c", "apps/libdeskui/clipstore.c", "apps/desktop/protocol.c", "tests/host/desktop/wordpad_image_test.c"])
             self.assertIn("PASS wordpad image", self.run_binary(folder, binary, str(folder / "img")))
 
     def test_application_with_fake_file_system(self):
@@ -124,7 +124,7 @@ class WordpadTests(unittest.TestCase):
             folder = Path(temp)
             fixtures = load("wordpad_fixtures", ROOT / "tests/host/desktop/wordpad_fixtures.py")
             fixtures.generate(folder / "fx")
-            binary = self.compile(folder, "wordpad", [*CORE, *IMPORT, "apps/wordpad/app.c", "apps/ciuknote/doc.c", *TOOLKIT, *CLIPBOARD,
+            binary = self.compile(folder, "wordpad", [*CORE, *IMPORT, "apps/wordpad/app.c", "apps/wordpad/image.c", "apps/libdeskui/metafile.c", "apps/ciuknote/doc.c", *TOOLKIT, *CLIPBOARD,
                                                       "apps/libprint/print.c", "apps/libprint/render.c", "tests/host/desktop/wordpad_test.c"],
                                   extra=["-DWP_UNDO_BYTES=(1u<<20)"])   # a small undo budget, to test the cap
             out = self.run_binary(folder, binary, str(folder / "wp"), WORDPAD_FIXTURES=str(folder / "fx"))

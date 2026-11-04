@@ -19,6 +19,7 @@
 struct wp_image_ops {
     int (*decode)(unsigned kind, const uint8_t *data, size_t len, uint32_t **px, unsigned *w, unsigned *h);
     int (*png)(const uint32_t *px, unsigned w, unsigned h, uint8_t **out, size_t *len);
+    int (*metafile)(const struct wp_pic *, uint32_t **px, unsigned *w, unsigned *h);
 };
 struct wp_draw_ops {
     struct wp_text_ops text;

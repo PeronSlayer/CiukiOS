@@ -3597,6 +3597,7 @@ extern int host_pixel_format(DWORD,int);
 extern BOOL W32API w32_user_gl_target(DWORD,DWORD *);
 extern BOOL W32API w32_user_gl_damage(DWORD);
 #include "g5b_clipboard_test.h"
+#include "metaview_test.h"
 static void test_production_gdi(void) {
   CHECK(host_gdi_proc && host_ddraw_seam);
   /* An old v1 table ends before the v2 tail. ASan guards its exact size. */
@@ -3696,6 +3697,7 @@ static void test_production_gdi(void) {
   }
   test_cf_bitmap();
   test_g5b_handles();
+  test_metaview_bridge();
   test_draw_icon();
   test_palette();
   dd_window = CreateWindowExA(0, "USER fixture", "dd", WS_VISIBLE | WS_POPUP,

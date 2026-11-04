@@ -456,7 +456,14 @@ static const struct wp_pic *pic_ready(struct wp_app *a, struct wp_pic *p)
     if (p->px_state == WP_PX_UNTRIED) {
         p->px_state = WP_PX_FAILED;
         uint32_t *px = NULL; unsigned w = 0, h = 0;
-        if (a->images && a->images->decode && p->len && a->images->decode(p->kind, p->data, p->len, &px, &w, &h) == 0 && px) {
+        int decoded = -ENOTSUP;
+        if (a->images && p->len) {
+            if ((p->kind == WP_PIC_WMF || p->kind == WP_PIC_EMF) && a->images->metafile)
+                decoded = a->images->metafile(p, &px, &w, &h);
+            else if (a->images->decode) decoded = a->images->decode(p->kind, p->data, p->len, &px, &w, &h);
+        }
+        p->px_error = decoded;
+        if (!decoded && px) {
             p->px = px; p->pxw = w; p->pxh = h; p->px_state = WP_PX_OK;
             if (!p->pw || !p->ph) { p->pw = w; p->ph = h; }
         }
@@ -561,6 +568,15 @@ static int paste_system(struct wp_app *a)
         free(d);
     }
     if (du_clip_available(DESK_CF_UNICODETEXT) == 1 || du_clip_available(DESK_CF_TEXT) == 1) return 0;   /* the text path below */
+    const unsigned diagrams[] = {DESK_CF_ENHMETAFILE, DESK_CF_METAFILEPICT};
+    for (unsigned i = 0; i < 2; i++) if (du_clip_available(diagrams[i]) == 1) {
+        void *d = NULL; uint32_t n = 0;
+        if (!clip_get_format(diagrams[i], &d, &n) && d) {
+            struct wp_pic *p = wp_pic_from_metafile(diagrams[i], d, n);
+            free(d);
+            if (p) { insert_picture(a, p); return 1; }
+        } else free(d);
+    }
     if (du_clip_available(DESK_CF_DIB) == 1) {
         void *d = NULL; uint32_t n = 0;
         if (!clip_get_format(DESK_CF_DIB, &d, &n) && d) {
@@ -633,6 +649,8 @@ static void draw_picture(struct paint_ctx *p, const struct wp_piece *pc)
         du_fill(c, (struct du_rect){x, y, w, h}, 0xf0f0f0u);
         du_outline(c, (struct du_rect){x, y, w, h}, 0x808080u);
         char label[48]; snprintf(label, sizeof(label), "%s", pic->cls[0] ? pic->cls : kind[pic->kind < 7 ? pic->kind : 0]);
+        if ((pic->kind == WP_PIC_WMF || pic->kind == WP_PIC_EMF) && pic->px_error == -ENOTSUP)
+            snprintf(label, sizeof(label), "Unsupported metafile");
         if (w > 40 && h > 14) du_text(c, x + 4, y + 3, label, 0x606060u);
     }
     if (p->selected && p->sel_x0 <= pc->x && p->sel_x1 >= pc->x + pc->w) {

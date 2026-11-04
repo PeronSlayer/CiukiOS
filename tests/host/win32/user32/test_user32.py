@@ -33,7 +33,8 @@ def build_fixture(out, gl=False):
     subprocess.run([*flags,'-c',str(ROOT/'tests/host/win32/user32/kernel_bridge.c'),'-o',str(bridge)],check=True)
     objects=[bridge]
     sources=sorted((ROOT/'sdk/win32/user32').glob('*.c'))+[
-        ROOT/'apps/libdeskui/v3.c',ROOT/'apps/libdeskui/iconx.c',ROOT/'apps/libdeskui/clipstore.c',ROOT/'apps/desktop/protocol.c',ROOT/'apps/desktop/keymap.c',
+        ROOT/'apps/libdeskui/metafile.c',ROOT/'apps/libdeskui/clipboard.c',ROOT/'apps/libdeskui/clipfile.c',
+        ROOT/'apps/wordpad/rich.c',ROOT/'apps/wordpad/rtf.c',ROOT/'apps/libdeskui/v3.c',ROOT/'apps/libdeskui/iconx.c',ROOT/'apps/libdeskui/clipstore.c',ROOT/'apps/desktop/protocol.c',ROOT/'apps/desktop/keymap.c',
         ROOT/'sdk/win32/services/bytes.c',HERE/'user32_test.c',
         *[ROOT/'apps/w32srv'/n for n in ('registry.c','storage.c','directory.c','defaults.c','protocol.c','posix_io.c','progman.c','restart.c','shell_fs.c')]]
     for i,source in enumerate(sources):
@@ -108,6 +109,7 @@ class User32Tests(unittest.TestCase):
         out=ROOT/'build/host/win32/user32'
         code,output=run_fixture(out,build_fixture(out))
         self.assertEqual(code,0,output)
+        self.assertIn('TRACE fx-os-metaview Win32 WMF/EMF publish, native expected pixels, WordPad adapter/RTF and CLP byte retention',output)
         self.assertIn('PASS USER production kernel queues and teardown',output)
         self.assertIn('[win32] exit pid=',output)
         for line in ('TRACE window order','TRACE display seam','TRACE lifecycle','TRACE SystemParametersInfo',

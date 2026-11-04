@@ -86,6 +86,7 @@ def inputs():
     files.extend(ROOT / name for name in ("src/kernel/ndis/package.c", "src/kernel/ndis/package.h",
                  "src/kernel/lib/sha256.c", "src/kernel/include/ciuki/sha256.h"))
     files.append(ROOT / "assets/brand/ciuki-logo.png")
+    files.append(ROOT / "sdk/win32/gdi32/metafile_records.h")
     files.append(ROOT / "sdk/win32/include/w32/server.h")
     files.append(ROOT / "sdk/win32/include/w32/console.h")
     files.append(ROOT / "apps/w32srv/console_protocol.h")

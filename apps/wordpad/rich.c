@@ -671,7 +671,7 @@ struct wp_pic *wp_pic_new(unsigned kind, const void *data, size_t len)
 {
     struct wp_pic *p = calloc(1, sizeof(*p));
     if (!p) return NULL;
-    p->refs = 1; p->kind = (uint8_t)kind; p->scalex = p->scaley = 100;
+    p->meta_mode = 8; p->refs = 1; p->kind = (uint8_t)kind; p->scalex = p->scaley = 100;
     if (len) {
         p->data = malloc(len);
         if (!p->data) { free(p); return NULL; }
@@ -758,4 +758,22 @@ unsigned wp_pic_count_used(const struct wp_doc *d)
     unsigned n = 0;
     for (unsigned i = 0; i < d->nruns; i++) if (d->runs[i].a.pic) n += d->runs[i].len / WP_PIC_MARK_LEN;
     return n;
+}
+
+struct wp_pic *wp_pic_from_metafile(unsigned format, const void *data, size_t len)
+{
+    unsigned prefix = format == 3 ? 12 : 0;
+    if ((format != 3 && format != 14) || !data || len <= prefix || len > (16u << 20)) return NULL;
+    const uint8_t *b = data;
+    struct wp_pic *p = wp_pic_new(prefix ? WP_PIC_WMF : WP_PIC_EMF, b + prefix, len - prefix);
+    if (p && prefix) {
+        p->meta_mode = (int32_t)le32(b); p->meta_x = (int32_t)le32(b + 4); p->meta_y = (int32_t)le32(b + 8);
+        static const unsigned units[] = {0,96,254,2540,100,1000,1440,2540,2540};
+        if (p->meta_mode >= 1 && p->meta_mode <= 8 && p->meta_x > 0 && p->meta_y > 0 &&
+            p->meta_x <= (1 << 20) && p->meta_y <= (1 << 20)) {
+            p->goalw = (int32_t)((int64_t)p->meta_x * 1440 / units[p->meta_mode]);
+            p->goalh = (int32_t)((int64_t)p->meta_y * 1440 / units[p->meta_mode]);
+        }
+    }
+    return p;
 }

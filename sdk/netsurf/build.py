@@ -98,6 +98,8 @@ def tool(name):
 def inputs(host=False):
     return {"pins": json.loads((ROOT / "config/netsurf.json").read_text()), "features": FEATURES, "ciuki_image_handlers": ["PNG", "JPEG"],
             "internet_options": {name:digest(ROOT / "apps/control" / name) for name in ("internet_options.h","internet_storage.h","profile_lock.h")},
+            "metafile_records": digest(ROOT / "sdk/win32/gdi32/metafile_records.h"),
+            "metafile_font": digest(ROOT / "apps/paint/default_font.h"),
             "stb_image": digest(ROOT / "third_party/stb/stb_image.h"),
             "port": hashes(HERE), "sdk": digest(SDK / "manifest.json"), "epoch": EPOCH, "host": host,
             "tools": {name: tool(name) for name in ("clang", "llvm-ar", "llvm-ranlib", "make", "perl", "pkg-config", "patch", "gawk", "flex", "bison")},
