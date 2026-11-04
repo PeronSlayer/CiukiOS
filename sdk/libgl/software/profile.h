@@ -19,6 +19,7 @@ enum sw_work {
   SW_FRAGMENT,
   SW_WRITE,
   SW_VERTEX,
+  SW_PACKED_PIXEL,
   SW_LOD_BOUND,
   SW_WORK_COUNT
 };

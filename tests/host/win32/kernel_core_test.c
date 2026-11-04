@@ -330,6 +330,29 @@ static void test_fpu(void)
         if(mode)for(unsigned i=160;i<288;i++)CHECK(!hardware[i]);
         fpu_task_release(&tasks[2]);
     }
+    /* fx-swgl-sse: two independently dirty Win32 owners, a native interlude
+     * which clears both CR4 SSE bits, and 1000 lazy round trips. */
+    g_cpu_fxsr=g_cpu_sse=true;fpu_init();
+    uint8_t areas[3][512] __attribute__((aligned(16)));
+    uint8_t expected[2][128];
+    struct task pair[3]={{.fpu_area=areas[0],.win32=true},
+        {.fpu_area=areas[1],.win32=true},{.fpu_area=areas[2]}};
+    for(unsigned thread=0;thread<2;thread++) {
+        g_current=&pair[thread];fpu_task_switch(g_current);fpu_handle_nm();
+        CHECK((fake_cr4&(CR4_OSFXSR|CR4_OSXMMEXCPT))==(CR4_OSFXSR|CR4_OSXMMEXCPT));
+        for(unsigned k=0;k<128;k++) hardware[160+k]=expected[thread][k]=(uint8_t)(k*37+thread*71);
+        *(uint32_t*)(hardware+24)=0x1f80u+(thread<<13);
+    }
+    for(unsigned round=0;round<1000;round++) {
+        g_current=&pair[2];fpu_task_switch(g_current);fpu_handle_nm();
+        CHECK(!(fake_cr4&(CR4_OSFXSR|CR4_OSXMMEXCPT)));
+        for(unsigned thread=0;thread<2;thread++) {
+            g_current=&pair[thread];fpu_task_switch(g_current);fpu_handle_nm();
+            CHECK(!memcmp(hardware+160,expected[thread],128));
+            CHECK(*(uint32_t*)(hardware+24)==0x1f80u+(thread<<13));
+        }
+    }
+    for(unsigned k=0;k<3;k++) fpu_task_release(&pair[k]);
     g_current=&controller;
     puts("w32 FPU: non-FXSR, FXSR-only, SSE; lazy native/Win32/VM owner save, release, initialization and CR4 policy PASS");
 }

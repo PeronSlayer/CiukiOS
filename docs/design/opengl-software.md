@@ -1,5 +1,17 @@
 # Software OpenGL subset (F7-01, 2026-10-15)
 
+## fx-swgl-sse: optional packed Win32 software spans
+
+The Win32 DLL can select an exact SSE1/MMX integer span worker when CPUID
+reports CMOV, MMX, FXSR and SSE and the personality reports SSE available.
+Other CPUs and unsupported fragment states use the scalar reference. Native
+programs retain their existing scalar FPU policy. This does not grant GPU
+qualification. The DLL build audits every object: MMX and SSE1 zero stores
+are confined to the dispatched worker, with EMMS before its return; SSE2
+and AVX are rejected. Perspective reconstruction, filtering, fragment order
+and attachment precision keep scalar results exactly. See
+[the research, implementation and validation record](../validation/fx-swgl-sse.md).
+
 ## f7-14 amendment (2026-10-26): one GL engine for native and Win32 programs
 
 Directive: [f7-14](../directives/f7-14-native-gl-hardware.md). This section

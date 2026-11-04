@@ -87,7 +87,7 @@ void gl_raster_tests(void) {
             v[j].uv[t][k]=(int)(random_value()%(6*65536))-3*65536;
       }
     }
-    struct sw_state s = {.width = 32,
+    struct sw_state s = {.cpu = sw_cpu_detect(1), .width = 32,
                          .height = 32,
                          .depth_test = trial % 2,
                          .depth_write = trial % 3 != 0,

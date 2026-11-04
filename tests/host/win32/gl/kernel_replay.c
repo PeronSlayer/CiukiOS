@@ -195,6 +195,7 @@ static void optional_formats_replay(void) {
   HDC dc=w32_gdi_surface_dc(&dib,(POINT){0},0,0); assert(dc);
   default_formats(2);
   assert(gl_quake3_enumerate_format(dc,8)==9);
+  assert(!w32_gdi_render3d_native(2u)); /* retired pre-SIMD sw_state layout */
   const struct gl_hw_driver *d=w32_gdi_render3d_native(GL_HW_VERSION);
   struct gl_hw_format f={64,64,24,8,0}; struct gl_hw_caps caps; unsigned id;
   assert(d->query(0,&f,&caps) && !d->open(0,&f,&id));

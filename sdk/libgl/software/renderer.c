@@ -4,6 +4,25 @@
 #include "../vendor/include/GL/gl.h"
 #include "extensions.h"
 #include "profile.h"
+#ifndef SW_SCALAR_ONLY
+unsigned sw_cpu_select(unsigned edx, int os_sse) {
+  unsigned caps = 0;
+  if (edx & (1u << 15)) caps |= SW_CPU_CMOV;
+  if (edx & (1u << 23)) caps |= SW_CPU_MMX;
+  if (os_sse && (edx & (1u << 24)) && (edx & (1u << 25)))
+    caps |= SW_CPU_SSE;
+  return caps;
+}
+unsigned sw_cpu_detect(int os_sse) {
+  unsigned a, b, c, d;
+  __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d)
+                   : "a"(0), "c"(0));
+  if (!a) return 0;
+  __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d)
+                   : "a"(1), "c"(0));
+  return sw_cpu_select(d, os_sse);
+}
+#endif
 static int clamp(int v, int lo, int hi) {
   return v < lo ? lo : v > hi ? hi : v;
 }
@@ -547,6 +566,8 @@ static int mip_lod(const struct sw_texture *t, const struct gradient g[2],
         shift += 31u - (unsigned)__builtin_clz(size);
       int64_t det = du * q - (int64_t)uv[k] * dq;
       uint64_t n = det < 0 ? (uint64_t)-det : (uint64_t)det;
+      /* All four derivatives share Q^2. Max and floor-division commute,
+       * so ordinary footprints need one division rather than four. */
       if (shift < 64 && n <= (UINT64_MAX >> shift)) {
         n <<= shift;
         if (n > largest)
@@ -688,222 +709,34 @@ static void plane_step(struct plane *p, int64_t area) {
     p->value++;
   }
 }
+#define SW_TARGET
+#define SW_TRIANGLE_FN triangle_scalar
+#include "triangle.h"
+#undef SW_TRIANGLE_FN
+#undef SW_TARGET
+#if !defined(CIUKI_GL_NATIVE) && !defined(SW_SCALAR_ONLY)
+#include "packed.h"
+#define SW_TARGET __attribute__((target("mmx,sse,no-sse2"), force_align_arg_pointer))
+#define SW_TRIANGLE_FN triangle_packed
+#define SW_PACKED 1
+#include "triangle.h"
+#undef SW_PACKED
+#undef SW_TRIANGLE_FN
+#undef SW_TARGET
+#endif
 void sw_triangle(struct sw_state *s, const struct sw_vertex *a,
                  const struct sw_vertex *b, const struct sw_vertex *c) {
-  int64_t area = edge(a, b, c->x, c->y);
-  if (!area || !s->width || !s->height)
+#if !defined(CIUKI_GL_NATIVE) && !defined(SW_SCALAR_ONLY)
+  if ((s->cpu & SW_CPU_PACKED) == SW_CPU_PACKED && packed_state(s)) {
+    if (s->statistics) s->statistics->packed_draws++;
+    triangle_packed(s, a, b, c);
     return;
-  if (area < 0) {
-    const struct sw_vertex *t = b;
-    b = c;
-    c = t;
-    area = -area;
   }
-  int x0 = clamp((a->x < b->x ? (a->x < c->x ? a->x : c->x)
-                              : (b->x < c->x ? b->x : c->x)) >>
-                     4,
-                 0, (int)s->width - 1);
-  int y0 = clamp((a->y < b->y ? (a->y < c->y ? a->y : c->y)
-                              : (b->y < c->y ? b->y : c->y)) >>
-                     4,
-                 0, (int)s->height - 1);
-  int x1 = clamp((a->x > b->x ? (a->x > c->x ? a->x : c->x)
-                              : (b->x > c->x ? b->x : c->x)) >>
-                     4,
-                 0, (int)s->width - 1);
-  int y1 = clamp((a->y > b->y ? (a->y > c->y ? a->y : c->y)
-                              : (b->y > c->y ? b->y : c->y)) >>
-                     4,
-                 0, (int)s->height - 1);
-  if (s->scissor) {
-    if (x0 < s->box[0])
-      x0 = s->box[0];
-    if (y0 < s->box[1])
-      y0 = s->box[1];
-    if (x1 >= s->box[0] + s->box[2])
-      x1 = s->box[0] + s->box[2] - 1;
-    if (y1 >= s->box[1] + s->box[3])
-      y1 = s->box[1] + s->box[3] - 1;
-  }
-  if (x0 > x1 || y0 > y1)
-    return;
-  SW_COUNT(SW_TRIANGLE, 1);
-  int textured[2], fixed_lod[2] = {-1, -1};
-  struct gradient gradients[2][2] = {0};
-  for (int t = 0; t < 2; t++) {
-    textured[t] = s->unit[t].enabled && complete(s->unit[t].texture);
-    if (!textured[t])
-      continue;
-    for (int k = 0; k < 2; k++) {
-      gradients[t][0].u[k] = gradient(a->uv[t][k], b->uv[t][k], c->uv[t][k],
-                                      a->y, b->y, c->y, area);
-      gradients[t][1].u[k] = -gradient(a->uv[t][k], b->uv[t][k], c->uv[t][k],
-                                       a->x, b->x, c->x, area);
-    }
-    gradients[t][0].q =
-        gradient(a->qw[t], b->qw[t], c->qw[t], a->y, b->y, c->y, area);
-    gradients[t][1].q =
-        -gradient(a->qw[t], b->qw[t], c->qw[t], a->x, b->x, c->x, area);
-    const struct sw_texture *tex = s->unit[t].texture;
-    if (tex->min == tex->mag)
-      fixed_lod[t] = 0;
-    else if (a->qw[t] == b->qw[t] && a->qw[t] == c->qw[t])
-      fixed_lod[t] = mip_lod(tex, gradients[t], a->uv[t], a->qw[t]);
-  }
-  int64_t row[3] = {edge(b, c, x0 * 16 + 8, y0 * 16 + 8),
-                    edge(c, a, x0 * 16 + 8, y0 * 16 + 8),
-                    edge(a, b, x0 * 16 + 8, y0 * 16 + 8)};
-  int64_t dx[3] = {-(c->y - b->y) * 16, -(a->y - c->y) * 16,
-                   -(b->y - a->y) * 16};
-  int64_t dy[3] = {(c->x - b->x) * 16, (a->x - c->x) * 16, (b->x - a->x) * 16};
-  int bias[3] = {!top(b, c), !top(c, a), !top(a, b)};
-  struct plane planes[12] = {0};
-  int values[3][12];
-  const struct sw_vertex *vertices[3] = {a, b, c};
-  int varying[12], varying_count = 0;
-  for (int j = 0; j < 3; j++) {
-    const struct sw_vertex *v = vertices[j];
-    values[j][0] = v->z;
-    for (int k = 0; k < 4; k++)
-      values[j][1 + k] = v->color[k];
-    values[j][5] = s->fog ? v->fog : 0;
-    for (int t = 0; t < 2; t++) {
-      values[j][6 + t * 3] = textured[t] ? v->uv[t][0] : 0;
-      values[j][7 + t * 3] = textured[t] ? v->uv[t][1] : 0;
-      values[j][8 + t * 3] = textured[t] ? v->qw[t] : 0;
-    }
-  }
-  for (int k = 0; k < 12; k++) {
-    struct plane *p = &planes[k];
-    if (values[0][k] == values[1][k] && values[0][k] == values[2][k]) {
-      p->value = values[0][k];
-      continue;
-    }
-    varying[varying_count++] = k;
-    for (int j = 0; j < 3; j++) {
-      p->row += row[j] * values[j][k];
-      p->dx += dx[j] * values[j][k];
-      p->dy += dy[j] * values[j][k];
-    }
-    p->step = p->dx / area;
-    p->step_rem = p->dx % area;
-    if (p->step_rem < 0) {
-      p->step--;
-      p->step_rem += area;
-    }
-  }
-  int early_depth = s->depth_test && !(s->stencil && s->stencil_test);
-  /* Reuse only for an identical denominator. Horizontal spans commonly have
-   * constant Q, including the two lightmap units; no approximation is made. */
-  unsigned reciprocal_q[2] = {0, 0};
-  uint64_t reciprocal[2] = {0, 0};
-  for (int y = y0; y <= y1; y++) {
-    int first = 0, last = x1 - x0;
-    /* Intersect the three half-open edge inequalities to visit the span only.
-     */
-    for (int j = 0; j < 3; j++) {
-      int64_t e = row[j] - bias[j];
-      if (dx[j] > 0 && e < 0) {
-        int64_t lo = (-e + dx[j] - 1) / dx[j];
-        if (lo > first)
-          first = lo > last ? last + 1 : (int)lo;
-      } else if (dx[j] < 0) {
-        if (e < 0) {
-          last = -1;
-          break;
-        }
-        int64_t hi = e / -dx[j];
-        if (hi < last)
-          last = (int)hi;
-      } else if (!dx[j] && e < 0) {
-        last = -1;
-        break;
-      }
-    }
-    if (first <= last) {
-      SW_COUNT(SW_SPAN, 1);
-      SW_COUNT(SW_ATTRIBUTE_SETUP, varying_count);
-      for (int j = 0; j < varying_count; j++)
-        plane_start(&planes[varying[j]], first, area);
-      int row_lod[2] = {fixed_lod[0], fixed_lod[1]};
-      int row_checked[2] = {0, 0};
-      for (int x = x0 + first; x <= x0 + last; x++) {
-        SW_COUNT(SW_COVERED, 1);
-        int z = plane_value(&planes[0]);
-        unsigned at = (s->height - 1 - (unsigned)y) * s->width + (unsigned)x;
-        if (early_depth &&
-            !compare(s->depth_func,
-                     clamp(z + s->offset, 0, s->depth24 ? 16777215 : 65535),
-                     s->depth24 ? (int)s->depth24[at] : s->depth[at])) {
-          SW_COUNT(SW_EARLY_REJECT, 1);
-          goto next_pixel;
-        }
-        SW_COUNT(SW_SHADED, 1);
-        int primary[4], col[4];
-        for (int k = 0; k < 4; k++)
-          primary[k] = col[k] = plane_value(&planes[1 + k]);
-        for (int t = 0; t < 2; t++)
-          if (textured[t]) {
-            const struct sw_texture *tex = s->unit[t].texture;
-            int q = plane_value(&planes[8 + t * 3]), uv[2], projected[2],
-                pixel[4];
-            /* Delay the certificate until a fragment survives early depth.
-             * Occluded rows do no extra texture/LOD work. The current planes
-             * and last covered pixel bound every remaining shaded fragment. */
-            if (row_lod[t] < 0 && !row_checked[t]) {
-              row_checked[t] = 1;
-              if (x0 + last - x >= 7 && !planes[8 + t * 3].dx) {
-                int start[2], end[2];
-                for (int k = 0; k < 2; k++) {
-                  const struct plane *p = &planes[6 + t * 3 + k];
-                  start[k] = plane_value(p);
-                  end[k] = p->dx ? (int)((p->row + p->dx * last) / area) : start[k];
-                }
-                row_lod[t] = span_lod(tex, gradients[t], start, end, q);
-              }
-            }
-            unsigned den = q < 0 ? (unsigned)-q : (unsigned)q;
-            if (den >= 4096 && den != 1048576 &&
-                den != reciprocal_q[t]) {
-              reciprocal_q[t] = den;
-              if (den == reciprocal_q[1 - t])
-                reciprocal[t] = reciprocal[1 - t];
-              else {
-                SW_COUNT(SW_PERSPECTIVE_DIV, 1);
-                reciprocal[t] = reciprocal48(den);
-              }
-            }
-            for (int k = 0; k < 2; k++) {
-              uv[k] = plane_value(&planes[6 + t * 3 + k]);
-              projected[k] = coordinate(project(uv[k], q, reciprocal[t]),
-                                        k ? tex->wrap_t : tex->wrap_s);
-            }
-            int lod = row_lod[t] >= 0 ? row_lod[t]
-                                        : mip_lod(tex, gradients[t], uv, q);
-            sample(tex, projected[0], projected[1], lod, pixel);
-            if (sw_base_format(tex->image[0].internal) == GL_ALPHA)
-              pixel[0] = pixel[1] = pixel[2] = 255;
-            environment(&s->unit[t], pixel, primary, col);
-          }
-        if (s->fog) {
-          int f = clamp(plane_value(&planes[5]), 0, 255), fog[4];
-          unpack((unsigned)s->fog_color, fog);
-          for (int k = 0; k < 3; k++)
-            col[k] = (col[k] * f + fog[k] * (255 - f) + 127) / 255;
-        }
-        sw_fragment(s, x, y, z, col);
-      next_pixel:
-        SW_COUNT(SW_ATTRIBUTE_STEP, varying_count);
-        for (int j = 0; j < varying_count; j++)
-          plane_step(&planes[varying[j]], area);
-      }
-    }
-    for (int j = 0; j < varying_count; j++)
-      planes[varying[j]].row += planes[varying[j]].dy;
-    for (int j = 0; j < 3; j++)
-      row[j] += dy[j];
-  }
+#endif
+  if (s->statistics) s->statistics->scalar_draws++;
+  triangle_scalar(s, a, b, c);
 }
+
 void sw_line(struct sw_state *s, const struct sw_vertex *a,
              const struct sw_vertex *b) {
   int dx = ab(b->x - a->x), dy = ab(b->y - a->y), n = (dx > dy ? dx : dy) / 16;

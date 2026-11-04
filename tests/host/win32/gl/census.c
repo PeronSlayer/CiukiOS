@@ -24,6 +24,7 @@ unsigned gl_census_test_option(char *out,unsigned cap) {
   memcpy(out,setting,n+1); return n;
 }
 void test_gl_diagnostic(const char *line) {
+  if (!strncmp(line,"GL_SW ",6)) { puts(line); return; }
   if (!recording) return;
   if (!strncmp(line,"GL_CENSUS_PART ",15)) {
     unsigned context,record,part,end; int at=0;

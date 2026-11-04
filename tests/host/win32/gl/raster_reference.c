@@ -15,7 +15,9 @@
 #define sw_base_format reference_base_format
 unsigned reference_base_format(unsigned);
 #define mip_lod reference_unused_mip_lod
+#define SW_SCALAR_ONLY 1
 #include "../../../../sdk/libgl/software/renderer.c"
+#undef SW_SCALAR_ONLY
 #undef mip_lod
 /* Retain the division-based footprint/LOD oracle from before amendment 1. */
 static int mip_lod(const struct sw_texture *t, const struct gradient g[2],
