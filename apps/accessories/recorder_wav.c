@@ -75,7 +75,7 @@ int rec_wav_read(FILE *file, int16_t **pcm, unsigned *frames,
     int error=0;
     if (fseek(file,(long)data,SEEK_SET)) error=-EIO;
     uint64_t phase=0; unsigned out=0;
-    uint8_t raw[4096];
+    uint8_t raw[2048]; /* the loops handle partial chunks; keeps the frame under 4 KiB */
     while (!error && bytes) {
         unsigned n=bytes<sizeof(raw) ? bytes : sizeof(raw);
         if (fread(raw,1,n,file)!=n) { error=-EIO; break; }
@@ -103,7 +103,7 @@ int rec_wav_write(FILE *file, const int16_t *pcm, unsigned frames,
     memcpy(h+36,"data",4); put32(h+40,bytes);
     if (fwrite(h,1,sizeof(h),file)!=sizeof(h)) return -EIO;
     uint64_t phase=0; unsigned input=0,left=bytes;
-    uint8_t raw[4096];
+    uint8_t raw[2048]; /* the loops handle partial chunks; keeps the frame under 4 KiB */
     while (left) {
         unsigned n=frames-input; if (n>1024) n=1024;
         uint32_t used=0,written=0;
