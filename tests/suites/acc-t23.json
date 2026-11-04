@@ -1149,6 +1149,23 @@
      "note": "one DOS VM at a time: the cleanup after the close"
     },
     {
+     "name": "doom-desktop",
+     "check": "doom",
+     "requires": [
+      "doom-exit"
+     ],
+     "settle": 3,
+     "dismiss_low_resources": "doom-exit",
+     "screen": {
+      "geometry": [
+       1024,
+       768
+      ],
+      "desktop": true
+     },
+     "on_fail": "continue"
+    },
+    {
      "name": "wolf3d-launch",
      "check": "wolf3d",
      "actions": [
@@ -1376,6 +1393,23 @@
      "note": "one DOS VM at a time: the cleanup after the close"
     },
     {
+     "name": "wolf3d-desktop",
+     "check": "wolf3d",
+     "requires": [
+      "wolf3d-exit"
+     ],
+     "settle": 3,
+     "dismiss_low_resources": "wolf3d-exit",
+     "screen": {
+      "geometry": [
+       1024,
+       768
+      ],
+      "desktop": true
+     },
+     "on_fail": "continue"
+    },
+    {
      "name": "war2-launch",
      "check": "war2",
      "actions": [
@@ -1600,6 +1634,23 @@
      "settle": 5,
      "wait": "^\\[dosvm\\] lifecycle stage=cleanup vm=\\d+ generation=\\d+ result=0 ",
      "note": "one DOS VM at a time: the cleanup after the close"
+    },
+    {
+     "name": "war2-desktop",
+     "check": "war2",
+     "requires": [
+      "war2-exit"
+     ],
+     "settle": 3,
+     "dismiss_low_resources": "war2-exit",
+     "screen": {
+      "geometry": [
+       1024,
+       768
+      ],
+      "desktop": true
+     },
+     "on_fail": "continue"
     },
     {
      "name": "duke3d-launch",
@@ -1829,6 +1880,23 @@
      "note": "one DOS VM at a time: the cleanup after the close"
     },
     {
+     "name": "duke3d-desktop",
+     "check": "duke3d",
+     "requires": [
+      "duke3d-exit"
+     ],
+     "settle": 3,
+     "dismiss_low_resources": "duke3d-exit",
+     "screen": {
+      "geometry": [
+       1024,
+       768
+      ],
+      "desktop": true
+     },
+     "on_fail": "continue"
+    },
+    {
      "name": "quake-launch",
      "check": "quake",
      "actions": [
@@ -2053,6 +2121,23 @@
      "settle": 5,
      "wait": "^\\[dosvm\\] lifecycle stage=cleanup vm=\\d+ generation=\\d+ result=0 ",
      "note": "one DOS VM at a time: the cleanup after the close"
+    },
+    {
+     "name": "quake-desktop",
+     "check": "quake",
+     "requires": [
+      "quake-exit"
+     ],
+     "settle": 3,
+     "dismiss_low_resources": "quake-exit",
+     "screen": {
+      "geometry": [
+       1024,
+       768
+      ],
+      "desktop": true
+     },
+     "on_fail": "continue"
     }
    ],
    "figures": [
@@ -3380,6 +3465,7 @@
      "name": "desktop",
      "check": "cleanup",
      "settle": 3,
+     "dismiss_low_resources": "cleanup",
      "screen": {
       "geometry": [
        1024,
@@ -3608,6 +3694,7 @@
      "name": "desktop",
      "check": "cleanup",
      "settle": 3,
+     "dismiss_low_resources": "cleanup",
      "screen": {
       "geometry": [
        1024,
@@ -3876,6 +3963,7 @@
      "name": "desktop",
      "check": "cleanup",
      "settle": 3,
+     "dismiss_low_resources": "cleanup",
      "screen": {
       "geometry": [
        1024,
@@ -4160,6 +4248,7 @@
      "name": "desktop",
      "check": "cleanup",
      "settle": 3,
+     "dismiss_low_resources": "cleanup",
      "screen": {
       "geometry": [
        1024,
@@ -4408,6 +4497,7 @@
      "name": "desktop",
      "check": "cleanup",
      "settle": 3,
+     "dismiss_low_resources": "cleanup",
      "screen": {
       "geometry": [
        1024,
@@ -4712,6 +4802,7 @@
      "name": "desktop",
      "check": "cleanup",
      "settle": 3,
+     "dismiss_low_resources": "cleanup",
      "screen": {
       "geometry": [
        1024,
@@ -4953,6 +5044,7 @@
      "name": "desktop",
      "check": "cleanup",
      "settle": 3,
+     "dismiss_low_resources": "cleanup",
      "screen": {
       "geometry": [
        1024,
@@ -5213,6 +5305,7 @@
      "name": "desktop",
      "check": "cleanup",
      "settle": 3,
+     "dismiss_low_resources": "cleanup",
      "screen": {
       "geometry": [
        1024,
@@ -5500,6 +5593,7 @@
      "name": "desktop",
      "check": "cleanup",
      "settle": 3,
+     "dismiss_low_resources": "cleanup",
      "screen": {
       "geometry": [
        1024,
@@ -5709,6 +5803,7 @@
      "name": "desktop",
      "check": "cleanup",
      "settle": 3,
+     "dismiss_low_resources": "cleanup",
      "screen": {
       "geometry": [
        1024,
@@ -6026,6 +6121,7 @@
      "name": "desktop",
      "check": "cleanup",
      "settle": 3,
+     "dismiss_low_resources": "cleanup",
      "screen": {
       "geometry": [
        1024,
@@ -6515,6 +6611,7 @@
      "name": "desktop",
      "check": "cleanup",
      "settle": 3,
+     "dismiss_low_resources": "cleanup",
      "screen": {
       "geometry": [
        1024,
@@ -6767,6 +6864,7 @@
      "name": "desktop",
      "check": "cleanup",
      "settle": 3,
+     "dismiss_low_resources": "cleanup",
      "screen": {
       "geometry": [
        1024,
@@ -7046,6 +7144,7 @@
      "name": "desktop",
      "check": "cleanup",
      "settle": 3,
+     "dismiss_low_resources": "cleanup",
      "screen": {
       "geometry": [
        1024,
@@ -7466,6 +7565,7 @@
      "name": "desktop",
      "check": "cleanup",
      "settle": 3,
+     "dismiss_low_resources": "cleanup",
      "screen": {
       "geometry": [
        1024,
@@ -7755,6 +7855,7 @@
      "name": "desktop",
      "check": "cleanup",
      "settle": 3,
+     "dismiss_low_resources": "cleanup",
      "screen": {
       "geometry": [
        1024,
@@ -8003,6 +8104,7 @@
      "name": "desktop",
      "check": "cleanup",
      "settle": 3,
+     "dismiss_low_resources": "cleanup",
      "screen": {
       "geometry": [
        1024,
@@ -8331,6 +8433,7 @@
      "name": "desktop",
      "check": "cleanup",
      "settle": 3,
+     "dismiss_low_resources": "cleanup",
      "screen": {
       "geometry": [
        1024,
@@ -8804,6 +8907,7 @@
      "name": "desktop",
      "check": "cleanup",
      "settle": 3,
+     "dismiss_low_resources": "cleanup",
      "screen": {
       "geometry": [
        1024,
@@ -9206,6 +9310,7 @@
      "name": "desktop",
      "check": "cleanup",
      "settle": 3,
+     "dismiss_low_resources": "cleanup",
      "screen": {
       "geometry": [
        1024,
@@ -9476,6 +9581,7 @@
        "name": "desktop",
        "check": "cleanup",
        "settle": 3,
+       "dismiss_low_resources": "cleanup",
        "screen": {
         "geometry": [
          1024,
@@ -9734,6 +9840,7 @@
        "name": "desktop",
        "check": "cleanup",
        "settle": 3,
+       "dismiss_low_resources": "cleanup",
        "screen": {
         "geometry": [
          1024,
@@ -9993,6 +10100,7 @@
        "name": "desktop",
        "check": "cleanup",
        "settle": 3,
+       "dismiss_low_resources": "cleanup",
        "screen": {
         "geometry": [
          1024,
@@ -10238,6 +10346,7 @@
        "name": "desktop",
        "check": "cleanup",
        "settle": 3,
+       "dismiss_low_resources": "cleanup",
        "screen": {
         "geometry": [
          1024,
@@ -10553,6 +10662,7 @@
        "name": "desktop",
        "check": "cleanup",
        "settle": 3,
+       "dismiss_low_resources": "cleanup",
        "screen": {
         "geometry": [
          1024,
@@ -10854,6 +10964,7 @@
        "name": "desktop",
        "check": "cleanup",
        "settle": 3,
+       "dismiss_low_resources": "cleanup",
        "screen": {
         "geometry": [
          1024,
@@ -11189,6 +11300,7 @@
        "name": "desktop",
        "check": "cleanup",
        "settle": 3,
+       "dismiss_low_resources": "cleanup",
        "screen": {
         "geometry": [
          1024,
@@ -11510,6 +11622,7 @@
        "name": "desktop",
        "check": "cleanup",
        "settle": 3,
+       "dismiss_low_resources": "cleanup",
        "screen": {
         "geometry": [
          1024,
@@ -11782,6 +11895,7 @@
        "name": "desktop",
        "check": "cleanup",
        "settle": 3,
+       "dismiss_low_resources": "cleanup",
        "screen": {
         "geometry": [
          1024,
@@ -12040,6 +12154,7 @@
        "name": "desktop",
        "check": "cleanup",
        "settle": 3,
+       "dismiss_low_resources": "cleanup",
        "screen": {
         "geometry": [
          1024,
@@ -12331,6 +12446,7 @@
        "name": "desktop",
        "check": "cleanup",
        "settle": 3,
+       "dismiss_low_resources": "cleanup",
        "screen": {
         "geometry": [
          1024,
@@ -12608,6 +12724,7 @@
        "name": "desktop",
        "check": "cleanup",
        "settle": 3,
+       "dismiss_low_resources": "cleanup",
        "screen": {
         "geometry": [
          1024,
@@ -12926,6 +13043,7 @@
        "name": "desktop",
        "check": "cleanup",
        "settle": 3,
+       "dismiss_low_resources": "cleanup",
        "screen": {
         "geometry": [
          1024,
@@ -13230,6 +13348,7 @@
        "name": "desktop",
        "check": "cleanup",
        "settle": 3,
+       "dismiss_low_resources": "cleanup",
        "screen": {
         "geometry": [
          1024,
@@ -13470,6 +13589,7 @@
        "name": "desktop",
        "check": "cleanup",
        "settle": 3,
+       "dismiss_low_resources": "cleanup",
        "screen": {
         "geometry": [
          1024,
@@ -13696,6 +13816,7 @@
        "name": "desktop",
        "check": "cleanup",
        "settle": 3,
+       "dismiss_low_resources": "cleanup",
        "screen": {
         "geometry": [
          1024,
@@ -14044,6 +14165,7 @@
        "name": "desktop",
        "check": "cleanup",
        "settle": 3,
+       "dismiss_low_resources": "cleanup",
        "screen": {
         "geometry": [
          1024,
@@ -14378,6 +14500,7 @@
        "name": "desktop",
        "check": "cleanup",
        "settle": 3,
+       "dismiss_low_resources": "cleanup",
        "screen": {
         "geometry": [
          1024,
@@ -14716,6 +14839,7 @@
        "name": "desktop",
        "check": "cleanup",
        "settle": 3,
+       "dismiss_low_resources": "cleanup",
        "screen": {
         "geometry": [
          1024,
@@ -15040,6 +15164,7 @@
        "name": "desktop",
        "check": "cleanup",
        "settle": 3,
+       "dismiss_low_resources": "cleanup",
        "screen": {
         "geometry": [
          1024,
@@ -33632,6 +33757,19 @@
      "check": "extenders",
      "timeout": 120,
      "wait": "^\\[dosvm\\] lifecycle stage=cleanup vm=<<proof_vm>> generation=<<proof_gen>> result=0 data_loss=0 retained=0$"
+    },
+    {
+     "name": "desktop",
+     "check": "extenders",
+     "settle": 3,
+     "dismiss_low_resources": "cleanup",
+     "screen": {
+      "geometry": [
+       1024,
+       768
+      ],
+      "desktop": true
+     }
     }
    ]
   },

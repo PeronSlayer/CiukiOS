@@ -38,7 +38,7 @@ static void program_balloon_cancel(struct desktop *d,uint32_t window,uint32_t id
         int slot=program_tray_find(d,window,d->sh.balloon_id);
         if (slot>=0) program_tray_event(d,(unsigned)slot,0x403);
         if (d->sh.notification.active) damage(d,desk_shell_notification_bounds(d));
-        d->sh.notification.active=0; d->sh.balloon_window=0;
+        shell_notification_closed(d); d->sh.balloon_window=0;
         damage(d,notification_icon_box(d));
     }
 }

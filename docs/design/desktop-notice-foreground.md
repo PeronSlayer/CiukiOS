@@ -66,6 +66,24 @@ service turn after closure, outside close/answer callbacks. The queue has
 16 entries; overflow is diagnosed and the incoming notice is discarded
 without touching an existing dialog. No new panic path is used.
 
+## Acceptance checkpoints
+
+Acceptance follow-up, 2026-11-04: Q191824 permits cancelling the low-space
+warning; the Resource Kit distinguishes it from allocation failures on a full
+volume. The runner may cancel only the canonical Low disk space warning after
+successful VM cleanup. Out of memory and Out of disk space remain blocking
+failures. Notice records survive program return and passing desktop screenshots.
+The colour heuristic checks shell layout; it cannot establish dialog closure.
+The shell emits `message-closed` from actual message destruction and
+`notify-closed` on Esc, pointer dismissal, expiry, cancellation or replacement
+of an active balloon. Replacement records closure before the next open record.
+The runner pairs each close with a preceding, unambiguous open from the same
+desktop task, kind, icon, title and body in the same boot. Only that pair retires
+a warning; an Esc request without acknowledgment times out. Unexpected errors
+remain blocking even when later closed. A failed checkpoint in the multi-game
+case remains failed while later games continue. Images predating these close
+records cannot establish successful dismissal and need updated desktop code.
+
 ## Activation audit
 
 All production `desk_focus()` callers under `apps/desktop/` are classified

@@ -93,7 +93,9 @@ def cases():
                       {'name':'pmwproof','check':'extenders','timeout':180,
                        'wait':r'^\[dosproof\] vm=<<proof_vm>> gen=<<proof_gen>> fixture=PMWPROOF result=pass$'},
                       {'name':'returned','check':'extenders','timeout':120,'wait':r'^\[console\] dosbox: program returned vm=<<proof_vm>> generation=<<proof_gen>> early=0$'},
-                      {'name':'cleanup','check':'extenders','timeout':120,'wait':r'^\[dosvm\] lifecycle stage=cleanup vm=<<proof_vm>> generation=<<proof_gen>> result=0 data_loss=0 retained=0$'}]}]
+                      {'name':'cleanup','check':'extenders','timeout':120,'wait':r'^\[dosvm\] lifecycle stage=cleanup vm=<<proof_vm>> generation=<<proof_gen>> result=0 data_loss=0 retained=0$'},
+                      {'name':'desktop','check':'extenders','settle':3,'dismiss_low_resources':'cleanup',
+                       'screen':{'geometry':[1024,768],'desktop':True}}]}]
 
 
 def stage(host,image,overlay,directory,root=ROOT):
