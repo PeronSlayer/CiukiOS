@@ -752,9 +752,14 @@ static void control_worker(void *unused)
             TEST_HOOK(4); /* host fixture pauses after the exclusive handoff */
             if (close) {
                 free_rx(s);
-                /* The facade emulates public blocking mode. Teardown owns
-                 * the netconn exclusively and must honour its linger time. */
-                if(s->conn)netconn_set_nonblocking(s->conn,0);
+                /* Native close is deferred and bounded by the one-second
+                 * transport contract, regardless of an application's option.
+                 * Winsock performs its longer interruptible wait before this
+                 * exclusive handoff. Never occupy control for 30 seconds. */
+                if(s->conn) {
+                    netconn_set_nonblocking(s->conn,0);
+                    if(s->conn->linger>1)s->conn->linger=1;
+                }
                 err_t e = ERR_OK;
                 int ipx_error=s->ipx ? net_ipx_close(s->ipx) : 0;
                 if(ipx_error)e=ERR_WOULDBLOCK;

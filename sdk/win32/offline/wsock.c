@@ -104,6 +104,9 @@ static __attribute__((noinline)) int acquire(uintptr_t socket_,int *type) {
     if(!starts) error=10093;
     else if(blocking_current())error=10036;
     else for(unsigned i=0;i<WS_SLOTS;i++) if(sockets[i].handle && sockets[i].handle==socket_) {
+        /* Close may still refuse linger or be cancelled. Retry pending I/O
+         * until it restores the fd or commits by removing the handle. */
+        if(sockets[i].fd<0) { error=10035;break; }
         fd=native(CIUKI_SYS_FCNTL,(uintptr_t)sockets[i].fd,F_DUPFD_CLOEXEC,0,0);
         if(fd<0) { error=win_error(-fd); fd=-1; }
         else { lease_add(fd,sockets[i].nonblocking,socket_);if(type) *type=sockets[i].type; }
@@ -159,7 +162,11 @@ int W32API WSACleanup(void) {
             creating=0;
         }
         async_cleanup();
-        for(unsigned i=0;i<WS_SLOTS;i++) if(sockets[i].handle) { fds[count++]=sockets[i].fd; sockets[i].handle=0; }
+        for(unsigned i=0;i<WS_SLOTS;i++) if(sockets[i].handle) {
+            /* A close operation may already own the original descriptor. */
+            if(sockets[i].fd>=0)fds[count++]=sockets[i].fd;
+            sockets[i].handle=0;
+        }
     } else { unlock();return 0; }
     unlock(); for(unsigned i=0;i<count;i++) {
         struct ciuki_socket_linger abortive={1,0};
@@ -183,9 +190,38 @@ uintptr_t W32API socket(int family,int type,int protocol) {
     int fd=create_native(family,type,protocol);
     return fd<0 ? (uintptr_t)result(fd) : adopt(fd,type,family);
 }
+static __attribute__((noinline)) int close_finish(uintptr_t socket_,int fd,int r,int restore) {
+    lock();int cancelled=leases[fd].cancelled || leases[fd].generation!=generation;
+    /* Thread-local hook cancellation leaves an uncommitted close available
+     * for retry. Process cleanup invalidates the generation/handle instead. */
+    restore=restore && starts && leases[fd].generation==generation;
+    for(unsigned i=0;i<WS_SLOTS;i++)if(sockets[i].handle==socket_ && sockets[i].fd<0) {
+        if(restore)sockets[i].fd=fd;else sockets[i].handle=0;
+        break;
+    }
+    if(!restore) {
+        for(unsigned i=0;i<CIUKI_OPEN_MAX;i++)if(leases[i].used && leases[i].socket==socket_ && i!=(unsigned)fd)leases[i].cancelled=1;
+        if(cancelled) {
+            struct ciuki_socket_linger abortive={1,0};
+            struct ciuki_socket_option q={.size=sizeof(q),.version=1,.fd=fd,.operation=1,.level=SOL_SOCKET,
+                .name=SO_LINGER,.value=WP(&abortive),.length=sizeof(abortive)};
+            (void)native(CIUKI_SYS_SOCKOPT,(uintptr_t)&q,0,0,0);
+        }
+        int closed=native(CIUKI_SYS_CLOSE,(uintptr_t)fd,0,0,0);if(!r)r=closed;
+    }
+    leases[fd].used=0;unlock();return result(cancelled?-EINTR:r);
+}
 int W32API closesocket(uintptr_t socket_) {
-    int type=0,fd=acquire(socket_,&type);if(fd<0)return -1;
-    int ipv4=0;lock();for(unsigned i=0;i<WS_SLOTS;i++)if(sockets[i].handle==socket_)ipv4=sockets[i].family==AF_INET;unlock();
+    /* Transfer the table's fd, reserving the slot for a possible nonblocking
+     * linger refusal. Releasing resources must work with a full native table. */
+    int fd=-1,type=0,ipv4=0,error=10038;lock();
+    if(!starts)error=10093;
+    else if(blocking_current())error=10036;
+    else for(unsigned i=0;i<WS_SLOTS;i++)if(sockets[i].handle==socket_ && socket_ && sockets[i].fd>=0) {
+        fd=sockets[i].fd;type=sockets[i].type;ipv4=sockets[i].family==AF_INET;
+        lease_add(fd,sockets[i].nonblocking,socket_);sockets[i].fd=-1;break;
+    }
+    unlock();if(fd<0)return fail(error);
     if(ipv4 && type==SOCK_STREAM) {
         struct ciuki_socket_linger linger={0};unsigned bytes=sizeof(linger);
         struct ciuki_socket_option q={.size=sizeof(q),.version=1,.fd=fd,.level=SOL_SOCKET,.name=SO_LINGER,.value=WP(&linger),.length=WP(&bytes)};
@@ -195,24 +231,17 @@ int W32API closesocket(uintptr_t socket_) {
                 unsigned pending=0;bytes=4;q.name=SO_TX_BYTES;q.value=WP(&pending);
                 int r=native(CIUKI_SYS_SOCKOPT,(uintptr_t)&q,0,0,0);
                 if(r<0 || !pending)break;
-                if(leases[fd].nonblocking)return result(finish(fd,-EAGAIN));
+                if(leases[fd].nonblocking)return close_finish(socket_,fd,-EAGAIN,1);
                 r=sync_pause(fd,deadline);
                 if(r==-ETIMEDOUT) {
                     linger.seconds=0;q.name=SO_LINGER;q.value=WP(&linger);q.operation=1;q.length=sizeof(linger);
                     (void)native(CIUKI_SYS_SOCKOPT,(uintptr_t)&q,0,0,0);break;
                 }
-                if(r)return result(finish(fd,r));
+                if(r)return close_finish(socket_,fd,r,1);
             }
         }
     }
-    int original=-1;lock();for(unsigned i=0;i<WS_SLOTS;i++)if(sockets[i].handle==socket_) {
-        original=sockets[i].fd;sockets[i].handle=0;
-        for(unsigned j=0;j<CIUKI_OPEN_MAX;j++)if(leases[j].used && leases[j].socket==socket_ && j!=(unsigned)fd)leases[j].cancelled=1;
-        break;
-    }
-    unlock();
-    int r=original<0?-EINTR:native(CIUKI_SYS_CLOSE,(uintptr_t)original,0,0,0);
-    return result(finish(fd,r));
+    return close_finish(socket_,fd,0,0);
 }
 static int family_of(uintptr_t s) {
     int family=AF_INET; lock();

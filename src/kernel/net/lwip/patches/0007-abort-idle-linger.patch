@@ -1,0 +1,14 @@
+--- a/src/api/api_msg.c
++++ b/src/api/api_msg.c
+@@ -981,8 +981,9 @@
+ #if LWIP_SO_LINGER
+     /* check linger possibilities before calling tcp_close */
+     err = ERR_OK;
+-    /* linger enabled/required at all? (i.e. is there untransmitted data left?) */
+-    if ((tpcb->state != LISTEN) && (conn->linger >= 0) && (tpcb->unsent || tpcb->unacked)) {
++    /* Zero linger resets even an idle stream; listeners have smaller PCBs. */
++    if ((tpcb->state != LISTEN) && (conn->linger >= 0) &&
++        ((conn->linger == 0) || tpcb->unsent || tpcb->unacked)) {
+       if (conn->linger == 0) {
+         /* data left but linger prevents waiting */
+         tcp_abort(tpcb);

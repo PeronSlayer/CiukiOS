@@ -30,6 +30,47 @@ The target measurement before implementation was 3,362,816 bytes for the network
 
 Enabling upstream linger exposed an out-of-bounds read: `api_msg.c` tested `unsent/unacked` on a smaller listening PCB. The pinned patch `0006-linger-listener-safety.patch` checks LISTEN before reading those fields and removes a redundant-parentheses warning in the newly compiled branch. Host cases close listening sockets with both abortive and positive linger and exercise final cleanup with a blocked accept. No panic path is added.
 
+## Review corrections (2026-11-04)
+
+Rechecked the primary sources above against the committed implementation and
+the lead's four findings. [Microsoft TerminateThread](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-terminatethread)
+does not notify DLLs, so the ordinary ExitThread resolver hook cannot reclaim a
+terminated worker. Use kernel32's existing post-termination cleanup boundary to
+release that native thread ID's leases and resolver token/storage, without DLL
+detach notifications or callbacks into the victim. Preserve normal ExitThread's
+release after detach and its TEB/thread identity check.
+
+[Microsoft closesocket](https://learn.microsoft.com/en-us/windows/win32/api/winsock/nf-winsock-closesocket)
+requires resource release and abortive reset semantics for enabled zero linger.
+Close must transfer the already owned native descriptor into a tracked operation,
+without allocating a duplicate; a nonblocking positive-linger refusal restores
+the handle. Thread-local hook cancellation also restores an uncommitted close
+for retry; final cleanup invalidates it and selects abortive release instead.
+The pinned netconn code only aborts when data is pending, so extend
+its listener-safe linger condition to abort idle and fully acknowledged streams
+as well. Final cleanup uses the same policy.
+
+The native teardown contract in `network-contract.md` remains binding: at most
+one second of transport close waiting. Keep the caller's option value for
+round trips and Winsock's interruptible wait (up to 30 seconds), but cap the
+exclusive control worker's netconn linger to one second at final handoff. This
+does not increase memory budgets or block native close on a remote peer.
+
+## Self-handle and refused-close corrections
+
+The second review's self-handle and refused-close corrections use
+[Microsoft DuplicateHandle](https://learn.microsoft.com/en-us/windows/win32/api/handleapi/nf-handleapi-duplicatehandle)
+and the TerminateThread/closesocket contracts above. A duplicated current-thread
+handle refers to the same thread. Return the thread object's stored ID in the
+existing object-query `value` field, and identify self before termination by that
+ID and the handle's terminate right. This also avoids releasing ownership when
+a self handle lacks permission. No new ABI record, constant or layout is needed.
+While close owns a live socket's fd, acquisition reports WSAEWOULDBLOCK under
+the facade guard. The overlapped worker consequently retries without publishing
+a result; a refused linger close restores the fd and preserves pending I/O.
+Committed closure still removes the handle. This retains close's ability to run
+without a spare native descriptor, and also covers blocking-hook cancellation.
+
 ## Verification entry points
 
 Run serially, prefixed with `nice -n 19`:
@@ -41,8 +82,33 @@ python3 -B tests/host/lwip/run.py --kernel
 python3 -B tests/host/win32/test_winsock.py
 python3 -B tests/host/test_winsock_probe.py
 python3 -B -m unittest tests.host.win32.test_kernel32.Kernel32Files.test_offline_facade
+python3 -B -m unittest tests.host.win32.test_kernel32.Kernel32Files.test_fx_cdclose_thread_exit_outside_loader_lock
+python3 -B -m unittest tests.host.win32.test_kernel_core.KernelCoreTests.test_production_mechanisms
 ```
 
 The real adapter tests do not substitute Linux sockets. They cover traffic through every returned catalogue entry; buffer pressure; linger reset/deadline and keepalive failure on a silent Ethernet peer; legacy async payloads, short buffers, cancellation and window destruction; repeated hook cancellation/retry; peer closes; 96 sequential workers, simultaneous result isolation and 97 TEB generations; and four threads blocked in recv/accept/connect/select across reference-counted and final cleanup. The existing facade oracle covers event/APC suppression and process-exit takeover. Sanitizer leak detection remains enabled. A ptrace-denied LeakSanitizer exit is an unsuccessful command even when all assertions completed.
+
+Review regressions stop recv/accept/connect/select/DNS workers without ordinary
+thread detach, check fd and allocation baselines through cleanup/restart, fill
+all 128 native fd entries before closing UDP/TCP and before nonblocking linger
+refusal, and check WSAECONNRESET on idle and fully acknowledged loopback peers.
+They also capture final cleanup's idle RST and queue unrelated native control
+work behind a 30-second linger socket, verifying both objects drain within two
+seconds. The kernel32 boundary fixture checks successful, failed and self
+termination ordering without DLL_THREAD_DETACH. The PE probe adds terminated
+I/O workers and idle/acknowledged abortive reset cases.
+
+The second review regressions link production kernel32 into the real-stack
+facade test. Workers duplicate their current-thread handle and terminate from
+blocked recv and DNS hooks; termination does not return or perform ordinary
+thread detach. Check the invalidated DNS token, empty leases/cache, cleanup
+within one second, restart and fd/allocation baselines. The kernel object
+fixture independently exercises production duplicate/query/terminate identity;
+the boundary fixture also refuses cleanup for invalid, wrong-type and
+query-only self handles. Another case saturates a loopback stream, submits
+WSARecv, runs the async worker from close's SO_TX_BYTES query after fd transfer,
+then proves WSAEWOULDBLOCK leaves it pending. Peer data subsequently completes
+that receive with the exact payload and one event signal, reclaiming the job.
+The PE probe includes duplicated self-handle recv/DNS termination and restart.
 
 The authored PE builds explicitly with `nice -n 19 python3 -B tests/win32/lan/build.py --winsock`. The lead runs `nice -n 19 python3 -B scripts/test/run.py winsock-beta --case winsock-beta` after integration and its canonical build. This is one ordinary `qemu-t23` boot, using the runner's private overlay, restricted network and standard memory/swap scope caps. Source and PE hashes are checked before staging; no test rebuilds the image. The probe checks real name/ordinal forwarding, catalogue traffic, option values, thread churn, a real window-message pump and cleanup/restart under four blocked calls. Ethernet link-loss and physical LAN soak remain qualification work for the lead.

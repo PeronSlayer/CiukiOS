@@ -39,7 +39,7 @@ static struct ws_async_host async_hosts[8];
 static uint32_t next_async=1;
 struct ws_network_events { int32_t events;int errors[10]; };
 static struct ws_slot *async_slot(uintptr_t s)
-{ for(unsigned i=0;i<WS_SLOTS;i++)if(sockets[i].handle==s && s)return &sockets[i];return 0; }
+{ for(unsigned i=0;i<WS_SLOTS;i++)if(sockets[i].handle==s && s && sockets[i].fd>=0)return &sockets[i];return 0; }
 static void async_rearm(uintptr_t s,unsigned events)
 { lock();struct ws_slot *slot=async_slot(s);if(slot)slot->armed|=events&slot->mask;unlock(); }
 static int async_record(struct ws_slot *,unsigned,int);
@@ -83,7 +83,7 @@ static void async_step(void)
     for(unsigned i=0;i<WS_SLOTS;i++) {
         lock();struct ws_slot *s=&sockets[i];uintptr_t h=s->handle;
         int fd=-1;
-        if(starts && h && s->mask) {
+        if(starts && h && s->fd>=0 && s->mask) {
             fd=native(CIUKI_SYS_FCNTL,(uintptr_t)s->fd,F_DUPFD_CLOEXEC,0,0);
             if(fd>=0)lease_add(fd,1,h);
         }
@@ -91,7 +91,7 @@ static void async_step(void)
         struct ciuki_pollfd p={fd,POLLIN|POLLOUT|POLLERR,0};
         int r=native(CIUKI_SYS_POLL,(uintptr_t)&p,1,0,0);
         lock();s=&sockets[i];
-        if(starts && s->handle==h && r>0) {
+        if(starts && s->handle==h && s->fd>=0 && r>0) {
             int error=0;
             if(p.revents&POLLERR) {
                 unsigned length=4;struct ciuki_socket_option o={.size=sizeof(o),.version=1,.fd=fd,.level=SOL_SOCKET,.name=SO_ERROR,.value=WP(&error),.length=WP(&length)};

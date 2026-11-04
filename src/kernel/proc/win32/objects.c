@@ -629,6 +629,9 @@ uint32_t w32_object_call(struct proc_thread *t, struct ciuki_w32_object_args *a)
             a->flags = e ? e->inherit : 0;
             a->type = o->type;
             a->result = o->exit_code;
+            /* Stable identity for self-termination through duplicated handles.
+             * Keep result as the exit code for GetExitCodeThread/Process. */
+            a->value = o->type == W32_OBJ_THREAD ? o->id : 0;
             break;
         }
         case W32_OBJ_SET_INHERIT: {
