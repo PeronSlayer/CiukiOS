@@ -58,13 +58,15 @@ struct dosvm_kbd {
     /* fx-keyhold: head_seq numbers the byte at the head of the queue. A key
      * pressed on the host has a slot from its make until the guest reads its
      * break: make_seq/break_seq locate the two in the queue, since is the
-     * guest time (PIT timeline, low 32 bits of us) the make was read, guest
-     * that guest code read it from port 60h (not only the ROM INT 9). While
+     * guest time (PIT timeline, low 32 bits of us) the make was read. catchup
+     * means guest code first read it from port 60h (not only the ROM INT 9)
+     * after the release was already queued, collapsing the physical press.
+     * A make read while still physically down keeps its release timing. While
      * hold_until is set the break waits in the keyboard: no OBF, no IRQ 1,
      * port 60h keeps its last byte. */
     uint32_t head_seq;
     uint64_t hold_until;
-    struct dosvm_kbd_down { uint16_t code; bool made, released, guest; uint32_t make_seq, break_seq, since; } down[DOSVM_KBD_DOWN];
+    struct dosvm_kbd_down { uint16_t code; bool made, released, catchup; uint32_t make_seq, break_seq, since; } down[DOSVM_KBD_DOWN];
 };
 struct dosvm_mouse {
     int32_t x, y, motion_x, motion_y, fraction_x, fraction_y, visible;

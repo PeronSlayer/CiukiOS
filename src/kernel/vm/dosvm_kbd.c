@@ -27,7 +27,11 @@ static void kbd_signal(struct dosvm *v)
  * than DOSVM_KBD_HOLD_US of guest time ago therefore waits in the keyboard
  * (no OBF, no IRQ 1) until the hold has elapsed; dosvm_kbd_clock releases it
  * as the PIT timeline advances. Only a make that guest code read from port
- * 60h (the game's own handler, or a poll) is paced: when only the ROM INT 9
+ * 60h (the game's own handler, or a poll) after its release was already
+ * queued is paced: a live press the guest observed while the host key was
+ * still down keeps its later release timing. Otherwise a synthetic hold
+ * can carry the triggering make into a dialog's next-key wait (Duke II,
+ * fx-acc19). When only the ROM INT 9
  * translated it, the key is a character in the BIOS buffer and nothing in
  * the guest tracks its press, so DOS typing keeps its speed. fx-acc18:
  * 200 ms matches the acceptance driver's press duration and covers the
@@ -53,7 +57,7 @@ static void kbd_pace(struct dosvm *v)
         const struct dosvm_kbd_down *d = &k->down[i];
         if (!d->code || !d->released || d->break_seq != k->head_seq) continue;
         uint32_t held = (uint32_t)v->pit.us - d->since;
-        if (d->made && d->guest && held < DOSVM_KBD_HOLD_US) {
+        if (d->made && d->catchup && held < DOSVM_KBD_HOLD_US) {
             k->hold_until = v->pit.us + (DOSVM_KBD_HOLD_US - held); k->stats.paced++;
         }
         return;
@@ -113,7 +117,10 @@ static uint8_t kbd_pop(struct dosvm *v, bool guest)
     for (unsigned i = 0; i < DOSVM_KBD_DOWN; i++) {
         struct dosvm_kbd_down *d = &k->down[i];
         if (!d->code) continue;
-        if (!d->made && d->make_seq == k->head_seq) { d->made = true; d->guest = guest; d->since = (uint32_t)v->pit.us; }
+        if (!d->made && d->make_seq == k->head_seq) {
+            d->made = true; d->catchup = guest && d->released;
+            d->since = (uint32_t)v->pit.us;
+        }
         else if (d->released && d->break_seq == k->head_seq) d->code = 0;
     }
     v->monitor.pic[0].irr &= ~2u;
