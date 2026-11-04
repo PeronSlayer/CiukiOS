@@ -12,7 +12,9 @@
 #include <strings.h>
 struct help_main {
     struct du_window window; struct du_ui ui; struct help_app app; struct du_job opening;
-    char pending[161], working[161], path[161]; char *text; size_t length;
+    char pending[256], working[256], path[256]; char *text; size_t length;
+    struct help_location pending_back,working_back;
+    int back_pending,opening_back;
     struct hf_document *document; unsigned page;
     int error; uint64_t open_revision,request_revision,opening_revision;
 };
@@ -20,6 +22,13 @@ static void quit(void *host) { du_window_close(&((struct help_main *)host)->wind
 static void read_help(void *arg)
 {
     struct help_main *m=arg;
+    if (m->opening_back) {
+        const struct help_location *b=&m->working_back;
+        m->error=hf_open_file(&m->document,b->path);
+        if (!m->error) m->error=hf_page_images(m->document,b->page);
+        if (!m->error && b->offset>m->document->pages[b->page].length) m->error=-EINVAL;
+        return;
+    }
     m->error=help_prepare_document(m->working,&m->document,&m->page,m->path);
     if (!m->error || !strncmp(m->working,"hlp:",4) || !strncmp(m->working,"chm:",4)) return;
     const char *ext=strrchr(m->working,'.');
@@ -41,7 +50,11 @@ static void idle(void *arg)
         int current=m->opening_revision==m->request_revision && m->open_revision==m->app.ta.revision;
         int r=current ? m->error : 0;
         if (!r && current) {
-            if (m->document) { r=help_accept_document(&m->app,m->document,m->page,m->path,m->working); if (!r) m->document=NULL; }
+            if (m->document) {
+                r=m->opening_back ? help_back_restore(&m->app,m->document,&m->working_back) :
+                    help_accept_document(&m->app,m->document,m->page,m->path,m->working);
+                if (!r) m->document=NULL;
+            }
             else r=help_open_bytes(&m->app,m->path,m->text,m->length);
 
         }
@@ -49,16 +62,24 @@ static void idle(void *arg)
         hf_close(m->document); m->document=NULL; free(m->text); m->text=NULL;
     } else if (m->pending[0] && !m->opening.started && m->window.configured && !m->ui.dirty && m->ui.frame_count) {
         memcpy(m->working,m->pending,sizeof(m->working)); m->pending[0]=0;
+        m->opening_back=m->back_pending; m->back_pending=0;
+        m->working_back=m->pending_back;
         m->open_revision=m->app.ta.revision;
         m->opening_revision=m->request_revision;
         int r=du_job_start_ui(&m->opening,read_help,m,&m->ui);
         if (r) du_message(&m->ui,H_D_INFO,"CiukiOS Help",strerror(-r),DU_DLG_ICON_WARNING,NULL,0,0,0);
     }
 }
+static int reopen_back(struct help_app *a,const struct help_location *b)
+{
+    struct help_main *m=a->host;
+    m->request_revision++; m->pending_back=*b; m->back_pending=1;
+    snprintf(m->pending,sizeof(m->pending),"%s",b->path); return 0;
+}
 static void request(struct help_main *m,const char *argument)
 {
     struct desk_help_request r;
-    m->request_revision++;
+    m->request_revision++; m->back_pending=0;
     if (!desk_help_decode(argument,&r) || r.format!=1 || r.command!=8) m->app.popup_only=0;
     if (desk_help_decode(argument,&r) && ((r.format==1 && r.command==2) || (r.format==2 && r.command==18))) { du_window_close(&m->window); return; }
     if (!strncmp(argument,"topic:",6)) {
@@ -93,7 +114,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "help: desktop connection failed: %s\n", strerror(errno)); free(m); return 1;
     }
     if (help_attach(&m->app, &m->ui)) { du_window_destroy(&m->window); free(m); return 1; }
-    m->app.quit = quit; m->app.host = m;
+    m->app.quit = quit; m->app.host = m; m->app.reopen_back=reopen_back;
     m->window.message=message; m->window.user=m;
     if (path) {
         struct desk_help_request initial;

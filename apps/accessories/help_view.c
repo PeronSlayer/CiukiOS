@@ -138,6 +138,7 @@ int help_load_text(struct help_app *a, const char *data, size_t n, const char *t
     a->ta.readonly = 0;
     int err = du_ta_set_text(&a->ta, copy, m);
     a->ta.readonly = 1; a->ta.cursor = a->ta.anchor = 0; a->ta.top = a->ta.left = 0;
+    a->ta.drag=DU_TA_DRAG_NONE; a->page_select_dragged=0;
     free(copy);
     if (err) return -EFBIG;
     if (title) status(a, title);
@@ -210,8 +211,11 @@ void help_back(struct help_app *a)
     a->restoring=1;
     if (b.topic==-2) {
         if (!a->document || strcmp(b.path,a->path)) {
-            struct hf_document *d=NULL; e=hf_open_file(&d,b.path);
-            if (!e) { e=help_document_adopt(a,d,b.page,b.path); if (e) hf_close(d); }
+            /* Reopening a different archive belongs to the host's background
+             * loader. Keep the history entry until its result is adopted. */
+            a->restoring=0;
+            e=a->reopen_back ? a->reopen_back(a,&b) : -ENOSYS;
+            if (!e) return;
         }
         if (!e) e=help_document_part(a,b.page,b.offset);
         if (!e) { a->page_scroll=b.scroll; du_ta_select(&a->ta,b.cursor,b.cursor); help_surface_update(a); }
@@ -240,27 +244,44 @@ int help_document_part(struct help_app *a,unsigned page,size_t offset)
     for (int id=H_WIZ_BACK;id<=H_WIZ_NO;id++) { struct du_widget *w=du_get(a->ui,id); if (!w->hidden) du_invalidate(a->ui,w->box); w->hidden=1; }
     contents_rebuild(a); index_fill(a); help_links(a); back_state(a); help_layout(a); return 0;
 }
-int help_document_adopt(struct help_app *a,struct hf_document *d,unsigned page,const char *path)
+static int document_adopt_part(struct help_app *a,struct hf_document *d,unsigned page,size_t offset,const char *path)
 {
-    if (d==a->document) return help_document_show(a,page);
+    if (d==a->document) return help_document_part(a,page,offset);
     int e=hf_page_images(d,page); if (e) return e;
-    struct hf_page *p=&d->pages[page]; size_t n=p->length>HF_TEXT_LIMIT ? HF_TEXT_LIMIT : p->length;
+    struct hf_page *p=&d->pages[page];
+    if (offset>p->length) return -EINVAL;
+    size_t n=p->length-offset; if (n>HF_TEXT_LIMIT) n=HF_TEXT_LIMIT;
     /* Validate/display before replacing the archive. Record the old file and
      * position while it is still alive. */
     struct help_location saved={.topic=a->topic,.page=a->external_page,.offset=a->external_offset,.cursor=a->ta.cursor,.scroll=a->page_scroll};
     snprintf(saved.path,sizeof(saved.path),"%s",a->path);
-    e=help_load_text(a,p->text,n,p->title); if (e) return e;
+    e=help_load_text(a,p->text+offset,n,p->title); if (e) return e;
     if (!a->restoring && saved.topic!=-1) {
         if (a->back_count==HELP_BACK_MAX) { memmove(a->back,a->back+1,(HELP_BACK_MAX-1)*sizeof(*a->back)); a->back_count--; }
         a->back[a->back_count++]=saved;
     }
-    hf_close(a->document); a->document=d; a->page_scroll=0; a->topic=-2; a->external_page=page; a->external_offset=0;
+    hf_close(a->document); a->document=d; a->page_scroll=0; a->topic=-2; a->external_page=page; a->external_offset=offset;
     memset(a->open_toc,1,sizeof(a->open_toc));
     snprintf(a->path,sizeof(a->path),"%s",path);
     a->wizard=0;
     for (int id=H_WIZ_BACK;id<=H_WIZ_NO;id++) { struct du_widget *w=du_get(a->ui,id); if (!w->hidden) du_invalidate(a->ui,w->box); w->hidden=1; }
     search_clear(a);
     contents_rebuild(a); index_fill(a); help_links(a); back_state(a); help_layout(a); du_focus(a->ui,H_TREE); return 0;
+}
+int help_document_adopt(struct help_app *a,struct hf_document *d,unsigned page,const char *path)
+{ return document_adopt_part(a,d,page,0,path); }
+int help_back_restore(struct help_app *a,struct hf_document *d,const struct help_location *b)
+{
+    if (!a->back_count) return -EAGAIN;
+    const struct help_location *top=&a->back[a->back_count-1];
+    if (top->topic!=b->topic || top->page!=b->page || top->offset!=b->offset ||
+        top->cursor!=b->cursor || top->scroll!=b->scroll || strcmp(top->path,b->path)) return -EAGAIN;
+    int restoring=a->restoring; a->restoring=1;
+    int e=document_adopt_part(a,d,b->page,b->offset,b->path);
+    a->restoring=restoring;
+    if (e) return e;
+    a->page_scroll=b->scroll; du_ta_select(&a->ta,b->cursor,b->cursor); help_surface_update(a);
+    a->back_count--; back_state(a); return 0;
 }
 int help_open_argument(struct help_app *a, const char *argument)
 {
@@ -367,9 +388,7 @@ void help_search_run(struct help_app *a)
     if (a->topic==-2 && a->document) {
         a->hit_count=0;
         for (unsigned i=0;e->text[0] && i<a->document->count && a->hit_count<HELP_HITS_MAX;i++) {
-            if (hf_page_load(a->document,i)) continue;
-            const char *text=a->document->pages[i].text; size_t len=strlen(e->text);
-            for (;*text;text++) if (!strncasecmp(text,e->text,len)) { a->hits[a->hit_count++]=(struct help_hit){i,1}; break; }
+            if (hf_page_matches(a->document,i,e->text)>0) a->hits[a->hit_count++]=(struct help_hit){i,1};
         }
     } else a->hit_count = help_search(e->text, a->hits, HELP_HITS_MAX);
     for (unsigned i = 0; i < a->hit_count; i++) a->hit_rows[i] = (struct du_item){.text = {a->topic==-2 ? a->document->pages[a->hits[i].topic].title : help_topics[a->hits[i].topic].title}};
@@ -527,7 +546,7 @@ void help_event(struct du_ui *u, const struct du_event *e, void *user)
         else if (e->id == H_M_OPEN) du_file_dialog(u, H_D_OPEN, 0, "Open", "/", "", du_posix_lister, NULL);
         else if (e->id == H_M_EXIT) { if (a->quit) a->quit(a->host); }
         else if (e->id == H_M_COPY) copy_selection(a);
-        else if (e->id == H_M_SELALL) { du_ta_select_all(&a->ta); du_focus(u, H_TEXT); }
+        else if (e->id == H_M_SELALL) { du_ta_select_all(&a->ta); du_focus(u, H_TEXT); du_invalidate_widget(u,H_TEXT); }
         else if (e->id == H_M_BACK || e->id == H_BACK) help_back(a);
         else if (e->id == H_M_HELP) help_show_topic(a, help_topic_find("help"));
         else if (e->id == H_SEARCH_GO) help_search_run(a);

@@ -56,9 +56,11 @@ static void image_draw(struct du_canvas *c,const struct hf_image *i,struct du_re
         *dst=r<<16|g<<8|b;
     }
 }
-int help_render_page(const struct hf_page *p,struct du_canvas *c,struct du_rect box,
-                     size_t offset,int scroll,size_t seek,int *seek_y,int hx,int hy,size_t *hit)
+static int render_page(const struct hf_page *p,struct du_canvas *c,struct du_rect box,
+                       size_t offset,int scroll,size_t seek,int *seek_y,int hx,int hy,size_t *hit,
+                       int insertion,size_t selection_lo,size_t selection_hi)
 {
+    uint64_t nearest=UINT64_MAX;
     int x=0,y=0,line=20,found=0; unsigned run=0,image=0,link=0;
     struct hf_style style={0x202020,16,0};
     if (hit) *hit=SIZE_MAX;
@@ -85,19 +87,34 @@ int help_render_page(const struct hf_page *p,struct du_canvas *c,struct du_rect 
         }
         if (ch!='\n' && x && x+w>box.w) { y+=line; x=0; line=20; }
         if (!found && at>=seek) { if (seek_y) *seek_y=y; found=1; }
-        if (ch=='\n') { y+=line; x=0; line=20; continue; }
+        struct du_rect r={box.x+x,box.y+y-scroll,ch=='\n' ? 1 : w,h};
+        if (hit && insertion) {
+            int64_t dx=hx<r.x ? (int64_t)r.x-hx : hx>r.x+r.w ? (int64_t)hx-r.x-r.w : 0;
+            int64_t dy=hy<r.y ? (int64_t)r.y-hy : hy>=r.y+r.h ? (int64_t)hy-(r.y+r.h-1) : 0;
+            uint64_t distance=(uint64_t)dx*dx+(uint64_t)dy*dy;
+            if (distance<nearest) { nearest=distance; *hit=at+(ch!='\n' && hx>=r.x+(r.w+1)/2); }
+        } else if (hit && du_contains(r,hx,hy)) *hit=at;
+        if (ch=='\n') {
+            if (c && at>=selection_lo && at<selection_hi) du_fill(c,r,0x0a246a);
+            y+=line; x=0; line=20; continue;
+        }
         if (h>line) line=h;
-        struct du_rect r={box.x+x,box.y+y-scroll,w,h};
-        if (hit && du_contains(r,hx,hy)) *hit=at;
         if (c && du_intersection(r,c->clip).h>0) {
             if (im) image_draw(c,im,r);
-            else glyph(c,r.x,r.y,ch,style,linked);
+            else if (at>=selection_lo && at<selection_hi) {
+                du_fill(c,r,0x0a246a);
+                struct hf_style selected=style; selected.color=0xffffff;
+                glyph(c,r.x,r.y,ch,selected,0);
+            } else glyph(c,r.x,r.y,ch,style,linked);
         }
         x+=w;
     }
     if (!found && seek_y) *seek_y=y;
     return y+line;
 }
+int help_render_page(const struct hf_page *p,struct du_canvas *c,struct du_rect box,
+                     size_t offset,int scroll,size_t seek,int *seek_y,int hx,int hy,size_t *hit)
+{ return render_page(p,c,box,offset,scroll,seek,seek_y,hx,hy,hit,0,0,0); }
 static struct du_rect body(const struct help_app *a)
 {
     struct du_rect r=du_get(a->ui,H_TEXT)->box;
@@ -126,8 +143,26 @@ void help_surface_paint(struct du_ui *u,void *user)
     struct du_canvas *c=&u->canvas; struct du_rect saved=c->clip,box=du_get(u,H_TEXT)->box;
     c->clip=du_intersection(saved,box); du_fill(c,box,0xffffff); du_edge(c,box,DU_SUNKEN);
     struct du_rect r=body(a); c->clip=du_intersection(saved,r);
-    help_render_page(&a->document->pages[a->external_page],c,r,a->external_offset,a->page_scroll,0,NULL,0,0,NULL);
+    size_t lo,hi; du_ta_selection(&a->ta,&lo,&hi);
+    render_page(&a->document->pages[a->external_page],c,r,a->external_offset,a->page_scroll,0,NULL,0,0,NULL,
+                0,a->external_offset+lo,a->external_offset+hi);
     c->clip=saved;
+}
+static size_t selection_hit(struct help_app *a,int x,int y)
+{
+    size_t hit;
+    render_page(&a->document->pages[a->external_page],NULL,body(a),a->external_offset,a->page_scroll,
+                0,NULL,x,y,&hit,1,0,0);
+    if (hit==SIZE_MAX || hit<a->external_offset) return 0;
+    hit-=a->external_offset; return hit>a->ta.len ? a->ta.len : hit;
+}
+static void selection_reveal(struct help_app *a)
+{
+    int y; struct du_rect r=body(a);
+    help_render_page(&a->document->pages[a->external_page],NULL,r,a->external_offset,0,
+                     a->external_offset+a->ta.cursor,&y,0,0,NULL);
+    if (y<a->page_scroll) a->page_scroll=y;
+    else if (y+24>a->page_scroll+r.h) a->page_scroll=y+24-r.h;
 }
 void help_surface_event(struct help_app *a,const struct du_event *e)
 {
@@ -135,7 +170,22 @@ void help_surface_event(struct help_app *a,const struct du_event *e)
     if (e->type==DU_EV_CHANGE && e->id==H_PAGE_SCROLL) a->page_scroll=du_get(a->ui,H_PAGE_SCROLL)->value;
     else if (e->type==DU_EV_POINTER && e->id==H_TEXT) {
         if (e->index==DU_POINTER_WHEEL) a->page_scroll-=e->x*60;
-        else if (e->index==DU_POINTER_UP && e->key==1) {
+        else if (e->index==DU_POINTER_DOWN && e->key==1) {
+            size_t hit=selection_hit(a,e->x,e->y);
+            du_ta_select(&a->ta,a->ui->modifiers&DU_SHIFT ? a->ta.anchor : hit,hit);
+            a->page_select_origin=hit; a->page_select_dragged=0; a->ta.drag=DU_TA_DRAG_SELECT;
+        } else if ((e->index==DU_POINTER_MOVE || e->index==DU_POINTER_UP) && e->key==1 && a->ta.drag==DU_TA_DRAG_SELECT) {
+            size_t cursor=selection_hit(a,e->x,e->y);
+            if (cursor!=a->page_select_origin) a->page_select_dragged=1;
+            du_ta_select(&a->ta,a->ta.anchor,cursor);
+            if (e->index==DU_POINTER_MOVE) {
+                selection_reveal(a);
+                help_surface_update(a); du_invalidate_widget(a->ui,H_TEXT); return;
+            }
+            a->ta.drag=DU_TA_DRAG_NONE;
+            if (a->page_select_dragged || (a->ui->modifiers&DU_SHIFT)) {
+                du_invalidate_widget(a->ui,H_TEXT); return;
+            }
             size_t hit;
             struct hf_page *p=&a->document->pages[a->external_page];
             help_render_page(p,NULL,body(a),a->external_offset,a->page_scroll,0,NULL,e->x,e->y,&hit);
@@ -144,9 +194,11 @@ void help_surface_event(struct help_app *a,const struct du_event *e)
                 if (error) du_message(a->ui,H_D_INFO,"CiukiOS Help","This help link could not be opened.",DU_DLG_ICON_WARNING,NULL,0,0,0);
                 return;
             }
-        }
+        } else if (e->index==DU_POINTER_CANCEL) a->ta.drag=DU_TA_DRAG_NONE;
     } else if (e->type==DU_EV_KEY && e->id==H_TEXT) {
-        if (e->key==DU_KEY_DOWN) a->page_scroll+=20;
+        if ((a->ui->modifiers&(DU_SHIFT|DU_CTRL)) || e->key==DU_KEY_LEFT || e->key==DU_KEY_RIGHT) {
+            if (du_ta_key(&a->ta,e->key,a->ui->modifiers)) selection_reveal(a);
+        } else if (e->key==DU_KEY_DOWN) a->page_scroll+=20;
         else if (e->key==DU_KEY_UP) a->page_scroll-=20;
         else if (e->key==DU_KEY_PGDN) a->page_scroll+=body(a).h;
         else if (e->key==DU_KEY_PGUP) a->page_scroll-=body(a).h;

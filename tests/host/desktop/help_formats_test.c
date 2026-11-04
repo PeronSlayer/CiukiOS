@@ -6,6 +6,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+static int headless_back(struct help_app *a,const struct help_location *b)
+{
+    struct hf_document *d=NULL; int e=hf_open_file(&d,b->path);
+    if (!e) e=help_back_restore(a,d,b);
+    if (e) hf_close(d);
+    return e;
+}
 static void check_document(const char *path,int format)
 {
     struct hf_document *d=NULL; int e=hf_open_file(&d,path);
@@ -87,7 +94,7 @@ static void user_interface(const char *path)
 {
     struct help_app *a=calloc(1,sizeof(*a)); struct du_ui *u=calloc(1,sizeof(*u));
     uint32_t *pixels=calloc(HELP_W*HELP_H,4); assert(a && u && pixels);
-    du_init(u,pixels,HELP_W,HELP_H); assert(!help_attach(a,u)); frame(u);
+    du_init(u,pixels,HELP_W,HELP_H); assert(!help_attach(a,u)); a->reopen_back=headless_back; frame(u);
     int first=a->topic;
     assert(!help_follow(a,"topic:nosound")); assert(a->topic==help_topic_find("nosound")); frame(u);
     help_back(a); assert(a->topic==first); frame(u);
@@ -138,7 +145,7 @@ static void rich_pages(const char *folder)
     snprintf(hlp,sizeof(hlp),"%s/rich.hlp",folder); snprintf(chm,sizeof(chm),"%s/rich.chm",folder);
     struct help_app *a=calloc(1,sizeof(*a)); struct du_ui *u=calloc(1,sizeof(*u));
     uint32_t *pixels=calloc(HELP_W*HELP_H,4); assert(a && u && pixels);
-    du_init(u,pixels,HELP_W,HELP_H); assert(!help_attach(a,u));
+    du_init(u,pixels,HELP_W,HELP_H); assert(!help_attach(a,u)); a->reopen_back=headless_back;
     int base_topic=a->topic; unsigned base_history=a->back_count;
     assert(desk_help_encode(argument,1,8,41,hlp,""));
     assert(!help_open_argument(a,argument) && u->dialog.id==H_D_POPUP && a->topic==base_topic && a->back_count==base_history && !a->document);
@@ -249,12 +256,97 @@ static void rich_pages(const char *folder)
     help_detach(a); free(pixels); free(u); free(a);
     puts("PASS fx-os-help styled HLP/CHM raster oracle, clipping, popup dismissal and cross-file Back");
 }
+static void input_key(struct du_ui *u,unsigned code,int down)
+{
+    struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=code,.value=down}; du_input(u,&e);
+}
+static void copy_key(struct du_ui *u)
+{
+    input_key(u,DU_KEY_LCTRL,1); input_key(u,0x2e,1); input_key(u,0x2e,0); input_key(u,DU_KEY_LCTRL,0);
+}
+static void selection_regression(const char *path)
+{
+    struct help_app *a=calloc(1,sizeof(*a)); struct du_ui *u=calloc(1,sizeof(*u));
+    uint32_t *pixels=calloc(HELP_W*HELP_H,4); assert(a && u && pixels);
+    du_init(u,pixels,HELP_W,HELP_H); assert(!help_attach(a,u)); a->reopen_back=headless_back;
+    assert(!help_open_argument(a,path));
+    int hlp=a->document->format==1;
+    if (hlp) assert(!help_document_show(a,(unsigned)hf_context(a->document,42)));
+    du_focus(u,H_TEXT); frame(u);
+    input_key(u,DU_KEY_LSHIFT,1);
+    for (unsigned i=0;i<5;i++) { input_key(u,DU_KEY_RIGHT,1); input_key(u,DU_KEY_RIGHT,0); }
+    input_key(u,DU_KEY_LSHIFT,0); copy_key(u);
+    assert(a->ta.anchor==0 && a->ta.cursor==5);
+    assert(!strcmp(du_clipboard_get(),hlp ? "Secon" : "First")); frame(u);
+    /* Drag the same authored word through real pointer dispatch, with a
+     * deliberate opposite-direction selection. Each glyph is hit by layout. */
+    struct du_rect b=du_get(u,H_TEXT)->box; b.x+=6; b.y+=4; b.w-=12; b.h-=8;
+    int x0=-1,x5=-1;
+    for (int x=b.x;x<b.x+b.w;x++) {
+        size_t hit;
+        help_render_page(&a->document->pages[a->external_page],NULL,b,0,0,0,NULL,x,b.y+2,&hit);
+        if (hit==0 && x0<0) x0=x;
+        if (hit==5 && x5<0) x5=x;
+    }
+    assert(x0>=0 && x5>x0);
+    struct ciuki_input_event motion={.type=CIUKI_INPUT_MOTION,.value=x5,.value2=b.y+2};
+    du_input(u,&motion);
+    struct ciuki_input_event button={.type=CIUKI_INPUT_BUTTON,.code=1,.value=1}; du_input(u,&button);
+    motion.value=x0; du_input(u,&motion); frame(u);
+    /* A selected passage must have visible selection ink. */
+    int marked=0;
+    for (int y=b.y;y<b.y+20;y++) for (int x=x0;x<x5;x++) if (pixels[y*HELP_W+x]==0x0a246a) marked=1;
+    assert(marked);
+    button.value=0; du_input(u,&button); copy_key(u);
+    assert(!strcmp(du_clipboard_get(),hlp ? "Secon" : "First"));
+    /* Dragging across a link selects it without opening it. */
+    unsigned original=a->external_page;
+    struct hf_page *p=&a->document->pages[original];
+    if (p->link_count) {
+        int lx=-1,ly=-1,ex=-1,ey=-1;
+        for (int y=b.y;y<b.y+b.h;y++) for (int x=b.x;x<b.x+b.w;x++) {
+            size_t hit; help_render_page(p,NULL,b,0,0,0,NULL,x,y,&hit);
+            if (hit==p->links[0].start && lx<0) { lx=x; ly=y; }
+            if (hit==p->links[0].end && ex<0) { ex=x; ey=y; }
+        }
+        assert(lx>=0 && ex>=0);
+        motion.value=lx; motion.value2=ly; du_input(u,&motion); button.value=1; du_input(u,&button);
+        motion.value=ex; motion.value2=ey; du_input(u,&motion); button.value=0; du_input(u,&button);
+        assert(a->external_page==original && du_ta_has_selection(&a->ta));
+        /* A plain click still follows the same link. */
+        motion.value=lx; motion.value2=ly; du_input(u,&motion); button.value=1; du_input(u,&button);
+        button.value=0; du_input(u,&button); assert(a->external_page!=original);
+    }
+    help_detach(a); free(pixels); free(u); free(a);
+    puts("PASS external page Shift/drag selection, visible highlight, Copy and link-drag suppression");
+}
+static void search_regression(const char *path)
+{
+    struct help_app *a=calloc(1,sizeof(*a)); struct du_ui *u=calloc(1,sizeof(*u));
+    uint32_t *pixels=calloc(HELP_W*HELP_H,4); assert(a && u && pixels);
+    du_init(u,pixels,HELP_W,HELP_H); assert(!help_attach(a,u)); a->reopen_back=headless_back; assert(!help_open_argument(a,path));
+    unsigned selected=a->external_page;
+    struct hf_page *p=&a->document->pages[selected]; assert(p->image_count==1 && p->images[0].rgba);
+    struct du_rect b=du_get(u,H_TEXT)->box; b.x+=6; b.y+=4; b.w-=12; b.h-=8;
+    size_t bytes=HELP_W*HELP_H*4; uint32_t *before=malloc(bytes); assert(before);
+    frame(u); memcpy(before,pixels,bytes); size_t storage=a->document->storage;
+    du_set_text(du_get(u,H_SEARCH_EDIT),"needle"); help_search_run(a); frame(u);
+    assert(a->external_page==selected && a->hit_count==8 && p->images[0].rgba);
+    for (int y=b.y;y<b.y+b.h;y++) assert(!memcmp(before+y*HELP_W+b.x,pixels+y*HELP_W+b.x,(size_t)b.w*4));
+    assert(a->document->storage==storage);
+    help_search_run(a); assert(a->hit_count==8 && p->images[0].rgba && a->document->storage==storage);
+    free(before); help_detach(a); free(pixels); free(u); free(a);
+    puts("PASS storage-pressure Search preserves displayed raster and every topic match");
+}
 int main(int argc,char **argv)
 {
+    setvbuf(stdout,NULL,_IONBF,0);
+    if (argc==3 && !strcmp(argv[1],"--search")) { search_regression(argv[2]); return 0; }
+    if (argc==3 && !strcmp(argv[1],"--selection")) { selection_regression(argv[2]); return 0; }
     if (argc==3 && !strcmp(argv[1],"--request")) {
         struct help_app *a=calloc(1,sizeof(*a)); struct du_ui *u=calloc(1,sizeof(*u));
         uint32_t *pixels=calloc(HELP_W*HELP_H,4); assert(a && u && pixels);
-        du_init(u,pixels,HELP_W,HELP_H); assert(!help_attach(a,u));
+        du_init(u,pixels,HELP_W,HELP_H); assert(!help_attach(a,u)); a->reopen_back=headless_back;
         assert(!help_open_argument(a,argv[2]) && a->topic==-2);
         assert(a->external_page==(unsigned)hf_context(a->document,42));
         assert(strstr(a->ta.text,"Second topic. A related destination.")); frame(u);

@@ -30,6 +30,30 @@ class HelpFormatTests(unittest.TestCase):
             self.assertEqual(stubs.imports('STATIC hhctrl.ocx -> HtmlHelpA, HtmlHelpW'),{'hhctrl.ocx':{'HtmlHelpA','HtmlHelpW'}})
             print('PASS G15B hhctrl.ocx A/W PE forwarders and version resource')
 
+    def test_back_background_job(self):
+        fixtures=module('help_back_fixtures',HERE/'help_fixtures.py')
+        accessories=module('help_back_accessories',HERE/'test_accessories.py')
+        icons=module('help_back_icons',HERE/'icon_assets.py')
+        parent=ROOT/'build/host'; parent.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='help-back-',dir=parent) as tmp:
+            out=Path(tmp); (out/'home').mkdir(); (out/'include').mkdir()
+            (out/'include/ciuki').symlink_to(ROOT/'sdk/sysroot-overlay/include/ciuki',target_is_directory=True)
+            hlp=out/'rich.hlp'; hlp.write_bytes(fixtures.hlp(rich=True))
+            chm=out/'rich.chm'; chm.write_bytes(fixtures.chm(rich=True))
+            sources=[*accessories.TESTS['help'],*accessories.TOOLKIT,'apps/accessories/acc.c',
+                     'apps/libdeskui/client.c','apps/desktop/protocol.c','tests/host/desktop/help_back_job_test.c']
+            binary=out/'help-back'
+            subprocess.run([*accessories.FLAGS,*accessories.INCLUDES,*icons.defines(),
+                            '-include',str(HERE/'replay_base.h'),'-I',str(out/'include'),
+                            '-I',str(ROOT/'sdk/win32/lz32/mspack'),'-DHAVE_INTTYPES_H=1','-DSIZEOF_OFF_T=8',
+                            *(str(ROOT/s) for s in sources),'-pthread','-lm',
+                            '-Wl,--wrap=fopen,--wrap=du_run,--wrap=du_window_open_resizable,--wrap=du_window_destroy',
+                            '-o',str(binary)],check=True)
+            result=subprocess.run([str(binary),str(hlp),str(chm)],text=True,capture_output=True,timeout=30,
+                                  env={**os.environ,'HOME':str(out/'home'),'TMPDIR':str(out)})
+            print(result.stdout,end='')
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+
     def authored_pe_request(self,out,hlp):
         # Build a real PE32 whose only import calls WinHelpA(NULL, path,
         # HELP_CONTEXT, 42), then execute it on the host's i386 Linux ABI.
@@ -78,6 +102,7 @@ class HelpFormatTests(unittest.TestCase):
                               'compressed.hlp':fixtures.hlp(topic_compressed=True), 'stored.chm':fixtures.chm(),
                               'lzx.chm':fixtures.chm(compressed=True), 'rich.hlp':fixtures.hlp(rich=True),
                               'rich.chm':fixtures.chm(compressed=True,rich=True),
+                              'pressure.chm':fixtures.chm(pressure=True),
                               **{f'rich-pack-{i}.hlp':fixtures.hlp(rich=True,image_packing=i) for i in (1,2,3)}}.items(): (out/name).write_bytes(data)
             flags=[f for f in accessories.FLAGS if f!='-Wl,--gc-sections']
             sources=[*accessories.TESTS['help'],*accessories.TOOLKIT,'apps/accessories/acc.c','tests/host/desktop/help_formats_test.c']
@@ -95,6 +120,11 @@ class HelpFormatTests(unittest.TestCase):
                 request=subprocess.run([str(binary),'--request',argument],text=True,capture_output=True,env=env,timeout=120)
                 print(request.stdout,end='')
                 self.assertEqual(request.returncode,0,request.stdout+request.stderr)
+            for mode,name in (('--search','pressure.chm'),('--selection','stored.chm'),('--selection','phrases.hlp')):
+                with self.subTest(regression=mode,fixture=name):
+                    result=subprocess.run([str(binary),mode,str(out/name)],text=True,capture_output=True,env=env,timeout=120)
+                    print(result.stdout,end='')
+                    self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             if os.environ.get('CIUKI_HELP_OWNER_MEDIA'):
                 media=Path(os.environ['CIUKI_HELP_OWNER_MEDIA'])
                 for name in ('HELP/RK98BOOK.CHM','HELP/WIN98RK.CHM','CONFIG/TZEDIT.HLP','FILE/WINDIFF.HLP','DIAGNOSE/DEPENDS.HLP'):

@@ -61,6 +61,8 @@ int hf_add_keyword(struct hf_document *, const char *, unsigned);
 int hf_page_text(struct hf_document *, unsigned, const void *, size_t);
 int hf_page_load(struct hf_document *, unsigned);
 int hf_page_images(struct hf_document *, unsigned);
+/* Literal case-insensitive search without modifying the document cache. */
+int hf_page_matches(struct hf_document *, unsigned, const char *);
 int hf_find(struct hf_document *, const char *);
 int hf_context(struct hf_document *, uint32_t);
 int hf_hash(struct hf_document *, uint32_t);
@@ -71,6 +73,7 @@ int hf_markup(struct hf_page *, const char *, size_t, int sitemap, struct hf_doc
 int hf_hlp_open(struct hf_document *);
 int hf_chm_open(struct hf_document *);
 int hf_chm_load(struct hf_document *, unsigned);
+int hf_chm_read(struct hf_document *, unsigned, struct hf_page *);
 int hf_chm_images(struct hf_document *, unsigned);
 void hf_chm_close(struct hf_document *);
 void hf_page_clear(struct hf_page *);

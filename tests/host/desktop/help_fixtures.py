@@ -111,7 +111,7 @@ def rgba_png():
     raw=b'\0'+pixels[:8]+b'\0'+pixels[8:]
     return b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',2,2,8,6,0,0,0))+chunk(b'IDAT',zlib.compress(raw))+chunk(b'IEND',b'')
 
-def chm(compressed=False, rich=False):
+def chm(compressed=False, rich=False, pressure=False):
     members={'/first.htm':b'<html><h1>First topic</h1><p>Authored &amp; readable.</p><a href="sub/second.htm">Second topic</a><script>hidden script</script></html>',
              '/sub/second.htm':b'<p>Introduction.</p><h1 id="target">Second topic</h1><p>Related destination.</p><a href="../first.htm">First topic</a>',
              '/contents.hhc':b'<UL><LI><OBJECT type="text/sitemap"><param name="Name" value="Guide book"></OBJECT><UL><LI><OBJECT type="text/sitemap"><param name="Name" value="Welcome page"><param name="Local" value="first.htm"></OBJECT><LI><OBJECT type="text/sitemap"><param name="Name" value="Destination"><param name="Local" value="sub/second.htm"></OBJECT></UL></UL>',
@@ -122,6 +122,14 @@ def chm(compressed=False, rich=False):
         # A 4 by 2, bottom-up BMP: top red, bottom blue.
         pixels=bytes([255,0,0])*4+bytes([0,0,255])*4
         members['/pictures/sample.bmp']=b'BM'+u32(54+len(pixels))+bytes(4)+u32(54)+u32(40)+u32(4)+u32(2)+u16(1)+u16(24)+bytes(24)+pixels
+    if pressure:
+        # 4 MiB decoded raster plus eight independently searchable 600 KB
+        # topics exceed the document cache, while the stored CHM stays <16 MiB.
+        members['/first.htm']=b'<img src="large.bmp" width="32" height="32"><p>Displayed illustration.</p>'
+        pixels=bytes([0,0,255])*1024*1024
+        members['/large.bmp']=b'BM'+u32(54+len(pixels))+bytes(4)+u32(54)+u32(40)+u32(1024)+u32(1024)+u16(1)+u16(24)+bytes(24)+pixels
+        for i in range(8):
+            members[f'/pressure{i}.htm']=b'<p>'+bytes([ord('a')+i])*600000+b' needle</p>'
     system=u32(3)
     for kind,name in ((0,'contents.hhc'),(1,'index.hhk'),(2,'first.htm')):
         system+=u16(kind)+u16(len(name)+1)+name.encode()+b'\0'

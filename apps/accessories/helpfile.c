@@ -82,6 +82,22 @@ int hf_page_images(struct hf_document *d,unsigned page)
     int e=hf_page_load(d,page); if (e) return e;
     return d->format==2 ? hf_chm_images(d,page) : 0;
 }
+int hf_page_matches(struct hf_document *d,unsigned page,const char *query)
+{
+    if (page>=d->count) return -ENOENT;
+    struct hf_page temporary={0}; const struct hf_page *p=&d->pages[page];
+    if (!p->text) {
+        if (d->format!=2) return -ENOENT;
+        /* Search borrows one bounded parsed page. It must never displace
+         * rasters or cached text belonging to the displayed topic. */
+        int e=hf_chm_read(d,page,&temporary);
+        if (e) { hf_page_clear(&temporary); return e; }
+        p=&temporary;
+    }
+    int match=0; size_t n=strlen(query);
+    for (const char *text=p->text;*text;text++) if (!strncasecmp(text,query,n)) { match=1; break; }
+    hf_page_clear(&temporary); return match;
+}
 int hf_find(struct hf_document *d,const char *name)
 {
     if (!name) return -ENOENT;

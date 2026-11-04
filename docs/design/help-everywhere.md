@@ -204,3 +204,31 @@ current page. HLP rendering preserves readable text rather than original GDI
 font/bitmap layout. Troubleshooters ask questions, provide Back/Next/Cancel and
 record answers only in memory. Toolkit control defaults supply help by control
 type and action name, with program-specific strings taking precedence.
+
+## fx-os-help follow-up review
+
+Checked 2026-11-04 against the committed viewer and the lead's three P2
+findings. The directive's [WinHelpA reference](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-winhelpa)
+still defines topic/context/popup routing and caller lifetime. The read-only
+Resource Kit `wrkc27_1.htm`, “Checking for Common Issues”, requires navigating
+Help to troubleshoot a component. Microsoft's [HTML Help viewer reference](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/htmlhelp/about-the-html-help-viewer)
+describes separate navigation and selected-topic panes. Search must preserve
+the selected topic's presentation: decoding search candidates must not evict
+its raster data. Search will parse uncached CHM candidates into one bounded
+temporary page, release that page after matching, and leave the document's
+text/raster cache unchanged.
+
+The external canvas will retain the existing read-only textarea's selection
+model and clipboard commands. Pointer hit testing and selection highlighting
+use the styled page layout; Shift/arrow and Ctrl selection use the existing
+text offsets. A selection drag across a link must not activate that link.
+
+Cross-file Back will queue an immutable history location through Help's
+existing single background job. The worker opens/parses the file and prepares
+the selected page and images; the UI adopts it only if both the request and
+page revisions still match. Successful adoption consumes the history entry;
+failed or superseded requests keep it. This follows Microsoft's general
+[responsive UI guidance](https://learn.microsoft.com/en-us/previous-versions/windows/win32/win7appqual/preventing-hangs-in-windows-applications)
+for moving blocking file work off the UI thread. That guidance documents newer
+Windows; it is engineering support for the existing CiukiOS job design, not
+evidence of a Windows 98 internal implementation. No new public ABI is needed.
