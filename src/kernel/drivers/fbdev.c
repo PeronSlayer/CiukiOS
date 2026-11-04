@@ -70,6 +70,9 @@ enum { CONSOLE_BUSY = 1, PRESENT_BUSY = 2 };
  * reports a quarantine (the driver decides whether that is recoverable);
  * every other block is permanent for the boot. */
 static bool quarantine_block;
+/* Granted only after this bound driver's idle-proven bounded recovery.
+ * Survives later mode changes; a different binding receives no exemption. */
+static const struct display_driver *accel_recovered_2d;
 /* fx-selftest2: what happened to the accelerator this boot (fbdev_selftest). */
 static struct {
     uint32_t blocks, quarantine_latches, stop_failures, stop_refused, stop_unsafe, stop_abandoned;
@@ -311,11 +314,15 @@ static void accel_marker_run(void)
     bool clear = accel_marker_request == ACCEL_MARKER_CLEAR;
     accel_marker_request = ACCEL_MARKER_IDLE;
     if (!clear) {
-        /* VFS/ATA locks must never nest under the presenter mutex. The
-         * registry's keyed status (DM8, including an explicit user retry)
-         * comes first: a retained attempt never reaches the driver. */
+        /* VFS/ATA locks must never nest under the presenter mutex. Retire
+         * an owned, healthy runtime marker before the registry's keyed
+         * status (DM8, including an explicit user retry) and fresh BEGIN.
+         * Same-boot 2D recovery may preserve declared 3D
+         * evidence; retained 2D attempts never reach the driver. */
         bool retained = false;
-        int status = display_attempt_prepare(accel_vfs, adapter, display_driver_owner(), &retained);
+        int status = adapter->attempt_retire ? adapter->attempt_retire(accel_vfs) : 0;
+        if (!status) status = display_attempt_prepare(accel_vfs, adapter, display_driver_owner(),
+            accel_recovered_2d==adapter, &retained);
         if (status || retained || !adapter->attempt_begin || adapter->attempt_begin(accel_vfs)) {
             accel_queued = false;
             accel_class_end();
@@ -1226,7 +1233,10 @@ int fbdev_accel_recover(const char *trigger)
             acceleration = 0; batch_cursor_shape = false;
             e = adapter->recover(&why);
             if (e && adapter->fallback) acceleration = adapter->fallback();
-            if (!e) accel_blocked = quarantine_block = false;
+            if (!e) {
+                accel_blocked = quarantine_block = false;
+                accel_recovered_2d = adapter;
+            }
         }
     }
     presenter_unlock();
@@ -1261,7 +1271,10 @@ void fbdev_change_end(void)
     changing = false;
     const char *why = 0;
     int e = acceleration ? -ENODEV : recover_check("mode_change", &why);
-    if (!e && !(e = adapter->recover(&why))) accel_blocked = quarantine_block = false;
+    if (!e && !(e = adapter->recover(&why))) {
+        accel_blocked = quarantine_block = false;
+        accel_recovered_2d = adapter;
+    }
     presenter_unlock();
     recover_record("mode_change", why, e);
     if (accel_vfs) fbdev_accel_schedule(accel_vfs);

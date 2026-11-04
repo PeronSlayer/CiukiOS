@@ -8,6 +8,7 @@
 #include <ciuki/display_driver.h>
 #include "vmwaresvga3d.h"
 #include "../render3d_probe_worker.h"
+#include "../render3d_scanout.h"
 #define MARKER_KEY "3d-vmwaresvga"
 static struct vmsvga3d_device device;
 static struct vfs *marker_vfs;
@@ -309,7 +310,9 @@ static void qualification(void *arg)
     if (engine->vram_size<vram) vram=engine->vram_size;
     uint32_t required=0,free_bytes=0,largest_bytes=0;
     struct render3d_extent heap={0};
-    if (!e) { e=vmsvga3d_mode_heap(engine,fb,vram,&heap,&required); reason="mode_heap"; }
+    struct fb_device scanout=fb ? *fb : (struct fb_device){0};
+    scanout.size=render3d_scanout_bytes(fb);
+    if (!e) { e=vmsvga3d_mode_heap(engine,fb ? &scanout : 0,vram,&heap,&required); reason="mode_heap"; }
     if (!e) {
         available_heap(fb,&heap,&free_bytes,&largest_bytes);
         if (largest_bytes<required) e=-ENOMEM;

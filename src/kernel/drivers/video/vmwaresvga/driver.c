@@ -307,7 +307,7 @@ static int cursor_test(const struct accel_ops *ops,uint64_t until,bool (*cancel)
 }
 const struct display_driver vmwaresvga_driver={
     .render3d=&render_family,
-    .id="vmwaresvga",.attempt_files={MARKER,MARKER_3D},.name="VMware SVGA II",.matches=matches,.match_count=1,.framebuffer_bar=1,
+    .id="vmwaresvga",.attempt_files={MARKER,MARKER_3D},.attempt_3d_mask=1u<<1,.name="VMware SVGA II",.matches=matches,.match_count=1,.framebuffer_bar=1,
     .probe=probe,.eligible=eligible,.start=start,.fallback=fallback,
     .attempt_begin=attempt_begin,.attempt_end=attempt_end,.attempt_failed=attempt_failed,
     .desktop_presented=vmsvga3d_desktop_presented,.record=record,.quarantine=quarantine,.recoverable=recoverable,.recover=recover,.summary=summary,.snapshot=snapshot,.cursor_test=cursor_test

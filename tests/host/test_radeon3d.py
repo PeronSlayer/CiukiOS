@@ -34,6 +34,10 @@ class Radeon3DTests(unittest.TestCase):
             'src/kernel/drivers/video/render3d_scalar.c',FAMILY+'radeon3d.c',FAMILY+'radeon3d_owner.c'])
         for variant in range(15):
             subprocess.run([str(binary),str(variant)],check=True)
+        # The production owner must leave room for 800x600 while qualifying
+        # 640x480, even if the resulting claim/marker is retained after loss.
+        subprocess.run([str(binary), '7'], check=True,
+                       env={**os.environ, 'CIUKI_TEST_LARGE_SCANOUT': '1'})
         subprocess.run([str(binary), '1'], check=True,
                        env={**os.environ, 'CIUKI_BGQUAL_TEST': 'stale'})
     def test_firmware(self):

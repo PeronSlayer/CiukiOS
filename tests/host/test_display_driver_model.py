@@ -145,6 +145,15 @@ class DisplayDriverTests(unittest.TestCase):
                 if name not in order: continue
                 files = re.search(r'\.attempt_files\s*=\s*\{([^}]*)\}', body)
                 declared[name] = re.findall(r'"([^"]*)"', files[1]) if files else []
+                mask = re.search(r'\.attempt_3d_mask\s*=\s*([^,]+)', body)
+                if mask:
+                    bits = [int(n.strip().rstrip('uU'), 0) for n in mask[1].split('<<')]
+                    value = bits[0] if len(bits) == 1 else bits[0] << bits[1]
+                    self.assertLess(value, 1 << len(declared[name]), name + ': mask outside declared paths')
+                    for i, path in enumerate(declared[name]):
+                        if value & (1 << i):
+                            self.assertTrue(path.startswith('C:/system/settings/accel-3d-'),
+                                            name + ': recovery exemption must guard only 3D')
                 folder = source.parent.name
                 key = tuple(sorted([folder, *shared.get(folder, [])]))
                 groups.setdefault(key, []).append(name)

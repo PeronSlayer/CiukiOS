@@ -242,7 +242,7 @@ int main(int argc,char **argv)
             "C:/system/settings/vmsvga.cfg","C:/system/settings/accel-3d-vmwaresvga-15ad-%04x.cfg"}};
         put(DISPLAY_RETRY_PATH,"driver=vmwaresvga\npci=15ad:0405\n");
         retry_mode=true; bool retained=true;
-        assert(!display_attempt_prepare(&storage,&declaration,&pci3,&retained));
+        assert(!display_attempt_prepare(&storage,&declaration,&pci3,false,&retained));
         assert(!retained && !size_of(THREE_KEY));
     }
     if (!M.engine.quarantined) assert(!page_bytes3);

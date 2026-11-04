@@ -124,7 +124,7 @@ int main(int argc,char **argv) {
     }
     if(variant3==14 || variant3==11) {
         assert(!attached && !size_of(THREE_KEY) && sis_model.draws && claimed3==1 && !released3 && !quarantined3);
-        assert(!render3d_close(consumer));assert(!sis3d_owner_stop(&sis_model.engine));assert(released3==1);
+        assert(!sis3d_owner_stop(&sis_model.engine) && !consumer->admission && !size_of(THREE_KEY));assert(released3==1);
         assert(!sis3d_owner_stop(&sis_model.engine));
     } else {
         assert(attached==-ENODEV);
@@ -145,7 +145,7 @@ int main(int argc,char **argv) {
         static const char other[]="C:/system/settings/accel-3d-sis300-1039-5300.cfg";
         put(other,"accel=attempt\n");put(DISPLAY_RETRY_PATH,"driver=sis300\npci=1039:0300\n");
         retry_mode=true;bool retained=true;
-        assert(!display_attempt_prepare(&storage,&declaration,&pci3,&retained));
+        assert(!display_attempt_prepare(&storage,&declaration,&pci3,false,&retained));
         assert(!retained && !size_of(THREE_KEY) && size_of(other)==14);
     }
     free(consumer);

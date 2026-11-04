@@ -475,7 +475,7 @@ static void lifecycle(const char *name)
         exclusive++; CHECK(!tdfx_driver.cursor_test(live_ops,10,0,0)); exclusive--;
         CHECK(!(fake.regs[VIDEO_PROC_CONFIG/4]&CURSOR_ENABLE));
     }
-    if (!strcmp(name,"accellost") || !strcmp(name,"accellost_busy")) {
+    if (!strncmp(name,"accellost",9)) {
         struct tdfx_engine *shared=live_ops->ctx;
         tdfx_engine_quarantine(shared,"3d_fault"); fake.regs[VIDEO_PROC_CONFIG/4]|=CURSOR_ENABLE;
         const char *why=0;
@@ -492,6 +492,20 @@ static void lifecycle(const char *name)
             CHECK(!live_ops->stop(shared) && revokes==2);
             CHECK(tdfx_driver.recoverable("mode_change",&why) && !tdfx_driver.recover(&why));
             resources[0].generation=++fb.generation;
+            if (strcmp(name,"accellost")) {
+                marker_commit_error=!strcmp(name,"accellost_commit");
+                marker_close_error=!strcmp(name,"accellost_close");
+                marker_short=!strcmp(name,"accellost_short");
+                marker_stat_error=!strcmp(name,"accellost_stat");
+                CHECK(tdfx_driver.attempt_begin(&vfs)<0);
+                bool ready,used; const char *reason;
+                CHECK(tdfx_driver.summary(&ready,&used,&reason) && !ready && reason &&
+                    !strcmp(reason,"marker_unavailable"));
+                CHECK(!tdfx_driver.eligible(&fb) && !tdfx_driver.start(&fb,0));
+                CHECK(!tdfx_driver.fallback() && !(fake.regs[VIDEO_PROC_CONFIG/4]&CURSOR_ENABLE));
+                puts("PASS 3dfx marker failure after recovery: safe refusal, non-NULL reason");
+                return;
+            }
             CHECK(!tdfx_driver.attempt_begin(&vfs)); live_ops=tdfx_driver.start(&fb,0);
             CHECK(live_ops && !tdfx_driver.attempt_end(&vfs) && live_ops->capabilities(live_ops->ctx)==3);
             struct accel_cursor c={0};

@@ -72,6 +72,9 @@ int vmsvga3d_context(struct vmsvga3d_device *d,bool create)
 { (void)d; (void)create; abort(); }
 #endif
 #ifdef LOST_TDFX
+int display_attempt_marker(struct vfs *v,const char *id,uint16_t vendor,uint16_t chip,
+    const char *legacy,bool clear,bool *previous,const char *diagnostic)
+{ (void)v; (void)id; (void)vendor; (void)chip; (void)legacy; (void)clear; (void)previous; (void)diagnostic; abort(); }
 /* ASan retains the owner's callback-bearing globals even with section GC.
  * These callbacks must remain unreachable from the lost-stop path. */
 void kpreempt_point(void) { abort(); }
@@ -94,6 +97,7 @@ int main(void)
     device.lost=true; device.contained=false; device.consumer=&retained;
 #ifdef LOST_TDFX
     engine=&two; device.charged=true;
+    runtime_marker=true;
     two.fb.generation=device.generation=42;
     claims[0]=1; claims[1]=2;
 #else
@@ -119,6 +123,7 @@ int main(void)
     assert(device.lost && !device.contained && two.quarantined);
     assert(device.consumer==&retained && retained.quarantined && !retained.admission && retained.ram_bytes==1234);
 #ifdef LOST_TDFX
+    assert(!tdfx3d_owner_retire_marker(0) && runtime_marker && !runtime_marker_retire);
     two.fb.generation++; /* restored desktop has a new generation, old 3D stays lost */
     assert(!OWNER_STOP(&two));
     assert(!accellost_quarantines); /* charged claims were already quarantined */

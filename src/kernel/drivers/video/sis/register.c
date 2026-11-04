@@ -399,10 +399,10 @@ static int cursor_test(const struct accel_ops *a,uint64_t deadline,bool (*cancel
     if (!sis_cursor_hide(&engine)) { sis_quarantine(&engine,"cursor_disable_failed"); if (!e) e=-EIO; }
     return e;
 }
-#define SIS_DRIVER(id_,name_,matches_,probe_,marker_,family_,three_) { \
-    .render3d=family_,.id=id_,.attempt_files={"C:/system/settings/accel.cfg",marker_,three_},.name=name_,.matches=matches_,.match_count=ARRAY_SIZE(matches_),.framebuffer_bar=0, \
+#define SIS_DRIVER(id_,name_,matches_,probe_,marker_,family_,three_,mask_) { \
+    .render3d=family_,.id=id_,.attempt_files={"C:/system/settings/accel.cfg",marker_,three_},.attempt_3d_mask=mask_,.name=name_,.matches=matches_,.match_count=ARRAY_SIZE(matches_),.framebuffer_bar=0, \
     .probe=probe_,.eligible=eligible,.start=start,.fallback=fallback, \
     .attempt_begin=attempt_begin,.attempt_end=attempt_end,.attempt_failed=attempt_failed, \
     .desktop_presented=sis3d_desktop_presented,.record=record,.quarantine=quarantine,.recoverable=recoverable,.recover=recover,.summary=summary,.snapshot=snapshot,.cursor_test=cursor_test }
-const struct display_driver sis300_driver=SIS_DRIVER("sis300","SiS 300 / 540 / 630",matches300,probe300,"C:/system/settings/sis300.cfg",&render_family,"C:/system/settings/accel-3d-sis300-1039-%04x.cfg");
-const struct display_driver sis315_driver=SIS_DRIVER("sis315","SiS 315 / 330",matches315,probe315,"C:/system/settings/sis315.cfg",&software_family,0);
+const struct display_driver sis300_driver=SIS_DRIVER("sis300","SiS 300 / 540 / 630",matches300,probe300,"C:/system/settings/sis300.cfg",&render_family,"C:/system/settings/accel-3d-sis300-1039-%04x.cfg",1u<<2);
+const struct display_driver sis315_driver=SIS_DRIVER("sis315","SiS 315 / 330",matches315,probe315,"C:/system/settings/sis315.cfg",&software_family,0,0);

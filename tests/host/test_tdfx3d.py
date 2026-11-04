@@ -47,7 +47,7 @@ class Tdfx3dTests(unittest.TestCase):
                               'tdfx3d_backend.c', 'tdfx3d_probe.c', 'tdfx3d_owner.c')),
                             str(SOURCE.parent.parent / 'render3d.c'),
                             str(SOURCE.parent.parent / 'render3d_scalar.c'), '-lm', '-o', str(binary)], check=True)
-            for scenario in ('h3-success', 'h5-success', 'h3-retained', 'h5-marker', 'h5-clear',
+            for scenario in ('h3-success', 'h5-success', 'h3-forced', 'h5-forced', 'h3-retained', 'h5-marker', 'h5-clear',
                              'h5-map', 'h5-activate', 'h5-pin', 'h5-inventory', 'h5-fault',
                              'h3-format', 'h5-noopt', 'h5-2dloss', 'h5-fifo', 'h5-delayed',
                              'h5-pixels', 'h3-pixels'):

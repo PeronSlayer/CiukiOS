@@ -10,6 +10,7 @@
 #include <ciuki/mm.h>
 #include <ciuki/desktop.h>
 #include "../../src/kernel/drivers/video/radeon2d/radeon3d.h"
+#include "../../src/kernel/drivers/video/render3d_scanout.h"
 #define THREE_KEY "C:/system/settings/accel-3d-radeon-1002-5159.cfg"
 struct ciuki_boot_info g_boot;
 static struct pci_func pci3={.vendor=0x1002,.device=0x5159,.revision=1,.command=3,
@@ -78,7 +79,7 @@ uint32_t pmm_total_usable(void) { return 20000; }
 int registry_claim(enum res_type type,uint32_t first,uint32_t end,const char *owner,bool share)
 {
     assert(!locked3 && prepared3 && claimed3<1 && type==RES_MMIO && !share && !strcmp(owner,"radeon-3d"));
-    assert(first==0xe0300000 && end==0xe0fff000);
+    assert(first==fb3.phys+render3d_scanout_bytes(&fb3) && end==0xe0fff000);
     unsigned i=claimed3++;
     claims3[i]=(struct resource){.type=type,.start=first,.end=end,.owner=owner,.generation=7+i,.state=RS_CLAIMED};
     return (int)i;
@@ -116,7 +117,7 @@ int registry_quarantine(int h,gen_t generation)
 void *vmm_reserve_mmio(uint32_t bytes) { reserves3++; return backing_alloc3(bytes); }
 void *vmm_replace_mmio(void *p,uint32_t capacity,uint32_t phys,uint32_t bytes)
 {
-    assert(!locked3 && capacity>=bytes && phys==0xe0300000);
+    assert(!locked3 && capacity>=bytes && phys==fb3.phys+render3d_scanout_bytes(&fb3));
     return variant3==4 ? 0 : p;
 }
 void vmm_revoke_mmio(void *p,uint32_t bytes) { assert(!locked3 && p && bytes); }
@@ -162,6 +163,12 @@ int main(int argc,char **argv)
 {
     assert(argc==2); variant3=(unsigned)atoi(argv[1]); reset();
     g_boot.display.vram_bytes=16*1024*1024;
+    if (getenv("CIUKI_TEST_LARGE_SCANOUT")) {
+        fb3.width=640; fb3.height=480; fb3.pitch=2560; fb3.size=640*480*4;
+        g_boot.display.mode_count=1;
+        g_boot.display.modes[0]=(struct ciuki_boot_display_mode){.width=800,.height=600,.bpp=32,.pitch=3200,.linear=1};
+        assert(render3d_scanout_bytes(&fb3)==((800*600*4+4095u)&~4095u));
+    }
     strcpy(g_boot.options,variant3==0 ? "x3d=probe 3d=probeX" : "3d=probe");
     engine3=(struct radeon_engine){.group=&group3,.group_id=RADEON_R100,.active=true,.cpu_safe=true,
         .local_bytes=16*1024*1024,.cursor_offset=0xfff000,
@@ -213,7 +220,7 @@ int main(int argc,char **argv)
         static const char other[]="C:/system/settings/accel-3d-radeon-1002-8a22.cfg";
         put(other,"accel=attempt\n"); put(DISPLAY_RETRY_PATH,"driver=radeon2d\npci=1002:5159\n");
         bool retained=true; retry_mode=true;
-        assert(!display_attempt_prepare(&storage,&declaration,&pci3,&retained));
+        assert(!display_attempt_prepare(&storage,&declaration,&pci3,false,&retained));
         assert(!retained && !size_of(THREE_KEY) && size_of(other)==14);
     }
     if (!engine3.quarantined) assert(!page_bytes3);

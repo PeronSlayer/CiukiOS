@@ -71,7 +71,11 @@ struct display_driver {
      * presenter immediately after failed start. Bounded idle proof only;
      * no VFS/ATA. The returned guard's cpu_ready is cached and nonwaiting. */
     const struct accel_ops *(*fallback)(void);
-    /* Worker context outside presenter: VFS/ATA and deferred logging allowed. */
+    /* Worker context outside presenter: VFS/ATA and deferred logging allowed.
+     * Before DM8, attempt_retire clears only an owned runtime marker whose
+     * healthy stop closed its consumer and released its claims. Never a lost or
+     * cold retained attempt; return any persistence error to block restart. */
+    int (*attempt_retire)(struct vfs *);
     int (*attempt_begin)(struct vfs *);
     int (*attempt_end)(struct vfs *);
     int (*attempt_failed)(struct vfs *);
@@ -106,6 +110,10 @@ struct display_driver {
      * The driver keeps its own I/O. The registry only stats these for its
      * retained-attempt status and truncates them for an explicit retry. */
     const char *attempt_files[DISPLAY_ATTEMPT_FILES];
+    /* Bits in attempt_files that guard only 3D. They remain durable, but
+     * do not block 2D after fbdev's successful same-boot owner recovery.
+     * The keyed 2D marker can never be exempted. */
+    uint32_t attempt_3d_mask;
     /* Immutable kernel-only 3D nomination. NULL means software-only.
      * Potential features never authorize hardware without boot qualification. */
     const struct render3d_family *render3d;
@@ -165,9 +173,11 @@ int display_attempt_marker(struct vfs *, const char *id, uint16_t vendor,
  * "driver=<id>\npci=<vvvv>:<dddd>\n", lowercase hex) keyed to this driver
  * and PCI function first truncates every nonempty attempt file, then is
  * consumed; a request for another key is consumed without clearing anything.
- * *retained then reports any nonempty attempt file. Errors fail closed. */
+ * *retained then reports any nonempty attempt file. recovered_2d is granted
+ * only by successful bounded owner recovery this boot: declared 3D files
+ * are then preserved without blocking 2D. Errors fail closed. */
 #define DISPLAY_ATTEMPT_RETAINED "attempt_retained"
 #define DISPLAY_RETRY_PATH "C:/system/settings/accel-retry.cfg"
 int display_attempt_prepare(struct vfs *, const struct display_driver *,
-    const struct pci_func *, bool *retained);
+    const struct pci_func *, bool recovered_2d, bool *retained);
 #endif

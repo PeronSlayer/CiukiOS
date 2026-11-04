@@ -8,6 +8,7 @@
 #include <ciuki/display_driver.h>
 #include "matrox3d.h"
 #include "../render3d_probe_worker.h"
+#include "../render3d_scanout.h"
 static struct matrox3d_device device;
 static struct vfs *marker_vfs;
 static volatile uint8_t *linear;
@@ -252,7 +253,9 @@ static void qualification(void *arg)
         engine->active,engine->quarantined);
     uint32_t required=0;
     struct render3d_extent heap={0};
-    int e=matrox3d_mode_heap(engine,fb,g_boot.display.vram_bytes,engine->cursor_offset,&heap,&required);
+    struct fb_device scanout=fb ? *fb : (struct fb_device){0};
+    scanout.size=render3d_scanout_bytes(fb);
+    int e=matrox3d_mode_heap(engine,fb ? &scanout : 0,g_boot.display.vram_bytes,engine->cursor_offset,&heap,&required);
     uint32_t free_bytes=0,largest_bytes=0;
     if (heap.bytes && fb) {
         available_heap(fb,&heap,&free_bytes,&largest_bytes);

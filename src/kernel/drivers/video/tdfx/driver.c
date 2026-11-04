@@ -299,7 +299,7 @@ static int attempt_begin(struct vfs *vfs)
     authorized=false; render_vfs=vfs;
     const struct pci_func *p=qualified(fbdev_get()); if (!p) return -EOPNOTSUPP;
     int err=marker(vfs,p,false);
-    if (err) { blocked=true; if (strncmp(engine.reason,"previous_attempt",sizeof("previous_attempt"))) engine.reason="marker_unavailable"; }
+    if (err) { blocked=true; if (!engine.reason || strncmp(engine.reason,"previous_attempt",sizeof("previous_attempt"))) engine.reason="marker_unavailable"; }
     else authorized=true;
     return err;
 }
@@ -360,9 +360,11 @@ static void record(void)
 }
 const struct display_driver tdfx_driver={
     .render3d=&render_family,
-    .id="tdfx",.attempt_files={"C:/system/settings/tdfx%04x.cfg"},.name="3dfx Voodoo3 / VSA-100",.matches=matches,
+    .id="tdfx",.attempt_files={"C:/system/settings/tdfx%04x.cfg","C:/system/settings/accel-3d-tdfx-121a-%04x.cfg"},
+    .attempt_3d_mask=1u<<1,.name="3dfx Voodoo3 / VSA-100",.matches=matches,
     .match_count=ARRAY_SIZE(matches),.framebuffer_bar=1,
     .probe=probe,.eligible=eligible,.start=start,.fallback=fallback,
+    .attempt_retire=tdfx3d_owner_retire_marker,
     .attempt_begin=attempt_begin,.attempt_end=attempt_end,.attempt_failed=attempt_failed,
     .desktop_presented=tdfx3d_desktop_presented,.record=record,.quarantine=quarantine,.recoverable=recoverable,.recover=recover,.summary=summary,.snapshot=snapshot,
     .cursor_test=tdfx_cursor_check

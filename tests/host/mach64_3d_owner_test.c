@@ -193,7 +193,7 @@ int main(int argc,char **argv)
         static const char other[]="C:/system/settings/accel-3d-mach64-1002-4742.cfg";
         put(other,"accel=attempt\n"); put(DISPLAY_RETRY_PATH,"driver=mach64\npci=1002:4c4d\n");
         retry_mode=true; bool retained=true;
-        assert(!display_attempt_prepare(&storage,&declaration,&pci3,&retained));
+        assert(!display_attempt_prepare(&storage,&declaration,&pci3,false,&retained));
         assert(!retained && !size_of(THREE_KEY) && size_of(other)==14);
     }
     free(consumer);
