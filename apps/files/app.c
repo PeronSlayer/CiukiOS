@@ -77,6 +77,7 @@ static void scan_stop(struct files_app *);
 static void open_item(struct files_app *, unsigned, int);
 static void open_control(struct files_app *);
 static void favorites_menu(struct files_app *);
+static void favorite_open(struct files_app *, const char *);
 static int operation_open(struct files_app *,const char *);
 static int operation_spawn_record(struct files_app *,struct desk_launch_record *);
 static void open_with(struct files_app *,const char *);
@@ -1239,6 +1240,11 @@ static void favorites_menu(struct files_app *a)
     if (more) a->favorite_items[5+shown]=(struct du_menu_item){"&More Favorites...",C_FAVORITE_FOLDER,0,0,0};
     a->menus[4]=(struct du_menu){"F&avorites",a->favorite_items,5+shown+(unsigned)more};
 }
+static void favorite_open(struct files_app *a,const char *path)
+{
+    int r=scan_submit(a,SCAN_FAVORITE_OPEN,path,0);
+    if (r) error_box(a,"Favorites","Cannot open the favorite:",r);
+}
 
 static void *scan_run(void *arg)
 {
@@ -1643,7 +1649,9 @@ static void scan_poll(struct files_app *a)
     if (!s->error && stage) checkpoint(a, stage);
     if (!s->error && a->show_bin_properties && fm_is_recycle(a->model.path)) { a->show_bin_properties = 0; bin_properties(a); }
     int pending = s->error ? 0 : a->pending_command;
+    char pending_favorite[FM_PATH]; strcpy(pending_favorite,a->pending_favorite);
     a->pending_command = 0;
+    a->pending_favorite[0] = 0;
     memcpy(a->ntfs_notice,b->ntfs_notice,sizeof(a->ntfs_notice));
     int select_ready=!s->error && s->revision==a->select_revision;
     scan_free(s);
@@ -1672,7 +1680,8 @@ static void scan_poll(struct files_app *a)
             fm_drag_free(a->shell_paths,NULL,a->shell_count); a->shell_paths=NULL; a->shell_count=0;
         } else fm_select_name(&a->model,fm_basename(a->shell_action_path),0);
         command(a,action);
-    } else if (pending) command(a, pending);
+    } else if (pending==C_FAVORITE_BASE && pending_favorite[0]) favorite_open(a,pending_favorite);
+    else if (pending) command(a, pending);
     if (a->find_initial) { a->find_initial = 0; files_find(a); }
     if (!a->ntfs_notified && !a->model.path[0] && a->ntfs_notice[0] && !du_dialog_id(a->ui)) {
         a->ntfs_notified=1;
@@ -1704,6 +1713,7 @@ static int navigate_as(struct files_app *a,const char *path,enum scan_kind kind)
     if (r) { error_box(a, "Files", "Cannot open the folder.", r); return r; }
     if (a->rename_index >= 0) rename_hide(a);
     a->note[0] = 0; a->select_created = a->refresh_checkpoint = a->pending_command = 0;
+    a->pending_favorite[0]=0;
     a->select_request[0]=0; a->tree_focus[0]=0; a->tree_all=0;
     r = scan_submit(a, kind, target, 0);
     if (r) error_box(a, "Files", "Cannot open the folder.", r);
@@ -2735,8 +2745,10 @@ static void command(struct files_app *a, int id)
         return;
     }
     if (id>=C_FAVORITE_BASE && id<C_FAVORITE_BASE+(int)a->favorite_count) {
-        int r=scan_submit(a,SCAN_FAVORITE_OPEN,a->favorite_paths[id-C_FAVORITE_BASE],0);
-        if (r) error_box(a,"Favorites","Cannot open the favorite:",r);
+        if (a->loading) {
+            a->pending_command=C_FAVORITE_BASE;
+            strcpy(a->pending_favorite,a->favorite_paths[id-C_FAVORITE_BASE]);
+        } else favorite_open(a,a->favorite_paths[id-C_FAVORITE_BASE]);
         return;
     }
     if (id==FILES_UNDO && !a->undo_available) return;
@@ -2825,6 +2837,8 @@ static void command(struct files_app *a, int id)
         break;
     }
     case C_FAVORITE_ADD: case C_FAVORITE_ORGANIZE: case C_FAVORITE_FOLDER: case C_FAVORITE_REFRESH: {
+        /* Favorites shares the worker: let the accepted listing publish first. */
+        if (a->loading) { a->pending_command=id; return; }
         int r=scan_submit(a,SCAN_FAVORITES,NULL,id==C_FAVORITE_ADD?1:(id==C_FAVORITE_ORGANIZE || id==C_FAVORITE_FOLDER)?2:0);
         if (r) error_box(a,"Favorites","Cannot use Favorites:",r); break;
     }
@@ -3035,6 +3049,17 @@ static void key(struct files_app *a, const struct du_event *e)
     }
     if (e->key==DU_KEY_ESC && a->tree_scanning) {
         a->tree_all=0; scan_submit(a,SCAN_TREE,NULL,0); return;
+    }
+    if (focus==W_TREE && e->key==0x4a && a->tree_scanning) {
+        unsigned index=W(a,W_TREE)->active;
+        if (index<a->tree_count) {
+            const char *path=a->tree[index].path;
+            strcpy(a->tree_focus,path); a->tree_all=0;
+            set_remove(a->expanded,&a->expanded_count,path);
+            set_add(a->collapsed,&a->collapsed_count,path);
+            a->tree_dirty=1; files_update(a);
+        }
+        return;
     }
     if (e->key == DU_KEY_F4 && !(e->modifiers & (DU_CTRL | DU_ALT | DU_SHIFT))) {
         command(a,C_ADDRESS); address_history(a); du_combo_drop(a->ui,W(a,W_ADDRESS),1); return;

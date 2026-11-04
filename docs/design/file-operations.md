@@ -422,3 +422,19 @@ button's missing dispatcher permission. No public SDK/ABI record changes.
 Favorites Add uses the existing shortcut writer; the menu re-resolves links
 on use and reports missing targets. Organize uses ordinary Files rename,
 delete, folder and shortcut operations on the same Favorites directory.
+
+The fx-os-filesnav follow-up rechecked the Resource Kit passages above and
+Microsoft's [tree-view item state documentation](https://learn.microsoft.com/en-us/windows/win32/controls/tree-view-controls).
+Collapse is an explicit request even when asynchronous expansion has not yet
+published an expanded item. The toolkit forwards minus on a collapsed item
+to its owner as a key event; Files cancels the pending revision and rebuilds
+with that branch explicitly collapsed. Other tree owners retain their toggle
+events only when the displayed state changes.
+
+Favorites commands issued during a folder load wait for its publication,
+using the existing deferred-command mechanism rather than replacing the
+listing's worker revision. An open-favorite request retains the chosen link's
+path, since publication can reorder the Favorites menu. A new navigation or a
+failed listing discards deferred commands, as it already does for Paste.
+This scheduling choice is CiukiOS implementation policy; the Resource Kit
+defines the navigation surface, not asynchronous worker scheduling.

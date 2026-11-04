@@ -10,6 +10,7 @@
 #include <pthread.h>
 #include "../../../apps/desktop/customize_io.h"
 static int raw_setup(struct files_app *a,struct du_ui *u,const struct fm_vfs *fs,const char *path) { return files_setup(a,u,fs,path); }
+static int raw_navigate(struct files_app *a,const char *path) { return files_navigate(a,path); }
 static void raw_event(struct du_ui *u,const struct du_event *e,void *arg) { files_event(u,e,arg); }
 #include "files_wait.h"
 static struct files_app app;
@@ -339,6 +340,68 @@ static void raw_key(unsigned code)
     struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=code,.value=1,.monotonic_ns=++clock_ns};
     du_input(&ui,&e); e.value=0; du_input(&ui,&e);
 }
+static void block_arm(const char *path)
+{
+    pthread_mutex_lock(&block_lock); strcpy(block_path,path);
+    block_once=1; block_entered=block_release=0; pthread_mutex_unlock(&block_lock);
+}
+static void block_wait(void)
+{
+    pthread_mutex_lock(&block_lock);
+    struct timespec deadline={.tv_sec=time(NULL)+5};
+    while (!block_entered) assert(!pthread_cond_timedwait(&block_cond,&block_lock,&deadline));
+    pthread_mutex_unlock(&block_lock);
+}
+static void unblock(void)
+{
+    pthread_mutex_lock(&block_lock); block_release=1;
+    pthread_cond_broadcast(&block_cond); pthread_mutex_unlock(&block_lock);
+}
+static void favorites_during_navigation_test(void)
+{
+    const int commands[]={FAVORITE_REFRESH,FAVORITE_ADD,FAVORITE_ORGANIZE,FAVORITE_FOLDER,FAVORITE_BASE+1};
+    for (unsigned i=0;i<sizeof(commands)/sizeof(*commands);i++) {
+        fake_image_tree(); fake_create("/Documents/Deep",FM_DIR);
+        fake_file("/Documents/Deep/usable.txt",5,0);
+        struct fm_vfs blocked=fake_vfs; blocked.list=blocking_list;
+        memset(&app,0,sizeof(app)); du_init(&ui,pixels,760,520);
+        assert(!files_setup(&app,&ui,&blocked,"/Documents"));
+        pick(FAVORITE_ADD); assert(app.favorite_count==1);
+        assert(!files_navigate(&app,"/system"));
+        if (commands[i]==FAVORITE_BASE+1) { pick(FAVORITE_ADD); assert(app.favorite_count==2); }
+        char favorite[FM_PATH],chosen_target[FM_PATH]=""; strcpy(favorite,app.favorite_paths[0]);
+        if (commands[i]==FAVORITE_BASE+1) {
+            struct desk_launch_record record; char *argv[3];
+            assert(fm_launch_resolve(&fake_vfs,app.favorite_paths[1],"open",&record)==1);
+            assert(fm_launch_arguments(record.arguments,argv,3)==1); strcpy(chosen_target,argv[0]);
+        }
+        block_arm("/Documents/Deep"); assert(!raw_navigate(&app,"/Documents/Deep")); block_wait();
+        assert(app.loading && app.reading);
+        struct du_event action={.type=DU_EV_ACTIVATE,.id=commands[i]};
+        raw_event(&ui,&action,&app); /* No waiting helper while the worker is blocked. */
+        if (commands[i]==FAVORITE_REFRESH || commands[i]==FAVORITE_BASE+1)
+            assert(!fake_vfs.unlink(fake_vfs.ctx,favorite));
+        unblock(); settle();
+        if (app.loading || app.reading || du_dialog_id(&ui))
+            fprintf(stderr,"blocked Favorites command=%d loading=%d reading=%d dialog=%d path=%s: %s\n",
+                commands[i],app.loading,app.reading,du_dialog_id(&ui),app.model.path,ui.dialog.text);
+        assert(!app.loading && !app.reading && !du_dialog_id(&ui));
+        assert(!widget(LIST)->disabled && widget(LIST)->count==app.model.count);
+        if (commands[i]==FAVORITE_REFRESH || commands[i]==FAVORITE_ADD) {
+            assert(!strcmp(app.model.path,"/Documents/Deep"));
+            assert(app.favorite_count==(commands[i]==FAVORITE_ADD?2u:0u));
+            int at=find("usable.txt"); assert(at>=0); fm_select(&app.model,(unsigned)at,0); pick(5);
+            assert(app.model.clipboard_count==1 && !strcmp(app.model.clipboard[0],"/Documents/Deep/usable.txt"));
+        } else if (commands[i]==FAVORITE_BASE+1) {
+            /* Removing the earlier link changes the menu index at publication. */
+            assert(app.favorite_count==1 && !strcmp(app.model.path,chosen_target));
+        } else {
+            char root[FM_PATH]; sh_favorites_path(root,sizeof(root)); assert(!strcmp(app.model.path,root));
+        }
+        files_destroy(&app); fake_assert_clean();
+    }
+    puts("PASS Favorites during blocked navigation: Refresh/Add/Organize/Open Folder/Open, stable link identity, usable contents and Copy");
+}
 static void expansion_tests(void)
 {
     fake_image_tree(); fake_create("/Documents/Deep",FM_DIR); fake_create("/Documents/Empty",FM_DIR);
@@ -368,26 +431,25 @@ static void expansion_tests(void)
     struct fm_vfs blocked=fake_vfs; blocked.list=blocking_list;
     assert(!files_setup(&app,&ui,&blocked,"/Documents"));
     tree_focus("/Documents/Wide"); key(0x37); assert(app.tree_count==FILES_TREE); key(0x4a);
-    tree_focus("/Documents/Deep");
-    pthread_mutex_lock(&block_lock); block_once=1; block_entered=block_release=0; pthread_mutex_unlock(&block_lock);
-    raw_key(0x37); /* Do not use the waiting event helper: prove the UI stays live. */
-    pthread_mutex_lock(&block_lock);
-    struct timespec deadline={.tv_sec=time(NULL)+5};
-    while (!block_entered) assert(!pthread_cond_timedwait(&block_cond,&block_lock,&deadline));
-    pthread_mutex_unlock(&block_lock);
-    assert(app.reading); frame("surface-expansion-pending"); raw_key(DU_KEY_ESC); raw_key(0x4a);
-    pthread_mutex_lock(&block_lock); block_release=1; pthread_cond_broadcast(&block_cond); pthread_mutex_unlock(&block_lock);
-    settle(); assert(!app.tree[node("/Documents/Deep")].expanded && node("/Documents/Deep/d")==-1);
-    frame("surface-cancel-expansion"); files_destroy(&app);
+    const unsigned expand[]={0x37,0x37,0x4e},cancel[]={0x4a,DU_KEY_ESC,0x4a};
+    for (unsigned i=0;i<3;i++) {
+        tree_focus("/Documents/Deep"); block_arm("/Documents/Deep");
+        assert(!app.tree[node("/Documents/Deep")].expanded);
+        raw_key(expand[i]); /* Do not wait: prove the UI stays live. */
+        block_wait(); assert(app.reading);
+        if (!i) frame("surface-expansion-pending");
+        raw_key(cancel[i]); unblock(); settle();
+        assert(!app.tree[node("/Documents/Deep")].expanded && node("/Documents/Deep/d")==-1);
+        if (!i) frame("surface-cancel-expansion");
+    }
+    files_destroy(&app);
     memset(&app,0,sizeof(app)); du_init(&ui,pixels,760,520);
-    pthread_mutex_lock(&block_lock); strcpy(block_path,"/Documents"); block_once=1; block_entered=block_release=0; pthread_mutex_unlock(&block_lock);
+    block_arm("/Documents");
     assert(!raw_setup(&app,&ui,&blocked,"/Documents"));
-    pthread_mutex_lock(&block_lock); deadline.tv_sec=time(NULL)+5;
-    while (!block_entered) assert(!pthread_cond_timedwait(&block_cond,&block_lock,&deadline));
-    pthread_mutex_unlock(&block_lock);
+    block_wait();
     struct du_event hide={.type=DU_EV_ACTIVATE,.id=BAR_NONE}; raw_event(&ui,&hide,&app);
     assert(widget(TREE)->hidden);
-    pthread_mutex_lock(&block_lock); block_release=1; pthread_cond_broadcast(&block_cond); pthread_mutex_unlock(&block_lock);
+    unblock();
     settle(); assert(widget(TREE)->hidden && (app.navigation.hidden&FM_HIDE_TREE));
     files_destroy(&app); fake_assert_clean();
     puts("PASS surface tree: keypad +/minus/*, deep bound, empty/changing branches, asynchronous cancellation, expansion/resize redraw equivalence");
@@ -444,4 +506,4 @@ static void favorites_tests(void)
     files_destroy(&app); fake_assert_clean();
     puts("PASS surface Favorites: shared/profile-isolated shortcuts, add/organize/open folder, missing targets/links and read-only errors");
 }
-int main(int argc,char **argv) { setvbuf(stdout,NULL,_IONBF,0); frame_dir=argc>1?argv[1]:NULL; model_tests(); ui_tests(); missing_start_tests(); presentation_tests(); expansion_tests(); computer_tests(); favorites_tests(); return 0; }
+int main(int argc,char **argv) { setvbuf(stdout,NULL,_IONBF,0); frame_dir=argc>1?argv[1]:NULL; model_tests(); ui_tests(); missing_start_tests(); presentation_tests(); expansion_tests(); favorites_during_navigation_test(); computer_tests(); favorites_tests(); return 0; }

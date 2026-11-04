@@ -43,6 +43,7 @@ struct files_app {
     int tree_all, tree_scanning; char tree_all_path[FM_PATH];
     char tree_focus[FM_PATH];
     char favorite_paths[FILES_FAVORITES][FM_PATH], favorite_labels[FILES_FAVORITES][FM_NAME];
+    char pending_favorite[FM_PATH]; /* Stable link identity while a folder loads. */
     unsigned favorite_count;
     struct du_menu_item favorite_items[FILES_FAVORITES+5];
     struct fm_navigation navigation;
