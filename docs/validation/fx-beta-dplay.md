@@ -7,8 +7,14 @@ The implementer's command/results table is in
 
 The lobby message channel is implemented in patch 0018. The implementer's
 sandbox killed the confined H1 adapter at startup, before any PE ran; the
-lead's host then ran it and the exact-hash DirectPlay PEs are **qualified**
-(see "Lead H1 qualification" below). No canonical image was built and no guest was run by the implementer. An H0 bind, a native callback harness, and a
+lead's host then qualified those exact hashes (see "Lead H1 qualification"
+below). **fx-dplay2 supersedes that deployment status:** the lifecycle fix
+changes dplayx.dll and parks the trio in `PENDING_QUALIFICATION` pending the
+lead's repeat H1. The sixteen other qualifications retain their original
+evidence. The fixture/suite currently count sixteen; the trio's census
+exercises remain ready and promotion must restore the nineteen-DLL counts.
+The follow-up report is `build/codex/fx-dplay2-report.md`.
+No canonical image was built and no guest was run by the implementer. An H0 bind, a native callback harness, and a
 CiukiOS-to-CiukiOS LAN pair each have distinct evidence boundaries.
 
 ## Host and deployment gates for the lead

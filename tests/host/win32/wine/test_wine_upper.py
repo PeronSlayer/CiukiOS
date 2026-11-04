@@ -348,15 +348,15 @@ class StagingTests(unittest.TestCase):
             self.assertEqual(rows[0]['base'], RECORD['dlls']['comctl32.dll']['base'])
             self.assertEqual(rows[0]['replaces_census_placeholder_sha256'], placeholder['sha256'])
 
-    def test_directplay_qualified_on_exact_hash_h1_others_stay_pending(self):
-        # fx-beta-dplay: the trio left the pending list on the lead's
-        # exact-hash H1 run; OLEDLG and WININET keep their own gate.
+    def test_directplay_rebuild_waits_for_lead_exact_hash_h1(self):
+        # A changed lobby implementation must not inherit the promoted trio's
+        # evidence. The follow-up conservatively parks all three candidates.
         for name in ('dplay.dll', 'dplayx.dll', 'dpwsockx.dll'):
-            self.assertIn(name, wu.QUALIFIED)
-            self.assertTrue(RECORD['dlls'][name]['qualified'], name)
-            self.assertTrue(wu.qualified_by_evidence(RECORD, name), name)
-            self.assertEqual(RECORD['load']['h1']['pe_sha256'][name], RECORD['dlls'][name]['sha256'])
-        self.assertEqual(set(wu.PENDING_QUALIFICATION), {'oledlg.dll', 'wininet.dll'})
+            self.assertIn(name, wu.PENDING_QUALIFICATION)
+            self.assertNotIn(name, wu.QUALIFIED)
+            self.assertFalse(RECORD['dlls'][name]['qualified'], name)
+            self.assertFalse(wu.qualified_by_evidence(RECORD, name), name)
+        self.assertEqual(set(wu.PENDING_QUALIFICATION), {'oledlg.dll', 'wininet.dll', 'dplay.dll', 'dplayx.dll', 'dpwsockx.dll'})
         self.assertEqual(RECORD['pending_qualification'], wu.PENDING_QUALIFICATION)
         for name in wu.PENDING_QUALIFICATION:
             self.assertIn(name, RECORD['dlls'])
@@ -719,8 +719,11 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual([b for _, b in staged], sorted(b for _, b in staged))
         self.assertEqual(len(names), len(set(names)))
         self.assertLessEqual(len(names), 24)  # W32_UPPER_MAX
-        # Every staged DLL has its census entry, and no exercise is orphaned.
-        self.assertEqual(sorted(exercise_exports()), sorted(names))
+        # Keep census exercises for temporarily pending candidates ready for
+        # requalification; every staged DLL still needs its own exercise.
+        exercises = set(exercise_exports())
+        self.assertTrue(set(names) <= exercises)
+        self.assertTrue(exercises - set(names) <= set(wu.PENDING_QUALIFICATION))
         for dll, entries in exercise_exports().items():
             self.assertTrue(entries, dll)
         # The suite case counts what the table holds.

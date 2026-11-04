@@ -162,7 +162,7 @@ system messages carry `DPLMSG_SYSTEM`. Receive and event-registration flags
 are reserved and must be zero. A/W methods transport the same opaque bytes.
 
 Implement two bounded copied FIFOs per reserved parent/child pair, serialized
-by the existing cross-process semaphore. Message links use shared-area
+by a named cross-process mutex with bounded waits. Message links use shared-area
 offsets, never process-private pointers. Limit application messages to 4096
 bytes and 16 queued messages per direction; reserve two further queue entries
 for lifecycle messages. Exhaustion must refuse the whole send without changing
@@ -216,3 +216,71 @@ callback table or starts Winsock (pinned
 [dpwsockx_main.c](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/dpwsockx/dpwsockx_main.c)).
 This qualifies DLL loading and initialization only, not DirectPlay sessions,
 the guest lobby channel or Windows IPX interoperability.
+
+## fx-dplay2 lifecycle review follow-up
+
+The reviewed semaphore could remain at zero after ExitProcess killed its
+owner thread. [Microsoft semaphore semantics](https://learn.microsoft.com/en-us/windows/win32/sync/semaphore-objects)
+do not restore the count on handle close or thread death.
+[Mutex abandonment](https://learn.microsoft.com/en-us/windows/win32/sync/mutex-objects)
+provides ownership transfer with `WAIT_ABANDONED`, but requires recovering the
+protected data. CiukiOS implements that return in `src/kernel/proc/win32/wait.c`
+and abandons owned mutexes in `objects.c`. All lobby waits now have a 100 ms
+bound; failure refuses the call without accessing shared data. Normal unload
+tries the guard with zero timeout. Process-exit DllMain skips both shared
+cleanup and DP_FreeConnections: the OS closes its handles and mappings, and a
+surviving endpoint detects death. This follows
+[ExitProcess ordering](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-exitprocess)
+and [DllMain process-termination guidance](https://learn.microsoft.com/en-us/windows/win32/dlls/dllmain),
+and preserves the fx-exitproc/fx-exitq3 prohibition on trusting terminated
+workers' partial state or calling application code during process detach.
+
+A rollback journal fits in the previously unused upper static half of the
+existing 640 KiB mapping; a compile-time assertion checks the fit. It saves
+reservation memory state, allocator occupancy and old queue links before any
+mutation, with atomic activation/commit. Blocks referenced by the snapshot
+cannot be reused until commit. An abandoned acquisition rolls back interrupted
+allocation, append, dequeue and drain without trusting partially updated queue
+links or counts; event levels are repaired for the recovering endpoint.
+Handle slots are excluded from rollback, cleared before closing, and never
+resurrected. Persistent retirement markers finish disconnects whose external
+handle cleanup had already begun. The private mapping/guard names advance to
+version 3 so older DLLs cannot interpret the new layout.
+
+Every guarded entry sweeps reservations with positive evidence that both
+endpoint lifetimes have ended. Each reservation receives a monotonic cookie
+and a pair of named event tokens, each held only in its endpoint's handle
+table. Closing that table removes the token's name. A surviving mapping user
+briefly opens/closes those names to observe lifetime, then frees dead pairs'
+copied queues/settings without interpreting their handle numbers in its own
+handle table. A live process reusing an endpoint's PID cannot pin the old
+reservation. Access-denied observations retain it for a later sweep; only
+`ERROR_FILE_NOT_FOUND` proves token absence. Cookie wrap and existing token
+names refuse a reservation rather than aliasing an old lifetime. The sweep
+runs before allocation, so repeated dead pairs cannot exhaust reservations.
+The [CreateEvent lifetime contract](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createeventa)
+and [OpenEvent contract](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-openeventa)
+were checked against CiukiOS `kernel32/core.c` and `proc/win32/objects.c`:
+objects disappear on their last reference and missing names return error 2.
+A retained terminated entry's
+A/W connection getters now return `DPERR_APPNOTSTARTED`, including size
+queries, before its terminal notification is drained. Queries compute their
+required size under the guard. Application occupancy is independent of total
+queue occupancy: 16 application messages plus both lifecycle notifications
+can coexist in FIFO order.
+
+The period [Microsoft Lobby interface description](https://patents.google.com/patent/US6463078B1/en#description)
+and [Wine 10.0 Lobby header](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/include/dplobby.h)
+remain the message/API references. The
+[pinned Wine lobby implementation](https://gitlab.winehq.org/wine/wine/-/blob/wine-10.0/dlls/dplayx/dplobby.c)
+and shared-data implementation were checked against the pinned local source;
+the online GitLab source fetch was unavailable. The
+[Microsoft transport](https://learn.microsoft.com/en-us/openspecs/windows_protocols/mc-dpl4cs/e61a374b-be48-42a1-9fd4-c7a6efbd8b4b)
+and [protocol overview](https://learn.microsoft.com/en-us/openspecs/windows_protocols/mc-dpl4cs/bf75488a-d4a6-4aa1-9292-e1b8a994b597)
+still do not supply Windows IPX framing/reference captures. IPX interoperability
+remains open. This follow-up parks the rebuilt trio in
+`PENDING_QUALIFICATION`; the earlier H1 section is historical evidence for
+its listed hashes. The lead must repeat H1 and record-evidence before staging
+the new implementation. Guest acceptance counts follow the current sixteen
+qualified DLLs. Promotion must restore the nineteen-DLL counts as well as the
+generated table; the three retained census exercises are ready for that step.
