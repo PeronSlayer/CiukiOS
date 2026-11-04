@@ -56,8 +56,13 @@ static void storage(const char *directory)
     assert(!unlink(destination));assert(!ciuki_download_save(&s,destination));assert(access(temporary,F_OK)<0);
     f=fopen(destination,"rb");assert(f && fread(data,1,8,f)==4 && !memcmp(data,"woof",4));fclose(f);unlink(destination);
     assert(!ciuki_download_begin(&s,directory,".."));assert(!strcmp(s.name,"download"));strcpy(temporary,s.temporary);
-    assert(ciuki_download_write(&s,"",8u*1024u*1024u+1)<0 && errno==EFBIG);ciuki_download_discard(&s);assert(access(temporary,F_OK)<0);
-    s=(struct ciuki_download_store){.fd=open("/dev/full",O_WRONLY)};assert(s.fd>=0);assert(ciuki_download_write(&s,"x",1)<0);ciuki_download_discard(&s);
+    assert(s.quota==256u*1024u*1024u);
+    assert(ciuki_download_write(&s,"",s.quota+1)<0 && errno==EFBIG && s.fd<0);ciuki_download_discard(&s);assert(access(temporary,F_OK)<0);
+    /* Keep valid quota/path state so the error comes from the device write,
+     * and discard only the staging file, never the /dev/full device. */
+    assert(!ciuki_download_begin(&s,directory,"disk-full"));strcpy(temporary,s.temporary);
+    assert(!close(s.fd));s.fd=open("/dev/full",O_WRONLY);assert(s.fd>=0);
+    assert(ciuki_download_write(&s,"x",1)<0 && errno==ENOSPC && s.fd<0);ciuki_download_discard(&s);assert(access(temporary,F_OK)<0);
     puts("PASS G26 download: streamed bytes/safe names/no overwrite/save/cancel/size/disk errors/cleanup");
 }
 static void options(const char *directory)

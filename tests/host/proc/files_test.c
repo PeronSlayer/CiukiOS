@@ -1,6 +1,7 @@
 /* Production paths/fds/syscalls plus the F1 fake block device and fake RAM.
  * SPDX-License-Identifier: GPL-2.0-only */
 #define main process_fixture_main
+#define PROC_TEST_REAL_POSIXPATH 1
 #include "proc_test.c"
 #undef main
 #include <ciuki/files.h>

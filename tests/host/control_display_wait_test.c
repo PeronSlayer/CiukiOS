@@ -137,6 +137,9 @@ void ww_interrupt(struct ww_waiter *w,int e) { (void)w;(void)e; }
 void task_kill(struct task *t,int e) { (void)e;CHECK(t!=g_current);t->state=T_ZOMBIE; }
 void proc_notify(void) { }
 extern void w32_process_stopping(struct process *,uint32_t) __attribute__((weak));
+/* The extracted lifecycle retains the optional observer hook, just as the
+ * production process unit does when no play observer is linked. */
+extern void play_runtime_stopping(struct process *) __attribute__((weak));
 #include "native_poll_process.inc"
 #include "../../src/kernel/proc/signal.c"
 

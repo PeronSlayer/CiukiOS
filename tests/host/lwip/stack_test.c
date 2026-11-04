@@ -543,6 +543,8 @@ static void dns_dhcp_tests(void)
     int status=-1;uint32_t answer=0;unsigned resolver_from=records_now();
     CHECK(!net_resolve(&client,"fixture.example",&answer,&status));
     CHECK(!status && answer==PP_HTONL(0xcb007109) && dns_queries && arp_requests);
+    /* dns_done publishes the result before its core-thread diagnostic. */
+    CHECK(tcpip_callback_wait(core_barrier,NULL)==ERR_OK);
     CHECK(find_record(resolver_from,"[net] resolver first_answer ip=203.0.113.9 servers=192.0.2.1,192.0.2.2 elapsed_ms=",NULL)>=0);
     CHECK(!strstr(records[find_record(resolver_from,"[net] resolver ",NULL)],"fixture.example")); /* no name */
     CHECK(net_resolve(&client,"bad..name",&answer,&status)==-EINVAL);
