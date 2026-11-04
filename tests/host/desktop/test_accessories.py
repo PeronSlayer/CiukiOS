@@ -36,7 +36,7 @@ TESTS = {
     "mixer": [ACC + "mixer_view.c"],
     "mplayer": ["apps/mplayer/model.c"],
     "mixer_queue": ["apps/desktop/settings_io.c"],
-    "recorder": [ACC + "recorder.c"],
+    "recorder": [ACC + "recorder.c", ACC + "recorder_wav.c", "sdk/win32/codecs/pcm.c"],
     "cdplayer": [],
     "charmap": [ACC + "charmap_view.c", ACC + "charmap_model.c", "sdk/libfont/font.c", "apps/libdeskui/text_ttf.c"],
     "keymap": [],
@@ -99,6 +99,9 @@ class AccessoriesTests(unittest.TestCase):
                 sources.append(ACC + "acc.c")
             icons = load("acc_icon_assets", ROOT / "tests/host/desktop/icon_assets.py")   # the guest's /system/icons store
             extra, tail = [*help_flags, *(["-include", str(ROOT / "tests/host/desktop/replay_base.h")] if name == "recorder" else [])], []
+            if name == "recorder":
+                extra += ["-DW32_HOST_MODEL", "-I", str(ROOT / "sdk/win32/include")]
+                tail += [f"-Wl,--wrap={symbol}" for symbol in ("fwrite", "fflush", "fsync", "fclose", "rename")]
             if name == "charmap":      # real TrueType faces: the host FreeType build and the sdk/libfont backend
                 ft = load("acc_freetype", ROOT / "sdk/freetype/build.py")
                 (folder / "include").mkdir()
@@ -110,9 +113,15 @@ class AccessoriesTests(unittest.TestCase):
             args = {"viewer": [str(scratch), str(ROOT / "misc/CiukiOS_SplashScreen.png"), str(renders)],
                     "help": [str(scratch), str(renders)], "logview": [str(scratch), str(renders)], "quickview": [str(scratch), str(renders)], "keymap": [],
                     "charmap": [str(ROOT / "assets/fonts/liberation"), str(renders)]}.get(name, [str(renders)])
+            if name == "recorder":
+                corpus = load("recorder_fixtures", ROOT / "tests/host/desktop/recorder_fixtures.py")
+                corpus.generate(scratch / "wavs")
+                args.append(str(scratch / "wavs"))
             result = subprocess.run([str(binary), *args], env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("PASS", result.stdout)
+            if name == "recorder":
+                corpus.verify_exports(scratch / "wavs")
             # The tests write the recent list only under the scratch HOME.
             self.assertFalse((Path.home() / "recent.lst").exists() and name in ("viewer", "help") and
                              (Path.home() / "recent.lst").stat().st_mtime > binary.stat().st_mtime)

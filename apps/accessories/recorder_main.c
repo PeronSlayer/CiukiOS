@@ -64,8 +64,11 @@ int main(int argc,char **argv)
     struct recorder_backend backend={start,capture,playback,stop,m};
     recorder_attach(&m->app,&m->ui,&m->window,&backend);
     m->window.close_request=closing; m->window.user=m;
-    if (path && recorder_open(&m->app,path)) {
-        du_message(&m->ui,1700,"Sound Recorder","Cannot open this PCM WAV file.",DU_DLG_ICON_ERROR,NULL,0,0,0);
+    int error=path ? recorder_open(&m->app,path) : 0;
+    if (error) {
+        du_message(&m->ui,1700,"Sound Recorder",error==-EFBIG ?
+            "Cannot open: the recording exceeds the 60 second limit or the file is too large." :
+            "Cannot open this file. Use PCM WAV, 8000-48000 Hz, mono/stereo, 8/16-bit.",DU_DLG_ICON_ERROR,NULL,0,0,0);
     }
     du_timer_start(&m->ui,REC_TICK,10000000ull,1);
     if (test) du_window_move(&m->window,24,48);

@@ -98,8 +98,48 @@ EAGAIN/EINTR and drains the last queued frames. Record appends; Delete before
 and Delete after trim at the position slider. Reverse and volume effects
 preserve stereo pairing and clamp overflow. Save As writes a PCM WAV through
 an exclusive temporary file and rename; failure keeps the unsaved document.
-Open currently accepts that same canonical PCM WAV encoding only. Close and
-session shutdown use the toolkit's save/discard/cancel handshake.
+Open and Save As support the PCM subset described below. Close and session
+shutdown use the toolkit's save/discard/cancel handshake.
+
+### Native Recorder PCM conversion (fx-os-recorder, 2026-11-04)
+
+Research: the local Resource Kit `wrkc12_2.htm`, “Recording Sound” (lines
+54–76), describes format conversion in Sound Recorder Properties, including
+GSM compression. This directive implements PCM conversion only.
+[Microsoft WAVEFORMATEX](https://learn.microsoft.com/en-us/windows/win32/api/mmeapi/ns-mmeapi-waveformatex)
+defines mono/stereo, 8/16-bit PCM, common sample rates, block alignment and
+average byte rate. [Microsoft RIFF](https://learn.microsoft.com/en-us/windows/win32/xaudio2/resource-interchange-file-format--riff-)
+defines arbitrary chunk ordering and word padding excluded from chunk sizes.
+The previous Recorder checked fixed byte offsets and accepted only its own
+48 kHz stereo 16-bit output. The existing standalone
+`sdk/win32/codecs/pcm.c` converter already implements unsigned 8-bit bias,
+signed little-endian 16-bit, stereo averaging/mono duplication and rational
+repeat/drop resampling without Win32 runtime dependencies. Reuse that exact
+implementation for import and export rather than adding a codec family.
+
+The admitted PCM range is 8000–48000 Hz, one or two channels, 8 or 16 bits.
+Scan every RIFF child, skip unknown chunks and their padding, accept an
+extended PCM fmt chunk and data before fmt, and reject ambiguous duplicate
+fmt/data chunks, bad alignment/byte rates, incomplete frames, truncated
+chunks and incomplete RIFF tails. Check duration from source frames before
+allocating: at most 60 seconds. Convert in bounded chunks into the existing
+48 kHz stereo S16LE editing buffer. Import uses ceil(source frames *
+48000 / source rate); export uses floor(editing frames * save rate / 48000),
+so an untouched import retains its source frame count at its original rate.
+The existing converter samples floor(output index * source rate / destination
+rate); it repeats/drops frames without interpolation or an antialias filter.
+Lossless round trips are possible for identical formats and integer ratios;
+other rate conversions and stereo/8-bit reduction can lose sample detail.
+
+Save As defaults to the loaded format and offers rate, channel and sample
+width selectors; Properties reports the last opened/successfully saved file
+and separately identifies the editing format. Conversion writes bounded
+blocks through the existing exclusive temporary-file/flush/fsync/rename
+transaction. Open commits a replacement only after complete validation and
+conversion. Failure/cancellation preserves document samples, path, actual
+file properties and dirty state. Changing a Save As preference alone does
+not change those properties. Compression, other sample widths, extensible
+WAVE, capture format selection and capture drivers remain outside this scope.
 
 Sound schemes retain the existing 22050 Hz mono S16LE, two-second clip
 format and 63-character assignment bound. Up to 16 named schemes with
