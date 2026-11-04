@@ -933,6 +933,10 @@ int main(int argc, char **argv)
     app.test = 1; app.checkpoint = on_checkpoint; app.close = on_close; app.spawn = on_spawn; app.portrait = portrait;
     assert(!files_setup(&app, &ui, &fake_vfs, "/"));
     assert(!strcmp(app.model.path, "/") && app.model.count == 4);
+    /* The integrated navigation surface must be present in the pinned frames. */
+    assert(app.menus[0].count == 17 && ui.menu_count == 6);
+    assert(!strcmp(app.menus[4].label, "F&avorites"));
+    assert(!du_get(&ui, 103)->hidden && !du_get(&ui, 105)->hidden);
     dump("root-details");
     script_coordinates();
 

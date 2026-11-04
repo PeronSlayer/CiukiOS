@@ -2037,6 +2037,7 @@ static void test_settings_end_session(void)
     settings_directory_notice[0]=0; settings_snapshot_loaded=settings_snapshot_error=0;
     memset(&settings_writer,0,sizeof(settings_writer)); fake_reset();
     puts("PASS fx-settingsdir end-session: administrator/user/guest saved through Log Off; directory named once, no retry loop");
+}
 static void *real_launch_thread(void *arg)
 { struct launch_job *j=arg;j->pid=launch_spawn(j);j->error=errno;return NULL; }
 static struct launch_job *session_snapshot;

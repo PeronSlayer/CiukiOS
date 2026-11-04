@@ -37,7 +37,7 @@ class NativeUpdateModelTests(unittest.TestCase):
             "demo": [],
             "calc": ["apps/accessories/calc_view.c", "apps/accessories/calc_model.c"],
             "clock": ["apps/accessories/clock_view.c", "apps/accessories/clock_model.c"],
-            "help": ["apps/accessories/"+n for n in ("help_view.c","help_topics.c","help_navigation.c","help_wizard.c","helpfile.c","help_hlp.c","help_chm.c","help_markup.c")]
+            "help": ["apps/accessories/"+n for n in ("help_view.c","help_topics.c","help_navigation.c","help_wizard.c","helpfile.c","help_hlp.c","help_chm.c","help_markup.c","help_render.c","viewer_stb.c")]
                     + ["sdk/win32/lz32/mspack/chmd.c","sdk/win32/lz32/mspack/lzxd.c"],
             "charmap": ["apps/accessories/charmap_view.c", "apps/accessories/charmap_model.c", "sdk/libfont/font.c", "apps/libdeskui/text_ttf.c"],
             "viewer": ["apps/accessories/viewer_view.c", "apps/accessories/viewer_model.c", "apps/accessories/viewer_stb.c", "apps/accessories/wallpaper.c", "apps/desktop/settings.c", "apps/desktop/protocol.c"],

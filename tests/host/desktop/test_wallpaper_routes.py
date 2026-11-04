@@ -36,9 +36,11 @@ class WallpaperRoutesTests(unittest.TestCase):
 
     def test_browser_picture(self):
         base = Path(os.environ.get('CIUKI_NETSURF_BASE', ROOT/'build/external/netsurf-host'))
-        if not (base/'source/netsurf').is_dir():
+        if not (base/'source/netsurf').is_dir() or not (base/'prefix/include/libnsfb.h').is_file():
             base = Path('/home/peronslayer/Desktop/CiukiOS/build/external/netsurf-host')
         source = base/'source/netsurf'
+        self.assertTrue(source.is_dir(), 'prepared NetSurf sources are required')
+        self.assertTrue((base/'prefix/include/libnsfb.h').is_file(), 'prepared NetSurf headers are required')
         extra = ['-DCIUKI_HOST', '-DCIUKI_NETSURF', '-Dnsframebuffer',
                  '-I'+str(base/'prefix/include'), '-I'+str(source),
                  '-I'+str(source/'include'), '-I'+str(source/'frontends'),

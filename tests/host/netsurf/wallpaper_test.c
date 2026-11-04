@@ -13,6 +13,7 @@ int ciuki_download_begin(struct ciuki_download_store *s,const char *d,const char
 int ciuki_download_write(struct ciuki_download_store *s,const void *b,size_t n) { (void)s;(void)b;(void)n;abort(); }
 int ciuki_download_complete(struct ciuki_download_store *s) { (void)s;abort(); }
 void ciuki_download_discard(struct ciuki_download_store *s) { (void)s;abort(); }
+void ciuki_download_task_abandon(struct ciuki_download_task *t) { (void)t;abort(); }
 
 static unsigned image, document, clones, releases, launches;
 static struct hlcache_handle *pic=(struct hlcache_handle *)&image;
