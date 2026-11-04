@@ -7,7 +7,9 @@
 #define kfree fixture_kfree
 #define main proc_fixture_main
 #define fpu_task_release fixture_fpu_release
+#define px_chdir proc_fixture_chdir
 #include "../proc/proc_test.c"
+#undef px_chdir
 #undef main
 #undef kmalloc
 #undef kzalloc
@@ -72,8 +74,17 @@ void kmutex_lock(struct kmutex *m){thread_context();CHECK(!m->owner);m->owner=g_
 void kmutex_unlock(struct kmutex *m){thread_context();CHECK(m->owner==g_current);m->owner=0;}
 int file_clock_now(uint32_t clock,const struct process *p,struct ciuki_timespec *out){(void)clock;(void)p;*out=(struct ciuki_timespec){.tv_sec=1700000000+(int64_t)(g_ticks/1000),.tv_nsec=(int32_t)(g_ticks%1000)*1000000};return 0;}
 static int32_t promises[MM_OWNERS][2], mapping_count, shared_mapping_count;
+/* set_pte reports every update here, including unchanged Present bits. */
+#ifdef W32_KERNEL_BRIDGE
+static unsigned pte_updates;
+#endif
 void ledger_promise(enum mm_owner owner,int32_t reserved,int32_t committed){promises[owner][0]+=reserved;promises[owner][1]+=committed;}
-void ledger_mapping(int32_t maps,int32_t shared){mapping_count+=maps;shared_mapping_count+=shared;}
+void ledger_mapping(int32_t maps,int32_t shared){
+#ifdef W32_KERNEL_BRIDGE
+    pte_updates++;
+#endif
+    mapping_count+=maps;shared_mapping_count+=shared;
+}
 static struct file_description model_file;
 static struct px_node model_node;
 static struct px_namespace model_space;
@@ -107,7 +118,26 @@ static uint64_t sha256_bytes_hashed;
 static void counted_sha256_update(struct sha256_ctx *ctx,const void *data,size_t bytes)
 { sha256_bytes_hashed+=bytes; sha256_update(ctx,data,bytes); }
 #define sha256_update counted_sha256_update
+static unsigned section_change_calls;
+static int counted_section_change(struct uaddr *u,uint32_t base,uint32_t bytes,
+                                   uint32_t operation,uint32_t protect,uint32_t native,bool internal)
+{
+    section_change_calls++;
+    return ua_w32_change(u,base,bytes,operation,protect,native,internal);
+}
+#define ua_w32_change counted_section_change
+#ifdef W32_KERNEL_BRIDGE
+static unsigned section_bind_calls;
+static int counted_section_bind(struct uaddr *u,uint32_t va,uint32_t phys,uint32_t prot,bool shared)
+{
+    section_bind_calls++;
+    return ua_w32_bind(u,va,phys,prot,shared);
+}
+#define ua_w32_bind counted_section_bind
+#endif
 #include "../../../src/kernel/proc/win32/sections.c"
+#undef ua_w32_bind
+#undef ua_w32_change
 #undef sha256_update
 #include "../../../src/kernel/proc/win32/service.c"
 #include "../../../src/kernel/proc/sigframe.c"

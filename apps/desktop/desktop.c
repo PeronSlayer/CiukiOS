@@ -737,18 +737,21 @@ static void launch_timing_record(const struct launch_job *job)
  * in quiet boots: process_ms (queue and spawn, from the click), window_ms
  * (process start to CREATE_WINDOW), paint_ms (CREATE_WINDOW to the first
  * frame: program initialisation and first render), present_ms (first frame
- * to the completed present), total_ms (click to the frame on screen). */
+ * to the completed present), total_ms (click to the frame on screen).
+ * Remote Win32 clients anchor launched_ns at channel acceptance. Absolute
+ * window/frame ticks also correlate those clients with kernel startup. */
 static unsigned long long span_ms(uint64_t from, uint64_t to)
 { return from && to && to>=from ? (unsigned long long)((to-from)/1000000u) : 0ull; }
 static void first_frame_record(struct desktop *d, const struct desk_client *c, uint64_t presented)
 {
     (void)d;
-    char line[240];
+    char line[320];
     uint64_t click=c->launch_input_ns ? c->launch_input_ns : c->launched_ns;
-    int n=snprintf(line,sizeof(line),"[desktop] first-frame name=%.40s pid=%u process_ms=%llu window_ms=%llu paint_ms=%llu present_ms=%llu total_ms=%llu",
+    int n=snprintf(line,sizeof(line),"[desktop] first-frame name=%.40s pid=%u process_ms=%llu window_ms=%llu paint_ms=%llu present_ms=%llu total_ms=%llu window_tick_ms=%llu frame_tick_ms=%llu",
                    c->application[0] ? c->application : c->title,(unsigned)c->pid,span_ms(click,c->launched_ns),
                    span_ms(c->launched_ns,c->window_ns),span_ms(c->window_ns,c->damage_ns),span_ms(c->damage_ns,presented),
-                   span_ms(click,presented));
+                   span_ms(click,presented),(unsigned long long)(c->window_ns/1000000u),
+                   (unsigned long long)(presented/1000000u));
     if (n<=0 || (size_t)n>=sizeof(line)) return;
 #ifdef __i386__
     (void)ciuki_raw_debug_write(CU_PTR(line),(uint32_t)n,0,0,0,0);

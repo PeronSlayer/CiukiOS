@@ -824,6 +824,17 @@ static void test_objects_sections(void)
         = { .kind = W32_SEC_PAGEFILE, .bytes = 131072, .protect = W32_PAGE_READWRITE };
     CHECK(!w32_section_call(t, &sec) && !sec.error);
     uint32_t section = sec.result, peer_section;
+    struct ciuki_w32_view_args large_view = { .action=W32_VIEW_MAP,
+        .section=section,.bytes=131072,.access=W32_FILE_MAP_WRITE };
+    unsigned changes_before=section_change_calls;
+    CHECK(!w32_view_call(t,&large_view) && !large_view.error);
+    printf("w32 map cost: pages=32 change_calls=%u\n",section_change_calls-changes_before);
+    CHECK(section_change_calls-changes_before==1);
+    struct ciuki_w32_memory_info large_query;
+    CHECK(!w32_vm_query(p->memory,large_view.address+131072-4096,&large_query) &&
+          large_query.protect==W32_PAGE_READWRITE);
+    large_view.action=W32_VIEW_UNMAP;
+    CHECK(!w32_view_call(t,&large_view) && !large_view.error);
     struct w32_object *so = w32_lookup(t, section, 0);
     CHECK(!w32_handle_install(other, so, 0, false, &peer_section));
     struct ciuki_w32_view_args va = { .action = W32_VIEW_MAP,

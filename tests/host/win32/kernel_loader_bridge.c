@@ -15,6 +15,18 @@ static uint32_t record_va;
 static uint32_t mirrors[HOST_PAGES];
 static unsigned mirror_count, peak_pages, peak_cow;
 static unsigned operations[0x109];
+static bool observe_protect;
+static unsigned last_ptes, last_binds, max_ptes, max_binds, protected_ptes, protected_binds;
+static void protection_safe_point(void) {
+    unsigned pages = pte_updates - last_ptes, binds = section_bind_calls - last_binds;
+    if (pages > max_ptes) max_ptes = pages;
+    if (binds > max_binds) max_binds = binds;
+    protected_ptes += pages;
+    protected_binds += binds;
+    last_ptes = pte_updates;
+    last_binds = section_bind_calls;
+}
+void w32_kernel_model_observe_protection(void) { observe_protect = true; }
 static char model_root[1024];
 /* The kernel logs use protected klog in production; print its exact payload
  * in this fixture too. The inherited harness's silent sink is renamed. */
@@ -130,11 +142,57 @@ int32_t w32_kernel_model_call(void *record, uint32_t size) {
     if (op < 0x109)
         operations[op]++;
     struct trap_frame tf = {.ebx = record_va, .ecx = size};
+    bool track = observe_protect && op == W32_VM_PROTECT;
+    if (track) {
+        CHECK(!on_preempt_point);
+        last_ptes = pte_updates;
+        last_binds = section_bind_calls;
+        on_preempt_point = protection_safe_point;
+    }
     int32_t status = w32_syscall(&tf);
+    if (track) {
+        /* Count work after the last yield as well; a return is a safe edge. */
+        protection_safe_point();
+        on_preempt_point = 0;
+    }
     if (!status)
         CHECK(!ua_read(model_process->memory, record, record_va, size));
     sync_from_kernel();
     return status;
+}
+void w32_kernel_model_check_raw_image(uint32_t base, uint32_t bytes, uint32_t private_page) {
+    struct w32_view *v = view_at(model_process->memory, base);
+    CHECK(v && v->image && v->cow && v->base == base && v->bytes == bytes);
+    struct section_data *s = v->section->u.section;
+    CHECK(!v->active && !v->busy && !model_process->memory->pins);
+    for (unsigned i = 0; i < bytes / PAGE_SIZE; i++) {
+        uint32_t va = base + i * PAGE_SIZE;
+        const struct ua_extent *e = ua_find(model_process->memory, va);
+        uint32_t *entry = pte(model_process->memory, va, false);
+        CHECK(s->pages[i] && entry && (*entry & (PTE_P | PTE_OWN | PTE_U)) ==
+                                             (PTE_P | PTE_OWN | PTE_U));
+        CHECK(!(*entry & PTE_W));
+        CHECK(e && e->w32_protect == (i ? W32_PAGE_EXECUTE_READ : W32_PAGE_READONLY));
+        if (i == 1 && private_page) {
+            CHECK(!(*entry & PTE_SHARED) && (*entry & ~4095u) != s->pages[i]);
+            CHECK(*(uint8_t *)P2V(*entry & ~4095u) == 0x5a);
+        } else {
+            CHECK((*entry & (PTE_SHARED | PTE_NEW)) == (PTE_SHARED | PTE_NEW));
+            CHECK((*entry & ~4095u) == s->pages[i]);
+        }
+        if (i) CHECK(!*(uint8_t *)P2V(s->pages[i]));
+    }
+    printf("%s pages=%u pte_updates=%u binds=%u max_ptes=%u max_binds=%u\n",
+           private_page ? "RAW_COW" : "RAW_PROTECT", bytes / PAGE_SIZE,
+           protected_ptes, protected_binds, max_ptes, max_binds);
+    /* The syscall's output record can add one PTE update after the last
+     * 16-image-page slice. Count that fixed transport cost in the bound. */
+    CHECK(max_ptes <= 17 && max_binds <= 16);
+    if (private_page) {
+        CHECK(w32_accounts.cow_credits == bytes / PAGE_SIZE - 2);
+        CHECK(protected_ptes >= 2 * (bytes / PAGE_SIZE - 1));
+        CHECK(protected_binds >= bytes / PAGE_SIZE);
+    } else CHECK(!w32_accounts.cow_credits);
 }
 void w32_kernel_model_init(const char *root, uint32_t *pid, uint32_t *tid) {
     ram = calloc(HOST_PAGES, PAGE_SIZE);

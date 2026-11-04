@@ -209,6 +209,13 @@ int ciuki_channel_pair(int pair[2]) {
     assert(pair[0]>=3 && pair[1]<256); /* above stdio and within the harness tables; host fd numbers depend on inherited descriptors and on what the shell opens before its first spawn */
     pair_client[pair[1]]=pair[0]; hello[pair[0]]=0; return 0;
 }
+ciuki_pid_t ciuki_spawn_cwd(const char *path,char *const argv[],char *const env[],const struct ciuki_spawn_fd *mapping,uint32_t count,uint32_t flags,const char *cwd)
+{
+    /* This fixture has no cwd provider. Fail closed rather than ignoring a
+     * requested working directory; the ordinary launch bridge is below. */
+    if (cwd) { errno=ENOSYS; return -1; }
+    return ciuki_spawn(path,argv,env,mapping,count,flags);
+}
 ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],const struct ciuki_spawn_fd *mapping,uint32_t count,uint32_t flags)
 {
     if (!strcmp(path,"/System/printspool")) {
@@ -761,6 +768,13 @@ static void shell_stage_stamp_test(void)
 int main(int argc,char **argv)
 {
     gate_main_thread=pthread_self();
+    if (argc==2 && !strcmp(argv[1],"--startup-timestamps")) {
+        struct desk_client c={.pid=42,.launched_ns=1000000000ull,
+            .window_ns=1200000000ull,.damage_ns=1500000000ull};
+        strcpy(c.application,"fixture.exe");
+        first_frame_record(NULL,&c,1600000000ull);
+        return 0;
+    }
     idle_policy_test();
     shell_stage_stamp_test();
     idle_wake_test();

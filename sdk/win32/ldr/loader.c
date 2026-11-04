@@ -549,7 +549,10 @@ static struct w32_module *load_one(struct w32_loader *l, const char *name, ULONG
         return 0;
     }
     m->builtin = builtin != 0;
-    if (flags & W32_LOAD_EXECUTABLE) play_notify("loader","map");
+    if (flags & W32_LOAD_EXECUTABLE) {
+        play_notify("loader","map");
+        w32_diag("startup",m->name,"mapped");
+    }
     m->state = M_MAPPING;
     m->load_order = ++l->sequence;
     m->next = l->modules;
@@ -729,6 +732,7 @@ int w32_ldr_load(struct w32_loader *l, const char *name, ULONG flags, struct w32
      * substitute; retain ordinary search for that unspecified path case. */
     const char *saved_directory=l->altered_directory;
     l->altered_directory=altered;
+    if (flags & W32_LOAD_EXECUTABLE) w32_diag("startup",name,"begin");
     struct w32_module *m = load_one(l, name, flags & ~W32_LOAD_ALTERED_SEARCH, 0);
     l->altered_directory=saved_directory;
     if(altered)l->services->free(l->services->opaque,altered,directory_bytes+1);
@@ -738,7 +742,9 @@ int w32_ldr_load(struct w32_loader *l, const char *name, ULONG flags, struct w32
         l->main=m;
         if(l->peb)l->peb->ImageBaseAddress=m->pe.image;
     }
+    if (m && (flags & W32_LOAD_EXECUTABLE)) w32_diag("startup",m->name,"bound");
     int ok = m && initialize(l, m);
+    if (ok && (flags & W32_LOAD_EXECUTABLE)) w32_diag("startup",m->name,"ready");
     if (ok) {
         m->references++;
         m->entry.LoadCount = m->references > 65535 ? 65535 : m->references;

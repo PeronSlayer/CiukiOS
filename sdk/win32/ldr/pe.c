@@ -226,9 +226,16 @@ static ULONG page_protection(const struct w32_pe *p, ULONG page) {
 }
 int w32_pe_protect(struct w32_pe *p, const struct w32_services *s) {
     ULONG total = (p->size + 4095) & ~4095u;
-    for (ULONG page = 0; page < total; page += 4096)
-        if (!s->protect(s->opaque, p->image + page, 4096, page_protection(p, page)))
+    for (ULONG page = 0; page < total;) {
+        ULONG start = page, protection = page_protection(p, page);
+        /* VirtualProtect accepts a committed region within one reservation.
+         * Keep the page union for low SectionAlignment/shared header pages,
+         * including NOACCESS holes; only combine identical neighbours. */
+        do { page += 4096; }
+        while (page < total && page_protection(p, page) == protection);
+        if (!s->protect(s->opaque, p->image + start, page - start, protection))
             return fail(p, "image-protect-failed");
+    }
     return 1;
 }
 /* Programs written for Windows 95/98 modify their own resources in place
