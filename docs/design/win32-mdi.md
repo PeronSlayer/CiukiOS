@@ -237,6 +237,35 @@ Research and implementation decision:
   primitive on the parent surface and is removed before dispatching messages
   that can repaint, then redrawn against the current surface.
 
+Review follow-up (2026-11-04):
+
+- Microsoft [WM_CANCELMODE](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-cancelmode)
+  specifies default menu cancellation and capture release through the window
+  procedure. DefWindowProc now ends the current owner's menu loop and releases
+  its capture for synchronous sends too. The menu loop rechecks cancellation
+  after PeekMessage and GetMessage; EndMenu supplies the wake. Child tracking
+  observes capture loss and follows its existing cancellation/restore path.
+- Microsoft [GetMessage](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getmessagea)
+  dispatches sent messages internally. Removing the XOR outline only after
+  GetMessage returns is insufficient: a handler can repaint its pixels first.
+  Both ANSI and Unicode invocation paths now suspend the owning thread's
+  visible outline before window procedures and hooks, and restore it against
+  the new pixels afterwards if the child, parent and capture still exist.
+  Stack records preserve nested tracking; nested sends do not erase twice.
+- [ClientToScreen](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-clienttoscreen)
+  and [GetWindowRect](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowrect)
+  distinguish the parent client origin from its window origin. A child band DC
+  uses its window origin; the root uses its surface origin. Convert the
+  proposed rectangle and client clip to that same band origin, including a
+  bordered MDICLIENT's client-edge inset.
+- The production USER replay now binds the classic-renderer GDI exports and
+  uses production GDI handles throughout MDI tests. Its pixel regressions
+  require a visibly drawn outline, dispatch a blocking cross-thread repaint
+  during GetMessage, compare the cancelled surface with an independent repaint,
+  and inspect outlined pixels for both interior and clipped moves inside a
+  WS_EX_CLIENTEDGE client. Cancellation replay checks synchronous capture
+  release, no menu command, restoration and successful subsequent tracking.
+
 ## Limits
 
 - A keyboard move does not move the pointer to the caption.

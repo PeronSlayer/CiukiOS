@@ -1490,7 +1490,10 @@ static UINT run(void) {
   for (UINT guard = 0; !T.done && guard < 1000000; guard++) {
     if (!T.depth || !IsWindow(T.owner) || !menu(T.levels[0].menu))
       break;
-    if (!PeekMessageA(&msg, 0, 0, 0, 0) && T.owner) {
+    BOOL queued = PeekMessageA(&msg, 0, 0, 0, 0);
+    if (T.done)
+      break; /* PeekMessage can dispatch a synchronous WM_CANCELMODE. */
+    if (!queued && T.owner) {
       HWND popup = T.levels[T.depth - 1].window;
       SendMessageA(T.owner, WM_ENTERIDLE, MSGF_MENU, (LPARAM)popup);
       if (T.done)
@@ -1502,7 +1505,7 @@ static UINT run(void) {
         PostQuitMessage((int)msg.wParam);
       break;
     }
-    if (!IsWindow(T.owner))
+    if (T.done || !IsWindow(T.owner))
       break;
     UINT m = msg.message;
     if (m == 0x1fu /* WM_CANCELMODE */ && msg.hwnd == T.owner) {
@@ -1616,6 +1619,10 @@ BOOL W32API EndMenu(void) {
     PostMessageA(T.owner, 0, 0, 0);
   }
   return 1;
+}
+void u32_menu_cancel(HWND h) {
+  if (T.active && T.owner == h)
+    EndMenu(); /* Wake GetMessage as well as marking the loop cancelled. */
 }
 /* Menu bar tracking from SC_KEYMENU (keyboard) or SC_MOUSEMENU. OPEN
  * opens the INITIAL item's popup at once (keyboard: an MDI child's window

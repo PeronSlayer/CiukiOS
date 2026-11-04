@@ -335,6 +335,8 @@ LRESULT u32_call_proc(WNDPROC proc, BOOL proc_wide, BOOL msg_wide, HWND h,
   return u32_convert(!!proc_wide, invoke_proc, &c, h, m, wp, lp);
 }
 LRESULT u32_invoke_w(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  struct u32_child_outline *outline __attribute__((cleanup(u32_child_outline_resume))) =
+      u32_child_outline_suspend();
   struct u32_window *w = u32_window(h);
   if (!w)
     return 0;

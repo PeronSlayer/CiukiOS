@@ -390,14 +390,47 @@ static void track_outline(HWND parent, RECT r) {
     return;
   RECT client;
   GetClientRect(parent, &client);
-  POINT co = u32_origin(w), so = u32_surface_origin(w);
-  OffsetRect(&client, co.x - so.x, co.y - so.y);
-  OffsetRect(&r, co.x - so.x, co.y - so.y);
+  RECT window;
+  GetWindowRect(parent, &window);
+  /* A child's band DC starts at its window origin, including client edges.
+   * A root band's origin is the surface (below its desktop-owned frame). */
+  POINT co = u32_origin(w), bo = w == u32_root(w) ? u32_surface_origin(w)
+                                                : (POINT){window.left, window.top};
+  OffsetRect(&client, co.x - bo.x, co.y - bo.y);
+  OffsetRect(&r, co.x - bo.x, co.y - bo.y);
   HDC dc = u32_band_dc(w, client, &root);
   if (dc) {
     DrawFocusRect(dc, &r);
     u32_band_release(root, dc);
   }
+}
+/* GetMessage/PeekMessage may dispatch sent messages while the outline is
+ * visible. Hide it across window procedures (including hooks and nested
+ * sends), then redraw over their new pixels. Each owning thread keeps its
+ * own stack record so a callback can enter a nested move/size loop. */
+struct u32_child_outline {
+  HWND child, parent;
+  RECT rect;
+  BOOL visible;
+};
+static void outline_visible(struct u32_child_outline *o, BOOL visible) {
+  if (o->visible != visible) {
+    o->visible = visible;
+    track_outline(o->parent, o->rect);
+  }
+}
+struct u32_child_outline *u32_child_outline_suspend(void) {
+  struct u32_thread *t = u32_existing_thread(u32_tid());
+  struct u32_child_outline *o = t ? t->child_outline : 0;
+  if (!o || !o->visible)
+    return 0;
+  outline_visible(o, 0);
+  return o;
+}
+void u32_child_outline_resume(struct u32_child_outline **saved) {
+  struct u32_child_outline *o = *saved;
+  if (o && IsWindow(o->child) && IsWindow(o->parent) && GetCapture() == o->child)
+    outline_visible(o, 1);
 }
 /* DefWindowProc SC_MOVE and SC_SIZE of a child window, following the
  * SPI_GETDRAGFULLWINDOWS preference. From the mouse (SC_MOVE | HTCAPTION,
@@ -418,6 +451,9 @@ void u32_child_track(HWND h, UINT command, LPARAM lp) {
   MINMAXINFO mmi = limits(w);
   if (!(w = u32_window(h)))
     return;
+  struct u32_thread *thread = u32_thread();
+  if (!thread)
+    return;
   HWND parent = w->parent;
   RECT start = w->rect, pending = start, area;
   BOOL full = 1, changed = 0, accept = 0;
@@ -433,16 +469,18 @@ void u32_child_track(HWND h, UINT command, LPARAM lp) {
   if (!IsWindow(h))
     return;
   SetCapture(h);
+  struct u32_child_outline outline = {.child = h, .parent = parent};
+  struct u32_child_outline *previous = thread->child_outline;
+  thread->child_outline = &outline;
   MSG msg;
   for (UINT guard = 0; guard < 1000000; guard++) {
     if (!IsWindow(h) || GetCapture() != h)
       break;
-    BOOL outlined = !full && changed;
-    if (outlined)
-      track_outline(parent, pending);
+    outline.rect = pending;
+    if (!full && changed)
+      outline_visible(&outline, 1);
     BOOL got = GetMessageA(&msg, 0, 0, 0);
-    if (outlined)
-      track_outline(parent, pending);
+    outline_visible(&outline, 0);
     if ((int)got <= 0) {
       if (!got)
         PostQuitMessage((int)msg.wParam);
@@ -513,6 +551,7 @@ void u32_child_track(HWND h, UINT command, LPARAM lp) {
     TranslateMessage(&msg);
     DispatchMessageA(&msg);
   }
+  thread->child_outline = previous;
   if (changed && IsWindow(h)) {
     if (!accept && full)
       track_place(h, start, size);

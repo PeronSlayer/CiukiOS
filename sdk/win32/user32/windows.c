@@ -2104,6 +2104,11 @@ LRESULT W32API DefWindowProcA(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   if (classic)
     return result;
   switch (msg) {
+  case 0x1fu: /* WM_CANCELMODE: default processing also handles synchronous sends. */
+    u32_menu_cancel(h);
+    if (GetCapture() == h)
+      ReleaseCapture();
+    return 0;
   case WM_DESTROYCLIPBOARD:
     u32_clipboard_owned_clear();
     return 0;

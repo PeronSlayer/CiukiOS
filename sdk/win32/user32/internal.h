@@ -143,6 +143,7 @@ struct u32_thread {
   MSG last;
   uint8_t keys[256];
   struct u32_send_frame *send;
+  struct u32_child_outline *child_outline;
   struct u32_pending_event *events, *events_tail;
   void *hook_frame;
   UINT event_count;
@@ -385,6 +386,9 @@ void u32_child_caption(struct u32_window *, HDC, RECT inside);
 UINT u32_child_hit(struct u32_window *, POINT screen);
 LRESULT u32_child_nc_mouse(HWND, UINT, WPARAM, LPARAM, BOOL *handled);
 void u32_child_track(HWND, UINT command, LPARAM);
+struct u32_child_outline *u32_child_outline_suspend(void);
+void u32_child_outline_resume(struct u32_child_outline **);
+void u32_menu_cancel(HWND);
 HICON u32_window_small_icon(struct u32_window *);
 void u32_menu_system(HWND, const POINT *at);
 #define U32_CHILD_CAPTION 18 /* caption band of a child window with WS_CAPTION */
