@@ -4,7 +4,9 @@
 #ifndef W32_GL_BACKEND_H
 #define W32_GL_BACKEND_H
 #include "../../libgl/software/renderer.h"
-#define GL_HW_VERSION 2u
+/* v3: sw_state carries private CPU policy and statistics. Old providers must
+ * refuse this layout before dereferencing a command or state pointer. */
+#define GL_HW_VERSION 3u
 #define GL_HW_VERTICES 768u
 #define GL_HW_TEXTURES 64u
 #define GL_HW_BATCHES 64u

@@ -1,4 +1,4 @@
-/* Shared scalar Win32 compatibility fragment backend. SPDX-License-Identifier:
+/* Shared software Win32 compatibility fragment backend. SPDX-License-Identifier:
  * MIT */
 #ifndef CIUKI_GL_SOFTWARE_H
 #define CIUKI_GL_SOFTWARE_H
@@ -26,7 +26,13 @@ struct sw_unit {
 struct sw_vertex {
   int x, y, z, iw, uv[2][2], qw[2], color[4], fog;
 };
+struct sw_statistics {
+  uint64_t scalar_draws, packed_draws;
+};
 struct sw_state {
+  /* Private execution policy, copied with journals; zero is the reference. */
+  unsigned cpu;
+  struct sw_statistics *statistics;
   unsigned width, height;
   uint32_t *color;
   uint32_t *color2;
@@ -48,6 +54,12 @@ struct sw_state {
  * Color 0..255. Clipped before entry; dimensions <=2048; stored UV/Q <=2^27.
  * Edge*interpolant accumulation fits signed 64 bits at these bounds. */
 unsigned sw_base_format(unsigned);
+#define SW_CPU_CMOV 1u
+#define SW_CPU_MMX 2u
+#define SW_CPU_SSE 4u
+#define SW_CPU_PACKED (SW_CPU_CMOV | SW_CPU_MMX | SW_CPU_SSE)
+unsigned sw_cpu_select(unsigned, int);
+unsigned sw_cpu_detect(int);
 uint32_t sw_color_format(const struct sw_state *, uint32_t);
 void sw_triangle(struct sw_state *, const struct sw_vertex *,
                  const struct sw_vertex *, const struct sw_vertex *);

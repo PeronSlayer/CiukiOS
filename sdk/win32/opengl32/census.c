@@ -272,6 +272,16 @@ static void debug_write(const char *line,unsigned bytes) {
   (void)result;
 #endif
 }
+void gl_sw_record(const struct gl_context *c, int closing) {
+  struct census_line l={0};
+  word(&l,"GL_SW phase="); word(&l,closing ? "close" : "open");
+  field(&l," c=",(uintptr_t)c->handle);
+  field(&l," caps=",c->sw.cpu);
+  word(&l," worker="); word(&l,c->sw.cpu==SW_CPU_PACKED ? "mmx-sse1" : "scalar");
+  field(&l," packed_draws=",c->sw_statistics.packed_draws);
+  field(&l," scalar_draws=",c->sw_statistics.scalar_draws);
+  word(&l,"\n"); debug_write(l.data,l.used);
+}
 static void emit(const struct gl_context *context,struct census_line *l) {
   static unsigned serial;
   unsigned record=++serial,offset=0,index=0;
@@ -354,6 +364,7 @@ void gl_census_exit(struct gl_context *context) {
   if (c->frames) flush(context);
 }
 void gl_census_close(struct gl_context *context) {
+  gl_sw_record(context, 1);
   if (!context->census) return;
   gl_census_exit(context);
   gl_dealloc(context->census); context->census=0;

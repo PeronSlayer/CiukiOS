@@ -71,7 +71,7 @@ void gl_raster_tests(void) {
       for (unsigned j = 0; j < 3; j++)
         for (unsigned t = 0; t < 2; t++) v[j].qw[t] = q[t];
     }
-    struct sw_state s = {.width = 32,
+    struct sw_state s = {.cpu = sw_cpu_detect(1), .width = 32,
                          .height = 32,
                          .depth_test = trial % 2,
                          .depth_write = trial % 3 != 0,

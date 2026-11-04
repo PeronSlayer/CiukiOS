@@ -1,4 +1,4 @@
-"""Build authored scalar OpenGL 1.1 ABI DLL and fixture, with a SIMD audit."""
+"""Build the software OpenGL DLL and audit its dispatched SSE1/MMX worker."""
 # SPDX-License-Identifier: LGPL-2.1-or-later
 import hashlib
 import importlib.util
@@ -10,6 +10,46 @@ from scripts.win32 import stubs
 ROOT=Path(__file__).resolve().parents[2]
 HERE=ROOT/'sdk/win32/opengl32'
 FLAGS=['--target=i686-pc-windows-msvc','-march=pentiumpro','-O2','-ffreestanding','-fno-builtin','-fno-stack-protector','-ffp-contract=off','-fno-strict-aliasing','-mno-sse','-mno-sse2','-mno-mmx','-fno-vectorize','-fno-slp-vectorize','-Wall','-Wextra','-Werror','-Wno-unused-function']
+# Fail closed, including instructions with no vector operands (VZEROUPPER,
+# PAUSE, BMI, etc.). Operand checks also distinguish SSE1 MMX from SSE2 XMM
+# encodings of the same mnemonic. Intel SDM vol. 1 chapters 5, 9 and 10.
+BASE_OPS=set('aaa aad aam aas cbw cdq clc cld cmc cpuid cwd cwtd cwtl cltd enter int int3 into iret lahf leave nop popa popad popf popfd pusha pushad pushf pushfd ret retw retl sahf stc std ud2 wait xlat'.split())
+for op in 'adc add and bsf bsr bswap bt btc btr bts call cmp cmpxchg dec div idiv imul in inc jmp lea lods loop loope loopne mov movs mul neg nop not or out pop push rcl rcr rol ror sal sar sbb scas shl shld shr shrd stos sub test xadd xchg xor'.split():
+ BASE_OPS.update((op,*(op+size for size in ('b','w','l'))))
+BASE_OPS.update('movsbl movsbw movswl movzbl movzbw movzwl cmpxchg8b'.split())
+for cc in 'a ae b be c e g ge l le na nae nb nbe nc ne ng nge nl nle no np ns nz o p pe po s z'.split():
+ BASE_OPS.update(('j'+cc,'set'+cc,'cmov'+cc,'cmov'+cc+'w','cmov'+cc+'l'))
+X87_OPS=set('f2xm1 fabs fadd faddl faddp fadds fbld fbstp fchs fclex fcmovb fcmovbe fcmove fcmovnb fcmovnbe fcmovne fcmovnu fcmovu fcom fcomi fcomip fcoml fcomp fcompi fcompl fcompp fcoms fcomps fcos fdecstp fdiv fdivl fdivp fdivr fdivrl fdivrp fdivrs fdivs ffree fiaddl fiadds ficoml ficompl ficomps ficoms fidivl fidivrl fidivrs fidivs fildl fildll filds fimull fimuls fincstp finit fistl fistpl fistpll fistps fists fisubl fisubrl fisubrs fisubs fld fld1 fldcw fldenv fldl fldl2e fldl2t fldlg2 fldln2 fldpi flds fldt fldz fmul fmull fmulp fmuls fnclex fninit fnop fnsave fnstcw fnstenv fnstsw fpatan fprem fprem1 fptan frndint frstor fsave fscale fsin fsincos fsqrt fst fstcw fstenv fstl fstp fstpl fstps fstpt fsts fstsw fsub fsubl fsubp fsubr fsubrl fsubrp fsubrs fsubs ftst fucom fucomi fucomip fucomp fucompi fucompp fxam fxch fxtract fyl2x fyl2xp1'.split())
+MMX_OPS=set('movd movq packsswb packssdw packuswb paddb paddw paddd paddsb paddsw paddusb paddusw pand pandn pcmpeqb pcmpeqw pcmpeqd pcmpgtb pcmpgtw pcmpgtd pmaddwd pmulhw pmullw por psllw pslld psllq psraw psrad psrlw psrld psrlq psubb psubw psubd psubsb psubsw psubusb psubusw punpckhbw punpckhwd punpckhdq punpcklbw punpcklwd punpckldq pxor pavgb pavgw pextrw pinsrw pmaxsw pmaxub pminsw pminub pmovmskb pmulhuw psadbw pshufw maskmovq movntq'.split())
+XMM_OPS=set('xorps movaps movups movlps movhps'.split())
+SSE_CONTROL=set('emms sfence prefetchnta prefetcht0 prefetcht1 prefetcht2'.split())
+def audit_object(disassembly,packed=False,linked=False):
+ function='';instructions=[];ends=0
+ for line in disassembly.splitlines():
+  label=re.match(r'^[0-9a-fA-F]+ <([^>]+)>:',line)
+  if label:function=label[1]
+  instruction=re.match(r'^\s*[0-9a-fA-F]+:\s+(.*)',line)
+  if not instruction:continue
+  words=instruction[1].split('#',1)[0].split()
+  while words and words[0] in ('rep','repe','repz','repne','repnz','lock'):words.pop(0)
+  if not words:raise ValueError('OpenGL missing opcode: '+line)
+  op=words[0];operands=' '.join(words[1:])
+  mm=bool(re.search(r'%mm[0-7]\b',operands))
+  xmm=bool(re.search(r'%xmm[0-7]\b',operands))
+  if re.search(r'%(?:[yz]mm[0-9]+|xmm(?:[89]|[1-9][0-9]+))\b',operands):
+   raise ValueError('OpenGL unexpected vector register: '+line)
+  simd=mm or xmm or op in SSE_CONTROL
+  if simd:
+   if not linked and (not packed or function!='_triangle_packed'):
+    raise ValueError('OpenGL SIMD outside dispatched worker: '+line)
+   allowed=(not xmm and mm and op in MMX_OPS) or (not mm and xmm and op in XMM_OPS) or (not mm and not xmm and op in SSE_CONTROL)
+   if not allowed:raise ValueError('OpenGL opcode exceeds SSE1/MMX policy: '+line)
+   instructions.append(line.strip());ends+=op=='emms'
+  elif op not in BASE_OPS and op not in X87_OPS:
+   raise ValueError('OpenGL opcode outside i686 allowlist: '+line)
+ if packed and (not ends or not any(re.search(r'\b(?:pmulhuw|pshufw)\b',n) for n in instructions)):
+  raise ValueError('OpenGL packed worker lacks SSE1 operation or EMMS')
+ return instructions
 def imports(out,dll,names):
  definition=out/(dll+'.def');definition.write_text('LIBRARY '+dll+'.dll\nEXPORTS\n'+''.join(' '+n+'\n' for n in names))
  library=definition.with_suffix('.lib');subprocess.run(['llvm-dlltool','-m','i386','-k','-d',str(definition),'-l',str(library)],check=True);return str(library)
@@ -20,10 +60,12 @@ def build(out,base=0x76000000,flags=None):
  units=list(HERE.glob('*.c'))+[ROOT/'sdk/libgl/software/renderer.c']
  units += [ROOT/'sdk/libgl/vendor/src'/(n+'.c') for n in tiny.SOURCES if n!='msghandling']
  units += [ROOT/'sdk/win32'/n for n in ('kernel32/compiler.c','kernel32/compiler.S','gdi32/compiler.c','gdi32/compiler.S','services/bytes.c','services/stack.S','advapi32/gate.S')]
- objects=[];exports={}
+ objects=[];exports={};packed_instructions=[]
  for i,source in enumerate(units):
   obj=objdir/f'{i}.obj';extra=['-Wno-unused-variable','-Wno-unused-parameter','-Wno-sign-compare','-Wno-implicit-fallthrough','-Wno-misleading-indentation'] if 'vendor' in source.parts else []
   subprocess.run(['clang',*FLAGS,*extra,*include,'-c',str(source),'-o',str(obj)],check=True);objects.append(str(obj))
+  dis=subprocess.check_output(['llvm-objdump','-d','--no-show-raw-insn',str(obj)],text=True)
+  packed_instructions+=audit_object(dis,source==ROOT/'sdk/libgl/software/renderer.c')
   if source.parent==HERE:
    nm=subprocess.check_output(['llvm-nm','--defined-only',str(obj)],text=True)
    for name,arity in re.findall(r'\bT _([A-Za-z][A-Za-z0-9_]*)@(\d+)\s*$',nm,re.M):
@@ -35,10 +77,10 @@ def build(out,base=0x76000000,flags=None):
  rc=objdir/'version.rc';rc.write_text('1 VERSIONINFO\nFILEVERSION 0,0,0,0\nPRODUCTVERSION 0,0,0,0\nFILEFLAGSMASK 0x3f\nFILEFLAGS 0\nFILEOS 0x40004\nFILETYPE 2\nBEGIN\nBLOCK "StringFileInfo"\nBEGIN\nBLOCK "040904E4"\nBEGIN\nVALUE "FileDescription", "CiukiOS software OpenGL (TinyGL)\\0"\nEND\nEND\nEND\n');res=rc.with_suffix('.res');subprocess.run(['llvm-rc','/fo',str(res),str(rc)],check=True)
  image=out/'opengl32.dll';subprocess.run(['lld-link','/machine:x86','/dll','/entry:GlDllMain@12','/nodefaultlib','/safeseh:no','/timestamp:0','/incremental:no','/base:'+hex(base),'/subsystem:windows,4.0','/osversion:4.0','/def:'+str(definition),'/out:'+str(image),*objects,str(res),*libraries],check=True)
  dis=subprocess.check_output(['llvm-objdump','-d','--no-show-raw-insn',str(image)],text=True)
- bad=[line for line in dis.splitlines() if re.search(r'\b(?:xmm|ymm|zmm|mm[0-7])\b',line)]
- if bad:raise ValueError('OpenGL SIMD instruction audit: '+str(bad[:10]))
+ audit_object(dis,linked=True)
+ bad=[]
  raw=image.read_bytes();digest=hashlib.sha256(raw).hexdigest();pe=int.from_bytes(raw[60:64],'little')
- (out/'opengl32-audit.json').write_text(json.dumps({'flags':FLAGS,'simd_instructions':bad,'x87':'existing user-process transform ABI','exports':sorted(exports),'sha256':digest},indent=2)+'\n')
+ (out/'opengl32-audit.json').write_text(json.dumps({'flags':FLAGS,'simd_instructions':bad,'packed_worker':packed_instructions,'dispatch':'CPUID CMOV/MMX/FXSR/SSE and OS availability; native scalar','x87':'existing user-process transform ABI; packed worker ends in EMMS','exports':sorted(exports),'sha256':digest},indent=2)+'\n')
  return {'name':'opengl32.dll','path':'opengl32.dll','base':base,'size':int.from_bytes(raw[pe+80:pe+84],'little'),'sha256':digest,'version':stubs.image_version(raw)}
 def build_exercise(out,dlls=None):
  out=Path(out);out.mkdir(parents=True,exist_ok=True);source=ROOT/'src/probes/win32_gl'

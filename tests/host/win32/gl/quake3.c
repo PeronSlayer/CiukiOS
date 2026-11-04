@@ -13,6 +13,9 @@
 #include <w32/opengl32.h>
 
 #define QUADS 800
+unsigned gl_sw_test_cpu(unsigned caps) {
+  return getenv("CIUKI_GL_TEST_SCALAR") ? 0 : caps;
+}
 #ifdef SW_PROFILE
 static uint64_t work[SW_WORK_COUNT];
 void sw_profile_count(enum sw_work key, uint64_t count) { work[key] += count; }
@@ -21,12 +24,12 @@ static void model(unsigned w, unsigned h, unsigned passes, unsigned frames,
   /* Explicit analytic assumptions, not measured PIII instruction latencies.
    * 64-bit division uses the i686 scalar helper, not a host x86-64 DIV. */
   static const unsigned cycles[SW_WORK_COUNT] = {
-      700, 60, 120, 12, 16, 0, 25, 160, 120, 160, 12, 40, 60, 8, 220};
+      700, 60, 120, 12, 16, 0, 25, 160, 120, 160, 12, 40, 60, 8, 220, 0, 1000};
   static const char *names[SW_WORK_COUNT] = {
       "triangle", "span",         "attribute_setup", "attribute_step",
       "covered",  "early_reject", "shaded",          "perspective_div",
       "lod",      "wide_div",     "texel",           "stage",
-      "fragment", "write",        "vertex"};
+      "fragment", "write",        "vertex", "packed_pixel", "lod_bound"};
   double cpu = 0;
   for (unsigned i = 0; i < SW_WORK_COUNT; i++)
     cpu += (double)work[i] * cycles[i] / frames;

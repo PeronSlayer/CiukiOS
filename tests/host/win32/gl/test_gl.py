@@ -246,6 +246,18 @@ class GLTests(unittest.TestCase):
   p=subprocess.run([str(self.binary),'--quake3-default'],capture_output=True,text=True,timeout=120)
   print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
   check_quake3(p.stdout,sanitize=True,default_format=True)
+ def test_swgl_dispatch_replay(self):
+  for scalar in (True,False):
+   env={k:v for k,v in os.environ.items() if k!='CIUKI_GL_TEST_SCALAR'}
+   if scalar:env['CIUKI_GL_TEST_SCALAR']='1'
+   p=subprocess.run([str(self.binary),'--quake3'],capture_output=True,text=True,env=env,timeout=120)
+   print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+   check_quake3(p.stdout,sanitize=True)
+   rows=re.findall(r'GL_SW phase=close c=\d+ caps=(\d+) worker=\S+ packed_draws=(\d+) scalar_draws=(\d+)',p.stdout)
+   self.assertTrue(rows,p.stdout)
+   self.assertTrue(all(int(caps)==(0 if scalar else 7) for caps,_,_ in rows))
+   self.assertTrue(all(int(packed)==0 if scalar else int(packed)>0 for _,packed,_ in rows))
+   self.assertTrue(all(int(draws)>0 if scalar else int(draws)==0 for _,_,draws in rows))
  def test_optional_gamma_seam(self):
   original=self.binary
   try:
@@ -515,6 +527,10 @@ def check_quake3(output,sanitize=False,default_format=False):
    # trilinear division fallbacks are checked separately by the LOD oracle.
    assert int(row['wide_div'])==0,row
    assert int(row['perspective_div'])*2<int(row['covered']),row
+   if int(row.get('packed_pixel',0)):
+    assert int(row['packed_pixel'])==int(row['shaded']),row
+    assert int(row['lod'])<2000,row
+    assert int(row['attribute_step'])<2*int(row['covered']),row
 
 if __name__=='__main__':
  if any(arg in sys.argv for arg in ('--quake3-benchmark','--quake3-profile','--quake3-default-benchmark','--quake3-default-profile')):

@@ -72,6 +72,7 @@ struct gl_context {
   GLContext tiny;
   ZBuffer *zb;
   struct sw_state sw;
+  struct sw_statistics sw_statistics;
   struct gl_share *share;
   unsigned active, client;
   struct sw_texture defaults[2][2], *binding[2][2];
@@ -109,6 +110,7 @@ struct gl_context {
 };
 int gl_target(HDC, unsigned *, unsigned *, unsigned *);
 void gl_census_open(struct gl_context *);
+void gl_sw_record(const struct gl_context *, int);
 void gl_census_draw(struct gl_context *, const struct sw_vertex *);
 void gl_census_clear(struct gl_context *, unsigned);
 void gl_census_frame(struct gl_context *);
