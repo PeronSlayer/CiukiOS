@@ -22,6 +22,7 @@ static int f_read(void *c, uint8_t *b, size_t n)
 static int f_write(void *c, const uint8_t *b, size_t n)
 {
     struct fake *f = c; if (f->write_error) return f->write_error;
+    if ((f->outputs & SERIAL_RTS_CTS) && !(f->modem_inputs & 0x10)) return 0;
     size_t k = f->accept_limit && n > (size_t)f->accept_limit ? (size_t)f->accept_limit : n;
     assert(f->tx_len + k < sizeof(f->tx)); memcpy(f->tx + f->tx_len, b, k); f->tx_len += k;
     if (f->peer) { assert(f->peer->rx_len + k < sizeof(f->peer->rx)); memcpy(f->peer->rx + f->peer->rx_len, b, k); f->peer->rx_len += k; }
@@ -191,6 +192,7 @@ static void model_tests(const char *scratch)
     assert(t->port == 1 && t->line.baud == 9600 && !t->connected && t->ansi);
     f.open_error = -EBUSY; assert(serial_connect(t) == -EBUSY && !t->connected && strstr(t->message, "in use")); f.open_error = -ENOENT; assert(serial_connect(t) == -ENOENT && strstr(t->message, "no such port"));
     f.open_error = 0; assert(!serial_connect(t) && t->connected && f.opened && f.opened_number == 1 && f.configures == 1 && f.line.baud == 9600 && f.outputs == (SERIAL_DTR | SERIAL_RTS));
+    assert(!serial_set_modem(t, SERIAL_DTR | SERIAL_RTS));
     assert(!serial_connect(t));                                                                  /* connecting twice does nothing */
     char status[256]; serial_status_line(t, status, sizeof(status)); assert(strstr(status, "Connected   COM1 9600 8N1"));
     /* Port, line and modem changes while connected. */
@@ -198,7 +200,8 @@ static void model_tests(const char *scratch)
     assert(serial_set_port(t, 0) == -EINVAL && serial_set_port(t, 9) == -EINVAL && t->port == 3);
     assert(!serial_set_line(t, &(struct serial_line){19200, 7, SERIAL_EVEN, 2}) && f.line.baud == 19200 && f.line.data_bits == 7 && f.line.parity == SERIAL_EVEN && f.line.stop_bits == 2);
     assert(serial_set_line(t, &(struct serial_line){1234, 8, 0, 1}) == -EINVAL && serial_set_line(t, &(struct serial_line){9600, 9, 0, 1}) == -EINVAL && serial_set_line(t, &(struct serial_line){9600, 8, 7, 1}) == -EINVAL && t->line.baud == 19200);
-    assert(!serial_set_modem(t, SERIAL_DTR) && f.outputs == SERIAL_DTR && t->outputs == SERIAL_DTR && !serial_set_modem(t, 0xff) && f.outputs == (SERIAL_DTR | SERIAL_RTS));
+    assert(!serial_set_modem(t, SERIAL_DTR) && f.outputs == SERIAL_DTR && t->outputs == SERIAL_DTR && !serial_set_modem(t, 0xff) && f.outputs == (SERIAL_DTR | SERIAL_RTS | SERIAL_RTS_CTS));
+    assert(!serial_set_modem(t, SERIAL_DTR | SERIAL_RTS));
     serial_disconnect(t); assert(!t->connected && !f.opened && f.closes == 2); serial_disconnect(t); assert(f.closes == 2);
     assert(!serial_set_port(t, 2) && !t->connected && t->port == 2);                              /* idle: only the number changes */
     assert(!serial_connect(t) && f.opened_number == 2);
@@ -258,12 +261,20 @@ static void cable_tests(const char *scratch)
     static struct fake fa, fb; memset(&fa, 0, sizeof(fa)); memset(&fb, 0, sizeof(fb)); fa.peer = &fb; fb.peer = &fa;
     static struct serial_term a, b; struct serial_ops oa = ops_for(&fa), ob = ops_for(&fb); serial_init(&a, &oa); serial_init(&b, &ob);
     assert(!serial_connect(&a) && !serial_connect(&b));
+    assert(!serial_set_modem(&a, SERIAL_DTR|SERIAL_RTS|SERIAL_RTS_CTS));
+    assert(!serial_set_modem(&b, SERIAL_DTR|SERIAL_RTS|SERIAL_RTS_CTS));
+    fa.modem_inputs=fb.modem_inputs=0x10;
     static uint8_t data[7000]; for (size_t i = 0; i < sizeof(data); i++) data[i] = (uint8_t)(i * 31 + 5);
     char src[1100], dst[1100]; snprintf(src, sizeof(src), "%s/xsrc.bin", scratch); snprintf(dst, sizeof(dst), "%s/xdst.bin", scratch);
     for (int mode = 0; mode < 2; mode++) {
         write_file(src, data, mode ? 7000 : 3333); remove(dst);
         assert(!serial_xmodem_receive(&b, dst, 1) && !serial_xmodem_send(&a, src, mode) && a.xm_active && b.xm_active);
         assert(serial_send_text_file(&a, src) == -EBUSY && serial_xmodem_send(&a, src, 0) == -EBUSY && serial_key(&a, 0x1e, 'a', 0) == 0);   /* busy: no typing mid-transfer */
+        fa.modem_inputs=fb.modem_inputs=0;
+        size_t stalled_a=fa.tx_len, stalled_b=fb.tx_len;
+        for (int pause=0;pause<80;pause++) { serial_pump(&a,1000); serial_pump(&b,1000); }
+        assert(a.xm_active && b.xm_active && fa.tx_len==stalled_a && fb.tx_len==stalled_b);
+        fa.modem_inputs=fb.modem_inputs=0x10;
         for (int turn = 0; turn < 20000 && (a.xm_active || b.xm_active); turn++) { serial_pump(&a, 20); serial_pump(&b, 20); }
         assert(!a.xm_active && !b.xm_active && strstr(a.message, "Transfer complete") && strstr(b.message, "Transfer complete"));
         uint8_t got[8000]; size_t n = read_file(dst, got, sizeof(got)); assert(n == (mode ? 7000u : 3333u) && !memcmp(got, data, n));
@@ -272,7 +283,11 @@ static void cable_tests(const char *scratch)
     write_file(src, data, 7000); remove(dst);
     assert(!serial_xmodem_receive(&b, dst, 1) && !serial_xmodem_send(&a, src, 0));
     for (int turn = 0; turn < 30; turn++) { serial_pump(&a, 20); serial_pump(&b, 20); }
-    serial_xmodem_cancel(&a); for (int turn = 0; turn < 20 && (a.xm_active || b.xm_active); turn++) { serial_pump(&a, 20); serial_pump(&b, 20); }
+    fa.modem_inputs=fb.modem_inputs=0;
+    serial_xmodem_cancel(&a); serial_pump(&a,20);
+    assert(!a.xm_active); /* local cancellation finishes even while CTS blocks CAN */
+    fa.modem_inputs=fb.modem_inputs=0x10;
+    for (int turn = 0; turn < 20 && (a.xm_active || b.xm_active); turn++) { serial_pump(&a, 20); serial_pump(&b, 20); }
     assert(!a.xm_active && !b.xm_active && strstr(a.message, "cancelled") && strstr(b.message, "cancelled"));
     serial_xmodem_cancel(&a);                                                                      /* nothing running: no effect */
     /* G27B protocols use the same UART pump, staged destinations and partial writes. */
@@ -280,6 +295,11 @@ static void cable_tests(const char *scratch)
         data[6999]=0x1a;memset(data+20,24,8);write_file(src,data,sizeof(data));
         write_file(dst,"old destination",15);fa.accept_limit=7;fb.accept_limit=3;
         assert(!serial_transfer_start(&b,dst,protocol,0) && !serial_transfer_start(&a,src,protocol,1));
+        fa.modem_inputs=fb.modem_inputs=0;
+        size_t before_a=fa.tx_len, before_b=fb.tx_len;
+        for (int pause=0;pause<80;pause++) { serial_pump(&a,1000); serial_pump(&b,1000); }
+        assert(a.xm_active && b.xm_active && fa.tx_len==before_a && fb.tx_len==before_b);
+        fa.modem_inputs=fb.modem_inputs=0x10;
         uint8_t got[8000];assert(read_file(dst,got,sizeof(got))==15 && !memcmp(got,"old destination",15));
         for(int turn=0;turn<20000 && (a.xm_active || b.xm_active);turn++) { serial_pump(&a,20);serial_pump(&b,20); }
         assert(!a.xm_active && !b.xm_active && strstr(a.message,"complete") && strstr(b.message,"complete"));
@@ -300,6 +320,69 @@ static void cable_tests(const char *scratch)
     remove(src); remove(dst);
 }
 
+/* ---- reusable connections ---- */
+static void profile_tests(const char *scratch)
+{
+    static struct fake f, other;
+    static struct serial_term t, independent;
+    memset(&f,0,sizeof(f)); memset(&other,0,sizeof(other));
+    struct serial_ops o=ops_for(&f), oo=ops_for(&other);
+    serial_init(&t,&o); serial_init(&independent,&oo);
+    t.port=6; t.line=(struct serial_line){19200,7,SERIAL_ODD,2};
+    t.outputs=SERIAL_DTR|SERIAL_RTS|SERIAL_RTS_CTS;
+    t.ansi=0; t.local_echo=t.send_lf=t.receive_lf=1;
+    char path[512], second[512], staging[520];
+    snprintf(path,sizeof(path),"%s/connection.cserial",scratch);
+    snprintf(second,sizeof(second),"%s/other.cserial",scratch);
+    assert(!serial_profile_save(&t,path));
+    assert(!serial_profile_save(&independent,second));
+    serial_profile_new(&t); assert(t.port==1 && !t.connected);
+    assert(!serial_profile_open(&t,path) && t.connected && f.opened_number==6);
+    assert(f.line.baud==19200 && f.line.data_bits==7 && f.line.parity==SERIAL_ODD && f.line.stop_bits==2);
+    assert(t.outputs==11 && f.outputs==11 && !t.ansi && !t.screen.ansi && t.local_echo && t.send_lf && t.receive_lf);
+    assert(!serial_profile_open(&independent,second) && independent.port==1 && independent.ansi && !independent.local_echo);
+    assert(t.port==6); /* independent files and models */
+    unsigned old_port=t.port;
+    assert(serial_profile_open(&t,"/no/such/connection")==-ENOENT && t.connected && t.port==old_port);
+    uint8_t original[256], got[256]; size_t len=read_file(path,original,sizeof(original));
+    assert(len<sizeof(original));
+    for (size_t n=0;n<len;n++) {
+        write_file(path,original,n);
+        assert(serial_profile_open(&t,path)==-EINVAL && t.connected && t.port==old_port);
+    }
+    const char *bad[]={"CiukiOS Serial 2\n", "CiukiOS Serial 1\nport=999999999999999999999\n", "CiukiOS Serial 1\nport=-1\n"};
+    for (unsigned i=0;i<sizeof(bad)/sizeof(*bad);i++) { write_file(path,bad[i],strlen(bad[i])); assert(serial_profile_open(&t,path)==-EINVAL); }
+    memcpy(got,original,len); got[0]=0; write_file(path,got,len); assert(serial_profile_open(&t,path)==-EINVAL);
+    memcpy(got,original,len); got[len-2]='2'; write_file(path,got,len); assert(serial_profile_open(&t,path)==-EINVAL);
+    memcpy(got,original,len); got[len]= 'x'; write_file(path,got,len+1); assert(serial_profile_open(&t,path)==-EINVAL);
+    const char *keys[]={"port=", "baud=", "data=", "parity=", "stop=", "outputs=", "echo=", "send_lf=", "receive_lf=", "ansi="};
+    const char *values[]={"9", "999999", "9", "9", "0", "4", "2", "2", "2", "2"};
+    for (unsigned i=0;i<sizeof(keys)/sizeof(*keys);i++) {
+        char invalid[256]; memcpy(invalid,original,len); invalid[len]=0;
+        char *value=strstr(invalid,keys[i])+strlen(keys[i]), *end=strchr(value,'\n');
+        size_t tail=len-(size_t)(end-invalid), replace=strlen(values[i]);
+        memmove(value+replace,end,tail); memcpy(value,values[i],replace);
+        write_file(path,invalid,(size_t)(value-invalid)+replace+tail);
+        assert(serial_profile_open(&t,path)==-EINVAL && t.connected && t.port==old_port);
+    }
+    memset(got,'x',sizeof(got)); write_file(path,got,sizeof(got)); assert(serial_profile_open(&t,path)==-EINVAL);
+    write_file(path,original,len);
+    snprintf(staging,sizeof(staging),"%s.tmp",path); write_file(staging,"occupied",8);
+    assert(serial_profile_save(&t,path)==-EEXIST);
+    assert(read_file(path,got,sizeof(got))==len && !memcmp(got,original,len));
+    remove(staging);
+    assert(serial_profile_save(&t,"/no/such/directory/profile")==-ENOENT);
+    assert(serial_profile_save(&t,scratch)<0); /* rename failure leaves destination intact */
+    f.open_error=-EBUSY; assert(serial_profile_open(&t,path)==-EBUSY && !t.connected && strstr(t.message,"in use"));
+    f.open_error=-ENODEV; assert(serial_profile_open(&t,path)==-ENODEV && strstr(t.message,"no such port"));
+    f.open_error=0; assert(!serial_profile_open(&t,path));
+    assert(!serial_xmodem_receive(&t,second,1)); serial_profile_new(&t);
+    assert(!t.xm_active && !t.connected && !t.xm_file && !t.tx_count && t.port==1);
+    serial_disconnect(&independent); serial_close_files(&independent); serial_close_files(&t);
+    remove(path); remove(second);
+}
+static unsigned sound_calls, sound_event;
+static void test_sound(void *ctx, unsigned event) { assert(ctx==&sound_calls); sound_calls++; sound_event=event; }
 /* ---- the window ---- */
 static uint32_t pixels[SERIAL_W * SERIAL_H];
 static struct du_ui ui; static struct serial_app app;
@@ -333,6 +416,11 @@ static void window_tests(const char *scratch, const char *folder)
     { char row[81]; screen_row_text(&t->screen, 0, row); assert(!strcmp(row, "login: root")); }
     /* The timer event runs a tick. */
     push(&f, "!"); serial_event(&ui, &(struct du_event){.type = DU_EV_TICK, .id = SV_TIMER}, &app); { char row[81]; screen_row_text(&t->screen, 1, row); assert(!strcmp(row, "Password:!")); }
+    /* BEL dispatch follows the toolkit's configured policy callback, once per pump. */
+    ui.sound=test_sound; ui.sound_ctx=&sound_calls;
+    push(&f,"\a\a"); serial_tick(&app,20); assert(sound_calls==1 && sound_event==du_message_sound(DU_DLG_ICON_INFO));
+    serial_tick(&app,20); assert(sound_calls==1);
+    ui.sound=NULL; push(&f,"\a"); serial_tick(&app,20); assert(sound_calls==1);
     /* View options. */
     serial_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = SV_ECHO}, &app); assert(t->local_echo && (app.view_items[0].flags & DU_ITEM_CHECKED));
     serial_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = SV_SEND_LF}, &app); serial_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = SV_RECEIVE_LF}, &app);
@@ -376,6 +464,9 @@ static void window_tests(const char *scratch, const char *folder)
     snprintf(path, sizeof(path), "%s/ui-x.bin", scratch); write_file(path, "0123456789", 10);
     app.xm_kind = 2; serial_event(&ui, &(struct du_event){.type = DU_EV_DIALOG, .id = SV_D_SEND, .index = 0, .text = path}, &app);
     assert(t->xm_active && t->xm_sending && t->xm.one_k && !(app.transfer_items[7].flags & DU_ITEM_DISABLED) && (app.transfer_items[1].flags & DU_ITEM_DISABLED));
+    ui.sound=test_sound;
+    unsigned before_bel=sound_calls; push(&f,"\a"); serial_tick(&app,20); assert(sound_calls==before_bel);
+    ui.sound=NULL; /* transfer bytes never become terminal BEL notifications */
     du_render(&ui); at_save(folder, "serial-transfer", &ui);
     serial_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = SV_XM_CANCEL}, &app); serial_tick(&app, 20); assert(!t->xm_active && (app.transfer_items[7].flags & DU_ITEM_DISABLED));
     serial_event(&ui, &(struct du_event){.type = DU_EV_DIALOG, .id = SV_D_RECEIVE, .index = 0, .text = path}, &app); assert(t->xm_active && !t->xm_sending);
@@ -388,12 +479,32 @@ static void window_tests(const char *scratch, const char *folder)
     f.open_error = -EBUSY; serial_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = SV_CONNECT}, &app); assert(!t->connected && ui.dialog.kind && strstr(du_get(&ui, SV_STATUS)->text, "in use")); ui.dialog.kind = 0;
     f.open_error = 0;
     serial_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = SV_ABOUT}, &app); assert(ui.dialog.kind); ui.dialog.kind = 0;
-    serial_close_files(t);
+    /* File commands and cancellation preserve active connection settings. */
+    char connection[512]; snprintf(connection,sizeof(connection),"%s/window.cserial",scratch);
+    serial_event(&ui,&(struct du_event){.type=DU_EV_DIALOG,.id=SV_D_SAVE,.text=connection},&app);
+    assert(!strcmp(app.profile_path,connection));
+    unsigned saved_port=t->port;
+    serial_event(&ui,&(struct du_event){.type=DU_EV_DIALOG,.id=SV_D_OPEN,.text=connection,.index=1},&app);
+    assert(t->port==saved_port);
+    serial_event(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=SV_NEW},&app);
+    assert(t->port==1 && !t->connected && !app.profile_path[0]);
+    serial_event(&ui,&(struct du_event){.type=DU_EV_DIALOG,.id=SV_D_OPEN,.text=connection},&app);
+    assert(t->connected && t->port==saved_port && !strcmp(app.profile_path,connection));
+    app.profile_path[0]=0; f.open_error=-EBUSY;
+    serial_event(&ui,&(struct du_event){.type=DU_EV_DIALOG,.id=SV_D_OPEN,.text=connection},&app);
+    assert(!t->connected && !strcmp(app.profile_path,connection) && strstr(t->message,"in use"));
+    f.open_error=0; ui.dialog.kind=0;
+    serial_event(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=SV_CONNECT},&app);
+    assert(t->connected);
+    serial_event(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=SV_FLOW},&app);
+    assert((t->outputs & SERIAL_RTS_CTS) && (app.view_items[6].flags & DU_ITEM_DISABLED));
+    serial_event(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=SV_SAVE},&app);
+    serial_disconnect(t); serial_close_files(t); remove(connection);
 }
 int main(int argc, char **argv)
 {
     assert(argc >= 2);
-    screen_tests(); format_tests(); xmodem_tests(); model_tests(argv[1]); cable_tests(argv[1]); window_tests(argv[1], argc > 2 ? argv[2] : NULL);
+    screen_tests(); format_tests(); xmodem_tests(); model_tests(argv[1]); profile_tests(argv[1]); cable_tests(argv[1]); window_tests(argv[1], argc > 2 ? argv[2] : NULL);
     puts("serial: PASS");
     return 0;
 }

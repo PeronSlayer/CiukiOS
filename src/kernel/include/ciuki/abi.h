@@ -110,6 +110,8 @@ enum ciuki_com_parity { CIUKI_COM_PARITY_NONE, CIUKI_COM_PARITY_ODD,
 #define CIUKI_COM_DTR 1u
 #define CIUKI_COM_RTS 2u
 #define CIUKI_COM_BREAK 4u
+/* COM_SET_MODEM: driver owns RTS; CTS gates queued output. */
+#define CIUKI_COM_RTS_CTS 8u
 #define CIUKI_COM_LOGGER 1u
 #define CIUKI_COM_OPEN 2u
 #define CIUKI_COM_READY 4u

@@ -94,7 +94,7 @@ int serial_set_line(struct serial_term *t, const struct serial_line *line)
 }
 int serial_set_modem(struct serial_term *t, unsigned outputs)
 {
-    outputs &= SERIAL_DTR | SERIAL_RTS;
+    outputs &= SERIAL_DTR | SERIAL_RTS | SERIAL_RTS_CTS;
     int r = t->connected && t->ops.modem ? t->ops.modem(t->ops.ctx, outputs) : 0;
     if (!r) t->outputs = outputs;
     return r;
@@ -295,6 +295,13 @@ static void deliver(struct serial_term *t, const uint8_t *data, size_t length)
 void serial_pump(struct serial_term *t, unsigned elapsed_ms)
 {
     if (!t->connected) return;
+    if (t->ops.status && t->ops.status(t->ops.ctx, &t->status)) {
+        snprintf(t->message, sizeof(t->message), "The port status is unavailable");
+        if (t->outputs & SERIAL_RTS_CTS) return;
+    }
+    /* Hardware backpressure is not a lost packet. Keep protocol timers still
+     * while bytes wait for CTS, including bytes already queued in the driver. */
+    if ((t->outputs & SERIAL_RTS_CTS) && !(t->status.modem & 0x10)) elapsed_ms = 0;
     uint8_t buffer[512]; int n=0, rounds = 0;
     if(t->transfer)transfer_drain(t);
     while ((!t->transfer || t->transfer->out_length<2000) && rounds++ < 8 && (n = t->ops.read(t->ops.ctx, buffer, sizeof(buffer))) > 0) {

@@ -361,6 +361,48 @@ static void faults_and_abi(void)
     com_close(1,g); assert(com_open(1,&g)==-ENODEV);
     puts("PASS COM ABI validation, modem/break, rights, timeouts/cancellation, faults, clone fallback and quarantine");
 }
+/* Exercise the production queues, IRQ gating and hysteresis, not app polling. */
+static void flow_control(void)
+{
+    reset(); make_model(0,0x2f8,CIUKI_COM_16550A); assert(admit(0,2,3,CIUKI_COM_PNP)==1);
+    uint32_t g; assert(!com_open(1,&g));
+    struct ciuki_com_modem m={1,sizeof(m),CIUKI_COM_DTR|CIUKI_COM_RTS_CTS,0};
+    assert(!com_control(1,g,COM_SET_MODEM,&m,sizeof(m),true));
+    assert(models[0].regs[4]&2);
+    uint8_t data[1024], got[1024]; for (unsigned i=0;i<sizeof(data);i++) data[i]=(uint8_t)i;
+    unsigned start=models[0].tx_used;
+    assert(com_transfer(1,g,data,sizeof(data),true)==sizeof(data));
+    interrupt(3); assert(ports[1].status.tx_queued==1024 && models[0].tx_used==start && !(ports[1].ier&2));
+    models[0].modem=0x11; interrupt(3); /* CTS rises: modem IRQ restarts THRE */
+    assert(ports[1].status.tx_queued<1024);
+    models[0].modem=1; interrupt(3); /* drops between two queued chunks */
+    unsigned left=ports[1].status.tx_queued, sent=models[0].tx_used;
+    interrupt(3); assert(ports[1].status.tx_queued==left && models[0].tx_used==sent);
+    models[0].modem=0x11;
+    struct ciuki_com_status status={.version=1,.size=sizeof(status)};
+    assert(!com_control(1,g,COM_GET_STATUS,&status,sizeof(status),false));
+    assert(ports[1].ier&2); /* status polling may acknowledge the CTS delta */
+    interrupt(3);
+    for (unsigned i=0;i<200 && ports[1].status.tx_queued;i++) interrupt(3);
+    assert(!ports[1].status.tx_queued && models[0].tx_used-start==sizeof(data));
+    assert(!memcmp(models[0].tx+start,data,sizeof(data)));
+    /* Fill the input queue through real hardware/IRQ reads, then drain it. */
+    for (unsigned i=0;i<800;i++) { receive(&models[0],(uint8_t)i); interrupt(3); }
+    assert(!(models[0].regs[4]&2));
+    assert(com_transfer(1,g,got,200,false)==200 && !(models[0].regs[4]&2));
+    m.outputs=CIUKI_COM_RTS_CTS|CIUKI_COM_RTS; /* DTR change cannot release RTS early */
+    assert(!com_control(1,g,COM_SET_MODEM,&m,sizeof(m),true) && !(models[0].regs[4]&2));
+    assert(com_transfer(1,g,got,88,false)==88 && !(models[0].regs[4]&2));
+    assert(com_transfer(1,g,got,1,false)==1 && (models[0].regs[4]&2));
+    /* Disabling flow resumes output even with CTS low; close resets policy. */
+    models[0].modem=0; assert(com_transfer(1,g,data,32,true)==32);
+    m.outputs=CIUKI_COM_DTR|CIUKI_COM_RTS;
+    assert(!com_control(1,g,COM_SET_MODEM,&m,sizeof(m),true));
+    for (unsigned i=0;i<8 && ports[1].status.tx_queued;i++) interrupt(3);
+    assert(!ports[1].status.tx_queued);
+    com_close(1,g); assert(!com_open(1,&g) && !ports[1].rts_cts); com_close(1,g);
+    puts("PASS COM CTS pause/resume preserves bytes, RTS hysteresis and lease reset");
+}
 static void aggregate_budget(void)
 {
     reset(); uint32_t generations[8]; uint8_t data[32]; memset(data,0x65,sizeof(data));
@@ -514,4 +556,4 @@ static void peripheral_leases(void)
     r.flags=0; assert(!com_open(0,&g)); assert(com_firmware_assigned(&r)==-EBUSY); com_close(0,g);
     printf("COM peripheral leases, firmware routes and input: PASS\n");
 }
-int main(void) { security_fixture_identity(&user_process,1000,1,true,0); setvbuf(stdout,0,_IONBF,0); generations(); arbitration(); faults_and_abi(); aggregate_budget(); discovery(); native(); peripheral_leases(); reset(); return 0; }
+int main(void) { security_fixture_identity(&user_process,1000,1,true,0); setvbuf(stdout,0,_IONBF,0); generations(); arbitration(); faults_and_abi(); aggregate_budget(); flow_control(); discovery(); native(); peripheral_leases(); reset(); return 0; }
