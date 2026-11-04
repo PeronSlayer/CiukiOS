@@ -605,6 +605,12 @@ struct dosvm {
         uint32_t dropped;
         uint8_t count;
     } deferred_trace;
+    /* Mandatory compatibility records have their own bounded storage, so
+     * verbose trace pressure cannot discard them. Never wait in #DE. */
+    struct {
+        struct { uint16_t cs, ip; } event[8];
+        uint8_t count;
+    } rte200_log;
     /* f3-09: fixed lifetime budgets, with at most four IRQ0 hook epochs. */
     struct {
         uint8_t used[DOSVM_TRACE_COUNT], irq_epochs;

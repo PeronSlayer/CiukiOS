@@ -530,7 +530,13 @@ static void dosvm_trace_flush(struct dosvm *v)
 {
     uint32_t flags = irq_save(); irq_restore(flags);
     if (!(flags & V86_IF) || (dosvm_in_irq(v) && v->info.state != DOSVM_STOPPING)) return;
-    uint64_t begin = v->deferred_trace.count || v->deferred_trace.dropped ? dosvm_perf_clock() : 0;
+    uint64_t begin = v->deferred_trace.count || v->deferred_trace.dropped || v->rte200_log.count ? dosvm_perf_clock() : 0;
+    if (!v->memory.pool.hold && (!v->irq.rm_active || v->info.state == DOSVM_STOPPING)) {
+        for (unsigned i = 0; i < v->rte200_log.count; i++)
+            klog("[dosvm] compat rte200 %04x:%04x vm=%u gen=%u", v->rte200_log.event[i].cs,
+                 v->rte200_log.event[i].ip, v->info.key.id, v->info.key.generation);
+        v->rte200_log.count = 0;
+    }
     for (unsigned i = 0; i < v->deferred_trace.count; i++)
         rec_diag(dosvm_probe(v), "%s", v->deferred_trace.line[i]);
     v->deferred_trace.count = 0;
@@ -1418,14 +1424,25 @@ bool dosvm_compat_rte200(struct dosvm *v, struct v86_frame *f)
         linear = (f->tf.cs << 4) + ip - 14;
     } else {
         struct dpmi_seg cs;
-        if (!v->dpmi.active || !dpmi_seg(v, (uint16_t)f->tf.cs, &cs) || !cs.code || cs.big ||
-            !dpmi_ptr(v, (uint16_t)f->tf.cs, ip - 14, sizeof(code), false, &linear)) return false;
+        /* Instruction fetch does not require the descriptor's data-read
+         * permission (Intel SDM 3A 3.4.5.1). Keep segment bounds and page
+         * ownership checks, including wrap of base + offset. */
+        if (!v->dpmi.active || !dpmi_seg(v, (uint16_t)f->tf.cs, &cs) || !cs.present ||
+            !cs.code || cs.big || ip + 4 > cs.limit || cs.base > UINT32_MAX - (ip + 4)) return false;
+        linear = cs.base + ip - 14;
+        if (!dosvm_range(v, linear, sizeof(code), false)) return false;
     }
     if (dosvm_read(v, linear, code, sizeof(code)) ||
         memcmp(code, setup, sizeof(setup)) ||
         memcmp(code + 7, calibration, sizeof(calibration))) return false;
-    klog("[dosvm] compat rte200 %04x:%04x vm=%u gen=%u", f->tf.cs & 0xFFFF, ip,
-         v->info.key.id, v->info.key.generation);
+    /* Capture before retiring DIV, but publish only at the settled trap
+     * tail, after any eligible IRQ and its complete guest handler. If the
+     * mandatory record cannot be retained, preserve normal INT 0 instead
+     * of blocking, overwriting an event or applying an unlogged clamp. */
+    if (v->rte200_log.count == ARRAY_SIZE(v->rte200_log.event)) return false;
+    unsigned slot = v->rte200_log.count++;
+    v->rte200_log.event[slot].cs = (uint16_t)f->tf.cs;
+    v->rte200_log.event[slot].ip = (uint16_t)ip;
     f->tf.eax = (f->tf.eax & 0xFFFF0000u) | 0xFFFFu;
     f->tf.eip = ip + 2;             /* retire DIV CX; the guest stores DelayCnt */
     return true;
@@ -1874,6 +1891,7 @@ static void worker(void *arg)
     }
     write_cr3(vmm_kernel_pd());
     tss_set_kernel_stack((uint32_t)v->task->kstack + KSTACK_SIZE);
+    dosvm_trace_flush(v); /* retain compat evidence if stopped during a guest IRQ */
     klog("[dosvm] lifecycle stage=stop vm=%u generation=%u reason=%u vector=%u eip=%08x",
          v->info.key.id,v->info.key.generation,v->info.reason,v->info.fault_vector,v->info.fault_eip);
     uint8_t code[8] = {0};

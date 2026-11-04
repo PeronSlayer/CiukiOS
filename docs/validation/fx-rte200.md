@@ -53,6 +53,37 @@ This prevents startup failure; it does not promise accurate CRT Delay on
 fast CPUs. Other DPMI divide errors retain their exception/INT 0 route;
 V86 divide errors reflect through the guest's INT 0 vector.
 
+### Review follow-up: dispatch ordering and execute-only code
+
+The P2/P3 findings in the lead's `fx-rte200-review-0128.md` apply to
+the committed implementation. Production `klog()` in `core/output.c`
+calls `serial_evidence_begin()` in `core/serial.c`, which can wait for
+UART capacity. Recognition must therefore capture CS:IP without calling
+the sink. Compatibility records now use eight dedicated, fixed event
+slots per VM and are published by the existing deferred diagnostic flush.
+They remain mandatory in quiet boots and cannot be evicted by verbose
+trace traffic. Flush requires physical IF, a released pool transaction,
+and completion of the outermost guest IRQ (early EOI is insufficient).
+The worker's stop path also flushes retained events if the VM terminates
+inside an IRQ. If all mandatory slots are occupied, recognition declines
+the workaround before changing registers: normal INT 0/exception delivery
+is safer than blocking, discarding evidence, or silently applying a clamp.
+Each accepted use still produces exactly one original-format record.
+
+[Intel SDM Volume 3A, section 3.4.5.1 and Table 3-1](https://cdrdv2-public.intel.com/812386/253668-sdm-vol-3a.pdf)
+defines execute-only code separately from execute/read code. The descriptor
+read-enable bit controls data reads; it does not prevent instruction
+fetch. `dpmi_ptr(..., false, ...)` deliberately validates guest data reads
+and must keep rejecting an F8h code descriptor. The recognizer now checks
+the current VM's allocated selector, presence, code type, 16-bit default,
+the entire signature's segment limit, linear-address overflow and VM-owned
+memory directly. It does not weaken `dpmi_ptr()` or grant guest read access.
+
+The original CRT, BP7 protected-mode, FreeDOS, DOSBox and DPMI sources
+above were rechecked. The preserved Hartnegg page returned HTTP 502 on the
+follow-up; the patch distribution notes remained readable. Direct archive
+retrieval was blocked by sandbox DNS, so no patch tool was run or vendored.
+
 ## Twenty-title audit
 
 Read-only scan of every regular installed file named by the twenty title
@@ -63,7 +94,9 @@ verify the preceding setup and following store. No files were patched.
 Manifest SHA-256:
 `b8845b71d07b85ecc3d21776a946b6afbf9a196ac8c16f1511f841cea56aa5d1`.
 Per-title executable hashes and detailed results are retained in
-`build/codex/fx-rte200-audit.log`.
+`build/codex/fx-rte200-audit.log`. The follow-up read-only audit reproduced
+the same counts, hashes and sole Jazz match; its results are in
+`build/codex/fx-rte200b-audit.log`.
 
 | Title ID | Files | EXE/COM/OVR/OVL | Unpatched CRT match |
 | --- | ---: | ---: | --- |
@@ -113,6 +146,18 @@ byte, divisor, code size, selector limit and IP bounds. Existing exception,
 chaining, stale-frame, nested-client and IRQ-crash tests run in the same
 focused group.
 
+Follow-up regression coverage executes the same CPU fixture through an
+F8h execute-only PM16 descriptor, including both ordinary calibration and
+overflow/DelayCnt storage, while verifying guest data reads still fail.
+Absent, freed and data selectors, unowned memory and linear-address wrap
+are rejected. A UART backpressure hook models a 60 ms wait at the sink
+and asserts IRQ delivery, outer IRET and pool settlement have completed.
+Pending PIT IRQ0 and SB IRQ7 are tested in V86 and PM16, including early
+EOI, quiet/verbose boots and immutable captured CS:IP. Capacity checks
+verify independent mandatory storage, physical IF/transaction deferral,
+unchanged context on exhaustion and exactly-once flushing.
+
 Final command results and sandbox limitations are recorded in
-`build/codex/fx-rte200-report.md`. No QEMU or hardware result is claimed;
+`build/codex/fx-rte200-report.md` (original implementation) and
+`build/codex/fx-rte200b-report.md` (review follow-up). No QEMU or hardware result is claimed;
 the lead must rerun `acc-dos-jazz` on the integrated image.

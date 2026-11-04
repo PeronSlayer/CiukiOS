@@ -87,10 +87,105 @@ static void rte200_rejections(void)
     dpmi_desc_set(v->dpmi.ldt[cs >> 3], seg_base(v, cs), RTE200_DIV + 1, 0xFA, 0);
     CHECK(!dosvm_compat_rte200(v, &f) && !memcmp(&f, &before, sizeof(f)));
     memcpy(v->dpmi.ldt[cs >> 3], desc, sizeof(desc));
+    /* Fetch validation still rejects absent/data/freed selectors and
+     * unowned memory, including linear-address wrap. */
+    for (unsigned i = 0; i < 5; i++) {
+        uint8_t kind = v->dpmi.kind[cs >> 3];
+        uint8_t access = i == 0 ? 0x78 : i == 1 ? 0xF2 : 0xF8;
+        uint32_t base = i == 3 ? 0x80000000u : i == 4 ? UINT32_MAX - RTE200_START : dpmi_desc_base(desc);
+        dpmi_desc_set(v->dpmi.ldt[cs >> 3], base, 0xFFFF, access, 0);
+        if (i == 2) v->dpmi.kind[cs >> 3] = DPMI_FREE;
+        CHECK(!dosvm_compat_rte200(v, &f) && !memcmp(&f, &before, sizeof(f)) && !v->rte200_log.count);
+        v->dpmi.kind[cs >> 3] = kind;
+        memcpy(v->dpmi.ldt[cs >> 3], desc, sizeof(desc));
+    }
     /* Never invoked as a workaround for another exception or software INT. */
     f.tf.vector = 13; before = f;
     CHECK(!dosvm_compat_rte200(v, &f) && !memcmp(&f, &before, sizeof(f)));
     destroy(v, true); empty();
+}
+
+static struct dosvm *rte200_wait_vm;
+static unsigned rte200_wait_irq, rte200_waits;
+static void rte200_uart_wait(void)
+{
+    /* Model a full evidence UART queue: its first available space arrives
+     * 60 ms later. A call before INTA, pool settlement or outer IRET is a
+     * regression even though the old logging stub returned immediately. */
+    struct dosvm *v = rte200_wait_vm;
+    CHECK(cpu_flags & V86_IF);
+    CHECK(v->monitor.stats.delivered[rte200_wait_irq] == 1 && !dosvm_in_irq(v) && !v->irq.rm_active);
+    CHECK(!v->memory.pool.hold && !v->memory.pool.dma_dirty);
+    rte200_waits++; g_ticks += 60;
+}
+
+static void rte200_irq_logging(void)
+{
+    for (unsigned pm = 0; pm < 2; pm++) for (unsigned sb = 0; sb < 2; sb++) {
+        struct dosvm *v = rte200_vm(pm);
+        uint16_t cs = (uint16_t)cur.tf.cs;
+        unsigned irq = sb ? 7 : 0;
+        uint16_t ivt[] = {0, IRET_SEG};
+        CHECK(!dosvm_write(v, (8 + irq) * 4, ivt, sizeof(ivt)));
+        if (pm) v->dpmi.vec[8 + irq] = (struct dpmi_vec){.sel=cs, .off=0x700};
+        device_pic_reset(v, 1);
+        device_out(v, 0x21, (uint8_t)~(1u << irq)); device_out(v, 0xA1, 0xFF);
+        v->monitor.pic[0].irr = 0; v->monitor.vif = true;
+        g_boot.flags = pm ? CBI_F_VERBOSE : 0;
+        unsigned logs = rte200_logs;
+        rte200_wait_vm = v; rte200_wait_irq = irq; rte200_waits = 0;
+        rte200_log_hook = rte200_uart_wait;
+        cur.tf.eip = RTE200_DIV; cur.tf.eax = 0xABCD0000;
+        cur.tf.ecx = cur.tf.edx = 55;
+        v->memory.pool.dma_dirty = true;
+        CHECK(dosvm_irq_raise(v->info.key, irq));
+        step(v, 0, 0);
+        CHECK(v->monitor.stats.delivered[irq] == 1 && (dosvm_in_irq(v) || v->irq.rm_active) &&
+              !rte200_waits && rte200_logs == logs && v->rte200_log.count == 1 &&
+              cur.tf.eax == 0xABCDFFFF);
+        /* Early EOI and a later diagnostic flush still cannot wait while
+         * the guest handler owns its return frame. */
+        const uint8_t eoi[] = {0xE6, 0x20};
+        cur.tf.eax = 0x60 | irq; exec(v, eoi, sizeof(eoi), 13, 0);
+        dosvm_trace_flush(v);
+        CHECK((dosvm_in_irq(v) || v->irq.rm_active) && !rte200_waits && rte200_logs == logs);
+        dospic_iret(v, pm ? 1 : 0);
+        CHECK(cur.tf.cs == cs && cur.tf.eip == RTE200_DIV + 2 &&
+              !dosvm_in_irq(v) && !v->irq.rm_active && rte200_waits == 1 && rte200_logs == logs + 1 &&
+              !v->rte200_log.count && strstr(rte200_log, ":030e vm="));
+        dosvm_trace_flush(v); CHECK(rte200_waits == 1 && rte200_logs == logs + 1);
+        rte200_log_hook = 0; rte200_wait_vm = 0; g_boot.flags = 0;
+        destroy(v, true); empty();
+    }
+    puts("fx-rte200 UART backpressure: V86/PM16 pending PIT/SB IRQ delivered and returned before logging; settled pool and one immutable record PASS");
+}
+
+static void rte200_log_capacity(void)
+{
+    struct dosvm *v = rte200_vm(false);
+    unsigned logs = rte200_logs;
+    struct v86_frame f = cur;
+    f.tf.vector = f.tf.err = 0; f.tf.eip = RTE200_DIV;
+    f.tf.ecx = f.tf.edx = 55;
+    /* Full verbose diagnostics must not steal mandatory event slots. */
+    v->deferred_trace.count = ARRAY_SIZE(v->deferred_trace.line);
+    for (unsigned i = 0; i < ARRAY_SIZE(v->rte200_log.event); i++) {
+        f.tf.eip = RTE200_DIV;
+        CHECK(dosvm_compat_rte200(v, &f) && f.tf.eip == RTE200_DIV + 2 && rte200_logs == logs);
+    }
+    f.tf.eip = RTE200_DIV;
+    struct v86_frame before = f;
+    CHECK(!dosvm_compat_rte200(v, &f) && !memcmp(&before, &f, sizeof(f)));
+    cli(); dosvm_trace_flush(v); CHECK(rte200_logs == logs);
+    sti(); dosvm_pool_hold(v, true);
+    dosvm_trace_flush(v); CHECK(rte200_logs == logs);
+    dosvm_pool_hold(v, false);
+    unsigned count = v->rte200_log.count;
+    dosvm_trace_flush(v);
+    CHECK(rte200_logs == logs + count && !v->rte200_log.count);
+    dosvm_trace_flush(v); CHECK(rte200_logs == logs + count);
+    destroy(v, true); empty();
+    puts("fx-rte200 mandatory records: quiet boot, independent bounded queue, IF/transaction deferral, exhaustion preserves original fault, exactly-once flush PASS");
 }
 
 #ifdef CIUKI_DOSVM_GUEST_CPU
@@ -117,9 +212,17 @@ static void rte200_execution(void)
     /* Below/at overflow, just at the maximum valid quotient, and maximum
      * calibration count. The same input is checked in V86 and PM16. */
     const uint32_t counts[] = {55u * 1000, 55u * 65536 - 1, 55u * 65536, 0xFFFFFFFFu};
-    for (unsigned pm = 0; pm < 2; pm++) for (unsigned n = 0; n < sizeof(counts) / sizeof(counts[0]); n++) {
+    for (unsigned mode = 0; mode < 3; mode++) for (unsigned n = 0; n < sizeof(counts) / sizeof(counts[0]); n++) {
+        bool pm = mode != 0;
         struct dosvm *v = rte200_vm(pm);
         uint32_t base = cs_linear(v) - RTE200_START;
+        if (mode == 2) {
+            dpmi_desc_set(v->dpmi.ldt[cur.tf.cs >> 3], base, 0xFFFF, 0xF8, 0);
+            uint32_t linear;
+            /* Guest data reads must remain forbidden; only instruction
+             * recognition and CPU instruction fetch may inspect this CS. */
+            CHECK(!dpmi_ptr(v, (uint16_t)cur.tf.cs, RTE200_START, sizeof(rte200_code), false, &linear));
+        }
         uint32_t raw = ~counts[n];
         const uint8_t measurement[] = {0xB8, raw, raw >> 8, 0xBA, raw >> 16, raw >> 24, 0xC3};
         CHECK(!dosvm_write(v, base + RTE200_START + 0x30, measurement, sizeof(measurement)));
@@ -169,7 +272,7 @@ static void rte200_execution(void)
         destroy(v, true); empty();
     }
     gcpu_done(); if_cpu_vm = 0;
-    puts("fx-rte200 CPU: real CRT calibration divides, clamps only on overflow and continues to DelayCnt store; V86/PM16 PASS");
+    puts("fx-rte200 CPU: real CRT calibration divides, clamps only on overflow and continues to DelayCnt store; V86/PM16/readable and execute-only PASS");
 }
 #endif
 static void test_rte200(void)
@@ -180,5 +283,7 @@ static void test_rte200(void)
     CHECK(!"fx-rte200 needs libx86emu to verify real CRT instruction execution");
 #endif
     rte200_rejections();
+    rte200_irq_logging();
+    rte200_log_capacity();
     puts("fx-rte200: near misses, unrelated DIV, zero divisor, code size and bounds retain INT 0/exception delivery PASS");
 }
