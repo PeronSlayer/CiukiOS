@@ -274,10 +274,20 @@ void gl_debug_write(const char *line,unsigned bytes) {
 }
 void gl_sw_record(const struct gl_context *c, int closing) {
   struct census_line l={0};
-  word(&l,"GL_SW phase="); word(&l,closing ? "close" : "open");
+  const char *worker=c->sw.cpu==SW_CPU_PACKED ? "mmx-sse1" : "scalar";
+  if (!closing) {
+    /* Selection only; the close counters prove actual triangle execution.
+     * Reuse the open write, outside every draw/present loop. */
+    word(&l,"[gl] path="); word(&l,worker); word(&l," phase=open");
+    field(&l," c=",(uintptr_t)c->handle);
+    field(&l," caps=",c->sw.cpu);
+    word(&l,"\n"); gl_debug_write(l.data,l.used);
+    return;
+  }
+  word(&l,"GL_SW phase=close");
   field(&l," c=",(uintptr_t)c->handle);
   field(&l," caps=",c->sw.cpu);
-  word(&l," worker="); word(&l,c->sw.cpu==SW_CPU_PACKED ? "mmx-sse1" : "scalar");
+  word(&l," worker="); word(&l,worker);
   field(&l," packed_draws=",c->sw_statistics.packed_draws);
   field(&l," scalar_draws=",c->sw_statistics.scalar_draws);
   word(&l,"\n"); gl_debug_write(l.data,l.used);
