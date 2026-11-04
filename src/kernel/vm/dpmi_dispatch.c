@@ -16,19 +16,19 @@ static uint32_t pm_image(const struct dosvm *v, uint32_t eflags)
 static bool is_default(struct dpmi_vec h, uint32_t base, unsigned count)
 { return h.sel == DPMI_HOST_CS && h.off >= base && h.off < base + count; }
 
-/* Microsoft MS-DOS API Extensions sections 2-3; DPMI INT 2Fh/168Ah.
+/* Microsoft MS-DOS API Extensions sections 2-3; DPMI 0A00h/168Ah.
  * The name is a protected-mode pointer, never a DOS paragraph address.
- * An unsupported name leaves AL=8Ah and all output registers unchanged. */
-static void msdos_discovery(struct dosvm *v, struct v86_frame *f)
+ * Share the checked lookup, keeping the two callers' result conventions. */
+bool dpmi_vendor_entry(struct dosvm *v, struct v86_frame *f)
 {
     char name[7];
     uint32_t linear;
     if (!dpmi_client_ptr(v, f, (uint16_t)f->tf.ds, f->tf.esi, sizeof(name), false, &linear) ||
-        dosvm_read(v, linear, name, sizeof(name)) || memcmp(name, "MS-DOS", sizeof(name))) return;
-    f->tf.eax &= ~0xFFu;
+        dosvm_read(v, linear, name, sizeof(name)) || memcmp(name, "MS-DOS", sizeof(name))) return false;
     f->tf.es = DPMI_HOST_CS;
     if (v->dpmi.bits32) f->tf.edi = DPMI_PM_MSDOS;
     else dpmi_low(&f->tf.edi, DPMI_PM_MSDOS);
+    return true;
 }
 
 static int msdos_entry(struct dosvm *v, struct v86_frame *f)
@@ -291,7 +291,10 @@ int dpmi_default_int(struct dosvm *v, struct v86_frame *f, uint8_t n, bool iret)
         return dpmi_int31(v, f) < 0 ? -EFAULT : 0;
     case 0x2F:
         if (ax == 0x1686) { dpmi_low(&f->tf.eax, 0); return 0; }
-        if (ax == 0x168A) { msdos_discovery(v, f); return 0; }
+        if (ax == 0x168A) {
+            if (dpmi_vendor_entry(v, f)) f->tf.eax &= ~0xFFu;
+            return 0;
+        }
         break;
     case 0x21: {
         if ((ax >> 8) == 0x4C || (ax >> 8) == 0x00 || (ax >> 8) == 0x31) return dpmi_terminate_int(v, f, 0x21, 0);

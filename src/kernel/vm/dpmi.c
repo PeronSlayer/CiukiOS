@@ -928,6 +928,13 @@ static int service(struct dosvm *v, struct v86_frame *f, unsigned ax, struct dpm
         return 0;
     case 0x05:
         if (ax <= 0x0503) { why->check = "memory"; return memory_service(v, f, ax, why); }
+        if (ax == 0x0506 || ax == 0x0507) {
+            /* DPMI 1.0 page attributes require 0504h blocks. Win9x and
+             * this host report 0.9; do not touch the buffer or reinterpret
+             * a 0501h handle. See docs/validation/fx-dpmi10.md. */
+            why->check = "version:0.9";
+            dpmi_low(&f->tf.eax, 0x8001);
+        }
         return 1;
     case 0x06: return ax <= 0x0604 ? paging_service(v, f, ax, why) : 1;
     case 0x07: return ax == 0x0702 || ax == 0x0703 ? paging_service(v, f, ax, why) : 1;
@@ -946,7 +953,15 @@ static int service(struct dosvm *v, struct v86_frame *f, unsigned ax, struct dpm
         f->tf.eax = (f->tf.eax & ~0xFFu) | (old ? 1u : 0u);
         return 0;
     }
-    case 0x0A: return 1;                /* no vendor extension */
+    case 0x0A:
+        if (ax != 0x0A00) return 1;
+        if (dpmi_vendor_entry(v, f)) return 0;
+        /* A supported lookup can legitimately find no matching vendor.
+         * Preserve ES:(E)DI and use the documented extension-not-found
+         * result, rather than classifying the opcode as unimplemented. */
+        why->check = "vendor:not_found";
+        dpmi_low(&f->tf.eax, 0x8001);
+        return 1;
     case 0x0B:
         if (ax <= 0x0B03) { why->check = "watchpoint"; return watch_service(v, f, ax); }
         return 1;

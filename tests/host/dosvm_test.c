@@ -1389,6 +1389,7 @@ int main(void)
     if (getenv("CIUKI_VM_Q1TRACK")) { test_q1track(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_RESIDENT")) { test_dpmi_resident(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DPMI21")) { test_dpmi21(getenv("CIUKI_VM_DPMI21")); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_DPMI10")) { test_dpmi_msdos(); test_dpmi_page_probes(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DPMICONF")) { test_dpmiconf(); printf("fx-dpmiconf checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DPMI_MEMORY")) { test_dpmi_memory(); printf("DPMI memory checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_ROTTIRQ")) { test_rottirq(); printf("fx-rottirq checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
@@ -1472,6 +1473,7 @@ int main(void)
 #endif
     test_dpmi_lock();
     test_dpmiconf();
+    test_dpmi_page_probes();
     test_dpmi_memory();
     test_video();
     test_hocusvga();

@@ -331,6 +331,7 @@ bool dpmi_selector_segment(const struct dosvm *, uint16_t sel, uint16_t *seg);
 void dpmi_zero_segments(struct dosvm *, struct v86_frame *, uint16_t sel);
 bool dpmi_client_ptr(struct dosvm *, struct v86_frame *, uint16_t sel, uint32_t off, uint32_t bytes, bool write, uint32_t *linear);
 uint32_t dpmi_off(const struct dosvm *, uint32_t reg);
+bool dpmi_vendor_entry(struct dosvm *, struct v86_frame *);
 
 /* dpmi_switch.c */
 int dpmi_push_record(struct dosvm *, const struct v86_frame *, uint8_t kind, struct dpmi_record **);
