@@ -3311,6 +3311,7 @@
     {
      "name": "play",
      "check": "gameplay",
+     "timeout": 180,
      "actions": [
       {
        "keys": [
@@ -3534,6 +3535,7 @@
     {
      "name": "play",
      "check": "gameplay",
+     "timeout": 180,
      "actions": [
       {
        "keys": [
@@ -3805,6 +3807,7 @@
     {
      "name": "play",
      "check": "gameplay",
+     "timeout": 180,
      "actions": [
       {
        "keys": [
@@ -4055,6 +4058,7 @@
     {
      "name": "play",
      "check": "gameplay",
+     "timeout": 180,
      "actions": [
       {
        "keys": [
@@ -4340,6 +4344,7 @@
     {
      "name": "play",
      "check": "gameplay",
+     "timeout": 180,
      "actions": [
       {
        "keys": [
@@ -4595,6 +4600,7 @@
     {
      "name": "play",
      "check": "gameplay",
+     "timeout": 180,
      "actions": [
       {
        "keys": [
@@ -4878,6 +4884,7 @@
     {
      "name": "play",
      "check": "gameplay",
+     "timeout": 180,
      "actions": [
       {
        "keys": [
@@ -5137,6 +5144,7 @@
     {
      "name": "play",
      "check": "gameplay",
+     "timeout": 180,
      "actions": [
       {
        "keys": [
@@ -5393,6 +5401,7 @@
     {
      "name": "play",
      "check": "gameplay",
+     "timeout": 180,
      "actions": [
       {
        "keys": [
@@ -5637,6 +5646,7 @@
     {
      "name": "play",
      "check": "gameplay",
+     "timeout": 180,
      "actions": [
       {
        "keys": [
@@ -5894,6 +5904,7 @@
     {
      "name": "play",
      "check": "gameplay",
+     "timeout": 180,
      "actions": [
       {
        "keys": [
@@ -6297,6 +6308,7 @@
     {
      "name": "play",
      "check": "gameplay",
+     "timeout": 180,
      "actions": [
       {
        "keys": [
@@ -6671,6 +6683,7 @@
     {
      "name": "play",
      "check": "gameplay",
+     "timeout": 180,
      "actions": [
       {
        "keys": [
@@ -6946,6 +6959,7 @@
     {
      "name": "play",
      "check": "gameplay",
+     "timeout": 180,
      "actions": [
       {
        "keys": [
@@ -7310,6 +7324,7 @@
     {
      "name": "play",
      "check": "gameplay",
+     "timeout": 180,
      "actions": [
       {
        "keys": [
@@ -7633,6 +7648,7 @@
     {
      "name": "play",
      "check": "gameplay",
+     "timeout": 180,
      "actions": [
       {
        "keys": [
@@ -7923,6 +7939,7 @@
     {
      "name": "play",
      "check": "gameplay",
+     "timeout": 180,
      "actions": [
       {
        "keys": [
@@ -8215,6 +8232,7 @@
     {
      "name": "play",
      "check": "gameplay",
+     "timeout": 180,
      "actions": [
       {
        "keys": [
@@ -8634,6 +8652,7 @@
     {
      "name": "play",
      "check": "gameplay",
+     "timeout": 180,
      "actions": [
       {
        "keys": [
@@ -8990,6 +9009,7 @@
     {
      "name": "play",
      "check": "gameplay",
+     "timeout": 180,
      "actions": [
       {
        "keys": [
@@ -9387,6 +9407,7 @@
       {
        "name": "play",
        "check": "gameplay",
+       "timeout": 180,
        "actions": [
         {
          "keys": [
@@ -9644,6 +9665,7 @@
       {
        "name": "play",
        "check": "gameplay",
+       "timeout": 180,
        "actions": [
         {
          "keys": [
@@ -9898,6 +9920,7 @@
       {
        "name": "play",
        "check": "gameplay",
+       "timeout": 180,
        "actions": [
         {
          "keys": [
@@ -10142,6 +10165,7 @@
       {
        "name": "play",
        "check": "gameplay",
+       "timeout": 180,
        "actions": [
         {
          "keys": [
@@ -10427,6 +10451,7 @@
       {
        "name": "play",
        "check": "gameplay",
+       "timeout": 180,
        "actions": [
         {
          "keys": [
@@ -10727,6 +10752,7 @@
       {
        "name": "play",
        "check": "gameplay",
+       "timeout": 180,
        "actions": [
         {
          "keys": [
@@ -11051,6 +11077,7 @@
       {
        "name": "play",
        "check": "gameplay",
+       "timeout": 180,
        "actions": [
         {
          "keys": [
@@ -11371,6 +11398,7 @@
       {
        "name": "play",
        "check": "gameplay",
+       "timeout": 180,
        "actions": [
         {
          "keys": [
@@ -11685,6 +11713,7 @@
       {
        "name": "play",
        "check": "gameplay",
+       "timeout": 180,
        "actions": [
         {
          "keys": [
@@ -11942,6 +11971,7 @@
       {
        "name": "play",
        "check": "gameplay",
+       "timeout": 180,
        "actions": [
         {
          "keys": [
@@ -12232,6 +12262,7 @@
       {
        "name": "play",
        "check": "gameplay",
+       "timeout": 180,
        "actions": [
         {
          "keys": [
@@ -12508,6 +12539,7 @@
       {
        "name": "play",
        "check": "gameplay",
+       "timeout": 180,
        "actions": [
         {
          "keys": [
@@ -12795,6 +12827,7 @@
       {
        "name": "play",
        "check": "gameplay",
+       "timeout": 180,
        "actions": [
         {
          "keys": [
@@ -13098,6 +13131,7 @@
       {
        "name": "play",
        "check": "gameplay",
+       "timeout": 180,
        "actions": [
         {
          "keys": [
@@ -13373,6 +13407,7 @@
       {
        "name": "play",
        "check": "gameplay",
+       "timeout": 180,
        "actions": [
         {
          "keys": [
@@ -13598,6 +13633,7 @@
       {
        "name": "play",
        "check": "gameplay",
+       "timeout": 180,
        "actions": [
         {
          "keys": [
@@ -13886,6 +13922,7 @@
       {
        "name": "play",
        "check": "gameplay",
+       "timeout": 180,
        "actions": [
         {
          "keys": [
@@ -14219,6 +14256,7 @@
       {
        "name": "play",
        "check": "gameplay",
+       "timeout": 180,
        "actions": [
         {
          "keys": [
@@ -14526,6 +14564,7 @@
       {
        "name": "play",
        "check": "gameplay",
+       "timeout": 180,
        "actions": [
         {
          "keys": [
@@ -14849,6 +14888,7 @@
       {
        "name": "play",
        "check": "gameplay",
+       "timeout": 180,
        "actions": [
         {
          "keys": [

@@ -14,8 +14,64 @@ static bool proof_ok(const struct dosproof_output *a, const struct dosproof_outp
            proof_energy_ok(&a->sink, &b->sink, 1000) && b->starved-a->starved < (b->sink.frames-a->sink.frames)/100 &&
            b->fifo == a->fifo && b->halts == a->halts;
 }
+static void test_dosproof_irq_publication(void)
+{
+    vq_begin();
+    struct dosvm *v[DOSVM_LIMIT];
+    memset(output_logs, 0, sizeof(output_logs));
+    for (unsigned i = 0; i < DOSVM_LIMIT; i++) {
+        v[i] = audio_vm_create(); unity(v[i]);
+        /* OPL-only source, with no subsequent DSP programming to trigger
+         * the evidence. Keep a guest hardware IRQ frame in flight too. */
+        cli();
+        opl_note(v[i], 0);
+        dosvm_audio_record(v[i], DOSVM_AUDIO_PLAY, 1, 22050, 64);
+        CHECK(!cpu_flags);
+        v[i]->dpmi.depth = 1; v[i]->dpmi.rec[0].flags = DPMI_RF_HWINT;
+        sti();
+    }
+    /* Publication and the legacy trigger both run IF-off; neither prints. */
+    audio_mix(vq_out, AUDIO_QUANTUM);
+    g_ticks += 1000;
+    cli();
+    audio_vm_published(); audio_vm_delivered(vq_out, AUDIO_QUANTUM);
+    for (unsigned i = 0; i < DOSVM_LIMIT; i++)
+        dosvm_audio_record(v[i], DOSVM_AUDIO_PLAY, 1, 22050, 64);
+    audio_vm_output_poll(); /* even an accidental caller cannot print here */
+    CHECK(!cpu_flags);
+    for (unsigned i = 0; i < DOSVM_LIMIT; i++) CHECK(!output_logs[i][0]);
+    sti();
+    dosvm_clock_service(); /* production IF-enabled task path, no trap */
+    for (unsigned i = 0; i < DOSVM_LIMIT; i++) {
+        struct dosproof_output out;
+        CHECK(audio_vm_output(dosvm_key(v[i]), &out) && out.sink.frames == AUDIO_QUANTUM);
+        for (unsigned p = 0; p < 3; p++) {
+            CHECK(output_logs[i][p] == 1);
+            CHECK(strstr(output_record[i][p], "frames=256 "));
+        }
+        CHECK(output_at[i] == g_ticks);
+    }
+    dosvm_clock_service();
+    g_ticks += 999; dosvm_clock_service();
+    for (unsigned i = 0; i < DOSVM_LIMIT; i++) CHECK(output_logs[i][2] == 1);
+    g_ticks++; dosvm_clock_service();
+    for (unsigned i = 0; i < DOSVM_LIMIT; i++) {
+        CHECK(output_logs[i][2] == 2 && g_ticks-output_at[i] < 3000);
+        v[i]->dpmi.depth = 0;
+        destroy(v[i], true);
+    }
+    g_ticks += 1000; dosvm_clock_service();
+    for (unsigned i = 0; i < DOSVM_LIMIT; i++) CHECK(output_logs[i][2] == 2);
+    struct dosvm *fresh = audio_vm_create();
+    dosvm_clock_service(); CHECK(output_logs[0][2] == 2);
+    g_ticks += 1000; dosvm_clock_service();
+    CHECK(output_logs[0][2] == 3 && strstr(output_record[0][2], "frames=0 "));
+    destroy(fresh, true); vq_end(); empty();
+    puts("DOSPROOF publication: IF-off device trigger -> IF-on clock task, all slots, OPL-only/idle/guest IRQ, 1 Hz, final snapshot and generation reuse PASS");
+}
 static void test_dosproof_output(void)
 {
+    test_dosproof_irq_publication();
     for (unsigned fault = 0; fault < 12; fault++) {
         vq_begin(); audio.fifo = audio.halts = 0;
         struct dosvm *v = audio_vm_create(); struct dosvm_key key = dosvm_key(v);

@@ -1118,13 +1118,13 @@ bool audio_vm_output(struct dosvm_key key, struct dosproof_output *out)
     if (valid) *out = s->proof;
     irq_restore(f); return valid;
 }
-void audio_vm_output_log(struct dosvm_key key)
+static void output_log(unsigned slot)
 {
-    if (!key.id || key.id > DOSVM_LIMIT) return;
     struct dosproof_output out;
     uint32_t f = irq_save();
-    struct vm_slot *s = &vm_slots[key.id - 1];
-    bool due = s->state != AUDIO_VM_FREE && s->key.generation == key.generation && g_ticks >= s->proof_log;
+    struct vm_slot *s = &vm_slots[slot];
+    struct dosvm_key key = s->key;
+    bool due = s->state != AUDIO_VM_FREE && g_ticks >= s->proof_log;
     if (due) { s->proof_log = g_ticks + 1000; out = s->proof; }
     irq_restore(f);
     if (!due) return;
@@ -1138,4 +1138,12 @@ void audio_vm_output_log(struct dosvm_key key)
              (unsigned long long)e->nonzero[0], (unsigned long long)e->nonzero[1], out.rate,
              (unsigned long long)out.starved, (unsigned long long)out.fifo, (unsigned long long)out.halts);
     }
+}
+void audio_vm_output_poll(void)
+{
+    /* Do not turn an accidental IRQ/trap caller into serial I/O. The normal
+     * caller is the vm-clock task, after all IRQ-off device sections. */
+    uint32_t f = irq_save(); irq_restore(f);
+    if (!(f & (1u << 9))) return;
+    for (unsigned i = 0; i < DOSVM_LIMIT; i++) output_log(i);
 }

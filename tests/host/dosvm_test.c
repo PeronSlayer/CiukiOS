@@ -75,6 +75,8 @@ static void invlpg(uint32_t va) { (void)va; invalidations++; }
 static uint32_t *table_va(uint32_t p) { return P2V(p); }
 static uint32_t irq_save(void) { fake_irq_saves++; uint32_t f=cpu_flags; cli(); return f; }
 static void irq_restore(uint32_t f) { cpu_flags=f; }
+uint32_t vm_audio_host_irq_save(void) { return irq_save(); }
+void vm_audio_host_irq_restore(uint32_t f) { irq_restore(f); }
 /* f3-04 architectural seams: LDT register, debug registers, CPUID family. */
 static const void *ldt_loaded; static unsigned ldt_entries;
 static uint32_t debug_dr7, debug_addr[4], debug_dr6;
@@ -170,6 +172,9 @@ static char last_disk_log[256], last_launch_log[256];
 static unsigned log_sequence, launch_stages, launch_errors, launch_stage_sequence, launch_error_sequence;
 static unsigned launch_stage_pages;
 static unsigned vm_audio_logs;
+static unsigned output_logs[DOSVM_LIMIT][3];
+static uint64_t output_at[DOSVM_LIMIT];
+static char output_record[DOSVM_LIMIT][3][256];
 static char lifecycle_stop[256],lifecycle_cleanup[256];
 static char last_refusal_log[256]; /* fx-4 creation refusal record */
 static unsigned refusal_logs, refusal_sequence;
@@ -204,6 +209,20 @@ void klog_periodic(const char *fmt, ...)
 void klog(const char *fmt, ...)
 {
     log_sequence++;
+    if (!strncmp(fmt, "[dos-output]", 12)) {
+        CHECK(cpu_flags & V86_IF);
+        char line[256], path[8]; unsigned id, generation;
+        va_list ap; va_start(ap, fmt);
+        int n = vsnprintf(line, sizeof(line), fmt, ap); va_end(ap);
+        CHECK(n > 0 && n < (int)sizeof(line));
+        CHECK(sscanf(line, "[dos-output] vm=%u gen=%u path=%7s", &id, &generation, path) == 3);
+        CHECK(id && id <= DOSVM_LIMIT && generation);
+        unsigned p = !strcmp(path, "pcm") ? 0 : !strcmp(path, "opl") ? 1 : 2;
+        CHECK(p < 2 || !strcmp(path, "sink"));
+        output_logs[id-1][p]++; output_at[id-1] = g_ticks;
+        strcpy(output_record[id-1][p], line);
+        return;
+    }
     if (strstr(fmt, "[dosvm] compat rte200 ")) {
         va_list ap; va_start(ap, fmt);
         int n = vsnprintf(rte200_log, sizeof(rte200_log), fmt, ap); va_end(ap);

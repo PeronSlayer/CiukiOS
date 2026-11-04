@@ -17,6 +17,7 @@ import urllib.request
 import dos_titles
 import dos_fixtures
 import dos_game_extract
+import dos_output
 from evidence import EvidenceNotRun, EvidenceError
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -979,7 +980,8 @@ def acceptance_case(title, role='single'):
     steps += [
         {'name': 'gameplay', 'check': 'gameplay', 'settle': 10, 'screen': {'desktop': False},
          'note': 'precheck replaces this screen with the lead-reviewed gameplay region/hash for this image and role'},
-        {'name': 'play', 'check': 'gameplay', 'actions': input_actions(title['play']) + [{'sleep': 30}]},
+        {'name': 'play', 'check': 'gameplay', 'timeout': dos_output.PLAY_TIMEOUT,
+         'actions': input_actions(title['play']) + [{'sleep': 30}]},
         {'name': 'quit', 'check': 'exit', 'actions': input_actions(title['quit'])},
         {'name': 'returned', 'check': 'exit', 'timeout': 120,
          'wait': r'^\[console\] dosbox: program returned vm=<<game_vm>> generation=<<game_gen>> early=0$'},

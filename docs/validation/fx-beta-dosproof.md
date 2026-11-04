@@ -153,6 +153,52 @@ DOS/4GW/PMODE/W fixtures; they are not inferred from Quake gameplay.
 
 ## Audio evidence and bounds
 
+### Image 17 follow-up (2026-11-04)
+
+Image `93a3ec4d` delivered audible-energy samples but emitted no `[dos-output]`
+records: `dosvm_audio_record` runs with physical IF clear in monitor/device
+contexts. Its conditional logger therefore never ran. Publication snapshots
+now belong to the existing IF-enabled `vm-clock` task after its device turns,
+independent of DSP records or guest IRQ nesting. IRQ/trap recording only queues
+its existing bounded diagnostics. Each attached slot retains its coherent
+three-path snapshot and one-second logging limit; the refill worker still
+does no output-evidence formatting. No thread or public ABI is added.
+
+The image 17 DOOM play step ran for 34.071 host seconds but its WAV FIFO
+contained only 735,232 frames (15.317 seconds at 48 kHz). The recipe's
+30-second sleep measures host time, not delivered frames. QEMU's original
+[WAV backend](https://github.com/qemu/qemu/blob/v7.2.0/audio/wavaudio.c)
+rate-controls writes, and its
+[audio timer and rate control](https://github.com/qemu/qemu/blob/v7.2.0/audio/audio.c)
+use `QEMU_CLOCK_VIRTUAL`. Both `qemu-t23.json` and the supplied image 17 argv
+select `-icount shift=1,sleep=on`: the virtual clock advances two nanoseconds
+per executed guest instruction, with no promise of matching wall time during
+busy gameplay (see QEMU's
+[`-icount` manual](https://www.qemu.org/docs/master/system/invocation.html)).
+Consequently host monotonic time cannot certify sample duration. This explains
+why the wall-time recipe can end with a short sink capture; it does not
+establish a transport defect from duration alone. Keep the qualified profile's
+instruction-count clock settings intact.
+
+Keep capture armed after the original play actions until the actual sink and
+every required publication path span at least 20 seconds. Also require the
+last snapshots within three host seconds of that gameplay endpoint. Bound
+the entire play step to 180 host seconds, fail on expiry, and keep the existing
+35-second storage cap, energy/channel/starvation/FIFO/halt verdicts. This
+supplies a measured final gameplay snapshot even when guest programming stops
+or QEMU falls behind wall time. It never counts menu or quit samples.
+The publication baseline is the serial line count at play entry: screen-only
+predecessors can leave the generic serial cursor pointing back into the menu.
+
+Creative's DSP/mixer, Yamaha's routing, Intel's FIFO-error and Cirrus's analog
+mute references above were rechecked: those device semantics and the physical
+listening obligations remain unchanged. Host regressions must exercise the
+production device-record path with physical IF clear, then the production
+clock service with IF enabled, all slots, OPL-only/idle periods, rate limits,
+and teardown/reuse. Runner controls must reproduce a 15.3-second capture after
+the wall-time actions, continue to real sample/publication duration, and fail
+short, stale or stalled evidence without reducing the 20-second threshold.
+
 The previous `audio_vm_ring` tap runs inside `audio_mix`, before publication.
 It remains diagnostic evidence. New per-VM counters advance only after a
 successful backend publication; `-EAGAIN` retains one pending quantum without
