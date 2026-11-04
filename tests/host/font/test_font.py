@@ -421,7 +421,7 @@ class FontTests(unittest.TestCase):
     def test_installed_inventory_hashes_and_alias_contract(self):
         image = module("font_image_inventory", ROOT / "scripts/build_image.py")
         sources, metadata = image.font_payloads(); record = json.loads((FONTS / "UPSTREAM.json").read_text())
-        self.assertEqual(len(sources), 27); self.assertEqual(len(record["files"]), 12)
+        self.assertEqual(len(sources), 34); self.assertEqual(len(record["files"]), 12)
         for family in ("Sans", "Serif", "Mono"):
             for style in ("Regular", "Bold", "Italic", "BoldItalic"):
                 filename = f"Liberation{family}-{style}.ttf"
@@ -434,6 +434,10 @@ class FontTests(unittest.TestCase):
                          {"DejaVuSans.ttf", "symbol.ttf", "wingding.ttf"})
         self.assertIn("Lesser General Public License", (fallback / "WINE-COPYING.LIB").read_text())
         self.assertIn("permission", (fallback / "DEJAVU-LICENSE").read_text().lower())
+        self.assertIn("SIL OPEN FONT LICENSE", (fallback / "NOTO-SYMBOLS-OFL.txt").read_text())
+        for name in ("NotoSansSymbols.source", "NotoSansSymbols2.source", "wingdings-map.tsv",
+                     "wingdings-metrics.json", "build_wingdings.py", "NOTO-SYMBOLS-AUTHORS.txt"):
+            self.assertIn("/System/fonts/" + name, sources)
         self.assertLess(sum(p.stat().st_size for name, p in sources.items() if name.endswith(".ttf")), 8 * 1024 * 1024)
         self.assertEqual(metadata["bytes"], sum(p.stat().st_size for p in sources.values()))
         windows = {"/WINDOWS/FONTS/" + source.name: source for name, source in sources.items() if name.endswith(".ttf")}

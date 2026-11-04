@@ -1,6 +1,6 @@
 {
-  "wine_source": "https://github.com/wine-mirror/wine/tree/wine-11.20/fonts; unmodified corresponding SFD sources",
-  "wine_binary_source": "Installed Wine 11.20-1.1 package, /usr/share/wine/fonts; unchanged; no FontForge reproducibility claim",
+  "wine_source": "https://github.com/wine-mirror/wine/tree/wine-11.20/fonts; unmodified Symbol and historical Wingdings SFD sources",
+  "wine_binary_source": "Installed Wine 11.20-1.1 package; symbol.ttf unchanged; wingding.ttf superseded by OFL replacement",
   "dejavu_source": "assets/fonts/upstream/dejavu; unchanged",
   "files": {
     "DEJAVU-AUTHORS": "915a742f0b242ea43fcbef934b6d24353b51351470f71d8a8d00c751892fad50",
@@ -12,6 +12,25 @@
     "symbol.sfd": "b146fffd2713a55b7f5101f32b3199b47542c2d5234f61cb5626ce2c886193d6",
     "symbol.ttf": "d79da0fbd9a9f3cf806059bb1f2c9d7ce43dd9e3e4c7d4dcc5d9f2759b81196f",
     "wingding.sfd": "6d8d42e70c405f41d9a9a3c54479cee0b022b5b0509ab8c9ada0402ac3007478",
-    "wingding.ttf": "cf5784b53e365ecfad1661b8b23d133effa1d3b54fb7a51137c8a9548f0db08e"
+    "wingding.ttf": "6e5c940ad486098c065f65ba94f10ddc096cefe8377597264b89986575315fe5",
+    "NotoSansSymbols.source": "d0e98e9a2c046594c5021437273943be7e79e0fd980fde125279e22302212595",
+    "NotoSansSymbols2.source": "c4a0a80f0041ce4be81e2478faad22776d23edb98ae3f0d19bd37044820ecf9d",
+    "NOTO-SYMBOLS-OFL.txt": "b118dd41337806a5d4797052c77caf3bd096aed783e5eb21b4d11154351e1ac0",
+    "NOTO-SYMBOLS-AUTHORS.txt": "b368edd0d6d8e96488ee2d1fccb56d7dd05bdf13c2863331c9e408ca2cd3bd41",
+    "wingdings-map.tsv": "47656a8e8daccac71cce41a9fd1784fa942933590bba9a2e39970c7604d70dc6",
+    "wingdings-metrics.json": "4e5f70de35afca29cc69270ced7eb0287d721c9c8bbb831cdc008294ba31fc46",
+    "build_wingdings.py": "5a67237bc4af989a1596a72af54a01f907e55bebf5883fe4cf6c7459d26cac81"
+  },
+  "wingdings_source": {
+    "project": "https://github.com/notofonts/symbols",
+    "inputs": "Unmodified installed noto-fonts TrueType inputs, retained with .source extension",
+    "versions": {
+      "NotoSansSymbols.source": "2.003",
+      "NotoSansSymbols2.source": "2.008"
+    },
+    "license": "SIL-OFL-1.1",
+    "mapping": "https://www.unicode.org/L2/L2012/12368-n4384.pdf section 7",
+    "recipe": "build_wingdings.py; FontTools 4.68.0; no Wine or Microsoft outlines",
+    "previous_wine_ttf_sha256": "cf5784b53e365ecfad1661b8b23d133effa1d3b54fb7a51137c8a9548f0db08e"
   }
 }

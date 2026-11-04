@@ -1,0 +1,6 @@
+Copyright 2022 The Noto Project Authors (https://github.com/notofonts/symbols)
+Font name records credit Monotype Imaging Inc. and Monotype Design Team.
+Noto Sans Symbols 2, version 2.008; Noto Sans Symbols, version 2.003.
+Original inputs from the installed noto-fonts package; pinned by SHA-256.
+Ciuki Semantic Symbols: semantic remapping, cell fitting and metadata changes.
+Licensed under SIL OFL 1.1; see NOTO-SYMBOLS-OFL.txt.
