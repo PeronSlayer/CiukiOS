@@ -258,12 +258,10 @@ NOT_REUSED = {'imm32.dll': 'The CiukiOS IMM32 W21 placeholder is smaller (3,072 
               'Windows 10 provide.'}
 # Build candidates stay out of the image until the lead can execute their
 # DllMains and qualify the runtime paths. H0 binding is insufficient.
-# fx-dplay3 invalidates the lobby implementation's earlier H1 qualification.
-# The lead removes these candidates only after rerunning exact-hash H1.
+# A rebuilt candidate (fx-dplay2, fx-dplay3) returns here until the lead
+# reruns exact-hash H1; the DirectPlay trio was requalified on 2026-11-04.
 PENDING_QUALIFICATION = {name + '.dll': 'fx-hlutils: import closure and H0/H1 qualification required'
                          for name in ('oledlg', 'wininet')}
-PENDING_QUALIFICATION.update({name + '.dll': 'fx-dplay3: rebuilt lobby contention and notifications; exact-hash H0/H1 requalification required'
-                              for name in ('dplayx', 'dplay', 'dpwsockx')})
 # Reused PEs that join the image's builtin store once their recorded host
 # evidence passes (record 'load': H0 binding and H1 DllMain attach/detach on
 # the PE with this exact hash; qualified_by_evidence). f5-20D (the cached

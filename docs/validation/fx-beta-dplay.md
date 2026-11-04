@@ -18,8 +18,11 @@ The follow-up report is `build/codex/fx-dplay2-report.md`.
 contended child FreeLibrary to the parent worker, retries timed-out worker
 notifications, and repairs receive events during third-process rollback.
 The follow-up report and exact verification commands are in
-`build/codex/fx-dplay3-report.md`. The trio stays pending H1; sixteen other
-qualifications and all unrelated historical evidence are unchanged.
+`build/codex/fx-dplay3-report.md`. **The lead's exact-hash H1 run of
+2026-11-04 (see "Lead H1 requalification" below) promoted the rebuilt trio
+again; nineteen DLLs are qualified and the fixture/suite counts are restored.**
+The sixteen other qualifications and all unrelated historical evidence are
+unchanged.
 No canonical image was built and no guest was run by the implementer. An H0 bind, a native callback harness, and a
 CiukiOS-to-CiukiOS LAN pair each have distinct evidence boundaries.
 
@@ -81,6 +84,39 @@ dplayx.dll and dpwsockx.dll, verifies both builtin manifests, rejects census
 placeholders and hashes the three files read from the FAT32 image. It does
 not copy, rebuild, mount or mutate the image. A rejection while the trio is
 pending is expected and must not be bypassed.
+
+## Lead H1 requalification (2026-11-04, fx-dplay3)
+
+Run on the lead's host, worktree `wt/fx-dplay3` at `1d3d4800c`, with the
+default LeakSanitizer of the ASAN harnesses and `nice -n 10`; i386 PE
+execution available (no SIGSYS). `tests.host.test_lan_live` ran too.
+
+| Gate | Before promotion | After promotion |
+| --- | --- | --- |
+| directplay `test_directplay`, `test_deployment`, `test_lobby_fixture`, `test_wire` | 9 tests OK, every CHECK/PASS line reached | 9 tests OK |
+| wine `test_wine_upper` | 24 tests OK, 1 skip (conformance programs not built) | 24 tests OK, 1 skip (same) |
+| wine `test_upper_dlls`, `test_cached_upper`, `tests.host.test_lan_live`, `test_kernel_core`, `test_probe_registry` | 53 tests OK | 53 tests OK |
+| `scripts/win32/wine_upper.py check` | PASS | PASS |
+
+H1 (`build/win32/upper/h1-load.json`, adapter ntdll `e1fe7229…` and core
+hashes unchanged from 2026-11-03): all 21 reused candidates `loaded`, every
+attach TRUE, attach and detach sets equal, no mapping or shared object left.
+The trio at its fx-dplay3 hashes:
+
+| PE | SHA-256 | H1 attach (TRUE) | Detach |
+| --- | --- | --- | --- |
+| dplay.dll | `c68e48608b85b6b842814e02ea0d52a222e8c5eed142c92799366e2e78a62bad` | dplay | 1 |
+| dplayx.dll | `6e9d8ef1d139fff4fe84b993fa10529c686f6778bf9e3d0b0e729ff2d6f51746` | winmm, user32, gdi32, msvcrt, rpcrt4, combase, coml2, ole32, dplayx | 9 |
+| dpwsockx.dll | `0883cf48a85464f0da41fdec3c9e9639619c4910a5893f60feb07f8e34ebe7d9` | user32, msvcrt, dpwsockx | 3 |
+
+Promotion: the trio left `PENDING_QUALIFICATION` (OLEDLG and WININET keep
+it), `record-evidence build/win32/upper` rewrote the record (only the three
+trio rows changed; the sixteen other H0/H1 rows are byte-identical) and the
+dependency-audit table, and the five `f5-core` upper-DLL counts went back
+from 16 to 19. The guest fixture/table is generated from the record at
+image-build time (`scripts/win32/builtins.py`, `upper_fixture.staged_table`).
+Image readback and the guest/LAN runner cases listed below remain to run on
+the next canonical image.
 
 ## Lead H1 qualification (2026-11-03)
 

@@ -281,9 +281,10 @@ still do not supply Windows IPX framing/reference captures. IPX interoperability
 remains open. This follow-up parks the rebuilt trio in
 `PENDING_QUALIFICATION`; the earlier H1 section is historical evidence for
 its listed hashes. The lead must repeat H1 and record-evidence before staging
-the new implementation. Guest acceptance counts follow the current sixteen
-qualified DLLs. Promotion must restore the nineteen-DLL counts as well as the
-generated table; the three retained census exercises are ready for that step.
+the new implementation. The lead's exact-hash H1 run of 2026-11-04 (after
+fx-dplay3, `docs/validation/fx-beta-dplay.md`) promoted the trio again:
+nineteen qualified DLLs, the generated table and the guest acceptance counts
+are restored; the three census exercises cover it.
 
 ## fx-dplay3 contention and notification follow-up
 
@@ -318,5 +319,5 @@ The [pinned Wine Lobby header](https://raw.githubusercontent.com/wine-mirror/win
 and local Wine 10.0 implementations remain the API baseline (the online GitLab
 implementation could not be fetched). The [transport](https://learn.microsoft.com/en-us/openspecs/windows_protocols/mc-dpl4cs/e61a374b-be48-42a1-9fd4-c7a6efbd8b4b)
 and [overview](https://learn.microsoft.com/en-us/openspecs/windows_protocols/mc-dpl4cs/bf75488a-d4a6-4aa1-9292-e1b8a994b597)
-provide no missing Windows IPX reference capture. The trio remains pending
-exact-hash H1 requalification by the lead.
+provide no missing Windows IPX reference capture. The lead's exact-hash H1
+requalification of 2026-11-04 qualified the trio at its fx-dplay3 hashes.

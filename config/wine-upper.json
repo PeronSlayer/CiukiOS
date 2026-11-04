@@ -26734,7 +26734,7 @@
         "shared_seed_pages": 6,
         "startup_committed_pages_model": 7
       },
-      "qualified": false,
+      "qualified": true,
       "resource_entries": 3,
       "sha256": "c68e48608b85b6b842814e02ea0d52a222e8c5eed142c92799366e2e78a62bad",
       "size_of_image": 24576
@@ -26749,7 +26749,7 @@
         "shared_seed_pages": 50,
         "startup_committed_pages_model": 52
       },
-      "qualified": false,
+      "qualified": true,
       "resource_entries": 6,
       "sha256": "6e9d8ef1d139fff4fe84b993fa10529c686f6778bf9e3d0b0e729ff2d6f51746",
       "size_of_image": 204800
@@ -26764,7 +26764,7 @@
         "shared_seed_pages": 14,
         "startup_committed_pages_model": 16
       },
-      "qualified": false,
+      "qualified": true,
       "resource_entries": 6,
       "sha256": "0883cf48a85464f0da41fdec3c9e9639619c4910a5893f60feb07f8e34ebe7d9",
       "size_of_image": 57344
@@ -28155,6 +28155,21 @@
           "dllmain_attach_observed": 3,
           "dllmain_detach_observed": 3
         },
+        "dplay.dll": {
+          "bound": true,
+          "dllmain_attach_observed": 2,
+          "dllmain_detach_observed": 2
+        },
+        "dplayx.dll": {
+          "bound": true,
+          "dllmain_attach_observed": 10,
+          "dllmain_detach_observed": 10
+        },
+        "dpwsockx.dll": {
+          "bound": true,
+          "dllmain_attach_observed": 4,
+          "dllmain_detach_observed": 4
+        },
         "msvcrt.dll": {
           "bound": true,
           "dllmain_attach_observed": 2,
@@ -28223,6 +28238,9 @@
         "comctl32.dll": "2a53a0928333182841b15f7395b8db48a01b9016a2194e420f7c29780b6b212b",
         "comdlg32.dll": "176fcef6ffd2e78b8027176a1152fa456c4e7b115b6a4fefdfa2f300698cd769",
         "coml2.dll": "ea2084426793213ffaca8b90f2e9749f1d582d230c5c0c4703b906b5e451d0ba",
+        "dplay.dll": "c68e48608b85b6b842814e02ea0d52a222e8c5eed142c92799366e2e78a62bad",
+        "dplayx.dll": "6e9d8ef1d139fff4fe84b993fa10529c686f6778bf9e3d0b0e729ff2d6f51746",
+        "dpwsockx.dll": "0883cf48a85464f0da41fdec3c9e9639619c4910a5893f60feb07f8e34ebe7d9",
         "msvcrt.dll": "cad64c71decbc34a327fd9e323702f32df26b221a24c47fe99a65f7f422c83d7",
         "ole32.dll": "ea605b124f259945d1ffdce707ec8dfbbe3fef6ed119e16be5df6f067896331a",
         "oleaut32.dll": "bc1002e4e2d02ab7fd75cf26cdbffa897d7bb3ecda864bc24145d7027f961d42",
@@ -28637,6 +28655,140 @@
           "gate_calls": 0,
           "outcome": "loaded",
           "resources": "DONE detach=2 gate_total=0 kernel_records=12 kernel_enosys=11 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000109=6 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
+        },
+        "dplay.dll": {
+          "attach": [
+            [
+              "dplay.dll",
+              1
+            ]
+          ],
+          "detach": [
+            [
+              "dplay.dll",
+              1
+            ]
+          ],
+          "exit": 0,
+          "gate_calls": 0,
+          "outcome": "loaded",
+          "resources": "DONE detach=1 gate_total=0 kernel_records=0 kernel_enosys=0 server_requests=0 server_unsupported=0 console_writes=0 allocations=0 mappings=0 shared_objects=0"
+        },
+        "dplayx.dll": {
+          "attach": [
+            [
+              "winmm.dll",
+              1
+            ],
+            [
+              "user32.dll",
+              1
+            ],
+            [
+              "gdi32.dll",
+              1
+            ],
+            [
+              "msvcrt.dll",
+              1
+            ],
+            [
+              "rpcrt4.dll",
+              1
+            ],
+            [
+              "combase.dll",
+              1
+            ],
+            [
+              "coml2.dll",
+              1
+            ],
+            [
+              "ole32.dll",
+              1
+            ],
+            [
+              "dplayx.dll",
+              1
+            ]
+          ],
+          "detach": [
+            [
+              "dplayx.dll",
+              0
+            ],
+            [
+              "ole32.dll",
+              1
+            ],
+            [
+              "coml2.dll",
+              1
+            ],
+            [
+              "combase.dll",
+              1
+            ],
+            [
+              "rpcrt4.dll",
+              1
+            ],
+            [
+              "msvcrt.dll",
+              1
+            ],
+            [
+              "gdi32.dll",
+              1
+            ],
+            [
+              "user32.dll",
+              1
+            ],
+            [
+              "winmm.dll",
+              1
+            ]
+          ],
+          "exit": 0,
+          "gate_calls": 0,
+          "outcome": "loaded",
+          "resources": "DONE detach=9 gate_total=0 kernel_records=25 kernel_enosys=11 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000109=6 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
+        },
+        "dpwsockx.dll": {
+          "attach": [
+            [
+              "user32.dll",
+              1
+            ],
+            [
+              "msvcrt.dll",
+              1
+            ],
+            [
+              "dpwsockx.dll",
+              1
+            ]
+          ],
+          "detach": [
+            [
+              "dpwsockx.dll",
+              1
+            ],
+            [
+              "msvcrt.dll",
+              1
+            ],
+            [
+              "user32.dll",
+              1
+            ]
+          ],
+          "exit": 0,
+          "gate_calls": 0,
+          "outcome": "loaded",
+          "resources": "DONE detach=3 gate_total=0 kernel_records=12 kernel_enosys=11 server_requests=0 server_unsupported=0 console_writes=0 enosys:0x00000109=6 enosys:0x00000006=2 enosys:0x0000010a=1 enosys:0x00000100=2 allocations=2 mappings=0 shared_objects=0"
         },
         "msvcrt.dll": {
           "attach": [
@@ -29374,6 +29526,9 @@
         "comctl32.dll": "2a53a0928333182841b15f7395b8db48a01b9016a2194e420f7c29780b6b212b",
         "comdlg32.dll": "176fcef6ffd2e78b8027176a1152fa456c4e7b115b6a4fefdfa2f300698cd769",
         "coml2.dll": "ea2084426793213ffaca8b90f2e9749f1d582d230c5c0c4703b906b5e451d0ba",
+        "dplay.dll": "c68e48608b85b6b842814e02ea0d52a222e8c5eed142c92799366e2e78a62bad",
+        "dplayx.dll": "6e9d8ef1d139fff4fe84b993fa10529c686f6778bf9e3d0b0e729ff2d6f51746",
+        "dpwsockx.dll": "0883cf48a85464f0da41fdec3c9e9639619c4910a5893f60feb07f8e34ebe7d9",
         "msvcrt.dll": "cad64c71decbc34a327fd9e323702f32df26b221a24c47fe99a65f7f422c83d7",
         "ole32.dll": "ea605b124f259945d1ffdce707ec8dfbbe3fef6ed119e16be5df6f067896331a",
         "oleaut32.dll": "bc1002e4e2d02ab7fd75cf26cdbffa897d7bb3ecda864bc24145d7027f961d42",
@@ -29558,9 +29713,6 @@
     "imm32.dll": "The CiukiOS IMM32 W21 placeholder is smaller (3,072 file bytes, 20,480 SizeOfImage versus 102,400) with the same no-IME behaviour; the Wine build also needs twelve WIN32U system-call exports that only Wine and Windows 10 provide."
   },
   "pending_qualification": {
-    "dplay.dll": "fx-dplay3: rebuilt lobby contention and notifications; exact-hash H0/H1 requalification required",
-    "dplayx.dll": "fx-dplay3: rebuilt lobby contention and notifications; exact-hash H0/H1 requalification required",
-    "dpwsockx.dll": "fx-dplay3: rebuilt lobby contention and notifications; exact-hash H0/H1 requalification required",
     "oledlg.dll": "fx-hlutils: import closure and H0/H1 qualification required",
     "wininet.dll": "fx-hlutils: import closure and H0/H1 qualification required"
   },
@@ -29629,7 +29781,7 @@
     "wine-private": "Wine-private helper with no Windows 98 meaning; a Wine-side source patch removes the call path. No Wine-private export enters the core."
   },
   "schema": 2,
-  "status": "built twice identically with the recorded patches; re-audited against the core; 16 unchanged reused PEs retain their recorded H0/H1 qualifications; fx-dplay3 rebuilt lobby contention/notifications: DirectPlay trio pending lead exact-hash H1",
+  "status": "built twice identically with the recorded patches; re-audited against the core; 19 reused PEs qualified by the recorded H0 binding and H1 DllMain evidence and staged in the image builtin store (f5-20D); the guest case w32-upper-dlls-qemu-t23 is the gate for their use; the others are rejected by T1",
   "w21_bound": [
     {
       "importer": "combase.dll",

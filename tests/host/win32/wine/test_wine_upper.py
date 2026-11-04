@@ -348,15 +348,16 @@ class StagingTests(unittest.TestCase):
             self.assertEqual(rows[0]['base'], RECORD['dlls']['comctl32.dll']['base'])
             self.assertEqual(rows[0]['replaces_census_placeholder_sha256'], placeholder['sha256'])
 
-    def test_directplay_rebuild_waits_for_lead_exact_hash_h1(self):
-        # A changed lobby implementation must not inherit the promoted trio's
-        # evidence. The follow-up conservatively parks all three candidates.
+    def test_directplay_qualified_on_exact_hash_h1_others_stay_pending(self):
+        # fx-dplay3: the rebuilt trio left the pending list on the lead's
+        # exact-hash H1 run (a changed lobby PE never inherits older evidence);
+        # OLEDLG and WININET keep their own gate.
         for name in ('dplay.dll', 'dplayx.dll', 'dpwsockx.dll'):
-            self.assertIn(name, wu.PENDING_QUALIFICATION)
-            self.assertNotIn(name, wu.QUALIFIED)
-            self.assertFalse(RECORD['dlls'][name]['qualified'], name)
-            self.assertFalse(wu.qualified_by_evidence(RECORD, name), name)
-        self.assertEqual(set(wu.PENDING_QUALIFICATION), {'oledlg.dll', 'wininet.dll', 'dplay.dll', 'dplayx.dll', 'dpwsockx.dll'})
+            self.assertIn(name, wu.QUALIFIED)
+            self.assertTrue(RECORD['dlls'][name]['qualified'], name)
+            self.assertTrue(wu.qualified_by_evidence(RECORD, name), name)
+            self.assertEqual(RECORD['load']['h1']['pe_sha256'][name], RECORD['dlls'][name]['sha256'])
+        self.assertEqual(set(wu.PENDING_QUALIFICATION), {'oledlg.dll', 'wininet.dll'})
         self.assertEqual(RECORD['pending_qualification'], wu.PENDING_QUALIFICATION)
         for name in wu.PENDING_QUALIFICATION:
             self.assertIn(name, RECORD['dlls'])
