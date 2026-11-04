@@ -619,6 +619,17 @@ static void caret_publish(struct caret *c) {
     if (r.right>r.left && r.bottom>r.top) {
       POINT origin=u32_origin(w),surface=u32_surface_origin(root);
       OffsetRect(&r,origin.x-surface.x,origin.y-surface.y);
+      /* Match the ancestor/client clipping used by acquire() in paint.c.
+       * A child can extend beyond several smaller parents. */
+      for (struct u32_window *parent=u32_window(w->parent); parent;
+           parent=u32_window(parent->parent)) {
+        RECT bounds;GetClientRect(parent->handle,&bounds);
+        POINT po=u32_origin(parent);
+        OffsetRect(&bounds,po.x-surface.x,po.y-surface.y);
+        IntersectRect(&r,&r,&bounds);
+      }
+      RECT bounds={0,0,root->surface.width,root->surface.height};
+      IntersectRect(&r,&r,&bounds);
     } else r=(RECT){0};
   }
   if (!root || !root->wire || root->closing) return;

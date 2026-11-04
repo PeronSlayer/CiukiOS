@@ -3943,6 +3943,27 @@ static void test_caret_channel(void)
   CHECK(CreateCaret(authored,0,2,16) && SetCaretPos(20,20) && ShowCaret(authored));
   from=outgoing_count;CHECK(DestroyWindow(authored));
   CHECK(caret_packets(from,&last) && !last.width); /* live parent, dead child */
+  /* Nested controls: owner clipping alone cannot describe the visible caret. */
+  HWND parent=CreateWindowExA(0,"USER fixture","small parent",WS_VISIBLE|WS_CHILD,
+                             25,35,80,50,top,0,0,0);
+  HWND nested=CreateWindowExA(0,"USER fixture","oversized child",WS_VISIBLE|WS_CHILD,
+                             60,30,120,90,parent,0,0,0);
+  CHECK(parent && nested);SetFocus(nested);
+  CHECK(CreateCaret(nested,0,4,16) && SetCaretPos(5,5) && ShowCaret(nested));
+  child_origin=u32_origin(u32_window(nested));
+  from=outgoing_count;CHECK(SetCaretPos(50,5));u32_caret_sync();
+  CHECK(caret_packets(from,&last) && !last.width && !last.height);
+  from=outgoing_count;CHECK(SetCaretPos(18,15));u32_caret_sync();
+  CHECK(caret_packets(from,&last) && last.width==2 && last.height==5);
+  CHECK(last.x==18+child_origin.x-surface_origin.x && last.y==15+child_origin.y-surface_origin.y);
+  from=outgoing_count;for(unsigned i=0;i<10;i++)u32_caret_sync();
+  CHECK(!caret_packets(from,&last));
+  CHECK(ShowWindow(parent,0 /* SW_HIDE */));u32_caret_sync();
+  CHECK(caret_packets(from,&last) && !last.width);
+  ShowWindow(parent,5 /* SW_SHOW */);SetFocus(nested);u32_caret_sync();
+  CHECK(caret_packets(from,&last) && last.width==2 && last.height==5);
+  CHECK(DestroyWindow(parent));
+  puts("TRACE text caret ancestor clipping: hidden, fully clipped, partial 2x5 and idle silence");
   CHECK(DestroyWindow(top));
   puts("TRACE text caret: EDIT typing, navigation, scroll, authored controls, translation, hide/destroy and idle silence");
 }

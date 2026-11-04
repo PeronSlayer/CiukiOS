@@ -663,6 +663,8 @@ struct du_rect du_active_text_caret(struct du_ui *u)
     if (index<0 || (unsigned)index>=count) return hidden;
     struct du_widget *w=u->dialog.kind ? &u->dialog.items[index] : &u->widgets[index];
     if (w->hidden || w->disabled) return hidden;
+    if (w->kind==DU_CANVAS && !u->dialog.kind && u->text_caret)
+        return du_intersection(w->box,u->text_caret(u,w,u->user));
     if (w->kind==DU_TEXTAREA && w->data) {
         struct du_textarea *ta=w->data;
         if (ta->readonly || du_ta_has_selection(ta)) return hidden;

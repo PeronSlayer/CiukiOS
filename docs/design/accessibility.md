@@ -236,8 +236,9 @@ Magnifier (`access_magnifier=<on>,<level>,<tracking>,<invert>,<dock>,<percent>`)
 (below the top bar) or bottom (above the taskbar), 10 to 50 % of the screen high, showing 1/level of the screen
 around the tracked point at an integer level 1 to 9, nearest neighbour, optionally inverted, with the pointer
 magnified too. It is not an active area. Tracking independently follows the pointer, the focused window (centre),
-or the active text caret, choosing the most recently changed enabled source. Native edit/text-area controls and
+or the active text caret, choosing the most recently changed enabled source. Native edit/text-area controls, WordPad's document canvas and
 Win32 USER carets publish bounded backing-surface rectangles through the authenticated desktop transport.
+WordPad clips to its document viewport; USER clips to all ancestor clients and the root surface.
 Focus loss clears the caret; hidden, minimized, closing, dead and unfocused clients cannot supply a target.
 Blink and temporary paint suppression do not hide the logical text target. See `text-access.md`. The panel never covers the
 pointer or its own source: it jumps to the other edge when the pointer (or the source) comes near it. It is a shell
@@ -298,7 +299,6 @@ Rows 31 to 34 of `docs/design/desktop-rendering-architecture.md`; every one is t
 
 ## Not done (listed in the report)
 
-Accessibility Wizard; scalable interface elements (large fonts, DPI: G23); SerialKeys; "follow text editing" (no caret
-channel); extra-large pointers; animated pointers; Win32 SPI persistence and a Win32 view of the other accessibility settings (High Contrast is bridged by fx-hicontrast);
+Accessibility Wizard; scalable interface elements (large fonts, DPI: G23); SerialKeys; extra-large pointers; animated pointers; Win32 SPI persistence and a Win32 view of the other accessibility settings (High Contrast is bridged by fx-hicontrast);
 filtering of full-screen DOS sessions; free-floating status indicator window; per-user settings; QEMU and T23
 evidence (not run, by the rules of this task).

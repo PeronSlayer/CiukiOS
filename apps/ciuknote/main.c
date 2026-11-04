@@ -16,7 +16,11 @@
 #define TEST_TIME 1791711660   /* 2026-10-11 09:41:00 UTC: the fixed clock of --test runs */
 #define CHECKPOINT_SERIAL 0xf2320000u
 
-struct note_main { struct cn_app app; struct du_ui ui; struct du_window window; struct cp_ui printing; int checkpoint, sent; struct du_job opening; const char *path; char *raw; size_t length; int open_error; char resolved[CN_PATH]; uint64_t open_revision; uint32_t launch_serial; };
+struct note_main { struct cn_app app; struct du_ui ui; struct du_window window; struct cp_ui printing; int checkpoint, sent; struct du_job opening; const char *path; char *raw; size_t length; int open_error; char resolved[CN_PATH]; uint64_t open_revision; uint32_t launch_serial;
+    struct du_job font_job;
+    struct cn_app font_candidate;
+    int font_started;
+};
 static void print_request(void *arg,int setup)
 {
     struct note_main *m=arg;
@@ -70,10 +74,38 @@ static void load_argument(void *arg)
     m->raw=malloc(2*(size_t)CN_LIMIT+1);
     m->open_error=m->raw ? m->app.fs->load(m->app.fs->ctx,m->resolved,m->raw,2*(size_t)CN_LIMIT+1,&m->length) : -ENOMEM;
 }
+/* The worker owns this isolated candidate until join. Catalog, settings and
+ * the initial face open never access the live editor or its font renderer. */
+static void load_fonts(void *arg)
+{
+    struct cn_app *candidate=arg;
+    if (!cn_fonts_setup(candidate,NULL,"/system/settings/ciuknote.font") &&
+        candidate->fonts->apply(candidate->font_ctx,&candidate->ta,&candidate->font_choice))
+        cn_fonts_shutdown(candidate);
+}
+static void font_service(struct note_main *m)
+{
+    if (du_job_ready(&m->font_job) && !m->ui.dialog.kind) {
+        du_job_finish(&m->font_job);
+        struct cn_app *next=&m->font_candidate,*a=&m->app;
+        if (next->fonts) {
+            a->fonts=next->fonts;a->font_ctx=next->font_ctx;a->font_choice=next->font_choice;
+            next->fonts=NULL;next->font_ctx=NULL;
+            du_ta_set_font(&a->ta,&next->ta.font);
+            cn_layout(a);du_ta_reveal(&a->ta);cn_refresh(a);m->ui.dirty=1;
+        }
+    } else if (!m->app.test && !m->font_started && m->window.configured &&
+               !m->window.damaged && !m->window.count && !m->ui.dirty && m->ui.frame_count) {
+        m->font_started=1;m->font_candidate.fs=m->app.fs;
+        /* Failure leaves the usable bitmap editor; no idle retry loop. */
+        (void)du_job_start_ui(&m->font_job,load_fonts,&m->font_candidate,&m->ui);
+    }
+}
 static void idle(void *arg)
 {
     struct note_main *m = arg;
     cp_ui_poll(&m->printing,&m->ui);
+    font_service(m);
     if (du_job_ready(&m->opening)) {
         du_job_finish(&m->opening);
         int r=m->open_error;
@@ -149,7 +181,6 @@ int main(int argc, char **argv)
     if (!test) a->recent = host_recent;   /* scripted runs keep the disk unchanged */
     a->host = m; a->test = test;
     if (test) a->checkpoint = on_checkpoint;
-    if (!test) (void)cn_fonts_setup(a,NULL,"/system/settings/ciuknote.font");
     if (cn_attach(a, &m->ui)) { fprintf(stderr, "CiukNote: out of memory\n"); cn_detach(a); cn_fonts_shutdown(a); du_window_destroy(&m->window); free(m); return 1; }
     a->printing=print_request;m->ui.event=print_event;
     m->path=path;
@@ -157,6 +188,7 @@ int main(int argc, char **argv)
     if (test) du_window_move(&m->window, 24, 48); /* fixed placement for the scripted QEMU case */
     int r = du_run(&m->window, idle, m);
     du_job_finish(&m->opening); free(m->raw);
+    du_job_finish(&m->font_job);cn_fonts_shutdown(&m->font_candidate);
     cp_ui_destroy(&m->printing);
     cn_detach(a); cn_fonts_shutdown(a); du_window_destroy(&m->window); free(m);
     return r < 0 ? 1 : 0;

@@ -262,7 +262,14 @@ _Static_assert(sizeof(((struct du_textarea *)0)->font)==sizeof(struct du_ta_font
 _Static_assert(__builtin_offsetof(struct du_textarea,font)==__builtin_offsetof(struct du_textarea,colour_ctx)+sizeof(void *),"textarea font adapter offset");
 _Static_assert(sizeof(((struct du_window *)0)->sent_text_caret)==16,"window caret rectangle extent");
 _Static_assert(__builtin_types_compatible_p(__typeof__(&du_active_text_caret),struct du_rect (*)(struct du_ui *)),"active text caret signature");
+/* fx-os-textaccess review: appended canvas producer preserves the toolkit prefix. */
+_Static_assert(__builtin_types_compatible_p(__typeof__(((struct du_ui *)0)->text_caret),struct du_rect (*)(struct du_ui *,const struct du_widget *,void *)),"canvas caret callback signature");
+_Static_assert(__builtin_offsetof(struct du_ui,text_caret)==__builtin_offsetof(struct du_ui,undo)+sizeof(((struct du_ui *)0)->undo),"canvas caret callback appended offset");
+_Static_assert(sizeof(((struct du_ui *)0)->text_caret)==sizeof(void *),"canvas caret callback extent");
 #if defined(__i386__)
+_Static_assert(sizeof(struct du_ui)==164112,"UI with canvas caret callback size");
+_Static_assert(_Alignof(struct du_ui)==4,"UI with canvas caret callback alignment");
+_Static_assert(__builtin_offsetof(struct du_ui,text_caret)==164108,"canvas caret callback target offset");
 _Static_assert(sizeof(struct du_ta_font)==24,"text font adapter size");
 _Static_assert(_Alignof(struct du_ta_font)==4,"text font adapter alignment");
 _Static_assert(__builtin_offsetof(struct du_ta_font,ctx)==0,"text font ctx");

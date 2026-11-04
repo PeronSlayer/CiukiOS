@@ -476,6 +476,9 @@ struct du_ui {
              struct du_rect box; char text[96]; } tip;
     struct { struct du_widget *w; uint64_t start; int dir, step; } repeat;
     struct { const struct du_widget *w; int kind; size_t cursor, anchor; char text[DU_TEXT_MAX]; } undo;
+    /* Optional logical caret for the focused DU_CANVAS. The toolkit applies
+     * focus/overlay/visibility checks and clips the result to that widget. */
+    struct du_rect (*text_caret)(struct du_ui *, const struct du_widget *, void *);
 };
 static inline void du_wake(struct du_ui *u)
 { if (u && u->wake) u->wake(u->wake_ctx); }
