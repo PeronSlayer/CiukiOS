@@ -3,6 +3,38 @@
 Directive: `fx-beta-uninstall`. This extends the Windows 98 registration model
 with explicit file ownership for programs lacking an uninstaller.
 
+## Review follow-up decisions
+
+Microsoft's [CreateFile sharing rules](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilea)
+and [DeleteFile permissions](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-deletefilea)
+distinguish delete access from write access. Preflight must use the same
+subject, REMOVE policy, lease and delete-sharing checks as native unlink,
+without changing the namespace. Recheck at unlink; preflight cannot reserve
+all files against concurrent opens or permission changes.
+
+When an uninstaller or a previous cleanup removed parent directories, flush
+the nearest surviving ancestor. Only ENOENT permits walking upwards; other
+errors remain failures. The removal intent survives all incomplete work.
+Ownership finalization loads and scans manifests on the worker, hands only
+exact icon identities to the UI, waits asynchronously for settings durability,
+then prunes directories and retires registry metadata and the intent on a worker.
+Explicit current-profile installation roots are allowed; other profiles and
+Windows system roots remain excluded.
+
+TITLE_LIST version 1 retains complete bounded enumeration and NAME/KiB rows.
+Version 2 explicitly opts into cursors, actual roots and the continuation flag;
+unsupported versions return EOPNOTSUPP. The command record layout is unchanged.
+
+Microsoft's [IF documentation](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/if)
+defines ERRORLEVEL in terms of program exit status. FreeCOM's upstream
+[command table](https://github.com/FDOS/freecom/blob/master/shell/cmdtable.c)
+marks ECHO CMD_NO_ERRORLEVEL, while REN returns its own status. Ownership
+batches test temporary/publication existence and REN's status; they must not
+inherit an installer's exit status from ECHO. ECHO's status cannot prove a
+complete redirected write. The pinned `freecom-0.85a-sources.zip` command
+table confirms those flags. A stale temporary record is deleted and its
+absence verified before writing a new one.
+
 ## Sources and decision
 
 - [Microsoft uninstall registration fields](https://learn.microsoft.com/en-us/windows/win32/msi/uninstall-registry-key):
@@ -75,8 +107,9 @@ record is flushed, renamed to `.own`, then its directory is flushed. Incomplete
 `.tmp` records are ignored and can be retried. Removal validates every file
 before deleting anything, flushes a `.own` -> `.rem` intent, deletes exact files
 and flushes each parent. A restart keeps the `.rem` entry visible and resumes
-missing files. The UI persists exact shortcut icon cleanup, retires an eligible
-metadata-only registry key and flushes it, then removes the intent last. A
+missing files. The UI queues exact shortcut icon cleanup for durable settings
+persistence; after completion a worker retires an eligible metadata-only
+registry key and flushes it, then removes the intent last. A
 second manifest referencing a file retains it. This is recoverable deletion,
 not an atomic transaction spanning multiple native files/volumes.
 
@@ -129,7 +162,9 @@ a program are considered, with the existing bounded walker and one journal
 commit. Base paths and trees covered by explicit records are excluded. Other
 arbitrary executable-bearing directories are never inferred disposable.
 
-TITLE_LIST retains its 136-byte ABI and existing operation number. Input name
+TITLE_LIST retains its 136-byte ABI and existing operation number. Version 1
+returns the complete bounded list with the original `NAME<TAB>KiB<LF>` rows,
+no cursor and no continuation flag. Version 2 opts into paging: input name
 is an exclusive identity cursor; output focused indicates another page. Text
 rows are `IDENTITY<TAB>KiB<TAB>actual-root<LF>`. A record has identity `OWN:<id>`;
 a fallback directory retains its original 8.3 name. The colon cannot occur in a
@@ -209,3 +244,15 @@ For native/Win32 ownership and pagination, use the interactive canonical image
 
 Record the canonical image SHA-256, serial records and disk checks. Hardware
 checks repeat persistence, durability and UI navigation on that same image.
+
+For the review follow-up, also repeat the native/Win32 probe with its root
+inside the current profile's `AppData`. Try registration and removal against
+another profile and a Windows system root; both must refuse. Use an uninstaller
+that removes its whole installation directory and key; exact cleanup must
+retire the entry without an ENOENT retry loop. Hold the second of two owned
+files through Win32 with `FILE_SHARE_READ | FILE_SHARE_WRITE`, excluding
+`FILE_SHARE_DELETE`; Remove must leave both files and the registration intact.
+Release the handle and retry. During a large ownership removal, keep moving
+and repainting Control Panel through its final settings/registry phase. These
+paths have host regressions in `test_beta_uninstall.py`,
+`test_file_enforcement.py` and `test_control_jobs.py`.

@@ -850,6 +850,16 @@ int dosvm_game_data(unsigned game,unsigned op,struct ciuki_dosvm_command *c,cons
     c->changed=1024; c->reason=DOS_SAVE_QUOTA; return 0;
 }
 #include "../../src/kernel/vm/dosvm_client.c"
+static unsigned title_lists,title_pages;
+int dosvm_titles_list(const struct dos_identity *owner,uint32_t text,uint32_t cap,uint32_t *bytes,uint32_t *count,uint32_t *journal)
+{
+    CHECK(owner && cap>=16);(void)text;title_lists++;*bytes=63;*count=9;*journal=1;return 0;
+}
+int dosvm_titles_page(const struct dos_identity *owner,uint32_t text,uint32_t cap,uint32_t *bytes,uint32_t *count,uint32_t *journal,const char *after,uint32_t *more)
+{
+    CHECK(owner && cap>=16);(void)text;title_pages++;
+    CHECK(!*after || !strcmp(after,"EIGHT"));*count=*after ? 1 : 8;*more=*after ? 0 : 1;*bytes=100;*journal=1;return 0;
+}
 #include "../../src/kernel/vm/vga_hardware.c"
 #include "../../src/kernel/vm/dosvm_fullscreen.c"
 #include "../../src/kernel/vm/dosvm_dma.c"

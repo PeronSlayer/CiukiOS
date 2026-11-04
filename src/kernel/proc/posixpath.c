@@ -1379,6 +1379,11 @@ int px_file_info_check(const struct ciuki_file_info *in)
     if (in->version != CIUKI_FILE_INFO_VERSION) return -EINVAL;
     if (in->size != sizeof(*in) || in->reserved) return -EINVAL;
     if (in->operation == CIUKI_FILE_INFO_GET) return 0;
+    if (in->operation == CIUKI_FILE_INFO_CHECK_REMOVE) {
+        struct ciuki_file_info valid = {.version=CIUKI_FILE_INFO_VERSION,
+            .size=sizeof(valid), .operation=CIUKI_FILE_INFO_CHECK_REMOVE};
+        return memcmp(in,&valid,sizeof(valid)) ? -EINVAL : 0;
+    }
     if (in->operation != CIUKI_FILE_INFO_SET) return -EINVAL;
     if (!in->mask || (in->mask & ~CIUKI_FILE_INFO_SETTABLE)) return -EINVAL;
     if ((in->mask & CIUKI_FILE_INFO_ATTRIBUTES) && (in->attributes & ~(CIUKI_ATTR_SETTABLE | CIUKI_ATTR_DIRECTORY))) return -EINVAL;
@@ -1727,24 +1732,45 @@ int px_remove_as_locked(struct px_namespace *s, struct px_node *cwd, const char 
     vfs_turn_drop_locked(s->vfs, turn);
     return err;
 }
+static int remove_check(struct px_namespace *s, struct px_node *cwd, const char *path, bool dir,
+                        const struct security_subject *subject, struct px_path *r)
+{
+    int err = px_resolve_as_locked(s, cwd, path, false, subject, r);
+    if (err) return err;
+    if (r->node->ro || px_write_denied(r->node)) return -EROFS;
+    if (dir && r->dot) return -EINVAL;
+    if (!dir && directory(r->node)) return -EISDIR;
+    if (dir && !directory(r->node)) return -ENOTDIR;
+    if (!r->node->volume || r->node->mountpoint) return -EBUSY;
+    if (r->node->volume->readonly) return -EROFS;
+    if (r->node->entry.attr & FAT_ATTR_RO) return -EACCES;
+    if (px_share_locked(r->node,4,0)) return -EACCES;
+    if (dir && (r->node->refs || legacy_open(r->node))) return -EBUSY;
+    if (dir) {
+        err = vfs_directory_pinned(s->vfs, r->node->volume, r->node->entry.first);
+        if (err) return err < 0 ? px_error(err) : -EBUSY;
+    }
+    err = px_policy_check_locked(r->node, subject, POLICY_REMOVE);
+    if (!err) err = lease_check(r->node, 0, subject);
+    struct policy_label l;
+    if (!err && subject != PX_KERNEL && creator_root_entry(r->node,&l) &&
+        (r->node->refs || legacy_open(r->node) || r->node->delete_pending)) err=-EBUSY;
+    return err;
+}
+int px_remove_check_as_locked(struct px_namespace *s, struct px_node *cwd, const char *path, bool dir,
+                              const struct security_subject *subject)
+{
+    if (!subject) return -EACCES;
+    struct px_path r;
+    return remove_check(s,cwd,path,dir,subject,&r);
+}
 static int remove_inner(struct px_namespace *s, struct px_node *cwd, const char *path, bool dir,
                         const struct security_subject *subject)
 {
     vfs_tag_locked(s->vfs,"unlink");
     vfs_site_locked(s->vfs,"native");
-    struct px_path r; int err = px_resolve_as_locked(s, cwd, path, false, subject, &r);
+    struct px_path r; int err=remove_check(s,cwd,path,dir,subject,&r);
     if (err) return err;
-    if (r.node->ro || px_write_denied(r.node)) return -EROFS;
-    if (dir && r.dot) return -EINVAL;
-    if (!dir && directory(r.node)) return -EISDIR;
-    if (dir && !directory(r.node)) return -ENOTDIR;
-    if (!r.node->volume || r.node->mountpoint) return -EBUSY;
-    if (px_share_locked(r.node,4,0)) return -EACCES;
-    if (dir && (r.node->refs || legacy_open(r.node))) return -EBUSY;
-    if (dir) {
-        err = vfs_directory_pinned(s->vfs, r.node->volume, r.node->entry.first);
-        if (err) return err < 0 ? px_error(err) : -EBUSY;
-    }
     return remove_as(r.node, subject);
 }
 static int empty_directory(struct px_node *n)

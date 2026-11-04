@@ -217,6 +217,9 @@ int px_mkdir_as_locked(struct px_namespace *, struct px_node *, const char *, ui
                        const struct security_subject *);
 int px_remove_as_locked(struct px_namespace *, struct px_node *, const char *, bool directory,
                         const struct security_subject *);
+/* Read-only unlink/rmdir preflight; no namespace reservation or mutation. */
+int px_remove_check_as_locked(struct px_namespace *, struct px_node *, const char *, bool directory,
+                              const struct security_subject *);
 int px_rename_as_locked(struct px_namespace *, struct px_node *, const char *, const char *,
                         const struct security_subject *);
 int px_file_info_set_as_locked(struct px_namespace *, struct px_node *cwd, const char *,

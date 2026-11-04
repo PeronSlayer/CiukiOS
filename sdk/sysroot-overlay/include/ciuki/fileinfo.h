@@ -2,6 +2,8 @@
 #ifndef CIUKI_SDK_FILEINFO_H
 #define CIUKI_SDK_FILEINFO_H
 #include <ciuki/abi.h>
+/* Read-only preflight of native unlink, 0 or -1/errno; does not reserve it. */
+int ciuki_file_check_remove(const char *path);
 /* G6: FAT attributes, created/accessed/modified times, size on disk and the
  * MS-DOS (8.3) name of a path; call 98, record in ciuki/abi.h. Both return
  * 0, or -1 with errno (EROFS on read-only media, EOPNOTSUPP for devices).

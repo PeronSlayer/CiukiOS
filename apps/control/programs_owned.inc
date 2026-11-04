@@ -9,6 +9,7 @@ struct own_header {
 };
 struct own_file { char path[260]; uint32_t shared,size,hash; };
 struct own_record { struct own_header h; struct own_file files[CP_PROGRAM_FILES_MAX]; };
+struct cp_program_cleanup { struct own_record record; };
 static int own_id(const char *id)
 {
     if(!id || !*id || strlen(id)>=64)return 0;
@@ -32,8 +33,15 @@ static int own_path(struct cp_program_store *s,const char *id,const char *ext,ch
 }
 static int own_sync(const char *file)
 {
-    char parent[1024];snprintf(parent,sizeof(parent),"%s",file);char *slash=strrchr(parent,'/');if(!slash)return -EINVAL;*slash=0;
-    int fd=open(parent,O_RDONLY);if(fd<0)return -errno;
+    char parent[1024];if(strlen(file)>=sizeof(parent))return -ENAMETOOLONG;
+    strcpy(parent,file);char *slash=strrchr(parent,'/');if(!slash)return -EINVAL;
+    if(slash==parent)slash[1]=0;else *slash=0;
+    int fd;
+    while((fd=open(parent,O_RDONLY))<0){
+        if(errno!=ENOENT)return -errno;
+        slash=strrchr(parent,'/');if(!slash || !strcmp(parent,"/"))return -ENOENT;
+        if(slash==parent)slash[1]=0;else *slash=0;
+    }
     int e=fsync(fd) ? -errno : 0;if(close(fd) && !e)e=-errno;return e;
 }
 /* Check every component on the host too: lstat of the final component alone
@@ -62,6 +70,15 @@ static int own_allowed(struct cp_program_store *s,const char *relative)
     }
     return !system_path(p) && !cp_program_contains("/Windows/Profiles",p);
 }
+static int own_root_allowed(struct cp_program_store *s,const char *location)
+{
+    char p[260],profile[260];if(!normal(location,p))return 0;
+    if(cp_program_contains("/Windows/Profiles",p))
+        return s->profile && normal(s->profile,profile) &&
+            cp_program_contains("/Windows/Profiles",profile) && strcasecmp(profile,"/Windows/Profiles") &&
+            cp_program_contains(profile,p) && strcasecmp(profile,p);
+    return !system_path(p);
+}
 static int own_fingerprint(struct cp_program_store *s,struct own_file *r,int probe)
 {
     char canonical[260];
@@ -71,6 +88,7 @@ static int own_fingerprint(struct cp_program_store *s,struct own_file *r,int pro
     struct stat st;if(program_stat(full,&st))return -errno;
     if(st.st_size<0 || (uint64_t)st.st_size>UINT32_MAX)return -EFBIG;
     if(probe && !(st.st_mode&0222))return -EACCES;
+    if(probe){e=s->check_remove ? s->check_remove(s->ctx,r->path) : program_delete_check(full);if(e)return e;}
     int fd=open(full,probe ? O_RDWR : O_RDONLY);if(fd<0)return errno==ETXTBSY ? -EBUSY : -errno;
     uint32_t hash=2166136261u;unsigned char bytes[512];ssize_t n;
     while((n=read(fd,bytes,sizeof(bytes)))>0)for(ssize_t i=0;i<n;i++)hash=(hash^bytes[i])*16777619u;
@@ -153,7 +171,7 @@ int cp_program_register(struct cp_program_store *s,const char *id,const struct d
         entry->kind>DESK_PROGRAM_NATIVE || entry->kind==DESK_PROGRAM_GAME || !entry->name[0] ||
         !memchr(entry->name,0,sizeof(entry->name)) || !memchr(entry->key,0,sizeof(entry->key)) || !memchr(entry->location,0,sizeof(entry->location)))return -EINVAL;
     if(!own_registry_key(entry->key,entry->kind))return -EINVAL;
-    if(entry->system_component || entry->no_remove || system_path(entry->location))return -EPERM;
+    if(entry->system_component || entry->no_remove || !own_root_allowed(s,entry->location))return -EPERM;
     struct own_record *r=calloc(1,sizeof(*r));if(!r)return -ENOMEM;
     memcpy(r->h.magic,OWN_MAGIC,8);strcpy(r->h.name,entry->name);strcpy(r->h.key,entry->key);
     int e=normal(entry->location,r->h.location) ? 0 : -EINVAL;
@@ -243,11 +261,12 @@ static int own_prune_group(struct cp_program_store *s,const char *shortcut)
     }
     return 0;
 }
-static int own_finish(struct cp_program_store *s,const struct desk_uninstall_entry *entry)
+int cp_program_remove_load(struct cp_program_store *s,const struct desk_uninstall_entry *entry,struct cp_program_cleanup **out)
 {
     /* Exact shortcut identities survive in the intent record until the UI
      * has persisted their icon cleanup and the registry deletion is durable. */
-    struct own_record *r=malloc(sizeof(*r));if(!r)return -ENOMEM;
+    *out=NULL;struct cp_program_cleanup *cleanup=malloc(sizeof(*cleanup));if(!cleanup)return -ENOMEM;
+    struct own_record *r=&cleanup->record;
     int removing=0,e=own_read(s,entry->ownership,r,&removing);
     if(!e && !removing)e=-EINVAL;
     for(unsigned i=0;!e && i<r->h.count;i++){
@@ -255,22 +274,39 @@ static int own_finish(struct cp_program_store *s,const struct desk_uninstall_ent
         int shared=own_shared(s,entry->ownership,r->files[i].path);
         if(shared<0)e=shared;else if(shared)r->files[i].shared=1;
     }
-    for(unsigned i=0;!e && s->forget_icon && i<r->h.count;i++){
+    if(e)free(cleanup);else *out=cleanup;
+    return e;
+}
+void cp_program_remove_icons(struct cp_program_store *s,const struct cp_program_cleanup *cleanup)
+{
+    const struct own_record *r=&cleanup->record;
+    for(unsigned i=0;s->forget_icon && i<r->h.count;i++){
         if(r->files[i].shared)continue;
         const char *ext=strrchr(r->files[i].path,'.');
         if(ext && (!strcasecmp(ext,".lnk") || !strcasecmp(ext,".ciuki")))s->forget_icon(s->ctx,r->files[i].path);
     }
-    if(!e && s->persist)e=s->persist(s->ctx);
+}
+int cp_program_remove_commit(struct cp_program_store *s,const struct desk_uninstall_entry *entry,struct cp_program_cleanup *cleanup,int e)
+{
+    const struct own_record *r=&cleanup->record;
     for(unsigned i=0;!e && i<r->h.count;i++){
         if(r->files[i].shared)continue;
         const char *ext=strrchr(r->files[i].path,'.');
         if(ext && (!strcasecmp(ext,".lnk") || !strcasecmp(ext,".ciuki")))e=own_prune_group(s,r->files[i].path);
     }
     if(!e && r->h.key[0])e=s->registry_forget ? s->registry_forget(s->ctx,r->h.key) : -ENOSYS;
-    free(r);
+    free(cleanup);
     char full[1024];if(!e)e=own_path(s,entry->ownership,"rem",full);
     if(!e && unlink(full) && errno!=ENOENT)e=-errno;
     return e ? e : own_sync(full);
+}
+static int own_finish(struct cp_program_store *s,const struct desk_uninstall_entry *entry)
+{
+    struct cp_program_cleanup *cleanup=NULL;int e=cp_program_remove_load(s,entry,&cleanup);
+    if(e)return e;
+    cp_program_remove_icons(s,cleanup);
+    if(s->persist)e=s->persist(s->ctx);
+    return cp_program_remove_commit(s,entry,cleanup,e);
 }
 static int own_scan(struct cp_program_store *s,struct desk_uninstall_entry *out,unsigned cap,int *n)
 {

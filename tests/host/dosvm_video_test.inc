@@ -675,6 +675,20 @@ static void test_client_boundary(void)
 {
     window_fixtures();
     struct ciuki_dosvm_command c, w;
+    /* A version-1 caller gets all nine titles without a continuation flag.
+     * Paging/cursor/extended rows require explicit version-2 negotiation. */
+    c=command_for(0,0);c.text.buffer=256;c.text.capacity=4096;
+    unsigned lists=title_lists,pages=title_pages;
+    CHECK(!dosvm_call(CIUKI_DOSVM_TITLE_LIST,&c,sizeof(c)) && c.reason==9 && !c.focused);
+    CHECK(title_lists==lists+1 && title_pages==pages);
+    c=command_for(0,0);c.text.buffer=256;c.text.capacity=4096;strcpy(c.name,"EIGHT");
+    CHECK(dosvm_call(CIUKI_DOSVM_TITLE_LIST,&c,sizeof(c))==-EINVAL);
+    c.name[0]=0;c.version=CIUKI_DOSVM_TITLE_PAGE_VERSION;
+    CHECK(!dosvm_call(CIUKI_DOSVM_TITLE_LIST,&c,sizeof(c)) && c.reason==8 && c.focused==1);
+    c=command_for(0,0);c.version=CIUKI_DOSVM_TITLE_PAGE_VERSION;c.text.buffer=256;c.text.capacity=4096;strcpy(c.name,"EIGHT");
+    CHECK(!dosvm_call(CIUKI_DOSVM_TITLE_LIST,&c,sizeof(c)) && c.reason==1 && !c.focused);
+    c=command_for(0,0);c.version=3;c.text.buffer=256;c.text.capacity=4096;
+    CHECK(dosvm_call(CIUKI_DOSVM_TITLE_LIST,&c,sizeof(c))==-EOPNOTSUPP);
     /* F3-64 game-data management uses strict records. sec-k05: title data
      * is own-session for every user class (no applet grant); a caller
      * without an interactive session (SYSTEM, revoked) is refused first. */

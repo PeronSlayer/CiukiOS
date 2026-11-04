@@ -13,13 +13,25 @@
 static struct cp_program_store store;
 static char fixture[1024];static unsigned count=83;
 static int persist_error,cut_at,steps,registered=1,manager_blocked;
+static const char *sync_directory;static unsigned ancestor_flushes;
+static const char *registry_location="C:\\Custom\\Shared";
+static unsigned delete_probes;
+static int delete_check(void *ctx,const char *p)
+{ (void)ctx;delete_probes++;return strstr(p,"B.EXE") ? -EACCES : 0; }
 int __real_unlink(const char *);
 int __real_rename(const char *,const char *);
 int __real_fsync(int);
+int __real_rmdir(const char *);
+static int cut_prune;
+int __wrap_rmdir(const char *p){int r=__real_rmdir(p);if(!r && cut_prune)_exit(77);return r;}
 static void cut(void){if(cut_at && ++steps==cut_at)_exit(77);}
 int __wrap_unlink(const char *p){int r=__real_unlink(p);if(!r)cut();return r;}
 int __wrap_rename(const char *a,const char *b){int r=__real_rename(a,b);if(!r)cut();return r;}
-int __wrap_fsync(int fd){int r=__real_fsync(fd);if(!r)cut();return r;}
+int __wrap_fsync(int fd){
+    if(sync_directory){char p[1024];snprintf(p,sizeof(p),"%s%s",fixture,sync_directory);struct stat a,b;
+        assert(!fstat(fd,&a) && !stat(p,&b));if(a.st_dev==b.st_dev && a.st_ino==b.st_ino)ancestor_flushes++;}
+    int r=__real_fsync(fd);if(!r)cut();return r;
+}
 static int persist(void *p){(void)p;return persist_error;}
 static void full(const char *p,char out[1024]){assert(snprintf(out,1024,"%s%s",fixture,p)<1024);}
 static void write_file(const char *p,const char *text)
@@ -32,11 +44,12 @@ static int registry_page(void *ctx,struct desk_uninstall_entry *out,unsigned cap
 {
     (void)ctx;unsigned n=0,more=0;
     for(unsigned i=count;i>0;i--){struct desk_uninstall_entry r={.kind=DESK_PROGRAM_WIN32};
+        if(i==1 && !registered)continue;
         snprintf(r.key,sizeof(r.key),"%sfixture-%03u",i&1 ? "HKCU/" : "",i);
         snprintf(r.name,sizeof(r.name),"Fixture %03u",i);r.system_component=(i%3)==0;
         if(i!=1)strcpy(r.command,"C:\\remove.exe");
         if(i==count)strcpy(r.location,"C:\\Programs\\Uninstaller");
-        if(i==1)strcpy(r.location,"C:\\Custom\\Shared");
+        if(i==1)strcpy(r.location,registry_location);
         desk_program_offer(out,cap,&n,&more,after,&r);
     }
     if(n)out[0].inventory_more=more;return (int)n;
@@ -79,6 +92,44 @@ int main(int argc,char **argv)
         if(!page[0].inventory_more)break;
     }while(1);
     assert(total==count+3+45 && explicit_dos==1); /* registry-owned directory never leaks onto a later native page */
+    /* A successful uninstaller has already removed the whole custom root. */
+    char directory[1024];full("/Custom/Gone",directory);assert(!mkdir(directory,0700));
+    write_file("/Custom/Gone/APP.EXE","removed by uninstaller");
+    const struct cp_program_file gone[]={{"/Custom/Gone/APP.EXE",0}};
+    register_one("gone","Gone root",DESK_PROGRAM_WIN32,"HKCU/fixture-001","/Custom/Gone",gone,1);
+    registered=0;struct desk_uninstall_entry gone_entry=find("gone");
+    char gone_file[1024];full(gone[0].path,gone_file);assert(!unlink(gone_file) && !rmdir(directory));
+    sync_directory="/Custom";assert(!cp_program_remove(&store,&gone_entry) && ancestor_flushes);sync_directory=NULL;registered=1;
+    /* Current-user AppData is an installation root, other profiles/system
+     * paths are rejected even when a manifest owns an otherwise valid file. */
+    const char *profile_app="/Windows/Profiles/u000003e8/AppData/MyApp/APP.EXE";
+    write_file(profile_app,"profile application");
+    const struct cp_program_file appdata[]={{profile_app,0}};
+    register_one("appdata","Profile app",DESK_PROGRAM_NATIVE,"","/Windows/Profiles/u000003e8/AppData/MyApp",appdata,1);
+    gone_entry=find("appdata");assert(!gone_entry.no_remove && !cp_program_remove(&store,&gone_entry));
+    write_file(profile_app,"profile Win32 app");
+    struct desk_uninstall_entry profile_win={.kind=DESK_PROGRAM_WIN32,.name="Profile Win32",.key="HKCU/fixture-001",
+        .location="/Windows/Profiles/u000003e8/AppData/MyApp",.ownership="profilewin"};
+    assert(!cp_program_register(&store,"profilewin",&profile_win,appdata,1));
+    registry_location=profile_win.location;profile_win=find("profilewin");
+    assert(!profile_win.no_remove && !cp_program_remove(&store,&profile_win));registered=1;registry_location="C:\\Custom\\Shared";
+    struct desk_uninstall_entry denied={.kind=DESK_PROGRAM_NATIVE,.name="Forbidden",.location="/Windows/Profiles/u000003e9/AppData"};
+    assert(cp_program_register(&store,"otherprofile",&denied,appdata,1)==-EPERM);
+    strcpy(denied.ownership,"appdata");assert(cp_program_remove_begin(&store,&denied)==-EPERM);
+    strcpy(denied.location,"/Windows/System");assert(cp_program_register(&store,"windows",&denied,appdata,1)==-EPERM);
+    assert(cp_program_remove_begin(&store,&denied)==-EPERM);
+    write_file("/Windows/Profiles/u000003e9/APP.EXE","another user");
+    const struct cp_program_file private_file[]={{"/Windows/Profiles/u000003e9/APP.EXE",0}};
+    strcpy(denied.location,"/Custom");assert(cp_program_register(&store,"privatefile",&denied,private_file,1)==-EPERM);
+    /* Restart after pruning a Start-menu group: all of its ancestors may
+     * already be gone, but the .rem intent still supplies exact identities. */
+    const char *link="/Windows/Profiles/u000003e8/Start Menu/Programs/Pruned/Sub/App.lnk";
+    write_file(link,"shortcut");const struct cp_program_file shortcut[]={{link,0}};
+    register_one("pruned","Pruned group",DESK_PROGRAM_NATIVE,"","/Custom",shortcut,1);
+    gone_entry=find("pruned");pid_t pruning=fork();assert(pruning>=0);
+    if(!pruning){cut_prune=1;_exit(cp_program_remove(&store,&gone_entry) ? 78 : 0);}
+    int pruned_status;assert(waitpid(pruning,&pruned_status,0)==pruning && WEXITSTATUS(pruned_status)==77);
+    gone_entry=find("pruned");assert(!cp_program_remove(&store,&gone_entry));
     write_file("/ROOT.EXE","root program");write_file("/Custom/Shared/A.EXE","a");write_file("/Custom/Shared/B.EXE","b");
     write_file("/Custom/Shared/runtime.dll","runtime");write_file("/Custom/Shared/notes.txt","personal");
     write_file("/Windows/Profiles/u000003e8/Documents/Desktop/A.lnk","exact owned shortcut");
@@ -89,6 +140,16 @@ int main(int argc,char **argv)
     const struct cp_program_file second[]={{"/Custom/Shared/B.EXE",0},{"/Custom/Shared/runtime.dll",1}};
     register_one("first","Custom A",DESK_PROGRAM_NATIVE,"","/Custom/Shared",first,3);
     register_one("second","DisplayName only",DESK_PROGRAM_WIN32,"HKCU/fixture-001","/Custom/Shared",second,2);
+    /* Independent root, so other manifests do not retain these test files. */
+    write_file("/Custom/Check/A.EXE","a");write_file("/Custom/Check/B.EXE","b");
+    const struct cp_program_file check_pair[]={{"/Custom/Check/A.EXE",0},{"/Custom/Check/B.EXE",0}};
+    register_one("preflight","Delete sharing",DESK_PROGRAM_NATIVE,"","/Custom/Check",check_pair,2);
+    r=find("preflight");store.check_remove=delete_check;
+    assert(cp_program_remove_begin(&store,&r)==-EACCES && delete_probes==2);
+    assert(exists(check_pair[0].path) && exists(check_pair[1].path));
+    assert(exists("/Windows/Profiles/u000003e8/AppData/Installations/preflight.own") &&
+           !exists("/Windows/Profiles/u000003e8/AppData/Installations/preflight.rem"));
+    store.check_remove=NULL;assert(!cp_program_remove(&store,&r));
     r=find("second");assert(!r.command[0] && !r.no_remove && !strcmp(r.location,"/Custom/Shared"));
     struct cp_program_store other=store;other.profile="/Windows/Profiles/u000003e9";
     struct desk_uninstall_entry hidden[7];int n=cp_program_page(&other,hidden,7,NULL);assert(n>0);

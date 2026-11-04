@@ -117,16 +117,34 @@ int cp_program_restore_shortcut(struct cp_program_store *store,const char *path)
 { (void)store; (void)path; assert(!"list-only worker must not install shortcuts"); return -ENOSYS; }
 /* fx-accuninst: the inventory record and names (programs.c is not linked). */
 static unsigned program_reports;
+static pthread_t removal_ui;
+static pthread_mutex_t removal_lock=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t removal_changed=PTHREAD_COND_INITIALIZER;
+static unsigned removal_stage,removal_release,removal_icons,removal_records;
+static int removal_testing;
+static void removal_gate(unsigned stage)
+{
+    assert(!pthread_equal(pthread_self(),removal_ui));
+    pthread_mutex_lock(&removal_lock);removal_stage=stage;pthread_cond_broadcast(&removal_changed);
+    while(removal_release<stage)pthread_cond_wait(&removal_changed,&removal_lock);
+    pthread_mutex_unlock(&removal_lock);
+}
 void cp_program_report(struct cp_program_store *store,const struct desk_uninstall_entry *e,int count,uint32_t *digest)
 { (void)store; (void)e; (void)count; (void)digest; program_reports++; }
 const char *cp_program_package(unsigned game) { (void)game; return "fixture"; }
 const char *cp_program_kind(unsigned kind) { (void)kind; return "native"; }
 int cp_program_remove_begin(struct cp_program_store *store,const struct desk_uninstall_entry *r)
-{ (void)store; (void)r; assert(!"list-only worker must not remove programs"); return -ENOSYS; }
+{ (void)store; (void)r; assert(removal_testing && !pthread_equal(pthread_self(),removal_ui));return 0; }
 int cp_program_remove_finish(struct cp_program_store *store,const struct desk_uninstall_entry *r,int result)
 { (void)store; (void)r; (void)result; assert(!"list-only worker must not remove programs"); return -ENOSYS; }
+int cp_program_remove_load(struct cp_program_store *s,const struct desk_uninstall_entry *r,struct cp_program_cleanup **out)
+{ (void)s;(void)r;assert(removal_testing);removal_gate(1);*out=malloc(1);assert(*out);return 0; }
+void cp_program_remove_icons(struct cp_program_store *s,const struct cp_program_cleanup *c)
+{ (void)s;assert(c && removal_testing && pthread_equal(pthread_self(),removal_ui));removal_icons++; }
+int cp_program_remove_commit(struct cp_program_store *s,const struct desk_uninstall_entry *r,struct cp_program_cleanup *c,int e)
+{ (void)s;(void)r;assert(c && !e && removal_testing);removal_gate(3);free(c);return 0; }
 void cp_program_record(struct cp_program_store *store,const struct desk_uninstall_entry *r,int result)
-{ (void)store; (void)r; (void)result; }
+{ (void)store; (void)r;if(removal_testing){assert(!result && pthread_equal(pthread_self(),removal_ui));removal_records++;} }
 static int load_config(void *ctx,char *text,size_t cap,size_t *length)
 {
     (void)ctx; const char *cfg="wallpaper=none\nclock_seconds=1\n";
@@ -268,6 +286,45 @@ static void jobs(const char *fonts)
     struct pollfd fd={.fd=m.completion[0],.events=POLLIN};
     assert(poll(&fd,1,100)==1 && fd.revents&POLLHUP); finish_panel(&m);
     puts("PASS failed completion publication wakes peer HUP");
+}
+static int removal_write(struct cfg_writer *w,const char *text,size_t length)
+{ (void)w;assert(text && length);removal_gate(2);return 0; }
+static void removal_wait_stage(unsigned stage)
+{
+    pthread_mutex_lock(&removal_lock);
+    while(removal_stage<stage)pthread_cond_wait(&removal_changed,&removal_lock);
+    pthread_mutex_unlock(&removal_lock);
+}
+static void removal_allow(unsigned stage)
+{
+    pthread_mutex_lock(&removal_lock);removal_release=stage;pthread_cond_broadcast(&removal_changed);
+    pthread_mutex_unlock(&removal_lock);
+}
+static void removal_workers(void)
+{
+    static struct cp_main m;init_panel(&m,CP_HOME);m.ui.frame_count=1;
+    m.writer.write=removal_write;m.writer.notify=notify_completion;m.writer.notify_ctx=&m;
+    assert(!cfg_writer_start(&m.writer,"unused","unused"));m.writer_started=1;
+    removal_ui=pthread_self();removal_testing=1;
+    struct desk_uninstall_entry entry={.kind=DESK_PROGRAM_NATIVE,.name="Owned fixture",.ownership="owned"};
+    assert(program_remove(&m,&entry)==-EINPROGRESS);
+    removal_wait_stage(1);idle(&m);du_render(&m.ui);
+    assert(m.remove_phase==1 && !removal_icons && !cp_job_ready(&m.remove_job));
+    removal_allow(1);await_completion(&m);idle(&m);
+    removal_wait_stage(2);
+    /* A previous save's completion is not proof that this still-busy
+     * writer committed the removal snapshot. */
+    pthread_mutex_lock(&m.writer.lock);m.writer.completed=1;pthread_mutex_unlock(&m.writer.lock);
+    idle(&m);du_render(&m.ui);
+    assert(m.remove_phase==2 && removal_icons==1 && !removal_records);
+    /* Delayed settings barrier keeps no UI wait or registry call on this thread. */
+    removal_allow(2);await_completion(&m);idle(&m);
+    removal_wait_stage(3);idle(&m);du_render(&m.ui);
+    assert(m.remove_phase==3 && !removal_records && !cp_job_ready(&m.remove_job));
+    removal_allow(3);await_completion(&m);idle(&m);
+    assert(!m.remove_phase && !m.remove_cleanup && removal_records==1);
+    removal_testing=0;cfg_writer_stop(&m.writer);m.writer_started=0;finish_panel(&m);
+    puts("PASS ownership finalization: blocked manifest load, settings barrier and registry/intent commit stay off UI; UI renders each phase; exact icons and completion once");
 }
 /* fx-uaccounts: pages without a one-second heartbeat adopt their worker's
  * result on the loop turn after its completion token. User Accounts kept
@@ -461,6 +518,6 @@ int main(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IONBF,0);
     setvbuf(stdout,NULL,_IONBF,0);
-    assert(argc==2); input_properties();pointer_browse_jobs();idle_pages(); jobs(argv[1]); worker_pages(); component_worker(); independent_jobs(); guarded_adoption();
+    assert(argc==2); input_properties();pointer_browse_jobs();idle_pages(); jobs(argv[1]);removal_workers(); worker_pages(); component_worker(); independent_jobs(); guarded_adoption();
     puts("PASS Control Panel event-driven jobs"); fflush(stdout); return 0;
 }

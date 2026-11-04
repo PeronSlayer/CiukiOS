@@ -146,7 +146,19 @@ static struct storage *storage_ready(void)
 { struct storage *s=storage_get(); return s && s->ready && !s->stopped ? s : 0; }
 /* The caller's text buffer receives "NAME\tKIB\n" lines (user memory,
  * pinned by the caller's command record only: copied once at the end). */
-int dosvm_titles_page(const struct dos_identity *owner,uint32_t user_text,uint32_t cap,uint32_t *bytes,uint32_t *count,uint32_t *journal,const char *after,uint32_t *more)
+static int titles_text(const struct dos_title *titles,unsigned n,char *text,uint32_t cap,
+                       uint32_t *bytes,uint32_t *count,bool paged)
+{
+    *bytes=*count=0;
+    for(unsigned i=0;i<n;i++){
+        int w=paged ? ksnprintf(text+*bytes,cap-*bytes,"%s\t%u\t%s\n",titles[i].name,titles[i].kib,titles[i].location) :
+            ksnprintf(text+*bytes,cap-*bytes,"%s\t%u\n",titles[i].name,titles[i].kib);
+        if(w<0 || (unsigned)w>=cap-*bytes)return -FS_ENOSPC;
+        *bytes+=(uint32_t)w;(*count)++;
+    }
+    return 0;
+}
+static int titles_enumerate(const struct dos_identity *owner,uint32_t user_text,uint32_t cap,uint32_t *bytes,uint32_t *count,uint32_t *journal,const char *after,uint32_t *more,bool paged)
 {
     if (!owner || cap<16 || cap>CIUKI_DOSVM_TITLE_TEXT_MAX || !bytes || !count || !journal) return -EINVAL;
     *bytes=*count=*journal=*more=0;
@@ -161,22 +173,20 @@ int dosvm_titles_page(const struct dos_identity *owner,uint32_t user_text,uint32
     }
     unsigned n=0;
     bool next=false;
-    if (!e) e=dos_titles_page(&m->disk,m->titles,DOS_TITLES_PAGE,&n,after,&next);
+    if (!e) e=paged ? dos_titles_page(&m->disk,m->titles,DOS_TITLES_PAGE,&n,after,&next) :
+        dos_titles_list(&m->disk,m->titles,DOS_TITLES_MAX,&n);
     *more=next ? 1u : 0u;
-    for (unsigned i=0;!e && i<n;i++) {
-        int w=ksnprintf(m->text+*bytes,cap-*bytes,"%s\t%u\t%s\n",m->titles[i].name,m->titles[i].kib,m->titles[i].location);
-        if (w<0 || (unsigned)w>=cap-*bytes) { e=-FS_ENOSPC; break; }
-        *bytes+=(uint32_t)w; (*count)++;
-    }
+    if(!e)e=titles_text(m->titles,n,m->text,cap,bytes,count,paged);
     manager_end(m);
     if (!e && *bytes) e=copy_to_user(user_text,m->text,*bytes);
     fs_contig_free(m,sizeof(*m));
     return e;
 }
+int dosvm_titles_page(const struct dos_identity *owner,uint32_t text,uint32_t cap,uint32_t *bytes,uint32_t *count,uint32_t *journal,const char *after,uint32_t *more)
+{ return titles_enumerate(owner,text,cap,bytes,count,journal,after,more,true); }
 int dosvm_titles_list(const struct dos_identity *owner,uint32_t text,uint32_t cap,uint32_t *bytes,uint32_t *count,uint32_t *journal)
 {
-    uint32_t more=0;int e=dosvm_titles_page(owner,text,cap,bytes,count,journal,0,&more);
-    return !e && more ? -FS_ENOSPC : e;
+    uint32_t more=0;return titles_enumerate(owner,text,cap,bytes,count,journal,0,&more,false);
 }
 int dosvm_titles_remove(const struct dos_identity *owner,const char *name,uint32_t *kib)
 {

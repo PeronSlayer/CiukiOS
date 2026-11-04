@@ -77,6 +77,8 @@ struct cp_main { unsigned icon_generation; /* fx-exeicons: du_file_icons_generat
     /* fx-accuninst G9: one removal at a time on its own worker. */
     struct cp_job registration_job;char registration_path[260];int registration_result;
     struct cp_job remove_job; struct desk_uninstall_entry remove_entry; int remove_result;
+    unsigned remove_phase; /* 1 deleting/loading, 2 settings, 3 durable commit */
+    struct cp_program_cleanup *remove_cleanup;
     pthread_mutex_t completion_lock;
     /* sec-user-04: User Accounts worker (accounts_client.c over the
      * ACCOUNTS link); the request copy holds secrets only while it runs. */
@@ -921,7 +923,7 @@ static void idle(void *arg)
      * program inventory does (the adoption rebuilds the page). */
     cp_jobs_poll(&m->app);
     int error;
-    if (settings_result(m,&error)) {
+    if (m->remove_phase!=2 && settings_result(m,&error)) {
         if (m->reload_pending) {unsigned request=(unsigned)m->reload_pending;m->reload_pending=0; if (!error) apply(m,request,0,0); }
         cp_settings_saved(&m->app,error);
     }
@@ -1071,7 +1073,7 @@ static int dos_titles(void *ctx,char *text,unsigned cap)
 static int dos_page(void *ctx,char *text,unsigned cap,const char *after,unsigned *more)
 {
     (void)ctx;if(!text || cap<16 || !more || (after && strlen(after)>=32))return -EINVAL;
-    struct ciuki_dosvm_command c={.version=CIUKI_DOSVM_VERSION,.size=sizeof(c)};
+    struct ciuki_dosvm_command c={.version=CIUKI_DOSVM_TITLE_PAGE_VERSION,.size=sizeof(c)};
     c.text.buffer=(uint32_t)(uintptr_t)text;c.text.capacity=cap-1u;
     if(after)strcpy(c.name,after);
     if(ciuki_dosvm(CIUKI_DOSVM_TITLE_LIST,&c))return -errno;
@@ -1141,7 +1143,7 @@ static void programs_poll(struct cp_main *m)
         free(m->program_next); m->program_next=NULL;
         if (m->app.page==CP_UNINSTALL) cp_open(&m->app,CP_UNINSTALL);
         m->programs_requested=0;
-    } else if (m->programs_requested && !m->program_scan.started && !m->registration_job.started && !m->setup_job.started && !m->remove_job.started && !m->ui.dirty) {
+    } else if (m->programs_requested && !m->program_scan.started && !m->registration_job.started && !m->setup_job.started && !m->remove_phase && !m->ui.dirty) {
         m->program_has_focus=!m->program_navigation && m->app.uninstall_selected<m->app.uninstall_count;
         if(m->program_has_focus)m->program_focus=m->app.uninstall[m->app.uninstall_selected];
         m->program_navigation=0;
@@ -1153,7 +1155,7 @@ static void programs_poll(struct cp_main *m)
 static int programs_page(void *ctx,int next)
 {
     struct cp_main *m=ctx;
-    if(m->program_scan.started || m->registration_job.started || m->remove_job.started)return -EBUSY;
+    if(m->program_scan.started || m->registration_job.started || m->remove_phase)return -EBUSY;
     if(next){if(m->program_count<=0 || !m->program_cache[0].inventory_more)return -ENOENT;
         m->program_after=m->program_cache[m->program_count-1];m->program_has_after=1;
     }else m->program_has_after=0;
@@ -1167,15 +1169,24 @@ static int win32_uninstall_list(void *ctx,struct desk_uninstall_entry *out,unsig
     unsigned n=(unsigned)m->program_count<cap ? (unsigned)m->program_count : cap;
     memcpy(out,m->program_cache,n*sizeof(*out)); return (int)n;
 }
-/* fx-accuninst G9: the uninstaller, the kernel removal or the deletion runs
- * on remove_job; this thread keeps painting and answering the desktop's
- * pings. The shortcut/icon part and the record follow on this thread
- * (removal_poll), which owns the settings. */
+/* Exact ownership has two completion-notified workers around an asynchronous
+ * settings commit. Only icon changes and snapshot formatting belong to UI. */
 static void remove_work(void *ctx)
-{ struct cp_main *m=ctx; m->remove_result=cp_program_remove_begin(&programs,&m->remove_entry); }
+{
+    struct cp_main *m=ctx;
+    m->remove_result=cp_program_remove_begin(&programs,&m->remove_entry);
+    if(!m->remove_result && m->remove_entry.ownership[0])
+        m->remove_result=cp_program_remove_load(&programs,&m->remove_entry,&m->remove_cleanup);
+}
+static void remove_commit_work(void *ctx)
+{
+    struct cp_main *m=ctx;
+    m->remove_result=cp_program_remove_commit(&programs,&m->remove_entry,m->remove_cleanup,m->remove_result);
+    m->remove_cleanup=NULL;
+}
 static int program_remove(void *ctx,const struct desk_uninstall_entry *r)
 {
-    struct cp_main *m=ctx; if (m->program_scan.started || m->registration_job.started || m->remove_job.started) return -EBUSY;
+    struct cp_main *m=ctx; if (m->program_scan.started || m->registration_job.started || m->remove_phase) return -EBUSY;
     programs.ctx=ctx;
     programs.profile=profile_root_path(); /* sec-user-04: per-user shortcuts too */
     /* fx-accuninst: the confirmed request, before an uninstaller or the
@@ -1183,15 +1194,39 @@ static int program_remove(void *ctx,const struct desk_uninstall_entry *r)
     char line[160],name[64];snprintf(name,sizeof(name),"%s",r->name);
     for(char *p=name;*p;p++)if((unsigned char)*p<32 || *p==127)*p='?';
     snprintf(line,sizeof(line),"[control] remove begin kind=%s name=%s\n",cp_program_kind(r->kind),name);program_log(ctx,line);
-    m->remove_entry=*r; m->remove_result=0;
+    m->remove_entry=*r; m->remove_result=0;m->remove_phase=1;m->remove_cleanup=NULL;
     int e=cp_job_start(&m->remove_job,remove_work,m,notify_completion,m);
+    if(e)m->remove_phase=0;
     return e ? e : -EINPROGRESS;
 }
 static void removal_poll(struct cp_main *m)
 {
-    if (!cp_job_ready(&m->remove_job) || m->ui.capture>=0 || m->ui.dialog.kind) return;
-    cp_job_finish(&m->remove_job);
-    int result=cp_program_remove_finish(&programs,&m->remove_entry,m->remove_result);
+    if(!m->remove_phase || m->ui.capture>=0 || m->ui.dialog.kind)return;
+    if(m->remove_phase!=2){
+        if(!cp_job_ready(&m->remove_job))return;
+        cp_job_finish(&m->remove_job);
+        if(m->remove_phase==1 && !m->remove_result && m->remove_cleanup){
+            /* UI owns cfg. Queue its immutable snapshot; never wait here. */
+            cp_program_remove_icons(&programs,m->remove_cleanup);
+            char *text=malloc(CFG_TEXT_MAX);size_t n=text ? cfg_format(&m->app.cfg,text,CFG_TEXT_MAX) : 0;
+            m->remove_result=!text ? -ENOMEM : !n || save(m,text,n) ? -EIO : 0;
+            free(text);m->remove_phase=2;
+        }
+    }
+    if(m->remove_phase==2){
+        int error=0;
+        /* A prior in-flight save may publish completion while this newer
+         * snapshot is still pending. Wait for the writer to drain both. */
+        if(!m->remove_result && (settings_busy(m) || !settings_result(m,&error)))return;
+        if(error)m->remove_result=-error;
+        int e=cp_job_start(&m->remove_job,remove_commit_work,m,notify_completion,m);
+        if(!e){m->remove_phase=3;return;}
+        /* No worker: leave the durable intent for a later removal retry. */
+        free(m->remove_cleanup);m->remove_cleanup=NULL;m->remove_result=e;
+    }
+    int result=m->remove_result;
+    if(!m->remove_entry.ownership[0])result=cp_program_remove_finish(&programs,&m->remove_entry,result);
+    m->remove_phase=0;
     struct cp_program_store recorder=programs;recorder.log=program_log;
     cp_program_record(&recorder,&m->remove_entry,result);
     cp_program_removed(&m->app,result);
@@ -1215,7 +1250,7 @@ static void registration_poll(struct cp_main *m)
 static int program_install(void *ctx,const char *path)
 {
     struct cp_main *m=ctx;
-    if(m->registration_job.started || m->remove_job.started)return -EBUSY;
+    if(m->registration_job.started || m->remove_phase)return -EBUSY;
     const char *ext=strrchr(path,'.');
     if(ext && !strcasecmp(ext,".ciuki-owned")){
         if(strlen(path)>=sizeof(m->registration_path))return -ENAMETOOLONG;
@@ -1385,7 +1420,8 @@ static void control_destroy(struct cp_main *m)
     cp_job_finish(&m->game_job);
     cp_job_finish(&m->setup_job);
     free(m->setup_cfg);
-    cp_job_finish(&m->registration_job);cp_job_finish(&m->remove_job); cp_job_finish(&m->program_scan); free(m->program_next);
+    cp_job_finish(&m->registration_job);cp_job_finish(&m->remove_job);free(m->remove_cleanup);m->remove_cleanup=NULL;
+    cp_job_finish(&m->program_scan); free(m->program_next);
     cp_job_finish(&m->assets);
     if (!m->assets_ready) { free(m->pci_cache); free(m->usb_cache); }
     if (m->writer_started) cfg_writer_stop(&m->writer);
