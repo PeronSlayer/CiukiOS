@@ -6,6 +6,24 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+static const unsigned save_rates[]={8000,11025,16000,22050,32000,44100,48000};
+static const char *const rate_names[]={"8000 Hz","11025 Hz","16000 Hz","22050 Hz","32000 Hz","44100 Hz","48000 Hz"};
+static const struct du_item channel_items[]={{.text={"Mono"}},{.text={"Stereo"}}};
+static const struct du_item bit_items[]={{.text={"8-bit PCM"}},{.text={"16-bit PCM"}}};
+static void select_format(struct recorder_app *a)
+{
+    unsigned selected=7;
+    for (unsigned i=0;i<7;i++) {
+        a->rate_items[i].text[0]=rate_names[i];
+        if (save_rates[i]==a->save_format.rate) selected=i;
+    }
+    snprintf(a->custom_rate,sizeof(a->custom_rate),"%u Hz",a->save_format.rate);
+    a->rate_items[7].text[0]=a->custom_rate;
+    du_combo_set(du_get(a->ui,REC_RATE_CHOICE),a->rate_items,selected==7 ? 8 : 7,(int)selected);
+    du_combo_set(du_get(a->ui,REC_CHANNELS),channel_items,2,(int)a->save_format.channels-1);
+    du_combo_set(du_get(a->ui,REC_BITS),bit_items,2,a->save_format.bits==16);
+    for (int id=REC_RATE_CHOICE;id<=REC_BITS;id++) du_invalidate(a->ui,du_get(a->ui,id)->box);
+}
 static void show(struct recorder_app *a)
 {
     struct du_widget *w=du_get(a->ui,REC_STATUS);
@@ -19,6 +37,7 @@ static void show(struct recorder_app *a)
         if (w->id==REC_PLAY) disabled=a->recording || a->playing || !a->frames;
         if (w->id==REC_SOURCE || w->id==REC_GAIN || (w->id>=REC_SAVE && w->id<=REC_POSITION))
             disabled=a->recording || a->playing;
+        if (w->id>=REC_RATE_CHOICE && w->id<=REC_BITS) disabled=a->recording || a->playing;
         if (w->disabled!=disabled) { w->disabled=(uint8_t)disabled; du_invalidate(a->ui,w->box); }
         if (w->id==REC_POSITION && a->ui->capture<0) {
             int value=a->frames ? (int)((uint64_t)a->position*1000/a->frames) : 0;
@@ -68,47 +87,38 @@ void recorder_pump(struct recorder_app *a)
     }
     show(a);
 }
-static void put32(uint8_t *p,unsigned v)
-{ for (unsigned i=0;i<4;i++) p[i]=(uint8_t)(v>>(8*i)); }
-static unsigned get32(const uint8_t *p)
-{ return (unsigned)p[0] | (unsigned)p[1]<<8 | (unsigned)p[2]<<16 | (unsigned)p[3]<<24; }
 int recorder_save(struct recorder_app *a,const char *path)
 {
     if (a->recording || a->playing || !path || strlen(path)>=sizeof(a->path)) return -EINVAL;
     char temp[288]; snprintf(temp,sizeof(temp),"%s.%ld.rec-tmp",path,(long)getpid());
     FILE *f=fopen(temp,"wbx"); if (!f) return -errno;
-    uint8_t h[44]={0}; memcpy(h,"RIFF",4); put32(h+4,36+a->frames*4);
-    memcpy(h+8,"WAVEfmt ",8); put32(h+16,16); h[20]=1; h[22]=2;
-    put32(h+24,REC_RATE); put32(h+28,REC_RATE*4); h[32]=4; h[34]=16;
-    memcpy(h+36,"data",4); put32(h+40,a->frames*4);
-    int error=0;
-    if (fwrite(h,1,44,f)!=44 || (a->frames && fwrite(a->pcm,4,a->frames,f)!=a->frames) ||
-        fflush(f) || fsync(fileno(f))) error=-EIO;
+    unsigned file_frames=0;
+    int error=rec_wav_write(f,a->pcm,a->frames,&a->save_format,&file_frames);
+    if (!error && (fflush(f) || fsync(fileno(f)))) error=-EIO;
     if (fclose(f)) error=-EIO;
     if (!error && rename(temp,path)) error=-errno;
     if (error) unlink(temp);
-    else { snprintf(a->path,sizeof(a->path),"%s",path); a->dirty=0; }
+    else {
+        memmove(a->path,path,strlen(path)+1); a->dirty=0;
+        a->file_format=a->save_format; a->file_frames=file_frames;
+        select_format(a);
+    }
     return error;
 }
 int recorder_open(struct recorder_app *a,const char *path)
 {
     if (!path || strlen(path)>=sizeof(a->path) || a->recording || a->playing) return -EINVAL;
     FILE *f=fopen(path,"rb"); if (!f) return -errno;
-    uint8_t h[44]; unsigned frames=0; int error=-EINVAL,valid=0;
-    if (fread(h,1,44,f)==44 && !memcmp(h,"RIFF",4) && !memcmp(h+8,"WAVEfmt ",8) &&
-        get32(h+16)==16 && h[20]==1 && !h[21] && h[22]==2 && !h[23] &&
-        get32(h+24)==REC_RATE && get32(h+28)==REC_RATE*4 && h[32]==4 && !h[33] &&
-        h[34]==16 && !h[35] && !memcmp(h+36,"data",4) && get32(h+40)%4==0 &&
-        get32(h+40)<=REC_FRAMES*4 && get32(h+4)==get32(h+40)+36) {
-        frames=get32(h+40)/4; valid=1;
-    }
-    int16_t *pcm=frames ? malloc(REC_FRAMES*4) : NULL;
-    if (frames && !pcm) error=-ENOMEM;
-    if (valid && (!frames || (pcm && fread(pcm,4,frames,f)==frames)) && fgetc(f)==EOF && !ferror(f)) {
+    unsigned frames=0,file_frames=0; int16_t *pcm=NULL; struct rec_wav_format format={0};
+    int error=rec_wav_read(f,&pcm,&frames,&format,&file_frames);
+    if (fclose(f) && !error) error=-EIO;
+    if (!error) {
         free(a->pcm); a->pcm=pcm; pcm=NULL; a->frames=frames; a->position=0; a->dirty=0;
-        snprintf(a->path,sizeof(a->path),"%s",path); error=0;
+        a->file_format=a->save_format=format; a->file_frames=file_frames;
+        memmove(a->path,path,strlen(path)+1);
+        select_format(a); show(a);
     }
-    free(pcm); fclose(f); return error;
+    free(pcm); return error;
 }
 int recorder_close(struct recorder_app *a)
 {
@@ -128,6 +138,14 @@ void recorder_event(struct du_ui *u,const struct du_event *e,void *ctx)
 {
     struct recorder_app *a=ctx;
     if (e->type==DU_EV_TICK) { recorder_pump(a); return; }
+    if (e->type==DU_EV_SELECT && !a->recording && !a->playing && e->index>=0) {
+        unsigned index=(unsigned)e->index;
+        if (e->id==REC_RATE_CHOICE && index<7) a->save_format.rate=save_rates[index];
+        else if (e->id==REC_RATE_CHOICE && index==7 && du_get(u,REC_RATE_CHOICE)->count==8)
+            a->save_format.rate=a->file_format.rate;
+        if (e->id==REC_CHANNELS && index<2) a->save_format.channels=index+1;
+        if (e->id==REC_BITS && index<2) a->save_format.bits=index ? 16 : 8;
+    }
     if (e->type==DU_EV_CHANGE && !a->recording && !a->playing) {
         unsigned v=e->index<0 ? 0 : (unsigned)e->index;
         if (e->id==REC_POSITION && v<=1000) a->position=(unsigned)((uint64_t)a->frames*v/1000);
@@ -141,8 +159,9 @@ void recorder_event(struct du_ui *u,const struct du_event *e,void *ctx)
         } else if (e->id==REC_D_SAVE || e->id==REC_D_OPEN) {
             int error=0;
             if (!e->index && e->text) error=e->id==REC_D_SAVE ? recorder_save(a,e->text) : recorder_open(a,e->text);
-            snprintf(a->status,sizeof(a->status),error ? "File operation failed (error %d)" : "Ready",error);
-            if (a->closing) finish_close(a,!error && !e->index);
+            if (error==-EFBIG) strcpy(a->status,"Cannot open: recording exceeds the 60 second limit or file is too large.");
+            else snprintf(a->status,sizeof(a->status),error ? "File operation failed (error %d)" : "Ready",error);
+            if (a->closing) finish_close(a,!error && !e->index && e->text);
         }
     }
     if (e->type==DU_EV_ACTIVATE) {
@@ -165,12 +184,27 @@ void recorder_event(struct du_ui *u,const struct du_event *e,void *ctx)
         case REC_SAVE: du_file_dialog(u,REC_D_SAVE,1,"Save PCM WAV",profile_home(),"Recording.wav",NULL,NULL); break;
         case REC_OPEN:
             if (a->dirty) strcpy(a->status,"Save the current recording before opening another.");
-            else du_file_dialog(u,REC_D_OPEN,0,"Open PCM WAV (48000 Hz, stereo, 16-bit)",profile_home(),"",NULL,NULL);
+            else du_file_dialog(u,REC_D_OPEN,0,"Open PCM WAV (up to 60 seconds)",profile_home(),"",NULL,NULL);
             break;
         case REC_NEW:
             if (a->dirty) strcpy(a->status,"Save the current recording before starting a new one.");
-            else { a->frames=a->position=0; a->path[0]=0; }
+            else {
+                a->frames=a->position=a->file_frames=0; a->path[0]=0;
+                a->file_format=(struct rec_wav_format){0};
+                a->save_format=(struct rec_wav_format){REC_RATE,2,16}; select_format(a);
+            }
             break;
+        case REC_PROPERTIES: {
+            char text[512];
+            if (a->path[0]) snprintf(text,sizeof(text),
+                "File: %s\nPCM, %u Hz, %s, %u-bit\n%u frames, %u.%03u seconds\nEditing: 48000 Hz, stereo, 16-bit (60 second limit)",
+                acc_basename(a->path),a->file_format.rate,a->file_format.channels==1 ? "mono" : "stereo",
+                a->file_format.bits,a->file_frames,a->file_frames/a->file_format.rate,
+                (unsigned)((uint64_t)(a->file_frames%a->file_format.rate)*1000/a->file_format.rate));
+            else strcpy(text,"No file opened or saved.\nEditing: 48000 Hz, stereo, 16-bit (60 second limit)");
+            du_message(u,REC_PROPERTIES,"Recording Properties",text,DU_DLG_ICON_INFO,NULL,0,0,0);
+            break;
+        }
         case REC_REVERSE:
             for (unsigned i=0;i<a->frames/2;i++) for (unsigned ch=0;ch<2;ch++) {
                 int16_t t=a->pcm[i*2+ch]; a->pcm[i*2+ch]=a->pcm[(a->frames-1-i)*2+ch]; a->pcm[(a->frames-1-i)*2+ch]=t;
@@ -201,6 +235,7 @@ void recorder_attach(struct recorder_app *a,struct du_ui *u,struct du_window *w,
         "Reverse","Volume +25%","Volume -20%","Delete before","Delete after"};
     for (unsigned i=0;i<11;i++) du_add(u,DU_BUTTON,REC_RECORD+(int)i,
         (struct du_rect){12+(int)(i%4)*116,12+(int)(i/4)*32,110,26},labels[i]);
+    du_add(u,DU_BUTTON,REC_PROPERTIES,(struct du_rect){360,76,110,26},"Properties");
     du_add(u,DU_BUTTON,REC_SOURCE,(struct du_rect){12,116,210,26},"Source: Microphone");
     du_add(u,DU_LABEL,1699,(struct du_rect){244,116,112,20},"Input level:");
     struct du_widget *v=du_add(u,DU_TRACKBAR,REC_GAIN,(struct du_rect){350,114,110,24},"");
@@ -208,6 +243,11 @@ void recorder_attach(struct recorder_app *a,struct du_ui *u,struct du_window *w,
     du_add(u,DU_LABEL,1698,(struct du_rect){12,152,448,20},"Position (editing and playback):");
     v=du_add(u,DU_TRACKBAR,REC_POSITION,(struct du_rect){12,176,448,24},"");
     du_trackbar_set(v,0,1000,0,10,100,0);
+    du_add(u,DU_LABEL,1697,(struct du_rect){12,210,448,20},"Save As format (PCM):");
+    du_add(u,DU_COMBO,REC_RATE_CHOICE,(struct du_rect){12,236,144,26},"");
+    du_add(u,DU_COMBO,REC_CHANNELS,(struct du_rect){168,236,144,26},"");
+    du_add(u,DU_COMBO,REC_BITS,(struct du_rect){324,236,144,26},"");
+    a->save_format=(struct rec_wav_format){REC_RATE,2,16}; select_format(a);
     du_add(u,DU_STATUS,REC_STATUS,(struct du_rect){0,REC_H-24,REC_W,24},"");
     strcpy(a->status,"Ready"); show(a);
 }

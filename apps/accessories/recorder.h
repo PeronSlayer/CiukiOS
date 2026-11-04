@@ -2,14 +2,13 @@
 #ifndef CIUKI_RECORDER_H
 #define CIUKI_RECORDER_H
 #include "acc.h"
-#define REC_RATE 48000u
-#define REC_FRAMES (REC_RATE * 60u)
+#include "recorder_wav.h"
 #define REC_W 480
-#define REC_H 250
+#define REC_H 310
 enum { REC_RECORD=1600, REC_PLAY, REC_STOP, REC_SAVE, REC_OPEN, REC_NEW,
     REC_REVERSE, REC_LOUDER, REC_QUIETER, REC_TRIM_BEFORE, REC_TRIM_AFTER,
     REC_POSITION, REC_SOURCE, REC_GAIN, REC_STATUS, REC_D_SAVE, REC_D_OPEN,
-    REC_D_CLOSE, REC_TICK };
+    REC_D_CLOSE, REC_TICK, REC_RATE_CHOICE, REC_CHANNELS, REC_BITS, REC_PROPERTIES };
 struct recorder_backend {
     int (*start)(void *, unsigned source, unsigned gain);
     int (*read)(void *, int16_t *stereo, unsigned frames);
@@ -22,6 +21,10 @@ struct recorder_app {
     struct recorder_backend backend;
     int16_t *pcm;
     unsigned frames, position, source, gain;
+    struct rec_wav_format file_format, save_format;
+    unsigned file_frames;
+    struct du_item rate_items[8];
+    char custom_rate[32];
     int recording, playing, dirty, closing;
     char status[160], path[256];
 };
