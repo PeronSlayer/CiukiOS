@@ -125,6 +125,7 @@ struct dosvm_perf_sample {
     uint64_t guest_us, monitor_us, present_us, harvest_us, log_us, edges, insn[V86_INSNS];
     uint32_t cost_count[DOSVM_COST_COUNT], batched, lean_exits, dac_batched, dac_counted, linear_direct;
     uint32_t fast_exits;            /* fx-doomwin: plane selects retired at trap entry */
+    uint32_t control_fast[3];       /* PM flags, DOS time, mouse query */
     struct dosvm_oplpoll_count oplpoll; /* fx-oplpoll: window deltas */
     uint64_t cost_us[DOSVM_COST_COUNT];
     uint32_t idle_blocks, idle_reasons, idle_count[DOSVM_IDLE_REASONS], busy_permille;
@@ -148,6 +149,7 @@ struct dosvm_perf_raw {
     uint32_t ms, frames, starts, harvests, direct_pages, trapped_bytes, converted_bytes, rows;
     uint32_t port_remaps, burst_insn, latch_read_windows, batched, port_overflow, ticks;
     uint32_t lean_exits, dac_batched, dac_counted, linear_direct, fast_exits;
+    uint32_t control_fast[3];
     struct dosvm_oplpoll_count oplpoll;  /* read after the IRQ-off capture */
     uint32_t present_samples, present_waits;
     uint64_t present_wait_cycles, present_wait_max_cycles;
@@ -237,7 +239,7 @@ struct dosvm {
      * (lean_after); dosvm_trap runs only the tail, with that port as the
      * exit's cause. */
     bool fast_retired;
-    uint8_t fast_cause;        /* fx-exitcost: the retired port's cost cause */
+    uint8_t fast_cause;        /* the retired instruction's cost cause */
     int fast_error;            /* fx-exitcost: a hot port's device error, for the tail */
     uint16_t fast_port;
     /* fx-exitcost: IN/OUT AL,imm8 sites of hot ports seen by lean_io, so
@@ -503,6 +505,7 @@ struct dosvm {
         /* fx-doomwin: the subset of lean_exits retired by dosvm_trap_fast
          * (sequencer/graphics-controller selects at trap entry). */
         uint32_t fast_exits, last_fast_exits;
+        uint32_t control_fast[3], last_control_fast[3];
         /* fx-oplpoll: cumulative counts (dosvm_opl_poll.inc). */
         struct dosvm_oplpoll_count oplpoll, last_oplpoll;
         /* fx-exitcost: the sampled exit's open phase, its start stamp and
@@ -805,6 +808,7 @@ void dosvm_bios_clock(struct dosvm *);
 /* fx-fsload: INT 21h AH=2Ch for a protected-mode caller, answered from the
  * virtual BIOS clock (dosvm_bios.c); false: reflect to real mode. */
 bool dosvm_dos_time(struct dosvm *, struct v86_frame *);
+bool dosvm_mouse_query(struct dosvm *, struct v86_frame *);
 /* fx-fsload: the bound unified kernel's own INT 21h entry (dos_file_vm.c). */
 bool dosvm_file_kernel_int21(const struct dosvm *, uint32_t vector) __attribute__((weak));
 int dosvm_io(void *, uint16_t, unsigned, bool, uint32_t *);
@@ -871,6 +875,7 @@ bool dpmi_lean_eligible(const struct dosvm *, const struct v86_frame *);
 bool dpmi_lean_quiet(const struct dosvm *, const struct v86_frame *);
 void dpmi_lean_retire(struct dosvm *, const struct v86_frame *);
 bool dpmi_lean_flags(struct dosvm *, struct v86_frame *, const struct dpmi_seg *, uint8_t op);
+void dpmi_entry_flags(struct dosvm *, struct v86_frame *, const struct dpmi_seg *, uint8_t op);
 int dpmi_io_repeat(struct dosvm *, struct v86_frame *);
 int dpmi_deliver(struct dosvm *, struct v86_frame *);
 void dpmi_flags_boundary(struct dosvm *, struct v86_frame *);  /* fx-tfleak: before a callback/IRQ frame */

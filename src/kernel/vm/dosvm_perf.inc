@@ -390,6 +390,10 @@ static void perf_sb_wait_live(struct dosvm *v, const struct dosvm_perf_sample *s
 static void perf_live(struct dosvm *v, const struct dosvm_perf_sample *s, unsigned n,
                       const struct dosvm_disk_cost *disk)
 {
+    if (s->control_fast[0] || s->control_fast[1] || s->control_fast[2])
+        klog_periodic("[dosvm] control_fast vm=%u gen=%u window_ms=%u flags=%u time=%u mouse=%u",
+            v->info.key.id, v->info.key.generation, s->ms,
+            s->control_fast[0], s->control_fast[1], s->control_fast[2]);
     rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_disk vm=%u gen=%u n=%u reads=%u bytes=%llu writes=%u hm=%u/%u regions=%u",
         v->info.key.id, v->info.key.generation, n, disk->reads, disk->bytes, disk->writes,
         disk->hits, disk->misses, disk->regions);
@@ -560,6 +564,7 @@ static void perf_disk_report(struct dosvm *v)
     CAPTURE(burst_insn); CAPTURE(latch_read_windows); CAPTURE(batched);
     CAPTURE(lean_exits); CAPTURE(dac_batched); CAPTURE(dac_counted); CAPTURE(linear_direct);
     CAPTURE(fast_exits);
+    memcpy(r->control_fast, v->perf.control_fast, sizeof(r->control_fast));
     CAPTURE(port_overflow); CAPTURE(ticks);
     CAPTURE(present_waits); CAPTURE(present_wait_cycles); CAPTURE(present_wait_max_cycles);
     r->present_samples = v->present_samples;
@@ -645,6 +650,10 @@ static void perf_disk_report(struct dosvm *v)
     s->lean_exits = DELTA(lean_exits, last_lean_exits);
     s->fast_exits = DELTA(fast_exits, last_fast_exits);
     v->perf.last_fast_exits = r->fast_exits;
+    for (unsigned i = 0; i < 3; i++) {
+        s->control_fast[i] = r->control_fast[i] - v->perf.last_control_fast[i];
+        v->perf.last_control_fast[i] = r->control_fast[i];
+    }
     s->oplpoll.runs = r->oplpoll.runs - v->perf.last_oplpoll.runs;
     s->oplpoll.reads = r->oplpoll.reads - v->perf.last_oplpoll.reads;
     s->oplpoll.insns = r->oplpoll.insns - v->perf.last_oplpoll.insns;

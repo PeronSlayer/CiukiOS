@@ -302,6 +302,9 @@ int dpmi_default_int(struct dosvm *v, struct v86_frame *f, uint8_t n, bool iret)
         if (e != -ENOSYS) return e;
         break;
     }
+    case 0x33:
+        if (dosvm_mouse_query(v, f)) return 0;
+        break;
     case 0x20: case 0x27:
         return dpmi_terminate_int(v, f, n, 0);
     case 0x10: {
@@ -1664,7 +1667,8 @@ static void shadow_step_plant(struct dosvm *v, struct v86_frame *f)
  * fx-16 flags image of a flags-saving CLI and the STI shadow. next is the
  * address after the instruction (prefixes included), masked to the code
  * segment's size. emulate and the lean exit (dpmi_lean_flags) share it. */
-static void pm_flags_insn(struct dosvm *v, struct v86_frame *f, const struct dpmi_seg *cs, uint8_t op, uint32_t next)
+static void pm_flags_insn(struct dosvm *v, struct v86_frame *f, const struct dpmi_seg *cs, uint8_t op, uint32_t next,
+                          bool save_possible)
 {
     struct dpmi *d = &v->dpmi;
     v->perf.cause = DOSVM_COST_PM_FLAGS;
@@ -1676,7 +1680,7 @@ static void pm_flags_insn(struct dosvm *v, struct v86_frame *f, const struct dpm
         /* An image armed by an enclosing region and still live keeps its
          * TF and its owner beside the new one (armed_push). */
         struct dpmi_armed planted;
-        bool armed = v->monitor.vif && arm_flags_image(v, f, cs, &planted);
+        bool armed = save_possible && v->monitor.vif && arm_flags_image(v, f, cs, &planted);
         if (armed) {
             armed_push(v, &planted);
             d->stats.if_armed++;
@@ -1742,7 +1746,7 @@ static int emulate(struct dosvm *v, struct v86_frame *f)
     unsigned w = op32 ? 4 : 2;
     switch (op) {
     case 0xFA: case 0xFB:
-        pm_flags_insn(v, f, &cs, op, next & mask);
+        pm_flags_insn(v, f, &cs, op, next & mask, true);
         return 0;
     case 0xF4: v->perf.cause = DOSVM_COST_PM_HLT; v->monitor.state = V86_HALTED; break;
     case 0xE4: case 0xE5: case 0xE6: case 0xE7: case 0xEC: case 0xED: case 0xEE: case 0xEF: {
@@ -2049,9 +2053,8 @@ int dpmi_pm_trap(struct dosvm *v, struct v86_frame *f, uint32_t cr2, uint32_t dr
  * lean port exit with work left. T23 trial c42f556e: Warcraft II's PM
  * CLI/STI exits cost 20.0 us each (bank n=4, 50,715 per 5 s) on the
  * ordinary path, against 6.0-7.4 us for lean port exits (DOOM, bank n=4). */
-bool dpmi_lean_flags(struct dosvm *v, struct v86_frame *f, const struct dpmi_seg *cs, uint8_t op)
+static bool lean_flags_boundary(struct dosvm *v, struct v86_frame *f)
 {
-    pm_flags_insn(v, f, cs, op, (f->tf.eip + 1) & (cs->big ? 0xFFFFFFFFu : 0xFFFFu));
     armed_observe(v, f);
     return_boundary_seed(v, f);
     decode_boundary(v, f, true, false);
@@ -2062,6 +2065,26 @@ bool dpmi_lean_flags(struct dosvm *v, struct v86_frame *f, const struct dpmi_seg
     d->if_waiting = d->if_step = d->if_restore_step = false;
     d->if_steps = 0;
     return true;
+}
+bool dpmi_lean_flags(struct dosvm *v, struct v86_frame *f, const struct dpmi_seg *cs, uint8_t op)
+{
+    pm_flags_insn(v, f, cs, op, (f->tf.eip + 1) & (cs->big ? UINT32_MAX : 0xFFFFu), true);
+    return lean_flags_boundary(v, f);
+}
+
+/* Trap entry is IRQ-off: it must never decode a flags-saving region or
+ * fault a guest stack/code page in. The caller proved a CLI cannot own a
+ * flags image (the resident preceding byte is neither PUSHF nor POP r),
+ * or IF was already clear. It also checked that no virtual IRQ is pending,
+ * so STI cannot plant a step through return_step_safe's guest reads. */
+void dpmi_entry_flags(struct dosvm *v, struct v86_frame *f, const struct dpmi_seg *cs, uint8_t op)
+{
+    pm_flags_insn(v, f, cs, op, (f->tf.eip + 1) & (cs->big ? UINT32_MAX : 0xFFFFu), false);
+    /* Unlike an I/O exit, a fresh CLI is proof that IF is clear at this
+     * boundary. Preserve if_traced so recovery cannot force IF on inside
+     * a genuine plain-CLI critical region. No seed/page read is possible:
+     * entry required no seed demand, and this instruction cannot arm one. */
+    (void)lean_flags_boundary(v, f);
 }
 
 /* Asynchronous conventional-memory ESR. Use the same suspended continuation

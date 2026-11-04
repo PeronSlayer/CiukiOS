@@ -86,6 +86,22 @@ static void exit_time_bench(void)
     }
     kernel_int21=0; destroy(v,true); empty();
 }
+static void exit_mouse_bench(void)
+{
+    struct dosvm *v = dpmi_vm(true); v86_start(); enter(v, true);
+    uint32_t ip = cur.tf.eip;
+    const unsigned n = 20000;
+    unsigned before = v->perf.exits[0]; uint64_t start = exit_ns();
+    for (unsigned i = 0; i < n; i++) {
+        cur.tf.eip = ip; cur.tf.eax = 3; pm_int(v, 0x33);
+        unsigned hops = 0;
+        while (!in_pm() && hops++ < 4) step(v, 13, 0);
+        CHECK(in_pm() && !v->dpmi.depth);
+    }
+    exit_result("pm_int33_query", start, n);
+    printf("mouse_query exits_per_call=%.2f\n", (double)(v->perf.exits[0] - before) / n);
+    destroy(v, true); empty();
+}
 static void exit_vga_bench(bool pm)
 {
     const unsigned n=20000;
@@ -249,8 +265,8 @@ static struct cost_counts cost_now(void)
 static bool cost_step(struct dosvm *v, unsigned vector, uint32_t err)
 {
     left = false;
-    if (vector == 13 && !err) {
-        struct v86_frame hw = cur; hw.tf.vector = 13; hw.tf.err = 0;
+    if (vector == 13) {
+        struct v86_frame hw = cur; hw.tf.vector = 13; hw.tf.err = err;
         g_current = v->task; v->continuation = 0x12345678; cpu_flags = 0;
         bool fast = dosvm_trap_fast(&hw.tf);
         g_current = &caller; sti();
@@ -350,6 +366,15 @@ static void exit_cost_bench(void)
     /* A DPMI host service from the client: INT 31h AX=0400h (version). */
     const uint8_t pm31[] = {0xCD, 0x31, 0x90};
     cost_case(v, "pm_int31_version", pm31, 3, 0x30110, 0, 0x0400, 13, 0x31u << 3 | 2, n);
+    /* img18's dominant PM21/flags costs, with the real entry fast-path
+     * offer (including the IDT #GP error), not just dosvm_trap. */
+    const uint8_t pm21[] = {0xCD, 0x21, 0x90}, pmcli[] = {0xFA, 0x90}, pmsti[] = {0xFB, 0x90};
+    kernel_int21 = (uint32_t)DOS_SEG << 16;
+    time_ticks(v, 65535);
+    cost_case(v, "pm_int21_get_time", pm21, 3, 0x30120, 0, 0x2C00, 13, 0x21u << 3 | 2, n);
+    kernel_int21 = 0;
+    cost_case(v, "pm_cli", pmcli, 2, 0x30130, 0, 0, 13, 0, n);
+    cost_case(v, "pm_sti", pmsti, 2, 0x30140, 0, 0, 13, 0, n);
     perf_switch(0); destroy(v, true); empty();
     tsc_clock_hook = 0; g_tsc_per_ms = rate;
 }
@@ -543,6 +568,7 @@ int main(void)
     CHECK(v->dpmi.cli.missed==missed);
 #endif
     destroy(v,true); empty();
+    exit_mouse_bench();
     exit_vga_bench(false); exit_vga_bench(true);
     free(ram);
     return 0;
