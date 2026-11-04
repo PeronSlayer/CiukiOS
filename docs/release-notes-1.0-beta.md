@@ -69,11 +69,30 @@ The Win32 subsystem includes dialogs, controls, file and registry APIs, shell sh
 
 Supported Windows CD AutoPlay entries can start installers. A native bootstrap handles supported InstallShield 5 NE stubs without requiring the deferred Win16 subsystem. GDI paths and metafiles, serial communication and game-port joystick interfaces expand compatibility. The Wine component set now includes DirectPlay, oledlg and wininet; WinINet TLS is unavailable.
 
+Win32 startup batches adjacent image pages that need the same protection,
+reducing loader work while retaining page permissions and DLL initialization
+order. Temporary desktop poll resource errors are retried, keeping the session
+active during lengthy installer use. Removing a USB drive after browsing is
+more reliable when an application cancels or times out a storage request: the
+request is allowed to finish safely before its buffers are released, and does
+not by itself mark the drive faulty.
+
 ### OpenGL and graphics
 
 Software OpenGL supports the Quake III Arena demo's rendering path, including multitexturing, depth/stencil and full-screen presentation. Native SDK OpenGL and Win32 OpenGL share the rendering engine.
 
+Software rendering is faster on Pentium III-class CPUs through runtime-selected
+SSE/MMX span routines, with a scalar fallback on CPUs without the required
+features, producing the same images as the scalar renderer. CPU SIMD support does not mean that a 3D
+accelerator was detected or enabled: hardware acceleration remains separately
+qualified, and unsupported states continue to use software rendering.
+
 A common 3D service provides guarded command validation, resource accounting and software fallback. Probe-gated backends cover S3 Savage, ATI Radeon R100/R200, ATI Mach64, Matrox G200/G400 and VMware SVGA3D. Admission depends on the adapter, mode and state. NVIDIA NV04–NV20 uses software rendering. Matrox's incomplete deeper mipmapping sends Quake III to software. Background qualification and VRAM-resident targets improve the Savage path; BIOS VBE mode setting and palette/state restoration improve full-screen transitions.
+
+The first-boot hardware-acceleration message reports the display driver's
+acceleration state for that boot. It is not a 3D accelerator qualification;
+OpenGL uses the admitted backend for the current adapter and mode, or falls
+back to software rendering.
 
 ### Networking and browser
 
@@ -84,6 +103,25 @@ Win32 IPX/SPX and DOS networking share the kernel IPX hub. A frame-type setting 
 ### DOS games, sound and desktop
 
 The unified FreeDOS-based DOS kernel supplies XMS, EMS, upper memory, Sound Blaster/OPL emulation and a virtual network adapter. DOS games start full screen for graphics by default; Alt+Enter returns to a window, and screen choices are remembered per program. Mouse callbacks, IRQ timing, windowed presentation and full-screen audio paths are improved.
+
+DOS virtual-8086 extensions are enabled by default on CPUs that report VME.
+For a program that needs the older software path, open its Properties >
+Advanced page and select **Compatibility: disable CPU virtual-8086
+extensions**; the choice applies to its next session. The focused full-screen
+DOS program receives foreground scheduling preference, with bounded audio
+interrupt handling and coalesced timer work to reduce missed deadlines. Common
+DOS time and mouse queries, and eligible protected-mode flag operations, also
+use faster paths while preserving the guest's existing hooks and interrupt
+handling.
+
+Administrators can use Disk Management to create FAT32 data partitions in
+unallocated space, format or delete eligible data partitions, and mount a new
+drive when the running kernel supports a rescan. The tool refuses to resize
+existing partitions or alter system, active, mounted or busy volumes; it also
+honors the 28-bit LBA limit. If a system-disk rescan is unavailable, restart
+to use the new drive. Terminal `FDISK` follows the same restrictions, and
+`FORMAT d:` can format an eligible unmounted fixed FAT data partition. Back up
+data before destructive changes.
 
 The Base edition includes shareware/demo distributions of DOOM, Quake, Wolfenstein 3-D, Warcraft II and Duke Nukem 3D, plus the Quake III Arena demo installer. The Games edition additionally carries all twenty calibrated DOS catalogue installations with their original sound settings, Games menu entries and Add/Remove Programs inventory. Original licence and distribution terms accompany its image and notices archive. Base and VM retain the smaller bundled set. Bundling does not certify every gameplay or LAN path. Sound setup uses the VM's BLASTER configuration, including IRQ 7.
 

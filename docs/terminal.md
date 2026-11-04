@@ -132,3 +132,18 @@ inside a pipeline/output capture is refused. The boot/fixed volume and unsupport
 switches are refused. `PING` uses G26's raw ICMP controller (shared with TRACERT),
 including sequence matching, timeouts and interruption. `RUN` and `REG` use the
 native process and registry services described above.
+
+`FDISK` displays disk and partition information, or creates, deletes and marks
+partitions active. For example, `FDISK 1` displays disk 1; partition changes
+require an explicit confirmation. On disk 0, FDISK can create a partition only
+in unallocated space. It refuses changes to the system partition, active
+partition, mounted or busy volumes, overlapping extents, and space beyond the
+28-bit LBA limit. It does not resize existing partitions. Creating or changing
+partitions can make data inaccessible; back up first. A restart may be needed
+before a changed partition table is mounted.
+
+`FORMAT d:` formats an unmounted fixed FAT data partition when supported;
+`FORMAT A:` continues to format removable media. Formatting the system volume,
+mounted or busy volumes, unsupported filesystems and unsupported switches is
+refused. Use Disk Management for the graphical create, format and delete
+workflow. Standard users and Guest cannot make partition or format changes.
