@@ -405,14 +405,23 @@ static int map_view(struct process *p, struct w32_object *o, uint32_t *address, 
         return err;
     }
     v->base = base;
-    for (unsigned i = 0; !err && i < v->bytes / PAGE_SIZE; i++) {
+    for (unsigned i = 0; !err && i < v->bytes / PAGE_SIZE;) {
+        unsigned first = i;
         uint32_t protect = image ? s->protection[offset / PAGE_SIZE + i]
             : cow                ? W32_PAGE_WRITECOPY
             : write              ? W32_PAGE_READWRITE
                                  : W32_PAGE_READONLY,
                  prot;
         w32_protection(protect, &prot);
-        err = ua_w32_change(p->memory, base + i * PAGE_SIZE, PAGE_SIZE, W32_VM_PROTECT, protect, prot, true);
+        do {
+            i++;
+            if (!(i & 15u)) kpreempt_point();
+        } while (i < v->bytes / PAGE_SIZE &&
+                 (!image || s->protection[offset / PAGE_SIZE + i] == protect));
+        /* A view is one reservation. ua_w32_change retains its mutation pin
+         * and yielding PTE walk; avoid split/coalesce work per identical page. */
+        err = ua_w32_change(p->memory, base + first * PAGE_SIZE, (i - first) * PAGE_SIZE,
+                            W32_VM_PROTECT, protect, prot, true);
     }
     if (err) {
         ua_w32_release(p->memory, base, true);
@@ -492,43 +501,58 @@ static uint32_t view_protect_inner(struct uaddr *u, struct ciuki_w32_vm *a)
     uint32_t count = (end - start) / PAGE_SIZE, *fresh = 0;
     bool need = false;
     if (v->cow && (native & PROT_WRITE))
-        for (unsigned i = 0; i < count; i++)
+        for (unsigned i = 0; i < count; i++) {
             if (!v->credits[(start - v->base) / PAGE_SIZE + i])
                 need = true;
+            if (!((i + 1) & 15u)) kpreempt_point();
+        }
     if (need) {
         fresh = w32_alloc(count * 4);
         if (!fresh)
             return W32_STATUS_NO_MEMORY;
-        for (unsigned i = 0; i < count; i++)
+        for (unsigned i = 0; i < count; i++) {
             if (!v->credits[(start - v->base) / PAGE_SIZE + i]) {
                 if (ledger_commit && !ledger_commit(MM_USER_PRIVATE,1)) {
-                    for (unsigned j=0;j<i;j++) if (fresh[j] && ledger_promise)
-                        ledger_promise(MM_USER_PRIVATE,0,-1);
+                    for (unsigned j=0;j<i;j++) {
+                        if (fresh[j] && ledger_promise) ledger_promise(MM_USER_PRIVATE,0,-1);
+                        if (!((j + 1) & 15u)) kpreempt_point();
+                    }
                     w32_free(fresh,count*4); return W32_STATUS_NO_MEMORY;
                 }
                 if (!ledger_commit && ledger_promise) ledger_promise(MM_USER_PRIVATE,0,1);
                 fresh[i]=COW_PROMISE;
             }
+            if (!((i + 1) & 15u)) kpreempt_point();
+        }
     }
     int err = ua_w32_change(u, start, end - start, W32_VM_PROTECT, a->protect, native, true);
     if (err) {
         if (fresh) {
-            for (unsigned i = 0; i < count; i++)
+            for (unsigned i = 0; i < count; i++) {
                 if (fresh[i] && ledger_promise)
                     ledger_promise(MM_USER_PRIVATE,0,-1);
+                if (!((i + 1) & 15u)) kpreempt_point();
+            }
             w32_free(fresh, count * 4);
         }
         return w32_status(err);
     }
     if (fresh) {
-        for (unsigned i = 0; i < count; i++)
+        for (unsigned i = 0; i < count; i++) {
             if (fresh[i]) {
                 v->credits[(start - v->base) / PAGE_SIZE + i] = fresh[i];
                 w32_accounts.cow_credits++;
             }
+            if (!((i + 1) & 15u)) kpreempt_point();
+        }
         w32_free(fresh, count * 4);
     }
     for (uint32_t va = start; va < end; va += PAGE_SIZE) {
+        /* The active view retains its vectors across safe points. Bind is
+         * atomic (also used under section locks); slice this caller's walk,
+         * including holes and private COW pages that bind leaves untouched.
+         * Start a new slice after ua_w32_change's final partial PTE batch. */
+        if (!(((va - start) / PAGE_SIZE) & 15u)) kpreempt_point();
         /* Reapply shared COW protection without committing untouched pages. */
         unsigned i = (va - v->base) / PAGE_SIZE, index = v->offset / PAGE_SIZE + i;
         if (s->pages[index])

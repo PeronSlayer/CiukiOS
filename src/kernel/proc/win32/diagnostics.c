@@ -18,6 +18,7 @@ struct w32_diagnostic_state {
     bool demand_started,demand_overflow;
     uint32_t warnings,suppressed,stub_count,mask,cw;
     uint32_t timestamp,image_size;
+    uint32_t startup_stage;
     uint32_t refused;
     uint64_t pit_last;
     uint16_t pit_latch;
@@ -120,7 +121,8 @@ void w32_diagnostic_record(struct proc_thread *t,const struct ciuki_w32_diagnost
     bool demand=!diag_cmp(event,"library") || !diag_cmp(event,"library-miss") ||
         !diag_cmp(event,"lookup") || !diag_cmp(event,"lookup-miss") ||
         !diag_cmp(event,"demand-begin") || !diag_cmp(event,"demand-overflow");
-    if(!demand&&diag_cmp(event,"load")&&diag_cmp(event,"warning"))return;
+    bool startup=!diag_cmp(event,"startup");
+    if(!demand&&!startup&&diag_cmp(event,"load")&&diag_cmp(event,"warning"))return;
     if(strncmp(p+i," check=",7))return;p+=i+7;i=0;
     while(p[i]&&p[i]!=' '&&i+1<sizeof(reason)){reason[i]=p[i];i++;}reason[i]=0;
     if(strncmp(p+i," module=",8)||!diag_token(reason))return;
@@ -149,6 +151,17 @@ demand_overflow:
         return;
     }
     diag_name(module,sizeof(module),p+i+8);
+    if(startup){
+        /* Four bounded, ordered milestones per process. Kernel time/PID/TID
+         * correlate loader mapping, graph binding and serialized TLS/DllMain
+         * dispatch with desktop first-frame; payloads are still untrusted. */
+        static const char *const stages[]={"begin","mapped","bound","ready"};
+        if(s->startup_stage>=4 || diag_cmp(reason,stages[s->startup_stage]))return;
+        s->startup_stage++;
+        klog("[win32] startup pid=%u tid=%u stage=%s tick_ms=%llu module=%s",
+             t->process->pid,t->tid,reason,(unsigned long long)w32_now(),module);
+        return;
+    }
     bool warning=!diag_cmp(event,"warning")||!diag_cmp(reason,"newer-subsystem-version")||
         !diag_cmp(reason,"raw-data-zero-filled")||!diag_cmp(reason,"delay-iat-without-names")||
         !diag_cmp(reason,"bound-iat-without-names");
@@ -293,7 +306,7 @@ uint32_t w32_compat_call(struct proc_thread *t,struct ciuki_w32_compat_args *a){
     if(play_runtime_shims)play_runtime_shims(p,c.mask);
     uint32_t stamp=s->timestamp,image=s->image_size;
     char exe[260];diag_path(exe,p->w32_source_name[0]?p->w32_source_name:p->name);
-    w32_log("[win32] start pid=%u exe=%s pe=%08x:%08x shims=%s",p->pid,exe,stamp,image,list);
+    w32_log("[win32] start pid=%u exe=%s pe=%08x:%08x shims=%s tick_ms=%llu",p->pid,exe,stamp,image,list,(unsigned long long)w32_now());
     if(c.mask&W32_SHIM_BIT(W32_SH_FPU_CW)){
         struct ciuki_w32_context context={0};fpu_w32_export(t->task,&context);context.flags=W32_CONTEXT_FLOAT;
         context.floating.control=c.fpu_cw;fpu_w32_import(t->task,&context);
@@ -333,7 +346,7 @@ void w32_process_stopping(struct process *p,uint32_t signal){
     if(signal&&p->w32->exit_reason==W32_EXIT_NORMAL)p->w32->exit_reason=W32_EXIT_KILLED;
     if(!s->configured){
         char name[260];diag_path(name,p->w32_source_name[0]?p->w32_source_name:p->name);
-        w32_log("[win32] start pid=%u exe=%s pe=%08x:%08x shims=",p->pid,name,s->timestamp,s->image_size);s->configured=true;
+        w32_log("[win32] start pid=%u exe=%s pe=%08x:%08x shims= tick_ms=%llu",p->pid,name,s->timestamp,s->image_size,(unsigned long long)w32_now());s->configured=true;
     }
 }
 void w32_diagnostic_cleanup(struct process *p){

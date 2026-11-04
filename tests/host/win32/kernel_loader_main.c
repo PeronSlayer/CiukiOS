@@ -12,6 +12,8 @@
 #include "../../../src/probes/win32_gl/controller.h"
 extern void w32_kernel_model_init(const char *, uint32_t *, uint32_t *);
 extern void w32_kernel_model_finish(void);
+extern void w32_kernel_model_observe_protection(void);
+extern void w32_kernel_model_check_raw_image(uint32_t, uint32_t, uint32_t);
 extern void *W32API GetProcAddress(HANDLE,const char *);
 
 extern void w32_kernel_model_release_word(uint32_t);
@@ -108,6 +110,26 @@ static int startup(void) {
     RtlDestroyHeap(host.peb.ProcessHeap);
     host.peb.ProcessHeap = 0;
     puts("PASS kernel startup parameters TLS DATAFILE");
+    return 0;
+}
+static int raw_protect(const char *path) {
+    struct w32_loader loader;
+    struct w32_module *m;
+    w32_ldr_init(&loader, &host.services, &host.peb);
+    w32_kernel_model_observe_protection();
+    CHECK(w32_ldr_load(&loader, path, 0, &m));
+    CHECK(m->pe.size == 0x801000);
+    w32_kernel_model_check_raw_image(m->pe.base, m->pe.size, 0);
+    /* Exercise credit creation, then retain a private COW page across the
+     * same large rebind walk. The section's immutable bytes must stay zero. */
+    CHECK(host.services.protect(&host, m->pe.image + 4096, m->pe.size - 4096, W32_PROT_READ | W32_PROT_WRITE));
+    m->pe.image[4096] = 0x5a;
+    CHECK(host.services.protect(&host, m->pe.image + 4096, m->pe.size - 4096, W32_PROT_READ));
+    CHECK(host.services.protect(&host, m->pe.image + 4096, m->pe.size - 4096, W32_PROT_READ | W32_PROT_EXEC));
+    CHECK(m->pe.image[4096] == 0x5a);
+    w32_kernel_model_check_raw_image(m->pe.base, m->pe.size, 1);
+    w32_ldr_shutdown(&loader);
+    puts("PASS fully raw image permissions COW isolation and bounded PTE work");
     return 0;
 }
 extern HANDLE W32API GetModuleHandleA(const char *);
@@ -490,6 +512,13 @@ int main(int argc, char **argv) {
     if(!w32_strcmp(argv[2],"diagnostics")){
         for(unsigned i=0;i<70;i++)host.services.diagnostic(0,"stub","fixture.dll","FixtureMissing");
         host.services.diagnostic(0,"load","fixture.dll","missing-export");
+        host.services.diagnostic(0,"startup","fixture.exe","ready"); /* out of order */
+        const char *const stages[]={"begin","mapped","bound","ready"};
+        for(unsigned i=0;i<4;i++){
+            host.services.diagnostic(0,"startup","fixture.exe",stages[i]);
+            host.services.diagnostic(0,"startup","fixture.exe",stages[i]); /* duplicate */
+        }
+        host.services.diagnostic(0,"startup","fixture.exe","begin"); /* no replay */
         w32_kernel_model_finish();return 0;
     }
     if(!w32_strcmp(argv[2],"spawn-edges")){w32_kernel_model_spawn_edges();w32_kernel_model_finish();return 0;}
@@ -507,6 +536,7 @@ int main(int argc, char **argv) {
         }
     }
     int result = !w32_strcmp(argv[2], "kernel32") ? w32_kernel32_runtime()
+                 : !w32_strcmp(argv[2], "raw-protect") ? raw_protect(argv[3])
                  : !w32_strcmp(argv[2], "fixed-alloc") ? w32_kernel32_fixed_alloc()
                  : !w32_strcmp(argv[2], "restart-startup") ? restart_startup()
                  : !w32_strcmp(argv[2], "dialogs-startup") ? dialogs_startup(W32_DIALOGS_PATH, W32_DIALOGS_RESULT_VA)

@@ -75,6 +75,29 @@ class KernelLoaderTests(unittest.TestCase):
         self.assertEqual(out.count('[win32] stub fixture.dll!FixtureMissing'),1)
         self.assertIn('[win32] load check=missing-export',out)
         self.assertIn('pid=2 tid=1',out)
+        import re
+        self.assertEqual(re.findall(r'\[win32\] startup pid=2 tid=1 stage=(\w+) tick_ms=\d+',out),
+                         ['begin','mapped','bound','ready'])
+
+    def test_fully_raw_image_protection_bounds_pte_work(self):
+        # All 2049 image pages have file backing: no sparse virtual tail can
+        # bypass the shared-COW rebind work after a batched protection call.
+        raw = fixtures.template()
+        fixtures.put(raw, 0x86, 1, 2)  # one section
+        # Keep the exact preferred address beyond the large source snapshot.
+        for offset, value in ((4, 0x800000), (8, 0), (28, 0x10000000),
+                              (56, 0x801000), (60, 0x1000)):
+            fixtures.put(raw, fixtures.O + offset, value)
+        for offset, value in ((8, 0x800000), (16, 0x800000), (20, 0x1000)):
+            fixtures.put(raw, fixtures.TABLE + offset, value)
+        raw = raw[:0x1000] + bytes(0x800000)
+        image = self.images/'fully-raw.exe'
+        image.write_bytes(raw)
+        out = self.command('raw-protect', image)
+        self.assertIn('PASS fully raw image permissions COW isolation and bounded PTE work', out)
+        self.assertIn('protect_calls=5 ', out)  # two final runs + three COW transitions
+        self.assertIn('RAW_PROTECT pages=2049 ', out)
+        print(out, end='')
 
     def test_play_demand_actual_loader_named_ordinal_missing_and_deduplicated(self):
         out=self.command('play-demand',self.images/'console.exe')
@@ -192,6 +215,8 @@ class KernelLoaderTests(unittest.TestCase):
         self.assertIn('PASS kernel heap critical waits SEH filter',self.command('runtime',self.images/'console.exe'))
         out=self.command('startup',self.images/'compiled-tls.exe')
         self.assertIn('PASS kernel startup parameters TLS DATAFILE',out)
+        for stage in ('begin','mapped','bound','ready'):
+            self.assertEqual(out.count('stage='+stage+' '),1)
         self.assertIn('PASS kernel forced relocation COW',out)
         out=self.command('attach-fail',self.images/'consumer.exe')
         self.assertIn('PASS kernel attach failure start status rollback',out)
