@@ -255,6 +255,7 @@ static void dac_advance(cvga_state *v)
     if (++v->dac_component == 3) {
         v->dac_component = 0;
         ++v->dac_index;
+        if (!v->dac_read_mode) v->dac_write_index=v->dac_index;
     }
 }
 
@@ -272,7 +273,7 @@ uint8_t cvga_read_port(cvga_state *v, uint16_t port, uint8_t status1)
     case 0x3c5: return v->seq_index < 5 ? v->seq[v->seq_index] : 255;
     case 0x3c6: return v->dac_mask;
     case 0x3c7: return v->dac_read_mode ? 3 : 0;
-    case 0x3c8: return (uint8_t)(v->dac_index + v->dac_read_mode);
+    case 0x3c8: return v->dac_write_index;
     case 0x3c9:
         value = v->dac[v->dac_index][v->dac_component];
         dac_advance(v);
@@ -337,9 +338,15 @@ void cvga_write_port(cvga_state *v, uint16_t port, uint8_t value)
         v->dac_index = value;
         v->dac_component = 0;
         v->dac_read_mode = port == 0x3c7;
+        if (port==0x3c8) v->dac_write_index=value;
         return;
     case 0x3c9:
-        display = set_reg(&v->dac[v->dac_index][v->dac_component], value & 63);
+        /* S3 RE046-B pp. 36-38 (standard VGA DAC): the third component
+         * commits the whole RGB latch. Preserve its prefix across ownership
+         * changes; it cannot be recovered from CLUT readback. */
+        v->dac_pending[v->dac_component] = value & 63;
+        if (v->dac_component==2) for (unsigned k=0;k<3;k++)
+            display |= set_reg(&v->dac[v->dac_index][k],v->dac_pending[k]);
         dac_advance(v);
         break;
     case 0x3ce: v->gc_index = value & 15; return;

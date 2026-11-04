@@ -134,6 +134,7 @@ int dosvm_io_burst(struct dosvm *v, struct v86_frame *f)
         unsigned len = 0, width = big ? 4 : 2, moves = 0;
         bool rep = false;
         bool first = true;
+decode_prefix:
         for (;;) {
             if (!first && (len >= 15 || !io_burst_fetch(v, &n, len, &op))) return 0;
             first = false; len++;
@@ -146,11 +147,20 @@ int dosvm_io_burst(struct dosvm *v, struct v86_frame *f)
             ((uint16_t)n.tf.edx<0x3BC || (uint16_t)n.tf.edx>0x3BE)) {
             /* The first element already completed in the scalar emulator.
              * Reuse its complete per-element segment, DF and fault checks. */
-            int e = v->frame_pm ? dpmi_io_repeat(v, f) : v86_emulate(&v->monitor, f);
-            v->perf.cause = cause;
-            if (e) return e;
-            if (f->tf.ecx == n.tf.ecx) return 0; /* exception reflection or empty REP */
-            v->perf.batched++;
+            unsigned limit=(uint16_t)n.tf.edx==0x3C9 || (uint16_t)n.tf.edx==0x3C8 ? 1024u : 1u;
+            uint64_t tick=g_ticks;
+            if (burst_blocked(v,f)) return 0;
+            *f=n; /* any preceding MOV/INC has retired before this OUTS */
+            for (unsigned element=0;element<limit && g_ticks==tick && !burst_blocked(v,f);element++) {
+                uint32_t count=f->tf.ecx;
+                int e = v->frame_pm ? dpmi_io_repeat(v, f) : v86_emulate(&v->monitor, f);
+                v->perf.cause = cause;
+                if (e) return e;
+                if (f->tf.ecx==count) return 0; /* reflected exception or empty REP */
+                v->perf.batched++;
+                if (f->tf.cs!=n.tf.cs || f->tf.eip!=n.tf.eip) break;
+            }
+            if (limit>1) return 0; /* one bounded palette slice per exit */
             if (f->tf.cs != n.tf.cs || f->tf.eip != n.tf.eip) return 0;
             continue;
         }
@@ -180,11 +190,9 @@ int dosvm_io_burst(struct dosvm *v, struct v86_frame *f)
             n.tf.eip += len;
             if (!big) n.tf.eip &= 0xFFFF;
             len = 0; width = big ? 4 : 2;
-            if (!io_burst_fetch(v, &n, len++, &op)) return 0;
-            if (op == 0x66) {
-                width = big ? 2 : 4;
-                if (!io_burst_fetch(v, &n, len++, &op)) return 0;
-            }
+            if (!io_burst_fetch(v, &n, 0, &op)) return 0;
+            first=true; rep=false;
+            goto decode_prefix; /* includes INC DX; REP OUTSB after 3C8h */
         }
         uint16_t port = (uint16_t)n.tf.edx;
         if (op >= 0xE4 && op <= 0xE7) {

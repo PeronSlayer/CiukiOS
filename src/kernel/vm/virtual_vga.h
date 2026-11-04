@@ -33,7 +33,7 @@
 #define CVGA_PLANE_SIZE 65536UL
 #define CVGA_DIRTY_GRANULE 8u       /* plane bytes represented by one dirty bit */
 #define CVGA_DIRTY_BYTES 1024u      /* 65536 / 8 / 8 per plane */
-#define CVGA_STATE_BYTES 267092UL
+#define CVGA_STATE_BYTES 267096UL
 #define CVGA_BLINK_VISIBLE 1u
 #define CVGA_CURSOR_VISIBLE 2u
 
@@ -51,6 +51,8 @@ typedef struct cvga_state {
     uint8_t seq_index, gc_index, crtc_index, attr_index, attr_data_phase;
     uint8_t misc, feature, enable;
     uint8_t dac_mask, dac_index, dac_component, dac_read_mode;
+    uint8_t dac_write_index;          /* 3C8h readback independent of read cursor */
+    uint8_t dac_pending[3];           /* RGB write latch; CLUT commits on blue */
     uint32_t changes;                /* monotonically wrapping invalidation */
     /* Incremented only when a value read by scanout (CRTC, attribute, DAC,
      * DAC mask, clocking/reset/character-map sequencer registers, GC shift and

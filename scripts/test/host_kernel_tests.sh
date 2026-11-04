@@ -8,6 +8,11 @@ export TMPDIR="$out" PYTHONDONTWRITEBYTECODE=1
 
 source "$root/tests/host/runner.sh"
 dosvm_exceptions=0  # --dosvm-exceptions: shared fixtures, focused exception checks only
+dosvm_dosvga=0
+if [[ ${1:-} == --dosvm-dosvga ]]; then
+    dosvm_dosvga=1
+    set -- --dosvm
+fi
 if [[ ${1:-} == --dosvm-exceptions ]]; then
     dosvm_exceptions=1
     set -- --dosvm
@@ -460,7 +465,7 @@ else
             -Wl,--gc-sections -fsanitize=address,undefined -I "$root/src/kernel/include" \
             "$root/tests/host/ledger_test.c" -o "$out/ledger_test_normal"
     }
-    if ((!dosvm_exceptions)); then host_run_group dosvm-profile-build group_profile_build; fi
+    if ((!dosvm_exceptions && !dosvm_dosvga)); then host_run_group dosvm-profile-build group_profile_build; fi
 fi
 network_sources=("$root/src/kernel/net/ipx_config.c" "$root/src/kernel/net/bridge.c" "$root/src/kernel/vm/dosvm_ipx.c" "$root/src/kernel/vm/dosvm_ne2000.c")
 guest_cpu=()
@@ -499,19 +504,30 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -Wno-pointer-to-int-cast -fsanitize=
     "$root/src/kernel/vm/vga_x86.c" "$root/src/kernel/vm/vga_presenter.c" \
     "$out/dosvm_audio_vm_source.o" "$out/dosvm_audio_opl3.o" "$out/dosvm_audio_mixer.o" \
     "${guest_cpu[@]}" "$pool" -pthread -Wl,-u,pool_fixture_start -o "$out/dosvm_test"
-if ((dosvm_exceptions)); then
+if ((dosvm_dosvga)); then
+    CIUKI_VM_DOSVGA=1 "$out/dosvm_test"
+elif ((dosvm_exceptions)); then
     CIUKI_VM_EXCEPTIONS=1 "$out/dosvm_test"
 else
     "$out/dosvm_test"
 fi
 
 }
+if ((dosvm_dosvga)); then
+    host_run_group dosvm-dosvga group_dosvm_default
+    host_summary dosvm-dosvga
+    exit
+fi
 if ((dosvm_exceptions)); then
     host_run_group dosvm-exceptions group_dosvm_default
     host_summary dosvm-exceptions
     exit
 fi
 host_run_group dosvm-default group_dosvm_default
+group_dosvm_dosvga() {
+CIUKI_VM_DOSVGA=1 "$out/dosvm_test"
+}
+host_run_group dosvm-dosvga group_dosvm_dosvga
 group_dosvm_trace() {
 CIUKI_VM_DISK_TRACE=1 "$out/dosvm_test"
 

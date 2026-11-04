@@ -201,6 +201,20 @@ int dosvm_vga_port(struct dosvm *v, uint16_t port, unsigned width,
             if (write) {
                 unsigned reg = video_register(&v->vga, p);
                 if (p == 0x3C8 || p == 0x3C9) v->video_dac_burst = true; /* fx-27 */
+                if (p==0x3C6 || p==0x3C8 || p==0x3C9) {
+                    /* No paging, geometry lookup or pair of serialized
+                     * clocks for each palette component. The enclosing
+                     * exit still measures the whole burst's actual cost. */
+                    v->perf.vga_reg=reg; v->perf.port_count[reg]++;
+                    uint8_t data=(uint8_t)(*value>>(8*i));
+                    uint32_t before=v->vga.display_changes;
+                    if (!dosvm_fullscreen_dac_write(v,(uint16_t)p,data)) cvga_write_port(&v->vga,(uint16_t)p,data);
+                    if (v->fullscreen_retry && before!=v->vga.display_changes) {
+                        const struct dos_video_mode *m=dos_video_mode(v->vbe_mode);
+                        if (m && m->bpp==8) dosvm_fullscreen_video(v);
+                    }
+                    continue;
+                }
                 uint64_t begin = dosvm_perf_task_clock();
                 v->perf.vga_reg = reg; v->perf.port_count[reg]++;
                 /* f3-19: the common data-port path. A single-plane change
@@ -270,6 +284,10 @@ int dosvm_vga_port(struct dosvm *v, uint16_t port, unsigned width,
              * DAC, CRTC or other reads in the same range). */
             else {
                 v->perf.vga_reg = video_register(&v->vga, p);
+                /* Warcraft's VBE retrace waits dominate the non-DAC VGA
+                 * exits in windows 5/6. The same bounded, read-only decoder
+                 * can retire their TEST/branch/IN loop without a new #GP. */
+                if (p==0x3DA || p==0x3BA) v->video_dac_burst=true;
                 byte = cvga_read_port(&v->vga, (uint16_t)p,
                                       p == 0x3DA || p == 0x3BA ? dosvm_vga_status(v, g_ticks) : 0);
             }
@@ -1053,7 +1071,7 @@ static unsigned dac_counted_run(struct dosvm *v, struct v86_frame *f, cvx_cpu *c
                                 struct dac_bus *b, const cvx_bus *bus,
                                 unsigned budget, uint64_t tick)
 {
-    if (v->fullscreen || v->fullscreen_hold || !c->code32 || c->eip < 6 ||
+    if (!dosvm_vga_ports_modeled(v) || v->fullscreen_hold || !c->code32 || c->eip < 6 ||
         (c->gpr[CVX_EDX] & 0xFFFFu) != 0x3C9) return 0;
     uint8_t code[9];
     for (unsigned i=0; i<sizeof(code); i++) {

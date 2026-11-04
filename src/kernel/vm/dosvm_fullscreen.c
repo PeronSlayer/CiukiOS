@@ -14,6 +14,12 @@
 #include <ciuki/audio.h>
 static struct dosvm *fullscreen_owner;
 static bool fullscreen_busy, fullscreen_return;
+/* Power owns this inhibition until reversible rollback/resume completes;
+ * a terminal quiesce retains it for the rest of the boot. */
+static bool fullscreen_power;
+/* Clearing the VM owner is not proof that the desktop was restored. Only
+ * a successful end of an actual display lease clears a failed restoration. */
+static int fullscreen_restore_error;
 /* The guest's mode-change continuation can overlap a sleeping display
  * worker. Each owns its pin; neither may restore the other's busy state. */
 static struct dosvm *fullscreen_mode_vm;
@@ -30,6 +36,7 @@ static uint64_t fullscreen_guest_cycles;
  * in docs/validation/fx-fsframe.md. Progress never removes this ceiling. */
 #define FS_FIRST_FRAME_MAX_MS 120000u
 static bool fullscreen_frame_seen;
+static bool fullscreen_palette_frame;
 static bool fullscreen_linear,fullscreen_model_changed;
 static uint64_t fullscreen_sample_tick;
 static bool fullscreen_sample_frame;
@@ -131,6 +138,16 @@ void dosvm_fullscreen_status(struct dosvm *v, uint16_t port, unsigned width, uin
 static struct vga_sentry sentry;
 static struct dosvm_key sentry_pending;
 static uint64_t sentry_next;
+/* SoundSentry also reads status/AC; restore from the trapped owner's
+ * shadow, since generic hardware cannot reveal the old flip-flop phase. */
+static void sentry_cursor(void)
+{
+    if (!fullscreen_owner || fullscreen_linear) return;
+    const cvga_state *g=&fullscreen_owner->vga;
+    uint16_t status=g->misc&1 ? 0x3DA : 0x3BA;
+    hardware.in(hardware.arg,status); hardware.out(hardware.arg,0x3C0,g->attr_index);
+    if (!g->attr_data_phase) hardware.in(hardware.arg,status);
+}
 /* Audio worker only posts identity; display worker alone accesses registers. */
 void dosvm_sound_played(struct dosvm_key key)
 {
@@ -149,7 +166,9 @@ void dosvm_sound_played(struct dosvm_key key)
 static void sentry_clear(void)
 {
     uint32_t irq=irq_save();
+    bool attr=sentry.effect==2;
     vga_sentry_restore(&sentry,&hardware);
+    if (attr) sentry_cursor();
     sentry_pending=(struct dosvm_key){0};
     irq_restore(irq);
 }
@@ -157,6 +176,7 @@ static void sentry_poll(struct dosvm *v)
 {
     uint32_t irq=irq_save();
     unsigned effect=audio_sentry_effect ? audio_sentry_effect() : 0;
+    bool attr=sentry.effect==2;
     if (sentry.effect && (g_ticks>=sentry.until || !effect)) vga_sentry_restore(&sentry,&hardware);
     if (sentry_pending.id==v->info.key.id && sentry_pending.generation==v->info.key.generation) {
         struct cvga_geometry g;
@@ -164,20 +184,63 @@ static void sentry_poll(struct dosvm *v)
         vga_sentry_begin(&sentry,&hardware,effect,graphics,g_ticks);
         sentry_pending=(struct dosvm_key){0};
     }
+    if (attr || sentry.effect==2) sentry_cursor();
     irq_restore(irq);
 }
 int dosvm_fullscreen_port(uint16_t port, unsigned width, bool write, uint32_t *value)
 {
+    /* An indexed OUTW is one guest instruction. A display return must not
+     * split its index/data bytes; the bounded access is at most four bytes. */
+    uint32_t flags=irq_save();
+    struct dosvm *v=fullscreen_owner;
     uint32_t result=0;
     for (unsigned i=0;i<width;i++) {
         unsigned p=(unsigned)port+i; uint8_t byte=0xFF;
-        if (ciuki_vga_port(p)) {
-            if (write) outb(p,(uint8_t)(*value>>(8*i)));
-            else byte=inb(p);
+        if (v && ciuki_vga_port(p) && fs_access()) {
+            cvga_state *g=&v->vga;
+            bool inactive=((p==0x3B4 || p==0x3B5 || p==0x3BA) && (g->misc&1)) ||
+                ((p==0x3D4 || p==0x3D5 || p==0x3DA) && !(g->misc&1));
+            if (inactive) { result|=0xFFu<<(8*i); continue; }
+            uint8_t *index=p==0x3C4 ? &g->seq_index : p==0x3CE ? &g->gc_index :
+                (p==0x3B4 || p==0x3D4) ? &g->crtc_index : 0;
+            /* Keep the full index: masking an S3 extension into a standard
+             * index would let its following data write alter the wrong VGA
+             * register. No extension/unlock or accelerator cycle is passed. */
+            bool standard=index ? true : p==0x3C5 ? g->seq_index<5 :
+                p==0x3CF ? g->gc_index<9 : (p==0x3B5 || p==0x3D5) ? g->crtc_index<25 :
+                p==0x3C0 ? (g->attr_index&31)<21 :
+                (p==0x3C1 && (g->attr_index&31)<21) || p==0x3C2 || p==0x3C3 || (p>=0x3C6 && p<=0x3C9) ||
+                p==0x3CA || p==0x3CC || p==0x3BA || p==0x3DA;
+            if (write) {
+                byte=(uint8_t)(*value>>(8*i));
+                if (index) {
+                    *index=byte;
+                    standard=byte<(p==0x3C4 ? 5u : p==0x3CE ? 9u : 25u);
+                } else if (p==0x3C0) {
+                    bool data=g->attr_data_phase;
+                    standard=(data ? g->attr_index&31 : byte&31)<21;
+                    /* An ignored extension must not desynchronize the next
+                     * standard transaction's hardware flip-flop. */
+                    if (standard) {
+                        hardware.in(hardware.arg,g->misc&1 ? 0x3DA : 0x3BA);
+                        if (data) hardware.out(hardware.arg,0x3C0,g->attr_index);
+                    }
+                    cvga_write_port(g,(uint16_t)p,byte);
+                } else cvga_write_port(g,(uint16_t)p,byte);
+                if (standard) hardware.out(hardware.arg,(uint16_t)p,byte);
+            } else {
+                /* Hardware status retains the qualified retrace behavior;
+                 * its read also resets the explicitly shadowed AC phase.
+                 * DAC reads use the shadow's lossless component cursor. */
+                if (standard) byte=hardware.in(hardware.arg,(uint16_t)p);
+                uint8_t modeled=cvga_read_port(g,(uint16_t)p,byte);
+                if (p==0x3C0 || (p>=0x3C6 && p<=0x3C9) || index) byte=modeled;
+            }
         }
         result|=(uint32_t)byte<<(8*i);
     }
     if (!write) *value=result;
+    irq_restore(flags);
     return 0;
 }
 /* Granted aperture PTEs of the owner: their D bits join fullscreen_dirty;
@@ -240,7 +303,7 @@ void dosvm_fullscreen_model_begin(struct dosvm *v)
     /* fx-22: the adapter differs from the model only where the guest wrote. */
     uint32_t flags=irq_save(); uint32_t pages=collect_dirty(v,false); irq_restore(flags);
     bool palette=v->fullscreen_transfer_ax==0x1007 || v->fullscreen_transfer_ax==0x1009;
-    (void)vga_hardware_capture_service(&v->vga,&hardware,dirty_planes(pages),palette);
+    (void)vga_hardware_capture_shadow(&v->vga,&hardware,dirty_planes(pages),0,0,palette);
     for (unsigned i=0;i<16;i++) {
         transfer_palette[i]=v->vga.attr[i];
         if (!palette) v->vga.attr[i]=PALETTE_UNKNOWN;
@@ -312,7 +375,7 @@ bool dosvm_fullscreen_active(struct dosvm_key key)
 void dosvm_fullscreen_switch(const struct task *t)
 {
     bool owner=fullscreen_owner && fullscreen_owner->fullscreen &&
-        !fullscreen_linear &&
+        !fullscreen_linear && !fullscreen_revoked && !fullscreen_return && !fullscreen_power &&
         !fullscreen_owner->fullscreen_hold && fullscreen_owner->info.state<DOSVM_STOPPING &&
         fullscreen_owner->task==t;
     arch_vga_io(owner);
@@ -428,6 +491,47 @@ void dosvm_fullscreen_mode_changed(struct dosvm *v)
 }
 /* The DAC and mask last loaded into the adapter by the VBE transport. */
 static uint8_t fullscreen_dac[256][3],fullscreen_mask;
+static unsigned fullscreen_dac_bits;
+static bool fullscreen_dac_cursor;
+static uint8_t fullscreen_dac_index,fullscreen_dac_component;
+static uint8_t dac_native(uint8_t c)
+{ return fullscreen_dac_bits==8 ? (uint8_t)((c<<2)|(c>>4)) : c; }
+/* One short atomic transaction couples guest shadow, native-width output
+ * and transport cache. The display worker may have disturbed the hardware
+ * cursor since the last guest component; replay only that entry's prefix. */
+bool dosvm_fullscreen_dac_write(struct dosvm *v, uint16_t port, uint8_t byte)
+{
+    if (!v->fullscreen || !v->vbe_mode) return false;
+    uint32_t flags=irq_save();
+    if (fullscreen_owner!=v || !v->fullscreen || !fullscreen_linear || fullscreen_revoked ||
+        fullscreen_return || !fs_access() || (fullscreen_dac_bits!=6 && fullscreen_dac_bits!=8)) {
+        irq_restore(flags); return false;
+    }
+    cvga_state *g=&v->vga;
+    uint32_t before=g->display_changes;
+    if (port==0x3C6) { outb(port,byte); fullscreen_mask=byte; }
+    else if (port==0x3C8) {
+        outb(port,byte); fullscreen_dac_index=byte; fullscreen_dac_component=0; fullscreen_dac_cursor=true;
+    } else if (port==0x3C9) {
+        if (!fullscreen_dac_cursor || fullscreen_dac_index!=g->dac_index || fullscreen_dac_component!=g->dac_component) {
+            outb(0x3C8,g->dac_index);
+            for (unsigned k=0;k<g->dac_component;k++) outb(0x3C9,dac_native(g->dac_pending[k]));
+        }
+        byte&=63;
+        outb(port,dac_native(byte));
+        fullscreen_dac_index=g->dac_index; fullscreen_dac_component=g->dac_component;
+        if (++fullscreen_dac_component==3) { fullscreen_dac_component=0; fullscreen_dac_index++; }
+        fullscreen_dac_cursor=true;
+    } else { irq_restore(flags); return false; }
+    uint8_t index=g->dac_index,component=g->dac_component;
+    cvga_write_port(g,port,byte);
+    if (port==0x3C9 && component==2) memcpy(fullscreen_dac[index],g->dac[index],3);
+    if (before!=g->display_changes) fullscreen_palette_frame=true;
+    /* Do not consume display_changes here: another model/BIOS palette
+     * change can still be awaiting the worker. Its cache comparison is cheap. */
+    irq_restore(flags);
+    return true;
+}
 /* True when an effective palette change (DAC entries or DAC mask differing
  * from the adapter's) was loaded. vga.display_changes also counts CRTC,
  * sequencer and graphics register writes, which this transport does not
@@ -437,25 +541,34 @@ static bool linear_palette(struct dosvm *v,bool force)
 {
     const struct dos_video_mode *m=dos_video_mode(v->vbe_mode);
     if (!m || m->bpp!=8) return false;
-    unsigned bits=display_fullscreen_dac_bits();
+    unsigned bits=fullscreen_dac_bits;
     if (bits!=6 && bits!=8) return false;
     if (!force && fullscreen_palette==v->vga.display_changes) return false;
-    fullscreen_palette=v->vga.display_changes;
+    uint32_t changes=v->vga.display_changes;
     if (!force && fullscreen_mask==v->vga.dac_mask &&
-        !memcmp(fullscreen_dac,v->vga.dac,sizeof(fullscreen_dac))) return false;
-    outb(0x3C6,v->vga.dac_mask);outb(0x3C8,0);
+        !memcmp(fullscreen_dac,v->vga.dac,sizeof(fullscreen_dac))) { fullscreen_palette=changes; return false; }
+    uint32_t flags=irq_save();
+    outb(0x3C6,v->vga.dac_mask); fullscreen_mask=v->vga.dac_mask;
+    irq_restore(flags);
     /* Guests retain six-bit components. A BIOS mode set resets the DAC
      * to six bits; expand only for a provider's verified eight-bit CLUT. */
-    for (unsigned i=0;i<256;i++) for (unsigned k=0;k<3;k++) {
-        unsigned c=v->vga.dac[i][k];outb(0x3C9,bits==8 ? (c<<2)|(c>>4) : c);
+    for (unsigned i=0;i<256;i++) {
+        flags=irq_save();
+        outb(0x3C8,(uint8_t)i);
+        for (unsigned k=0;k<3;k++) {
+            uint8_t c=v->vga.dac[i][k];outb(0x3C9,dac_native(c)); fullscreen_dac[i][k]=c;
+        }
+        fullscreen_dac_cursor=false;
+        irq_restore(flags);
     }
-    memcpy(fullscreen_dac,v->vga.dac,sizeof(fullscreen_dac)); fullscreen_mask=v->vga.dac_mask;
+    fullscreen_palette=changes;
     return true;
 }
 int dosvm_fullscreen_enter(struct dosvm_key key)
 {
     struct dosvm *v=dosvm_lookup(key);
     if (!v || !dosvm_valid(key)) return -ESRCH;
+    if (fullscreen_power) return -EBUSY;
     if (dosvm_fullscreen_active(key)) return 0;
     if (fullscreen_busy || fullscreen_owner) return -EBUSY;
     if (!v->owner_pid || !v->window_input || !same_key(key,dosvm_focused_key())) return -EACCES;
@@ -465,7 +578,12 @@ int dosvm_fullscreen_enter(struct dosvm_key key)
     uint16_t mode=v->vbe_mode ? v->vbe_mode : bios_mode;
     if (v->vbe_mode ? !display_fullscreen_supported(mode) : !cvga_find_mode(mode))
         return entry_windowed(key,-EOPNOTSUPP);
+    /* The mode read above may yield. Serialize admission with power's
+     * inhibition before publishing an in-flight transaction. */
+    uint32_t flags=irq_save();
+    if (fullscreen_power || fullscreen_busy || fullscreen_owner) { irq_restore(flags); return -EBUSY; }
     fullscreen_busy=true;
+    irq_restore(flags);
     fullscreen_service_task=g_current;
     boost=boost_begin();
     fullscreen_linear=v->vbe_mode!=0; fullscreen_model_changed=false; fullscreen_status_virtual=false;
@@ -492,6 +610,7 @@ int dosvm_fullscreen_enter(struct dosvm_key key)
     hardware=(struct vga_hardware_bus){fullscreen_mapping,fs_in,fs_out,fs_read,fs_write,false};
     if ((e=display_fullscreen_begin(mode))) {
         recovery_failed=e<0;
+        if (recovery_failed) fullscreen_restore_error=e;
         goto resume;
     }
     if ((e=display_fullscreen_checkpoint("vga-load",0))) goto rollback;
@@ -499,6 +618,7 @@ int dosvm_fullscreen_enter(struct dosvm_key key)
     if (fullscreen_linear) {
         const struct dos_video_mode *m=dos_video_mode(mode);
         unsigned bits=display_fullscreen_dac_bits();
+        fullscreen_dac_bits=m->bpp==8 ? bits : 0; fullscreen_dac_cursor=false;
         if (m->bpp==8 && bits!=6 && bits!=8) { e=-EOPNOTSUPP; goto rollback; }
         (void)linear_palette(v,true);
         e=dosvm_vbe_flush(v,true);
@@ -520,6 +640,7 @@ int dosvm_fullscreen_enter(struct dosvm_key key)
     }
     if (!dosvm_valid(key) || !same_key(key,dosvm_focused_key())) { e=-EINTR; goto rollback; }
     if ((e=display_fullscreen_checkpoint("guest-grant",0))) goto rollback;
+    if (fullscreen_power) { e=-EBUSY; goto rollback; }
     if ((e=map_aperture(v,true))) { map_aperture(v,false); goto rollback; }
     dosvm_kbd_release(v); dosvm_mouse_event(v,0,0,0);
     fullscreen_dirty=0; fullscreen_revoked=false; /* the load above is a full synchronisation */
@@ -533,9 +654,11 @@ int dosvm_fullscreen_enter(struct dosvm_key key)
     v->fullscreen_seconds=v->fullscreen_frame_seconds=0;
     fullscreen_sample_tick=g_ticks; fullscreen_sample_frame=false;
     fullscreen_frame_seen=mode<=3; /* a static text prompt need not store again */
+    fullscreen_palette_frame=false;
     /* Arm before resuming: the native worker observes hardware PTE D bits,
      * independent of guest instruction progress and idle hints. */
     e=display_fullscreen_checkpoint("watchdog-armed",0);
+    if (!e && fullscreen_power) e=-EBUSY;
     if (e) {
         fullscreen_owner=0; v->fullscreen=false; map_aperture(v,false);
         goto rollback;
@@ -554,6 +677,7 @@ rollback:
     {
         dosvm_vbe_direct_revoke(v);
         int restored=display_fullscreen_end();
+        fullscreen_restore_error=restored;
         recovery_failed=restored!=0;
         if (restored) e=restored;
     }
@@ -576,6 +700,10 @@ int dosvm_fullscreen_leave(struct dosvm_key key, bool background)
     }
     fullscreen_busy=true;
     fullscreen_service_task=g_current;
+    /* Re-trap before even a diagnostic checkpoint can yield. The return
+     * flag also prevents the scheduler from reopening this owner's ports. */
+    fullscreen_return=true;
+    arch_vga_io(false);
     irq_restore(flags);
     struct fs_boost boost=boost_begin();
     uint64_t began=g_ticks;
@@ -622,7 +750,7 @@ int dosvm_fullscreen_leave(struct dosvm_key key, bool background)
          * page by page, within FS_CAPTURE_MS. */
         uint64_t until=deadline_after_ms(FS_CAPTURE_MS);
         wanted=dirty_planes(dirty);
-        captured=vga_hardware_capture_pages(&v->vga,&hardware,wanted,capture_expired,&until);
+        captured=vga_hardware_capture_shadow(&v->vga,&hardware,wanted,capture_expired,&until,true);
         capture=captured==wanted ? "complete" : "partial";
     }
     bool capture_lost=captured!=wanted;
@@ -641,6 +769,7 @@ int dosvm_fullscreen_leave(struct dosvm_key key, bool background)
     dosvm_kbd_release(v); dosvm_mouse_event(v,0,0,0); v->pointer_known=false; v->mouse_captured=false;
     uint64_t restore_began=g_ticks;
     int restored=display_fullscreen_end();
+    fullscreen_restore_error=restored;
     uint64_t restore_ms=g_ticks-restore_began;
     int revoke_result=e;
     if (!e) e=restored;
@@ -687,6 +816,35 @@ void dosvm_fullscreen_stopping(struct dosvm *v)
     }
     v->fullscreen_suspended=false;
 }
+/* Power thread context, before any provider/firmware state transition.
+ * Establish inhibition even without an owner, and before a return can yield.
+ * A refused reversible request must finish_power as part of its rollback. */
+int dosvm_fullscreen_prepare_power(void)
+{
+    uint32_t flags=irq_save();
+    fullscreen_power=true;
+    fullscreen_request=(struct dosvm_key){0};
+    arch_vga_io(false);
+    struct dosvm *v=fullscreen_owner;
+    if (!v) {
+        bool busy=fullscreen_busy || fullscreen_mode_vm;
+        int e=fullscreen_restore_error;
+        irq_restore(flags); return busy ? -EBUSY : e;
+    }
+    struct dosvm_key key=dosvm_key(v);
+    fullscreen_return=true; arch_vga_io(false); return_cause(DOSVM_FS_REQUEST);
+    display_fullscreen_return_request();
+    bool busy=fullscreen_busy || fullscreen_mode_vm;
+    irq_restore(flags);
+    return busy ? -EBUSY : dosvm_fullscreen_leave(key,false);
+}
+void dosvm_fullscreen_finish_power(void)
+{
+    uint32_t flags=irq_save();
+    fullscreen_request=(struct dosvm_key){0};
+    fullscreen_power=false;
+    irq_restore(flags);
+}
 void dosvm_fullscreen_progress(struct dosvm *v, uint32_t cs, uint32_t ip)
 {
     if (fullscreen_owner!=v) return;
@@ -730,6 +888,7 @@ void dosvm_fullscreen_poll(void)
              * pixel store came 4120 ms into the 5 s first-frame watchdog). */
             const struct dos_video_mode *m=dos_video_mode(v->vbe_mode);
             bool palette=linear_palette(v,false) && m && m->bpp==8; /* direct colour ignores the DAC */
+            flags=irq_save(); palette|=fullscreen_palette_frame; fullscreen_palette_frame=false; irq_restore(flags);
             int frame=dosvm_vbe_flush(v,false);
             if (frame<0) { v->fullscreen_error=frame; fullscreen_return=true; return_cause(DOSVM_FS_PRESENT_ERROR); }
             if (frame>0) fullscreen_sample_frame=true;
@@ -868,14 +1027,22 @@ bool dosvm_fullscreen_input(uint16_t type, uint16_t code, int32_t value)
             if (value==1) { fullscreen_owner->clipboard_screen=true; dosvm_idle_wake(fullscreen_owner); }
             return true;
         }
-        if (ctrl && alt && (code==0x153 || code==0x53)) return false; /* system path */
+        if (ctrl && alt && (code==0x153 || code==0x53)) {
+            if (fullscreen_owner && value==1) {
+                fullscreen_return=true; arch_vga_io(false);
+                display_fullscreen_return_request();
+                return_cause(DOSVM_FS_BACKGROUND);
+            }
+            return false; /* system path; capture remains the display worker's */
+        }
         if (to_guest && !fullscreen_owner) return false;   /* a window: on to the DOS Box */
         if (!to_guest && value==1 && alt && !ctrl && (code==0x1C || code==0x11C || (code==0x0F && fullscreen_owner))) {
-            if (fullscreen_busy) { swallowed=code; return true; }
+            if (fullscreen_busy || fullscreen_power) { swallowed=code; return true; }
             struct dosvm_key key=dosvm_focused_key();
             if (fullscreen_owner) {
                 display_fullscreen_return_request();
                 fullscreen_return=true; fullscreen_background=code==0x0F;
+                arch_vga_io(false);
                 return_cause(code==0x0F ? DOSVM_FS_BACKGROUND : DOSVM_FS_HOTKEY);
             }
             else {
@@ -895,7 +1062,8 @@ bool dosvm_fullscreen_input(uint16_t type, uint16_t code, int32_t value)
      * it is switching; only pointer motion is dropped. */
     if (v->fullscreen_hold || fullscreen_return) {
         if (type==INPUT_KEY) { dosvm_kbd_event(v,code,value); dosvm_idle_wake(v); }
-        return true;
+        /* Keep system modifiers balanced while the return is pending too. */
+        return !(type==INPUT_KEY && (code==0x38 || code==0x138 || code==0x1D || code==0x11D));
     }
     if (type==INPUT_KEY) dosvm_kbd_event(v,code,value);
     else if (type==INPUT_REL && code==INPUT_WHEEL)

@@ -151,7 +151,7 @@ static void test_egablank(void)
     for (unsigned frame = 0; frame < 4; frame++) {
         unsigned page = (frame + 1) & 1;
         egb_guest_draw(v, page * 0x2000, 0x2000, (uint8_t)frame);
-        (void)cvga_read_port(&fs_card, 0x3DA, 0);
+        (void)port_in(v, 0x3DA, 1);
         egb_int10(v, "flip", 0x0500 | page, 0, 0, 0);
         egb_kept();
         EGB_CYCLES(!egb_writes);                       /* no reload of planes */
@@ -180,22 +180,22 @@ static void test_egablank(void)
      * flip-flop stays in its data state after the closing index 20h. On
      * QEMU 3C0h then reads 00h; the transfer must neither disable the
      * display nor replace the guest's register with the model's value. */
-    (void)cvga_read_port(&fs_card, 0x3DA, 0);
-    cvga_write_port(&fs_card, 0x3C0, 0x01); cvga_write_port(&fs_card, 0x3C0, 0x3F);
-    cvga_write_port(&fs_card, 0x3C0, 0x20);
+    (void)port_in(v, 0x3DA, 1);
+    port_out(v, 0x3C0, 1, 0x01); port_out(v, 0x3C0, 1, 0x3F);
+    port_out(v, 0x3C0, 1, 0x20);
     CHECK(fs_card.attr_data_phase && fs_card.attr[1] == 0x3F);
     egb_int10(v, "flip-after-guest-palette", 0x0501, 0, 0, 0);
     egb_kept();
     CHECK(fs_card.attr_index == 0x20 && fs_card.attr_data_phase && fs_card.attr[1] == 0x3F);
     /* The guest's next index write is still data: the flip-flop it left. */
-    cvga_write_port(&fs_card, 0x3C0, 0x20); CHECK(!fs_card.attr_data_phase);
+    port_out(v, 0x3C0, 1, 0x20); CHECK(!fs_card.attr_data_phase);
     /* The service's store of the value the model already held still loads. */
     egb_int10(v, "same-value", 0x1000, (unsigned)palette[1] << 8 | 1, 0, 0);
     egb_palette_load(1); CHECK(fs_card.attr[1] == palette[1]);
     /* AX=1009h returns the guest's own loads (the palette is read back). */
-    (void)cvga_read_port(&fs_card, 0x3DA, 0);
-    cvga_write_port(&fs_card, 0x3C0, 0x02); cvga_write_port(&fs_card, 0x3C0, 0x3E);
-    cvga_write_port(&fs_card, 0x3C0, 0x20);
+    (void)port_in(v, 0x3DA, 1);
+    port_out(v, 0x3C0, 1, 0x02); port_out(v, 0x3C0, 1, 0x3E);
+    port_out(v, 0x3C0, 1, 0x20);
     egb_int10(v, "read-palette", 0x1009, 0, 0, 0x0100);
     uint8_t table[17]; CHECK(!dosvm_read(v, 0x20100, table, sizeof(table)));
     CHECK(table[2] == 0x3E && table[1] == palette[1] && table[16] == 1);

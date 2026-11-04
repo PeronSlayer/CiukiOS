@@ -67,7 +67,7 @@ static void test_registers(void)
     cvga_write_port(&v, 0x3c9, 6);
     cvga_write_port(&v, 0x3c7, 255);
     EQ(cvga_read_port(&v, 0x3c7, 0), 3);
-    EQ(cvga_read_port(&v, 0x3c8, 0), 0); /* read-mode visible index is save + 1 */
+    EQ(cvga_read_port(&v, 0x3c8, 0), 1); /* write cursor survives a read-index load */
     EQ(cvga_read_port(&v, 0x3c9, 0), 63);
     EQ(cvga_read_port(&v, 0x3c9, 0), 17);
     EQ(cvga_read_port(&v, 0x3c9, 0), 32);
@@ -415,7 +415,7 @@ static void test_dirty_and_peek(void)
     cr(12, 1); EQ(v.display_changes, before + 1);
     cr(12, 1); EQ(v.display_changes, before + 1);      /* same value */
     cvga_write_port(&v, 0x3c8, 9); cvga_write_port(&v, 0x3c9, 1);
-    EQ(v.display_changes, before + 2);
+    EQ(v.display_changes, before + 1); /* pending red: CLUT unchanged */
     cvga_write_port(&v, 0x3c9, 0); cvga_write_port(&v, 0x3c9, 0);
     EQ(v.display_changes, before + 2);                 /* unchanged components */
     cvga_read_port(&v, 0x3da, 0); cvga_write_port(&v, 0x3c0, 0x20);

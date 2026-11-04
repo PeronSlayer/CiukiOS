@@ -10,8 +10,11 @@ static inline void arch_vga_bitmap(uint8_t *bitmap, bool enabled)
 {
     /* Per-port bits: 3BCh-3BFh is a parallel port and stays denied. */
     for (unsigned port=CIUKI_VGA_MONO_FIRST;port<CIUKI_VGA_COLOR_END;port++) {
-        bool vga=ciuki_vga_port(port);
-        if (vga && enabled) bitmap[port/8]&=(uint8_t)~(1u<<(port%8));
+        /* fx-dosvga: only the standard read-only feature/misc aliases have
+         * no hidden cursor or shared indexed extensions. AC/status, DAC,
+         * scanout and all indexed pairs stay trapped even for the owner. */
+        bool direct=port==0x3CA || port==0x3CC;
+        if (direct && enabled) bitmap[port/8]&=(uint8_t)~(1u<<(port%8));
         else bitmap[port/8]|=(uint8_t)(1u<<(port%8));
     }
 }

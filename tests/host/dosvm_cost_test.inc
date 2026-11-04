@@ -116,13 +116,11 @@ static void test_cost_bursts(void)
     v->monitor.pic[0].imr = v->monitor.pic[1].imr = 0xFF;
     v->monitor.vif = true; v->monitor.state = V86_RUNNING;
     step(v, 13, 0);
-    CHECK(!left && cur.tf.eip == 0 && cur.tf.ecx == 0xB0000040 && cur.tf.esi == 0xA0000040);
-    step(v, 13, 0);
     CHECK(!left && cur.tf.eip == 2 && cur.tf.ecx == 0xB0000000 && cur.tf.esi == 0xA0000080);
-    CHECK(v->perf.batched == 126);
+    CHECK(v->perf.batched == 127); /* fx-dosvga: whole palette REP in one exit */
     /* The REP cursor also progresses backwards and respects the 16-bit high halves. */
     cur.tf.eip = 0; cur.tf.eflags |= 0x400; cur.tf.ecx = 0xB0000080; cur.tf.esi = 0xA000007F;
-    step(v, 13, 0); step(v, 13, 0);
+    step(v, 13, 0);
     CHECK(!left && cur.tf.eip == 2 && cur.tf.esi == 0xA000FFFF && cur.tf.ecx == 0xB0000000);
     CHECK(!dosvm_write(v, 0x30000, out, sizeof(out)));
     cur.tf.eip = 0; cur.tf.eflags &= ~0x400;
@@ -166,10 +164,10 @@ static void test_cost_bursts(void)
     CHECK(!as_map(&v->as, 0x21000, v->frames[0x21], PTE_W));
     unsigned gp = v->perf.exits[0];
     step(v, 13, 0);
-    CHECK(!left && cur.tf.eip == 0x30000 && cur.tf.esi == 0x21000 && cur.tf.ecx == 1 &&
+    CHECK(left && cur.tf.eip == 0x30000 && cur.tf.esi == 0x21000 && cur.tf.ecx == 1 &&
           v->perf.exits[0] == gp + 1 && v->perf.batched == 63);
-    for (unsigned i = 0; i < 64; i++) CHECK(v->vga.dac[i / 3][i % 3] == bytes[i]);
-    step(v, 13, 0);
+    for (unsigned i = 0; i < 63; i++) CHECK(v->vga.dac[i / 3][i % 3] == bytes[i]);
+    CHECK(v->vga.dac_pending[0]==bytes[63]); /* uncommitted red at the fault */
     CHECK(left && v->info.state == DOSVM_STOPPING && v->info.reason == DOSVM_FAULT &&
           cur.tf.eip == 0x30000 && cur.tf.esi == 0x21000 && cur.tf.ecx == 1 && v->perf.batched == 63);
     CHECK(!as_map(&v->as, 0x21000, v->frames[0x21], PTE_U | PTE_W));

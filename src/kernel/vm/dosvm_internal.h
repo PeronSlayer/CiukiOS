@@ -118,6 +118,7 @@ enum dosvm_vga_reg { DOSVM_VGA_SR_INDEX, DOSVM_VGA_SR_MASK, DOSVM_VGA_SR_OTHER,
  * retired without an exit, and the instructions (reads included). */
 struct dosvm_oplpoll_count { uint32_t runs, reads, insns; };
 struct dosvm_perf_sample {
+    uint32_t vga_mode; /* low 16: VBE mode (0: VGA), bit 16: fullscreen at snapshot */
     uint32_t return_hits, return_segmented, return_fallbacks;
     uint32_t return_armed, return_expired, return_reacquired;
     uint32_t ms, frames, flips, harvests, pages, trapped, converted, rows, present_rate;
@@ -142,6 +143,7 @@ struct dosvm_perf_sample {
 /* Raw cumulative scalars captured with the interval tables detached. Only
  * the reporter reads this bank; producers use the other bank after IF restore. */
 struct dosvm_perf_raw {
+    uint32_t vga_mode;
     uint32_t present_rate;
     uint32_t return_hits, return_segmented, return_fallbacks;
     uint32_t return_armed, return_expired, return_reacquired;
@@ -231,7 +233,7 @@ struct dosvm {
         void *arg;
     } ports[DOSVM_PORTS];
     uint8_t port_hint[4]; /* checked slot hints: PIT, keyboard, VGA, other */
-    bool video_dac_burst;      /* a DAC data/index OUT retired in this exit */
+    bool video_dac_burst;      /* DAC OUT or modeled status IN retired here */
     /* fx-doomwin: dosvm_trap_fast retired this exit's plane select (since
      * fx-exitcost, or hot port access) but an obligation appeared
      * (lean_after); dosvm_trap runs only the tail, with that port as the
@@ -693,6 +695,9 @@ int dosvm_io_burst(struct dosvm *, struct v86_frame *);
 /* fx-27: dosvm_io_burst, then the DAC palette burst after a DAC write. */
 int dosvm_port_bursts(struct dosvm *, struct v86_frame *);
 int dosvm_vga_dac_burst(struct dosvm *, struct v86_frame *);
+bool dosvm_fullscreen_dac_write(struct dosvm *, uint16_t, uint8_t);
+int dosvm_fullscreen_prepare_power(void);
+void dosvm_fullscreen_finish_power(void);
 bool dosvm_io_fast(struct dosvm *, struct v86_frame *, const struct dpmi_seg *, int *);
 uint64_t dosvm_perf_clock(void);
 uint64_t dosvm_perf_stamp(void);   /* fx-doomwin: exit boundary stamp, RDTSC without CPUID */
@@ -836,8 +841,9 @@ static inline const char *dosvm_probe(const struct dosvm *v)
 /* The VM's trapped VGA ports reach the VGA model: in the window, and in a
  * VBE full screen, whose scanout is the kernel's copy of the VM's buffer
  * and palette (dosvm_fullscreen.c linear transport). Only a VGA-mode full
- * screen sends them to the adapter (dosvm_vga_port -> dosvm_fullscreen_port);
- * there the I/O bitmap passes them without an exit. T23 c42f556e
+ * screen sends standard cycles to the adapter through the trapped shadow
+ * (dosvm_vga_port -> dosvm_fullscreen_port); only read-only aliases pass
+ * the I/O bitmap. T23 c42f556e
  * (docs/validation/t23-war2-fullscreen-2026-10-25.md): the fx-27 lean exits
  * and DAC bursts, gated on !fullscreen, left every 3C9h OUT of Warcraft II
  * in 101h full screen on the ordinary exit path (21.8 us against 4.6 us). */

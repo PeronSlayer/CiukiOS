@@ -432,6 +432,11 @@ static void perf_live(struct dosvm *v, const struct dosvm_perf_sample *s, unsign
                   wall ? s->monitor_us * 1000 / wall : 0, wall > cpu ? wall - cpu : 0);
     rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_video vm=%u gen=%u n=%u frames=%u flips=%u harvests=%u pages=%u present_rate=%u",
                   id, gen, n, s->frames, s->flips, s->harvests, s->pages, s->present_rate);
+    /* Compare steady-state windows before/after a port policy change.
+     * These are measured exits, never an invented count of direct cycles. */
+    rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_vga vm=%u gen=%u n=%u fullscreen=%u vbe=%u exits=%u us=%llu",
+                  id, gen, n, (s->vga_mode>>16)&1u, s->vga_mode&0xFFFFu,
+                  s->cost_count[DOSVM_COST_VGA_IO], s->cost_us[DOSVM_COST_VGA_IO]);
     rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_present vm=%u gen=%u n=%u present_us=%llu harvest_us=%llu rows=%u",
                   id, gen, n, s->present_us, s->harvest_us, s->rows);
     /* t23-dosperf: presenter samples (PRESENT calls that sampled), VIDEO
@@ -548,6 +553,7 @@ static void perf_disk_report(struct dosvm *v)
     r->ms = (uint32_t)(tick - v->perf.report_tick);
     r->frames = v->video_frames; r->starts = v->video_starts;
     r->present_rate = v->video_present_rate;
+    r->vga_mode = v->vbe_mode | ((uint32_t)v->fullscreen<<16);
     /* Idle API counters stay cumulative. Each reporter owns its previous copy;
      * neither the five-second disk nor two-second UART window consumes them. */
     r->edges = v->pit.edges; r->idle_blocks = v->idle.blocks;
@@ -589,6 +595,7 @@ static void perf_disk_report(struct dosvm *v)
 #define DELTA(field, last) (r->field - v->perf.last)
     struct dosvm_perf_sample *s = &v->perf.sample[perf_sample_slot(v->perf.sample_count)];
     *s = (struct dosvm_perf_sample){
+        .vga_mode = r->vga_mode,
         .ms = r->ms,
         .present_rate = r->present_rate,
         .frames = r->frames - v->perf.last_frames, .flips = r->starts - v->perf.last_starts,

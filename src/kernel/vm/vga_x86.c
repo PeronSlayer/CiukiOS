@@ -711,6 +711,11 @@ int cvx_execute(cvx_cpu *cpu, const cvx_bus *bus, uint32_t budget, cvx_result *r
         value = alu(cpu, d.reg, a, imm, size);
         if (d.reg != 7 && !rm_write(&d, size, value)) goto fault;
         status = CVX_DONE;
+    } else if (op == 0xa8 || op == 0xa9) {
+        size = (op & 1) ? d.osize : 1;
+        if (!fetch(&d, size, &imm)) return d.fault;
+        alu(cpu, 4, get_reg(cpu, CVX_EAX, size), imm, size);
+        status = CVX_DONE; /* TEST only changes flags, never AL/AX/EAX */
     } else if (op == 0x84 || op == 0x85) {
         size = (op & 1) ? d.osize : 1;
         if (!decode_modrm(&d)) return d.fault;
