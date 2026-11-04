@@ -22,7 +22,18 @@ int __wrap_open(const char *path,int flags,...)
 }
 int ciuki_devctl(int fd,uint32_t op,void *buffer,uint32_t size)
 {
-    (void)fd;assert(op==MEDIA_GET_SPACE && size==sizeof(struct ciuki_media_space));
+    (void)fd;
+    if(op==MEDIA_GET_STATE) {
+        /* The shared file picker polls Places while testing Save/Open.
+         * This fixture has no removable media; both snapshot reads agree. */
+        const struct ciuki_media_state empty={.version=CIUKI_MEDIA_VERSION,.size=sizeof(empty)};
+        assert(size==sizeof(empty));
+        memcpy(buffer,&empty,sizeof(empty));
+        return 0;
+    }
+    /* The proxy prompt asks for the network state; this fixture has no stack. */
+    if(op==NET_GET_STATE) { errno=ENODEV;return -1; }
+    assert(op==MEDIA_GET_SPACE && size==sizeof(struct ciuki_media_space));
     struct ciuki_media_space *space=buffer;
     assert(space->version==CIUKI_MEDIA_VERSION && space->size==size);
     /* Native media_dev.c validates indices and zeroed output fields. Host
