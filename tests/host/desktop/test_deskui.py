@@ -57,8 +57,9 @@ HELP_TOOLKIT_FRAMES = {
 # fx-files-nav: Undo toolbar, Back/Forward arrows, address combo and Arrange Icons menu.
 # FM-1: Small Icons in the View menu, the background context menu and its own frame.
 # Host frames inspected; the lead reviews these intentional changes at integration.
+# fx-integ18: reviewed band-details and replace-prompt with retained partial-batch Undo.
 FILES_FRAMES = {'files-about.xrgb': '9acdc53c21b9f454609fad85877f111a9bc39b5499b7a2e232dab045acd365ea',
- 'files-band-details.xrgb': '1f04157695dfa77965dd4cb97c27f4992d51ab84cefe604a5e7ec68843326ec2',
+ 'files-band-details.xrgb': '78b5cbdd7e411b1a6341a44c4dd8803c8517f699a653ff6004d776998a4ae01c',
  'files-band-icons.xrgb': 'c3d37e64eaa293dc552486fbf2fca790c8bd72734d9aa9f547351ec00d9f32b8',
  'files-band-list.xrgb': 'c9ffd29119724bd1f44aacc85383b27b8889b8b8d06f3117bb62086a0dab829a',
  'files-c-drive.xrgb': '867b0d7965b0a0905681406e9537b17b42271c1d657add9286064146037ce6c5',
@@ -82,7 +83,7 @@ FILES_FRAMES = {'files-about.xrgb': '9acdc53c21b9f454609fad85877f111a9bc39b5499b
  'files-programs-icons.xrgb': 'a4b9af66836a281b9481af6825aa5d2093e6a763c9d76ad6d2048911a4e58d49',
  'files-properties.xrgb': 'a83ad8644d95cfea3ffe5105e1a107defb7e27df770cfb437c035d16d88da5fc',
  'files-rename-error.xrgb': '2d50aeda6b63c7ba39ea9a4d66e410e254a7bcc544c70432690a512a9635bc50',
- 'files-replace-prompt.xrgb': '8b9dbd15d852cf8628187d4d97f6044b2cbba0195c51b38b8c38eedadfb855ab',
+ 'files-replace-prompt.xrgb': 'ba88a4185dd17ef441b74f01c0725b1ef827685ab1e52a1151e2b9478f68fe0c',
  'files-root-details.xrgb': 'b0868e3f5936fbf7a486fe043533c8cd9ebffdb0c55f3eaa2e9eff4d59161c4d',
  'files-small-icons.xrgb': '0db82778531d5ba88bc710b35818d2ced1e3d33214385f999c04447c856d7d7d',
  'files-sort-size-desc.xrgb': '10b74345617361dd73de4dfb8115e624ab08a04fe0eb47c43acb02778e9995be',

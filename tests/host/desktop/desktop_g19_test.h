@@ -3,7 +3,15 @@
 static int g19_external_count;
 static struct desk_launch_record g19_external_record;
 static int g19_external(struct desktop *desktop, const struct desk_launch_record *record)
-{ (void)desktop; g19_external_count++; g19_external_record=*record; return 0; }
+{
+    (void)desktop;
+    /* The shell queues nested links unchanged; the launch worker resolves
+     * them. Exercise that production resolver at this fixture boundary. */
+    struct desk_launch_record resolved=*record;
+    int error=fm_launch_record_resolve_ex(&fake_vfs,&resolved,NULL);
+    if (error) return error;
+    g19_external_count++; g19_external_record=resolved; return 0;
+}
 /* An installed G26C resolver remains authoritative even when it is busy. */
 static int g19_busy_path(struct desktop *desktop, const char *path)
 {
@@ -89,9 +97,16 @@ static void g19_cases(void)
     const char *extensions[]={"exe","com","bat","pif"};
     for (unsigned i=0;i<4;i++) {
         char target[128],link[64]; snprintf(target,sizeof(target),DESK_FOLDER "/g19.%s",extensions[i]);
-        snprintf(link,sizeof(link),"G19 %s.lnk",extensions[i]); fake_file(target,20,0); g19_link(link,target); command(DF_REFRESH,-1);
+        snprintf(link,sizeof(link),"G19 %s.lnk",extensions[i]);
+        const char *expected=target;
+        if (!strcmp(extensions[i],"pif")) {
+            uint8_t pif[369]={0}; strcpy((char *)pif+36,DESK_FOLDER "/g19.com");
+            assert(!fm_write_new(&fake_vfs,target,pif,sizeof(pif)));
+            expected=DESK_FOLDER "/g19.com";
+        } else fake_file(target,20,0);
+        g19_link(link,target); command(DF_REFRESH,-1);
         int before=g19_external_count; for (int k=0;k<d.sh.icon_count;k++) d.sh.icons[k].selected=0; d.sh.focus_unselected=0; d.sh.icon_selected=named(link); d.focus=-1; key(DU_KEY_ENTER);
-        assert(g19_external_count==before+1 && !strcmp(g19_external_record.target,target));
+        assert(g19_external_count==before+1 && !strcmp(g19_external_record.target,expected));
     }
     fake_file(DESK_FOLDER "/native-no-extension",8,0);
     int elf=fake_lookup(DESK_FOLDER "/native-no-extension"); memcpy(fake_nodes[elf].data,"\177ELF",4);

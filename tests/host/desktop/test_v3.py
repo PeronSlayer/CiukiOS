@@ -163,4 +163,5 @@ class DesktopV3Tests(unittest.TestCase):
             self.assertEqual(len(data), 560 * 436 * 4)
             record[name] = hashlib.sha256(data).hexdigest()
             capture('f5-09-' + name, data, 560, 436)
+        # fx-integ18: reviewed both themes with the merged First/Next inventory controls.
         self.assertEqual(record, json.loads((ROOT / 'tests/host/desktop/v3-control-goldens.json').read_text()))

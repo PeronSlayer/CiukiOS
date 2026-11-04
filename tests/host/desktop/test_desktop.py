@@ -949,6 +949,8 @@ class AppCaseReplayTests(unittest.TestCase):
         icons = load("replay_icon_assets", host / "icon_assets.py")   # the guest's /system/icons store
         os_calls = ["-D_DEFAULT_SOURCE", "-include", str(host / "replay_os.h")]   # the replay's virtual kernel
         posix = ["-D_POSIX_C_SOURCE=200809L"]
+        ft = load("replay_freetype", ROOT / "sdk/freetype/build.py")
+        font_flags = [*posix, *ft.includes(), "-idirafter", str(ROOT / "sdk/sysroot-overlay/include")]
         units = [("replay_desktop", os_calls, host / "replay_desktop.c"),
                  *((f"desktop_{n}", [], ROOT / f"apps/desktop/{n}.c") for n in ("client", "protocol", "input", "compositor", "theme",
                                                                                   "shell", "autoplay", "autoplay_content", "sounds", "clipboard", "settings", "power_policy", "settings_io", "wallpaper", "wallpaper_io", "keymap", "image", "folder")),
@@ -965,6 +967,9 @@ class AppCaseReplayTests(unittest.TestCase):
                  ("files_transfer", posix + ["-include", str(host / "replay_files_worker.h")], ROOT / "apps/files/transfer.c"),
                  ("note_main", os_calls + ["-Dmain=ciuknote_main"], ROOT / "apps/ciuknote/main.c"),
                  ("note_app", posix, ROOT / "apps/ciuknote/app.c"), ("note_doc", posix, ROOT / "apps/ciuknote/doc.c"),
+                 ("note_fonts", font_flags, ROOT / "apps/ciuknote/fonts.c"),
+                 ("font", font_flags, ROOT / "sdk/libfont/font.c"),
+                 ("text_ttf", font_flags, ROOT / "apps/libdeskui/text_ttf.c"),
                  ("tasks_main", os_calls + ["-Dmain=tasks_main"], ROOT / "apps/tasks/tasks.c"),
                  ("tasks_model", posix, ROOT / "apps/tasks/model.c"), ("tasks_view", posix, ROOT / "apps/tasks/view.c"),
                  ("demo", os_calls + ["-Dmain=demo_main"], ROOT / "apps/demo/demo.c"),
@@ -982,7 +987,7 @@ class AppCaseReplayTests(unittest.TestCase):
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
             objects = list(pool.map(compile_unit, units))
         cls.binary = folder / "app_replay"
-        subprocess.run(["clang", "-fsanitize=address,undefined", "-pthread", *map(str, objects), "-o", str(cls.binary)],
+        subprocess.run(["clang", "-fsanitize=address,undefined", "-pthread", *map(str, objects), str(ft.host()), "-o", str(cls.binary)],
                        check=True, env=cls.env)
         cls.suite = json.loads((ROOT / "tests/suites/f2-desktop.json").read_text())
         cls.suite["cases"] += json.loads((ROOT / "tests/suites/f1-usb.json").read_text())["cases"]

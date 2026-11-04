@@ -24,7 +24,8 @@ class ClipboardTests(unittest.TestCase):
 
     def test_viewer(self):
         self.harness("clipboard-viewer-test", ["apps/desktop/protocol.c", "apps/libdeskui/clipstore.c",
-                     "apps/libdeskui/clipboard.c", "apps/libdeskui/clipfile.c", "apps/libdeskui/metafile.c", "tests/host/desktop/clipboard_viewer_test.c"])
+                     "apps/libdeskui/clipboard.c", "apps/libdeskui/clipfile.c", "apps/libdeskui/metafile.c",
+                     "apps/accessories/acc.c", "tests/host/desktop/clipboard_viewer_test.c"])
 
     def test_paint_producer(self):
         self.harness("clipboard-paint-test", ["apps/desktop/protocol.c", "apps/libdeskui/clipstore.c",
