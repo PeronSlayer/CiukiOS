@@ -74,6 +74,7 @@ class DirectPlayProvider(unittest.TestCase):
                 '    queue->tail = head;',
                 '                queue->head = first->next;',
                 '\n    DPLAYX_DrainQueue(&data->queue[1]);',
+                '                    else ResetEvent(queue->event);',
             ), 1):
                 self.assertEqual(global_source.count(anchor), 1)
                 global_source = global_source.replace(anchor, anchor + '\n    model_checkpoint(' + str(number) + ');')
@@ -90,6 +91,9 @@ class DirectPlayProvider(unittest.TestCase):
                     start = source.index('static HRESULT WINAPI ' + stem + method + '(')
                     end = source.index('\n}', start) + 2
                     body += source[start:end] + '\n'
+            worker = (self.directory / 'dlls/dplayx/dplayx_messages.c').read_text()
+            body += worker[worker.index('typedef struct tagMSGTHREADINFO'):
+                           worker.index('static HRESULT DP_MSG_ExpectReply(')]
         elif kind == 'lobby':
             # Select the verbatim helper definitions under test. ASan keeps
             # the full file's COM vtables alive, which otherwise drags in the

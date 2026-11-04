@@ -14,8 +14,41 @@ lead's repeat H1. The sixteen other qualifications retain their original
 evidence. The fixture/suite currently count sixteen; the trio's census
 exercises remain ready and promotion must restore the nineteen-DLL counts.
 The follow-up report is `build/codex/fx-dplay2-report.md`.
+**fx-dplay3 further supersedes the lobby hash:** patch 0018 now hands a
+contended child FreeLibrary to the parent worker, retries timed-out worker
+notifications, and repairs receive events during third-process rollback.
+The follow-up report and exact verification commands are in
+`build/codex/fx-dplay3-report.md`. The trio stays pending H1; sixteen other
+qualifications and all unrelated historical evidence are unchanged.
 No canonical image was built and no guest was run by the implementer. An H0 bind, a native callback harness, and a
 CiukiOS-to-CiukiOS LAN pair each have distinct evidence boundaries.
+
+## fx-dplay3 regression evidence
+
+Two final builds have identical complete records for all 22 PEs. The rebuilt
+`dplayx.dll` SHA-256 is
+`6e9d8ef1d139fff4fe84b993fa10529c686f6778bf9e3d0b0e729ff2d6f51746`;
+the other 21 PE hashes, sizes, bases, import decisions and fit figures are
+unchanged. H0 binds the current trio, the static import/forwarder closure
+passes, and T1 refuses each actual pending PE.
+
+The host channel harness executes the actual patched worker and A/W channel
+methods. It verifies eventual termination and complete ownership retirement
+after a live child's contended normal unload, terminal delivery after two real
+guard timeouts without another parent channel call, and both receive events
+rearmed by a third process after interruption immediately after final-message
+event reset. PID and numeric event-handle reuse are a negative control.
+Every functional/ownership CHECK is reached; child and parent sanitizer exit
+checks remain enabled and failures propagate.
+
+The DirectPlay suite is **not green** here: 6 of 9 tests pass and all three
+sanitized C harnesses fail at LeakSanitizer exit because this sandbox forbids
+its process inspection. Wine upper has 18 passes, two analogous sanitizer
+failures, and four skips (three i386 startup SIGSYS gates and absent upstream
+conformance programs). The pipeline suite has 24 passes and one i386 SIGSYS
+skip; LAN and kernel/probe host suites each pass all 14 tests. No ASan access
+error or UBSan diagnostic precedes the sandbox failures. These results do not
+replace the lead's sanitizer and exact-hash H1 reruns.
 
 ## Host and deployment gates for the lead
 

@@ -4,15 +4,18 @@ See docs/design/directplay.md for source research and qualification boundaries.
 
 --- a/dlls/dplayx/dplayx_global.c
 +++ b/dlls/dplayx/dplayx_global.c
-@@ -48,22 +48,22 @@
+@@ -48,22 +48,24 @@
  /* FIXME: Need to do all that fun other dll referencing type of stuff */
 
  /* Static data for all processes */
 -static const char lpszDplayxSemaName[] = "WINE_DPLAYX_SM";
 +static const char lpszDplayxSemaName[] = "CIUKI_DPLAYX_MUTEX_3";
  static HANDLE hDplayxSema;
-
+-
 -static const char lpszDplayxFileMapping[] = "WINE_DPLAYX_FM";
++/* Private child-owned duplicate: usable during unload without shared state. */
++static HANDLE hDplayxUnloadEvent;
++
 +static const char lpszDplayxFileMapping[] = "CIUKI_DPLAYX_FM_3";
  static HANDLE hDplayxSharedMem;
 
@@ -36,7 +39,7 @@ See docs/design/directplay.md for source research and qualification boundaries.
 
  /* HACK for simple global data right now */
  #define dwStaticSharedSize (128 * 1024) /* 128 KBytes */
-@@ -80,8 +80,8 @@
+@@ -80,8 +82,8 @@
 
  typedef struct
  {
@@ -47,7 +50,7 @@ See docs/design/directplay.md for source research and qualification boundaries.
  } DPLAYX_MEM_SLICE;
  C_ASSERT(sizeof(DPLAYX_MEM_SLICE) == dwBlockSize);
 
-@@ -109,15 +109,15 @@
+@@ -109,15 +111,15 @@
    LPVOID lpvArea = NULL;
    UINT   uBlockUsed;
 
@@ -66,7 +69,7 @@ See docs/design/directplay.md for source research and qualification boundaries.
 
    if( uBlockUsed < dwMaxBlock )
    {
-@@ -141,6 +141,22 @@
+@@ -141,6 +143,22 @@
 
 
  enum { numSupportedLobbies = 32, numSupportedSessions = 32 };
@@ -89,7 +92,7 @@ See docs/design/directplay.md for source research and qualification boundaries.
  typedef struct tagDPLAYX_LOBBYDATA
  {
    /* Points to lpConn + block of contiguous extra memory for dynamic parts
-@@ -162,12 +178,154 @@
+@@ -162,12 +180,141 @@
    /* Sundries */
    BOOL bWaitForConnectionSettings;
    DWORD dwLobbyMsgThreadId;
@@ -125,6 +128,7 @@ See docs/design/directplay.md for source research and qualification boundaries.
 +static struct dpl_journal *journal;
 +static BOOL abandoned_before_mapping;
 +static void DPLAYX_SweepOrphans(void);
++static void DPLAYX_RepairEvents(DPLAYX_LOBBYDATA *data);
 +static BOOL DPLAYX_BlockReserved(UINT block)
 +{
 +    return journal && journal->active && journal->used[block];
@@ -192,21 +196,7 @@ See docs/design/directplay.md for source research and qualification boundaries.
 +            }
 +        }
 +    for (unsigned i = 0; i < numSupportedLobbies; i++)
-+    {
-+        DPLAYX_LOBBYDATA *data = &lobbyData[i];
-+        DWORD current = GetCurrentProcessId();
-+        if (!data->dwAppID || (current != data->dwAppID && current != data->dwAppLaunchedFromID)) continue;
-+        for (unsigned q = 0; q < 2; q++)
-+        {
-+            BOOL local_receiver = (current == data->dwAppID) == (q == 1);
-+            HANDLE event = local_receiver ? data->queue[q].event : data->queue[q].remote_event;
-+            if (event)
-+            {
-+                if (data->queue[q].head) SetEvent(event);
-+                else ResetEvent(event);
-+            }
-+        }
-+    }
++        if (lobbyData[i].dwAppID) DPLAYX_RepairEvents(&lobbyData[i]);
 +
 +}
 +static BOOL DPLAYX_Lock(DWORD timeout)
@@ -244,7 +234,7 @@ See docs/design/directplay.md for source research and qualification boundaries.
 
  static DPSESSIONDESC2* sessionData = NULL;
  /* static DPSESSIONDESC2* sessionData[ numSupportedSessions ]; */
-@@ -208,56 +366,396 @@
+@@ -208,56 +355,436 @@
    return FALSE;
  }
 
@@ -377,6 +367,44 @@ See docs/design/directplay.md for source research and qualification boundaries.
 -    if(!id) return;
 -    DPLAYX_AcquireSemaphore();
 -    if(DPLAYX_IsAppIdLobbied(id,&data)) {
++}
++/* Repair through the receiver's table even when neither endpoint recovers.
++ * Open the process BEFORE probing its endpoint-only lifetime token. Under
++ * the guard no other observer retains that token, so a reused PID cannot
++ * supply a live token for the old process. Keep the bound process handle
++ * through duplication; never use a foreign handle value locally. */
++static void DPLAYX_RepairEvents(DPLAYX_LOBBYDATA *data)
++{
++    DWORD current = GetCurrentProcessId();
++    for (unsigned q = 0; q < 2; q++)
++    {
++        struct dpl_queue *queue = &data->queue[q];
++        HANDLE event = NULL, process = NULL;
++        BOOL temporary = FALSE;
++        if (current == data->dwAppID || current == data->dwAppLaunchedFromID)
++            event = ((current == data->dwAppID) == (q == 1)) ? queue->event : queue->remote_event;
++        else if (queue->event)
++        {
++            char name[64];
++            DWORD receiver = q ? data->dwAppID : data->dwAppLaunchedFromID;
++            process = OpenProcess(PROCESS_DUP_HANDLE | SYNCHRONIZE, FALSE, receiver);
++            if (!process) continue;
++            DPLAYX_LifetimeName(name, data->lifetime_cookie, q);
++            HANDLE token = OpenEventA(SYNCHRONIZE, FALSE, name);
++            if (token && WaitForSingleObject(process, 0) == WAIT_TIMEOUT)
++                temporary = DuplicateHandle(process, queue->event, GetCurrentProcess(), &event,
++                                            0, FALSE, DUPLICATE_SAME_ACCESS);
++            if (token) CloseHandle(token);
++            if (!temporary) event = NULL;
++        }
++        if (event)
++        {
++            if (queue->head) SetEvent(event);
++            else ResetEvent(event);
++        }
++        if (temporary) CloseHandle(event);
++        if (process) CloseHandle(process);
++    }
 +}
 +static void DPLAYX_SweepOrphans(void)
 +{
@@ -603,22 +631,24 @@ See docs/design/directplay.md for source research and qualification boundaries.
 +    DPLAYX_ReleaseSemaphore();
 +    return hr;
 +}
-+void DPLAYX_LobbySystemMessage(DWORD appid, DWORD type)
++BOOL DPLAYX_LobbySystemMessage(DWORD appid, DWORD type)
 +{
 +    DPLAYX_LOBBYDATA *data;
 +    unsigned side;
 +    DPLMSG_SYSTEMMESSAGE message = {type, {0}};
-+    if (!DPLAYX_Lock(DPL_LOCK_TIMEOUT)) return ;
++    BOOL complete = TRUE;
++    if (!DPLAYX_Lock(DPL_LOCK_TIMEOUT)) return FALSE;
 +    if (SUCCEEDED(DPLAYX_Channel(appid, &data, &side)) && !side && !data->terminated)
 +    {
 +        if (type == DPLSYS_APPTERMINATED) DPLAYX_ChildDied(data, 0);
 +        else if (type == DPLSYS_CONNECTIONSETTINGSREAD && !data->settings_read)
 +        {
-+            if (SUCCEEDED(DPLAYX_Enqueue(data, 0, DPLMSG_SYSTEM, &message, sizeof(message))))
-+                data->settings_read = TRUE;
++            complete = SUCCEEDED(DPLAYX_Enqueue(data, 0, DPLMSG_SYSTEM, &message, sizeof(message)));
++            if (complete) data->settings_read = TRUE;
 +        }
 +    }
 +    DPLAYX_ReleaseSemaphore();
++    return complete; /* A missing/retired channel has no remaining recipient. */
 +}
 +
 +
@@ -687,7 +717,7 @@ See docs/design/directplay.md for source research and qualification boundaries.
      DPLAYX_ReleaseSemaphore();
  }
 
-@@ -272,7 +770,7 @@
+@@ -272,7 +799,7 @@
      return FALSE;
    }
 
@@ -696,7 +726,7 @@ See docs/design/directplay.md for source research and qualification boundaries.
 
    if( !DPLAYX_IsAppIdLobbied( dwAppID, &lpLData ) )
    {
-@@ -296,7 +794,7 @@
+@@ -296,7 +823,7 @@
  {
    LPDPLAYX_LOBBYDATA lpLData;
 
@@ -705,7 +735,7 @@ See docs/design/directplay.md for source research and qualification boundaries.
 
    if( !DPLAYX_IsAppIdLobbied( 0, &lpLData ) )
    {
-@@ -316,8 +814,7 @@
+@@ -316,8 +843,7 @@
 
      if( bClearSetHandles )
      {
@@ -715,7 +745,7 @@ See docs/design/directplay.md for source research and qualification boundaries.
      }
    }
 
-@@ -333,8 +830,7 @@
+@@ -333,8 +859,7 @@
 
      if( bClearSetHandles )
      {
@@ -725,7 +755,7 @@ See docs/design/directplay.md for source research and qualification boundaries.
      }
    }
 
-@@ -350,8 +846,7 @@
+@@ -350,8 +875,7 @@
 
      if( bClearSetHandles )
      {
@@ -735,7 +765,24 @@ See docs/design/directplay.md for source research and qualification boundaries.
      }
    }
 
-@@ -373,30 +868,13 @@
+@@ -364,6 +888,16 @@
+  * Called to initialize the global data. This will only be used on the
+  * loading of the dll
+  ***************************************************************************/
++/* Called under the guard before construction publishes success. The shared
++ * notice may be remotely retired later; this private duplicate stays valid
++ * until normal detach, which must not wait for another process's mutex. */
++static BOOL DPLAYX_ArmUnloadNotice(void)
++{
++    DPLAYX_LOBBYDATA *data;
++    if (!DPLAYX_IsAppIdLobbied(0, &data) || !data->hInformOnAppDeath) return TRUE;
++    return DuplicateHandle(GetCurrentProcess(), data->hInformOnAppDeath,
++                           GetCurrentProcess(), &hDplayxUnloadEvent, 0, FALSE, DUPLICATE_SAME_ACCESS);
++}
+ BOOL DPLAYX_ConstructData(void)
+ {
+   SECURITY_ATTRIBUTES s_attrib;
+@@ -373,30 +907,13 @@
 
    TRACE( "DPLAYX dll loaded - construct called\n" );
 
@@ -771,7 +818,7 @@ See docs/design/directplay.md for source research and qualification boundaries.
      return FALSE;
    }
 
-@@ -412,6 +890,7 @@
+@@ -412,6 +929,7 @@
    if( GetLastError() == ERROR_SUCCESS )
    {
      TRACE( "File mapped %p created\n", hDplayxSharedMem );
@@ -779,7 +826,7 @@ See docs/design/directplay.md for source research and qualification boundaries.
    }
    else if ( GetLastError() == ERROR_ALREADY_EXISTS )
    {
-@@ -471,6 +950,8 @@
+@@ -471,6 +989,8 @@
    lobbyData   = lpSharedStaticData;
    sessionData = (DPSESSIONDESC2*)((BYTE*)lpSharedStaticData + (dwStaticSharedSize/2));
 
@@ -788,7 +835,7 @@ See docs/design/directplay.md for source research and qualification boundaries.
    /* Initialize shared data segments. */
    if( bInitializeSharedMemory )
    {
-@@ -497,6 +978,10 @@
+@@ -497,7 +1017,17 @@
      FlushViewOfFile( lpSharedStaticData, dwTotalSharedSize );
    }
 
@@ -796,10 +843,17 @@ See docs/design/directplay.md for source research and qualification boundaries.
 +  InterlockedExchange(&journal->active, 0);
 +  DPLAYX_Checkpoint();
 +  DPLAYX_SweepOrphans();
++  BOOL armed = DPLAYX_ArmUnloadNotice();
    DPLAYX_ReleaseSemaphore();
++  if (!armed)
++  {
++    DPLAYX_DestructData();
++    return FALSE;
++  }
 
    /* Everything was created correctly. Signal the lobby client that
-@@ -524,33 +1009,25 @@
+    * we started up correctly
+@@ -524,33 +1054,31 @@
   ***************************************************************************/
  BOOL DPLAYX_DestructData(void)
  {
@@ -830,6 +884,11 @@ See docs/design/directplay.md for source research and qualification boundaries.
 -  UnmapViewOfFile( lpSharedStaticData );
 -  CloseHandle( hDplayxSharedMem );
 -
++  /* Hand normal child unload to the parent worker before dropping our view.
++   * Process-exit DllMain does not call this helper. */
++  if (hDplayxUnloadEvent) SetEvent(hDplayxUnloadEvent);
++  DPLAYX_CloseOwned(&hDplayxUnloadEvent);
++  if (!lpSharedStaticData) return FALSE;
 +  if (DPLAYX_Lock(0))
 +  {
 +    for (unsigned i = 0; i < numSupportedLobbies; i++)
@@ -849,10 +908,11 @@ See docs/design/directplay.md for source research and qualification boundaries.
 +  UnmapViewOfFile(lpSharedStaticData);
 +  CloseHandle(hDplayxSharedMem);
 +  journal = NULL;
++  lpSharedStaticData = NULL;
    return FALSE;
  }
 
-@@ -799,7 +1276,8 @@
+@@ -799,7 +1327,8 @@
    DWORD              dwRequiredDataSize = 0;
    HANDLE             hInformOnSettingRead;
 
@@ -862,7 +922,7 @@ See docs/design/directplay.md for source research and qualification boundaries.
 
    if ( ! DPLAYX_IsAppIdLobbied( dwAppID, &lpDplData ) )
    {
-@@ -807,6 +1285,12 @@
+@@ -807,6 +1336,12 @@
 
      TRACE( "Application 0x%08lx is not lobbied\n", dwAppID );
      return DPERR_NOTLOBBIED;
@@ -875,7 +935,7 @@ See docs/design/directplay.md for source research and qualification boundaries.
    }
 
    dwRequiredDataSize = DPLAYX_SizeOfLobbyDataA( lpDplData->lpConn );
-@@ -818,15 +1302,20 @@
+@@ -818,15 +1353,20 @@
         ( *lpdwDataSize < dwRequiredDataSize )
       )
    {
@@ -899,7 +959,7 @@ See docs/design/directplay.md for source research and qualification boundaries.
    DPLAYX_ReleaseSemaphore();
 
    /* They have gotten the information - signal the event if required */
-@@ -855,12 +1344,19 @@
+@@ -855,12 +1395,19 @@
    DWORD              dwRequiredDataSize = 0;
    HANDLE             hInformOnSettingRead;
 
@@ -920,7 +980,7 @@ See docs/design/directplay.md for source research and qualification boundaries.
    }
 
    dwRequiredDataSize = DPLAYX_SizeOfLobbyDataW( lpDplData->lpConn );
-@@ -872,15 +1368,20 @@
+@@ -872,15 +1419,20 @@
         ( *lpdwDataSize < dwRequiredDataSize )
       )
    {
@@ -944,7 +1004,7 @@ See docs/design/directplay.md for source research and qualification boundaries.
    DPLAYX_ReleaseSemaphore();
 
    /* They have gotten the information - signal the event if required */
-@@ -926,7 +1427,7 @@
+@@ -926,7 +1478,7 @@
      return DPERR_INVALIDPARAMS;
    }
 
@@ -953,7 +1013,7 @@ See docs/design/directplay.md for source research and qualification boundaries.
 
    if ( ! DPLAYX_IsAppIdLobbied( dwAppID, &lpDplData ) )
    {
-@@ -947,6 +1448,11 @@
+@@ -947,6 +1499,11 @@
      return DPERR_INVALIDPARAMS;
    }
 
@@ -965,7 +1025,7 @@ See docs/design/directplay.md for source research and qualification boundaries.
    DPLCONNECTION *replacement=DPLAYX_PrivHeapAlloc(HEAP_ZERO_MEMORY,DPLAYX_SizeOfLobbyDataA(lpConn));
    if(!replacement) { DPLAYX_ReleaseSemaphore(); return DPERR_OUTOFMEMORY; }
    DPLAYX_CopyConnStructA(replacement,lpConn);
-@@ -987,7 +1493,7 @@
+@@ -987,7 +1544,7 @@
      return DPERR_INVALIDPARAMS;
    }
 
@@ -974,7 +1034,7 @@ See docs/design/directplay.md for source research and qualification boundaries.
 
    if ( ! DPLAYX_IsAppIdLobbied( dwAppID, &lpDplData ) )
    {
-@@ -996,6 +1502,11 @@
+@@ -996,6 +1553,11 @@
      return DPERR_NOTLOBBIED;
    }
 
@@ -986,7 +1046,7 @@ See docs/design/directplay.md for source research and qualification boundaries.
    DPLCONNECTION *replacement=DPLAYX_PrivHeapAlloc(HEAP_ZERO_MEMORY,DPLAYX_SizeOfLobbyDataW(lpConn));
    if(!replacement) { DPLAYX_ReleaseSemaphore(); return DPERR_OUTOFMEMORY; }
    DPLAYX_CopyConnStructW(replacement,lpConn);
-@@ -1014,7 +1525,7 @@
+@@ -1014,7 +1576,7 @@
  {
    LPDPLAYX_LOBBYDATA lpLobbyData;
 
@@ -995,7 +1055,7 @@ See docs/design/directplay.md for source research and qualification boundaries.
 
    if( !DPLAYX_IsAppIdLobbied( 0, &lpLobbyData ) )
    {
-@@ -1034,7 +1545,7 @@
+@@ -1034,7 +1596,7 @@
    UINT i;
    BOOL bFound = FALSE;
 
@@ -1004,7 +1064,7 @@ See docs/design/directplay.md for source research and qualification boundaries.
 
    for( i=0; i < numSupportedLobbies; i++ )
    {
-@@ -1056,7 +1567,7 @@
+@@ -1056,7 +1618,7 @@
  {
    LPDPLAYX_LOBBYDATA lpLobbyData;
 
@@ -1022,7 +1082,7 @@ See docs/design/directplay.md for source research and qualification boundaries.
 +HRESULT DPLAYX_SendLobbyMessage(DWORD, DWORD, const void *, DWORD);
 +HRESULT DPLAYX_ReceiveLobbyMessage(DWORD, DWORD, DWORD *, void *, DWORD *);
 +HRESULT DPLAYX_SetLobbyMessageEvent(DWORD, DWORD, HANDLE);
-+void DPLAYX_LobbySystemMessage(DWORD, DWORD);
++BOOL DPLAYX_LobbySystemMessage(DWORD, DWORD);
 +
  #endif /* __WINE_DPLAYX_GLOBAL */
 --- a/dlls/dplayx/dplayx_main.c
@@ -1040,7 +1100,7 @@ See docs/design/directplay.md for source research and qualification boundaries.
          return DPLAYX_DestructData();
 --- a/dlls/dplayx/dplayx_messages.c
 +++ b/dlls/dplayx/dplayx_messages.c
-@@ -39,14 +39,16 @@
+@@ -39,32 +39,44 @@
 
  typedef struct tagMSGTHREADINFO
  {
@@ -1057,9 +1117,16 @@ See docs/design/directplay.md for source research and qualification boundaries.
      for(unsigned i=0;i<ARRAY_SIZE(handles);i++) if(handles[i]) CloseHandle(handles[i]);
 +    if(info->module) FreeLibrary(info->module);
      free(info);
++}
++static void DPL_MSG_Notify(MSGTHREADINFO *info, DWORD type)
++{
++    /* A bounded lock timeout is not delivery. Keep our module and lifetime
++     * handles until queued; abort remains responsive between attempts. */
++    while (!DPLAYX_LobbySystemMessage(info->appid, type))
++        if (WaitForSingleObject(info->abort, 100) != WAIT_TIMEOUT) break;
  }
  static DWORD CALLBACK DPL_MSG_ThreadMain(void *context)
-@@ -54,17 +56,21 @@
+ {
      MSGTHREADINFO *info=context;
      HANDLE stages[]={info->start,info->read};
      for(unsigned i=0;i<ARRAY_SIZE(stages);i++) {
@@ -1068,19 +1135,18 @@ See docs/design/directplay.md for source research and qualification boundaries.
 -        if(info->notify) SetEvent(info->notify);
 +        HANDLE wait[]={info->abort,info->process,info->death,stages[i]};
 +        if(WaitForMultipleObjects(4,wait,FALSE,INFINITE)!=WAIT_OBJECT_0+3) goto done;
-+        if(i == 1) DPLAYX_LobbySystemMessage(info->appid,DPLSYS_CONNECTIONSETTINGSREAD);
++        if(i == 1) DPL_MSG_Notify(info,DPLSYS_CONNECTIONSETTINGSREAD);
      }
 -    HANDLE wait[]={info->abort,info->process};
 -    WaitForMultipleObjects(2,wait,FALSE,INFINITE);
 -    if(info->notify) SetEvent(info->notify);
 +    HANDLE wait[]={info->abort,info->process,info->death};
 +    WaitForMultipleObjects(3,wait,FALSE,INFINITE);
-+    DPLAYX_LobbySystemMessage(info->appid,DPLSYS_APPTERMINATED);
  done:
 -    DPLAYX_ReleaseLobbyApplication(info->appid);
 +    if (WaitForSingleObject(info->abort,0) == WAIT_OBJECT_0)
 +        DPLAYX_ReleaseLobbyApplication(info->appid);
-+    else DPLAYX_LobbySystemMessage(info->appid,DPLSYS_APPTERMINATED);
++    else DPL_MSG_Notify(info,DPLSYS_APPTERMINATED);
 +    HMODULE module=info->module;
 +    info->module=NULL;
      DPL_MSG_Free(info);
@@ -1089,7 +1155,7 @@ See docs/design/directplay.md for source research and qualification boundaries.
  }
  DWORD CreateLobbyMessageReceptionThread(HANDLE notify,HANDLE start,HANDLE death,HANDLE read,
                                          HANDLE process,HANDLE abort,DWORD appid)
-@@ -73,7 +79,8 @@
+@@ -73,7 +85,8 @@
      HANDLE thread; DWORD id=0;
      if(!info) return 0;
      HANDLE self=GetCurrentProcess();

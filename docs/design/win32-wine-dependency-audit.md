@@ -277,17 +277,17 @@ Wine `b073859675060c9211fcbccfd90e4e87520dc2c2`, archive SHA-256 `c5e0b3f5f7efaf
 | msvcrt.dll | `0x748e0000` | 606,208 | 614,400 | 148 | 5 | 3 | `cad64c71decbc34a` | reused, qualified (staged builtin) |
 | coml2.dll | `0x74980000` | 86,016 | 86,016 | 21 | 2 | 0 | `ea2084426793213f` | reused, qualified (staged builtin) |
 | shcore.dll | `0x749a0000` | 77,824 | 77,824 | 19 | 3 | 0 | `faf6c059247cafe6` | reused, qualified (staged builtin) |
-| dplayx.dll | `0x749c0000` | 204,800 | 204,800 | 50 | 2 | 6 | `cecbc45aa419f780` | build candidate, pending H1 |
+| dplayx.dll | `0x749c0000` | 204,800 | 204,800 | 50 | 2 | 6 | `6e9d8ef1d139fff4` | build candidate, pending H1 |
 | dplay.dll | `0x74a00000` | 24,576 | 24,576 | 6 | 1 | 3 | `c68e48608b85b6b8` | build candidate, pending H1 |
 | dpwsockx.dll | `0x74a10000` | 57,344 | 57,344 | 14 | 2 | 6 | `0883cf48a85464f0` | build candidate, pending H1 |
 | oledlg.dll | `0x74a20000` | 196,608 | 196,608 | 48 | 2 | 199 | `ffbdc92a3e110d35` | build candidate, pending H1 |
 | wininet.dll | `0x74a50000` | 430,080 | 430,080 | 105 | 2 | 201 | `91737d024af062a9` | build candidate, pending H1 |
 
-`dplay.dll`: fx-dplay2: rebuilt lobby lifecycle; exact-hash H0/H1 requalification required.
+`dplay.dll`: fx-dplay3: rebuilt lobby contention and notifications; exact-hash H0/H1 requalification required.
 
-`dplayx.dll`: fx-dplay2: rebuilt lobby lifecycle; exact-hash H0/H1 requalification required.
+`dplayx.dll`: fx-dplay3: rebuilt lobby contention and notifications; exact-hash H0/H1 requalification required.
 
-`dpwsockx.dll`: fx-dplay2: rebuilt lobby lifecycle; exact-hash H0/H1 requalification required.
+`dpwsockx.dll`: fx-dplay3: rebuilt lobby contention and notifications; exact-hash H0/H1 requalification required.
 
 `oledlg.dll`: fx-hlutils: import closure and H0/H1 qualification required.
 
@@ -312,7 +312,7 @@ Wine `b073859675060c9211fcbccfd90e4e87520dc2c2`, archive SHA-256 `c5e0b3f5f7efaf
 | `0015-directplay-lobby-lifetime.patch` | `28699775c3b60229` |
 | `0016-wininet-no-tls.patch` | `5b23e05c89226401` |
 | `0017-comdlg32-mru-multiselect.patch` | `d66d725f5f7e4bb6` |
-| `0018-directplay-lobby-messages.patch` | `56496dc63112d5a8` |
+| `0018-directplay-lobby-messages.patch` | `7697e6f3262c7dcd` |
 
 `0006-shell32-icon-trim.json` (resource filter): 430 icon images (1,776,519 bytes) in, 235 (357,298 bytes) out.
 

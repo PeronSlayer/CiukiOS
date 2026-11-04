@@ -40,7 +40,10 @@ static struct kernel *kernel;
 static DWORD identity;
 static int fail_duplicate, fail_signal;
 static int deny_token_open;
-static unsigned mutation_stop, lock_calls;
+static unsigned mutation_stop;
+static atomic_uint lock_calls, lock_timeouts, module_refs;
+static pthread_t message_worker;
+static unsigned child_exit_failures;
 static atomic_int hold_ready, hold_release;
 static void model_checkpoint(unsigned point)
 {
@@ -194,7 +197,7 @@ DWORD WINAPI WaitForSingleObject(HANDLE handle, DWORD timeout)
         until.tv_nsec += timeout * 1000000;
         until.tv_sec += until.tv_nsec / 1000000000; until.tv_nsec %= 1000000000;
         int rc = timeout ? pthread_mutex_timedlock(&kernel->semaphore, &until) : pthread_mutex_trylock(&kernel->semaphore);
-        if (rc == ETIMEDOUT || rc == EBUSY) return WAIT_TIMEOUT;
+        if (rc == ETIMEDOUT || rc == EBUSY) { lock_timeouts++; return WAIT_TIMEOUT; }
         if (rc == EOWNERDEAD)
         {
             assert(!pthread_mutex_consistent(&kernel->semaphore));
@@ -205,8 +208,56 @@ DWORD WINAPI WaitForSingleObject(HANDLE handle, DWORD timeout)
     }
     int object = lookup(identity, handle);
     if (!object) return WAIT_FAILED;
-    assert(timeout == 0);
-    return kernel->object[object].signal ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
+    assert(timeout != INFINITE);
+    for (DWORD elapsed = 0; ; elapsed++)
+    {
+        if (kernel->object[object].signal) return WAIT_OBJECT_0;
+        if (elapsed == timeout) return WAIT_TIMEOUT;
+        struct timespec pause = {.tv_nsec = 1000000}; nanosleep(&pause, NULL);
+    }
+}
+DWORD WINAPI WaitForMultipleObjects(DWORD count, const HANDLE *events, BOOL all, DWORD timeout)
+{
+    assert(!all && timeout == INFINITE);
+    for (;;)
+    {
+        for (unsigned i = 0; i < count; i++)
+        {
+            DWORD wait = WaitForSingleObject(events[i], 0);
+            if (wait == WAIT_OBJECT_0) return WAIT_OBJECT_0 + i;
+            assert(wait == WAIT_TIMEOUT);
+        }
+        struct timespec pause = {.tv_nsec = 1000000}; nanosleep(&pause, NULL);
+    }
+}
+BOOL WINAPI GetModuleHandleExW(DWORD flags, const WCHAR *address, HMODULE *module)
+{
+    assert(flags == GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS && address);
+    module_refs++; *module = (HMODULE)123; return TRUE;
+}
+BOOL WINAPI FreeLibrary(HMODULE module)
+{
+    assert(module == (HMODULE)123 && module_refs); module_refs--; return TRUE;
+}
+void WINAPI FreeLibraryAndExitThread(HMODULE module, DWORD code)
+{
+    assert(!code); FreeLibrary(module); pthread_exit(NULL);
+}
+struct thread_start { LPTHREAD_START_ROUTINE function; void *argument; };
+static void *start_message_worker(void *context)
+{
+    struct thread_start start = *(struct thread_start *)context;
+    free(context); start.function(start.argument); abort();
+}
+HANDLE WINAPI CreateThread(SECURITY_ATTRIBUTES *security, SIZE_T stack,
+                          LPTHREAD_START_ROUTINE function, void *argument, DWORD flags, DWORD *id)
+{
+    assert(!security && !stack && !flags);
+    struct thread_start *start = malloc(sizeof(*start)); assert(start);
+    *start = (struct thread_start){function, argument};
+    assert(!pthread_create(&message_worker, NULL, start_message_worker, start));
+    *id = 99;
+    return CreateEventW(NULL, TRUE, FALSE, NULL); /* disposable thread-handle model */
 }
 BOOL WINAPI ReleaseMutex(HANDLE handle)
 {
@@ -261,7 +312,7 @@ static void *interrupted(void *context)
     DWORD id = (ULONG_PTR)context;
     BYTE bytes[32]; DWORD size = sizeof(bytes), kind;
     if (mutation_stop <= 2) send_message(0, id, 0, "interrupted", 12);
-    else if (mutation_stop == 3) receive_message(1, id, 0, &kind, bytes, &size);
+    else if (mutation_stop == 3 || mutation_stop == 5) receive_message(1, id, 0, &kind, bytes, &size);
     else DPLAYX_LobbySystemMessage(id, DPLSYS_APPTERMINATED);
     abort(); /* every chosen instruction boundary must actually be reached */
 }
@@ -318,9 +369,11 @@ static void interrupted_transactions(DWORD parent)
     unsigned before = lock_calls;
     assert(model_detach((void *)1) && lock_calls == before && !free_connections_calls);
     struct dpl_journal *saved = journal;
+    void *saved_mapping = lpSharedStaticData;
     hDplayxSharedMem = (HANDLE)2;
     assert(!DPLAYX_DestructData() && lock_calls == before + 1);
     journal = saved;
+    lpSharedStaticData = saved_mapping;
     atomic_store(&hold_release, 1); assert(!pthread_join(worker, NULL));
     /* Termination is queued, but both getters must reject the freed settings. */
     DPLAYX_LobbySystemMessage(peer, DPLSYS_APPTERMINATED);
@@ -446,8 +499,175 @@ static void child(int input, int output)
     assert(DPLAYX_Enqueue(&lobbyData[0], 0, 0, "uncommitted", 12) == DP_OK);
     child_die(); close(input); close(output); exit(0);
 }
+struct notices { HANDLE start, death, read, process, abort; };
+static struct notices prepare_notices(DWORD peer)
+{
+    struct notices n = {CreateEventW(NULL, TRUE, FALSE, NULL),
+                        CreateEventW(NULL, TRUE, FALSE, NULL),
+                        CreateEventW(NULL, TRUE, FALSE, NULL),
+                        OpenProcess(PROCESS_DUP_HANDLE | SYNCHRONIZE, FALSE, peer),
+                        CreateEventW(NULL, TRUE, FALSE, NULL)};
+    HANDLE remote[3], local[] = {n.start, n.death, n.read};
+    for (unsigned i = 0; i < 3; i++)
+        assert(DuplicateHandle(GetCurrentProcess(), local[i], n.process, &remote[i],
+                               0, FALSE, DUPLICATE_SAME_ACCESS));
+    assert(DPLAYX_SetLobbyHandles(peer, remote[0], remote[1], remote[2]));
+    return n;
+}
+static void start_notifications(DWORD peer, struct notices *n)
+{
+    assert(CreateLobbyMessageReceptionThread(NULL, n->start, n->death, n->read,
+                                             n->process, n->abort, peer));
+    CloseHandle(n->process); /* worker retains its own process reference */
+}
+static void finish_notifications(struct notices *n)
+{
+    assert(!pthread_join(message_worker, NULL) && !module_refs);
+    CloseHandle(n->abort);
+}
+static void contended_child_unload(DWORD parent)
+{
+    DWORD peer = 0xffff;
+    assert(DPLAYX_CreateLobbyApplication(peer));
+    DPSESSIONDESC2 session = {.dwSize = sizeof(session)};
+    DPLCONNECTION conn = {.dwSize = sizeof(conn), .lpSessionDesc = &session};
+    assert(DPLAYX_SetConnectionSettingsA(0, peer, &conn) == DP_OK);
+    assert(send_message(0, peer, 0, "discard on unload", 18) == DP_OK);
+    HANDLE event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    assert(set_event(0, peer, event) == DP_OK);
+    struct notices n = prepare_notices(peer);
+    int command[2], reply[2]; assert(!pipe(command) && !pipe(reply));
+    pid_t child_pid = fork(); assert(child_pid >= 0);
+    if (!child_pid)
+    {
+        close(command[1]); close(reply[0]); identity = peer;
+        assert(DPLAYX_Lock(100));
+        unsigned before = handles(peer);
+        fail_duplicate = 1;
+        assert(!DPLAYX_ArmUnloadNotice() && !hDplayxUnloadEvent && handles(peer) == before);
+        assert(DPLAYX_ArmUnloadNotice()); DPLAYX_Unlock();
+        step(reply[1]); wait_step(command[0]);
+        hDplayxSharedMem = (HANDLE)2;
+        before = lock_calls;
+        assert(!model_detach(NULL) && lock_calls == before + 1 && !lpSharedStaticData);
+        step(reply[1]);
+        wait_step(command[0]); /* remain alive until the parent finishes cleanup */
+        assert(!handles(peer));
+        close(command[0]); close(reply[1]); exit(0);
+    }
+    close(command[0]); close(reply[1]); wait_step(reply[0]);
+    pthread_t guard; atomic_store(&hold_ready, 0); atomic_store(&hold_release, 0);
+    assert(!pthread_create(&guard, NULL, holder, NULL));
+    while (!atomic_load(&hold_ready)) sched_yield();
+    start_notifications(peer, &n);
+    step(command[1]); wait_step(reply[0]);
+    assert(WaitForSingleObject(event, 20) == WAIT_TIMEOUT);
+    assert(!kernel->object[process_object(peer)].signal);
+    atomic_store(&hold_release, 1); assert(!pthread_join(guard, NULL));
+    /* No parent channel API occurs between releasing the guard and wakeup. */
+    assert(WaitForSingleObject(event, 2000) == WAIT_OBJECT_0);
+    finish_notifications(&n);
+    assert(lobbyData[0].terminated && !lobbyData[0].lpConn && !handles(peer) && !blocks());
+    DPLMSG_SYSTEMMESSAGE terminal = {DPLSYS_APPTERMINATED, {0}};
+    expect_message(0, peer, DPLMSG_SYSTEM, &terminal, sizeof(terminal));
+    assert(!lobbyData[0].dwAppID && handles(parent) == 1);
+    CloseHandle(event); assert(!handles(parent));
+    step(command[1]); int status; assert(waitpid(child_pid, &status, 0) == child_pid);
+    assert(WIFEXITED(status));
+    if (WEXITSTATUS(status)) child_exit_failures++;
+    close(command[1]); close(reply[0]);
+    puts("CHECK contended unload: live child detached, worker delivered termination and retired every owned handle/token/setting/payload");
+}
+static void terminal_lock_retries(DWORD parent)
+{
+    DWORD peer = 0xffff;
+    assert(DPLAYX_CreateLobbyApplication(peer));
+    HANDLE event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    assert(set_event(1, peer, event) == DP_OK);
+    struct notices n = prepare_notices(peer);
+    pthread_t guard; atomic_store(&hold_ready, 0); atomic_store(&hold_release, 0);
+    assert(!pthread_create(&guard, NULL, holder, NULL));
+    while (!atomic_load(&hold_ready)) sched_yield();
+    identity = peer; child_die(); identity = parent;
+    unsigned before = lock_timeouts;
+    start_notifications(peer, &n);
+    for (unsigned elapsed = 0; lock_timeouts < before + 2 && elapsed < 2000; elapsed++)
+    {
+        struct timespec pause = {.tv_nsec = 1000000}; nanosleep(&pause, NULL);
+    }
+    assert(lock_timeouts >= before + 2 && module_refs == 1);
+    assert(WaitForSingleObject(event, 0) == WAIT_TIMEOUT && !lobbyData[0].terminated);
+    atomic_store(&hold_release, 1); assert(!pthread_join(guard, NULL));
+    /* The waiting worker must retry without a parent API driving recovery. */
+    assert(WaitForSingleObject(event, 2000) == WAIT_OBJECT_0);
+    finish_notifications(&n);
+    DPLMSG_SYSTEMMESSAGE terminal = {DPLSYS_APPTERMINATED, {0}};
+    expect_message(1, peer, DPLMSG_SYSTEM, &terminal, sizeof(terminal));
+    DWORD size = 0, kind = 0;
+    assert(receive_message(0, peer, 0, &kind, NULL, &size) == DPERR_APPNOTSTARTED);
+    CloseHandle(event);
+    assert(!lobbyData[0].dwAppID && !blocks() && !handles(peer) && !handles(parent));
+    kernel->object[3].signal = 0;
+    puts("CHECK terminal retry: two real mutex timeouts, retained worker module, eventual event and exactly one terminal message");
+}
+static void third_process_rearm(DWORD parent)
+{
+    DWORD peer = 0xffff, keeper = 0xfffe;
+    kernel->process[3].pid = keeper;
+    kernel->object[5] = (struct object){.kind = 1, .pid = keeper, .refs = 1};
+    assert(DPLAYX_CreateLobbyApplication(peer));
+    HANDLE event[2];
+    event[0] = CreateEventW(NULL, TRUE, FALSE, NULL);
+    assert(set_event(0, peer, event[0]) == DP_OK);
+    identity = peer; event[1] = CreateEventW(NULL, TRUE, FALSE, NULL);
+    assert(set_event(1, 0, event[1]) == DP_OK);
+    for (unsigned receiver = 0; receiver < 2; receiver++)
+    {
+        identity = receiver ? parent : peer;
+        assert(send_message(0, receiver ? peer : 0, 0, "restored", 9) == DP_OK);
+        identity = receiver ? peer : parent;
+        DWORD appid = receiver ? 0 : peer;
+        assert(WaitForSingleObject(event[receiver], 0) == WAIT_OBJECT_0);
+        mutation_stop = 5;
+        pthread_t worker; assert(!pthread_create(&worker, NULL, interrupted, (void *)(ULONG_PTR)appid));
+        void *result; assert(!pthread_join(worker, &result) && result == (void *)1);
+        mutation_stop = 0;
+        assert(WaitForSingleObject(event[receiver], 0) == WAIT_TIMEOUT);
+        pid_t recovery = fork(); assert(recovery >= 0);
+        if (!recovery)
+        {
+            identity = keeper;
+            assert(DPLAYX_Lock(100)); DPLAYX_Unlock();
+            assert(!handles(keeper)); exit(0);
+        }
+        int status; assert(waitpid(recovery, &status, 0) == recovery);
+        assert(WIFEXITED(status));
+        if (WEXITSTATUS(status)) child_exit_failures++;
+        /* Neither endpoint has entered a channel API since the rollback. */
+        assert(WaitForSingleObject(event[receiver], 0) == WAIT_OBJECT_0);
+        expect_message(1, appid, 0, "restored", 9);
+        assert(WaitForSingleObject(event[receiver], 0) == WAIT_TIMEOUT);
+    }
+    /* A dead receiver's PID and numeric event value may both be reused.
+     * The third process must reject that new table without the old token. */
+    identity = peer; CloseHandle(event[1]); child_die();
+    kernel->object[901] = (struct object){.kind = 1, .pid = peer, .refs = 1};
+    HANDLE stale = lobbyData[0].queue[1].event, decoy;
+    do { decoy = CreateEventW(NULL, TRUE, TRUE, NULL); } while (decoy != stale);
+    identity = keeper;
+    assert(DPLAYX_Lock(100)); DPLAYX_RepairEvents(&lobbyData[0]); DPLAYX_Unlock();
+    assert(!handles(keeper));
+    identity = peer; assert(WaitForSingleObject(decoy, 0) == WAIT_OBJECT_0);
+    for (unsigned i = 0; i < HANDLES; i++) if (table(peer)->handle[i])
+        CloseHandle((HANDLE)(ULONG_PTR)(1000 + i));
+    identity = parent; DPLAYX_ReleaseLobbyApplication(peer); CloseHandle(event[0]);
+    kernel->object[901].signal = 1; kernel->object[3].signal = 0;
+    assert(!blocks() && !handles(peer) && !handles(parent) && !handles(keeper));
+    puts("CHECK third-process rollback: interrupted after final event reset, both receiver directions rearmed before endpoint API calls, reused PID/handle rejected");
+}
 int main(void)
 {
+    setvbuf(stdout, NULL, _IONBF, 0);
     alarm(30);
     kernel = mmap(NULL, sizeof(*kernel), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     assert(kernel != MAP_FAILED);
@@ -573,6 +793,9 @@ int main(void)
     assert(!blocks() && !handles(0xffff) && !handles(parent));
     lifecycle_quota(parent);
     interrupted_transactions(parent);
+    contended_child_unload(parent);
+    terminal_lock_retries(parent);
+    third_process_rearm(parent);
     orphaned_pairs(parent);
     /* Independent second application, a live peer, and parent death. */
     assert(DPLAYX_CreateLobbyApplication(0xffff));
@@ -590,7 +813,7 @@ int main(void)
     munmap(lpSharedStaticData, dwTotalSharedSize); munmap(kernel, sizeof(*kernel));
     /* Do not bypass the child's sanitizer exit checks. Finish the parent's
      * independent cleanup/isolation assertions, then fail if the child failed. */
-    if (!WIFEXITED(status) || WEXITSTATUS(status))
+    if (!WIFEXITED(status) || WEXITSTATUS(status) || child_exit_failures)
     {
         puts("CHECK lobby channel: all parent/child functional and ownership assertions reached; child exit check failed");
         fflush(stdout);

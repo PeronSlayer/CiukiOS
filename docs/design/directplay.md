@@ -284,3 +284,39 @@ its listed hashes. The lead must repeat H1 and record-evidence before staging
 the new implementation. Guest acceptance counts follow the current sixteen
 qualified DLLs. Promotion must restore the nineteen-DLL counts as well as the
 generated table; the three retained census exercises are ready for that step.
+
+## fx-dplay3 contention and notification follow-up
+
+The [DllMain contract](https://learn.microsoft.com/en-us/windows/win32/dlls/dllmain)
+distinguishes normal FreeLibrary from process termination. Normal child unload
+must wake the existing parent worker even if the shared guard is busy. While
+constructing the child under the guard, retain a private duplicate of its death
+event; detach signals and closes that duplicate without reading shared state.
+The worker owns a module reference and completes channel retirement after the
+guard becomes available. Process-termination detach still leaves OS cleanup
+and peer detection in charge.
+
+The period [Microsoft Lobby description](https://patents.google.com/patent/US6463078B1/en#description)
+requires queued lifecycle messages and receive-event notification. A timed-out
+guard acquisition cannot acknowledge delivery. The system-message helper will
+return completion status; the worker retries bounded acquisitions until the
+message is queued or the launch is cancelled/channel is gone. It retains its
+module and owned handles during retries.
+
+[Mutex abandonment](https://learn.microsoft.com/en-us/windows/win32/sync/mutex-objects)
+requires repairing protected state; [ResetEvent](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-resetevent)
+leaves receivers blocked until explicitly signalled. Rollback must therefore
+repair event levels even when a third mapping user recovers first. Such a user
+opens the receiver process before probing its unique lifetime token under the
+guard, checks that the process remains live, and temporarily duplicates its
+registered event using [DuplicateHandle](https://learn.microsoft.com/en-us/windows/win32/api/handleapi/nf-handleapi-duplicatehandle).
+The process handle binds the duplicate to that process object; the subsequent
+token probe rejects PID reuse. Observers never retain lifetime-token references
+outside the guard. No foreign numeric handle is used in the observer's table.
+
+The [pinned Wine Lobby header](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/include/dplobby.h)
+and local Wine 10.0 implementations remain the API baseline (the online GitLab
+implementation could not be fetched). The [transport](https://learn.microsoft.com/en-us/openspecs/windows_protocols/mc-dpl4cs/e61a374b-be48-42a1-9fd4-c7a6efbd8b4b)
+and [overview](https://learn.microsoft.com/en-us/openspecs/windows_protocols/mc-dpl4cs/bf75488a-d4a6-4aa1-9292-e1b8a994b597)
+provide no missing Windows IPX reference capture. The trio remains pending
+exact-hash H1 requalification by the lead.
