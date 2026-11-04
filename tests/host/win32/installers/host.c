@@ -13,6 +13,7 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <sys/file.h>
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wmacro-redefined"
 #include "host.h"
@@ -28,6 +29,42 @@ static HANDLE info_handle;
 char host_last_exe[260],host_last_command[32768];
 static struct wr_server registry;
 static unsigned registry_live;
+static int guard_fd=-1;
+uint32_t (*host_owner_hook)(uint32_t, uint64_t *);
+static uint32_t process_owner(uint32_t pid,uint64_t *start)
+{
+  if(host_owner_hook)return host_owner_hook(pid,start);
+  char name[64],line[2048];snprintf(name,sizeof(name),"/proc/%u/stat",pid);
+  FILE *f=fopen(name,"r");if(!f)return errno==ENOENT?1168:1117;
+  int ok=fgets(line,sizeof(line),f)!=NULL;fclose(f);if(!ok)return 1117;
+  char *p=strrchr(line,')');if(!p || p[1]!=' ' || !p[2])return 13;
+  if(p[2]=='Z' || p[2]=='X')return 1168;
+  p+=2;
+  for(unsigned field=3;field<22;field++){
+    p=strchr(p,' ');if(!p)return 13;while(*p==' ')p++;
+  }
+  char *end;errno=0;unsigned long long ticks=strtoull(p,&end,10);
+  if(errno || end==p || (*end && *end!=' '))return 13;
+  *start=ticks;return 0;
+}
+/* Stand in for the broker's single service loop across forked clients. Each
+ * acquisition opens its own description: flock also releases on SIGKILL. */
+uint32_t w32_server_exchange(const void *in,uint32_t n,void *out,uint32_t cap,uint32_t *used)
+{
+  const struct w32r_request *a=in;
+  if(a->op==W32R_PROFILE_ACQUIRE){
+    struct w32r_reply *r=out;assert(cap==sizeof(*r));memset(r,0,sizeof(*r));
+    r->version=W32R_VERSION;*used=sizeof(*r);
+    if(guard_fd>=0){r->error=170;return 0;}
+    char path[1400];snprintf(path,sizeof(path),"%s/broker-guard",host_root);
+    int fd=open(path,O_CREAT|O_RDWR,0600);assert(fd>=0);
+    if(flock(fd,LOCK_EX|LOCK_NB)){assert(errno==EWOULDBLOCK);close(fd);r->error=170;return 0;}
+    guard_fd=fd;
+  }
+  size_t size=0;uint32_t e=wr_dispatch(&registry,(uint32_t)getpid(),in,n,out,cap,&size);*used=(uint32_t)size;
+  if(a->op==W32R_PROFILE_RELEASE){assert(guard_fd>=0);assert(!close(guard_fd));guard_fd=-1;}
+  return e;
+}
 static char hive_path[1200];
 static char hive_directory[1400];
 static int path(const char *w,char *p){
@@ -204,6 +241,7 @@ void host_registry(const char *key,const char *name,const char *value){DWORD h;a
 void host_init(const char *root){
   assert(strlen(root)<sizeof(host_root));strcpy(host_root,root);char p[1400];snprintf(p,sizeof(p),"%s/C",root);assert(!mkdir(p,0700));snprintf(p,sizeof(p),"%s/D",root);assert(!mkdir(p,0700));snprintf(p,sizeof(p),"%s/E",root);assert(!mkdir(p,0700));snprintf(p,sizeof(p),"%s/F",root);assert(!mkdir(p,0700));
   snprintf(hive_directory,sizeof(hive_directory),"%s/hives",root);assert(!mkdir(hive_directory,0700));static struct wr_io io;wr_posix_io(&io,hive_directory);assert(wr_init(&registry,&io,0));registry_live=1;
+  registry.process_owner=process_owner;
   snprintf(hive_path,sizeof(hive_path),"%s/spawn.txt",root);
 }
 void host_finish(void){if(registry_live){assert(!wr_flush(&registry));wr_destroy(&registry);registry_live=0;}}

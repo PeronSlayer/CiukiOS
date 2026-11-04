@@ -75,9 +75,9 @@ The Win32 `SHFileOperation` side is described under "Win32".
    clipboard), under `INFO2.lck` (exclusive create; contention after 1.5 s
    fails the job with EBUSY and leaves the items where they are), because Files
    and the shell may both delete. Lock age never proves abandonment: directory
-   scans can legitimately hold it for longer than 30 s. An abandoned lock
-   requires cleanup with all bin writers stopped; automatic owner-death
-   recovery needs a shared ownership protocol and is not inferred from age.
+   scans can legitimately hold it for longer than 30 s. Both APIs record the
+   native PID and process start tick and recover only a dead identity, under
+   the same short broker guard used by desktop Undo (see below).
 6. **The bin as a location.** `Recycle Bin` (the typed address; the virtual path
    `FM_RECYCLE`, whose ':' cannot occur in a FAT name) lists every fixed drive's
    items. Entries keep the stored name internally (unique, safe for selection and
@@ -192,5 +192,39 @@ Microsoft's [CreateFile documentation](https://learn.microsoft.com/en-us/windows
 defines CREATE_NEW as failing when a file exists. Both APIs use that exclusive
 creation protocol for INFO2.lck and release only their acquired lock. Native
 code must not unlink an existing lock on the strength of its modification
-time: a Win32 recursive scan can still own it. This deliberately fails closed
-for abandoned locks, too; it does not claim automatic crash-lock recovery.
+time: a Win32 recursive scan can still own it.
+
+### Owner-death recovery (fx-os-fileops3)
+
+The lead's follow-up requires crash recovery with the desktop Undo rule.
+Microsoft's [Process Handles and Identifiers](https://learn.microsoft.com/en-us/windows/win32/procthread/process-handles-and-identifiers)
+only guarantees a PID during a process's lifetime; a PID alone cannot prove
+ownership after reuse. This is an internal CiukiOS protocol, not a claim about
+Windows 98's lock-file implementation. The Resource Kit's Chapter 10 percentage
+policy and Appendix G Undo behavior remain unchanged.
+
+`INFO2.lck` contains 24 bytes: `CIUKRBL1` (8 bytes), native PID (little-endian
+u32), reserved zero (u32), and process start tick (little-endian u64). Native
+callers query `ciuki_proc_list`; Win32 callers query the same kernel snapshot
+through `W32R_PROCESS_OWNER` in the authenticated broker. PID 0 in that request
+means the authenticated caller. LIVE and STOPPING retain ownership, including
+suspended processes. Absence, ZOMBIE or a different start tick proves the old
+identity dead. Snapshot or I/O errors refuse recovery. CiukiOS allocates PIDs
+monotonically and refuses allocation at `CIUKI_ID_MAX`, so PID/start cannot be
+reused within a boot even for processes born in the same timer tick.
+
+All inspect/recover/exclusive-create/write/sync/close transactions hold the
+existing `W32R_PROFILE_ACQUIRE` lease, shared with native Undo. The broker
+serializes clients and releases that lease on disconnect/death. It is released
+before scanning, moving files or updating INFO2. Thus two contenders cannot
+both remove an old lock and then unlink each other's replacement. An incomplete
+pre-publication record can be removed under this guard: its publisher cannot
+still be writing while another caller holds the lease. Normal unlock needs no
+guard: its process is still live, so no contender can have replaced its record.
+Mixed versions of the lock protocol in one running session are unsupported.
+
+At logon, `rb_session_start` removes lock files on C: and present D:–Z: volumes
+under the guard, after old-session writers stop and before file discovery
+workers start. It preserves INFO2 and stored items for the existing recovery
+paths. This prevents a previous boot's matching PID/tick pair from retaining
+ownership. No elapsed-time test or age-based takeover exists.

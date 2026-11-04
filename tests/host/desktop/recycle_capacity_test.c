@@ -12,6 +12,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include "../../../apps/w32srv/process_owner.h"
 static unsigned opens,closes,queries;
 static int missing;
 static uint64_t process_start=UINT64_C(0x123456789);
@@ -21,7 +22,7 @@ int ciuki_proc_list(void *data,uint32_t bytes)
     queries_proc++;assert(bytes==sizeof(struct ciuki_proc_system)+CIUKI_PROCESS_MAX*sizeof(struct ciuki_proc_record));
     if (query_failed) { errno=EIO;return -1; }
     memset(data,0,bytes);struct ciuki_proc_system *s=data;
-    *s=(struct ciuki_proc_system){.version=CIUKI_PROC_VERSION,.size=sizeof(*s),.records=1};
+    *s=(struct ciuki_proc_system){.version=CIUKI_PROC_VERSION,.size=sizeof(*s),.records=1,.processes=1};
     struct ciuki_proc_record *r=(void *)(s+1);
     *r=(struct ciuki_proc_record){.version=CIUKI_PROC_VERSION,.size=sizeof(*r),.pid=(uint32_t)getpid(),
         .state=process_state,.start_tick=process_start};
@@ -61,6 +62,14 @@ static void native_undo_owner(void)
     process_state=CIUKI_PROC_ZOMBIE;
     assert(fm_undo_start(inverse,&fake_vfs)==-ESRCH && fake_lookup(FM_UNDO_FILE ".lck")<0);
     process_state=CIUKI_PROC_LIVE;
+    uint64_t start=0;
+    assert(!wr_process_owner((uint32_t)getpid(),&start) && start==process_start);
+    process_state=CIUKI_PROC_STOPPING;assert(!wr_process_owner((uint32_t)getpid(),&start));
+    process_state=CIUKI_PROC_ZOMBIE;assert(wr_process_owner((uint32_t)getpid(),&start)==1168);
+    process_state=CIUKI_PROC_LIVE;assert(wr_process_owner((uint32_t)getpid()+1,&start)==1168);
+    malformed=1;assert(wr_process_owner((uint32_t)getpid(),&start)==13);malformed=0;
+    query_failed=1;assert(wr_process_owner((uint32_t)getpid(),&start)==1117);query_failed=0;
+    puts("PASS broker process owner: native snapshot, 64-bit start, STOPPING, absent/zombie and malformed/query failures");
     assert(!fm_undo_session_start(&fake_vfs) && !lease && queries_proc>=8);
     free(j);free(inverse);fake_assert_clean();fake_reset();fm_registry_exchange=NULL;
     puts("PASS native Undo owner: proc-list PID/start tick, STOPPING, zombie, reused PID, bad/query failures, broker guard");

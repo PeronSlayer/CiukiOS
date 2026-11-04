@@ -42,7 +42,7 @@ def build(out, base, flags):
             'CheckTokenMembership': 12})]   # sec-user-05: IsUserAnAdmin
     # cdecl diagnostic functions are exported by ntdll with plain names.
     definition = objdir/'ntdll.def'
-    definition.write_text('LIBRARY ntdll.dll\nEXPORTS\n w32_diag\n w32_report_refusal\n')
+    definition.write_text('LIBRARY ntdll.dll\nEXPORTS\n w32_diag\n w32_report_refusal\n w32_server_exchange\n')
     lib = objdir/'ntdll.lib'
     codecs.run(['llvm-dlltool', '-m', 'i386', '-d', definition, '-l', lib])
     libraries.append(lib)

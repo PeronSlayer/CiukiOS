@@ -32,6 +32,8 @@ static void undo_finish(struct fm_job *);
 static int undo_lock(const struct fm_vfs *);
 static void undo_unlock(struct fm_job *);
 static void undo_forget(struct fm_job *, const char *);
+static int undo_owner(uint32_t, uint32_t *, uint64_t *);
+static int undo_guard(unsigned);
 static int compare(const char *a, const char *b)
 {
     while (*a && fold((unsigned char)*a) == fold((unsigned char)*b)) { a++; b++; }

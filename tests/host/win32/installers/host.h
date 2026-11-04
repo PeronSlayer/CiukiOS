@@ -10,6 +10,7 @@ void host_profile(const char *,const char *);
 extern uint64_t host_capacity,host_secondary_capacity;
 extern unsigned host_info_failure;
 extern void (*host_scan_hook)(const char *);
+extern uint32_t (*host_owner_hook)(uint32_t, uint64_t *);
 extern uint64_t host_find_filetime;
 extern char host_last_exe[260],host_last_command[32768];
 void host_sparse(const char *,uint64_t);

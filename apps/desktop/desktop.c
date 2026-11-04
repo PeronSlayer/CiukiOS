@@ -3396,6 +3396,8 @@ static void shell_discovery_start(struct desktop *d, int gate)
         fm_registry_exchange=desk_w32_exchange;
         int undo_reset=fm_undo_session_start(fm_native_vfs());
         if (undo_reset) fprintf(stderr,"[desktop] Undo session reset failed error=%d\n",undo_reset);
+        int bin_reset=rb_session_start(fm_native_vfs());
+        if (bin_reset) fprintf(stderr,"[desktop] Recycle Bin session reset failed error=%d\n",bin_reset);
 #endif
         links_start(d); d->v3_lease=win32_lease; d->v3_lease_poll=desk_w32_presenter_poll;
         d->v3_restart=win32_restart;

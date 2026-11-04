@@ -1,6 +1,7 @@
 /* Bounded shell tree operations through the Win32 VFS APIs.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <w32/shell.h>
+#include <w32/server.h>
 enum { MOVE=1,COPY=2,DELETE=3,RENAME=4 };
 static const char *base(const char *p){const char *b=p;for(;*p;p++)if(*p=='\\' || *p=='/')b=p+1;return b;}
 static int list(const char *s,const char **paths,unsigned *count){
@@ -222,13 +223,62 @@ static DWORD rb_publish(const char *dir,const char *info,const uint8_t *buf,DWOR
   if(previous)DeleteFileA(backup);
   return 0;
 }
-static int rb_lock(const char *path){
+static DWORD rb_owner_rpc(DWORD op,DWORD pid,struct w32r_reply *out){
+  struct {struct w32r_request h;char empty[2];} in={
+    .h={.version=W32R_VERSION,.op=op,.index=pid,.path_bytes=1,.name_bytes=1}};
+  DWORD used=0,e=w32_server_exchange(&in,sizeof(in.h)+2,out,sizeof(*out),&used);
+  if(e)return e;
+  if(used!=sizeof(*out) || out->version!=W32R_VERSION)return 13;
+  if(!out->error && op==W32R_PROCESS_OWNER && (!out->key || (pid && out->key!=pid)))return 13;
+  return out->error;
+}
+static DWORD rb_try_lock(const char *path){
+  struct w32r_reply reply;
+  DWORD e=rb_owner_rpc(W32R_PROFILE_ACQUIRE,0,&reply);
+  if(e)return e;
+  HANDLE h=CreateFileA(path,0x80000000u,1,0,3,0,0);
+  if(h!=K32_INVALID){
+    uint8_t saved[25];DWORD got=0,n=0;
+    while(n<sizeof(saved)){
+      if(!ReadFile(h,saved+n,sizeof(saved)-n,&got,0)){e=GetLastError();break;}
+      if(!got)break;n+=got;
+    }
+    if(!CloseHandle(h) && !e)e=GetLastError();
+    /* Little-endian "CIUK" and "RBL1"; saved is not NUL-terminated. */
+    if(!e && n==24 && w32_u32(saved)==0x4b554943u && w32_u32(saved+4)==0x314c4252u &&
+       w32_u32(saved+8) && !w32_u32(saved+12)){
+      e=rb_owner_rpc(W32R_PROCESS_OWNER,w32_u32(saved+8),&reply);
+      if(e==1168)e=0;
+      else if(!e && reply.key==w32_u32(saved+8) && reply.type==w32_u32(saved+16) &&
+              reply.count==w32_u32(saved+20))e=170;
+    }
+    if(!e && !DeleteFileA(path))e=GetLastError();
+  }else{e=GetLastError();if(e==2 || e==3)e=0;}
+  if(!e)e=rb_owner_rpc(W32R_PROCESS_OWNER,0,&reply);
+  if(!e && !reply.key)e=13;
+  if(!e){
+    uint8_t record[24]={0};w32_copy(record,"CIUKRBL1",8);
+    w32_put32(record+8,reply.key);w32_put32(record+16,reply.type);w32_put32(record+20,reply.count);
+    h=CreateFileA(path,0x40000000u,0,0,1,0,0);
+    if(h==K32_INVALID)e=GetLastError();
+    else{
+      DWORD put=0;
+      if(!WriteFile(h,record,sizeof(record),&put,0))e=GetLastError();
+      else if(put!=sizeof(record))e=29;
+      if(!e && !FlushFileBuffers(h))e=GetLastError();
+      if(!CloseHandle(h) && !e)e=GetLastError();
+      if(e)DeleteFileA(path);
+    }
+  }
+  (void)rb_owner_rpc(W32R_PROFILE_RELEASE,0,&reply);return e;
+}
+static DWORD rb_lock(const char *path){
   for(unsigned attempt=0;attempt<60;attempt++){
-    HANDLE h=CreateFileA(path,0x40000000u,0,0,1,0,0);
-    if(h!=K32_INVALID){CloseHandle(h);return 1;}
+    DWORD e=rb_try_lock(path);
+    if(e!=170 && e!=80 && e!=183)return e;
     Sleep(25);
   }
-  return 0;
+  return 170;
 }
 /* 0: not recycled (the caller deletes it); 1: recycled; else a Win32 error. */
 static DWORD rb_recycle(const char *src,int *moved){
@@ -258,7 +308,7 @@ static DWORD rb_recycle(const char *src,int *moved){
   if(size>limit)return 112; /* oversized items remain at the original path */
   if(!CreateDirectoryA(dir,0)){DWORD e=GetLastError();if(e!=183 && e!=80)return e;}
   if(!shell_join(info,dir,"INFO2") || !shell_join(lock,dir,"INFO2.lck"))return 0x7c;
-  if(!rb_lock(lock))return 170;                              /* ERROR_BUSY */
+  DWORD locked=rb_lock(lock);if(locked)return locked;
   DWORD result=0;uint8_t *buf=0,*removed=0;uint64_t *sizes=0;DWORD have=0,norphans=0;
   struct rb_orphan *orphans=0;
   char backup[40];shell_join(backup,dir,"INFO2.bak");

@@ -16,9 +16,10 @@ int fm_undo_load(const struct fm_vfs *, struct fm_undo_log *);
 int fm_undo_start(struct fm_job *, const struct fm_vfs *);
 /* Session bootstrap only, before starting file workers. Discards history. */
 int fm_undo_session_start(const struct fm_vfs *);
-/* Private host seam: pid 0 queries self; -ESRCH means dead, other errors
+/* Private host seam shared with Recycle Bin: pid 0 queries self; -ESRCH means dead, other errors
  * refuse recovery. A successful query returns the current start identity. */
 extern int (*fm_undo_owner_hook)(uint32_t, uint32_t *, uint64_t *);
+extern int (*fm_transaction_guard_hook)(unsigned);
 int fm_rename_undo(struct fm_model *, unsigned, const char *);
 int fm_write_new(const struct fm_vfs *, const char *, const void *, unsigned);
 int fm_bitmap(struct fm_model *, const char *);

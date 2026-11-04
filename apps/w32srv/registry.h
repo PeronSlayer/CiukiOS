@@ -43,6 +43,8 @@ struct wr_server {
     struct wr_io io;
     char user_path[128], user_name[32];
     uint32_t next_id, reserved_id, profile_owner;
+    /* Native snapshot: 0=live, 1168=absent/zombie; other errors fail closed. */
+    uint32_t (*process_owner)(uint32_t, uint64_t *);
     /* sec-k06: installed only by the SYSTEM broker from a retained peer.
      * Ordinary RPC bytes cannot enable or replace this authorization view. */
     struct { uint32_t uid, session, groups[8], group_count; } subject;

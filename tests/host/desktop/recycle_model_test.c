@@ -5,6 +5,7 @@
 #include "../../../apps/libdeskui/deskui.h" /* before <time.h>: the CiukiOS ABI header defines CLOCKS_PER_SEC */
 #include "fake_vfs.h"
 #include "../../../apps/files/transfer_ui.h"
+#include "../../../apps/files/operations.h"
 #include <assert.h>
 #include <errno.h>
 #include <stdarg.h>
@@ -15,6 +16,14 @@
 static int64_t now_value = 1792000000;
 static int64_t clock_now(void) { return now_value; }
 static uint64_t capacity_value = 10000, secondary_capacity;
+static int live_owner(uint32_t pid,uint32_t *actual,uint64_t *start)
+{ *actual=pid ? pid : 12345; *start=0x123456789ull; return 0; }
+static void live_lock(void)
+{
+    unsigned char p[24]={0}; memcpy(p,"CIUKRBL1",8);
+    desk_link_put32(p+8,12345); desk_link_put32(p+16,0x23456789); desk_link_put32(p+20,1);
+    assert(!fm_write_new(&fake_vfs,"/RECYCLED/INFO2.lck",p,sizeof(p)));
+}
 static unsigned capacity_calls, capacity_fail_at;
 static uint64_t capacity_of(char drive) {
     if (++capacity_calls == capacity_fail_at) return 0;
@@ -416,19 +425,21 @@ static void recovery_tests(void)
     m = open_bin(0); assert(m->count == 2);
     for (unsigned i = 0; i < m->count; i++) assert(!rb_entry_item(m, &m->entries[i])->original[0]);
     fm_destroy(m); free(m);
-    /* Old and fresh locks both fail closed: age cannot prove owner death. */
-    fake_file("/RECYCLED/INFO2.lck", 0, 0); fake_nodes[fake_lookup("/RECYCLED/INFO2.lck")].meta.modified = now_value - 100;
+    /* Old and fresh live-owner locks: age cannot prove owner death. */
+    fm_undo_owner_hook=live_owner;
+    live_lock(); fake_nodes[fake_lookup("/RECYCLED/INFO2.lck")].meta.modified = now_value - 100;
     fake_file("/Documents/Desktop/lock.txt", 1, 1);
     int old_lock=fake_lookup("/RECYCLED/INFO2.lck");
     assert(!delete_paths(j, 0, 0, &policy, 1, "/Documents/Desktop/lock.txt") && j->state == FM_FAILED && j->error==EBUSY);
     assert(fake_lookup("/Documents/Desktop/lock.txt")>=0 && fake_lookup("/RECYCLED/INFO2.lck")==old_lock);
     assert(!fake_vfs.unlink(fake_vfs.ctx,"/RECYCLED/INFO2.lck"));
     fake_file("/Documents/Desktop/lock2.txt", 1, 1);
-    fake_file("/RECYCLED/INFO2.lck", 0, 0); fake_nodes[fake_lookup("/RECYCLED/INFO2.lck")].meta.modified = now_value;
+    live_lock(); fake_nodes[fake_lookup("/RECYCLED/INFO2.lck")].meta.modified = now_value;
     fm_job_destroy(j);
     assert(rb_delete_job(j, &fake_vfs, (char *[]){"/Documents/Desktop/lock2.txt"}, 1, &policy, 0, 0) == 0); run(j);
     assert(j->state == FM_FAILED && j->error == EBUSY && fake_lookup("/Documents/Desktop/lock2.txt") >= 0);   /* the item stays */
     fake_nodes[fake_lookup("/RECYCLED/INFO2.lck")].live = 0;
+    fm_undo_owner_hook=NULL;
     /* A path too long for INFO2's 260 bytes is refused. */
     char deep[FM_PATH] = "/Documents/Desktop";
     for (unsigned i = 0; i < 2; i++) { strcat(deep, "/"); for (unsigned k = 0; k < 120; k++) strcat(deep, "d"); fake_create(deep, FM_DIR); }

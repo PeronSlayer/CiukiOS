@@ -387,16 +387,64 @@ static int rb_save(const struct fm_vfs *fs, struct rb_bin *b)
     if (!r) b->dirty = 0;
     return r;
 }
+/* The broker guard serializes owner publication and stale replacement across
+ * native and Win32 clients. Never retain it while scanning or moving items. */
+static int rb_try_lock(const struct fm_vfs *fs, const char *path)
+{
+    int r=undo_guard(1); if (r) return r;
+    unsigned char saved[25];
+    int fd=fs->open(fs->ctx,path,0);
+    if (fd>=0) {
+        unsigned n=0;
+        while (n<sizeof(saved)) {
+            int got=fs->read(fs->ctx,fd,saved+n,sizeof(saved)-n);
+            if (got==-EINTR) continue;
+            if (got<0) { r=got; break; }
+            if (!got) break;
+            n+=(unsigned)got;
+        }
+        int closed=fs->close(fs->ctx,fd); if (!r) r=closed;
+        if (!r && n==24 && !memcmp(saved,"CIUKRBL1",8) && rb_get32(saved+8) && !rb_get32(saved+12)) {
+            uint32_t pid=rb_get32(saved+8),actual=0; uint64_t start=0;
+            uint64_t previous=rb_get32(saved+16)|((uint64_t)rb_get32(saved+20)<<32);
+            r=undo_owner(pid,&actual,&start);
+            if (r==-ESRCH) r=0;
+            else if (!r && actual==pid && start==previous) r=-EEXIST;
+        }
+        /* An incomplete publisher cannot coexist with our broker guard. */
+        if (!r) r=fs->unlink(fs->ctx,path);
+    } else if (fd!=-ENOENT) r=fd;
+    uint32_t pid=0; uint64_t start=0;
+    if (!r) r=undo_owner(0,&pid,&start);
+    if (!r && !pid) r=-EIO;
+    if (!r) {
+        unsigned char record[24]={0}; memcpy(record,"CIUKRBL1",8);
+        rb_put32(record+8,pid); rb_put32(record+16,(uint32_t)start); rb_put32(record+20,(uint32_t)(start>>32));
+        r=fm_write_new(fs,path,record,sizeof(record));
+    }
+    (void)undo_guard(0); return r;
+}
+int rb_session_start(const struct fm_vfs *fs)
+{
+    if (!fs || !fs->unlink) return -ENOSYS;
+    int r=undo_guard(1); if (r) return r;
+    int error=0;
+    for (char drive='C';drive<='Z';drive++) {
+        char dir[RB_DIRLEN],path[FM_PATH];
+        r=rb_dir(drive,dir); if (!r) r=rb_join(path,dir,RB_INFO ".lck");
+        if (!r) r=fs->unlink(fs->ctx,path);
+        if (r && r!=-ENOENT && r!=-ENODEV && r!=-ENXIO && !error) error=r;
+    }
+    (void)undo_guard(0); return error;
+}
 static int rb_lock(const struct fm_vfs *fs, struct rb_bin *b)
 {
     char path[FM_PATH]; int r = rb_join(path, b->dir, RB_INFO ".lck");
     if (r) return r;
     for (unsigned attempt = 0; attempt < 60; attempt++) {
-        int fd = fs->open(fs->ctx, path, 1);
-        if (fd >= 0) { fs->close(fs->ctx, fd); b->locked = 1; return 0; }
-        if (fd != -EEXIST) return fd;
-        /* Age cannot establish owner death: Win32 may still be scanning a
-         * large tree. Never steal a live writer's exclusive publication. */
+        r=rb_try_lock(fs,path);
+        if (!r) { b->locked=1; return 0; }
+        if (r!=-EEXIST) return r;
         struct timespec delay = {.tv_sec = 0, .tv_nsec = 25000000};
         while (nanosleep(&delay, &delay) && errno == EINTR) {}
     }

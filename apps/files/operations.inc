@@ -142,10 +142,12 @@ static int undo_owner(uint32_t pid,uint32_t *actual,uint64_t *start)
 }
 /* Serialize the short inspect/recover/create transaction as well as owner
  * publication. The existing broker lease is released on client death. Never
- * hold it during transfers (or while acquiring a Recycle Bin lock).
+ * hold it during transfers, scans or waits for a Recycle Bin owner.
  * Host VFS replays share one address space and use an atomic guard instead. */
+int (*fm_transaction_guard_hook)(unsigned);
 static int undo_guard(unsigned acquire)
 {
+    if (fm_transaction_guard_hook) return fm_transaction_guard_hook(acquire);
 #if defined(__ciuki__) || defined(__i386__)
     if (!fm_registry_exchange) return -ENOSYS;
     struct { struct w32r_request h; char empty[2]; } in={

@@ -10,23 +10,44 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
+#include <signal.h>
+#include <sys/wait.h>
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wmacro-redefined"
 #include "host.h"
 #pragma clang diagnostic pop
 #include "../../../../apps/files/model.h"
+#include "../../../../apps/files/operations.h"
+#include <w32/server.h>
 
 static const struct fm_vfs *base;
 static struct fm_vfs native;
 static int64_t now_value=1792000000;
 static int64_t clock_now(void) { return now_value; }
 static uint64_t capacity_of(char drive) { assert(drive=='C');return host_capacity; }
+static int transaction_guard(unsigned acquire)
+{
+    struct {struct w32r_request h;char empty[2];} in={
+        .h={.version=W32R_VERSION,.op=acquire?W32R_PROFILE_ACQUIRE:W32R_PROFILE_RELEASE,.path_bytes=1,.name_bytes=1}};
+    struct w32r_reply out;uint32_t used=0;
+    uint32_t e=w32_server_exchange(&in,sizeof(in.h)+2,&out,sizeof(out),&used);
+    assert(!e && used==sizeof(out) && out.version==W32R_VERSION);
+    return out.error==170 ? -EEXIST : out.error ? -EIO : 0;
+}
 static void mapped(const char *path,char out[1400])
 { int n=snprintf(out,1400,"%s/C%s",host_root,path);assert(n>0 && n<1400); }
 static int nstat(void *ctx,const char *path,struct fm_meta *m)
 { (void)ctx;char p[1400];mapped(path,p);return base->stat_path(base->ctx,p,m); }
+static unsigned stop_holder;
+static void stop_with_lock(void)
+{
+    struct fm_meta m;assert(!nstat(NULL,"/RECYCLED/INFO2.lck",&m) && m.size==24);
+    assert(!raise(SIGSTOP));
+    abort(); /* the parent must SIGKILL this holder */
+}
 static int nlist(void *ctx,const char *path,unsigned flags,fm_emit emit,void *arg)
-{ (void)ctx;char p[1400];mapped(path,p);return base->list(base->ctx,p,flags,emit,arg); }
+{ if(stop_holder && !strcmp(path,"/RECYCLED"))stop_with_lock(); (void)ctx;char p[1400];mapped(path,p);return base->list(base->ctx,p,flags,emit,arg); }
 static int nmkdir(void *ctx,const char *path)
 { (void)ctx;char p[1400];mapped(path,p);return base->mkdir(base->ctx,p); }
 static int nunlink(void *ctx,const char *path)
@@ -159,10 +180,172 @@ static void scan_lock(void)
     assert(read_info(info,sizeof(info))==RB_HEADER+RB_RECORD && get32(info+8)==1);clear();
     puts("PASS fx-os-fileops cross-API lock: Win32 scan paused at +31s, native contention preserves owner/journal/source, retry preserves both restore records and restores bytes");
 }
+
+static DWORD win_result(const char *path)
+{
+    char multi[261];size_t n=strlen(path);assert(n<260);memcpy(multi,path,n+1);multi[n+1]=0;
+    SHELL_FILEOP op={.operation=3,.from=multi,.flags=0x54};return (DWORD)SHFileOperationA(&op);
+}
+static void read_lock(unsigned char out[24])
+{
+    HANDLE h=CreateFileA("C:\\RECYCLED\\INFO2.lck",0x80000000u,1,0,3,0,0);DWORD n=0;
+    assert(h!=K32_INVALID && ReadFile(h,out,24,&n,0) && n==24 && CloseHandle(h));
+}
+static void write_lock(uint32_t pid,uint64_t start,unsigned bytes)
+{
+    unsigned char p[24]={0};memcpy(p,"CIUKRBL1",8);put32(p+8,pid);put64(p+16,start);
+    HANDLE h=CreateFileA("C:\\RECYCLED\\INFO2.lck",0x40000000u,0,0,1,0,0);DWORD n=0;
+    assert(h!=K32_INVALID && WriteFile(h,p,bytes,&n,0) && n==bytes && CloseHandle(h));
+}
+static uint64_t self_start(void)
+{
+    struct {struct w32r_request h;char empty[2];} in={
+        .h={.version=W32R_VERSION,.op=W32R_PROCESS_OWNER,.path_bytes=1,.name_bytes=1}};
+    struct w32r_reply out;uint32_t n=0;
+    assert(!w32_server_exchange(&in,sizeof(in.h)+2,&out,sizeof(out),&n) && n==sizeof(out) && !out.error);
+    assert(out.key==(uint32_t)getpid());return out.type|((uint64_t)out.count<<32);
+}
+static void contend(unsigned win,int busy)
+{
+    if(win)assert(win_result("C:\\Work\\contender.txt")== (busy?170u:0u));
+    else {
+        struct fm_job *j=native_delete("/Work/contender.txt");
+        assert(j->state==(busy?FM_FAILED:FM_DONE));if(busy)assert(j->error==EBUSY && !j->completed);destroy(j);
+    }
+}
+static void check_recovered(void)
+{
+    unsigned char info[RB_HEADER+3*RB_RECORD];
+    assert(read_info(info,sizeof(info))==sizeof(info) && get32(info+8)==3);
+    assert(GetFileAttributesA("C:\\Work\\contender.txt")==~0u);
+    assert(GetFileAttributesA("C:\\RECYCLED\\INFO2.lck")==~0u);
+    assert(GetFileAttributesA("C:\\RECYCLED\\Dc1.bin")==128 && GetFileAttributesA("C:\\RECYCLED\\Dc2.bin")==128);
+    assert(!strcmp((char *)info+RB_HEADER+2*RB_RECORD,"C:\\Work\\contender.txt"));
+    struct fm_job *j=calloc(1,sizeof(*j));assert(j);char *paths[]={"/RECYCLED/Dc3.txt"};
+    assert(!rb_restore_job(j,&native,paths,1));finish(j);assert(j->state==FM_DONE);destroy(j);
+    HANDLE h=CreateFileA("C:\\Work\\contender.txt",0x80000000u,1,0,3,0,0);char text[32]={0};DWORD n=0;
+    assert(h!=K32_INVALID && ReadFile(h,text,sizeof(text)-1,&n,0) && CloseHandle(h) && !strcmp(text,"contender bytes"));
+    assert(GetFileAttributesA("C:\\RECYCLED\\Dc3.txt")==~0u);
+}
+static void stop_win_scan(const char *path)
+{ if(!strcmp(path,"C:\\RECYCLED\\*"))stop_with_lock(); }
+static void killed_owners(void)
+{
+    host_capacity=1000000;
+    for(unsigned holder=0;holder<2;holder++)for(unsigned win=0;win<2;win++){
+        seed(0);host_put("C:\\Work\\contender.txt","contender bytes");
+        pid_t child=fork();assert(child>=0);
+        if(!child){
+            if(holder){host_scan_hook=stop_win_scan;win_delete("C:\\Work\\new.bin");}
+            else {stop_holder=1;struct fm_job *j=native_delete("/Work/new.bin");destroy(j);}
+            _exit(99);
+        }
+        int status;assert(waitpid(child,&status,WUNTRACED)==child && WIFSTOPPED(status));
+        unsigned char lock[24],after[24],info[2048],later[2048];read_lock(lock);
+        assert(!memcmp(lock,"CIUKRBL1",8) && get32(lock+8)==(uint32_t)child);
+        unsigned n=read_info(info,sizeof(info));
+        struct fm_meta before,meta;assert(!nstat(NULL,"/RECYCLED/INFO2.lck",&before));
+        now_value+=100000; /* a stopped live holder cannot lose its lock to age */
+        contend(win,1);read_lock(after);
+        assert(!memcmp(lock,after,24) && read_info(later,sizeof(later))==n && !memcmp(info,later,n));
+        assert(!nstat(NULL,"/RECYCLED/INFO2.lck",&meta) && meta.ino==before.ino && meta.modified==before.modified);
+        assert(GetFileAttributesA("C:\\Work\\contender.txt")==128);
+        assert(!kill(child,SIGKILL) && waitpid(child,&status,0)==child && WIFSIGNALED(status) && WTERMSIG(status)==SIGKILL);
+        contend(win,0);check_recovered();
+        assert(GetFileAttributesA("C:\\Work\\new.bin")==128);clear();
+    }
+    puts("PASS owner death: native/Win32 holders SIGSTOP then SIGKILL, both contenders protect live ownership and recover dead ownership, exact restored bytes");
+}
+static int failed_native_owner(uint32_t pid,uint32_t *actual,uint64_t *start)
+{ (void)pid;(void)actual;(void)start;return -EIO; }
+static uint32_t failed_win_owner(uint32_t pid,uint64_t *start)
+{ (void)pid;(void)start;return 1117; }
+static void reused_and_partial(void)
+{
+    for(unsigned win=0;win<2;win++)for(unsigned variant=0;variant<3;variant++){
+        seed(0);host_put("C:\\Work\\contender.txt","contender bytes");
+        /* The current PID exists, but the saved generation belongs to a
+         * different lifetime. Also cover death in empty/partial publication. */
+        write_lock((uint32_t)getpid(),self_start()+(1ull<<32),variant==0?24:variant==1?0:12);
+        contend(win,0);check_recovered();clear();
+    }
+    for(unsigned win=0;win<2;win++){
+        seed(0);host_put("C:\\Work\\contender.txt","contender bytes");write_lock((uint32_t)getpid(),self_start(),24);
+        unsigned char before[24],after[24];read_lock(before);
+        if(win){host_owner_hook=failed_win_owner;assert(win_result("C:\\Work\\contender.txt")==1117);host_owner_hook=NULL;}
+        else {fm_undo_owner_hook=failed_native_owner;struct fm_job *j=native_delete("/Work/contender.txt");
+            assert(j->state==FM_FAILED && j->error==EIO);destroy(j);fm_undo_owner_hook=NULL;}
+        read_lock(after);assert(!memcmp(before,after,24) && GetFileAttributesA("C:\\Work\\contender.txt")==128);
+        assert(DeleteFileA("C:\\RECYCLED\\INFO2.lck"));clear();
+    }
+    puts("PASS PID reuse and errors: both APIs compare all generation bits, recover interrupted publication, refuse unknown liveness without changing owner/source");
+}
+
+static void concurrent_recovery(void)
+{
+    for(unsigned round=0;round<4;round++){
+        seed(0);host_put("C:\\Work\\native.txt","native race bytes");host_put("C:\\Work\\win.txt","Win32 race bytes");
+        pid_t dead=fork();assert(dead>=0);if(!dead)_exit(0);
+        int status;assert(waitpid(dead,&status,0)==dead && WIFEXITED(status));write_lock((uint32_t)dead,0x123456789ull,24);
+        int ready[2];assert(!pipe(ready));pid_t children[2];
+        for(unsigned win=0;win<2;win++){
+            children[win]=fork();assert(children[win]>=0);
+            if(!children[win]){
+                assert(!close(ready[1]));char go;assert(read(ready[0],&go,1)==1 && !close(ready[0]));
+                int done=0;
+                for(unsigned tries=0;tries<100 && !done;tries++){
+                    if(win){DWORD e=win_result("C:\\Work\\win.txt");assert(!e || e==170);done=!e;}
+                    else {struct fm_job *j=native_delete("/Work/native.txt");done=j->state==FM_DONE;
+                        assert(done || (j->state==FM_FAILED && j->error==EBUSY));destroy(j);}
+                    if(!done){struct timespec delay={.tv_nsec=25000000};nanosleep(&delay,NULL);}
+                }
+                assert(done);_exit(0);
+            }
+        }
+        assert(!close(ready[0]) && write(ready[1],"go",2)==2 && !close(ready[1]));
+        for(unsigned i=0;i<2;i++)assert(waitpid(children[i],&status,0)==children[i] && WIFEXITED(status) && !WEXITSTATUS(status));
+        unsigned char info[RB_HEADER+4*RB_RECORD];assert(read_info(info,sizeof(info))==sizeof(info) && get32(info+8)==4);
+        unsigned found=0;char stored[2][64];
+        for(unsigned i=0;i<4;i++){
+            unsigned char *r=info+RB_HEADER+i*RB_RECORD;
+            unsigned which=!strcmp((char *)r,"C:\\Work\\native.txt")?0:!strcmp((char *)r,"C:\\Work\\win.txt")?1:2;
+            if(which<2){assert(!(found&(1u<<which)));found|=1u<<which;
+                snprintf(stored[which],sizeof(stored[which]),"/RECYCLED/Dc%u.txt",get32(r+260));}
+        }
+        assert(found==3 && GetFileAttributesA("C:\\Work\\native.txt")==~0u && GetFileAttributesA("C:\\Work\\win.txt")==~0u);
+        struct fm_job *j=calloc(1,sizeof(*j));assert(j);char *paths[]={stored[0],stored[1]};
+        assert(!rb_restore_job(j,&native,paths,2));finish(j);assert(j->state==FM_DONE);destroy(j);
+        const char *names[]={"C:\\Work\\native.txt","C:\\Work\\win.txt"},*expected[]={"native race bytes","Win32 race bytes"};
+        for(unsigned i=0;i<2;i++){
+            HANDLE h=CreateFileA(names[i],0x80000000u,1,0,3,0,0);char text[32]={0};DWORD n=0;
+            assert(h!=K32_INVALID && ReadFile(h,text,sizeof(text)-1,&n,0) && CloseHandle(h) && !strcmp(text,expected[i]));
+        }
+        assert(GetFileAttributesA("C:\\RECYCLED\\INFO2.lck")==~0u);clear();
+    }
+    puts("PASS concurrent takeover: four native/Win32 process races recover one dead owner, preserve all four records, restore both exact byte sequences");
+}
+static void session_cleanup(void)
+{
+    seed(0);write_lock((uint32_t)getpid(),self_start(),24);
+    const char *dirs[]={"/mnt","/mnt/d","/mnt/d/RECYCLED","/mnt/z","/mnt/z/RECYCLED"};
+    for(unsigned i=0;i<5;i++)assert(!nmkdir(NULL,dirs[i]));
+    assert(!fm_write_new(&native,"/mnt/d/RECYCLED/INFO2.lck","old",3));
+    assert(!fm_write_new(&native,"/mnt/z/RECYCLED/INFO2.lck","old",3));
+    assert(!fm_write_new(&native,"/mnt/d/RECYCLED/INFO2","keep",4));
+    unsigned char before[2048],after[2048];unsigned n=read_info(before,sizeof(before));
+    assert(!rb_session_start(&native));
+    struct fm_meta m;assert(nstat(NULL,"/mnt/d/RECYCLED/INFO2.lck",&m)==-ENOENT && nstat(NULL,"/mnt/z/RECYCLED/INFO2.lck",&m)==-ENOENT);
+    assert(!nstat(NULL,"/mnt/d/RECYCLED/INFO2",&m) && m.size==4);
+    assert(GetFileAttributesA("C:\\RECYCLED\\INFO2.lck")==~0u && read_info(after,sizeof(after))==n && !memcmp(before,after,n));
+    assert(GetFileAttributesA("C:\\RECYCLED\\Dc1.bin")==128 && GetFileAttributesA("C:\\RECYCLED\\Dc2.bin")==128);
+    assert(!rb_session_start(&native));clear();
+    puts("PASS logon cleanup: C/D/Z locks (including matching previous-session identity) removed, missing drives tolerated, INFO2/items preserved, idempotent");
+}
 int main(int argc,char **argv)
 {
     assert(argc==2);host_init(argv[1]);base=fm_native_vfs();native=*base;
     native.stat_path=nstat;native.list=nlist;native.mkdir=nmkdir;native.rename=nrename;native.unlink=nunlink;
     native.rmdir=nrmdir;native.open=nopen;rb_clock_hook=clock_now;rb_capacity_hook=capacity_of;
-    assert(shell_mkdirs("C:\\system\\settings"));eviction();scan_lock();host_finish();return 0;
+    fm_transaction_guard_hook=transaction_guard;
+    assert(shell_mkdirs("C:\\system\\settings"));eviction();scan_lock();killed_owners();reused_and_partial();concurrent_recovery();session_cleanup();host_finish();return 0;
 }
