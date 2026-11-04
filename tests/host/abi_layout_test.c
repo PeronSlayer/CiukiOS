@@ -1615,6 +1615,7 @@ static const struct expectation expectations[] = {
     {"constant.COM_SET_MODEM", COM_SET_MODEM, 0x434f0104u},
     {"constant.CIUKI_COM_DTR", CIUKI_COM_DTR, 1u},
     {"constant.CIUKI_COM_RTS", CIUKI_COM_RTS, 2u},
+    {"constant.CIUKI_COM_RTS_CTS", CIUKI_COM_RTS_CTS, 8u},
     {"constant.CIUKI_COM_BREAK", CIUKI_COM_BREAK, 4u},
     {"constant.CIUKI_COM_LOGGER", CIUKI_COM_LOGGER, 1u},
     {"constant.CIUKI_COM_OPEN", CIUKI_COM_OPEN, 2u},

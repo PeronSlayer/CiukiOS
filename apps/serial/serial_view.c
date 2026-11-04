@@ -34,7 +34,8 @@ static void sync_menu(struct serial_app *a)
     a->view_items[0].flags = t->local_echo ? DU_ITEM_CHECKED : 0; a->view_items[1].flags = t->ansi ? DU_ITEM_CHECKED : 0;
     a->view_items[2].flags = t->send_lf ? DU_ITEM_CHECKED : 0; a->view_items[3].flags = t->receive_lf ? DU_ITEM_CHECKED : 0;
     a->view_items[5].flags = t->connected ? (t->outputs & SERIAL_DTR ? DU_ITEM_CHECKED : 0) : DU_ITEM_DISABLED;
-    a->view_items[6].flags = t->connected ? (t->outputs & SERIAL_RTS ? DU_ITEM_CHECKED : 0) : DU_ITEM_DISABLED;
+    a->view_items[6].flags = t->connected && !(t->outputs & SERIAL_RTS_CTS) ? (t->outputs & SERIAL_RTS ? DU_ITEM_CHECKED : 0) : DU_ITEM_DISABLED;
+    a->view_items[7].flags = t->outputs & SERIAL_RTS_CTS ? DU_ITEM_CHECKED : 0;
 }
 void serial_paint(struct du_ui *u, void *user)
 {
@@ -60,6 +61,9 @@ void serial_paint(struct du_ui *u, void *user)
     if (!back && a->term.connected && (u->now / 500000000ull) % 2 == 0)   /* a blinking block cursor */
         du_fill(&c, (struct du_rect){box.x + s->col * CELL_W, box.y + s->row * CELL_H + 13, CELL_W, 2}, 0xc0c0c0u);
 }
+static const struct du_menu_item file_template[] = {
+    {"&New", SV_NEW, 0, 0, 0}, {"&Open...", SV_OPEN, 0, 0, 0},
+    {"&Save", SV_SAVE, 0, 0, 0}, {"Save &As...", SV_SAVE_AS, 0, 0, 0} };
 static const struct du_menu_item call_template[] = {
     {"&Connect", SV_CONNECT, 0, 0, 0}, {"&Disconnect", SV_DISCONNECT, 0, 0, DU_ITEM_DISABLED}, {"&Properties...", SV_PROPERTIES, 0, 0, 0},
     {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {"E&xit", SV_EXIT, DU_KEY_F4, DU_ALT, 0} };
@@ -73,17 +77,27 @@ static const struct du_menu_item transfer_template[] = {
     {"Send File (Kermit)...", SV_KERMIT_SEND, 0, 0, DU_ITEM_DISABLED}, {"Receive File (Kermit)...", SV_KERMIT_RECEIVE, 0, 0, DU_ITEM_DISABLED} };
 static const struct du_menu_item view_template[] = {
     {"&Local echo", SV_ECHO, 0, 0, 0}, {"&ANSI terminal", SV_ANSI, 0, 0, DU_ITEM_CHECKED}, {"Send line &feed with return", SV_SEND_LF, 0, 0, 0},
-    {"Add line feed to &incoming returns", SV_RECEIVE_LF, 0, 0, 0}, {"C&lear screen", SV_CLEAR, 0, 0, 0}, {"&DTR", SV_DTR, 0, 0, DU_ITEM_DISABLED}, {"&RTS", SV_RTS, 0, 0, DU_ITEM_DISABLED} };
+    {"Add line feed to &incoming returns", SV_RECEIVE_LF, 0, 0, 0}, {"C&lear screen", SV_CLEAR, 0, 0, 0}, {"&DTR", SV_DTR, 0, 0, DU_ITEM_DISABLED}, {"&RTS", SV_RTS, 0, 0, DU_ITEM_DISABLED}, {"CTS/RTS &flow control", SV_FLOW, 0, 0, 0} };
 static const struct du_menu_item help_template[] = { {"&About Serial Terminal", SV_ABOUT, 0, 0, 0} };
 
+int serial_open_profile(struct serial_app *a, const char *path)
+{
+    int r = serial_profile_load(&a->term, path);
+    if (r) return r;
+    snprintf(a->profile_path, sizeof(a->profile_path), "%s", path);
+    return serial_connect(&a->term);
+}
 void serial_attach(struct serial_app *a, struct du_ui *u)
 {
     a->ui = u; u->event = serial_event; u->user = a; u->paint = serial_paint;
+    memcpy(a->file_items, file_template, sizeof(file_template));
     memcpy(a->call_items, call_template, sizeof(call_template)); memcpy(a->transfer_items, transfer_template, sizeof(transfer_template));
     memcpy(a->view_items, view_template, sizeof(view_template)); memcpy(a->help_items, help_template, sizeof(help_template));
     a->menus[0] = (struct du_menu){"&Call", a->call_items, 5}; a->menus[1] = (struct du_menu){"&Transfer", a->transfer_items, 14};
-    a->menus[2] = (struct du_menu){"&View", a->view_items, 7}; a->menus[3] = (struct du_menu){"&Help", a->help_items, 1};
-    u->menus = a->menus; u->menu_count = 4;
+    a->menus[2] = (struct du_menu){"&View", a->view_items, 8}; a->menus[3] = (struct du_menu){"&Help", a->help_items, 1};
+    memmove(a->menus + 1, a->menus, 4 * sizeof(*a->menus));
+    a->menus[0] = (struct du_menu){"&File", a->file_items, 4};
+    u->menus = a->menus; u->menu_count = 5;
     du_add(u, DU_CANVAS, SV_CANVAS, grid_box(), "")->accepts_tab = 1;
     du_add(u, DU_STATUS, SV_STATUS, (struct du_rect){0, u->canvas.height - 20, u->canvas.width, 20}, "");
     if (!a->folder) a->folder = profile_home();
@@ -91,11 +105,12 @@ void serial_attach(struct serial_app *a, struct du_ui *u)
 }
 void serial_tick(struct serial_app *a, unsigned elapsed_ms)
 {
-    struct serial_term *t = &a->term; uint64_t before = t->received + t->transmitted; unsigned bells = t->screen.bells;   /* the bell redraws; no sound API yet */
+    struct serial_term *t = &a->term; uint64_t before = t->received + t->transmitted; unsigned bells = t->screen.bells;
     int had_transfer = t->xm_active || t->text != NULL;
     serial_pump(t, elapsed_ms);
+    if (bells != t->screen.bells && a->ui->sound) a->ui->sound(a->ui->sound_ctx, du_message_sound(DU_DLG_ICON_INFO));
     if (t->received + t->transmitted != before || had_transfer || bells != t->screen.bells) du_invalidate(a->ui, grid_box());
-    if (had_transfer != (t->xm_active || t->text != NULL)) sync_menu(a);
+    sync_menu(a);
     status(a);
 }
 static void properties(struct serial_app *a)
@@ -152,13 +167,18 @@ void serial_event(struct du_ui *u, const struct du_event *e, void *user)
             du_invalidate(u, grid_box()); return;
         }
         if (!t->connected) return;
-        if (serial_key(t, e->key, e->ch, u->modifiers)) { serial_pump(t, 0); du_invalidate(u, grid_box()); status(a); }
+        if (serial_key(t, e->key, e->ch, u->modifiers)) { serial_tick(a, 0); du_invalidate(u, grid_box()); }
         return;
     case DU_EV_DIALOG:
         if (e->index != 0) { a->xm_kind = 0; return; }
         t->message[0] = 0;
         if (e->id == SV_D_PROPS) { int r = apply_properties(a); if (r) { report(a, r == -EINVAL ? -EINVAL : r); } sync_menu(a); status(a); return; }
-        if (e->id == SV_D_TEXT && e->text) report(a, serial_send_text_file(t, e->text));
+        if ((e->id == SV_D_OPEN || e->id == SV_D_SAVE) && e->text) {
+            int r = e->id == SV_D_OPEN ? serial_open_profile(a, e->text) : serial_profile_save(t, e->text);
+            if (!r) snprintf(a->profile_path, sizeof(a->profile_path), "%s", e->text);
+            report(a, r);
+        }
+        else if (e->id == SV_D_TEXT && e->text) report(a, serial_send_text_file(t, e->text));
         else if (e->id == SV_D_CAPTURE && e->text) report(a, serial_capture_start(t, e->text));
         else if ((e->id == SV_D_SEND || e->id == SV_D_RECEIVE) && e->text && a->xm_kind >= 10)
             report(a, serial_transfer_start(t,e->text,a->xm_kind-10,e->id==SV_D_SEND));
@@ -168,6 +188,13 @@ void serial_event(struct du_ui *u, const struct du_event *e, void *user)
     case DU_EV_ACTIVATE:
         t->message[0] = 0;
         switch (e->id) {
+        case SV_NEW: serial_profile_new(t); a->profile_path[0] = 0; break;
+        case SV_OPEN: file_dialog(a, SV_D_OPEN, 0, "Open Connection", ""); break;
+        case SV_SAVE:
+            if (a->profile_path[0]) { report(a, serial_profile_save(t, a->profile_path)); break; }
+            /* fall through */
+        case SV_SAVE_AS: file_dialog(a, SV_D_SAVE, 1, "Save Connection As", "connection.cserial"); break;
+        case SV_FLOW: report(a, serial_set_modem(t, t->outputs ^ SERIAL_RTS_CTS)); break;
         case SV_CONNECT: report(a, serial_connect(t)); break;
         case SV_DISCONNECT: serial_disconnect(t); break;
         case SV_PROPERTIES: properties(a); break;
@@ -188,7 +215,7 @@ void serial_event(struct du_ui *u, const struct du_event *e, void *user)
         case SV_RECEIVE_LF: t->receive_lf = !t->receive_lf; break;
         case SV_CLEAR: serial_clear(t); du_invalidate(u, grid_box()); break;
         case SV_DTR: report(a, serial_set_modem(t, t->outputs ^ SERIAL_DTR)); break;
-        case SV_RTS: report(a, serial_set_modem(t, t->outputs ^ SERIAL_RTS)); break;
+        case SV_RTS: if (!(t->outputs & SERIAL_RTS_CTS)) report(a, serial_set_modem(t, t->outputs ^ SERIAL_RTS)); break;
         case SV_ABOUT:
             du_message(u, SV_D_INFO, "About Serial Terminal", "CiukiOS Serial Terminal - Classic computing, one woof at a time.\nNative COM ports, TTY/ANSI, text capture, X/Y/ZMODEM, Kermit.\nCode: MIT.", DU_DLG_ICON_INFO, NULL, 0, 0, 0);
             break;

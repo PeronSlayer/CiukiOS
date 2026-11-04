@@ -5,7 +5,7 @@
  * with scroll-back; local echo and line-end options; DTR and RTS; capturing
  * the session to a text file; sending a text file; XMODEM, XMODEM-CRC and
  * XMODEM-1K, YMODEM, CRC16 ZMODEM and basic Kermit transfers.
- * Modem dialling and saved connection files remain separate work. */
+ * Profiles use the CiukiOS text format; modem dialling remains separate work. */
 #ifndef CIUKI_SERIAL_H
 #define CIUKI_SERIAL_H
 #include "screen.h"
@@ -16,7 +16,7 @@
 #define SERIAL_TX 4096
 #define SERIAL_PORTS 8
 enum serial_parity { SERIAL_NONE, SERIAL_ODD, SERIAL_EVEN, SERIAL_MARK, SERIAL_SPACE };
-enum { SERIAL_DTR = 1, SERIAL_RTS = 2 };
+enum { SERIAL_DTR = 1, SERIAL_RTS = 2, SERIAL_RTS_CTS = 8 };
 struct serial_line { unsigned baud; int data_bits, parity, stop_bits; };
 struct serial_status { unsigned modem, rx_queued, tx_queued, errors; };   /* modem: MSR bits (CTS 0x10, DSR 0x20, RI 0x40, DCD 0x80) */
 /* The port seam: the native COM calls in the guest, a loopback or a scripted UART in host tests. */
@@ -71,21 +71,29 @@ void serial_xmodem_cancel(struct serial_term *);
 void serial_status_line(const struct serial_term *, char *out, size_t size);
 void serial_clear(struct serial_term *);
 
+/* Validated, versioned direct-COM profiles; loading connects the selected port. */
+int serial_profile_save(const struct serial_term *, const char *);
+int serial_profile_load(struct serial_term *, const char *);
+int serial_profile_open(struct serial_term *, const char *);
+void serial_profile_new(struct serial_term *);
 #define SERIAL_W 584
 #define SERIAL_H 436
 struct serial_app {
     struct du_ui *ui; struct serial_term term;
-    struct du_menu menus[4]; struct du_menu_item call_items[5], transfer_items[14], view_items[7], help_items[1];
+    struct du_menu menus[5]; struct du_menu_item file_items[4], call_items[5], transfer_items[14], view_items[8], help_items[1];
     void (*quit)(void *host); void *host;
     const char *folder;
+    char profile_path[512];
     int xm_kind;                       /* 1 send, 2 send 1K, 3 receive: waiting for the file dialog */
     unsigned pending_port, pending_baud; char pending_format[8];
 };
 enum { SV_CANVAS = 1, SV_STATUS, SV_SCROLL, SV_TIMER = 1,
        SV_CONNECT = 10, SV_DISCONNECT, SV_PROPERTIES, SV_EXIT, SV_SEND_TEXT, SV_CAPTURE, SV_XM_SEND, SV_XM_SEND_1K, SV_XM_RECEIVE, SV_XM_CANCEL,
        SV_ECHO, SV_ANSI, SV_SEND_LF, SV_RECEIVE_LF, SV_CLEAR, SV_DTR, SV_RTS, SV_ABOUT,
+       SV_NEW = 70, SV_OPEN, SV_SAVE, SV_SAVE_AS, SV_FLOW, SV_D_OPEN, SV_D_SAVE,
        SV_YM_SEND = 60, SV_YM_RECEIVE, SV_ZM_SEND, SV_ZM_RECEIVE, SV_KERMIT_SEND, SV_KERMIT_RECEIVE,
        SV_D_TEXT = 40, SV_D_CAPTURE, SV_D_SEND, SV_D_RECEIVE, SV_D_PROPS, SV_D_INFO };
+int serial_open_profile(struct serial_app *, const char *);
 void serial_attach(struct serial_app *, struct du_ui *);
 void serial_event(struct du_ui *, const struct du_event *, void *);
 void serial_paint(struct du_ui *, void *);

@@ -222,3 +222,45 @@ Decisions from the owner's QEMU visual audit; each item targets Windows 98 layou
   (B bold face, I slanted, U underlined) with the Win98 dithered, sunken pressed state.
 - **Cards.** The suit pip sits on the rank's line (top-left), so overlapped cards (16 px visible) show rank and suit.
 - **Clock.** The "CiukiOS" caption on the dial is removed: the Windows 98 Clock face has none and it was unreadable under the hands.
+
+## Reusable serial profiles (fx-os-serial)
+
+Research: Windows 98 Resource Kit Chapter 21, “Using HyperTerminal”,
+`wrkc21_2.htm` lines 284–308 and 370–376 (owner-provided read-only text),
+https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-dcb .
+Connection-specific port/framing and terminal options belong to reusable profiles.
+CiukiOS uses its own versioned text format, not binary HyperTerminal `.ht`.
+The existing UART queues require driver-level CTS gating: application polling
+cannot stop bytes already queued. Add an opt-in `COM_SET_MODEM` output-policy bit
+for coupled CTS output and RTS receive handshaking. The UART retains queued bytes
+while CTS is low, disables THRE interrupts while blocked, and resumes on modem
+status interrupts. RTS lowers above three-quarters receive occupancy and rises
+below half, matching the DCB contract. Existing callers default to manual lines.
+Received terminal BEL uses the toolkit sound callback and therefore the desktop's
+configured sound scheme and accessibility visual policy; protocol payload BEL is data.
+
+Profile v1 is canonical ASCII starting with `CiukiOS Serial 1`, followed in order
+by one decimal `key=value` line for `port`, `baud`, `data`, `parity`, `stop`,
+`outputs`, `echo`, `send_lf`, `receive_lf`, and `ansi`, including a final newline.
+`outputs` contains manual DTR/RTS bits 1/2 and coupled CTS/RTS policy bit 8.
+Only no flow control and hardware CTS/RTS are supported; software XON/XOFF and
+modem settings are not accepted. Unknown versions, extra or missing fields,
+noncanonical numbers, invalid values and embedded NUL bytes are rejected before
+changing the current session. A valid Open selects the profile even if its port
+is busy/unavailable; the terminal stays disconnected with the specific error.
+Save writes an exclusively created sibling `.tmp`, flushes and syncs it, closes
+it and renames it over the destination. A pre-existing staging file causes a
+reported failure rather than overwriting another writer's file. New closes the
+session and transfer/capture resources and restores COM1/9600/8N1 defaults.
+Protocol timers pause while CTS blocks output; cancellation still completes
+locally and queued cancellation bytes can leave when CTS rises. BEL notifications
+are coalesced per pump; bytes within a binary transfer do not notify the desktop.
+
+Review follow-up (fx-os-serial2): the same DCB contract suspends transmission
+while CTS is unavailable; it does not require retaining local transfer resources.
+An unavailable status query must still allow cancelled engines to finalize and
+remove incomplete receive files. Cancel discards unsent application payload to
+reserve queue space for the protocol cancellation, even with a full transmit
+queue. Driver-owned bytes remain subject to the existing UART flow policy.
+Keyboard-triggered reads must use the same view pump as timer-triggered reads so
+received BEL reaches the configured toolkit sound/visual policy exactly once.

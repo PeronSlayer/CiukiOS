@@ -28,7 +28,7 @@ struct com_port {
     gen_t claim_generation;
     int irq_claim;
     gen_t irq_generation;
-    bool present, deferred, closing, has_efr;
+    bool present, deferred, closing, has_efr, rts_cts;
     uint32_t deferred_generation;
     const char *reason;
     uint32_t owner, owner_id;
@@ -154,6 +154,20 @@ static void mouse_release(struct com_port *p)
         input_serial_event(INPUT_BTN,i,0,p->status.generation,g_ticks);
     memset(&p->mouse,0,sizeof(p->mouse));
 }
+static void receive_flow(struct com_port *p)
+{
+    if (!p->rts_cts) return;
+    uint8_t old=p->mcr;
+    if (p->status.rx_queued>CIUKI_COM_QUEUE*3/4) p->mcr&=~2u;
+    else if (p->status.rx_queued<CIUKI_COM_QUEUE/2) p->mcr|=2;
+    if (old!=p->mcr) wr(p,4,p->mcr);
+}
+static void output_flow(struct com_port *p)
+{
+    p->status.modem=(p->status.modem&15)|rd(p,6);
+    if (p->status.tx_queued && (!p->rts_cts || (p->status.modem&0x10))) p->ier|=2;
+    else p->ier&=~2u;
+}
 static void receive_byte(struct com_port *p, uint8_t c, uint8_t lsr)
 {
     if (p->mouse.protocol) {
@@ -165,9 +179,12 @@ static void receive_byte(struct com_port *p, uint8_t c, uint8_t lsr)
         }
     } else if (p->status.rx_queued==CIUKI_COM_QUEUE) p->status.dropped++;
     else { p->queues[(p->rx_head+p->status.rx_queued)%CIUKI_COM_QUEUE]=c; p->status.rx_queued++; }
+    receive_flow(p);
 }
 static void transmit(struct com_port *p)
 {
+    output_flow(p);
+    if (!(p->ier&2)) return;
     unsigned n=p->status.tx_queued;
     if (n>p->status.fifo_depth) n=p->status.fifo_depth;
     if (n>8) n=8;
@@ -199,7 +216,7 @@ static bool service(struct com_port *p)
     } else if (cause==2) {
         transmit(p);
     } else if (cause==0) {
-        uint8_t msr=rd(p,6); p->status.modem=(p->status.modem&15)|(msr&0xff);
+        output_flow(p);
     } else quarantine(p,"Unknown UART interrupt; resources retained.");
     /* ISA IRQ is edge-triggered: other causes may already hold the line
      * asserted. Mask this UART and finish in a bounded worker, then rearm. */
@@ -231,7 +248,7 @@ static void service_deferred(void *arg)
             p->deferred=true;
             if (!kwork_queue(service_deferred,p)) { p->deferred=false; quarantine(p,"RX continuation unavailable; resources retained."); }
         } else if (p->status.flags&CIUKI_COM_READY) {
-            uint8_t msr=rd(p,6); p->status.modem=(p->status.modem&15)|msr;
+            output_flow(p);
             wr(p,1,p->ier);
         }
         kwait_wake_irq(&p->wait,true);
@@ -498,7 +515,7 @@ int com_lease_open(unsigned i, unsigned owner, uint32_t id, uint32_t *generation
     p->status.errors=p->status.received=p->status.transmitted=p->status.dropped=0;
     p->status.generation=++open_generation; p->status.flags|=CIUKI_COM_OPEN;
     p->owner=owner; p->owner_id=id;
-    p->line=default_line(); p->lcr=0; p->ier=13; p->mcr=0x0b;
+    p->rts_cts=false; p->line=default_line(); p->lcr=0; p->ier=13; p->mcr=0x0b;
     if (!program(p,true)) {
         p->queues=0; p->status.generation=0; p->status.flags&=~CIUKI_COM_OPEN; p->owner=p->owner_id=0;
         irq_restore(f); desktop_buffer_free(queues,2*CIUKI_COM_QUEUE,MM_IO_REQUEST); return -EIO;
@@ -555,7 +572,8 @@ int com_transfer(unsigned i, uint32_t g, void *data, unsigned bytes, bool write)
         if (write) { p->queues[CIUKI_COM_QUEUE+(p->tx_head+p->status.tx_queued)%CIUKI_COM_QUEUE]=b[k]; p->status.tx_queued++; }
         else { b[k]=p->queues[p->rx_head]; p->rx_head=(p->rx_head+1)%CIUKI_COM_QUEUE; p->status.rx_queued--; }
     }
-    if (write && n && !(p->ier&2)) { p->ier|=2; if (!p->deferred) wr(p,1,p->ier); }
+    receive_flow(p);
+    if (write && n) { output_flow(p); if (!p->deferred) wr(p,1,p->ier); }
     irq_restore(f); return n || !bytes ? (int)n : -EAGAIN;
 }
 struct com_waiter { struct com_port *port; uint32_t generation; bool write; bool (*cancelled)(void); };
@@ -596,7 +614,7 @@ int com_control(unsigned i, uint32_t g, uint32_t op, void *record, unsigned byte
             (p->owner!=CIUKI_COM_OWNER_NATIVE && p->owner!=CIUKI_COM_OWNER_MOUSE)) e=-EINVAL;
         else if (p->status.tx_queued || !(rd(p,5)&0x40) || p->status.rx_queued || (rd(p,5)&1)) e=-EBUSY;
         else {
-            mouse_release(p); p->line=default_line();
+            mouse_release(p); p->rts_cts=false; p->line=default_line();
             if (m->protocol) {
                 p->line.baud=1200; p->line.data_bits=m->protocol==CIUKI_SERIAL_MOUSE_SYSTEMS ? 8 : 7;
                 p->line.stop_bits=m->protocol==CIUKI_SERIAL_MOUSE_SYSTEMS ? 2 : 1;
@@ -609,7 +627,8 @@ int com_control(unsigned i, uint32_t g, uint32_t op, void *record, unsigned byte
     else if (p->mouse.protocol && (op==COM_SET_LINE || op==COM_SET_MODEM)) e=-EBUSY;
     else if (op==COM_GET_STATUS || op==COM_CLEAR_ERRORS) {
         if (((struct ciuki_com_status *)record)->reserved) e=-EINVAL;
-        else { p->status.modem=(p->status.modem&15)|rd(p,6);
+        else { output_flow(p);
+            if (!p->deferred) wr(p,1,p->ier);
             *(struct ciuki_com_status *)record=p->status;
             if(op==COM_CLEAR_ERRORS) p->status.errors=0; }
     } else if (op==COM_GET_LINE) {
@@ -618,8 +637,14 @@ int com_control(unsigned i, uint32_t g, uint32_t op, void *record, unsigned byte
     }
     else if (op==COM_SET_MODEM) {
         struct ciuki_com_modem *m=record;
-        if (m->reserved || (m->outputs&~7u)) e=-EINVAL;
-        else { p->mcr=(uint8_t)(8 | (m->outputs&3));
+        if (m->reserved || (m->outputs&~15u)) e=-EINVAL;
+        else { bool was_flow=p->rts_cts;
+            uint8_t previous_rts=p->mcr&2;
+            p->rts_cts=!!(m->outputs&CIUKI_COM_RTS_CTS);
+            p->mcr=(uint8_t)(8 | (m->outputs&3));
+            if (p->rts_cts) p->mcr=(p->mcr&~2u) | (was_flow ? previous_rts : 2);
+            receive_flow(p); output_flow(p);
+            if (!p->deferred) wr(p,1,p->ier);
             p->lcr=(p->lcr&~0x40u) | ((m->outputs&CIUKI_COM_BREAK) ? 0x40 : 0);
             wr(p,4,p->mcr); wr(p,3,p->lcr); }
     } else {

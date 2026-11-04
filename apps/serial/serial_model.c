@@ -94,7 +94,7 @@ int serial_set_line(struct serial_term *t, const struct serial_line *line)
 }
 int serial_set_modem(struct serial_term *t, unsigned outputs)
 {
-    outputs &= SERIAL_DTR | SERIAL_RTS;
+    outputs &= SERIAL_DTR | SERIAL_RTS | SERIAL_RTS_CTS;
     int r = t->connected && t->ops.modem ? t->ops.modem(t->ops.ctx, outputs) : 0;
     if (!r) t->outputs = outputs;
     return r;
@@ -248,6 +248,9 @@ static void transfer_finish(struct serial_term *t,unsigned elapsed_ms)
 void serial_xmodem_cancel(struct serial_term *t)
 {
     if (!t->xm_active) return;
+    /* Unsent payload belongs to the cancelled transfer. Reserve room for its
+     * cancellation so a full, CTS-blocked queue cannot retain local resources. */
+    if (t->transfer || !xmodem_finished(&t->xm)) t->tx_head = t->tx_count = 0;
     if (t->transfer) { transfer_cancel(t->transfer);transfer_drain(t);return; }
     xmodem_cancel(&t->xm);
     uint8_t out[8]; size_t n = xmodem_take(&t->xm, out, sizeof(out));
@@ -265,7 +268,7 @@ static void xm_finish_if_done(struct serial_term *t, unsigned elapsed_ms)
     t->xm_linger_ms = 0;
     if (t->xm_file) { fclose(t->xm_file); t->xm_file = NULL; }
     snprintf(t->message, sizeof(t->message), "%s: %s", t->xm.state == XM_DONE ? "Transfer complete" : t->xm.state == XM_CANCELLED ? "Transfer cancelled" : "Transfer failed", t->xm.message);
-    if (t->xm.state == XM_FAILED && !t->xm_sending) remove(t->xm_path);   /* never leave a half-received file */
+    if ((t->xm.state == XM_FAILED || t->xm.state == XM_CANCELLED) && !t->xm_sending) remove(t->xm_path);   /* never leave a half-received file */
     t->xm_active = 0;
 }
 /* ---- the loop ---- */
@@ -295,6 +298,18 @@ static void deliver(struct serial_term *t, const uint8_t *data, size_t length)
 void serial_pump(struct serial_term *t, unsigned elapsed_ms)
 {
     if (!t->connected) return;
+    if (t->ops.status && t->ops.status(t->ops.ctx, &t->status)) {
+        snprintf(t->message, sizeof(t->message), "The port status is unavailable");
+        if (t->outputs & SERIAL_RTS_CTS) {
+            /* A quarantined port blocks I/O, not local transfer completion. */
+            if (t->transfer) { transfer_drain(t); transfer_finish(t, 0); }
+            else xm_finish_if_done(t, 0);
+            return;
+        }
+    }
+    /* Hardware backpressure is not a lost packet. Keep protocol timers still
+     * while bytes wait for CTS, including bytes already queued in the driver. */
+    if ((t->outputs & SERIAL_RTS_CTS) && !(t->status.modem & 0x10)) elapsed_ms = 0;
     uint8_t buffer[512]; int n=0, rounds = 0;
     if(t->transfer)transfer_drain(t);
     while ((!t->transfer || t->transfer->out_length<2000) && rounds++ < 8 && (n = t->ops.read(t->ops.ctx, buffer, sizeof(buffer))) > 0) {
