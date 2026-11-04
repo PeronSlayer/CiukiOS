@@ -65,12 +65,14 @@ int disk_devctl(struct process *p, int32_t fd, uint32_t op, uint32_t address, ui
     if (!file_fd_object(p, fd)) return -EBADF;
     struct file_description *d = file_fd(p, fd);
     if (!d || d->node->kind != PX_DISK) return -ENOTTY;
-    if (op < DISK_GET_INFO || op > DISK_PARTITION_ACQUIRE) return -ENOTTY;
+    if (op < DISK_GET_INFO || op > DISK_PARTITION_INFO) return -ENOTTY;
     union {
         struct ciuki_disk_info info;
         struct ciuki_disk_request request;
         struct ciuki_disk_lease lease;
         struct ciuki_disk_recheck recheck;
+        struct ciuki_disk_format format;
+        struct ciuki_disk_rescan rescan;
     } record;
     if (bytes < sizeof(record.request) || bytes > sizeof(record)) return -EINVAL;
     unsigned slot = d->node->drive;

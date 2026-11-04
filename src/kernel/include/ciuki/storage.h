@@ -48,6 +48,7 @@ struct storage_ntfs {
     unsigned disk, partition, drive;  /* drive: letter index of the last mount */
     int error;
     bool present;
+    bool mounting; /* namespace protected; covers fs_ro_mount's unlocked I/O */
     uint64_t reads, writes, flushes;
 };
 /* f9-02: raw whole-disk access and the destination lease (disklease.c,
@@ -55,7 +56,7 @@ struct storage_ntfs {
 #define STORAGE_LEASE_PHASE 32u
 #define STORAGE_LEASE_REASON 24u
 struct storage_lease {
-    bool partition_tool; /* exclusive nonboot editor, never Setup publish authority */
+    bool partition_tool; /* constrained table editor, never Setup publish authority */
     uint32_t holder, state, generation; /* state: CIUKI_DISK_LEASE_* */
     uint32_t drive, reasons;            /* published letter index and its mount reasons */
     uint64_t reads, writes, flushes;    /* raw node sectors and flushes */
@@ -142,6 +143,10 @@ struct ciuki_floppy_image;
 typedef int (*storage_floppy_copy_fn)(void *, uint32_t offset, void *, uint32_t bytes, bool output);
 int storage_floppy_copy(struct storage *, struct ciuki_floppy_image *, storage_floppy_copy_fn, void *, bool write);
 int storage_format_removable(struct storage *, struct ciuki_media_format *, bool execute);
+struct ciuki_disk_format;
+/* Caller holds a partition-editor lease; exact unmounted extent only. */
+int storage_format_partition(struct storage *, unsigned, const struct partition *, struct ciuki_disk_format *);
+int storage_partition_info(struct storage *, unsigned, const struct partition *, struct ciuki_disk_format *);
 struct ciuki_media_defrag;
 int storage_defrag(struct storage *, struct ciuki_media_defrag *, bool step);
 struct ciuki_media_convert;

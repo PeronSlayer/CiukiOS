@@ -1736,7 +1736,10 @@ _Static_assert(sizeof(struct ciuki_media_cd_position) == 48, "media cd position 
 #define DISK_PUBLISH 0x4405u        /* struct ciuki_disk_lease (drive, reasons out) */
 #define DISK_LEASE_STATE 0x4406u    /* struct ciuki_disk_lease (out) */
 #define DISK_SET_PHASE 0x4407u      /* struct ciuki_disk_lease (phase in) */
-#define DISK_PARTITION_ACQUIRE 0x4409u /* ciuki_disk_info; exclusive nonboot disk editor */
+#define DISK_PARTITION_ACQUIRE 0x4409u /* ciuki_disk_info; constrained partition editor */
+#define DISK_PARTITION_FORMAT 0x440au /* ciuki_disk_format; leased unmounted FAT partition */
+#define DISK_PARTITION_RESCAN 0x440bu /* ciuki_disk_rescan; exact target only; system disk requires restart */
+#define DISK_PARTITION_INFO 0x440cu /* ciuki_disk_format; exact extent in, FAT family/label out */
 #define DISK_RECHECK 0x4408u        /* struct ciuki_disk_recheck */
 #define CIUKI_DISK_SLOTS 4u
 #define CIUKI_DISK_SECTOR 512u
@@ -1758,6 +1761,7 @@ _Static_assert(sizeof(struct ciuki_media_cd_position) == 48, "media cd position 
 #define CIUKI_DISK_FS_FAT32 32u
 #define CIUKI_DISK_FS_NTFS 7u
 #define CIUKI_DISK_VOLUME_READONLY 1u
+#define CIUKI_DISK_VOLUME_UNMOUNTED 2u
 #define CIUKI_DISK_VOLUMES_MAX 8u
 /* FAT read-only reasons (fat.h enum fat_ro_reason, same values). */
 #define CIUKI_FAT_RO_REQUEST 1u
@@ -1791,8 +1795,26 @@ struct ciuki_disk_info {
     uint8_t reserved0;
     uint32_t volume_count;
     uint32_t reserved1;
-    struct ciuki_disk_volume volumes[CIUKI_DISK_VOLUMES_MAX]; /* mounted now */
+    struct ciuki_disk_volume volumes[CIUKI_DISK_VOLUMES_MAX]; /* mounted or retained unmounted identity */
 };
+struct ciuki_disk_format {
+    uint32_t version;
+    uint32_t size;
+    uint32_t start;
+    uint32_t sectors;
+    uint32_t flags; /* FORMAT: CIUKI_FORMAT_QUICK or zero (surface read) */
+    uint32_t filesystem; /* FORMAT: same FAT family or 32; INFO: parsed family, 0 for unformatted */
+    char label[12];
+};
+_Static_assert(sizeof(struct ciuki_disk_format) == 36, "disk format ABI");
+struct ciuki_disk_rescan {
+    uint32_t version;
+    uint32_t size;
+    uint32_t start;              /* exact selected partition extent */
+    uint32_t sectors;
+    uint32_t drive;              /* published letter index out, 0 when none */
+};
+_Static_assert(sizeof(struct ciuki_disk_rescan) == 20, "disk rescan ABI");
 struct ciuki_disk_request {
     uint32_t version;
     uint32_t size;

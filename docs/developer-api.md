@@ -2135,7 +2135,25 @@ struct ciuki_disk_lease (phase in)
 #define DISK_PARTITION_ACQUIRE 0x4409u
 ```
 
-ciuki_disk_info; exclusive nonboot disk editor
+ciuki_disk_info; constrained partition editor
+
+```c
+#define DISK_PARTITION_FORMAT 0x440au
+```
+
+ciuki_disk_format; leased unmounted FAT partition
+
+```c
+#define DISK_PARTITION_RESCAN 0x440bu
+```
+
+ciuki_disk_rescan; exact target only; system disk requires restart
+
+```c
+#define DISK_PARTITION_INFO 0x440cu
+```
+
+ciuki_disk_format; exact extent in, FAT family/label out
 
 ```c
 #define DISK_RECHECK 0x4408u
@@ -2181,6 +2199,7 @@ ciuki_disk_volume.fs and .flags
 #define CIUKI_DISK_FS_FAT32 32u
 #define CIUKI_DISK_FS_NTFS 7u
 #define CIUKI_DISK_VOLUME_READONLY 1u
+#define CIUKI_DISK_VOLUME_UNMOUNTED 2u
 #define CIUKI_DISK_VOLUMES_MAX 8u
 ```
 
@@ -2266,10 +2285,48 @@ uint8_t reserved0;
     struct ciuki_disk_volume volumes[CIUKI_DISK_VOLUMES_MAX];
 ```
 
-mounted now
+mounted or retained unmounted identity
 
 ```c
 };
+struct ciuki_disk_format {
+    uint32_t version;
+    uint32_t size;
+    uint32_t start;
+    uint32_t sectors;
+    uint32_t flags;
+```
+
+FORMAT: CIUKI_FORMAT_QUICK or zero (surface read)
+
+```c
+uint32_t filesystem;
+```
+
+FORMAT: same FAT family or 32; INFO: parsed family, 0 for unformatted
+
+```c
+char label[12];
+};
+
+struct ciuki_disk_rescan {
+    uint32_t version;
+    uint32_t size;
+    uint32_t start;
+```
+
+exact selected partition extent
+
+```c
+uint32_t sectors;
+    uint32_t drive;
+```
+
+published letter index out, 0 when none
+
+```c
+};
+
 struct ciuki_disk_request {
     uint32_t version;
     uint32_t size;

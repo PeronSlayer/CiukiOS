@@ -49,6 +49,7 @@ enum { CP_SETUP_TABS=8100, CP_SETUP_APPLY, CP_SETUP_REFRESH, CP_SETUP_PREV, CP_S
 #define CP_STARTUP_ENABLED 1471
 #define CP_STARTUP_REFRESH 1472
 #define CP_STARTUP_NOTE 1473
+#define CP_DISK_MANAGEMENT 1474
 #define CP_PROGRAM_MAX 96u
 #define CP_WIDTH 560
 #define CP_HEIGHT 436   /* tab body 356 high, a 10 px hint strip, then the 24 px button row with a 10 px margin */
@@ -162,6 +163,7 @@ struct cp_host {
     void (*log)(void *, const char *line);                            /* serial record, optional */
     int (*mixer)(void *, int *volume, int *muted);                    /* read-only master; -1 absent */
     int (*open_applet)(void *, int page); /* separate Display or Power Management window */
+    int (*disk_management)(void *);
     int (*apply)(void *, unsigned request, int value, int flag);      /* DESK_SETTINGS */
     uint64_t (*monotonic)(void *);                                    /* nanoseconds */
     uint64_t (*now)(void *);                                          /* UTC seconds */

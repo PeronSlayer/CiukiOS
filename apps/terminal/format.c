@@ -38,6 +38,7 @@ int term_format_command(struct terminal *t,int n,char **a)
     f.flags=flags ? flags : drive<2 ? CIUKI_FORMAT_LOW_LEVEL : 0;
     if (label) memcpy(f.label,label,strlen(label)+1);
     e=t->host.format(t->host.ctx,1,&f);
-    if (!e) term_printf(t,"Format complete. %llu bytes, %u bytes per allocation unit. Label: %.11s\n",(unsigned long long)f.sectors*512,f.cluster_bytes,f.label);
+    if (!e && f.cluster_bytes) term_printf(t,"Format complete. %llu bytes, %u bytes per allocation unit. Label: %.11s\n",(unsigned long long)f.sectors*512,f.cluster_bytes,f.label);
+    else if (!e) term_printf(t,"Format complete. %llu bytes. Label: %.11s\n",(unsigned long long)f.sectors*512,f.label);
     return e;
 }

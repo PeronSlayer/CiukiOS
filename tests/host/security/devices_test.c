@@ -9,7 +9,7 @@
 static unsigned backend_calls, raw_reads, raw_writes, raw_flushes, config_calls;
 static bool busy_pagefile;
 static int spy_read(struct blkdev *d,uint64_t lba,uint32_t count,void *out)
-{ (void)d;(void)lba;raw_reads++;memset(out,0x6c,count*512);return 0; }
+{ (void)d;raw_reads++;memset(out,lba ? 0x6c : 0,count*512);if(!lba) { ((uint8_t *)out)[510]=0x55;((uint8_t *)out)[511]=0xaa; }return 0; }
 static int spy_write(struct blkdev *d,uint64_t lba,uint32_t count,const void *in)
 { (void)d;(void)lba;(void)count;(void)in;raw_writes++;return 0; }
 static int spy_flush(struct blkdev *d) { (void)d;raw_flushes++;return 0; }
@@ -17,6 +17,10 @@ bool storage_volume_pagefile(const struct storage *s,const struct fat_volume *v)
 { (void)s;(void)v;return busy_pagefile; }
 int storage_publish_locked(struct storage *s,unsigned disk,unsigned drive,const struct partition *p,uint32_t *reasons)
 { (void)s;(void)disk;(void)drive;(void)p;(void)reasons;backend_calls++;return -FS_EOPNOTSUPP; }
+int storage_format_partition(struct storage *s,unsigned disk,const struct partition *p,struct ciuki_disk_format *r)
+{ (void)s;(void)disk;(void)p;(void)r;backend_calls++;return -FS_EOPNOTSUPP; }
+int storage_partition_info(struct storage *s,unsigned disk,const struct partition *p,struct ciuki_disk_format *r)
+{ (void)s;(void)disk;(void)p;(void)r;backend_calls++;return -FS_EOPNOTSUPP; }
 int storage_writer_start(struct storage *s) { (void)s;return 0; }
 int storage_convert(struct storage *s,struct ciuki_media_convert *r,bool apply)
 { (void)s;(void)r;(void)apply;backend_calls++;return -FS_EOPNOTSUPP; }
@@ -89,7 +93,7 @@ static void raw_open_tests(void)
         /* Legacy capability bits must never promote an ordinary subject. */
         client->setup_capability=client->network_capability=true;
         for(unsigned slot=0;slot<4;slot++) for(unsigned mode=0;mode<2;mode++)
-            expect_open(paths[slot],modes[mode],role==3 || (role==2 && (slot==1 || slot==2)) ? 0 : -EACCES);
+            expect_open(paths[slot],modes[mode],role>=2 ? 0 : -EACCES);
         /* Control nodes expose public status/session operations. Private
          * commands, unlike disk data opens, are authorized at dispatch. */
         expect_open("/dev/media",O_RDONLY,0);
@@ -111,8 +115,8 @@ static void raw_open_tests(void)
     for(unsigned setup=0;setup<2;setup++) {
         s->setup_mode=setup;
         identity(client,500,true);
-        expect_open(paths[2],O_RDONLY,-EACCES);
-        expect_open(paths[3],O_RDWR,-EACCES);
+        expect_open(paths[2],O_RDONLY,0);
+        expect_open(paths[3],O_RDWR,0);
         identity(client,0,true);
         expect_open(paths[2],O_RDONLY,0);
         expect_open(paths[3],O_RDWR,0);
@@ -150,18 +154,53 @@ static void raw_tests(void)
         identity(client,kind==0 ? 1001 : kind==1 ? 501 : kind==2 ? 500 : 1000,kind>=2);
         client->setup_capability=client->network_capability=client->recovery_capability=true;
         CHECK(!ua_write(client->memory,USER,unchanged,sizeof(unchanged)));
-        CHECK(call(CIUKI_SYS_PREAD,fd,USER,512,0,0)==-EPERM);
+        CHECK(call(CIUKI_SYS_PREAD,fd,USER,512,512,0)==-EPERM);
         CHECK(call(CIUKI_SYS_PWRITE,fd,USER,512,0,0)==-EPERM);
         CHECK(!ua_read(client->memory,after,USER,sizeof(after)) && !memcmp(after,unchanged,sizeof(after)));
         if(kind<2) CHECK(call(CIUKI_SYS_PREAD,data,USER,512,0,0)==-EPERM);
     }
-    CHECK(raw_reads+raw_writes+raw_flushes==before);
-    CHECK(call(CIUKI_SYS_PREAD,data,USER,512,0,0)==512 && raw_reads==1);
+    CHECK(raw_reads==before+2 && !raw_writes && !raw_flushes); /* admin metadata walks only */
+    CHECK(call(CIUKI_SYS_PREAD,data,USER,512,0,0)==512);
     CHECK(call(CIUKI_SYS_PWRITE,data,USER,512,0,0)==-EPERM); /* no lease */
     struct ciuki_disk_info info={.version=1,.size=sizeof(info)};
     CHECK(!device(data,DISK_PARTITION_ACQUIRE,&info,sizeof(info)));
+    uint8_t mbr[512]={0};mbr[510]=0x55;mbr[511]=0xaa;CHECK(!ua_write(client->memory,USER,mbr,sizeof(mbr)));
     CHECK(call(CIUKI_SYS_PWRITE,data,USER,512,0,0)==512 && raw_writes==1);
     CHECK(!call(CIUKI_SYS_FSYNC,data,0,0,0,0) && raw_flushes==1);
+    /* An inherited SYSTEM-opened description and even the holder's PID do
+     * not convey authority to Standard/Guest. Use the real native ioctls. */
+    for(unsigned role=0;role<2;role++) {
+        identity(client,role ? 501 : 1001,false);
+        unsigned reads=raw_reads,writes=raw_writes,flushes=raw_flushes,calls=backend_calls;
+        struct ciuki_disk_format f={.version=CIUKI_DISK_VERSION,.size=sizeof(f),.start=2048,.sectors=131072,.filesystem=32};
+        struct ciuki_disk_rescan scan={.version=CIUKI_DISK_VERSION,.size=sizeof(scan),.start=2048,.sectors=131072};
+        CHECK(device(data,DISK_PARTITION_ACQUIRE,&info,sizeof(info))==-EPERM);
+        CHECK(device(data,DISK_PARTITION_INFO,&f,sizeof(f))==-EPERM);
+        CHECK(device(data,DISK_PARTITION_FORMAT,&f,sizeof(f))==-EPERM);
+        CHECK(device(data,DISK_PARTITION_RESCAN,&scan,sizeof(scan))==-EPERM);
+        CHECK(raw_reads==reads && raw_writes==writes && raw_flushes==flushes && backend_calls==calls);
+        CHECK(s->raw[1].lease.holder==client->pid && s->raw[1].lease.state==CIUKI_DISK_LEASE_HELD);
+    }
+    identity(client,0,true);
+    struct process *parent=client,*child;
+    struct proc_thread *child_thread=make_process(proc_supervisor(),&child);
+    struct ciuki_spawn_fd inherited={.source=data,.target=7};
+    CHECK(!proc_inherit(child,parent,&inherited,1));
+    CHECK(file_fd(child,7)==file_fd(parent,data));
+    client=child;g_current=child_thread->task;g_current->state=T_RUNNING;
+    for(unsigned role=0;role<2;role++) {
+        identity(client,role ? 501 : 1001,false);
+        unsigned effects=raw_reads+raw_writes+raw_flushes+backend_calls;
+        struct ciuki_disk_format f={.version=CIUKI_DISK_VERSION,.size=sizeof(f),.start=2048,.sectors=131072,.filesystem=32};
+        struct ciuki_disk_rescan scan={.version=CIUKI_DISK_VERSION,.size=sizeof(scan),.start=2048,.sectors=131072};
+        CHECK(device(7,DISK_PARTITION_ACQUIRE,&info,sizeof(info))==-EPERM);
+        CHECK(device(7,DISK_PARTITION_INFO,&f,sizeof(f))==-EPERM);
+        CHECK(device(7,DISK_PARTITION_FORMAT,&f,sizeof(f))==-EPERM);
+        CHECK(device(7,DISK_PARTITION_RESCAN,&scan,sizeof(scan))==-EPERM);
+        CHECK(raw_reads+raw_writes+raw_flushes+backend_calls==effects);
+    }
+    CHECK(!file_close(child,7));stop_collect(child);client=parent;
+    g_current=client_thread->task;g_current->state=T_RUNNING;
     identity(client,1001,false); /* descriptor/holder PID cannot retain admin rights */
     CHECK(call(CIUKI_SYS_PREAD,data,USER,512,0,0)==-EPERM);
     CHECK(call(CIUKI_SYS_PWRITE,data,USER,512,0,0)==-EPERM);
@@ -170,12 +209,15 @@ static void raw_tests(void)
     struct ciuki_disk_request release={.version=1,.size=sizeof(release)};
     CHECK(!device(data,DISK_LEASE_RELEASE,&release,sizeof(release)));
     s->raw[1].dev=&a; /* physical system disk alias */
-    CHECK(call(CIUKI_SYS_PREAD,data,USER,512,0,0)==-EPERM);
-    CHECK(device(data,DISK_PARTITION_ACQUIRE,&info,sizeof(info))==-EBUSY);
+    CHECK(call(CIUKI_SYS_PREAD,data,USER,512,512,0)==-EPERM);
+    CHECK(!device(data,DISK_PARTITION_ACQUIRE,&info,sizeof(info)));
+    CHECK(!device(data,DISK_LEASE_RELEASE,&release,sizeof(release)));
     s->raw[1].dev=&b;
     s->volumes[4]=(struct storage_volume){.present=true,.disk=1,.part={.parent=&b},.fat={.mounted=true}};
     busy_pagefile=true;
-    CHECK(device(data,DISK_PARTITION_ACQUIRE,&info,sizeof(info))==-EBUSY);
+    CHECK(!device(data,DISK_PARTITION_ACQUIRE,&info,sizeof(info)));
+    CHECK(s->volumes[4].fat.mounted); /* no implicit detach */
+    CHECK(!device(data,DISK_LEASE_RELEASE,&release,sizeof(release)));
     busy_pagefile=false;memset(&s->volumes[4],0,sizeof(s->volumes[4]));
     CHECK(device(fd,DISK_LEASE_ACQUIRE,&info,sizeof(info))==-EPERM);
     identity(client,0,true);client->setup_capability=true;
@@ -189,7 +231,7 @@ static void raw_tests(void)
     s->setup_mode=false;client->setup_capability=false;
     CHECK(!file_close(client,fd) && !file_close(client,data));
     memset(s->raw,0,sizeof(s->raw));
-    puts("H05 raw: managed disk and alias denied, no denied I/O, actual issuer/lease/Setup role/boot/pagefile checks PASS");
+    puts("H05 raw: managed data and alias denied, table-only admin I/O, inherited Standard/Guest editor ioctls without effects, actual issuer/lease/Setup role/boot/pagefile checks PASS");
 }
 static void management_tests(void)
 {

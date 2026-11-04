@@ -185,12 +185,12 @@ static void editor_lease(void)
     s->raw[0].dev=&boot;s->raw[1].dev=&media.dev;
     struct storage_caller owner={.pid=77,.administrator=true},other={.pid=78,.administrator=true};
     struct ciuki_disk_info info={.version=CIUKI_DISK_VERSION,.size=sizeof(info)};
-    CHECK(storage_disk_control(s,0,&owner,DISK_PARTITION_ACQUIRE,&info,sizeof(info))==-EBUSY);
+    CHECK(storage_disk_control(s,0,&owner,DISK_PARTITION_ACQUIRE,&info,sizeof(info))==-EROFS);
     CHECK(storage_disk_control(s,1,&owner,DISK_LEASE_ACQUIRE,&info,sizeof(info))==-EPERM);
     OK(storage_disk_control(s,1,&owner,DISK_PARTITION_ACQUIRE,&info,sizeof(info)));
     uint8_t data[512]={0};
     CHECK(storage_disk_io(s,1,&other,true,100*512,data,512)==-EACCES);
-    CHECK(storage_disk_io(s,1,&owner,true,100*512,data,512)==512);
+    CHECK(storage_disk_io(s,1,&owner,true,100*512,data,512)<0); /* table-only lease */
     struct ciuki_disk_lease lease={.version=CIUKI_DISK_VERSION,.size=sizeof(lease)};
     CHECK(storage_disk_control(s,1,&owner,DISK_PUBLISH,&lease,sizeof(lease))==-EPERM);
     CHECK(storage_disk_control(s,1,&owner,DISK_SET_PHASE,&lease,sizeof(lease))==-EPERM);
@@ -199,7 +199,9 @@ static void editor_lease(void)
     info=(struct ciuki_disk_info){.version=CIUKI_DISK_VERSION,.size=sizeof(info)};
     s->volumes[4].present=true; s->volumes[4].disk=1; s->volumes[4].part.parent=&media.dev;
     s->volumes[4].fat.mounted=true; s->volumes[4].fat.readonly=false;
-    CHECK(storage_disk_control(s,1,&owner,DISK_PARTITION_ACQUIRE,&info,sizeof(info))==-EBUSY);
+    OK(storage_disk_control(s,1,&owner,DISK_PARTITION_ACQUIRE,&info,sizeof(info)));
+    CHECK(s->volumes[4].fat.mounted); /* admission never detaches */
+    OK(storage_disk_control(s,1,&owner,DISK_LEASE_RELEASE,&release,sizeof(release)));
     s->volumes[4].present=false; s->volumes[4].fat.mounted=false;
     OK(storage_disk_control(s,1,&owner,DISK_PARTITION_ACQUIRE,&info,sizeof(info)));
     storage_disk_exit(s,owner.pid);

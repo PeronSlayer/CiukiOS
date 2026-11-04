@@ -1,5 +1,14 @@
 # fx-rawdisk: device-open authorization
 
+Current amendment: [fx-diskmgmt](../directives/fx-diskmgmt.md) supersedes
+the administrator whole-system-disk open refusal below. Administrators may
+open a system disk for MBR/EBR metadata and acquire a constrained editor
+lease. Every data-sector read is still refused; every write must be a
+validated table sector preserving system/active/mounted/busy extents.
+The typed format operation additionally requires an exact unmounted FAT
+data extent. Standard/Guest admission remains EACCES; inherited descriptors
+retain no authority. The original matrix below records the earlier gate.
+
 Research checked on 2026-10-30 before implementation. The binding policy is
 [user-security-kernel.md](../design/user-security-kernel.md), K-Q4 and the
 device/action inventory; [fx-rawdisk](../directives/fx-rawdisk.md) requires a

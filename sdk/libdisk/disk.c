@@ -202,6 +202,7 @@ int disk_probe(unsigned disk, struct disk_entry *e)
         struct disk_volume *o = &e->volume[e->volumes++];
         o->letter = (char)('A' + v->drive); o->fs = (uint8_t)v->fs; o->partition = v->partition;
         o->readonly = v->flags & CIUKI_DISK_VOLUME_READONLY;
+        o->unmounted = v->flags & CIUKI_DISK_VOLUME_UNMOUNTED;
         memcpy(o->label, v->label, sizeof(o->label)); o->label[11] = 0;
     }
     bool readable = false;

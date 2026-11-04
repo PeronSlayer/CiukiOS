@@ -1,7 +1,11 @@
 /* Production paths/fds/syscalls plus the F1 fake block device and fake RAM.
  * SPDX-License-Identifier: GPL-2.0-only */
 #define main process_fixture_main
+/* Keep the process-only child-cwd spy local to that fixture. The real
+ * pathname implementation below supplies px_chdir for file/syscall tests. */
+#define px_chdir process_fixture_chdir
 #include "proc_test.c"
+#undef px_chdir
 #undef main
 #include <ciuki/files.h>
 #include <ciuki/com.h>

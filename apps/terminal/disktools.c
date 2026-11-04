@@ -1,5 +1,5 @@
 /* G29c Terminal front end. All disk writes require explicit YES and the
- * kernel's exclusive nonboot lease. SPDX-License-Identifier: MIT */
+ * kernel's constrained partition-editor lease. SPDX-License-Identifier: MIT */
 #include "terminal.h"
 #include "../files/backup.h"
 #include "../files/cleanup.h"
@@ -84,7 +84,7 @@ static int fdisk(struct terminal *t,int n,char **a)
             }
             if(!e && cancel(t))e=-ECANCELED;
             if(!e)e=pt_commit(p);
-            if(!e) { information(t,p); term_write(t,"Partition table saved and verified. Restart before using the changed disk. New partitions still require Format.\n"); }
+            if(!e) { information(t,p); term_write(t,"Partition table saved and verified. New partitions still require Format in Disk Management. Restart the computer to use a new drive on the system disk.\n"); }
         }
     }
     if(e && e!=-EINVAL && e!=-ECANCELED) {

@@ -379,6 +379,7 @@ static const struct program_info programs[] = {
     {"clipbrd", "Clipboard Viewer", "edit-paste", "system-tools", NULL},
     {"resmeter", "Resource Meter", "haiku-resource-meter", "system-tools", NULL},
     {"schedtask", "Scheduled Tasks", "x-office-calendar", "system-tools", NULL},
+    {"diskmgmt", "Disk Management", "drive-harddisk", "system-tools", NULL},
     {"sysinfo", "System Information", "haiku-system-info", "system-tools", NULL},
     {"sysmon", "System Monitor", "haiku-system-monitor", "system-tools", NULL},
     {"regedit", "Registry Editor", "haiku-registry", "accessories", NULL},

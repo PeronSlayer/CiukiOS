@@ -338,6 +338,7 @@ def desktop_payloads():
                "/Programs/hwreport": DESKTOP / "hwreport",
                "/Programs/printers": DESKTOP / "printers", "/System/printspool": DESKTOP / "printspool",
                "/Programs/resmeter": DESKTOP / "resmeter", "/Programs/schedtask": DESKTOP / "schedtask",
+               "/Programs/diskmgmt": DESKTOP / "diskmgmt",
                "/Programs/sysinfo": DESKTOP / "sysinfo", "/Programs/sysmon": DESKTOP / "sysmon",
                "/Programs/sectest": DESKTOP / "sectest",   # sec-user-06: runtime security probe
                "/Programs/control": DESKTOP / "control", "/Programs/ciukide": DESKTOP / "ciukide",
