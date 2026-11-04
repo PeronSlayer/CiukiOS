@@ -275,10 +275,10 @@ void proc_stop(struct process *p, int raw_code, uint32_t signal)
         return;
     if(w32_process_stopping)w32_process_stopping(p,signal);
     p->state = PROC_STOPPING;            /* no new syscall/creation can publish */
-    security_process_stopping(p);
-    if (net_fd_changed) net_fd_changed(0, 0);
     p->raw_exit = raw_code;
     p->status = signal ? (int32_t)(signal & 0x7f) : (raw_code & 0xff) << 8;
+    security_process_stopping(p);
+    if (net_fd_changed) net_fd_changed(0, 0);
     if (play_runtime_stopping) play_runtime_stopping(p);
     for (unsigned i = 0; i < CIUKI_THREAD_MAX; i++) {
         struct proc_thread *t = proc_thread_slot(i);

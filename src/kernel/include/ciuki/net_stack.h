@@ -60,9 +60,12 @@ int net_socket_receive(struct process *, int, void *, unsigned, unsigned,
 int net_socket_shutdown(struct process *, int, unsigned, const struct net_socket_ref *);
 int net_socket_name(struct process *, int, unsigned, struct ciuki_sockaddr_in *, const struct net_socket_ref *);
 int net_socket_option(struct process *, int, unsigned, int, int, void *, unsigned *, const struct net_socket_ref *);
-int net_poll_capture(struct process *, const struct ciuki_pollfd *, unsigned, void **);
+/* Capture storage lives through drop/teardown on the caller's kernel stack;
+ * capture precedes potentially sleeping writable user-buffer validation. */
+struct poll_operation; /* private layout in net/lwip/poll.h */
+int net_poll_capture(struct process *, const struct ciuki_pollfd *, unsigned, struct poll_operation *);
 void net_poll_drop(void *);
-int net_poll(struct process *, struct ciuki_pollfd *, unsigned, int, void *);
+int net_poll(struct process *, struct ciuki_pollfd *, unsigned, int, struct poll_operation *);
 int net_resolve(struct process *, const char *, uint32_t *, int *);
 /* f6-18 test-profile static host entries (fixture.test -> 10.0.2.100): armed
  * only by the f6:browser probe, consulted before any DNS query, never set on

@@ -18,7 +18,7 @@ OUT.mkdir(parents=True, exist_ok=True)
 parser = argparse.ArgumentParser()
 parser.add_argument('--netctl', action='store_true', help='focused syscall 90 configuration checks')
 parser.add_argument('--kernel', action='store_true')
-parser.add_argument('--case', choices=('f6-24', 'f6-25', 'fx-beta-winsock'), help='run only the selected focused regression')
+parser.add_argument('--case', choices=('f6-24', 'f6-25', 'fx-beta-winsock', 'q3logoff'), help='run only the selected focused regression')
 args = parser.parse_args()
 if args.kernel and args.case: parser.error('--case is a host runtime selection')
 flags = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))['CFLAGS'] if args.kernel else [
@@ -108,7 +108,7 @@ if args.kernel:
     if 8 * 32768 + bss['io_buffers'] != 512 * 1024:
         raise ValueError('copied I/O exceeds the 512 KiB bucket')
     metadata = sum(bss[name] for name in ('sems', 'mutexes', 'mboxes', 'threads',
-        'sockets', 'polls', 'lookups', 'operations')) + bss['requests'] - 8 * 32768 + 4096
+        'sockets', 'lookups', 'operations')) + bss['requests'] - 8 * 32768 + 4096
     measured['port_metadata_with_global_rounding'] = metadata
     if metadata > 256 * 1024:
         raise ValueError('sys_arch/socket metadata bucket exceeded')
