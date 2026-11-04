@@ -23,3 +23,8 @@ Host tests of the redirection bitmap contents per VM, VIF/VIP save/restore acros
 ## Rules
 
 Those of `launch-codex.sh`. Host tests only (`nice -n 19`). Report in `build/codex/fx-vme.md`.
+
+
+## Lead amendment (2026-11-04 15:25): native flags behaviour
+
+Decision on the report's "decision needed": CiukiOS follows Windows 95/98 on Pentium-class CPUs, which run DOS VMs with CR4.VME set. Guests see the native VME flags semantics (PUSHF images and redirected INT images report IOPL=3, POPF does not change IOPL), as they do under Windows 98; the legacy rule of preserving guest-written IOPL/NT applies only when VME is off. Enable VME by default for every DOS session when CPUID reports it, and add a per-program property (program Properties > Advanced, persisted with the program's other settings, default off) "Compatibility: disable CPU virtual-8086 extensions" that runs that session on the current software path. Native counts may be observational lower bounds. Keep IRET and 32-bit flags forms trapping as the SDM says. Add host regressions for the default-on and per-program-off paths and a boot record `[cpu] vme=on|off`.

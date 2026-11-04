@@ -23,3 +23,8 @@ Host tests on file-backed disks: create primary and logical partitions in free s
 ## Rules
 
 Those of `launch-codex.sh`. Host tests only (`nice -n 19`). List the exact QEMU command the lead must run (a QEMU disk larger than the image). Report in `build/codex/fx-diskmgmt.md`.
+
+
+## Lead amendment (2026-11-04 15:25): failure atomicity
+
+The requirement "original table and data intact" means: (1) the data of every partition other than the target is never written, on success or failure; (2) after a failed write or a power cut at any point, the partition table on disk is either the complete original table or the complete new one, never a mixture, using the single-sector publication order with the parent pointer sector written last as the commit point; (3) the target region (new partition in unallocated space, or a partition being formatted or deleted) may hold any content after a failure, and a partition being formatted is left unmountable rather than half-valid (type or boot sector published last). Windows Disk Management gives the same guarantees and no more. Record this in docs/design/disk-maintenance.md and prove (2) with a cut at every write of the sequence.
