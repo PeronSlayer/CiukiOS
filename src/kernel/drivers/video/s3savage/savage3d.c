@@ -740,11 +740,16 @@ static int state(struct savage3d_device *d,const struct render3d_request *q,stru
             ((q->flags&R3D_STENCIL_TEST) ? st->reference<<16 : 0)|
             ((q->flags&R3D_DEPTH_TEST) ? depth_func[q->state.depth_func] : 7u),
         r[1] ? (base(r[1])>>11)|(((r[1]->width+(d24 ? 31 : 63))>>(d24 ? 5 : 6))<<25)|(d24 ? 0x80000000u : 0) : 0,
-        (r[0]->kind==R3D_COLOR565 ? 0x80000000u : 0x80000080u)|((base(r[0])>>11)<<8)|
+        /* RE046-B MM485DC and S3 ICD 6957f2a3: format is bit 31.
+         * Bit 7 is reserved, including Mesa's unexplained init value. */
+        (r[0]->kind==R3D_COLOR565 ? 0 : 0x80000000u)|((base(r[0])>>11)<<8)|
             ((r[0]->width+(r[0]->kind==R3D_COLOR565 ? 63 : 31))>>(r[0]->kind==R3D_COLOR565 ? 6 : 5)),
         0x800u|(q->state.alpha_ref<<24),(1u<<26)|(r[0]->width-1)|((r[0]->height-1)<<12)|
         (q->state.alpha_test ? 0x80000000u|((uint32_t)alpha_func[q->state.alpha_func]<<28) : 0),0x1818u,0x4f000000u};
-    for (unsigned i=0;i<17;i++) { int e=setreg(d,selectors[i],values[i]); if (e) return e; }
+    for (unsigned i=0;i<17;i++) {
+        int e=setreg(d,selectors[i],values[i]); if (e) return e;
+        if (tracing(d)) { d->evidence.state[i]=values[i]; d->evidence.state_count=i+1; }
+    }
     return 0;
 }
 /* Physical layout and canonical shadow conversion shared by the ordinary
@@ -786,6 +791,59 @@ static int read_resource(struct savage3d_device *d,struct render3d_resource *r)
     return guards(d,r,false);
 }
 static void quarantine(void *device);
+/* Observe only the first 64x64 minimum, on the existing idle proof. At most
+ * 20 VRAM loads and three tile writes, with the same 1 ms readback bound.
+ * Restore the borrowed tile before any command, error return or owner yield.
+ * No logging, allocation, shadow mutation or new engine command here. */
+static int probe_sample(struct savage3d_device *d,struct render3d_resource *const r[R3D_REFS],const char *stage)
+{
+    if (d->minimum_round!=1 || !tracing(d) || d->evidence.sample_count>=SAVAGE3D_PROBE_STAGES) return 0;
+    if (!d->locked || !d->engine->cpu_safe || d->engine->event_pending || d->engine->quarantined) return -EIO;
+    struct savage3d_evidence *v=&d->evidence;
+    struct savage3d_probe_sample *s=&v->samples[v->sample_count++];
+    s->stage=stage; s->status=d->engine->status; s->event=d->engine->event_status;
+    uint64_t start=now_us(d);
+    uint32_t saved=mmio_read(d,0x48c40),dirty=d->dirty&SAVAGE3D_DIRTY_TILE;
+    int e=saved==UINT32_MAX ? -EIO : 0;
+    static const uint8_t xy[SAVAGE3D_PROBE_POINTS][2]={{16,16},{48,12},{12,48},{63,63}};
+    for (unsigned i=0;i<4;i++) v->bases[i]=base(r[i]);
+    for (unsigned n=0;!e && n<3;n++) {
+        struct render3d_resource *target=r[n==0 ? 0 : n==1 ? 3 : 1];
+        if (n!=1) {
+            e=tile(d,target);
+            uint32_t read=mmio_read(d,0x48c40);
+            if (n==0) s->tile_color=read; else s->tile_depth=read;
+        }
+        for (unsigned i=0;!e && i<SAVAGE3D_PROBE_POINTS;i++) {
+            unsigned x=xy[i][0],y=xy[i][1];
+            if (now_us(d)-start>=1000) { e=-ETIMEDOUT; break; }
+            if (n==0) {
+                s->color[i]=memory_read(d,true,y*8192+x*4,4);
+                /* 128-byte x 16-row destination tiles, not texture subtiles. */
+                uint32_t off=((y/16)*2+x/32)*2048+(y%16)*128+(x%32)*4;
+                s->physical_color[i]=memory_read(d,false,base(target)+off,4);
+                if (v->sample_count==1) {
+                    uint32_t texture_offset;
+                    e=savage3d_mip_offset(r[2],0,i*8,(i&1)*8,&texture_offset);
+                    if (!e) v->texture[i]=memory_read(d,false,base(r[2])+texture_offset,4);
+                }
+            } else if (n==1) s->copy[i]=memory_read(d,false,base(target)+(y*64+x)*4,4);
+            else s->depth[i]=memory_read(d,true,y*4096+x*2,2);
+        }
+        if (!e) s->valid|=1u<<n;
+    }
+    /* Even a failed tile readback may have changed the register. */
+    if (saved!=UINT32_MAX) {
+        int restored=tile_restore(d,saved);
+        if (!restored) d->dirty|=dirty;
+        else e=restored;
+    }
+    uint64_t elapsed=now_us(d)-start;
+    s->us=elapsed>UINT32_MAX ? UINT32_MAX : (uint32_t)elapsed;
+    if (!e && elapsed>=1000) e=-ETIMEDOUT;
+    s->error=e;
+    return e;
+}
 static int execute(void *device,const struct render3d_request *q,struct render3d_resource *const r[R3D_REFS])
 {
     struct savage3d_device *d=device;
@@ -815,6 +873,7 @@ static int execute(void *device,const struct render3d_request *q,struct render3d
     /* CPU transfers are separate bounded work from the engine's unchanged
      * execution window. No command has been submitted by upload(). */
     d->slice_started=now_us(d);
+    if (!e) e=probe_sample(d,r,"before_clear");
     if (!e) d->failed_phase=3;
     if (!e) {
         uint32_t before=d->engine->status; started=now_us(d);
@@ -831,6 +890,7 @@ static int execute(void *device,const struct render3d_request *q,struct render3d
         e=clear_depth_stencil(d,q,r[1]);
         trace(d,"clear_depth",0x4bcc8c00u,6,before,started,e);
     }
+    if (!e) e=probe_sample(d,r,"after_clear");
     if (!e) d->failed_phase=4;
     if (!e && q->count) {
         uint32_t before=d->engine->status; started=now_us(d);
@@ -840,6 +900,10 @@ static int execute(void *device,const struct render3d_request *q,struct render3d
         for (unsigned first=0;!e && first<q->count;first+=3) {
             unsigned count=0;
             e=draw_packet(q,r[1] && r[1]->kind==R3D_D24S8 ? 16777215u : 65535u,first,d->commands+total,&count); total+=count;
+        }
+        if (!e && tracing(d) && total==22) {
+            memcpy(d->evidence.vertex,d->commands,sizeof(d->evidence.vertex));
+            d->evidence.vertex_count=22;
         }
         before=d->engine->status; started=now_us(d);
         if (!e && q->count<=3) e=packet(d,d->commands,total);
@@ -851,6 +915,7 @@ static int execute(void *device,const struct render3d_request *q,struct render3d
         trace(d,"draw",d->commands[0],total,before,started,e);
         if (!e) d->triangles+=q->count/3;
     }
+    if (!e) e=probe_sample(d,r,"after_draw");
     if (!e) d->failed_phase=5;
     if (!e && (q->flags&R3D_COPY)) {
         /* Both inline descriptors avoid changing the retained linear GBD.
@@ -860,6 +925,7 @@ static int execute(void *device,const struct render3d_request *q,struct render3d
         uint32_t before=d->engine->status; started=now_us(d);
         e=packet(d,words,8); if (!e) d->copies++;
         trace(d,"copy",words[0],8,before,started,e);
+        if (!e) e=probe_sample(d,r,"after_copy");
         /* One sampled guard check per presented frame (see guards_sample). */
         for (unsigned i=0;!e && !d->probe_transfers && i<R3D_REFS;i++) if (r[i]) e=guards_sample(d,r[i]);
     }
@@ -1173,6 +1239,50 @@ const struct render3d_backend *savage3d_backend(void)
     return &backend;
 }
 
+/* Preserve the independent samples and a bit for every failed predicate.
+ * expected/actual names the first failure, never an overwritten copy value. */
+static int minimum_result(struct savage3d_device *d,struct render3d_resource *const r[R3D_REFS],unsigned round)
+{
+    struct savage3d_probe_result *s=&d->evidence.results[round-1];
+    *s=(struct savage3d_probe_result){.valid=true,
+        .color=((uint32_t *)r[0]->shadow)[16*64+16]&0xffffffu,
+        .copy=((uint32_t *)r[3]->shadow)[16*64+16]&0xffffffu,
+        .depth=((uint16_t *)r[1]->shadow)[16*64+16],
+        .edge=((uint32_t *)r[0]->shadow)[12*64+48]&0xffffffu,
+        .outside_color=((uint32_t *)r[0]->shadow)[63*64+63]&0xffffffu,
+        .outside_depth=((uint16_t *)r[1]->shadow)[63*64+63]};
+    uint32_t expected=round==3 ? 0x291722u : 0x4080c0u;
+    if (round==3) {
+        const uint8_t channels[]={34,23,41};
+        for (unsigned i=0;i<3;i++) {
+            unsigned c=(s->color>>(i*8))&255;
+            if (c+2<channels[i] || c>channels[i]+2) s->failures|=SAVAGE3D_CHECK_GOURAUD;
+        }
+    } else {
+        if (s->color!=expected) s->failures|=SAVAGE3D_CHECK_COLOR;
+        if (s->copy!=expected) s->failures|=SAVAGE3D_CHECK_COPY;
+    }
+    if (s->depth<16383 || s->depth>16385) s->failures|=SAVAGE3D_CHECK_DEPTH;
+    if (round==1 && s->edge!=0xc04080u) s->failures|=SAVAGE3D_CHECK_EDGE;
+    if (s->outside_color) s->failures|=SAVAGE3D_CHECK_OUTSIDE_COLOR;
+    if (s->outside_depth!=65535) s->failures|=SAVAGE3D_CHECK_OUTSIDE_DEPTH;
+    for (unsigned i=0;i<64*64;i++) {
+        uint32_t color=((uint32_t *)r[0]->shadow)[i]&0xffffffu,copy=((uint32_t *)r[3]->shadow)[i]&0xffffffu;
+        if (color==copy) continue;
+        s->failures|=SAVAGE3D_CHECK_FULL_COPY;
+        /* Keep a useful pair even if the center pixel happens to match. */
+        if (!(s->failures&~SAVAGE3D_CHECK_FULL_COPY)) { d->expected=color; d->actual=copy; }
+        break;
+    }
+    if (!s->failures) return 0;
+    if (s->failures&(SAVAGE3D_CHECK_COLOR|SAVAGE3D_CHECK_GOURAUD)) { d->expected=expected; d->actual=s->color; }
+    else if (s->failures&SAVAGE3D_CHECK_COPY) { d->expected=expected; d->actual=s->copy; }
+    else if (s->failures&SAVAGE3D_CHECK_DEPTH) { d->expected=16384; d->actual=s->depth; }
+    else if (s->failures&SAVAGE3D_CHECK_EDGE) { d->expected=0xc04080u; d->actual=s->edge; }
+    else if (s->failures&SAVAGE3D_CHECK_OUTSIDE_COLOR) { d->expected=0; d->actual=s->outside_color; }
+    else if (s->failures&SAVAGE3D_CHECK_OUTSIDE_DEPTH) { d->expected=65535; d->actual=s->outside_depth; }
+    return -EIO;
+}
 int savage3d_probe(struct savage3d_device *d)
 {
     if (!d || !d->engine || !d->memory.read || !d->memory.write || !d->memory.enter ||
@@ -1193,50 +1303,37 @@ int savage3d_probe(struct savage3d_device *d)
     q->vertices[2]=(struct render3d_vertex){8<<16,56<<16,16384,65536,0xffffffffu,0,65536};
     int e=validate(d,q,r); if (e) return e;
     d->probing=true; d->engine->render3d_qualified=true;
+    d->minimum_round=1;
     e=probe_draw(d,q,r);
     if (!e) {
         d->failed_phase=7;
-        uint32_t color=((uint32_t *)r[0]->shadow)[16*64+16]&0xffffffu;
-        uint32_t copy=((uint32_t *)r[3]->shadow)[16*64+16]&0xffffffu;
-        uint32_t depth=((uint16_t *)r[1]->shadow)[16*64+16];
-        d->expected=0x4080c0u; d->actual=color;
-        if (color!=d->expected || copy!=d->expected || depth<16383 || depth>16385 ||
-            (((uint32_t *)r[0]->shadow)[12*64+48]&0xffffffu)!=0xc04080u ||
-            (((uint32_t *)r[0]->shadow)[63*64+63]&0xffffffu)!=0 ||
-            ((uint16_t *)r[1]->shadow)[63*64+63]!=65535) e=-EIO;
-        if (copy!=0x4080c0u) d->actual=copy;
-        if (depth<16383 || depth>16385) { d->expected=16384; d->actual=depth; }
+        e=minimum_result(d,r,1);
     }
     /* A farther triangle must fail LESS without altering the previous pixel. */
     if (!e) {
         q->flags=R3D_TEXTURED|R3D_DEPTH_TEST|R3D_DEPTH_WRITE|R3D_COPY;
         for (unsigned i=0;i<3;i++) { q->vertices[i].z=49152; q->vertices[i].color=0xffff0000u; }
+        d->minimum_round=2;
         e=probe_draw(d,q,r);
         if (!e) d->failed_phase=7;
-        if (!e && ((((uint32_t *)r[0]->shadow)[16*64+16]&0xffffffu)!=0x4080c0u ||
-            (((uint32_t *)r[3]->shadow)[16*64+16]&0xffffffu)!=0x4080c0u)) e=-EIO;
+        if (!e) e=minimum_result(d,r,2);
     }
     if (!e) {
         q->flags=R3D_FEATURES;
         for (unsigned i=0;i<3;i++) { q->vertices[i].z=16384; q->vertices[i].color=0xff000000u|(0xffu<<(16-i*8)); }
+        d->minimum_round=3;
         e=probe_draw(d,q,r);
         if (!e) {
             d->failed_phase=7;
-            uint32_t pixel=((uint32_t *)r[0]->shadow)[16*64+16];
-            const uint32_t channels[]={34,23,41};
-            for (unsigned i=0;i<3;i++) {
-                uint32_t c=(pixel>>(i*8))&255;
-                if (c+2<channels[i] || c>channels[i]+2) { d->expected=0x00291722; d->actual=pixel; e=-EIO; }
-            }
+            e=minimum_result(d,r,3);
         }
     }
-    if (!e) for (unsigned i=0;i<64*64;i++)
-        if ((((uint32_t *)r[0]->shadow)[i]&0xffffffu)!=(((uint32_t *)r[3]->shadow)[i]&0xffffffu)) { e=-EIO; break; }
     if (!e) e=idle(d);
     /* A clean -ENXIO refusal keeps its phase and register for the record.
      * Still probing: a contained failure is a refusal (fx-savage3d2). */
     if (e && e!=-EBUSY && e!=-ENXIO && (e!=-ETIMEDOUT || idle(d))) quarantine(d);
-    else if (e!=-ENXIO) { d->qualified=true; d->failed_phase=0; }
+    else if (!e) { d->qualified=true; d->failed_phase=0; }
+    d->minimum_round=0;
     d->probing=false;
     if (e) d->qualified=false;
     return e;

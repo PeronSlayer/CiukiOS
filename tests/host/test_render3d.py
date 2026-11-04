@@ -188,7 +188,7 @@ class RenderTests(unittest.TestCase):
             'src/kernel/drivers/video/render3d_scalar.c','src/kernel/drivers/video/s3savage/savage3d.c',
             'src/kernel/drivers/video/s3savage/savage3d_owner.c',str(blkreq)], args=['0'],
             flags=['-pthread',*wraps])
-        for variant in range(1,31):
+        for variant in range(1,33):
             subprocess.run([str(OUT/'owner'),str(variant)],check=True)
         # Initial service/resources, both full-size services, texture staging,
         # and texture copies all fail once, with bounded heap fidelity active.
@@ -223,6 +223,9 @@ class RenderTests(unittest.TestCase):
     def test_t23_state_block_power(self):
         # fx-savage3d: MM485xx all-ones, MM48C24 vendor clock configuration.
         self.run_shader_case("power")
+
+    def test_t23_probe_command_golden(self):
+        self.run_shader_case("probe2")
 
     def test_cache_epoch(self):
         self.run_shader_case("cache")
