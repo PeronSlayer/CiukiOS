@@ -38,7 +38,7 @@ static uint8_t input(void *arg,uint16_t p)
 {
     struct card *c=arg; c->reads++; if (!c->freeze_time) c->us++;
     unsigned r=c->vga.crtc_index,s=c->vga.seq_index;
-    if (p==0x3D5 && r>=25) {
+    if ((p==0x3D5 || p==0x3B5) && r>=25) {
         uint8_t value=c->cr[r];
         if (r==0x33) value^=c->cr33_readback;
         if (c->decorated && r==0x66) value^=0x44; /* reserved CR66 bits */
@@ -63,7 +63,7 @@ static void output(void *arg,uint16_t p,uint8_t v)
     struct card *c=arg; c->writes++; if (!c->freeze_time) c->us++;
     unsigned r=c->vga.crtc_index,s=c->vga.seq_index;
     if (p==0x3C4) { c->vga.seq_index=v; return; }
-    if (p==0x3D5 && r>=25) {
+    if ((p==0x3D5 || p==0x3B5) && r>=25) {
         if (r!=0x38 && r!=0x39 && !unlocked(c)) return;
         if (!drop(c,r,0)) c->cr[r]=v;
         return;
@@ -140,6 +140,19 @@ static void fixture(void)
     for (unsigned i=0;i<256;i++) for (unsigned k=0;k<3;k++) card.vga.dac[i][k]=i*3+k*17;
     card.vga.seq_index=2;card.vga.crtc_index=12;card.vga.gc_index=4;
     card.vga.attr_index=0x32;card.vga.attr_data_phase=0;
+    original=card;
+}
+static void t23_fixture(void)
+{
+    fixture();
+    /* img18 and img20: only the observed register bytes are replaced. */
+    card.cr[0x31]=0x09; card.cr[0x3A]=0xD5; card.cr[0x58]=0x13;
+    card.cr[0x66]=0x89; card.cr[0x67]=0xD0; card.cr[0x69]=0;
+    card.cr[0x6B]=2; card.sr[0x12]=0xCB; card.sr[0x13]=0xD6;
+    card.sr[0x29]=6; card.sr[0x15]=0; card.sr[0x1B]=0x80;
+    card.sr[0x54]=0x1F; card.sr[0x56]=0x1F; card.sr[0x59]=0x10; card.sr[0x5B]=8;
+    /* SR1B.4 is clear in the log: this fixture's DAC uses six-bit values. */
+    for (unsigned i=0;i<256;i++) for (unsigned k=0;k<3;k++) card.vga.dac[i][k]&=63;
     original=card;
 }
 static void restored(void)
@@ -252,23 +265,65 @@ static void failures(void)
 }
 static void t23_panel_refusal(void)
 {
-    const unsigned modes[]={0x13,0x101,0x111,0x114};
+    const unsigned modes[]={0x12,0x13,0x101,0x103,0x111,0x114};
     for (unsigned i=0;i<ARRAY_SIZE(modes);i++) {
-        fixture();
-        /* Trial 5bb73dba: read in place, only the register values needed
-         * to reproduce this hardware state are retained. */
-        card.cr[0x31]=0x09; card.cr[0x3A]=0xD5; card.cr[0x58]=0x13;
-        card.cr[0x66]=0x89; card.cr[0x67]=0xD0; card.cr[0x69]=0;
-        card.cr[0x6B]=2; card.sr[0x12]=0xCB; card.sr[0x13]=0xD6;
-        card.sr[0x29]=6; card.sr[0x15]=0; card.sr[0x1B]=0x80;
-        card.sr[0x54]=0x1F; card.sr[0x56]=0x1F; card.sr[0x59]=0x10; card.sr[0x5B]=8;
-        original=card;
+        t23_fixture();
+        assert(supersavage_mode_supported(modes[i]));
         assert(supersavage_mode_save(&snapshot,&bus)==-EOPNOTSUPP);
+        assert(snapshot.bad_reg==0x6B && snapshot.expected==1 &&
+               snapshot.actual==2 && snapshot.mask==0xA7 &&
+               !strcmp(snapshot.bad_stage,"native-save"));
+        assert(!strcmp(snapshot.refusal,"active-lcd"));
         assert(!snapshot.saved && !snapshot.touched && !card.memcycles && !card.pll_edges);
         assert(supersavage_mode_enter(&snapshot,&bus,modes[i])==-EOPNOTSUPP);
         restored();
+
+        /* Control: these same observed CR31/3A/58/66/67/SR values do not
+         * refuse an admitted CRT. This is a model, not panel qualification. */
+        t23_fixture();card.cr[0x6B]=1;original=card;
+        assert(!supersavage_mode_save(&snapshot,&bus));
+        assert(!snapshot.refusal && !snapshot.bad_stage && !snapshot.mask);
+        assert(!supersavage_mode_enter(&snapshot,&bus,modes[i]));
+        assert(!supersavage_mode_restore(&snapshot,&bus));restored();
     }
-    puts("PASS Review round 1 T23 panel: logged CR/SR state refuses native VGA/VBE before blanking, planes or PLL; locks and scanout unchanged");
+    puts("PASS img20 T23 panel: 12h/13h/101h/103h/111h/114h identify CR6B LCD refusal before blanking, planes or PLL; exact refusal rollback and admitted CRT restore with the other logged registers");
+}
+static void admission_diagnostics(void)
+{
+    fixture();card.vga.misc&=~1u;original=card;
+    assert(supersavage_mode_save(&snapshot,&bus)==-EOPNOTSUPP);
+    assert(snapshot.bad_reg==0x3CC && snapshot.expected==1 &&
+           snapshot.actual==original.vga.misc && snapshot.mask==1 &&
+           !strcmp(snapshot.refusal,"mono-io"));
+    assert(!snapshot.saved && !snapshot.touched && !card.memcycles && !card.pll_edges);
+    assert(!supersavage_mode_restore(&snapshot,&bus));restored();
+    const unsigned routes[]={0,2,3,4,0x20,0x21,0x80,0x81,0x82,0xFF};
+    for (unsigned i=0;i<ARRAY_SIZE(routes);i++) {
+        fixture();card.cr[0x6B]=routes[i];original=card;
+        assert(supersavage_mode_save(&snapshot,&bus)==-EOPNOTSUPP);
+        assert(snapshot.bad_reg==0x6B && snapshot.expected==1 &&
+               snapshot.actual==routes[i] && snapshot.mask==0xA7);
+        assert(!strcmp(snapshot.refusal,routes[i]==2 ? "active-lcd" : "head-routing"));
+        assert(!snapshot.saved && !snapshot.touched && !card.memcycles && !card.pll_edges);
+        assert(!supersavage_mode_restore(&snapshot,&bus));restored();
+    }
+    fixture();card.cr[0x66]|=2;original=card;
+    assert(supersavage_mode_save(&snapshot,&bus)==-EOPNOTSUPP);
+    assert(snapshot.bad_reg==0x66 && !snapshot.expected &&
+           snapshot.actual==original.cr[0x66] && snapshot.mask==2 &&
+           !strcmp(snapshot.refusal,"engine-reset"));
+    assert(!snapshot.saved && !snapshot.touched && !card.memcycles && !card.pll_edges);
+    assert(!supersavage_mode_restore(&snapshot,&bus));restored();
+    /* A retry must forget the refusal; a real write loss keeps its own
+     * mismatch diagnosis rather than inheriting the policy reason. */
+    card.cr[0x66]&=~2u;original=card;
+    assert(!supersavage_mode_save(&snapshot,&bus));
+    assert(!snapshot.refusal && !snapshot.mask && !snapshot.bad_stage);
+    card.drop_cr=0x67;card.drop_once=true;
+    assert(supersavage_mode_enter(&snapshot,&bus,0x13)==-EIO &&
+           snapshot.bad_reg==0x67 && !snapshot.refusal);
+    assert(!supersavage_mode_restore(&snapshot,&bus));restored();
+    puts("PASS img20 admission diagnostics: monochrome I/O, inactive/LCD/dual/TV/second-CRT routes, reset bit, no blank/VRAM/PLL on refusal, retry clears refusal and write loss stays EIO");
 }
 static void restore_without_retrace(void)
 {
@@ -346,4 +401,4 @@ static void cr33_reserved(void)
     card.drop_cr=0;assert(!supersavage_mode_restore(&snapshot,&bus));restored();
     puts("PASS f3-39 CR33: T23 01/80/81 and reserved 04/85 readback accepted, all five writable bits and lost entry write remain strict EIO");
 }
-int main(void) { cycles();presentation();failures();t23_panel_refusal();restore_without_retrace();panel_status();cr33_reserved();puts("SuperSavage native mode host tests: PASS");return 0; }
+int main(void) { cycles();presentation();failures();t23_panel_refusal();admission_diagnostics();restore_without_retrace();panel_status();cr33_reserved();puts("SuperSavage native mode host tests: PASS");return 0; }

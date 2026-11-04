@@ -145,11 +145,15 @@ int supersavage_mode_save(struct supersavage_mode *s, const struct supersavage_m
     s->cr[0x40]=cr40;
     for (unsigned i=0;i<ARRAY_SIZE(sr_regs);i++) s->sr[sr_regs[i].index]=rd(b,0x3C4,sr_regs[i].index);
     /* X.Org SavageGetPanelInfo: CR6B bits 0/1 are active CRT/LCD.
-     * The T23 panel's clocks/expansion/IGA routing are not qualified by
-     * our native readback. Refuse before blanking or touching VRAM; the
-     * display service releases this provider and uses the video BIOS. */
-    if (!(s->misc&1) || (s->cr[0x6B]&0xA7)!=1 ||
-        (s->cr[0x66]&2)) {
+     * These are BIOS flags, not a panel routing recipe. Keep the panel
+     * admission policy of fx-biosvm amendment 1 (see fx-t20-dosnative.md).
+     * Record the first refusing predicate separately from write failure;
+     * the caller still treats -EOPNOTSUPP as ordinary firmware selection. */
+    if ((e=compare(s,0x3CC,1,s->misc,1))) s->refusal="mono-io";
+    else if ((e=compare(s,0x6B,1,s->cr[0x6B],0xA7)))
+        s->refusal=(s->cr[0x6B]&0xA7)==2 ? "active-lcd" : "head-routing";
+    else if ((e=compare(s,0x66,0,s->cr[0x66],2))) s->refusal="engine-reset";
+    if (e) {
         cr(b,0x40,cr40); locks(s,b); return -EOPNOTSUPP;
     }
     bool all_dead=true;
