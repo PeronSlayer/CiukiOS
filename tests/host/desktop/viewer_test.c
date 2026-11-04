@@ -7,7 +7,328 @@
 #include "wallpaper.h"
 #include <time.h>
 #include <errno.h>
+#include <sys/stat.h>
 int setenv(const char *, const char *, int);
+int link(const char *, const char *);
+static void write_file(const char *, const char *, const void *, size_t);
+
+/* Link wrappers inject only while an export is in progress. No production
+ * test hooks, guest variants, or real host disk exhaustion are involved. */
+enum { IO_OK, IO_SHORT, IO_FULL, IO_FLUSH, IO_SYNC, IO_CLOSE, IO_RENAME,
+       IO_PUBLISH, IO_BACKUP_REMOVE, IO_STAGE_CREATE, IO_BACKUP_CREATE,
+       IO_BACKUP_CLOSE, IO_RESERVE_REMOVE, IO_STAT, IO_RESTORE, IO_UNDO, IO_BACKUP_REMOVED };
+static int io_fault, io_active;
+static unsigned io_writes, io_syncs, io_closes, io_renames;
+static unsigned io_creates, io_removes;
+static char io_backup[1024];
+/* Count every direct encoder allocation, including realloc(NULL), and sweep
+ * each failure point. This also detects leaks with the runner's LSan policy. */
+static int alloc_active, alloc_realloc;
+static unsigned alloc_fail, alloc_calls, alloc_live;
+void *__real_malloc(size_t);
+void *__real_calloc(size_t, size_t);
+void *__real_realloc(void *, size_t);
+void __real_free(void *);
+void *__wrap_malloc(size_t n)
+{
+    if (alloc_active && !alloc_realloc && ++alloc_calls == alloc_fail) return NULL;
+    void *p = __real_malloc(n);
+    if (alloc_active && p) alloc_live++;
+    return p;
+}
+void *__wrap_calloc(size_t n, size_t size)
+{
+    if (alloc_active && !alloc_realloc && ++alloc_calls == alloc_fail) return NULL;
+    void *p = __real_calloc(n, size);
+    if (alloc_active && p) alloc_live++;
+    return p;
+}
+void *__wrap_realloc(void *p, size_t n)
+{
+    if (alloc_active && alloc_realloc && ++alloc_calls == alloc_fail) return NULL;
+    void *next = __real_realloc(p, n);
+    if (alloc_active && next && !p) alloc_live++;
+    return next;
+}
+void __wrap_free(void *p)
+{
+    if (alloc_active && p) { assert(alloc_live); alloc_live--; }
+    __real_free(p);
+}
+size_t __real_fwrite(const void *, size_t, size_t, FILE *);
+size_t __wrap_fwrite(const void *p, size_t size, size_t n, FILE *f)
+{
+    if (io_active) {
+        io_writes++;
+        if (io_fault == IO_SHORT && n) { errno = 0; return __real_fwrite(p, size, n - 1, f); }
+        if (io_fault == IO_FULL) { errno = ENOSPC; return 0; }
+    }
+    return __real_fwrite(p, size, n, f);
+}
+int __real_fflush(FILE *);
+int __wrap_fflush(FILE *f)
+{
+    int result = __real_fflush(f);
+    if (io_active && io_fault == IO_FLUSH) { errno = ENOSPC; return -1; }
+    return result;
+}
+int __real_fsync(int);
+int __wrap_fsync(int fd)
+{
+    if (io_active) {
+        io_syncs++;
+        if (io_fault == IO_SYNC) { errno = EIO; return -1; }
+    }
+    return __real_fsync(fd);
+}
+int __real_fclose(FILE *);
+int __wrap_fclose(FILE *f)
+{
+    int result = __real_fclose(f);
+    if (io_active) {
+        io_closes++;
+        if (io_fault == IO_CLOSE) { errno = EIO; return -1; }
+    }
+    return result;
+}
+int __real_rename(const char *, const char *);
+int __wrap_rename(const char *from, const char *to)
+{
+    if (io_active) {
+        io_renames++;
+        assert(io_syncs == 1 && io_closes == 1);
+        if (strstr(to, ".bak.")) snprintf(io_backup, sizeof(io_backup), "%s", to);
+        if ((io_fault == IO_RENAME && io_renames == 1) ||
+            ((io_fault == IO_PUBLISH || io_fault == IO_RESTORE) && io_renames == 2) ||
+            ((io_fault == IO_RESTORE || io_fault == IO_UNDO) && io_renames == 3)) { errno = EACCES; return -1; }
+    }
+    return __real_rename(from, to);
+}
+int __real_mkstemp(char *);
+int __wrap_mkstemp(char *path)
+{
+    if (io_active) {
+        io_creates++;
+        if ((io_fault == IO_STAGE_CREATE && io_creates == 1) ||
+            (io_fault == IO_BACKUP_CREATE && io_creates == 2)) { errno = ENOSPC; return -1; }
+    }
+    return __real_mkstemp(path);
+}
+int __real_close(int);
+int __wrap_close(int fd)
+{
+    int result = __real_close(fd);
+    if (io_active && io_fault == IO_BACKUP_CLOSE) { errno = EIO; return -1; }
+    return result;
+}
+int __real_remove(const char *);
+int __wrap_remove(const char *path)
+{
+    if (io_active && strstr(path, ".bak.")) {
+        io_removes++;
+        if ((io_fault == IO_RESERVE_REMOVE && io_removes == 1) ||
+            ((io_fault == IO_BACKUP_REMOVE || io_fault == IO_UNDO) && io_removes == 2)) { errno = EACCES; return -1; }
+        if (io_fault == IO_BACKUP_REMOVED && io_removes == 2) {
+            assert(!__real_remove(path)); errno = EIO; return -1;
+        }
+    }
+    return __real_remove(path);
+}
+int __real_stat(const char *, struct stat *);
+int __wrap_stat(const char *path, struct stat *st)
+{
+    if (io_active && io_fault == IO_STAT) { errno = EACCES; return -1; }
+    return __real_stat(path, st);
+}
+
+static void dialog_button(struct du_ui *u, unsigned n)
+{
+    assert(n < u->dialog.buttons);
+    struct du_rect r = u->dialog.items[n].box;
+    at_click(u, r.x + r.w / 2, r.y + r.h / 2);
+}
+static void save_as(struct du_ui *u, struct viewer_app *a, int format)
+{
+    viewer_event(u, &(struct du_event){.type=DU_EV_ACTIVATE, .id=V_M_SAVE_AS}, a);
+    assert(du_dialog_id(u) == V_D_FORMAT);
+    dialog_button(u, (unsigned)format);   /* PNG, JPEG, BMP, Cancel */
+}
+static void save_name(struct du_ui *u, const char *name)
+{
+    assert(du_dialog_id(u) == V_D_SAVE);
+    du_set_text(&u->dialog.items[5], name);
+    u->dialog.focus = 5;
+    at_tap(u, DU_KEY_ENTER);
+}
+static void overwrite_yes(struct du_ui *u)
+{
+    assert(u->dialog.sub == 1);
+    for (unsigned i = 0; i < u->dialog.count; i++) if (u->dialog.items[i].id == -9400) {
+        struct du_rect r = u->dialog.items[i].box;
+        at_click(u, r.x + r.w / 2, r.y + r.h / 2);
+        return;
+    }
+    assert(!"missing overwrite Yes button");
+}
+static void expect_file(const char *path, const void *want, size_t length)
+{
+    uint8_t *data = NULL; size_t n = 0;
+    assert(!viewer_native_fs()->read(NULL, path, &data, &n, VIEWER_MAX_FILE));
+    assert(n == length && !memcmp(data, want, n)); free(data);
+}
+static void retained(const struct viewer_app *a, const struct viewer_app *before, const uint32_t *pixels)
+{
+    assert(a->loaded && a->image.pixels == before->image.pixels && a->image.width == before->image.width && a->image.height == before->image.height);
+    assert(!memcmp(a->image.pixels, pixels, (size_t)a->image.width * a->image.height * 4));
+    assert(!strcmp(a->path, before->path) && !strcmp(a->folder, before->folder) && !strcmp(a->image.format, before->image.format));
+    assert(a->rotation == before->rotation && a->zoom == before->zoom && a->scroll_x == before->scroll_x && a->scroll_y == before->scroll_y);
+    assert(a->index == before->index && a->count == before->count && !memcmp(a->names, before->names, sizeof(a->names)));
+}
+static void export_tests(const char *scratch, const char *fixture, struct du_ui *u, struct viewer_app *a)
+{
+    assert(!viewer_open(a, fixture));
+    viewer_event(u, &(struct du_event){.type=DU_EV_ACTIVATE, .id=V_M_RIGHT}, a);
+    assert(a->rotation == 1 && a->image.width == 31 && a->image.height == 47);
+    a->zoom = 800; a->scroll_x = 1; a->scroll_y = 2;
+    struct viewer_app before = *a;
+    size_t bytes = (size_t)a->image.width * a->image.height * 4;
+    uint32_t *pixels = malloc(bytes); assert(pixels); memcpy(pixels, a->image.pixels, bytes);
+    uint8_t *source = NULL; size_t source_size = 0;
+    assert(!viewer_native_fs()->read(NULL, fixture, &source, &source_size, VIEWER_MAX_FILE));
+    char path[1024];
+    const char *const outputs[] = {"rotated.bmp", "rotated.png", "low.jpg", "high.jpeg"};
+    const enum viewer_export_format formats[] = {VIEWER_BMP, VIEWER_PNG, VIEWER_JPEG, VIEWER_JPEG};
+    for (unsigned i = 0; i < 4; i++) {
+        snprintf(path, sizeof(path), "%s/%s", scratch, outputs[i]);
+        assert(!viewer_export(&a->image, path, formats[i], i == 2 ? 20 : 95));
+        retained(a, &before, pixels);
+    }
+    assert(!viewer_export_matches("/folder.png/no-extension", VIEWER_PNG));
+    assert(viewer_export_matches("test.JpEg", VIEWER_JPEG) && viewer_export_matches("test.jpe", VIEWER_JPEG));
+    assert(!viewer_export_matches("test.jpg", VIEWER_PNG) && !viewer_export_matches("test.gif", VIEWER_JPEG));
+    assert(!viewer_export_matches("test.png", (enum viewer_export_format)99));
+    snprintf(path, sizeof(path), "%s/mismatch.jpg", scratch);
+    assert(viewer_export(&a->image, path, VIEWER_PNG, 90) == -EINVAL);
+    assert(viewer_export(&a->image, path, VIEWER_JPEG, 0) == -EINVAL);
+    assert(viewer_export(&a->image, path, VIEWER_JPEG, 101) == -EINVAL);
+    /* All three exporters must preserve both old destination and live picture
+     * for short write, ENOSPC, flush/sync/close failure and failed rename. */
+    static const char old[] = "old destination must survive";
+    for (int kind = 1; kind >= 0; kind--) {
+        unsigned point;
+        for (point = 1; point < 10000; point++) {
+            snprintf(path, sizeof(path), "%s/oom.png", scratch);
+            write_file(scratch, "oom.png", old, sizeof(old));
+            alloc_realloc = kind; alloc_fail = point; alloc_calls = alloc_live = 0; alloc_active = 1;
+            int error = viewer_export(&a->image, path, VIEWER_PNG, 90);
+            alloc_active = 0;
+            assert(!alloc_live);
+            retained(a, &before, pixels); expect_file(fixture, source, source_size);
+            if (alloc_calls < point) { assert(!error); break; }
+            assert(error == -ENOMEM);
+            expect_file(path, old, sizeof(old));
+        }
+        assert(point > 1 && point < 10000);
+        printf("PASS encoder %s: %u allocation failures, no leaks, view/source/destination retained\n",
+               kind ? "realloc" : "malloc", point - 1);
+    }
+    const char *const failures[] = {"fault.bmp", "fault.png", "fault.jpg"};
+    for (unsigned i = 0; i < 3; i++) for (int fault = IO_OK; fault <= IO_STAT; fault++) {
+        write_file(scratch, failures[i], old, sizeof(old));
+        snprintf(path, sizeof(path), "%s/%s", scratch, failures[i]);
+        io_fault = fault; io_creates = io_removes = 0;
+        io_writes = io_syncs = io_closes = io_renames = 0; io_active = 1;
+        int error = viewer_export(&a->image, path, (enum viewer_export_format)i, 90);
+        io_active = 0;
+        assert(fault == IO_STAGE_CREATE ? !io_writes && !io_closes : io_writes && io_closes == 1);
+        if (fault) {
+            assert(error < 0);
+            assert(io_renames == (fault == IO_RENAME ? 1u : fault == IO_PUBLISH ? 3u : fault == IO_BACKUP_REMOVE ? 4u : 0u));
+            if (fault == IO_FULL) assert(error == -ENOSPC);
+            expect_file(path, old, sizeof(old));
+        } else assert(!error && io_syncs == 1 && io_renames == 2);
+        retained(a, &before, pixels); expect_file(fixture, source, source_size);
+    }
+    /* Recovery itself can fail. Never destroy the only old backup, and keep
+     * the completed new destination if it cannot be moved out of the way. */
+    for (int fault = IO_RESTORE; fault <= IO_BACKUP_REMOVED; fault++) {
+        write_file(scratch, "recovery.png", old, sizeof(old));
+        snprintf(path, sizeof(path), "%s/recovery.png", scratch);
+        io_fault = fault; io_creates = io_removes = 0;
+        io_writes = io_syncs = io_closes = io_renames = 0; io_active = 1;
+        assert(viewer_export(&a->image, path, VIEWER_PNG, 90) < 0);
+        io_active = 0;
+        assert(io_renames == (fault == IO_RESTORE ? 4u : fault == IO_UNDO ? 3u : 2u));
+        if (fault != IO_BACKUP_REMOVED) expect_file(io_backup, old, sizeof(old));
+        struct stat st;
+        uint8_t *data = NULL; size_t length = 0; struct viewer_image decoded;
+        assert(!viewer_native_fs()->read(NULL, path, &data, &length, VIEWER_MAX_FILE));
+        assert(!viewer_decode(data, length, path, &decoded));
+        assert(decoded.width == a->image.width && decoded.height == a->image.height);
+        assert(!memcmp(decoded.pixels, pixels, bytes));
+        free(data); viewer_free(&decoded);
+        if (fault != IO_BACKUP_REMOVED) assert(!__real_remove(io_backup));
+        else assert(stat(io_backup, &st) && errno == ENOENT);
+        retained(a, &before, pixels); expect_file(fixture, source, source_size);
+    }
+    /* Real Save As controls: default extensions, exact selected format, and
+     * Yes/No/Cancel overwrite interaction for every sharing format. */
+    const char *const ui_names[] = {"ui", "ui.jpg", "ui.bmp"};
+    const char *const ui_full[] = {"ui.png", "ui.jpg", "ui.bmp"};
+    for (unsigned i = 0; i < 3; i++) {
+        save_as(u, a, (int)i);
+        if (i == 1) {
+            assert(du_dialog_id(u) == V_D_QUALITY && !strcmp(u->dialog.items[2].text, "90"));
+            const char *const invalid[] = {"", "0", "101", "1x", "-1", "999999999999999999999"};
+            for (unsigned j = 0; j < sizeof(invalid)/sizeof(*invalid); j++) {
+                du_set_text(&u->dialog.items[2], invalid[j]); dialog_button(u, 0);
+                assert(du_dialog_id(u) == V_D_QUALITY);
+            }
+            du_set_text(&u->dialog.items[2], "95"); dialog_button(u, 0);
+            assert(a->jpeg_quality == 95);
+        }
+        assert(du_dialog_id(u) == V_D_SAVE);
+        snprintf(path, sizeof(path), "%s/%s", scratch, ui_full[i]);
+        write_file(scratch, ui_full[i], old, sizeof(old));
+        /* The PNG name has no suffix: overwrite must check ui.png, not ui. */
+        char name[1024]; snprintf(name, sizeof(name), "%s/%s", scratch, ui_names[i]);
+        save_name(u, name); assert(u->dialog.sub == 1);
+        expect_file(path, old, sizeof(old));
+        at_tap(u, DU_KEY_ENTER); assert(!u->dialog.sub && du_dialog_id(u) == V_D_SAVE); /* default No */
+        expect_file(path, old, sizeof(old));
+        save_name(u, name); at_tap(u, DU_KEY_ESC); assert(!u->dialog.sub); /* Cancel confirmation */
+        expect_file(path, old, sizeof(old));
+        save_name(u, name); overwrite_yes(u); assert(!u->dialog.kind);
+        retained(a, &before, pixels);
+    }
+    save_as(u, a, 3); assert(!u->dialog.kind); /* Cancel format */
+    save_as(u, a, 1); dialog_button(u, 1); assert(!u->dialog.kind); /* Cancel quality */
+    char cancelled[1024]; snprintf(cancelled, sizeof(cancelled), "%s/cancel.png", scratch);
+    save_as(u, a, 0); du_set_text(&u->dialog.items[5], cancelled); dialog_button(u, 1);
+    assert(!u->dialog.kind);
+    save_as(u, a, 0); save_name(u, path); /* BMP suffix with PNG selected */
+    assert(du_dialog_id(u) == V_D_SAVE && u->dialog.sub == 1); overwrite_yes(u);
+    assert(du_dialog_id(u) == V_D_INFO && strstr(u->dialog.text, "extension")); dialog_button(u, 0);
+    save_as(u, a, 2); save_name(u, fixture); overwrite_yes(u);
+    assert(du_dialog_id(u) == V_D_INFO && strstr(u->dialog.text, "original")); dialog_button(u, 0);
+    snprintf(path, sizeof(path), "%s/source-alias.bmp", scratch); assert(!link(fixture, path));
+    save_as(u, a, 2); save_name(u, path); overwrite_yes(u);
+    assert(du_dialog_id(u) == V_D_INFO && strstr(u->dialog.text, "original")); dialog_button(u, 0); remove(path);
+    save_as(u, a, 1); assert(!strcmp(u->dialog.items[2].text, "95")); dialog_button(u, 0);
+    snprintf(path, sizeof(path), "%s/ui-alias.JpEg", scratch); save_name(u, path); assert(!u->dialog.kind);
+    /* A failed application export leaves its view and destination untouched. */
+    write_file(scratch, "ui.png", old, sizeof(old));
+    snprintf(path, sizeof(path), "%s/ui.png", scratch);
+    save_as(u, a, 0); save_name(u, path);
+    io_fault = IO_RENAME; io_writes = io_syncs = io_closes = io_renames = 0; io_active = 1;
+    overwrite_yes(u); io_active = 0;
+    assert(du_dialog_id(u) == V_D_INFO); dialog_button(u, 0);
+    expect_file(path, old, sizeof(old)); retained(a, &before, pixels); expect_file(fixture, source, source_size);
+    /* Restore the successful independent-decoder fixture after fault coverage. */
+    assert(!viewer_export(&a->image, path, VIEWER_PNG, 95));
+    free(source); free(pixels);
+    puts("PASS fx-os-viewexport: rotated BMP/PNG/JPEG, 3x14 I/O cases, rollback failures, quality, suffixes, real overwrite/cancel, source and view preserved");
+}
 static const unsigned char jpeg16x8[] = {
 0xff,0xd8,0xff,0xe0,0x00,0x10,0x4a,0x46,0x49,0x46,0x00,0x01,0x01,0x00,0x00,0x01,0x00,0x01,0x00,0x00,0xff,0xdb,0x00,0x43,0x00,0x02,0x01,0x01,0x01,0x01,0x01,0x02,0x01,0x01,0x01,0x02,0x02,0x02,0x02,0x02,0x04,0x03,0x02,0x02,0x02,0x02,0x05,0x04,0x04,0x03,0x04,0x06,0x05,0x06,0x06,0x06,0x05,0x06,0x06,0x06,0x07,0x09,0x08,0x06,0x07,0x09,0x07,0x06,0x06,0x08,0x0b,0x08,0x09,0x0a,0x0a,0x0a,0x0a,0x0a,0x06,0x08,0x0b,0x0c,0x0b,0x0a,0x0c,0x09,0x0a,0x0a,0x0a,0xff,0xdb,0x00,0x43,0x01,0x02,0x02,0x02,0x02,0x02,0x02,0x05,0x03,0x03,0x05,0x0a,0x07,0x06,0x07,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0xff,0xc0,0x00,0x11,0x08,0x00,0x08,0x00,0x10,0x03,0x01,0x22,0x00,0x02,0x11,0x01,0x03,0x11,0x01,0xff,0xc4,0x00,0x1f,0x00,0x00,0x01,0x05,0x01,0x01,0x01,0x01,0x01,0x01,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x01,0x02,0x03,0x04,0x05,0x06,0x07,0x08,0x09,0x0a,0x0b,0xff,0xc4,0x00,0xb5,0x10,0x00,0x02,0x01,0x03,0x03,0x02,0x04,0x03,0x05,0x05,0x04,0x04,0x00,0x00,0x01,0x7d,0x01,0x02,0x03,0x00,0x04,0x11,0x05,0x12,0x21,0x31,0x41,0x06,0x13,0x51,0x61,0x07,0x22,0x71,0x14,0x32,0x81,0x91,0xa1,0x08,0x23,0x42,0xb1,0xc1,0x15,0x52,0xd1,0xf0,0x24,0x33,0x62,0x72,0x82,0x09,0x0a,0x16,0x17,0x18,0x19,0x1a,0x25,0x26,0x27,0x28,0x29,0x2a,0x34,0x35,0x36,0x37,0x38,0x39,0x3a,0x43,0x44,0x45,0x46,0x47,0x48,0x49,0x4a,0x53,0x54,0x55,0x56,0x57,0x58,0x59,0x5a,0x63,0x64,0x65,0x66,0x67,0x68,0x69,0x6a,0x73,0x74,0x75,0x76,0x77,0x78,0x79,0x7a,0x83,0x84,0x85,0x86,0x87,0x88,0x89,0x8a,0x92,0x93,0x94,0x95,0x96,0x97,0x98,0x99,0x9a,0xa2,0xa3,0xa4,0xa5,0xa6,0xa7,0xa8,0xa9,0xaa,0xb2,0xb3,0xb4,0xb5,0xb6,0xb7,0xb8,0xb9,0xba,0xc2,0xc3,0xc4,0xc5,0xc6,0xc7,0xc8,0xc9,0xca,0xd2,0xd3,0xd4,0xd5,0xd6,0xd7,0xd8,0xd9,0xda,0xe1,0xe2,0xe3,0xe4,0xe5,0xe6,0xe7,0xe8,0xe9,0xea,0xf1,0xf2,0xf3,0xf4,0xf5,0xf6,0xf7,0xf8,0xf9,0xfa,0xff,0xc4,0x00,0x1f,0x01,0x00,0x03,0x01,0x01,0x01,0x01,0x01,0x01,0x01,0x01,0x01,0x00,0x00,0x00,0x00,0x00,0x00,0x01,0x02,0x03,0x04,0x05,0x06,0x07,0x08,0x09,0x0a,0x0b,0xff,0xc4,0x00,0xb5,0x11,0x00,0x02,0x01,0x02,0x04,0x04,0x03,0x04,0x07,0x05,0x04,0x04,0x00,0x01,0x02,0x77,0x00,0x01,0x02,0x03,0x11,0x04,0x05,0x21,0x31,0x06,0x12,0x41,0x51,0x07,0x61,0x71,0x13,0x22,0x32,0x81,0x08,0x14,0x42,0x91,0xa1,0xb1,0xc1,0x09,0x23,0x33,0x52,0xf0,0x15,0x62,0x72,0xd1,0x0a,0x16,0x24,0x34,0xe1,0x25,0xf1,0x17,0x18,0x19,0x1a,0x26,0x27,0x28,0x29,0x2a,0x35,0x36,0x37,0x38,0x39,0x3a,0x43,0x44,0x45,0x46,0x47,0x48,0x49,0x4a,0x53,0x54,0x55,0x56,0x57,0x58,0x59,0x5a,0x63,0x64,0x65,0x66,0x67,0x68,0x69,0x6a,0x73,0x74,0x75,0x76,0x77,0x78,0x79,0x7a,0x82,0x83,0x84,0x85,0x86,0x87,0x88,0x89,0x8a,0x92,0x93,0x94,0x95,0x96,0x97,0x98,0x99,0x9a,0xa2,0xa3,0xa4,0xa5,0xa6,0xa7,0xa8,0xa9,0xaa,0xb2,0xb3,0xb4,0xb5,0xb6,0xb7,0xb8,0xb9,0xba,0xc2,0xc3,0xc4,0xc5,0xc6,0xc7,0xc8,0xc9,0xca,0xd2,0xd3,0xd4,0xd5,0xd6,0xd7,0xd8,0xd9,0xda,0xe2,0xe3,0xe4,0xe5,0xe6,0xe7,0xe8,0xe9,0xea,0xf2,0xf3,0xf4,0xf5,0xf6,0xf7,0xf8,0xf9,0xfa,0xff,0xda,0x00,0x0c,0x03,0x01,0x00,0x02,0x11,0x03,0x11,0x00,0x3f,0x00,0xf8,0xbe,0xbe,0x43,0xa2,0x8a,0xfe,0xa8,0xfd,0x99,0x7f,0xf3,0x55,0xff,0x00,0xdc,0x8f,0xfe,0xee,0x1f,0xda,0x9f,0xb4,0x33,0xfe,0x69,0x9f,0xfb,0x9d,0xff,0x00,0xdd,0x43,0xff,0xd9
 };
@@ -33,7 +354,7 @@ static int calls, last_mode; static char last_path[1100];
 static int record(void *host, const char *file, int mode) { (void)host; calls++; last_mode = mode; snprintf(last_path, sizeof(last_path), "%s", file); return 0; }
 int main(int argc, char **argv)
 {
-    assert(argc >= 3);   /* argv[1]: scratch folder; argv[2]: a PNG wallpaper; argv[3]: optional render folder */
+    assert(argc >= 5);   /* scratch, PNG wallpaper, render folder, independent export fixture */
     const char *scratch = argv[1], *png = argv[2], *folder = argc > 3 ? argv[3] : NULL;
     struct viewer_image im;
     assert(viewer_is_image_name("a.PNG") && viewer_is_image_name("b.jpeg") && viewer_is_image_name("c.xrgb") && !viewer_is_image_name("d.txt") && !viewer_is_image_name(".png"));
@@ -177,7 +498,7 @@ int main(int argc, char **argv)
         struct viewer_image over_limit={.pixels=raw,.width=8192,.height=2048};
         assert(viewer_save_bmp(&over_limit,saved)==-EFBIG);
         viewer_event(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=V_M_SAVE_AS},&app);
-        assert(du_dialog_id(&ui)==V_D_SAVE);du_dialog_close(&ui);
+        assert(du_dialog_id(&ui)==V_D_FORMAT);du_dialog_close(&ui);
         snprintf(path, sizeof(path), "%s/b-photo.jpg", scratch); viewer_open(&app, path); assert(app.rotation == 0);   /* a new picture starts upright */
     }
     /* Set As Wallpaper: the file as stored, for the formats the desktop decodes. */
@@ -219,6 +540,8 @@ int main(int argc, char **argv)
         f = fopen(missing, "rb"); n = fread(text, 1, sizeof(text) - 1, f); text[n] = 0; fclose(f); assert(strstr(text, "wallpaper=/a/b.bmp"));
         snprintf(missing, sizeof(missing), "%s/no-such-folder/x.cfg", scratch); assert(acc_wallpaper_write(missing, "/a/b.bmp", ACC_WALL_CENTER) < 0);
     }
+    export_tests(scratch, argv[4], &ui, &app);
+    viewer_detach(&app); du_dialog_close(&ui);
     puts("viewer: PASS");
     return 0;
 }

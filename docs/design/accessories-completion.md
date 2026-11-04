@@ -103,6 +103,45 @@ and image output services. The local extracted book is research material only.
   24-bit BMP, with a shared Save dialog and overwrite confirmation. A failed
   save leaves the source intact; use a sibling temporary file then rename.
   BMP rows and padding follow Microsoft's [BITMAPINFOHEADER specification](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/ns-wingdi-bitmapinfoheader).
+  The fx-os-viewexport extension adds lossless RGB PNG and baseline JPEG,
+  using the existing vendored stb_image_write 1.16 callback encoders. Research
+  checked 2026-11-04: Resource Kit Ch. 11, `wrkc11_2.htm`, paragraphs 33/35,
+  describes editing and electronic output with colour fidelity; it does not
+  establish a Kodak PNG Save As list. Microsoft's
+  [Bitmap Storage](https://learn.microsoft.com/en-us/windows/win32/gdi/bitmap-storage)
+  remains the BMP baseline. The
+  [upstream writer API](https://raw.githubusercontent.com/nothings/stb/f58f558c120e9b32c217290b80bad1a0729fbb2c/stb_image_write.h)
+  specifies top-down interleaved RGB, callback error handling by the caller,
+  and JPEG quality 1–100. Viewer chooses the format before the shared Save As
+  dialog so its default extension and overwrite check refer to the actual
+  output path. Mismatched extensions are refused. JPEG defaults to quality 90
+  and is explicitly lossy. Export preserves the displayed RGB pixels (including
+  the decoder's existing transparency composite), not source metadata or ICC
+  profiles; this is not an ICM implementation. All formats use checked writes,
+  flush, sync, close and sibling temporary rename. Save As refuses the source
+  itself. The fx-os-viewexport follow-up propagates PNG allocation failures
+  through checked compressor growth and frees partial allocations, so export
+  returns an error and removes its stage without losing the displayed image.
+  The lead-approved application publication protocol reserves a unique sibling
+  backup name, moves the old destination there, publishes the synced stage to
+  the now-vacant destination, then removes the backup. Recoverable publication
+  or backup-cleanup failures restore the backup and remove the stage. The same
+  accessory helper serves Viewer, wallpaper settings, Recorder and Clipboard
+  saves. This avoids native rename-over-existing and its destructive unlink
+  of the old destination. It cannot promise rollback after persistent media
+  failure: the FAT contract in [posix-subset.md](posix-subset.md) permits name
+  loss and revokes writing after publication I/O errors, including during a
+  rename to an absent name. The native namespace's `rename_commit` uses
+  `fat_rename_replace` with a null replacement in that case; it still durably
+  unlinks the source before publishing its new name. The host fixture exposes
+  this boundary with `CIUKI_VIEWER_LATE_PUBLISH=1` (stage publication) or
+  `CIUKI_VIEWER_LATE_PUBLISH=backup` (original-to-backup rename); both retain
+  the failing original-name assertion. Recovery never intentionally deletes the
+  only backup if restoring its original name fails. If restoration fails while
+  writes still work, recovery tries to publish the complete stage instead.
+  A backup-deletion error after deletion leaves the complete new file in place.
+  This protocol is not a crash journal or a concurrent-writer transaction.
+  No filesystem contract changes.
 * FORMAT uses G29's generation-checked MEDIA_QUERY_FORMAT/MEDIA_FORMAT service,
   accepts a drive, Quick/Full, FAT family and label, prints capacity and a warning,
   and requires an explicit YES argument before any destructive call. Fixed and

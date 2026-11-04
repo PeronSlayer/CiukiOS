@@ -173,7 +173,7 @@ static int save_clip(const char *path)
         while (used<n) { ssize_t written=write(fd,(char *)data+used,n-used); if (written<0 && errno==EINTR) continue; if (written<=0) { e=-EIO; break; } used+=written; }
         if (!e && fsync(fd)) e=-errno;
         if (close(fd) && !e) e=-errno;
-        if (!e && rename(temp,path)) e=-errno;
+        if (!e) e=acc_publish_file(temp,path);
         if (e) unlink(temp);
     }
     free(data); return e;

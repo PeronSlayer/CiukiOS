@@ -25,6 +25,22 @@ TOOLKIT = ["apps/libdeskui/draw.c", "apps/libdeskui/widgets.c", "apps/libdeskui/
 INCLUDES = ["-I", str(ROOT / "apps/accessories"), "-I", str(ROOT / "apps/libdeskui"), "-I", str(ROOT / "apps/desktop"),
             "-I", str(ROOT / "src/kernel/include")]
 ACC = "apps/accessories/"
+VIEWER_WRAP_FLAGS = [f"-Wl,--wrap={call}" for call in
+                     ("fwrite", "fflush", "fsync", "fclose", "rename", "mkstemp", "close", "remove", "stat",
+                      "malloc", "calloc", "realloc", "free")]
+
+
+def viewer_fixture(path):
+    """Independent, asymmetric RGB fixture shared by both Viewer callers."""
+    from PIL import Image
+    image = Image.new("RGB", (47, 31))
+    image.putdata([((x * 5 + y * 3) % 256, (x * 2 + y * 7) % 256,
+                    (x * 3 + y * 4 + x * y % 11) % 256)
+                   for y in range(31) for x in range(47)])
+    image.save(path)
+    return path.read_bytes()
+
+
 TESTS = {
     "calc": [ACC + "calc_model.c", ACC + "calc_view.c"],
     "clock": [ACC + "clock_model.c", ACC + "clock_view.c"],
@@ -93,6 +109,9 @@ class AccessoriesTests(unittest.TestCase):
             renders = folder / "renders"; renders.mkdir()
             env = dict(os.environ, TMPDIR=temp, ASAN_OPTIONS="detect_leaks=0", HOME=str(scratch))
             binary = folder / name
+            fixture = folder / "export-input.bmp"
+            if name == "viewer":
+                original = viewer_fixture(fixture)
             sources = [*TESTS[name], *TOOLKIT, f"tests/host/desktop/{name}_test.c"]
             help_flags = ["-I", str(ROOT / "sdk/win32/lz32/mspack"), "-DHAVE_INTTYPES_H=1", "-DSIZEOF_OFF_T=8"] if name == "help" else []
             if name != "keymap":
@@ -108,9 +127,11 @@ class AccessoriesTests(unittest.TestCase):
                 (folder / "include/ciuki").symlink_to(ROOT / "sdk/sysroot-overlay/include/ciuki", target_is_directory=True)
                 extra = [*extra, "-I", str(folder / "include"), *ft.includes()]
                 tail = [str(ft.host()), "-pthread"]
+            if name == "viewer":
+                tail += VIEWER_WRAP_FLAGS
             subprocess.run([*FLAGS, *icons.defines(), *INCLUDES, *extra, *(str(ROOT / s) for s in sources), *tail, "-lm", "-o", str(binary)],
                            check=True, env=env)
-            args = {"viewer": [str(scratch), str(ROOT / "misc/CiukiOS_SplashScreen.png"), str(renders)],
+            args = {"viewer": [str(scratch), str(ROOT / "misc/CiukiOS_SplashScreen.png"), str(renders), str(fixture)],
                     "help": [str(scratch), str(renders)], "logview": [str(scratch), str(renders)], "quickview": [str(scratch), str(renders)], "keymap": [],
                     "charmap": [str(ROOT / "assets/fonts/liberation"), str(renders)]}.get(name, [str(renders)])
             if name == "recorder":
@@ -122,6 +143,10 @@ class AccessoriesTests(unittest.TestCase):
             self.assertIn("PASS", result.stdout)
             if name == "recorder":
                 corpus.verify_exports(scratch / "wavs")
+            if name == "viewer":
+                self.assertIn("PASS fx-os-viewexport", result.stdout)
+                self.assertEqual(fixture.read_bytes(), original)
+                self.check_viewer_exports(scratch, fixture)
             # The tests write the recent list only under the scratch HOME.
             self.assertFalse((Path.home() / "recent.lst").exists() and name in ("viewer", "help") and
                              (Path.home() / "recent.lst").stat().st_mtime > binary.stat().st_mtime)
@@ -129,6 +154,36 @@ class AccessoriesTests(unittest.TestCase):
                 width, height = map(int, p.with_suffix(".size").read_text().split())
                 capture(p.stem, p.read_bytes(), width, height)
             return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(renders.glob("*.xrgb"))}
+
+    def check_viewer_exports(self, scratch, fixture):
+        """Pillow's PNG reader and libjpeg decode Viewer output independently
+        of the application's stb decoder and Paint's fixtures."""
+        from PIL import Image
+        with Image.open(fixture) as source:
+            rotated = source.transpose(Image.Transpose.ROTATE_270).convert("RGB")
+        reference = rotated.tobytes()
+        for name, kind in (("rotated.png", "PNG"), ("rotated.bmp", "BMP"), ("ui.png", "PNG"),
+                           ("ui.jpg", "JPEG"), ("ui.bmp", "BMP"), ("ui-alias.JpEg", "JPEG"),
+                           ("low.jpg", "JPEG"), ("high.jpeg", "JPEG")):
+            with Image.open(scratch / name) as output:
+                self.assertEqual(output.format, kind)
+                self.assertEqual(output.size, (31, 47))
+                actual = output.convert("RGB").tobytes()
+                if kind != "JPEG": self.assertEqual(actual, reference, name)
+                else:
+                    mae = sum(abs(a - b) for a, b in zip(actual, reference)) / len(reference)
+                    self.assertLess(mae, 50 if name == "low.jpg" else 6, name)
+        def error(name):
+            with Image.open(scratch / name) as im:
+                data = im.convert("RGB").tobytes()
+            return sum((a - b) ** 2 for a, b in zip(data, reference)) / len(reference)
+        low, high = error("low.jpg"), error("high.jpeg")
+        self.assertLess(high, low * 0.7)
+        self.assertGreater((scratch / "high.jpeg").stat().st_size, (scratch / "low.jpg").stat().st_size)
+        self.assertEqual(list(scratch.glob("*.??????")), [])  # no sibling stages remain
+        self.assertFalse((scratch / "mismatch.jpg").exists())
+        self.assertFalse((scratch / "cancel.png").exists())
+        print(f"Viewer exports: exact rotated PNG/BMP; JPEG MSE low={low:.3f}, high={high:.3f}; dimensions 31x47; no stages")
 
     def check_renders(self, actual):
         for name, digest in actual.items():
@@ -139,6 +194,27 @@ class AccessoriesTests(unittest.TestCase):
     def test_calc(self): self.check_renders(self.run_native("calc"))
     def test_clock(self): self.check_renders(self.run_native("clock"))
     def test_viewer(self): self.check_renders(self.run_native("viewer"))
+
+    def test_viewer_native_replacement(self):
+        parent = ROOT / "build/host"; parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="viewer-fat-", dir=parent) as temp:
+            folder = Path(temp)
+            binary = folder / "viewer-fat"
+            sources = ["apps/accessories/viewer_model.c", "apps/accessories/viewer_stb.c", "apps/accessories/acc.c",
+                       "src/kernel/fs/fs_port.c", "src/kernel/fs/blkreq.c", "src/kernel/fs/cache.c",
+                       "src/kernel/fs/path.c", "src/kernel/fs/fat.c", "tests/host/desktop/viewer_fat_test.c"]
+            env = dict(os.environ, ASAN_OPTIONS="detect_leaks=0")
+            subprocess.run([*FLAGS, *INCLUDES, "-DFS_HOST", "-pthread", "-I", str(ROOT / "src/kernel/fs"),
+                            *(str(ROOT / s) for s in sources), "-Wl,--wrap=rename", "-Wl,--wrap=remove",
+                            "-Wl,--wrap=mkstemp", "-lm", "-o", str(binary)],
+                           check=True, env=env)
+            result = subprocess.run([str(binary), str(folder / "picture.png"),
+                                    *([os.environ["CIUKI_VIEWER_LATE_PUBLISH"]] if os.environ.get("CIUKI_VIEWER_LATE_PUBLISH") else [])],
+                                    env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("PASS native FAT Viewer", result.stdout)
+            self.assertEqual(list(folder.glob("picture.png.??????")), [])
+
     def test_help(self): self.check_renders(self.run_native("help"))
     def test_logview(self): self.check_renders(self.run_native("logview"))
     def test_quickview(self): self.check_renders(self.run_native("quickview"))
@@ -188,6 +264,8 @@ class AccessoriesTests(unittest.TestCase):
         data = (ROOT / "third_party/stb/stb_image.h").read_bytes()
         self.assertEqual(hashlib.sha256(data).hexdigest(), "594c2fe35d49488b4382dbfaec8f98366defca819d916ac95becf3e75f4200b3")
         self.assertIn(b"ALTERNATIVE A - MIT License", (ROOT / "third_party/stb/LICENSE").read_bytes())
+        self.assertEqual(hashlib.sha256((ROOT / "third_party/stb/stb_image_write.h").read_bytes()).hexdigest(),
+                         "74784c1a723c8f2004ede16947eb0343f96ee30e1edd55f78beaf3ad0d7dee96")
 
     def test_image_inventory(self):
         build = load("acc_build_inventory", ROOT / "apps/desktop/build_desktop.py")

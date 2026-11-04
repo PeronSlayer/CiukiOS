@@ -259,11 +259,21 @@ class MusicTests(unittest.TestCase):
                      '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-pthread',
                      '-I', str(ROOT/'apps/accessories'), '-I', str(Path(temp)/'include'), '-I', str(ROOT/'src/kernel/include'), '-Wno-macro-redefined']
             icons = load('music_icons', ROOT/'tests/host/desktop/icon_assets.py')
+            env = dict(os.environ, ASAN_OPTIONS='detect_leaks=0')
+            if name == 'viewer':
+                acc = load('music_viewer_fixture', ROOT/'tests/host/desktop/test_accessories.py')
+                flags += acc.VIEWER_WRAP_FLAGS
+                fixture = Path(temp)/'export-input.bmp'
+                original = acc.viewer_fixture(fixture)
+                scratch = Path(temp)/'scratch'; scratch.mkdir()
+                env['HOME'] = str(scratch)
             subprocess.run([*flags, *icons.defines(), *(str(ROOT/s) for s in sources), '-lm', '-o', str(binary)], check=True)
-            extra = ([temp, str(ROOT/"misc/CiukiOS_SplashScreen.png"), *map(str,args)] if name == "viewer"
+            extra = ([str(scratch), str(ROOT/"misc/CiukiOS_SplashScreen.png"), *map(str,args), str(fixture)] if name == "viewer"
                      else [*map(str,args), *([temp] if name == "engine" else [])])
-            subprocess.run([str(binary), *extra], check=True,
-                           env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0'))
+            subprocess.run([str(binary), *extra], check=True, env=env)
+            if name == 'viewer':
+                self.assertEqual(fixture.read_bytes(), original)
+                acc.AccessoriesTests().check_viewer_exports(scratch, fixture)
 
     def test_engine(self):
         self.harness('engine', ['apps/music/decoder.c', 'apps/music/vorbis.c', 'apps/music/playlist.c', 'apps/music/player.c',

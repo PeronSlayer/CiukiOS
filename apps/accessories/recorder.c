@@ -96,7 +96,7 @@ int recorder_save(struct recorder_app *a,const char *path)
     int error=rec_wav_write(f,a->pcm,a->frames,&a->save_format,&file_frames);
     if (!error && (fflush(f) || fsync(fileno(f)))) error=-EIO;
     if (fclose(f)) error=-EIO;
-    if (!error && rename(temp,path)) error=-errno;
+    if (!error) error=acc_publish_file(temp,path);
     if (error) unlink(temp);
     else {
         memmove(a->path,path,strlen(path)+1); a->dirty=0;

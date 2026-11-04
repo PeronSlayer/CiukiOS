@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 
 #define TOOLBAR_Y 22
 #define TOOLBAR_H 30
@@ -286,6 +287,45 @@ void viewer_detach(struct viewer_app *a) {
     viewer_free(&a->image); free(a->entries); a->entries = NULL;
 }
 
+static void save_dialog(struct viewer_app *a)
+{
+    static const struct du_file_filter types[] = {
+        {"Bitmap (*.bmp)", "*.bmp"}, {"PNG (*.png)", "*.png"}, {"JPEG (*.jpg;*.jpeg;*.jpe)", "*.jpg;*.jpeg;*.jpe"}
+    };
+    static const char *const names[] = {"Picture.bmp", "Picture.png", "Picture.jpg"};
+    static const char *const extensions[] = {"bmp", "png", "jpg"};
+    unsigned f = (unsigned)a->export_format;
+    struct du_file_options o = {.folder = a->folder[0] ? a->folder : "/", .name = names[f],
+        .flags = DU_FILE_SAVE | DU_FILE_OVERWRITE_PROMPT | DU_FILE_PATH_MUST_EXIST,
+        .title = "Save Picture As", .filters = &types[f], .filter_count = 1, .default_ext = extensions[f],
+        .lister = a->fs->list, .lister_ctx = a->fs->ctx};
+    if (du_file_open(a->ui, V_D_SAVE, &o))
+        du_message(a->ui, V_D_INFO, "Save Picture", "The destination folder cannot be opened.", DU_DLG_ICON_ERROR, NULL, 0, 0, 0);
+}
+
+static int quality_accept(struct du_ui *u, int button, void *ctx)
+{
+    if (button) return 0;
+    struct viewer_app *a = ctx;
+    const char *s = u->dialog.items[2].text;
+    unsigned quality = 0;
+    for (const char *p = s; *p; p++) {
+        if (*p < '0' || *p > '9' || quality > 100) return 1;
+        quality = quality * 10 + (unsigned)(*p - '0');
+    }
+    if (quality < 1 || quality > 100) return 1;
+    a->jpeg_quality = (int)quality;
+    return 0;
+}
+
+static int is_source(const struct viewer_app *a, const char *path)
+{
+    if (!strcasecmp(a->path, path)) return 1;
+    struct stat src, dst;
+    return !stat(a->path, &src) && !stat(path, &dst) && src.st_ino &&
+           src.st_dev == dst.st_dev && src.st_ino == dst.st_ino;
+}
+
 void viewer_event(struct du_ui *u, const struct du_event *e, void *user)
 {
     struct viewer_app *a = user;
@@ -293,9 +333,25 @@ void viewer_event(struct du_ui *u, const struct du_event *e, void *user)
     int old_x=a->scroll_x,old_y=a->scroll_y;
     switch (e->type) {
     case DU_EV_DIALOG:
-        if (id == V_D_SAVE && !e->index && e->text && e->text[0] && a->loaded) {
-            int err = viewer_save_bmp(&a->image, e->text);
-            if (err) du_message(u, V_D_INFO, "Save Picture", strerror(-err), DU_DLG_ICON_ERROR, NULL, 0, 0, 0);
+        if (id == V_D_FORMAT && e->index >= 0 && e->index < 3 && a->loaded && !a->loading) {
+            static const enum viewer_export_format formats[] = {VIEWER_PNG, VIEWER_JPEG, VIEWER_BMP};
+            a->export_format = formats[e->index];
+            if (a->export_format == VIEWER_JPEG) {
+                char quality[8]; snprintf(quality, sizeof(quality), "%d", a->jpeg_quality ? a->jpeg_quality : 90);
+                du_input_box(u, V_D_QUALITY, "JPEG Quality", "Quality (1-100). Higher quality makes a larger file.\nJPEG is lossy; choose PNG to keep exact picture colours.", quality);
+                u->dialog.accept = quality_accept; u->dialog.accept_ctx = a;
+            } else save_dialog(a);
+        }
+        if (id == V_D_QUALITY && !e->index && a->loaded && !a->loading) save_dialog(a);
+        if (id == V_D_SAVE && !e->index && e->text && e->text[0] && a->loaded && !a->loading) {
+            const char *error = NULL;
+            int err = 0;
+            if (!viewer_export_matches(e->text, a->export_format))
+                error = "The file extension does not match the selected format.\nChoose Save As again and use .bmp, .png or .jpg/.jpeg/.jpe for that format.";
+            else if (is_source(a, e->text))
+                error = "Choose a different file name to keep the original picture intact.";
+            else err = viewer_export(&a->image, e->text, a->export_format, a->jpeg_quality);
+            if (err || error) du_message(u, V_D_INFO, "Save Picture", error ? error : strerror(-err), DU_DLG_ICON_ERROR, NULL, 0, 0, 0);
             else du_recent_add(e->text);
         }
         if (id == V_D_OPEN && !e->index && e->text && e->text[0]) viewer_open(a, e->text);
@@ -310,11 +366,8 @@ void viewer_event(struct du_ui *u, const struct du_event *e, void *user)
         switch (id) {
         case V_M_SAVE_AS:
             if (a->loaded && !a->loading) {
-                static const struct du_file_filter types[] = {{"Bitmap (*.bmp)", "*.bmp"}};
-                struct du_file_options o = {.folder = a->folder[0] ? a->folder : "/", .name = "Picture.bmp",
-                    .flags = DU_FILE_SAVE | DU_FILE_OVERWRITE_PROMPT | DU_FILE_PATH_MUST_EXIST,
-                    .title = "Save Picture As", .filters = types, .filter_count = 1, .default_ext = "bmp", .lister = a->fs->list, .lister_ctx = a->fs->ctx};
-                du_file_open(u, V_D_SAVE, &o);
+                static const char *const formats[] = {"&PNG", "&JPEG...", "&BMP", "Cancel"};
+                du_message(u, V_D_FORMAT, "Save Picture Format", "Save the displayed picture as:\nPNG and BMP keep exact colours. JPEG is smaller and lossy.", DU_DLG_ICON_NONE, formats, 4, 0, 3);
             }
             break;
         case V_M_OPEN: case V_OPEN: du_file_dialog(u, V_D_OPEN, 0, "Open", a->folder[0] ? a->folder : "/", "", a->fs->list, a->fs->ctx); break;
@@ -331,7 +384,7 @@ void viewer_event(struct du_ui *u, const struct du_event *e, void *user)
         case V_M_PAGESETUP: case V_M_PRINT: if (a->printing && (id==V_M_PAGESETUP || a->loaded)) a->printing(a->host,id==V_M_PAGESETUP); break;
         case V_M_ABOUT:
             du_message(u, V_D_INFO, "About Image Viewer", "CiukiOS Image Viewer - Classic computing, one woof at a time.\n"
-                       "PNG, JPEG, BMP and GIF by stb_image v2.30\n(MIT or Public Domain). Viewer code: MIT.", DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+                       "Decoding: stb_image v2.30; export: stb_image_write v1.16\n(MIT or Public Domain). Viewer code: MIT.", DU_DLG_ICON_INFO, NULL, 0, 0, 0);
             break;
         default: break;
         }

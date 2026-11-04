@@ -29,9 +29,15 @@ it caps source bytes and each decoder allocation at 1 MiB and dimensions at
 
 `stb_image_write.h` is Sean Barrett's upstream version 1.16, vendored from
 `/usr/include/MaterialXRender/External/StbImage/stb_image_write.h` (the Arch
-Linux MaterialX package). SHA-256:
+Linux MaterialX package). Original SHA-256:
 `cbd5f0ad7a9cf4468affb36354a1d2338034f2c12473cf1a8e32053cb6914a05`.
-The unmodified file retains its complete MIT/Unlicense text. Upstream API:
+The file retains its complete MIT/Unlicense text. The CiukiOS patch propagates
+PNG compressor allocation failures through checked buffer growth, releases
+partially built hash lists/output on error, and frees the compression buffer
+if the final PNG allocation fails. It introduces no allocator globals or
+longjmp paths. Successful encoding is unchanged. Patched SHA-256:
+`74784c1a723c8f2004ede16947eb0343f96ee30e1edd55f78beaf3ad0d7dee96`.
+Upstream API:
 <https://github.com/nothings/stb/blob/f58f558c120e9b32c217290b80bad1a0729fbb2c/stb_image_write.h>.
 The MIT alternative and copyright notice in `LICENSE` apply to both headers;
 CiukPaint installs a separate copy as `/system/licenses/stb_image_write.txt`.
