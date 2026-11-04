@@ -782,6 +782,6 @@ int main(int argc, char **argv)
         CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;
     }
 #endif
-    test_memory();test_records();test_fpu();test_context();test_spawn_exceptions();test_objects_sections();test_exit_threads();test_loader_shared_alias();test_shared_tick();
+    test_memory();test_records();test_fpu();test_context();test_spawn_exceptions();test_objects_sections();test_exit_threads();test_exit_threads_population();test_exit_threads_dispatch();test_loader_shared_alias();test_shared_tick();
     CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);printf("w32 core: checks=%u PASS\n",checks);free(ram);return 0;
 }

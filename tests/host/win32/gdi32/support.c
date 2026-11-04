@@ -49,13 +49,16 @@ static void diagnostic(void *ctx,const char *level,const char *module,const char
   extern void test_gl_diagnostic(const char *) __attribute__((weak));
   if (test_gl_diagnostic) test_gl_diagnostic(line);
 }
+const struct w32_services *test_services_override;
 static const struct w32_services services = {.alloc = allocate,
                                              .diagnostic = diagnostic,
                                              .free = release,
                                              .thread_id = tid,
                                              .wait_word = wait_word,
                                              .wake_word = wake_word};
-const struct w32_services *w32_get_services(void) { return &services; }
+const struct w32_services *w32_get_services(void) {
+  return test_services_override ? test_services_override : &services;
+}
 void *W32API MapViewOfFile(void *h, DWORD access, DWORD high, DWORD offset,
                            DWORD bytes) {
   (void)access;

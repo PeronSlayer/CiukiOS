@@ -6,6 +6,9 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include <setjmp.h>
+#include <sys/mman.h>
+#include <unistd.h>
 static const char *setting;
 static unsigned queries,rows,classes,recording;
 static char summary[1024],last_class[1024];
@@ -185,4 +188,79 @@ void gl_census_tests(void) {
   setting=0; recording=0;
   puts("PASS census: default-off no allocation/scans/logs, N-frame histogram, exact coverage, persistent context refusal, work/vertex splits, D16/S8 draw+clear format refusal, cleanup");
   fflush(stdout);
+}
+
+/* fx-exitq3c: stop the worker in the actual gl_census_close deallocation,
+ * before it clears context->census. longjmp models termination with its GL
+ * guard still owned; the census allocation is genuinely inaccessible. */
+static jmp_buf census_worker_dead;
+static void *census_page;
+static size_t census_page_bytes;
+static unsigned census_tid, census_exit, census_logs;
+static uint32_t census_thread(void *opaque) { (void)opaque; return census_tid; }
+static int census_process_exit(void *opaque) { (void)opaque; return census_exit; }
+static void *census_allocate(void *opaque, uint32_t bytes) {
+  (void)opaque;
+  assert(!census_page);
+  size_t page=(size_t)sysconf(_SC_PAGESIZE);
+  census_page_bytes=(bytes+page-1)/page*page;
+  census_page=mmap(0,census_page_bytes,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+  assert(census_page!=MAP_FAILED);
+  return census_page;
+}
+static void census_release(void *opaque, void *p, uint32_t bytes) {
+  (void)opaque; (void)bytes;
+  assert(p==census_page && census_tid==2);
+  assert(!mprotect(census_page,census_page_bytes,PROT_NONE));
+  longjmp(census_worker_dead,1);
+}
+static void census_diagnostic(void *opaque,const char *level,const char *module,const char *line) {
+  (void)opaque; (void)level; (void)module;
+  if (!strncmp(line,"GL_CENSUS",9)) census_logs++;
+}
+void gl_census_exit_tests(void) {
+  extern BOOL W32API GlDllMain(void *,DWORD,void *);
+  const struct w32_services *base=w32_get_services();
+  struct w32_services services=*base;
+  services.thread_id=census_thread; services.process_exit=census_process_exit;
+  services.diagnostic=census_diagnostic;
+  census_tid=1; test_services_override=&services;
+  long before=test_allocations;
+  HDC dc=CreateCompatibleDC(0);
+  PIXELFORMATDESCRIPTOR fmt={sizeof(fmt),1,PFD_DRAW_TO_BITMAP|PFD_SUPPORT_OPENGL|PFD_DOUBLEBUFFER,
+    PFD_TYPE_RGBA,32,0,0,0,0,0,0,8,24,0,0,0,0,0,16,0,0,PFD_MAIN_PLANE,0,0,0,0};
+  int pf=ChoosePixelFormat(dc,&fmt);
+  assert(dc && pf && SetPixelFormat(dc,pf,&fmt));
+  setting="10000";
+  HGLRC rc=wglCreateContext(dc);
+  assert(rc && wglMakeCurrent(dc,rc));
+  struct gl_context *c=gl_current(); assert(c && c->census);
+  gl_census_other(c); /* unfinished census frame must be emitted */
+  assert(GlDllMain(0,0,(void *)1) && census_logs);
+  gl_census_close(c);
+  /* Put the census on a dedicated mapping so its free can be intercepted. */
+  services.alloc=census_allocate;
+  gl_census_open(c); assert(c->census && census_page);
+  services.alloc=base->alloc;
+  assert(wglMakeCurrent(0,0));
+  services.free=census_release;
+  census_tid=2;
+  if (!setjmp(census_worker_dead)) {
+    (void)wglDeleteContext(rc);
+    assert(!"worker did not stop inside census destruction");
+  }
+  census_tid=1; census_exit=1;
+  /* An earlier application DLL's detach can make this harmless GL call,
+   * taking over AND releasing the orphaned lock before GL's own detach. */
+  assert(!wglGetCurrentContext());
+  unsigned logs=census_logs;
+  assert(GlDllMain(0,0,(void *)1) && census_logs==logs);
+  /* Repair only the test fixture for ordinary FreeLibrary cleanup and LSan. */
+  c->census=0;
+  assert(!munmap(census_page,census_page_bytes)); census_page=0;
+  services.free=base->free;
+  assert(GlDllMain(0,0,0) && DeleteDC(dc));
+  assert(test_allocations==before);
+  test_services_override=0; setting=0;
+  puts("PASS census exit: healthy flush, dead owner during free, takeover+release, inaccessible census skipped, FreeLibrary cleanup");
 }

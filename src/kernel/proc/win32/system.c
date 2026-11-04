@@ -46,7 +46,8 @@ static void priority_apply(struct proc_thread *t) {
  * IRQ handler reads or writes the fields it sets. The only code run with
  * interrupts disabled is the wait predicate, which is O(1). A pass visits at
  * most CIUKI_THREAD_MAX (256) slots; the cost bound is in
- * docs/validation/fx-exitq3b.md. */
+ * docs/validation/fx-exitq3b.md; the logical-termination object walks have
+ * scheduler safe points and a separate bound in fx-exitq3c.md. */
 static bool exit_victim(const struct proc_thread *self, const struct proc_thread *v)
 {
   return v && v != self && v->process == self->process && v->w32 &&
@@ -119,6 +120,12 @@ static void exit_threads(struct proc_thread *t, struct ciuki_w32_system_args *a)
       struct proc_thread *v = proc_thread_slot(i);
       if (exit_victim(t, v))
         w32_thread_terminated(v, v->w32->terminate_code);
+    }
+    /* Logical termination dispatches between object slices: a peer may be
+     * reaped even during a later peer's sweep. Count the surviving slots
+     * only after all sweeps; never keep a peer pointer across dispatch. */
+    for (unsigned i = 0; i < CIUKI_THREAD_MAX; i++) {
+      struct proc_thread *v = proc_thread_slot(i);
       if (v && v != t && v->process == t->process && v->w32 && !v->stopped &&
           v->w32->terminate_requested)
         draining++;

@@ -197,6 +197,10 @@ class GLTests(unittest.TestCase):
   p=subprocess.run([str(self.binary),'--census'],capture_output=True,text=True,timeout=60)
   print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
   self.assertIn('PASS census:',p.stdout)
+ def test_census_exit_after_abandoned_lock_release(self):
+  p=subprocess.run([str(self.binary),'--census-exit'],capture_output=True,text=True,timeout=60)
+  print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+  self.assertIn('PASS census exit:',p.stdout)
  def test_hardware_adapter(self):
   p=subprocess.run([str(self.binary),'--hardware'],capture_output=True,text=True,timeout=60)
   print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
