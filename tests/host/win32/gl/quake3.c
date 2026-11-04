@@ -16,17 +16,20 @@
 #ifdef SW_PROFILE
 static uint64_t work[SW_WORK_COUNT];
 void sw_profile_count(enum sw_work key, uint64_t count) { work[key] += count; }
+uint64_t gl_profile_work(enum sw_work key) { return work[key]; }
 static void model(unsigned w, unsigned h, unsigned passes, unsigned frames,
                    unsigned depth_bits) {
   /* Explicit analytic assumptions, not measured PIII instruction latencies.
-   * 64-bit division uses the i686 scalar helper, not a host x86-64 DIV. */
+   * 64-bit division uses the i686 scalar helper, not a host x86-64 DIV.
+   * A span bound includes endpoint divisions and all four derivative bounds;
+   * conservatively charge 1000 cycles, without reducing the old LOD charge. */
   static const unsigned cycles[SW_WORK_COUNT] = {
-      700, 60, 120, 12, 16, 0, 25, 160, 120, 160, 12, 40, 60, 8, 220};
+      700, 60, 120, 12, 16, 0, 25, 160, 120, 160, 12, 40, 60, 8, 220, 1000};
   static const char *names[SW_WORK_COUNT] = {
       "triangle", "span",         "attribute_setup", "attribute_step",
       "covered",  "early_reject", "shaded",          "perspective_div",
       "lod",      "wide_div",     "texel",           "stage",
-      "fragment", "write",        "vertex"};
+      "fragment", "write",        "vertex", "lod_bound"};
   double cpu = 0;
   for (unsigned i = 0; i < SW_WORK_COUNT; i++)
     cpu += (double)work[i] * cycles[i] / frames;

@@ -115,6 +115,16 @@ struct savage3d_evidence {
     unsigned state_count, vertex_count, sample_count;
     struct savage3d_probe_sample samples[SAVAGE3D_PROBE_STAGES];
     struct savage3d_probe_result results[3];
+    /* First minimum's canonical readback and emitted words, not MMIO reads. */
+    bool minimum_read, minimum_state_valid, minimum_draw_valid;
+    uint32_t minimum_color, minimum_copy, minimum_depth, minimum_second;
+    uint32_t minimum_outside, minimum_depth_outside;
+    uint32_t minimum_state[17], minimum_draw[22];
+    uint32_t minimum_base[4], minimum_texel;
+    /* On a restored pixel mismatch only: same scratch triangle without a
+     * texture, first without Z then with LESS/D16. Never admits hardware. */
+    unsigned diagnostic_count;
+    struct { int error; uint32_t color, copy, depth; } diagnostic[2];
 };
 /* Linear offsets are absolute VRAM bytes; aperture offsets are alias-local.
  * Only the owner creates these callbacks/mappings. No client sees them. */
@@ -135,6 +145,7 @@ struct savage3d_device {
     uint32_t generation;
     uint32_t texture_bytes;
     bool qualified, probing, locked, lost;
+    bool diagnosing; /* Auxiliary draws cannot qualify the original minimum. */
     bool fullsize_qualified, fullsize_testing, perspective_qualified;
     bool depth24_qualified, depth24_testing, color565_qualified, color565_testing;
     uint32_t sample_delta_q16, filter_fraction_bits, precision_samples;

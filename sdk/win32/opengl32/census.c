@@ -256,7 +256,7 @@ static void integer(struct census_line *l,int n) {
   if (n<0) word(l,"-");
   number(l,n<0 ? (uint64_t)-(int64_t)n : (unsigned)n);
 }
-static void debug_write(const char *line,unsigned bytes) {
+void gl_debug_write(const char *line,unsigned bytes) {
 #if defined(CIUKI_GL_NATIVE)
   ciuki_gl_native_log(line,bytes);
 #elif defined(W32_HOST_MODEL)
@@ -283,7 +283,7 @@ static void emit(const struct gl_context *context,struct census_line *l) {
     if (n>cap) n=cap;
     part.data[end_at]=offset+n==l->used ? '1' : '0';
     memcpy(part.data+part.used,l->data+offset,n); part.used+=n; part.data[part.used]=0;
-    debug_write(part.data,part.used); offset+=n;
+    gl_debug_write(part.data,part.used); offset+=n;
   } while (offset<l->used);
 }
 static void flush(struct gl_context *context) {

@@ -10,6 +10,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 static const char *setting;
+void gl_census_test_setting(const char *value) { setting=value; }
 static unsigned queries,rows,classes,recording;
 static char summary[1024],last_class[1024];
 static char last_clear[1024];

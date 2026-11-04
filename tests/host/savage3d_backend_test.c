@@ -12,7 +12,7 @@ static uint8_t ram3d[0x7ff000];
 static uint8_t *ram_storage3d;
 static uint32_t batch3d[32], count3d, need3d;
 static unsigned draw3d, copy3d, writes3d, memory3d, corruption3d, allocations3d;
-static bool dropping3d, bad_restore3d;
+static bool dropping3d, bad_restore3d, black_texture3d;
 /* fx-savage3d: the T23 answers FFFFFFFFh for the 3D state block (MM485xx);
  * power_stuck3d ignores MM48C24 writes; power_writes3d counts them. */
 static bool state_block_dead3d, power_stuck3d;
@@ -189,6 +189,7 @@ static void raster3d(void)
             }
             color=combine3d(diffuse,color,sample3d(stage,uu,vv,rho),stage);
         }
+        if (black_texture3d && textured) color&=0xff000000u;
         fragments3d++;
         uint32_t dc1=m.reg[0x485e4/4];
         if ((dc1&0x80000000u) && !compare3d(color>>24,m.reg[0x485e0/4]>>24,dc1>>28&7)) continue;
@@ -531,9 +532,20 @@ static void backend3d(unsigned fault,bool variants)
         printf("background minimum: desktop_frames=%u, three restored draws/copies PASS\n",background_frames3d);
     }
     fbdev_render3d_prepared();
-    CHECK((e==0)==(fault==0)); CHECK(!locks && !drawing && !accel_inflight);
+    CHECK((e==0)==(fault==0 && !black_texture3d)); CHECK(!locks && !drawing && !accel_inflight);
     CHECK(m.reg[0x8168/4]==old_gbd[0] && m.reg[0x816c/4]==old_gbd[1]);
-    if (!fault) {
+    if (!fault && black_texture3d) {
+        const struct savage3d_evidence *v=&gpu3d.evidence;
+        CHECK(e==-EIO && !gpu3d.qualified && gpu3d.refused && gpu3d.contained && !gpu3d.lost &&
+            !gpu3d.dirty && test_engine.active && !test_engine.quarantined && test_engine.cpu_safe &&
+            v->minimum_read && v->minimum_state_valid && v->minimum_draw_valid &&
+            v->minimum_color==0 && v->minimum_copy==0 && v->minimum_depth>=16383 && v->minimum_depth<=16385 &&
+            v->minimum_texel==0xff4080c0 && v->minimum_outside==0 && v->minimum_depth_outside==65535 &&
+            v->diagnostic_count==2 && m.reg[0x48c24/4]==firmware_power3d);
+        for (unsigned i=0;i<2;i++) CHECK(!v->diagnostic[i].error &&
+            v->diagnostic[i].color==0x4080c0 && v->diagnostic[i].copy==0x4080c0 &&
+            (i ? v->diagnostic[i].depth>=16383 && v->diagnostic[i].depth<=16385 : v->diagnostic[i].depth==65535));
+    } else if (!fault) {
         CHECK(gpu3d.qualified && test_engine.render3d_qualified && draw3d==3 && copy3d==3);
         CHECK(!m.reg[0x48c40/4] && !m.reg[0x850c/4] && m.reg[0x48c24/4]==firmware_power3d);
         struct render3d_resource *r[R3D_REFS]={0}; for (unsigned i=0;i<4;i++) r[i]=&scratch3d.contexts[0].resources[i];
@@ -559,6 +571,13 @@ static void backend3d(unsigned fault,bool variants)
         CHECK(e==-EIO && gpu3d.refused && gpu3d.contained && !gpu3d.lost && !gpu3d.qualified && !gpu3d.dirty &&
             !test_engine.render3d_qualified && test_engine.active && !test_engine.quarantined && test_engine.cpu_safe &&
             !m.reg[0x48c40/4] && m.reg[0x48c24/4]==firmware_power3d && m.reg[0x8128/4]==UINT32_MAX);
+        if (fault==2) {
+            const struct savage3d_evidence *v=&gpu3d.evidence;
+            CHECK(v->minimum_read && v->minimum_color==0x4080c0 && v->minimum_copy==0x4080c1 &&
+                v->diagnostic_count==2 && gpu3d.expected==0x4080c0 && gpu3d.actual==0x4080c1);
+            for (unsigned i=0;i<2;i++) CHECK(!v->diagnostic[i].error &&
+                v->diagnostic[i].color==0x4080c0 && v->diagnostic[i].copy==0x4080c1);
+        }
         struct fb_rect pixel={0,0,1,1};
         test_engine.io.write32=model_write;
         CHECK(!test_engine.ops.fill_rect(&test_engine,&pixel,0xabcdef) && !test_engine.quarantined);
@@ -785,6 +804,8 @@ static void t23_img13_3d(void)
      * engine and MM48C24 exactly as the probe began (no render3d_fault). */
     backend3d(3,false);
     puts("T23 img13 contained minimum failure: 3D refused, 2D BCI kept, MM48C24 back to 3F00h PASS");
+    black_texture3d=true; backend3d(0,false); black_texture3d=false;
+    puts("T23 img18 black textured pixels: exact state/vertex/readback evidence, solid/no-Z and solid/LESS diagnostics, admission refused and 2D kept PASS");
     state_block_dead3d=agd_dead3d=false; power_reserved3d=0; firmware_power3d=0;
 }
 /* fx-savage3d2: a runtime job that fails in phase 2 (no BCI command; here

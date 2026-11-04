@@ -78,6 +78,7 @@ class GLTests(unittest.TestCase):
   units=[ROOT/'sdk/win32/gdi32'/n for n in gdi32.SOURCES if n not in ('compiler.c','compiler.S')]
   units += [ROOT/'sdk/win32/services/bytes.c',ROOT/'tests/host/win32/gdi32/support.c',ROOT/'tests/host/win32/no_environment.c',HERE/'engine.c',HERE/'census.c',HERE/'amendment.c',HERE/'review.c',HERE/'amendment2.c',HERE/'transport.c',HERE/'fixture.c',HERE/'quake3.c',HERE/'raster.c',HERE/'raster_reference.c']
   units += list((ROOT/'sdk/win32/opengl32').glob('*.c'))+[ROOT/'sdk/libgl/software/renderer.c']
+  units += [HERE/'perfgl.c']
   fixture_source=(ROOT/'tests/host/savage3d_backend_test.c').read_text()
   (out/'savage3d_backend_fixture.inc').write_text(fixture_source.replace('int main(int argc,char **argv)','int frozen_3d_main(int argc,char **argv)'))
   fixture_source=(ROOT/'tests/host/savage2d_test.c').read_text()
@@ -196,6 +197,9 @@ class GLTests(unittest.TestCase):
   p=subprocess.run([str(self.binary),'--quake3'],capture_output=True,text=True,timeout=120)
   print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
   check_quake3(p.stdout,sanitize=True)
+ def test_perfgl_present(self):
+  p=subprocess.run([str(self.binary),'--perfgl'],capture_output=True,text=True,timeout=60)
+  print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
  def test_kernel_transport(self):
   p=subprocess.run([str(self.binary),'--kernel-transport'],capture_output=True,text=True,timeout=600)
   print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
@@ -515,6 +519,9 @@ def check_quake3(output,sanitize=False,default_format=False):
    # trilinear division fallbacks are checked separately by the LOD oracle.
    assert int(row['wide_div'])==0,row
    assert int(row['perspective_div'])*2<int(row['covered']),row
+   if int(row['width'])==640:
+    assert int(row['lod'])<200000,row
+    assert int(row['lod_bound'])<60000,row
 
 if __name__=='__main__':
  if any(arg in sys.argv for arg in ('--quake3-benchmark','--quake3-profile','--quake3-default-benchmark','--quake3-default-profile')):

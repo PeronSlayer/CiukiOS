@@ -179,10 +179,9 @@ BOOL W32API CiukiGLGetSizes(HDC dc, DWORD *values) {
 }
 static void size_log(struct gl_context *c, unsigned dw, unsigned dh) {
   display_size(&dw, &dh);
-  const struct w32_services *s = w32_get_services();
-  if (!s->diagnostic || c->frames)
+  if (!c->census || c->logged_presents)
     return;
-  char line[100] = "software render=";
+  char line[100] = "render=";
   unsigned used = w32_strlen(line),
            values[4] = {c->sw.width, c->sw.height, dw, dh};
   for (unsigned k = 0; k < 4; k++) {
@@ -203,7 +202,43 @@ static void size_log(struct gl_context *c, unsigned dw, unsigned dh) {
     }
   }
   line[used] = 0;
-  s->diagnostic(s->opaque, "info", "opengl32.dll", line);
+  gl_debug_write(line, used);
+}
+struct frame_line { char data[240]; unsigned used; };
+static void frame_text(struct frame_line *l, const char *text) {
+  while (*text && l->used + 1 < sizeof(l->data)) l->data[l->used++] = *text++;
+  l->data[l->used] = 0;
+}
+static void frame_number(struct frame_line *l, const char *key, uint64_t n) {
+  frame_text(l, key);
+  char text[24]; unsigned count = 0;
+  do { text[count++] = (char)('0' + n % 10); n /= 10; } while (n);
+  while (count) { char digit[2] = {text[--count], 0}; frame_text(l, digit); }
+}
+/* Opt-in with CIUKI_GL_CENSUS: this debug sink can wait for serial capacity.
+ * Normal presentation must not call it, even when paths change every frame.
+ * Counts distinguish queued provider draws from scalar draws;
+ * path=gpu additionally proves completed provider presentation. */
+static void frame_log(struct gl_context *c, unsigned path) {
+  uint64_t completed = ++c->logged_presents;
+  if (!c->census) return;
+  if (c->logged_present_path == path && completed % 16 != 1) return;
+  const char *const paths[] = {"none", "gpu", "lease-source", "lease-convert", "window"};
+  struct frame_line l = {0};
+  frame_text(&l, "GL_FRAME");
+  frame_number(&l, " context=", c->handle);
+  frame_number(&l, " frame=", completed);
+  frame_number(&l, " hardware=", gl_hw_active(c));
+  frame_number(&l, " gpu_queued=", c->hardware_draws);
+  frame_number(&l, " cpu_draws=", c->software_draws);
+  frame_number(&l, " fallbacks=", c->fallbacks);
+  frame_text(&l, " path="); frame_text(&l, paths[path]);
+  frame_number(&l, " width=", c->sw.width);
+  frame_number(&l, " height=", c->sw.height);
+  frame_number(&l, " depth=", c->depth_bits);
+  frame_number(&l, " stencil=", c->stencil_bits);
+  gl_debug_write(l.data, l.used);
+  c->logged_present_path = path;
 }
 BOOL gl_present(struct gl_context *c, int front) {
   unsigned w, h, window;
@@ -241,12 +276,19 @@ BOOL gl_present(struct gl_context *c, int front) {
         lease.width, lease.height, lease.bpp, lease.pitch);
     if (gpu < 0) return 0;
     /* GPU frame: the attachments stay resident, nothing is read back. */
-    if (gpu > 0) { play_notify("opengl32.dll","frame"); size_log(c, w, h); return 1; }
+    if (gpu > 0) { play_notify("opengl32.dll","frame"); size_log(c, w, h); frame_log(c, 1); return 1; }
     gl_hw_sync(c);
-    uint8_t *copy = gl_alloc(lease.pitch * lease.height);
-    if (!copy)
-      return 0;
-    for (unsigned y = 0; y < lease.height; y++)
+    /* FRAME copies the complete source synchronously. A packed XRGB target
+     * already has its exact byte layout; keep it alive under the GL lock
+     * through the syscall instead of allocating/zeroing/copying it again. */
+    uint8_t *copy = 0;
+    const void *pixels = source;
+    if (lease.bpp != 32 || lease.pitch != c->sw.width * 4) {
+      copy = gl_alloc(lease.pitch * lease.height);
+      if (!copy) return 0;
+      pixels = copy;
+    }
+    for (unsigned y = 0; copy && y < lease.height; y++)
       for (unsigned x = 0; x < lease.width; x++) {
         unsigned p = source[y * c->sw.width + x];
         if (lease.bpp == 32)
@@ -259,14 +301,16 @@ BOOL gl_present(struct gl_context *c, int front) {
                                        .action = W32_DISPLAY_FRAME,
                                        .token = lease.token,
                                        .generation = lease.generation,
-                                       .address = (DWORD)(uintptr_t)copy};
-    int32_t result = display_call(&a, copy);
+                                       .address = (DWORD)(uintptr_t)pixels};
+    unsigned path = copy ? 3 : 2;
+    int32_t result = display_call(&a, pixels);
     gl_dealloc(copy);
     if (result < 0 || a.error || !a.result)
       return 0;
     c->leased_window = window;
     play_notify("opengl32.dll","frame");
     size_log(c, w, h);
+    frame_log(c, path);
     return 1;
   }
   /* LEASE(0) is synchronous: composition must be restored before PRESENT. */
@@ -285,5 +329,6 @@ BOOL gl_present(struct gl_context *c, int front) {
   /* Window swaps are counted by completed compositor pixels. PRESENT can
    * acknowledge covered/identical content without touching the screen. */
   size_log(c, w, h);
+  frame_log(c, 4);
   return 1;
 }

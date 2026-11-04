@@ -98,13 +98,14 @@ static int probe_check(void)
 {
     if (!budget_reason && !optional_reason) {
         uint64_t now=probe_now();
-        uint64_t total=optional_gate ? SAVAGE3D_PROBE_TOTAL_US-SAVAGE3D_PROBE_MARKER_US : SAVAGE3D_PROBE_TOTAL_US;
+        bool auxiliary=optional_gate || device.diagnosing;
+        uint64_t total=auxiliary ? SAVAGE3D_PROBE_TOTAL_US-SAVAGE3D_PROBE_MARKER_US : SAVAGE3D_PROBE_TOTAL_US;
         const char *reason=0;
         bool phase=false;
         if (revalidate_deadline && now>=revalidate_deadline) reason="budget_revalidate";
         else if (now-probe_started>=total) reason="budget_total";
         else if (now>=phase_deadline) { reason="budget_phase"; phase=true; }
-        if (reason && (optional_gate || revalidate_deadline)) { optional_reason=reason; optional_phase=phase; }
+        if (reason && (auxiliary || revalidate_deadline)) { optional_reason=reason; optional_phase=phase; }
         else if (reason) budget_reason=reason;
     }
     return budget_reason || optional_reason ? -ETIMEDOUT : 0;
@@ -131,7 +132,10 @@ static bool optional_contained(const char *gate)
 static int probe_checkpoint(void *ctx)
 {
     (void)ctx;
-    if (++checkpoint_count>1000000) budget_reason="budget_work"; /* frozen-clock bound */
+    if (++checkpoint_count>1000000) { /* frozen-clock bound */
+        if (device.diagnosing) { optional_reason="budget_work"; optional_phase=false; }
+        else budget_reason="budget_work";
+    }
     if (probe_check()) return -ETIMEDOUT;
     task_yield();
     return probe_check();
@@ -480,6 +484,28 @@ static void log_registers(const struct pci_func *pci)
             klog("[3d] probe phase=minimum_result round=%u color=%08x copy=%08x z=%u edge=%08x outside=%08x outside_z=%u failures=%02x",
                 i+1,s->color,s->copy,s->depth,s->edge,s->outside_color,s->outside_depth,s->failures);
     }
+    if (v->minimum_read) {
+        klog("[3d] probe phase=minimum_pixels color=%08x copy=%08x depth=%u second=%08x outside=%08x outside_depth=%u",
+            v->minimum_color,v->minimum_copy,v->minimum_depth,v->minimum_second,v->minimum_outside,
+            v->minimum_depth_outside);
+        klog("[3d] probe phase=minimum_layout color_base=%08x depth_base=%08x texture_base=%08x copy_base=%08x texture_shadow0=%08x",
+            v->minimum_base[0],v->minimum_base[1],v->minimum_base[2],v->minimum_base[3],v->minimum_texel);
+    }
+    if (v->minimum_state_valid) {
+        const uint32_t *s=v->minimum_state;
+        klog("[3d] probe phase=minimum_state local=%08x tex0=%08x tex1=%08x addr0=%08x addr1=%08x blend0=%08x blend1=%08x desc=%08x",
+            s[0],s[1],s[2],s[3],s[4],s[5],s[6],s[7]);
+        klog("[3d] probe phase=minimum_state fog=%08x stencil=%08x zctrl=%08x zbase=%08x dest=%08x draw0=%08x draw1=%08x zwater=%08x dwater=%08x",
+            s[8],s[9],s[10],s[11],s[12],s[13],s[14],s[15],s[16]);
+    }
+    if (v->minimum_draw_valid) for (unsigned i=0;i<3;i++) {
+        const uint32_t *p=v->minimum_draw+1+i*7;
+        klog("[3d] probe phase=minimum_vertex index=%u command=%08x x=%08x y=%08x z=%08x w=%08x color=%08x u=%08x v=%08x",
+            i,v->minimum_draw[0],p[0],p[1],p[2],p[3],p[4],p[5],p[6]);
+    }
+    for (unsigned i=0;i<v->diagnostic_count && i<2;i++)
+        klog("[3d] probe phase=minimum_diagnostic texture=0 depth_test=%u error=%d color=%08x copy=%08x depth=%u admission=refused",
+            i,v->diagnostic[i].error,v->diagnostic[i].color,v->diagnostic[i].copy,v->diagnostic[i].depth);
 }
 int savage3d_owner_prepare(uint32_t generation)
 {
@@ -798,11 +824,17 @@ static void qualification(void)
         device.consumer=0;
         revalidate_deadline=0;
         if (optional_reason) {
-            /* The cached revalidation missed its 50 ms deadline. A restored,
-             * idle engine refuses this mode cleanly; the marker is cleared. */
-            reason=optional_reason;
-            if (engine_restored()) { optional_reason=0; e=-ETIMEDOUT; }
-            else { budget_reason=optional_reason; optional_reason=0; }
+            if (e==-EIO && device.contained && device.evidence.diagnostic_count) {
+                /* Auxiliary evidence expired with the engine restored. The
+                 * mandatory pixel mismatch remains a contained refusal. */
+                (void)optional_contained("minimum_diagnostic");
+            } else {
+                /* The cached revalidation missed its 50 ms deadline. A restored,
+                 * idle engine refuses this mode cleanly; the marker is cleared. */
+                reason=optional_reason;
+                if (engine_restored()) { optional_reason=0; e=-ETIMEDOUT; }
+                else { budget_reason=optional_reason; optional_reason=0; }
+            }
         }
         if (!e) {
             bool same=layout_key.valid && layout_key.vendor==pci->vendor && layout_key.id==pci->device &&
