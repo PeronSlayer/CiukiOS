@@ -320,7 +320,7 @@ Missing eager imports, delayed imports and unresolved export forwarders of the c
 | advpack.dll | 0 | 0 | 0 | 0 |
 | cabinet.dll | 0 | 0 | 0 | 0 |
 | combase.dll | 0 | 0 | 0 | 5 |
-| comctl32.dll | 0 | 0 | 0 | 25 |
+| comctl32.dll | 0 | 0 | 0 | 20 |
 | comdlg32.dll | 0 | 0 | 0 | 11 |
 | coml2.dll | 0 | 0 | 0 | 0 |
 | dplay.dll | 0 | 0 | 0 | 0 |
@@ -331,7 +331,7 @@ Missing eager imports, delayed imports and unresolved export forwarders of the c
 | ole32.dll | 0 | 0 | 0 | 1 |
 | oleaut32.dll | 0 | 0 | 0 | 4 |
 | oledlg.dll | 0 | 0 | 0 | 0 |
-| riched20.dll | 0 | 0 | 0 | 3 |
+| riched20.dll | 0 | 0 | 0 | 0 |
 | riched32.dll | 0 | 0 | 0 | 0 |
 | rpcrt4.dll | 0 | 0 | 0 | 24 |
 | setupapi.dll | 0 | 0 | 0 | 14 |
@@ -352,7 +352,7 @@ Missing eager imports, delayed imports and unresolved export forwarders of the c
 | f5-14b | `wine-retarget` | 197 |
 | f5-20b | `core-implement` | 233 |
 | f5-20c | `core-implement` | 9 |
-| f5-20c | `core-w21-stub` | 24 |
+| f5-20c | `core-w21-stub` | 20 |
 | f5-20c | `not-reused` | 37 |
 | f5-20c | `w21-unresolved-forwarder` | 2 |
 
@@ -443,7 +443,6 @@ Unique names per audit, rule and owning DLL:
 - f5-20c `core-census-w21` → crypt32.dll (5): CertCreateCertificateContext, CertDuplicateCertificateChain, CertFreeCertificateChain, CertFreeCertificateContext, CertNameToStrA
 - f5-20c `core-census-w21` → cryptui.dll (1): CryptUIDlgViewCertificateW
 - f5-20c `core-census-w21` → dhcpcsvc.dll (1): DhcpRequestParams
-- f5-20c `core-census-w21` → imm32.dll (2): ImmGetContext, ImmReleaseContext
 - f5-20c `core-census-w21` → iphlpapi.dll (1): GetAdaptersAddresses
 - f5-20c `core-census-w21` → kernel32.dll (1): SetThreadDescription
 - f5-20c `core-census-w21` → secur32.dll (9): AcquireCredentialsHandleW, DecryptMessage, DeleteSecurityContext, EncryptMessage, FreeContextBuffer, FreeCredentialsHandle, InitializeSecurityContextW, QueryContextAttributesW, QuerySecurityPackageInfoW
