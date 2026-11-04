@@ -125,6 +125,7 @@ struct desk_client {
     unsigned v3_peer, v3_id, v3_generation, v3_style, v3_scale;
     int v3_appearance; /* negotiated resident appearance snapshots */
     uint32_t gl_present_request; /* result waits for completed compositor frame */
+    unsigned play_dirty,play_drawn; /* selected observer only, no per-frame output */
     uint32_t v3_win32_hwnd; /* f5-07B: copied identity for session z-order */
     unsigned v3_failed, v3_last[DESK_CLIENTS], v3_pointer;
     unsigned channel_invalid;   /* poll said POLLNVAL: the number is not ours to close */
@@ -621,6 +622,7 @@ struct desktop {
     /* fx-15: a launched program's first frame reached the screen (quiet
      * boots too): click, process, window, first frame and present times. */
     void (*first_frame)(struct desktop *, const struct desk_client *, uint64_t presented_ns);
+    void (*play_frame)(struct desktop *, uint32_t pid, uint32_t sources); /* 1=2D, 2=GL */
     int (*terminate)(uint32_t, int);
     uint64_t realtime_second;
     int realtime_source;

@@ -121,8 +121,17 @@ static int fault_kind(const char *s)
            !strcmp(s,"forged-fd") || !strcmp(s,"grant-fd") || !strcmp(s,"handler-fault");
 }
 static unsigned gate_keys,gate_motion,gate_buttons;
+static int gate_play,gate_play_ready;
 #define GATE_REPORT_NS 100000000ull
 #define GATE_BARRIER_NS 1000000000ull
+void desk_v3_fixture_report(const char *);
+static void gate_play_frame(struct desktop *d,uint32_t pid,uint32_t sources)
+{
+    (void)d;
+    char line[64];
+    snprintf(line,sizeof(line),"case=play-frame pid=%u sources=%u",pid,sources);
+    desk_v3_fixture_report(line); /* private counter update, never serial output */
+}
 static int gate_error(const char *path, int error, unsigned generation)
 {
     fprintf(stderr,"desktop: gate failure path=%s error=%d generation=%u\n",path,error,generation);
@@ -2235,6 +2244,7 @@ __attribute__((weak)) int desk_upper_fixture_active(void) { return 0; }
 __attribute__((weak)) int desk_upper_fixture_begin(struct desktop *d) { (void)d; return -ENOSYS; }
 __attribute__((weak)) int desk_media_fixture_begin(struct desktop *d) { (void)d; return -ENOSYS; }
 __attribute__((weak)) int desk_w32_fixture_active(void) { return 0; }
+__attribute__((weak)) int desk_w32_fixture_ready(void) { return 0; }
 __attribute__((weak)) int desk_w32_fixture_begin(struct desktop *d,const char *name) { (void)d; (void)name; return -ENOSYS; }
 __attribute__((weak)) void desk_w32_fixture_tick(struct desktop *d) { (void)d; }
 void desk_v3_fixture_report(const char *line)
@@ -3659,7 +3669,11 @@ int main(int argc, char **argv)
         desktop_turn_begin(now);
         desktop_wait("mixer-poll");
         mixer_poll(d,now,&mixer_poll_next);
-        if (!gate || desk_v3_fixture_active() || desk_dialogs_fixture_active() || desk_upper_fixture_active() || desk_w32_fixture_active()) { desktop_wait("w32-poll"); desk_w32_poll(d); desktop_wait("storage-poll"); storage_poll(d,now); }
+        if (!gate || gate_play || desk_v3_fixture_active() || desk_dialogs_fixture_active() || desk_upper_fixture_active() || desk_w32_fixture_active()) { desktop_wait("w32-poll"); desk_w32_poll(d); desktop_wait("storage-poll"); storage_poll(d,now); }
+        if (gate_play && !gate_play_ready && desk_w32_fixture_ready()) {
+            gate_play_ready=1;
+            desk_v3_fixture_report("case=play-ready");
+        }
         if (!gate) { desktop_wait("sound-results"); desk_sound_results(d); }
         if (d->shell) {
             struct timespec rtc;
@@ -3724,6 +3738,12 @@ int main(int argc, char **argv)
                 desk_w32_start(d);
                 report=1;break;
             }
+            case GATE_PLAY:
+                d->v3_lease=win32_lease;d->v3_lease_poll=desk_w32_presenter_poll;d->v3_restart=win32_restart;
+                desk_w32_start(d); links_start(d);
+                if (launcher_start(d)) return gate_error("play_launcher",EIO,generation);
+                d->play_frame=gate_play_frame;
+                gate_play=1; gate_play_ready=0; report=1; break;
             case GATE_BROWSER: {
                 char url[sizeof(control->fixture)];
                 memcpy(url,control->fixture,sizeof(url));

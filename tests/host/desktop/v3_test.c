@@ -901,9 +901,22 @@ static void native_power(void)
 }
 /* Focused GL completion replay: production request, receive, redraw and drop.
  * No captures or guest evidence. */
+static unsigned observed_client_frames;
+extern void observer_bridge_begin(unsigned,unsigned,unsigned) __attribute__((weak));
+extern void observer_bridge_window(unsigned,unsigned) __attribute__((weak));
+extern unsigned observer_bridge_frames(void) __attribute__((weak));
+extern unsigned observer_bridge_paths(void) __attribute__((weak));
+static void observed_client_frame(struct desktop *desk,uint32_t pid,uint32_t sources)
+{
+    assert(desk==&d && pid==42);
+    observed_client_frames++;
+    if (observer_bridge_window) observer_bridge_window(pid,sources);
+}
 static void gl_completion(void)
 {
     setup(); int root=peer(10,42), a=create(root,20,1,1,0,0); flush();
+    d.play_frame=observed_client_frame; observed_client_frames=0;
+    if (observer_bridge_begin) observer_bridge_begin(2,0x100,13);
     struct du3_connection c; struct du3_transport ops={bridge_send,bridge_recv,fake_ops.info,fake_ops.close};
     assert(!du3_connect(&c,10,&ops));
     uint8_t b[16]={0};desk_put32(b+8,200);desk_put32(b+12,100);
@@ -911,16 +924,27 @@ static void gl_completion(void)
     bridge_wire.sender_pid=42;assert(!desk_v3_receive(&d,root,&bridge_wire));
     assert(d.clients[a].gl_present_request==request);
     fake_fail_present=1;assert(desk_redraw(&d)<0 && d.clients[a].gl_present_request==request);
+    assert(!observed_client_frames);
+    if (observer_bridge_frames) assert(!observer_bridge_frames() && !observer_bridge_paths());
     flush();unsigned before=fake_sent;
     fake_fail_present=0;assert(!desk_redraw(&d) && !d.clients[a].gl_present_request);flush();
+    assert(observed_client_frames==1);
+    if (observer_bridge_frames) assert(observer_bridge_frames()==1 && (observer_bridge_paths()&2));
     unsigned replies=0;for(unsigned i=before;i<fake_sent;i++)
         replies+=fake_messages[i].data[1]==DESK_V3_RESULT && desk_get32(fake_messages[i].data+4)==request;
     assert(replies==1);before=fake_sent;assert(!desk_redraw(&d));flush();assert(fake_sent==before);
     before=fake_presents;
+    if (observer_bridge_begin) observer_bridge_begin(2,0x100,13);
+    unsigned gl_frames=observer_bridge_frames ? observer_bridge_frames() : 0;
     request=du3_request(&c,DESK_V3_PRESENT,1,1,b,16,-1);bridge_wire.sender_pid=42;
     assert(request && !desk_v3_receive(&d,root,&bridge_wire));
     assert(!d.clients[a].gl_present_request && !d.damage.count);
     assert(!desk_redraw(&d) && fake_presents==before);flush();
+    if (observer_bridge_frames) assert(observer_bridge_frames()==gl_frames && !observer_bridge_paths());
+    unsigned observed=observed_client_frames;
+    d.mouse_x++; d.cursor_dirty=1;
+    assert(!desk_redraw(&d) && observed_client_frames==observed);
+    puts("PASS fx-playobs completed client pixels: failed/identical/cursor-only frames give no credit");
     puts("PASS F2-98b identical visible GL PRESENT: immediate completion, zero screen writes");
     d.v3_lease=lease;desk_focus(&d,a);request_lease(root,1);flush();assert(d.v3_lease_state);
     struct ciuki_message release;msg(&release,DESK_V3_LEASE,16,1,1);
@@ -932,10 +956,15 @@ static void gl_completion(void)
     desk_move(&d,cover,d.clients[a].frame.x,d.clients[a].frame.y);
     assert(!desk_redraw(&d));flush();
     before=fake_sent;unsigned screen_writes=fake_presents;
+    observed=observed_client_frames;
+    if (observer_bridge_begin) observer_bridge_begin(2,0x100,13);
+    gl_frames=observer_bridge_frames ? observer_bridge_frames() : 0;
     request=du3_request(&c,DESK_V3_PRESENT,1,1,b,16,-1);bridge_wire.sender_pid=42;
     assert(request && !desk_v3_receive(&d,root,&bridge_wire));
     assert(!d.clients[a].gl_present_request && !d.damage.count);
     assert(!desk_redraw(&d) && fake_presents==screen_writes);flush();
+    assert(observed_client_frames==observed);
+    if (observer_bridge_frames) assert(observer_bridge_frames()==gl_frames && !observer_bridge_paths());
     replies=0;for(unsigned i=before;i<fake_sent;i++)
         replies+=fake_messages[i].data[1]==DESK_V3_RESULT && desk_get32(fake_messages[i].data+4)==request;
     assert(replies==1);
@@ -946,6 +975,7 @@ static void gl_completion(void)
     desk_drop_client(&d,root);assert(!d.clients[a].gl_present_request);
     before=fake_sent;assert(!desk_redraw(&d));flush();assert(fake_sent==before);
     cleanup();fake_reset();
+    if (observer_bridge_frames) puts("PASS fx-playobs production GL compositor-to-observer: failed/identical/covered acknowledgements add no frames");
     puts("PASS GL production transport/compositor failure retry, single completion, lease restoration and client death");
 }
 static unsigned ended;

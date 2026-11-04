@@ -2,6 +2,7 @@
  * Copyright 2026 CiukiOS contributors. */
 #include <w32/ldr.h>
 #include <w32/shims.h>
+#include "../../../src/probes/win32_play/notify.h"
 enum { M_MAPPING = 1, M_BOUND, M_ATTACHING, M_READY };
 static int error(struct w32_loader *l, ULONG code, const char *reason, const char *module,
                  const char *symbol) {
@@ -458,6 +459,7 @@ static int initialize(struct w32_loader *l, struct w32_module *m) {
         m->busy--;
         return error(l, 1114, "dllmain-attach-failed", m->name, 0);
     }
+    if (m==l->main) play_notify("loader","tls");
     m->state = M_READY;
     m->initialization_order = ++l->sequence;
     if (!(m->load_flags & W32_LOAD_DATAFILE))
@@ -547,6 +549,7 @@ static struct w32_module *load_one(struct w32_loader *l, const char *name, ULONG
         return 0;
     }
     m->builtin = builtin != 0;
+    if (flags & W32_LOAD_EXECUTABLE) play_notify("loader","map");
     m->state = M_MAPPING;
     m->load_order = ++l->sequence;
     m->next = l->modules;
@@ -560,8 +563,9 @@ static struct w32_module *load_one(struct w32_loader *l, const char *name, ULONG
     if (!(flags & W32_LOAD_DATAFILE)) {
         list_add(&l->lists.InLoadOrderModuleList, &m->entry.InLoadOrderLinks);
         list_add(&l->lists.InMemoryOrderModuleList, &m->entry.InMemoryOrderLinks);
-        if (!bind_imports(l, m, depth) || !prepare_tls(l, m))
-            return 0;
+        if (!bind_imports(l, m, depth)) return 0;
+        if (flags & W32_LOAD_EXECUTABLE) play_notify("loader","imports");
+        if (!prepare_tls(l,m)) return 0;
         for (struct w32_ldr_thread *t = l->threads; t; t = t->next)
             if (!thread_tls(l, m, t))
                 return 0;

@@ -82,6 +82,13 @@ static const struct w32_services services = {.alloc = allocate,
                                              .wake_word = wake_word,
                                              .process_exit = process_exit};
 const struct w32_services *w32_get_services(void) { return &services; }
+unsigned host_play_frames;
+void w32_diag(const char *event,const char *module,const char *detail)
+{
+  if (strcmp(event,"play") || strcmp(module,"ddraw.dll")) return;
+  if (!strcmp(detail,"frame")) host_play_frames++;
+  else assert(0);
+}
 const struct dd_backend dd_native_backend = {0};
 void dd_native_start(void) {}
 void dd_native_stop(void) {}

@@ -14,6 +14,12 @@ unsigned gl_test_lease, gl_test_releases, gl_test_damage, gl_test_failure;
 unsigned gl_test_generation=12, gl_test_token=11;
 unsigned gl_test_gamma_presenters, gl_test_gamma_updates, gl_test_gamma_serial;
 unsigned gl_test_gamma_failure, gl_test_frames;
+unsigned gl_test_observed_frames;
+void w32_diag(const char *event,const char *module,const char *detail)
+{
+  if (!strcmp(event,"play") && !strcmp(module,"opengl32.dll") && !strcmp(detail,"frame"))
+    gl_test_observed_frames++;
+}
 unsigned *gl_test_frame_pixel;
 uint16_t gl_test_gamma_ramp[768];
 #ifndef GL_TEST_NO_GAMMA

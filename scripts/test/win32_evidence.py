@@ -1,7 +1,8 @@
 """F5-17A proposed win32-* serial records; deliberately separate from run.py.
 
-No guest currently emits this draft protocol. Canned host records validate
-framing/verdicts, not PE execution or original installer/game compatibility.
+The selected titles-tier guest observer emits the measurement protocol.
+Canned host records validate framing/verdicts, not PE execution or original
+installer/game compatibility.
 """
 import re
 # One error class with run.py's collector: a malformed controller line keeps

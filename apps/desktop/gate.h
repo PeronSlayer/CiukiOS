@@ -9,7 +9,8 @@ enum { GATE_SPAWN = 1, GATE_RELEASE, GATE_REAP, GATE_RUN, GATE_SNAPSHOT, GATE_IN
        GATE_UPPER /* f5-20D: Win32 services plus the w32-upper-dlls fixture */,
        GATE_MEDIA /* f5-12B2: Win32 services plus the w32-media fixture */,
        GATE_W32_FIXTURE /* f5-21b: fixture[] is an allowlisted basename */,
-       GATE_BROWSER /* f6-18: fixture[] is the URL; the desktop starts /Programs/netsurf --test=browser <url> */ };
+       GATE_BROWSER /* f6-18: fixture[] is the URL; the desktop starts /Programs/netsurf --test=browser <url> */,
+       GATE_PLAY /* fx-playobs: ordinary Win32 UI/services, no authored title */ };
 /* f2-33 tasks scenario: Tasks pings with this serial once the PID it ended
  * has left the kernel process list (runtime test mode only). */
 #define DESK_TASKS_CHECKPOINT 0xf2330007u

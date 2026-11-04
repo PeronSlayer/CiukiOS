@@ -109,6 +109,8 @@ static int power_lock_fault = -1;
 bool kmutex_lock_until(struct kmutex *m, uint64_t deadline)
 {
     CHECK(deadline >= g_ticks);
+    /* sync.c refuses an already expired wait, but still diagnoses recursion. */
+    if (m->owner && m->owner!=g_current && deadline==g_ticks) return false;
     if (!power_lock_fault) return false;
     if (power_lock_fault > 0) power_lock_fault--;
     kmutex_lock(m); return true;
@@ -1859,7 +1861,10 @@ static void test_ich_input(void) {
     CHECK(pages_used==before); audio.lines_initialized=false;
     puts("ICH capture: descriptors/PCM/mux/exclusive/rate/overrun/restore/stop-quarantine PASS");
 }
-int main(int argc,char **argv)
+#ifndef CIUKI_AUDIO_FIXTURE_MAIN
+#define CIUKI_AUDIO_FIXTURE_MAIN main
+#endif
+int CIUKI_AUDIO_FIXTURE_MAIN(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IOLBF,0);
     CHECK(argc==3);ram=calloc(HOST_PAGES,PAGE_SIZE);CHECK(ram);

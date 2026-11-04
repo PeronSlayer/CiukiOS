@@ -2,6 +2,8 @@
 /* Backend selection and cyclic DMA ownership.
  * References: docs/design/f4-audio-second-set.md. SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include "../probes/play_observer.h"
+#pragma weak play_runtime_audio_discard
 #include <ciuki/cpu.h>
 #include <ciuki/mm.h>
 #include <ciuki/task.h>
@@ -567,7 +569,7 @@ void audio_backend_snapshot(struct audio_transport *s)
     irq_restore(flags);
 }
 void audio_backend_idle(bool idle) { if (dma_selected) audio_dma.state.idle_tail=idle; else ac97.idle_tail=idle; }
-void audio_backend_rebase(uint64_t frame) { if (dma_selected) audio_dma.state.frame_base=frame; else ac97.frame_base=frame; }
+void audio_backend_rebase(uint64_t frame) { if (play_runtime_audio_discard) play_runtime_audio_discard(); if (dma_selected) audio_dma.state.frame_base=frame; else ac97.frame_base=frame; }
 int audio_backend_progress(void) { return dma_selected ? audio_dma_progress(&audio_dma) : ac97_progress(&ac97); }
 int audio_backend_publish(const struct audio_frame *p) { return dma_selected ? audio_dma_publish(&audio_dma,p) : ac97_publish(&ac97,p); }
 int audio_backend_start(void) { return dma_selected ? audio_dma_start(&audio_dma) : ac97_start(&ac97); }

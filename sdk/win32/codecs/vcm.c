@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "codec.h"
+#include "../../../src/probes/win32_play/notify.h"
 #ifndef W32_HOST_MODEL
 __declspec(dllimport)
 #endif
@@ -184,7 +185,9 @@ intptr_t W32API ICSendMessage(uintptr_t h, uint32_t message, uintptr_t p1,
       return CC_BADPARAM;
     if (d->flags & 0x10000000)
       return 0;
-    return cc_video(v->kind, v->ctx, d->in, d->src, d->out, d->dst);
+    int result=cc_video(v->kind, v->ctx, d->in, d->src, d->out, d->dst);
+    if (!result) play_notify("msvfw32.dll","intro");
+    return result;
   }
   return -1;
 }

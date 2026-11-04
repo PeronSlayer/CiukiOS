@@ -19,6 +19,7 @@ ALLOWED = {
     'probes/f2_probes_desktop.c',
     'probes/f5_restart_observer.inc', # f5-07D registered w32-restart controller, included by desktop probe TU
     'probes/installer_probe.inc', # f5-15A2 registered w32-installer-nsis controller, included by desktop probe TU
+    'probes/play_title_probe.inc', # fx-playobs selected title controller only
     'probes/installer_title_probe.inc', # f5-15C registered win32-<alias> installers-tier observer, included by desktop probe TU
     'probes/f2_probes_app.c',
     'probes/selftest.c',   # fx-selftest T-boot controller: rec_set_run, BEGIN first, probe=selftest records only

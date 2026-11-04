@@ -31,6 +31,7 @@ import ntfs_fixtures
 import dos_fixtures
 import dos_titles
 import win32_fixtures
+import win32_play
 import win32_runner
 import win32_inventory
 import https_fixture
@@ -595,6 +596,8 @@ def prepare_fixtures(host,case,directory,image=None,image_sha256=None):
             context={'image_sha256':image_sha256,'probe':case.get('probe'),'scene':case.get('win32',{}).get('scene'),
                      'tier':win32_runner.KINDS.get(case.get('kind')),'calibrate':case.get('_win32_calibrate'),
                      'payload_sha256':next((m.get('payload_sha256') for m in manifests if m.get('generator')==win32_fixtures.GENERATOR),None)}
+            if context['tier']=='titles' and 'play_gate' in case.get('win32',{}):
+                context['observer_parameters']=win32_play.observer_parameters(win32_play.load(case['win32']['play_gate'],ROOT))
             try:item.update(win32_fixtures.generate(fixture,directory,index,ROOT,context))
             except EvidenceNotRun:raise
             except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as e:raise res.Refusal('Win32 workload fixture generation failed: '+str(e)) from e

@@ -7,6 +7,12 @@
 #include <stdlib.h>
 #include <string.h>
 static uint32_t live;
+static uint32_t decoded_frames;
+uint32_t test_decoded_frames(void) { return decoded_frames; }
+void w32_diag(const char *event,const char *module,const char *detail)
+{
+  if (!strcmp(event,"play") && !strcmp(module,"msvfw32.dll") && !strcmp(detail,"intro")) decoded_frames++;
+}
 uint32_t test_live(void) { return live; }
 static const uint8_t *file_data;
 static uint32_t file_size, position;

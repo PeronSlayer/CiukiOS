@@ -6,6 +6,10 @@
 #include <ciuki/security.h>
 #include <ciuki/supervisor.h>
 #include <ciuki/sha256.h>
+#include "../../probes/play_observer.h"
+#pragma weak play_runtime_diagnostic
+#pragma weak play_runtime_exit
+#pragma weak play_runtime_shims
 struct w32_stub_record {struct w32_stub_record *next;char name[212];};
 struct w32_diagnostic_state {
     struct w32_stub_record *stubs;
@@ -95,6 +99,9 @@ static void demand_lost(struct proc_thread *t,struct w32_diagnostic_state *s){
     if(!s->demand_overflow){s->demand_overflow=true;klog("[win32] demand pid=%u op=overflow",t->process->pid);}
 }
 void w32_diagnostic_record(struct proc_thread *t,const struct ciuki_w32_diagnostic *a){
+    /* The resident observer bridge precedes diagnostic allocation/logging. */
+    uint32_t enabled=0;
+    if(play_runtime_diagnostic && play_runtime_diagnostic(t->process,(const char *)a->payload,&enabled))return;
     struct w32_diagnostic_state *s=diag_state(t->process);if(!s)return;
     const char *p=(const char *)a->payload;
     if(a->kind==3){
@@ -283,6 +290,7 @@ uint32_t w32_compat_call(struct proc_thread *t,struct ciuki_w32_compat_args *a){
         if(n<0||(unsigned)n>=sizeof(list)-at)return W32_STATUS_INVALID_PARAMETER;at+=(unsigned)n;
     }
     s->mask=c.mask;s->cw=c.fpu_cw;s->configured=true;
+    if(play_runtime_shims)play_runtime_shims(p,c.mask);
     uint32_t stamp=s->timestamp,image=s->image_size;
     char exe[260];diag_path(exe,p->w32_source_name[0]?p->w32_source_name:p->name);
     w32_log("[win32] start pid=%u exe=%s pe=%08x:%08x shims=%s",p->pid,exe,stamp,image,list);
@@ -311,6 +319,7 @@ bool w32_io_emulate(struct proc_thread *t,struct trap_frame *tf,const uint8_t *c
     tf->eip+=imm?2:1;return true;
 }
 void w32_diagnostic_exit(struct process *p){
+    if(play_runtime_exit)play_runtime_exit(p);
     struct w32_diagnostic_state *s=p->w32->diagnostics;
     if(p->personality!=PROC_WIN32||!p->published||!s||s->exited)return;s->exited=true;
     if(s->suppressed)klog("[win32] warning pid=%u suppressed=%u",p->pid,s->suppressed);

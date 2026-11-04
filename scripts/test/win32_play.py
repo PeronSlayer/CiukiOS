@@ -49,7 +49,7 @@ def validate(data):
     require(isinstance(rows, list) and 1 <= len(rows) <= 64, '1..64 private records required')
     seen, paths = set(), set()
     for r in rows:
-        require(isinstance(r, dict) and set(r) == {'id', 'probe', 'scene', 'paths', 'binaries',
+        require(isinstance(r, dict) and set(r) - {'observer'} == {'id', 'probe', 'scene', 'paths', 'binaries',
                 'requirements', 'exit_codes', 'providers', 'coverage', 'hardware_policy', 'payload_sha256'}, 'play record fields')
         require(isinstance(r['id'], str) and re.fullmatch(r'play-[0-9]{2}', r['id']) and
                 r['id'] not in seen, 'unique generic play-NN id required')
@@ -62,6 +62,8 @@ def validate(data):
                 set(r['paths']) <= PATHS and {'audio', 'input', 'intro', 'exit'} <= set(r['paths']) and
                 bool({'2d', '3d'} & set(r['paths'])), 'play path categories')
         paths.update(r['paths'])
+        if 'observer' in r:
+            validate_observer(r['observer'])
         require(isinstance(r['exit_codes'], list) and r['exit_codes'] and
                 all(type(c) is int for c in r['exit_codes']), 'documented natural exit codes')
         require(isinstance(r['binaries'], list) and r['binaries'], 'hash-pinned PE inputs required')
@@ -93,6 +95,48 @@ def validate(data):
                     'lead hardware policy')
     require(paths == PATHS, 'plan must cover 2D/3D/network/audio/input/intro/natural exit')
     return data
+
+
+
+# Private run-disk parameters for the guest observer. No title/media knowledge.
+PATH_ORDER = ('2d', '3d', 'audio', 'input', 'intro', 'network', 'exit')
+
+
+def validate_observer(value):
+    require(isinstance(value, dict) and set(value) == {'exe', 'renderer', 'play_ms',
+        'progress_address', 'progress_start', 'checkpoint', 'inputs'}, 'observer fields')
+    require(isinstance(value['exe'], str) and re.fullmatch(r'[A-Za-z]:\\[A-Za-z0-9_. \\-]{1,255}', value['exe']), 'observer DOS image path')
+    require(value['renderer'] in ('ddraw', 'gdi', 'gl'), 'observer presentation source')
+    require(type(value['play_ms']) is int and 180000 <= value['play_ms'] <= 480000, 'observer play interval')
+    require(type(value['progress_address']) is int and 0 < value['progress_address'] <= 0x7ffffffb and
+            value['progress_address'] % 4 == 0, 'observer aligned workload counter')
+    require(type(value['progress_start']) is int and 0 <= value['progress_start'] <= 0xffffffff, 'observer start counter')
+    require(isinstance(value['checkpoint'], str) and re.fullmatch('[a-z0-9-]{1,31}', value['checkpoint']), 'observer checkpoint token')
+    require(isinstance(value['inputs'], list) and 1 <= len(value['inputs']) <= 32, 'observer input budget')
+    ids = set()
+    for item in value['inputs']:
+        require(isinstance(item, dict) and set(item) == {'id', 'message', 'key'} and
+                all(type(v) is int and 0 <= v <= 0xffffffff for v in item.values()) and
+                item['id'] > 0 and item['id'] not in ids and
+                (0x100 <= item['message'] <= 0x109 or 0x200 <= item['message'] <= 0x20e or 0x10000 <= item['message'] <= 0x10005), 'observer input receipt')
+        ids.add(item['id'])
+    return value
+
+
+def observer_parameters(record):
+    value = validate_observer(record.get('observer'))
+    require(len(record['exit_codes']) == 1 and -0x80000000 <= record['exit_codes'][0] <= 0xffffffff,
+            'observer needs one documented exit code')
+    rows = {'observe_exe': value['exe'], 'renderer': ('ddraw', 'gdi', 'gl').index(value['renderer']),
+            'play_ms': value['play_ms'], 'progress_address': value['progress_address'],
+            'progress_start': value['progress_start'], 'checkpoint': value['checkpoint'],
+            'paths': sum(1 << i for i, path in enumerate(PATH_ORDER) if path in record['paths']),
+            'exit_code': record['exit_codes'][0] & 0xffffffff, 'exit_signed': int(record['exit_codes'][0] < 0), 'input_count': len(value['inputs'])}
+    for i, item in enumerate(value['inputs']):
+        rows.update({f'input{i}_{key}': val for key, val in item.items()})
+    text = ''.join(f'{key}={val}\r\n' for key, val in rows.items())
+    require(len(text) <= 3000, 'observer parameter budget')
+    return text
 
 
 def load(spec, root=ROOT):

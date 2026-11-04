@@ -2,6 +2,8 @@
  * task has switched away. Only the small process record survives as zombie.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include "../probes/play_observer.h"
+#pragma weak play_runtime_stopping
 #include <ciuki/cpu.h>
 #include <ciuki/process.h>
 #include <ciuki/security.h>
@@ -277,6 +279,7 @@ void proc_stop(struct process *p, int raw_code, uint32_t signal)
     if (net_fd_changed) net_fd_changed(0, 0);
     p->raw_exit = raw_code;
     p->status = signal ? (int32_t)(signal & 0x7f) : (raw_code & 0xff) << 8;
+    if (play_runtime_stopping) play_runtime_stopping(p);
     for (unsigned i = 0; i < CIUKI_THREAD_MAX; i++) {
         struct proc_thread *t = proc_thread_slot(i);
         if (t && t->process == p && t->task && t->task != g_current) {

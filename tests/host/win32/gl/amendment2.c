@@ -77,6 +77,7 @@ static void device_gamma(HDC dc, HGLRC rc) {
   extern unsigned gl_test_width, gl_test_height, gl_test_popup;
   extern unsigned gl_test_gamma_presenters, gl_test_gamma_updates, gl_test_gamma_serial;
   extern unsigned gl_test_gamma_failure, gl_test_frames, gl_test_generation, gl_test_token;
+  extern unsigned gl_test_observed_frames;
   extern unsigned gl_test_lease;
   extern unsigned gl_test_damage, gl_test_releases;
   extern uint16_t gl_test_gamma_ramp[768];
@@ -91,7 +92,9 @@ static void device_gamma(HDC dc, HGLRC rc) {
   assert(gl_test_gamma_presenters==1); /* before first SwapBuffers */
   assert(wglMakeCurrent(dc,rc) && gl_test_gamma_presenters==1);
   unsigned updates=gl_test_gamma_updates;
+  unsigned observed=gl_test_observed_frames;
   assert(SwapBuffers(dc) && gl_test_gamma_updates==++updates);
+  assert(gl_test_observed_frames==++observed);
   assert(SwapBuffers(dc) && gl_test_gamma_updates==updates);
   for(unsigned c=0;c<3;c++) for(unsigned i=0;i<256;i++)
     gl_test_gamma_ramp[c*256+i]=(uint16_t)((i*(511-c*73))&65535);
@@ -104,12 +107,17 @@ static void device_gamma(HDC dc, HGLRC rc) {
   for(unsigned failure=1;failure<=3;failure++) {
     gl_test_gamma_serial++; gl_test_gamma_failure=failure;
     unsigned frames=gl_test_frames;
+    observed=gl_test_observed_frames;
     assert(!SwapBuffers(dc) && gl_test_frames==frames && gl_test_gamma_updates==++updates);
+    assert(gl_test_observed_frames==observed);
     gl_test_gamma_failure=0;
     assert(SwapBuffers(dc) && gl_test_gamma_updates==++updates);
+    assert(gl_test_observed_frames==observed+1);
   }
   gl_test_popup=0;
+  unsigned window_observed=gl_test_observed_frames,window_damage=gl_test_damage;
   assert(SwapBuffers(dc) && !gl_test_gamma_presenters && !gl_test_lease);
+  assert(gl_test_damage==window_damage+1 && gl_test_observed_frames==window_observed);
   gl_test_popup=1;
   assert(SwapBuffers(dc) && gl_test_gamma_presenters==1 && gl_test_gamma_updates==++updates);
 #endif

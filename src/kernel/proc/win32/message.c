@@ -4,6 +4,9 @@
 #include <ciuki/kernel.h>
 #include <ciuki/w32_objects.h>
 #include <ciuki/security.h>
+#include "../../probes/play_observer.h"
+#pragma weak play_runtime_input
+#pragma weak play_runtime_input_queued
 struct w32_send {
     struct w32_send *next;
     struct process *payer;
@@ -194,6 +197,8 @@ static uint32_t enqueue(
     if (!send)
         q->u.queue.count++;
     w32_accounts.messages++;
+    if (!send && bits!=W32_QS_POSTMESSAGE && play_runtime_input_queued)
+        play_runtime_input_queued(target->process,n->message.message,n->message.wparam,n->message.time);
     w32_changed_wake();
     return 0;
 }
@@ -376,6 +381,8 @@ uint32_t w32_message_call(struct proc_thread *t, struct ciuki_w32_message_args *
             q->u.queue.count--;
         }
         a->message = n->message;
+        if (!n->send && n->bits!=W32_QS_POSTMESSAGE && play_runtime_input)
+            play_runtime_input(t->process,n->message.message,n->message.wparam,n->message.time);
         if (n->send && n->send->bytes)
             a->message.lparam = a->buffer;
         a->result = 1;

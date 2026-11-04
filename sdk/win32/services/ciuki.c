@@ -5,6 +5,7 @@
 #include <w32/shims.h>
 #include <w32/server.h>
 #include <ciuki/w32_transport.h>
+#include "../../../src/probes/win32_play/protocol.h"
 static struct ciuki_w32_header header(uint32_t op, uint32_t size) {
     return (struct ciuki_w32_header){1, size, op, 0};
 }
@@ -129,6 +130,18 @@ static void wake_word(void *o, volatile uint32_t *p) {
 }
 static void diagnostic(void *o, const char *event, const char *module, const char *detail) {
     (void)o;
+    /* A single query per process; ordinary boots retain no observer state. */
+    static int play_enabled;
+    if (!w32_strcmp(event,"play")) {
+        int enabled=__atomic_load_n(&play_enabled,__ATOMIC_RELAXED);
+        if (!enabled) {
+            struct ciuki_w32_diagnostic query={.header=header(W32_DIAGNOSTIC,sizeof(query)),.kind=1};
+            w32_copy_string((char *)query.payload,sizeof(query.payload),"play-query check=v1 module=ntdll.dll");
+            enabled=!w32_ciuki_call(&query,sizeof(query)) && query.tid==PLAY_QUERY_REPLY ? 1 : -1;
+            __atomic_store_n(&play_enabled,enabled,__ATOMIC_RELAXED);
+        }
+        if (enabled<0) return;
+    }
     struct ciuki_w32_diagnostic a = {.header = header(W32_DIAGNOSTIC, sizeof(a)),
                                      .kind = !w32_strcmp(event, "stub")    ? 3
                                              : !w32_strcmp(event, "crash") ? 2
