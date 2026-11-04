@@ -156,3 +156,45 @@ assertion and fails with `-22` at LBA 524,287 on the old journal) and a
 256 MiB case in `tests/host/dosvm_desktop_c_test.inc` that opens the desktop
 C: through production `dosvm_create`, checks the journal space and quota,
 writes and reads LBA 262,144 and 524,287 and refuses 524,288.
+
+## Review follow-up: edition refs, CHS endpoints and large-disk replay
+
+[Git's `for-each-ref` matching rules](https://git-scm.com/docs/git-for-each-ref#Documentation/git-for-each-ref.txt-ltpatternsgt)
+match a literal ref completely or through a slash, not through an arbitrary
+suffix. Query the Base, Games and VM refs explicitly in the local collision
+check; the existing remote matching-ref query and exact collision comparison
+remain. A regression creates isolated local refs to an existing source object
+and invokes real Git discovery with each edition tag present alone. Nearby
+version/edition prefixes must not collide. No source-worktree refs change.
+
+[FreeDOS's partition scanner](https://github.com/FDOS/kernel/blob/master/kernel/initdisk.c),
+`ConvCHSToIntern`, `is_suspect` and `ScanForPrimaryPartitions`, decodes the
+partition CHS endpoints and compares them with the translated starting LBA
+and inclusive ending LBA. The pinned K2043 `kernel/initdisk.c` inside
+`third_party/freedos/unified/kernel-2043-sources.zip` has the same checks.
+Keeping Base's end CHS after growing the LBA count
+produces a suspect partition. Recompute both endpoints with the existing
+16-head/63-sector translation when rebuilding a partitioned private copy.
+No saturation is needed within the existing 504 MiB limit. At 128, 256 and
+504 MiB the last-sector CHS triples (cylinder, head, sector) are respectively
+(260, 1, 1), (520, 2, 2) and (1023, 15, 63). Tests decode the packed cylinder
+bits, compare CHS with LBA, preserve bootstrap/type/unused entries and verify
+file readback; unchanged capacity preserves the entire fixture MBR.
+
+The production-provider regression now seals and reopens the last-sector
+write on both 128 and 256 MiB partitioned volumes. An additional 256 MiB
+fixture stores the full base file and places title directories, a program
+and a save above LBA 262144. It commits and reopens upper-half file data and
+the last sector in both a title journal and the desktop journal, discarding
+the outer VFS and cache before reopening, then calls
+the production `dosvm_game_data(SAVE_EXPORT)`, `dosvm_titles_list` and
+`dosvm_titles_remove` paths. Reopening after removal checks the freed high
+clusters and filesystem view, unrelated content and the unchanged base.
+This covers both the former file-size guard and the former journal/view
+sector bound. These are host fixtures, not boot or hardware evidence.
+
+The capacity decisions above remain consistent with Microsoft FAT sections
+3.1/3.5, the FreeDOS FAT16/FAT32 build distinction and Windows 98 Resource Kit
+chapter 10 (`wrkc10_2.htm`, FAT32 capabilities; `wrkc10_5.htm`, Fdisk's FAT16
+2 GB limit), rechecked for this follow-up. Exact commands and sanitizer
+outcomes are recorded in `build/codex/fx-relbeta3-report.md`.

@@ -514,7 +514,9 @@ def audit_games(info: dict, scratch: Path, free: set[str], base_notices: set[str
 
 def release_tags(root: Path, version: str, remote: bool) -> list[str]:
     tag = "v" + version
-    tags = command("git", "for-each-ref", "--format=%(refname:strip=2)", "refs/tags/" + tag, root=root).splitlines()
+    identities = [tag, tag + "-games", tag + "-vm"]
+    tags = command("git", "for-each-ref", "--format=%(refname:strip=2)",
+                   *("refs/tags/" + name for name in identities), root=root).splitlines()
     if remote:
         refs = json.loads(command("gh", "api", f"repos/{REPO}/git/matching-refs/tags/{tag}", root=root))
         tags += [r["ref"].removeprefix("refs/tags/") for r in refs]

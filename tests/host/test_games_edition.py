@@ -158,6 +158,44 @@ class GamesEditionTests(unittest.TestCase):
             edition.build_dos_image.resize_fat16(image, edition.build_dos_image.MAX_SECTORS + 1)
         self.assertEqual(edition.digest(image), before)
 
+    def test_partition_chs_tracks_resized_lba_endpoints(self):
+        volume = self.root / "base.part"
+        with volume.open("wb") as stream:
+            stream.truncate((262144 - 63) * 512)
+        run("mkfs.fat", "--invariant", "-F", "16", "-s", "8", "-g", "16/63", "-h", "63", volume)
+        marker = self.root / "BASE.TXT"; marker.write_bytes(b"Partition contents preserved\n")
+        run("mcopy", "-i", volume, marker, "::/BASE.TXT")
+        original = bytearray(512)
+        original[:16] = b"MBR bootstrap!!!"
+        original[446:462] = bytes((0x80, 1, 1, 0, 0x0e, 1, 0x41, 4)) + struct.pack("<II", 63, 262144 - 63)
+        original[510:] = b"\x55\xaa"
+        for sectors, endpoint in ((262144, (260, 1, 1)), (524288, (520, 2, 2)),
+                                  (edition.build_dos_image.MAX_SECTORS, (1023, 15, 63))):
+            with self.subTest(sectors=sectors):
+                image = self.root / "partition.img"
+                with image.open("wb") as dest, volume.open("rb") as source:
+                    dest.write(original); dest.seek(63 * 512)
+                    shutil.copyfileobj(source, dest)
+                edition.build_dos_image.resize_fat16(image, sectors)
+                with image.open("rb") as stream:
+                    mbr = stream.read(512)
+                def decode(at):
+                    head, packed, cylinder = mbr[at:at + 3]
+                    return cylinder | ((packed & 0xc0) << 2), head, packed & 0x3f
+                self.assertEqual(decode(447), (0, 1, 1))
+                self.assertEqual(decode(451), endpoint)
+                cylinder, head, sector = decode(451)
+                self.assertEqual((cylinder * 16 + head) * 63 + sector - 1, sectors - 1)
+                self.assertEqual(struct.unpack_from("<II", mbr, 454), (63, sectors - 63))
+                self.assertEqual(mbr[:447], original[:447])
+                self.assertEqual(mbr[450], original[450])
+                self.assertEqual(mbr[462:], original[462:])
+                self.assertEqual(run("mcopy", "-i", str(image) + "@@32256", "::/BASE.TXT", "-").stdout,
+                                 marker.read_bytes())
+                if sectors == 262144:
+                    self.assertEqual(mbr, original)
+                image.unlink()
+
     def test_variant_fixture_preserves_canonical_bytes_and_manifest(self):
         # The real builder, with only the clean-Git oracle and expected title count replaced.
         nested = self.root / "dos.img"

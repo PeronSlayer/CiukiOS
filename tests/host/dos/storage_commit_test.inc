@@ -6,6 +6,7 @@
 struct blkdev *durability_provider_open(struct vfs *,const struct dos_save_identity *);
 struct dos_save *durability_provider_save(void);
 void durability_provider_close(void);
+int durability_provider_orderly_close(void);
 void durability_provider_bind(struct dos_file_volume *);
 void durability_provider_buffer(void);
 void durability_provider_due(void);
@@ -432,7 +433,12 @@ static void partitioned_provider_test(void) {
         memset(sector,0x5c,sizeof(sector)); OK(p->write(p,p->capacity-1,1,sector));
         OK(p->read(p,p->capacity-1,1,got)); assert(!memcmp(got,sector,512));
         assert(p->read(p,p->capacity,1,got) && p->write(p,p->capacity,1,sector));
+        OK(durability_provider_orderly_close());
+        durability_provider_close();
+        p=durability_provider_open(&space,&id);
+        assert(p->capacity==63u+total && durability_provider_save()->sealed);
+        OK(p->read(p,p->capacity-1,1,got)); assert(!memcmp(got,sector,512));
         durability_provider_close(); vfs_table_destroy(&table); vfs_destroy(&space); cache_destroy(&cache);
     }
-    puts("fx-relbeta2 provider: PASS partitioned 128/256 MiB bases, capacity from the partition, last-sector IO");
+    puts("fx-relbeta2 provider: PASS partitioned 128/256 MiB bases, capacity from the partition, last-sector IO and commit/reopen");
 }
