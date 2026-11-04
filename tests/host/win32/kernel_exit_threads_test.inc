@@ -108,3 +108,127 @@ static void test_exit_threads(void)
     puts("w32 exit-threads: peers terminated without thread detach and signalled before process detach, "
          "device request bounded, doomed creator refused PASS");
 }
+
+/* fx-exitq3c: the review's maximum-object / many-draining-peer case.
+ * Populate scheduler slots directly to stress even beyond the public
+ * per-process thread cap (16), without changing that cap. */
+static struct w32_object *exit_population[W32_OBJECT_MAX];
+static unsigned exit_population_count, exit_progress, exit_safe_points, exit_max_progress;
+static void exit_work_safe_point(void)
+{
+    CHECK((host_flags & 0x200) && g_current->state == T_RUNNING);
+    unsigned progress = 0;
+    while (exit_progress && !exit_population[exit_progress-1]->u.timer.routine) {
+        exit_progress--;
+        progress++;
+    }
+    if (progress > exit_max_progress) exit_max_progress = progress;
+    CHECK(progress <= 32);
+    /* 64 cold lines at 150 ns plus 2048 cycles at 233 MHz, rounded up
+     * to 20 us/node; includes name scanning and constant-time retirement. */
+    CHECK((uint64_t)progress * 20000 <= 1000000);
+    exit_safe_points++;
+}
+static void test_exit_threads_population(void)
+{
+    struct process *p;
+    struct proc_thread *t = object_process(proc_supervisor(), &p);
+    g_current = t->task; t->task->state = T_RUNNING;
+    struct proc_thread peers[CIUKI_THREAD_MAX] = {0};
+    unsigned count = 0;
+    for (unsigned i = 0; i < CIUKI_THREAD_MAX; i++) {
+        if (proc_thread_slot(i)) continue;
+        struct proc_thread *v = &peers[count++];
+        v->process = p; v->tid = next_tid++; v->slot = i;
+        v->in_syscall = true;
+        CHECK(!w32_thread_objects_init(v));
+        threads[i] = v;
+    }
+    CHECK(count >= 128); /* includes the population named by the review */
+    exit_population_count = 0;
+    while (w32_accounts.objects < W32_OBJECT_MAX) {
+        struct w32_object *o = w32_object_new(W32_OBJ_TIMER);
+        CHECK(o);
+        o->u.timer.tid = peers[0].tid; o->u.timer.routine = 0x401000;
+        exit_population[exit_population_count++] = o;
+    }
+    exit_progress = exit_population_count; exit_safe_points = exit_max_progress = 0;
+    unsigned points = preempt_points;
+    struct ciuki_w32_system_args a = { .action = W32_S_EXIT_THREADS, .value = 0x2a };
+    on_preempt_point = exit_work_safe_point;
+    CHECK(!w32_system_call(t, &a) && !a.error && a.result == count && a.extra == count);
+    on_preempt_point = 0;
+    CHECK(!exit_progress && exit_max_progress == 32);
+    /* Every peer's full scan must dispatch, including scans that mutate no
+     * node. The old code has zero such safe points and fails this assertion. */
+    unsigned per_peer = 1 + (exit_population_count + 31) / 32;
+    CHECK(exit_safe_points == count * per_peer && preempt_points - points == exit_safe_points);
+    for (unsigned i = 0; i < count; i++) {
+        CHECK(peers[i].w32->identity->signalled && peers[i].w32->identity->exit_code == 0x2a);
+        threads[peers[i].slot] = 0;
+        w32_thread_objects_cleanup(&peers[i]);
+    }
+    for (unsigned i = 0; i < exit_population_count; i++) {
+        CHECK(!exit_population[i]->u.timer.routine);
+        w32_release(exit_population[i]); exit_population[i] = 0;
+    }
+    stop_collect(p);
+    printf("w32 exit population: peers=%u objects=%u safe_points=%u max_slice_nodes=%u modeled_slice_us=640 PASS\n",
+           count, W32_OBJECT_MAX, exit_safe_points, exit_max_progress);
+}
+
+/* Dispatch is real: it can retire the peer and close the very object used
+ * as the traversal cursor. Also exercise mutexes whose ownership is their
+ * final reference, so the constant-time unlink path actually frees them. */
+static struct proc_thread *exit_reaped;
+static struct w32_object *exit_cursor, *exit_successor, *exit_file;
+static unsigned exit_dispatch;
+static void exit_reap_and_close(void)
+{
+    CHECK(host_flags & 0x200);
+    if (++exit_dispatch != 2) return; /* after the first 32 object visits */
+    CHECK(exit_cursor->refs == 3 && exit_successor->refs == 2);
+    CHECK(exit_file->refs == 1 && model_file_refs == 1);
+    w32_release(exit_file); exit_file = 0;
+    CHECK(!model_file_refs); /* file retirement was not deferred by a cursor */
+    w32_release(exit_cursor); /* the iterator's retained cursor stays alive */
+    w32_release(exit_successor); /* real death below unlinks the successor */
+    threads[exit_reaped->slot] = 0;
+    w32_thread_objects_cleanup(exit_reaped);
+    kfree(exit_reaped); exit_reaped = 0;
+}
+static void test_exit_threads_dispatch(void)
+{
+    struct process *p;
+    struct proc_thread *t = object_process(proc_supervisor(), &p);
+    g_current = t->task; t->task->state = T_RUNNING;
+    unsigned slot = 0;
+    while (proc_thread_slot(slot)) slot++;
+    CHECK(slot < CIUKI_THREAD_MAX);
+    exit_reaped = kzalloc(sizeof(*exit_reaped)); CHECK(exit_reaped);
+    exit_reaped->process = p; exit_reaped->tid = next_tid++; exit_reaped->slot = slot;
+    CHECK(!w32_thread_objects_init(exit_reaped)); threads[slot] = exit_reaped;
+    uint32_t tid = exit_reaped->tid;
+    for (unsigned i = 0; i < 130; i++) {
+        struct w32_object *o = w32_object_new(W32_OBJ_MUTEX); CHECK(o);
+        o->u.mutex.owner = tid; o->u.mutex.recursion = 1;
+        /* At the first slice boundary: 129..98 retired, cursor 97,
+         * successor 96. These two have an extra external reference. */
+        if (i == 97) { exit_cursor = o; w32_retain(o); }
+        if (i == 96) { exit_successor = o; w32_retain(o); }
+        o->name = w32_alloc(261 * 2); CHECK(o->name);
+        for (unsigned j = 0; j < 260; j++) o->name[j] = 'x';
+    }
+    exit_file = w32_object_new(W32_OBJ_FILE); CHECK(exit_file);
+    exit_file->u.file.description = &model_file; model_file_refs++;
+    exit_dispatch = 0;
+    on_preempt_point = exit_reap_and_close;
+    struct ciuki_w32_system_args a = { .action = W32_S_EXIT_THREADS, .value = 0x2a };
+    CHECK(!w32_system_call(t, &a) && !a.error && a.result == 1 && !a.extra);
+    on_preempt_point = 0;
+    CHECK(!exit_reaped && exit_dispatch >= 3);
+    for (struct w32_object *o = w32_objects; o; o = o->next)
+        CHECK(o->type != W32_OBJ_MUTEX || o->u.mutex.owner != tid);
+    stop_collect(p);
+    puts("w32 exit dispatch: peer reaped, retained cursor closed, successor removed, named owner-only mutexes retired, file close not deferred PASS");
+}

@@ -63,6 +63,8 @@ struct w32_thread {
 };
 struct w32_object {
     struct w32_object *next;
+    struct w32_object *prev; /* O(1) unlink during bounded exit sweeps */
+    struct w32_object *thread_next, *thread_prev; /* mutex/timer lifecycle list */
     uint32_t refs, type, id, exit_code;
     uint32_t section_limit, section_protect;
     uint32_t security_uid, security_session;

@@ -4,6 +4,8 @@
 #include <stdint.h>
 #include <w32/gdi32.h>
 extern long test_allocations, test_bytes, test_fail_after;
+struct w32_services;
+extern const struct w32_services *test_services_override;
 void test_reset(void);
 struct w32_dib test_dib(void *, unsigned, unsigned, unsigned, unsigned, int);
 void test_save(const char *, const char *, const struct w32_dib *);

@@ -12,6 +12,10 @@ extern void w32_file_handle_close(struct process *,struct w32_object *) __attrib
 void w32_apc_contexts_cleanup(struct proc_thread *t);
 struct w32_account w32_accounts;
 struct w32_object *w32_objects;
+/* Only these types carry thread-owned state. A sliced walker must never
+ * retain a file cursor: doing so could defer CloseHandle's final publication
+ * and lose its filesystem error, or run an unrelated destructor in a slice. */
+static struct w32_object *thread_objects;
 struct kwait w32_changed;
 static struct w32_process *w32_processes;
 struct process *w32_process_for_memory(struct uaddr *u)
@@ -79,7 +83,15 @@ struct w32_object *w32_object_new(uint32_t type)
     o->refs = 1;
     o->exit_code = 259;
     o->next = w32_objects;
+    if (o->next)
+        o->next->prev = o;
     w32_objects = o;
+    if (type == W32_OBJ_MUTEX || type == W32_OBJ_TIMER) {
+        o->thread_next = thread_objects;
+        if (thread_objects)
+            thread_objects->thread_prev = o;
+        thread_objects = o;
+    }
     w32_accounts.objects++;
     return o;
 }
@@ -93,11 +105,20 @@ static int w32_retire(struct w32_object *o)
     if (!o || --o->refs)
         return 0;
     int error = 0;
-    struct w32_object **at = &w32_objects;
-    while (*at && *at != o)
-        at = &(*at)->next;
-    if (*at)
-        *at = o->next;
+    if (o->prev)
+        o->prev->next = o->next;
+    else
+        w32_objects = o->next;
+    if (o->next)
+        o->next->prev = o->prev;
+    if (o->type == W32_OBJ_MUTEX || o->type == W32_OBJ_TIMER) {
+        if (o->thread_prev)
+            o->thread_prev->thread_next = o->thread_next;
+        else
+            thread_objects = o->thread_next;
+        if (o->thread_next)
+            o->thread_next->thread_prev = o->thread_prev;
+    }
     if (o->type == W32_OBJ_SNAPSHOT) w32_snapshot_destroy(o);
     if (o->type == W32_OBJ_FIND && w32_find_destroy) w32_find_destroy(o);
     if (o->type == W32_OBJ_SECTION)
@@ -685,23 +706,44 @@ done:
  * exit code, the mutexes it owns are abandoned and its timer APCs dropped.
  * The signal is published once; the mutex pass is repeated by
  * w32_thread_died, so a mutex acquired after w32_thread_terminated is still
- * abandoned at the real death. */
-static void thread_identity_end(struct proc_thread *t, uint32_t code)
+ * abandoned at the real death.
+ * R1: 32 visits at a conservative 20 us/visit (including a final named
+ * mutex retirement) is 640 us. See docs/validation/fx-exitq3c.md. */
+enum { THREAD_EXIT_OBJECT_SLICE = 32 };
+static void thread_identity_end(struct proc_thread *t, uint32_t code, bool sliced)
 {
     if (!t->w32->identity->signalled) {
         t->w32->identity->signalled = true;
         t->w32->identity->exit_code = code;
     }
-    for (struct w32_object *o = w32_objects, *next; o; o = next) {
-        next = o->next;
-        if (o->type == W32_OBJ_MUTEX && o->u.mutex.owner == t->tid) {
+    /* A draining peer may finish and be reaped at a safe point. Keep only
+     * its value identity, and retain the list cursor while other tasks run.
+     * Those tasks may close handles and unlink any unretained list node. */
+    uint32_t tid = t->tid;
+    unsigned work = 0;
+    if (sliced)
+        kpreempt_point();
+    struct w32_object *o = thread_objects;
+    w32_retain(o);
+    while (o) {
+        if (o->type == W32_OBJ_MUTEX && o->u.mutex.owner == tid) {
             o->u.mutex.owner = 0;
             o->u.mutex.recursion = 0;
             o->abandoned = true;
             w32_release(o);
-        } else if (o->type == W32_OBJ_TIMER && o->u.timer.tid == t->tid)
+        } else if (o->type == W32_OBJ_TIMER && o->u.timer.tid == tid)
             o->u.timer.routine = 0;
+        struct w32_object *next = o->thread_next;
+        w32_retain(next);
+        w32_release(o);
+        o = next;
+        if (sliced && ++work == THREAD_EXIT_OBJECT_SLICE) {
+            work = 0;
+            kpreempt_point();
+        }
     }
+    if (sliced && work)
+        kpreempt_point();
     w32_changed_wake();
 }
 /* fx-exitq3b: logical termination of a thread ExitProcess admitted that is
@@ -717,7 +759,7 @@ void w32_thread_terminated(struct proc_thread *t, uint32_t code)
 {
     if (!t->w32 || t->w32->ending || t->w32->identity->signalled)
         return;
-    thread_identity_end(t, code);
+    thread_identity_end(t, code, true);
 }
 bool w32_thread_signalled(const struct proc_thread *t)
 {
@@ -729,7 +771,7 @@ void w32_thread_died(struct proc_thread *t)
         return;
     w32_messages_thread_died(t);
     t->w32->ending = true;
-    thread_identity_end(t, t->value);
+    thread_identity_end(t, t->value, false);
 }
 void w32_process_died(struct process *p)
 {

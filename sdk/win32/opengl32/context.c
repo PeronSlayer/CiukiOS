@@ -5,6 +5,9 @@
 static struct gl_context *contexts[16];
 static unsigned serial, owner, depth;
 static volatile uint32_t mutex;
+/* A successful takeover never repairs the dead owner's partial update.
+ * Keep this generation even after the exit thread releases the lock. */
+static uint32_t abandonment_generation;
 static unsigned tid(void) {
   const struct w32_services *s = w32_get_services();
   return s->thread_id(s->opaque);
@@ -16,11 +19,14 @@ void gl_lock(void) {
     return;
   }
   while (__atomic_exchange_n(&mutex, 1, __ATOMIC_ACQUIRE)) {
-    /* fx-exitproc: the holder is a thread ExitProcess terminated (a game's
-     * render thread inside a GL call); GlDllMain's process detach takes
-     * the lock over instead of waiting for it forever. */
-    if (w32_exit_takeover())
+    /* An application's DLL detach may call GL after ExitProcess terminated
+     * the holder. Admit the exit thread and remember the abandoned update
+     * even after that call releases the orphaned lock. */
+    if (w32_exit_takeover()) {
+      if (!++abandonment_generation)
+        abandonment_generation = 1;
       break;
+    }
     const struct w32_services *s = w32_get_services();
     s->wait_word(s->opaque, &mutex, 1);
   }
@@ -379,14 +385,16 @@ void W32API CiukiGlThreadExit(void) {
  * the dead process's contexts (render3d_process_exit) and the desktop drops
  * its windows. The one record that leaves the process, the GL census of a
  * context the program never deleted, is still written, and only when no
- * terminated thread held the GL lock. FreeLibrary (lpReserved NULL) still
- * deletes every context. */
+ * terminated thread held or abandoned the GL lock. FreeLibrary (lpReserved
+ * NULL) still deletes every context. */
 BOOL W32API GlDllMain(void *m, DWORD why, void *reserved) {
   (void)m;
   if (why == 0 && reserved) {
-    if (__atomic_load_n(&mutex, __ATOMIC_ACQUIRE))
+    if (__atomic_load_n(&mutex, __ATOMIC_ACQUIRE) || abandonment_generation)
       return 1;
     GL_GUARD;
+    if (abandonment_generation)
+      return 1;
     for (unsigned i = 0; i < 16; i++)
       if (contexts[i])
         gl_census_exit(contexts[i]);
