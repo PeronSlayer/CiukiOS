@@ -167,7 +167,7 @@ void serial_event(struct du_ui *u, const struct du_event *e, void *user)
             du_invalidate(u, grid_box()); return;
         }
         if (!t->connected) return;
-        if (serial_key(t, e->key, e->ch, u->modifiers)) { serial_pump(t, 0); du_invalidate(u, grid_box()); status(a); }
+        if (serial_key(t, e->key, e->ch, u->modifiers)) { serial_tick(a, 0); du_invalidate(u, grid_box()); }
         return;
     case DU_EV_DIALOG:
         if (e->index != 0) { a->xm_kind = 0; return; }

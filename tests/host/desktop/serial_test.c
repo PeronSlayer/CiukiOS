@@ -3,11 +3,13 @@
 #include "serial.h"
 #include "acc_test.h"
 #include <errno.h>
+/* Avoid host headers redefining the freestanding ABI's fcntl constants. */
+int fcntl(int, int, ...);
 
 /* ---- a scripted UART: bytes pushed into rx are read by the program; tx collects its writes; peers cross-wire two ports ---- */
 struct fake {
     uint8_t rx[1 << 17], tx[1 << 17]; size_t rx_len, rx_at, tx_len;
-    int open_error, opened, opened_number, closes, configures, accept_limit, write_error, read_error;
+    int open_error, opened, opened_number, closes, configures, accept_limit, write_error, read_error, status_error;
     struct serial_line line; unsigned outputs, modem_inputs;
     struct fake *peer;
 };
@@ -29,7 +31,7 @@ static int f_write(void *c, const uint8_t *b, size_t n)
     return (int)k;
 }
 static int f_modem(void *c, unsigned o) { struct fake *f = c; f->outputs = o; return 0; }
-static int f_status(void *c, struct serial_status *s) { struct fake *f = c; *s = (struct serial_status){.modem = f->modem_inputs}; return 0; }
+static int f_status(void *c, struct serial_status *s) { struct fake *f = c; if (f->status_error) return f->status_error; *s = (struct serial_status){.modem = f->modem_inputs}; return 0; }
 static struct serial_ops ops_for(struct fake *f) { return (struct serial_ops){f_open, f_close, f_configure, f_read, f_write, f_modem, f_status, f}; }
 static void push(struct fake *f, const char *s) { size_t n = strlen(s); memcpy(f->rx + f->rx_len, s, n); f->rx_len += n; }
 static void write_file(const char *path, const void *data, size_t n) { FILE *f = fopen(path, "wb"); assert(f && fwrite(data, 1, n, f) == n && !fclose(f)); }
@@ -320,6 +322,54 @@ static void cable_tests(const char *scratch)
     remove(src); remove(dst);
 }
 
+/* A quarantined UART cannot prevent local cancellation or retain open files. */
+static void status_cancel_tests(const char *scratch)
+{
+    static struct fake f;
+    static struct serial_term t;
+    char path[512], staging[512]; uint8_t got[64];
+    snprintf(path, sizeof(path), "%s/status-cancel.bin", scratch);
+    for (int protocol = 0; protocol <= TRANSFER_KERMIT; protocol++) {
+        for (int sending = 0; sending <= 1; sending++) {
+            for (int full = 0; full <= 1; full++) {
+                memset(&f, 0, sizeof(f)); struct serial_ops o = ops_for(&f);
+                serial_init(&t, &o);
+                assert(!serial_set_modem(&t, SERIAL_DTR | SERIAL_RTS | SERIAL_RTS_CTS));
+                assert(!serial_connect(&t));
+                write_file(path, "keep destination", 16);
+                int r = protocol ? serial_transfer_start(&t, path, protocol, sending) :
+                    sending ? serial_xmodem_send(&t, path, 0) : serial_xmodem_receive(&t, path, 1);
+                assert(!r && t.xm_active && t.xm_file);
+                int fd = fileno(t.xm_file);
+                snprintf(staging, sizeof(staging), "%s", t.transfer_temp);
+                if (staging[0]) assert(read_file(staging, got, sizeof(got)) == 0);
+                serial_pump(&t, 20); /* CTS low: protocol output stays queued. */
+                f.status_error = -ENODEV;
+                serial_pump(&t, 20);
+                assert(t.xm_active && t.xm_file && !f.tx_len && strstr(t.message, "status"));
+                if (full) { memset(t.tx, 'x', sizeof(t.tx)); t.tx_count = SERIAL_TX; }
+                serial_xmodem_cancel(&t);
+                serial_pump(&t, 20);
+                assert(!t.xm_active && !t.xm_file && !t.transfer && !t.transfer_temp[0]);
+                errno = 0; assert(fcntl(fd, F_GETFD) == -1 && errno == EBADF);
+                if (staging[0]) { errno = 0; assert(!fopen(staging, "rb") && errno == ENOENT); }
+                if (!sending && !protocol) { errno = 0; assert(!fopen(path, "rb") && errno == ENOENT); }
+                else assert(read_file(path, got, sizeof(got)) == 16 && !memcmp(got, "keep destination", 16));
+                assert(!f.tx_len && t.tx_count); /* cancellation bytes await a usable port */
+                unsigned queued = t.tx_count;
+                f.status_error = 0; f.modem_inputs = 0x10;
+                serial_pump(&t, 20);
+                assert(!t.tx_count && f.tx_len == queued);
+                if (protocol != TRANSFER_KERMIT) {
+                    assert(queued == (protocol ? 8u : 2u));
+                    for (unsigned i = 0; i < queued; i++) assert(f.tx[i] == XMODEM_CAN);
+                } else assert(queued < 64 && f.tx[0] == 1); /* Kermit error packet */
+                serial_disconnect(&t); serial_close_files(&t); remove(path);
+            }
+        }
+    }
+}
+
 /* ---- reusable connections ---- */
 static void profile_tests(const char *scratch)
 {
@@ -501,10 +551,33 @@ static void window_tests(const char *scratch, const char *folder)
     serial_event(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=SV_SAVE},&app);
     serial_disconnect(t); serial_close_files(t); remove(connection);
 }
+static void keyboard_bell_tests(const char *scratch)
+{
+    static struct fake f; memset(&f, 0, sizeof(f));
+    du_init(&ui, pixels, SERIAL_W, SERIAL_H);
+    memset(&app, 0, sizeof(app)); struct serial_ops o = ops_for(&f);
+    serial_init(&app.term, &o); app.folder = scratch;
+    serial_attach(&app, &ui); assert(!serial_connect(&app.term));
+    sound_calls = 0; ui.sound = test_sound; ui.sound_ctx = &sound_calls;
+    unsigned before = app.term.screen.bells;
+    push(&f, "\a"); at_tap(&ui, 0x1e);
+    assert(app.term.screen.bells == before + 1 && f.rx_at == f.rx_len && f.tx_len == 1);
+    serial_tick(&app, 20);
+    assert(sound_calls == 1 && sound_event == du_message_sound(DU_DLG_ICON_INFO));
+    serial_tick(&app, 20); assert(sound_calls == 1);
+    /* Every typing pump uses the same coalescing and silent-policy behavior. */
+    push(&f, "\a\a"); at_tap(&ui, 0x1e); serial_tick(&app, 20);
+    assert(sound_calls == 2);
+    ui.sound = NULL; push(&f, "\a"); at_tap(&ui, 0x1e); serial_tick(&app, 20);
+    assert(sound_calls == 2);
+    ui.sound = test_sound; serial_tick(&app, 20); assert(sound_calls == 2);
+    serial_disconnect(&app.term); serial_close_files(&app.term);
+}
 int main(int argc, char **argv)
 {
     assert(argc >= 2);
-    screen_tests(); format_tests(); xmodem_tests(); model_tests(argv[1]); profile_tests(argv[1]); cable_tests(argv[1]); window_tests(argv[1], argc > 2 ? argv[2] : NULL);
+    screen_tests(); format_tests(); xmodem_tests(); model_tests(argv[1]); profile_tests(argv[1]); cable_tests(argv[1]); status_cancel_tests(argv[1]); window_tests(argv[1], argc > 2 ? argv[2] : NULL);
+    keyboard_bell_tests(argv[1]);
     puts("serial: PASS");
     return 0;
 }

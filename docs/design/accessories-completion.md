@@ -216,3 +216,12 @@ session and transfer/capture resources and restores COM1/9600/8N1 defaults.
 Protocol timers pause while CTS blocks output; cancellation still completes
 locally and queued cancellation bytes can leave when CTS rises. BEL notifications
 are coalesced per pump; bytes within a binary transfer do not notify the desktop.
+
+Review follow-up (fx-os-serial2): the same DCB contract suspends transmission
+while CTS is unavailable; it does not require retaining local transfer resources.
+An unavailable status query must still allow cancelled engines to finalize and
+remove incomplete receive files. Cancel discards unsent application payload to
+reserve queue space for the protocol cancellation, even with a full transmit
+queue. Driver-owned bytes remain subject to the existing UART flow policy.
+Keyboard-triggered reads must use the same view pump as timer-triggered reads so
+received BEL reaches the configured toolkit sound/visual policy exactly once.
