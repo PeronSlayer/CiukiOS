@@ -153,6 +153,46 @@ DOS/4GW/PMODE/W fixtures; they are not inferred from Quake gameplay.
 
 ## Audio evidence and bounds
 
+### Serial backpressure follow-up (2026-11-04)
+
+The review of fx-dosproof2 found that ordinary `klog` waits for protected
+UART capacity from a running task. Its timeout retries do not bound the total
+wait. That path cannot belong to `vm-clock`, which also advances PIT/DSP
+devices. TI's [TL16C550C register and interrupt descriptions](https://www.ti.com/lit/ds/symlink/tl16c550c.pdf)
+distinguish transmitter readiness from software admission; readiness has no
+maximum latency that could bound such a wait. The existing transmitter owns
+all normal UART I/O in its interrupt handler.
+
+Keep the clock's publication work to a due check and counter copy into one
+fixed mailbox per slot, then a bounded enqueue to the existing `device-work`
+worker. Never overwrite a queued mailbox. A full work ring leaves the sample
+due for retry and increments the existing `kwork_stats.lost` counter. The
+worker copies the mailbox before releasing it and emits through
+`klog_periodic`, yielding between the three paths. This path never reserves
+protected UART space or waits for readiness: whole rejected records increment
+`serial_stats.periodic_dropped` and `dropped`. Retain the existing disk ring
+and black-box capture even when UART admission fails. Reject queued snapshots
+after detach/revoke/reuse by the slot epoch. No task or public ABI is added.
+
+This is a scheduling/logging fix, not a change to Creative DSP acknowledgement,
+Yamaha output routing, Intel FIFO-error semantics or Cirrus analog mute. The
+primary references above were rechecked. Missing/stalled publication still
+fails acceptance; a dropped record cannot count as delivered-audio evidence.
+
+`nice -n 19 bash tests/host/dos/run_dosproof_serial.sh` exercises the real
+clock service, publisher, work ring, logger, wait queues and transmitter.
+Six 5,000-tick runs cover full/stalled, full/slow-draining and empty/stalled
+16450/16550 UARTs. Each slot completes 5,000 modeled device ticks and 240,000
+DSP frames, with no UART wait or producer port access. Each full run counts
+all 60 rejected records. A seventh scenario covers full work admission,
+retry, delayed consumption and epoch reuse. Device-turn boundaries and
+CPU/UART/scheduler transport are modeled; real PIT/SB/DMA/mixer behavior
+remains in the companion `run_dosproof_audio.sh` replay. Replacing the
+publisher with committed fx-dosproof2 code trips the UART-wait guard at its
+first due sample. All new assertions print PASS, then LeakSanitizer exits 1
+because this sandbox denies its thread inspection. This is not a green
+sanitized qualification; leak detection remains enabled.
+
 ### Image 17 follow-up (2026-11-04)
 
 Image `93a3ec4d` delivered audible-energy samples but emitted no `[dos-output]`

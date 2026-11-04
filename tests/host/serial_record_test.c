@@ -188,7 +188,11 @@ static void blackbox_publication(void)
     irq_restore(f);verify_blackbox=false;g_boot.flags=0;
     puts("output blackbox: page/periodic/evidence/diagnostic/disk-only/IRQ/panic records captured; task capture after IF restore, whole UART drop independent PASS");
 }
+#ifdef SERIAL_RECORD_LIBRARY
+int serial_record_fixture_main(void)
+#else
 int main(void)
+#endif
 {
     setvbuf(stdout,NULL,_IONBF,0);
     blackbox_publication();

@@ -27,6 +27,7 @@
 #include <ciuki/task.h>
 #include <ciuki/input.h>
 #include <ciuki/dosvm.h>
+#include <ciuki/work.h>
 static void host_clock_tick(void);
 
 #define CHECK(c) do { checks++; if (!(c)) { fprintf(stderr,"FAIL %d: %s\n",__LINE__,#c); exit(1); } } while (0)
@@ -193,6 +194,21 @@ static char dpmi_end_log[256]; static unsigned dpmi_end_logs;  /* fx-jazznp: "[d
 static char dpmi_refused_log[256]; static unsigned dpmi_refused_logs; /* fx-dpmi21 */
 void klog_periodic(const char *fmt, ...)
 {
+    if (!strncmp(fmt, "[dos-output]", 12)) {
+        CHECK(cpu_flags & V86_IF);
+        CHECK(kwork_current());
+        char line[256], path[8]; unsigned id, generation;
+        va_list ap; va_start(ap, fmt);
+        int n = vsnprintf(line, sizeof(line), fmt, ap); va_end(ap);
+        CHECK(n > 0 && n < (int)sizeof(line));
+        CHECK(sscanf(line, "[dos-output] vm=%u gen=%u path=%7s", &id, &generation, path) == 3);
+        CHECK(id && id <= DOSVM_LIMIT && generation);
+        unsigned p = !strcmp(path, "pcm") ? 0 : !strcmp(path, "opl") ? 1 : 2;
+        CHECK(p < 2 || !strcmp(path, "sink"));
+        output_logs[id-1][p]++; output_at[id-1] = g_ticks;
+        strcpy(output_record[id-1][p], line);
+        return;
+    }
     char *line = 0;
     if (strstr(fmt, "[dosvm] irq_wait ")) { line = rottirq_wait_record; rottirq_wait_records++; }
     else if (strstr(fmt, "[dosvm] perf_cost ") && strstr(fmt, " irq0=")) { line = perf_hot_record; perf_hot_records++; }
@@ -209,20 +225,7 @@ void klog_periodic(const char *fmt, ...)
 void klog(const char *fmt, ...)
 {
     log_sequence++;
-    if (!strncmp(fmt, "[dos-output]", 12)) {
-        CHECK(cpu_flags & V86_IF);
-        char line[256], path[8]; unsigned id, generation;
-        va_list ap; va_start(ap, fmt);
-        int n = vsnprintf(line, sizeof(line), fmt, ap); va_end(ap);
-        CHECK(n > 0 && n < (int)sizeof(line));
-        CHECK(sscanf(line, "[dos-output] vm=%u gen=%u path=%7s", &id, &generation, path) == 3);
-        CHECK(id && id <= DOSVM_LIMIT && generation);
-        unsigned p = !strcmp(path, "pcm") ? 0 : !strcmp(path, "opl") ? 1 : 2;
-        CHECK(p < 2 || !strcmp(path, "sink"));
-        output_logs[id-1][p]++; output_at[id-1] = g_ticks;
-        strcpy(output_record[id-1][p], line);
-        return;
-    }
+    CHECK(strncmp(fmt, "[dos-output]", 12)); /* never protected UART admission */
     if (strstr(fmt, "[dosvm] compat rte200 ")) {
         va_list ap; va_start(ap, fmt);
         int n = vsnprintf(rte200_log, sizeof(rte200_log), fmt, ap); va_end(ap);

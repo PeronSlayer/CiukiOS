@@ -18,6 +18,7 @@ struct dosproof_output {
 void audio_vm_delivered(const struct audio_frame *frames, unsigned count);
 bool audio_vm_output(struct dosvm_key key, struct dosproof_output *out);
 /* Existing vm-clock task, after device turns, physical IF enabled. Bounded
- * coherent snapshots for all attached slots, including idle/OPL-only VMs. */
+ * coherent snapshots for all attached slots, including idle/OPL-only VMs.
+ * Only copies/enqueues; device-work emits through bounded periodic logging. */
 void audio_vm_output_poll(void);
 #endif

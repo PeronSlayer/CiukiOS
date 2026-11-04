@@ -173,8 +173,10 @@ void schedule(void)
 static kwork_fn serial_deferred;
 static void *serial_deferred_arg;
 static bool device_work_context;
+#ifndef SERIAL_REAL_WORK
 bool kwork_current(void) { return device_work_context; }
 bool kwork_queue(kwork_fn fn,void *arg) { serial_deferred=fn;serial_deferred_arg=arg;return true; }
+#endif
 #include "scheduler_stubs.h"
 #include "../../src/kernel/core/sync.c"
 #include "../../src/kernel/core/serial.c"

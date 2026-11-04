@@ -1030,6 +1030,7 @@ bash "$root/tests/host/dos/run_dos_memory.sh"
 # without the EMMXXXX0 device (needs Open Watcom; uses the H57 qualification).
 bash "$root/tests/host/dos/run_dos_extenders.sh"
 # fx-beta-dosproof: exact supplemental clients; no QEMU or canonical build.
+bash "$root/tests/host/dos/run_dosproof_serial.sh"
 python3 -B "$root/tests/host/dos/dosproof.py"
 python3 -B -m unittest discover -s "$root/tests/host" -p test_dosproof.py
 

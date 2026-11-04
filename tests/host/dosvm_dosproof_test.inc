@@ -17,6 +17,7 @@ static bool proof_ok(const struct dosproof_output *a, const struct dosproof_outp
 static void test_dosproof_irq_publication(void)
 {
     vq_begin();
+    CHECK(!kwork_init());
     struct dosvm *v[DOSVM_LIMIT];
     memset(output_logs, 0, sizeof(output_logs));
     for (unsigned i = 0; i < DOSVM_LIMIT; i++) {
@@ -42,6 +43,8 @@ static void test_dosproof_irq_publication(void)
     for (unsigned i = 0; i < DOSVM_LIMIT; i++) CHECK(!output_logs[i][0]);
     sti();
     dosvm_clock_service(); /* production IF-enabled task path, no trap */
+    for (unsigned i = 0; i < DOSVM_LIMIT; i++) CHECK(!output_logs[i][0]);
+    vm_work_drain(); /* formatting belongs only to the existing worker */
     for (unsigned i = 0; i < DOSVM_LIMIT; i++) {
         struct dosproof_output out;
         CHECK(audio_vm_output(dosvm_key(v[i]), &out) && out.sink.frames == AUDIO_QUANTUM);
@@ -52,22 +55,23 @@ static void test_dosproof_irq_publication(void)
         CHECK(output_at[i] == g_ticks);
     }
     dosvm_clock_service();
-    g_ticks += 999; dosvm_clock_service();
+    vm_work_drain();
+    g_ticks += 999; dosvm_clock_service(); vm_work_drain();
     for (unsigned i = 0; i < DOSVM_LIMIT; i++) CHECK(output_logs[i][2] == 1);
-    g_ticks++; dosvm_clock_service();
+    g_ticks++; dosvm_clock_service(); vm_work_drain();
     for (unsigned i = 0; i < DOSVM_LIMIT; i++) {
         CHECK(output_logs[i][2] == 2 && g_ticks-output_at[i] < 3000);
         v[i]->dpmi.depth = 0;
         destroy(v[i], true);
     }
-    g_ticks += 1000; dosvm_clock_service();
+    g_ticks += 1000; dosvm_clock_service(); vm_work_drain();
     for (unsigned i = 0; i < DOSVM_LIMIT; i++) CHECK(output_logs[i][2] == 2);
     struct dosvm *fresh = audio_vm_create();
-    dosvm_clock_service(); CHECK(output_logs[0][2] == 2);
-    g_ticks += 1000; dosvm_clock_service();
+    dosvm_clock_service(); vm_work_drain(); CHECK(output_logs[0][2] == 2);
+    g_ticks += 1000; dosvm_clock_service(); vm_work_drain();
     CHECK(output_logs[0][2] == 3 && strstr(output_record[0][2], "frames=0 "));
     destroy(fresh, true); vq_end(); empty();
-    puts("DOSPROOF publication: IF-off device trigger -> IF-on clock task, all slots, OPL-only/idle/guest IRQ, 1 Hz, final snapshot and generation reuse PASS");
+    puts("DOSPROOF publication: IF-off device trigger -> IF-on clock snapshot -> periodic device-work emission, all slots, OPL-only/idle/guest IRQ, 1 Hz, final snapshot and generation reuse PASS");
 }
 static void test_dosproof_output(void)
 {

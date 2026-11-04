@@ -46,6 +46,8 @@ void dosvm_clock_service(void)
     }
     /* Thread context, physical IF enabled. Poll every attached audio slot,
      * even if a guest is idle, has only OPL output, or has an IRQ in flight.
+     * Only due checks/counter copies and a bounded work enqueue run here;
+     * the existing device worker formats/emits, never waiting on the UART.
      * Device recording and the time-critical refill never format evidence. */
     if (audio_vm_output_poll) audio_vm_output_poll();
 }

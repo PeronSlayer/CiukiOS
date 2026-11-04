@@ -12,6 +12,7 @@
 #include "dosproof.h"
 #include <ciuki/dosvm_audio.h>
 #include <ciuki/opl3.h>
+#include <ciuki/work.h>
 #pragma weak dosvm_audio_midi_registers /* old renderer-only host fixtures */
 
 #define VM_WINDOW 256u                      /* source frames held for interpolation */
@@ -102,6 +103,14 @@ struct vm_slot {
     struct audio_vm_stats stats;
 };
 static struct vm_slot vm_slots[DOSVM_LIMIT];
+/* vm-clock only copies counters here. The existing device worker owns
+ * formatting/sinks; one queued mailbox per slot bounds storage and work. */
+static struct output_snapshot {
+    struct dosproof_output out;
+    struct dosvm_key key;
+    uint32_t epoch;
+    bool queued;
+} output_snapshots[DOSVM_LIMIT];
 static struct audio_vm_tap ring;
 static struct vm_level ring_level;
 static uint32_t rate_epoch;
@@ -1118,25 +1127,32 @@ bool audio_vm_output(struct dosvm_key key, struct dosproof_output *out)
     if (valid) *out = s->proof;
     irq_restore(f); return valid;
 }
-static void output_log(unsigned slot)
+static void output_log(void *arg)
 {
-    struct dosproof_output out;
+    struct output_snapshot *pending = arg;
+    unsigned slot = (unsigned)(pending - output_snapshots);
     uint32_t f = irq_save();
-    struct vm_slot *s = &vm_slots[slot];
-    struct dosvm_key key = s->key;
-    bool due = s->state != AUDIO_VM_FREE && g_ticks >= s->proof_log;
-    if (due) { s->proof_log = g_ticks + 1000; out = s->proof; }
+    struct output_snapshot snapshot = *pending;
+    pending->queued = false;
     irq_restore(f);
-    if (!due) return;
+    struct dosproof_output out = snapshot.out;
+    struct dosvm_key key = snapshot.key;
     const struct dosproof_energy *paths[] = {&out.pcm, &out.opl, &out.sink};
     const char *names[] = {"pcm", "opl", "sink"};
     for (unsigned i = 0; i < 3; i++) {
+        f = irq_save();
+        bool valid = vm_slots[slot].state != AUDIO_VM_FREE && vm_slots[slot].epoch == snapshot.epoch;
+        irq_restore(f);
+        if (!valid) return;
         const struct dosproof_energy *e = paths[i];
-        klog("[dos-output] vm=%u gen=%u path=%s frames=%llu energy=%llu,%llu nonzero=%llu,%llu rate=%u starved=%llu fifo=%llu halts=%llu",
+        /* Bounded whole-record admission, with explicit accounting in
+         * serial_stats.periodic_dropped. Never wait on UART transport. */
+        klog_periodic("[dos-output] vm=%u gen=%u path=%s frames=%llu energy=%llu,%llu nonzero=%llu,%llu rate=%u starved=%llu fifo=%llu halts=%llu",
              key.id, key.generation, names[i], (unsigned long long)e->frames,
              (unsigned long long)e->energy[0], (unsigned long long)e->energy[1],
              (unsigned long long)e->nonzero[0], (unsigned long long)e->nonzero[1], out.rate,
              (unsigned long long)out.starved, (unsigned long long)out.fifo, (unsigned long long)out.halts);
+        if (i < 2) kwork_yield();
     }
 }
 void audio_vm_output_poll(void)
@@ -1145,5 +1161,15 @@ void audio_vm_output_poll(void)
      * caller is the vm-clock task, after all IRQ-off device sections. */
     uint32_t f = irq_save(); irq_restore(f);
     if (!(f & (1u << 9))) return;
-    for (unsigned i = 0; i < DOSVM_LIMIT; i++) output_log(i);
+    for (unsigned i = 0; i < DOSVM_LIMIT; i++) {
+        f = irq_save();
+        struct vm_slot *s = &vm_slots[i];
+        struct output_snapshot *pending = &output_snapshots[i];
+        if (!pending->queued && s->state != AUDIO_VM_FREE && g_ticks >= s->proof_log) {
+            *pending = (struct output_snapshot){ .out = s->proof, .key = s->key, .epoch = s->epoch, .queued = true };
+            if (kwork_queue(output_log, pending)) s->proof_log = g_ticks + 1000;
+            else pending->queued = false; /* counted by kwork; retry next tick */
+        }
+        irq_restore(f);
+    }
 }
