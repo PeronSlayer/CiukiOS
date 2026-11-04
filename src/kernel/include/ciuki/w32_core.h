@@ -86,9 +86,11 @@ enum w32_system_action {
   /* fx-exitproc: ExitProcess step 1 (Microsoft ExitProcess remarks). Every
    * other thread of the calling Win32 process is terminated with exit code
    * `value`, without DLL_THREAD_DETACH, and the call returns when they have
-   * stopped (their thread objects signalled) or after
-   * W32_EXIT_THREADS_MS. result = threads terminated, extra = threads still
-   * inside a kernel call at the bound (they never return to user mode).
+   * stopped or after W32_EXIT_THREADS_MS. Every one is signalled before it
+   * returns (fx-exitq3b): a thread still inside a kernel call at the bound
+   * is terminated logically (handle signalled, mutexes abandoned) and only
+   * its kernel drainage continues. result = threads terminated, extra =
+   * threads still draining a kernel call (they never return to user mode).
    * error 5 when the caller is itself being terminated. */
   W32_S_EXIT_THREADS
 };

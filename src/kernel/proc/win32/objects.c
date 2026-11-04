@@ -545,7 +545,10 @@ uint32_t w32_object_call(struct proc_thread *t, struct ciuki_w32_object_args *a)
                     o->signalled = !!a->value;
                     if (o->type == W32_OBJ_MUTEX) {
                         o->signalled = false;
-                        if (a->value) {
+                        /* fx-exitq3b: a thread admitted for termination
+                         * never returns to user mode; owning a new mutex
+                         * would block its waiters until the call drains. */
+                        if (a->value && !(t->w32 && t->w32->terminate_requested)) {
                             o->u.mutex.owner = t->tid;
                             o->u.mutex.recursion = 1;
                             w32_retain(o);
@@ -678,14 +681,17 @@ done:
     w32_changed_wake();
     return 0;
 }
-void w32_thread_died(struct proc_thread *t)
+/* The thread's Win32 identity ends: its thread object is signalled with the
+ * exit code, the mutexes it owns are abandoned and its timer APCs dropped.
+ * The signal is published once; the mutex pass is repeated by
+ * w32_thread_died, so a mutex acquired after w32_thread_terminated is still
+ * abandoned at the real death. */
+static void thread_identity_end(struct proc_thread *t, uint32_t code)
 {
-    if (!t->w32 || t->w32->ending)
-        return;
-    w32_messages_thread_died(t);
-    t->w32->ending = true;
-    t->w32->identity->signalled = true;
-    t->w32->identity->exit_code = t->value;
+    if (!t->w32->identity->signalled) {
+        t->w32->identity->signalled = true;
+        t->w32->identity->exit_code = code;
+    }
     for (struct w32_object *o = w32_objects, *next; o; o = next) {
         next = o->next;
         if (o->type == W32_OBJ_MUTEX && o->u.mutex.owner == t->tid) {
@@ -697,6 +703,33 @@ void w32_thread_died(struct proc_thread *t)
             o->u.timer.routine = 0;
     }
     w32_changed_wake();
+}
+/* fx-exitq3b: logical termination of a thread ExitProcess admitted that is
+ * still inside a kernel call (system.c exit_threads). It can never return to
+ * user mode, so it is terminated for every Win32 observer now (Microsoft,
+ * ExitProcess remarks, step 2: the threads "become signaled" before the
+ * DLL_PROCESS_DETACH notifications): WaitForSingleObject on its handle
+ * returns, GetExitCodeThread reports the code, its mutexes are abandoned.
+ * Its kernel state (send records, queue, stack, TEB) is released only when
+ * the call returns and the thread really dies (w32_thread_died), because
+ * that call may still be using it. */
+void w32_thread_terminated(struct proc_thread *t, uint32_t code)
+{
+    if (!t->w32 || t->w32->ending || t->w32->identity->signalled)
+        return;
+    thread_identity_end(t, code);
+}
+bool w32_thread_signalled(const struct proc_thread *t)
+{
+    return t->w32 && (t->w32->ending || t->w32->identity->signalled);
+}
+void w32_thread_died(struct proc_thread *t)
+{
+    if (!t->w32 || t->w32->ending)
+        return;
+    w32_messages_thread_died(t);
+    t->w32->ending = true;
+    thread_identity_end(t, t->value);
 }
 void w32_process_died(struct process *p)
 {

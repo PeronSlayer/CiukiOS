@@ -483,8 +483,12 @@ static void cleanup_thread(DWORD tid, UINT mode) {
       while (t->events) {
         struct u32_pending_event *e = t->events; t->events = e->next; u32_event_release(&e->packet); u32_free(e);
       }
-      for (struct u32_send_frame *f = t->send; f; f = f->prev) {
-        u32_free(f->data); f->data = 0;
+      /* fx-exitq3b: frames are USER heap blocks (u32_sent), never the
+       * terminated thread's stack. */
+      for (struct u32_send_frame *f = t->send, *prev; f; f = prev) {
+        prev = f->prev;
+        u32_free(f->data);
+        u32_free(f);
       }
       w32_fill(t, 0, sizeof(*t));
     }
@@ -525,8 +529,25 @@ void W32API w32_user_thread_exit(void) {
   U32_GUARD;
   cleanup_thread(u32_tid(), U32_NORMAL);
 }
+/* fx-exitq3b: DLL_PROCESS_DETACH with lpReserved non-NULL is ExitProcess.
+ * The other threads are terminated, perhaps inside USER with records half
+ * updated, and their stacks may be gone. Microsoft, DllMain: "If the process
+ * is terminating (the lpvReserved parameter is non-NULL) ... it is not safe
+ * for the DLL to clean up the resources. Instead, the DLL should allow the
+ * operating system to reclaim the memory." Wine 10.0 user32's detach
+ * releases no window or thread state either (dlls/user32/user_main.c: only
+ * imm32 is freed). USER therefore neither takes its lock nor walks or frees a
+ * record: the heap goes with the address space, the window server drops
+ * the process's windows when its channel closes (w32srv wr_exit), and the
+ * desktop drops its clients and display lease (desk_drop_client), exactly
+ * as after TerminateProcess or a crash. FreeLibrary (lpReserved NULL)
+ * still releases everything. */
 BOOL W32API UserDllMain(void *module, DWORD reason, void *reserved) {
-  (void)module; (void)reserved;
+  (void)module;
+  if (!reason && reserved) {
+    u32_exiting = 1;
+    return 1;
+  }
   if (!reason) {
     U32_GUARD;
     u32_exiting = 1;

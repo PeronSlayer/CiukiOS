@@ -32,13 +32,24 @@ static void priority_apply(struct proc_thread *t) {
  * them TerminateThread-style, Raymond Chen, "Quick overview of how processes
  * exit on Windows XP"). Each victim is admitted as TerminateThread admits
  * one: it leaves at its next user return and never runs user code again,
- * and w32_thread_died signals its thread object. A thread that stays inside
- * a kernel call (a device request) past W32_EXIT_THREADS_MS can no longer
- * return to user mode either, so the caller's detach never runs beside it. */
+ * and w32_thread_died signals its thread object.
+ * fx-exitq3b: a victim still inside a kernel call (a device request) at
+ * W32_EXIT_THREADS_MS can no longer return to user mode either. It is
+ * terminated logically before the call returns (w32_thread_terminated: its
+ * handle signalled with the exit code, its mutexes abandoned), so the
+ * caller's detach never observes a live peer; only its kernel drainage
+ * continues.
+ * Real-time (win98-class-resource-management.md R1): nothing here runs with
+ * interrupts disabled. The kernel is uniprocessor and non-preemptive, so an
+ * admission pass that does not block is atomic for every other task; no
+ * IRQ handler reads or writes the fields it sets. The only code run with
+ * interrupts disabled is the wait predicate, which is O(1). A pass visits at
+ * most CIUKI_THREAD_MAX (256) slots; the cost bound is in
+ * docs/validation/fx-exitq3b.md. */
 static bool exit_victim(const struct proc_thread *self, const struct proc_thread *v)
 {
   return v && v != self && v->process == self->process && v->w32 &&
-         !v->w32->ending && !v->stopped;
+         !v->stopped && !w32_thread_signalled(v);
 }
 static bool exit_caller_gone(const struct proc_thread *self)
 {
@@ -48,7 +59,6 @@ static bool exit_caller_gone(const struct proc_thread *self)
 static unsigned exit_admit(struct proc_thread *self, uint32_t code)
 {
   unsigned admitted = 0;
-  uint32_t f = irq_save();      /* one admission pass, no victim runs between */
   for (unsigned i = 0; i < CIUKI_THREAD_MAX; i++) {
     struct proc_thread *v = proc_thread_slot(i);
     if (!exit_victim(self, v) || v->w32->terminate_requested)
@@ -58,7 +68,6 @@ static unsigned exit_admit(struct proc_thread *self, uint32_t code)
     v->w32->suspend = 0;
     admitted++;
   }
-  irq_restore(f);
   for (unsigned i = 0; admitted && i < CIUKI_THREAD_MAX; i++) {
     struct proc_thread *v = proc_thread_slot(i);
     if (exit_victim(self, v)) {
@@ -70,40 +79,52 @@ static unsigned exit_admit(struct proc_thread *self, uint32_t code)
     w32_changed_wake();
   return admitted;
 }
-static unsigned exit_running(const struct proc_thread *self, bool *unadmitted)
+static unsigned exit_running(const struct proc_thread *self)
 {
   unsigned n = 0;
-  for (unsigned i = 0; i < CIUKI_THREAD_MAX; i++) {
-    struct proc_thread *v = proc_thread_slot(i);
-    if (!exit_victim(self, v))
-      continue;
-    n++;
-    if (!v->w32->terminate_requested && unadmitted)
-      *unadmitted = true;
-  }
+  for (unsigned i = 0; i < CIUKI_THREAD_MAX; i++)
+    n += exit_victim(self, proc_thread_slot(i));
   return n;
 }
-/* Settled: every victim stopped, or one appeared (created inside a kernel
- * call before its creator was admitted) and must be admitted too. */
+/* Evaluated by kwait with interrupts disabled: O(1). Every victim stop,
+ * thread signal and object change goes through w32_changed_wake, which
+ * bumps the generation; the caller then rescans with interrupts enabled. */
+struct exit_wait {
+  const struct proc_thread *self;
+  uint32_t generation;
+};
 static bool exit_settled(void *arg)
 {
-  const struct proc_thread *self = arg;
-  bool unadmitted = false;
-  return exit_caller_gone(self) || !exit_running(self, &unadmitted) || unadmitted;
+  const struct exit_wait *w = arg;
+  return exit_caller_gone(w->self) || w32_changed_generation() != w->generation;
 }
 static void exit_threads(struct proc_thread *t, struct ciuki_w32_system_args *a)
 {
   if (exit_caller_gone(t)) { a->error = 5; return; }
   uint64_t start = w32_now(), deadline = start + W32_EXIT_THREADS_MS;
-  unsigned terminated = 0;
+  unsigned terminated = 0, draining = 0;
   for (;;) {
+    struct exit_wait w = { t, w32_changed_generation() };
     terminated += exit_admit(t, a->value);
-    if (exit_caller_gone(t) || !exit_running(t, 0) || (int64_t)(w32_now() - deadline) >= 0)
+    if (exit_caller_gone(t) || !exit_running(t) || (int64_t)(w32_now() - deadline) >= 0)
       break;
-    kwait_wait_until(&w32_changed, exit_settled, t, deadline);
+    kwait_wait_until(&w32_changed, exit_settled, &w, deadline);
+  }
+  if (!exit_caller_gone(t)) {
+    /* A thread created inside a kernel call before its creator was admitted
+     * is admitted too, then every victim left is terminated logically. */
+    terminated += exit_admit(t, a->value);
+    for (unsigned i = 0; i < CIUKI_THREAD_MAX; i++) {
+      struct proc_thread *v = proc_thread_slot(i);
+      if (exit_victim(t, v))
+        w32_thread_terminated(v, v->w32->terminate_code);
+      if (v && v != t && v->process == t->process && v->w32 && !v->stopped &&
+          v->w32->terminate_requested)
+        draining++;
+    }
   }
   a->result = terminated;
-  a->extra = exit_caller_gone(t) ? 0 : exit_running(t, 0);
+  a->extra = draining;
   if (terminated)
     klog("[win32] exit-threads pid=%u tid=%u terminated=%u running=%u ms=%u",
          t->process->pid, t->tid, terminated, a->extra, (uint32_t)(w32_now() - start));

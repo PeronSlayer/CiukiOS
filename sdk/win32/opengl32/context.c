@@ -369,9 +369,29 @@ void W32API CiukiGlThreadExit(void) {
   if (c)
     c->tid = 0;
 }
+/* fx-exitq3b: lpReserved non-NULL is ExitProcess. The other threads are
+ * terminated, perhaps inside GL with a context half updated. Microsoft,
+ * DllMain: when the process is terminating "it is not safe for the DLL to
+ * clean up the resources. Instead, the DLL should allow the operating
+ * system to reclaim the memory"; Wine 10.0 dlls/opengl32/wgl.c returns at
+ * once ("if (reserved) break;"). No context, texture or buffer is freed and
+ * no hardware context is closed: the kernel's render3d transport retires
+ * the dead process's contexts (render3d_process_exit) and the desktop drops
+ * its windows. The one record that leaves the process, the GL census of a
+ * context the program never deleted, is still written, and only when no
+ * terminated thread held the GL lock. FreeLibrary (lpReserved NULL) still
+ * deletes every context. */
 BOOL W32API GlDllMain(void *m, DWORD why, void *reserved) {
   (void)m;
-  (void)reserved;
+  if (why == 0 && reserved) {
+    if (__atomic_load_n(&mutex, __ATOMIC_ACQUIRE))
+      return 1;
+    GL_GUARD;
+    for (unsigned i = 0; i < 16; i++)
+      if (contexts[i])
+        gl_census_exit(contexts[i]);
+    return 1;
+  }
   if (why == 0) {
     GL_GUARD;
     for (unsigned i = 0; i < 16; i++)

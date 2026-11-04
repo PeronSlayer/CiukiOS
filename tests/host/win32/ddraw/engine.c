@@ -548,27 +548,77 @@ static unsigned app_refs, app_releases;
 static DWORD API app_add(DD *o) { (void)o; return ++app_refs; }
 static DWORD API app_release(DD *o) { (void)o; app_releases++; return --app_refs; }
 static const void *const app_vt[] = {0, (const void *)app_add, (const void *)app_release};
+/* fx-exitq3b: the application object lies on a terminated worker's stack,
+ * which the kernel has reclaimed: the page is made inaccessible before the
+ * teardown. The old code read obj->vt[2] before testing the exit path and
+ * faulted (SIGSEGV) even though it skipped the call. */
+void *host_page(void);
+void host_page_access(void *, int);
+void host_page_free(void *);
 static void exit_private(void) {
-  DD app = {.vt = app_vt};
+  DD *app = host_page();
   DDGUID key = {7, 8, 9, {1}};
   for (int exiting = 1; exiting >= 0; exiting--) {
+    *app = (DD){.vt = app_vt};
     DD *d = device();
     DD *s = surface(d, 8, 8, 32, DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY);
     assert(METHOD(s, 40, DDRESULT (*)(DD *, const DDGUID *, void *, DWORD, DWORD))(
-               s, &key, &app, sizeof(DD *), DDSPD_IUNKNOWNPOINTER) == 0 &&
+               s, &key, app, sizeof(DD *), DDSPD_IUNKNOWNPOINTER) == 0 &&
            app_refs == 1);
     app_releases = 0;
     RELEASE(d); /* the surface outlives its device until the detach */
     host_process_exiting = exiting;
+    if (exiting)
+      host_page_access(app, 0);
     w32_ddraw_process_exit();
     host_process_exiting = 0;
+    host_page_access(app, 1);
     assert(app_releases == (exiting ? 0u : 1u));
     app_refs = 0;
     w32_gdi_process_exit();
     host_canaries();
     assert(host_allocations == 0 && host_bytes == 0 && w32_ddraw_surface_bytes() == 0);
   }
-  puts("PASS process-exit detach makes no call into an application IUnknown");
+  host_page_free(app);
+  puts("PASS process-exit detach makes no call into, and no read of, an application IUnknown");
+}
+/* fx-exitq3b: DLL_PROCESS_DETACH with lpReserved non-NULL (ExitProcess)
+ * after the other threads were terminated inside DirectDraw. The state a
+ * terminated thread leaves is modelled exactly: a device and a surface in
+ * use, and an object published on the list before its interfaces were set
+ * (the old dd_init order: objects = o, then the interface owners), as left
+ * by a worker killed at that instruction. The old detach ran
+ * w32_ddraw_process_exit, released that object through its NULL interface
+ * owner and crashed (SIGSEGV), and freed every live object. The detach now
+ * frees, releases and calls nothing (Microsoft, DllMain; Wine 10.0
+ * dlls/ddraw/main.c). FreeLibrary, lpReserved NULL, still tears down. */
+BOOL API DDrawDllMain(void *, DWORD, void *);
+static void exit_terminate(void) {
+  DD *d = device();
+  DD *s = surface(d, 8, 8, 32, DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY);
+  (void)s;
+  struct dd_object *half = dd_alloc(sizeof(struct dd_palette));
+  assert(half);
+  {
+    GUARD;
+    dd_init(half, 3, sizeof(struct dd_palette), 0, 0, 0); /* published, no interfaces */
+  }
+  assert(!half->interfaces[0].owner);
+  long allocations = host_allocations, bytes = host_bytes;
+  DWORD surface_bytes = w32_ddraw_surface_bytes();
+  host_process_exiting = 1;
+  assert(DDrawDllMain(0, 0, (void *)1));
+  host_process_exiting = 0;
+  assert(host_allocations == allocations && host_bytes == bytes &&
+         w32_ddraw_surface_bytes() == surface_bytes);
+  /* The process continues only in this fixture: finish the object and let
+   * FreeLibrary's detach reclaim everything. */
+  half->interfaces[0] = (DD){0, half, 1, 3};
+  assert(DDrawDllMain(0, 0, 0));
+  w32_gdi_process_exit();
+  host_canaries();
+  assert(host_allocations == 0 && host_bytes == 0 && w32_ddraw_surface_bytes() == 0);
+  puts("PASS process-termination detach touches no DirectDraw state; FreeLibrary detach reclaims it");
 }
 static void shims(void) {
   host_shim_mask((1u << 3) | (1u << 1));
@@ -846,6 +896,8 @@ int main(int argc, char **argv) {
     operations();
   else if (!strcmp(argv[1], "exit-private"))
     exit_private();
+  else if (!strcmp(argv[1], "exit-terminate"))
+    exit_terminate();
   else if (!strcmp(argv[1], "shims"))
     shims();
   else if (!strcmp(argv[1], "frames")) {

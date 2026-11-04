@@ -128,8 +128,22 @@ BOOL u32_sent(void) {
   if (!a.result || !a.token)
     return 0;
   void *data = (void *)(uintptr_t)a.buffer;
-  struct u32_send_frame frame = {t->send, a.token, data, a.bytes, 0};
-  t->send = &frame;
+  /* fx-exitq3b: the frame is published in the thread record, so it lives
+   * in the USER heap and never on this stack. The record is cleaned up by
+   * another thread when this one is terminated (w32_user_thread_cleanup),
+   * and the kernel may have reclaimed this stack by then. */
+  struct u32_send_frame *frame = u32_alloc(sizeof(*frame));
+  if (!frame) {
+    struct ciuki_w32_message_args r = {.action = W32_MSG_REPLY,
+                                       .token = a.token,
+                                       .buffer = U32_PTR(data),
+                                       .bytes = a.bytes};
+    u32_message(&r); /* the sender gets 0 instead of waiting forever */
+    u32_free(data);
+    return 1;
+  }
+  *frame = (struct u32_send_frame){t->send, a.token, data, a.bytes, 0};
+  t->send = frame;
   LPARAM lp = a.message.lparam;
   COPYDATASTRUCT copy;
   if (a.message.message == WM_COPYDATA && a.bytes >= 8) {
@@ -144,11 +158,12 @@ BOOL u32_sent(void) {
   }
   LRESULT result = u32_invoke((HWND)(uintptr_t)a.message.window,
                               a.message.message, a.message.wparam, lp);
-  if (!frame.replied)
+  if (!frame->replied)
     ReplyMessage(result);
 done:
-  t->send = frame.prev;
+  t->send = frame->prev;
   u32_free(data);
+  u32_free(frame);
   return 1;
 }
 BOOL W32API InSendMessage(void) {

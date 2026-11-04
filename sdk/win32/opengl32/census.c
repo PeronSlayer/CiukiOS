@@ -345,9 +345,16 @@ void gl_census_other(struct gl_context *context) {
   context->census->other_calls++;
   context->census->batch_vertices=0;
 }
+/* fx-exitq3b: the process-termination detach writes the census of a
+ * context still open, and frees nothing. */
+void gl_census_exit(struct gl_context *context) {
+  struct gl_census *c=context->census;
+  if (!c) return;
+  if (c->frame_open) { c->partial=1; gl_census_frame(context); }
+  if (c->frames) flush(context);
+}
 void gl_census_close(struct gl_context *context) {
   if (!context->census) return;
-  if (context->census->frame_open) { context->census->partial=1; gl_census_frame(context); }
-  if (context->census->frames) flush(context);
+  gl_census_exit(context);
   gl_dealloc(context->census); context->census=0;
 }

@@ -2802,6 +2802,83 @@ static void test_display(void) {
          "lists child clip lock-free worker release\n");
 }
 
+/* fx-exitq3b: a thread terminated while its window procedure handles a
+ * sent message. The worker runs on its own stack (a ucontext), receives the
+ * sent message and is never resumed: the frame u32_sent published in its
+ * thread record stays live while the kernel reclaims the stack (here the
+ * pages become inaccessible). The old u32_sent kept that frame on the
+ * worker's stack and both cleanups walked it there (SIGSEGV). */
+static ucontext_t park_main_ctx, park_worker_ctx;
+static unsigned park_thread, park_sender, park_state;
+enum { PARK_STACK = 256 * 1024 };
+static void park_dispatch(void) {
+  if (park_state != 1)
+    return;
+  park_state = 2;
+  CHECK(!swapcontext(&park_main_ctx, &park_worker_ctx));
+}
+static void park_worker(void) {
+  ui_kernel_switch(park_thread);
+  MSG m;
+  PeekMessageA(&m, 0, 0, 0, QS_SENDMESSAGE << 16);
+  CHECK(0); /* never resumed: terminated inside its window procedure */
+}
+static LRESULT W32API park_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  if (m == WM_USER + 70) {
+    CHECK(InSendMessage());
+    park_state = 3;
+    ui_kernel_switch(park_sender);
+    swapcontext(&park_worker_ctx, &park_main_ctx);
+    CHECK(0);
+  }
+  return DefWindowProcA(h, m, wp, lp);
+}
+/* Returns the parked worker's stack; the caller revokes it. */
+static void *park_in_send(unsigned thread, unsigned sender) {
+  static int registered;
+  if (!registered) {
+    WNDCLASSA c = {.lpfnWndProc = park_proc, .lpszClassName = "fx-exitq3b park"};
+    CHECK(RegisterClassA(&c));
+    registered = 1;
+  }
+  ui_kernel_switch(thread);
+  HWND w = CreateWindowExA(0, "fx-exitq3b park", "parked", 0, 0, 0, 10, 10, 0,
+                           0, 0, 0);
+  CHECK(w);
+  ui_kernel_switch(sender);
+  void *stack = mmap(0, PARK_STACK, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
+  CHECK(stack != MAP_FAILED);
+  CHECK(!getcontext(&park_worker_ctx));
+  park_worker_ctx.uc_stack.ss_sp = stack;
+  park_worker_ctx.uc_stack.ss_size = PARK_STACK;
+  park_worker_ctx.uc_link = 0;
+  makecontext(&park_worker_ctx, park_worker, 0);
+  park_thread = thread;
+  park_sender = sender;
+  park_state = 1;
+  ui_kernel_schedule(park_dispatch);
+  uintptr_t result = 0;
+  CHECK(!SendMessageTimeoutA(w, WM_USER + 70, 0, 0, 0, 3, &result));
+  ui_kernel_schedule(0);
+  CHECK(park_state == 3 && ui_kernel_current() == sender);
+  return stack;
+}
+/* TerminateThread of a thread inside a sent message: the caller's USER
+ * cleanup releases the victim's send frames without reading its stack. */
+static void test_victim_send_frame(void) {
+  ui_kernel_switch(1);
+  DWORD victim = u32_tid();
+  ui_kernel_switch(0);
+  void *stack = park_in_send(1, 0);
+  unsigned parked = allocations;
+  CHECK(!mprotect(stack, PARK_STACK, PROT_NONE)); /* the kernel reclaimed it */
+  w32_user_thread_cleanup(victim);
+  CHECK(allocations < parked); /* the frame and the window were released */
+  CHECK(!munmap(stack, PARK_STACK));
+  printf("TRACE fx-exitq3b victim cleanup: send frame of a thread terminated in its "
+         "window procedure released without touching its reclaimed stack\n");
+}
 BOOL W32API UserDllMain(void *, DWORD, void *);
 /* fx-exitproc: ExitProcess has terminated the other threads (Microsoft,
  * ExitProcess remarks, steps 1-2) while modelled thread 2 held USER (a CD
@@ -2859,6 +2936,10 @@ static void test_process_exit_detach(void) {
     return;
   }
   UINT current = ui_kernel_current();
+  /* fx-exitq3b: thread 1 was terminated inside a sent message; its stack is
+   * gone. The process-termination detach must not walk its send frames. */
+  void *parked = park_in_send(1, current);
+  CHECK(!mprotect(parked, PARK_STACK, PROT_NONE));
   /* A game's DirectDraw device runs the pacing worker until the exit. */
   UINT starts = pacing_starts;
   dd_native_start();
@@ -2875,6 +2956,7 @@ static void test_process_exit_detach(void) {
   CHECK(!pthread_create(&watchdog, 0, exit_watchdog_thread, 0));
   ui_kernel_schedule(exit_spin_guard);
   /* Reverse initialization order: the late-loaded DLLs first. */
+  unsigned before = allocations;
 #ifdef U32_TEST_GL
   CHECK(GlDllMain(0, 0, (void *)1));
 #endif
@@ -2885,16 +2967,25 @@ static void test_process_exit_detach(void) {
   __atomic_store_n(&detach_done, 1, __ATOMIC_RELEASE);
   CHECK(!pthread_join(watchdog, 0));
   CHECK(!exit_spins);
-  /* The exit thread released what it took over. */
+  /* fx-exitq3b: the termination detach freed nothing (Microsoft, DllMain:
+   * the operating system reclaims the memory) and took no lock: thread 2
+   * still owns USER. */
+  CHECK(allocations == before);
+  ui_kernel_switch(2);
+  int unused = 0;
+  u32_unlock(&unused);
   ui_kernel_switch(1);
   ui_kernel_schedule(exit_spin_guard);
   u32_lock();
-  int unused = 0;
   u32_unlock(&unused);
   ui_kernel_schedule(0);
   ui_kernel_switch(current);
+  /* Only this fixture continues: FreeLibrary's detach (lpReserved NULL)
+   * stands for the address space going away and reclaims USER. */
+  CHECK(UserDllMain(0, 0, 0));
+  CHECK(!munmap(parked, PARK_STACK));
   printf("TRACE fx-exitproc process detach: USER, GDI, DirectDraw%s locks of terminated threads "
-         "taken over, pacing worker not joined (starts=%u)\n",
+         "never waited for, no state freed, no dead stack read, pacing worker not joined (starts=%u)\n",
 #ifdef U32_TEST_GL
          " and OpenGL",
 #else
@@ -4038,6 +4129,7 @@ static void run(void) {
   test_desktop_close();
   test_modal_prompt_wire();
   test_lifecycle();
+  test_victim_send_frame();
   CHECK(UnregisterClassA("USER fixture", 0));
   #ifndef U32_TEST_EXTERNAL_MODULES
   shell_clients(dir);
