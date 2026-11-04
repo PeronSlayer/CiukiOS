@@ -28,11 +28,10 @@ static bool io_burst_fetch(struct dosvm *v, const struct v86_frame *f, unsigned 
  * 2026-10-25: this decoder retires port cycles and MOV AL/AH/EAX/EDX,
  * MOV AH,AL and INC EDX setup, never POPF/IRET/POP/RET and never a write
  * to SP/ESP, so the stack observations armed_observe needs are not hidden.
- * Its only memory operands are REP OUTS elements (INS is not admitted),
- * run by the scalar emulator with its per-element segment, DF and fault
- * checks; an exception that emulator reflects is the one stack change on
- * this path (the same as the ordinary path's) and ends the burst at the
- * CS:EIP comparison below. */
+ * Its only memory operands are REP OUTS elements (INS is not admitted).
+ * Windowed elements use the scalar emulator; physical elements preflight
+ * their source before the IRQ-excluded lease check and port/retirement
+ * commit. A failed preflight leaves the fault for the next scalar trap. */
 static bool burst_blocked(struct dosvm *v, const struct v86_frame *f, bool physical, uint64_t tick)
 {
     dosvm_pit_sync(v); /* every retired I/O boundary can expose IRQ 0 */
@@ -135,6 +134,8 @@ int dosvm_io_burst(struct dosvm *v, struct v86_frame *f)
         struct dpmi_seg cs;
         bool big = v->frame_pm && dpmi_seg(v, (uint16_t)n.tf.cs, &cs) && cs.big;
         unsigned len = 0, width = big ? 4 : 2, moves = 0;
+        bool addr32 = big;
+        uint32_t segment = v->frame_pm ? n.tf.ds : n.ds;
         bool rep = false;
         bool first = true;
 decode_prefix:
@@ -142,20 +143,59 @@ decode_prefix:
             if (!first && (len >= 15 || !io_burst_fetch(v, &n, len, &op))) return 0;
             first = false; len++;
             if (op == 0x66) { width = big ? 2 : 4; continue; }
-            if (op == 0x67 || op == 0x26 || op == 0x2E || op == 0x36 || op == 0x3E || op == 0x64 || op == 0x65) continue;
+            if (op == 0x67) { addr32 = !big; continue; }
+            if (op == 0x26) { segment = v->frame_pm ? n.tf.es : n.es; continue; }
+            if (op == 0x2E) { segment = n.tf.cs; continue; }
+            if (op == 0x36) { segment = n.tf.user_ss; continue; }
+            if (op == 0x3E) { segment = v->frame_pm ? n.tf.ds : n.ds; continue; }
+            if (op == 0x64) { segment = v->frame_pm ? n.tf.fs : n.fs; continue; }
+            if (op == 0x65) { segment = v->frame_pm ? n.tf.gs : n.gs; continue; }
             if (op == 0xF3 || op == 0xF2) { rep = true; continue; }
             break;
         }
         if (rep && (op == 0x6E || op == 0x6F) && (uint16_t)n.tf.edx >= 0x3B0 && (uint16_t)n.tf.edx <= 0x3DF &&
             ((uint16_t)n.tf.edx<0x3BC || (uint16_t)n.tf.edx>0x3BE)) {
-            /* The first element already completed in the scalar emulator.
-             * Reuse its complete per-element segment, DF and fault checks. */
+            /* The first element already completed in the scalar emulator. */
             unsigned limit=(uint16_t)n.tf.edx==0x3C9 || (uint16_t)n.tf.edx==0x3C8 ? 1024u : 1u;
             if (burst_blocked(v,f,physical,tick)) return 0;
             *f=n; /* any preceding MOV/INC has retired before this OUTS */
             for (unsigned element=0;element<limit && g_ticks==tick && !burst_blocked(v,f,physical,tick);element++) {
                 uint32_t count=f->tf.ecx;
-                int e = v->frame_pm ? dpmi_io_repeat(v, f) : v86_emulate(&v->monitor, f);
+                int e;
+                if (physical) {
+                    /* Source resolution may yield even for resident pool
+                     * pages. Never hold IRQs off across it, and never let
+                     * an element touch the adapter or retire after return. */
+                    uint32_t mask = addr32 ? UINT32_MAX : 0xFFFFu;
+                    uint32_t left = count & mask, off = f->tf.esi & mask, linear;
+                    unsigned bytes = (op & 1) ? width : 1;
+                    if (!left) return 0;
+                    if (v->frame_pm) {
+                        if (!dpmi_ptr(v, (uint16_t)segment, off, bytes, false, &linear)) return 0;
+                    } else {
+                        if (segment > 0xFFFF || off > 0xFFFF || bytes > 0x10000u - off) return 0;
+                        linear = (segment << 4) + off;
+                    }
+                    uint32_t value = 0;
+                    if (dosvm_read(v, linear, &value, bytes)) return 0;
+                    uint32_t flags = irq_save();
+                    if (burst_blocked(v, f, true, tick)) { irq_restore(flags); return 0; }
+                    e = v86_io(&v->monitor, (uint16_t)f->tf.edx, bytes, true, &value);
+                    if (!e) {
+                        off += (f->tf.eflags & 0x400) ? 0u - bytes : bytes;
+                        f->tf.esi = (f->tf.esi & ~mask) | (off & mask);
+                        f->tf.ecx = (count & ~mask) | ((left - 1) & mask);
+                        if (left == 1) {
+                            f->tf.eip += len;
+                            if (!big) f->tf.eip &= 0xFFFF;
+                        }
+                        if (!v->frame_pm) v->monitor.stats.insn[V86_OUTS]++;
+                    }
+                    irq_restore(flags);
+                    if (e && !v->frame_pm) e = v86_abort(&v->monitor, f, e);
+                } else {
+                    e = v->frame_pm ? dpmi_io_repeat(v, f) : v86_emulate(&v->monitor, f);
+                }
                 v->perf.cause = cause;
                 if (e) return e;
                 if (f->tf.ecx==count) return 0; /* reflected exception or empty REP */
@@ -192,6 +232,7 @@ decode_prefix:
             n.tf.eip += len;
             if (!big) n.tf.eip &= 0xFFFF;
             len = 0; width = big ? 4 : 2;
+            addr32 = big; segment = v->frame_pm ? n.tf.ds : n.ds;
             if (!io_burst_fetch(v, &n, 0, &op)) return 0;
             first=true; rep=false;
             goto decode_prefix; /* includes INC DX; REP OUTSB after 3C8h */

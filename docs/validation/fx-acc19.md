@@ -5,6 +5,63 @@ does not qualify a new image or establish that all six games now pass.
 
 ## Sources and implementation decision
 
+### Round 3: a live press must not acquire a catch-up hold
+
+The img20 Duke II run `35f0aa8e` uses image
+`e75442ac9e482bfd4492499b90efaf495041ee3731acf3ff7ea6aa87ca59d73a`.
+Its first Q is reflected before release (serial line 2057); both bytes are
+read without loss and `TEXT.MNI` is requested at line 2060. The second Q
+also requests `TEXT.MNI` (2244). The screenshots after both Q presses show
+gameplay. Native VME is disabled in this profile. This points to the
+confirmation consuming its triggering key, rather than an undelivered Q.
+
+Inspection of the pinned, locally installed `NUKEM2.EXE` (SHA-256
+`e31bfb7f1cf0cb9df0bd89bdeb3e9b3efd6541fe847f32366a403ed739596f1c`)
+after scratch-only LZEXE decoding establishes the relevant input protocol.
+Offsets below are in the decoded load module, before relocations:
+
+- `52A3h` IRQ1 reads 60h, stores every raw byte at DS:D9BDh, updates
+  DS:6514h's key-state table, acknowledges 61h/20h and IRETs at `5317h`.
+- `138F9h` tests Esc/Q's table entries; `13907h` invokes `2Quit_Select`
+  from `TEXT.MNI`. The archive script draws the confirmation and executes
+  `//WAIT`, accepting Y and N. It does not reset the last raw scan.
+- `40AEh`'s wait returns the last make with bit 7 cleared; an already
+  visible Q make returns immediately. `12DFCh` compares the returned scan
+  against the allowed keys; an unmatched Q proceeds to the script end
+  without confirming. This explains how a recognized Q can leave gameplay
+  visible. The [upstream reconstruction](https://github.com/lethal-guitar/Duke2Reconstructed)
+  documents byte-identical reconstruction of this same shareware binary;
+  individual input/UI source fetches were unavailable, so the behavior
+  above is attributed to the inspected original binary, not inferred from
+  the modern RigelEngine input path.
+
+The [HP keyboard reference](https://h10032.www1.hp.com/ctg/Manual/c00236571.pdf),
+appendix C, distinguishes physical make/break and typematic. The
+[DOSBox keyboard transport](https://github.com/dosbox-staging/dosbox-staging/blob/main/src/hardware/input/keyboard.cpp)
+queues those transitions separately. Neither requires extending every
+already observed live press to an application-independent 200 ms of
+guest time. CiukiOS currently does that: even when the make was consumed
+while the host key was still down, a later release can be deferred beyond
+the dialog's drawing interval. Increasing 120 to 200 ms widens that overlap.
+
+Decision before production changes: apply the existing bounded 200 ms
+catch-up adaptation only when the release was already queued when guest
+code first consumed the make. These are the collapsed presses the policy
+was introduced for. A make consumed while its physical key is still down
+keeps its subsequent release timing. Do not shorten the catch-up constant,
+invent a repeat, reorder a release, inspect a title, or change scripts.
+BIOS-only translation, repeated reads, typematic, focus/reset/reply
+cancellation and FIFO bounds retain their existing rules. Host regressions
+must demonstrate the pre-fix dialog cancellation, ordinary 50/100/200/300
+ms typing, all six IRQ routes, and continued catch-up sampler coverage.
+
+The [Intel 8259A specification](https://www.cs.umb.edu/cs341/Intel8259/I8259APIC.pdf)
+requires normal priority/EOI handling; no IRQ1 priority exception or forced
+IF is justified. The local read-only Resource Kit `wrkc25_3.htm` describes
+automatic DOS priority and video-port monitoring. Keep those policies and
+the EGA rendering paths intact. These sources and host reproduction do
+not substitute for the lead's unchanged gameplay replay on a new image.
+
 - [HP Technical Reference 361834-001, appendix C](https://h10032.www1.hp.com/ctg/Manual/c00236571.pdf):
   make and break describe press and release; typematic is separate. Keep
   the existing FIFO, extended sequences and bounded 200 ms catch-up hold.
@@ -74,6 +131,35 @@ cannot hand a withdrawn lease to a fresh decoder invocation. The bounded
 DAC/straight-line port commit and its final guard run with interrupts disabled.
 Host regressions compare interrupted replay with scalar instruction
 prefixes in V86/PM; the counted shortcut is restricted to PM32 by design.
+
+The later `fx-acc19-review-2134.md` finds a remaining REP OUTS gap: the
+scalar emulator can yield while fetching its source after replay's lease
+check. The [QEMU DAC implementation](https://github.com/qemu/qemu/blob/v9.2.0/hw/display/vga.c)
+still requires every component to be accounted for. Preflight each physical
+REP element's segment/range and source with interrupts enabled, then
+disable interrupts, recheck all replay stopping conditions, and commit
+the port effect together with ESI/ECX/EIP retirement. Leave preflight
+faults to the next scalar trap; do not page or reflect exceptions inside
+the IRQ-excluded commit. Keep windowed scalar emulation unchanged.
+Exercise real pool-resolution preemption during the source read in both
+V86 and PM, checking the unchanged frame, hardware/shadow DAC and cursors.
+The source-read regression fails against `ecdb7597b`: Alt+Enter during
+the read permits one more physical DAC component. The fixed native
+fixture passes 72 source-read interruption cases, including pending
+return, revocation, power, IRQ/tick, debugger, owner loss and completed
+window transitions. A reschedule serviced by the pool resolver is no
+longer pending; the earlier matrix retains pending-reschedule coverage.
+Another 72 scalar comparisons cover V86/PM16/PM32, byte/word/dword OUTS,
+address and ES overrides, REP/REPNE, both DF directions and preserved
+upper register halves. Their physical replay callbacks assert IRQs are
+disabled, and the fixture checks IRQ restoration after replay.
+The focused VGA sanitizer run completes the existing 1,079,298 VGA checks,
+333 interruption comparisons and all 144 new REP cases before the sandbox
+prevents LeakSanitizer from finishing. The full DOS runner completes
+174,268,149 default functional checks and 24 groups: 13 pass, 11 stop at
+that same leak-check restriction. Canonical i686 compilation of the four
+affected kernel units passes. Exact commands and logs are in the report;
+these results do not establish leak freedom or qualify a runtime image.
 
 ## Supplied evidence
 
