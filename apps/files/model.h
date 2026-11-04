@@ -270,7 +270,7 @@ extern uint64_t (*rb_capacity_hook)(char drive);
 uint64_t rb_capacity(char drive);
 uint64_t rb_limit(const struct rb_policy *, char drive);
 int rb_dir(char drive, char out[RB_DIRLEN]);
-/* Logon only, with prior-session writers stopped and before file workers. */
+/* Desktop startup worker: recover only locks with a proven dead owner. */
 int rb_session_start(const struct fm_vfs *);
 const struct rb_item *rb_entry_item(const struct fm_model *, const struct fm_entry *);
 void rb_item_name(const struct rb_item *, char out[FM_NAME]);

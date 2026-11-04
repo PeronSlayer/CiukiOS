@@ -166,13 +166,13 @@ static int undo_remove(const struct fm_vfs *fs,const char *path)
 { int e=fs->unlink(fs->ctx,path); return e==-ENOENT ? 0 : e; }
 /* Called under the guard. A stale owner's partial batch is never replayed:
  * discard its journal BEFORE exposing an unlocked state to another caller. */
-static int undo_recover(const struct fm_vfs *fs)
+static int undo_recover(const struct fm_vfs *fs, int require_owner)
 {
     uint8_t *p=NULL; unsigned n=0;
     int e=op_read(fs,FM_UNDO_FILE ".lck",&p,24,&n);
     if (e==-ENOENT) return 0;
     if (e) return e;
-    int stale=1;
+    int stale=!require_owner;
     if (n==24 && !memcmp(p,"CIUKULK1",8) && desk_link_get32(p+8) && !desk_link_get32(p+12)) {
         uint32_t pid=desk_link_get32(p+8),actual=0; uint64_t start=0;
         uint64_t saved=desk_link_get32(p+16)|((uint64_t)desk_link_get32(p+20)<<32);
@@ -181,8 +181,8 @@ static int undo_recover(const struct fm_vfs *fs)
         stale=e==-ESRCH || actual!=pid || start!=saved;
     }
     free(p);
-    /* An empty/partial pre-publication record is recoverable: no writer can
-     * still be publishing it while this caller holds the broker guard. */
+    /* Contenders can recover an empty/partial pre-publication record under
+     * the guard. Startup requires proof of death for a recorded owner. */
     if (!stale) return -EEXIST;
     e=undo_remove(fs,FM_UNDO_FILE);
     if (!e) e=undo_remove(fs,FM_UNDO_FILE ".lck");
@@ -193,7 +193,7 @@ static int undo_lock(const struct fm_vfs *fs)
 {
     int e=fs->mkdir(fs->ctx,"/system/settings"); if (e && e!=-EEXIST) return e;
     e=undo_guard(1); if (e) return e;
-    e=undo_recover(fs);
+    e=undo_recover(fs,0);
     uint32_t pid=0; uint64_t start=0;
     if (!e) e=undo_owner(0,&pid,&start);
     if (!e && !pid) e=-EIO;
@@ -210,8 +210,11 @@ int fm_undo_session_start(const struct fm_vfs *fs)
 {
     if (!fm_undo_supported(fs)) return -ENOSYS;
     int e=undo_guard(1); if (e) return e;
-    e=undo_remove(fs,FM_UNDO_FILE);
-    if (!e) e=undo_remove(fs,FM_UNDO_FILE ".lck");
+    /* Desktop restart can leave clients alive. Preserve their journal and
+     * lock, and leave incomplete records for contender-side recovery. */
+    e=undo_recover(fs,1);
+    if (!e) e=undo_remove(fs,FM_UNDO_FILE);
+    if (e==-EEXIST) e=0;
     (void)undo_guard(0); return e;
 }
 static void undo_unlock(struct fm_job *j)

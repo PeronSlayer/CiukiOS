@@ -155,7 +155,37 @@ static inline uint32_t shell_screen_unavailable(uintptr_t a,uintptr_t b,uintptr_
 #endif
 /* Inject failures at the existing registry boundary; production history
  * parsing, persistence order, worker completion and UI scheduling run below. */
+#ifndef DESK_FOOTPRINT_TEST
+#include "../../../apps/files/operations.h"
+static int startup_recovery_active, startup_recovery_entered, startup_recovery_release;
+static pthread_mutex_t startup_recovery_lock=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t startup_recovery_changed=PTHREAD_COND_INITIALIZER;
+static int startup_undo_session_start(const struct fm_vfs *);
+static int startup_bin_session_start(const struct fm_vfs *);
+#define fm_undo_session_start startup_undo_session_start
+#define rb_session_start startup_bin_session_start
+#endif
 #include "../../../apps/desktop/desktop.c"
+#ifndef DESK_FOOTPRINT_TEST
+#undef fm_undo_session_start
+#undef rb_session_start
+static int startup_undo_session_start(const struct fm_vfs *fs)
+{
+    (void)fs;assert(startup_recovery_active);
+    pthread_mutex_lock(&startup_recovery_lock);
+    startup_recovery_entered=1;pthread_cond_signal(&startup_recovery_changed);
+    while(!startup_recovery_release) pthread_cond_wait(&startup_recovery_changed,&startup_recovery_lock);
+    pthread_mutex_unlock(&startup_recovery_lock);
+    return 0;
+}
+static int startup_bin_session_start(const struct fm_vfs *fs)
+{
+    (void)fs;assert(startup_recovery_active && startup_recovery_release);
+    /* End this isolated startup replay before unrelated discovery I/O. */
+    pthread_exit(NULL);
+    return 0;
+}
+#endif
 #undef fm_registry_root_get
 #undef fm_registry_root_set
 extern int fm_registry_root_get(uint32_t,const char *,const char *,char *,unsigned);
@@ -216,7 +246,7 @@ static int footprint_master_save(const char *directory,unsigned left,unsigned ri
 #undef pthread_create
 #ifndef DESK_FOOTPRINT_TEST
 /* The new startup regression stops before the scan thread can touch a VFS. */
-const struct fm_vfs *fm_native_vfs(void) { assert(!"unexpected native VFS access");return NULL; }
+const struct fm_vfs *fm_native_vfs(void) { assert(startup_recovery_active);return NULL; }
 #endif
 static int startup_thread_create(pthread_t *thread,const pthread_attr_t *attr,
                                  void *(*entry)(void *),void *arg)
@@ -242,6 +272,34 @@ static void test_initial_personal_programs(void)
     fake_reset();
     puts("PASS fx-acc2-q3 startup: shortcut worker captures personal Programs after profile initialization");
 }
+#ifndef DESK_FOOTPRINT_TEST
+static void test_session_recovery_worker(void)
+{
+    struct desktop *d=calloc(1,sizeof(*d));struct links_worker *w=calloc(1,sizeof(*w));assert(d && w);
+    desk_init(d,&fake_ops,640,480);
+    assert(!pthread_mutex_init(&w->mutex,NULL) && !pthread_cond_init(&w->changed,NULL));
+    w->desktop=d;w->session_start=1;
+    struct links_worker *previous=links_worker;links_worker=w;
+    startup_recovery_active=1;startup_recovery_entered=startup_recovery_release=0;
+    assert(!pthread_create(&w->thread,NULL,links_thread,w));
+    pthread_mutex_lock(&startup_recovery_lock);
+    while(!startup_recovery_entered) pthread_cond_wait(&startup_recovery_changed,&startup_recovery_lock);
+    pthread_mutex_unlock(&startup_recovery_lock);
+    /* Storage is deliberately unable to finish. Event-loop snapshot reads
+     * must still acquire the worker mailbox and return promptly. */
+    struct desk_link_entry entry;
+    uint64_t begin=monotonic();
+    for(unsigned i=0;i<32;i++) assert(links_snapshot(d,&entry,0)==-EAGAIN);
+    assert(monotonic()-begin<100000000ull);
+    pthread_mutex_lock(&startup_recovery_lock);startup_recovery_release=1;
+    pthread_cond_signal(&startup_recovery_changed);pthread_mutex_unlock(&startup_recovery_lock);
+    assert(!pthread_join(w->thread,NULL));
+    startup_recovery_active=0;links_worker=previous;
+    assert(!pthread_cond_destroy(&w->changed) && !pthread_mutex_destroy(&w->mutex));
+    free(w);free(d);fake_reset();
+    puts("PASS desktop startup recovery worker: blocked storage leaves 32 event-loop snapshot reads below 100ms, Undo and bin cleanup run on the existing links thread");
+}
+#endif
 #undef close
 #undef open
 #undef fcntl
@@ -1850,6 +1908,7 @@ int main(int argc,char **argv)
 {
     #ifndef DESK_FOOTPRINT_TEST
     test_custom_launch_result();
+    test_session_recovery_worker();
     #endif
     test_initial_personal_programs();
     test_failed_settings_snapshot();

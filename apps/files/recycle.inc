@@ -387,11 +387,11 @@ static int rb_save(const struct fm_vfs *fs, struct rb_bin *b)
     if (!r) b->dirty = 0;
     return r;
 }
-/* The broker guard serializes owner publication and stale replacement across
- * native and Win32 clients. Never retain it while scanning or moving items. */
-static int rb_try_lock(const struct fm_vfs *fs, const char *path)
+/* Called under the broker guard. Startup requires a recorded dead owner;
+ * contenders can also recover an interrupted owner publication. */
+static int rb_recover(const struct fm_vfs *fs, const char *path, int require_owner)
 {
-    int r=undo_guard(1); if (r) return r;
+    int r=0;
     unsigned char saved[25];
     int fd=fs->open(fs->ctx,path,0);
     if (fd>=0) {
@@ -410,10 +410,18 @@ static int rb_try_lock(const struct fm_vfs *fs, const char *path)
             r=undo_owner(pid,&actual,&start);
             if (r==-ESRCH) r=0;
             else if (!r && actual==pid && start==previous) r=-EEXIST;
-        }
-        /* An incomplete publisher cannot coexist with our broker guard. */
+        } else if (!r && require_owner) r=-EEXIST;
+        /* Contenders can recover incomplete publication under the guard. */
         if (!r) r=fs->unlink(fs->ctx,path);
     } else if (fd!=-ENOENT) r=fd;
+    return r;
+}
+/* The broker guard serializes owner publication and stale replacement across
+ * native and Win32 clients. Never retain it while scanning or moving items. */
+static int rb_try_lock(const struct fm_vfs *fs, const char *path)
+{
+    int r=undo_guard(1); if (r) return r;
+    r=rb_recover(fs,path,0);
     uint32_t pid=0; uint64_t start=0;
     if (!r) r=undo_owner(0,&pid,&start);
     if (!r && !pid) r=-EIO;
@@ -426,14 +434,14 @@ static int rb_try_lock(const struct fm_vfs *fs, const char *path)
 }
 int rb_session_start(const struct fm_vfs *fs)
 {
-    if (!fs || !fs->unlink) return -ENOSYS;
+    if (!fs || !fs->open || !fs->read || !fs->close || !fs->unlink) return -ENOSYS;
     int r=undo_guard(1); if (r) return r;
     int error=0;
     for (char drive='C';drive<='Z';drive++) {
         char dir[RB_DIRLEN],path[FM_PATH];
         r=rb_dir(drive,dir); if (!r) r=rb_join(path,dir,RB_INFO ".lck");
-        if (!r) r=fs->unlink(fs->ctx,path);
-        if (r && r!=-ENOENT && r!=-ENODEV && r!=-ENXIO && !error) error=r;
+        if (!r) r=rb_recover(fs,path,1);
+        if (r && r!=-EEXIST && r!=-ENOENT && r!=-ENODEV && r!=-ENXIO && !error) error=r;
     }
     (void)undo_guard(0); return error;
 }

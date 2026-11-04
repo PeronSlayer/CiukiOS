@@ -186,14 +186,33 @@ static void abandoned_undo_tests(void)
     assert(fm_undo_start(b,&fake_vfs)==-ENOENT);
     assert(fake_lookup("/dest/a.txt")<0 && fake_lookup("/dest/b.txt")>=0);
     assert(fake_lookup("/work/a.txt")>=0 && fake_lookup("/work/b.txt")>=0);
-    /* Bootstrap clears both a recorded history and an abandoned lock. */
+    /* Restart preserves a surviving client's lock AND its previous journal. */
     baseline();
     assert(!fm_job_start(a,&fake_vfs,FM_COPY,paths,1,"/dest"));a->record_undo=1;finish(a);fm_job_destroy(a);
     assert(!fm_job_start(a,&fake_vfs,FM_COPY,paths+1,1,"/dest"));a->record_undo=1;fm_job_step(a);
+    lock=fake_lookup(FM_UNDO_FILE ".lck");assert(lock>=0 && a->undo_locked);
+    int journal=fake_lookup(FM_UNDO_FILE);assert(journal>=0);
+    unsigned char saved[2048];size_t bytes=fake_nodes[journal].meta.size;assert(bytes<=sizeof(saved));
+    memcpy(saved,fake_nodes[journal].data,bytes);
+    owner_self++;owner_status=2;
+    assert(!fm_undo_session_start(&fake_vfs));
+    assert(fake_lookup(FM_UNDO_FILE ".lck")==lock && fake_lookup(FM_UNDO_FILE)==journal);
+    assert(fake_nodes[journal].meta.size==bytes && !memcmp(saved,fake_nodes[journal].data,bytes));
+    owner_status=-EIO;assert(fm_undo_session_start(&fake_vfs)==-EIO);
+    assert(fake_lookup(FM_UNDO_FILE ".lck")==lock && fake_lookup(FM_UNDO_FILE)==journal);
+    /* Once the recorded owner's death is proven, bootstrap discards both. */
+    owner_status=0;
     a->undo_locked=0;fm_job_destroy(a);
     assert(!fm_undo_session_start(&fake_vfs));assert(!fm_undo_session_start(&fake_vfs));
     assert(fake_lookup(FM_UNDO_FILE)<0 && fake_lookup(FM_UNDO_FILE ".lck")<0);
     assert(fm_undo_start(b,&fake_vfs)==-ENOENT && fake_lookup("/dest/a.txt")>=0);
+    /* No recorded identity means bootstrap cannot prove an owner dead. */
+    assert(!fm_write_new(&fake_vfs,FM_UNDO_FILE ".lck","bad",3));
+    assert(!fm_write_new(&fake_vfs,FM_UNDO_FILE,"keep",4));
+    assert(!fm_undo_session_start(&fake_vfs));
+    lock=fake_lookup(FM_UNDO_FILE ".lck");journal=fake_lookup(FM_UNDO_FILE);
+    assert(lock>=0 && journal>=0 && fake_nodes[lock].meta.size==3 && fake_nodes[journal].meta.size==4);
+    assert(!memcmp(fake_nodes[lock].data,"bad",3) && !memcmp(fake_nodes[journal].data,"keep",4));
     fm_undo_owner_hook=NULL;free(a);free(b);fake_assert_clean();
     puts("PASS fx-os-fileops abandoned Undo: dead/reused PID, partial recording/inverse discarded, live old lock retained, query/cleanup errors, logon reset");
 }

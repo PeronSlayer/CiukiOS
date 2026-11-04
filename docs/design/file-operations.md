@@ -269,9 +269,18 @@ The existing broker `PROFILE_ACQUIRE`/`PROFILE_RELEASE` lease guards only the
 short inspect/recover/create transaction; it prevents competing stale-lock
 removers and partially published owner records. It is released before any
 transfer or Recycle Bin locking and is itself released on client death.
-The desktop clears journal and lock once at session bootstrap, before its
-file/discovery workers start. Linux model replays use a process-local atomic
-guard; the target adapter and broker guard have a separate host fixture.
+At desktop bootstrap the existing links worker checks Undo and Recycle Bin
+locks before discovery; storage and process-owner queries never run on the
+desktop event loop. Desktop crash recovery can preserve clients, so bootstrap
+uses the contenders' PID and full 64-bit start-tick check. It removes a lock
+only after proving its recorded owner dead (absent/zombie or a different start
+identity). Live and stopping owners keep their locks, and an owned Undo journal
+is preserved with its lock. Failed owner queries preserve both. Bootstrap also
+leaves incomplete or unidentifiable owner records for contender-side recovery;
+it does not infer death from their age or from desktop restart. Without a lock,
+bootstrap clears the previous Undo journal under the broker guard. Linux model
+replays use a process-local atomic guard; the target adapter and broker guard
+have a separate host fixture.
 
 The lead's fx-os-fileops follow-up specifies Windows 98 Explorer's
 session-lifetime Undo and its loss when Explorer dies. This is the recovery
@@ -282,12 +291,34 @@ as Undo. Rechecked primary sources are the owner's read-only
 and [Shell verbs](https://learn.microsoft.com/en-us/windows/win32/shell/context).
 The existing kernel implementation publishes `ciuki_proc_record.start_tick`
 in `proc_list_snapshot`; it does not recycle PIDs within a boot. No ABI change
-is needed. The bootstrap reset prevents previous-boot history/owners from
-crossing sessions; the start tick distinguishes a reused PID within a session.
+is needed. The start tick distinguishes a reused PID within a session.
+Bootstrap cannot assume that a matching owner identity belongs to a previous
+boot; it preserves that lock until the shared owner check proves death.
 The existing native launcher retains its six-argument and working-directory
 restrictions. DOS autorun retains its 96-character printable command bound;
 DOS cwd differing from the executable's folder is rejected. PIF memory/video
 policy and non-ASCII ANSI-link code pages are not implemented by G8.
+
+### Known limitation for 1.0.0-beta.1: broker restart during stale takeover
+
+The lead accepts review P1 #2 as a known limitation for 1.0.0-beta.1. If
+`w32srv` restarts after contender A proves an owner dead but before A unlinks
+that lock, its in-memory guard lease disappears. Contender B can acquire the
+replacement broker's guard and publish a live lock; A can then unlink B's lock
+and allow simultaneous INFO2 writers, losing restore records. This affects
+native and Win32 stale-lock takeover, including the startup recovery check.
+The host `flock` guard retains exclusion across broker restart and does not
+qualify this boundary. This follow-up changes no broker, ABI, syscall or
+filesystem write path; closing this race requires a separate directive.
+
+The bootstrap policy follows the lead's surviving-client crash-restart
+contract. The Resource Kit and Microsoft sources cited above establish the
+Recycle Bin, Undo and registered-command behavior; they do not specify
+CiukiOS lock ownership or broker-restart atomicity. Host regression evidence
+checks a surviving Win32 client paused during a bin scan: bootstrap preserves
+the exact owner record and INFO2, excludes a contender, and both later deletes
+retain usable restore records and original file bytes. A separate worker
+replay blocks startup storage while event-loop snapshot reads remain bounded.
 
 ## G7/G8 results-view integration
 

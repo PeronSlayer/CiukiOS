@@ -140,6 +140,12 @@ static void eviction(void)
     puts("PASS fx-os-fileops cross-API eviction: T+900ms index 1 survives, T+100ms index 2 evicted, orphan seconds aligned, identical files and full INFO2 bytes");
 }
 static unsigned paused;
+static void restart_scan(const char *path)
+{
+    if(strcmp(path,"C:\\RECYCLED\\Dc1\\*"))return;
+    host_scan_hook=NULL;
+    assert(!raise(SIGSTOP)); /* surviving client resumes after desktop recovery */
+}
 static void pause_scan(const char *path)
 {
     if(strcmp(path,"C:\\RECYCLED\\Dc1\\*"))return;
@@ -157,10 +163,33 @@ static void pause_scan(const char *path)
 }
 static void scan_lock(void)
 {
+    for(unsigned restart=0;restart<2;restart++) {
     host_capacity=1000000;
     assert(shell_mkdirs("C:\\Work\\old-dir"));host_put("C:\\Work\\old-dir\\leaf.txt","old contents");
     win_delete("C:\\Work\\old-dir");host_put("C:\\Work\\win.txt","Win32 contents");host_put("C:\\Work\\native.txt","native contents");
-    host_scan_hook=pause_scan;win_delete("C:\\Work\\win.txt");assert(paused==1 && !host_scan_hook);
+    if(!restart) {
+        host_scan_hook=pause_scan;win_delete("C:\\Work\\win.txt");assert(paused==1 && !host_scan_hook);
+    } else {
+        pid_t client=fork();assert(client>=0);
+        if(!client) { host_scan_hook=restart_scan;win_delete("C:\\Work\\win.txt");_exit(0); }
+        int status;assert(waitpid(client,&status,WUNTRACED)==client && WIFSTOPPED(status));
+        unsigned char lock[24],after[24],before_info[2048],after_info[2048];
+        HANDLE h=CreateFileA("C:\\RECYCLED\\INFO2.lck",0x80000000u,1,0,3,0,0);DWORD bytes=0;
+        assert(h!=K32_INVALID && ReadFile(h,lock,24,&bytes,0) && bytes==24 && CloseHandle(h));
+        assert(get32(lock+8)==(uint32_t)client);
+        unsigned n=read_info(before_info,sizeof(before_info));
+        struct fm_meta before,meta;assert(!nstat(NULL,"/RECYCLED/INFO2.lck",&before));
+        /* These are the replacement desktop's actual startup helpers. */
+        assert(!fm_undo_session_start(&native) && !rb_session_start(&native));
+        struct fm_job *blocked=native_delete("/Work/native.txt");
+        assert(blocked->state==FM_FAILED && blocked->error==EBUSY);destroy(blocked);
+        h=CreateFileA("C:\\RECYCLED\\INFO2.lck",0x80000000u,1,0,3,0,0);bytes=0;
+        assert(h!=K32_INVALID && ReadFile(h,after,24,&bytes,0) && bytes==24 && CloseHandle(h));
+        assert(!memcmp(lock,after,24) && !nstat(NULL,"/RECYCLED/INFO2.lck",&meta) && meta.ino==before.ino);
+        assert(read_info(after_info,sizeof(after_info))==n && !memcmp(before_info,after_info,n));
+        assert(GetFileAttributesA("C:\\Work\\native.txt")==128);
+        assert(!kill(client,SIGCONT) && waitpid(client,&status,0)==client && WIFEXITED(status) && !WEXITSTATUS(status));
+    }
     assert(GetFileAttributesA("C:\\RECYCLED\\INFO2.lck")==~0u);
     struct fm_job *job=native_delete("/Work/native.txt");assert(job->state==FM_DONE);destroy(job);
     unsigned char info[RB_HEADER+3*RB_RECORD];assert(read_info(info,sizeof(info))==sizeof(info) && get32(info+8)==3);
@@ -178,7 +207,9 @@ static void scan_lock(void)
     }
     assert(GetFileAttributesA("C:\\RECYCLED\\Dc2.txt")==~0u && GetFileAttributesA("C:\\RECYCLED\\Dc3.txt")==~0u);
     assert(read_info(info,sizeof(info))==RB_HEADER+RB_RECORD && get32(info+8)==1);clear();
+    }
     puts("PASS fx-os-fileops cross-API lock: Win32 scan paused at +31s, native contention preserves owner/journal/source, retry preserves both restore records and restores bytes");
+    puts("PASS desktop crash restart: surviving Win32 client's lock bytes/inode and INFO2 preserved, contender excluded, both restore records and original bytes survive");
 }
 
 static DWORD win_result(const char *path)
@@ -329,17 +360,24 @@ static void session_cleanup(void)
     seed(0);write_lock((uint32_t)getpid(),self_start(),24);
     const char *dirs[]={"/mnt","/mnt/d","/mnt/d/RECYCLED","/mnt/z","/mnt/z/RECYCLED"};
     for(unsigned i=0;i<5;i++)assert(!nmkdir(NULL,dirs[i]));
-    assert(!fm_write_new(&native,"/mnt/d/RECYCLED/INFO2.lck","old",3));
+    unsigned char dead[24]={0};memcpy(dead,"CIUKRBL1",8);put32(dead+8,(uint32_t)getpid());put64(dead+16,self_start()+(1ull<<32));
+    assert(!fm_write_new(&native,"/mnt/d/RECYCLED/INFO2.lck",dead,sizeof(dead)));
     assert(!fm_write_new(&native,"/mnt/z/RECYCLED/INFO2.lck","old",3));
     assert(!fm_write_new(&native,"/mnt/d/RECYCLED/INFO2","keep",4));
     unsigned char before[2048],after[2048];unsigned n=read_info(before,sizeof(before));
+    fm_undo_owner_hook=failed_native_owner;
+    assert(rb_session_start(&native)==-EIO);
+    struct fm_meta m;assert(!nstat(NULL,"/mnt/d/RECYCLED/INFO2.lck",&m));
+    fm_undo_owner_hook=NULL;
     assert(!rb_session_start(&native));
-    struct fm_meta m;assert(nstat(NULL,"/mnt/d/RECYCLED/INFO2.lck",&m)==-ENOENT && nstat(NULL,"/mnt/z/RECYCLED/INFO2.lck",&m)==-ENOENT);
+    assert(nstat(NULL,"/mnt/d/RECYCLED/INFO2.lck",&m)==-ENOENT && !nstat(NULL,"/mnt/z/RECYCLED/INFO2.lck",&m) && m.size==3);
     assert(!nstat(NULL,"/mnt/d/RECYCLED/INFO2",&m) && m.size==4);
-    assert(GetFileAttributesA("C:\\RECYCLED\\INFO2.lck")==~0u && read_info(after,sizeof(after))==n && !memcmp(before,after,n));
+    unsigned char lock[24];read_lock(lock);assert(get32(lock+8)==(uint32_t)getpid() && get64(lock+16)==self_start());
+    assert(read_info(after,sizeof(after))==n && !memcmp(before,after,n));
     assert(GetFileAttributesA("C:\\RECYCLED\\Dc1.bin")==128 && GetFileAttributesA("C:\\RECYCLED\\Dc2.bin")==128);
-    assert(!rb_session_start(&native));clear();
-    puts("PASS logon cleanup: C/D/Z locks (including matching previous-session identity) removed, missing drives tolerated, INFO2/items preserved, idempotent");
+    assert(!rb_session_start(&native));assert(DeleteFileA("C:\\RECYCLED\\INFO2.lck"));clear();
+    assert(!nunlink(NULL,"/mnt/z/RECYCLED/INFO2.lck"));
+    puts("PASS startup cleanup: dead generation removed, live/unidentified locks retained, failed owner query preserves locks, missing drives tolerated, INFO2/items preserved, idempotent");
 }
 int main(int argc,char **argv)
 {

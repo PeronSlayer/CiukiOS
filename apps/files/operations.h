@@ -14,7 +14,7 @@ int fm_undo_supported(const struct fm_vfs *);
 void fm_undo_free(struct fm_undo_log *);
 int fm_undo_load(const struct fm_vfs *, struct fm_undo_log *);
 int fm_undo_start(struct fm_job *, const struct fm_vfs *);
-/* Session bootstrap only, before starting file workers. Discards history. */
+/* Session bootstrap on a worker: discard history only without a live owner. */
 int fm_undo_session_start(const struct fm_vfs *);
 /* Private host seam shared with Recycle Bin: pid 0 queries self; -ESRCH means dead, other errors
  * refuse recovery. A successful query returns the current start identity. */
