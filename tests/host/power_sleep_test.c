@@ -24,6 +24,8 @@ int ata_power_resume(void) { step('d',0); return resume_fail==4 ? -EIO : 0; }
  * and which one the read-only preflight predicts. */
 static int quiesce_fail, predict;
 static unsigned predictions;
+static int display_error;
+static unsigned display_returns;
 int net_power_quiesce(void) { return quiesce_fail==1 ? -16 : 0; }
 int audio_power_quiesce(void) { return quiesce_fail==2 ? -EIO : 0; }
 int usb_power_quiesce(void) { return quiesce_fail==3 ? -EIO : 0; }
@@ -35,8 +37,15 @@ int audio_power_quiesce_blocked(void) { predictions++; return predict==2 ? -5 : 
 int usb_power_quiesce_blocked(void) { predictions++; return predict==3 ? -5 : 0; }
 int ata_power_quiesce_blocked(uint32_t *channel) { predictions++; if (predict==4) { *channel=1; return -16; } return 0; }
 #include "../../src/kernel/core/power_quiesce.c"
+int dosvm_fullscreen_prepare_power(void) { display_returns++; return display_error; }
 int main(void)
 {
+    display_error=-EBUSY;
+    assert(power_devices_quiesce()==-EBUSY && !ata_fences);
+    assert(power_devices_quiesce_terminal()==-EBUSY && !ata_fences);
+    assert(power_devices_suspend()==-EBUSY && !used);
+    assert(display_returns==3);
+    display_error=0;
     /* The platform's quiesce step (APM critical suspend) leaves the disks
      * reversible: suspend/resume still goes through ata_power_suspend /
      * ata_power_resume; only call 73's terminal barrier fences ATA. */

@@ -7,13 +7,26 @@
 extern int audio_power_quiesce(void);
 extern int usb_power_quiesce(void);
 extern int net_power_quiesce(void);
+/* Optional only for standalone host/provider harnesses. The kernel links
+ * the DOS owner: return/capture it before touching device or firmware state. */
+extern int dosvm_fullscreen_prepare_power(void) __attribute__((weak));
+extern void dosvm_fullscreen_finish_power(void) __attribute__((weak));
+static bool display_terminal;
+static int display_prepare(void)
+{ return dosvm_fullscreen_prepare_power ? dosvm_fullscreen_prepare_power() : 0; }
+static void display_resume(void)
+{
+    if (!display_terminal && dosvm_fullscreen_finish_power) dosvm_fullscreen_finish_power();
+}
 /* The platform's quiesce step (APM critical suspend, the forced fence's
  * first part): network, audio and USB. Never storage: a critical suspend
  * resumes, and ATA has its own reversible transition (ata_power_suspend /
  * ata_power_resume below). Review 4, finding 5. */
 int power_devices_quiesce(void)
 {
-    int e = net_power_quiesce();
+    display_terminal = true;
+    int e = display_prepare();
+    if (!e) e = net_power_quiesce();
     if (!e) e = audio_power_quiesce();
     if (!e) e = usb_power_quiesce();
     return e;
@@ -34,7 +47,9 @@ int power_devices_quiesce_terminal(void)
      * so the first one that refuses is named (call 73 QUERY, [power] record
      * and the logon screen's message). */
     last_refusal = (struct power_refusal){0};
-    int e = refuse(CIUKI_POWER_COMPONENT_NETWORK, 0, net_power_quiesce());
+    display_terminal = true;
+    int e = refuse(CIUKI_POWER_COMPONENT_PROVIDER, 0, display_prepare());
+    if (!e) e = refuse(CIUKI_POWER_COMPONENT_NETWORK, 0, net_power_quiesce());
     if (!e) e = refuse(CIUKI_POWER_COMPONENT_AUDIO, 0, audio_power_quiesce());
     if (!e) e = refuse(CIUKI_POWER_COMPONENT_USB, 0, usb_power_quiesce());
     if (!e) {
@@ -69,7 +84,7 @@ int power_devices_quiesce_preflight(struct power_refusal *out)
 /* Unlike S5, these owners keep all allocations and claims. A failed owner
  * rolls back its own partial work; this coordinator reverses earlier ones. */
 static unsigned sleep_stage;
-static bool sleep_failed;
+static bool sleep_failed, sleep_preparing;
 bool power_devices_resume_ready(void)
 {
     return !sleep_failed && net_power_resume_ready() && audio_power_resume_ready() &&
@@ -84,17 +99,22 @@ int power_devices_resume(void)
     if (sleep_stage >= 1 && (e = net_power_resume()) && !first) first = e;
     sleep_stage = 0;
     if (first) sleep_failed = true;
+    display_resume();
     return first;
 }
 int power_devices_suspend(void)
 {
-    if (sleep_stage) return -EBUSY;
+    if (sleep_stage || sleep_preparing) return -EBUSY;
     if (!power_devices_resume_ready()) return -ENOTSUP;
-    int e = net_power_suspend();
+    sleep_preparing = true;
+    int e = display_prepare();
+    if (e) { display_resume(); sleep_preparing = false; return e; }
+    e = net_power_suspend();
     if (!e) { sleep_stage = 1; e = audio_power_suspend(); }
     if (!e) { sleep_stage = 2; e = usb_power_suspend(); }
     if (!e) { sleep_stage = 3; e = ata_power_suspend(); }
-    if (!e) { sleep_stage = 4; return 0; }
+    if (!e) { sleep_stage = 4; sleep_preparing = false; return 0; }
     int r = power_devices_resume();
+    sleep_preparing = false;
     return r ? r : e;
 }

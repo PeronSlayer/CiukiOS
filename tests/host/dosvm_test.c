@@ -894,6 +894,7 @@ int dosvm_titles_page(const struct dos_identity *owner,uint32_t text,uint32_t ca
     CHECK(!*after || !strcmp(after,"EIGHT"));*count=*after ? 1 : 8;*more=*after ? 0 : 1;*bytes=100;*journal=1;return 0;
 }
 #include "../../src/kernel/vm/vga_hardware.c"
+#include "../../src/kernel/core/power_quiesce.c"
 #include "../../src/kernel/vm/dosvm_fullscreen.c"
 #include "../../src/kernel/vm/dosvm_dma.c"
 #include "../../src/kernel/vm/dosvm_opl.c"
@@ -1334,6 +1335,7 @@ static void test_t23dosperf(void) {}
 #endif
 #include "dosvm_101_video_test.inc"
 #include "dosvm_vbe_window_test.inc"  /* war2vbe: windowed VBE without a native provider */
+#include "dosvm_dosvga_test.inc"
 #include "dosvm_101_revoke_race_test.inc"
 #include "dosvm_101_native_test.inc"
 #include "dosvm_mouse_test.inc"
@@ -1379,6 +1381,7 @@ int main(void)
         test_keyhold(); test_wackyesc(); test_raptorkbd();
         printf("DOS VM keyboard checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0;
     }
+    if (getenv("CIUKI_VM_DOSVGA")) { test_dosvga_all(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DOSPROOF")) { test_dosproof_output(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_RTE200") || getenv("CIUKI_VM_EXCEPTIONS")) {
         test_rte200();

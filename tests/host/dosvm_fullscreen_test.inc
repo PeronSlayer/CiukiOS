@@ -56,7 +56,7 @@ static void test_fullscreen_transport(void)
             fs_saved.plane[p][a]=(a*17u+(a>>8)*29u+p*37u)&255;
         for (unsigned i=0;i<256;i++) for (unsigned k=0;k<3;k++) fs_saved.dac[i][k]=(i*3+k*19)&63;
         fs_saved.latch[0]=0x12; fs_saved.latch[1]=0x67; fs_saved.latch[2]=0x91; fs_saved.latch[3]=0xAB;
-        fs_saved.dac_index=37; fs_saved.dac_component=2;
+        fs_saved.dac_index=37; fs_saved.dac_write_index=37; fs_saved.dac_component=2;
         fs_saved.seq_index=2; fs_saved.gc_index=4; fs_saved.crtc_index=12;
         fs_saved.attr_index=0x32; fs_saved.attr_data_phase=1;
         cvga_init(&fs_card);
@@ -275,7 +275,7 @@ static void test_fullscreen_service(void)
         CHECK((pte&(PTE_U|PTE_W|PTE_PCD|PTE_PWT))==(PTE_U|PTE_W|PTE_PCD|PTE_PWT));
     }
     dosvm_fullscreen_switch(v->task); CHECK(fs_ports);
-    for (unsigned p=0;p<65536;p++) CHECK(!!(fs_bitmap[p/8]&(1u<<(p%8)))==!((p>=0x3B0 && p<0x3BC) || (p>=0x3C0 && p<0x3E0)));
+    for (unsigned p=0;p<65536;p++) CHECK(!!(fs_bitmap[p/8]&(1u<<(p%8)))==!(p==0x3CA || p==0x3CC));
     CHECK((fs_bitmap[0x3BC/8]&0xF0)==0xF0); /* 3BCh-3BFh: parallel port, denied */
     CHECK(fs_bitmap[8192]==0xFF);
     dosvm_fullscreen_switch(&caller); CHECK(!fs_ports);

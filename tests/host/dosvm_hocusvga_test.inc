@@ -102,6 +102,8 @@ static void test_hocusvga_picture(void)
      * back the written six-bit component, then cross the DAC index wrap. */
     port_out(v, 0x3C8, 1, 1);
     port_out(v, 0x3C9, 1, 0xC0);
+    CHECK(v->vga.dac[1][0]==1); /* red is pending until blue commits */
+    port_out(v, 0x3C9, 1, 0); port_out(v, 0x3C9, 1, 0);
     CHECK(dosvm_vga_present(v, capture_row, frame_buffer, 1080, &damage) == 1);
     q.flags = 0;
     CHECK(cvp_present(&reference_presenter, &v->vga, &format, &q, reference_buffer, &stats) == CVP_OK);

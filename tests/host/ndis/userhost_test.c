@@ -53,7 +53,8 @@ static void ports(void)
     struct arch_io_range last={65535,65536};
     assert(arch_io_bitmap(bitmap,&last,1));assert(bitmap[8191]==0x7f && bitmap[8192]==0xff);
     assert(arch_io_bitmap(bitmap,0,0));arch_vga_bitmap(bitmap,true);
-    assert(bitmap[0xc000/8]==0xff && !bitmap[0x3b0/8]);
+    assert(bitmap[0xc000/8]==0xff && bitmap[0x3b0/8]==0xff);
+    assert(!(bitmap[0x3CC/8]&(1u<<(0x3CC%8))) && (bitmap[0x3C9/8]&(1u<<(0x3C9%8))));
     assert(arch_io_bitmap(bitmap,0,0));assert(bitmap[0x3b0/8]==0xff);
 }
 static void memory_stop(void)

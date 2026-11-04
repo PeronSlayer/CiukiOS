@@ -37,11 +37,12 @@ static void indexes(const cvga_state *v, const struct vga_hardware_bus *b)
     hw_wr(b,0x3C4,v->seq_index); hw_wr(b,0x3CE,v->gc_index); hw_wr(b,crport(v),v->crtc_index);
     hw_rd(b,crport(v)+6); hw_wr(b,0x3C0,v->attr_index);
     if (!v->attr_data_phase) hw_rd(b,crport(v)+6);
+    if (v->dac_read_mode) hw_wr(b,0x3C8,v->dac_write_index);
     hw_wr(b,v->dac_read_mode ? 0x3C7 : 0x3C8,v->dac_index);
     /* Restore a partial DAC transaction by replaying its preceding components. */
     for (unsigned k=0;k<v->dac_component && k<3;k++) {
         if (v->dac_read_mode) hw_rd(b,0x3C9);
-        else hw_wr(b,0x3C9,v->dac[v->dac_index][k]);
+        else hw_wr(b,0x3C9,v->dac_pending[k]);
     }
     hw_wr(b,0x3C3,v->enable);
 }
@@ -154,14 +155,17 @@ static void cells_load(cvga_state *v, const struct vga_hardware_bus *b, unsigned
         if ((k&255)==255) kpreempt_point();
     }
 }
-static void read_registers(cvga_state *v, const struct vga_hardware_bus *b, bool dac8, bool palette)
+static void read_registers(cvga_state *v, const struct vga_hardware_bus *b, bool dac8, bool palette, bool shadow)
 {
     v->misc=hw_rd(b,0x3CC); v->feature=hw_rd(b,0x3CA);
     if (b->readable_enable) v->enable=hw_rd(b,0x3C3);
-    v->seq_index=hw_rd(b,0x3C4); v->gc_index=hw_rd(b,0x3CE); v->crtc_index=hw_rd(b,crport(v));
-    bool data;
-    v->attr_index=vga_attr_address(b,crport(v)+6,&data); v->attr_data_phase=data;
-    v->dac_mask=hw_rd(b,0x3C6); v->dac_index=hw_rd(b,0x3C8); v->dac_component=0; v->dac_read_mode=0;
+    if (!shadow) {
+        v->seq_index=hw_rd(b,0x3C4); v->gc_index=hw_rd(b,0x3CE); v->crtc_index=hw_rd(b,crport(v));
+        bool data;
+        v->attr_index=vga_attr_address(b,crport(v)+6,&data); v->attr_data_phase=data;
+        v->dac_index=hw_rd(b,0x3C8); v->dac_write_index=v->dac_index; v->dac_component=0; v->dac_read_mode=0;
+    }
+    v->dac_mask=hw_rd(b,0x3C6);
     for (unsigned i=0;i<5;i++) { hw_wr(b,0x3C4,i); v->seq[i]=hw_rd(b,0x3C5); }
     for (unsigned i=0;i<9;i++) { hw_wr(b,0x3CE,i); v->gc[i]=hw_rd(b,0x3CF); }
     for (unsigned i=0;i<25;i++) { hw_wr(b,crport(v),i); v->crtc[i]=hw_rd(b,crport(v)+1); }
@@ -172,15 +176,17 @@ static void read_registers(cvga_state *v, const struct vga_hardware_bus *b, bool
         hw_rd(b,crport(v)+6); hw_wr(b,0x3C0,(uint8_t)(i<16 ? i : i|(v->attr_index&0x20u))); v->attr[i]=hw_rd(b,0x3C1);
     }
     hw_rd(b,crport(v)+6); hw_wr(b,0x3C0,v->attr_index);
-    hw_wr(b,0x3C7,0);
-    for (unsigned i=0;i<256;i++) {
-        for (unsigned k=0;k<3;k++) v->dac[i][k]=hw_rd(b,0x3C9)&(dac8 ? 255 : 63);
-        if (!(i&15)) kpreempt_point();
+    if (!shadow) {
+        hw_wr(b,0x3C7,0);
+        for (unsigned i=0;i<256;i++) {
+            for (unsigned k=0;k<3;k++) v->dac[i][k]=hw_rd(b,0x3C9)&(dac8 ? 255 : 63);
+            if (!(i&15)) kpreempt_point();
+        }
     }
     indexes(v,b);
 }
 void vga_hardware_read_registers(cvga_state *v, const struct vga_hardware_bus *b, bool dac8)
-{ read_registers(v,b,dac8,true); }
+{ read_registers(v,b,dac8,true,false); }
 void vga_hardware_capture_planes(cvga_state *v, const struct vga_hardware_bus *b)
 {
     planar(b);
@@ -206,9 +212,9 @@ void vga_hardware_capture(cvga_state *v, const struct vga_hardware_bus *b)
  * expiry leaves whole pages. The final read of offset FFFFh loads the
  * latches as the full capture does; the model keeps that byte's value. */
 static uint16_t capture(cvga_state *v, const struct vga_hardware_bus *b, uint16_t pages,
-                        bool (*expired)(void *), void *ctx, bool palette)
+                        bool (*expired)(void *), void *ctx, bool palette, bool shadow)
 {
-    read_registers(v,b,false,palette);
+    read_registers(v,b,false,palette,shadow);
     cpu_planes(v,b);
     /* fx-fstext: the adapter's own CRTC addressing, just read. */
     bool cells=cells_odd_even(v,v->crtc[0x14],v->crtc[0x17]);
@@ -244,9 +250,12 @@ static uint16_t capture(cvga_state *v, const struct vga_hardware_bus *b, uint16_
 }
 uint16_t vga_hardware_capture_pages(cvga_state *v, const struct vga_hardware_bus *b, uint16_t pages,
                                     bool (*expired)(void *), void *ctx)
-{ return capture(v,b,pages,expired,ctx,true); }
+{ return capture(v,b,pages,expired,ctx,true,false); }
 uint16_t vga_hardware_capture_service(cvga_state *v, const struct vga_hardware_bus *b, uint16_t pages, bool palette)
-{ return capture(v,b,pages,0,0,palette); }
+{ return capture(v,b,pages,0,0,palette,false); }
+uint16_t vga_hardware_capture_shadow(cvga_state *v, const struct vga_hardware_bus *b, uint16_t pages,
+                                    bool (*expired)(void *), void *ctx, bool palette)
+{ return capture(v,b,pages,expired,ctx,palette,true); }
 /* fx-modex: QEMU's std VGA keeps the planes compacted by display address:
  * while CRTC 14h bit 6 (doubleword addressing) is set it shifts a CPU plane
  * offset right by two (hw/display/vga.c v11.1.2, vga_mem_writeb/readb), so

@@ -91,8 +91,8 @@ static void test_war2ret_status(void)
     CHECK(ms * 1000ull >= 33 * period_us);
     CHECK(!w2r_passed(0x3DA) && !w2r_passed(0x3BA));
     CHECK(status_logs == records + 1 && strstr(last_status_log, " adapter=toggling reads=16 source=vm-clock"));
-    /* Every other VGA register stays the guest's (Windows 98 full screen). */
-    static const uint16_t passed[] = {0x3C0, 0x3C1, 0x3C4, 0x3C5, 0x3C7, 0x3C8, 0x3C9, 0x3CC, 0x3CE, 0x3CF, 0x3D4, 0x3D5, 0x3B4, 0x3B5};
+    /* fx-dosvga: read-only aliases pass; cursor/extension pairs trap. */
+    static const uint16_t passed[] = {0x3CA,0x3CC};
     for (unsigned i = 0; i < ARRAY_SIZE(passed); i++) CHECK(w2r_passed(passed[i]));
     /* The trapped read is still an adapter read: it resets the attribute
      * flip-flop (IBM VGA, Input Status 1). */
@@ -125,9 +125,9 @@ static void test_war2ret_status(void)
     v = w2r_vm(false, &key);
     records = status_logs;
     w2r_enter(v);
-    CHECK(w2r_passed(0x3DA) && w2r_passed(0x3BA) && status_logs == records);
+    CHECK(!w2r_passed(0x3DA) && !w2r_passed(0x3BA) && status_logs == records);
     w2r_close(v);
-    puts("PASS fx-war2ret status: QEMU's toggling Input Status 1 is trapped and follows the VM's retrace clock in a VGA full screen (35 retraces >= 33 frames, flip-flop reset, V86/PM); a scanout-timed adapter passes it");
+    puts("PASS fx-war2ret status: QEMU's toggling Input Status 1 follows the VM's retrace clock (35 retraces >= 33 frames, flip-flop reset, V86/PM); scanout-timed status stays trapped to shadow AC phase");
 }
 
 /* 2. What the evidence showed: the game's text-mode error in full screen,

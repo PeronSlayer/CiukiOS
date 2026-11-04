@@ -35,6 +35,7 @@ static void (*restore_hook)(void);
 static uint64_t fake_tsc;
 static char periodic[4096];
 static unsigned periodic_bytes, periodic_rows;
+static char vga_record[240];
 
 #ifndef F186_BUDGET
 void klog_periodic(const char *fmt,...)
@@ -89,7 +90,14 @@ static uint64_t read_tsc_unserialized(void) { return fake_tsc; } /* fx-doomwin s
 static bool dosvm_in_irq(const struct dosvm *v) { (void)v; return false; }
 #ifndef F186_BUDGET
 void rec_diag_disk_bootlog(const char *probe, const char *fmt, ...)
-{ (void)probe; (void)fmt; CHECK(cpu_flags & 0x200); rows++; }
+{
+    (void)probe; CHECK(cpu_flags & 0x200); rows++;
+    if (strstr(fmt,"group=vm_perf_vga ")) {
+        va_list ap; va_start(ap,fmt);
+        int n=vsnprintf(vga_record,sizeof(vga_record),fmt,ap); va_end(ap);
+        CHECK(n>0 && n<(int)sizeof(vga_record));
+    }
+}
 /* Other public entry points in this production include are not exercised. */
 int dosvm_read(struct dosvm *v, uint32_t at, void *out, uint32_t n)
 { (void)v; (void)at; (void)out; (void)n; abort(); }
@@ -140,6 +148,7 @@ static void next_interval_producer(void)
 {
     CHECK(cpu_flags & 0x200);
     CHECK(vm.perf.active_interval==1 && vm.perf.reporting);
+    vm.fullscreen=false; vm.vbe_mode=0; /* a mode switch after the snapshot */
     /* Run real producers immediately on IF restore, before ranking/clearing.
      * Raw scalar updates and hot entries belong solely to the next interval. */
     vm.video_frames+=3; vm.perf.timer_cycles+=7; vm.perf.audio_cycles+=5;
@@ -303,7 +312,7 @@ int main(void)
             CHECK(vm.perf.sample[0].top_port[0].count==dense);
             CHECK(vm.perf.sample[0].top_vector[0].count==dense);
             if (dense) {
-                CHECK(rows==45 && vm.perf.sample[0].top_port[0].id==255 && /* baseline rows, IF row, two F3-47 disk rows, t23-dosperf presenter row */
+                CHECK(rows==46 && vm.perf.sample[0].top_port[0].id==255 && /* includes fx-dosvga's state/exit row */
                       vm.perf.sample[0].top_vector[0].id==767);
                 CHECK(blocks==sparse_blocks && access_bytes==sparse_access && copy_bytes==sparse_copy);
                 printf("f3-31 IRQ work phase=%u sparse=dense: blocks=%u scalar_bytes=%u copied_bytes=%u cleared_bytes=%u divisions=%u PASS\n",
@@ -333,6 +342,19 @@ int main(void)
     cpu_flags=0; g_ticks+=DOSVM_PERF_INTERVAL; dosvm_perf_report(&vm);
     CHECK(!cpu_flags && vm.perf.sample_count==3);
     puts("f3-31 IRQ snapshot: detached banks, concurrent producers, reentrant reporter guard, reuse and IF-off deferral PASS");
+    seed(false,0); vm.fullscreen=true; vm.vbe_mode=0x101;
+    vm.perf.cost_count[DOSVM_COST_VGA_IO]=7;
+    vm.perf.cost_cycles[DOSVM_COST_VGA_IO]=3500;
+    restore_hook=next_interval_producer;
+    dosvm_perf_report(&vm);
+    CHECK(vm.perf.sample[0].vga_mode==0x10101);
+    CHECK(strstr(vga_record,"fullscreen=1 vbe=257 exits=7 us=3500"));
+    vm.vbe_mode=0x101;
+    vm.perf.cost_count[DOSVM_COST_VGA_IO]+=2;
+    vm.perf.cost_cycles[DOSVM_COST_VGA_IO]+=90;
+    g_ticks+=DOSVM_PERF_INTERVAL; dosvm_perf_report(&vm);
+    CHECK(strstr(vga_record,"fullscreen=0 vbe=257 exits=2 us=90"));
+    puts("PASS fx-dosvga performance windows: fullscreen/VBE identity, exact exit/time deltas, bounded record");
     test_io_clock();
     return 0;
 }

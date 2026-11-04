@@ -28,6 +28,11 @@ uint16_t vga_hardware_capture_pages(cvga_state *, const struct vga_hardware_bus 
  * clear), so it is read only with `palette`; otherwise the model keeps its
  * own values for those sixteen registers. */
 uint16_t vga_hardware_capture_service(cvga_state *, const struct vga_hardware_bus *, uint16_t pages, bool palette);
+/* The DOS owner traps AC/status and DAC transactions: its model holds the
+ * exact unreadable flip-flop and component cursor. Never infer them from
+ * destructive hardware reads. Native providers use the unshadowed API. */
+uint16_t vga_hardware_capture_shadow(cvga_state *, const struct vga_hardware_bus *, uint16_t pages,
+                                    bool (*expired)(void *), void *, bool palette);
 /* fx-fstext: the model into an adapter that may keep text cells in its own
  * layout (QEMU's std VGA): with the CRTC in word mode, planes 0/1 are also
  * stored through the guest's odd/even window after the sequential transfer,

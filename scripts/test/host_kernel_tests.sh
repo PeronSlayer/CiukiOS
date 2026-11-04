@@ -22,6 +22,11 @@ if [[ ${1:-} == --dosvm-keyboard ]]; then
     dosvm_keyboard=1
     set -- --dosvm
 fi
+dosvm_dosvga=0
+if [[ ${1:-} == --dosvm-dosvga ]]; then
+    dosvm_dosvga=1
+    set -- --dosvm
+fi
 if [[ ${1:-} == --dosvm-exceptions ]]; then
     dosvm_exceptions=1
     set -- --dosvm
@@ -438,7 +443,7 @@ else
             -Wl,--gc-sections -fsanitize=address,undefined -I "$root/src/kernel/include" \
             "$root/tests/host/ledger_test.c" -o "$out/ledger_test_normal"
     }
-    if ((!dosvm_exceptions)); then host_run_group dosvm-profile-build group_profile_build; fi
+    if ((!dosvm_exceptions && !dosvm_dosvga)); then host_run_group dosvm-profile-build group_profile_build; fi
 fi
 # fx-vme: CPU gating belongs to both full and DOS-only canonical runs.
 group_cpu_vme() {
@@ -490,6 +495,8 @@ if ((dosvm_adpcm)); then
     CIUKI_VM_ACC18_AUDIO=1 "$out/dosvm_test"
 elif ((dosvm_keyboard)); then
     CIUKI_VM_KEYBOARD=1 "$out/dosvm_test"
+elif ((dosvm_dosvga)); then
+    CIUKI_VM_DOSVGA=1 "$out/dosvm_test"
 elif ((dosvm_exceptions)); then
     CIUKI_VM_EXCEPTIONS=1 "$out/dosvm_test"
 else
@@ -507,6 +514,11 @@ if ((dosvm_keyboard)); then
     host_summary dosvm-keyboard
     exit
 fi
+if ((dosvm_dosvga)); then
+    host_run_group dosvm-dosvga group_dosvm_default
+    host_summary dosvm-dosvga
+    exit
+fi
 if ((dosvm_exceptions)); then
     host_run_group dosvm-exceptions group_dosvm_default
     host_summary dosvm-exceptions
@@ -517,6 +529,10 @@ group_dosvm_dossched() {
 CIUKI_VM_DOSSCHED=1 "$out/dosvm_test"
 }
 host_run_group dosvm-dossched group_dosvm_dossched
+group_dosvm_dosvga() {
+CIUKI_VM_DOSVGA=1 "$out/dosvm_test"
+}
+host_run_group dosvm-dosvga group_dosvm_dosvga
 group_dosvm_trace() {
 CIUKI_VM_DISK_TRACE=1 "$out/dosvm_test"
 

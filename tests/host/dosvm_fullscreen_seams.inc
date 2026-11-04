@@ -23,6 +23,7 @@ static bool fs_vbe_available;
 static unsigned fs_dac_bits=8;
 static unsigned fs_palette_writes;
 static uint8_t fs_palette_bytes[256*3];
+static void (*fs_dac_hook)(void);
 unsigned display_fullscreen_dac_bits(void) { CHECK(fs_display); return fs_dac_bits; }
 static uint8_t fs_linear[DOS_VBE_BYTES];
 static unsigned fs_linear_writes;
@@ -105,9 +106,13 @@ uint32_t grants_display_pid(void) { return 10; }
 static bool fs_dumb_retrace;
 static uint8_t fs_st01;
 static unsigned fs_status_reads;
+/* Optional independent register/DAC bus; never calls the virtual VGA
+ * implementation used by the guest shadow. Aperture seams stay separate. */
+static uint8_t (*fs_port_in)(uint16_t);
+static void (*fs_port_out)(uint16_t,uint8_t);
 static uint8_t inb(uint16_t p)
 {
-    uint8_t byte=cvga_read_port(&fs_card,p,0);
+    uint8_t byte=fs_port_in ? fs_port_in(p) : cvga_read_port(&fs_card,p,0);
     if (p==0x3BA || p==0x3DA) {
         fs_status_reads++;
         if (fs_dumb_retrace) byte=fs_st01^=9;
@@ -116,7 +121,9 @@ static uint8_t inb(uint16_t p)
 }
 static void outb(uint16_t p,uint8_t b) {
     if (p==0x3C9) fs_palette_bytes[fs_palette_writes++%sizeof(fs_palette_bytes)]=b;
-    cvga_write_port(&fs_card,p,b);
+    if (fs_port_out) fs_port_out(p,b);
+    else cvga_write_port(&fs_card,p,b);
+    if (p==0x3C9 && fs_dac_hook) fs_dac_hook();
 }
 void arch_vga_io(bool on) { fs_ports=on; arch_vga_bitmap(fs_bitmap,on); }
 void arch_vga_status_trap(void) { arch_vga_status_bitmap(fs_bitmap); }
