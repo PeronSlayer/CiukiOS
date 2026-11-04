@@ -149,3 +149,37 @@ Research for fx-beta-dinput (2026-11-03):
   continues routing keyboard, mouse and controllers through the existing engine.
 
 The transport and identity rules above require the lead's integration review.
+
+Review follow-up (2026-11-04): identity lookup snapshots one retained slot at
+a time, including attachment/class/generation eligibility and the identity
+material. It does not call the full capability/state APIs. SHA-256 and
+duplicate comparisons run after restoring interrupts, with a safe point
+between slots; the requested tuple and material are checked again before
+publication. The key bytes and persistent GUID derivation remain unchanged.
+Enumeration is an observation of attached devices, not a reservation against
+future hotplug; every open/read still validates its generation.
+
+The kernel-only snapshot is at most 56 bytes, independent of inventory size.
+USB topology follows at most 16 retained parent links and refuses invalid
+indices/cycles. The host IRQ model charges 10 us for entry/exit and game-port
+scalar work, 20 us for USB lookup/eligibility/material copying, and 2 us per
+topology-loop iteration, including the terminating invalid-cycle check:
+maximum 64 us, below R1's 100 us software budget. These deliberately generous
+software charges are a model, not a physical measurement; firmware gaps and
+actual maxima on the supported machines remain for lead qualification.
+The regression scans all 264 slots with 256 USB controllers, witnesses that
+every hash and scheduling point runs with interrupts enabled, and checks
+duplicate keys, replacement at a safe point and malformed topology.
+
+Default registry seeding now supplies `ThreadingModel=Both` for both input
+classes, matching explicit registration. Microsoft's
+[InprocServer32 documentation](https://learn.microsoft.com/en-us/windows/win32/com/inprocserver32)
+specifies same-apartment activation for Both and main-STA activation when the
+value is absent. The PE probe keeps its STA initialized while a separate
+thread initializes an MTA and repeats COM activation without registering the
+server. Its shared unload assertions release the factory and server lock
+before checking uninitialized objects, initialized objects and surviving
+devices independently, following
+[DllCanUnloadNow](https://learn.microsoft.com/en-us/windows/win32/api/combaseapi/nf-combaseapi-dllcanunloadnow).
+Host PE construction verifies the worker's real thread imports; actual MTA
+activation still requires the lead's runtime evidence.

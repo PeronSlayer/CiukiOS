@@ -49,11 +49,16 @@ static unsigned di_com_probe(di_probe_create create,di_probe_get get,
         DI_PROOF(!factory->vt->query(factory,&unknown_id,&out) && out==factory);
         factory->vt->release(factory);
         DI_PROOF(!factory->vt->lock(factory,1));
+        DI_PROOF(!factory->vt->release(factory) && unload()==1);
+        /* Caller holds the module itself: drop both factory and server lock
+         * before testing whether each object independently prevents unload. */
+        DI_PROOF(!factory->vt->lock(factory,0) && !unload());
         for(unsigned i=0;i<8;i++) {
             IDirectInput *input=0;
             HRESULT hr=create(&classes[family],0,1,ids[i],(void **)&input);
             if ((i>=6)!=!!family) { DI_PROOF(hr==DIERR_NOINTERFACE && !input);continue; }
             DI_PROOF(!hr && input);
+            DI_PROOF(unload()==1); /* uninitialized object alone */
             IDirectInputDevice *device=(void *)1;
             DI_PROOF(input->lpVtbl->CreateDevice(input,&local_GUID_SysKeyboard,&device,0)==DIERR_NOTINITIALIZED && !device);
             DI_PROOF(input->lpVtbl->GetDeviceStatus(input,&local_GUID_SysKeyboard)==DIERR_NOTINITIALIZED);
@@ -61,18 +66,18 @@ static unsigned di_com_probe(di_probe_create create,di_probe_get get,
             DI_PROOF(input->lpVtbl->Initialize(input,0,version)==DIERR_INVALIDPARAM);
             DI_PROOF(input->lpVtbl->Initialize(input,instance,0)==DIERR_NOTINITIALIZED);
             DI_PROOF(!input->lpVtbl->Initialize(input,instance,version));
+            DI_PROOF(unload()==1); /* initialized object alone */
             DI_PROOF(!input->lpVtbl->Initialize(input,instance,version));
             DI_PROOF(!input->lpVtbl->CreateDevice(input,&local_GUID_SysKeyboard,&device,0) && device);
             DI_PROOF(!input->lpVtbl->Release(input));
             DI_PROOF(unload()==1);
             DI_PROOF(!device->lpVtbl->Release(device));
+            DI_PROOF(!unload());
         }
         out=(void *)1;
         DI_PROOF(create(&classes[family],(void *)factory,1,&unknown_id,&out)==DIERR_NOAGGREGATION && !out);
         DI_PROOF(create(&classes[family],0,1,&bad,&out)==DIERR_NOINTERFACE && !out);
-        DI_PROOF(!factory->vt->release(factory) && unload()==1);
-        /* The DLL reference is held by the caller across this final unlock. */
-        DI_PROOF(!factory->vt->lock(factory,0) && !unload());
+        DI_PROOF(!unload());
     }
 #undef DI_PROOF
     return 0;
