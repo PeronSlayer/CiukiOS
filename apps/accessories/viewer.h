@@ -19,6 +19,11 @@ void viewer_free(struct viewer_image *);
  * 0, or -ENOMEM with the picture unchanged. */
 int viewer_rotate(struct viewer_image *, int quarter_turns);
 int viewer_save_bmp(const struct viewer_image *, const char *path);
+enum viewer_export_format { VIEWER_BMP, VIEWER_PNG, VIEWER_JPEG };
+/* Save displayed RGB pixels via a sibling stage; only a successful sync/close
+ * permits replacement. Explicit format must match the extension. JPEG 1..100. */
+int viewer_export(const struct viewer_image *, const char *path, enum viewer_export_format, int jpeg_quality);
+int viewer_export_matches(const char *path, enum viewer_export_format);
 int viewer_is_image_name(const char *name);
 /* Zoom in percent; 0 means best fit. */
 int viewer_zoom_step(int zoom, int direction);
@@ -44,6 +49,8 @@ struct viewer_app {
     char names[VIEWER_FOLDER][96]; unsigned count; int index;
     int zoom;                 /* percent, 0 = best fit */
     int rotation;             /* quarter turns to the right of the file as stored (the view only; files are not rewritten) */
+    enum viewer_export_format export_format;
+    int jpeg_quality;
     /* G27 Set As Wallpaper: mode 0 centered, 1 tiled, 2 stretched; 0 or -errno. NULL disables the commands. */
     int (*wallpaper)(void *host, const char *path, int mode);
     int scroll_x, scroll_y;   /* image pixels at the top-left of the view */
@@ -51,7 +58,7 @@ struct viewer_app {
     struct du_menu menus[3]; struct du_menu_item file_items[12], view_items[9], help_items[1];
 };
 enum { V_M_OPEN = 1, V_M_PREV, V_M_NEXT, V_M_EXIT, V_M_IN, V_M_OUT, V_M_ACTUAL, V_M_FIT, V_M_ABOUT, V_M_PAGESETUP, V_M_PRINT, V_M_RIGHT, V_M_LEFT, V_M_TURN, V_M_WALL_CENTER, V_M_WALL_TILE, V_M_WALL_STRETCH,
-       V_M_SAVE_AS = 30, V_D_SAVE,
+       V_M_SAVE_AS = 30, V_D_SAVE, V_D_FORMAT, V_D_QUALITY,
        V_STATUS = 100, V_PREV, V_NEXT, V_IN, V_OUT, V_FIT, V_ACTUAL, V_OPEN, V_BAND, V_TSEP1, V_TSEP2, V_TSEP3, V_D_OPEN = 200, V_D_INFO };
 int viewer_attach(struct viewer_app *, struct du_ui *, const struct viewer_fs *);
 void viewer_detach(struct viewer_app *);

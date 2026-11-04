@@ -103,6 +103,23 @@ and image output services. The local extracted book is research material only.
   24-bit BMP, with a shared Save dialog and overwrite confirmation. A failed
   save leaves the source intact; use a sibling temporary file then rename.
   BMP rows and padding follow Microsoft's [BITMAPINFOHEADER specification](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/ns-wingdi-bitmapinfoheader).
+  The fx-os-viewexport extension adds lossless RGB PNG and baseline JPEG,
+  using the existing vendored stb_image_write 1.16 callback encoders. Research
+  checked 2026-11-04: Resource Kit Ch. 11, `wrkc11_2.htm`, paragraphs 33/35,
+  describes editing and electronic output with colour fidelity; it does not
+  establish a Kodak PNG Save As list. Microsoft's
+  [Bitmap Storage](https://learn.microsoft.com/en-us/windows/win32/gdi/bitmap-storage)
+  remains the BMP baseline. The
+  [upstream writer API](https://raw.githubusercontent.com/nothings/stb/f58f558c120e9b32c217290b80bad1a0729fbb2c/stb_image_write.h)
+  specifies top-down interleaved RGB, callback error handling by the caller,
+  and JPEG quality 1–100. Viewer chooses the format before the shared Save As
+  dialog so its default extension and overwrite check refer to the actual
+  output path. Mismatched extensions are refused. JPEG defaults to quality 90
+  and is explicitly lossy. Export preserves the displayed RGB pixels (including
+  the decoder's existing transparency composite), not source metadata or ICC
+  profiles; this is not an ICM implementation. All formats use checked writes,
+  flush, sync, close and sibling temporary rename; failure removes the stage
+  and preserves the old destination. Save As refuses the source itself.
 * FORMAT uses G29's generation-checked MEDIA_QUERY_FORMAT/MEDIA_FORMAT service,
   accepts a drive, Quick/Full, FAT family and label, prints capacity and a warning,
   and requires an explicit YES argument before any destructive call. Fixed and

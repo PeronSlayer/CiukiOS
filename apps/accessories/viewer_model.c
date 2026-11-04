@@ -16,9 +16,12 @@ int fsync(int);
 #include <string.h>
 #include <strings.h>
 #include "../../third_party/stb/stb_image.h"
+#include "../../third_party/stb/stb_image_write.h"
 
 static const char *extension(const char *name)
 {
+    const char *base = strrchr(name, '/');
+    name = base ? base + 1 : name;
     const char *dot = strrchr(name, '.');
     return dot && dot != name ? dot + 1 : "";
 }
@@ -93,34 +96,76 @@ int viewer_rotate(struct viewer_image *im, int quarter_turns)
 
 static void bmp32(uint8_t *p, uint32_t n)
 { for (unsigned i = 0; i < 4; i++) p[i] = (uint8_t)(n >> (8 * i)); }
-int viewer_save_bmp(const struct viewer_image *im, const char *path)
+int viewer_export_matches(const char *path, enum viewer_export_format format)
+{
+    if (!path) return 0;
+    const char *e = extension(path);
+    return format == VIEWER_BMP ? !strcasecmp(e, "bmp") :
+           format == VIEWER_PNG ? !strcasecmp(e, "png") :
+           format == VIEWER_JPEG && (!strcasecmp(e, "jpg") || !strcasecmp(e, "jpeg") || !strcasecmp(e, "jpe"));
+}
+struct export_writer { FILE *file; size_t bytes; int error; };
+static void export_bytes(void *ctx, void *data, int n)
+{
+    struct export_writer *w = ctx;
+    if (w->error) return;
+    if (n < 0 || (size_t)n > VIEWER_MAX_FILE - w->bytes) { w->error = -EFBIG; return; }
+    errno = 0;
+    if (fwrite(data, 1, (size_t)n, w->file) != (size_t)n) w->error = errno ? -errno : -EIO;
+    else w->bytes += (size_t)n;
+}
+static int export_bmp(const struct viewer_image *im, struct export_writer *wr)
+{
+    size_t stride = ((size_t)im->width * 3 + 3) & ~(size_t)3;
+    uint8_t header[54] = {'B', 'M'}, *row = calloc(1, stride);
+    if (!row) return -ENOMEM;
+    bmp32(header + 2, (uint32_t)(54 + stride * im->height)); bmp32(header + 10, 54);
+    bmp32(header + 14, 40); bmp32(header + 18, (uint32_t)im->width); bmp32(header + 22, (uint32_t)im->height);
+    header[26] = 1; header[28] = 24; bmp32(header + 34, (uint32_t)(stride * im->height));
+    export_bytes(wr, header, sizeof(header));
+    for (int y = im->height - 1; !wr->error && y >= 0; y--) {
+        for (int x = 0; x < im->width; x++) {
+            uint32_t rgb = im->pixels[(size_t)y * im->width + x];
+            row[3 * x] = (uint8_t)rgb; row[3 * x + 1] = (uint8_t)(rgb >> 8); row[3 * x + 2] = (uint8_t)(rgb >> 16);
+        }
+        export_bytes(wr, row, (int)stride);
+    }
+    free(row);
+    return wr->error;
+}
+int viewer_export(const struct viewer_image *im, const char *path, enum viewer_export_format format, int quality)
 {
     if (!im || !im->pixels || !path || !*path || im->width <= 0 || im->height <= 0 ||
         im->width > VIEWER_MAX_SIDE || im->height > VIEWER_MAX_SIDE ||
         (uint64_t)im->width * im->height > VIEWER_MAX_PIXELS) return -EINVAL;
+    if (!viewer_export_matches(path, format) || (format == VIEWER_JPEG && (quality < 1 || quality > 100))) return -EINVAL;
     size_t output_stride = ((size_t)im->width * 3 + 3) & ~(size_t)3;
-    if (54 + output_stride * (size_t)im->height > VIEWER_MAX_FILE) return -EFBIG;
+    if (format == VIEWER_BMP && 54 + output_stride * (size_t)im->height > VIEWER_MAX_FILE) return -EFBIG;
     if (strlen(path) + 12 >= VIEWER_PATH) return -ENAMETOOLONG;
     char temp[VIEWER_PATH]; snprintf(temp, sizeof(temp), "%s.XXXXXX", path);
     int fd = mkstemp(temp);
     if (fd < 0) return -errno;
     FILE *f = fdopen(fd, "wb");
     if (!f) { int e = errno; close(fd); remove(temp); return -e; }
-    size_t stride = ((size_t)im->width * 3 + 3) & ~(size_t)3;
-    uint8_t header[54] = {'B', 'M'}, *row = calloc(1, stride);
-    bmp32(header + 2, (uint32_t)(54 + stride * im->height)); bmp32(header + 10, 54);
-    bmp32(header + 14, 40); bmp32(header + 18, (uint32_t)im->width); bmp32(header + 22, (uint32_t)im->height);
-    header[26] = 1; header[28] = 24; bmp32(header + 34, (uint32_t)(stride * im->height));
-    int e = row ? 0 : -ENOMEM;
-    if (!e && fwrite(header, 1, sizeof(header), f) != sizeof(header)) e = -EIO;
-    for (int y = im->height - 1; !e && y >= 0; y--) {
-        for (int x = 0; x < im->width; x++) {
-            uint32_t rgb = im->pixels[(size_t)y * im->width + x];
-            row[3 * x] = (uint8_t)rgb; row[3 * x + 1] = (uint8_t)(rgb >> 8); row[3 * x + 2] = (uint8_t)(rgb >> 16);
+    struct export_writer wr = { .file = f };
+    int e = 0;
+    if (format == VIEWER_BMP) e = export_bmp(im, &wr);
+    else {
+        size_t count = (size_t)im->width * im->height;
+        uint8_t *rgb = malloc(count * 3);
+        if (!rgb) e = -ENOMEM;
+        else {
+            for (size_t i = 0; i < count; i++) {
+                rgb[3 * i] = (uint8_t)(im->pixels[i] >> 16);
+                rgb[3 * i + 1] = (uint8_t)(im->pixels[i] >> 8);
+                rgb[3 * i + 2] = (uint8_t)im->pixels[i];
+            }
+            int ok = format == VIEWER_PNG ? stbi_write_png_to_func(export_bytes, &wr, im->width, im->height, 3, rgb, im->width * 3) :
+                     stbi_write_jpg_to_func(export_bytes, &wr, im->width, im->height, 3, rgb, quality);
+            e = wr.error ? wr.error : ok ? 0 : -ENOMEM;
+            free(rgb);
         }
-        if (fwrite(row, 1, stride, f) != stride) e = -EIO;
     }
-    free(row);
     if (fflush(f) && !e) e = -EIO;
     if (!e && fsync(fd)) e = -errno;
     if (fclose(f) && !e) e = -EIO;
@@ -128,6 +173,8 @@ int viewer_save_bmp(const struct viewer_image *im, const char *path)
     if (e) remove(temp);
     return e;
 }
+int viewer_save_bmp(const struct viewer_image *im, const char *path)
+{ return viewer_export(im, path, VIEWER_BMP, 90); }
 
 static const int steps[] = { 10, 25, 33, 50, 67, 100, 150, 200, 300, 400, 800 };
 #define STEPS (int)(sizeof(steps) / sizeof(*steps))

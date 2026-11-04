@@ -93,6 +93,15 @@ class AccessoriesTests(unittest.TestCase):
             renders = folder / "renders"; renders.mkdir()
             env = dict(os.environ, TMPDIR=temp, ASAN_OPTIONS="detect_leaks=0", HOME=str(scratch))
             binary = folder / name
+            fixture = folder / "export-input.bmp"
+            if name == "viewer":
+                from PIL import Image
+                image = Image.new("RGB", (47, 31))
+                image.putdata([((x * 5 + y * 3) % 256, (x * 2 + y * 7) % 256,
+                                (x * 3 + y * 4 + x * y % 11) % 256)
+                               for y in range(31) for x in range(47)])
+                image.save(fixture)
+                original = fixture.read_bytes()
             sources = [*TESTS[name], *TOOLKIT, f"tests/host/desktop/{name}_test.c"]
             help_flags = ["-I", str(ROOT / "sdk/win32/lz32/mspack"), "-DHAVE_INTTYPES_H=1", "-DSIZEOF_OFF_T=8"] if name == "help" else []
             if name != "keymap":
@@ -105,14 +114,20 @@ class AccessoriesTests(unittest.TestCase):
                 (folder / "include/ciuki").symlink_to(ROOT / "sdk/sysroot-overlay/include/ciuki", target_is_directory=True)
                 extra = [*extra, "-I", str(folder / "include"), *ft.includes()]
                 tail = [str(ft.host()), "-pthread"]
+            if name == "viewer":
+                tail += [f"-Wl,--wrap={call}" for call in ("fwrite", "fflush", "fsync", "fclose", "rename")]
             subprocess.run([*FLAGS, *icons.defines(), *INCLUDES, *extra, *(str(ROOT / s) for s in sources), *tail, "-lm", "-o", str(binary)],
                            check=True, env=env)
-            args = {"viewer": [str(scratch), str(ROOT / "misc/CiukiOS_SplashScreen.png"), str(renders)],
+            args = {"viewer": [str(scratch), str(ROOT / "misc/CiukiOS_SplashScreen.png"), str(renders), str(fixture)],
                     "help": [str(scratch), str(renders)], "logview": [str(scratch), str(renders)], "quickview": [str(scratch), str(renders)], "keymap": [],
                     "charmap": [str(ROOT / "assets/fonts/liberation"), str(renders)]}.get(name, [str(renders)])
             result = subprocess.run([str(binary), *args], env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("PASS", result.stdout)
+            if name == "viewer":
+                self.assertIn("PASS fx-os-viewexport", result.stdout)
+                self.assertEqual(fixture.read_bytes(), original)
+                self.check_viewer_exports(scratch, fixture)
             # The tests write the recent list only under the scratch HOME.
             self.assertFalse((Path.home() / "recent.lst").exists() and name in ("viewer", "help") and
                              (Path.home() / "recent.lst").stat().st_mtime > binary.stat().st_mtime)
@@ -120,6 +135,36 @@ class AccessoriesTests(unittest.TestCase):
                 width, height = map(int, p.with_suffix(".size").read_text().split())
                 capture(p.stem, p.read_bytes(), width, height)
             return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(renders.glob("*.xrgb"))}
+
+    def check_viewer_exports(self, scratch, fixture):
+        """Pillow's PNG reader and libjpeg decode Viewer output independently
+        of the application's stb decoder and Paint's fixtures."""
+        from PIL import Image
+        with Image.open(fixture) as source:
+            rotated = source.transpose(Image.Transpose.ROTATE_270).convert("RGB")
+        reference = rotated.tobytes()
+        for name, kind in (("rotated.png", "PNG"), ("rotated.bmp", "BMP"), ("ui.png", "PNG"),
+                           ("ui.jpg", "JPEG"), ("ui.bmp", "BMP"), ("ui-alias.JpEg", "JPEG"),
+                           ("low.jpg", "JPEG"), ("high.jpeg", "JPEG")):
+            with Image.open(scratch / name) as output:
+                self.assertEqual(output.format, kind)
+                self.assertEqual(output.size, (31, 47))
+                actual = output.convert("RGB").tobytes()
+                if kind != "JPEG": self.assertEqual(actual, reference, name)
+                else:
+                    mae = sum(abs(a - b) for a, b in zip(actual, reference)) / len(reference)
+                    self.assertLess(mae, 50 if name == "low.jpg" else 6, name)
+        def error(name):
+            with Image.open(scratch / name) as im:
+                data = im.convert("RGB").tobytes()
+            return sum((a - b) ** 2 for a, b in zip(data, reference)) / len(reference)
+        low, high = error("low.jpg"), error("high.jpeg")
+        self.assertLess(high, low * 0.7)
+        self.assertGreater((scratch / "high.jpeg").stat().st_size, (scratch / "low.jpg").stat().st_size)
+        self.assertEqual(list(scratch.glob("*.??????")), [])  # no sibling stages remain
+        self.assertFalse((scratch / "mismatch.jpg").exists())
+        self.assertFalse((scratch / "cancel.png").exists())
+        print(f"Viewer exports: exact rotated PNG/BMP; JPEG MSE low={low:.3f}, high={high:.3f}; dimensions 31x47; no stages")
 
     def check_renders(self, actual):
         for name, digest in actual.items():
@@ -179,6 +224,8 @@ class AccessoriesTests(unittest.TestCase):
         data = (ROOT / "third_party/stb/stb_image.h").read_bytes()
         self.assertEqual(hashlib.sha256(data).hexdigest(), "594c2fe35d49488b4382dbfaec8f98366defca819d916ac95becf3e75f4200b3")
         self.assertIn(b"ALTERNATIVE A - MIT License", (ROOT / "third_party/stb/LICENSE").read_bytes())
+        self.assertEqual(hashlib.sha256((ROOT / "third_party/stb/stb_image_write.h").read_bytes()).hexdigest(),
+                         "cbd5f0ad7a9cf4468affb36354a1d2338034f2c12473cf1a8e32053cb6914a05")
 
     def test_image_inventory(self):
         build = load("acc_build_inventory", ROOT / "apps/desktop/build_desktop.py")
