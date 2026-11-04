@@ -1033,6 +1033,9 @@ static void test_dpmi_irq_late_return(void)
         dosvm_isr_begin(v, foreign, 5);
         cur = inner; pm_iret(v); at_stub(v, DPMI_PM_IRQRET);
         CHECK(v->info.state < DOSVM_STOPPING && d->depth == 1 && d->stats.stale == stale);
+        /* Records carry virtual flags; PM CPU returns hide VIF/VIP from
+         * the client's native PUSHFD while PVI remains disabled. */
+        interrupted.tf.eflags &= ~(V86_VIF | V86_VIP);
         CHECK(!memcmp(&cur, &interrupted, sizeof(cur)) && v->perf.isr_late_return == i + 1);
         CHECK(v->perf.isr[0].count == i + 1 && v->perf.isr[5].count == i + 1 &&
               v->perf.isr[7].count == i && v->monitor.pic[0].isr == 0x81);

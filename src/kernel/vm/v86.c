@@ -38,7 +38,7 @@ int v86_begin(struct v86 *v, uint64_t now, uint32_t ticks)
     v->state = V86_RUNNING;
     v->ticks = now;
     v->deadline = now + ticks;
-    v->vif = true;
+    v86_set_vif(v, true);
     v->shadow = false;
     v->result = 0;
     memset(&v->fault, 0, sizeof(v->fault));
@@ -298,17 +298,20 @@ static int copyseg(struct v86 *v, uint32_t seg, uint32_t off, void *buf, unsigne
 /* f3-04: a 386 in real mode keeps FLAGS bits 12-14 that POPF/IRET load;
  * 8086/286 detection (DOS/16M, DOS/4GW: "protected mode available only
  * with 386 or 486") sets them and reads them back with PUSHF. DOS VMs keep
- * them as virtual state; the CPU always runs the guest with IOPL 0, NT 0. */
+ * them as virtual state on the legacy software path. The fx-vme native
+ * policy reports IOPL=3 and ignores IOPL writes, including monitor fallbacks;
+ * the CPU always runs the guest with physical IOPL 0, NT 0 on return. */
 static uint32_t guest_flags(const struct v86 *v, const struct v86_frame *f)
 {
-    return (f->tf.eflags & (v->track_boundaries ? (0xCD5u & ~V86_TF) : 0xCD5u)) | 2u | (v->vif ? V86_IF : 0) |
-           (v->track_boundaries ? v->vflags : 0u);
+    return (f->tf.eflags & (v->track_boundaries ? (0xCD5u & ~V86_TF) : 0xCD5u)) | 2u | (v86_vif(v) ? V86_IF : 0) |
+           (v->track_boundaries ? (v->vme ? (0x3000u | (v->vflags & 0x4000u)) : v->vflags) : 0u);
 }
 
 static void set_flags(struct v86 *v, struct v86_frame *f, uint32_t flags)
 {
-    v->vif = !!(flags & V86_IF);
-    if (v->track_boundaries) v->vflags = (uint16_t)(flags & 0x7000u);
+    v86_set_vif(v, !!(flags & V86_IF));
+    if (v->track_boundaries) v->vflags = (uint16_t)((flags & 0x4000u) |
+        (v->vme ? 0x3000u : (flags & 0x3000u)));
     /* IOPL, NT, VM, VIF/VIP and guest TF never control the host return. */
     f->tf.eflags = (flags & 0xCD5u) | V86_VM | V86_IF | 2u;
 }
@@ -342,7 +345,7 @@ int v86_reflect(struct v86 *v, struct v86_frame *f, uint8_t vector)
     setlow(&f->tf.user_esp, sp);
     f->tf.eip = ip;
     f->tf.cs = cs;
-    v->vif = false;
+    v86_set_vif(v, false);
     v->shadow = false;
     f->tf.eflags &= ~V86_TF;
     v->state = V86_RUNNING;
@@ -362,7 +365,7 @@ int v86_irq_pending(const struct v86 *v) { return dosvm_pic_pending(v); }
 
 int v86_irq_deliver(struct v86 *v, struct v86_frame *f)
 {
-    if (!v->vif || v->shadow) return 0;
+    if (!v86_vif(v) || v->shadow) return 0;
     dosvm_pic_cascade(v);
     int irq = dosvm_pic_pending(v);
     if (irq < 0) return 0;
@@ -430,7 +433,7 @@ void v86_prepare_return(struct v86 *v, struct v86_frame *f)
 {
     if (!v->track_boundaries) return;
     if (!v->shadow && stack_switch_len(v, f->tf.cs, f->tf.eip)) shadow_arm(v, f->tf.cs, f->tf.eip);
-    if (v->vif && v86_irq_pending(v) >= 0) f->tf.eflags |= V86_TF;
+    if (v86_vif(v) && v86_irq_pending(v) >= 0) f->tf.eflags |= V86_TF;
     else f->tf.eflags &= ~V86_TF;
 }
 void v86_retire_shadow(struct v86 *v, const struct v86_frame *f)
@@ -563,12 +566,12 @@ int v86_emulate(struct v86 *v, struct v86_frame *f)
         v->stats.insn[V86_POPF]++;
         break;
     case 0xFA:
-        v->vif = false;
+        v86_set_vif(v, false);
         v->stats.insn[V86_CLI]++;
         break;
     case 0xFB:
-        v->shadow = !v->vif;
-        v->vif = true;
+        v->shadow = !v86_vif(v);
+        v86_set_vif(v, true);
         if (v->shadow && (!v->track_boundaries || v86_irq_pending(v) >= 0))
             f->tf.eflags |= V86_TF; /* retire the next instruction before injecting */
         else

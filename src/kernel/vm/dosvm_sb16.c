@@ -781,7 +781,7 @@ void dosvm_audio_sample(struct dosvm *v, bool running)
     if (!s->irq_entry_pending) return;
     if (v->fullscreen_parked || v->fullscreen_hold || v->fullscreen_suspended) s->cadence.parked++;
     else if (!running) s->cadence.descheduled++;
-    else if (!s->irq_entry_ready && !v->monitor.vif) s->cadence.if_clear++;
+    else if (!s->irq_entry_ready && !v86_vif(&v->monitor)) s->cadence.if_clear++;
 }
 bool dosvm_audio_advance(struct dosvm *v, uint64_t elapsed)
 {

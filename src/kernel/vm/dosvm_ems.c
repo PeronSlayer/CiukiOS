@@ -230,7 +230,7 @@ int dosvm_ems_return(struct dosvm *v,struct v86_frame *f)
     if (!dosvm_range(v,vm_ptr(vm_u16(frame+2),vm_u16(frame)),1,false)) return -EFAULT;
     f->tf.eip=vm_u16(frame); f->tf.cs=vm_u16(frame+2); vm_low(&f->tf.user_esp,c->sp+6);
     unsigned flags=vm_u16(frame+4);
-    v->monitor.vif=!!(flags&V86_IF);
+    v86_set_vif(&v->monitor, !!(flags&V86_IF));
     f->tf.eflags=(flags&0xCD5u)|V86_VM|V86_IF|2;
     f->tf.eax&=~0xFF00u; v->memory.depth--; return 0;
 }

@@ -6451,6 +6451,14 @@ memory locked"). Any other value returns EINVAL.
 ```c
 #define CIUKI_DOSVM_MEMORY_PAGED 0u
 #define CIUKI_DOSVM_MEMORY_LOCKED 1u
+```
+
+fx-vme CREATE cpu_flags: per-program Advanced compatibility setting.
+Zero enables CPU-detected VME; this bit keeps the legacy software monitor.
+Unknown bits return EINVAL. The setting applies for the session lifetime.
+
+```c
+#define CIUKI_DOSVM_CPU_DISABLE_VME 1u
 #define CIUKI_DOSVM_VIDEO_READY 1u
 ```
 
@@ -6659,13 +6667,21 @@ WAIT_PRESENT
 112
 
 ```c
-struct ciuki_dosvm_limits limits;
+struct {
+         struct ciuki_dosvm_limits limits;
 ```
 
 112: CREATE input (fx-pif)
 
 ```c
+uint32_t cpu_flags;
+```
+
+128: CREATE, CIUKI_DOSVM_CPU_*
+
+```c
 };
+       };
       };
 ```
 

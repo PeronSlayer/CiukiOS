@@ -17,7 +17,7 @@ clang "${flags[@]}" -ffunction-sections -fdata-sections -Wl,--gc-sections -pthre
     "$root/src/kernel/lib/fmt.c" "$root/src/kernel/lib/sha256.c" \
     "$root/src/kernel/vm/virtual_vga.c" "$root/src/kernel/vm/virtual_vga_bios.c" \
     "$root/src/kernel/vm/vga_x86.c" "$root/src/kernel/vm/vga_presenter.c" \
-    "$root/src/kernel/net/bridge.c" "$root/src/kernel/vm/dosvm_ipx.c" "$root/src/kernel/vm/dosvm_ne2000.c" \
+    "$root/src/kernel/net/ipx_config.c" "$root/src/kernel/net/bridge.c" "$root/src/kernel/vm/dosvm_ipx.c" "$root/src/kernel/vm/dosvm_ne2000.c" \
     "$out/audio_vm_source.o" "$out/audio_opl3.o" "$out/audio_mixer.o" \
     "$pool" -Wl,-u,pool_fixture_start -o "$out/lifecycle_test"
 "$out/lifecycle_test"

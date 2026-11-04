@@ -22,8 +22,8 @@ void cpu_detect(void)
     cpuid(1, &a, &b, &c, &d);
     g_cpu_signature = a;
     /* Intel SDM 23.3/23.4: the same CPUID bit qualifies VME and PVI.
-     * Capability is separate from use: PVI alone cannot track a PM
-     * PUSHF/CLI/POPF region. See docs/validation/fx-t23-perfdos.md. */
+     * The TSS is initialized before main enables VME. PVI remains off:
+     * PM POPFD does not restore VIF (validation/fx-vme.md). */
     g_cpu_vme = !!(d & (1u << 1));
     g_cpu_tsc = d & (1u << 4);
     g_cpu_pse = d & (1u << 3);

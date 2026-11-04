@@ -23,6 +23,7 @@ struct dosbox_window {
     /* fx-dosmode: Program > Advanced (Advanced Program Settings). The
      * dialog edits a draft; its OK keeps it for the sheet's OK/Apply. */
     struct dosbox_dosmode dosmode_draft;
+    unsigned disable_vme_draft;
     int advanced, advanced_field, advanced_focus;
 };
 /* kind: the control; row/col/cols: its place on the page (cols equal
@@ -227,7 +228,7 @@ static inline int db_apply(struct dosbox_window *w, int close_sheet)
  * configuration and the two files. Controls that CiukiOS does not implement
  * ("Prevent MS-DOS-based programs from detecting Windows", "Suggest MS-DOS
  * mode as necessary", Configuration...) are not shown. */
-enum { DB_ADV_MODE, DB_ADV_WARN, DB_ADV_CURRENT, DB_ADV_CUSTOM, DB_ADV_CONFIG, DB_ADV_AUTOEXEC, DB_ADV_OK, DB_ADV_CANCEL, DB_ADV_FIELDS };
+enum { DB_ADV_MODE, DB_ADV_WARN, DB_ADV_CURRENT, DB_ADV_CUSTOM, DB_ADV_CONFIG, DB_ADV_AUTOEXEC, DB_ADV_VME, DB_ADV_OK, DB_ADV_CANCEL, DB_ADV_FIELDS };
 #define DB_ADV_X (DB_SX+20)
 #define DB_ADV_Y (DB_SY+14)
 #define DB_ADV_W 520
@@ -244,6 +245,7 @@ static inline struct du_rect db_adv_rect(int field)
     case DB_ADV_CUSTOM: return (struct du_rect){DB_ADV_X+40,DB_ADV_Y+104,DB_ADV_W-56,18};
     case DB_ADV_CONFIG: return (struct du_rect){DB_ADV_X+40,DB_ADV_Y+146,DB_ADV_W-56,84};
     case DB_ADV_AUTOEXEC: return (struct du_rect){DB_ADV_X+40,DB_ADV_Y+256,DB_ADV_W-56,84};
+    case DB_ADV_VME: return (struct du_rect){DB_ADV_X+16,DB_ADV_Y+346,DB_ADV_W-32,18};
     case DB_ADV_OK: return (struct du_rect){DB_ADV_X+DB_ADV_W-10-2*DB_BUTTON_W-6,DB_ADV_Y+DB_ADV_H-32,DB_BUTTON_W,DB_BUTTON_H};
     default: return (struct du_rect){DB_ADV_X+DB_ADV_W-10-DB_BUTTON_W,DB_ADV_Y+DB_ADV_H-32,DB_BUTTON_W,DB_BUTTON_H};
     }
@@ -265,6 +267,7 @@ static inline void db_advanced_open(struct dosbox_window *w)
 {
     if (w->draft.dosmode.magic!=DOSBOX_DOSMODE_MAGIC) dosbox_dosmode_default(&w->draft.dosmode,w->draft.key);
     w->dosmode_draft=w->draft.dosmode; snprintf(w->dosmode_draft.key,sizeof(w->dosmode_draft.key),"%s",w->draft.key);
+    w->disable_vme_draft=w->draft.disable_vme;
     w->advanced=1; w->advanced_field=db_adv_enabled(w,DB_ADV_MODE) ? DB_ADV_MODE : DB_ADV_CANCEL;
     w->advanced_focus=0; w->notice[0]=0; w->dirty=1;
 }
@@ -285,7 +288,7 @@ static inline void db_advanced_ok(struct dosbox_window *w)
     if (dosbox_dosmode_map(m,0,plan)) { free(plan); db_notice(w,"These CiukiDOS mode settings are not valid."); return; }
     dosbox_dosmode_report(plan,lines,sizeof(lines));
     unsigned unsupported=plan->unsupported; free(plan);
-    w->draft.dosmode=*m; w->advanced=0;
+    w->draft.dosmode=*m; w->draft.disable_vme=w->disable_vme_draft; w->advanced=0;
     if (m->enabled && m->custom && unsupported) snprintf(text,sizeof(text),"Not supported in CiukiDOS mode: %s.",lines);
     else snprintf(text,sizeof(text),"CiukiDOS mode settings are saved with OK or Apply.");
     db_notice(w,text);
@@ -307,6 +310,7 @@ static inline void db_adv_toggle(struct dosbox_window *w, int field)
     else if (field==DB_ADV_WARN) m->warn=!m->warn;
     else if (field==DB_ADV_CURRENT) m->custom=0;
     else if (field==DB_ADV_CUSTOM) m->custom=1;
+    else if (field==DB_ADV_VME) w->disable_vme_draft=!w->disable_vme_draft;
     w->dirty=1;
 }
 static inline int db_advanced_input(struct dosbox_window *w, const struct ciuki_input_event *e)
@@ -318,7 +322,7 @@ static inline int db_advanced_input(struct dosbox_window *w, const struct ciuki_
             w->advanced_field=f; w->dirty=1;
             if (f==DB_ADV_OK) db_advanced_ok(w);
             else if (f==DB_ADV_CANCEL) w->advanced=0;
-            else if (f<DB_ADV_CONFIG) db_adv_toggle(w,f);
+            else if (f<DB_ADV_CONFIG || f==DB_ADV_VME) db_adv_toggle(w,f);
             break;
         }
     } else if (e->type==CIUKI_INPUT_TEXT) {
@@ -336,7 +340,7 @@ static inline int db_advanced_input(struct dosbox_window *w, const struct ciuki_
             else db_advanced_ok(w);
         } else if (e->code==CIUKI_KEY_BACKSPACE && text) {
             char *s=db_adv_text(w,field); size_t n=strlen(s); if (n) s[n-1]=0; w->dirty=1;
-        } else if (e->code==CIUKI_KEY_SPACE && field<DB_ADV_CONFIG) db_adv_toggle(w,field);
+        } else if (e->code==CIUKI_KEY_SPACE && (field<DB_ADV_CONFIG || field==DB_ADV_VME)) db_adv_toggle(w,field);
         else if (e->code==CIUKI_KEY_SPACE && field==DB_ADV_OK) db_advanced_ok(w);
         else if (e->code==CIUKI_KEY_SPACE && field==DB_ADV_CANCEL) { w->advanced=0; w->dirty=1; }
     }
@@ -673,7 +677,12 @@ static inline void db_paint_advanced(struct dosbox_window *w, struct du_canvas *
         du_text_fit(c,r.x,r.y-16,r.w,f==DB_ADV_CONFIG ? "CONFIG.SYS for CiukiDOS mode:" : "AUTOEXEC.BAT for CiukiDOS mode:",on ? DU_INK : DU_SHADOW);
         db_lines(c,r,f==DB_ADV_CONFIG ? m->config : m->autoexec,w->advanced_field==f,on);
     }
-    if (w->notice[0]) du_text_fit(c,DB_ADV_X+16,DB_ADV_Y+352,DB_ADV_W-32,w->notice,DU_INK);
+    struct du_rect r=db_adv_rect(DB_ADV_VME);
+    db_checkbox(c,(struct du_rect){r.x,r.y+2,13,13},(int)w->disable_vme_draft);
+    const char *compat="Compatibility: disable CPU virtual-8086 extensions";
+    du_text_fit(c,r.x+20,r.y+4,r.w-24,compat,DU_INK);
+    if (w->advanced_field==DB_ADV_VME) db_dots(c,(struct du_rect){r.x+17,r.y+1,r.w-17,17});
+    if (w->notice[0]) du_text_fit(c,DB_ADV_X+16,DB_ADV_Y+366,DB_ADV_W-32,w->notice,DU_INK);
     db_button(c,db_adv_rect(DB_ADV_OK),"OK",w->advanced_field!=DB_ADV_CANCEL,0);
     db_button(c,db_adv_rect(DB_ADV_CANCEL),"Cancel",w->advanced_field==DB_ADV_CANCEL,0);
 }

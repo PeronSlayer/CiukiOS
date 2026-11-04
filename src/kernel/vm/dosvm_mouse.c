@@ -233,7 +233,7 @@ int dosvm_mouse_bios(struct dosvm *v, struct v86_frame *f)
 int dosvm_mouse_dispatch(struct dosvm *v, struct v86_frame *f)
 {
     struct dosvm_mouse *m = &v->mouse;
-    if (m->active || !m->pending_mask || !m->mask || !v->monitor.vif ||
+    if (m->active || !m->pending_mask || !m->mask || !v86_vif(&v->monitor) ||
         v->monitor.shadow || v->dpmi.shadow) return 0;
     if (!mouse_handler_live(v,m->callback_cs,m->callback_ip)) {
         dosvm_mouse_callback_free(v,m->callback_cs,m->callback_ip,1); return 0;
@@ -252,7 +252,7 @@ int dosvm_mouse_dispatch(struct dosvm *v, struct v86_frame *f)
         uint16_t sp = (uint16_t)f->tf.user_esp - 4;
         uint16_t ret[2] = {DOSVM_MOUSE_RETURN,0xF000};
         if (dosvm_write(v, (f->tf.user_ss << 4) + sp, ret, 4)) return -EFAULT;
-        m->saved = *f; m->saved_vif = v->monitor.vif; m->callback_pm=false;
+        dosvm_context_save(v, &m->saved, f); m->callback_pm=false;
         mouse_low(&f->tf.user_esp, sp); f->tf.cs = m->callback_cs; f->tf.eip = m->callback_ip;
     }
     m->active = true;
@@ -261,7 +261,7 @@ int dosvm_mouse_dispatch(struct dosvm *v, struct v86_frame *f)
     mouse_low(&f->tf.ecx, mouse_coord(v,m->x)); mouse_low(&f->tf.edx, mouse_coord(v,m->y));
     mouse_low(&f->tf.esi, m->motion_x); mouse_low(&f->tf.edi, m->motion_y);
     m->pending_mask = 0;
-    v->monitor.vif = false; v->monitor.state = V86_RUNNING;
+    v86_set_vif(&v->monitor, false); v->monitor.state = V86_RUNNING;
     f->tf.eflags &= ~(V86_TF | 0x400u); /* clean callback DF */
     return 1;
 }
@@ -277,7 +277,7 @@ int dosvm_mouse_return(struct dosvm *v, struct v86_frame *f)
         return e;
     }
     if (f->tf.user_ss != m->saved.tf.user_ss || f->tf.user_esp != m->saved.tf.user_esp) return -V86_EPERM;
-    *f = m->saved; m->active = false; v->monitor.vif = m->saved_vif;
+    dosvm_context_restore(v, f, &m->saved); m->active = false;
     /* Wake from HLT: resume at the instruction following the HLT. */
     v->monitor.state = V86_RUNNING;
     return 0;

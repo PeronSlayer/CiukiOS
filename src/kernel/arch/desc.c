@@ -53,6 +53,7 @@ void gdt_init(void)
     memset(&g_tss, 0, sizeof(g_tss));
     g_tss.ss0 = SEL_KDATA;
     g_tss.iomap_base = __builtin_offsetof(struct tss, io_bitmap);
+    memset(g_tss.int_redirection, 0xFF, sizeof(g_tss.int_redirection));
     memset(g_tss.io_bitmap, 0xFF, sizeof(g_tss.io_bitmap));
     /* F1 V86 also checks this absent bitmap for EVERY IN/OUT, even at
      * IOPL=3 (which we never grant). Intel SDM Vol. 3B 23.2.8.1:
@@ -75,6 +76,8 @@ void gdt_init(void)
 
 void tss_set_kernel_stack(uint32_t esp0) { g_tss.esp0 = esp0; }
 
+#include "vme_install.inc"
+
 /* fx-irqstack: called by trap_return, IF=0, for a ring-3 frame whose SS is
  * not the flat user selector. A 16-bit SS (arch_espfix) gets the ESPFIX
  * segment based at the IRET frame minus the ESPFIX ESP; the vector/error
@@ -93,16 +96,6 @@ bool arch_espfix_prepare(struct trap_frame *tf)
     tf->vector = esp;
     tf->err = SEL_ESPFIX;
     return true;
-}
-
-/* gdt_init installs an all-FF bitmap. Cache only that state, never an
- * allowlist pointer whose contents or owner generation could change. */
-static bool io_denied=true;
-void arch_io_install(const struct arch_io_range *ranges, unsigned count)
-{
-    if (!count && io_denied) return;
-    bool valid=arch_io_bitmap(g_tss.io_bitmap, ranges, count);
-    io_denied=!count || !valid;
 }
 
 void arch_vga_io(bool enabled)

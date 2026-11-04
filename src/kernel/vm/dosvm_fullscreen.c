@@ -781,7 +781,7 @@ void dosvm_fullscreen_poll(void)
         }
         bool idle=v->fullscreen_suspended || v->idle.sleeping || v->clipboard.pending ||
             (v->idle.seen && g_ticks-v->idle.last_tick<1000) ||
-            (v->monitor.state==V86_HALTED && v->monitor.vif);
+            (v->monitor.state==V86_HALTED && v86_vif(&v->monitor));
         /* Accounted guest execution includes same-IP CPU loops and guest
          * timer/IRQ work, but excludes descheduled time and host I/O waits.
          * Serialize the 64-bit clock/progress pair on this i686 UP kernel. */

@@ -46,10 +46,11 @@ class DOSPropertiesTests(unittest.TestCase):
             frames.mkdir(parents=True, exist_ok=True)
             result = subprocess.run([binary, str(frames)], capture_output=True, text=True, timeout=30)
             print(result.stdout, end="", flush=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             for frame, digest in FIT_GOLDENS.items():
                 self.assertEqual(hashlib.sha256((frames / (frame + ".ppm")).read_bytes()).hexdigest(), digest, frame)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("PASS G17 DOS program properties and window controls", result.stdout)
+            self.assertIn("PASS fx-vme program profile", result.stdout)
             self.assertIn("PASS fx-dosfit text", result.stdout)
             self.assertIn("PASS fx-dosfit graphics", result.stdout)
             self.assertIn("PASS fx-dosfit text 80x50:", result.stdout)

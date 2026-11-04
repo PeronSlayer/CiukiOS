@@ -81,6 +81,15 @@ void vm_audio_host_irq_restore(uint32_t f) { irq_restore(f); }
 /* f3-04 architectural seams: LDT register, debug registers, CPUID family. */
 static const void *ldt_loaded; static unsigned ldt_entries;
 static uint32_t debug_dr7, debug_addr[4], debug_dr6;
+bool g_cpu_vme;
+static uint32_t vme_cr4;
+struct tss g_tss;
+static uint32_t read_cr4(void) { return vme_cr4; }
+static void write_cr4(uint32_t value) { vme_cr4 = value; }
+#include "../../src/kernel/arch/io_permissions.h"
+#include "../../src/kernel/arch/vme_install.inc"
+#define vme_installed ((vme_cr4 & 1u) != 0)
+#define vme_installed_map g_tss.int_redirection
 void arch_ldt_load(const void *base, unsigned entries) { if (!entries) base=0; ldt_loaded=base; ldt_entries=base?entries:0; }
 void arch_debug_load(const uint32_t a[4], uint32_t dr7) { debug_dr7=dr7; for (unsigned i=0;i<4;i++) debug_addr[i]=dr7?a[i]:0; }
 uint32_t arch_debug_take(void) { uint32_t d=debug_dr6; debug_dr6=0; return d; }
@@ -1355,9 +1364,11 @@ static void test_t23dosperf(void) {}
 #include "dosvm_dosproof_test.inc"
 #include "dosvm_adpcm_test.inc"
 #include "dosvm_dossched_test.inc"
+#include "dosvm_vme_test.inc"
 int main(void)
 {
     ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram);
+    if (getenv("CIUKI_VM_VME")) { test_perfdos(); test_vme(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_ACC18_AUDIO")) { test_audio_adpcm(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DOSSCHED")) {
         test_dossched_pit(); test_dossched_sb();
@@ -1542,6 +1553,7 @@ int main(void)
     test_101_video();
     test_exit_cost();
     test_perfdos();
+    test_vme();
     test_idle();
     test_fullscreen_transport();
     test_fullscreen_service();

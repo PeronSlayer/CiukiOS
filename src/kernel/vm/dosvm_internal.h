@@ -125,7 +125,7 @@ struct dosvm_perf_sample {
     uint64_t guest_us, monitor_us, present_us, harvest_us, log_us, edges, insn[V86_INSNS];
     uint32_t cost_count[DOSVM_COST_COUNT], batched, lean_exits, dac_batched, dac_counted, linear_direct;
     uint32_t fast_exits;            /* fx-doomwin: plane selects retired at trap entry */
-    uint32_t control_fast[3];       /* PM flags, DOS time, mouse query */
+    uint32_t control_fast[6];       /* PM flags/time/mouse; VME returns/IF minimum/VIP GP */
     struct dosvm_oplpoll_count oplpoll; /* fx-oplpoll: window deltas */
     uint64_t cost_us[DOSVM_COST_COUNT];
     uint32_t idle_blocks, idle_reasons, idle_count[DOSVM_IDLE_REASONS], busy_permille;
@@ -149,7 +149,7 @@ struct dosvm_perf_raw {
     uint32_t ms, frames, starts, harvests, direct_pages, trapped_bytes, converted_bytes, rows;
     uint32_t port_remaps, burst_insn, latch_read_windows, batched, port_overflow, ticks;
     uint32_t lean_exits, dac_batched, dac_counted, linear_direct, fast_exits;
-    uint32_t control_fast[3];
+    uint32_t control_fast[6];
     struct dosvm_oplpoll_count oplpoll;  /* read after the IRQ-off capture */
     uint32_t present_samples, present_waits;
     uint64_t present_wait_cycles, present_wait_max_cycles;
@@ -219,6 +219,8 @@ struct dosvm {
     uint32_t frames[DOSVM_PAGES];
     struct task *task;
     struct v86 monitor;
+    uint8_t int_redirection[32];
+    bool vme_allowed, vme_live; /* session compatibility; CPU owns VIF until entry */
     /* fx-dospic: IRQ completion is independent of an early PIC EOI.
      * DPMI already owns records; V86 owns the exact reflected IRET frame. */
     struct {
@@ -268,7 +270,7 @@ struct dosvm {
     struct dos_unified *unified; /* f3-56 DFV2 state: unified profile only */
     struct v86_frame unified_saved;
     uint32_t unified_phys,unified_bytes;
-    bool unified_vif,unified_logged;
+    bool unified_logged;
     bool frame_pm;           /* frame is a ring-3 DPMI client trap_frame */
     bool dpmi_enabled;       /* INT 2Fh/1687h answered for this VM */
     bool return_tracker_tf;  /* immutable platform choice, survives DPMI reset */
@@ -509,7 +511,7 @@ struct dosvm {
         /* fx-doomwin: the subset of lean_exits retired by dosvm_trap_fast
          * (sequencer/graphics-controller selects at trap entry). */
         uint32_t fast_exits, last_fast_exits;
-        uint32_t control_fast[3], last_control_fast[3];
+        uint32_t control_fast[6], last_control_fast[6];
         /* fx-oplpoll: cumulative counts (dosvm_opl_poll.inc). */
         struct dosvm_oplpoll_count oplpoll, last_oplpoll;
         /* fx-exitcost: the sampled exit's open phase, its start stamp and
@@ -717,6 +719,20 @@ static inline void dosvm_perf_mark(struct dosvm *v, unsigned phase)
 { if (v->perf.phase_on) dosvm_perf_phase_mark(v, phase); }
 uint64_t dosvm_perf_task_clock(void);
 void dosvm_vif_restore(struct dosvm *, bool, enum dosvm_if_path);
+static inline void dosvm_context_save(struct dosvm *v, struct v86_frame *to, const struct v86_frame *from)
+{
+    *to = *from;
+    v86_flags_export(&v->monitor, to, v86_irq_pending(&v->monitor) >= 0);
+}
+static inline void dosvm_context_restore(struct dosvm *v, struct v86_frame *to, const struct v86_frame *saved)
+{
+    *to = *saved;
+    v86_flags_import(&v->monitor, to);
+    /* The monitor now owns IF. A CPU return exports fresh pending state;
+     * a direct host caller retains its original public register image. */
+    to->tf.eflags &= ~(V86_VIF | V86_VIP);
+}
+void dosvm_vme_enter(struct trap_frame *); /* IF=0, before physical IRQ dispatch */
 void dosvm_isr_begin(struct dosvm *, struct dpmi_record *, unsigned irq);
 void dosvm_isr_end(struct dosvm *, const struct dpmi_record *);
 void dosvm_irq_complete(struct dosvm *, const struct dpmi_record *);

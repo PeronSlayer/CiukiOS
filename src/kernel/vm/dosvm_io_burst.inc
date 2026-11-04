@@ -38,7 +38,7 @@ static bool burst_blocked(struct dosvm *v, const struct v86_frame *f)
     dosvm_pit_sync(v); /* every retired I/O boundary can expose IRQ 0 */
     return v->info.state >= DOSVM_STOPPING || g_need_resched || (f->tf.eflags & V86_TF) ||
         v->dpmi.dr7 || v->dpmi.return_steps || v->monitor.shadow || v->dpmi.shadow ||
-        (v->monitor.vif && v86_irq_pending(&v->monitor) >= 0);
+        (v86_vif(&v->monitor) && v86_irq_pending(&v->monitor) >= 0);
 }
 static bool io_hot_port(const struct dosvm *v, uint16_t port)
 {

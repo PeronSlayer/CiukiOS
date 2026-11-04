@@ -68,6 +68,7 @@ static int pool_pin(struct dosvm *v)
     return 0;
 }
 static struct dosvm_key input_focus;
+static struct dosvm *owner(const struct task *t);
 
 /* A 200-byte polled UART record at 38400 baud costs about one BIOS tick.
  * Printing inside a guest IRQ that sends early EOI then STI can manufacture
@@ -84,6 +85,7 @@ static bool dosvm_in_irq(const struct dosvm *v)
 
 #include "dosvm_perf.inc"
 #include "dosvm_irq.inc"
+#include "dosvm_vme.inc"
 #include "dosvm_io_burst.inc"
 #include "dosvm_clipboard.inc"
 
@@ -267,11 +269,11 @@ static int lean_io(struct dosvm *v, struct v86_frame *f, int *error)
      * obligation, continues through the ordinary tail without emulating
      * again). The cause and IF-enable records are the ordinary path's. */
     if ((op == 0xFA || op == 0xFB) && len == 1 && !cs) {
-        bool was_vif = v->monitor.vif;
+        bool was_vif = v86_vif(&v->monitor);
         int e = v86_emulate(&v->monitor, f);
         v->perf.cause = op == 0xFA ? DOSVM_COST_RM_CLI : DOSVM_COST_RM_STI;
         if (e) { *error = e; return 2; }
-        if (!was_vif && v->monitor.vif) v->perf.if_enable[DOSVM_IF_STI]++;
+        if (!was_vif && v86_vif(&v->monitor)) v->perf.if_enable[DOSVM_IF_STI]++;
         if (v->dpmi.active) v->dpmi.if_steps = 0; /* dpmi_deliver's if_recovery_end */
         cli();
         if (lean_after(v, f)) { v->perf.lean_exits++; return 1; }
@@ -380,6 +382,7 @@ static bool fast_finish(struct dosvm *v, struct v86_frame *f, uint16_t port)
         return false;
     }
     if (!pm) v86_prepare_return(&v->monitor, f);
+    vme_return(v, f);
     v->perf.exits[0]++;
     if (pm) v->perf.exits[5]++;
     v->perf.lean_exits++; v->perf.fast_exits++;
@@ -419,14 +422,14 @@ static bool fast_control(struct dosvm *v, struct v86_frame *f, const struct dpmi
     if (!lean_before(v, f)) return false;
     /* The ordinary PM INT route validates a live plain-CLI proof at entry
      * and carries it through IF recovery. Do not lose that proof here. */
-    if (call && !v->monitor.vif && v->dpmi.if_traced) return false;
+    if (call && !v86_vif(&v->monitor) && v->dpmi.if_traced) return false;
     if (!call) {
         /* The ordinary emulator may resolve guest pages while proving a
          * flags save. Entry cannot: admit only a CLI known not to save
          * flags and an STI with no pending IRQ/step to decode. */
         dosvm_pic_cascade(&v->monitor);
         if (dosvm_pic_pending(&v->monitor) >= 0) return false;
-        if (op == 0xFA && v->monitor.vif) {
+        if (op == 0xFA && v86_vif(&v->monitor)) {
             uint8_t previous;
             if (!f->tf.eip) return false;
             struct v86_frame before = *f; before.tf.eip--;
@@ -519,6 +522,7 @@ bool dosvm_trap_fast(struct trap_frame *tf)
     if (tf->vector != 13 || (tf->err && tf->err != (0x21u << 3 | 2) && tf->err != (0x33u << 3 | 2))) return false;
     struct dosvm *v = owner(g_current);
     if (!v || !v->continuation || v->fast_retired) return false;
+    vme_import(v, (const struct v86_frame *)tf);
     bool pm = !(tf->eflags & V86_VM);
     if (tf->err && !pm) return false;
     /* trap_dispatch hands a ring-3 frame to the monitor only for a running
@@ -751,7 +755,7 @@ static void dosvm_heartbeat(struct dosvm *v, const struct v86_frame *f)
     unsigned id = v->info.key.id, gen = v->info.key.generation;
     dosvm_diag(v, "group=vm_heartbeat vm=%u gen=%u n=%u tick=%llu pm=%u cs=%04x eip=%08x if=%u vif=%u arm=%u sh=%u depth=%u",
              id, gen, n, r.tick, !(f->tf.eflags & V86_VM), f->tf.cs & 0xFFFF, f->tf.eip,
-             !!(f->tf.eflags & V86_IF), v->monitor.vif, v->dpmi.if_armed,
+             !!(f->tf.eflags & V86_IF), v86_vif(&v->monitor), v->dpmi.if_armed,
              v->monitor.shadow || v->dpmi.shadow, v->dpmi.depth);
     dosvm_diag(v, "group=vm_beat_irq vm=%u gen=%u n=%u irr=%02x%02x isr=%02x%02x imr=%02x%02x irq0=%u irq1=%u kq=%u kr=%u kcmd=%02x",
              id, gen, n, r.pic[1].irr, r.pic[0].irr, r.pic[1].isr, r.pic[0].isr,
@@ -783,7 +787,7 @@ static const char *dosvm_step_owner(const struct dosvm *v, const struct v86_fram
     if (!(dr6 & (1u << 14))) return "client";
     if (f->tf.eflags & V86_VM) {
         if (v->monitor.shadow) return "rm_ss";
-        return v->monitor.vif && v86_irq_pending(&v->monitor) >= 0 ? "rm_irq" : "rm_tf";
+        return v86_vif(&v->monitor) && v86_irq_pending(&v->monitor) >= 0 ? "rm_irq" : "rm_tf";
     }
     if (d->if_step) return "pm_if";
     if (d->if_armed) return "pm_flags";
@@ -840,7 +844,7 @@ void dosvm_trace(struct dosvm *v, enum dosvm_trace_kind kind, const struct v86_f
         const struct dosvm_pit_channel *p = &v->pit.channel[ch];
         dosvm_diag(v, "group=vm_pit vm=%u gen=%u n=%u port=%02x byte=%02x ch=%u mode=%u access=%u reload=%u pending=%u half=%u cs=%04x eip=%08x vif=%u armed=%u",
                  v->info.key.id, v->info.key.generation, n, a, b, ch, p->mode, p->access,
-                 p->reload, p->pending, p->write_phase, f->tf.cs & 0xFFFF, f->tf.eip, v->monitor.vif, v->dpmi.if_armed);
+                 p->reload, p->pending, p->write_phase, f->tf.cs & 0xFFFF, f->tf.eip, v86_vif(&v->monitor), v->dpmi.if_armed);
         break;
     }
     case DOSVM_TRACE_IRQ0:
@@ -851,13 +855,13 @@ void dosvm_trace(struct dosvm *v, enum dosvm_trace_kind kind, const struct v86_f
     case DOSVM_TRACE_DB_PM: case DOSVM_TRACE_DB_RM:
         dosvm_diag(v, "group=vm_db vm=%u gen=%u n=%u pm=%u cs=%04x eip=%08x dr6=%08x cause=%08x tf=%u if=%u vif=%u armed=%u step=%s hits=%u",
                  v->info.key.id, v->info.key.generation, n, pm, f->tf.cs & 0xFFFF, f->tf.eip, a, b,
-                 !!(f->tf.eflags & V86_TF), !!(f->tf.eflags & V86_IF), v->monitor.vif, v->dpmi.if_armed,
+                 !!(f->tf.eflags & V86_TF), !!(f->tf.eflags & V86_IF), v86_vif(&v->monitor), v->dpmi.if_armed,
                  dosvm_step_owner(v, f, b), v->perf.return_hits);
         break;
     case DOSVM_TRACE_FLAGS:
         dosvm_diag(v, "group=vm_if vm=%u gen=%u n=%u restore=%u matched=%u cs=%04x eip=%08x vif=%u armed=%u seed=%u seed_cs=%04x seed_ip=%08x",
                  v->info.key.id, v->info.key.generation, n, a, b, f->tf.cs & 0xFFFF, f->tf.eip,
-                 v->monitor.vif, v->dpmi.if_armed, v->dpmi.decode_valid, v->dpmi.decode_cs, v->dpmi.decode_eip);
+                 v86_vif(&v->monitor), v->dpmi.if_armed, v->dpmi.decode_valid, v->dpmi.decode_cs, v->dpmi.decode_eip);
         break;
     case DOSVM_TRACE_TIMER: {
         uint32_t flags = irq_save();
@@ -869,7 +873,7 @@ void dosvm_trace(struct dosvm *v, enum dosvm_trace_kind kind, const struct v86_f
                  v->info.key.id, v->info.key.generation, n, tick, clocks, edges, delivered, v->pit.channel[0].reload);
         dosvm_diag(v, "group=vm_gate vm=%u gen=%u n=%u pm=%u cs=%04x eip=%08x if=%u vif=%u armed=%u shadow=%u irr=%02x isr=%02x imr=%02x",
                  v->info.key.id, v->info.key.generation, n, pm, f->tf.cs & 0xFFFF, f->tf.eip,
-                 !!(f->tf.eflags & V86_IF), v->monitor.vif, v->dpmi.if_armed,
+                 !!(f->tf.eflags & V86_IF), v86_vif(&v->monitor), v->dpmi.if_armed,
                  v->monitor.shadow || v->dpmi.shadow, pic.irr, pic.isr, pic.imr);
         break;
     }
@@ -1126,6 +1130,7 @@ void dosvm_task_switch(const struct task *t)
 {
     dosvm_fullscreen_switch(t);
     struct dosvm *v = owner(t);
+    arch_vme_install(v ? v->int_redirection : 0, v && v->vme_live);
     perf_switch(v);
     if (v && v->dpmi.active) {
         /* Native #DB signal handling need not inspect DR6. Its sticky BS
@@ -1295,7 +1300,7 @@ static bool wake_condition(void *arg)
 {
     struct dosvm *v = arg;
     return v->info.state == DOSVM_STOPPING ||
-           (v->monitor.vif && !v->monitor.shadow && !v->dpmi.shadow &&
+           (v86_vif(&v->monitor) && !v->monitor.shadow && !v->dpmi.shadow &&
             (v86_irq_pending(&v->monitor) >= 0 || (!v->mouse.active && v->mouse.pending_mask)));
 }
 void dosvm_idle_wake(struct dosvm *v)
@@ -1374,7 +1379,7 @@ static void idle_wait(struct dosvm *v, enum dosvm_idle_reason reason)
 }
 static bool idle_safe(const struct dosvm *v)
 {
-    return v->monitor.vif && !v->monitor.shadow && !v->dpmi.shadow &&
+    return v86_vif(&v->monitor) && !v->monitor.shadow && !v->dpmi.shadow &&
            !dosvm_in_irq(v) && !v->monitor.pic[0].isr && !v->monitor.pic[1].isr;
 }
 static void idle_track_poll(struct dosvm *v, const struct v86_frame *f, bool pm)
@@ -1562,6 +1567,7 @@ bool dosvm_trap(struct trap_frame *tf)
 {
     struct dosvm *v = owner(g_current);
     if (!v || !v->continuation) return false;
+    vme_import(v, (const struct v86_frame *)tf);
     crit_begin();
     if (crit_label) crit_label("dosvm_entry");
     bool pm = !(tf->eflags & V86_VM);
@@ -1605,6 +1611,7 @@ bool dosvm_trap(struct trap_frame *tf)
     if (lean == 1) {
         /* fx-27: the ordinary return sequence below, IF already clear. */
         if (!v->frame_pm) v86_prepare_return(&v->monitor, f);
+        vme_return(v, f);
         v->perf.phase_route = DOSVM_ROUTE_LEAN;
         perf_exit_end(v);
         /* Guest time starts at the exit's closing stamp: one serialized
@@ -1663,7 +1670,7 @@ bool dosvm_trap(struct trap_frame *tf)
             }
         }
         else if (tf->vector == 13) {
-            bool was_vif = v->monitor.vif;
+            bool was_vif = v86_vif(&v->monitor);
             uint64_t iret_count = v->monitor.stats.insn[V86_IRET];
             uint64_t popf_count = v->monitor.stats.insn[V86_POPF];
             uint64_t sti_count = v->monitor.stats.insn[V86_STI];
@@ -1696,7 +1703,7 @@ bool dosvm_trap(struct trap_frame *tf)
                     (v->perf.cause >= DOSVM_COST_RM_PUSHF && v->perf.cause <= DOSVM_COST_RM_STI))
                     v->perf.soft_valid = true;
             }
-            if (!was_vif && v->monitor.vif) {
+            if (!was_vif && v86_vif(&v->monitor)) {
                 if (v->monitor.stats.insn[V86_IRET] != iret_count) v->perf.if_enable[DOSVM_IF_IRET]++;
                 else if (v->monitor.stats.insn[V86_POPF] != popf_count) v->perf.if_enable[DOSVM_IF_POPF]++;
                 else if (v->monitor.stats.insn[V86_STI] != sti_count) v->perf.if_enable[DOSVM_IF_STI]++;
@@ -1801,7 +1808,7 @@ bool dosvm_trap(struct trap_frame *tf)
         }
         if (v->monitor.state != V86_HALTED) break;
         v->info.state = DOSVM_BLOCKED;
-        if (v->monitor.vif) idle_wait(v, DOSVM_IDLE_HLT);
+        if (v86_vif(&v->monitor)) idle_wait(v, DOSVM_IDLE_HLT);
         else kwait_wait_until(&v->wake, wake_condition, v, deadline_after_ms(10));
         dosvm_pic_stall(v, f);
         dosvm_heartbeat(v, f); /* a guest HLT with IF clear also needs samples */
@@ -1834,13 +1841,13 @@ stop_return:
     if (g_need_resched) schedule();
     dosvm_startup_report(v, false);
     dosvm_perf_report(v); dosvm_kbd_report(v);
-    if (v->monitor.vif) stack_prefault(v, f);
+    if (v86_vif(&v->monitor)) stack_prefault(v, f);
     cli();
     dosvm_perf_mark(v, DOSVM_PH_RETURN);
     /* A tick may have arrived in a checkpoint, scheduler or report above.
      * With physical IF clear there is no new gap between this and IRET. */
     dosvm_pit_sync(v);
-    e = v->monitor.vif && dosvm_pic_pending(&v->monitor) >= 0 ? dosvm_deliver_irq(v, f) : 0;
+    e = v86_vif(&v->monitor) && dosvm_pic_pending(&v->monitor) >= 0 ? dosvm_deliver_irq(v, f) : 0;
     if (e < 0) {
         sti();
         v->info.fault_vector = tf->vector;
@@ -1850,6 +1857,7 @@ stop_return:
         goto stop_return;
     }
     if (!v->frame_pm) v86_prepare_return(&v->monitor, f);
+    vme_return(v, f);
     if (v->frame_pm != pm) v->perf.cause = DOSVM_COST_SWITCH;
     perf_exit_end(v);
     perf_boundary(v, 1);
@@ -1982,7 +1990,7 @@ static void worker(void *arg)
         cli();
         /* v86_leave enables IF on a mode switch. A newly raised audio
          * request in that worker interval must also get this boundary. */
-        if (v->audio.sb.irq_entry_pending && !v->audio.sb.irq_entry_ready && v->monitor.vif &&
+        if (v->audio.sb.irq_entry_pending && !v->audio.sb.irq_entry_ready && v86_vif(&v->monitor) &&
             dosvm_deliver_irq(v, &v->frame) < 0) {
             sti();
             v->info.fault_vector = v->frame.tf.vector;
@@ -1991,6 +1999,8 @@ static void worker(void *arg)
             break;
         }
         if (v->audio.sb.irq_entry_ready) dosvm_audio_irq_enter(v, v->audio.sb.irq);
+        if (!v->frame_pm) v86_prepare_return(&v->monitor, &v->frame);
+        vme_return(v, &v->frame);
         v86_enter(&v->frame, &v->continuation);
         perf_phase(v, 2);
         if (v->info.state == DOSVM_STOPPING) break;
@@ -2380,6 +2390,12 @@ static int game_create(const struct dosvm_config *config, struct dosvm **out, st
     v->monitor.io = dosvm_io;
     v->monitor.interrupt = interrupt_service;
     v->monitor.track_boundaries = true;
+    vme_bitmap(v);
+    /* Lead amendment fx-vme: native PUSHF/INT report IOPL=3 and POPF
+     * ignores IOPL writes. Only the per-program compatibility setting
+     * selects the legacy flags contract on a VME-capable CPU. */
+    v->vme_allowed = !config || !config->disable_vme;
+    v->monitor.vme = g_cpu_vme && v->vme_allowed;
     v->monitor.pic[0].imr = 0xF8; /* timer and cascade, no physical input IRQ */
     v->monitor.pic[1].imr = 0xFF;
     dosvm_pit_init(v); dosvm_kbd_init(v); dosvm_mouse_init(v);
@@ -2472,7 +2488,7 @@ int dosvm_boot(struct dosvm *v)
     v->frame.tf.user_esp = 0x7C00;
     v->frame.tf.eflags = V86_VM | V86_IF | 2;
     v->monitor.state = V86_RUNNING;
-    v->monitor.vif = true;
+    v86_set_vif(&v->monitor, true);
     v->boot_deadline = deadline_after_ms(30000);
     v->ticks = g_ticks;
     v->input_since = g_ticks;
@@ -2547,7 +2563,7 @@ bool dosvm_clock_turn(unsigned slot, uint32_t *generation)
         elapsed = 0;
     }
     v->perf.if_samples_ms += elapsed;
-    if (!v->monitor.vif) {
+    if (!v86_vif(&v->monitor)) {
         v->perf.if_clear_ms += elapsed;
         if (!dosvm_in_irq(v)) v->perf.if_outside_ms += elapsed;
     }

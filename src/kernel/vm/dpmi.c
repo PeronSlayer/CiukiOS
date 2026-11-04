@@ -423,7 +423,7 @@ int dpmi_terminate_int(struct dosvm *v, struct v86_frame *f, uint8_t vector, con
         n.tf.eax = f->tf.eax; n.tf.ebx = f->tf.ebx; n.tf.ecx = f->tf.ecx; n.tf.edx = f->tf.edx;
         n.tf.esi = f->tf.esi; n.tf.edi = f->tf.edi; n.tf.ebp = f->tf.ebp;
     }
-    uint16_t image = (uint16_t)((f->tf.eflags & 0x0CD5u) | (v->monitor.vif ? V86_IF : 0) | 2u);
+    uint16_t image = (uint16_t)((f->tf.eflags & 0x0CD5u) | (v86_vif(&v->monitor) ? V86_IF : 0) | 2u);
     /* The DOS call carries the program's own return CS:IP (its entry far
      * return): CIUKIDOS selects the COM or MZ termination trampoline from
      * the INT 21h caller's CS (int21 exit path, current_com_load_seg). */
@@ -943,9 +943,9 @@ static int service(struct dosvm *v, struct v86_frame *f, unsigned ax, struct dpm
         return dosvm_vbe_map(v,f,ax); /* only the private VBE token */
     case 0x09: {
         if (ax > 0x0902) return 1;
-        bool old = v->monitor.vif;
+        bool old = v86_vif(&v->monitor);
         if (ax == 0x0900) {
-            v->monitor.vif = false;
+            v86_set_vif(&v->monitor, false);
             d->if_waiting = false;
             d->if_steps = 0;
         }

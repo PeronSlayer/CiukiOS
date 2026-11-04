@@ -239,7 +239,7 @@ int dosvm_cdaudio_reflect(struct dosvm *v, struct v86_frame *f, uint16_t image)
     returned.tf.eflags = (returned.tf.eflags & ~0x0CD5u) | (image & 0x0CD5u) | V86_VM | V86_IF | 2u;
     int e = dosvm_cdaudio_interrupt(v, &returned);
     if (e) return e;
-    v->monitor.vif = (image & V86_IF) != 0;
+    v86_set_vif(&v->monitor, (image & V86_IF) != 0);
     *f = returned;
     return 0;
 }

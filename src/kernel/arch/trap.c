@@ -13,6 +13,7 @@
 #include <ciuki/registry.h>
 extern bool dosvm_trap(struct trap_frame *) __attribute__((weak));
 extern bool dosvm_trap_fast(struct trap_frame *) __attribute__((weak));
+extern void dosvm_vme_enter(struct trap_frame *) __attribute__((weak));
 extern void dosvm_perf_enter(void) __attribute__((weak));
 extern bool dosvm_client(const struct task *) __attribute__((weak));
 extern void entropy_irq(unsigned) __attribute__((weak));
@@ -118,6 +119,7 @@ void trap_dispatch(struct trap_frame *tf)
     /* Recover before the pinned-context assertion/fatal exception path.
      * No registered foreign callback means this hook is inert. */
     if (ndis_execution_exception && ndis_execution_exception(tf)) return;
+    if ((tf->eflags & V86_VM) && dosvm_vme_enter) dosvm_vme_enter(tf);
     if (tf->vector==14 && ledger_assert_pinned_context) ledger_assert_pinned_context(true,tf->eip);
     /* Eligible DOS ports and PM flags/time/mouse calls retire at entry,
      * IF clear to IRET, without the per-exit task stamps. A false return

@@ -41,5 +41,8 @@ int main(void)
     CHECK(!used_pages && !heap_blocks && fake_surface[0].references == 1);
     CHECK(!dosvm_network_bind_port(0) && !net_bridge_port_close(&port));
     test_network_dpmi();
+    g_cpu_vme = true;
+    test_network_dpmi(); /* same real ESR/callback nesting with native session flags */
+    g_cpu_vme = false;
     free(ram); printf("network launch/lifecycle: %u checks passed\n", checks); return 0;
 }

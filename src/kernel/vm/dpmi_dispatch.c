@@ -12,7 +12,7 @@
 
 #define DPMI_RF (1u << 16)
 static uint32_t pm_image(const struct dosvm *v, uint32_t eflags)
-{ return (eflags & 0x0DD5u) | (v->monitor.vif ? V86_IF : 0) | 2u; }
+{ return (eflags & 0x0DD5u) | (v86_vif(&v->monitor) ? V86_IF : 0) | 2u; }
 static bool is_default(struct dpmi_vec h, uint32_t base, unsigned count)
 { return h.sel == DPMI_HOST_CS && h.off >= base && h.off < base + count; }
 
@@ -124,7 +124,7 @@ int dpmi_pm_interrupt(struct dosvm *v, struct v86_frame *f, uint8_t n)
     n2.tf.cs = h.sel;
     n2.tf.eip = h.off;
     n2.tf.eflags &= ~V86_TF;
-    if (n < 8) v->monitor.vif = false;
+    if (n < 8) v86_set_vif(&v->monitor, false);
     *f = n2;
     return 0;
 }
@@ -227,7 +227,7 @@ int dpmi_exception(struct dosvm *v, struct v86_frame *f, unsigned n, uint32_t er
     n2.tf.eip = h.off;
     n2.tf.eflags = (f->tf.eflags & 0x0CD5u & ~V86_TF) | V86_IF | 2u;
     *f = n2;
-    v->monitor.vif = false;
+    v86_set_vif(&v->monitor, false);
     return 0;
 }
 
@@ -264,7 +264,7 @@ static int exception_unframe(struct dosvm *v, struct v86_frame *f, unsigned skip
     n.tf.user_ss = (uint16_t)value[5];
     dpmi_unwind(v, d->depth - 1);
     *f = n;
-    v->monitor.vif = (value[3] & V86_IF) != 0;
+    v86_set_vif(&v->monitor, (value[3] & V86_IF) != 0);
     return 0;
 }
 
@@ -335,7 +335,7 @@ int dpmi_enter_pm_handler(struct dosvm *v, struct v86_frame *f, uint8_t vector, 
     r->vector = vector;
     r->flags = flags;
     uint32_t frame[3] = {(flags & DPMI_RF_HWINT) ? DPMI_PM_IRQRET : DPMI_PM_SOFTRET, DPMI_HOST_CS,
-                         (f->tf.eflags & 0x0CD5u) | (v->monitor.vif ? V86_IF : 0) | 2u};
+                         (f->tf.eflags & 0x0CD5u) | (v86_vif(&v->monitor) ? V86_IF : 0) | 2u};
     struct v86_frame n;
     if (v->frame_pm) n = *f;
     else { memset(&n, 0, sizeof(n)); dpmi_gprs(&n, f); }
@@ -347,7 +347,7 @@ int dpmi_enter_pm_handler(struct dosvm *v, struct v86_frame *f, uint8_t vector, 
     n.tf.eflags = (f->tf.eflags & 0x0CD5u & ~V86_TF) | V86_IF | 2u;
     dpmi_set_pm(v, true);
     *f = n;
-    v->monitor.vif = false;
+    v86_set_vif(&v->monitor, false);
     return 0;
 }
 
@@ -390,11 +390,12 @@ static int pmint_return(struct dosvm *v, struct v86_frame *f)
     dpmi_unwind(v, d->depth - 1);
     dpmi_set_pm(v, rec.saved_pm);
     *f = rec.saved;
+    f->tf.eflags &= ~(V86_VIF | V86_VIP);
     if (rec.flags & DPMI_RF_RESULTS) {
         dpmi_gprs(f, &result);
         f->tf.eflags = (f->tf.eflags & ~0x08D5u) | (result.tf.eflags & 0x08D5u);
     }
-    dosvm_vif_restore(v, rec.vif, DOSVM_IF_TRAMPOLINE);
+    dosvm_vif_restore(v, (rec.saved.tf.eflags & V86_VIF) != 0, DOSVM_IF_TRAMPOLINE);
     if (rec.flags & DPMI_RF_HWINT) {
         d->decode_valid = rec.decode_valid;
         d->decode_cs = rec.decode_cs;
@@ -1229,7 +1230,7 @@ static bool flags_restored(struct dosvm *v, struct v86_frame *f, uint32_t dr6)
 void dpmi_flags_boundary(struct dosvm *v, struct v86_frame *f)
 {
     struct dpmi *d = &v->dpmi;
-    if (!d->active || !v->frame_pm || !v->monitor.vif || !(f->tf.eflags & V86_TF) || d->client_tf ||
+    if (!d->active || !v->frame_pm || !v86_vif(&v->monitor) || !(f->tf.eflags & V86_TF) || d->client_tf ||
         d->if_step || d->return_step || d->shadow_step) return;
     if (d->if_armed) d->if_armed--;
     else if (!loose_take(v)) return;
@@ -1360,7 +1361,7 @@ static void if_recovery_record(struct dosvm *v, const struct v86_frame *f, uint6
     /* Two bounded rows form one watchdog snapshot; dosvm_diag defers both
      * during a guest IRQ, so the UART cannot hold up the handler. */
     dosvm_diag(v, "group=vm_if_stall vm=%u gen=%u pc=%04x:%08x vif=%u arm=%u seed=%u:%04x:%08x irr=%04x isr=%04x imr=%04x ms=%llu steps=%u reason=%s",
-        v->info.key.id, v->info.key.generation, f->tf.cs & 0xFFFF, f->tf.eip, v->monitor.vif,
+        v->info.key.id, v->info.key.generation, f->tf.cs & 0xFFFF, f->tf.eip, v86_vif(&v->monitor),
         d->if_armed, d->decode_valid, d->decode_cs, d->decode_eip, irr, isr, imr, age, d->if_steps, reason);
     dosvm_diag(v, "group=vm_if_stall_image vm=%u gen=%u pc=%04x:%08x code=%s ss=%04x esp=%08x ok=%u,%u stack=%08x,%08x,%08x path=trap",
         v->info.key.id, v->info.key.generation, f->tf.cs & 0xFFFF, f->tf.eip, bytes,
@@ -1407,11 +1408,11 @@ static void if_recovery_prepare(struct dosvm *v, struct v86_frame *f)
         (v->mouse.pending_mask && v->mouse.mask && !v->mouse.active);
     uint64_t tick = g_ticks;
     irq_restore(flags);
-    if (!v->frame_pm || v->monitor.vif || !pending) {
+    if (!v->frame_pm || v86_vif(&v->monitor) || !pending) {
         if_recovery_end(v, f);
         /* fx-raptorkbd: IF still clear and nothing pending: the client runs
          * on from here, and its next exit decides whether the proof holds. */
-        if (v->frame_pm && !v->monitor.vif && d->if_traced) if_trace_mark(d, f);
+        if (v->frame_pm && !v86_vif(&v->monitor) && d->if_traced) if_trace_mark(d, f);
         else if_trace_drop(d);
         return;
     }
@@ -1523,7 +1524,7 @@ void dpmi_irq_resync(struct dosvm *v, struct v86_frame *f)
             f->tf.eip == r->saved.tf.eip && f->tf.user_ss == r->saved.tf.user_ss &&
             f->tf.user_esp == r->saved.tf.user_esp;
         if (returned) {
-            bool vif = r->vif;
+            bool vif = (r->saved.tf.eflags & V86_VIF) != 0;
             if_recovery_end(v, f);
             dpmi_return_cancel(v);
             for (unsigned i = n - 1; i < d->depth; i++) dosvm_irq_complete(v, &d->rec[i]);
@@ -1568,7 +1569,7 @@ static void return_boundary_seed(struct dosvm *v, struct v86_frame *f)
         return_resume(v, f);
         if (d->return_steps || d->return_step) return;
     }
-    if (!v->monitor.vif || d->if_armed || (f->tf.eflags & (V86_TF | (1u << 14)))) return;
+    if (!v86_vif(&v->monitor) || d->if_armed || (f->tf.eflags & (V86_TF | (1u << 14)))) return;
     /* fx-16: no CLI needs a fresh boundary while every flags-saving CLI is
      * a proven site; an in-flight acquisition above still completes. */
     if (!dpmi_seed_wanted(v)) { d->cli.seeds_skipped++; return; }
@@ -1651,7 +1652,7 @@ static void return_boundary_seed(struct dosvm *v, struct v86_frame *f)
 static void shadow_step_plant(struct dosvm *v, struct v86_frame *f)
 {
     struct dpmi *d = &v->dpmi;
-    if (!d->shadow || d->shadow_step || !v->monitor.vif || (f->tf.eflags & (V86_TF | (1u << 14))) ||
+    if (!d->shadow || d->shadow_step || !v86_vif(&v->monitor) || (f->tf.eflags & (V86_TF | (1u << 14))) ||
         d->if_step || d->return_steps || d->return_step || d->dr7 || (uint16_t)f->tf.cs == DPMI_HOST_CS)
         return;
     uint32_t flags = irq_save();
@@ -1683,14 +1684,14 @@ static void pm_flags_insn(struct dosvm *v, struct v86_frame *f, const struct dpm
         /* An image armed by an enclosing region and still live keeps its
          * TF and its owner beside the new one (armed_push). */
         struct dpmi_armed planted;
-        bool armed = save_possible && v->monitor.vif && arm_flags_image(v, f, cs, &planted);
+        bool armed = save_possible && v86_vif(&v->monitor) && arm_flags_image(v, f, cs, &planted);
         if (armed) {
             armed_push(v, &planted);
             d->stats.if_armed++;
         }
-        v->monitor.vif = false;
+        v86_set_vif(&v->monitor, false);
         dosvm_trace(v, DOSVM_TRACE_FLAGS, f, 0, armed, 0);
-    } else if (!v->monitor.vif) {
+    } else if (!v86_vif(&v->monitor)) {
         /* STI shadow: no IRQ before the next instruction retires. That
          * instruction is stepped only through shadow_step_plant, which
          * refuses PUSHF (TF would leak into its image: PUSHF does not trap
@@ -1965,7 +1966,7 @@ void dpmi_lean_retire(struct dosvm *v, const struct v86_frame *f)
 {
     struct dpmi *d = &v->dpmi;
     if (v->frame_pm) armed_observe(v, f);
-    if (v->monitor.vif && !d->if_armed) d->cli.seeds_skipped++;
+    if (v86_vif(&v->monitor) && !d->if_armed) d->cli.seeds_skipped++;
     d->decode_valid = true;
     d->decode_cs = (uint16_t)f->tf.cs;
     d->decode_eip = f->tf.eip;
@@ -2117,7 +2118,7 @@ int dpmi_to_real_call(struct dosvm *v, struct v86_frame *f, uint16_t cs, uint16_
     n.tf.user_ss = ss; n.tf.user_esp = sp - 4;
     n.tf.cs = cs; n.tf.eip = ip;
     n.tf.eflags = (f->tf.eflags & 0x08d5u) | V86_VM | V86_IF | 2u;
-    dpmi_set_pm(v, false); v->monitor.vif = false; *f = n;
+    dpmi_set_pm(v, false); v86_set_vif(&v->monitor, false); *f = n;
     return 0;
 }
 
@@ -2132,7 +2133,7 @@ int dpmi_deliver(struct dosvm *v, struct v86_frame *f)
     return_resume(v, f);
     if (v->frame_pm) armed_observe(v, f);
     if_recovery_prepare(v, f);
-    if (!v->monitor.vif || v->monitor.shadow || d->shadow) return 0;
+    if (!v86_vif(&v->monitor) || v->monitor.shadow || d->shadow) return 0;
     dpmi_flags_boundary(v, f);      /* fx-tfleak: before the frame is saved, also after a forced restore */
     uint32_t flags = irq_save();
     dosvm_pic_cascade(&v->monitor);
