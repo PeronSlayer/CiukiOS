@@ -52,7 +52,9 @@ struct dosvm_dma {
 };
 
 struct dosvm_sb_transfer {
-    uint32_t units, left, rate, threshold; /* units per block; units to the boundary; frames/s; phase per unit */
+    /* DMA units per block/remaining (includes a retained ADPCM byte),
+     * decoded samples/s, phase per decoded sample. */
+    uint32_t units, left, rate, threshold;
     uint8_t format, kind, channel, samples; /* ADPCM: samples per byte */
     bool active, auto_init, exit_pending, paused, highspeed, waiting, reference;
     bool late, stale;
@@ -74,6 +76,8 @@ struct dosvm_sb16 {
     bool reset_high, speaker, uart, rate_from_tc, next_valid, half_valid, carry_valid;
     int16_t half;
     uint8_t carry;
+    uint8_t adpcm_sample, adpcm_step;
+    uint8_t adpcm_byte, adpcm_left; /* retained packed byte and undecoded samples */
     uint32_t rate, block_units, phase, unserviced, sequence;
     uint64_t pos, cause_at[2];
     struct dosvm_sb_transfer x, next;

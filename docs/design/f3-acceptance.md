@@ -777,8 +777,14 @@ auto-init applies at the end of the current block. Not advertised, counted
 as `unsupported`: recording (Bxh/Cxh with A/D, 24h/2Ch/98h/99h start nothing;
 direct 20h answers the midpoint 80h so a polling reader cannot hang), MIDI
 input, ASP (0Fh answers 00h), E2h and undocumented commands. Creative ADPCM
-(16h/17h/74h-77h/1Fh/7Dh/7Fh) keeps DMA, block timing and IRQs and produces
-silence flagged `UNSUPPORTED`: no decoder is advertised in F3.
+(16h/17h/74h-77h/1Fh/7Dh/7Fh) now decodes 2/2.6/4-bit samples on the
+existing DMA/PCM path (fx-acc18, [research and regressions](../validation/fx-acc18.md)).
+Reference commands consume one initial U8 sample and reset adaptation;
+continuation and auto-init blocks retain the predictor. PCM and compressed
+transfers share the existing mixer, routing and bounded queues.
+Packed bytes are retained per VM and decoded one sample per deadline;
+D0h/D4h preserve remaining codes, predictor, adaptive step and fractional
+sample phase. Resumed segments start at their next sample deadline.
 
 Mixer: CT1745 defaults above; 22h/04h/26h/28h/2Eh/0Ah views; register masks;
 80h/81h accept exactly one valid bit (otherwise unchanged, counted); 82h is
@@ -790,7 +796,7 @@ as in f3-01, cannot erase an IRR bit already latched.
 Timeline: frames of a 48 kHz clock per VM, advanced by `dosvm_tick` (48 per
 host millisecond) whatever the guest IF, IMR or ISR state. DSP consumption
 uses exact integer phase (`rate` per timeline frame, `48000/channels` per
-sample, `48000 x samples` per ADPCM byte), so block boundaries have exact
+sample, including each decoded ADPCM sample), so block boundaries have exact
 nominal times and segment start stamps are reproducible. The block-boundary
 rule (superseded by f3-40, [research](../validation/f3-40-sb16-irq.md)):
 at a boundary the DSP closes the segment, latches the cause, raises an edge
@@ -909,7 +915,7 @@ bits in 0.74, DMA at 15 MiB valid there, and the last block of a D9h-
 terminated 16-bit transfer raised as an 8-bit cause (with a reset instead of
 D9h all eight IRQs report 02h); the model follows the Creative guide.
 
-Open items for the lead: ADPCM decoding, E2h DMA identification and MPU-401
+Open items for the lead: E2h DMA identification and MPU-401
 are not advertised; 45h/47h follow the later DSP 4.xx documentation and are
 not in the guide revision above; timing granularity is the 1 ms host tick
 (sub-millisecond boundaries are processed by timer-driven DMA); the

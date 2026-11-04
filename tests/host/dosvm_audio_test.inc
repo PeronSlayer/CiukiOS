@@ -221,11 +221,11 @@ static void test_audio_modes(void)
     nsegs = 0; drain(v, token, 128);
     CHECK(nsegs == 1 && segs[0].n == 80 && (segs[0].b.flags & DOSVM_BLOCK_SILENCE) && segs[0].b.cause == 1 && !segs[0].pcm[10]);
     a_in(v, SB + 0xE);
-    /* ADPCM keeps DMA, timing and IRQ (4-bit: 2 samples per byte), silent and flagged. */
+    /* ADPCM keeps DMA, timing and IRQ (4-bit: 2 samples per byte). */
     dma8(v, 1, 0x20000, 9, false); dsp(v, 0x74); dsp(v, 9); dsp(v, 0);
     ms(2); CHECK(ainfo(v).active); ms(1); CHECK(!ainfo(v).active && ainfo(v).adpcm_blocks == 1);
     nsegs = 0; drain(v, token, 128);
-    CHECK(nsegs == 1 && segs[0].n == 20 && (segs[0].b.flags & DOSVM_BLOCK_UNSUPPORTED));
+    CHECK(nsegs == 1 && segs[0].n == 20 && !(segs[0].b.flags & DOSVM_BLOCK_UNSUPPORTED));
     a_in(v, SB + 0xE);
     /* Direct DAC: timestamped events, no PCM. */
     struct dosvm_audio_event e[4];

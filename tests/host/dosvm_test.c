@@ -1341,6 +1341,7 @@ static void test_t23dosperf(void) {}
 #include "dosvm_dpmiconf_test.inc"
 #include "dosvm_kbdloss_test.inc"
 #include "dosvm_keyhold_test.inc"
+#include "dosvm_wackyesc_test.inc"
 #include "dosvm_irqcrash_test.inc"
 #include "dosvm_irqstack_test.inc"   /* fx-irqstack: IRET to a 16-bit client stack (ESPFIX) */
 #include "dosvm_tfleak_test.inc"     /* fx-tfleak: host single steps never reach the client */
@@ -1351,9 +1352,16 @@ static void test_t23dosperf(void) {}
 #include "dosvm_q1track_test.inc"    /* fx-q1track: no seed demand for a client without PM CLI (DJGPP Quake) */
 #include "dosvm_rte200_test.inc"
 #include "dosvm_dosproof_test.inc"
+#include "dosvm_adpcm_test.inc"
 int main(void)
 {
     ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram);
+    if (getenv("CIUKI_VM_ACC18_AUDIO")) { test_audio_adpcm(); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_KEYBOARD")) {
+        test_device_input(); test_device_irq_delivery(); test_kbdloss();
+        test_keyhold(); test_wackyesc(); test_raptorkbd();
+        printf("DOS VM keyboard checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0;
+    }
     if (getenv("CIUKI_VM_DOSPROOF")) { test_dosproof_output(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_RTE200") || getenv("CIUKI_VM_EXCEPTIONS")) {
         test_rte200();
@@ -1480,7 +1488,7 @@ int main(void)
     test_programmatic_clipboard();
     test_wait_present();
     test_vm_audio();
-    test_dosproof_output();
+    test_dosproof_output(); test_audio_adpcm(); test_wackyesc();
     test_game_audio();
     test_workloads();
     test_kernel_choice();
