@@ -165,20 +165,26 @@ class GLTests(unittest.TestCase):
    bad=[dict(r) for r in records];next(r for r in bad if r.get('case')=='glu')[field]='0'
    with self.assertRaises(EvidenceError):evaluate_predicates(bad,case['expected'])
  @classmethod
- def build_compositor(cls,sanitize=True):
+ def build_compositor(cls,sanitize=True,ubsan=False):
   from tests.host.desktop.test_desktop import SHELL_SOURCES
   sources=[ROOT/'apps/desktop'/n for n in ('protocol.c','client.c','input.c','compositor.c','theme.c','gl_present.c')]
   sources+=SHELL_SOURCES+[ROOT/'apps/libdeskui'/n for n in ('icons.c','icon_map.c','iconx.c','fileicon.c','v3.c')]
   sources+=[ROOT/'tests/host/desktop'/n for n in ('fake.c','v3_test.c')]
+  bridge=cls.out/'play-observer.o'
+  subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
+    *(['-fsanitize='+('address,undefined' if sanitize else 'undefined'),'-fno-sanitize-recover=all'] if sanitize or ubsan else []),
+    '-I'+str(ROOT/'src/kernel/include'),'-c',str(ROOT/'tests/host/play_observer_bridge.c'),'-o',str(bridge)],check=True)
+  sources+=[bridge,ROOT/'src/kernel/lib/fmt.c']
   binary=cls.out/('compositor' if sanitize else 'compositor-benchmark')
   subprocess.run(['clang','-std=c17','-D_POSIX_C_SOURCE=200809L','-O1','-g','-Wall','-Wextra','-Werror',
-    *(['-fsanitize=address,undefined','-fno-sanitize-recover=all'] if sanitize else []),'-include',str(ROOT/'tests/host/desktop/replay_base.h'),
+    *(['-fsanitize='+('address,undefined' if sanitize else 'undefined'),'-fno-sanitize-recover=all'] if sanitize or ubsan else []),'-include',str(ROOT/'tests/host/desktop/replay_base.h'),
     '-I'+str(ROOT/'apps/desktop'),'-I'+str(ROOT/'src/kernel/include'),*map(str,sources),'-o',str(binary)],check=True)
   return binary
  def test_production_compositor_completion(self):
   binary=self.build_compositor()
   p=subprocess.run([str(binary),'--gl-present-only'],capture_output=True,text=True,timeout=60)
   print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+  self.assertIn('PASS fx-playobs production GL compositor-to-observer',p.stdout)
  def test_scenes(self):
   p=subprocess.run([str(self.binary)],capture_output=True,text=True,timeout=60)
   print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)

@@ -10,6 +10,8 @@
 #include <ciuki/entropy.h>
 #include <ciuki/entropy_pool.h>
 #include "selector.h"
+#include "play_observer.h"
+#pragma weak play_runtime_window
 
 extern bool probes_operator_mode;
 extern bool probes_operator_wait(bool (*)(void *), uint64_t (*)(uint32_t),
@@ -151,6 +153,7 @@ static struct {
     uint32_t installer_child;
     /* f5-15C installers tier: armed by probe_title only (installer_title_probe.inc). */
     bool title;
+    bool play,play_ready;
     unsigned core_fixture; /* shared fixture ID + 1; zero leaves the gate unarmed */
     uint32_t core_child;
     /* f6-18 f6:browser: the desktop names the browser it spawned (GATE_BROWSER);
@@ -248,7 +251,7 @@ static bool native_report(struct process *p, const char *line, unsigned length)
         /* Forward only fully validated summaries. The desktop already
          * coalesces input reports at 100 ms; unchanged command reports need
          * no serial traffic. The first summary supplies the zero baseline. */
-        if (publish_input) {
+        if (publish_input && !native_reports.play) {
             /* The f6:browser probe shares this controller: its records carry
              * the active probe's name, or the runner refuses the run. */
             rec_emit(native_reports.browser ? "browser" : "crash-isolation","DATA",
@@ -303,6 +306,14 @@ static bool native_report(struct process *p, const char *line, unsigned length)
             checkpoint.ui_keys==ui_keys,"installer_checkpoint");
         NATIVE_REQUIRE(stage!=2 || ui_keys>=2,"installer_pages");
         NATIVE_REQUIRE(installer_report_stage(stage,code,errors),"installer_order");
+    } else if (server && native_reports.play && !strncmp(line,"case=play-frame ",16)) {
+        uint32_t pid,sources;
+        NATIVE_REQUIRE(report_unsigned(line,"pid",&pid) && pid &&
+            report_unsigned(line,"sources",&sources) && sources && sources<=3,"play_frame_fields");
+        if (play_runtime_window) play_runtime_window(pid,sources);
+    } else if (server && native_reports.play && !strncmp(line,"case=play-ready",16)) {
+        NATIVE_REQUIRE(!native_reports.play_ready,"play_ready_repeat");
+        native_reports.play_ready=true;
     } else if (server && native_reports.title && !strncmp(line,"case=w32-title ",15)) {
         NATIVE_REQUIRE(title_report(p,line),"title_report");
     } else if (server && native_reports.core_fixture && !strncmp(line,"case=w32-fixture ",17)) {
@@ -1207,6 +1218,7 @@ CIUKI_F5_PROBE("win32-heroes3-demo",probe_title_heroes3);
 CIUKI_F5_PROBE("win32-rct-demo",probe_title_rct);
 CIUKI_F5_PROBE("win32-jazz2-shareware",probe_title_jazz2);
 CIUKI_F5_PROBE("win32-ta-demo",probe_title_ta);
+CIUKI_F5_PROBE("win32-play",probe_title_play);
 
 int supervisor_spawn_standin(struct process *parent, struct process **out)
 {

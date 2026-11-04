@@ -37,6 +37,26 @@ def four(s):
 
 
 class Codecs(unittest.TestCase):
+    def test_play_observer_only_reports_completed_decode(self):
+        lib = self.lib
+        lib.test_decoded_frames.restype = U
+        before = lib.test_decoded_frames()
+        handle = lib.ICOpen(four('vidc'), four('mrle'), 2)
+        source = Bitmap(40, 4, 4, 1, 8, 1, 16)
+        dest = Bitmap(40, 4, 4, 1, 8, 0, 16)
+        pixels = C.create_string_buffer(16)
+        data = bytes((4, 7, 0, 0)) * 3 + bytes((4, 7, 0, 1))
+        try:
+            self.assertEqual(lib.ICSendMessage(handle, 0x400c, C.addressof(source), C.addressof(dest)), 0)
+            self.assertEqual(lib.test_decoded_frames(), before)
+            self.assertEqual(lib.ICDecompress(handle, 0, C.byref(source), buffer(data), C.byref(dest), pixels), 0)
+            self.assertEqual(lib.test_decoded_frames(), before + 1)
+            source.bytes = 0
+            self.assertNotEqual(lib.ICDecompress(handle, 0, C.byref(source), buffer(b''), C.byref(dest), pixels), 0)
+            self.assertEqual(lib.test_decoded_frames(), before + 1)
+        finally:
+            lib.ICClose(handle)
+
     @classmethod
     def setUpClass(cls):
         OUT.mkdir(parents=True,exist_ok=True)

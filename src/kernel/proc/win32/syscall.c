@@ -1,6 +1,8 @@
 /* One multiplexed call; copies and pins are complete before effects.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include "../../probes/play_observer.h"
+#pragma weak play_runtime_diagnostic
 #include <ciuki/security.h>
 #include <ciuki/cpu.h>
 #include <ciuki/w32_objects.h>
@@ -129,6 +131,11 @@ static int32_t w32_dispatch_record(struct trap_frame *tf, struct proc_thread *se
         case W32_DIAGNOSTIC: {
             struct ciuki_w32_diagnostic *a = (void *)record;
             a->pid = self->process->pid; a->tid = self->tid;
+            uint32_t enabled=0;
+            if (play_runtime_diagnostic && play_runtime_diagnostic(self->process,(const char *)a->payload,&enabled)) {
+                a->tid=enabled ? PLAY_QUERY_REPLY : 0u; /* private query, zero PID/TID on input */
+                break;
+            }
             w32_diagnostic_record(self,a);break;
         }
         default: err = -ENOSYS; break;

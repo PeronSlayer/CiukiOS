@@ -126,7 +126,7 @@ def build_mci_avi(out,base,flags):
     image=out/'mciavi32.dll'
     subprocess.run(['lld-link','/machine:x86','/dll','/noentry','/nodefaultlib','/safeseh:no','/timestamp:0',
         '/incremental:no','/fixed','/base:'+hex(base),'/subsystem:windows,4.0','/osversion:4.0',
-        '/def:'+str(definition),'/out:'+str(image),*objects,str(res),*libraries],check=True)
+        '/def:'+str(definition),'/out:'+str(image),*objects,str(res),*libraries,str(out/'ntdll.lib')],check=True)
     raw=image.read_bytes()
     from scripts.win32.census import PE
     size=PE(raw).size

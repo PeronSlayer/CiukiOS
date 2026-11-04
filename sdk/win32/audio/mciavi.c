@@ -7,6 +7,7 @@
  * pause, resume, stop, seek, step, status, set, info, capability, window,
  * put, where, update, realize). SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "audio.h"
+#include "../../../src/probes/win32_play/notify.h"
 #include "mci.h"
 #ifndef W32_HOST_MODEL
 #define IMPORT __declspec(dllimport)
@@ -160,6 +161,7 @@ static int show_frame(struct avi *a, uint32_t frame) {
   if (!image)
     return 0;
   a->image = image;
+  play_notify("mciavi32.dll","intro");
   a->drawn = frame;
   if (a->window) {
     uintptr_t dc = GetDC(a->window);

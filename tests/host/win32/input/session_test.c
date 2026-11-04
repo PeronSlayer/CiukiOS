@@ -9,7 +9,24 @@
 #include "../../../../apps/desktop/input_vk.h"
 #include <w32/dinput.h>
 #include <w32/input_bridge.h>
+#include <stdbool.h>
 static unsigned notifications;
+static unsigned play_queued,play_state,play_buffered;
+extern void observer_bridge_begin(unsigned,unsigned,unsigned);
+extern void observer_bridge_input(const char *);
+extern bool observer_bridge_delivered(void);
+extern bool observer_bridge_pending(void);
+static bool observe_lifecycle;
+void host_play_input_observe(const char *event,const char *module,const char *detail)
+{
+  if (strcmp(event,"play") || strcmp(module,"dinput.dll")) return;
+  if (!strncmp(detail,"queue-",6)) play_queued++;
+  else if (!strncmp(detail,"state-",6)) play_state++;
+  else if (!strncmp(detail,"input-",6)) play_buffered++;
+  else if (!strncmp(detail,"clear-",6)) {}
+  else CHECK(0);
+  if (observe_lifecycle) observer_bridge_input(detail);
+}
 static unsigned language_changes;
 static uintptr_t language_hkl;
 static LRESULT W32API layout_procedure(HWND h,UINT m,WPARAM wp,LPARAM lp) {
@@ -321,6 +338,75 @@ static IDirectInputDevice *device(IDirectInput *input, const GUID *guid,
   CHECK(d->lpVtbl->SetCooperativeLevel(d, h, coop) == DI_OK);
   return d;
 }
+static void observer_devices(IDirectInput *input,HWND h) {
+  DIOBJECTDATAFORMAT escape_object={&GUID_Key,0,DIDFT_BUTTON|DIDFT_MAKEINSTANCE(1),0};
+  DIDATAFORMAT escape={sizeof(escape),sizeof(escape_object),DIDF_RELAXIS,1,1,&escape_object};
+  IDirectInputDevice *a=device(input,&GUID_SysKeyboard,&c_dfDIKeyboard,h,
+                               DISCL_BACKGROUND|DISCL_NONEXCLUSIVE);
+  IDirectInputDevice *b=device(input,&GUID_SysKeyboard,&escape,h,
+                               DISCL_BACKGROUND|DISCL_NONEXCLUSIVE);
+  DIPROPDWORD buffer={{20,16,0,0},8};
+  CHECK(a->lpVtbl->SetProperty(a,DIPROP_BUFFERSIZE,&buffer.diph)==DI_OK);
+  CHECK(b->lpVtbl->SetProperty(b,DIPROP_BUFFERSIZE,&buffer.diph)==DI_OK);
+  CHECK(a->lpVtbl->Acquire(a)==DI_OK && b->lpVtbl->Acquire(b)==DI_OK);
+  uint8_t keys[256],escape_state=255;
+  DIDEVICEOBJECTDATA records[8]; DWORD count;
+
+  observer_bridge_begin(2,65537,0x1e); observe_lifecycle=true;
+  di_event(h,DESK_KEY,CIUKI_INPUT_KEY,0x1e,1,0,1041);
+  CHECK(observer_bridge_pending() && !observer_bridge_delivered());
+  CHECK(b->lpVtbl->Unacquire(b)==DI_OK);
+  CHECK(observer_bridge_pending() && !observer_bridge_delivered());
+  CHECK(a->lpVtbl->GetDeviceState(a,256,keys)==DI_OK && keys[0x1e]==128);
+  CHECK(observer_bridge_delivered());
+  observe_lifecycle=false;
+  di_event(h,DESK_KEY,CIUKI_INPUT_KEY,0x1e,0,0,1042);
+  CHECK(a->lpVtbl->Unacquire(a)==DI_OK && a->lpVtbl->Acquire(a)==DI_OK);
+  CHECK(b->lpVtbl->Acquire(b)==DI_OK);
+  puts("PASS fx-playobs two keyboards: clearing B preserves A's unread edge");
+
+  observer_bridge_begin(2,65537,0x1e); observe_lifecycle=true;
+  di_event(h,DESK_KEY,CIUKI_INPUT_KEY,0x1e,1,0,1043);
+  CHECK(observer_bridge_pending() && !observer_bridge_delivered());
+  CHECK(b->lpVtbl->GetDeviceState(b,1,&escape_state)==DI_OK && !escape_state);
+  CHECK(!observer_bridge_delivered());
+  count=8;
+  CHECK(b->lpVtbl->GetDeviceData(b,sizeof(*records),records,&count,0)==DI_OK && !count);
+  CHECK(!observer_bridge_delivered());
+  CHECK(b->lpVtbl->Release(b)==0 && observer_bridge_pending());
+  count=8;
+  CHECK(a->lpVtbl->GetDeviceData(a,sizeof(*records),records,&count,DIGDD_PEEK)==DI_OK && count==1);
+  CHECK(!observer_bridge_delivered());
+  count=8;
+  CHECK(a->lpVtbl->GetDeviceData(a,sizeof(*records),records,&count,0)==DI_OK && count==1 &&
+        records[0].dwOfs==0x1e && records[0].dwData==128);
+  CHECK(observer_bridge_delivered());
+  observe_lifecycle=false;
+  di_event(h,DESK_KEY,CIUKI_INPUT_KEY,0x1e,0,0,1044);
+  CHECK(a->lpVtbl->Unacquire(a)==DI_OK && a->lpVtbl->Acquire(a)==DI_OK);
+  puts("PASS fx-playobs two formats: B's zero state/empty buffer cannot acknowledge A; A's buffered read does");
+
+  /* Both devices can retain the same edge. Clearing either one must leave
+   * the other's actual unread receipt available, regardless of queue order. */
+  b=device(input,&GUID_SysKeyboard,&c_dfDIKeyboard,h,DISCL_BACKGROUND|DISCL_NONEXCLUSIVE);
+  CHECK(b->lpVtbl->Acquire(b)==DI_OK);
+  observer_bridge_begin(2,65537,0x1e); observe_lifecycle=true;
+  di_event(h,DESK_KEY,CIUKI_INPUT_KEY,0x1e,1,0,1045);
+  CHECK(b->lpVtbl->Unacquire(b)==DI_OK && observer_bridge_pending());
+  CHECK(a->lpVtbl->GetDeviceState(a,256,keys)==DI_OK && keys[0x1e]==128);
+  CHECK(observer_bridge_delivered());
+  observe_lifecycle=false;
+  di_event(h,DESK_KEY,CIUKI_INPUT_KEY,0x1e,0,0,1046);
+  CHECK(b->lpVtbl->Acquire(b)==DI_OK);
+  observer_bridge_begin(2,65537,0x1e); observe_lifecycle=true;
+  di_event(h,DESK_KEY,CIUKI_INPUT_KEY,0x1e,1,0,1047);
+  CHECK(a->lpVtbl->Unacquire(a)==DI_OK && observer_bridge_pending());
+  CHECK(b->lpVtbl->GetDeviceState(b,256,keys)==DI_OK && keys[0x1e]==128);
+  CHECK(observer_bridge_delivered()); observe_lifecycle=false;
+  di_event(h,DESK_KEY,CIUKI_INPUT_KEY,0x1e,0,0,1048);
+  CHECK(a->lpVtbl->Release(a)==0 && b->lpVtbl->Release(b)==0);
+  puts("PASS fx-playobs duplicate device edges remain independent in either clear order");
+}
 static void versions(HWND h) {
   const GUID *iids[] = {&IID_IDirectInputA,  &IID_IDirectInputW,
                         &IID_IDirectInput2A, &IID_IDirectInput2W,
@@ -585,6 +671,23 @@ static void stream(HWND h) {
             keyboard, h, DISCL_BACKGROUND | DISCL_EXCLUSIVE) ==
         DIERR_UNSUPPORTED);
   CHECK(keyboard->lpVtbl->Acquire(keyboard) == DI_OK);
+  /* A key edge discarded by Unacquire must not be acknowledged by the
+   * all-zero state after a release while unacquired and a fresh Acquire. */
+  observer_bridge_begin(2,65537,0x1e); observe_lifecycle=true;
+  di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x1e, 1, 0, 1024);
+  CHECK(observer_bridge_pending() && !observer_bridge_delivered());
+  CHECK(keyboard->lpVtbl->Unacquire(keyboard)==DI_OK);
+  CHECK(!observer_bridge_pending());
+  di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x1e, 0, 0, 1025);
+  CHECK(keyboard->lpVtbl->Acquire(keyboard)==DI_OK);
+  uint8_t stale_keys[256];
+  CHECK(keyboard->lpVtbl->GetDeviceState(keyboard,256,stale_keys)==DI_OK && !stale_keys[0x1e]);
+  CHECK(!observer_bridge_delivered());
+  di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x1e, 1, 0, 1026);
+  CHECK(keyboard->lpVtbl->GetDeviceState(keyboard,256,stale_keys)==DI_OK && stale_keys[0x1e]==128);
+  CHECK(observer_bridge_delivered()); observe_lifecycle=false;
+  di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x1e, 0, 0, 1027);
+  puts("PASS fx-playobs DirectInput-to-observer unacquire/release/reacquire invalidates stale edge");
   di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x200, 1, 0, 1028);
   uint8_t pause_keys[256];
   CHECK(keyboard->lpVtbl->GetDeviceState(keyboard, 256, pause_keys) == DI_OK &&
@@ -618,6 +721,7 @@ static void stream(HWND h) {
         vt->GetDeviceState(mouse, 12, packed) == DIERR_NOTACQUIRED);
   CHECK(vt->Release(mouse) == 0);
   CHECK(keyboard->lpVtbl->Release(keyboard) == 0);
+  observer_devices(input,h);
   CHECK(input->lpVtbl->Release(input) == 0);
   ClipCursor(0);
   ReleaseCapture();
@@ -663,6 +767,7 @@ static void input_run(void) {
   rmdir(dir);
   CHECK(!allocations);
   ui_kernel_finish();
+  CHECK(play_queued && play_state && play_buffered);
   puts("PASS INPUT production USER/v3 DirectInput");
 }
 int main(void) {

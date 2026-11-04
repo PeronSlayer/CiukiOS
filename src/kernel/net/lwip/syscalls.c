@@ -8,6 +8,8 @@
 #include <ciuki/files.h>
 #include <ciuki/signal.h>
 #include "lwip/sys.h"
+#include "../../probes/play_observer.h"
+#pragma weak play_runtime_network
 struct user_operation {
     struct process *process;
     struct ua_pin pins[4];
@@ -89,6 +91,7 @@ static int io_call(struct user_operation *o, const struct ciuki_socket_io *io, b
         if (!copy && io->version == CIUKI_SOCKET_IO_V2 && io->reserved[0]) copy=copy_to_user(io->reserved[0], &output_flags, 4);
         if (copy) return copy;
     }
+    if (e>0 && !(io->flags&MSG_PEEK) && play_runtime_network) play_runtime_network(o->process,(unsigned)e);
     return e;
 }
 int32_t net_socket_rw(struct process *p, int fd, uint32_t buffer, uint32_t bytes, bool write)

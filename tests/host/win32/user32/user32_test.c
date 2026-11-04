@@ -306,7 +306,9 @@ DWORD W32API WaitForSingleObject(HANDLE h, DWORD ms) {
 }
 int32_t w32_ciuki_call(void *r, uint32_t n) { return ui_kernel_call(r, n); }
 static unsigned imm_diagnostics;
+extern void host_play_input_observe(const char *,const char *,const char *) __attribute__((weak));
 void w32_diag(const char *a, const char *b, const char *c) {
+  if (host_play_input_observe) host_play_input_observe(a,b,c);
   if (!strcmp(b,"imm32.dll") || !strncmp(c,"Imm",3)) imm_diagnostics++;
   printf("[win32] %s %s!%s\n", a, b, c);
 }

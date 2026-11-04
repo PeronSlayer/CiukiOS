@@ -303,6 +303,7 @@ W32_NORETURN void W32API CiukiProcessStart(struct w32_peb *peb) {
             }
         }
     }
+    w32_diag("play","loader","entry");
     ULONG result = ((ULONG(W32API *)(void))(main->pe.image + main->pe.entry))();
     /* fx-exitproc: an entry point that returns exits the process as
      * ExitProcess does: the other threads first, then the DLL detach. */

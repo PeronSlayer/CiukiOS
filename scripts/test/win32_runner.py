@@ -14,8 +14,8 @@ validates a tier case, then drives one boot's Win32 session:
 * the verdict and the evidence summary (`result['win32']`) tying every record
   to the image hash, the title edition and the scene.
 
-Nothing here claims guest support: the probes `win32-<id>` are not registered
-by the kernel yet (docs/directives/f5-17b-acceptance-suite-runner-titles.md).
+Guest registration and measurements are independent of runner validation;
+missing private plans or observations remain blocked or NOT_RUN.
 """
 import hashlib
 import json
@@ -383,6 +383,8 @@ def precheck(case, root=ROOT):
             record = win32_play.load(case['win32']['play_gate'], root)
             refuse(record['probe'] == case['probe'] and record['scene'] == case['win32']['scene'], 'private play identity mismatch')
             win32_play.static_demand(record, win32_play.resolver_for(record, root), root)
+            if tier == 'titles':
+                win32_play.observer_parameters(record)
         except (OSError, ValueError, res.Refusal) as error:
             blockers.append({'kind': 'play_gate_pending', 'detail': str(error)})
     if tier == 'installers':

@@ -9,6 +9,7 @@
 #include <time.h>
 #include "../../../win32/ddraw/scene.h"
 extern long host_allocations, host_bytes, host_fail_after;
+extern unsigned host_play_frames;
 void host_canaries(void);
 int host_replay(const uint8_t *, DWORD, struct dd_lease *);
 void host_shim_mask(DWORD);
@@ -303,12 +304,14 @@ static void state(const char *path) {
   assert(lock.old.pitch == 640 && lock.old.width == 9 && lock.old.height == 5);
   assert(LOCK(back, 0, &lock.old, DDLOCK_WAIT) == DDERR_SURFACEBUSY);
   assert(FLIP(p, 0, DDFLIP_WAIT) == DDERR_SURFACEBUSY);
+  assert(host_play_frames==frame_count);
   assert(BLT(back, 0, 0, 0, 0, 0) == DDERR_INVALIDPARAMS);
   memset(lock.old.pixels, 0x19, 9);
   assert(UNLOCK(back, &r) == 0);
   assert(UNLOCK(back, 0) == DDERR_NOTLOCKED);
   assert(FLIP(p, 0, DDFLIP_WAIT) == 0);
   assert(FLIP(p, 0, DDFLIP_DONOTWAIT) == DDERR_WASSTILLDRAWING);
+  assert(host_play_frames==frame_count);
   struct dd_surface *s = back->owner;
   s->busy = 1;
   assert(LOCK(back, 0, &lock.old, DDLOCK_DONOTWAIT) == DDERR_WASSTILLDRAWING);
@@ -366,6 +369,7 @@ static void state(const char *path) {
   RELEASE(p);
   clean(d);
   puts("PASS state ten Alt+Tabs");
+  assert(host_play_frames==frame_count);
 }
 static void palettes(void) {
   DD *d = device();

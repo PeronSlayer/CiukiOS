@@ -1,6 +1,8 @@
 /* Device control, cancellable copied writes, refill and durable settings.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include "../probes/play_observer.h"
+#pragma weak play_runtime_retired
 #include <ciuki/security_device.h>
 #include <ciuki/cpu.h>
 #include <ciuki/audio.h>
@@ -74,6 +76,14 @@ static void audio_locks_init(void)
 {
     kmutex_init_level(&audio_lock.service, "audio.service", KMUTEX_LEVEL_OUTER);
     kmutex_init_level(&audio_lock.control, "audio.control", KMUTEX_LEVEL_OUTER);
+}
+void audio_play_sample(void (*sample)(void))
+{
+    /* Stop/reset may sleep with service held. Defer the observation until
+     * that turn finishes; take this mutex before the callback excludes IRQs. */
+    if (!kmutex_lock_until(&audio_lock.service, g_ticks)) return;
+    sample();
+    kmutex_unlock(&audio_lock.service);
 }
 static bool power_stopped, power_suspended;
 void audio_ec_attach(void)
@@ -465,6 +475,10 @@ static void audio_service_locked(void)
         audio.underruns += b.fifo_errors - audio.fifo;
         transport_log("fifo-underrun", &b);
     }
+    /* Retire validated receipts before a stop/rebase can discard the old
+     * timeline. A failed transport never gains qualification from a rebase. */
+    if (play_runtime_retired) play_runtime_retired(b.frame_base+b.generation_fetched,audio.underruns,
+        audio.ready && !audio.error && !err && b.ready && !b.quarantine);
     /* Even the current period must be known silence: DCH proves fetch,
      * not that nonzero data in the codec FIFO has reached the output. */
     bool silent = b.frame_base + b.retired * AUDIO_QUANTUM >= non_silent_end;
@@ -553,6 +567,8 @@ static void audio_service_locked(void)
     }
     audio_backend_snapshot(&b);
     audio.fetched = b.fetched; audio.played_output = b.frame_base + b.generation_fetched;
+    if (play_runtime_retired) play_runtime_retired(audio.played_output,audio.underruns,
+        audio.ready && !audio.error && !err && b.ready && !b.quarantine);
     audio.fifo = b.fifo_errors;
     audio.halts = b.dma_halts; audio.deadlines = b.deadline_misses;
     /* Publish until the lead is restored: one period per service let any

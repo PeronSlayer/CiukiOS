@@ -1,6 +1,7 @@
 /* Personality-owned surfaces, visibility, loss and storage.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "internal.h"
+#include "../../../src/probes/win32_play/notify.h"
 #include <w32/shims.h>
 void dd_set_format(struct w32_dib *d, DWORD bpp) {
   d->bpp = bpp;
@@ -355,6 +356,7 @@ DDRESULT dd_present(struct dd_surface *s, BOOL wait, DWORD interval) {
       r = DDERR_SURFACELOST;
   }
   if (!r) {
+    if (d->lease.active) play_notify("ddraw.dll","frame");
     d->dirty = retained && s->uniqueness != snapshot_unique;
     d->next_frame = (now / DD_SLOT_NS + (interval ? interval : 1)) * DD_SLOT_NS;
   } else if (r == DDERR_SURFACELOST)

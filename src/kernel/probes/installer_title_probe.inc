@@ -403,12 +403,14 @@ static int title_parameters(char *text, unsigned cap)
     }
     return -FS_ENOENT;
 }
+
+#include "play_title_probe.inc"
 static int probe_title(const char *name)
 {
     memset(&title_obs, 0, sizeof(title_obs));
     title_obs.name = name;
     struct storage *storage = storage_get();
-    static char identity[1024];
+    static char identity[4096];
     int run_drive = -1, cd_drive = -1;
     if (!vfs_table_init(&storage->vfs, &title_obs.table, 2)) {
         title_obs.table_ok = true;
@@ -426,10 +428,9 @@ static int probe_title(const char *name)
         return 1;
     }
     rec_emit(name, "BEGIN", "image_sha256=%s", title_obs.image);
+    if (!strncmp(tier,"titles",sizeof(tier))) return probe_play_title(name,identity);
     if (strncmp(tier, "installers", sizeof(tier))) {
-        /* The f5-17B titles tier shares this probe name; its guest title
-         * driver is the f5-17 continuation's work. Never a pass. */
-        rec_emit(name, "END", "status=NOT_RUN reason=title_driver_pending");
+        rec_emit(name, "END", "status=NOT_RUN reason=unsupported_tier");
         vfs_table_destroy(&title_obs.table);
         return 0;
     }
@@ -527,3 +528,5 @@ static int probe_title_heroes3(void) { return probe_title("win32-heroes3-demo");
 static int probe_title_rct(void) { return probe_title("win32-rct-demo"); }
 static int probe_title_jazz2(void) { return probe_title("win32-jazz2-shareware"); }
 static int probe_title_ta(void) { return probe_title("win32-ta-demo"); }
+
+static int probe_title_play(void) { return probe_title("win32-play"); }

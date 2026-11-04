@@ -754,12 +754,16 @@ static void client_rows(struct desktop *d, struct desk_client *c, struct desk_bo
     struct desk_box content=desk_content(c), old={content.x,content.y,(int)c->info.width,(int)c->info.height},b;
     if (c->pixels && content.w>0 && content.h>0 &&
         (content.w!=(int)c->info.width || content.h!=(int)c->info.height)) {
-        if (desk_intersect(content,clip,&b)) desk_scale_rows(d->pixels+(size_t)b.y*d->width+b.x,d->width,
-            c->pixels,c->info.width,c->info.width,c->info.height,(unsigned)content.w,(unsigned)content.h,
-            (unsigned)(b.x-content.x),(unsigned)(b.y-content.y),(unsigned)b.w,(unsigned)b.h);
+        if (desk_intersect(content,clip,&b)) {
+            if (d->play_frame && c->play_dirty) c->play_drawn=1;
+            desk_scale_rows(d->pixels+(size_t)b.y*d->width+b.x,d->width,
+                c->pixels,c->info.width,c->info.width,c->info.height,(unsigned)content.w,(unsigned)content.h,
+                (unsigned)(b.x-content.x),(unsigned)(b.y-content.y),(unsigned)b.w,(unsigned)b.h);
+        }
         return;
     }
     if (!c->pixels || !desk_intersect(content,old,&b) || !desk_intersect(b,clip,&b)) return;
+    if (d->play_frame && c->play_dirty) c->play_drawn=1;
     struct desk_box region=c->gfx_box, scaled;
     region.x+=content.x; region.y+=content.y;
     int has_scene=c->gfx_width && c->gfx_height && desk_intersect(b,region,&scaled);
@@ -1276,7 +1280,9 @@ int desk_client_damage(struct desktop *d,int index,struct desk_box box)
         }
         if(same)return 0;
     }
-    return window_damage(d,index,box);
+    int visible=window_damage(d,index,box);
+    if (visible && d->play_frame) c->play_dirty=1;
+    return visible;
 }
 /* fx-2, the Windows 9x SetWindowPos rule: a change of stacking order
  * invalidates what the change uncovers. Every path that reorders windows
@@ -2256,6 +2262,7 @@ static int scroll_plan(struct desktop *d, struct ciuki_rect *out, pixman_region3
                 }
             }
             if (same && changed && pixman_region32_copy(copied,&candidate)) {
+                if (d->play_frame && c->play_dirty) d->clients[i].play_drawn=1;
                 pixman_region32_fini(&candidate);pixman_region32_fini(&dirty);*out=r;return 1;
             }
             pixman_region32_fini(&candidate);
@@ -2623,6 +2630,7 @@ static int direct_present(struct desktop *d, int index)
         d->presents++; d->frame_stats.presents++;
     }
     pixman_region32_fini(&region);
+    if (!result && n && d->play_frame && c->play_dirty) d->clients[index].play_drawn=1;
     return result;
 }
 /* A frame that is not direct recomposes the stale boxes (and presents them
@@ -2748,6 +2756,7 @@ int desk_redraw(struct desktop *d)
         }
     }
     uint64_t frame_begin=time_now(d);
+    if (d->play_frame) for (unsigned i=0;i<DESK_CLIENTS;i++) d->clients[i].play_drawn=0;
     render_cache_prepare(d);
     if (!d->frame_valid) {
         /* First frame, or after a render release (mode change, lease end):
@@ -2973,6 +2982,19 @@ int desk_redraw(struct desktop *d)
     if (complete && desk_gfx_complete) for (int i=0;i<DESK_CLIENTS;i++) {
         struct desk_client *c=&d->clients[i];
         if (c->gfx_pending) desk_gfx_complete(d,i,c->minimized || c->collapsed ? -EAGAIN : 0,end,deadline);
+    }
+    if (complete && d->play_frame) {
+        uint32_t seen[DESK_CLIENTS],sources[DESK_CLIENTS]; unsigned count=0;
+        for (unsigned i=0;i<DESK_CLIENTS;i++) {
+            struct desk_client *c=&d->clients[i];
+            if (!c->play_dirty || !c->play_drawn || !c->window || c->minimized || c->collapsed) continue;
+            c->play_dirty=0;
+            unsigned j=0; while (j<count && seen[j]!=c->pid) j++;
+            if (!c->pid) continue;
+            if (j==count) { seen[count]=c->pid; sources[count++]=0; }
+            sources[j] |= c->gl_present_request ? 2u : 1u;
+        }
+        for (unsigned i=0;i<count;i++) d->play_frame(d,seen[i],sources[i]);
     }
     if(complete && desk_v3_present_complete)desk_v3_present_complete(d);
     return complete ? 0 : -1;

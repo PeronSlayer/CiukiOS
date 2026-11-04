@@ -3,6 +3,8 @@
 #include <w32/dinput.h>
 #include <w32/input_bridge.h>
 #include <w32/kernel32.h>
+#include "../../../src/probes/win32_play/notify.h"
+#include "../../../src/probes/win32_play/protocol.h"
 extern BOOL W32API SetEvent(HANDLE);
 extern HANDLE W32API LoadLibraryA(const char *);
 extern BOOL W32API FreeLibrary(HANDLE);
@@ -30,6 +32,7 @@ struct input {
 };
 struct device {
   struct device_view views[8];
+  DWORD play_id;
   ULONG refs;
   DWORD version;
   BOOL keyboard;
@@ -56,6 +59,7 @@ struct device {
 };
 static struct device *devices;
 static DWORD sequence;
+static DWORD play_device_id;
 static ULONG live, server_locks;
 #define E_POINTER ((HRESULT)0x80004003u)
 #define CLASS_NOT_AVAILABLE ((HRESULT)0x80040111u)
@@ -266,7 +270,10 @@ static int object_id(struct device *d, DWORD obj, DWORD how) {
   }
   return -1;
 }
+static DWORD play_family(const struct device *d);
+static void play_input_notify(const struct device *, const char *, DWORD, DWORD, DWORD);
 static void clear(struct device *d) {
+  play_input_notify(d,"clear",play_family(d),0,0);
   w32_fill(d->keys, 0, 256);
   w32_fill(d->buttons, 0, 8);
   w32_fill(d->axes, 0, sizeof(d->axes));
@@ -303,10 +310,44 @@ static LONG sum(LONG a, LONG b) {
          : n < (-0x7fffffff - 1) ? (-0x7fffffff - 1)
                                  : (LONG)n;
 }
+static DWORD play_family(const struct device *d)
+{ return d->keyboard ? PLAY_DI_KEYBOARD : d->joystick ? PLAY_DI_JOYSTICK : PLAY_DI_MOUSE; }
+static int play_input_enabled(void)
+{
+#ifdef W32_HOST_MODEL
+    return w32_diag!=0;
+#else
+    static int cached;
+    int enabled=__atomic_load_n(&cached,__ATOMIC_RELAXED);
+    if (!enabled) {
+        struct ciuki_w32_diagnostic q={.header=K32_HEADER(W32_DIAGNOSTIC,q),.kind=1};
+        w32_copy_string((char *)q.payload,sizeof(q.payload),"play-query check=v1 module=ntdll.dll");
+        enabled=!w32_ciuki_call(&q,sizeof(q)) && q.tid==PLAY_QUERY_REPLY ? 1 : -1;
+        __atomic_store_n(&cached,enabled,__ATOMIC_RELAXED);
+    }
+    return enabled>0;
+#endif
+}
+static void play_input_notify(const struct device *d, const char *action, DWORD message, DWORD key, DWORD time)
+{
+    if (!d->play_id || !play_input_enabled()) return;
+    char detail[64]; unsigned at=0;
+    while (*action) detail[at++]=*action++;
+    DWORD values[]={message,key,time,d->play_id};
+    for (unsigned i=0; i<4; i++) {
+        char digits[10]; unsigned n=0; DWORD value=values[i];
+        do { digits[n++]=(char)('0'+value%10); value/=10; } while (value);
+        detail[at++]='-';
+        while (n) detail[at++]=digits[--n];
+    }
+    detail[at]=0;
+    play_notify("dinput.dll",detail);
+}
 static void data(struct device *d, UINT id, DWORD value, DWORD time,
                  DWORD serial) {
   if (d->offsets[id] == DI_INFINITE)
     return;
+  play_input_notify(d,"queue",play_family(d)+(value!=0),d->offsets[id],time);
   if (d->capacity) {
     /* Keep the oldest records; discard incoming records once full. */
     if (d->count == d->capacity)
@@ -505,6 +546,7 @@ static ULONG W32API drelease(IDirectInputDevice *p) {
   struct device *d = dv(p)->owner;
   ULONG refs = --d->refs;
   if (!refs) {
+    clear(d);
     struct device **link = &devices;
     while (*link && *link != d)
       link = &(*link)->next;
@@ -543,6 +585,9 @@ static HRESULT W32API create_ex(IDirectInput *p, const GUID *guid,
   struct device *d = allocate(sizeof(*d));
   if (!d)
     return DIERR_OUTOFMEMORY;
+  /* One identity for every COM view of this device, without pointer reuse.
+   * Exhaustion disables its observations rather than aliasing an old device. */
+  if (play_device_id!=0xffffffffu) d->play_id=++play_device_id;
   d->refs = 1;
   d->version = o->version;
   d->keyboard = keyboard;
@@ -1097,6 +1142,7 @@ static HRESULT W32API get_state(IDirectInputDevice *p, DWORD bytes, void *out) {
         else
           *target = d->buttons[id - 3];
       }
+    play_input_notify(d,"state",play_family(d),0,0);
     if (!d->keyboard && d->mode == DIPROPAXISMODE_REL)
       w32_fill(d->axes, 0, sizeof(d->axes));
     if (d->joystick && d->mode == DIPROPAXISMODE_REL)
@@ -1131,6 +1177,10 @@ static HRESULT W32API get_data(IDirectInputDevice *p, DWORD size, void *out,
     *count = n;
     hr = d->overflow ? DI_BUFFEROVERFLOW : DI_OK;
     if (!(flags & DIGDD_PEEK)) {
+      if (out) for (UINT i=0; i<n; i++) {
+        const DIDEVICEOBJECTDATA *receipt=&d->buffer[(d->head+i)%d->capacity];
+        play_input_notify(d,"input",play_family(d)+(receipt->dwData!=0),receipt->dwOfs,receipt->dwTimeStamp);
+      }
       d->head = (d->head + n) % d->capacity;
       d->count -= n;
       d->overflow = 0;

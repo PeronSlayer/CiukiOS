@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <ciuki/present_abi.h>
 #include "internal.h"
+#include "../../../src/probes/win32_play/notify.h"
 #include <w32/shims.h>
 #ifndef W32_HOST_MODEL
 extern void *W32API GetModuleHandleA(const char *);
@@ -240,7 +241,7 @@ BOOL gl_present(struct gl_context *c, int front) {
         lease.width, lease.height, lease.bpp, lease.pitch);
     if (gpu < 0) return 0;
     /* GPU frame: the attachments stay resident, nothing is read back. */
-    if (gpu > 0) { size_log(c, w, h); return 1; }
+    if (gpu > 0) { play_notify("opengl32.dll","frame"); size_log(c, w, h); return 1; }
     gl_hw_sync(c);
     uint8_t *copy = gl_alloc(lease.pitch * lease.height);
     if (!copy)
@@ -264,6 +265,7 @@ BOOL gl_present(struct gl_context *c, int front) {
     if (result < 0 || a.error || !a.result)
       return 0;
     c->leased_window = window;
+    play_notify("opengl32.dll","frame");
     size_log(c, w, h);
     return 1;
   }
@@ -280,6 +282,8 @@ BOOL gl_present(struct gl_context *c, int front) {
     return 0;
   if (window && (!user.damage || !user.damage(c->dc)))
     return 0;
+  /* Window swaps are counted by completed compositor pixels. PRESENT can
+   * acknowledge covered/identical content without touching the screen. */
   size_log(c, w, h);
   return 1;
 }
