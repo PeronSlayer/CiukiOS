@@ -1280,6 +1280,124 @@ static void utility_paths(void) {
   DeleteObject(brush);DeleteDC(dc);w32_gdi_process_exit();
   puts("PASS utility path pixels, mapping, flattening, clips, widening, EMF and WMF callbacks");
 }
+/* Review regressions: holes are write coverage, not palette index zero. */
+static void rle_review(int bands) {
+  uint32_t pixels[12];
+  struct w32_dib surface=test_dib(pixels,6,2,32,0,1);
+  HDC dc=dc_for(&surface);
+  struct { BITMAPINFOHEADER header; DWORD palette[2]; } input={
+      .header={.biSize=40,.biWidth=3,.biHeight=2,.biPlanes=1,.biClrUsed=2},
+      .palette={0,0xff0000}};
+  const BITMAPINFO *info=(const BITMAPINFO *)&input;
+  for (unsigned depth=4;depth<=8;depth+=4) {
+    input.header.biBitCount=depth;
+    input.header.biCompression=depth==4 ? 2 : 1; /* BI_RLE4 : BI_RLE8 */
+    unsigned red=depth==4 ? 0x11 : 1;
+    /* Delta leaves the middle pixel; short EOL leaves two pixels; early
+     * EOB leaves the rest of that row and the next row. Explicit zero is
+     * deliberately written too, to distinguish black from an absent run. */
+    const uint8_t streams[][14]={
+      {1,red,0,2,1,0,1,red,0,0,3,red,0,1},
+      {1,red,0,0,3,red,0,1},
+      {1,red,0,1},
+      {1,0,0,1},
+      {3,red,0,0,3,0,0,1},
+      {1,red,0,2,1,1,1,red,0,1}};
+    const unsigned lengths[]={14,8,4,4,8,10};
+    const uint32_t expected[][6]={
+      {0xff0000,0xff0000,0xff0000,0xff0000,0x00ff00,0xff0000},
+      {0xff0000,0xff0000,0xff0000,0xff0000,0x00ff00,0x00ff00},
+      {0x00ff00,0x00ff00,0x00ff00,0xff0000,0x00ff00,0x00ff00},
+      {0x00ff00,0x00ff00,0x00ff00,0,0x00ff00,0x00ff00},
+      {0,0,0,0xff0000,0xff0000,0xff0000},
+      {0x00ff00,0x00ff00,0xff0000,0xff0000,0x00ff00,0x00ff00}};
+    for (unsigned which=0;which<6;which++) {
+      if (bands ? which!=4 : which==4) continue;
+      input.header.biSizeImage=lengths[which];
+      for (unsigned api=0;api<(bands ? 2u : 3u);api++)
+      for (unsigned trial=0;trial<(bands ? 3u : 1u);trial++) {
+        unsigned start=bands ? (trial==2 ? ~0u : 1) : 0;
+        unsigned lines=bands ? (trial==1 ? 99 : 1) : 2;
+        for (unsigned i=0;i<12;i++) pixels[i]=0x00ff00;
+        void *raw; BITMAPINFO dest={.bmiHeader={.biSize=40,.biWidth=3,.biHeight=-2,
+            .biPlanes=1,.biBitCount=32}};
+        HBITMAP bitmap=CreateDIBSection(dc,&dest,0,&raw,0,0); assert(bitmap);
+        for (unsigned i=0;i<6;i++) ((uint32_t *)raw)[i]=0x00ff00;
+        int count=api==0 ? SetDIBits(dc,bitmap,start,lines,streams[which],info,0)
+            : api==1 ? SetDIBitsToDevice(dc,0,0,3,2,0,0,start,lines,streams[which],info,0)
+            : StretchDIBits(dc,0,0,3,2,0,0,3,2,streams[which],info,0,SRCCOPY);
+        assert(count==2);
+        for (unsigned y=0;y<2;y++) for (unsigned x=0;x<3;x++)
+          assert((api==0 ? ((uint32_t *)raw)[y*3+x] : pixels[y*6+x])==expected[which][y*3+x]);
+        if (bands) {
+          /* Zero scan count remains a no-op even with a compressed source. */
+          assert(!SetDIBits(dc,bitmap,1,0,streams[which],info,0));
+          assert(!SetDIBitsToDevice(dc,0,0,3,2,0,0,1,0,streams[which],info,0));
+          for (unsigned y=0;y<2;y++) for (unsigned x=0;x<3;x++)
+            assert((api==0 ? ((uint32_t *)raw)[y*3+x] : pixels[y*6+x])==expected[which][y*3+x]);
+        }
+        /* Every compressed input API validates before writing, and releases
+         * temporary pixels/coverage both on malformed data and allocation failure. */
+        for (unsigned failure=0;failure<2;failure++) {
+          for (unsigned i=0;i<12;i++) pixels[i]=0x00ff00;
+          for (unsigned i=0;i<6;i++) ((uint32_t *)raw)[i]=0x00ff00;
+          long before=test_bytes;
+          if (failure) test_fail_after=0;
+          else input.header.biSizeImage=lengths[which]-1;
+          assert(!(api==0 ? SetDIBits(dc,bitmap,start,lines,streams[which],info,0)
+              : api==1 ? SetDIBitsToDevice(dc,0,0,3,2,0,0,start,lines,streams[which],info,0)
+              : StretchDIBits(dc,0,0,3,2,0,0,3,2,streams[which],info,0,SRCCOPY)));
+          test_fail_after=-1; input.header.biSizeImage=lengths[which];
+          assert(test_bytes==before);
+          for (unsigned i=0;i<12;i++) assert(pixels[i]==0x00ff00);
+          for (unsigned i=0;i<6;i++) assert(((uint32_t *)raw)[i]==0x00ff00);
+        }
+        assert(DeleteObject(bitmap));
+      }
+    }
+    if (!bands) {
+      input.header.biSizeImage=lengths[0];
+      SetStretchBltMode(dc,COLORONCOLOR);
+      for (unsigned i=0;i<12;i++) pixels[i]=0x00ff00;
+      assert(StretchDIBits(dc,0,0,6,2,0,0,3,2,streams[0],info,0,SRCCOPY)==2);
+      for (unsigned y=0;y<2;y++) for (unsigned x=0;x<6;x++)
+        assert(pixels[y*6+x]==expected[0][y*3+x/2]);
+      for (unsigned i=0;i<12;i++) pixels[i]=0x00ff00;
+      assert(IntersectClipRect(dc,1,0,3,2));
+      assert(StretchDIBits(dc,0,0,3,2,0,0,3,2,streams[0],info,0,SRCINVERT)==2);
+      const uint32_t xor_expected[]={0x00ff00,0xffff00,0xffff00,0x00ff00,0x00ff00,0xffff00};
+      for (unsigned y=0;y<2;y++) for (unsigned x=0;x<3;x++)
+        assert(pixels[y*6+x]==xor_expected[y*3+x]);
+      assert(SelectClipRgn(dc,0));
+      /* Source-independent ROPs still respect the RLE write coverage. */
+      for (unsigned i=0;i<12;i++) pixels[i]=0x00ff00;
+      assert(StretchDIBits(dc,0,0,3,2,0,0,3,2,streams[0],info,0,DSTINVERT)==2);
+      const uint32_t inverted[]={0xff00ff,0xff00ff,0xff00ff,0xff00ff,0x00ff00,0xff00ff};
+      for (unsigned y=0;y<2;y++) for (unsigned x=0;x<3;x++)
+        assert(pixels[y*6+x]==inverted[y*3+x]);
+    } else {
+      /* Whole-image return count and top alignment do not depend on the
+       * destination bitmap height or its storage orientation. */
+      input.header.biSizeImage=lengths[4];
+      for (int h=1;h<=3;h+=2) for (unsigned top_down=0;top_down<2;top_down++) {
+        void *raw; BITMAPINFO dest={.bmiHeader={.biSize=40,.biWidth=3,
+            .biHeight=top_down ? -h : h,.biPlanes=1,.biBitCount=32}};
+        HBITMAP bitmap=CreateDIBSection(dc,&dest,0,&raw,0,0); assert(bitmap);
+        for (int i=0;i<h*3;i++) ((uint32_t *)raw)[i]=0x00ff00;
+        assert(SetDIBits(dc,bitmap,1,1,streams[4],info,0)==2);
+        for (int y=0;y<h;y++) for (unsigned x=0;x<3;x++)
+          assert(((uint32_t *)raw)[(top_down ? y : h-1-y)*3+x]==
+              (y==0 ? 0 : y==1 ? 0xff0000 : 0x00ff00));
+        assert(DeleteObject(bitmap));
+      }
+      for (unsigned i=0;i<12;i++) pixels[i]=0x00ff00;
+      assert(SetDIBitsToDevice(dc,0,0,3,1,0,0,1,1,streams[4],info,0)==2);
+      for (unsigned i=0;i<12;i++) assert(pixels[i]==(i<3 ? 0xff0000u : 0x00ff00u));
+    }
+  }
+  assert(DeleteDC(dc)); test_reset();
+  puts(bands ? "PASS RLE scan-band arguments ignored" : "PASS RLE skips preserve destination");
+}
 static void legacy_dib(void) {
   uint32_t pixels[21]={0}; struct w32_dib surface=test_dib(pixels,7,3,32,0,1);
   HDC dc=dc_for(&surface);
@@ -1344,7 +1462,11 @@ static void legacy_dib(void) {
 }
 int main(int argc, char **argv) {
   assert(argc >= 2);
-  if (!strcmp(argv[1], "legacy-dib"))
+  if (!strcmp(argv[1], "rle-skips"))
+    rle_review(0);
+  else if (!strcmp(argv[1], "rle-bands"))
+    rle_review(1);
+  else if (!strcmp(argv[1], "legacy-dib"))
     legacy_dib();
   else if (!strcmp(argv[1], "utility-paths"))
     utility_paths();

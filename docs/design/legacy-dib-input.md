@@ -9,7 +9,13 @@ an INFO-family uncompressed header explicitly requests top-down storage.
 
 BI_RLE8/BI_RLE4 are legal only for bottom-up 8/4 bpp respectively. Decode
 encoded and absolute runs, WORD padding, EOL, EOB and unsigned deltas into
-zero-initialized indexed rows. Require a bounded stream and EOB; reject runs,
+indexed rows with separate write coverage. Clipboard materialization uses
+palette index zero for unwritten pixels; GDI raster transfers preserve the destination
+for delta skips, short EOLs and early EOB. Explicit palette index zero remains
+a written pixel. Compressed SetDIBits/SetDIBitsToDevice process the complete
+image, ignoring start/nonzero lines; lines == 0 remains a no-op. The return
+count is the source height, including when destination bounds clip the transfer;
+SetDIBits aligns the source and destination top rows. Require a bounded stream and EOB; reject runs,
 deltas and palette references outside the image. Finish validation before
 publishing an output or touching a destination bitmap. A direct Win32 pointer
 API supplies no allocation length: its caller owns the header/table allocation,
@@ -41,3 +47,20 @@ Sources checked before implementation:
 The modern documentation's minimum-client tables are not historical evidence
 against Windows 98 support. No asset, clipboard protocol or public ABI changes
 are needed.
+
+Review follow-up sources and decisions (fx-os-dib2):
+
+- [Microsoft Windows 3.0 DDK Adaptation Guide, SetRLEBits decoder](https://www.pcjs.org/documents/books/mspl13/win/w3ddkadp/):
+  delta and EOL update coordinates; only encoded/absolute segments transfer
+  pixels. Preserve destination storage outside those segments.
+- [Upstream Wine bitmap conformance tests, mirrored in ReactOS](https://doxygen.reactos.org/df/db4/modules_2rostests_2winetests_2gdi32_2bitmap_8c_source.html#l04900):
+  SetDIBits RLE8 tests retain the prefill in skipped pixels and ignore startscan
+  and nonzero lines; SetDIBitsToDevice RLE8 checks the same at lines 5528–5535.
+  These API observations supplement the format specification, which does not
+  define scan-band API arguments. Apply the behavior to both RLE4 and RLE8.
+
+The existing metafile recorder still normalizes DIB input to an uncompressed
+bitmap without recording sparse write coverage. RLE-hole preservation on later
+metafile playback is not established here; the directive assigns metafile
+playback to audit item 10. The raster input APIs above retain coverage through
+clipping, stretching and raster operations.

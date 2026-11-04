@@ -145,7 +145,8 @@ static int source_coord(int origin, int extent, int index) {
   return extent < 0 ? origin - 1 - index : origin + index;
 }
 static DWORD sample(const struct w32_dib *s, int sx, int sy, int sw, int sh,
-                    int i, int j, int dw, int dh, unsigned mode, int *ok) {
+                    int i, int j, int dw, int dh, unsigned mode, int *ok,
+                    const struct w32_dib *coverage) {
   int aw = abs_i(sw), ah = abs_i(sh);
   int x0 = aw == dw ? i : i * aw / dw, y0 = ah == dh ? j : j * ah / dh;
   int x1 = x0 + 1, y1 = y0 + 1;
@@ -164,6 +165,9 @@ static DWORD sample(const struct w32_dib *s, int sx, int sy, int sw, int sh,
           (unsigned)py >= s->height) {
         *ok = 0;
         return 0;
+      }
+      if (coverage && !w32_dib_raw(coverage,px,py)) {
+        *ok=0; return 0;
       }
       DWORD c = w32_dib_rgb(s, px, py);
       if (mode == COLORONCOLOR)
@@ -198,11 +202,12 @@ static DWORD sample(const struct w32_dib *s, int sx, int sy, int sw, int sh,
   }
   return color;
 }
-BOOL w32_dib_blt(struct w32_dib *d, int dx, int dy, int dw, int dh,
+BOOL gdi_dib_blt_covered(struct w32_dib *d, int dx, int dy, int dw, int dh,
                  const struct w32_dib *source, int sx, int sy, int sw, int sh,
                  unsigned rop, unsigned mode, const struct w32_dib *pattern,
                  POINT org, DWORD solid, int64_t transparent,
-                 int (*clip)(void *, int, int), void *opaque) {
+                 int (*clip)(void *, int, int), void *opaque,
+                 const struct w32_dib *coverage) {
   if (!w32_dib_validate(d) || mode < 1 || mode > 4 || rop > 255 ||
       !valid_extent(dx) || !valid_extent(dy) || !valid_extent(dw) ||
       !valid_extent(dh) || !valid_extent(sx) || !valid_extent(sy) ||
@@ -210,8 +215,10 @@ BOOL w32_dib_blt(struct w32_dib *d, int dx, int dy, int dw, int dh,
       (pattern && !w32_dib_validate(pattern)))
     return 0;
   int used = source_used(rop);
-  if (used && (!w32_dib_validate(source) || !sw || !sh))
+  if ((used || coverage) && (!w32_dib_validate(source) || !sw || !sh))
     return 0;
+  if (coverage && (!w32_dib_validate(coverage) || !source ||
+      coverage->width!=source->width || coverage->height!=source->height)) return 0;
   if (!dw || !dh)
     return 1;
   int w = abs_i(dw), h = abs_i(dh), left = dw < 0 ? dx + dw : dx,
@@ -277,7 +284,7 @@ BOOL w32_dib_blt(struct w32_dib *d, int dx, int dy, int dw, int dh,
         continue;
       int i = dw < 0 ? dx - 1 - x : x - dx, j = dh < 0 ? dy - 1 - y : y - dy,
           ok = 1;
-      DWORD c = used ? sample(s, sx, sy, sw, sh, i, j, w, h, mode, &ok) : 0;
+      DWORD c = used || coverage ? sample(s, sx, sy, sw, sh, i, j, w, h, mode, &ok, coverage) : 0;
       if (!ok || (transparent >= 0 && c == (DWORD)transparent))
         continue;
       DWORD p = rop == 0xcc ? 0 : w32_dib_encode(d, solid);
@@ -306,4 +313,13 @@ BOOL w32_dib_blt(struct w32_dib *d, int dx, int dy, int dw, int dh,
   if (pattern_snapshot)
     gdi_free(pattern_snapshot, pattern->size);
   return 1;
+}
+
+BOOL w32_dib_blt(struct w32_dib *d, int dx, int dy, int dw, int dh,
+                 const struct w32_dib *source, int sx, int sy, int sw, int sh,
+                 unsigned rop, unsigned mode, const struct w32_dib *pattern,
+                 POINT org, DWORD solid, int64_t transparent,
+                 int (*clip)(void *, int, int), void *opaque) {
+  return gdi_dib_blt_covered(d,dx,dy,dw,dh,source,sx,sy,sw,sh,rop,mode,
+      pattern,org,solid,transparent,clip,opaque,0);
 }

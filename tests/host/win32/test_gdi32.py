@@ -140,6 +140,9 @@ class Gdi32Tests(unittest.TestCase):
         self.assertIn('PASS',p.stdout)
         return p.stdout
 
+    def test_rle_skips(self): self.execute("rle-skips")
+    def test_rle_bands(self): self.execute("rle-bands")
+
     def test_legacy_dib(self): self.execute("legacy-dib")
 
     def test_sierra_utility_paths_and_metafiles(self): self.execute('utility-paths')

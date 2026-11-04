@@ -96,12 +96,17 @@ static inline uint32_t dib_rgb(const uint8_t *header, const struct dib_layout *d
            dib_component(v, d->masks[2]);
 }
 /* Also used as a validation pass with dst == NULL. No read exceeds n, no
- * write exceeds size. Skipped pixels have palette index zero. */
-static inline int dib_rle(const struct dib_layout *d, const uint8_t *b, uint32_t n, uint8_t *dst)
+ * write exceeds size. Optional coverage is a packed 1-bpp bottom-up image,
+ * pitch (width+7)/8. Materialized holes keep palette index zero; transfers
+ * use coverage to preserve holes without masking explicit index-zero runs. */
+static inline int dib_rle_covered(const struct dib_layout *d, const uint8_t *b, uint32_t n,
+                                   uint8_t *dst, uint8_t *coverage)
 {
     if (!b || (d->compression != 1 && d->compression != 2) || !n) return 0;
     if (d->image_bytes) { if (d->image_bytes > n) return 0; n = d->image_bytes; }
     if (dst) for (uint32_t i = 0; i < d->size; i++) dst[i] = 0;
+    uint32_t coverage_pitch = (d->width + 7) / 8;
+    if (coverage) for (uint32_t i = 0; i < coverage_pitch * d->height; i++) coverage[i] = 0;
     uint32_t at = 0, x = 0, y = 0;
     while (n - at >= 2) {
         unsigned count = b[at++], v = b[at++];
@@ -124,6 +129,7 @@ static inline int dib_rle(const struct dib_layout *d, const uint8_t *b, uint32_t
             unsigned index = absolute ? dib_index(b + at, d->bpp, k)
                            : d->bpp == 8 ? v : (v >> (k & 1 ? 0 : 4)) & 15;
             if (index >= d->colors) return 0;
+            if (coverage) coverage[y * coverage_pitch + (x + k) / 8] |= (uint8_t)(0x80u >> ((x + k) & 7));
             if (dst) {
                 uint8_t *p = dst + y * d->pitch;
                 if (d->bpp == 8) p[x + k] = (uint8_t)index;
@@ -135,6 +141,8 @@ static inline int dib_rle(const struct dib_layout *d, const uint8_t *b, uint32_t
     }
     return 0; /* EOB is mandatory, including after the last EOL. */
 }
+static inline int dib_rle(const struct dib_layout *d, const uint8_t *b, uint32_t n, uint8_t *dst)
+{ return dib_rle_covered(d, b, n, dst, 0); }
 static inline int dib_pixels_valid(const struct dib_layout *d, const uint8_t *bits, uint32_t n)
 {
     if (d->compression == 1 || d->compression == 2) return dib_rle(d, bits, n, 0);
