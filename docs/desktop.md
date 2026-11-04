@@ -21,6 +21,15 @@ Task Manager for running programs. Start-menu type-ahead is retained while
 Programs refreshes. Desktop labels wrap, and selecting an icon shows its full
 name. User Accounts, Display, Add/Remove Programs and device settings are in
 Control Panel; privileged operations require the appropriate account role.
+Administrators can open **Disk Management** from Programs > Accessories >
+System Tools to use space that is not part of an existing partition. Create a
+partition, format it as FAT32 with a label, or delete a data partition. The
+tool does not resize existing partitions or change a system, active, mounted
+or busy partition. On the system disk, new space can be prepared without
+altering the existing system partition; if CiukiOS cannot attach the new
+volume while running, it asks for a restart before the drive can be used.
+Formatting and deleting erase the selected partition's contents. Back up
+files first and review the disk and partition shown before confirming.
 
 Programs > Games contains native Classic Games and the Base DOS shareware/demo
 set. Games edition adds twenty installed DOS titles and its own shortcuts;
