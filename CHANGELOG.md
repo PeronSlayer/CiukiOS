@@ -33,7 +33,7 @@ never appears in tags. Human names include `CiukiOS 1.0.0 Beta 1` and
 
 Changes since 1.0.0-alpha.2. CiukiOS remains dedicated to Ciuki: *Classic computing, one woof at a time.* Release-image acceptance and self-test qualification are required before publication; hardware qualification continues.
 
-### User security and accounts
+### Accounts and security
 
 - Kernel-enforced Administrator, Standard user and Guest roles, inherited process credentials, private profiles, creator-owned files and session isolation across native, Win32 and DOS programs. System files, machine settings, raw disks and other users' profiles have enforced access checks.
 - A SYSTEM account service stores salted PBKDF2-HMAC-SHA-256 password verifiers, applies password and last-administrator rules, and recovers interrupted account and ownership transactions. First-boot provisioning retries temporary entropy and volume-publication failures.
@@ -41,7 +41,7 @@ Changes since 1.0.0-alpha.2. CiukiOS remains dedicated to Ciuki: *Classic comput
 - Welcome logon, Log Off, password changes, account pictures, screen-saver and resume locks, and a trusted Ctrl+Alt+Del screen. User Accounts now completes background operations across its pages instead of staying busy.
 - SYSTEM services mediate administrator disk tools, driver changes, boot settings, Registry Checker and registry backups. Logs and crash reports use each user's profile; standby and disk timers follow the active user's power policy. Security acceptance cases and self-test reports cover isolation and policy enforcement.
 
-### Win32 and Wine components
+### Windows programs
 
 - More reliable installer wizard pages, control repainting, window destruction and focus. Closing an unresponsive program and shutting down use bounded waits, a "not responding" dialog and Force actions.
 - Windows CD AutoPlay and a native InstallShield 5 bootstrap run supported NE setup stubs without the deferred Win16 subsystem. Temporary files use the active profile, 8.3 engine paths work, and bootstrap errors appear in a system-modal dialog.
@@ -57,37 +57,57 @@ Changes since 1.0.0-alpha.2. CiukiOS remains dedicated to Ciuki: *Classic comput
 - Additional guarded backends for ATI Radeon R100/R200, ATI Mach64, Matrox G200/G400 and VMware SVGA3D, with a shared GPU-family host harness. Matrox's deeper mipmapping remains incomplete; Quake III uses software there. NVIDIA NV04–NV20 is explicitly software-only for 3D.
 - BIOS VBE mode setting on flat panels, larger BIOS state saves, palette-width handling and isolated BIOS-service quarantine improve full-screen entry and return.
 
-### Networking and LAN
+### Network and browser
 
 - Win32 Winsock AF_IPX datagrams and SPX connections share the kernel IPX hub with DOS VMs. Socket filtering, broadcast, peer framing and the Windows-style frame-type setting support mixed DOS/Windows LAN workloads.
 - Wine DirectPlay TCP/IP and IPX service providers and lobby integration; automated multi-guest LAN cases cover framing, hosting, joining and three-player sessions. These cases require separate runtime qualification.
 - NetSurf keeps JavaScript enabled and gains CSS custom properties with fallbacks and inheritance, modern colour syntax, sRGB color-mix() and flexbox gap fixes. Image fetch reuse, SVG sizing and bounded layout slices improve page rendering.
 
-### DOS games and sound
+### DOS
 
 - DOS games start full screen for graphics by default, with per-program screen preferences and Alt+Enter to return to a window; the DOS prompt remains windowed.
 - Faster CLI/STI and VGA/DAC paths, flip-driven direct presentation for unobscured DOS windows, and held IRQ delivery through guest IRET improve game timing. Full-screen OPL/Sound Blaster fast paths reduce audio overhead under load.
 - Restored INT 33h mouse handling and protected-mode callbacks, coordinate mapping and click-to-capture in a window.
-- Duke Nukem 3D shareware 1.3D joins the bundled games with its licence and Sound Blaster setup. A twenty-title DOS test catalogue adds installer, sound, gameplay and IPX cases; test-media entries are not automatically bundled or cleared for redistribution. Sound setup uses the VM's BLASTER resources, including IRQ 7.
+- Windows 98-style long-file-name calls and local fixed-disk drive queries improve DOS installer compatibility. Desktop C: and each program's private C: support persistent files and saves, with bounded commit/retry and recovery on interrupted writes.
+- DPMI memory locking and callbacks, EMS release, VGA planar drawing, full-screen text, joystick detection, PIT/PIC timing and keyboard delivery improve compatibility across the twenty-title catalogue. OPL polling costs less; silence releases the audio transport.
+- The merged beta history records sixteen promoted gameplay calibrations. Jazz Jackrabbit, Raptor, Descent II demo and Wacky Wheels remain unqualified for complete gameplay; the catalogue does not imply universal compatibility.
+
+### Games
+
+- Base retains DOOM, Quake, Wolfenstein 3D, Warcraft II demo and Duke Nukem 3D shareware, the Quake III Arena demo installer and native Classic Games.
+- Games edition adds twenty installed DOS shareware/demo distributions with original notices and Programs > Games shortcuts. The full list is in the [release notes](docs/release-notes-1.0-beta.md); commercial game data is excluded.
 
 ### Half-Life runtime
 
 - The original InstallShield 5 installer completes in the host runtime harness. The main menu and t0a0 map run through the production Win32 libraries in both software and OpenGL rendering paths.
 - Static-control repainting, unchanged ShowWindow/ShowCursor/ClipCursor calls and MSRLE end-of-frame handling are corrected. Half-Life and its commercial data are not included.
 
-### Desktop and Files
+### Desktop
 
+- Start-menu type-ahead survives slow Programs scans and menu closing; icon labels wrap at word boundaries and selected desktop icons reveal their full names.
+- Drag and drop, DOS program properties and Add/Remove Programs integrate installed Windows programs, bundled titles and DOS installations. Personal desktop preferences save to the active profile.
 - An application-starting cursor covers launches from the desktop, Start, Run, Files and shortcuts until a first frame, failure or timeout.
 - Programs, native applications, shortcuts and media show their own icons through a shared extraction/cache path. The system icon inventory retains Tango and the approved Ciuki portrait, with attributed supplementary families for missing symbols.
 - Empty removable drives retain their letters across ejects. Saved display preferences survive Safe Mode; an unavailable saved mode falls back with an explanatory notice.
 - ACPI S5 provides a bounded soft-off fallback when APM is unavailable. Desktop shutdown handles busy workers and unresponsive Win32 clients. Data-format and preference-save audits improve error handling; supported dirty NTFS volumes remain read-only and journal replay or hibernation is refused.
 - Automated desktop acceptance and an unattended self-test boot report display, storage, input, DOS, audio, security and other hardware paths.
 
-### Setup CD
+### Audio
+
+- DOS Sound Blaster/OPL timing, game-port handling and MIDI improve sound compatibility; sound setup follows the VM's BLASTER resources, including IRQ 7. Idle DOS and Win32 audio stop submitting silence.
+- CD Player media changes reload the track list on its worker, and closing the player is bounded. Win32 process exit ends other threads before DLL detach, avoiding a loader/USER lock deadlock.
+
+### Storage
+
+- FAT32 chain sharing, sector-wide link decoding, append reuse and corrected next-free hints reduce installer and small-file I/O costs. Small Win32 file calls avoid unnecessary contiguous-memory searches.
+- Private DOS volumes commit under their own storage deadlines and preserve retry/recovery state. Conventional memory and upper-memory device placement improve available DOS memory.
+- CD read-ahead survives disc spin-up; stopped optical channels no longer block shutdown. NTFS remains read-only and refuses hibernated volumes or those requiring journal replay.
+
+### Setup
 
 - Setup provisions the first administrator and recovery password, installs machine registry hives and includes the account services. Radeon firmware is supplied with its MIT notice.
 - Optical reads use bounded 64 KiB read-ahead and block transfers, with invalidation and error coverage for InstallShield payloads.
-- Release packages retain the Setup ISO, raw disk, QEMU, VirtualBox, VMware and OVA formats, with corresponding sources, notices, manifests and checksums. Alpha and beta packaging uses the matching release-notes document from the built source revision.
+- Three releases share version `1.0.0-beta.1`: Base (disk and Setup ISO), Games edition (larger disk with twenty installed DOS titles), and VM (Base for QEMU, VirtualBox, VMware and OVA). Each carries matching notes, corresponding sources, notices and checksums; VM software is installed separately.
 
 ### Known issues
 
@@ -95,7 +115,7 @@ Changes since 1.0.0-alpha.2. CiukiOS remains dedicated to Ciuki: *Classic comput
 - 3D acceleration is limited to qualified devices and states; software fallback can be slow. NVIDIA 3D is software-only; Matrox cannot accelerate the full Quake III state set.
 - Direct3D through wined3d and the remaining Win16 subsystem are deferred until after the beta. Win32 compatibility is incomplete; WinINet TLS is unavailable.
 - NetSurf remains an ES5-era browser with partial modern CSS support; some current sites will not work.
-- Only approved shareware, demo and freeware data may be included. Commercial game data and private test media are excluded; the DOS test catalogue is broader than the bundled set.
+- Games edition includes twenty shareware/demo titles; four still need completed gameplay qualification. Commercial game data and private test media are excluded.
 
 ## 1.0.0-alpha.2 (formerly labelled 1.0.1 alpha) — 2026-10-25
 
@@ -278,12 +298,12 @@ green, with `f4-audio` 7/7 for the first time, and `f5-core` 2/2, except
 four known red cases (`vm-fullscreen` on QEMU standard VGA, `quake` probe
 deadline under TCG, `rtl8139` `firmware_active`, `volume-resolution-cd-usb`
 with two ATAPI units; diary 2026-10-19-02). The owner then suspended the QEMU gates (diary
-2026-10-19-03): what was merged after the T23 image `4bcd1d43…` has host
+2026-10-19-03): what was merged after the reference laptop image `4bcd1d43…` has host
 evidence only. Hardware: the owner tried more than twenty images on the
-ThinkPad T23 between 13 and 19 October (diary 2026-10-13-02 to
+reference laptop between 13 and 19 October (diary 2026-10-13-02 to
 2026-10-19-05; the last image tried is `4bcd1d43…`, findings in directives
 f4-36 and f3-47); no image of the current `main` has run on hardware; the
-Armada E500 and generic PCs have no recorded run.
+second laptop and generic PCs have no recorded run.
 
 ### Owner decisions
 
@@ -307,7 +327,7 @@ Armada E500 and generic PCs have no recorded run.
   original installers and Windows applications, no intermediate image
   (2026-10-19-07).
 
-### Hardware trials on the ThinkPad T23 (owner, 13–19 October)
+### Hardware trials on the reference laptop (owner, 13–19 October)
 
 - Method from 2026-10-15 (diary 2026-10-15-06, at the owner's request for a
   definitive solution): no hardware image without a hardware-check page,
@@ -320,9 +340,9 @@ Armada E500 and generic PCs have no recorded run.
   (f1-74, f1-81); DOS full screen on the SuperSavage (f3-32, f3-36, f3-39,
   f3-43); the hardware-check page with the Savage engine sweep that chose
   the production configuration (f0-26, f1-69); the serial capture back on
-  image `c2d2a237…` once the port was enabled again in the T23 BIOS (f0-38
+  image `c2d2a237…` once the port was enabled again in the reference laptop BIOS (f0-38
   named the cause).
-- Defects found in the T23 trials, with their fixes merged (the later ones
+- Defects found in the reference laptop trials, with their fixes merged (the later ones
   not yet tried on hardware): DOOM interrupt stalls and a DOOM VM killed at
   the DPMI IRQ return stub (f3-12, f3-23, f3-45); Quake refused by the DOS
   loader, also seen on QEMU (f3-25); the volume locked after forced
@@ -354,9 +374,9 @@ Armada E500 and generic PCs have no recorded run.
   f1-40), S3 Savage 2D (f1-26 and follow-ups up to f1-69), native
   SuperSavage provider for DOS full screen (f3-32, f3-36, f3-37, f3-39,
   f3-43).
-- Audio: seven more audio families (f4-11), AC'97 on the T23's ICH3 and
+- Audio: seven more audio families (f4-11), AC'97 on the reference laptop's ICH3 and
   CS4297A codec (f4-09, f4-10, f4-15), audio pipeline audit with adaptive
-  lead (f4-31, f4-32), ThinkPad EC volume keys (f4-18, f4-21, f4-25, f4-27,
+  lead (f4-31, f4-32), laptop EC volume keys (f4-18, f4-21, f4-25, f4-27,
   f4-29), system sounds (f4-06, f4-12).
 - Network, ahead of F6: drivers for Intel 8255x, RTL8139, NE2000 PCI,
   e1000, PCnet, Tulip, 3c90x and Rhine (f6-01, f6-08, f6-09), `/dev/net` and
@@ -399,7 +419,7 @@ closed with the Windows 98 Resource Kit in f0-42b); diary 2026-10-19-04,
   inventory (f3-48), INT 21h file and directory calls served by the VMM
   (f3-49, f3-49b), CiukiDOS binding with FCB and NLS services (f3-50),
   FreeDOS-referenced conformance battery (f3-51, f3-51b). Host evidence;
-  the battery's QEMU and T23 runs are pending.
+  the battery's QEMU and reference laptop runs are pending.
 
 ### Desktop and applications
 
@@ -453,8 +473,8 @@ First version of the Ciuki VMM line. The 0.8 line is frozen on branch
 
 Evidence status. Every result below was measured on QEMU TCG for one image
 SHA-256 (`docs/validation/2026-10-11-integrated-image-f0-regression.md`)
-unless it says "hardware". Hardware qualification is open: only the ThinkPad
-T23 has run this line (unattended sweeps, see "Hardware"); the Armada E500
+unless it says "hardware". Hardware qualification is open: only the reference
+laptop has run this line (unattended sweeps, see "Hardware"); the second laptop
 and the generic 1998–2004 desktop PCs of `docs/design/hardware-baseline.md`
 have no recorded run, and F3 and F4 have no hardware evidence. A QEMU result
 never qualifies a physical PC. QEMU TCG deviations are recorded in
@@ -490,7 +510,7 @@ hardware must still raise vector 17).
   read-only PCI inventory, and the ten embedded acceptance probes.
 - Add the test runner (`scripts/test/run.py`): shared lock, capped systemd
   scopes, qcow2 overlays, QMP, evidence parser, `result.json`; QEMU twin
-  profiles for the T23 and E500 (later also `qemu-min128`, `qemu-desktop-1998`
+  profiles for the reference laptop and second laptop (later also `qemu-min128`, `qemu-desktop-1998`
   and `qemu-desktop-2002`); hardware replay fixtures and a loader reference
   model.
 - Replace the Makefile: `build-full`, `test-host`, `qemu-test-full` and
@@ -502,7 +522,7 @@ hardware must still raise vector 17).
   3D on chosen chips. Decide a POSIX-compatible native API for F2 and a
   network step (F6); extend the plan to F0 plus eight steps (F1–F8).
 - Evidence on QEMU TCG: `f0-smoke` 2/2 and `f0-core` 92/92 on the five
-  profiles (image `33a68c43…`). On the T23 the nine non-fatal F0 probes pass
+  profiles (image `33a68c43…`). On the reference laptop the nine non-fatal F0 probes pass
   in the hardware sweeps; the deliberate `panic` probe halts the machine and
   ends `not_run reason=reset_before_completion`, recovered by a power cycle.
 
@@ -515,11 +535,11 @@ hardware must still raise vector 17).
   PIO (f1-06). They start at boot (f1-08); safe mode limits activations to
   the console and input. A V86 monitor with virtual PIC/PIT/RTC and a
   serialized BIOS VM provides the firmware-first input backend that the loader
-  selects for the Armada E500 platform (f1-07, f1-07b, f1-19).
+  selects for the second laptop platform (f1-07, f1-07b, f1-19).
 - Storage: FAT volumes mounted at boot, read-only first and read/write after
   the read gate and the durability check (f1-09); 128 KiB boot log in
   `\SYSTEM\LOGS\BOOT.LOG`; read-only RTC provider; dirty-volume recovery at
-  mount (f1-26, observed as `reason=dirty_recovered` on the T23); six
+  mount (f1-26, observed as `reason=dirty_recovered` on the reference laptop); six
   deterministic corrupted-FAT32 fixtures and a crash-cut reboot case
   (f1-22, f1-24); read cases `fat12-read`, `fat16-read` and `fat32-read`.
 - Loader and test infrastructure: `BOOT.CFG` options and platform detection,
@@ -527,7 +547,7 @@ hardware must still raise vector 17).
   (`probe=<phase>:sweep`, cursor, kernel self-reboot, f1-28), importer for
   physical captures (f1-33, f1-35).
 - Hardware baseline (f1-20, owner decision 2026-10-11): one i686 image
-  (CMOV) for the T23, the E500 and assembled desktop PCs of 1998–2004, no
+  (CMOV) for the reference laptop, the second laptop and assembled desktop PCs of 1998–2004, no
   per-machine images.
 - Evidence on QEMU: `f1-input`, `f1-storage`, `f1-fat32` and `f1-safe` pass
   in the single `f2-all` batch on image `b9c052cd…` (186 PASS; the three
@@ -554,14 +574,14 @@ hardware must still raise vector 17).
 - Desktop (f2-08, f2-30): taskbar with clock, Ciuki menu built from `/Programs`
   (`/bin` until f2-35, see 2026-10-12 below),
   minimise, window protocol v2 (close requests), About window with the
-  approved Ciuki portrait, Tango icons (`desktop-shell-qemu-t23/e500` pass).
+  approved Ciuki portrait, Tango icons (desktop-shell cases on both laptop profiles pass).
 - Applications on the `libdeskui` toolkit (f2-31, f2-32, f2-33, merged
   2026-10-11, commit `1241de1`): Files, CiukNote (`/Programs/ciuknote`) and Task
   Manager (`/Programs/tasks`, using calls 70/71 and protocol v2 opcodes 15–20
   restricted to the launched Task Manager). QEMU evidence is pending at the
-  time of this entry: their cases (`files-qemu-t23`, `ciuknote-qemu-t23`,
-  `tasks-qemu-t23`) have not yet run on an integrated image. Update
-  2026-10-12: `files-qemu-t23` ran on image `2fdd515a…` and failed with
+  time of this entry: their cases (Files on the reference laptop profile, CiukNote on the reference laptop profile,
+  Task Manager on the reference laptop profile) have not yet run on an integrated image. Update
+  2026-10-12: Files on the reference laptop profile ran on image `2fdd515a…` and failed with
   `keys=0` (cause and fix in the 2026-10-12 section); the other two have no
   recorded run.
 - Evidence on QEMU: `f2-process`, `f2-runtime`, `f2-desktop` and `f2-app`
@@ -582,7 +602,7 @@ hardware must still raise vector 17).
   the `/Programs/dosbox` window and call 72, probes `vm-video` and `vm-window`.
 - Evidence on QEMU: image `fcd96d6e…` is the first on which DOS VMs boot:
   `f3-vm` 195 PASS (F0–F2 prefix, then `vm-boot` and `vm-memory` on
-  `qemu-t23`, `qemu-e500` and `qemu-min128`), `f0-smoke` 2/2, `f2-all` 189
+  the reference laptop profile, the second laptop profile and `qemu-min128`), `f0-smoke` 2/2, `f2-all` 189
   PASS (the three `uart-absent-*` operator cases excepted). `vm-devices`
   passes on those three profiles on a worktree image; `vm-devices` and
   `vm-video` pass on the three profiles of the integrated image `e0af9210…`.
@@ -606,10 +626,10 @@ hardware must still raise vector 17).
 - Contract `docs/design/f4-audio-media-contract.md` approved 2026-10-11.
 - Native audio (f4-01): `/dev/audio`, `/dev/mixer`, call 69, integer mixer,
   Intel ICH AC'97 backend for five PCI IDs, persistent master volume,
-  probe `f4:audio-native` with a WAV checker. `audio-native-qemu-t23` passes on
+  probe `f4:audio-native` with a WAV checker. native audio on the reference laptop profile passes on
   image `38a7b4e7…` (4.0 s capture, six windows at 440/880 Hz).
 - Optical media (f4-02): ATAPI PIO, ISO 9660/Joliet through the `fs_ro`
-  interface, probe `f4:optical` with eight cases; `optical-l1-qemu-t23`
+  interface, probe `f4:optical` with eight cases; optical L1 on the reference laptop profile
   passes on image `38a7b4e7…`.
 - NTFS read-only (f4-03, f4-04): independent `ntfs_ro` library (GPL-2.0-only,
   no NTFS3 code) with 27 deterministic fixtures and 14 host tests; mounts
@@ -710,25 +730,25 @@ Build and test
   deviation), `normal-boot` screen heuristics updated for the new desktop
   (Ciuki button in the top bar, wallpaper work area). Desktop gate
   scenarios hold their input until the launched program shows its first
-  frame (root cause of the `keys=0` failures of `files-qemu-t23` and
-  `desktop-shell-qemu-e500`); the runner names the failing contract. Scratch
+  frame (root cause of the `keys=0` failures of Files on the reference laptop profile and
+  desktop-shell on the second laptop profile); the runner names the failing contract. Scratch
   suites stay untracked.
 - Host suites on `96027a71`: desktop 56 OK, normal-boot 14 OK, gate 10 OK,
   kernel host tests OK, runner 85 OK (2 skipped).
 - QEMU (TCG, one image per result): image `2fdd515a…` `f0-smoke` 4 PASS,
-  DOOM, DOOM with sound and Wolfenstein 3D PASS, `desktop-shell-qemu-t23`
-  PASS, `files-qemu-t23` FAIL (`keys=0`, fixed on the host in `96027a71`, not
+  DOOM, DOOM with sound and Wolfenstein 3D PASS, desktop-shell on the reference laptop profile
+  PASS, Files on the reference laptop profile FAIL (`keys=0`, fixed on the host in `96027a71`, not
   re-run); image `5dd760ee…` DOOM PASS with f3-08. Not run: the campaign of
   `8435a16a…`. QEMU 11.1 itself crashed three times in TB invalidation
   during DOS workloads (deviation recorded).
-- Hardware image for the T23: `build/hw/ciukios-hw.img`, SHA-256
+- Hardware image for the reference laptop: `build/hw/ciukios-hw.img`, SHA-256
   `893a83e0f24b515b1daa24d06da8fb22fc2c434a805d7b48343624d06bdc3421`
   (`BOOT.CFG` `safe=0 serial=1`), handed to the owner for a direct test; no
   hardware result is recorded for it.
 
-### Hardware (ThinkPad T23 only)
+### Hardware (reference laptop only)
 
-- The T23 boots the integrated image from disk, mounts C: read/write with the
+- The reference laptop boots the integrated image from disk, mounts C: read/write with the
   boot log and shows the desktop with the portrait. Three unattended sweeps
   (33, 35 and 35 boots) ran F0, F1 and F2 probes; the third (image
   `6ed146ab…`, capture `77777777`) ended `SWEEP_END passed=29 failed=4
@@ -738,11 +758,11 @@ Build and test
   The diary attributes them to criteria written for QEMU (exact stimulus
   totals, a safe-mode step outside safe mode, a thread state sampled as
   `T_READY`), addressed by f1-34, f1-36 and f2-23; their re-run on hardware is
-  not recorded here. No Armada E500 or generic desktop PC run is recorded.
+  not recorded here. No second laptop or generic desktop PC run is recorded.
 
 ## 0.8 line — final state (2026-10-09, branch `legacy-0.8`)
 
-- Commit the T23/E500 hardware work of test images R6–R17 (modular kernel
+- Commit the two-laptop hardware work of test images R6–R17 (modular kernel
   memory layout, VMFORK diagnostics, session disk ATA, Mach64 backend, S3
   qualification logging); the physical findings are in dev diary
   2026-10-09-01. Prerelease 0.8.3 build 849 closes the line.
@@ -890,7 +910,7 @@ keeps the original probes, timings, fixes and failure boundaries.
 3. Hardened full-profile DOS compatibility across C:/D: drive state, per-drive CWD, FAT16 path/create/open/delete/rename behavior, INT 21h country/IOCTL/switch/PSP/handle/memory services, and external app return-state handling.
 4. Expanded external DOS application evidence with CIUKEDIT/GFXSTAR smoke coverage, optional DOSNavigator packaging/startup validation, shell chrome isolation, temporary INT 10h/INT 33h external-app handling, and DOSNavigator-focused stability fixes.
 5. Restored and revalidated DOOM startup/gameplay after memory-map and allocator regressions; improved DOOM/DOS taxonomy lanes with honest `runtime_stable` and `visual_gameplay` classification.
-6. Hardened the full-CD Live/install path with the direct El Torito ISO as primary output, visual SETUP UI, destructive HDD install flow, `FORMAT.COM`, topology guards, eject-before-reboot prompt, batched install I/O, and ThinkPad T23 real-hardware follow-ups.
+6. Hardened the full-CD Live/install path with the direct El Torito ISO as primary output, visual SETUP UI, destructive HDD install flow, `FORMAT.COM`, topology guards, eject-before-reboot prompt, batched install I/O, and reference laptop real-hardware follow-ups.
 7. Added public docs for DOS compatibility and legacy audio planning, updated support links, cleaned obsolete project artifacts, and aligned release-facing metadata for `CiukiOS pre-Alpha v0.6.7`.
 
 ## pre-Alpha v0.6.5 (2026-05-05)

@@ -30,56 +30,37 @@ QEMU captures of the 1.0.0-alpha.2 ([details](docs/screenshots/1.0.1-alpha/READM
 
 ## Highlights
 
-**Games and DOS**
-- DOS games in a window or full screen, with Sound Blaster 16 and AdLib/OPL3
-  sound, DPMI and XMS/EMS, on a unified DOS kernel (a FreeDOS fork).
-- DOOM, Wolfenstein 3-D and Quake shareware and the Warcraft II demo are
-  pre-installed (Programs > Games); VESA modes work in the DOS window on any
-  video card.
-- Virtual NE2000 and IPX for DOS LAN play (host-tested).
+- DOS games in a window or full screen, with Sound Blaster 16, AdLib/OPL3,
+  DPMI, XMS/EMS and a unified FreeDOS-based CiukiDOS kernel.
+- A Windows 98-class desktop with Files, Control Panel, Task Manager,
+  WordPad, CiukPaint, Music, Classic Games and CiukIDE with a C compiler.
+- A growing Win32 compatibility layer with original installers, DirectDraw,
+  DirectSound, DirectInput and OpenGL. Compatibility varies by program.
+- TCP/IP, DHCP, DNS, HTTPS and NetSurf; DOS and Windows IPX LAN support.
+- Kernel-enforced user accounts and private profiles, FAT32 storage, USB
+  input and sticks, CD-ROM and supported legacy audio and network devices.
 
-**Desktop**
-- A Windows 98-class desktop: Start menu, taskbar, tray, Control Panel, Files,
-  Task Manager, Terminal, Registry Editor, CiukNote, WordPad, CiukPaint, Music
-  Player, Image Viewer, Calculator, Classic Games (Solitaire, FreeCell, Hearts,
-  Minesweeper), CiukIDE with a C compiler.
-- Tango icons, FreeType fonts, themes and wallpapers.
+One image targets late-1990s and early-2000s BIOS PCs with an i686 CPU with
+CMOV, VBE 2.0+, PS/2 input and parallel ATA. Hardware qualification continues.
 
-**Windows programs**
-- A Win32 API subset (PE loader, kernel32, user32, gdi32, DirectDraw,
-  DirectSound) under development; no original Windows game has run yet.
+## Downloads — 1.0.0-beta.1
 
-**Internet**
-- TCP/IP with DHCP and DNS (lwIP), HTTPS (BearSSL) and the NetSurf browser.
+The beta is unreleased pending release-image approval. Its three releases
+share version **1.0.0-beta.1**:
 
-**Hardware**
-- One image for late-1990s and early-2000s PCs, desktops and laptops alike:
-  ATA with UDMA, FAT32, PS/2 and USB input, USB sticks, CD-ROM, AC'97 and other
-  audio chips, several network cards. Hardware qualification is not finished.
+| Download | Contents |
+| --- | --- |
+| [Base](https://github.com/PeronSlayer/CiukiOS/releases) | Ready disk image and Setup CD ISO, desktop applications and the existing bundled demos/shareware |
+| [Games edition](https://github.com/PeronSlayer/CiukiOS/releases) | Base plus twenty installed DOS shareware/demo titles |
+| [VM](https://github.com/PeronSlayer/CiukiOS/releases) | Base packaged for QEMU, VMware and VirtualBox, plus OVA; install the VM software separately |
 
-More detail, the plan and the evidence behind each item:
-[Overview](docs/overview.md) and [release notes](docs/release-notes-1.0-beta.md).
+Read the [release notes](docs/release-notes-1.0-beta.md) for the game list,
+installation instructions and known limits. Verify the download checksums.
+**Writing a disk image erases the selected destination disk.**
 
-## Status
-
-**1.0.0-beta.1 (CiukiOS 1.0.0 Beta 1)** on `main` (unreleased): kernel-enforced user accounts, expanded
-OpenGL and LAN support, DOS game and sound improvements, and Setup CD account
-provisioning. Publication requires acceptance and self-test qualification of the
-release image; hardware qualification continues ([Changelog](CHANGELOG.md)). The frozen
-0.8 line lives on the branch
+The screenshots above are from 1.0.0-alpha.2; they are not beta captures.
+The frozen 0.8 line remains on
 [`legacy-0.8`](https://github.com/PeronSlayer/CiukiOS/tree/legacy-0.8).
-
-## Try it
-
-```bash
-make build-full        # kernel build/f0/VMM.ELF + image build/f0/ciukios.img
-make test-host         # host unit tests
-make qemu-run-full     # boot the image in QEMU
-```
-
-You need clang, ld.lld, nasm, mkfs.fat, mtools and qemu-system-i386. Full
-instructions, including writing the image to a real machine:
-[Build and run](docs/build-and-run.md).
 
 ## Links
 
