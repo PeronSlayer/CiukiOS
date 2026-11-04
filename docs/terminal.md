@@ -30,7 +30,7 @@ Its working directory starts at `C:\Documents`. Commands are case insensitive.
 | `SHUTDOWN`, `REBOOT` | Confirm, then ask the desktop to close programs and flush storage before powering off or restarting. |
 | `LUA script.lua [args]`, `script.lua [args]` | Run Lua in this Terminal. |
 | `LUA` | Enter interactive Lua; `.exit` returns to the native prompt. |
-| `RUN program [args]` | Runs a native child, passes arguments and the Terminal environment, redirects its standard streams, waits while pumping the UI, and returns its exit status. Ctrl+C terminates the child. Use START for GUI, DOS and Win32 programs. |
+| `RUN program [args]` | Runs a native child with the Terminal environment and standard streams. Enter sends an edited input line; Ctrl+Z then Enter sends EOF after queued input. Ctrl+C terminates the child. The UI stays responsive while waiting. Use START for GUI, DOS and Win32 programs. |
 | `REG` | Native registry QUERY, ADD, DELETE (/F required), IMPORT and EXPORT through libreg. Example: `REG ADD System\Tools Message STRING "hello world"`; integer/bool/hex literals may omit STRING. Native roots and file format, not Windows hive aliases or REGEDIT4. |
 | `SCANREG [/BACKUP] [/COMMENT=text] [/FIX]` | Registry Checker: check the registry roots, `/FIX` restores a damaged root from the newest good backup, `/BACKUP` writes `C:\SYSTEM\SYSBCKUP\RB00n.CRB` (five kept). |
 | `SCANREG /RESTORE [n]` | List the backups by date, or restore backup `n` (only after a Command prompt only start), then `REBOOT`. |
@@ -101,8 +101,13 @@ limit.
 A command line may be several commands joined by `|`; each command's output is
 the next one's input. `> file` replaces a file with the output, `>> file`
 appends, and `< file` supplies the input. Quotes protect `|`, `<` and `>`.
-Only the filters FIND, SORT, MORE and TYPE (without a file name) read the
-input; other commands ignore it. A stage that fails still passes what it
+The filters FIND, SORT, MORE, TYPE (without a file name) and native RUN read the
+input; other commands ignore it. Redirected and piped RUN input ends at the
+end of the supplied data, including an empty file. With keyboard input, lines
+are queued in order; if the queue is full, Enter keeps the current draft so
+it can be retried when the child consumes more input. Child input does not
+enter shell history or use path completion. Output redirection alone leaves
+keyboard input available. A stage that fails still passes what it
 printed (its error text) on, as COMMAND.COM did, and the line's status is that
 of the last stage. Output is held in memory up to 1 MiB per stage.
 
@@ -116,8 +121,8 @@ runs it as a batch file with `%0` to `%9` and `%*`; `SHIFT` moves the arguments.
 Supported: `@` and `ECHO ON/OFF` (the echoed line shows the folder and a `>`),
 `REM` and `::`, `:label` with `GOTO label` and `GOTO :EOF`, `IF [NOT] EXIST name`
 (wildcards allowed), `IF [NOT] ERRORLEVEL n`, `IF [NOT] a==b`, `FOR %v IN (items
-and wildcards) DO command` (`%%v` in a file), `CALL file args`, `PAUSE` (prints the
-message and goes on: no key is awaited), `EXIT /B n`. Batch files nest 16 deep,
+and wildcards) DO command` (`%%v` in a file), `CALL file args`, `PAUSE` (waits for
+a non-modifier key while servicing the GUI; Ctrl+C cancels the batch), `EXIT /B n`. Batch files nest 16 deep,
 stop after 100000 steps and end with Ctrl+C.
 
 `ATTRIB [+R -R +H -H +S -S +A -A] [files]` shows or changes the FAT attribute bits
