@@ -19,7 +19,7 @@
  * stall closes a segment); COMPLETE marks the block's last segment. */
 #define DOSVM_BLOCK_COMPLETE    0x01u /* SB block boundary reached; cause is valid */
 #define DOSVM_BLOCK_SILENCE     0x02u /* DSP 80h: silent frames by design */
-#define DOSVM_BLOCK_UNSUPPORTED 0x04u /* Creative ADPCM: timing and IRQs kept, silence produced */
+#define DOSVM_BLOCK_UNSUPPORTED 0x04u /* unsupported payload; decoded Creative ADPCM does not set this */
 #define DOSVM_BLOCK_OVERRUN     0x08u /* frames dropped: queue full (consumer late) */
 #define DOSVM_BLOCK_LATE        0x10u /* previous IRQ still asserted at the preceding block boundary */
 #define DOSVM_BLOCK_STALE       0x20u /* two boundaries unserviced: guest data possibly stale */

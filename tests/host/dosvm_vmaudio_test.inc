@@ -146,11 +146,11 @@ static void test_vm_modes(void)
     dsp(v, 0x10); dsp(v, 0xC0);
     vq_run(30);
     st = vstats(v); CHECK(st.dac_events == 1 && st.pcm.frames == DOSVM_AUDIO_HZ / 10 && st.pcm.peak[0] == 16384 && st.pcm.peak[1] == 16384);
-    /* Creative ADPCM is not advertised: timing and IRQ kept, silence, counted. */
+    /* Creative ADPCM is decoded through the same production mixer path. */
     audio_vm_tap_reset(dosvm_key(v));
     dma8(v, 1, 0x20000, 9, false); dsp(v, 0x74); dsp(v, 9); dsp(v, 0);
     vq_run(8); a_in(v, SB + 0xE); v->monitor.pic[0].irr = 0;
-    st = vstats(v); CHECK(st.unsupported_blocks == 1 && !st.pcm.frames);
+    st = vstats(v); CHECK(!st.unsupported_blocks && st.pcm.frames && st.pcm.peak[0] && st.pcm.peak[1]);
     dsp_reset(v); destroy(v, true); vq_end(); empty();
 }
 
@@ -1142,5 +1142,5 @@ static void test_vm_audio(void)
     test_sb_irq_entry_latency(); test_sb_cadence_record();
     test_fullscreen_audio_cadence(); test_vm_attach(); test_vm_modes(); test_vm_double_buffer(); test_vm_gap(); test_vm_stall(); test_vm_pacing(); test_vm_idle_tail(); test_vm_quit_idle(); test_vm_gains(); test_vm_default_level(); test_vm_opl(); test_vm_physical_rate(); test_vm_source_budget();
     audio.ready = false;
-    puts("DOS VM audio output: PASS (attach/revoke/release, every PCM layout exact at 2:1, DAC, ADPCM refused, 32 fresh blocks and the 16-bit phase through the mixer, pause gap kept, stalled guest beside native and a second VM, hold/skip/re-anchor without replay, CT1745 and source gains, OPL3 exact against a reference chip, routing, late events, GAP)");
+    puts("DOS VM audio output: PASS (attach/revoke/release, every PCM layout exact at 2:1, DAC, ADPCM decoded, 32 fresh blocks and the 16-bit phase through the mixer, pause gap kept, stalled guest beside native and a second VM, hold/skip/re-anchor without replay, CT1745 and source gains, OPL3 exact against a reference chip, routing, late events, GAP)");
 }

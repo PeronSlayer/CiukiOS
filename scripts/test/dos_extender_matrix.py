@@ -132,14 +132,27 @@ def client_evidence(lines, vm, generation):
 
     The caller supplies only this VM generation's launch-to-return interval.
     Unlike a CWSDPMI banner or an isolated CWSDPMI.EXE return, a nonzero
-    client at successful termination was managed by the production VMM.
+    client at DOS termination was managed by the production VMM. DPMI 0.9
+    section 6 leaves AL to the application; it is not a host identity flag.
+    Gameplay, normal program return and cleanup are separate required gates.
     """
     import re
-    pattern = re.compile(r'^\[dpmi\] exit vm='+str(vm)+r' client=[1-9]\d* mode=(?:pm|v86) int=(?:20|21) ax=[0-9a-f]{4} code=00 .* depth=\d+ age_ms=\d+$')
-    hits = [r for r in lines if pattern.fullmatch(r['text'])]
+    pattern = re.compile(r'^\[dpmi\] exit vm='+str(vm)+r' client=[1-9]\d* mode=(?:pm|v86) int=(20|21) ax=([0-9a-f]{4}) code=([0-9a-f]{2}) .* depth=\d+ age_ms=\d+$')
+    hits, codes = [], []
+    for row in lines:
+        match = pattern.fullmatch(row['text'])
+        if not match:
+            continue
+        vector, ax, code = (int(value, 16) for value in match.groups())
+        # Match the producer's termination semantics, not a forged/mismatched
+        # code or an INT 21h function which never terminates a client.
+        if ((vector == 0x20 and code == 0) or
+            (vector == 0x21 and ((ax >> 8 == 0x4c and ax & 0xff == code) or
+                                (ax >> 8 == 0 and code == 0)))):
+            hits.append(row); codes.append(code)
     return {'status':'pass' if vm > 0 and generation > 0 and hits else 'fail',
             'vm':vm, 'generation':generation, 'host':'ciuki-vmm',
-            'exit_lines':[r['i']+1 for r in hits]}
+            'exit_lines':[r['i']+1 for r in hits], 'exit_codes':codes}
 
 
 def qualify_game(result, case, root=ROOT):

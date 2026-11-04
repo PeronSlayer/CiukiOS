@@ -12,6 +12,16 @@ if [[ ${1:-} == --abi ]]; then
     exit 0
 fi
 dosvm_exceptions=0  # --dosvm-exceptions: shared fixtures, focused exception checks only
+dosvm_keyboard=0
+dosvm_adpcm=0
+if [[ ${1:-} == --dosvm-adpcm ]]; then
+    dosvm_adpcm=1
+    set -- --dosvm
+fi
+if [[ ${1:-} == --dosvm-keyboard ]]; then
+    dosvm_keyboard=1
+    set -- --dosvm
+fi
 if [[ ${1:-} == --dosvm-exceptions ]]; then
     dosvm_exceptions=1
     set -- --dosvm
@@ -467,13 +477,27 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -Wno-pointer-to-int-cast -fsanitize=
     "$root/src/kernel/vm/vga_x86.c" "$root/src/kernel/vm/vga_presenter.c" \
     "$out/dosvm_audio_vm_source.o" "$out/dosvm_audio_opl3.o" "$out/dosvm_audio_mixer.o" \
     "${guest_cpu[@]}" "$pool" -pthread -Wl,-u,pool_fixture_start -o "$out/dosvm_test"
-if ((dosvm_exceptions)); then
+if ((dosvm_adpcm)); then
+    CIUKI_VM_ACC18_AUDIO=1 "$out/dosvm_test"
+elif ((dosvm_keyboard)); then
+    CIUKI_VM_KEYBOARD=1 "$out/dosvm_test"
+elif ((dosvm_exceptions)); then
     CIUKI_VM_EXCEPTIONS=1 "$out/dosvm_test"
 else
     "$out/dosvm_test"
 fi
 
 }
+if ((dosvm_adpcm)); then
+    host_run_group dosvm-adpcm group_dosvm_default
+    host_summary dosvm-adpcm
+    exit
+fi
+if ((dosvm_keyboard)); then
+    host_run_group dosvm-keyboard group_dosvm_default
+    host_summary dosvm-keyboard
+    exit
+fi
 if ((dosvm_exceptions)); then
     host_run_group dosvm-exceptions group_dosvm_default
     host_summary dosvm-exceptions

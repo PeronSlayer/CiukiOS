@@ -29,16 +29,13 @@ static void kbd_signal(struct dosvm *v)
  * as the PIT timeline advances. Only a make that guest code read from port
  * 60h (the game's own handler, or a poll) is paced: when only the ROM INT 9
  * translated it, the key is a character in the BIOS buffer and nothing in
- * the guest tracks its press, so DOS typing keeps its speed. 120 ms (lead,
- * 2026-10-31; first 60 ms): Cosmo polls isKeyDown[] once per 140 Hz-paced
- * frame of several ticks and still missed a 60 ms press on a slowed VM
- * (calibration 15418291), so the hold now matches a typical human press and
- * covers at least one frame of a game paced
- * by the 18.2 Hz BIOS tick (54.9 ms) and so of every faster loop (70 Hz VGA
- * 14.3 ms, 35 Hz 28.6 ms); below the shortest typical human key hold (about
- * 70-170 ms, BB-MAS keystroke data, arXiv 1912.02736) and far below the
- * shortest typematic delay (250 ms, keyboard command F3h), so an ordinary
- * press is never lengthened and a paced key never auto-repeats. Makes,
+ * the guest tracks its press, so DOS typing keeps its speed. fx-acc18:
+ * 200 ms matches the acceptance driver's press duration and covers the
+ * sampled last-scan overwrite found by fx-wackyesc, whose fix had not
+ * reached img18. It stays below the minimum typematic delay (250 ms,
+ * keyboard command F3h). A naturally longer press is unchanged; a short
+ * press can be lengthened, without generating repeats. This is a bounded
+ * input policy, not a guarantee for arbitrarily slow pollers. Makes,
  * typematic repeats and command replies are never held; a held sequence is
  * the whole break (E0 included), and nothing behind it moves ahead. */
 static struct dosvm_kbd_down *kbd_down(struct dosvm_kbd *k, unsigned code)

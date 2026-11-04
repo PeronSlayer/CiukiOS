@@ -5,7 +5,7 @@
 #define DOSVM_KBD_BYTES 1152u /* legacy cvgp capacity: all held-key releases fit */
 /* fx-keyhold: minimum guest time a key reads as down (dosvm_kbd.c) and the
  * keys tracked for it at once. */
-#define DOSVM_KBD_HOLD_US 120000u
+#define DOSVM_KBD_HOLD_US 200000u
 #define DOSVM_KBD_DOWN 8u
 /* INT 33h callback continuation F000:1020 (INT FD; HLT). F000:1000-1011 is the
  * f3-03 EMS entry and its EMMXXXX0 name: sharing 1000h sent every callback

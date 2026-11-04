@@ -42,8 +42,7 @@ struct sb_run { uint64_t pos; uint32_t phase, k; };
 static uint64_t sb_unit_time(const struct dosvm_sb_transfer *x, const struct sb_run *r)
 {
     uint64_t need = (uint64_t)r->k * x->threshold;
-    need = need > r->phase ? need - r->phase : 0;
-    return r->pos + (need + x->rate - 1) / x->rate;
+    return r->pos + (need > r->phase ? (need - r->phase + x->rate - 1) / x->rate : 0);
 }
 
 static void sb_push(struct dosvm *v, int16_t left, int16_t right, const struct sb_run *r)
@@ -59,7 +58,6 @@ static void sb_push(struct dosvm *v, int16_t left, int16_t right, const struct s
         *b = (struct dosvm_audio_block){ .start = sb_unit_time(&s->x, r), .generation = v->info.key.generation,
             .sequence = s->sequence, .rate = s->x.rate, .format = s->x.format };
         if (s->x.kind == DOSVM_SB_SILENCE) b->flags |= DOSVM_BLOCK_SILENCE;
-        if (s->x.kind == DOSVM_SB_ADPCM) b->flags |= DOSVM_BLOCK_UNSUPPORTED;
         if (s->x.late) b->flags |= DOSVM_BLOCK_LATE;
         if (s->x.stale) b->flags |= DOSVM_BLOCK_STALE;
         q->open = true;
@@ -160,6 +158,7 @@ static void sb_stop(struct dosvm *v, uint16_t flags, unsigned reason)
     struct dosvm_sb16 *s = &v->audio.sb;
     sb_close_segment(v, flags, 0);
     s->x.active = s->x.waiting = s->x.highspeed = false;
+    s->adpcm_left = 0;
     s->next_valid = false;
     dosvm_sb_record_state(v, reason, 0);
 }
@@ -176,9 +175,9 @@ static struct dosvm_sb_transfer sb_spec(struct dosvm_sb16 *s, uint8_t kind, bool
     t.format = (uint8_t)((bits16 ? DOSVM_FORMAT_16BIT : 0) | (is_signed ? DOSVM_FORMAT_SIGNED : 0) |
                          (stereo ? DOSVM_FORMAT_STEREO : 0));
     t.channel = bits16 ? s->dma16 : s->dma8; /* dma16 == dma8: 16-bit data on the 8-bit channel */
-    /* Timeline phase per unit: a unit is one sample (two per stereo frame);
-     * an ADPCM byte expands to 'samples' sample periods. */
-    t.threshold = kind == DOSVM_SB_ADPCM ? DOSVM_AUDIO_HZ * t.samples : DOSVM_AUDIO_HZ / (stereo ? 2u : 1u);
+    /* Timeline phase per decoded sample (two per stereo frame). ADPCM's
+     * block and DMA counters still count packed bytes. */
+    t.threshold = DOSVM_AUDIO_HZ / (stereo ? 2u : 1u);
     return t;
 }
 
@@ -190,6 +189,7 @@ static void sb_begin(struct dosvm *v, const struct dosvm_sb_transfer *t)
     s->x.active = true; s->x.left = t->units; s->x.highspeed = highspeed;
     if (!v->audio.diag.next_cadence) v->audio.diag.next_cadence = g_ticks + 5000;
     s->half_valid = s->carry_valid = false;
+    s->adpcm_left = 0;
     s->last_error = DOSVM_AUDIO_OK;
     s->sequence++;
     dosvm_audio_record(v, DOSVM_AUDIO_PLAY, t->channel, t->rate, t->units);
@@ -263,12 +263,75 @@ static void sb_unit(struct dosvm *v, int16_t sample, struct sb_run *r)
     sb_push(v, s->half, sample, r);
 }
 
+/* Creative's original DSP algorithm, including the short third 2.6-bit
+ * code (sign plus ONE magnitude bit). Research and firmware references:
+ * docs/validation/fx-acc18.md. Predictor state belongs to the DSP, so a
+ * no-reference command and auto-init continuation keep it across blocks. */
+static int16_t sb_adpcm_code(struct dosvm_sb16 *s, unsigned code, unsigned bits)
+{
+    unsigned sign = 1u << (bits - 1), magnitude = code & (sign - 1);
+    unsigned step = s->adpcm_step ? s->adpcm_step : 1, delta;
+    if (bits == 2) {
+        delta = magnitude ? step + step / 2 : step / 2;
+        step = magnitude ? (step < 32 ? step * 2 : step) : (step > 1 ? step / 2 : 1);
+    } else {
+        delta = magnitude * step + step / 2;
+        if (!magnitude) step = step > 1 ? step / 2 : 1;
+        else if (magnitude >= (bits == 4 ? 5u : 3u)) {
+            unsigned limit = bits == 4 ? 8 : 16;
+            if (step < limit) step *= 2;
+        }
+    }
+    int sample = s->adpcm_sample + ((code & sign) ? -(int)delta : (int)delta);
+    s->adpcm_sample = (uint8_t)(sample < 0 ? 0 : sample > 255 ? 255 : sample);
+    s->adpcm_step = (uint8_t)step;
+    return (int16_t)(((int)s->adpcm_sample - 128) * 256);
+}
+/* One code per sample deadline, like the DSP timer vectors' retained r6/r3.
+ * Pausing must preserve the packed byte, count and adaptation, without
+ * fetching DMA again or moving any sample timestamp into the pause. */
+static int sb_adpcm_consume(struct dosvm *v, unsigned n, struct sb_run *r)
+{
+    struct dosvm_sb16 *s = &v->audio.sb;
+    struct dosvm_sb_transfer *x = &s->x;
+    for (unsigned done = 0; done < n; done++) {
+        if (!s->adpcm_left) {
+            bool tc;
+            int got = dosvm_dma_read(v, x->channel, &s->adpcm_byte, 1, &tc);
+            if (tc) dosvm_sb_record_state(v, DOSVM_SB_DMA_TC, 0);
+            if (got < 0) return got;
+            if (!got) return (int)done;
+            s->units++;
+            s->adpcm_left = x->reference ? 1 : x->samples;
+        }
+        uint8_t byte = s->adpcm_byte;
+        int16_t sample;
+        if (x->reference) {
+            s->adpcm_sample = byte; s->adpcm_step = 1;
+            sample = ((int)byte - 128) * 256;
+            x->reference = false;
+        } else if (x->samples == 3) {
+            unsigned code = s->adpcm_left == 3 ? byte >> 5 : s->adpcm_left == 2 ?
+                (byte >> 2) & 7 : ((byte & 2) << 1) | (byte & 1);
+            sample = sb_adpcm_code(s, code, 3);
+        } else {
+            unsigned bits = x->samples == 2 ? 4 : 2;
+            unsigned code = (byte >> ((s->adpcm_left - 1) * bits)) & ((1u << bits) - 1);
+            sample = sb_adpcm_code(s, code, bits);
+        }
+        sb_unit(v, sample, r);
+        if (!--s->adpcm_left) x->left--;
+    }
+    return (int)n;
+}
+
 /* Consume n units at their nominal times. Returns the units consumed (fewer
  * when the DMA channel stops serving) or a negative local DMA failure. */
 static int sb_consume(struct dosvm *v, unsigned n, struct sb_run *r)
 {
     struct dosvm_sb16 *s = &v->audio.sb;
     struct dosvm_sb_transfer *x = &s->x;
+    if (x->kind == DOSVM_SB_ADPCM) return sb_adpcm_consume(v, n, r);
     if (x->kind == DOSVM_SB_SILENCE) {
         for (unsigned i = 0; i < n; i++) sb_unit(v, 0, r);
         s->units += n;
@@ -293,8 +356,7 @@ static int sb_consume(struct dosvm *v, unsigned n, struct sb_run *r)
         s->carry_valid = bytes % unit_bytes;
         if (s->carry_valid) s->carry = buffer[bytes - 1];
         for (unsigned i = 0; i < units; i++) {
-            if (x->kind == DOSVM_SB_ADPCM) for (unsigned j = 0; j < x->samples; j++) sb_unit(v, 0, r);
-            else sb_unit(v, sb_decode(x, buffer + i * unit_bytes), r);
+            sb_unit(v, sb_decode(x, buffer + i * unit_bytes), r);
         }
         done += units;
         s->units += units;
@@ -330,10 +392,17 @@ static void sb_advance(struct dosvm *v)
         if (s->pos >= end) return;
         if (span > end - s->pos) span = end - s->pos;
         if (span > budget) span = budget;
-        uint64_t due = ((uint64_t)s->phase + span * x->rate) / x->threshold;
-        bool boundary = due >= x->left;
-        unsigned n = boundary ? x->left : (unsigned)due;
-        uint64_t need = (uint64_t)x->left * x->threshold;
+        uint32_t threshold = x->threshold;
+        uint64_t due = ((uint64_t)s->phase + span * x->rate) / threshold;
+        unsigned left = x->left;
+        if (x->kind == DOSVM_SB_ADPCM) {
+            left *= x->samples;
+            if (x->reference) left -= x->samples - 1;
+            else if (s->adpcm_left) left -= x->samples - s->adpcm_left;
+        }
+        bool boundary = due >= left;
+        unsigned n = boundary ? left : (unsigned)due;
+        uint64_t need = (uint64_t)left * threshold;
         need = need > s->phase ? need - s->phase : 0;
         uint64_t frames = boundary ? (need + x->rate - 1) / x->rate : span;
         struct sb_run run = { s->pos, s->phase, 0 };
@@ -345,7 +414,7 @@ static void sb_advance(struct dosvm *v)
             sb_stop(v, DOSVM_BLOCK_ABORTED, DOSVM_SB_FAULT);
             return;
         }
-        x->left -= (unsigned)got;
+        if (x->kind != DOSVM_SB_ADPCM) x->left -= (unsigned)got;
         if ((unsigned)got < n) {
             /* DREQ unanswered (masked/disabled channel): the DSP waits and
              * the elapsed time is lost, as on the card. */
@@ -356,7 +425,7 @@ static void sb_advance(struct dosvm *v)
             return;
         }
         s->pos += frames;
-        s->phase = (uint32_t)(s->phase + frames * x->rate - (uint64_t)n * x->threshold);
+        s->phase = (uint32_t)(s->phase + frames * x->rate - (uint64_t)n * threshold);
         budget -= (uint32_t)frames;
         if (boundary) sb_boundary(v);
     }
@@ -472,14 +541,15 @@ static void sb_execute(struct dosvm *v)
     case 0x91: sb_start(v, sb_spec(s, DOSVM_SB_PCM, false, false, legacy_stereo, false, s->block_units, 1), true); break;
     case 0x1C: sb_start(v, sb_spec(s, DOSVM_SB_PCM, false, false, legacy_stereo, true, s->block_units, 1), false); break;
     case 0x90: sb_start(v, sb_spec(s, DOSVM_SB_PCM, false, false, legacy_stereo, true, s->block_units, 1), true); break;
-    /* Creative ADPCM: DMA, block timing and IRQs are kept; PCM is silence and
-     * flagged unsupported (no decoder is advertised in F3). */
-    case 0x16: case 0x17: sb_start(v, sb_spec(s, DOSVM_SB_ADPCM, false, false, false, false, length + 1, 4), false); break;
-    case 0x74: case 0x75: sb_start(v, sb_spec(s, DOSVM_SB_ADPCM, false, false, false, false, length + 1, 2), false); break;
-    case 0x76: case 0x77: sb_start(v, sb_spec(s, DOSVM_SB_ADPCM, false, false, false, false, length + 1, 3), false); break;
-    case 0x1F: sb_start(v, sb_spec(s, DOSVM_SB_ADPCM, false, false, false, true, s->block_units, 4), false); break;
-    case 0x7D: sb_start(v, sb_spec(s, DOSVM_SB_ADPCM, false, false, false, true, s->block_units, 2), false); break;
-    case 0x7F: sb_start(v, sb_spec(s, DOSVM_SB_ADPCM, false, false, false, true, s->block_units, 3), false); break;
+    case 0x16: case 0x17: case 0x74: case 0x75: case 0x76: case 0x77:
+    case 0x1F: case 0x7D: case 0x7F: {
+        bool auto_init = c == 0x1F || c == 0x7D || c == 0x7F;
+        unsigned samples = c == 0x16 || c == 0x17 || c == 0x1F ? 4 : c == 0x74 || c == 0x75 || c == 0x7D ? 2 : 3;
+        struct dosvm_sb_transfer t = sb_spec(s, DOSVM_SB_ADPCM, false, false, false, auto_init,
+                                            auto_init ? s->block_units : length + 1, samples);
+        t.reference = c & 1;
+        sb_start(v, t, false); break;
+    }
     case 0x80: sb_start(v, sb_spec(s, DOSVM_SB_SILENCE, false, false, false, false, length + 1, 1), false); break;
     case 0x20: sb_reply(s, 0x80); s->unsupported++; break; /* direct ADC: midpoint, recording not advertised */
     case 0x34: case 0x35: case 0x36: case 0x37: s->uart = true; break;
@@ -546,6 +616,7 @@ static void sb_reset_port(struct dosvm *v, uint8_t value)
     s->uart = false;
     s->causes = 0; s->unserviced = 0; s->irq_entry_pending = s->irq_entry_ready = false;
     s->in_need = s->in_count = 0; s->out_count = 0;
+    s->adpcm_sample = 128; s->adpcm_step = 1;
     if (!restore) { s->rate = 22050; s->rate_from_tc = false; s->speaker = false; }
     s->resets++;
     dosvm_audio_record(v, DOSVM_AUDIO_RESET, s->resets, 0xAA, 0);
@@ -668,6 +739,7 @@ int dosvm_audio_init(struct dosvm *v)
     struct dosvm_sb16 *s = &a->sb;
     s->base = DOSVM_SB_BASE; s->irq = DOSVM_SB_IRQ; s->dma8 = DOSVM_SB_DMA8; s->dma16 = DOSVM_SB_DMA16;
     s->rate = 22050; s->block_units = 0x800;
+    s->adpcm_sample = 128; s->adpcm_step = 1;
     sb_mixer_reset(s);
     static const uint16_t ranges[][2] = {{0x00, 0x0F}, {0x80, 0x8F}, {0xC0, 0xDF},
         {DOSVM_SB_BASE, DOSVM_SB_BASE + 0xF}, {DOSVM_OPL_BASE, DOSVM_OPL_BASE + 3},

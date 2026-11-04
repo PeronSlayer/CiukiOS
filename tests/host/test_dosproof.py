@@ -232,6 +232,29 @@ class OutputTests(unittest.TestCase):
 
 
 class MatrixTests(unittest.TestCase):
+    def test_host_identity_preserves_application_return_code(self):
+        # DPMI 0.9 section 6: AH=4Ch terminates; AL belongs to the client.
+        terminal = ('[dpmi] exit vm=1 client=1 mode=pm int=21 ax=4c28 code=28 '
+                    'exceptions=4 suppressed=0 last=00 error=00000000 cs=01ef '
+                    'eip=00216b16 ss=01f7 esp=002efbe0 depth=0 age_ms=129503')
+        evidence = matrix.client_evidence([{'i':3492, 'text':terminal}], 1, 8194)
+        self.assertEqual(evidence['status'], 'pass')
+        self.assertEqual(evidence['exit_lines'], [3493])
+        self.assertEqual(evidence['exit_codes'], [0x28])
+        for code in (0, 1, 0x28, 0xff):
+            for mode in ('pm', 'v86'):
+                normal = terminal.replace('mode=pm', 'mode=' + mode).replace('ax=4c28 code=28', f'ax=4c{code:02x} code={code:02x}')
+                found = matrix.client_evidence([{'i':0, 'text':normal}], 1, 8194)
+                self.assertEqual((found['status'], found['exit_codes']), ('pass', [code]))
+        for normal in (terminal.replace('ax=4c28 code=28', 'ax=0000 code=00'),
+                       terminal.replace('int=21 ax=4c28 code=28', 'int=20 ax=1234 code=00')):
+            self.assertEqual(matrix.client_evidence([{'i':0, 'text':normal}], 1, 8194)['status'], 'pass')
+        for invalid in (terminal.replace('ax=4c28', 'ax=4c00'),
+                        terminal.replace('ax=4c28', 'ax=3128'),
+                        terminal.replace('client=1', 'client=0'),
+                        terminal.replace('vm=1', 'vm=2')):
+            self.assertEqual(matrix.client_evidence([{'i':0, 'text':invalid}], 1, 8194)['status'], 'fail')
+
     def row(self):
         m=matrix.load()
         certs=[{k:r[k] for k in ('id','sha256','fixture_sha256','behaviors','vesa_modes','path')} for r in m['extenders']]
