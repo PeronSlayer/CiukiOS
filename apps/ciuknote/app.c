@@ -473,10 +473,16 @@ static void menu_command(struct cn_app *a, int id)
     case M_WRAP: du_ta_set_wrap(&a->ta, !a->ta.wrap); cn_layout(a); break;
     case M_FONT:
         {
-            static const char *const faces[] = {"Inconsolata"};
-            struct du_font_choice c = {.family = "Inconsolata", .points = 9, .style = a->ta.bold ? DU_FONT_BOLD : 0};
-            if (du_font_dialog(a->ui, D_FONT, &c, faces, 1, DU_FONT_NO_EFFECTS | DU_FONT_FIXED_CELL, NULL, NULL))
+            const char *faces[32] = {"Inconsolata"};
+            unsigned count = a->fonts ? a->fonts->families(a->font_ctx, faces, 32) : 1;
+            struct du_font_choice c = a->font_choice;
+            if (!a->fonts) c = (struct du_font_choice){.family="Inconsolata",.points=9,.style=a->ta.bold ? DU_FONT_BOLD : 0};
+            if (du_font_dialog(a->ui, D_FONT, &c, faces, count, DU_FONT_NO_EFFECTS | (a->fonts ? 0 : DU_FONT_FIXED_CELL), a->fonts ? a->fonts->sample : NULL, a->font_ctx))
                 failure(a, "The Font dialog could not be opened:", "", ENOMEM);
+            if (a->fonts && a->ui->dialog.kind==DU_DLG_FONT) {
+                du_font_size_limits(a->ui,6,72);
+                du_font_support(a->ui,a->fonts->supported,a->font_ctx);
+            }
         }
         break;
     case M_STATUS: a->show_status = !a->show_status; cn_layout(a); break;
@@ -538,7 +544,18 @@ static void dialog_result(struct cn_app *a, int id, int index, const char *text)
         }
         break;
     case D_FONT:
-        if (!index) { struct du_font_choice c; if (!du_font_parse(text, &c)) a->ta.bold = !!(c.style & DU_FONT_BOLD); }
+        if (!index) {
+            struct du_font_choice c;
+            if (!du_font_parse(text, &c)) {
+                if (a->fonts) {
+                    int error=a->fonts->apply(a->font_ctx, &a->ta, &c);
+                    if (!error) {
+                        a->font_choice=c; du_ta_fit(&a->ta,W(a,W_TEXT)->box); du_ta_reveal(&a->ta);
+                        du_invalidate(a->ui,W(a,W_TEXT)->box);
+                    } else failure(a,"The font could not be selected:",c.family,error);
+                } else a->ta.bold = !!(c.style & DU_FONT_BOLD);
+            }
+        }
         break;
     case D_CREATE:
         if (index == 0) {
@@ -598,6 +615,7 @@ int cn_attach(struct cn_app *a, struct du_ui *u)
 {
     a->ui = u; u->event = cn_event; u->user = a; u->layout = resize_layout;
     if (du_ta_init(&a->ta, CN_LIMIT)) return -ENOMEM;
+    if (a->fonts) (void)a->fonts->apply(a->font_ctx, &a->ta, &a->font_choice);
     a->crlf = 1; a->show_status = 1; strcpy(a->dir, "/");
     memcpy(a->file_items, file_template, sizeof(file_template));
     memcpy(a->edit_items, edit_template, sizeof(edit_template));

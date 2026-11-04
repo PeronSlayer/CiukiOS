@@ -2,6 +2,7 @@
  * /Programs/ciuknote: a Notepad-class text editor on libdeskui (f2-32).
  * Usage: ciuknote [--channel-fd=N] [--test=ciuknote] [path] */
 #include "app.h"
+#include "fonts.h"
 #include "../libdeskui/job.h"
 #include "../libdeskui/recent.h"
 #include "../libprint/dialog.h"
@@ -148,7 +149,8 @@ int main(int argc, char **argv)
     if (!test) a->recent = host_recent;   /* scripted runs keep the disk unchanged */
     a->host = m; a->test = test;
     if (test) a->checkpoint = on_checkpoint;
-    if (cn_attach(a, &m->ui)) { fprintf(stderr, "CiukNote: out of memory\n"); du_window_destroy(&m->window); free(m); return 1; }
+    if (!test) (void)cn_fonts_setup(a,NULL,"/system/settings/ciuknote.font");
+    if (cn_attach(a, &m->ui)) { fprintf(stderr, "CiukNote: out of memory\n"); cn_detach(a); cn_fonts_shutdown(a); du_window_destroy(&m->window); free(m); return 1; }
     a->printing=print_request;m->ui.event=print_event;
     m->path=path;
     du_window_accept_files(&m->window, 1);   /* fx-19: DragAcceptFiles */
@@ -156,6 +158,6 @@ int main(int argc, char **argv)
     int r = du_run(&m->window, idle, m);
     du_job_finish(&m->opening); free(m->raw);
     cp_ui_destroy(&m->printing);
-    cn_detach(a); du_window_destroy(&m->window); free(m);
+    cn_detach(a); cn_fonts_shutdown(a); du_window_destroy(&m->window); free(m);
     return r < 0 ? 1 : 0;
 }

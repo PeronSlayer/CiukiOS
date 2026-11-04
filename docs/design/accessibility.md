@@ -235,8 +235,11 @@ other artwork is involved.
 Magnifier (`access_magnifier=<on>,<level>,<tracking>,<invert>,<dock>,<percent>`): a panel across the full width at the top
 (below the top bar) or bottom (above the taskbar), 10 to 50 % of the screen high, showing 1/level of the screen
 around the tracked point at an integer level 1 to 9, nearest neighbour, optionally inverted, with the pointer
-magnified too. It is not an active area. Tracking follows the pointer, the focused window (centre), or whichever
-moved last; "text editing" has no caret protocol to follow and behaves as the focus (gap). The panel never covers the
+magnified too. It is not an active area. Tracking independently follows the pointer, the focused window (centre),
+or the active text caret, choosing the most recently changed enabled source. Native edit/text-area controls and
+Win32 USER carets publish bounded backing-surface rectangles through the authenticated desktop transport.
+Focus loss clears the caret; hidden, minimized, closing, dead and unfocused clients cannot supply a target.
+Blink and temporary paint suppression do not hide the logical text target. See `text-access.md`. The panel never covers the
 pointer or its own source: it jumps to the other edge when the pointer (or the source) comes near it. It is a shell
 overlay in `scene()`'s sense: the compositor paints it as the last pass after the software pointer
 (`magnifier_compose`), and `desk_scene_reconcile` damages it when the source moves, when damage falls in the source or the

@@ -411,7 +411,7 @@ int du_window_turn(struct du_window *w, uint64_t now)
             w->session = SESSION_NONE; w->session_reply_pending = 0;
             if (p.focused) { if (!w->closing) w->closing = 1; du_release(w->ui); }   /* exit without asking again */
             break;
-        case DESK_FOCUS: du_window_focus(w->ui, p.focused != 0); break;
+        case DESK_FOCUS: if (p.focused) w->sent_text_caret=(struct du_rect){0}; du_window_focus(w->ui, p.focused != 0); break;
         case DESK_DROP_FILES:
             if (w->accept_files) du_emit(w->ui, (struct du_event){.type = DU_EV_DROPFILES, .x = (int)(((int64_t)p.x*2+1)*w->ui->canvas.width/(2*w->info.width)), .y = (int)(((int64_t)p.y*2+1)*w->ui->canvas.height/(2*w->info.height)), .index = (int)p.serial});
             if (w->message) w->message(w, &p, w->user);
@@ -478,6 +478,27 @@ int du_window_turn(struct du_window *w, uint64_t now)
             }
             w->damaged=w->damage_count!=0;
         } else break;
+    }
+    if (w->configured && !w->closing) {
+        struct du_rect caret=du_active_text_caret(w->ui);
+        /* Logical UI coordinates -> backing-surface coordinates (G23 DPI). */
+        if (caret.w>0 && caret.h>0) {
+            int lw=w->ui->canvas.width,lh=w->ui->canvas.height;
+            int right=(int)((int64_t)(caret.x+caret.w)*w->info.width/lw);
+            int bottom=(int)((int64_t)(caret.y+caret.h)*w->info.height/lh);
+            caret.x=(int)((int64_t)caret.x*w->info.width/lw);
+            caret.y=(int)((int64_t)caret.y*w->info.height/lh);
+            caret.w=right>caret.x ? right-caret.x : 1;
+            caret.h=bottom>caret.y ? bottom-caret.y : 1;
+        }
+        if (caret.w<=0 || caret.h<=0) caret=(struct du_rect){0};
+        if (caret.x!=w->sent_text_caret.x || caret.y!=w->sent_text_caret.y ||
+            caret.w!=w->sent_text_caret.w || caret.h!=w->sent_text_caret.h) {
+            struct ciuki_message m;desk_message(&m,DESK_TEXT_CARET,20);
+            desk_put32(m.data+4,(uint32_t)caret.x);desk_put32(m.data+8,(uint32_t)caret.y);
+            desk_put32(m.data+12,(uint32_t)caret.w);desk_put32(m.data+16,(uint32_t)caret.h);
+            if (!queue(w,&m)) w->sent_text_caret=caret;
+        }
     }
     return flush(w) ? -1 : 1;
 protocol_error:

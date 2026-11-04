@@ -329,6 +329,7 @@ HWND W32API SetFocus(HWND h) {
     SendMessageA(old, WM_KILLFOCUS, (WPARAM)h, 0);
   if (t->focus == h && h)
     SendMessageA(h, WM_SETFOCUS, (WPARAM)old, 0);
+  u32_caret_sync();
   return old;
 }
 HWND W32API SetActiveWindow(HWND h) {

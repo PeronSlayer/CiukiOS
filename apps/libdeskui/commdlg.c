@@ -520,6 +520,8 @@ struct font_state {
     struct du_item script_rows[1];
     struct du_item style_rows[4]; struct du_item size_rows[16]; char size_text[16][8]; struct du_item color_rows[16];
     du_sample_fn sample; void *sample_ctx;
+    int (*supported)(void *,const char *,unsigned); void *support_ctx;
+    unsigned style_ids[4];
 };
 static const char *const style_names[4] = {"Regular", "Italic", "Bold", "Bold Italic"};
 static const unsigned style_values[4] = {0, DU_FONT_ITALIC, DU_FONT_BOLD, DU_FONT_BOLD | DU_FONT_ITALIC};
@@ -557,12 +559,36 @@ static void font_select_row(struct du_widget *list, unsigned row)
     list->active = row; du_list_ensure(list, row);
 }
 
+static void font_support_rows(struct du_ui *u)
+{
+    struct font_state *f=font_of(u);
+    if (!f->supported) return;
+    struct du_widget *list=&u->dialog.items[FN_STYLES]; unsigned n=0,selected=0;
+    for (unsigned i=0;i<4;i++) if (f->supported(f->support_ctx,f->c.family,style_values[i])) {
+        f->style_ids[n]=i; f->style_rows[n]=(struct du_item){.text={style_names[i]}};
+        if (f->c.style==style_values[i]) selected=n;
+        n++;
+    }
+    list->count=n;
+    if (n) {
+        f->c.style=style_values[f->style_ids[selected]];
+        du_set_text(&u->dialog.items[FN_STYLE],style_names[f->style_ids[selected]]);
+        font_select_row(list,selected);
+    }
+}
+void du_font_support(struct du_ui *u,int (*supported)(void *,const char *,unsigned),void *ctx)
+{
+    if (u->dialog.kind!=DU_DLG_FONT) return;
+    struct font_state *f=font_of(u); f->supported=supported;f->support_ctx=ctx;
+    font_support_rows(u);
+}
 static void font_sync(struct du_ui *u)
 {
     struct du_dialog *d = &u->dialog; struct font_state *f = font_of(u);
+    font_support_rows(u);
     du_set_text(&d->items[FN_FACE], f->c.family);
     du_set_text(&d->items[FN_STYLE], style_names[style_index(f->c.style)]);
-    font_select_row(&d->items[FN_STYLES], (f->flags & DU_FONT_FIXED_CELL) ? !!(f->c.style & DU_FONT_BOLD) : (unsigned)style_index(f->c.style));
+    if (!f->supported) font_select_row(&d->items[FN_STYLES], (f->flags & DU_FONT_FIXED_CELL) ? !!(f->c.style & DU_FONT_BOLD) : (unsigned)style_index(f->c.style));
     char t[12]; snprintf(t, sizeof(t), "%u", f->c.points); du_set_text(&d->items[FN_SIZE], t);
     unsigned srow = 0; int sfound = 0;
     for (unsigned i = 0; i < 16; i++) if (size_values[i] == f->c.points) { srow = i; sfound = 1; }
@@ -596,6 +622,9 @@ static int font_accept(struct du_ui *u, int button, void *arg)
     for (unsigned i = 0; i < 4; i++) if (!ci_cmp(d->items[FN_STYLE].text, style_names[i])) style = (int)i;
     if (style < 0) { font_status(u, "Choose a font style."); return 1; }
     c.style = style_values[style];
+    if (f->supported && !f->supported(f->support_ctx,face,c.style)) {
+        font_status(u,"Choose an installed font and style."); return 1;
+    }
     snprintf(c.family, sizeof(c.family), "%s", face); c.points = (unsigned)pts;
     char text[160]; du_font_format(text, sizeof(text), &c);
     du_dialog_finish(u, 0, text);
@@ -616,14 +645,14 @@ static int font_event(struct du_ui *u, const struct du_event *e)
     if (e->type == DU_EV_OPEN) { (void)font_accept(u, 0, NULL); return 1; }   /* Enter in a list is the default button */
     if (e->type == DU_EV_SELECT && e->index >= 0) {
         if (e->id == NID_FACES && (unsigned)e->index < f->face_count) { copy_str(f->c.family, sizeof(f->c.family), f->faces[e->index]); du_set_text(&d->items[FN_FACE], f->c.family); font_select_row(&d->items[FN_FACES], (unsigned)e->index); }
-        else if (e->id == NID_STYLES && e->index < 4) { f->c.style = (f->flags & DU_FONT_FIXED_CELL) ? (e->index ? DU_FONT_BOLD : 0) : style_values[e->index]; du_set_text(&d->items[FN_STYLE], style_names[style_index(f->c.style)]); font_select_row(&d->items[FN_STYLES], (unsigned)e->index); }
+        else if (e->id == NID_STYLES && (unsigned)e->index < d->items[FN_STYLES].count) { f->c.style = f->supported ? style_values[f->style_ids[e->index]] : (f->flags & DU_FONT_FIXED_CELL) ? (e->index ? DU_FONT_BOLD : 0) : style_values[e->index]; du_set_text(&d->items[FN_STYLE], style_names[style_index(f->c.style)]); font_select_row(&d->items[FN_STYLES], (unsigned)e->index); }
         else if (e->id == NID_SIZES && e->index < 16) { f->c.points = size_values[e->index]; du_set_text(&d->items[FN_SIZE], f->size_text[e->index]); font_select_row(&d->items[FN_SIZES], (unsigned)e->index); }
         else if (e->id == NID_COLOR && e->index < 16) f->c.color = font_colors[e->index].rgb;
         else return 0;
-        font_status(u, ""); du_invalidate(u, d->box); return 1;
+        font_support_rows(u); font_status(u, ""); du_invalidate(u, d->box); return 1;
     }
     if (e->type == DU_EV_CHANGE) {
-        if (e->id == NID_FACE) { copy_str(f->c.family, sizeof(f->c.family), d->items[FN_FACE].text); font_prefix_select(u, FN_FACES, FN_FACE); }
+        if (e->id == NID_FACE) { copy_str(f->c.family, sizeof(f->c.family), d->items[FN_FACE].text); font_support_rows(u); font_prefix_select(u, FN_FACES, FN_FACE); }
         else if (e->id == NID_STYLE) font_prefix_select(u, FN_STYLES, FN_STYLE);
         else if (e->id == NID_SIZE) {
             char *end; unsigned long v = strtoul(d->items[FN_SIZE].text, &end, 10);

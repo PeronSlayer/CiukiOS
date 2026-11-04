@@ -3897,6 +3897,56 @@ static void test_machine_font_change(void)
     ui_kernel_switch(0);CHECK(UnregisterClassA("MachineFonts",0));
     puts("TRACE Fonts machine notification: two processes, three owning UI threads, top-level only, zero parameters, coalesced");
 }
+static unsigned caret_packets(unsigned from,struct desk_packet *last)
+{
+  unsigned n=0;
+  for (unsigned i=from;i<outgoing_count;i++) if (outgoing[i].data[1]==DESK_TEXT_CARET) {
+    CHECK(desk_parse(&outgoing[i],1,NULL,last)); n++;
+  }
+  return n;
+}
+static void test_caret_channel(void)
+{
+  HWND top=CreateWindowExA(0,"USER fixture","caret channel",WS_VISIBLE|WS_CAPTION,70,90,360,240,0,0,0,0);
+  CHECK(top);CHECK(SetForegroundWindow(top));u32_activate(u32_window(top),1,1);
+  HWND edit=CreateWindowExA(0,"EDIT","",WS_VISIBLE|WS_CHILD|0x4 /* ES_MULTILINE */|WS_VSCROLL,
+                          20,30,280,120,top,0,0,0);
+  CHECK(edit);SetFocus(edit);u32_pump();
+  struct desk_packet first,last;unsigned from=outgoing_count;
+  SendMessageA(edit,WM_CHAR,'W',0);u32_caret_sync();
+  CHECK(caret_packets(from,&first));
+  CHECK(first.width && first.height && first.window_id==u32_window(top)->wire);
+  POINT p;CHECK(GetCaretPos(&p));
+  POINT child_origin=u32_origin(u32_window(edit)),surface_origin=u32_surface_origin(u32_window(top));
+  CHECK(first.x==p.x+child_origin.x-surface_origin.x && first.y==p.y+child_origin.y-surface_origin.y);
+  from=outgoing_count;
+  for (unsigned i=0;i<100;i++) SendMessageA(edit,WM_CHAR,i%20==19 ? '\r' : 'i',0);
+  SendMessageA(edit,WM_CHAR,'x',0);
+  u32_pump();CHECK(caret_packets(from,&last));
+  CHECK(last.width && (last.x!=first.x || last.y!=first.y));
+  RECT fixed;GetWindowRect(top,&fixed);
+  from=outgoing_count;SendMessageA(edit,WM_KEYDOWN,0x24 /* VK_HOME */,0);u32_pump();
+  CHECK(caret_packets(from,&last));RECT after;GetWindowRect(top,&after);CHECK(EqualRect(&fixed,&after));
+  from=outgoing_count;for (unsigned i=0;i<10;i++)u32_caret_sync();
+  CHECK(!caret_packets(from,&last));
+  CHECK(HideCaret(edit));u32_caret_sync();CHECK(caret_packets(from,&last) && !last.width);
+  from=outgoing_count;CHECK(ShowCaret(edit));CHECK(caret_packets(from,&last) && last.width);
+  /* An authored control uses CreateCaret/SetCaretPos, with the same channel. */
+  HWND authored=CreateWindowExA(0,"USER fixture","authored",WS_VISIBLE|WS_CHILD,35,45,200,100,top,0,0,0);
+  CHECK(authored);SetFocus(authored);CHECK(CreateCaret(authored,0,2,16));CHECK(SetCaretPos(40,25));
+  from=outgoing_count;CHECK(ShowCaret(authored));CHECK(caret_packets(from,&last) && last.width==2);
+  child_origin=u32_origin(u32_window(authored));
+  CHECK(last.x==40+child_origin.x-surface_origin.x && last.y==25+child_origin.y-surface_origin.y);
+  from=outgoing_count;CHECK(SetCaretPos(90,40));CHECK(caret_packets(from,&last) && last.x==90+child_origin.x-surface_origin.x);
+  from=outgoing_count;CHECK(SetCaretPos(90,40));u32_caret_sync();CHECK(!caret_packets(from,&last));
+  CHECK(DestroyCaret());CHECK(caret_packets(from,&last) && !last.width);
+  CHECK(CreateCaret(authored,0,2,16) && SetCaretPos(20,20) && ShowCaret(authored));
+  from=outgoing_count;CHECK(DestroyWindow(authored));
+  CHECK(caret_packets(from,&last) && !last.width); /* live parent, dead child */
+  CHECK(DestroyWindow(top));
+  puts("TRACE text caret: EDIT typing, navigation, scroll, authored controls, translation, hide/destroy and idle silence");
+}
+
 static void run(void) {
   puts("STEP init");
   ui_kernel_init();
@@ -4007,6 +4057,7 @@ static void run(void) {
   test_mdi();
   test_winpos();
   test_machine_font_change();
+  test_caret_channel();
   traces = 0;
   CHECK(DestroyWindow(windows[0]));
   UINT child_destroy = 999, parent_destroy = 999, child_nc = 999, parent_nc = 999;

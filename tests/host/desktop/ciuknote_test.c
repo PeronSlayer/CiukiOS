@@ -7,6 +7,10 @@
  *   ciuknote_test replay <script> replay a key script (K <set-1 code> <0|1> per line) in test mode
  */
 #include "app.h"
+#ifdef CN_REAL_FONTS
+#include "fonts.h"
+#include <ciuki/font.h>
+#endif
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -809,8 +813,105 @@ static void test_wordpad_handoff(void)
     assert(dialog_is(D_INFO) && strstr(ui.dialog.text, "could not be opened") && strstr(ui.dialog.text, "File too large") && wordpad_calls == 3); ENTER;
 }
 
+#ifdef CN_REAL_FONTS
+static void choose_font(const char *family,unsigned points,unsigned style,int cancel)
+{
+    struct du_font_choice c={.points=points,.style=style};strcpy(c.family,family);
+    char text[160];du_font_format(text,sizeof(text),&c);
+    cn_event(&ui,&(struct du_event){.type=DU_EV_DIALOG,.id=D_FONT,.index=cancel,.text=text},&app);
+    settle();
+}
+static int real_fonts(const char *directory)
+{
+    reset(0);add_dir("/system/settings");
+    assert(!cn_fonts_setup(&app,directory,"/system/settings/ciuknote.font"));
+    assert(!app.fonts->apply(app.font_ctx,&app.ta,&app.font_choice));
+    const char *names[32];assert(app.fonts->families(app.font_ctx,names,32)>=2);
+    choose_font("Liberation Mono",9,0,0);
+    assert(!strcmp(app.font_choice.family,"Liberation Mono") && app.ta.font.width);
+    fresh_text("WiWicaf\xc3\xa9");select_range(0,0);
+    struct du_rect box=W(W_TEXT)->box,first=du_ta_caret(&app.ta,box);
+    unsigned mono=app.ta.font.width(app.ta.font.ctx,"W",1);
+    assert(mono==app.ta.font.width(app.ta.font.ctx,"i",1));
+    du_ta_move(&app.ta,DU_TA_RIGHT,0);struct du_rect next=du_ta_caret(&app.ta,box);
+    assert(next.x-first.x==(int)mono);
+    assert(du_ta_hit(&app.ta,box,next.x+1,next.y)==1);
+    unsigned old_height=app.ta.font.line_height;
+    choose_font("Liberation Sans",18,DU_FONT_ITALIC,0);
+    assert(!strcmp(app.font_choice.family,"Liberation Sans") && app.font_choice.points==18 && app.font_choice.style==DU_FONT_ITALIC);
+    assert(app.ta.font.line_height>old_height);
+    unsigned wide=app.ta.font.width(app.ta.font.ctx,"W",1),narrow=app.ta.font.width(app.ta.font.ctx,"i",1);
+    assert(wide>narrow && wide>mono);
+    uint32_t painted[320*120],expected[320*120];struct du_textarea probe;
+    struct du_rect bounds={0,0,320,120};struct du_canvas pc={painted,320,120,bounds},ec={expected,320,120,bounds};
+    memset(painted,0,sizeof(painted));memset(expected,0,sizeof(expected));
+    assert(!du_ta_init(&probe,32));du_ta_set_font(&probe,&app.ta.font);
+    assert(!du_ta_set_text(&probe,"Wi",2));du_ta_draw(&pc,bounds,&probe,0);
+    assert(!du_ta_set_text(&probe,"",0));du_ta_draw(&ec,bounds,&probe,0);
+    probe.font.draw(probe.font.ctx,&ec,4,4+(int)probe.font.ascent,"W",1,DU_INK);
+    probe.font.draw(probe.font.ctx,&ec,4+(int)wide,4+(int)probe.font.ascent,"i",1,DU_INK);
+    assert(!memcmp(painted,expected,sizeof(painted)));du_ta_free(&probe);
+    /* Compare layout advance to the backend actually painted. */
+    char font_path[512];snprintf(font_path,sizeof(font_path),"%s/LiberationSans-Italic.ttf",directory);
+    struct ciuki_font_face *face;int32_t measured;
+    assert(!ciuki_font_open(font_path,&face));assert(!ciuki_font_measure(face,18*256/3,"W",1,&measured));
+    assert(wide==(unsigned)(measured+32)/64);ciuki_font_close(face);
+    fresh_text("WiWicaf\xc3\xa9"); select_range(0,0);first=du_ta_caret(&app.ta,box);
+    unsigned x=0;
+    for (size_t at=0;at<app.ta.len;) {
+        size_t len=(unsigned char)app.ta.text[at]>=0xc0 ? 2 : 1;
+        x+=app.ta.font.width(app.ta.font.ctx,app.ta.text+at,len);at+=len;
+        du_ta_select(&app.ta,at,at);next=du_ta_caret(&app.ta,box);
+        assert(next.x-first.x==(int)x && du_ta_hit(&app.ta,box,next.x+1,next.y)==at);
+    }
+    select_range(7,9);assert(du_ta_has_selection(&app.ta));settle();
+    assert(du_active_text_caret(&ui).w==0);CTRL(0x2e);assert(!strcmp(du_clipboard_get(),"\xc3\xa9"));
+    /* Proportional wrapping and scrolling retain character boundaries. */
+    char long_text[4096];memset(long_text,'W',sizeof(long_text)-1);long_text[sizeof(long_text)-1]=0;
+    fresh_text(long_text);du_ta_set_wrap(&app.ta,1);du_ta_fit(&app.ta,box);
+    assert(du_ta_visual_lines(&app.ta)>20);
+    assert(app.ta.vl[1]==app.ta.cols/wide);
+    du_ta_move(&app.ta,DU_TA_DOC_END,0);assert(app.ta.top>0);
+    du_ta_set_wrap(&app.ta,0);du_ta_fit(&app.ta,box);du_ta_reveal(&app.ta);
+    assert(app.ta.left>0);struct du_rect horizontal=du_ta_caret(&app.ta,box);
+    assert(horizontal.w && du_ta_hit(&app.ta,box,horizontal.x+1,horizontal.y)==app.ta.len);
+    du_ta_set_wrap(&app.ta,1);du_ta_fit(&app.ta,box);du_ta_reveal(&app.ta);assert(app.ta.top>0 && !app.ta.left);
+    struct du_rect active=du_active_text_caret(&ui);assert(active.w==1 && active.h>0);
+    ui.input_caret_on=0;
+    struct du_rect blink=du_active_text_caret(&ui);assert(!memcmp(&active,&blink,sizeof(active)));
+    ui.focused_window=0;assert(!du_active_text_caret(&ui).w);ui.focused_window=1;
+    choose_font("Liberation Mono",8,0,1);assert(app.font_choice.points==18);
+    fail_save=-EIO;choose_font("Liberation Mono",8,0,0);
+    assert(app.font_choice.points==18 && dialog_is(D_INFO));ESC;fail_save=0;
+    /* Cancel must leave both the persisted choice and metrics unchanged. */
+    cn_fonts_shutdown(&app);assert(!cn_fonts_setup(&app,directory,"/system/settings/ciuknote.font"));
+    assert(app.font_choice.points==18 && !strcmp(app.font_choice.family,"Liberation Sans"));
+    assert(!app.fonts->apply(app.font_ctx,&app.ta,&app.font_choice));
+    cn_fonts_shutdown(&app);
+    f_save(NULL,"/system/settings/ciuknote.font","Missing Face|3|14|0|0|000000",strlen("Missing Face|3|14|0|0|000000"));
+    assert(!cn_fonts_setup(&app,directory,"/system/settings/ciuknote.font"));
+    assert(!app.fonts->apply(app.font_ctx,&app.ta,&app.font_choice));
+    assert(!strcmp(app.font_choice.family,"Liberation Mono") && app.font_choice.points==14);
+    menu_pick(0x18,1);assert(!ui.dialog.items[3].disabled && !ui.dialog.items[9].disabled);ESC;
+    /* Existing document, print and unsaved-close operations still apply. */
+    app.printing=host_print;unsigned printed=print_requests,saved_count=saves;
+    size_t bytes=app.ta.len;cn_event(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=M_PRINT},&app);
+    assert(print_requests==printed+1 && app.ta.len==bytes && saves==(int)saved_count && app.font_choice.points==14);
+    print_requests=0;app.printing=NULL;
+    assert(app.ta.modified && !cn_close_request(&app) && dialog_is(D_CHANGES));ESC;
+    cn_fonts_shutdown(&app);du_ta_set_font(&app.ta,NULL);
+    test_print_commands();test_unsaved_prompt();test_wordpad_handoff();test_typing();
+    cn_detach(&app);app.ui=NULL;fs_reset();du_clipboard_set("");
+    puts("PASS readable editor fonts: faces, sizes, style, advances, UTF-8 hit/selection, wrap, scroll, persistence, fallback, Cancel and regressions");
+    return 0;
+}
+#endif
+
 int main(int argc, char **argv)
 {
+#ifdef CN_REAL_FONTS
+    if (argc==3 && !strcmp(argv[1],"fonts")) return real_fonts(argv[2]);
+#endif
     if (argc == 4 && !strcmp(argv[1], "replay")) return replay(argv[2], argv[3]);
     dump_prefix = argc > 1 ? argv[1] : NULL;
     test_startup(); test_typing(); test_clipboard_and_undo(); test_save_and_open(); test_unsaved_prompt();

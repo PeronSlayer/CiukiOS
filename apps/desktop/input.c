@@ -203,7 +203,13 @@ void desk_focus(struct desktop *d, int i)
         } else desk_queue(d, d->focus, &m);
         focus_damage(d,d->focus);
     }
+    if (d->focus>=0) {
+        d->clients[d->focus].text_caret=(struct desk_box){0};
+        d->clients[d->focus].text_caret_stamp=0;
+    }
     d->focus = i;
+    if (i<0) d->acc.focus_window=0;
+    desk_track_sources(d);
     focus_record(d, i);
     /* Publish the new lease generation before activation can dispatch a
      * WM_ACTIVATEAPP handler that immediately calls DirectDraw Restore. */
@@ -423,6 +429,7 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
             desk_shell_scale_motion(d,&dx,&dy);
             d->mouse_x=axis(d->mouse_x,dx,d->width); d->mouse_y=axis(d->mouse_y,dy,d->height);
         }
+        desk_track_sources(d);
         desk_power_input(d,&e);
         return;
     }
@@ -600,6 +607,7 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
                 if (d->mouse_y>=b.y+b.h) d->mouse_y=b.y+b.h-1;
             }
         }
+        desk_track_sources(d);
         if (desk_console_pointer && desk_console_pointer(d)) break;
         if (d->shell) desk_shell_motion(d);
         /* fx-19: during a drag the shell owns the pointer; no client sees motion. */

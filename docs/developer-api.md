@@ -7572,7 +7572,15 @@ packed 256-wide surface holding the CUR/ANI file. 99-101 stay with
 integration 12's v2 opcodes (DESK_DOS_POLICY/MODE, DESK_SET_WINDOW_FLAGS).
 
 ```c
-DESK_V3_CURSOR_FILE = 102
+DESK_V3_CURSOR_FILE = 102,
+```
+
+v2/v3 client to desktop: x,y,w,h in backing pixels, no fds.
+All-zero rectangle hides the logical caret. Coordinates -32768..32767,
+dimensions 1..2048. Existing connection/window authentication applies.
+
+```c
+DESK_TEXT_CARET = 103
 };
 ```
 
@@ -10829,6 +10837,7 @@ int du_font_dialog(struct du_ui *, int id, const struct du_font_choice *initial,
 Optional application-supported point range (default 1..1638).
 
 ```c
+void du_font_support(struct du_ui *, int (*)(void *, const char *, unsigned), void *);
 void du_font_size_limits(struct du_ui *, unsigned min, unsigned max);
 void du_font_format(char *out, size_t size, const struct du_font_choice *);
 int du_font_parse(const char *text, struct du_font_choice *out);
@@ -11082,11 +11091,13 @@ answer+1, retried if the queue is full
 int (*power_event)(struct du_window *, uint32_t event, uint32_t flags, void *);
     uint32_t power_serial;
     int power_reply_pending;
+    struct du_rect sent_text_caret;
 };
 enum { DU_SESSION_VETO = 0, DU_SESSION_AGREE = 1, DU_SESSION_ASKING = 2 };
 int du_window_open(struct du_window *, struct du_ui *, int channel, int width, int height, const char *title);
 int du_window_open_resizable(struct du_window *, struct du_ui *, int channel, int width, int height,
                              const char *title, int min_width, int min_height);
+struct du_rect du_active_text_caret(struct du_ui *);
 int du_window_turn(struct du_window *, uint64_t now);
 void du_window_present(struct du_window *);
 int du_window_ping(struct du_window *, uint32_t serial);
@@ -11165,11 +11176,12 @@ SPDX-License-Identifier: MIT
 libdeskui multi-line text area: editing model, word wrap layout, rendering
 and input handling for a Notepad-class editor (f2-32).
 
-The buffer holds UTF-8 with "\n" line breaks. Each character occupies one
+The buffer holds UTF-8 with "\n" line breaks. By default each character occupies one
 6x13 cell of the theme's monospace face (Inconsolata 12; a tab advances to
 the next multiple of 8 cells, counted from the start of the visual line);
 characters the face lacks (beyond Latin-1, control characters) are drawn
 as a hollow placeholder box.
+A du_ta_font adapter supplies proportional advances and scaled line metrics.
 All arithmetic is integer-only and every offset the API hands out lies on a
 character boundary. Keys and text reach the widget through libdeskui's
 dispatch (widgets.c); scrollbars reuse the toolkit's du_sb.
@@ -11217,7 +11229,21 @@ enum du_ta_motion { DU_TA_LEFT, DU_TA_RIGHT, DU_TA_UP, DU_TA_DOWN, DU_TA_HOME, D
                     DU_TA_DOC_START, DU_TA_DOC_END, DU_TA_PAGE_UP, DU_TA_PAGE_DOWN,
                     DU_TA_WORD_LEFT, DU_TA_WORD_RIGHT };
 enum du_ta_drag { DU_TA_DRAG_NONE, DU_TA_DRAG_SELECT, DU_TA_DRAG_VTHUMB, DU_TA_DRAG_HTHUMB };
+```
 
+Optional scalable text adapter. Width is the whole-pixel advance of one
+UTF-8 character; painting uses that exact same advance (no pair kerning).
+With an adapter, layout columns/left are pixels; otherwise legacy cells.
+
+```c
+struct du_ta_font {
+    void *ctx;
+    unsigned line_height;
+    unsigned ascent;
+    unsigned space;
+    unsigned (*width)(void *, const char *, size_t);
+    void (*draw)(void *, struct du_canvas *, int x, int baseline, const char *, size_t, uint32_t);
+};
 struct du_textarea {
     int caret_hidden;
     char *text;
@@ -11244,7 +11270,7 @@ int wrap, bold, readonly, modified, limit_hit;
     unsigned top, left;
 ```
 
-first visible visual line / cell column
+first visible visual line / layout unit
 
 ```c
 unsigned want_col; int want_valid;
@@ -11260,7 +11286,7 @@ uint32_t *vl; unsigned vl_count, vl_cap; int vl_dirty; unsigned vl_cols, maxcol;
     unsigned cols, rows;
 ```
 
-last known viewport in cells
+viewport in layout units / lines
 
 one undo level; undo again redoes
 
@@ -11283,6 +11309,7 @@ callback is never applied to selected text. Zero preserves plain text.
 int line_numbers;
     uint32_t (*colour)(void *ctx, size_t byte_offset, uint32_t default_ink);
     void *colour_ctx;
+    struct du_ta_font font;
 };
 
 int du_ta_init(struct du_textarea *, size_t cap);
@@ -11293,6 +11320,7 @@ int du_ta_set_text(struct du_textarea *, const char *, size_t);
 load: clears undo and modified
 
 ```c
+void du_ta_set_font(struct du_textarea *, const struct du_ta_font *);
 void du_ta_set_wrap(struct du_textarea *, int);
 void du_ta_set_view(struct du_textarea *, unsigned cols, unsigned rows);
 struct du_rect du_ta_caret(struct du_textarea *, struct du_rect);

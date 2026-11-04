@@ -588,6 +588,7 @@ struct caret {
   int width, height, hidden;
   BOOL drawn, paint_hidden;
   UINT blink;
+  RECT published; HWND published_root; DWORD published_wire, published_generation;
 };
 static struct caret carets[16];
 static struct caret *caret_for(DWORD tid, BOOL create) {
@@ -603,6 +604,36 @@ static struct caret *caret_for(DWORD tid, BOOL create) {
     }
   return 0;
 }
+/* Active logical caret in the backing surface. Blink does not publish. */
+static void caret_publish(struct caret *c) {
+  if (!c) return;
+  struct u32_window *w=u32_window(c->hwnd), *root=w ? u32_root(w) : u32_window(c->published_root);
+  RECT r={0};
+  if (w && root && !c->hidden && GetFocus()==c->hwnd &&
+      u32_foreground==root->handle && IsWindowVisible(c->hwnd) && !IsIconic(root->handle)) {
+    RECT client;GetClientRect(c->hwnd,&client);
+    int64_t right=(int64_t)c->pos.x+c->width,bottom=(int64_t)c->pos.y+c->height;
+    r.left=c->pos.x>0 ? c->pos.x : 0;r.top=c->pos.y>0 ? c->pos.y : 0;
+    r.right=right<client.right ? (LONG)right : client.right;
+    r.bottom=bottom<client.bottom ? (LONG)bottom : client.bottom;
+    if (r.right>r.left && r.bottom>r.top) {
+      POINT origin=u32_origin(w),surface=u32_surface_origin(root);
+      OffsetRect(&r,origin.x-surface.x,origin.y-surface.y);
+    } else r=(RECT){0};
+  }
+  if (!root || !root->wire || root->closing) return;
+  if (c->published_root==root->handle && c->published_wire==root->wire &&
+      c->published_generation==root->generation && EqualRect(&r,&c->published)) return;
+  if (r.left < -32768 || r.left > 32767 || r.top < -32768 || r.top > 32767 ||
+      r.right-r.left>2048 || r.bottom-r.top>2048) r=(RECT){0};
+  uint8_t data[16];desk_put32(data,(DWORD)r.left);desk_put32(data+4,(DWORD)r.top);
+  desk_put32(data+8,(DWORD)(r.right-r.left));desk_put32(data+12,(DWORD)(r.bottom-r.top));
+  if (u32_wire(root,DESK_TEXT_CARET,data,sizeof(data),-1)) {
+    c->published=r;c->published_root=root->handle;
+    c->published_wire=root->wire;c->published_generation=root->generation;
+  }
+}
+void u32_caret_sync(void) { caret_publish(caret_for(u32_tid(),0)); }
 static void caret_xor(struct caret *c) {
   const struct u32_graphics *g = u32_graphics();
   HDC dc = g && IsWindow(c->hwnd) ? GetDC(c->hwnd) : 0;
@@ -629,6 +660,7 @@ BOOL W32API DestroyCaret(void) {
     caret_xor(c);
   if (IsWindow(c->hwnd))
     KillTimer(c->hwnd, CARET_TIMER);
+  c->hidden=1;u32_caret_sync();
   UINT blink = c->blink;
   *c = (struct caret){.tid = c->tid, .blink = blink};
   return 1;
@@ -662,6 +694,7 @@ BOOL W32API ShowCaret(HWND h) {
     c->hidden--;
   if (!c->hidden && !c->drawn && !c->paint_hidden)
     caret_xor(c);
+  u32_caret_sync();
   return 1;
 }
 BOOL W32API HideCaret(HWND h) {
@@ -672,6 +705,7 @@ BOOL W32API HideCaret(HWND h) {
   if (c->drawn)
     caret_xor(c);
   c->hidden++;
+  u32_caret_sync();
   return 1;
 }
 BOOL W32API SetCaretPos(int x, int y) {
@@ -687,6 +721,7 @@ BOOL W32API SetCaretPos(int x, int y) {
   c->pos = (POINT){x, y};
   if (!c->hidden && !c->paint_hidden)
     caret_xor(c);
+  u32_caret_sync();
   return 1;
 }
 BOOL W32API GetCaretPos(POINT *p) {
@@ -744,6 +779,7 @@ void u32_caret_paint(HWND h, HDC dc) {
 void u32_caret_destroyed(HWND h) {
   for (UINT i = 0; i < 16; i++)
     if (carets[i].hwnd == h) {
+      carets[i].hidden=1;caret_publish(&carets[i]);
       UINT blink = carets[i].blink;
       DWORD tid = carets[i].tid;
       carets[i] = (struct caret){.tid = tid, .blink = blink};
