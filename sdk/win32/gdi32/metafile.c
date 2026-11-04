@@ -934,8 +934,8 @@ static void emf_ref(const struct emf_map *m, LONG x, LONG y, int64_t *ox,
   case 4: /* MM_LOENGLISH: 0.01 in */
   case 5: /* MM_HIENGLISH: 0.001 in */
   case 6: { /* MM_TWIPS: 1/1440 in */
-    static const int64_t per_100m[] = {0, 0, 1000000, 10000000, 3937008,
-                                       39370079, 5669291};
+    static const int64_t per_100m[] = {0, 0, 1000000, 10000000, 393701,
+                                       3937008, 5669291};
     *ox = div_round(lx * m->dpmx, per_100m[m->mode]) + m->vorg.x;
     *oy = -div_round(ly * m->dpmy, per_100m[m->mode]) + m->vorg.y;
     return;

@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "../../../../sdk/win32/gdi32/native_font.h"
 #include "support.h"
+#include "../../desktop/metafile_fixture.h"
 #include <ciuki/font.h>
 #include <assert.h>
 #include <pthread.h>
@@ -1228,6 +1229,71 @@ static int W32API enum_play(HDC dc,HGDIOBJ *handles,const void *record,int count
   (*(unsigned *)user)++;
   return PlayMetaFileRecord(dc,handles,record,(unsigned)count);
 }
+extern HGDIOBJ W32API SetEnhMetaFileBits(DWORD, const uint8_t *);
+extern HGDIOBJ W32API SetMetaFileBitsEx(DWORD, const uint8_t *);
+extern BOOL W32API PlayMetaFile(HDC, HGDIOBJ);
+static void metafile_units(void) {
+  uint32_t pixels[104 * 106];
+  struct w32_dib surface = test_dib(pixels, 104, 106, 32, 0, 1);
+  HDC dc = dc_for(&surface);
+  /* Units per inch from SetMapMode, independent of the EMF mapper's divisors.
+   * Match the native player's half-inch red square on a white background. */
+  const unsigned units[] = {254, 2540, 100, 1000, 1440};
+  for (unsigned k = 0; k < sizeof(units) / sizeof(*units); k++) {
+    unsigned mode = MM_LOMETRIC + k, unit = units[k], org = unit / 10;
+    struct mf_fixture emf = {.n = 88, .records = 1}, wmf = {.n = 18};
+    mf32(emf.b, 1); mf32(emf.b + 4, 88);
+    mf32(emf.b + 16, 95); mf32(emf.b + 20, 95);
+    mf32(emf.b + 32, 2540); mf32(emf.b + 36, 2540);
+    mf32(emf.b + 40, 0x464d4520); mf32(emf.b + 44, 0x10000);
+    mf16(emf.b + 56, 2);
+    mf32(emf.b + 72, 960); mf32(emf.b + 76, 960);
+    mf32(emf.b + 80, 254); mf32(emf.b + 84, 254);
+    MF_E(&emf, 17, mode); MF_E(&emf, 10, org, org);
+    MF_E(&emf, 12, 0, 96);
+    MF_E(&emf, 39, 1, 0, 255, 0); /* red brush */
+    MF_E(&emf, 37, 1); MF_E(&emf, 37, 0x80000008); /* null pen */
+    MF_E(&emf, 43, org, org + unit / 2, org + unit / 2, org + unit);
+    MF_E(&emf, 14, 0, 0, 20);
+    mf32(emf.b + 48, emf.n); mf32(emf.b + 52, emf.records);
+
+    mf16(wmf.b, 1); mf16(wmf.b + 2, 9); mf16(wmf.b + 4, 0x300);
+    mf16(wmf.b + 10, 2); mf32(wmf.b + 12, 8);
+    MF_W(&wmf, 0x0103, mode); MF_W(&wmf, 0x020b, org, org);
+    MF_W(&wmf, 0x020d, 96, 0);
+    MF_W(&wmf, 0x02fc, 0, 255, 0, 0); /* red brush */
+    MF_W(&wmf, 0x012d, 0);
+    MF_W(&wmf, 0x02fa, PS_NULL, 0, 0, 0, 0); /* null pen */
+    MF_W(&wmf, 0x012d, 1);
+    MF_W(&wmf, 0x041b, org + unit, org + unit / 2, org + unit / 2, org);
+    mf_w(&wmf, 0, NULL, 0); mf32(wmf.b + 6, wmf.n / 2);
+
+    for (unsigned enhanced = 0; enhanced < 2; enhanced++) {
+      for (unsigned i = 0; i < sizeof(pixels) / sizeof(*pixels); i++)
+        pixels[i] = 0xffffff;
+      HGDIOBJ meta = enhanced ? SetEnhMetaFileBits(emf.n, emf.b)
+                             : SetMetaFileBitsEx(wmf.n, wmf.b);
+      assert(meta);
+      RECT frame = {3, 5, 99, 101};
+      assert(enhanced ? PlayEnhMetaFile(dc, meta, &frame) : PlayMetaFile(dc, meta));
+      unsigned left = enhanced ? 3 : 0, top = enhanced ? 5 : 0;
+      for (unsigned y = 0; y < 106; y++)
+        for (unsigned x = 0; x < 104; x++) {
+          uint32_t expected = x >= left && x < left + 48 &&
+                              y >= top && y < top + 48 ? 0xff0000 : 0xffffff;
+          if (pixels[y * 104 + x] != expected)
+            fprintf(stderr, "%s mode %u pixel (%u,%u): %06x != %06x\n",
+                    enhanced ? "EMF" : "WMF", mode, x, y,
+                    pixels[y * 104 + x], expected);
+          assert(pixels[y * 104 + x] == expected);
+        }
+      assert(enhanced ? DeleteEnhMetaFile(meta) : DeleteMetaFile(meta));
+    }
+  }
+  assert(DeleteDC(dc));
+  test_reset();
+  puts("PASS WMF/EMF physical sizes for all five fixed mapping modes");
+}
 static void utility_paths(void) {
   uint32_t pixels[32*24]={0};
   struct w32_dib surface=test_dib(pixels,32,24,32,0,1);HDC dc=dc_for(&surface);
@@ -1283,6 +1349,8 @@ int main(int argc, char **argv) {
   assert(argc >= 2);
   if (!strcmp(argv[1], "utility-paths"))
     utility_paths();
+  else if (!strcmp(argv[1], "metafile-units"))
+    metafile_units();
   else if (!strcmp(argv[1], "lifetime"))
     lifetime();
   else if (!strcmp(argv[1], "regions"))
