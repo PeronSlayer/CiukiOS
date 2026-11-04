@@ -240,6 +240,8 @@ static void default_deletions(void)
         CHECK(r.data_bytes==2*(strlen(input_classes[i][1])+1));
         for(size_t b=0;b<strlen(input_classes[i][1]);b++)
             CHECK(result[40+b*2]==(uint8_t)input_classes[i][1][b] && !result[41+b*2]);
+        CHECK(!get(&s,key,"ThreadingModel") && r.type==1 && r.data_bytes==10);
+        CHECK(!memcmp(result+40,"B\0o\0t\0h\0\0\0",10));
         CHECK(!rpc(&s,10,W32R_CLOSE,key,"","",0,NULL,0,0));
     }
 

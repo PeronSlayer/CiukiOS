@@ -39,6 +39,14 @@ int joystick_hid_query(uint32_t, void *);
 int joystick_control(struct ciuki_joystick_control *);
 int joystick_route_validate(const struct joystick_route *);
 uint32_t joystick_session(void);
+/* Kernel-only retained identity material. Snapshot one slot under exclusion,
+ * then hash/compare it with interrupts enabled. Zero generation enumerates. */
+struct joystick_identity_snapshot {
+    uint32_t generation;
+    uint32_t length;
+    uint8_t key[48];
+};
+int usb_joystick_identity_snapshot(uint32_t, uint32_t, struct joystick_identity_snapshot *);
 int joystick_identity(uint32_t, uint32_t, uint8_t[32]);
 int joystick_identity_query(struct ciuki_joystick_identity *);
 int gameport_restore_mode(uint32_t, uint32_t, unsigned);

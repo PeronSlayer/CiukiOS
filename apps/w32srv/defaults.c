@@ -118,6 +118,11 @@ int wr_defaults(struct wr_server *s,unsigned width,unsigned height,unsigned bpp)
     for(unsigned i=0;i<sizeof(classes)/sizeof(*classes);i++){
         char path[512];snprintf(path,sizeof(path),"Software\\Classes\\%s",classes[i][0]);if(!string(s,ensure(s,0,path),"",classes[i][1],0))return 0;
     }
+    static const char *const input_classes[]={
+        "Software\\Classes\\CLSID\\{25E609E0-B259-11CF-BFC7-444553540000}\\InprocServer32",
+        "Software\\Classes\\CLSID\\{25E609E4-B259-11CF-BFC7-444553540000}\\InprocServer32"};
+    for(unsigned i=0;i<sizeof(input_classes)/sizeof(*input_classes);i++)
+        if(!string(s,ensure(s,0,input_classes[i]),"ThreadingModel","Both",0))return 0;
     if(!ensure(s,0,"Software\\Classes\\lnkfile")||!ensure(s,0,"Software\\CiukiOS\\Win32"))return 0;
     if(!string(s,ensure(s,0,"System\\CurrentControlSet\\Control\\MediaResources"),"Description","CiukiOS audio",0)||
        !string(s,ensure(s,0,"System\\CurrentControlSet\\Services\\Class\\Display"),"Description","CiukiOS display",0))return 0;

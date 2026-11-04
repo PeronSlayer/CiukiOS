@@ -45,18 +45,34 @@ extern int entropy_get(void *, size_t) __attribute__((weak));
 uint32_t joystick_session(void) { return boot_session; }
 extern int usb_hid_query(uint32_t, void *) __attribute__((weak));
 extern int usb_hid_raw(uint32_t, uint32_t, int32_t[4]) __attribute__((weak));
-extern int usb_joystick_identity(uint32_t, uint32_t, uint8_t[32]) __attribute__((weak));
+extern int usb_joystick_identity_snapshot(uint32_t, uint32_t,
+    struct joystick_identity_snapshot *) __attribute__((weak));
 
-int joystick_identity(uint32_t device, uint32_t generation, uint8_t out[32])
+static int identity_snapshot(uint32_t device, uint32_t generation,
+                             struct joystick_identity_snapshot *out)
 {
     if (device<CIUKI_GAMEPORT_FIRST)
-        return usb_joystick_identity ? usb_joystick_identity(device,generation,out) : -ENODEV;
-    if (device>CIUKI_JOYSTICK_LAST || !generation) return -ENODEV;
+        return usb_joystick_identity_snapshot ? usb_joystick_identity_snapshot(device,generation,out) : -ENODEV;
+    if (device>CIUKI_JOYSTICK_LAST) return -ENODEV;
     unsigned slot=device-CIUKI_GAMEPORT_FIRST;
     struct gameport *p=&ports[slot/2];
-    if (!p->used || p->caps[slot&1].generation!=generation) return -ENODEV;
-    const uint8_t key[]={ 'J','P','O','R','T',1,p->base,p->base>>8,slot&1 };
-    sha256(key,sizeof(key),out); return 0;
+    *out=(struct joystick_identity_snapshot){.length=9,.key={'J','P','O','R','T',1}};
+    uint32_t flags=irq_save();
+    int e=-ENODEV;
+    if (p->used && p->caps[slot&1].attached &&
+        (!generation || p->caps[slot&1].generation==generation)) {
+        out->generation=p->caps[slot&1].generation;
+        out->key[6]=p->base; out->key[7]=p->base>>8; out->key[8]=slot&1; e=0;
+    }
+    irq_restore(flags); return e;
+}
+int joystick_identity(uint32_t device, uint32_t generation, uint8_t out[32])
+{
+    if (!generation) return -ENODEV;
+    struct joystick_identity_snapshot s;
+    int e=identity_snapshot(device,generation,&s);
+    if (!e) sha256(s.key,s.length,out);
+    return e;
 }
 
 /* Retained cache only, shared with Game Controllers calibration identity.
@@ -66,24 +82,28 @@ int joystick_identity_query(struct ciuki_joystick_identity *q)
     struct ciuki_joystick_identity valid={.version=CIUKI_JOY_IDENTITY_VERSION,
         .size=sizeof(*q),.device=q->device,.generation=q->generation};
     if (!q->generation || memcmp(q,&valid,sizeof(valid))) return -EINVAL;
-    uint32_t irq=irq_save();
-    struct ciuki_joystick_control c={.version=1,.size=sizeof(c),
-        .device=q->device,.generation=q->generation};
-    int e=joystick_control(&c);
-    if (!e) e=joystick_identity(q->device,q->generation,valid.identity);
+    struct joystick_identity_snapshot target,other;
+    int e=identity_snapshot(q->device,q->generation,&target);
     if (!e) {
+        sha256(target.key,target.length,valid.identity);
         valid.session=joystick_session(); valid.flags=CIUKI_JOY_IDENTITY_UNIQUE;
         for (unsigned d=1;d<=CIUKI_JOYSTICK_LAST;d++) if (d!=q->device) {
-            struct ciuki_joystick_control other={.version=1,.size=sizeof(other),.device=d};
             uint8_t id[32];
-            if (!joystick_control(&other) &&
-                !joystick_identity(d,other.generation,id) && !memcmp(id,valid.identity,32)) {
-                valid.flags=CIUKI_JOY_IDENTITY_AMBIGUOUS; break;
+            if (!identity_snapshot(d,0,&other)) {
+                sha256(other.key,other.length,id);
+                if (!memcmp(id,valid.identity,32)) valid.flags=CIUKI_JOY_IDENTITY_AMBIGUOUS;
             }
+            kpreempt_point(); /* one bounded slot/hash per service span */
         }
-        *q=valid;
+        /* A reconnect/replacement during a safe point must not publish the
+         * previous controller's identity for a now-stale open tuple. */
+        e=identity_snapshot(q->device,q->generation,&other);
+        if (!e && (target.length!=other.length ||
+                   memcmp(target.key,other.key,target.length) ||
+                   valid.session!=joystick_session())) e=-ENODEV;
+        if (!e) *q=valid;
     }
-    irq_restore(irq); return e;
+    return e;
 }
 
 static int measure_axes(const struct gameport_io *io, uint16_t base, unsigned requested, struct gameport_sample *out)

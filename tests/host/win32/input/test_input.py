@@ -70,7 +70,8 @@ class InputTests(unittest.TestCase):
             image,=core_observer_fixtures.build(out)
         pe=census.inspect(image.read_bytes())
         imports={n for row in pe['imports'] for n in row['symbols']}
-        self.assertTrue({'LoadLibraryA','GetProcAddress','GetModuleHandleA'}<=imports)
+        self.assertTrue({'LoadLibraryA','GetProcAddress','GetModuleHandleA',
+                         'CreateThread','WaitForSingleObject','CloseHandle'}<=imports)
         self.assertFalse(any(n.startswith(('IID_','GUID_')) for n in imports))
         self.assertIn(b'CoCreateInstance\0',image.read_bytes())
         self.assertIn(b'DllCanUnloadNow\0',image.read_bytes())
