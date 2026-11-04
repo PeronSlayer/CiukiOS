@@ -15,6 +15,7 @@
 #include <ciuki/channel.h>
 #include <ciuki/display.h>
 #include <ciuki/proc.h>
+#include "process_owner.h"
 #include <ciuki/security.h>
 /* Private transport constants are not installed in the native SDK. */
 #include "../../src/kernel/include/ciuki/w32_transport.h"
@@ -85,6 +86,7 @@ static const char *rpc_name(uint32_t op)
     case W32R_COMPAT:return "compat";
     case W32R_PROFILE_ACQUIRE:return "profile_acquire";
     case W32R_PROFILE_RELEASE:return "profile_release";
+    case W32R_PROCESS_OWNER:return "process_owner";
     case W32R_CLIP_OPEN:return "clip_open";
     case W32R_CLIP_CLOSE:return "clip_close";
     case W32R_CLIP_EMPTY:return "clip_empty";
@@ -166,6 +168,7 @@ int main(int argc,char **argv)
     }
 #ifdef __CIUKIOS__
     struct ciuki_display_info display={.version=CIUKI_DISPLAY_VERSION,.size=sizeof(display)};
+    s.process_owner=wr_process_owner;
     /* Start failures are said on the console (io.log is the kernel debug
      * write; stderr is not collected): q3crash 2026-10-25 had 323 silent exits. */
     char failure[96];

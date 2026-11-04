@@ -422,6 +422,16 @@ uint32_t wr_dispatch(struct wr_server *s, uint32_t pid, const void *input, size_
         else if(v->type!=3||v->bytes>65536||cap<sizeof(r)+v->bytes)r.error=13;
         else {r.type=3;r.data_bytes=v->bytes;memcpy(bytes,v->data,v->bytes);}goto done;
     }
+    if (a.op==W32R_PROCESS_OWNER) {
+        if (*path || *name || a.key || a.type || a.access || a.flags || a.data_bytes) r.error=87;
+        else if (!s->process_owner) r.error=120;
+        else {
+            uint64_t start=0; uint32_t owner=a.index ? a.index : pid;
+            r.error=s->process_owner(owner,&start);
+            if (!r.error) { r.key=owner; r.type=(uint32_t)start; r.count=(uint32_t)(start>>32); }
+        }
+        goto done;
+    }
     if (a.op==W32R_PROFILE_ACQUIRE || a.op==W32R_PROFILE_RELEASE) {
         /* One global INI writer transaction. The service loop serializes all
          * authenticated clients; disconnect/death releases the lease. */

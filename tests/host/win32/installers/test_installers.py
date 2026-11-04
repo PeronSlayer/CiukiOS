@@ -32,6 +32,26 @@ class InstallerShellTests(unittest.TestCase):
             *map(str,sources)]
         subprocess.run([*command,'-fsanitize=undefined','-o',str(cls.program)],check=True)
         subprocess.run([*command,'-fsanitize=address,undefined','-o',str(cls.sanitized)],check=True)
+        interop = [arg for arg in command if arg != str(ROOT/'tests/host/win32/installers/shell_test.c')]
+        interop += [str(ROOT/p) for p in ('apps/files/model.c','apps/files/vfs.c',
+                    'tests/host/win32/installers/recycle_interop_test.c')]
+        cls.interop = cls.out/'recycle-interop'
+        cls.interop_sanitized = cls.out/'recycle-interop-asan'
+        subprocess.run([*interop,'-fsanitize=undefined','-o',str(cls.interop)],check=True)
+        subprocess.run([*interop,'-fsanitize=address,undefined','-o',str(cls.interop_sanitized)],check=True)
+
+    def test_recycle_interop(self):
+        with tempfile.TemporaryDirectory(dir=self.out) as name:
+            p=subprocess.run([self.interop,name],capture_output=True,text=True,timeout=60)
+            self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+            print(p.stdout,end='')
+
+    def test_recycle_interop_address_and_leak_sanitizers(self):
+        with tempfile.TemporaryDirectory(dir=self.out) as name:
+            p=subprocess.run([self.interop_sanitized,name],capture_output=True,text=True,timeout=60)
+            if 'LeakSanitizer has encountered a fatal error' in p.stderr:
+                self.skipTest('LeakSanitizer cannot inspect threads in this sandbox; leak detection was not disabled')
+            self.assertEqual(p.returncode,0,p.stdout+p.stderr)
 
     def test_address_and_leak_sanitizers(self):
         # Keep leak detection enabled. The sandbox's ptrace denial is an

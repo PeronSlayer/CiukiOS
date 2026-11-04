@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 200809L
 /* Round-trip with the independent production desktop decoder.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "host.h"
@@ -249,6 +250,62 @@ static void recycle(void){
   for(unsigned i=0;i<sizeof(dirs)/sizeof(*dirs);i++)RemoveDirectoryA(dirs[i]);
   puts("PASS shell FOF_ALLOWUNDO: Recycle Bin move with INFO2 records, numbering, fixed second drive, removable/relative/in-bin deletes, policy, too-large refusal");
 }
+static void quota_and_info_failures(void){
+  const uint64_t capacities[]={64ull<<20,128ull<<30};uint8_t info[1024],previous[1024];
+  for(unsigned v=0;v<2;v++){
+    host_capacity=capacities[v];assert(shell_mkdirs("C:\\Work"));
+    const char *names[]={"C:\\Work\\a.bin","C:\\Work\\b.bin","C:\\Work\\c.bin"};
+    SHELL_FILEOP op={.operation=3,.flags=0x54};
+    for(unsigned i=0;i<3;i++){
+      host_sparse(names[i],host_capacity/25);char multi[260];strcpy(multi,names[i]);multi[strlen(multi)+1]=0;
+      op.from=multi;assert(!SHFileOperationA(&op));assert(GetFileAttributesA(names[i])==~0u);
+    }
+    assert(GetFileAttributesA("C:\\RECYCLED\\Dc1.bin")==~0u && GetFileAttributesA("C:\\RECYCLED\\Dc2.bin")==128 && GetFileAttributesA("C:\\RECYCLED\\Dc3.bin")==128);
+    assert(read_all("C:\\RECYCLED\\INFO2",info,sizeof(info))==20+2*280 && w32_u32(info+8)==2);
+    host_sparse("C:\\Work\\huge.bin",host_capacity/5);op.from="C:\\Work\\huge.bin\0";
+    assert(SHFileOperationA(&op)==112 && GetFileAttributesA("C:\\Work\\huge.bin")==128);
+    assert(DeleteFileA("C:\\Work\\huge.bin") && DeleteFileA("C:\\RECYCLED\\Dc2.bin") && DeleteFileA("C:\\RECYCLED\\Dc3.bin") && DeleteFileA("C:\\RECYCLED\\INFO2"));
+    assert(RemoveDirectoryA("C:\\RECYCLED") && RemoveDirectoryA("C:\\Work"));
+  }
+  host_capacity=128ull<<30;host_secondary_capacity=64ull<<20;
+  assert(shell_mkdirs("E:\\Work"));host_sparse("E:\\Work\\large.bin",20ull<<20);
+  SHELL_FILEOP probe={.operation=3,.from="E:\\Work\\large.bin\0",.flags=0x54};
+  assert(SHFileOperationA(&probe)==112 && GetFileAttributesA("E:\\Work\\large.bin")==128);
+  assert(DeleteFileA("E:\\Work\\large.bin") && RemoveDirectoryA("E:\\Work"));host_secondary_capacity=0;
+  host_capacity=0;assert(shell_mkdirs("C:\\Work"));host_put("C:\\Work\\no-capacity.txt","keep");probe.from="C:\\Work\\no-capacity.txt\0";
+  assert(SHFileOperationA(&probe)==21 && GetFileAttributesA("C:\\Work\\no-capacity.txt")==128);assert(DeleteFileA("C:\\Work\\no-capacity.txt") && RemoveDirectoryA("C:\\Work"));
+  host_capacity=1000;assert(shell_mkdirs("C:\\RECYCLED") && shell_mkdirs("C:\\Work"));
+  host_sparse("C:\\RECYCLED\\Dc99.bin",60);host_sparse("C:\\Work\\new.bin",60);probe.from="C:\\Work\\new.bin\0";
+  assert(!SHFileOperationA(&probe) && GetFileAttributesA("C:\\RECYCLED\\Dc99.bin")==~0u && GetFileAttributesA("C:\\RECYCLED\\Dc100.bin")==128);
+  assert(DeleteFileA("C:\\RECYCLED\\Dc100.bin") && DeleteFileA("C:\\RECYCLED\\INFO2") && RemoveDirectoryA("C:\\RECYCLED") && RemoveDirectoryA("C:\\Work"));
+  for(unsigned kind=0;kind<3;kind++){
+    assert(shell_mkdirs("C:\\Work"));host_sparse("C:\\Work\\old.bin",60);
+    SHELL_FILEOP op={.operation=3,.from="C:\\Work\\old.bin\0",.flags=0x54};assert(!SHFileOperationA(&op));
+    DWORD n=read_all("C:\\RECYCLED\\INFO2",previous,sizeof(previous));assert(n==300);
+    host_sparse("C:\\Work\\new.bin",60);op.from="C:\\Work\\new.bin\0";
+    if(!kind)host_full=1;else host_info_failure=kind;
+    assert(SHFileOperationA(&op)==(kind?1117:112));host_full=0;host_info_failure=0;
+    assert(GetFileAttributesA("C:\\Work\\new.bin")==128 && GetFileAttributesA("C:\\RECYCLED\\Dc1.bin")==128 && GetFileAttributesA("C:\\RECYCLED\\Dc2.bin")==~0u);
+    assert(read_all("C:\\RECYCLED\\INFO2",info,sizeof(info))==n && !memcmp(info,previous,n));
+    assert(GetFileAttributesA("C:\\RECYCLED\\INFO2.tmp")==~0u && GetFileAttributesA("C:\\RECYCLED\\INFO2.bak")==~0u && GetFileAttributesA("C:\\RECYCLED\\INFO2.lck")==~0u);
+    assert(DeleteFileA("C:\\Work\\new.bin") && DeleteFileA("C:\\RECYCLED\\Dc1.bin") && DeleteFileA("C:\\RECYCLED\\INFO2"));
+    assert(RemoveDirectoryA("C:\\RECYCLED") && RemoveDirectoryA("C:\\Work"));
+  }
+  host_capacity=512ull<<20;
+  puts("PASS fx-os-fileops Win32: 64 MiB/128 GiB, >4 GiB records, oldest index tie, oversized, full disk and INFO2 flush/rename rollback");
+}
+static void expanded_commands(void){
+  host_registry_expand("Software\\Classes\\CiukiFixture\\shell\\open\\command","\"%ciuki_assoc_program%\\viewer.exe\" \"%1\" \"%CIUKI_ASSOC_ARG%\" \"%CIUKI_ASSOC_UNSET%\"");
+  assert(!setenv("CIUKI_ASSOC_PROGRAM","C:\\Program Files\\User One",1));
+  assert(!setenv("CIUKI_ASSOC_ARG","literal %1 with space",1));assert(!unsetenv("CIUKI_ASSOC_UNSET"));
+  SHELL_EXECUTE op={.size=sizeof(op),.file="C:\\A B.ciuki",.show=1};assert(ShellExecuteExA(&op));
+  assert(!strcmp(host_last_exe,"C:\\Program Files\\User One\\viewer.exe"));
+  assert(!strcmp(host_last_command,"\"C:\\Program Files\\User One\\viewer.exe\" \"C:\\A B.ciuki\" \"literal %1 with space\" \"%CIUKI_ASSOC_UNSET%\""));
+  assert(!setenv("CIUKI_ASSOC_PROGRAM","C:\\Another User",1));assert(ShellExecuteExA(&op));
+  assert(!strcmp(host_last_exe,"C:\\Another User\\viewer.exe"));
+  assert(!unsetenv("CIUKI_ASSOC_PROGRAM") && !unsetenv("CIUKI_ASSOC_ARG"));
+  puts("PASS fx-os-fileops Win32 expanded commands: launching environment, case, spaces, unset and literal placeholders");
+}
 static void execute(void){
   host_registry("Software\\Classes\\.ciuki","","CiukiFixture");
   host_registry("Software\\Classes\\CiukiFixture\\shell\\open\\command","","\"C:\\Program Files\\Ciuki Fixture\\fixture.exe\" \"%1\" %*");
@@ -345,5 +402,5 @@ int main(int argc,char **argv){
   for(unsigned i=0;i<sizeof(ids)/sizeof(*ids);i++)assert(SHGetSpecialFolderPathA(0,path,(int)ids[i],1));
   assert(!SHGetSpecialFolderPathA(0,path,3,0) && !path[0]);
   assert(!SHGetSpecialFolderPathA(0,path,31,0) && !path[0]);
-  recent_sendto();folder_identifiers();links();operations();recycle();execute();versions();profile_folders();host_finish();puts("PASS installer shell host adapter");return 0;
+  recent_sendto();folder_identifiers();links();operations();recycle();quota_and_info_failures();execute();expanded_commands();versions();profile_folders();host_finish();puts("PASS installer shell host adapter");return 0;
 }

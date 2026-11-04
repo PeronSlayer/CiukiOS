@@ -30,7 +30,7 @@ GOLDENS = ROOT / "tests/host/desktop/recycle-goldens.json"
 
 
 class RecycleTests(unittest.TestCase):
-    def build_and_run(self, name, sources, frames=False):
+    def build_and_run(self, name, sources, frames=False, extra_flags=()):
         parent = ROOT / "build/host"
         parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=name + "-", dir=parent) as temp:
@@ -38,13 +38,13 @@ class RecycleTests(unittest.TestCase):
             env = dict(os.environ, TMPDIR=temp, ASAN_OPTIONS="detect_leaks=0")
             include = folder / "include/ciuki"
             include.mkdir(parents=True)
-            for header in ("channel.h", "surface.h"):
+            for header in ("channel.h", "surface.h", "media.h", "proc.h"):
                 shutil.copy2(ROOT / "sdk/sysroot-overlay/include/ciuki" / header, include / header)
             binary = folder / name
             subprocess.run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-D_POSIX_C_SOURCE=200809L",
                             "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
                             "-I", str(ROOT / "apps/libdeskui"), "-I", str(ROOT / "apps/files"), "-I", str(ROOT / "src/kernel/include"),
-                            "-I", str(folder / "include"), *ICONS.defines(), *(str(ROOT / s) for s in sources), "-pthread",
+                            "-I", str(folder / "include"), *ICONS.defines(), *extra_flags, *(str(ROOT / s) for s in sources), "-pthread",
                             "-o", str(binary)], check=True, env=env)
             output = folder / "frames"
             output.mkdir()
@@ -57,6 +57,10 @@ class RecycleTests(unittest.TestCase):
                 digests[p.name] = hashlib.sha256(p.read_bytes()).hexdigest()
                 _review.capture(p.stem, p.read_bytes(), 760, 520)
             return stdout, digests
+
+    def test_native_capacity(self):
+        self.build_and_run("recycle-capacity", ["tests/host/desktop/recycle_capacity_test.c", "tests/host/desktop/fake_vfs.c", "apps/files/model.c"],
+                           extra_flags=("-D__ciuki__", "-include", "unistd.h", "-Wno-macro-redefined", "-Wl,--wrap=open", "-Wl,--wrap=close"))
 
     def test_service_model(self):
         stdout, _ = self.build_and_run("recycle-model", ["tests/host/desktop/recycle_model_test.c", "tests/host/desktop/fake_vfs.c",

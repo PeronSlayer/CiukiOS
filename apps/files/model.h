@@ -125,7 +125,8 @@ struct fm_job {
     /* G8: private transfer bookkeeping; never part of the SDK ABI. */
     struct fm_undo_log *undo;
     char **targets;
-    int record_undo, undoing, undo_saved, undo_unsafe, undo_error;
+    int record_undo, undoing, undo_saved, undo_unsafe, undo_error, undo_locked;
+    unsigned undo_skips, undo_kept, undo_folders;
 };
 int fm_join(char *, const char *, const char *);
 int fm_beneath(const char *, const char *);
@@ -225,13 +226,14 @@ void fm_drag_free(char **paths, char *types, unsigned count);
 #define RB_HEADER 20
 #define RB_POLICY_FILE "/system/settings/recycle.cfg"
 #define RB_DEFAULT_PERCENT 10          /* Windows' default maximum size of the bin, percent of the drive */
-#define RB_ASSUMED_CAPACITY (512ull << 20)  /* until the ABI reports volume capacity (G6) */
+
 #define RB_LEGACY_TRASH "/Documents/Trash"  /* the pre-G2 desktop Trash folder, migrated into the bin */
 struct rb_item {
     uint32_t index;                    /* INFO2 record number, also in the stored name */
     char drive;                        /* 'C'..'Z' */
     uint8_t directory;
     int64_t deleted, modified;         /* Unix seconds: deletion time; the stored item's own time */
+    uint64_t deleted_filetime;         /* exact INFO2 ticks, retained for publication and eviction */
     uint64_t size;
     char stored[RB_NAME];              /* D<drive><index>[.ext] in <drive>:\\RECYCLED */
     char original[RB_PATH];            /* DOS path before the deletion; empty when unknown (an orphan) */
@@ -268,6 +270,8 @@ extern uint64_t (*rb_capacity_hook)(char drive);
 uint64_t rb_capacity(char drive);
 uint64_t rb_limit(const struct rb_policy *, char drive);
 int rb_dir(char drive, char out[RB_DIRLEN]);
+/* Logon only, with prior-session writers stopped and before file workers. */
+int rb_session_start(const struct fm_vfs *);
 const struct rb_item *rb_entry_item(const struct fm_model *, const struct fm_entry *);
 void rb_item_name(const struct rb_item *, char out[FM_NAME]);
 const char *rb_item_leaf(const struct rb_item *);   /* the original file name in place, or the stored name */

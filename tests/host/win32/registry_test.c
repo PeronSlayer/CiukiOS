@@ -56,7 +56,7 @@ static uint8_t result[W32R_MAX];
 static uint32_t rpc(struct wr_server *s,uint32_t pid,unsigned op,uint32_t key,const char *path,const char *name,unsigned type,const void *data,uint32_t n,uint32_t index)
 {
     uint8_t input[W32R_MAX];struct w32r_request a={1,op,key,index,type,0xf003f,0,(uint32_t)strlen(path)+1,(uint32_t)strlen(name)+1,n};
-    if (op==W32R_PROFILE_ACQUIRE || op==W32R_PROFILE_RELEASE || op==DESK_W32_PROFILE) a.access=0;
+    if (op==W32R_PROFILE_ACQUIRE || op==W32R_PROFILE_RELEASE || op==W32R_PROCESS_OWNER || op==DESK_W32_PROFILE) a.access=0;
     memcpy(input,&a,40);memcpy(input+40,path,a.path_bytes);memcpy(input+40+a.path_bytes,name,a.name_bytes);if(n)memcpy(input+40+a.path_bytes+a.name_bytes,data,n);
     size_t used;CHECK(!wr_dispatch(s,pid,input,40+a.path_bytes+a.name_bytes+n,result,sizeof(result),&used));memcpy(&r,result,40);return r.error;
 }
@@ -595,6 +595,13 @@ static void concurrent(void)
         CHECK(!get(&s,handle,"value")&&r.type==4&&r.data_bytes==4&&w32_u32(result+40)==c*1000+i);}
     wr_destroy(&s);clear(&d);
 }
+static uint32_t owner_error;
+static uint32_t owner_query(uint32_t pid,uint64_t *start)
+{
+    if(owner_error)return owner_error;
+    if(pid!=10 && pid!=20)return 1168;
+    *start=0x123456789ull;return 0;
+}
 static void malformed(void)
 {
     struct disk d={0};struct wr_server s;start(&s,&d);uint8_t out[W32R_MAX];size_t n;
@@ -608,6 +615,14 @@ static void malformed(void)
     CHECK(!rpc(&s,20,W32R_PROFILE_ACQUIRE,0,"","",0,NULL,0,0)&&s.profile_owner==20);
     CHECK(rpc(&s,20,W32R_PROFILE_RELEASE,0,"","bad",0,NULL,0,0)==87&&s.profile_owner==20);
     CHECK(!rpc(&s,20,W32R_PROFILE_RELEASE,0,"","",0,NULL,0,0)&&!s.profile_owner);
+    CHECK(rpc(&s,10,W32R_PROCESS_OWNER,0,"","",0,NULL,0,0)==120);
+    s.process_owner=owner_query;
+    CHECK(!rpc(&s,10,W32R_PROCESS_OWNER,0,"","",0,NULL,0,0)&&r.key==10&&r.type==0x23456789&&r.count==1);
+    CHECK(!rpc(&s,10,W32R_PROCESS_OWNER,0,"","",0,NULL,0,20)&&r.key==20&&r.type==0x23456789&&r.count==1);
+    CHECK(rpc(&s,10,W32R_PROCESS_OWNER,0,"","",0,NULL,0,30)==1168);
+    owner_error=1117;CHECK(rpc(&s,10,W32R_PROCESS_OWNER,0,"","",0,NULL,0,0)==1117);owner_error=0;
+    CHECK(rpc(&s,10,W32R_PROCESS_OWNER,0,"","bad",0,NULL,0,0)==87);
+    CHECK(rpc(&s,10,W32R_PROCESS_OWNER,1,"","",0,NULL,0,0)==87);
     struct wr_session session={.pid=10};struct w32r_packet p={.version=1,.id=1,.kind=W32R_WRITE,.total=40},q;
     CHECK(!wr_packet(&s,&session,&p,&q)&&q.error==87);p.kind=W32R_BEGIN;p.total=W32R_MAX+1;CHECK(!wr_packet(&s,&session,&p,&q)&&q.error==87);
     p.total=500;p.offset=0;CHECK(!wr_packet(&s,&session,&p,&q)&&!q.error);p.kind=W32R_WRITE;p.offset=231;CHECK(!wr_packet(&s,&session,&p,&q)&&q.error==87);wr_session_close(&session);

@@ -20,7 +20,7 @@ KERNEL = dict(codecs.KERNEL, SetLastError=4, GetLastError=0,
     LoadResource=8, SizeofResource=8)
 KERNEL.update(GlobalLock=4, GlobalUnlock=4, GlobalSize=4, GlobalFree=4,
     HeapReAlloc=16, HeapSize=12,
-    GetDriveTypeA=4, GetSystemTime=4, SystemTimeToFileTime=8, Sleep=4)   # G2: SHFileOperation's Recycle Bin
+    GetDriveTypeA=4, GetDiskFreeSpaceExA=16, GetSystemTime=4, SystemTimeToFileTime=8, Sleep=4)   # G2: SHFileOperation's Recycle Bin
 KERNEL.update(GetEnvironmentVariableA=12)   # sec-user-05: USERPROFILE-derived personal folders
 
 def build(out, base, flags):
@@ -42,7 +42,7 @@ def build(out, base, flags):
             'CheckTokenMembership': 12})]   # sec-user-05: IsUserAnAdmin
     # cdecl diagnostic functions are exported by ntdll with plain names.
     definition = objdir/'ntdll.def'
-    definition.write_text('LIBRARY ntdll.dll\nEXPORTS\n w32_diag\n w32_report_refusal\n')
+    definition.write_text('LIBRARY ntdll.dll\nEXPORTS\n w32_diag\n w32_report_refusal\n w32_server_exchange\n')
     lib = objdir/'ntdll.lib'
     codecs.run(['llvm-dlltool', '-m', 'i386', '-d', definition, '-l', lib])
     libraries.append(lib)

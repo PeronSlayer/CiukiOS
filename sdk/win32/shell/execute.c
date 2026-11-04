@@ -8,12 +8,34 @@ extern LONG W32API RegQueryValueExA(DWORD,const char *,DWORD *,DWORD *,void *,DW
 extern LONG W32API RegCloseKey(DWORD);
 static const char *base(const char *s){const char *p=s;for(;*s;s++)if(*s=='\\' || *s=='/')p=s+1;return p;}
 static const char *extension(const char *s){const char *p=base(s),*ext="";for(;*p;p++)if(*p=='.')ext=p;return ext;}
-static int read_default(const char *key,char *out,DWORD cap){
+static int read_default(const char *key,char *out,DWORD cap,int expand){
   DWORD h=0,n=cap,type=0;
   if(RegOpenKeyExA(0x80000000u,key,0,0x20019,&h))return 0;
   LONG e=RegQueryValueExA(h,"",0,&type,out,&n);RegCloseKey(h);
-  if(e || type!=1 || !n || n>cap || out[n-1])return 0;
+  if(e || (type!=1 && !(expand && type==2)) || !n || n>cap || out[n-1])return 0;
   for(DWORD i=0;i+1<n;i++)if(!out[i])return 0;
+  if(type==2){
+    char *input=shell_alloc(n),*value=shell_alloc(cap);if(!input || !value){shell_free(input);shell_free(value);return 0;}
+    w32_copy(input,out,n);DWORD at=0;int ok=1;
+    for(const char *p=input;*p && ok;){
+      const char *end=0;if(*p=='%')for(const char *q=p+1;*q;q++)if(*q=='%'){end=q;break;}
+      int variable=end && end>p+1 && end-p<256;
+      for(const char *q=p+1;variable && q<end;q++)if(*q=='"' || *q==' ' || *q=='\t' || *q=='\\' || *q=='/')variable=0;
+      if(variable){
+        char name[256];DWORD length=(DWORD)(end-p-1);w32_copy(name,p+1,length);name[length]=0;
+        SetLastError(0);DWORD got=GetEnvironmentVariableA(name,value,cap);
+        if(got>=cap){ok=0;break;}
+        int found=got || !GetLastError();
+        const char *q=found?value:p,*stop=found?value+got:end+1;
+        while(q<stop && ok){
+          DWORD need=*q=='%'?2:1;if(at+need>=cap){ok=0;break;}
+          if(*q=='%')out[at++]='%';out[at++]=*q++;
+        }
+        p=end+1;
+      }else{if(at+1>=cap)ok=0;else out[at++]=*p++;}
+    }
+    if(ok)out[at]=0;shell_free(input);shell_free(value);return ok;
+  }
   return 1;
 }
 static DWORD refused(const char *file){
@@ -38,9 +60,9 @@ static DWORD command_for(const char *file,const char *verb,const char *parameter
     return 0;
   }
   char cls[260],key[520];
-  if(!*ext || !read_default(ext,cls,sizeof(cls)))return 1155;
+  if(!*ext || !read_default(ext,cls,sizeof(cls),0))return 1155;
   DWORD at=0;key[0]=0;
-  if(!append(key,sizeof(key),&at,cls) || !append(key,sizeof(key),&at,"\\shell\\") || !append(key,sizeof(key),&at,verb) || !append(key,sizeof(key),&at,"\\command") || !read_default(key,templ,sizeof(templ)))return 1155;
+  if(!append(key,sizeof(key),&at,cls) || !append(key,sizeof(key),&at,"\\shell\\") || !append(key,sizeof(key),&at,verb) || !append(key,sizeof(key),&at,"\\command") || !read_default(key,templ,sizeof(templ),1))return 1155;
   at=0;command[0]=0;
   for(unsigned i=0;templ[i];i++){
     const char *sub=0;char c[2]={templ[i],0};

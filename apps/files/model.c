@@ -7,6 +7,15 @@
 #include "operations.h"
 #include "entry_order.h"
 #include "../desktop/catalog.h"
+#if defined(__ciuki__) || defined(__i386__)
+#include <ciuki/media.h>
+#include <ciuki/proc.h>
+#include <fcntl.h>
+#include <unistd.h>
+#else
+/* Avoid mixing the target ABI's sysconf constants with glibc unistd.h. */
+extern int getpid(void);
+#endif
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -20,6 +29,11 @@ static void rb_job_finish(struct fm_job *);
 static void rb_job_free(struct fm_job *);
 static void undo_root(struct fm_job *, const struct fm_frame *);
 static void undo_finish(struct fm_job *);
+static int undo_lock(const struct fm_vfs *);
+static void undo_unlock(struct fm_job *);
+static void undo_forget(struct fm_job *, const char *);
+static int undo_owner(uint32_t, uint32_t *, uint64_t *);
+static int undo_guard(unsigned);
 static int compare(const char *a, const char *b)
 {
     while (*a && fold((unsigned char)*a) == fold((unsigned char)*b)) { a++; b++; }
@@ -917,6 +931,14 @@ static int interrupted(void)
 static int job_step(struct fm_job *j);
 int fm_job_step(struct fm_job *j)
 {
+    if (j->state == FM_RUNNING && !j->cancel && j->record_undo && !j->undo_locked) {
+        int e = undo_lock(&j->fs);
+        if (e == -EEXIST) { /* yield while another worker owns publication/execution */
+            struct timespec delay={.tv_nsec=25000000}; nanosleep(&delay,NULL); return 0;
+        }
+        if (e) return fail(j,e);
+        j->undo_locked=1;
+    }
     int r = job_step(j);
     /* G2: the Recycle Bin's records follow the items that really moved. */
     if (j->bin && j->state != FM_RUNNING && j->state != FM_REPLACE && j->state != FM_IDLE) rb_job_finish(j);
@@ -935,6 +957,7 @@ static int job_step(struct fm_job *j)
     if (j->counting) return count_step(j);
     if (!j->depth) {
         if (j->next == j->count) { j->state = FM_DONE; return 0; }
+        j->undo_unsafe=0; j->undo_skips=j->skipped; j->undo_kept=j->kept; j->undo_folders=j->kept_folders;
         const char *source = j->sources[j->next++];
         char target[FM_PATH] = ""; int r = 0;
         if (j->bin) {
@@ -958,6 +981,7 @@ static int job_step(struct fm_job *j)
                 r = copy_name(j, source, target);
             }
         }
+        if (!r && j->record_undo) { undo_forget(j,source); if (target[0]) undo_forget(j,target); }
         if (!r) r = push(j, source, target);
         if (r) return fail(j, r);
     }
@@ -994,12 +1018,12 @@ static int job_step(struct fm_job *j)
         } else if (j->kind == FM_COPY || j->kind == FM_MOVE) {
             r = j->fs.stat_path(j->fs.ctx, f->target, &f->existing);
             f->exists = !r;
-            if (f->exists) j->undo_unsafe = 1;
             if (j->undoing && f->exists) return fail(j, -EEXIST);
             if (r && r != -ENOENT) return fail(j, r);
             if (f->exists && f->existing.dev == f->meta.dev && f->existing.ino == f->meta.ino) return fail(j, -EINVAL);
             if (f->exists && f->existing.type != f->meta.type) return fail(j, f->meta.type == FM_DIR ? -ENOTDIR : -EISDIR);
             if (f->exists && !f->approved && !j->yes_all) { j->prompt_dir = f->meta.type == FM_DIR; j->state = FM_REPLACE; return 0; }
+            if (f->exists) j->undo_unsafe = 1;
             if (j->kind == FM_MOVE && (f->meta.type == FM_FILE || (j->depth == 1 && !f->exists))) {
                 r = j->fs.rename(j->fs.ctx, f->source, f->target);
                 if (!r) {
@@ -1071,6 +1095,7 @@ static int job_step(struct fm_job *j)
         char source[FM_PATH], target[FM_PATH] = "";
         r = fm_join(source, f->source, e->name);
         if (!r && (j->kind == FM_COPY || j->kind == FM_MOVE)) r = fm_join(target, f->target, e->name);
+        if (!r && j->record_undo) { undo_forget(j,source); if (target[0]) undo_forget(j,target); }
         if (!r) r = push(j, source, target);
         if (r) return fail(j, r);
         return 1;
@@ -1118,6 +1143,7 @@ void fm_job_destroy(struct fm_job *j)
     free(j->buffer);
     while (j->kept_items) { struct fm_kept *next = j->kept_items->next; free(j->kept_items); j->kept_items = next; }
     if (j->targets) { for (unsigned i=0;i<j->count;i++) free(j->targets[i]); free(j->targets); }
+    undo_unlock(j);
     if (j->undo) { fm_undo_free(j->undo); free(j->undo); }
     rb_job_free(j);
     memset(j, 0, sizeof(*j)); j->input = j->output = -1;
