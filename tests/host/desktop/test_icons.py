@@ -34,6 +34,7 @@ FLAGS = ["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-D_PO
 REQUIRED = {
     "program:cdplayer": "media-optical", "program:netsurf": "internet-web-browser",  # f6-19 the browser application
     "program:files": "system-file-manager", "program:ciuknote": "accessories-text-editor",
+    "program:scandisk": "drive-harddisk", "program:diskmgmt": "drive-harddisk",
     "program:tasks": "utilities-system-monitor", "program:dosbox": "media-floppy", "program:terminal": "utilities-terminal",
     "program:demo": None, "program:hello": None, "program:lua": None, "program:libc_smoke": None,
     "menu:settings": None, "menu:run": None, "menu:help": None, "menu:about": "ciuki", "menu:shutdown": None,
@@ -194,14 +195,16 @@ class IconStoreTests(unittest.TestCase):
         programs = set(re.findall(r'"/Programs/([A-Za-z0-9_.-]+)"', (ROOT / "scripts/build_image.py").read_text()))
         self.assertEqual({p for p in programs if f"program:{p}" not in table}, set())
         # Every known program has an explicit icon; no generic executable fallback.
-        # Related card games share the Tango games subject (fx-icons).
+        # Related card games share the Tango games subject (fx-icons);
+        # disk tools share Tango's hard-disk subject (fx-diskmgmt).
         owners = {}
         for obj, tango in table.items():
             if obj.startswith("program:") and obj != "program:*":
                 self.assertNotEqual(tango, table["type:executable"], obj)
                 owners.setdefault(tango, []).append(obj)
         self.assertEqual({t: o for t, o in owners.items() if len(o) > 1},
-                         {"applications-games": ["program:solitaire", "program:freecell"]})
+                         {"applications-games": ["program:solitaire", "program:freecell"],
+                          "drive-harddisk": ["program:scandisk", "program:diskmgmt"]})
         for obj, tango in table.items():
             if tango == "ciuki":
                 self.assertTrue(obj.endswith((":computer", ":about", ":start")), obj)
@@ -216,8 +219,8 @@ class IconStoreTests(unittest.TestCase):
         catalog = (ROOT / "apps/desktop/catalog.h").read_text()
         programs = re.findall(r'\{"(\w+)", "[^"]+", "([a-z-]+)", "(?:programs|accessories|developer|system-tools|games)", (?:NULL|"[^"]*")\}', shell)
         accessories = re.findall(r'\{"(\w+)", "[^"]+", "([a-z-]+)", [01], "[^"]*"\}', catalog)
-        self.assertEqual(len(set(programs)), 40)  # integration Programs, G27 games/Serial and G30 tools
-        self.assertEqual(len(accessories), 29)  # integration accessories, G27 games/Serial, G30 tools, Media Player and Quick View
+        self.assertEqual(len(set(programs)), 41)  # integration Programs, G27/G30 tools and Disk Management
+        self.assertEqual(len(accessories), 30)  # integration accessories, G27/G30 tools, Media Player, Quick View and Disk Management
         for name, tango in programs + accessories:
             self.assertEqual(tango, table[f"program:{name}"], name)
         # f6-19: native application records (name, label, Tango icon, description) agree
