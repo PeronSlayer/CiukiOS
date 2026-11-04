@@ -12,7 +12,7 @@ static void put32(uint8_t *p, uint32_t n)
 static bool live(struct usb_device *d)
 {
     struct usb_host *h=d->host;
-    if ((blk_request_interrupted && blk_request_interrupted()) || !d->present || d->quarantined || !h->ready || h->quarantined) return false;
+    if (!d->present || d->quarantined || !h->ready || h->quarantined) return false;
     unsigned status=h->ops->port_status(h,d->root_port);
     return (status & (USB_PORT_CONNECTED|USB_PORT_ENABLED|USB_PORT_CHANGED|USB_PORT_OVERCURRENT)) ==
            (USB_PORT_CONNECTED|USB_PORT_ENABLED);
@@ -26,17 +26,25 @@ static unsigned raw_port(struct usb_device *d)
 }
 static uint64_t bulk_end(struct usb_device *d)
 {
+    /* Issued phases have device bounds. Caller budgets are checked only
+     * at BOT command boundaries, where framing is known to be idle. */
     struct usb_storage *s=&d->storage;
     uint64_t end=d->host->io.now(d->host->io.cookie)+
         (s->binding ? USB_BIND_BULK_MS : USB_BULK_TIMEOUT_MS);
     if (s->binding && (int64_t)(end-(s->bind_deadline-USB_BIND_FINISH_MS))>0)
         end=s->bind_deadline-USB_BIND_FINISH_MS;
-    uint32_t left=blk_request_remaining_ms ? blk_request_remaining_ms() : UINT32_MAX;
-    uint64_t request_end=left==UINT32_MAX ? 0 : d->host->io.now(d->host->io.cookie)+left;
     uint64_t check=hardware_check_io_deadline ? hardware_check_io_deadline() : 0;
-    if (request_end && (!check || request_end<check)) check=request_end;
     if (check && check<end) end=check;
     return end;
+}
+static bool request_error(int e)
+{ return e==-VFS_ECANCELLED || e==-VFS_ETIMEOUT; }
+static int request_check(struct usb_device *d, uint8_t command, const char *boundary)
+{
+    int e=fs_request_check();
+    if (e) klog("[usb-storage] request_stop addr=%u cmd=%02x boundary=%s result=%d tick_ms=%llu tag=%u online=%u transport=idle",
+        d->address,command,boundary,e,d->host->io.now(d->host->io.cookie),d->storage.tag,d->storage.online);
+    return e;
 }
 static void bulk_packet_record(struct usb_device *d)
 {
@@ -244,6 +252,11 @@ static int bot(struct usb_device *d, const uint8_t *cdb, unsigned clen, bool in,
 {
     struct usb_storage *s=&d->storage;
     if (!live(d) || s->ejected || s->block.quarantined) return -FS_EIO;
+    int interrupted=request_check(d,cdb[0],"before_cbw");
+    if (interrupted) return interrupted;
+    /* BOT 1.0 3.4: after this CBW, data and CSW must drain (or reset
+     * recovery must finish) before the next command. A caller's timeout
+     * is not a device timeout; bulk_end retains the transport/bind bounds. */
     uint8_t cbw[31]={0}, csw[13]={0}; unsigned n=0, got=0;
     s->trace=(struct usb_storage_trace){.command=cdb[0],.data_expected=bytes};
     fs_wr32(cbw,0x43425355); fs_wr32(cbw+4,++s->tag); fs_wr32(cbw+8,bytes);
@@ -306,8 +319,12 @@ static int command_policy(struct usb_device *d, const uint8_t *cdb, unsigned len
     struct usb_storage_trace failed=d->storage.trace;
     trace_record(d,"command_failed","csw_status");
     uint8_t sense[18]={0}, req[6]={3,0,0,0,18,0}; unsigned got=0;
-    /* REQUEST SENSE is diagnostic, never a retry of the failed command. */
+    /* REQUEST SENSE is diagnostic, never a retry of the failed command.
+     * A valid failed command still needs sense even if its caller stopped
+     * waiting. In particular, unit attention/media loss must stay visible. */
+    struct fs_request_scope diagnostic; fs_request_enter(&diagnostic,0);
     e=bot(d,req,6,true,sense,sizeof(sense),&got,BOT_STRICT);
+    fs_request_leave(&diagnostic);
     if (e || got<14 || ((sense[0]&0x7f)!=0x70 && (sense[0]&0x7f)!=0x71))
         return fault(d,"sense",false);
     struct usb_storage *s=&d->storage;
@@ -358,30 +375,36 @@ static void transfer_fallback(struct usb_device *d, uint8_t cmd, uint32_t lba, u
     s->max_sectors=to;
     if (s->read_qualified>to) s->read_qualified=to;
 }
-static bool block_take(struct usb_device *d)
+static int block_take(struct usb_device *d)
 {
+    int e=request_check(d,0,"host_wait");
+    if (e) return e;
     uint32_t left=blk_request_remaining_ms ? blk_request_remaining_ms() : UINT32_MAX;
     uint64_t request_end=left==UINT32_MAX ? 0 : d->host->io.now(d->host->io.cookie)+left;
     uint64_t check=hardware_check_io_deadline ? hardware_check_io_deadline() : 0;
     if (request_end && (!check || request_end<check)) check=request_end;
-    if (check) return usb_host_take_until(d->host,check);
-    if (!d->storage.binding) { usb_host_take(d->host); return true; }
-    return usb_host_take_until(d->host,d->storage.bind_deadline-USB_BIND_FINISH_MS);
+    uint64_t bind=d->storage.bind_deadline-USB_BIND_FINISH_MS;
+    if (d->storage.binding && (!check || bind<check)) check=bind;
+    if (!check) { usb_host_take(d->host); return 0; }
+    if (usb_host_take_until(d->host,check)) return 0;
+    e=request_check(d,0,"host_wait");
+    return e ? e : fault(d,d->storage.binding ? "bind_deadline" : "io_deadline",false);
 }
 static int block_media(struct blkdev *b)
 {
     struct usb_device *d=b->ctx;
-    if (!block_take(d)) return fault(d,"bind_deadline",false);
-    int e=ready(d);
-    if (e && d->storage.published && !b->quarantined) e=fault(d,"readiness_failed",false);
+    int e=block_take(d); if (e) return e;
+    e=ready(d);
+    if (e && !request_error(e) && d->storage.published && !b->quarantined) e=fault(d,"readiness_failed",false);
+    if (!e) e=request_check(d,0,"after_csw");
     usb_host_drop(d->host); return e;
 }
 static int block_flush(struct blkdev *b)
 {
     struct usb_device *d=b->ctx;
-    if (!block_take(d)) return fault(d,"bind_deadline",false);
-    int e=flush_locked(d);
-    if (e && !b->quarantined) e=fault(d,"flush_failed",false);
+    int e=block_take(d); if (e) return e;
+    e=flush_locked(d);
+    if (e && !request_error(e) && !b->quarantined) e=fault(d,"flush_failed",false);
     usb_host_drop(d->host); return e;
 }
 static int block_io(struct blkdev *b, uint64_t lba, uint32_t count, void *buf, bool write)
@@ -396,13 +419,13 @@ static int block_io(struct blkdev *b, uint64_t lba, uint32_t count, void *buf, b
             .pin=&d->host->storage_pin};
         request->page_count=1; request->pin_owner=&d->host->storage_pin;
     }
-    if (!block_take(d)) return fault(d,"bind_deadline",false);
+    e=block_take(d); if (e) return e;
     e=blkdev_range(b,lba,count);
     if (!e && (!s->online || s->ejected)) e=-FS_EIO;
     if (!e && write && (!blkdev_durable(b) || s->write_protected)) e=-FS_EROFS;
     if (!e) {
         e=ready(d); /* observe unit attention before issuing READ/WRITE */
-        if (e && s->published && !b->quarantined) e=fault(d,"readiness_failed",false);
+        if (e && !request_error(e) && s->published && !b->quarantined) e=fault(d,"readiness_failed",false);
     }
     bool lowered=false;
     if (!e) {
@@ -433,7 +456,7 @@ static int block_io(struct blkdev *b, uint64_t lba, uint32_t count, void *buf, b
         }
         /* An issued write is never resent; a multi-sector failure still
          * records the next ladder size for this device's diagnostics. */
-        if (e && write && n>1 && s->max_sectors>1) {
+        if (e && !request_error(e) && write && n>1 && s->max_sectors>1) {
             transfer_fallback(d,cmd,(uint32_t)(lba+done),n,s->trace.data_stalled ? "data_stall" :
                 s->trace.fault_reason ? s->trace.fault_reason : s->trace.csw_status ? "csw_status" : "write_failed",false);
             lowered=true;
@@ -453,8 +476,9 @@ static int block_io(struct blkdev *b, uint64_t lba, uint32_t count, void *buf, b
             s->command_errors++;
             klog("[usb-storage] command_error addr=%u cmd=%02x lba=%u sectors=%u sense=%02x/%02x/%02x result=%d errors=%u state=online",
                  d->address,cmd,(uint32_t)(lba+done),n,s->sense_key,s->asc,s->ascq,e,s->command_errors);
-        } else if (e && !b->quarantined) e=fault(d,write ? "write_failed" : "read_failed",false);
+        } else if (e && !request_error(e) && !b->quarantined) e=fault(d,write ? "write_failed" : "read_failed",false);
     }
+    if (!e && !write) e=request_check(d,0x28,"after_csw");
     usb_host_drop(d->host);
     /* Outside the host reservation: the queue then issues commands of the
      * lowered ladder size (8 sectors, then one). */

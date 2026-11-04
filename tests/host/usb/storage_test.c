@@ -25,6 +25,7 @@ static void (*port_read_hook)(void);
 static void (*hid_poll_hook)(struct usb_device *,struct usb_hid *);
 static bool (*private_transaction_hook)(uint32_t,uint32_t,volatile uint32_t *);
 static void (*command_hook)(void); /* f1-96: after a CBW is decoded */
+static void (*bulk_packet_hook)(void); /* caller stop during data/CSW */
 static bool (*qh_advance_hook)(void *,uint32_t,volatile uint32_t *,uint32_t);
 void klog_diag(const char *fmt,...)
 {
@@ -266,6 +267,7 @@ static int packet(struct usb_device *d,unsigned ep,unsigned pid,unsigned toggle,
         assert(!"unexpected control");
     }
     assert(ep==(pid==USB_PID_IN ? 1u : 2u));
+    if(bulk_packet_hook) bulk_packet_hook();
     if(m.slow_all && m.now-m.command_at<700 && m.stage!=0) return -USB_EAGAIN;
     unsigned *expected=pid==USB_PID_IN ? &m.in_toggle : &m.out_toggle;
     assert(toggle==*expected);
@@ -846,14 +848,109 @@ static void fat32_budget(const char *path)
     assert(!block()->read(block(),m.offset,1,data));cleanup();
     puts("PASS F1-66 post-publication log delay exceeds 20 s: overrun recorded, volume retained and readable, no deadline quarantine");
 }
+/* img18: the caller can stop waiting between an ACKed CBW and its CSW.
+ * Exercise both the packet facade and the real UHCI ring with the same
+ * queue/BOT/medium. A following read proves framing/toggles were retained. */
+static struct vfs_request stop_request;
+static bool stop_cancelled, stop_expire, stop_fired;
+static unsigned stop_command, stop_stage, stop_offset;
+static uint64_t request_now(void *arg) { (void)arg; return m.now*1000u; }
+static bool request_cancelled(void *arg) { (void)arg; return stop_cancelled; }
+static void request_pause(void *arg) { (void)arg; sleep_ms(NULL,1); }
+static void stop_caller(void)
+{
+    if(stop_fired || m.cbw[15]!=stop_command || m.stage!=stop_stage ||
+       (stop_stage==1 && m.at<stop_offset)) return;
+    stop_fired=true;
+    if(stop_expire) stop_request.deadline=request_now(NULL);
+    else stop_cancelled=true;
+}
+static void caller_isolation(const char *path)
+{
+    const char *only=getenv("USB_TEST_CALLER_MODE");
+    for(unsigned uhci=0;uhci<2;uhci++) for(unsigned expire=0;expire<2;expire++)
+    for(unsigned mode=0;mode<13;mode++) {
+        if(only && mode!=strtoul(only,NULL,10))continue;
+        if(getenv("USB_TEST_CALLER_UHCI_ONLY") && !uhci)continue;
+        setup(path,false);if(uhci)use_uhci();mount_device();
+        unsigned commands=m.commands, reads=m.read_commands, writes=m.writes, flushes=m.flushes;
+        uint32_t generation=block()->media_generation, limit=device()->storage.max_sectors;
+        size_t record_at=records_at;
+        uint8_t buf[1024];memset(buf,0xa7,sizeof(buf));
+        stop_cancelled=stop_fired=false;stop_expire=expire;
+        stop_request=(struct vfs_request){.deadline=request_now(NULL)+1000000,
+            .now=request_now,.cancelled=request_cancelled,.pause=request_pause};
+        stop_command=mode<2 || mode==6 || mode==7 || mode==8 || mode==10 ? 0 :
+            mode==4 || mode==12 ? 0x2a : mode==5 || mode==11 ? 0x35 : 0x28;
+        stop_stage=mode==2 || mode==9 ? 1 : 2;
+        stop_offset=mode==9 ? 0 : 64;
+        if(mode==0 || mode>=11) { /* refuse READ/FLUSH/WRITE before any CBW */
+            stop_fired=true;
+            if(expire)stop_request.deadline=request_now(NULL);else stop_cancelled=true;
+        } else if(mode==1 || mode>=6) command_hook=stop_caller;
+        else bulk_packet_hook=stop_caller;
+        if(mode==6) m.csw_stall=true; /* TUR's stalled CSW must still recover */
+        if(mode==7) m.bad_signature=true;
+        if(mode==8) m.ua=true; /* cancelled TUR still observes unit attention */
+        if(mode==9) m.remove_data=true;
+        struct fs_request_scope scope;fs_request_enter(&scope,&stop_request);
+        int e=mode==0 ? block()->request_read(block(),0,1,buf) :
+            mode==10 ? block()->media_check(block()) :
+            mode==11 ? block()->request_flush(block()) :
+            mode==12 ? block()->request_write(block(),0,2,buf) : mode==4 ?
+            block()->write(block(),0,2,buf) : mode==5 ? block()->flush(block()) :
+            block()->read(block(),0,2,buf);
+        fs_request_leave(&scope);command_hook=NULL;bulk_packet_hook=NULL;
+        bool faulted=mode==7 || mode==8 || mode==9;
+        int expected=faulted ? -FS_EIO : mode==4 || mode==5 ? 0 :
+            expire ? -VFS_ETIMEOUT : -VFS_ECANCELLED;
+        if(e!=expected || !stop_fired) fprintf(stderr,"caller isolation uhci=%u expire=%u mode=%u result=%d expected=%d fired=%u\n",
+            uhci,expire,mode,e,expected,stop_fired);
+        assert(e==expected && stop_fired);
+        if(faulted) {
+            assert(block()->quarantined && !device()->storage.online);
+            if(mode==8)assert(!strcmp(device()->reason,"media_changed"));
+            usb_storage_service(&m.h);assert(!storage_get()->vfs.volumes[4]);
+        } else {
+            assert(device()->storage.online && device()->storage.published && !block()->quarantined);
+            assert(block()->media_generation==generation && device()->storage.max_sectors==limit);
+            assert(m.stage==0 && !device()->storage.bulk_deadline && !m.resets);
+            assert(!strstr(records+record_at,"quarantine"));
+            if(mode==0 || mode>=11)assert(m.commands==commands);
+            if(mode==1)assert(m.commands==commands+1 && m.read_commands==reads && m.writes==writes);
+            if(mode==4)assert(m.writes==writes+1 && !memcmp(m.image,buf,sizeof(buf)));
+            if(mode==5)assert(m.flushes==flushes+1);
+            if(mode==6)assert(m.clear_in==1);
+            if(mode!=4 && mode!=5)assert(strstr(records+record_at,"request_stop") &&
+                strstr(records+record_at,expire ? "result=-205" : "result=-206"));
+            assert(!block()->read(block(),0,2,buf) && !memcmp(buf,m.image,sizeof(buf)));
+            usb_storage_service(&m.h);assert(storage_get()->vfs.volumes[4]);
+        }
+        cleanup();
+    }
+    /* Expiry while waiting for a busy host is a caller timeout, too. */
+    setup(path,false);use_uhci();mount_device();unsigned commands=m.commands;
+    stop_cancelled=false;
+    stop_request=(struct vfs_request){.deadline=request_now(NULL)+2000,
+        .now=request_now,.cancelled=request_cancelled,.pause=request_pause};
+    m.h.busy=true;uint8_t buf[512];
+    struct fs_request_scope scope;fs_request_enter(&scope,&stop_request);
+    assert(block()->read(block(),0,1,buf)==-VFS_ETIMEOUT);
+    fs_request_leave(&scope);m.h.busy=false;
+    assert(m.commands==commands && !block()->quarantined && device()->storage.online);
+    assert(strstr(records,"boundary=host_wait result=-205"));
+    assert(!block()->read(block(),0,1,buf));cleanup();
+    puts("PASS img18 USB caller isolation: cancel/expiry before CBW, TUR CSW, READ data/CSW, WRITE/FLUSH, CSW stall, media check, busy host; faults/media changes still detach");
+}
 int main(int argc,char **argv)
 {
     assert(argc==4);
+    if(getenv("USB_TEST_CALLER_ONLY")) {caller_isolation(argv[2]);return 0;}
     if(getenv("USB_TEST_F1_60_MOUNT_ONLY")) {failed_mount(argv[2]);return 0;}
     prepare_validation(argv[3]);fat32_budget(argv[3]);failed_mount(argv[2]);
     if(getenv("USB_TEST_F1_47_ONLY")) {uhci_transport(argv[2]);return 0;}
     uhci_transport(argv[2]);attach_tolerance(argv[2]);readiness_bounds(argv[2]);
     io_mount(argv[1],false,12);io_mount(argv[2],true,16);io_mount(argv[3],true,32);
-    errors(argv[2]);readonly(argv[2]);partitions(argv[2]);
+    errors(argv[2]);readonly(argv[2]);partitions(argv[2]);caller_isolation(argv[2]);
     puts("PASS USB storage production suite (ASan/UBSan)");return 0;
 }
