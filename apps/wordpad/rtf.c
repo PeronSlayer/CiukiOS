@@ -38,7 +38,7 @@ struct gstate {
 struct blob { uint8_t *p; size_t n, cap; int nib; int over; };
 struct pict_build {
     int active, depth; unsigned kind, unsupported; struct blob b;
-    int w, h, wg, hg, sx, sy;   /* \picw \pich (source units), \picwgoal \pichgoal (twips), scale percent */
+    int w, h, wg, hg, sx, sy, mode;   /* \picw \pich (source units), \picwgoal \pichgoal (twips), scale percent */
 };
 struct obj_build {
     int active, depth; unsigned kind; char cls[32]; size_t cls_len; struct blob data; struct wp_pic *result; int w, h, sx, sy;
@@ -120,6 +120,7 @@ static struct wp_pic *pict_finish(struct rd *r)
     p = wp_pic_new(pb->kind, pb->b.p, pb->b.n);
     blob_free(&pb->b);
     if (!p) { r->err = -ENOMEM; return NULL; }
+    if (pb->kind == WP_PIC_WMF) { p->meta_mode = pb->mode ? pb->mode : 8; p->meta_x = pb->w; p->meta_y = pb->h; }
     if (pb->wg > 0 && pb->hg > 0 && pb->wg <= (1 << 20) && pb->hg <= (1 << 20)) { p->goalw = pb->wg; p->goalh = pb->hg; }
     else if (pb->w > 0 && pb->h > 0 && (pb->kind == WP_PIC_WMF || pb->kind == WP_PIC_EMF || pb->kind == WP_PIC_PICT)) {
         p->goalw = (int32_t)((int64_t)pb->w * 1440 / 2540); p->goalh = (int32_t)((int64_t)pb->h * 1440 / 2540);   /* 0.01 mm */
@@ -285,7 +286,7 @@ static void word(struct rd *r, const char *w, int has, int v)
         else if (!strcmp(w, "jpegblip")) pb->kind = WP_PIC_JPEG;
         else if (!strcmp(w, "dibitmap")) pb->kind = WP_PIC_DIB;
         else if (!strcmp(w, "emfblip")) pb->kind = WP_PIC_EMF;
-        else if (!strcmp(w, "wmetafile")) pb->kind = WP_PIC_WMF;
+        else if (!strcmp(w, "wmetafile")) { pb->kind = WP_PIC_WMF; pb->mode = v; }
         else if (!strcmp(w, "macpict")) pb->kind = WP_PIC_PICT;
         else if (!strcmp(w, "wbitmap") || !strcmp(w, "pmmetafile")) pb->unsupported = 1;
         else if (!strcmp(w, "picw")) pb->w = v;
@@ -593,7 +594,10 @@ static void put_picture(struct sb *b, const struct wp_pic *p)
     unsigned pw = p->pw, ph = p->ph;
     if (p->kind == WP_PIC_WMF || p->kind == WP_PIC_EMF || p->kind == WP_PIC_PICT) { pw = (unsigned)((int64_t)gw * 2540 / 1440); ph = (unsigned)((int64_t)gh * 2540 / 1440); }
     else if (!pw || !ph) { pw = (unsigned)gw / 15; ph = (unsigned)gh / 15; }
-    putf(b, "{\\pict%s\\picw%u\\pich%u\\picwgoal%d\\pichgoal%d", kinds[p->kind], pw, ph, gw, gh);
+    if (p->kind == WP_PIC_WMF) {
+        putf(b, "{\\pict\\wmetafile%d\\picw%d\\pich%d\\picwgoal%d\\pichgoal%d", p->meta_mode,
+             p->meta_x ? p->meta_x : (int)pw, p->meta_y ? p->meta_y : (int)ph, gw, gh);
+    } else putf(b, "{\\pict%s\\picw%u\\pich%u\\picwgoal%d\\pichgoal%d", kinds[p->kind], pw, ph, gw, gh);
     if (p->scalex != 100) putf(b, "\\picscalex%u", p->scalex);
     if (p->scaley != 100) putf(b, "\\picscaley%u", p->scaley);
     put(b, "\n", 1);

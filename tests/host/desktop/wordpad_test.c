@@ -99,7 +99,8 @@ static int fake_png(const uint32_t *px, unsigned w, unsigned h, uint8_t **out, s
     (void)px; *out = malloc(sizeof(png_head)); memcpy(*out, png_head, sizeof(png_head)); png_size(*out, w, h); *len = sizeof(png_head);
     return 0;
 }
-static const struct wp_image_ops fake_images = {fake_decode, fake_png};
+extern int wp_image_metafile(const struct wp_pic *, uint32_t **, unsigned *, unsigned *);
+static const struct wp_image_ops fake_images = {fake_decode, fake_png, wp_image_metafile};
 static int printed; static struct cp_page printed_page;
 static void host_print(void *p, const struct cp_page *initial) { (void)p; printed++; printed_page = *initial; }
 static char help_seen[64];
@@ -826,7 +827,7 @@ static void test_pictures(void)
     cmd(M_INSERTPIC); type("/Documents/notes.txt"); ENTER; assert(dialog_is(D_INFO) && strstr(ui.dialog.text, "not a picture WordPad can read")); ENTER;
     cmd(M_INSERTPIC); type("/Documents/missing.png"); ENTER; assert(dialog_is(D_INFO) && strstr(ui.dialog.text, "was not found")); ENTER;
     cmd(M_INSERTPIC); ESC; assert(!ui.dialog.kind && !strcmp(app.filter, "*.rtf;*.doc;*.wri;*.txt"));
-    /* a metafile cannot be decoded: it is drawn as a frame and still printed and saved */
+    /* a damaged metafile cannot be decoded: it is drawn as a frame and still printed and saved */
     { struct wp_pic *w = wp_pic_new(WP_PIC_WMF, "\x01\0\x09\0", 4); w->goalw = 1440; w->goalh = 720; select_range(0, 0); assert(!wp_insert_pic(&app.doc, app.doc.len, w, NULL)); app.dirty_para = 0; app.lay.pcount = 0; wp_layout_ui(&app); wp_refresh(&app); }
     assert(wp_pic_count_used(&app.doc) == 3 && app.lay.lines[0].h >= 48);
     select_range(0, 0); du_invalidate(&ui, app.doc_box); settle(); screen("pictures-frame");
@@ -849,6 +850,7 @@ static void test_pictures(void)
 /* The system clipboard (G5): Unicode text, Rich Text Format and a DIB, between two WordPad sessions. */
 static struct clip_store cstore; static uint32_t cclient = 1;
 static int ctransport(void *ctx, struct desk_clip_wire *w, const void *data, struct desk_clip_wire *r, void **out) { return clip_request(ctx, cclient, w, data, r, out); }
+#include "metafile_fixture.h"
 static void test_rich_clipboard(void)
 {
     clip_init(&cstore); du_clip_bind(ctransport, &cstore);
@@ -874,6 +876,29 @@ static void test_rich_clipboard(void)
       assert(!du_clip_open() && !du_clip_empty() && !du_clip_put(8, dib, db) && !du_clip_close()); free(dib); }
     cclient = 1; CTRL(0x2f);
     assert(app.doc.len == 3 && wp_pic_at(&app.doc, 0) && wp_pic_at(&app.doc, 0)->kind == WP_PIC_DIB && wp_pic_at(&app.doc, 0)->pw == 3 && wp_pic_at(&app.doc, 0)->ph == 2);
+    /* Native paste uses the real playback adapter and retains WMF/EMF bytes. */
+    for (unsigned format=3;format<=14;format+=11) {
+        reset(); struct mf_fixture source=format==3?mf_wmf():mf_emf();
+        uint8_t bytes[4200]; unsigned count=source.n;
+        if (format==3) count=mf_clip_wmf(bytes,&source,8,846,635); else memcpy(bytes,source.b,count);
+        cclient=2; assert(!du_clip_open() && !du_clip_empty() && !du_clip_put(format,bytes,count) && !du_clip_close());
+        cclient=1; CTRL(0x2f);
+        struct wp_pic *picture=wp_pic_at(&app.doc,0);
+        assert(picture && picture->px_state==WP_PX_OK && picture->len==source.n && !memcmp(picture->data,source.b,source.n));
+        mf_check(picture->px,picture->pxw,picture->pxh);
+        char *saved; size_t length; assert(!wp_rtf_write(&app.doc,&saved,&length));
+        struct wp_doc loaded; assert(!wp_init(&loaded) && !wp_rtf_read(&loaded,saved,length,NULL));free(saved);
+        struct wp_pic *restored=wp_pic_at(&loaded,0);
+        assert(restored && restored->len==source.n && !memcmp(restored->data,source.b,source.n));wp_free(&loaded);
+        struct cp_page page={595,842,0,54,54,54,54,1,0,0}; struct cp_doc printed;
+        assert(!wp_print_prepare(&app,&page,CP_POSTSCRIPT,&printed) && printed.nimages==1); cp_doc_free(&printed);
+    }
+    reset();
+    { struct mf_fixture unsupported=mf_emf();mf32(unsupported.b+88,0x7fffffff);
+      cclient=2;assert(!du_clip_open() && !du_clip_empty() && !du_clip_put(14,unsupported.b,unsupported.n) && !du_clip_close());cclient=1;CTRL(0x2f);
+      struct wp_pic *picture=wp_pic_at(&app.doc,0);
+      assert(picture && picture->px_state==WP_PX_FAILED && picture->px_error==-ENOTSUP && !picture->px &&
+             picture->len==unsupported.n && !memcmp(picture->data,unsupported.b,unsupported.n)); }
     /* text from another program wins over nothing, and plain text pastes as plain text */
     reset(); cclient = 2; assert(!du_system_clipboard_text_set("from\nelsewhere", 14)); cclient = 1;
     type("x"); CTRL(0x2f); assert(has_text("xfrom\nelsewhere") && app.doc.npara == 2);
@@ -882,6 +907,44 @@ static void test_rich_clipboard(void)
     reattach(); CTRL(0x2f); assert(has_text("cut"));
     assert(attr_at(0).flags & WP_BOLD);
     du_clip_bind(NULL, NULL); clip_destroy(&cstore);
+}
+
+static void test_emf_paste_size(int large)
+{
+    clip_init(&cstore);du_clip_bind(ctransport,&cstore);reset();
+    struct mf_fixture source=mf_emf();
+    unsigned expected_w=32,expected_h=24,tw=480,th=360;
+    if (large) {
+        /* 12.5 inches: 1200x1200 natural pixels, preview reduced to 600x600. */
+        mf32(source.b+32,31750);mf32(source.b+36,31750);
+        expected_w=expected_h=1200;tw=th=18000;
+    }
+    cclient=2;assert(!du_clip_open() && !du_clip_empty() && !du_clip_put(14,source.b,source.n) && !du_clip_close());
+    cclient=1;
+    /* Deliver Paste without du_render: the initial layout must already be correct. */
+    key_event(0x1d,1);key_event(0x2f,1);key_event(0x2f,0);key_event(0x1d,0);
+    struct wp_pic *p=wp_pic_at(&app.doc,0);assert(p && p->px_state==WP_PX_UNTRIED);
+    int w,h;wp_pic_size(p,&w,&h);assert(w==(int)tw && h==(int)th);
+    assert(app.lay.n==1 && app.lay.lines[0].width==(int)expected_w &&
+           app.lay.lines[0].h>=(int)expected_h && app.lay.lines[0].h<(int)expected_h+32);
+    int line_height=app.lay.lines[0].h;
+    settle();assert(p->px_state==WP_PX_OK);
+    assert(p->pxw==(large?600:32) && p->pxh==(large?600:24));
+    wp_pic_size(p,&w,&h);assert(w==(int)tw && h==(int)th);
+    wp_refresh(&app);assert(app.lay.lines[0].width==(int)expected_w && app.lay.lines[0].h==line_height);
+    char *rtf;size_t n;assert(!wp_rtf_write(&app.doc,&rtf,&n));
+    char goals[64];snprintf(goals,sizeof(goals),"\\picwgoal%u\\pichgoal%u",tw,th);assert(strstr(rtf,goals));
+    struct wp_doc copy;assert(!wp_init(&copy) && !wp_rtf_read(&copy,rtf,n,NULL));free(rtf);
+    struct wp_pic *q=wp_pic_at(&copy,0);assert(q && q->goalw==(int)tw && q->goalh==(int)th &&
+        q->len==source.n && !memcmp(q->data,source.b,source.n));wp_free(&copy);
+    struct cp_page page={1600,1600,0,54,54,54,54,1,0,0};struct cp_doc printed;
+    assert(!wp_print_prepare(&app,&page,CP_POSTSCRIPT,&printed) && printed.nimages==1);
+    unsigned images=0;
+    for (unsigned i=0;i<printed.nops;i++) if (printed.ops[i].kind==CP_OP_IMAGE) {
+        images++;assert(printed.ops[i].w==(int)tw && printed.ops[i].h==(int)th);
+    }
+    assert(images==1);cp_doc_free(&printed);wp_detach(&app);du_clip_bind(NULL,NULL);clip_destroy(&cstore);
+    puts("PASS wordpad EMF initial paste layout, preview-independent print and RTF dimensions");
 }
 
 static void test_print(void)
@@ -1004,6 +1067,8 @@ static void test_locale_help_tips(void)
 
 int main(int argc, char **argv)
 {
+    if (argc==3) { assert(!strcmp(argv[2],"emf-small") || !strcmp(argv[2],"emf-large"));
+        test_emf_paste_size(!strcmp(argv[2],"emf-large"));return 0; }
     if (argc > 1) dump_prefix = argv[1];
     test_startup(); test_typing_undo(); test_navigation_selection(); test_scrolling(); test_character_formatting();
     test_paragraph_formatting(); test_font_dialog(); test_clipboard(); test_find_replace(); test_files(); test_large_files();

@@ -54,6 +54,8 @@ struct wp_pic {
     uint32_t refs;
     uint8_t kind, objkind, px_state, pad;
     uint16_t scalex, scaley;          /* percent, 1..1000 */
+    int px_error;                   /* cached decoder error, for an explicit unsupported-picture placeholder */
+    int32_t meta_mode, meta_x, meta_y; /* WMF mapping mode and source extents, as METAFILEPICT/RTF */
     uint32_t pw, ph;                  /* pixels when known (0: not yet) */
     int32_t goalw, goalh;             /* natural size in twips (0: the pixel size at 96 dpi) */
     uint8_t *data; uint32_t len;      /* the picture (for an object: its result picture) */
@@ -118,6 +120,8 @@ int wp_slice(struct wp_doc *dst, const struct wp_doc *src, size_t from, size_t t
 int wp_insert_slice(struct wp_doc *, size_t at, const struct wp_doc *slice);
 
 /* ---- pictures ---------------------------------------------------------------- */
+/* Converts serialized CF_METAFILEPICT/CF_ENHMETAFILE to a retained document picture. */
+struct wp_pic *wp_pic_from_metafile(unsigned format, const void *data, size_t len);
 struct wp_pic *wp_pic_new(unsigned kind, const void *data, size_t len);        /* copies data; refs 1; NULL when out of memory */
 void wp_pic_ref(struct wp_pic *);
 void wp_pic_unref(struct wp_pic *);

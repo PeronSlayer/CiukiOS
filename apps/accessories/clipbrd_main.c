@@ -4,6 +4,7 @@
 #include "../libdeskui/clipboard.h"
 #include "../libdeskui/clipstore.h"
 #include "../libdeskui/clipfile.h"
+#include "../libdeskui/metafile.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -37,21 +38,13 @@ static const char *format_name(unsigned f)
 }
 /* Formats the viewer can draw; every other listed format is greyed out. */
 static int renderable(unsigned f)
-{ return f==1 || f==7 || f==13 || f==2 || f==8 || f==17 || f==3 || f==14 || f==15 || f==0x80; }
-static int rd32(const unsigned char *p) { return (int)desk_get32(p); }
-/* Metafiles are validated and summarised (no record playback yet). */
-static char *metafile_summary(unsigned f, const unsigned char *b, uint32_t n)
+{ return f==1 || f==7 || f==13 || f==2 || f==8 || f==17 || f==3 || f==14 || f==15 || f==9 || f==0x80; }
+static char *preview_error(int e)
 {
-    char *t=malloc(160); if (!t) return NULL;
-    if (f==3) {
-        if (n<12+18) snprintf(t,160,"Metafile picture: damaged (%u bytes)",n);
-        else snprintf(t,160,"Metafile picture, mapping mode %u, extents %d x %d, %u bytes of records",
-                      desk_get32(b),rd32(b+4),rd32(b+8),n-12);
-    } else if (n<88 || desk_get32(b)!=1 || desk_get32(b+40)!=0x464d4520u)
-        snprintf(t,160,"Enhanced metafile: damaged (%u bytes)",n);
-    else snprintf(t,160,"Enhanced metafile, bounds %d,%d - %d,%d, %u bytes",
-                  rd32(b+8),rd32(b+12),rd32(b+16),rd32(b+20),n);
-    return t;
+    const char *message=e==-ENOTSUP ? "This picture contains unsupported drawing data. Its original data is retained." :
+        e==-EFBIG ? "This picture exceeds the preview limits. Its original data is retained." :
+        e==-ENOMEM ? "There is not enough memory to preview this picture." : "This picture is damaged. Its original data is retained.";
+    size_t n=strlen(message)+1; char *t=malloc(n); if (t) memcpy(t,message,n); return t;
 }
 static void preview(struct viewer *v)
 {
@@ -75,7 +68,11 @@ static void preview(struct viewer *v)
         free(data); data=NULL;
         if (!du_clip_get(13,&data,&n)) (void)clip_text_decode(data,n,&v->text);
     }
-    if (!e && (f==3 || f==14)) v->text=metafile_summary(f,data,n);
+    if (!e && (f==3 || f==14 || f==9)) {
+        int decoded=f==9 ? du_palette_preview(data,n,&v->image,&v->width,&v->height) :
+            du_metafile_render(f,data,n,0,0,0,&v->image,&v->width,&v->height);
+        if (decoded) v->text=preview_error(decoded);
+    }
     if (!e && f==15 && n>=22) {
         unsigned char *b=data; unsigned offset=desk_get32(b),wide=desk_get32(b+16);
         if (offset>=20 && offset<n && (!wide || !((offset|n)&1))) {

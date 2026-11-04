@@ -667,11 +667,40 @@ uint8_t *wp_dib_to_bmp(const uint8_t *dib, size_t n, size_t *out)
     return o;
 }
 
+/* Read natural EMF size independently of the bounded preview raster. Explicit
+ * RTF/document goals can override it after creation. Record playback still
+ * validates the complete stream and rejects unsupported drawing operations. */
+static void emf_dimensions(struct wp_pic *p)
+{
+    const uint8_t *b = p->data;
+    if (p->len < 88 || le32(b) != 1 || le32(b + 4) < 88 ||
+        le32(b + 4) > p->len || (le32(b + 4) & 3) ||
+        le32(b + 40) != 0x464d4520 || le32(b + 48) != p->len) return;
+    int64_t l = (int32_t)le32(b + 24), t = (int32_t)le32(b + 28);
+    int64_t r = (int32_t)le32(b + 32), bottom = (int32_t)le32(b + 36);
+    const int limit = 1 << 24; /* same coordinate bound as the native player */
+    if (l < -limit || t < -limit || r > limit || bottom > limit || r < l || bottom < t) return;
+    int64_t fw = r - l, fh = bottom - t;
+    if (fw && fh) {
+        p->goalw = (int32_t)((fw * 1440 + 1270) / 2540);
+        p->goalh = (int32_t)((fh * 1440 + 1270) / 2540);
+        p->pw = (uint32_t)((fw * 96 + 1270) / 2540);
+        p->ph = (uint32_t)((fh * 96 + 1270) / 2540);
+    } else {
+        /* The player's zero-frame fallback includes right/bottom bounds. */
+        fw = (int64_t)(int32_t)le32(b + 16) - (int32_t)le32(b + 8) + 1;
+        fh = (int64_t)(int32_t)le32(b + 20) - (int32_t)le32(b + 12) + 1;
+        if (fw <= 0 || fh <= 0 || fw > 8192 || fh > 8192) return;
+        p->pw = (uint32_t)fw; p->ph = (uint32_t)fh;
+        p->goalw = (int32_t)(fw * 15); p->goalh = (int32_t)(fh * 15);
+    }
+}
+
 struct wp_pic *wp_pic_new(unsigned kind, const void *data, size_t len)
 {
     struct wp_pic *p = calloc(1, sizeof(*p));
     if (!p) return NULL;
-    p->refs = 1; p->kind = (uint8_t)kind; p->scalex = p->scaley = 100;
+    p->meta_mode = 8; p->refs = 1; p->kind = (uint8_t)kind; p->scalex = p->scaley = 100;
     if (len) {
         p->data = malloc(len);
         if (!p->data) { free(p); return NULL; }
@@ -680,6 +709,7 @@ struct wp_pic *wp_pic_new(unsigned kind, const void *data, size_t len)
         uint32_t w, h;
         if (kind == WP_PIC_PNG || kind == WP_PIC_JPEG || kind == WP_PIC_DIB) { wp_pic_sniff(p->data, len, &w, &h); if (w <= 65535 && h <= 65535) { p->pw = w; p->ph = h; } }   /* an absurd header is no size */
     }
+    if (kind == WP_PIC_EMF) emf_dimensions(p);
     return p;
 }
 void wp_pic_ref(struct wp_pic *p) { if (p) __atomic_add_fetch(&p->refs, 1, __ATOMIC_RELAXED); }
@@ -758,4 +788,22 @@ unsigned wp_pic_count_used(const struct wp_doc *d)
     unsigned n = 0;
     for (unsigned i = 0; i < d->nruns; i++) if (d->runs[i].a.pic) n += d->runs[i].len / WP_PIC_MARK_LEN;
     return n;
+}
+
+struct wp_pic *wp_pic_from_metafile(unsigned format, const void *data, size_t len)
+{
+    unsigned prefix = format == 3 ? 12 : 0;
+    if ((format != 3 && format != 14) || !data || len <= prefix || len > (16u << 20)) return NULL;
+    const uint8_t *b = data;
+    struct wp_pic *p = wp_pic_new(prefix ? WP_PIC_WMF : WP_PIC_EMF, b + prefix, len - prefix);
+    if (p && prefix) {
+        p->meta_mode = (int32_t)le32(b); p->meta_x = (int32_t)le32(b + 4); p->meta_y = (int32_t)le32(b + 8);
+        static const unsigned units[] = {0,96,254,2540,100,1000,1440,2540,2540};
+        if (p->meta_mode >= 1 && p->meta_mode <= 8 && p->meta_x > 0 && p->meta_y > 0 &&
+            p->meta_x <= (1 << 20) && p->meta_y <= (1 << 20)) {
+            p->goalw = (int32_t)((int64_t)p->meta_x * 1440 / units[p->meta_mode]);
+            p->goalh = (int32_t)((int64_t)p->meta_y * 1440 / units[p->meta_mode]);
+        }
+    }
+    return p;
 }

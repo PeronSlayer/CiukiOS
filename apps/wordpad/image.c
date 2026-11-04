@@ -27,6 +27,7 @@
 #include "../../third_party/stb/stb_image.h"
 #include "../../third_party/stb/stb_image_write.h"
 #include "image.h"
+#include "../libdeskui/metafile.h"
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,7 +35,9 @@
 int wp_image_decode(unsigned kind, const uint8_t *data, size_t len, uint32_t **px, unsigned *w, unsigned *h)
 {
     *px = NULL; *w = *h = 0;
-    if (kind == WP_PIC_WMF || kind == WP_PIC_EMF || kind == WP_PIC_PICT) return -ENOTSUP;
+    if (kind == WP_PIC_PICT) return -ENOTSUP;
+    if (kind == WP_PIC_WMF || kind == WP_PIC_EMF)
+        return du_metafile_render(kind == WP_PIC_EMF ? 14 : 0, data, len, 8, 0, 0, px, w, h);
     if (!data || !len || len > 0x7fffffffu) return -EINVAL;
     uint8_t *bmp = NULL;
     if (kind == WP_PIC_DIB) {
@@ -100,4 +103,10 @@ int wp_image_png(const uint32_t *px, unsigned w, unsigned h, uint8_t **out, size
     if (!ok || s.err) { free(s.p); return s.err ? s.err : -ENOMEM; }
     *out = s.p; *len = s.n;
     return 0;
+}
+
+int wp_image_metafile(const struct wp_pic *p, uint32_t **px, unsigned *w, unsigned *h)
+{
+    return du_metafile_render(p->kind == WP_PIC_EMF ? 14 : 0, p->data, p->len,
+                              p->meta_mode, p->meta_x, p->meta_y, px, w, h);
 }

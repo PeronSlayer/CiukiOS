@@ -106,9 +106,19 @@ class WordpadTests(unittest.TestCase):
         with self.scratch() as temp:
             folder = Path(temp)
             fixtures.generate(folder / "fx")
-            binary = self.compile(folder, "import", [*CORE, *IMPORT, "tests/host/desktop/wordpad_import_test.c"])
+            binary = self.compile(folder, "import", [*CORE, *IMPORT, "apps/wordpad/image.c", "apps/libdeskui/metafile.c", "apps/libdeskui/clipstore.c", "apps/desktop/protocol.c", "tests/host/desktop/wordpad_import_test.c"])
             out = self.run_binary(folder, binary, str(folder / "fx"), str(ROOT / "tests/host/desktop/fixtures"))
             self.assertIn("PASS wordpad import", out)
+
+    def test_import_metafile_metadata(self):
+        fixtures = load("wordpad_fixtures", ROOT / "tests/host/desktop/wordpad_fixtures.py")
+        with self.scratch() as temp:
+            folder = Path(temp)
+            fixtures.generate(folder / "fx")
+            binary = self.compile(folder, "import-meta", [*CORE, *IMPORT, "apps/wordpad/image.c", "apps/libdeskui/metafile.c", "apps/libdeskui/clipstore.c", "apps/desktop/protocol.c", "tests/host/desktop/wordpad_import_test.c"])
+            for name in ("w6-meta-header.doc", "write-meta-header.wri"):
+                with self.subTest(name=name):
+                    self.assertIn("PASS wordpad metafile import metadata", self.run_binary(folder, binary, str(folder / "fx"), str(ROOT / "tests/host/desktop/fixtures"), name))
 
     def test_picture_codec(self):
         """stb_image decoding (PNG, JPEG, GIF, DIB), the reduction of big pictures and PNG encoding."""
@@ -116,7 +126,7 @@ class WordpadTests(unittest.TestCase):
         with self.scratch() as temp:
             folder = Path(temp)
             fixtures.generate_images(folder / "img")
-            binary = self.compile(folder, "image", [*CORE, "apps/wordpad/image.c", "tests/host/desktop/wordpad_image_test.c"])
+            binary = self.compile(folder, "image", [*CORE, "apps/wordpad/image.c", "apps/libdeskui/metafile.c", "apps/libdeskui/clipstore.c", "apps/desktop/protocol.c", "tests/host/desktop/wordpad_image_test.c"])
             self.assertIn("PASS wordpad image", self.run_binary(folder, binary, str(folder / "img")))
 
     def test_application_with_fake_file_system(self):
@@ -124,7 +134,7 @@ class WordpadTests(unittest.TestCase):
             folder = Path(temp)
             fixtures = load("wordpad_fixtures", ROOT / "tests/host/desktop/wordpad_fixtures.py")
             fixtures.generate(folder / "fx")
-            binary = self.compile(folder, "wordpad", [*CORE, *IMPORT, "apps/wordpad/app.c", "apps/ciuknote/doc.c", *TOOLKIT, *CLIPBOARD,
+            binary = self.compile(folder, "wordpad", [*CORE, *IMPORT, "apps/wordpad/app.c", "apps/wordpad/image.c", "apps/libdeskui/metafile.c", "apps/ciuknote/doc.c", *TOOLKIT, *CLIPBOARD,
                                                       "apps/libprint/print.c", "apps/libprint/render.c", "tests/host/desktop/wordpad_test.c"],
                                   extra=["-DWP_UNDO_BYTES=(1u<<20)"])   # a small undo budget, to test the cap
             out = self.run_binary(folder, binary, str(folder / "wp"), WORDPAD_FIXTURES=str(folder / "fx"))
@@ -140,6 +150,16 @@ class WordpadTests(unittest.TestCase):
             if fresh:
                 print("APP_SCREENS", PIN, json.dumps(fresh, indent=1, sort_keys=True))
             self.assertEqual({k: v for k, v in actual.items() if APP_SCREENS[k] != PIN}, {k: v for k, v in APP_SCREENS.items() if v != PIN})
+
+    def test_pasted_emf_dimensions(self):
+        with self.scratch() as temp:
+            folder = Path(temp)
+            binary = self.compile(folder, "emf-paste", [*CORE, *IMPORT, "apps/wordpad/app.c", "apps/wordpad/image.c", "apps/libdeskui/metafile.c", "apps/ciuknote/doc.c", *TOOLKIT, *CLIPBOARD,
+                                                      "apps/libprint/print.c", "apps/libprint/render.c", "tests/host/desktop/wordpad_test.c"],
+                                  extra=["-DWP_UNDO_BYTES=(1u<<20)"])
+            for size in ("emf-small", "emf-large"):
+                with self.subTest(size=size):
+                    self.assertIn("PASS wordpad EMF initial paste layout", self.run_binary(folder, binary, "", size))
 
     def test_real_fonts(self):
         ft = load("wordpad_ft", ROOT / "sdk/freetype/build.py")

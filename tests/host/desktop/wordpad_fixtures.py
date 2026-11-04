@@ -539,9 +539,9 @@ def wri_pic_bitmap(width, height, rows, bpp=1, dxa=(1440, 720)):
     return bytes(hdr) + data
 
 
-def wri_pic_meta(payload, dxa=(1440, 720)):
+def wri_pic_meta(payload, dxa=(1440, 720), mm=0x88, ext=(0, 0)):
     hdr = bytearray(40)
-    struct.pack_into("<H", hdr, 0, 0x88)
+    struct.pack_into("<Hhh", hdr, 0, mm, *ext)
     struct.pack_into("<HH", hdr, 10, dxa[0], dxa[1])
     struct.pack_into("<H", hdr, 30, 40)
     struct.pack_into("<I", hdr, 32, len(payload))
@@ -690,6 +690,21 @@ def generate(folder):
     d6, base2 = word6([Para(["pic ", ("\x01", s1(68, u32(base)) + s1(117, b"\x01")), " end"])], fonts=fonts, pictures=pic)
     assert base2 == base
     w("w6-picture.doc", d6)
+    # MM_TEXT and 100x50 source extents exist only in the document header.
+    # A red rectangle with no mapping/window records, then EOF.
+    recs = (struct.pack("<IHHHHH", 7, 0x02FC, 0, 255, 0, 0) +
+            struct.pack("<IHH", 4, 0x012D, 0) +
+            struct.pack("<IHH", 4, 0x012D, 0x8008) +
+            struct.pack("<IHHHHH", 7, 0x041B, 40, 80, 5, 10) +
+            struct.pack("<IH", 3, 0))
+    meta = struct.pack("<HHHIHIH", 1, 9, 0x300, (18+len(recs))//2, 1, 7, 0) + recs
+    w("header-only.wmf", meta)
+    pic = pic6(meta, mm=1)
+    d6, base = word6([Para([("\x01", s1(68, u32(0)) + s1(117, b"\x01"))])], fonts=fonts, pictures=pic)
+    d6, base2 = word6([Para([("\x01", s1(68, u32(base)) + s1(117, b"\x01"))])], fonts=fonts, pictures=pic)
+    assert base2 == base
+    w("w6-meta-header.doc", d6)
+    w("write-meta-header.wri", wri([(wri_pic_meta(meta, mm=1, ext=(100,50)), pap(graphics=True))]))
     # a Word 6 fast-saved document: two pieces in reverse order
     w("w6-complex.doc", word6_complex(fonts))
     # Write

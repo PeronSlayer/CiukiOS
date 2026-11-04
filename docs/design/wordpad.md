@@ -221,7 +221,7 @@ OLE objects are shown; other objects and header or footer paragraphs are counted
    the worker only writes. A worker layout would need a thread-safe libfont.
 5. **PCL page offsets.** The PCL driver positions in dots from the logical page without the printer's unprintable margin, as
    the existing text and image paths; real printers may need `ESC&l0E` calibration on hardware.
-6. **Metafiles.** WMF, EMF and PICT pictures are kept and printed as frames, not drawn (no metafile renderer exists).
+6. **Metafiles.** The fx-os-metaview shared [native renderer](native-metafile.md) now draws the supported WMF/EMF subset; PICT and unsupported records retain their frame placeholders and original bytes.
 
 ### First-part decisions that stay open
 
@@ -236,7 +236,7 @@ fast-saved files (the table of operand sprms is not in the specifications that w
 properties (the page setup stays WordPad's), headers, footers and footnotes, field codes (only results), numbering formats beyond
 decimal, roman and letters, bidirectional and East Asian text, Word 2000+ features not stored in the Word 97 structures;
 `.doc` and `.wri` export; OLE activation (double-click to edit an object) and linking; other OLE objects than pictures when
-inserting; WMF/EMF/PICT drawing; picture sizing and cropping by dragging; right, centre and decimal tab alignments (the
+inserting; PICT drawing and unsupported WMF/EMF records; picture sizing and cropping by dragging; right, centre and decimal tab alignments (the
 importers keep left tabs only); registry persistence of options; the common Font dialog (G16); What's This? on dialog
 controls and troubleshooters (G15b); Win32 common-dialog guest qualification, hardware printing and guest evidence of every
 screen (all host tests use fixed-advance fonts and pinned frames reviewed as screenshots on 2026-10-24).
@@ -252,3 +252,12 @@ existing system text decoder for paste and its menu availability; fall back to
 the toolkit file clipboard only when no system transport is bound. RTF and DIB
 priority and newline sanitization retain their existing paths. The production
 WordPad host fixture covers formatted, picture and cross-client plain text.
+
+### Native metafile playback (fx-os-metaview)
+
+WordPad uses the same bounded WMF/EMF player as Clipboard Viewer, for document
+pictures, printing and preview. Native paste accepts CF_ENHMETAFILE and
+CF_METAFILEPICT after RTF/text; the WMF mode/extents survive RTF saves alongside
+the unchanged record bytes. Decoding failure leaves the retained picture as a
+frame. See [the native playback contract](native-metafile.md) for the precise
+record, font and resource boundary and the primary-source research.

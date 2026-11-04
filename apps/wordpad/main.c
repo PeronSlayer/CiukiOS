@@ -35,7 +35,7 @@ static void print_event(struct du_ui *u, const struct du_event *e, void *arg)
     struct wp_app *a = arg; struct pad_main *m = a->host;
     if (!cp_ui_event(&m->printing, u, e)) wp_event(u, e, a);
 }
-static const struct wp_image_ops image_ops = {wp_image_decode, wp_image_png};
+static const struct wp_image_ops image_ops = {wp_image_decode, wp_image_png, wp_image_metafile};
 
 /* The file named on the command line is read by a worker, so a large document never stalls the window. */
 static void load_argument(void *arg)

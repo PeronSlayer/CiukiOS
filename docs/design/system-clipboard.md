@@ -320,3 +320,19 @@ keyboard request carries caret coordinates to both paths. Modal input fields
 route popup commands through the dialog controller, and the popup paints above
 the dialog. Capture retry contributes a 10 ms deadline to the desktop's event
 wait only while a capture is pending; idle desktops acquire no periodic work.
+
+## Native diagram and palette previews (fx-os-metaview)
+
+The earlier summary-only and CLP metafile/palette limitations above are
+superseded for the bounded subset in [native-metafile.md](native-metafile.md).
+Clipboard Viewer renders serialized WMF and EMF with the same player WordPad
+uses, enables CF_PALETTE and displays its ordered colour swatches. Unsupported,
+damaged and oversized pictures have an explanatory message and no partial
+preview. Native CLP export/import now retains the serialized metafile and
+palette payloads verbatim; it does not save process-local GDI handles.
+
+Host tests publish the diagrams through real Win32 SetClipboardData, compare
+native playback against independent expected pixels, exercise the WordPad
+picture adapter and real application paste/print paths, and verify unchanged
+WMF/EMF bytes through RTF and CLP round trips. Guest and Windows CLP file
+interoperability qualification remain lead work.

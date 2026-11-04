@@ -118,7 +118,13 @@ static int add_picture(struct wp_doc *doc, struct wp_report *rep, struct wspan f
             if (!dib) { rep->skipped_pictures++; rep->unsupported_pictures++; return 0; }
             p = wp_pic_new(WP_PIC_DIB, dib, dl);
             free(dib);
-        } else if (size) p = wp_pic_new(WP_PIC_WMF, h.p + cbh, size);
+        } else if (size) {
+            p = wp_pic_new(WP_PIC_WMF, h.p + cbh, size);
+            if (p) {
+                p->meta_mode = mm == 0x88 ? 8 : (int32_t)mm;
+                p->meta_x = (int16_t)r16(h, 2); p->meta_y = (int16_t)r16(h, 4);
+            }
+        }
     }
     if (!p) { rep->skipped_pictures++; return 0; }
     if (dxs > 0 && dys > 0) { p->goalw = dxs; p->goalh = dys; }

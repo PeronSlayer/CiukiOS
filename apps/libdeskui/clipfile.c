@@ -8,7 +8,7 @@
 static unsigned get16(const unsigned char *p) { return p[0]|((unsigned)p[1]<<8); }
 static void put16(unsigned char *p, unsigned v) { p[0]=v; p[1]=v>>8; }
 static int byte_format(unsigned f)
-{ return (f>=1 && f<=17 && f!=2 && f!=3 && f!=9 && f!=14) || f==0x81 || (f>=0x200 && f<=0x2ff) || (f>=0xc000 && f<=0xffff); }
+{ return (f>=1 && f<=17 && f!=2) || f==0x81 || (f>=0x200 && f<=0x2ff) || (f>=0xc000 && f<=0xffff); }
 int du_clip_export(void **out, uint32_t *bytes)
 {
     struct desk_clip_wire q; int e=du_clip_open(); if (e) return e;
