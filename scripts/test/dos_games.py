@@ -996,7 +996,8 @@ def acceptance_case(title, role='single'):
          'wait': r'^\[console\] dosbox: program returned vm=<<game_vm>> generation=<<game_gen>> early=0$'},
         {'name': 'cleanup', 'check': 'cleanup', 'timeout': 120,
          'wait': r'^\[dosvm\] lifecycle stage=cleanup vm=<<game_vm>> generation=<<game_gen>> result=0 data_loss=0 retained=0$'},
-        {'name': 'desktop', 'check': 'cleanup', 'settle': 3, 'screen': {'geometry': [1024, 768], 'desktop': True}},
+        {'name': 'desktop', 'check': 'cleanup', 'settle': 3, 'dismiss_low_resources': 'cleanup',
+         'screen': {'geometry': [1024, 768], 'desktop': True}},
     ]
     if title['coverage_targets']['mouse']:
         step = next(s for s in steps if s.get('name') == 'play')

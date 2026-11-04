@@ -1,4 +1,5 @@
 """ER-6 threshold, delivery and Cleanup behaviour on five production presenters."""
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -30,8 +31,20 @@ class LowResourceTests(unittest.TestCase):
                             "-include", str(ROOT / "tests/host/desktop/paint_probe.h"),
                             "-I", str(ROOT / "src/kernel/include"), "-I", str(ROOT / "apps/desktop"),
                             *map(str, sources), "-o", str(binary)], check=True)
-            result = subprocess.run([str(binary)], text=True, capture_output=True)
+            result = subprocess.run([str(binary)], text=True, capture_output=True,
+                                    env={**os.environ, 'CIUKI_DESK_DIAG': '1'})
             print(result.stdout, end="")
+            # Assert the production diagnostic order before checking sanitizer
+            # exit status, so an exit failure cannot masquerade as coverage.
+            trace = result.stderr.split('BEGIN notice closure\n', 1)[-1].split('END notice closure\n', 1)[0]
+            records = [line for line in trace.splitlines() if line.startswith('[desktop] ') and ' icon=' in line]
+            kinds = ['message', 'notify', 'notify-closed', 'message-closed',
+                     'notify', 'notify-closed', 'notify', 'notify-closed', 'notify', 'notify-closed',
+                     'message', 'message-closed', 'message', 'message-closed']
+            text = ('Drive C: is running low on disk space.|To free space by deleting old or unnecessary files, '
+                    'click Disk Cleanup.')
+            self.assertEqual(records, [f'[desktop] {kind} icon=warning title="Low disk space" text="{text}"' for kind in kinds])
+            print('PASS serial notice closure: Esc, expiry and replacement')
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr[-4000:])
             self.assertIn("PASS ER-6", result.stdout)
 

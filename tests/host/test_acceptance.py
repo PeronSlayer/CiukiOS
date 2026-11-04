@@ -319,6 +319,331 @@ class KeysAndValidationTests(Base):
         self.assertEqual(runner.case_kind(restart), 'acceptance')
 
 
+class LowResourceTests(Base):
+    TEXT = ('Drive C: is running low on disk space.|To free space by deleting old or unnecessary files, '
+            'click Disk Cleanup.')
+
+    def notice(self, kind='message', title='Low disk space', text=None, icon='warning'):
+        return '%s %s icon=%s title="%s" text="%s"' % (D, kind, icon, title, self.TEXT if text is None else text)
+
+    def session(self, c, frames=None, on_key=None, acknowledge=True):
+        s, qmp = super().session(c, frames, on_key)
+        send = qmp.input_events
+        def input_events(events):
+            send(events)
+            if not acknowledge or not any(e['data']['down'] and e['data']['key']['data'] == 'esc' for e in events):
+                return
+            pending = s.ctx.get('lowres', {}).get('pending', {})
+            if pending:
+                # The production shell closes a balloon before its message.
+                first = min(pending.values(), key=lambda n: n['notice']['kind'] != 'notify')
+                kind = first['notice']['kind']
+                record = first['row']['text'].replace('] ' + kind + ' ', '] ' + kind + '-closed ', 1)
+                s.parser.feed(record.encode() + b'\n')
+        qmp.input_events = input_events
+        return s, qmp
+
+    def definition(self, **fields):
+        return case(steps=[{'name': 'returned', 'wait': '^RETURNED$', 'timeout': 1},
+                           {'name': 'cleanup', 'wait': '^CLEANUP$', 'timeout': 1},
+                           {'name': 'desktop', 'settle': 3, 'dismiss_low_resources': 'cleanup',
+                            'screen': {'geometry': [1024, 768], 'desktop': True}}], **fields)
+
+    def replay(self, notices=(), frames=None, extra=(), **fields):
+        s, qmp = self.session(self.definition(**fields), frames=frames or [desktop_frame()])
+        drive(s, qmp, until=30, lines=[(0, 'RETURNED'), (0, 'CLEANUP'), *notices, *extra])
+        return s, qmp
+
+    def test_no_notice_means_no_input_and_same_desktop_check(self):
+        s, qmp = self.replay()
+        self.assertTrue(s.done)
+        self.assertEqual(qmp.pressed(), [])
+        self.assertEqual(s.observations, [])
+        self.assertEqual(s.state[-1]['screen']['failures'], [])
+
+    def test_message_and_balloon_cancel_with_two_escapes_and_retain_records(self):
+        notices = [self.notice(), self.notice('notify')]
+        s, qmp = self.replay([(1, n) for n in notices])
+        self.assertTrue(s.done, s.failed)
+        self.assertEqual(qmp.pressed(), ['esc', 'esc'])
+        self.assertEqual([o['record'] for o in s.observations], notices)
+        self.assertEqual([o['line'] for o in s.observations], [3, 4])
+        self.assertTrue(all(o['action'] == 'closed' and o['closed_line'] > o['line'] for o in s.observations))
+        self.assertTrue(all('-closed icon=warning' in o['closed_record'] for o in s.observations))
+        self.assertGreaterEqual(s.observations[0]['action_t'] - s.observations[1]['action_t'], 0.5)
+        self.assertGreaterEqual(s.state[-1]['finished'] - max(o['action_t'] for o in s.observations), 3)
+        result = {'outcome': 'pass'}
+        s.finish(result)
+        self.assertEqual(result['outcome'], 'pass')
+        self.assertEqual(result['acceptance']['observations'], s.observations)
+
+    def test_low_disk_dialog_or_balloon_can_appear_alone(self):
+        for kind in ('message', 'notify'):
+            with self.subTest(kind=kind):
+                s, qmp = self.replay([(1, self.notice(kind))])
+                self.assertTrue(s.done, s.failed)
+                self.assertEqual(qmp.pressed(), ['esc'])
+
+    def test_resource_exhaustion_fails_even_with_a_clean_desktop(self):
+        memory = 'There is not enough memory available. Save your work and close programs you are not using.'
+        for kind in ('message', 'notify'):
+            for title, text in (('Out of disk space', self.TEXT.replace('is running low on', 'has no free')),
+                                ('Out of memory', memory), ('Out of memory', memory + '|game: 400 KiB resident')):
+                for when in (-1, 1):
+                    with self.subTest(kind=kind, title=title, when=when, text=text):
+                        s, qmp = self.replay([(when, self.notice(kind, title, text))])
+                        self.assertIn('resource exhaustion', s.failed)
+                        self.assertEqual(qmp.pressed(), [])
+                        result = {'outcome': 'pass'}
+                        s.finish(result)
+                        self.assertEqual(result['outcome'], 'fail')
+
+    def test_popup_frame_is_removed_by_input_before_the_screen_check(self):
+        s, qmp = self.session(self.definition(), frames=[desktop_frame(background=0xe8e8e8)])
+        send = qmp.input_events
+        def input_events(events):
+            send(events)
+            if len(qmp.pressed()) == 2:
+                qmp.frames = [desktop_frame()]
+        qmp.input_events = input_events
+        drive(s, qmp, lines=[(0, 'RETURNED'), (0, 'CLEANUP'), (1, self.notice()), (1, self.notice('notify'))])
+        self.assertTrue(s.done, s.failed)
+        self.assertEqual(qmp.pressed(), ['esc', 'esc'])
+        self.assertEqual(qmp.shots, 1)
+        self.assertEqual(s.state[-1]['screen']['failures'], [])
+
+    def test_warning_opened_during_gameplay_is_retained_until_cleanup(self):
+        s, qmp = self.session(self.definition(), frames=[desktop_frame(background=0xe8e8e8)])
+        send = qmp.input_events
+        def input_events(events):
+            self.assertEqual(s.state[1]['status'], 'pass')
+            send(events)
+            if len(qmp.pressed()) == 2:
+                qmp.frames = [desktop_frame()]
+        qmp.input_events = input_events
+        drive(s, qmp, lines=[(0, self.notice()), (0, self.notice('notify')),
+                            (1, 'RETURNED'), (2, 'CLEANUP')])
+        self.assertTrue(s.done, s.failed)
+        self.assertEqual(qmp.pressed(), ['esc', 'esc'])
+        self.assertEqual([o['line'] for o in s.observations], [1, 2])
+        self.assertEqual(s.state[-1]['screen']['failures'], [])
+
+    def test_passing_screenshot_retains_open_warning_until_serial_closure(self):
+        c = self.definition()
+        c['steps'].insert(0, {'name': 'previous-desktop', 'screen': {'desktop': True}})
+        # Default Ciuki Blue dialog face passes the desktop colour heuristic.
+        s, qmp = self.session(c, frames=[desktop_frame(background=0xdce4ec)])
+        drive(s, qmp, lines=[(0, self.notice()), (0, self.notice('notify')),
+                            (1, 'RETURNED'), (1, 'CLEANUP')])
+        self.assertTrue(s.done, s.failed)
+        self.assertEqual(s.state[0]['screen']['failures'], [])
+        self.assertEqual(qmp.pressed(), ['esc', 'esc'])
+        self.assertEqual([o['line'] for o in s.observations], [1, 2])
+        self.assertTrue(all(o['action'] == 'closed' for o in s.observations))
+
+    def test_passing_screenshot_cannot_acknowledge_an_ignored_escape(self):
+        c = self.definition()
+        c['steps'][-1]['timeout'] = 10
+        c['steps'].insert(0, {'name': 'previous-desktop', 'screen': {'desktop': True}})
+        s, qmp = self.session(c, frames=[desktop_frame(background=0xdce4ec)], acknowledge=False)
+        drive(s, qmp, until=40, lines=[(0, self.notice()), (1, 'RETURNED'), (1, 'CLEANUP')])
+        self.assertEqual(s.state[0]['screen']['failures'], [])
+        self.assertIn('awaiting serial closure', s.failed)
+        self.assertEqual(qmp.pressed(), ['esc'])
+        self.assertEqual(s.observations[0]['action'], 'esc-requested')
+        self.assertNotIn('screen', s.state[-1])
+
+    def test_error_before_passing_screenshot_remains_a_blocking_failure(self):
+        for closed in (False, True):
+            with self.subTest(closed=closed):
+                c = self.definition()
+                c['steps'].insert(0, {'name': 'previous-desktop', 'screen': {'desktop': True}})
+                s, qmp = self.session(c, frames=[desktop_frame(background=0xdce4ec)])
+                lines = [(0, self.notice(title='Disk write failed', icon='error'))]
+                if closed:
+                    lines.append((0, self.notice('message-closed', title='Disk write failed', icon='error')))
+                drive(s, qmp, lines=[*lines, (1, 'RETURNED'), (1, 'CLEANUP')])
+                self.assertEqual(s.state[0]['screen']['failures'], [])
+                self.assertIn('unexpected shell notice at line 1', s.failed)
+                self.assertEqual(qmp.pressed(), [])
+
+    def test_only_matching_serial_closure_retires_a_warning(self):
+        for close in (self.notice('notify-closed'), self.notice('message-closed').replace('[user 7]', '[user 8]'),
+                      self.notice('message-closed', text=self.TEXT.replace('C:', 'D:'))):
+            with self.subTest(close=close):
+                c = self.definition(); c['steps'][-1]['timeout'] = 10
+                s, qmp = self.session(c, frames=[desktop_frame()], acknowledge=False)
+                drive(s, qmp, until=40, lines=[(0, self.notice()), (0, close), (0, 'RETURNED'), (0, 'CLEANUP')])
+                self.assertIn('awaiting serial closure', s.failed)
+                self.assertEqual(qmp.pressed(), ['esc'])
+
+    def test_already_closed_or_expired_notices_do_not_send_escape(self):
+        s, qmp = self.replay([(1, self.notice()), (1, self.notice('notify'))],
+                             extra=[(2, self.notice('notify-closed')), (2, self.notice('message-closed'))])
+        self.assertTrue(s.done, s.failed)
+        self.assertEqual(qmp.pressed(), [])
+        self.assertEqual(s.observations, [])
+
+    def test_stale_or_ambiguous_close_cannot_clear_a_new_warning(self):
+        histories = ((self.notice('message-closed'), self.notice()),
+                     (self.notice(), self.notice(), self.notice('message-closed')))
+        for history in histories:
+            with self.subTest(history=history):
+                c = self.definition(); c['steps'][-1]['timeout'] = 10
+                s, qmp = self.session(c, frames=[desktop_frame()], acknowledge=False)
+                drive(s, qmp, lines=[*((0, n) for n in history), (0, 'RETURNED'), (0, 'CLEANUP')])
+                self.assertIn('awaiting serial closure', s.failed)
+                self.assertEqual(qmp.pressed(), ['esc'])
+
+    def test_previous_dismissal_is_not_replayed_for_the_next_game(self):
+        c = self.definition()
+        for step in self.definition()['steps']:
+            step = {**step, 'name': 'next-' + step['name']}
+            if 'wait' in step:
+                step['wait'] = step['wait'].replace('^', '^NEXT-')
+            if 'dismiss_low_resources' in step:
+                step['dismiss_low_resources'] = 'next-cleanup'
+            c['steps'].append(step)
+        s, qmp = self.session(c, frames=[desktop_frame()])
+        drive(s, qmp, lines=[(0, self.notice()), (0, self.notice('notify')),
+                            (0, 'RETURNED'), (0, 'CLEANUP'), (5, 'NEXT-RETURNED'), (5, 'NEXT-CLEANUP')])
+        self.assertTrue(s.done, s.failed)
+        self.assertEqual(qmp.pressed(), ['esc', 'esc'])
+        self.assertEqual([o['step'] for o in s.observations], ['desktop', 'desktop'])
+
+    def test_clear_screen_does_not_clear_exhaustion_and_reboot_does(self):
+        for reboot in (False, True):
+            with self.subTest(reboot=reboot):
+                c = self.definition()
+                c['steps'].insert(0, {'name': 'previous-desktop', 'screen': {'desktop': True}})
+                s, qmp = self.session(c, frames=[desktop_frame()])
+                lines = [(0, self.notice(title='Out of memory', text='No memory available.'))]
+                if reboot:
+                    lines.append((0.5, 'L:CPU signature=00000680'))
+                drive(s, qmp, lines=[*lines, (1, 'RETURNED'), (1, 'CLEANUP')])
+                self.assertEqual(qmp.pressed(), [])
+                if reboot:
+                    self.assertTrue(s.done, s.failed)
+                else:
+                    self.assertIn('resource exhaustion', s.failed)
+
+    def test_failed_desktop_records_failure_and_runs_later_games(self):
+        for fault in ('screen', 'exhaustion'):
+            with self.subTest(fault=fault):
+                c = self.definition()
+                c['steps'][-1]['on_fail'] = 'continue'
+                for game in ('wolf3d', 'war2', 'duke3d', 'quake'):
+                    c['steps'].append({'name': game + '-launch', 'actions': [{'keys': 'n'}]})
+                frame = desktop_frame(background=0xe8e8e8) if fault == 'screen' else desktop_frame()
+                s, qmp = self.session(c, frames=[frame])
+                lines = [(0, 'RETURNED'), (0, 'CLEANUP')]
+                if fault == 'exhaustion':
+                    lines.append((1, self.notice(title='Out of memory')))
+                drive(s, qmp, lines=lines)
+                self.assertTrue(s.done, s.failed)
+                self.assertEqual(s.state[2]['status'], 'fail')
+                self.assertTrue(all(step['status'] == 'pass' for step in s.state[3:]))
+                self.assertEqual(qmp.pressed(), ['n'] * 4)
+                result = {'outcome': 'pass'}
+                s.finish(result)
+                self.assertEqual(result['outcome'], 'fail')
+
+    def test_records_between_return_and_cleanup_and_late_balloon_are_seen(self):
+        s, qmp = self.session(self.definition(), frames=[desktop_frame()])
+        drive(s, qmp, until=30, lines=[(0, 'RETURNED'), (0, self.notice()), (0.5, 'CLEANUP'),
+                                      (4, self.notice('notify'))])
+        self.assertTrue(s.done, s.failed)
+        self.assertEqual(qmp.pressed(), ['esc', 'esc'])
+        self.assertEqual(len(s.observations), 2)
+
+    def test_unrelated_or_malformed_notice_is_not_dismissed(self):
+        for bad in (self.notice(title='Disk write failed', icon='error'),
+                    self.notice(title='Low disk space', icon='error'),
+                    self.notice(text='A disk write failed.'),
+                    self.notice(title='Save changes?', icon='question'),
+                    self.notice('notify', title='Device failed', icon='warning'),
+                    self.notice()[:-1]):
+            with self.subTest(bad=bad):
+                s, qmp = self.replay([(1, self.notice()), (1, bad)])
+                self.assertTrue(s.failed)
+                self.assertEqual(qmp.pressed(), [])
+                self.assertEqual(s.state[-1]['status'], 'fail')
+
+    def test_unrelated_dialog_arriving_between_escapes_blocks_next_press(self):
+        s, qmp = self.session(self.definition(), frames=[desktop_frame()],
+                              on_key={'esc': [self.notice(title='Write failed', icon='error')]})
+        drive(s, qmp, lines=[(0, 'RETURNED'), (0, 'CLEANUP'), (1, self.notice()), (1, self.notice('notify'))])
+        self.assertTrue(s.failed)
+        self.assertEqual(qmp.pressed(), ['esc'])
+
+    def test_warning_does_not_excuse_missing_cleanup_or_failed_game_assertion(self):
+        s, qmp = self.session(self.definition(), frames=[desktop_frame()])
+        drive(s, qmp, lines=[(0, 'RETURNED'), (0, self.notice())])
+        self.assertTrue(s.failed)
+        self.assertEqual(qmp.pressed(), [])
+        self.assertEqual(s.state[-1]['status'], 'not_run')
+        s, _ = self.replay([(1, self.notice())], extra=[(1, 'GAME_FAILED')],
+                           assertions=[{'name': 'game-health', 'pattern': '^GAME_FAILED$', 'max': 0}])
+        result = {'outcome': 'pass'}
+        s.finish(result)
+        self.assertEqual(result['outcome'], 'fail')
+        self.assertEqual(len(result['acceptance']['observations']), 1)
+
+    def test_failed_cleanup_with_continue_never_allows_dismissal(self):
+        c = self.definition()
+        c['steps'][1]['on_fail'] = 'continue'
+        s, qmp = self.session(c, frames=[desktop_frame()])
+        drive(s, qmp, lines=[(0, self.notice()), (0, 'RETURNED')])
+        self.assertEqual(s.state[1]['status'], 'fail')
+        self.assertIn('successful cleanup', s.failed)
+        self.assertEqual(qmp.pressed(), [])
+
+    def test_previous_boot_cleanup_never_authorizes_input(self):
+        c = self.definition()
+        c['steps'][1]['settle'] = 1
+        s, qmp = self.session(c, frames=[desktop_frame()])
+        drive(s, qmp, lines=[(0, 'RETURNED'), (0, 'CLEANUP'),
+                            (0.5, 'L:CPU signature=00000680'), (0.5, self.notice())])
+        self.assertEqual(s.state[1]['status'], 'pass')
+        self.assertIn('successful cleanup', s.failed)
+        self.assertEqual(qmp.pressed(), [])
+
+    def test_warning_does_not_excuse_an_obstructed_or_wrong_sized_desktop(self):
+        for frame in (desktop_frame(background=0xe8e8e8), desktop_frame(width=800, height=600)):
+            with self.subTest(size=len(frame)):
+                s, qmp = self.replay([(1, self.notice())], frames=[frame])
+                self.assertEqual(qmp.pressed(), ['esc'])
+                self.assertIn('screen check failed', s.failed)
+                self.assertEqual(s.state[-1]['status'], 'fail')
+
+    def test_repeated_warnings_are_bounded(self):
+        s, qmp = self.replay([(1, self.notice())] * (acceptance.MAX_RESOURCE_RECORDS + 1))
+        self.assertIn('dismissal bound', s.failed)
+        self.assertEqual(qmp.pressed(), [])
+
+    def test_dismissal_deadline_and_existing_failure_remain_effective(self):
+        c = self.definition(); c['steps'][-1]['timeout'] = 4
+        s, qmp = self.session(c, frames=[desktop_frame()])
+        drive(s, qmp, lines=[(0, 'RETURNED'), (0, 'CLEANUP'), (1, self.notice())])
+        self.assertIn('dismissal timeout', s.failed)
+        s, _ = self.replay([(1, self.notice())], extra=[(1, 'GAME_FAILED')], forbid=['^GAME_FAILED$'])
+        self.assertEqual(s.parser.failure['text'], 'GAME_FAILED')
+        result = {'outcome': 'fail', 'reason': 'forbidden game failure'}
+        s.finish(result)
+        self.assertEqual((result['outcome'], result['reason']), ('fail', 'forbidden game failure'))
+        self.assertEqual(len(result['acceptance']['observations']), 1)
+
+    def test_dismissal_requires_earlier_wait_and_desktop_oracle(self):
+        for anchor in (None, False, {}, 'absent', 'desktop'):
+            c = self.definition(); c['steps'][-1]['dismiss_low_resources'] = anchor
+            with self.subTest(anchor=anchor), self.assertRaises(res.Refusal):
+                acceptance.validate_case(c)
+        for screen in (None, {'desktop': False}):
+            c = self.definition(); c['steps'][-1]['screen'] = screen
+            with self.subTest(screen=screen), self.assertRaises(res.Refusal):
+                acceptance.validate_case(c)
+
+
 class SessionTests(Base):
     def test_tcg_gap_assertion_retains_raw_count_and_hardware_rule(self):
         spec = {'name': 'response', 'pattern': r'^\[user \d+\] \[desktop\] not-responding .*state=1 ', 'max': 0,

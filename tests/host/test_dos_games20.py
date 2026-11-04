@@ -108,6 +108,32 @@ def ready_title(root, ident='heretic', image_sha='a' * 64):
 
 
 class CatalogTests(unittest.TestCase):
+    def test_all_dos_and_ipx_returns_check_desktop_after_resource_dismissal(self):
+        suite = json.loads((ROOT / 'tests/suites/acc-t23.json').read_text())
+        recipes = []
+        for case in suite['cases']:
+            if case['id'].startswith(('acc-dos-', 'acc-ipx-')):
+                recipes.extend(case.get('guests', [case]))
+        for case in recipes:
+            with self.subTest(case=case['id']):
+                acceptance.validate_case(case)
+                returns = [s for s in case['steps'] if 'lifecycle stage=cleanup' in str(s.get('wait', ''))]
+                desktops = [s for s in case['steps'] if s.get('dismiss_low_resources')]
+                self.assertTrue(returns)
+                self.assertEqual(len(desktops), len(returns))
+                names = [s.get('name') for s in case['steps']]
+                for returned, desktop in zip(returns, desktops):
+                    anchor = desktop['dismiss_low_resources']
+                    self.assertEqual(anchor, returned['name'])
+                    if case['id'] == 'acc-dos-games':
+                        self.assertEqual(desktop.get('on_fail'), 'continue')
+                    self.assertLess(names.index(anchor), names.index(desktop['name']))
+                    self.assertLess(names.index(returned['name']), names.index(desktop['name']))
+                    self.assertEqual(desktop['screen'], {'geometry': [1024, 768], 'desktop': True})
+                    self.assertTrue(desktop.get('required', True))
+                    self.assertNotIn('known_failure', desktop)
+                    self.assertNotIn('fallback', desktop)
+
     def test_only_complete_promotions_are_runnable_and_inputs_are_preserved(self):
         titles, _ = games.load()
         plans = games.installation_plans()

@@ -72,6 +72,14 @@ static void shell_notice_record(const char *kind, int icon, const char *title, c
     shell_notice_raw(line, &n, sizeof(line), "\"");
     desk_diag_record(line, (int)n);
 }
+/* Paired with the existing singleton notice records. Emit before reusing the
+ * notification data; a repaint or an Esc request alone does not prove closure. */
+static void shell_notification_closed(struct desktop *d)
+{
+    struct sh_notification *n=&d->sh.notification;
+    if (n->active) shell_notice_record("notify-closed",n->icon,n->title,n->text);
+    n->active=0;
+}
 
 /* ---- theme hooks ------------------------------------------------------- */
 /* Every shell colour is a theme colour (desk_theme; DU_* are the same
@@ -2475,8 +2483,11 @@ void desk_shell_notify(struct desktop *d,const char *title,const char *text,int 
     int attention=icon==DU_DLG_ICON_WARNING || icon==DU_DLG_ICON_ERROR;
     if (n->active && n->balloon && !attention && action!=SH_NOTIFY_MEDIA && d->now_ns<n->expires) return;
     int repeat=n->active && n->action==SH_NOTIFY_VOLUME && action==SH_NOTIFY_VOLUME;
-    if (!repeat) shell_notice_record("notify",icon,title,text);
     if (n->active) damage(d,notification_outer(d));
+    if (!repeat) {
+        shell_notification_closed(d);
+        shell_notice_record("notify",icon,title,text);
+    }
     program_balloon_dismiss(d,0x403);
     n->slide=repeat ? n->slide : 20;
     if (!repeat) n->started=d->now_ns;
@@ -4370,6 +4381,8 @@ int desk_internal_notice(struct desktop *d, int kind)
 { return internal_open(d,kind,1); }
 void desk_internal_closed(struct desktop *d, int index)
 {
+    if (d->clients[index].internal==DESK_INTERNAL_MESSAGE)
+        shell_notice_record("message-closed",d->sh.message_kind,d->sh.message_title,d->sh.message_text);
     if(d->clients[index].console_view)dc_release(d,index);
     if (d->clients[index].internal==DESK_INTERNAL_SHORTCUT_WIZARD && d->sh.folder) { d->sh.folder->wizard_window=-1; desk_folder_shortcut_close(d); }
     if (d->about == index) d->about = -1;
@@ -5330,7 +5343,7 @@ int desk_shell_button(struct desktop *d, int button, int down)
     /* The visible orb wins input over notifications underneath its circle. */
     if (desk_start_contains(d, x, y)) {
         if (d->sh.notification.active) {
-            program_balloon_dismiss(d,0x403); damage(d,notification_outer(d)); d->sh.notification.active=0; damage(d,notification_icon_box(d));
+            program_balloon_dismiss(d,0x403); damage(d,notification_outer(d)); shell_notification_closed(d); damage(d,notification_icon_box(d));
         }
         if (button == CIUKI_BUTTON_LEFT) desk_menu_open(d, SH_MENU_START, 0, 0);
         return 1;
@@ -5340,7 +5353,7 @@ int desk_shell_button(struct desktop *d, int button, int down)
             struct sh_notification *n=&d->sh.notification;
             struct desk_box b=notification_box(d);
             int close=desk_contains((struct desk_box){b.x+b.w-26,b.y+12,18,18},x,y);
-            damage(d,notification_outer(d)); n->active=0; damage(d,notification_icon_box(d));
+            damage(d,notification_outer(d)); shell_notification_closed(d); damage(d,notification_icon_box(d));
             if (d->sh.balloon_window) { program_balloon_dismiss(d,close ? 0x403u : 0x405u); return 1; }
             if (close) return 1;
             if (n->action==SH_NOTIFY_NETWORK) {
@@ -5355,7 +5368,7 @@ int desk_shell_button(struct desktop *d, int button, int down)
         return 1;
     }
     if (d->sh.notification.active) {
-        program_balloon_dismiss(d,0x403); damage(d,notification_outer(d)); d->sh.notification.active=0; damage(d,notification_icon_box(d));
+        program_balloon_dismiss(d,0x403); damage(d,notification_outer(d)); shell_notification_closed(d); damage(d,notification_icon_box(d));
     }
     struct desk_box bar = desk_taskbar(d);
     if (y >= 0 && y < DESK_BAR) {
@@ -5595,7 +5608,7 @@ void desk_shell_tick(struct desktop *d)
     if (n->active) {
         uint64_t age=d->now_ns>=n->started ? d->now_ns-n->started : 0;
         int slide=age>=160000000ull ? 0 : 20-(int)(age/8000000ull);
-        if (d->now_ns>=n->expires) { program_balloon_dismiss(d,0x404); damage(d,notification_outer(d)); n->active=0; damage(d,notification_icon_box(d)); }
+        if (d->now_ns>=n->expires) { program_balloon_dismiss(d,0x404); damage(d,notification_outer(d)); shell_notification_closed(d); damage(d,notification_icon_box(d)); }
         else if (slide!=n->slide) {
             damage(d,notification_outer(d)); n->slide=slide; damage(d,notification_outer(d));
         }
@@ -6543,7 +6556,7 @@ int desk_shell_key(struct desktop *d, int code, int value)
     }
     if (d->sh.volume_open && code == DU_KEY_ESC) { if (value) { d->sh.volume_open = 0; damage(d, outer(volume_popup(d))); } return 1; }
     if (d->sh.notification.active && code==DU_KEY_ESC) {
-        if (value) { program_balloon_dismiss(d,0x403); damage(d,notification_outer(d)); d->sh.notification.active=0; damage(d,notification_icon_box(d)); }
+        if (value) { program_balloon_dismiss(d,0x403); damage(d,notification_outer(d)); shell_notification_closed(d); damage(d,notification_icon_box(d)); }
         /* A balloon may dismiss itself, but cannot consume a program's Esc. */
         if (d->focus<0 || d->clients[d->focus].internal==DESK_INTERNAL_MESSAGE) return 1;
     }

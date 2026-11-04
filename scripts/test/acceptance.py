@@ -44,6 +44,12 @@ last `[desktop] focus` record matches `press_when`; a focus matching
 A step with `template` expands to a standard boot (loader key, kernel,
 desktop, display mode record).
 
+`dismiss_low_resources` names an earlier successful cleanup wait. Before its
+desktop screen check, the step cancels only recognised low-disk warnings still
+outstanding in serial, retaining matching close acknowledgments and Esc stimuli.
+Out-of-memory and full-disk notices remain failures throughout the current boot.
+This never replaces a game predicate or relaxes the screen oracle.
+
 QEMU Machine Protocol sources: input-send-event, blockdev-change-medium,
 eject, screendump, RESET and SHUTDOWN events
 (https://www.qemu.org/docs/master/interop/qemu-qmp-ref.html); -no-reboot is
@@ -78,7 +84,7 @@ CASE_KEYS = {'id', 'kind', 'probe', 'profile', 'timeout', 'expected', 'item', 'i
              'browser_download', '_browser_ports', 'blocking', '_run_id', '_prune_keep', 'dos_game', 'dos_install', 'guests', '_lan', 'lan_fixture', 'winsock_probe', 'selftest', 'dos_extenders', 'play_gate'}
 STEP_KEYS = {'name', 'check', 'wait', 'fail', 'since', 'timeout', 'wait_event', 'settle', 'actions',
              'screen_settle', 'screen', 'required', 'on_fail', 'known_failure', 'requires', 'unless', 'fallback',
-             'arm', 'note', 'wizard'}
+             'arm', 'note', 'wizard', 'dismiss_low_resources'}
 TEMPLATE_KEYS = {'template', 'prefix', 'check', 'note', 'settle', 'timeout', 'user', 'password'}
 ACTION_KEYS = {'keys', 'text', 'pause', 'media', 'screendump', 'sleep', 'hold', 'mouse', 'power_cut'}
 ASSERTION_KEYS = {'name', 'check', 'pattern', 'from', 'to', 'min', 'max', 'required', 'known_failure', 'note', 'tcg_user_work'}
@@ -116,6 +122,11 @@ DESKTOP = r'\[user \d+\] \[desktop\]'
 WINDOW_RECORD = re.compile(r'^\[user \d+\] \[desktop\] window pid=(?P<pid>\d+) window=(?P<window>\d+) owner=(?P<owner>\d+) '
                            r'modal=(?P<modal>[01]) state=(?P<state>[a-z]+) title=(?P<title>\S+)$')
 FOCUS_RECORD = re.compile(r'^\[user \d+\] \[desktop\] focus pid=(?P<pid>\d+) window=(?P<window>\d+) ')
+NOTICE_RECORD = re.compile(r'^\[user (?P<source>\d+)\] \[desktop\] (?P<kind>message|notify)(?P<closed>-closed)? icon=(?P<icon>\w+) '
+                           r'title="(?P<title>[^"]*)" text="(?P<text>[^"]*)"$')
+LOW_RESOURCE_DISK = re.compile(r'^Drive [C-Z]: is running low on disk space\.'
+                               r'\|To free space by deleting old or unnecessary files, click Disk Cleanup\.$')
+MAX_RESOURCE_RECORDS = 8
 # sec-user-06: the trusted LOGON service and its UI (apps/logon/coordinator.c
 # lgn_note, apps/logon/ui.c view_record; debug_write prefixes "[user N] ").
 LOGON = r'\[user \d+\] \[logon\]'
@@ -578,6 +589,12 @@ def validate_case(case, root=ROOT):
                where + ': screen_settle stable, timeout, changed, region')
         screen = step.get('screen')
         refuse(screen is None or isinstance(screen, dict) and set(screen) <= {'geometry', 'desktop', 'region', 'sha256', 'indexed_ddraw'}, where + ': screen geometry, desktop, region, sha256, indexed_ddraw')
+        if 'dismiss_low_resources' in step:
+            anchor = step['dismiss_low_resources']
+            refuse(isinstance(anchor, str) and any(s['name'] == anchor and s.get('wait') for s in steps[:index]),
+                   where + ': dismiss_low_resources names an earlier serial wait')
+            refuse(screen is not None and screen.get('desktop', True) is True,
+                   where + ': dismiss_low_resources requires a desktop screen check')
         if screen and 'indexed_ddraw' in screen:
             indexed = screen['indexed_ddraw']
             refuse(isinstance(indexed, dict) and set(indexed) == {'width', 'height', 'cycled'}
@@ -1212,6 +1229,8 @@ class Session:
             self.phase = 'screen'
             return True
         if phase == 'screen':
+            if 'dismiss_low_resources' in step and not self._dismiss_low_resources(step, now, qmp):
+                return False
             if step['name'] == 'play' and self.case.get('dos_game') and self.audio_capture:
                 title, _ = dos_games.title_for(self.case['dos_game']['title'], self.root)
                 # Keep playing/capturing after the wall-time actions: TCG's
@@ -1236,6 +1255,84 @@ class Session:
             self._next()
             return True
         raise AssertionError(phase)
+
+    def _dismiss_low_resources(self, step, now, qmp):
+        """Cancel only low-space warnings, after cleanup and with serial closure.
+
+        The shell's singleton message and notification emit matching *-closed
+        records when removed (including replacement and balloon expiry). Neither
+        a key request nor the desktop colour oracle acknowledges dismissal.
+        """
+        ctx = self.ctx
+        if 'lowres' not in ctx:
+            anchor = next(s for s in self.state if s['name'] == step['dismiss_low_resources'])
+            if (anchor['status'] != 'pass' or not anchor.get('matched') or
+                    anchor['matched'][-1]['line'] <= self.parser.boot_start()):
+                raise StepFailure('resource dismissal requires a successful cleanup wait', 'pattern')
+            ctx['lowres'] = {'scan': self.parser.boot_start(), 'boot': self.parser.boot,
+                             'count': 0, 'pending': {}, 'due': now}
+        state = ctx['lowres']
+        if state['boot'] != self.parser.boot:
+            raise StepFailure('resource dismissal requires cleanup in the current boot', 'pattern')
+        if now >= ctx['deadline']:
+            raise StepFailure('step %s: resource dismissal timeout awaiting serial closure' % step['name'], 'timeout')
+        # Scan before issuing any input, including while a previous Esc settles.
+        # Unexpected errors remain failures for the boot, even if later closed.
+        for row in self.parser.lines[state['scan']:]:
+            match = NOTICE_RECORD.fullmatch(row['text'])
+            if not match:
+                if re.match(r'^' + DESKTOP + r' (?:message|notify)(?:-closed)? ', row['text']):
+                    raise StepFailure('step %s: malformed shell notice at line %d' %
+                                      (step['name'], row['i'] + 1), 'pattern')
+                continue
+            notice = match.groupdict()
+            title, text = notice['title'], notice['text']
+            if title in ('Out of memory', 'Out of disk space'):
+                raise StepFailure('step %s: resource exhaustion at line %d: %s' %
+                                  (step['name'], row['i'] + 1, row['text']), 'pattern')
+            recognised = notice['icon'] == 'warning' and title == 'Low disk space' and LOW_RESOURCE_DISK.fullmatch(text)
+            if not recognised:
+                if notice['kind'] == 'message' or notice['icon'] in ('warning', 'error'):
+                    raise StepFailure('step %s: unexpected shell notice at line %d: %s' %
+                                      (step['name'], row['i'] + 1, row['text']), 'pattern')
+                continue
+            identity = tuple(notice[k] for k in ('source', 'kind', 'icon', 'title', 'text'))
+            if notice.pop('closed'):
+                opened = [i for i, n in state['pending'].items() if n['identity'] == identity]
+                # Do not let an ambiguous/stale acknowledgment retire multiple
+                # opens. Normal singleton replacement records close before open.
+                if len(opened) == 1:
+                    previous = state['pending'].pop(opened[0])
+                    if previous.get('observation'):
+                        previous['observation'].update(action='closed', closed_line=row['i'] + 1,
+                                                       closed_record=row['text'], closed_t=row['t'])
+            else:
+                state['pending'][row['i']] = {'identity': identity, 'row': row, 'notice': notice}
+        state['scan'] = len(self.parser.lines)
+        for pending in state['pending'].values():
+            if 'observation' in pending:
+                continue
+            state['count'] += 1
+            row = pending['row']
+            observation = {'event': 'low-resource', 'step': step['name'], 'line': row['i'] + 1,
+                           't': row['t'], 'record': row['text'], **pending['notice'], 'action': 'pending'}
+            self.observations.append(observation)
+            pending['observation'] = observation
+            if state['count'] > MAX_RESOURCE_RECORDS:
+                raise StepFailure('step %s: repeated low-resource notices exceed dismissal bound' % step['name'], 'pattern')
+        if now < state['due']:
+            return False
+        if state['pending']:
+            # The balloon consumes the first Esc, then the message may cancel.
+            # Wait for that specific notice's acknowledgment before pressing again.
+            if any(n['observation']['action'] == 'esc-requested' for n in state['pending'].values()):
+                return False
+            pending = min(state['pending'].values(), key=lambda n: n['notice']['kind'] != 'notify')
+            self._perform({'chord': ['esc'], 'hold': 0.2, 'pause': 0.5}, qmp, now)
+            pending['observation'].update(action='esc-requested', action_t=self._rel(now))
+            state['due'] = now + (0.5 if len(state['pending']) > 1 else 3)
+            return False
+        return True
 
     def _status(self, name):
         return next((s['status'] for s in self.state if s['name'] == name), None)

@@ -323,11 +323,34 @@ static void late_autoplay_window(unsigned mode, int win32, int exclusive)
     wm_end();
 }
 
+static void notice_records(void)
+{
+    const char *title="Low disk space";
+    const char *text="Drive C: is running low on disk space.\nTo free space by deleting old or unnecessary files, click Disk Cleanup.";
+    wm_begin(WM_SOFTWARE,1);
+    fputs("BEGIN notice closure\n",stderr);
+    desk_shell_confirm(&d,title,text,DU_DLG_ICON_WARNING,SH_CONFIRM_CLEANUP);
+    desk_shell_notify(&d,title,text,DU_DLG_ICON_WARNING,SH_NOTIFY_LOWRES);
+    tap(DU_KEY_ESC); assert(!d.sh.notification.active && d.sh.confirm);
+    tap(DU_KEY_ESC); assert(!d.sh.confirm && d.focus<0);
+    /* Expiration and replacement acknowledge removal too, without input. */
+    desk_shell_notify(&d,title,text,DU_DLG_ICON_WARNING,SH_NOTIFY_LOWRES);
+    d.now_ns=d.sh.notification.expires; desk_shell_tick(&d);
+    assert(!d.sh.notification.active);
+    desk_shell_notify(&d,title,text,DU_DLG_ICON_WARNING,SH_NOTIFY_LOWRES);
+    desk_shell_notify(&d,title,text,DU_DLG_ICON_WARNING,SH_NOTIFY_LOWRES);
+    tap(DU_KEY_ESC); assert(!d.sh.notification.active);
+    desk_shell_confirm(&d,title,text,DU_DLG_ICON_WARNING,SH_CONFIRM_CLEANUP);
+    desk_shell_confirm(&d,title,text,DU_DLG_ICON_WARNING,SH_CONFIRM_CLEANUP);
+    tap(DU_KEY_ESC); assert(!d.sh.confirm);
+    fputs("END notice closure\n",stderr);
+    wm_end();
+}
 int main(void)
 {
     (void)wm_rows; (void)wm_fuzz; (void)report;
     (void)command_redraw; (void)covered_scenario; (void)restack_scenario; (void)internal_scenario; (void)native_topmost_scenario; (void)fuzz;
-    episodes(); sampling();
+    episodes(); sampling(); notice_records();
     for (unsigned m=0;m<WM_MODES;m++) {
         delivery(m);
         menu_notice(m);
