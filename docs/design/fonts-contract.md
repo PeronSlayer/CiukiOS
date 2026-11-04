@@ -584,3 +584,67 @@ Wine Wingdings has 50 glyphs, including the tested bullet; Symbol has 192.
 `GetGlyphIndices` for bitmap faces returns their ANSI character code, matching
 Wine's bitmap path; indexes are not sfnt glyph numbers. Removal and re-addition
 retain all strikes of a referenced NE resource until its last realization ends.
+
+## fx-os-symbols semantic repertoire
+
+Research checked on 2026-11-04. This supersedes the 50-glyph Wingdings limit
+above. [Microsoft's Wingdings family description](https://learn.microsoft.com/en-us/typography/font-list/wingdings)
+identifies document/control pictograms, checkboxes, arrows, bullets and ornaments;
+it does not license the proprietary outlines. The
+[OpenType symbol recommendations](https://learn.microsoft.com/en-us/typography/opentype/otspec170/recom#non-standard-symbol-fonts)
+require a Windows platform 3/encoding 0, format 4 cmap using the F000 offset.
+The Resource Kit `wrkc11_3.htm`, “How Windows 98 Matches Fonts”, prioritizes
+charset, pitch and family when matching. Existing GDI `face_glyph` and libfont
+symbol selection already implement the required byte/PUA mapping; retain them.
+
+The independently published source-reference table in Unicode's
+[N4384 / L2/12-368, section 7, pp. 68–71](https://www.unicode.org/L2/L2012/12368-n4384.pdf)
+defines 221 Wingdings pictogram identities (decimal references 1033–1254,
+excluding 1127). Add space for 222 supported byte codes. The checked-in
+`assets/fonts/fallback/wingdings-map.tsv` records those identities and names;
+the host coverage oracle is separately checked in under `tests/host/font/`.
+Controls 00–1F, 7F and FF stay missing. FF is a proprietary Windows logo with
+no semantic Unicode mapping, so neither another logo nor an arbitrary symbol
+is an acceptable replacement. This does not add Wingdings 2/3 or Webdings.
+
+Build `wingding.ttf` entirely from Noto Sans Symbols 2 version 2.008 and
+Noto Sans Symbols version 2.003, under
+[SIL OFL 1.1](https://github.com/notofonts/symbols/blob/main/OFL.txt).
+Keep hashed original font inputs, attribution, the license and an offline
+FontTools recipe with the payload. Do not merge LGPL Wine outlines into the
+OFL derivative. Its compatibility family name remains Wingdings; its unique
+and PostScript names identify Ciuki Semantic Symbols. Wine Symbol is unchanged;
+the Wine Wingdings SFD remains documented as the previous replacement source.
+
+Retain the previous Wine replacement's 2048 units/em, ascender/descender,
+line spacing, maximum advance (2186) and advances of all 49 previously mapped codes. Fit each Noto
+outline uniformly within that code's cell and the existing ascent/descent,
+with no proprietary outline matching claim. New codes use scaled Noto
+advances capped at the existing maximum. The font has only the symbol cmap, so Unicode semantic equivalents
+are build-time identities, not a new runtime text interpretation or a linked
+font index. GDI/libfont fallback policy and memory budgets remain unchanged.
+`test_fallback.py` checks exact coverage, all byte/PUA pairs, missing results,
+face-local glyph-index round trips, source/hash provenance, layout metrics,
+and real document text drawing against reviewed raster goldens.
+`test_symbol_sources.py` independently verifies every pictogram against its
+licensed Noto source: contour topology and a uniformly scaled/translated
+outline must match within integer-coordinate rounding. It uses the reviewed
+oracle rather than the production map or builder, and requires FontTools.
+
+The fx-os-symbols review follow-up preserves the previous replacement's OS/2
+decoration and script metrics as explicit build inputs: strikeout size/position
+102/530; subscript size 1331/1433 and offset 0/286; superscript size 1331/1433
+and offset 0/983 (design units). The previous TTF's SHA-256 matches
+`wingdings-metrics.json`'s `previous_sha256`; these are numeric metrics, with
+no previous outlines incorporated. Microsoft's
+[OS/2 metric definitions](https://learn.microsoft.com/en-us/typography/opentype/spec/os2#ysubscriptxsize)
+specify script sizes and offsets in design units, with positive strikeout
+positions above the baseline. At a 20 px em, GDI must retain a 1 px strikeout
+5 px above the baseline and nonzero script sizes. Explicitly preserve
+`fsType = 0` (installable embedding): the
+[OS/2 embedding specification](https://learn.microsoft.com/en-us/typography/opentype/spec/os2#fstype)
+distinguishes that from value 4, which limits documents to Preview & Print.
+The retained OFL license permits embedding. Never inherit these fields from
+FontBuilder defaults. Regressions assert raw OS/2 and GDI outline metrics,
+compare a struck Wingdings run to its plain pixels plus the expected bar,
+and rebuild twice byte-for-byte; existing symbol/document goldens stay fixed.
