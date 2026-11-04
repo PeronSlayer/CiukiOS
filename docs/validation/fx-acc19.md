@@ -75,6 +75,35 @@ DAC/straight-line port commit and its final guard run with interrupts disabled.
 Host regressions compare interrupted replay with scalar instruction
 prefixes in V86/PM; the counted shortcut is restricted to PM32 by design.
 
+The later `fx-acc19-review-2134.md` finds a remaining REP OUTS gap: the
+scalar emulator can yield while fetching its source after replay's lease
+check. The [QEMU DAC implementation](https://github.com/qemu/qemu/blob/v9.2.0/hw/display/vga.c)
+still requires every component to be accounted for. Preflight each physical
+REP element's segment/range and source with interrupts enabled, then
+disable interrupts, recheck all replay stopping conditions, and commit
+the port effect together with ESI/ECX/EIP retirement. Leave preflight
+faults to the next scalar trap; do not page or reflect exceptions inside
+the IRQ-excluded commit. Keep windowed scalar emulation unchanged.
+Exercise real pool-resolution preemption during the source read in both
+V86 and PM, checking the unchanged frame, hardware/shadow DAC and cursors.
+The source-read regression fails against `ecdb7597b`: Alt+Enter during
+the read permits one more physical DAC component. The fixed native
+fixture passes 72 source-read interruption cases, including pending
+return, revocation, power, IRQ/tick, debugger, owner loss and completed
+window transitions. A reschedule serviced by the pool resolver is no
+longer pending; the earlier matrix retains pending-reschedule coverage.
+Another 72 scalar comparisons cover V86/PM16/PM32, byte/word/dword OUTS,
+address and ES overrides, REP/REPNE, both DF directions and preserved
+upper register halves. Their physical replay callbacks assert IRQs are
+disabled, and the fixture checks IRQ restoration after replay.
+The focused VGA sanitizer run completes the existing 1,079,298 VGA checks,
+333 interruption comparisons and all 144 new REP cases before the sandbox
+prevents LeakSanitizer from finishing. The full DOS runner completes
+174,268,149 default functional checks and 24 groups: 13 pass, 11 stop at
+that same leak-check restriction. Canonical i686 compilation of the four
+affected kernel units passes. Exact commands and logs are in the report;
+these results do not establish leak freedom or qualify a runtime image.
+
 ## Supplied evidence
 
 Terminal Velocity's serial lines 2191 through 2647 show a paced Esc break

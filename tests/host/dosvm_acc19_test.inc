@@ -76,6 +76,8 @@ static void test_acc19_idle_keyboard(void)
     printf("fx-acc19: %u calibrated idle/keyboard cases, 50-300 ms presses, fast FIFO typing, extended keys and off-CPU freeze PASS\n", cases);
 }
 static void test_acc19_vga_stop(void);
+static void test_acc19_rep_source_stop(void);
+static void test_acc19_rep_forms(void);
 static void test_acc19_vga(void)
 {
     window_fixtures();
@@ -132,6 +134,8 @@ static void test_acc19_vga(void)
     fs_expected_owner = 0;
     puts("fx-acc19 VGA: trapped VGA-owner PM/V86 palettes use <=2 exits, physical/shadow bytes and cursor equal the 769-exit scalar oracle PASS");
     test_acc19_vga_stop();
+    test_acc19_rep_source_stop();
+    test_acc19_rep_forms();
 }
 
 enum acc19_stop {
@@ -318,4 +322,170 @@ static void test_acc19_vga_stop(void)
     }
     fs_expected_owner = 0;
     printf("fx-acc19 VGA: %u live-owner replay interruptions match scalar retirement, no subsequent physical access PASS\n", cases);
+}
+
+static void acc19_source_preempt(void)
+{
+    /* This is the production pool resolver's preemption point, before it
+     * lends the source frame, even when that frame is already resident. */
+    CHECK(cpu_flags & V86_IF);
+    CHECK(dosvm_fullscreen_vga_lease(acc19_stop_vm));
+    preempt_hook = 0;
+    acc19_interrupt();
+}
+static void test_acc19_rep_source_stop(void)
+{
+    unsigned cases = 0;
+    for (unsigned pm = 0; pm < 2; pm++) {
+        for (unsigned kind = 0; kind < ACC19_STOP_COUNT; kind++) {
+            /* The resolver services a reschedule request immediately;
+             * it is no longer pending when the source read resumes. */
+            if (kind == ACC19_RESCHED) continue;
+            for (unsigned prefix = 1; prefix <= 5; prefix += 2) {
+                struct dosvm *v = fx27_vm(pm);
+                fs_expected_owner = v; v->owner_pid = 10;
+                CHECK(dosvm_input_focus(v->info.key, true));
+                v->fullscreen_parked = true; CHECK(!dosvm_fullscreen_enter(v->info.key));
+                v->fullscreen_parked = false;
+                hardware = card_bus; vga_hardware_load(&v->vga, &hardware);
+                fullscreen_status_virtual = false;
+                struct vm_block source = {0};
+                CHECK(dosvm_pool_alloc(v, &source, PAGE_SIZE));
+                uint8_t data[12]; for (unsigned i = 0; i < sizeof(data); i++) data[i] = 7 + 3 * i;
+                CHECK(!dosvm_write(v, source.base, data, sizeof(data)));
+                uint32_t linear = v->memory.pool.window_base;
+                dosvm_pool_window(v, 0, source.base);
+                const uint8_t code[] = {0xF3, 0x6E, 0x90};
+                CHECK(!dosvm_write(v, 0x30000, code, sizeof(code)));
+                cur.tf.eip = fx27_code(pm); cur.tf.edx = 0x3C9;
+                cur.tf.esi = pm ? linear : 0; cur.tf.ecx = sizeof(data);
+                if (!pm) cur.ds = linear >> 4;
+                cvga_write_port(&v->vga, 0x3C8, 0); cvga_write_port(&fs_card, 0x3C8, 0);
+                struct task *prior = g_current; g_current = v->task;
+                for (unsigned i = 0; i < prefix; i++) {
+                    CHECK(!(pm ? dpmi_io_repeat(v, &cur) : v86_emulate(&v->monitor, &cur)));
+                    CHECK(cur.tf.eip == fx27_code(pm) && cur.tf.ecx == sizeof(data) - i - 1);
+                }
+                struct v86_frame before = cur;
+                uint8_t dac[256][3]; memcpy(dac, fs_card.dac, sizeof(dac));
+                uint8_t pending[3]; memcpy(pending, fs_card.dac_pending, sizeof(pending));
+                uint8_t index = fs_card.dac_index, component = fs_card.dac_component;
+                CHECK(dosvm_pool_page_state(v, source.base) == VM_PAGE_RESIDENT);
+                /* Retain the real resident backing but force the next
+                 * source read through its yield-capable pool resolver. */
+                pte_set(v, linear, 0);
+                acc19_stop_vm = v; acc19_stop_kind = kind; acc19_stop_after = prefix;
+                acc19_port_count = prefix; acc19_after_stop = 0; acc19_stopped = false; acc19_status = false;
+                hardware.in = acc19_card_in; hardware.out = acc19_card_out;
+                preempt_hook = acc19_source_preempt;
+                uint32_t batched = v->perf.batched;
+                CHECK(!dosvm_port_bursts(v, &cur));
+                CHECK(!preempt_hook && acc19_stopped);
+                if (acc19_port_count != prefix || acc19_after_stop)
+                    fprintf(stderr, "acc19 source stop pm=%u kind=%u prefix=%u ports=%u extra=%u\n",
+                        pm, kind, prefix, acc19_port_count, acc19_after_stop);
+                CHECK(acc19_port_count == prefix && !acc19_after_stop);
+                CHECK(!memcmp(&before, &cur, sizeof(cur)) && v->perf.batched == batched);
+                CHECK(!memcmp(dac, fs_card.dac, sizeof(dac)) && !memcmp(dac, v->vga.dac, sizeof(dac)));
+                CHECK(fs_card.dac_index == index && fs_card.dac_component == component);
+                CHECK(v->vga.dac_index == index && v->vga.dac_component == component);
+                CHECK(!memcmp(pending, fs_card.dac_pending, sizeof(pending)));
+                CHECK(!memcmp(pending, v->vga.dac_pending, sizeof(pending)));
+                CHECK(cpu_flags & V86_IF);
+                g_current = prior; hardware = card_bus;
+                acc19_stop_vm = 0; acc19_stopped = false;
+                fullscreen_owner = v; v->fullscreen = true;
+                fullscreen_return = fullscreen_revoked = fullscreen_power = false;
+                g_need_resched = false; v->dpmi.dr7 = v->dpmi.return_steps = 0;
+                v->monitor.pic[0].imr = 0xFF;
+                (void)dosvm_fullscreen_input(INPUT_RESYNC, 0, 0);
+                dosvm_pool_window(v, 0, 0); dosvm_pool_free(v, &source);
+                CHECK(!dosvm_fullscreen_leave(v->info.key, false));
+                destroy(v, true); empty(); cases++;
+            }
+        }
+    }
+    fs_expected_owner = 0;
+    printf("fx-acc19 REP OUTS: %u source-read preemptions preserve frame, count and hardware/shadow DAC cursors PASS\n", cases);
+}
+
+static unsigned acc19_atomic_ports;
+static void acc19_atomic_out(void *arg, uint16_t port, uint8_t value)
+{
+    CHECK(!(cpu_flags & V86_IF));
+    acc19_atomic_ports++;
+    cvga_write_port(arg, port, value);
+}
+static void test_acc19_rep_forms(void)
+{
+    unsigned cases = 0;
+    for (unsigned mode = 0; mode < 3; mode++) {
+        bool pm = mode != 0, big = mode == 2;
+        struct dosvm *v = fx27_vm(pm);
+        if (pm) {
+            dpmi_desc_set(v->dpmi.ldt[900], big ? 0 : 0x30000, big ? UINT32_MAX : 0xFFFF, 0xFA, big ? 0x40 : 0);
+            dpmi_desc_set(v->dpmi.ldt[901], 0x40000, 0xFFFF, 0xF2, 0x40);
+            client_desc(v, 902, 0x50000, 0xFFFF, 0xF2, 0x40);
+            cur.tf.es = DPMI_SEL(902);
+        } else { cur.ds = 0x4000; cur.es = 0x5000; }
+        fs_expected_owner = v; v->owner_pid = 10;
+        CHECK(dosvm_input_focus(v->info.key, true));
+        v->fullscreen_parked = true; CHECK(!dosvm_fullscreen_enter(v->info.key));
+        v->fullscreen_parked = false;
+        hardware = card_bus; fullscreen_status_virtual = false;
+        cvga_state *initial = malloc(sizeof(*initial)); CHECK(initial);
+        memcpy(initial, &v->vga, sizeof(*initial));
+        struct v86_frame initial_frame = cur;
+        uint8_t data[64];
+        for (unsigned seg = 0; seg < 2; seg++) {
+            for (unsigned i = 0; i < sizeof(data); i++) data[i] = (7 + 3 * i + 17 * seg) & 63;
+            CHECK(!dosvm_write(v, 0x40030 + 0x10000 * seg, data, sizeof(data)));
+        }
+        struct task *prior = g_current; g_current = v->task;
+        for (unsigned bytes = 1; bytes <= 4; bytes *= 2)
+            for (unsigned address = 0; address < 2; address++)
+                for (unsigned backwards = 0; backwards < 2; backwards++)
+                    for (unsigned segment = 0; segment < 2; segment++) {
+                        bool a32 = big != (address != 0);
+                        uint8_t code[8]; unsigned len = 0;
+                        if (segment) code[len++] = 0x26;
+                        if (address) code[len++] = 0x67;
+                        if (bytes != 1 && bytes != (big ? 4u : 2u)) code[len++] = 0x66;
+                        code[len++] = address ? 0xF2 : 0xF3;
+                        code[len++] = bytes == 1 ? 0x6E : 0x6F; code[len] = 0x90;
+                        CHECK(!dosvm_write(v, 0x30000, code, len + 1));
+                        struct v86_frame expected = {0};
+                        uint8_t dac[256][3], pending[3], index = 0, component = 0;
+                        for (unsigned replay = 0; replay < 2; replay++) {
+                            memcpy(&v->vga, initial, sizeof(*initial));
+                            hardware = card_bus; vga_hardware_load(&v->vga, &hardware);
+                            cur = initial_frame; cur.tf.eip = big ? 0x30000 : 0;
+                            cur.tf.edx = 0x3C9;
+                            cur.tf.ecx = 4 | (a32 ? 0 : 0xBEEF0000u);
+                            cur.tf.esi = (backwards ? 0x30 + 3 * bytes : 0x30) | (a32 ? 0 : 0xFACE0000u);
+                            cur.tf.eflags = (cur.tf.eflags & ~0x400u) | (backwards ? 0x400u : 0);
+                            for (unsigned i = 0; i < (replay ? 1u : 4u); i++)
+                                CHECK(!(pm ? dpmi_io_repeat(v, &cur) : v86_emulate(&v->monitor, &cur)));
+                            if (!replay) {
+                                expected = cur; memcpy(dac, fs_card.dac, sizeof(dac));
+                                memcpy(pending, fs_card.dac_pending, sizeof(pending));
+                                index = fs_card.dac_index; component = fs_card.dac_component;
+                            } else {
+                                acc19_atomic_ports = 0; hardware.out = acc19_atomic_out;
+                                CHECK(!dosvm_io_burst(v, &cur) && acc19_atomic_ports);
+                                CHECK(!memcmp(&expected, &cur, sizeof(cur)));
+                                CHECK(!memcmp(dac, fs_card.dac, sizeof(dac)) && !memcmp(dac, v->vga.dac, sizeof(dac)));
+                                CHECK(!memcmp(pending, fs_card.dac_pending, sizeof(pending)));
+                                CHECK(!memcmp(pending, v->vga.dac_pending, sizeof(pending)));
+                                CHECK(fs_card.dac_index == index && fs_card.dac_component == component);
+                                CHECK(v->vga.dac_index == index && v->vga.dac_component == component);
+                                CHECK(cpu_flags & V86_IF); cases++;
+                            }
+                        }
+                    }
+        g_current = prior; hardware = card_bus; free(initial);
+        CHECK(!dosvm_fullscreen_leave(v->info.key, false)); destroy(v, true); empty();
+    }
+    fs_expected_owner = 0;
+    printf("fx-acc19 REP OUTS: %u V86/PM16/PM32 byte/word/dword, address/segment override and DF cases match scalar, IRQ-excluded ports PASS\n", cases);
 }
