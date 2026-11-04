@@ -1,4 +1,4 @@
-/* IShellLink A/W + IPersistFile, using f5-09's counted CIUKLNK3 format.
+/* IShellLink A/W + IPersistFile, using the counted CIUKLNK3/v4 format.
  * No host shell or command interpolation. SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <w32/shell.h>
 #define E_INVALID ((HRESULT)0x80070057u)
@@ -9,6 +9,7 @@ struct interface {const void *const *vt;struct link *owner;};
 struct link {
   struct interface a,w,p;
   ULONG refs;BOOL dirty;DWORD show;LONG icon_index;uint16_t hotkey;
+  BOOL has_identity;uint8_t identity[32];
   char label[64],target[260],args[1024],cwd[260],icon[260],filename[260];
 };
 int shell_guid(const SHELL_GUID *g,DWORD a) {
@@ -46,7 +47,14 @@ static HRESULT get(const char *s,void *out,int cap,int wide){
   BOOL used=0;return WideCharToMultiByte(1252,0,w,-1,out,cap,0,&used)>0 && !used?0:E_INVALID;
 }
 static HRESULT set_field(struct interface *i,char *field,DWORD cap,const void *s,int wide){
-  HRESULT r=set(field,cap,s,wide);if(!r)i->owner->dirty=1;return r;
+  struct link *l=i->owner;char old_target[260];
+  if(field==l->target)w32_copy(old_target,l->target,sizeof(old_target));
+  HRESULT r=set(field,cap,s,wide);
+  if(!r){
+    l->dirty=1;
+    if(field==l->target && w32_strcmp(old_target,l->target))l->has_identity=0;
+  }
+  return r;
 }
 static HRESULT W32API path_a(struct interface *i,char *out,int cap,void *data,DWORD flags){(void)flags;if(data)w32_fill(data,0,sizeof(WIN32_FIND_DATAA));return get(i->owner->target,out,cap,0);}
 static HRESULT W32API path_w(struct interface *i,WCHAR *out,int cap,void *data,DWORD flags){(void)flags;if(data)w32_fill(data,0,sizeof(WIN32_FIND_DATAW));return get(i->owner->target,out,cap,1);}
@@ -92,8 +100,9 @@ static HRESULT W32API save(struct interface *i,const WCHAR *name,BOOL remember){
   }
   if(!valid(l))return E_INVALID;
   uint8_t *bytes=shell_alloc(4096);if(!bytes)return (HRESULT)0x8007000eu;
-  w32_copy(bytes,"CIUKLNK3",8);w32_put32(bytes+8,l->show);w32_put32(bytes+12,(DWORD)l->icon_index);w32_put32(bytes+36,l->hotkey);
-  const char *fields[]={l->label,l->target,l->args,l->cwd,l->icon};DWORD at=40;
+  w32_copy(bytes,l->has_identity?"CIUKLNK4":"CIUKLNK3",8);w32_put32(bytes+8,l->show);w32_put32(bytes+12,(DWORD)l->icon_index);w32_put32(bytes+36,l->hotkey);
+  const char *fields[]={l->label,l->target,l->args,l->cwd,l->icon};DWORD at=l->has_identity?72:40;
+  if(l->has_identity)w32_copy(bytes+40,l->identity,32);
   for(unsigned k=0;k<5;k++){DWORD n=w32_strlen(fields[k]);if(n>4096-at){shell_free(bytes);return E_INVALID;}w32_put32(bytes+16+k*4,n);w32_copy(bytes+at,fields[k],n);at+=n;}
   HANDLE h=CreateFileA(filename,0x40000000u,0,0,2,128,0);
   if(h==K32_INVALID){shell_free(bytes);return failure();}
@@ -111,11 +120,14 @@ static HRESULT W32API load(struct interface *i,const WCHAR *name,DWORD mode){
   DWORD size=GetFileSize(h,0),got=0;uint8_t *bytes=shell_alloc(4096);
   if(!bytes){CloseHandle(h);return (HRESULT)0x8007000eu;}
   BOOL ok=size>=40 && size<=4096 && ReadFile(h,bytes,size,&got,0) && got==size;CloseHandle(h);
-  if(!ok || w32_u32(bytes)!=0x4b554943u || w32_u32(bytes+4)!=0x334b4e4cu || !hot_valid(w32_u32(bytes+36))){shell_free(bytes);return E_INVALID;}
+  if(!ok || w32_u32(bytes)!=0x4b554943u || (w32_u32(bytes+4)!=0x334b4e4cu && w32_u32(bytes+4)!=0x344b4e4cu) || !hot_valid(w32_u32(bytes+36))){shell_free(bytes);return E_INVALID;}
+  BOOL identity=bytes[7]=='4';
+  if(identity && (size<72 || w32_u32(bytes+68)>3)){shell_free(bytes);return E_INVALID;}
   struct link *tmp=shell_alloc(sizeof(*tmp));if(!tmp){shell_free(bytes);return (HRESULT)0x8007000eu;}
   tmp->show=w32_u32(bytes+8);tmp->icon_index=(LONG)w32_u32(bytes+12);tmp->hotkey=(uint16_t)w32_u32(bytes+36);
+  tmp->has_identity=identity;if(identity)w32_copy(tmp->identity,bytes+40,32);
   char *fields[]={tmp->label,tmp->target,tmp->args,tmp->cwd,tmp->icon};
-  const DWORD caps[]={64,260,1024,260,260};DWORD at=40;
+  const DWORD caps[]={64,260,1024,260,260};DWORD at=identity?72:40;
   for(unsigned k=0;k<5;k++){
     DWORD n=w32_u32(bytes+16+k*4);WCHAR check[1024];
     if(n>=caps[k] || n>size-at){ok=0;break;}
@@ -129,6 +141,7 @@ static HRESULT W32API load(struct interface *i,const WCHAR *name,DWORD mode){
   struct link *l=i->owner;
   w32_copy(l->label,tmp->label,sizeof(l->label));w32_copy(l->target,tmp->target,sizeof(l->target));
   w32_copy(l->args,tmp->args,sizeof(l->args));w32_copy(l->cwd,tmp->cwd,sizeof(l->cwd));w32_copy(l->icon,tmp->icon,sizeof(l->icon));
+  l->has_identity=tmp->has_identity;w32_copy(l->identity,tmp->identity,32);
   l->show=tmp->show;l->icon_index=tmp->icon_index;l->hotkey=tmp->hotkey;l->dirty=0;shell_copy(l->filename,260,filename);shell_free(tmp);return 0;
 }
 static HRESULT W32API completed(struct interface *i,const WCHAR *name){(void)i;(void)name;return 0;}

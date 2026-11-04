@@ -247,7 +247,7 @@ static const struct desk_w32_supervisor_ops supervision={spawn_service,record_se
 static pthread_mutex_t launch_lock=PTHREAD_MUTEX_INITIALIZER;
 static unsigned launch_inflight;
 static int launch_published;
-static struct {int ready,fd,pid,kind;uint32_t show;unsigned origin;char title[64];struct desk_launch_record record;} pending;
+static struct {int ready,fd,pid,kind;uint32_t show;unsigned origin;char title[64];struct desk_launch_record record;struct desk_dos_startup dos;} pending;
 /* Published before the frame thread may admit a PE transport. No frame-thread
  * wait on the sleeping launch worker, and no origin inferred from focus. */
 static unsigned autoplay_inflight;
@@ -309,11 +309,19 @@ static int launch_execute(enum desk_w32_kind kind,const struct desk_launch_recor
             pause_io();
         }
     }
+    /* Metadata and removable-media discovery can sleep. Prepare on this
+     * worker before taking the mailbox lock; the input thread only consumes
+     * the immutable startup fields. */
+    struct desk_dos_startup dos;
+    if(kind==DESK_W32_DOS){
+        int e=desk_w32_dos_prepare(r,&dos);if(e)return e;
+    }
     pthread_mutex_lock(&launch_lock);
     if(pending.ready){pthread_mutex_unlock(&launch_lock);return -EBUSY;}
     int result=-EIO;
     if(kind==DESK_W32_ELF || kind==DESK_W32_DOS){
         pending.ready=1;pending.kind=kind;pending.record=*r;pending.origin=origin;
+        if(kind==DESK_W32_DOS)pending.dos=dos;
         pthread_mutex_unlock(&launch_lock);
         __atomic_store_n(&launch_published,1,__ATOMIC_RELEASE);desk_wake(owner);return 0;
     }
@@ -801,10 +809,10 @@ void desk_w32_poll(struct desktop *d)
             desk_launch_origin(d,pending.origin,NULL);
             int result;
             if(pending.kind==DESK_W32_DOS){
-                struct desk_dos_startup startup;result=desk_w32_dos_prepare(&pending.record,&startup);
+                const struct desk_dos_startup *startup=&pending.dos;
                 int saved_show=d->launch_show;d->launch_show=(int)pending.record.show;
-                const char *args[]={"--executable",startup.executable,"--arguments",startup.arguments,"--directory",startup.directory,"--profile-key",startup.profile};
-                if(!result)result=desk_task_launch_args(d,"dosbox",args,8);
+                const char *args[]={"--executable",startup->executable,"--arguments",startup->arguments,"--directory",startup->directory,"--profile-key",startup->profile};
+                result=desk_task_launch_args(d,"dosbox",args,8);
                 d->launch_show=saved_show;
             }else result=desk_w32_native_shortcut(d,&pending.record);
             memset(&d->launch_request,0,sizeof(d->launch_request));

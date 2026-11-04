@@ -55,7 +55,7 @@ int main(int argc,char **argv)
     assert(!desk_w32_dos_command(&dos,command,sizeof(command)) && !strcmp(command,"E:\\INSTALL.BAT /fast"));
     /* fx-dosfull: Files names a DOS program's Screen usage by the profile key
      * of the command this launch types for the same path. */
-    static const char *const targets[]={"/mnt/d/SETUP.EXE","/mnt/d/INSTALL.BAT","/GAMES/doom/doom.exe","/TOOLS/x.com","C:\\OLD\\Game.Exe"};
+    static const char *const targets[]={"/mnt/d/SETUP.EXE","/mnt/d/INSTALL.BAT","/GAMES/doom/doom.exe","/TOOLS/x.com","C:\\OLD\\Game.Exe","/GAMES/LongFolder/GAME.EXE","/Program Files/long application.exe"};
     for (unsigned i=0;i<sizeof(targets)/sizeof(*targets);i++) {
         struct desk_launch_record r={.label="DOS",.show=1};strcpy(r.target,targets[i]);strcpy(r.arguments,"-a b");
         char typed[260],a[97],b[97],native[260];
@@ -68,7 +68,7 @@ int main(int argc,char **argv)
     strcpy(dos.target,"D:\\Program Files\\long application.exe");
     strcpy(dos.directory,"C:\\Working Directory");strcpy(dos.arguments,"/keep \"two words\" empty\"\"");
     assert(!desk_w32_dos_prepare(&dos,&startup));
-    assert(!strcmp(startup.executable,"E:\\PROGRA~7\\LONGAP~9.EXE") && !strcmp(startup.directory,"D:\\WORKIN~3") && !strcmp(startup.profile,"D:\\PROGRA~7\\LONGAP~9.EXE"));
+    assert(!strcmp(startup.executable,"E:\\PROGRA~7\\LONGAP~9.EXE") && !strcmp(startup.directory,"D:\\WORKIN~3") && !strcmp(startup.profile,"D:\\PROGRAM FILES\\LONG APPLICATION.EXE"));
     assert(!strcmp(startup.arguments,dos.arguments));
     strcpy(dos.directory,"E:\\missing");assert(desk_w32_dos_prepare(&dos,&startup)==-ENOENT);
     strcpy(dos.directory,"E:\\denied");assert(desk_w32_dos_prepare(&dos,&startup)==-EACCES);

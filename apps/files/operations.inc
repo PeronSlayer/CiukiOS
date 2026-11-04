@@ -863,3 +863,20 @@ int fm_shell_selection_read(const struct fm_vfs *fs,const char *path,char ***out
 
 int fm_launch_resolve(const struct fm_vfs *fs,const char *path,const char *verb,struct desk_launch_record *r)
 { return fm_launch_resolve_ex(fs,path,verb,r,NULL); }
+
+/* Explicit desktop records can themselves name a shortcut. Use the worker's
+ * same bounded resolver/repair callbacks for that chain, retaining the outer
+ * opaque argument tail and cwd according to the normal chain policy. */
+int fm_launch_record_resolve_ex(const struct fm_vfs *fs,struct desk_launch_record *record,struct fm_link_resolution *resolution)
+{
+    if(!record || !desk_launch_valid(record))return -EINVAL;
+    if(desk_target_url(record->target))return 0;
+    char path[FM_PATH];int e=fm_posix_path(path,record->target);if(e)return e;
+    const char *ext=strrchr(path,'.');if(!ext || compare(ext,".lnk"))return 0;
+    struct desk_launch_record *next=malloc(sizeof(*next));if(!next)return -ENOMEM;
+    e=fm_launch_resolve_ex(fs,path,NULL,next,resolution);
+    if(e==1)e=0;
+    if(!e && !desk_link_inherit(record,next))e=-E2BIG;
+    if(!e)*record=*next;
+    free(next);return e;
+}

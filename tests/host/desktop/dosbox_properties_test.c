@@ -2,6 +2,8 @@
  * SPDX-License-Identifier: MIT */
 #define _POSIX_C_SOURCE 200809L
 #include "../../../apps/desktop/protocol.h"
+#include "../../../apps/desktop/win32_adapter.h"
+#include "dos_alias_fixture.h"
 #undef _SC_PAGESIZE
 #undef _SC_OPEN_MAX
 #undef _SC_ARG_MAX
@@ -208,7 +210,27 @@ static void usage_tests(void)
     /* Files: the command the desktop types for a native path names the profile. */
     assert(!dosbox_native_key("/GAMES/doom/doom.exe",key) && !strcmp(key,"C:\\GAMES\\DOOM\\DOOM.EXE"));
     assert(!dosbox_native_key("/mnt/d/SETUP.EXE",key) && !strcmp(key,"D:\\SETUP.EXE"));
-    assert(dosbox_native_key("/Program Files/a.exe",key)<0 && dosbox_native_key("C:\\A.EXE",key)<0);
+    assert(!dosbox_native_key("/Program Files/a.exe",key) && !strcmp(key,"C:\\PROGRAM FILES\\A.EXE"));
+    assert(dosbox_native_key("C:\\A.EXE",key)<0);
+    /* The Properties store and the real aliased-launch preparation must
+     * select the same record, including policy and MS-DOS-mode restrictions. */
+    const char *targets[]={"/GAMES/LongFolder/GAME.EXE","/Program Files/long application.exe","/mnt/d/Program Files/long application.exe"};
+    for(unsigned i=0;i<sizeof(targets)/sizeof(*targets);i++){
+        assert(!dosbox_native_key(targets[i],key) && !dosbox_profile_default_key(&p,key));
+        p.ems=2048;p.xms=DOSBOX_MEMORY_NONE;p.mouse_exclusive=1;p.fast_paste=1;p.dosmode.enabled=1;
+        assert(!dosbox_profile_save(&p));
+        struct desk_launch_record launch={.label="Game",.show=1};strcpy(launch.target,targets[i]);
+        strcpy(launch.directory,"C:\\Working Directory");strcpy(launch.arguments,"/keep \"two words\"");
+        struct desk_dos_startup plan;assert(!desk_w32_dos_prepare(&launch,&plan));
+        assert(strcmp(plan.executable,plan.profile) && !strcmp(plan.profile,key));
+        assert(!dosbox_profile_default_key(&read,plan.profile) && dosbox_profile_load(&read)==1);
+        assert(read.ems==2048 && read.xms==DOSBOX_MEMORY_NONE && read.mouse_exclusive && read.fast_paste && read.dosmode.enabled);
+        assert(!strcmp(plan.arguments,launch.arguments) && !strcmp(plan.directory,"D:\\WORKIN~3"));
+        assert(!dosbox_profile_mouse_save(plan.profile,1,0) && !dosbox_profile_usage_save(plan.profile,DOSBOX_SCREEN_WINDOW));
+        assert(dosbox_profile_load(&read)==1 && read.quickedit && !read.mouse_exclusive && read.screen==DOSBOX_SCREEN_WINDOW && read.dosmode.enabled);
+        assert(!dosbox_profile_path(key,path,sizeof(path)) && !unlink(path));
+    }
+    puts("PASS Properties save -> aliased DOS launch: original long/spaced path identity, removable drive, memory/mouse/execution and DOS-mode policy");
     /* Which files are DOS programs (apps/desktop/win32_launch.c desk_w32_identify). */
     char file[192]; unsigned char mz[128]={'M','Z'};
     snprintf(file,sizeof(file),DOSBOX_SETTINGS_DIR "/dos.exe"); write_bytes(file,mz,64); assert(dosbox_dos_program(file)==1); assert(!unlink(file));

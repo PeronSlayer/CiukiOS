@@ -100,7 +100,7 @@ asynchronous folder scan completes. Drive mapping stays in `fm_posix_path`.
   compositor has no screen-inversion blend for icons.
 * **Resolution** (`fileicon.c`, `du_file_icon_resolve`): programs and
   libraries (`.exe .dll .cpl .scr .ocx .icl`) and `.ico .cur .ani` show
-  themselves; `.lnk`/`.ciuki` (CIUKLNK3 and MS-SHLLINK) show IconLocation, else
+  themselves; `.lnk`/`.ciuki` (CIUKLNK3/v4 and MS-SHLLINK) show IconLocation, else
   their target's icon (through further shortcuts), else the target's type;
   `.pif` shows its VMM 4.0 icon unless it is PIFMGR.DLL's (the MS-DOS
   default), else a Windows program target's icon, else the MS-DOS program

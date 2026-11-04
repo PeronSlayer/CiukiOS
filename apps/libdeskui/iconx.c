@@ -673,10 +673,10 @@ int iconx_link_parse(const uint8_t *p, uint32_t n, struct iconx_link *out)
     static const uint8_t clsid[16] = {1, 0x14, 2, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46};
     zero(out, sizeof(*out));
     if (!p) return -1;
-    if (n >= 40 && p[0] == 'C' && p[1] == 'I' && p[2] == 'U' && p[3] == 'K' && p[4] == 'L' && p[5] == 'N' && p[6] == 'K' && p[7] == '3') {
-        /* CiukiOS .lnk v3 (apps/desktop/shell_link.h): counted UTF-8 label,
-         * target, arguments, directory, icon after a 40-byte header. */
-        uint32_t at = 40;
+    if (n >= 40 && le32(p) == 0x4b554943u && (le32(p + 4) == 0x334b4e4cu || le32(p + 4) == 0x344b4e4cu)) {
+        /* v4 adds 32 bytes of local identity before the same five strings. */
+        uint32_t at = p[7] == '4' ? 72 : 40;
+        if (n < at || n > 4096 || (at == 72 && le32(p + 68) > 3)) return -1;
         char *fields[5] = {0, out->target, out->arguments, 0, out->icon};
         for (unsigned k = 0; k < 5; k++) {
             uint32_t len = le32(p + 16 + k * 4);
@@ -690,7 +690,7 @@ int iconx_link_parse(const uint8_t *p, uint32_t n, struct iconx_link *out)
         }
         out->icon_index = (int32_t)le32(p + 12);
         out->ciuki = 1;
-        return out->target[0] ? 0 : -1;
+        return at == n && out->target[0] ? 0 : -1;
     }
     if (n < 76 || le32(p) != 76) return -1;
     for (unsigned k = 0; k < 16; k++) if (p[4 + k] != clsid[k]) return -1;

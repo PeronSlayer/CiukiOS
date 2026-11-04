@@ -37,7 +37,9 @@ class DOSPropertiesTests(unittest.TestCase):
                             '-DDOSBOX_PIF_ROOT="' + str(work / "root") + '"',
                             '-DDOSFIT_FONT="' + str(ROOT / "assets/fonts/native/INCONSOL.CFN") + '"',
                             "-I", str(work / "include"), "-I", str(ROOT / "src/kernel/include"),
+                            "-I", str(ROOT / "sdk/win32/include"),
                             str(ROOT / "tests/host/desktop/dosbox_properties_test.c"),
+                            str(ROOT / "apps/desktop/win32_launch.c"),
                             str(ROOT / "apps/libdeskui/widgets.c"), str(ROOT / "apps/desktop/protocol.c"),
                             "-o", str(binary)], check=True)
             frames = Path(os.environ.get("CIUKI_DOSFIT_FRAMES", work / "frames"))

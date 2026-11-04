@@ -2774,10 +2774,6 @@ static int shortcut_resolve(struct desktop *d, struct desk_launch_record *record
         if (!ext || strcasecmp(ext,".lnk")) return 0;
         struct desk_launch_record *next=malloc(sizeof(*next));if(!next)return -ENOMEM;
         r=desk_folder_link_read(d,path,next);
-        if(!r && d->sh.folder) {
-            struct fm_link_resolution repair={0};
-            r=fm_link_repair(&d->sh.folder->model.fs,path,next,&repair);
-        }
         if(!r && !desk_link_inherit(record,next))r=-E2BIG;
         if (!r) *record=*next;
         free(next);
@@ -2795,12 +2791,11 @@ int desk_shell_open_record(struct desktop *d, const struct desk_launch_record *r
     int r=fm_posix_path(path,record->target); if (r) return r;
     const char *ext=strrchr(path,'.');
     if (ext && !strcasecmp(ext,".lnk")) {
+        /* Re-reading a nested link and searching for its moved target belong
+         * to the same cancellable worker as the outer launch. */
+        if(d->v3_launch)return d->v3_launch(d,record);
         struct desk_launch_record *next=malloc(sizeof(*next)); if (!next) return -ENOMEM;
         r=desk_folder_link_read(d,path,next);
-        if(!r && d->sh.folder) {
-            struct fm_link_resolution repair={0};
-            r=fm_link_repair(&d->sh.folder->model.fs,path,next,&repair);
-        }
         if(!r && !desk_link_inherit(record,next))r=-E2BIG;
         if (!r) r=desk_shell_open_record(d,next,depth+1);
         free(next); return r;

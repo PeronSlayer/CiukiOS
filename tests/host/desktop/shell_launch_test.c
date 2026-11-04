@@ -1842,6 +1842,11 @@ static void test_g26c_path_queue(void)
     puts("PASS fx-launchfb review 1: queued/busy/unconsumed Link completion rejects overlap; completing Link preserves Run and a later Link re-arms feedback");
     w->launch_requested=0;strcpy(record.target,"https://ciuki.example/");record.arguments[0]=0;
     assert(!desk_shell_open_record(d,&record,0) && w->launch_requested==4 && !strcmp(w->source,record.target));
+    w->launch_requested=0;
+    d->v3_launch=link_launch_async;strcpy(record.target,"/Documents/Desktop/Inner.lnk");
+    strcpy(record.arguments,"/keep \"two words\"");strcpy(record.directory,"D:\\DATA");
+    assert(!desk_shell_open_record(d,&record,0) && w->launch_requested==3 && !memcmp(&w->requested_record,&record,sizeof(record)));
+    puts("PASS nested shortcut dispatch: intact record queued before any synchronous link read or recovery");
     w->launch_requested=0;test_repair_prompt(d,w);drop_all(d);
     links_worker=previous;pthread_cond_destroy(&w->changed);pthread_mutex_destroy(&w->mutex);free(w);free(d);
     puts("PASS G26C shared path queue: saved document and URL use resolver mode 4; explicit records mode 3; busy refusal preserves record");
@@ -1911,6 +1916,9 @@ static void test_failed_settings_snapshot(void)
 }
 static void *real_launch_thread(void *arg)
 { struct launch_job *j=arg;j->pid=launch_spawn(j);j->error=errno;return NULL; }
+static struct launch_job *session_snapshot;
+static int session_launch_snapshot(struct desktop *d,const struct desk_program *program)
+{ assert(!launch_prepare(d,program,session_snapshot));return 1; }
 static void test_native_cwd_children(void)
 {
     char root[1024],before[512],self[512];assert(getcwd(before,sizeof(before)));
@@ -1919,12 +1927,16 @@ static void test_native_cwd_children(void)
     char dirs[2][1200],reports[2][1300];struct launch_job *jobs=calloc(2,sizeof(*jobs));assert(jobs);
     struct desktop *d=calloc(1,sizeof(*d));assert(d);desk_init(d,&fake_ops,640,480);
     struct desk_program program={.name="native-fixture"};assert(strlen(self)<sizeof(program.path));strcpy(program.path,self);
+    d->programs[0]=program;d->program_count=1;d->launch=session_launch_snapshot;
     for(unsigned k=0;k<2;k++) {
         snprintf(dirs[k],sizeof(dirs[k]),"%s/folder %u",root,k);assert(!mkdir(dirs[k],0700));
         snprintf(reports[k],sizeof(reports[k]),"%s/report",dirs[k]);
         const char *args[]={"--native-child",reports[k],"two words","","3","4","5","6","7"};
-        memcpy(d->launch_argv,args,sizeof(args));d->launch_cwd=dirs[k];
-        assert(!launch_prepare(d,&program,&jobs[k]));
+        d->launch_cwd=dirs[k];session_snapshot=&jobs[k];
+        /* Exercise client.c's real vector copy, including the eight-argument
+         * DOS handoff's formerly overflowing seventh/eighth slots. */
+        assert(desk_task_launch_args(d,program.name,args,sizeof(args)/sizeof(args[0]))==1);
+        for(unsigned i=0;i<CIUKI_ARGV_MAX;i++)assert(!d->launch_argv[i]);
     }
     d->launch_cwd=NULL;memset(d->launch_argv,0,sizeof(d->launch_argv));
     real_spawn_mode=1;pthread_t threads[2];

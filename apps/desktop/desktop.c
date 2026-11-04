@@ -3146,7 +3146,10 @@ static void *links_thread(void *arg)
             struct fm_link_resolution resolution={.cancelled=link_cancelled,.accept=link_repair_accept,.ctx=w};
             struct desk_launch_record *r=malloc(sizeof(*r));
             int result=-ENOMEM;
-            if (r && launch==3) { *r=w->requested_record; result=0; }
+            if (r && launch==3) {
+                *r=w->requested_record;
+                result=fm_launch_record_resolve_ex(fm_native_vfs(),r,&resolution);
+            }
             else if(r && launch==2){
                 memset(r,0,sizeof(*r));snprintf(r->label,sizeof(r->label),"Install");
                 snprintf(r->target,sizeof(r->target),"%s",path);r->show=1;

@@ -82,3 +82,33 @@ accept it under warnings-as-errors. No sanitizer setting changed. The ABI
 section still passes 3588 layout checks before this sandbox's LeakSanitizer
 ptrace failure; its shutdown result remains blocked, not green. Exact commands
 and logs are recorded in `build/codex/fx-os-session-report.md`.
+
+Review follow-up (2026-11-04, host clock checked with `date -Is`):
+
+- The launch-vector temporary now derives its capacity from `launch_argv`.
+  The real child fixture enters through `desk_task_launch_args` before
+  snapshotting nine arguments, exercising the previously overflowing slots.
+- Both icon extraction and Win32 `IPersistFile::Load` recognize CIUKLNK4's
+  72-byte header. Load/Save retains its 32 identity bytes; changing the
+  executable invalidates that identity. Desktop encoding, Win32 persistence,
+  desktop decoding and icon extraction share round-trip fixtures for both
+  versions, including truncated/invalid records and custom/target icons.
+- Resource Kit Chapter 25's saved per-program configuration remains keyed
+  by the original executable path, including spaces, within the existing
+  96-character profile limit. Actual FAT aliases and guest drive translation
+  affect startup commands only. A Properties-save-to-launch test rechecks
+  saved memory, mouse, execution and MS-DOS-mode policy on both paths.
+- DOS alias/cwd/media metadata is prepared before the launch worker takes
+  the publication lock. The input loop consumes only completed startup
+  values. Delayed metadata in the host fixture leaves input polling active.
+- Rechecked the linked Microsoft `IShellLink::Resolve` remarks: nested
+  links use the same cancellable worker, search budget, repair question and
+  persistence checks as outer links. Synchronous metadata-only chain reads
+  do not initiate searches or publish repairs. An explicit record naming
+  another link retains its arguments/cwd according to the chain policy.
+
+The source decisions above preserve the previously researched OEM/Unicode
+clipboard distinction and the guest-selected CP437 beta policy; the CP850
+engine remains covered without enabling it in the guest. Exact follow-up
+commands, outcomes and sandbox limitations are recorded in
+`build/codex/fx-os-session2-report.md`.

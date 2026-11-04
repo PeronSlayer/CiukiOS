@@ -1,3 +1,5 @@
+static void dos_metadata_delay(const char *);
+#define DOS_ALIAS_BEFORE_LOOKUP dos_metadata_delay
 #include "dos_alias_fixture.h"
 /* Actual desktop native wiring, with kernel calls replaced at the boundary. */
 #include "desktop.h"
@@ -26,6 +28,18 @@ extern int desk_restart_process_alive(uint32_t);
 static unsigned starts,signals,feedback_pending,accept_pending;
 static int authorized=1;
 static pthread_t desktop_thread;
+static unsigned metadata_waiting,metadata_release;
+static void dos_metadata_delay(const char *path)
+{
+    (void)path;
+    assert(!pthread_equal(pthread_self(),desktop_thread));
+    __atomic_store_n(&metadata_waiting,1,__ATOMIC_RELEASE);
+    while(!__atomic_load_n(&metadata_release,__ATOMIC_ACQUIRE)){
+        struct timespec pause={0,1000000};nanosleep(&pause,NULL);
+    }
+}
+static void *dos_launch_worker(void *record)
+{ assert(!desk_w32_launch(DESK_W32_DOS,record));return NULL; }
 static unsigned native_launches,dos_launches;
 static int expected_show=1;
 static unsigned expected_origin;
@@ -261,8 +275,17 @@ int main(void)
     r.directory[0]=0;expected_cwd="/Programs";many_arguments=1;strcpy(r.arguments,"1 2 3 4 5 6 7");assert(desk_w32_native_shortcut(&d,&r)==151);
     assert(native_launches==3 && !d.launch_cwd);
     struct desk_launch_record dos={.label="Install",.target="/mnt/d/INSTALL.BAT",.show=3};
-    assert(!desk_w32_launch(DESK_W32_DOS,&dos) && !dos_launches);
+    pthread_t dos_worker;assert(!pthread_create(&dos_worker,NULL,dos_launch_worker,&dos));
+    wait_for(&metadata_waiting,1);
+    /* Simulate cold removable metadata. Neither preparation nor its mailbox
+     * lock may block the input loop while the worker is waiting. */
+    uint64_t before=real_ms();
+    for(unsigned i=0;i<20;i++)desk_w32_poll(&d);
+    assert(real_ms()-before<100 && !dos_launches);
+    __atomic_store_n(&metadata_release,1,__ATOMIC_RELEASE);
+    assert(!pthread_join(dos_worker,NULL) && !dos_launches);
     desk_w32_poll(&d);assert(dos_launches==1 && native_launches==3 && d.launch_show==1);
+    puts("PASS DOS preparation: delayed metadata stays on worker; input polling remains responsive; immutable startup handoff");
     strcpy(r.target,"C:\\Documents\\control");r.arguments[0]=0;
     assert(desk_w32_native_shortcut(&d,&r)==-EPERM && native_launches==3);
     puts("PASS reserved native identity cannot be forged by a similarly named user ELF");

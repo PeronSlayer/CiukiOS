@@ -382,7 +382,7 @@ static int dosbox_settings(int channel, const char *path)
     char key[97], title[DESK_TITLE_MAX+1], text[96]="";
     if (dosbox_native_key(path,key) || dosbox_dos_program(path)!=1) return 2;
     memset(&window,0,sizeof(window)); window.standalone=1;
-    dosbox_profile_default(&window.profile,key);
+    if(dosbox_profile_default_key(&window.profile,key))return 2;
     int loaded=dosbox_profile_load(&window.profile);
     if (loaded<0) snprintf(text,sizeof(text),"Invalid program properties. Showing the defaults.");
     else if (!loaded) {
@@ -494,14 +494,15 @@ int main(int argc, char **argv)
     }
     if(startup_profile) {
         char key[97];
-        if(!startup.executable || dosbox_program_key(startup_profile,key) || strcasecmp(key,startup_profile))return 2;
+        if(!startup.executable || dosbox_path_key(startup_profile,strlen(startup_profile),key) || strcmp(key,startup_profile))return 2;
     }
     if (!name_valid(name)) return 2;
     /* fx-pif: Files' Properties of an MS-DOS program opens its sheet alone. */
     if (settings_path) return typed_length ? 2 : dosbox_settings(channel,settings_path);
     unsigned game=dosbox_game(typed);
     memset(&window,0,sizeof(window));
-    dosbox_profile_default(&window.profile,startup_profile ? startup_profile : typed);
+    dosbox_profile_default(&window.profile,typed);
+    if(startup_profile && dosbox_profile_default_key(&window.profile,startup_profile))return 2;
     if(startup.executable)window.profile.command[0]=0;
     window.profile.memory=game ? dosbox_memory_load(game) : 0;
     int loaded=dosbox_profile_load(&window.profile);

@@ -45,6 +45,7 @@ int fm_association(const char *path, const char *verb, struct desk_launch_record
 struct fm_link_resolution;
 int fm_link_repair(const struct fm_vfs *,const char *,struct desk_launch_record *,struct fm_link_resolution *);
 int fm_launch_resolve_ex(const struct fm_vfs *,const char *,const char *,struct desk_launch_record *,struct fm_link_resolution *);
+int fm_launch_record_resolve_ex(const struct fm_vfs *,struct desk_launch_record *,struct fm_link_resolution *);
 int fm_launch_resolve(const struct fm_vfs *, const char *path, const char *verb, struct desk_launch_record *);
 int fm_command_record(const char *, const char *, struct desk_launch_record *);
 int fm_launch_arguments(char *, char **, unsigned);

@@ -169,9 +169,43 @@ static void recovery_persistence_tests(void)
     assert(!fm_link_read(&fake_vfs,"/work/Game.lnk",&readback) && !strcmp(readback.target,"/dest/RENAMED.EXE"));
     fake_assert_clean();puts("PASS fx-os-session accepted repair persists atomically; cancellation/ambiguity/no-UI/read-only/sync/rename/stale edits preserve shortcuts; same-volume only");
 }
+static void nested_recovery_tests(void)
+{
+    baseline();fake_file("/work/GAME.EXE",23,11);
+    struct desk_launch_record inner={.label="Game",.target="/work/GAME.EXE",.directory="D:\\DATA",.show=7};
+    struct desk_launch_record outer={.label="Outer",.target="/work/Game.lnk",.arguments="/keep \"two words\"",.directory="C:\\OTHER",.show=1};
+    fm_link_identity(&fake_vfs,&inner);
+    uint8_t bytes[DESK_LINK_BYTES];unsigned n=desk_link_encode(&inner,bytes,sizeof(bytes));assert(n);
+    assert(!fm_write_new(&fake_vfs,"/work/Game.lnk",bytes,n));
+    n=desk_link_encode(&outer,bytes,sizeof(bytes));assert(n);
+    assert(!fm_write_new(&fake_vfs,"/work/Outer.lnk",bytes,n));
+    assert(!fake_vfs.rename(NULL,inner.target,"/dest/RENAMED.EXE"));
+    int cancel=1;struct fm_link_resolution resolution={.cancelled=recovery_cancel,.accept=repair_accept,.ctx=&cancel};
+    struct desk_launch_record r=outer,readback;unsigned asked=repair_questions;
+    assert(fm_launch_record_resolve_ex(&fake_vfs,&r,&resolution)==-ECANCELED && repair_questions==asked);
+    cancel=0;repair_choice=0;r=outer;
+    assert(fm_launch_record_resolve_ex(&fake_vfs,&r,&resolution)==-ECANCELED && repair_questions==asked+1);
+    assert(!memcmp(&r,&outer,sizeof(r)));
+    assert(!fm_link_read(&fake_vfs,"/work/Game.lnk",&readback) && !memcmp(&readback,&inner,sizeof(inner)));
+    repair_choice=1;r=outer;
+    assert(!fm_launch_record_resolve_ex(&fake_vfs,&r,&resolution) && resolution.result==FM_LINK_REPAIRED);
+    assert(!strcmp(r.target,"/dest/RENAMED.EXE") && !strcmp(r.arguments,outer.arguments) && !strcmp(r.directory,"/mnt/d/DATA") && r.show==7);
+    assert(!fm_link_read(&fake_vfs,"/work/Game.lnk",&readback) && !strcmp(readback.target,r.target));
+    assert(!fm_launch_resolve_ex(&fake_vfs,"/work/Outer.lnk",NULL,&r,&resolution) && !strcmp(r.target,readback.target));
+    /* The same worker resolver refuses chains which loop back to A. */
+    strcpy(inner.target,"/work/Outer.lnk");inner.target_type=0;
+    n=desk_link_encode(&inner,bytes,sizeof(bytes));assert(n);
+    assert(!fake_vfs.unlink(NULL,"/work/Game.lnk") && !fm_write_new(&fake_vfs,"/work/Game.lnk",bytes,n));
+    outer.arguments[0]=0;n=desk_link_encode(&outer,bytes,sizeof(bytes));assert(n);
+    assert(!fake_vfs.unlink(NULL,"/work/Outer.lnk") && !fm_write_new(&fake_vfs,"/work/Outer.lnk",bytes,n));
+    r=outer;assert(fm_launch_record_resolve_ex(&fake_vfs,&r,&resolution)==-EINVAL);
+    fake_assert_clean();
+    puts("PASS nested shortcut worker resolver: A -> B -> moved program, cancellation/refusal/accepted persisted repair, arguments/cwd and cycles");
+}
 static void recovery_tests(void)
 {
     recovery_persistence_tests();
+    nested_recovery_tests();
     baseline();fake_file("/work/GAME.EXE",23,11);
     struct desk_launch_record r={.label="Game",.target="/work/GAME.EXE",.arguments="/keep \"two words\"",.directory="D:\\DATA",.show=7};
     fm_link_identity(&fake_vfs,&r);assert(r.target_type);

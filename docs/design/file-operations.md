@@ -265,13 +265,17 @@ changing the desktop cwd and accepts the native argument-vector bound. DOS
 shortcuts carry executable, argument tail and cwd separately, resolve actual
 FAT short aliases, map host C: to guest D: and the first mounted removable
 volume to guest E:, and verify the guest CDS before typing the executable.
-The native profile identity remains separate from the mapped guest executable.
+The native profile identity is the original executable path, including spaces,
+separate from both FAT aliases and the mapped guest executable. Files Properties
+and DOS startup share that key. Alias/cwd/media metadata is prepared on the
+worker before it publishes startup values to the desktop thread.
 The guest shell's 254-character input and 126-byte external tail (including
 its leading space) remain real limits. Older command/profile launches retain
 their own bounds. See [session validation](../validation/fx-os-session.md).
 CIUKLNK4 stores local target identity alongside the existing name; CIUKLNK3
-remains readable. The worker's local search is bounded and cancellable;
-missing, ambiguous and incomplete searches refuse execution. A repaired path
+remains readable. The worker's local search is bounded and cancellable.
+Explicit records naming a nested link use that same worker and repair UI.
+Missing, ambiguous and incomplete searches refuse execution. A repaired path
 requires user acceptance in a Repair Shortcut question. Acceptance re-reads the
 shortcut to reject stale edits, then persists the repaired target and refreshed
 identity through a synced temporary file and atomic rename before launching.

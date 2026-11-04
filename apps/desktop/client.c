@@ -2301,7 +2301,7 @@ int desk_task_launch_args(struct desktop *d, const char *name, const char *const
     if (!args || !count || count > sizeof(d->launch_argv) / sizeof(d->launch_argv[0])) {
         launch_clear(d); return launch_done(d,-EINVAL);
     }
-    const char *copy[6];
+    const char *copy[sizeof(d->launch_argv) / sizeof(d->launch_argv[0])];
     for (unsigned a=0;a<count;a++) copy[a]=args[a];
     launch_clear(d);
     if (desk_session_busy(d) || dosmode_running(d)) return launch_done(d,-EBUSY);

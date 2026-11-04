@@ -1,6 +1,7 @@
 /* Bounded shell records; no shell interpreter. SPDX-License-Identifier: MIT */
 #include "win32_adapter.h"
 #include "../dosbox/autorun.h"
+#include "../dosbox/profile_key.h"
 #include "exe_kind.h"
 #include <errno.h>
 #include <stdio.h>
@@ -135,8 +136,7 @@ int desk_w32_dos_prepare(const struct desk_launch_record *r,struct desk_dos_star
     /* Validate cwd first so a missing Start in reports its own failure. */
     e=dos_alias(cwd,out->directory,sizeof(out->directory),1);if(e)return e;
     e=dos_alias(path,out->executable,sizeof(out->executable),0);if(e)return e;
-    if(strlen(out->executable)>=sizeof(out->profile))return -E2BIG;
-    strcpy(out->profile,out->executable); /* original native identity for PIF/preferences */
+    if(dosbox_native_key(path,out->profile))return -errno;
     e=dos_guest_drive(out->directory);if(e)return e;
     e=dos_guest_drive(out->executable);if(e)return e;
     if(strlen(r->arguments)>125 || strlen(out->executable)+!!r->arguments[0]+strlen(r->arguments)>254)return -E2BIG;

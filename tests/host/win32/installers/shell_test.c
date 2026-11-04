@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "host.h"
 #include "../../../../apps/desktop/shell_link.h"
+#include "../../../../apps/libdeskui/iconx.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -62,6 +63,61 @@ static void folder_identifiers(void){
   char path[260]="sentinel";assert(!SHGetPathFromIDListA(0,path) && !path[0]);
   puts("PASS NSIS 9x desktop/programs PIDL paths, ownership and malformed identifiers");
 }
+static void cross_consumer_links(struct interface *link,struct interface *persist,const struct desk_launch_record *base)
+{
+  const char *path="C:\\WINDOWS\\Desktop\\Cross.lnk";WCHAR filename[260];assert(shell_wide(path,filename,260));
+  for(unsigned version=3;version<=4;version++){
+    struct desk_launch_record expected=*base,decoded;
+    if(version==4){
+      expected.target_type=1;expected.target_dev=19;
+      expected.target_ino=UINT64_C(0x1234567887654321);expected.target_size=UINT64_C(0x2345678998765432);
+      expected.target_modified=-INT64_C(1234567890123);
+    }
+    uint8_t bytes[4096],saved[4096];unsigned n=desk_link_encode(&expected,bytes,sizeof(bytes));assert(n && bytes[7]=='0'+version);
+    struct iconx_link icon;assert(!iconx_link_parse(bytes,n,&icon) && icon.ciuki);
+    assert(!strcmp(icon.target,expected.target) && !strcmp(icon.icon,expected.icon) && !strcmp(icon.arguments,expected.arguments) && icon.icon_index==expected.icon_index);
+    HANDLE h=CreateFileA(path,0x40000000u,0,0,2,128,0);DWORD wrote;assert(h!=K32_INVALID);
+    assert(WriteFile(h,bytes,n,&wrote,0) && wrote==n && CloseHandle(h));
+    assert(!METHOD(persist,5,HRESULT(*)(struct interface *,const WCHAR *,DWORD))(persist,filename,0));
+    char target[260];int index;
+    assert(!METHOD(link,3,HRESULT(*)(struct interface *,char *,int,void *,DWORD))(link,target,260,0,0) && !strcmp(target,expected.target));
+    assert(!METHOD(link,16,HRESULT(*)(struct interface *,char *,int,int *))(link,target,260,&index) && !strcmp(target,expected.icon) && index==expected.icon_index);
+    assert(!METHOD(persist,6,HRESULT(*)(struct interface *,const WCHAR *,BOOL))(persist,0,1));
+    h=CreateFileA(path,0x80000000u,1,0,3,0,0);DWORD got;assert(h!=K32_INVALID);
+    assert(ReadFile(h,saved,sizeof(saved),&got,0) && CloseHandle(h) && got==n && !memcmp(saved,bytes,n));
+    assert(desk_link_decode(saved,got,&decoded) && !memcmp(&decoded,&expected,sizeof(decoded)));
+    assert(!iconx_link_parse(saved,got,&icon) && !strcmp(icon.icon,expected.icon));
+    /* Edits to other properties must retain the v4 identity on Save. */
+    assert(!METHOD(link,11,HRESULT(*)(struct interface *,const char *))(link,"/edited \"two words\""));
+    strcpy(expected.arguments,"/edited \"two words\"");
+    assert(!METHOD(persist,6,HRESULT(*)(struct interface *,const WCHAR *,BOOL))(persist,0,1));
+    h=CreateFileA(path,0x80000000u,1,0,3,0,0);assert(h!=K32_INVALID);
+    assert(ReadFile(h,saved,sizeof(saved),&got,0) && CloseHandle(h));
+    assert(desk_link_decode(saved,got,&decoded) && !memcmp(&decoded,&expected,sizeof(decoded)));
+    assert(!iconx_link_parse(saved,got,&icon) && !strcmp(icon.arguments,expected.arguments));
+    /* Truncated headers/strings, a bad identity type and oversized strings
+     * fail all three consumers and leave the loaded object untouched. */
+    const unsigned cuts[]={39,40,71,n-1};
+    for(unsigned bad=0;bad<6;bad++){
+      unsigned size=bad<4 ? cuts[bad] : n;memcpy(saved,bytes,n);
+      if(bad==4){if(version==3)continue;desk_link_put32(saved+68,4);}
+      if(bad==5)desk_link_put32(saved+20,0xffffffffu);
+      assert(!desk_link_decode(saved,size,&decoded) && iconx_link_parse(saved,size,&icon)<0);
+      h=CreateFileA(path,0x40000000u,0,0,2,128,0);assert(h!=K32_INVALID);
+      assert(WriteFile(h,saved,size,&wrote,0) && wrote==size && CloseHandle(h));
+      assert(METHOD(persist,5,HRESULT(*)(struct interface *,const WCHAR *,DWORD))(persist,filename,0)<0);
+      assert(!METHOD(link,3,HRESULT(*)(struct interface *,char *,int,void *,DWORD))(link,target,260,0,0) && !strcmp(target,base->target));
+    }
+    /* Replacing the executable invalidates its previous local identity. */
+    assert(!METHOD(link,20,HRESULT(*)(struct interface *,const char *))(link,"C:\\Games\\Other.exe"));
+    assert(!METHOD(persist,6,HRESULT(*)(struct interface *,const WCHAR *,BOOL))(persist,0,1));
+    h=CreateFileA(path,0x80000000u,1,0,3,0,0);assert(h!=K32_INVALID);
+    assert(ReadFile(h,saved,sizeof(saved),&got,0) && CloseHandle(h));
+    assert(desk_link_decode(saved,got,&decoded) && !decoded.target_type && !strcmp(decoded.target,"C:\\Games\\Other.exe"));
+  }
+  assert(DeleteFileA(path));
+  puts("PASS CIUKLNK3/v4 desktop -> Win32 Load/Save -> desktop/iconx round trips: custom/target icons, full identity, edits and malformed records");
+}
 static void links(void){
   SHELL_GUID cls=guid(0x21401),factory_id=guid(1),link_id=guid(0x214ee),persist_id=guid(0x10b);
   struct factory *factory=0;struct interface *link=0,*persist=0;
@@ -95,6 +151,8 @@ static void links(void){
   assert(!METHOD(persist,5,HRESULT(*)(struct interface *,const WCHAR *,DWORD))(persist,filename,0));
   assert(!METHOD(link,12,HRESULT(*)(struct interface *,uint16_t *))(link,&hotkey) && hotkey==0x0646);
   uint8_t encoded[4096];assert(desk_link_encode(&expected,encoded,sizeof(encoded))==got && !memcmp(bytes,encoded,got));
+  cross_consumer_links(link,persist,&expected);
+  assert(!METHOD(persist,5,HRESULT(*)(struct interface *,const WCHAR *,DWORD))(persist,filename,0));
   const DWORD keys[]={0,0x0846,0x10046,0x1046,0x0600};
   for(unsigned k=0;k<sizeof(keys)/sizeof(*keys);k++){
     w32_put32(bytes+36,keys[k]);
