@@ -1,9 +1,16 @@
 /* Ownership and transport proof through wsock.c and the pinned native stack. */
 #include "winsock_adapter.inc"
+/* Linux host-only bounded join, without enabling unrelated GNU macros in
+ * lwIP's endian headers. */
+extern int pthread_timedjoin_np(pthread_t,void **,const struct timespec *);
 extern void ws_test_enter(void),ws_test_exit(void),ws_test_step(void);
 extern unsigned ws_test_allocations(void),ws_test_blocked(void),ws_test_leases(void);
 extern int ws_test_startup(void),ws_test_async_variants(void),ws_test_catalog(void);
 extern int ws_test_teb_reuse(void);
+extern int ws_test_linger_receive(uintptr_t,uintptr_t);
+extern void *GetCurrentProcess(void),*GetCurrentThread(void);
+extern int DuplicateHandle(void *,void *,void *,void **,uint32_t,int,uint32_t);
+extern int TerminateThread(void *,uint32_t);
 extern unsigned ws_test_tid(void);
 extern unsigned ws_test_pending(uintptr_t);
 extern unsigned ws_test_dns_token(unsigned);
@@ -30,7 +37,7 @@ static unsigned facade_fd_count(void)
     for(unsigned i=0;i<CIUKI_OPEN_MAX;i++)count+=client.fds[i].object!=NULL;
     sys_arch_unprotect(f);return count;
 }
-struct facade_job { unsigned kind,tid;uintptr_t socket;int result,error;_Atomic int done; };
+struct facade_job { unsigned kind,tid,token;uintptr_t socket;int result,error;_Atomic int done; };
 static void *facade_block(void *arg)
 {
     struct facade_job *j=arg;ws_test_enter();j->tid=ws_test_tid();char byte=0;
@@ -201,6 +208,67 @@ static void facade_linger_keepalive(void)
     CHECK(!closesocket(s));drain();wire_blackhole=false;
     puts("PASS Winsock listener linger layouts, pending-data abortive/one-second linger RST; real keepalive timer exhaustion on silent peer");
 }
+static void facade_refused_receive(void)
+{
+    unsigned fds=facade_fd_count(),allocs=ws_test_allocations();
+    uintptr_t l=ws_test_catalog_socket(0),s=ws_test_catalog_socket(0);
+    struct ciuki_sockaddr_in a=address(34150);
+    CHECK(l!=UINTPTR_MAX && s!=UINTPTR_MAX && !ws_bind(l,&a,16) && !ws_listen(l,1) && !ws_connect(s,&a,16));
+    uintptr_t peer=ws_accept(l,0,0);CHECK(peer!=UINTPTR_MAX);
+    uint32_t nonblock=1;uint16_t policy[2]={1,1};
+    CHECK(!ioctlsocket(s,(int)0x8004667eU,&nonblock) && !ws_setsockopt(s,0xffff,0x80,(char *)policy,4));
+    char data[512]={0};unsigned sent=0;int r;uint64_t until=cu_now()+2000;
+    do { r=ws_send(s,data,sizeof(data),0);if(r>0)sent+=(unsigned)r; }while(r>=0 && sent<65536 && cu_now()<until);
+    CHECK(r==-1 && WSAGetLastError()==10035 && ws_test_pending(s));
+    int regression=ws_test_linger_receive(s,peer);
+    if(regression)fprintf(stderr,"linger receive stage %d\n",regression);
+    CHECK(!regression);
+    uint16_t zero[2]={1,0};CHECK(!ws_setsockopt(s,0xffff,0x80,(char *)zero,4));
+    CHECK(!closesocket(s) && !closesocket(peer) && !closesocket(l));drain();
+    CHECK(!ws_test_leases() && facade_fd_count()==fds && ws_test_allocations()==allocs);
+    puts("PASS Winsock refused linger close: worker interleaved after fd transfer preserves WSARecv, then exact payload/event completion and fd/allocation baselines");
+}
+static _Thread_local struct facade_job *self_victim;
+static int facade_self_terminate(void)
+{
+    CHECK(WSAIsBlocking());void *self=GetCurrentThread(),*duplicate=NULL;
+    if(self_victim->kind==4) { self_victim->token=ws_test_dns_token(self_victim->tid);CHECK(self_victim->token); }
+    CHECK(DuplicateHandle(GetCurrentProcess(),self,GetCurrentProcess(),&duplicate,0,0,2) && duplicate && duplicate!=self);
+    CHECK(TerminateThread(duplicate,42));CHECK(false);return 0;
+}
+static void *facade_self_block(void *arg)
+{
+    struct facade_job *j=arg;ws_test_enter();j->tid=ws_test_tid();self_victim=j;
+    CHECK(WSASetBlockingHook(facade_self_terminate));char byte;
+    if(j->kind==4) { void *answer=NULL;j->result=ws_getaddrinfo("self-terminated-winsock.test","80",NULL,&answer); }
+    else j->result=ws_recv(j->socket,&byte,1,0);
+    CHECK(false);return NULL;
+}
+static void facade_self_termination(void)
+{
+    for(unsigned kind=0;kind<=4;kind+=4) {
+        CHECK(!ws_test_startup());unsigned fds=facade_fd_count(),allocs=ws_test_allocations();
+        struct facade_job j={.kind=kind};pthread_t worker;dns_drop=true;
+        if(!kind) {
+            j.socket=ws_socket(AF_INET,SOCK_DGRAM,0);struct ciuki_sockaddr_in a=address(34151);
+            CHECK(j.socket!=UINTPTR_MAX && !ws_bind(j.socket,&a,16));
+        }
+        CHECK(!pthread_create(&worker,NULL,facade_self_block,&j));
+        /* Bound the wait before joining so a stranded cleanup cannot hang
+         * the fixture indefinitely. No normal thread-exit release runs. */
+        void *status=NULL;struct timespec deadline;CHECK(!clock_gettime(CLOCK_REALTIME,&deadline));deadline.tv_sec+=3;
+        CHECK(!pthread_timedjoin_np(worker,&status,&deadline) && status==(void *)42);
+        CHECK(!ws_test_leases() && ws_test_allocations()==allocs && !ws_test_dns_token(j.tid));
+        if(kind==4) {
+            struct ciuki_resolve_query q={.size=sizeof(q),.version=2,.action=CIUKI_RESOLVE_POLL,.token=j.token};
+            CHECK(j.token && net_resolve_query(&client,&q,NULL)==-EINVAL);
+        }
+        uint64_t start=cu_now();CHECK(!WSACleanup() && cu_now()-start<1000);
+        CHECK(!ws_test_startup() && !WSACleanup());drain();
+        CHECK(facade_fd_count()==fds && ws_test_allocations()==allocs);dns_drop=false;
+    }
+    puts("PASS Winsock real duplicated self-handle termination from blocked recv/DNS: pre-cleanup, bounded restart and fd/allocation baselines");
+}
 static void native_linger_bound(void)
 {
     wire_blackhole=true;wire_syns=1;
@@ -224,7 +292,7 @@ static void native_linger_bound(void)
 static void winsock_tests(void)
 {
     ws_test_enter();CHECK(!ws_test_startup());
-    facade_options();CHECK(!ws_test_catalog());drain();facade_catalog_traffic();facade_pressure();facade_full_close();facade_abortive_idle();facade_linger_keepalive();native_linger_bound();CHECK(!ws_test_async_variants());
+    facade_options();CHECK(!ws_test_catalog());drain();facade_catalog_traffic();facade_pressure();facade_full_close();facade_abortive_idle();facade_linger_keepalive();facade_refused_receive();native_linger_bound();CHECK(!ws_test_async_variants());
     puts("PASS Winsock real catalogue A/W/filter/create and async lookup payload/cancel/window lifetime");
     for(unsigned i=0;i<96;i++) { pthread_t t;CHECK(!pthread_create(&t,NULL,resolver_worker,(void *)(uintptr_t)(i%250+1)));CHECK(!pthread_join(t,NULL)); }
     pthread_t isolated[2];CHECK(!pthread_barrier_init(&resolver_barrier,NULL,3));
@@ -311,4 +379,5 @@ static void winsock_tests(void)
         CHECK(facade_fd_count()==fds);dns_drop=false;wire_blackhole=false;
     }
     puts("PASS Winsock terminated recv/accept/connect/select/DNS/linger workers: no detach, DNS token invalidation, cleanup/restart, fd/allocation baselines");
+    facade_self_termination();
 }

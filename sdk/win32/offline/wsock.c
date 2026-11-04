@@ -103,7 +103,10 @@ static __attribute__((noinline)) int acquire(uintptr_t socket_,int *type) {
     int fd=-1, error=10038; lock();
     if(!starts) error=10093;
     else if(blocking_current())error=10036;
-    else for(unsigned i=0;i<WS_SLOTS;i++) if(sockets[i].handle && sockets[i].handle==socket_ && sockets[i].fd>=0) {
+    else for(unsigned i=0;i<WS_SLOTS;i++) if(sockets[i].handle && sockets[i].handle==socket_) {
+        /* Close may still refuse linger or be cancelled. Retry pending I/O
+         * until it restores the fd or commits by removing the handle. */
+        if(sockets[i].fd<0) { error=10035;break; }
         fd=native(CIUKI_SYS_FCNTL,(uintptr_t)sockets[i].fd,F_DUPFD_CLOEXEC,0,0);
         if(fd<0) { error=win_error(-fd); fd=-1; }
         else { lease_add(fd,sockets[i].nonblocking,socket_);if(type) *type=sockets[i].type; }

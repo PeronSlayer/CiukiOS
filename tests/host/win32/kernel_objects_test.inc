@@ -565,6 +565,20 @@ static void test_objects_sections(void)
     struct ciuki_w32_object_args a = { .action = W32_OBJ_RELEASE, .handle = mh };
     CHECK(!w32_object_call(peer, &a) && a.error == 288);
     /* Before the abandonment simulation marks this identity as exited. */
+    {
+        struct ciuki_w32_object_args q = { .action=W32_OBJ_DUPLICATE,
+            .source=W32_CURRENT_PROCESS, .target=W32_CURRENT_PROCESS,
+            .handle=W32_CURRENT_THREAD, .flags=W32_DUP_SAME_ACCESS };
+        CHECK(!w32_object_call(t,&q) && !q.error);
+        uint32_t self=q.result;
+        CHECK(self!=W32_CURRENT_THREAD && w32_lookup(t,self,W32_OBJ_THREAD)==t->w32->identity);
+        q=(struct ciuki_w32_object_args){.action=W32_OBJ_QUERY,.handle=self};
+        CHECK(!w32_object_call(t,&q) && !q.error && q.type==W32_OBJ_THREAD && q.value==t->tid && (q.access&1) && q.result==259);
+        struct ciuki_w32_system_args stop={.action=W32_S_TERMINATE_THREAD,.handle=self,.value=42};
+        CHECK(!w32_system_call(t,&stop) && !stop.error && stop.result==t->tid && t->w32->terminate_requested);
+        t->w32->terminate_requested=false;t->interrupted=false;
+        CHECK(!w32_handle_close(p,self));
+    }
     interleave_thread=t;
     on_schedule=terminate_wait_interleave;
     struct ciuki_w32_wait_args termination_sleep={.timeout=W32_INFINITE};

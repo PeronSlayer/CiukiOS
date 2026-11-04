@@ -5,7 +5,10 @@
 #include <string.h>
 #include <stdatomic.h>
 #include <stdint.h>
+#include <pthread.h>
+#undef CLOCKS_PER_SEC
 #define W32_HOST_MODEL
+#include <w32/kernel32.h>
 #define socket ws_socket
 #define bind ws_bind
 #define connect ws_connect
@@ -103,14 +106,43 @@ uint32_t w32_strlen(const char *s) { return (uint32_t)strlen(s); }
 int w32_strcmp(const char *a,const char *b) { return strcmp(a,b); }
 int w32_stricmp(const char *a,const char *b)
 { while(*a && *b) { int x=*a++,y=*b++;if(x>='A' && x<='Z')x+=32;if(y>='A' && y<='Z')y+=32;if(x!=y)return x-y; }return *a-*b; }
-int32_t w32_ciuki_call(void *a,uint32_t n) { (void)a;(void)n;return -1; }
+/* Native object transport model for production kernel32's self-termination.
+ * A successful terminate never returns; no ExitThread or detach is simulated.
+ * The kernel object fixture separately proves duplicate/query identity. */
+static _Thread_local uint32_t real_thread;
+ULONG W32API RtlNtStatusToDosError(NTSTATUS s) { return s?317:0; }
+int32_t w32_ciuki_call(void *record,uint32_t n)
+{
+    struct ciuki_w32_header *h=record;
+    if(h->operation==W32_OBJECT && n==sizeof(struct ciuki_w32_object_args)) {
+        struct ciuki_w32_object_args *a=record;
+        if(a->action==W32_OBJ_DUPLICATE && a->handle==0xfffffffeu && a->source==0xffffffffu && a->target==0xffffffffu) {
+            real_thread=0x400000u+ws_test_tid();a->result=real_thread;return 0;
+        }
+        if(a->action==W32_OBJ_QUERY && (a->handle==0xfffffffeu || (real_thread && a->handle==real_thread))) {
+            a->type=W32_OBJ_THREAD;a->value=ws_test_tid();a->access=UINT32_MAX;return 0;
+        }
+    }
+    if(h->operation==W32_SYSTEM && n==sizeof(struct ciuki_w32_system_args)) {
+        struct ciuki_w32_system_args *a=record;
+        if(a->action==W32_S_TERMINATE_THREAD && (a->handle==0xfffffffeu || (real_thread && a->handle==real_thread)))
+            pthread_exit((void *)(uintptr_t)a->value);
+    }
+    return -1;
+}
+HANDLE W32API GetModuleHandleA(const char *name)
+{ return !strcmp(name,"wsock32.dll")?(HANDLE)1:0; }
+void *W32API GetProcAddress(HANDLE h,const char *name)
+{ return h==(HANDLE)1 && !strcmp(name,"CiukiWinsockThreadCleanup")?(void *)CiukiWinsockThreadCleanup:0; }
 /* The suite explicitly ticks async_step; it controls cancellation before
  * completion and never creates an unobserved background fixture thread. */
 static HANDLE W32API fake_thread(void *s,DWORD n,DWORD(W32API *f)(void *),void *a,DWORD flags,DWORD *id)
 { (void)s;(void)n;(void)f;(void)a;(void)flags;(void)id;async_worker_live=0;return (HANDLE)1; }
 static BOOL W32API fake_close(HANDLE h) { (void)h;return 1; }
 static void W32API fake_sleep(DWORD ms) { (void)ms; }
-static BOOL W32API fake_event(HANDLE h) { (void)h;return 1; }
+static unsigned event_signals;
+static BOOL W32API fake_event(HANDLE h) { (void)h;event_signals++;return 1; }
+static BOOL W32API fake_reset(HANDLE h) { (void)h;return 1; }
 static unsigned posts;
 static uintptr_t post_token,post_payload;
 static int window_live=1;
@@ -123,10 +155,41 @@ void *ws_async_proc(const char *dll,const char *name)
     if(!strcmp(name,"CreateThread"))return fake_thread;
     if(!strcmp(name,"CloseHandle"))return fake_close;
     if(!strcmp(name,"Sleep"))return fake_sleep;
-    if(!strcmp(name,"SetEvent") || !strcmp(name,"ResetEvent"))return fake_event;
+    if(!strcmp(name,"SetEvent"))return fake_event;
+    if(!strcmp(name,"ResetEvent"))return fake_reset;
     if(!strcmp(name,"PostMessageA"))return fake_post;
     if(!strcmp(name,"IsWindow"))return fake_window;
     return 0;
+}
+extern void ws_test_close_probe(void (*)(void));
+static OVERLAPPED *linger_receive;
+static uintptr_t linger_socket;
+static int linger_interleaved;
+static void linger_worker_step(void)
+{
+    /* Called inside close's native option query, after fd ownership transfer. */
+    lock();int transferred=0;
+    for(unsigned i=0;i<WS_SLOTS;i++)if(sockets[i].handle==linger_socket)transferred=sockets[i].fd<0;
+    unlock();
+    unsigned before=event_signals;async_step();
+    linger_interleaved=transferred && linger_receive->internal==997 && !linger_receive->internal_high && event_signals==before;
+}
+int ws_test_linger_receive(uintptr_t s,uintptr_t peer)
+{
+    char data[5];memset(data,0x5a,sizeof(data));
+    struct ws_buffer b={sizeof(data),data};ULONG done=0,flags=0;
+    OVERLAPPED ov={.event=(HANDLE)2};unsigned before=event_signals,allocated=ws_test_allocations();
+    if(WSARecv(s,&b,1,&done,&flags,&ov,0)!=-1 || WSAGetLastError()!=997 || done || ov.internal!=997)return 1;
+    linger_receive=&ov;linger_socket=s;linger_interleaved=0;ws_test_close_probe(linger_worker_step);
+    if(closesocket(s)!=-1 || WSAGetLastError()!=10035 || !linger_interleaved)return 2;
+    if(ov.internal!=997 || ov.internal_high || event_signals!=before || memcmp(data,"ZZZZZ",5))return 3;
+    if(ws_send(peer,"reply",5,0)!=5)return 4;
+    uint64_t until=sync_now()+2000;
+    while(ov.internal==997 && sync_now()<until) { async_step();native(CIUKI_SYS_SLEEP_MS,1,0,0,0); }
+    DWORD bytes=0,result_flags=0;
+    if(!WSAGetOverlappedResult(s,&ov,&bytes,0,&result_flags) || bytes!=5 || result_flags || memcmp(data,"reply",5))return 5;
+    if(event_signals!=before+1 || ws_test_allocations()!=allocated)return 6;
+    linger_receive=0;return 0;
 }
 int ws_test_async_variants(void)
 {

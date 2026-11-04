@@ -1,5 +1,7 @@
 /* Actual facade/native adapter, no Linux socket substitutions. */
 extern void *ws_test_pointer(uint32_t);
+static void (*facade_close_option)(void);
+void ws_test_close_probe(void (*probe)(void)) { facade_close_option=probe; }
 int32_t ws_native_model(uint32_t op,uintptr_t a,uintptr_t b,uintptr_t c,uintptr_t d)
 {
     if(op==CIUKI_SYS_SLEEP_MS) { cu_sleep((unsigned)a);return 0; }
@@ -31,6 +33,9 @@ int32_t ws_native_model(uint32_t op,uintptr_t a,uintptr_t b,uintptr_t c,uintptr_
     if(op==CIUKI_SYS_SOCKOPT) {
         struct ciuki_socket_option *q=(void *)a;unsigned n=q->operation?q->length:*(unsigned *)ws_test_pointer(q->length);
         int r=net_socket_option(&client,q->fd,q->operation,q->level,q->name,ws_test_pointer(q->value),&n,NULL);
+        if(!q->operation && q->name==SO_TX_BYTES && facade_close_option) {
+            void (*probe)(void)=facade_close_option;facade_close_option=NULL;probe();
+        }
         if(!r && !q->operation)*(unsigned *)ws_test_pointer(q->length)=n;return r;
     }
     if(op==CIUKI_SYS_SENDTO || op==CIUKI_SYS_RECVFROM) {

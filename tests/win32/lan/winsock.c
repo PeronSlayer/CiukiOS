@@ -88,7 +88,7 @@ static BOOL WINAPI cancel_hook(void)
     require(socket(AF_INET,SOCK_DGRAM,0)==INVALID_SOCKET && WSAGetLastError()==WSAEINPROGRESS,"FAIL hook reentrancy\r\n");
     require(!WSACancelBlockingCall(),"FAIL hook cancellation\r\n");return FALSE;
 }
-struct job { SOCKET socket;unsigned kind;volatile LONG blocked;int result,error; };
+struct job { SOCKET socket;unsigned kind;volatile LONG blocked;int result,error;HANDLE self_handle; };
 static struct job jobs[4];static DWORD job_tls;
 static BOOL WINAPI wait_hook(void)
 { struct job *j=TlsGetValue(job_tls);if(j)InterlockedExchange(&j->blocked,1);return FALSE; }
@@ -148,6 +148,40 @@ static void terminated_calls(void)
     require(TlsFree(job_tls),"FAIL termination TLS cleanup\r\n");
     log_line("PASS WINSOCK terminated recv accept connect select cleanup restart\r\n");
 }
+static BOOL WINAPI self_terminate_hook(void)
+{
+    struct job *j=TlsGetValue(job_tls);require(j && WSAIsBlocking(),"FAIL self hook ownership\r\n");
+    require(DuplicateHandle(GetCurrentProcess(),GetCurrentThread(),GetCurrentProcess(),&j->self_handle,0,FALSE,DUPLICATE_SAME_ACCESS) &&
+        j->self_handle && j->self_handle!=GetCurrentThread(),"FAIL duplicate self handle\r\n");
+    InterlockedExchange(&j->blocked,1);TerminateThread(j->self_handle,42);
+    require(0,"FAIL self termination returned\r\n");return FALSE;
+}
+static DWORD WINAPI self_terminated_call(void *arg)
+{
+    struct job *j=arg;TlsSetValue(job_tls,j);
+    require(WSASetBlockingHook((FARPROC)self_terminate_hook)!=NULL,"FAIL self hook install\r\n");
+    if(j->kind==4)gethostbyname("self-terminated-winsock.test");
+    else { char b;recv(j->socket,&b,1,0); }
+    require(0,"FAIL self call did not terminate\r\n");return 1;
+}
+static void self_terminated_calls(void)
+{
+    WSADATA data;job_tls=TlsAlloc();require(job_tls!=TLS_OUT_OF_INDEXES,"FAIL self termination TLS\r\n");
+    for(unsigned kind=0;kind<=4;kind+=4) {
+        struct job j;memset(&j,0,sizeof(j));j.kind=kind;
+        if(!kind) {
+            SOCKADDR_IN a;memset(&a,0,sizeof(a));a.sin_family=AF_INET;j.socket=socket(AF_INET,SOCK_DGRAM,0);
+            require(j.socket!=INVALID_SOCKET && !bind(j.socket,(SOCKADDR *)&a,sizeof(a)),"FAIL self recv socket\r\n");
+        }
+        HANDLE t=CreateThread(NULL,0,self_terminated_call,&j,0,NULL);DWORD code=0;
+        require(t && WaitForSingleObject(t,5000)==WAIT_OBJECT_0 && GetExitCodeThread(t,&code) && code==42 && j.blocked,
+            "FAIL real self handle termination\r\n");
+        require(CloseHandle(j.self_handle) && CloseHandle(t),"FAIL self handle release\r\n");
+        require(!WSACleanup() && !WSAStartup(MAKEWORD(2,2),&data),"FAIL self cleanup restart\r\n");
+    }
+    require(TlsFree(job_tls),"FAIL self TLS release\r\n");
+    log_line("PASS WINSOCK duplicated self handle recv DNS cleanup restart\r\n");
+}
 static void idle_reset(void)
 {
     for(unsigned sent=0;sent<2;sent++) {
@@ -192,7 +226,7 @@ static void asynchronous(void)
 int WINAPI entry(void)
 {
     WSADATA data;exports();require(!WSAStartup(MAKEWORD(2,2),&data),"FAIL startup\r\n");
-    options();catalogue();wide_catalogue();churn();asynchronous();idle_reset();cancellation();terminated_calls();
+    options();catalogue();wide_catalogue();churn();asynchronous();idle_reset();cancellation();terminated_calls();self_terminated_calls();
     require(!WSACleanup(),"FAIL final cleanup\r\n");
     log_line("PASS WINSOCK beta completeness\r\n");ExitProcess(0);return 0;
 }

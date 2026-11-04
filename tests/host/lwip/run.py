@@ -33,6 +33,7 @@ files = [source / 'src' / n for n in recipe['SOURCES']] + [PORT / n for n in (
 if not args.kernel:
     files += [ROOT / 'tests/host/lwip/ipx_port_fixture.c']
     files += [ROOT / 'tests/host/lwip/winsock_facade.c']
+    files += [ROOT / 'sdk/win32/kernel32/core.c']
     includes += ['-I', str(ROOT / 'sdk/win32/include')]
     files += [ROOT / 'src/kernel/net/bridge.c', ROOT / 'src/kernel/net/packet_pool.c']
 if args.kernel:
@@ -51,7 +52,8 @@ files += [ROOT / 'src/kernel/net/config.c', ROOT / 'src/kernel/lib/fmt.c']
 objects = []
 for index, path in enumerate(files):
     obj = OUT / (('target-' if args.kernel else 'host-') + str(index) + '.o')
-    result = subprocess.run(['clang', *flags, *includes, *(['-Xclang', '-fdump-record-layouts'] if args.kernel else []),
+    model = ['-DW32_HOST_MODEL'] if path == ROOT / 'sdk/win32/kernel32/core.c' else []
+    result = subprocess.run(['clang', *flags, *model, *includes, *(['-Xclang', '-fdump-record-layouts'] if args.kernel else []),
         '-MMD', '-MF', str(obj.with_suffix('.d')), '-c', str(path), '-o', str(obj)], capture_output=args.kernel, text=True)
     if result.returncode:
         if args.kernel: sys.stderr.write(result.stdout + result.stderr)

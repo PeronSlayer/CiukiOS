@@ -32,6 +32,8 @@ class WinsockProbe(unittest.TestCase):
             self.assertIn(name, rows['imports']['ws2_32'])
         self.assertIn('CreateThread@24', rows['imports']['kernel32'])
         self.assertIn('TerminateThread@8', rows['imports']['kernel32'])
+        self.assertIn('DuplicateHandle@28', rows['imports']['kernel32'])
+        self.assertIn('GetExitCodeThread@8', rows['imports']['kernel32'])
         self.assertIn('PeekMessageA@20', rows['imports']['user32'])
         print('PASS authored i686 Winsock PE imports and source/PE hash pin')
 
