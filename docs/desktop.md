@@ -1,5 +1,42 @@
 # F2 ring-3 desktop and client protocol
 
+## Using the 1.0.0 Beta desktop
+
+CiukiOS is dedicated to Ciuki. *Classic computing, one woof at a time.*
+The desktop and Setup share the approved Ciuki portrait and Tango icon family.
+The technical sections below retain their original protocol/history headings;
+this section describes the current beta's user-visible behaviour.
+
+Ready Base, Games edition and VM images automatically log on as **CiukiUser**,
+an administrator without a password. Set a password in Control Panel > User
+Accounts; Guest starts disabled. Setup instead creates your named first
+administrator and requires a password for the hidden **CiukiAdministrator**
+recovery account. Log Off changes sessions; Ctrl+Alt+Del opens the trusted
+security screen. Files, logs, settings and desktop contents follow the active
+profile; historical `/Documents` and system-settings examples below describe
+the earlier single-user layout or fallback paths.
+
+Use the Start menu for applications, Run for a command, Files for folders and
+Task Manager for running programs. Start-menu type-ahead is retained while
+Programs refreshes. Desktop labels wrap, and selecting an icon shows its full
+name. User Accounts, Display, Add/Remove Programs and device settings are in
+Control Panel; privileged operations require the appropriate account role.
+
+Programs > Games contains native Classic Games and the Base DOS shareware/demo
+set. Games edition adds twenty installed DOS titles and its own shortcuts;
+[release notes](release-notes-1.0-beta.md) list them. Windows installers can add
+Start-menu entries. Add/Remove Programs lists supported Windows installations,
+bundled titles and DOS installations; removal and save choices follow that
+program's registration. Commercial game data is supplied by the user.
+
+DOS Box opens a windowed prompt on the unified CiukiDOS kernel. DOS graphics
+games start full screen by default. Alt+Enter switches between full screen
+and a window, with per-program choices remembered. Set game sound from the
+VM's BLASTER values (normally A220 I7 D1 H5 T6). Type `exit` to close the
+prompt; an early-ending program may leave a Finished window so its output
+can be read. Game inclusion does not guarantee every sound, gameplay or LAN
+path. Win32/OpenGL, NetSurf and hardware compatibility remain incomplete.
+
 ## f2-34 resize research (2026-10-12)
 
 Before implementation, the existing fixed CONFIGURE/client surfaces, frame hit
@@ -1048,18 +1085,16 @@ docs/design/f2-acceptance.md, section F2-33. Details: docs/design/f3-acceptance.
 
 ## Games (owner decision 2026-10-12)
 
-Programs > Games (present with `/Programs/dosbox`) lists the pre-installed
-shareware games of `apps/desktop/catalog.h` (`desk_games`): "Wolfenstein 3D
-(shareware)" and "DOOM (shareware)", Tango `input-gaming` (the Games folder is `applications-games`). Each starts
-`/Programs/dosbox --name=<game> <command>`; dosbox types the command at the DOS
-prompt of its window (`apps/dosbox/autorun.h`: `\DIR\PROGRAM` becomes
-`CD \DIR` and `PROGRAM`) once DOS is ready and the window has the focus. The
-window VM boots the bundled games disk `C:\GAMES\CIUKIGAM.IMG`
-(docs/build-and-run.md, "Pre-installed shareware games"). The Games row
-follows the program rows in the top-aligned Programs submenu, so the
-scripted cases' rows do not move (`tests/host/desktop/shell_menu.py` models
-it; `--regenerate` leaves `f2-desktop.json` unchanged; the scratch `zz-ui.json`
-copy of those cases is no longer tracked).
+Programs > Games lists the Base shareware/demo installations of DOOM,
+Wolfenstein 3D, Quake, Warcraft II and Duke Nukem 3D, plus native Classic Games
+and the Quake III Arena demo installer. Games edition adds the twenty-title
+set listed in the [release notes](release-notes-1.0-beta.md).
+
+DOS shortcuts start `/Programs/dosbox` with the game's name and command.
+Every DOS window uses `/system/dos/UNIFIED.IMG`, the unified CiukiDOS base;
+`C:\GAMES\CIUKIGAM.IMG` is an earlier image layout. Private persistent C:
+stores retain installed programs and saves. Programs launched in graphics
+mode start full screen by default; Alt+Enter returns to the window.
 
 ## NetSurf browser (F6)
 

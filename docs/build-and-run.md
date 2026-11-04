@@ -1,4 +1,4 @@
-# Build and run (Ciuki VMM, F0)
+# Build and run (Ciuki VMM)
 
 The canonical image is the 512 MiB FAT32 HDD image `build/f0/ciukios.img`
 built from the Ciuki VMM kernel (`src/kernel/`) and the F0 loader
@@ -19,14 +19,27 @@ It verifies the twenty calibrated trees at
 retains sound settings, installs original terms and Games shortcuts, and uses
 the existing DOS C: inventory/removal contract. It reads no network resources.
 Output is isolated under `build/games-edition`; Base files and hash stay intact.
-It refuses existing output or insufficient DOS/outer-disk space. **The current
-twenty trees exceed the fixed 128 MiB DOS C: disk, so the full Games build is
-blocked pending the capacity decision in [edition validation](validation/fx-relbeta.md).**
-The builder never silently enlarges DOS geometry or the 512 MiB outer disk.
+Games uses a 256 MiB managed FAT16 C: and measures the required outer-disk
+capacity, so the twenty-title package is not blocked by Base's 128 MiB C:.
+The builder refuses existing output or insufficient DOS/outer-disk space and
+never silently changes geometry.
 Tests and acceptance continue to use `build/f0/ciukios.img` exclusively.
 
-Base, Games and Base-only VM packages share one SemVer tag with three asset
-groups and two approved disk hashes; see [Release process](release-process.md).
+Base, Games and Base-only VM packages share one SemVer identity across three
+release tags, with three asset groups and two approved disk hashes; see
+[Release process](release-process.md).
+## Ready beta downloads
+
+The [three beta releases](release-notes-1.0-beta.md) share version
+`1.0.0-beta.1`: Base (512 MiB disk and Setup ISO), Games edition (a larger
+ready disk with twenty installed DOS shareware/demo titles), and VM (Base
+for QEMU, VMware, VirtualBox and OVA). Each carries its own sources, notices
+and checksums. Install the VM software separately; no emulator is bundled.
+Publication still requires approved image evidence.
+
+For download checksums, Rufus/balenaEtcher/Linux `dd` writing instructions,
+Setup and VM launch steps, use the [release notes](release-notes-1.0-beta.md#installation-and-vm-packages).
+**A raw image write erases the entire selected destination disk.**
 
 ## Dependencies (Linux host)
 
@@ -45,8 +58,11 @@ groups and two approved disk hashes; see [Release process](release-process.md).
 
 ## Commands
 
+Check available host memory with `free -h` first. Run full builds in a capped
+user scope, sequentially with QEMU jobs.
+
 ```bash
-make build-full        # kernel (build/f0/VMM.ELF), apps, the cached upper Wine DLLs, then the image, with T1 checks and build-manifest.json
+systemd-run --user --scope -p MemoryMax=3G -p MemorySwapMax=1G -- make build-full # kernel (build/f0/VMM.ELF), apps, the cached upper Wine DLLs, then the image, with T1 checks and build-manifest.json
 make upper             # only the reused Wine DLLs (cached; needs make apps first)
 make test-host         # T0: kernel library, loader statics, runner, fixtures, loader model
 python3 scripts/loader_budget.py   # loader bytes per section and free bytes in its fixed 48-sector extent
@@ -58,7 +74,7 @@ make qemu-run-full     # interactive boot (scripts/run_f0.sh "f0:boot run=000000
 ```
 
 `scripts/test/run.py` takes the first free runner slot (`.qemu.slot0`/`.slot1`;
-`CIUKI_RUNNER_SLOTS`, default 2, max 4, so two suites may run at once), refuses
+`CIUKI_RUNNER_SLOTS`, default 2, max 4), refuses
 when all slots are busy, when a manual QEMU runs outside the runner scopes, or
 when memory is short (2 GiB plus 2 GiB per other running slot), runs each
 case under `systemd-run --user --scope -p MemoryMax=1500M -p MemorySwapMax=0`
@@ -66,6 +82,10 @@ on a qcow2 overlay in `build/test-runs/<suite>/<run-id>/`, and writes
 `result.json` plus the raw serial log. Profiles are in `tests/profiles/`,
 suites in `tests/suites/` (`docs/design/test-architecture.md`,
 `docs/design/f0-acceptance.md`).
+
+The repository working rule is **one QEMU at a time**, even though the runner
+supports multiple slots. Never rebuild the backing image or run host runner
+tests while a suite is using it.
 
 Interactive runs use TCG by default; KVM is only for the `qemu-fast`
 developer profile and never for evidence.
@@ -76,7 +96,9 @@ host suites and a canonical `make build-full` of the merged tree; the resulting
 image goes to hardware with its SHA-256, serial capture and disk logs as
 evidence. Authorized QEMU uses are the DOS conformance battery of f3-48
 (`f3:dos-conformance`), F6 network cases, F7 3D API development/tests and the
-short boot smoke before a hardware image. Other QEMU evidence resumes on the
+short boot smoke and the mandatory `acc-t23` acceptance suite before a hardware image
+(owner decision 2026-10-27). No intermediate hardware image is prepared unless
+the owner asks. Other QEMU evidence resumes on the
 owner's request.
 
 ### Network QEMU cases (F6)
@@ -388,9 +410,11 @@ probes end `NOT_RUN reason=fixtures_absent` without the fixture disk).
 
 ### Pre-installed shareware games
 
-Owner decisions 2026-10-12/14 and 2026-10-25: Wolfenstein 3-D, DOOM, Quake and the Warcraft II demo are pre-installed in
-their shareware releases, the only ones whose packages may be passed on
-(the registered data above stays local). The original archives are vendored
+Base includes Wolfenstein 3-D, DOOM, Quake and Duke Nukem 3D shareware
+and the Warcraft II demo. Only the pinned, approved distributions may be
+redistributed (registered data above stays local). Games edition adds twenty
+installed DOS shareware/demo titles from the public catalogue; see the
+[release notes](release-notes-1.0-beta.md#games-edition-twenty-installed-dos-titles). The original archives are vendored
 under `third_party/games/` with their licence documents and an
 `UPSTREAM.json` that pins the archive (size, SHA-256, SHA-1, MD5, two
 published references) and every installed member:
@@ -400,6 +424,7 @@ published references) and every installed member:
 | `wolf3d-shareware` | `1wolf14.zip` (Wolfenstein 3-D 1.4, episode 1) | `cb2a2ef7…59451a8` | `\WOLF3D` (all 12 files of `W3DSW14.SHR`) |
 | `doom-shareware` | `doom19s.zip` (DOOM 1.9, episode 1) | `cacf0142…1b486e6` | `\DOOM` (16 files of `DOOMS_19.1`+`.2`, without the DOOM FAQ) plus `CIUKI.CFG` |
 | `quake-shareware` | `quake106.zip` (Quake 1.06, episode 1) | `ec6c9d34…7553239` | `\QUAKE` and `\QUAKE\ID1` (all 16 original members) |
+| `duke3d-shareware` | `3dduke13.zip` (Duke Nukem 3D 1.3D, Episode One) | `c67efd17…df3d0e` | `\DUKE3D`, original members and Sound Blaster configuration |
 | `war2-demo` | `war2demo.exe` (Blizzard's Warcraft II DOS demo v1.20elc, six scenarios; the final electronic release, mirrors classicdosgames.com and dosgames.com agree) | `f837a7d4…028131` | `\WAR2` and its `DATA`, `DEMODATA`, `DRIVERS`, `KALI`, `UTIL` (all 66 files of Blizzard's installer, byte-identical) plus generated `DRIVERS\DIG.INI`, `DRIVERS\MDI.INI` (Sound Blaster 16, A220 I7 D1 H5; the demo reads them in `DRIVERS`) and `WAR2.BAT` (starts `WAR2.EXE`, which uses the DOS VM's VESA BIOS; `UVCONFIG.EXE` and `UNIVBE.DRV` are not needed) |
 
 The image build never downloads: `scripts/build_image.py` calls
@@ -412,8 +437,10 @@ match with the owner's local files that is not a pinned shareware file, and
 installs the games inside `build/f0/dos/UNIFIED.IMG`. This is the sole DOS
 base in the canonical image, at `/system/dos/UNIFIED.IMG`, with a partitioned
 FAT16 guest and the qualified fork/CIUKIDF.SYS. Trailing unused zero sectors
-are cut; the VMM exposes the existing 128 MiB geometry with zeros beyond the
-stored prefix. Licence documents and `UPSTREAM.json` files remain
+are cut; the VMM reads logical capacity from the validated FAT16 geometry
+and supplies zeros beyond the stored prefix. Base keeps its 128 MiB DOS
+layout; Games edition uses a 256 MiB DOS volume and a larger outer FAT32
+release image, sized from measured allocation and reserve. Licence documents and `UPSTREAM.json` files remain
 at `/system/licenses/<package>-<file>`. To build or inspect it alone:
 
 ```bash
@@ -427,18 +454,19 @@ unless the owner's local fixture disk above is attached (it takes
 precedence); the f3-06 workload probes use only the local fixture disk.
 The F3-18 Quake probe uses the bundled disk directly.
 The Ciuki menu's Programs > Games lists "Wolfenstein 3D (shareware)" and
-"DOOM (shareware)" and "Quake (shareware)": each opens a DOS window titled
+"DOOM (shareware)", "Quake (shareware)", Warcraft II demo and Duke Nukem 3D:
+each opens a DOS window titled
 after the game, which
 types `CD \WOLF3D` and `WOLF3D.EXE` (or `CD \DOOM` and
 `DOOM.EXE -config CIUKI.CFG`, or `CD \QUAKE` and `QUAKE.EXE`) at the DOS
 prompt once the window has keyboard focus. The same works from Run…: `dosbox \WOLF3D\WOLF3D.EXE`
 (`dosbox [--name=TITLE] [COMMAND...]`; letters, digits and `\ . - _ : / = ,`
-and spaces). Licence status, including the Wolfenstein 3-D bundling clause
-still open with the owner: `docs/design/f3-acceptance.md`, f3-06 amendment.
+and spaces). Licence status and the recorded Wolfenstein 3-D bundling decision: `docs/design/f3-acceptance.md`, f3-06 amendment.
 
 Since 2026-10-25 the DOS shell of these windows is `CIUKISH.COM` (a
 non-permanent COMMAND.COM), so `exit` closes the window, XMS is visible and
-575 KB of conventional memory are free, which Wolfenstein 3-D needs (515 KB).
+the prompt retains roughly 570 KiB of conventional memory (the exact amount
+depends on loaded devices); Wolfenstein 3-D needs 515 KB.
 
 Quake's original `SLICNSE.TXT` and `LICINFO.TXT` also ship under
 `/system/licenses/quake-shareware-*`. The native DPMI server and existing

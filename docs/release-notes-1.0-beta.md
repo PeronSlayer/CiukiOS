@@ -1,11 +1,55 @@
 # CiukiOS 1.0.0 Beta 1 Release Notes
 
 - **Version:** 1.0.0-beta.1 — unreleased.
-- **Date:** 2026-10-29.
-- **Release channel:** beta; tags use `v1.0.0-beta.1`.
+- **Documentation updated:** 2026-11-04.
+- **Release channel:** beta; three release tags share version `1.0.0-beta.1` (see below).
 - **Architecture:** i686 PCs with CMOV, BIOS/E820, VBE 2.0+ video, parallel ATA and PS/2 input; late-1990s and early-2000s desktops and laptops. Current acceptance requires at least 128 MiB RAM; VM packages use 512 MiB.
-- **Media:** one canonical 512 MiB FAT32 disk image, a Setup CD ISO and VM packages.
+- **Media:** Base has a 512 MiB FAT32 disk image and Setup CD ISO; Games edition has a larger disk image; VM packages use Base.
 - **Qualification:** publication requires the release image to pass automated acceptance and the unattended self-test on the reference QEMU profile. Those results and the approved SHA-256 must be recorded at release time. These notes do not certify an image or completion of hardware qualification.
+
+## Three releases, one version
+
+Download from the [GitHub releases page](https://github.com/PeronSlayer/CiukiOS/releases).
+All three releases use version **1.0.0-beta.1**:
+
+| Release tag | Contents |
+| --- | --- |
+| `v1.0.0-beta.1` — Base | Ready disk ZIP and Setup ISO; native desktop applications, Classic Games, DOOM, Quake, Wolfenstein 3D, Warcraft II demo and Duke Nukem 3D shareware, plus the Quake III Arena demo installer |
+| `v1.0.0-beta.1-games` — Games edition | A separate ready disk ZIP containing Base plus the twenty installed DOS shareware/demo titles listed below |
+| `v1.0.0-beta.1-vm` — VM | QEMU, VMware and VirtualBox ZIPs and an OVA, all derived from Base |
+
+Each release includes its own checksums, component notices, corresponding
+sources and release notes. The Games edition does not provide a separate
+Setup ISO or VM package. Its larger disk retains room for game saves; use
+the extracted image size when choosing a destination. VM software is not
+bundled and must be installed separately.
+
+### Games edition: twenty installed DOS titles
+
+These are the shareware/demo distributions recorded in the public game
+catalogue, with their original distribution notices; they are not retail editions.
+They appear under Programs > Games with Games edition shortcuts.
+
+- DOOM
+- Quake
+- Wolfenstein 3D
+- Rise of the Triad
+- Commander Keen 4
+- Duke Nukem 3D
+- Heretic
+- Hexen demo
+- Descent
+- Descent II demo
+- Shadow Warrior
+- Wacky Wheels
+- Cosmo
+- Duke Nukem II
+- Raptor
+- Hocus Pocus
+- Bio Menace
+- Blake Stone
+- Terminal Velocity
+- Jazz Jackrabbit
 
 ## Overview and contents
 
@@ -41,7 +85,7 @@ Win32 IPX/SPX and DOS networking share the kernel IPX hub. A frame-type setting 
 
 The unified FreeDOS-based DOS kernel supplies XMS, EMS, upper memory, Sound Blaster/OPL emulation and a virtual network adapter. DOS games start full screen for graphics by default; Alt+Enter returns to a window, and screen choices are remembered per program. Mouse callbacks, IRQ timing, windowed presentation and full-screen audio paths are improved.
 
-The Base edition includes shareware/demo distributions of DOOM, Quake, Wolfenstein 3-D, Warcraft II and Duke Nukem 3D, plus the Quake III Arena demo installer. The Games edition additionally carries all twenty calibrated DOS catalogue installations with their original sound settings, Games menu entries and Add/Remove Programs inventory. Original licence and distribution texts accompany its image and notices archive. Sound setup uses the VM's BLASTER configuration, including IRQ 7.
+The Base edition includes shareware/demo distributions of DOOM, Quake, Wolfenstein 3-D, Warcraft II and Duke Nukem 3D, plus the Quake III Arena demo installer. The Games edition additionally carries all twenty calibrated DOS catalogue installations with their original sound settings, Games menu entries and Add/Remove Programs inventory. Original licence and distribution terms accompany its image and notices archive. Base and VM retain the smaller bundled set. Bundling does not certify every gameplay or LAN path. Sound setup uses the VM's BLASTER configuration, including IRQ 7.
 
 The desktop includes Files, Control Panel, WordPad, Paint, Music, Classic Games, Clock, Task Manager, CiukIDE and System Information. Application launch feedback, executable and shortcut icons, persistent empty-drive letters, display preference recovery and ACPI soft-off fallback are improved. Tango remains the official icon family and the approved Ciuki portrait remains the system identity.
 
@@ -56,8 +100,9 @@ CD), **Games** (ready disk with twenty calibrated DOS titles), and **VM** (Base
 only). Each group has its own sources, notices, notes and checksum file. The
 common `SHA256SUMS` covers every asset. The Games disk has a separate approved
 SHA-256; the source commit is shared. Both disks need lead qualification and
-owner approval before publication. The current Games DOS-capacity gate must be
-resolved before its image can be prepared.
+owner approval before publication. Games uses a 256 MiB managed FAT16 C: and
+its measured outer-disk capacity; Base remains 512 MiB with a 128 MiB managed
+C:.
 
 The full Base contents remain in Games. Choose Games menu entries labelled
 “Games edition” for the twenty calibrated installations; existing Base title
@@ -71,21 +116,49 @@ The ISO uses El Torito hard-disk emulation. It is **not a hybrid USB image**; us
 
 ### Raw disk image
 
-Extract `ciukios-1.0.0-beta.1-base-disk.zip` (or the Games group’s `ciukios-1.0.0-beta.1-games-disk.zip`) and write `ciukios.img` to a whole destination disk using Rufus in DD mode, balenaEtcher or `dd`. This overwrites the destination. For development and readback verification, follow [the physical-machine procedure](https://github.com/PeronSlayer/CiukiOS/blob/main/docs/build-and-run.md#physical-machines).
+Extract `ciukios-1.0.0-beta.1-base-disk.zip` or
+`ciukios-1.0.0-beta.1-games-disk.zip` to obtain `ciukios.img`.
+**Writing it erases every partition and all data on the selected destination.**
+Back up the disk, check its identity and capacity, and unmount its partitions first.
+Write to the whole disk, never an existing partition.
+
+- **Rufus (Windows):** choose the destination device, select `ciukios.img`
+  under Disk or ISO image, and start the write. Use DD image mode if prompted;
+  do not create a new FreeDOS disk. See the [Rufus FAQ](https://github.com/pbatard/rufus/wiki/FAQ).
+- **balenaEtcher:** choose Flash from file, select `ciukios.img`, select the
+  destination drive, then Flash and let validation finish. See
+  [balenaEtcher](https://etcher.balena.io/).
+- **Linux with GNU dd:** identify the destination with `lsblk`, unmount each
+  mounted partition on that device, then replace `/dev/sdX` below with the
+  intended whole disk, never a partition such as `/dev/sdX1`:
+
+  ```bash
+  sudo dd if=ciukios.img of=/dev/sdX bs=4M conv=fsync status=progress
+  sync
+  ```
+
+  Wait for completion before disconnecting. The options follow the
+  [GNU dd manual](https://www.gnu.org/software/coreutils/manual/html_node/dd-invocation.html).
+
+Boot the written disk through the machine's legacy BIOS boot menu. Writing
+an image to a USB stick does not establish that the machine can boot or run
+CiukiOS from USB; parallel ATA remains the baseline system-disk interface.
+For readback verification, follow [the physical-machine procedure](https://github.com/PeronSlayer/CiukiOS/blob/main/docs/build-and-run.md#physical-machines).
 
 The ready image uses the CiukiUser account described above. Device support depends on the detected controller; one image serves desktops and laptops.
 
 ### Virtual machines
 
 - **QEMU:** extract `ciukios-1.0.0-beta.1-vm-qemu.zip` and run `run-qemu.sh` or `run-qemu.cmd`. Install QEMU separately. Launchers prefer host acceleration and retry with TCG when needed; Apple Silicon uses x86 TCG.
-- **VirtualBox:** extract `ciukios-1.0.0-beta.1-vm-virtualbox.zip` and run `create-vm.sh` or `create-vm.cmd`, with VirtualBox installed. The package uses a VDI, BIOS, IDE PIIX4, ICH AC97, PCnet-FAST III, VBoxVGA, 512 MiB and one CPU.
-- **VMware:** extract `ciukios-1.0.0-beta.1-vm-vmware.zip` and open `ciukios.vmx`. It uses an IDE VMDK, ES1371 sound, E1000 NAT and VMware SVGA.
-- **OVA:** import `ciukios-1.0.0-beta.1-vm-appliance.ova` as an alternative. Inspect the imported configuration: BIOS, IDE, supported audio/video, NAT, 512 MiB and one CPU. Importers can map device hints differently.
+- **VirtualBox:** install VirtualBox, then extract `ciukios-1.0.0-beta.1-vm-virtualbox.zip` and run `create-vm.sh` or `create-vm.cmd`, then start the created CiukiOS VM in VirtualBox Manager. The package uses a VDI, BIOS, IDE PIIX4, ICH AC97, PCnet-FAST III, VBoxVGA, 512 MiB and one CPU.
+- **VMware:** extract `ciukios-1.0.0-beta.1-vm-vmware.zip` and open `ciukios.vmx` in VMware, then power on the VM. It uses an IDE VMDK, ES1371 sound, E1000 NAT and VMware SVGA.
+- **OVA:** use VirtualBox File > Import Appliance to import `ciukios-1.0.0-beta.1-vm-appliance.ova` as an alternative. Inspect the imported configuration: BIOS, IDE, supported audio/video, NAT, 512 MiB and one CPU. Importers can map device hints differently.
 
 Conversion and integrity tests do not establish Windows/macOS launcher or VirtualBox/VMware runtime qualification. Consult the evidence attached to the published release.
 
 ## Known limitations
 
+- Twenty titles are bundled in Games edition, but the reviewed beta history records promoted gameplay calibration for sixteen. Jazz Jackrabbit, Raptor, Descent II demo and Wacky Wheels still need completed gameplay qualification; inclusion is not a compatibility guarantee.
 - Hardware qualification remains incomplete. The beta is a prerelease; adapter support, installers and applications need qualification on the actual configuration. Use the unattended self-test boot to collect hardware diagnostics.
 - Accelerated 3D requires successful qualification and supported states. Software fallback may be slow. NVIDIA 3D is software-only and Matrox cannot accelerate the full Quake III state set.
 - Direct3D through wined3d and the remaining Win16 subsystem are deferred until after the beta. Supporting an InstallShield 5 NE bootstrap does not imply general Win16 compatibility.
