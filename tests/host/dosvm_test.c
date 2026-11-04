@@ -189,6 +189,7 @@ static char dpmi_exception_log[256], dpmi_exit_log[256]; /* fx-dosvm-beta1 */
 static unsigned dpmi_exception_logs, dpmi_exit_logs;
 static char rte200_log[256];
 static unsigned rte200_logs;
+static void (*rte200_log_hook)(void); /* serial backpressure at the actual sink */
 static char dpmi_resident_log[256]; static unsigned dpmi_resident_logs;
 static char dpmi_end_log[256]; static unsigned dpmi_end_logs;  /* fx-jazznp: "[dpmi] exit vm=" */
 static char dpmi_refused_log[256]; static unsigned dpmi_refused_logs; /* fx-dpmi21 */
@@ -227,6 +228,7 @@ void klog(const char *fmt, ...)
     log_sequence++;
     CHECK(strncmp(fmt, "[dos-output]", 12)); /* never protected UART admission */
     if (strstr(fmt, "[dosvm] compat rte200 ")) {
+        if (rte200_log_hook) rte200_log_hook();
         va_list ap; va_start(ap, fmt);
         int n = vsnprintf(rte200_log, sizeof(rte200_log), fmt, ap); va_end(ap);
         CHECK(n > 0 && n < (int)sizeof(rte200_log)); rte200_logs++;
