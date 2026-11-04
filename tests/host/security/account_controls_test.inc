@@ -240,6 +240,31 @@ static void scenario_saver(void)
     CHECK(!ui_event(LGN_OP_LOCK_EVENT, LGN_EVENT_MENU_RETURN, st.session, st.console, &p) && !gate_trusted());
     puts("H12 firmware resume (sec-k08): a suspend the desktop did not arm is concealed by the kernel and locked by LOGON "
          "until the owner's password; a later Ctrl+Alt+Delete shows the security menu PASS");
+    /* fx-acctcad review: a completed protected resume consumes its
+     * association, including after a short busy fence. A fresh SAS after
+     * unlock must open the menu even inside the original two-second window. */
+    for (unsigned deferred = 0; deferred < 2; deferred++) {
+        uint64_t resumed_at = g_ticks;
+        present_busy = deferred;
+        fw_resumes++; security_attention_resume(); pid1();
+        if (deferred) {
+            RUN_UNTIL(logon.enter_reason && logon.enter_mode == LGN_MODE_LOCKED, 150);
+            CHECK(logon.mode == LGN_MODE_HIDDEN && !state().console);
+            present_busy = false;
+        }
+        RUN_UNTIL(logon.mode == LGN_MODE_LOCKED && !logon.enter_reason, 200);
+        CHECK(gate_trusted() && logon.session.console.reason == CIUKI_SECURITY_SECURE_RESUME &&
+              logon.session.console.authentication_required && logon.session.id == session);
+        p = authenticate(3, 1000, NULL, "password");
+        CHECK(p.disposition == LGN_AUTHENTICATED && !gate_trusted() && logon.mode == LGN_MODE_HIDDEN);
+        st = attention();
+        CHECK(g_ticks < resumed_at + 2000 && st.mode == LGN_MODE_SECURITY);
+        CHECK(!logon.resume_until && !logon.session.console.authentication_required &&
+              logon.session.console.reason == CIUKI_SECURITY_SECURE_ATTENTION);
+        CHECK(!ui_event(LGN_OP_LOCK_EVENT, LGN_EVENT_MENU_RETURN, st.session, st.console, &p) && !gate_trusted());
+    }
+    puts("H12 firmware resume association: prompt and briefly deferred protected locks consume the resume; "
+         "unlock then Ctrl+Alt+Delete within two seconds opens the security menu PASS");
 }
 static void scenario_saver_blank(void)
 {

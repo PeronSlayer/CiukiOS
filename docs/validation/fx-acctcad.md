@@ -89,7 +89,30 @@ Domain changes still flush the old domain's queued events in `i8042.c`.
 Successful presentation emits the existing `[logon-ui] view ...` format;
 composition alone emits nothing. The acceptance harness is unchanged.
 
-## Verification status
+## Review follow-up: consuming protected resume association
+
+Rechecked Microsoft's linked Winlogon/SAS and desktop documentation on
+2026-11-04. A logged-on, unlocked session handles a new SAS independently;
+the documents above support the existing desktop and readiness ordering.
+They do not specify CiukiOS's two-second firmware association window, which
+is an internal mechanism for matching a firmware event to its gate.
+
+The review found that a protected SECURE_RESUME already returns
+`authentication_required=1`, bypassing the branches that consumed
+`resume_until`. Prompt unlock followed by another SAS could therefore reuse
+the completed resume and lock again. Decision: consume the association when
+SECURE_ENTER successfully supplies a protected RESUME tuple, at the shared
+`console_enter` completion point. Busy/error returns retain it; successful
+completion covers watch, UI attention relay and deferred retries. The kernel's
+authentication requirement and the blank owner's continuation are preserved.
+
+The account-controls regression keeps the existing long-fence coverage and
+adds prompt and briefly deferred protected resumes: unlock, then physical SAS
+before two seconds elapse must show SECURITY with ATTENTION and no
+authentication requirement. See `build/codex/fx-acctcad2-report.md` for this
+follow-up's exact verification results.
+
+## Original implementation verification status
 
 See `build/codex/fx-acctcad-report.md` for exact commands and final results.
 Sanitizer leak detection must remain enabled; a sandbox LeakSanitizer
