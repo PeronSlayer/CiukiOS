@@ -454,6 +454,12 @@ def ownership_batch(title, target, files):
     The caller supplies the actual destination, including a user-selected root.
     Unlisted/shared files are retained. Temporary metadata is renamed last.
     """
+    return ('\r\n'.join(['@ECHO OFF'] + ownership_lines(title, target, files)) + '\r\n').encode('ascii')
+
+
+def ownership_lines(title, target, files):
+    """The commands of ownership_batch without its @ECHO OFF, for embedding in a
+    batch that already turned echo off (G20RUN.BAT, CALCOPY.BAT)."""
     target = target.upper()
     component = r'[A-Z0-9_~-]{1,8}(?:\.[A-Z0-9_~-]{1,3})?'
     require(re.fullmatch(r'C:\\(?:' + component + r'(?:\\' + component + r')*)?', target),
@@ -468,7 +474,7 @@ def ownership_batch(title, target, files):
                         (r'C:\SYSTEM', r'C:\WINDOWS', r'C:\DOS', r'C:\CIUKOWN', r'C:\COMMAND.COM', r'C:\CONFIG.SYS', r'C:\AUTOEXEC.BAT')),
                 'ownership system path')
     record = 'C:\\CIUKOWN\\' + identity
-    lines = ['@ECHO OFF', 'IF NOT EXIST C:\\CIUKOWN\\NUL MD C:\\CIUKOWN',
+    lines = ['IF NOT EXIST C:\\CIUKOWN\\NUL MD C:\\CIUKOWN',
              'IF EXIST ' + record + '.OWN GOTO OWNEND']
     lines += ['IF NOT EXIST ' + owned + ' GOTO OWNFAIL' for owned in paths]
     lines += ['ECHO CIUKDOS1>' + record + '.TMP', 'IF ERRORLEVEL 1 GOTO OWNFAIL',
@@ -479,7 +485,7 @@ def ownership_batch(title, target, files):
               'ECHO CiukiOS ownership registered', 'GOTO OWNEND', ':OWNFAIL',
               'ECHO CiukiOS ownership registration failed', ':OWNEND']
     require(all(len(line) <= 120 for line in lines), 'ownership command tail')
-    return ('\r\n'.join(lines) + '\r\n').encode('ascii')
+    return lines
 
 
 def batch(title, role, files=()):
@@ -502,7 +508,8 @@ def batch(title, role, files=()):
         line = 'COPY /B ' + source + '\\' + dos + ' ' + target + '\\' + dos + ' > NUL'
         require(len(line) <= 120, 'copy line exceeds the DOS command tail: ' + name)
         lines.append(line)
-    if files: lines += ownership_batch(title,target,files).decode('ascii').splitlines()
+    if files:
+        lines += ownership_lines(title, target, files)
     lines += ['CD \\GAME\\' + title['target'], executable + (' ' + args if args else '')]
     return ('\r\n'.join(lines) + '\r\n').encode('ascii')
 
@@ -750,7 +757,14 @@ def stage_install_media(host, title, pin, plan, members, image, overlay, directo
     folder = '/SYSTEM/MEDIA/' + title['target']
     files = {folder + '/' + name: data for name, data in members.items()}
     require('OWNREG.BAT' not in members, 'reserved ownership registration batch')
-    files[folder + '/OWNREG.BAT'] = ownership_batch(title, plan['target'], [f['path'] for f in title['installed']['files']])
+    pinned = [f['path'] for f in title['installed']['files']]
+    if not direct and pinned:
+        # Original-installer media only: the exact list is the measured install pin,
+        # which does not exist yet while the installer is explored for the first
+        # time (calibration runs before pin-installed); such a run publishes no
+        # record and the C:\GAME\<DIR> inferred discovery applies. A direct ZIP
+        # edition registers its members in CALCOPY.BAT below instead.
+        files[folder + '/OWNREG.BAT'] = ownership_batch(title, plan['target'], pinned)
     if direct:
         require('CALCOPY.BAT' not in members, 'reserved direct ZIP copy batch name')
         target = plan['target']
@@ -765,7 +779,7 @@ def stage_install_media(host, title, pin, plan, members, image, overlay, directo
                      for path in sorted(parents, key=lambda p: (p.count('\\'), p))]
         commands += ['COPY /B ' + plan['media'] + '\\' + name.replace('/', '\\') + ' ' +
                      target + '\\' + name.replace('/', '\\') for name in sorted(members)]
-        commands += ownership_batch(title, target, members).decode('ascii').splitlines()
+        commands += ownership_lines(title, target, members)
         files[folder + '/CALCOPY.BAT'] = ('\r\n'.join(commands) + '\r\n').encode('ascii')
     offset, size = partition(image)
     with host.export_writable(overlay, directory, offset, size) as volume:

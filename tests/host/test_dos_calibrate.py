@@ -859,6 +859,9 @@ class ExtractionTests(Base):
         staged = cal.stage(host, {'title': 'doom', 'archive_dir': None}, image, self.work / 'run.qcow2', self.work, root)
         self.assertEqual(sha(image.read_bytes()), before)
         self.assertEqual((staged['members'], staged['direct_zip'], staged['media']), (2, False, 'D:\\SYSTEM\\MEDIA\\DOOM'))
+        # fx-calimg17: the first exploration of an installer runs before pin-installed,
+        # so no exact list exists and no OWNREG.BAT is staged (inferred C:\\GAME discovery).
+        self.assertEqual({r['path'] for r in staged['files']}, {'/SYSTEM/MEDIA/DOOM/INSTALL.BAT', '/SYSTEM/MEDIA/DOOM/DOOMS_19.1'})
         offset, size = games.partition(overlay)
         view = self.work / 'view.raw'
         with overlay.open('rb') as stream:
@@ -890,8 +893,40 @@ class ExtractionTests(Base):
             self.assertIn(b'COPY /B D:\\SYSTEM\\MEDIA\\HEXEN\\HEXEN.EXE C:\\GAME\\HEXEN\\HEXEN.EXE\r\n', batch)
             self.assertLess(batch.index(b'MD C:\\GAME\r\n'), batch.index(b'MD C:\\GAME\\HEXEN\\DATA\r\n'))
             self.assertIn(b'COPY /B D:\\SYSTEM\\MEDIA\\HEXEN\\DATA\\LEVEL.DAT C:\\GAME\\HEXEN\\DATA\\LEVEL.DAT\r\n', batch)
+            # fx-calimg17: a direct ZIP registers exactly its copied members in CALCOPY.BAT
+            # (no OWNREG.BAT on its media), after the copies, with echo off once.
+            lines = batch.decode('ascii').split('\r\n')
+            self.assertEqual(lines.count('@ECHO OFF'), 1)
+            self.assertEqual([line for line in lines if line.startswith('ECHO O\t')],
+                             ['ECHO O\tC:\\GAME\\HEXEN\\' + name + '>>C:\\CIUKOWN\\HEXEN.TMP'
+                              for name in ('DATA\\LEVEL.DAT', 'HEXEN.EXE', 'SETUP.EXE')])
+            self.assertLess(max(i for i, line in enumerate(lines) if line.startswith('COPY /B ')),
+                            lines.index('IF NOT EXIST C:\\CIUKOWN\\NUL MD C:\\CIUKOWN'))
+            self.assertEqual(lines[-3:], ['ECHO CiukiOS ownership registration failed', ':OWNEND', ''])
             self.assertEqual(mtools('mtype', '-i', view, '::/SYSTEM/DOS/UNIFIED.IMG').stdout, nested_image(self.work))
         self.assertTrue(staged['direct_zip'])
+
+    def test_a_pinned_installer_title_carries_ownreg_for_its_plan_target(self):
+        """fx-calimg17: once the install is pinned, original-installer media carry
+        OWNREG.BAT for exactly the pinned files at the plan's target."""
+        root = catalog_root(self.root)
+        title, _ = games.title_for('doom', root)
+        title['installed']['files'] = [{'path': name, 'size': 2, 'sha256': sha(b'MZ')} for name in ('DOOM.EXE', 'SUB/DATA.BIN')]
+        save_title(root, title)
+        pin_archive(root, 'doom', {'INSTALL.BAT': b'@ECHO OFF\r\n'})
+        image = self.disk(None, cow=False); overlay = self.work / 'disk-copy.raw'; shutil.copyfile(image, overlay)
+        staged = cal.stage(SliceHost(overlay), {'title': 'doom', 'archive_dir': None}, image, self.work / 'run.qcow2', self.work, root)
+        self.assertEqual({r['path'] for r in staged['files']}, {'/SYSTEM/MEDIA/DOOM/INSTALL.BAT', '/SYSTEM/MEDIA/DOOM/OWNREG.BAT'})
+        offset, size = games.partition(overlay)
+        with SliceHost(overlay).export_readonly(overlay, self.work, offset, size) as view:
+            batch = mtools('mtype', '-i', view, '::/SYSTEM/MEDIA/DOOM/OWNREG.BAT').stdout
+        self.assertEqual(batch, games.ownership_batch(title, games.installation_plans(root)['doom']['target'], ['DOOM.EXE', 'SUB/DATA.BIN']))
+        text = batch.decode('ascii')
+        self.assertTrue(text.startswith('@ECHO OFF\r\n'))
+        self.assertIn('ECHO C:\\GAME\\DOOM>>C:\\CIUKOWN\\DOOM.TMP\r\n', text)
+        self.assertEqual([line for line in text.split('\r\n') if line.startswith('ECHO O\t')],
+                         ['ECHO O\tC:\\GAME\\DOOM\\DOOM.EXE>>C:\\CIUKOWN\\DOOM.TMP',
+                          'ECHO O\tC:\\GAME\\DOOM\\SUB\\DATA.BIN>>C:\\CIUKOWN\\DOOM.TMP'])
 
     def test_staging_rejects_a_false_base_sidecar(self):
         root = catalog_root(self.root)
@@ -1009,8 +1044,21 @@ class CutBaseGameplayStagingTests(Base):
         self.assertEqual(script[:5], ['@ECHO OFF', 'C:', 'IF NOT EXIST C:\\GAME\\NUL MD C:\\GAME',
                                       'IF NOT EXIST C:\\GAME\\WOLF3D\\NUL MD C:\\GAME\\WOLF3D',
                                       'COPY /B D:\\SYSTEM\\MEDIA\\WOLF3D\\CONFIG.WL1 C:\\GAME\\WOLF3D\\CONFIG.WL1 > NUL'])
+        # fx-beta-uninstall: the copied pins are registered as C:\\CIUKOWN\\WOLF3D.OWN
+        # (docs/design/program-ownership.md) after the copies and before the game,
+        # in the batch's single echo-off context.
+        record = 'C:\\CIUKOWN\\WOLF3D'
+        owned = ['C:\\GAME\\WOLF3D\\CONFIG.WL1', 'C:\\GAME\\WOLF3D\\WOLF3D.EXE']
         self.assertEqual(script[5:], ['COPY /B D:\\SYSTEM\\MEDIA\\WOLF3D\\WOLF3D.EXE C:\\GAME\\WOLF3D\\WOLF3D.EXE > NUL',
-                                      'CD \\GAME\\WOLF3D', 'WOLF3D.EXE', ''])
+                                      'IF NOT EXIST C:\\CIUKOWN\\NUL MD C:\\CIUKOWN', 'IF EXIST ' + record + '.OWN GOTO OWNEND']
+                         + ['IF NOT EXIST ' + path + ' GOTO OWNFAIL' for path in owned]
+                         + ['ECHO CIUKDOS1>' + record + '.TMP', 'IF ERRORLEVEL 1 GOTO OWNFAIL',
+                            'ECHO C:\\GAME\\WOLF3D>>' + record + '.TMP', 'IF ERRORLEVEL 1 GOTO OWNFAIL']
+                         + [line for path in owned for line in ('ECHO O\t' + path + '>>' + record + '.TMP', 'IF ERRORLEVEL 1 GOTO OWNFAIL')]
+                         + ['REN ' + record + '.TMP WOLF3D.OWN', 'IF ERRORLEVEL 1 GOTO OWNFAIL',
+                            'ECHO CiukiOS ownership registered', 'GOTO OWNEND', ':OWNFAIL',
+                            'ECHO CiukiOS ownership registration failed', ':OWNEND',
+                            'CD \\GAME\\WOLF3D', 'WOLF3D.EXE', ''])
         self.assertEqual(link, games.shortcut(self.title, 'single'))
         command = re.search(rb'"(D:\\[^"]+)"', link)[1].decode()
         self.assertEqual(command, 'D:\\SYSTEM\\MEDIA\\WOLF3D\\G20RUN.BAT')

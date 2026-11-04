@@ -319,8 +319,9 @@ cases could run.
 `D:\SYSTEM\MEDIA\<DIR>` (the system view, as fx-calstage stages installer
 media) with a generated `G20RUN.BAT` there: it creates `C:\GAME\<DIR>` and its
 subdirectories, copies every pinned file with one `COPY /B` line each (exact
-names, no wildcards; the DOS base has no XCOPY), changes to `C:\GAME\<DIR>` and
-starts the game. The Games-menu link starts `D:\SYSTEM\MEDIA\<DIR>\G20RUN.BAT`
+names, no wildcards; the DOS base has no XCOPY), registers those files as
+`C:\CIUKOWN\<DIR>.OWN` (fx-beta-uninstall, `docs/design/program-ownership.md`;
+skipped once the record exists), changes to `C:\GAME\<DIR>` and starts the game. The Games-menu link starts `D:\SYSTEM\MEDIA\<DIR>\G20RUN.BAT`
 (apps/dosbox/autorun.h types it as `D:`, `CD …`, `G20RUN.BAT`). The base and
 `UNIFIED.SHA` are only read. The copy runs in the DOS Box, so the kernel writes
 the desktop C: journal over the untouched base, as for a user's installed game.

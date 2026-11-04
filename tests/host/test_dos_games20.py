@@ -278,6 +278,35 @@ class CatalogTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 games.ownership_batch(title, target, ['RUN.EXE'])
 
+    def test_every_catalog_title_stages_its_ownership_record(self):
+        """fx-calimg17: every staged batch that embeds an ownership record (G20RUN.BAT
+        for each role, OWNREG.BAT at the install plan's target) is generable for every
+        catalog title, once with echo off, exactly once per pinned file, before the game."""
+        titles, _ = games.load()
+        plans = games.installation_plans()
+        self.assertEqual(len(titles), 20)
+        for title in titles:
+            pinned = [row['path'] for row in title['installed']['files']]
+            if title['lan'] is not None:
+                title = dict(title, lan={'host_args': '-nodes 2', 'join_args': '-nodes 2', 'host_input': ['ret'], 'join_input': ['ret'],
+                                         'host_executable': title['executable'], 'join_executable': title['executable']})
+            for role in ('single',) + (('host', 'join') if title['lan'] is not None else ()):
+                with self.subTest(title=title['id'], role=role):
+                    files = set(pinned) | set(games.network_setup(title, role, set(pinned)))
+                    lines = games.batch(title, role, files).decode('ascii').split('\r\n')
+                    target = 'C:\\GAME\\' + title['target']
+                    record = 'C:\\CIUKOWN\\' + title['target'] + '.TMP'
+                    owned = sorted(line for line in lines if line.startswith('ECHO O\t'))
+                    self.assertEqual(owned, sorted('ECHO O\t' + target + '\\' + name.replace('/', '\\') + '>>' + record for name in files))
+                    self.assertEqual(lines.count('@ECHO OFF'), 1)
+                    self.assertLess(lines.index('REN ' + record + ' ' + title['target'] + '.OWN'), lines.index('CD \\GAME\\' + title['target']))
+                    self.assertLess(max(i for i, line in enumerate(lines) if line.startswith('COPY /B ')), lines.index(':OWNEND') - len(owned))
+            with self.subTest(title=title['id'], media='OWNREG.BAT'):
+                plan = plans[title['id']]
+                text = games.ownership_batch(title, plan['target'], pinned).decode('ascii')
+                self.assertEqual(text.count('\tC:\\'), len(pinned))
+                self.assertIn('ECHO ' + plan['target'] + '>>C:\\CIUKOWN\\' + title['target'] + '.TMP', text)
+
     def test_installer_pin_policy_never_exempts_missing_files_or_game_binary(self):
         title = {'installed': {'files': [{'path': n, 'size': 1, 'sha256': 'a' * 64} for n in ('GAME.EXE', 'GAME.CFG', 'SETUP.LOG')]}}
         plan = {'comparison': {'config': ['GAME.CFG'], 'installer_only': ['SETUP.LOG', 'NEW.LOG'], 'reference_only': []}}

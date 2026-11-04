@@ -107,6 +107,11 @@ for an actual destination and an exact published file list. Gameplay staging
 and direct-ZIP installation batches invoke it; original-installer media carry
 `OWNREG.BAT` for execution at the returned prompt. This helper is explicit
 registration, not a filesystem scan of disposable executable directories.
+`OWNREG.BAT` is staged only for an original installer whose output is already
+pinned (`installed.files`): the first calibration of an installer runs before
+`pin-installed`, has no exact list, and relies on the `C:\GAME\<name>`
+fallback. A direct-ZIP edition registers its members in `CALCOPY.BAT` and
+carries no `OWNREG.BAT` (fx-calimg17, `docs/validation/fx-calimg17.md`).
 
 The DOS manager reads those records through the user's journal. It excludes
 every path present in the read-only unified base, reserved DOS/system paths,

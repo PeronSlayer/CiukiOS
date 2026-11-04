@@ -46,7 +46,9 @@ that base. Missing journals are an explicit extraction failure.
 
 Hexen and Jazz have no installers. A generated `CALCOPY.BAT` in their source
 tree creates directories and copies each original member through DOS into
-C:, so these writes also persist in the desktop journal. Command steps
+C:, so these writes also persist in the desktop journal. It then registers
+exactly those members as `C:\CIUKOWN\<DIR>.OWN` (fx-beta-uninstall); installer
+media carry `OWNREG.BAT` only once the title's install is pinned (fx-calimg17). Command steps
 explicitly select the drive before changing directory (DOS CD alone does
 not change the current drive).
 
