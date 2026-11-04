@@ -21,6 +21,7 @@
 #include "content/handlers/html/form_internal.h"
 #include "sdk/netsurf/port/budget.h"
 #include "sdk/netsurf/port/tls.h"
+#include "sdk/netsurf/port/download_store.h"
 #include "fixture-anchors.h"
 #include <errno.h>
 extern void fixture_begin(const char *,const char *,const char *),fixture_end(void);
@@ -39,6 +40,13 @@ static struct hlcache_handle *completed_page;
 static struct timespec lookup_started;
 static const char *fixture_mode;
 static bool reload_entropy,reloaded;
+static unsigned download_attempts;
+int __real_ciuki_download_begin(struct ciuki_download_store *,const char *,const char *);
+int __wrap_ciuki_download_begin(struct ciuki_download_store *store,const char *directory,const char *name)
+{
+    download_attempts++;
+    return __real_ciuki_download_begin(store,directory,name);
+}
 /* f6-20 browser-budget: a remote page rejected by the layout time limit
  * leaves the browser running on its error page; Try Again re-fetches it. */
 static bool budget,retried,retry_done;
@@ -224,6 +232,8 @@ int __wrap_main(int argc,char **argv)
     if(blocked){assert(navigated && completed && lookup_released && lookup_idle && late_checked);puts("fixture_navigation_blocked=1 completed=1 late_ignored=1");}
     if(budget)assert(retried && retry_done);
     printf("fixture_requests=%u fixture_loop_requests=%u\n",fixture_requests(),fixture_loops());
+    printf("fixture_connections=%u\n",fixture_connections());
+    printf("fixture_download_attempts=%u\n",download_attempts);
     if(!strcmp(mode,"browser-socket-limit"))
         printf("fixture_socket_limit refusals=%u max_live=%u connections=%u\n",fixture_socket_refusals(),fixture_socket_max(),fixture_connections());
     fixture_end();return result;

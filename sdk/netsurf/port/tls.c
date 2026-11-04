@@ -17,6 +17,12 @@ bool ciuki_host_clock_rtc(void) __attribute__((weak));
 #include <sys/utsname.h>
 #endif
 int getentropy(void *,size_t);
+/* Optional browser test inputs: invalidate RTC provenance, return an entropy
+ * syscall failure, or change verifier time. Production checks own all verdicts.
+ * Normal boots have no armed controller; standalone TLS harnesses need none. */
+void ciuki_test_tls_clock_source(uint32_t *) __attribute__((weak));
+int ciuki_test_getentropy(void *,size_t) __attribute__((weak));
+void ciuki_test_tls_time(uint32_t *,uint32_t *) __attribute__((weak));
 struct cert_proxy { const br_x509_class *vtable;struct ciuki_tls *owner; };
 struct ciuki_tls {
     br_ssl_client_context client;
@@ -70,13 +76,16 @@ static enum ciuki_tls_error tls_error(int e)
 bool ciuki_tls_clock(uint32_t *days,uint32_t *seconds)
 {
 #ifdef CIUKI_HOST
-    if(!ciuki_host_clock_rtc || !ciuki_host_clock_rtc())return false;
+    uint32_t source=ciuki_host_clock_rtc && ciuki_host_clock_rtc()?1:0;
 #else
     struct utsname info;
     /* proc/clock.c selects source 1 only for a qualified, valid RTC sample;
      * source 0 is the build epoch, even when its date looks recent. */
-    if(uname(&info) || info.realtime_source!=1)return false;
+    if(uname(&info))return false;
+    uint32_t source=info.realtime_source;
 #endif
+    if(ciuki_test_tls_clock_source)ciuki_test_tls_clock_source(&source);
+    if(source!=1)return false;
     struct timespec now;
     if(clock_gettime(CLOCK_REALTIME,&now) || now.tv_sec<1767225600LL || now.tv_sec>253402300799LL)return false;
     *days=(uint32_t)(now.tv_sec/86400+719528);*seconds=(uint32_t)(now.tv_sec%86400);return true;
@@ -86,12 +95,14 @@ struct ciuki_tls *ciuki_tls_create(const char *host,const br_x509_trust_anchor *
     uint32_t days,seconds;struct in_addr numeric;
     *error=CIUKI_TLS_CLOCK;
     if(!ciuki_tls_clock(&days,&seconds))return NULL;
+    if(ciuki_test_tls_time)ciuki_test_tls_time(&days,&seconds);
     *error=CIUKI_TLS_HOST;if(inet_pton(AF_INET,host,&numeric)==1)return NULL;
     /* A fresh kernel seed is mandatory for each connection, before reset can
      * generate ClientHello. Never wait on the browser thread or let BearSSL's
      * optional OS seeder bypass a failed syscall. Erase even partial output. */
     unsigned char seed[32]={0};*error=CIUKI_TLS_ENTROPY;
-    if(getentropy(seed,sizeof(seed))){
+    int entropy_result=ciuki_test_getentropy?ciuki_test_getentropy(seed,sizeof(seed)):getentropy(seed,sizeof(seed));
+    if(entropy_result){
         if(errno==EAGAIN)*error=CIUKI_TLS_NOT_READY;
         erase(seed,sizeof(seed));return NULL;
     }

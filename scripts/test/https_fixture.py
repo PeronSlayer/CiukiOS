@@ -39,6 +39,9 @@ TLS: the fixture certificate (tests/suites/fixtures/f6-browser/fixture.pem,
 signed by the fixture CA) is presented for SNI `fixture.test`; every other
 server name, including `untrusted.test`, gets the self-signed certificate, which
 the browser must refuse. TLS 1.2 only, as the browser's BearSSL client offers.
+The candidate matrix's `wrong-host` mode instead presents the CA-signed leaf
+for every SNI; `malformed-chain` sends bounded truncated DER. Date and
+readiness inputs are controlled by the browser's guarded test profile.
 """
 import argparse
 import gzip
@@ -47,6 +50,7 @@ import os
 import posixpath
 import re
 import selectors
+import secrets
 import socket
 import ssl
 import sys
@@ -64,6 +68,22 @@ FIXTURE_HOST = 'fixture.test'
 UNTRUSTED_HOST = 'untrusted.test'
 CERT_FILES = ('ca.pem', 'fixture.pem', 'fixture.key', 'untrusted.pem', 'untrusted.key')
 GZIP_BYTES = 65536
+CERTIFICATE_MODES = ('trusted', 'wrong-host', 'untrusted', 'expired', 'future',
+                     'malformed-chain', 'bad-clock', 'entropy-unready')
+
+
+def validate_certificate_case(case):
+    mode = case.get('browser_certificate')
+    if mode is None:
+        return
+    if mode not in CERTIFICATE_MODES:
+        raise ValueError('unknown browser certificate mode')
+    host = UNTRUSTED_HOST if mode in ('wrong-host', 'untrusted') else FIXTURE_HOST
+    path = {'expired': 'expired', 'future': 'future', 'bad-clock': 'clock',
+            'entropy-unready': 'entropy'}.get(mode, 'page')
+    wanted = 'f6:browser run={run_id} url=https://%s/%s' % (host, path)
+    if case.get('probe') != 'browser' or case.get('selector') != wanted or case.get('browser_sites'):
+        raise ValueError('certificate mode requires its exact fixture browser selector')
 PAGE = ('<!DOCTYPE html><html><head><title>Ciuki page</title></head>'
         '<body><h1>Ciuki page</h1><p>Served by the f6-net fixture over %s.</p></body></html>\n')
 
@@ -282,10 +302,17 @@ class _Server(http.server.ThreadingHTTPServer):
         self.sites = sites or {}
         super().__init__(('127.0.0.1', 0), Handler)
 
+    def get_request(self):
+        connection, address = super().get_request()
+        connection.settimeout(5)
+        self.observe({'scheme': self.scheme, 'connection': True})
+        return connection, address
+
 
 class _TLSServer(_Server):
-    def __init__(self, observe, gzip_compressed, certs, sites=None):
+    def __init__(self, observe, gzip_compressed, certs, sites=None, certificate='trusted'):
         super().__init__('https', observe, gzip_compressed, sites)
+        self.certificate = certificate
         self.fixture_context = self._context(certs / 'fixture.pem', certs / 'fixture.key')
         self.untrusted_context = self._context(certs / 'untrusted.pem', certs / 'untrusted.key')
         self.fixture_context.sni_callback = self._sni
@@ -300,12 +327,17 @@ class _TLSServer(_Server):
 
     def _sni(self, sslsocket, server_name, context):
         sslsocket.ciuki_sni = server_name
-        if server_name != FIXTURE_HOST:
+        if server_name != FIXTURE_HOST and self.certificate != 'wrong-host':
             sslsocket.context = self.untrusted_context
 
     def get_request(self):
         connection, address = super().get_request()
         try:
+            if self.certificate == 'malformed-chain':
+                malformed_chain(connection)
+                self.observe({'scheme': 'https', 'malformed_chain': True})
+                connection.close()
+                raise OSError('malformed chain sent; no HTTP handler')
             wrapped = self.fixture_context.wrap_socket(connection, server_side=True)
         except (ssl.SSLError, OSError) as error:
             self.observe({'scheme': 'https', 'handshake_error': type(error).__name__, 'detail': str(error)[:120]})
@@ -314,15 +346,75 @@ class _TLSServer(_Server):
         return wrapped, address
 
 
+def malformed_chain(connection):
+    """Bounded TLS 1.2 flight; the native verifier must reject truncated DER.
+
+    Only reads the ClientHello record (at most 18 KiB), then sends a
+    ServerHello and Certificate. No application-data handler exists here.
+    """
+    def receive(n):
+        data = bytearray()
+        while len(data) < n:
+            part = connection.recv(n - len(data))
+            if not part:
+                raise OSError('short ClientHello')
+            data.extend(part)
+        return bytes(data)
+    header = receive(5)
+    size = int.from_bytes(header[3:5], 'big')
+    if header[0] != 22 or not 4 <= size <= 18432:
+        raise OSError('not a bounded handshake record')
+    hello = receive(size)
+    if hello[0] != 1:
+        raise OSError('not ClientHello')
+    def handshake(kind, body):
+        return bytes([kind]) + len(body).to_bytes(3, 'big') + body
+    # TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, offered by the native client.
+    server = b'\x03\x03' + secrets.token_bytes(32) + b'\x00\xc0\x2b\x00'
+    der = b'\x30\x03\x02\x01'  # ASN.1 value missing its final byte
+    chain = len(der).to_bytes(3, 'big') + der
+    body = handshake(2, server) + handshake(11, len(chain).to_bytes(3, 'big') + chain)
+    connection.sendall(b'\x16\x03\x03' + len(body).to_bytes(2, 'big') + body)
+    # Give the peer time to consume the flight and return its alert/EOF.
+    connection.recv(1024)
+
+
+def certificate_refusal_report(result, mode):
+    """Peer observations are required in addition to status=0/bytes=0.
+
+    An HTTP request after a refused handshake fails even if the browser later
+    reports an error. Clock/entropy faults must not open a connection at all.
+    """
+    fixture = result.get('browser_fixture', {})
+    records = fixture.get('requests', [])
+    methods = sum('method' in r for r in records)
+    connections = sum(r.get('connection') is True for r in records)
+    report = {'mode': mode, 'http_requests': methods, 'connections': connections,
+              'observations_complete': fixture.get('observations_complete', False)}
+    result['browser_certificate'] = report
+    if mode == 'trusted':
+        valid = methods > 0 and connections > 0
+    else:
+        valid = methods == 0 and (connections == 0 if mode in ('bad-clock', 'entropy-unready') else connections > 0)
+    if not report['observations_complete'] or not valid:
+        if result.get('outcome') == 'pass':
+            result.update(outcome='fail', reason='certificate fixture transmission observations disagree')
+    return report
+
+
 class FixtureServer:
     """Both listeners on 127.0.0.1, ephemeral ports, served by daemon threads."""
-    def __init__(self, certs, sites=None):
+    def __init__(self, certs, sites=None, certificate='trusted'):
+        if certificate not in CERTIFICATE_MODES:
+            raise ValueError('unknown browser certificate mode')
+        self.certificate = certificate
         self.certs = Path(certs)
         missing = [name for name in CERT_FILES if not (self.certs / name).is_file()]
         if missing:
             raise ValueError('browser fixture certificates missing: ' + ', '.join(missing))
         self.sites = sites or {}
         self.requests = []
+        self.observations_complete = True
         self._lock = threading.Lock()
         self.gzip_raw, self.gzip_compressed = gzip_body()
         self._http = self._https = None
@@ -332,6 +424,8 @@ class FixtureServer:
         with self._lock:
             if len(self.requests) < 512:
                 self.requests.append(entry)
+            else:
+                self.observations_complete = False
 
     @property
     def http_port(self):
@@ -343,7 +437,7 @@ class FixtureServer:
 
     def start(self):
         self._http = _Server('http', self.observe, self.gzip_compressed, self.sites)
-        self._https = _TLSServer(self.observe, self.gzip_compressed, self.certs, self.sites)
+        self._https = _TLSServer(self.observe, self.gzip_compressed, self.certs, self.sites, self.certificate)
         for server in (self._http, self._https):
             thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.1},
                                       name='ciuki-fixture-' + server.scheme, daemon=True)
@@ -363,7 +457,8 @@ class FixtureServer:
 
     def snapshot(self):
         with self._lock:
-            out = {'http_port': self.http_port, 'https_port': self.https_port, 'requests': list(self.requests)}
+            out = {'http_port': self.http_port, 'https_port': self.https_port, 'requests': list(self.requests),
+                   'observations_complete': self.observations_complete}
         if self.sites:
             # Host names stay out of the evidence: the served name and the file count only.
             out['sites'] = {name: {'files': len(s['files'])} for name, s in self.sites.items()}

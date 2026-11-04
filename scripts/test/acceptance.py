@@ -1992,6 +1992,12 @@ def describe(row):
                    '%d other-host errors, %d layout rejections' % (
                        sites['site_requests'], sites['served'], len(sites['missing_from_snapshot']), sites.get('fetches_done', 0),
                        len(sites['fixture_fetch_errors']), sites['other_host_fetch_errors'], sites['layout_rejections']))
+    for site in evidence.get('browser_wan', []):
+        out.append('live site %d %s: %s (%s)' % (site['site'], site['environment'], site['outcome'].upper(), site['reason']))
+    certificate = evidence.get('browser_certificate')
+    if certificate:
+        out.append('certificate %s: connections=%d HTTP requests=%d observations_complete=%s' % (
+            certificate['mode'], certificate['connections'], certificate['http_requests'], certificate['observations_complete']))
     if row.get('outcome') != 'pass' and (evidence.get('reason') or row.get('reason')):
         out.append('reason: ' + str(evidence.get('reason') or row.get('reason'))[:200])
     return out
@@ -2097,11 +2103,14 @@ def main(argv=None):
     import run as runner
     suite = runner.load_suite(args.suite)
     for case in suite['cases']:
+        runner.https_fixture.validate_certificate_case(case)
         kind = runner.case_kind(case)
         steps = expand_steps(case.get('steps', [])) if kind == KIND else []
         print('%-28s %-11s item %-2s %4d s %3d steps  %s' % (case['id'], kind, case.get('item', '-'), case.get('timeout', 0),
                                                          len(steps), case.get('title', '')))
     print('%s: %d cases valid' % (args.suite, len(suite['cases'])))
+    if suite.get('browser_wan'):
+        print('acc-netsurf-live             operator    item 5   required routed QEMU evidence; final browser_wan.py check also requires T23')
     return 0
 
 

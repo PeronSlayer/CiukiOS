@@ -12,6 +12,12 @@ static time_t uptime=12;
 static bool rtc=true,clock_failure;
 static unsigned char expected[32],previous[32];
 static br_ssl_engine_context *seeded;
+static unsigned test_inputs;
+void ciuki_test_tls_time(uint32_t *days,uint32_t *seconds)
+{
+    assert(rtc && *days==1790000000u/86400u+719528u && *seconds==1790000000u%86400u);
+    test_inputs++;
+}
 bool ciuki_host_clock_rtc(void) { return rtc; }
 int __wrap_clock_gettime(clockid_t clock,struct timespec *now)
 {
@@ -69,8 +75,10 @@ int main(void)
     attempts=3;failure=0;
     struct ciuki_tls *tls=ciuki_tls_create("fixture.example",NULL,0,&error);
     assert(tls && !error && resets==4);ciuki_tls_free(tls);
+    unsigned called=test_inputs;
     rtc=false;assert(!ciuki_tls_create("fixture.example",NULL,0,&error));
     assert(error==CIUKI_TLS_CLOCK && attempts==4 && resets==4);
+    assert(test_inputs==called); /* Test policy can never bypass the real RTC gate. */
     char early[192],later[192];
     assert(ciuki_tls_describe(CIUKI_TLS_NOT_READY,early,sizeof(early))==early);
     assert(strstr(early,"48 seconds") && strstr(early,"Reload to retry"));

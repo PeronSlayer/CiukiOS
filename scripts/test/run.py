@@ -34,6 +34,7 @@ import win32_fixtures
 import win32_runner
 import win32_inventory
 import https_fixture
+import browser_wan
 import acceptance
 import acceptance_selftest
 import dos_games
@@ -332,6 +333,8 @@ def load_suite(name):
             for flag in ('host_tests','physical_import_required','acceptance'):
                 if part.get(flag):suite[flag] = True
             suite.setdefault('physical_cases',[]).extend(part.get('physical_cases',[]))
+            if part.get('browser_wan'):
+                suite['browser_wan'] = part['browser_wan']
     for part_name in names:add(part_name, name != 'all')
     for case in suite['cases']:
         case_kind(case)  # refuse a malformed normal-boot case before any boot
@@ -1850,6 +1853,8 @@ def browser_case(case):
 
 def qemu_args(executable,profile,case,run_id,overlay,firmware):
     if 'loader_options' in case:raise res.Refusal('loader_options are unsupported; use the selector')
+    try:https_fixture.validate_certificate_case(case)
+    except ValueError as e:raise res.Refusal(str(e)) from e
     inputs=input_devices(profile,case)
     serial_patterns(case.get('expected',{}))
     requested=None
@@ -2068,7 +2073,8 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
         if case.get('browser_sites') is not None:
             try:sites=https_fixture.load_sites(case['browser_sites'],ROOT)
             except https_fixture.SitesAbsent as e:sites_absent=str(e)
-        fixture_server=https_fixture.FixtureServer(ROOT/'tests/suites/fixtures/f6-browser',sites=sites).start()
+        fixture_server=https_fixture.FixtureServer(ROOT/'tests/suites/fixtures/f6-browser',sites=sites,
+                                                 certificate=case.get('browser_certificate','trusted')).start()
         case={**case,'_browser_ports':(fixture_server.http_port,fixture_server.https_port)}
     try:
         args,request=qemu_args(executable,profile,case,run_id,overlay,firmware)
@@ -2526,6 +2532,8 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
         if fixture_server:
             fixture_server.stop()
             result['browser_fixture']=fixture_server.snapshot()
+            if case.get('browser_certificate'):
+                https_fixture.certificate_refusal_report(result,case['browser_certificate'])
             try:(directory/'fixture.log').write_text(json.dumps(result['browser_fixture'],indent=1)+'\n')
             except OSError:pass
             if fixture_server.sites and result['outcome']!='not_run':
@@ -3143,7 +3151,10 @@ def main(argv=None):
                 # Preserve essential textual evidence before the next run can
                 # prune old directories (the ten-boot matrix exceeds five runs).
                 checkpoint=ROOT/'build/test-runs'/options.suite/'summary.json'
-                atomic_write(checkpoint,json.dumps({'schema_version':1,'suite':options.suite,'cases':summary},indent=2)+'\n')
+                checkpoint_rows=summary
+                if suite.get('browser_wan') and not options.case:
+                    checkpoint_rows=[*summary,browser_wan.pending_row(('qemu-t23',))]
+                atomic_write(checkpoint,json.dumps({'schema_version':1,'suite':options.suite,'cases':checkpoint_rows},indent=2)+'\n')
                 print(result['outcome'].upper()+': '+summary[-1]['case']+' — '+result['reason'],flush=True)
                 if accept_suite:
                     # Acceptance items are independent; only a gate (the first
@@ -3182,6 +3193,8 @@ def main(argv=None):
                 else:
                     summary.append({'case':'physical-selector/evidence-import','outcome':'pass' if imports else 'not_run',
                                     'reason':'operator-confirmed evidence imported' if imports else 'operator-confirmed physical records required','imports':imports})
+            if suite.get('browser_wan') and not options.case:
+                summary.append(browser_wan.acceptance_row(image, required_environments=('qemu-t23',)))
             dest=ROOT/'build/test-runs'/options.suite/'summary.json'
             atomic_write(dest,json.dumps({'schema_version':1,'suite':options.suite,'cases':summary},indent=2)+'\n')
             if accept_suite:

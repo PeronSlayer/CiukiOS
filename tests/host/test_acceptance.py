@@ -1367,6 +1367,9 @@ class SelftestAcceptanceTests(Base):
         allowance += sum(c['timeout'] for c in suite if c['id'].startswith('acc-indexed-ddraw-'))
         # fx-beta-dosproof adds one bounded supplemental extender fixture.
         allowance += sum(c['timeout'] for c in suite if c.get('dos_extenders'))
+        # Certificate refusals are independent bounded boots beside the
+        # snapshot cases; they do not consume the original trial budget.
+        allowance += sum(c['timeout'] for c in suite if 'browser_certificate' in c)
         self.assertEqual(7200 * 4 + allowance - sum(c['timeout'] for c in suite), 60)
 
     def test_pass_allowed_skip_known_fail_fail_and_summary(self):
@@ -2171,7 +2174,7 @@ class SiteFixtureTests(unittest.TestCase):
             snapshot = server.snapshot()
         self.assertEqual(snapshot['sites'], {'1': {'files': 1}, '2': {'files': 4}})
         self.assertNotIn('example-owner', json.dumps(snapshot))
-        css = next(r for r in snapshot['requests'] if r['path'] == '/site/2/build/assets/app-9f3a.css')
+        css = next(r for r in snapshot['requests'] if r.get('path') == '/site/2/build/assets/app-9f3a.css')
         self.assertEqual((css['site'], css['alias'], css['file']), ('2', 'app.css', 'app.css'))
         report = acceptance.browser_sites_report(
             {'outcome': 'pass', 'browser_fixture': snapshot},
@@ -2428,6 +2431,10 @@ class MainTests(unittest.TestCase):
     def test_main_runs_cases_independently_until_a_gate_and_writes_the_page(self):
         calls = []
         def fake_run(root, suite, c, profile, image, executable, firmware, keep=False):
+            if calls:
+                checkpoint=json.loads((root/'build/test-runs/acc-t23/summary.json').read_text())
+                self.assertEqual((checkpoint['cases'][-1]['case'],checkpoint['cases'][-1]['outcome']),('acc-netsurf-live','not_run'))
+                self.assertNotEqual(acceptance.verdict(checkpoint['cases'])[0],'ACCEPTED')
             calls.append(c['id'])
             failed = c['id'] in ('acc-quake3', 'acc-desktop-cd') and self.gate_fails or c['id'] == 'acc-quake3'
             result = {'run_id': 'r' + str(len(calls)), 'outcome': 'fail' if failed else 'pass', 'reason': 'x',
@@ -2448,16 +2455,21 @@ class MainTests(unittest.TestCase):
                     patch.object(runner.shutil, 'which', lambda name: '/usr/bin/true'), \
                     patch.object(runner, 'find_firmware', lambda executable: image), \
                     patch.object(runner, 'load', lambda path: PROFILE if 'profiles' in str(path) else json.loads(Path(path).read_text())), \
+                    patch.object(runner.browser_wan, 'acceptance_row', return_value={
+                        'case':'acc-netsurf-live', 'item':5, 'title':'Live sites', 'blocking':True,
+                        'outcome':'not_run', 'reason':'private evidence missing'}) as live_gate, \
                     patch('sys.stdout'):
                 (out / 'config').mkdir(exist_ok=True)
                 (out / 'config/toolchain.json').write_text(json.dumps({'qemu_machine': PROFILE['machine']}))
                 code = runner.main(['acc-t23', '--image', str(image)])
             self.assertEqual(code, 1)
+            live_gate.assert_called_once_with(image, required_environments=('qemu-t23',))
             self.assertEqual(len(calls), expected)
             page = (out / 'build/test-runs/acc-t23/summary.txt').read_text()
             self.assertIn('verdict BLOCKED', page)
             data = json.loads((out / 'build/test-runs/acc-t23/summary.json').read_text())
-            self.assertEqual(len(data['cases']), len(SUITE['cases']))
+            self.assertEqual(len(data['cases']), len(SUITE['cases'])+1)
+            self.assertEqual((data['cases'][-1]['case'],data['cases'][-1]['outcome']),('acc-netsurf-live','not_run'))
             if gate_fails:
                 self.assertEqual(data['cases'][1]['reason'], 'gate acc-desktop-cd failed')
                 self.assertEqual(data['cases'][1]['item'], 2)
