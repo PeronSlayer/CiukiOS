@@ -19,3 +19,8 @@ IOPB contents per state transition, state capture and restore round-trips (inclu
 ## Rules
 
 Research the primary sources first (Intel SDM, the hardware vendor documents in `third_party/` and the driver pack, the Windows 98 Resource Kit in `/home/peronslayer/Desktop/CiukiOS/build/rskt`, Microsoft documentation) and record the links and decision in `docs/validation/<id>.md`. Those of `launch-codex.sh`. Host tests only (`nice -n 19`), regressions that fail on the old code, i686 compilation; list the exact QEMU command and the serial records the next hardware trial must show. Never trade correctness for speed; keep real-time and lock rules. Report in `build/codex/<id>.md`.
+
+
+## Lead amendment (2026-11-04 14:50)
+
+Decision on the report's finding 5: take the proposed safe direction. Keep trapping the attribute controller and DAC transactions that cannot be read back losslessly, the native scanout registers and the adapter extensions. Track the hidden state (AC flip-flop, DAC read/write index and component phase) explicitly in a shadow. Remove the dominant cost of the actual VBE palette workload inside the monitor instead of by direct grants: batch string I/O (REP OUTSB/OUTSW to 3C9h, and 3C8h followed by bursts) in one exit, add a fast path for the DAC write sequence that updates the shadow and the 8-bit hardware DAC conversion together, and cover any other port pattern the Warcraft trace shows dominating. Prove lossless capture and restore at every AC and DAC component boundary and on an interrupted indexed sequence, and show the modelled gain on the Warcraft VBE windows.
