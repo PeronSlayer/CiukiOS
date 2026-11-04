@@ -13,6 +13,8 @@ void dosvm_fullscreen_mode_changed(struct dosvm *v) { (void)v; }
 bool dosvm_fullscreen_aperture(struct dosvm *v,uint32_t l,unsigned n,bool w)
 { (void)v;(void)l;(void)n;(void)w;return false; }
 bool dosvm_fullscreen_pinned(const struct dosvm *v) { return v->fullscreen_hold; }
+/* fx-dosvga: no native DAC to program; the virtual VGA keeps the write. */
+bool dosvm_fullscreen_dac_write(struct dosvm *v,uint16_t p,uint8_t b) { (void)v;(void)p;(void)b;return false; }
 bool dosvm_fullscreen_service(void) { return false; }
 bool display_fullscreen_supported(uint16_t mode) { (void)mode;return false; }
 /* 101-dosvid2: no provider LFB to borrow, so the direct lease is never taken. */
