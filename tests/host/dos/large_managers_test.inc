@@ -55,6 +55,20 @@ static void large_manager_test(void)
     memcpy(image+save_lba*512u,"old level 0",11);
     assert(save_lba>DOS_SAVE_SECTORS && data+(game-2)*spc>DOS_SAVE_SECTORS);
 
+    /* fx-beta-uninstall protects every base title. Install HIGH in the COW
+     * instead, retaining the upper-half clusters this regression exercises. */
+    const uint32_t installed_lba[]={start+reserved+title*2/512,
+        start+reserved+fats+title*2/512,data+(game-2)*spc,
+        data+(title-2)*spc,data+(program-2)*spc};
+    uint8_t installed[5][512];
+    for (unsigned i=0;i<5;i++) memcpy(installed[i],image+installed_lba[i]*512u,512);
+    for (unsigned i=0;i<2;i++)
+        for (unsigned cluster=title;cluster<=saved;cluster++)
+            fs_wr16(image+(start+reserved+i*fats)*512u+cluster*2,0);
+    memset(image+installed_lba[2]*512u+64,0,32);
+    memset(image+installed_lba[3]*512u,0,512);
+    memset(image+installed_lba[4]*512u,0,512);
+
     /* A full stored 256 MiB base also catches the managers' old file-size
      * guard, rather than only exercising a tiny base with a sparse tail. */
     memcpy(outer,b,512); fs_wr16(outer+14,1); fs_wr16(outer+22,outer_fats);
@@ -83,21 +97,25 @@ static void large_manager_test(void)
         id.game=which ? DOS_SAVE_DESKTOP : 1;
         struct blkdev *p=durability_provider_open(&space,&id);
         assert(p->capacity==sectors && durability_provider_save()->sectors==sectors);
+        for (unsigned i=0;i<5;i++) OK(p->write(p,installed_lba[i],1,installed[i]));
         OK(p->write(p,save_lba,1,sector));
         OK(p->write(p,sectors-1,1,sector));
         OK(durability_provider_orderly_close()); durability_provider_close();
         large_remount(outer_sectors);
         p=durability_provider_open(&space,&id);
-        assert(durability_provider_save()->sealed && durability_provider_save()->rows==2);
+        assert(durability_provider_save()->sealed && durability_provider_save()->rows==7);
         OK(p->read(p,save_lba,1,got)); assert(!memcmp(got,sector,512));
         OK(p->read(p,sectors-1,1,got)); assert(!memcmp(got,sector,512));
         durability_provider_close();
     }
     OK(vfs_rename(&table,"C:\\BASE.IMG","C:\\SYSTEM\\DOS\\UNIFIED.IMG"));
     struct ciuki_dosvm_command command={0};
-    OK(game_data(1,CIUKI_DOSVM_SAVE_EXPORT,&command)); assert(command.changed==1 && !reservations);
+    /* Both the newly installed executable and its save differ from the base. */
+    OK(game_data(1,CIUKI_DOSVM_SAVE_EXPORT,&command)); assert(command.changed==2 && !reservations);
     char path[128]; snprintf(path,sizeof(path),"%s\\GAME\\HIGH\\SAVE.DAT",command.name);
     read_file(&table,path,"new level 7");
+    snprintf(path,sizeof(path),"%s\\GAME\\HIGH\\RUN.COM",command.name);
+    read_file(&table,path,"\xc3");
     uint32_t bytes=0,count=0,journal=0,kib=0;
     OK(dosvm_titles_list(&legacy_owner,0x1000,sizeof(manager_text),&bytes,&count,&journal));
     assert(count==1 && journal==1 && bytes && strstr(manager_text,"HIGH\t"));
@@ -133,6 +151,11 @@ static void large_manager_test(void)
     uint64_t pos; size_t done;
     OK(vfs_seek(&table,fd,save_lba*512u,VFS_SEEK_SET,&pos));
     OK(vfs_read(&table,fd,got,512,&done)); assert(done==512 && !memcmp(got,"old level 0",11));
+    for (unsigned i=0;i<5;i++) {
+        OK(vfs_seek(&table,fd,installed_lba[i]*512u,VFS_SEEK_SET,&pos));
+        OK(vfs_read(&table,fd,got,512,&done));
+        assert(done==512 && !memcmp(got,image+installed_lba[i]*512u,512));
+    }
     OK(vfs_close(&table,fd));
     vfs_table_destroy(&table); OK(vfs_detach(&space,2)); vfs_destroy(&space); cache_destroy(&cache);
     free(image); free(outer); system_device.ctx=system_disk; system_device.capacity=SYSTEM_SECTORS;

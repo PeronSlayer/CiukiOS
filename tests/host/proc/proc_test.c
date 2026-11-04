@@ -609,6 +609,8 @@ static int snapshot_read(void *cookie, uint32_t off, void *dst, uint32_t bytes)
     return fixture_read(cookie, off, dst, bytes);
 }
 static unsigned child_cwd_calls;
+/* files_test.c links the real POSIX path view (posixpath.c). */
+#ifndef PROC_TEST_REAL_POSIXPATH
 int px_chdir(struct process *p,const char *path)
 {
     CHECK(p!=proc_current() && !p->published && p->state==PROC_PREPARING);
@@ -619,6 +621,7 @@ int px_chdir(struct process *p,const char *path)
     p->cwd=!strcmp(path,"/other folder") ? (void *)0x1234 : (void *)0x5678;
     return 0;
 }
+#endif
 static int snapshot_open(void *cwd, const char *path, struct ciuki_file *file)
 {
     (void)cwd; CHECK(!strcmp(path, "/fixture"));

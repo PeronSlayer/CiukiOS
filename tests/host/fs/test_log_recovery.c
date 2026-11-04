@@ -77,16 +77,87 @@ static void readable_tree(struct fat_volume *v, uint32_t dir, unsigned depth)
     }
     CHECK(e==-FS_ENOENT && !v->readonly);
 }
+static void base_write_at(int h,uint32_t sector,const void *bytes,size_t length)
+{
+    uint64_t at;size_t done;
+    OK(vfs_seek(&table,h,sector*512u,VFS_SEEK_SET,&at));
+    OK(vfs_write(&table,h,bytes,length,&done));CHECK(done==length);
+}
+/* Match the recipe's FAT16 geometry, storing only its metadata prefix.
+ * The DOS service supplies the omitted zero tail; size alone is not a BPB. */
+static void seed_base(unsigned mib,bool partitioned)
+{
+    uint32_t start=partitioned ? 63u : 0u,total=mib*2048u-start;
+    uint16_t fat=mib==128 ? 128 : 256;
+    uint32_t stored=start+73u+2u*fat+32u;
+    int h=vfs_open(&table,DOSVM_BUNDLED_BASE,VFS_WRITE|VFS_CREATE,0,0);CHECK(h>=0);
+    OK(vfs_truncate(&table,h,0)); /* clear the preceding layout before reseeding */
+    OK(vfs_truncate(&table,h,stored*512u));
+    uint8_t b[512]={0};
+    if (partitioned) {
+        b[446]=0x80;b[450]=0x0e;fs_wr32(b+454,start);fs_wr32(b+458,total);
+        fs_wr16(b+510,0xaa55);base_write_at(h,0,b,sizeof(b));
+        memset(b,0,sizeof(b));
+    }
+    b[0]=0xeb;b[1]=0x3c;b[2]=0x90;memcpy(b+3,"CIUKITST",8);
+    fs_wr16(b+11,512);b[13]=mib==128 ? 8 : 16;fs_wr16(b+14,73);
+    b[16]=2;fs_wr16(b+17,512);b[21]=0xf8;fs_wr16(b+22,fat);
+    fs_wr16(b+24,63);fs_wr16(b+26,16);fs_wr32(b+28,start);fs_wr32(b+32,total);
+    b[36]=0x80;b[38]=0x29;memcpy(b+43,"NO NAME    ",11);memcpy(b+54,"FAT16   ",8);
+    fs_wr16(b+510,0xaa55);base_write_at(h,start,b,sizeof(b));
+    memset(b,0,sizeof(b));fs_wr16(b,0xfff8);fs_wr16(b+2,0xffff);
+    for (unsigned copy=0;copy<2;copy++) base_write_at(h,start+73u+copy*fat,b,sizeof(b));
+    base_write_at(h,start+65u,program,sizeof(program));OK(vfs_close(&table,h));
+}
 static void seed_workload(void)
 {
     struct storage *s=start();OK(storage_enable_write(s,2));
     OK(vfs_mkdir(&table,"C:/SYSTEM/DOS",0));OK(vfs_mkdir(&table,"C:/GAMES",0));
-    int h=vfs_open(&table,DOSVM_BUNDLED_BASE,VFS_WRITE|VFS_CREATE,0,0);CHECK(h>=0);
-    OK(vfs_truncate(&table,h,DOSVM_BASE_MIN_SECTORS*512));
-    uint64_t at;size_t done;
-    OK(vfs_seek(&table,h,128*512,VFS_SEEK_SET,&at));
-    OK(vfs_write(&table,h,program,sizeof(program),&done));CHECK(done==sizeof(program));
-    OK(vfs_close(&table,h));stop(s,true);bootlog_reset();
+    seed_base(128,true);stop(s,true);bootlog_reset();
+}
+static void base_geometry_cases(void)
+{
+    seed_workload();struct storage *s=start();OK(storage_enable_write(s,2));
+    for (unsigned layout=0;layout<3;layout++) {
+        unsigned mib=layout==2 ? 256 : 128;
+        seed_base(mib,layout!=0);
+        memset(&vm,0,sizeof(vm));vm.info.key.generation=1;vm.info.commitment=DOSVM_LOW_CAP;
+        OK(dosvm_disk_open(&vm,DOSVM_BUNDLED_BASE));CHECK(vm.disk_sectors==mib*2048u);
+        uint8_t b[512];OK(dosvm_disk_read(&vm,vm.disk_sectors-1,b));
+        for (unsigned i=0;i<sizeof(b);i++) CHECK(!b[i]);
+        memset(b,0x5a,sizeof(b));OK(dosvm_disk_write(&vm,vm.disk_sectors-1,b));
+        memset(b,0,sizeof(b));OK(dosvm_disk_read(&vm,vm.disk_sectors-1,b));
+        for (unsigned i=0;i<sizeof(b);i++) CHECK(b[i]==0x5a);
+        CHECK(dosvm_disk_read(&vm,vm.disk_sectors,b)==-EINVAL);
+        CHECK(dosvm_disk_write(&vm,vm.disk_sectors,b)==-EINVAL);
+        OK(dosvm_disk_close(&vm,false));CHECK(!disk_trackers);
+    }
+    for (unsigned fault=0;fault<9;fault++) {
+        seed_base(128,true);
+        int h=vfs_open(&table,DOSVM_BUNDLED_BASE,VFS_READ|VFS_WRITE,0,0);CHECK(h>=0);
+        uint32_t sector=fault<2 ? 0 : 63;uint64_t at;size_t done;uint8_t b[512];
+        OK(vfs_seek(&table,h,sector*512u,VFS_SEEK_SET,&at));
+        OK(vfs_read(&table,h,b,sizeof(b),&done));CHECK(done==sizeof(b));
+        switch (fault) {
+        case 0: memset(b,0,sizeof(b));break; /* original missing-MBR fixture */
+        case 1: fs_wr32(b+454,DOSVM_MAX_SECTORS);break;
+        case 2: fs_wr16(b+510,0);break;
+        case 3: fs_wr16(b+11,1024);break;
+        case 4: b[13]=3;break;
+        case 5: fs_wr32(b+32,8192);break; /* MBR/BPB disagree */
+        case 6: fs_wr32(b+28,0);break;
+        case 7: fs_wr16(b+22,1);break; /* FAT cannot address data clusters */
+        case 8: /* All geometry valid, but the stored metadata is incomplete. */
+            OK(vfs_truncate(&table,h,DOSVM_BASE_MIN_SECTORS*512u));break;
+        }
+        base_write_at(h,sector,b,sizeof(b));OK(vfs_close(&table,h));
+        memset(&vm,0,sizeof(vm));vm.info.key.generation=1;vm.info.commitment=DOSVM_LOW_CAP;
+        const char *step;CHECK(dosvm_disk_open_step(&vm,DOSVM_BUNDLED_BASE,&step)==-EINVAL);
+        CHECK(!strcmp(step,"base-geometry"));
+        OK(dosvm_disk_close(&vm,false));CHECK(!disk_trackers && !vm.table_ready && !vm.base_open);
+    }
+    stop(s,true);bootlog_reset();reset();
+    puts("PASS DOS base geometry: sparse superfloppy/partitioned 128 MiB and partitioned 256 MiB open, zero tail/last-sector COW/bounds; nine malformed layouts refused and closed");
 }
 static void ordinary_operations(struct storage *s)
 {
@@ -242,7 +313,7 @@ static void diagnostic_cases(void)
 int LOG_RECOVERY_MAIN(int argc,char **argv)
 {
     CHECK(argc==4);for (unsigned i=0;i<3;i++) OK(fake_open(&media[i],argv[i+1]));
-    baseline();recovery_cases();rotation_cases();reservation_cases();diagnostic_cases();
+    baseline();base_geometry_cases();recovery_cases();rotation_cases();reservation_cases();diagnostic_cases();
     for (unsigned i=0;i<3;i++) fake_close(&media[i]);
     printf("LOG RECOVERY RESULT checks=%u failures=0 ASan/UBSan=enabled\n",checks);return 0;
 }

@@ -33,6 +33,19 @@ OUT = ROOT / 'build/host/security/runner-contract'
 CLANG = ['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
          '-fsanitize=address,undefined', '-fno-sanitize-recover=all']
 
+# Beta gates merged after the original four-boot budget census. Keep their
+# individual existing ceilings explicit; they cannot spend baseline slack.
+_BETA_CASE_TIMEOUTS = {
+    **dict.fromkeys(('beta-download-small', 'beta-download-large', 'beta-download-chunked',
+                     'beta-download-cancel', 'beta-download-truncated', 'beta-download-duplicate',
+                     'beta-download-denied', 'beta-download-full', 'beta-download-cancel-save'), 180),
+    **dict.fromkeys(('acc-indexed-ddraw-320', 'acc-indexed-ddraw-640'), 900),
+    'acc-dos-extenders': 600,
+    **dict.fromkeys(('acc-https-trusted', 'acc-https-wrong-host', 'acc-https-untrusted',
+                     'acc-https-expired', 'acc-https-future', 'acc-https-malformed-chain',
+                     'acc-https-bad-clock', 'acc-https-entropy-unready'), 300),
+}
+
 
 def load(name):
     return json.loads((ROOT / 'tests/suites' / name).read_text())
@@ -134,7 +147,21 @@ class SuiteWiring(unittest.TestCase):
                     self.assertEqual(case['timeout'], min(7200, max(2400, math.ceil(1.5 * measured))))
                 else:
                     self.assertLessEqual(case['timeout'], 2400)
-        self.assertLessEqual(total, 7200 * 4 + 2400 * len(games) + sum(c['timeout'] for c in installs))
+        extras = {c['id']: c for c in self.acc['cases'] if c['id'] in _BETA_CASE_TIMEOUTS}
+        self.assertEqual(set(extras), set(_BETA_CASE_TIMEOUTS))
+        for name, limit in _BETA_CASE_TIMEOUTS.items():
+            self.assertLessEqual(extras[name]['timeout'], limit, name)
+        self.assertLessEqual(total, 7200 * 4 + 2400 * len(games) +
+                             sum(c['timeout'] for c in installs) + sum(_BETA_CASE_TIMEOUTS.values()))
+
+    def test_beta_case_timeouts_cannot_spend_baseline_slack(self):
+        for name, excessive in (('beta-download-small', 181), ('acc-indexed-ddraw-320', 901),
+                                ('acc-dos-extenders', 601), ('acc-https-trusted', 301)):
+            with self.subTest(case=name):
+                altered = dict(self.acc, cases=[dict(c) for c in self.acc['cases']])
+                next(c for c in altered['cases'] if c['id'] == name)['timeout'] = excessive
+                with patch.object(self, 'acc', altered), self.assertRaises(AssertionError):
+                    self.test_owner_security_items_in_acc_t23()
 
     def test_contract_cases_are_covered(self):
         """SU-01..14 and each runtime case the directive names have a case or a

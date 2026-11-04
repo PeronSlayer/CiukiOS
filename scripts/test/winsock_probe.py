@@ -58,6 +58,7 @@ def precheck(root):
         raise res.Refusal('Winsock probe PE census')
     row = rows[NAME]; data = path.read_bytes(); digest = hashlib.sha256(data).hexdigest()
     sources = ['tests/win32/lan/' + n for n in ('build.py', 'common.h', 'winsock.c')]
+    sources.append('scripts/win32/lobby_fixture.py')
     expected = {p: hashlib.sha256((root / p).read_bytes()).hexdigest() for p in sources}
     if not data.startswith(b'MZ') or row.get('sha256') != digest or row.get('bytes') != len(data) or row.get('sources') != expected:
         raise EvidenceNotRun('Winsock probe build stale; rebuild explicitly')

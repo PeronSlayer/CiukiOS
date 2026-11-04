@@ -58,8 +58,9 @@ class WinsockProbe(unittest.TestCase):
             root = Path(temp); directory = root / probe.DIRECTORY; directory.mkdir(parents=True)
             with self.assertRaises(probe.EvidenceNotRun): probe.precheck(root)
             sources = {}
-            for name in ('build.py', 'common.h', 'winsock.c'):
-                rel = 'tests/win32/lan/' + name; p = root / rel; p.parent.mkdir(parents=True, exist_ok=True)
+            for rel in ('tests/win32/lan/build.py', 'tests/win32/lan/common.h',
+                        'tests/win32/lan/winsock.c', 'scripts/win32/lobby_fixture.py'):
+                p = root / rel; p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_bytes((ROOT / rel).read_bytes()); sources[rel] = hashlib.sha256(p.read_bytes()).hexdigest()
             data = b'MZ' + bytes(range(64)); path = directory / probe.NAME; path.write_bytes(data)
             manifest = {probe.NAME: {'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest(), 'sources': sources}}
@@ -78,6 +79,10 @@ class WinsockProbe(unittest.TestCase):
                 fsck.assert_called_once_with(['fsck.fat', '-n', volume])
                 with self.assertRaises(res.Refusal): probe.stage(host, probe.case_recipe(), image, image, run, root)
             self.assertEqual(image.read_bytes(), b'canonical')
+            helper = root / 'scripts/win32/lobby_fixture.py'
+            helper_source = helper.read_bytes(); helper.write_bytes(b'changed')
+            with self.assertRaises(probe.EvidenceNotRun): probe.precheck(root)
+            helper.write_bytes(helper_source)
             (root / 'tests/win32/lan/winsock.c').write_bytes(b'changed')
             with self.assertRaises(probe.EvidenceNotRun): probe.precheck(root)
             path.unlink(); path.symlink_to(image)

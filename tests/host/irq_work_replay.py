@@ -182,7 +182,7 @@ void console_write(const char *s,size_t n) {{ (void)s;(void)n;abort(); }}
                ['-DCIUKI_USB_HOST', '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-pthread'])
         subprocess.run(['python3', str(HOST / 'fs/fixtures.py')], check=True, env=ENV, stdout=subprocess.DEVNULL)
         fs_sources = ['fs_port', 'blkreq', 'cache', 'path', 'fat', 'vfs', 'fs_ro', 'iso9660']
-        audio_source=(HOST / 'audio/audio_test.c').read_text().replace('int main(int argc,char **argv)', 'int irq_fixture_main(int argc,char **argv)').replace('test_service_budget();', '')
+        audio_source=(HOST / 'audio/audio_test.c').read_text().replace('test_service_budget();', '')
         audio_source=re.sub(r'(#include \")([^\"]+)(\")', lambda m:m[1]+str((HOST / 'audio' / m[2]).resolve())+m[3],audio_source)
         replay(folder, 'audio', None,
                [('ac97_irq', 'AC97-period', 100), ('backend_irq', 'ES137x-SB16-period', 100)],
@@ -196,7 +196,8 @@ void console_write(const char *s,size_t n) {{ (void)s;(void)n;abort(); }}
                # that tests/host/audio/run.sh also links (f1-87 amendment 2).
                ['-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-pthread', '-I', str(ROOT / 'src/kernel/fs'),
                 '-Wl,--wrap=fs_lock_acquired'],
-               [OUT / 'fs/fat32.img', OUT / 'fs/fat16.img'], argc=True, text='#undef main\n'+audio_source)
+               [OUT / 'fs/fat32.img', OUT / 'fs/fat16.img'], argc=True,
+               text='#undef main\n#define CIUKI_AUDIO_FIXTURE_MAIN irq_fixture_main\n'+audio_source)
 
 
 if __name__ == '__main__':

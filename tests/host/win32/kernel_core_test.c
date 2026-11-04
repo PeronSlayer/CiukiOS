@@ -7,6 +7,8 @@
 #define kfree fixture_kfree
 #define main proc_fixture_main
 #define fpu_task_release fixture_fpu_release
+/* This harness supplies its own px_chdir endpoint below. */
+#define PROC_TEST_REAL_POSIXPATH 1
 #include "../proc/proc_test.c"
 #undef main
 #undef kmalloc
