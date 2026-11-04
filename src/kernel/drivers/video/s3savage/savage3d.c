@@ -924,9 +924,11 @@ static int execute(void *device,const struct render3d_request *q,struct render3d
     if (!e) e=probe_sample(d,r,"after_draw");
     if (!e) d->failed_phase=5;
     if (!e && (q->flags&R3D_COPY)) {
-        /* Both inline descriptors avoid changing the retained linear GBD.
-         * DRM swap uses PBD source; SBD_NEW gives an owned linear target. */
-        uint32_t words[]={0x4bcc14c0u,base(r[3]),descriptor(r[3],false),
+        /* S3 s3ssav.dll VA 152a0/45a9a and X.Org savage_xaa.c:
+         * DEST_PBD_NEW | SRC_SBD_COLOR_NEW. Inline PBD precedes SBD, so
+         * this payload names the linear destination before tiled source.
+         * Both owned descriptors avoid changing the retained linear GBD. */
+        uint32_t words[]={0x4bcc0d40u,base(r[3]),descriptor(r[3],false),
             base(r[0]),descriptor(r[0],true),0,0,(r[0]->height<<16)|r[0]->width};
         uint32_t before=d->engine->status; started=now_us(d);
         e=packet(d,words,8); if (!e) d->copies++;
@@ -960,9 +962,9 @@ static int execute(void *device,const struct render3d_request *q,struct render3d
     if (!e) d->failed_phase=0;
     return e;
 }
-/* Authorized 1:1 native presentation. Linux savage_dispatch_swap uses the
- * same PBD source rectangle (using inline SBD instead of its retained GBD); the current framebuffer
- * supplies the linear destination stride, never the old scanout mode. */
+/* Authorized 1:1 native presentation. Use the same vendor/XAA destination
+ * PBD, source SBD copy as offscreen COPY. The current framebuffer supplies
+ * the linear destination stride, never the old scanout mode. */
 static int scanout(void *owner,const struct render3d_resource *source,const struct fb_device *fb)
 {
     struct savage3d_device *d=owner;
@@ -985,7 +987,7 @@ static int scanout(void *owner,const struct render3d_resource *source,const stru
         uint32_t border[]={0x4bcc8c00u,0,bd,0,0,(fb->height<<16)|fb->width};
         e=packet(d,border,6);
     }
-    uint32_t words[]={0x4bcc14c0u,0,bd,base(source),descriptor(source,true),
+    uint32_t words[]={0x4bcc0d40u,0,bd,base(source),descriptor(source,true),
         0,(oy<<16)|ox,(source->height<<16)|source->width};
     if (!e) e=packet(d,words,8);
     if (!e) {

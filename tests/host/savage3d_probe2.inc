@@ -2,6 +2,40 @@
  * The fixed fixture allocates color=801000, Z=807000, texture=fc0000,
  * linear=80b000. Completion WAIT/event words are checked by transport tests.
  * SPDX-License-Identifier: GPL-2.0-only */
+static void probe2_copy_roles3d(void)
+{
+    /* Literal vendor/XAA packet and the img20 mismatch, with identical
+     * payloads. Separate nonoverlapping VRAM regions and asymmetric pixel
+     * patterns expose role reversal and tile/linear address confusion. */
+    for (unsigned bytes=2;bytes<=4;bytes+=2) {
+        prepare(bytes*8);
+        gpu3d=(struct savage3d_device){.heap={0x800000,sizeof(ram3d)}};
+        probe_capture3d=false; probe_fault3d=corruption3d=0;
+        memset(ram3d,0,sizeof(ram3d));
+        uint32_t legacy[]={0x4bcc14c0,0x80b000,bytes==2 ? 0x10100040 : 0x10200040,
+            0x801000,bytes==2 ? 0x11100040 : 0x11200040,0,0,0x00400040};
+        store3d(0x807000,0xbfff,2);
+        for (unsigned round=0;round<2;round++) {
+            for (unsigned y=0;y<64;y++) for (unsigned x=0;x<64;x++) {
+                uint32_t value=bytes==2 ? 0x8000u|(y<<7)|x : 0xff000000u|(y<<16)|(x<<8)|(x^y);
+                store3d(destination3d(0x801000,64*bytes,bytes,x,y),value,bytes);
+            }
+            if (round) legacy[0]=0x4bcc0d40;
+            memcpy(batch3d,legacy,sizeof(legacy)); need3d=8;
+            interpret3d();
+            CHECK(m.reg[0x8170/4]==0x80b000 && m.reg[0x8174/4]==legacy[2] &&
+                m.reg[0x8178/4]==0x801000 && m.reg[0x817c/4]==legacy[4]);
+            for (unsigned y=0;y<64;y++) for (unsigned x=0;x<64;x++) {
+                uint32_t value=round ? (bytes==2 ? 0x8000u|(y<<7)|x : 0xff000000u|(y<<16)|(x<<8)|(x^y)) : 0;
+                CHECK(load3d(destination3d(0x801000,64*bytes,bytes,x,y),bytes)==value);
+                CHECK(load3d(0x80b000+(y*64+x)*bytes,bytes)==value);
+            }
+            CHECK(load3d(0x807000,2)==0xbfff);
+        }
+        finish();
+    }
+    puts("BCI copy roles: old 14c0 erases source with zero linear data; vendor 0d40 preserves/copies all 4096 asymmetric pixels at 16/32 bpp, depth unchanged PASS");
+}
 static void probe2_no_texture3d(void)
 {
     struct render3d_resource *r[R3D_REFS]={0};
@@ -40,6 +74,7 @@ static void probe2_no_texture3d(void)
 }
 static void probe2_golden3d(void)
 {
+    probe2_copy_roles3d();
     static const unsigned sizes[24]={[0]=2,[1]=6,[2]=6,[20]=22,[21]=8,[22]=2,[23]=5};
     static const uint32_t golden[][22]={
         {0x960100d7,0xffffffff},
@@ -65,7 +100,7 @@ static void probe2_golden3d(void)
         {0x800300c8,0x40f00000,0x40f40000,0x3f3fffc0,0x3f800000,0xffffffff,0,0,
                     0x425e0000,0x40f40000,0x3f3fffc0,0x3f800000,0xffffffff,0x3f800000,0,
                     0x40f00000,0x425e8000,0x3f3fffc0,0x3f800000,0xffffffff,0,0x3f800000},
-        {0x4bcc14c0,0x80b000,0x10200040,0x801000,0x11200040,0,0,0x00400040},
+        {0x4bcc0d40,0x80b000,0x10200040,0x801000,0x11200040,0,0,0x00400040},
         {0x960100d7,0xffffffff},
         {0x960400e2,0,0,0,0},
     };
