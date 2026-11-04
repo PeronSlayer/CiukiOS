@@ -9,5 +9,5 @@
 /* Builds a new picture (dst->pixels is malloc'ed) from src: stretch by sx and sy percent, then skew
  * horizontally and vertically by degrees; the uncovered corners take `background`.
  * 0, -EINVAL (out of range), -EFBIG (larger than PAINT_MAX_AXIS / PAINT_MAX_PIXELS) or -ENOMEM. */
-int paint_stretch_skew(const struct paint_image *src, struct paint_image *dst, int sx, int sy, int skew_h, int skew_v, uint8_t background);
+int paint_stretch_skew(const struct paint_image *src, struct paint_image *dst, int sx, int sy, int skew_h, int skew_v, uint32_t background);
 #endif
