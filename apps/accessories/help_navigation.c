@@ -26,6 +26,51 @@ static int select_request(struct hf_document *d,const struct desk_help_request *
     default: return -ENOSYS;
     }
 }
+static int request_fragment(struct hf_document *d,unsigned page,const struct desk_help_request *r)
+{
+    if (!r || r->format!=2 || r->command!=0) return 0;
+    const char *fragment=strchr(r->query,'#'); if (!fragment || !fragment[1]) return 0;
+    int e=hf_page_load(d,page); if (e) return e;
+    struct hf_page *p=&d->pages[page];
+    for (unsigned i=0;i<p->anchor_count;i++) if (!strcmp(p->anchors[i].name,fragment+1)) return 0;
+    return -ENOENT;
+}
+/* hf_macro validates the complete string first. Here only the final call's
+ * display mode matters; quoted semicolons/parentheses are not separators. */
+static int popup_macro(const char *s)
+{
+    int popup=0;
+    const char *names[]={"PopupId","PI","PopupContext","PC","PopupHash","PH"};
+    while (*s) {
+        while (*s==' ' || *s==';' || *s==':') s++;
+        if (!*s) break;
+        size_t n=strcspn(s,"("); if (!s[n]) return 0;
+        size_t word=n; while (word && s[word-1]==' ') word--;
+        popup=0;
+        for (unsigned i=0;i<sizeof(names)/sizeof(*names);i++) if (strlen(names[i])==word && !strncasecmp(s,names[i],word)) popup=1;
+        s+=n+1; char quote=0;
+        while (*s) {
+            char c=*s++;
+            if (quote) { if (c=='\\' && (*s=='"' || *s=='\\')) s++; else if (c==quote) quote=0; }
+            else if (c=='"' || c=='\'' || c=='`') quote=c=='`' ? '\'' : c;
+            else if (c==')') break;
+        }
+    }
+    return popup;
+}
+static int popup_request(const char *argument)
+{
+    struct desk_help_request r;
+    return desk_help_decode(argument,&r) && r.format==1 &&
+        (r.command==8 || (r.command==0x102 && popup_macro(r.query)));
+}
+int help_accept_document(struct help_app *a,struct hf_document *d,unsigned page,const char *path,const char *argument)
+{
+    int popup=popup_request(argument);
+    int e=popup ? help_popup(a,d,page,1) : help_document_adopt(a,d,page,path);
+    if (!e && !popup) { int restoring=a->restoring; a->restoring=1; help_request_ui(a,argument); a->restoring=restoring; }
+    return e;
+}
 int help_prepare_document(const char *argument,struct hf_document **out,unsigned *page,char path[161])
 {
     *out=NULL;
@@ -35,7 +80,8 @@ int help_prepare_document(const char *argument,struct hf_document **out,unsigned
     memcpy(path,argument,n+1);
     int e=hf_open_file(out,path); if (e) return e;
     int selected=select_request(*out,r);
-    if (selected>=0) e=hf_page_load(*out,(unsigned)selected); else e=selected;
+    if (selected>=0) e=hf_page_images(*out,(unsigned)selected); else e=selected;
+    if (!e) e=request_fragment(*out,(unsigned)selected,r);
     if (e) { hf_close(*out); *out=NULL; return e; }
     *page=(unsigned)selected; return 0;
 }
@@ -47,6 +93,8 @@ int help_request_current(struct help_app *a,const char *argument)
         char macro[168]; snprintf(macro,sizeof(macro),"macro:%s",r.query); return help_follow(a,macro);
     }
     int selected=select_request(a->document,&r); if (selected<0) return selected;
+    int fragment_error=request_fragment(a->document,(unsigned)selected,&r); if (fragment_error) return fragment_error;
+    if (popup_request(argument)) return help_popup(a,a->document,(unsigned)selected,0);
     int e=help_document_show(a,(unsigned)selected); if (!e) help_request_ui(a,argument); return e;
 }
 void help_request_ui(struct help_app *a,const char *argument)
@@ -114,6 +162,20 @@ void help_links(struct help_app *a)
     w->items=a->link_rows; w->count=a->link_count; w->active=w->scroll=0;
     du_invalidate_widget(a->ui,H_LINKS);
 }
+static int external_path(const struct help_app *a,const char *file,char path[256])
+{
+    size_t at=0;
+    if (file[0] && file[1]==':') {
+        unsigned drive=(unsigned char)file[0]; if (drive>='a' && drive<='z') drive-=32;
+        if (drive<'A' || drive>'Z' || (file[2]!='/' && file[2]!='\\')) return -EINVAL;
+        if (drive!='C') { memcpy(path,"/mnt/",5); path[5]=(char)drive; at=6; } file+=2;
+    } else if (*file!='/' && *file!='\\') {
+        const char *slash=strrchr(a->path,'/');
+        if (slash) { at=(size_t)(slash-a->path)+1; if (at>=256) return -EFBIG; memcpy(path,a->path,at); }
+    }
+    for (;*file;file++) { if (at+1>=256) return -EFBIG; path[at++]=*file=='\\' ? '/' : *file; }
+    path[at]=0; return 0;
+}
 int help_follow(struct help_app *a,const char *target)
 {
     /* Targets live in the widget rows, which navigation rebuilds. */
@@ -123,23 +185,36 @@ int help_follow(struct help_app *a,const char *target)
     if (!strncmp(target,"wizard:",7)) { char *end; unsigned long k=strtoul(target+7,&end,10); if (*end || k>=HELP_WIZARDS_MAX || !help_wizard_topic((unsigned)k)) return -EINVAL; help_wizard_begin(a,(int)k); return 0; }
     if (!a->document || a->topic!=-2) return -ENOENT;
     if (!strncmp(target,"part:",5)) { char *end; unsigned long offset=strtoul(target+5,&end,10); if (*end || offset>HF_PAGE_LIMIT) return -EINVAL; return help_document_part(a,a->external_page,(size_t)offset); }
+    int popup=0;
+    if (!strncmp(target,"popup:",6)) { popup=1; target+=6; }
     int p;
     const char *fragment=strchr(target,'#');
     if (!strncmp(target,"external:",9)) {
         char *end; unsigned long hash=strtoul(target+9,&end,10); if (*end++!=':' || hash>UINT32_MAX || !*end) return -EINVAL;
-        char path[256]; size_t at=0; const char *file=end;
-        if (file[0] && file[1]==':') {
-            unsigned drive=(unsigned char)file[0]; if (drive>='a' && drive<='z') drive-=32;
-            if (drive<'A' || drive>'Z' || (file[2]!='/' && file[2]!='\\')) return -EINVAL;
-            if (drive!='C') { memcpy(path,"/mnt/",5); path[5]=(char)drive; at=6; } file+=2;
-        } else if (*file!='/' && *file!='\\') {
-            const char *slash=strrchr(a->path,'/'); if (slash) { at=(size_t)(slash-a->path)+1; if (at>=sizeof(path)) return -EFBIG; memcpy(path,a->path,at); }
-        }
-        for (;*file;file++) { if (at+1>=sizeof(path)) return -EFBIG; path[at++]=*file=='\\' ? '/' : *file; } path[at]=0;
+        char path[256]; int path_error=external_path(a,end,path); if (path_error) return path_error;
         struct hf_document *next=NULL; int e=hf_open_file(&next,path); if (e) return e;
         p=hf_hash(next,(uint32_t)hash);
         if (p<0) { hf_close(next); return p; }
-        e=help_document_adopt(a,next,(unsigned)p,path); if (e) hf_close(next); return e;
+        e=popup ? help_popup(a,next,(unsigned)p,1) : help_document_adopt(a,next,(unsigned)p,path); if (e) hf_close(next); return e;
+    }
+    const char *separator=strstr(target,"::");
+    if (separator) {
+        char file[256],path[256]; size_t n=(size_t)(separator-target);
+        if (!n || n>=sizeof(file)) return -EINVAL;
+        memcpy(file,target,n); file[n]=0;
+        int e=external_path(a,file,path); if (e) return e;
+        struct hf_document *next=NULL; e=hf_open_file(&next,path); if (e) return e;
+        p=next->format==2 ? hf_find(next,separator+2) : -EINVAL;
+        if (p>=0) e=hf_page_load(next,(unsigned)p); else e=p;
+        if (!e && fragment && fragment[1]) {
+            int found=0; struct hf_page *page=&next->pages[p];
+            for (unsigned i=0;i<page->anchor_count;i++) if (!strcmp(page->anchors[i].name,fragment+1)) found=1;
+            if (!found) e=-ENOENT;
+        }
+        if (!e) e=help_document_adopt(a,next,(unsigned)p,path);
+        if (e) { hf_close(next); return e; }
+        if (fragment) { int restoring=a->restoring; a->restoring=1; e=help_follow(a,fragment); a->restoring=restoring; return e; }
+        return 0;
     }
     if (!strncmp(target,"hash:",5)) { char *end; unsigned long h=strtoul(target+5,&end,10); if (*end || h>UINT32_MAX) return -EINVAL; p=hf_hash(a->document,(uint32_t)h); }
     else if (!strncmp(target,"macro:",6)) {
@@ -147,33 +222,17 @@ int help_follow(struct help_app *a,const char *target)
         if (!strcasecmp(macro,"Back()") || !strcasecmp(macro,"B()")) { help_back(a); return 0; }
         if (!strcasecmp(macro,"Exit()") || !strcasecmp(macro,"CloseWindow()")) { if (a->quit) a->quit(a->host); return 0; }
         p=hf_macro(a->document,macro,a->external_page);
+        if (popup_macro(macro)) popup=1;
     }
     else {
         /* Resolve relative member paths, including ../, inside the archive.
          * URI schemes and archive escapes never leave the Help viewer. */
         if (strchr(target,':')) return -ENOSYS;
-        char path[512]; const char *name=a->document->pages[a->external_page].name;
-        const char *slash=strrchr(name,'/'); size_t base=target[0]=='/' || !slash ? 0 : (size_t)(slash-name)+1;
+        char normal[256];
         if (target[0]=='#') { p=(int)a->external_page; goto selected; }
-        if (base+strlen(target)>=sizeof(path)) return -EFBIG;
-        memcpy(path,name,base); snprintf(path+base,sizeof(path)-base,"%s",target);
-        char normal[256]; size_t used=0; const char *part=path;
-        while (*part) {
-            while (*part=='/' || *part=='\\') part++;
-            size_t len=strcspn(part,"/\\"); if (!len) break;
-            if (len==1 && part[0]=='.') { part+=len; continue; }
-            if (len==2 && part[0]=='.' && part[1]=='.') {
-                if (!used) return -EINVAL;
-                while (used && normal[used-1]!='/') used--;
-                if (used) used--;
-            } else {
-                if (used+len+1>=sizeof(normal)) return -EFBIG;
-                if (used) normal[used++]='/';
-                memcpy(normal+used,part,len); used+=len;
-            }
-            part+=len;
-        }
-        normal[used]=0; p=hf_find(a->document,normal);
+        int error=hf_member_path(normal,a->document->pages[a->external_page].name,target);
+        if (error) return error;
+        p=hf_find(a->document,normal);
     }
 selected:
     if (p<0) return p;
@@ -184,8 +243,14 @@ selected:
         for (unsigned i=0;i<page->anchor_count;i++) if (!strcmp(page->anchors[i].name,fragment+1)) { position=page->anchors[i].position; found=1; break; }
         if (!found) return -ENOENT;
     }
+    if (popup) return help_popup(a,a->document,(unsigned)p,0);
     size_t part=position/HF_TEXT_LIMIT*HF_TEXT_LIMIT;
+    if (a->external_page==(unsigned)p && a->external_offset==part && a->ta.cursor!=position-part) help_remember(a);
     e=help_document_part(a,(unsigned)p,part);
-    if (!e && position) { du_ta_select(&a->ta,position-part,position-part); du_ta_reveal(&a->ta); du_invalidate_widget(a->ui,H_TEXT); }
+    if (!e && position) {
+        struct du_rect box=du_get(a->ui,H_TEXT)->box; box.w-=12;
+        help_render_page(&a->document->pages[p],NULL,box,part,0,position,&a->page_scroll,0,0,NULL);
+        help_surface_update(a);
+        du_ta_select(&a->ta,position-part,position-part); du_ta_reveal(&a->ta); du_invalidate_widget(a->ui,H_TEXT); }
     return e;
 }

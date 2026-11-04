@@ -1498,6 +1498,9 @@ void du_dialog_press(struct du_ui *u, int button)
 {
     struct du_dialog *d = &u->dialog;
     int x = u->mouse_x, y = u->mouse_y;
+    /* A control-free custom surface owns its entire pointer route, including
+     * clicks outside its bounds (Help context popups dismiss on any click). */
+    if (!d->count && d->on_draw && d->on_press && d->on_press(u,button,x,y)) return;
     if (!du_contains(d->box, x, y)) return;
     if (button == 1 && du_contains(close_box(d), x, y)) { finish(u, d->cancel); return; }
     if (button == 1 && d->help_button && du_contains(du_dialog_help_box(u), x, y)) { du_context_help(u, 1); dialog_damage(u); return; }
@@ -1561,6 +1564,7 @@ void du_draw_dialog(struct du_ui *u)
 {
     struct du_dialog *d = &u->dialog;
     if (!d->kind) return;
+    if (!d->count && d->on_draw) { struct du_rect keep=u->canvas.clip; d->on_draw(u); u->canvas.clip=keep; return; }
     struct desk_theme role; const struct desk_theme *saved=desk_theme;
     if(d->kind==DU_DLG_MESSAGE) saved=desk_theme_role(&role,AP_MESSAGE);
     struct du_canvas *c = &u->canvas;

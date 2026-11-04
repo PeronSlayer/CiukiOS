@@ -1563,6 +1563,14 @@ extern HWND W32API CiukiHtmlHelpW(HWND,const WCHAR *,UINT,uintptr_t);
 static void test_help_requests(void)
 {
     host_help=1;
+    UINT before=outgoing_count;
+    CHECK(WinHelpA(0,"guide.hlp",1,42));
+    struct desk_packet broker; struct desk_help_request broker_request;
+    CHECK(desk_parse(&outgoing[outgoing_count-1],1,0,&broker) && !broker.window_id && !broker.generation &&
+          desk_help_decode(broker.argument,&broker_request) && broker_request.context==42);
+    for (UINT k=before;k<outgoing_count;k++) CHECK(outgoing[k].data[1]!=DESK_CREATE_WINDOW);
+    CHECK(WinHelpA(0,0,2,0));
+    CHECK(!WinHelpA((HWND)(uintptr_t)0x123,"guide.hlp",1,42) && GetLastError()==1400);
     CHECK(WinHelpA(windows[0],"guide.hlp",1,42));
     struct desk_packet p; struct desk_help_request r;
     CHECK(desk_parse(&outgoing[outgoing_count-1],1,0,&p) && p.opcode==DESK_LAUNCH && desk_help_decode(p.argument,&r));

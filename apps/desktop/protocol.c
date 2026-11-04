@@ -264,7 +264,7 @@ static int v3_parse(const struct ciuki_message *m, int client,
         p->flags=desk_get32(b); p->index=desk_get32(b+4);
         return p->flags<=0x7f && p->index<HC_COUNT;
     }
-    if ((!p->window_id || !p->generation) && !((p->opcode==DESK_INPUT_SETTINGS || p->opcode==DESK_INPUT_STATE || p->opcode==DESK_V3_RESULT) && !p->window_id && !p->generation)) return 0;
+    if ((!p->window_id || !p->generation) && !((p->opcode==DESK_INPUT_SETTINGS || p->opcode==DESK_INPUT_STATE || p->opcode==DESK_V3_RESULT || (client && p->opcode==DESK_LAUNCH)) && !p->window_id && !p->generation)) return 0;
     switch (p->opcode) {
     case DESK_LAUNCH:
         /* v3 launch: byte count followed by one argument. G15B: Win32's
@@ -493,7 +493,7 @@ static int v3_parse(const struct ciuki_message *m, int client,
     case DESK_V3_RESULT:
         if (client || n!=8) return 0;
         p->index=desk_get32(b); p->result=(int32_t)desk_get32(b+4);
-        if ((!p->window_id && p->index!=DESK_INPUT_SETTINGS) || !p->request || p->result>0 || p->result < -4095) return 0;
+        if ((!p->window_id && p->index!=DESK_INPUT_SETTINGS && p->index!=DESK_LAUNCH) || !p->request || p->result>0 || p->result < -4095) return 0;
         expected=8; break;
     case DESK_V3_ACTIVATE:
         if (n!=8) return 0;

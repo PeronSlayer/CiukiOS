@@ -54,18 +54,21 @@ BOOL u32_wire(struct u32_window *w, UINT op, const void *data, UINT n, int fd) {
   /* q3exec3: every per-window message names a live wire id and generation.
    * Once DESK_CLOSE is sent the desktop no longer has the window, and the
    * DESK_CLOSED answer clears the id: nothing after the close may name it
-   * (a packet with window 0 ended the program's whole connection). */
-  if (!w || (!w->wire && op!=DESK_INPUT_SETTINGS) ||
-      (w->wire && !w->generation) || (w->closing && op != DESK_CLOSE) ||
+   * (a packet with window 0 ended the program's whole connection).
+   * fx-os-help: a NULL window is only the authenticated Help broker request;
+   * its result is matched by the connection request token, with both IDs zero. */
+  if ((!w && op!=DESK_LAUNCH) ||
+      (w && ((!w->wire && op!=DESK_INPUT_SETTINGS) ||
+      (w->wire && !w->generation) || (w->closing && op != DESK_CLOSE))) ||
       !u32_connect())
     return 0;
   DWORD token =
-      du3_request(&u32_desktop, op, w->wire, w->generation, data, n, fd);
+      du3_request(&u32_desktop, op, w ? w->wire : 0, w ? w->generation : 0, data, n, fd);
   if (!token)
     return u32_fail(1062);
   if (op == DESK_DAMAGE || op == DESK_V3_SOUND || op == DESK_TEXT_CARET)
     return 1;
-  struct request request = {requests, token, w->wire, w->generation, u32_tid(), 0, 0};
+  struct request request = {requests, token, w ? w->wire : 0, w ? w->generation : 0, u32_tid(), 0, 0};
   requests = &request;
   DWORD start = u32_ticks();
   while (!request.done && !u32_desktop.disconnected &&

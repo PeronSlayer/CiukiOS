@@ -13,7 +13,7 @@ void hf_close(struct hf_document *d)
 {
     if (!d) return;
     hf_chm_close(d);
-    for (unsigned i=0;i<d->count;i++) { free(d->pages[i].text); free(d->pages[i].links); free(d->pages[i].anchors); }
+    for (unsigned i=0;i<d->count;i++) hf_page_clear(&d->pages[i]);
     free(d->pages); free(d->keywords); free(d->contexts); free(d->hashes); free(d->toc); free(d->input); free(d);
 }
 int hf_open(struct hf_document **out,const void *data,size_t n)
@@ -76,6 +76,27 @@ int hf_page_load(struct hf_document *d,unsigned page)
 {
     if (page>=d->count) return -ENOENT;
     return d->pages[page].text ? 0 : d->format==2 ? hf_chm_load(d,page) : -ENOENT;
+}
+int hf_page_images(struct hf_document *d,unsigned page)
+{
+    int e=hf_page_load(d,page); if (e) return e;
+    return d->format==2 ? hf_chm_images(d,page) : 0;
+}
+int hf_page_matches(struct hf_document *d,unsigned page,const char *query)
+{
+    if (page>=d->count) return -ENOENT;
+    struct hf_page temporary={0}; const struct hf_page *p=&d->pages[page];
+    if (!p->text) {
+        if (d->format!=2) return -ENOENT;
+        /* Search borrows one bounded parsed page. It must never displace
+         * rasters or cached text belonging to the displayed topic. */
+        int e=hf_chm_read(d,page,&temporary);
+        if (e) { hf_page_clear(&temporary); return e; }
+        p=&temporary;
+    }
+    int match=0; size_t n=strlen(query);
+    for (const char *text=p->text;*text;text++) if (!strncasecmp(text,query,n)) { match=1; break; }
+    hf_page_clear(&temporary); return match;
 }
 int hf_find(struct hf_document *d,const char *name)
 {
@@ -187,4 +208,76 @@ int hf_macro(struct hf_document *d,const char *macro,unsigned current)
         if (*s && *s!=';' && *s!=':') return -EINVAL;
     }
     return result;
+}
+/* Page metadata belongs to the document, including lazily decoded images. */
+size_t hf_page_metadata(const struct hf_page *p)
+{
+    return p->run_count*sizeof(*p->runs)+p->image_count*sizeof(*p->images)+
+        p->link_count*sizeof(*p->links)+p->anchor_count*sizeof(*p->anchors);
+}
+void hf_page_clear(struct hf_page *p)
+{
+    for (unsigned i=0;i<p->image_count;i++) free(p->images[i].rgba);
+    free(p->text); free(p->links); free(p->anchors); free(p->runs); free(p->images);
+    memset(p,0,sizeof(*p));
+}
+int hf_run_add(struct hf_page *p,size_t position,struct hf_style style)
+{
+    if (p->run_count && p->runs[p->run_count-1].position==position) {
+        p->runs[p->run_count-1].style=style; return 0;
+    }
+    if (p->run_count==HF_RUNS) return -EFBIG;
+    struct hf_run *runs=realloc(p->runs,(p->run_count+1)*sizeof(*runs));
+    if (!runs) return -ENOMEM;
+    p->runs=runs; p->runs[p->run_count++]=(struct hf_run){position,style}; return 0;
+}
+int hf_image_add(struct hf_page *p,size_t position,const char *source,const char *alt)
+{
+    if (p->image_count==HF_IMAGES || strlen(source)>=256 || strlen(alt)>=128) return -EFBIG;
+    struct hf_image *images=realloc(p->images,(p->image_count+1)*sizeof(*images));
+    if (!images) return -ENOMEM;
+    p->images=images;
+    struct hf_image *i=&p->images[p->image_count++]; memset(i,0,sizeof(*i));
+    i->position=position; snprintf(i->source,sizeof(i->source),"%s",source); snprintf(i->alt,sizeof(i->alt),"%s",alt);
+    return 0;
+}
+#include "../../third_party/stb/stb_image.h"
+int hf_image_decode(struct hf_document *d,struct hf_image *i,const void *data,size_t n)
+{
+    int w,h,channels;
+    if (n>HF_INPUT_LIMIT || !stbi_info_from_memory(data,(int)n,&w,&h,&channels)) return -EINVAL;
+    if (w<=0 || h<=0 || w>1024 || h>1024 || (unsigned)w*(unsigned)h>HF_IMAGE_PIXELS) return -EFBIG;
+    i->width=(unsigned)w; i->height=(unsigned)h;
+    if ((size_t)w*h*4>HF_STORAGE_LIMIT-d->storage) return -EFBIG;
+    uint8_t *rgba=stbi_load_from_memory(data,(int)n,&w,&h,&channels,4); if (!rgba) return -EINVAL;
+    i->rgba=rgba; i->width=(unsigned)w; i->height=(unsigned)h;
+    if (!i->display_width) i->display_width=i->width;
+    if (!i->display_height) i->display_height=i->height;
+    d->storage+=(size_t)w*h*4; return 0;
+}
+/* Canonical archive members: URI schemes, roots above the archive and long
+ * names fail before the decoder sees them. Fragment is not part of a member. */
+int hf_member_path(char out[256],const char *base,const char *target)
+{
+    if (strchr(target,':')) return -ENOSYS;
+    char joined[512]; const char *slash=strrchr(base,'/');
+    size_t n=target[0]=='/' || target[0]=='\\' || !slash ? 0 : (size_t)(slash-base)+1;
+    size_t len=strcspn(target,"#"); if (n+len>=sizeof(joined)) return -EFBIG;
+    memcpy(joined,base,n); memcpy(joined+n,target,len); joined[n+len]=0;
+    const char *s=joined; size_t used=0;
+    while (*s) {
+        while (*s=='/' || *s=='\\') s++;
+        len=strcspn(s,"/\\"); if (!len) break;
+        if (len==2 && s[0]=='.' && s[1]=='.') {
+            if (!used) return -EINVAL;
+            while (used && out[used-1]!='/') used--;
+            if (used) used--;
+        } else if (!(len==1 && s[0]=='.')) {
+            if (used+len+1>=256) return -EFBIG;
+            if (used) out[used++]='/';
+            memcpy(out+used,s,len); used+=len;
+        }
+        s+=len;
+    }
+    out[used]=0; return used ? 0 : -EINVAL;
 }

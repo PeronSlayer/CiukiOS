@@ -106,16 +106,59 @@ void hf_chm_close(struct hf_document *d)
     if (c->decoder) mspack_destroy_chm_decompressor(c->decoder);
     free(c->output); free(c); d->archive=NULL;
 }
-int hf_chm_load(struct hf_document *d,unsigned page)
+static void evict_rasters(struct hf_document *d,unsigned keep)
+{
+    for (unsigned k=0;k<d->count;k++) if (k!=keep) {
+        struct hf_page *old=&d->pages[k];
+        for (unsigned j=0;j<old->image_count;j++) if (old->images[j].rgba) {
+            struct hf_image *victim=&old->images[j];
+            d->storage-=(size_t)victim->width*victim->height*4;
+            free(victim->rgba); victim->rgba=NULL;
+        }
+    }
+}
+int hf_chm_read(struct hf_document *d,unsigned page,struct hf_page *parsed)
 {
     struct chm *c=d->archive; int r=extract(c,d->pages[page].name); if (r) return r;
-    struct hf_page parsed={0}; r=hf_markup(&parsed,c->output,c->output_size,0,d);
-    if (!r && parsed.length>HF_STORAGE_LIMIT-d->storage) r=-EFBIG;
-    if (r) { free(parsed.text); free(parsed.links); free(parsed.anchors); return r; }
-    struct hf_page *p=&d->pages[page]; p->text=parsed.text; p->length=parsed.length; p->links=parsed.links; p->link_count=parsed.link_count;
-    p->anchors=parsed.anchors; p->anchor_count=parsed.anchor_count;
-    d->storage+=p->length; return 0;
+    return hf_markup(parsed,c->output,c->output_size,0,NULL);
 }
+int hf_chm_load(struct hf_document *d,unsigned page)
+{
+    struct hf_page parsed={0}; int r=hf_chm_read(d,page,&parsed);
+    if (!r && parsed.length>HF_STORAGE_LIMIT-d->storage) evict_rasters(d,page);
+    if (!r && (parsed.length>HF_STORAGE_LIMIT-d->storage || hf_page_metadata(&parsed)>HF_STORAGE_LIMIT-d->metadata)) r=-EFBIG;
+    if (r) { hf_page_clear(&parsed); return r; }
+    d->storage+=parsed.length;
+    struct hf_page *p=&d->pages[page];
+    parsed.address=p->address; parsed.reference=p->reference;
+    snprintf(parsed.name,sizeof(parsed.name),"%s",p->name); snprintf(parsed.title,sizeof(parsed.title),"%s",p->title);
+    *p=parsed; d->metadata+=hf_page_metadata(p);
+    return 0;
+}
+
+/* The visible page loads its rasters on demand. Evict older raster buffers
+ * within the existing storage cap; metadata and text remain cached, and
+ * revisiting a page reloads its images. Search uses uncached temporary pages. */
+int hf_chm_images(struct hf_document *d,unsigned page)
+{
+    struct chm *c=d->archive; struct hf_page *p=&d->pages[page];
+    for (unsigned i=0;i<p->image_count;i++) {
+        struct hf_image *image=&p->images[i]; if (image->rgba || image->error) continue;
+        char name[256]; int e=hf_member_path(name,p->name,image->source);
+        if (!e) e=extract(c,name);
+        if (!e) {
+            e=hf_image_decode(d,image,c->output,c->output_size);
+            if (e==-EFBIG && image->width && image->height) {
+                evict_rasters(d,page);
+                e=hf_image_decode(d,image,c->output,c->output_size);
+            }
+        }
+        if (e==-ENOMEM) return e;
+        image->error=e; /* Missing, oversized and unsupported images show alt/error boxes. */
+    }
+    return 0;
+}
+
 int hf_chm_open(struct hf_document *d)
 {
     d->format=2; struct chm *c=calloc(1,sizeof(*c)); if (!c) return -ENOMEM;
