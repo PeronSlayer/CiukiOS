@@ -19,13 +19,17 @@ struct tss {
     uint32_t eax, ecx, edx, ebx, esp, ebp, esi, edi;
     uint32_t es, cs, ss, ds, fs, gs, ldt;
     uint16_t trap, iomap_base;
+    uint8_t int_redirection[32]; /* VME: iomap_base - 32, one bit per INT n */
     uint8_t io_bitmap[8193]; /* all ports plus mandatory FFh sentinel */
 } __attribute__((packed));
+_Static_assert(__builtin_offsetof(struct tss, int_redirection) == 104, "TSS architectural prefix");
+_Static_assert(__builtin_offsetof(struct tss, io_bitmap) == 136, "VME bitmap precedes I/O bitmap");
 
 extern struct tss g_tss;
 void gdt_init(void);
 void idt_init(void);
 void tss_set_kernel_stack(uint32_t esp0);
+void arch_vme_install(const uint8_t *map, bool enabled); /* IF=0; null map traps every INT */
 struct arch_io_range;
 void arch_io_install(const struct arch_io_range *, unsigned count); /* IF=0 */
 void arch_vga_io(bool enabled); /* current task only; IOPL remains zero */

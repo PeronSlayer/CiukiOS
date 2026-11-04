@@ -99,7 +99,7 @@ static void return_resume(struct dosvm *v, struct v86_frame *f)
     }
     bool expired = g_ticks - d->return_tick >= 100 || d->return_irqs >= 64;
     if (expired) v->perf.return_expired++;
-    if (expired || !v->frame_pm || !v->monitor.vif ||
+    if (expired || !v->frame_pm || !v86_vif(&v->monitor) ||
         (f->tf.eflags & ((d->return_step ? 0 : V86_TF) | (1u << 14))) ||
         (uint16_t)f->tf.user_ss != d->return_ss ||
         ((uint16_t)f->tf.cs != d->return_cs && (uint16_t)f->tf.cs != d->return_origin_cs) ||
@@ -246,7 +246,7 @@ static void return_checkpoint(struct dosvm *v, struct v86_frame *f)
 {
     struct dpmi *d = &v->dpmi;
     struct dpmi_seg cs;
-    if (!v->monitor.vif || !d->return_hops || !d->return_steps ||
+    if (!v86_vif(&v->monitor) || !d->return_hops || !d->return_steps ||
         (f->tf.eflags & (V86_TF | (1u << 14))) || !dpmi_seg(v, (uint16_t)f->tf.cs, &cs)) {
         dpmi_return_cancel(v); return;
     }

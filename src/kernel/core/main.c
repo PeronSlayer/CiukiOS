@@ -60,6 +60,7 @@ void kmain(uint32_t magic, uint32_t bi_phys)
 
     cpu_detect();
     gdt_init();
+    arch_vme_install(0, g_cpu_vme);
     idt_init();
     pic_init();
     pmm_init();
@@ -81,6 +82,7 @@ void kmain(uint32_t magic, uint32_t bi_phys)
     vmm_tlb_state(&tlb);
     klog("[mm] tlb pse=%u pge=%u large_pages=%u large_ro=%u kernel_tables=%u cpuid_pse=%u cpuid_pge=%u",
          tlb.pse, tlb.pge, tlb.large, tlb.large_ro, tlb.tables, g_cpu_pse, g_cpu_pge);
+    klog("[cpu] vme=%s pvi=off cpuid_vme_pvi=%u dos_policy=native-default", (read_cr4() & 1) ? "on" : "off", g_cpu_vme);
     registry_init();
     fpu_init();
     sched_init();

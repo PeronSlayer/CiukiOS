@@ -74,7 +74,7 @@ struct dosvm_mouse {
     int16_t wheel, callback_wheel;
     uint16_t wheel_x, wheel_y;
     uint16_t pressed[3], released[3], press_x[3], press_y[3], release_x[3], release_y[3];
-    bool active, saved_vif, callback_pm;
+    bool active, callback_pm;
     uint16_t callback_ss, callback_sp;
     unsigned callback_depth;
     struct v86_frame saved;

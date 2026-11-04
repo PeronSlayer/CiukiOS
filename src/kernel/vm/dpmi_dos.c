@@ -204,9 +204,9 @@ static int xl_issue_int(struct dosvm *v, struct v86_frame *f, struct xl_plan *p,
     if ((e = dpmi_rm_stack(v, &ss, &sp))) { dpmi_unwind(v, depth); return e; }
     p->n.tf.user_ss = ss;
     p->n.tf.user_esp = sp;
-    uint16_t image = (uint16_t)((f->tf.eflags & 0x0CD5u) | (v->monitor.vif ? V86_IF : 0) | 2u);
-    bool vif = v->monitor.vif;
-    if ((e = dpmi_real_int(v, &p->n, vector, image))) { v->monitor.vif = vif; dpmi_unwind(v, depth); return e; }
+    uint16_t image = (uint16_t)((f->tf.eflags & 0x0CD5u) | (v86_vif(&v->monitor) ? V86_IF : 0) | 2u);
+    bool vif = v86_vif(&v->monitor);
+    if ((e = dpmi_real_int(v, &p->n, vector, image))) { v86_set_vif(&v->monitor, vif); dpmi_unwind(v, depth); return e; }
     dpmi_set_pm(v, false);
     *f = p->n;
     d->stats.soft_reflected++;

@@ -19,9 +19,8 @@ int dpmi_push_record(struct dosvm *v, const struct v86_frame *f, uint8_t kind, s
     memset(r, 0, sizeof(*r));
     r->kind = kind;
     r->client = (uint8_t)d->clients;
-    r->saved = *f;
+    dosvm_context_save(v, &r->saved, f);
     r->saved_pm = v->frame_pm;
-    r->vif = v->monitor.vif;
     r->decode_valid = d->decode_valid;
     r->decode_cs = d->decode_cs;
     r->decode_eip = d->decode_eip;
@@ -135,7 +134,7 @@ bool dpmi_rm_target_live(struct dosvm *v, uint16_t cs, uint16_t ip)
            dpmi_ptr(v, cb->struct_sel, cb->struct_off, 0x32, true, &lin);
 }
 static uint16_t flags_image(const struct dosvm *v, uint32_t eflags)
-{ return (uint16_t)((eflags & 0x0CD5u) | (v->monitor.vif ? V86_IF : 0) | 2u); }
+{ return (uint16_t)((eflags & 0x0CD5u) | (v86_vif(&v->monitor) ? V86_IF : 0) | 2u); }
 
 /* Enter the real-mode handler of vector through the IVT with an IRET frame
  * returning to the host stub; INT semantics clear virtual IF and TF. */
@@ -147,7 +146,7 @@ int dpmi_real_int(struct dosvm *v, struct v86_frame *n, uint8_t vector, uint16_t
     n->tf.cs = ivt[1];
     n->tf.eip = ivt[0];
     n->tf.eflags = (image & 0x0CD5u & ~V86_TF) | V86_VM | V86_IF | 2u;
-    v->monitor.vif = false;
+    v86_set_vif(&v->monitor, false);
     if (vector==0x2f) {
         int clip=dosvm_clipboard_reflect(v,n,image);
         if (clip!=-ENOSYS) return clip;
@@ -157,7 +156,7 @@ int dpmi_real_int(struct dosvm *v, struct v86_frame *n, uint8_t vector, uint16_t
         int file=dosvm_file_reflect(v,n,vector,origin,image);
         if (file!=-ENOSYS) return file;
     }
-    v->monitor.vif = false;
+    v86_set_vif(&v->monitor, false);
     return 0;
 }
 
@@ -180,8 +179,8 @@ int dpmi_to_real_int(struct dosvm *v, struct v86_frame *f, uint8_t kind, uint8_t
     n.tf.user_ss = ss;
     n.tf.user_esp = sp;
     uint16_t image = flags_image(v, f->tf.eflags);
-    bool vif = v->monitor.vif;
-    if ((e = dpmi_real_int(v, &n, vector, image))) { v->monitor.vif = vif; pop_record(v); return e; }
+    bool vif = v86_vif(&v->monitor);
+    if ((e = dpmi_real_int(v, &n, vector, image))) { v86_set_vif(&v->monitor, vif); pop_record(v); return e; }
     dpmi_set_pm(v, false);
     *f = n;
     if (flags & DPMI_RF_HWINT) v->dpmi.stats.irqs_reflected++;
@@ -200,8 +199,8 @@ int dpmi_hostcall(struct dosvm *v, struct v86_frame *f, uint8_t op, const struct
     if ((e = dpmi_rm_stack(v, &ss, &sp))) { pop_record(v); return e; }
     n.tf.user_ss = ss;
     n.tf.user_esp = sp;
-    bool vif = v->monitor.vif;
-    if ((e = dpmi_real_int(v, &n, 0x21, flags_image(v, 0)))) { v->monitor.vif = vif; pop_record(v); return e; }
+    bool vif = v86_vif(&v->monitor);
+    if ((e = dpmi_real_int(v, &n, 0x21, flags_image(v, 0)))) { v86_set_vif(&v->monitor, vif); pop_record(v); return e; }
     dpmi_set_pm(v, false);
     *f = n;
     v->dpmi.stats.hostcalls++;
@@ -294,7 +293,7 @@ int dpmi_translation(struct dosvm *v, struct v86_frame *f, unsigned ax)
     }
     /* 0300h/0302h: entered with IF and TF clear (0.9 section 11.1/11.3);
      * 0301h: the structure's flags. */
-    v->monitor.vif = ax == 0x0301 ? (image & V86_IF) != 0 : false;
+    v86_set_vif(&v->monitor, ax == 0x0301 ? (image & V86_IF) != 0 : false);
     n.tf.eflags = (image & 0x0CD5u & ~V86_TF) | V86_VM | V86_IF | 2u;
     /* fx-10: MSCDEX answers INT 2Fh AH=15h on the translated frame. */
     int cd=-ENOSYS;
@@ -370,7 +369,7 @@ int dpmi_callback_enter(struct dosvm *v, struct v86_frame *f, unsigned index)
     n.tf.eflags = (f->tf.eflags & 0x0CD5u & ~V86_TF) | V86_IF | 2u;
     dpmi_set_pm(v, true);
     *f = n;
-    v->monitor.vif = false;
+    v86_set_vif(&v->monitor, false);
     d->stats.callbacks++;
     return 0;
 }
@@ -393,7 +392,7 @@ int dpmi_callback_return(struct dosvm *v, struct v86_frame *f)
     pop_record(v);
     dpmi_set_pm(v, false);
     *f = n;
-    v->monitor.vif = (image & V86_IF) != 0;
+    v86_set_vif(&v->monitor, (image & V86_IF) != 0);
     return 0;
 }
 
@@ -409,11 +408,11 @@ int dpmi_raw_to_real(struct dosvm *v, struct v86_frame *f)
     n.tf.cs = (uint16_t)f->tf.esi; n.tf.eip = (uint16_t)f->tf.edi;
     if (!rm_code(v, n.tf.cs, n.tf.eip)) return -EFAULT;
     n.tf.eflags = (f->tf.eflags & 0x0CD5u) | V86_VM | V86_IF | 2u;
-    bool vif = v->monitor.vif;
+    bool vif = v86_vif(&v->monitor);
     dpmi_lock_below(v, f);
     dpmi_set_pm(v, false);
     *f = n;
-    v->monitor.vif = vif;
+    v86_set_vif(&v->monitor, vif);
     v->dpmi.stats.raw_switches++;
     return 0;
 }
@@ -428,11 +427,11 @@ int dpmi_raw_to_pm(struct dosvm *v, struct v86_frame *f)
     n.tf.cs = (uint16_t)f->tf.esi;
     n.tf.eip = dpmi_off(v, f->tf.edi);
     n.tf.eflags = (f->tf.eflags & 0x0CD5u & ~V86_TF) | V86_IF | 2u;
-    bool vif = v->monitor.vif;
+    bool vif = v86_vif(&v->monitor);
     dpmi_set_pm(v, true);
     if (!dpmi_frame_check(v, &n)) { dpmi_set_pm(v, false); return -EFAULT; }
     *f = n;
-    v->monitor.vif = vif;
+    v86_set_vif(&v->monitor, vif);
     v->dpmi.stats.raw_switches++;
     return 0;
 }
@@ -490,12 +489,13 @@ int dpmi_v86_return(struct dosvm *v, struct v86_frame *f)
     if (rec.kind != DPMI_REC_REALCALL && rec.kind != DPMI_REC_REFLECT && rec.kind != DPMI_REC_HOSTCALL)
         return -EFAULT;
     struct v86_frame result = *f;
-    bool result_vif = v->monitor.vif;
+    bool result_vif = v86_vif(&v->monitor);
     dosvm_irq_complete(v, &rec);
     pop_record(v);
     dpmi_set_pm(v, rec.saved_pm);
     *f = rec.saved;
-    dosvm_vif_restore(v, rec.vif, DOSVM_IF_TRAMPOLINE);
+    f->tf.eflags &= ~(V86_VIF | V86_VIP);
+    dosvm_vif_restore(v, (rec.saved.tf.eflags & V86_VIF) != 0, DOSVM_IF_TRAMPOLINE);
     if (rec.kind == DPMI_REC_HOSTCALL) {
         int status;
         if (rec.op == DPMI_OP_ENTRY) status=dpmi_entry_complete(v, f, (uint16_t)result.tf.ebx);

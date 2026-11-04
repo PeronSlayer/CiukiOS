@@ -467,7 +467,7 @@ static void save_regs(struct biosvm_regs *r)
     r->eax = frame.tf.eax; r->ebx = frame.tf.ebx; r->ecx = frame.tf.ecx;
     r->edx = frame.tf.edx; r->esi = frame.tf.esi; r->edi = frame.tf.edi; r->ebp = frame.tf.ebp;
     r->ds = frame.ds; r->es = frame.es; r->fs = frame.fs; r->gs = frame.gs;
-    r->flags = (uint16_t)((frame.tf.eflags & ~V86_IF) | (firmware.vif ? V86_IF : 0));
+    r->flags = (uint16_t)((frame.tf.eflags & ~V86_IF) | (v86_vif(&firmware) ? V86_IF : 0));
 }
 
 /* fx-q3vbe: what a failed video call was waiting for. The T23 record kept
@@ -597,6 +597,7 @@ static int run_vm_body(struct biosvm_regs *regs, uint32_t ms, unsigned test)
         if (!synthetic && (entry_irq == 1 || entry_irq == 12))
             delivery.entries[entry_irq == 12]++;
         uint32_t old_cr3 = read_cr3();
+        arch_vme_install(0, false); /* firmware keeps its software-IF monitor */
         write_cr3(vm_as.pd_phys);
         v86_enter(&frame, &continuation);
         cli();
@@ -832,7 +833,7 @@ static int biosvm_init_for(bool input)
         return init_error("thread_context", -V86_EPERM);
     if (input && !drivers_input_firmware())
         return init_error("input_policy", -V86_EPERM);
-    if (read_cr4() & 3)
+    if (read_cr4() & 2)
         return init_error("vme_pvi", -V86_EPERM); /* no alternate VME/PVI monitor path */
     const struct v86_ops ops = {vm_memory, vm_in, vm_out, 0};
     v86_init(&firmware, &ops);

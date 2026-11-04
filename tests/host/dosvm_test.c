@@ -81,6 +81,15 @@ void vm_audio_host_irq_restore(uint32_t f) { irq_restore(f); }
 /* f3-04 architectural seams: LDT register, debug registers, CPUID family. */
 static const void *ldt_loaded; static unsigned ldt_entries;
 static uint32_t debug_dr7, debug_addr[4], debug_dr6;
+bool g_cpu_vme;
+static uint32_t vme_cr4;
+struct tss g_tss;
+static uint32_t read_cr4(void) { return vme_cr4; }
+static void write_cr4(uint32_t value) { vme_cr4 = value; }
+#include "../../src/kernel/arch/io_permissions.h"
+#include "../../src/kernel/arch/vme_install.inc"
+#define vme_installed ((vme_cr4 & 1u) != 0)
+#define vme_installed_map g_tss.int_redirection
 void arch_ldt_load(const void *base, unsigned entries) { if (!entries) base=0; ldt_loaded=base; ldt_entries=base?entries:0; }
 void arch_debug_load(const uint32_t a[4], uint32_t dr7) { debug_dr7=dr7; for (unsigned i=0;i<4;i++) debug_addr[i]=dr7?a[i]:0; }
 uint32_t arch_debug_take(void) { uint32_t d=debug_dr6; debug_dr6=0; return d; }
@@ -1287,6 +1296,7 @@ static void test_memory_services(bool locked)
 #include "dosvm_speed_test.inc"
 #include "dosvm_cost_test.inc"
 #include "dosvm_exit_test.inc"
+#include "dosvm_perfdos_test.inc"
 #include "dosvm_idle_test.inc"
 #include "dosvm_fullscreen_test.inc"
 #include "dosvm_clipboard_test.inc"
@@ -1351,9 +1361,11 @@ static void test_t23dosperf(void) {}
 #include "dosvm_q1track_test.inc"    /* fx-q1track: no seed demand for a client without PM CLI (DJGPP Quake) */
 #include "dosvm_rte200_test.inc"
 #include "dosvm_dosproof_test.inc"
+#include "dosvm_vme_test.inc"
 int main(void)
 {
     ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram);
+    if (getenv("CIUKI_VM_VME")) { test_perfdos(); test_vme(); free(ram); return 0; }
     if (getenv("CIUKI_VM_DOSPROOF")) { test_dosproof_output(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_RTE200") || getenv("CIUKI_VM_EXCEPTIONS")) {
         test_rte200();
@@ -1450,6 +1462,7 @@ int main(void)
     if (getenv("CIUKI_VM_AUDIO_COST")) { test_vm_source_budget(); free(ram); return 0; }
     if (getenv("CIUKI_VM_QUAKE_START")) { test_quake_start(); free(ram); return 0; }
     if (getenv("CIUKI_VM_BOOT_START")) { test_startup_boot(); free(ram); return 0; }
+    if (getenv("CIUKI_VM_PERFDOS")) { test_perfdos(); free(ram); return 0; }
     if (getenv("CIUKI_VM_EXIT_TEST")) { test_exit_cost(); free(ram); return 0; }
     if (getenv("CIUKI_VM_DISK_TRACE")) { test_disk_trace(); free(ram); return 0; }
     if (getenv("CIUKI_VM_FX4")) { test_fx4_vm_create(); test_fx4b_launch_paths(); printf("fx-4 checks=%u\n",checks); fflush(stdout); free(ram); return 0; }
@@ -1524,6 +1537,8 @@ int main(void)
 #endif
     test_101_video();
     test_exit_cost();
+    test_perfdos();
+    test_vme();
     test_idle();
     test_fullscreen_transport();
     test_fullscreen_service();

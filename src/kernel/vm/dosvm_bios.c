@@ -358,7 +358,7 @@ int dosvm_bios(struct dosvm *v, struct v86_frame *f, uint8_t vector)
          * pending sound IRQ forever. The original INT frame still owns
          * the caller's IF; its IRET restores it, even when it was clear.
          * Research and independent regression: docs/validation/fx-rottirq.md. */
-        v->monitor.vif = true;
+        v86_set_vif(&v->monitor, true);
         dosvm_input_poll(v);
         if (dosvm_keyboard_refresh(v)) return -EFAULT;
         if (fn == 0 || fn == 0x10 || fn == 1 || fn == 0x11) {
@@ -378,7 +378,7 @@ int dosvm_bios(struct dosvm *v, struct v86_frame *f, uint8_t vector)
                  * IF set so a guest timer handler runs even without input.
                  * Kernel typing fills the BIOS buffer directly. */
                 if (!v->key_count) {
-                    v->monitor.vif = true;
+                    v86_set_vif(&v->monitor, true);
                     f->tf.eip -= 2;
                     return 0;
                 }

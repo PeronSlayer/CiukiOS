@@ -474,10 +474,11 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
     if (op == CIUKI_DOSVM_CREATE) {
         allowed.surface_fd = c.surface_fd;
         if (c.launch.kernel>CIUKI_DOSVM_UNIFIED || c.launch.game>CIUKI_DOSVM_GAME_COUNT ||
-            c.launch.memory>CIUKI_DOSVM_MEMORY_LOCKED ||
+            c.launch.memory>CIUKI_DOSVM_MEMORY_LOCKED || (c.cpu_flags & ~CIUKI_DOSVM_CPU_DISABLE_VME) ||
             dosvm_launch_network(&c)>CIUKI_DOSVM_NETWORK_IPX || c.launch.reserved[5]>1) return -EINVAL;
         allowed.launch.kernel=c.launch.kernel; allowed.launch.game=c.launch.game;
         allowed.launch.memory=c.launch.memory;
+        allowed.cpu_flags=c.cpu_flags;
         dosvm_launch_network_set(&allowed,dosvm_launch_network(&c));
         for (unsigned j=1;j<=6;j++) allowed.launch.reserved[j]=c.launch.reserved[j];
         struct joystick_route route={c.launch.reserved[1],c.launch.reserved[2],c.launch.reserved[3],c.launch.reserved[4],c.launch.reserved[5]};
@@ -590,6 +591,7 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
         const struct dosvm_config config = {.probe = window_probe(), .base = workload, .dpmi = true,
             .game=(uint8_t)c.launch.game,.kernel=(uint8_t)c.launch.kernel,
             .memory_locked=c.launch.memory==CIUKI_DOSVM_MEMORY_LOCKED,
+            .disable_vme=!!(c.cpu_flags & CIUKI_DOSVM_CPU_DISABLE_VME),
             .conventional_kb=c.limits.conventional_kb,.ems_kb=c.limits.ems_kb,
             .xms_kb=c.limits.xms_kb,.dpmi_kb=c.limits.dpmi_kb,
             .disable_file_bridge=true,.cancelled=owner_stopping,.cancel_arg=p,.identity=&identity};

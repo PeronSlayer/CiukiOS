@@ -188,20 +188,26 @@ static void test_irq0int(void)
             bool from_pm = in_pm();
             irq0int_charged = false;
             if (from_pm) pm_int(v, 0x33); else v86_int(v, 0x33);
-            CHECK(cur.tf.cs == 0xF000 && cur.tf.eip == 0x330);
-            irq0int_step(v);                        /* INT FEh: mouse service */
+            /* The monitor's unhooked PM mouse query now returns directly.
+             * Service an IRQ exposed at that boundary before deciding
+             * whether there is still a real-mode reflection to retire. */
             isr_count += irq0int_service(v, mode);
-            CHECK(cur.tf.cs == 0xF000 && cur.tf.eip == 0x332);
-            irq0int_step(v);                        /* the stub's IRET */
-            isr_count += irq0int_service(v, mode);
-            if (from_pm) {
-                if (in_pm() || cur.tf.cs != 0xF000 || cur.tf.eip != DPMI_RM_RETURN)
-                    fprintf(stderr, "irq0int mode=%u pc=%04x:%08x pm=%u depth=%u held=%u\n", mode,
-                            cur.tf.cs, cur.tf.eip, in_pm(), v->dpmi.depth, dosvm_irq_held(v, 0));
-                CHECK(!in_pm() && cur.tf.cs == 0xF000 && cur.tf.eip == DPMI_RM_RETURN);
-                irq0int_step(v);
+            if (!from_pm || !in_pm()) {
+                CHECK(cur.tf.cs == 0xF000 && cur.tf.eip == 0x330);
+                irq0int_step(v);                        /* INT FEh: mouse service */
                 isr_count += irq0int_service(v, mode);
-                CHECK(in_pm());
+                CHECK(cur.tf.cs == 0xF000 && cur.tf.eip == 0x332);
+                irq0int_step(v);                        /* the stub's IRET */
+                isr_count += irq0int_service(v, mode);
+                if (from_pm) {
+                    if (in_pm() || cur.tf.cs != 0xF000 || cur.tf.eip != DPMI_RM_RETURN)
+                        fprintf(stderr, "irq0int mode=%u pc=%04x:%08x pm=%u depth=%u held=%u\n", mode,
+                                cur.tf.cs, cur.tf.eip, in_pm(), v->dpmi.depth, dosvm_irq_held(v, 0));
+                    CHECK(!in_pm() && cur.tf.cs == 0xF000 && cur.tf.eip == DPMI_RM_RETURN);
+                    irq0int_step(v);
+                    isr_count += irq0int_service(v, mode);
+                    CHECK(in_pm());
+                }
             }
             CHECK(v->info.state < DOSVM_STOPPING);
             calls++;

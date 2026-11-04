@@ -111,7 +111,7 @@ struct dpmi_xlat {
 };
 struct dpmi_record {
     uint8_t kind, client, vector, flags, op;
-    bool saved_pm, vif;
+    bool saved_pm;
     bool isr_measured, isr_expired;
     uint8_t isr_irq;
     uint64_t isr_tsc, isr_tick;

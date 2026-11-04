@@ -29,7 +29,7 @@ struct dosvm_network {
     unsigned trace_tx, trace_rx, trace_tx_logged;
     uint8_t trace_tx_header[14];
     uint16_t callback_ss, callback_sp;
-    bool active, saved_vif, allocated, callback_pm;
+    bool active, allocated, callback_pm;
 };
 /* Fixed upper bound and no heap failure in a receive path. The packet pool
  * is supplied separately and shared with physical/native network owners. */
@@ -184,7 +184,7 @@ static int guest_upcall(void *arg, const struct dosvm_ipx_upcall *call)
     struct v86_frame *f = n->dispatch_frame;
     if (!live(n) || call->generation != n->key.generation) return -EFAULT;
     if (!f || n->active || v->mouse.active ||
-        !v->monitor.vif || v->monitor.shadow || v->dpmi.shadow) return 0;
+        !v86_vif(&v->monitor) || v->monitor.shadow || v->dpmi.shadow) return 0;
     if (v->frame_pm) {
         if (v->dpmi.depth >= DPMI_DEPTH || v->dpmi.rstack_top < DPMI_RSTACK_LEVEL) return 0;
         int e = dpmi_to_real_call(v, f, call->cs, call->ip, DOSVM_IPX_RETURN);
@@ -201,7 +201,7 @@ static int guest_upcall(void *arg, const struct dosvm_ipx_upcall *call)
         if (!resident_range(v, stack, 4)) return -EFAULT;
         uint16_t ret[2] = {DOSVM_IPX_RETURN,0xf000};
         if (dosvm_write(v, stack, ret, sizeof(ret))) return -EFAULT;
-        n->saved = *f; n->saved_vif = v->monitor.vif; n->callback_pm = false;
+        dosvm_context_save(v, &n->saved, f); n->callback_pm = false;
         f->tf.user_esp = (f->tf.user_esp & 0xffff0000u) | sp;
         f->tf.cs = call->cs; f->tf.eip = call->ip;
     }
@@ -209,7 +209,7 @@ static int guest_upcall(void *arg, const struct dosvm_ipx_upcall *call)
     f->es = call->es; f->tf.esi = (f->tf.esi & 0xffff0000u) | call->si;
     f->tf.eax = (f->tf.eax & ~255u) | call->al;
     f->tf.eflags &= ~(V86_TF | 0x400u);
-    v->monitor.vif = false; v->monitor.state = V86_RUNNING; return 1;
+    v86_set_vif(&v->monitor, false); v->monitor.state = V86_RUNNING; return 1;
 }
 void dosvm_network_rom_init(struct dosvm *v)
 {
@@ -352,7 +352,7 @@ int dosvm_network_interrupt(struct dosvm *v, struct v86_frame *f, uint8_t vector
         }
         if (f->tf.user_ss != n->saved.tf.user_ss || f->tf.user_esp != n->saved.tf.user_esp)
             return -V86_EPERM;
-        *f = n->saved; n->active = false; v->monitor.vif = n->saved_vif; v->monitor.state = V86_RUNNING; return 0;
+        dosvm_context_restore(v, f, &n->saved); n->active = false; v->monitor.state = V86_RUNNING; return 0;
     }
     struct dosvm_ipx_regs r = {(uint16_t)f->tf.eax,(uint16_t)f->tf.ebx,(uint16_t)f->tf.ecx,
         (uint16_t)f->tf.edx,(uint16_t)f->tf.esi,(uint16_t)f->tf.edi,(uint16_t)f->es};

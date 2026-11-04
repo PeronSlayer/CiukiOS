@@ -3507,6 +3507,10 @@ struct ciuki_dosvm_limits {
  * memory locked"). Any other value returns EINVAL. */
 #define CIUKI_DOSVM_MEMORY_PAGED 0u
 #define CIUKI_DOSVM_MEMORY_LOCKED 1u
+/* fx-vme CREATE cpu_flags: per-program Advanced compatibility setting.
+ * Zero enables CPU-detected VME; this bit keeps the legacy software monitor.
+ * Unknown bits return EINVAL. The setting applies for the session lifetime. */
+#define CIUKI_DOSVM_CPU_DISABLE_VME 1u
 #define CIUKI_DOSVM_VIDEO_READY 1u /* STATUS.changed launch flags */
 #define CIUKI_DOSVM_LAUNCH_FAILED 2u
 #define CIUKI_DOSVM_FULL_SCREEN 4u /* STATUS.changed */
@@ -3565,7 +3569,10 @@ struct ciuki_dosvm_command {
        };
        union {
         struct ciuki_rect damage; /* 112 */
-        struct ciuki_dosvm_limits limits; /* 112: CREATE input (fx-pif) */
+        struct {
+         struct ciuki_dosvm_limits limits; /* 112: CREATE input (fx-pif) */
+         uint32_t cpu_flags; /* 128: CREATE, CIUKI_DOSVM_CPU_* */
+        };
        };
       };
       /* PRESENT_BANDS with flags=SCANLINES returns 480 exact row bits.

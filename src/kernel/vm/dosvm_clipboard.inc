@@ -72,7 +72,7 @@ int dosvm_clipboard_reflect(struct dosvm *v,struct v86_frame *f,uint16_t image)
     returned.tf.cs=0xf000; returned.tf.eip=DPMI_RM_RETURN;
     vm_low(&returned.tf.user_esp,(uint16_t)(returned.tf.user_esp+6));
     returned.tf.eflags=(returned.tf.eflags&~0x0cd5u)|(image&0x0cd5u)|V86_VM|V86_IF|2u;
-    v->monitor.vif=(image&V86_IF)!=0; *f=returned;
+    v86_set_vif(&v->monitor, (image&V86_IF)!=0); *f=returned;
     return 0;
 }
 int dosvm_clipboard_client(struct dosvm *v,unsigned op,struct ciuki_dosvm_command *c)

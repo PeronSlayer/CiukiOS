@@ -647,6 +647,7 @@ int main(int argc, char **argv)
     snprintf(detail, sizeof(detail), "Preparing...");
     command(&c, 0, 0); c.surface_fd = vm_surface; memcpy(c.name, name, len);
     c.launch.kernel=kernel; c.launch.game=game; c.launch.memory=memory;
+    dosbox_profile_cpu(&window.profile,&c);
     dosvm_launch_network_set(&c,network);
     /* fx-pif: the program's PIF memory limits (0 Auto, None, KB). */
     c.limits.conventional_kb=window.profile.conventional; c.limits.ems_kb=window.profile.ems;

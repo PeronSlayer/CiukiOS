@@ -106,7 +106,7 @@ static inline int dosbox_pif_import(const uint8_t *d, size_t n, struct dosbox_pr
     dosbox_pif_text(d+0x65,64,dir,sizeof(dir));
     /* The program: its own PIF names it (by path or file name). */
     if (program[0] && !strcasecmp(dosbox_pif_base(program),dosbox_pif_base(q->key))) {
-        char command[sizeof(q->command)];
+        char command[sizeof(q->command)]={0}; /* full-buffer copy into the saved profile */
         int len=snprintf(command,sizeof(command),"%s%s%s",q->key,params[0] ? " " : "",params);
         char lines[DOSBOX_LINES_MAX][DOSBOX_COMMAND_MAX+4];
         if (len>0 && (size_t)len<sizeof(command) && dosbox_command_lines(command,lines)>0) memcpy(q->command,command,sizeof(command));

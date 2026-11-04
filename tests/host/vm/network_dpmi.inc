@@ -26,6 +26,7 @@ static void ipx_simulate(struct dosvm *v, uint16_t data, unsigned vector,
 static void test_network_dpmi(void)
 {
     struct dosvm *v=dpmi_vm(true);
+    CHECK(v->monitor.vme == g_cpu_vme);
     uint8_t id[16]={42}; static struct bridge_pool pool;
     struct netif device={.generation=94,.ready=true,.running=true,.link=NET_LINK_UP};
     struct net_bridge_port port={0};

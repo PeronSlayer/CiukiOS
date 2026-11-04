@@ -675,7 +675,7 @@ static bool video_run_blocked(const struct dosvm *v, const struct v86_frame *f)
     return (f->tf.eflags & V86_TF) || g_need_resched || v->monitor.shadow || v->dpmi.shadow ||
         v->dpmi.dr7 || v->dpmi.return_steps || v->dpmi.if_step ||
         v->dpmi.if_restore_step || v->info.state >= DOSVM_STOPPING ||
-        (v->monitor.vif && v86_irq_pending(&v->monitor) >= 0);
+        (v86_vif(&v->monitor) && v86_irq_pending(&v->monitor) >= 0);
 }
 static int pm_validate(void *arg, uint16_t sel, uint32_t offset, unsigned size, int write)
 {

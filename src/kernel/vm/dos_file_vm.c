@@ -313,7 +313,7 @@ static int unified_interrupt(struct dosvm *v,struct v86_frame *f,uint8_t vector)
         if (!v->unified || dos_unified_critical(v->unified,&r,f->tf.eax&255)!=DFV2_RESUME) {
             dosvm_stop(v->info.key,DOSVM_FAULT); return 0;
         }
-        *f=v->unified_saved; v->monitor.vif=v->unified_vif; return 0;
+        dosvm_context_restore(v,f,&v->unified_saved); return 0;
     }
     if (ip!=DFV2_DIRECT+2 && ip!=DFV2_LOCAL+2 && ip!=DFV2_EVENT+2) return -ENOSYS;
     if (!v->unified && (ip!=DFV2_EVENT+2 || unified_create(v))) return 0;
@@ -351,15 +351,15 @@ static int unified_interrupt(struct dosvm *v,struct v86_frame *f,uint8_t vector)
         dosvm_stop(v->info.key,DOSVM_FAULT); return 0;
     }
     uint16_t frame[3]={DFV2_CRITICAL,DFV2_ROM_SEG,
-        (uint16_t)((f->tf.eflags&~V86_IF)|(v->monitor.vif ? V86_IF : 0))};
+        (uint16_t)((f->tf.eflags&~V86_IF)|(v86_vif(&v->monitor) ? V86_IF : 0))};
     sp=(uint16_t)(sp-6);
     if (dosvm_write(v,vm_ptr(ss,sp),frame,6)) { dosvm_stop(v->info.key,DOSVM_FAULT); return 0; }
-    v->unified_saved=*f; v->unified_vif=v->monitor.vif;
+    dosvm_context_save(v,&v->unified_saved,f);
     const struct dfv2_critical *c=&v->unified->critical;
     vm_low(&f->tf.eax,c->ax); vm_low(&f->tf.edi,c->di); vm_low(&f->tf.ebp,c->bp); vm_low(&f->tf.esi,c->si);
     vm_low(&f->tf.user_ss,ss); vm_low(&f->tf.user_esp,sp);
     f->tf.cs=vector24[1]; f->tf.eip=vector24[0]; f->tf.eflags&=~V86_TF;
-    v->monitor.vif=false;
+    v86_set_vif(&v->monitor, false);
     return 0;
 }
 int dosvm_file_interrupt(struct dosvm *v,struct v86_frame *f,uint8_t vector,unsigned origin) {
@@ -409,14 +409,15 @@ int dosvm_file_interrupt(struct dosvm *v,struct v86_frame *f,uint8_t vector,unsi
         uint16_t owning=v->files->owning;
         enum dos_file_result completed=dos_file_complete(v->files,v->files->token,reply,&result);
         dosvm_file_dump(v);
-        *f=v->file_saved;
+        dosvm_context_restore(v,f,&v->file_saved);
         if (reply==2) {
+            v86_set_vif(&v->monitor,false); /* abort keeps the critical-handler INT state */
             struct dos_file_far p=v->files->binding.selected_psp;
             if (dosvm_write(v,((uint32_t)p.seg<<4)+p.off,&owning,2)) return -EFAULT;
             vm_low(&f->tf.eax,0x4c00); return v86_reflect(&v->monitor,f,0x21);
         }
         if (completed!=DOS_FILE_DONE) return -FS_EIO;
-        int e=file_finish(v,f,&result); v->monitor.vif=(result.flags&V86_IF)!=0; return e;
+        int e=file_finish(v,f,&result); v86_set_vif(&v->monitor, (result.flags&V86_IF)!=0); return e;
     }
     bool hook=vector==0xfe && f->tf.cs==DOS_HOOK_ROM_SEG && f->tf.eip==DOS_HOOK_DISPATCH+2 && v->files->personality.live;
     if (v->files->personality.live && !hook) {
@@ -427,9 +428,9 @@ int dosvm_file_interrupt(struct dosvm *v,struct v86_frame *f,uint8_t vector,unsi
     } else if (!hook && vector!=0x21 && vector!=0x2f) return -ENOSYS;
     if (!v->files->sequence && ((g_boot.flags&CBI_F_DIAG_VERBOSE) ||
         (v->probe && !strncmp(v->probe,"dos-conformance",sizeof("dos-conformance"))))) v->files->trace_enabled=true;
-    if (!v->files->critical) v->file_saved=*f;
+    if (!v->files->critical) dosvm_context_save(v,&v->file_saved,f);
     struct dos_file_frame r=unpack(f); v->files->a20=v->a20;
-    r.flags=(uint16_t)((r.flags&~V86_IF)|(v->monitor.vif ? V86_IF : 0));
+    r.flags=(uint16_t)((r.flags&~V86_IF)|(v86_vif(&v->monitor) ? V86_IF : 0));
     if (hook) {
         unsigned sp=(uint16_t)f->tf.user_esp; uint16_t stack[5];
         if (sp>65526 || dosvm_read(v,vm_ptr(f->tf.user_ss,sp),stack,sizeof(stack))) return -EFAULT;
@@ -450,7 +451,7 @@ int dosvm_file_interrupt(struct dosvm *v,struct v86_frame *f,uint8_t vector,unsi
         f->tf.cs=v->files->callback.cs; f->tf.eip=v->files->callback.ip;
         vm_low(&f->tf.user_ss,v->files->callback.ss); vm_low(&f->tf.user_esp,v->files->callback.sp);
         f->tf.eflags=(f->tf.eflags&~(V86_TF|V86_CF))|V86_VM|V86_IF|2;
-        v->monitor.vif=false; return 0;
+        v86_set_vif(&v->monitor, false); return 0;
     }
     return file_finish(v,f,&r);
 }
@@ -468,10 +469,10 @@ int dosvm_file_reflect(struct dosvm *v,struct v86_frame *f,uint8_t vector,unsign
     returned.tf.cs=0xf000; returned.tf.eip=DPMI_RM_RETURN;
     vm_low(&returned.tf.user_esp,(uint16_t)returned.tf.user_esp+6);
     returned.tf.eflags=(returned.tf.eflags&~0x0cd5u)|(image&0x0cd5u)|V86_VM|V86_IF|2;
-    v->monitor.vif=(image&V86_IF)!=0;
+    v86_set_vif(&v->monitor, (image&V86_IF)!=0);
     int e=dosvm_file_interrupt(v,&returned,vector,origin);
     if (!e) *f=returned;
-    else v->monitor.vif=false;
+    else v86_set_vif(&v->monitor, false);
     return e;
 }
 void dosvm_file_return(struct dosvm *v,const struct v86_frame *f) {
@@ -482,7 +483,7 @@ void dosvm_file_return(struct dosvm *v,const struct v86_frame *f) {
     }
     d48_open_return(&v->conformance_media,&r,v->disable_file_bridge);
     if (!v->files) return;
-    r.flags=(uint16_t)((r.flags&~V86_IF)|(v->monitor.vif ? V86_IF : 0));
+    r.flags=(uint16_t)((r.flags&~V86_IF)|(v86_vif(&v->monitor) ? V86_IF : 0));
     dos_file_observe_return(v->files,&r);
     dosvm_file_dump(v);
 }

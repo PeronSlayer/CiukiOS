@@ -37,8 +37,8 @@ uint64_t dosvm_perf_task_clock(void)
  * software virtual flag, at the instruction/host return that restores it. */
 void dosvm_vif_restore(struct dosvm *v, bool enabled, enum dosvm_if_path path)
 {
-    if (enabled && !v->monitor.vif) v->perf.if_enable[path]++;
-    v->monitor.vif = enabled;
+    if (enabled && !v86_vif(&v->monitor)) v->perf.if_enable[path]++;
+    v86_set_vif(&v->monitor, enabled);
 }
 void dosvm_isr_begin(struct dosvm *v, struct dpmi_record *r, unsigned irq)
 {
@@ -374,7 +374,7 @@ static void perf_sb_wait_live(struct dosvm *v, const struct dosvm_perf_sample *s
     uint16_t isr = v->monitor.pic[0].isr | (uint16_t)v->monitor.pic[1].isr << 8;
     uint16_t imr = v->monitor.pic[0].imr | (uint16_t)v->monitor.pic[1].imr << 8;
     unsigned irq = sb->irq, cause = sb->causes, depth = v->dpmi.depth;
-    bool vif = v->monitor.vif, pm = v->frame_pm;
+    bool vif = v86_vif(&v->monitor), pm = v->frame_pm;
     irq_restore(flags);
     klog_periodic("[dosvm] irq_wait vm=%u gen=%u n=%u ms=%llu irq=%u cause=%u vif=%u pm=%u depth=%u pc=%04x:%08x ax=%04x irr=%04x isr=%04x imr=%04x owed=%04x",
         v->info.key.id, v->info.key.generation, n, age, irq, cause, vif, pm, depth,
@@ -390,6 +390,11 @@ static void perf_sb_wait_live(struct dosvm *v, const struct dosvm_perf_sample *s
 static void perf_live(struct dosvm *v, const struct dosvm_perf_sample *s, unsigned n,
                       const struct dosvm_disk_cost *disk)
 {
+    if (s->control_fast[0] || s->control_fast[1] || s->control_fast[2] || s->control_fast[3])
+        klog_periodic("[dosvm] control_fast vm=%u gen=%u window_ms=%u flags=%u time=%u mouse=%u vme_returns=%u vme_if_min=%u vme_vip_gp=%u",
+            v->info.key.id, v->info.key.generation, s->ms,
+            s->control_fast[0], s->control_fast[1], s->control_fast[2],
+            s->control_fast[3], s->control_fast[4], s->control_fast[5]);
     rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_disk vm=%u gen=%u n=%u reads=%u bytes=%llu writes=%u hm=%u/%u regions=%u",
         v->info.key.id, v->info.key.generation, n, disk->reads, disk->bytes, disk->writes,
         disk->hits, disk->misses, disk->regions);
@@ -560,6 +565,7 @@ static void perf_disk_report(struct dosvm *v)
     CAPTURE(burst_insn); CAPTURE(latch_read_windows); CAPTURE(batched);
     CAPTURE(lean_exits); CAPTURE(dac_batched); CAPTURE(dac_counted); CAPTURE(linear_direct);
     CAPTURE(fast_exits);
+    memcpy(r->control_fast, v->perf.control_fast, sizeof(r->control_fast));
     CAPTURE(port_overflow); CAPTURE(ticks);
     CAPTURE(present_waits); CAPTURE(present_wait_cycles); CAPTURE(present_wait_max_cycles);
     r->present_samples = v->present_samples;
@@ -645,6 +651,10 @@ static void perf_disk_report(struct dosvm *v)
     s->lean_exits = DELTA(lean_exits, last_lean_exits);
     s->fast_exits = DELTA(fast_exits, last_fast_exits);
     v->perf.last_fast_exits = r->fast_exits;
+    for (unsigned i = 0; i < ARRAY_SIZE(s->control_fast); i++) {
+        s->control_fast[i] = r->control_fast[i] - v->perf.last_control_fast[i];
+        v->perf.last_control_fast[i] = r->control_fast[i];
+    }
     s->oplpoll.runs = r->oplpoll.runs - v->perf.last_oplpoll.runs;
     s->oplpoll.reads = r->oplpoll.reads - v->perf.last_oplpoll.reads;
     s->oplpoll.insns = r->oplpoll.insns - v->perf.last_oplpoll.insns;

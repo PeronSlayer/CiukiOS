@@ -405,7 +405,7 @@ void dosvm_kbd_report(struct dosvm *v)
     k->stats.eoi = k->stats.delivered - ((v->monitor.pic[0].isr & 2u) ? 1u : 0u);
     struct dosvm_kbd_stats now = k->stats, last = k->logged;
     unsigned pending = k->count;
-    bool obf = kbd_obf(k), consumed = k->consumed, held = dosvm_irq_held(v, 1), vif = v->monitor.vif, pm = v->frame_pm;
+    bool obf = kbd_obf(k), consumed = k->consumed, held = dosvm_irq_held(v, 1), vif = v86_vif(&v->monitor), pm = v->frame_pm;
     uint8_t irr = v->monitor.pic[0].irr, isr = v->monitor.pic[0].isr, imr = v->monitor.pic[0].imr, data = k->last;
     uint64_t age = pending ? g_ticks - k->obf_tick : 0;
     /* Key traffic or an unread byte opens a record; polling reads alone

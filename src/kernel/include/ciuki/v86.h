@@ -8,6 +8,8 @@
 #define V86_IF 0x200u
 #define V86_TF 0x100u
 #define V86_VM 0x20000u
+#define V86_VIF 0x80000u
+#define V86_VIP 0x100000u
 #define V86_CF 1u
 #define V86_ZF 0x40u
 #define V86_EPERM 1
@@ -66,6 +68,7 @@ struct v86 {
     uint64_t deadline, ticks;
     uint32_t max_call_ms; /* zero: ordinary 500 ms bound; firmware video: 2000 */
     bool vif, shadow;
+    bool vme; /* session flags-image policy; firmware always false */
     uint16_t vflags; /* DOS VMs: guest-visible IOPL/NT (bits 12-14), never applied to the CPU */
     bool track_boundaries; /* DOS: software MOV-SS tracking, firmware unchanged */
     uint16_t shadow_cs, shadow_ip, shadow_next; /* shadow_next: successor of a MOV SS/POP SS shadow instruction */
@@ -92,6 +95,21 @@ struct v86 {
     bool denied, denied_write;
     uint32_t far_returns; /* calls completed by RETF/RETF 2 to the sentinel */
 };
+/* The monitor owns virtual IF between CPU boundaries. Native VME owns the
+ * saved EFLAGS.VIF while the guest runs; import it once on entry and export
+ * it after all host edits, including mode changes and callback returns.
+ * Firmware and the no-VME path use the same accessor. */
+static inline bool v86_vif(const struct v86 *v) { return v->vif; }
+static inline void v86_set_vif(struct v86 *v, bool enabled) { v->vif = enabled; }
+static inline void v86_flags_export(const struct v86 *v, struct v86_frame *f, bool pending)
+{
+    f->tf.eflags = (f->tf.eflags & ~(V86_VIF | V86_VIP)) |
+        (v86_vif(v) ? V86_VIF : 0u) | (pending ? V86_VIP : 0u);
+}
+static inline void v86_flags_import(struct v86 *v, const struct v86_frame *f)
+{
+    v86_set_vif(v, (f->tf.eflags & V86_VIF) != 0);
+}
 void v86_init(struct v86 *v, const struct v86_ops *ops);
 int v86_begin(struct v86 *v, uint64_t now, uint32_t ticks);
 int v86_check_deadline(struct v86 *v, uint64_t now);

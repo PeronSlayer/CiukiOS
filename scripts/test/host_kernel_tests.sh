@@ -462,6 +462,15 @@ else
     }
     if ((!dosvm_exceptions)); then host_run_group dosvm-profile-build group_profile_build; fi
 fi
+# fx-vme: CPU gating belongs to both full and DOS-only canonical runs.
+group_cpu_vme() {
+    clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+        -I "$root/src/kernel/include" "$root/tests/host/cpu_vme_test.c" -o "$out/cpu_vme_test"
+    "$out/cpu_vme_test"
+}
+host_run_group cpu-vme group_cpu_vme
+group_vme_arch() { python3 -B "$root/tests/host/test_vme_arch.py"; }
+host_run_group vme-arch group_vme_arch
 network_sources=("$root/src/kernel/net/ipx_config.c" "$root/src/kernel/net/bridge.c" "$root/src/kernel/vm/dosvm_ipx.c" "$root/src/kernel/vm/dosvm_ne2000.c")
 guest_cpu=()
 if [[ -f /usr/include/x86emu.h ]]; then

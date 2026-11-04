@@ -516,7 +516,7 @@ void dosvm_pool_irq_sample(struct dosvm *v, uint64_t elapsed)
     if (!elapsed || dosvm_pic_pending(&v->monitor) < 0) return;
     struct vm_pool *pool = &v->memory.pool;
     if (pool->waiting) pool->stats.irq_page_ms += elapsed;
-    else if (!v->monitor.vif) pool->stats.irq_guest_if_ms += elapsed;
+    else if (!v86_vif(&v->monitor)) pool->stats.irq_guest_if_ms += elapsed;
     else if (g_current != v->task) pool->stats.irq_host_ms += elapsed;
 }
 

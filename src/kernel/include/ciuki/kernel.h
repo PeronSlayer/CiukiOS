@@ -108,6 +108,7 @@ uint32_t ticks_lo(void);
 
 /* cpu features */
 extern bool g_cpu_fxsr, g_cpu_sse, g_cpu_pse, g_cpu_pge, g_cpu_tsc;
+extern bool g_cpu_vme;
 extern char g_cpu_vendor[13];
 extern uint32_t g_cpu_signature;
 void cpu_detect(void);

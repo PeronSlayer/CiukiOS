@@ -599,7 +599,8 @@ static void advanced_tests(void)
     key(CIUKI_KEY_TAB); assert(!window.advanced_focus && window.field==0);
     window.field=(int)last; key(CIUKI_KEY_TAB); assert(window.advanced_focus);
     key(CIUKI_KEY_ENTER); assert(window.advanced && window.properties && window.advanced_field==DB_ADV_MODE);
-    /* Unchecked MS-DOS mode greys everything else: Tab goes to OK. */
+    /* CPU compatibility is independent of the unchecked MS-DOS mode. */
+    key(CIUKI_KEY_TAB); assert(window.advanced_field==DB_ADV_VME);
     key(CIUKI_KEY_TAB); assert(window.advanced_field==DB_ADV_OK);
     key(CIUKI_KEY_TAB); assert(window.advanced_field==DB_ADV_CANCEL);
     key(CIUKI_KEY_TAB); assert(window.advanced_field==DB_ADV_MODE);
@@ -607,7 +608,7 @@ static void advanced_tests(void)
     key(CIUKI_KEY_TAB); assert(window.advanced_field==DB_ADV_WARN);
     key(CIUKI_KEY_SPACE); assert(!window.dosmode_draft.warn);
     key(CIUKI_KEY_TAB); key(CIUKI_KEY_TAB); assert(window.advanced_field==DB_ADV_CUSTOM);
-    key(CIUKI_KEY_TAB); assert(window.advanced_field==DB_ADV_OK);   /* the files wait for "Specify a new" */
+    key(CIUKI_KEY_TAB); assert(window.advanced_field==DB_ADV_VME);   /* the files wait for "Specify a new" */
     window.advanced_field=DB_ADV_CUSTOM; key(CIUKI_KEY_SPACE); assert(window.dosmode_draft.custom);
     key(CIUKI_KEY_TAB); assert(window.advanced_field==DB_ADV_CONFIG);
     text("FILES=30"); key(CIUKI_KEY_ENTER); text("DEVICE=C:\\SB\\CTSB16.SYS");
@@ -685,7 +686,7 @@ static void merged_profile_tests(void)
         {DOSBOX_PROFILE_MAGIC_V2,DOSBOX_PROFILE_V2_BYTES},
         {DOSBOX_PROFILE_MAGIC_V3,DOSBOX_PROFILE_V3_BYTES}};
     dosbox_profile_default(&p,"\\MERGE\\GAME.EXE -x");
-    assert(DOSBOX_PROFILE_MAGIC==0x34504644u && DOSBOX_PROFILE_V3_BYTES==468 && sizeof(p)==2632);
+    assert(DOSBOX_PROFILE_MAGIC==0x35504644u && DOSBOX_PROFILE_V3_BYTES==468 && DOSBOX_PROFILE_V4_BYTES==2632 && sizeof(p)==2636);
     assert(!dosbox_profile_path(p.key,path,sizeof(path)) && !dosbox_dosmode_path(p.key,companion,sizeof(companion)));
     dosbox_dosmode_default(&mode,p.key); mode.enabled=1; mode.custom=1; mode.warn=0;
     strcpy(mode.config,"FILES=30"); strcpy(mode.autoexec,"PATH C:\\GAME");
@@ -744,7 +745,7 @@ static void pif_profile_tests(void)
     assert(p.magic==DOSBOX_PROFILE_MAGIC && !p.hotkey && p.run==DOSBOX_RUN_NORMAL && !p.conventional && !p.ems && !p.xms &&
            !p.dpmi && p.font==DOSBOX_FONT_RASTER && p.screen_saver==1 && !p.mouse_exclusive && p.windows_keys==CIUKI_DOSVM_KEYS);
     assert(DOSBOX_PROFILE_V3_BYTES==DOSBOX_PROFILE_V2_BYTES+10*4 && DOSBOX_PROFILE_V2_BYTES==428);
-    assert(sizeof(p)==DOSBOX_PROFILE_V3_BYTES+sizeof(p.dosmode));
+    assert(sizeof(p)==DOSBOX_PROFILE_V3_BYTES+sizeof(p.dosmode)+sizeof(p.disable_vme));
     /* Shortcut keys: Windows HOTKEYF, the desktop's US key positions. */
     assert(dosbox_hotkey_make(CIUKI_KEY_D,0,0,0)==('D'|0x600u));                     /* a plain key gets Ctrl+Alt */
     assert(dosbox_hotkey_make(CIUKI_KEY_D,1,1,0)==('D'|0x300u));                     /* Ctrl+Shift+D */
@@ -1055,13 +1056,52 @@ static void textfont_tests(void)
     puts("PASS fx-pif TrueType text: VM cells redrawn with the face, cell colours and cursor from the raster, glyph cache per cell size, raster for graphics/marking/no face");
 }
 #include "dosbox_fit_tests.h"
+static void vme_profile_tests(void)
+{
+    memset(&window,0,sizeof(window)); dosbox_profile_default(&window.profile,"C:\\VME\\TEST.EXE");
+    assert(!window.profile.disable_vme);
+    char path[192]; assert(!dosbox_profile_path(window.profile.key,path,sizeof(path)));
+    /* DFP4 migration preserves the whole record and defaults to native VME. */
+    struct dosbox_profile old=window.profile, read;
+    old.magic=DOSBOX_PROFILE_MAGIC_V4; old.hotkey='V'|0x600u; old.xms=2048;
+    old.dosmode.custom=1; strcpy(old.dosmode.config,"FILES=30");
+    write_record(path,&old,DOSBOX_PROFILE_V4_BYTES);
+    dosbox_profile_default(&read,old.command);
+    assert(dosbox_profile_load(&read)==1 && !read.disable_vme && read.hotkey==old.hotkey && read.xms==old.xms &&
+           !memcmp(&read.dosmode,&old.dosmode,sizeof(old.dosmode)));
+    window.profile=read; db_properties(&window); db_advanced_open(&window);
+    window.advanced_field=DB_ADV_VME; key(CIUKI_KEY_SPACE); assert(window.disable_vme_draft);
+    key(CIUKI_KEY_ESCAPE); db_advanced_open(&window); assert(!window.disable_vme_draft);
+    /* Advanced OK and sheet Cancel do not persist the draft. */
+    window.advanced_field=DB_ADV_VME; key(CIUKI_KEY_SPACE); db_advanced_ok(&window);
+    assert(window.draft.disable_vme && !window.profile.disable_vme);
+    key(CIUKI_KEY_ESCAPE); db_properties(&window); db_advanced_open(&window);
+    assert(!window.disable_vme_draft);
+    /* Mouse toggle and nested OK, then sheet OK, persist per executable. */
+    struct du_rect r=db_adv_rect(DB_ADV_VME);
+    event(CIUKI_INPUT_MOTION,0,r.x+3,r.y+3); event(CIUKI_INPUT_BUTTON,CIUKI_BUTTON_LEFT,1,0);
+    assert(window.disable_vme_draft); db_advanced_ok(&window); assert(db_apply(&window,1)==DB_APPLY);
+    dosbox_profile_default(&read,old.command); assert(dosbox_profile_load(&read)==1 && read.disable_vme);
+    struct ciuki_dosvm_command c={0}; dosbox_profile_cpu(&read,&c); assert(c.cpu_flags==CIUKI_DOSVM_CPU_DISABLE_VME);
+    /* Existing mouse/screen updates must not lose the CPU compatibility bit. */
+    assert(!dosbox_profile_usage_save(read.key,DOSBOX_SCREEN_FULL) && !dosbox_profile_mouse_save(read.key,1,1));
+    assert(dosbox_profile_load(&read)==1 && read.disable_vme && read.screen==DOSBOX_SCREEN_FULL && read.quickedit && read.xms==old.xms);
+    struct dosbox_profile other; dosbox_profile_default(&other,"C:\\OTHER.EXE");
+    assert(!dosbox_profile_load(&other) && !other.disable_vme);
+    read.disable_vme=2; assert(!dosbox_profile_valid(&read) && dosbox_profile_save(&read)<0);
+    db_properties(&window); db_advanced_open(&window); window.advanced_field=DB_ADV_VME;
+    key(CIUKI_KEY_SPACE); assert(!window.disable_vme_draft); db_advanced_ok(&window); assert(db_apply(&window,1)==DB_APPLY);
+    assert(dosbox_profile_load(&read)==1 && !read.disable_vme); dosbox_profile_cpu(&read,&c); assert(!c.cpu_flags);
+    assert(!unlink(path));
+    puts("PASS fx-vme program profile: DFP4 migration, default native, per-program CPU opt-out, keyboard/mouse, nested Cancel/OK, persistence and CREATE flags");
+}
 int main(int argc, char **argv)
 {
     setvbuf(stdout,NULL,_IONBF,0);
     char clip[192]; snprintf(clip,sizeof(clip),DOSBOX_SETTINGS_DIR "/clipboard");
     assert(!mkdir(DOSBOX_SETTINGS_DIR,0755) || errno==EEXIST); assert(!du_clipboard_path(clip));
     profile_tests(); usage_tests(); launch_tests(); ui_tests(); clipboard_tests(); dosmode_tests(); advanced_tests();
-    merged_profile_tests(); pif_profile_tests(); pif_codec_tests(); pif_file_tests(); pif_ui_tests(); textfont_tests();
+    merged_profile_tests(); pif_profile_tests(); pif_codec_tests(); pif_file_tests(); pif_ui_tests(); textfont_tests(); vme_profile_tests();
     fit_tests(argc>1 ? argv[1] : NULL);
     assert(calls>0);
     assert(!unlink(clip)); du_clipboard_path(NULL); assert(!rmdir(DOSBOX_SETTINGS_DIR));

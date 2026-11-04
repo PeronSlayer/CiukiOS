@@ -12,7 +12,8 @@
 #include "dosmode_settings.h"
 #include "profile_key.h"
 
-#define DOSBOX_PROFILE_MAGIC 0x34504644u /* DFP4: PIF settings and MS-DOS mode in one record */
+#define DOSBOX_PROFILE_MAGIC 0x35504644u /* DFP5: per-program CPU VME compatibility */
+#define DOSBOX_PROFILE_MAGIC_V4 0x34504644u /* DFP4: PIF settings and MS-DOS mode in one record */
 #define DOSBOX_PROFILE_MAGIC_V3 0x33504644u /* DFP3 (fx-pif), migrated on load */
 #define DOSBOX_PROFILE_MAGIC_V2 0x32504644u /* DFP2 (fx-dosfull: screen usage 3), migrated on load */
 #define DOSBOX_PROFILE_MAGIC_V1 0x31504644u /* DFP1, migrated on load */
@@ -52,10 +53,12 @@ struct dosbox_profile {
     uint32_t hotkey, run, conventional, ems, xms, dpmi, font;
     uint32_t screen_saver, mouse_exclusive, windows_keys;
     struct dosbox_dosmode dosmode; /* DFP4: Program > Advanced, saved atomically with the sheet */
+    uint32_t disable_vme; /* DFP5: Advanced compatibility; applies next launch */
 };
 /* A DFP1/DFP2 record ends before the DFP3 fields. */
 #define DOSBOX_PROFILE_V2_BYTES ((size_t)offsetof(struct dosbox_profile,hotkey))
 #define DOSBOX_PROFILE_V3_BYTES ((size_t)offsetof(struct dosbox_profile,dosmode))
+#define DOSBOX_PROFILE_V4_BYTES ((size_t)offsetof(struct dosbox_profile,disable_vme))
 
 /* fx-pif shortcut keys: the HOTKEYF modifier bits and US key positions the
  * desktop's shortcut hotkeys use (apps/desktop/shell_g18.h shortcut_vk). As
@@ -187,7 +190,7 @@ static inline int dosbox_profile_valid(const struct dosbox_profile *p)
            dosbox_choice(dosbox_ems_choices,DOSBOX_CHOICES(dosbox_ems_choices),p->ems)>=0 &&
            dosbox_choice(dosbox_xms_choices,DOSBOX_CHOICES(dosbox_xms_choices),p->xms)>=0 &&
            dosbox_choice(dosbox_dpmi_choices,DOSBOX_CHOICES(dosbox_dpmi_choices),p->dpmi)>=0 &&
-           p->screen_saver<=1 && p->mouse_exclusive<=1 && !(p->windows_keys&~DOSBOX_WINDOWS_KEYS) &&
+           p->screen_saver<=1 && p->mouse_exclusive<=1 && p->disable_vme<=1 && !(p->windows_keys&~DOSBOX_WINDOWS_KEYS) &&
            dosbox_dosmode_valid(&p->dosmode) && !strcmp(p->dosmode.key,p->key);
 }
 /* 1 loaded, 0 missing, -1 invalid/I/O. The caller keeps complete defaults. */
@@ -226,9 +229,15 @@ static inline int dosbox_profile_load(struct dosbox_profile *p)
     /* One migration path: DFP1 -> DFP2 -> DFP3 -> DFP4. A DFP4 record
      * already owns its mode settings; a leftover DFM1 never overrides it. */
     if (n==DOSBOX_PROFILE_V3_BYTES && next->magic==DOSBOX_PROFILE_MAGIC_V3) {
-        next->magic=DOSBOX_PROFILE_MAGIC;
+        next->magic=DOSBOX_PROFILE_MAGIC_V4;
         dosbox_dosmode_default(&next->dosmode,next->key);
         if (dosbox_dosmode_load(&next->dosmode)<0) { int e=errno; free(next); errno=e; return -1; }
+        n=DOSBOX_PROFILE_V4_BYTES;
+    }
+    /* Older profiles default to CPU-detected VME. Keep the whole sheet in
+     * one atomic record; no separate compatibility settings file. */
+    if (n==DOSBOX_PROFILE_V4_BYTES && next->magic==DOSBOX_PROFILE_MAGIC_V4) {
+        next->magic=DOSBOX_PROFILE_MAGIC; next->disable_vme=0;
         n=sizeof(*next);
     }
     if (n!=sizeof(*next) || !dosbox_profile_valid(next)) {
@@ -236,6 +245,8 @@ static inline int dosbox_profile_load(struct dosbox_profile *p)
     }
     *p=*next; free(next); return 1;
 }
+static inline void dosbox_profile_cpu(const struct dosbox_profile *p, struct ciuki_dosvm_command *c)
+{ c->cpu_flags=p->disable_vme ? CIUKI_DOSVM_CPU_DISABLE_VME : 0; }
 static inline int dosbox_profile_save(const struct dosbox_profile *p)
 {
     if (!dosbox_profile_valid(p)) { errno=EINVAL; return -1; }

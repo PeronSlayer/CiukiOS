@@ -87,6 +87,11 @@ void crit_end(void) { }
 static uint32_t read_cr3(void) { return cr3; }
 static void write_cr3(uint32_t x) { cr3 = x; }
 static uint32_t read_cr4(void) { return cr4_fake; }
+void arch_vme_install(const uint8_t *map, bool enabled)
+{
+    CHECK(!map && !enabled); /* firmware never uses DOS VME policy */
+    cr4_fake &= ~3u;
+}
 static uint32_t read_cr2(void) { return 0xDEAD000; }
 static uint8_t inb(uint16_t p) {
     hw_reads++;
@@ -1385,8 +1390,11 @@ static void test_lease_failures(void)
     flags = 0;
     CHECK(biosvm_init() == -V86_EPERM && logged("step=thread_context"));
     CHECK(fwinput_adapter_init() == -EINVAL && logged("[fwinput-adapter] step=thread_context"));
-    flags = V86_IF; cr4_fake = 1;
+    flags = V86_IF; cr4_fake = 2;
     CHECK(biosvm_init() == -V86_EPERM && logged("step=vme_pvi"));
+    boot_fixture(true);
+    cr4_fake = 1;
+    CHECK(!biosvm_init()); /* boot-enabled VME is safe before the worker runs */
     boot_fixture(true);
     g_boot.e820_count = 0;
     CHECK(biosvm_init() == -EFAULT && logged("step=scratch_reservation"));
