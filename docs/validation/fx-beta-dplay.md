@@ -7,9 +7,51 @@ The implementer's command/results table is in
 
 The lobby message channel is implemented in patch 0018. The implementer's
 sandbox killed the confined H1 adapter at startup, before any PE ran; the
-lead's host then ran it and the exact-hash DirectPlay PEs are **qualified**
-(see "Lead H1 qualification" below). No canonical image was built and no guest was run by the implementer. An H0 bind, a native callback harness, and a
+lead's host then qualified those exact hashes (see "Lead H1 qualification"
+below). **fx-dplay2 supersedes that deployment status:** the lifecycle fix
+changes dplayx.dll and parks the trio in `PENDING_QUALIFICATION` pending the
+lead's repeat H1. The sixteen other qualifications retain their original
+evidence. The fixture/suite currently count sixteen; the trio's census
+exercises remain ready and promotion must restore the nineteen-DLL counts.
+The follow-up report is `build/codex/fx-dplay2-report.md`.
+**fx-dplay3 further supersedes the lobby hash:** patch 0018 now hands a
+contended child FreeLibrary to the parent worker, retries timed-out worker
+notifications, and repairs receive events during third-process rollback.
+The follow-up report and exact verification commands are in
+`build/codex/fx-dplay3-report.md`. **The lead's exact-hash H1 run of
+2026-11-04 (see "Lead H1 requalification" below) promoted the rebuilt trio
+again; nineteen DLLs are qualified and the fixture/suite counts are restored.**
+The sixteen other qualifications and all unrelated historical evidence are
+unchanged.
+No canonical image was built and no guest was run by the implementer. An H0 bind, a native callback harness, and a
 CiukiOS-to-CiukiOS LAN pair each have distinct evidence boundaries.
+
+## fx-dplay3 regression evidence
+
+Two final builds have identical complete records for all 22 PEs. The rebuilt
+`dplayx.dll` SHA-256 is
+`6e9d8ef1d139fff4fe84b993fa10529c686f6778bf9e3d0b0e729ff2d6f51746`;
+the other 21 PE hashes, sizes, bases, import decisions and fit figures are
+unchanged. H0 binds the current trio, the static import/forwarder closure
+passes, and T1 refuses each actual pending PE.
+
+The host channel harness executes the actual patched worker and A/W channel
+methods. It verifies eventual termination and complete ownership retirement
+after a live child's contended normal unload, terminal delivery after two real
+guard timeouts without another parent channel call, and both receive events
+rearmed by a third process after interruption immediately after final-message
+event reset. PID and numeric event-handle reuse are a negative control.
+Every functional/ownership CHECK is reached; child and parent sanitizer exit
+checks remain enabled and failures propagate.
+
+The DirectPlay suite is **not green** here: 6 of 9 tests pass and all three
+sanitized C harnesses fail at LeakSanitizer exit because this sandbox forbids
+its process inspection. Wine upper has 18 passes, two analogous sanitizer
+failures, and four skips (three i386 startup SIGSYS gates and absent upstream
+conformance programs). The pipeline suite has 24 passes and one i386 SIGSYS
+skip; LAN and kernel/probe host suites each pass all 14 tests. No ASan access
+error or UBSan diagnostic precedes the sandbox failures. These results do not
+replace the lead's sanitizer and exact-hash H1 reruns.
 
 ## Host and deployment gates for the lead
 
@@ -42,6 +84,39 @@ dplayx.dll and dpwsockx.dll, verifies both builtin manifests, rejects census
 placeholders and hashes the three files read from the FAT32 image. It does
 not copy, rebuild, mount or mutate the image. A rejection while the trio is
 pending is expected and must not be bypassed.
+
+## Lead H1 requalification (2026-11-04, fx-dplay3)
+
+Run on the lead's host, worktree `wt/fx-dplay3` at `1d3d4800c`, with the
+default LeakSanitizer of the ASAN harnesses and `nice -n 10`; i386 PE
+execution available (no SIGSYS). `tests.host.test_lan_live` ran too.
+
+| Gate | Before promotion | After promotion |
+| --- | --- | --- |
+| directplay `test_directplay`, `test_deployment`, `test_lobby_fixture`, `test_wire` | 9 tests OK, every CHECK/PASS line reached | 9 tests OK |
+| wine `test_wine_upper` | 24 tests OK, 1 skip (conformance programs not built) | 24 tests OK, 1 skip (same) |
+| wine `test_upper_dlls`, `test_cached_upper`, `tests.host.test_lan_live`, `test_kernel_core`, `test_probe_registry` | 53 tests OK | 53 tests OK |
+| `scripts/win32/wine_upper.py check` | PASS | PASS |
+
+H1 (`build/win32/upper/h1-load.json`, adapter ntdll `e1fe7229…` and core
+hashes unchanged from 2026-11-03): all 21 reused candidates `loaded`, every
+attach TRUE, attach and detach sets equal, no mapping or shared object left.
+The trio at its fx-dplay3 hashes:
+
+| PE | SHA-256 | H1 attach (TRUE) | Detach |
+| --- | --- | --- | --- |
+| dplay.dll | `c68e48608b85b6b842814e02ea0d52a222e8c5eed142c92799366e2e78a62bad` | dplay | 1 |
+| dplayx.dll | `6e9d8ef1d139fff4fe84b993fa10529c686f6778bf9e3d0b0e729ff2d6f51746` | winmm, user32, gdi32, msvcrt, rpcrt4, combase, coml2, ole32, dplayx | 9 |
+| dpwsockx.dll | `0883cf48a85464f0da41fdec3c9e9639619c4910a5893f60feb07f8e34ebe7d9` | user32, msvcrt, dpwsockx | 3 |
+
+Promotion: the trio left `PENDING_QUALIFICATION` (OLEDLG and WININET keep
+it), `record-evidence build/win32/upper` rewrote the record (only the three
+trio rows changed; the sixteen other H0/H1 rows are byte-identical) and the
+dependency-audit table, and the five `f5-core` upper-DLL counts went back
+from 16 to 19. The guest fixture/table is generated from the record at
+image-build time (`scripts/win32/builtins.py`, `upper_fixture.staged_table`).
+Image readback and the guest/LAN runner cases listed below remain to run on
+the next canonical image.
 
 ## Lead H1 qualification (2026-11-03)
 

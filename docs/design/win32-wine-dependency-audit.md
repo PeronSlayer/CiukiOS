@@ -278,7 +278,7 @@ Wine `b073859675060c9211fcbccfd90e4e87520dc2c2`, archive SHA-256 `c5e0b3f5f7efaf
 | msvcrt.dll | `0x748e0000` | 606,208 | 614,400 | 148 | 5 | 3 | `cad64c71decbc34a` | reused, qualified (staged builtin) |
 | coml2.dll | `0x74980000` | 86,016 | 86,016 | 21 | 2 | 0 | `ea2084426793213f` | reused, qualified (staged builtin) |
 | shcore.dll | `0x749a0000` | 77,824 | 77,824 | 19 | 3 | 0 | `faf6c059247cafe6` | reused, qualified (staged builtin) |
-| dplayx.dll | `0x749c0000` | 200,704 | 200,704 | 49 | 2 | 6 | `a0770312e04b3bee` | reused, qualified (staged builtin) |
+| dplayx.dll | `0x749c0000` | 204,800 | 204,800 | 50 | 2 | 6 | `6e9d8ef1d139fff4` | reused, qualified (staged builtin) |
 | dplay.dll | `0x74a00000` | 24,576 | 24,576 | 6 | 1 | 3 | `c68e48608b85b6b8` | reused, qualified (staged builtin) |
 | dpwsockx.dll | `0x74a10000` | 57,344 | 57,344 | 14 | 2 | 6 | `0883cf48a85464f0` | reused, qualified (staged builtin) |
 | oledlg.dll | `0x74a20000` | 196,608 | 196,608 | 48 | 2 | 199 | `ffbdc92a3e110d35` | build candidate, pending H1 |
@@ -307,7 +307,7 @@ Wine `b073859675060c9211fcbccfd90e4e87520dc2c2`, archive SHA-256 `c5e0b3f5f7efaf
 | `0015-directplay-lobby-lifetime.patch` | `28699775c3b60229` |
 | `0016-wininet-no-tls.patch` | `5b23e05c89226401` |
 | `0017-comdlg32-mru-multiselect.patch` | `d66d725f5f7e4bb6` |
-| `0018-directplay-lobby-messages.patch` | `f86b060aad75c463` |
+| `0018-directplay-lobby-messages.patch` | `7697e6f3262c7dcd` |
 
 `0006-shell32-icon-trim.json` (resource filter): 430 icon images (1,776,519 bytes) in, 235 (357,298 bytes) out.
 
@@ -517,11 +517,11 @@ Wine side: actual PE and section-store model. Newlib side: static CiukiOS SDK EL
 | Figure | f5-20C build | f5-14B build |
 | --- | ---: | ---: |
 | Reused DLLs | 21 | 16 |
-| File bytes | 10,297,344 | 15,343,616 |
-| SizeOfImage | 10,440,704 | 15,486,976 |
-| Shared seed pages | 2514 (10,297,344 bytes) | 3746 |
+| File bytes | 10,301,440 | 15,343,616 |
+| SizeOfImage | 10,444,800 | 15,486,976 |
+| Shared seed pages | 2515 (10,301,440 bytes) | 3746 |
 | Private COW commitment pages | 86 | 77 |
-| Startup committed pages (model) | 2600 | 3823 |
+| Startup committed pages (model) | 2601 | 3823 |
 | Contract installer budget (P2+P4) | 14,680,064 | 14,680,064 |
 | SizeOfImage within budget | yes | no |
 | SHELL32 SizeOfImage | 3,293,184 | 9,363,456 |

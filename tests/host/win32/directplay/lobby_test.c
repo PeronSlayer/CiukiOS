@@ -97,12 +97,13 @@ BOOL DPLAYX_CreateLobbyApplication(DWORD id) {assert(id==launched_id);if(failure
 HRESULT DPLAYX_SetLobbyMessageEvent(DWORD flags,DWORD id,HANDLE event) {
  assert(!flags && id==launched_id && reserved);if(event)os_get(event);lobby_notification=event;return DP_OK;
 }
-void DPLAYX_LobbySystemMessage(DWORD id,DWORD type) {
+BOOL DPLAYX_LobbySystemMessage(DWORD id,DWORD type) {
  assert(id==launched_id);assert(type==DPLSYS_CONNECTIONSETTINGSREAD||type==DPLSYS_APPTERMINATED);
  /* The channel harness verifies the queued messages. This model retains the
   * launch helper's externally visible notification and completed lifetime. */
  if(lobby_notification)SetEvent(lobby_notification);
  if(type==DPLSYS_APPTERMINATED)reserved=0;
+ return TRUE;
 }
 void DPLAYX_ReleaseLobbyApplication(DWORD id) {assert(id==launched_id);reserved=0;memset(&saved_connection,0,sizeof(saved_connection));}
 BOOL DPLAYX_SetLobbyHandles(DWORD id,HANDLE start,HANDLE death,HANDLE read) {assert(reserved&&id==launched_id);os_get(start);os_get(death);os_get(read);return failure!=6;}

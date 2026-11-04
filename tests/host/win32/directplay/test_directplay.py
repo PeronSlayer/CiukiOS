@@ -23,7 +23,7 @@ class DirectPlayProvider(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.directory = Path(self.temp.name)
         for module, names in {'dpwsockx': ('dpwsockx_main.c', 'dpwsockx_dll.h', 'Makefile.in'),
-                              'dplayx': ('dplobby.c', 'dplayx_global.c', 'dplayx_global.h', 'dplayx_messages.c', 'dplayx_messages.h', 'Makefile.in')}.items():
+                              'dplayx': ('dplobby.c', 'dplayx_global.c', 'dplayx_global.h', 'dplayx_main.c', 'dplayx_messages.c', 'dplayx_messages.h', 'Makefile.in')}.items():
             target = self.directory / 'dlls' / module
             target.mkdir(parents=True)
             for name in names:
@@ -65,7 +65,25 @@ class DirectPlayProvider(unittest.TestCase):
     def compile_and_run(self, kind, include, expected):
         if kind == 'channel':
             source = (self.directory / include).read_text()
-            body = '#include "dlls/dplayx/dplayx_global.c"\n'
+            # Stop real mutations at deterministic instruction boundaries.
+            # Only this host TU gets hooks; the shipped patch has none.
+            global_path = self.directory / 'dlls/dplayx/dplayx_global.c'
+            global_source = global_path.read_text()
+            for number, anchor in enumerate((
+                '    lpMemArea[ uBlockUsed ].used = TRUE;',
+                '    queue->tail = head;',
+                '                queue->head = first->next;',
+                '\n    DPLAYX_DrainQueue(&data->queue[1]);',
+                '                    else ResetEvent(queue->event);',
+            ), 1):
+                self.assertEqual(global_source.count(anchor), 1)
+                global_source = global_source.replace(anchor, anchor + '\n    model_checkpoint(' + str(number) + ');')
+            global_path.write_text(global_source)
+            body = 'static void model_checkpoint(unsigned);\n#include "dlls/dplayx/dplayx_global.c"\n'
+            main = (self.directory / 'dlls/dplayx/dplayx_main.c').read_text()
+            detach = main[main.index('    case DLL_PROCESS_DETACH:'):main.index('    default:')]
+            body += 'static unsigned free_connections_calls;\nstatic void DP_FreeConnections(void) { free_connections_calls++; }\n'
+            body += 'static BOOL model_detach(void *lpvReserved) { switch (DLL_PROCESS_DETACH) {\n' + detach + '} return TRUE; }\n'
             body += source[:source.index('static void dplobby_destroy')]
             # Verbatim ABI entry points, backed by the full shared queue engine.
             for stem in ('IDirectPlayLobby3AImpl_', 'IDirectPlayLobby3Impl_'):
@@ -73,6 +91,9 @@ class DirectPlayProvider(unittest.TestCase):
                     start = source.index('static HRESULT WINAPI ' + stem + method + '(')
                     end = source.index('\n}', start) + 2
                     body += source[start:end] + '\n'
+            worker = (self.directory / 'dlls/dplayx/dplayx_messages.c').read_text()
+            body += worker[worker.index('typedef struct tagMSGTHREADINFO'):
+                           worker.index('static HRESULT DP_MSG_ExpectReply(')]
         elif kind == 'lobby':
             # Select the verbatim helper definitions under test. ASan keeps
             # the full file's COM vtables alive, which otherwise drags in the

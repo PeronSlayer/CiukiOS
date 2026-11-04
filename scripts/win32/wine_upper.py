@@ -258,8 +258,8 @@ NOT_REUSED = {'imm32.dll': 'fx-beta-imm: the authored IMM32 facade forwards boun
               'system-call exports unavailable in CiukiOS.'}
 # Build candidates stay out of the image until the lead can execute their
 # DllMains and qualify the runtime paths. H0 binding is insufficient.
-# fx-beta-dplay: DPLAYX, DPLAY and DPWSOCKX left this list on the lead's
-# exact-hash H1 run (2026-11-03); record-evidence qualifies them.
+# A rebuilt candidate (fx-dplay2, fx-dplay3) returns here until the lead
+# reruns exact-hash H1; the DirectPlay trio was requalified on 2026-11-04.
 PENDING_QUALIFICATION = {name + '.dll': 'fx-hlutils: import closure and H0/H1 qualification required'
                          for name in ('oledlg', 'wininet')}
 # Reused PEs that join the image's builtin store once their recorded host

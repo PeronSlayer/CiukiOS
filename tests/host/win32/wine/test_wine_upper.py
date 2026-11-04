@@ -349,8 +349,9 @@ class StagingTests(unittest.TestCase):
             self.assertEqual(rows[0]['replaces_census_placeholder_sha256'], placeholder['sha256'])
 
     def test_directplay_qualified_on_exact_hash_h1_others_stay_pending(self):
-        # fx-beta-dplay: the trio left the pending list on the lead's
-        # exact-hash H1 run; OLEDLG and WININET keep their own gate.
+        # fx-dplay3: the rebuilt trio left the pending list on the lead's
+        # exact-hash H1 run (a changed lobby PE never inherits older evidence);
+        # OLEDLG and WININET keep their own gate.
         for name in ('dplay.dll', 'dplayx.dll', 'dpwsockx.dll'):
             self.assertIn(name, wu.QUALIFIED)
             self.assertTrue(RECORD['dlls'][name]['qualified'], name)
@@ -719,8 +720,11 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual([b for _, b in staged], sorted(b for _, b in staged))
         self.assertEqual(len(names), len(set(names)))
         self.assertLessEqual(len(names), 24)  # W32_UPPER_MAX
-        # Every staged DLL has its census entry, and no exercise is orphaned.
-        self.assertEqual(sorted(exercise_exports()), sorted(names))
+        # Keep census exercises for temporarily pending candidates ready for
+        # requalification; every staged DLL still needs its own exercise.
+        exercises = set(exercise_exports())
+        self.assertTrue(set(names) <= exercises)
+        self.assertTrue(exercises - set(names) <= set(wu.PENDING_QUALIFICATION))
         for dll, entries in exercise_exports().items():
             self.assertTrue(entries, dll)
         # The suite case counts what the table holds.
