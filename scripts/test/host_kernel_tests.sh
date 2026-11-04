@@ -476,7 +476,7 @@ python3 "$root/tests/host/vm/prepare_lifecycle.py" "$root" "$out"
 # The VGA models and the retained presenter (reference oracle) are separate
 # translation units, exactly as the kernel links them.
 # f4-05: the VM audio sources, the integer OPL3 port and the f4-01 mixer are
-# their own units, as in the kernel; the shim makes their IRQ sections no-ops.
+# their own units, as in the kernel; the shim shares the harness's physical IF.
 for unit in vm_source opl3 mixer; do
     clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
         -include "$root/tests/host/vm_audio_shim.h" -I "$root/src/kernel/include" \
@@ -1030,6 +1030,7 @@ bash "$root/tests/host/dos/run_dos_memory.sh"
 # without the EMMXXXX0 device (needs Open Watcom; uses the H57 qualification).
 bash "$root/tests/host/dos/run_dos_extenders.sh"
 # fx-beta-dosproof: exact supplemental clients; no QEMU or canonical build.
+bash "$root/tests/host/dos/run_dosproof_serial.sh"
 python3 -B "$root/tests/host/dos/dosproof.py"
 python3 -B -m unittest discover -s "$root/tests/host" -p test_dosproof.py
 

@@ -9,6 +9,7 @@ import struct
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -73,6 +74,75 @@ class OutputTests(unittest.TestCase):
         self.assertEqual(dos_output.waveform(b'x')['status'],'fail')
         self.assertEqual(dos_output.waveform(tone,rate=0)['status'],'fail')
 
+    def test_slow_sink_extends_play_until_duration_and_fresh_final_snapshot(self):
+        title=dos_games.load()[0][0]
+        case=dos_games.acceptance_case(title)
+        play=next(s for s in case['steps'] if s.get('name')=='play')
+        self.assertEqual(play['timeout'],dos_output.PLAY_TIMEOUT)
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
+            cap=dos_output.Capture(Path(tmp)/'audio.fifo')
+            writer=os.open(cap.path,os.O_WRONLY)
+            session=acceptance.Session(case,'12345678',tmp)
+            session.steps=[dict(play,actions=[{'sleep':30}])]
+            session.state=[{'name':'play','check':'gameplay','status':'pending','required':True}]
+            session.vars.update(game_vm='2',game_gen='7')
+            session.audio_capture=cap; session.output_clock_origin=100
+            qmp=SimpleNamespace(events=[])
+            def write_frames(n):
+                target=min(cap.LIMIT,len(cap.data)+n*4)
+                os.write(writer,struct.pack('<hh',100,-100)*n)
+                deadline=time.monotonic()+3
+                while len(cap.data)<target and time.monotonic()<deadline: time.sleep(.005)
+                self.assertEqual(len(cap.data),target)
+            def feed(first,last):
+                for i,text in enumerate(records()[first*3:(last+1)*3],start=first*3):
+                    session.parser.clock=lambda: (i//3)*2
+                    session.parser.feed((text+'\n').encode())
+            try:
+                os.write(writer,header())
+                # A screen-only predecessor may have left the serial cursor
+                # at menu audio. Those samples must not qualify gameplay.
+                session.parser.clock=lambda:-100
+                for text in records(): session.parser.feed((text+'\n').encode())
+                session.tick(100,qmp)
+                self.assertEqual(session.state[0]['first_line'],len(records()))
+                write_frames(735232); feed(0,15)
+                session.tick(134,qmp) # img17: wall-time actions done, only 15.3s captured
+                self.assertFalse(session.done); self.assertTrue(cap.active)
+                self.assertIsNone(session.audio_waveform)
+                write_frames(48000*20-735232)
+                session.tick(135,qmp) # enough sink samples, publication still short
+                self.assertFalse(session.done)
+                feed(16,20)
+                session.tick(144,qmp) # 20s of publication, but stale final record
+                self.assertFalse(session.done)
+                feed(21,21)
+                session.tick(145,qmp) # final snapshot is within the required 3s
+                self.assertTrue(session.done); self.assertIsNone(session.failed)
+                self.assertEqual(session.audio_waveform['status'],'pass')
+                self.assertEqual(session.audio_waveform['frames'],48000*20)
+                self.assertFalse(cap.active); self.assertEqual(session.state[0]['finished'],45)
+            finally:
+                os.close(writer); cap.close()
+
+    def test_stalled_capture_or_publication_times_out_without_quitting(self):
+        title=dos_games.load()[0][0]
+        case=dos_games.acceptance_case(title)
+        play=next(s for s in case['steps'] if s.get('name')=='play')
+        for sink_ready,dwell in ((False,30),(True,30),(False,181),(True,181)):
+            with self.subTest(sink_ready=sink_ready,dwell=dwell),tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
+                cap=SimpleNamespace(arm=lambda:None,ready=lambda:sink_ready,
+                                    finish=lambda **kw:{'status':'fail','frames':735232})
+                session=acceptance.Session(case,'12345678',tmp)
+                session.steps=[dict(play,actions=[{'sleep':dwell}])]
+                session.state=[{'name':'play','check':'gameplay','status':'pending','required':True}]
+                session.audio_capture=cap; session.output_clock_origin=100
+                qmp=SimpleNamespace(events=[],command=lambda *args:None)
+                session.tick(100,qmp); session.tick(100+play['timeout'],qmp)
+                self.assertIn('20 seconds',session.failed)
+                self.assertEqual(session.state[0]['status'],'fail')
+                self.assertEqual(session.audio_waveform['frames'],735232)
+
     def test_fifo_header_fragmentation_bound_and_teardown(self):
         with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
             path=Path(tmp)/'audio.fifo'; cap=dos_output.Capture(path)
@@ -134,6 +204,7 @@ class OutputTests(unittest.TestCase):
             case=dos_games.acceptance_case(title)
             args,request=runner.qemu_args('/qemu',profile,case,'12345678',Path(tmp)/'run.qcow2',Path(tmp)/'bios')
             self.assertIsNone(request)
+            self.assertEqual(args[args.index('-icount')+1],'shift=1,sleep=on')
             self.assertIn('wav,id=doscap,path=audio.fifo,out.frequency=48000,out.channels=2,out.format=s16',args)
             self.assertEqual(args.count('AC97,audiodev=doscap'),1)
             self.assertFalse(any('path=audio.wav' in a for a in args))

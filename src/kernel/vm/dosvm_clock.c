@@ -31,6 +31,7 @@
 #include <ciuki/task.h>
 #include <ciuki/sync.h>
 #include "dosvm_clock.h"
+extern void audio_vm_output_poll(void) __attribute__((weak));
 
 void dosvm_clock_service(void)
 {
@@ -43,6 +44,12 @@ void dosvm_clock_service(void)
             kpreempt_point();
         }
     }
+    /* Thread context, physical IF enabled. Poll every attached audio slot,
+     * even if a guest is idle, has only OPL output, or has an IRQ in flight.
+     * Only due checks/counter copies and a bounded work enqueue run here;
+     * the existing device worker formats/emits, never waiting on the UART.
+     * Device recording and the time-critical refill never format evidence. */
+    if (audio_vm_output_poll) audio_vm_output_poll();
 }
 
 #ifndef DOSVM_CLOCK_HOST_TRANSPORT

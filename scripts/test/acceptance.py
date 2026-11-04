@@ -1134,6 +1134,11 @@ class Session:
     def _advance(self, now, qmp):
         """One state transition; True when another may follow in this turn."""
         step = self.steps[self.index]; phase = self.phase; ctx = self.ctx
+        if (phase != 'start' and step['name'] == 'play' and self.case.get('dos_game')
+            and self.audio_capture and now >= ctx['deadline']):
+            title, _ = dos_games.title_for(self.case['dos_game']['title'], self.root)
+            self.audio_waveform = self.audio_capture.finish(continuous=title['music']!='cd-audio')
+            raise StepFailure('step play: timeout waiting for 20 seconds of sink capture/publications and fresh final snapshots', 'timeout')
         if phase == 'start':
             unmet = [n for n in step.get('requires', []) if self._status(n) != 'pass']
             if unmet:
@@ -1145,6 +1150,10 @@ class Session:
                 self._record(status='skipped', reason='unless %s passed' % ', '.join(passed), first_line=self.cursor)
                 self._next(); return True
             start = self._window_start(step)
+            if step['name'] == 'play' and self.case.get('dos_game'):
+                # Screen-only steps do not advance the serial cursor. A play
+                # baseline must exclude earlier menu/enter-game snapshots.
+                start = len(self.parser.lines)
             self.ctx = ctx = {'deadline': now + step.get('timeout', DEFAULT_TIMEOUT), 'wait_index': 0, 'wait_from': start,
                               'fail_from': start, 'scan': {}, 'queue': [], 'due': now, 'fallback': False}
             if step['name'] == 'play' and self.case.get('dos_game') and self.audio_capture:
@@ -1205,6 +1214,15 @@ class Session:
         if phase == 'screen':
             if step['name'] == 'play' and self.case.get('dos_game') and self.audio_capture:
                 title, _ = dos_games.title_for(self.case['dos_game']['title'], self.root)
+                # Keep playing/capturing after the wall-time actions: TCG's
+                # virtual audio clock need not keep up with host monotonic.
+                # Finish on a fresh final snapshot, before issuing quit.
+                end_time = now-self.output_clock_origin if self.output_clock_origin is not None else None
+                output = dos_output.assess(self.parser.lines[self.state[self.index]['first_line']:],
+                                           int(self.vars.get('game_vm', 0)), int(self.vars.get('game_gen', 0)),
+                                           title['audio'], end_time=end_time)
+                if not self.audio_capture.ready() or not dos_output.window_ready(output, title['audio']):
+                    return False
                 self.audio_waveform = self.audio_capture.finish(continuous=title['music']!='cd-audio')
             if step.get('screen'):
                 self._check_screen(step, qmp)

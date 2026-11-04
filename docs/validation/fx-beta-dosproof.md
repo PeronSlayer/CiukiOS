@@ -153,6 +153,92 @@ DOS/4GW/PMODE/W fixtures; they are not inferred from Quake gameplay.
 
 ## Audio evidence and bounds
 
+### Serial backpressure follow-up (2026-11-04)
+
+The review of fx-dosproof2 found that ordinary `klog` waits for protected
+UART capacity from a running task. Its timeout retries do not bound the total
+wait. That path cannot belong to `vm-clock`, which also advances PIT/DSP
+devices. TI's [TL16C550C register and interrupt descriptions](https://www.ti.com/lit/ds/symlink/tl16c550c.pdf)
+distinguish transmitter readiness from software admission; readiness has no
+maximum latency that could bound such a wait. The existing transmitter owns
+all normal UART I/O in its interrupt handler.
+
+Keep the clock's publication work to a due check and counter copy into one
+fixed mailbox per slot, then a bounded enqueue to the existing `device-work`
+worker. Never overwrite a queued mailbox. A full work ring leaves the sample
+due for retry and increments the existing `kwork_stats.lost` counter. The
+worker copies the mailbox before releasing it and emits through
+`klog_periodic`, yielding between the three paths. This path never reserves
+protected UART space or waits for readiness: whole rejected records increment
+`serial_stats.periodic_dropped` and `dropped`. Retain the existing disk ring
+and black-box capture even when UART admission fails. Reject queued snapshots
+after detach/revoke/reuse by the slot epoch. No task or public ABI is added.
+
+This is a scheduling/logging fix, not a change to Creative DSP acknowledgement,
+Yamaha output routing, Intel FIFO-error semantics or Cirrus analog mute. The
+primary references above were rechecked. Missing/stalled publication still
+fails acceptance; a dropped record cannot count as delivered-audio evidence.
+
+`nice -n 19 bash tests/host/dos/run_dosproof_serial.sh` exercises the real
+clock service, publisher, work ring, logger, wait queues and transmitter.
+Six 5,000-tick runs cover full/stalled, full/slow-draining and empty/stalled
+16450/16550 UARTs. Each slot completes 5,000 modeled device ticks and 240,000
+DSP frames, with no UART wait or producer port access. Each full run counts
+all 60 rejected records. A seventh scenario covers full work admission,
+retry, delayed consumption and epoch reuse. Device-turn boundaries and
+CPU/UART/scheduler transport are modeled; real PIT/SB/DMA/mixer behavior
+remains in the companion `run_dosproof_audio.sh` replay. Replacing the
+publisher with committed fx-dosproof2 code trips the UART-wait guard at its
+first due sample. All new assertions print PASS, then LeakSanitizer exits 1
+because this sandbox denies its thread inspection. This is not a green
+sanitized qualification; leak detection remains enabled.
+
+### Image 17 follow-up (2026-11-04)
+
+Image `93a3ec4d` delivered audible-energy samples but emitted no `[dos-output]`
+records: `dosvm_audio_record` runs with physical IF clear in monitor/device
+contexts. Its conditional logger therefore never ran. Publication snapshots
+now belong to the existing IF-enabled `vm-clock` task after its device turns,
+independent of DSP records or guest IRQ nesting. IRQ/trap recording only queues
+its existing bounded diagnostics. Each attached slot retains its coherent
+three-path snapshot and one-second logging limit; the refill worker still
+does no output-evidence formatting. No thread or public ABI is added.
+
+The image 17 DOOM play step ran for 34.071 host seconds but its WAV FIFO
+contained only 735,232 frames (15.317 seconds at 48 kHz). The recipe's
+30-second sleep measures host time, not delivered frames. QEMU's original
+[WAV backend](https://github.com/qemu/qemu/blob/v7.2.0/audio/wavaudio.c)
+rate-controls writes, and its
+[audio timer and rate control](https://github.com/qemu/qemu/blob/v7.2.0/audio/audio.c)
+use `QEMU_CLOCK_VIRTUAL`. Both `qemu-t23.json` and the supplied image 17 argv
+select `-icount shift=1,sleep=on`: the virtual clock advances two nanoseconds
+per executed guest instruction, with no promise of matching wall time during
+busy gameplay (see QEMU's
+[`-icount` manual](https://www.qemu.org/docs/master/system/invocation.html)).
+Consequently host monotonic time cannot certify sample duration. This explains
+why the wall-time recipe can end with a short sink capture; it does not
+establish a transport defect from duration alone. Keep the qualified profile's
+instruction-count clock settings intact.
+
+Keep capture armed after the original play actions until the actual sink and
+every required publication path span at least 20 seconds. Also require the
+last snapshots within three host seconds of that gameplay endpoint. Bound
+the entire play step to 180 host seconds, fail on expiry, and keep the existing
+35-second storage cap, energy/channel/starvation/FIFO/halt verdicts. This
+supplies a measured final gameplay snapshot even when guest programming stops
+or QEMU falls behind wall time. It never counts menu or quit samples.
+The publication baseline is the serial line count at play entry: screen-only
+predecessors can leave the generic serial cursor pointing back into the menu.
+
+Creative's DSP/mixer, Yamaha's routing, Intel's FIFO-error and Cirrus's analog
+mute references above were rechecked: those device semantics and the physical
+listening obligations remain unchanged. Host regressions must exercise the
+production device-record path with physical IF clear, then the production
+clock service with IF enabled, all slots, OPL-only/idle periods, rate limits,
+and teardown/reuse. Runner controls must reproduce a 15.3-second capture after
+the wall-time actions, continue to real sample/publication duration, and fail
+short, stale or stalled evidence without reducing the 20-second threshold.
+
 The previous `audio_vm_ring` tap runs inside `audio_mix`, before publication.
 It remains diagnostic evidence. New per-VM counters advance only after a
 successful backend publication; `-EAGAIN` retains one pending quantum without

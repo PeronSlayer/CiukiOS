@@ -7,6 +7,8 @@ import sys
 import threading
 
 RECORD = re.compile(r'^\[dos-output\] vm=(\d+) gen=(\d+) path=(pcm|opl|sink) frames=(\d+) energy=(\d+),(\d+) nonzero=(\d+),(\d+) rate=(\d+) starved=(\d+) fifo=(\d+) halts=(\d+)$')
+MIN_SECONDS = 20
+PLAY_TIMEOUT = 180
 
 
 def assess(lines, vm, generation, audio, *, end_time=None):
@@ -36,7 +38,7 @@ def assess(lines, vm, generation, audio, *, end_time=None):
         delta = [y-x for x, y in zip(a, b)]
         frames, rate = delta[0], b[5]
         energy, nz = delta[1:3], delta[3:5]
-        if rate not in (44100, 48000) or frames < rate * 20:
+        if rate not in (44100, 48000) or frames < rate * MIN_SECONDS:
             failures.append(path + ': less than 20 seconds delivered')
         # Effects can be sparse; require both routed channels and finite energy.
         # OPL music must continue, rather than satisfying a single key-on.
@@ -50,6 +52,22 @@ def assess(lines, vm, generation, audio, *, end_time=None):
     return {'status': 'fail' if failures else 'pass', 'failures': failures, 'paths': measurements, 'gameplay_end': end_time}
 
 
+def window_ready(output, audio):
+    """Duration and endpoint gate only; assess() still judges all audio faults.
+
+    A host-time sleep cannot certify QEMU virtual-time PCM. Wait for actual
+    publication progress and a final snapshot, even after enough sink bytes.
+    """
+    required = ['sink'] + (['pcm'] if audio in ('digital', 'both') else []) + (['opl'] if audio in ('opl', 'both') else [])
+    end = output['gameplay_end']
+    for path in required:
+        row = output['paths'].get(path)
+        if (not row or row['rate'] not in (44100, 48000) or row['frames'] < row['rate'] * MIN_SECONDS
+            or end is None or row['last_snapshot_at'] is None or not -.1 <= end-row['last_snapshot_at'] <= 3):
+            return False
+    return True
+
+
 def waveform(data, rate=48000, continuous=False):
     """Actual QEMU sink samples during play, with one-second energy windows."""
     if rate != 48000 or len(data) > 48000*4*35 or len(data)%4:
@@ -58,7 +76,7 @@ def waveform(data, rate=48000, continuous=False):
     if sys.byteorder != 'little': samples.byteswap()
     frames = len(samples)//2
     failures, windows = [], []
-    if frames < rate*20: failures.append('less than 20 seconds captured')
+    if frames < rate*MIN_SECONDS: failures.append('less than 20 seconds captured')
     for start in range(0, frames-rate+1, rate):
         energy = [sum(v*v for v in samples[2*start+c:2*(start+rate):2]) for c in (0, 1)]
         windows.append(energy)
@@ -129,6 +147,10 @@ class Capture:
         with self.lock:
             self.data.clear(); self.active = True
             self.discarded_frames = 0
+
+    def ready(self):
+        with self.lock:
+            return len(self.data) >= 48000 * 4 * MIN_SECONDS
 
     def finish(self, *, continuous=False):
         with self.lock:

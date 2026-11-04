@@ -1,0 +1,162 @@
+/* fx-dosproof3: production clock service, snapshot publisher, deferred work,
+ * logger, wait queues and serial transmitter. Only CPU/PIC/UART transport,
+ * scheduling and the VM's device-turn boundary are modeled. No klog stub.
+ * SPDX-License-Identifier: GPL-2.0-only */
+#define SERIAL_REAL_WORK
+#define SERIAL_RECORD_LIBRARY
+#include "serial_record_test.c"
+
+static struct task log_worker, vm_clock;
+static unsigned worker_yields;
+struct task *task_create_kernel(const char *name, void (*fn)(void *), void *arg, enum task_prio prio)
+{
+    CHECK(!strcmp(name, "device-work") && fn && !arg && prio == P_DEVICE);
+    log_worker.state = T_BLOCKED;
+    return &log_worker;
+}
+static void output_worker_start(struct task *t) { CHECK(t == &log_worker); t->state = T_READY; }
+void task_yield(void) { CHECK(g_current == &log_worker && flags == 0x200); worker_yields++; }
+#define task_start output_worker_start
+#define ring output_work_ring
+#include "../../src/kernel/core/work.c"
+#undef ring
+#undef task_start
+#define DOSVM_CLOCK_HOST_TRANSPORT
+#include "../../src/kernel/vm/dosvm_clock.c"
+#undef DOSVM_CLOCK_HOST_TRANSPORT
+#define ring vm_source_ring
+#include "../../src/kernel/audio/vm_source.c"
+#undef ring
+struct audio_state audio;
+
+static unsigned pit_progress[DOSVM_LIMIT], dsp_progress[DOSVM_LIMIT];
+bool dosvm_clock_turn(unsigned slot, uint32_t *generation)
+{
+    CHECK(g_current == &vm_clock && flags == 0x200 && slot < DOSVM_LIMIT);
+    /* Two half-ms device turns per tick, through the real clock loop. The
+     * real PIT/SB/DMA semantics are covered by run_dosproof_audio.sh. */
+    dsp_progress[slot] += 24;
+    if (*generation) return false;
+    *generation = 1;
+    pit_progress[slot]++;
+    return true;
+}
+void kpreempt_point(void) { CHECK(g_current == &vm_clock && flags == 0x200); }
+static void forbidden_uart_wait(void)
+{
+    fputs("DOSPROOF forbidden UART wait in vm-clock\n", stderr);
+    CHECK(false);
+}
+static void run_output_work(void)
+{
+    g_current = &log_worker;
+    unsigned guard = 0;
+    while (kwork_run_one()) CHECK(++guard <= KWORK_CAPACITY);
+    g_current = &vm_clock;
+}
+static void service_tick(void)
+{
+    g_ticks++;
+    uint64_t at = g_ticks;
+    unsigned ports = io_count, sleeps = evidence_sleeps;
+    dosvm_clock_service();
+    CHECK(g_ticks == at && io_count == ports && evidence_sleeps == sleeps);
+    for (unsigned i = 0; i < DOSVM_LIMIT; i++) {
+        CHECK(pit_progress[i] == g_ticks);
+        CHECK(dsp_progress[i] == g_ticks * 48);
+    }
+}
+static void setup(bool with_fifo, bool full)
+{
+    reset_uart(with_fifo);
+    memset(vm_slots, 0, sizeof(vm_slots));
+    memset(output_snapshots, 0, sizeof(output_snapshots));
+    memset(pit_progress, 0, sizeof(pit_progress));
+    memset(dsp_progress, 0, sizeof(dsp_progress));
+    vm_clock.state = T_RUNNING;
+    g_current = &vm_clock;
+    CHECK(!kwork_init());
+    for (unsigned i = 0; i < DOSVM_LIMIT; i++) {
+        vm_slots[i].key = (struct dosvm_key){i + 1, 7};
+        vm_slots[i].epoch = vm_slots[i].live_epoch = 9;
+        vm_slots[i].state = AUDIO_VM_ACTIVE;
+        vm_slots[i].proof_log = 1000;
+        vm_slots[i].proof.rate = 48000;
+    }
+    g_current = NULL;
+    if (full) fill_queue(true);
+    g_current = &vm_clock;
+    ready = false; /* no TX interrupt can drain the full/stalled UART */
+    evidence_wait_hook = forbidden_uart_wait;
+}
+static void stalled_uart(bool with_fifo, bool full, bool slow)
+{
+    setup(with_fifo, full);
+    for (unsigned ms = 0; ms < 5000; ms++) {
+        service_tick();
+        unsigned ports = io_count;
+        run_output_work();
+        CHECK(io_count == ports && !evidence_sleeps);
+        if (slow && !(ms % 100)) {
+            uint32_t f = irq_save(); in_irq = true;
+            serial_tick(); ready = true;
+            if (irq_pending()) deliver_one();
+            ready = false; in_irq = false; irq_restore(f);
+        }
+    }
+    struct serial_stats transport; serial_snapshot(&transport);
+    unsigned records = 5 * DOSVM_LIMIT * 3;
+    CHECK(!evidence_sleeps && !transport.evidence_dropped);
+    if (full) CHECK(transport.periodic_dropped == records && transport.dropped == records);
+    else CHECK(!transport.dropped && transport.accepted == records);
+    CHECK(!stats.pending);
+    if (full && !slow) CHECK(transport.queued == UART_LOG_BYTES && !tx_writes);
+    if (slow) CHECK(tx_writes && transport.queued > UART_LOG_BYTES - UART_EVIDENCE_BYTES);
+    evidence_wait_hook = NULL;
+    g_current = NULL; drain_uart();
+    if (!full) CHECK(strstr(emitted, "[dos-output] vm=1 gen=7 path=sink"));
+    printf("DOSPROOF serial: %s full=%u slow=%u, 5000 clock ticks/240000 DSP frames per slot, UART waits=0 drops=%u PASS\n",
+           with_fifo ? "16550" : "16450", full, slow, transport.periodic_dropped);
+}
+static void no_op(void *arg) { (void)arg; }
+static void delayed_worker(void)
+{
+    setup(true, false);
+    /* Queue saturation is bounded and accounted; the clock retries. */
+    for (unsigned i = 0; i < KWORK_CAPACITY; i++) CHECK(kwork_queue(no_op, (void *)(uintptr_t)i));
+    uint64_t lost = stats.lost;
+    for (unsigned i = 0; i < 1000; i++) service_tick();
+    CHECK(stats.lost == lost + DOSVM_LIMIT && !uart_accepted);
+    run_output_work();
+    uint64_t accepted = uart_accepted; /* worker's accounted queue-loss report */
+    service_tick();
+    CHECK(stats.pending == DOSVM_LIMIT && uart_accepted == accepted);
+    for (unsigned i = 0; i < 2000; i++) service_tick();
+    CHECK(stats.pending == DOSVM_LIMIT && uart_accepted == accepted); /* no mailbox overwrite/flood */
+    for (unsigned i = 0; i < DOSVM_LIMIT; i++) CHECK(output_snapshots[i].epoch == 9);
+    /* Invalidate every queued generation before the worker gets CPU. */
+    for (unsigned i = 0; i < DOSVM_LIMIT; i++) {
+        vm_slots[i].epoch++;
+        vm_slots[i].key.generation++;
+    }
+    run_output_work();
+    CHECK(uart_accepted == accepted);
+    service_tick(); run_output_work();
+    CHECK(uart_accepted == accepted + DOSVM_LIMIT * 3 && !evidence_sleeps);
+    evidence_wait_hook = NULL;
+    g_current = NULL; drain_uart();
+    CHECK(!strstr(emitted, "gen=7 ") && strstr(emitted, "gen=8 "));
+    puts("DOSPROOF serial: full work ring counted/retried, delayed worker bounded, stale generations discarded, fresh publication recovered PASS");
+}
+int main(void)
+{
+    setvbuf(stdout, NULL, _IONBF, 0);
+    for (unsigned fifo_kind = 0; fifo_kind < 2; fifo_kind++) {
+        stalled_uart(fifo_kind, true, false);
+        stalled_uart(fifo_kind, true, true);
+        stalled_uart(fifo_kind, false, false);
+    }
+    delayed_worker();
+    CHECK(worker_yields);
+    return 0;
+}
