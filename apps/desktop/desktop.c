@@ -2857,6 +2857,7 @@ struct links_worker {
     pthread_t thread;
     pthread_mutex_t mutex;
     pthread_cond_t changed;
+    int session_start;
     int scan_requested, games_requested, scanning, launch_requested, launch_busy, completed, result;
     unsigned save_requested, save_game, save_busy, save_done, save_operation;
     int save_result;
@@ -3064,6 +3065,15 @@ static void *links_thread(void *arg)
 {
     desk_worker_role("links");
     struct links_worker *w=arg;
+    if (w->session_start) {
+        /* Crash restart preserves clients. Recovery checks owner identity;
+         * all storage and process queries stay off the event loop. */
+        const struct fm_vfs *fs=fm_native_vfs();
+        int undo_reset=fm_undo_session_start(fs);
+        if (undo_reset) fprintf(stderr,"[desktop] Undo session reset failed error=%d\n",undo_reset);
+        int bin_reset=rb_session_start(fs);
+        if (bin_reset) fprintf(stderr,"[desktop] Recycle Bin session reset failed error=%d\n",bin_reset);
+    }
     for (;;) {
         pthread_mutex_lock(&w->mutex);
         while (!w->scan_requested && !w->launch_requested && !w->save_requested && !w->edit_requested && !w->run_requested && !w->history_requested && !w->browse_requested) pthread_cond_wait(&w->changed,&w->mutex);
@@ -3318,6 +3328,9 @@ static void links_start(struct desktop *d)
     if (pthread_mutex_init(&w->mutex,NULL)) { free(w); return; }
     if (pthread_cond_init(&w->changed,NULL)) { pthread_mutex_destroy(&w->mutex); free(w); return; }
     w->desktop=d;
+#ifdef __i386__
+    w->session_start=1;
+#endif
     snprintf(w->profile_programs,sizeof(w->profile_programs),"%s",d->sh.profile.programs); /* sec-user-05 */
     w->scan_requested=w->games_requested=1; /* the first scan also queries the bundled games */
     fm_registry_exchange=desk_w32_exchange;
@@ -3442,15 +3455,6 @@ static void shell_discovery_start(struct desktop *d, int gate)
     if (!gate) {
         if (du_file_icons_start(icons_wake,d)) fprintf(stderr,"[desktop] icon worker unavailable\n");
         desk_w32_start(d);
-#ifdef __i386__
-        /* A fresh Explorer/logon session has no Undo history. Do this before
-         * discovery/file workers start; a second profile load is not a reset. */
-        fm_registry_exchange=desk_w32_exchange;
-        int undo_reset=fm_undo_session_start(fm_native_vfs());
-        if (undo_reset) fprintf(stderr,"[desktop] Undo session reset failed error=%d\n",undo_reset);
-        int bin_reset=rb_session_start(fm_native_vfs());
-        if (bin_reset) fprintf(stderr,"[desktop] Recycle Bin session reset failed error=%d\n",bin_reset);
-#endif
         links_start(d); d->v3_lease=win32_lease; d->v3_lease_poll=desk_w32_presenter_poll;
         d->v3_restart=win32_restart;
     }
