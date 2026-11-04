@@ -260,10 +260,29 @@ on the transfer worker before removing anything; changed copies are refused.
 Rename, move and restore check identity, allowing edits to travel with the item.
 The shared last-operation journal does not add multi-process operation locking;
 concurrent transfers/Undo still need qualification and serialization.
-The existing native launcher retains its six-argument and working-directory
-restrictions. DOS autorun retains its 96-character printable command bound;
-DOS cwd differing from the executable's folder is rejected. PIF memory/video
-policy and non-ASCII ANSI-link code pages are not implemented by G8.
+The fx-os-session launch path snapshots an explicit native child cwd without
+changing the desktop cwd and accepts the native argument-vector bound. DOS
+shortcuts carry executable, argument tail and cwd separately, resolve actual
+FAT short aliases, map host C: to guest D: and the first mounted removable
+volume to guest E:, and verify the guest CDS before typing the executable.
+The native profile identity is the original executable path, including spaces,
+separate from both FAT aliases and the mapped guest executable. Files Properties
+and DOS startup share that key. Alias/cwd/media metadata is prepared on the
+worker before it publishes startup values to the desktop thread.
+The guest shell's 254-character input and 126-byte external tail (including
+its leading space) remain real limits. Older command/profile launches retain
+their own bounds. See [session validation](../validation/fx-os-session.md).
+CIUKLNK4 stores local target identity alongside the existing name; CIUKLNK3
+remains readable. The worker's local search is bounded and cancellable.
+Explicit records naming a nested link use that same worker and repair UI.
+Missing, ambiguous and incomplete searches refuse execution. A repaired path
+requires user acceptance in a Repair Shortcut question. Acceptance re-reads the
+shortcut to reject stale edits, then persists the repaired target and refreshed
+identity through a synced temporary file and atomic rename before launching.
+Cancellation, ambiguity and incomplete searches leave it untouched. Search stays
+on the original volume; NTFS distributed tracking is outside this contract.
+PIF memory/video policy is applied by the program-profile subsystem. Non-ASCII
+ANSI-link code pages remain outside G8.
 
 ## G7/G8 results-view integration
 

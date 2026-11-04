@@ -69,6 +69,10 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const envp[],c
     struct ciuki_spawn_args args={sizeof(args),CU_PTR(path),CU_PTR(argv),CU_PTR(envp),CU_PTR(fds),count,flags,0};
     return RET(CU_CALL(SPAWN,CU_PTR(&args),0,0,0,0,0));
 }
+ciuki_pid_t ciuki_spawn_cwd(const char *path,char *const argv[],char *const envp[],const struct ciuki_spawn_fd *fds,uint32_t count,uint32_t flags,const char *cwd) {
+    struct ciuki_spawn_cwd_args args={{sizeof(args),CU_PTR(path),CU_PTR(argv),CU_PTR(envp),CU_PTR(fds),count,flags,0},CU_PTR(cwd)};
+    return RET(CU_CALL(SPAWN,CU_PTR(&args),0,0,0,0,0));
+}
 void *mmap(void *hint,size_t len,int prot,int flags,int fd,off_t offset) {
     struct ciuki_mmap_args a={sizeof(a),CU_PTR(hint),len,prot,flags,fd,offset};
     uint32_t r=CU_CALL(MMAP,CU_PTR(&a),0,0,0,0,0);int e=ciuki_error(r);if(e)errno=e;

@@ -1,8 +1,16 @@
+#define _POSIX_C_SOURCE 200809L
+#include <unistd.h>
+#undef _SC_PAGESIZE
+#undef _SC_OPEN_MAX
+#undef _SC_ARG_MAX
+#undef _SC_THREAD_KEYS_MAX
+#undef _SC_THREAD_STACK_MIN
 /* /Programs/dosbox COMMAND typing (apps/dosbox/autorun.h): line split, US set-1
  * key events decoded back by an independent US keyboard table, and the
  * resume point after a focus loss.
  * SPDX-License-Identifier: MIT */
 #include "../../../apps/dosbox/autorun.h"
+#include "../../../apps/dosbox/startup.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -57,6 +65,26 @@ static void typed(const char *command, const char *expect)
 
 int main(void)
 {
+    struct dosbox_key explicit_keys[(DOSBOX_KEYS_MAX*4u)];char explicit_text[512];
+    struct dosbox_startup startup={"D:\\PROGRA~7\\LONGAP~9.EXE","/keep \"two words\" \"\"","E:\\WORKIN~3"};
+    int events=dosbox_startup_keys(&startup,explicit_keys,(DOSBOX_KEYS_MAX*4u));assert(events>0);
+    replay(explicit_keys,events,explicit_text,sizeof(explicit_text));
+    assert(!strcmp(explicit_text,"E:\nCD E:\\WORKIN~3\nD:\\PROGRA~7\\LONGAP~9.EXE /keep \"two words\" \"\"\n"));
+    struct dosbox_profile profile;dosbox_profile_default(&profile,"C:\\OLD.EXE /saved");
+    strcpy(profile.directory,"C:\\OLD");strcpy(profile.batch,"C:\\PREP.BAT");
+    profile.ems=2048;profile.fast_paste=1;profile.mouse_exclusive=1;
+    struct dosbox_profile saved=profile;unsigned prefix=0;
+    events=dosbox_startup_profile_keys(&startup,&profile,explicit_keys,DOSBOX_KEYS_MAX*4u,&prefix);
+    assert(events>0 && prefix>0 && !memcmp(&saved,&profile,sizeof(profile)));
+    replay(explicit_keys,events,explicit_text,sizeof(explicit_text));
+    assert(!strcmp(explicit_text,"C:\\PREP.BAT\nE:\nCD E:\\WORKIN~3\nD:\\PROGRA~7\\LONGAP~9.EXE /keep \"two words\" \"\"\n"));
+    profile.dosmode.enabled=1;
+    assert(dosbox_startup_profile_keys(&startup,&profile,explicit_keys,DOSBOX_KEYS_MAX*4u,&prefix)==-2);
+    puts("PASS fx-os-session explicit DOS shortcut overrides saved command/arguments/cwd; policy and profile stay intact; MS-DOS mode refuses");
+    char tail[127];memset(tail,'x',125);tail[125]=0;startup.arguments=tail;
+    assert(dosbox_startup_keys(&startup,explicit_keys,(DOSBOX_KEYS_MAX*4u))>0);
+    startup.arguments="bad|host command";assert(dosbox_startup_keys(&startup,explicit_keys,(DOSBOX_KEYS_MAX*4u))<0);
+
     for (int c=32;c<=126;c++) {
         int shift=0; unsigned code=dosbox_key_for((char)c,&shift);
         assert(code && decode(code,shift)==c);

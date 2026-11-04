@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT -- G8 against the real VFS jobs and HKCR server. */
 #include "fake_vfs.h"
+#include "../../../apps/files/link_recovery.h"
 #include "../../../apps/files/operations.h"
 #include "../../../apps/desktop/run_model.h"
 #include "../../../apps/w32srv/registry.h"
@@ -90,6 +91,149 @@ static __attribute__((noinline)) void link_tests(void)
     assert(!fm_write_new(&fake_vfs,r->target,native,n)); assert(fm_launch_resolve(&fake_vfs,r->target,NULL,decoded)==-EINVAL); free(native);
     fm_destroy(m); free(m); free(r); free(decoded); fake_assert_clean();
     puts("PASS G8 shortcuts: CIUKLNK3 round trips, unique names, selection, BMP, Windows LinkInfo/Unicode relative links, malformed data and cycles");
+}
+static int recovery_cancel(void *arg) { return *(int *)arg; }
+static unsigned repair_questions;
+static int repair_choice=1,repair_edit;
+static int repair_accept(void *ctx,const char *source,const char *target)
+{
+    (void)ctx;repair_questions++;
+    assert(!strcmp(source,"/work/Game.lnk") && !strcmp(target,"/dest/RENAMED.EXE"));
+    if(repair_edit)fake_nodes[fake_lookup(source)].data[12]++;
+    return repair_choice;
+}
+static int repair_rename_fail(void *ctx,const char *a,const char *b)
+{ (void)ctx;(void)a;(void)b;return -EIO; }
+static int repair_sync_fail(void *ctx,int fd)
+{ (void)ctx;(void)fd;return -EIO; }
+struct repair_emit { fm_emit emit;void *ctx; };
+static int repair_emit_no_device(const char *name,const struct fm_meta *meta,void *ctx)
+{
+    struct repair_emit *out=ctx;struct fm_meta copied=*meta;copied.dev=0;
+    return out->emit(name,&copied,out->ctx);
+}
+static int repair_list_no_device(void *ctx,const char *path,unsigned flags,fm_emit emit,void *arg)
+{
+    struct repair_emit out={emit,arg};
+    return fake_vfs.list(ctx,path,flags,repair_emit_no_device,&out);
+}
+static void recovery_persistence_tests(void)
+{
+    baseline();fake_file("/work/GAME.EXE",23,11);
+    struct desk_launch_record original={.label="Game",.target="/work/GAME.EXE",.arguments="/keep \"two words\"",.directory="D:\\DATA",.icon="/work/game.ico",.icon_index=3,.hotkey=0x641,.show=7};
+    fm_link_identity(&fake_vfs,&original);
+    uint8_t bytes[DESK_LINK_BYTES];unsigned n=desk_link_encode(&original,bytes,sizeof(bytes));assert(n);
+    assert(!fm_write_new(&fake_vfs,"/work/Game.lnk",bytes,n));
+    assert(!fake_vfs.rename(NULL,original.target,"/dest/RENAMED.EXE"));
+    struct desk_launch_record r=original,readback;
+    struct fm_link_resolution result={0};
+    assert(fm_link_repair(&fake_vfs,"/work/Game.lnk",&r,&result)==-EAGAIN && result.result==FM_LINK_REPAIRED);
+    assert(!memcmp(&r,&original,sizeof(r)));
+    result.accept=repair_accept;repair_choice=0;
+    assert(fm_link_repair(&fake_vfs,"/work/Game.lnk",&r,&result)==-ECANCELED && result.result==FM_LINK_CANCELLED);
+    assert(!fm_link_read(&fake_vfs,"/work/Game.lnk",&readback) && !memcmp(&readback,&original,sizeof(readback)));
+    int cancel=1;result.cancelled=recovery_cancel;result.ctx=&cancel;
+    unsigned asked=repair_questions;
+    assert(fm_link_repair(&fake_vfs,"/work/Game.lnk",&r,&result)==-ECANCELED && repair_questions==asked);
+    result.cancelled=NULL;result.ctx=NULL;repair_choice=1;
+    struct fm_vfs failing=fake_vfs;failing.rename=repair_rename_fail;
+    assert(fm_link_repair(&failing,"/work/Game.lnk",&r,&result)==-EIO);
+    failing=fake_vfs;failing.sync=repair_sync_fail;
+    assert(fm_link_repair(&failing,"/work/Game.lnk",&r,&result)==-EIO);
+    strcpy(fake_readonly,"/work");
+    assert(fm_link_repair(&fake_vfs,"/work/Game.lnk",&r,&result)==-EROFS);fake_readonly[0]=0;
+    assert(!fm_link_read(&fake_vfs,"/work/Game.lnk",&readback) && !memcmp(&readback,&original,sizeof(readback)));
+    repair_edit=1;assert(fm_link_repair(&fake_vfs,"/work/Game.lnk",&r,&result)==-EBUSY);
+    repair_edit=0;fake_nodes[fake_lookup("/work/Game.lnk")].data[12]--;
+    fake_file("/work/GAME.EXE",23,11);fake_nodes[fake_lookup("/work/GAME.EXE")].meta.modified=original.target_modified;
+    /* Target exists: no search or write. Then duplicate candidates: no UI/write. */
+    assert(!fm_link_repair(&fake_vfs,"/work/Game.lnk",&r,&result) && result.result==FM_LINK_UNCHANGED);
+    assert(!fake_vfs.rename(NULL,"/work/GAME.EXE","/dest/GAME.EXE"));asked=repair_questions;
+    assert(fm_link_repair(&fake_vfs,"/work/Game.lnk",&r,&result)==-EEXIST && result.result==FM_LINK_AMBIGUOUS && repair_questions==asked);
+    assert(!fake_vfs.unlink(NULL,"/dest/GAME.EXE"));
+    /* Exercise the full resolver with native-style readdir metadata (no
+     * device field), not just the search helper. */
+    struct fm_vfs native_metadata=fake_vfs;native_metadata.list=repair_list_no_device;
+    assert(!fm_launch_resolve_ex(&native_metadata,"/work/Game.lnk",NULL,&r,&result) && result.result==FM_LINK_REPAIRED);
+    assert(!strcmp(r.target,"/dest/RENAMED.EXE") && !strcmp(r.arguments,original.arguments) && r.show==original.show);
+    assert(!fm_link_read(&fake_vfs,"/work/Game.lnk",&readback) && !strcmp(r.target,readback.target));
+    memcpy(readback.target,original.target,sizeof(readback.target));
+    assert(!memcmp(&readback,&original,sizeof(original)));
+    for(int k=0;k<FAKE_NODES;k++)if(fake_nodes[k].live)assert(!strstr(fake_nodes[k].path,".tmp"));
+    /* A candidate solely on another mounted volume must never be offered. */
+    if(fake_lookup("/mnt")<0)assert(fake_create("/mnt",FM_DIR)>=0);
+    if(fake_lookup("/mnt/d")<0)assert(fake_create("/mnt/d",FM_DIR)>=0);
+    fake_file("/mnt/d/GAME.EXE",23,11);assert(!fake_vfs.unlink(NULL,"/dest/RENAMED.EXE"));
+    r=original;asked=repair_questions;
+    assert(fm_link_repair(&fake_vfs,"/work/Game.lnk",&r,&result)==-ENOENT && repair_questions==asked);
+    assert(!fm_link_read(&fake_vfs,"/work/Game.lnk",&readback) && !strcmp(readback.target,"/dest/RENAMED.EXE"));
+    fake_assert_clean();puts("PASS fx-os-session accepted repair persists atomically; cancellation/ambiguity/no-UI/read-only/sync/rename/stale edits preserve shortcuts; same-volume only");
+}
+static void nested_recovery_tests(void)
+{
+    baseline();fake_file("/work/GAME.EXE",23,11);
+    struct desk_launch_record inner={.label="Game",.target="/work/GAME.EXE",.directory="D:\\DATA",.show=7};
+    struct desk_launch_record outer={.label="Outer",.target="/work/Game.lnk",.arguments="/keep \"two words\"",.directory="C:\\OTHER",.show=1};
+    fm_link_identity(&fake_vfs,&inner);
+    uint8_t bytes[DESK_LINK_BYTES];unsigned n=desk_link_encode(&inner,bytes,sizeof(bytes));assert(n);
+    assert(!fm_write_new(&fake_vfs,"/work/Game.lnk",bytes,n));
+    n=desk_link_encode(&outer,bytes,sizeof(bytes));assert(n);
+    assert(!fm_write_new(&fake_vfs,"/work/Outer.lnk",bytes,n));
+    assert(!fake_vfs.rename(NULL,inner.target,"/dest/RENAMED.EXE"));
+    int cancel=1;struct fm_link_resolution resolution={.cancelled=recovery_cancel,.accept=repair_accept,.ctx=&cancel};
+    struct desk_launch_record r=outer,readback;unsigned asked=repair_questions;
+    assert(fm_launch_record_resolve_ex(&fake_vfs,&r,&resolution)==-ECANCELED && repair_questions==asked);
+    cancel=0;repair_choice=0;r=outer;
+    assert(fm_launch_record_resolve_ex(&fake_vfs,&r,&resolution)==-ECANCELED && repair_questions==asked+1);
+    assert(!memcmp(&r,&outer,sizeof(r)));
+    assert(!fm_link_read(&fake_vfs,"/work/Game.lnk",&readback) && !memcmp(&readback,&inner,sizeof(inner)));
+    repair_choice=1;r=outer;
+    assert(!fm_launch_record_resolve_ex(&fake_vfs,&r,&resolution) && resolution.result==FM_LINK_REPAIRED);
+    assert(!strcmp(r.target,"/dest/RENAMED.EXE") && !strcmp(r.arguments,outer.arguments) && !strcmp(r.directory,"/mnt/d/DATA") && r.show==7);
+    assert(!fm_link_read(&fake_vfs,"/work/Game.lnk",&readback) && !strcmp(readback.target,r.target));
+    assert(!fm_launch_resolve_ex(&fake_vfs,"/work/Outer.lnk",NULL,&r,&resolution) && !strcmp(r.target,readback.target));
+    /* The same worker resolver refuses chains which loop back to A. */
+    strcpy(inner.target,"/work/Outer.lnk");inner.target_type=0;
+    n=desk_link_encode(&inner,bytes,sizeof(bytes));assert(n);
+    assert(!fake_vfs.unlink(NULL,"/work/Game.lnk") && !fm_write_new(&fake_vfs,"/work/Game.lnk",bytes,n));
+    outer.arguments[0]=0;n=desk_link_encode(&outer,bytes,sizeof(bytes));assert(n);
+    assert(!fake_vfs.unlink(NULL,"/work/Outer.lnk") && !fm_write_new(&fake_vfs,"/work/Outer.lnk",bytes,n));
+    r=outer;assert(fm_launch_record_resolve_ex(&fake_vfs,&r,&resolution)==-EINVAL);
+    fake_assert_clean();
+    puts("PASS nested shortcut worker resolver: A -> B -> moved program, cancellation/refusal/accepted persisted repair, arguments/cwd and cycles");
+}
+static void recovery_tests(void)
+{
+    recovery_persistence_tests();
+    nested_recovery_tests();
+    baseline();fake_file("/work/GAME.EXE",23,11);
+    struct desk_launch_record r={.label="Game",.target="/work/GAME.EXE",.arguments="/keep \"two words\"",.directory="D:\\DATA",.show=7};
+    fm_link_identity(&fake_vfs,&r);assert(r.target_type);
+    uint8_t bytes[DESK_LINK_BYTES];unsigned n=desk_link_encode(&r,bytes,sizeof(bytes));
+    struct desk_launch_record loaded;assert(n && !memcmp(bytes,"CIUKLNK4",8) && desk_link_decode(bytes,n,&loaded));
+    assert(loaded.target_size==r.target_size && loaded.target_ino==r.target_ino);
+    struct desk_launch_record nested={.label="Nested",.target="/work/GAME.EXE",.show=1};
+    assert(desk_link_inherit(&r,&nested) && !strcmp(nested.arguments,r.arguments) && !strcmp(nested.directory,r.directory));
+    assert(!desk_link_inherit(&r,&nested));
+    struct fm_link_resolution result={0};assert(!fm_link_recover(&fake_vfs,&loaded,&result) && result.result==FM_LINK_UNCHANGED);
+    assert(!fake_vfs.rename(NULL,"/work/GAME.EXE","/dest/RENAMED.EXE"));
+    assert(!fm_link_recover(&fake_vfs,&loaded,&result) && result.result==FM_LINK_REPAIRED);
+    assert(!strcmp(loaded.target,"/dest/RENAMED.EXE") && !strcmp(loaded.arguments,r.arguments) && !strcmp(loaded.directory,r.directory) && loaded.show==7);
+    /* Rename without a surviving FAT inode is still recoverable near the
+     * original directory, by saved size/time and the executable suffix. */
+    loaded=r;assert(!fake_vfs.rename(NULL,"/dest/RENAMED.EXE","/work/NEW.EXE"));
+    fake_nodes[fake_lookup("/work/NEW.EXE")].meta.ino++;
+    assert(!fm_link_recover(&fake_vfs,&loaded,&result) && result.result==FM_LINK_REPAIRED);
+    loaded=r;fake_file("/dest/GAME.EXE",23,11);fake_nodes[fake_lookup("/dest/GAME.EXE")].meta.modified=r.target_modified;
+    assert(fm_link_recover(&fake_vfs,&loaded,&result)==-EEXIST && result.result==FM_LINK_AMBIGUOUS && !strcmp(loaded.target,r.target));
+    int cancel=1;result=(struct fm_link_resolution){.cancelled=recovery_cancel,.ctx=&cancel};
+    assert(fm_link_recover(&fake_vfs,&loaded,&result)==-ECANCELED && result.result==FM_LINK_CANCELLED);
+    result=(struct fm_link_resolution){0};assert(!fake_vfs.unlink(NULL,"/dest/GAME.EXE") && !fake_vfs.unlink(NULL,"/work/NEW.EXE"));
+    assert(fm_link_recover(&fake_vfs,&loaded,&result)==-ENOENT && result.result==FM_LINK_MISSING);
+    fake_reset();
+    for(unsigned k=0;k<129;k++){char path[64];snprintf(path,sizeof(path),"/dir%u",k);assert(fake_create(path,FM_DIR)>=0);}
+    assert(fm_link_recover(&fake_vfs,&loaded,&result)==-EOVERFLOW && result.result==FM_LINK_LIMIT);
+    fake_assert_clean();puts("PASS fx-os-session local shortcut identity/name repair, codec, ambiguity, missing target, cancellation and preserved launch fields");
 }
 static __attribute__((noinline)) void run_history_tests(void)
 {
@@ -238,4 +382,5 @@ static __attribute__((noinline)) void launch_tests(void)
     free(r); fake_assert_clean(); puts("PASS G8 shared launcher: native ELF, EXE/COM/BAT/PIF, folder, URL, arguments and typed failures");
 }
 int main(int argc,char **argv)
-{ setvbuf(stdout,NULL,_IONBF,0); assert(argc==2); undo_tests(); link_tests(); association_tests(argv[1]); launch_tests(); run_resolver_tests(); fake_reset(); return 0; }
+{
+    recovery_tests(); setvbuf(stdout,NULL,_IONBF,0); assert(argc==2); undo_tests(); link_tests(); association_tests(argv[1]); launch_tests(); run_resolver_tests(); fake_reset(); return 0; }

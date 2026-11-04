@@ -2,6 +2,7 @@
 #include "../files/operations.h"
 #include "worker_role.h"
 #include "desktop.h"
+#include "../files/link_recovery.h"
 #include "../dosbox/program.h"   /* fx-pif: DOS program profiles' shortcut keys */
 #include <ciuki/present_abi.h>
 #include "../../sdk/sysroot-overlay/include/ciuki/dosvm.h"
@@ -455,14 +456,15 @@ static int launch_failed(const struct desk_program *program, int error, const ch
  * Gate scenarios keep the synchronous call: their controller sequences
  * expect the PID at the click. */
 enum { LAUNCH_FREE, LAUNCH_QUEUED, LAUNCH_RUNNING, LAUNCH_DONE };
-#define LAUNCH_ARGV 13
-#define LAUNCH_STRINGS 2048
+#define LAUNCH_ARGV (CIUKI_ARGV_MAX + 8)
+#define LAUNCH_STRINGS 4096
 #define LAUNCH_EXITS 8
 struct launch_job {
     unsigned state, sequence;
     int client, child, channel, child_fd;
     uint64_t click_ns, begin_ns, end_ns;
     struct desk_program program;
+    char *cwd;
     char *argv[LAUNCH_ARGV], *env[16]; /* sec-user-05: +USERPROFILE/TEMP/TMP */
     char strings[LAUNCH_STRINGS], display[40], keymap[24], tz[8 + CIUKI_TIME_RULE_MAX], language[20];
     struct ciuki_spawn_fd mapping[2];
@@ -500,7 +502,8 @@ static ciuki_pid_t launch_spawn(struct launch_job *job)
         argv[i]=options->search;
         break;
     }
-    ciuki_pid_t pid=ciuki_spawn(job->program.path,argv,job->env,job->mapping,job->mappings,0);
+    ciuki_pid_t pid=job->cwd ? ciuki_spawn_cwd(job->program.path,argv,job->env,job->mapping,job->mappings,0,job->cwd) :
+        ciuki_spawn(job->program.path,argv,job->env,job->mapping,job->mappings,0);
     int error=errno;free(options);errno=error;return pid;
 }
 static void *launcher_run(void *unused)
@@ -584,8 +587,9 @@ static int launch_prepare(struct desktop *d, const struct desk_program *program,
      * profile and PIF apply, or Files' "--settings=<path>". */
     if (graphical && (kind || takes_file || !strcmp(program->name,"dosbox")) && d->launch_arg) argv[at++]=d->launch_arg;
     /* Run dialog: the typed arguments after the desktop's own. */
-    if (d->launch_argv[0]) for (unsigned k=0; k<6 && d->launch_argv[k] && at<LAUNCH_ARGV-1; k++) argv[at++]=d->launch_argv[k];
+    if (d->launch_argv[0]) for (unsigned k=0; k<CIUKI_ARGV_MAX && d->launch_argv[k] && at<LAUNCH_ARGV-1; k++) argv[at++]=d->launch_argv[k];
     unsigned used=0;
+    if (d->launch_cwd && launch_strings(job,&used,d->launch_cwd,&job->cwd)) return E2BIG;
     for (unsigned k=0;k<at;k++) if (launch_strings(job,&used,argv[k],&job->argv[k])) return E2BIG;
     job->argv[at]=NULL;
     /* Window size hint for graphical clients; the protocol has no query. */
@@ -2933,6 +2937,9 @@ struct links_worker {
     /* fx-pif: DOS program shortcut keys, scanned with the links. */
     struct dosbox_hotkey_entry dos_scratch[DESK_DOS_HOTKEYS], dos_published[DESK_DOS_HOTKEYS];
     unsigned dos_scratch_count, dos_count;
+    unsigned cancel_launch,repair_result;uint64_t resolve_deadline;
+    int repair_question,repair_answer;
+    char repair_source[FM_PATH],repair_target[260];
     unsigned requested_origin, completed_origin; /* fx-autorun: DESK_LAUNCH_* of the queued record launch */
     struct desk_link_entry published[DESK_LINKS], scratch[DESK_LINKS];
     struct link_stamp published_stamps[DESK_LINKS], scratch_stamps[DESK_LINKS];
@@ -3065,6 +3072,42 @@ static void links_history_once(struct links_worker *w)
     w->history_busy=0; w->history_done=1; w->history_error=error;
     desk_wake(w->desktop); pthread_mutex_unlock(&w->mutex);
 }
+static int link_cancelled(void *arg)
+{
+    struct links_worker *w=arg;
+    return __atomic_load_n(&w->cancel_launch,__ATOMIC_ACQUIRE) || monotonic()>=w->resolve_deadline;
+}
+static int link_cancel(struct desktop *d)
+{
+    (void)d;struct links_worker *w=links_worker;if(!w)return 0;
+    pthread_mutex_lock(&w->mutex);int active=w->launch_requested || w->launch_busy;
+    if(active){__atomic_store_n(&w->cancel_launch,1,__ATOMIC_RELEASE);pthread_cond_signal(&w->changed);}
+    pthread_mutex_unlock(&w->mutex);return active;
+}
+static void link_repair_answer(struct desktop *d,int yes)
+{
+    (void)d;struct links_worker *w=links_worker;if(!w)return;
+    pthread_mutex_lock(&w->mutex);
+    if(w->repair_question){w->repair_answer=yes ? 1 : -1;pthread_cond_signal(&w->changed);}
+    pthread_mutex_unlock(&w->mutex);
+}
+/* Only the worker waits for the user's choice. The input thread publishes
+ * the question and signals the answer; filesystem work stays on this worker. */
+static int link_repair_accept(void *ctx,const char *source,const char *target)
+{
+    struct links_worker *w=ctx;
+    pthread_mutex_lock(&w->mutex);
+    snprintf(w->repair_source,sizeof(w->repair_source),"%s",source);
+    snprintf(w->repair_target,sizeof(w->repair_target),"%s",target);
+    w->repair_question=1;w->repair_answer=0;desk_wake(w->desktop);
+    while(!w->repair_answer && !__atomic_load_n(&w->cancel_launch,__ATOMIC_ACQUIRE))
+        pthread_cond_wait(&w->changed,&w->mutex);
+    int accepted=w->repair_answer==1 && !__atomic_load_n(&w->cancel_launch,__ATOMIC_ACQUIRE);
+    w->repair_question=0;
+    /* UI time is outside the bounded filesystem search budget. */
+    w->resolve_deadline=monotonic()+UINT64_C(3000000000);
+    pthread_mutex_unlock(&w->mutex);return accepted;
+}
 static void *links_thread(void *arg)
 {
     desk_worker_role("links");
@@ -3091,8 +3134,15 @@ static void *links_thread(void *arg)
              * fail explicitly and are never silently recreated. */
             struct desk_launch_record *old=malloc(sizeof(*old));
             int result=old ? link_read(NULL,w->edit_source,old) : -ENOMEM;
+            if(!result) {
+                struct desk_launch_record updated=w->edit_record;
+                if(strcmp(old->target,updated.target)) {
+                    updated.target_type=updated.target_dev=0;updated.target_ino=updated.target_size=0;updated.target_modified=0;
+                }
+                fm_link_identity(fm_native_vfs(),&updated);
+                result=desk_shortcut_write(w->edit_source,&updated);
+            }
             free(old);
-            if(!result)result=desk_shortcut_write(w->edit_source,&w->edit_record);
             pthread_mutex_lock(&w->mutex);
             w->edit_result=result;w->edit_done=1;w->edit_busy=0;w->scan_requested=1;
             desk_wake(w->desktop);pthread_mutex_unlock(&w->mutex);
@@ -3120,9 +3170,14 @@ static void *links_thread(void *arg)
             w->browse_count=count; w->browse_error=error; w->browse_busy=0; w->browse_done=1;
             desk_wake(w->desktop); pthread_mutex_unlock(&w->mutex);
         } else if (launch) {
+            w->resolve_deadline=monotonic()+UINT64_C(3000000000);
+            struct fm_link_resolution resolution={.cancelled=link_cancelled,.accept=link_repair_accept,.ctx=w};
             struct desk_launch_record *r=malloc(sizeof(*r));
             int result=-ENOMEM;
-            if (r && launch==3) { *r=w->requested_record; result=0; }
+            if (r && launch==3) {
+                *r=w->requested_record;
+                result=fm_launch_record_resolve_ex(fm_native_vfs(),r,&resolution);
+            }
             else if(r && launch==2){
                 memset(r,0,sizeof(*r));snprintf(r->label,sizeof(r->label),"Install");
                 snprintf(r->target,sizeof(r->target),"%s",path);r->show=1;
@@ -3130,20 +3185,22 @@ static void *links_thread(void *arg)
                 char *slash=strrchr(r->directory,'/');if(slash)*slash=0;
                 result=0;
             }else if(r && launch==4) {
-                result=fm_launch_resolve(fm_native_vfs(),path,NULL,r);
+                result=fm_launch_resolve_ex(fm_native_vfs(),path,NULL,r,&resolution);
                 if (result==1) result=0; /* folder is a Files launch record */
                 if (!strncmp(path,"/system/settings/open-",22)) (void)unlink(path);
             }else if(r) {
-                result=fm_launch_resolve(fm_native_vfs(),path,NULL,r);
+                result=fm_launch_resolve_ex(fm_native_vfs(),path,NULL,r,&resolution);
                 if (result==1) result=0;
             }
             if (r && result==-ENOEXEC && launch!=2) {
                 char unresolved[260]; snprintf(unresolved,sizeof(unresolved),"%s",r->target[0]?r->target:path);
                 result=open_with_record(unresolved,r);
             }
+            /* A direct executable launch has no shortcut file to repair. */
+            if(!result && link_cancelled(w))result=-ECANCELED;
             if (!result) result=ciuki_win32_shell_launch_origin(r,w->completed_origin);
             free(r);
-            pthread_mutex_lock(&w->mutex); w->result=result; w->completed=1; w->launch_busy=0; w->scan_requested=1; desk_wake(w->desktop); pthread_mutex_unlock(&w->mutex);
+            pthread_mutex_lock(&w->mutex); w->repair_result=resolution.result; w->result=result; w->completed=1; w->launch_busy=0; w->scan_requested=1; desk_wake(w->desktop); pthread_mutex_unlock(&w->mutex);
         } else links_scan_once(w,games);
     }
     return NULL;
@@ -3256,8 +3313,8 @@ static int link_launch_async(struct desktop *d,const struct desk_launch_record *
     const char *source=NULL;
     for (unsigned k=0;k<d->v3_link_count;k++) if (!memcmp(record,&d->v3_links[k].launch,sizeof(*record))) source=d->v3_links[k].source;
     if (!desk_launch_valid(record)) { pthread_mutex_unlock(&w->mutex); return -EINVAL; }
-    if (source) { snprintf(w->source,sizeof(w->source),"%s",source); w->launch_requested=1; w->requested_origin=0; }
-    else { w->requested_record=*record; w->launch_requested=3; w->requested_origin=d->launch_request.origin; }
+    if (source) { snprintf(w->source,sizeof(w->source),"%s",source); w->launch_requested=1;__atomic_store_n(&w->cancel_launch,0,__ATOMIC_RELEASE); w->requested_origin=0; }
+    else { w->requested_record=*record; w->launch_requested=3;__atomic_store_n(&w->cancel_launch,0,__ATOMIC_RELEASE); w->requested_origin=d->launch_request.origin; }
     d->launch_link_until=d->now_ns+5000000000ull;
     desk_cursor_update(d);
     pthread_cond_signal(&w->changed); pthread_mutex_unlock(&w->mutex); return 0;
@@ -3280,7 +3337,7 @@ static int shell_open_path(struct desktop *d,const char *path)
     if (!w || pthread_mutex_trylock(&w->mutex)) return -EBUSY;
     int e=0;
     if (w->launch_requested || w->launch_busy || w->completed) e=-EBUSY;
-    else { d->launch_link_until=d->now_ns+5000000000ull; desk_cursor_update(d); strcpy(w->source,path); w->launch_requested=4; pthread_cond_signal(&w->changed); }
+    else { d->launch_link_until=d->now_ns+5000000000ull; desk_cursor_update(d); strcpy(w->source,path); w->launch_requested=4;__atomic_store_n(&w->cancel_launch,0,__ATOMIC_RELEASE); pthread_cond_signal(&w->changed); }
     pthread_mutex_unlock(&w->mutex); return e;
 }
 extern uint32_t desk_w32_exchange(const void *,uint32_t,void *,uint32_t,uint32_t *) __attribute__((weak));
@@ -3299,7 +3356,7 @@ static int install_program(struct desktop *d,const char *path)
     int e=0;
     if(w->launch_requested || w->launch_busy || w->completed)e=-EBUSY;
     else if(strlen(path)>=sizeof(w->source))e=-ENAMETOOLONG;
-    else {d->launch_link_until=d->now_ns+5000000000ull;desk_cursor_update(d);strcpy(w->source,path);w->launch_requested=2;pthread_cond_signal(&w->changed);}
+    else {d->launch_link_until=d->now_ns+5000000000ull;desk_cursor_update(d);strcpy(w->source,path);w->launch_requested=2;__atomic_store_n(&w->cancel_launch,0,__ATOMIC_RELEASE);pthread_cond_signal(&w->changed);}
     pthread_mutex_unlock(&w->mutex);return e;
 }
 static void links_start(struct desktop *d)
@@ -3314,7 +3371,7 @@ static void links_start(struct desktop *d)
     fm_registry_exchange=desk_w32_exchange;
     if (pthread_create(&w->thread,NULL,links_thread,w)) { pthread_cond_destroy(&w->changed); pthread_mutex_destroy(&w->mutex); free(w); return; }
     links_worker=w;
-    d->install_program=install_program; d->open_path=shell_open_path;
+    d->cancel_link=link_cancel;d->repair_link=link_repair_answer;d->install_program=install_program; d->open_path=shell_open_path;
     fm_registry_exchange=desk_w32_exchange;
     d->v3_links_list=links_snapshot; d->v3_link_read=link_cached; d->v3_launch=link_launch_async;
     d->v3_link_save=link_save_async;d->v3_link_icon=link_icon_cached;
@@ -3343,6 +3400,17 @@ static void links_service(struct desktop *d)
     }
     int edit_done=w->edit_done,edit_result=w->edit_result;w->edit_done=0;
     int completed=w->completed, result=w->result; w->completed=0;
+    unsigned repair_result=w->repair_result;
+    int repair_question=w->repair_question==1;
+    char repair_text[640];
+    if(repair_question) {
+        w->repair_question=2;
+        snprintf(repair_text,sizeof(repair_text),"The shortcut target was found at %s. Update the shortcut and open it?",w->repair_target);
+    }
+    if(completed && repair_result==FM_LINK_REPAIRED && result>=0)
+        snprintf(d->notice,sizeof(d->notice),"Shortcut target updated.");
+    else if(completed && repair_result==FM_LINK_AMBIGUOUS)
+        snprintf(d->notice,sizeof(d->notice),"Several files match. Choose the shortcut target in Properties.");
     unsigned origin=completed ? w->completed_origin : 0;
 
     int run_done=w->run_done,run_result=w->run_result;
@@ -3387,6 +3455,10 @@ static void links_service(struct desktop *d)
         strcpy(w->browse_path,d->sh.run->browse_path); w->browse_requested=1; d->sh.run->browse_pending=0; pthread_cond_signal(&w->changed);
     }
     pthread_mutex_unlock(&w->mutex);
+    if(repair_question) {
+        if(d->shell)desk_shell_confirm(d,"Repair Shortcut",repair_text,DU_DLG_ICON_QUESTION,SH_CONFIRM_LINK_REPAIR);
+        else link_repair_answer(d,0);
+    }
     if(edit_done){
         d->v3_links_force|=DESK_LINKS_SCAN;d->v3_links_next=0;
         if(edit_result<0)desk_shell_notice(d,"Shortcut Properties","The shortcut could not be saved. Check that the file is still available and writable.",1);
@@ -3402,7 +3474,7 @@ static void links_service(struct desktop *d)
     /* fx-autorun: AutoPlay reports its own Windows launch (and keeps quiet
      * where the Win32 personality already showed the refusal). */
     if (completed && origin==DESK_LAUNCH_AUTOPLAY) desk_autoplay_completed(d,result);
-    else if (completed && result<0) desk_shell_notice(d,"Programs","This shortcut is unavailable or its target could not be started.",1);
+    else if (completed && result<0 && result!=-ECANCELED) desk_shell_notice(d,"Programs","This shortcut is unavailable or its target could not be started.",1);
     if (run_done) desk_run_result(d,command,run_result<0 ? run_result : 0);
 }
 /* fx-exeicons: the own-icon worker wakes the desktop when it published. */

@@ -458,7 +458,7 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
     /* Own-session class: an authenticated interactive session. */
     if (!dos_process_interactive(p)) return -EPERM;
     if (op < CIUKI_DOSVM_CREATE || (op > CIUKI_DOSVM_WAIT_PRESENT &&
-        op != CIUKI_DOSVM_TEXT && op != CIUKI_DOSVM_MARK &&
+        op != CIUKI_DOSVM_TEXT && op != CIUKI_DOSVM_SESSION && op != CIUKI_DOSVM_MARK &&
         op != CIUKI_DOSVM_TEXT_CHUNK && op != CIUKI_DOSVM_POLICY &&
         op != CIUKI_DOSVM_CLIP_REQUEST && op != CIUKI_DOSVM_CLIP_COMPLETE)) return -EINVAL;
     if (tf->edx != sizeof(struct ciuki_dosvm_command)) return -EINVAL;
@@ -508,6 +508,10 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
     if (op == CIUKI_DOSVM_FOCUS || op == CIUKI_DOSVM_FULLSCREEN || op == CIUKI_DOSVM_BACKGROUND || op == CIUKI_DOSVM_MARK) {
         if (c.focused > 1) return -EINVAL;
         allowed.focused = c.focused;
+    }
+    if (op==CIUKI_DOSVM_SESSION) {
+        if (c.text.capacity>68 || (c.text.capacity && (!c.text.buffer || c.text.buffer>UINT32_MAX-c.text.capacity))) return -EINVAL;
+        allowed.text.buffer=c.text.buffer;allowed.text.capacity=c.text.capacity;
     }
     if (op==CIUKI_DOSVM_TEXT) {
         if (!c.text.buffer || !c.text.capacity || c.text.capacity>CIUKI_DOSVM_TEXT_MAX || c.text.buffer>UINT32_MAX-c.text.capacity) return -EINVAL;
@@ -692,6 +696,11 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
             v->guest_keys=(uint16_t)c.policy.guest_keys;   /* fx-pif: PIF Windows shortcut keys */
             if (v->window_marking) dosvm_kbd_release(v);
             dosvm_idle_wake(v);
+        } else if (op == CIUKI_DOSVM_SESSION) {
+            char directory[68];uint32_t page=0;
+            e=dosvm_file_session ? dosvm_file_session(v,directory,c.text.capacity,&page) : -EOPNOTSUPP;
+            if (!e && c.text.capacity) e=copy_to_user(c.text.buffer,directory,strlen(directory)+1);
+            if (!e) c.text.code_page=page;
         } else if (op == CIUKI_DOSVM_TEXT_CHUNK) {
             dosvm_vga_sync(v,true);
             unsigned rows=0;
@@ -702,7 +711,7 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
         }
         else if (op==CIUKI_DOSVM_MARK) {
             if (c.focused && (!b->focused || v->fullscreen)) e=-EACCES;
-            else { v->clipboard_mark=c.focused!=0; dosvm_idle_wake(v); }
+            else { v->clipboard_mark=c.focused!=0; if(c.focused)dosvm_kbd_release(v); dosvm_idle_wake(v); }
         } else if (op==CIUKI_DOSVM_TEXT) {
             /* BIOS data-area layout: V7 VGA Technical Reference, table 4-4.
              * Validate guest-controlled geometry before accessing the text aperture. */
@@ -724,7 +733,7 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
                     e=dosvm_read(v,(mode==7 ? 0xb0000 : 0xb8000)+page+y*columns*2,raw,columns*2);
                     if (!e) { for (unsigned x=0;x<columns;x++) line[x]=raw[2*x]; e=copy_to_user(c.text.buffer+y*columns,line,columns); }
                 }
-                if (!e) { c.text.columns=columns; c.text.rows=rows+1; c.text.cell_height=height; c.changed=count; }
+                if (!e) { uint32_t page=0; if (dosvm_file_session) (void)dosvm_file_session(v,0,0,&page); c.text.code_page=page; c.text.columns=columns; c.text.rows=rows+1; c.text.cell_height=height; c.changed=count; }
             }
         }
         else if (op == CIUKI_DOSVM_LAUNCH) {

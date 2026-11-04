@@ -2744,6 +2744,14 @@ struct ciuki_spawn_args {
     uint32_t reserved; /* 28 */
 };
 
+/* SPAWN accepts either the original request or this sized extension.
+ * cwd is a user path pointer (0 inherits); resolved as the child before
+ * publication. The executable remains an independent path. */
+struct ciuki_spawn_cwd_args {
+    struct ciuki_spawn_args spawn;
+    uint32_t cwd;
+};
+
 struct ciuki_thread_args {
     uint32_t size; /* 0 */
     uint32_t entry; /* 4 */
@@ -3381,6 +3389,7 @@ struct ciuki_pthread_condattr {
  * ENOENT for no such program. No record is retroactively attributed. */
 #define CIUKI_DOSVM_TITLE_LIST 24u
 #define CIUKI_DOSVM_TITLE_REMOVE 25u
+#define CIUKI_DOSVM_SESSION 26u /* owner: text buffer receives guest cwd; text.code_page is guest OEM page */
 #define CIUKI_DOSVM_TITLE_TEXT_MAX 4096u
 /* TITLE_LIST only: explicit opt-in to paged ID/KiB/root rows, name cursor
  * and focused continuation. Version 1 keeps complete NAME/KiB rows. */
@@ -3474,7 +3483,8 @@ struct ciuki_dosvm_clip {
     uint32_t buffer;
     uint32_t capacity;
     int32_t result; /* 0 success, negative errno failure */
-    uint32_t reserved[3];
+    uint32_t code_page; /* guest OEM page for this request */
+    uint32_t reserved[2];
 };
 struct ciuki_dosvm_text {
     uint32_t buffer;
@@ -3482,7 +3492,8 @@ struct ciuki_dosvm_text {
     uint32_t columns;
     uint32_t rows;
     uint32_t cell_height;
-    uint32_t reserved[5];
+    uint32_t code_page; /* guest OEM page; zero means not available */
+    uint32_t reserved[4];
 };
 struct ciuki_dosvm_command {
     uint32_t version; /* 0 */

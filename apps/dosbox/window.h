@@ -10,7 +10,6 @@
 #define DOSBOX_TOOLBAR 28
 #define DOSBOX_VIEW_HEIGHT (480-DOSBOX_TOOLBAR)
 #define DOSBOX_PROFILE_KEYS (DOSBOX_KEYS_MAX*4u)
-#define DOSBOX_PASTE_KEYS 4096u
 enum dosbox_action { DB_NONE, DB_MARK, DB_COPY, DB_PASTE, DB_FULLSCREEN, DB_APPLY, DB_CANCEL_MARK, DB_EXPORT_PIF };
 struct dosbox_window {
     struct dosbox_profile profile, draft;

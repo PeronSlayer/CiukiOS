@@ -45,6 +45,9 @@ int dos_clip_recv(struct ciuki_message *m) { return ciuki_channel_recv(3,m,DONTW
 int dos_clip_action(unsigned action) { assert(!action); return 0; }
 int dos_clip_input(const struct desk_packet *p) { (void)p; return 0; }
 void dos_clip_tick(int focused) { (void)focused; }
+void dos_clip_policy(int fast) { assert(fast==0 || fast==1); }
+void dos_clip_focus(int focused) { assert(focused==0 || focused==1); }
+int dos_clip_error(void) { return 0; }
 int dos_clip_marking(void) { return 0; }
 int dos_clip_pasting(void) { return 0; }
 int dos_clip_dirty(void) { return 0; }

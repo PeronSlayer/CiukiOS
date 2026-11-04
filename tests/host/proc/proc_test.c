@@ -608,6 +608,17 @@ static int snapshot_read(void *cookie, uint32_t off, void *dst, uint32_t bytes)
     }
     return fixture_read(cookie, off, dst, bytes);
 }
+static unsigned child_cwd_calls;
+int px_chdir(struct process *p,const char *path)
+{
+    CHECK(p!=proc_current() && !p->published && p->state==PROC_PREPARING);
+    child_cwd_calls++;
+    if(!strcmp(path,"/missing"))return -ENOENT;
+    if(!strcmp(path,"/denied"))return -EACCES;
+    CHECK(!strcmp(path,"/other folder") || !strcmp(path,"/mnt/d/work"));
+    p->cwd=!strcmp(path,"/other folder") ? (void *)0x1234 : (void *)0x5678;
+    return 0;
+}
 static int snapshot_open(void *cwd, const char *path, struct ciuki_file *file)
 {
     (void)cwd; CHECK(!strcmp(path, "/fixture"));
@@ -653,6 +664,20 @@ static void test_spawn_syscall(void)
     stop_collect(child); CHECK(proc_reap(p, child) == 0);
     g_current = pt->task;
     CHECK(pages_used == baseline_pages && heap_blocks == baseline_heap);
+    for(unsigned k=0;k<4;k++) {
+        args=prepare_spawn_args(p);uint32_t base=CIUKI_IMAGE_BASE+PAGE_SIZE;
+        struct ciuki_spawn_cwd_args extended;
+        CHECK(!ua_read(p->memory,&extended.spawn,args,sizeof(extended.spawn)));
+        extended.spawn.size=sizeof(extended);extended.cwd=base+800;
+        const char *dirs[]={"/other folder","/mnt/d/work","/missing","/denied"};
+        CHECK(!ua_write(p->memory,extended.cwd,dirs[k],strlen(dirs[k])+1));
+        CHECK(!ua_write(p->memory,args,&extended,sizeof(extended)));
+        unsigned before=child_cwd_calls;int launched=proc_spawn(args);
+        CHECK(child_cwd_calls==before+1 && !p->cwd);
+        if(k<2) {struct process *c=proc_find((uint32_t)launched);CHECK(c && c->cwd==(k ? (void *)0x5678 : (void *)0x1234));stop_collect(c);CHECK(!proc_reap(p,c));}
+        else CHECK(launched==(k==2 ? -ENOENT : -EACCES));
+        g_current=pt->task;CHECK(pages_used==baseline_pages && heap_blocks==baseline_heap);
+    }
     args = prepare_spawn_args(p); corrupt_snapshot = true;
     CHECK(proc_spawn(args) == -ENOEXEC); corrupt_snapshot = false;
     CHECK(!pt->operation && !pt->cleanup && pages_used == baseline_pages && heap_blocks == baseline_heap);
@@ -1023,6 +1048,7 @@ static void test_elf_cooperative(void)
 }
 int main(int argc, char **argv)
 {
+    setvbuf(stdout,NULL,_IONBF,0);
     ram = calloc(HOST_PAGES, PAGE_SIZE); CHECK(ram);
     controller.state = T_RUNNING;
     test_bounded_mapping(); test_elf(); test_elf_cooperative(); test_arena(); test_stack(); test_queue(); test_processes(); test_stopped_thread_creation(); test_creation_failure(); test_spawn_syscall(); test_limits(); test_enumeration();

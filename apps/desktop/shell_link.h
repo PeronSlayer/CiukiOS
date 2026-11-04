@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
- * CiukiOS .lnk v3: magic[8], show, signed icon index, five u32 lengths,
+ * CiukiOS .lnk v3/v4: magic[8], show, signed icon index, five u32 lengths,
  * u32 hotkey (upper 16 bits zero); counted UTF-8 label,target,args,cwd,icon. No NULs.
+ * v4 adds 32 bytes of local target identity before the strings. v3 remains readable.
  * This is the f5-15 IShellLink writer hand-off, not MS-SHLLINK decoding. */
 #ifndef CIUKI_SHELL_LINK_H
 #define CIUKI_SHELL_LINK_H
@@ -39,7 +40,20 @@ struct desk_launch_record {
     uint32_t show;
     int32_t icon_index;
     uint32_t hotkey;
+    uint64_t target_ino, target_size;
+    int64_t target_modified;
+    uint32_t target_dev, target_type; /* 0: legacy/no identity; fm_type + 1 */
 };
+/* A chain carries one opaque argument tail. Two tails are ambiguous and
+ * refused; an inner link's explicit cwd takes precedence, as in the Files
+ * resolver. Never erase the outer tail merely by reading another link. */
+static inline int desk_link_inherit(const struct desk_launch_record *outer,struct desk_launch_record *inner)
+{
+    if(outer->arguments[0] && inner->arguments[0])return 0;
+    if(!inner->arguments[0])strcpy(inner->arguments,outer->arguments);
+    if(!inner->directory[0])strcpy(inner->directory,outer->directory);
+    return 1;
+}
 struct desk_link_entry {
     struct desk_launch_record launch;
     char source[260]; /* re-read at activation; never launch stale cached bytes */
@@ -114,12 +128,21 @@ static inline int desk_launch_valid(const struct desk_launch_record *r)
 }
 static inline int desk_link_decode(const uint8_t *bytes, unsigned count, struct desk_launch_record *out)
 {
-    if (!bytes || !out || count<40 || count>DESK_LINK_BYTES || memcmp(bytes,"CIUKLNK3",8)) return 0;
+    if (!bytes || !out || count<40 || count>DESK_LINK_BYTES) return 0;
+    int identity=!memcmp(bytes,"CIUKLNK4",8);
+    if ((!identity && memcmp(bytes,"CIUKLNK3",8)) || (identity && count<72)) return 0;
     memset(out,0,sizeof(*out)); out->show=desk_link_get32(bytes+8); out->icon_index=(int32_t)desk_link_get32(bytes+12);
     out->hotkey=desk_link_get32(bytes+36);
     char *fields[]={out->label,out->target,out->arguments,out->directory,out->icon};
     const unsigned caps[]={sizeof(out->label),sizeof(out->target),sizeof(out->arguments),sizeof(out->directory),sizeof(out->icon)};
-    unsigned offset=40;
+    unsigned offset=identity ? 72 : 40;
+    if(identity) {
+        out->target_ino=desk_link_get32(bytes+40)|(uint64_t)desk_link_get32(bytes+44)<<32;
+        out->target_size=desk_link_get32(bytes+48)|(uint64_t)desk_link_get32(bytes+52)<<32;
+        out->target_modified=(int64_t)(desk_link_get32(bytes+56)|(uint64_t)desk_link_get32(bytes+60)<<32);
+        out->target_dev=desk_link_get32(bytes+64);out->target_type=desk_link_get32(bytes+68);
+        if(out->target_type>3)return 0;
+    }
     for (unsigned k=0;k<5;k++) {
         unsigned n=desk_link_get32(bytes+16+k*4);
         if (n>=caps[k] || n>count-offset || !desk_link_utf8(bytes+offset,n)) return 0;
@@ -129,14 +152,21 @@ static inline int desk_link_decode(const uint8_t *bytes, unsigned count, struct 
 }
 static inline unsigned desk_link_encode(const struct desk_launch_record *r, uint8_t *out, unsigned cap)
 {
-    if (!r || !out || cap<40 || !desk_launch_valid(r)) return 0;
+    if (!r || !out || cap<40 || r->target_type>3 || !desk_launch_valid(r)) return 0;
     const char *fields[]={r->label,r->target,r->arguments,r->directory,r->icon};
-    unsigned total=40;
+    unsigned header=r->target_type ? 72 : 40;
+    unsigned total=header;
     for (unsigned k=0;k<5;k++) total+=(unsigned)strlen(fields[k]);
     if (total>cap || total>DESK_LINK_BYTES) return 0;
-    memset(out,0,40); memcpy(out,"CIUKLNK3",8); desk_link_put32(out+8,r->show); desk_link_put32(out+12,(uint32_t)r->icon_index);
+    memset(out,0,header); memcpy(out,header==72 ? "CIUKLNK4" : "CIUKLNK3",8); desk_link_put32(out+8,r->show); desk_link_put32(out+12,(uint32_t)r->icon_index);
     desk_link_put32(out+36,r->hotkey);
-    unsigned offset=40;
+    if(header==72) {
+        desk_link_put32(out+40,(uint32_t)r->target_ino);desk_link_put32(out+44,(uint32_t)(r->target_ino>>32));
+        desk_link_put32(out+48,(uint32_t)r->target_size);desk_link_put32(out+52,(uint32_t)(r->target_size>>32));
+        desk_link_put32(out+56,(uint32_t)r->target_modified);desk_link_put32(out+60,(uint32_t)((uint64_t)r->target_modified>>32));
+        desk_link_put32(out+64,r->target_dev);desk_link_put32(out+68,r->target_type);
+    }
+    unsigned offset=header;
     for (unsigned k=0;k<5;k++) { unsigned n=(unsigned)strlen(fields[k]); desk_link_put32(out+16+k*4,n); memcpy(out+offset,fields[k],n); offset+=n; }
     return total;
 }

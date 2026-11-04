@@ -539,6 +539,17 @@ ciuki_pid_t ciuki_spawn(const char *path, char *const argv[], char *const env[],
     return p->pid;
 }
 
+/* These gate cases launch catalogue programs with inherited cwd. Explicit
+ * child cwd is exercised by shell_launch_test's real child fixture; refuse
+ * it here until the replay models per-process directories. */
+ciuki_pid_t ciuki_spawn_cwd(const char *path, char *const argv[], char *const env[],
+                          const struct ciuki_spawn_fd *mapping, uint32_t count,
+                          uint32_t flags, const char *cwd)
+{
+    if (cwd) { errno=ENOSYS; return -1; }
+    return ciuki_spawn(path,argv,env,mapping,count,flags);
+}
+
 static uint32_t proc_records(void *buffer, uint32_t bytes)
 {
     struct ciuki_proc_system sys = {.version = CIUKI_PROC_VERSION, .size = sizeof(sys), .tick_hz = 1000,

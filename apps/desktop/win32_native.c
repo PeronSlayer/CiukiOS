@@ -264,7 +264,7 @@ static const struct desk_w32_supervisor_ops supervision={spawn_service,record_se
 static pthread_mutex_t launch_lock=PTHREAD_MUTEX_INITIALIZER;
 static unsigned launch_inflight;
 static int launch_published;
-static struct {int ready,fd,pid,kind;uint32_t show;unsigned origin;char title[64];struct desk_launch_record record;} pending;
+static struct {int ready,fd,pid,kind;uint32_t show;unsigned origin;char title[64];struct desk_launch_record record;struct desk_dos_startup dos;} pending;
 /* Published before the frame thread may admit a PE transport. No frame-thread
  * wait on the sleeping launch worker, and no origin inferred from focus. */
 static unsigned autoplay_inflight;
@@ -326,11 +326,19 @@ static int launch_execute(enum desk_w32_kind kind,const struct desk_launch_recor
             pause_io();
         }
     }
+    /* Metadata and removable-media discovery can sleep. Prepare on this
+     * worker before taking the mailbox lock; the input thread only consumes
+     * the immutable startup fields. */
+    struct desk_dos_startup dos;
+    if(kind==DESK_W32_DOS){
+        int e=desk_w32_dos_prepare(r,&dos);if(e)return e;
+    }
     pthread_mutex_lock(&launch_lock);
     if(pending.ready){pthread_mutex_unlock(&launch_lock);return -EBUSY;}
     int result=-EIO;
     if(kind==DESK_W32_ELF || kind==DESK_W32_DOS){
         pending.ready=1;pending.kind=kind;pending.record=*r;pending.origin=origin;
+        if(kind==DESK_W32_DOS)pending.dos=dos;
         pthread_mutex_unlock(&launch_lock);
         __atomic_store_n(&launch_published,1,__ATOMIC_RELEASE);desk_wake(owner);return 0;
     }
@@ -396,7 +404,18 @@ int desk_w32_launch_wait(enum desk_w32_kind kind,const struct desk_launch_record
     return result;
 }
 /* Preserve the existing launcher's program identity, task authority, child
- * ledger and native-client permissions. Its six-argument bound remains. */
+ * ledger and native-client permissions. Arguments and cwd are snapshotted by the same launcher. */
+extern int ciuki_devctl(int,uint32_t,void *,uint32_t) __attribute__((weak));
+__attribute__((weak)) int desk_w32_dos_media(void)
+{
+    if(!ciuki_devctl)return -ENOSYS;
+    int fd=open("/dev/media",O_RDONLY);if(fd<0)return -errno;
+    struct ciuki_media_state media={.version=CIUKI_MEDIA_VERSION,.size=sizeof(media)};
+    int e=ciuki_devctl(fd,MEDIA_GET_STATE,&media,sizeof(media)) ? -errno : 0;
+    close(fd);if(e)return e;
+    for(unsigned i=3;i<26;i++)if(media.removable_mask&(1u<<i))return (int)i;
+    return -ENODEV;
+}
 int desk_w32_native_shortcut(struct desktop *d,const struct desk_launch_record *r)
 {
     if(!d->launch || !desk_launch_valid(r))return -EINVAL;
@@ -415,24 +434,23 @@ int desk_w32_native_shortcut(struct desktop *d,const struct desk_launch_record *
         char trusted[80];snprintf(trusted,sizeof(trusted),"/Programs/%s",name);
         if(strcmp(program.path,trusted))return -EPERM;
     }
-    if(r->directory[0]){
-        char requested[260],current[260];
+    char requested[260];
+    if (r->directory[0]) {
         e=desk_w32_native_path(r->directory,requested,sizeof(requested));if(e)return e;
-        if(!getcwd(current,sizeof(current)))return -errno;
-        /* No process-wide chdir on the input thread. A distinct cwd needs a
-         * native spawn-cwd interface; refuse rather than lose capabilities. */
-        if(strcmp(requested,current))return -EOPNOTSUPP;
+    } else {
+        strcpy(requested,program.path);char *slash=strrchr(requested,'/');
+        if (slash==requested) slash[1]=0; else if (slash) *slash=0;
     }
-    char text[1024];strcpy(text,r->arguments);char *words[6]={0};
-    int n=desk_w32_arguments(text,words,6);if(n<0)return n;
-    const char *saved[6],*arg=d->launch_arg;
+    char text[1024];strcpy(text,r->arguments);char *words[CIUKI_ARGV_MAX]={0};
+    int n=desk_w32_arguments(text,words,CIUKI_ARGV_MAX-8);if(n<0)return n;
+    const char *saved[CIUKI_ARGV_MAX],*arg=d->launch_arg,*cwd=d->launch_cwd;
     memcpy(saved,d->launch_argv,sizeof(saved));
-    d->launch_arg=NULL;
-    for(unsigned k=0;k<6;k++)d->launch_argv[k]=k<(unsigned)n ? words[k] : NULL;
+    d->launch_arg=NULL;d->launch_cwd=requested;
+    for(unsigned k=0;k<CIUKI_ARGV_MAX;k++)d->launch_argv[k]=k<(unsigned)n ? words[k] : NULL;
     int saved_show=d->launch_show;d->launch_show=(int)r->show;
     int pid=d->launch(d,&program),error=errno;
     d->launch_show=saved_show;
-    d->launch_arg=arg;memcpy(d->launch_argv,saved,sizeof(saved));
+    d->launch_arg=arg;d->launch_cwd=cwd;memcpy(d->launch_argv,saved,sizeof(saved));
     if(pid>=0)return pid;
     return pid==-1 ? -(error ? error : EIO) : pid;
 }
@@ -808,13 +826,14 @@ void desk_w32_poll(struct desktop *d)
             desk_launch_origin(d,pending.origin,NULL);
             int result;
             if(pending.kind==DESK_W32_DOS){
-                char command[260];result=desk_w32_dos_command(&pending.record,command,sizeof(command));
+                const struct desk_dos_startup *startup=&pending.dos;
                 int saved_show=d->launch_show;d->launch_show=(int)pending.record.show;
-                if(!result)result=desk_task_launch(d,"dosbox",command);
+                const char *args[]={"--executable",startup->executable,"--arguments",startup->arguments,"--directory",startup->directory,"--profile-key",startup->profile};
+                result=desk_task_launch_args(d,"dosbox",args,8);
                 d->launch_show=saved_show;
             }else result=desk_w32_native_shortcut(d,&pending.record);
             memset(&d->launch_request,0,sizeof(d->launch_request));
-            if(result<0)desk_shell_notice(d,"Programs","The program could not be started with its requested arguments or working directory.",1);
+            if(result<0)desk_shell_notice(d,"Programs",result==-ENOENT ? "The program or its working directory could not be found." : result==-ENOTDIR ? "Start in must name a directory." : "The program could not be started with its requested arguments or working directory.",1);
             pending.ready=0;
         }
         if(pending.ready){

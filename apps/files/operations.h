@@ -42,6 +42,10 @@ int fm_associate(const char *path, const char *program);
 int fm_browser_default(void);
 int fm_association(const char *path, const char *verb, struct desk_launch_record *);
 /* 0 program/document/URL, 1 folder, negative errno. Re-read links on use. */
+struct fm_link_resolution;
+int fm_link_repair(const struct fm_vfs *,const char *,struct desk_launch_record *,struct fm_link_resolution *);
+int fm_launch_resolve_ex(const struct fm_vfs *,const char *,const char *,struct desk_launch_record *,struct fm_link_resolution *);
+int fm_launch_record_resolve_ex(const struct fm_vfs *,struct desk_launch_record *,struct fm_link_resolution *);
 int fm_launch_resolve(const struct fm_vfs *, const char *path, const char *verb, struct desk_launch_record *);
 int fm_command_record(const char *, const char *, struct desk_launch_record *);
 int fm_launch_arguments(char *, char **, unsigned);

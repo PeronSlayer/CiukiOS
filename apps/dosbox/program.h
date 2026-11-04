@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <fcntl.h>
 #include "dosmode_settings.h"
+#include "profile_key.h"
 
 #define DOSBOX_PROFILE_MAGIC 0x34504644u /* DFP4: PIF settings and MS-DOS mode in one record */
 #define DOSBOX_PROFILE_MAGIC_V3 0x33504644u /* DFP3 (fx-pif), migrated on load */
@@ -129,21 +130,6 @@ static inline void dosbox_hotkey_text(uint32_t hotkey, char *out, size_t size)
              mods&DOSBOX_HOTKEY_SHIFT ? "Shift+" : "",name);
 }
 
-/* DOS executable names are case-insensitive. Arguments deliberately do not
- * identify another program. Quoted paths are not yet accepted by the typist. */
-static inline int dosbox_program_key(const char *command, char key[97])
-{
-    size_t n=strcspn(command," \t");
-    if (!n) { memcpy(key,"@PROMPT",8); return 0; }
-    if (n>96) { errno=EINVAL; return -1; }
-    for (size_t i=0;i<n;i++) {
-        unsigned char c=(unsigned char)command[i];
-        if (c<33 || c>126 || c=='"') { errno=EINVAL; return -1; }
-        if (c=='/') c='\\';
-        key[i]=(char)(c>='a' && c<='z' ? c-32 : c);
-    }
-    key[n]=0; return 0;
-}
 static inline void dosbox_profile_default(struct dosbox_profile *p, const char *command)
 {
     memset(p,0,sizeof(*p)); p->magic=DOSBOX_PROFILE_MAGIC;
@@ -153,6 +139,18 @@ static inline void dosbox_profile_default(struct dosbox_profile *p, const char *
     p->close_on_exit=1; p->background=1; p->warn=1; p->idle=50;
     p->screen=strcmp(p->key,"@PROMPT") ? DOSBOX_SCREEN_GRAPHICS : DOSBOX_SCREEN_WINDOW;
     p->screen_saver=1; p->windows_keys=DOSBOX_WINDOWS_KEYS;   /* Windows 98 Misc defaults */
+}
+/* A saved identity is a complete path, not an executable plus arguments.
+ * Spaces in it never become part of a typed guest command. */
+static inline int dosbox_profile_default_key(struct dosbox_profile *p,const char *key)
+{
+    char normalized[97];
+    if(dosbox_path_key(key,strlen(key),normalized) || strcmp(normalized,key)){errno=EINVAL;return -1;}
+    dosbox_profile_default(p,key);strcpy(p->key,key);
+    if(strchr(key,' '))p->command[0]=0; /* Only the launcher's FAT alias is typable. */
+    dosbox_dosmode_default(&p->dosmode,key);
+    p->screen=strcmp(key,"@PROMPT") ? DOSBOX_SCREEN_GRAPHICS : DOSBOX_SCREEN_WINDOW;
+    return 0;
 }
 static inline int dosbox_profile_path(const char *key, char *path, size_t size)
 {
@@ -276,8 +274,7 @@ static inline int dosbox_profile_mouse_save(const char *key, uint32_t quickedit,
 {
     struct dosbox_profile p;
     if (quickedit>1 || exclusive>1) { errno=EINVAL; return -1; }
-    dosbox_profile_default(&p,key);
-    if (strcmp(p.key,key)) { errno=EINVAL; return -1; }
+    if (dosbox_profile_default_key(&p,key)) return -1;
     int loaded=dosbox_profile_load(&p);
     if (loaded<0) return -1;
     if (!loaded) p.command[0]=0;
@@ -309,8 +306,7 @@ static inline int dosbox_profile_usage_save(const char *key, uint32_t usage)
 {
     struct dosbox_profile p;
     if (usage>DOSBOX_SCREEN_MAX) { errno=EINVAL; return -1; }
-    dosbox_profile_default(&p,key);
-    if (strcmp(p.key,key)) { errno=EINVAL; return -1; }
+    if (dosbox_profile_default_key(&p,key)) return -1;
     int loaded=dosbox_profile_load(&p);
     if (loaded<0) return -1;
     if (!loaded) p.command[0]=0;
@@ -346,19 +342,6 @@ static inline unsigned dosbox_profile_hotkeys(struct dosbox_hotkey_entry *out, u
         n++;
     }
     closedir(dir); return n;
-}
-/* The profile key of a DOS program opened by its native path (Files, desktop
- * icons): the command the desktop types for it (apps/desktop/win32_launch.c
- * desk_w32_dos_command: "C:" and the path, or "<drive>:" for /mnt/<drive>/).
- * A path with blanks cannot be typed and has no profile. */
-static inline int dosbox_native_key(const char *path, char key[97])
-{
-    char command[DOSBOX_COMMAND_MAX+1];
-    if (!path || path[0]!='/' || strpbrk(path," \t")) { errno=EINVAL; return -1; }
-    int n=!strncmp(path,"/mnt/",5) && path[5]>='a' && path[5]<='z' && path[6]=='/' ?
-        snprintf(command,sizeof(command),"%c:%s",path[5]-'a'+'A',path+6) : snprintf(command,sizeof(command),"C:%s",path);
-    if (n<0 || (size_t)n>=sizeof(command)) { errno=ENAMETOOLONG; return -1; }
-    return dosbox_program_key(command,key);
 }
 /* 1: an MS-DOS program the desktop starts in a DOS Box (desk_w32_identify:
  * MZ without a PE header, or a non-empty .COM/.BAT); 0: not; -1: errno. */

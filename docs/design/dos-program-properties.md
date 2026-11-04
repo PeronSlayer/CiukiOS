@@ -87,9 +87,13 @@ The merge rechecked [Microsoft Clipboard Operations](https://learn.microsoft.com
 and [Standard Clipboard Formats](https://learn.microsoft.com/en-us/windows/win32/dataxchg/standard-clipboard-formats).
 Both DOS interfaces use G5's desktop-owned store and its exclusive open/close
 protocol; the toolbar's toolkit text provider is bound to that transport.
-G17's toolbar keeps its rectangular text selection, UTF-8 conversion and
-bounded ASCII paste with the persisted fast-paste option. G5's window menu
-also retains graphics selection/DIB copy and Unicode-to-CP437 paced paste.
+G17's toolbar keeps its rectangular text selection and UTF-8 conversion.
+Toolbar and G5 menu Paste now call one guest-page-aware Unicode engine,
+with the persisted fast-paste option, CP437/850 conversion, queue retry,
+mark/focus suspension and cancellation cleanup. G5 retains graphics/DIB
+selection. Text copy and WINOLDAP OEM transfers use the guest page metadata;
+unsupported pages and conversion failures are explicit. The beta unified guest stays US CP437; the CP850 conversion engine is retained
+and tested independently, without enabling CP850 in the guest.
 The two marking modes cancel each other when changing interface, and paste
 and autorun are serialized. Menu selection coordinates and pixels pass
 through G17's guest viewport mapping, keeping the toolbar intact at every
@@ -528,3 +532,14 @@ Desktop opcodes are FOLDER_PATH 97, FOLDER_OPEN 98, DOS_POLICY 99 and
 DOS_MODE 100; both DOS messages retain their version 2 payloads. Binary PIF
 import/export retains fx-pif's existing supported fields; its separate
 CONFIG.SYS/AUTOEXEC.BAT records remain outside the codec.
+
+## Explicit launch precedence (fx-os-session lead follow-up)
+
+A shortcut to a DOS program supplies its PIF launch settings. Explicit
+executable, arguments and Start in override the saved profile command and
+directory defaults for that launch. Batch, memory, screen, input and other
+execution policy continue to apply, and saved defaults are not rewritten.
+An MS-DOS-mode reboot profile still refuses an explicit desktop startup with
+the existing windowed-mode message; its reboot handoff is unchanged. This
+follows the lead's Windows 98 decision, checked against Resource Kit Chapter
+25, Changing PIF Files and Setting Properties (`wrkc25_3.htm`).

@@ -64,6 +64,8 @@ __attribute__((unused)) static uint32_t shell_display_call(uint32_t op,uintptr_t
 static int ciuki_error(uint32_t r) { return r >= (uint32_t)-4095 ? -(int32_t)r : 0; }
 uint32_t ciuki_raw_debug_write(uintptr_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t);
 uint32_t ciuki_raw_probe_report(uintptr_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t);
+static int native_close(int fd){return close(fd);}
+static int native_cloexec(int fd){return fcntl(fd,F_SETFD,FD_CLOEXEC);}
 int shell_close(int);
 int shell_open(const char *, int, ...);
 int shell_fcntl(int, int, ...);
@@ -408,6 +410,9 @@ static void spawn_hold(void)
     }
     pthread_mutex_unlock(&spawn_hold_lock);
 }
+static int real_spawn_mode;
+ciuki_pid_t ciuki_spawn_cwd(const char *path,char *const argv[],char *const env[],
+                          const struct ciuki_spawn_fd *maps,uint32_t count,uint32_t flags,const char *cwd);
 ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],
                       const struct ciuki_spawn_fd *mapping,uint32_t count,uint32_t flags)
 {
@@ -481,6 +486,32 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],
     }
     return pid_source++;
 }
+ciuki_pid_t ciuki_spawn_cwd(const char *path,char *const argv[],char *const env[],
+                          const struct ciuki_spawn_fd *maps,uint32_t count,uint32_t flags,const char *cwd)
+{
+    if(real_spawn_mode) {
+        /* Keep the repository runner's sanitizer setting across exec just
+         * as a normal host spawn would. Do not introduce a different value. */
+        char sanitizer[256];char *environment[32];unsigned entries=0;
+        while(env[entries]){assert(entries<30);environment[entries]=env[entries];entries++;}
+        const char *setting=getenv("ASAN_OPTIONS");
+        if(setting){assert(strlen(setting)+14<sizeof(sanitizer));snprintf(sanitizer,sizeof(sanitizer),"ASAN_OPTIONS=%s",setting);environment[entries++]=sanitizer;}
+        environment[entries]=NULL;
+        int report[2];assert(!pipe(report));assert(!native_cloexec(report[1]));
+        pid_t child=fork();assert(child>=0);
+        if(!child) {
+            native_close(report[0]);
+            if(!chdir(cwd))execve(path,argv,environment);
+            int error=errno;(void)write(report[1],&error,sizeof(error));_exit(127);
+        }
+        native_close(report[1]);int error=0;ssize_t n=read(report[0],&error,sizeof(error));native_close(report[0]);
+        if(n>0){int status;assert(waitpid(child,&status,0)==child);errno=error;return -1;}
+        return child;
+    }
+    assert(cwd && *cwd);
+    return ciuki_spawn(path,argv,env,maps,count,flags);
+}
+
 static void drop_all(struct desktop *d)
 { for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].channel>=0) desk_drop_client(d,i); }
 static struct ciuki_proc_record fake_records[8];
@@ -1754,6 +1785,37 @@ static void test_custom_launch_result(void)
     puts("PASS fx-accfix5 customize: positive PID and zero succeed, negative launch and shortcut errors survive");
 }
 #endif
+static void *test_repair_prompt_worker(void *arg)
+{
+    struct links_worker *w=arg;
+    w->result=link_repair_accept(w,"/Documents/Desktop/Game.lnk","/Games/Moved/Game.exe");
+    return NULL;
+}
+static void test_repair_prompt(struct desktop *d,struct links_worker *w)
+{
+    desk_shell_enable(d);d->repair_link=link_repair_answer;d->cancel_link=link_cancel;
+    /* Enter accepts; N, Escape, title close and search cancellation refuse. */
+    for(unsigned choice=0;choice<5;choice++) {
+        w->repair_question=0;w->repair_answer=0;w->cancel_launch=0;w->launch_busy=1;
+        pthread_t thread;assert(!pthread_create(&thread,NULL,test_repair_prompt_worker,w));
+        int waiting=0;
+        for(unsigned k=0;k<1000 && !waiting;k++) {
+            pthread_mutex_lock(&w->mutex);waiting=w->repair_question==1;pthread_mutex_unlock(&w->mutex);
+            if(!waiting){struct timespec pause={.tv_nsec=1000000};nanosleep(&pause,NULL);}
+        }
+        assert(waiting);links_service(d);
+        assert(d->sh.confirm==SH_CONFIRM_LINK_REPAIR && strstr(d->sh.message_text,"/Games/Moved/Game.exe"));
+        if(choice<3)key(d,choice==0 ? DU_KEY_ENTER : choice==1 ? 0x31 : DU_KEY_ESC);
+        else if(choice==3) {
+            int index=-1;
+            for(int i=0;i<DESK_CLIENTS;i++)if(d->clients[i].window && d->clients[i].internal==DESK_INTERNAL_MESSAGE)index=i;
+            assert(index>=0);desk_request_close(d,index);
+        } else {assert(link_cancel(d));key(d,DU_KEY_ESC);}
+        assert(!pthread_join(thread,NULL) && w->result==(choice==0));
+        assert(!w->repair_question && !d->sh.confirm);w->launch_busy=0;
+    }
+    puts("PASS fx-os-session repair UI: worker waits without blocking desktop; Enter accepts, No/Escape/close/cancellation refuse");
+}
 static void test_g26c_path_queue(void)
 {
     struct desktop *d=calloc(1,sizeof(*d));struct links_worker *w=calloc(1,sizeof(*w));assert(d && w);
@@ -1780,6 +1842,12 @@ static void test_g26c_path_queue(void)
     puts("PASS fx-launchfb review 1: queued/busy/unconsumed Link completion rejects overlap; completing Link preserves Run and a later Link re-arms feedback");
     w->launch_requested=0;strcpy(record.target,"https://ciuki.example/");record.arguments[0]=0;
     assert(!desk_shell_open_record(d,&record,0) && w->launch_requested==4 && !strcmp(w->source,record.target));
+    w->launch_requested=0;
+    d->v3_launch=link_launch_async;strcpy(record.target,"/Documents/Desktop/Inner.lnk");
+    strcpy(record.arguments,"/keep \"two words\"");strcpy(record.directory,"D:\\DATA");
+    assert(!desk_shell_open_record(d,&record,0) && w->launch_requested==3 && !memcmp(&w->requested_record,&record,sizeof(record)));
+    puts("PASS nested shortcut dispatch: intact record queued before any synchronous link read or recovery");
+    w->launch_requested=0;test_repair_prompt(d,w);drop_all(d);
     links_worker=previous;pthread_cond_destroy(&w->changed);pthread_mutex_destroy(&w->mutex);free(w);free(d);
     puts("PASS G26C shared path queue: saved document and URL use resolver mode 4; explicit records mode 3; busy refusal preserves record");
 }
@@ -1887,9 +1955,56 @@ static void test_settings_end_session(void)
     settings_directory_notice[0]=0; settings_snapshot_loaded=settings_snapshot_error=0;
     memset(&settings_writer,0,sizeof(settings_writer)); fake_reset();
     puts("PASS fx-settingsdir end-session: administrator/user/guest saved through Log Off; directory named once, no retry loop");
+static void *real_launch_thread(void *arg)
+{ struct launch_job *j=arg;j->pid=launch_spawn(j);j->error=errno;return NULL; }
+static struct launch_job *session_snapshot;
+static int session_launch_snapshot(struct desktop *d,const struct desk_program *program)
+{ assert(!launch_prepare(d,program,session_snapshot));return 1; }
+static void test_native_cwd_children(void)
+{
+    char root[1024],before[512],self[512];assert(getcwd(before,sizeof(before)));
+    snprintf(root,sizeof(root),"%s/build/host/session-child-XXXXXX",before);assert(mkdtemp(root));
+    ssize_t len=readlink("/proc/self/exe",self,sizeof(self)-1);assert(len>0);self[len]=0;
+    char dirs[2][1200],reports[2][1300];struct launch_job *jobs=calloc(2,sizeof(*jobs));assert(jobs);
+    struct desktop *d=calloc(1,sizeof(*d));assert(d);desk_init(d,&fake_ops,640,480);
+    struct desk_program program={.name="native-fixture"};assert(strlen(self)<sizeof(program.path));strcpy(program.path,self);
+    d->programs[0]=program;d->program_count=1;d->launch=session_launch_snapshot;
+    for(unsigned k=0;k<2;k++) {
+        snprintf(dirs[k],sizeof(dirs[k]),"%s/folder %u",root,k);assert(!mkdir(dirs[k],0700));
+        snprintf(reports[k],sizeof(reports[k]),"%s/report",dirs[k]);
+        const char *args[]={"--native-child",reports[k],"two words","","3","4","5","6","7"};
+        d->launch_cwd=dirs[k];session_snapshot=&jobs[k];
+        /* Exercise client.c's real vector copy, including the eight-argument
+         * DOS handoff's formerly overflowing seventh/eighth slots. */
+        assert(desk_task_launch_args(d,program.name,args,sizeof(args)/sizeof(args[0]))==1);
+        for(unsigned i=0;i<CIUKI_ARGV_MAX;i++)assert(!d->launch_argv[i]);
+    }
+    d->launch_cwd=NULL;memset(d->launch_argv,0,sizeof(d->launch_argv));
+    real_spawn_mode=1;pthread_t threads[2];
+    for(unsigned k=0;k<2;k++)assert(!pthread_create(&threads[k],NULL,real_launch_thread,&jobs[k]));
+    for(unsigned k=0;k<2;k++) {
+        assert(!pthread_join(threads[k],NULL) && jobs[k].pid>0);int status;
+        int reaped=waitpid(jobs[k].pid,&status,0);if(reaped!=jobs[k].pid || !WIFEXITED(status) || WEXITSTATUS(status))fprintf(stderr,"native child failed pid=%d reaped=%d status=%x errno=%d\n",jobs[k].pid,reaped,status,errno);
+        assert(reaped==jobs[k].pid && WIFEXITED(status) && !WEXITSTATUS(status));
+        FILE *f=fopen(reports[k],"rb");assert(f);char cwd[700];assert(fgets(cwd,sizeof(cwd),f));
+        cwd[strcspn(cwd,"\n")]=0;assert(!strcmp(cwd,dirs[k]));
+        char words[64];assert(fgets(words,sizeof(words),f) && !strcmp(words,"two words||3|4|5|6|7\n"));assert(!fclose(f));
+        assert(!unlink(reports[k]) && !rmdir(dirs[k]));
+    }
+    struct launch_job *bad=&jobs[0];bad->cwd="/missing-session-child";
+    assert(launch_spawn(bad)<0 && errno==ENOENT);
+    real_spawn_mode=0;char after[512];assert(getcwd(after,sizeof(after)) && !strcmp(before,after));
+    assert(!rmdir(root));free(jobs);free(d);
+    puts("PASS fx-os-session real native children: concurrent cwd snapshots, argv beyond six, spaces/empty argument, missing cwd, unchanged desktop cwd");
 }
 int main(int argc,char **argv)
 {
+    if(argc==10 && !strcmp(argv[1],"--native-child")) {
+        FILE *f=fopen(argv[2],"wb");assert(f);char cwd[700];assert(getcwd(cwd,sizeof(cwd)));
+        fprintf(f,"%s\n",cwd);for(int i=3;i<argc;i++)fprintf(f,"%s%s",i==3?"":"|",argv[i]);fputc('\n',f);assert(!fclose(f));return 0;
+    }
+    if(argc==2 && !strcmp(argv[1],"--native-cwd")){test_native_cwd_children();return 0;}
+
     #ifndef DESK_FOOTPRINT_TEST
     test_custom_launch_result();
     #endif

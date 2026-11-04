@@ -2,6 +2,8 @@
  * SPDX-License-Identifier: MIT */
 #define _POSIX_C_SOURCE 200809L
 #include "../../../apps/desktop/protocol.h"
+#include "../../../apps/desktop/win32_adapter.h"
+#include "dos_alias_fixture.h"
 #undef _SC_PAGESIZE
 #undef _SC_OPEN_MAX
 #undef _SC_ARG_MAX
@@ -26,16 +28,20 @@ static int model_clock(clockid_t,struct timespec *);
 
 /* G5's independent RPC/selection implementation has its own production
  * fixture. Model its lifecycle here to exercise toolbar arbitration. */
-static int system_marking,system_pasting;
+static int system_marking,system_pasting,system_actions;
 int dos_clip_marking(void) { return system_marking; }
 int dos_clip_pasting(void) { return system_pasting; }
 int dos_clip_action(unsigned action)
-{ assert(action==0 || action==2); system_marking=0; return 0; }
+{ assert(action==0 || action==2 || action==3);system_actions=action;system_marking=0;if(action==3)system_pasting=1;return 0; }
+void dos_clip_focus(int focus){(void)focus;}
+void dos_clip_policy(int fast){(void)fast;}
 /* fx-pif: the profile is the source of the menu's QuickEdit and Exclusive mode. */
 static int clip_quick_edit,clip_exclusive;
 void dos_clip_modes(int quick_edit,int exclusive) { clip_quick_edit=quick_edit; clip_exclusive=exclusive; }
 int dos_clip_exclusive(void) { return clip_exclusive; }
 int dos_clip_quick_edit(void) { return clip_quick_edit; }
+void dos_clip_tick(int focus){(void)focus;}
+int dos_clip_error(void){return 0;}
 /* fx-pif: DOS_POLICY messages to the desktop, read back with the desktop's parser. */
 static struct desk_packet policy; static unsigned policies;
 int ciuki_channel_send(int fd,const struct ciuki_message *m,uint32_t flags)
@@ -46,6 +52,7 @@ int ciuki_channel_send(int fd,const struct ciuki_message *m,uint32_t flags)
     return 0;
 }
 static uint64_t tick;
+static unsigned startup_launches;
 static unsigned input_events, queue_full, focus_refused, calls, marking, sensitivity, background, fs, guest_keys;
 static struct dosbox_key observed[10000];
 static int graphics, fs_refuse;
@@ -82,7 +89,10 @@ static int model_clock(clockid_t id,struct timespec *t)
 { assert(id==CLOCK_MONOTONIC); t->tv_sec=(time_t)(tick/1000); t->tv_nsec=(long)(tick%1000)*1000000; return 0; }
 int ciuki_dosvm(uint32_t op,struct ciuki_dosvm_command *c)
 {
+    if(op==CIUKI_DOSVM_SESSION){c->text.code_page=437;
+        if(c->text.capacity){assert(c->text.buffer==(uint32_t)(uintptr_t)startup_guest_directory);strcpy(startup_guest_directory,"E:\\DATA");}return 0;}
     assert(c->version==1 && c->size==136 && c->id==7 && c->generation==3); calls++;
+    if(op==CIUKI_DOSVM_LAUNCH){startup_launches++;return 0;}
     if (op==CIUKI_DOSVM_POLICY) { marking=c->policy.marking; sensitivity=c->policy.idle_sensitivity; guest_keys=c->policy.guest_keys; return 0; }
     if (op==CIUKI_DOSVM_TEXT) {
         if (graphics) { errno=EOPNOTSUPP; return -1; }
@@ -200,7 +210,27 @@ static void usage_tests(void)
     /* Files: the command the desktop types for a native path names the profile. */
     assert(!dosbox_native_key("/GAMES/doom/doom.exe",key) && !strcmp(key,"C:\\GAMES\\DOOM\\DOOM.EXE"));
     assert(!dosbox_native_key("/mnt/d/SETUP.EXE",key) && !strcmp(key,"D:\\SETUP.EXE"));
-    assert(dosbox_native_key("/Program Files/a.exe",key)<0 && dosbox_native_key("C:\\A.EXE",key)<0);
+    assert(!dosbox_native_key("/Program Files/a.exe",key) && !strcmp(key,"C:\\PROGRAM FILES\\A.EXE"));
+    assert(dosbox_native_key("C:\\A.EXE",key)<0);
+    /* The Properties store and the real aliased-launch preparation must
+     * select the same record, including policy and MS-DOS-mode restrictions. */
+    const char *targets[]={"/GAMES/LongFolder/GAME.EXE","/Program Files/long application.exe","/mnt/d/Program Files/long application.exe"};
+    for(unsigned i=0;i<sizeof(targets)/sizeof(*targets);i++){
+        assert(!dosbox_native_key(targets[i],key) && !dosbox_profile_default_key(&p,key));
+        p.ems=2048;p.xms=DOSBOX_MEMORY_NONE;p.mouse_exclusive=1;p.fast_paste=1;p.dosmode.enabled=1;
+        assert(!dosbox_profile_save(&p));
+        struct desk_launch_record launch={.label="Game",.show=1};strcpy(launch.target,targets[i]);
+        strcpy(launch.directory,"C:\\Working Directory");strcpy(launch.arguments,"/keep \"two words\"");
+        struct desk_dos_startup plan;assert(!desk_w32_dos_prepare(&launch,&plan));
+        assert(strcmp(plan.executable,plan.profile) && !strcmp(plan.profile,key));
+        assert(!dosbox_profile_default_key(&read,plan.profile) && dosbox_profile_load(&read)==1);
+        assert(read.ems==2048 && read.xms==DOSBOX_MEMORY_NONE && read.mouse_exclusive && read.fast_paste && read.dosmode.enabled);
+        assert(!strcmp(plan.arguments,launch.arguments) && !strcmp(plan.directory,"D:\\WORKIN~3"));
+        assert(!dosbox_profile_mouse_save(plan.profile,1,0) && !dosbox_profile_usage_save(plan.profile,DOSBOX_SCREEN_WINDOW));
+        assert(dosbox_profile_load(&read)==1 && read.quickedit && !read.mouse_exclusive && read.screen==DOSBOX_SCREEN_WINDOW && read.dosmode.enabled);
+        assert(!dosbox_profile_path(key,path,sizeof(path)) && !unlink(path));
+    }
+    puts("PASS Properties save -> aliased DOS launch: original long/spaced path identity, removable drive, memory/mouse/execution and DOS-mode policy");
     /* Which files are DOS programs (apps/desktop/win32_launch.c desk_w32_identify). */
     char file[192]; unsigned char mz[128]={'M','Z'};
     snprintf(file,sizeof(file),DOSBOX_SETTINGS_DIR "/dos.exe"); write_bytes(file,mz,64); assert(dosbox_dos_program(file)==1); assert(!unlink(file));
@@ -227,6 +257,24 @@ static void launch_tests(void)
     assert(ends==4); /* drive, CD, batch, executable */
     assert(dosbox_profile_keys(&p,keys,4)<0);
     free(keys);
+    startup=(struct dosbox_startup){"D:\\PROGRA~7\\LONGAP~9.EXE","/keep \"two words\"","E:\\DATA"};
+    strcpy(p.command,"C:\\OTHER.EXE /saved");strcpy(p.directory,"C:\\OTHER");p.batch[0]=0;
+    unsigned prefix=99;
+    n=dosbox_startup_profile_keys(&startup,&p,autorun,DOSBOX_PROFILE_KEYS,&prefix);assert(n>0 && !prefix);
+    autorun_count=(unsigned)n;autorun_next=0;autorun_at=0;autorun_wait_prompt=1;
+    unsigned lines=0;
+    for(unsigned k=0;k<autorun_count;k++)if(autorun[k].line_end && ++lines==2){startup_command_at=k+1;break;}
+    tick=100;
+    while(autorun_next<startup_command_at){tick+=20;assert(!autorun_step(7,3,1,1));}
+    assert(autorun_next==startup_command_at);
+    /* The guest reports a different cwd: no executable key is admitted. */
+    startup.directory="E:\\MISSING";unsigned before=input_events;tick+=20;
+    assert(!autorun_step(7,3,1,1) && autorun_next==autorun_count && input_events==before && !autorun_launch_armed);
+    startup.directory="E:\\DATA";autorun_next=startup_command_at;autorun_wait_prompt=1;
+    while(autorun_next<autorun_count){tick+=20;assert(!autorun_step(7,3,1,1));}
+    assert(startup_launches==1 && autorun_launch_sent && autorun_launch_armed && !strcmp(startup_guest_directory,startup.directory));
+    startup=(struct dosbox_startup){0};autorun_next=autorun_count=0;autorun_launch_sent=autorun_launch_armed=0;input_events=0;
+    puts("PASS fx-os-session DOS startup: drive/CD before absolute executable; guest cwd mismatch cancels before executable input");
     puts("PASS G17 launch: working drive/folder, startup batch, final command, bounded input, rebased focus resume groups");
 }
 static int event(unsigned type,int code,int value,int value2)
@@ -382,24 +430,12 @@ static void clipboard_tests(void)
     window.x0=0; window.y0=1; window.x1=79; window.y1=2;
     assert(!db_copy(&window,7,3) && !marking && !strcmp(du_clipboard_get(),"Hi!\r\nDOS\xc3\xa9"));
     graphics=1; assert(db_mark(&window,7,3)<0 && !marking); graphics=0;
-    assert(db_paste_keys("bad\xc3\xa9",paste_keys,DOSBOX_PASTE_KEYS)<0);
-    assert(db_paste_keys("a\x01",paste_keys,DOSBOX_PASTE_KEYS)<0);
-    assert(db_paste_keys("abc",paste_keys,4)<0);
-    paste_count=(unsigned)db_paste_keys("A\r\nb\tc",paste_keys,DOSBOX_PASTE_KEYS); paste_next=0;
-    assert(paste_count==12); tick=100;
-    system_pasting=1; assert(!paste_step(7,3,1) && !paste_next && !input_events);
-    system_pasting=0; system_marking=1;
-    assert(!paste_step(7,3,1) && !paste_next && !input_events);
-    assert(!window_action(DB_COPY,7,3,0) && !system_marking);
-    queue_full=1;
-    assert(!paste_step(7,3,1) && paste_next==0 && input_events==0);
-    focus_refused=1; assert(!paste_step(7,3,1) && !paste_next);
-    assert(!paste_step(7,3,0) && !paste_next);
-    window.profile.fast_paste=1; assert(!paste_step(7,3,1) && paste_next==paste_count);
-    assert(input_events==paste_count && observed[0].code==CIUKI_KEY_LEFTSHIFT);
-    unsigned enters=0; for (unsigned i=0;i<input_events;i++) if (observed[i].code==CIUKI_KEY_ENTER && observed[i].down) enters++;
-    assert(enters==1);
-    puts("PASS G17 clipboard: Mark/freeze, graphics refusal, chunked rectangular CP437 to UTF-8, CRLF/trim, ASCII paste, queue/focus backpressure");
+    system_pasting=0;autorun_count=autorun_next=0;
+    assert(!window_action(DB_PASTE,7,3,0) && system_actions==3 && system_pasting);
+    system_actions=0;assert(!window_action(DB_PASTE,7,3,0) && !system_actions);
+    system_pasting=0;system_marking=1;
+    assert(!window_action(DB_COPY,7,3,0) && !system_marking && system_actions==2);
+    puts("PASS G17 clipboard: toolbar dispatches to the shared Unicode/OEM paste engine; Mark, chunked copy and queue arbitration");
 }
 /* fx-dosmode (dosmode.h): validation, persistence and the CONFIG.SYS /
  * AUTOEXEC.BAT mapping onto the fixed unified CiukiDOS session. */

@@ -883,4 +883,5 @@ void dpmi_info_fill(struct dosvm *, struct dpmi_info *);
 int dosvm_game_ports_apply(struct dosvm *);
 int dosvm_game_ports_close(struct dosvm *);
 int dosvm_game_printer_bios(struct dosvm *, unsigned, uint8_t);
+int dosvm_file_session(struct dosvm *,char *,unsigned,uint32_t *) __attribute__((weak));
 #endif

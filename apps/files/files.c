@@ -328,7 +328,7 @@ static int native_dos_usage(const char *path, unsigned *usage)
     if (dos<0) return -errno;
     if (!dos) return -ENOEXEC;
     struct dosbox_profile p;
-    dosbox_profile_default(&p,key);
+    if(dosbox_profile_default_key(&p,key))return -EINVAL;
     (void)dosbox_profile_load(&p);              /* missing or invalid: the defaults */
     *usage=p.screen;
     return 0;

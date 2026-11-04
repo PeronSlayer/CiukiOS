@@ -257,7 +257,7 @@ int main(int argc,char **argv)
     file(path,(const uint8_t *)"MZ",2);assert(ciuki_win32_shell_launch(&r)==123 && kind==DESK_W32_DOS);
     r.target[0]=0;assert(ciuki_win32_shell_launch(&r)==-EINVAL);
     char native[260];assert(desk_w32_native_path("",native,sizeof(native))==-EINVAL);assert(!desk_w32_native_path("C:\\Program Files\\a.exe",native,sizeof(native)));
-    assert(!strcmp(native,"/Program Files/a.exe"));assert(desk_w32_native_path("D:\\a.exe",native,sizeof(native))==-ENODEV);
+    assert(!strcmp(native,"/Program Files/a.exe"));assert(!desk_w32_native_path("D:\\a.exe",native,sizeof(native)) && !strcmp(native,"/mnt/d/a.exe"));
     /* fx-autorun: launch routing for Run, Files, shortcuts and AutoPlay
      * (exe_kind.h, Wine get_image_params): PE and 16-bit Windows NE go to the
      * Win32 personality (the kernel then runs the IS5 bootstrap or refuses);
