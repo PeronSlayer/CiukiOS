@@ -62,7 +62,6 @@ void cfg_defaults(struct ciuki_settings *s)
     s->icon_sort = 0;
     s->icon_spacing_x = 96; s->icon_spacing_y = 94; s->icon_font = DESK_FONT_LABEL;
     s->touchpad_tapping=s->touchpad_scrolling=1;
-    for (unsigned i=0;i<4;i++) s->recording_gain[i]=100;
     s->mouse_speed = CFG_MOUSE_NORMAL;
     s->double_click_ms = 500;
     s->keyboard = CFG_KEYS_US;
@@ -336,7 +335,7 @@ static int assign(struct ciuki_settings *s, const char *key, const char *v, int 
     }
     for (unsigned i=0;i<4;i++) {
         static const char *const keys[]={"recording_gain_mic","recording_gain_line","recording_gain_cd","recording_gain_mix"};
-        if (!strcmp(key,keys[i])) return number(v,0,100,&s->recording_gain[i]);
+        if (!strcmp(key,keys[i])) { int obsolete; return number(v,0,100,&obsolete); }
     }
     if (!strcmp(key, "wheel_lines")) return number(v, 0, 101, &s->wheel_lines);
     if (!strcmp(key, "pointer_scheme")) return number(v, 0, CFG_POINTER_BUILTINS-1, &s->pointer_scheme);
@@ -461,10 +460,8 @@ size_t cfg_format(const struct ciuki_settings *s, char *out, size_t size)
     if (n <= 0 || (size_t)n >= size - used) return 0;
     used += (size_t)n;
     n=snprintf(out+used,size-used,
-        "touchpad_tapping=%d\ntouchpad_scrolling=%d\naudio_playback=%d\naudio_capture=%d\naudio_midi=%d\n"
-        "recording_gain_mic=%d\nrecording_gain_line=%d\nrecording_gain_cd=%d\nrecording_gain_mix=%d\n",
-        !!s->touchpad_tapping,!!s->touchpad_scrolling,s->audio_preferred[0],s->audio_preferred[1],s->audio_preferred[2],
-        s->recording_gain[0],s->recording_gain[1],s->recording_gain[2],s->recording_gain[3]);
+        "touchpad_tapping=%d\ntouchpad_scrolling=%d\naudio_playback=%d\naudio_capture=%d\naudio_midi=%d\n",
+        !!s->touchpad_tapping,!!s->touchpad_scrolling,s->audio_preferred[0],s->audio_preferred[1],s->audio_preferred[2]);
     if (n<=0 || (size_t)n>=size-used) return 0;
     used+=(size_t)n;
     n = snprintf(out + used, size - used, "regional_locale=%s\n", reg_locale(&s->regional));

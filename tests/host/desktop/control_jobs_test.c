@@ -28,8 +28,9 @@ static int (*adopted)(struct cp_main *);   /* fx-uaccounts: event_mode 2 check; 
 static uint32_t pixels[CP_WIDTH*CP_HEIGHT];
 int cp_decoder_fd(void) { return -1; } /* No preview requested by these fixtures. */
 uint64_t du_now(void) { return virtual_ns; }
+static struct ciuki_message queued_request;
 int du_window_queue(struct du_window *w,struct ciuki_message *msg)
-{ (void)w; (void)msg; return 0; }
+{ (void)w; queued_request=*msg; return 0; }
 int du_window_set_title(struct du_window *w,const char *title)
 { (void)w; (void)title; return 0; }
 void du_window_close(struct du_window *w) { w->closing=1; }
@@ -456,10 +457,24 @@ static void touchpad_broker(void)
     puts("PASS touchpad broker: cached capability, one request, modal/capture-safe completion adoption without heartbeat");
 }
 
+static void recording_broker(void)
+{
+    static struct cp_main m;
+    struct ciuki_mixer_line line={.version=1,.size=sizeof(line),.line=CIUKI_MIXER_MIC,
+        .recording=1,.left=27,.right=27};
+    assert(!audio_line(&m,&line,1));
+    assert(desk_get32(queued_request.data+8)==27 && desk_get32(queued_request.data+12)==27);
+    assert(desk_get32(queued_request.data+16)==0 && desk_get32(queued_request.data+20)==CIUKI_MIXER_MIC &&
+        desk_get32(queued_request.data+24)==1);
+    line.selected=1; assert(!audio_line(&m,&line,1));
+    assert(desk_get32(queued_request.data+16)==1);
+    puts("PASS recording broker: shared mixer request preserves recording flag, source, independent level and explicit selection");
+}
+
 int main(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IONBF,0);
     setvbuf(stdout,NULL,_IONBF,0);
-    assert(argc==2); touchpad_broker(); input_properties();pointer_browse_jobs();idle_pages(); jobs(argv[1]); worker_pages(); component_worker(); independent_jobs(); guarded_adoption();
+    assert(argc==2); recording_broker(); touchpad_broker(); input_properties();pointer_browse_jobs();idle_pages(); jobs(argv[1]); worker_pages(); component_worker(); independent_jobs(); guarded_adoption();
     puts("PASS Control Panel event-driven jobs"); fflush(stdout); return 0;
 }

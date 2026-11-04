@@ -36,6 +36,7 @@ static int exists(const char *dir, const char *leaf)
 }
 int main(int argc, char **argv)
 {
+    setvbuf(stdout,NULL,_IONBF,0);
     CHECK(argc == 2);
     char machine[256], bootstrap[256], profile[256], folder[300], settings[320], temporary[320];
     snprintf(machine, sizeof(machine), "%s/machine", argv[1]);
@@ -75,9 +76,33 @@ int main(int argc, char **argv)
           applied_lines[0].right == 20 && !applied_lines[0].selected);
     CHECK(applied_lines[1].line == 3 && applied_lines[1].recording && applied_lines[1].left == 70 &&
           applied_lines[1].right == 71 && applied_lines[1].selected);
+    /* An unselected input retains its own stereo level across a fresh read
+     * of the root, without replacing the saved CD selection or level. */
+    rec.line=CIUKI_MIXER_MIC; rec.left=33; rec.right=34; rec.selected=0;
+    CHECK(!line_preference_save(machine,&rec)); masters=lines=0;
+    CHECK(mixer_preferences_restore(41,apply)==4 && masters==1 && lines==3);
+    CHECK(applied_lines[1].line==CIUKI_MIXER_MIC && applied_lines[1].left==33 && applied_lines[1].right==34 && !applied_lines[1].selected);
+    CHECK(applied_lines[2].line==CIUKI_MIXER_CD && applied_lines[2].left==70 && applied_lines[2].right==71 && applied_lines[2].selected);
+    /* The former Recording integer is upgraded only when the new complete
+     * recording value is absent; it must survive an unrelated input save. */
+    char legacy[300], legacy_root[320], legacy_temp[320], legacy_settings[320];
+    snprintf(legacy,sizeof(legacy),"%s/legacy",argv[1]); CHECK(!mkdir(legacy,0700));
+    snprintf(legacy_root,sizeof(legacy_root),"%s/Desktop.reg",legacy);
+    snprintf(legacy_temp,sizeof(legacy_temp),"%s/Desktop.new",legacy);
+    snprintf(legacy_settings,sizeof(legacy_settings),"%s/desktop.cfg",legacy);
+    const char legacy_text[]="[Desktop\\Audio]\nRecording=83899688\n"; /* Mic, 40/53 */
+    CHECK(!cfg_write_at(legacy_root,legacy_temp,legacy_text,sizeof(legacy_text)-1));
+    setenv("CIUKI_PROFILE_SETTINGS",legacy_settings,1); masters=lines=0;
+    CHECK(mixer_preferences_restore(41,apply)==1 && lines==1 && applied_lines[0].line==CIUKI_MIXER_MIC && applied_lines[0].left==40 && applied_lines[0].right==53);
+    rec.line=CIUKI_MIXER_LINE; rec.left=60; rec.right=61;
+    CHECK(!line_preference_save(machine,&rec)); masters=lines=0;
+    CHECK(mixer_preferences_restore(41,apply)==2 && lines==2);
+    CHECK(applied_lines[0].line==CIUKI_MIXER_MIC && applied_lines[0].left==40 && applied_lines[0].right==53 && applied_lines[0].selected);
+    CHECK(applied_lines[1].line==CIUKI_MIXER_LINE && applied_lines[1].left==60 && applied_lines[1].right==61 && !applied_lines[1].selected);
     /* Another profile has nothing saved: the machine default stays in force. */
     char other[300]; snprintf(other, sizeof(other), "%s/other", argv[1]); CHECK(!mkdir(other, 0700));
-    setenv("CIUKI_PROFILE_SETTINGS", other, 1); masters = lines = 0;
+    char other_settings[320]; snprintf(other_settings,sizeof(other_settings),"%s/desktop.cfg",other);
+    setenv("CIUKI_PROFILE_SETTINGS", other_settings, 1); masters = lines = 0;
     CHECK(mixer_preferences_restore(41, apply) == 0 && !masters && !lines);
     CHECK(master_preference_save(machine, 101, 0, 0) == -1 && errno == EINVAL);
     /* fx-endsave: a profile saved by the sec-user-05 layout. desktop.cfg is a

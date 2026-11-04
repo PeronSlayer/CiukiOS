@@ -45,4 +45,27 @@ Session preferences use the designated desktop authority with its mixer
 observer descriptor when no master-control delegation exists (Standard/Guest).
 They do not write machine settings. New audio metadata occupies 184 bytes
 in audio_state; gesture policy adds two booleans outside controller reset
-state; profile settings add nine 32-bit integers. DMA/stream limits are unchanged.
+state; profile settings add five 32-bit integers. DMA/stream limits are unchanged.
+
+## Recording control follow-up
+
+The Resource Kit `wrkc12_2.htm`, “Controlling Audio Input Levels”, describes
+Volume Control as the owner of input line routing and line controls. Microsoft
+[mixerSetControlDetails](https://learn.microsoft.com/en-us/windows/win32/api/mmeapi/nf-mmeapi-mixersetcontroldetails)
+sets one control associated with one audio line; updating another line must
+preserve its independent level and the current input selection.
+
+Recording levels therefore have one persistent owner: the personal mixer
+registry used by Volume Control. Control Panel reads the live mixer and sends
+changes through the same desktop worker. Obsolete desktop.cfg recording gain
+keys are consumed but never replayed or written. One versioned RecordingLevels
+registry value holds all four independent stereo/mute levels and the selected
+input, committed atomically; the previous Recording value remains readable as
+a migration fallback. Coalescing keeps each dirty input and the latest explicit
+selection within the existing 64-byte worker slot.
+
+The designated desktop may set recording lines through its observer descriptor
+in Standard/Guest sessions, with the existing live identity checks before and
+after user-memory pinning. Playback/master changes still require the delegated
+control descriptor. Session restoration opens observers first and uses the same
+recording path. This changes no machine settings or hardware admission limits.

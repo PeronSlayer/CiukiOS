@@ -242,7 +242,8 @@ in `build/codex/g22b-report.md`.
 The desktop mixer keeps a complete pending snapshot in the existing 64-byte
 settings-worker job slot. Master and separate source changes survive queue
 coalescing; repeated changes replace only that control's value. Recording
-coalesces its last mux selection and newest shared gain in chronological order.
+coalesces each input level independently and retains the latest explicit mux
+selection; see the fx-os-devices follow-up below.
 A compile-time capacity assertion and `mixer_queue_test.c` exercise this boundary
 and rejected submissions. No worker buffer or stack limit was enlarged.
 ICH startup waits for DCH to clear before the first public READ; a stuck start
@@ -339,8 +340,10 @@ open in the inventory; no unsupported device is advertised.
 See [device preferences](fx-os-devices.md) for the checked primary sources and
 admission boundary. Multimedia enumerates the active playback transport, its
 usable recording inputs and the existing MIDI port, stores stable preferences
-and independent per-input software recording levels in the user's desktop.cfg,
-and resolves absent saved devices to an available port without overwriting the
+in the user's desktop.cfg. Independent per-input software recording levels
+use Volume Control's personal mixer registry as their only persistent store;
+Control Panel reads and changes that same mixer state. The endpoint resolver
+resolves absent saved devices to an available port without overwriting the
 saved identity. Open recording descriptions retain their chosen source;
 WinMM binds the mapper at Open and retains it across Start/Stop. A saved native
 MIDI preference uses native FM for Windows opens even with a cached SoundFont;

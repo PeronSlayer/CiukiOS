@@ -10,11 +10,24 @@ target_flags=(--target=i686-unknown-elf -march=pentiumpro -O2 -ffreestanding
  -fno-omit-frame-pointer -Wall -Wextra -Werror -Wframe-larger-than=4096
  -I "$root/src/kernel/include")
 host_run_group audio-model python3 "$root/tests/host/vm_creation_model.py" "$out/vm_creation_model.inc"
+# Join the production desktop queue/store to the kernel fixture. Isolate SDK
+# headers so its libc overlay cannot shadow the host libc headers.
+pref_include="$out/audio-preferences-include"
+mkdir -p "$pref_include/ciuki"
+for header in audio.h display.h font.h registry.h devices.h; do
+ cp "$root/sdk/sysroot-overlay/include/ciuki/$header" "$pref_include/ciuki/$header"
+done
 build_test() {
  local binary="$1"; shift
  clang -std=c17 -g -Wall -Wextra -Werror "$@" \
+ -include "$root/apps/desktop/master_registry.h" -c "$root/sdk/libreg/transport.c" -o "$out/audio_preference_transport.o"
+ clang -std=c17 -g -Wall -Wextra -Werror -Wno-macro-redefined "$@" \
+ -D_POSIX_C_SOURCE=200809L -pthread -I "$pref_include" -I "$root/src/kernel/include" \
+ -c "$root/apps/desktop/master_storage.c" -o "$out/audio_preference_store.o"
+ clang -std=c17 -g -Wall -Wextra -Werror "$@" \
  -ffunction-sections -fdata-sections -Wl,--gc-sections,--wrap=fs_lock_acquired \
- -DFS_HOST -D_POSIX_C_SOURCE=200809L -pthread -I "$out" -I "$root/src/kernel/include" -I "$root/src/kernel/fs" \
+ -DFS_HOST -DCIUKI_DEVICE_PREFERENCES_TEST -D_POSIX_C_SOURCE=200809L -pthread -I "$out" -I "$root/src/kernel/include" -I "$root/src/kernel/fs" -I "$pref_include" \
+ "$root/apps/desktop/settings_io.c" "$out/audio_preference_store.o" "$out/audio_preference_transport.o" \
  "$root/tests/host/audio/audio_test.c" "$root/tests/host/proc/signal_legacy.c" \
  "$root/src/kernel/audio/registry_master.c" \
  "$root/src/kernel/audio/midi.c" "$root/src/kernel/audio/opl3.c" \

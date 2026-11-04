@@ -174,7 +174,6 @@ static void changed(struct cp_app *a)
         strcpy(now.pointer_name,a->cfg.pointer_name); }
     else if (a->page==CP_MULTIMEDIA) {
         memcpy(now.audio_preferred,a->cfg.audio_preferred,sizeof(now.audio_preferred));
-        memcpy(now.recording_gain,a->cfg.recording_gain,sizeof(now.recording_gain));
     }
     else if (a->page==CP_KEYBOARD) { now.keyboard=a->cfg.keyboard;
         now.keyboard_mask=a->cfg.keyboard_mask;now.keyboard_default=a->cfg.keyboard_default;
@@ -721,6 +720,17 @@ void cp_tick(struct cp_app *a)
         if (!a->host.mixer(a->host.ctx, &volume, &mute) &&
             (a->volume != volume || a->muted != mute)) {
             a->volume = volume; a->muted = mute; sync(a);
+        }
+    }
+    if (a->page==CP_MULTIMEDIA && a->ui->capture<0 && a->endpoint_count[1] && a->host.audio_line) {
+        const struct ciuki_audio_endpoint *ep=&a->endpoints[1][a->endpoint_selected[1]];
+        if ((ep->flags&CIUKI_ENDPOINT_GAIN) && ep->source<4) {
+            static const unsigned lines[]={CIUKI_MIXER_MIC,CIUKI_MIXER_LINE,CIUKI_MIXER_CD,CIUKI_MIXER_WAVE};
+            struct ciuki_mixer_line line={.version=1,.size=sizeof(line),.line=lines[ep->source],.recording=1};
+            struct du_widget *w=du_get(a->ui,C_MM_GAIN);
+            if (w && !a->host.audio_line(a->host.ctx,&line,0) && line.available && w->value!=(int)((line.left+line.right)/2)) {
+                w->value=(int)((line.left+line.right)/2); du_invalidate(a->ui,w->box);
+            }
         }
     }
     if (a->page == CP_POWER) { pw_tick(a); return; }
@@ -1472,7 +1482,11 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
         if (e->type==DU_EV_CHANGE && e->index>=0 && e->index<=100 && a->endpoint_count[1]) {
             const struct ciuki_audio_endpoint *ep=&a->endpoints[1][a->endpoint_selected[1]];
             if ((ep->flags&CIUKI_ENDPOINT_GAIN) && ep->source<4) {
-                a->cfg.recording_gain[ep->source]=e->index; save=1;
+                static const unsigned lines[]={CIUKI_MIXER_MIC,CIUKI_MIXER_LINE,CIUKI_MIXER_CD,CIUKI_MIXER_WAVE};
+                struct ciuki_mixer_line line={.version=1,.size=sizeof(line),.line=lines[ep->source],
+                    .recording=1,.left=e->index,.right=e->index};
+                if (!a->host.audio_line || a->host.audio_line(a->host.ctx,&line,1))
+                    text(a,C_STATUS,"The recording level could not be changed.");
             }
         } break;
     case C_SWAP: if(e->type==DU_EV_CHANGE) {a->cfg.mouse_swap=e->index!=0;save=1;} break;
@@ -2447,7 +2461,13 @@ static void build(struct cp_app *a)
         w->disabled=1;
         if (a->endpoint_count[1]) {
             const struct ciuki_audio_endpoint *ep=&a->endpoints[1][a->endpoint_selected[1]];
-            if ((ep->flags&CIUKI_ENDPOINT_GAIN) && ep->source<4) { w->value=a->cfg.recording_gain[ep->source]; w->disabled=0; }
+            if ((ep->flags&CIUKI_ENDPOINT_GAIN) && ep->source<4 && a->host.audio_line) {
+                static const unsigned lines[]={CIUKI_MIXER_MIC,CIUKI_MIXER_LINE,CIUKI_MIXER_CD,CIUKI_MIXER_WAVE};
+                struct ciuki_mixer_line line={.version=1,.size=sizeof(line),.line=lines[ep->source],.recording=1};
+                if (!a->host.audio_line(a->host.ctx,&line,0) && line.available) {
+                    w->value=(int)((line.left+line.right)/2); w->disabled=0;
+                }
+            }
         }
         add(a,DU_LABEL,1809,24,290,110,20,"CD volume:");
         struct ciuki_mixer_line cd={.version=1,.size=sizeof(cd),.line=CIUKI_MIXER_CD};

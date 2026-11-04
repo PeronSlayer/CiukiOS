@@ -31,9 +31,17 @@ static int scheme(void *c,unsigned op,const char *name,struct sound_scheme *s)
     return 0;
 }
 static unsigned mm_open;
-static unsigned cd_volume=75;
+static unsigned cd_volume=75, recording_volume[4]={100,100,100,100};
+static int recording_error;
 static int cd_line(void *ctx,struct ciuki_mixer_line *line,int set) {
-    (void)ctx; assert(line->line==CIUKI_MIXER_CD);
+    (void)ctx;
+    if (line->recording) {
+        unsigned source=line->line==CIUKI_MIXER_MIC ? 0 : line->line==CIUKI_MIXER_LINE ? 1 : line->line==CIUKI_MIXER_CD ? 2 : 3;
+        if (set) { if (recording_error) return -1; recording_volume[source]=line->left; }
+        else { line->available=1; line->left=line->right=recording_volume[source]; }
+        return 0;
+    }
+    assert(line->line==CIUKI_MIXER_CD);
     if (set) cd_volume=line->left;
     else { line->available=1; line->left=line->right=cd_volume; }
     return 0;
@@ -148,10 +156,22 @@ int main(int argc,char **argv)
     ev=(struct du_event){.type=DU_EV_SELECT,.id=capture_id,.index=1};u.event(&u,&ev,u.user);
     assert(a.cfg.audio_preferred[1]==111 && request==DESK_SETTINGS_RELOAD);
     ev=(struct du_event){.type=DU_EV_CHANGE,.id=gain_id,.index=27};u.event(&u,&ev,u.user);
-    assert(a.cfg.recording_gain[1]==27 && a.cfg.recording_gain[0]==100);
+    assert(recording_volume[1]==27 && recording_volume[0]==100);
+    recording_error=1; ev.index=11; u.event(&u,&ev,u.user);
+    assert(recording_volume[1]==27); recording_error=0;
     ev=(struct du_event){.type=DU_EV_SELECT,.id=playback_id,.index=1};u.event(&u,&ev,u.user);
     struct ciuki_settings profile;cfg_defaults(&profile); assert(!cfg_parse(&profile,desktop_saved,desktop_n));
-    assert(profile.audio_preferred[0]==101 && profile.audio_preferred[1]==111 && profile.recording_gain[1]==27);
+    assert(profile.audio_preferred[0]==101 && profile.audio_preferred[1]==111);
+    desktop_saved[desktop_n]=0; assert(!strstr(desktop_saved,"recording_gain"));
+    /* Volume Control changed the live level; reopening reads that same level. */
+    recording_volume[1]=40; cp_tick(&a);
+    assert(du_get(&u,(int)gain_id)->value==40);
+    cp_open(&a,CP_MULTIMEDIA);
+    for (unsigned i=0;i<u.count;i++) if (u.widgets[i].id==(int)gain_id) assert(u.widgets[i].value==40);
+    const char *obsolete="recording_gain_mic=100\nrecording_gain_line=99\n";
+    assert(!cfg_parse(&profile,obsolete,strlen(obsolete)));
+    char cleaned[CFG_TEXT_MAX]; assert(cfg_format(&profile,cleaned,sizeof(cleaned)));
+    assert(!strstr(cleaned,"recording_gain"));
     /* An unavailable preference falls back without overwriting the identity. */
     endpoint_limit=1; cp_device_refresh(&a);
     assert(a.endpoint_count[0]==1 && a.endpoint_selected[0]==0 && a.cfg.audio_preferred[0]==101);
@@ -172,8 +192,8 @@ int main(int argc,char **argv)
     assert(!profile.touchpad_tapping && !profile.touchpad_scrolling && profile.audio_preferred[1]==111);
     /* Another profile starts with independent choices and gain values. */
     struct ciuki_settings other; cfg_defaults(&other);
-    assert(other.touchpad_tapping && other.touchpad_scrolling && !other.audio_preferred[1] && other.recording_gain[1]==100);
+    assert(other.touchpad_tapping && other.touchpad_scrolling && !other.audio_preferred[1]);
     const char *bad="touchpad_tapping=2\ntouchpad_scrolling=-1\naudio_capture=2147483648\nrecording_gain_line=101\n";
-    assert(cfg_parse(&other,bad,strlen(bad))==4 && other.touchpad_tapping && other.touchpad_scrolling && !other.audio_preferred[1] && other.recording_gain[1]==100);
+    assert(cfg_parse(&other,bad,strlen(bad))==4 && other.touchpad_tapping && other.touchpad_scrolling && !other.audio_preferred[1]);
     cp_detach(&a);puts("PASS Sounds page: events/assignments, preview, hardware request, enable persistence/failure, render");
 }

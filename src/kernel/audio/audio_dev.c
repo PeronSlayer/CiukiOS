@@ -1175,7 +1175,9 @@ int audio_devctl(struct process *p, int32_t fd, uint32_t op, uint32_t address, u
         else s->source=record[2];
         break;
     case MIXER_GET_LINE: case MIXER_SET_LINE:
-        if (op==MIXER_SET_LINE && !d->mixer_control) { err=-EACCES; break; }
+        /* Recording levels are personal session controls. The live desktop
+         * checks above also cover its public observer descriptor. */
+        if (op==MIXER_SET_LINE && !d->mixer_control && ((struct ciuki_mixer_line *)record)->recording!=1) { err=-EACCES; break; }
         kmutex_lock(&audio_lock.control);
         err=audio_line_control((struct ciuki_mixer_line *)record,op==MIXER_SET_LINE);
         kmutex_unlock(&audio_lock.control); break;

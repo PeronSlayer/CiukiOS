@@ -136,11 +136,27 @@ int master_preference_save(const char *directory,unsigned left,unsigned right,un
 /* Each source preference is one registry transaction, using the same bounded
  * private libreg instance as the master. No partially updated stereo pair. */
 #include <ciuki/abi.h>
-static int line_value_name(char key[16],unsigned line,unsigned recording)
+/* Private on-disk record: version, selected mixer line (0 keeps the current
+ * mux), then packed Mic/Line/CD/Mix stereo levels. -1 means no saved level. */
+struct recording_preferences { uint32_t version, selected; int32_t levels[4]; };
+static const unsigned recording_lines[]={CIUKI_MIXER_MIC,CIUKI_MIXER_LINE,CIUKI_MIXER_CD,CIUKI_MIXER_WAVE};
+static void recording_preferences_load(struct reg_root *r,const char *key,struct recording_preferences *out)
 {
-    if (recording) snprintf(key,16,"Recording");
-    else snprintf(key,16,"Source%u",line);
-    return 0;
+    *out=(struct recording_preferences){.version=1,.levels={-1,-1,-1,-1}};
+    struct recording_preferences saved; size_t n=sizeof(saved);
+    if (!reg_get_binary(r,key,"RecordingLevels",&saved,&n) && n==sizeof(saved) && saved.version==1 &&
+        (!saved.selected || saved.selected==CIUKI_MIXER_MIC || saved.selected==CIUKI_MIXER_LINE ||
+         saved.selected==CIUKI_MIXER_CD || saved.selected==CIUKI_MIXER_WAVE)) {
+        *out=saved; return;
+    }
+    /* Upgrade the former shared Recording value, without changing its mux. */
+    int32_t packed; unsigned l,right,mute;
+    if (reg_get_int32(r,key,"Recording",&packed) ||
+        !ciuki_master_unpack(packed&0xffffff,&l,&right,&mute)) return;
+    unsigned source=((uint32_t)packed>>24)&7u;
+    for (unsigned i=0;i<4;i++) if (recording_lines[i]==source) {
+        out->selected=source; out->levels[i]=packed&0xffffff;
+    }
 }
 int line_preference_save(const char *directory,const struct ciuki_mixer_line *line)
 {
@@ -148,16 +164,25 @@ int line_preference_save(const char *directory,const struct ciuki_mixer_line *li
     int error=pthread_mutex_lock(&workspace_lock);
     if (error) { errno=error; return -1; }
     workspace_reset();
-    char name[16]; line_value_name(name,line->line,line->recording);
-    int32_t value=ciuki_master_pack(line->left,line->right,line->mute) | (line->recording ? (int32_t)(line->line<<24) : 0);
     const char *key; char personal[PERSONAL_DIRECTORY_MAX];
     struct reg_root *r=preference_root(directory,&key,personal);
-    int result=r ? reg_set_int32(r,key,name,value) : -1;
+    int result=-1;
+    if (r && line->recording) {
+        struct recording_preferences saved; recording_preferences_load(r,key,&saved);
+        for (unsigned i=0;i<4;i++) if (recording_lines[i]==line->line)
+            saved.levels[i]=ciuki_master_pack(line->left,line->right,line->mute);
+        if (line->selected) saved.selected=line->line;
+        result=reg_set_binary(r,key,"RecordingLevels",&saved,sizeof(saved));
+    } else if (r) {
+        char name[16]; snprintf(name,sizeof(name),"Source%u",line->line);
+        result=reg_set_int32(r,key,name,ciuki_master_pack(line->left,line->right,line->mute));
+    }
     error=errno; reg_close_root(r);
     pthread_mutex_unlock(&workspace_lock); errno=error; return result;
 }
 /* sec-user-05: the session's saved levels, applied through the desktop's
- * designated mixer control fd (session scope, never a machine save). Absent
+ * designated mixer descriptor (observer for recording, delegated control
+ * for playback/master; session scope, never a machine save). Absent
  * values keep the current machine default. Returns the number of levels
  * applied, or -1 with errno when the personal root cannot be read. */
 int mixer_preferences_restore(int fd,int (*apply)(int,unsigned,void *,size_t))
@@ -175,14 +200,22 @@ int mixer_preferences_restore(int fd,int (*apply)(int,unsigned,void *,size_t))
         struct ciuki_mixer_master m={.version=1,.size=sizeof(m),.left=left,.right=right,.mute=mute};
         if (!apply(fd,0,&m,sizeof(m))) applied++;
     }
-    for (unsigned i=0; r && i<6; i++) {
-        char name[16]; line_value_name(name,i<5 ? i+1 : 0,i==5);
-        if (reg_get_int32(r,PERSONAL_AUDIO_KEY,name,&packed)) continue;
-        unsigned source=i<5 ? i+1 : ((uint32_t)packed>>24)&7u;
-        if (!ciuki_master_unpack(packed&0xffffff,&left,&right,&mute) || source<1 || source>5) continue;
-        struct ciuki_mixer_line line={.version=1,.size=sizeof(line),.line=source,.recording=i==5,
-            .left=left,.right=right,.mute=mute,.selected=i==5};
+    for (unsigned i=1; r && i<=5; i++) {
+        char name[16]; snprintf(name,sizeof(name),"Source%u",i);
+        if (reg_get_int32(r,PERSONAL_AUDIO_KEY,name,&packed) ||
+            !ciuki_master_unpack(packed,&left,&right,&mute)) continue;
+        struct ciuki_mixer_line line={.version=1,.size=sizeof(line),.line=i,
+            .left=left,.right=right,.mute=mute};
         if (!apply(fd,1,&line,sizeof(line))) applied++;
+    }
+    if (r) {
+        struct recording_preferences saved; recording_preferences_load(r,PERSONAL_AUDIO_KEY,&saved);
+        for (unsigned i=0;i<4;i++) {
+            if (!ciuki_master_unpack(saved.levels[i],&left,&right,&mute)) continue;
+            struct ciuki_mixer_line line={.version=1,.size=sizeof(line),.line=recording_lines[i],.recording=1,
+                .left=left,.right=right,.mute=mute,.selected=saved.selected==recording_lines[i]};
+            if (!apply(fd,1,&line,sizeof(line))) applied++;
+        }
     }
     reg_close_root(r);
     pthread_mutex_unlock(&workspace_lock);

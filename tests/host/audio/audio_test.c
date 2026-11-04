@@ -1780,6 +1780,9 @@ static void test_registry_master(void)
     audio_settings_load(0);CHECK(audio.master.left==20&&audio.master.right==20&&!audio.master.mute);
     puts("audio registry: whole production grammar, case-folded packed master, precedence, malformed root/value and pending journal fallback PASS");
 }
+#ifdef CIUKI_DEVICE_PREFERENCES_TEST
+#include "device_preferences_test.inc"
+#endif
 static void test_ich_input(void) {
     unsigned before=pages_used;
     hardware_setup(&ac97); ac97.ready=true; hw.input_model=true;
@@ -1788,6 +1791,9 @@ static void test_ich_input(void) {
     hw.codec[0x1a/2]=0x0303; hw.codec[0x1c/2]=0x8000;
     second_claim_next=12; second_claim_failure=-1;
     ac97_capture_attach();
+#ifdef CIUKI_DEVICE_PREFERENCES_TEST
+    test_device_preferences();
+#endif
     /* Two real capture inputs on one admitted fake transport have distinct
      * stable identities; detected but inactive devices are never invented. */
     struct ciuki_audio_endpoint mic_ep={.version=1,.size=sizeof(mic_ep),.role=CIUKI_ENDPOINT_CAPTURE};

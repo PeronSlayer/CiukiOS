@@ -775,8 +775,8 @@ static int audio_line(void *ctx,struct ciuki_mixer_line *line,int set)
     }
     struct ciuki_message request; desk_message(&request,DESK_MIXER_SET,28);
     desk_put32(request.data+4,++m->serial); desk_put32(request.data+8,line->left);
-    desk_put32(request.data+12,line->right); desk_put32(request.data+16,line->mute);
-    desk_put32(request.data+20,line->line); desk_put32(request.data+24,0);
+    desk_put32(request.data+12,line->right); desk_put32(request.data+16,line->recording ? line->selected : line->mute);
+    desk_put32(request.data+20,line->line); desk_put32(request.data+24,line->recording);
     return du_window_queue(&m->window,&request) ? -errno : 0;
 }
 static int multimedia_open(void *ctx,unsigned which)
