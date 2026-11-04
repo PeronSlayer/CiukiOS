@@ -1,5 +1,35 @@
 # fx-savage-probe2: SuperSavage minimum command audit
 
+## integ19 conflict round 1: combined evidence and diagnostics
+
+Integration research checked on 2026-11-04 (`date -Is` before writing).
+The [S3 RE046-B register manual](https://vgamuseum.info/images/doc/s3/savage4_registers.pdf)
+still defines destination format with bit 31; preserve probe2's correction
+and its independent per-round predicates. The retained versioned
+[Linux v6.1 BCI source](https://github.com/torvalds/linux/blob/v6.1/drivers/gpu/drm/savage/savage_bci.c)
+separates FIFO availability from completion events; preserve all existing
+WAIT/event/idle proofs. The upstream web fetch failed; the local primary
+copy under `build/downloads/f7-sources/linux-6.1-savage/` was rechecked.
+The Mesa and X.Org archive fetches also failed; retained versioned sources
+and both branches' command audits remain the programming references.
+
+[Microsoft resource locking](https://learn.microsoft.com/en-us/windows/win32/direct3d9/locking-resources)
+requires serialized accelerator and CPU access. The Resource Kit sections
+`wrkc26_5.htm` and `wrkc28_8.htm`, read in place, and Microsoft's
+[OpenGL implementation overview](https://learn.microsoft.com/en-us/windows/win32/opengl/generic-implementation-and-hardware-implementations)
+support retaining software fallback and independent acceleration gates.
+No new MMIO programming, memory-ordering policy or admission rule is needed.
+
+Merge decision before implementation: keep both branches' buffered evidence
+formats and tests. Use probe2's `minimum_result` as the pixel decision,
+then perfgl's two diagnostic-only draws on a restored mismatch; preserve
+the original expected/actual pair and contained refusal across auxiliary
+budget expiry. Keep all buffered output after finalized deadline, marker
+and qualification decisions. Keep perfgl owner variants 31–36 and move
+probe2's slow-output variants to 37–38 so both regression sets execute.
+Host checks and remaining lead validation are recorded per conflict round
+in `build/codex/integ19-merge.md` and `build/codex/beta-img19-report.md`.
+
 Research checked on 2026-11-04 (`date -Is` before writing). Directive:
 [`fx-savage-probe2`](../directives/fx-savage-probe2.md), read completely;
 the supplied file has 21 lines and no separate amendments or lead notes.

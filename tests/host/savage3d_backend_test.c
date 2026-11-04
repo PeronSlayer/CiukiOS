@@ -542,6 +542,18 @@ static void backend3d(unsigned fault,bool variants)
             v->minimum_color==0 && v->minimum_copy==0 && v->minimum_depth>=16383 && v->minimum_depth<=16385 &&
             v->minimum_texel==0xff4080c0 && v->minimum_outside==0 && v->minimum_depth_outside==65535 &&
             v->diagnostic_count==2 && m.reg[0x48c24/4]==firmware_power3d);
+        /* Both evidence formats must still describe the failed textured
+         * job after the two successful solid diagnostics have run. */
+        CHECK(v->results[0].valid && v->results[0].failures==
+            (SAVAGE3D_CHECK_COLOR|SAVAGE3D_CHECK_COPY|SAVAGE3D_CHECK_EDGE) &&
+            !v->results[0].color && !v->results[0].copy && v->results[0].depth==16384 &&
+            !v->results[1].valid && !v->results[2].valid &&
+            gpu3d.expected==0x4080c0 && !gpu3d.actual);
+        CHECK(v->state_count==17 && v->vertex_count==22 && v->sample_count==4 &&
+            !memcmp(v->state,v->minimum_state,sizeof(v->state)) &&
+            !memcmp(v->vertex,v->minimum_draw,sizeof(v->vertex)) &&
+            !memcmp(v->bases,v->minimum_base,sizeof(v->bases)) && v->texture[0]==v->minimum_texel);
+        CHECK(v->samples[2].color[0]==0xff000000 && v->samples[3].copy[0]==0xff000000);
         for (unsigned i=0;i<2;i++) CHECK(!v->diagnostic[i].error &&
             v->diagnostic[i].color==0x4080c0 && v->diagnostic[i].copy==0x4080c0 &&
             (i ? v->diagnostic[i].depth>=16383 && v->diagnostic[i].depth<=16385 : v->diagnostic[i].depth==65535));
