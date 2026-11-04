@@ -60,7 +60,7 @@ int term_foreground_begin(struct terminal *t,enum term_foreground mode)
     t->foreground=mode; t->busy=1; t->input[0]=0; t->cursor=t->anchor=0;
     t->child_length=0; t->child_eof=t->child_eof_pending=t->pause_key=0;
     t->selection_a=t->selection_b=0; t->output_focus=0; t->follow=1;
-    if(t->ui)update(t);
+    if(t->ui) { t->ui->key_wait=mode==TERM_FOREGROUND_PAUSE; update(t); }
     return 0;
 }
 void term_foreground_end(struct terminal *t)
@@ -69,7 +69,7 @@ void term_foreground_end(struct terminal *t)
     strcpy(t->input,t->saved_input); t->cursor=t->saved_cursor; t->anchor=t->saved_anchor;
     t->child_length=0; t->child_eof=t->child_eof_pending=t->pause_key=0;
     t->selection_a=t->selection_b=0; t->output_focus=0;
-    if(t->ui)update(t);
+    if(t->ui) { t->ui->key_wait=0; update(t); }
 }
 int term_pause(struct terminal *t)
 {

@@ -255,6 +255,13 @@ _Static_assert(16u+DESK_INPUT_VALUES*4u+16u+DESK_APPEARANCE_PART_BYTES==176u && 
 #include "../../apps/desktop/settings_catalog.h"
 _Static_assert(DESK_CLIP_DISPLAY==11 && DESK_CLIP_DISPLAY_REPLY==12 && DESK_CLIP_DISPLAY_EVENT==5,"G5b owner-display wire IDs");
 #include "../../apps/libdeskui/deskui.h"
+/* fx-os-terminal2: temporary key wait is native toolkit state only. */
+_Static_assert(sizeof(((struct du_ui *)0)->key_wait)==4,"fx-os-terminal2 du_ui.key_wait width");
+#if defined(__i386__)
+_Static_assert(__builtin_offsetof(struct du_ui,key_wait)==164108,"fx-os-terminal2 du_ui.key_wait offset");
+_Static_assert(sizeof(struct du_ui)==164112,"fx-os-terminal2 du_ui size");
+_Static_assert(_Alignof(struct du_ui)==4,"fx-os-terminal2 du_ui alignment");
+#endif
 /* fx-topmost: additive native window request and toolkit flags. */
 _Static_assert(DESK_SET_WINDOW_FLAGS==101u,"fx-topmost wire opcode");
 _Static_assert(DESK_NATIVE_TOPMOST==1u,"fx-topmost band flag");

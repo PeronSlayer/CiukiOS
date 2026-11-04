@@ -94,9 +94,25 @@ supersede the original no-pipe/no-RUN limits above.
   output, reaps the child and closes all parent descriptors on every exit.
   Idle waits sleep between GUI turns rather than spinning.
 
-No public ABI changes and no DOS/Win32 console bridge are involved. Host
+No native process ABI changes and no DOS/Win32 console bridge are involved. Host
 acceptance uses actual host child processes with production Terminal input
 dispatch; target runtime qualification remains with the lead.
+
+The fx-os-terminal review follow-up (checked 2026-11-04) found that libdeskui
+handles F1 Help and F10 menu activation before `DU_EV_KEY`. With Terminal's
+production Help topic registered, neither key reached PAUSE. Microsoft's
+[PAUSE reference](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/pause)
+still requires a key wait; the local Windows 98 Resource Kit
+`wrkc25_4.htm`, “Starting Applications”, supplies no competing key-routing
+requirement. PAUSE therefore temporarily enables libdeskui's `key_wait`
+route: key presses reach the application before text composition and toolkit
+shortcuts. Modifier bookkeeping remains active. Terminal retains its existing
+modifier exclusions and Ctrl+C cancellation. The route ends on resume or
+cancellation, restoring ordinary Help and menu handling. This adds one field
+to the public native toolkit state; kernel and wire records remain unchanged.
+Regression tests register the production `terminal` Help topic and send F1
+and F10 through `du_input`, proving the next batch file write stays blocked
+before the key and completes afterward. Both tests fail on the reviewed code.
 
 Input is bounded to 1039 bytes and 32 arguments; output lines split at 1024
 bytes. Lua command captures are bounded to 1 MiB and report overflow. The

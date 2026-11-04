@@ -15,6 +15,17 @@ capture = _review.capture
 ROOT = Path(__file__).resolve().parents[3]
 
 class TerminalTests(unittest.TestCase):
+    def test_pause_function_keys(self):
+        parent = ROOT / 'build/host'; parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='terminal-pause-', dir=parent) as temp:
+            binary, env = self.build_fixture(Path(temp), 'terminal_test')
+            for key in ('f1', 'f10', 'shift-f1', 'shift-f10', 'tab', 'menu', 'dead-key'):
+                with self.subTest(key=key):
+                    result = subprocess.run([str(binary), key], env=env, capture_output=True, text=True, timeout=30)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn(f'terminal pause {key}: PASS', result.stdout)
+                    print(result.stdout.strip())
+
     def test_application(self):
         parent = ROOT / 'build/host'; parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='terminal-', dir=parent) as temp:
