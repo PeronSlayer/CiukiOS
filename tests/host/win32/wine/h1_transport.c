@@ -32,10 +32,13 @@ uint32_t w32_registry_machine(uint32_t out[8]) {
     (void)out;
     return 1062;
 }
-/* The H1 hook is synchronous and owns no server pipe or pending exchange.
- * Match the production exit interface without introducing a fake lock. */
+/* H1 replies synchronously, with no pending channel transaction to abandon.
+ * Keep the production exit path's loader-lock acquisition before peer exit. */
 int w32_server_exit_lock(void) {
+    RTL_CRITICAL_SECTION *lock = NtCurrentTeb()->ProcessEnvironmentBlock->FastPebLock;
+    if (!lock)
+        return 0;
+    RtlEnterCriticalSection(lock);
     return 1;
 }
-void w32_server_exit_abandon(void) {
-}
+void w32_server_exit_abandon(void) {}

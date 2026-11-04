@@ -907,6 +907,11 @@ static int32_t cd_control(uint32_t op, void *p, uint32_t n) {
     }
 }
 int h1_game_syscall(uint32_t call, uint32_t a, uint32_t b, uint32_t c, uint32_t d, int32_t *out) {
+#ifdef H1_AUDIO
+    extern int h1_audio_syscall(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, int32_t *);
+    if (h1_audio_syscall(call, a, b, c, d, out))
+        return 1;
+#endif
     (void)d;
     if (!enabled || !cd_present)
         return 0;
