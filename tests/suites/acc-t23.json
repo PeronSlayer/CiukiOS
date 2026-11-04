@@ -31962,7 +31962,7 @@
      "timeout": 90
     },
     {
-     "name": "save",
+     "name": "save-input",
      "settle": 1,
      "actions": [
       {
@@ -31975,11 +31975,15 @@
        "keys": "enter"
       }
      ],
+     "timeout": 30
+    },
+    {
+     "name": "save",
      "wait": "^(?:\\[console\\] )?\\[netsurf\\] download event=saved bytes=1024$",
      "timeout": 30
     },
     {
-     "name": "reopen",
+     "name": "reopen-input",
      "settle": 1,
      "actions": [
       {
@@ -31990,6 +31994,10 @@
        ]
       }
      ],
+     "timeout": 30
+    },
+    {
+     "name": "reopen",
      "wait": "^\\[user \\d+\\] \\[desktop\\] window .*state=shown title=CiukNote_-_beta-small[.]txt$",
      "timeout": 30
     }
@@ -32039,7 +32047,7 @@
      "timeout": 90
     },
     {
-     "name": "save",
+     "name": "save-input",
      "settle": 1,
      "actions": [
       {
@@ -32052,6 +32060,10 @@
        "keys": "enter"
       }
      ],
+     "timeout": 30
+    },
+    {
+     "name": "save",
      "wait": "^(?:\\[console\\] )?\\[netsurf\\] download event=saved bytes=33554432$",
      "timeout": 30
     }
@@ -32101,7 +32113,7 @@
      "timeout": 90
     },
     {
-     "name": "save",
+     "name": "save-input",
      "settle": 1,
      "actions": [
       {
@@ -32114,6 +32126,10 @@
        "keys": "enter"
       }
      ],
+     "timeout": 30
+    },
+    {
+     "name": "save",
      "wait": "^(?:\\[console\\] )?\\[netsurf\\] download event=saved bytes=33554432$",
      "timeout": 30
     }
@@ -32158,13 +32174,17 @@
      "timeout": 90
     },
     {
-     "name": "cancel-progress",
+     "name": "cancel-progress-input",
      "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
+     "timeout": 15
+    },
+    {
+     "name": "cancel-progress",
      "wait": "^(?:\\[console\\] )?\\[netsurf\\] download event=cancel phase=progress$",
      "timeout": 15
     }
@@ -32249,18 +32269,22 @@
      "timeout": 90
     },
     {
-     "name": "duplicate-refused",
+     "name": "duplicate-refused-input",
      "settle": 1,
      "actions": [
       {
        "keys": "enter"
       }
      ],
+     "timeout": 15
+    },
+    {
+     "name": "duplicate-refused",
      "wait": "^(?:\\[console\\] )?\\[netsurf\\] download event=save-error errno=17$",
      "timeout": 15
     },
     {
-     "name": "save",
+     "name": "save-input",
      "settle": 1,
      "actions": [
       {
@@ -32273,6 +32297,10 @@
        "keys": "enter"
       }
      ],
+     "timeout": 30
+    },
+    {
+     "name": "save",
      "wait": "^(?:\\[console\\] )?\\[netsurf\\] download event=saved bytes=1024$",
      "timeout": 30
     }
@@ -32327,7 +32355,7 @@
      "timeout": 90
     },
     {
-     "name": "permission-refused",
+     "name": "permission-refused-input",
      "settle": 1,
      "actions": [
       {
@@ -32340,11 +32368,15 @@
        "keys": "enter"
       }
      ],
+     "timeout": 15
+    },
+    {
+     "name": "permission-refused",
      "wait": "^(?:\\[console\\] )?\\[netsurf\\] download event=save-error errno=(?:13|30)$",
      "timeout": 15
     },
     {
-     "name": "save",
+     "name": "save-input",
      "settle": 1,
      "actions": [
       {
@@ -32357,6 +32389,10 @@
        "keys": "enter"
       }
      ],
+     "timeout": 30
+    },
+    {
+     "name": "save",
      "wait": "^(?:\\[console\\] )?\\[netsurf\\] download event=saved bytes=1024$",
      "timeout": 30
     }
@@ -32441,13 +32477,17 @@
      "timeout": 90
     },
     {
-     "name": "cancel-save",
+     "name": "cancel-save-input",
      "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
+     "timeout": 15
+    },
+    {
+     "name": "cancel-save",
      "wait": "^(?:\\[console\\] )?\\[netsurf\\] download event=cancel phase=save$",
      "timeout": 15
     }

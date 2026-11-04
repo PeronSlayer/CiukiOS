@@ -2,10 +2,13 @@
 from pathlib import Path
 import errno
 import hashlib
+import io
+import json
 import os
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[3]
 OUT = ROOT / 'build/host/beta-download'
 
@@ -85,7 +88,18 @@ class Downloads(unittest.TestCase):
 
 
 class BrowserDownloads(unittest.TestCase):
+    def test_acceptance_response_replay(self):
+        with patch.dict(os.environ, CIUKI_DOWNLOAD_REPLAY='1'):
+            self.browser_downloads()
+
+    def test_offline_callbacks_and_dialogs(self):
+        # Discover the callback audit independently of the HTTPS fixture.
+        self.browser_downloads(offline_callbacks=True)
+
     def test_real_https_callbacks_and_dialogs(self):
+        self.browser_downloads()
+
+    def browser_downloads(self, *, offline_callbacks=False):
         import importlib.util
         import sys
         sys.path.insert(0, str(ROOT / 'scripts/test'))
@@ -101,7 +115,7 @@ class BrowserDownloads(unittest.TestCase):
         binary = OUT / 'browser'
         objects = [p for p in sorted((source / 'build/Linux-framebuffer').glob('*.o'))
                    if p.name != 'frontends_framebuffer_ciuki_chrome.o']
-        subprocess.run(['clang', '-std=c17', '-D_POSIX_C_SOURCE=200809L', '-D_DEFAULT_SOURCE', '-DCIUKI_HOST',
+        link_command = ['clang', '-std=c17', '-D_POSIX_C_SOURCE=200809L', '-D_DEFAULT_SOURCE', '-DCIUKI_HOST',
                         '-DCIUKI_NETSURF', '-Dnsframebuffer', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                         '-I' + str(ROOT), '-I' + str(base / 'native-headers'), '-I' + str(base / 'prefix/include'),
                         '-I' + str(source), '-I' + str(source / 'include'), '-I' + str(source / 'frontends'),
@@ -111,8 +125,78 @@ class BrowserDownloads(unittest.TestCase):
                         '-L' + str(base / 'prefix/lib'), '-Wl,--start-group',
                         *[str(p) for p in sorted((base / 'prefix/lib').glob('*.a')) if p.name != 'libnsfb.a'],
                         '-Wl,--end-group', '-Wl,--whole-archive', '-lnsfb', '-Wl,--no-whole-archive', '-ldeskui', '-lm', '-pthread',
-                        '-Wl,--wrap=main,--wrap=ciuki_net_start,--wrap=ciuki_net_poll,--wrap=browser_window_navigate,--wrap=read,--wrap=fsync,--wrap=nsfb_event,--wrap=ciuki_browser_present,--wrap=getaddrinfo,--wrap=realloc,--wrap=fetch_send_callback,--wrap=download_context_get_filename,--wrap=download_context_get_total_length,--wrap=download_context_abort,--wrap=download_context_destroy', '-o', str(binary)], check=True)
+                        '-Wl,--wrap=main,--wrap=ciuki_net_start,--wrap=ciuki_net_poll,--wrap=browser_window_navigate,--wrap=open,--wrap=read,--wrap=fsync,--wrap=nsfb_event,--wrap=ciuki_browser_present,--wrap=getaddrinfo,--wrap=realloc,--wrap=fetch_send_callback,--wrap=download_context_get_filename,--wrap=download_context_get_total_length,--wrap=download_context_abort,--wrap=download_context_destroy', '-o', str(binary)]
+        subprocess.run(link_command, check=True)
         if os.environ.get('CIUKI_DOWNLOAD_REPLAY') == '1':
+            native_store = OUT / 'native-store.o'
+            subprocess.run(['clang', '-std=c17', '-D_POSIX_C_SOURCE=200809L', '-D_DEFAULT_SOURCE', '-D__ciuki__',
+                            '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-I' + str(ROOT / 'src/kernel/include'),
+                            '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include'),
+                            '-c', str(ROOT / 'sdk/netsurf/port/download_store.c'), '-o', str(native_store)], check=True)
+            native_binary = OUT / 'browser-native-store'
+            native_link = [str(native_store) if arg.endswith('/frontends_framebuffer_ciuki_download_store.o') else
+                           str(native_binary) if arg == str(binary) else arg for arg in link_command]
+            subprocess.run(native_link, check=True)
+            # Use the acceptance case's actual stimulus and fixture handler,
+            # rather than a hand-written approximation of its response.
+            case = next(c for c in json.loads(
+                (ROOT / 'tests/suites/acc-t23.json').read_text())['cases']
+                        if c['id'] == 'beta-download-small')
+            request = browser_download.selector(case).format(run_id='12345678')
+            url = request.split(' url=', 1)[1]
+            records = []
+            handler = https_fixture.Handler.__new__(https_fixture.Handler)
+            class Server:
+                scheme = 'https'
+                observe = staticmethod(records.append)
+            handler.server = Server()
+            handler.connection = object()
+            handler.request_version = 'HTTP/1.1'
+            handler.requestline = 'GET /dl/small HTTP/1.1'
+            handler.command = 'GET'
+            handler.path = '/dl/small'
+            handler.wfile = io.BytesIO()
+            handler.do_GET()
+            wire = handler.wfile.getvalue()
+            self.assertIn(b'Content-Type: text/plain\r\n', wire)
+            self.assertIn(b'Content-Disposition: attachment; filename="beta-small.txt"\r\n', wire)
+            self.assertIn(b'Content-Length: 1024\r\n', wire)
+            self.assertEqual(records[0]['bytes'], 1024)
+            disposition = b'Content-Disposition: attachment; filename="beta-small.txt"\r\n'
+            variants = (
+                ('fixture-small', wire), ('fixture-small-fragmented', wire),
+                ('fixture-unknown', wire.replace(b'attachment;', b'x-ciuki;')),
+                ('fixture-binary', wire.replace(disposition, b'').replace(b'text/plain', b'application/octet-stream')),
+                ('document-inline', wire.replace(b'attachment;', b'inline;')),
+                ('document-normal', wire.replace(disposition, b'')),
+            )
+            for replay_binary, mode, response_wire in ((b, m, w) for b in (binary, native_binary) for m, w in variants):
+                with self.subTest(binary=replay_binary.name, mode=mode), tempfile.TemporaryDirectory(dir=OUT) as folder:
+                    response = Path(folder) / 'response.http'
+                    response.write_bytes(response_wire)
+                    result = subprocess.run([replay_binary, '-w', '640', '-h', '480', '-f', 'ram', '--test=browser',
+                                             '--ciuki-resources=' + str(base / 'stage/system/netsurf'),
+                                             '--ciuki-profile=' + folder, url],
+                                            capture_output=True, text=True, timeout=90,
+                                            env=dict(os.environ, CIUKI_TEST_REQUEST=request,
+                                                     CIUKI_DOWNLOAD_DIRECTORY=folder,
+                                                     CIUKI_DOWNLOAD_TEST=mode, CIUKI_DOWNLOAD_WIRE=str(response)))
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    if mode.startswith('document-'):
+                        self.assertNotIn('download event=create', result.stderr)
+                        self.assertFalse((Path(folder) / 'result.txt').exists())
+                        self.assertFalse(list(Path(folder).glob('.netsurf-*')))
+                        print(replay_binary.name + ': ' + result.stdout, end='')
+                        continue
+                    for event in ('create quota=268435456', 'complete bytes=1024', 'saved bytes=1024'):
+                        self.assertIn('[netsurf] download event=' + event, result.stderr)
+                    if replay_binary == native_binary:
+                        self.assertIn('[host] MEDIA_GET_SPACE drive=2 status=OK', result.stderr)
+                    saved = Path(folder) / 'result.txt'
+                    self.assertEqual(saved.stat().st_size, case['disk']['files'][0]['size'])
+                    self.assertEqual(hashlib.sha256(saved.read_bytes()).hexdigest(), case['disk']['files'][0]['sha256'])
+                    self.assertFalse(list(Path(folder).glob('.netsurf-*')))
+                    print(replay_binary.name + ': ' + result.stdout, end='')
             for mode in ('large', 'chunked', 'explicit-large', 'explicit-chunked', 'explicit-queued', 'empty', 'empty-chunked', 'empty-cancel', 'empty-chunked-cancel'):
                 with self.subTest(mode=mode), tempfile.TemporaryDirectory(dir=OUT) as folder:
                     result = subprocess.run([binary, '-w', '640', '-h', '480', '-f', 'ram',
@@ -136,7 +220,7 @@ class BrowserDownloads(unittest.TestCase):
                     self.assertFalse(list(Path(folder).glob('.netsurf-*')))
                     print(result.stdout, end='')
             return
-        if os.environ.get('CIUKI_DOWNLOAD_OFFLINE_CALLBACKS') == '1':
+        if offline_callbacks:
             with tempfile.TemporaryDirectory(dir=OUT) as folder:
                 page = Path(folder) / 'page.html'
                 page.write_text('<!doctype html><title>Download callbacks</title><p>Ciuki</p>')
@@ -146,6 +230,9 @@ class BrowserDownloads(unittest.TestCase):
                                         env=dict(os.environ, CIUKI_DOWNLOAD_DIRECTORY=folder, CIUKI_DOWNLOAD_TEST='callbacks'))
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual((Path(folder) / 'result.txt').read_bytes(), b'Ciuki')
+                self.assertIn('PASS real file-dialog default name, proxy username/cancel and Open payload after dialog close', result.stdout)
+                self.assertIn('PASS drive-spelled Save with content readback', result.stdout)
+                self.assertIn('PASS process teardown reaps cancelled copy', result.stdout)
                 print(result.stdout, end='')
             return
         if os.environ.get('CIUKI_DOWNLOAD_LOCAL_FILE') == '1':

@@ -1043,12 +1043,23 @@ static int registry_check(void *ctx,const char *key)
 {(void)ctx;return ciuki_win32_uninstall_registered(key);}
 static int registry_run(void *ctx,const char *key)
 {(void)ctx;return ciuki_win32_uninstall_run(key);}
+static void settle_pause(void *ctx);
 static int game_program(void *ctx,unsigned game,int remove,uint32_t *size)
 {
-    (void)ctx;struct ciuki_dosvm_command c={.version=CIUKI_DOSVM_VERSION,.size=sizeof(c)};
-    c.launch.game=game;
-    if(ciuki_dosvm(remove ? CIUKI_DOSVM_GAME_REMOVE : CIUKI_DOSVM_GAME_QUERY,&c))return -errno;
-    *size=c.changed;return (int)c.state;
+    /* A removal also starts the desktop's Games menu rescan. The kernel's
+     * shared catalogue reader refuses concurrent scans. Wait only on this
+     * inventory worker, with a bound; removal retains its busy refusal.
+     * Reinitialise every ABI input, even after an unsuccessful provider. */
+    for(unsigned attempt=0;;attempt++) {
+        struct ciuki_dosvm_command c={.version=CIUKI_DOSVM_VERSION,.size=sizeof(c)};
+        c.launch.game=game;
+        if(!ciuki_dosvm(remove ? CIUKI_DOSVM_GAME_REMOVE : CIUKI_DOSVM_GAME_QUERY,&c)) {
+            *size=c.changed;return (int)c.state;
+        }
+        int error=errno;
+        if(remove || error!=EBUSY || attempt==19)return -error;
+        settle_pause(ctx);
+    }
 }
 static void program_log(void *ctx,const char *line)
 {
