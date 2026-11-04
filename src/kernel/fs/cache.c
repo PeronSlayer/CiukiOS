@@ -900,7 +900,7 @@ static bool prefetch_cancelled(void *arg) {
     return __atomic_load_n(&s->generation,__ATOMIC_ACQUIRE)!=p->generation ||
         p->dev->media_generation!=p->media_generation || p->dev->quarantined;
 }
-static uint64_t prefetch_now(void *arg) { (void)arg; return fs_now_ms(); }
+static uint64_t prefetch_now(void *arg) { (void)arg; return (uint64_t)fs_now_ms()*1000u; }
 static void prefetch_pause(void *arg) {
     (void)arg;
 #ifdef FS_HOST
