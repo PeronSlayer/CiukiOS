@@ -584,3 +584,5 @@ void dosvm_file_deadline(struct dosvm *v) {
     if (v->files && v->files->critical && v->files->ops.wall(v->files->ops.arg)>=v->files->deadline)
         dosvm_stop(v->info.key,DOSVM_TIMEOUT);
 }
+
+#include "dosvm_session.inc"

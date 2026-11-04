@@ -11,6 +11,7 @@
 #include "../files/entry_order.h"
 #include "../libdeskui/deskui.h"
 #include "shell_icons.h"
+#include "../files/link_recovery.h"
 #include "input_text.h"
 #include "catalog.h"
 #include "quickview.h"
@@ -2771,7 +2772,16 @@ static int shortcut_resolve(struct desktop *d, struct desk_launch_record *record
         char path[FM_PATH]; int r=fm_posix_path(path,record->target); if (r) return r;
         const char *ext=strrchr(path,'.');
         if (!ext || strcasecmp(ext,".lnk")) return 0;
-        r=desk_folder_link_read(d,path,record); if (r) return r;
+        struct desk_launch_record *next=malloc(sizeof(*next));if(!next)return -ENOMEM;
+        r=desk_folder_link_read(d,path,next);
+        if(!r && d->sh.folder) {
+            struct fm_link_resolution repair={0};
+            r=fm_link_repair(&d->sh.folder->model.fs,path,next,&repair);
+        }
+        if(!r && !desk_link_inherit(record,next))r=-E2BIG;
+        if (!r) *record=*next;
+        free(next);
+        if (r) return r;
     }
     return -EINVAL;
 }
@@ -2787,26 +2797,29 @@ int desk_shell_open_record(struct desktop *d, const struct desk_launch_record *r
     if (ext && !strcasecmp(ext,".lnk")) {
         struct desk_launch_record *next=malloc(sizeof(*next)); if (!next) return -ENOMEM;
         r=desk_folder_link_read(d,path,next);
+        if(!r && d->sh.folder) {
+            struct fm_link_resolution repair={0};
+            r=fm_link_repair(&d->sh.folder->model.fs,path,next,&repair);
+        }
+        if(!r && !desk_link_inherit(record,next))r=-E2BIG;
         if (!r) r=desk_shell_open_record(d,next,depth+1);
         free(next); return r;
     }
     for (unsigned i=0;i<d->program_count;i++) if (!strcmp(path,d->programs[i].path)) {
-        if (!record->arguments[0]) return desk_task_launch(d,d->programs[i].name,NULL);
-        char text[sizeof(record->arguments)]; strcpy(text,record->arguments);
-        const char *args[6]; unsigned count=0; char *read=text,*write=text;
-        while (*read) {
-            while (*read==' ' || *read=='\t') read++;
-            if (!*read) break;
-            if (count==6) return -E2BIG;
-            args[count++]=write; int quote=0;
-            while (*read && (quote || (*read!=' ' && *read!='\t'))) {
-                if (*read=='"') { quote=!quote; read++; } else *write++=*read++;
-            }
-            if (quote) return -EINVAL;
-            while (*read==' ' || *read=='\t') read++;
-            *write++=0;
+        if(d->v3_launch)return d->v3_launch(d,record);
+        struct {char text[sizeof(record->arguments)],directory[FM_PATH];char *args[CIUKI_ARGV_MAX];} *scratch=malloc(sizeof(*scratch));
+        if(!scratch)return -ENOMEM;
+        strcpy(scratch->text,record->arguments);
+        int count=fm_launch_arguments(scratch->text,scratch->args,CIUKI_ARGV_MAX-8);
+        if(count<0){free(scratch);return count;}
+        const char *saved=d->launch_cwd;
+        if(record->directory[0]) {
+            r=fm_posix_path(scratch->directory,record->directory);
+            if(r){free(scratch);return r;}
+            d->launch_cwd=scratch->directory;
         }
-        return count ? desk_task_launch_args(d,d->programs[i].name,args,count) : desk_task_launch(d,d->programs[i].name,NULL);
+        int pid=count ? desk_task_launch_args(d,d->programs[i].name,(const char *const *)scratch->args,(unsigned)count) : desk_task_launch(d,d->programs[i].name,NULL);
+        d->launch_cwd=saved;free(scratch);return pid;
     }
     struct fm_meta meta;
     if (!d->sh.folder) return d->v3_launch ? d->v3_launch(d,record) : -ENODEV;
@@ -4373,6 +4386,7 @@ void desk_internal_closed(struct desktop *d, int index)
     if (d->clients[index].internal==DESK_INTERNAL_MESSAGE && d->sh.confirm) {   /* closing the question answers No */
         int action=d->sh.confirm; d->sh.confirm=0;
         if (action==SH_CONFIRM_DOSMODE) desk_dosmode_confirm(d,0);
+        else if (action==SH_CONFIRM_LINK_REPAIR) { if(d->repair_link)d->repair_link(d,0); }
         else if (action>=SH_CONFIRM_ACCESS) { if (desk_access_confirmed) desk_access_confirmed(d,action-SH_CONFIRM_ACCESS,0); }
         else if (action!=SH_CONFIRM_CLEANUP) desk_folder_cancelled(d);
     }
@@ -4421,6 +4435,7 @@ static void confirm_answer(struct desktop *d, int index, int yes)
         return;
     }
     else if (action == SH_CONFIRM_DOSMODE) desk_dosmode_confirm(d, yes);
+    else if (action == SH_CONFIRM_LINK_REPAIR) { if(d->repair_link)d->repair_link(d,yes); }
     else if (action >= SH_CONFIRM_ACCESS) { if (desk_access_confirmed) desk_access_confirmed(d, action - SH_CONFIRM_ACCESS, yes); }
     else if (yes) desk_folder_confirmed(d, action); else desk_folder_cancelled(d);
     desk_request_close(d, index);
@@ -6225,6 +6240,9 @@ static int dos_key_route(struct desktop *d, int value)
 }
 int desk_shell_key(struct desktop *d, int code, int value)
 {
+    if(value && code==DU_KEY_ESC && d->sh.confirm!=SH_CONFIRM_LINK_REPAIR && d->cancel_link && d->cancel_link(d)) {
+        snprintf(d->notice,sizeof(d->notice),"Shortcut target search cancelled.");return 1;
+    }
     if ((code==CIUKI_KEY_PRINTSCREEN || code==0x54) &&
         dos_key_passes(d,(d->sh.modifiers&DU_ALT) ? CIUKI_DOSVM_KEY_ALT_PRTSC : CIUKI_DOSVM_KEY_PRTSC)) return dos_key_route(d,value);
     if (code==CIUKI_KEY_PRINTSCREEN || code==0x54) {

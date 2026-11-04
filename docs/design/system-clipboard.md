@@ -189,10 +189,15 @@ retaining a surface descriptor after a send attempt.
 - DOS windows expose Mark, Copy, Paste and a QuickEdit toggle in their
   window menu. Mark pauses the VM at its existing checkpoints. Text Copy
   reads the visible BIOS text page, trims row-end blanks and publishes
-  CF_OEMTEXT plus US locale. Graphics Copy publishes the selected pixels as
-  DIB. Enter copies; Esc resumes. Paste converts Unicode into CP437 and
-  sends paced set-1 key events, retries queue pressure, folds CRLF into one
-  Enter, and uses Alt+numpad for characters without a US key. This is a
+  Unicode converted with the guest's selected OEM page. Graphics Copy
+  publishes the selected pixels as DIB. Enter copies; Esc resumes. Toolbar,
+  menu and QuickEdit use one paste queue with strict Unicode-to-CP437/850
+  conversion, fast-paste pacing, suspension and cancellation. It retries
+  queue pressure, folds CRLF into one Enter, and uses Alt+numpad for
+  characters without a US key. Unsupported pages and unrepresentable text
+  are reported before any input. The guest NLS/CDS binding supplies page
+  metadata; the current unified guest is CP437. No keyboard-layout guess
+  is used. See [session validation](../validation/fx-os-session.md). This is a
   window bridge. The G5b programmatic multiplex path is the request/completion
   interface above, using the same store and text conversions.
 - Print Screen and Alt+Print Screen/SysRq capture the composed desktop or

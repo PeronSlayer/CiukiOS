@@ -6,12 +6,21 @@
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
+extern int desk_w32_dos_media(void) __attribute__((weak));
+extern int ciuki_file_info_get(const char *,struct ciuki_file_info *) __attribute__((weak));
 int desk_w32_native_path(const char *path, char *out, size_t cap)
 {
     if (!path || !out || !cap) return -EINVAL;
     unsigned skip=0;
     if (path[0] && path[0]!='/' && path[1]==':' && (path[2]=='/' || path[2]=='\\')) {
-        if (path[0]!='C' && path[0]!='c') return -ENODEV;
+        if (!((path[0]>='A' && path[0]<='Z') || (path[0]>='a' && path[0]<='z'))) return -EINVAL;
+        if (path[0]!='C' && path[0]!='c') {
+            int n=snprintf(out,cap,"/mnt/%c%s",path[0]|32,path+2);
+            if(n<0 || (size_t)n>=cap)return -ENAMETOOLONG;
+            for(char *p=out;*p;p++)if(*p=='\\')*p='/';
+            return 0;
+        }
         skip=2;
     } else if (path[0]!='/') return -EINVAL;
     size_t n=strlen(path+skip);
@@ -71,25 +80,75 @@ int desk_w32_identify(const char *path)
     if(fclose(f))result=-EIO;
     return result;
 }
-/* Preparation only: the desktop owns the final DOS Box spawn and grants. */
+/* Translate every component through FAT's actual alias, including parents.
+ * Never invent a ~1 name: aliases may collide or have a different suffix. */
+static int dos_alias(const char *native,char *out,size_t cap,int directory)
+{
+    struct ciuki_file_info item;
+    if(!ciuki_file_info_get)return -EOPNOTSUPP;
+    if(ciuki_file_info_get(native,&item))return -errno;
+    if(directory && !(item.attributes&CIUKI_ATTR_DIRECTORY))return -ENOTDIR;
+    char windows[260];int e=desk_w32_windows_path(native,windows,sizeof(windows));if(e)return e;
+    char prefix[260]="/";const char *part=native+1;
+    if(!strncmp(native,"/mnt/",5) && native[5] && (!native[6] || native[6]=='/')) {
+        memcpy(prefix,native,6);prefix[6]=0;part=native+6;if(*part)part++;
+    }
+    size_t used=3; if(cap<4)return -ENAMETOOLONG;
+    memcpy(out,windows,3);out[3]=0;
+    while(*part) {
+        const char *end=strchr(part,'/');size_t n=end ? (size_t)(end-part) : strlen(part);
+        if(!n || (n==1 && part[0]=='.') || (n==2 && !memcmp(part,"..",2)))return -EINVAL;
+        size_t at=strlen(prefix);
+        if(at+n+2>sizeof(prefix))return -ENAMETOOLONG;
+        if(at>1)prefix[at++]='/';memcpy(prefix+at,part,n);prefix[at+n]=0;
+        struct ciuki_file_info info;
+        if(!ciuki_file_info_get)return -EOPNOTSUPP;
+        if(ciuki_file_info_get(prefix,&info))return -errno;
+        if(!(info.mask&CIUKI_FILE_INFO_SHORT_NAME) || !memchr(info.short_name,0,sizeof(info.short_name)) || !info.short_name[0])return -EOPNOTSUPP;
+        size_t len=strlen(info.short_name);
+        if(strpbrk(info.short_name," \t\r\n\\/:;&|><\"%") || len>12)return -EOPNOTSUPP;
+        if(used+len+2>cap)return -ENAMETOOLONG;
+        if(used>3)out[used++]='\\';memcpy(out+used,info.short_name,len+1);used+=len;
+        if(!end)break;part=end+1;
+    }
+    return 0;
+}
+/* The managed DOS C: is private. DFV2 maps host C: to guest D: and
+ * the first mounted removable host volume to E: (dos_file_vm.c).
+ * Native drive letters therefore cannot be copied into guest commands. */
+static int dos_guest_drive(char *path)
+{
+    if(path[0]=='C'){path[0]='D';return 0;}
+    if(path[0]<'D' || path[0]>'Z')return -EOPNOTSUPP;
+    int removable=desk_w32_dos_media ? desk_w32_dos_media() : -EOPNOTSUPP;
+    if(removable<0)return removable;
+    if(path[0]!='A'+removable)return -ENODEV;
+    path[0]='E';return 0;
+}
+int desk_w32_dos_prepare(const struct desk_launch_record *r,struct desk_dos_startup *out)
+{
+    if(!r || !out || !desk_launch_valid(r))return -EINVAL;
+    memset(out,0,sizeof(*out));char path[260],cwd[260];
+    int e=desk_w32_native_path(r->target,path,sizeof(path));if(e)return e;
+    if(r->directory[0]) { e=desk_w32_native_path(r->directory,cwd,sizeof(cwd));if(e)return e; }
+    else { strcpy(cwd,path);char *slash=strrchr(cwd,'/');if(!slash)return -EINVAL;if(slash==cwd)slash[1]=0;else *slash=0; }
+    /* Validate cwd first so a missing Start in reports its own failure. */
+    e=dos_alias(cwd,out->directory,sizeof(out->directory),1);if(e)return e;
+    e=dos_alias(path,out->executable,sizeof(out->executable),0);if(e)return e;
+    if(strlen(out->executable)>=sizeof(out->profile))return -E2BIG;
+    strcpy(out->profile,out->executable); /* original native identity for PIF/preferences */
+    e=dos_guest_drive(out->directory);if(e)return e;
+    e=dos_guest_drive(out->executable);if(e)return e;
+    if(strlen(r->arguments)>125 || strlen(out->executable)+!!r->arguments[0]+strlen(r->arguments)>254)return -E2BIG;
+    if(strpbrk(r->arguments,"\r\n;&|><%"))return -EINVAL;
+    strcpy(out->arguments,r->arguments);return 0;
+}
+/* Compatibility formatter; new callers retain all three startup fields. */
 int desk_w32_dos_command(const struct desk_launch_record *r,char *out,size_t cap)
 {
-    char path[260];int e=desk_w32_native_path(r->target,path,sizeof(path));if(e)return e;
-    if(strpbrk(path," \t"))return -EOPNOTSUPP;
-    if(r->directory[0]) {
-        char requested[260],parent[260];
-        e=desk_w32_native_path(r->directory,requested,sizeof(requested));if(e)return e;
-        strcpy(parent,path);char *slash=strrchr(parent,'/');if(!slash)return -EINVAL;
-        if(slash==parent)slash[1]=0;else *slash=0;
-        if(strcasecmp(requested,parent))return -EOPNOTSUPP;
-    }
-    int n=snprintf(out,cap,"C:%s%s%s",path,r->arguments[0]?" ":"",r->arguments);
-    if(!strncmp(path,"/mnt/",5) && path[5]>='a' && path[5]<='z' && path[6]=='/')
-        n=snprintf(out,cap,"%c:%s%s%s",path[5]-'a'+'A',path+6,r->arguments[0]?" ":"",r->arguments);
-    if(n<0 || (size_t)n>=cap || n>(int)DOSBOX_COMMAND_MAX)return -E2BIG;
-    for(unsigned i=2;i<(unsigned)n && out[i]!=' ';i++)if(out[i]=='/')out[i]='\\';
-    char lines[DOSBOX_LINES_MAX][DOSBOX_COMMAND_MAX+4];
-    return dosbox_command_lines(out,lines)<0 ? -E2BIG : 0;
+    struct desk_dos_startup startup;int e=desk_w32_dos_prepare(r,&startup);if(e)return e;
+    int n=snprintf(out,cap,"%s%s%s",startup.executable,startup.arguments[0]?" ":"",startup.arguments);
+    return n<0 || (size_t)n>=cap ? -E2BIG : 0;
 }
 int ciuki_win32_shell_launch(const struct desk_launch_record *record)
 {

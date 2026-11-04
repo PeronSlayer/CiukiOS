@@ -12,6 +12,8 @@
  * is otherwise handed to the desktop (DESK_DOS_MODE) instead of a window.
  * SPDX-License-Identifier: MIT */
 #include "autorun.h"
+#include "startup.h"
+#include <strings.h>
 #include <ciuki/dosvm.h>
 #include <ciuki/channel.h>
 #include <ciuki/surface.h>
@@ -39,9 +41,6 @@ static int dos_channel=-1;   /* fx-pif: the desktop channel, for DOS_POLICY */
  * typed keys only with the window's focus, so the window minimises once the
  * program's command is in (Windows 98 runs a minimised program at once). */
 static uint32_t launch_run, policy_run;
-static struct dosbox_key paste_keys[DOSBOX_PASTE_KEYS];
-static unsigned paste_count, paste_next;
-static uint64_t paste_at;
 
 static void command(struct ciuki_dosvm_command *c, uint32_t id, uint32_t generation)
 {
@@ -96,6 +95,9 @@ static uint64_t now_ms(void)
 #define AUTORUN_EVENTS_PER_TICK 1u
 static struct dosbox_key autorun[DOSBOX_PROFILE_KEYS+DOSBOX_DOSMODE_KEYS];
 static unsigned autorun_count, autorun_next;
+static struct dosbox_startup startup;
+static unsigned startup_command_at;
+static char startup_guest_directory[68];
 static uint64_t autorun_at;   /* 0: not yet armed (VM still booting) */
 static int autorun_launch_armed, autorun_launch_sent;
 /* fx-dosmode: this DOS Box is the MS-DOS mode session; its prompt form
@@ -110,6 +112,14 @@ static int autorun_step(uint32_t id, uint32_t generation, int focused, int promp
     if (autorun_wait_prompt) {
         if (!prompt_ready) return 0;
         autorun_wait_prompt=0;
+    }
+    if(startup.directory && autorun_next==startup_command_at) {
+        struct ciuki_dosvm_command c;command(&c,id,generation);
+        c.text.buffer=(uint32_t)(uintptr_t)startup_guest_directory;c.text.capacity=sizeof(startup_guest_directory);
+        if(ciuki_dosvm(CIUKI_DOSVM_SESSION,&c) || strcasecmp(startup_guest_directory,startup.directory)) {
+            db_notice(&window,"The DOS working directory could not be entered. Launch cancelled.");
+            autorun_next=autorun_count;return 0;
+        }
     }
     for (unsigned sent = 0; sent < AUTORUN_EVENTS_PER_TICK && autorun_next < autorun_count; sent++) {
         const struct dosbox_key *k = &autorun[autorun_next];
@@ -268,7 +278,7 @@ static int window_action(int action, uint32_t id, uint32_t generation, int fulls
     struct ciuki_dosvm_command c;
     if (action==DB_MARK) {
         (void)dos_clip_action(0);
-        paste_next=dosbox_resume(paste_keys,paste_count,paste_next);
+        dos_clip_focus(0);
         autorun_next=dosbox_resume(autorun,autorun_count,autorun_next);
         if (window.marking) db_end_mark(&window,id,generation);
         else (void)db_mark(&window,id,generation);
@@ -278,13 +288,12 @@ static int window_action(int action, uint32_t id, uint32_t generation, int fulls
     }
     else if (action==DB_CANCEL_MARK) db_end_mark(&window,id,generation);
     else if (action==DB_PASTE) {
-        if (paste_next<paste_count || autorun_next<autorun_count || dos_clip_pasting()) { db_notice(&window,"Wait for the current input to finish."); return 0; }
-        (void)dos_clip_action(0);
-        int count=db_paste_keys(du_clipboard_get(),paste_keys,DOSBOX_PASTE_KEYS);
-        if (count<0) { db_notice(&window,"Paste accepts up to 1023 ASCII characters, tabs and newlines."); return 0; }
+        if (autorun_next<autorun_count || dos_clip_pasting()) { db_notice(&window,"Wait for the current input to finish."); return 0; }
         if (window.marking) db_end_mark(&window,id,generation);
-        paste_count=(unsigned)count; paste_next=0; paste_at=0;
-        db_notice(&window,"Pasting text...");
+        int error=dos_clip_action(3);
+        if(error)db_notice(&window,error==-EILSEQ ? "Some text cannot be represented in the guest OEM code page." :
+            error==-EOPNOTSUPP ? "The guest OEM code page is unsupported." : "Cannot paste clipboard text.");
+        else db_notice(&window,"Pasting text...");
     } else if (action==DB_FULLSCREEN) {
         (void)dos_clip_action(0);
         if (window.marking) db_end_mark(&window,id,generation);
@@ -339,7 +348,7 @@ static int dos_mode_request(int channel, const char *command, uint32_t warn)
 /* fx-pif Font page "TrueType": a text screen redrawn with Liberation Mono
  * (textfont.h). Anything else, a graphics mode, a selection being marked or
  * a face that cannot be opened shows the VM's own raster. */
-static struct { struct ciuki_font_face *face; int tried, warned; struct db_glyphs *glyphs; uint8_t *cells; uint32_t *frame; } tt;
+static struct { struct ciuki_font_face *face; int tried, warned; unsigned page; struct db_glyphs *glyphs; uint8_t *cells; uint32_t *frame; } tt;
 static const uint32_t *text_source(uint32_t id, uint32_t generation, const uint32_t *guest)
 {
     if (window.profile.font!=DOSBOX_FONT_TRUETYPE || fs_graphics || dos_clip_marking() || !id) return guest;
@@ -358,28 +367,12 @@ static const uint32_t *text_source(uint32_t id, uint32_t generation, const uint3
     if (ciuki_dosvm(CIUKI_DOSVM_TEXT,&c) || !c.text.columns || !c.text.rows || c.text.columns>160 ||
         640u%c.text.columns || c.text.columns*c.text.rows>CIUKI_DOSVM_TEXT_MAX) return guest;
     unsigned cw=640u/c.text.columns, ch=c.text.cell_height;
-    if ((!tt.glyphs->ready || tt.glyphs->cw!=cw || tt.glyphs->ch!=ch) &&
-        db_glyphs_build(tt.glyphs,tt.face,cw,ch,db_cp437)) { tt.glyphs->ready=0; return guest; }
+    if ((!tt.glyphs->ready || tt.glyphs->cw!=cw || tt.glyphs->ch!=ch || tt.page!=c.text.code_page) &&
+        db_glyphs_build(tt.glyphs,tt.face,cw,ch,db_oem_table(c.text.code_page) ? db_oem_table(c.text.code_page) : db_cp437)) { tt.glyphs->ready=0; return guest; }
+    tt.page=c.text.code_page;
     return db_text_compose(tt.glyphs,guest,tt.cells,c.text.columns,c.text.rows,tt.frame) ? guest : tt.frame;
 }
-static int paste_step(uint32_t id, uint32_t generation, int focused)
-{
-    if (!focused || window.properties || window.font_menu || window.marking || dos_clip_marking() || dos_clip_pasting() || paste_next>=paste_count || now_ms()<paste_at) return 0;
-    unsigned budget=window.profile.fast_paste ? 16u : 1u;
-    while (budget-- && paste_next<paste_count) {
-        struct ciuki_dosvm_command c; command(&c,id,generation);
-        c.event.type=CIUKI_INPUT_KEY; c.event.code=paste_keys[paste_next].code; c.event.value=paste_keys[paste_next].down;
-        if (ciuki_dosvm(CIUKI_DOSVM_INPUT,&c)) {
-            if (errno==EAGAIN) return 0;
-            if (errno==EACCES) { paste_next=dosbox_resume(paste_keys,paste_count,paste_next); return 0; }
-            return -1;
-        }
-        paste_next++;
-    }
-    paste_at=now_ms()+(window.profile.fast_paste ? 1u : 10u);
-    if (paste_next==paste_count) db_notice(&window,"Paste completed.");
-    return 0;
-}
+
 /* fx-pif: Files' Properties of an MS-DOS program (Windows 98 shows its
  * PIF's Program, Font, Memory, Screen and Misc pages there) without starting
  * it: the sheet alone in a window. OK or Cancel closes it; a PIF beside a
@@ -464,7 +457,7 @@ int main(int argc, char **argv)
     setvbuf(stderr, NULL, _IOLBF, BUFSIZ);
 #endif
     int channel = 3, result = 1, pause_background = 0, properties_requested=0;
-    const char *name = "CiukiDOS", *settings_path=NULL;
+    const char *name = "CiukiDOS", *settings_path=NULL,*startup_profile=NULL;
     const char *kernel_override=NULL, *network_override=NULL;
     char typed[DOSBOX_COMMAND_MAX + 1] = "";
     size_t typed_length = 0;
@@ -480,6 +473,10 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--properties")) properties_requested=1;
         else if (!strcmp(argv[i], "--dos-mode")) dos_mode_session=1;
         else if (!strncmp(argv[i], "--settings=", 11)) settings_path=argv[i]+11;
+        else if (!strcmp(argv[i],"--executable") && i+1<argc) startup.executable=argv[++i];
+        else if (!strcmp(argv[i],"--arguments") && i+1<argc) startup.arguments=argv[++i];
+        else if (!strcmp(argv[i],"--directory") && i+1<argc) startup.directory=argv[++i];
+        else if (!strcmp(argv[i],"--profile-key") && i+1<argc) startup_profile=argv[++i];
         else if (!strncmp(argv[i], "--", 2)) return 2;
         else {                                                    /* COMMAND words */
             size_t n = strlen(argv[i]);
@@ -488,12 +485,24 @@ int main(int argc, char **argv)
             memcpy(typed + typed_length, argv[i], n + 1); typed_length += n;
         }
     }
+    if (startup.executable || startup.arguments || startup.directory) {
+        if(!startup.executable || !startup.arguments || !startup.directory || typed_length)return 2;
+        /* The profile identity is the executable, independent of this launch's
+         * arguments/cwd. Existing memory/video/security policy remains applied. */
+        if(strlen(startup.executable)>DOSBOX_COMMAND_MAX)return 2;
+        strcpy(typed,startup.executable);typed_length=strlen(typed);
+    }
+    if(startup_profile) {
+        char key[97];
+        if(!startup.executable || dosbox_program_key(startup_profile,key) || strcasecmp(key,startup_profile))return 2;
+    }
     if (!name_valid(name)) return 2;
     /* fx-pif: Files' Properties of an MS-DOS program opens its sheet alone. */
     if (settings_path) return typed_length ? 2 : dosbox_settings(channel,settings_path);
     unsigned game=dosbox_game(typed);
     memset(&window,0,sizeof(window));
-    dosbox_profile_default(&window.profile,typed);
+    dosbox_profile_default(&window.profile,startup_profile ? startup_profile : typed);
+    if(startup.executable)window.profile.command[0]=0;
     window.profile.memory=game ? dosbox_memory_load(game) : 0;
     int loaded=dosbox_profile_load(&window.profile);
     if (loaded<0) db_notice(&window,"Invalid program properties. Using defaults.");
@@ -510,9 +519,14 @@ int main(int argc, char **argv)
     if (properties_requested) db_properties(&window);
     /* A stored command line replaces the launcher's; an empty one (a profile
      * that only remembers the screen usage, fx-dosfull) keeps it. */
-    if (window.profile.command[0] || !typed_length) { snprintf(typed,sizeof(typed),"%s",window.profile.command); typed_length=strlen(typed); }
-    else snprintf(window.profile.command,sizeof(window.profile.command),"%s",typed);
+    if(!startup.executable) {
+        if (window.profile.command[0] || !typed_length) { snprintf(typed,sizeof(typed),"%s",window.profile.command); typed_length=strlen(typed); }
+        else snprintf(window.profile.command,sizeof(window.profile.command),"%s",typed);
+    }
     /* fx-dosmode: Program > Advanced is part of the loaded DFP4 profile. */
+    if(startup.executable && window.profile.dosmode.enabled) {
+        fprintf(stderr,"dosbox: explicit startup requires windowed DOS mode; use the program profile for MS-DOS mode\n");return 2;
+    }
     if (!dos_mode_session && !properties_requested && window.profile.dosmode.enabled && typed_length)
         return dos_mode_request(channel,typed,window.profile.dosmode.warn);
     if (dos_mode_session) {
@@ -531,6 +545,12 @@ int main(int argc, char **argv)
                 restart ? "prompt" : "set",!restart && window.profile.dosmode.custom ? "new" : "current",plan.typed_count,plan.applied,plan.provided,plan.unsupported);
         for (unsigned k=0;k<plan.count;k++) if (plan.lines[k].status==DOSBOX_DM_UNSUPPORTED)
             fprintf(stderr,"dosbox: ms-dos mode unsupported file=%s line=%u\n",plan.lines[k].file ? "AUTOEXEC.BAT" : "CONFIG.SYS",plan.lines[k].number);
+    } else if (startup.executable) {
+        unsigned prefix=0;
+        int n=dosbox_startup_profile_keys(&startup,&window.profile,autorun,DOSBOX_PROFILE_KEYS,&prefix);
+        if(n<=0)return 2;autorun_count=(unsigned)n;
+        unsigned lines=0;startup_command_at=prefix;
+        for(unsigned k=prefix;k<autorun_count;k++)if(autorun[k].line_end && ++lines==2){startup_command_at=k+1;break;}
     } else if (typed_length || window.profile.batch[0] || window.profile.directory[0]) {
         int n = dosbox_profile_keys(&window.profile, autorun, DOSBOX_PROFILE_KEYS);
         if (n <= 0) { fprintf(stderr, "dosbox: cannot type '%s' at the DOS prompt\n", typed); return 2; }
@@ -775,7 +795,8 @@ int main(int argc, char **argv)
             }
             if (packet.opcode==DESK_DOS_CLIPBOARD) {
                 if (window.marking) db_end_mark(&window,id,generation);
-                int error=(packet.flags==3 && (paste_next<paste_count || autorun_next<autorun_count)) ? -EBUSY : dos_clip_action(packet.flags);
+                dos_clip_policy(window.profile.fast_paste);
+                int error=(packet.flags==3 && (autorun_next<autorun_count)) ? -EBUSY : dos_clip_action(packet.flags);
                 if (error) { snprintf(fullscreen_notice,sizeof(fullscreen_notice),"Clipboard: %s",strerror(-error)); fullscreen_notice_until=now_ms()+3000; notice_painted=0; }
                 else if (packet.flags==4 || packet.flags==5) {
                     /* fx-pif: the window menu's QuickEdit and Exclusive mode
@@ -832,7 +853,7 @@ int main(int argc, char **argv)
                             struct ciuki_dosvm_command release; command(&release,id,generation);
                             release.event.type=CIUKI_INPUT_RESYNC;
                             if (ciuki_dosvm(CIUKI_DOSVM_INPUT,&release) && errno!=EACCES && errno!=EAGAIN) goto done;
-                            paste_next=dosbox_resume(paste_keys,paste_count,paste_next);
+                            dos_clip_focus(0);
                             autorun_next=dosbox_resume(autorun,autorun_count,autorun_next);
                         }
                         if (window_action(action,id,generation,fullscreen)) goto done;
@@ -850,7 +871,7 @@ int main(int argc, char **argv)
                     focused=packet.focused ? 1 : 0; c.focused=focused;
                     if (!focused) {
                         autorun_next=dosbox_resume(autorun,autorun_count,autorun_next);
-                        paste_next=dosbox_resume(paste_keys,paste_count,paste_next);
+                        dos_clip_focus(0);
                         window.shift=0; window.selecting=0;
                     }
                 }
@@ -869,8 +890,9 @@ int main(int argc, char **argv)
             }
         }
         if (!running) break;
+        dos_clip_policy(window.profile.fast_paste);
         dos_clip_tick(focused && !window.properties && !window.font_menu && !window.marking &&
-                      paste_next>=paste_count && autorun_next>=autorun_count);
+                      autorun_next>=autorun_count);
         /* G5 draws selection into the intact guest surface. G17 maps those
          * changed pixels through the same viewport as ordinary VGA damage. */
         if (dos_clip_dirty()) window.dirty=1;
@@ -1078,7 +1100,8 @@ int main(int argc, char **argv)
             }
         }
         if (loading) goto panel;
-        if (paste_step(id,generation,focused)) goto done;
+        int paste_error=dos_clip_error();
+        if(paste_error)db_notice(&window,paste_error==-EILSEQ ? "Paste stopped: text or the guest code page changed." : "Paste stopped. Clipboard input could not be delivered.");
         if (configured && (redraw || window.dirty || (video_events&CIUKI_DOSVM_EVENT_VIDEO))) {
             command(&c, id, generation);
             c.presentation.redraw=redraw;

@@ -4323,6 +4323,17 @@ uint32_t reserved;
 
 ```c
 };
+```
+
+SPAWN accepts either the original request or this sized extension.
+cwd is a user path pointer (0 inherits); resolved as the child before
+publication. The executable remains an independent path.
+
+```c
+struct ciuki_spawn_cwd_args {
+    struct ciuki_spawn_args spawn;
+    uint32_t cwd;
+};
 
 struct ciuki_thread_args {
     uint32_t size;
@@ -6124,6 +6135,12 @@ the user holds its C:, ENOENT for no such program.
 ```c
 #define CIUKI_DOSVM_TITLE_LIST 24u
 #define CIUKI_DOSVM_TITLE_REMOVE 25u
+#define CIUKI_DOSVM_SESSION 26u
+```
+
+owner: text buffer receives guest cwd; text.code_page is guest OEM page
+
+```c
 #define CIUKI_DOSVM_TITLE_TEXT_MAX 4096u
 #define CIUKI_DOSVM_TEXT_BYTES 48u
 struct ciuki_dosvm_text_chunk {
@@ -6335,7 +6352,13 @@ uint32_t format;
 0 success, negative errno failure
 
 ```c
-uint32_t reserved[3];
+uint32_t code_page;
+```
+
+guest OEM page for this request
+
+```c
+uint32_t reserved[2];
 };
 struct ciuki_dosvm_text {
     uint32_t buffer;
@@ -6343,7 +6366,13 @@ struct ciuki_dosvm_text {
     uint32_t columns;
     uint32_t rows;
     uint32_t cell_height;
-    uint32_t reserved[5];
+    uint32_t code_page;
+```
+
+guest OEM page; zero means not available
+
+```c
+uint32_t reserved[4];
 };
 struct ciuki_dosvm_command {
     uint32_t version;
@@ -9191,6 +9220,14 @@ SPDX-License-Identifier: MIT
 #define CIUKI_SPAWN_H
 #include <ciuki/abi.h>
 ciuki_pid_t ciuki_spawn(const char *,char *const [],char *const [],const struct ciuki_spawn_fd *,uint32_t,uint32_t);
+```
+
+Same inheritance, authority and error convention as ciuki_spawn. cwd is
+copied with argv and resolved as the unpublished child; NULL inherits.
+The calling process's cwd is unchanged, including when creation fails.
+
+```c
+ciuki_pid_t ciuki_spawn_cwd(const char *,char *const [],char *const [],const struct ciuki_spawn_fd *,uint32_t,uint32_t,const char *);
 #endif
 ```
 

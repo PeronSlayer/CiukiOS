@@ -1,3 +1,4 @@
+#include "link_recovery.h"
 /* SPDX-License-Identifier: MIT. Compiled once, into model.c. */
 #include "../../sdk/win32/include/w32/server.h"
 
@@ -217,7 +218,8 @@ int fm_bitmap(struct fm_model *m,const char *name)
 int fm_shortcut(struct fm_model *m,const struct desk_launch_record *r,char out[FM_PATH])
 {
     uint8_t *bytes=malloc(DESK_LINK_BYTES); char *name=malloc(FM_NAME); if (!bytes || !name) { free(bytes); free(name); return -ENOMEM; }
-    unsigned n=desk_link_encode(r,bytes,DESK_LINK_BYTES); int e=n ? 0 : -EINVAL;
+    struct desk_launch_record snapshot=*r;fm_link_identity(&m->fs,&snapshot);
+    unsigned n=desk_link_encode(&snapshot,bytes,DESK_LINK_BYTES); int e=n ? 0 : -EINVAL;
     char base[96]; snprintf(base,sizeof(base),"Shortcut to %.63s",r->label);
     for (char *p=base;*p;p++) if (strchr("\\/:*?\"<>|",*p)) *p='_';
     size_t length=strlen(base); while (length && (base[length-1]==' ' || base[length-1]=='.')) base[--length]=0;
@@ -338,6 +340,55 @@ int fm_link_read(const struct fm_vfs *fs,const char *path,struct desk_launch_rec
 {
     uint8_t *p; unsigned n; int e=op_read(fs,path,&p,DESK_LINK_BYTES,&n); if (e) return e;
     e=fm_link_decode(p,n,path,r); free(p); return e;
+}
+/* Resolve into a private candidate. Only user acceptance permits publication;
+ * the same synced temporary-file/rename path serves other model writes. */
+int fm_link_repair(const struct fm_vfs *fs,const char *source,struct desk_launch_record *record,struct fm_link_resolution *resolution)
+{
+    struct desk_launch_record *candidate=malloc(sizeof(*candidate));
+    if(!candidate)return -ENOMEM;
+    *candidate=*record;
+    int e=fm_link_recover(fs,candidate,resolution);
+    if(!e && resolution->result==FM_LINK_REPAIRED) {
+        if(!resolution->accept)e=-EAGAIN;
+        else {
+            int accepted=resolution->accept(resolution->ctx,source,candidate->target);
+            if(accepted<=0){e=accepted<0 ? accepted : -ECANCELED;resolution->result=FM_LINK_CANCELLED;}
+        }
+        if(!e && resolution->cancelled && resolution->cancelled(resolution->ctx)) {
+            e=-ECANCELED;resolution->result=FM_LINK_CANCELLED;
+        }
+        /* Re-read after the question: never overwrite an edit made while it
+         * was open, or recreate a deleted shortcut. */
+        struct desk_launch_record *current=malloc(sizeof(*current));
+        if(!e && !current)e=-ENOMEM;
+        if(!e)e=fm_link_read(fs,source,current);
+        if(!e && memcmp(current,record,sizeof(*record)))e=-EBUSY;
+        free(current);
+        if(!e) {
+            uint8_t *bytes=malloc(DESK_LINK_BYTES);
+            if(!bytes)e=-ENOMEM;
+            else {
+                fm_link_identity(fs,candidate);
+                unsigned n=desk_link_encode(candidate,bytes,DESK_LINK_BYTES);
+                e=n ? op_publish(fs,source,bytes,n) : -EINVAL;
+                free(bytes);
+                /* Match shortcut Properties writes: flush the published file
+                 * too. A post-rename flush error refuses launch, although the
+                 * accepted replacement may already be visible. */
+                if(!e) {
+                    int fd=fs->open(fs->ctx,source,0);
+                    if(fd<0)e=fd;
+                    else {
+                        e=fs->sync(fs->ctx,fd);
+                        int closed=fs->close(fs->ctx,fd);if(!e)e=closed;
+                    }
+                }
+            }
+        }
+        if(!e)*record=*candidate;
+    }
+    free(candidate);return e;
 }
 int fm_link_selection(struct fm_model *m,char *const *paths,unsigned count)
 {
@@ -592,7 +643,7 @@ static int op_pif(const struct fm_vfs *fs,const char *path,struct desk_launch_re
     }
     return e ? e : desk_launch_valid(r) ? 0 : -ENOTSUP;
 }
-int fm_launch_resolve(const struct fm_vfs *fs,const char *path,const char *verb,struct desk_launch_record *r)
+int fm_launch_resolve_ex(const struct fm_vfs *fs,const char *path,const char *verb,struct desk_launch_record *r,struct fm_link_resolution *resolution)
 {
     char *current=malloc(FM_PATH); struct desk_launch_record *link=calloc(1,sizeof(*link));
     if (!current || !link) { free(current); free(link); return -ENOMEM; }
@@ -615,6 +666,10 @@ int fm_launch_resolve(const struct fm_vfs *fs,const char *path,const char *verb,
         if (ext && (!compare(ext,"lnk") || !compare(ext,"pif"))) {
             if (depth==8) { e=-EINVAL; break; }
             e=!compare(ext,"lnk") ? fm_link_read(fs,current,link) : op_pif(fs,current,link); if (e) break;
+            struct fm_link_resolution local=resolution ? *resolution : (struct fm_link_resolution){0};
+            e=!compare(ext,"lnk") ? fm_link_repair(fs,current,link,&local) : fm_link_recover(fs,link,&local);
+            if(resolution && (local.result!=FM_LINK_UNCHANGED || resolution->result!=FM_LINK_REPAIRED))*resolution=local;
+            if(e)break;
             if (arguments[0] && link->arguments[0]) { e=-E2BIG; break; }
             if (link->arguments[0]) strcpy(arguments,link->arguments);
             if (link->directory[0]) strcpy(directory,link->directory);
@@ -805,3 +860,6 @@ int fm_shell_selection_read(const struct fm_vfs *fs,const char *path,char ***out
     if (e) { for (unsigned i=0;i<n;i++) free(paths[i]); free(paths); } else { *out=paths; *count=n; }
     return e;
 }
+
+int fm_launch_resolve(const struct fm_vfs *fs,const char *path,const char *verb,struct desk_launch_record *r)
+{ return fm_launch_resolve_ex(fs,path,verb,r,NULL); }

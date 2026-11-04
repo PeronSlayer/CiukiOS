@@ -96,6 +96,8 @@ int dosvm_clipboard_client(struct dosvm *v,unsigned op,struct ciuki_dosvm_comman
     } else if (!e) {
         c->clip.serial=v->clipboard.serial; c->clip.op=v->clipboard.op;
         c->clip.format=v->clipboard.format; c->clip.bytes=v->clipboard.bytes;
+        uint32_t page=0;if(dosvm_file_session)(void)dosvm_file_session(v,0,0,&page);
+        c->clip.code_page=page;
         n=(v->clipboard.op==3 || v->clipboard.op==CIUKI_DOSVM_CLIP_SCREEN) ? v->clipboard.bytes : 0;
         if (n>c->clip.capacity) e=-ENOSPC;
         else if (n) memcpy(temp,v->clipboard.data,n);

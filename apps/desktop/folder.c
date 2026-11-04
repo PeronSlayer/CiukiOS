@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#include "../files/link_recovery.h"
 /* SPDX-License-Identifier: MIT
  * Explicit Files operations and incremental jobs; idle polls run on a worker. */
 #include "desktop.h"
@@ -110,7 +111,8 @@ int desk_folder_link_create(struct desktop *d, const char *directory, const char
     if (!d->sh.folder || fm_valid_name(name)) return -EINVAL;
     struct fm_vfs *fs=&d->sh.folder->model.fs;
     uint8_t *bytes=malloc(DESK_LINK_BYTES); if (!bytes) return -ENOMEM;
-    unsigned size=desk_link_encode(record,bytes,DESK_LINK_BYTES);
+    struct desk_launch_record snapshot=*record;fm_link_identity(fs,&snapshot);
+    unsigned size=desk_link_encode(&snapshot,bytes,DESK_LINK_BYTES);
     if (!size) { free(bytes); return -EINVAL; }
     char path[FM_PATH]; int r=fm_join(path,directory,name); if (r) { free(bytes); return r; }
     int fd=fs->open(fs->ctx,path,1); if (fd<0) { free(bytes); return fd; }

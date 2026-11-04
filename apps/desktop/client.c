@@ -3406,6 +3406,7 @@ void desk_v3_pointer_release(struct desktop *d)
         int i=d->v3_pointer_window-1; struct desk_client *c=&d->clients[i]; struct ciuki_message m;
         /* fx-pif: a DOS window's exclusive mouse is the desktop's own capture. */
         if (c->version==DESK_V3_VERSION) { desk_v3_message(&m,DESK_V3_POINTER_STATE,4,0,c->v3_id,c->v3_generation); desk_queue(d,i,&m); }
+        else if(c->dosbox)snprintf(d->notice,sizeof(d->notice),"DOS mouse released. Click inside the window to capture it.");
         c->v3_pointer=0;
     }
     d->v3_pointer_window=0; d->v3_cursor_hidden=0; d->cursor_dirty=1;
@@ -3434,6 +3435,7 @@ void desk_dos_pointer(struct desktop *d)
     if (d->mouse_y<clip.y) d->mouse_y=clip.y;
     if (d->mouse_y>=clip.y+clip.h) d->mouse_y=clip.y+clip.h-1;
     d->v3_cursor_hidden=1; d->cursor_dirty=1;
+    snprintf(d->notice,sizeof(d->notice),"DOS mouse captured. Press Alt+Tab to release it.");
 }
 /* The lease event goes in the client's own envelope: v3 personality bridge
  * windows or, since f7-14, native v2 clients (DESK_LEASE_EVENT). */

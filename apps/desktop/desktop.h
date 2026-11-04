@@ -473,6 +473,8 @@ struct desktop {
     uint64_t drain_ns;  /* direct protocol fixtures only; live receive turns track each transport */
     unsigned games_removed;
     int (*install_program)(struct desktop *,const char *);
+    int (*cancel_link)(struct desktop *);
+    void (*repair_link)(struct desktop *,int);
     int (*open_path)(struct desktop *,const char *); /* G8, shared with Files and G9 */
     struct desk_ops ops;
     int display, input, output, focus, drag;
@@ -601,6 +603,7 @@ struct desktop {
     /* G14 (recovery.c): --safe and --shell=terminal from the supervisor. */
     int safe_mode, terminal_shell;
     uint32_t app_pid;
+    const char *launch_cwd;     /* snapshotted into the individual spawn job */
     const char *launch_arg;      /* single argument for the next launch (LAUNCH from Files) */
     int (*launch)(struct desktop *, const struct desk_program *);
     uint64_t launch_click_ns;
@@ -660,7 +663,7 @@ struct desktop {
     /* Desktop shell (shell.h): settings, menus, icons, tray, built-in windows. */
     int mixer_fd;                /* delegated /dev/mixer control handle (CIUKI_MIXER_FD) or -1 */
     int media_fd, network_fd, mixer_observer_fd; /* lifetime O_CLOEXEC observers, or -1 */
-    const char *launch_argv[6];  /* Run dialog: extra arguments for the next launch */
+    const char *launch_argv[CIUKI_ARGV_MAX];  /* Run dialog: extra arguments for the next launch */
     const struct fm_vfs *autoplay_fs;
     int (*autoplay_preference)(struct desktop *, const char *id, const char *label, int action);
     void (*media_sound)(struct desktop *, int connected);

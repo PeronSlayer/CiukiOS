@@ -286,6 +286,7 @@ struct spawn_operation {
     struct proc_strings *strings;
     struct ciuki_spawn_fd *fds;
     char *path;
+    char *cwd;
     struct ciuki_file file;
     struct credential_copy *security_copy;
     bool control_owned;
@@ -311,6 +312,7 @@ static void spawn_cleanup(void *operation)
     proc_strings_free(op->strings);
     kfree(op->fds);
     kfree(op->path);
+    kfree(op->cwd);
     if (op->security_copy)
         for (unsigned i = 0; i < 2; i++)
             if (op->security_copy->span_pages[i]) pmm_free(op->security_copy->span_pages[i]);
@@ -647,6 +649,8 @@ done:
     return err;
 }
 
+extern int px_chdir(struct process *, const char *) __attribute__((weak));
+
 int proc_spawn(uint32_t args_va)
 {
     uint64_t spawn_us = proc_launch_now();
@@ -657,7 +661,7 @@ int proc_spawn(uint32_t args_va)
     int err = copy_from_user(&a, args_va, sizeof(a));
     if (err)
         return err;
-    if (a.size != sizeof(a) || a.reserved || (a.flags & ~CIUKI_SPAWN_NEW_GROUP) ||
+    if ((a.size != sizeof(a) && a.size != sizeof(struct ciuki_spawn_cwd_args)) || a.reserved || (a.flags & ~CIUKI_SPAWN_NEW_GROUP) ||
         a.fd_count > CIUKI_OPEN_MAX || !a.argv)
         return -EINVAL;
     struct proc_thread *self = proc_thread_for(g_current);
@@ -691,6 +695,24 @@ int proc_spawn(uint32_t args_va)
         err = -ENAMETOOLONG;
         goto out;
     }
+    if (a.size == sizeof(struct ciuki_spawn_cwd_args)) {
+        uint32_t cwd;
+        if (args_va > UINT32_MAX - sizeof(a) ||
+            (err = copy_from_user(&cwd, args_va + sizeof(a), sizeof(cwd)))) {
+            err = -EFAULT;
+            goto out;
+        }
+        if (cwd) {
+            op->cwd = kmalloc(CIUKI_PATH_MAX);
+            if (!op->cwd) { err = -ENOMEM; goto out; }
+            for (n = 0; n < CIUKI_PATH_MAX; n++) {
+                if (cwd > UINT32_MAX - n || copy_from_user(op->cwd+n,cwd+n,1)) { err=-EFAULT; goto out; }
+                if (!op->cwd[n]) break;
+            }
+            if (n == CIUKI_PATH_MAX) { err=-ENAMETOOLONG; goto out; }
+            if (!n) { err=-ENOENT; goto out; }
+        }
+    }
     if ((err = proc_strings_copy(strings, a.argv, a.envp)))
         goto out;
     /* All copied ranges have passed validation. Reserve the child privately
@@ -713,6 +735,10 @@ int proc_spawn(uint32_t args_va)
     err = file_ops->open(op->child->cwd, path, &op->file);
     if (err)
         goto out;
+    if (op->cwd) {
+        err = px_chdir ? px_chdir(op->child,op->cwd) : -ENOSYS;
+        if (err) goto out;
+    }
     if (self->process->state != PROC_LIVE || !security_process_live(op->child)) {
         err = -EINTR;
         goto out;

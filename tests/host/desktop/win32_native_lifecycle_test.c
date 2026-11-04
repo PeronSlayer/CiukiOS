@@ -1,3 +1,4 @@
+#include "dos_alias_fixture.h"
 /* Actual desktop native wiring, with kernel calls replaced at the boundary. */
 #include "desktop.h"
 #include "win32_adapter.h"
@@ -34,7 +35,13 @@ static int autoplay_report;
 static uint32_t autoplay_pid=701;
 static _Thread_local int autoplay_rpc;
 int desk_task_launch(struct desktop *d,const char *name,const char *arg)
-{assert(d->launch_request.origin==expected_origin);assert(pthread_equal(pthread_self(),desktop_thread));assert(d && d->launch_show==3 && !strcmp(name,"dosbox") && !strcmp(arg,"D:\\INSTALL.BAT"));dos_launches++;return 152;}
+{assert(d->launch_request.origin==expected_origin);assert(pthread_equal(pthread_self(),desktop_thread));assert(d && d->launch_show==3 && !strcmp(name,"dosbox") && !strcmp(arg,"E:\\INSTALL.BAT"));dos_launches++;return 152;}
+int desk_task_launch_args(struct desktop *d,const char *name,const char *const *args,unsigned count)
+{
+    assert(count==8 && !strcmp(args[0],"--executable") && !strcmp(args[2],"--arguments") && !strcmp(args[4],"--directory"));
+    assert(!strcmp(args[1],"E:\\INSTALL.BAT") && !args[3][0] && !strcmp(args[5],"E:\\") && !strcmp(args[6],"--profile-key") && !strcmp(args[7],"D:\\INSTALL.BAT"));
+    return desk_task_launch(d,name,args[1]);
+}
 static int readiness;
 static unsigned idle_enabled,idle_calls,idle_finished,idle_boot_checks;
 static uint64_t fixture_ms;
@@ -58,10 +65,14 @@ static void wait_for(unsigned *counter,unsigned value)
 }
 int desk_w32_ready(void){return readiness;}
 int desk_program_kind(const char *name){return !strcmp(name,"control") ? DESK_APP_CONTROL : 0;}
+static const char *expected_cwd="/Programs";
+static int many_arguments;
 static int launch(struct desktop *d,const struct desk_program *p)
 {
     assert(!strcmp(p->name,"control") && !strcmp(p->path,"/Programs/control"));
-    assert(!d->launch_arg && !strcmp(d->launch_argv[0],"--panel=display") && !d->launch_argv[1]);
+    assert(!d->launch_arg && d->launch_cwd && !strcmp(d->launch_cwd,expected_cwd));
+    if(many_arguments)assert(!strcmp(d->launch_argv[6],"7") && !d->launch_argv[7]);
+    else assert(!strcmp(d->launch_argv[0],"--panel=display") && !d->launch_argv[1]);
     assert(d->launch_show==expected_show);
     assert(d->launch_request.origin==expected_origin);
     native_launches++;return 151;
@@ -246,18 +257,18 @@ int main(void)
     r.show=7;expected_show=7;d.launch_show=1;
     assert(!desk_w32_launch(DESK_W32_ELF,&r));desk_w32_poll(&d);
     assert(native_launches==1 && d.launch_show==1 && !strcmp(d.launch_arg,"retained") && !strcmp(d.launch_argv[0],"sentinel"));
-    strcpy(r.directory,"C:\\unsupported-cwd");assert(desk_w32_native_shortcut(&d,&r)==-EOPNOTSUPP);
-    r.directory[0]=0;strcpy(r.arguments,"1 2 3 4 5 6 7");assert(desk_w32_native_shortcut(&d,&r)==-E2BIG);
-    assert(native_launches==1);
+    strcpy(r.directory,"D:\\Working Directory");expected_cwd="/mnt/d/Working Directory";assert(desk_w32_native_shortcut(&d,&r)==151);
+    r.directory[0]=0;expected_cwd="/Programs";many_arguments=1;strcpy(r.arguments,"1 2 3 4 5 6 7");assert(desk_w32_native_shortcut(&d,&r)==151);
+    assert(native_launches==3 && !d.launch_cwd);
     struct desk_launch_record dos={.label="Install",.target="/mnt/d/INSTALL.BAT",.show=3};
     assert(!desk_w32_launch(DESK_W32_DOS,&dos) && !dos_launches);
-    desk_w32_poll(&d);assert(dos_launches==1 && native_launches==1 && d.launch_show==1);
+    desk_w32_poll(&d);assert(dos_launches==1 && native_launches==3 && d.launch_show==1);
     strcpy(r.target,"C:\\Documents\\control");r.arguments[0]=0;
-    assert(desk_w32_native_shortcut(&d,&r)==-EPERM && native_launches==1);
+    assert(desk_w32_native_shortcut(&d,&r)==-EPERM && native_launches==3);
     puts("PASS reserved native identity cannot be forged by a similarly named user ELF");
-    puts("PASS native shortcut uses existing launcher identity, six-argument bound, retained launch state and explicit unsupported cwd");
+    puts("PASS native shortcut uses existing launcher identity, extended argument vector, retained launch state and child-specific cwd");
     puts("PASS native desktop wiring: exact authorized child, crash/kill restart, flush-exit barrier, no restart during power-off, Cancel resumes service, failed flush blocks power-off");
-    idle_traffic(&d);
+    many_arguments=0;idle_traffic(&d);
     /* Review P2-7 (T23 c42f556e): the service's shutdown flush is bounded.
      * Not exited 10 s after SIGTERM: SIGKILL; reaped after that: the flush is
      * lost but the shutdown goes on (1, not -EIO); not reaped 10 s after the
