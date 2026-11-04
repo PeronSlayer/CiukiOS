@@ -118,8 +118,30 @@ and image output services. The local extracted book is research material only.
   and is explicitly lossy. Export preserves the displayed RGB pixels (including
   the decoder's existing transparency composite), not source metadata or ICC
   profiles; this is not an ICM implementation. All formats use checked writes,
-  flush, sync, close and sibling temporary rename; failure removes the stage
-  and preserves the old destination. Save As refuses the source itself.
+  flush, sync, close and sibling temporary rename. Save As refuses the source
+  itself. The fx-os-viewexport follow-up propagates PNG allocation failures
+  through checked compressor growth and frees partial allocations, so export
+  returns an error and removes its stage without losing the displayed image.
+  The lead-approved application publication protocol reserves a unique sibling
+  backup name, moves the old destination there, publishes the synced stage to
+  the now-vacant destination, then removes the backup. Recoverable publication
+  or backup-cleanup failures restore the backup and remove the stage. The same
+  accessory helper serves Viewer, wallpaper settings, Recorder and Clipboard
+  saves. This avoids native rename-over-existing and its destructive unlink
+  of the old destination. It cannot promise rollback after persistent media
+  failure: the FAT contract in [posix-subset.md](posix-subset.md) permits name
+  loss and revokes writing after publication I/O errors, including during a
+  rename to an absent name. The native namespace's `rename_commit` uses
+  `fat_rename_replace` with a null replacement in that case; it still durably
+  unlinks the source before publishing its new name. The host fixture exposes
+  this boundary with `CIUKI_VIEWER_LATE_PUBLISH=1` (stage publication) or
+  `CIUKI_VIEWER_LATE_PUBLISH=backup` (original-to-backup rename); both retain
+  the failing original-name assertion. Recovery never intentionally deletes the
+  only backup if restoring its original name fails. If restoration fails while
+  writes still work, recovery tries to publish the complete stage instead.
+  A backup-deletion error after deletion leaves the complete new file in place.
+  This protocol is not a crash journal or a concurrent-writer transaction.
+  No filesystem contract changes.
 * FORMAT uses G29's generation-checked MEDIA_QUERY_FORMAT/MEDIA_FORMAT service,
   accepts a drive, Quick/Full, FAT family and label, prints capacity and a warning,
   and requires an explicit YES argument before any destructive call. Fixed and

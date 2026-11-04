@@ -20,8 +20,8 @@ void viewer_free(struct viewer_image *);
 int viewer_rotate(struct viewer_image *, int quarter_turns);
 int viewer_save_bmp(const struct viewer_image *, const char *path);
 enum viewer_export_format { VIEWER_BMP, VIEWER_PNG, VIEWER_JPEG };
-/* Save displayed RGB pixels via a sibling stage; only a successful sync/close
- * permits replacement. Explicit format must match the extension. JPEG 1..100. */
+/* Save displayed RGB pixels via a synced/closed sibling stage and the shared
+ * backup/restore publisher. Explicit format must match the extension. JPEG 1..100. */
 int viewer_export(const struct viewer_image *, const char *path, enum viewer_export_format, int jpeg_quality);
 int viewer_export_matches(const char *path, enum viewer_export_format);
 int viewer_is_image_name(const char *name);

@@ -31,7 +31,7 @@ class WallpaperRoutesTests(unittest.TestCase):
 
     def test_shared_writer(self):
         self.run_case('writer', ['tests/host/desktop/wallpaper_routes_test.c',
-                                'apps/accessories/wallpaper.c', 'apps/desktop/settings.c',
+                                'apps/accessories/wallpaper.c', 'apps/accessories/acc.c', 'apps/desktop/settings.c',
                                 'apps/desktop/theme.c', 'apps/desktop/compositor.c', 'apps/desktop/protocol.c'])
 
     def test_browser_picture(self):

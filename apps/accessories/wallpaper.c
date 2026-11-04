@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Set As Wallpaper: settings file update and desktop reload request. */
 #include "wallpaper.h"
+#include "acc.h"
 #if !defined(__linux__) && !defined(__APPLE__)
 #include <unistd.h>
 #else
@@ -55,7 +56,7 @@ int acc_wallpaper_write(const char *cfg_path, const char *image_path, int mode)
     if (fwrite(out, 1, length, f) != length) r = -EIO;
     if (fflush(f) || (!r && fsync(fileno(f)))) r=-EIO;
     if (fclose(f)) r = -EIO;
-    if (!r && rename(temp, cfg_path)) r = -errno;
+    if (!r) r = acc_publish_file(temp, cfg_path);
     if (r) remove(temp);
 done:
     free(s); free(text); free(out); free(temp);

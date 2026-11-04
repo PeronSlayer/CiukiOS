@@ -85,7 +85,7 @@ int recorder_save(struct recorder_app *a,const char *path)
     if (fwrite(h,1,44,f)!=44 || (a->frames && fwrite(a->pcm,4,a->frames,f)!=a->frames) ||
         fflush(f) || fsync(fileno(f))) error=-EIO;
     if (fclose(f)) error=-EIO;
-    if (!error && rename(temp,path)) error=-errno;
+    if (!error) error=acc_publish_file(temp,path);
     if (error) unlink(temp);
     else { snprintf(a->path,sizeof(a->path),"%s",path); a->dirty=0; }
     return error;

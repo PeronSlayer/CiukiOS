@@ -58,7 +58,7 @@ class PaintTests(unittest.TestCase):
 
     def test_font_and_writer_provenance(self):
         data = (ROOT / "third_party/stb/stb_image_write.h").read_bytes()
-        self.assertEqual(hashlib.sha256(data).hexdigest(), "cbd5f0ad7a9cf4468affb36354a1d2338034f2c12473cf1a8e32053cb6914a05")
+        self.assertEqual(hashlib.sha256(data).hexdigest(), "74784c1a723c8f2004ede16947eb0343f96ee30e1edd55f78beaf3ad0d7dee96")
         self.assertIn(b"ALTERNATIVE A - MIT License", data)
         header = (ROOT / "apps/paint/default_font.h").read_text().split("= {", 1)[1]
         native = bytes(int(n) for n in re.findall(r"\d+", header))

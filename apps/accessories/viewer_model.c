@@ -169,7 +169,7 @@ int viewer_export(const struct viewer_image *im, const char *path, enum viewer_e
     if (fflush(f) && !e) e = -EIO;
     if (!e && fsync(fd)) e = -errno;
     if (fclose(f) && !e) e = -EIO;
-    if (!e && rename(temp, path)) e = -errno;
+    if (!e) e = acc_publish_file(temp, path);
     if (e) remove(temp);
     return e;
 }
