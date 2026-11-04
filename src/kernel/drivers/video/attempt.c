@@ -160,17 +160,23 @@ static int retry_request(struct vfs *vfs, const struct display_driver *d,
     return err;
 }
 int display_attempt_prepare(struct vfs *vfs, const struct display_driver *d,
-    const struct pci_func *p, bool *retained)
+    const struct pci_func *p, bool recovered_2d, bool *retained)
 {
     if (!retained) return -EINVAL;
     *retained=false;
-    if (!d || !p) return -EINVAL;
+    if (!d || !p || (d->attempt_3d_mask >> DISPLAY_ATTEMPT_FILES)) return -EINVAL;
     char paths[1+DISPLAY_ATTEMPT_FILES][80];
-    unsigned count=0;
+    unsigned count=0, preserved=0;
     if (key_path(paths[count++],d->id,p->vendor,p->device)) return -EINVAL;
     for (unsigned i=0; i<DISPLAY_ATTEMPT_FILES; i++) {
-        if (!d->attempt_files[i]) continue;
+        if (!d->attempt_files[i]) {
+            if (d->attempt_3d_mask & (1u<<i)) return -EINVAL;
+            continue;
+        }
         if (declared_path(paths[count],sizeof(paths[count]),d->attempt_files[i],p->device)) return -EINVAL;
+        /* Never exempt a keyed 2D alias, even in a malformed declaration. */
+        if (recovered_2d && (d->attempt_3d_mask & (1u<<i)) && strncmp(paths[0],paths[count],sizeof(paths[0])))
+            preserved |= 1u<<count;
         count++;
     }
     if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -FS_ENOENT;
@@ -182,7 +188,7 @@ int display_attempt_prepare(struct vfs *vfs, const struct display_driver *d,
     for (unsigned i=0; !err && i<count; i++) {
         uint32_t size;
         err=attempt_size(paths[i],&size);
-        if (!err && size) {
+        if (!err && size && !(preserved & (1u<<i))) {
             *retained=true;
             klog("[accel] attempt retained driver=%s pci=%04x:%04x file=%s",d->id,p->vendor,p->device,paths[i]);
             break;

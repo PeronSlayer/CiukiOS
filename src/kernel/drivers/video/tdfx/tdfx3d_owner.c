@@ -6,6 +6,7 @@
 #include <ciuki/task.h>
 #include "tdfx3d.h"
 #include "../render3d_probe_worker.h"
+#include "../render3d_scanout.h"
 #include "registers.h"
 static struct tdfx3d_experiment device;
 static struct tdfx_engine *engine;
@@ -14,7 +15,7 @@ static void *linear_window,*extra_window;
 static uint32_t capacity,claim_first,claim_bytes,check_offset;
 static int claims[2]={-1,-1};
 static gen_t generations[2];
-static bool reported,stopping,runtime_marker;
+static bool reported,stopping,runtime_marker,runtime_marker_retire;
 static struct vfs *marker_store;
 static uint16_t marker_device;
 static uint32_t read_reg(void *ctx,uint32_t r)
@@ -169,14 +170,30 @@ int tdfx3d_owner_stop(struct tdfx_engine *e)
     stopping=false;
     if (!e->cpu_safe) return -EIO;
     int error=release();
-    if (!error) device.lost=true;
+    if (!error) {
+        /* Filesystem I/O cannot nest under the caller's presenter lock.
+         * Only this healthy, fully retired owner may clear its runtime
+         * marker later; a lost stop never reaches this permission. */
+        runtime_marker_retire=runtime_marker;
+        device.lost=true; /* revoke the old generation, without charging loss */
+    }
+    return error;
+}
+int tdfx3d_owner_retire_marker(struct vfs *vfs)
+{
+    if (!runtime_marker_retire) return 0;
+    if (!runtime_marker || vfs!=marker_store || !engine || !engine->cpu_safe ||
+        engine->quarantined || device.charged || device.consumer || claims[0]>=0 || claims[1]>=0)
+        return -EIO;
+    int error=display_attempt_marker(vfs,"3d-tdfx",0x121a,marker_device,0,true,0,0);
+    if (!error) runtime_marker=runtime_marker_retire=false;
     return error;
 }
 static void detached(void *ctx)
 {
     (void)ctx;
-    /* Forced mode revocation runs under presenter: retain the marker rather
-     * than doing filesystem I/O there. Ordinary worker close clears it. */
+    /* Forced revocation defers clearing until healthy stop releases every
+     * claim. Ordinary worker close clears here; lost stops retain evidence. */
     if (!runtime_marker || stopping || device.lost || !engine->cpu_safe) return;
     int error=display_attempt_marker(marker_store,"3d-tdfx",0x121a,marker_device,0,true,0,0);
     if (!error) runtime_marker=false;
@@ -248,8 +265,9 @@ static void qualification(void *arg)
     engine=e;
     uint64_t started=now(0);
     enum tdfx3d_chip chip=pci->device==5 ? TDFX3D_VOODOO3 : TDFX3D_VSA100;
-    if (e->fb.size>UINT32_MAX-16383u) { refused(pci,"extent_overflow",-EINVAL); return; }
-    uint32_t first=(e->fb.size+16383u)&~8191u;
+    uint32_t scanout=render3d_scanout_bytes(&e->fb);
+    if (scanout>UINT32_MAX-16383u) { refused(pci,"extent_overflow",-EINVAL); return; }
+    uint32_t first=(scanout+16383u)&~8191u;
     uint32_t end=e->cursor_offset ? e->cursor_offset : g_boot.display.vram_bytes;
     if (end>0x1000000) end=0x1000000; /* common proven texture address range */
     end&=~8191u;

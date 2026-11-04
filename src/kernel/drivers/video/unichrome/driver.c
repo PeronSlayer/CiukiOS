@@ -431,7 +431,7 @@ static int selftest(uint64_t deadline, void (*line)(void *,const char *),void *c
 const struct display_driver unichrome_driver={
     .render3d=&render_family,
     .id="unichrome",.attempt_files={LEGACY_PATH,MARKER_PATH,
-        "C:/system/settings/accel-3d-unichrome-1106-%04x.cfg"},.name="VIA UniChrome / UniChrome Pro",.matches=matches,
+        "C:/system/settings/accel-3d-unichrome-1106-%04x.cfg"},.attempt_3d_mask=1u<<2,.name="VIA UniChrome / UniChrome Pro",.matches=matches,
     .match_count=ARRAY_SIZE(matches),.framebuffer_bar=0,.probe=uc_pci_supported,.eligible=eligible,
     .start=start,.fallback=fallback,.attempt_begin=attempt_begin,.attempt_end=attempt_end,
     .attempt_failed=attempt_failed,.quarantine=quarantine,.recoverable=recoverable,.recover=recover,.summary=summary,.snapshot=snapshot,

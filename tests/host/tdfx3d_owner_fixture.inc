@@ -125,7 +125,8 @@ int main(int argc,char **argv)
         printf("PASS background owner tdfx3d_owner_fixture.inc %s restored and refused\n",bgqual_test);
         return 0;
     }
-    bool good=!strcmp(scenario,"h3-success") || !strcmp(scenario,"h5-success") || !strcmp(scenario,"h5-2dloss") || !strcmp(scenario,"h5-delayed");
+    bool forced=strstr(scenario,"forced")!=0;
+    bool good=forced || !strcmp(scenario,"h3-success") || !strcmp(scenario,"h5-success") || !strcmp(scenario,"h5-2dloss") || !strcmp(scenario,"h5-delayed");
     if (good) {
         assert(!result && m.draws>0 && m.checks2d>0 && marker_starts==2 && marker_clears==1 && owner_marker);
         struct ciuki_r3d_caps caps; render3d_backend_caps(s,&caps); assert(caps.features);
@@ -137,7 +138,11 @@ int main(int argc,char **argv)
              * revokes the snapshot. Restore the fake idle owner for teardown. */
             owner_engine.active=true; owner_engine.quarantined=false;
         }
-        assert(!render3d_close(s) && !owner_marker && marker_clears==2);
+        if (forced) {
+            assert(!tdfx3d_owner_stop(&owner_engine) && !s->admission && owner_marker && marker_clears==1);
+            assert(!tdfx3d_owner_retire_marker(&vfs) && !owner_marker && marker_clears==2);
+            assert(!tdfx3d_owner_retire_marker(&vfs) && marker_clears==2);
+        } else assert(!render3d_close(s) && !owner_marker && marker_clears==2);
         assert(!tdfx3d_owner_stop(&owner_engine)); assert(revokes==2);
         assert(tdfx3d_owner_attach(s,&host,42)==-ENODEV);
         assert(!tdfx3d_owner_stop(&owner_engine) && revokes==2);

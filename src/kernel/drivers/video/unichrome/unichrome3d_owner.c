@@ -12,6 +12,7 @@
 #include <ciuki/task.h>
 #include "../../../fs/fs_port.h"
 #include "unichrome3d.h"
+#include "../render3d_scanout.h"
 /* Both probe mip chains (512 and 128 squares) and their guard pages. */
 #define UC3D_PROBE_POOL (2u * 1024u * 1024u)
 /* One extra 64-square colour target (native minimum/self-test) and guards. */
@@ -249,7 +250,9 @@ static int plan(const struct uc_engine *engine,const struct fb_device *fb,uint32
     unsigned count=0;
     uint32_t end=measured<g_boot.display.vram_bytes ? measured : g_boot.display.vram_bytes;
     if (end<65536 || fb->phys>UINT32_MAX-end || !safe(fb->phys,end)) return -EINVAL;
-    reserved[count++]=(struct render3d_extent){0,fb->size};
+    uint32_t scanout=render3d_scanout_bytes(fb);
+    if (scanout>=end) return -ENOMEM;
+    reserved[count++]=(struct render3d_extent){0,scanout};
     reserved[count++]=(struct render3d_extent){end-65536,65536};
     if (engine->scratch) reserved[count++]=(struct render3d_extent){engine->scratch_offset,4096};
     for (unsigned i=0;i<inventory.resource_count;i++) {

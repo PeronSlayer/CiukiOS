@@ -207,6 +207,26 @@ boot reports software mode from the engine record's readiness and
 `display_driver_test.c` (integrated status), and
 `test_display_driver_model.py` `test_attempt_files_cover_every_driver`.
 
+fx-accellost3 review correction: after the bound owner's successful bounded,
+idle-proven recovery in this boot, fbdev grants only fresh 2D activation.
+`attempt_3d_mask` identifies the declared files that guard 3D exclusively;
+DM8 stats and preserves those files but does not let them block that 2D
+activation. A cold boot has no such grant. The keyed 2D marker and every
+other declared attempt still block, and any storage error still refuses
+activation. BEGIN/start/native pixel probe/CLEAR remain mandatory. The lost
+3D service, claims and admission guards are unchanged. Explicit user retry
+keeps the existing durable clear order. Host evidence: `test_accellost.py`
+`test_marker_worker` runs the production worker, persistence and registry
+with metadata extracted from all six production family descriptors.
+
+A healthy owner stop does not need that recovery grant. If its runtime marker
+cannot be cleared under the presenter, the owner records a pending retirement
+only after successful close, idle proof and claim release. The optional
+`attempt_retire` worker hook clears only that owner's marker before DM8;
+errors refuse activation. Cold or lost-owner markers cannot be retired this
+way. Of these six families only 3dfx arms a runtime attachment marker; the
+others clear their qualification marker before admitting an attachment.
+
 **[DM9] Hardware check.** One generic test covers every bound driver. Each
 advertised command runs on a saved screen block, and the read-back is compared
 with the software engine. The test covers fill, copy in both overlap

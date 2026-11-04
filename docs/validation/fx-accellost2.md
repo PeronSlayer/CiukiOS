@@ -30,6 +30,91 @@ above and the existing production engines.
 
 ## Implementation decisions
 
+### Review follow-up (fx-accellost3)
+
+Healthy-stop marker follow-up researched 2026-11-04. The pinned primary
+sources above were reread: Linux's `banshee_wait_idle`, Radeon FIFO/cache idle,
+Matrox `mga_do_wait_for_idle`, SiS `SiSIdle`, VIA queue/busy idle and VMware's
+FIFO synchronization contract. The Resource Kit display/cursor sections were
+reread in place. Those completion rules are unchanged. The marker lifetime
+decision is a repository ownership rule: a healthy attached owner that closes
+and releases its claims must relinquish its own runtime marker before DM8
+checks the next 2D activation. It needs no lost-device recovery grant.
+
+Only 3dfx creates a second marker on runtime attachment; the other five
+families clear their qualification marker before attachment. The 3dfx stop
+records a pending clear only after healthy close and successful claim release.
+An optional driver worker hook clears that exact marker before DM8, outside
+the presenter lock. A failed clear refuses activation and retains the pending
+obligation. Cold retained markers and lost-owner markers acquire no such
+permission; the existing bounded recovery policy still preserves lost-device
+evidence. No VFS operation is added under the presenter and no new hardware
+programming or recovery exemption is introduced.
+
+Research rechecked 2026-11-04 with the pinned upstream sources above (GitHub
+source connector; the web fetch cache refused the same URLs), before editing
+code. Linux's Radeon and 3dfx mode paths drain the engine before switching;
+3dfx checks pitch times virtual height against available framebuffer memory.
+The SiS repeated idle checks, VIA queue/busy checks and VMware FIFO/cursor
+definitions still match the existing proofs. The Resource Kit sections above
+were reread in place. No new register recipe or memory limit is introduced.
+
+The review requires three corrections to the committed implementation:
+
+- DM8 must still reject cold retained attempts and all retained 2D attempts.
+  After a successful bounded, idle-proven same-boot recovery only, the marker
+  worker may preserve explicitly declared 3D files while running a fresh 2D
+  BEGIN/start/pixel probe/CLEAR. The 3D marker bytes and lost owner survive;
+  no 3D requalification or admission follows. Storage errors still fail closed.
+- A 3dfx marker failure after recovery must handle a NULL engine reason.
+- Quarantined 3D heaps must not overlap a later supported scanout. Before
+  claiming a heap, exclude the maximum listed linear mode's pitch times height
+  as well as the current framebuffer. Keep the existing measured VRAM/cursor
+  bounds and refuse 3D when the remaining space cannot fit its existing need.
+  Never release or move a lost claim to make a mode fit.
+
+The reservation may reduce 3D eligibility on a small-VRAM card with a large
+listed mode; that is an explicit tradeoff for keeping supported display mode
+transitions available. It changes the heap's placement, not measured VRAM or
+the existing attachment requirements. A malformed/truncated mode inventory
+also refuses the heap instead of guessing a smaller scanout reservation.
+
+These are ownership/persistence changes inferred from those sources and the
+repository's DM8 and registry contracts, rather than vendor reset procedures.
+
+Follow-up verification: the six actual charged-owner regressions and the
+production marker-worker/registry regression pass under UBSan. The latter
+uses paths/masks extracted from all six production descriptors: 36 scenarios,
+plus a repeated healthy stop/start for each family, preserve the 3D marker and
+quarantined heap while exercising cold/2D guards, unsafe stops, in-place
+recovery, larger framebuffer claims and storage errors. Sparse/malformed masks
+and keyed 2D aliases are covered too. The real Radeon owner reserves 800x600
+before charging a loss while qualifying 640x480. 3dfx's post-recovery stat,
+short-write, commit and close failures safely reject activation.
+
+All six family lifecycle suites' available checks, all six production 3D-owner
+suites, the shared display/presenter suites, render3d (25 tests) and desktop
+(37 tests, three existing skips) pass. The final display-model rerun passes
+14 tests, including 22 descriptors/39 declared paths and mask validation.
+SiS's default pixel test, desktop self-test frames, the full kernel-host run
+(at COM), and optional ASan owner/worker checks fail at LeakSanitizer's sandbox
+ptrace restriction. H57 `--deice` fails before CPU tests: both fork builds stop
+at `wmake` with `Bad system call`. These remain blocked checks, with no
+sanitizer suppression. Exact commands/results and remaining lead validation
+are in `build/codex/fx-accellost3-report.md` in the follow-up worktree.
+
+The P1 regression additionally combines the production owners, render3d close,
+fbdev mode-change/marker worker, attempt persistence and registry. Seventeen
+fresh healthy scenarios cover mode changes and fullscreen returns in all six
+families, with no recovery grant, and all five 3dfx CLEAR storage cuts. It checks
+native fill dispatch/pixels and cursor SET/MOVE/SHOW (UniChrome retains its
+existing software-pointer policy), a preserved unowned cold marker, and charged
+3dfx evidence that the retirement hook must not clear. Qualification and GPU
+hooks are modelled in this combined fixture; UniChrome's already attached state
+is seeded. Independently, the 3dfx register fixture fully qualifies Voodoo3 and
+VSA-100 before attaching and forcing a healthy stop without closing first.
+The SiS register fixture now also stops its attached service directly.
+
 - Stop proves idle and hides the sprite under the presenter before asking the
   3D owner to retire. A lost owner retains its service and quarantined scratch
   claims, including a charged loss; it never closes a quarantined service as a
@@ -95,4 +180,4 @@ These are failed commands, not passing qualification evidence; sanitizer policie
 were preserved.
 
 Exact commands, results and remaining integration work are recorded in
-`build/codex/fx-accellost2-report.md` in the implementation worktree.
+`build/codex/fx-accellost3-report.md` in the follow-up worktree.

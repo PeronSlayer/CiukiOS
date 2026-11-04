@@ -8,6 +8,7 @@
 #include <ciuki/display_driver.h>
 #include "radeon3d.h"
 #include "../render3d_probe_worker.h"
+#include "../render3d_scanout.h"
 static struct radeon3d_device device;
 static struct vfs *marker_vfs;
 static volatile uint8_t *linear;
@@ -249,9 +250,11 @@ static void qualification(void *arg)
         engine->active,engine->quarantined,0u,0u);
     uint32_t required=0;
     struct render3d_extent heap={0};
+    struct fb_device scanout=fb ? *fb : (struct fb_device){0};
+    scanout.size=render3d_scanout_bytes(fb);
     uint32_t vram=g_boot.display.vram_bytes;
     if (engine->local_bytes<vram) vram=(uint32_t)engine->local_bytes;
-    int e=radeon3d_mode_heap(engine,fb,vram,engine->cursor_offset,&heap,&required);
+    int e=radeon3d_mode_heap(engine,fb ? &scanout : 0,vram,engine->cursor_offset,&heap,&required);
     uint32_t free_bytes=0,largest_bytes=0;
     if (heap.bytes && fb) {
         available_heap(fb,&heap,&free_bytes,&largest_bytes);

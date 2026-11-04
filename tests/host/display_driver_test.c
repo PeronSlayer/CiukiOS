@@ -127,8 +127,8 @@ const struct display_driver s3savage_driver={
     .quarantine=fake_quarantine,.record=fake_record,.summary=fake_summary,.snapshot=fake_snapshot,
     .modes=&fake_modes,.mode_adapter=fake_mode_adapter,.cursor_test=fake_cursor_test
 };
-int display_attempt_prepare(struct vfs *vfs,const struct display_driver *d,const struct pci_func *p,bool *retained)
-{
+int display_attempt_prepare(struct vfs *vfs,const struct display_driver *d,const struct pci_func *p,bool recovered_2d,bool *retained)
+{ (void)recovered_2d;
     CHECK(!locks && !vfs && d==&s3savage_driver && p==&gpu && retained);
     attempt_prepares++; *retained=attempt_retained_fixture; return attempt_status_fixture;
 }

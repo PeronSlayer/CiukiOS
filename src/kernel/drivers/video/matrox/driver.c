@@ -357,7 +357,7 @@ static const struct display_match matches[]={
 };
 const struct display_driver matrox_driver={
     .render3d=&render_family,
-    .id="matrox",.attempt_files={LEGACY_PATH,MARKER_PATH,"C:/system/settings/accel-3d-matrox-102b-%04x.cfg"},.name="Matrox G200/G400/G450/G550",.matches=matches,
+    .id="matrox",.attempt_files={LEGACY_PATH,MARKER_PATH,"C:/system/settings/accel-3d-matrox-102b-%04x.cfg"},.attempt_3d_mask=1u<<2,.name="Matrox G200/G400/G450/G550",.matches=matches,
     .match_count=ARRAY_SIZE(matches),.framebuffer_bar=0,.probe=matrox_probe,.eligible=eligible,
     .start=start,.fallback=fallback,.attempt_begin=attempt_begin,.attempt_end=attempt_end,
     .attempt_failed=attempt_failed,.desktop_presented=matrox3d_desktop_presented,.record=record,.quarantine=quarantine,

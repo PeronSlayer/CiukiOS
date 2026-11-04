@@ -90,6 +90,7 @@ struct task *task_create_kernel(const char *name, void (*fn)(void *), void *arg,
     return fail_marker_worker ? NULL : &marker_worker;
 }
 void task_start(struct task *t) { CHECK(t == &marker_worker && !locks); marker_worker_starts++; }
+#ifndef DISPLAY_REGISTRY_FIXTURE_REAL
 unsigned registry_count(void) { return 1; }
 const struct resource *registry_get(unsigned i) { return i == 0 ? &reservation : 0; }
 int registry_claim_reserved(int h, gen_t gen, const char *owner)
@@ -123,6 +124,7 @@ bool registry_valid(int h, gen_t gen)
     return h == 0 && gen == reservation.generation && reservation.state != RS_QUARANTINED &&
            reservation.state != RS_RELEASED;
 }
+#endif
 void *vmm_map_framebuffer(uint32_t phys, uint32_t size)
 {
     CHECK(phys == g_boot.fb_phys && size == g_boot.fb_pitch * g_boot.fb_height);
@@ -157,15 +159,21 @@ void rec_emit(const char *probe, const char *event, const char *fmt, ...)
         data_records++;
 }
 
+#ifndef DISPLAY_MAPPING_FIXTURE_CUSTOM
 void *vmm_reserve_mmio(uint32_t capacity) { (void)capacity; return 0; }
+#endif
 void vmm_revoke_mmio(void *p, uint32_t bytes) { (void)p; (void)bytes; }
+#ifndef DISPLAY_MAPPING_FIXTURE_CUSTOM
 void *vmm_replace_framebuffer(void *p, uint32_t capacity, uint32_t phys, uint32_t bytes)
 { (void)p; (void)capacity; (void)phys; (void)bytes; return 0; }
+#endif
+#ifndef DISPLAY_REGISTRY_FIXTURE_REAL
 int registry_quiesce(int h, gen_t g, registry_idle_proof_fn proof)
 { (void)h; (void)g; (void)proof; return -EINVAL; }
 int registry_release(int h, uint32_t g) { (void)h; (void)g; return -EINVAL; }
 int registry_claim(enum res_type t, uint32_t s, uint32_t e, const char *o, bool share)
 { (void)t; (void)s; (void)e; (void)o; (void)share; return -EINVAL; }
+#endif
 
 /* Unity build: driver fixtures included after this file (radeon2d, mach64)
  * define their own static eligible(); swdib.c's helper is renamed here only.
@@ -179,8 +187,8 @@ int registry_claim(enum res_type t, uint32_t s, uint32_t e, const char *o, bool 
 /* The registry's keyed attempt status (DM8) and user retry are covered with
  * production attempt.c in display_attempt_test.c; here nothing is retained. */
 int display_attempt_prepare(struct vfs *vfs, const struct display_driver *d,
-    const struct pci_func *p, bool *retained)
-{ (void)vfs; (void)d; (void)p; *retained = false; return 0; }
+    const struct pci_func *p, bool recovered_2d, bool *retained)
+{ (void)recovered_2d; (void)vfs; (void)d; (void)p; *retained = false; return 0; }
 #endif
 #ifndef DISPLAY_DRIVER_FIXTURE_REAL
 #include "display_driver_legacy_fixture.h"

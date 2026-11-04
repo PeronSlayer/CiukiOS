@@ -505,7 +505,7 @@ int main(int argc,char **argv)
         static const char other[]="C:/system/settings/accel-3d-s3savage-5333-8a22.cfg";
         put(other,"accel=attempt\n"); put(DISPLAY_RETRY_PATH,savage_request);
         bool retained=true; retry_mode=true;
-        assert(!display_attempt_prepare(&storage,&declaration,&pci3,&retained));
+        assert(!display_attempt_prepare(&storage,&declaration,&pci3,false,&retained));
         assert(!retained && !size_of(THREE_KEY) && size_of(other)==14);
     }
     if (variant3==23 && argc==2) {

@@ -462,7 +462,7 @@ static int cursor_test(const struct accel_ops *ops, uint64_t deadline, bool (*ca
 }
 const struct display_driver radeon2d_driver={
     .render3d=&render_family,
-    .id="radeon2d", .attempt_files={ATTEMPT_PATH,"C:/system/settings/accel-3d-radeon-1002-%04x.cfg"}, .name="ATI Radeon R100/R200/R300/R4xx", .matches=matches,
+    .id="radeon2d", .attempt_files={ATTEMPT_PATH,"C:/system/settings/accel-3d-radeon-1002-%04x.cfg"},.attempt_3d_mask=1u<<1, .name="ATI Radeon R100/R200/R300/R4xx", .matches=matches,
     .match_count=ARRAY_SIZE(matches), .framebuffer_bar=0, .probe=probe, .eligible=eligible,
     .start=start, .fallback=fallback, .attempt_begin=attempt_begin, .attempt_end=attempt_end,
     .attempt_failed=attempt_failed, .quarantine=quarantine, .recoverable=recoverable,.recover=recover,.summary=summary,

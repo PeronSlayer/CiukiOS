@@ -160,7 +160,7 @@ static void put(const char *path,const char *text)
 }
 static size_t size_of(const char *path) { int i=file(path); return i<0 ? 0 : files[i].size; }
 static int prepare(const struct display_driver *d,const struct pci_func *p,bool *retained)
-{ return display_attempt_prepare(&storage,d,p,retained); }
+{ return display_attempt_prepare(&storage,d,p,false,retained); }
 static void registry_status(void)
 {
     bool retained=true, previous;
@@ -241,12 +241,22 @@ static void registry_status(void)
     /* Declarations are literal settings paths with at most one "%04x". */
     const struct display_driver invalid[]={{.id="x",.attempt_files={"D:/accel.cfg"}},
         {.id="x",.attempt_files={"C:/system/settings/%s.cfg"}},{.id="x",.attempt_files={"C:/system/settings/%04x%04x.cfg"}},
-        {.id="Bad",.attempt_files={0}}};
+        {.id="Bad",.attempt_files={0}}, {.id="x",.attempt_3d_mask=1u<<DISPLAY_ATTEMPT_FILES},
+        {.id="x",.attempt_3d_mask=1}};
     reset();
     for (unsigned i=0;i<ARRAY_SIZE(invalid);i++) assert(prepare(&invalid[i],&savage_pci,&retained)==-EINVAL && !retained);
     assert(prepare(&savage_decl,NULL,&retained)==-EINVAL && prepare(&savage_decl,&savage_pci,NULL)==-EINVAL);
     assert(!count && !step);
     storage.volumes[2]=NULL; assert(prepare(&savage_decl,&savage_pci,&retained)==-FS_ENOENT);
+    /* A sparse declaration retains its original bit position. Exempt only
+     * 3D, never a keyed 2D alias, even with a malformed mask. */
+    const struct display_driver sparse={.id="s3savage",.attempt_files={0,0,TRIDENT_FILE},.attempt_3d_mask=1u<<2};
+    reset(); put(TRIDENT_FILE,"3d=lost\n");
+    assert(!display_attempt_prepare(&storage,&sparse,&savage_pci,true,&retained) && !retained && size_of(TRIDENT_FILE));
+    assert(!prepare(&sparse,&savage_pci,&retained) && retained);
+    const struct display_driver alias={.id="s3savage",.attempt_files={KEY},.attempt_3d_mask=1};
+    reset(); put(KEY,"accel=attempt\n");
+    assert(!display_attempt_prepare(&storage,&alias,&savage_pci,true,&retained) && retained && size_of(KEY));
     puts("registry attempt status: Savage keyed+legacy and Trident private+keyed retained/clean, device-keyed pattern, user retry clear-then-consume across every storage cut, other-key/malformed/read-only requests, invalid declarations PASS");
 }
 int main(void)
