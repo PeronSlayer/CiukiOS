@@ -15,7 +15,7 @@ also under `docs/licenses/`; the image recipe installs them under
 `/system/licenses`. CiukiOS port code is GPL-2.0-only; SDK headers/wrappers and
 the shared native ABI remain MIT as required by F2.
 
-The five upstream patches have narrow purposes:
+The seven upstream patches have narrow purposes:
 
 1. Return allocation failure when the TCP PCB pool is exhausted, preserving
    live/TIME_WAIT PCBs instead of using upstream's eviction fallback.
@@ -35,6 +35,9 @@ The five upstream patches have narrow purposes:
    smaller allocation has no unsent/unacked queues. Also remove redundant
    parentheses in that newly compiled branch. See
    `docs/design/winsock-beta-completeness.md` for the real-stack regression.
+7. Enabled zero linger always aborts non-listening TCP PCBs, including idle
+   and fully acknowledged established connections, so their peers receive
+   reset instead of EOF. Keep patch 6's listener allocation guard.
 
 F2-100 adds privileged syscall 90 and the settings/apply boundary described in
 `docs/design/network-settings.md`. Core-thread callbacks own lwIP changes;
@@ -52,8 +55,10 @@ after one monotonic second. `../lwip_handoff.c` owns copied ingress/output;
 The default close setting remains 500 ms. With native linger enabled,
 api_msg uses its elapsed-time close branch; before linger was enabled,
 api_lib initialized ceil(ms/500)+1 polls (two 500 ms polls). Positive linger
-is bounded to 30 seconds, and the Winsock facade owns its public blocking
-close wait. A separate raw TCP path converts FIN-allocation
+accepts option values up to 30 seconds, and the Winsock facade owns that public
+blocking close wait. At native teardown's exclusive handoff, the control worker
+caps netconn linger to one second, preserving the native close contract and
+bounding delay to unrelated control work. A separate raw TCP path converts FIN-allocation
 failure to success with TF_CLOSEPEND, bypassing those polls. The persistent
 exhaustion fixture records this distinction; the raw-PCB deadline still needs
 the lead's decision (see the validation note).

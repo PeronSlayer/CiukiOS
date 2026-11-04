@@ -64,6 +64,21 @@ unsigned ws_test_leases(void)
 { unsigned n=0;lock();for(unsigned i=0;i<CIUKI_OPEN_MAX;i++)n+=leases[i].used;unlock();return n; }
 int ws_test_startup(void) { struct ws_data d;return WSAStartup(0x101,&d); }
 void ws_test_exit(void) { CiukiWinsockThreadExit(); }
+unsigned ws_test_tid(void) { return (unsigned)(uintptr_t)NtCurrentTeb()->ClientId.UniqueThread; }
+void ws_test_terminated(unsigned tid) { CiukiWinsockThreadCleanup(tid); }
+unsigned ws_test_dns_token(unsigned tid) {
+    unsigned token=0;lock();
+    for(unsigned i=0;i<64;i++)if(threads[i] && threads[i]->tid==tid)token=threads[i]->dns_token;
+    unlock();return token;
+}
+unsigned ws_test_pending(uintptr_t h) {
+    /* Stable tokens even when ASan gives each invocation a fresh fake stack. */
+    static _Thread_local unsigned pending,bytes;
+    int fd=acquire(h,0);if(fd<0)abort();pending=0;bytes=sizeof(pending);
+    struct ciuki_socket_option q={.size=sizeof(q),.version=1,.fd=fd,.level=SOL_SOCKET,
+        .name=SO_TX_BYTES,.value=WP(&pending),.length=WP(&bytes)};
+    if(native(CIUKI_SYS_SOCKOPT,(uintptr_t)&q,0,0,0))abort();release(fd);return pending;
+}
 void ws_test_step(void) { async_step(); }
 int ws_test_teb_reuse(void)
 {

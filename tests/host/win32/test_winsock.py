@@ -27,7 +27,7 @@ class WinsockBuild(unittest.TestCase):
                      'WSAStartup','WSACleanup','WSAAsyncSelect','WSAAsyncGetHostByName','WSACancelAsyncRequest','WSAEventSelect','WSAEnumNetworkEvents','WSAGetOverlappedResult','gethostbyname','__WSAFDIsSet','WSASend','WSARecv','WSASocketA','getaddrinfo',
                      'WSAAsyncGetHostByAddr','WSAAsyncGetProtoByNumber','WSAAsyncGetProtoByName',
                      'WSAAsyncGetServByPort','WSAAsyncGetServByName','WSASetBlockingHook','WSAUnhookBlockingHook',
-                     'WSACancelBlockingCall','WSAIsBlocking','WSAEnumProtocolsA','WSAEnumProtocolsW','CiukiWinsockThreadExit'):
+                     'WSACancelBlockingCall','WSAIsBlocking','WSAEnumProtocolsA','WSAEnumProtocolsW','CiukiWinsockThreadExit','CiukiWinsockThreadCleanup'):
             self.assertIn(name,oldnames);self.assertEqual(newnames[name]['forwarder'],'wsock32.'+name)
         self.assertEqual(oldnames['socket']['ordinal'],23)
         self.assertEqual(oldnames['__WSAFDIsSet']['ordinal'],151)

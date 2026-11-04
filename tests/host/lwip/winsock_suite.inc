@@ -4,9 +4,14 @@ extern void ws_test_enter(void),ws_test_exit(void),ws_test_step(void);
 extern unsigned ws_test_allocations(void),ws_test_blocked(void),ws_test_leases(void);
 extern int ws_test_startup(void),ws_test_async_variants(void),ws_test_catalog(void);
 extern int ws_test_teb_reuse(void);
+extern unsigned ws_test_tid(void);
+extern unsigned ws_test_pending(uintptr_t);
+extern unsigned ws_test_dns_token(unsigned);
+extern void ws_test_terminated(unsigned);
 extern uintptr_t ws_test_catalog_socket(unsigned);
 extern int WSACleanup(void),WSAGetLastError(void),WSAIsBlocking(void),WSACancelBlockingCall(void);
 extern void *WSASetBlockingHook(void *);
+extern int WSAUnhookBlockingHook(void);
 extern uintptr_t ws_socket(int,int,int),ws_accept(uintptr_t,void *,int *);
 extern int closesocket(uintptr_t),ws_bind(uintptr_t,const void *,int),ws_connect(uintptr_t,const void *,int),ws_listen(uintptr_t,int);
 extern int ws_recv(uintptr_t,char *,int,int),ws_send(uintptr_t,const char *,int,int);
@@ -19,15 +24,22 @@ extern void *ws_gethostbyname(const char *);
 extern int ws_getaddrinfo(const char *,const char *,const void *,void **);
 extern void ws_freeaddrinfo(void *);
 struct facade_host { char *name,**aliases;int16_t family,length;char **addresses; };
-struct facade_job { unsigned kind;uintptr_t socket;int result,error;_Atomic int done; };
+static unsigned facade_fd_count(void)
+{
+    unsigned count=0;sys_prot_t f=sys_arch_protect();
+    for(unsigned i=0;i<CIUKI_OPEN_MAX;i++)count+=client.fds[i].object!=NULL;
+    sys_arch_unprotect(f);return count;
+}
+struct facade_job { unsigned kind,tid;uintptr_t socket;int result,error;_Atomic int done; };
 static void *facade_block(void *arg)
 {
-    struct facade_job *j=arg;ws_test_enter();char byte=0;
+    struct facade_job *j=arg;ws_test_enter();j->tid=ws_test_tid();char byte=0;
     if(j->kind==0)j->result=ws_recv(j->socket,&byte,1,0);
     if(j->kind==1)j->result=(int)ws_accept(j->socket,0,0);
     if(j->kind==2) { struct ciuki_sockaddr_in a={.family=AF_INET,.port=PP_HTONS(443),.address=PP_HTONL(0xc0000201)};j->result=ws_connect(j->socket,&a,16); }
     if(j->kind==3) { struct facade_set set={.count=1,.socket={j->socket}};j->result=ws_select(0,&set,0,0,0); }
     if(j->kind==4) { void *answer=0;j->result=ws_getaddrinfo("cancelled-winsock.test","80",0,&answer);if(answer)ws_freeaddrinfo(answer); }
+    if(j->kind==5)j->result=closesocket(j->socket);
     j->error=WSAGetLastError();ws_test_exit();atomic_store(&j->done,1);return NULL;
 }
 static unsigned hook_calls;
@@ -112,6 +124,41 @@ static void facade_pressure(void)
     CHECK(!closesocket(a) && !closesocket(b) && !closesocket(l));drain();
     puts("PASS Winsock bounded UDP receive pressure/drop and TCP send/receive backpressure within fixed budgets");
 }
+static unsigned facade_fill(int *held)
+{
+    int fd=net_socket_create(&client,AF_INET,SOCK_DGRAM,0);CHECK(fd>=0);
+    held[0]=fd;unsigned count=1;int r;
+    while((r=ws_native_model(CIUKI_SYS_FCNTL,(uintptr_t)fd,F_DUPFD_CLOEXEC,0,0))>=0)held[count++]=r;
+    CHECK(r==-EMFILE && facade_fd_count()==CIUKI_OPEN_MAX);return count;
+}
+static void facade_unfill(const int *held,unsigned count)
+{ for(unsigned i=0;i<count;i++)CHECK(!ws_native_model(CIUKI_SYS_CLOSE,(uintptr_t)held[i],0,0,0)); }
+static void facade_full_close(void)
+{
+    unsigned baseline=facade_fd_count();uintptr_t u=ws_socket(AF_INET,SOCK_DGRAM,0),t=ws_socket(AF_INET,SOCK_STREAM,0);
+    CHECK(u!=UINTPTR_MAX && t!=UINTPTR_MAX);int held[CIUKI_OPEN_MAX];unsigned count=facade_fill(held);
+    CHECK(!closesocket(u) && !closesocket(t) && facade_fd_count()==CIUKI_OPEN_MAX-2 && !ws_test_leases());
+    facade_unfill(held,count);drain();CHECK(facade_fd_count()==baseline);
+    puts("PASS Winsock UDP/TCP close with all 128 native fds occupied by retained descriptions");
+}
+static void facade_abortive_idle(void)
+{
+    for(unsigned acknowledged=0;acknowledged<2;acknowledged++) {
+        uintptr_t l=ws_socket(AF_INET,SOCK_STREAM,0),s=ws_socket(AF_INET,SOCK_STREAM,0);
+        struct ciuki_sockaddr_in a=address(34140+acknowledged);
+        CHECK(l!=UINTPTR_MAX && s!=UINTPTR_MAX && !ws_bind(l,&a,16) && !ws_listen(l,1) && !ws_connect(s,&a,16));
+        uintptr_t peer=ws_accept(l,0,0);CHECK(peer!=UINTPTR_MAX);char text[8];
+        if(acknowledged) {
+            CHECK(ws_send(s,"acked",5,0)==5 && ws_recv(peer,text,sizeof(text),0)==5);
+            uint64_t until=cu_now()+2000;while(ws_test_pending(s) && cu_now()<until)cu_sleep(1);
+            CHECK(!ws_test_pending(s));
+        }
+        uint16_t zero[2]={1,0};CHECK(!ws_setsockopt(s,0xffff,0x80,(char *)zero,4));
+        CHECK(!closesocket(s));CHECK(ws_recv(peer,text,sizeof(text),0)==-1 && WSAGetLastError()==10054);
+        CHECK(!closesocket(peer) && !closesocket(l));drain();
+    }
+    puts("PASS Winsock abortive close resets idle and fully acknowledged streams; peer receives WSAECONNRESET");
+}
 static uintptr_t facade_wire(void)
 {
     wire_syns=1;uintptr_t s=ws_test_catalog_socket(0);CHECK(s!=UINTPTR_MAX);
@@ -135,9 +182,16 @@ static void facade_linger_keepalive(void)
         CHECK(ws_send(s,"pending",7,0)==7);unsigned resets=wire_resets;uint64_t start=cu_now();
         if(linger) {
             uint32_t nonblock=1;CHECK(!ioctlsocket(s,(int)0x8004667eU,&nonblock));
+            int held[CIUKI_OPEN_MAX];unsigned count=facade_fill(held);
             CHECK(closesocket(s)==-1 && WSAGetLastError()==10035);
+            CHECK(facade_fd_count()==CIUKI_OPEN_MAX && !ws_test_leases());facade_unfill(held,count);
             int type=0,bytes=4;CHECK(!ws_getsockopt(s,0xffff,0x1008,(char *)&type,&bytes) && type==SOCK_STREAM);
-            nonblock=0;CHECK(!ioctlsocket(s,(int)0x8004667eU,&nonblock));start=cu_now();
+            nonblock=0;CHECK(!ioctlsocket(s,(int)0x8004667eU,&nonblock));
+            CHECK(WSASetBlockingHook(facade_hook));
+            CHECK(closesocket(s)==-1 && WSAGetLastError()==10004 && !WSAIsBlocking());
+            CHECK(!WSAUnhookBlockingHook());type=0;bytes=4;
+            CHECK(!ws_getsockopt(s,0xffff,0x1008,(char *)&type,&bytes) && type==SOCK_STREAM);
+            start=cu_now();
         }
         CHECK(!closesocket(s));if(linger)CHECK(cu_now()-start>=900 && cu_now()-start<3000);drain();CHECK(wire_resets>resets);
     }
@@ -147,10 +201,30 @@ static void facade_linger_keepalive(void)
     CHECK(!closesocket(s));drain();wire_blackhole=false;
     puts("PASS Winsock listener linger layouts, pending-data abortive/one-second linger RST; real keepalive timer exhaustion on silent peer");
 }
+static void native_linger_bound(void)
+{
+    wire_blackhole=true;wire_syns=1;
+    int fd=net_socket_create(&client,AF_INET,SOCK_STREAM|SOCK_NONBLOCK,0);CHECK(fd>=0);
+    struct ciuki_sockaddr_in a={.family=AF_INET,.address=PP_HTONL(0xc0000201),.port=PP_HTONS(33334)};
+    CHECK(net_socket_connect(&client,fd,&a,NULL)==-EINPROGRESS);
+    struct ciuki_pollfd p={fd,POLLOUT,0};CHECK(net_poll(&client,&p,1,2000,NULL)==1);
+    struct ciuki_socket_linger policy={1,30},out={0};unsigned n=sizeof(policy);
+    CHECK(!net_socket_option(&client,fd,1,SOL_SOCKET,SO_LINGER,&policy,&n,NULL));n=sizeof(out);
+    CHECK(!net_socket_option(&client,fd,0,SOL_SOCKET,SO_LINGER,&out,&n,NULL) && out.seconds==30);
+    CHECK(net_socket_io(&client,fd,"unacked",7,0,NULL,true,NULL)==7);
+    int unrelated=net_socket_create(&client,AF_INET,SOCK_DGRAM,0);CHECK(unrelated>=0);
+    control_paused=control_unpause=false;pause_control=true;unsigned resets=wire_resets;
+    uint64_t start=cu_now();CHECK(!file_close(&client,fd) && cu_now()-start<250);
+    uint64_t until=cu_now()+2000;while(!control_paused && cu_now()<until)cu_sleep(1);CHECK(control_paused);
+    CHECK(!file_close(&client,unrelated));start=cu_now();pause_control=false;control_unpause=true;
+    drain();uint64_t elapsed=cu_now()-start;CHECK(elapsed>=500 && elapsed<2000 && wire_resets>resets);
+    wire_blackhole=false;
+    printf("PASS native 30-second linger round trip, immediate close, control worker and unrelated socket reclaimed in %llu ms (<2000)\n",(unsigned long long)elapsed);
+}
 static void winsock_tests(void)
 {
     ws_test_enter();CHECK(!ws_test_startup());
-    facade_options();CHECK(!ws_test_catalog());drain();facade_catalog_traffic();facade_pressure();facade_linger_keepalive();CHECK(!ws_test_async_variants());
+    facade_options();CHECK(!ws_test_catalog());drain();facade_catalog_traffic();facade_pressure();facade_full_close();facade_abortive_idle();facade_linger_keepalive();native_linger_bound();CHECK(!ws_test_async_variants());
     puts("PASS Winsock real catalogue A/W/filter/create and async lookup payload/cancel/window lifetime");
     for(unsigned i=0;i<96;i++) { pthread_t t;CHECK(!pthread_create(&t,NULL,resolver_worker,(void *)(uintptr_t)(i%250+1)));CHECK(!pthread_join(t,NULL)); }
     pthread_t isolated[2];CHECK(!pthread_barrier_init(&resolver_barrier,NULL,3));
@@ -165,6 +239,7 @@ static void winsock_tests(void)
     for(unsigned i=0;i<3;i++) { struct facade_host *h=ws_gethostbyname("127.0.0.2");CHECK(h && !strcmp(h->name,"127.0.0.2")); }
     puts("PASS Winsock >64 sequential resolver workers, simultaneous result isolation, TEB generation reuse and allocation baselines");
     uintptr_t hooked=ws_socket(AF_INET,SOCK_DGRAM,0);struct ciuki_sockaddr_in a=address(34001);
+    hook_calls=0;
     CHECK(hooked!=UINTPTR_MAX && !ws_bind(hooked,&a,16));CHECK(WSASetBlockingHook(facade_hook));char byte;
     CHECK(ws_recv(hooked,&byte,1,0)==-1 && WSAGetLastError()==10004 && hook_calls==1 && !WSAIsBlocking());
     CHECK(ws_recv(hooked,&byte,1,0)==-1 && WSAGetLastError()==10004 && hook_calls==2 && !WSAIsBlocking());
@@ -197,4 +272,43 @@ static void winsock_tests(void)
     CHECK(!WSACleanup() && !ws_test_startup());CHECK(!pthread_join(resolver,NULL) && lookup.result==10004);
     CHECK(!WSACleanup() && !ws_test_allocations());dns_drop=false;drain();
     puts("PASS Winsock cancellable getaddrinfo: DNS token and result publication drained before restart");
+    CHECK(!ws_test_startup());wire_blackhole=true;
+    CHECK(facade_wire()!=UINTPTR_MAX);unsigned resets=wire_resets;
+    CHECK(!WSACleanup());drain();CHECK(wire_resets>resets);wire_blackhole=false;
+    puts("PASS final WSACleanup resets an idle established stream");
+    CHECK(!ws_test_startup());wire_blackhole=true;
+    struct facade_job closing={.kind=5,.socket=facade_wire()};pthread_t close_worker;
+    uint16_t long_linger[2]={1,30};CHECK(!ws_setsockopt(closing.socket,0xffff,0x80,(char *)long_linger,4));
+    CHECK(ws_send(closing.socket,"pending",7,0)==7 && !pthread_create(&close_worker,NULL,facade_block,&closing));
+    until=cu_now()+3000;while(!ws_test_blocked() && cu_now()<until)cu_sleep(1);CHECK(ws_test_blocked()==1);resets=wire_resets;
+    CHECK(!WSACleanup() && !ws_test_startup());CHECK(!pthread_join(close_worker,NULL) && closing.result==-1 && closing.error==10004);
+    CHECK(!WSACleanup());drain();CHECK(wire_resets>resets);wire_blackhole=false;
+    puts("PASS final WSACleanup cancels a 30-second linger close and resets its transferred native descriptor");
+    for(unsigned kind=0;kind<6;kind++) {
+        CHECK(!ws_test_startup());unsigned fds=facade_fd_count();
+        struct facade_job victim={.kind=kind};pthread_t worker;dns_drop=true;
+        if(kind==5) {
+            wire_blackhole=true;victim.socket=facade_wire();
+            CHECK(!ws_setsockopt(victim.socket,0xffff,0x80,(char *)long_linger,4) && ws_send(victim.socket,"pending",7,0)==7);
+        } else if(kind!=4) {
+            victim.socket=ws_socket(AF_INET,kind==1 || kind==2?SOCK_STREAM:SOCK_DGRAM,0);
+            a=address(34020+kind);CHECK(victim.socket!=UINTPTR_MAX && !ws_bind(victim.socket,&a,16));
+            if(kind==1)CHECK(!ws_listen(victim.socket,1));
+        }
+        CHECK(!pthread_create(&worker,NULL,facade_block,&victim));until=cu_now()+3000;
+        while(!ws_test_blocked() && cu_now()<until)cu_sleep(1);CHECK(ws_test_blocked()==1);
+        unsigned token=ws_test_dns_token(victim.tid);if(kind==4)CHECK(token);
+        /* No ExitThread/DLL detach: the native victim is stopped before
+         * kernel32's external cleanup callout reclaims its ownership. */
+        void *status=0;CHECK(!pthread_cancel(worker) && !pthread_join(worker,&status) && status==PTHREAD_CANCELED);
+        CHECK(!atomic_load(&victim.done));ws_test_terminated(victim.tid);
+        if(token) {
+            struct ciuki_resolve_query q={.size=sizeof(q),.version=2,.action=CIUKI_RESOLVE_POLL,.token=token};
+            CHECK(net_resolve_query(&client,&q,NULL)==-EINVAL);
+        }
+        CHECK(!ws_test_leases() && !ws_test_allocations());
+        CHECK(!WSACleanup() && !ws_test_startup() && !WSACleanup());drain();
+        CHECK(facade_fd_count()==fds);dns_drop=false;wire_blackhole=false;
+    }
+    puts("PASS Winsock terminated recv/accept/connect/select/DNS/linger workers: no detach, DNS token invalidation, cleanup/restart, fd/allocation baselines");
 }

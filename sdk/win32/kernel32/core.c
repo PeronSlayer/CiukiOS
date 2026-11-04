@@ -622,8 +622,9 @@ static void W32API thread_entry(void *argument) {
 /* TerminateThread runs no DLL detach (Microsoft TerminateThread remarks), but
  * the window manager still owns the victim's windows, timers, hooks and
  * clipboard lock. In-process USER releases them without calling the victim's
- * procedures; user32 is never loaded for this. */
-static void user_thread_cleanup(DWORD tid) {
+ * procedures. Winsock reclaims the stopped victim's private descriptors and
+ * resolver state at the same boundary. No library is loaded for cleanup. */
+static void terminated_thread_cleanup(DWORD tid) {
   extern void k32_console_thread_cleanup(DWORD) __attribute__((weak));
   if (k32_console_thread_cleanup) k32_console_thread_cleanup(tid);
   HANDLE user = GetModuleHandleA("user32.dll");
@@ -631,6 +632,11 @@ static void user_thread_cleanup(DWORD tid) {
       user ? GetProcAddress(user, "w32_user_thread_cleanup") : 0;
   if (cleanup)
     cleanup(tid);
+  HANDLE winsock = GetModuleHandleA("wsock32.dll");
+  void(W32API * release_winsock)(DWORD) =
+      winsock ? GetProcAddress(winsock, "CiukiWinsockThreadCleanup") : 0;
+  if (release_winsock)
+    release_winsock(tid);
 }
 BOOL W32API TerminateThread(HANDLE h, DWORD code) {
   struct ciuki_w32_system_args a = {
@@ -639,7 +645,7 @@ BOOL W32API TerminateThread(HANDLE h, DWORD code) {
   DWORD saved = GetLastError();
   /* A self-termination never returns to user mode: release first. */
   if (h == GetCurrentThread())
-    user_thread_cleanup(GetCurrentThreadId());
+    terminated_thread_cleanup(GetCurrentThreadId());
   if (!k32_status(w32_ciuki_call(&a, sizeof(a))))
     return 0;
   if (a.error) {
@@ -647,7 +653,7 @@ BOOL W32API TerminateThread(HANDLE h, DWORD code) {
     return 0;
   }
   if (a.result && a.result != GetCurrentThreadId())
-    user_thread_cleanup(a.result);
+    terminated_thread_cleanup(a.result);
   SetLastError(saved);
   return 1;
 }

@@ -31,6 +31,7 @@ class WinsockProbe(unittest.TestCase):
                      'WSASocketA@24', 'WSASocketW@24'):
             self.assertIn(name, rows['imports']['ws2_32'])
         self.assertIn('CreateThread@24', rows['imports']['kernel32'])
+        self.assertIn('TerminateThread@8', rows['imports']['kernel32'])
         self.assertIn('PeekMessageA@20', rows['imports']['user32'])
         print('PASS authored i686 Winsock PE imports and source/PE hash pin')
 

@@ -8,7 +8,9 @@ struct ws_lease {
 };
 static struct ws_lease leases[CIUKI_OPEN_MAX];
 static void *async_proc(const char *,const char *);
-static void lease_add(int fd,int nonblocking,uintptr_t socket_)
+/* Share these repeated wait/ownership boundaries to retain wsock32's 64 KiB
+ * image slot at the production -O1 setting. */
+static __attribute__((noinline)) void lease_add(int fd,int nonblocking,uintptr_t socket_)
 {
     leases[fd]=(struct ws_lease){.owner=(uintptr_t)NtCurrentTeb(),
         .tid=(uintptr_t)NtCurrentTeb()->ClientId.UniqueThread,.generation=generation,
@@ -22,7 +24,7 @@ static int blocking_current(void)
     for(unsigned i=0;i<64;i++)if(threads[i] && threads[i]->owner==owner && threads[i]->tid==tid && threads[i]->blocked)return 1;
     return 0;
 }
-static uint64_t sync_now(void)
+static __attribute__((noinline)) uint64_t sync_now(void)
 {
     struct ciuki_timespec t={0};
     (void)native(CIUKI_SYS_CLOCK_GETTIME,CLOCK_MONOTONIC,(uintptr_t)&t,0,0);
@@ -36,7 +38,7 @@ static int lease_cancelled(int fd)
 /* Win32 is preemptive: its default wait does not dispatch messages. A
  * callable no-op represents that default when clients save/restore a hook. */
 static BOOL W32API default_hook(void) { return 0; }
-static int call_hook(struct ws_thread *t,int fd)
+static __attribute__((noinline)) int call_hook(struct ws_thread *t,int fd)
 {
     BOOL (W32API *hook)(void)=t->hook?t->hook:default_hook;
     for(;;) {
@@ -96,14 +98,14 @@ int W32API WSAUnhookBlockingHook(void)
 {
     if(!initialized())return -1;struct ws_thread *t=thread_data();if(!t)return -1;t->hook=0;thread_done(t);return 0;
 }
-void W32API CiukiWinsockThreadExit(void)
+static void thread_cleanup(uintptr_t owner,uintptr_t tid)
 {
-    uintptr_t owner=(uintptr_t)NtCurrentTeb(),tid=(uintptr_t)NtCurrentTeb()->ClientId.UniqueThread;
     lock();
-    for(unsigned i=0;i<CIUKI_OPEN_MAX;i++)if(leases[i].used && leases[i].owner==owner && leases[i].tid==tid) {
+    for(unsigned i=0;i<CIUKI_OPEN_MAX;i++)if(leases[i].used && (!owner || leases[i].owner==owner) && leases[i].tid==tid) {
+        for(unsigned j=0;j<WS_SLOTS;j++)if(sockets[j].handle==leases[i].socket && sockets[j].fd<0)sockets[j].handle=0;
         (void)native(CIUKI_SYS_CLOSE,i,0,0,0);leases[i].used=0;
     }
-    for(unsigned i=0;i<64;i++)if(threads[i] && threads[i]->owner==owner && threads[i]->tid==tid) {
+    for(unsigned i=0;i<64;i++)if(threads[i] && (!owner || threads[i]->owner==owner) && threads[i]->tid==tid) {
         if(threads[i]->dns_token) {
             struct ciuki_resolve_query q={.size=sizeof(q),.version=2,.action=CIUKI_RESOLVE_CANCEL,.token=threads[i]->dns_token};
             (void)native(CIUKI_SYS_RESOLVE4,(uintptr_t)&q,0,0,0);
@@ -111,4 +113,14 @@ void W32API CiukiWinsockThreadExit(void)
         thread_free(i);break;
     }
     unlock();
+}
+void W32API CiukiWinsockThreadExit(void)
+{
+    thread_cleanup((uintptr_t)NtCurrentTeb(),(uintptr_t)NtCurrentTeb()->ClientId.UniqueThread);
+}
+/* kernel32 calls this only after the native victim has stopped (or just
+ * before self-termination). Its TEB may already be unmapped; never read it. */
+void W32API CiukiWinsockThreadCleanup(DWORD tid)
+{
+    thread_cleanup(0,tid);
 }
