@@ -32,6 +32,33 @@ _Static_assert(sizeof(((struct ciuki_system_font *)0)->leaf)==128,"ciuki_system_
 #define ABI_LOCAL_HOST_MODEL
 #endif
 #include "../../sdk/win32/include/w32/gdi32.h"
+/* fx-t20-w32api: existing fixed-width time records and new declarations. */
+#include "../../sdk/win32/include/w32/kernel32.h"
+_Static_assert(sizeof(SYSTEMTIME)==16,"SYSTEMTIME size");
+_Static_assert(_Alignof(SYSTEMTIME)==2,"SYSTEMTIME alignment");
+_Static_assert(__builtin_offsetof(SYSTEMTIME,year)==0,"SYSTEMTIME.year");
+_Static_assert(__builtin_offsetof(SYSTEMTIME,month)==2,"SYSTEMTIME.month");
+_Static_assert(__builtin_offsetof(SYSTEMTIME,weekday)==4,"SYSTEMTIME.weekday");
+_Static_assert(__builtin_offsetof(SYSTEMTIME,day)==6,"SYSTEMTIME.day");
+_Static_assert(__builtin_offsetof(SYSTEMTIME,hour)==8,"SYSTEMTIME.hour");
+_Static_assert(__builtin_offsetof(SYSTEMTIME,minute)==10,"SYSTEMTIME.minute");
+_Static_assert(__builtin_offsetof(SYSTEMTIME,second)==12,"SYSTEMTIME.second");
+_Static_assert(__builtin_offsetof(SYSTEMTIME,milliseconds)==14,"SYSTEMTIME.milliseconds");
+_Static_assert(sizeof(TIME_ZONE_INFORMATION)==172,"TIME_ZONE_INFORMATION size");
+_Static_assert(_Alignof(TIME_ZONE_INFORMATION)==4,"TIME_ZONE_INFORMATION alignment");
+_Static_assert(__builtin_offsetof(TIME_ZONE_INFORMATION,bias)==0,"TIME_ZONE_INFORMATION.bias");
+_Static_assert(__builtin_offsetof(TIME_ZONE_INFORMATION,standard_name)==4,"TIME_ZONE_INFORMATION.standard_name");
+_Static_assert(sizeof(((TIME_ZONE_INFORMATION *)0)->standard_name)==64,"TIME_ZONE_INFORMATION standard name extent");
+_Static_assert(__builtin_offsetof(TIME_ZONE_INFORMATION,standard_date)==68,"TIME_ZONE_INFORMATION.standard_date");
+_Static_assert(__builtin_offsetof(TIME_ZONE_INFORMATION,standard_bias)==84,"TIME_ZONE_INFORMATION.standard_bias");
+_Static_assert(__builtin_offsetof(TIME_ZONE_INFORMATION,daylight_name)==88,"TIME_ZONE_INFORMATION.daylight_name");
+_Static_assert(sizeof(((TIME_ZONE_INFORMATION *)0)->daylight_name)==64,"TIME_ZONE_INFORMATION daylight name extent");
+_Static_assert(__builtin_offsetof(TIME_ZONE_INFORMATION,daylight_date)==152,"TIME_ZONE_INFORMATION.daylight_date");
+_Static_assert(__builtin_offsetof(TIME_ZONE_INFORMATION,daylight_bias)==168,"TIME_ZONE_INFORMATION.daylight_bias");
+_Static_assert(__builtin_types_compatible_p(__typeof__(&SystemTimeToTzSpecificLocalTime),
+    BOOL (W32API *)(const TIME_ZONE_INFORMATION *,const SYSTEMTIME *,SYSTEMTIME *)),"UTC to local signature");
+_Static_assert(__builtin_types_compatible_p(__typeof__(&TzSpecificLocalTimeToSystemTime),
+    BOOL (W32API *)(const TIME_ZONE_INFORMATION *,const SYSTEMTIME *,SYSTEMTIME *)),"local to UTC signature");
 #ifdef ABI_LOCAL_HOST_MODEL
 #undef W32_HOST_MODEL
 #undef ABI_LOCAL_HOST_MODEL

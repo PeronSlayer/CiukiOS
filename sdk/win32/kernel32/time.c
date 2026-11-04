@@ -242,6 +242,134 @@ DWORD W32API GetTimeZoneInformation(TIME_ZONE_INFORMATION *t) {
   t->standard_date = k32_when(&r.end);
   return (z.flags & CIUKI_TIME_DAYLIGHT) ? 2 : 1;
 }
+/* Microsoft TIME_ZONE_INFORMATION: transition wall clocks use the bias of
+ * the phase BEFORE the change. Work in milliseconds so even the sum of
+ * two extreme LONG biases cannot overflow signed FILETIME arithmetic. */
+static int k32_transition_valid(const SYSTEMTIME *s) {
+  if (!s->month || s->month > 12 || s->hour > 23 || s->minute > 59 ||
+      s->second > 59 || s->milliseconds > 999)
+    return 0;
+  if (!s->year)
+    return s->weekday <= 6 && s->day >= 1 && s->day <= 5;
+  return s->year >= 1601 && s->year <= 30827 && s->day >= 1 &&
+         s->day <= days(s->year, s->month);
+}
+static int64_t k32_transition_ms(const SYSTEMTIME *s, int64_t year) {
+  if (s->year)
+    year = s->year;
+  unsigned day = s->day;
+  if (!s->year) {
+    int64_t first = tzr_days_from_civil(year, s->month, 1);
+    unsigned count = (unsigned)(tzr_days_from_civil(
+        year + (s->month == 12), s->month == 12 ? 1 : s->month + 1, 1) - first);
+    day = 1 + (7 + s->weekday - tzr_weekday(first)) % 7 + 7 * (s->day - 1);
+    if (day > count)
+      day -= 7; /* occurrence 5 means the last weekday */
+  }
+  return (tzr_days_from_civil(year, s->month, day) + K32_UNIX_EPOCH / 86400) *
+             86400000 +
+         s->hour * 3600000ll + s->minute * 60000ll + s->second * 1000ll +
+         s->milliseconds;
+}
+static int k32_daylight(const TIME_ZONE_INFORMATION *z, int64_t utc) {
+  int64_t latest = INT64_MIN, earliest = INT64_MAX;
+  int phase = 0, before_first = 0;
+  for (unsigned daylight = 0; daylight < 2; daylight++) {
+    const SYSTEMTIME *s = daylight ? &z->daylight_date : &z->standard_date;
+    int64_t bias = (int64_t)z->bias + (daylight ? z->standard_bias : z->daylight_bias);
+    int64_t year;
+    unsigned month, day;
+    /* Find neighbouring occurrences in the wall clock preceding this
+     * transition. This also handles UTC/local years that differ. */
+    tzr_civil_from_days(tzr_floor_div(utc - bias * 60000, 86400000) -
+                           K32_UNIX_EPOCH / 86400, &year, &month, &day);
+    for (int delta = -1; delta <= 1; delta++) {
+      int64_t when = k32_transition_ms(s, year + delta) + bias * 60000;
+      if (when < earliest) {
+        earliest = when;
+        before_first = !daylight;
+      }
+      if (when <= utc && when > latest) {
+        latest = when;
+        phase = (int)daylight;
+      }
+      if (s->year)
+        break; /* an absolute date occurs once, never yearly */
+    }
+  }
+  return latest == INT64_MIN ? before_first : phase;
+}
+/* NULL means the active system rule, not its lossy TZI snapshot: POSIX
+ * transitions can fall outside 00:00..23:59 (Jerusalem uses /26). */
+static int64_t k32_system_adjustment(int64_t ms, int to_utc) {
+  struct ciuki_time_zone z;
+  struct tzr r;
+  DWORD last = GetLastError();
+  if (!k32_zone(&z, CIUKI_TIME_GET) || !k32_rule(&z, &r)) {
+    SetLastError(last);
+    return 0; /* existing UTC fallback when the service is unavailable */
+  }
+  int64_t seconds = tzr_floor_div(ms, 1000) - K32_UNIX_EPOCH;
+  int32_t offset;
+  if (to_utc) {
+    bool standard_dst, daylight_dst;
+    tzr_offset(&r, seconds - r.std_offset, &standard_dst);
+    tzr_offset(&r, seconds - r.dst_offset, &daylight_dst);
+    /* Microsoft's inverse chooses daylight in both gaps and overlaps;
+     * tzr_local_to_utc's automatic gap policy instead chooses standard. */
+    offset = standard_dst || daylight_dst ? r.dst_offset : r.std_offset;
+  } else
+    offset = tzr_offset(&r, seconds, 0);
+  return -(int64_t)offset * 1000;
+}
+static BOOL k32_specific_time(const TIME_ZONE_INFORMATION *zone,
+                             const SYSTEMTIME *in, SYSTEMTIME *out, int to_utc) {
+  FILETIME f;
+  if (!in || !out || !SystemTimeToFileTime(in, &f)) {
+    SetLastError(87);
+    return 0;
+  }
+  int64_t t = (int64_t)(ft64(&f) / 10000u);
+  int64_t adjustment;
+  if (!zone)
+    adjustment = k32_system_adjustment(t, to_utc);
+  else {
+    int has_dst = zone->standard_date.month || zone->daylight_date.month;
+    if (has_dst && (!k32_transition_valid(&zone->standard_date) ||
+                    !k32_transition_valid(&zone->daylight_date))) {
+      SetLastError(87);
+      return 0;
+    }
+    int64_t standard = (int64_t)zone->bias + (has_dst ? zone->standard_bias : 0);
+    int64_t daylight = (int64_t)zone->bias + zone->daylight_bias;
+    int is_dst = 0;
+    if (has_dst) {
+      /* For a repeated or skipped local time, Microsoft specifies the
+       * daylight bias. Testing both candidate UTC phases covers either
+       * sign and any size of daylight adjustment, without assuming 1 hour. */
+      is_dst = to_utc ? k32_daylight(zone, t + daylight * 60000) ||
+                           k32_daylight(zone, t + standard * 60000)
+                     : k32_daylight(zone, t);
+    }
+    adjustment = (is_dst ? daylight : standard) * 60000;
+  }
+  t += to_utc ? adjustment : -adjustment;
+  uint64_t limit = (before(30828) - before(1601)) * 86400000ull;
+  if (t < 0 || (uint64_t)t >= limit) {
+    SetLastError(87);
+    return 0;
+  }
+  f = ftmk((uint64_t)t * 10000u);
+  return FileTimeToSystemTime(&f, out);
+}
+BOOL W32API SystemTimeToTzSpecificLocalTime(const TIME_ZONE_INFORMATION *zone,
+                                         const SYSTEMTIME *utc, SYSTEMTIME *local) {
+  return k32_specific_time(zone, utc, local, 0);
+}
+BOOL W32API TzSpecificLocalTimeToSystemTime(const TIME_ZONE_INFORMATION *zone,
+                                         const SYSTEMTIME *local, SYSTEMTIME *utc) {
+  return k32_specific_time(zone, local, utc, 1);
+}
 static int k32_set(const SYSTEMTIME *s, uint32_t op) {
   FILETIME f;
   if (!s || !SystemTimeToFileTime(s, &f)) {

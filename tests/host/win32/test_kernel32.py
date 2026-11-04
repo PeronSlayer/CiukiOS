@@ -66,6 +66,45 @@ class Kernel32Files(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS local time views',result.stdout)
 
+    def test_timezone_conversions(self):
+        """fx-t20-w32api: date-specific conversion, validation and DST edges."""
+        out=ROOT/'build/host/win32/timezone';out.mkdir(parents=True,exist_ok=True)
+        program=out/'conversions'
+        flags=['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-DW32_HOST_MODEL',
+            '-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
+            '-fno-sanitize-recover=all',
+            '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
+            str(ROOT/'tests/host/win32/timezone_conversion_test.c'),
+            str(ROOT/'sdk/win32/kernel32/time.c'),'-o',str(program)]
+        for sanitizer in ('undefined','address,undefined'):
+            subprocess.run([*flags,'-fsanitize='+sanitizer],check=True)
+            result=subprocess.run([program],capture_output=True,text=True,timeout=60)
+            self.assertIn('PASS timezone conversions:',result.stdout,result.stdout+result.stderr)
+            print(sanitizer+': '+result.stdout,end='')
+            if (sanitizer=='address,undefined' and 'LeakSanitizer has encountered a fatal error' in result.stderr
+                    and not any(marker in result.stderr for marker in ('ERROR: AddressSanitizer','runtime error:','FAIL '))):
+                self.skipTest('UBSan passed; LeakSanitizer unavailable under sandbox ptrace; leak detection remains enabled')
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+
+    def test_timezone_i686_exports(self):
+        """The facade builder discovers stdcall symbols in all core objects."""
+        import re
+        out=ROOT/'build/host/win32/timezone';out.mkdir(parents=True,exist_ok=True)
+        definitions=[]
+        for name in ('time','upper'):
+            obj=out/(name+'.obj')
+            subprocess.run(['clang','--target=i686-pc-windows-msvc','-march=pentiumpro',
+                '-ffreestanding','-fno-builtin','-fno-stack-protector','-fno-omit-frame-pointer',
+                '-mno-sse','-mno-sse2','-mno-mmx','-O1','-Wall','-Wextra','-Werror',
+                '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
+                '-c',str(ROOT/'sdk/win32/kernel32'/(name+'.c')),'-o',str(obj)],check=True)
+            nm=subprocess.run(['llvm-nm','--defined-only',str(obj)],
+                              capture_output=True,text=True,check=True).stdout
+            definitions.extend(re.findall(r'\bT (_\S+)\s*$',nm,re.M))
+        self.assertEqual(len(definitions),len(set(definitions)),'duplicate external definition')
+        for name in ('SystemTimeToTzSpecificLocalTime','TzSpecificLocalTimeToSystemTime'):
+            self.assertEqual(definitions.count('_'+name+'@12'),1)
+
     def test_file_wrapper_transport(self):
         out=ROOT/'build/host/win32/file-wrappers';out.mkdir(parents=True,exist_ok=True)
         program=out/'file-wrappers'
