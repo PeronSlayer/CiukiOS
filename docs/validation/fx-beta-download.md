@@ -49,3 +49,36 @@ Decisions:
 The peak RSS of the host browser process is 27,212 KiB for the 1 KiB download
 and 27,592 KiB for both 32 MiB downloads, so the body streams to the store and
 is not buffered.
+
+## Review follow-up: fx-download2 (2026-11-04)
+
+The native space mock now rejects drive indices >=26 and nonzero input
+output-fields, matching `media_dev.c`. The committed ASCII-drive store fails
+this regression at the first C: query; the corrected store passes C:/D:/E:,
+A:/Z:, counting, reserve, query-error and ENOSPC cases.
+
+Host HTTP wire replay below the production fetcher passes 32 MiB length and
+chunked attachment promotion, explicit `BW_NAVIGATE_DOWNLOAD` retrieval,
+and an initially queued retrieval without an allocated HTTP parser. Empty
+length/chunked attachments each pass Save and Cancel. Independent SHA-256
+readback and absence of staging are asserted. The largest observed streaming
+realloc is 4 KiB. This seam bypasses network I/O and TLS; it is not HTTPS
+integration evidence.
+
+The production chrome callback test pumps input and redraw twenty times
+while a worker is held in read, destination fsync, or staging fsync. Escape
+cancels each task; partial destinations and staging disappear after I/O
+returns. Process teardown cancellation/reaping also passes. Worker UBSan
+tests cover progress after 1 KiB, thread-creation failure with ownership
+retained, duplicate and fsync-ENOSPC retry, and independent content readback.
+Storage UBSan tests retain the exact 8 MiB / 8 MiB+1 / 32 MiB length/chunked
+hash proof, document limit, truncation and I/O failure controls. The five
+socket-free acceptance/fixture/disk-oracle tests pass.
+
+This sandbox denies loopback sockets (`EPERM`) and prevents LeakSanitizer's
+ptrace operation. HTTPS fixture tests and ASan/UBSan runs with leak detection
+enabled therefore fail for those environment restrictions; they are not
+qualified by the offline results. The lead must rerun both unrestricted and
+run the native `beta-download` acceptance suite plus T23 throughput, disk and
+input/cancel checks for the integrated image. No QEMU, image build or hardware
+run was performed in this follow-up.

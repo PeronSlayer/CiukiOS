@@ -215,7 +215,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if route not in browser_download.ROUTES:
             self._reply(404);return
         size=browser_download.ROUTES[route]
-        chunked=route=='chunked'
+        chunked=route in ('chunked','empty-chunked')
         self.send_response(200)
         self.send_header('Content-Type','text/plain')
         self.send_header('Content-Disposition','attachment; filename="beta-%s.txt"' % route)

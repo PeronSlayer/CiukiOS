@@ -1,6 +1,20 @@
 --- a/netsurf/content/llcache.c
 +++ b/netsurf/content/llcache.c
-@@ -4167,6 +4167,13 @@
+@@ -994,6 +994,13 @@
+ 			  (const char **)headers,
+ 			  &object->fetch.fetch);
+ 
++#ifdef CIUKI_NETSURF
++	/* Explicit browser downloads already request streaming at retrieval. */
++	if (res == NSERROR_OK && (object->fetch.flags & LLCACHE_RETRIEVE_STREAM_DATA)) {
++		extern void ciuki_fetch_download_stream(struct fetch *);
++		ciuki_fetch_download_stream(object->fetch.fetch);
++	}
++#endif
+ 	/* Clean up cache-control headers */
+ 	while (--header_idx >= 0) {
+ 		free(headers[header_idx]);
+@@ -4167,6 +4174,13 @@
  	}
  
  	object->fetch.flags |= LLCACHE_RETRIEVE_STREAM_DATA;
@@ -25,7 +39,7 @@
  #include "utils/log.h"
  #include "utils/messages.h"
  #include "utils/ring.h"
-@@ -449,6 +451,22 @@
+@@ -449,6 +451,23 @@
  		}
  		break;
  	case LLCACHE_EVENT_HAD_HEADERS:
@@ -40,7 +54,8 @@
 +				http_content_disposition_destroy(disposition);
 +				if (!inline_type) {
 +					error = hlcache_migrate_ctx(ctx, NULL);
-+					return error == NSERROR_NEED_DATA ? NSERROR_OK : error;
++					/* Replay headers to the new callback, even for an empty body. */
++					return error;
 +				}
 +			}
 +		}

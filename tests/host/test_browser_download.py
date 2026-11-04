@@ -76,7 +76,7 @@ class DownloadAcceptance(unittest.TestCase):
         class Socket:
             def __init__(self, data):self.data=data
             def makefile(self, *args):return io.BytesIO(self.data)
-        for route in ('small', 'chunked', 'truncated'):
+        for route in ('small', 'chunked', 'truncated', 'empty', 'empty-chunked'):
             handler=https_fixture.Handler.__new__(https_fixture.Handler)
             records=[]
             class Server:
