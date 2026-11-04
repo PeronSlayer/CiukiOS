@@ -63,7 +63,7 @@ BOOL u32_wire(struct u32_window *w, UINT op, const void *data, UINT n, int fd) {
       du3_request(&u32_desktop, op, w->wire, w->generation, data, n, fd);
   if (!token)
     return u32_fail(1062);
-  if (op == DESK_DAMAGE || op == DESK_V3_SOUND)
+  if (op == DESK_DAMAGE || op == DESK_V3_SOUND || op == DESK_TEXT_CARET)
     return 1;
   struct request request = {requests, token, w->wire, w->generation, u32_tid(), 0, 0};
   requests = &request;
@@ -536,6 +536,7 @@ void u32_pump(void) {
                                             t && t->events ? QS_POSTMESSAGE : 0,
                                         .message = {.wparam = QS_POSTMESSAGE}};
   u32_message(&wake);
+  u32_caret_sync();
   u32_flush();
   for (UINT i = 0; i < U32_WINDOWS; i++) {
     struct u32_window *w = &u32_windows[i];

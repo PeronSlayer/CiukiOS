@@ -69,7 +69,19 @@ static void dpi_windows(void)
         assert(w.info.width==(401*dpi_values[n]+48)/96 && w.info.height==(301*dpi_values[n]+48)/96);
         assert(u.canvas.width==401 && u.canvas.height==301);
         du_add(&u,DU_BUTTON,77,(struct du_rect){50,60,80,24},"DPI hit target"); u.event=dpi_event;
-        configured(w.info.width,w.info.height,0,1); assert(du_window_turn(&w,now)==1); drain();
+        struct du_widget *edit=du_add(&u,DU_EDIT,78,(struct du_rect){50,95,100,24},"DPI caret");
+        assert(edit);edit->cursor=edit->anchor=3;du_focus(&u,78);
+        configured(w.info.width,w.info.height,0,1); assert(du_window_turn(&w,now)==1);
+        struct du_rect logical=du_active_text_caret(&u);struct ciuki_message packet;unsigned caret_count=0;
+        while (rt_pop(&packet)) {
+            if (packet.data[1]==DESK_TEXT_CARET) {
+                caret_count++;assert(desk_get32(packet.data+4)==(unsigned)((int64_t)logical.x*w.info.width/401));
+                assert(desk_get32(packet.data+8)==(unsigned)((int64_t)logical.y*w.info.height/301));
+                assert(desk_get32(packet.data+12)>0 && desk_get32(packet.data+16)>0);
+            }
+            for (unsigned k=0;k<packet.fd_count;k++)rt_close(packet.fds[k]);
+        }
+        assert(caret_count==1);
         unsigned before=dpi_activations;
         struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.monotonic_ns=now+1,
             .value=(int)(60*w.info.width/401),.value2=(int)(70*w.info.height/301)};
@@ -133,8 +145,36 @@ static void rt_creation_typeahead(void)
     drain(); du_window_destroy(&w); rt_reset();
     puts("PASS fx-inputlat toolkit: first-turn 0/50/200 ms field navigation and key-opened modal typeahead");
 }
+static unsigned caret_messages(struct desk_packet *last)
+{
+    struct ciuki_message m;unsigned count=0;
+    while (rt_pop(&m)) if (m.data[1]==DESK_TEXT_CARET) { assert(desk_parse(&m,1,NULL,last));count++; }
+    return count;
+}
+static void native_caret_channel(void)
+{
+    struct du_window w;struct du_ui u;open_window(&w,&u);
+    struct du_widget *edit=du_get(&u,1);struct desk_packet p;
+    edit->cursor=edit->anchor=1;du_invalidate(&u,edit->box);
+    assert(du_window_turn(&w,2)==1 && caret_messages(&p)==1 && p.width==1);
+    int first=p.x;assert(du_window_turn(&w,3)==1 && !caret_messages(&p));
+    edit->cursor=edit->anchor=3;du_invalidate(&u,edit->box);
+    assert(du_window_turn(&w,4)==1 && caret_messages(&p)==1 && p.x>first);
+    /* Blink never hides the logical text target or emits a new caret packet. */
+    u.input_caret_on=0;du_invalidate(&u,edit->box);
+    assert(du_window_turn(&w,5)==1 && !caret_messages(&p));
+    struct ciuki_message focus;desk_message(&focus,DESK_FOCUS,8);focus.data[0]=DESK_SHELL_VERSION;focus.data[2]=DESK_RESIZE_MINOR;
+    rt_push(&focus);assert(du_window_turn(&w,6)==1 && caret_messages(&p)==1 && !p.width);
+    desk_put32(focus.data+4,1);rt_push(&focus);
+    assert(du_window_turn(&w,7)==1 && caret_messages(&p)==1 && p.width);
+    edit->hidden=1;du_invalidate(&u,edit->box);
+    assert(du_window_turn(&w,8)==1 && caret_messages(&p)==1 && !p.width);
+    du_window_destroy(&w);rt_reset();
+    puts("PASS native caret transport: edit navigation, focus, hide, blink and idle silence");
+}
 void rt_client_tests(void)
 {
+    native_caret_channel();
     rt_creation_typeahead();
     rt_topmost_flags();
     static struct du_window w; static struct du_ui u;

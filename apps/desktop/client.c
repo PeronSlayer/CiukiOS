@@ -34,6 +34,17 @@ static void queued_attachments_close(struct desktop *d,const struct ciuki_messag
     if (m->data[0]==DESK_V3_VERSION && m->data[1]==DESK_DROP_FILES)
         for (unsigned k=0;k<m->fd_count && k<4;k++) if (m->fds[k]>=0) d->ops.close(m->fds[k]);
 }
+/* Called only after the existing native peer / v3 tuple authentication. */
+static void text_caret(struct desktop *d,int i,const struct desk_packet *p)
+{
+    struct desk_client *c=&d->clients[i]; struct desk_box clipped={0};
+    if (d->focus!=i || !c->window || c->minimized || c->closing || c->unresponsive) return;
+    if (p->width) (void)desk_intersect((struct desk_box){p->x,p->y,(int)p->width,(int)p->height},
+        (struct desk_box){0,0,(int)c->info.width,(int)c->info.height},&clipped);
+    if (!memcmp(&c->text_caret,&clipped,sizeof(clipped))) return;
+    desk_track_sources(d);
+    c->text_caret=clipped;c->text_caret_stamp=++d->acc.tracking_serial;
+}
 static uint64_t client_clock(struct desktop *);
 static int netsurf_wallpaper_request(const struct desk_client *c, const struct desk_packet *p)
 {
@@ -766,6 +777,7 @@ void desk_move(struct desktop *d, int i, int32_t x, int32_t y)
         desk_damage_add(&d->damage,frame,d->width,d->height);
     }
     c->frame.x = x; c->frame.y = y;
+    desk_track_sources(d);
     if (c->version==DESK_V3_VERSION) v3_configure(d,i);
     if (copy) {
         if (continuing) { d->copy_rect.dst_x=x; d->copy_rect.dst_y=y+desk_theme->radius; }
@@ -1156,6 +1168,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         if (e) v2_lease_refused(d,i,&p,e);
         break;
     }
+    case DESK_TEXT_CARET: text_caret(d,i,&p); break;
     case DESK_SET_TITLE:
         if (strcmp(c->title, p.title)) {
             memcpy(c->title, p.title, sizeof(c->title));
@@ -3996,6 +4009,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         if(p.opcode==DESK_V3_PRESENT && visible){c->gl_present_request=p.request;return 0;}
         break;
     }
+    case DESK_TEXT_CARET: text_caret(d,i,&p); return 0;
     case DESK_V3_SOUND: {
         if (d->sound_event) d->sound_event(d,p.flags);
         struct ciuki_sound_event e={.version=1,.size=sizeof(e),.pid=c->pid,

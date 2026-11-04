@@ -161,6 +161,19 @@ class CiuknoteTests(unittest.TestCase):
                 print("APP_SCREENS", json.dumps(actual, indent=1))
             self.assertGreaterEqual(len(actual), 20)
 
+    def test_real_editor_fonts(self):
+        ft = load("ciuknote_ft", ROOT / "sdk/freetype/build.py")
+        with self.scratch() as temp:
+            folder = Path(temp)
+            binary = folder / "fonts"
+            sources = [*APP, "apps/ciuknote/fonts.c", "apps/libdeskui/text_ttf.c", "sdk/libfont/font.c"]
+            subprocess.run(["clang", *FLAGS, *INCLUDES, *ICONS.defines(), "-DCN_REAL_FONTS",
+                            *ft.includes(), "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"),
+                            *(str(ROOT / p) for p in sources), str(ft.host()), "-pthread", "-o", str(binary)], check=True)
+            out = self.run_binary(folder, binary, "fonts", str(ROOT / "assets/fonts/liberation"))
+            self.assertIn("PASS readable editor fonts", out)
+            print(out, end="")
+
     def test_qemu_case_is_well_formed(self):
         c, suite = case()
         files = next(x for x in suite["cases"] if x["id"] == "files-qemu-t23")

@@ -15,6 +15,7 @@
 #include <ciuki/w32_diagnostics.h>
 #include "occlusion_test.c"
 #include "pointer_wait.h"
+#include "../../../apps/libdeskui/textarea.h"
 #include "../../../apps/dosbox/window.h"
 #include <errno.h>
 /* libreg/hardware.c (linked for autoplay_registry.c) asks the kernel for the device inventory: none here. */
@@ -2640,6 +2641,73 @@ static void row_access(unsigned m)
     d.sh.cfg.access.mag_dock=ACC_DOCK_BOTTOM; d.sh.cfg.access.mag_percent=40; access_settings(); step("docked at the bottom, taller");
     key(0x15b,1); key(0x148,1); key(0x148,0); key(0x15b,0); step("Win+Up"); (void)0;
     d.sh.cfg.access.mag_follow=ACC_MAG_FOCUS; access_settings(); desk_focus(&d,a->slot); step("follows the focus");
+    /* fx-os-textaccess: a native long document drives the real producer,
+     * protocol and compositor while its frame stays fixed. */
+    a->hung=0;app_answer_pings();
+    d.sh.cfg.access.mag_follow=ACC_MAG_TEXT; d.sh.cfg.access.mag_percent=20;
+    access_settings();desk_move(&d,a->slot,120,200);desk_focus(&d,a->slot);step("text tracking enabled");
+    static uint32_t note_pixels[300*200];struct du_ui note;struct du_textarea ta;
+    du_init(&note,note_pixels,300,200);assert(!du_ta_init(&ta,4096));
+    struct du_widget *edit=du_add(&note,DU_TEXTAREA,1,(struct du_rect){0,0,300,200},"");assert(edit);
+    edit->data=&ta;du_focus(&note,1);
+    char doc[3000];for (unsigned q=0;q<sizeof(doc);q++)doc[q]=q%61==60 ? '\n' : 'x';
+    assert(!du_ta_set_text(&ta,doc,sizeof(doc)));du_ta_fit(&ta,edit->box);
+    struct desk_box fixed=d.clients[a->slot].frame;
+    int prior=-1;
+    for (unsigned q=0;q<5;q++) {
+        du_ta_select(&ta,61*q+q*9,61*q+q*9);du_render(&note);
+        struct du_rect caret=du_active_text_caret(&note);assert(caret.w==1);
+        struct ciuki_message cm;shell_message(&cm,DESK_TEXT_CARET,20);
+        desk_put32(cm.data+4,(unsigned)caret.x);desk_put32(cm.data+8,(unsigned)caret.y);
+        desk_put32(cm.data+12,(unsigned)caret.w);desk_put32(cm.data+16,(unsigned)caret.h);
+        wm_send(a,&cm);step("native text caret moved");
+        assert(!memcmp(&fixed,&d.clients[a->slot].frame,sizeof(fixed)));
+        assert(d.clients[a->slot].text_caret.x==caret.x);
+        struct desk_box content=desk_content(&d.clients[a->slot]);
+        assert(d.acc.mag_source.x+d.acc.mag_source.w/2==content.x+caret.x);
+        if (prior>=0) assert(d.acc.mag_source.x!=prior);
+        prior=d.acc.mag_source.x;
+    }
+    du_ta_move(&ta,DU_TA_DOC_END,0);assert(ta.top>0);
+    struct du_rect scrolled=du_active_text_caret(&note);assert(scrolled.w && scrolled.y<200);
+    struct ciuki_message cm;shell_message(&cm,DESK_TEXT_CARET,20);
+    desk_put32(cm.data+4,(unsigned)scrolled.x);desk_put32(cm.data+8,(unsigned)scrolled.y);
+    desk_put32(cm.data+12,1);desk_put32(cm.data+16,(unsigned)scrolled.h);wm_send(a,&cm);step("scrolled native caret");
+    struct access_mag_box tracked=d.acc.mag_source;
+    uint64_t stamp=d.clients[a->slot].text_caret_stamp;
+    wm_send(a,&cm);step("unchanged caret");assert(d.clients[a->slot].text_caret_stamp==stamp);
+    assert(!memcmp(&tracked,&d.acc.mag_source,sizeof(tracked)));
+    /* Mixed tracking: pointer movement wins, next caret movement wins back. */
+    d.sh.cfg.access.mag_follow=ACC_MAG_MOUSE|ACC_MAG_TEXT;access_settings();
+    pointer_to(580,430);step("pointer supersedes caret");
+    assert(d.acc.mag_source.x!=tracked.x);
+    desk_put32(cm.data+4,100);wm_send(a,&cm);step("caret supersedes pointer");
+    struct desk_box content=desk_content(&d.clients[a->slot]);
+    assert(d.acc.mag_source.x+d.acc.mag_source.w/2==content.x+100);
+    /* Partially outside the backing surface clips, and oversized packets fail parsing. */
+    desk_put32(cm.data+4,(unsigned)-2);desk_put32(cm.data+12,4);wm_send(a,&cm);step("caret clipped");
+    assert(d.clients[a->slot].text_caret.x==0 && d.clients[a->slot].text_caret.w==2);
+    struct desk_packet parsed;desk_put32(cm.data+12,2049);assert(!desk_parse(&cm,1,&d.clients[a->slot].info,&parsed));
+    desk_put32(cm.data+12,1);desk_put32(cm.data+4,20);
+    desk_focus(&d,-1);wm_send(a,&cm);step("unfocused caret discarded");assert(!d.clients[a->slot].text_caret.w);
+    desk_focus(&d,a->slot);wm_send(a,&cm);desk_minimize(&d,a->slot);wm_send(a,&cm);
+    step("minimized caret discarded");assert(!d.clients[a->slot].text_caret.w);
+    desk_minimize(&d,a->slot);desk_focus(&d,a->slot);wm_send(a,&cm);d.clients[a->slot].unresponsive=1;
+    desk_put32(cm.data+4,70);wm_send(a,&cm);step("unresponsive caret discarded");
+    assert(d.clients[a->slot].text_caret.x==20);d.clients[a->slot].unresponsive=0;
+    du_ta_free(&ta);
+    /* V3 authenticates both peer and the live window generation. */
+    int v=wm_v3_window(DESK_V3_OVERLAPPED,-1,90,200,300,200);assert(v>=0);desk_focus(&d,v);
+    struct desk_client *vc=&d.clients[v];struct ciuki_message vcm;
+    v3msg(&vcm,DESK_TEXT_CARET,16,vc->v3_id,vc->v3_generation);
+    desk_put32(vcm.data+16,35);desk_put32(vcm.data+20,60);desk_put32(vcm.data+24,2);desk_put32(vcm.data+28,14);
+    assert(!desk_v3_receive(&d,v3_root,&vcm));step("Win32 backing caret followed");assert(vc->text_caret.x==35);
+    desk_put32(vcm.data+16,160);assert(!desk_v3_receive(&d,v3_root,&vcm));step("Win32 caret navigated");assert(vc->text_caret.x==160);
+    desk_put32(vcm.data+12,vc->v3_generation+1);assert(desk_v3_receive(&d,v3_root,&vcm)<0);
+    step("stale generation rejected");assert(vc->text_caret.x==160);
+    desk_put32(vcm.data+12,vc->v3_generation);vcm.sender_pid++;
+    assert(desk_v3_receive(&d,v3_root,&vcm)<0);step("forged caret peer dropped");assert(!vc->window);
+    d.sh.cfg.access.mag_follow=ACC_MAG_FOCUS;access_settings();
     (void)desk_internal_open(&d,DESK_INTERNAL_ABOUT); step("window above the source");
     d.sh.cfg.access.mag_on=0; access_settings(); step("Magnifier off"); assert(!d.acc.mag_shown);
     wm_end();

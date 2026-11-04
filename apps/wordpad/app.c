@@ -716,6 +716,18 @@ static void paint_line(struct wp_app *a, struct du_canvas *c, struct du_rect box
     wp_layout_pieces(l, &a->doc, tops(a), i, paint_piece, &p);
 }
 
+/* The document caret is logical, independent of blink and painting damage.
+ * The native client publishes it through the same channel as edit/textarea. */
+static struct du_rect document_caret(struct du_ui *u,const struct du_widget *w,void *user)
+{
+    (void)u;
+    struct wp_app *a=user;
+    if (w->id!=W_DOC || a->preview || has_selection(a)) return (struct du_rect){0};
+    int x,y,h;caret_xy(a,a->cursor,&x,&y,&h);
+    return du_intersection(a->doc_box,(struct du_rect){a->doc_box.x+PAD-a->left+x,
+        a->doc_box.y-a->top+y,1,h});
+}
+
 static void paint_doc(struct wp_app *a, struct du_canvas *c)
 {
     struct du_rect b = a->doc_box;
@@ -2484,7 +2496,7 @@ static void add_tool(struct wp_app *a, int id, const char *object, unsigned size
 }
 int wp_attach(struct wp_app *a, struct du_ui *u)
 {
-    a->ui = u; u->event = wp_event; u->user = a; u->layout = resize_layout; u->paint = paint_hook;
+    a->ui = u; u->event = wp_event; u->user = a; u->layout = resize_layout; u->paint = paint_hook; u->text_caret = document_caret;
     if (wp_init(&a->doc) || wp_init(&a->clip)) return -ENOMEM;
     wp_layout_init(&a->lay); wp_layout_init(&a->plo);
     a->crlf = 1; a->show_toolbar = a->show_format = a->show_ruler = a->show_status = 1; strcpy(a->dir, "/"); strcpy(a->filter, TEXT_FILTER);
@@ -2554,6 +2566,7 @@ int wp_attach(struct wp_app *a, struct du_ui *u)
 }
 void wp_detach(struct wp_app *a)
 {
+    if (a->ui) a->ui->text_caret=NULL;
     wp_free(&a->doc); undo_forget(a); wp_free(&a->clip); free(a->clip_plain); a->clip_plain = NULL;
     wp_layout_free(&a->lay); wp_layout_free(&a->plo); wp_pages_free(&a->pages);
 }

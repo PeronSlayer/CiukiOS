@@ -183,7 +183,7 @@ class WordpadTests(unittest.TestCase):
         builder = (ROOT / "apps/desktop/build_desktop.py").read_text()
         self.assertIn('for name in ("ciuknote", "paint", "viewer", "wordpad"):', builder)   # and so is the shared printing code (G31)
         self.assertIn("apps/wordpad", (ROOT / "apps/desktop/build_desktop.py").read_text())
-        self.assertIn('-lfont"] if name in ("control", "charmap", "wordpad", "dosbox")', (ROOT / "apps/desktop/build_desktop.py").read_text())
+        self.assertIn('-lfont"] if name in ("control", "charmap", "wordpad", "dosbox", "ciuknote")', (ROOT / "apps/desktop/build_desktop.py").read_text())
         image = (ROOT / "scripts/build_image.py").read_text()
         self.assertIn('"/Programs/wordpad": DESKTOP / "wordpad"', image)
         catalog = (ROOT / "apps/desktop/catalog.h").read_text()

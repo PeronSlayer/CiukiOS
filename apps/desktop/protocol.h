@@ -112,7 +112,11 @@ enum desk_v3_opcode {
      * (1..4), file bytes (1..1 MiB), viewport (1..64 pixels), with one tightly
      * packed 256-wide surface holding the CUR/ANI file. 99-101 stay with
      * integration 12's v2 opcodes (DESK_DOS_POLICY/MODE, DESK_SET_WINDOW_FLAGS). */
-    DESK_V3_CURSOR_FILE = 102
+    DESK_V3_CURSOR_FILE = 102,
+    /* v2/v3 client to desktop: x,y,w,h in backing pixels, no fds.
+     * All-zero rectangle hides the logical caret. Coordinates -32768..32767,
+     * dimensions 1..2048. Existing connection/window authentication applies. */
+    DESK_TEXT_CARET = 103
 };
 /* G12: shared settings, v2/v3; no fds. Request: key (0=query), value,
  * flags (SPIF_UPDATEINIFILE=1, SENDCHANGE=2). Snapshot: 14 u32 values, changed key, flags.
@@ -304,8 +308,8 @@ enum desk_opcode {
     DESK_DOS_MODE = 100,
     /* Native v2, own window only, 8 bytes/no fds: DESK_NATIVE_* flags. */
     DESK_SET_WINDOW_FLAGS = 101,
-    /* Control Panel capability query, serial plus touchpad record; no fds. */
-    DESK_TOUCHPAD_QUERY = 102, DESK_TOUCHPAD_RESULT = 103
+    /* Control Panel capability query, serial plus touchpad record; no fds. 102/103 are the v3 cursor-file and text-caret opcodes in the same parse space. */
+    DESK_TOUCHPAD_QUERY = 104, DESK_TOUCHPAD_RESULT = 105
 };
 #define DESK_DOS_SAVER 1u
 #define DESK_DOS_EXCLUSIVE 2u

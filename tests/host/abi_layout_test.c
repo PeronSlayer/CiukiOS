@@ -333,10 +333,49 @@ _Static_assert(DESK_CLIP_DISPLAY==11 && DESK_CLIP_DISPLAY_REPLY==12 && DESK_CLIP
 /* fx-os-terminal2: temporary key wait is native toolkit state only. */
 _Static_assert(sizeof(((struct du_ui *)0)->key_wait)==4,"fx-os-terminal2 du_ui.key_wait width");
 #if defined(__i386__)
-_Static_assert(__builtin_offsetof(struct du_ui,key_wait)==164108,"fx-os-terminal2 du_ui.key_wait offset");
-_Static_assert(sizeof(struct du_ui)==164112,"fx-os-terminal2 du_ui size");
+_Static_assert(__builtin_offsetof(struct du_ui,key_wait)==164112,"fx-os-terminal2 du_ui.key_wait offset");
+_Static_assert(sizeof(struct du_ui)==164116,"fx-os-terminal2 du_ui size");
 _Static_assert(_Alignof(struct du_ui)==4,"fx-os-terminal2 du_ui alignment");
 #endif
+#include "../../apps/libdeskui/textarea.h"
+/* fx-os-textaccess: exported caret transport and text-font adapter. */
+_Static_assert(DESK_TEXT_CARET==103u,"text caret wire opcode");
+_Static_assert(sizeof(((struct du_textarea *)0)->font)==sizeof(struct du_ta_font),"textarea font adapter extent");
+_Static_assert(__builtin_offsetof(struct du_textarea,font)==__builtin_offsetof(struct du_textarea,colour_ctx)+sizeof(void *),"textarea font adapter offset");
+_Static_assert(sizeof(((struct du_window *)0)->sent_text_caret)==16,"window caret rectangle extent");
+_Static_assert(__builtin_types_compatible_p(__typeof__(&du_active_text_caret),struct du_rect (*)(struct du_ui *)),"active text caret signature");
+/* fx-os-textaccess review: appended canvas producer preserves the toolkit prefix. */
+_Static_assert(__builtin_types_compatible_p(__typeof__(((struct du_ui *)0)->text_caret),struct du_rect (*)(struct du_ui *,const struct du_widget *,void *)),"canvas caret callback signature");
+_Static_assert(__builtin_offsetof(struct du_ui,text_caret)==__builtin_offsetof(struct du_ui,undo)+sizeof(((struct du_ui *)0)->undo),"canvas caret callback appended offset");
+_Static_assert(sizeof(((struct du_ui *)0)->text_caret)==sizeof(void *),"canvas caret callback extent");
+#if defined(__i386__)
+_Static_assert(sizeof(struct du_ui)==164116,"UI with canvas caret callback size");
+_Static_assert(_Alignof(struct du_ui)==4,"UI with canvas caret callback alignment");
+_Static_assert(__builtin_offsetof(struct du_ui,text_caret)==164108,"canvas caret callback target offset");
+_Static_assert(sizeof(struct du_ta_font)==24,"text font adapter size");
+_Static_assert(_Alignof(struct du_ta_font)==4,"text font adapter alignment");
+_Static_assert(__builtin_offsetof(struct du_ta_font,ctx)==0,"text font ctx");
+_Static_assert(__builtin_offsetof(struct du_ta_font,line_height)==4,"text font line height");
+_Static_assert(__builtin_offsetof(struct du_ta_font,ascent)==8,"text font ascent");
+_Static_assert(__builtin_offsetof(struct du_ta_font,space)==12,"text font space");
+_Static_assert(__builtin_offsetof(struct du_ta_font,width)==16,"text font width callback");
+_Static_assert(__builtin_offsetof(struct du_ta_font,draw)==20,"text font draw callback");
+_Static_assert(sizeof(struct du_textarea)==208,"textarea with scalable font size");
+_Static_assert(__builtin_offsetof(struct du_textarea,caret_hidden)==0,"textarea existing caret offset preserved");
+_Static_assert(sizeof(struct du_window)==5388,"native window with caret size");
+_Static_assert(__builtin_offsetof(struct du_window,sent_text_caret)==5372,"native window caret offset");
+_Static_assert(__builtin_offsetof(struct du_window,present_rendered)==40,"native window existing presenter offset preserved");
+#else
+_Static_assert(__builtin_offsetof(struct du_ta_font,ctx)==0,"native text font ctx");
+_Static_assert(__builtin_offsetof(struct du_ta_font,line_height)==sizeof(void *),"native text font line height");
+_Static_assert(__builtin_offsetof(struct du_ta_font,ascent)==sizeof(void *)+4,"native text font ascent");
+_Static_assert(__builtin_offsetof(struct du_ta_font,space)==sizeof(void *)+8,"native text font space");
+_Static_assert(__builtin_offsetof(struct du_ta_font,width)==24,"native text font width callback");
+_Static_assert(__builtin_offsetof(struct du_ta_font,draw)==32,"native text font draw callback");
+_Static_assert(sizeof(struct du_ta_font)==40,"native text font adapter size");
+_Static_assert(__builtin_offsetof(struct du_window,sent_text_caret)==__builtin_offsetof(struct du_window,power_reply_pending)+4,"native window caret offset");
+#endif
+
 /* fx-topmost: additive native window request and toolkit flags. */
 _Static_assert(DESK_SET_WINDOW_FLAGS==101u,"fx-topmost wire opcode");
 _Static_assert(DESK_NATIVE_TOPMOST==1u,"fx-topmost band flag");
@@ -404,7 +443,7 @@ _Static_assert(sizeof(du_rename_fn)==4,"G16B folder rename callback");
 #endif
 #if defined(__i386__)
 /* Extent/offsets of the integrated toolkit; the older oracle was stale. */
-_Static_assert(sizeof(struct du_window)==5372,"G11B toolkit window extent");
+_Static_assert(sizeof(struct du_window)==5388,"G11B toolkit window extent");
 _Static_assert(__builtin_offsetof(struct du_window,power_event)==5360,"G11B toolkit power callback");
 _Static_assert(__builtin_offsetof(struct du_window,power_serial)==5364,"G11B toolkit power serial");
 _Static_assert(__builtin_offsetof(struct du_window,power_reply_pending)==5368,"G11B toolkit power reply");
@@ -636,7 +675,7 @@ _Static_assert(DESK_SETTINGS_SAVER_PREVIEW==10u,"G10 settings request");
 _Static_assert(__builtin_offsetof(struct ciuki_dosvm_command,text_chunk)==72,"DOSVM text tail ABI");
 _Static_assert(__builtin_offsetof(struct ciuki_dosvm_command,policy)==72,"DOSVM policy ABI");
 _Static_assert(sizeof(((struct ciuki_audio_endpoint *)0)->name)==64,"endpoint name extent");
-_Static_assert(DESK_TOUCHPAD_QUERY==102u && DESK_TOUCHPAD_RESULT==103u,"touchpad broker opcodes");
+_Static_assert(DESK_TOUCHPAD_QUERY==104u && DESK_TOUCHPAD_RESULT==105u,"touchpad broker opcodes");
 static const struct expectation expectations[] = {
     {"constant.MIXER_ENUM_ENDPOINT", MIXER_ENUM_ENDPOINT, 0x420bu},
     {"constant.MIXER_GET_DEFAULTS", MIXER_GET_DEFAULTS, 0x420cu},

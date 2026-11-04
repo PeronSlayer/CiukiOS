@@ -242,9 +242,11 @@ G16B implementation notes:
   initializes it and is returned in the event modifiers. Other callers keep
   their single-file contract. File/result storage is bounded and no syscall,
   desktop message or public SDK ABI changes.
-- CiukNote exposes its actual fixed-cell capabilities: Inconsolata 9 points
-  (12 pixels), Regular/Bold, with the unsupported size/face edits disabled
-  (`DU_FONT_FIXED_CELL`); no unsupported formatting is silently applied.
+- CiukNote enumerates usable installed text faces and supports 6–72 points,
+  with actual installed styles and a real-font preview. The selected font
+  drives text-area advances, caret, selection, wrapping and scrolling; the
+  choice persists separately from document content (`text-access.md`).
+  `DU_FONT_FIXED_CELL` remains available to legacy fixed-cell callers.
   WordPad supplies a real-font sample and its 1–200 point size range; its
   Font result applies family, style, size, color, underline and strikeout.
 - Paint's common Color dialog preserves sixteen custom RGB slots across

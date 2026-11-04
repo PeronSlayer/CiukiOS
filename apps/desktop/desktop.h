@@ -203,6 +203,7 @@ struct desk_client {
     struct ciuki_surface_info info;
     const uint32_t *pixels;
     struct desk_box frame;
+    struct desk_box text_caret; uint64_t text_caret_stamp;
     struct desk_box restore;
     struct desk_box gfx_box; /* scene source shares this origin in the client surface */
     uint32_t gfx_width, gfx_height, gfx_serial;
@@ -441,7 +442,7 @@ struct desk_access {
     int mag_shown, mag_pending;
     struct access_mag_box mag_panel, mag_source;
     int mag_mx, mag_my, mag_hw; unsigned mag_shape, mag_level, mag_invert;
-    uint64_t mouse_stamp, focus_stamp; int focus_cx, focus_cy;
+    uint64_t mouse_stamp, focus_stamp, tracking_serial; int track_mx,track_my; int focus_cx, focus_cy; uint32_t focus_window;
     int mag_side;
 };
 /* fx-dosmode (DOS-9, SD-1): Restart in MS-DOS mode and the per-program MS-DOS
@@ -795,6 +796,23 @@ struct desktop {
     uint64_t vram_check_ns, vram_query_ns;
     int accel_lost;
 };
+/* Event-order stamps also distinguish changes within one clock tick. */
+static inline void desk_track_sources(struct desktop *d)
+{
+    struct desk_access *x=&d->acc;
+    if (d->focus>=0 && d->clients[d->focus].window) {
+        const struct desk_client *c=&d->clients[d->focus];struct desk_box f=c->frame;
+        int fx=f.x+f.w/2,fy=f.y+f.h/2;
+        if (fx!=x->focus_cx || fy!=x->focus_cy || c->window_id!=x->focus_window) {
+            x->focus_cx=fx;x->focus_cy=fy;x->focus_window=c->window_id;
+            x->focus_stamp=++x->tracking_serial;
+        }
+    }
+    if (d->mouse_x!=x->track_mx || d->mouse_y!=x->track_my) {
+        x->track_mx=d->mouse_x;x->track_my=d->mouse_y;
+        x->mouse_stamp=++x->tracking_serial;
+    }
+}
 /* Win98's meter is a battery gauge: no battery (desktop PC, QEMU), no icon.
  * Inline so the tray geometry (compositor.c) and the painter share one rule. */
 static inline int desk_shell_power_shown(const struct desktop *d)

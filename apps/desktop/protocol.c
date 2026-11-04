@@ -388,6 +388,14 @@ static int v3_parse(const struct ciuki_message *m, int client,
         if(!client || (n!=4 && n!=8) || !(p->flags=desk_get32(b)))return 0;
         if(n==8 && !(p->index=desk_get32(b+4)))return 0;
         expected=n;break;
+    case DESK_TEXT_CARET:
+        if (!client || n!=16) return 0;
+        p->x=(int32_t)desk_get32(b); p->y=(int32_t)desk_get32(b+4);
+        p->width=desk_get32(b+8); p->height=desk_get32(b+12);
+        if (p->x < -32768 || p->x > 32767 || p->y < -32768 || p->y > 32767 ||
+            p->width>2048 || p->height>2048 || (!!p->width != !!p->height) ||
+            (!p->width && (p->x || p->y))) return 0;
+        expected=16; break;
     case DESK_V3_SOUND:
         if(!client || n!=4 || (p->flags=desk_get32(b))>=32)return 0;
         expected=4;break;
@@ -553,6 +561,14 @@ int desk_parse(const struct ciuki_message *m, int client,
                (!hotkey || (!(hotkey&0xfffff000u) && (hotkey&255u) && (hotkey&0x600u)));
     }
     switch (p->opcode) {
+    case DESK_TEXT_CARET:
+        if (!client || m->data[0]!=DESK_SHELL_VERSION || m->length!=20 || m->fd_count) return 0;
+        p->x=(int32_t)desk_get32(m->data+4);p->y=(int32_t)desk_get32(m->data+8);
+        p->width=desk_get32(m->data+12);p->height=desk_get32(m->data+16);
+        if (p->x < -32768 || p->x > 32767 || p->y < -32768 || p->y > 32767 ||
+            p->width>2048 || p->height>2048 || (!!p->width != !!p->height) ||
+            (!p->width && (p->x || p->y))) return 0;
+        n=20;break;
     case DESK_INPUT_SETTINGS:
         if(!client || m->length!=16 || m->fd_count) return 0;
         p->index=desk_get32(m->data+4);p->values[0]=desk_get32(m->data+8);p->flags=desk_get32(m->data+12);

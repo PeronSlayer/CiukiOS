@@ -653,6 +653,32 @@ void du_draw_edit(struct du_canvas *c, struct du_widget *w, int focused)
 }
 
 /* ---- buttons, status, progress, scrollbars ---- */
+/* Logical active caret, independent of blink and paint suppression. */
+struct du_rect du_active_text_caret(struct du_ui *u)
+{
+    struct du_rect hidden={0};
+    if (!u->focused_window || u->menu>=0 || u->popup) return hidden;
+    int index=u->dialog.kind ? u->dialog.focus : u->focus;
+    unsigned count=u->dialog.kind ? u->dialog.count : u->count;
+    if (index<0 || (unsigned)index>=count) return hidden;
+    struct du_widget *w=u->dialog.kind ? &u->dialog.items[index] : &u->widgets[index];
+    if (w->hidden || w->disabled) return hidden;
+    if (w->kind==DU_CANVAS && !u->dialog.kind && u->text_caret)
+        return du_intersection(w->box,u->text_caret(u,w,u->user));
+    if (w->kind==DU_TEXTAREA && w->data) {
+        struct du_textarea *ta=w->data;
+        if (ta->readonly || du_ta_has_selection(ta)) return hidden;
+        du_ta_fit(ta,w->box); return du_ta_caret(ta,w->box);
+    }
+    if (w->kind!=DU_EDIT || w->cursor!=w->anchor) return hidden;
+    size_t chars=0,start=char_at(w->text,w->offset);
+    for (size_t p=start;p<w->cursor && w->text[p];p=du_utf8_next(w->text,p)) chars++;
+    int x=text_x(w)+desk_text_measure_n(desk_theme->font_ui,w->text+start,chars)-1;
+    int y=w->box.y+(w->box.h-DU_GLYPH_H)/2-3;
+    return du_intersection((struct du_rect){w->box.x+2,w->box.y+2,w->box.w-4,w->box.h-4},
+        (struct du_rect){x,y,1,DU_GLYPH_H+6});
+}
+
 void du_draw_button(struct du_canvas *c, const struct du_widget *w, int focused)
 {
     struct du_rect b = w->box;

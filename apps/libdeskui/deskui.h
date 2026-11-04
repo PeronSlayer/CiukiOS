@@ -476,6 +476,9 @@ struct du_ui {
              struct du_rect box; char text[96]; } tip;
     struct { struct du_widget *w; uint64_t start; int dir, step; } repeat;
     struct { const struct du_widget *w; int kind; size_t cursor, anchor; char text[DU_TEXT_MAX]; } undo;
+    /* Optional logical caret for the focused DU_CANVAS. The toolkit applies
+     * focus/overlay/visibility checks and clips the result to that widget. */
+    struct du_rect (*text_caret)(struct du_ui *, const struct du_widget *, void *);
     /* Temporary application key wait: emit DU_EV_KEY with scan code and
      * modifiers before text composition, Help, menus or widget shortcuts.
      * Modifier/lock bookkeeping still runs; ch is zero. Clear after the wait. */
@@ -656,6 +659,7 @@ int du_font_dialog(struct du_ui *, int id, const struct du_font_choice *initial,
                    const char *const *families, unsigned family_count, unsigned flags,
                    du_sample_fn sample, void *sample_ctx);
 /* Optional application-supported point range (default 1..1638). */
+void du_font_support(struct du_ui *, int (*)(void *, const char *, unsigned), void *);
 void du_font_size_limits(struct du_ui *, unsigned min, unsigned max);
 void du_font_format(char *out, size_t size, const struct du_font_choice *);
 int du_font_parse(const char *text, struct du_font_choice *out);   /* 0, or -EINVAL */
@@ -796,11 +800,13 @@ struct du_window {
     int (*power_event)(struct du_window *, uint32_t event, uint32_t flags, void *);
     uint32_t power_serial;
     int power_reply_pending;
+    struct du_rect sent_text_caret;
 };
 enum { DU_SESSION_VETO = 0, DU_SESSION_AGREE = 1, DU_SESSION_ASKING = 2 };
 int du_window_open(struct du_window *, struct du_ui *, int channel, int width, int height, const char *title);
 int du_window_open_resizable(struct du_window *, struct du_ui *, int channel, int width, int height,
                              const char *title, int min_width, int min_height);
+struct du_rect du_active_text_caret(struct du_ui *);
 int du_window_turn(struct du_window *, uint64_t now);
 void du_window_present(struct du_window *);
 int du_window_ping(struct du_window *, uint32_t serial);
