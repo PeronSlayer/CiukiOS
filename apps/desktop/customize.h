@@ -3,10 +3,18 @@
 #ifndef CIUKI_CUSTOMIZE_H
 #define CIUKI_CUSTOMIZE_H
 #include "settings.h"
+#include "profile.h"
 #define SH_START_FOLDER "/Windows/Start Menu"
 #define SH_PROGRAMS_FOLDER SH_START_FOLDER "/Programs"
 #define SH_QUICK_FOLDER "/Windows/Application Data/Microsoft/Internet Explorer/Quick Launch"
 #define SH_FAVORITES_FOLDER "/Windows/Favorites"
+/* One shared Favorites store for shell and Files. */
+static inline void sh_favorites_path(char *out, size_t cap)
+{
+    const char *root=profile_root_path();
+    if (root) snprintf(out,cap,"%s/Favorites",root);
+    else snprintf(out,cap,"%s",SH_FAVORITES_FOLDER);
+}
 #define SH_LINKS_FOLDER "/Windows/Favorites/Links"
 #define SH_DESKTOP_FOLDER "/Documents/Desktop"
 #define SH_RECENT_FILE "/Documents/recent.lst"

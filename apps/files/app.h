@@ -12,7 +12,8 @@
 
 #define FILES_PLACES 12
 #define FILES_TREE 256
-#define FILES_CACHE 64
+#define FILES_CACHE FILES_TREE
+#define FILES_FAVORITES 24
 
 struct files_row { char label[80], size[32], type[40], modified[24], attributes[8], location[FM_PATH]; };
 /* G2: the Recycle Bin view's extra columns. */
@@ -38,6 +39,13 @@ struct files_drive_label {
     struct desk_launch_record autoplay_record;
 };
 struct files_app {
+    int presentation; /* 0 saved choice, 1 Open, 2 Explore */
+    int tree_all, tree_scanning; char tree_all_path[FM_PATH];
+    char tree_focus[FM_PATH];
+    char favorite_paths[FILES_FAVORITES][FM_PATH], favorite_labels[FILES_FAVORITES][FM_NAME];
+    char pending_favorite[FM_PATH]; /* Stable link identity while a folder loads. */
+    unsigned favorite_count;
+    struct du_menu_item favorite_items[FILES_FAVORITES+5];
     struct fm_navigation navigation;
     struct fm_completions completions;
     struct du_item address_items[FM_ADDRESSES];
@@ -72,12 +80,12 @@ struct files_app {
     int width, height, split, test, stage, rename_index, rename_new, job_active, close_pending, context_folder, tree_dirty;
     char note[160], rename_original[FM_NAME];
     char system_labels[2][64], system_menu_labels[2][128];
-    struct du_menu menus[6];
-    struct du_menu_item tools_items[2];
+    struct du_menu menus[6], find_menus[5];
+    struct du_menu_item find_items[2];
     struct fm_search_query find_edit;
     int find_page, find_initial, find_again, find_running;
     char find_from[16], find_to[16], find_size[32];
-    struct du_menu_item file_items[20], edit_items[12], view_items[16], go_items[14], help_items[3];
+    struct du_menu_item file_items[20], edit_items[12], view_items[24], go_items[14], help_items[3];
     struct du_menu_item popup[64]; unsigned popup_count;
     struct files_operations *operations;
     int shell_action; char shell_action_path[FM_PATH];
@@ -187,6 +195,7 @@ void files_drop(struct files_app *, int x, int y, int copy);
 void files_drag_over(struct files_app *, uint32_t serial, int phase, int x, int y, unsigned keys);
 void files_drag_drop(struct files_app *, uint32_t serial, int x, int y, unsigned effect);
 void files_drag_end(struct files_app *, unsigned effect);
+int files_presentation_argument(const char *);
 int files_setup(struct files_app *, struct du_ui *, const struct fm_vfs *, const char *path);
 void files_destroy(struct files_app *);
 void files_event(struct du_ui *, const struct du_event *, void *);

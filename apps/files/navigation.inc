@@ -25,7 +25,7 @@ void fm_address_visit(struct fm_navigation *n, const char *path)
 
 /* Fixed-width little-endian records; no native padding/pointers enter storage.
  * The whole bounded record is validated before replacing the caller's state. */
-#define NAV_BYTES (16u + FM_ADDRESSES*FM_PATH + FM_FOLDER_VIEWS*(FM_PATH+8+4*FM_VIEW_COLUMNS))
+#define NAV_BYTES (20u + FM_ADDRESSES*FM_PATH + FM_FOLDER_VIEWS*(FM_PATH+8+4*FM_VIEW_COLUMNS))
 static void nav_put(unsigned char *p,unsigned v)
 { for (unsigned k=0;k<4;k++) p[k]=(unsigned char)(v>>(8*k)); }
 static unsigned nav_get(const unsigned char *p)
@@ -56,10 +56,12 @@ int fm_navigation_load(const struct fm_vfs *f,struct fm_navigation *n)
         if ((unsigned)got>NAV_BYTES+1-used) { r=-EIO; break; } used+=(unsigned)got;
     }
     int closed=f->close(f->ctx,fd); if (!r) r=closed;
+    unsigned header=used>=8 && !memcmp(p,"CIUKNAV2",8)?20:16;
     unsigned count=used>=16?nav_get(p+8):0,folders=used>=16?nav_get(p+12):0;
-    if (!r && (used<16 || memcmp(p,"CIUKNAV1",8) || count>FM_ADDRESSES || folders>FM_FOLDER_VIEWS ||
-        used!=16+count*FM_PATH+folders*(FM_PATH+8+4*FM_VIEW_COLUMNS))) r=-EINVAL;
-    unsigned at=16;
+    if (!r && (used<16 || (memcmp(p,"CIUKNAV1",8) && memcmp(p,"CIUKNAV2",8)) || count>FM_ADDRESSES || folders>FM_FOLDER_VIEWS ||
+        used!=header+count*FM_PATH+folders*(FM_PATH+8+4*FM_VIEW_COLUMNS))) r=-EINVAL;
+    if (!r && header==20 && (nav_get(p+16)&~15u)) r=-EINVAL;
+    unsigned at=header;
     for (unsigned i=0;!r && i<count;i++,at+=FM_PATH) if (!nav_string(p+at)) r=-EINVAL;
     for (unsigned i=0;!r && i<folders;i++) {
         if (!nav_string(p+at) || nav_get(p+at+FM_PATH)>1 || nav_get(p+at+FM_PATH+4)>1) { r=-EINVAL; break; }
@@ -69,7 +71,7 @@ int fm_navigation_load(const struct fm_vfs *f,struct fm_navigation *n)
         }
     }
     if (!r) {
-        memset(n,0,sizeof(*n)); n->count=count; n->folders=folders; at=16;
+        memset(n,0,sizeof(*n)); n->count=count; n->folders=folders; n->hidden=header==20?nav_get(p+16):0; at=header;
         for (unsigned i=0;i<count;i++,at+=FM_PATH) memcpy(n->addresses[i],p+at,FM_PATH);
         for (unsigned i=0;i<folders;i++) {
             struct fm_folder_view *v=&n->folder[i]; memcpy(v->path,p+at,FM_PATH); at+=FM_PATH;
@@ -81,16 +83,16 @@ int fm_navigation_load(const struct fm_vfs *f,struct fm_navigation *n)
 }
 int fm_navigation_save(const struct fm_vfs *f,const struct fm_navigation *n)
 {
-    if (n->count>FM_ADDRESSES || n->folders>FM_FOLDER_VIEWS) return -EINVAL;
+    if (n->count>FM_ADDRESSES || n->folders>FM_FOLDER_VIEWS || (n->hidden&~15u)) return -EINVAL;
     if (!f->mkdir || !f->open || !f->write || !f->sync || !f->close || !f->rename || !f->unlink) return -ENOSYS;
     char path[FM_PATH],temp[FM_PATH+24]; int r=nav_path(path,sizeof(path)); if (r) return r;
     char parent[FM_PATH]; strcpy(parent,path);
     for (char *p=parent+1;*p;p++) if (*p=='/') {
         *p=0; r=f->mkdir(f->ctx,parent); *p='/'; if (r && r!=-EEXIST) return r;
     }
-    unsigned size=16+n->count*FM_PATH+n->folders*(FM_PATH+8+4*FM_VIEW_COLUMNS);
+    unsigned size=20+n->count*FM_PATH+n->folders*(FM_PATH+8+4*FM_VIEW_COLUMNS);
     unsigned char *p=calloc(1,size); if (!p) return -ENOMEM;
-    memcpy(p,"CIUKNAV1",8); nav_put(p+8,n->count); nav_put(p+12,n->folders); unsigned at=16;
+    memcpy(p,"CIUKNAV2",8); nav_put(p+8,n->count); nav_put(p+12,n->folders); nav_put(p+16,n->hidden); unsigned at=20;
     for (unsigned i=0;i<n->count;i++,at+=FM_PATH) memcpy(p+at,n->addresses[i],strlen(n->addresses[i])+1);
     for (unsigned i=0;i<n->folders;i++) {
         const struct fm_folder_view *v=&n->folder[i]; memcpy(p+at,v->path,strlen(v->path)+1); at+=FM_PATH;

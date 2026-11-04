@@ -735,3 +735,18 @@ void du_overlays_forget(struct du_ui *u, const struct du_widget *items, unsigned
     if (u->repeat.w >= items && u->repeat.w < items + count) { u->repeat.w = NULL; du_timer_stop(u, DU_TIMER_REPEAT); }
     if (u->undo.w >= items && u->undo.w < items + count) u->undo.w = NULL;
 }
+
+/* The owner schedules descendant enumeration. A collapsed item's minus still
+ * reaches it, so it can cancel expansion that has not published yet. */
+int du_tree_command(struct du_ui *u, struct du_widget *w, unsigned code)
+{
+    if (w->kind!=DU_TREE || !w->count) return 0;
+    if (code==0x4a && w->active<w->count && !w->items[w->active].expanded) {
+        du_emit(u,(struct du_event){.type=DU_EV_KEY,.id=w->id,.key=code,.keyboard=1});
+        return 1;
+    }
+    if (code!=0x37) return 0;
+    if (w->active>=w->count || !w->items[w->active].children) return 1;
+    du_emit(u,(struct du_event){.type=DU_EV_CHANGE,.id=w->id,.index=(int)w->active,.key=code,.keyboard=1});
+    return 1;
+}

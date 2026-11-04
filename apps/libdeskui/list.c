@@ -592,6 +592,7 @@ static int list_find(struct du_ui *u, struct du_widget *w, unsigned ch)
 
 int du_list_key(struct du_ui *u, struct du_widget *w, unsigned code)
 {
+    if (du_tree_command(u,w,code)) return 1;
     if (w->kind == DU_TREE && w->count && (code == DU_KEY_LEFT || code == DU_KEY_RIGHT || code == 0x4e || code == 0x4a)) {
         const struct du_item *it = &w->items[w->active];
         int expand = code == DU_KEY_RIGHT || code == 0x4e;

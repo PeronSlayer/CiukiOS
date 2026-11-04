@@ -65,7 +65,7 @@ static void computer_tests(void)
     fake_reset(); fake_create("/Programs", FM_DIR); fake_create("/Documents", FM_DIR);
     fake_create("/dev", FM_DIR); fake_create("/tmp", FM_DIR); fake_create("/.config", FM_DIR);
     struct fm_model m; fm_init(&m, &fake_vfs);
-    assert(!fm_navigate(&m, "Computer") && !m.path[0] && m.count == 1 && !strcmp(m.entries[0].name, "C:"));
+    assert(!fm_navigate(&m, "Computer") && !m.path[0] && m.count == 4 && !strcmp(m.entries[0].name, "C:"));
     assert(!fm_entry_path(&m, 0, out) && !strcmp(out, "/"));
     fm_select(&m, 0, 0);
     assert(fm_create(&m, "No", 1) == -EPERM && fm_rename(&m, 0, "No") == -EPERM && fm_clipboard(&m, 1) == -EPERM);
@@ -75,7 +75,7 @@ static void computer_tests(void)
     assert(!fm_history(&m, -1) && !strcmp(m.path, "/"));
     fake_create("/mnt", FM_DIR); fake_create("/mnt/d", FM_DIR); fake_create("/mnt/d/Games", FM_DIR);
     fake_create("/mnt/d/Games/tmp", FM_DIR); fake_create("/mnt/not-a-drive", FM_DIR); fake_file("/mnt/e", 1, 1);
-    assert(!fm_navigate(&m, FM_COMPUTER) && m.count == 2);
+    assert(!fm_navigate(&m, FM_COMPUTER) && m.count == 5);
     assert(!strcmp(m.entries[0].name, "C:") && !strcmp(m.entries[1].name, "D:"));
     assert(!fm_entry_path(&m, 1, out) && !strcmp(out, "/mnt/d"));
     assert(!fm_navigate(&m, "D:\\Games\\") && !strcmp(m.path, "/mnt/d/Games") && m.count == 1);
@@ -83,22 +83,22 @@ static void computer_tests(void)
     assert(!fm_up(&m) && !m.path[0] && !strcmp(m.entries[m.active].name, "D:"));
     assert(!fm_navigate(&m, "/mnt") && !m.path[0]);
     fake_nodes[fake_lookup("/mnt/d")].live = 0;
-    assert(!fm_refresh(&m) && m.count == 1);
+    assert(!fm_refresh(&m) && m.count == 4);
     fake_create("/mnt/z", FM_DIR); fake_create("/mnt/D", FM_DIR);
-    assert(!fm_refresh(&m) && m.count == 3 && !strcmp(m.entries[1].name, "D:") && !strcmp(m.entries[2].name, "Z:"));
+    assert(!fm_refresh(&m) && m.count == 6 && !strcmp(m.entries[1].name, "D:") && !strcmp(m.entries[2].name, "Z:"));
     assert(!fm_navigate(&m, "D:\\") && !strcmp(m.path, "/mnt/D"));
     assert(!fm_up(&m) && !m.path[0]);
     /* fx-17b: an empty floppy drive is listed from its slot (dev 0, no
      * medium); with a diskette it is the /mnt/a volume, browsable. */
     m.drive_slots = 1;
-    assert(!fm_refresh(&m) && m.count == 4 && !strcmp(m.entries[0].name, "A:") && !m.entries[0].meta.dev && m.entries[0].meta.type == FM_DIR);
+    assert(!fm_refresh(&m) && m.count == 7 && !strcmp(m.entries[0].name, "A:") && !m.entries[0].meta.dev && m.entries[0].meta.type == FM_DIR);
     assert(fm_navigate(&m, "A:\\") == -ENOENT && !m.path[0]);
     fake_create("/mnt/a", FM_DIR); fake_file("/mnt/a/README.TXT", 10, 1);
-    assert(!fm_refresh(&m) && m.count == 4 && m.entries[0].meta.dev);
+    assert(!fm_refresh(&m) && m.count == 7 && m.entries[0].meta.dev);
     assert(!fm_navigate(&m, "A:\\") && !strcmp(m.path, "/mnt/a") && m.count == 1);
     assert(!fm_up(&m) && !m.path[0] && !strcmp(m.entries[m.active].name, "A:"));
     fake_nodes[fake_lookup("/mnt/a/README.TXT")].live = 0; fake_nodes[fake_lookup("/mnt/a")].live = 0; m.drive_slots = 0;
-    assert(!fm_refresh(&m) && m.count == 3);
+    assert(!fm_refresh(&m) && m.count == 6);
     fm_destroy(&m); fake_assert_clean();
     puts("PASS Files Computer model: one/two volumes, drive paths both ways, case/separators/limits, hidden nodes, drive Up/history, protected drives, floppy A: with and without a diskette");
 }

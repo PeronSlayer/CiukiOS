@@ -137,6 +137,7 @@ int fm_drive_root(const char *);
 int fm_hidden(const char *parent, const char *name);
 int fm_volumes(const struct fm_vfs *, fm_emit, void *);
 int fm_volumes_slots(const struct fm_vfs *, uint32_t slots, fm_emit, void *);
+const char *fm_computer_program(const struct fm_model *, unsigned);
 int fm_entry_path(const struct fm_model *, unsigned, char *out);
 int fm_parent(char *out, const char *path);
 int fm_valid_name(const char *);

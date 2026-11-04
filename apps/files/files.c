@@ -34,14 +34,14 @@ struct files_main { struct files_app app; struct du_ui ui; struct du_window wind
 static int launch_window(struct files_main *m, const char *name, const char *path)
 {
     size_t length = strlen(name), n = strlen(path);
-    if (!n || n > DESK_ARG_MAX) return -ENAMETOOLONG;
+    if (n > DESK_ARG_MAX) return -ENAMETOOLONG;
     for (size_t i = 0; i < n; i++) if ((unsigned char)path[i] < 32 || path[i] == 127) return -EINVAL;   /* the wire refuses control characters */
     struct ciuki_message msg;
-    desk_message(&msg, DESK_LAUNCH, (unsigned)(12 + length + 4 + n));
+    desk_message(&msg, DESK_LAUNCH, (unsigned)(12 + length + (n ? 4 + n : 0)));
     if (!++m->launch_serial) ++m->launch_serial;
     desk_put32(msg.data + 4, m->launch_serial); desk_put32(msg.data + 8, (uint32_t)length);
     memcpy(msg.data + 12, name, length);
-    desk_put32(msg.data + 12 + length, (uint32_t)n); memcpy(msg.data + 16 + length, path, n);
+    if (n) { desk_put32(msg.data + 12 + length, (uint32_t)n); memcpy(msg.data + 16 + length, path, n); }
     return du_window_queue(&m->window, &msg) ? -errno : 0;
 }
 
@@ -103,6 +103,8 @@ static int launch(struct files_app *a, const char *program, char *const argv[])
     /* File-taking desktop clients (catalog takes_file) and Control Panel need the desktop's channel and grants. */
     const char *name = !strncmp(program, "/Programs/", sizeof("/Programs/") - 1) ? program + sizeof("/Programs/") - 1 : NULL;
     const struct desk_catalog_entry *entry = name ? desk_catalog_find(name) : NULL;
+    if (name && (!strcmp(name,"printers") || !strcmp(name,"schedtask")) && argv[0] && !argv[1])
+        return launch_window(a->user,name,"");
     if ((!strcmp(program, "/Programs/ciuknote") || !strcmp(program, "/Programs/control") || (entry && entry->takes_file)) && argv[0] && argv[1] && !argv[2])
         return launch_window(a->user, program + sizeof("/Programs/") - 1, argv[1]);
     char tz[DESK_TZ_ENV_BYTES];
@@ -354,7 +356,7 @@ static int find_people(int channel)
 int main(int argc, char **argv)
 {
     (void)setlocale(LC_ALL, ""); /* G24: opt into the user's regional formats. */
-    int channel = 3, test = 0, bin_properties = 0, find = 0, people=0, shell_action=0, folder_options=0, cleanup_drive=-1;
+    int channel = 3, test = 0, bin_properties = 0, find = 0, people=0, shell_action=0, folder_options=0, cleanup_drive=-1, presentation=0;
     const char *shell_path=NULL,*open_document=NULL,*select_target=NULL; char shell_parent[FM_PATH];
     char **shell_paths=NULL; unsigned shell_count=0;
     const char *path = FM_COMPUTER, *property=NULL;
@@ -368,6 +370,9 @@ int main(int argc, char **argv)
         else if (!strncmp(argv[i],"--cleanup=",10)) {
             if (argv[i][10]<'C' || argv[i][10]>'Z' || argv[i][11]) return 2;
             cleanup_drive=argv[i][10]-'A';
+        }
+        else if (!strcmp(argv[i],"--explore") || !strcmp(argv[i],"--open")) {
+            presentation=files_presentation_argument(argv[i]);
         }
         else if (!strcmp(argv[i],"--folder-options")) folder_options=1;
         else if (!strncmp(argv[i],"--select=",9)) {
@@ -419,6 +424,7 @@ int main(int argc, char **argv)
     }
     du_help_topic(&m->ui, "files");   /* G15: F1 opens this program's Help topic */
     struct files_app *a = &m->app;
+    a->presentation=presentation;
     fm_registry_exchange=files_registry_exchange;
     a->shell_open=shell_open; a->shell_record=shell_record; a->folder_open=open_folder; a->dos_settings=dos_settings;
     a->shell_paths=shell_paths; a->shell_count=shell_count;
