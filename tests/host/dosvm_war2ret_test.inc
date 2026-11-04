@@ -59,7 +59,8 @@ static void w2r_enter(struct dosvm *v)
 {
     v->fullscreen_parked = true;
     war2_alt_enter(); dosvm_fullscreen_poll();
-    CHECK(v->fullscreen && fs_display && !fullscreen_linear && !dosvm_vga_ports_modeled(v));
+    v->fullscreen_parked = false; /* resume the modeled guest after entry */
+    CHECK(v->fullscreen && fs_display && !fullscreen_linear && dosvm_vga_ports_batchable(v));
     dosvm_fullscreen_switch(v->task);              /* the I/O bitmap of the VM's turn */
     CHECK(fs_ports);
 }

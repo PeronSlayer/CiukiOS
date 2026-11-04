@@ -126,7 +126,8 @@ static unsigned status_toggles(const struct vga_hardware_bus *b)
  * VR (bit 3) and DE (bit 0) follow the VM's retrace clock instead. */
 void dosvm_fullscreen_status(struct dosvm *v, uint16_t port, unsigned width, uint32_t *value)
 {
-    if (!fullscreen_status_virtual || fullscreen_owner!=v || !v->fullscreen || v->vbe_mode || fullscreen_revoked) return;
+    uint32_t flags=irq_save();
+    if (!fullscreen_status_virtual || !dosvm_fullscreen_vga_lease(v)) { irq_restore(flags); return; }
     for (unsigned i=0;i<width;i++) {
         unsigned p=(unsigned)port+i;
         if (p!=0x3BA && p!=0x3DA) continue;
@@ -134,6 +135,7 @@ void dosvm_fullscreen_status(struct dosvm *v, uint16_t port, unsigned width, uin
         uint32_t bits=dosvm_vga_status(v,g_ticks)&9u;
         *value=(*value&~(9u<<(8*i)))|(bits<<(8*i));
     }
+    irq_restore(flags);
 }
 static struct vga_sentry sentry;
 static struct dosvm_key sentry_pending;
@@ -372,6 +374,15 @@ static int entry_windowed(struct dosvm_key key,int reason)
 }
 bool dosvm_fullscreen_active(struct dosvm_key key)
 { return fullscreen_owner && same_key(key,fullscreen_owner->info.key); }
+bool dosvm_fullscreen_vga_lease(const struct dosvm *v)
+{
+    /* Identity stays owned until capture/restore completes. Return requests
+     * precede the hold, and power/revocation may inhibit it independently. */
+    return v && fullscreen_owner==v && v->fullscreen && !fullscreen_linear &&
+        !fullscreen_return && !fullscreen_revoked && !fullscreen_power && !fullscreen_busy &&
+        !v->fullscreen_hold && !v->fullscreen_parked && !v->fullscreen_suspended &&
+        !v->fullscreen_model && v->info.state<DOSVM_STOPPING;
+}
 void dosvm_fullscreen_switch(const struct task *t)
 {
     bool owner=fullscreen_owner && fullscreen_owner->fullscreen &&

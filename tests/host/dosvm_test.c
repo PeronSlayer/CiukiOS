@@ -1353,6 +1353,7 @@ static void test_t23dosperf(void) {}
 #include "dosvm_dpmiconf_test.inc"
 #include "dosvm_kbdloss_test.inc"
 #include "dosvm_keyhold_test.inc"
+#include "dosvm_acc19_test.inc"
 #include "dosvm_wackyesc_test.inc"
 #include "dosvm_irqcrash_test.inc"
 #include "dosvm_irqstack_test.inc"   /* fx-irqstack: IRET to a 16-bit client stack (ESPFIX) */
@@ -1370,6 +1371,7 @@ static void test_t23dosperf(void) {}
 int main(void)
 {
     ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram);
+    if (getenv("CIUKI_VM_ACC19")) { test_acc19_idle_keyboard(); test_acc19_vga(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_VME")) { test_perfdos(); test_vme(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_ACC18_AUDIO")) { test_audio_adpcm(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DOSSCHED")) {
@@ -1378,10 +1380,10 @@ int main(void)
     }
     if (getenv("CIUKI_VM_KEYBOARD")) {
         test_device_input(); test_device_irq_delivery(); test_kbdloss();
-        test_keyhold(); test_wackyesc(); test_raptorkbd();
+        test_keyhold(); test_acc19_idle_keyboard(); test_wackyesc(); test_raptorkbd();
         printf("DOS VM keyboard checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0;
     }
-    if (getenv("CIUKI_VM_DOSVGA")) { test_dosvga_all(); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_DOSVGA")) { test_dosvga_all(); test_acc19_vga(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DOSPROOF")) { test_dosproof_output(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_RTE200") || getenv("CIUKI_VM_EXCEPTIONS")) {
         test_rte200();
@@ -1536,6 +1538,7 @@ int main(void)
     test_irq0int();
     test_kbdloss();
     test_keyhold();
+    test_acc19_idle_keyboard();
     test_irqcrash();
     test_irqstack();
     test_tfleak();
