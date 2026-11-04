@@ -107,3 +107,17 @@ pass for the changed LOGON sources and native desktop transport, and all 21
 LOGON_UI frame goldens match. Lead review and unrestricted sanitizer reruns
 remain necessary before integration; no QEMU, image build or hardware run was
 performed here.
+
+## Correction after beta-img17 acceptance (lead, 2026-11-04)
+
+The denial latch assumed that Access Denied on the legacy service connect is
+final for the process. It is not: `registry_desktop()` admits the session
+desktop only once it holds the display-owner grant, so the first connect of
+a normal session can be denied and later ones allowed. On beta-img17
+(`93a3ec4d`) the latch disabled every later `desk_w32_exchange`, the power
+sequence could not list Win32 programs (`power list unavailable error=5`) and
+`acc-safe-restart-shutdown` and `acc-installshield5` timed out at their power
+steps; both passed on beta-img16. The latch is removed: the console watcher
+backs off denied connects like any failure (1 s doubling to 30 s), the power
+sequence's broker calls always connect, and the denial is logged once.
+`tests/host/desktop/test_win32_console.py` covers backoff and recovery.

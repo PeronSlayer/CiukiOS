@@ -61,11 +61,16 @@ int main(int argc,char **argv)
     setvbuf(stdout,NULL,_IONBF,0);
     assert(argc==2);
     if(!strcmp(argv[1],"denied")){
+        /* Denied until the desktop holds the display-owner grant: the
+         * watcher backs off like any failure and recovers once admitted. */
         connect_error=5;
-        for(unsigned ms=0;ms<120000;ms++){now_ns=(uint64_t)ms*1000000;assert(desk_w32_console_fd()<0);assert(!desk_w32_console_ready());}
-        assert(connects==1 && !pairs && !sends);
-        now_ns=UINT64_C(3600000000000);assert(desk_w32_console_fd()<0 && connects==1);
-        puts("PASS native console denied: one Access Denied, no retry for process credential lifetime");return 0;
+        for(unsigned ms=0;ms<31000;ms++){now_ns=(uint64_t)ms*1000000;assert(desk_w32_console_fd()<0);assert(!desk_w32_console_ready());}
+        assert(connects==5 && !pairs && !sends); /* 0, 1, 3, 7, 15 seconds */
+        now_ns=UINT64_C(31000000000);assert(desk_w32_console_fd()<0 && connects==6);
+        now_ns=UINT64_C(60999000000);assert(desk_w32_console_fd()<0 && connects==6);
+        connect_error=0;now_ns=UINT64_C(61000000000);
+        assert(desk_w32_console_fd()==100 && connects==7 && pairs==1 && sends==1);
+        puts("PASS native console denied: backoff while denied, connects once the grant exists");return 0;
     }
     if(!strcmp(argv[1],"transient")){
         connect_error=1062;

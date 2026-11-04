@@ -92,17 +92,18 @@ static int packet_wait(int fd,short events,uint64_t deadline)
     int n=poll(&watch,1,ms);
     return n<0 && errno==EINTR ? 0 : n>0 && !(watch.revents&(POLLHUP|POLLERR|POLLNVAL)) ? 0 : -1;
 }
-/* The process credential cannot change in place. A denied legacy endpoint
- * will remain denied; polling it again cannot discover service readiness. */
-static int legacy_service_denied;
+/* registry_desktop() admits the session desktop only once it holds the
+ * display-owner grant, so Access Denied at an early connect is not final:
+ * the power sequence's broker calls still connect, and the console watcher
+ * retries with its capped backoff (img17 acc-safe-restart-shutdown). */
+static int legacy_service_denied_logged;
 static uint32_t service(unsigned action,unsigned role,struct w32r_service *a)
 {
     *a=(struct w32r_service){.version=1,.size=sizeof(*a),.operation=0x200,.action=action,.service=role};
-    if(action==W32_SVC_CONNECT && role==2 && legacy_service_denied){a->error=5;return 5;}
     uint32_t e=desk_w32_record(a,sizeof(*a));
-    if(!e && action==W32_SVC_CONNECT && role==2 && a->error==5){
-        legacy_service_denied=1;
-        fprintf(stderr,"[win32] console service access denied; legacy connection disabled\n");
+    if(!e && action==W32_SVC_CONNECT && role==2 && a->error==5 && !legacy_service_denied_logged){
+        legacy_service_denied_logged=1;
+        fprintf(stderr,"[win32] console service access denied; retrying with backoff\n");
     }
     return e ? 1062 : a->error;
 }
@@ -145,7 +146,7 @@ static unsigned console_retry_ms=1000;
 int desk_w32_console_fd(void)
 {
     pthread_mutex_lock(&rpc_lock);
-    if(console_watch>=0 || legacy_service_denied || clock_ns()<console_retry_at){
+    if(console_watch>=0 || clock_ns()<console_retry_at){
         int fd=console_watch;pthread_mutex_unlock(&rpc_lock);return fd;
     }
     struct w32r_service a;int pair[2];
