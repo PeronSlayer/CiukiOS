@@ -91,6 +91,9 @@ static int console_enter(struct lgn *g, uint32_t session, uint32_t reason)
     if (session) {
         g->session.console=out; g->session.console_valid=1; g->session.generation=out.session_generation;
         if (g->enter_reason==reason) g->enter_reason=0;
+        /* A completed protected resume has applied its lock. Do not let a
+         * fresh SAS after unlock reuse the firmware association. */
+        if (reason==CIUKI_SECURITY_SECURE_RESUME && out.authentication_required) g->resume_until=0;
     } else { g->boot=out; g->boot_valid=1; }
     changed(g);
     return 0;
