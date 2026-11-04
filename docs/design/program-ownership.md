@@ -5,6 +5,19 @@ with explicit file ownership for programs lacking an uninstaller.
 
 ## Review follow-up decisions
 
+Settings finalization uses an explicit Control Panel writer owner. An earlier
+applet save must finish and deliver `cp_settings_saved` and its desktop reload
+before removal formats its snapshot, so a pending Regional Settings Apply is
+merged first. Removal's own completion cannot acknowledge an applet save.
+An applet save arriving during removal's write retains one bounded latest
+snapshot, with the same exact owned icon identities removed, and is submitted
+after removal's completion. The applet receives only its own result. This is
+CiukiOS event/ownership coordination, not behavior specified by MSI; the
+[Microsoft registration fields](https://learn.microsoft.com/en-us/windows/win32/msi/uninstall-registry-key)
+and Resource Kit chapter 25 (`wrkc25_2.htm`, Installing/Removing Applications)
+remain the metadata and shared-component precedents. Neither source permits
+using another operation's settings completion as evidence of durable cleanup.
+
 Microsoft's [CreateFile sharing rules](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilea)
 and [DeleteFile permissions](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-deletefilea)
 distinguish delete access from write access. Preflight must use the same
@@ -256,3 +269,13 @@ Release the handle and retry. During a large ownership removal, keep moving
 and repainting Control Panel through its final settings/registry phase. These
 paths have host regressions in `test_beta_uninstall.py`,
 `test_file_enforcement.py` and `test_control_jobs.py`.
+
+For the settings-completion follow-up, run the same interactive probe while
+an owned removal's file worker is active. Return Home, open Regional Settings,
+select Italian and Apply, then allow removal to finalize. Check that saving
+finishes, the desktop reloads the regional formats, another page opens, and
+Control Panel closes. Reopen/reboot to verify the regional values and exact
+shortcut cleanup persisted. Repeat with Apply arriving during final settings
+I/O. `test_control_jobs.py` gates the production writer in both orderings,
+checks the actual settings file and both desktop notifications, and injects
+EROFS separately into removal and Regional Apply to check result ownership.
