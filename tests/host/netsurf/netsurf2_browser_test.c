@@ -117,9 +117,9 @@ bool __wrap_nsfb_event(nsfb_t *fb,nsfb_event_t *e,int timeout)
         strcpy(browser_internet.proxy,"proxy.example");browser_internet.port=3128;
         ciuki_chrome_proxy_prompt("different.example",3128);assert(!proxy_prompt_pending);
         ciuki_chrome_proxy_prompt("proxy.example",3128);proxy_dialog();assert(ui.dialog.id==PROXY_USER);
-        strcpy(ui.dialog.text,"Aladdin");struct du_event answer={.type=DU_EV_DIALOG,.id=PROXY_USER,.index=0};
-        event(&ui,&answer,NULL);assert(ui.dialog.id==PROXY_PASSWORD);
-        strcpy(ui.dialog.text,"open sesame");answer.id=PROXY_PASSWORD;event(&ui,&answer,NULL);
+        /* Toolkit completion clears dialog storage and delivers event.text. */
+        du_dialog_finish(&ui,0,"Aladdin");assert(ui.dialog.id==PROXY_PASSWORD);
+        du_dialog_finish(&ui,0,"open sesame");
         assert(!ui.dialog.kind && !strcmp(browser_internet.proxy_user,"Aladdin") && !strcmp(browser_internet.proxy_password,"open sesame"));
         char private_path[600];snprintf(private_path,sizeof(private_path),"%s/Proxy.cfg",profile_path);
         struct stat st;assert(!stat(private_path,&st) && !(st.st_mode&077));
