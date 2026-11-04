@@ -18,7 +18,7 @@ static void print_request(void *arg,int setup)
     size_t count=(size_t)s.width*s.height;
     uint32_t *pixels=malloc(count*sizeof(*pixels));
     if (!pixels) { du_message(&m->ui,999,"Print","Not enough memory to print.",DU_DLG_ICON_ERROR,NULL,0,0,0);return; }
-    for (int y=0;y<s.height;y++) for (int x=0;x<s.width;x++) pixels[(size_t)y*s.width+x]=paint_rgb(paint_pixel(x,y));
+    for (int y=0;y<s.height;y++) for (int x=0;x<s.width;x++) pixels[(size_t)y*s.width+x]=paint_pixel(x,y);
     cp_ui_image(&m->printing,&m->ui,paint_path()[0]?acc_basename(paint_path()):"Untitled - CiukPaint",pixels,(unsigned)s.width,(unsigned)s.height);
     free(pixels);
 }

@@ -33,14 +33,14 @@
 typedef uint8_t u8;
 typedef uint16_t u16;
 typedef uint32_t u32;
-typedef u8 *fptr;
+typedef u32 *fptr;
 #define MAX_W 2048
 #define MAX_H 1200
 #define DEF_W 512
 #define DEF_H 384
-#define NCOL PAINT_COLORS
-#define WHITE 80
-#define BLACK 79
+#define LEGACY_COLORS 144
+#define WHITE 0xffffffu
+#define BLACK 0u
 static struct du_ui *ui;
 static void (*quit_cb)(void *);
 static void (*decline_cb)(void *);
@@ -78,102 +78,40 @@ static long isqrt(long n)
 static u16 seed = 12345;
 static int rnd(int n) { seed = seed * 25173u + 13849u; return (int)((seed >> 4) % (u16)n); }
 
-static const u8 logo_pal[192] = {
-    63, 60, 50, 63, 58, 49, 62, 57, 48, 62, 57, 47, 62, 57, 47, 62, 56, 45, 61, 56, 47, 62, 54, 42,
-    60, 54, 45, 61, 53, 41, 61, 52, 38, 61, 50, 34, 58, 53, 44, 58, 51, 41, 58, 50, 39, 56, 50, 41,
-    60, 48, 31, 60, 47, 29, 60, 46, 26, 59, 46, 27, 59, 45, 26, 59, 44, 26, 58, 44, 26, 58, 44, 25,
-    57, 48, 36, 57, 44, 27, 54, 48, 39, 52, 45, 35, 57, 43, 25, 55, 41, 24, 53, 42, 28, 47, 42, 34,
-    53, 40, 24, 52, 37, 21, 48, 37, 25, 48, 35, 21, 49, 34, 19, 46, 32, 18, 46, 30, 18, 47, 29, 19,
-    42, 37, 30, 40, 33, 24, 44, 30, 17, 38, 30, 22, 44, 29, 15, 43, 27, 15, 38, 27, 16, 31, 27, 22,
-    43, 24, 21, 33, 24, 15, 35, 20, 15, 31, 18, 11, 26, 23, 19, 25, 20, 15, 24, 18, 14, 22, 16, 12,
-    18, 16, 14, 16, 13, 12, 14, 11, 10, 11, 10, 10, 10, 9, 9, 9, 8, 8, 7, 7, 7, 4, 4, 5,
-};
-static const u8 icon_pal[192] = {
-    63, 63, 63, 63, 63, 63, 62, 62, 62, 61, 61, 61, 61, 61, 61, 60, 60, 60, 60, 60, 60, 59, 59, 59,
-    59, 59, 59, 58, 59, 59, 58, 58, 58, 58, 57, 55, 57, 58, 56, 56, 56, 56, 56, 56, 56, 55, 56, 55,
-    55, 55, 55, 54, 54, 55, 53, 54, 53, 55, 54, 48, 52, 52, 52, 51, 51, 51, 52, 51, 45, 54, 48, 40,
-    48, 50, 51, 47, 50, 39, 47, 48, 49, 46, 47, 33, 46, 46, 46, 45, 46, 43, 40, 45, 50, 43, 45, 33,
-    44, 43, 41, 42, 42, 38, 47, 38, 28, 41, 41, 40, 39, 40, 41, 38, 38, 38, 38, 40, 29, 37, 37, 36,
-    32, 40, 45, 33, 37, 36, 36, 36, 35, 32, 35, 35, 34, 34, 33, 33, 33, 31, 24, 33, 45, 31, 32, 30,
-    35, 29, 18, 28, 28, 27, 24, 28, 35, 26, 26, 23, 28, 25, 20, 22, 23, 19, 21, 21, 20, 37, 13, 11,
-    16, 27, 42, 17, 25, 37, 16, 21, 31, 19, 21, 8, 12, 17, 28, 16, 17, 15, 9, 13, 19, 5, 5, 5,
-};
-static const u8 desk_default[48] = {
-    9, 10, 12,  13, 18, 30,  18, 32, 23,  13, 23, 24,
-    37, 15, 16,  31, 24, 37,  37, 29, 15,  51, 52, 53,
-    28, 30, 34,  27, 36, 48,  24, 41, 38,  39, 49, 48,
-    49, 25, 23,  43, 34, 46,  57, 47, 27,  61, 61, 60 };
-static u8 pal[NCOL * 3];                     /* 6-bit RGB of every index */
-static void load_palette(void)
+static u32 legacy_rgb(const u8 *p)
 {
-    memcpy(pal, desk_default, 48);
-    memcpy(pal + 48, logo_pal, 192);
-    memcpy(pal + 240, icon_pal, 192);
+    unsigned r=(p[0]<<2)|(p[0]>>4), g=(p[1]<<2)|(p[1]>>4), b=(p[2]<<2)|(p[2]>>4);
+    return r<<16 | g<<8 | b;
 }
-static u16 cdist(int i, int r, int g, int b)
-{
-    int dr = pal[i * 3] - r, dg = pal[i * 3 + 1] - g, db = pal[i * 3 + 2] - b;
-    return (u16)(2 * dr * dr) + (u16)(4 * dg * dg) + (u16)(3 * db * db);
-}
-/* The nearest index to a 6-bit colour. The scheme's colours (0-15) change
- * with the Control Panel, so they win only when clearly closer. */
-static u8 nearest(int r, int g, int b)
-{
-    u16 best = 0xFFFF, d;
-    int i, bi = 16;
-    for (i = 16; i < NCOL; i++) {
-        d = cdist(i, r, g, b);
-        if (d < best) { best = d; bi = i; if (!d) return (u8)i; }
-    }
-    for (i = 0; i < 16; i++) {
-        d = cdist(i, r, g, b);
-        if ((u32)d * 2 < best || !d) { best = d / 2; bi = i; }
-    }
-    return (u8)bi;
-}
-
-/* The colour box: the Windows 98 Paint default 28-colour palette (6-bit RGB; 0x80 = 32, 0xC0 = 48,
- * 0x40 = 16, 0xFF = 63, so every entry is exact). Row 1 is the 16-colour VGA set's dark half plus six
- * extras, row 2 its bright half plus six; see docs/design/accessories-visual-audit.md for the source. */
+/* Keep the established 28 default swatches, converted once from their legacy
+ * six-bit appearance. User edits and picked colors use full eight-bit RGB. */
 #define NSWATCH 28
 static const u8 swatch_rgb[NSWATCH * 3] = {
     0, 0, 0,    32, 32, 32,  32, 0, 0,    32, 32, 0,   0, 32, 0,    0, 32, 32,  0, 0, 32,
     32, 0, 32,  32, 32, 16,  0, 16, 16,   0, 32, 63,   0, 16, 32,   16, 0, 63,  32, 16, 0,
     63, 63, 63, 48, 48, 48,  63, 0, 0,    63, 63, 0,   0, 63, 0,    0, 63, 63,  0, 0, 63,
     63, 0, 63,  63, 63, 32,  0, 63, 32,   32, 63, 63,  32, 32, 63,  63, 0, 32,  63, 32, 16 };
-static u8 swatch[NSWATCH];
+static u32 swatch[NSWATCH];
 static unsigned selected_swatch;
-static u8 fg = BLACK, bg = WHITE;
-/* Palette index of swatch i: black and white keep BLACK and WHITE; the other 26 take the last 26
- * entries of the picture palette (those icon-derived colours are replaced by the exact swatch colours). */
-static u8 swatch_index(int i)
-{
-    if (i == 0) return BLACK;
-    if (i == 14) return WHITE;
-    return (u8)(NCOL - 26 + i - 1 - (i > 14));
-}
+static u32 fg = BLACK, bg = WHITE;
 static void choose_swatches(void)
 {
-    int i;
-    for (i = 0; i < NSWATCH; i++) {
-        u8 c = swatch_index(i);
-        memcpy(pal + c * 3, swatch_rgb + i * 3, 3);
-        swatch[i] = c;
-    }
+    for (int i = 0; i < NSWATCH; i++) swatch[i] = legacy_rgb(swatch_rgb + i * 3);
 }
 
-/* Flat, bounded indexed images. Palette is fixed independently of UI theme. */
+/* Flat, bounded RGB images; swatches never define stored picture colors. */
 static struct paint_image cv, old, pool, flt, clip;
 static void img_free(struct paint_image *m) { free(m->pixels); memset(m, 0, sizeof(*m)); }
 static int img_alloc(struct paint_image *m, int w, int h)
 {
     if (w < 1 || h < 1 || w > PAINT_MAX_AXIS || h > PAINT_MAX_AXIS || (unsigned)w * (unsigned)h > PAINT_MAX_PIXELS) return 0;
-    u8 *p = malloc((size_t)w * (size_t)h);
+    u32 *p = malloc((size_t)w * (size_t)h * sizeof(*p));
     if (!p) return 0;
     *m = (struct paint_image){w, h, p}; return 1;
 }
 static fptr rowp(struct paint_image *m, int y) { return m->pixels + (size_t)y * (size_t)m->w; }
-static void img_fill(struct paint_image *m, u8 c) { memset(m->pixels, c, (size_t)m->w * (size_t)m->h); }
+static void pixel_fill(u32 *p, size_t n, u32 c) { for (size_t i=0;i<n;i++) p[i]=c; }
+static void img_fill(struct paint_image *m, u32 c) { pixel_fill(m->pixels,(size_t)m->w*(size_t)m->h,c); }
 #define U_NONE 0
 #define U_ROWS 1
 #define U_IMAGE 2
@@ -186,12 +124,12 @@ static int pool_grow(void)
     if (pool.w != cv.w) pool_free();
     int rows = imin(cv.h, pool.h + 32);
     if (rows <= pool.h) return 0;
-    u8 *p = realloc(pool.pixels, (size_t)rows * (size_t)cv.w);
+    u32 *p = realloc(pool.pixels, (size_t)rows * (size_t)cv.w * sizeof(*p));
     if (!p) return 0;
     pool = (struct paint_image){cv.w, rows, p}; return 1;
 }
-static void pool_put(int k, int y) { memcpy(rowp(&pool, k), rowp(&cv, y), (size_t)cv.w); }
-static void pool_get(int k, int y) { memcpy(rowp(&cv, y), rowp(&pool, k), (size_t)cv.w); }
+static void pool_put(int k, int y) { memcpy(rowp(&pool, k), rowp(&cv, y), (size_t)cv.w * sizeof(u32)); }
+static void pool_get(int k, int y) { memcpy(rowp(&cv, y), rowp(&pool, k), (size_t)cv.w * sizeof(u32)); }
 static void pool_trim(void) { if (!nslots) pool_free(); }
 
 static void drop_undo(void)
@@ -224,27 +162,27 @@ static void dmg_add(int x0, int y0, int x1, int y1)
 }
 static void dmg_all(void) { dmg_add(0, 0, cv.w - 1, cv.h - 1); }
 
-/* An operation. A preview (shapes, selections, text) draws again at each
- * move over the rows it saved; a row there is no room to save is left out
- * until the end, when final_render draws it all once more without undo. */
-static int op_preview, skipped;
-static void (*final_render)(void);
+/* Save each row before writing it. If the undo allocation fails, the entire
+ * operation is rolled back, including preview rows saved earlier. */
+static void restore_all(void);
 static int begin_op(int preview)
 {
+    (void)preview;
     drop_undo();
-    op_open = 1; op_ok = 1; op_preview = preview; skipped = 0;
-    final_render = 0;
+    op_open = 1; op_ok = 1;
     bx0 = by0 = 0; bx1 = by1 = -1;
     return 1;
 }
 static int touch(int y)                      /* 0: leave this row alone */
 {
     u16 k;
-    if (!op_open || !op_ok || slot_of[y]) return 1;
+    if (!op_open) return 1;
+    if (!op_ok) return 0;
+    if (slot_of[y]) return 1;
     if (nslots >= pool_cap() && !pool_grow()) {
-        if (op_preview) { skipped = 1; return 0; }
+        restore_all();
         op_ok = 0;
-        return 1;
+        return 0;
     }
     k = nslots;
     pool_put(k, y);
@@ -264,20 +202,16 @@ static void restore_all(void)
 static char status[100];
 static void commit_op(void)
 {
-    int k;
     if (!op_open) return;
-    if (skipped && final_render) {
-        restore_all();
-        for (k = 0; k < nslots; k++) slot_of[row_of[k]] = 0;
-        nslots = 0;
-        op_ok = 0; skipped = 0;
-        final_render();
+    if (!op_ok) {
+        restore_all(); op_open=0; drop_undo();
+        strcpy(status,"There was not enough memory. The operation was cancelled.");
+        return;
     }
     op_open = 0;
-    if (nslots || !op_ok) dirty = 1;
+    if (nslots) dirty = 1;
     if (op_ok && nslots) { undo_kind = U_ROWS; undone = 0; }
     else {
-        if (!op_ok) strcpy(status, "There was not enough memory to keep an undo copy.");
         drop_undo();
     }
 }
@@ -292,13 +226,13 @@ static void swap_rows(void)
 {
     for (int k = 0; k < nslots; k++) {
         fptr a = rowp(&cv, row_of[k]), b = rowp(&pool, k);
-        for (int i = 0; i < cv.w; i++) { u8 t = a[i]; a[i] = b[i]; b[i] = t; }
+        for (int i = 0; i < cv.w; i++) { u32 t = a[i]; a[i] = b[i]; b[i] = t; }
     }
 }
 
 /* Drawing into the picture                                            */
 static int pen_replace = -1;                 /* >= 0: only this colour changes */
-static void hspan(int x0, int x1, int y, u8 c)
+static void hspan(int x0, int x1, int y, u32 c)
 {
     fptr p;
     int x;
@@ -309,8 +243,8 @@ static void hspan(int x0, int x1, int y, u8 c)
     if (x0 > x1 || !touch(y)) return;
     if (pen_replace >= 0) {
         p = rowp(&cv, y);
-        for (x = x0; x <= x1; x++) if (p[x] == (u8)pen_replace) p[x] = c;
-    } else memset(rowp(&cv, y) + x0, c, (size_t)(x1 - x0 + 1));
+        for (x = x0; x <= x1; x++) if (p[x] == (u32)pen_replace) p[x] = c;
+    } else pixel_fill(rowp(&cv, y) + x0, (size_t)(x1 - x0 + 1), c);
     dmg_add(x0, y, x1, y);
     if (by1 < by0) { bx0 = x0; by0 = y; bx1 = x1; by1 = y; }
     else {
@@ -320,13 +254,13 @@ static void hspan(int x0, int x1, int y, u8 c)
         if (y > by1) by1 = y;
     }
 }
-static void plot(int x, int y, u8 c) { hspan(x, x, y, c); }
-static u8 pixel(int x, int y)
+static void plot(int x, int y, u32 c) { hspan(x, x, y, c); }
+static u32 pixel(int x, int y)
 {
     if (x < 0 || y < 0 || x >= cv.w || y >= cv.h) return bg;
     return rowp(&cv, y)[x];
 }
-static void fill_rect(int x0, int y0, int x1, int y1, u8 c)
+static void fill_rect(int x0, int y0, int x1, int y1, u32 c)
 {
     int y;
     for (y = y0; y <= y1; y++) hspan(x0, x1, y, c);
@@ -339,7 +273,7 @@ static void fill_rect(int x0, int y0, int x1, int y1, u8 c)
 #define PEN_SLASH  3
 #define PEN_BACK   4
 static int pen_kind, pen_size = 1;
-static void disc(int cx, int cy, int d, u8 c)
+static void disc(int cx, int cy, int d, u32 c)
 {
     int j, i, yy, xx, first, last;
     long dd = (long)d * d;
@@ -353,7 +287,7 @@ static void disc(int cx, int cy, int d, u8 c)
         if (first >= 0) hspan(cx - d / 2 + first, cx - d / 2 + last, cy - d / 2 + j, c);
     }
 }
-static void stamp(int x, int y, u8 c)
+static void stamp(int x, int y, u32 c)
 {
     int i, s = pen_size, h = s / 2;
     switch (pen_kind) {
@@ -364,7 +298,7 @@ static void stamp(int x, int y, u8 c)
     case PEN_BACK: for (i = 0; i < s; i++) hspan(x - h + i, x - h + i + 1, y - h + i, c); break;
     }
 }
-static void line(int x0, int y0, int x1, int y1, u8 c)
+static void line(int x0, int y0, int x1, int y1, u32 c)
 {
     int dx = iabs(x1 - x0), sx = x0 < x1 ? 1 : -1, dy = -iabs(y1 - y0), sy = y0 < y1 ? 1 : -1;
     int err = dx + dy, e2;
@@ -405,7 +339,7 @@ static int shape_span(int kind, int x0, int y0, int x1, int y1, int r, int y, in
 static int line_w = 1, fill_style;
 /* The outline is the shape minus its erosion by a diamond of the line width,
  * so a 4-connected fill cannot leak through it. */
-static void draw_shape(int kind, int x0, int y0, int x1, int y1, u8 cl, u8 cf)
+static void draw_shape(int kind, int x0, int y0, int x1, int y1, u32 cl, u32 cf)
 {
     int y, a, b, c, d, t, j, r = 0, lw = line_w, ok;
     if (x0 > x1) { t = x0; x0 = x1; x1 = t; }
@@ -433,7 +367,7 @@ static void draw_shape(int kind, int x0, int y0, int x1, int y1, u8 cl, u8 cf)
 /* Polygons: vertices, outline with the line pen, even-odd fill. */
 #define MAXPT 64
 static int ptx[MAXPT], pty[MAXPT], npt;
-static void poly_fill(int n, u8 c)
+static void poly_fill(int n, u32 c)
 {
     int y, i, j, k, m, ymin = 32767, ymax = -32767, xs[MAXPT];
     for (i = 0; i < n; i++) { ymin = imin(ymin, pty[i]); ymax = imax(ymax, pty[i]); }
@@ -457,7 +391,7 @@ static void set_line_pen(void)
 
 /* Curves: cubic Bezier by halving (coordinates in eighths). */
 static int fx8(long v) { return (int)((v + (v >= 0 ? 4 : -4)) / 8); }
-static void bezier(long x0, long y0, long x1, long y1, long x2, long y2, long x3, long y3, int depth, u8 c)
+static void bezier(long x0, long y0, long x1, long y1, long x2, long y2, long x3, long y3, int depth, u32 c)
 {
     long ax, ay, bx, by, cx, cy, dx, dy, ex, ey, mx, my;
     if (!depth) { line(fx8(x0), fx8(y0), fx8(x3), fx8(y3), c); return; }
@@ -473,13 +407,13 @@ static void bezier(long x0, long y0, long x1, long y1, long x2, long y2, long x3
 
 /* Four-connected scanline fill. Grow the pending stack rather than silently
  * losing areas when the legacy 8192-point stack was full. */
-static void flood(int x, int y, u8 c)
+static void flood(int x, int y, u32 c)
 {
     if (x < 0 || y < 0 || x >= cv.w || y >= cv.h || pixel(x, y) == c) return;
     size_t cap = 8192, n = 1;
     u32 *stack = malloc(cap * sizeof(*stack));
     if (!stack) { cancel_op(); no_memory(); return; }
-    u8 target = pixel(x, y);
+    u32 target = pixel(x, y);
     stack[0] = (u32)y * (u32)cv.w + (u32)x;
     while (n) {
         u32 at = stack[--n]; y = (int)(at / (u32)cv.w); x = (int)(at % (u32)cv.w);
@@ -489,6 +423,7 @@ static void flood(int x, int y, u8 c)
         while (left && row[left - 1] == target) left--;
         while (right + 1 < cv.w && row[right + 1] == target) right++;
         hspan(left, right, y, c);
+        if (!op_ok) { free(stack); cancel_op(); no_memory(); return; }
         for (int yy = y - 1; yy <= y + 1; yy += 2) {
             if (yy < 0 || yy >= cv.h) continue;
             int in = 0; row = rowp(&cv, yy);
@@ -512,7 +447,7 @@ static void flood(int x, int y, u8 c)
 }
 
 static int air_size = 1;                     /* 0 small, 1 medium, 2 large */
-static void spray(int x, int y, u8 c)
+static void spray(int x, int y, u32 c)
 {
     int r = 4 + air_size * 4, n = r + 2, dx, dy;
     while (n--) {
@@ -520,7 +455,7 @@ static void spray(int x, int y, u8 c)
         plot(x + dx, y + dy, c);
     }
 }
-static void spray_line(int x0,int y0,int x1,int y1,u8 c)
+static void spray_line(int x0,int y0,int x1,int y1,u32 c)
 {
     int dx=iabs(x1-x0),dy=iabs(y1-y0),sx=x0<x1?1:-1,sy=y0<y1?1:-1,err=dx-dy;
     for (;;) {
@@ -611,7 +546,7 @@ static int text_contains(int x, int y)
     text_extent(&w, &h, &last);
     return x >= tx && x < tx + imax(w, 8) && y >= ty && y < ty + h;
 }
-static void draw_glyph(int x, int y, char ch, u8 c)
+static void draw_glyph(int x, int y, char ch, u32 c)
 {
     int r, col, start, k, s = text_scale, gw;
     u16 base, bits;
@@ -660,7 +595,7 @@ static struct paint_image selection_mask;
 static int free_select;
 #define LASSO_POINTS 256
 static int lassox[LASSO_POINTS],lassoy[LASSO_POINTS],lasso_count;
-#define MASKED_PIXEL 255u
+#define MASKED_PIXEL 0x1000000u
 static void lasso_point(int x,int y)
 {
     x=imax(0,imin(cv.w-1,x)); y=imax(0,imin(cv.h-1,y));
@@ -689,7 +624,7 @@ static void lasso_finish(void)
 {
     if (lasso_count<3) { sel_on=0; lasso_count=0; return; }
     if (!img_alloc(&selection_mask,selw,selh)) { no_memory(); sel_on=0; lasso_count=0; return; }
-    memset(selection_mask.pixels,0,(size_t)selw*selh);
+    img_fill(&selection_mask,0);
     int selected=0;
     for (int y=0;y<selh;y++) {
         int cuts[LASSO_POINTS],count=0,scan=2*(sely+y)+1;
@@ -703,13 +638,13 @@ static void lasso_finish(void)
         }
         for (int i=0;i+1<count;i+=2) {
             int left=imax(0,cuts[i]/2-selx),right=imin(selw,cuts[i+1]/2-selx);
-            if (right>left) { memset(rowp(&selection_mask,y)+left,1,(size_t)(right-left)); selected=1; }
+            if (right>left) { pixel_fill(rowp(&selection_mask,y)+left,(size_t)(right-left),1); selected=1; }
         }
     }
     lasso_count=0;
     if (!selected) { img_free(&selection_mask); sel_on=0; }
 }
-static u8 hole_c;
+static u32 hole_c;
 static void mark(int x0, int x1, int y)
 {
     dmg_add(x0, y, x1, y);
@@ -750,11 +685,11 @@ static int lift(int copy)
     if (!sel_on || selw <= 0 || selh <= 0) return 0;
     if (!alloc_retry(&flt, selw, selh)) { no_memory(); return 0; }
     for (y = 0; y < selh; y++)
-        memcpy(rowp(&flt, y), rowp(&cv, sely + y) + selx, (size_t)selw);
+        memcpy(rowp(&flt, y), rowp(&cv, sely + y) + selx, (size_t)selw * sizeof(u32));
     if (selection_mask.pixels) for (y=0;y<selh;y++) for (int x=0;x<selw;x++)
         if (!selection_mask.pixels[y*selw+x])rowp(&flt,y)[x]=MASKED_PIXEL;
     begin_op(1);
-    final_render = float_render;
+
     floating = 1;
     hole = !copy; holex = selx; holey = sely; holew = selw; holeh = selh; hole_c = bg;
     float_render();
@@ -778,10 +713,11 @@ static int copy_selection(void)
     struct paint_image *src = floating ? &flt : &cv;
     int x0 = floating ? 0 : selx, y0 = floating ? 0 : sely;
     if (!sel_on) return 0;
-    img_free(&clip);
-    if (!alloc_retry(&clip, selw, selh)) { no_memory(); return 0; }
+    struct paint_image next;
+    if (!img_alloc(&next, selw, selh)) { no_memory(); return 0; }
+    img_free(&clip); clip=next;
     for (y = 0; y < selh; y++)
-        memcpy(rowp(&clip, y), rowp(src, y0 + y) + x0, (size_t)selw);
+        memcpy(rowp(&clip, y), rowp(src, y0 + y) + x0, (size_t)selw * sizeof(u32));
     if (!floating && selection_mask.pixels) for (y=0;y<selh;y++) for (int x=0;x<selw;x++)
         if (!selection_mask.pixels[y*selw+x])rowp(&clip,y)[x]=MASKED_PIXEL;
 #ifdef SYSTEM_CLIPBOARD
@@ -790,7 +726,7 @@ static int copy_selection(void)
     if (rgb) {
         for (int yy=0;yy<clip.h;yy++) for (int x=0;x<clip.w;x++) {
             unsigned c=rowp(&clip,yy)[x]; if (c==MASKED_PIXEL) c=bg;
-            rgb[yy*clip.w+x]=(((pal[c*3]*255+31)/63)<<16)|(((pal[c*3+1]*255+31)/63)<<8)|((pal[c*3+2]*255+31)/63);
+            rgb[yy*clip.w+x]=c;
         }
         error=clip_dib_encode(rgb,clip.w,clip.w,clip.h,&dib,&bytes); free(rgb);
     }
@@ -826,12 +762,6 @@ static void clear_selection(void)
 
 /* ------------------------------------------------------------------ */
 /* Whole-picture changes                                               */
-static u8 inv[NCOL];
-static void make_inverse(void)
-{
-    int i;
-    for (i = 0; i < NCOL; i++) inv[i] = nearest(63 - pal[i * 3], 63 - pal[i * 3 + 1], 63 - pal[i * 3 + 2]);
-}
 static int scx, scy;
 /* A new canvas replaces the picture; the old one is the undo copy. */
 static void replace_canvas(struct paint_image *n)
@@ -864,11 +794,11 @@ static void transform_rows(struct paint_image *m, int kind, int canvas)
 {
     int y, x, n;
     fptr a, b;
-    u8 t;
+    u32 t;
     if (kind == 4) { transform_rows(m, 1, canvas); transform_rows(m, 2, canvas); return; }
     if (kind == 2) {
         for (y = 0; y < m->h / 2; y++) {
-            if (canvas) { touch(y); touch(m->h - 1 - y); }
+            if (canvas && (!touch(y) || !touch(m->h - 1 - y))) return;
             a = rowp(m, y); b = rowp(m, m->h - 1 - y);
             for (x = 0; x < m->w; x++) { t = a[x]; a[x] = b[x]; b[x] = t; }
         }
@@ -878,13 +808,12 @@ static void transform_rows(struct paint_image *m, int kind, int canvas)
         if (canvas && !touch(y)) continue;
         a = rowp(m, y);
         if (kind == 1) for (x = 0, n = m->w - 1; x < n; x++, n--) { t = a[x]; a[x] = a[n]; a[n] = t; }
-        else for (x = 0; x < m->w; x++) a[x] = a[x] < NCOL ? inv[a[x]] : a[x];
+        else for (x = 0; x < m->w; x++) a[x] = a[x] != MASKED_PIXEL ? a[x] ^ 0xffffffu : a[x];
     }
 }
 static void transform(int kind)
 {
     struct paint_image n;
-    if (kind == 6) make_inverse();
     if (sel_on) {
         if (!lift(0)) return;
         if (kind == 3 || kind == 5) {
@@ -922,7 +851,7 @@ static int resize_canvas(int w, int h)
     if (!img_alloc(&n, w, h)) { no_memory(); return 0; }
     make_room();
     img_fill(&n, bg);
-    for (y = 0; y < imin(h, cv.h); y++) memcpy(rowp(&n, y), rowp(&cv, y), (size_t)imin(w, cv.w));
+    for (y = 0; y < imin(h, cv.h); y++) memcpy(rowp(&n, y), rowp(&cv, y), (size_t)imin(w, cv.w) * sizeof(u32));
     replace_canvas(&n);
     return 1;
 }
@@ -1353,22 +1282,20 @@ static void paste(void)
     error=du_clip_get(DESK_CF_DIB,&dib,&bytes); du_clip_close();
     if (!error) error=clip_dib_decode(dib,bytes,&rgb,&width,&height);
     free(dib);
-    if (error || width>MAX_W || height>MAX_H) { free(rgb); return; }
-    struct paint_image image={0};
-    if (!alloc_retry(&image,width,height)) { free(rgb); no_memory(); return; }
-    for (unsigned yy=0;yy<height;yy++) for (unsigned x=0;x<width;x++) {
-        unsigned c=rgb[yy*width+x]; rowp(&image,yy)[x]=nearest((((c>>16)&255)*63+127)/255,(((c>>8)&255)*63+127)/255,((c&255)*63+127)/255);
-    }
-    free(rgb); img_free(&clip); clip=image;
+    if (error || width>PAINT_MAX_AXIS || height>PAINT_MAX_AXIS || (uint64_t)width*height>PAINT_MAX_PIXELS) { free(rgb); return; }
+    struct paint_image image={(int)width,(int)height,rgb};
+    img_free(&clip); clip=image;
 #endif
     int y;
     if (!clip.pixels) return;
+    struct paint_image next;
+    if (!img_alloc(&next, clip.w, clip.h)) { no_memory(); return; }
+    for (y = 0; y < clip.h; y++) memcpy(rowp(&next, y), rowp(&clip, y), (size_t)clip.w * sizeof(u32));
     finish_pending();
     drop_selection();
-    if (!alloc_retry(&flt, clip.w, clip.h)) { no_memory(); return; }
-    for (y = 0; y < clip.h; y++) memcpy(rowp(&flt, y), rowp(&clip, y), (size_t)clip.w);
+    flt=next;
     begin_op(1);
-    final_render = float_render;
+
     floating = 1; hole = 0;
     sel_on = 1; selx = scx; sely = scy; selw = clip.w; selh = clip.h;
     if (tool != T_SELECT) { prev_tool = tool; tool = T_SELECT; }
@@ -1387,7 +1314,7 @@ static void paste(void)
 #define DM_POLY   6
 static int ax, ay, lx, ly, offx, offy, drag_btn;
 static int cvx[4], cvy[4], rbx, rby;         /* curve points; polygon rubber point */
-static u8 c1, c2;
+static u32 c1, c2;
 static uint64_t poly_tick;
 static int shape_btn;             /* the button that started a curve or polygon */
 static void set_tool_pen(void)
@@ -1410,10 +1337,8 @@ static void constrain(int *x, int *y, int line45)
     *x = ax + (dx < 0 ? -m : m);
     *y = ay + (dy < 0 ? -m : m);
 }
-static int fsx, fsy;                         /* the pointer of the last shape preview */
 static void render_shape(int x, int y)
 {
-    fsx = x; fsy = y;
     restore_all();
     set_line_pen();
     constrain(&x, &y, tool == T_LINE);
@@ -1421,7 +1346,6 @@ static void render_shape(int x, int y)
     if (tool == T_LINE) line(ax, ay, x, y, c1);
     else draw_shape(tool == T_RECT ? SH_RECT : tool == T_ELLIPSE ? SH_ELLIPSE : SH_RRECT, ax, ay, x, y, c1, c2);
 }
-static void shape_again(void) { render_shape(fsx, fsy); }
 static void render_curve(void)
 {
     restore_all();
@@ -1442,12 +1366,11 @@ static void render_poly(int close)
     for (i = 0; i + 1 < npt; i++) line(ptx[i], pty[i], ptx[i + 1], pty[i + 1], c1);
     line(ptx[npt - 1], pty[npt - 1], rbx, rby, c1);
 }
-static void poly_closed(void) { render_poly(1); }
 static void poly_finish(void)
 {
     if (!npt) return;
     if (npt >= 2) {
-        final_render = poly_closed;
+
         render_poly(1);
         commit_op();
 
@@ -1475,7 +1398,7 @@ static int inside_sel(int x, int y)
 }
 static void tool_down(int x, int y, int btn)
 {
-    u8 c;
+    u32 c;
     c1 = btn == 1 ? fg : bg; c2 = btn == 1 ? bg : fg;
     ax = lx = x; ay = ly = y;
     drag_btn = btn;
@@ -1523,21 +1446,21 @@ static void tool_down(int x, int y, int btn)
         if (text_on) { text_finish(); return; }
         if (!fnt_loaded) font_load();
         begin_op(1);
-        final_render = text_render;
+
         du_ta_set_text(&text_edit, "", 0);
         text_on = 1; tx = x; ty = y;
 
         return;
     case T_LINE: case T_RECT: case T_ELLIPSE: case T_RRECT:
         begin_op(1);
-        final_render = shape_again;
+
         drag_mode = DM_SHAPE;
         render_shape(x, y);
         break;
     case T_CURVE:
         if (!curve_stage) {
             begin_op(1);
-            final_render = render_curve;
+
             cvx[0] = cvx[1] = cvx[2] = cvx[3] = x; cvy[0] = cvy[1] = cvy[2] = cvy[3] = y;
             shape_btn = btn;
         } else {
@@ -1865,11 +1788,7 @@ static uint32_t glyph_color(char ch)
     }
     return C_FACE;
 }
-static uint32_t rgb(u8 c)
-{
-    unsigned r = pal[c * 3], g = pal[c * 3 + 1], b = pal[c * 3 + 2];
-    return (((r << 2) | (r >> 4)) << 16) | (((g << 2) | (g >> 4)) << 8) | ((b << 2) | (b >> 4));
-}
+static uint32_t rgb(u32 c) { return c; }
 static void marquee(int x, int y, int w, int h)
 {
     struct du_rect r = {x,y,w,h}; du_outline(&ui->canvas, r, DU_WINDOW); du_dotted(&ui->canvas, r);
@@ -1959,7 +1878,7 @@ static void render(struct du_ui *u, void *arg)
     int cols = imax(0, imin(cv.w - scx, (vw - 4) / zoom));
     int rows = imax(0, imin(cv.h - scy, (vh - 4) / zoom));
     /* DIB-style clipped row writes. No per-pixel toolkit calls and no
-     * palette conversion outside the update region. */
+     * pixel sampling outside the update region. */
     struct du_rect image=du_intersection(c->clip,(struct du_rect){vx+4,vy+4,cols*zoom,rows*zoom});
     for (int y=image.y;y<image.y+image.h;y++) {
         uint32_t *dst=c->pixels+(size_t)y*c->width;
@@ -2029,7 +1948,7 @@ enum { D_CHANGES=500, D_OPEN, D_SAVE, D_OVERWRITE, D_FORMAT, D_ATTR, D_FLIP, D_F
 enum { A_NONE, A_NEW, A_OPEN, A_EXIT, A_DROP };
 static char dropped_path[DU_TEXT_MAX];   /* fx-19: a picture dropped on the window */
 static int pending, closing, candidate_w, candidate_h, candidate_transform;
-static enum paint_format save_format = PAINT_BMP8, candidate_format;
+static enum paint_format save_format = PAINT_BMP24, candidate_format;
 static char pending_path[DU_TEXT_MAX];
 static struct du_item font_rows[32];
 static char font_files[32][256], font_names[32][40];
@@ -2040,7 +1959,8 @@ static uint32_t custom_colors[16];
 static int jpeg_quality, candidate_quality;
 static char settings_path[PAINT_PATH_MAX];
 /* Explicit byte layout, independent of host endianness or struct padding. */
-#define SETTINGS_BYTES (9 + NCOL * 3 + NSWATCH + 16 * 3)
+#define SETTINGS_BYTES (9 + (NSWATCH + 16) * 3)
+#define LEGACY_SETTINGS_BYTES (9 + LEGACY_COLORS * 3 + NSWATCH + 16 * 3)
 int paint_settings_load(const char *file)
 {
     if (!ui || !file) return -EINVAL;
@@ -2048,30 +1968,40 @@ int paint_settings_load(const char *file)
     if (dirty || op_open || path[0]) return -EBUSY;
     strcpy(settings_path,file);
     FILE *f=fopen(file,"rb"); if (!f) return -errno;
-    u8 data[SETTINGS_BYTES];
+    u8 data[LEGACY_SETTINGS_BYTES];
     size_t n=fread(data,1,sizeof(data),f);
     int extra=fgetc(f), failed=ferror(f);
     if (fclose(f)) failed=1;
     if (failed) return -EIO;
-    if (n!=sizeof(data) || extra!=EOF || memcmp(data,"CIUKPNT1",8) || data[8]<1 || data[8]>100) return -EINVAL;
-    for (unsigned i=9;i<9+sizeof(pal);i++) if (data[i]>63) return -EINVAL;
-    for (unsigned i=9+sizeof(pal);i<9+sizeof(pal)+NSWATCH;i++) if (data[i]>=NCOL) return -EINVAL;
-    /* Black/white are also blank-picture and mask background constants. */
-    for (unsigned i=0;i<3;i++) if (data[9+BLACK*3+i] || data[9+WHITE*3+i]!=63) return -EINVAL;
-    memcpy(pal,data+9,sizeof(pal)); memcpy(swatch,data+9+sizeof(pal),sizeof(swatch));
-    unsigned at=9+sizeof(pal)+sizeof(swatch);
-    for (unsigned i=0;i<16;i++,at+=3) custom_colors[i]=(uint32_t)data[at]<<16 | (uint32_t)data[at+1]<<8 | data[at+2];
+    if (n<9 || extra!=EOF || data[8]<1 || data[8]>100) return -EINVAL;
+    u32 colors[NSWATCH]; unsigned at;
+    if (n==LEGACY_SETTINGS_BYTES && !memcmp(data,"CIUKPNT1",8)) {
+        for (unsigned i=9;i<9+LEGACY_COLORS*3;i++) if (data[i]>63) return -EINVAL;
+        at=9+LEGACY_COLORS*3;
+        for (unsigned i=0;i<NSWATCH;i++) {
+            if (data[at+i]>=LEGACY_COLORS) return -EINVAL;
+            colors[i]=legacy_rgb(data+9+data[at+i]*3);
+        }
+        for (unsigned i=0;i<3;i++) if (data[9+79*3+i] || data[9+80*3+i]!=63) return -EINVAL;
+        at+=NSWATCH;
+    } else if (n==SETTINGS_BYTES && !memcmp(data,"CIUKPNT2",8)) {
+        at=9;
+        for (unsigned i=0;i<NSWATCH;i++,at+=3)
+            colors[i]=(u32)data[at]<<16 | (u32)data[at+1]<<8 | data[at+2];
+    } else return -EINVAL;
+    memcpy(swatch,colors,sizeof(swatch));
+    for (unsigned i=0;i<16;i++,at+=3) custom_colors[i]=(u32)data[at]<<16 | (u32)data[at+1]<<8 | data[at+2];
     jpeg_quality=data[8]; fg=swatch[selected_swatch];
     dmg_all(); layout(); return 0;
 }
 static int settings_save(void)
 {
     if (!settings_path[0]) return 0;
-    u8 data[SETTINGS_BYTES]; memcpy(data,"CIUKPNT1",8); data[8]=(u8)jpeg_quality;
-    memcpy(data+9,pal,sizeof(pal)); memcpy(data+9+sizeof(pal),swatch,sizeof(swatch));
-    unsigned at=9+sizeof(pal)+sizeof(swatch);
-    for (unsigned i=0;i<16;i++,at+=3) {
-        data[at]=(u8)(custom_colors[i]>>16); data[at+1]=(u8)(custom_colors[i]>>8); data[at+2]=(u8)custom_colors[i];
+    u8 data[SETTINGS_BYTES]; memcpy(data,"CIUKPNT2",8); data[8]=(u8)jpeg_quality;
+    unsigned at=9;
+    for (unsigned i=0;i<NSWATCH+16;i++,at+=3) {
+        u32 color=i<NSWATCH ? swatch[i] : custom_colors[i-NSWATCH];
+        data[at]=(u8)(color>>16); data[at+1]=(u8)(color>>8); data[at+2]=(u8)color;
     }
     char temp[PAINT_PATH_MAX+32]; static unsigned serial; int fd=-1;
     for (unsigned i=0;i<32;i++) {
@@ -2098,7 +2028,7 @@ static int format_of(const char *ext, enum paint_format *f)
     if (!strcasecmp(ext,".png")) *f=PAINT_PNG;
     else if (!strcasecmp(ext,".gif")) *f=PAINT_GIF;
     else if (!strcasecmp(ext,".jpg") || !strcasecmp(ext,".jpeg") || !strcasecmp(ext,".jpe")) *f=PAINT_JPEG;
-    else if (!strcasecmp(ext,".bmp")) { if (*f==PAINT_PNG || *f==PAINT_GIF || *f==PAINT_JPEG) *f=PAINT_BMP8; }
+    else if (!strcasecmp(ext,".bmp")) { if (*f==PAINT_PNG || *f==PAINT_GIF || *f==PAINT_JPEG) *f=PAINT_BMP24; }
     else return 0;
     return 1;
 }
@@ -2184,7 +2114,7 @@ static void attributes_dialog(void)
     /* Put the third button last among button slots, fields start at 3. */
     char width[12],height[12]; snprintf(width,sizeof(width),"%d",cv.w); snprintf(height,sizeof(height),"%d",cv.h);
     control(3,DU_EDIT,width,92,60,70,22); control(4,DU_LABEL,"&Height:",174,60,56,22);
-    control(5,DU_EDIT,height,235,60,70,22); control(6,DU_LABEL,"Units: pixels. Colours: the original palette.",14,108,370,22);
+    control(5,DU_EDIT,height,235,60,70,22); control(6,DU_LABEL,"Units: pixels. Colours: 24-bit RGB.",14,108,370,22);
     control(7,DU_LABEL,"&Width:",14,60,70,22);
     d->focus=3; d->accept=accept_controls;
 }
@@ -2306,7 +2236,7 @@ static void stretch_skew_apply(void)
     struct paint_image n; int r;
     if (sel_on) {
         if (!lift(0)) return;
-        r=paint_stretch_skew(&flt,&n,candidate_stretch[0],candidate_stretch[1],candidate_stretch[2],candidate_stretch[3],bg);
+        r=paint_stretch_skew(&flt,&n,candidate_stretch[0],candidate_stretch[1],candidate_stretch[2],candidate_stretch[3],selection_mask.pixels ? MASKED_PIXEL : bg);
         if (r) { if (r==-ENOMEM) no_memory(); else message("The picture would be too large."); return; }
         sel_damage();
         img_free(&flt); flt=n; selw=flt.w; selh=flt.h;
@@ -2320,36 +2250,11 @@ static void stretch_skew_apply(void)
     replace_canvas(&n);
     dmg_all();
 }
-static int index_in_images(u8 index)
+/* A swatch and drawing color retain all eight bits of each dialog channel. */
+static void define_colour(int red, int green, int blue)
 {
-    const struct paint_image *all[]={&cv,&old,&pool,&flt,&clip};
-    for (unsigned k=0;k<sizeof(all)/sizeof(all[0]);k++) {
-        const struct paint_image *m=all[k];
-        if (!m->pixels) continue;
-        size_t count=(size_t)m->w*(size_t)m->h;
-        for (size_t i=0;i<count;i++) if (m->pixels[i]==index) return 1;
-    }
-    return 0;
-}
-/* Edit Colors: the color (0-255 per channel) becomes the foreground and edits the selected swatch.
- * The picture is indexed, so an unused palette entry (above the scheme colours) is redefined; with all in use the
- * nearest existing colour is taken instead. Returns the palette index. */
-static int define_colour(int red, int green, int blue)
-{
-    int r6=red>>2, g6=green>>2, b6=blue>>2, found=-1;
-    for (int i=0;i<NCOL && found<0;i++) if (pal[i*3]==r6 && pal[i*3+1]==g6 && pal[i*3+2]==b6) found=i;
-    if (found<0) {
-        for (int i=16;i<NCOL && found<0;i++) {
-            int swatched=0;
-            for (int k=0;k<NSWATCH;k++) swatched|=swatch[k]==i;
-            if (i==fg || i==bg || swatched || index_in_images((u8)i)) continue;
-            pal[i*3]=(u8)r6; pal[i*3+1]=(u8)g6; pal[i*3+2]=(u8)b6; found=i;
-        }
-    }
-    if (found<0) found=nearest(r6,g6,b6);
-    swatch[selected_swatch]=(u8)found;
-    fg=(u8)found;
-    return found;
+    swatch[selected_swatch]=(u32)red<<16 | (u32)green<<8 | (u32)blue;
+    fg=swatch[selected_swatch];
 }
 static void set_wallpaper(int mode)
 {
@@ -2358,7 +2263,7 @@ static void set_wallpaper(int mode)
     char file[PAINT_PATH_MAX];
     int n=snprintf(file,sizeof(file),"%s/CiukPaint.bmp",wallpaper_folder);
     if (n<0 || (size_t)n>=sizeof(file)) { error_message(-ENAMETOOLONG); return; }
-    int r=paint_write_image(file,PAINT_BMP24,&cv,pal);
+    int r=paint_write_image(file,PAINT_BMP24,&cv);
     if (!r) r=wallpaper_cb(wallpaper_host,file,mode);
     if (r) message(r==-EINVAL ? "This picture cannot be used as the wallpaper." : strerror(-r));
     else message(mode==PAINT_WALL_TILE ? "The picture is now the wallpaper (tiled)." : "The picture is now the wallpaper (centered).");
@@ -2617,10 +2522,10 @@ int paint_attach(struct du_ui *u)
     text_scale=1; text_bold=0; opaque=1; font_file[0]=0;
     show_tools=show_colors=show_status=1; show_grid=0; ptr_x=-1;
     pending=closing=text_drag=drag=drag_mode=curve_stage=npt=0;
-    save_format=PAINT_BMP8; status[0]=0; seed=12345;
+    save_format=PAINT_BMP24; status[0]=0; seed=12345;
     memset(slot_of,0,sizeof(slot_of)); nslots=op_open=undo_kind=undone=dirty=0;
     sel_on=floating=text_on=free_select=lasso_count=0; pen_replace=-1;
-    load_palette(); choose_swatches(); font_load();
+    choose_swatches(); font_load();
     if (du_ta_init(&text_edit,TEXT_MAX)) { ui=NULL; return -ENOMEM; }
     text=text_edit.text;
     if (!img_alloc(&cv,DEF_W,DEF_H)) { du_ta_free(&text_edit); ui=NULL; return -ENOMEM; }
@@ -2654,18 +2559,18 @@ static int install_image(const char *p, struct paint_image next)
 {
     finish_pending(); drop_selection(); drop_undo(); pool_free(); img_free(&cv);
     image_revision++; cv=next; snprintf(path,sizeof(path),"%s",p); dirty=0; scx=scy=0;
-    save_format=PAINT_BMP8; format_of(strrchr(p,'.'),&save_format);
+    save_format=PAINT_BMP24; format_of(strrchr(p,'.'),&save_format);
     update_title(); layout(); return 0;
 }
-static struct { struct du_job job; struct paint_image image; char path[PAINT_PATH_MAX]; uint8_t palette[PAINT_COLORS*3]; int error; uint64_t revision; } opening;
+static struct { struct du_job job; struct paint_image image; char path[PAINT_PATH_MAX]; int error; uint64_t revision; } opening;
 static void read_image(void *unused)
-{ (void)unused; opening.error=paint_read_image(opening.path,opening.palette,&opening.image); }
+{ (void)unused; opening.error=paint_read_image(opening.path,&opening.image); }
 int paint_open_begin(const char *p)
 {
     if (opening.job.started) return -EBUSY;
     if (strlen(p)>=sizeof(opening.path)) return -ENAMETOOLONG;
     opening.revision=image_revision;
-    strcpy(opening.path,p); memcpy(opening.palette,pal,sizeof(opening.palette)); opening.image=(struct paint_image){0};
+    strcpy(opening.path,p); opening.image=(struct paint_image){0};
     return du_job_start_ui(&opening.job,read_image,NULL,ui);
 }
 int paint_open_poll(void)
@@ -2680,7 +2585,7 @@ int paint_open_poll(void)
 int paint_open(const char *p)
 {
     if (strlen(p)>=sizeof(path)) return -ENAMETOOLONG;
-    struct paint_image next={0}; int r=paint_read_image(p,pal,&next);
+    struct paint_image next={0}; int r=paint_read_image(p,&next);
     return r ? r : install_image(p,next);
 }
 static void open_finish(void)
@@ -2690,7 +2595,7 @@ int paint_save(const char *p, enum paint_format format)
     if (strlen(p)>=sizeof(path)) return -ENAMETOOLONG;
     char name[DU_TEXT_MAX]; snprintf(name,sizeof(name),"%s",p);
     finish_pending(); drop_selection();
-    int r=paint_write_image_quality(name,format,&cv,pal,jpeg_quality);
+    int r=paint_write_image_quality(name,format,&cv,jpeg_quality);
     if (!r) { snprintf(path,sizeof(path),"%s",name); save_format=format; dirty=0; update_title(); layout(); }
     return r;
 }
@@ -2705,6 +2610,6 @@ void paint_snapshot(struct paint_state *s)
         .selection_w=selw,.selection_h=selh,.foreground=fg,.background=bg,
         .view={vx,vy,vw,vh},.options={optx,opty,OPT_W,OPT_H},.colors={0,cby,W,CB_H}};
 }
-uint8_t paint_pixel(int x,int y) { return pixel(x,y); }
-uint32_t paint_rgb(uint8_t index) { return index<NCOL?rgb(index):0; }
+uint32_t paint_pixel(int x,int y) { return pixel(x,y); }
+uint32_t paint_rgb(uint32_t color) { return color; }
 const char *paint_path(void) { return path; }

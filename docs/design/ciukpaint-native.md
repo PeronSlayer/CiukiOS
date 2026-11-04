@@ -103,3 +103,28 @@ write/close. Missing settings use defaults. Test boots skip user settings.
 If a preferences write fails, warn and still allow the picture's Save As.
 The existing indexed/six-bit picture model remains; a true-color editor is
 outside this directive. No kernel or public SDK ABI changes are needed.
+
+## fx-os-paint: RGB picture storage (2026-11-04)
+
+This directive supersedes the indexed/six-bit picture decisions above. Research
+checked before implementation:
+
+- Microsoft [Bitmap Storage](https://learn.microsoft.com/en-us/windows/win32/gdi/bitmap-storage)
+  describes bitmap headers, color depth, color tables and scanline order.
+  Indexed tables belong to the file format, not to every editor image.
+- Microsoft [Color Dialog Box](https://learn.microsoft.com/en-us/windows/win32/dlgbox/color-dialog-box)
+  specifies RGB channel values from 0 through 255. Preserve all eight bits
+  returned by the shared dialog; the 28 swatches are independent drawing tools.
+- The local Resource Kit `wrkappd_3.htm`, OptionalComponents Paint entry,
+  establishes the accessory's presence, not its quantizer or pixel algorithms.
+
+Use packed `0x00RRGGBB` words for canvas, floating selection, clipboard and
+undo rows. The out-of-RGB-range selection sentinel cannot collide with blue
+255 or any other valid color. Retain nearest-pixel transforms, existing alpha
+compositing over white, canvas limits and staged image replacement. Default
+and imported BMP saves use BMP24; explicit BMP8/GIF exports build an exact
+adaptive table for at most 256 colors and quantize larger pictures to RGB332.
+PNG and BMP24 preserve every RGB channel. JPEG remains explicitly lossy.
+Persist RGB swatches in a version-two settings record and accept the validated
+version-one six-bit record by converting its swatch bindings once on load.
+No kernel, SDK or shared DIB changes are needed.

@@ -23,7 +23,7 @@ struct paint_state {
     int selection, floating, text, operation, selection_x, selection_y, selection_w, selection_h;
     int free_select;
     size_t text_cursor, text_anchor, text_bytes;
-    uint8_t foreground, background;
+    uint32_t foreground, background;
     struct du_rect view, options, colors;
 };
 int paint_attach(struct du_ui *);
@@ -46,11 +46,12 @@ void paint_wallpaper_callback(int (*set)(void *, const char *, int), void *host,
 void paint_decline_callback(void (*declined)(void *)); /* G3: an exit the user cancelled (host = paint_callbacks host) */
 void paint_print_callback(void (*printing)(void *, int setup));
 void paint_snapshot(struct paint_state *);
-uint8_t paint_pixel(int x, int y);
-uint32_t paint_rgb(uint8_t index);
+/* Stored 0x00RRGGBB values, independent of swatches. */
+uint32_t paint_pixel(int x, int y);
+uint32_t paint_rgb(uint32_t color);
 const char *paint_path(void);
 
 /* Checked codecs, shared by the app and host round-trip tests. */
-int paint_read_image(const char *, const uint8_t *palette, struct paint_image *);
-int paint_write_image(const char *, enum paint_format, const struct paint_image *, const uint8_t *palette);
+int paint_read_image(const char *, struct paint_image *);
+int paint_write_image(const char *, enum paint_format, const struct paint_image *);
 #endif

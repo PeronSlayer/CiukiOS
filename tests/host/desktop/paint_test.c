@@ -127,7 +127,7 @@ static void lasso(void)
 static void freeform_and_text(const char *folder)
 {
     paint_command(M_Z1); paint_command(M_CLEARIMG); foreground(2);
-    uint8_t red=state().foreground,bg=state().background;
+    uint32_t red=state().foreground,bg=state().background;
     at_click_widget(&ui,P_TOOL+T_RECT); opt(1,51); stroke(T_RECT,20,20,70,70,1);
     lasso(); render(folder,"paint-freeform-selection");
     paint_command(M_COPY); paint_command(M_CLEARSEL);
@@ -170,7 +170,7 @@ static void cursors(const char *folder)
         paint_command(z==1?M_Z1:z==2?M_Z2:z==4?M_Z4:M_Z8);
         for(int t=T_ERASER;t<=T_BRUSH;t+=T_BRUSH-T_ERASER) {
             at_click_widget(&ui,P_TOOL+t); image_move(40,40);
-            static uint8_t before[200*150]; struct paint_state s=state();
+            static uint32_t before[200*150]; struct paint_state s=state();
             assert(s.width==200 && s.height==150);
             for(int y=0;y<s.height;y++)for(int x=0;x<s.width;x++)before[y*s.width+x]=paint_pixel(x,y);
             char name[64]; snprintf(name,sizeof(name),"paint-footprint-%d-%dx",t,z); render(folder,name);
@@ -186,12 +186,12 @@ static void cursors(const char *folder)
 static void footprint_matches_stamp(void)
 {
     uint32_t *preview=malloc(sizeof(pixels)),*base=malloc(sizeof(pixels)); assert(preview && base); include_cursor=0;
-    foreground(2); uint8_t bg=state().background;
+    foreground(2); uint32_t bg=state().background;
     const int zooms[]={1,4,8};
     for(unsigned z=0;z<3;z++)for(int option=0;option<16;option++) {
         paint_command(zooms[z]==1?M_Z1:zooms[z]==4?M_Z4:M_Z8); at_tap(&ui,DU_KEY_HOME);
         paint_command(M_CLEARIMG);
-        int eraser=option>=12; uint8_t under=bg;
+        int eraser=option>=12; uint32_t under=bg;
         if(eraser) { at_click_widget(&ui,P_TOOL+T_FILL); image_click(0,0,1); under=state().foreground; }
         at_click_widget(&ui,P_TOOL+(eraser?T_ERASER:T_BRUSH));
         if(eraser)opt(1,(option-12)*19+1); else opt((option%3)*16+1,(option/3)*19+1);
@@ -219,12 +219,12 @@ static void footprint_matches_stamp(void)
 }
 static void tools(void)
 {
-    attributes(96,72); foreground(2); uint8_t red=state().foreground, white=paint_pixel(0,0);
+    attributes(96,72); foreground(2); uint32_t red=state().foreground, white=paint_pixel(0,0);
     stroke(T_PENCIL,2,2,12,2,1); for (int x=2;x<=12;x++) assert(paint_pixel(x,2)==red);
     undo(); assert(paint_pixel(2,2)==white && state().can_redo); redo(); assert(paint_pixel(12,2)==red);
-    foreground(6); uint8_t blue=state().foreground;
+    foreground(6); uint32_t blue=state().foreground;
     stroke(T_PENCIL,2,4,12,4,2); assert(paint_pixel(2,4)==state().background);
-    background(16); uint8_t back=state().background;
+    background(16); uint32_t back=state().background;
     stroke(T_PENCIL,2,6,12,6,2); assert(paint_pixel(2,6)==back);
     /* Either button retains capture across the canvas edge and ignores an
      * unrelated button release. */
@@ -283,7 +283,7 @@ static void tools(void)
 }
 static void selection_and_text(void)
 {
-    background(14); paint_command(M_CLEARIMG); foreground(2); uint8_t red=state().foreground, white=state().background;
+    background(14); paint_command(M_CLEARIMG); foreground(2); uint32_t red=state().foreground, white=state().background;
     at_click_widget(&ui,P_TOOL+T_RECT); opt(5,51); stroke(T_RECT,2,2,7,7,1);
     stroke(T_SELECT,2,2,7,7,1); assert(state().selection && state().selection_w==6);
     at_key(&ui,DU_KEY_LCTRL,1); image_move(3,3); button(1,1); image_move(13,13); button(1,0); at_key(&ui,DU_KEY_LCTRL,0);
@@ -334,8 +334,6 @@ static void put32(uint8_t *b,uint32_t n)
 { for(int i=0;i<4;i++) b[i]=(uint8_t)(n>>(i*8)); }
 static void codecs(const char *scratch)
 {
-    uint8_t pal[PAINT_COLORS*3];
-    for(int i=0;i<PAINT_COLORS;i++) { uint32_t c=paint_rgb((uint8_t)i); pal[i*3]=(uint8_t)(c>>18); pal[i*3+1]=(uint8_t)((c>>10)&63); pal[i*3+2]=(uint8_t)((c>>2)&63); }
     char path[1100]; snprintf(path,sizeof(path),"%s/fixture.bmp",scratch);
     /* Independently constructed BMPs: packed indices, padded rows, both row
      * orders, BGR24 and BGRX32. The legacy reader ignores the fourth byte. */
@@ -353,30 +351,30 @@ static void codecs(const char *scratch)
             else if(bits==8) bmp[offset+(unsigned)x]=(uint8_t)white;
             else { for(int j=0;j<3;j++) bmp[offset+(unsigned)x*(unsigned)(bits/8)+(unsigned)j]=(uint8_t)(white?255:0); if(bits==32) bmp[offset+(unsigned)x*4+3]=64; }
         }
-        write_raw(path,bmp,size); struct paint_image im={0}; int result=paint_read_image(path,pal,&im);
+        write_raw(path,bmp,size); struct paint_image im={0}; int result=paint_read_image(path,&im);
         if(result) fprintf(stderr,"BMP%d top=%d: error %d (%s)\n",bits,top,result,stbi_failure_reason());
         assert(!result);
         assert(im.w==3 && im.h==2);
         for(int y=0;y<2;y++) for(int x=0;x<3;x++) {
-            uint32_t c=paint_rgb(im.pixels[y*3+x]); assert(c==((x+y)&1?0xffffffu:paint_rgb(79)));
+            uint32_t c=paint_rgb(im.pixels[y*3+x]); assert(c==((x+y)&1?0xffffffu:0u));
         }
         free(im.pixels);
-        write_raw(path,bmp,size-1); assert(paint_read_image(path,pal,&im)==-EINVAL);
-        put32(bmp+18,2049);write_raw(path,bmp,size);assert(paint_read_image(path,pal,&im)==-EFBIG);
+        write_raw(path,bmp,size-1); assert(paint_read_image(path,&im)==-EINVAL);
+        put32(bmp+18,2049);write_raw(path,bmp,size);assert(paint_read_image(path,&im)==-EFBIG);
     }
     /* PNG alpha is composited over white. */
     snprintf(path,sizeof(path),"%s/alpha.png",scratch); uint8_t rgba[]={255,0,0,0,255,255,255,255};
     FILE *f=fopen(path,"wb"); assert(f); assert(stbi_write_png_to_func(render_write,f,2,1,4,rgba,8));assert(!fclose(f));
-    struct paint_image im={0}; assert(!paint_read_image(path,pal,&im) && paint_rgb(im.pixels[0])==0xffffffu && paint_rgb(im.pixels[1])==0xffffffu);free(im.pixels);
+    struct paint_image im={0}; assert(!paint_read_image(path,&im) && paint_rgb(im.pixels[0])==0xffffffu && paint_rgb(im.pixels[1])==0xffffffu);free(im.pixels);
     /* Failure preserves an existing target and removes its temporary file. */
     snprintf(path,sizeof(path),"%s/keep.bmp",scratch);write_raw(path,"KEEP",4);
-    uint8_t invalid=255;im=(struct paint_image){1,1,&invalid}; assert(paint_write_image(path,PAINT_BMP8,&im,pal)==-EINVAL);
+    uint32_t invalid=0x1000000u;im=(struct paint_image){1,1,&invalid}; assert(paint_write_image(path,PAINT_BMP8,&im)==-EINVAL);
     uint8_t head[4];f=fopen(path,"rb");assert(f && fread(head,1,4,f)==4 && !memcmp(head,"KEEP",4));fclose(f);
-    /* Tiny default-format file is the legacy BITMAPINFOHEADER and BGR palette. */
-    uint8_t two[]={80,79,80,79,80,79};im=(struct paint_image){3,2,two};assert(!paint_write_image(path,PAINT_BMP8,&im,pal));
+    /* Explicit indexed export keeps BITMAPINFOHEADER and a compact BGR palette. */
+    uint32_t two[]={0,0xffffff,0,0xffffff,0,0xffffff};im=(struct paint_image){3,2,two};assert(!paint_write_image(path,PAINT_BMP8,&im));
     uint8_t bmp[70];f=fopen(path,"rb");assert(f && fread(bmp,1,70,f)==70 && fgetc(f)==EOF);fclose(f);
-    assert(bmp[10]==62 && bmp[28]==8 && bmp[46]==2 && bmp[54]==paint_rgb(79)%256 && bmp[58]==255);
-    assert(bmp[62]==0 && bmp[63]==1 && bmp[64]==0 && bmp[65]==0 && bmp[66]==1 && bmp[67]==0 && bmp[68]==1 && bmp[69]==0);
+    assert(bmp[10]==62 && bmp[28]==8 && bmp[46]==2 && bmp[54]==0 && bmp[58]==255);
+    assert(bmp[62]==1 && bmp[63]==0 && bmp[64]==1 && bmp[65]==0 && bmp[66]==0 && bmp[67]==1 && bmp[68]==0 && bmp[69]==0);
 }
 static void files(const char *scratch)
 {
@@ -452,32 +450,31 @@ static void files(const char *scratch)
 }
 
 /* G27: Stretch/Skew, Edit Colours, GIF and JPEG, Set As Wallpaper. */
-static void palette6(uint8_t *pal) { for(int i=0;i<PAINT_COLORS;i++) { uint32_t c=paint_rgb((uint8_t)i); pal[i*3]=(uint8_t)(((c>>16)&255)>>2); pal[i*3+1]=(uint8_t)(((c>>8)&255)>>2); pal[i*3+2]=(uint8_t)((c&255)>>2); } }
-static void expect_pixels(const struct paint_image *im,int w,int h,const uint8_t *want)
+static void expect_pixels(const struct paint_image *im,int w,int h,const uint32_t *want)
 {
     if(im->w!=w || im->h!=h) { fprintf(stderr,"xform: %dx%d, want %dx%d\n",im->w,im->h,w,h); abort(); }
     for(int i=0;i<w*h;i++) if(im->pixels[i]!=want[i]) { fprintf(stderr,"xform: pixel %d is %u, want %u\n",i,im->pixels[i],want[i]); abort(); }
 }
 static void xform_tests(void)
 {
-    uint8_t data[8]={1,2,3,4,5,6,7,8}; struct paint_image src={4,2,data},out;
+    uint32_t data[8]={1,2,3,4,5,6,7,8}; struct paint_image src={4,2,data},out;
     assert(!paint_stretch_skew(&src,&out,100,100,0,0,9)); expect_pixels(&out,4,2,data); free(out.pixels);
-    assert(!paint_stretch_skew(&src,&out,200,100,0,0,9)); expect_pixels(&out,8,2,(uint8_t[]){1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8}); free(out.pixels);
-    assert(!paint_stretch_skew(&src,&out,50,100,0,0,9)); expect_pixels(&out,2,2,(uint8_t[]){1,3,5,7}); free(out.pixels);
-    assert(!paint_stretch_skew(&src,&out,100,200,0,0,9)); expect_pixels(&out,4,4,(uint8_t[]){1,2,3,4,1,2,3,4,5,6,7,8,5,6,7,8}); free(out.pixels);
-    assert(!paint_stretch_skew(&src,&out,1,1,0,0,9)); expect_pixels(&out,1,1,(uint8_t[]){1}); free(out.pixels);       /* never smaller than a pixel */
+    assert(!paint_stretch_skew(&src,&out,200,100,0,0,9)); expect_pixels(&out,8,2,(uint32_t[]){1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8}); free(out.pixels);
+    assert(!paint_stretch_skew(&src,&out,50,100,0,0,9)); expect_pixels(&out,2,2,(uint32_t[]){1,3,5,7}); free(out.pixels);
+    assert(!paint_stretch_skew(&src,&out,100,200,0,0,9)); expect_pixels(&out,4,4,(uint32_t[]){1,2,3,4,1,2,3,4,5,6,7,8,5,6,7,8}); free(out.pixels);
+    assert(!paint_stretch_skew(&src,&out,1,1,0,0,9)); expect_pixels(&out,1,1,(uint32_t[]){1}); free(out.pixels);       /* never smaller than a pixel */
     /* Horizontal skew: the top leans right for a positive angle, left for a negative one (45 degrees: one pixel per row). */
-    assert(!paint_stretch_skew(&src,&out,100,100,45,0,9)); expect_pixels(&out,5,2,(uint8_t[]){9,1,2,3,4,5,6,7,8,9}); free(out.pixels);
-    assert(!paint_stretch_skew(&src,&out,100,100,-45,0,9)); expect_pixels(&out,5,2,(uint8_t[]){1,2,3,4,9,9,5,6,7,8}); free(out.pixels);
+    assert(!paint_stretch_skew(&src,&out,100,100,45,0,9)); expect_pixels(&out,5,2,(uint32_t[]){9,1,2,3,4,5,6,7,8,9}); free(out.pixels);
+    assert(!paint_stretch_skew(&src,&out,100,100,-45,0,9)); expect_pixels(&out,5,2,(uint32_t[]){1,2,3,4,9,9,5,6,7,8}); free(out.pixels);
     /* Vertical skew: a positive angle lifts the right edge; 45 degrees lifts one row per column. */
     assert(!paint_stretch_skew(&src,&out,100,100,0,45,9));
-    expect_pixels(&out,4,5,(uint8_t[]){9,9,9,4, 9,9,3,8, 9,2,7,9, 1,6,9,9, 5,9,9,9}); free(out.pixels);
+    expect_pixels(&out,4,5,(uint32_t[]){9,9,9,4, 9,9,3,8, 9,2,7,9, 1,6,9,9, 5,9,9,9}); free(out.pixels);
     assert(!paint_stretch_skew(&src,&out,100,100,0,-45,9));
-    expect_pixels(&out,4,5,(uint8_t[]){1,9,9,9, 5,2,9,9, 9,6,3,9, 9,9,7,4, 9,9,9,8}); free(out.pixels);
+    expect_pixels(&out,4,5,(uint32_t[]){1,9,9,9, 5,2,9,9, 9,6,3,9, 9,9,7,4, 9,9,9,8}); free(out.pixels);
     /* Both skews and the stretch together stay inside the output. */
     assert(!paint_stretch_skew(&src,&out,300,200,30,-20,9)); assert(out.w>12 && out.h>4); free(out.pixels);
     /* A small angle: 10 degrees over 100 rows moves the top by 17 columns. */
-    uint8_t *tall=calloc(10*100,1); struct paint_image t={10,100,tall};
+    uint32_t *tall=calloc(10*100,4); struct paint_image t={10,100,tall};
     assert(!paint_stretch_skew(&t,&out,100,100,10,0,9) && out.w==10+17 && out.h==100); free(out.pixels); free(tall);
     /* Limits. */
     assert(paint_stretch_skew(&src,&out,0,100,0,0,9)==-EINVAL && paint_stretch_skew(&src,&out,501,100,0,0,9)==-EINVAL);
@@ -485,25 +482,24 @@ static void xform_tests(void)
     struct paint_image invalid={0,2,data};
     out=(struct paint_image){7,9,NULL};
     assert(paint_stretch_skew(&invalid,&out,100,100,0,0,9)==-EINVAL && out.w==7 && out.h==9 && !out.pixels);
-    uint8_t *wide=calloc(2048,1); struct paint_image big={2048,1,wide};
+    uint32_t *wide=calloc(2048,4); struct paint_image big={2048,1,wide};
     assert(paint_stretch_skew(&big,&out,500,100,0,0,9)==-EFBIG); assert(paint_stretch_skew(&big,&out,100,500,0,0,9)==0); free(out.pixels);   /* 2048x5 fits */
     free(wide);
 }
 static void gif_round_trip(const char *scratch)
 {
-    uint8_t pal[PAINT_COLORS*3]; palette6(pal);
     char path[1100]; snprintf(path,sizeof(path),"%s/g27.gif",scratch);
     static const int dims[][2]={{1,1},{2,1},{3,3},{17,9},{200,150},{640,100}};
     for(unsigned d=0;d<sizeof(dims)/sizeof(dims[0]);d++) for(int colours=1;colours<=3;colours++) {
         int w=dims[d][0],h=dims[d][1]; size_t n=(size_t)w*(size_t)h;
-        uint8_t *px=malloc(n); assert(px);
+        uint32_t *px=malloc(n*4); assert(px);
         unsigned seed=1234u+(unsigned)d*7u; static const int counts[3]={1,2,120};
         for(size_t i=0;i<n;i++) { seed=seed*1103515245u+12345u; px[i]=(uint8_t)(counts[colours-1]==1 ? 40 : 16+(seed>>16)%(unsigned)counts[colours-1]); }
         struct paint_image im={w,h,px},back={0};
-        assert(!paint_write_image(path,PAINT_GIF,&im,pal));
+        assert(!paint_write_image(path,PAINT_GIF,&im));
         FILE *f=fopen(path,"rb"); uint8_t head[13]; assert(f && fread(head,1,13,f)==13 && !memcmp(head,"GIF89a",6));
         unsigned entries=1u<<((head[10]&7)+1); assert(head[10]&128);
-        uint8_t seen[PAINT_COLORS]={0}; unsigned count=0,expected_entries=2;
+        uint8_t seen[256]={0}; unsigned count=0,expected_entries=2;
         for(size_t i=0;i<n;i++) if(!seen[px[i]]) { seen[px[i]]=1; count++; }
         while(expected_entries<count) expected_entries*=2;
         assert(entries==expected_entries);
@@ -512,12 +508,11 @@ static void gif_round_trip(const char *scratch)
         /* Every used source color occurs exactly in this image's adaptive table. */
         for(size_t i=0;i<n;i++) {
             int found=0; unsigned c=px[i];
-            for(unsigned j=0;j<entries;j++) if(table[j*3]==(uint8_t)((pal[c*3]<<2)|(pal[c*3]>>4)) &&
-                table[j*3+1]==(uint8_t)((pal[c*3+1]<<2)|(pal[c*3+1]>>4)) &&
-                table[j*3+2]==(uint8_t)((pal[c*3+2]<<2)|(pal[c*3+2]>>4))) { found=1; break; }
+            for(unsigned j=0;j<entries;j++) if(table[j*3]==(uint8_t)(c>>16) &&
+                table[j*3+1]==(uint8_t)(c>>8) && table[j*3+2]==(uint8_t)c) { found=1; break; }
             assert(found);
         }
-        int r=paint_read_image(path,pal,&back);
+        int r=paint_read_image(path,&back);
         if(r) fprintf(stderr,"gif %dx%d colours=%d: error %d (%s)\n",w,h,counts[colours-1],r,stbi_failure_reason());
         assert(!r && back.w==w && back.h==h);
         for(size_t i=0;i<n;i++) if(paint_rgb(back.pixels[i])!=paint_rgb(px[i])) { fprintf(stderr,"gif %dx%d colours=%d: pixel %zu differs\n",w,h,counts[colours-1],i); abort(); }
@@ -529,16 +524,15 @@ static void g27(const char *scratch)
 {
     xform_tests();
     gif_round_trip(scratch);
-    uint8_t pal[PAINT_COLORS*3]; palette6(pal);
     /* JPEG: lossy, but the size and the overall colours survive. */
     {
         char path[1100]; snprintf(path,sizeof(path),"%s/g27.jpg",scratch);
-        uint8_t *px=malloc(64*48); assert(px); for(int i=0;i<64*48;i++) px[i]=(i%64)<32 ? 79 : 80;   /* black left, white right */
+        uint32_t *px=malloc(64*48*4); assert(px); for(int i=0;i<64*48;i++) px[i]=(i%64)<32 ? 0 : 0xffffff;   /* black left, white right */
         struct paint_image im={64,48,px},back={0};
-        assert(!paint_write_image(path,PAINT_JPEG,&im,pal));
+        assert(!paint_write_image(path,PAINT_JPEG,&im));
         FILE *f=fopen(path,"rb"); uint8_t head[3]; assert(f && fread(head,1,3,f)==3 && head[0]==0xff && head[1]==0xd8); fclose(f);
-        assert(!paint_read_image(path,pal,&back) && back.w==64 && back.h==48);
-        int dark=0,light=0; for(int y=0;y<48;y++) { dark+=paint_rgb(back.pixels[y*64+5])==paint_rgb(79); light+=paint_rgb(back.pixels[y*64+58])==paint_rgb(80); }
+        assert(!paint_read_image(path,&back) && back.w==64 && back.h==48);
+        int dark=0,light=0; for(int y=0;y<48;y++) { dark+=paint_rgb(back.pixels[y*64+5])==0u; light+=paint_rgb(back.pixels[y*64+58])==0xffffffu; }
         assert(dark>=44 && light>=44);
         free(back.pixels); free(px); remove(path);
     }
@@ -555,7 +549,7 @@ static void g27(const char *scratch)
     remove(path);
     /* Stretch/Skew through the dialog: whole picture, undo, validation. */
     paint_command(M_Z1); attributes(40,20); paint_command(M_CLEARIMG); foreground(2); at_click_widget(&ui,P_TOOL+T_RECT); opt(1,51); stroke(T_RECT,2,2,30,15,1);
-    uint8_t before=paint_pixel(10,10);
+    uint32_t before=paint_pixel(10,10);
     paint_command(M_STRETCH); assert(ui.dialog.kind && ui.dialog.items[3].kind==DU_EDIT && !strcmp(ui.dialog.items[3].text,"100") && !strcmp(ui.dialog.items[7].text,"0"));
     du_set_text(&ui.dialog.items[3],"0"); dialog_button(0); assert(ui.dialog.kind && state().width==40);   /* out of range: the dialog stays */
     du_set_text(&ui.dialog.items[3],"200"); du_set_text(&ui.dialog.items[5],"50"); du_set_text(&ui.dialog.items[7],"0"); du_set_text(&ui.dialog.items[9],"0");
@@ -574,25 +568,25 @@ static void g27(const char *scratch)
     paint_command(M_STRETCH); du_set_text(&ui.dialog.items[3],"150"); du_set_text(&ui.dialog.items[5],"100"); dialog_button(0);
     assert(state().width==40 && state().selection_w==60 && state().selection_h==20);
     undo();
-    /* Edit Colours: a colour the picture does not use takes a free palette entry and becomes the foreground. */
+    /* Edit Colors retains the exact RGB choice independently of stored pixels. */
     paint_command(M_NEW); ui.dialog.kind=0; dialog_button(1); ui.dialog.kind=0;
     foreground(14); paint_command(M_COLOURS); assert(ui.dialog.kind == DU_DLG_COLOR);
     common_rgb("255","128","0");
     dialog_button(0); assert(!ui.dialog.kind);
-    uint8_t custom=state().foreground; assert(paint_rgb(custom)==0xff8200u && custom>=16);
+    uint32_t custom=state().foreground; assert(paint_rgb(custom)==0xff8000u);
     foreground(2); assert(state().foreground!=custom);
     foreground(14); assert(state().foreground==custom);                                          /* the edited box */
     paint_command(M_COLOURS); common_rgb("255","128","0"); dialog_button(0);
-    assert(state().foreground==custom);                                                          /* the same colour reuses its entry */
+    assert(state().foreground==custom);                                                          /* the same RGB value */
     foreground(15); paint_command(M_COLOURS); common_rgb("10","200","40"); dialog_button(0);
-    uint8_t second=state().foreground; assert(second!=custom && paint_rgb(custom)==0xff8200u);   /* a different entry; the first is untouched */
+    uint32_t second=state().foreground; assert(second!=custom && paint_rgb(custom)==0xff8000u);   /* another swatch; the first is untouched */
     foreground(15); assert(state().foreground==second);
     for(int i=0;i<16;i++) {
         foreground(14+i%14);
         paint_command(M_COLOURS); char v[8]; snprintf(v,sizeof(v),"%d",20+i*8);
         common_rgb(v,"7","90"); dialog_button(0);
     }
-    /* A picture that uses a palette entry keeps its colours when new ones are defined. */
+    /* Stored picture colors are independent of edited swatches. */
     foreground(2); at_click_widget(&ui,P_TOOL+T_RECT); opt(1,51); stroke(T_RECT,1,1,30,20,1);
     uint32_t used=paint_rgb(paint_pixel(10,10));
     for(int i=0;i<20;i++) { paint_command(M_COLOURS); char v[8]; snprintf(v,sizeof(v),"%d",3+i*7);
@@ -612,8 +606,8 @@ static void wallpaper_tests(const char *scratch)
     char want[1100]; snprintf(want,sizeof(want),"%s/CiukPaint.bmp",scratch);
     assert(wallpaper_calls==1 && wallpaper_mode==PAINT_WALL_TILE && !strcmp(wallpaper_file,want) && ui.dialog.kind);
     dialog_button(0);
-    struct paint_image back={0}; uint8_t pal[PAINT_COLORS*3]; palette6(pal);
-    assert(!paint_read_image(want,pal,&back) && back.w==state().width && back.h==state().height);
+    struct paint_image back={0};
+    assert(!paint_read_image(want,&back) && back.w==state().width && back.h==state().height);
     assert(paint_rgb(back.pixels[10*back.w+20])==paint_rgb(paint_pixel(20,10))); free(back.pixels);
     FILE *f=fopen(want,"rb"); uint8_t head[30]; assert(f && fread(head,1,30,f)==30 && head[0]=='B' && head[28]==24); fclose(f);   /* a 24-bit bitmap */
     paint_command(M_WALL_CENTER); assert(wallpaper_calls==2 && wallpaper_mode==PAINT_WALL_CENTER); dialog_button(0);
@@ -662,7 +656,7 @@ static void settings_and_quality(const char *scratch,const char *renders)
     dialog_button(0);
     uint32_t edited=paint_rgb(state().foreground); assert(edited!=original);
     foreground(5); foreground(6); assert(paint_rgb(state().foreground)==edited);
-    assert(!state().dirty); /* palette settings do not alter picture pixels */
+    assert(!state().dirty); /* swatch settings do not alter picture pixels */
     /* Custom dialog colors survive Cancel and a process-style restart. */
     paint_command(M_COLOURS); common_rgb("210","20","60");
     struct du_event add={.type=DU_EV_ACTIVATE,.id=-10399}; assert(ui.dialog.on_event(&ui,&add));
@@ -692,27 +686,27 @@ static void settings_and_quality(const char *scratch,const char *renders)
     paint_command(M_SAVEAS); assert(!strcmp(ui.dialog.items[8].text,"37")); dialog_button(1);
     /* Actual saved JPEG uses 37, not the codec's default or canceled 99. */
     assert(!paint_save(jpg,PAINT_JPEG));
-    uint8_t pal[PAINT_COLORS*3],px[64*48]; palette6(pal);
-    for(unsigned i=0;i<sizeof(px);i++) px[i]=(uint8_t)(16+i%100);
+    uint32_t px[64*48];
+    for(unsigned i=0;i<sizeof(px)/sizeof(px[0]);i++) px[i]=(uint8_t)(16+i%100);
     struct paint_image im={64,48,px},back={0};
-    assert(!paint_write_image_quality(reference,PAINT_JPEG,&im,pal,37));
+    assert(!paint_write_image_quality(reference,PAINT_JPEG,&im,37));
     assert(jpeg_quant(jpg)==jpeg_quant(reference));
-    assert(!paint_write_image_quality(reference,PAINT_JPEG,&im,pal,20)); int coarse=jpeg_quant(reference);
-    assert(!paint_read_image(reference,pal,&back) && back.w==64 && back.h==48); free(back.pixels);
-    assert(!paint_write_image_quality(reference,PAINT_JPEG,&im,pal,90)); assert(coarse>jpeg_quant(reference));
-    assert(!paint_read_image(reference,pal,&back) && back.w==64 && back.h==48); free(back.pixels);
+    assert(!paint_write_image_quality(reference,PAINT_JPEG,&im,20)); int coarse=jpeg_quant(reference);
+    assert(!paint_read_image(reference,&back) && back.w==64 && back.h==48); free(back.pixels);
+    assert(!paint_write_image_quality(reference,PAINT_JPEG,&im,90)); assert(coarse>jpeg_quant(reference));
+    assert(!paint_read_image(reference,&back) && back.w==64 && back.h==48); free(back.pixels);
     int previous=jpeg_quant(reference);
-    assert(paint_write_image_quality(reference,PAINT_JPEG,&im,pal,0)==-EINVAL && jpeg_quant(reference)==previous);
-    assert(paint_write_image_quality(reference,PAINT_JPEG,&im,pal,101)==-EINVAL && jpeg_quant(reference)==previous);
-    /* All-or-nothing input: invalid versions, palette indices/components,
-     * truncation and trailing data must retain the complete default state. */
-    FILE *f=fopen(cfg,"rb"); assert(f); uint8_t data[1024]; size_t n=fread(data,1,sizeof(data),f); assert(n>460 && n<sizeof(data)); fclose(f);
+    assert(paint_write_image_quality(reference,PAINT_JPEG,&im,0)==-EINVAL && jpeg_quant(reference)==previous);
+    assert(paint_write_image_quality(reference,PAINT_JPEG,&im,101)==-EINVAL && jpeg_quant(reference)==previous);
+    /* All-or-nothing input: invalid versions/quality, truncation and trailing
+     * data must retain the complete default state. */
+    FILE *f=fopen(cfg,"rb"); assert(f); uint8_t data[1024]; size_t n=fread(data,1,sizeof(data),f); assert(n==9+(28+16)*3); fclose(f);
     for(unsigned variant=0;variant<6;variant++) {
         restart(); uint8_t bad[1024]; memcpy(bad,data,n); size_t bytes=n;
         if(variant==0) bad[0]='?';
         if(variant==1) bad[8]=0;
-        if(variant==2) bad[9]=64;
-        if(variant==3) bad[9+PAINT_COLORS*3]=255;
+        if(variant==2) bad[7]='3';
+        if(variant==3) bad[8]=101;
         if(variant==4) bytes--;
         if(variant==5) bad[bytes++]=0;
         f=fopen(cfg,"wb"); assert(f && fwrite(bad,1,bytes,f)==bytes && !fclose(f));
@@ -738,7 +732,7 @@ static void shared_clipboard(void)
     assert(!du_clip_open() && !du_clip_get(DESK_CF_DIB,&dib,&bytes) && !du_clip_close());
     assert(!clip_dib_decode(dib,bytes,&rgb,&w,&h) && w==8 && h==6 && rgb[9]==copied);
     free(dib); free(rgb);
-    uint32_t foreign[4]={paint_rgb(80),paint_rgb(79),paint_rgb(79),paint_rgb(80)};
+    uint32_t foreign[4]={0xffffffu,0u,0u,0xffffffu};
     assert(!clip_dib_encode(foreign,2,2,2,&dib,&bytes));
     assert(!du_clip_open() && !du_clip_empty() && !du_clip_put(DESK_CF_DIB,dib,bytes) && !du_clip_close()); free(dib);
     du_clip_bind(transport,&paint_client); paint_command(M_PASTE);
@@ -774,7 +768,7 @@ int main(int argc,char **argv)
     for(unsigned i=0;i<sizeof(keys)/sizeof(keys[0]);i++) { if(i==3) at_chord(&ui,DU_KEY_LSHIFT,(int)keys[i]); else at_tap(&ui,(int)keys[i]); }
     image_click(190,140,1); foreground(9); stroke(T_PENCIL,10,134,190,134,1); at_click_widget(&ui,P_TOOL+T_TEXT); render(argv[2],"paint-legacy-scene");
     /* Both growing and shrinking preserve the image/history and guards. */
-    struct paint_state before=state(); uint8_t p=paint_pixel(20,20);
+    struct paint_state before=state(); uint32_t p=paint_pixel(20,20);
     uint32_t *large=calloc(800*600+1,4); assert(large); large[800*600]=0xdeadbeef;
     du_resize(&ui,large,800,600); du_render(&ui); assert(large[800*600]==0xdeadbeef && paint_pixel(20,20)==p && state().can_undo==before.can_undo);
     render(argv[2],"paint-resized"); du_resize(&ui,pixels,PAINT_W,PAINT_H); free(large);
