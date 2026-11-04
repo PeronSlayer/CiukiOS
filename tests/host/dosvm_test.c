@@ -1287,6 +1287,7 @@ static void test_memory_services(bool locked)
 #include "dosvm_speed_test.inc"
 #include "dosvm_cost_test.inc"
 #include "dosvm_exit_test.inc"
+#include "dosvm_perfdos_test.inc"
 #include "dosvm_idle_test.inc"
 #include "dosvm_fullscreen_test.inc"
 #include "dosvm_clipboard_test.inc"
@@ -1450,6 +1451,7 @@ int main(void)
     if (getenv("CIUKI_VM_AUDIO_COST")) { test_vm_source_budget(); free(ram); return 0; }
     if (getenv("CIUKI_VM_QUAKE_START")) { test_quake_start(); free(ram); return 0; }
     if (getenv("CIUKI_VM_BOOT_START")) { test_startup_boot(); free(ram); return 0; }
+    if (getenv("CIUKI_VM_PERFDOS")) { test_perfdos(); free(ram); return 0; }
     if (getenv("CIUKI_VM_EXIT_TEST")) { test_exit_cost(); free(ram); return 0; }
     if (getenv("CIUKI_VM_DISK_TRACE")) { test_disk_trace(); free(ram); return 0; }
     if (getenv("CIUKI_VM_FX4")) { test_fx4_vm_create(); test_fx4b_launch_paths(); printf("fx-4 checks=%u\n",checks); fflush(stdout); free(ram); return 0; }
@@ -1524,6 +1526,7 @@ int main(void)
 #endif
     test_101_video();
     test_exit_cost();
+    test_perfdos();
     test_idle();
     test_fullscreen_transport();
     test_fullscreen_service();

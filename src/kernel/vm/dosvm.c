@@ -365,6 +365,89 @@ static int lean_io(struct dosvm *v, struct v86_frame *f, int *error)
  * #GP that is none (INT, IRET, flags) leaves after a few compares; the
  * first imm8 access at a site takes the lean path once. */
 static struct dosvm *owner(const struct task *t);
+/* Finish an instruction retired on the entry frame. An obligation hands
+ * the already retired instruction to the ordinary tail, exactly once. */
+static bool fast_finish(struct dosvm *v, struct v86_frame *f, uint16_t port)
+{
+    bool pm = !(f->tf.eflags & V86_VM);
+    /* The successor must be safe for kernel IRET, including CS.limit.
+     * Keep a failed check retired: the ordinary tail contains the fault
+     * without repeating a time/mouse service or consuming the wheel twice. */
+    if ((pm && !dpmi_frame_check(v, f)) || !lean_after(v, f)) {
+        v->fast_retired = true; v->fast_port = port; v->fast_cause = (uint8_t)v->perf.cause;
+        (void)dosvm_io_clock(v);
+        v->perf.trap_active = false; v->perf.io_valid = false;
+        return false;
+    }
+    if (!pm) v86_prepare_return(&v->monitor, f);
+    v->perf.exits[0]++;
+    if (pm) v->perf.exits[5]++;
+    v->perf.lean_exits++; v->perf.fast_exits++;
+    if (pm && v->perf.cause == DOSVM_COST_PM_FLAGS) v->perf.control_fast[0]++;
+    if (pm && v->perf.cause == DOSVM_COST_PM_INT)
+        v->perf.control_fast[f->tf.err == (0x33u << 3 | 2) ? 2 : 1]++;
+    v->perf.phase_route = DOSVM_ROUTE_FAST;
+    perf_exit_end(v);
+    v->perf.phase = 1;
+    return true;
+}
+/* img18: Warcraft II's PM21 time polls took ~29 us per exit on the T23,
+ * although dosvm_dos_time already answered them without a reflection.
+ * PM CLI/STI took ~5 us. Use the existing service/IF emulators at the
+ * entry frame, preserving all lean eligibility and tail obligations.
+ * Duke's default PM33 position polls also avoid the V86 mouse stub.
+ * CR4.PVI alone cannot replace CLI-time flags-image tracking: PM POPFD
+ * does not restore VIF (Intel SDM 23.4). */
+static bool fast_control(struct dosvm *v, struct v86_frame *f, const struct dpmi_seg *cs,
+                         uint8_t op, unsigned len)
+{
+    if (!cs || len != 1) return false;
+    bool call = f->tf.err != 0;
+    uint8_t vector = (uint8_t)(f->tf.err >> 3);
+    if (call) {
+        uint8_t imm;
+        struct dpmi_vec h = v->dpmi.vec[vector];
+        if (op != 0xCD || (vector == 0x21 ? (uint8_t)(f->tf.eax >> 8) != 0x2C : (uint16_t)f->tf.eax != 3) ||
+            h.sel != DPMI_HOST_CS || h.off != DPMI_PM_INT + vector ||
+            !lean_fetch(v, f, cs, 1, &imm) || imm != vector) return false;
+    } else {
+        if (op != 0xFA && op != 0xFB) return false;
+        /* Same retirement of the preceding STI shadow as lean_io's
+         * #GP(0) entry. Live TF/restore obligations still refuse below. */
+        v->dpmi.shadow = false;
+    }
+    if (!lean_before(v, f)) return false;
+    /* The ordinary PM INT route validates a live plain-CLI proof at entry
+     * and carries it through IF recovery. Do not lose that proof here. */
+    if (call && !v->monitor.vif && v->dpmi.if_traced) return false;
+    if (!call) {
+        /* The ordinary emulator may resolve guest pages while proving a
+         * flags save. Entry cannot: admit only a CLI known not to save
+         * flags and an STI with no pending IRQ/step to decode. */
+        dosvm_pic_cascade(&v->monitor);
+        if (dosvm_pic_pending(&v->monitor) >= 0) return false;
+        if (op == 0xFA && v->monitor.vif) {
+            uint8_t previous;
+            if (!f->tf.eip) return false;
+            struct v86_frame before = *f; before.tf.eip--;
+            if (!lean_fetch(v, &before, cs, 0, &previous) || previous == 0x9C ||
+                (previous >= 0x58 && previous <= 0x5F)) return false;
+        }
+    }
+    perf_io_begin(v, true);
+    v->perf.trap_active = true; v->perf.trap_cycles = 0; v->perf.io_valid = false;
+    if (call) {
+        uint16_t ax = (uint16_t)f->tf.eax;
+        uint64_t begin = perf_monitor_stamp(v);
+        bool handled = vector == 0x21 ? dosvm_dos_time(v, f) : dosvm_mouse_query(v, f);
+        if (!handled) { v->perf.trap_active = false; return false; }
+        f->tf.eip = (f->tf.eip + 2) & (cs->big ? UINT32_MAX : 0xFFFFu);
+        v->perf.cause = DOSVM_COST_PM_INT; v->perf.soft_valid = true;
+        dpmi_lean_retire(v, f);
+        perf_vector_end(v, 2, vector, ax, begin);
+    } else dpmi_entry_flags(v, f, cs, op);
+    return fast_finish(v, f, 0);
+}
 /* The IRQ-off part of dosvm_trap_fast; its I/O time on the phase clock. */
 static bool fast_retire(struct dosvm *v, struct trap_frame *tf, const struct dpmi_seg *cs,
                         uint8_t op, unsigned len, uint16_t port, bool select)
@@ -429,37 +512,24 @@ static bool fast_retire(struct dosvm *v, struct trap_frame *tf, const struct dpm
         v->monitor.stats.insn[write ? V86_OUT : V86_IN]++;
         if (v->dpmi.active) v->dpmi.if_steps = 0; /* dpmi_deliver's if_recovery_end */
     }
-    if (!lean_after(v, f)) {
-        /* An obligation: dosvm_trap runs the ordinary tail only. */
-        v->fast_retired = true; v->fast_port = port; v->fast_cause = (uint8_t)v->perf.cause;
-        (void)dosvm_io_clock(v);
-        v->perf.trap_active = false; v->perf.io_valid = false;
-        return false;
-    }
-    if (!pm) v86_prepare_return(&v->monitor, f);   /* fx-27's lean return sequence */
-    v->perf.exits[0]++;
-    if (pm) v->perf.exits[5]++;
-    v->perf.lean_exits++; v->perf.fast_exits++;
-    v->perf.phase_route = DOSVM_ROUTE_FAST;
-    perf_exit_end(v);
-    v->perf.phase = 1;      /* guest time starts at the closing stamp */
-    return true;
+    return fast_finish(v, f, port);
 }
 bool dosvm_trap_fast(struct trap_frame *tf)
 {
-    if (tf->vector != 13 || tf->err) return false;
+    if (tf->vector != 13 || (tf->err && tf->err != (0x21u << 3 | 2) && tf->err != (0x33u << 3 | 2))) return false;
     struct dosvm *v = owner(g_current);
     if (!v || !v->continuation || v->fast_retired) return false;
     bool pm = !(tf->eflags & V86_VM);
+    if (tf->err && !pm) return false;
     /* trap_dispatch hands a ring-3 frame to the monitor only for a running
      * DPMI client (dosvm_client); anything else keeps its ordinary route. */
     if (pm != v->frame_pm || (pm && !v->dpmi.active)) return false;
-    /* Decode only a likely port access: DX names a hot port (IN/OUT AL,DX)
-     * or lean_io met a hot imm8 access at this CS:EIP. Anything else (INT,
-     * IRET, flags, other ports) leaves here for a dozen instructions. */
+    /* V86 decodes only a likely hot port access. PM additionally offers
+     * CLI/STI and the selected IDT faults for register-only services. */
     uint16_t dx = (uint16_t)tf->edx;
-    if (dx != 0x3C4 && dx != 0x3C5 && dx != 0x3CE && dx != 0x3CF && !fast_port(v, dx) &&
-        !fast_site_known(v, pm, (uint16_t)tf->cs, tf->eip)) return false;
+    bool likely_port = dx == 0x3C4 || dx == 0x3C5 || dx == 0x3CE || dx == 0x3CF || fast_port(v, dx) ||
+        fast_site_known(v, pm, (uint16_t)tf->cs, tf->eip);
+    if (!pm && !likely_port) return false;
     /* The monitor's time starts here, refused or not: dosvm_perf_enter
      * and dosvm_trap find phase 2 and keep this stamp (or, as dosvm_trap,
      * an earlier monitor stamp still pending). */
@@ -478,6 +548,17 @@ bool dosvm_trap_fast(struct trap_frame *tf)
         wide = !wide;
         if (!lean_fetch(v, f, cs, len++, &op)) return false;
     }
+    if (tf->err || (pm && (op == 0xFA || op == 0xFB))) {
+        crit_begin();
+        if (crit_label) crit_label("dosvm_control");
+        dosvm_perf_mark(v, DOSVM_PH_DISPATCH);
+        v->perf.io_raw = true;
+        bool retired = fast_control(v, f, cs, op, len);
+        v->perf.io_raw = false;
+        if (!retired) dosvm_perf_mark(v, DOSVM_PH_ENTRY);
+        return retired;
+    }
+    if (!likely_port) return false;
     uint16_t port = (uint16_t)tf->edx;
     bool select = (op == 0xEE || (op == 0xEF && !wide)) &&
         (port == 0x3C4 || port == 0x3C5 || port == 0x3CE || port == 0x3CF);
@@ -1479,11 +1560,13 @@ bool dosvm_trap(struct trap_frame *tf)
     dosvm_perf_mark(v, DOSVM_PH_DISPATCH);
     int lean_error = 0, lean = 0;
     if (v->fast_retired) {
-        /* fx-doomwin, fx-exitcost: dosvm_trap_fast retired the port access already. */
+        /* dosvm_trap_fast retired the instruction already. */
         v->fast_retired = false;
         lean = 2;
         v->perf.cause = v->fast_cause;
-        v->perf.io_port = v->fast_port; v->perf.io_valid = true;
+        v->perf.io_port = v->fast_port;
+        v->perf.io_valid = v->fast_cause != DOSVM_COST_PM_FLAGS && v->fast_cause != DOSVM_COST_PM_INT;
+        v->perf.soft_valid = v->fast_cause == DOSVM_COST_PM_INT;
         if (v->fast_error) {
             int e = v->fast_error;
             v->fast_error = 0;

@@ -130,6 +130,16 @@ void dosvm_mouse_wheel(struct dosvm *v, int32_t delta)
 }
 static uint16_t wheel_byte(int value)
 { return (uint16_t)((uint16_t)(uint8_t)mouse_clamp(value,-128,127)<<8); }
+/* The default DPMI handler can answer this register-only query without
+ * four V86/PM exits, but a real-mode mouse hook must still run. The ROM
+ * stub is immutable; the IVT remains guest writable, so check every call. */
+bool dosvm_mouse_query(struct dosvm *v, struct v86_frame *f)
+{
+    uint32_t target;
+    if ((uint16_t)f->tf.eax != 3 || dosvm_read_resident(v, 0x33 * 4, &target, 4) ||
+        target != (0xF000u << 16 | 0x330u)) return false;
+    return dosvm_mouse_bios(v, f) == 0;
+}
 int dosvm_mouse_bios(struct dosvm *v, struct v86_frame *f)
 {
     struct dosvm_mouse *m = &v->mouse;

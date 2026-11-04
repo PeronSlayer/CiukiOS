@@ -81,6 +81,7 @@ void kmain(uint32_t magic, uint32_t bi_phys)
     vmm_tlb_state(&tlb);
     klog("[mm] tlb pse=%u pge=%u large_pages=%u large_ro=%u kernel_tables=%u cpuid_pse=%u cpuid_pge=%u",
          tlb.pse, tlb.pge, tlb.large, tlb.large_ro, tlb.tables, g_cpu_pse, g_cpu_pge);
+    klog("[cpu] dos_if cpuid_vme_pvi=%u vme=0 pvi=0 policy=software-flags-tracking", g_cpu_vme);
     registry_init();
     fpu_init();
     sched_init();
