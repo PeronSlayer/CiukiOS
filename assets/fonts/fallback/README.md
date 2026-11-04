@@ -48,7 +48,9 @@ GDI and libfont retain their existing byte/PUA behavior and face-local indices.
 Semantic Unicode values in the mapping are build-time identities only.
 
 `wingdings-metrics.json` records the previous replacement's numeric line
-metrics, maximum advance (2186), and 49 advances; they are preserved. New
+metrics, strikeout (102/530 design units), subscript/superscript sizes and
+offsets, installable embedding (`fsType = 0`), maximum advance (2186), and
+49 advances; they are preserved. New
 advances are capped at that maximum. Noto outlines are uniformly
 scaled/translated into each cell and the old ascent/descent. This is a
 semantic replacement, with different outlines, not proprietary pixel parity.
@@ -78,3 +80,7 @@ outline to the semantic source selected by the reviewed oracle. Raster
 goldens cover 14 representative symbols at 12, 20 and 32 px, plus an actual
 GDI-rendered checklist document. `--prepare-symbol-goldens` updates these
 only after an intentional reviewed asset change; ordinary runs never repin.
+The source audit also rebuilds the shipped font twice and compares exact bytes.
+The fallback tests pin the legacy OS/2 values directly and through GDI outline
+metrics, and render a strikeout run with a 1 px bar 5 px above the baseline
+at a 20 px em.

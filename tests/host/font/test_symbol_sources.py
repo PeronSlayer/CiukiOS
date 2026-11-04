@@ -6,6 +6,9 @@ uniform affine transform prove that the output retains that actual pictogram.
 """
 # SPDX-License-Identifier: MIT
 from pathlib import Path
+import subprocess
+import sys
+import tempfile
 import unittest
 
 from fontTools.ttLib import TTFont
@@ -15,6 +18,16 @@ ASSETS = ROOT / 'assets/fonts/fallback'
 
 
 class SymbolSourceTests(unittest.TestCase):
+    def test_offline_rebuild_is_byte_identical(self):
+        out = ROOT / 'build/host/font-symbol-sources'
+        out.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=out) as temp:
+            for name in ('first.ttf', 'second.ttf'):
+                rebuilt = Path(temp) / name
+                subprocess.run([sys.executable, str(ASSETS / 'build_wingdings.py'),
+                                '--output', str(rebuilt)], check=True)
+                self.assertEqual(rebuilt.read_bytes(), (ASSETS / 'wingding.ttf').read_bytes())
+
     def test_every_outline_has_the_declared_licensed_identity(self):
         expected = [line.split('\t') for line in Path(__file__).with_name('wingdings-expected.tsv').read_text().splitlines()
                     if line and not line.startswith('#')]

@@ -8,6 +8,17 @@
     "lineGap": 0
   },
   "os2": {
+    "fsType": 0,
+    "ySubscriptXSize": 1331,
+    "ySubscriptYSize": 1433,
+    "ySubscriptXOffset": 0,
+    "ySubscriptYOffset": 286,
+    "ySuperscriptXSize": 1331,
+    "ySuperscriptYSize": 1433,
+    "ySuperscriptXOffset": 0,
+    "ySuperscriptYOffset": 983,
+    "yStrikeoutSize": 102,
+    "yStrikeoutPosition": 530,
     "sTypoAscender": 1638,
     "sTypoDescender": -410,
     "sTypoLineGap": 0,

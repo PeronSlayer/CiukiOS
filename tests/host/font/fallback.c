@@ -167,6 +167,17 @@ static void symbol_document(HDC dc, HFONT original, const char *dir) {
                                      0x6c, 0x6f, 0xef, 0xf0, 0xfb, 0xfc, 0xfd, 0xfe};
   HFONT symbols = font("Wingdings", -20, 400, 0, SYMBOL_CHARSET);
   SelectObject(dc, symbols);
+  unsigned n = GetOutlineTextMetricsA(dc, 0, NULL); assert(n >= sizeof(OUTLINETEXTMETRICA));
+  OUTLINETEXTMETRICA *otm = malloc(n); assert(otm);
+  assert(GetOutlineTextMetricsA(dc, n, otm) == n);
+  assert(otm->otmEMSquare == 2048 && otm->otmfsType == 0);
+  /* Legacy design units rounded to pixels at a 20 px em. */
+  assert(otm->otmptSubscriptSize.x == 13 && otm->otmptSubscriptSize.y == 14);
+  assert(otm->otmptSubscriptOffset.x == 0 && otm->otmptSubscriptOffset.y == 3);
+  assert(otm->otmptSuperscriptSize.x == 13 && otm->otmptSuperscriptSize.y == 14);
+  assert(otm->otmptSuperscriptOffset.x == 0 && otm->otmptSuperscriptOffset.y == 10);
+  assert(otm->otmsStrikeoutSize == 1 && otm->otmsStrikeoutPosition == 5);
+  free(otm);
   TEXTMETRICA before, after; assert(GetTextMetricsA(dc, &before));
   for (unsigned size = 12; size <= 32; size += size == 12 ? 8 : 12) {
     HFONT sized = font("Wingdings", -(int)size, 400, 0, SYMBOL_CHARSET);
@@ -217,6 +228,44 @@ static void symbol_document(HDC dc, HFONT original, const char *dir) {
   test_save(dir, "semantic-document", &dib);
   DeleteDC(document); assert(DeleteObject(text));
   SelectObject(dc, original); assert(DeleteObject(symbols));
+}
+static void symbol_strikeout(void) {
+  /* A real Wingdings run with a blank cell between pictograms exposes the
+   * bar independently of the outlines. Compare every pixel to the plain run:
+   * at 20 px the legacy 102/530 stroke is 1 px, 5 px above the baseline. */
+  static const WCHAR run[] = {0x6f, 0x20, 0xfc};
+  uint32_t pixels[2][128 * 64] = {{0}};
+  HFONT plain = font("Wingdings", -20, 400, 0, SYMBOL_CHARSET);
+  LOGFONTA lf; assert(GetObjectA(plain, sizeof(lf), &lf) == sizeof(lf));
+  lf.lfStrikeOut = TRUE;
+  HFONT struck = CreateFontIndirectA(&lf); assert(struck);
+  SIZE extent = {0};
+  for (unsigned i = 0; i < 2; i++) {
+    struct w32_dib dib = test_dib(pixels[i], 128, 64, 32, 0, 1);
+    HDC dc = w32_gdi_surface_dc(&dib, (POINT){0, 0}, 0, 0); assert(dc);
+    SelectObject(dc, i ? struck : plain);
+    TEXTMETRICA tm; assert(GetTextMetricsA(dc, &tm) && !!tm.tmStruckOut == !!i);
+    SetTextColor(dc, 0xffffff); SetBkMode(dc, TRANSPARENT); SetTextAlign(dc, TA_BASELINE);
+    SIZE size; assert(GetTextExtentPoint32W(dc, run, 3, &size));
+    if (!i) extent = size;
+    else assert(size.cx == extent.cx && size.cy == extent.cy);
+    assert(TextOutW(dc, 4, 40, run, 3));
+    assert(DeleteDC(dc));
+  }
+  assert(extent.cx > 40 && extent.cx < 100);
+  unsigned changed = 0;
+  for (unsigned y = 0; y < 64; y++) {
+    for (unsigned x = 0; x < 128; x++) {
+      unsigned at = y * 128 + x;
+      uint32_t expected = pixels[0][at];
+      if (y == 35 && x >= 4 && x < 4 + (unsigned)extent.cx) expected = 0xffffff;
+      assert(pixels[1][at] == expected);
+      changed += pixels[1][at] != pixels[0][at];
+    }
+  }
+  assert(changed > 20);
+  assert(DeleteObject(plain) && DeleteObject(struck));
+  puts("PASS Wingdings legacy outline metrics, installable embedding and strikeout rendering");
 }
 int main(int argc, char **argv) {
   assert(argc == 2); native(argv[1]); native_symbols(argv[1]);
@@ -281,6 +330,7 @@ int main(int argc, char **argv) {
     SelectObject(dc, original); assert(DeleteObject(sym));
   }
   symbol_document(dc, original, argv[1]);
+  symbol_strikeout();
   /* Discovered before any AddFontResource call: real Fixedsys beats the alias. */
   HFONT found = font("Fixedsys", -7, 400, 0, ANSI_CHARSET); SelectObject(dc, found);
   assert(GetTextMetricsA(dc, &after) && after.tmHeight == 8 && !(after.tmPitchAndFamily & TMPF_TRUETYPE));

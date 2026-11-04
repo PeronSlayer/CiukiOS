@@ -630,3 +630,21 @@ and real document text drawing against reviewed raster goldens.
 licensed Noto source: contour topology and a uniformly scaled/translated
 outline must match within integer-coordinate rounding. It uses the reviewed
 oracle rather than the production map or builder, and requires FontTools.
+
+The fx-os-symbols review follow-up preserves the previous replacement's OS/2
+decoration and script metrics as explicit build inputs: strikeout size/position
+102/530; subscript size 1331/1433 and offset 0/286; superscript size 1331/1433
+and offset 0/983 (design units). The previous TTF's SHA-256 matches
+`wingdings-metrics.json`'s `previous_sha256`; these are numeric metrics, with
+no previous outlines incorporated. Microsoft's
+[OS/2 metric definitions](https://learn.microsoft.com/en-us/typography/opentype/spec/os2#ysubscriptxsize)
+specify script sizes and offsets in design units, with positive strikeout
+positions above the baseline. At a 20 px em, GDI must retain a 1 px strikeout
+5 px above the baseline and nonzero script sizes. Explicitly preserve
+`fsType = 0` (installable embedding): the
+[OS/2 embedding specification](https://learn.microsoft.com/en-us/typography/opentype/spec/os2#fstype)
+distinguishes that from value 4, which limits documents to Preview & Print.
+The retained OFL license permits embedding. Never inherit these fields from
+FontBuilder defaults. Regressions assert raw OS/2 and GDI outline metrics,
+compare a struck Wingdings run to its plain pixels plus the expected bar,
+and rebuild twice byte-for-byte; existing symbol/document goldens stay fixed.

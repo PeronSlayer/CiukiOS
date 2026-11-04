@@ -12,14 +12,14 @@
     "symbol.sfd": "b146fffd2713a55b7f5101f32b3199b47542c2d5234f61cb5626ce2c886193d6",
     "symbol.ttf": "d79da0fbd9a9f3cf806059bb1f2c9d7ce43dd9e3e4c7d4dcc5d9f2759b81196f",
     "wingding.sfd": "6d8d42e70c405f41d9a9a3c54479cee0b022b5b0509ab8c9ada0402ac3007478",
-    "wingding.ttf": "6e5c940ad486098c065f65ba94f10ddc096cefe8377597264b89986575315fe5",
+    "wingding.ttf": "79add9510588bac92612385a554202da0a5bab2f343703551a341953de6724a1",
     "NotoSansSymbols.source": "d0e98e9a2c046594c5021437273943be7e79e0fd980fde125279e22302212595",
     "NotoSansSymbols2.source": "c4a0a80f0041ce4be81e2478faad22776d23edb98ae3f0d19bd37044820ecf9d",
     "NOTO-SYMBOLS-OFL.txt": "b118dd41337806a5d4797052c77caf3bd096aed783e5eb21b4d11154351e1ac0",
     "NOTO-SYMBOLS-AUTHORS.txt": "b368edd0d6d8e96488ee2d1fccb56d7dd05bdf13c2863331c9e408ca2cd3bd41",
     "wingdings-map.tsv": "47656a8e8daccac71cce41a9fd1784fa942933590bba9a2e39970c7604d70dc6",
-    "wingdings-metrics.json": "4e5f70de35afca29cc69270ced7eb0287d721c9c8bbb831cdc008294ba31fc46",
-    "build_wingdings.py": "5a67237bc4af989a1596a72af54a01f907e55bebf5883fe4cf6c7459d26cac81"
+    "wingdings-metrics.json": "d5433b39fa2182c257b4b047ab07a13e9ed53e3ff29d5f6f6db4a219b915302d",
+    "build_wingdings.py": "c372f4353a7b50ac7bd377a28596a846221ccedb936a447e8278c045e5ceaf31"
   },
   "wingdings_source": {
     "project": "https://github.com/notofonts/symbols",

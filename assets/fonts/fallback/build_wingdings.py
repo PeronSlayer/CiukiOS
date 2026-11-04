@@ -101,6 +101,8 @@ def build(output):
         font.setupGlyf(glyphs)
         font.setupHorizontalMetrics(advances)
         font.setupHorizontalHeader(**metrics['hhea'])
+        # Pin embedding rights and decoration/script metrics as well as line
+        # metrics: omitted fields inherit incompatible FontBuilder defaults.
         font.setupOS2(**metrics['os2'], ulCodePageRange1=0x80000000,
                       ulCodePageRange2=0, usWeightClass=400, usWidthClass=5)
         font.font['OS/2'].panose.bFamilyType = 5  # decorative / symbol

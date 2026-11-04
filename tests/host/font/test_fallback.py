@@ -143,6 +143,18 @@ def remove_codepoint(path, cp):
 
 
 class FallbackTests(unittest.TestCase):
+    def test_legacy_symbol_decoration_and_script_metrics(self):
+        # Independent constants from the previous Wine TTF (cf5784b5...),
+        # not from the builder's metrics input or FontTools defaults.
+        os2 = table((SYMBOLS / 'wingding.ttf').read_bytes(), b'OS/2')
+        self.assertEqual(struct.unpack_from('>8h', os2, 10),
+                         (1331, 1433, 0, 286, 1331, 1433, 0, 983))
+        self.assertEqual(struct.unpack_from('>2h', os2, 26), (102, 530))
+
+    def test_symbol_installable_embedding_permissions(self):
+        os2 = table((SYMBOLS / 'wingding.ttf').read_bytes(), b'OS/2')
+        self.assertEqual(struct.unpack_from('>H', os2, 8)[0], 0)
+
     def test_declared_semantics_symbol_cmap_and_provenance(self):
         expected = expected_symbols()
         declared = {int(byte, 16): int(cp, 16)
