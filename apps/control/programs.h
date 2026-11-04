@@ -18,6 +18,7 @@ struct cp_program_store {
     void (*log)(void *,const char *);
     int (*persist)(void *); /* durable icon/settings cleanup before deleting records */
     void (*forget_icon)(void *,const char *);
+    int (*check_remove)(void *,const char *); /* optional host bridge, 0/-errno */
     /* sec-user-04: the session's committed profile root (USERPROFILE, e.g.
      * /Windows/Profiles/u000003e8), NULL without a profile session. Its
      * Start Menu/Programs and Documents/Desktop (contract 8.2) are searched
@@ -61,13 +62,20 @@ struct cp_program_file { const char *path; unsigned shared; };
 int cp_program_register(struct cp_program_store *,const char *id,const struct desk_uninstall_entry *,const struct cp_program_file *,unsigned);
 int cp_program_import(struct cp_program_store *,const char *manifest);
 int cp_program_remove(struct cp_program_store *,const struct desk_uninstall_entry *);
-/* fx-accuninst G9: remove = finish(begin). begin runs the uninstaller, the
+/* Synchronous adapter: remove = finish(begin). begin runs the uninstaller, the
  * kernel removal or the deletion and may take minutes: it touches neither
  * icons nor settings and runs on a worker. finish removes the shortcuts
  * (icon identities persisted first), the pending marker, and writes the
- * record: the UI thread, which owns the settings. */
+ * record. Interactive exact ownership uses load/icons/commit below: finish
+ * is a synchronous adapter for noninteractive callers and legacy cleanup. */
 int cp_program_remove_begin(struct cp_program_store *,const struct desk_uninstall_entry *);
 int cp_program_remove_finish(struct cp_program_store *,const struct desk_uninstall_entry *,int);
+/* Exact ownership: worker loads/scans, UI changes icons only, worker commits
+ * after the caller has asynchronously persisted the UI's settings snapshot. */
+struct cp_program_cleanup;
+int cp_program_remove_load(struct cp_program_store *,const struct desk_uninstall_entry *,struct cp_program_cleanup **);
+void cp_program_remove_icons(struct cp_program_store *,const struct cp_program_cleanup *);
+int cp_program_remove_commit(struct cp_program_store *,const struct desk_uninstall_entry *,struct cp_program_cleanup *,int);
 int cp_program_shortcuts(struct cp_program_store *,const char *);
 int cp_program_restore_shortcut(struct cp_program_store *,const char *);
 void cp_program_record(struct cp_program_store *,const struct desk_uninstall_entry *,int);

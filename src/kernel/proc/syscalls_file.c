@@ -314,6 +314,8 @@ static int file_info_call(struct file_operation *op, const struct trap_frame *tf
     if (caught()) err = -EINTR;
     else if (record.operation == CIUKI_FILE_INFO_SET)
         err = px_file_info_set_as_locked(s, op->cwd, op->path[0], &record, px_process_subject(op->process));
+    else if (record.operation == CIUKI_FILE_INFO_CHECK_REMOVE)
+        err = px_remove_check_as_locked(s, op->cwd, op->path[0], false, px_process_subject(op->process));
     else {
         struct px_path result; /* sec-k03: READ through the subject's resolver */
         err = px_resolve_as_locked(s, op->cwd, op->path[0], false, px_process_subject(op->process), &result);

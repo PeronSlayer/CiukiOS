@@ -10,6 +10,9 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __i386__
+#include <ciuki/fileinfo.h>
+#endif
 /* The native FAT namespace has no symbolic links or lstat ABI. Host fixtures
  * use lstat so a symlink can never widen a removal beyond its fixture tree. */
 #ifdef __i386__
@@ -91,6 +94,19 @@ static int system_path(const char *location)
  * use with ERROR_SHARING_VIOLATION and of a read-only one with
  * ERROR_ACCESS_DENIED). */
 #define WALK_PROBE 2
+static int program_delete_check(const char *name)
+{
+#ifdef __i386__
+    return ciuki_file_check_remove(name) ? -errno : 0;
+#else
+    /* POSIX unlink authority lives in the parent directory. Host production
+     * VFS tests additionally bridge to the native check through the store. */
+    char parent[1024];if(strlen(name)>=sizeof(parent))return -ENAMETOOLONG;
+    strcpy(parent,name);char *slash=strrchr(parent,'/');if(!slash)return -EINVAL;
+    if(slash==parent)slash[1]=0;else *slash=0;
+    return access(parent,W_OK|X_OK) ? -errno : 0;
+#endif
+}
 static int walk(const char *name,unsigned depth,unsigned *budget,int remove,uint64_t *size)
 {
     if(!depth || !*budget)return -E2BIG;
@@ -99,6 +115,7 @@ static int walk(const char *name,unsigned depth,unsigned *budget,int remove,uint
     if(!S_ISDIR(st.st_mode) && !S_ISREG(st.st_mode))return -EINVAL;
     *size+=(uint64_t)st.st_blocks*512u;
     if(remove==WALK_PROBE && S_ISREG(st.st_mode)){
+        int e=program_delete_check(name);if(e)return e;
         int fd=open(name,O_RDWR);
         if(fd<0)return errno==ETXTBSY ? -EBUSY : -errno;
         if(close(fd))return -errno;
@@ -484,8 +501,8 @@ int cp_program_list(struct cp_program_store *s,struct desk_uninstall_entry *out,
         uninstall_location(&out[i]);
         program_icon(s,&out[i]);
         out[i].kind=DESK_PROGRAM_WIN32;out[i].disk_bytes=(uint64_t)out[i].estimated_kb*1024;
-        if(out[i].system_component || system_path(out[i].location))out[i].no_remove=1;
         int owned=own_attach(s,&out[i]);if(owned)return owned;
+        if(out[i].system_component || (out[i].ownership[0] ? !own_root_allowed(s,out[i].location) : system_path(out[i].location)))out[i].no_remove=1;
         if(!out[i].command[0] && !out[i].ownership[0])out[i].no_remove=1;
     }
     if(s->paged && !s->registry_page && n){
@@ -648,7 +665,8 @@ int cp_program_remove_begin(struct cp_program_store *s,const struct desk_uninsta
 {
     if(!s || !r)return -EINVAL;
     int result=0;uint64_t epoch=0;
-    if(r->no_remove || r->system_component || (r->kind!=DESK_PROGRAM_DOSC && system_path(r->location)))result=-EPERM;
+    if(r->no_remove || r->system_component || (r->kind!=DESK_PROGRAM_DOSC &&
+        (r->ownership[0] ? !own_root_allowed(s,r->location) : system_path(r->location))))result=-EPERM;
     else if(r->ownership[0] && (r->kind!=DESK_PROGRAM_WIN32 || !r->command[0]))return own_remove(s,r);
     else if(r->kind==DESK_PROGRAM_WIN32){
         epoch=s->epoch ? s->epoch(s->ctx) : 0;

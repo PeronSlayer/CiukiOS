@@ -42,6 +42,19 @@ def tool(*args):
 
 @unittest.skipUnless(shutil.which('mkfs.fat') and shutil.which('mcopy') and shutil.which('fsck.fat') and shutil.which('clang'),
                      'clang, dosfstools and mtools required')
+class TitleProtocolTests(unittest.TestCase):
+    def test_versioned_wire_rows(self):
+        parent=ROOT/'build/host/dos';parent.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=parent) as temporary:
+            binary=Path(temporary)/'titles_protocol'
+            subprocess.run(['clang',*FLAGS,'-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
+                            str(ROOT/'tests/host/dos/titles_protocol_test.c'),str(ROOT/'src/kernel/lib/fmt.c'),
+                            '-o',str(binary)],check=True,env=ENV)
+            subprocess.run([binary],check=True,env=ENV)
+
+
+@unittest.skipUnless(shutil.which('mkfs.fat') and shutil.which('mcopy') and shutil.which('fsck.fat') and shutil.which('clang'),
+                     'clang, dosfstools and mtools required')
 class TitlesTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -258,6 +271,20 @@ class TitlesTests(unittest.TestCase):
         # A deleted cursor still has an unambiguous successor.
         self.run_driver(journal, 'remove', 'I000')
         self.assertIn('title I001 ', self.run_driver(journal, 'page', 'I000'))
+
+    def test_legacy_capacity_keeps_nine_ordinary_titles(self):
+        part=self.dir/'legacy-nine.part'
+        shutil.copyfile(self.dir/'user.part',part)
+        for i in range(7):
+            tool('mmd','-i',part,'::/GAME/OLD%d' % i)
+            tool('mcopy','-i',part,self.dir/'payload.bin','::/GAME/OLD%d/RUN.EXE' % i)
+        journal=self.journal_for(part,'legacy-nine')
+        listing=self.run_driver(journal,'list')
+        self.assertIn('list error=0 count=9',listing)
+        self.assertEqual(set(re.findall(r'^title (\S+) ',listing,re.M)),
+                         {'CIUKTEST','SECOND'} | {'OLD%d' % i for i in range(7)})
+        page=self.run_driver(journal,'page')
+        self.assertIn('page error=0 count=8 more=1',page)
 
     def test_power_cut_at_every_record_boundary(self):
         journal = self.copy('cut.cow')

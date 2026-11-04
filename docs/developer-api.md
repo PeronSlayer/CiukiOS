@@ -3295,6 +3295,13 @@ AX=5700h/5701h read and write the same directory entry.
 #define CIUKI_FILE_INFO_VERSION 1u
 #define CIUKI_FILE_INFO_GET 0u
 #define CIUKI_FILE_INFO_SET 1u
+```
+
+Read-only unlink preflight: zero payload, same subject/lease/sharing and
+file restrictions as unlink. No reservation; unlink checks again.
+
+```c
+#define CIUKI_FILE_INFO_CHECK_REMOVE 2u
 #define CIUKI_ATTR_READONLY 0x01u
 #define CIUKI_ATTR_HIDDEN 0x02u
 #define CIUKI_ATTR_SYSTEM 0x04u
@@ -6144,10 +6151,12 @@ G17 owner-bound visible OEM text and window execution policy. No pointers.
 
 Installed MS-DOS programs on the caller's private DOS Box C: explicit
 C:\CIUKOWN records plus the existing C:\GAME directory discovery fallback.
-Own-session; no VM handle. TITLE_LIST: text.buffer/text.capacity (16..4096)
-receive "ID\tKIB\tC:\\actual\\root\n" lines. name is an optional exclusive
-identity cursor (empty starts enumeration); changed=bytes, reason=count,
-state=1 when the journal exists, focused=1 when another page exists.
+Own-session; no VM handle. TITLE_LIST: text.buffer/text.capacity (16..4096).
+Version 1: complete bounded "NAME\tKIB\n" list, other inputs zero;
+ENOSPC if it does not fit. TITLE_PAGE_VERSION: "ID\tKIB\tC:\\actual\\root\n"
+rows, name is an exclusive cursor (empty starts enumeration), focused=1
+when another page exists. Both: changed=bytes, reason=count, state=1 when
+the journal exists. Version negotiation: unsupported => EOPNOTSUPP.
 TITLE_REMOVE: name is OWN:<id> for a record (id: up to eight DOS characters)
 or an inferred 8.3 directory name. changed=KiB; exact owned files/metadata
 or the inferred tree commit in one transaction. Record claims and base
@@ -6158,6 +6167,13 @@ ENOENT for no such program. No record is retroactively attributed.
 #define CIUKI_DOSVM_TITLE_LIST 24u
 #define CIUKI_DOSVM_TITLE_REMOVE 25u
 #define CIUKI_DOSVM_TITLE_TEXT_MAX 4096u
+```
+
+TITLE_LIST only: explicit opt-in to paged ID/KiB/root rows, name cursor
+and focused continuation. Version 1 keeps complete NAME/KiB rows.
+
+```c
+#define CIUKI_DOSVM_TITLE_PAGE_VERSION 2u
 #define CIUKI_DOSVM_TEXT_BYTES 48u
 struct ciuki_dosvm_text_chunk {
     uint32_t row;
@@ -8393,6 +8409,12 @@ SPDX-License-Identifier: MIT
 #ifndef CIUKI_SDK_FILEINFO_H
 #define CIUKI_SDK_FILEINFO_H
 #include <ciuki/abi.h>
+```
+
+Read-only preflight of native unlink, 0 or -1/errno; does not reserve it.
+
+```c
+int ciuki_file_check_remove(const char *path);
 ```
 
 G6: FAT attributes, created/accessed/modified times, size on disk and the

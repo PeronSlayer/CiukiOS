@@ -26,7 +26,7 @@ class AddRemoveTests(unittest.TestCase):
         work=ROOT/'build/host/f2-87';work.mkdir(parents=True,exist_ok=True)
         with tempfile.TemporaryDirectory(dir=work) as temporary:
             for source in ('fs/program_tree.c','vm/dosvm_programs.c','vm/dosvm_client.c','vm/dosvm_disk.c','vm/dosvm.c','proc/supervisor.c',
-                           'vm/dos_titles.c','vm/dosvm_titles.c'):  # fx-accuninst
+                           'vm/dos_titles.c','vm/dosvm_titles.c','proc/posixpath.c','proc/syscalls_file.c'):  # ownership preflight
                 subprocess.run(['clang',*flags,'-I'+str(ROOT/'src/kernel/include'),'-c',ROOT/'src/kernel'/source,
                                 '-o',Path(temporary)/(Path(source).stem+'.o')],check=True)
 

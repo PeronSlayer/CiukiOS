@@ -26,10 +26,18 @@ static int stopped, expected_timeout, waits, fail_send, event_mode;
 static struct cp_main *event_panel;
 static int (*adopted)(struct cp_main *);   /* fx-uaccounts: event_mode 2 check; NULL = program inventory */
 static uint32_t pixels[CP_WIDTH*CP_HEIGHT];
+static unsigned settings_reloads,program_reloads;
 int cp_decoder_fd(void) { return -1; } /* No preview requested by these fixtures. */
 uint64_t du_now(void) { return virtual_ns; }
 int du_window_queue(struct du_window *w,struct ciuki_message *msg)
-{ (void)w; (void)msg; return 0; }
+{
+    (void)w;
+    if (msg->data[1]==DESK_SETTINGS) {
+        if (desk_get32(msg->data+8)==DESK_SETTINGS_RELOAD) settings_reloads++;
+        if (desk_get32(msg->data+8)==DESK_SETTINGS_PROGRAMS) program_reloads++;
+    }
+    return 0;
+}
 int du_window_set_title(struct du_window *w,const char *title)
 { (void)w; (void)title; return 0; }
 void du_window_close(struct du_window *w) { w->closing=1; }
@@ -117,16 +125,37 @@ int cp_program_restore_shortcut(struct cp_program_store *store,const char *path)
 { (void)store; (void)path; assert(!"list-only worker must not install shortcuts"); return -ENOSYS; }
 /* fx-accuninst: the inventory record and names (programs.c is not linked). */
 static unsigned program_reports;
+static pthread_t removal_ui;
+static pthread_mutex_t removal_lock=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t removal_changed=PTHREAD_COND_INITIALIZER;
+static unsigned removal_stage,removal_release,removal_icons,removal_records;
+static int removal_testing,removal_expected_error;
+static void removal_gate(unsigned stage)
+{
+    assert(!pthread_equal(pthread_self(),removal_ui));
+    pthread_mutex_lock(&removal_lock);removal_stage=stage;pthread_cond_broadcast(&removal_changed);
+    while(removal_release<stage)pthread_cond_wait(&removal_changed,&removal_lock);
+    pthread_mutex_unlock(&removal_lock);
+}
 void cp_program_report(struct cp_program_store *store,const struct desk_uninstall_entry *e,int count,uint32_t *digest)
 { (void)store; (void)e; (void)count; (void)digest; program_reports++; }
 const char *cp_program_package(unsigned game) { (void)game; return "fixture"; }
 const char *cp_program_kind(unsigned kind) { (void)kind; return "native"; }
 int cp_program_remove_begin(struct cp_program_store *store,const struct desk_uninstall_entry *r)
-{ (void)store; (void)r; assert(!"list-only worker must not remove programs"); return -ENOSYS; }
+{ (void)store; (void)r; assert(removal_testing && !pthread_equal(pthread_self(),removal_ui));return 0; }
 int cp_program_remove_finish(struct cp_program_store *store,const struct desk_uninstall_entry *r,int result)
 { (void)store; (void)r; (void)result; assert(!"list-only worker must not remove programs"); return -ENOSYS; }
+int cp_program_remove_load(struct cp_program_store *s,const struct desk_uninstall_entry *r,struct cp_program_cleanup **out)
+{ (void)s;(void)r;assert(removal_testing);removal_gate(1);*out=malloc(1);assert(*out);return 0; }
+void cp_program_remove_icons(struct cp_program_store *s,const struct cp_program_cleanup *c)
+{
+    assert(c && removal_testing && pthread_equal(pthread_self(),removal_ui));removal_icons++;
+    if(s->forget_icon)s->forget_icon(s->ctx,"/Custom/Owned.lnk");
+}
+int cp_program_remove_commit(struct cp_program_store *s,const struct desk_uninstall_entry *r,struct cp_program_cleanup *c,int e)
+{ (void)s;(void)r;assert(c && e==removal_expected_error && removal_testing);removal_gate(3);free(c);return e; }
 void cp_program_record(struct cp_program_store *store,const struct desk_uninstall_entry *r,int result)
-{ (void)store; (void)r; (void)result; }
+{ (void)store; (void)r;if(removal_testing){assert(result==removal_expected_error && pthread_equal(pthread_self(),removal_ui));removal_records++;} }
 static int load_config(void *ctx,char *text,size_t cap,size_t *length)
 {
     (void)ctx; const char *cfg="wallpaper=none\nclock_seconds=1\n";
@@ -268,6 +297,144 @@ static void jobs(const char *fonts)
     struct pollfd fd={.fd=m.completion[0],.events=POLLIN};
     assert(poll(&fd,1,100)==1 && fd.revents&POLLHUP); finish_panel(&m);
     puts("PASS failed completion publication wakes peer HUP");
+}
+static int removal_write(struct cfg_writer *w,const char *text,size_t length)
+{ (void)w;assert(text && length);removal_gate(2);return 0; }
+static void removal_wait_stage(unsigned stage)
+{
+    pthread_mutex_lock(&removal_lock);
+    while(removal_stage<stage)pthread_cond_wait(&removal_changed,&removal_lock);
+    pthread_mutex_unlock(&removal_lock);
+}
+static void removal_allow(unsigned stage)
+{
+    pthread_mutex_lock(&removal_lock);removal_release=stage;pthread_cond_broadcast(&removal_changed);
+    pthread_mutex_unlock(&removal_lock);
+}
+static void removal_workers(void)
+{
+    static struct cp_main m;init_panel(&m,CP_HOME);m.ui.frame_count=1;
+    m.writer.write=removal_write;m.writer.notify=notify_completion;m.writer.notify_ctx=&m;
+    assert(!cfg_writer_start(&m.writer,"unused","unused"));m.writer_started=1;
+    removal_ui=pthread_self();removal_testing=1;
+    struct desk_uninstall_entry entry={.kind=DESK_PROGRAM_NATIVE,.name="Owned fixture",.ownership="owned"};
+    assert(program_remove(&m,&entry)==-EINPROGRESS);
+    removal_wait_stage(1);idle(&m);du_render(&m.ui);
+    assert(m.remove_phase==1 && !removal_icons && !cp_job_ready(&m.remove_job));
+    removal_allow(1);await_completion(&m);idle(&m);
+    removal_wait_stage(2);
+    /* A previous save's completion is not proof that this still-busy
+     * writer committed the removal snapshot. */
+    pthread_mutex_lock(&m.writer.lock);m.writer.completed=1;pthread_mutex_unlock(&m.writer.lock);
+    idle(&m);du_render(&m.ui);
+    assert(m.remove_phase==2 && removal_icons==1 && !removal_records);
+    /* Delayed settings barrier keeps no UI wait or registry call on this thread. */
+    removal_allow(2);await_completion(&m);idle(&m);
+    removal_wait_stage(3);idle(&m);du_render(&m.ui);
+    assert(m.remove_phase==3 && !removal_records && !cp_job_ready(&m.remove_job));
+    removal_allow(3);await_completion(&m);idle(&m);
+    assert(!m.remove_phase && !m.remove_cleanup && removal_records==1);
+    removal_testing=0;cfg_writer_stop(&m.writer);m.writer_started=0;finish_panel(&m);
+    puts("PASS ownership finalization: blocked manifest load, settings barrier and registry/intent commit stay off UI; UI renders each phase; exact icons and completion once");
+}
+/* Real Regional Apply -> production save/apply/idle -> gated durable writer.
+ * Cover both save orderings, including removal completing while Apply waits. */
+static pthread_mutex_t regional_lock=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t regional_changed=PTHREAD_COND_INITIALIZER;
+static unsigned regional_writes,regional_release;
+static unsigned regional_fail_write;
+static int regional_write(struct cfg_writer *w,const char *text,size_t length)
+{
+    assert(!pthread_equal(pthread_self(),removal_ui));
+    pthread_mutex_lock(&regional_lock);
+    unsigned sequence=++regional_writes;pthread_cond_broadcast(&regional_changed);
+    while(regional_release<sequence)pthread_cond_wait(&regional_changed,&regional_lock);
+    pthread_mutex_unlock(&regional_lock);
+    return sequence==regional_fail_write ? EROFS : cfg_write_file(w,text,length);
+}
+static void regional_wait(unsigned sequence)
+{
+    pthread_mutex_lock(&regional_lock);
+    while(regional_writes<sequence)pthread_cond_wait(&regional_changed,&regional_lock);
+    pthread_mutex_unlock(&regional_lock);
+}
+static void regional_allow(unsigned sequence)
+{
+    pthread_mutex_lock(&regional_lock);regional_release=sequence;
+    pthread_cond_broadcast(&regional_changed);pthread_mutex_unlock(&regional_lock);
+}
+static int regional_load(void *ctx,char *text,size_t capacity,size_t *length)
+{
+    struct cp_main *m=ctx;int e=cfg_read_at(m->writer.path,text,capacity,length);
+    if(e)errno=e;
+    return e ? -1 : 0;
+}
+static void regional_removal_overlap(int applet_first,unsigned failed_write)
+{
+    static struct cp_main m;init_panel(&m,CP_HOME);m.ui.frame_count=1;
+    char directory[512];snprintf(directory,sizeof(directory),"%s/regional-removal-XXXXXX",getenv("TMPDIR"));
+    assert(mkdtemp(directory));char path[560],temporary[560];
+    snprintf(path,sizeof(path),"%s/desktop.cfg",directory);snprintf(temporary,sizeof(temporary),"%s/desktop.tmp",directory);
+    assert(cfg_icon_move(&m.app.cfg,"/Custom/Owned.lnk",10,20));
+    assert(cfg_icon_move(&m.app.cfg,"/Custom/Shared.lnk",30,40));
+    char *text=malloc(CFG_TEXT_MAX);assert(text);
+    size_t n=cfg_format(&m.app.cfg,text,CFG_TEXT_MAX);assert(n && !cfg_write_at(path,temporary,text,n));free(text);
+    regional_writes=regional_release=0;regional_fail_write=failed_write;settings_reloads=program_reloads=0;
+    removal_expected_error=!applet_first && failed_write==1 ? -EROFS : 0;
+    removal_stage=removal_release=removal_icons=removal_records=0;removal_ui=pthread_self();removal_testing=1;
+    m.writer.write=regional_write;m.writer.notify=notify_completion;m.writer.notify_ctx=&m;
+    assert(!cfg_writer_start(&m.writer,path,temporary));m.writer_started=1;
+    m.app.host.load=regional_load;m.app.host.save=save;m.app.host.apply=apply;m.app.host.save_async=1;
+    m.app.host.programs_changed=programs_changed;
+    struct desk_uninstall_entry entry={.kind=DESK_PROGRAM_NATIVE,.name="Owned fixture",.ownership="owned"};
+    cp_open(&m.app,CP_UNINSTALL);
+    assert(program_remove(&m,&entry)==-EINPROGRESS);m.app.remove_busy=1;
+    removal_wait_stage(1);
+    cp_open(&m.app,CP_HOME);cp_open(&m.app,CP_REGIONAL);assert(m.app.page==CP_REGIONAL);
+    if(!applet_first){
+        removal_allow(1);await_completion(&m);idle(&m);regional_wait(1);
+        assert(m.remove_phase==2 && m.settings_owner==CP_SETTINGS_REMOVAL);
+    }
+    du_post(&m.ui,DU_EV_SELECT,1801,1); /* Italian regional preset. */
+    du_post(&m.ui,DU_EV_ACTIVATE,1802,0); /* Actual Apply handler. */
+    assert(m.app.regional_saving && !m.app.cfg.regional.italian && !settings_reloads && m.reload_pending);
+    cp_open(&m.app,CP_HOME);assert(m.app.page==CP_REGIONAL);
+    if(applet_first){
+        regional_wait(1);removal_allow(1);await_completion(&m);idle(&m);
+        assert(m.remove_phase==4 && !removal_icons && m.app.regional_saving);
+    }else assert(m.settings_next && m.settings_owner==CP_SETTINGS_REMOVAL);
+    du_render(&m.ui);regional_allow(1);await_completion(&m);idle(&m);regional_wait(2);
+    if(applet_first){
+        assert(!m.app.regional_saving && m.app.cfg.regional.italian && settings_reloads==1);
+        assert(m.remove_phase==2 && m.settings_owner==CP_SETTINGS_REMOVAL);
+    }else{
+        /* Removal's result cannot acknowledge the blocked Regional write. */
+        assert(m.app.regional_saving && !settings_reloads && m.settings_owner==CP_SETTINGS_APPLET);
+        removal_wait_stage(3);removal_allow(3);await_completion(&m);idle(&m);
+        assert(!m.remove_phase && !m.app.remove_busy && m.app.regional_saving && !settings_reloads && !program_reloads);
+        assert(m.reload_pending&(1u<<DESK_SETTINGS_RELOAD));
+        assert(m.reload_pending&(1u<<DESK_SETTINGS_PROGRAMS));
+    }
+    regional_allow(2);await_completion(&m);idle(&m);
+    if(applet_first){removal_wait_stage(3);removal_allow(3);await_completion(&m);idle(&m);}
+    assert(!m.remove_phase && !m.settings_owner && !m.settings_next && !m.reload_pending);
+    int applet_error=!applet_first && failed_write==2;
+    assert(!m.app.regional_saving && m.app.cfg.regional.italian==!applet_error && removal_records==1);
+    assert(settings_reloads==!applet_error && program_reloads==1);
+    assert((m.ui.dialog.kind!=0)==applet_error); /* Only the applet's failure owns this notice. */
+    if(applet_error)du_dialog_close(&m.ui);
+    struct ciuki_settings *saved=malloc(sizeof(*saved));text=malloc(CFG_TEXT_MAX);assert(saved && text);
+    assert(!cfg_read_at(path,text,CFG_TEXT_MAX,&n));cfg_defaults(saved);assert(!cfg_parse(saved,text,n));
+    int x,y;assert(saved->regional.italian==!applet_error);
+    assert(!strcmp(saved->regional.value[REG_DECIMAL],applet_error ? "." : ","));
+    assert(!cfg_icon_position(saved,"/Custom/Owned.lnk",&x,&y));
+    assert(cfg_icon_position(saved,"/Custom/Shared.lnk",&x,&y));free(saved);free(text);
+    cp_open(&m.app,CP_HOME);assert(m.app.page==CP_HOME);assert(cp_close(&m.app) && m.app.quit);
+    removal_testing=removal_expected_error=0;cfg_writer_stop(&m.writer);m.writer_started=0;finish_panel(&m);
+    assert(!unlink(path) && !rmdir(directory));
+    if(failed_write){puts("PASS gated settings failure goes only to its owner; Regional input/navigation/close unblocked");return;}
+    puts(applet_first ? "PASS Regional Apply before removal snapshot: delivered save/reload, merged regional values, navigation/close" :
+         "PASS Regional Apply during removal write: distinct completions, deferred save, exact icons, both reloads, navigation/close");
 }
 /* fx-uaccounts: pages without a one-second heartbeat adopt their worker's
  * result on the loop turn after its completion token. User Accounts kept
@@ -461,6 +628,7 @@ int main(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IONBF,0);
     setvbuf(stdout,NULL,_IONBF,0);
-    assert(argc==2); input_properties();pointer_browse_jobs();idle_pages(); jobs(argv[1]); worker_pages(); component_worker(); independent_jobs(); guarded_adoption();
+    assert(argc==2); input_properties();pointer_browse_jobs();idle_pages(); jobs(argv[1]);removal_workers(); regional_removal_overlap(1,0);regional_removal_overlap(0,0);
+    regional_removal_overlap(0,1);regional_removal_overlap(0,2);worker_pages(); component_worker(); independent_jobs(); guarded_adoption();
     puts("PASS Control Panel event-driven jobs"); fflush(stdout); return 0;
 }

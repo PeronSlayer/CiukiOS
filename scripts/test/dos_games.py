@@ -478,11 +478,20 @@ def ownership_lines(title, target, files):
     lines = ['IF NOT EXIST C:\\CIUKOWN\\NUL MD C:\\CIUKOWN',
              'IF EXIST ' + record + '.OWN GOTO OWNEND']
     lines += ['IF NOT EXIST ' + owned + ' GOTO OWNFAIL' for owned in paths]
-    lines += ['ECHO CIUKDOS1>' + record + '.TMP', 'IF ERRORLEVEL 1 GOTO OWNFAIL',
-              'ECHO ' + target + '>>' + record + '.TMP', 'IF ERRORLEVEL 1 GOTO OWNFAIL']
+    # A refused truncate must never publish a stale record from an earlier
+    # attempt. DEL's status is shell-specific; verify the namespace itself.
+    lines += ['IF EXIST ' + record + '.TMP DEL ' + record + '.TMP',
+              'IF EXIST ' + record + '.TMP GOTO OWNFAIL']
+    # FreeCOM deliberately preserves ERRORLEVEL for ECHO. A successful
+    # redirect must not inherit a previous installer's nonzero exit status.
+    # REN does set its own status; check it and publication independently.
+    lines += ['ECHO CIUKDOS1>' + record + '.TMP',
+              'IF NOT EXIST ' + record + '.TMP GOTO OWNFAIL',
+              'ECHO ' + target + '>>' + record + '.TMP']
     for owned in paths:
-        lines += ['ECHO O\t' + owned + '>>' + record + '.TMP', 'IF ERRORLEVEL 1 GOTO OWNFAIL']
+        lines += ['ECHO O\t' + owned + '>>' + record + '.TMP']
     lines += ['REN ' + record + '.TMP ' + identity + '.OWN', 'IF ERRORLEVEL 1 GOTO OWNFAIL',
+              'IF NOT EXIST ' + record + '.OWN GOTO OWNFAIL',
               'ECHO CiukiOS ownership registered', 'GOTO OWNEND', ':OWNFAIL',
               'ECHO CiukiOS ownership registration failed', ':OWNEND']
     require(all(len(line) <= 120 for line in lines), 'ownership command tail')

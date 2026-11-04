@@ -278,6 +278,57 @@ class CatalogTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 games.ownership_batch(title, target, ['RUN.EXE'])
 
+    def test_ownership_echo_does_not_inherit_installer_errorlevel(self):
+        # Execute the generated command subset with FreeCOM's documented
+        # ECHO/IF/GOTO status preservation and REN's independent return code.
+        lines = games.ownership_lines({'target': 'CUSTOM'}, r'C:\ODD', ['RUN.EXE'])
+        labels = {line[1:]: i for i, line in enumerate(lines) if line.startswith(':')}
+        for initial in (0, 1, 23):
+            for blocked in ('', 'write', 'rename', 'stale'):
+                with self.subTest(initial=initial, blocked=blocked):
+                    files = {r'C:\ODD\RUN.EXE': b'program', r'C:\CIUKOWN\NUL': b''}
+                    if blocked == 'stale': files[r'C:\CIUKOWN\CUSTOM.TMP'] = b'stale'
+                    errorlevel, pc, output = initial, 0, []
+                    while pc < len(lines):
+                        command = lines[pc]; pc += 1
+                        if command.startswith(':'):
+                            continue
+                        if command.startswith('IF ERRORLEVEL '):
+                            _, _, level, _, label = command.split()
+                            if errorlevel >= int(level): pc = labels[label]
+                        elif command.startswith(('IF EXIST ', 'IF NOT EXIST ')):
+                            negate = command.startswith('IF NOT EXIST ')
+                            rest = command[len('IF NOT EXIST ' if negate else 'IF EXIST '):]
+                            name, action = rest.split(' ', 1)
+                            if (name in files) != negate:
+                                if action.startswith('GOTO '): pc = labels[action[5:]]
+                                elif action.startswith('DEL '):
+                                    if blocked != 'stale': files.pop(action[4:], None)
+                                else: self.fail(action)
+                        elif command.startswith('ECHO '):
+                            if '>' not in command:
+                                output.append(command[5:]); continue
+                            payload, name = command[5:].split('>', 1)
+                            append = name.startswith('>'); name = name.lstrip('>')
+                            if blocked != 'write':
+                                files[name] = (files.get(name, b'') if append else b'') + payload.encode('ascii') + b'\r\n'
+                        elif command.startswith('REN '):
+                            _, source, name = command.split()
+                            errorlevel = int(blocked == 'rename' or source not in files)
+                            if not errorlevel:
+                                files[source.rsplit('\\', 1)[0] + '\\' + name] = files.pop(source)
+                        elif command.startswith('GOTO '):
+                            pc = labels[command[5:]]
+                        else:
+                            self.fail(command)
+                    published = r'C:\CIUKOWN\CUSTOM.OWN'
+                    if blocked:
+                        self.assertNotIn(published, files)
+                        self.assertEqual(output, ['CiukiOS ownership registration failed'])
+                    else:
+                        self.assertEqual(files[published], b'CIUKDOS1\r\nC:\\ODD\r\nO\tC:\\ODD\\RUN.EXE\r\n')
+                        self.assertEqual(output, ['CiukiOS ownership registered'])
+
     def test_every_catalog_title_stages_its_ownership_record(self):
         """fx-calimg17: every staged batch that embeds an ownership record (G20RUN.BAT
         for each role, OWNREG.BAT at the install plan's target) is generable for every

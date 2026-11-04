@@ -412,9 +412,10 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
         if (tf->edx!=sizeof(struct ciuki_dosvm_command)) return -EINVAL;
         struct ciuki_dosvm_command c,valid={0};
         int e=copy_from_user(&c,tf->ecx,sizeof(c)); if (e) return e;
-        if (c.version!=CIUKI_DOSVM_VERSION) return -EOPNOTSUPP;
-        valid.version=CIUKI_DOSVM_VERSION; valid.size=sizeof(valid);
-        if (op==CIUKI_DOSVM_TITLE_LIST) { valid.text.buffer=c.text.buffer; valid.text.capacity=c.text.capacity; memcpy(valid.name,c.name,sizeof(valid.name)); }
+        bool paged=op==CIUKI_DOSVM_TITLE_LIST && c.version==CIUKI_DOSVM_TITLE_PAGE_VERSION;
+        if (c.version!=CIUKI_DOSVM_VERSION && !paged) return -EOPNOTSUPP;
+        valid.version=c.version; valid.size=sizeof(valid);
+        if (op==CIUKI_DOSVM_TITLE_LIST) { valid.text.buffer=c.text.buffer; valid.text.capacity=c.text.capacity; if(paged)memcpy(valid.name,c.name,sizeof(valid.name)); }
         else memcpy(valid.name,c.name,sizeof(valid.name));
         if (memcmp(&c,&valid,sizeof(c))) return -EINVAL;
         if (op==CIUKI_DOSVM_TITLE_LIST && (c.name[sizeof(c.name)-1] || c.text.capacity<16 || c.text.capacity>CIUKI_DOSVM_TITLE_TEXT_MAX)) return -EINVAL;
@@ -425,8 +426,7 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
         e=dos_identity_capture(&owner,p);
         if (!e) {
             if (op==CIUKI_DOSVM_TITLE_LIST) {
-                if(dosvm_titles_page)e=dosvm_titles_page(&owner,c.text.buffer,c.text.capacity,&c.changed,&c.reason,&c.state,c.name,&c.focused);
-                else if(c.name[0])e=-ENOSYS;
+                if(paged)e=dosvm_titles_page ? dosvm_titles_page(&owner,c.text.buffer,c.text.capacity,&c.changed,&c.reason,&c.state,c.name,&c.focused) : -EOPNOTSUPP;
                 else e=dosvm_titles_list(&owner,c.text.buffer,c.text.capacity,&c.changed,&c.reason,&c.state);
             }
             else e=dosvm_titles_remove(&owner,c.name,&c.changed);

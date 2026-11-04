@@ -47,8 +47,12 @@
 #include "network_io.inc"
 #include "../dosbox/port_settings.h"
 
+enum { CP_SETTINGS_NONE, CP_SETTINGS_APPLET, CP_SETTINGS_REMOVAL };
 struct cp_main { unsigned icon_generation; /* fx-exeicons: du_file_icons_generation() shown */ struct users_worker users_worker; char settings_temp[160]; struct cp_network_worker network_worker; struct cp_app app; struct du_ui ui; struct du_window window; struct cfg_writer writer;
     int writer_started, reload_pending, hwid_loaded, usb_hwid_loaded; char *hwid_pci, *hwid_usb; uint32_t portrait[256 * 256]; uint32_t install_serial, serial, display_serial, audio_serial, engine_serial;
+    unsigned settings_owner;
+    char *settings_next; size_t settings_next_length;
+    int remove_settings_done, remove_settings_error;
     struct ciuki_display_engine_info generic_engine;
     struct ciuki_accel_info engine; int engine_ok; uint64_t engine_next; int title_page;
     uint32_t joystick_serial;
@@ -77,6 +81,8 @@ struct cp_main { unsigned icon_generation; /* fx-exeicons: du_file_icons_generat
     /* fx-accuninst G9: one removal at a time on its own worker. */
     struct cp_job registration_job;char registration_path[260];int registration_result;
     struct cp_job remove_job; struct desk_uninstall_entry remove_entry; int remove_result;
+    unsigned remove_phase; /* 1 deleting/loading, 2 settings, 3 durable commit, 4 waiting for applet saves */
+    struct cp_program_cleanup *remove_cleanup;
     pthread_mutex_t completion_lock;
     /* sec-user-04: User Accounts worker (accounts_client.c over the
      * ACCOUNTS link); the request copy holds secrets only while it runs. */
@@ -100,6 +106,8 @@ static void programs_poll(struct cp_main *);
 static void registration_poll(struct cp_main *);
 static void removal_poll(struct cp_main *); /* fx-accuninst G9 */
 static void notify_completion(void *);
+static void settings_poll(struct cp_main *);
+static int settings_removal_snapshot(struct cp_main *,const char *,size_t,char *);
 static int user_begin(void *ctx,const struct users_request *q)
 { struct cp_main *m=ctx; return users_begin(&m->users_worker,q,notify_completion,m); }
 static int user_poll(void *ctx,struct users_view *v,int *e)
@@ -236,13 +244,13 @@ static int settings_busy(struct cp_main *m)
     pthread_mutex_lock(&m->writer.lock);
     int busy=m->writer.busy || m->writer.pending;
     pthread_mutex_unlock(&m->writer.lock);
-    return busy;
+    return busy || m->settings_owner!=CP_SETTINGS_NONE;
 }
 static int settings_result(struct cp_main *m, int *error)
 {
     if (!m->writer_started) return 0;
     pthread_mutex_lock(&m->writer.lock);
-    int ready=m->writer.completed;
+    int ready=m->writer.completed && !m->writer.busy && !m->writer.pending;
     if (ready) { *error=m->writer.error; m->writer.completed=0; }
     pthread_mutex_unlock(&m->writer.lock);
     return ready;
@@ -282,7 +290,19 @@ static int save(void *ctx, const char *text, size_t length)
 {
     struct cp_main *m=ctx;
     if (!m->writer_started) { errno=EIO; return -1; }
-    return cfg_writer_submit(&m->writer,text,length);
+    if (m->settings_owner==CP_SETTINGS_REMOVAL) {
+        /* Do not coalesce across owners: removal needs its own durable result.
+         * Keep the applet's latest snapshot until that result is delivered. */
+        char *next=malloc(CFG_TEXT_MAX);
+        if (!next) { errno=ENOMEM; return -1; }
+        int n=settings_removal_snapshot(m,text,length,next);
+        if (n<=0) { free(next); return -1; }
+        free(m->settings_next);m->settings_next=next;m->settings_next_length=(size_t)n;
+        return 0;
+    }
+    int result=cfg_writer_submit(&m->writer,text,length);
+    if (!result) m->settings_owner=CP_SETTINGS_APPLET;
+    return result;
 }
 /* BOOT.CFG is a pre-existing bounded boot file. In-place replacement fits
  * its existing cluster and works with the native VFS's rename semantics. */
@@ -610,7 +630,7 @@ static int apply(void *ctx, unsigned request, int volume, int muted)
 {
     struct cp_main *m = ctx;
     if ((request==DESK_SETTINGS_RELOAD || request==DESK_SETTINGS_PROGRAMS) && settings_busy(m)) {
-        m->reload_pending=(int)request; return 0;
+        m->reload_pending|=(int)(1u<<request); return 0;
     }
     struct ciuki_message msg;
     if (!++m->serial) ++m->serial;
@@ -619,6 +639,31 @@ static int apply(void *ctx, unsigned request, int volume, int muted)
     if (!r && (request == DESK_SETTINGS_DISPLAY || request == DESK_SETTINGS_DISPLAY_PREVIEW)) m->display_serial = m->serial;
     if (!r && request == DESK_SETTINGS_AUDIO_TEST) m->audio_serial = m->serial;
     return r;
+}
+/* Only this UI-thread dispatcher consumes writer completions. Owners never
+ * share a coalesced write; applet-to-applet saves retain the latest mailbox. */
+static void settings_poll(struct cp_main *m)
+{
+    int error;
+    if (!settings_result(m,&error)) return;
+    unsigned owner=m->settings_owner;m->settings_owner=CP_SETTINGS_NONE;
+    if (owner==CP_SETTINGS_REMOVAL) {
+        m->remove_settings_done=1;m->remove_settings_error=error;
+        if (m->settings_next) {
+            int result=cfg_writer_submit(&m->writer,m->settings_next,m->settings_next_length);
+            free(m->settings_next);m->settings_next=NULL;
+            if (!result) { m->settings_owner=CP_SETTINGS_APPLET;return; }
+            error=errno ? errno : EIO;owner=CP_SETTINGS_APPLET;
+        }
+    }
+    if (owner==CP_SETTINGS_APPLET) cp_settings_saved(&m->app,error);
+    if (m->reload_pending) {
+        unsigned pending=(unsigned)m->reload_pending;m->reload_pending=0;
+        if (!error && (pending&(1u<<DESK_SETTINGS_RELOAD))) (void)apply(m,DESK_SETTINGS_RELOAD,0,0);
+        /* Inventory invalidation belongs to removal, even if an overlapping
+         * applet save failed. It must not erase that applet's reload either. */
+        if (pending&(1u<<DESK_SETTINGS_PROGRAMS)) (void)apply(m,DESK_SETTINGS_PROGRAMS,0,0);
+    }
 }
 static void game_work(void *arg)
 {
@@ -883,6 +928,7 @@ static void display_log(struct cp_main *m, const char *wait)
 static void idle(void *arg)
 {
     struct cp_main *m=arg;
+    settings_poll(m);
     if (m->app.page==CP_DISPLAY || m->app.page==CP_SYSTEM || m->app.page==CP_DEVICES || m->app.page==CP_DRIVERS) m->assets_requested=1;
     if (m->window.configured && m->ui.frame_count) { registration_poll(m); removal_poll(m); programs_poll(m); }
     unsigned icons=du_file_icons_generation();   /* fx-exeicons: program icons the worker published */
@@ -920,11 +966,6 @@ static void idle(void *arg)
      * pointer capture defers adoption to the turn that ends it, as the
      * program inventory does (the adoption rebuilds the page). */
     cp_jobs_poll(&m->app);
-    int error;
-    if (settings_result(m,&error)) {
-        if (m->reload_pending) {unsigned request=(unsigned)m->reload_pending;m->reload_pending=0; if (!error) apply(m,request,0,0); }
-        cp_settings_saved(&m->app,error);
-    }
     /* Clocks, uptime, external mixer state and the cached power status
      * (call 73 STATUS: no firmware call) have genuine one-second work.
      * Other pages have no heartbeat. Navigation/close also runs on input and
@@ -988,16 +1029,11 @@ static void program_log(void *ctx,const char *line)
 }
 static void forget_icon(void *ctx,const char *label)
 {struct cp_main *m=ctx;cfg_icon_forget(&m->app.cfg,label);}
-static int program_save(void *ctx)
+static int program_settings_wait(struct cp_main *m)
 {
-    struct cp_main *m=ctx;char *text=malloc(CFG_TEXT_MAX);if(!text)return -ENOMEM;
-    size_t n=cfg_format(&m->app.cfg,text,CFG_TEXT_MAX);
-    int result=!n ? -EIO : save(ctx,text,n) ? -EIO : 0;free(text);
-    if(result)return result;
-    /* The removal identity stays durable until the settings worker commits.
-     * This applet's removal already waits for disk/uninstaller completion. */
-    int error=0;
-    while (!settings_result(m,&error)) {
+    for (;;) {
+        settings_poll(m);
+        if (!settings_busy(m)) return 0;
         struct pollfd fd={.fd=m->completion[0],.events=POLLIN};
         int r=poll(&fd,1,-1);
         if (r<0 && errno==EINTR) continue;
@@ -1006,7 +1042,21 @@ static int program_save(void *ctx)
         r=ciuki_channel_recv(fd.fd,&token,DONTWAIT);
         if (!r || (r<0 && errno!=EINTR && errno!=EAGAIN)) return -EIO;
     }
-    return error ? -error : 0;
+}
+static int program_save(void *ctx)
+{
+    struct cp_main *m=ctx;
+    if (!m->writer_started) return -EIO;
+    /* The legacy shortcut path waits synchronously, but still delivers any
+     * earlier applet result before formatting and owns only its own write. */
+    int result=program_settings_wait(m);if(result)return result;
+    char *text=malloc(CFG_TEXT_MAX);if(!text)return -ENOMEM;
+    size_t n=cfg_format(&m->app.cfg,text,CFG_TEXT_MAX);
+    result=!n ? -EIO : cfg_writer_submit(&m->writer,text,n) ? -EIO : 0;free(text);
+    if(result)return result;
+    m->settings_owner=CP_SETTINGS_REMOVAL;m->remove_settings_done=0;
+    result=program_settings_wait(m);
+    return result ? result : -m->remove_settings_error;
 }
 /* fx-accuninst: the bundled title's machine registration, written by Setup
  * (configuration.c) and the first-boot games step (firstboot_games.c) in the
@@ -1071,7 +1121,7 @@ static int dos_titles(void *ctx,char *text,unsigned cap)
 static int dos_page(void *ctx,char *text,unsigned cap,const char *after,unsigned *more)
 {
     (void)ctx;if(!text || cap<16 || !more || (after && strlen(after)>=32))return -EINVAL;
-    struct ciuki_dosvm_command c={.version=CIUKI_DOSVM_VERSION,.size=sizeof(c)};
+    struct ciuki_dosvm_command c={.version=CIUKI_DOSVM_TITLE_PAGE_VERSION,.size=sizeof(c)};
     c.text.buffer=(uint32_t)(uintptr_t)text;c.text.capacity=cap-1u;
     if(after)strcpy(c.name,after);
     if(ciuki_dosvm(CIUKI_DOSVM_TITLE_LIST,&c))return -errno;
@@ -1141,7 +1191,7 @@ static void programs_poll(struct cp_main *m)
         free(m->program_next); m->program_next=NULL;
         if (m->app.page==CP_UNINSTALL) cp_open(&m->app,CP_UNINSTALL);
         m->programs_requested=0;
-    } else if (m->programs_requested && !m->program_scan.started && !m->registration_job.started && !m->setup_job.started && !m->remove_job.started && !m->ui.dirty) {
+    } else if (m->programs_requested && !m->program_scan.started && !m->registration_job.started && !m->setup_job.started && !m->remove_phase && !m->ui.dirty) {
         m->program_has_focus=!m->program_navigation && m->app.uninstall_selected<m->app.uninstall_count;
         if(m->program_has_focus)m->program_focus=m->app.uninstall[m->app.uninstall_selected];
         m->program_navigation=0;
@@ -1153,7 +1203,7 @@ static void programs_poll(struct cp_main *m)
 static int programs_page(void *ctx,int next)
 {
     struct cp_main *m=ctx;
-    if(m->program_scan.started || m->registration_job.started || m->remove_job.started)return -EBUSY;
+    if(m->program_scan.started || m->registration_job.started || m->remove_phase)return -EBUSY;
     if(next){if(m->program_count<=0 || !m->program_cache[0].inventory_more)return -ENOENT;
         m->program_after=m->program_cache[m->program_count-1];m->program_has_after=1;
     }else m->program_has_after=0;
@@ -1167,15 +1217,42 @@ static int win32_uninstall_list(void *ctx,struct desk_uninstall_entry *out,unsig
     unsigned n=(unsigned)m->program_count<cap ? (unsigned)m->program_count : cap;
     memcpy(out,m->program_cache,n*sizeof(*out)); return (int)n;
 }
-/* fx-accuninst G9: the uninstaller, the kernel removal or the deletion runs
- * on remove_job; this thread keeps painting and answering the desktop's
- * pings. The shortcut/icon part and the record follow on this thread
- * (removal_poll), which owns the settings. */
+/* Exact ownership has two completion-notified workers around an asynchronous
+ * settings commit. Only icon changes and snapshot formatting belong to UI. */
 static void remove_work(void *ctx)
-{ struct cp_main *m=ctx; m->remove_result=cp_program_remove_begin(&programs,&m->remove_entry); }
+{
+    struct cp_main *m=ctx;
+    m->remove_result=cp_program_remove_begin(&programs,&m->remove_entry);
+    if(!m->remove_result && m->remove_entry.ownership[0])
+        m->remove_result=cp_program_remove_load(&programs,&m->remove_entry,&m->remove_cleanup);
+}
+static void remove_commit_work(void *ctx)
+{
+    struct cp_main *m=ctx;
+    m->remove_result=cp_program_remove_commit(&programs,&m->remove_entry,m->remove_cleanup,m->remove_result);
+    m->remove_cleanup=NULL;
+}
+static void snapshot_forget_icon(void *ctx,const char *label)
+{ cfg_icon_forget(ctx,label); }
+static int settings_removal_snapshot(struct cp_main *m,const char *text,size_t length,char *out)
+{
+    if (!length || length>=CFG_TEXT_MAX) { errno=ENOSPC;return -1; }
+    if (!m->remove_cleanup) { memcpy(out,text,length);return (int)length; }
+    /* Regional Apply merges from disk, which may still contain the icons
+     * removed by the in-flight snapshot. Preserve its edits and remove only
+     * those same exact owned identities from the deferred applet snapshot. */
+    struct ciuki_settings *cfg=malloc(sizeof(*cfg));
+    if (!cfg) { errno=ENOMEM;return -1; }
+    cfg_defaults(cfg);cfg_parse(cfg,text,length);
+    struct cp_program_store store={.ctx=cfg,.forget_icon=snapshot_forget_icon};
+    cp_program_remove_icons(&store,m->remove_cleanup);
+    size_t n=cfg_format(cfg,out,CFG_TEXT_MAX);free(cfg);
+    if (!n) { errno=ENOSPC;return -1; }
+    return (int)n;
+}
 static int program_remove(void *ctx,const struct desk_uninstall_entry *r)
 {
-    struct cp_main *m=ctx; if (m->program_scan.started || m->registration_job.started || m->remove_job.started) return -EBUSY;
+    struct cp_main *m=ctx; if (m->program_scan.started || m->registration_job.started || m->remove_phase) return -EBUSY;
     programs.ctx=ctx;
     programs.profile=profile_root_path(); /* sec-user-04: per-user shortcuts too */
     /* fx-accuninst: the confirmed request, before an uninstaller or the
@@ -1183,15 +1260,40 @@ static int program_remove(void *ctx,const struct desk_uninstall_entry *r)
     char line[160],name[64];snprintf(name,sizeof(name),"%s",r->name);
     for(char *p=name;*p;p++)if((unsigned char)*p<32 || *p==127)*p='?';
     snprintf(line,sizeof(line),"[control] remove begin kind=%s name=%s\n",cp_program_kind(r->kind),name);program_log(ctx,line);
-    m->remove_entry=*r; m->remove_result=0;
+    m->remove_entry=*r; m->remove_result=0;m->remove_phase=1;m->remove_cleanup=NULL;
     int e=cp_job_start(&m->remove_job,remove_work,m,notify_completion,m);
+    if(e)m->remove_phase=0;
     return e ? e : -EINPROGRESS;
 }
 static void removal_poll(struct cp_main *m)
 {
-    if (!cp_job_ready(&m->remove_job) || m->ui.capture>=0 || m->ui.dialog.kind) return;
-    cp_job_finish(&m->remove_job);
-    int result=cp_program_remove_finish(&programs,&m->remove_entry,m->remove_result);
+    if(!m->remove_phase || m->ui.capture>=0 || m->ui.dialog.kind)return;
+    if(m->remove_phase==1 || m->remove_phase==3){
+        if(!cp_job_ready(&m->remove_job))return;
+        cp_job_finish(&m->remove_job);
+        if(m->remove_phase==1 && !m->remove_result && m->remove_cleanup)m->remove_phase=4;
+    }
+    if(m->remove_phase==4){
+        /* Adopt earlier applet saves first; Regional Settings merges into cfg
+         * only at completion. Never queue a stale removal snapshot over it. */
+        if(settings_busy(m))return;
+        cp_program_remove_icons(&programs,m->remove_cleanup);
+        char *text=malloc(CFG_TEXT_MAX);size_t n=text ? cfg_format(&m->app.cfg,text,CFG_TEXT_MAX) : 0;
+        m->remove_result=!text ? -ENOMEM : !n || !m->writer_started || cfg_writer_submit(&m->writer,text,n) ? -EIO : 0;
+        free(text);m->remove_phase=2;m->remove_settings_done=0;
+        if(!m->remove_result)m->settings_owner=CP_SETTINGS_REMOVAL;
+    }
+    if(m->remove_phase==2){
+        if(!m->remove_result && !m->remove_settings_done)return;
+        if(!m->remove_result && m->remove_settings_error)m->remove_result=-m->remove_settings_error;
+        int e=cp_job_start(&m->remove_job,remove_commit_work,m,notify_completion,m);
+        if(!e){m->remove_phase=3;return;}
+        /* No worker: leave the durable intent for a later removal retry. */
+        free(m->remove_cleanup);m->remove_cleanup=NULL;m->remove_result=e;
+    }
+    int result=m->remove_result;
+    if(!m->remove_entry.ownership[0])result=cp_program_remove_finish(&programs,&m->remove_entry,result);
+    m->remove_phase=0;
     struct cp_program_store recorder=programs;recorder.log=program_log;
     cp_program_record(&recorder,&m->remove_entry,result);
     cp_program_removed(&m->app,result);
@@ -1215,7 +1317,7 @@ static void registration_poll(struct cp_main *m)
 static int program_install(void *ctx,const char *path)
 {
     struct cp_main *m=ctx;
-    if(m->registration_job.started || m->remove_job.started)return -EBUSY;
+    if(m->registration_job.started || m->remove_phase)return -EBUSY;
     const char *ext=strrchr(path,'.');
     if(ext && !strcasecmp(ext,".ciuki-owned")){
         if(strlen(path)>=sizeof(m->registration_path))return -ENAMETOOLONG;
@@ -1385,10 +1487,12 @@ static void control_destroy(struct cp_main *m)
     cp_job_finish(&m->game_job);
     cp_job_finish(&m->setup_job);
     free(m->setup_cfg);
-    cp_job_finish(&m->registration_job);cp_job_finish(&m->remove_job); cp_job_finish(&m->program_scan); free(m->program_next);
+    cp_job_finish(&m->registration_job);cp_job_finish(&m->remove_job);free(m->remove_cleanup);m->remove_cleanup=NULL;
+    cp_job_finish(&m->program_scan); free(m->program_next);
     cp_job_finish(&m->assets);
     if (!m->assets_ready) { free(m->pci_cache); free(m->usb_cache); }
     if (m->writer_started) cfg_writer_stop(&m->writer);
+    free(m->settings_next);m->settings_next=NULL;
     network_worker_stop(&m->network_worker);
     cp_detach(&m->app); completion_stop(m); du_window_destroy(&m->window); free(m->hwid_pci); free(m->hwid_usb);
 }

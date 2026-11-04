@@ -1052,10 +1052,12 @@ class CutBaseGameplayStagingTests(Base):
         self.assertEqual(script[5:], ['COPY /B D:\\SYSTEM\\MEDIA\\WOLF3D\\WOLF3D.EXE C:\\GAME\\WOLF3D\\WOLF3D.EXE > NUL',
                                       'IF NOT EXIST C:\\CIUKOWN\\NUL MD C:\\CIUKOWN', 'IF EXIST ' + record + '.OWN GOTO OWNEND']
                          + ['IF NOT EXIST ' + path + ' GOTO OWNFAIL' for path in owned]
-                         + ['ECHO CIUKDOS1>' + record + '.TMP', 'IF ERRORLEVEL 1 GOTO OWNFAIL',
-                            'ECHO C:\\GAME\\WOLF3D>>' + record + '.TMP', 'IF ERRORLEVEL 1 GOTO OWNFAIL']
-                         + [line for path in owned for line in ('ECHO O\t' + path + '>>' + record + '.TMP', 'IF ERRORLEVEL 1 GOTO OWNFAIL')]
+                         + ['IF EXIST ' + record + '.TMP DEL ' + record + '.TMP', 'IF EXIST ' + record + '.TMP GOTO OWNFAIL']
+                         + ['ECHO CIUKDOS1>' + record + '.TMP', 'IF NOT EXIST ' + record + '.TMP GOTO OWNFAIL',
+                            'ECHO C:\\GAME\\WOLF3D>>' + record + '.TMP']
+                         + ['ECHO O\t' + path + '>>' + record + '.TMP' for path in owned]
                          + ['REN ' + record + '.TMP WOLF3D.OWN', 'IF ERRORLEVEL 1 GOTO OWNFAIL',
+                            'IF NOT EXIST ' + record + '.OWN GOTO OWNFAIL',
                             'ECHO CiukiOS ownership registered', 'GOTO OWNEND', ':OWNFAIL',
                             'ECHO CiukiOS ownership registration failed', ':OWNEND',
                             'CD \\GAME\\WOLF3D', 'WOLF3D.EXE', ''])

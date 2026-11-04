@@ -93,6 +93,13 @@ static int32_t sys_info_set(struct actor *a,const char *path,uint32_t mask,uint3
     CHECK(!ua_write(a->p->memory,DATA,&record,sizeof(record)));
     return call(CIUKI_SYS_FILE_INFO,USER,DATA,sizeof(record),0,0);
 }
+static int32_t sys_remove_check(struct actor *a,const char *path)
+{
+    as(a);aput(a,USER,path);
+    struct ciuki_file_info record={.version=CIUKI_FILE_INFO_VERSION,.size=sizeof(record),.operation=CIUKI_FILE_INFO_CHECK_REMOVE};
+    CHECK(!ua_write(a->p->memory,DATA,&record,sizeof(record)));
+    return call(CIUKI_SYS_FILE_INFO,USER,DATA,sizeof(record),0,0);
+}
 static int32_t sys_getdents(struct actor *a,int32_t fd) { as(a); return call(CIUKI_SYS_GETDENTS,(uint32_t)fd,DATA,sizeof(struct ciuki_dirent),0,0); }
 static uint32_t w32(struct actor *a,unsigned action,const char *path,uint32_t access,unsigned disposition,uint32_t *result)
 {
@@ -379,6 +386,38 @@ static void test_unmanaged_and_guest(void)
 static void test_win32(void)
 {
     uint32_t h;
+    /* Write sharing is independent of delete sharing. Both ordinary O_RDWR
+     * probes succeed, but CHECK_REMOVE must refuse B without mutating A/B. */
+    int a=sys_open(&bob,"/Documents/delete-a.txt",O_CREAT|O_RDWR);CHECK(a>=0 && !sys_close(&bob,a));
+    int b=sys_open(&bob,"/Documents/delete-b.txt",O_CREAT|O_RDWR);CHECK(b>=0 && !sys_close(&bob,b));
+    as(&bob);aput(&bob,USER,"C:\\Documents\\delete-b.txt");
+    struct ciuki_w32_file_args held={.action=W32_F_OPEN,.path=USER,.access=0x80000000u,.share=3,.disposition=3};
+    CHECK(!w32_file_call(bob.t,&held) && !held.error);h=held.result;
+    b=sys_open(&bob,"/Documents/delete-b.txt",O_RDWR);CHECK(b>=0 && !sys_close(&bob,b));
+    CHECK(!sys_remove_check(&bob,"/Documents/delete-a.txt"));
+    CHECK(sys_remove_check(&bob,"/Documents/delete-b.txt")==-EACCES);
+    CHECK(sys1(&bob,CIUKI_SYS_UNLINK,"/Documents/delete-b.txt",0,0)==-EACCES);
+    CHECK(kernel_exists("C:/Documents/delete-a.txt") && kernel_exists("C:/Documents/delete-b.txt"));
+    w32_close(h);CHECK(!sys_remove_check(&bob,"/Documents/delete-b.txt"));
+    CHECK(!sys_info_set(&bob,"/Documents/delete-b.txt",CIUKI_FILE_INFO_ATTRIBUTES,CIUKI_ATTR_READONLY));
+    CHECK(sys_remove_check(&bob,"/Documents/delete-b.txt")==-EACCES);
+    CHECK(!sys_info_set(&bob,"/Documents/delete-b.txt",CIUKI_FILE_INFO_ATTRIBUTES,0));
+    CHECK(sys_remove_check(&bob,"/Program Files/tool.exe")==-EACCES);
+    kernel_file("C:/Documents/delete-protected.txt","write allowed, remove denied");
+    /* A small temporary production rule table: the normal system table is
+     * intentionally full. This exact leaf permits WRITE but anchors REMOVE. */
+    struct policy_volume previous=policy;
+    vfs_lock(&vfs,0);policy.count=1;policy.epoch++;
+    CHECK(!policy_rule_add(&policy,"/Documents/delete-protected.txt",POLICY_SHARED));vfs_unlock(&vfs);
+    a=sys_open(&admin,"/Documents/delete-protected.txt",O_RDWR);CHECK(a>=0 && !sys_close(&admin,a));
+    spy_begin();
+    CHECK(sys_remove_check(&admin,"/Documents/delete-protected.txt")==-EACCES);
+    CHECK(sys1(&admin,CIUKI_SYS_UNLINK,"/Documents/delete-protected.txt",0,0)==-EACCES);
+    spy_end("delete preflight permission denial");
+    CHECK(kernel_exists("C:/Documents/delete-protected.txt"));
+    vfs_lock(&vfs,0);uint64_t restored_epoch=policy.epoch+1;policy=previous;policy.epoch=restored_epoch;vfs_unlock(&vfs);
+    CHECK(!sys1(&bob,CIUKI_SYS_UNLINK,"/Documents/delete-a.txt",0,0));
+    CHECK(!sys1(&bob,CIUKI_SYS_UNLINK,"/Documents/delete-b.txt",0,0));
     spy_begin();
     CHECK(w32(&bob,W32_F_OPEN,"C:\\Windows\\Profiles\\u00000003\\private.txt",0x80000000u,3,&h)==5);
     CHECK(w32(&bob,W32_F_FIRST,"C:\\Windows\\Profiles\\u00000003\\*.*",0,0,&h)==5);
@@ -450,6 +489,7 @@ static void test_lease(void)
     policy.lease=lease;
     CHECK(sys_open(&systemp,BOB_HOME "/held.txt",O_CREAT|O_RDWR)==-EBUSY);
     CHECK(sys1(&admin,CIUKI_SYS_UNLINK,BOB_HOME "/bob.txt",0,0)==-EBUSY);
+    CHECK(sys_remove_check(&admin,BOB_HOME "/bob.txt")==-EBUSY);
     CHECK(sys_rename(&admin,BOB_HOME "/bob.txt","/Documents/bob.txt")==-EBUSY);
     int32_t fd=sys_open(&systemp,"/Documents/free.txt",O_CREAT|O_RDWR); CHECK(fd>=0); CHECK(!sys_close(&systemp,fd));
     policy.lease=0; free(lease);
