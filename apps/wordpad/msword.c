@@ -710,6 +710,7 @@ static int insert_picture(struct wd *w, int32_t fcpic, const struct wp_cattr *at
     if (mm >= 1 && mm <= 8) {   /* a Windows metafile (Word 6; also the legacy form in Word 97) */
         p = make_pic(w, WP_PIC_WMF, data, gw, gh, g16(h, 32), g16(h, 34));
         if (!p) { if (!w->err) w->rep->skipped_pictures++; return 0; }
+        p->meta_mode = (int32_t)mm; p->meta_x = s16(h, 8); p->meta_y = s16(h, 10);
     } else if (w->w97 && (mm == 0x64 || mm == 0x66)) {
         struct span rec = data;
         if (mm == 0x66 && rec.n) { size_t nm = 1 + g8(rec, 0); rec = sub(rec, nm, rec.n >= nm ? rec.n - nm : 0); }

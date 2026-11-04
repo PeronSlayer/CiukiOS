@@ -909,6 +909,44 @@ static void test_rich_clipboard(void)
     du_clip_bind(NULL, NULL); clip_destroy(&cstore);
 }
 
+static void test_emf_paste_size(int large)
+{
+    clip_init(&cstore);du_clip_bind(ctransport,&cstore);reset();
+    struct mf_fixture source=mf_emf();
+    unsigned expected_w=32,expected_h=24,tw=480,th=360;
+    if (large) {
+        /* 12.5 inches: 1200x1200 natural pixels, preview reduced to 600x600. */
+        mf32(source.b+32,31750);mf32(source.b+36,31750);
+        expected_w=expected_h=1200;tw=th=18000;
+    }
+    cclient=2;assert(!du_clip_open() && !du_clip_empty() && !du_clip_put(14,source.b,source.n) && !du_clip_close());
+    cclient=1;
+    /* Deliver Paste without du_render: the initial layout must already be correct. */
+    key_event(0x1d,1);key_event(0x2f,1);key_event(0x2f,0);key_event(0x1d,0);
+    struct wp_pic *p=wp_pic_at(&app.doc,0);assert(p && p->px_state==WP_PX_UNTRIED);
+    int w,h;wp_pic_size(p,&w,&h);assert(w==(int)tw && h==(int)th);
+    assert(app.lay.n==1 && app.lay.lines[0].width==(int)expected_w &&
+           app.lay.lines[0].h>=(int)expected_h && app.lay.lines[0].h<(int)expected_h+32);
+    int line_height=app.lay.lines[0].h;
+    settle();assert(p->px_state==WP_PX_OK);
+    assert(p->pxw==(large?600:32) && p->pxh==(large?600:24));
+    wp_pic_size(p,&w,&h);assert(w==(int)tw && h==(int)th);
+    wp_refresh(&app);assert(app.lay.lines[0].width==(int)expected_w && app.lay.lines[0].h==line_height);
+    char *rtf;size_t n;assert(!wp_rtf_write(&app.doc,&rtf,&n));
+    char goals[64];snprintf(goals,sizeof(goals),"\\picwgoal%u\\pichgoal%u",tw,th);assert(strstr(rtf,goals));
+    struct wp_doc copy;assert(!wp_init(&copy) && !wp_rtf_read(&copy,rtf,n,NULL));free(rtf);
+    struct wp_pic *q=wp_pic_at(&copy,0);assert(q && q->goalw==(int)tw && q->goalh==(int)th &&
+        q->len==source.n && !memcmp(q->data,source.b,source.n));wp_free(&copy);
+    struct cp_page page={1600,1600,0,54,54,54,54,1,0,0};struct cp_doc printed;
+    assert(!wp_print_prepare(&app,&page,CP_POSTSCRIPT,&printed) && printed.nimages==1);
+    unsigned images=0;
+    for (unsigned i=0;i<printed.nops;i++) if (printed.ops[i].kind==CP_OP_IMAGE) {
+        images++;assert(printed.ops[i].w==(int)tw && printed.ops[i].h==(int)th);
+    }
+    assert(images==1);cp_doc_free(&printed);wp_detach(&app);du_clip_bind(NULL,NULL);clip_destroy(&cstore);
+    puts("PASS wordpad EMF initial paste layout, preview-independent print and RTF dimensions");
+}
+
 static void test_print(void)
 {
     reset(); type("Heading\nsecond paragraph with some words that wrap around the page edge when the page is narrow enough to need it");
@@ -1029,6 +1067,8 @@ static void test_locale_help_tips(void)
 
 int main(int argc, char **argv)
 {
+    if (argc==3) { assert(!strcmp(argv[2],"emf-small") || !strcmp(argv[2],"emf-large"));
+        test_emf_paste_size(!strcmp(argv[2],"emf-large"));return 0; }
     if (argc > 1) dump_prefix = argv[1];
     test_startup(); test_typing_undo(); test_navigation_selection(); test_scrolling(); test_character_formatting();
     test_paragraph_formatting(); test_font_dialog(); test_clipboard(); test_find_replace(); test_files(); test_large_files();

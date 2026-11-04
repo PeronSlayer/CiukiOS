@@ -89,3 +89,29 @@ external private headers used by the native toolkit.
 [LineTo](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-lineto)
 excludes the terminal point. Native line records preserve that rule; independent
 pixel fixtures check that the final column of their horizontal line stays white.
+
+## Review corrections (fx-os-metaview2)
+
+The follow-up preserves the existing bounded playback contract:
+
+- [MS-EMF SMALLTEXTOUT](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-emf/20eee81d-0bd4-42d1-a624-860adfe62358)
+  identifies record 108 as drawing text. This record remains unsupported and
+  returns `-ENOTSUP`, discarding all output; it must never change character spacing.
+- Each playback iteration checks both the record handler's return value and the
+  player's sticky resource error. A final clipping record cannot hide an invalid
+  mapped coordinate merely because EOF follows it.
+- Word's existing PIC/PICF METAFILEPICT fields at bytes 6/8/10 and Write's at
+  bytes 0/2/4 supply the WMF mode and signed source extents. Keep these alongside
+  the original bytes and the separate document goal/scale fields, including on
+  RTF save/reload. The Write header layout was also checked against
+  [AbiWord's upstream WRI_PICTURE_HEADER](https://github.com/AbiWord/abiword/blob/master/plugins/mswrite/xp/ie_imp_MSWrite.cpp).
+  The existing legacy Write `0x88` marker keeps its anisotropic default.
+- [ENHMETAHEADER](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/ns-wingdi-enhmetaheader)
+  supplies the EMF physical frame in 0.01 mm. WordPad reads it when creating the
+  picture, before any layout or rasterization; natural twips use that physical
+  frame, rounded to the nearest twip. A zero frame uses inclusive pixel bounds.
+  Reduced preview pixels never replace those natural document dimensions.
+
+Independent regressions exercise valid SMALLTEXTOUT fallback, final intersection
+and exclusion clips in both formats, imported Word/Write pictures with no mapping
+records, and small/large EMF paste before painting with printed and RTF sizes.

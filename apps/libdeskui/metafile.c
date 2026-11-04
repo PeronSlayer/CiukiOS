@@ -390,7 +390,6 @@ static int emf_record(struct player *p,unsigned f,const uint8_t *r,unsigned n)
     case E_SETTEXTALIGN:NEED(12);s->align=u32(r+8);break;
     case E_SETTEXTCOLOR:NEED(12);if (r[11]) return -ENOTSUP;s->text=rgb(r+8);break;
     case E_SETBKCOLOR:NEED(12);if (r[11]) return -ENOTSUP;s->bk=rgb(r+8);break;
-    case 108:NEED(12);s->extra=bounded(p,L(8));break;
     case E_SAVEDC:return save(p,0);
     case E_RESTOREDC:NEED(12);if (!L(8)) return -EINVAL;return save(p,L(8));
     case E_MOVETOEX:NEED(16);s->x=bounded(p,L(8));s->y=bounded(p,L(12));break;
@@ -562,6 +561,9 @@ int du_metafile_render(unsigned format,const void *bytes,size_t n,int mode,int x
         unsigned size=emf?u32(b+at+4):u32(b+at)*2,f=emf?u32(b+at):u16(b+at+4);
         if (f==(emf?E_EOF:M_EOF)) break;
         e=emf?emf_record(p,f,b+at,size):wmf_record(p,f,b+at+6,size-6);
+        /* Handlers that return directly (for example clipping) must not hide
+         * the sticky coordinate/work limit error, even just before EOF. */
+        if (!e) e=p->error;
         if (e) break;
         at+=size;
     }

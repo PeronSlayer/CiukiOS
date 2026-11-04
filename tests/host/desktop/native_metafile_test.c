@@ -37,8 +37,36 @@ static void failure(unsigned format,const void *b,size_t n,int expected)
     uint32_t *px=(void *)1;unsigned w=9,h=9;
     assert(du_metafile_render(format,b,n,8,0,0,&px,&w,&h)==expected && !px && !w && !h);
 }
-int main(void)
+static void smalltextout(void)
 {
+    struct mf_fixture f=mf_emf();f.n=88;f.records=1;
+    /* MS-EMF 2.3.5.37: UTF-16 A, ETO_NO_RECT, GM_COMPATIBLE, unity scales. */
+    MF_E(&f,108,16,1,1,0x100,1,0x3f800000,0x3f800000,'A');
+    MF_E(&f,14,0,0,20);mf32(f.b+48,f.n);mf32(f.b+52,f.records);
+    failure(14,f.b,f.n,-ENOTSUP);assert(!live);
+}
+static void final_clip_bounds(void)
+{
+    for (unsigned op=29;op<=30;op++) {
+        struct mf_fixture f=mf_emf();f.n-=20;f.records--;
+        MF_E(&f,op,0,0,(1u<<24)+1,24);
+        MF_E(&f,14,0,0,20);mf32(f.b+48,f.n);mf32(f.b+52,f.records);
+        failure(14,f.b,f.n,-EFBIG);assert(!live);
+        /* WMF coordinates fit 16 bits but their mapped result can exceed the limit. */
+        f=mf_wmf();f.n-=6;MF_W(&f,0x020e,32767,32767);
+        MF_W(&f,op==29?0x0415:0x0416,32767,32767,0,0);
+        mf_w(&f,0,NULL,0);mf32(f.b+6,f.n/2);
+        failure(0,f.b,f.n,-EFBIG);assert(!live);
+    }
+}
+int main(int argc,char **argv)
+{
+    if (argc==2) {
+        if (!strcmp(argv[1],"smalltextout")) smalltextout();
+        else { assert(!strcmp(argv[1],"final-clip"));final_clip_bounds(); }
+        puts("PASS native metafile review regression");return 0;
+    }
+    smalltextout();final_clip_bounds();
     struct mf_fixture wmf=mf_wmf(),emf=mf_emf();uint32_t *px;unsigned w,h;
     assert(!du_metafile_render(0,wmf.b,wmf.n,8,0,0,&px,&w,&h));mf_check(px,w,h);free(px);
     assert(!du_metafile_render(14,emf.b,emf.n,0,0,0,&px,&w,&h));mf_check(px,w,h);free(px);

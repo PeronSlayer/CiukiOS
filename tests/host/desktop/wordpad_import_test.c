@@ -8,6 +8,7 @@
  * SPDX-License-Identifier: MIT */
 #include "rich.h"
 #include "ole.h"
+#include "image.h"
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -117,6 +118,29 @@ static void test_word97_other(void)
     assert(load_word(&d, dir_fx, "w97-old.doc", &r) == -ENOTSUP && strstr(r.reason, "before Word 6")); wp_free(&d);
 }
 
+static void test_metafile_metadata(const char *name)
+{
+    struct wp_doc d,copy;struct wp_report r;
+    assert(!load_word(&d,dir_fx,name,&r) && r.kept_pictures==1);
+    struct wp_pic *p=wp_pic_at(&d,0);assert(p && p->kind==WP_PIC_WMF);
+    uint32_t *px=NULL;unsigned w=0,h=0;
+    assert(!wp_image_metafile(p,&px,&w,&h) && w==100 && h==50);
+    for (unsigned y=0;y<h;y++) for (unsigned x=0;x<w;x++)
+        assert(px[y*w+x]==(x>=10 && x<80 && y>=5 && y<40?0xff0000:0xffffff));
+    free(px);
+    assert(p->meta_mode==1 && p->meta_x==100 && p->meta_y==50);
+    size_t bytes;uint8_t *source=slurp(dir_fx,"header-only.wmf",&bytes);
+    assert(p->len==bytes && !memcmp(p->data,source,bytes));
+    char *rtf;size_t n;assert(!wp_rtf_write(&d,&rtf,&n));
+    assert(strstr(rtf,"\\wmetafile1\\picw100\\pich50"));
+    assert(!wp_init(&copy) && !wp_rtf_read(&copy,rtf,n,NULL));free(rtf);
+    struct wp_pic *q=wp_pic_at(&copy,0);
+    assert(q && q->meta_mode==1 && q->meta_x==100 && q->meta_y==50 &&
+           q->goalw==p->goalw && q->goalh==p->goalh && q->len==bytes && !memcmp(q->data,source,bytes));
+    assert(!wp_image_metafile(q,&px,&w,&h) && w==100 && h==50 && px[10*w+20]==0xff0000);
+    free(px);free(source);wp_free(&copy);wp_free(&d);
+}
+
 static void test_word6(void)
 {
     struct wp_doc d; struct wp_report r;
@@ -217,8 +241,10 @@ static void damage(const char *folder, const char *name)
 
 int main(int argc, char **argv)
 {
-    assert(argc == 3);
+    assert(argc == 3 || argc == 4);
     dir_fx = argv[1]; dir_repo = argv[2];
+    if (argc==4) { test_metafile_metadata(argv[3]);puts("PASS wordpad metafile import metadata");return 0; }
+    test_metafile_metadata("w6-meta-header.doc");test_metafile_metadata("write-meta-header.wri");
     test_ole(); test_word97_basic(); test_word97_other(); test_word6(); test_write(); test_libreoffice_file();
     static const char *const fixtures[] = {"w97-basic.doc", "w97-table-field.doc", "w97-lists.doc", "w97-unicode.doc", "w97-complex.doc",
         "w97-picture.doc", "w97-dib.doc", "w97-loops.doc", "w6-basic.doc", "w6-picture.doc", "w6-complex.doc", "write-basic.wri", "write-picture.wri", "write-header.wri"};
