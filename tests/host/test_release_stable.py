@@ -797,9 +797,36 @@ class SmallReleaseTests(unittest.TestCase):
                 self.assertIn(tag, release.release_tags(ROOT, version, True))
                 self.assertEqual(command.call_count, 2)
                 self.assertEqual(command.call_args_list[0].args[:2], ('git', 'for-each-ref'))
+                self.assertEqual(command.call_args_list[0].args[3:], tuple(
+                    'refs/tags/' + tag + suffix for suffix in ('', '-games', '-vm')))
             with patch.object(release, 'command', return_value=tag + '0') as command:
                 self.assertNotIn(tag, release.release_tags(ROOT, version, False))
                 self.assertEqual(command.call_count, 1)
+
+    def test_local_edition_tags_with_real_git_matching(self):
+        # Isolated loose refs to the existing commit: no commits, index or
+        # tag changes in the source worktree, and no GitHub transport.
+        commit = release.command('git', 'rev-parse', 'HEAD', root=ROOT)
+        common = Path(release.command('git', 'rev-parse', '--git-common-dir', root=ROOT))
+        objects = (ROOT / common / 'objects').resolve()
+        with tempfile.TemporaryDirectory() as temporary:
+            repo = Path(temporary)
+            run('git', 'init', '--bare', repo)
+            (repo / 'objects/info/alternates').write_text(str(objects) + '\n')
+            for version in ('1.0.0', '1.0.0-beta.1', '1.0.0-rc.1'):
+                tag = 'v' + version
+                unrelated = [repo / 'refs/tags' / (tag + suffix)
+                             for suffix in ('0', '-games0', '-vm0')]
+                for ref in unrelated:
+                    ref.write_text(commit + '\n')
+                for suffix in ('', '-games', '-vm'):
+                    ref = repo / 'refs/tags' / (tag + suffix)
+                    ref.write_text(commit + '\n')
+                    self.assertEqual(release.release_tags(repo, version, False), [tag + suffix])
+                    ref.unlink()
+                self.assertEqual(release.release_tags(repo, version, False), [])
+                for ref in unrelated:
+                    ref.unlink()
 
     def test_full_version_changelog(self):
         both = "## Versioning\nscheme\n## 1.0.0-beta.1 (formerly labelled 1.0.1 beta)\nb\n## 1.0.0-alpha.2\na\n## 1.0.0\nstable"

@@ -765,6 +765,7 @@ static void desktop_store_tests(void)
 }
 #include "durability_test.inc"
 #include "storage_commit_test.inc"
+#include "large_managers_test.inc"
 #include "copy_perf_test.inc"
 #include "snapshot_test.inc"
 #include "admission_test.inc"
@@ -779,6 +780,7 @@ int main(int argc,char **argv) {
     else if (argc==2 && !strcmp(argv[1],"--snapshot")) snapshot_tests();
     else if (argc==2 && !strcmp(argv[1],"--storage-commit")) { slow_commit_tests(); mirror_commit_test(); interrupted_mirror_tests(); storage_budget_test(); partitioned_provider_test(); }
     else if (argc==2 && !strcmp(argv[1],"--partitioned-provider")) partitioned_provider_test();
-    else { crash_tests(); interrupted_journal_tests(); store_tests(); partitioned_export_test(); physical_cut_tests(false); physical_cut_tests(true); profile_store_tests(); desktop_store_tests(); durability_tests(); slow_commit_tests(); mirror_commit_test(); interrupted_mirror_tests(); storage_budget_test(); partitioned_provider_test(); copy_perf_tests(); snapshot_tests(); admission_tests(); }
+    else if (argc==2 && !strcmp(argv[1],"--large-managers")) large_manager_test();
+    else { crash_tests(); interrupted_journal_tests(); store_tests(); partitioned_export_test(); physical_cut_tests(false); physical_cut_tests(true); profile_store_tests(); desktop_store_tests(); durability_tests(); slow_commit_tests(); mirror_commit_test(); interrupted_mirror_tests(); storage_budget_test(); partitioned_provider_test(); large_manager_test(); copy_perf_tests(); snapshot_tests(); admission_tests(); }
     assert(!fs_host_contig_live); fflush(stdout); return 0;
 }

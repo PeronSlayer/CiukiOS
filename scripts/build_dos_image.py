@@ -308,6 +308,13 @@ def resize_fat16(image, sectors):
         with image.open("wb") as dest, rebuilt.open("rb") as source:
             if start:
                 mbr = bytearray(prefix)
+                # FreeDOS checks both CHS endpoints against the LBA range.
+                # This recipe stays within the qualified 16-head/63-sector,
+                # 1024-cylinder translation, so neither endpoint saturates.
+                for offset, lba in ((447, start), (451, sectors - 1)):
+                    cylinder, track = divmod(lba, 16 * 63)
+                    head, sector = divmod(track, 63)
+                    mbr[offset:offset + 3] = bytes((head, (sector + 1) | ((cylinder >> 2) & 0xc0), cylinder & 0xff))
                 struct.pack_into("<I", mbr, 458, total)
                 dest.write(mbr); dest.seek(start * 512)
             shutil.copyfileobj(source, dest, 1024 * 1024)
