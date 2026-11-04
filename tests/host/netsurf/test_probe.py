@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 import unittest
 import tempfile
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'scripts/test'))
@@ -17,6 +17,53 @@ spec.loader.exec_module(probe)
 
 
 class ProbeTests(unittest.TestCase):
+    def test_logon_boot_reaches_navigation_and_actions(self):
+        """Replay boot/QMP boundaries through main without starting a VM."""
+        parent=ROOT/'build/test-runs';parent.mkdir(parents=True,exist_ok=True)
+        boots=(b'[supervisor] bootstrap: trusted logon pid=17\n'
+               b'[security] session 1 desktop pid=18 pgid=18 uid=1\n',
+               b'[security] session 1 desktop pid=18 pgid=18 uid=1\n',
+               b'[supervisor] bootstrap: spawning /Programs/desktop\n')
+        for boot in boots:
+            with self.subTest(boot=boot),tempfile.TemporaryDirectory(dir=parent) as folder:
+                base=Path(folder);run=base/'probe';image=base/'image';image.write_bytes(b'host image')
+                actions=base/'actions.json';plan=[{'text':'Ciuki test'},{'keys':['alt','left']}]
+                actions.write_text(json.dumps(plan));client=Mock();process=Mock()
+                process.poll.return_value=None
+                def create_overlay(command,**kwargs):
+                    self.assertEqual(command[0],'qemu-img');Path(command[-1]).touch()
+                def start(command,**kwargs):
+                    self.assertEqual(command[0],'qemu-system-i386')
+                    (run/'q').touch();(run/'serial.log').write_bytes(boot)
+                    return process
+                # A bounded fake clock makes the original wait fail promptly.
+                ticks=iter(range(1000))
+                with patch.object(probe.resources,'common_lock',return_value=base/'lock'), \
+                     patch.object(probe.resources,'ExclusiveLock'),patch.object(probe.resources,'preflight'), \
+                     patch.object(probe.subprocess,'run',side_effect=create_overlay), \
+                     patch.object(probe.subprocess,'Popen',side_effect=start), \
+                     patch.object(probe.qmp,'QMP',return_value=client), \
+                     patch.object(probe.time,'sleep'),patch.object(probe.time,'monotonic',side_effect=lambda:next(ticks)), \
+                     patch.object(probe,'tap') as tap,patch.object(probe,'click') as click, \
+                     patch.object(probe,'ppm_to_png'),patch.object(probe,'perform',wraps=probe.perform) as perform, \
+                     contextlib.redirect_stdout(io.StringIO()):
+                    probe.main(['--image',str(image),'--run',str(run),'--seconds','1',
+                                '--boot-timeout','5','--url','https://example.com','--actions',str(actions)])
+                click.assert_any_call(client,430,112)
+                typed=[call.args[1] for call in tap.call_args_list]
+                self.assertEqual(typed[3:3+len(probe.url_keys('https://example.com'))],
+                                 probe.url_keys('https://example.com'))
+                self.assertIn(('ret',),typed)
+                self.assertEqual([call.args[1] for call in perform.call_args_list],plan)
+                client.command.assert_any_call('quit')
+                self.assertFalse((run/'disk.qcow2').exists())
+
+    def test_boot_markers(self):
+        self.assertTrue(probe.desktop_started(b'[supervisor] bootstrap: trusted logon pid=7\n'))
+        for line in (b'',b'[supervisor] trusted logon unavailable: -2\n',
+                     b'[security] session 1 logon pid=2\n',b'bootstrap: trusted logon pid=0\n'):
+            self.assertFalse(probe.desktop_started(line))
+
     def test_urls_without_qemu(self):
         for url in ('http://example.com', 'https://example.com'):
             output = io.StringIO()

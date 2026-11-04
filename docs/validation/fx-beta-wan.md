@@ -35,6 +35,14 @@ one second before the fixture leaf's notBefore, and after its notAfter.
 Clock/entropy faults can only force refusal, are armed by both the browser test
 argument and the kernel's exact fixture selector, and cannot permit a handshake.
 These injections test refusal, not physical clock calibration or entropy sources.
+Review follow-up research checked on 2026-11-04 against the primary sources
+above: certificate validity and secure randomness still belong to production
+validation. Inject source 0 at the RTC provenance boundary and an EAGAIN return
+at the entropy-read boundary, then let the ordinary TLS checks produce the
+verdict. Regression mutations must demonstrate that removing either production
+rejection makes its candidate case fail. The supervisor's trusted-logon record
+and security session-desktop record replace the old direct-desktop boot marker;
+the live probe accepts these current milestones before driving browser input.
 The malformed fixture sends a bounded TLS 1.2 ServerHello/Certificate flight
 containing truncated DER, without ever accepting an HTTP request.
 
@@ -112,3 +120,5 @@ content or pretend that a host HTTPS client qualifies CiukiOS. This delivery
 observes no live sites, so there are no observed live failures to replay yet.
 Host verification and the lead's exact runtime commands are in
 `build/codex/fx-beta-wan-report.md`.
+The LOGON startup and production clock/entropy rejection review follow-up is
+recorded in `build/codex/fx-beta-wan2-report.md`.

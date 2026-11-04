@@ -160,8 +160,9 @@ class NetworkTests(unittest.TestCase):
         objects=[p for p in sorted((source / "build/Linux-framebuffer").glob("*.o"))]
         libraries=["-Wl,--start-group",*[str(p) for p in sorted((BASE / "prefix/lib").glob("*.a")) if p.name!="libnsfb.a"],"-Wl,--end-group",
                    "-Wl,--whole-archive","-lnsfb","-Wl,--no-whole-archive","-lm","-pthread"]
-        subprocess.run([*cls.flags,*cls.port_flags,str(HERE / "browser_network_test.c"),*map(str,objects),*cls.stack,
-            "-L"+str(BASE / "prefix/lib"),*libraries,*cls.wraps,"-Wl,--wrap=main,--wrap=nsfb_event,--wrap=clock_gettime,--wrap=pthread_cond_wait,--wrap=ciuki_tls_create,--wrap=getentropy,--wrap=ciuki_download_begin","-o",str(OUT / "browser")],check=True)
+        cls.browser_link=[*cls.flags,*cls.port_flags,str(HERE / "browser_network_test.c"),*map(str,objects),*cls.stack,
+            "-L"+str(BASE / "prefix/lib"),*libraries,*cls.wraps,"-Wl,--wrap=main,--wrap=nsfb_event,--wrap=clock_gettime,--wrap=pthread_cond_wait,--wrap=ciuki_tls_create,--wrap=getentropy,--wrap=ciuki_download_begin"]
+        subprocess.run([*cls.browser_link,"-o",str(OUT / "browser")],check=True)
 
     @classmethod
     def compile_stack(cls):
@@ -302,7 +303,7 @@ class NetworkTests(unittest.TestCase):
         for mode in ("stale-retry","post-no-replay","tls-stale-retry","tls-post-no-replay"):
             with self.subTest(mode=mode):self.engine(mode)
 
-    def browser(self,path,mode="browser",scheme="http",host="fixture.example",error=None,expected=None,port=None,inspect=None,test_mode=False,extra_env=None,cert="valid",test_request=None):
+    def browser(self,path,mode="browser",scheme="http",host="fixture.example",error=None,expected=None,port=None,inspect=None,test_mode=False,extra_env=None,cert="valid",test_request=None,binary=None):
         with tempfile.TemporaryDirectory(dir=OUT) as folder:
             capture=Path(folder) / "page.xrgb"
             log=Path(folder) / "NETSURF.LOG"
@@ -311,7 +312,7 @@ class NetworkTests(unittest.TestCase):
             # f6-18 test profile: --test=browser plus the kernel test request
             # (probe call 5 on CiukiOS; this environment variable on the host).
             if test_mode:env["CIUKI_TEST_REQUEST"]=test_request or "f6:browser run=0123abcd url="+url;self.assertLessEqual(len(env["CIUKI_TEST_REQUEST"]),64)
-            result=subprocess.run([str(OUT / "browser"),"-w","640","-h","480",
+            result=subprocess.run([str(binary or OUT / "browser"),"-w","640","-h","480",
                 "--ciuki-resources="+str(BASE / "stage/system/netsurf"),"--ciuki-profile="+folder,"--ciuki-log="+str(log),
                 *(["--test=browser"] if test_mode else []),"--ciuki-capture="+str(capture),url],capture_output=True,text=True,timeout=25,env=env)
             result.netsurf_log=log.read_text() if log.exists() else ""
@@ -618,6 +619,45 @@ class NetworkTests(unittest.TestCase):
             with self.subTest(injected=path):
                 self.browser('/page',scheme='https',test_mode=True,test_request=request,error=error,inspect=refusal)
         self.browser('/page',scheme='https',expected='<h1>Ciuki</h1>')
+
+    def assert_candidate_input_refusal(self,result,verdict):
+        reports=[line for line in result.stderr.splitlines() if line.startswith('[browser-test] case=browser-page ')]
+        self.assertEqual(len(reports),1,result.stderr)
+        self.assertRegex(reports[0],rf'status=0 bytes=0 tls={verdict} url=about:query/fetcherror$')
+        self.assertIn('fixture_requests=0 ',result.stdout)
+        self.assertIn('fixture_connections=0\n',result.stdout)
+        self.assertIn('fixture_download_attempts=0',result.stdout)
+        self.assertNotIn('<h1>Ciuki</h1>',result.stdout)
+
+    def test_candidate_input_rejections_depend_on_production_checks(self):
+        """The same armed candidate fails acceptance if either real gate is removed."""
+        source=(ROOT/'sdk/netsurf/port/tls.c').read_text()
+        tls_object=str(BASE/'source/netsurf/build/Linux-framebuffer/frontends_framebuffer_ciuki_tls.o')
+        self.assertIn(tls_object,self.browser_link)
+        for path,verdict,check,replacement in (
+                ('clock','clock','if(source!=1)return false;','(void)source;'),
+                ('entropy','not_ready','if(entropy_result){','if(entropy_result && false){')):
+            request='f6:browser run=0123abcd url=https://fixture.test/'+path
+            options=dict(scheme='https',test_mode=True,test_request=request)
+            with self.subTest(path=path,check='production'):
+                self.browser('/page',inspect=lambda result:self.assert_candidate_input_refusal(result,verdict),**options)
+            # No armed profile means ordinary qualified RTC + real entropy.
+            with self.subTest(path=path,check='unarmed'):
+                self.browser('/page',scheme='https',extra_env={'CIUKI_TEST_REQUEST':request},expected='<h1>Ciuki</h1>')
+            with self.subTest(path=path,check='removed production rejection'):
+                with tempfile.TemporaryDirectory(dir=OUT) as folder:
+                    folder=Path(folder);mutant=folder/'tls.c';obj=folder/'tls.o';binary=folder/'browser'
+                    self.assertEqual(source.count(check),1)
+                    mutant.write_text(source.replace(check,replacement))
+                    subprocess.run([*self.flags,*self.port_flags,'-c',str(mutant),'-o',str(obj)],check=True)
+                    link=[str(obj) if arg==tls_object else arg for arg in self.browser_link]
+                    subprocess.run([*link,'-o',str(binary)],check=True)
+                    def rejects_mutant(result):
+                        self.assertRegex(result.stdout,r'fixture_requests=[1-9][0-9]* ')
+                        self.assertRegex(result.stdout,r'fixture_connections=[1-9][0-9]*\n')
+                        with self.assertRaises(AssertionError):self.assert_candidate_input_refusal(result,verdict)
+                        print(f'PASS candidate {path} rejects missing production check',flush=True)
+                    self.browser('/page',binary=binary,expected='<h1>Ciuki</h1>',inspect=rejects_mutant,**options)
 
     def test_failure_and_readiness_pages_state_the_network(self):
         """f6-22: the T23 had a running e100 with link and no DHCP lease; the

@@ -22,7 +22,9 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <errno.h>
 #include "tls.h"
+int getentropy(void *,size_t);
 
 #define CIUKI_TEST_URL_MAX 90
 #define CIUKI_TEST_REQUEST_MAX 64
@@ -60,19 +62,27 @@ static bool ciuki_test_gate(const char *request,size_t length)
 
 /* Exact fixture URLs only. No setting can suppress the real RTC gate,
  * supply entropy, or accept a certificate the verifier rejects. */
-static enum ciuki_tls_error ciuki_test_inputs(const char *request,size_t length,uint32_t *days,uint32_t *seconds)
+static bool ciuki_test_fixture(const char *request,size_t length,const char *path)
 {
-    if(!ciuki_test_gate(request,length))return CIUKI_TLS_OK;
+    if(!ciuki_test_gate(request,length))return false;
     const size_t prefix=sizeof("f6:browser run=12345678 url=")-1;
     const char *url=request+prefix;
     size_t n=length-prefix;
-#define FIXTURE_PATH(path) (n==sizeof("https://fixture.test/" path)-1 && !memcmp(url,"https://fixture.test/" path,n))
-    if(FIXTURE_PATH("clock"))return CIUKI_TLS_CLOCK;
-    if(FIXTURE_PATH("entropy"))return CIUKI_TLS_NOT_READY;
-    if(FIXTURE_PATH("expired")){*days=719528+28124;*seconds=0;} /* 2047-01-01 */
-    if(FIXTURE_PATH("future")){*days=719528+20453;*seconds=86399;} /* 2025-12-31 */
-#undef FIXTURE_PATH
-    return CIUKI_TLS_OK;
+    const size_t base=sizeof("https://fixture.test/")-1;
+    return n==base+strlen(path) && !memcmp(url,"https://fixture.test/",base) && !memcmp(url+base,path,n-base);
+}
+static void ciuki_test_inputs(const char *request,size_t length,uint32_t *source,uint32_t *days,uint32_t *seconds)
+{
+    if(source && ciuki_test_fixture(request,length,"clock"))*source=0;
+    if(days && seconds){
+        if(ciuki_test_fixture(request,length,"expired")){*days=719528+28124;*seconds=0;} /* 2047-01-01 */
+        if(ciuki_test_fixture(request,length,"future")){*days=719528+20453;*seconds=86399;} /* 2025-12-31 */
+    }
+}
+static int ciuki_test_entropy(const char *request,size_t length,void *buffer,size_t bytes)
+{
+    if(ciuki_test_fixture(request,length,"entropy")){errno=EAGAIN;return -1;}
+    return getentropy(buffer,bytes);
 }
 
 /* Verdict tokens: [a-z_] only (kernel report_token). f6-17's
@@ -180,12 +190,26 @@ static void ciuki_test_arm(void)
 }
 
 bool ciuki_test_active(void) { return test_active; }
-enum ciuki_tls_error ciuki_test_tls_inputs(uint32_t *days,uint32_t *seconds)
+void ciuki_test_tls_clock_source(uint32_t *source)
 {
-    if(!test_active)return CIUKI_TLS_OK;
+    if(!test_active)return;
     char request[CIUKI_TEST_REQUEST_MAX+1];
     size_t n=ciuki_test_request(request,sizeof(request));
-    return ciuki_test_inputs(request,n,days,seconds);
+    ciuki_test_inputs(request,n,source,NULL,NULL);
+}
+void ciuki_test_tls_time(uint32_t *days,uint32_t *seconds)
+{
+    if(!test_active)return;
+    char request[CIUKI_TEST_REQUEST_MAX+1];
+    size_t n=ciuki_test_request(request,sizeof(request));
+    ciuki_test_inputs(request,n,NULL,days,seconds);
+}
+int ciuki_test_getentropy(void *buffer,size_t bytes)
+{
+    if(!test_active)return getentropy(buffer,bytes);
+    char request[CIUKI_TEST_REQUEST_MAX+1];
+    size_t n=ciuki_test_request(request,sizeof(request));
+    return ciuki_test_entropy(request,n,buffer,bytes);
 }
 const br_x509_trust_anchor *ciuki_test_anchors(size_t *count)
 {

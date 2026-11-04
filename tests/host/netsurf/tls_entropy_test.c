@@ -12,12 +12,11 @@ static time_t uptime=12;
 static bool rtc=true,clock_failure;
 static unsigned char expected[32],previous[32];
 static br_ssl_engine_context *seeded;
-static enum ciuki_tls_error forced=CIUKI_TLS_OK;
 static unsigned test_inputs;
-enum ciuki_tls_error ciuki_test_tls_inputs(uint32_t *days,uint32_t *seconds)
+void ciuki_test_tls_time(uint32_t *days,uint32_t *seconds)
 {
     assert(rtc && *days==1790000000u/86400u+719528u && *seconds==1790000000u%86400u);
-    test_inputs++;return forced;
+    test_inputs++;
 }
 bool ciuki_host_clock_rtc(void) { return rtc; }
 int __wrap_clock_gettime(clockid_t clock,struct timespec *now)
@@ -76,11 +75,6 @@ int main(void)
     attempts=3;failure=0;
     struct ciuki_tls *tls=ciuki_tls_create("fixture.example",NULL,0,&error);
     assert(tls && !error && resets==4);ciuki_tls_free(tls);
-    for(unsigned i=0;i<2;i++){
-        forced=i?CIUKI_TLS_NOT_READY:CIUKI_TLS_CLOCK;
-        assert(!ciuki_tls_create("fixture.example",NULL,0,&error) && error==forced);
-        assert(attempts==4 && injections==4 && resets==4);
-    }
     unsigned called=test_inputs;
     rtc=false;assert(!ciuki_tls_create("fixture.example",NULL,0,&error));
     assert(error==CIUKI_TLS_CLOCK && attempts==4 && resets==4);

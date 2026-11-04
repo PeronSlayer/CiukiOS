@@ -21,6 +21,13 @@ from control_display_probe import key, ppm_to_png
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def desktop_started(serial):
+    """Normal LOGON bootstrap/session records, plus the direct-shell fallback."""
+    return (b'spawning /Programs/desktop' in serial or
+            re.search(rb'bootstrap: trusted logon pid=[1-9][0-9]*\b', serial) is not None or
+            re.search(rb'\[security\] session [1-9][0-9]* desktop pid=[1-9][0-9]*\b', serial) is not None)
+
+
 def url_keys(url):
     if any(ord(char) < 33 or ord(char) > 126 for char in url):
         raise ValueError('URL must contain printable ASCII without whitespace')
@@ -189,7 +196,7 @@ def main(argv=None):
                     time.sleep(.1)
                 client = qmp.QMP(sock, qlog)
                 client.command('cont')
-                while b'spawning /Programs/desktop' not in (serial.read_bytes() if serial.exists() else b''):
+                while not desktop_started(serial.read_bytes() if serial.exists() else b''):
                     if process.poll() is not None or time.monotonic() >= deadline:
                         raise RuntimeError('desktop did not start')
                     time.sleep(.25)
