@@ -57,9 +57,8 @@ static unsigned probe_dsound_com(int native_audio) {
     DS_STEP(((int32_t(W32API *)(void *,void *))DS_SLOT(device,4))(device,caps)==(int32_t)0x887800aa);
     unsigned init_slot=i<2 ? 10 : 5;
     if (!native_audio) {
-      /* H1 has no audio device/worker service; check the actual failure and
-       * retain the uninitialized object for a second attempt. H0 and guest
-       * cover successful initialization/play/capture separately. */
+      /* The no-device H1 route checks real initialization failure. The
+       * device-backed H1 route and guest require successful play/capture. */
       int32_t r=((int32_t(W32API *)(void *,const void *))DS_SLOT(device,init_slot))(device,0);
       DS_STEP(r==(int32_t)0x88780078 || r==(int32_t)0x8878000a);
       DS_STEP(((int32_t(W32API *)(void *,void *))DS_SLOT(device,4))(device,caps)==(int32_t)0x887800aa);

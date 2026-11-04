@@ -32,3 +32,13 @@ uint32_t w32_registry_machine(uint32_t out[8]) {
     (void)out;
     return 1062;
 }
+/* H1 replies synchronously, with no pending channel transaction to abandon.
+ * Keep the production exit path's loader-lock acquisition before peer exit. */
+int w32_server_exit_lock(void) {
+    RTL_CRITICAL_SECTION *lock = NtCurrentTeb()->ProcessEnvironmentBlock->FastPebLock;
+    if (!lock)
+        return 0;
+    RtlEnterCriticalSection(lock);
+    return 1;
+}
+void w32_server_exit_abandon(void) {}

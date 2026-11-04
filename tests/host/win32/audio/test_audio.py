@@ -111,9 +111,9 @@ class Audio(unittest.TestCase):
         self.assertIn('PASS MMIO',p.stdout)
 
     def test_real_pe_com_activation(self):
-        """Production OLE32/registry/DSOUND; H1 has no native audio worker.
+        """Production OLE32/registry/DSOUND/WINMM with failed and working devices.
 
-        The same probe's successful play/capture branch runs in w32-audio.
+        Game mode supplies real worker threads and a simulated native device.
         Skip only unavailable pinned PEs or a demonstrated pre-PE sandbox block.
         """
         import shutil,signal,tempfile
@@ -125,13 +125,15 @@ class Audio(unittest.TestCase):
         source=out/'com.c'
         source.write_text('#include "'+str(ROOT/'src/probes/win32_audio/dsound_com.h')+'"\n'
                           'extern void W32API ExitProcess(uint32_t);\n'
-                          'void W32API entry(void) { ExitProcess(probe_dsound_com(0)); }\n')
+                          'extern char *W32API GetCommandLineA(void);\n'
+                          'void W32API entry(void) { const char *p=GetCommandLineA(); '
+                          'while (*p && *p!=\'!\') p++; ExitProcess(probe_dsound_com(*p==\'!\')); }\n')
         obj=out/'com.obj'
         subprocess.run(['clang',*gdi32.FLAGS,'-I'+str(ROOT/'sdk/win32/include'),
                         '-c',str(source),'-o',str(obj)],check=True)
         libraries=[]
         for dll,names in {'ole32':{'CoInitialize':4,'CoUninitialize':0,'CoCreateInstance':20},
-                          'kernel32':{'LoadLibraryA':4,'GetProcAddress':8,'FreeLibrary':4,'Sleep':4,'ExitProcess':4}}.items():
+                          'kernel32':{'LoadLibraryA':4,'GetProcAddress':8,'FreeLibrary':4,'Sleep':4,'ExitProcess':4,'GetCommandLineA':0}}.items():
             definition=out/(dll+'.def')
             definition.write_text('LIBRARY '+dll+'.dll\nEXPORTS\n'+''.join(f' {n}@{a}\n' for n,a in names.items()))
             library=out/(dll+'.lib');libraries.append(str(library))
@@ -142,13 +144,6 @@ class Audio(unittest.TestCase):
         imports={i['dll'].lower():set(i['symbols']) for i in census.inspect(image.read_bytes())['imports']}
         self.assertEqual(imports['ole32.dll'],{'CoInitialize','CoUninitialize','CoCreateInstance'})
         print('PASS real PE COM fixture compilation and OLE32 imports')
-        host=adapter.build(out/'preflight',windows=False)
-        probe=subprocess.run([host,'validate',image],capture_output=True,text=True,timeout=10)
-        (out/'preflight.log').write_text(probe.stdout+probe.stderr)
-        if probe.returncode==-signal.SIGSYS:
-            self.skipTest('i386 baseline adapter killed by SIGSYS before PE execution')
-        if not upper.local_build_matches():
-            self.skipTest('pinned qualified upper PE cache unavailable/stale; lead must run make upper')
         old_core=upper.CORE
         try:
             upper.CORE=getattr(self.__class__,'pe_store',None)
@@ -159,8 +154,16 @@ class Audio(unittest.TestCase):
             here=ROOT/'tests/host/win32/installers'
             reused=[n for n,row in upper.RECORD['dlls'].items() if row['qualified']]
             program,_=upper.build_h1(h1,reused,
-                extra_sources=[here/'h1_services.c',here/'h1_game.c'],
-                extra_flags=['-DH1_INSTALLERS','-I'+str(here)])
+                extra_sources=[here/'h1_services.c',here/'h1_game.c',
+                               ROOT/'tests/host/win32/audio/h1_audio.c'],
+                extra_flags=['-DH1_INSTALLERS','-DH1_AUDIO','-I'+str(here)])
+            host=adapter.build(out/'preflight',windows=False)
+            probe=subprocess.run([host,'validate',image],capture_output=True,text=True,timeout=10)
+            (out/'preflight.log').write_text(probe.stdout+probe.stderr)
+            if probe.returncode==-signal.SIGSYS:
+                self.skipTest('i386 baseline adapter killed by SIGSYS before PE execution')
+            if not upper.local_build_matches():
+                self.skipTest('pinned qualified upper PE cache unavailable/stale; lead must run make upper')
             upper.require_h1_sandbox(self,program)
             library,_,_=host_services.build_bridge(out/'services')
             with tempfile.TemporaryDirectory(dir=out) as root:
@@ -170,6 +173,20 @@ class Audio(unittest.TestCase):
                     code,output=service.run('C:\\dsound-com.exe')
                     (out/'trace.log').write_text(output)
                     self.assertEqual(code,0,output[-12000:])
+                    service.assert_quiescent()
+                    child=service.start_adapter(['game-exec','C:\\dsound-com.exe',
+                                                  'C:\\dsound-com.exe !'], 'dsound-com-success')
+                    code,output=child.finish(30)
+                    (out/'success-trace.log').write_text(output)
+                    self.assertEqual(code,0,output[-12000:])
+                    self.assertIn('AUDIO nonzero playback',output)
+                    self.assertEqual(output.count('AUDIO capture start'),2,output)
+                    self.assertEqual(output.count('AUDIO capture stop'),2,output)
+                    for kind in ('playback','capture'):
+                        opens=output.count('AUDIO '+kind+' open')
+                        self.assertGreater(opens,0,output)
+                        self.assertEqual(opens,output.count('AUDIO '+kind+' close'),output)
+                    self.assertIn('GAME thread start',output)
                     service.assert_quiescent()
                 finally:service.close()
         finally:upper.CORE=old_core

@@ -30,3 +30,15 @@ No GetDeviceID (ordinal 9) or DirectSoundFullDuplexCreate (ordinal 10) import
 was observed. This is evidence for those available inventories, not for absent
 original clients. Keep these optional APIs and FullDuplex COM outside this
 implementation; expand only if a measured beta import requires them.
+
+Host COM coverage must exercise both failed native acquisition and successful
+initialization through the production OLE32, DSOUND and WinMM PEs.
+[Microsoft's Initialize contract](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/ee418047(v=vs.85))
+requires explicit Initialize after CoCreateInstance, with DS_OK on success.
+The H1 game adapter supplies worker threads; the audio-only fixture supplies
+a simulated native `/dev/audio` behind its confined syscall trap. The success
+route requires nonzero playback PCM, both capture classes starting/stopping,
+and balanced native descriptor opens/closes, in addition to the shared probe's
+IID, aggregation, initialization and unload assertions. A permanently failing
+Initialize therefore fails the success route. This is host integration
+coverage, not physical device or audible-output qualification.
