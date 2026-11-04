@@ -11,21 +11,58 @@
 int cp_test_open(const char *,int,...);
 ssize_t cp_test_pread(int,void *,size_t,off_t);
 int cp_test_fputs(const char *,FILE *);
+int cp_test_nanosleep(const struct timespec *,struct timespec *);
 #define main cp_native_main
 #define open cp_test_open
 #define pread cp_test_pread
 #define fputs cp_test_fputs
+#define nanosleep cp_test_nanosleep
 #include "../../../apps/control/main.c"
 #undef main
 #undef open
 #undef pread
 #undef fputs
+#undef nanosleep
 #include <assert.h>
 
-/* These callbacks are retained by ASan's global store instrumentation, but
- * this focused reader fixture must never invoke program management. */
+/* ASan retains the native program store callbacks. Only the catalogue call
+ * is exercised here; mutation/settings callbacks below must remain unused. */
+static unsigned query_calls,query_sleeps,query_busy;
+static int query_error;
+static uint32_t query_op,query_game;
 int ciuki_dosvm(uint32_t op,struct ciuki_dosvm_command *c)
-{(void)op;(void)c;assert(0);return -1;}
+{
+    assert(op==query_op);
+    struct ciuki_dosvm_command expected={.version=CIUKI_DOSVM_VERSION,.size=sizeof(*c)};
+    expected.launch.game=query_game;assert(!memcmp(c,&expected,sizeof(*c)));
+    query_calls++;
+    if(query_busy || query_error) {
+        if(query_busy){query_busy--;errno=EBUSY;}else errno=query_error;
+        /* Even an unsuccessful provider may have written output fields. */
+        c->changed=123;c->state=9;return -1;
+    }
+    c->changed=4096;c->state=1;return 0;
+}
+int cp_test_nanosleep(const struct timespec *delay,struct timespec *left)
+{(void)left;assert(!delay->tv_sec && delay->tv_nsec==250000000);query_sleeps++;return 0;}
+static void catalogue_busy_test(void)
+{
+    for(unsigned game=1;game<=DESK_GAME_COUNT;game++) {
+        query_game=game;query_op=CIUKI_DOSVM_GAME_QUERY;
+        query_busy=3;query_calls=query_sleeps=0;query_error=0;
+        uint32_t bytes=0;
+        assert(game_program(NULL,game,0,&bytes)==1 && bytes==4096);
+        assert(query_calls==4 && query_sleeps==3);
+        query_busy=1000;query_calls=query_sleeps=0;
+        assert(game_program(NULL,game,0,&bytes)==-EBUSY);
+        assert(query_calls==20 && query_sleeps==19);
+        query_busy=0;query_error=EIO;query_calls=query_sleeps=0;
+        assert(game_program(NULL,game,0,&bytes)==-EIO && query_calls==1 && !query_sleeps);
+        query_error=0;query_busy=1;query_calls=query_sleeps=0;query_op=CIUKI_DOSVM_GAME_REMOVE;
+        assert(game_program(NULL,game,1,&bytes)==-EBUSY && query_calls==1 && !query_sleeps);
+    }
+    puts("PASS catalogue queries: all five games retry transient EBUSY, bound persistent contention, preserve hard errors and immediate removal refusal");
+}
 void cfg_icon_forget(struct ciuki_settings *s,const char *name)
 {(void)s;(void)name;assert(0);}
 size_t cfg_format(const struct ciuki_settings *s,char *out,size_t cap)
@@ -34,6 +71,14 @@ int cfg_writer_submit(struct cfg_writer *w,const char *text,size_t length)
 {(void)w;(void)text;(void)length;assert(0);return -1;}
 int cfg_writer_result(struct cfg_writer *w,int *error)
 {(void)w;(void)error;assert(0);return -1;}
+void cp_settings_saved(struct cp_app *a,int error)
+{(void)a;(void)error;assert(0);}
+void cp_settings_message(struct ciuki_message *m,uint32_t serial,unsigned request,int value,int flag)
+{(void)m;(void)serial;(void)request;(void)value;(void)flag;assert(0);}
+int du_window_queue(struct du_window *w,struct ciuki_message *m)
+{(void)w;(void)m;assert(0);return -1;}
+int ciuki_channel_recv(int fd,struct ciuki_message *m,uint32_t flags)
+{(void)fd;(void)m;(void)flags;assert(0);return -1;}
 const char *cp_program_package(unsigned game)
 {(void)game;assert(0);return NULL;}
 /* The font services table (apps/control/main.c) retains these references. */
@@ -107,7 +152,7 @@ ssize_t cp_test_pread(int fd, void *out, size_t size, off_t offset)
 }
 int main(int argc, char **argv)
 {
-    assert(argc==2); fixture=argv[1]; state_log_test();
+    assert(argc==2); fixture=argv[1]; state_log_test();catalogue_busy_test();
     static char actual[CP_LOG_BYTES], expected[CP_LOG_BYTES];
     size_t n; uint32_t total;
     FILE *f=fopen(fixture,"rb"); assert(f && !fseek(f,0,SEEK_END));

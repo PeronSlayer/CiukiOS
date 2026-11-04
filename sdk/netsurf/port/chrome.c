@@ -429,6 +429,22 @@ static void action(int id)
     }
     }
 }
+/* The common picker resolves relative names, but deliberately returns typed
+ * absolute drive paths to its caller. File workers and NetSurf use native
+ * paths; translate the picker result without changing its access rights. */
+static int file_dialog_path(const char *text,char *out,size_t capacity)
+{
+    if(!text || !text[0]) { errno=EINVAL;return -1; }
+    unsigned drive=(unsigned char)text[0]|32u;
+    int n;
+    if(drive>='a' && drive<='z' && text[1]==':' && (text[2]=='/' || text[2]=='\\'))
+        n=drive=='c' ? snprintf(out,capacity,"%s",text+2) : snprintf(out,capacity,"/mnt/%c%s",drive,text+2);
+    else if(text[0]=='/')n=snprintf(out,capacity,"%s",text);
+    else { errno=EINVAL;return -1; }
+    if(n<0 || (size_t)n>=capacity) { errno=ENAMETOOLONG;return -1; }
+    for(char *p=out;*p;p++)if(*p=='\\')*p='/';
+    return 0;
+}
 static void event(struct du_ui *u,const struct du_event *e,void *unused)
 {
     (void)unused;
@@ -438,9 +454,10 @@ static void event(struct du_ui *u,const struct du_event *e,void *unused)
         else if(e->id==PICTURE_WALLPAPER)wallpaper_activate();
         else action(e->id);
     } else if(e->type==DU_EV_DIALOG && (e->id==PROXY_USER || e->id==PROXY_PASSWORD)) {
-        char value[96];size_t length=strlen(u->dialog.text);
+        const char *text=e->text ? e->text : "";
+        char value[96];size_t length=strlen(text);
         bool accepted=e->index==0 && length<sizeof(value);
-        if(accepted)memcpy(value,u->dialog.text,length+1);else value[0]=0;
+        if(accepted)memcpy(value,text,length+1);else value[0]=0;
         memset(u->dialog.text,0,sizeof(u->dialog.text));
         if(u->dialog.count>2)memset(u->dialog.items[2].text,0,sizeof(u->dialog.items[2].text));
         du_dialog_close(u);
@@ -472,13 +489,16 @@ static void event(struct du_ui *u,const struct du_event *e,void *unused)
         ciuki_chrome_status(pending ? "Cancelling download..." : "Download cancelled.");fbtk_request_redraw(fbtk);
     } else if(e->type==DU_EV_DIALOG && e->id==SAVE_DOWNLOAD) {
         struct gui_download_window *d=saving_download;saving_download=NULL;
-        if(d && e->index==0 && u->dialog.text[0]) {
-            d->task=ciuki_download_task_start(&d->store,u->dialog.text);
+        /* deskui closes and clears the dialog before emitting its result. */
+        const char *path=e->text ? e->text : "";
+        if(d && e->index==0 && path[0]) {
+            char native[sizeof(d->destination)];
+            d->task=file_dialog_path(path,native,sizeof(native)) ? NULL : ciuki_download_task_start(&d->store,native);
             if(!d->task) {
                 ciuki_log_line("[netsurf] download event=save-error errno=%d",errno);
                 ciuki_chrome_status("Unable to start saving the download. Choose another location.");
             } else {
-                strcpy(d->destination,u->dialog.text);d->save_task=true;
+                strcpy(d->destination,native);d->save_task=true;
                 ciuki_chrome_status("Saving download...");
                 (void)framebuffer_schedule(10,download_tick,NULL);
             }
@@ -488,12 +508,13 @@ static void event(struct du_ui *u,const struct du_event *e,void *unused)
         if(e->index==0 || e->index==1)open_download(e->index==1);
         du_dialog_close(u);saved_download[0]=0;fbtk_request_redraw(fbtk);
     } else if(e->type==DU_EV_DIALOG && (e->id==OPEN || e->id==FILE_PICKER)) {
-        if(e->index==0 && u->dialog.text[0]) {
+        char path[DU_TEXT_MAX];
+        if(e->index==0 && e->text && !file_dialog_path(e->text,path,sizeof(path))) {
             if(e->id==FILE_PICKER && file_window && file_gadget)
-                browser_window_set_gadget_filename(file_window->bw,file_gadget,u->dialog.text);
+                browser_window_set_gadget_filename(file_window->bw,file_gadget,path);
             else {
                 nsurl *url=NULL;
-                if(netsurf_path_to_nsurl(u->dialog.text,&url)==NSERROR_OK) { navigate(nsurl_access(url));nsurl_unref(url); }
+                if(netsurf_path_to_nsurl(path,&url)==NSERROR_OK) { navigate(nsurl_access(url));nsurl_unref(url); }
             }
         }
         du_dialog_close(u);file_window=NULL;file_gadget=NULL;fbtk_request_redraw(fbtk);

@@ -82,3 +82,41 @@ qualified by the offline results. The lead must rerun both unrestricted and
 run the native `beta-download` acceptance suite plus T23 throughput, disk and
 input/cancel checks for the integrated image. No QEMU, image build or hardware
 run was performed in this follow-up.
+
+## Small attachment creation replay: fx-dlcreate (2026-11-04)
+
+The img17 evidence identifies source revision `e1def77ff6e9359f1e1c135dbf234e46e09c7e23`
+and image SHA-256 `93a3ec4dc0a9a7488e1435a02f9d5ca0e02ee408fe2eac002ef99e4543d8d1b6`.
+Its successful HTTPS transfer of 1,024 bytes does not establish download
+creation. The fixture sends `text/plain` with a quoted attachment filename.
+Patch 0025 already routes that disposition through download migration before
+MIME sniffing, including in img17. The native store then sends ASCII `C` (67)
+to `MEDIA_GET_SPACE`, whose kernel contract requires indices 0..25. The
+resulting EINVAL returns from `ciuki_download_begin` before the frontend's
+create record. The fx-download2 drive-index correction is already in img18.
+
+The new automatically discovered host replay obtains the stimulus from
+`acc-t23` and response bytes directly from `https_fixture.Handler.do_GET`.
+It feeds those bytes through the production HTTP parser, fetcher, llcache,
+hlcache, download context, frontend callback table and Save workers. Whole
+response and bytewise delivery each pass with the POSIX store and with the
+production native store compiled separately against a kernel-contract media
+mock. It asserts normal navigation (no explicit Download flag), the parsed
+filename/length, create/complete/saved records, the acceptance SHA-256 and no
+staging leftovers. TLS/socket transport and the desktop compositor are seams;
+this is not native HTTPS or reopen evidence.
+
+Restoring only img17's ASCII drive mapping in a temporary native-store object
+causes both native replays to fail with `drive=67 status=EINVAL`, no create
+record and no frontend download. The POSIX replays and all nine other wire
+replay modes still pass. No additional production fix is needed for img18.
+
+The ten focused replay/callback/native-space/UBSan/runner-oracle tests pass.
+The full thirteen-test run has two EPERM socket errors and two fatal
+LeakSanitizer ptrace errors; leak detection remains enabled. Exact commands,
+control reproduction, primary-source decisions and remaining validation are
+in `build/codex/fx-dlcreate-report.md` in the investigation worktree. Protocol
+sources remain [RFC 6266 §§4.2–4.3](https://www.rfc-editor.org/rfc/rfc6266.html#section-4.2),
+[RFC 9110 §8.6](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.6) and the
+[pinned NetSurf 3.11 release](https://download.netsurf-browser.org/netsurf/releases/source-full/netsurf-all-3.11.tar.gz).
+No source ABI/public SDK header, production code, image or diary was changed.

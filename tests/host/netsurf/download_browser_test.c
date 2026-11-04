@@ -4,10 +4,37 @@
 #include <assert.h>
 #include <dirent.h>
 #include <netdb.h>
+#include <stdarg.h>
 #include "content/fetch.h"
 #include "sdk/netsurf/port/net.h"
 #include <ciuki/channel.h>
+#include <ciuki/media.h>
 static bool checked,seen,initialised;
+static unsigned media_queries;
+static bool media_rejected;
+int __real_open(const char *,int,...);
+int __wrap_open(const char *path,int flags,...)
+{
+    if(!strcmp(path,"/dev/media"))return __real_open("/dev/null",flags);
+    mode_t permissions=0;
+    if(flags&O_CREAT) { va_list args;va_start(args,flags);permissions=va_arg(args,int);va_end(args); }
+    return __real_open(path,flags,permissions);
+}
+int ciuki_devctl(int fd,uint32_t op,void *buffer,uint32_t size)
+{
+    (void)fd;assert(op==MEDIA_GET_SPACE && size==sizeof(struct ciuki_media_space));
+    struct ciuki_media_space *space=buffer;
+    assert(space->version==CIUKI_MEDIA_VERSION && space->size==size);
+    /* Native media_dev.c validates indices and zeroed output fields. Host
+     * statvfs alone cannot catch img17's ASCII 'C' (67) request. */
+    if(space->drive>=26 || space->flags || space->cluster_bytes || space->total_clusters || space->free_clusters || space->reserved) {
+        fprintf(stderr,"[host] MEDIA_GET_SPACE drive=%u status=EINVAL\n",space->drive);
+        media_rejected=true;errno=EINVAL;return -1;
+    }
+    if(!media_queries++)fprintf(stderr,"[host] MEDIA_GET_SPACE drive=%u status=OK\n",space->drive);
+    assert(space->drive==2);
+    space->cluster_bytes=4096;space->total_clusters=space->free_clusters=262144;return 0;
+}
 static void prepare_ui(nsfb_t *fb)
 {
     if(initialised || !fbtk)return;
@@ -37,6 +64,8 @@ static const char *mode;
 static int fake_context;
 static struct download_context *fake=(struct download_context *)&fake_context;
 static unsigned destroyed,aborted;
+static bool opening_file;
+static char opened_file[1024];
 const char *__real_download_context_get_filename(const struct download_context *);
 const char *__wrap_download_context_get_filename(const struct download_context *c)
 { return c==fake?"../../safe.txt":__real_download_context_get_filename(c); }
@@ -58,6 +87,30 @@ static void drain_workers(void)
         struct timespec delay={.tv_nsec=1000000};nanosleep(&delay,NULL);
     }
     assert(!"download worker timed out");
+}
+/* Exercise the real toolkit completion contract: it closes the file dialog
+ * before delivering DU_EV_DIALOG, and carries the path in event.text. */
+static void download_key(unsigned code)
+{
+    struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=(int)code,.value=1};
+    assert(ciuki_chrome_input(&e));e.value=0;(void)ciuki_chrome_input(&e);
+}
+static void submit_download(const char *path)
+{
+    assert(ui.dialog.id==SAVE_DOWNLOAD && ui.dialog.kind==DU_DLG_SAVE);
+    assert(ui.dialog.focus>=0 && ui.dialog.items[ui.dialog.focus].kind==DU_EDIT);
+    if(path) {
+        struct ciuki_input_event control={.type=CIUKI_INPUT_KEY,.code=DU_KEY_LCTRL,.value=1};
+        (void)ciuki_chrome_input(&control);download_key(0x1e);
+        control.value=0;(void)ciuki_chrome_input(&control);
+        for(const char *p=path;*p;p++) {
+            struct ciuki_input_event e={.type=CIUKI_INPUT_TEXT,.code=(unsigned char)*p};
+            assert(ciuki_chrome_input(&e));
+        }
+        assert(!strcmp(ui.dialog.items[ui.dialog.focus].text,path));
+    }
+    download_key(DU_KEY_ENTER);
+    assert(!saving_download && downloads[0] && downloads[0]->task);
 }
 /* Hold disk I/O until the UI has pumped input/redraw and cancelled. */
 static pthread_mutex_t slow_lock=PTHREAD_MUTEX_INITIALIZER;
@@ -83,6 +136,8 @@ nserror __real_browser_window_navigate(struct browser_window *,struct nsurl *,st
 nserror __wrap_browser_window_navigate(struct browser_window *bw,struct nsurl *url,struct nsurl *ref,
     enum browser_window_nav_flags flags,char *post,struct fetch_multipart_data *multipart,struct hlcache_handle *parent)
 {
+    if(opening_file) { snprintf(opened_file,sizeof(opened_file),"%s",nsurl_access(url));return NSERROR_OK; }
+    if(mode && !strncmp(mode,"fixture-",8))assert(!(flags&BW_NAVIGATE_DOWNLOAD));
     if(mode && !strncmp(mode,"explicit-",9))flags|=BW_NAVIGATE_DOWNLOAD;
     return __real_browser_window_navigate(bw,url,ref,flags,post,multipart,parent);
 }
@@ -95,8 +150,8 @@ static void slow_save_checks(void)
         pthread_mutex_lock(&slow_lock);slow_kind=kind==1?1:2;slow_entered=slow_release=0;pthread_mutex_unlock(&slow_lock);
         if(kind==3)ciuki_download_table.done(d);
         else {
-            snprintf(ui.dialog.text,sizeof(ui.dialog.text),"%s/slow.txt",download_directory());
-            struct du_event save={.type=DU_EV_DIALOG,.id=SAVE_DOWNLOAD,.index=0};event(&ui,&save,NULL);
+            char path[560];snprintf(path,sizeof(path),"%s/slow.txt",download_directory());
+            submit_download(path);
         }
         struct timespec end;assert(!clock_gettime(CLOCK_REALTIME,&end));end.tv_sec+=5;
         pthread_mutex_lock(&slow_lock);
@@ -133,6 +188,7 @@ int ciuki_channel_recv(int fd,struct ciuki_message *m,uint32_t flags)
 static struct ciuki_job *replay_job;
 static size_t replay_size,replay_sent;
 static bool replay_headers,replay_chunked,replay_queued;
+static FILE *replay_wire;
 static bool replay_event(void *context,enum ciuki_http_event event,const void *data,size_t bytes)
 {
     struct ciuki_job *job=context;
@@ -144,6 +200,8 @@ bool __wrap_ciuki_net_start(struct ciuki_net *net,struct ciuki_job *job)
     if(!getenv("CIUKI_DOWNLOAD_REPLAY"))return __real_ciuki_net_start(net,job);
     if(!strcmp(mode,"explicit-queued") && !replay_queued) { replay_queued=true;return false; }
     assert(!replay_job);replay_job=job;job->started=true;
+    const char *wire=getenv("CIUKI_DOWNLOAD_WIRE");
+    if(wire) { replay_wire=fopen(wire,"rb");assert(replay_wire); }
     replay_size=strstr(mode,"empty")?0:32u*1024u*1024u;
     replay_chunked=strstr(mode,"chunked")!=NULL;
     job->http=malloc(sizeof(*job->http));assert(job->http);
@@ -161,7 +219,21 @@ void __wrap_ciuki_net_poll(struct ciuki_net *net)
 {
     if(!getenv("CIUKI_DOWNLOAD_REPLAY")) { __real_ciuki_net_poll(net);return; }
     struct ciuki_job *job=replay_job;if(!job)return;
-    if(job->cancelled) { job->finished=true;replay_job=NULL;return; }
+    if(job->cancelled) {
+        if(replay_wire) { assert(!fclose(replay_wire));replay_wire=NULL; }
+        job->finished=true;replay_job=NULL;return;
+    }
+    if(replay_wire) {
+        /* Exact acceptance fixture response, including quoted filename and
+         * body. Exercise both a single network read and bytewise delivery. */
+        unsigned char buffer[4096];
+        size_t bytes=fread(buffer,1,strstr(mode,"fragmented")?1:sizeof(buffer),replay_wire);
+        assert(!ferror(replay_wire));
+        if(bytes) { (void)replay_feed(job,buffer,bytes);return; }
+        assert(!fclose(replay_wire));replay_wire=NULL;
+        if(!ciuki_http_eof(job->http))job->error=job->http->error;
+        job->finished=true;replay_job=NULL;return;
+    }
     if(!replay_headers) {
         char header[256];int n=snprintf(header,sizeof(header),"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=Ciuki.txt\r\n%s",
             replay_chunked?"Transfer-Encoding: chunked\r\n\r\n":"");
@@ -191,8 +263,8 @@ static void shutdown_checks(void)
     struct gui_download_window *d=ciuki_download_table.create(fake,NULL);assert(d);
     assert(!ciuki_download_table.data(d,"Ciuki",5));ciuki_download_table.done(d);drain_workers();
     pthread_mutex_lock(&slow_lock);slow_kind=1;slow_entered=slow_release=0;pthread_mutex_unlock(&slow_lock);
-    snprintf(ui.dialog.text,sizeof(ui.dialog.text),"%s/shutdown.txt",download_directory());
-    struct du_event save={.type=DU_EV_DIALOG,.id=SAVE_DOWNLOAD,.index=0};event(&ui,&save,NULL);
+    char path[560];snprintf(path,sizeof(path),"%s/shutdown.txt",download_directory());
+    submit_download(path);
     pthread_mutex_lock(&slow_lock);
     struct timespec end;assert(!clock_gettime(CLOCK_REALTIME,&end));end.tv_sec+=5;
     while(!slow_entered)assert(!pthread_cond_timedwait(&slow_wake,&slow_lock,&end));
@@ -205,28 +277,58 @@ static void shutdown_checks(void)
 }
 static void callback_checks(void)
 {
+    /* These adjacent consumers have the same close-before-event contract. */
+    du_input_box(&ui,PROXY_USER,"Proxy authentication","Proxy user:","");
+    du_dialog_finish(&ui,0,"fixture-user");
+    assert(proxy_prompt==PROXY_PASSWORD && !strcmp(proxy_user,"fixture-user"));
+    du_dialog_finish(&ui,1,NULL);assert(!proxy_prompt && !proxy_user[0]);
+    char local[560];snprintf(local,sizeof(local),"%s/page.html",download_directory());
+    assert(!du_file_dialog(&ui,OPEN,0,"Open local page",download_directory(),"",NULL,NULL));
+    opening_file=true;du_dialog_finish(&ui,0,local);opening_file=false;
+    nsurl *expected=NULL;assert(netsurf_path_to_nsurl(local,&expected)==NSERROR_OK);
+    assert(!strcmp(opened_file,nsurl_access(expected)));nsurl_unref(expected);
     const char data[]="Ciuki";
     struct gui_download_window *d=ciuki_download_table.create(fake,NULL);assert(d);seen=true;
     assert(!strcmp(d->store.name,"safe.txt"));
     assert(ciuki_download_table.data(d,data,5)==NSERROR_OK);ciuki_download_table.done(d);
     drain_workers();assert(destroyed==1 && d->store.complete);downloads_poll();assert(ui.dialog.id==SAVE_DOWNLOAD);
-    struct du_event save={.type=DU_EV_DIALOG,.id=SAVE_DOWNLOAD,.index=0};
-    snprintf(ui.dialog.text,sizeof(ui.dialog.text),"%s/result.txt",download_directory());
-    FILE *out=fopen(ui.dialog.text,"wb");assert(out && !fclose(out));
-    event(&ui,&save,NULL);drain_workers();assert(d->store.complete && downloads[0]==d);downloads_poll();
-    snprintf(ui.dialog.text,sizeof(ui.dialog.text),"%s/result.txt",download_directory());assert(!unlink(ui.dialog.text));
-    event(&ui,&save,NULL);drain_workers();assert(!downloads[0] && ui.dialog.id==SAVED_DOWNLOAD);
+    char path[560];snprintf(path,sizeof(path),"%s/result.txt",download_directory());
+    FILE *out=fopen(path,"wb");assert(out && !fclose(out));
+    submit_download(path);drain_workers();assert(d->store.complete && downloads[0]==d);downloads_poll();
+    assert(!unlink(path));
+    submit_download(path);drain_workers();assert(!downloads[0] && ui.dialog.id==SAVED_DOWNLOAD);
     struct du_event close={.type=DU_EV_DIALOG,.id=SAVED_DOWNLOAD,.index=2};event(&ui,&close,NULL);
     d=ciuki_download_table.create(fake,NULL);assert(d);downloads_poll();assert(ui.dialog.id==DOWNLOAD_PROGRESS);
-    struct du_event cancel={.type=DU_EV_DIALOG,.id=DOWNLOAD_PROGRESS,.index=1};event(&ui,&cancel,NULL);
+    download_key(DU_KEY_ESC);
     assert(aborted==1 && destroyed==2 && !downloads[0]);
     d=ciuki_download_table.create(fake,NULL);assert(d);ciuki_download_table.done(d);drain_workers();downloads_poll();
-    cancel.id=SAVE_DOWNLOAD;event(&ui,&cancel,NULL);assert(destroyed==3 && !downloads[0]);
+    download_key(DU_KEY_ESC);assert(destroyed==3 && !downloads[0]);
     d=ciuki_download_table.create(fake,NULL);assert(d);ciuki_download_table.error(d,"Disconnected");
     assert(destroyed==4 && !downloads[0]);
     assert(!setenv("CIUKI_DOWNLOAD_QUOTA_BYTES","4",1));
     d=ciuki_download_table.create(fake,NULL);assert(d);assert(ciuki_download_table.data(d,data,5)==NSERROR_SAVE_FAILED);
     downloads_poll();assert(destroyed==5 && aborted==2 && !downloads[0]);unsetenv("CIUKI_DOWNLOAD_QUOTA_BYTES");
+    d=ciuki_download_table.create(fake,NULL);assert(d);assert(!ciuki_download_table.data(d,data,5));
+    ciuki_download_table.done(d);drain_workers();submit_download(NULL);drain_workers();
+    assert(!downloads[0] && ui.dialog.id==SAVED_DOWNLOAD);
+    char saved[600];snprintf(saved,sizeof(saved),"%s/safe.txt",download_directory());
+    assert(!unlink(saved));du_dialog_finish(&ui,2,NULL);
+    d=ciuki_download_table.create(fake,NULL);assert(d);assert(!ciuki_download_table.data(d,data,5));
+    ciuki_download_table.done(d);drain_workers();
+    char drive_path[600];snprintf(drive_path,sizeof(drive_path),"C:%s/drive.txt",download_directory());
+    for(char *p=drive_path;*p;p++)if(*p=='/')*p='\\';
+    submit_download(drive_path);drain_workers();assert(!downloads[0] && ui.dialog.id==SAVED_DOWNLOAD);
+    snprintf(saved,sizeof(saved),"%s/drive.txt",download_directory());
+    char contents[5];FILE *file=fopen(saved,"rb");assert(file && fread(contents,1,5,file)==5 && !fclose(file));
+    assert(!memcmp(contents,data,5) && !unlink(saved));du_dialog_finish(&ui,2,NULL);
+    char native[560];
+    assert(!file_dialog_path("d:\\Folder\\file.txt",native,sizeof(native)) && !strcmp(native,"/mnt/d/Folder/file.txt"));
+    assert(!file_dialog_path("A:/file.txt",native,sizeof(native)) && !strcmp(native,"/mnt/a/file.txt"));
+    assert(!file_dialog_path("z:/file.txt",native,sizeof(native)) && !strcmp(native,"/mnt/z/file.txt"));
+    assert(file_dialog_path("C:relative.txt",native,sizeof(native)) && errno==EINVAL);
+    assert(file_dialog_path("D:/file.txt",native,4) && errno==ENAMETOOLONG);
+    puts("PASS real file-dialog default name, proxy username/cancel and Open payload after dialog close");
+    puts("PASS drive-spelled Save with content readback; native C:/D:/A:/Z: paths, invalid and overflowing paths");
     slow_save_checks();shutdown_checks();
 }
 void *__real_realloc(void *,size_t);
@@ -256,7 +358,8 @@ static void fail_fast(void)
     if(!start.tv_sec)clock_gettime(CLOCK_MONOTONIC,&start);
     clock_gettime(CLOCK_MONOTONIC,&now);
     const char *why=NULL;
-    if(!checked && !seen && test_reported)why="a document replaced the attachment before any download callback";
+    if(media_rejected)why="native free-space query rejected the drive index";
+    else if(!checked && !seen && test_reported)why="a document replaced the attachment before any download callback";
     else if(!checked && now.tv_sec-start.tv_sec>60)why="no terminal download state within 60 s";
     if(!why)return;
     fprintf(stderr,"FAIL production download callbacks/dialogs %s: %s (seen=%d progress=%d saving=%d dialog=%d fetches=%u)\n",
@@ -268,36 +371,42 @@ bool __wrap_nsfb_event(nsfb_t *fb,nsfb_event_t *e,int timeout)
     (void)timeout;
     if(window_list)prepare_ui(fb);
     for(unsigned i=0;i<4;i++)if(downloads[i])seen=true;
-    if(strcmp(mode,"callbacks"))fail_fast();
+    if(initialised && !checked && !strncmp(mode,"document-",9) && test_reported) {
+        assert(!seen && !downloads[0]);checked=true;no_temporary();
+        printf("PASS renderable disposition %s does not create a download\n",mode);
+    }
+    if(!checked && strcmp(mode,"callbacks"))fail_fast();
     if(initialised && !checked) {
         if(!strcmp(mode,"callbacks")) { callback_checks();no_temporary();checked=true;puts("PASS production callback table, Save retry/duplicate, progress and completed Cancel, disconnect, quota failure and temporary cleanup"); }
         downloads_poll();
         if(progress_download && !strcmp(mode,"cancel")) {
-            struct du_event cancel={.type=DU_EV_DIALOG,.id=DOWNLOAD_PROGRESS,.index=1};
-            event(&ui,&cancel,NULL);checked=true;
+            download_key(DU_KEY_ESC);checked=true;
         } else if(!checked && saving_download && ui.dialog.id==SAVE_DOWNLOAD) {
             assert(ui.dialog.kind==DU_DLG_SAVE && saving_download->store.complete);
+            if(!strncmp(mode,"fixture-small",13)) {
+                assert(!strcmp(saving_download->store.name,"beta-small.txt"));
+                assert(saving_download->total==1024);
+            }
             if(!strcmp(mode,"cancel-save") || !strcmp(mode,"empty-cancel") || !strcmp(mode,"empty-chunked-cancel")) {
-                struct du_event cancel={.type=DU_EV_DIALOG,.id=SAVE_DOWNLOAD,.index=1};event(&ui,&cancel,NULL);checked=true;
+                download_key(DU_KEY_ESC);checked=true;
             } else {
-                struct du_event save={.type=DU_EV_DIALOG,.id=SAVE_DOWNLOAD,.index=0};
-                snprintf(ui.dialog.text,sizeof(ui.dialog.text),"%s/result.txt",download_directory());
+                char path[560];snprintf(path,sizeof(path),"%s/result.txt",download_directory());
                 if(!strcmp(mode,"duplicate") && !retry) {
-                    FILE *out=fopen(ui.dialog.text,"wb");assert(out);assert(fwrite("old",1,3,out)==3 && !fclose(out));
-                    event(&ui,&save,NULL);drain_workers();assert(downloads[0] && downloads[0]->store.complete);
+                    FILE *out=fopen(path,"wb");assert(out);assert(fwrite("old",1,3,out)==3 && !fclose(out));
+                    submit_download(path);drain_workers();assert(downloads[0] && downloads[0]->store.complete);
                     assert(strstr(du_get(&ui,STATUS)->text,"already exists"));
-                    char path[600];snprintf(path,sizeof(path),"%s/result.txt",download_directory());assert(!unlink(path));retry++;
+                    assert(!unlink(path));retry++;
                 } else if(!strcmp(mode,"denied") && !retry) {
                     /* A real permission refusal (EACCES), not a missing path. */
                     char sealed[600];snprintf(sealed,sizeof(sealed),"%s/sealed",download_directory());
                     assert(!mkdir(sealed,0555) || errno==EEXIST);
                     char target[640];snprintf(target,sizeof(target),"%s/result.txt",sealed);
-                    snprintf(ui.dialog.text,sizeof(ui.dialog.text),"%s",target);event(&ui,&save,NULL);drain_workers();
+                    submit_download(target);drain_workers();
                     assert(strstr(du_get(&ui,STATUS)->text,"Unable to save"));
                     assert(downloads[0] && downloads[0]->store.complete && ui.dialog.id==SAVE_DOWNLOAD);
                     assert(access(target,F_OK) && errno==ENOENT && !rmdir(sealed));retry++;
                 } else {
-                    event(&ui,&save,NULL);drain_workers();assert(ui.dialog.id==SAVED_DOWNLOAD && !downloads[0]);
+                    submit_download(path);drain_workers();assert(ui.dialog.id==SAVED_DOWNLOAD && !downloads[0]);
                     struct du_event close={.type=DU_EV_DIALOG,.id=SAVED_DOWNLOAD,.index=2};event(&ui,&close,NULL);checked=true;
                 }
             }

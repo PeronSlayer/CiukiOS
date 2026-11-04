@@ -41,6 +41,38 @@ class DownloadAcceptance(unittest.TestCase):
         for c in cases:self.assertEqual(c, integrated[c['id']])
         with self.assertRaises(ValueError):dl.validate({'route': '../../private'})
 
+    def test_input_precedes_its_result_wait(self):
+        # Execute the actual recipes through Session. Replies exist only
+        # after the corresponding key: fabricated pre-action serial replies
+        # would conceal a wait-before-input deadlock in the case itself.
+        from tests.host.test_acceptance import FakeQMP, drive
+        prefix = '[console] [netsurf] download event='
+        replies = {
+            'small': {'ret#1': [prefix + 'saved bytes=1024'],
+                      'ret#2': ['[user 8] [desktop] window pid=9 window=4 owner=0 modal=0 state=shown title=CiukNote_-_beta-small.txt']},
+            'large': {'ret#1': [prefix + 'saved bytes=33554432']},
+            'chunked': {'ret#1': [prefix + 'saved bytes=33554432']},
+            'cancel': {'esc': [prefix + 'cancel phase=progress']},
+            'duplicate': {'ret#1': [prefix + 'save-error errno=17'], 'ret#2': [prefix + 'saved bytes=1024']},
+            'denied': {'ret#1': [prefix + 'save-error errno=13'], 'ret#2': [prefix + 'saved bytes=1024']},
+            'cancel-save': {'esc': [prefix + 'cancel phase=save']},
+        }
+        for case in self.cases():
+            route = case['id'].removeprefix('beta-download-')
+            with self.subTest(case=case['id']), tempfile.TemporaryDirectory() as folder:
+                session = acceptance.Session(case, '12345678', Path(folder), ROOT)
+                qmp = FakeQMP(on_key=replies.get(route, {}), parser=session.parser)
+                lines = [(0, prefix + 'create quota=268435456')]
+                if route == 'truncated': lines.append((0.1, prefix + 'transport-error'))
+                elif route == 'full': lines.append((0.1, prefix + 'storage-error errno=28'))
+                elif route != 'cancel':
+                    lines.append((0.1, prefix + 'complete bytes=' + ('33554432' if route in ('large', 'chunked') else '1024')))
+                with patch.object(acceptance.time, 'sleep', lambda _: None):
+                    drive(session, qmp, until=130, lines=lines)
+                self.assertTrue(session.done and not session.failed, session.state)
+                self.assertTrue(all(row['status'] == 'pass' for row in session.state), session.state)
+                if route in replies: self.assertTrue(qmp.inputs)
+
     def test_probe_allowlist_is_narrow(self):
         for text, good in [
             ('L:SELECT_SOURCE=fw_cfg', True), ('L:SELECT_SOURCE=bootcfg', False),
