@@ -65,13 +65,24 @@ int display_fullscreen_checkpoint(const char *step,int error)
 { (void)error;return runtime_fail_step && !strcmp(runtime_fail_step,step) ? -EIO : 0; }
 static char strike_records[3][256];
 static unsigned strike_count;
+static char state_record[768],enter_record[512];
 void klog(const char *fmt,...)
 {
-    if (!strstr(fmt,"strike=")) return;
-    assert(strike_count<ARRAY_SIZE(strike_records));
+    char *record;
+    size_t bytes;
+    if (strstr(fmt,"strike=")) {
+        assert(strike_count<ARRAY_SIZE(strike_records));
+        record=strike_records[strike_count++];bytes=sizeof(strike_records[0]);
+    } else if (strstr(fmt,"state result=")) {
+        record=state_record;bytes=sizeof(state_record);
+    } else if (strstr(fmt,"phase=")) {
+        /* Entry is asserted before end emits its separate restore record. */
+        record=enter_record;bytes=sizeof(enter_record);
+    } else return;
     va_list ap;va_start(ap,fmt);
-    vsnprintf(strike_records[strike_count++],sizeof(strike_records[0]),fmt,ap);
+    int n=vsnprintf(record,bytes,fmt,ap);
     va_end(ap);
+    assert(n>=0 && (size_t)n<bytes);
 }
 static uint8_t port_in(uint16_t p) { return input(&card,p); }
 static void port_out(uint16_t p,uint8_t v) { output(&card,p,v); }
@@ -107,6 +118,7 @@ static void runtime_fixture(void)
     memset(leases,0,sizeof(leases));memset(offered,0,sizeof(offered));nleases=claims_attempted=mapped=revoked=0;
     fail_claim=fail_map=fail_activate=0;extra_gpu=false;runtime_fail_step=0;
     fixture();gpu.command=3;gpu.bar[0]=0xF0000000;gpu.bar[1]=0xE0000000;
+    state_record[0]=enter_record[0]=0;
     g_boot=(struct ciuki_boot_info){.kernel_start=0x100000,.kernel_end=0x500000,.e820_count=1};
     g_boot.e820[0]=(struct ciuki_e820){0x100000,0x7F00000,CBI_E820_RAM,1};
     desktop=(struct fb_device){.present=true,.phys=0xE0000000,.size=1024*768*4,.handle=99,.generation=1};
@@ -309,9 +321,38 @@ static void present_handoff(void)
     assert(!memcmp(card.cr,before.cr,sizeof(card.cr)) && !memcmp(card.sr,before.sr,sizeof(card.sr)));
     puts("PASS fx-biosvm native present: real packed programming/readback, publish revokes all aliases/claims, desktop snapshot restored after framebuffer generation handoff");
 }
+static void t23_admission_sequence(void)
+{
+    /* Recorded img20 sequence (modes 19, 19, 257). Count real provider
+     * results, not invented post-change hardware or BIOS invocations. */
+    const unsigned modes[]={0x13,0x13,0x101,0x12,0x103,0x111,0x114};
+    unsigned admitted=0,refused=0;
+    runtime_fixture();t23_fixture();
+    for (unsigned i=0;i<ARRAY_SIZE(modes);i++) {
+        unsigned cycles=card.memcycles,edges=card.pll_edges;
+        assert(!supersavage_display_prepare(&desktop,modes[i]));
+        int e=supersavage_display_begin(modes[i]);
+        admitted+=e==0;refused+=e==-EOPNOTSUPP;
+        assert(e==-EOPNOTSUPP && !saved_mode.saved && !saved_mode.touched);
+        assert(strstr(state_record,"state result=-95 cr31=09 cr3a=d5 cr58=13 cr66=89 cr67=d0 cr69=00 panel=02"));
+        char mode[32];snprintf(mode,sizeof(mode)," mode=%x refusal=active-lcd",modes[i]);
+        assert(strstr(state_record,mode));
+        assert(strstr(enter_record,"phase=enter result=-95 stage=native-save reg=6b reg_space=vga index=6b expected=00000001 actual=00000002 mask=000000a7"));
+        assert(strstr(enter_record,"refusal=active-lcd"));
+        assert(!supersavage_display_end() && !native_strikes && !strike_count);
+        supersavage_display_complete(true);
+        assert(card.memcycles==cycles && card.pll_edges==edges);
+        assert(!register_mapping && !aperture_mapping && !linear_mapping);
+        for (unsigned j=0;j<nleases;j++) assert(leases[j].state==RS_RELEASED);
+        restored();
+        if (i==2) printf("PASS img20 recorded provider sequence: entries=3 native=%u firmware-eligible-refusals=%u strikes=%u; exact scanout/locks and all claims restored\n",admitted,refused,native_strikes);
+    }
+    assert(!admitted && refused==ARRAY_SIZE(modes));
+    puts("PASS img20 provider mode coverage: planar 12h, packed 103h/111h/114h retain exact LCD diagnosis and clean firmware handoff");
+}
 int main(void)
 {
-    present_handoff();ownership();accelerator_quarantine();packed_ownership();refusal_and_recovery();strikes_and_retry();
+    t23_admission_sequence();present_handoff();ownership();accelerator_quarantine();packed_ownership();refusal_and_recovery();strikes_and_retry();
     runtime_fixture(); card.cr[0x6B]=2;
     for (unsigned n=0;n<4;n++) {
         assert(!supersavage_display_prepare(&desktop,0x101));

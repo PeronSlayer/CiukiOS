@@ -19,6 +19,7 @@ struct supersavage_mode {
     uint8_t lock38, lock39, lock08, iga, misc, enable, cr_index, sr_index;
     bool saved, planes_saved, touched;
     const char *stage, *bad_stage;
+    const char *refusal;
     unsigned bad_reg;
     uint32_t expected, actual, mask;
     uint64_t restore_us;

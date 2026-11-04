@@ -163,11 +163,12 @@ static void outcome(const char *phase,int e)
 {
     const char *stage=saved_mode.bad_stage ? saved_mode.bad_stage : saved_mode.stage;
     unsigned reg=saved_mode.bad_reg;
-    klog("[display] native_supersavage phase=%s result=%d stage=%s reg=%x reg_space=%s index=%x expected=%08x actual=%08x mask=%08x restore_us=%llu restore_budget_us=200000",
+    klog("[display] native_supersavage phase=%s result=%d stage=%s reg=%x reg_space=%s index=%x expected=%08x actual=%08x mask=%08x restore_us=%llu restore_budget_us=200000 refusal=%s",
         phase,e,stage ? stage : "claims",reg,
         reg>=0x8180 ? "mmio" : reg>=0x100 && reg<0x200 ? "sr" : "vga",
         reg>=0x100 && reg<0x200 ? reg-0x100 : reg,
-        saved_mode.expected,saved_mode.actual,saved_mode.mask,saved_mode.restore_us);
+        saved_mode.expected,saved_mode.actual,saved_mode.mask,saved_mode.restore_us,
+        saved_mode.refusal ? saved_mode.refusal : "none");
 }
 static int claim_registers(void)
 {
@@ -220,11 +221,12 @@ int supersavage_display_begin(uint16_t mode)
         if (!linear_mapping) { e=-ENOMEM; goto failed; }
     }
     e=supersavage_mode_save(&saved_mode,&io);
-    klog("[display] native_supersavage state result=%d cr31=%02x cr3a=%02x cr58=%02x cr66=%02x cr67=%02x cr69=%02x panel=%02x sr12=%02x sr13=%02x sr29=%02x sr15=%02x sr1b=%02x sr54=%02x sr56=%02x sr59=%02x sr5b=%02x",
+    klog("[display] native_supersavage state result=%d cr31=%02x cr3a=%02x cr58=%02x cr66=%02x cr67=%02x cr69=%02x panel=%02x sr12=%02x sr13=%02x sr29=%02x sr15=%02x sr1b=%02x sr54=%02x sr56=%02x sr59=%02x sr5b=%02x mode=%x refusal=%s",
         e,saved_mode.cr[0x31],saved_mode.cr[0x3A],saved_mode.cr[0x58],saved_mode.cr[0x66],
         saved_mode.cr[0x67],saved_mode.cr[0x69],saved_mode.cr[0x6B],saved_mode.sr[0x12],
         saved_mode.sr[0x13],saved_mode.sr[0x29],saved_mode.sr[0x15],saved_mode.sr[0x1B],
-        saved_mode.sr[0x54],saved_mode.sr[0x56],saved_mode.sr[0x59],saved_mode.sr[0x5B]);
+        saved_mode.sr[0x54],saved_mode.sr[0x56],saved_mode.sr[0x59],saved_mode.sr[0x5B],
+        mode,saved_mode.refusal ? saved_mode.refusal : "none");
     if (!e) e=supersavage_mode_enter(&saved_mode,&io,mode);
     if (!e && dos_video_mode(mode)) linear_mode=mode;
     outcome("enter",e);
