@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Production protocol/server with fake kernel surfaces. No guest evidence. */
 #include "fake.h"
+#include "../../../apps/desktop/help_request.h"
 #include "../../../apps/libdeskui/v3.h"
 #include "../../../assets/cursors/hourglass.h"
 #include <assert.h>
@@ -665,6 +666,65 @@ static void window_order(void)
 }
 /* G15 WS_EX_CONTEXTHELP: a "?" caption button in the minimise slot, no minimise or zoom,
  * hover/press code, and a click sends HELP to the client (and only to it). */
+static unsigned help_launches;
+static char help_argument[161];
+static int launch_help(struct desktop *p,const struct desk_program *program)
+{
+    assert(p==&d && !strcmp(program->name,"help")); help_launches++;
+    snprintf(help_argument,sizeof(help_argument),"%s",p->launch_arg); return 900;
+}
+static int broker_request(int root,unsigned pid,unsigned command,const char *override)
+{
+    char argument[161]; assert(desk_help_encode(argument,1,command,42,"/guide.hlp",""));
+    if (override) snprintf(argument,sizeof(argument),"%s",override);
+    struct ciuki_message m; size_t n=strlen(argument);
+    msg(&m,DESK_LAUNCH,4+(unsigned)n,0,0); m.sender_pid=pid;
+    desk_put32(m.data+16,(uint32_t)n); memcpy(m.data+20,argument,n);
+    return desk_v3_receive(&d,root,&m);
+}
+static void help_broker(void)
+{
+    setup(); help_launches=0; d.launch=launch_help; d.program_count=1;
+    strcpy(d.programs[0].name,"help"); strcpy(d.programs[0].path,"/Programs/help");
+    int first=peer(10,42),second=peer(11,43);
+    assert(!broker_request(first,42,1,NULL) && help_launches==1);
+    struct desk_help_request request; assert(desk_help_decode(help_argument,&request) && request.context==42);
+    flush(); unsigned replies=0;
+    for (unsigned i=0;i<fake_sent;i++) if (fake_messages[i].data[1]==DESK_V3_RESULT) {
+        struct desk_packet packet; assert(desk_parse(&fake_messages[i],0,NULL,&packet));
+        if (packet.index==DESK_LAUNCH) { assert(!packet.window_id && !packet.generation && !packet.result); replies++; }
+    }
+    assert(replies==1);
+    fake_channel(12); int viewer=desk_add_client(&d,12); assert(viewer>=0);
+    d.clients[viewer].pid=900; d.clients[viewer].hello=1; d.clients[viewer].version=DESK_SHELL_VERSION;
+    strcpy(d.clients[viewer].application,"help");
+    assert(!broker_request(second,43,1,NULL) && help_launches==1); flush();
+    unsigned launches=0;
+    for (unsigned i=0;i<fake_sent;i++) if (fake_messages[i].data[1]==DESK_LAUNCH) launches++;
+    assert(launches==1);
+    assert(!broker_request(first,42,2,NULL)); flush();
+    unsigned after=0; for (unsigned i=0;i<fake_sent;i++) if (fake_messages[i].data[1]==DESK_LAUNCH) after++;
+    assert(after==launches);  /* the other authenticated caller retains Help */
+    assert(!broker_request(second,43,2,NULL)); flush();
+    after=0;
+    for (unsigned i=0;i<fake_sent;i++) if (fake_messages[i].data[1]==DESK_LAUNCH) {
+        struct desk_packet packet; assert(desk_parse(&fake_messages[i],0,NULL,&packet));
+        if (desk_help_decode(packet.argument,&request) && request.command==2) after++;
+    }
+    assert(after==1);
+    assert(!broker_request(first,42,8,NULL)); /* popup-only use never registers */
+    for (unsigned i=0;i<DESK_CLIENTS;i++) assert(!d.help_users[i]);
+    assert(broker_request(first,42,1,"https://invalid/")==-EPERM && d.clients[first].channel>=0);
+    assert(broker_request(first,42,1,"/Programs/terminal")==-EPERM && d.clients[first].channel>=0);
+    assert(!broker_request(first,42,1,NULL));
+    desk_drop_client(&d,first); for (unsigned i=0;i<DESK_CLIENTS;i++) assert(d.help_users[i]!=42);
+    /* A kernel-stamped foreign PID may not reuse an authenticated channel. */
+    assert(broker_request(second,99,1,NULL)==-EINVAL && d.clients[second].channel<0);
+    cleanup();
+    setup(); fake_channel(10); first=desk_add_client(&d,10); assert(first>=0);
+    assert(broker_request(first,42,1,NULL)==-EINVAL && d.clients[first].channel<0); cleanup();
+    puts("PASS fx-os-help HWND-less authenticated broker: routing, reuse, caller lifetime, popup-only use and forged PID refusal");
+}
 static void context_help(void)
 {
     setup(); int root=peer(10,42), plain=create(root,20,1,1,0,0), helper=create(root,21,2,1,DESK_V3_CONTEXTHELP,0);
@@ -1100,6 +1160,6 @@ int main(int argc,char **argv)
 #ifdef DESKTOP_ADAPTER_FIXTURE
     production_lease_replay();
 #endif
-    creation_typeahead(); protocol(); appearance_snapshots(); high_contrast_snapshot(); ownership(); modal_page_shown(); stale_updates(); window_order(); context_help(); input_and_lease(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); ping_receive_budget(); frames(argv[2]);
+    creation_typeahead(); protocol(); appearance_snapshots(); high_contrast_snapshot(); ownership(); modal_page_shown(); stale_updates(); window_order(); help_broker(); context_help(); input_and_lease(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); ping_receive_budget(); frames(argv[2]);
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

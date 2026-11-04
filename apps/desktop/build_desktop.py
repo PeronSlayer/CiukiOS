@@ -28,7 +28,7 @@ ACCESSORIES = {
     "charmap": ["charmap_main.c", "charmap_view.c", "charmap_model.c"],
     "clock": ["clock_main.c", "clock_view.c", "clock_model.c"],
     "help": ["help_main.c", "help_view.c", "help_topics.c", "help_navigation.c", "help_wizard.c",
-             "helpfile.c", "help_hlp.c", "help_chm.c", "help_markup.c",
+             "helpfile.c", "help_hlp.c", "help_chm.c", "help_markup.c", "help_render.c", "viewer_stb.c",
              "../../sdk/win32/lz32/mspack/chmd.c", "../../sdk/win32/lz32/mspack/lzxd.c"],
     "logview": ["logview_main.c", "logview_view.c", "logview_model.c"],   # G13: boot, NetSurf, Setup and crash logs
     "quickview": ["quickview_main.c", "quickview_view.c", "quickview_model.c", "quickview_version.c", "viewer_model.c", "viewer_stb.c"],   # FM-32

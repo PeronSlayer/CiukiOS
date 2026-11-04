@@ -51,6 +51,12 @@ int help_topic_book(unsigned topic);                      /* book index, -1 for 
 
 /* ---- the window ---- */
 struct help_row { int topic, book; };                     /* contents row: topic >= 0, or a book */
+struct help_location {
+    int topic, scroll;
+    unsigned page;
+    size_t offset, cursor;
+    char path[256];
+};
 struct help_app {
     struct du_ui *ui; struct du_textarea ta;
     struct du_item *contents; struct help_row *rows; unsigned row_count;
@@ -59,9 +65,10 @@ struct help_app {
     struct help_index_entry *index; struct du_item *index_rows; char (*index_labels)[HELP_KEYWORD_MAX + 64]; unsigned index_count;
     struct help_hit hits[HELP_HITS_MAX]; struct du_item hit_rows[HELP_HITS_MAX]; unsigned hit_count; char hit_status[64];
     int topic;                                            /* -1: a file is shown */
-    int back[HELP_BACK_MAX]; unsigned back_count;
+    struct help_location back[HELP_BACK_MAX]; unsigned back_count;
     char path[256], note[160];
     struct hf_document *document; unsigned external_page; size_t external_offset;
+    int page_scroll, page_height, restoring, popup_only;
     struct du_item link_rows[HF_LINKS]; char link_labels[HF_LINKS][160];
     char link_targets[HF_LINKS][256]; unsigned link_count;
     int wizard, wizard_step, wizard_answer;
@@ -73,7 +80,7 @@ struct help_app {
 enum { H_M_OPEN = 1, H_M_EXIT, H_M_COPY, H_M_SELALL, H_M_ABOUT, H_M_BACK, H_M_HELP,
        H_TABS = 100, H_TREE, H_INDEX_EDIT, H_INDEX_LIST, H_SEARCH_EDIT, H_SEARCH_GO, H_SEARCH_LIST, H_TEXT, H_STATUS, H_BACK,
        H_LINKS, H_LINK_LABEL, H_WIZARD, H_WIZ_BACK, H_WIZ_NEXT, H_WIZ_CANCEL, H_WIZ_YES, H_WIZ_NO,
-       H_D_OPEN = 200, H_D_INFO };
+       H_PAGE_SCROLL, H_D_OPEN = 200, H_D_INFO, H_D_POPUP };
 enum { HELP_TAB_CONTENTS, HELP_TAB_INDEX, HELP_TAB_SEARCH };
 int help_attach(struct help_app *, struct du_ui *);
 void help_detach(struct help_app *);
@@ -96,7 +103,18 @@ int help_prepare_document(const char *, struct hf_document **, unsigned *page, c
 int help_follow(struct help_app *, const char *target);
 int help_request_current(struct help_app *, const char *argument);
 void help_request_ui(struct help_app *, const char *argument);
+int help_accept_document(struct help_app *, struct hf_document *, unsigned, const char *, const char *);
 void help_links(struct help_app *);
+void help_remember(struct help_app *);
+int help_popup(struct help_app *, struct hf_document *, unsigned, int owned);
+void help_surface_update(struct help_app *);
+void help_surface_paint(struct du_ui *, void *);
+void help_surface_event(struct help_app *, const struct du_event *);
+/* NULL canvas measures only. Coordinates and hit offsets use the same layout
+ * as painting; seek_y is the content y of seek (for anchors/history). */
+int help_render_page(const struct hf_page *, struct du_canvas *, struct du_rect,
+                     size_t offset, int scroll, size_t seek, int *seek_y,
+                     int hit_x, int hit_y, size_t *hit);
 void help_wizard_begin(struct help_app *, int kind);
 void help_wizard_action(struct help_app *, int id);
 const char *help_wizard_topic(unsigned kind);

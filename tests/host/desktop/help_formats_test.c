@@ -131,17 +131,145 @@ static void user_interface(const char *path)
     assert(!help_follow(a,"part:0") && !a->external_offset); frame(u);
     help_detach(a); free(pixels); free(u); free(a);
 }
+static void count_popup_quit(void *v) { (*(unsigned *)v)++; }
+static void rich_pages(const char *folder)
+{
+    char hlp[512],chm[512],argument[161];
+    snprintf(hlp,sizeof(hlp),"%s/rich.hlp",folder); snprintf(chm,sizeof(chm),"%s/rich.chm",folder);
+    struct help_app *a=calloc(1,sizeof(*a)); struct du_ui *u=calloc(1,sizeof(*u));
+    uint32_t *pixels=calloc(HELP_W*HELP_H,4); assert(a && u && pixels);
+    du_init(u,pixels,HELP_W,HELP_H); assert(!help_attach(a,u));
+    int base_topic=a->topic; unsigned base_history=a->back_count;
+    assert(desk_help_encode(argument,1,8,41,hlp,""));
+    assert(!help_open_argument(a,argument) && u->dialog.id==H_D_POPUP && a->topic==base_topic && a->back_count==base_history && !a->document);
+    frame(u); du_dialog_close(u); frame(u);
+    unsigned quits=0; a->quit=count_popup_quit; a->host=&quits; a->popup_only=1;
+    assert(!help_open_argument(a,argument)); du_dialog_close(u);
+    assert(quits==1 && !a->popup_only); a->quit=NULL; a->host=NULL;
+    assert(!help_open_argument(a,hlp));
+    struct hf_page *page=&a->document->pages[a->external_page];
+    assert(strstr(page->text,"Styled title") && strstr(page->text,"Bold red words"));
+    assert(page->run_count>=3 && page->runs[0].style.size==28 && (page->runs[0].style.flags&HF_BOLD));
+    int red=0; for (unsigned i=0;i<page->run_count;i++) if (page->runs[i].style.color==0xc8141e) {
+        assert((page->runs[i].style.flags&7)==7); red++;
+    }
+    assert(red && page->image_count==1 && page->images[0].width==4 && page->images[0].height==2);
+    const uint8_t expected[]={255,0,0,255, 255,0,0,255, 255,0,0,255, 255,0,0,255,
+                               0,0,255,255, 0,0,255,255, 0,0,255,255, 0,0,255,255};
+    assert(!memcmp(page->images[0].rgba,expected,sizeof(expected)));
+    for (unsigned packing=1;packing<=3;packing++) {
+        char packed[512]; snprintf(packed,sizeof(packed),"%s/rich-pack-%u.hlp",folder,packing);
+        struct hf_document *d=NULL; assert(!hf_open_file(&d,packed));
+        assert(d->pages[0].image_count==1 && !memcmp(d->pages[0].images[0].rgba,expected,sizeof(expected))); hf_close(d);
+    }
+    assert(page->link_count==1 && !strncmp(page->links[0].target,"popup:hash:",11));
+    frame(u);
+    unsigned original=a->external_page,back=a->back_count;
+    assert(!help_follow(a,page->links[0].target));
+    assert(u->dialog.id==H_D_POPUP && a->external_page==original && a->back_count==back); frame(u);
+    assert(u->dialog.box.x>=0 && u->dialog.box.y>=0 && u->dialog.box.x+u->dialog.box.w<=HELP_W && u->dialog.box.y+u->dialog.box.h<=HELP_H);
+    struct ciuki_input_event key={.type=CIUKI_INPUT_KEY,.code=DU_KEY_ESC,.value=1}; du_input(u,&key);
+    assert(!u->dialog.kind && a->external_page==original); frame(u);
+    assert(desk_help_encode(argument,1,8,42,hlp,"")); assert(!help_request_current(a,argument)); frame(u);
+    struct ciuki_input_event move={.type=CIUKI_INPUT_MOTION,.value=1,.value2=1}; du_input(u,&move);
+    struct ciuki_input_event click={.type=CIUKI_INPUT_BUTTON,.code=1,.value=1}; du_input(u,&click);
+    assert(!u->dialog.kind && a->back_count==back); click.value=0; du_input(u,&click); frame(u);
+    assert(desk_help_encode(argument,1,8,9999,hlp,"")); assert(help_request_current(a,argument)==-ENOENT && !u->dialog.kind);
+    assert(!help_follow(a,"macro:PopupContext(\"\",42)")); assert(u->dialog.id==H_D_POPUP); du_dialog_close(u);
+    assert(help_follow(a,"macro:ExecFile(\"bad.exe\")")==-ENOSYS);
+    assert(!help_follow(a,"macro:Contents(); PopupContext(\"\",42)")); assert(u->dialog.id==H_D_POPUP); du_dialog_close(u);
+    assert(!help_follow(a,"macro:PopupContext(\"\",42); Contents()") && !u->dialog.kind);
+    a->ta.cursor=5;
+    assert(!help_open_argument(a,chm)); page=&a->document->pages[a->external_page];
+    assert(page->image_count==3 && page->images[0].rgba && page->images[1].rgba && page->images[2].error==-ENOENT);
+    assert(!memcmp(page->images[0].rgba,expected,sizeof(expected)));
+    assert(strstr(page->text,"Unsupported active content") && !strstr(page->text,"hidden script"));
+    assert(a->document->toc_count==3 && a->document->keyword_count==2); frame(u);
+    /* Independent image-layout oracle: the fixture starts with an 8x4 raster.
+     * Compare every pixel, its bounds and surrounding guard pixels. */
+    uint32_t patch[32*16]; for (unsigned i=0;i<32*16;i++) patch[i]=0x123456;
+    struct du_canvas canvas={patch,32,16,{0,0,32,16}};
+    struct hf_page image_only={.text="\1",.length=1,.images=page->images,.image_count=1};
+    int height=help_render_page(&image_only,&canvas,(struct du_rect){3,2,20,10},0,0,0,NULL,0,0,NULL);
+    assert(height==20);
+    for (unsigned y=0;y<16;y++) for (unsigned x=0;x<32;x++) {
+        uint32_t wanted=(x>=3 && x<11 && y>=2 && y<6) ? (y<4 ? 0xff0000 : 0x0000ff) : 0x123456;
+        assert(patch[y*32+x]==wanted);
+    }
+    /* Damage clipping must leave all pixels outside the dirty rectangle intact. */
+    for (unsigned i=0;i<32*16;i++) patch[i]=0x123456;
+    canvas.clip=(struct du_rect){5,3,2,2};
+    help_render_page(&image_only,&canvas,(struct du_rect){3,2,20,10},0,0,0,NULL,0,0,NULL);
+    for (unsigned y=0;y<16;y++) for (unsigned x=0;x<32;x++)
+        assert(patch[y*32+x]==((x>=5 && x<7 && y>=3 && y<5) ? (y==3 ? 0xff0000 : 0x0000ff) : 0x123456));
+    struct hf_image alpha=page->images[1]; alpha.position=0;
+    struct hf_page alpha_page={.text="\1",.length=1,.images=&alpha,.image_count=1};
+    for (unsigned i=0;i<32*16;i++) patch[i]=0xffffff;
+    canvas.clip=(struct du_rect){0,0,32,16};
+    help_render_page(&alpha_page,&canvas,(struct du_rect){0,0,20,10},0,0,0,NULL,0,0,NULL);
+    assert(patch[0]==0xff7f7f && patch[1]==0x00ff00 && patch[32]==0x0000ff && patch[33]==0xffffff);
+    help_back(a); assert(!strcmp(a->path,hlp) && a->external_page==original && a->ta.cursor==5); frame(u);
+    char target[256]; snprintf(target,sizeof(target),"external:%u:phrases.hlp",hf_context_hash("second"));
+    assert(!help_follow(a,target) && strstr(a->path,"phrases.hlp")); frame(u);
+    help_back(a); assert(!strcmp(a->path,hlp) && a->external_page==original && a->ta.cursor==5); frame(u);
+    assert(!help_open_argument(a,chm)); back=a->back_count;
+    assert(help_follow(a,"stored.chm::/missing.htm")==-ENOENT && a->back_count==back && !strcmp(a->path,chm));
+    assert(!help_follow(a,"stored.chm::/sub/second.htm#target")); frame(u);
+    help_back(a); assert(!strcmp(a->path,chm)); frame(u);
+    /* Bad/missing object inputs cannot trigger unchecked allocation. */
+    struct hf_image bad={0}; uint8_t broken[4]={0};
+    assert(hf_image_decode(a->document,&bad,broken,sizeof(broken))==-EINVAL);
+    assert(hf_member_path(target,"first.htm","../../escape.bmp")==-EINVAL);
+    assert(hf_member_path(target,"first.htm","https://invalid/image.png")==-ENOSYS);
+    /* Font runs affect actual pixels, with authored color and underline
+     * bounds. Bold must add ink to the same glyph, independently of parsing. */
+    struct hf_run run={0,{0xc8141e,16,HF_UNDERLINE}};
+    struct hf_page letter={.text="H",.length=1,.runs=&run,.run_count=1};
+    uint32_t glyph_pixels[32*32]; struct du_canvas glyph_canvas={glyph_pixels,32,32,{0,0,32,32}};
+    unsigned ink[2]={0,0};
+    for (unsigned bold=0;bold<2;bold++) {
+        for (unsigned i=0;i<32*32;i++) glyph_pixels[i]=0xffffff;
+        run.style.flags=HF_UNDERLINE|(bold ? HF_BOLD : 0);
+        help_render_page(&letter,&glyph_canvas,(struct du_rect){3,2,24,24},0,0,0,NULL,0,0,NULL);
+        for (unsigned i=0;i<32*32;i++) if (glyph_pixels[i]==0xc8141e) ink[bold]++;
+        assert(glyph_pixels[(2+15)*32+3]==0xc8141e && glyph_pixels[0]==0xffffff);
+    }
+    assert(ink[0]>0 && ink[1]>ink[0]);
+    char dense[8192]="";
+    for (unsigned i=0;i<HF_IMAGES+12;i++) strcat(dense,"<img src='bullet.gif'>");
+    strcat(dense,"Trailing readable topic text.");
+    struct hf_page many={0}; assert(!hf_markup(&many,dense,strlen(dense),0,NULL));
+    assert(many.image_count==HF_IMAGES && strstr(many.text,"Image limit reached") && strstr(many.text,"Trailing readable topic text."));
+    hf_page_clear(&many);
+    struct du_event blur={.type=DU_EV_FOCUS,.index=0};
+    assert(!help_popup(a,a->document,a->external_page,0)); help_event(u,&blur,a); assert(!u->dialog.kind); frame(u);
+    unsigned keep=a->external_page,history=a->back_count;
+    assert(desk_help_encode(argument,2,0,0,chm,"sub/second.htm#missing"));
+    assert(help_request_current(a,argument)==-ENOENT && a->external_page==keep && a->back_count==history);
+    help_detach(a); free(pixels); free(u); free(a);
+    puts("PASS fx-os-help styled HLP/CHM raster oracle, clipping, popup dismissal and cross-file Back");
+}
 int main(int argc,char **argv)
 {
+    if (argc==3 && !strcmp(argv[1],"--request")) {
+        struct help_app *a=calloc(1,sizeof(*a)); struct du_ui *u=calloc(1,sizeof(*u));
+        uint32_t *pixels=calloc(HELP_W*HELP_H,4); assert(a && u && pixels);
+        du_init(u,pixels,HELP_W,HELP_H); assert(!help_attach(a,u));
+        assert(!help_open_argument(a,argv[2]) && a->topic==-2);
+        assert(a->external_page==(unsigned)hf_context(a->document,42));
+        assert(strstr(a->ta.text,"Second topic. A related destination.")); frame(u);
+        help_detach(a); free(pixels); free(u); free(a);
+        puts("PASS authored PE32 WinHelpA request reaches context 42 and rendered destination"); fflush(stdout); return 0;
+    }
     if (argc==3 && !strcmp(argv[1],"--real")) {
         struct hf_document *d=NULL; int e=hf_open_file(&d,argv[2]);
         if (e) { fprintf(stderr,"real help open error %d\n",e); return 1; }
         unsigned loaded=0,links=0;
-        for (unsigned i=0;i<d->count;i++) { e=hf_page_load(d,i); if (e) { fprintf(stderr,"real help page %u error %d\n",i,e); hf_close(d); return 1; } loaded++; links+=d->pages[i].link_count; }
+        for (unsigned i=0;i<d->count;i++) { e=hf_page_images(d,i); if (e) { fprintf(stderr,"real help page %u error %d\n",i,e); hf_close(d); return 1; } loaded++; links+=d->pages[i].link_count; }
         printf("PASS owner-local help format=%u topics=%u keywords=%u contexts=%u loaded=%u links=%u\n",d->format,d->count,d->keyword_count,d->context_count,loaded,links);
         hf_close(d); fflush(stdout); return 0;
     }
-    assert(argc==2); request_codec();
+    assert(argc==2); request_codec(); rich_pages(argv[1]);
     const char *names[]={"phrases.hlp","phrases40.hlp","compressed.hlp","stored.chm","lzx.chm"};
     char path[512];
     for (unsigned i=0;i<5;i++) { snprintf(path,sizeof(path),"%s/%s",argv[1],names[i]); check_document(path,i<3 ? 1 : 2); }

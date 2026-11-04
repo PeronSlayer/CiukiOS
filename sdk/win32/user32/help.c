@@ -6,8 +6,6 @@ static HWND html_proxy;
 static struct u32_window *caller(HWND h)
 {
     struct u32_window *w=u32_window(h);
-    if (!w) w=u32_window(GetActiveWindow());
-    if (!w) for (UINT i=0;i<U32_WINDOWS;i++) if (u32_windows[i].handle && u32_windows[i].wire) { w=&u32_windows[i]; break; }
     return w ? u32_root(w) : 0;
 }
 static BOOL native_path(const char *file,char path[161])
@@ -45,7 +43,10 @@ static BOOL dispatch(HWND h,unsigned format,const char *file,UINT command,DWORD 
     if (!quit && !native_path(file,path)) return 0;
     if (!desk_help_encode(argument,format,command,context,path,query)) return u32_fail(206);
     struct u32_window *w=caller(h);
-    if (!w) return quit ? 1 : u32_fail(1400);
+    /* A connection-scoped request is authenticated by the desktop service
+     * and sender PID, even before this process has created any HWND. */
+    if (h && !w) return u32_fail(1400);
+    if (w && !w->wire) w=0; /* a valid message-only HWND also uses the broker */
     uint8_t payload[165]; UINT n=w32_strlen(argument); desk_put32(payload,n); w32_copy(payload+4,argument,n);
     return u32_wire(w,DESK_LAUNCH,payload,n+4,-1);
 }
@@ -108,10 +109,10 @@ HWND W32API CiukiHtmlHelpA(HWND h,const char *file,UINT command,uintptr_t data)
     if (!dispatch(h,2,file,command,context,query)) return 0;
     if (command==18) { if (html_proxy) DestroyWindow(html_proxy); html_proxy=0; return 0; }
     if (html_proxy && IsWindow(html_proxy)) return html_proxy;
-    struct u32_window *w=caller(h); if (!w) { u32_fail(1400); return 0; }
+    struct u32_window *w=caller(h);
     WNDCLASSA klass={.lpfnWndProc=proxy_proc,.lpszClassName="CiukiHtmlHelpProxy"};
     if (!u32_class(klass.lpszClassName,0) && !RegisterClassA(&klass)) return 0;
-    html_proxy=CreateWindowExA(0,klass.lpszClassName,"CiukiOS Help",WS_CHILD,0,0,1,1,w->handle,0,0,0);
+    html_proxy=CreateWindowExA(0,klass.lpszClassName,"CiukiOS Help",w ? WS_CHILD : WS_POPUP,0,0,1,1,w ? w->handle : 0,0,0,0);
     return html_proxy;
 }
 HWND W32API CiukiHtmlHelpW(HWND h,const WCHAR *file,UINT command,uintptr_t data)

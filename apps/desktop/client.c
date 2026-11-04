@@ -3783,6 +3783,39 @@ static int window_icon(struct desktop *d, int i, const struct desk_packet *p, co
     desk_damage_add(&d->damage,desk_task_button(d,i),d->width,d->height);
     return 0;
 }
+/* Called only after HELLO and kernel-stamped sender authentication. */
+static int help_launch(struct desktop *d,struct desk_client *c,const char *argument)
+{
+    if (!desk_help_argument(argument)) return -EPERM;
+    struct desk_help_request request;
+    int encoded=desk_help_decode(argument,&request);
+    int quit=encoded && ((request.format==1 && request.command==2) || (request.format==2 && request.command==18));
+    unsigned added=DESK_CLIENTS;
+    if (quit) {
+        unsigned users=0;
+        for (unsigned k=0;k<DESK_CLIENTS;k++) {
+            if (d->help_users[k]==c->pid) d->help_users[k]=0;
+            users+=d->help_users[k]!=0;
+        }
+        if (users) return 0;
+        int found=d->help_starting;
+        for (unsigned k=0;k<DESK_CLIENTS;k++) if (d->clients[k].channel>=0 && !strcmp(d->clients[k].application,"help")) found=1;
+        if (!found) return 0;
+    } else if (!(encoded && request.format==1 && request.command==8)) {
+        unsigned free_slot=DESK_CLIENTS; int found=0;
+        for (unsigned k=0;k<DESK_CLIENTS;k++) {
+            if (d->help_users[k]==c->pid) found=1;
+            if (!d->help_users[k]) free_slot=k;
+        }
+        if (!found) {
+            if (free_slot==DESK_CLIENTS) return -ENOSPC;
+            d->help_users[free_slot]=c->pid; added=free_slot;
+        }
+    }
+    int result=desk_task_launch(d,"help",argument);
+    if (result<0 && added<DESK_CLIENTS) d->help_users[added]=0;
+    return result<0 ? result : 0;
+}
 int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
 {
     struct desk_client *anchor=&d->clients[peer];
@@ -3845,6 +3878,11 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         if(!error && !p.index)anchor->v3_appearance=!!(p.flags&DESK_INPUT_APPEARANCE);
         if(!error)input_state(d,peer,p.request);
         if(p.request)v3_reply(d,peer,&p,error);
+        return error;
+    }
+    if (p.opcode==DESK_LAUNCH && !id && !generation) {
+        int error=p.request ? help_launch(d,anchor,p.argument) : -EINVAL;
+        if (p.request) v3_reply(d,peer,&p,error);
         return error;
     }
     if (p.opcode==DESK_V3_CLIPBOARD && desk_clip_receive) { desk_clip_receive(d,peer,m,&p); return 0; }
@@ -3910,26 +3948,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
             if (error>0) error=0;
             break;
         }
-        if (!desk_help_argument(p.argument)) { error=-EPERM; break; }
-        struct desk_help_request request;
-        int encoded=desk_help_decode(p.argument,&request);
-        int quit=encoded && ((request.format==1 && request.command==2) || (request.format==2 && request.command==18));
-        if (quit) {
-            unsigned users=0;
-            for (unsigned k=0;k<DESK_CLIENTS;k++) { if (d->help_users[k]==c->pid) d->help_users[k]=0; users+=d->help_users[k]!=0; }
-            if (users) break;
-            int found=d->help_starting;
-            for (unsigned k=0;k<DESK_CLIENTS;k++) if (d->clients[k].channel>=0 && !strcmp(d->clients[k].application,"help")) found=1;
-            if (!found) break;
-        } else {
-            unsigned free_slot=DESK_CLIENTS;
-            for (unsigned k=0;k<DESK_CLIENTS;k++) {
-                if (d->help_users[k]==c->pid) { free_slot=DESK_CLIENTS; break; }
-                if (!d->help_users[k]) free_slot=k;
-            }
-            if (free_slot<DESK_CLIENTS) d->help_users[free_slot]=c->pid;
-        }
-        int result=desk_task_launch(d,"help",p.argument); if (result<0) error=result;
+        error=help_launch(d,c,p.argument);
         break;
     }
     case DESK_V3_TRAY_ICON:

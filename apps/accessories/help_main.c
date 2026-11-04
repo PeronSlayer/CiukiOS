@@ -41,9 +41,9 @@ static void idle(void *arg)
         int current=m->opening_revision==m->request_revision && m->open_revision==m->app.ta.revision;
         int r=current ? m->error : 0;
         if (!r && current) {
-            if (m->document) { r=help_document_adopt(&m->app,m->document,m->page,m->path); if (!r) m->document=NULL; }
+            if (m->document) { r=help_accept_document(&m->app,m->document,m->page,m->path,m->working); if (!r) m->document=NULL; }
             else r=help_open_bytes(&m->app,m->path,m->text,m->length);
-            if (!r) help_request_ui(&m->app,m->working);
+
         }
         if (r) du_message(&m->ui,H_D_INFO,"CiukiOS Help",r==-ENOSYS ? "This help command is not supported." : r==-ENOENT ? "The requested help file or topic was not found." : r==-EINVAL ? "This help file is invalid or damaged." : r==-EFBIG ? "This help file is too large to display." : strerror(-r),DU_DLG_ICON_WARNING,NULL,0,0,0);
         hf_close(m->document); m->document=NULL; free(m->text); m->text=NULL;
@@ -59,6 +59,7 @@ static void request(struct help_main *m,const char *argument)
 {
     struct desk_help_request r;
     m->request_revision++;
+    if (!desk_help_decode(argument,&r) || r.format!=1 || r.command!=8) m->app.popup_only=0;
     if (desk_help_decode(argument,&r) && ((r.format==1 && r.command==2) || (r.format==2 && r.command==18))) { du_window_close(&m->window); return; }
     if (!strncmp(argument,"topic:",6)) {
         int e=help_open_argument(&m->app,argument); m->pending[0]=0;
@@ -94,7 +95,11 @@ int main(int argc, char **argv)
     if (help_attach(&m->app, &m->ui)) { du_window_destroy(&m->window); free(m); return 1; }
     m->app.quit = quit; m->app.host = m;
     m->window.message=message; m->window.user=m;
-    if (path) request(m,path);
+    if (path) {
+        struct desk_help_request initial;
+        if (desk_help_decode(path,&initial) && initial.format==1 && initial.command==8) m->app.popup_only=1;
+        request(m,path);
+    }
     if (test) du_window_move(&m->window, 24, 48);
     int r = du_run(&m->window,idle,m);
     du_job_finish(&m->opening); free(m->text); hf_close(m->document);

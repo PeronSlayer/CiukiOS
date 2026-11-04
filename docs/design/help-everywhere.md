@@ -105,22 +105,69 @@ Microsoft documentation named below); the decisions follow it.
 
 ## Remaining compatibility work
 
-HP-5 stays partial: original HLP fonts, bitmap placement, tables and context
-popup geometry; arbitrary help-defined toolbar/menu macros, conditional macros,
-marks and commands which execute programs; binary CHM indexes and active HTML;
-HtmlHelp embedding, positioning and a true foreign viewer HWND. These need
-additional rendering/API work rather than successful-return stubs. The small
-navigation subset above returns an explicit unsupported-command error for
-other macros. Cross-file navigation currently resets Back history; Windows 3.0
-TOMap compatibility is not qualified. G16 owns the file dialogs' caption ?
-buttons. Programs without a Help menu still have F1.
-The Win32 bridge currently requires an existing desktop window/transport;
-HWND-less programs need a broker path. CHM text uses plain text rather than a
-browser's CSS, image and full Unicode rendering. Standard Help command tails
-are bounded by the existing 160-byte launch argument. The SDK's `off_t` is
-64-bit; both native and host decoder recipes use `SIZEOF_OFF_T=8`, with the
-documented warning-only upstream portability patch. Prefix decoding is capped
-at 32 MiB independently of the output allocation limit.
+### fx-os-help implementation contract
+
+Research checked against the reader and viewer on 2026-11-04:
+[Microsoft WinHelpA](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-winhelpa)
+distinguishes HELP_CONTEXTPOPUP from normal topic navigation and tracks callers
+until HELP_QUIT. The owner-provided Resource Kit `wrkc27_1.htm`, read in place,
+requires Start Help, Contents and selection of a troubleshooting topic.
+[Wine's primary HLP reader](https://raw.githubusercontent.com/wine-mirror/wine/master/programs/winhlp32/hlpfile.c)
+documents classic 11-byte font descriptors, the 0x80 font switch, bitmap groups
+and the even/odd popup/jump hotspot distinction. Microsoft's
+[HTML Help executable reference](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/htmlhelp/about-the-html-help-executable-program)
+describes authored Contents and Index as part of the viewer.
+
+Implementation decisions: retain bounded text offsets for links and anchors,
+and add style runs and inline raster objects to the same page model. Render
+passive pages in a clipped, scrollable native canvas; use the existing raster
+decoder for CHM images. Classic HLP bitmap decoding must validate packed fields,
+palette, dimensions and expanded sizes before allocation. Context popups are
+transient surfaces over the current page and do not consume Back entries.
+Back records include file, page and position, reopening files on demand rather
+than retaining multiple decoded archives. HWND-less requests use the existing
+authenticated desktop service connection with window/generation zero, limited
+to Help; they cannot launch arbitrary programs or browser URLs. No public SDK
+or kernel ABI additions are needed. Macros remain a navigation-only allowlist;
+active HTML receives an explicit unsupported-content notice.
+
+The authored PE32 host probe keeps Windows x86 argument passing; its Linux
+bridge is compiled with `-mstackrealign`. Without it, the PE's four-byte-aligned
+stdcall call reaches Linux-targeted `dispatch` with a misaligned stack, where
+the compiler emits `movaps` stores. Disassembly confirms stack realignment
+before those stores with the flag. See Microsoft's
+[x86 calling conventions](https://learn.microsoft.com/en-us/cpp/cpp/argument-passing-and-naming-conventions?view=msvc-170)
+and Clang's [stack realignment option](https://clang.llvm.org/docs/ClangCommandLineReference.html#cmdoption-clang-mstackrealign).
+This corrects the host probe's ABI boundary; no SDK calling convention changes.
+The existing authored-PE-to-context-42 test remains the execution regression;
+SIGSYS from sandbox-denied i386 syscalls is a skip, never execution evidence.
+
+The fx-os-help page surface renders classic HLP size/color/bold/italic/underline/
+strike/monospace runs, inline DIB bitmaps (stored, RLE, LZ77 and LZ77+RLE),
+and passive CHM headings, emphasis and PNG/JPEG/BMP/GIF images. The renderer
+substitutes system raster faces for original HLP font names. Normal and popup
+hotspots differ; context popups dismiss on a key, a click or loss of focus and
+retain the underlying page and Back history. CHM member anchors are validated
+before navigation. Cross-file HLP hotspots and CHM `file.chm::member#anchor`
+links retain file, page and position in Back; a failed reopen retains the entry.
+The authenticated v3 connection permits Help-only HWND-less requests and matching
+results with window/generation zero, after HELLO and sender PID validation.
+Other per-window operations still require live IDs. HELP_QUIT tracks callers;
+popup-only callers do not retain the viewer.
+
+HP-5 remains partial for exact original font faces, full HLP table/float layout,
+device-dependent bitmaps, metafiles, new/MVB font descriptors, binary CHM indexes,
+full CSS/Unicode, HtmlHelp embedding/positioning and a true foreign viewer HWND.
+Arbitrary toolbar/menu, conditional, mark and execution macros stay unsupported;
+only the existing navigation allowlist is accepted. Cross-file navigation macros
+outside that allowlist and Windows 3.0 TOMap are not qualified. Images or active
+HTML that cannot be displayed have explicit error/unsupported notices. Existing
+limits remain: 160-byte launch arguments, 16 MiB input, 8 MiB decoded storage,
+1 MiB page text and a 32 MiB compressed-prefix budget; raster decoding additionally
+bounds each image to 1024 by 1024. Raster buffers are loaded for displayed pages
+and can be evicted and reloaded within that storage budget. Metadata is separately
+bounded to 8 MiB. Native and host CHM builds retain `SIZEOF_OFF_T=8` and the pinned
+upstream portability patch. G16 owns file dialogs' caption ? buttons.
 
 The owner-local Resource Kit media were read in place for host validation;
 their text and binaries were not copied into this repository. Both CHMs and
