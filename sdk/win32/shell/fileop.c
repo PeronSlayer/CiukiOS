@@ -181,6 +181,9 @@ static DWORD rb_orphans(const char *dir,char drive,const uint8_t *buf,DWORD coun
     if(!*out){*out=shell_alloc(4096*(DWORD)sizeof(**out));if(!*out){error=8;break;}}
     struct rb_orphan *o=&(*out)[(*used)++];w32_fill(o,0,sizeof(*o));shell_copy(o->name,64,data.name);
     o->date=((uint64_t)data.write.high<<32)|data.write.low;
+    /* Native fm_meta exposes filesystem modification time in seconds.
+     * INFO2 records retain full FILETIME precision on both paths. */
+    o->date=o->date/10000000ull*10000000ull;
     o->bytes=((uint64_t)data.size_high<<32)|data.size_low;
     if(data.attributes&16){char path[260];shell_join(path,dir,data.name);o->bytes=0;error=rb_tree_bytes(path,0,&o->bytes);if(error)break;}
     o->index=~0u;

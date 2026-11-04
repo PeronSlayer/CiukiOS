@@ -233,6 +233,7 @@ struct rb_item {
     char drive;                        /* 'C'..'Z' */
     uint8_t directory;
     int64_t deleted, modified;         /* Unix seconds: deletion time; the stored item's own time */
+    uint64_t deleted_filetime;         /* exact INFO2 ticks, retained for publication and eviction */
     uint64_t size;
     char stored[RB_NAME];              /* D<drive><index>[.ext] in <drive>:\\RECYCLED */
     char original[RB_PATH];            /* DOS path before the deletion; empty when unknown (an orphan) */

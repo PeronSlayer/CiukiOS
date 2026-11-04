@@ -72,9 +72,12 @@ The Win32 `SHFileOperation` side is described under "Win32".
    removable or optical drives deletes at once, as Windows 98 does. `RECYCLED` is
    hidden at every volume root (`fm_hidden`), like Windows' system folder.
 5. **INFO2 writes** are exclusive-temporary + replacing rename (as the file
-   clipboard), under `INFO2.lck` (exclusive create; a lock older than 30 s is
-   abandoned; a lock held longer than 1.5 s fails the job with EBUSY and leaves the
-   items where they are), because Files and the shell may both delete.
+   clipboard), under `INFO2.lck` (exclusive create; contention after 1.5 s
+   fails the job with EBUSY and leaves the items where they are), because Files
+   and the shell may both delete. Lock age never proves abandonment: directory
+   scans can legitimately hold it for longer than 30 s. An abandoned lock
+   requires cleanup with all bin writers stopped; automatic owner-death
+   recovery needs a shared ownership protocol and is not inferred from age.
 6. **The bin as a location.** `Recycle Bin` (the typed address; the virtual path
    `FM_RECYCLE`, whose ':' cannot occur in a FAT name) lists every fixed drive's
    items. Entries keep the stored name internally (unique, safe for selection and
@@ -167,3 +170,27 @@ under the shared lock, then publishes the temporary. Synchronous failures restor
 the backup and original source. A later writer recovers an interrupted backup;
 a crash after moving an object can still leave an orphan with no original-path
 record. This is recovery, not a multi-file power-loss transaction.
+
+
+## fx-os-fileops review corrections
+
+The Resource Kit passages and Microsoft association references in
+[file-operations.md](file-operations.md#fx-os-fileops-policy-and-safety) were
+rechecked against the committed implementation. The percentage is a fraction
+of actual volume capacity; an unavailable capacity recheck is an I/O failure,
+not a zero quota. Finalization rolls back the new moves without publishing
+records or removing any quota victims when that recheck fails.
+
+Microsoft's [FILETIME definition](https://learn.microsoft.com/en-us/windows/win32/api/minwinbase/ns-minwinbase-filetime)
+defines 100 ns ticks since 1601. Preserve all INFO2 ticks through native
+load/save and eviction comparisons; Unix seconds remain the display value.
+Both APIs order recorded items by full FILETIME, then INFO2 index. Orphans
+have only filesystem modification metadata on the native side, so Win32
+normalizes their comparison time to seconds as well.
+
+Microsoft's [CreateFile documentation](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilea)
+defines CREATE_NEW as failing when a file exists. Both APIs use that exclusive
+creation protocol for INFO2.lck and release only their acquired lock. Native
+code must not unlink an existing lock on the strength of its modification
+time: a Win32 recursive scan can still own it. This deliberately fails closed
+for abandoned locks, too; it does not claim automatic crash-lock recovery.

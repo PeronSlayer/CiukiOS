@@ -225,6 +225,8 @@ static void rb_bin_free(struct rb_bin *b) { free(b->items); memset(b, 0, sizeof(
 static uint32_t rb_get32(const unsigned char *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 static void rb_put32(unsigned char *p, uint32_t v) { p[0] = (unsigned char)v; p[1] = (unsigned char)(v >> 8); p[2] = (unsigned char)(v >> 16); p[3] = (unsigned char)(v >> 24); }
 #define RB_EPOCH 11644473600ll          /* seconds between 1601 and 1970 (FILETIME) */
+static uint64_t rb_filetime(int64_t seconds)
+{ return (uint64_t)((seconds < 0 ? 0 : seconds) + RB_EPOCH) * 10000000ull; }
 static int rb_add(struct rb_bin *b, const struct rb_item *item)
 {
     if (b->count == b->capacity) {
@@ -319,6 +321,7 @@ static int rb_load(const struct fm_vfs *fs, char drive, struct rb_bin *b)
             item.index = rb_get32(rec + 260);
             item.drive = b->drive;
             uint64_t ft = (uint64_t)rb_get32(rec + 268) | (uint64_t)rb_get32(rec + 272) << 32;
+            item.deleted_filetime = ft;
             item.deleted = (int64_t)(ft / 10000000ull) - RB_EPOCH;
             item.size = rb_get32(rec + 276);
             rb_stored_name(b->drive, item.index, item.original, item.stored);
@@ -340,6 +343,7 @@ static int rb_load(const struct fm_vfs *fs, char drive, struct rb_bin *b)
         uint32_t index = rb_parse_stored(dirs.v[i].name, b->drive);
         item.drive = b->drive; item.directory = dirs.v[i].meta.type == FM_DIR; item.size = dirs.v[i].meta.size;
         item.deleted = item.modified = dirs.v[i].meta.modified;
+        item.deleted_filetime = rb_filetime(item.deleted);
         snprintf(item.stored, sizeof(item.stored), "%s", dirs.v[i].name);
         if (item.directory) { if (!rb_join(path,b->dir,item.stored)) {
             struct rb_walk w={fs,0,0}; rb_tree_bytes(&w,path,0);
@@ -370,7 +374,7 @@ static int rb_save(const struct fm_vfs *fs, struct rb_bin *b)
         memcpy(rec, item->original, strnlen(item->original, RB_PATH - 1));
         rb_put32(rec + 260, item->index);
         rb_put32(rec + 264, (uint32_t)(rb_letter(b->drive)));
-        uint64_t ft = (uint64_t)((item->deleted < 0 ? 0 : item->deleted) + RB_EPOCH) * 10000000ull;
+        uint64_t ft = item->deleted_filetime;
         rb_put32(rec + 268, (uint32_t)ft); rb_put32(rec + 272, (uint32_t)(ft >> 32));
         rb_put32(rec + 276, item->size > 0xffffffffull ? 0xffffffffu : (uint32_t)item->size);
         at += RB_RECORD;
@@ -391,8 +395,8 @@ static int rb_lock(const struct fm_vfs *fs, struct rb_bin *b)
         int fd = fs->open(fs->ctx, path, 1);
         if (fd >= 0) { fs->close(fs->ctx, fd); b->locked = 1; return 0; }
         if (fd != -EEXIST) return fd;
-        struct fm_meta meta;
-        if (!fs->stat_path(fs->ctx, path, &meta) && meta.modified && rb_now() - meta.modified > 30) { fs->unlink(fs->ctx, path); continue; }   /* abandoned */
+        /* Age cannot establish owner death: Win32 may still be scanning a
+         * large tree. Never steal a live writer's exclusive publication. */
         struct timespec delay = {.tv_sec = 0, .tv_nsec = 25000000};
         while (nanosleep(&delay, &delay) && errno == EINTR) {}
     }
@@ -433,6 +437,7 @@ static int rb_migrate_into(const struct fm_vfs *fs, struct rb_bin *b)
         strcpy(item.original, original);
         item.drive = b->drive; item.index = b->next; item.directory = e->meta.type == FM_DIR;
         item.deleted = e->meta.modified > 0 ? e->meta.modified : now; item.modified = e->meta.modified;
+        item.deleted_filetime = rb_filetime(item.deleted);
         if (e->meta.type == FM_FILE) item.size = e->meta.size;
         rb_stored_name(b->drive, item.index, original, item.stored);
         if (rb_join(source, RB_LEGACY_TRASH, e->name) || rb_join(target, b->dir, item.stored)) continue;
@@ -812,6 +817,7 @@ __attribute__((noinline)) static int rb_job_begin(struct fm_job *j)
             if (size > budget) { rb_refuse(j, k, RB_REFUSE_LARGE); continue; }
             struct rb_item *item = &b->item[k];
             item->drive = rb_upper(drive); item->index = bin.next++; item->size = size; item->deleted = b->now;
+            item->deleted_filetime = rb_filetime(item->deleted);
             item->directory = 0; memcpy(item->original, display, strlen(display) + 1);   /* shorter than RB_PATH: checked above */
             rb_stored_name(drive, item->index, display, item->stored);
             char target[FM_PATH];
@@ -830,8 +836,8 @@ static int rb_oldest(const struct rb_bin *b, const uint8_t *keep)
     int best = -1;
     for (unsigned i = 0; i < b->count; i++) {
         if (keep[i]) continue;
-        if (best < 0 || b->items[i].deleted < b->items[best].deleted ||
-            (b->items[i].deleted == b->items[best].deleted && b->items[i].index < b->items[best].index)) best = (int)i;
+        if (best < 0 || b->items[i].deleted_filetime < b->items[best].deleted_filetime ||
+            (b->items[i].deleted_filetime == b->items[best].deleted_filetime && b->items[i].index < b->items[best].index)) best = (int)i;
     }
     return best;
 }
@@ -878,6 +884,16 @@ __attribute__((noinline)) static void rb_job_finish(struct fm_job *j)
             continue;
         }
         if (b->mode == RB_RECYCLE) {
+            uint64_t limit = rb_limit(&b->policy, drive);
+            if (!limit) {
+                /* No quota is known. Preserve the previous journal and all
+                 * old contents, and return this job's moved sources. */
+                j->error = EIO; j->state = FM_FAILED; j->undo_error = -EIO;
+                rb_rollback(j, drive);
+                bin.dirty = 0;
+                rb_close(&j->fs, &bin, 0);
+                continue;
+            }
             uint8_t *keep = NULL; char **gone = NULL; unsigned ngone = 0; int ok = 1;
             for (unsigned k = i; k < j->count; k++) {
                 if (fm_drive_letter(j->sources[k]) != drive || !b->done[k] || !b->recycle[k]) continue;
@@ -893,7 +909,7 @@ __attribute__((noinline)) static void rb_job_finish(struct fm_job *j)
                 gone = calloc(bin.count ? bin.count : 1, sizeof(*gone));
             }
             if (keep && gone) {
-                uint64_t total = 0, limit = rb_limit(&b->policy, drive);
+                uint64_t total = 0;
                 for (unsigned k = 0; k < bin.count; k++) total += bin.items[k].size;
                 while (total > limit) {
                     int victim = rb_oldest(&bin, keep);

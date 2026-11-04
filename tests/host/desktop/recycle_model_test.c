@@ -15,13 +15,18 @@
 static int64_t now_value = 1792000000;
 static int64_t clock_now(void) { return now_value; }
 static uint64_t capacity_value = 10000, secondary_capacity;
-static uint64_t capacity_of(char drive) { return (drive=='D' || drive=='d') && secondary_capacity ? secondary_capacity : capacity_value; }
+static unsigned capacity_calls, capacity_fail_at;
+static uint64_t capacity_of(char drive) {
+    if (++capacity_calls == capacity_fail_at) return 0;
+    return (drive=='D' || drive=='d') && secondary_capacity ? secondary_capacity : capacity_value;
+}
 
 static void fixture(void)
 {
     fake_image_tree();
     fake_create("/mnt/d", FM_DIR); fake_create("/mnt/e", FM_DIR);
     rb_clock_hook = clock_now; rb_capacity_hook = capacity_of; now_value = 1792000000; capacity_value = 1000000; secondary_capacity=0;
+    capacity_calls=capacity_fail_at=0;
 }
 static void run(struct fm_job *j)
 {
@@ -309,6 +314,28 @@ static void quota_and_failure_tests(void)
     probe=calloc(1,sizeof(*probe));assert(probe);assert(!delete_paths(probe,0,0,&policy,1,"/Documents/new.bin"));
     assert(probe->state==FM_DONE && fake_lookup("/RECYCLED/Dc99.bin")<0 && fake_lookup("/RECYCLED/Dc100.bin")>=0);
     fm_job_destroy(probe);free(probe);
+    /* Reservation gets a real capacity, finalization loses the device query.
+     * Neither the existing item nor the new source may become quota victims. */
+    fixture();capacity_value=1000;
+    probe=calloc(1,sizeof(*probe));assert(probe);
+    fake_file("/Documents/old.bin",60,7);
+    assert(!delete_paths(probe,0,0,&policy,1,"/Documents/old.bin") && probe->state==FM_DONE);
+    int old=fake_lookup("/RECYCLED/Dc1.bin"),info=fake_lookup("/RECYCLED/INFO2");
+    unsigned char previous[RB_HEADER+RB_RECORD];memcpy(previous,fake_nodes[info].data,sizeof(previous));
+    int source=fake_file("/Documents/new.bin",60,9);
+    capacity_calls=0;capacity_fail_at=2;
+    assert(!delete_paths(probe,0,0,&policy,1,"/Documents/new.bin"));
+    assert(capacity_calls==2 && probe->state==FM_FAILED && probe->error==EIO && !probe->cleanup_error);
+    assert(fake_lookup("/RECYCLED/Dc1.bin")==old && fake_lookup("/Documents/new.bin")==source);
+    for(unsigned i=0;i<60;i++) {
+        assert(fake_nodes[old].data[i]==(unsigned char)(7+i));
+        assert(fake_nodes[source].data[i]==(unsigned char)(9+i));
+    }
+    info=fake_lookup("/RECYCLED/INFO2");assert(fake_nodes[info].meta.size==sizeof(previous));
+    assert(!memcmp(previous+RB_HEADER,fake_nodes[info].data+RB_HEADER,RB_RECORD));
+    assert(fake_lookup("/RECYCLED/Dc2.bin")<0 && fake_lookup("/RECYCLED/INFO2.lck")<0);
+    fm_job_destroy(probe);free(probe);
+    puts("PASS fx-os-fileops capacity recheck: first query succeeds, second fails, old contents/record and new source bytes survive");
     for(int kind=1;kind<=3;kind++) {
         fixture();struct rb_policy policy=defaults();capacity_value=1000;
         struct fm_job *j=calloc(1,sizeof(*j));assert(j);
@@ -389,10 +416,13 @@ static void recovery_tests(void)
     m = open_bin(0); assert(m->count == 2);
     for (unsigned i = 0; i < m->count; i++) assert(!rb_entry_item(m, &m->entries[i])->original[0]);
     fm_destroy(m); free(m);
-    /* A stale lock left by a crash is broken; a fresh one delays and then gives up. */
+    /* Old and fresh locks both fail closed: age cannot prove owner death. */
     fake_file("/RECYCLED/INFO2.lck", 0, 0); fake_nodes[fake_lookup("/RECYCLED/INFO2.lck")].meta.modified = now_value - 100;
     fake_file("/Documents/Desktop/lock.txt", 1, 1);
-    assert(!delete_paths(j, 0, 0, &policy, 1, "/Documents/Desktop/lock.txt") && j->state == FM_DONE && fake_lookup("/RECYCLED/INFO2.lck") < 0);
+    int old_lock=fake_lookup("/RECYCLED/INFO2.lck");
+    assert(!delete_paths(j, 0, 0, &policy, 1, "/Documents/Desktop/lock.txt") && j->state == FM_FAILED && j->error==EBUSY);
+    assert(fake_lookup("/Documents/Desktop/lock.txt")>=0 && fake_lookup("/RECYCLED/INFO2.lck")==old_lock);
+    assert(!fake_vfs.unlink(fake_vfs.ctx,"/RECYCLED/INFO2.lck"));
     fake_file("/Documents/Desktop/lock2.txt", 1, 1);
     fake_file("/RECYCLED/INFO2.lck", 0, 0); fake_nodes[fake_lookup("/RECYCLED/INFO2.lck")].meta.modified = now_value;
     fm_job_destroy(j);
@@ -417,7 +447,7 @@ static void recovery_tests(void)
     for (unsigned i = 0; i < m->count; i++) { char n[FM_NAME]; rb_item_name(rb_entry_item(m, &m->entries[i]), n); listed += n[0] == 'c' && n[1] >= '1' && n[1] <= '3'; }
     assert(moved >= 1 && moved < 3 && listed == moved);
     fm_destroy(m); free(m);
-    puts("PASS recycle recovery: vanished items dropped, damaged INFO2 adopted, stale lock broken, busy lock fails safe, long paths refused, cancel records only finished items");
+    puts("PASS recycle recovery: vanished items dropped, damaged INFO2 adopted, old/fresh locks fail safe, long paths refused, cancel records only finished items");
     fm_job_destroy(j); free(j);
 }
 
