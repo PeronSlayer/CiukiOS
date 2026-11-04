@@ -1084,6 +1084,10 @@ static void startup_flush(void)
         }
     }
 }
+static int desktop_touchpad_query(struct desktop *d, struct ciuki_touchpad_settings *s)
+{
+    return ciuki_devctl(d->input,INPUT_TOUCHPAD_GET,s,sizeof(*s)) ? -errno : 0;
+}
 static int desktop_joystick_control(struct desktop *d, struct ciuki_joystick_control *c)
 {
 #ifdef __i386__
@@ -1107,51 +1111,7 @@ static uint64_t ec_candidate_ns;
 static struct ciuki_mixer_master ec_candidate_master;
 static int master_candidate_save(int fd);
 #include "mixer_job.h"
-static int mixer_line_save(int fd,struct ciuki_mixer_line *line)
-{
-    int error=ciuki_devctl(fd,MIXER_SET_LINE,line,sizeof(*line)) ? errno : 0;
-    if (!error && line->recording && !line->selected) {
-        int found=0;
-        for (unsigned i=1;i<=CIUKI_MIXER_MIC;i++) {
-            if (i==CIUKI_MIXER_MIDI) continue;
-            struct ciuki_mixer_line selected={.version=1,.size=sizeof(selected),.recording=1,.line=i};
-            if (ciuki_devctl(fd,MIXER_GET_LINE,&selected,sizeof(selected))) { error=errno; break; }
-            if (selected.selected) { *line=selected; found=1; break; }
-        }
-        if (!error && !found) error=EIO;
-    }
-    if (!error && line_preference_save(REG_DIRECTORY,line)) error=errno;
-    return error;
-}
-/* sec-user-05: one saved session level through the designated control fd. */
-static int mixer_restore_apply(int fd, unsigned line, void *record, size_t n)
-{
-    return ciuki_devctl(fd,line ? MIXER_SET_LINE : MIXER_SET_MASTER,record,n) ? -1 : 0;
-}
-static int mixer_job_run(void *record, size_t n)
-{
-    if (n!=sizeof(struct mixer_job)) return EINVAL;
-    struct mixer_job job; memcpy(&job,record,n);
-    if (job.mask & ~0x7ffu) return EINVAL;
-    int error=0;
-    if (job.mask & 1) {
-        if (!job.save_only) error=ciuki_devctl(job.fd,MIXER_SET_MASTER,&job.master,sizeof(job.master)) ? errno : 0;
-        if (!error) {
-            int saved=master_preference_save(REG_DIRECTORY,job.master.left,job.master.right,job.master.mute);
-            job.master.save_state=saved ? CIUKI_MIXER_UNSAVED : CIUKI_MIXER_SAVED;
-            job.master.save_error=saved ? -errno : 0;
-        }
-    }
-    for (unsigned i=1;i<=5;i++) if (job.mask & (1u<<i)) {
-        uint16_t v=job.values[i-1];
-        struct ciuki_mixer_line line={.version=1,.size=sizeof(line),.line=i>5 ? i-5 : i,.recording=i>5,
-            .left=v&127,.right=(v>>7)&127,.mute=(v>>14)&1,.selected=v>>15};
-        int e=mixer_line_save(job.fd,&line); if (!error) error=e;
-    }
-    struct ciuki_mixer_line recording;
-    if (mixer_record_line(&job,&recording)) { int e=mixer_line_save(job.fd,&recording); if (!error) error=e; }
-    memcpy(record,&job,n); return error;
-}
+#include "mixer_worker.h"
 #ifdef __i386__
 #include <ciuki/audio.h>
 #endif
@@ -1168,8 +1128,9 @@ static int mixer_apply(struct desktop *d, uint32_t left, uint32_t right, uint32_
 static int mixer_line_apply(struct desktop *d,const struct ciuki_mixer_line *line)
 {
     if (d->power.state) return -EBUSY;
-    if (d->mixer_fd<0 || !settings_writer_started) return -ENODEV;
-    struct mixer_job job=mixer_pending; job.fd=d->mixer_fd;
+    int fd=d->mixer_fd>=0 ? d->mixer_fd : line->recording ? d->mixer_observer_fd : -1;
+    if (fd<0 || !settings_writer_started) return -ENODEV;
+    struct mixer_job job=mixer_pending; job.fd=fd;
     int error=mixer_pack_line(&job,line); if (error) return error;
     return mixer_submit(&job);
 }
@@ -2525,16 +2486,7 @@ static void user_service(struct desktop *d)
     desk_sound(d,SOUND_LOGON);
 }
 /* Serves the requests that shell.c raised while handling input. */
-static void input_settings_apply(struct desktop *d)
-{
-    static int delay=-1,speed=-1;
-    if(delay==d->sh.cfg.repeat_delay && speed==d->sh.cfg.repeat_speed)return;
-    struct ciuki_keyboard_settings s={1,sizeof(s),(unsigned)d->sh.cfg.repeat_delay,(unsigned)d->sh.cfg.repeat_speed};
-    if(ciuki_devctl(d->input,INPUT_KEYBOARD_SET,&s,sizeof(s))) {
-        snprintf(d->notice,sizeof(d->notice),"Keyboard settings: error %d",errno);
-    }
-    delay=d->sh.cfg.repeat_delay;speed=d->sh.cfg.repeat_speed;
-}
+#include "input_settings.inc"
 int ciuki_win32_shell_launch(const struct desk_launch_record *);
 #include "customize_runtime.inc"
 #include "low_resources_runtime.inc"
@@ -3521,11 +3473,12 @@ static void shell_setup(struct desktop *d, int gate)
     fd=mixer ? number(mixer,CIUKI_OPEN_MAX-1) : -1;
     d->mixer_fd=fd>=3 && fcntl(fd,F_GETFD)>=0 ? fd : -1;
     /* sec-user-05: a profile session starts with its own saved levels. */
-    if (d->mixer_fd>=0 && mixer_preferences_restore(d->mixer_fd,mixer_restore_apply)<0)
-        fprintf(stderr,"[desktop] warning check=mixer-preference-restore error=%d\n",errno);
     observers_prepare(d);
+    if (mixer_session_restore(d->mixer_fd,d->mixer_observer_fd)<0)
+        fprintf(stderr,"[desktop] warning check=mixer-preference-restore error=%d\n",errno);
     d->mixer_set=mixer_apply; d->mixer_line=mixer_line_apply;
     d->joystick_control=desktop_joystick_control;
+    d->touchpad_query=desktop_touchpad_query;
     struct utsname u;
     strcpy(d->build_identity,"unavailable");
     strcpy(d->tz_env,"TZ=UTC0"); d->time_generation=UINT32_MAX; /* G1: until the first refresh */

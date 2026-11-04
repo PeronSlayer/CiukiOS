@@ -8,6 +8,8 @@ static void line_defaults(void)
     if (audio.lines_initialized) return;
     for (unsigned i=1;i<=5;i++) audio.lines[i]=(struct ciuki_mixer_line){
         .version=1,.size=sizeof(struct ciuki_mixer_line),.line=i,.left=100,.right=100};
+    for (unsigned i=0;i<4;i++) audio.recording[i]=(struct ciuki_mixer_line){
+        .version=1,.size=sizeof(struct ciuki_mixer_line),.recording=1,.left=100,.right=100};
     audio.record_gain=100; audio.record_source=CIUKI_CAPTURE_MIC;
     audio.lines_initialized=true;
 }
@@ -34,10 +36,12 @@ int audio_line_control(struct ciuki_mixer_line *r, bool set)
                 int e=audio_capture_source(d,d->capture.generation,source); if (e) return e;
             }
             if (r->selected) audio.record_source=source;
-            audio.record_gain=r->mute ? 0 : (r->left+r->right)/2;
+            audio.recording[source]=*r;
+            if (audio.record_source==source) audio.record_gain=r->mute ? 0 : (r->left+r->right)/2;
         }
         *r=(struct ciuki_mixer_line){.version=1,.size=sizeof(*r),.line=line,.recording=1,
-            .left=audio.record_gain,.right=audio.record_gain,
+            .left=audio.recording[source].left,.right=audio.recording[source].right,
+            .mute=audio.recording[source].mute,
             .selected=audio.record_source==source,.available=available};
         return 0;
     }
@@ -108,4 +112,64 @@ void audio_lines_load(struct vfs *v)
         int e=audio_line_control(&r,true);
         if (e && e!=-EOPNOTSUPP) klog("[audio] source_preference=%u error=%d",i,e);
     }
+}
+
+/* Stable PCI identity (including BDF), not a generation or enumeration index.
+ * The low three bits distinguish ports on the same admitted controller. */
+static uint32_t endpoint_identity(unsigned port)
+{
+    const struct pci_func *p=&audio.backend_pci;
+    uint32_t h=2166136261u;
+    const uint32_t parts[]={p->vendor,p->device,p->sub_vendor,p->sub_device,
+        p->bus,p->dev,p->fn,audio.caps.backend};
+    for (unsigned i=0;i<ARRAY_SIZE(parts);i++) h=(h^parts[i])*16777619u;
+    return ((h&0x07ffffffu)<<3)|port;
+}
+static bool endpoint_ready(void)
+{ return audio.ready && !audio.error && !audio.quarantined && !audio_dma.state.quarantine; }
+unsigned audio_default_capture(void)
+{
+    unsigned fallback=CIUKI_CAPTURE_MIC;
+    bool found=false;
+    for (unsigned source=0;source<=CIUKI_CAPTURE_MIX;source++) {
+        if (!audio_capture_has_source(&audio_dma,source)) continue;
+        if (!found) { fallback=source; found=true; }
+        if (audio.defaults.capture==endpoint_identity(4+source)) return source;
+    }
+    return fallback;
+}
+int audio_defaults_control(struct ciuki_audio_defaults *r, bool set)
+{
+    if (!r || r->version!=1 || r->size!=sizeof(*r) || r->reserved ||
+        (set && (r->playback>0x7fffffffu || r->capture>0x7fffffffu || r->midi>0x7fffffffu))) return -EINVAL;
+    if (set) audio.defaults=*r; /* unavailable IDs survive, resolved only at open */
+    *r=audio.defaults; r->version=1; r->size=sizeof(*r); return 0;
+}
+int audio_endpoint_control(struct ciuki_audio_endpoint *r)
+{
+    if (r->role>CIUKI_ENDPOINT_MIDI) return -EINVAL;
+    unsigned role=r->role,index=r->index,source=0;
+    if (!endpoint_ready()) return -ENOENT;
+    const char *name=audio.backend_name ? audio.backend_name : "System audio";
+    uint32_t identity,flags=0,selected=1;
+    if (role==CIUKI_ENDPOINT_CAPTURE) {
+        if (!audio_dma.state.ready) return -ENOENT;
+        unsigned at=0;
+        for (;source<=CIUKI_CAPTURE_MIX;source++) {
+            if (!audio_capture_has_source(&audio_dma,source)) continue;
+            if (at++==index) break;
+        }
+        if (source>CIUKI_CAPTURE_MIX) return -ENOENT;
+        static const char *const inputs[]={"Microphone","Line in","CD input","Stereo mix"};
+        name=inputs[source]; identity=endpoint_identity(4+source);
+        flags=CIUKI_ENDPOINT_GAIN; selected=source==audio_default_capture();
+    } else {
+        if (index) return -ENOENT;
+        identity=endpoint_identity(role==CIUKI_ENDPOINT_PLAYBACK ? 1 : 2);
+        if (role==CIUKI_ENDPOINT_MIDI) name="System MIDI synthesizer";
+    }
+    *r=(struct ciuki_audio_endpoint){.version=1,.size=sizeof(*r),.role=role,.index=index,
+        .identity=identity,.source=source,.flags=flags,.selected=selected};
+    size_t n=strlen(name); if (n>=sizeof(r->name)) n=sizeof(r->name)-1;
+    memcpy(r->name,name,n); return 0;
 }

@@ -177,6 +177,9 @@ void w32_diag(const char *a, const char *b, const char *c) {
 
 /* ---- kernel32 model: real files relative to the fixture directory ---- */
 #define BANK ((HANDLE)0x7700)
+#ifdef MPLAYER_TEST_FM
+unsigned fm_bank_available;
+#endif
 HANDLE CreateFileA(const char *name, DWORD access, DWORD share,
                    SECURITY_ATTRIBUTES *sa, DWORD create, DWORD attr,
                    HANDLE t) {
@@ -188,7 +191,7 @@ HANDLE CreateFileA(const char *name, DWORD access, DWORD share,
   (void)t;
   if (!strncmp(name, "C:\\WINDOWS\\SYSTEM\\Fluid", 23)) {
 #ifdef MPLAYER_TEST_FM
-    return K32_INVALID;
+    return fm_bank_available ? BANK : K32_INVALID;
 #else
     return BANK;
 #endif

@@ -1311,6 +1311,13 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         fprintf(stderr, "[desktop] ms-dos mode request pid=%u warn=%u result=%d\n", c->pid, p.flags & DESK_DOS_MODE_WARN, result);
         break;
     }
+    case DESK_TOUCHPAD_QUERY: {
+        int result=c->program!=DESK_APP_CONTROL || !d->shell || d->sh.gate ? -EPERM :
+            d->power.state ? -EBUSY : d->touchpad_query ? d->touchpad_query(d,&p.touchpad) : -ENODEV;
+        desk_message(&reply,DESK_TOUCHPAD_RESULT,36); reply.data[0]=DESK_SHELL_VERSION;
+        desk_put32(reply.data+4,p.serial); memcpy(reply.data+8,&p.touchpad,sizeof(p.touchpad));
+        desk_put32(reply.data+32,(uint32_t)result); desk_queue(d,i,&reply); break;
+    }
     case DESK_JOYSTICK: {
         int result=c->program!=DESK_APP_CONTROL || !d->shell || d->sh.gate ? -EPERM :
             d->power.state ? -EBUSY : d->joystick_control ? d->joystick_control(d,&p.joystick) : -ENODEV;

@@ -737,6 +737,7 @@ struct desktop {
     int (*power_force_request)(int action);
     /* Volume Control requests (DESK_MIXER_SET): applied with the delegated mixer
      * control handle; NULL on hosts without one. 0 or -errno. */
+    int (*touchpad_query)(struct desktop *, struct ciuki_touchpad_settings *);
     int (*joystick_control)(struct desktop *, struct ciuki_joystick_control *);
     int (*mixer_set)(struct desktop *, uint32_t left, uint32_t right, uint32_t mute);
     int (*mixer_line)(struct desktop *, const struct ciuki_mixer_line *);

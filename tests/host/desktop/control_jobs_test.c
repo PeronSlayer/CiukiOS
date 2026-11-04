@@ -29,9 +29,10 @@ static uint32_t pixels[CP_WIDTH*CP_HEIGHT];
 static unsigned settings_reloads,program_reloads;
 int cp_decoder_fd(void) { return -1; } /* No preview requested by these fixtures. */
 uint64_t du_now(void) { return virtual_ns; }
+static struct ciuki_message queued_request;
 int du_window_queue(struct du_window *w,struct ciuki_message *msg)
 {
-    (void)w;
+    (void)w; queued_request=*msg;
     if (msg->data[1]==DESK_SETTINGS) {
         if (desk_get32(msg->data+8)==DESK_SETTINGS_RELOAD) settings_reloads++;
         if (desk_get32(msg->data+8)==DESK_SETTINGS_PROGRAMS) program_reloads++;
@@ -624,11 +625,42 @@ static void pointer_browse_jobs(void)
     puts("PASS Browse validates off UI thread, preserves responsive navigation, discards stale page and settings generations");
 }
 
+static void touchpad_broker(void)
+{
+    static struct cp_main m; init_panel(&m,CP_MOUSE);
+    m.app.host.touchpad_query=touchpad_query;
+    assert(!touchpad_query(&m) && m.touchpad_serial);
+    unsigned serial=m.touchpad_serial, count=m.ui.count;
+    assert(!touchpad_query(&m) && m.touchpad_serial==serial);
+    struct desk_packet result={.opcode=DESK_TOUCHPAD_RESULT,.serial=serial,
+        .touchpad={.version=1,.size=sizeof(struct ciuki_touchpad_settings),.supported=1}};
+    m.ui.capture=0; on_message(&m.window,&result,&m);
+    assert(m.touchpad_supported && m.app.device_refresh_pending && m.ui.count==count);
+    m.ui.capture=-1; cp_jobs_poll(&m.app);
+    assert(!m.app.device_refresh_pending && m.ui.count==count+2 && !m.touchpad_serial);
+    finish_panel(&m);
+    puts("PASS touchpad broker: cached capability, one request, modal/capture-safe completion adoption without heartbeat");
+}
+
+static void recording_broker(void)
+{
+    static struct cp_main m;
+    struct ciuki_mixer_line line={.version=1,.size=sizeof(line),.line=CIUKI_MIXER_MIC,
+        .recording=1,.left=27,.right=27};
+    assert(!audio_line(&m,&line,1));
+    assert(desk_get32(queued_request.data+8)==27 && desk_get32(queued_request.data+12)==27);
+    assert(desk_get32(queued_request.data+16)==0 && desk_get32(queued_request.data+20)==CIUKI_MIXER_MIC &&
+        desk_get32(queued_request.data+24)==1);
+    line.selected=1; assert(!audio_line(&m,&line,1));
+    assert(desk_get32(queued_request.data+16)==1);
+    puts("PASS recording broker: shared mixer request preserves recording flag, source, independent level and explicit selection");
+}
+
 int main(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IONBF,0);
     setvbuf(stdout,NULL,_IONBF,0);
-    assert(argc==2); input_properties();pointer_browse_jobs();idle_pages(); jobs(argv[1]);removal_workers(); regional_removal_overlap(1,0);regional_removal_overlap(0,0);
+    assert(argc==2); recording_broker(); touchpad_broker(); input_properties();pointer_browse_jobs();idle_pages(); jobs(argv[1]);removal_workers(); regional_removal_overlap(1,0);regional_removal_overlap(0,0);
     regional_removal_overlap(0,1);regional_removal_overlap(0,2);worker_pages(); component_worker(); independent_jobs(); guarded_adoption();
     puts("PASS Control Panel event-driven jobs"); fflush(stdout); return 0;
 }

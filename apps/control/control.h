@@ -196,6 +196,8 @@ struct cp_host {
     int (*power_status)(void *, struct ciuki_power_status *);
     int (*power_events)(void *, struct ciuki_power_events *);   /* G11: call-73 EVENTS; NULL: unavailable */
     int (*audio_diagnostics)(void *, struct ciuki_audio_diagnostics *);
+    int (*audio_endpoint)(void *,struct ciuki_audio_endpoint *);
+    int (*touchpad_query)(void *); /* cached broker query; 1 supported, 0 absent */
     int (*capture_caps)(void *, struct ciuki_audio_capture *);
     int (*audio_line)(void *,struct ciuki_mixer_line *,int set);
     int (*multimedia_open)(void *, unsigned); /* 0 Volume Control, 1 Recorder, 2 Music */
@@ -361,6 +363,10 @@ struct cp_app {
     struct du_item appearance_items[AP_ITEMS], appearance_schemes[AP_BUILTINS+AP_SCHEMES];
     char appearance_names[AP_BUILTINS+AP_SCHEMES][AP_NAME_MAX];
     unsigned appearance_count;
+    int device_refresh_pending;
+    struct ciuki_audio_endpoint endpoints[3][4];
+    struct du_item endpoint_items[3][4];
+    unsigned endpoint_count[3], endpoint_selected[3];
     int mouse_tab; unsigned pointer_role, pointer_count;
     struct cp_job pointer_job;
     char pointer_path[CFG_PATH_MAX];
@@ -480,6 +486,7 @@ const char *cp_device_state(unsigned);
 /* Preserve every other BOOT.CFG token, including test selectors. */
 int cp_boot_serial(const char *text, size_t length, int serial, char *out, size_t capacity);
 void cp_audio_result(struct cp_app *, int result);
+void cp_device_refresh(struct cp_app *);
 void cp_engine_refresh(struct cp_app *);
 void cp_preview_request(struct cp_app *, struct cp_preview_req *, int);
 int cp_system_thumbnail(const char *, char *, size_t);

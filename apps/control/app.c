@@ -25,10 +25,10 @@ enum {
     C_TASKBAR_CLOCK=1960, C_QUICK_LAUNCH, C_TASKBAR_TOP, C_TASKBAR_AUTOHIDE, C_START_SMALL,
     C_BACK = 100, C_APPLETS, C_TREE, C_REFRESH, C_PROPERTIES, C_DRIVERS, C_LEASES,
     C_SYSTEM_TABS, C_CPU, C_UPTIME, C_SYSTEM_HARDWARE, C_FLAGS, C_BOOT_OPTIONS, C_SERIAL, C_BOOT_APPLY,
-    C_DETAILS = 130, C_FIRMWARE = 131, D_FIRMWARE = 199, D_PROPERTIES = 200, D_INFO, C_SCHEME, C_UI_VOL, C_UI_VOL_V, C_SOUND_BROWSE, C_SOUND_NONE, C_SCHEME_SAVE, C_SCHEME_DELETE, D_SOUND_BROWSE, D_SCHEME_SAVE, C_MM_VOLUME, C_MM_RECORDER, C_MM_MUSIC, C_MM_CD, C_RGB_R=4000, C_RGB_G, C_RGB_B
+    C_DETAILS = 130, C_FIRMWARE = 131, D_FIRMWARE = 199, D_PROPERTIES = 200, D_INFO, C_SCHEME, C_UI_VOL, C_UI_VOL_V, C_SOUND_BROWSE, C_SOUND_NONE, C_SCHEME_SAVE, C_SCHEME_DELETE, D_SOUND_BROWSE, D_SCHEME_SAVE, C_MM_VOLUME, C_MM_RECORDER, C_MM_MUSIC, C_MM_CD, C_MM_PLAYBACK, C_MM_CAPTURE, C_MM_MIDI, C_MM_GAIN, C_RGB_R=4000, C_RGB_G, C_RGB_B
 };
 enum { C_REPEAT_DELAY=1500, C_REPEAT_SPEED, C_BLINK, C_SWAP, C_TRAILS,
-       C_WHEEL, C_POINTER, C_LAYOUT_SWITCH, C_DOUBLE_TEST };
+       C_WHEEL, C_POINTER, C_LAYOUT_SWITCH, C_DOUBLE_TEST, C_TOUCHPAD_TAP=1520, C_TOUCHPAD_SCROLL };
 enum { C_POINTER_SCHEMES=4300, C_POINTER_ROLES, C_POINTER_BROWSE, C_POINTER_SAVE, C_POINTER_DELETE, C_POINTER_NAME, C_POINTER_FILE, C_POINTER_DEFAULT };
 enum { C_KEY_CHOICE=1540, C_KEY_ADD, C_KEY_REMOVE, C_KEY_PROPERTIES, C_KEY_DEFAULT, C_KEY_INDICATOR };
 static const char *const page_names[CP_PAGES] = {"display", "mouse", "keyboard", "sounds", "datetime", "system", "devices", "drivers", "network", "power", "adapter", "fonts", "autoplay", "programs", "joystick", "multimedia", "users", "passwords", "regional", "internet", "addhw", "access", "taskbar"};
@@ -171,11 +171,15 @@ static void changed(struct cp_app *a)
     static struct ciuki_settings now;
     if (load(a,&now)) return; /* never merge against a failed/partial read */
     if (a->page==CP_MOUSE) { now.mouse_speed=a->cfg.mouse_speed; now.mouse_spi_speed=a->cfg.mouse_spi_speed; now.double_click_ms=a->cfg.double_click_ms;
+        now.touchpad_tapping=a->cfg.touchpad_tapping; now.touchpad_scrolling=a->cfg.touchpad_scrolling;
         now.mouse_swap=a->cfg.mouse_swap; now.mouse_trails=a->cfg.mouse_trails;
         now.wheel_lines=a->cfg.wheel_lines; now.pointer_scheme=a->cfg.pointer_scheme;
         memcpy(now.pointer_file,a->cfg.pointer_file,sizeof(now.pointer_file));
         memcpy(now.pointer_saved,a->cfg.pointer_saved,sizeof(now.pointer_saved));
         strcpy(now.pointer_name,a->cfg.pointer_name); }
+    else if (a->page==CP_MULTIMEDIA) {
+        memcpy(now.audio_preferred,a->cfg.audio_preferred,sizeof(now.audio_preferred));
+    }
     else if (a->page==CP_KEYBOARD) { now.keyboard=a->cfg.keyboard;
         now.keyboard_mask=a->cfg.keyboard_mask;now.keyboard_default=a->cfg.keyboard_default;
         now.language_indicator=a->cfg.language_indicator;
@@ -703,6 +707,7 @@ void cp_jobs_poll(struct cp_app *a)
 {
     /* Every caller, including cp_tick, must preserve modal/capture ownership. */
     if (a->ui->capture>=0 || a->ui->dialog.kind) return;
+    if (a->device_refresh_pending) cp_device_refresh(a);
     pointer_browse_poll(a);
     user_poll(a);
     network_poll(a);
@@ -727,6 +732,17 @@ void cp_tick(struct cp_app *a)
         if (!a->host.mixer(a->host.ctx, &volume, &mute) &&
             (a->volume != volume || a->muted != mute)) {
             a->volume = volume; a->muted = mute; sync(a);
+        }
+    }
+    if (a->page==CP_MULTIMEDIA && a->ui->capture<0 && a->endpoint_count[1] && a->host.audio_line) {
+        const struct ciuki_audio_endpoint *ep=&a->endpoints[1][a->endpoint_selected[1]];
+        if ((ep->flags&CIUKI_ENDPOINT_GAIN) && ep->source<4) {
+            static const unsigned lines[]={CIUKI_MIXER_MIC,CIUKI_MIXER_LINE,CIUKI_MIXER_CD,CIUKI_MIXER_WAVE};
+            struct ciuki_mixer_line line={.version=1,.size=sizeof(line),.line=lines[ep->source],.recording=1};
+            struct du_widget *w=du_get(a->ui,C_MM_GAIN);
+            if (w && !a->host.audio_line(a->host.ctx,&line,0) && line.available && w->value!=(int)((line.left+line.right)/2)) {
+                w->value=(int)((line.left+line.right)/2); du_invalidate(a->ui,w->box);
+            }
         }
     }
     if (a->page == CP_POWER) { pw_tick(a); return; }
@@ -1466,6 +1482,31 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
     case C_REPEAT_DELAY: if(e->type==DU_EV_CHANGE) {a->cfg.repeat_delay=e->index;save=1;} break;
     case C_REPEAT_SPEED: if(e->type==DU_EV_CHANGE) {a->cfg.repeat_speed=e->index;save=1;} break;
     case C_BLINK: if(e->type==DU_EV_CHANGE) {a->cfg.cursor_blink_ms=e->index*100;save=1;} break;
+    case C_TOUCHPAD_TAP: case C_TOUCHPAD_SCROLL:
+        if (e->type==DU_EV_CHANGE && a->host.touchpad_query && a->host.touchpad_query(a->host.ctx)>0) {
+            if (e->id==C_TOUCHPAD_TAP) a->cfg.touchpad_tapping=!!e->index;
+            else a->cfg.touchpad_scrolling=!!e->index;
+            save=1;
+        } break;
+    case C_MM_PLAYBACK: case C_MM_CAPTURE: case C_MM_MIDI:
+        if (e->type==DU_EV_SELECT) {
+            unsigned role=e->id==C_MM_PLAYBACK ? 0 : e->id==C_MM_CAPTURE ? 1 : 2;
+            if (e->index>=0 && (unsigned)e->index<a->endpoint_count[role]) {
+                a->cfg.audio_preferred[role]=(int)a->endpoints[role][e->index].identity;
+                changed(a); build(a);
+            }
+        } break;
+    case C_MM_GAIN:
+        if (e->type==DU_EV_CHANGE && e->index>=0 && e->index<=100 && a->endpoint_count[1]) {
+            const struct ciuki_audio_endpoint *ep=&a->endpoints[1][a->endpoint_selected[1]];
+            if ((ep->flags&CIUKI_ENDPOINT_GAIN) && ep->source<4) {
+                static const unsigned lines[]={CIUKI_MIXER_MIC,CIUKI_MIXER_LINE,CIUKI_MIXER_CD,CIUKI_MIXER_WAVE};
+                struct ciuki_mixer_line line={.version=1,.size=sizeof(line),.line=lines[ep->source],
+                    .recording=1,.left=e->index,.right=e->index};
+                if (!a->host.audio_line || a->host.audio_line(a->host.ctx,&line,1))
+                    text(a,C_STATUS,"The recording level could not be changed.");
+            }
+        } break;
     case C_SWAP: if(e->type==DU_EV_CHANGE) {a->cfg.mouse_swap=e->index!=0;save=1;} break;
     case C_TRAILS: if(e->type==DU_EV_CHANGE) {a->cfg.mouse_trails=e->index;save=1;} break;
     case C_WHEEL: if(e->type==DU_EV_CHANGE) {a->cfg.wheel_lines=e->index;save=1;} break;
@@ -2382,6 +2423,11 @@ static void build(struct cp_app *a)
     add(a,DU_LABEL,1511,24,234,170,14,"Wheel lines (101 = page):");
     slider(a,C_WHEEL,200,229,300,101,0);
     add(a,DU_BUTTON,C_POINTER,24,272,300,24,"");
+    if (a->host.touchpad_query && a->host.touchpad_query(a->host.ctx)>0) {
+        add(a,DU_CHECKBOX,C_TOUCHPAD_TAP,24,308,236,22,"Touchpad tapping")->value=a->cfg.touchpad_tapping;
+        add(a,DU_CHECKBOX,C_TOUCHPAD_SCROLL,276,308,248,22,"Touchpad scrolling")->value=a->cfg.touchpad_scrolling;
+    }
+
     }
     } else if (a->page == CP_KEYBOARD) {
     add(a,DU_LABEL,C_KEY_L,24,40,280,16,"&Language (installed layouts):");
@@ -2403,31 +2449,52 @@ static void build(struct cp_app *a)
     add(a,DU_LABEL,1514,24,322,150,14,"Cursor blink:");slider(a,C_BLINK,184,310,320,12,1);
     add(a,DU_EDIT,1515,24,344,480,24,"Type here to test the layout");
     } else if (a->page == CP_MULTIMEDIA) {
-        struct ciuki_audio_diagnostics diag={0};
-        struct ciuki_audio_capture cap={.version=1,.size=sizeof(cap)};
-        int playback=a->host.audio_diagnostics && !a->host.audio_diagnostics(a->host.ctx,&diag) &&
-            (diag.flags&CIUKI_AUDIO_DIAG_READY);
-        int capture=a->host.capture_caps && !a->host.capture_caps(a->host.ctx,&cap) && cap.available;
-        add(a,DU_GROUP,1800,16,38,528,100,"Audio");
-        add(a,DU_LABEL,1801,28,62,494,20,playback ? "Preferred playback: system audio device" : "Preferred playback: no available device");
-        add(a,DU_LABEL,1802,28,88,494,20,capture ? "Preferred recording: system capture device (microphone / line in)" : "Preferred recording: no supported capture device");
-        add(a,DU_LABEL,1803,28,112,494,20,"One system device; automatic routing (no alternate devices).");
-        add(a,DU_GROUP,1804,16,146,528,70,"MIDI");
-        add(a,DU_LABEL,1805,28,170,494,20,"Windows programs: built-in TinySoundFont synthesizer");
-        add(a,DU_LABEL,1806,28,192,494,20,"DOS: OPL3 synthesis; native MIDI port is not yet available.");
-        add(a,DU_GROUP,1807,16,224,528,66,"Devices");
-        char device[128];
-        if (playback) snprintf(device,sizeof(device),"Controller %08x; codec %08x; playback %u Hz",diag.controller,diag.codec_id,diag.rate);
-        else snprintf(device,sizeof(device),"Audio hardware unavailable or quarantined.");
-        add(a,DU_LABEL,1808,28,248,494,20,device);
-        add(a,DU_LABEL,1809,28,268,110,20,"CD volume:");
+        static const char *const labels[]={"Preferred playback:","Preferred recording:","Preferred MIDI:"};
+        static const unsigned ids[]={C_MM_PLAYBACK,C_MM_CAPTURE,C_MM_MIDI};
+        for (unsigned role=0;role<3;role++) {
+            a->endpoint_count[role]=0; a->endpoint_selected[role]=0;
+            unsigned fallback=0;
+            for (unsigned i=0;i<4;i++) {
+                struct ciuki_audio_endpoint ep={.version=1,.size=sizeof(ep),.role=role,.index=i};
+                if (!a->host.audio_endpoint || a->host.audio_endpoint(a->host.ctx,&ep)) break;
+                a->endpoints[role][i]=ep;
+                a->endpoint_items[role][i]=(struct du_item){.text={a->endpoints[role][i].name}};
+                a->endpoint_count[role]++;
+                if (ep.selected) fallback=i;
+            }
+            a->endpoint_selected[role]=fallback;
+            for (unsigned i=0;i<a->endpoint_count[role];i++)
+                if (a->endpoints[role][i].identity==(unsigned)a->cfg.audio_preferred[role]) a->endpoint_selected[role]=i;
+            int y=48+(int)role*62;
+            add(a,DU_LABEL,1801+role,24,y,480,18,labels[role]);
+            if (!a->endpoint_count[role]) add(a,DU_LABEL,ids[role],24,y+22,500,24,"No available device");
+            else {
+                w=add(a,DU_COMBO,ids[role],24,y+22,500,24,"");
+                du_combo_set(w,a->endpoint_items[role],a->endpoint_count[role],a->endpoint_selected[role]);
+                w->disabled=a->endpoint_count[role]<2; /* one genuine device is descriptive */
+            }
+        }
+        add(a,DU_LABEL,1806,24,234,480,18,"Recording level (software attenuation):");
+        w=slider(a,C_MM_GAIN,24,256,500,100,0); du_trackbar_set(w,0,100,0,1,10,0);
+        w->disabled=1;
+        if (a->endpoint_count[1]) {
+            const struct ciuki_audio_endpoint *ep=&a->endpoints[1][a->endpoint_selected[1]];
+            if ((ep->flags&CIUKI_ENDPOINT_GAIN) && ep->source<4 && a->host.audio_line) {
+                static const unsigned lines[]={CIUKI_MIXER_MIC,CIUKI_MIXER_LINE,CIUKI_MIXER_CD,CIUKI_MIXER_WAVE};
+                struct ciuki_mixer_line line={.version=1,.size=sizeof(line),.line=lines[ep->source],.recording=1};
+                if (!a->host.audio_line(a->host.ctx,&line,0) && line.available) {
+                    w->value=(int)((line.left+line.right)/2); w->disabled=0;
+                }
+            }
+        }
+        add(a,DU_LABEL,1809,24,290,110,20,"CD volume:");
         struct ciuki_mixer_line cd={.version=1,.size=sizeof(cd),.line=CIUKI_MIXER_CD};
         int cd_ok=a->host.audio_line && !a->host.audio_line(a->host.ctx,&cd,0) && cd.available;
-        struct du_widget *cd_slider=slider(a,C_MM_CD,150,262,300,100,0);
+        struct du_widget *cd_slider=slider(a,C_MM_CD,150,284,350,100,0);
         du_trackbar_set(cd_slider,0,100,0,1,10,0); cd_slider->value=(int)((cd.left+cd.right)/2); cd_slider->disabled=!cd_ok;
-        add(a,DU_BUTTON,C_MM_VOLUME,24,306,152,26,"Volume Control");
-        add(a,DU_BUTTON,C_MM_RECORDER,190,306,152,26,"Sound Recorder");
-        add(a,DU_BUTTON,C_MM_MUSIC,356,306,152,26,"Music Player");
+        add(a,DU_BUTTON,C_MM_VOLUME,24,326,152,26,"Volume Control");
+        add(a,DU_BUTTON,C_MM_RECORDER,190,326,152,26,"Sound Recorder");
+        add(a,DU_BUTTON,C_MM_MUSIC,356,326,152,26,"Music Player");
     } else if (a->page == CP_TASKBAR) {
     a->taskbar_tabs[0]=(struct du_item){.text={"Taskbar Options"},.selected=!a->taskbar_tab};
     a->taskbar_tabs[1]=(struct du_item){.text={"Start Menu Programs"},.selected=a->taskbar_tab==1};
@@ -2691,3 +2758,10 @@ int cp_attach(struct cp_app *a, struct du_ui *u, int page)
     return 0;
 }
 void cp_detach(struct cp_app *a) { cp_job_finish(&a->pointer_job); du_timer_stop(a->ui,CP_T_SAVER); free(a->startup); a->startup=NULL; cp_preview_cancel(a); free(a->pack); a->pack=NULL; du_ta_free(&a->log); cp_fonts_close(a); if (a->display_session) cp_display_leave(a); cp_display_cancel(a); du_timer_stop(a->ui, CP_MODE_TIMER); desk_image_free(&a->image); }
+
+void cp_device_refresh(struct cp_app *a)
+{
+    if (a->ui->capture>=0 || a->ui->dialog.kind) { a->device_refresh_pending=1; return; }
+    a->device_refresh_pending=0;
+    if (a->page==CP_MOUSE || a->page==CP_MULTIMEDIA) build(a);
+}

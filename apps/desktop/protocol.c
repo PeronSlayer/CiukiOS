@@ -949,6 +949,17 @@ int desk_parse(const struct ciuki_message *m, int client,
             p->flags != SOUND_ERROR && p->flags != SOUND_INFORMATION && p->flags != SOUND_QUESTION &&
             p->flags != SOUND_AUTOPLAY) return 0;
         n = 8; break;
+    case DESK_TOUCHPAD_QUERY: case DESK_TOUCHPAD_RESULT: {
+        int response=p->opcode==DESK_TOUCHPAD_RESULT;
+        if (client==response || m->data[0]!=DESK_SHELL_VERSION || m->length!=(response ? 36u : 32u)) return 0;
+        p->serial=desk_get32(m->data+4);
+        memcpy(&p->touchpad,m->data+8,sizeof(p->touchpad));
+        if (!p->serial || p->touchpad.version!=1 || p->touchpad.size!=sizeof(p->touchpad) ||
+            p->touchpad.reserved || p->touchpad.tapping>1 || p->touchpad.scrolling>1 || p->touchpad.supported>1 ||
+            (!response && (p->touchpad.tapping || p->touchpad.scrolling || p->touchpad.supported))) return 0;
+        if (response) { p->result=(int32_t)desk_get32(m->data+32); if (p->result>0 || p->result < -4095) return 0; }
+        n=m->length; break;
+    }
     case DESK_JOYSTICK: case DESK_JOYSTICK_RESULT: {
         int response=p->opcode==DESK_JOYSTICK_RESULT;
         if (client==response || m->data[0]!=DESK_SHELL_VERSION || m->length!=(response ? 112u : 108u)) return 0;

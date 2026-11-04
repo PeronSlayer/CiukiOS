@@ -1609,6 +1609,10 @@ static void test_security_mixer(void)
     int mixer=file_open(client,"/dev/mixer",O_RDONLY,0);CHECK(mixer>=0);
     struct ciuki_mixer_master m={.version=1,.size=sizeof(m),.left=31,.right=42};
     CHECK(ctl(mixer,MIXER_SET_MASTER,&m,sizeof(m))==-EACCES);
+    struct ciuki_audio_defaults defaults={.version=1,.size=sizeof(defaults),.capture=123};
+    CHECK(!ctl(mixer,MIXER_SET_DEFAULTS,&defaults,sizeof(defaults)) && defaults.capture==123);
+    defaults.reserved=1; CHECK(ctl(mixer,MIXER_SET_DEFAULTS,&defaults,sizeof(defaults))==-EINVAL);
+    defaults.reserved=0;
     file_fd(client,mixer)->mixer_control=true;
     unsigned sequence=saved_sequence;uint64_t writes=disk[0].writes;
     CHECK(!ctl(mixer,MIXER_SET_MASTER,&m,sizeof(m)) && m.left==31 && m.right==42);
@@ -1620,6 +1624,7 @@ static void test_security_mixer(void)
     CHECK(!ctl(mixer,MIXER_SET_MASTER,&m,sizeof(m)) && saved_sequence==sequence && disk[0].writes==writes);
     fake_desktop_pid=0;m.save_state=m.save_error=0;
     CHECK(ctl(mixer,MIXER_SET_MASTER,&m,sizeof(m))==-EACCES);
+    CHECK(ctl(mixer,MIXER_SET_DEFAULTS,&defaults,sizeof(defaults))==-EACCES);
     CHECK(!file_close(client,mixer));audio.initialized=false;
     puts("H05 mixer: Standard/Guest designated control changes current mixer only, no machine writes/flush; ordinary fd and lost owner denied PASS");
 }
@@ -1781,6 +1786,9 @@ static void test_registry_master(void)
     audio_settings_load(0);CHECK(audio.master.left==20&&audio.master.right==20&&!audio.master.mute);
     puts("audio registry: whole production grammar, case-folded packed master, precedence, malformed root/value and pending journal fallback PASS");
 }
+#ifdef CIUKI_DEVICE_PREFERENCES_TEST
+#include "device_preferences_test.inc"
+#endif
 static void test_ich_input(void) {
     unsigned before=pages_used;
     hardware_setup(&ac97); ac97.ready=true; hw.input_model=true;
@@ -1789,8 +1797,38 @@ static void test_ich_input(void) {
     hw.codec[0x1a/2]=0x0303; hw.codec[0x1c/2]=0x8000;
     second_claim_next=12; second_claim_failure=-1;
     ac97_capture_attach();
+#ifdef CIUKI_DEVICE_PREFERENCES_TEST
+    test_device_preferences();
+#endif
+    /* Two real capture inputs on one admitted fake transport have distinct
+     * stable identities; detected but inactive devices are never invented. */
+    struct ciuki_audio_endpoint mic_ep={.version=1,.size=sizeof(mic_ep),.role=CIUKI_ENDPOINT_CAPTURE};
+    struct ciuki_audio_endpoint line_ep=mic_ep; line_ep.index=1;
+    CHECK(!audio_endpoint_control(&mic_ep) && !audio_endpoint_control(&line_ep));
+    CHECK(mic_ep.identity && line_ep.identity && mic_ep.identity!=line_ep.identity);
+    CHECK(mic_ep.source==CIUKI_CAPTURE_MIC && line_ep.source==CIUKI_CAPTURE_LINE);
+    int endpoint_fd=file_open(client,"/dev/mixer",O_RDONLY,0); CHECK(endpoint_fd>=0);
+    struct ciuki_audio_endpoint via_ctl={.version=1,.size=sizeof(via_ctl),.role=CIUKI_ENDPOINT_CAPTURE,.index=1};
+    CHECK(!ctl(endpoint_fd,MIXER_ENUM_ENDPOINT,&via_ctl,sizeof(via_ctl)) && via_ctl.identity==line_ep.identity);
+    via_ctl=(struct ciuki_audio_endpoint){.version=1,.size=sizeof(via_ctl),.role=CIUKI_ENDPOINT_CAPTURE,.index=99};
+    CHECK(ctl(endpoint_fd,MIXER_ENUM_ENDPOINT,&via_ctl,sizeof(via_ctl))==-ENOENT);
+    CHECK(!file_close(client,endpoint_fd));
+
+    struct ciuki_audio_defaults defaults={.version=1,.size=sizeof(defaults),.capture=line_ep.identity};
+    CHECK(!audio_defaults_control(&defaults,true) && audio_default_capture()==CIUKI_CAPTURE_LINE);
     int capture_fd=file_open(client,"/dev/audio",O_RDONLY,0), contender=file_open(client,"/dev/audio",O_RDONLY,0);
     CHECK(capture_fd>=0 && contender>=0);
+    CHECK(file_fd(client,capture_fd)->capture_source==CIUKI_CAPTURE_LINE);
+    defaults.capture=mic_ep.identity; CHECK(!audio_defaults_control(&defaults,true));
+    CHECK(file_fd(client,capture_fd)->capture_source==CIUKI_CAPTURE_LINE); /* existing opens keep routing */
+    int reopened=file_open(client,"/dev/audio",O_RDONLY,0);
+    CHECK(reopened>=0 && file_fd(client,reopened)->capture_source==CIUKI_CAPTURE_MIC);
+    CHECK(!file_close(client,reopened));
+    defaults.capture=123; CHECK(!audio_defaults_control(&defaults,true));
+    CHECK(audio_default_capture()==CIUKI_CAPTURE_MIC && defaults.capture==123); /* absent preference retained */
+    defaults.capture=0; CHECK(!audio_defaults_control(&defaults,true));
+    bool endpoint_was_ready=audio.ready; audio.ready=false;
+    CHECK(audio_endpoint_control(&mic_ep)==-ENOENT); audio.ready=endpoint_was_ready;
     struct ciuki_audio_capture reserve={.version=1,.size=sizeof(reserve)};
     CHECK(!ctl(capture_fd,AUDIO_CAPTURE_ACQUIRE,&reserve,sizeof(reserve)) && pages_used==before);
     reserve=(struct ciuki_audio_capture){.version=1,.size=sizeof(reserve)};
@@ -1826,6 +1864,13 @@ static void test_ich_input(void) {
     mic.left=101; mic.available=0; CHECK(audio_line_control(&mic,true)==-EINVAL);
     struct ciuki_mixer_line recording={.version=1,.size=sizeof(recording),.line=CIUKI_MIXER_LINE,.recording=1,.left=75,.right=75,.selected=1};
     CHECK(!audio_line_control(&recording,true) && recording.selected && audio.record_gain==75);
+    struct ciuki_mixer_line independent={.version=1,.size=sizeof(independent),.line=CIUKI_MIXER_MIC,
+        .recording=1,.left=23,.right=41};
+    CHECK(!audio_line_control(&independent,true) && independent.left==23 && independent.right==41);
+    CHECK(audio.record_gain==75); /* adjusting Mic does not attenuate Line */
+    recording=(struct ciuki_mixer_line){.version=1,.size=sizeof(recording),.line=CIUKI_MIXER_LINE,.recording=1};
+    CHECK(!audio_line_control(&recording,false) && recording.left==75 && recording.right==75);
+
     hw.input_start_stuck=true;
     CHECK(audio_capture_open(&audio_dma,&generation)==-ETIMEDOUT && !voice_pins && pages_used==before && !ac97.quarantine);
     hw.input_start_stuck=false; hw.start_delay=3;

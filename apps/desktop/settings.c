@@ -61,6 +61,7 @@ void cfg_defaults(struct ciuki_settings *s)
     s->icon_auto_arrange = 0;
     s->icon_sort = 0;
     s->icon_spacing_x = 96; s->icon_spacing_y = 94; s->icon_font = DESK_FONT_LABEL;
+    s->touchpad_tapping=s->touchpad_scrolling=1;
     s->mouse_speed = CFG_MOUSE_NORMAL;
     s->double_click_ms = 500;
     s->keyboard = CFG_KEYS_US;
@@ -326,6 +327,16 @@ static int assign(struct ciuki_settings *s, const char *key, const char *v, int 
     if (!strcmp(key, "cursor_blink_ms")) return number(v, 0, 1200, &s->cursor_blink_ms);
     if (!strcmp(key, "mouse_swap")) return flag(v, &s->mouse_swap);
     if (!strcmp(key, "mouse_trails")) return number(v, 0, 7, &s->mouse_trails);
+    if (!strcmp(key,"touchpad_tapping")) return flag(v,&s->touchpad_tapping);
+    if (!strcmp(key,"touchpad_scrolling")) return flag(v,&s->touchpad_scrolling);
+    for (unsigned i=0;i<3;i++) {
+        static const char *const keys[]={"audio_playback","audio_capture","audio_midi"};
+        if (!strcmp(key,keys[i])) return number(v,0,2147483647,&s->audio_preferred[i]);
+    }
+    for (unsigned i=0;i<4;i++) {
+        static const char *const keys[]={"recording_gain_mic","recording_gain_line","recording_gain_cd","recording_gain_mix"};
+        if (!strcmp(key,keys[i])) { int obsolete; return number(v,0,100,&obsolete); }
+    }
     if (!strcmp(key, "wheel_lines")) return number(v, 0, 101, &s->wheel_lines);
     if (!strcmp(key, "pointer_scheme")) return number(v, 0, CFG_POINTER_BUILTINS-1, &s->pointer_scheme);
     if (!strcmp(key, "layout_switch")) return number(v,0,2,&s->layout_switch);
@@ -448,6 +459,11 @@ size_t cfg_format(const struct ciuki_settings *s, char *out, size_t size)
         s->keyboard_mask,s->keyboard_default,s->language_indicator);
     if (n <= 0 || (size_t)n >= size - used) return 0;
     used += (size_t)n;
+    n=snprintf(out+used,size-used,
+        "touchpad_tapping=%d\ntouchpad_scrolling=%d\naudio_playback=%d\naudio_capture=%d\naudio_midi=%d\n",
+        !!s->touchpad_tapping,!!s->touchpad_scrolling,s->audio_preferred[0],s->audio_preferred[1],s->audio_preferred[2]);
+    if (n<=0 || (size_t)n>=size-used) return 0;
+    used+=(size_t)n;
     n = snprintf(out + used, size - used, "regional_locale=%s\n", reg_locale(&s->regional));
     if (n <= 0 || (size_t)n >= size - used) return 0;
     used += (size_t)n;
