@@ -248,10 +248,11 @@ static void test_vbe_native_war2_t23(void)
     struct dosvm_key key = dosvm_key(v); v->owner_pid = 10; fs_expected_owner = v;
     CHECK(dosvm_input_focus(key, true)); v->fullscreen_parked = true;
     unsigned requests = fs_entry_requests;
-    /* 1. Alt+Enter on the Blizzard logo (13h): VGA full screen, whose VGA
-     *    ports go to the adapter (no modeled port, no lean exit). */
+    /* 1. Alt+Enter on the Blizzard logo (13h): VGA full screen, whose
+     *    trapped ports retain hardware/shadow semantics on lean exits. */
     war2_alt_enter(); dosvm_fullscreen_poll();
-    CHECK(v->fullscreen && fs_display && !fullscreen_linear && !dosvm_vga_ports_modeled(v));
+    v->fullscreen_parked = false; /* resume the modeled guest after entry */
+    CHECK(v->fullscreen && fs_display && !fullscreen_linear && dosvm_vga_ports_batchable(v));
     CHECK(fs_entry_requests == requests + 1);
     /* 2. 4F02h BX=0101h in full screen: ordered return, windowed 101h. */
     struct v86_frame f = vf(0x4F02, 0x0101, 0, 0);
@@ -259,7 +260,7 @@ static void test_vbe_native_war2_t23(void)
     CHECK(v->vbe_mode == 0x101 && !v->vbe_linear);
     dosvm_fullscreen_poll();
     CHECK(!v->fullscreen && !v->fullscreen_hold && !fs_display && !v->fullscreen_error);
-    CHECK(v->fullscreen_cause == DOSVM_FS_MODE_CHANGE && dosvm_vga_ports_modeled(v));
+    CHECK(v->fullscreen_cause == DOSVM_FS_MODE_CHANGE && dosvm_vga_ports_batchable(v));
     /* The title screen through the bank window: banks 0 and 2. */
     CHECK(dosvm_vga_retry(v, 0xA0000, 0x30000, false)); vbe_window_maps(v, 0);
     vbe_window_store(v, 0x100, 0x21);
@@ -269,7 +270,7 @@ static void test_vbe_native_war2_t23(void)
      *    RAM buffer kept (windowed mode), forced flush at entry. */
     war2_alt_enter(); dosvm_fullscreen_poll();
     CHECK(v->fullscreen && fs_display && fullscreen_linear && !v->vbe_direct.pages);
-    CHECK(fs_entry_requests == requests + 2 && dosvm_vga_ports_modeled(v) && !fullscreen_frame_seen);
+    CHECK(fs_entry_requests == requests + 2 && dosvm_vga_ports_batchable(v) && !fullscreen_frame_seen);
     CHECK(fs_linear[0x100] == 0x21 && fs_linear[2 * 65536 + 0x200] == 0x22);
     /* 4. The first guest frame while BOOT.LOG does not drain: the poll that
      *    sees it neither waits nor stops the transport. */
@@ -391,7 +392,7 @@ static void test_vbe_native_lease_fast_paths(void)
     CHECK(dosvm_input_focus(key, true)); v->fullscreen_parked = true;
     struct v86_frame f = vf(0x4F02, 0x4101, 0, 0);
     CHECK(!dosvm_vga_bios(v, &f) && (uint16_t)f.tf.eax == 0x004F && v->vbe_linear);
-    CHECK(!dosvm_fullscreen_enter(key) && v->fullscreen && v->vbe_direct.pages && dosvm_vga_ports_modeled(v));
+    CHECK(!dosvm_fullscreen_enter(key) && v->fullscreen && v->vbe_direct.pages && dosvm_vga_ports_batchable(v));
     uint32_t pte = 0;
     CHECK(as_lookup(&v->as, v->vbe_buffer.base, &pte) == fs_direct_phys && (pte & PTE_BORROWED) && (pte & PTE_U));
     uint8_t code[64], source[768];

@@ -33,10 +33,11 @@ static bool io_burst_fetch(struct dosvm *v, const struct v86_frame *f, unsigned 
  * checks; an exception that emulator reflects is the one stack change on
  * this path (the same as the ordinary path's) and ends the burst at the
  * CS:EIP comparison below. */
-static bool burst_blocked(struct dosvm *v, const struct v86_frame *f)
+static bool burst_blocked(struct dosvm *v, const struct v86_frame *f, bool physical, uint64_t tick)
 {
     dosvm_pit_sync(v); /* every retired I/O boundary can expose IRQ 0 */
-    return v->info.state >= DOSVM_STOPPING || g_need_resched || (f->tf.eflags & V86_TF) ||
+    return (physical && (g_ticks!=tick || !dosvm_fullscreen_vga_lease(v))) ||
+        v->info.state >= DOSVM_STOPPING || g_need_resched || (f->tf.eflags & V86_TF) ||
         v->dpmi.dr7 || v->dpmi.return_steps || v->monitor.shadow || v->dpmi.shadow ||
         (v86_vif(&v->monitor) && v86_irq_pending(&v->monitor) >= 0);
 }
@@ -122,7 +123,9 @@ static bool io_burst_candidate(uint8_t op)
 int dosvm_io_burst(struct dosvm *v, struct v86_frame *f)
 {
     unsigned cause = v->perf.cause;
-    for (unsigned budget = 1; budget < DOSVM_IO_BUDGET && !burst_blocked(v, f); budget++) {
+    bool physical=v->fullscreen && !v->vbe_mode;
+    uint64_t tick=g_ticks;
+    for (unsigned budget = 1; budget < DOSVM_IO_BUDGET && !burst_blocked(v,f,physical,tick); budget++) {
         uint8_t op;
         if (!io_burst_fetch(v, f, 0, &op)) return 0;
         /* Most scalar EOIs end in POP/IRET. Avoid a frame copy and full
@@ -148,10 +151,9 @@ decode_prefix:
             /* The first element already completed in the scalar emulator.
              * Reuse its complete per-element segment, DF and fault checks. */
             unsigned limit=(uint16_t)n.tf.edx==0x3C9 || (uint16_t)n.tf.edx==0x3C8 ? 1024u : 1u;
-            uint64_t tick=g_ticks;
-            if (burst_blocked(v,f)) return 0;
+            if (burst_blocked(v,f,physical,tick)) return 0;
             *f=n; /* any preceding MOV/INC has retired before this OUTS */
-            for (unsigned element=0;element<limit && g_ticks==tick && !burst_blocked(v,f);element++) {
+            for (unsigned element=0;element<limit && g_ticks==tick && !burst_blocked(v,f,physical,tick);element++) {
                 uint32_t count=f->tf.ecx;
                 int e = v->frame_pm ? dpmi_io_repeat(v, f) : v86_emulate(&v->monitor, f);
                 v->perf.cause = cause;
@@ -206,10 +208,13 @@ decode_prefix:
               (width == 1 && io_hot_port(v, port)))) return 0;
         if (!big && (n.tf.eip > 0xFFFF || len > 0x10000u - n.tf.eip)) return 0;
         uint32_t value = n.tf.eax;
+        uint32_t flags=physical ? irq_save() : 0;
+        if (physical && burst_blocked(v,f,true,tick)) { irq_restore(flags); return 0; }
         *f = n; /* setup instructions retired even if the I/O fails */
         int e;
         if (!dosvm_io_hot(v, port, width, write, &value, &e))
             e = v86_io(&v->monitor, port, width, write, &value);
+        if (physical) irq_restore(flags);
         v->perf.cause = cause; /* mixed bursts retain their first port's cost */
         if (e) return e;
         if (!write) {
@@ -228,8 +233,11 @@ decode_prefix:
  * loop of dosvm_vga_dac_burst (DAC loads are one OUT per byte). */
 int dosvm_port_bursts(struct dosvm *v, struct v86_frame *f)
 {
+    bool physical=v->fullscreen && !v->vbe_mode;
+    uint64_t tick=g_ticks;
     int e = dosvm_io_burst(v, f);
-    if (!e && v->video_dac_burst && v->info.state < DOSVM_STOPPING) e = dosvm_vga_dac_burst(v, f);
+    if (!e && v->video_dac_burst && v->info.state < DOSVM_STOPPING &&
+        (!physical || (g_ticks==tick && dosvm_fullscreen_vga_lease(v)))) e = dosvm_vga_dac_burst(v, f);
     v->video_dac_burst = false;
     return e;
 }

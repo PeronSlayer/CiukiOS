@@ -189,9 +189,9 @@ void dosvm_pit_complete(struct dosvm *v)
     v->pit.irq0_guest = v->pit.foreground_cycles;
     v->pit.irq0_paced = true;
 }
-/* IRQ0 completion leaves foreground time before another handler. HLT is
- * different from descheduling: a genuinely future edge can wake it even
- * though no more guest instructions retire. Old debt alone cannot do so. */
+/* IRQ0 completion leaves foreground time before another handler. HLT and
+ * the monitor's BIOS/idle wait differ from descheduling: a future edge can
+ * wake them without retiring instructions. Old debt alone cannot do so. */
 static bool pit_foreground_ready(const struct dosvm *v, uint32_t half)
 {
     if (!v->pit.irq0_paced) return true;

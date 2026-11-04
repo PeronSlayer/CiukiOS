@@ -790,6 +790,8 @@ void dosvm_fullscreen_mode_changed(struct dosvm *);
 bool dosvm_fullscreen_aperture(struct dosvm *, uint32_t linear, unsigned bytes, bool write);
 /* fx-22: a switch transaction holds this VM (entry/return in progress). */
 bool dosvm_fullscreen_pinned(const struct dosvm *);
+/* A runnable VGA owner whose physical lease permits optional port replay. */
+bool dosvm_fullscreen_vga_lease(const struct dosvm *);
 /* fx-22: the calling task is running the switch transaction itself. */
 bool dosvm_fullscreen_service(void);
 #define DOSVM_FULLSCREEN_PIN_WAIT_MS 3000u
@@ -874,12 +876,18 @@ static inline const char *dosvm_probe(const struct dosvm *v)
  * and palette (dosvm_fullscreen.c linear transport). Only a VGA-mode full
  * screen sends standard cycles to the adapter through the trapped shadow
  * (dosvm_vga_port -> dosvm_fullscreen_port); only read-only aliases pass
- * the I/O bitmap. T23 c42f556e
+ * the I/O bitmap. Its live owner can use the same bounded port batching:
+ * every access still validates the lease and updates hardware/shadow.
+ * fx-acc19: the old !fullscreen guard left these newly trapped accesses
+ * on the ordinary path, slowing fades and changing menu/input timing.
+ * T23 c42f556e
  * (docs/validation/t23-war2-fullscreen-2026-10-25.md): the fx-27 lean exits
  * and DAC bursts, gated on !fullscreen, left every 3C9h OUT of Warcraft II
  * in 101h full screen on the ordinary exit path (21.8 us against 4.6 us). */
-static inline bool dosvm_vga_ports_modeled(const struct dosvm *v)
-{ return !v->fullscreen || v->vbe_mode; }
+static inline bool dosvm_vga_ports_batchable(const struct dosvm *v)
+{
+    return !v->fullscreen || v->vbe_mode || dosvm_fullscreen_vga_lease(v);
+}
 /* Low page protection: the VGA window A0000h-BFFFFh is supervisor-only so
  * every guest access faults into the f3-02 model; ROM/stub pages read-only;
  * DPMI MS-DOS translation buffer and real-mode host stack pages

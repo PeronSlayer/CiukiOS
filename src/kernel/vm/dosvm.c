@@ -115,7 +115,7 @@ static bool lean_port(const struct dosvm *v, uint16_t port, unsigned width)
 {
     if ((port >= 0x3C0 && port <= 0x3CF) || port == 0x3D4 || port == 0x3D5 || port == 0x3DA ||
         port == 0x3B4 || port == 0x3B5 || port == 0x3BA)
-        return width <= 2 && dosvm_vga_ports_modeled(v);
+        return width <= 2 && dosvm_vga_ports_batchable(v);
     if (width != 1) return false;
     /* t23-dosperf: the Sound Blaster's own OPL3 ports (base+0..3, base+8/9)
      * reach the same dosvm_opl_io as 388h-38Bh (dosvm_sb16.c sb_io).
@@ -1353,7 +1353,16 @@ static void idle_wait(struct dosvm *v, enum dosvm_idle_reason reason)
     struct idle_wait w = {v, v->idle.events, reason == DOSVM_IDLE_HLT};
     uint64_t until = idle_deadline(v);
     bool block = !idle_event(&w);
+    bool clock_wait = block && !v->pit.halted;
     if (block) {
+        /* fx-acc19: a monitor input/idle wait is the BIOS's IRQ wait
+         * (SeaBIOS dequeue_key/yield_toirq), not a runnable VM losing its
+         * CPU slice. Keep devices running as for HLT, including a paced
+         * keyboard break ahead of the next key. Otherwise INT16 can wait
+         * for that key while freezing the very clock that releases it.
+         * Preserve an architectural HLT's existing interval. */
+        if (clock_wait) dosvm_pit_halt(v, true);
+        until = idle_deadline(v);
         v->idle.seen = v->idle.sleeping = true;
         v->idle.last_tick = g_ticks;
         v->idle.blocks++; v->idle.reasons |= 1u << reason; v->idle.count[reason]++;
@@ -1370,6 +1379,7 @@ static void idle_wait(struct dosvm *v, enum dosvm_idle_reason reason)
     kwait_wait_until(&v->wake, idle_event, &w, until);
     v->memory.pool.hold = hold;
     flags = irq_save();
+    if (clock_wait) dosvm_pit_halt(v, false);
     v->idle.sleeping = false;
     v->idle.last_tick = g_ticks;
     if (v->info.state == DOSVM_BLOCKED)

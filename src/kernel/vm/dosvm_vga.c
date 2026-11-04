@@ -189,6 +189,8 @@ int dosvm_vga_port(struct dosvm *v, uint16_t port, unsigned width,
     if (v->fullscreen && !v->vbe_mode) {
         int e = dosvm_fullscreen_port(port,width,write,value);
         if (!e && !write) dosvm_fullscreen_status(v,port,width,value); /* fx-war2ret */
+        if (!e && ((port >= 0x3C6 && port <= 0x3C9) ||
+            (!write && (port == 0x3DA || port == 0x3BA)))) v->video_dac_burst = true;
         return e;
     }
     /* Indexed OUTW/OUTD address consecutive ports, low byte first. Bytes past
@@ -1037,7 +1039,15 @@ void dosvm_vga_burst(struct dosvm *v, struct v86_frame *f)
  * frame rather than per entry. */
 #define DAC_LOOKAHEAD 8u
 #define DAC_BURST_INSN 8192u
-struct dac_bus { struct video_cache cache; bool detect, found; };
+struct dac_bus { struct video_cache cache; bool detect, found, physical; };
+static bool dac_replay_allowed(const struct dac_bus *b, const struct v86_frame *f, uint64_t tick)
+{
+    const struct dosvm *v=b->cache.v;
+    /* Losing a physical lease must end this invocation even if the VM
+     * has already become windowed while its continuation was preempted. */
+    return g_ticks==tick && (b->physical ? dosvm_fullscreen_vga_lease(v) : dosvm_vga_ports_batchable(v)) &&
+        !v->fullscreen_hold && !video_run_blocked(v,f);
+}
 static bool dac_port_ok(uint16_t port, unsigned size, int write)
 {
     if (size > 2) return false;
@@ -1071,7 +1081,7 @@ static unsigned dac_counted_run(struct dosvm *v, struct v86_frame *f, cvx_cpu *c
                                 struct dac_bus *b, const cvx_bus *bus,
                                 unsigned budget, uint64_t tick)
 {
-    if (!dosvm_vga_ports_modeled(v) || v->fullscreen_hold || !c->code32 || c->eip < 6 ||
+    if (!dosvm_vga_ports_batchable(v) || v->fullscreen_hold || !c->code32 || c->eip < 6 ||
         (c->gpr[CVX_EDX] & 0xFFFFu) != 0x3C9) return 0;
     uint8_t code[9];
     for (unsigned i=0; i<sizeof(code); i++) {
@@ -1087,7 +1097,7 @@ static unsigned dac_counted_run(struct dosvm *v, struct v86_frame *f, cvx_cpu *c
     unsigned done=0;
     uint32_t ip=c->eip;
     uint32_t base=pm_segment_base(v,c->sreg[CVX_DS]);
-    while (done<budget && c->gpr[CVX_ECX]>1 && g_ticks==tick && !video_run_blocked(v,f)) {
+    while (done<budget && c->gpr[CVX_ECX]>1 && dac_replay_allowed(b,f,tick)) {
         uint32_t off=c->gpr[reg]; uint8_t value;
         if (video_cache_validate(&b->cache,c->sreg[CVX_DS],off,1,0)) break;
         if (dac_read(b,base+off,&value)) break;
@@ -1099,17 +1109,21 @@ static unsigned dac_counted_run(struct dosvm *v, struct v86_frame *f, cvx_cpu *c
         if (cvx_execute(&next,bus,1,&result)!=CVX_DONE) break;
         uint32_t output=value;
         b->detect=false;
-        if (dac_port(b,0x3C9,1,1,&output)) break;
+        uint32_t flags=irq_save();
+        if (!dac_replay_allowed(b,f,tick) || dac_port(b,0x3C9,1,1,&output)) {
+            irq_restore(flags); break;
+        }
         next.eip=ip; *c=next; done++;
+        irq_restore(flags);
     }
     return done;
 }
 int dosvm_vga_dac_burst(struct dosvm *v, struct v86_frame *f)
 {
-    if (!dosvm_vga_ports_modeled(v) || video_run_blocked(v, f)) return 0;
+    if (!dosvm_vga_ports_batchable(v) || v->fullscreen_hold || video_run_blocked(v, f)) return 0;
     cvx_cpu c = {0};
     c.lock_sp = v->dpmi.if_armed != 0;   /* no SP/ESP write beside an owned stack image */
-    struct dac_bus ctx = {.cache = {.v = v}};
+    struct dac_bus ctx = {.cache = {.v = v}, .physical=v->fullscreen && !v->vbe_mode};
     cvx_bus bus = {.read = dac_read, .write = dac_write, .fetch = dac_fetch, .context = &ctx, .port = dac_port};
     if (v->frame_pm) {
         struct dpmi_seg cs;
@@ -1130,12 +1144,13 @@ int dosvm_vga_dac_burst(struct dosvm *v, struct v86_frame *f)
     c.eip = f->tf.eip; c.eflags = f->tf.eflags;
     uint64_t tick = g_ticks;
     unsigned executed = 0, ports = 0;
-    while (executed < DAC_BURST_INSN && g_ticks == tick && !video_run_blocked(v, f)) {
+    while (executed < DAC_BURST_INSN && dac_replay_allowed(&ctx,f,tick)) {
         unsigned count=dac_counted_run(v,f,&c,&ctx,&bus,(DAC_BURST_INSN-executed)/6,tick);
         if (count) {
             executed+=count*6; ports+=count; v->perf.dac_counted+=count;
             continue;
         }
+        if (!dac_replay_allowed(&ctx,f,tick)) break;
         cvx_cpu ahead = c;
         unsigned pure = 0;
         ctx.detect = true; ctx.found = false; v->video_bus_fault = false;
@@ -1149,7 +1164,14 @@ int dosvm_vga_dac_burst(struct dosvm *v, struct v86_frame *f)
         cvx_cpu next = ahead;
         cvx_result result;
         ctx.detect = false;
-        if (cvx_execute(&next, &bus, 1, &result) != CVX_DONE || v->video_bus_fault) {
+        /* Lookahead is speculative. A request/IRQ during its resident
+         * reads must stop before the port and all preceding pure work.
+         * Check and commit one bounded port instruction atomically. */
+        uint32_t flags=irq_save();
+        if (!dac_replay_allowed(&ctx,f,tick)) { irq_restore(flags); break; }
+        int e=cvx_execute(&next, &bus, 1, &result);
+        irq_restore(flags);
+        if (e != CVX_DONE || v->video_bus_fault) {
             v->video_bus_fault = false;
             c = ahead;                  /* the CPU executes the port instruction itself */
             executed += pure;
