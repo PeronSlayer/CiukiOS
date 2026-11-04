@@ -250,26 +250,39 @@ static void interpret3d(void)
                 store3d(address,(load3d(address,bytes)&~mask)|(batch3d[3]&mask),bytes);
             }
         }
-    } else if (cmd==0x4bcc14c0) {
-        CHECK(need3d==8 && !batch3d[5]);
+    } else if (cmd==0x4bcc0d40 || cmd==0x4bcc14c0) {
+        CHECK(need3d==8);
+        /* Inline descriptors are PBD then SBD. Resolve their roles from
+         * the selectors, independently of the producer's intended copy.
+         * S3 s3ssav.dll VA 152a0/45a9a and X.Org savage_xaa.c use 0d40:
+         * destination PBD, source SBD. The old 14c0 reverses those roles. */
+        m.reg[0x8170/4]=batch3d[1]; m.reg[0x8174/4]=batch3d[2];
+        m.reg[0x8178/4]=batch3d[3]; m.reg[0x817c/4]=batch3d[4];
+        unsigned dst=cmd==0x4bcc0d40 ? 1 : 3,src=dst==1 ? 3 : 1;
+        uint32_t db=batch3d[dst],dd=batch3d[dst+1],sb=batch3d[src],sd=batch3d[src+1];
         unsigned w=batch3d[7]&65535,h=batch3d[7]>>16;
-        unsigned bytes=(batch3d[2]>>16&255)/8;
-        bool front=batch3d[1]==0;
-        CHECK((bytes==2 || bytes==4) && batch3d[2]==(0x10000000u|(bytes*8u<<16)|(front ? device.pitch/bytes : w)) &&
-            batch3d[4]==(0x11000000u|(bytes*8u<<16)|(((w*bytes+127)&~127u)/bytes)));
-        m.reg[0x8178/4]=batch3d[1]; m.reg[0x817c/4]=batch3d[2];
-        m.reg[0x8170/4]=batch3d[3]; m.reg[0x8174/4]=batch3d[4];
+        unsigned bytes=(dd>>16&255)/8,sp=(sd&65535)*bytes,dp=(dd&65535)*bytes;
+        unsigned sx=batch3d[5]&65535,sy=batch3d[5]>>16,dx=batch3d[6]&65535,dy=batch3d[6]>>16;
+        CHECK((bytes==2 || bytes==4) && (sd>>16&255)==bytes*8 && sp && dp);
+        CHECK((dd&0xff000000u)==0x10000000u || (dd&0xff000000u)==0x11000000u);
+        CHECK((sd&0xff000000u)==0x10000000u || (sd&0xff000000u)==0x11000000u);
         for (unsigned y=0;y<h;y++) for (unsigned x=0;x<w;x++) {
-            uint32_t value=load3d(destination3d(batch3d[3],(batch3d[4]&65535)*bytes,bytes,x,y),bytes);
-            if (front) {
-                unsigned ox=batch3d[6]&65535,oy=batch3d[6]>>16;
-                CHECK(ox+w<=device.width && oy+h<=device.height && bytes==device.bpp/8);
-                memcpy(device.mapped+(y+oy)*device.pitch+(x+ox)*bytes,&value,bytes);
-            } else store3d(batch3d[1]+(y*w+x)*bytes,value^(corruption3d==2 ? 1u : 0u),bytes);
+            uint32_t sa=(sd&0x01000000u) ? destination3d(sb,sp,bytes,x+sx,y+sy) : sb+(y+sy)*sp+(x+sx)*bytes;
+            uint32_t da=(dd&0x01000000u) ? destination3d(db,dp,bytes,x+dx,y+dy) : db+(y+dy)*dp+(x+dx)*bytes;
+            uint32_t value=0;
+            if (!sb) {
+                CHECK(!(sd&0x01000000u) && sx+w<=device.width && sy+h<=device.height && sp==device.pitch);
+                memcpy(&value,device.mapped+sa,bytes);
+            } else value=load3d(sa,bytes);
+            if (!db) {
+                CHECK(!(dd&0x01000000u) && dx+w<=device.width && dy+h<=device.height &&
+                    bytes==device.bpp/8 && dp==device.pitch);
+                memcpy(device.mapped+da,&value,bytes);
+            } else store3d(da,value^(corruption3d==2 ? 1u : 0u),bytes);
         }
-        copy3d++; if (front) scanout_copies3d++;
-        if (probe_fault3d==8) store3d(batch3d[1]+(16*64+16)*4,0,4);
-        if (probe_fault3d==13) store3d(batch3d[1],1,4);
+        copy3d++; if (!db) scanout_copies3d++;
+        if (probe_fault3d==8) store3d(db+(16*64+16)*4,0,4);
+        if (probe_fault3d==13) store3d(db,1,4);
         if (probe_fault3d==14) store3d(destination3d(0x801000,256,4,16,16),0,4);
     } else if ((cmd==0x800300c8 || cmd==0x80030008)) {
         raster3d();
@@ -309,7 +322,8 @@ static void write_engine3d(void *ctx,uint32_t off,uint32_t value)
     }
     if (!count3d) {
         need3d=(value&0xff000000)==0x96000000 ? ((value>>16)&255)+1 :
-            value==0x80030008 ? 28 : value==0x800300c8 ? 22 : value==0x4bcc8c00 ? 6 : value==0x4bcc14c0 ? 8 : 0;
+            value==0x80030008 ? 28 : value==0x800300c8 ? 22 : value==0x4bcc8c00 ? 6 :
+            (value==0x4bcc0d40 || value==0x4bcc14c0) ? 8 : 0;
         CHECK(need3d && need3d<=30);
     }
     CHECK(count3d<32); batch3d[count3d++]=value;
