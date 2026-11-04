@@ -18,9 +18,31 @@ class Downloads(unittest.TestCase):
                         '-Wall', '-Wextra', '-Werror', '-fsanitize=undefined', '-fno-sanitize-recover=all',
                         '-I' + str(ROOT), '-I' + str(ROOT / 'src/kernel/include'),
                         '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include'),
-                        str(ROOT / 'tests/host/netsurf/download_space_test.c'), '-Wl,--wrap=open', '-o', str(binary)], check=True)
+                        str(ROOT / 'tests/host/netsurf/download_space_test.c'), '-pthread', '-Wl,--wrap=open', '-o', str(binary)], check=True)
         subprocess.run([binary], check=True)
         print('PASS native free-space query, C:/D:/E: mapping, counting/EIO/reserve/ENOSPC')
+
+    def test_worker(self):
+        self.worker('address,undefined')
+
+    def test_worker_ubsan(self):
+        self.worker('undefined')
+
+    def worker(self, sanitizer):
+        OUT.mkdir(parents=True, exist_ok=True)
+        binary = OUT / ('worker-' + sanitizer.replace(',', '-'))
+        subprocess.run(['clang', '-std=c17', '-D_POSIX_C_SOURCE=200809L', '-D_DEFAULT_SOURCE',
+                        '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=' + sanitizer,
+                        '-fno-sanitize-recover=all', '-I' + str(ROOT),
+                        str(ROOT / 'tests/host/netsurf/download_worker_test.c'),
+                        str(ROOT / 'sdk/netsurf/port/download_store.c'), '-pthread',
+                        '-Wl,--wrap=read,--wrap=fsync,--wrap=pthread_create', '-o', str(binary)], check=True)
+        with tempfile.TemporaryDirectory(dir=OUT) as folder:
+            result = subprocess.run([binary, folder], capture_output=True, text=True,
+                                    env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'), timeout=30)
+            print(result.stdout, end='')
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(list(Path(folder).iterdir()), [])
 
     def test_stream_and_storage(self):
         self.stream_and_storage('address,undefined')
@@ -36,7 +58,7 @@ class Downloads(unittest.TestCase):
                         '-fno-sanitize-recover=all', '-I' + str(ROOT),
                         str(ROOT / 'tests/host/netsurf/download_test.c'),
                         str(ROOT / 'sdk/netsurf/port/http.c'), str(ROOT / 'sdk/netsurf/port/download_store.c'),
-                        '-Wl,--wrap=write,--wrap=read,--wrap=fsync,--wrap=statvfs,--wrap=open,--wrap=close', '-lz', '-o', str(binary)], check=True)
+                        '-Wl,--wrap=write,--wrap=read,--wrap=fsync,--wrap=statvfs,--wrap=open,--wrap=close', '-lz', '-pthread', '-o', str(binary)], check=True)
         with tempfile.TemporaryDirectory(dir=OUT) as folder:
             result = subprocess.run([binary, folder], capture_output=True, text=True,
                                     env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'), timeout=120)
@@ -89,7 +111,31 @@ class BrowserDownloads(unittest.TestCase):
                         '-L' + str(base / 'prefix/lib'), '-Wl,--start-group',
                         *[str(p) for p in sorted((base / 'prefix/lib').glob('*.a')) if p.name != 'libnsfb.a'],
                         '-Wl,--end-group', '-Wl,--whole-archive', '-lnsfb', '-Wl,--no-whole-archive', '-ldeskui', '-lm', '-pthread',
-                        '-Wl,--wrap=main,--wrap=nsfb_event,--wrap=ciuki_browser_present,--wrap=getaddrinfo,--wrap=realloc,--wrap=fetch_send_callback,--wrap=download_context_get_filename,--wrap=download_context_get_total_length,--wrap=download_context_abort,--wrap=download_context_destroy', '-o', str(binary)], check=True)
+                        '-Wl,--wrap=main,--wrap=ciuki_net_start,--wrap=ciuki_net_poll,--wrap=browser_window_navigate,--wrap=read,--wrap=fsync,--wrap=nsfb_event,--wrap=ciuki_browser_present,--wrap=getaddrinfo,--wrap=realloc,--wrap=fetch_send_callback,--wrap=download_context_get_filename,--wrap=download_context_get_total_length,--wrap=download_context_abort,--wrap=download_context_destroy', '-o', str(binary)], check=True)
+        if os.environ.get('CIUKI_DOWNLOAD_REPLAY') == '1':
+            for mode in ('large', 'chunked', 'explicit-large', 'explicit-chunked', 'explicit-queued', 'empty', 'empty-chunked', 'empty-cancel', 'empty-chunked-cancel'):
+                with self.subTest(mode=mode), tempfile.TemporaryDirectory(dir=OUT) as folder:
+                    result = subprocess.run([binary, '-w', '640', '-h', '480', '-f', 'ram',
+                                             '--ciuki-resources=' + str(base / 'stage/system/netsurf'),
+                                             '--ciuki-profile=' + folder, 'http://fixture.test/dl/' + mode],
+                                            capture_output=True, text=True, timeout=60,
+                                            env=dict(os.environ, CIUKI_DOWNLOAD_DIRECTORY=folder, CIUKI_DOWNLOAD_TEST=mode))
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    saved = Path(folder) / 'result.txt'
+                    if mode.endswith('-cancel'):
+                        self.assertFalse(saved.exists())
+                    else:
+                        size = 0 if 'empty' in mode else 32 * 1024 * 1024
+                        h = hashlib.sha256()
+                        with saved.open('rb') as stream:
+                            while piece := stream.read(16384):h.update(piece)
+                        expected = hashlib.sha256()
+                        for _ in range(size // 4096):expected.update(b'C' * 4096)
+                        self.assertEqual((saved.stat().st_size, h.digest()), (size, expected.digest()))
+                    self.assertIn('download event=create', result.stderr)
+                    self.assertFalse(list(Path(folder).glob('.netsurf-*')))
+                    print(result.stdout, end='')
+            return
         if os.environ.get('CIUKI_DOWNLOAD_OFFLINE_CALLBACKS') == '1':
             with tempfile.TemporaryDirectory(dir=OUT) as folder:
                 page = Path(folder) / 'page.html'
@@ -124,9 +170,9 @@ class BrowserDownloads(unittest.TestCase):
             return
         fixture = https_fixture.FixtureServer(ROOT / 'tests/suites/fixtures/f6-browser').start()
         self.addCleanup(fixture.stop)
-        for mode in ('small', 'large', 'chunked', 'duplicate', 'denied', 'cancel-save', 'cancel', 'truncated'):
+        for mode in ('small', 'large', 'chunked', 'explicit-large', 'explicit-chunked', 'empty', 'empty-chunked', 'empty-cancel', 'empty-chunked-cancel', 'duplicate', 'denied', 'cancel-save', 'cancel', 'truncated'):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory(dir=OUT) as folder:
-                route = 'small' if mode == 'cancel-save' else mode
+                route = 'small' if mode == 'cancel-save' else mode.removeprefix('explicit-').removesuffix('-cancel')
                 url = f'https://fixture.test:{fixture.https_port}/dl/{route}'
                 result = subprocess.run([binary, '-w', '640', '-h', '480', '-f', 'ram', '--test=browser',
                                          '--ciuki-resources=' + str(base / 'stage/system/netsurf'),
@@ -143,7 +189,7 @@ class BrowserDownloads(unittest.TestCase):
                 if mode == 'duplicate':
                     self.assertIn('download event=save-error errno=%d' % errno.EEXIST, result.stderr)
                 saved = Path(folder) / 'result.txt'
-                if mode in ('cancel', 'cancel-save', 'truncated'):
+                if mode in ('cancel', 'cancel-save', 'truncated', 'empty-cancel', 'empty-chunked-cancel'):
                     self.assertFalse(saved.exists())
                 else:
                     size = browser_download.ROUTES[route]

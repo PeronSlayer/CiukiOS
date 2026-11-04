@@ -23,7 +23,7 @@ struct ciuki_fetch {
     struct fetch *parent;
     nsurl *url;
     struct ciuki_job *job;
-    bool active,aborted,only_2xx;
+    bool active,aborted,only_2xx,download_stream;
     const char *error;
     fetch_msg_type terminal;
     size_t delivered; /* decoded body bytes handed to the core (f6-18 observer) */
@@ -65,13 +65,14 @@ static int completion_live;
 static struct ciuki_fetch *jobs;
 static unsigned references;
 static bool in_poll;
-/* Called only by llcache's successful single-user streaming promotion.
+/* Called by llcache for initially streamed fetches and later promotion.
  * Keep document fetches at their original encoded and decoded admission. */
 void ciuki_fetch_download_stream(struct fetch *parent)
 {
-    for(struct ciuki_fetch *f=jobs;f;f=f->next)
-        if(f->parent==parent && f->job && f->job->http)
-            f->job->http->body_limit=CIUKI_HTTP_DOWNLOAD;
+    for(struct ciuki_fetch *f=jobs;f;f=f->next)if(f->parent==parent) {
+        f->download_stream=true;
+        if(f->job && f->job->http)f->job->http->body_limit=CIUKI_HTTP_DOWNLOAD;
+    }
 }
 
 static unsigned cookie_count;
@@ -111,6 +112,8 @@ static bool http_event(void *context,enum ciuki_http_event e,const void *bytes,s
     struct ciuki_http *p=f->job->http;
     fetch_set_http_code(f->parent,p->status);
     if(e==CIUKI_HTTP_HEAD){
+        /* Also restore admission after an idempotent pooled-socket retry. */
+        if(f->download_stream)p->body_limit=CIUKI_HTTP_DOWNLOAD;
         struct ciuki_tls *tls=ciuki_net_tls(f->job);
         if(tls){
             const unsigned char *der;const struct ciuki_tls_cert *certs;
@@ -212,6 +215,8 @@ static bool start(void *context)
     struct ciuki_fetch *f=context;
     if(f->error){f->active=true;return true;}
     if(!ciuki_net_start(network,f->job))return false;
+    /* A queued retrieval may not have had a parser when streaming was set. */
+    if(f->download_stream && f->job->http)f->job->http->body_limit=CIUKI_HTTP_DOWNLOAD;
     f->active=true;return true;
 }
 static void abort_fetch(void *context)

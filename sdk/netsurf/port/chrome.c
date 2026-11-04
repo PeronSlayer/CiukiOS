@@ -73,10 +73,19 @@ static const char *print_sink;
 #endif
 static const char *profile_path="/Documents/NetSurf";
 enum { POPUP_ALLOW=40,PROXY_USER,PROXY_PASSWORD };
-struct gui_download_window { struct download_context *context; struct ciuki_download_store store; bool failed;uint64_t total; };
+struct gui_download_window {
+    struct download_context *context;
+    struct ciuki_download_store store;
+    struct ciuki_download_task *task;
+    bool failed,save_task,cancelling;
+    size_t progress;
+    uint64_t total;
+    char destination[560];
+};
 static struct gui_download_window *downloads[4], *saving_download,*progress_download;
 static void downloads_poll(void);
 static void downloads_finish(void);
+static void download_tick(void *);
 static void download_release(struct gui_download_window *);
 static void layout(void);
 static nsurl *shown_url;
@@ -455,30 +464,26 @@ static void event(struct du_ui *u,const struct du_event *e,void *unused)
     } else if(e->type==DU_EV_DIALOG && e->id==DOWNLOAD_PROGRESS) {
         struct gui_download_window *d=progress_download;progress_download=NULL;
         du_dialog_close(u);
-        if(d) { if(d->context)download_context_abort(d->context);download_release(d); }
+        bool pending=d && d->task;
+        if(pending) {
+            ciuki_download_task_cancel(d->task);d->cancelling=true;
+        } else if(d) { if(d->context)download_context_abort(d->context);download_release(d); }
         ciuki_log_line("[netsurf] download event=cancel phase=progress");
-        ciuki_chrome_status("Download cancelled.");fbtk_request_redraw(fbtk);
+        ciuki_chrome_status(pending ? "Cancelling download..." : "Download cancelled.");fbtk_request_redraw(fbtk);
     } else if(e->type==DU_EV_DIALOG && e->id==SAVE_DOWNLOAD) {
         struct gui_download_window *d=saving_download;saving_download=NULL;
-        bool saved=false;
         if(d && e->index==0 && u->dialog.text[0]) {
-            if(ciuki_download_save(&d->store,u->dialog.text)) {
+            d->task=ciuki_download_task_start(&d->store,u->dialog.text);
+            if(!d->task) {
                 ciuki_log_line("[netsurf] download event=save-error errno=%d",errno);
-                ciuki_chrome_status(errno==EEXIST ? "That file already exists. Choose another name." : "Unable to save the download. Choose another location.");
+                ciuki_chrome_status("Unable to start saving the download. Choose another location.");
             } else {
-                if(strlen(u->dialog.text)<sizeof(saved_download)) {
-                    strcpy(saved_download,u->dialog.text);saved=true;
-                }
-                ciuki_log_line("[netsurf] download event=saved bytes=%zu",d->store.bytes);
-                ciuki_chrome_status("Download saved.");download_release(d);
+                strcpy(d->destination,u->dialog.text);d->save_task=true;
+                ciuki_chrome_status("Saving download...");
+                (void)framebuffer_schedule(10,download_tick,NULL);
             }
         } else if(d) { ciuki_log_line("[netsurf] download event=cancel phase=save");ciuki_chrome_status("Download cancelled.");download_release(d); }
-        du_dialog_close(u);
-        if(saved) {
-            static const char *const choices[]={"Open","Open With...","Close"};
-            du_message(u,SAVED_DOWNLOAD,"Download Complete",saved_download,DU_DLG_ICON_INFO,choices,3,2,2);
-        }
-        fbtk_request_redraw(fbtk);
+        du_dialog_close(u);fbtk_request_redraw(fbtk);
     } else if(e->type==DU_EV_DIALOG && e->id==SAVED_DOWNLOAD) {
         if(e->index==0 || e->index==1)open_download(e->index==1);
         du_dialog_close(u);saved_download[0]=0;fbtk_request_redraw(fbtk);
@@ -829,6 +834,7 @@ static void download_release(struct gui_download_window *d)
     for(unsigned i=0;i<4;i++)if(downloads[i]==d)downloads[i]=NULL;
     if(saving_download==d)saving_download=NULL;
     if(progress_download==d) { progress_download=NULL;if(ui.dialog.id==DOWNLOAD_PROGRESS)du_dialog_close(&ui);fbtk_request_redraw(fbtk); }
+    if(d->task)ciuki_download_task_abandon(d->task);
     ciuki_download_discard(&d->store);
     if(d->context)download_context_destroy(d->context);
     free(d);
@@ -864,40 +870,94 @@ static void download_error(struct gui_download_window *d,const char *message)
 { ciuki_log_line("[netsurf] download event=transport-error");ciuki_chrome_status(message);download_release(d); }
 static void download_done(struct gui_download_window *d)
 {
-    if(d->failed || ciuki_download_complete(&d->store)) {
+    download_context_destroy(d->context);d->context=NULL;
+    if(d->failed || !(d->task=ciuki_download_task_start(&d->store,NULL))) {
         ciuki_chrome_status("The download could not be completed.");download_release(d);return;
     }
-    download_context_destroy(d->context);d->context=NULL;
+    (void)framebuffer_schedule(10,download_tick,NULL);
     if(progress_download==d) { progress_download=NULL;if(ui.dialog.id==DOWNLOAD_PROGRESS)du_dialog_close(&ui);fbtk_request_redraw(fbtk); }
-    ciuki_log_line("[netsurf] download event=complete bytes=%zu",d->store.bytes);
-    ciuki_chrome_status("Download complete. Choose where to save it.");
+    ciuki_chrome_status("Flushing download...");
 }
+static void download_tick(void *unused)
+{ (void)unused;downloads_poll(); }
 static void downloads_poll(void)
 {
     for(unsigned i=0;i<4;i++)if(downloads[i] && downloads[i]->failed) {
-        download_context_abort(downloads[i]->context);download_release(downloads[i]);
+        if(downloads[i]->context)download_context_abort(downloads[i]->context);
+        download_release(downloads[i]);
     }
+    bool busy=false;
+    for(unsigned i=0;i<4;i++)if(downloads[i] && downloads[i]->task) {
+        struct gui_download_window *d=downloads[i];int error=0;
+        if(!ciuki_download_task_take(d->task,&d->store,&d->progress,&error)) { busy=true;continue; }
+        d->task=NULL;
+        if(progress_download==d) {
+            progress_download=NULL;
+            if(ui.dialog.id==DOWNLOAD_PROGRESS)du_dialog_close(&ui);
+            fbtk_request_redraw(fbtk);
+        }
+        if(error==ECANCELED) {
+            ciuki_chrome_status("Download cancelled.");download_release(d);
+        } else if(error) {
+            ciuki_log_line("[netsurf] download event=save-error errno=%d",error);
+            ciuki_chrome_status(error==EEXIST ? "That file already exists. Choose another name." : "Unable to save the download. Choose another location.");
+            if(!d->save_task)download_release(d);
+        } else if(d->save_task) {
+            bool saved=strlen(d->destination)<sizeof(saved_download);
+            if(saved)strcpy(saved_download,d->destination);
+            ciuki_log_line("[netsurf] download event=saved bytes=%zu",d->store.bytes);
+            ciuki_chrome_status("Download saved.");download_release(d);
+            if(saved && active && !ui.dialog.kind) {
+                static const char *const choices[]={"Open","Open With...","Close"};
+                du_message(&ui,SAVED_DOWNLOAD,"Download Complete",saved_download,DU_DLG_ICON_INFO,choices,3,2,2);
+            }
+        } else {
+            ciuki_log_line("[netsurf] download event=complete bytes=%zu",d->store.bytes);
+            ciuki_chrome_status("Download complete. Choose where to save it.");
+        }
+    }
+    if(busy)(void)framebuffer_schedule(10,download_tick,NULL);
     if(!active)return;
     if(progress_download && ui.dialog.id==DOWNLOAD_PROGRESS) {
         struct gui_download_window *d=progress_download;char message[256];
-        snprintf(message,sizeof(message),"%s\n%llu of %llu bytes received (limit %zu MiB)",d->store.name,(unsigned long long)d->store.bytes,(unsigned long long)d->total,d->store.quota/(1024u*1024u));
-        unsigned value=d->total?(unsigned)((uint64_t)d->store.bytes*1000/d->total):0;if(value>1000)value=1000;
-        du_progress(&ui,DOWNLOAD_PROGRESS,"File Download",message,value,d->total?1000:0);return;
+        if(d->task) {
+            snprintf(message,sizeof(message),"%s\n%s (%zu of %zu bytes copied)",d->store.name,
+                     d->cancelling ? "Cancelling..." : d->save_task ? "Saving and flushing..." : "Flushing...",d->progress,d->store.bytes);
+            unsigned value=d->store.bytes?(unsigned)((uint64_t)d->progress*1000/d->store.bytes):0;
+            du_progress(&ui,DOWNLOAD_PROGRESS,"File Download",message,value,d->store.bytes?1000:0);
+        } else {
+            snprintf(message,sizeof(message),"%s\n%llu of %llu bytes received (limit %zu MiB)",d->store.name,(unsigned long long)d->store.bytes,(unsigned long long)d->total,d->store.quota/(1024u*1024u));
+            unsigned value=d->total?(unsigned)((uint64_t)d->store.bytes*1000/d->total):0;if(value>1000)value=1000;
+            du_progress(&ui,DOWNLOAD_PROGRESS,"File Download",message,value,d->total?1000:0);
+        }
+        return;
     }
     if(ui.dialog.kind || saving_download)return;
-    for(unsigned i=0;i<4;i++)if(downloads[i] && downloads[i]->store.complete) {
+    for(unsigned i=0;i<4;i++)if(downloads[i] && !downloads[i]->task && downloads[i]->store.complete) {
         struct gui_download_window *d=downloads[i];
         struct du_file_options options={.flags=DU_FILE_SAVE,.title="Save download",.folder=download_directory(),.name=d->store.name};
         if(!du_file_open(&ui,SAVE_DOWNLOAD,&options))saving_download=d;
         return;
     }
-    for(unsigned i=0;i<4;i++)if(downloads[i] && downloads[i]->context) {
+    for(unsigned i=0;i<4;i++)if(downloads[i] && (downloads[i]->context || downloads[i]->task)) {
         progress_download=downloads[i];du_progress(&ui,DOWNLOAD_PROGRESS,"File Download",progress_download->store.name,0,0);return;
     }
 }
 static void downloads_finish(void)
 {
+    (void)framebuffer_schedule(-1,download_tick,NULL);
+    for(unsigned i=0;i<4;i++)if(downloads[i] && downloads[i]->task)
+        ciuki_download_task_cancel(downloads[i]->task);
     for(unsigned i=0;i<4;i++)if(downloads[i]) {
+        /* Process teardown happens after the UI loop. Reap cancelled disk
+         * work before process exit, so no exclusive partial file is orphaned.
+         * Active Save/Cancel handlers only poll; they never wait for I/O. */
+        struct gui_download_window *d=downloads[i];
+        while(d->task) {
+            int error;
+            if(ciuki_download_task_take(d->task,&d->store,&d->progress,&error))d->task=NULL;
+            else { struct timespec delay={.tv_nsec=1000000};nanosleep(&delay,NULL); }
+        }
         if(downloads[i]->context)download_context_abort(downloads[i]->context);
         download_release(downloads[i]);
     }

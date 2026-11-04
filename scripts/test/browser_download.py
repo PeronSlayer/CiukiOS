@@ -10,7 +10,7 @@ import struct
 
 ROUTES = {'small': 1024, 'large': 32 * 1024 * 1024, 'chunked': 32 * 1024 * 1024,
           'cancel': 32 * 1024 * 1024, 'truncated': 32 * 1024 * 1024,
-          'duplicate': 1024, 'denied': 1024, 'full': 8 * 1024 * 1024 + 1}
+          'empty': 0, 'empty-chunked': 0, 'duplicate': 1024, 'denied': 1024, 'full': 8 * 1024 * 1024 + 1}
 BLOCK = (b'Ciuki download fixture. Classic computing, one woof at a time.\n' * 128)[:4096]
 EXISTING = b'Ciuki existing destination\n'
 

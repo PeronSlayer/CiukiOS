@@ -77,7 +77,7 @@ leaves 3–4 MiB free, verified from FAT entries, and its sparse host input is
 removed even on copy failure. Full-disk boot overhead, the sealed Services directory
 save refusal, and the probe's desktop credentials require runtime review;
 these fixture boots do not replace normal-account or T23 validation. Save
-still uses the existing synchronous copy path; measure its UI latency on T23.
+uses the worker path described below; measure its UI latency on T23.
 
 The permissions fixture targets `/System/Services/beta-denied.txt`: the
 repository's `security_policy.c` marks Services SEALED, unlike the
@@ -87,3 +87,27 @@ account behaviour remains part of T23 qualification. Upstream GTK's
 `gui_download_window_data` treats write errors as Save failures and its Cancel
 handler aborts the download context; these were compared with Ciuki's table
 and abort-before-release path.
+
+Review follow-up (fx-download2): the native media ABI uses drive indices
+0..25 (C: is 2), including mounted letter paths. Initially streamed retrievals
+must set download transport admission immediately after fetch_start, as well
+as on later promotion. NetSurf 3.11's browser_window_download requests
+LLCACHE_RETRIEVE_STREAM_DATA directly. Its llcache callback protocol replays
+headers on NSERROR_NEED_DATA; preserve that return from attachment migration
+so zero-byte responses create their download window before DONE. RFC 9110
+section 6.4 permits zero-length content; RFC 6266's attachment handling does
+not depend on a nonempty body.
+
+Staging fsync, destination copy and destination fsync run on bounded workers
+(at most one per frontend slot, 128 KiB stack each). Workers own moved storage
+records and copied destination paths; they never call NetSurf or the toolkit.
+The UI polls mutex-protected completion/progress, presents Cancel during copy
+and flushing, and joins only after completion. Cancellation is cooperative
+between I/O calls and checked after fsync: it cannot interrupt an outstanding
+kernel disk operation, but browser input/redraw/liveness keep running. Errors
+preserve complete staging for retry; cancellation removes staging and any
+exclusive partial destination. After the UI loop ends, process teardown
+cancels and reaps disk tasks before exit to prevent orphaned files; teardown
+can wait for an outstanding disk operation. Success is committed under
+the same lock as cancellation; a cancellation after commit observes success.
+No document or public ABI limit changes.
