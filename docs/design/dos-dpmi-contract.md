@@ -268,10 +268,16 @@ and the Committee specifications above.
 | 0702, 0703 | Paging hint; discard validated complete pages, preserving partial edges. |
 | 0800, 0801 | F3-37: resolve/release only the private VBE token. Other addresses fail with CF set. |
 | 0900, 0901, 0902 | Disable/enable/query virtual IF with specified previous-state result. |
-| 0A00 | Vendor lookup: CF set when no matching extension exists. |
+| 0A00 | Vendor lookup: the checked `MS-DOS` entry shared with 168Ah; CF set/AX=8001h when no matching extension exists. |
 | 0B00, 0B01, 0B02, 0B03 | VM-local watchpoint allocation/release/query/reset. |
 | 0004, 0005, 0700, 0701 | Reserved; fail. |
 | 000E–000F, 0210–0213, 0401, 0504–050B, 0C00–0C01, 0D00–0D03, 0E00–0E01 | 1.0-only; unsupported through F4. |
+
+**fx-dpmi10 clarification.** 0506h/0507h remain unsupported under the
+advertised 0.9 host, before inspecting handles or page-attribute buffers.
+Their bounded refusal records use `check=version:0.9`; an unknown vendor
+uses `check=vendor:not_found`. These expected probes do not imply a missing
+0.9 function. See [research and img18 audit](../validation/fx-dpmi10.md).
 
 **[F3]** Failure MUST set CF, preserve unspecified registers and use the
 0.9-defined outputs, including DOS allocation errors. Unknown functions

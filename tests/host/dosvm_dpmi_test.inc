@@ -241,7 +241,7 @@ static void test_dpmi_discovery_entry(void)
  * RTM performs after its successful 16-bit entry and INT 31h setup. */
 static void test_dpmi_msdos(void)
 {
-    for (unsigned bits = 0; bits < 2; bits++) {
+    for (unsigned bits = 0; bits < 2; bits++) for (unsigned api = 0; api < 2; api++) {
         struct dosvm *v = dpmi_vm(true);
         v86_start();
         cur.tf.eax = 0x1686; rom_int(v, 0x2F); CHECK(r16(cur.tf.eax) != 0);
@@ -253,21 +253,26 @@ static void test_dpmi_msdos(void)
         cur.tf.eax = 0x1686; pm_int(v, 0x2F); CHECK(r16(cur.tf.eax) == 0);
         CHECK(!dosvm_write(v, DATA_SEG << 4, "MS-DOS", 7));
         uint16_t data = (uint16_t)cur.tf.ds, code = (uint16_t)cur.tf.cs;
-        cur.tf.eax = 0xA5A5168A;
+        /* An adjacent, undefined opcode must not alias the valid lookup. */
+        cur.tf.esi = 0; cur.tf.es = data; cur.tf.edi = 0x56781234;
+        struct v86_frame unknown = cur;
+        int31(v, 0x0A01); CHECK(cf() && r16(cur.tf.eax) == 0x8001);
+        CHECK(cur.tf.es == unknown.tf.es && cur.tf.edi == unknown.tf.edi);
+        cur.tf.eax = api ? 0xA5A50A00 : 0xA5A5168A;
         cur.tf.esi = bits ? 0 : 0xDEAD0000u; /* 16-bit API ignores high SI */
         cur.tf.edi = 0xBEEF1111;
         cur.tf.eflags |= V86_CF;
         struct v86_frame before = cur;
         unsigned calls = dos_calls;
-        pm_int(v, 0x2F);
+        if (api) int31(v, 0x0A00); else pm_int(v, 0x2F);
         CHECK(in_pm() && !v->dpmi.depth && dos_calls == calls);
-        CHECK(cur.tf.eax == 0xA5A51600 && cur.tf.ds == data);
+        CHECK(cur.tf.eax == (api ? 0xA5A50A00u : 0xA5A51600u) && cur.tf.ds == data);
         CHECK(cur.tf.es == DPMI_HOST_CS && dpmi_off(v, cur.tf.edi) == 0x126);
         CHECK(bits || (cur.tf.edi >> 16) == 0xBEEF);
         CHECK(cur.tf.ebx == before.tf.ebx && cur.tf.ecx == before.tf.ecx && cur.tf.edx == before.tf.edx);
         CHECK(cur.tf.esi == before.tf.esi && cur.tf.ebp == before.tf.ebp);
         CHECK(cur.tf.fs == before.tf.fs && cur.tf.gs == before.tf.gs);
-        CHECK(cur.tf.eflags == before.tf.eflags); /* discovery has no CF result */
+        CHECK(cur.tf.eflags == (api ? before.tf.eflags & ~V86_CF : before.tf.eflags));
         uint32_t entry = dpmi_off(v, cur.tf.edi);
         /* FAR entry returns in the client's API width, preserves registers
          * and virtual IF, and refuses LDT access and unknown functions. */
@@ -284,7 +289,7 @@ static void test_dpmi_msdos(void)
             before.tf.eax = cur.tf.eax; before.tf.eflags = cur.tf.eflags;
             CHECK(!memcmp(&before.tf, &cur.tf, sizeof(cur.tf)));
         }
-        /* Failure is local, leaves AL and output pointers unchanged, and
+        /* Failure is local, follows each discovery result convention, and
          * cannot read past a descriptor's limit or accept a name prefix. */
         const char *names[] = {"ms-dos", "MS-DOSx", "OTHER"};
         for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]) + 4; i++) {
@@ -298,16 +303,66 @@ static void test_dpmi_msdos(void)
                 CHECK(!dosvm_write(v, (DATA_SEG << 4) + 0xFFFA, "MS-DOS", 6));
                 cur.tf.esi = 0xFFFA;
             }
-            cur.tf.eax = 0xABCD168A; cur.tf.es = data; cur.tf.edi = 0x56781234;
+            cur.tf.eax = api ? 0xABCD0A00 : 0xABCD168A; cur.tf.es = data; cur.tf.edi = 0x56781234;
             before = cur;
-            pm_int(v, 0x2F);
+            if (api) int31(v, 0x0A00); else pm_int(v, 0x2F);
             CHECK(in_pm() && !v->dpmi.depth && dos_calls == calls);
             before.tf.eip += 2;
+            if (api) { before.tf.eax = 0xABCD8001; before.tf.eflags |= V86_CF; }
             CHECK(!memcmp(&before.tf, &cur.tf, sizeof(cur.tf)));
+            if (api && i == 0) CHECK(strstr(last_dpmi_fail_log, "check=vendor:not_found"));
         }
         destroy(v, true); empty();
     }
-    puts("DPMI RTM startup: 16/32-bit MS-DOS discovery, checked strings, FAR API version/refusals PASS");
+    puts("DPMI RTM startup: 16/32-bit 168Ah/0A00h MS-DOS discovery, checked strings, FAR API version/refusals PASS");
+}
+
+/* fx-dpmi10: DPMI 1.0 page attributes are optional probes under our 0.9
+ * host. Even valid-looking 0501h handles must not enter a 1.0 memory path. */
+static void test_dpmi_page_probes(void)
+{
+    for (unsigned bits = 0; bits < 2; bits++) {
+        struct dosvm *v = dpmi_vm(true); v86_start(); enter(v, bits != 0);
+        uint16_t data = cur.tf.ds;
+        int31(v, 0x0400); CHECK(!cf() && r16(cur.tf.eax) == 0x005A);
+        cur.tf.ebx = 0; cur.tf.ecx = 8192; int31(v, 0x0501); CHECK(!cf());
+        uint32_t base = (r16(cur.tf.ebx) << 16) | r16(cur.tf.ecx);
+        uint32_t handle = (r16(cur.tf.esi) << 16) | r16(cur.tf.edi);
+        uint16_t words[] = {0xA55A, 0x0000, 0x0001, 0x000B, 0x007B, 0xFFFF};
+        CHECK(!dosvm_write(v, base, words, sizeof(words)));
+        CHECK(!dosvm_write(v, seg_base(v, data) + 0x200, words, sizeof(words)));
+        for (unsigned fn = 0x0506; fn <= 0x0507; fn++) for (unsigned probe = 0; probe < 4; probe++) {
+            cur.tf.eax = 0xA5A50000 | fn;
+            cur.tf.ebx = probe == 3 ? 0xFFFFFFFFu : 1; /* unaligned offset */
+            cur.tf.ecx = probe == 3 ? 0xFFFFFFFFu : probe == 2 ? 0 : 1;
+            cur.tf.esi = probe == 3 ? 0xFFFFFFFFu : handle;
+            cur.tf.es = probe == 1 ? 0 : data;
+            cur.tf.edx = probe == 3 ? 0xFFFFFFFFu : 0x200;
+            cur.tf.edi = 0xDEAD1234;
+            cur.tf.eflags &= ~V86_CF;
+            struct v86_frame before = cur;
+            struct dpmi_block block = v->dpmi.block[0];
+            uint32_t pins = v->memory.pool.pinned, commit = v->memory.pool.commit;
+            uint32_t reserve = v->memory.pool.reserve, bytes = v->memory.dpmi_bytes;
+            bool vif = v->monitor.vif;
+            unsigned logs = dpmi_fail_logs;
+            int31(v, fn);
+            before.tf.eax = 0xA5A58001; before.tf.eflags |= V86_CF; before.tf.eip += 2;
+            CHECK(!memcmp(&before.tf, &cur.tf, sizeof(cur.tf)));
+            CHECK(!memcmp(&block, &v->dpmi.block[0], sizeof(block)));
+            CHECK(v->memory.pool.pinned == pins && v->memory.pool.commit == commit);
+            CHECK(v->memory.pool.reserve == reserve && v->memory.dpmi_bytes == bytes);
+            CHECK(v->monitor.vif == vif && !v->dpmi.depth);
+            if (!probe) CHECK(dpmi_fail_logs == logs + 1 && strstr(last_dpmi_fail_log, "check=version:0.9"));
+            uint16_t got[sizeof(words) / sizeof(words[0])];
+            CHECK(!dosvm_read(v, base, got, sizeof(got)) && !memcmp(got, words, sizeof(got)));
+            CHECK(!dosvm_read(v, seg_base(v, data) + 0x200, got, sizeof(got)) && !memcmp(got, words, sizeof(got)));
+        }
+        cur.tf.esi = handle >> 16; cur.tf.edi = handle;
+        int31(v, 0x0502); CHECK(!cf());
+        destroy(v, true); empty();
+    }
+    puts("DPMI 0.9 page probes: 0506h/0507h refuse without register, memory or accounting changes PASS");
 }
 
 static void test_dpmi_ldt(void)
@@ -764,7 +819,7 @@ static void test_dpmi_memory_misc(void)
     int31(v, 0x0901); CHECK(r16(cur.tf.eax) == 0x0900 && v->monitor.vif);
     op1(v, 0xFA); CHECK(!v->monitor.vif); int31(v, 0x0902); CHECK(r16(cur.tf.eax) == 0x0900);
     op1(v, 0xFB); int31(v, 0x0902); CHECK(r16(cur.tf.eax) == 0x0901 && !d->shadow);
-    /* 0A00h: no vendor extension. */
+    /* 0A00h: an unmatched vendor has no extension. */
     cur.tf.ds = data; cur.tf.esi = 0x10; int31(v, 0x0A00); CHECK(cf() && r16(cur.tf.eax) == 0x8001);
     /* Unknown and 1.0-only functions change nothing. */
     static const uint16_t refused[] = {0x0C00, 0x0C01, 0x0D00, 0x0D01, 0x0D02, 0x0D03, 0x0E00, 0x0E01, 0x0F00, 0x0103, 0x0306 + 1, 0xFFFF, 0x0B04};
