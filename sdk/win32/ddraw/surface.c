@@ -222,10 +222,13 @@ void dd_surface_destroy(struct dd_surface *s) {
        * non-NULL; Microsoft, DllMain: no cleanup when the process
        * terminates). FreeLibrary and IDirectDrawSurface::Release still
        * release it. */
-      DD *obj = p->data;
-      DWORD(API * release)(DD *) = (void *)obj->vt[2];
-      if (!w32_exit_takeover())
+      /* fx-exitq3b: not even the object or its vtable is read on the exit
+       * path: it may lie on a terminated thread's reclaimed stack. */
+      if (!w32_exit_takeover()) {
+        DD *obj = p->data;
+        DWORD(API * release)(DD *) = (void *)obj->vt[2];
         release(obj);
+      }
     } else
       dd_free(p->data);
     dd_free(p);

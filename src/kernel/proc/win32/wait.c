@@ -80,6 +80,10 @@ void w32_wait_pump(void)
             w->result = acquire(w);
     irq_restore(f);
 }
+uint32_t w32_changed_generation(void)
+{
+    return w32_change_generation;
+}
 void w32_changed_wake(void)
 {
     w32_change_generation++;

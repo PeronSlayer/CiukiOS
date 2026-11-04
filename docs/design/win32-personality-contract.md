@@ -348,6 +348,17 @@ the kernel ends the process, as `LdrShutdownProcess` leaves them; no record
 of a terminated thread (its TEB is already released) is touched; and no
 CiukiOS DLL calls application code from it (no window procedure, hook,
 multimedia or DirectSound callback, or `Release` of an application object).
+Since fx-exitq3b (`docs/validation/fx-exitq3b.md`) every peer is signalled
+before the detach starts, even one still draining a kernel call (its handle
+signalled with the exit code, its mutexes abandoned), and a CiukiOS DLL's
+detach with `lpReserved` non-NULL frees no state, reads no application
+object and no other thread's stack, and takes over no lock: memory goes
+with the address space, and the window server, the desktop and the kernel
+retire the process's windows, display lease, render contexts and streams
+when it ends, as after `TerminateProcess`. Only effects outside the process
+that nothing else undoes (an open print job's spool files, a GL census
+record) are still produced, and only when no terminated thread held the
+DLL's lock. `FreeLibrary` (`lpReserved` NULL) keeps the full teardown.
 
 **[F5]** `CreateProcess` MUST support `bInheritHandles` with per-handle
 inheritance flags, `CREATE_SUSPENDED`, `CREATE_NEW_CONSOLE` (ignored),

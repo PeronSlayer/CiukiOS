@@ -337,6 +337,11 @@ void gl_hardware_tests(void) {
   /* Process detach collects every pending context and immutable resource. */
   dc=make(&rc); triangle(0);
   extern BOOL W32API GlDllMain(void *,DWORD,void *);
+  /* fx-exitq3b: ExitProcess's detach (lpReserved non-NULL) closes and frees
+   * nothing: the kernel retires the dead process's render3d contexts. */
+  unsigned live_before=live,texture_before=texture_live,closes_before=closes;
+  assert(live_before && GlDllMain(0,0,(void *)1) && live==live_before &&
+         texture_live==texture_before && closes==closes_before);
   assert(GlDllMain(0,0,0) && !live && !texture_live && DeleteDC(dc));
   /* Existing lease identity reaches only the optional completed GPU copy. */
   dc=make(&rc);

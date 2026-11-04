@@ -183,14 +183,6 @@ static void wait_ns(uint64_t deadline) {
 const struct dd_backend dd_native_backend = {display, lease,    release, poll,
                                              frame,   palette,  gamma,   clip,
                                              window,  clock_ns, wait_ns};
-BOOL API DDrawDllMain(void *module, DWORD reason, void *reserved) {
-  (void)module;
-  (void)reserved;
-  if (reason == 0)
-    w32_ddraw_process_exit();
-  return 1;
-}
-
 extern void *API CreateThread(void *, DWORD, DWORD(API *)(void *), void *,
                               DWORD, DWORD *);
 extern DWORD API WaitForSingleObject(void *, DWORD);

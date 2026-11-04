@@ -538,10 +538,27 @@ void W32API w32_gdi_process_exit(void) {
   desktop = (struct w32_dib){0};
   gdi_palette_reset();
 }
+/* fx-exitq3b: lpReserved non-NULL is ExitProcess. The other threads are
+ * terminated, perhaps inside GDI with an object half updated. Microsoft,
+ * DllMain: when the process is terminating "it is not safe for the DLL to
+ * clean up the resources. Instead, the DLL should allow the operating
+ * system to reclaim the memory"; Wine 10.0 gdi32's DllMain does nothing at
+ * detach. GDI frees no object, font or DC then. The one effect outside the
+ * process, an open print job's spool files, is still removed, and only when
+ * no terminated thread held the GDI lock: otherwise the printer table may be
+ * half updated and nothing is touched. FreeLibrary (lpReserved NULL) still
+ * releases everything. */
+static void gdi_process_terminate(void) {
+  if (__atomic_load_n(&lock_owner, __ATOMIC_ACQUIRE))
+    return;
+  GDI_GUARD;
+  gdi_printer_exit();
+}
 BOOL W32API GdiDllMain(void *module, DWORD reason, void *reserved) {
   (void)module;
-  (void)reserved;
-  if (!reason)
+  if (!reason && reserved)
+    gdi_process_terminate();
+  else if (!reason)
     w32_gdi_process_exit();
   return 1;
 }

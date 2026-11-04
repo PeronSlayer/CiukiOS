@@ -103,16 +103,19 @@ BOOL dd_equal(const DDGUID *a, const DDGUID *b) {
       return 0;
   return 1;
 }
+/* fx-exitq3b: the object is published on the list only once it is
+ * complete (a release store), so no teardown ever finds an object whose
+ * interface owners are still unset. */
 void dd_init(struct dd_object *o, DWORD kind, DWORD bytes,
              const DWORD *generations, const void *const *const *tables,
              DWORD count) {
-  o->next = objects;
-  objects = o;
   o->kind = kind;
   o->refs = 1;
   o->bytes = bytes;
   for (DWORD i = 0; i < count; i++)
     o->interfaces[i] = (DD){tables[i], o, generations[i], kind};
+  o->next = objects;
+  __atomic_store_n(&objects, o, __ATOMIC_RELEASE);
 }
 DDRESULT API dd_query(DD *c, const DDGUID *id, void **out) {
   GUARD;
@@ -227,6 +230,25 @@ void API w32_ddraw_process_exit(void) {
     dd_release(&objects->interfaces[0]);
   }
 }
+/* fx-exitq3b: lpReserved non-NULL is ExitProcess. The other threads are
+ * terminated, perhaps inside DirectDraw with an object half built (dd_init)
+ * or a list half updated, and their stacks may be gone. Microsoft, DllMain:
+ * when the process is terminating "it is not safe for the DLL to clean up
+ * the resources. Instead, the DLL should allow the operating system to
+ * reclaim the memory"; Wine 10.0 dlls/ddraw/main.c releases nothing then.
+ * DirectDraw touches no object, surface, application IUnknown or lock: the
+ * pacing worker is already terminated, the heap goes with the address
+ * space, and the desktop revokes the display lease and restores the mode
+ * when the process's window client is dropped (desk_drop_client), as after
+ * TerminateProcess or a crash. FreeLibrary (lpReserved NULL) still tears
+ * everything down. */
+BOOL API DDrawDllMain(void *module, DWORD reason, void *reserved) {
+  (void)module;
+  if (reason == 0 && !reserved)
+    w32_ddraw_process_exit();
+  return 1;
+}
+
 static DDRESULT API palette_caps(DD *c, DWORD *out) {
   GUARD;
   if (!out)

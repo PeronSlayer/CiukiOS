@@ -116,6 +116,9 @@ int w32_thread_objects_init(struct proc_thread *t);
 void w32_process_cleanup(struct process *p);
 void w32_thread_objects_cleanup(struct proc_thread *t);
 void w32_thread_died(struct proc_thread *t);
+void w32_thread_terminated(struct proc_thread *t, uint32_t code); /* fx-exitq3b: signalled, still draining a kernel call */
+bool w32_thread_signalled(const struct proc_thread *t);
+uint32_t w32_changed_generation(void);      /* bumped by every w32_changed_wake */
 void w32_unpark(struct proc_thread *t);     /* resume of a thread parked at user return */
 void w32_services_desktop_died(uint32_t desktop_pid); /* retire the dead desktop's window server */
 void w32_process_died(struct process *p);

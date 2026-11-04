@@ -122,6 +122,7 @@ class DirectDrawTests(unittest.TestCase):
     def test_reentrant_user_publication_release_and_pacing_worker_lifetime(self):self.execute('callback-lifetime')
     def test_concurrent_surface_and_interface_lifetime(self):self.execute('concurrency')
     def test_process_exit_detach_never_calls_application_iunknown(self):self.execute('exit-private')
+    def test_process_termination_detach_touches_no_state(self):self.execute('exit-terminate')
     def test_windowed_and_555_shims(self):self.execute('shims')
     def test_memory_exhaustion_recovery_and_allocation_failures(self):self.execute('memory')
     def test_independent_pixels_and_pinned_digests(self):

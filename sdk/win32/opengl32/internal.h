@@ -114,6 +114,7 @@ void gl_census_clear(struct gl_context *, unsigned);
 void gl_census_frame(struct gl_context *);
 void gl_census_other(struct gl_context *);
 void gl_census_close(struct gl_context *);
+void gl_census_exit(struct gl_context *);
 void gl_prepare_present(struct gl_context *, HDC);
 int gl_refresh_target(struct gl_context *, HDC);
 void gl_select_buffer(struct gl_context *);

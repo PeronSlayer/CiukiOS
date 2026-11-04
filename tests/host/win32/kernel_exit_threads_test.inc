@@ -44,6 +44,10 @@ static void test_exit_threads(void)
     exit_worker[1]->task->state = T_BLOCKED;   /* a 1 ms native sleep in a lock spin */
     exit_worker[2]->in_syscall = true;         /* a device call: never returns in time */
     exit_worker[2]->task->state = T_BLOCKED;
+    /* fx-exitq3b: the device-call worker owns a mutex a DLL detach waits for. */
+    struct w32_object *held = w32_object_new(W32_OBJ_MUTEX);
+    CHECK(held);
+    held->u.mutex.owner = exit_worker[2]->tid; held->u.mutex.recursion = 1; w32_retain(held);
     struct ciuki_w32_system_args a = { .header = { 1, sizeof(a), W32_SYSTEM, 0 },
                                        .action = W32_S_EXIT_THREADS, .value = 0x2a };
     CHECK(!w32_record_validate(&a, sizeof(a), true));
@@ -62,10 +66,22 @@ static void test_exit_threads(void)
               v->w32->identity->exit_code == 0x2a);
     }
     /* The device request is admitted: it can only leave at its user return,
-     * never run user code beside the detach, and cannot publish a thread. */
+     * never run user code beside the detach, and cannot publish a thread.
+     * fx-exitq3b: it is terminated for every Win32 observer before the call
+     * returns (Microsoft, ExitProcess remarks: the threads "become signaled"
+     * before DLL_PROCESS_DETACH): its handle is signalled with the exit code
+     * and its mutex abandoned, while its kernel state still drains (the old
+     * code left it unsignalled, STILL_ACTIVE, the mutex owned). */
     struct proc_thread *busy = exit_worker[2];
-    CHECK(busy->w32->terminate_requested && !busy->stopped && !busy->w32->identity->signalled);
+    CHECK(busy->w32->terminate_requested && !busy->stopped && !busy->w32->ending);
+    CHECK(busy->w32->identity->signalled && busy->w32->identity->exit_code == 0x2a);
+    CHECK(!held->u.mutex.owner && held->abandoned);
     CHECK(busy->task->state == T_READY);
+    struct ciuki_w32_object_args own = { .action = W32_OBJ_CREATE, .type = W32_OBJ_MUTEX, .value = 1 };
+    CHECK(!w32_object_call(busy, &own) && !own.error && own.result);
+    struct w32_object *late_mutex = w32_lookup(busy, own.result, W32_OBJ_MUTEX);
+    CHECK(late_mutex && !late_mutex->u.mutex.owner);
+    CHECK(!w32_handle_close(p, own.result));
     struct ciuki_w32_thread late = { .entry = 0x401000, .trampoline = 0x401000 };
     unsigned threads = p->threads;
     CHECK(create_thread(busy, &late) == W32_STATUS_ACCESS_DENIED && p->threads == threads);
@@ -74,13 +90,20 @@ static void test_exit_threads(void)
     /* The caller keeps running; the process is live and still exits normally. */
     CHECK(!t->stopped && !t->w32->terminate_requested && p->state == PROC_LIVE &&
           p->w32->exit_reason == W32_EXIT_NORMAL && p->live_threads == 2);
-    /* A second call finds no new victim and returns at the bound. */
+    /* A second call finds no victim left: the signalled thread only drains,
+     * so the call returns at once and reports it. */
     struct ciuki_w32_system_args again = { .action = W32_S_EXIT_THREADS, .value = 0x2a };
     start = g_ticks;
     CHECK(!w32_system_call(t, &again) && !again.error && !again.result && again.extra == 1);
-    CHECK(g_ticks - start <= W32_EXIT_THREADS_MS + 1 && exit_klog_count == 1);
+    CHECK(g_ticks == start && exit_klog_count == 1);
+    struct w32_object *busy_identity = busy->w32->identity;
+    w32_retain(busy_identity);
     busy->in_syscall = false;
+    w32_release(held);
     stop_collect(p);
+    /* The real death keeps the exit code of the logical termination. */
+    CHECK(busy_identity->signalled && busy_identity->exit_code == 0x2a);
+    w32_release(busy_identity);
     g_current = &controller;
     puts("w32 exit-threads: peers terminated without thread detach and signalled before process detach, "
          "device request bounded, doomed creator refused PASS");

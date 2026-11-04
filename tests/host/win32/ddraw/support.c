@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
@@ -71,6 +72,17 @@ static void wake_word(void *p, volatile DWORD *at) {
 /* fx-exitq3: nonzero models ExitProcess's exit thread after the kernel
  * terminated the other threads (w32_exit_takeover). */
 int host_process_exiting;
+/* fx-exitq3b: one page standing for a terminated thread's stack, made
+ * inaccessible as the kernel reclaims it. */
+void *host_page(void) {
+  void *p = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  assert(p != MAP_FAILED);
+  return p;
+}
+void host_page_access(void *p, int on) {
+  assert(!mprotect(p, 4096, on ? PROT_READ | PROT_WRITE : PROT_NONE));
+}
+void host_page_free(void *p) { assert(!munmap(p, 4096)); }
 static int process_exit(void *p) {
   (void)p;
   return host_process_exiting;
