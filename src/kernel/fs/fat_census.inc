@@ -16,12 +16,16 @@ struct fat_background {
     unsigned depth, clear, wanted, copy, log;
     uint32_t cluster, length, needed, anchor, power, distance;
     uint32_t check, loaded, directory_loaded, entry_sector, entry_slot;
-    unsigned loaded_count, window_budget;
+    unsigned loaded_count, directory_count, window_budget;
+    uint32_t name_start;
+    unsigned name_total, name_expected;
+    uint8_t name_sum;
+    uint16_t name[260];
     uint32_t published, original_last, original_a, original_b, pos;
     uint32_t reclaim_first, reclaim_count;
     bool reclaim_loaded;
-    bool repair, reclaim, root, directory, log_file, publish;
-    uint8_t directory_bytes[512];
+    bool repair, reclaim, root, directory, log_file, publish, turn_io;
+    uint8_t directory_bytes[128u*512u];
 };
 static void background_end(struct fat_volume *v) {
     struct fat_background *b=v->census->background;
@@ -43,6 +47,7 @@ static int background_pair(struct fat_volume *v,uint32_t c,uint32_t *a,uint32_t 
     uint32_t sec=c/128;
     uint8_t *runs=v->census->runs;
     if (b->loaded==UINT32_MAX || sec<b->loaded || sec-b->loaded>=b->loaded_count) {
+        if (b->turn_io) return 1; /* yield before a second cold window */
         unsigned first=sec/b->window_budget*b->window_budget;
         unsigned count=v->fat_sectors-first;if (count>b->window_budget) count=b->window_budget;
         int e=census_read(v,v->reserved+(uint64_t)v->active_fat*v->fat_sectors+first,count,runs);
@@ -51,6 +56,7 @@ static int background_pair(struct fat_volume *v,uint32_t c,uint32_t *a,uint32_t 
             if ((e=census_read(v,v->reserved+(uint64_t)v->fat_sectors+first,count,runs+64u*512u))) return e;
         } else memcpy(runs+64u*512u,runs,count*512u);
         b->loaded=first;b->loaded_count=count;
+        b->turn_io=true;
     }
     unsigned off=(sec-b->loaded)*512+(c%128)*4;
     *a=fs_rd32(runs+off)&0x0fffffffu;
@@ -59,10 +65,37 @@ static int background_pair(struct fat_volume *v,uint32_t c,uint32_t *a,uint32_t 
 static void background_tree(struct fat_volume *v,struct fat_background *b) {
     b->depth=1;b->stack[0]=(struct background_dir){.dir=v->root,.cluster=v->root};
     b->directory_loaded=b->loaded=UINT32_MAX;b->phase=BG_TREE;
+    b->name_total=b->name_expected=0;
     if (!b->repair) {
         b->root=b->directory=true;b->cluster=b->anchor=v->root;
         b->length=b->distance=b->needed=0;b->power=1;b->phase=BG_CHAIN;
     }
+}
+/* Read ahead only through consecutive clusters whose links are already in
+ * the validated mirrored FAT window. No speculative data from another file,
+ * no extra FAT I/O, and no more than the caller's directory-sector budget. */
+static unsigned background_directory_run(struct fat_volume *v,struct fat_background *b,
+                                          uint32_t cluster,unsigned offset) {
+    unsigned count=v->spc-offset;
+    unsigned limit=2u*b->window_budget; /* same total sectors as two FAT copies */
+    while (count<limit) {
+        uint32_t sector=cluster/128;
+        if (b->loaded==UINT32_MAX || sector<b->loaded || sector-b->loaded>=b->loaded_count) break;
+        unsigned at=(sector-b->loaded)*512+(cluster%128)*4;
+        const uint8_t *runs=v->census->runs;
+        uint32_t a=fs_rd32(runs+at)&0x0fffffffu;
+        uint32_t other=fs_rd32(runs+64u*512u+at)&0x0fffffffu;
+        if (a!=other || a!=cluster+1 || !valid(v,a)) break;
+        cluster=a;count+=v->spc;
+    }
+    return count>limit ? limit : count;
+}
+static int background_name_end(struct fat_volume *v,struct fat_background *b) {
+    if (b->name_total) {
+        v->lfn_orphans++;
+        if (v->strict_names) return -FS_EILSEQ;
+    }
+    b->name_expected=b->name_total=0;return 0;
 }
 static int background_next(struct fat_volume *v,struct fat_background *b) {
     if (!b->depth) {
@@ -76,23 +109,60 @@ static int background_next(struct fat_volume *v,struct fat_background *b) {
     if (ci>=v->clusters) return corrupt(v,"directory_limit",d->dir);
     if (ci!=d->ci) {
         uint32_t a,other;int e=background_pair(v,d->cluster,&a,&other);if (e) return e;
-        if (eoc(v,a)) { b->depth--;return 0; }
+        if (eoc(v,a)) { if ((e=background_name_end(v,b))) return e;b->depth--;return 0; }
         if (!valid(v,a)) return corrupt(v,"chain_link",a);
         d->cluster=a;d->ci++;return 0;
     }
     uint32_t sec=cluster_sector(v,d->cluster)+(d->cursor/16)%v->spc;
-    if (b->directory_loaded!=sec) {
-        int e=census_read(v,sec,1,b->directory_bytes);if (e) return e;
-        b->directory_loaded=sec;
+    if (b->directory_loaded==UINT32_MAX || sec<b->directory_loaded || sec-b->directory_loaded>=b->directory_count) {
+        if (b->turn_io) return 1;
+        unsigned count=background_directory_run(v,b,d->cluster,(d->cursor/16)%v->spc);
+        int e=census_read(v,sec,count,b->directory_bytes);if (e) return e;
+        b->directory_loaded=sec;b->directory_count=count;b->turn_io=true;
     }
-    const uint8_t *raw=b->directory_bytes+(d->cursor%16)*32;
+    const uint8_t *raw=b->directory_bytes+(sec-b->directory_loaded)*512+(d->cursor%16)*32;
     uint32_t index=d->cursor++;
-    if (!raw[0]) { b->depth--;return 0; }
-    if (raw[0]==0xe5 || raw[11]==15 || (raw[11]&FAT_ATTR_VOLUME)) return 0;
+    if (!raw[0]) { int e=background_name_end(v,b);if (e) return e;b->depth--;return 0; }
+    if (raw[0]==0xe5 || (raw[11]!=15 && (raw[11]&FAT_ATTR_VOLUME))) return background_name_end(v,b);
+    if (raw[11]==15) {
+        unsigned ord=raw[0]&31;
+        if (raw[0]&64) {
+            int e=background_name_end(v,b);if (e) return e;
+            b->name_total=b->name_expected=ord;b->name_sum=raw[13];b->name_start=index;
+            memset(b->name,0xff,sizeof(b->name));
+        }
+        if (!ord || ord>20 || ord!=b->name_expected || raw[0]&(0x80|0x20) ||
+            raw[12] || fs_rd16(raw+26) || raw[13]!=b->name_sum) {
+            v->lfn_invalid++;if (v->strict_names) return -FS_EILSEQ;
+            b->name_expected=b->name_total=0;return 0;
+        }
+        for (unsigned k=0;k<13;k++) b->name[(ord-1)*13+k]=fs_rd16(raw+lfn_offsets[k]);
+        b->name_expected--;return 0;
+    }
     memset(&b->file,0,sizeof(b->file));
     int e=alias_decode(raw,b->file.alias);if (e) return corrupt(v,"directory_alias",d->dir);
-    if (path_equal(b->file.alias,".") || path_equal(b->file.alias,"..")) return 0;
     memcpy(b->file.name,b->file.alias,strlen(b->file.alias)+1);
+    b->file.lfn_index=index;
+    if (b->name_total && !b->name_expected && b->name_sum==checksum(raw)) {
+        unsigned n=0;while (n<b->name_total*13 && b->name[n] && b->name[n]!=0xffff) n++;
+        bool ok=n>0 && n<=255;
+        if (n<b->name_total*13) {
+            if (b->name[n]!=0) ok=false;
+            for (unsigned k=n+1;k<b->name_total*13;k++) if (b->name[k]!=0xffff) ok=false;
+        }
+        if (ok && !path_from_ucs2(b->name,n,b->file.name,sizeof(b->file.name)) &&
+            !path_validate_name(b->file.name,b->name,&n)) {
+            b->file.lfn_index=b->name_start;b->file.lfn_count=(uint8_t)b->name_total;
+        } else {
+            v->lfn_invalid++;if (v->strict_names) return -FS_EILSEQ;
+            memcpy(b->file.name,b->file.alias,strlen(b->file.alias)+1);
+        }
+    } else if (b->name_total) {
+        if (b->name_expected) v->lfn_orphans++;else v->lfn_bad_checksum++;
+        if (v->strict_names) return -FS_EILSEQ;
+    }
+    b->name_total=b->name_expected=0;
+    if (path_equal(b->file.alias,".") || path_equal(b->file.alias,"..")) return 0;
     decode_entry(v,raw,&b->file);b->file.parent=d->dir;b->file.index=index;
     if (b->file.attr&0xc0) return corrupt(v,"directory_attributes",b->file.first);
     b->directory=(b->file.attr&FAT_ATTR_DIR)!=0;b->root=false;
@@ -120,8 +190,9 @@ static int background_next(struct fat_volume *v,struct fat_background *b) {
 }
 static int background_chain(struct fat_volume *v,struct fat_background *b) {
     uint32_t c=b->cluster,a,other;
-    if (!valid(v,c) || b->length>=v->clusters || scan_owned(v,&b->scan,c,true)) return corrupt(v,"chain_owner",c);
+    if (!valid(v,c) || b->length>=v->clusters) return corrupt(v,"chain_owner",c);
     int e=background_pair(v,c,&a,&other);if (e) return e;
+    if (scan_owned(v,&b->scan,c,true)) return corrupt(v,"chain_owner",c);
     b->length++;
     if (c>=b->scan.begin && c<b->scan.end && a!=other) {
         if (!b->directory && b->length==b->needed && eof_detach(v,c,a,other)) v->ro_reasons|=FAT_RO_DIRTY;
@@ -258,7 +329,7 @@ static int background_reclaim(struct fat_volume *v,struct fat_background *b,unsi
 }
 static int background_step(struct fat_volume *v,unsigned budget) {
     struct fat_background *b=v->census->background;int e=0;
-    b->window_budget=budget;
+    b->window_budget=budget;b->turn_io=false;
     switch (b->phase) {
     case BG_ALLOC:
         if (b->scan.page_count<b->wanted) {
@@ -266,7 +337,10 @@ static int background_step(struct fat_volume *v,unsigned budget) {
             if (page) { b->scan.pages[b->scan.page_count++]=page;return 0; }
             if (!b->scan.page_count) {
                 v->scan_available_bytes=v->cache->workspace_pages*4096;
-                if (!v->scan_available_bytes || (e=cache_workspace_begin(v->cache,v->scan_available_bytes))) return e ? e : -FS_ENOMEM;
+                if (!v->scan_available_bytes) return -FS_ENOMEM;
+                e=cache_workspace_begin(v->cache,v->scan_available_bytes);
+                if (e==-FS_EBUSY) return 0; /* another census owns it across turns */
+                if (e) return e;
                 b->scan.workspace=true;
             }
         }
@@ -283,19 +357,18 @@ static int background_step(struct fat_volume *v,unsigned budget) {
         b->reclaim_loaded=false;
         memset(b->scan.log_eof,0,sizeof(b->scan.log_eof));v->scan_passes++;background_tree(v,b);return 0;
     }
-    case BG_TREE: e=background_next(v,b);break;
+    case BG_TREE:
     case BG_CHAIN:
     case BG_LAST: {
-        /* One contiguous mirrored window per turn, then consume its cached
-         * links together. Pacing is per window, never per cluster. CPU work
-         * is bounded too, even for a chain that revisits the same window. */
-        enum background_phase phase=b->phase;
+        /* Batch slots, empty files and cached chain links in the same turn.
+         * One directory or mirrored FAT window may be read; the remaining
+         * work is resident, with a CPU bound even for cyclic/dense trees. */
         for (unsigned work=0;work<budget*128u;work++) {
-            e=phase==BG_CHAIN ? background_chain(v,b) : background_last(v,b);
-            if (e || b->phase!=phase) break;
+            e=b->phase==BG_TREE ? background_next(v,b) :
+                b->phase==BG_CHAIN ? background_chain(v,b) : background_last(v,b);
+            if (e==1) { e=0;break; } /* next cold window belongs to next turn */
+            if (e || (b->phase!=BG_TREE && b->phase!=BG_CHAIN && b->phase!=BG_LAST)) break;
             if (!(work%128)) fs_service();
-            uint32_t sector=b->cluster/128;
-            if (sector<b->loaded || sector-b->loaded>=b->loaded_count) break;
         }
         break;
     }

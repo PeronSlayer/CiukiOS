@@ -14,6 +14,8 @@ struct media {
     bool dirty, diff, cross, cycle, orphan, bad, fail_read, cross_high, live_diff;
     bool excess, eof_diff, eof_reverse, empty_file, tail_diff, far_tail;
     bool invalid_hints, logs, broken_log, large_directory;
+    unsigned directory_clusters;
+    bool directory_lfn;
     struct { uint64_t lba;uint8_t bytes[512]; } changes[64];
 };
 static char memory_record[256];
@@ -66,11 +68,25 @@ static int read_blocks(struct blkdev *d,uint64_t lba,uint32_t n,void *out) {
     }
     if(m->large_directory) for(unsigned i=0;i<n;i++) {
         uint64_t sec=lba+i;
+        unsigned clusters=m->directory_clusters ? m->directory_clusters : 64;
         if ((sec>=m->data && sec<m->data+m->spc) ||
-            (sec>=m->data+98*m->spc && sec<m->data+161*m->spc)) {
+            (sec>=m->data+98*m->spc && sec<m->data+(97+clusters)*m->spc)) {
             uint8_t *b=buf+i*512;memset(b,0,512);
             for(unsigned slot=0;slot<16;slot++)b[slot*32]=0xe5;
-            if(sec==m->data+161*m->spc-1) {
+            if (m->directory_lfn) for(unsigned slot=0;slot<16;slot+=2) {
+                unsigned ordinal=(unsigned)(sec-m->data)*8+slot/2;
+                uint8_t *lfn=b+slot*32,*short_entry=lfn+32;
+                char alias[12],name[14];
+                snprintf(alias,sizeof(alias),"F%07uDAT",ordinal);
+                snprintf(name,sizeof(name),"f%07u.dat",ordinal);
+                memset(lfn,0,64);memcpy(short_entry,alias,11);short_entry[11]=FAT_ATTR_ARCHIVE;
+                uint8_t sum=0;for(unsigned k=0;k<11;k++)sum=(uint8_t)(((sum&1)?128:0)+(sum>>1)+short_entry[k]);
+                lfn[0]=0x41;lfn[11]=15;lfn[13]=sum;
+                static const unsigned offsets[]={1,3,5,7,9,14,16,18,20,22,24,28,30};
+                for(unsigned k=0;k<13;k++)fs_wr16(lfn+offsets[k],k<12 ? (uint8_t)name[k] : 0);
+            }
+            if(sec==m->data+(97+clusters)*m->spc-1) {
+                b[14*32]=0xe5;
                 b+=15*32;memset(b,0,32);memcpy(b,"FIRST   BIN",11);b[11]=FAT_ATTR_ARCHIVE;fs_wr16(b+26,3);fs_wr32(b+28,512);
             }
         }
@@ -79,8 +95,9 @@ static int read_blocks(struct blkdev *d,uint64_t lba,uint32_t n,void *out) {
         put_fat(m,buf,lba,n,f,0,0x0ffffff8);put_fat(m,buf,lba,n,f,1,m->dirty ? EOC&~0x08000000u : EOC);
         put_fat(m,buf,lba,n,f,2,EOC);put_fat(m,buf,lba,n,f,3,m->cycle ? 4 : EOC);
         if(m->large_directory) {
+            unsigned clusters=m->directory_clusters ? m->directory_clusters : 64;
             put_fat(m,buf,lba,n,f,2,100);
-            for(uint32_t c=100;c<=162;c++)put_fat(m,buf,lba,n,f,c,c==162 ? EOC : c+1);
+            for(uint32_t c=100;c<99+clusters;c++)put_fat(m,buf,lba,n,f,c,c==98+clusters ? EOC : c+1);
         }
         if(m->logs) {
             put_fat(m,buf,lba,n,f,3,m->eof_diff && f==1 ? EOC : 6);

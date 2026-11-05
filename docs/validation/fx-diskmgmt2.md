@@ -59,6 +59,26 @@ conservative device command/seek model for a populated 1 GiB file.
 Write activation after an established proof reads only
 its flag sectors, without allocating full FAT windows or read-ahead.
 Explicit consistency checks and Setup retain their synchronous proof path.
+Review 1405 follow-up: the Microsoft FAT specification, pp. 26–29, pairs
+contiguous LFN slots with their short entry by ordinal and checksum. Recovery
+must retain that complete namespace record when publishing changed allocation
+metadata; alias-only publication loses the slots needed by a later unlink.
+The background walker decodes that pairing across sector/turn boundaries.
+Directory slots and cached chain links share a bounded CPU turn, with
+one cold read window per turn. Directory read-ahead crosses only FAT-proven
+consecutive clusters, at most 128 sectors at budget 64 (the same total as
+two mirrored FAT windows). A recovery-private 64 KiB buffer retains that run;
+the turn consumes at most `budget * 128` slot/link steps, with service points.
+This removes the
+worker's 20 ms delay per slot without weakening ownership validation or the
+device duty cycle. A 65,536-slot directory is covered through the production
+scheduler, with deleted slots and with valid LFN/empty-file pairs; all proof,
+repair and ownership-reconstruction phases finish within the regression's
+90-second conservative device model (including the 25% duty cycle), with
+less than 10 seconds of scheduled delay. Host execution has a separate
+5-second wall limit; these are host/model bounds, not hardware measurements.
+A busy reserved bitmap workspace is temporary contention:
+the waiting volume keeps its census and retries on its next scheduled turn.
 The background worker performs no disk I/O in Setup, even after destination
 publication starts that worker. Deferred fixed-volume recovery requires an
 explicit write-activation request tied to the same medium, the live VFS mount,

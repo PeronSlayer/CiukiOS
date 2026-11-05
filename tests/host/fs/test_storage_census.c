@@ -13,6 +13,9 @@ struct ciuki_boot_info g_boot;
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t changed=PTHREAD_COND_INITIALIZER;
 static bool parked,released;
+static bool no_bitmap_pages;
+void *__real_fs_normal_page_alloc(void);
+void *__wrap_fs_normal_page_alloc(void) { return no_bitmap_pages ? 0 : __real_fs_normal_page_alloc(); }
 static int paused_read(struct blkdev *d,uint64_t lba,uint32_t count,void *buf)
 {
     pthread_mutex_lock(&lock);parked=true;pthread_cond_broadcast(&changed);
@@ -46,6 +49,74 @@ static void ownership_transfer(struct storage *s,struct media *m)
     assert(!storage_disk_control(s,1,&admin,DISK_LEASE_RELEASE,&q,sizeof(q)));
     puts("PASS recovery/editor race: lease waits for in-flight unlocked census I/O, then every background turn performs zero I/O until release");
 }
+static void directory_schedule(bool lfn)
+{
+    struct media m;init(&m,4,64);m.dirty=m.large_directory=true;
+    m.directory_clusters=64;m.directory_lfn=lfn; /* exactly 65,536 slots */
+    struct storage *s=storage_get();assert(!storage_setup(s,128*1024));
+    assert(!storage_add_disk(s,1,&m.dev));
+    struct storage_volume *v=&s->volumes[3];v->fat.strict_names=true;
+    uint64_t published_cost=m.command_ms;
+    assert(!storage_enable_write(s,3));
+    unsigned turns=0;uint64_t paced_ms=0;uint32_t began=fs_now_ms();
+    while (v->fat.census && turns<1000) {
+        uint32_t due=v->census_next_ms ? v->census_next_ms : fs_now_ms();
+        unsigned reads=m.read_sectors;uint64_t cost=m.command_ms;
+        if (v->census_next_ms) {
+            (void)storage_census_service(s,due-1);assert(reads==m.read_sectors);
+        }
+        (void)storage_census_service(s,due);turns++;
+        assert(m.read_sectors-reads<=128 && m.command_ms-cost<=8u*120u);
+        uint32_t end=fs_now_ms();
+        if ((int32_t)(v->census_next_ms-end)>0) paced_ms+=v->census_next_ms-end;
+    }
+    assert(!v->fat.census && !v->fat.readonly && v->fat.dirty_recovered);
+    assert(!v->fat.lfn_invalid && !v->fat.lfn_orphans && !v->fat.lfn_bad_checksum);
+    /* Measure the read-only interval from publication through activation.
+     * Discovery before publication has its independent bounded-mount proof. */
+    uint64_t total=paced_ms+4*(m.command_ms-published_cost);
+    printf("directory schedule lfn=%u turns=%u delay=%llu modeled_readonly_ms=%llu host=%u\n",lfn,turns,
+        (unsigned long long)paced_ms,(unsigned long long)total,fs_now_ms()-began);
+    assert(turns<400 && paced_ms<10000 && total<90000 && fs_now_ms()-began<5000);
+    storage_destroy(s);assert(!fs_host_memory_live());
+    puts("PASS production directory schedule: 65,536 slots, full validation/repair/reconstruction, bounded turns, real deadlines, no per-slot pacing");
+}
+static void shared_workspace(void)
+{
+    struct media a,b;init(&a,4,64);init(&b,4,64);a.dirty=b.dirty=true;
+    struct storage *s=storage_get();assert(!storage_setup(s,128*1024));
+    assert(!storage_add_disk(s,1,&a.dev) && !storage_add_disk(s,2,&b.dev));
+    assert(!storage_enable_write(s,3) && !storage_enable_write(s,4));
+    no_bitmap_pages=true;
+    bool waited=false;unsigned turns=0;
+    while ((s->volumes[3].fat.census || s->volumes[4].fat.census) && turns++<1000) {
+        uint32_t due=fs_now_ms();
+        for(unsigned d=3;d<=4;d++) if(s->volumes[d].fat.census) {
+            uint32_t next=s->volumes[d].census_next_ms;
+            /* Admit BOTH due volumes on this service call. Picking only
+             * the earliest synthetic deadline can keep serving one letter
+             * until completion before the other ever requests a bitmap. */
+            if((int32_t)(next-due)>0)due=next;
+        }
+        /* Both have attempted fallback while exactly one owns the shared
+         * workspace. Observe before service: the owner may finish in it. */
+        if(s->cache.workspace_in_use && s->volumes[3].fat.census && s->volumes[4].fat.census &&
+            s->volumes[3].fat.scan_available_bytes && s->volumes[4].fat.scan_available_bytes) waited=true;
+        (void)storage_census_service(s,due);
+    }
+    no_bitmap_pages=false;
+    if(!waited || turns>=1000 || s->cache.workspace_in_use)
+        fprintf(stderr,"workspace retry: waited=%u turns=%u busy=%u D:census=%u pending=%u complete=%u E:census=%u pending=%u complete=%u\n",
+            waited,turns,s->cache.workspace_in_use,s->volumes[3].fat.census!=0,s->volumes[3].fat.mount_pending,s->volumes[3].fat.scan_complete,
+            s->volumes[4].fat.census!=0,s->volumes[4].fat.mount_pending,s->volumes[4].fat.scan_complete);
+    assert(waited && turns<1000 && !s->cache.workspace_in_use);
+    for(unsigned d=3;d<=4;d++) {
+        struct fat_volume *v=&s->volumes[d].fat;
+        assert(!v->census && v->scan_complete && v->dirty_recovered && !v->readonly);
+    }
+    storage_destroy(s);assert(!fs_host_memory_live());
+    puts("PASS simultaneous fallback scans: second census retries EBUSY, acquires released workspace and becomes writable, no lost census or leaked pages");
+}
 int main(void)
 {
     struct media m;init(&m,4,8);m.dirty=true;m.chain_length=262144;
@@ -75,5 +146,6 @@ int main(void)
     assert(turns<600 && total<360000);
     printf("PASS storage worker 1 GiB file / 4 KiB clusters: turns=%u scheduled_delay_ms=%llu modeled_total_ms=%llu (<6 minutes, including 25%% device duty), bounded turns and real due checks\n",
         turns,(unsigned long long)paced_ms,(unsigned long long)total);
-    storage_destroy(s);assert(!fs_host_memory_live());return 0;
+    storage_destroy(s);assert(!fs_host_memory_live());
+    directory_schedule(false);directory_schedule(true);shared_workspace();return 0;
 }
