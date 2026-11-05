@@ -3336,6 +3336,19 @@ _Static_assert(__builtin_offsetof(struct ciuki_display_engine_info, native) == 1
 /* G12: input-grant-only keyboard policy; no new syscall. */
 #define INPUT_TOUCHPAD_GET 0x4906u
 #define INPUT_TOUCHPAD_SET 0x4907u
+/* Active input-grant-only pointer hand-over. GET returns the last published
+ * screen hotspot (initially centred), clamped to the current mode. SET is
+ * generation checked and accepts only on-screen coordinates. No input state
+ * or cursor image crosses console domains. */
+#define INPUT_POINTER_GET 0x4908u
+#define INPUT_POINTER_SET 0x4909u
+struct ciuki_pointer_position {
+    uint32_t size;
+    uint32_t generation;
+    int32_t x;
+    int32_t y;
+};
+_Static_assert(sizeof(struct ciuki_pointer_position)==16,"pointer position size");
 struct ciuki_touchpad_settings {
     uint32_t version;
     uint32_t size;

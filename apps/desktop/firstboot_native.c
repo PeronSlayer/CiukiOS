@@ -1,6 +1,8 @@
-/* SPDX-License-Identifier: MIT -- native pre-session adapter. */
+/* SPDX-License-Identifier: MIT -- native active-session adapter. */
 #include "firstboot.h"
+#include "firstboot_frame.h"
 #include "desktop.h"
+#include "../libdeskui/screen.h"
 #include "sound_storage.h"
 #include "catalog.h"
 #include "../../sdk/sysroot-overlay/include/ciuki/audio.h"
@@ -169,14 +171,31 @@ int desk_firstboot(struct desktop *d)
     struct firstboot f;int r=fb_begin(&f,&h);
     if(r<=0){if(r<0)record(NULL,"[firstboot] state=unreadable result=failed");return 0;}
     if(d->width<640 || d->height<480){record(NULL,"[firstboot] display=too_small result=failed");return 0;}
-    int mx=320,my=240,ox=(d->width-640)/2,oy=(d->height-480)/2;
+    (void)desk_theme_poll(DESK_SETTINGS_PATH,milliseconds()*1000000ull);
+    struct fb_frame frame={.view=&f,.dpi=du_screen_dpi(d,640,480),.canvas=malloc(640*480*4)};
+    if(!frame.canvas){record(NULL,"[firstboot] canvas=unavailable result=failed");return 0;}
+    int ox,oy;fb_frame_origin(d,&frame,&ox,&oy);
+    d->system_paint=fb_frame_paint; d->system_context=&frame;
+    d->cursor_shape=DESK_CURSOR_ARROW;
+    du_screen_resync(d);
+    int presented=0,failed=0;
     while(!f.done){
         fb_tick(&f,milliseconds());
         struct ciuki_input_event events[16];int count=ciuki_input_read(d->input,events,16);
         if(count<0 && errno!=EAGAIN && errno!=EINTR){record(NULL,"[firstboot] input=closed result=failed");break;}
         for(int i=0;i<count;i++){
             struct ciuki_input_event *e=&events[i];
-            if(e->type==CIUKI_INPUT_MOTION){mx+=e->value;my+=e->value2;if(mx<0)mx=0;if(mx>639)mx=639;if(my<0)my=0;if(my>479)my=479;}
+            if(e->type==CIUKI_INPUT_RESYNC){presented=0;du_screen_resync(d);(void)desk_pointer_sync(d);}
+            if(e->type==CIUKI_INPUT_MOTION){
+                if(desk_pointer_sync(d))continue;
+                int64_t x=(int64_t)d->mouse_x+e->value,y=(int64_t)d->mouse_y+e->value2;
+                d->mouse_x=x<0?0:x>=d->width?(int)d->width-1:(int)x;
+                d->mouse_y=y<0?0:y>=d->height?(int)d->height-1:(int)y;
+                desk_cursor_motion(d);
+            }
+            if(!presented)continue;
+            int w=(640*(int)frame.dpi+48)/96,h=(480*(int)frame.dpi+48)/96;
+            int mx=((2*(d->mouse_x-ox)+1)*640)/(2*w),my=((2*(d->mouse_y-oy)+1)*480)/(2*h);
             int activate=0;
             if(e->type==CIUKI_INPUT_KEY && e->value==1){
                 if(e->code==0x0f)f.focus=(f.focus+1)%3;
@@ -190,13 +209,19 @@ int desk_firstboot(struct desktop *d)
             }
             if(activate){if(f.focus==2)fb_finish(&f);else fb_action(&f,f.focus);}
         }
-        struct du_canvas canvas={d->pixels,d->width,d->height,{0,0,d->width,d->height}};
-        fb_draw(&f,&canvas,d->portrait);
-        for(int y=0;y<12;y++)for(int x=0;x<=y/2;x++)du_fill(&canvas,(struct du_rect){ox+mx+x,oy+my+y,1,1},!x||x==y/2?0:0xffffff);
-        struct ciuki_rect rect={.width=(unsigned)d->width,.height=(unsigned)d->height};
-        if(ciuki_present(d->display,d->output,&rect)){record(NULL,"[firstboot] present=failed result=failed");break;}
+        d->now_ns=milliseconds()*1000000ull;
+        fb_frame_update(&frame,d->portrait);
+        du_screen_damage(d);
+        int draw=desk_redraw(d);
+        presented=draw>=0 && d->frame_valid && d->scanout_valid && !d->damage.count &&
+            !d->present_damage.count && !d->cursor_dirty && !d->recovering_fence;
+        if(draw<0 && !failed)record(NULL,"[firstboot] present=retry");
+        failed=draw<0;
         struct timespec pause={.tv_sec=0,.tv_nsec=20000000};nanosleep(&pause,NULL);
     }
     cancel_service(&native,FB_SOUND);
+    free(frame.canvas);
+    d->system_paint=NULL; d->system_context=NULL;
+    desk_render_release(d); du_screen_damage(d);
     return (int)native.actions;
 }

@@ -2085,6 +2085,39 @@ static void test_native_cwd_children(void)
     assert(!rmdir(root));free(jobs);free(d);
     puts("PASS fx-os-session real native children: concurrent cwd snapshots, argv beyond six, spaces/empty argument, missing cwd, unchanged desktop cwd");
 }
+static unsigned firstboot_calls,firstboot_pointer_reads;
+static int firstboot_suspended=1;
+static int firstboot_position(struct desktop *d,int publish)
+{
+    (void)d;assert(!publish);firstboot_pointer_reads++;
+    return firstboot_suspended ? -EBUSY : 0;
+}
+static void test_firstboot_activation(void)
+{
+    struct desktop *d=calloc(1,sizeof(*d));assert(d);
+    d->logon_session=1;d->pointer_position=firstboot_position;
+    int pending=1;
+    /* The initial frame is attempted with suspended grants. The wizard
+     * returns immediately, allowing the normal loop to send readiness. */
+    assert(!firstboot_turn(d,&pending,0));
+    assert(pending&&!firstboot_calls&&!firstboot_pointer_reads);
+    /* Readiness alone is insufficient: LOGON has not activated the grants.
+     * Repeated service turns stay nonblocking and leave first boot pending. */
+    for(unsigned i=0;i<3;i++)assert(!firstboot_turn(d,&pending,1));
+    assert(pending&&!firstboot_calls&&firstboot_pointer_reads==3);
+    firstboot_suspended=0;
+    assert(!firstboot_turn(d,&pending,1));
+    assert(!pending&&firstboot_calls==1&&firstboot_pointer_reads==4);
+    assert(!firstboot_turn(d,&pending,1)&&firstboot_calls==1&&firstboot_pointer_reads==4);
+    /* Missing grant adapters cannot start a session wizard; a standalone
+     * desktop has no LOGON activation handshake and still runs first boot. */
+    d->pointer_position=NULL;pending=1;
+    assert(!firstboot_turn(d,&pending,1)&&pending&&firstboot_calls==1);
+    d->logon_session=0;
+    assert(!firstboot_turn(d,&pending,0)&&!pending&&firstboot_calls==2);
+    free(d);
+    puts("PASS firstboot scheduler: readiness before wizard, suspended GET stays pending, active grant starts once");
+}
 int main(int argc,char **argv)
 {
     if(argc==10 && !strcmp(argv[1],"--native-child")) {
@@ -2094,6 +2127,7 @@ int main(int argc,char **argv)
     if(argc==2 && !strcmp(argv[1],"--native-cwd")){test_native_cwd_children();return 0;}
 
     if (argc==2 && !strcmp(argv[1],"--files-computer")) { test_files_computer_launchers(); return 0; }
+    test_firstboot_activation();
     #ifndef DESK_FOOTPRINT_TEST
     test_custom_launch_result();
     test_session_recovery_worker();
@@ -2293,5 +2327,7 @@ int ciuki_display_set(uint16_t id)
     startup_display_last_mode=id; startup_display_sets++; return startup_display_error;
 }
 
-/* This desktop fixture has no installed SETUP.STATE. */
-int desk_firstboot(struct desktop *d) { (void)d; return 0; }
+/* The native fixture exercises the real wizard; this scheduler fixture
+ * checks that the potentially blocking call occurs only after activation. */
+int desk_firstboot(struct desktop *d)
+{ assert(!d->logon_session||!firstboot_suspended);firstboot_calls++;return 0; }

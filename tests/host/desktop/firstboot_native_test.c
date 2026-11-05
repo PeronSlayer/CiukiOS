@@ -4,6 +4,32 @@
 static unsigned synced,fail_sync,net_calls,audio_calls,accel_caps=1;
 static const char *accel_reason="active";
 static int entropy_pending,network_pending;
+static unsigned loop_reads,loop_move_fail,loop_uploads,loop_pointer_reads,loop_pointer_sets;
+static struct desktop *loop_desktop;
+static int loop_position(struct desktop *d,int publish)
+{
+    assert(d==loop_desktop);
+    if(publish){loop_pointer_sets++;assert(d->mouse_x==123&&d->mouse_y==234);}
+    else{loop_pointer_reads++;d->mouse_x=123;d->mouse_y=234;}
+    return 0;
+}
+int ciuki_input_read(int fd,struct ciuki_input_event *events,uint32_t cap)
+{
+    assert(loop_desktop&&fd==62&&cap==16&&++loop_reads<=5);
+    if(loop_reads==1)return 0;
+    if(loop_reads==2)assert(!loop_desktop->hw_cursor&&!loop_desktop->scanout_valid);
+    if(loop_reads>=3)assert(!loop_desktop->hw_cursor&&loop_desktop->scanout_valid&&loop_uploads);
+    events[0]=(struct ciuki_input_event){.type=CIUKI_INPUT_KEY,.code=0x44,.value=1};return 1;
+}
+static int loop_accel(int fd,const struct ciuki_accel_request *q)
+{
+    assert(fd==61);
+    if(q->operation==CIUKI_ACCEL_QUERY)return 3;
+    if(q->operation==CIUKI_ACCEL_CURSOR_MOVE&&loop_move_fail){loop_move_fail--;return -EIO;}
+    return 0;
+}
+static int loop_present(int fd,int output,const struct ciuki_rect *rect)
+{assert(fd==61&&output==63&&rect->width&&rect->height);loop_uploads++;return 0;}
 int __real_fsync(int);
 int __wrap_fsync(int fd){synced++;if(fail_sync){errno=EIO;return -1;}return __real_fsync(fd);}
 /* The registry's engine record, as the kernel fills it: a bound driver
@@ -42,6 +68,7 @@ static void put(const char *path,const void *bytes,size_t count)
 static void dir(const char *path){assert(!mkdir(path,0700));}
 int main(void)
 {
+    setvbuf(stdout,NULL,_IONBF,0);
     dir(FB_ROOT "/SYSTEM");dir(FB_ROOT "/System");dir(FB_ROOT "/System/Registry");
     dir(FB_ROOT "/system");dir(FB_ROOT "/system/settings");dir(FB_ROOT "/system/sounds");dir(FB_ROOT "/dev");
     struct desktop d={.display=61,.accel_generation=7};struct native_fb n={.desktop=&d,.audio=-1};
@@ -90,6 +117,22 @@ int main(void)
     struct sound_scheme scheme;sound_defaults(&scheme);char path[160],full[512];assert(!sound_path(&scheme,SOUND_STARTUP,path,sizeof(path)));snprintf(full,sizeof(full),"%s%s",FB_ROOT,path);put(full,wav,sizeof(wav));put(FB_ROOT "/dev/audio","",0);
     int r=service(&n,FB_SOUND,1,text,sizeof(text));for(unsigned i=0;i<10&&r==-EAGAIN;i++)r=service(&n,FB_SOUND,0,text,sizeof(text));assert(!r&&audio_calls);cancel_service(&n,FB_SOUND);assert(n.audio==-1&&!n.wav);
     assert(!service(&n,FB_GAMES,1,text,sizeof(text))&&strstr(text,"5 bundled"));
+    /* Resume at the summary. A first-frame hardware pointer failure must
+     * preserve the wizard; F10 during recovery is ignored, then accepted
+     * after a complete software frame. The following tick records done. */
+    const char summary[]="phase=installed\nfirstboot=pending\nstep=accel result=ok\nstep=sound result=ok\n"
+        "step=network result=ok\nstep=games result=ok\nstep=entropy result=ok\nstep=clock result=ok\n";
+    put(FB_ROOT "/SYSTEM/SETUP.STATE",summary,sizeof(summary)-1);
+    du_screen_init(&d,640,480);d.display=61;d.input=62;d.output=63;d.accel_generation=7;
+    d.pixels=calloc(640*480,4);assert(d.pixels);d.accel=loop_accel;d.ops.present=loop_present;
+    d.logon_session=1;d.pointer_position=loop_position;
+    loop_desktop=&d;loop_move_fail=1;
+    assert(!desk_firstboot(&d)&&!loop_move_fail&&loop_reads>=4&&loop_uploads);
+    assert(loop_pointer_reads==1&&loop_pointer_sets&&d.mouse_x==123&&d.mouse_y==234);
+    char completed[512];
+    assert(read_file(FB_ROOT "/SYSTEM/SETUP.STATE",completed,sizeof(completed))>0&&strstr(completed,"firstboot=done"));
+    assert(!d.system_context&&!d.system_paint);desk_pointer_release(&d);free(d.pixels);
+    puts("PASS native firstboot loop: failed hardware cursor, input gated, software recovery, Finish, persisted completion");
     puts("PASS native firstboot: fsync failures, registry status/keyed retry request, real WAV/audio, network, entropy, RTC, games");
     return 0;
 }

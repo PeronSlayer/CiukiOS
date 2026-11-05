@@ -630,6 +630,7 @@ static void test_fences(struct gate *g, struct session *s)
     pid1(); struct grants_console_state st; grants_console_snapshot(&st);
     CHECK(st.neutral_pending && st.draining && !screen_is(0) &&
           present(g->ui_p, g->ui_display, g->ui_surface) == -EBUSY);
+    CHECK(grant_batch_authorized(g->ui_p, desktop_fd(g->ui_p, g->ui_display)) == -EBUSY);
     CHECK(enter_call(g->logon, s->id, CIUKI_SECURITY_SECURE_LOCK, &lock) == -EBUSY);
     fake_fullscreen = false; fake_present_lease = true;
     pid1(); CHECK(enter_call(g->logon, s->id, CIUKI_SECURITY_SECURE_LOCK, &lock) == -EBUSY && !screen_is(0));
@@ -641,11 +642,23 @@ static void test_fences(struct gate *g, struct session *s)
     usb_key(0x1e, 1); usb_key(0x1e, 0);
     CHECK(dos_events == events && !dos_grabs);
     drain_reader(g->ui_p, g->ui_input);
-    /* A user batch is refused while concealed; the trusted UI has no batch. */
+    /* Only the active domain can submit batches through the shared engine. */
     CHECK(grant_batch_authorized(s->dp, desktop_fd(s->dp, 4)) == -EBUSY);
-    CHECK(grant_batch_authorized(g->ui_p, desktop_fd(g->ui_p, g->ui_display)) == -EOPNOTSUPP);
+    CHECK(!grant_batch_authorized(g->ui_p, desktop_fd(g->ui_p, g->ui_display)));
+    struct desktop_description restricted=*desktop_fd(g->ui_p,g->ui_display);
+    restricted.owner++;
+    CHECK(grant_batch_authorized(g->ui_p,&restricted)==-EACCES);
+    restricted.owner--;restricted.maximum=0;
+    CHECK(grant_batch_authorized(g->ui_p,&restricted)==-EACCES);
+    restricted=*desktop_fd(g->ui_p,g->ui_input);
+    CHECK(grant_batch_authorized(g->ui_p,&restricted)==-EBADF);
+    enum proc_state saved_state=g->ui_p->state;
+    g->ui_p->state=PROC_ZOMBIE;
+    CHECK(grant_batch_authorized(g->ui_p,desktop_fd(g->ui_p,g->ui_display))==-ECANCELED);
+    g->ui_p->state=saved_state;
     CHECK(grants_display_suspend(true) == -EBUSY); /* no DOS/present handoff from a concealed desktop */
     CHECK(!leave_call(g->logon, &lock) && dos_resyncs);
+    CHECK(grant_batch_authorized(g->ui_p, desktop_fd(g->ui_p, g->ui_display)) == -EBUSY);
     dos_grab = false;
     usb_key(0x1e, 1); usb_key(0x1e, 0);
     CHECK(dos_events == events + 3); /* KEY down, TEXT, KEY up offered again */

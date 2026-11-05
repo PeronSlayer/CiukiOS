@@ -510,8 +510,25 @@ static void scenario_attention_restore(void)
 #endif
 
 /* ---- scenarios ------------------------------------------------------------ */
+static int pointer_call(struct process *p, uint32_t op, struct ciuki_pointer_position *pos, unsigned bytes)
+{
+    int32_t input=-1;
+    for (int32_t fd=0;fd<CIUKI_OPEN_MAX;fd++) {
+        struct desktop_description *d=desktop_fd(p,fd);
+        if (d && d->kind==DESKTOP_INPUT) input=fd;
+    }
+    CHECK(input>=0);
+    desktop_select(thread_of(p));
+    CHECK(!ua_write(p->memory,U_OUT,pos,sizeof(*pos)));
+    int e=grant_input_devctl(p,input,op,U_OUT,bytes);
+    if (!e && op==INPUT_POINTER_GET) CHECK(!ua_read(p->memory,pos,U_OUT,sizeof(*pos)));
+    park();
+    return e;
+}
 static void scenario_ready(void)
 {
+    /* This service harness otherwise needs no physical framebuffer. */
+    device.width=640; device.height=480; device.generation=1;
     boot(1);
     active();
     CHECK(logon.autologon_done && logon.session.blank && !strcmp(logon.session.name, "CiukiUser"));
@@ -521,6 +538,24 @@ static void scenario_ready(void)
     CHECK(!strcmp(last_profile, "/Windows/Profiles/u000003e8") && owner_verifies == 1);
     /* The session desktop keeps the interim desktop's termination authority (spawn.c). */
     struct process *dp = proc_find(logon.session.launch[0].pid); int authority = 0;
+    struct ciuki_pointer_position pos={.size=sizeof(pos)};
+    CHECK(!pointer_call(dp,INPUT_POINTER_GET,&pos,sizeof(pos)));
+    pos.x=31;pos.y=27;
+    CHECK(!pointer_call(dp,INPUT_POINTER_SET,&pos,sizeof(pos)));
+    device.width=device.height=16;
+    CHECK(!pointer_call(dp,INPUT_POINTER_GET,&pos,sizeof(pos)) && pos.x==15 && pos.y==15);
+    device.width=640; device.height=480;
+    CHECK(!pointer_call(dp,INPUT_POINTER_GET,&pos,sizeof(pos)) && pos.x==31 && pos.y==27);
+    pos.size--;
+    CHECK(pointer_call(dp,INPUT_POINTER_GET,&pos,sizeof(pos))==-EINVAL);
+    pos.size++;
+    CHECK(pointer_call(ui_p,INPUT_POINTER_GET,&pos,sizeof(pos))==-EBUSY);
+    CHECK(pointer_call(ui_p,INPUT_POINTER_SET,&pos,sizeof(pos))==-EBUSY);
+    CHECK(pointer_call(dp,INPUT_POINTER_SET,&pos,sizeof(pos)-1)==-EINVAL);
+    pos.generation++;
+    CHECK(pointer_call(dp,INPUT_POINTER_SET,&pos,sizeof(pos))==-EAGAIN);
+    pos.generation--;pos.x=-1;
+    CHECK(pointer_call(dp,INPUT_POINTER_SET,&pos,sizeof(pos))==-EINVAL);
     for (unsigned i = 0; i < CIUKI_OPEN_MAX; i++) authority += dp->fds[i].object && proc_authority_object(dp->fds[i].object);
     CHECK(authority == 1);
     struct lgn_state st = state();
@@ -553,8 +588,14 @@ static void scenario_ready(void)
     uint32_t session = logon.session.id;
     st = attention();
     CHECK(st.mode == LGN_MODE_SECURITY && st.session == session && gate_trusted());
+    CHECK(!pointer_call(ui_p,INPUT_POINTER_GET,&pos,sizeof(pos)) && pos.x==31 && pos.y==27);
+    pos.x=13;pos.y=17;
+    CHECK(!pointer_call(ui_p,INPUT_POINTER_SET,&pos,sizeof(pos)));
+    CHECK(pointer_call(dp,INPUT_POINTER_SET,&pos,sizeof(pos))==-EBUSY);
     CHECK(!ui_event(LGN_OP_LOCK_EVENT, LGN_EVENT_MENU_RETURN, st.session, st.console, &p) && !p.status);
     CHECK(!gate_trusted() && logon.mode == LGN_MODE_HIDDEN && logon.session.id == session);
+    CHECK(!pointer_call(dp,INPUT_POINTER_GET,&pos,sizeof(pos)) && pos.x==13 && pos.y==17);
+    puts("H10 pointer hand-over: desktop/trusted/desktop position, inactive owners, generation and bounds PASS");
     /* Task Manager: back to the desktop, which receives the action once. */
     st = attention();
     st = ui_state(LGN_CMD_TASKMGR, st.session, st.console, NULL);

@@ -646,6 +646,7 @@ struct desk_render_cache {
 };
 static void render_cache_prepare(struct desktop *d)
 {
+    if (d->system_paint) return; /* no window captions in a system scene */
     if (d->render_cache_prepared) return;
     d->render_cache_prepared=1;
     unsigned w=d->width<CAPTION_MAX_WIDTH ? d->width : CAPTION_MAX_WIDTH;
@@ -1429,6 +1430,7 @@ static void scene(struct desktop *d, struct desk_box clip)
 {
     if (d->saver_active) { saver_scene(d,clip); return; }
     if (!desk_intersect(clip,(struct desk_box){0,0,(int32_t)d->width,(int32_t)d->height},&clip)) return;
+    if (d->system_paint) { d->system_paint(d,clip); return; }
     /* A client-only update writes its opaque backing store directly. Higher
      * windows' shadows and shell overlays still need the ordinary painter. */
     int only=client_only(d,clip);
@@ -2695,8 +2697,26 @@ void desk_stats_sample(struct desktop *d)
     memset(d->latency_buckets,0,sizeof(d->latency_buckets));
 }
 extern void desk_v3_present_complete(struct desktop *) __attribute__((weak));
+int desk_pointer_sync(struct desktop *d)
+{
+    if (d->pointer_resync && d->pointer_position) {
+        int e=d->pointer_position(d,0);
+        if (e) return e;
+        d->pointer_resync=0;
+        /* Another owner may have left a hardware cursor, even without a
+         * mode change. Hide it through the ordinary retry/fence path before
+         * software can draw. Never assume it is hidden on activation. */
+        d->hw_cursor=0; d->hw_cursor_shown=d->accel!=NULL;
+        d->hw_colour_cursor=0;
+        d->cursor_loaded=DESK_CURSOR_COUNT; d->cursor_dirty=1;
+        d->frame_valid=d->scanout_valid=0;
+    }
+    return 0;
+}
 int desk_redraw(struct desktop *d)
 {
+    int sync_error=desk_pointer_sync(d);
+    if (sync_error) { errno=-sync_error; return -1; }
     desk_pointer_tick(d);
     if (d->recovering_fence) {
         struct ciuki_batch_reply result;
@@ -2912,6 +2932,7 @@ int desk_redraw(struct desktop *d)
     uint64_t end=time_now(d);
     s->present_ns+=end-begin;
     uint64_t input=d->frame_input_ns;
+    if (complete && d->pointer_position && d->pointer_position(d,1)) complete=0;
     if (complete) {
         for (int i=0;i<DESK_CLIENTS;i++) {
             struct desk_client *c=&d->clients[i];
