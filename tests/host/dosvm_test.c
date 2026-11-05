@@ -203,6 +203,8 @@ static char dpmi_resident_log[256]; static unsigned dpmi_resident_logs;
 static char dpmi_end_log[256]; static unsigned dpmi_end_logs;  /* fx-jazznp: "[dpmi] exit vm=" */
 static char dpmi_refused_log[256]; static unsigned dpmi_refused_logs; /* fx-dpmi21 */
 static char key_records[DOSVM_KBD_EXPOSURES][256], pm_flags_record[256];
+static char pvi_serial[DOSVM_PVI_REFUSALS + 1][256];
+static unsigned pvi_serial_count;
 static unsigned key_records_count, pm_flags_records;
 void klog_periodic(const char *fmt, ...)
 {
@@ -224,6 +226,7 @@ void klog_periodic(const char *fmt, ...)
     char *line = 0;
     if (strstr(fmt, "[dosvm] key ")) { line = key_records[key_records_count++ % DOSVM_KBD_EXPOSURES]; }
     else if (strstr(fmt, "[dosvm] pm_flags ")) { line = pm_flags_record; pm_flags_records++; }
+    else if (strstr(fmt, "[dosvm] pvi ")) line = pvi_serial[pvi_serial_count++ % ARRAY_SIZE(pvi_serial)];
     else if (strstr(fmt, "[dosvm] irq_wait ")) { line = rottirq_wait_record; rottirq_wait_records++; }
     else if (strstr(fmt, "[dosvm] perf_cost ") && strstr(fmt, " irq0=")) { line = perf_hot_record; perf_hot_records++; }
     else if (strstr(fmt, "[dosvm] perf_vector ")) {
@@ -709,6 +712,8 @@ static unsigned fault_pc_records, fault_regs_records, fault_stack_records;
 static char phase_rows[4][256]; /* fx-exitcost: vm_perf_phase rows */
 static char cpu_row[256];       /* fx-oplpoll: the last vm_perf_cpu row */
 static char pm_flags_row[256];  /* fx-t20-dospm: PM flags/PVI window counters */
+static char pvi_rows[DOSVM_PVI_REFUSALS + 1][256];
+static unsigned pvi_row_count;
 static unsigned phase_row_count;
 void rec_diag_disk_bootlog(const char *probe,const char *fmt,...)
 {
@@ -727,6 +732,7 @@ void rec_diag_disk_bootlog(const char *probe,const char *fmt,...)
     if (strstr(extra, "group=vm_perf_phase ")) strcpy(phase_rows[phase_row_count++ % 4], wire);
     if (strstr(extra, "group=vm_perf_cpu ")) strcpy(cpu_row, wire);
     if (strstr(extra, "group=vm_perf_pm_flags ")) strcpy(pm_flags_row, wire);
+    if (strstr(extra, "group=vm_perf_pvi ")) strcpy(pvi_rows[pvi_row_count++ % ARRAY_SIZE(pvi_rows)], wire);
     if ((unsigned)n > max_record) max_record = n;
 }
 void rec_emit(const char *probe, const char *event, const char *fmt, ...)

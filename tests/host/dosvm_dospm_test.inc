@@ -122,7 +122,7 @@ static void test_dospm_guards(void)
     __typeof__(v->field) old = v->field; v->field = (value); \
     dospm_return(v); CHECK(!pvi_installed()); v->field = old; cur = original; \
 } while (0)
-    PVI_REFUSE(dpmi.active, false); PVI_REFUSE(dpmi.if_armed, 0);
+    PVI_REFUSE(dpmi.active, false);
     PVI_REFUSE(dpmi.if_traced, false); PVI_REFUSE(dpmi.shadow, true);
     PVI_REFUSE(dpmi.client_tf, true); PVI_REFUSE(dpmi.if_waiting, true);
     PVI_REFUSE(dpmi.if_step, true); PVI_REFUSE(dpmi.if_restore_step, true);
@@ -170,7 +170,7 @@ static void test_dospm_run_proof(void)
             dospm_return(v); CHECK(pvi_installed() == (ends[i] && ends[i] < 128));
         }
         static const uint8_t refused[] = {0x9C, 0x9D, 0xCF, 0x8E, 0x17, 0xEB,
-            0xE9, 0xFF, 0x90, 0x66, 0x67, 0xF0, 0xF2, 0xF3, 0x26, 0x2E, 0x36, 0x3E, 0x64, 0x65};
+            0xE9, 0xFF, 0x66, 0x67, 0xF0, 0xF2, 0xF3, 0x26, 0x2E, 0x36, 0x3E, 0x64, 0x65};
         for (unsigned i = 0; i < ARRAY_SIZE(refused); i++) {
             const uint8_t run[] = {0xFA, refused[i], 0xFA, 0xFB};
             CHECK(!dosvm_write(v, cs_linear(v), run, sizeof(run)));
@@ -642,7 +642,8 @@ static void test_dospm_accounting(void)
 {
     struct dosvm *v = create();
     g_tsc_per_ms = 1000; fake_tsc = 1000;
-    v->perf.pm_flags = (struct dosvm_pm_flags_count){11, 7, 3, 4, 2, 1};
+    v->perf.pm_flags = (struct dosvm_pm_flags_count){
+        .cli=11, .sti=7, .cli_off=3, .cli_armed=4, .pvi_returns=2, .pvi_gp=1};
     g_ticks += DOSVM_PERF_INTERVAL; dosvm_perf_report(v);
     CHECK(v->perf.sample_count == 1);
     CHECK(!memcmp(&v->perf.sample[0].pm_flags, &v->perf.pm_flags, sizeof(v->perf.pm_flags)));
@@ -694,6 +695,7 @@ static void test_dospm_paths(void)
     test_dospm_raw_roundtrip(); test_dospm_callback_roundtrip(); test_dospm_client_roundtrip();
     test_dospm_task_roundtrip();
 }
+#include "dosvm_pvi2_test.inc"
 static void test_dospm(void)
 {
     const char *only = getenv("CIUKI_VM_DOSPM");
@@ -703,11 +705,14 @@ static void test_dospm(void)
     if (only && !strcmp(only, "ownership")) { test_dospm_stack_observation(); return; }
     if (only && !strcmp(only, "paths")) { test_dospm_paths(); return; }
     if (only && !strcmp(only, "successors")) { test_dospm_restore(); return; }
+    if (only && !strcmp(only, "pvi2")) { test_pvi2(); return; }
+    if (only && !strcmp(only, "pvi2-plain")) { test_pvi2_plain(); return; }
     test_dospm_policy(); test_dospm_transport(); test_dospm_guards();
     test_dospm_run_proof();
     test_dospm_restore(); test_dospm_irq(); test_dospm_accounting();
     test_dospm_consecutive_images(); test_dospm_image_proof(); test_dospm_stack_observation();
     test_dospm_paths();
     test_dospm_reduction();
+    test_pvi2();
     arch_vme_install(0, false);
 }

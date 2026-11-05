@@ -453,6 +453,22 @@ static void perf_live(struct dosvm *v, const struct dosvm_perf_sample *s, unsign
                       const struct dosvm_disk_cost *disk)
 {
     const struct dosvm_pm_flags_count *pm = &s->pm_flags;
+    if (pm->pvi_checks) {
+        rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_pvi vm=%u gen=%u n=%u checks=%u enabled=%u",
+            v->info.key.id, v->info.key.generation, n, pm->pvi_checks, pm->pvi_returns);
+        klog_periodic("[dosvm] pvi vm=%u gen=%u n=%u checks=%u enabled=%u",
+            v->info.key.id, v->info.key.generation, n, pm->pvi_checks, pm->pvi_returns);
+        static const char *const reasons[DOSVM_PVI_REFUSALS] = {
+            "config", "state", "if_on", "pending", "recovery", "ownership", "prefix",
+            "nonresident", "no_sti", "ss_load", "restore", "length", "no_cli"
+        };
+        for (unsigned i = 0; i < DOSVM_PVI_REFUSALS; i++) if (pm->pvi_refused[i]) {
+            rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_pvi vm=%u gen=%u n=%u reason=%s refused=%u",
+                v->info.key.id, v->info.key.generation, n, reasons[i], pm->pvi_refused[i]);
+            klog_periodic("[dosvm] pvi vm=%u gen=%u n=%u reason=%s refused=%u",
+                v->info.key.id, v->info.key.generation, n, reasons[i], pm->pvi_refused[i]);
+        }
+    }
     if (pm->cli || pm->sti || pm->pvi_returns || pm->pvi_gp) {
         rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_pm_flags vm=%u gen=%u n=%u cli=%u sti=%u cli_off=%u armed=%u pvi_returns=%u pvi_gp=%u",
             v->info.key.id, v->info.key.generation, n, pm->cli, pm->sti,
@@ -737,6 +753,8 @@ static void perf_disk_report(struct dosvm *v)
 #define PM_DELTA(field) s->pm_flags.field = r->pm_flags.field - v->perf.last_pm_flags.field
     PM_DELTA(cli); PM_DELTA(sti); PM_DELTA(cli_off); PM_DELTA(cli_armed);
     PM_DELTA(pvi_returns); PM_DELTA(pvi_gp);
+    PM_DELTA(pvi_checks);
+    for (unsigned i = 0; i < DOSVM_PVI_REFUSALS; i++) PM_DELTA(pvi_refused[i]);
 #undef PM_DELTA
     v->perf.last_pm_flags = r->pm_flags;
     s->oplpoll.runs = r->oplpoll.runs - v->perf.last_oplpoll.runs;

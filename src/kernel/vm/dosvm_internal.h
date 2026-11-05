@@ -119,7 +119,17 @@ enum dosvm_vga_reg { DOSVM_VGA_SR_INDEX, DOSVM_VGA_SR_MASK, DOSVM_VGA_SR_OTHER,
 struct dosvm_oplpoll_count { uint32_t runs, reads, insns; };
 /* Retired software PM flag instructions and guarded hardware windows.
  * Returns and GP entries are observations, never avoided-exit counts. */
-struct dosvm_pm_flags_count { uint32_t cli, sti, cli_off, cli_armed, pvi_returns, pvi_gp; };
+enum dosvm_pvi_refusal {
+    DOSVM_PVI_CONFIG, DOSVM_PVI_STATE, DOSVM_PVI_IF_ON, DOSVM_PVI_PENDING,
+    DOSVM_PVI_RECOVERY, DOSVM_PVI_OWNERSHIP, DOSVM_PVI_PREFIX,
+    DOSVM_PVI_NONRESIDENT, DOSVM_PVI_NO_STI, DOSVM_PVI_SS_LOAD,
+    DOSVM_PVI_RESTORE, DOSVM_PVI_LENGTH, DOSVM_PVI_NO_CLI, DOSVM_PVI_REFUSALS
+};
+struct dosvm_pm_flags_count {
+    uint32_t cli, sti, cli_off, cli_armed, pvi_returns, pvi_gp;
+    /* One outcome per PM return decision, not per retired instruction. */
+    uint32_t pvi_checks, pvi_refused[DOSVM_PVI_REFUSALS];
+};
 struct dosvm_perf_sample {
     uint32_t vga_mode; /* low 16: VBE mode (0: VGA), bit 16: fullscreen at snapshot */
     uint32_t return_hits, return_segmented, return_fallbacks;
