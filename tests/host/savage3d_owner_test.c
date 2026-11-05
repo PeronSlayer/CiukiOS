@@ -59,6 +59,7 @@ static bool slow_dump_closed3=true;
 static unsigned diagnostics30, minimum_pixels30, layouts30, minimum_states30, minimum_vertices30;
 static bool diagnostic_expired;
 static unsigned diagnostic_read_checks;
+static unsigned sweep_lines3,sweep_states3,sweep_pixels3,sweep_summaries3;
 void task_reap(struct task *t)
 { assert(t==&worker_task3 && t!=g_current && t->state==T_ZOMBIE && !reaped3); reaped3++; t->state=T_DEAD; }
 void kwait_init(struct kwait *q) { memset(q,0,sizeof(*q)); }
@@ -115,6 +116,15 @@ void klog(const char *fmt,...)
 {
     assert(!locked3); logs3++;
     char line[512]; va_list ap; va_start(ap,fmt); vsnprintf(line,sizeof(line),fmt,ap); va_end(ap);
+    if (strstr(line,"phase=sweep")) {
+        assert(strlen(line)<254 && !prepared3 && claimed3==released3);
+        if (strstr(line,"phase=sweep_summary")) {
+            sweep_summaries3++;
+            assert(strstr(line,"admission=refused") && strstr(line,"dest_bit7=trial_only"));
+        } else if (strstr(line,"phase=sweep_state")) sweep_states3++;
+        else if (strstr(line,"phase=sweep_pixel")) sweep_pixels3++;
+        else sweep_lines3++;
+    }
     assert(strstr(line,"[3d] probe") || strstr(line,"[3d] fullsize") || strstr(line,"[3d] precision") ||
         strstr(line,"[3d] runtime") || strstr(line,"[3d] attachment") || strstr(line,"[accel] retry ") ||
         strstr(line,"[3d] stop_failed") || strstr(line,"[3d] release_failed") || strstr(line,"[3d] stop state="));
@@ -184,7 +194,8 @@ void klog(const char *fmt,...)
         /* The initial color mismatch wins over its independent bad D16,
          * even after auxiliary draws and their timeout checkpoints. */
         assert(strstr(line,"expected=004080c0 actual=00000000"));
-        if (variant3==30 || variant3==36) assert(strstr(line,"packets=72 triangles=3 copies=3"));
+        if (variant3==30) assert(strstr(line,"packets=412 triangles=17 copies=18"));
+        else if (variant3==36) assert(strstr(line,"packets=72 triangles=3 copies=3"));
         else if (variant3==31 || variant3==35) assert(strstr(line,"packets=24 triangles=1 copies=1"));
         else assert(strstr(line,"packets=48 triangles=2 copies=2"));
         assert(strstr(line,"marker=clear contained=1 accel2d=1")); refused30++;
@@ -552,6 +563,8 @@ int main(int argc,char **argv)
          * 2D stop is accepted and no other mode probes again this boot. */
         unsigned diagnostics=variant3==31 || variant3==33 || variant3==35 ? 1 : 2;
         assert(diagnostics30==diagnostics);
+        if (variant3==30) assert(sweep_summaries3==1 && sweep_lines3==14 && sweep_states3==14 && sweep_pixels3==56);
+        else assert(!sweep_lines3 && !sweep_states3 && !sweep_pixels3);
         if (variant3>=31) assert(diagnostic_expired && optional_refusals3==1);
         if (variant3==33 || variant3==36) assert(diagnostic_read_checks==3);
         assert(refused30==1 && steps30>=10 && minimum_pixels30==1 && layouts30==1 &&

@@ -61,6 +61,7 @@ const struct render3d_backend *savage3d_backend(void);
 #define SAVAGE3D_DIRTY_TILE 1u
 #define SAVAGE3D_DIRTY_POWER 2u
 #define SAVAGE3D_DIRTY_BCI 4u
+#define SAVAGE3D_DIRTY_DIAGNOSTIC 8u
 /* One record per step of the first qualification job: the 2D owner's last
  * MM48C60/MM48C64 reads before and after it (no extra status reads), the
  * register the step writes or verifies and its readback, and the time. */
@@ -100,6 +101,19 @@ struct savage3d_probe_result {
 #define SAVAGE3D_CHECK_OUTSIDE_DEPTH 32u
 #define SAVAGE3D_CHECK_GOURAUD 64u
 #define SAVAGE3D_CHECK_FULL_COPY 128u
+/* Lead-accepted img23 SuperSavage RGB deviation, see fx-t24-savage3d.md.
+ * Scalar/minimum/full-size only: the projective oracle retains its separate
+ * UV/LOD witness and one final channel level. COPY equality stays exact. */
+#define SAVAGE3D_COLOR_ERROR 3u
+#define SAVAGE3D_SWEEP_CASES 14u
+/* Private boot evidence, never a public control or an admission result. */
+struct savage3d_sweep_result {
+    const char *name;
+    uint32_t state[17];
+    uint32_t before[4], after[4], copy[4], depth[4], linear[4];
+    uint32_t valid, failures, mask, format, status, event, us, reset;
+    int error;
+};
 /* Read-only register evidence of the first qualification job (T23 trial
  * records; never a decision input beyond the documented checks). */
 struct savage3d_evidence {
@@ -112,6 +126,7 @@ struct savage3d_evidence {
     struct savage3d_step steps[SAVAGE3D_STEPS];
     uint32_t bases[4], texture[4];
     uint32_t state[17], vertex[22];
+    uint32_t copy_words[9];
     unsigned state_count, vertex_count, sample_count;
     struct savage3d_probe_sample samples[SAVAGE3D_PROBE_STAGES];
     struct savage3d_probe_result results[3];
@@ -125,6 +140,11 @@ struct savage3d_evidence {
      * texture, first without Z then with LESS/D16. Never admits hardware. */
     unsigned diagnostic_count;
     struct { int error; uint32_t color, copy, depth; } diagnostic[2];
+    bool sweep_ran;
+    unsigned sweep_count;
+    int sweep_error;
+    uint32_t sweep_working;
+    struct savage3d_sweep_result sweep[SAVAGE3D_SWEEP_CASES];
 };
 /* Linear offsets are absolute VRAM bytes; aperture offsets are alias-local.
  * Only the owner creates these callbacks/mappings. No client sees them. */
@@ -176,6 +196,9 @@ struct savage3d_device {
     bool refused, contained;
     struct savage3d_evidence evidence;
     unsigned minimum_round;
+    /* Nonzero only inside the contained, bounded boot diagnostic. */
+    unsigned sweep_active;
+    uint32_t sweep_options;
     /* Private qualification callbacks: called only outside engine ownership. */
     void *probe_ctx;
     int (*probe_checkpoint)(void *);

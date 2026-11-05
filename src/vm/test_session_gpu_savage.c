@@ -323,14 +323,15 @@ static void execute(void)
         assert(cursor + 8U <= command_count);
         x = words[5] & 0xffffU; y = words[5] >> 16;
         width = words[7] & 0xffffU; height = words[7] >> 16;
-        registers[0x8170U / 4U] = words[1];
-        registers[0x8174U / 4U] = words[2];
-        registers[0x8178U / 4U] = words[3];
-        registers[0x817cU / 4U] = words[4];
+        /* Vendor 4bcc0d40 stream: source SBD pair, destination PBD pair. */
+        registers[0x8178U / 4U] = words[1];
+        registers[0x817cU / 4U] = words[2];
+        registers[0x8170U / 4U] = words[3];
+        registers[0x8174U / 4U] = words[4];
         if (!suppress_copy)
             for (i = 0U; i < width * height; ++i)
-                pixel_set(words[1], words[2], dx + i % width, dy + i / width,
-                            pixel_get(words[3], words[4], x + i % width, y + i / width));
+                pixel_set(words[3], words[4], dx + i % width, dy + i / width,
+                            pixel_get(words[1], words[2], x + i % width, y + i / width));
         ++copies;
         cursor += 8U;
         } else if (head == 0x800300faU) {

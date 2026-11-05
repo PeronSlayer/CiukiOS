@@ -4,9 +4,8 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 static void probe2_copy_roles3d(void)
 {
-    /* Literal vendor/XAA packet and the img20 mismatch, with identical
-     * payloads. Separate nonoverlapping VRAM regions and asymmetric pixel
-     * patterns expose role reversal and tile/linear address confusion. */
+    /* Both img20/img23 payloads put destination first. The vendor puts
+     * source first. Compare both old headers with a literal EXA stream. */
     for (unsigned bytes=2;bytes<=4;bytes+=2) {
         prepare(bytes*8);
         gpu3d=(struct savage3d_device){.heap={0x800000,sizeof(ram3d)}};
@@ -15,18 +14,25 @@ static void probe2_copy_roles3d(void)
         uint32_t legacy[]={0x4bcc14c0,0x80b000,bytes==2 ? 0x10100040 : 0x10200040,
             0x801000,bytes==2 ? 0x11100040 : 0x11200040,0,0,0x00400040};
         store3d(0x807000,0xbfff,2);
-        for (unsigned round=0;round<2;round++) {
+        for (unsigned round=0;round<3;round++) {
             for (unsigned y=0;y<64;y++) for (unsigned x=0;x<64;x++) {
                 uint32_t value=bytes==2 ? 0x8000u|(y<<7)|x : 0xff000000u|(y<<16)|(x<<8)|(x^y);
                 store3d(destination3d(0x801000,64*bytes,bytes,x,y),value,bytes);
             }
-            if (round) legacy[0]=0x4bcc0d40;
-            memcpy(batch3d,legacy,sizeof(legacy)); need3d=8;
-            interpret3d();
-            CHECK(m.reg[0x8170/4]==0x80b000 && m.reg[0x8174/4]==legacy[2] &&
-                m.reg[0x8178/4]==0x801000 && m.reg[0x817c/4]==legacy[4]);
+            if (round<2) {
+                legacy[0]=round ? 0x4bcc0d40 : 0x4bcc14c0;
+                memcpy(batch3d,legacy,sizeof(legacy)); need3d=8;
+                interpret3d();
+            } else {
+                uint32_t regs[]={0x960400e2,legacy[1],legacy[2],legacy[3],legacy[4]};
+                memcpy(batch3d,regs,sizeof(regs)); need3d=5; interpret3d();
+                uint32_t copy[]={0x4bcc0900,0,0,0x00400040};
+                memcpy(batch3d,copy,sizeof(copy)); need3d=4; interpret3d();
+                CHECK(m.reg[0x8170/4]==0x80b000 && m.reg[0x8174/4]==legacy[2] &&
+                    m.reg[0x8178/4]==0x801000 && m.reg[0x817c/4]==legacy[4]);
+            }
             for (unsigned y=0;y<64;y++) for (unsigned x=0;x<64;x++) {
-                uint32_t value=round ? (bytes==2 ? 0x8000u|(y<<7)|x : 0xff000000u|(y<<16)|(x<<8)|(x^y)) : 0;
+                uint32_t value=round==2 ? (bytes==2 ? 0x8000u|(y<<7)|x : 0xff000000u|(y<<16)|(x<<8)|(x^y)) : 0;
                 CHECK(load3d(destination3d(0x801000,64*bytes,bytes,x,y),bytes)==value);
                 CHECK(load3d(0x80b000+(y*64+x)*bytes,bytes)==value);
             }
@@ -34,7 +40,7 @@ static void probe2_copy_roles3d(void)
         }
         finish();
     }
-    puts("BCI copy roles: old 14c0 erases source with zero linear data; vendor 0d40 preserves/copies all 4096 asymmetric pixels at 16/32 bpp, depth unchanged PASS");
+    puts("BCI copy roles: img20 and img23 erase source; explicit EXA descriptors preserve/copy all 4096 asymmetric pixels at 16/32 bpp, depth unchanged PASS");
 }
 static void probe2_no_texture3d(void)
 {
@@ -75,14 +81,14 @@ static void probe2_no_texture3d(void)
 static void probe2_golden3d(void)
 {
     probe2_copy_roles3d();
-    static const unsigned sizes[24]={[0]=2,[1]=6,[2]=6,[20]=22,[21]=8,[22]=2,[23]=5};
+    static const unsigned sizes[25]={[0]=2,[1]=6,[2]=6,[20]=22,[21]=5,[22]=4,[23]=2,[24]=5};
     static const uint32_t golden[][22]={
         {0x960100d7,0xffffffff},
         {0x4bcc8c00,0x801000,0x11200040,0,0,0x00400040},
         {0x4bcc8c00,0x807000,0x11100040,0,0,0x00400040},
         {0x9601001e,0xcc000010},
-        {0x96010020,0x0005f040},
-        {0x96010021,0x0005f040},
+        {0x96010020,0x0025f040},
+        {0x96010021,0x0025f040},
         {0x96010022,0x00fc0002},
         {0x96010023,0x00801002},
         {0x96010024,0x00110011},
@@ -100,7 +106,8 @@ static void probe2_golden3d(void)
         {0x800300c8,0x40f00000,0x40f40000,0x3f3fffc0,0x3f800000,0xffffffff,0,0,
                     0x425e0000,0x40f40000,0x3f3fffc0,0x3f800000,0xffffffff,0x3f800000,0,
                     0x40f00000,0x425e8000,0x3f3fffc0,0x3f800000,0xffffffff,0,0x3f800000},
-        {0x4bcc0d40,0x80b000,0x10200040,0x801000,0x11200040,0,0,0x00400040},
+        {0x960400e2,0x80b000,0x10200040,0x801000,0x11200040},
+        {0x4bcc0900,0,0,0x00400040},
         {0x960100d7,0xffffffff},
         {0x960400e2,0,0,0,0},
     };
@@ -120,6 +127,7 @@ static void probe2_golden3d(void)
         }
     }
     const struct savage3d_evidence *v=&gpu3d.evidence;
+    CHECK(!memcmp(v->copy_words,golden[21],5*4) && !memcmp(v->copy_words+5,golden[22],4*4));
     CHECK(v->state_count==17 && v->vertex_count==22 && v->sample_count==4);
     for (unsigned i=0;i<17;i++) CHECK(v->state[i]==golden[i+3][1]);
     CHECK(!memcmp(v->vertex,golden[20],sizeof(v->vertex)));
@@ -139,10 +147,39 @@ static void probe2_golden3d(void)
     CHECK(v->samples[3].copy[0]==0xff4080c0 && v->samples[3].copy[1]==0xffc04080);
     CHECK(!v->samples[3].color[3] && !v->samples[3].copy[3] && !v->samples[3].depth[3]);
     for (unsigned i=0;i<3;i++) CHECK(v->results[i].valid && !v->results[i].failures && v->results[i].depth==16384);
-    puts("probe2 literal 24-packet minimum, 17 states, 22 vertex words, four idle staged samples PASS");
+    puts("probe2 literal 25-command minimum in 24 packets, 17 states, 22 vertex words, four idle staged samples PASS");
 }
 static void probe2_decisions3d(void)
 {
+    probe_color_bias3d=1; backend3d(0,false);
+    probe_color_bias3d=-1; backend3d(0,false);
+    probe_color_bias3d=2; backend3d(0,false);
+    probe_color_bias3d=-2; backend3d(0,false);
+    probe_color_bias3d=0;
+    probe_color_bias3d=3; backend3d(0,false);
+    probe_color_bias3d=-3; backend3d(0,false);
+    probe_color_bias3d=0; probe_img23_colors3d=true; backend3d(0,false);
+    probe_img23_colors3d=false;
+    puts("minimum precision: +/-1/2/3 and img23 4181c3/c34082 admitted, three rounds and exact COPY PASS");
+    probe_color_bias3d=4; backend3d(0,false);
+    probe_color_bias3d=-4; backend3d(0,false);
+    probe_color_bias3d=0;
+    puts("minimum precision: +/-4 refused despite exact COPY; zero-colour regressions follow PASS");
+    black_texture3d=true;
+    backend3d(0,false);
+    sweep_expire3d=true;
+    backend3d(0,false);
+    sweep_expire3d=false; sweep_seed_expire3d=true;
+    backend3d(0,false);
+    sweep_seed_expire3d=black_texture3d=false;
+    black_texture3d=sweep_bit7_works3d=true;
+    backend3d(0,false);
+    sweep_bit7_expire3d=true;
+    backend3d(0,false);
+    sweep_bit7_expire3d=false; sweep_reset_fail3d=true;
+    backend3d(0,false);
+    sweep_reset_fail3d=false;
+    black_texture3d=sweep_bit7_works3d=sweep_bit7_expire3d=false;
     static const struct { unsigned fault,round,mask; } table[]={
         {7,1,SAVAGE3D_CHECK_COLOR|SAVAGE3D_CHECK_COPY},
         {8,1,SAVAGE3D_CHECK_COPY|SAVAGE3D_CHECK_FULL_COPY},
