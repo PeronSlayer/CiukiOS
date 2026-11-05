@@ -20,6 +20,8 @@ static unsigned power_writes3d, probe_power_writes3d;
 static uint32_t firmware_power3d;
 static unsigned probe_fault3d,probe_packets3d;
 static bool probe_capture3d;
+static unsigned sweep_case3d;
+static void sweep_verify3d(int);
 static uint32_t probe_stream3d[24][30];
 static unsigned probe_sizes3d[24];
 static void probe2_no_texture3d(void);
@@ -97,7 +99,7 @@ static void raster3d(void)
     unsigned comparison=zctrl&7u;
     CHECK((zctrl&~0x00ff0027u)==0x80000000u); /* integer D16, W-to-Z */
     CHECK(m.reg[0x48578/4]==0); /* not the actual local-control address */
-    CHECK(!(local&~0xde000077u) && (local&0xc4000000u)==0xc4000000u);
+    CHECK(!(local&~0xde0000f7u) && (local&0xc0000000u)==0xc0000000u);
     CHECK(!depth_write || depth_enabled);
     CHECK(m.reg[0x485e8/4]==0x00001818u && m.reg[0x485ec/4]==0x4f000000u);
     uint32_t dc=m.reg[0x485dc/4],zc=m.reg[0x485d8/4],td=m.reg[0x485a8/4];
@@ -213,7 +215,9 @@ static void raster3d(void)
         if (color565) dest=expand_color565_3d(dest);
         color=blend3d(color,dest,local);
         if (color565) color=((color>>8)&0xf800)|((color>>5)&0x7e0)|((color>>3)&31);
-        store3d(ca,color,colorbytes);
+        bool update=local&0x04000000u;
+        if (sweep_case3d==2 && gpu3d.evidence.sweep_started && (m.reg[0x485e0/4]&0x800u)) update=false;
+        if (update) store3d(ca,color,colorbytes);
         if (depth_write) store3d(da,((d24 ? old&0xff000000u : 0)|depth)^(attachment_fault3d==1 ? 0x100u : attachment_fault3d==2 ? 0x1000000u : 0),zbytes);
     }
     draw3d++;
@@ -238,7 +242,7 @@ static void interpret3d(void)
         CHECK(need3d==6);
         uint32_t bd=batch3d[2]; unsigned bytes=(bd>>16&255)/8,w=batch3d[5]&65535,h=batch3d[5]>>16;
         bool front=batch3d[1]==0;
-        CHECK((bd&0x13000000u)==(front ? 0x10000000u : 0x11000000u) && !batch3d[4]);
+        CHECK(((bd&0x13000000u)==0x10000000u || (!front && (bd&0x13000000u)==0x11000000u)) && !batch3d[4]);
         m.reg[0x8170/4]=batch3d[1]; m.reg[0x8174/4]=bd;
         uint32_t mask=m.reg[0x8128/4];
         for (unsigned y=0;y<h;y++) for (unsigned x=0;x<w;x++) {
@@ -246,7 +250,8 @@ static void interpret3d(void)
                 CHECK(w==device.width && h==device.height && bytes==device.bpp/8 && mask==UINT32_MAX);
                 memcpy(device.mapped+y*device.pitch+x*bytes,&batch3d[3],bytes);
             } else {
-                uint32_t address=destination3d(batch3d[1],(bd&65535)*bytes,bytes,x,y);
+                uint32_t address=(bd&0x01000000u) ? destination3d(batch3d[1],(bd&65535)*bytes,bytes,x,y) :
+                    batch3d[1]+(y*(bd&65535)+x)*bytes;
                 store3d(address,(load3d(address,bytes)&~mask)|(batch3d[3]&mask),bytes);
             }
         }
@@ -278,14 +283,21 @@ static void interpret3d(void)
                 CHECK(!(dd&0x01000000u) && dx+w<=device.width && dy+h<=device.height &&
                     bytes==device.bpp/8 && dp==device.pitch);
                 memcpy(device.mapped+da,&value,bytes);
-            } else store3d(da,value^(corruption3d==2 ? 1u : 0u),bytes);
+            } else {
+                uint32_t mask=m.reg[0x8128/4];
+                store3d(da,(load3d(da,bytes)&~mask)|((value^(corruption3d==2 ? 1u : 0u))&mask),bytes);
+            }
         }
+        if (sweep_case3d==3 && gpu3d.evidence.sweep_started)
+            for (unsigned y=0;y<h;y++) for (unsigned x=0;x<w;x++)
+                store3d(destination3d(sb,sp,bytes,x,y),0,bytes);
         copy3d++; if (!db) scanout_copies3d++;
         if (probe_fault3d==8) store3d(db+(16*64+16)*4,0,4);
         if (probe_fault3d==13) store3d(db,1,4);
         if (probe_fault3d==14) store3d(destination3d(0x801000,256,4,16,16),0,4);
     } else if ((cmd==0x800300c8 || cmd==0x80030008)) {
         raster3d();
+        if (sweep_case3d==5 && gpu3d.evidence.sweep_started) store3d(gpu3d.heap.first,0,4);
         if (probe_fault3d==7 || (probe_fault3d==16 && draw3d==3))
             store3d(destination3d(0x801000,256,4,16,16),0,4);
         if (probe_fault3d==9 || (probe_fault3d==15 && draw3d==2))
@@ -539,6 +551,7 @@ static void backend3d(unsigned fault,bool variants)
     CHECK(!fbdev_render3d_prepare(42)); CHECK(fbdev_change_begin()==-EBUSY);
     if (fault==5) scratch3d.contexts[0].resources[1].offset=gpu3d.heap.first-4096;
     int e=savage3d_probe(&gpu3d);
+    if (sweep_case3d) sweep_verify3d(e);
     probe_power_writes3d=power_writes3d;
     gpu3d.probe_checkpoint=0;
     if (background_minimum3d) {
@@ -546,6 +559,10 @@ static void backend3d(unsigned fault,bool variants)
         printf("background minimum: desktop_frames=%u, three restored draws/copies PASS\n",background_frames3d);
     }
     fbdev_render3d_prepared();
+    if (sweep_case3d==5) {
+        CHECK(!render3d_close(&scratch3d) && !allocations3d && !scratch3d.ram_bytes);
+        finish(); return;
+    }
     CHECK((e==0)==(fault==0 && !black_texture3d)); CHECK(!locks && !drawing && !accel_inflight);
     CHECK(m.reg[0x8168/4]==old_gbd[0] && m.reg[0x816c/4]==old_gbd[1]);
     if (!fault && black_texture3d) {
@@ -868,6 +885,7 @@ static void t23_phase2_3d(void)
     puts("T23 runtime phase-2 failure: MM48C24 3F00h and MM48C40 restored by MMIO, 3D lost, 2D engine kept PASS");
 }
 #include "savage3d_probe2.inc"
+#include "savage3d_sweep.inc"
 int main(int argc,char **argv)
 {
     setvbuf(stdout,0,_IONBF,0);
@@ -878,6 +896,7 @@ int main(int argc,char **argv)
     else if (argc==2 && !strcmp(argv[1],"cache")) cache_epoch3d();
     else if (argc==2 && !strcmp(argv[1],"power")) { t23_power3d(); t23_img13_3d(); t23_phase2_3d(); }
     else if (argc==2 && !strcmp(argv[1],"probe2")) { probe2_golden3d(); probe2_decisions3d(); probe2_subtiles3d(); }
+    else if (argc==2 && !strcmp(argv[1],"sweep")) sweep_suite3d();
     else if (argc==2 && !strcmp(argv[1],"probe2-format")) backend3d(0,false);
     else if (argc==2 && !strcmp(argv[1],"probe2-decisions")) probe2_decisions3d();
     else if (argc==2 && !strcmp(argv[1],"t23")) {
