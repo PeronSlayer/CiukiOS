@@ -202,6 +202,8 @@ static void (*rte200_log_hook)(void); /* serial backpressure at the actual sink 
 static char dpmi_resident_log[256]; static unsigned dpmi_resident_logs;
 static char dpmi_end_log[256]; static unsigned dpmi_end_logs;  /* fx-jazznp: "[dpmi] exit vm=" */
 static char dpmi_refused_log[256]; static unsigned dpmi_refused_logs; /* fx-dpmi21 */
+static char key_records[DOSVM_KBD_EXPOSURES][256], pm_flags_record[256];
+static unsigned key_records_count, pm_flags_records;
 void klog_periodic(const char *fmt, ...)
 {
     if (!strncmp(fmt, "[dos-output]", 12)) {
@@ -220,7 +222,9 @@ void klog_periodic(const char *fmt, ...)
         return;
     }
     char *line = 0;
-    if (strstr(fmt, "[dosvm] irq_wait ")) { line = rottirq_wait_record; rottirq_wait_records++; }
+    if (strstr(fmt, "[dosvm] key ")) { line = key_records[key_records_count++ % DOSVM_KBD_EXPOSURES]; }
+    else if (strstr(fmt, "[dosvm] pm_flags ")) { line = pm_flags_record; pm_flags_records++; }
+    else if (strstr(fmt, "[dosvm] irq_wait ")) { line = rottirq_wait_record; rottirq_wait_records++; }
     else if (strstr(fmt, "[dosvm] perf_cost ") && strstr(fmt, " irq0=")) { line = perf_hot_record; perf_hot_records++; }
     else if (strstr(fmt, "[dosvm] perf_vector ")) {
         line = rottirq_vector_record[rottirq_vector_records++ % 3];
@@ -1386,11 +1390,11 @@ int main(void)
     }
     if (getenv("CIUKI_VM_KEYBOARD")) {
         test_device_input(); test_device_irq_delivery(); test_kbdloss();
-        test_keyhold(); test_livekey(); test_keycollapse(); test_keycollapse_live(); test_keycollapse_worker(); test_keycollapse_returns(); test_acc19_idle_keyboard(); test_wackyesc(); test_raptorkbd();
+        test_keyhold(); test_livekey(); test_keycollapse(); test_keycollapse_live(); test_keycollapse_worker(); test_keycollapse_returns(); test_key_exposure(); test_acc19_idle_keyboard(); test_wackyesc(); test_raptorkbd();
         printf("DOS VM keyboard checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0;
     }
     if (getenv("CIUKI_VM_KEYRETURNS")) {
-        test_keycollapse_returns();
+        test_keycollapse_returns(); test_key_exposure();
         printf("DOS VM keyboard return checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0;
     }
     if (getenv("CIUKI_VM_DOSVGA")) { test_dosvga_all(); test_acc19_vga(); free(ram); fflush(stdout); return 0; }
@@ -1553,6 +1557,7 @@ int main(void)
     test_keycollapse_live();
     test_keycollapse_worker();
     test_keycollapse_returns();
+    test_key_exposure();
     test_acc19_idle_keyboard();
     test_irqcrash();
     test_irqstack();

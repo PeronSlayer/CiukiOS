@@ -85,6 +85,10 @@ static void test_keycollapse(void)
             CHECK(g.got[2] == 0xE0 && g.got[3] == ((code & 0x7F) | 0x80));
         } else CHECK(g.got[0] == code && g.got[1] == (code | 0x80));
         CHECK(v->kbd.stats.paced == 1 && v->kbd.stats.partial == !released);
+        CHECK(v->kbd.exposure_count == 1);
+        const struct dosvm_key_exposure *e = &v->kbd.exposure[v->kbd.exposure_head];
+        CHECK(e->code == code && e->foreground == 0 && e->hold == DOSVM_KBD_HOLD_US);
+        CHECK(e->reason == (released ? DOSVM_KEY_QUEUED : DOSVM_KEY_NO_FOREGROUND));
         perf_switch(0); destroy(v, true); empty(); cases++;
     }
     g_tsc_per_ms = calibration; fake_tsc = stamp;
@@ -124,6 +128,10 @@ static void test_keycollapse_live(void)
         } else if (progress == 2) g_tsc_per_ms = 0; /* no calibrated evidence: preserve live */
         CHECK(dosvm_kbd_event(v, 0x10, 0));
         CHECK(!v->kbd.hold_until && !v->kbd.stats.partial);
+        CHECK(v->kbd.exposure_count == 1);
+        const struct dosvm_key_exposure *e = &v->kbd.exposure[v->kbd.exposure_head];
+        CHECK(e->reason == (progress < 2 ? DOSVM_KEY_LIVE : progress == 2 ? DOSVM_KEY_UNCALIBRATED : DOSVM_KEY_BIOS));
+        CHECK((e->foreground != 0) == (progress < 2));
         if (progress == 1) { v->perf.trap_active = false; v->perf.io_timed = false; }
         perf_boundary(v, 2); g_tsc_per_ms = 1000;
         step(v, 0x20, 0); CHECK(kbdloss_take(v, mode, 0, got, 1));
@@ -200,14 +208,18 @@ static void test_keycollapse_worker(void)
  * at the IRET boundary. The test supplies zero native instructions or an
  * independently modeled PC/REP/stack/flags change, never a timing cutoff. */
 static struct dosvm *keycollapse_tail_vm;
-static unsigned keycollapse_tail_progress, keycollapse_tail_irq;
+static unsigned keycollapse_tail_progress, keycollapse_tail_irq, keycollapse_tail_code;
 static unsigned keycollapse_return_worker_enters;
-static void keycollapse_return_probe(struct dosvm *v, unsigned progress, unsigned irq)
+static void keycollapse_return_probe(struct dosvm *v, unsigned progress, unsigned irq, unsigned code)
 {
     uint64_t before = dosvm_foreground_clock(v);
     uint64_t raw = v->pit.foreground_cycles;
     fake_tsc += 10; /* return tail only, or tail plus one observed instruction */
     struct v86_frame hw = cur;
+    /* Apply the real return transformation before any modeled instruction.
+     * ESPFIX zeroes the high word for SS.B=0, independently of CS.D.
+     * V86 and SS.B=1 returns preserve the full outgoing ESP. */
+    if (!(cur.tf.eflags & V86_VM)) hw.tf.user_esp = iret_user_esp(v, &cur);
     hw.tf.vector = irq; hw.tf.err = 0;
     hw.tf.esp_dummy ^= 0x12345678; /* kernel PUSHAD scratch is not progress */
     hw.tf.eflags |= 0x10000; /* fault RF metadata is not progress */
@@ -215,6 +227,7 @@ static void keycollapse_return_probe(struct dosvm *v, unsigned progress, unsigne
     if (progress == 2) hw.tf.ecx--;       /* REP iteration, same EIP */
     if (progress == 3) hw.tf.user_esp -= 2;
     if (progress == 4) hw.tf.eflags ^= V86_CF;
+    if (progress == 5) hw.tf.user_esp ^= 0x10000; /* guest changes only ESP's high word */
     /* Until the saved hardware state arrives, elapsed return cycles alone
      * are not evidence. Entry must resolve BEFORE physical input dispatch. */
     uint64_t unconfirmed = dosvm_foreground_clock(v);
@@ -225,13 +238,20 @@ static void keycollapse_return_probe(struct dosvm *v, unsigned progress, unsigne
     uint64_t observed = dosvm_foreground_clock(v);
     CHECK(v->pit.foreground_cycles == raw + 10); /* total CPU accounting retained */
     perf_switch(0); fake_tsc += 300000; g_ticks += 300;
-    CHECK(dosvm_kbd_event(v, 0x15, 0));
+    CHECK(dosvm_kbd_event(v, code, 0));
     if (!progress && !v->kbd.hold_until)
-        fprintf(stderr, "keycollapse immediate IRQ: kernel return tail suppressed catch-up\n");
+        fprintf(stderr, "keycollapse immediate IRQ: kernel return tail suppressed catch-up code=%03x cs=%04x ss=%04x bits=%u outgoing_esp=%08x resumed_esp=%08x\n",
+            code, cur.tf.cs, cur.tf.user_ss, kbd_stack_bits(v, &cur.tf), cur.tf.user_esp, hw.tf.user_esp);
     CHECK(!!v->kbd.hold_until == !progress);
     CHECK(v->kbd.stats.partial == !progress);
     CHECK(unconfirmed == before);
     CHECK(observed == before + (progress ? 10 : 0));
+    CHECK(v->kbd.exposure_count == 1);
+    const struct dosvm_key_exposure *e = &v->kbd.exposure[v->kbd.exposure_head];
+    CHECK(e->code == code && e->foreground == (progress ? 10u : 0u));
+    CHECK(e->reason == (progress ? DOSVM_KEY_LIVE : DOSVM_KEY_NO_FOREGROUND));
+    CHECK(e->hold == (progress ? 0 : DOSVM_KBD_HOLD_US));
+    CHECK(e->return_bits == kbd_stack_bits(v, &hw.tf));
     if (!progress) {
         CHECK(v->kbd.hold_until - v->pit.us == DOSVM_KBD_HOLD_US);
         CHECK(!(device_in(v, 0x64) & 1));
@@ -241,24 +261,38 @@ static void keycollapse_return_probe(struct dosvm *v, unsigned progress, unsigne
 static void keycollapse_return_enter(const struct v86_frame *initial)
 {
     cur = *initial;
-    keycollapse_return_probe(keycollapse_tail_vm, keycollapse_tail_progress, keycollapse_tail_irq);
+    keycollapse_return_probe(keycollapse_tail_vm, keycollapse_tail_progress, keycollapse_tail_irq, keycollapse_tail_code);
     CHECK(!dosvm_stop(keycollapse_tail_vm->info.key, DOSVM_EXIT));
 }
 static void test_keycollapse_returns(void)
 {
     uint64_t calibration = g_tsc_per_ms, stamp = fake_tsc;
     perf_switch(0); g_tsc_per_ms = 1000;
+    static const unsigned codes[] = {0x148, 0x1C, 0x15}; /* Up, Enter, Y */
+    static const unsigned modes[] = {2, 1, 4, 3, 0, 5}; /* start with PM32, include all six */
     unsigned cases = 0;
-    for (unsigned mode = 0; mode < 6; mode++)
+    for (unsigned key = 0; key < ARRAY_SIZE(codes); key++)
+    for (unsigned m = 0; m < ARRAY_SIZE(modes); m++)
+    for (unsigned stack = 0; stack < (modes[m] == 0 || modes[m] == 5 ? 1u : 2u); stack++)
     for (unsigned route = 0; route < 4; route++)
-    for (unsigned progress = 0; progress < 5; progress++)
+    for (unsigned progress = 0; progress < 6; progress++)
     for (unsigned irq = 0x20; irq <= 0x21; irq++) {
+        unsigned mode = modes[m];
         struct keyhold_guest unused; uint8_t got[4] = {0};
         struct dosvm *v = keyhold_vm(mode, &unused);
         v->started = true; v->ticks = g_ticks; perf_switch(v);
-        CHECK(dosvm_kbd_event(v, 0x15, 1)); step(v, 0x20, 0);
-        CHECK(kbdloss_take(v, mode, 0, got, 0) && got[0] == 0x15);
+        unsigned code = codes[key], bytes = code & 0x100 ? 2 : 1;
+        CHECK(dosvm_kbd_event(v, code, 1));
+        for (unsigned byte = 0; byte < bytes; byte++) {
+            step(v, 0x20, 0); CHECK(kbdloss_take(v, mode, 0, got, byte));
+        }
+        CHECK(got[bytes - 1] == (code & 0x7F));
         CHECK(!perf_guest_isr(v));
+        if (in_pm()) {
+            client_desc(v, 901, STACK_SEG << 4, 0xFFFFFFFFu, 0xF2, stack ? 0x40 : 0);
+            cur.tf.user_ss = (901u << 3) | 7;
+        }
+        cur.tf.user_esp = 0x12340800; /* nonzero high word exposes the ESPFIX-only change */
         if (!route) {
             unsigned lean = v->perf.lean_exits, fast = v->perf.fast_exits;
             step(v, 0x27, 0);
@@ -278,6 +312,7 @@ static void test_keycollapse_returns(void)
             perf_boundary(v, 2); /* worker bridge is monitor execution */
             v->frame = cur;
             keycollapse_tail_vm = v; keycollapse_tail_progress = progress; keycollapse_tail_irq = irq;
+            keycollapse_tail_code = code;
             guest_enter_hook = keycollapse_return_enter;
             unsigned enters = guest_enters;
             run_worker(v);
@@ -285,10 +320,58 @@ static void test_keycollapse_returns(void)
             keycollapse_return_worker_enters++;
             guest_enter_hook = 0; keycollapse_tail_vm = 0;
         }
-        if (route < 3) keycollapse_return_probe(v, progress, irq);
+        if (route < 3) keycollapse_return_probe(v, progress, irq, code);
         perf_switch(0); destroy(v, true); empty(); cases++;
     }
-    CHECK(cases == 240);
+    CHECK(cases == 1440);
     g_tsc_per_ms = calibration; fake_tsc = stamp;
-    printf("fx-acc21 all returns: %u cases, six modes, ordinary/lean/fast/worker, immediate timer/input IRQ, zero instructions and PC/REP/stack/flags progress PASS\n", cases);
+    printf("fx-acc21 all returns: %u cases, Y/Up/Enter, six modes, SS.B=0/1 independent of CS.D, ESPFIX model, ordinary/lean/fast/worker, immediate timer/input IRQ, zero instructions and PC/REP/stack/flags/high-ESP progress PASS\n", cases);
+}
+
+/* Real queue traffic exercises diagnostic overflow and the final-break
+ * report even when the ordinary events/queued snapshot was already logged.
+ * Logging is outside the IRQ-off producer and never consumes a guest byte. */
+static void test_key_exposure(void)
+{
+    uint64_t calibration = g_tsc_per_ms;
+    perf_switch(0); g_tsc_per_ms = 0;
+    struct keyhold_guest unused;
+    struct dosvm *v = keyhold_vm(0, &unused);
+    unsigned logs = key_records_count;
+    for (unsigned i = 0; i < DOSVM_KBD_EXPOSURES + 3; i++) {
+        CHECK(dosvm_kbd_event(v, 0x1C, 1));
+        CHECK(device_in(v, 0x60) == 0x1C);
+        CHECK(dosvm_kbd_event(v, 0x1C, 0));
+        CHECK(device_in(v, 0x60) == 0x9C);
+    }
+    CHECK(!v->kbd.count && key_records_count == logs);
+    CHECK(v->kbd.exposure_count == DOSVM_KBD_EXPOSURES && v->kbd.exposure_lost == 3);
+    v->kbd.logged = v->kbd.stats; /* the final decision is the only new evidence */
+    v->kbd.log_tick = g_ticks;
+    dosvm_kbd_report(v); CHECK(key_records_count == logs);
+    unsigned serial = v->kbd.serial;
+    g_ticks += DOSVM_SERIAL_INTERVAL;
+    dosvm_kbd_report(v);
+    CHECK(key_records_count == logs + DOSVM_KBD_EXPOSURES);
+    CHECK(!v->kbd.exposure_count && !v->kbd.exposure_lost && !v->kbd.count && v->kbd.serial == serial);
+    for (unsigned i = 0; i < DOSVM_KBD_EXPOSURES; i++) {
+        const char *line = key_records[(logs + i) % DOSVM_KBD_EXPOSURES];
+        char seq[32]; snprintf(seq, sizeof(seq), " seq=%u ", (i + 3) * 2 + 1);
+        CHECK(strstr(line, seq) && strstr(line, "code=01c") && strstr(line, "why=uncalibrated"));
+        CHECK(strstr(line, "hold=0 lost=3"));
+    }
+    g_ticks += DOSVM_SERIAL_INTERVAL; dosvm_kbd_report(v);
+    CHECK(key_records_count == logs + DOSVM_KBD_EXPOSURES);
+    struct dosvm_perf_sample sample = {0};
+    struct dosvm_disk_cost disk = {0};
+    unsigned pm_logs = pm_flags_records;
+    sample.pm_flags.cli = 7; sample.pm_flags.sti = 5;
+    perf_live(v, &sample, 42, &disk);
+    CHECK(pm_flags_records == pm_logs + 1);
+    CHECK(strstr(pm_flags_record, "n=42 cli=7 sti=5") && strstr(pm_flags_record, "pvi_returns=0 pvi_gp=0"));
+    sample.pm_flags.pvi_returns = 3; sample.pm_flags.pvi_gp = 2;
+    perf_live(v, &sample, 43, &disk);
+    CHECK(strstr(pm_flags_record, "pvi_returns=3 pvi_gp=2"));
+    destroy(v, true); empty(); g_tsc_per_ms = calibration;
+    puts("fx-acc21 exposure: real queue traffic, eight-decision FIFO, overflow accounting, final-break drain, serial/disk PM summary, no IRQ-side logging or input mutation PASS");
 }

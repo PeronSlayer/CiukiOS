@@ -52,6 +52,12 @@ static struct dosvm_kbd_down *kbd_down(struct dosvm_kbd *k, unsigned code)
         if (k->down[i].code == code && (!code || !k->down[i].released)) return &k->down[i];
     return 0;
 }
+static unsigned kbd_stack_bits(struct dosvm *v, const struct trap_frame *f)
+{
+    struct dpmi_seg stack;
+    return f->eflags & V86_VM ? 0 : dpmi_seg(v, (uint16_t)f->user_ss, &stack) ?
+        (stack.big ? 32 : 16) : 1;
+}
 static void kbd_pace(struct dosvm *v)
 {
     struct dosvm_kbd *k = &v->kbd;
@@ -60,8 +66,11 @@ static void kbd_pace(struct dosvm *v)
     for (unsigned i = 0; i < DOSVM_KBD_DOWN; i++) {
         struct dosvm_kbd_down *d = &k->down[i];
         if (!d->code || !d->released || d->break_seq != k->head_seq) continue;
-        if (d->guest && g_tsc_per_ms &&
-            dosvm_foreground_clock(v) == d->foreground) {
+        uint64_t foreground = d->guest && g_tsc_per_ms ? dosvm_foreground_clock(v) - d->foreground : 0;
+        unsigned reason = !d->guest ? DOSVM_KEY_BIOS : !g_tsc_per_ms ? DOSVM_KEY_UNCALIBRATED :
+            d->catchup ? DOSVM_KEY_QUEUED : !foreground ? DOSVM_KEY_NO_FOREGROUND : DOSVM_KEY_LIVE;
+        uint32_t exposure = (uint32_t)v->pit.us - d->since;
+        if (d->guest && g_tsc_per_ms && !foreground) {
             if (!d->catchup) k->stats.partial++;
             d->catchup = true; d->since = (uint32_t)v->pit.us;
         }
@@ -69,6 +78,17 @@ static void kbd_pace(struct dosvm *v)
         if (d->made && d->catchup && held < DOSVM_KBD_HOLD_US) {
             k->hold_until = v->pit.us + (DOSVM_KBD_HOLD_US - held); k->stats.paced++;
         }
+        if (k->exposure_count == DOSVM_KBD_EXPOSURES) {
+            k->exposure_head = (k->exposure_head + 1) % DOSVM_KBD_EXPOSURES;
+            k->exposure_count--; k->exposure_lost++;
+        }
+        struct dosvm_key_exposure *e = &k->exposure[(k->exposure_head + k->exposure_count++) % DOSVM_KBD_EXPOSURES];
+        *e = (struct dosvm_key_exposure){.foreground = foreground,
+            .excluded = v->perf.return_unproven_cycles + v->perf.return_pending_cycles,
+            .seq = k->head_seq, .us = exposure,
+            .hold = k->hold_until ? (uint32_t)(k->hold_until - v->pit.us) : 0,
+            .code = d->code, .bits = d->bits,
+            .return_bits = (uint8_t)kbd_stack_bits(v, &v->perf.return_frame), .reason = (uint8_t)reason};
         return;
     }
 }
@@ -129,7 +149,14 @@ static uint8_t kbd_pop(struct dosvm *v, bool guest)
         if (!d->made && d->make_seq == k->head_seq) {
             d->made = true; d->guest = guest; d->catchup = guest && d->released;
             d->since = (uint32_t)v->pit.us;
-            if (guest) d->foreground = dosvm_foreground_clock(v);
+            if (guest) {
+                d->foreground = dosvm_foreground_clock(v);
+                /* Only a guest make without proven foreground execution
+                 * needs the return-tail filter. Do not tax every later
+                 * flag/port exit once that evidence has arrived. */
+                if (g_tsc_per_ms) v->perf.return_watch = true;
+            }
+            d->bits = (uint8_t)kbd_stack_bits(v, &v->frame.tf);
         }
         else if (d->released && d->break_seq == k->head_seq) d->code = 0;
     }
@@ -427,7 +454,12 @@ void dosvm_kbd_report(struct dosvm *v)
      * (a delay loop on 60h) are reported only beside them. */
     bool moved = now.events != last.events || now.queued != last.queued || now.drops != last.drops ||
         now.flushed != last.flushed, stuck = pending && age >= 500 && !k->hold_until;
-    if ((!moved && !stuck) || g_ticks - k->log_tick < DOSVM_SERIAL_INTERVAL) { irq_restore(flags); return; }
+    if ((!moved && !stuck && !k->exposure_count) || g_ticks - k->log_tick < DOSVM_SERIAL_INTERVAL) { irq_restore(flags); return; }
+    struct dosvm_key_exposure exposure[DOSVM_KBD_EXPOSURES];
+    unsigned count = k->exposure_count;
+    uint32_t lost = k->exposure_lost;
+    for (unsigned i = 0; i < count; i++) exposure[i] = k->exposure[(k->exposure_head + i) % DOSVM_KBD_EXPOSURES];
+    k->exposure_head = k->exposure_count = k->exposure_lost = 0;
     k->logged = now; k->log_tick = g_ticks;
     irq_restore(flags);
     klog_periodic("[dosvm] kbd vm=%u gen=%u events=%u queued=%u in60=%u in64=%u repeats=%u int9=%u irq1=%u/%u/%u pending=%u obf=%u consumed=%u wait_ms=%llu data=%02x handler=%u irr=%02x isr=%02x imr=%02x vif=%u pm=%u drops=%u flushed=%u paced=%u partial=%u",
@@ -436,4 +468,11 @@ void dosvm_kbd_report(struct dosvm *v)
         now.bios - last.bios, now.raised - last.raised, now.delivered - last.delivered, now.eoi - last.eoi,
         pending, obf, consumed, (unsigned long long)age, data, held, irr, isr, imr, vif, pm,
         now.drops - last.drops, now.flushed - last.flushed, now.paced - last.paced, now.partial - last.partial);
+    static const char *const reasons[] = {"bios", "uncalibrated", "queued", "no-foreground", "live"};
+    for (unsigned i = 0; i < count; i++) {
+        const struct dosvm_key_exposure *e = &exposure[i];
+        klog_periodic("[dosvm] key vm=%u gen=%u seq=%u code=%03x mbits=%u rbits=%u why=%s us=%u fg=%llu excluded=%llu hold=%u lost=%u",
+            v->info.key.id, v->info.key.generation, e->seq, e->code, e->bits, e->return_bits, reasons[e->reason], e->us,
+            (unsigned long long)e->foreground, (unsigned long long)e->excluded, e->hold, lost);
+    }
 }

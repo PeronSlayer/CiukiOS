@@ -31,6 +31,12 @@ uint64_t cpu_path_clock(void) { return task_clock; }
 static uint32_t cpu_flags = 0x200;
 static bool measuring;
 static unsigned blocks, access_bytes, copy_bytes, clear_bytes, divisions, labels, rows;
+static unsigned stack_lookups;
+bool dpmi_seg(const struct dosvm *v, uint16_t sel, struct dpmi_seg *s)
+{
+    (void)v; CHECK(sel == 0x27); stack_lookups++;
+    *s = (struct dpmi_seg){.big = false}; return true;
+}
 static void (*restore_hook)(void);
 static uint64_t fake_tsc;
 static char periodic[4096];
@@ -178,6 +184,64 @@ static void next_serial_producer(void) {
     CHECK(vm.perf.serial.active==1 && !vm.perf.sample_count);
 }
 #ifndef F186_BUDGET
+/* No key has reached guest code: input bookkeeping must not copy a frame
+ * or decode a descriptor on every hot flag/port return. Count executed
+ * production work, independently of host speed or game-specific timing. */
+static void test_return_filter_work(void)
+{
+    reset();
+    vm.perf.stamp = fake_tsc;
+    const struct v86_frame f = {.tf = {.cs = 0x1F, .user_ss = 0x27,
+        .user_esp = 0x12340800, .eflags = V86_IF | 2, .eip = 0x400}};
+    cpu_flags = 0;
+    stack_lookups = 0;
+    vm.perf.return_frame.eip = 0xDEAD;
+    measuring = true;
+    for (unsigned i = 0; i < 100; i++) {
+        perf_guest_return(&vm, &f);
+        fake_tsc++;
+        perf_guest_arrive(&vm, &f);
+    }
+    measuring = false;
+    printf("fx-acc21 inactive return work: returns=100 stack_lookups=%u blocks=%u scalar_bytes=%u copied_bytes=%u\n",
+           stack_lookups, blocks, access_bytes, copy_bytes);
+    CHECK(!stack_lookups && !copy_bytes && !vm.perf.return_pending);
+    CHECK(vm.perf.return_frame.eip == 0xDEAD);
+    CHECK(!vm.perf.return_unproven_cycles && !vm.perf.return_pending_cycles);
+    CHECK(blocks <= 1000 && access_bytes <= 2500);
+    perf_boundary(&vm, 2);
+    uint64_t foreground = dosvm_foreground_clock(&vm);
+    CHECK(foreground == 100); /* inactive time still reaches raw accounting */
+    /* An IRQ1 make starts watching, but its handler still needs no saved
+     * foreground return frame. The full keyboard fixture drives this hook
+     * via actual port reads in all six IRQ transports. */
+    vm.perf.return_watch = true; vm.irq.rm_active = 1;
+    perf_guest_return(&vm, &f);
+    CHECK(!stack_lookups && !vm.perf.return_pending && vm.perf.return_frame.eip == 0xDEAD);
+    vm.irq.rm_active = 0;
+    perf_guest_return(&vm, &f);
+    CHECK(stack_lookups == 1 && vm.perf.return_pending && vm.perf.return_frame.user_esp == 0x800);
+    struct v86_frame resumed = f; resumed.tf.user_esp = 0x800;
+    fake_tsc += 10; perf_guest_arrive(&vm, &resumed);
+    CHECK(vm.perf.return_watch && !vm.perf.return_pending && vm.perf.return_unproven_cycles == 10);
+    CHECK(dosvm_foreground_clock(&vm) == foreground);
+    perf_guest_return(&vm, &resumed);
+    fake_tsc += 10; resumed.tf.eip++; perf_guest_arrive(&vm, &resumed);
+    CHECK(!vm.perf.return_watch && !vm.perf.return_pending && dosvm_foreground_clock(&vm) == foreground + 10);
+    unsigned lookups = stack_lookups;
+    for (unsigned i = 0; i < 100; i++) {
+        perf_guest_return(&vm, &resumed);
+        fake_tsc++; perf_guest_arrive(&vm, &resumed);
+    }
+    CHECK(stack_lookups == lookups && !vm.perf.return_pending);
+    /* A subsequent make must be able to start a fresh observation. */
+    vm.perf.return_watch = true;
+    perf_guest_return(&vm, &resumed);
+    CHECK(stack_lookups == lookups + 1 && vm.perf.return_pending);
+    cpu_flags = 0x200;
+    puts("fx-acc21 return work: inactive/ISR bypass, active ESPFIX/immediate IRQ exclusion, progress retires watch, later make re-arms PASS");
+}
+
 static void test_io_clock(void)
 {
     reset();
@@ -212,6 +276,7 @@ static void test_io_clock(void)
 
 int main(void)
 {
+    test_return_filter_work();
     reset(); vm.perf.serial.tick=0; vm.info.key.id=35; vm.info.key.generation=7;
     for (unsigned i=0;i<6;i++) vm.perf.exits[i]=11+i;
     for (unsigned i=0;i<DOSVM_IDLE_REASONS;i++) vm.idle.count[i]=1+i;
