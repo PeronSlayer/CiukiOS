@@ -2,6 +2,46 @@
  * The fixed fixture allocates color=801000, Z=807000, texture=fc0000,
  * linear=80b000. Completion WAIT/event words are checked by transport tests.
  * SPDX-License-Identifier: GPL-2.0-only */
+static void probe2_destination3d(void)
+{
+    /* Literal physical offsets, independent of production/model helpers.
+     * Include all four probe points and both sides of subtile/tile edges. */
+    static const struct { unsigned bytes,pitch,x,y,offset; } points[]={
+        {4,256,0,0,0x0000}, {4,256,7,7,0x00fc},
+        {4,256,8,0,0x0100}, {4,256,0,8,0x0400},
+        {4,256,8,8,0x0500}, {4,256,31,15,0x07fc},
+        {4,256,32,0,0x0800}, {4,256,0,16,0x1000},
+        {4,256,16,16,0x1200}, {4,256,48,12,0x0e80},
+        {4,256,12,48,0x3110}, {4,256,63,63,0x3ffc},
+        /* The old probe's first three offsets address these other pixels. */
+        {4,256,0,18,0x1040}, {4,256,48,10,0x0e40},
+        {4,256,4,49,0x3030},
+        {2,128,7,7,0x007e}, {2,128,8,0,0x0080},
+        {2,128,0,8,0x0400}, {2,128,63,15,0x07fe},
+        {2,128,0,16,0x0800}, {2,128,16,16,0x0900},
+        {2,128,48,12,0x0740}, {2,128,12,48,0x1888},
+        {2,256,64,0,0x0800}, {2,256,0,16,0x1000},
+    };
+    for (unsigned i=0;i<ARRAY_SIZE(points);i++)
+        CHECK(destination3d(0x801000,points[i].pitch,points[i].bytes,
+            points[i].x,points[i].y)==0x801000+points[i].offset);
+
+    /* Walk physical storage sequentially rather than recomputing an
+     * address expression: tile rows/columns, subtile rows/columns, pixels.
+     * Cover every destination pixel at 16/32 bpp and two physical pitches. */
+    for (unsigned bytes=2;bytes<=4;bytes+=2) for (unsigned tiles=2;tiles<=4;tiles+=2) {
+        unsigned offset=0,tile_width=128/bytes;
+        for (unsigned ty=0;ty<4;ty++) for (unsigned tx=0;tx<tiles;tx++)
+            for (unsigned sy=0;sy<2;sy++) for (unsigned sx=0;sx<tile_width/8;sx++)
+                for (unsigned y=0;y<8;y++) for (unsigned x=0;x<8;x++) {
+                    CHECK(destination3d(0x801000,tiles*128,bytes,
+                        tx*tile_width+sx*8+x,ty*16+sy*8+y)==0x801000+offset);
+                    offset+=bytes;
+                }
+        CHECK(offset==tiles*4*2048);
+    }
+    puts("probe2 destination subtiles: 25 literal offsets, 16/32-bpp physical traversal at two pitches PASS");
+}
 static void probe2_copy_roles3d(void)
 {
     /* Both img20/img23 payloads put destination first. The vendor puts
