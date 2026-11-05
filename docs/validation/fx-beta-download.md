@@ -120,3 +120,75 @@ sources remain [RFC 6266 §§4.2–4.3](https://www.rfc-editor.org/rfc/rfc6266.h
 [RFC 9110 §8.6](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.6) and the
 [pinned NetSurf 3.11 release](https://download.netsurf-browser.org/netsurf/releases/source-full/netsurf-all-3.11.tar.gz).
 No source ABI/public SDK header, production code, image or diary was changed.
+
+## Saved-file reopening: fx-dlreopen (2026-11-05)
+
+The img23 evidence (image SHA-256
+`d205d786c7dd7e61e2e549caf81a2500f433a81431c9c310e43c5c039fb7136f`)
+passes the saved-file size/hash and staging-absence oracle. Serial line 911
+records Save success; lines 971–980 record Files opening and a separate
+legacy registry-service refusal. The failure screenshot shows Files' launch
+error. The browser fixture lacked the production shell-open resolver and
+launch-broker startup/polling; the native Files request therefore received
+ENOSYS. The fixture now starts those existing services and refuses broker registration
+failure or a missing resolver before launching the browser.
+
+A second defect made the original exact-title oracle impossible for
+CiukNote: its native v2 creation only emitted a focus record, whereas named
+window diagnostics were restricted to v3. Native v2 creation/title changes
+now use the same diagnostic, with the existing internal-window filter.
+The acceptance cases and disk checks are unchanged.
+
+The production desktop replay fails against the original fixture at worker
+failure admission. With only the service fix, it fails both suites' original
+reopen regexes: the real diagnostics contain `app=ciuknote` and no named
+window record. With both fixes, the full shell-launcher host test passes,
+including the original regex against native v2 creation and rejection of
+wrong title/state. Files' real request transport passes separately. The
+native-space, worker and stream/storage UBSan tests pass (3 tests), including
+32 MiB length/chunked hashes, cancellation, retry and cleanup. Six download
+runner/oracle tests pass; the seventh cannot create loopback sockets (EPERM).
+The browser printing/Open/Open With host harness reaches its passing
+assertions, then LeakSanitizer fails under the sandbox's ptrace restriction;
+leak detection remains enabled. One early shell-launcher attempt also hit
+the existing session-flush assertion; the final full run passes.
+
+All nine download cases are identical between `beta-download` and `acc-t23`.
+Only small requires reopening. The remaining cases retain their large/chunked
+hashes, progress/Save cancellation, truncation, duplicate-name preservation,
+permission retry and full-disk cleanup checks. Enabling the production
+services changes fixture startup work, so all nine need native acceptance
+reruns; these host tests do not establish broker startup, HTTPS, guest disk
+latency or the final native application launch on an integrated image.
+Research and the decision are recorded in
+[browser-fx-beta-download](../design/browser-fx-beta-download.md#saved-file-reopening-fx-dlreopen).
+
+### Broker registration review P2
+
+The review found that a non-null resolver callback alone could admit a browser
+fixture after endpoint registration failed. `desk_w32_start` now returns zero
+only after a nonempty successful registration result, or `-EAGAIN` for a
+transport failure, registration error or empty result. Browser setup propagates
+failure before constructing its resolver worker or reporting a browser child;
+the missing optional broker returns `-ENOSYS`. Failed initial registration also
+leaves the broker owner and launch callbacks unpublished.
+
+The added shell-launcher replay links the real `win32_native.c` broker and
+injects failures only at its kernel record boundary. It covers denial,
+transport failure and an empty result, then registration retry, resolver worker
+failure/retry, and a native association dispatched through the production
+mailbox consumer. Process creation and the editor's protocol messages remain
+host seams; association resolution is supplied as a record after exercising
+Files' real authorization and resolver queue. Both suites' unchanged exact
+reopen regexes are checked against this real-broker replay's window diagnostic.
+The pre-fix product fails with `desktop endpoint unavailable error=5` followed
+by the assertion that browser setup must return `-EAGAIN`.
+
+Final follow-up checks: the full shell-launcher test passes (80.760 s), as do
+the native broker lifecycle/registry/supervision tests (2 tests), Files transport
+(1 test) and download storage/worker/free-space UBSan checks (3 tests). The
+download runner has 6 passing checks and one loopback-socket EPERM; printing
+reaches its passing assertions before the unchanged LeakSanitizer ptrace
+failure. Exact commands, logs and lead acceptance reruns are in the worktree's
+`build/codex/fx-dlreopen-report.md`. These are host results, not integrated-image
+or hardware qualification.

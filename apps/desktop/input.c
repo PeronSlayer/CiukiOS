@@ -134,10 +134,12 @@ void desk_window_record(const struct desktop *d, int i, const char *state)
 {
     if (i<0 || i>=DESK_CLIENTS) return;
     const struct desk_client *c=&d->clients[i];
-    if (!c->window || c->internal || c->version!=DESK_V3_VERSION) return;
+    if (!c->window || c->internal ||
+        (c->version!=DESK_SHELL_VERSION && c->version!=DESK_V3_VERSION)) return;
     /* Untitled modeless popups (tooltips, drop-down lists) show and hide on
      * every hover: never recorded. */
-    if (!(c->v3_style & DESK_V3_MODAL) && !c->title[0] && (c->v3_style & 3u) == DESK_V3_POPUP) return;
+    if (c->version==DESK_V3_VERSION && !(c->v3_style & DESK_V3_MODAL) &&
+        !c->title[0] && (c->v3_style & 3u) == DESK_V3_POPUP) return;
     char line[200], title[48];
     desk_diag_token(title, sizeof(title), c->title);
     int n = snprintf(line, sizeof(line), "[desktop] window pid=%u window=%u owner=%u modal=%u state=%s title=%s",

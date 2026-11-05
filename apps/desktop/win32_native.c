@@ -767,11 +767,11 @@ int desk_w32_listen_fd(void)
     if(!authorized || __atomic_load_n(&autoplay_inflight,__ATOMIC_ACQUIRE))return -1;
     return w32_listener;
 }
-void desk_w32_start(struct desktop *d)
+int desk_w32_start(struct desktop *d)
 {
-    d->launch_pid_origin=launch_pid_origin;
-    owner=d;struct w32r_service a;uint32_t e=service(1,1,&a);
-    if(e || !a.result){fprintf(stderr,"[win32] desktop endpoint unavailable error=%u\n",e);return;}
+    struct w32r_service a;uint32_t e=service(1,1,&a);
+    if(e || !a.result){fprintf(stderr,"[win32] desktop endpoint unavailable error=%u\n",e ? e : 1062);return -EAGAIN;}
+    owner=d;d->launch_pid_origin=launch_pid_origin;
     role_server=d->logon_session;
     /* fx-acceptwake: the W32 desktop service's listening descriptor joins the
      * main poll set (desk_w32_listen_fd): a Win32 program's connection ends
@@ -781,6 +781,7 @@ void desk_w32_start(struct desktop *d)
     else fprintf(stderr,"[win32] desktop listen unavailable error=%u\n",listen.error);
     authorized=1;d->launch_presented=launch_feedback_poll;d->w32_session=w32_session;d->w32_power=w32_power;d->power_w32_pids=w32_power_pids;
     if(!role_server)desk_w32_supervise(&supervisor,&supervision,clock_ns());
+    return 0;
 }
 extern void desk_console_poll(struct desktop *) __attribute__((weak));
 void desk_w32_poll(struct desktop *d)

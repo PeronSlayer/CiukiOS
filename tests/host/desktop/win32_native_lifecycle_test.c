@@ -245,8 +245,8 @@ int main(void)
 
     desktop_thread=pthread_self();
     static struct desktop d;
-    authorized=0;desk_w32_start(&d);desk_w32_poll(&d);assert(!starts);
-    authorized=1;desk_w32_start(&d);assert(starts==1);
+    authorized=0;assert(desk_w32_start(&d)==-EAGAIN);desk_w32_poll(&d);assert(!starts);
+    authorized=1;assert(!desk_w32_start(&d));assert(starts==1);
     assert(listens==1 && desk_w32_listen_fd()==62); /* fx-acceptwake: the listener joins the desktop's poll set */
     feedback_pending=2;accept_pending=1;desk_w32_poll(&d);
     assert(d.clients[1].pid==701 && d.clients[1].awaiting_frame && d.clients[1].launch_feedback_remote);
