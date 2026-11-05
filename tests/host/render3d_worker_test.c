@@ -21,7 +21,9 @@ static struct process process={.pid=7,.state=PROC_LIVE};
 static struct proc_thread thread={.process=&process};
 static struct fb_device device={.present=true,.generation=42};
 static unsigned char user_memory[R3D_MAX_SIZE*R3D_MAX_SIZE*4u];
-static unsigned presents;
+static unsigned presents, prepares;
+static int preparation=-ENODEV;
+int render3d_native_prepare(void) { prepares++; return preparation; }
 void *desktop_buffer_alloc(uint32_t n,enum mm_owner owner) {
     (void)owner;
     if (fail_alloc) return 0;
@@ -85,13 +87,19 @@ static int unused_execute(void *ctx,const struct render3d_request *q,struct rend
 { (void)ctx;(void)q;(void)r;assert(false);return -EIO; }
 static int unused_enter(void *ctx) { (void)ctx;assert(false);return -EIO; }
 static void unused_leave(void *ctx) { (void)ctx;assert(false); }
-static void snapshots(void) {
-    static const struct ciuki_r3d_caps caps={.version=CIUKI_R3D_VERSION,.max_size=64,.features=R3D_FEATURES,
+static const struct ciuki_r3d_caps qualified_caps={.version=CIUKI_R3D_VERSION,.max_size=64,.features=R3D_FEATURES,
         .depth_formats=CIUKI_R3D_D16,.color_formats=CIUKI_R3D_ARGB8888};
-    static const struct render3d_backend backend={.features=R3D_FEATURES,.qualified=is_qualified,
+static const struct render3d_backend qualified_backend={.features=R3D_FEATURES,.qualified=is_qualified,
         .layout=unused_layout,.validate=unused_execute,.enter=unused_enter,.leave=unused_leave,
-        .execute=unused_execute,.idle=unused_enter,.quarantine=unused_leave,.max_size=64,.capabilities=&caps};
-    service->backend=&backend; service->heap_first=4096; service->heap_end=8192;
+        .execute=unused_execute,.idle=unused_enter,.quarantine=unused_leave,.max_size=64,.capabilities=&qualified_caps};
+int render3d_native_refresh(struct render3d_service *s) {
+    if (!preparation && !s->backend) {
+        s->backend=&qualified_backend; s->heap_first=4096; s->heap_end=8192;
+    }
+    return 0;
+}
+static void snapshots(void) {
+    service->backend=&qualified_backend; service->heap_first=4096; service->heap_end=8192;
     unsigned before=dispatches, sleeps=sleep_count;
     for (unsigned i=0;i<100;i++) {
         struct ciuki_w32_render3d_args a=query();
@@ -229,7 +237,27 @@ int main(int argc,char **argv) {
         a=query(); w32_render3d_call(&thread,&a); assert(!a.error && a.result);
     }
     assert(dispatches==calls && sleep_count==sleeps);
+    /* Even cached QUERY and OPEN must wait before accepting capabilities;
+     * explicit timeout must not publish the previous positive snapshot. */
+    for (unsigned action=0;action<2;action++) {
+        preparation=-ETIMEDOUT; unsigned checked=prepares;
+        a=action ? (struct ciuki_w32_render3d_args){.action=CIUKI_R3D_OPEN,.generation=device.generation} : query();
+        w32_render3d_call(&thread,&a);
+        assert(prepares==checked+1 && a.error==ETIMEDOUT && !a.result && !pending && !staging);
+    }
+    preparation=-ENODEV;
     snapshots();
+    /* A software snapshot made before qualification must go through the
+     * worker once to attach; subsequent qualified queries stay cached. */
+    a=query(); w32_render3d_call(&thread,&a);
+    memcpy(&c,user_memory,sizeof(c)); assert(!a.error && !c.features);
+    calls=dispatches; preparation=0;
+    a=query(); w32_render3d_call(&thread,&a);
+    memcpy(&c,user_memory,sizeof(c));
+    assert(!a.error && c.features==R3D_FEATURES && dispatches==calls+1);
+    calls=dispatches;
+    a=query(); w32_render3d_call(&thread,&a); assert(!a.error && dispatches==calls);
+    preparation=-ENODEV; service->backend=0; service->heap_first=service->heap_end=0;
     fail_write=true;a=query();w32_render3d_call(&thread,&a);assert(a.error==EFAULT && !pending && !staging);fail_write=false;
     stop_worker=true;device.generation++;a=query();unsigned before=sleep_count;
     w32_render3d_call(&thread,&a);assert(a.error==ETIMEDOUT && sleep_count-before<=2000);

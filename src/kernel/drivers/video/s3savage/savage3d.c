@@ -577,6 +577,8 @@ static int probe_checkpoint(struct savage3d_device *d)
 { return d->probe_checkpoint ? d->probe_checkpoint(d->probe_ctx) : 0; }
 static void probe_phase(struct savage3d_device *d,const char *name,unsigned index,bool begin,int error)
 { if (d->probe_phase) d->probe_phase(d->probe_ctx,name,index,begin,error); }
+static uint64_t probe_clock(struct savage3d_device *d)
+{ return d->engine->io.now_us(d->engine->io.ctx); }
 static uint32_t memory_read(struct savage3d_device *d,bool alias,uint32_t off,unsigned bytes)
 { return d->memory.read(d->memory.ctx,alias,off,bytes); }
 static void memory_write(struct savage3d_device *d,bool alias,uint32_t off,uint32_t value,unsigned bytes)
@@ -1245,6 +1247,7 @@ static int probe_draw(struct savage3d_device *d,const struct render3d_request *q
                       struct render3d_resource *const r[R3D_REFS])
 {
     int e=probe_checkpoint(d); if (e) return e;
+    uint64_t cost=probe_clock(d);
     if (d->probe_checkpoint) {
         /* First use clears complete color/depth targets and overwrites copy.
          * Later phases preserve resident attachments. No CPU target upload. */
@@ -1252,16 +1255,19 @@ static int probe_draw(struct savage3d_device *d,const struct render3d_request *q
             if (r[i]->kind==R3D_TEXTURE) e=upload(d,r[i],0);
             else if (r[i]->resident) e=guards(d,r[i],false);
             else {
-                if (!initialized_by(q,r[i])) return -EINVAL;
+                if (!initialized_by(q,r[i])) { d->probe_cost[1]+=probe_clock(d)-cost; return -EINVAL; }
                 e=guards(d,r[i],true);
                 if (!e) r[i]->resident=true;
             }
-            if (e) { if (e!=-ETIMEDOUT) quarantine(d); return e; }
+            if (e) { d->probe_cost[1]+=probe_clock(d)-cost; if (e!=-ETIMEDOUT) quarantine(d); return e; }
         }
         d->engine->io.drain(d->engine->io.ctx);
 
     }
-    e=probe_enter(d); if (e) return e;
+    d->probe_cost[1]+=probe_clock(d)-cost;
+    cost=probe_clock(d);
+    e=probe_enter(d);
+    if (e) { d->probe_cost[2]+=probe_clock(d)-cost; return e; }
     d->probe_transfers=d->probe_checkpoint!=0;
     uint64_t start=d->engine->io.now_us(d->engine->io.ctx);
     e=execute(d,q,r);
@@ -1270,6 +1276,8 @@ static int probe_draw(struct savage3d_device *d,const struct render3d_request *q
     /* -ENXIO: unreadable state before any write (Mach64 policy as well). */
     if (e && e!=-ENXIO && (e!=-ETIMEDOUT || idle(d))) quarantine(d);
     leave(d);
+    d->probe_cost[2]+=probe_clock(d)-cost;
+    cost=probe_clock(d);
     /* execute leaves attachments in VRAM; every qualification compares the
      * restored-window readback, paced or not (trusted unpaced callers). */
     if (!e) {
@@ -1282,6 +1290,7 @@ static int probe_draw(struct savage3d_device *d,const struct render3d_request *q
             e=sweeping(d) ? probe_guards(d,r[i]) : probe_read(d,r[i]);
         if (e && e!=-ETIMEDOUT && e!=-EBUSY) quarantine(d);
     }
+    d->probe_cost[3]+=probe_clock(d)-cost;
     if (!e) e=probe_checkpoint(d);
     return e;
 }
@@ -1684,26 +1693,28 @@ static int fullsize_compare(struct savage3d_device *d,struct render3d_resource *
     const uint32_t *az24=hw[1]->shadow,*bz24=ref[1]->shadow;
     uint32_t ah=2166136261u,bh=2166136261u;
     uint32_t clear=hw[0]->kind==R3D_COLOR565 ? render3d_expand565(render3d_pack565(0xff102030u)) : 0xff102030u;
-    for (unsigned i=0;i<hw[0]->width*hw[0]->height;i++) {
-        unsigned row=i/hw[0]->width;
+    for (unsigned row=0;row<hw[0]->height;row++) {
         if (row%16 && row!=hw[0]->height-1) continue;
-        if (!(i%128)) { int e=probe_checkpoint(d); if (e) return e; }
-        if (a[i]!=copy[i] || (a[i]==clear)!=(b[i]==clear)) return -EILSEQ;
-        for (unsigned shift=0;shift<32;shift+=8) {
-            unsigned ac=a[i]>>shift&255,bc=b[i]>>shift&255,delta=ac>bc ? ac-bc : bc-ac;
-            if (delta>d->max_channel_error) d->max_channel_error=delta;
-            if (delta>SAVAGE3D_COLOR_ERROR) { d->expected=b[i]; d->actual=a[i]; return -EILSEQ; }
+        for (unsigned x=0;x<hw[0]->width;x++) {
+            unsigned i=row*hw[0]->width+x;
+            if (!(x%128)) { int e=probe_checkpoint(d); if (e) return e; }
+            if (a[i]!=copy[i] || (a[i]==clear)!=(b[i]==clear)) return -EILSEQ;
+            for (unsigned shift=0;shift<32;shift+=8) {
+                unsigned ac=a[i]>>shift&255,bc=b[i]>>shift&255,delta=ac>bc ? ac-bc : bc-ac;
+                if (delta>d->max_channel_error) d->max_channel_error=delta;
+                if (delta>SAVAGE3D_COLOR_ERROR) { d->expected=b[i]; d->actual=a[i]; return -EILSEQ; }
+            }
+            unsigned za=d24 ? az24[i]&0xffffffu : az[i],zb=d24 ? bz24[i]&0xffffffu : bz[i];
+            if (d24 && (az24[i]>>24)!=(bz24[i]>>24)) { d->expected=bz24[i]; d->actual=az24[i]; return -EILSEQ; }
+            unsigned delta=za>zb ? za-zb : zb-za;
+            if (delta>d->max_depth_error) d->max_depth_error=delta;
+            if (delta>1) { d->expected=zb; d->actual=za; return -EILSEQ; }
+            /* Sampled rows cover every column, tile boundaries and corners.
+             * Raw hashes are evidence; tolerance comparisons above are normative. */
+            ah=(ah^a[i])*16777619u; ah=(ah^(d24 ? az24[i] : az[i]))*16777619u;
+            bh=(bh^b[i])*16777619u; bh=(bh^(d24 ? bz24[i] : bz[i]))*16777619u;
+            d->sample_count++;
         }
-        unsigned za=d24 ? az24[i]&0xffffffu : az[i],zb=d24 ? bz24[i]&0xffffffu : bz[i];
-        if (d24 && (az24[i]>>24)!=(bz24[i]>>24)) { d->expected=bz24[i]; d->actual=az24[i]; return -EILSEQ; }
-        unsigned delta=za>zb ? za-zb : zb-za;
-        if (delta>d->max_depth_error) d->max_depth_error=delta;
-        if (delta>1) { d->expected=zb; d->actual=za; return -EILSEQ; }
-        /* Sampled rows cover every column, tile boundaries and corners.
-         * Raw hashes are evidence; tolerance comparisons above are normative. */
-        ah=(ah^a[i])*16777619u; ah=(ah^(d24 ? az24[i] : az[i]))*16777619u;
-        bh=(bh^b[i])*16777619u; bh=(bh^(d24 ? bz24[i] : bz[i]))*16777619u;
-        d->sample_count++;
     }
     d->hardware_checksum=ah; d->reference_checksum=bh; return 0;
 }
@@ -1795,9 +1806,12 @@ static int precision_probe(struct savage3d_device *d,struct render3d_request *q,
         uint32_t levels[2][8]={{0}};
         struct precision_work work={.ctx=d->probe_ctx,.checkpoint=d->probe_checkpoint};
         d->precision_phase=phase+1;
+        uint64_t cost=probe_clock(d);
         e=precision_scene(d,q,hw,phase);
+        d->probe_cost[0]+=probe_clock(d)-cost;
         if (!e) e=validate(d,q,hw);
         if (!e) e=probe_draw(d,q,hw);
+        cost=probe_clock(d);
         const uint32_t *a=hw[0]->shadow,*copy=hw[3]->shadow;
         const uint16_t *az=hw[1]->shadow;
         for (unsigned y=0;y<hw[0]->height && !e;y++) {
@@ -1828,6 +1842,7 @@ static int precision_probe(struct savage3d_device *d,struct render3d_request *q,
             if (count<192) e=-EILSEQ;
         }
         if (!e) e=probe_checkpoint(d);
+        d->probe_cost[4]+=probe_clock(d)-cost;
         probe_phase(d,"precision",phase+1,false,e);
     }
     if (!e) d->precision_phase=0;
@@ -1851,10 +1866,14 @@ int savage3d_fullsize_probe(struct savage3d_device *d,struct render3d_service *r
         probe_phase(d,"fullsize",phase+1,true,0);
         fullsize_scene(q,d->mode_width,d->mode_height,phase);
         e=validate(d,q,hw);
+        uint64_t cost=probe_clock(d);
         struct render3d_job job={0};
         while (!e && !render3d_scalar_sample_slice(q,ref,&job,&reference->host)) e=probe_checkpoint(d);
+        d->probe_cost[0]+=probe_clock(d)-cost;
         if (!e) e=probe_draw(d,q,hw);
+        cost=probe_clock(d);
         if (!e) { d->failed_phase=9; e=fullsize_compare(d,hw,ref); }
+        d->probe_cost[4]+=probe_clock(d)-cost;
         if (!e) e=probe_checkpoint(d);
         probe_phase(d,"fullsize",phase+1,false,e);
     }
@@ -1948,10 +1967,14 @@ static int attachment_probe(struct savage3d_device *d,struct render3d_service *r
         if (!(q->flags&R3D_TEXTURED)) selected[2]=0;
         if (!(q->flags&R3D_TEXTURE1)) selected[4]=0;
         e=validate(d,q,selected);
+        uint64_t cost=probe_clock(d);
         struct render3d_job job={0};
         while (!e && !render3d_scalar_sample_slice(q,ref,&job,&reference->host)) e=probe_checkpoint(d);
+        d->probe_cost[0]+=probe_clock(d)-cost;
         if (!e) e=probe_draw(d,q,selected);
+        cost=probe_clock(d);
         if (!e) { d->failed_phase=9; e=fullsize_compare(d,hw,ref); }
+        d->probe_cost[4]+=probe_clock(d)-cost;
         if (!e) e=probe_checkpoint(d);
         probe_phase(d,name,phase+1,false,e);
     }

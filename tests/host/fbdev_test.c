@@ -82,6 +82,9 @@ bool kwait_wait_until(struct kwait *q, kwait_cond_fn cond, void *arg, uint64_t d
 { (void)q; (void)deadline; return cond(arg); }
 void kwait_wake_all(struct kwait *q) { (void)q; }
 uint64_t deadline_after_ms(uint32_t ms) { return g_ticks + ms; }
+#ifndef FBDEV_FIXTURE_SLEEP
+void task_sleep_ms(uint32_t ms) { CHECK(ms==1); g_ticks+=ms; }
+#endif
 struct task *task_create_kernel(const char *name, void (*fn)(void *), void *arg, enum task_prio prio)
 {
     CHECK(!strcmp(name, "display-marker") && fn && !arg && prio == P_NORMAL && !locks);

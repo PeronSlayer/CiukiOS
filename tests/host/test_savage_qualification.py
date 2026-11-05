@@ -77,6 +77,14 @@ class QualificationTests(unittest.TestCase):
         self.assertNotEqual(result['trial']['modes']['640x480']['fullsize']['reference'],
                             result['trial']['modes']['640x480']['fullsize']['hardware'])
 
+    def test_approved_three_level_boundary(self):
+        for delta in (0, 1, 2, 3, 4):
+            with self.subTest(delta=delta):
+                rows = [line.replace('channel_error=2', f'channel_error={delta}') for line in trial()]
+                result = self.inspect(rows)
+                self.assertEqual(result['gates'], 'pass' if delta <= 3 else 'fail')
+                self.assertEqual('fullsize_integrity' in result['failures'], delta > 3)
+
     def test_independent_gate_failures(self):
         for index, old, new, reason in (
             (0, 'revision=5', 'revision=4', 'exact_supersavage_revision'),
@@ -87,7 +95,7 @@ class QualificationTests(unittest.TestCase):
             (3, 'mm850c=none:xorg', 'mm850c=write', 'command_sequence'),
             (11, 'error=0', 'error=-5', 'step_draw'),
             (15, 'error=0', 'error=-5', 'minimum'),
-            (16, 'channel_error=2', 'channel_error=3', 'fullsize_integrity'),
+            (16, 'channel_error=2', 'channel_error=4', 'fullsize_integrity'),
             (16, 'depth_error=1', 'depth_error=2', 'fullsize_integrity'),
             (16, 'guard=0', 'guard=4096', 'fullsize_integrity'),
             (16, 'result=qualified', 'result=refused', 'fullsize'),
@@ -223,7 +231,7 @@ class QualificationTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertEqual(output.read_bytes(), saved)
             for name, rows, status in (
-                    ('failed', [line.replace('channel_error=2', 'channel_error=3') for line in trial()], 1),
+                    ('failed', [line.replace('channel_error=2', 'channel_error=4') for line in trial()], 1),
                     ('incomplete', trial()[:-1], 2)):
                 log.write_bytes(capture(rows))
                 result = subprocess.run(command[:-1] + [str(folder/(name + '.json'))],

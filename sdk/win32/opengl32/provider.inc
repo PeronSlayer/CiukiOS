@@ -19,14 +19,22 @@ static int query_caps(const struct gl_hw_format *f,struct ciuki_r3d_caps *c) {
   struct ciuki_w32_render3d_args a={.action=CIUKI_R3D_QUERY,.width=f->width,
     .height=f->height,.kind=f->depth_bits==24 ? CIUKI_R3D_D24S8 : CIUKI_R3D_D16,
     .levels=f->stencil_bits,.format=f->rgb565 ? CIUKI_R3D_RGB565 : CIUKI_R3D_ARGB8888,.bytes=sizeof(*c)};
-  return !gl_provider_exchange(&a,c) && c->version==CIUKI_R3D_VERSION && c->features &&
+  int e=gl_provider_exchange(&a,c);
+  if (e) return e;
+  return c->version==CIUKI_R3D_VERSION && c->features &&
     c->max_size>=f->width && c->max_size>=f->height;
 }
 static int query(unsigned dc,const struct gl_hw_format *f,struct gl_hw_caps *out) {
   (void)dc;
   struct ciuki_r3d_caps c={0};
-  if (!query_caps(f,&c)) return 0;
-  *out=(struct gl_hw_caps){GL_HW_VERSION,c.generation,c.max_size,c.max_vertices,c.texture_units,c.texture_bytes,c.max_pixel_work};
+  *out=(struct gl_hw_caps){0};
+  int result=query_caps(f,&c);
+  if (result<=0) {
+    out->query_error=result==-ETIMEDOUT ? GL_HW_QUERY_TIMEOUT :
+      result==-EBUSY ? GL_HW_QUERY_BUSY : result<0 ? GL_HW_QUERY_FAILED : GL_HW_QUERY_OK;
+    return 0;
+  }
+  *out=(struct gl_hw_caps){GL_HW_VERSION,c.generation,c.max_size,c.max_vertices,c.texture_units,c.texture_bytes,c.max_pixel_work,0};
   return 1;
 }
 static struct ciuki_w32_render3d_args args(struct provider_context *c,unsigned action) {
@@ -44,7 +52,9 @@ static int open_provider(unsigned dc,const struct gl_hw_format *f,unsigned *out)
   (void)dc;
   struct provider_context *c=0;
   for (unsigned i=0;i<4;i++) if (!contexts[i].id) { c=contexts+i; break; }
-  if (!c || !query_caps(f,&c->caps)) return -EOPNOTSUPP;
+  if (!c) return -EOPNOTSUPP;
+  int result=query_caps(f,&c->caps);
+  if (result<=0) return result<0 ? result : -EOPNOTSUPP;
   struct ciuki_w32_render3d_args a=args(c,CIUKI_R3D_OPEN);
   int e=gl_provider_exchange(&a,0);
   if (e) return e;

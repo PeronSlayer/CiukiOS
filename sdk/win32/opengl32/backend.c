@@ -255,9 +255,10 @@ void gl_hw_close(struct gl_context *c) {
   c->hardware = 0;
 }
 void gl_hw_probe(struct gl_context *c) {
-  if (c->hardware_failed) return;
+  const char *reason="context_failed";
+  if (c->hardware_failed) goto selected;
   const struct gl_hw_driver *d = driver();
-  if (!d) { gl_hw_close(c); return; }
+  if (!d) { gl_hw_close(c); reason="provider_unavailable"; goto selected; }
   struct gl_hw_format f = {c->sw.width, c->sw.height, c->depth_bits,
                            c->stencil_bits, (unsigned)c->sw.rgb565};
   struct gl_hw_caps caps = {0};
@@ -266,7 +267,10 @@ void gl_hw_probe(struct gl_context *c) {
       !caps.max_pixel_work ||
       caps.texture_units > 2 || caps.max_size < f.width || caps.max_size < f.height ||
       caps.texture_bytes > 32u * 1024u * 1024u) {
-    gl_hw_close(c); return;
+    gl_hw_close(c);
+    reason=caps.query_error==GL_HW_QUERY_TIMEOUT ? "qualification_timeout" :
+        caps.query_error==GL_HW_QUERY_BUSY ? "qualification_busy" : "target_unqualified";
+    goto selected;
   }
   if (c->hardware && (c->hardware->driver != d ||
       memcmp(&c->hardware->caps, &caps, sizeof(caps)))) {
@@ -277,13 +281,20 @@ void gl_hw_probe(struct gl_context *c) {
   }
   if (!c->hardware) {
     struct gl_hw_context *h = gl_alloc(sizeof(*h));
-    if (!h) return;
+    if (!h) { reason="context_memory"; goto selected; }
     h->driver = d; h->caps = caps;
     c->hardware = h;
     if (d->open(c->dc, &f, &h->context) || !h->context) {
       if (h->context) d->close(h->context);
       h->context = 0; c->hardware_failed = 1;
+      reason="provider_open_failed"; goto selected;
     }
+  }
+  reason="qualified";
+selected:
+  if (c->path_reason!=reason || c->path_hardware!=(unsigned)gl_hw_active(c)) {
+    c->path_reason=reason; c->path_hardware=gl_hw_active(c);
+    gl_sw_record(c,0);
   }
 }
 static int ready(struct gl_context *c, int full) {

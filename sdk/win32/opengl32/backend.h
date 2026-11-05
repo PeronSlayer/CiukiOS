@@ -4,18 +4,20 @@
 #ifndef W32_GL_BACKEND_H
 #define W32_GL_BACKEND_H
 #include "../../libgl/software/renderer.h"
-/* v3: sw_state carries private CPU policy and statistics. Old providers must
- * refuse this layout before dereferencing a command or state pointer. */
-#define GL_HW_VERSION 3u
+/* v4: failed queries carry their transport error for selection diagnostics.
+ * Old providers must refuse this private layout before writing caps. */
+#define GL_HW_VERSION 4u
 #define GL_HW_VERTICES 768u
 #define GL_HW_TEXTURES 64u
 #define GL_HW_BATCHES 64u
 struct gl_hw_format {
   unsigned width, height, depth_bits, stencil_bits, rgb565;
 };
+enum gl_hw_query_error { GL_HW_QUERY_OK, GL_HW_QUERY_TIMEOUT, GL_HW_QUERY_BUSY, GL_HW_QUERY_FAILED };
 struct gl_hw_caps {
   unsigned version, generation, max_size, max_vertices, texture_units, texture_bytes;
   unsigned max_pixel_work;
+  unsigned query_error;
 };
 /* GL bottom-left coordinates and the exact sw_vertex fixed-point scales.
  * State contains process-local RAM pointers for checkpoint/replay only.

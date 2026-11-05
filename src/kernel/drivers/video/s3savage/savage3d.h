@@ -156,6 +156,9 @@ struct savage3d_memory {
     void (*leave)(void *);
 };
 struct savage3d_device {
+    /* Qualification phase wall time: scalar, upload/guards, engine, read,
+     * compare. Owner records scheduler time separately (overlaps these). */
+    uint64_t probe_cost[5];
     struct savage2d *engine;
     struct savage3d_memory memory;
     /* Optional, between bounded windows of an entered job (memory.ctx):

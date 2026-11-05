@@ -75,7 +75,8 @@ void gl_defaults(struct gl_context *c) {
     }
     u->texture = c->binding[i][1];
   }
-  gl_sw_record(c, 0);
+  /* Both native and Win32 contexts select only after their target exists. */
+  gl_hw_probe(c);
 }
 /* Application window coordinates survive compatibility scaling and resizing.
  * Edge mapping is floor, including negative coordinates. */
