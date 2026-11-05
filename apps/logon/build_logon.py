@@ -27,7 +27,7 @@ LOGON_SOURCES = ('apps/logon/main.c', 'apps/logon/sys_ciuki.c', 'apps/logon/clie
                  'apps/accounts/logon.c', 'apps/accounts/auth.c', 'apps/accounts/protocol.c', 'apps/accounts/codec.c',
                  'apps/accounts/crypto.c', 'src/kernel/lib/sha256.c')
 UI_SOURCES = ('apps/logon/ui_main.c', 'apps/logon/ui.c', 'apps/logon/frame.c', 'apps/logon/logon_proto.c', 'apps/logon/client_ciuki.c',
-              'apps/desktop/theme.c')
+              'apps/logon/render_hooks.c', 'apps/desktop/theme.c')
 LIBDESKUI = ROOT / 'build/apps/desktop/libdeskui.a'
 CFLAGS = ['-O2', '-Wall', '-Wextra', '-Werror', '-ffunction-sections', '-fdata-sections']
 INCLUDES = ['-I', str(ROOT / 'apps/logon'), '-I', str(ROOT / 'apps/accounts'), '-I', str(ROOT / 'apps/desktop'),

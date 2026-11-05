@@ -39,6 +39,19 @@ Both adapters use the desktop font/theme engine. LOGON_UI follows machine `deskt
 
 ## Host evidence
 
+`integ24-logon` link correction: the shared compositor's weak desktop hooks
+survive section collection when LOGON_UI uses the full presenter. The
+[ELF symbol binding specification](https://gabi.xinuos.com/elf/05-symtab.html#symbol-binding)
+allows unresolved weak references to resolve to zero, so a successful static
+link alone does not establish the SDK's stricter shipped-image contract.
+LOGON_UI therefore supplies explicit empty shell/accessibility/client hooks
+in its own link only: no overlays or occluders, no window icon, and no shell
+or client completion work. Its system-scene callback and the shared pointer,
+damage and presentation paths remain active. This preserves the trusted
+display/input boundary described above without linking the user shell.
+The i686 frame test must inspect its ELF with the unchanged SDK checker and
+check `nm -u`, in addition to compiling/linking it.
+
 `tests/host/security/test_logon_frames.py` links the real toolkit, logon view, first-boot scene and desktop compositor. Its independent artwork oracle checks 19 states at 640×480 and 1024×768 in software, mono hardware and ARGB hardware modes (114 combinations), all four clipped corners, old footprint restoration, editable-field hotspots, first boot and ownership hand-over. It also checks Platinum theme/fonts at 120 DPI, including the final sampled row, and proves 2D fill/copy use. The old view fails the pointer-free-scene regression because it paints its private triangle into the scene. Existing desktop pointer goldens cover the presenter's busy/refusal/fallback transitions.
 
 The production kernel/account/logon harness additionally checks desktop → trusted → desktop position preservation, inactive-owner refusals, stale generations, record size, bounds and mode clamping. A separate harness invokes the real DEVCTL syscall dispatcher and verifies GET/SET admission and rejection of both reserved argument registers. The source-derived security census maps both new commands to their active-grant policy and real grant tests. The ABI oracle includes every new constant and record field; the API reference is regenerated. i686 checks compile the changed desktop/input/first-boot/kernel units (including the syscall dispatcher), link LOGON_UI, and use `nm` to verify that embedded region symbols remain internal and compositor exports do not collide with SDK libraries.

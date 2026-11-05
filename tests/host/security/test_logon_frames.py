@@ -7,7 +7,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
 SOURCES = ('tests/host/security/logon_frame_test.c', 'apps/logon/frame.c', 'apps/logon/ui.c',
-           'apps/logon/logon_proto.c', 'apps/libdeskui/screen.c', 'apps/libdeskui/draw.c',
+           'apps/logon/logon_proto.c', 'apps/logon/render_hooks.c', 'apps/libdeskui/screen.c', 'apps/libdeskui/draw.c',
            'apps/libdeskui/keymap.c', 'apps/desktop/compositor.c', 'apps/desktop/protocol.c',
            'apps/desktop/theme.c', 'apps/desktop/firstboot.c')
 
@@ -59,6 +59,11 @@ class LogonFrameTests(unittest.TestCase):
                    *(s for s in SOURCES if not s.startswith('tests/') and s != 'apps/desktop/firstboot.c')]
         subprocess.run([str(cc), *flags, *(str(ROOT / s) for s in sources), '-Wl,--gc-sections',
                         '-o', str(out / 'logon-ui')], check=True)
+        # A static link can succeed with unresolved weak shell hooks. Shipped
+        # LOGON_UI must satisfy the same strict ELF check as the app builder.
+        checker = runpy.run_path(str(ROOT / 'sdk/tests/check_sdk.py'))
+        checker['inspect'](out / 'logon-ui')
+        self.assertEqual(subprocess.check_output(['nm', '-u', str(out / 'logon-ui')], text=True).strip(), '')
         # Reused compositor embeds upstream region code with internal linkage.
         # Neither it nor any new toolkit definition may collide with the SDK.
         def exports(path):
