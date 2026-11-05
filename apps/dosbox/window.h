@@ -679,7 +679,7 @@ static inline void db_paint_advanced(struct dosbox_window *w, struct du_canvas *
     }
     struct du_rect r=db_adv_rect(DB_ADV_VME);
     db_checkbox(c,(struct du_rect){r.x,r.y+2,13,13},(int)w->disable_vme_draft);
-    const char *compat="Compatibility: disable CPU virtual-8086 extensions";
+    const char *compat="Compatibility: disable CPU virtual interrupts";
     du_text_fit(c,r.x+20,r.y+4,r.w-24,compat,DU_INK);
     if (w->advanced_field==DB_ADV_VME) db_dots(c,(struct du_rect){r.x+17,r.y+1,r.w-17,17});
     if (w->notice[0]) du_text_fit(c,DB_ADV_X+16,DB_ADV_Y+366,DB_ADV_W-32,w->notice,DU_INK);

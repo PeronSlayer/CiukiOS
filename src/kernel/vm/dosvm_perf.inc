@@ -390,6 +390,11 @@ static void perf_sb_wait_live(struct dosvm *v, const struct dosvm_perf_sample *s
 static void perf_live(struct dosvm *v, const struct dosvm_perf_sample *s, unsigned n,
                       const struct dosvm_disk_cost *disk)
 {
+    const struct dosvm_pm_flags_count *pm = &s->pm_flags;
+    if (pm->cli || pm->sti || pm->pvi_returns || pm->pvi_gp)
+        rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_pm_flags vm=%u gen=%u n=%u cli=%u sti=%u cli_off=%u armed=%u pvi_returns=%u pvi_gp=%u",
+            v->info.key.id, v->info.key.generation, n, pm->cli, pm->sti,
+            pm->cli_off, pm->cli_armed, pm->pvi_returns, pm->pvi_gp);
     if (s->control_fast[0] || s->control_fast[1] || s->control_fast[2] || s->control_fast[3])
         klog_periodic("[dosvm] control_fast vm=%u gen=%u window_ms=%u flags=%u time=%u mouse=%u vme_returns=%u vme_if_min=%u vme_vip_gp=%u",
             v->info.key.id, v->info.key.generation, s->ms,
@@ -572,6 +577,7 @@ static void perf_disk_report(struct dosvm *v)
     CAPTURE(lean_exits); CAPTURE(dac_batched); CAPTURE(dac_counted); CAPTURE(linear_direct);
     CAPTURE(fast_exits);
     memcpy(r->control_fast, v->perf.control_fast, sizeof(r->control_fast));
+    CAPTURE(pm_flags);
     CAPTURE(port_overflow); CAPTURE(ticks);
     CAPTURE(present_waits); CAPTURE(present_wait_cycles); CAPTURE(present_wait_max_cycles);
     r->present_samples = v->present_samples;
@@ -662,6 +668,11 @@ static void perf_disk_report(struct dosvm *v)
         s->control_fast[i] = r->control_fast[i] - v->perf.last_control_fast[i];
         v->perf.last_control_fast[i] = r->control_fast[i];
     }
+#define PM_DELTA(field) s->pm_flags.field = r->pm_flags.field - v->perf.last_pm_flags.field
+    PM_DELTA(cli); PM_DELTA(sti); PM_DELTA(cli_off); PM_DELTA(cli_armed);
+    PM_DELTA(pvi_returns); PM_DELTA(pvi_gp);
+#undef PM_DELTA
+    v->perf.last_pm_flags = r->pm_flags;
     s->oplpoll.runs = r->oplpoll.runs - v->perf.last_oplpoll.runs;
     s->oplpoll.reads = r->oplpoll.reads - v->perf.last_oplpoll.reads;
     s->oplpoll.insns = r->oplpoll.insns - v->perf.last_oplpoll.insns;

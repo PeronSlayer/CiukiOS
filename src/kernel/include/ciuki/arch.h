@@ -30,6 +30,7 @@ void gdt_init(void);
 void idt_init(void);
 void tss_set_kernel_stack(uint32_t esp0);
 void arch_vme_install(const uint8_t *map, bool enabled); /* IF=0; null map traps every INT */
+void arch_pvi_install(bool enabled); /* IF=0; PM only, clears VME and its bitmap */
 struct arch_io_range;
 void arch_io_install(const struct arch_io_range *, unsigned count); /* IF=0 */
 void arch_vga_io(bool enabled); /* current task only; IOPL remains zero */

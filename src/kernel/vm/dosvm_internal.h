@@ -117,6 +117,9 @@ enum dosvm_vga_reg { DOSVM_VGA_SR_INDEX, DOSVM_VGA_SR_MASK, DOSVM_VGA_SR_OTHER,
 /* fx-oplpoll: exits that retired an OPL status-read run, the reads they
  * retired without an exit, and the instructions (reads included). */
 struct dosvm_oplpoll_count { uint32_t runs, reads, insns; };
+/* Retired software PM flag instructions and guarded hardware windows.
+ * Returns and GP entries are observations, never avoided-exit counts. */
+struct dosvm_pm_flags_count { uint32_t cli, sti, cli_off, cli_armed, pvi_returns, pvi_gp; };
 struct dosvm_perf_sample {
     uint32_t vga_mode; /* low 16: VBE mode (0: VGA), bit 16: fullscreen at snapshot */
     uint32_t return_hits, return_segmented, return_fallbacks;
@@ -127,6 +130,7 @@ struct dosvm_perf_sample {
     uint32_t cost_count[DOSVM_COST_COUNT], batched, lean_exits, dac_batched, dac_counted, linear_direct;
     uint32_t fast_exits;            /* fx-doomwin: plane selects retired at trap entry */
     uint32_t control_fast[6];       /* PM flags/time/mouse; VME returns/IF minimum/VIP GP */
+    struct dosvm_pm_flags_count pm_flags;
     struct dosvm_oplpoll_count oplpoll; /* fx-oplpoll: window deltas */
     uint64_t cost_us[DOSVM_COST_COUNT];
     uint32_t idle_blocks, idle_reasons, idle_count[DOSVM_IDLE_REASONS], busy_permille;
@@ -152,6 +156,7 @@ struct dosvm_perf_raw {
     uint32_t port_remaps, burst_insn, latch_read_windows, batched, port_overflow, ticks;
     uint32_t lean_exits, dac_batched, dac_counted, linear_direct, fast_exits;
     uint32_t control_fast[6];
+    struct dosvm_pm_flags_count pm_flags;
     struct dosvm_oplpoll_count oplpoll;  /* read after the IRQ-off capture */
     uint32_t present_samples, present_waits;
     uint64_t present_wait_cycles, present_wait_max_cycles;
@@ -223,6 +228,7 @@ struct dosvm {
     struct v86 monitor;
     uint8_t int_redirection[32];
     bool vme_allowed, vme_live; /* session compatibility; CPU owns VIF until entry */
+    bool pvi_live; /* guarded PM CPU frame owns VIF until trap entry */
     /* fx-dospic: IRQ completion is independent of an early PIC EOI.
      * DPMI already owns records; V86 owns the exact reflected IRET frame. */
     struct {
@@ -514,6 +520,7 @@ struct dosvm {
          * (sequencer/graphics-controller selects at trap entry). */
         uint32_t fast_exits, last_fast_exits;
         uint32_t control_fast[6], last_control_fast[6];
+        struct dosvm_pm_flags_count pm_flags, last_pm_flags;
         /* fx-oplpoll: cumulative counts (dosvm_opl_poll.inc). */
         struct dosvm_oplpoll_count oplpoll, last_oplpoll;
         /* fx-exitcost: the sampled exit's open phase, its start stamp and

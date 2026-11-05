@@ -38,7 +38,7 @@ struct dosvm_config {
      * Resource Kit table 25.2 xml/eml): the pool is backed eagerly at
      * creation and stays resident. Default: demand-zero, pageable pool. */
     bool memory_locked;
-    bool disable_vme; /* per-program compatibility; default CPU-detected VME */
+    bool disable_vme; /* per-program compatibility; disables native VME and guarded PVI */
     /* fx-pif (Windows 98 PIF Memory page, CREATE limits): the conventional
      * total in KB (0: 640), and EMS/XMS/DPMI caps in KB (0: automatic, the
      * shared pool; CIUKI_DOSVM_LIMIT_NONE: no EMS/XMS memory). They only

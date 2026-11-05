@@ -85,6 +85,7 @@ static bool dosvm_in_irq(const struct dosvm *v)
 
 #include "dosvm_perf.inc"
 #include "dosvm_irq.inc"
+static bool lean_fetch(struct dosvm *, const struct v86_frame *, const struct dpmi_seg *, unsigned, uint8_t *);
 #include "dosvm_vme.inc"
 #include "dosvm_io_burst.inc"
 #include "dosvm_clipboard.inc"
@@ -1130,7 +1131,8 @@ void dosvm_task_switch(const struct task *t)
 {
     dosvm_fullscreen_switch(t);
     struct dosvm *v = owner(t);
-    arch_vme_install(v ? v->int_redirection : 0, v && v->vme_live);
+    arch_vme_install(v && v->vme_live ? v->int_redirection : 0, v && v->vme_live);
+    if (v && v->pvi_live) arch_pvi_install(true);
     perf_switch(v);
     if (v && v->dpmi.active) {
         /* Native #DB signal handling need not inspect DR6. Its sticky BS
