@@ -362,11 +362,13 @@ static void test_dosvga_counted(void)
 }
 #include "dosvm_dosvga_power_test.inc"
 #include "dosvm_dosvga_bus_test.inc"
+#include "dosvm_duke3c4_test.inc"
 static void test_dosvga_all(void)
 {
     test_dosvga(); test_dosvga_cursors(); test_dosvga_indexed();
     test_dosvga_palette(); test_dosvga_strings(); test_dosvga_string_limits(); test_dosvga_counted();
     test_dosvga_power();
     test_dosvga_bus(); test_dosvga_direct();
+    test_duke3c4();
     printf("fx-dosvga checks=%u PASS\n",checks);
 }

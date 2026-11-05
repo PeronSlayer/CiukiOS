@@ -466,11 +466,53 @@ static void exit_oplwrite_bench(void)
     exit_oplwrite_case("rm_id_alout_388", false, &id, 0x388, writes);
     tsc_clock_hook = 0; g_tsc_per_ms = rate;
 }
+/* fx-img25-a: identical physical pairs on the lean and entry routes.
+ * Host time excludes ring transitions and real adapter latency. */
+static void exit_duke3c4_bench(void)
+{
+    const unsigned n = 20000;
+    uint64_t rate = g_tsc_per_ms;
+    cost_tsc = 1ull << 42; tsc_clock_hook = cost_clock; g_tsc_per_ms = 1130000;
+    for (unsigned mode = 0; mode < 3; mode++) {
+        struct dosvm *v = duke3c4_vm(mode);
+        dosvm_pit_init(v); perf_switch(v);
+        for (unsigned p = 0; p < 2; p++) for (unsigned entry = 0; entry < 2; entry++) {
+            unsigned fast0 = v->perf.fast_exits, lean0 = v->perf.lean_exits;
+            struct cost_counts a = cost_now();
+            uint64_t begin = exit_ns();
+            for (unsigned i = 0; i < n; i++) {
+                duke3c4_word(mode, p ? 0x3CE : 0x3C4, p ? 0x0304 : 0x0802);
+                if (entry) CHECK(perfdos_fast(v, 0));
+                else {
+                    g_current = v->task; dosvm_perf_enter(); g_current = &caller;
+                    step(v, 13, 0);
+                }
+                CHECK(!left && duke3c4_bytes == 2 && !v->fast_retired);
+            }
+            uint64_t ns = exit_ns() - begin;
+            struct cost_counts b = cost_now();
+            CHECK(v->perf.fast_exits - fast0 == entry * n && v->perf.lean_exits - lean0 == n);
+            double raw = (double)(b.raw - a.raw) / n, ser = (double)(b.ser - a.ser) / n;
+            double save = (double)(b.save - a.save) / n, crit = (double)(b.crit - a.crit) / n;
+            /* Same weights as exit_cost_bench. Add the closing crit_end
+             * on both routes and three generic trap accounting stamps. */
+            double cycles = raw * 42 + ser * 302 + save * 30 + (crit + (entry ? 1 : 4)) * 42;
+            printf("duke3c4_bench mode=%u port=%04x route=%s exits=%u fast=%u host_ns=%llu "
+                   "raw=%.2f ser=%.2f save=%.2f crit=%.2f p3_primitive_us=%.3f\n",
+                   mode, p ? 0x3CE : 0x3C4, entry ? "entry" : "lean", n,
+                   v->perf.fast_exits - fast0, (unsigned long long)(ns / n), raw, ser, save, crit, cycles / 1130);
+        }
+        perf_switch(0); duke3c4_done(v);
+    }
+    tsc_clock_hook = 0; g_tsc_per_ms = rate;
+}
 int main(void)
 {
     const unsigned n=20000;
     ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram);
+    if (getenv("CIUKI_VM_DUKE3C4_BENCH")) { exit_duke3c4_bench(); free(ram); return 0; }
     exit_cost_bench();
+    exit_duke3c4_bench();
     exit_oplwrite_bench();
     exit_poll_bench();
     exit_time_bench();

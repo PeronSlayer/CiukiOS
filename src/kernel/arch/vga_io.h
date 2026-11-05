@@ -21,7 +21,8 @@
  * arch_vga_extension_bitmap re-traps the data port whenever the shadow
  * index is an extension (dosvm_fullscreen_switch, dosvm_fullscreen_port).
  * An OUT DX,AX to 3C4h still traps (both bytes' bits are tested, Intel
- * SDM Vol. 1, 19.5.2): Duke Nukem 3D's column writes keep their lean exit.
+ * SDM Vol. 1, 19.5.2): standard word writes use the monitor's trap-entry
+ * path (fx-img25-a); extension indexes keep the filtered lean exit.
  * The AC (hidden flip-flop), DAC (RGB latch), status, misc/enable and CRTC
  * (scanout timing, S3 CR38h/CR39h unlocks) keep their trapped shadow. */
 static inline bool arch_vga_direct_port(unsigned port)

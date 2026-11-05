@@ -7,6 +7,7 @@
 #include <ciuki/cpu.h>
 #include <ciuki/abi.h>
 #include <ciuki/sha256.h>
+#include <ciuki/vga_ports.h>
 #include "dosvm_internal.h"
 #include "vga_presenter.h"
 
@@ -156,9 +157,18 @@ static void video_select(struct dosvm *v, unsigned p, uint8_t byte)
  * store. */
 bool dosvm_vga_select_ok(const struct dosvm *v, uint16_t port, unsigned width, uint32_t value)
 {
-    if (v->fullscreen || v->vbe_mode || !v->as.pd_phys || v->video_direct >= VIDEO_LINEAR ||
-        (v->vga.seq[4] & 8) || (v->launch_exec && !v->launch_ready)) return false;
+    if (v->vbe_mode || !v->as.pd_phys || (v->launch_exec && !v->launch_ready)) return false;
     uint8_t low = (uint8_t)value;
+    /* fx-img25-a: Duke's OUT DX,AX still traps at the index port. A live
+     * VGA owner can retire its standard pair at entry, through the SAME
+     * physical handler as the lean exit. Never mask an extension index
+     * into a standard register; it keeps the ordinary extension filter.
+     * Sources/decision: docs/validation/fx-25-duke3c4.md. */
+    if (v->fullscreen)
+        return width == 2 && v->task == g_current && dosvm_fullscreen_vga_lease(v) &&
+            ((port == 0x3C4 && low < ARCH_VGA_SEQ_STANDARD) ||
+             (port == 0x3CE && low < ARCH_VGA_GC_STANDARD));
+    if (v->video_direct >= VIDEO_LINEAR || (v->vga.seq[4] & 8)) return false;
     return width == 1 ? port == 0x3C4 || port == 0x3CE ||
         (port == 0x3C5 && v->vga.seq_index == 2) ||
         (port == 0x3CF && (v->vga.gc_index == 4 || v->vga.gc_index == 5)) :
@@ -167,6 +177,13 @@ bool dosvm_vga_select_ok(const struct dosvm *v, uint16_t port, unsigned width, u
 }
 void dosvm_vga_select_fast(struct dosvm *v, uint16_t port, unsigned width, uint32_t value)
 {
+    if (v->fullscreen) {
+        /* The lease was checked with physical IF clear. Preserve the
+         * shadow, index/data order and immediate data-port permissions;
+         * capture reads direct data writes back exactly as before. */
+        (void)dosvm_fullscreen_port(port, width, true, &value);
+        return;
+    }
     uint64_t begin = dosvm_perf_stamp();
     unsigned remaps = v->perf.port_remaps, reg = 0;
     for (unsigned i = 0; i < width; i++) {
