@@ -392,7 +392,7 @@ static bool fast_finish(struct dosvm *v, struct v86_frame *f, uint16_t port)
         v->perf.control_fast[f->tf.err == (0x33u << 3 | 2) ? 2 : 1]++;
     v->perf.phase_route = DOSVM_ROUTE_FAST;
     perf_exit_end(v);
-    v->perf.phase = 1;
+    perf_guest_return(v, f);
     return true;
 }
 /* img18: Warcraft II's PM21 time polls took ~29 us per exit on the T23,
@@ -1626,9 +1626,7 @@ bool dosvm_trap(struct trap_frame *tf)
         vme_return(v, f);
         v->perf.phase_route = DOSVM_ROUTE_LEAN;
         perf_exit_end(v);
-        /* Guest time starts at the exit's closing stamp: one serialized
-         * TSC read (two CPUIDs) fewer than perf_phase(v, 1). */
-        v->perf.phase = 1;
+        perf_guest_return(v, f);
         crit_begin();
         if (crit_label) crit_label("dosvm_return");
         memcpy(tf, f, size);
@@ -1872,7 +1870,10 @@ stop_return:
     vme_return(v, f);
     if (v->frame_pm != pm) v->perf.cause = DOSVM_COST_SWITCH;
     perf_exit_end(v);
-    perf_boundary(v, 1);
+    /* fx-acc21: v86_leave returns to kernel code and enables physical IF.
+     * Its bridge (including a possible task switch) is still monitor time;
+     * the worker opens guest time only after preparing the next entry. */
+    if (v->frame_pm == pm) perf_guest_return(v, f);
     /* A mode-changing frame re-enters through worker after v86_leave's STI.
      * Keep its timestamp pending across any scheduling in that interval. */
     if (v->frame_pm == pm && v->audio.sb.irq_entry_ready)
@@ -1997,7 +1998,6 @@ static void worker(void *arg)
     /* f3-04: a mode switch leaves the trap stack and re-enters here with
      * the new frame; only a stopping VM ends the loop. */
     for (;;) {
-        perf_phase(v, 1);
         stack_prefault(v, &v->frame);
         cli();
         /* v86_leave enables IF on a mode switch. A newly raised audio
@@ -2013,6 +2013,8 @@ static void worker(void *arg)
         if (v->audio.sb.irq_entry_ready) dosvm_audio_irq_enter(v, v->audio.sb.irq);
         if (!v->frame_pm) v86_prepare_return(&v->monitor, &v->frame);
         vme_return(v, &v->frame);
+        perf_phase(v, 1); /* IF clear: preparation cannot count as application progress */
+        perf_guest_return(v, &v->frame);
         v86_enter(&v->frame, &v->continuation);
         perf_phase(v, 2);
         if (v->info.state == DOSVM_STOPPING) break;

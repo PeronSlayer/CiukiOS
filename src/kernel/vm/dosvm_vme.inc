@@ -22,6 +22,7 @@ static void vme_bitmap(struct dosvm *v)
 }
 static void vme_import(struct dosvm *v, const struct v86_frame *f)
 {
+    perf_guest_arrive(v, f);
     if (v->pvi_live && !(f->tf.eflags & V86_VM) && (f->tf.cs & 3) == 3) {
         v86_flags_import(&v->monitor, f);
         if (f->tf.vector == 13 && !f->tf.err) v->perf.pm_flags.pvi_gp++;

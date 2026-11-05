@@ -3,7 +3,13 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 static void timer_cpu(struct dosvm *v, unsigned us)
 {
-    perf_boundary(v, 1); fake_tsc += (uint64_t)us * g_tsc_per_ms / 1000u; perf_boundary(v, 2);
+    perf_boundary(v, 1); fake_tsc += (uint64_t)us * g_tsc_per_ms / 1000u;
+    /* Native execution is an independent fixture action. Supply its
+     * observed successor as hardware would, rather than leaving a pending
+     * IRET frame identical to a zero-instruction immediate interrupt. */
+    struct v86_frame executed = cur; executed.tf.eip++;
+    perf_guest_arrive(v, &executed);
+    perf_boundary(v, 2);
     dosvm_pit_sync(v);
 }
 static void test_timer_hlt_precise(void)

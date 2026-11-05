@@ -1356,6 +1356,7 @@ static void test_t23dosperf(void) {}
 #include "dosvm_kbdloss_test.inc"
 #include "dosvm_keyhold_test.inc"
 #include "dosvm_livekey_test.inc"
+#include "dosvm_keycollapse_test.inc"
 #include "dosvm_acc19_test.inc"
 #include "dosvm_wackyesc_test.inc"
 #include "dosvm_irqcrash_test.inc"
@@ -1385,8 +1386,12 @@ int main(void)
     }
     if (getenv("CIUKI_VM_KEYBOARD")) {
         test_device_input(); test_device_irq_delivery(); test_kbdloss();
-        test_keyhold(); test_livekey(); test_acc19_idle_keyboard(); test_wackyesc(); test_raptorkbd();
+        test_keyhold(); test_livekey(); test_keycollapse(); test_keycollapse_live(); test_keycollapse_worker(); test_keycollapse_returns(); test_acc19_idle_keyboard(); test_wackyesc(); test_raptorkbd();
         printf("DOS VM keyboard checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0;
+    }
+    if (getenv("CIUKI_VM_KEYRETURNS")) {
+        test_keycollapse_returns();
+        printf("DOS VM keyboard return checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0;
     }
     if (getenv("CIUKI_VM_DOSVGA")) { test_dosvga_all(); test_acc19_vga(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DOSPROOF")) { test_dosproof_output(); free(ram); fflush(stdout); return 0; }
@@ -1544,6 +1549,10 @@ int main(void)
     test_kbdloss();
     test_keyhold();
     test_livekey();
+    test_keycollapse();
+    test_keycollapse_live();
+    test_keycollapse_worker();
+    test_keycollapse_returns();
     test_acc19_idle_keyboard();
     test_irqcrash();
     test_irqstack();
@@ -1584,7 +1593,7 @@ int main(void)
     test_fx22();
     test_startup();
     test_quake_start();
-    CHECK(guest_enters==4 && deletes>1); /* includes f3-40 worker IRQ reentry */
+    CHECK(guest_enters==6 + keycollapse_return_worker_enters && deletes>1); /* worker reentries checked locally too */
     test_startup_boot();
     test_dos_properties();
     test_pif_limits();

@@ -52,7 +52,7 @@ struct dosvm_kbd {
     bool consumed, bios_seen;
     uint32_t serial;
     struct dosvm_kbd_stats {
-        uint32_t events, queued, reads60, reads64, repeats, bios, raised, delivered, eoi, drops, flushed, paced;
+        uint32_t events, queued, reads60, reads64, repeats, bios, raised, delivered, eoi, drops, flushed, paced, partial;
     } stats, logged;
     uint64_t obf_tick, log_tick;
     /* fx-keyhold: head_seq numbers the byte at the head of the queue. A key
@@ -61,12 +61,19 @@ struct dosvm_kbd {
      * guest time (PIT timeline, low 32 bits of us) the make was read. catchup
      * means guest code first read it from port 60h (not only the ROM INT 9)
      * after the release was already queued, collapsing the physical press.
-     * A make read while still physically down keeps its release timing. While
+     * guest/foreground also detect a make read in IRQ1 with no foreground
+     * execution before its break reaches the head (fx-acc21). A live press
+     * with foreground progress keeps its release timing. While
      * hold_until is set the break waits in the keyboard: no OBF, no IRQ 1,
      * port 60h keeps its last byte. */
     uint32_t head_seq;
     uint64_t hold_until;
-    struct dosvm_kbd_down { uint16_t code; bool made, released, catchup; uint32_t make_seq, break_seq, since; } down[DOSVM_KBD_DOWN];
+    struct dosvm_kbd_down {
+        uint16_t code;
+        bool made, released, catchup, guest;
+        uint32_t make_seq, break_seq, since;
+        uint64_t foreground;
+    } down[DOSVM_KBD_DOWN];
 };
 struct dosvm_mouse {
     int32_t x, y, motion_x, motion_y, fraction_x, fraction_y, visible;
@@ -92,6 +99,7 @@ void dosvm_pit_io_delay(struct dosvm *, unsigned us);
 void dosvm_pit_halt(struct dosvm *, bool);
 uint64_t dosvm_guest_clock(const struct dosvm *);
 uint64_t dosvm_io_clock(struct dosvm *);
+uint64_t dosvm_foreground_clock(struct dosvm *);
 void dosvm_kbd_init(struct dosvm *);
 int dosvm_kbd_port(struct dosvm *, uint16_t, unsigned, bool, uint32_t *, void *);
 bool dosvm_kbd_event(struct dosvm *, unsigned code, int value);
