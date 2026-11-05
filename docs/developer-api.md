@@ -5966,6 +5966,23 @@ G12: input-grant-only keyboard policy; no new syscall.
 ```c
 #define INPUT_TOUCHPAD_GET 0x4906u
 #define INPUT_TOUCHPAD_SET 0x4907u
+```
+
+Active input-grant-only pointer hand-over. GET returns the last published
+screen hotspot (initially centred), clamped to the current mode. SET is
+generation checked and accepts only on-screen coordinates. No input state
+or cursor image crosses console domains.
+
+```c
+#define INPUT_POINTER_GET 0x4908u
+#define INPUT_POINTER_SET 0x4909u
+struct ciuki_pointer_position {
+    uint32_t size;
+    uint32_t generation;
+    int32_t x;
+    int32_t y;
+};
+
 struct ciuki_touchpad_settings {
     uint32_t version;
     uint32_t size;
