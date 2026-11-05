@@ -224,7 +224,9 @@ int main(int argc, char **argv)
     game_mode = !strcmp(mode, "exit") ? 1 : !strcmp(mode, "close") ? 2 : !strcmp(mode, "fullscreen") ? 3 : !strcmp(mode, "pif") ? 4 : 0;
     CHECK(game_mode || !strcmp(mode, "frame"));
     fs_refuse = game_mode != 3;          /* the QEMU standard VGA keeps the window (f3-29) */
-    ram = calloc(HOST_PAGES, PAGE_SIZE); CHECK(ram);
+    ram = aligned_alloc(PAGE_SIZE, HOST_PAGES * PAGE_SIZE); CHECK(ram);
+    memset(ram, 0, HOST_PAGES * PAGE_SIZE);
+    init_slot_storage();
     g_ticks = 1000;
     /* The desktop-launched /Programs/dosbox process and its guest surface. */
     memset(fake_proc, 0, sizeof(fake_proc));

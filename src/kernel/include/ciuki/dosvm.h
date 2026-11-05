@@ -5,6 +5,9 @@
 #define CIUKI_DOSVM_H
 #include <ciuki/v86.h>
 #define DOSVM_LIMIT 4u
+/* Boot only, after vmm_init and before scheduling; permanent NORMAL backing.
+ * Failure leaves hooks empty and creation returns -ENOMEM. */
+int dosvm_init(void);
 #define DOSVM_LINEAR_END 0x0010FFF0u
 #define DOSVM_LOW_CAP (8u * 1024u * 1024u)
 #define DOSVM_RESIDENT_CAP (48u * 1024u * 1024u)

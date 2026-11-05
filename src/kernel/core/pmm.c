@@ -308,6 +308,13 @@ uint32_t pmm_alloc_contig(uint32_t pages)
     return counted(p ? p : alloc_run(ZONE_DMA, pages, 1));
 }
 
+uint32_t pmm_alloc_normal_run(uint32_t pages)
+{
+    if (ledger_assert_pinned_context) ledger_assert_pinned_context(true,(uintptr_t)__builtin_return_address(0));
+    if (!pages) return 0;
+    return counted(alloc_run(ZONE_NORMAL, pages, 1));
+}
+
 uint32_t pmm_alloc_dma_run(uint32_t pages, uint32_t alignment)
 {
     if (ledger_assert_pinned_context) ledger_assert_pinned_context(true,(uintptr_t)__builtin_return_address(0));

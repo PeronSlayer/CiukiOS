@@ -509,7 +509,9 @@ static void exit_duke3c4_bench(void)
 int main(void)
 {
     const unsigned n=20000;
-    ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram);
+    ram = aligned_alloc(PAGE_SIZE, HOST_PAGES * PAGE_SIZE); CHECK(ram);
+    memset(ram, 0, HOST_PAGES * PAGE_SIZE);
+    init_slot_storage();
     if (getenv("CIUKI_VM_DUKE3C4_BENCH")) { exit_duke3c4_bench(); free(ram); return 0; }
     exit_cost_bench();
     exit_duke3c4_bench();

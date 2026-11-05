@@ -31,7 +31,24 @@ extern void v86_leave(uint32_t) __attribute__((noreturn));
 extern int audio_vm_attach(struct dosvm_key) __attribute__((weak));
 extern void audio_vm_detach(struct dosvm_key) __attribute__((weak));
 extern void audio_vm_kick(void) __attribute__((weak));
-static struct dosvm slots[DOSVM_LIMIT];
+static struct dosvm *slots;
+_Static_assert(_Alignof(struct dosvm) <= PAGE_SIZE, "DOS VM slot backing alignment");
+/* fx-lowmem: 808 target pages formerly occupied the 16 MiB boot map.
+ * Boot owns initialization before scheduling/IRQs; published backing is
+ * permanent, resident and page-aligned, including all embedded buffers. */
+int dosvm_init(void)
+{
+    if (slots) return 0;
+    uint32_t pages = PAGE_ALIGN_UP(sizeof(*slots) * DOSVM_LIMIT) / PAGE_SIZE;
+    uint32_t phys = pmm_alloc_normal_run(pages);
+    if (!phys) return -ENOMEM;
+    mm_claim(phys, pages, MM_KERNEL);
+    struct dosvm *storage = P2V(phys);
+    memset(storage, 0, pages * PAGE_SIZE);
+    slots = storage;
+    klog("[dosvm] slot storage phys=%08x pages=%u zone=NORMAL", phys, pages);
+    return 0;
+}
 /* Admission remains visible while an unpublished slot is cleared a page
  * at a time. Other creators cannot reuse it or spend its commitment. */
 static uint32_t initializing[DOSVM_LIMIT];
@@ -925,7 +942,7 @@ bool dosvm_admit(uint64_t free_bytes, uint64_t reserved, uint64_t resident,
 
 struct dosvm *dosvm_lookup(struct dosvm_key key)
 {
-    if (!key.id || key.id > DOSVM_LIMIT || !key.generation) return 0;
+    if (!slots || !key.id || key.id > DOSVM_LIMIT || !key.generation) return 0;
     struct dosvm *v = &slots[key.id - 1];
     return gen_matches(v->info.key.generation, key.generation) ? v : 0;
 }
@@ -945,6 +962,7 @@ void dosvm_info(const struct dosvm *v, struct dosvm_info *out)
 void dosvm_snapshot(struct dosvm_ledger *out)
 {
     memset(out, 0, sizeof(*out));
+    if (!slots) return;
     for (unsigned i = 0; i < DOSVM_LIMIT; i++) {
         struct dosvm *v = &slots[i];
         if (initializing[i]) {
@@ -1136,6 +1154,7 @@ int dosvm_set_a20(struct dosvm *v, bool enabled)
 
 static struct dosvm *owner(const struct task *t)
 {
+    if (!slots) return 0;
     for (unsigned i = 0; i < DOSVM_LIMIT; i++)
         if (slots[i].task == t && t) return &slots[i];
     return 0;
@@ -1222,6 +1241,7 @@ const struct task *dosvm_task_foreground(void)
  * Background VMs have the same hardware-IRQ right as the focused one. */
 const struct task *dosvm_task_audio_irq(void)
 {
+    if (!slots) return 0;
     struct dosvm *due = 0;
     for (unsigned i = 0; i < DOSVM_LIMIT; i++) {
         struct dosvm *v = &slots[i];
@@ -2257,7 +2277,7 @@ int dosvm_game_remove_reserve(unsigned game)
     if(!game || game>CIUKI_DOSVM_GAME_COUNT)return -EINVAL;
     uint32_t flags=irq_save();
     bool busy=game_removing[game] || game_creating[game];
-    for(unsigned i=0;i<DOSVM_LIMIT;i++)
+    for(unsigned i=0;slots && i<DOSVM_LIMIT;i++)
         if(slots[i].info.key.generation && slots[i].info.state!=DOSVM_DEAD && slots[i].game==game)busy=true;
     if(!busy)game_removing[game]=true;
     irq_restore(flags);return busy ? -EBUSY : 0;
@@ -2350,6 +2370,7 @@ static int game_create(const struct dosvm_config *config, struct dosvm **out, st
     trace->stage = "request"; trace->step = trace->detail = "none";
     if (!out) return -EINVAL;
     *out = 0;
+    if (!slots) { trace->stage = "slot-storage"; return -ENOMEM; }
     trace->stage = "admission";
     uint32_t commitment = config && config->commitment ? config->commitment : DOSVM_RESIDENT_CAP;
     struct dosvm_ledger ledger;
@@ -2594,7 +2615,7 @@ bool dosvm_keyboard(struct dosvm_key key, uint16_t bios_key)
  * headers are examined until the generation and live-state checks pass. */
 bool dosvm_clock_turn(unsigned slot, uint32_t *generation)
 {
-    if (slot >= DOSVM_LIMIT) return false;
+    if (!slots || slot >= DOSVM_LIMIT) return false;
     struct dosvm *v = &slots[slot];
     if (*generation && v->info.key.generation != *generation) return false;
     if (!v->started || !dosvm_valid(v->info.key)) return false;
@@ -2642,6 +2663,7 @@ bool dosvm_clock_turn(unsigned slot, uint32_t *generation)
  * Keep slot-lifetime validation here; host fixtures exercise the same worker. */
 void dosvm_disk_poll(void)
 {
+    if (!slots) return;
     for (unsigned i=0;i<DOSVM_LIMIT;i++)
         if (dosvm_valid(slots[i].info.key)) dosvm_disk_poll_one(&slots[i]);
 }
@@ -2654,6 +2676,7 @@ void dosvm_disk_poll(void)
  * millisecond read as descheduled and if_clear could never count. */
 void dosvm_tick(void)
 {
+    if (!slots) return;
     bool started = false;
     for (unsigned i = 0; i < DOSVM_LIMIT; i++) {
         struct dosvm *v = &slots[i];

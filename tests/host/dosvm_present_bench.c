@@ -366,7 +366,9 @@ static void bench_planar_rows(void)
 }
 int main(void)
 {
-    ram = calloc(HOST_PAGES, PAGE_SIZE); CHECK(ram);
+    ram = aligned_alloc(PAGE_SIZE, HOST_PAGES * PAGE_SIZE); CHECK(ram);
+    memset(ram, 0, HOST_PAGES * PAGE_SIZE);
+    init_slot_storage();
     bench_war2_palette();
     if (getenv("CVGA_ROW_BENCH")) { bench_planar_rows(); free(ram); return 0; }
     bench_planar_rows();

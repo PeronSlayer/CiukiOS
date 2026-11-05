@@ -5,6 +5,7 @@
 #include <ciuki/cpu.h>
 #include <ciuki/arch.h>
 #include <ciuki/mm.h>
+#include <ciuki/dosvm.h>
 #include <ciuki/task.h>
 #include <ciuki/probe.h>
 #include <ciuki/registry.h>
@@ -66,6 +67,8 @@ void kmain(uint32_t magic, uint32_t bi_phys)
     pmm_init();
     vmm_init();
     kheap_init();
+    if (dosvm_init())
+        klog("[dosvm] NORMAL slot storage unavailable; DOS creation disabled");
     df_tss_init(vmm_kernel_pd());
     /* A normal boot keeps the screen quiet (docs/boot.md); the decision is
      * logged so the serial capture shows which console behaviour applies. */

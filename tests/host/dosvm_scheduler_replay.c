@@ -75,7 +75,9 @@ static void audio_deadlines(void)
 
 int main(void)
 {
-    ram = calloc(HOST_PAGES, PAGE_SIZE); CHECK(ram);
+    ram = aligned_alloc(PAGE_SIZE, HOST_PAGES * PAGE_SIZE); CHECK(ram);
+    memset(ram, 0, HOST_PAGES * PAGE_SIZE);
+    init_slot_storage();
     g_tsc_per_ms = 1000;
     if (getenv("CIUKI_VM_DOSSCHED")) { audio_deadlines(); free(ram); fflush(stdout); return 0; }
     struct dosvm *v[2]; struct v86_frame frame[2];

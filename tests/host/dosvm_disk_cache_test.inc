@@ -4,7 +4,8 @@ static void cache_changed_image(uint32_t lba, void *data)
 { if (!lba) synthetic_base_sector(lba,data); else memset(data, (lba + 17) % 251, 512); }
 /* Feed real creation charges into the separate production PMM/ledger model.
  * The transport fake keeps worker backing on malloc; model that charge in
- * stacks/heap explicitly. Static VM metadata is already in the kernel image. */
+ * stacks/heap explicitly. Permanent slot storage is kernel-owned backing,
+ * outside each VM's lifecycle/admission charge. */
 /* f3-46: two states of the default game VM for the per-profile admission
  * arithmetic: created (paged pool committed, none resident) and fully
  * touched (every pool page resident, as a client that uses its whole quota;
@@ -12,7 +13,10 @@ static void cache_changed_image(uint32_t lba, void *data)
 static void owners_count(unsigned owners[MM_OWNERS], unsigned *pages)
 {
     memset(owners, 0, MM_OWNERS * sizeof(owners[0])); *pages = 0;
+    uint32_t storage = V2P(slots) / PAGE_SIZE;
+    uint32_t storage_pages = slot_storage_pages();
     for (unsigned i = 0; i < HOST_PAGES; i++) if (allocated[i]) {
+        if (i>=storage && i-storage<storage_pages) { CHECK(page_owner[i]==MM_KERNEL); continue; }
         CHECK(page_owner[i] < MM_OWNERS);
         owners[page_owner[i]]++; (*pages)++;
     }
