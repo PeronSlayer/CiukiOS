@@ -207,9 +207,13 @@ int dosvm_fullscreen_port(uint16_t port, unsigned width, bool write, uint32_t *v
                 (p==0x3B4 || p==0x3D4) ? &g->crtc_index : 0;
             /* Keep the full index: masking an S3 extension into a standard
              * index would let its following data write alter the wrong VGA
-             * register. No extension/unlock or accelerator cycle is passed. */
-            bool standard=index ? true : p==0x3C5 ? g->seq_index<5 :
-                p==0x3CF ? g->gc_index<9 : (p==0x3B5 || p==0x3D5) ? g->crtc_index<25 :
+             * register. No extension/unlock or accelerator cycle is passed.
+             * fx-claude-dosperf: the sequencer/GC data ports are the
+             * owner's own while this shadow index is standard
+             * (arch/vga_io.h); a trapped data cycle here (an OUTW/OUTD, the
+             * bounded decoders, an extension index) keeps the same rule. */
+            bool standard=index ? true : p==0x3C5 ? g->seq_index<ARCH_VGA_SEQ_STANDARD :
+                p==0x3CF ? g->gc_index<ARCH_VGA_GC_STANDARD : (p==0x3B5 || p==0x3D5) ? g->crtc_index<25 :
                 p==0x3C0 ? (g->attr_index&31)<21 :
                 (p==0x3C1 && (g->attr_index&31)<21) || p==0x3C2 || p==0x3C3 || (p>=0x3C6 && p<=0x3C9) ||
                 p==0x3CA || p==0x3CC || p==0x3BA || p==0x3DA;
@@ -217,7 +221,10 @@ int dosvm_fullscreen_port(uint16_t port, unsigned width, bool write, uint32_t *v
                 byte=(uint8_t)(*value>>(8*i));
                 if (index) {
                     *index=byte;
-                    standard=byte<(p==0x3C4 ? 5u : p==0x3CE ? 9u : 25u);
+                    standard=byte<(p==0x3C4 ? ARCH_VGA_SEQ_STANDARD : p==0x3CE ? ARCH_VGA_GC_STANDARD : 25u);
+                    /* The data port's permission follows the new index at
+                     * once: the owner's cycle runs on its own task/TSS. */
+                    if ((p==0x3C4 || p==0x3CE) && v->task==g_current) dosvm_fullscreen_switch(g_current);
                 } else if (p==0x3C0) {
                     bool data=g->attr_data_phase;
                     standard=(data ? g->attr_index&31 : byte&31)<21;
@@ -391,6 +398,9 @@ void dosvm_fullscreen_switch(const struct task *t)
         fullscreen_owner->task==t;
     arch_vga_io(owner);
     if (owner && fullscreen_status_virtual) arch_vga_status_trap(); /* fx-war2ret */
+    /* fx-claude-dosperf: the data ports follow the owner's shadow index. */
+    if (owner) arch_vga_extension_trap(fullscreen_owner->vga.seq_index>=ARCH_VGA_SEQ_STANDARD,
+                                       fullscreen_owner->vga.gc_index>=ARCH_VGA_GC_STANDARD);
 }
 static void unhold(struct dosvm *v)
 {

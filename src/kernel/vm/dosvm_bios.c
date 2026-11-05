@@ -285,6 +285,20 @@ bool dosvm_dos_time(struct dosvm *v, struct v86_frame *f)
     low(&f->tf.edx, (uint16_t)((rest / 100) << 8 | rest % 100));
     return true;
 }
+/* fx-claude-dosperf: INT 1Ah AH=00h (Get System Time) from a DPMI client.
+ * The default protected-mode handler reflects it to real mode, where the
+ * BIOS stub at F000:01A0 runs this monitor's own service (case 0x1A
+ * below): answered here, with the same registers (CX:DX from the tick
+ * count, AL the consumed midnight flag, CF clear), only while that vector
+ * is still the stub (no TSR hook) so the reflection could reach nothing
+ * else. Other functions keep the reflection. */
+bool dosvm_bios_time(struct dosvm *v, struct v86_frame *f)
+{
+    uint32_t i1a;
+    if (((f->tf.eax >> 8) & 255u) != 0 || dosvm_read(v, 0x1A * 4, &i1a, 4) ||
+        i1a != (0xF000u << 16 | 0x1A * 16)) return false;
+    return dosvm_bios(v, f, 0x1A) == 0;
+}
 int dosvm_bios(struct dosvm *v, struct v86_frame *f, uint8_t vector)
 {
     uint16_t ax = f->tf.eax;

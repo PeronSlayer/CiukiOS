@@ -106,6 +106,8 @@ void arch_vga_io(bool enabled)
     if (enabled) io_denied=false;
 }
 void arch_vga_status_trap(void) { arch_vga_status_bitmap(g_tss.io_bitmap); }
+void arch_vga_extension_trap(bool seq_extension, bool gc_extension)
+{ arch_vga_extension_bitmap(g_tss.io_bitmap,seq_extension,gc_extension); }
 
 /* f3-04 per-VM LDT. Intel SDM Vol. 3A 3.5.1 and LLDT: the descriptor is a
  * system segment of type 2 in the GDT; LLDT with a null selector marks the

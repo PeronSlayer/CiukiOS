@@ -411,7 +411,8 @@ static bool fast_control(struct dosvm *v, struct v86_frame *f, const struct dpmi
     if (call) {
         uint8_t imm;
         struct dpmi_vec h = v->dpmi.vec[vector];
-        if (op != 0xCD || (vector == 0x21 ? (uint8_t)(f->tf.eax >> 8) != 0x2C : (uint16_t)f->tf.eax != 3) ||
+        uint8_t ah = (uint8_t)(f->tf.eax >> 8);
+        if (op != 0xCD || (vector == 0x21 ? ah != 0x2C : vector == 0x1A ? ah != 0 : (uint16_t)f->tf.eax != 3) ||
             h.sel != DPMI_HOST_CS || h.off != DPMI_PM_INT + vector ||
             !lean_fetch(v, f, cs, 1, &imm) || imm != vector) return false;
     } else {
@@ -421,9 +422,18 @@ static bool fast_control(struct dosvm *v, struct v86_frame *f, const struct dpmi
         v->dpmi.shadow = false;
     }
     if (!lean_before(v, f)) return false;
-    /* The ordinary PM INT route validates a live plain-CLI proof at entry
-     * and carries it through IF recovery. Do not lose that proof here. */
-    if (call && !v86_vif(&v->monitor) && v->dpmi.if_traced) return false;
+    /* fx-claude-dosperf: a call with virtual IF clear (Warcraft II polls
+     * AH=2Ch inside its own CLI region, img23 04876b555: every call was
+     * refused here and took the 28 us ordinary route). The ordinary route
+     * validates the plain-CLI proof at entry (if_trace_exit) and, with
+     * no IRQ pending, re-marks it at the return frame (if_recovery_prepare);
+     * a pending IRQ would arm IF recovery there, so it keeps that route. */
+    bool traced = false;
+    if (call && !v86_vif(&v->monitor)) {
+        dosvm_pic_cascade(&v->monitor);
+        if (dosvm_pic_pending(&v->monitor) >= 0) return false;
+        traced = dpmi_lean_trace_holds(v, f);
+    }
     if (!call) {
         /* The ordinary emulator may resolve guest pages while proving a
          * flags save. Entry cannot: admit only a CLI known not to save
@@ -443,11 +453,18 @@ static bool fast_control(struct dosvm *v, struct v86_frame *f, const struct dpmi
     if (call) {
         uint16_t ax = (uint16_t)f->tf.eax;
         uint64_t begin = perf_monitor_stamp(v);
-        bool handled = vector == 0x21 ? dosvm_dos_time(v, f) : dosvm_mouse_query(v, f);
+        bool handled = vector == 0x21 ? dosvm_dos_time(v, f) :
+            vector == 0x1A ? dosvm_bios_time(v, f) : dosvm_mouse_query(v, f);
         if (!handled) { v->perf.trap_active = false; return false; }
         f->tf.eip = (f->tf.eip + 2) & (cs->big ? UINT32_MAX : 0xFFFFu);
         v->perf.cause = DOSVM_COST_PM_INT; v->perf.soft_valid = true;
         dpmi_lean_retire(v, f);
+        /* The client resumes after the INT with IF still clear: the proof
+         * continues from there, as if_recovery_prepare marks it after the
+         * PM-served AH=2Ch and INT 33h AX=0003h (Codex review P2). The
+         * ordinary INT 1Ah is a real-mode reflection, whose V86 boundary
+         * drops the proof: drop it here as well. */
+        if (traced && vector != 0x1A && !v86_vif(&v->monitor)) dpmi_lean_trace_resume(v, f);
         perf_vector_end(v, 2, vector, ax, begin);
     } else dpmi_entry_flags(v, f, cs, op);
     return fast_finish(v, f, 0);
@@ -520,7 +537,8 @@ static bool fast_retire(struct dosvm *v, struct trap_frame *tf, const struct dpm
 }
 bool dosvm_trap_fast(struct trap_frame *tf)
 {
-    if (tf->vector != 13 || (tf->err && tf->err != (0x21u << 3 | 2) && tf->err != (0x33u << 3 | 2))) return false;
+    if (tf->vector != 13 || (tf->err && tf->err != (0x21u << 3 | 2) && tf->err != (0x33u << 3 | 2) &&
+                             tf->err != (0x1Au << 3 | 2))) return false;
     struct dosvm *v = owner(g_current);
     if (!v || !v->continuation || v->fast_retired) return false;
     vme_import(v, (const struct v86_frame *)tf);

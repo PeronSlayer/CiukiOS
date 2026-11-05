@@ -142,6 +142,24 @@ static void test_perfdos(void)
         CHECK(perfdos_fast(v, 0x33u << 3 | 2) && !v->mouse.wheel);
         CHECK(cur.tf.eip == ip + 10);
         CHECK(!memcmp(&cur, &expected, sizeof(cur)) && v->perf.control_fast[2] == 1);
+        /* Codex review P2: the PM-served mouse query inside a CLI region
+         * keeps a held proof (re-marked after the INT) and drops a left
+         * one, exactly as the ordinary route; frames agree. */
+        for (unsigned at = 0; at < 2; at++) for (unsigned fast = 0; fast < 2; fast++) {
+            cur = initial; cur.tf.eip = ip + 8; cur.tf.eax = 0xBEEF0003; cur.tf.eflags = V86_IF | 2;
+            v->mouse.wheel = -3; v->monitor.vif = false; v->dpmi.shadow = false;
+            v->dpmi.if_traced = v->dpmi.if_trace_live = true;
+            v->dpmi.if_trace_cs = (uint16_t)cur.tf.cs; v->dpmi.if_trace_eip = at ? ip + 8 : ip + 7;
+            v->dpmi.if_trace_ss = (uint16_t)cur.tf.user_ss; v->dpmi.if_trace_esp = cur.tf.user_esp;
+            v->dpmi.if_trace_depth = (uint8_t)v->dpmi.depth; v->dpmi.if_trace_client = (uint8_t)v->dpmi.clients;
+            if (!fast) { step(v, 13, 0x33u << 3 | 2); expected = cur; }
+            else CHECK(perfdos_fast(v, 0x33u << 3 | 2));
+            CHECK(!left && cur.tf.eip == ip + 10 && !v->monitor.vif && !v->mouse.wheel);
+            CHECK(v->dpmi.if_traced == (at != 0) && v->dpmi.if_trace_live == (at != 0));
+            if (at) CHECK(v->dpmi.if_trace_eip == ip + 10 && v->dpmi.if_trace_cs == (uint16_t)cur.tf.cs);
+            if (fast) CHECK(!memcmp(&cur, &expected, sizeof(cur)));
+        }
+        v->monitor.vif = true; v->dpmi.if_traced = v->dpmi.if_trace_live = false;
         uint32_t hook = 0x70000010, mouse_stub = 0xF0000330;
         CHECK(!dosvm_write(v, 0x33 * 4, &hook, 4));
         cur = initial; v->mouse.wheel = 9;
@@ -163,11 +181,163 @@ static void test_perfdos(void)
             if (guard == 4) kernel_int21 = 0;
             if (guard == 5) v->midnight = 1;
             if (guard == 6) v->dpmi.return_steps = 1;
-            if (guard == 7) { v->monitor.vif = false; v->dpmi.if_traced = true; }
+            /* fx-claude-dosperf: IF clear with an IRQ pending: the ordinary
+             * route arms IF recovery (if_recovery_prepare). */
+            if (guard == 7) { v->monitor.vif = false; v->monitor.pic[0].imr = 0xFE; v86_irq_raise(&v->monitor, 0); }
             CHECK(!perfdos_fast(v, 0x21u << 3 | 2) && !v->fast_retired && cur.tf.eip == ip);
             g_need_resched = false; v->fullscreen_hold = false; v->dpmi.vec[0x21] = vec;
             kernel_int21 = (uint32_t)DOS_SEG << 16; v->midnight = 0; v->dpmi.return_steps = 0;
             v->monitor.vif = true; v->dpmi.if_traced = v->dpmi.if_trace_live = false;
+            v->monitor.pic[0].irr = 0; v->monitor.pic[0].imr = 0xFF;
+        }
+        /* fx-claude-dosperf: Warcraft II polls AH=2Ch inside its own CLI
+         * region (img23 04876b555: cli_off once per call, control_fast
+         * time=0, every call on the 28 us ordinary route). A proof boundary
+         * at the INT survives the entry service exactly as on the ordinary
+         * route (re-marked after the INT); a boundary the client has left
+         * is dropped by both. Frame, VIF and decode seed agree. */
+        for (unsigned at = 0; at < 2; at++) {
+            struct dosvm_key key = dosvm_key(v);
+            for (unsigned fast = 0; fast < 2; fast++) {
+                cur.tf.eip = ip; cur.tf.eax = 0xBEEF2C19; cur.tf.ecx = 0xCAFE0000; cur.tf.edx = 0xFACE0000;
+                cur.tf.eflags = V86_IF | 2;
+                v->monitor.vif = false; v->dpmi.shadow = false;
+                v->dpmi.if_traced = v->dpmi.if_trace_live = true;
+                v->dpmi.if_trace_cs = (uint16_t)cur.tf.cs; v->dpmi.if_trace_eip = at ? ip : ip - 1;
+                v->dpmi.if_trace_ss = (uint16_t)cur.tf.user_ss; v->dpmi.if_trace_esp = cur.tf.user_esp;
+                v->dpmi.if_trace_depth = (uint8_t)v->dpmi.depth; v->dpmi.if_trace_client = (uint8_t)v->dpmi.clients;
+                unsigned fast_count = v->perf.fast_exits, time_count = v->perf.control_fast[1];
+                if (!fast) { step(v, 13, 0x21u << 3 | 2); expected = cur; }
+                else CHECK(perfdos_fast(v, 0x21u << 3 | 2) && v->perf.fast_exits == fast_count + 1 &&
+                           v->perf.control_fast[1] == time_count + 1);
+                CHECK(!left && cur.tf.eip == ip + 2 && !v->monitor.vif && dosvm_valid(key));
+                CHECK(v->dpmi.if_traced == (at != 0) && v->dpmi.if_trace_live == (at != 0));
+                if (at) CHECK(v->dpmi.if_trace_cs == (uint16_t)cur.tf.cs && v->dpmi.if_trace_eip == ip + 2 &&
+                              v->dpmi.if_trace_esp == cur.tf.user_esp);
+                if (fast) CHECK(!memcmp(&cur, &expected, sizeof(cur)));
+                CHECK(v->dpmi.decode_cs == cur.tf.cs && v->dpmi.decode_eip == cur.tf.eip);
+            }
+        }
+        v->monitor.vif = true; v->dpmi.if_traced = v->dpmi.if_trace_live = false;
+        /* INT 1Ah AH=00h: the default PM handler reflects it to the BIOS
+         * stub; the entry service answers with the same tick count, the
+         * same consumed midnight flag and CF clear. A hooked real-mode
+         * vector or another function keeps the reflection. */
+        {
+            uint8_t ticks_call[] = {0xCD, 0x1A, 0x90};
+            CHECK(!dosvm_write(v, seg_base(v, cur.tf.cs) + ip + 12, ticks_call, sizeof(ticks_call)));
+            uint32_t stub_1a = 0xF000u << 16 | 0x1A * 16, hook_1a = 0x70000020;
+            uint8_t one = 1;
+            for (unsigned fast = 0; fast < 2; fast++) {
+                time_ticks(v, 0x12345); v->midnight = 1;
+                CHECK(!dosvm_write(v, 0x470, &one, 1) && !dosvm_write(v, 0x1A * 4, &stub_1a, 4));
+                cur.tf.eip = ip + 12; cur.tf.eax = 0xBEEF00FF; cur.tf.ecx = 0xCAFE0000; cur.tf.edx = 0xFACE0000;
+                cur.tf.eflags = V86_IF | 2 | 1; v->monitor.vif = true; v->dpmi.shadow = false;
+                unsigned time_count = v->perf.control_fast[1];
+                if (!fast) {
+                    /* The reflection switches modes (the harness's `left`):
+                     * the BIOS stub at F000:01A0, its IRET and INT FEh. */
+                    step(v, 13, 0x1Au << 3 | 2);
+                    CHECK(!in_pm() && cur.tf.cs == 0xF000 && cur.tf.eip == 0x1A * 16);
+                    for (unsigned n = 0; n < 8 && !in_pm() && v->info.state < DOSVM_STOPPING; n++) step(v, 13, 0);
+                    expected = cur;
+                } else CHECK(perfdos_fast(v, 0x1Au << 3 | 2) && v->perf.control_fast[1] == time_count + 1);
+                CHECK(in_pm() && v->info.state < DOSVM_STOPPING && cur.tf.eip == ip + 14);
+                CHECK((uint16_t)cur.tf.ecx == 1 && (uint16_t)cur.tf.edx == 0x2345 && (cur.tf.eax & 0xFF) == 1);
+                CHECK(!(cur.tf.eflags & 1) && !v->midnight);
+                uint8_t flag = 0xFF; CHECK(!dosvm_read(v, 0x470, &flag, 1) && !flag);
+                if (fast) CHECK(!memcmp(&cur, &expected, sizeof(cur)));
+            }
+            cur.tf.eip = ip + 12; cur.tf.eax = 0xBEEF0000; v->monitor.vif = true; v->dpmi.shadow = false;
+            CHECK(!dosvm_write(v, 0x1A * 4, &hook_1a, 4));
+            CHECK(!perfdos_fast(v, 0x1Au << 3 | 2) && !v->fast_retired && cur.tf.eip == ip + 12);
+            CHECK(!dosvm_write(v, 0x1A * 4, &stub_1a, 4));
+            cur.tf.eax = 0xBEEF0200;
+            CHECK(!perfdos_fast(v, 0x1Au << 3 | 2) && !v->fast_retired && cur.tf.eip == ip + 12);
+            cur.tf.eax = 0xBEEF0000; struct dpmi_vec vec_1a = v->dpmi.vec[0x1A]; v->dpmi.vec[0x1A].off++;
+            CHECK(!perfdos_fast(v, 0x1Au << 3 | 2) && !v->fast_retired);
+            v->dpmi.vec[0x1A] = vec_1a;
+            /* Codex review: INT 1Ah with virtual IF clear at a held and at
+             * a left proof boundary, and with an IRQ pending (refused). The
+             * ordinary route reflects to real mode, whose V86 boundary
+             * drops the proof either way; the entry route does the same. */
+            for (unsigned at = 0; at < 2; at++) for (unsigned fast = 0; fast < 2; fast++) {
+                time_ticks(v, 0x777); v->midnight = 1;
+                CHECK(!dosvm_write(v, 0x470, &one, 1));
+                cur.tf.eip = ip + 12; cur.tf.eax = 0xBEEF0033; cur.tf.eflags = V86_IF | 2;
+                v->monitor.vif = false; v->dpmi.shadow = false;
+                v->dpmi.if_traced = v->dpmi.if_trace_live = true;
+                v->dpmi.if_trace_cs = (uint16_t)cur.tf.cs; v->dpmi.if_trace_eip = at ? ip + 12 : ip + 11;
+                v->dpmi.if_trace_ss = (uint16_t)cur.tf.user_ss; v->dpmi.if_trace_esp = cur.tf.user_esp;
+                v->dpmi.if_trace_depth = (uint8_t)v->dpmi.depth; v->dpmi.if_trace_client = (uint8_t)v->dpmi.clients;
+                if (!fast) {
+                    step(v, 13, 0x1Au << 3 | 2);
+                    for (unsigned n = 0; n < 8 && !in_pm() && v->info.state < DOSVM_STOPPING; n++) step(v, 13, 0);
+                    expected = cur;
+                } else CHECK(perfdos_fast(v, 0x1Au << 3 | 2));
+                CHECK(in_pm() && cur.tf.eip == ip + 14 && !v->monitor.vif && !v->midnight);
+                CHECK((uint16_t)cur.tf.edx == 0x777 && (cur.tf.eax & 0xFF) == 1);
+                CHECK(!v->dpmi.if_traced && !v->dpmi.if_trace_live);
+                if (fast) CHECK(!memcmp(&cur, &expected, sizeof(cur)));
+            }
+            cur.tf.eip = ip + 12; cur.tf.eax = 0xBEEF0000; v->monitor.vif = false; v->dpmi.shadow = false;
+            v->dpmi.if_traced = v->dpmi.if_trace_live = false;
+            v->monitor.pic[0].imr = 0xFE; v86_irq_raise(&v->monitor, 0);
+            CHECK(!perfdos_fast(v, 0x1Au << 3 | 2) && !v->fast_retired && cur.tf.eip == ip + 12);
+            v->monitor.pic[0].irr = 0; v->monitor.pic[0].imr = 0xFF; v->monitor.vif = true;
+            /* The midnight flag is consumed exactly once: the second call
+             * returns AL=0 on the entry route as on the stub. */
+            time_ticks(v, 0x1800AF); v->midnight = 1; CHECK(!dosvm_write(v, 0x470, &one, 1));
+            cur.tf.eip = ip + 12; cur.tf.eax = 0xBEEF0000;
+            CHECK(perfdos_fast(v, 0x1Au << 3 | 2) && (cur.tf.eax & 0xFF) == 1 && !v->midnight);
+            cur.tf.eip = ip + 12; cur.tf.eax = 0xBEEF0000;
+            CHECK(perfdos_fast(v, 0x1Au << 3 | 2) && !(cur.tf.eax & 0xFF));
+            uint8_t after = 0xFF; CHECK(!dosvm_read(v, 0x470, &after, 1) && !after);
+        }
+        /* Codex review: CLI, time call, STI as Warcraft II's loop issues
+         * them, with IRQ0 raised while IF is clear. The entry route
+         * retires the CLI and the call (proof held and re-marked) and
+         * leaves the STI to the ordinary route, which delivers the IRQ
+         * after its shadow; frames and delivery counts agree. */
+        {
+            const uint8_t loop[] = {0xFA, 0xCD, 0x21, 0xFB, 0x90, 0x90, 0x90};
+            CHECK(!dosvm_write(v, seg_base(v, cur.tf.cs) + ip + 20, loop, sizeof(loop)));
+            /* IRQ0 keeps its default PM vector: delivery reflects to the
+             * real-mode handler (the fixture's generic IRET at 0051:0000),
+             * whose IRET and INT FEh bring the client back to the
+             * interrupted PM frame, compared between variants. */
+            uint32_t ivt8 = 0; CHECK(!dosvm_read(v, 8 * 4, &ivt8, 4));
+            uint16_t ivt_iret[2] = {0, IRET_SEG}; CHECK(!dosvm_write(v, 8 * 4, ivt_iret, 4));
+            struct v86_frame start = cur, frames[2]; unsigned delivered[2];
+            for (unsigned fast = 0; fast < 2; fast++) {
+                time_ticks(v, 4242); cur = start;
+                cur.tf.eip = ip + 20; cur.tf.eax = 0xBEEF2C00; cur.tf.ecx = cur.tf.edx = 0; cur.tf.eflags = V86_IF | 2;
+                v->monitor.vif = true; v->dpmi.shadow = false; v->dpmi.if_traced = v->dpmi.if_trace_live = false;
+                v->monitor.pic[0].irr = 0; v->monitor.pic[0].imr = 0xFE;
+                unsigned before = v->monitor.stats.delivered[0];
+                if (fast) CHECK(perfdos_fast(v, 0)); else step(v, 13, 0);     /* CLI */
+                CHECK(cur.tf.eip == ip + 21 && !v->monitor.vif && v->dpmi.if_traced);
+                if (fast) CHECK(perfdos_fast(v, 0x21u << 3 | 2)); else step(v, 13, 0x21u << 3 | 2);
+                CHECK(cur.tf.eip == ip + 23 && !v->monitor.vif && v->dpmi.if_traced && v->dpmi.if_trace_eip == ip + 23);
+                v86_irq_raise(&v->monitor, 0);
+                if (fast) CHECK(!perfdos_fast(v, 0) && !v->fast_retired);
+                step(v, 13, 0);                                              /* STI, ordinary */
+                CHECK(cur.tf.eip == ip + 24 && v->monitor.vif && v->dpmi.shadow && v->monitor.stats.delivered[0] == before);
+                CHECK(cur.tf.eflags & V86_TF);                               /* the planted shadow step */
+                /* The NOP after STI retires natively; its #DB ends the
+                 * shadow and delivers IRQ0 into the PM handler. */
+                cur.tf.eip++; debug_dr6 = 1u << 14; step(v, 1, 0);
+                CHECK(v->monitor.stats.delivered[0] == before + 1 && v->info.state < DOSVM_STOPPING && !in_pm());
+                CHECK(cur.tf.cs == IRET_SEG && !cur.tf.eip);
+                for (unsigned n = 0; n < 8 && !in_pm() && v->info.state < DOSVM_STOPPING; n++) step(v, 13, 0);
+                CHECK(in_pm() && cur.tf.eip == ip + 25 && (uint16_t)cur.tf.cs == (uint16_t)start.tf.cs && v->monitor.vif);
+                CHECK(v->info.state < DOSVM_STOPPING && !v->dpmi.depth && !v->dpmi.shadow);
+                frames[fast] = cur; delivered[fast] = v->monitor.stats.delivered[0] - before;
+                v->monitor.pic[0].irr = 0; v->monitor.pic[0].isr = 0; v->monitor.pic[0].imr = 0xFF;
+                v->monitor.vif = true; v->dpmi.if_traced = v->dpmi.if_trace_live = false;
+            }
+            CHECK(delivered[0] == delivered[1] && !memcmp(&frames[0], &frames[1], sizeof(frames[0])));
+            CHECK(!dosvm_write(v, 8 * 4, &ivt8, 4)); cur = start;
         }
         /* Pending IRQ: the service is retired once, ordinary tail delivers. */
         cur.tf.eip = ip; cur.tf.eax = 0x2C00; cur.tf.eflags = V86_IF | 2;
@@ -180,6 +350,27 @@ static void test_perfdos(void)
         CHECK(v->dpmi.depth == depth + 1 && v->dpmi.rec[depth].saved.tf.eip == ip + 2);
         kernel_int21 = 0; destroy(v, true); empty();
     }
+    /* Codex review: an invalid successor after the entry service hands the
+     * retired call to the ordinary tail, which faults the VM without
+     * repeating the service: the midnight flag was consumed once and AL
+     * keeps it. PM32 (PM16 wraps at 64 KiB). Its own VM: the fault ends it. */
+    {
+        struct dosvm *v = dpmi_vm(true); v86_start(); enter(v, true);
+        uint32_t edge = 0x1FFFFu - 1;
+        perfdos_code(v, true, 0x1FFFFu, edge); perfdos_settled(v);
+        const uint8_t last[] = {0xCD, 0x1A};
+        CHECK(!dosvm_write(v, seg_base(v, cur.tf.cs) + edge, last, sizeof(last)));
+        time_ticks(v, 99); v->midnight = 1; uint8_t one = 1; CHECK(!dosvm_write(v, 0x470, &one, 1));
+        cur.tf.eax = 0xBEEF0000; cur.tf.eflags = V86_IF | 2; v->monitor.vif = true; v->dpmi.shadow = false;
+        CHECK(!perfdos_fast(v, 0x1Au << 3 | 2) && v->fast_retired && !v->midnight && (cur.tf.eax & 0xFF) == 1);
+        v->midnight = 0; uint8_t zero = 0; CHECK(!dosvm_write(v, 0x470, &zero, 1));
+        step(v, 13, 0x1Au << 3 | 2);
+        CHECK(left && v->info.state == DOSVM_STOPPING && v->info.reason == DOSVM_FAULT && v->info.fault_vector == 13);
+        CHECK(!v->midnight && (cur.tf.eax & 0xFF) == 1 && (uint16_t)cur.tf.edx == 99);
+        destroy(v, true); empty();
+    }
     test_perfdos_limits();
     puts("perfdos: PM16/PM32 time, mouse/wheel and CLI/STI match ordinary exits; hooks, flags saves, TF, reschedule, holds, midnight, tracker and IRQ tail PASS");
+    puts("PASS fx-claude-dosperf: AH=2Ch inside a traced CLI region keeps/drops the proof as the ordinary route, refuses with an IRQ pending; INT 1Ah AH=00h entry service equals the reflected BIOS stub, hooked IVT/other functions refused");
+    puts("PASS fx-claude-dosperf review: INT 1Ah with IF clear at held/left proof boundaries and with an IRQ pending, midnight consumed once, CLI/time/STI loop with IRQ0 pending matches the ordinary route, invalid successor consumes once");
 }

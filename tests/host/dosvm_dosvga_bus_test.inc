@@ -167,3 +167,109 @@ static void test_dosvga_bus(void)
     puts("PASS fx-dosvga independent S3 bus: 24 VGA fullscreen capture/restore lifecycles, both AC phases, DAC read/write components and wrap, indexed interruption");
     puts("PASS fx-dosvga independent S3 bus: six native VBE lifecycles, six/eight-bit physical CLUTs, pending RGB commit and replay after provider reset");
 }
+/* fx-claude-dosperf: the sequencer and graphics controller DATA ports are
+ * the VGA full-screen owner's direct ports while its shadow index selects
+ * a standard register (DOOM's OUT DX,AL to 3C5h per column). The index
+ * ports stay trapped, so an S3 extension index re-traps the data port and
+ * its data never reaches the adapter (Codex review P1: the native restore
+ * list does not cover SR09h/SR0Dh/SR14h), and the shadow index is retained
+ * across every display-loss path (review P1: extension state). The guest's
+ * own direct data cycles leave no trace in the shadow: every capture reads
+ * the standard registers back (Microsoft Q75008). */
+static void dosvga_owner_out(struct dosvm *v,uint16_t port,unsigned width,uint32_t value)
+{
+    /* The owner's own cycle: its task is current, so the data port's
+     * permission follows the index at once. */
+    g_current=v->task; port_out(v,port,width,value); g_current=&caller;
+}
+static bool dosvga_denied_port(unsigned p) { return (fs_bitmap[p/8]&(1u<<(p%8)))!=0; }
+static unsigned dosvga_slow_bytes;
+static uint8_t dosvga_slow_read(void *arg,unsigned a) /* fx-22 deadline fixture: 10 us a byte */
+{ if (!(++dosvga_slow_bytes%100)) g_ticks++; return card_read(arg,a); }
+static void test_dosvga_direct(void)
+{
+    window_fixtures();
+    struct ciuki_dosvm_command w; CHECK(!create_window(0,"VGA direct data ports",&w));
+    struct dosvm_key key={w.id,w.generation}; struct dosvm *v=dosvm_lookup(key);
+    CHECK(dosvm_input_focus(key,true)); int10(v,0x13,0,0,0);
+    dosvga_bus_reset(6); v->fullscreen_parked=true;
+    CHECK(!dosvm_fullscreen_enter(key));
+    dosvm_fullscreen_switch(v->task); CHECK(fs_ports);
+    for (unsigned p=0x3B0;p<0x3E0;p++) CHECK(dosvga_denied_port(p)==!arch_vga_direct_port(p));
+    uint8_t sr4=dosvga_bus.seq[4];
+    /* DOOM: one trapped index cycle, then the guest's own data cycles. */
+    dosvga_owner_out(v,0x3C4,1,2); CHECK(dosvga_bus.si==2 && v->vga.seq_index==2 && !dosvga_denied_port(0x3C5));
+    dosvga_bus_out(0x3C5,0x0F);
+    dosvga_owner_out(v,0x3CE,1,8); CHECK(dosvga_bus.gi==8 && !dosvga_denied_port(0x3CF));
+    dosvga_bus_out(0x3CF,0x3C);
+    /* An extension index (SR08h unlock, GR 20h) is kept in the shadow, not
+     * written to the adapter, and the data port exits again at once; its
+     * data (06h: the S3 unlock value) is ignored. The read-only aliases
+     * stay open. Duke's OUT DX,AX to 3C4h traps and keeps the same rule. */
+    dosvga_owner_out(v,0x3C4,1,8);
+    CHECK(v->vga.seq_index==8 && dosvga_bus.si==2 && dosvga_denied_port(0x3C5) && !dosvga_denied_port(0x3CF));
+    dosvga_owner_out(v,0x3C5,1,0x06);
+    CHECK(!dosvga_bus.seq[8] && dosvga_bus.seq[2]==0x0F && port_in(v,0x3C4,1)==8);
+    dosvga_owner_out(v,0x3CE,2,0x5520);
+    CHECK(v->vga.gc_index==0x20 && dosvga_bus.gi==8 && !dosvga_bus.gc[0x20] && dosvga_denied_port(0x3CF));
+    uint8_t sr0=dosvga_bus.seq[0];
+    dosvga_owner_out(v,0x3C4,2,0x0D10); /* extension 10h: no alias of SR00h, no data */
+    CHECK(v->vga.seq_index==0x10 && dosvga_bus.si==2 && !dosvga_bus.seq[0x10] && dosvga_bus.seq[0]==sr0 && dosvga_denied_port(0x3C5));
+    CHECK(!dosvga_denied_port(0x3CA) && !dosvga_denied_port(0x3CC));
+    /* A full-screen BIOS service (AH=0Fh, read-only) transfers through
+     * the model: the direct data, the shadow indexes and the data-port
+     * permissions survive it. */
+    int10(v,0x0F00,0,0,0); dosvm_fullscreen_switch(v->task);
+    CHECK(dosvga_bus.seq[2]==0x0F && dosvga_bus.gc[8]==0x3C && v->vga.seq[2]==0x0F && v->vga.gc[8]==0x3C);
+    CHECK(v->vga.seq_index==0x10 && v->vga.gc_index==0x20 && dosvga_denied_port(0x3C5) && dosvga_denied_port(0x3CF));
+    CHECK(!dosvga_bus.seq[8] && !dosvga_bus.seq[0x10] && !dosvga_bus.gc[0x20]);
+    /* Return (the data ports exit again before the display worker
+     * captures), re-entry on a fresh adapter: the direct data and the
+     * extension index selection are retained, the data ports stay closed
+     * until a standard index reopens them. */
+    CHECK(!dosvm_fullscreen_leave(key,false)); dosvga_denied();
+    CHECK(v->vga.seq_index==0x10 && v->vga.gc_index==0x20 && v->vga.seq[2]==0x0F && v->vga.gc[8]==0x3C);
+    dosvga_bus_reset(6); v->fullscreen_parked=true;
+    CHECK(!dosvm_fullscreen_enter(key)); dosvm_fullscreen_switch(v->task);
+    CHECK(dosvga_bus.seq[2]==0x0F && dosvga_bus.gc[8]==0x3C && !dosvga_bus.seq[8] && !dosvga_bus.seq[0x10] && !dosvga_bus.gc[0x20]);
+    CHECK(v->vga.seq_index==0x10 && v->vga.gc_index==0x20 && dosvga_denied_port(0x3C5) && dosvga_denied_port(0x3CF));
+    dosvga_owner_out(v,0x3C5,1,0x33); dosvga_owner_out(v,0x3CF,1,0x44);
+    CHECK(!dosvga_bus.seq[0x10] && !dosvga_bus.gc[0x20] && dosvga_bus.seq[2]==0x0F && dosvga_bus.gc[8]==0x3C);
+    dosvga_owner_out(v,0x3C4,1,4); dosvga_owner_out(v,0x3CE,1,5);
+    CHECK(dosvga_bus.si==4 && dosvga_bus.gi==5 && !dosvga_denied_port(0x3C5) && !dosvga_denied_port(0x3CF));
+    /* Direct data writes before each display-loss path are captured:
+     * stop, power preparation and a partial (timed-out) capture, whose
+     * registers are read before the planes. */
+    dosvga_bus_out(0x3C5,sr4^1); dosvga_bus_out(0x3CF,0x12);
+    dosvm_fullscreen_stopping(v); dosvga_denied();
+    CHECK(!dosvm_fullscreen_leave(key,false));
+    CHECK(v->vga.seq[4]==(uint8_t)(sr4^1) && v->vga.gc[5]==0x12 && v->vga.seq_index==4 && v->vga.gc_index==5);
+    dosvga_bus_reset(6); v->fullscreen_parked=true;
+    CHECK(!dosvm_fullscreen_enter(key)); dosvm_fullscreen_switch(v->task);
+    CHECK(dosvga_bus.seq[4]==(uint8_t)(sr4^1) && dosvga_bus.gc[5]==0x12 && !dosvga_denied_port(0x3C5));
+    dosvga_bus_out(0x3C5,sr4); dosvga_bus_out(0x3CF,0x21);
+    CHECK(!dosvm_fullscreen_prepare_power() && !fullscreen_owner && !v->fullscreen);
+    CHECK(v->vga.seq[4]==sr4 && v->vga.gc[5]==0x21);
+    dosvm_fullscreen_finish_power();
+    dosvga_bus_reset(6); v->fullscreen_parked=true;
+    CHECK(!dosvm_fullscreen_enter(key)); dosvm_fullscreen_switch(v->task);
+    CHECK(dosvga_bus.seq[4]==sr4 && dosvga_bus.gc[5]==0x21);
+    /* Partial (timed-out) capture on the stateful card bus (the slow
+     * aperture fixture lives there): the registers are read first. */
+    fs_port_in=0; fs_port_out=0; hardware=card_bus; vga_hardware_load(&v->vga,&hardware);
+    dosvga_owner_out(v,0x3C4,1,2); cvga_write_port(&fs_card,0x3C5,0x05);
+    CHECK(fs_card.seq[2]==0x05 && v->vga.seq[2]!=0x05);
+    {
+        /* fx-22 deadline fixture: every aperture page dirty, 10 us a byte. */
+        uint32_t *pd=P2V(v->as.pd_phys),*pt=P2V(pd[0]&~0xFFFu);
+        for (unsigned i=0xA0;i<0xC0;i++) pt[i]|=0x40u;
+        hardware.read=dosvga_slow_read; dosvga_slow_bytes=0; fs_recovery_ms=160;
+    }
+    CHECK(!dosvm_fullscreen_leave(key,false));
+    hardware=card_bus; fs_recovery_ms=0;
+    CHECK(v->fullscreen_suspended && v->fullscreen_error==-ETIMEDOUT);
+    CHECK(v->vga.seq[2]==0x05 && v->vga.seq_index==2);
+    v->fullscreen_suspended=false; v->fullscreen_error=0;
+    w=command_for(key.id,key.generation); CHECK(!finish_test_vm(&w,sizeof(w))); empty();
+    puts("PASS fx-claude-dosperf: direct sequencer/GC data ports, extension index re-traps and filters, shadow index and direct data kept across service transfer, return, stop, power and partial capture");
+}
