@@ -367,6 +367,9 @@ static int lean_io(struct dosvm *v, struct v86_frame *f, int *error)
  * names a hot port, or lean_io met a hot imm8 access at this CS:EIP), so a
  * #GP that is none (INT, IRET, flags) leaves after a few compares; the
  * first imm8 access at a site takes the lean path once. */
+/* fx-img25-a: a VGA full-screen owner's standard indexed word write uses
+ * this same entry route and dosvm_fullscreen_port's physical/shadow policy.
+ * Extension indexes retain the filtered lean/ordinary route. */
 static struct dosvm *owner(const struct task *t);
 /* Finish an instruction retired on the entry frame. An obligation hands
  * the already retired instruction to the ordinary tail, exactly once. */
