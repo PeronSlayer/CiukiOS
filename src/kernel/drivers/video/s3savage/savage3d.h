@@ -100,6 +100,24 @@ struct savage3d_probe_result {
 #define SAVAGE3D_CHECK_OUTSIDE_DEPTH 32u
 #define SAVAGE3D_CHECK_GOURAUD 64u
 #define SAVAGE3D_CHECK_FULL_COPY 128u
+/* Failed-minimum diagnostics only; no public ABI or qualification evidence. */
+#define SAVAGE3D_SWEEP_TRIALS 16u
+#define SAVAGE3D_SWEEP_POINTS 3u
+struct savage3d_sweep_sample {
+    uint32_t tiled[SAVAGE3D_SWEEP_POINTS];
+    uint32_t linear[SAVAGE3D_SWEEP_POINTS];
+    uint32_t alias[SAVAGE3D_SWEEP_POINTS];
+    uint32_t copy[SAVAGE3D_SWEEP_POINTS];
+    uint32_t depth[SAVAGE3D_SWEEP_POINTS];
+};
+struct savage3d_sweep_result {
+    const char *name;
+    uint32_t state[17], bitmap, plane_mask, tile, base_qword, base_2k;
+    struct savage3d_sweep_sample before, after;
+    uint32_t us, status, event, failures;
+    int error;
+    bool restored, match, control;
+};
 /* Read-only register evidence of the first qualification job (T23 trial
  * records; never a decision input beyond the documented checks). */
 struct savage3d_evidence {
@@ -125,6 +143,10 @@ struct savage3d_evidence {
      * texture, first without Z then with LESS/D16. Never admits hardware. */
     unsigned diagnostic_count;
     struct { int error; uint32_t color, copy, depth; } diagnostic[2];
+    bool sweep_started;
+    unsigned sweep_count, sweep_matches, sweep_winner; /* winner is 1-based */
+    int sweep_error;
+    struct savage3d_sweep_result sweep[SAVAGE3D_SWEEP_TRIALS];
 };
 /* Linear offsets are absolute VRAM bytes; aperture offsets are alias-local.
  * Only the owner creates these callbacks/mappings. No client sees them. */
@@ -190,6 +212,7 @@ int savage3d_mode_heap(const struct savage2d *, const struct fb_device *, uint32
 /* Source-complete positive qualification, entered only after claims and a
  * fresh durable operation marker. All scratch is inside device.heap. */
 int savage3d_probe(struct savage3d_device *);
+int savage3d_color_sweep(struct savage3d_device *);
 int savage3d_color565_probe(struct savage3d_device *, struct render3d_service *);
 int savage3d_depth24_probe(struct savage3d_device *, struct render3d_service *);
 int savage3d_fullsize_probe(struct savage3d_device *, struct render3d_service *);

@@ -750,6 +750,8 @@ static int state(struct savage3d_device *d,const struct render3d_request *q,stru
         int e=setreg(d,selectors[i],values[i]); if (e) return e;
         if (tracing(d)) { d->evidence.state[i]=values[i]; d->evidence.state_count=i+1; }
     }
+    if (d->diagnosing && d->evidence.sweep_started && d->evidence.sweep_count)
+        memcpy(d->evidence.sweep[d->evidence.sweep_count-1].state,values,sizeof(values));
     if (tracing(d)) {
         memcpy(d->evidence.minimum_state,values,sizeof(values));
         d->evidence.minimum_state_valid=true;
@@ -1382,6 +1384,220 @@ int savage3d_probe(struct savage3d_device *d)
     d->minimum_round=0;
     d->probing=false;
     if (e) d->qualified=false;
+    return e;
+}
+
+/* fx-t24: a fixed, boot-only experiment after a contained pixel refusal.
+ * RE046-B has no linear/ARGB 3D destination mode. The layout experiment
+ * changes only documented BCI bitmap TF=0/1 and observes both addresses.
+ * Neither the Savage4-only TF=2/3 nor reserved destination bit 7 is tried. */
+enum sweep_option {
+    SW_TEXTURE, SW_LINEAR, SW_565, SW_VERTEX, SW_ALPHA_ZERO, SW_BINARY_ALPHA,
+    SW_RGB_MASK, SW_DP_OFF, SW_XY_OFFSET, SW_Z_FIRST, SW_COLOR_FIRST,
+    SW_NO_Z, SW_BASE_QWORD, SW_CPU_BLEND, SW_MASK_ZERO, SW_DRAW_OFF
+};
+static const char *const sweep_names[SAVAGE3D_SWEEP_TRIALS]={
+    "textured32", "linear_bitmap32", "rgb565", "vertex32", "vertex_alpha0",
+    "binary_alpha", "rgb_plane_mask", "dp_off", "xy_offset_on", "z_then_color",
+    "color_then_z", "no_z", "base_icd_qword", "cpu_dest_blend", "mask_zero_control", "draw_off_control"
+};
+static uint32_t sweep_address(uint32_t start,unsigned bytes,unsigned x,unsigned y,bool linear)
+{
+    unsigned bx=x*bytes;
+    return start+(linear ? (y*64+x)*bytes :
+        (y/16*(64*bytes/128)+bx/128)*2048+(y%16)*128+bx%128);
+}
+/* CPU writes run in <=128-word windows, with the same ownership, clock and
+ * frozen-clock checkpoints as qualification. No alias or engine state is
+ * changed here. Clear all payload bytes, including the unused 565 tail. */
+static int sweep_seed(struct savage3d_device *d,struct render3d_resource *const r[R3D_REFS],unsigned option)
+{
+    uint64_t until=now_us(d)+SAVAGE3D_READBACK_US;
+    for (unsigned i=0;i<4;i++) if (i!=2) {
+        int e=probe_guards(d,r[i]); if (e) return e;
+        unsigned size=r[i]->reserved-8192;
+        for (unsigned off=0;off<size;off+=512) {
+            e=probe_checkpoint(d); if (e) return e;
+            if (now_us(d)>=until) return -ETIMEDOUT;
+            e=probe_enter(d); if (e) return e;
+            uint64_t start=now_us(d);
+            unsigned end=off+512; if (end>size) end=size;
+            for (unsigned at=off;at<end;at+=4)
+                memory_write(d,false,base(r[i])+at,i==0 && option==SW_CPU_BLEND ? 0x00102030u : 0,4);
+            d->engine->io.drain(d->engine->io.ctx);
+            bool expired=now_us(d)-start>=1000 || now_us(d)>=until;
+            leave(d);
+            if (expired) return -ETIMEDOUT;
+        }
+    }
+    return probe_guards(d,r[2]);
+}
+static int sweep_sample(struct savage3d_device *d,struct render3d_resource *const r[R3D_REFS],
+                        unsigned bytes,struct savage3d_sweep_sample *out,uint32_t *tile_word)
+{
+    static const uint8_t xy[SAVAGE3D_SWEEP_POINTS][2]={{16,16},{48,12},{63,63}};
+    uint32_t saved=mmio_read(d,0x48c40);
+    if (saved==UINT32_MAX) return -EIO;
+    struct render3d_resource color=*r[0]; color.kind=bytes==2 ? R3D_COLOR565 : R3D_COLOR;
+    int e=tile(d,&color);
+    *tile_word=(bytes==2 ? 0x80000000u : 0xc0000000u)|((64*bytes/128)<<20)|(base(r[0])>>6);
+    uint64_t start=now_us(d);
+    for (unsigned i=0;!e && i<SAVAGE3D_SWEEP_POINTS;i++) {
+        unsigned x=xy[i][0],y=xy[i][1];
+        out->tiled[i]=memory_read(d,false,sweep_address(base(r[0]),bytes,x,y,false),bytes);
+        out->linear[i]=memory_read(d,false,sweep_address(base(r[0]),bytes,x,y,true),bytes);
+        out->alias[i]=memory_read(d,true,y*(bytes==2 ? 4096 : 8192)+x*bytes,bytes);
+        out->copy[i]=memory_read(d,false,base(r[3])+(y*64+x)*bytes,bytes);
+        out->depth[i]=65535-memory_read(d,false,sweep_address(base(r[1]),2,x,y,false),2);
+    }
+    if (!e && now_us(d)-start>=1000) e=-ETIMEDOUT;
+    int restored=tile_restore(d,saved);
+    return restored ? restored : e;
+}
+static int sweep_register(struct savage3d_device *d,struct savage3d_sweep_result *v,unsigned index,uint32_t value)
+{
+    int e=setreg(d,selectors[index],value);
+    if (!e) v->state[index]=value;
+    return e;
+}
+static int sweep_triangle(struct savage3d_device *d,const struct render3d_request *q)
+{
+    int e=savage3d_hw_triangle_packet(q->vertices,d->commands);
+    if (!e) e=packet(d,d->commands,22);
+    if (!e) d->triangles++;
+    return e;
+}
+static int sweep_trial(struct savage3d_device *d,struct render3d_request *q,
+                       struct render3d_resource *const r[R3D_REFS],unsigned option,
+                       struct savage3d_sweep_result *v)
+{
+    unsigned bytes=option==SW_565 ? 2 : 4;
+    bool textured=option==SW_TEXTURE || option==SW_LINEAR || option==SW_565;
+    q->flags=R3D_DEPTH_TEST|R3D_DEPTH_WRITE|(textured ? R3D_TEXTURED : 0);
+    if (option==SW_NO_Z) q->flags=0;
+    memset(&q->state,0,sizeof(q->state)); /* alpha test off; ONE/ZERO */
+    for (unsigned i=0;i<3;i++) q->vertices[i].color=textured ? UINT32_MAX :
+        option==SW_CPU_BLEND ? 0xff304050u : option==SW_ALPHA_ZERO ? 0x004080c0u : 0xff4080c0u;
+    struct render3d_resource color=*r[0]; color.kind=bytes==2 ? R3D_COLOR565 : R3D_COLOR;
+    struct render3d_resource *refs[R3D_REFS]={&color,r[1],textured ? r[2] : 0,0,0};
+    v->bitmap=0x10000000u|(option==SW_LINEAR ? 0 : 0x01000000u)|(bytes*8u<<16)|64;
+    v->plane_mask=option==SW_RGB_MASK ? 0xffffffu : option==SW_MASK_ZERO ? 0 : UINT32_MAX;
+    v->base_qword=(base(r[0])>>3)&0x003fff00u;
+    v->base_2k=(base(r[0])>>11)<<8;
+    int e=sweep_seed(d,r,option); if (e) return e;
+    e=probe_checkpoint(d); if (e) return e;
+    e=probe_enter(d); if (e) return e;
+    d->slice_started=now_us(d);
+    struct saved_state saved;
+    e=save_state(d,&saved);
+    bool saved_ok=!e;
+    if (!e) e=power_on(d,&saved);
+    if (!e) e=setreg(d,0xd7,UINT32_MAX);
+    /* CPU seeding is separate from this known 2D clear. The CPU-blend
+     * trial deliberately keeps its seed for a real 3D destination read. */
+    uint32_t clear[]={0x4bcc8c00u,base(r[0]),v->bitmap,0,0,0x00400040u};
+    if (!e && option!=SW_CPU_BLEND) e=packet(d,clear,6);
+    if (!e) e=state(d,q,refs);
+    if (!e && option==SW_BASE_QWORD) e=sweep_register(d,v,12,0x80000002u|v->base_qword);
+    if (!e && option==SW_BINARY_ALPHA) e=sweep_register(d,v,0,v->state[0]|0x80u);
+    if (!e && option==SW_CPU_BLEND) e=sweep_register(d,v,0,(v->state[0]&~0x77u)|0x11u); /* ONE + ONE */
+    if (!e && option==SW_DP_OFF) e=sweep_register(d,v,13,v->state[13]&~0x800u);
+    if (!e && option==SW_XY_OFFSET) e=sweep_register(d,v,14,v->state[14]|0x800u);
+    if (!e && option==SW_DRAW_OFF) e=sweep_register(d,v,0,v->state[0]&~0x04000000u);
+    if (!e) e=setreg(d,0xd7,v->plane_mask);
+    if (!e && (option==SW_Z_FIRST || option==SW_COLOR_FIRST)) {
+        uint32_t local=v->state[0];
+        e=sweep_register(d,v,0,option==SW_Z_FIRST ? local&~0x04000000u : local&~0x08000000u);
+        if (!e) e=sweep_triangle(d,q);
+        if (!e) e=sweep_register(d,v,0,option==SW_Z_FIRST ? local&~0x08000000u : local&~0x04000000u);
+        /* The color pass following a Z-only pass must accept equal depth. */
+        if (!e && option==SW_Z_FIRST) e=sweep_register(d,v,10,0x80000027u); /* ALWAYS */
+    }
+    if (!e) e=sweep_triangle(d,q);
+    if (!e) e=sweep_sample(d,r,bytes,&v->before,&v->tile);
+    uint32_t copy[]={0x4bcc0d40u,base(r[3]),0x10000000u|(bytes*8u<<16)|64,
+        base(r[0]),v->bitmap,0,0,0x00400040u};
+    if (!e) { e=packet(d,copy,8); if (!e) d->copies++; }
+    if (!e) e=sweep_sample(d,r,bytes,&v->after,&v->tile);
+    /* A submitted packet has its own completion bound. Restore even after
+     * a phase/transfer deadline, but never after loss of the idle proof. */
+    if (saved_ok && d->dirty && d->engine->cpu_safe && !d->engine->event_pending && !d->engine->quarantined) {
+        d->slice_started=now_us(d);
+        int restored=restore_state(d,&saved); if (restored) e=restored;
+    }
+    v->restored=contained(d);
+    leave(d);
+    for (unsigned i=0;!e && i<4;i++) e=probe_guards(d,r[i]);
+    if (!e) e=probe_checkpoint(d);
+    return e;
+}
+static void sweep_compare(struct savage3d_sweep_result *v,unsigned option)
+{
+    unsigned bytes=option==SW_565 ? 2 : 4;
+    v->control=option==SW_MASK_ZERO || option==SW_DRAW_OFF;
+    for (unsigned i=0;i<SAVAGE3D_SWEEP_POINTS;i++) {
+        uint32_t want=i==2 ? (option==SW_CPU_BLEND ? 0x102030u : 0) :
+            option==SW_CPU_BLEND ? 0x406080u : v->control ? 0 :
+            (option<=SW_565 && i==1) ? 0xc04080u : 0x4080c0u;
+        if (bytes==2) want=render3d_pack565(want);
+        uint32_t mask=bytes==2 ? 65535u : 0xffffffu;
+        uint32_t before=option==SW_LINEAR ? v->before.linear[i] : v->before.tiled[i];
+        uint32_t after=option==SW_LINEAR ? v->after.linear[i] : v->after.tiled[i];
+        if ((before&mask)!=want) v->failures|=1u;
+        if ((after&mask)!=(before&mask)) v->failures|=2u;
+        if ((v->after.copy[i]&mask)!=(before&mask)) v->failures|=4u;
+        if (v->before.alias[i]!=v->before.tiled[i] || v->after.alias[i]!=v->after.tiled[i]) v->failures|=8u;
+        uint32_t z=i==2 || option==SW_NO_Z ? 65535 : 16384;
+        if (v->before.depth[i]+1<z || v->before.depth[i]>z+1 || v->after.depth[i]!=v->before.depth[i]) v->failures|=16u;
+    }
+    v->match=!v->error && !v->failures && v->restored;
+}
+int savage3d_color_sweep(struct savage3d_device *d)
+{
+    if (!d || !d->engine || !d->refused || !d->contained || !contained(d) || !d->consumer ||
+        d->qualified || d->evidence.sweep_started || !d->evidence.results[0].valid ||
+        !d->evidence.results[0].failures) return -ENODEV;
+    struct render3d_context *c=&d->consumer->contexts[0];
+    if (!c->resources) return -ENODEV;
+    struct render3d_resource *r[R3D_REFS]={0};
+    for (unsigned i=0;i<4;i++) r[i]=&c->resources[i];
+    struct render3d_request *q=(void *)d->consumer->ring[0];
+    memset(q,0,sizeof(*q)); q->flags=R3D_FEATURES; q->count=3; q->clear_depth=65535;
+    q->vertices[0]=(struct render3d_vertex){8<<16,8<<16,16384,65536,UINT32_MAX,0,0};
+    q->vertices[1]=(struct render3d_vertex){56<<16,8<<16,16384,65536,UINT32_MAX,65536,0};
+    q->vertices[2]=(struct render3d_vertex){8<<16,56<<16,16384,65536,UINT32_MAX,0,65536};
+    int e=validate(d,q,r); if (e) return e;
+    if (r[0]->width!=64 || r[0]->height!=64 || r[0]->kind!=R3D_COLOR ||
+        r[1]->kind!=R3D_D16 || r[3]->kind!=R3D_LINEAR_COLOR) return -EINVAL;
+    uint32_t expected=d->expected,actual=d->actual,phase=d->failed_phase;
+    const char *refusal=d->refusal;
+    d->evidence.sweep_started=true;
+    d->minimum_round=0; d->diagnosing=d->probing=true; d->refused=false;
+    d->engine->render3d_qualified=true; /* private transport, still no client admission */
+    for (unsigned i=0;i<SAVAGE3D_SWEEP_TRIALS;i++) {
+        struct savage3d_sweep_result *v=&d->evidence.sweep[i];
+        v->name=sweep_names[i]; d->evidence.sweep_count=i+1;
+        probe_phase(d,"color_sweep",i,true,0);
+        uint64_t start=now_us(d);
+        e=probe_checkpoint(d);
+        if (!e) e=sweep_trial(d,q,r,i,v);
+        v->us=(uint32_t)(now_us(d)-start); v->error=e;
+        v->status=d->engine->status; v->event=d->engine->event_status;
+        v->restored=contained(d);
+        if (!e) sweep_compare(v,i);
+        if (v->match && !v->control) {
+            d->evidence.sweep_matches++;
+            if (!d->evidence.sweep_winner) d->evidence.sweep_winner=i+1;
+        }
+        probe_phase(d,"color_sweep",i,false,e);
+        if (e) break;
+    }
+    d->evidence.sweep_error=e;
+    d->engine->render3d_qualified=false;
+    d->contained=contained(d);
+    if (d->contained) { d->expected=expected; d->actual=actual; d->failed_phase=phase; d->refusal=refusal; }
+    quarantine(d); /* diagnostic success always keeps the minimum refusal */
+    d->diagnosing=d->probing=false;
     return e;
 }
 
