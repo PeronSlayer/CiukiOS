@@ -764,6 +764,15 @@ static void test_authority(void)
 }
 
 /* 7. EBUSY preflight on an occupied disk 0 (C: from build_image.py's volume). */
+static void settle_discovery(void)
+{
+    /* This Setup fixture explicitly inspects its read-only source. The
+     * background worker must never run recovery on Setup's source disks. */
+    vfs_lock(&H.s->vfs,vfs_drive_mask(2));
+    OK(VFS_IO(&H.s->vfs,fat_scan(&H.s->volumes[2].fat)));
+    vfs_unlock(&H.s->vfs);
+    CHECK(!H.s->volumes[2].fat.mount_pending && H.s->volumes[2].fat.scan_complete);
+}
 static void occupied(struct model *m)
 {
     char oracle[600];
@@ -773,6 +782,7 @@ static void occupied(struct model *m)
     read_file("mbr-1g.bin", mbr, sizeof(mbr));
     OK(fake_raw_write(&m->head, 0, mbr));
     start(m, 0);
+    settle_discovery();
     CHECK(H.s->volumes[2].present && H.s->volumes[2].fat.mounted && H.s->volumes[2].fat.readonly);
 }
 static void expect_busy(const char *reason)
@@ -811,6 +821,7 @@ static void test_busy(void)
     vfs_table_destroy(&H.table); H.table_ready = false;
     OK(storage_shutdown(H.s)); storage_destroy(H.s);
     start(&m, 0);
+    settle_discovery();
     CHECK(H.s->volumes[2].fat.readonly && !(H.s->volumes[2].fat.ro_reasons & CIUKI_FAT_RO_DIRTY));
     int h = vfs_open(&H.table, "C:/SYSTEM/NOTE.TXT", VFS_READ, VFS_DENY_NONE, 0);
     CHECK(h >= 0);

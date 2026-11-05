@@ -2082,6 +2082,7 @@ void px_legacy_changed(struct vfs *v, struct fat_volume *vol, const struct fat_e
     if (!committed_write && entry && !memcmp(old, entry, sizeof(*entry))) return;
     if (!entry) { n->linked = false; n->entry.index = UINT32_MAX; } /* open-unlinked, f1-89 item 2 */
     else {
+        if (n->entry.first!=entry->first || n->entry.chain_generation!=entry->chain_generation) node_runs_free(n);
         n->entry = *entry; n->stale = false; /* fx-chainwalk round 3: current again */
         if (entry->parent != old->parent) {
             for (struct px_node *parent = s->nodes; parent; parent = parent->next)
@@ -2117,6 +2118,17 @@ bool px_volume_busy(struct vfs *v, struct fat_volume *vol)
      * for the lock; such a description must still block durable detach. */
     for (struct file_description *d = s->descriptions; d; d = d->next)
         if (d->node->volume == vol) return true;
+    return false;
+}
+/* Destructive table edits must preserve native and Win32 current directories,
+ * including a drive root. Ordinary detach/shutdown retains its existing
+ * expired-CWD semantics; this stronger check belongs to editor preflight. */
+bool px_volume_directories_busy(struct vfs *v, struct fat_volume *vol, struct fs_ro_volume *ro)
+{
+    struct px_namespace *s=space_find(v); if (!s) return false;
+    for (struct px_node *n=s->nodes;n;n=n->next)
+        if (n->refs && directory(n) && n->linked && n->drive<26 && n->generation==v->generation[n->drive] &&
+            ((vol && n->volume==vol) || (ro && n->ro==ro))) return true;
     return false;
 }
 bool px_volume_pinned(struct vfs *v, struct fat_volume *vol)

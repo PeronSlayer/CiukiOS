@@ -1314,11 +1314,13 @@ static void *scan_run(void *arg)
                 }
                 if (a->media_read && !scan_cancelled(s) && !a->media_read(&state)) {
                     int d = media_drive(a->model.path);
-                    int expired = d >= 0 && (a->media.removable_mask & (1u << d)) &&
-                        (!(state.removable_mask & (1u << d)) || a->media.generation[d] != state.generation[d]);
+                    int removable=d>=0 && (a->media.removable_mask&(1u<<d));
+                    int fixed=d>=3 && a->media.type[d]==CIUKI_MEDIA_NONE && a->media.generation[d];
+                    int expired=d>=0 && ((removable && !(state.removable_mask&(1u<<d))) ||
+                        ((removable || fixed) && a->media.generation[d]!=state.generation[d]));
                     s->changed = memcmp(&state, &a->media, sizeof(state)) != 0;
                     a->media = state;
-                    if (expired && s->kind == SCAN_MEDIA) {
+                    if (expired && (s->kind == SCAN_MEDIA || s->kind == SCAN_REFRESH)) {
                         s->kind = SCAN_NAVIGATE; strcpy(s->target, FM_COMPUTER);
                     }
                 }

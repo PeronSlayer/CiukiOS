@@ -197,7 +197,7 @@ int pt_commit(struct pt_table *t)
 }
 /* The formatter and rescan share the same kernel editor lease. No raw FAT
  * writes, no implicit detach and no whole-disk Setup publication. */
-int pt_format(struct pt_table *t,uint32_t start,uint32_t sectors,unsigned filesystem,unsigned flags,const char *label)
+static int pt_format_common(struct pt_table *t,uint32_t start,uint32_t sectors,unsigned filesystem,unsigned flags,const char *label,char *letter)
 {
     if (!t || session.open || (label && strlen(label)>11)) return pt_error(0,EINVAL,"format arguments/session");
     unsigned disk=t->disk;
@@ -222,8 +222,21 @@ int pt_format(struct pt_table *t,uint32_t start,uint32_t sectors,unsigned filesy
             p[4]!=0x0b && p[4]!=0x0c) { p[4]=0x0c;type_changed=true; }
     }
     if (!e && type_changed) e=pt_commit_leased(t);
+    if (!e && letter) {
+        struct ciuki_disk_rescan scan={.version=CIUKI_DISK_VERSION,.size=sizeof(scan),.start=start,.sectors=sectors};
+        e=b->devctl(b->ctx,h,DISK_PARTITION_RESCAN,&scan,sizeof(scan));
+        if (!e) *letter=scan.drive>=3 && scan.drive<26 ? (char)('A'+scan.drive) : 0;
+        else e=fail(DISK_EIO,e,disk,start,sectors,"formatted volume attachment");
+    }
     struct disk_error_info saved=last;
     int released=disk_release(disk);if(e)last=saved;return e ? e : released;
+}
+int pt_format(struct pt_table *t,uint32_t start,uint32_t sectors,unsigned filesystem,unsigned flags,const char *label)
+{ return pt_format_common(t,start,sectors,filesystem,flags,label,0); }
+int pt_format_attach(struct pt_table *t,uint32_t start,uint32_t sectors,unsigned filesystem,unsigned flags,const char *label,char *letter)
+{
+    if (!letter) return -EINVAL;
+    *letter=0;return pt_format_common(t,start,sectors,filesystem,flags,label,letter);
 }
 int pt_rescan(unsigned disk,uint32_t start,uint32_t sectors,char *letter)
 {
@@ -267,8 +280,8 @@ int pt_format_drive(unsigned drive,bool execute,struct ciuki_media_format *f)
                 if (execute) {
                     if(f->generation!=generation || f->filesystem!=fs || f->sectors!=part->count) e=-EAGAIN;
                     else {
-                        e=pt_format(t,(uint32_t)part->start,(uint32_t)part->count,fs,f->flags,f->label);
-                        if(!e) { char letter; e=pt_rescan_target(d,(uint32_t)part->start,(uint32_t)part->count,&letter); if(e==-EOPNOTSUPP)e=1; }
+                        char letter;
+                        e=pt_format_attach(t,(uint32_t)part->start,(uint32_t)part->count,fs,f->flags,f->label,&letter);
                     }
                 } else {
                     f->generation=generation;f->sectors=(uint32_t)part->count;f->filesystem=fs;f->cluster_bytes=0;

@@ -266,12 +266,18 @@ static int acquire_locked(struct storage *s, unsigned disk, const struct storage
     /* Editor authority is table-only; mounted volumes keep their handles
      * and caches. Each write/format validates the exact affected extent. */
     if (editor) {
+        /* Finish an in-flight census/recovery turn before transferring disk
+         * ownership. Its mutation guard survives unlocked transport waits.
+         * Once this reservation is released the lease keeps later turns out. */
+        vfs_reserve_locked(&s->vfs,disk_drives(s,disk));
+        if (disk_lease_busy_locked(s,r->dev)) return -EBUSY;
         /* A released Setup publication retains its write-authority guard
          * until restart. An editor must not clear that published letter. */
         for (unsigned i=0;i<STORAGE_DISKS;i++)
             if (s->raw[i].dev==r->dev && !s->raw[i].lease.partition_tool && published(s,i)) return -EBUSY;
         if (!blkdev_durable(r->dev)) return -EROFS;
         r->lease.partition_tool=true;
+        r->lease.formatted=false;
         r->lease.state=CIUKI_DISK_LEASE_HELD; r->lease.holder=c->pid; r->lease.generation++;
         r->lease.drive=0; r->lease.reasons=0;
         info_locked(s,disk,out);
@@ -318,6 +324,7 @@ static int release_locked(struct storage *s, unsigned disk, const struct storage
      * (storage_disk_write_denied). Its accepted writes become durable now. */
     e = commit_published(s, disk);
     r->lease.state = CIUKI_DISK_LEASE_RELEASED;
+    r->lease.formatted=false;
     text(r->lease.reason, sizeof(r->lease.reason), e ? "release_commit_error" : "release");
     record(disk, c->pid, "released", e ? "release_commit_error" : "release");
     return abi_error(e);

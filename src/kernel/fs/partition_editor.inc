@@ -57,16 +57,19 @@ static bool editor_same(const struct partition *a,const struct partition *b)
 { return a->start==b->start && a->count==b->count && a->type==b->type && a->bootable==b->bootable && a->logical==b->logical; }
 static bool editor_contains(const struct partition_table *t,const struct partition *p)
 { for (unsigned i=0;i<t->count;i++) if (editor_same(&t->entries[i],p)) return true; return false; }
-static bool editor_in_use(struct storage *s,unsigned disk,const struct partition *p)
+static bool editor_busy(struct storage *s,unsigned disk,const struct partition *p,bool mounted)
 {
     struct blkdev *dev=s->raw[disk].dev;
     if (p->bootable) return true;
     for (unsigned d=0;d<26;d++) {
         struct storage_volume *v=&s->volumes[d];
         if (v->part.parent==dev && editor_overlap(p->start,p->count,v->part.start,v->part.block.capacity) &&
-            (d==2 || v->fat.mounted || v->formatting || s->vfs.volumes[d] ||
+            (d==2 || (mounted && (v->fat.mounted || s->vfs.volumes[d])) ||
+             (v->fat.mounted && s->vfs.volumes[d]!=&v->fat) ||
+             (s->vfs.volumes[d] && !v->fat.mounted) || v->formatting ||
              vfs_identity_busy(&s->vfs,&v->fat) || (px_volume_busy && px_volume_busy(&s->vfs,&v->fat)) ||
-             storage_volume_pagefile(s,&v->fat) || cache_dirty_bytes(&s->cache,&v->io))) return true;
+             (px_volume_directories_busy && px_volume_directories_busy(&s->vfs,&v->fat,0)) ||
+             storage_volume_pagefile(s,&v->fat) || v->fat.census || s->vfs.transaction_users[d] || cache_dirty_bytes(&s->cache,&v->io))) return true;
         if (v->part.parent==dev && editor_overlap(p->start,p->count,v->part.start,v->part.block.capacity)) {
             for (unsigned i=0;i<VFS_NODES;i++) if(s->vfs.nodes[i].refs && s->vfs.nodes[i].volume==&v->fat) return true;
             for (unsigned i=0;i<VFS_TABLES;i++) if(s->vfs.tables[i] && s->vfs.tables[i]->cwd_cluster[d]) return true;
@@ -75,8 +78,9 @@ static bool editor_in_use(struct storage *s,unsigned disk,const struct partition
     for (unsigned i=0;i<STORAGE_NTFS;i++) {
         struct storage_ntfs *n=&s->ntfs[i];
         if (!n->present || n->part.parent!=dev || !editor_overlap(p->start,p->count,n->part.start,n->io.capacity)) continue;
-        if(n->mounting || n->ro.mounted || (n->drive<26 && s->vfs.ro_volumes[n->drive]==&n->ro) ||
-           (px_ro_busy && px_ro_busy(&s->vfs,&n->ro))) return true;
+        if(n->mounting || (mounted && (n->ro.mounted || (n->drive<26 && s->vfs.ro_volumes[n->drive]==&n->ro))) ||
+           (px_ro_busy && px_ro_busy(&s->vfs,&n->ro)) ||
+           (px_volume_directories_busy && px_volume_directories_busy(&s->vfs,0,&n->ro))) return true;
         for(unsigned j=0;j<VFS_NODES;j++) if(s->vfs.nodes[j].refs && s->vfs.nodes[j].ro==&n->ro) return true;
     }
     /* The first primary is the native loader's system identity even if its
@@ -87,6 +91,27 @@ static bool editor_in_use(struct storage *s,unsigned disk,const struct partition
         if (editor_overlap(p->start,p->count,fs_rd32(b+454),fs_rd32(b+458))) return true;
     }
     return false;
+}
+static bool editor_in_use(struct storage *s,unsigned disk,const struct partition *p)
+{ return editor_busy(s,disk,p,true); }
+/* Gather the entire edit before reserving: extending a live reservation can
+ * deadlock behind another volume's operation. All dependencies are checked
+ * under that complete reservation before the first detach. */
+static uint32_t editor_drives(struct storage *s,unsigned disk,const struct partition *p)
+{
+    struct blkdev *dev=s->raw[disk].dev;
+    uint32_t drives=0;
+    for (unsigned d=0;d<26;d++) {
+        struct storage_volume *v=&s->volumes[d];
+        if (v->present && v->part.parent==dev && editor_overlap(p->start,p->count,v->part.start,v->part.block.capacity))
+            drives|=vfs_drive_mask(d);
+    }
+    for (unsigned i=0;i<STORAGE_NTFS;i++) {
+        struct storage_ntfs *n=&s->ntfs[i];
+        if (n->present && n->part.parent==dev && editor_overlap(p->start,p->count,n->part.start,n->io.capacity) && n->drive<26)
+            drives|=vfs_drive_mask(n->drive);
+    }
+    return drives;
 }
 /* Namespace held; VFS_IO drops it for device commands. Lease io_active
  * prevents a second editor operation or lease release during validation. */
@@ -137,10 +162,10 @@ static int editor_table_io(struct storage *s,unsigned disk,bool write,uint64_t l
             } else for (unsigned i=446;i<462;i++) if (b[i]) e=-EINVAL;
         }
         if (!e && live) e=EDITOR_IO(editor_scan(next,dev,lba,b));
+        uint64_t removed_parts=0;uint32_t drives=0;
         for (unsigned i=0;!e && live && i<old->table.count;i++) {
             struct partition *p=&old->table.entries[i];
             if (editor_contains(&next->table,p)) continue;
-            if (editor_in_use(s,disk,p)) { e=-EBUSY; break; }
             /* Deletion is permitted. Moving/resizing/replacing an extent
              * in one edit is not. Create only in previously free space. */
             for (unsigned j=0;j<next->table.count;j++) {
@@ -151,8 +176,21 @@ static int editor_table_io(struct storage *s,unsigned disk,bool write,uint64_t l
                 if (!(p->start==n->start && p->count==n->count && p->logical==n->logical && p->bootable==n->bootable &&
                       (n->type==0x0b || n->type==0x0c))) e=-EINVAL;
             }
+            bool removed=true;
+            for (unsigned j=0;j<next->table.count;j++)
+                if (editor_overlap(p->start,p->count,next->table.entries[j].start,next->table.entries[j].count)) removed=false;
+            if (!e && removed) { removed_parts|=UINT64_C(1)<<i;drives|=editor_drives(s,disk,p); }
+            else if (!e && editor_in_use(s,disk,p)) e=-EBUSY;
         }
+        if (!e && drives) vfs_reserve_locked(&s->vfs,drives);
+        for (unsigned i=0;!e && i<old->table.count;i++)
+            if ((removed_parts&(UINT64_C(1)<<i)) && editor_busy(s,disk,&old->table.entries[i],false)) e=-EBUSY;
+        for (unsigned d=0;!e && d<26;d++) if ((drives&vfs_drive_mask(d)) && vfs_drive_present(&s->vfs,d))
+            e=vfs_detach_locked(&s->vfs,d);
         bool attempted=!e;
+        if (attempted && s->raw[disk].lease.formatted &&
+            editor_overlap(lba,1,s->raw[disk].lease.format_start,s->raw[disk].lease.format_sectors))
+            s->raw[disk].lease.formatted=false;
         if (attempted) e=EDITOR_IO(dev->write(dev,lba,1,b));
         /* An error may follow a persisted write. Keep an unmounted identity
          * only when both possible tables give it the same extent and ordinal;
@@ -223,12 +261,18 @@ static int editor_format(struct storage *s,unsigned disk,const struct storage_ca
     if (!e && (!d->lease.partition_tool || d->lease.io_active)) e=-EBUSY;
     if (!e) {
         d->lease.io_active++;
+        d->lease.formatted=false;
         e=EDITOR_IO(editor_scan(scan,d->dev,0,0));
         struct partition *p=0;
         for (unsigned i=0;!e && i<scan->table.count;i++)
             if (scan->table.entries[i].start==r->start && scan->table.entries[i].count==r->sectors) p=&scan->table.entries[i];
         if (!e && (!p || editor_in_use(s,disk,p))) e=-EBUSY;
         if (!e) e=storage_format_partition(s,disk,p,r);
+        if (!e) {
+            d->lease.formatted=true;
+            d->lease.format_start=r->start;d->lease.format_sectors=r->sectors;
+            d->lease.format_generation=d->dev->media_generation;
+        }
         d->lease.io_active--;
     }
     vfs_unlock(&s->vfs); fs_page_free(scan); return abi_error(e);
@@ -243,7 +287,6 @@ static int editor_rescan(struct storage *s,unsigned disk,const struct storage_ca
     int e=authorize(s,disk,c);
     if (!e && (!r->lease.partition_tool || r->lease.io_active)) e=-EBUSY;
     if (!e && (!out->start || !out->sectors)) e=-EINVAL;
-    if (!e && system_disk(s,disk)) e=-EOPNOTSUPP;
     if (!e) {
         r->lease.io_active++;
         out->drive=0;
