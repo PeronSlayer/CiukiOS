@@ -37,6 +37,7 @@ static void test_livekey(void)
         CHECK(dosvm_kbd_event(v, 0x15, 1));
         step(v, 0x20, 0); at += kbdloss_take(v, mode, 0, got, at);
         CHECK(at == 3 && got[at - 1] == 0x15); /* Y confirms naturally */
+        timer_cpu(v, 10); /* application consumes Y after IRQ1 returned */
         CHECK(dosvm_kbd_event(v, 0x15, 0));
         step(v, 0x20, 0); at += kbdloss_take(v, mode, 0, got, at);
         CHECK(at == 4 && got[3] == 0x95);

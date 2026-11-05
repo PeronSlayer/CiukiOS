@@ -126,7 +126,10 @@ static void perf_phase(struct dosvm *v, unsigned phase)
     if (v->perf.phase == 1) {
         uint64_t cycles = now - v->perf.stamp;
         v->perf.guest_cycles += cycles;
-        if (cycles && !perf_guest_isr(v)) v->pit.foreground_cycles += cycles;
+        if (cycles && !perf_guest_isr(v)) {
+            v->pit.foreground_cycles += cycles;
+            if (v->perf.return_pending) v->perf.return_pending_cycles += cycles;
+        }
     }
     if (v->perf.phase == 2) {
         uint64_t cycles = now - v->perf.stamp;
@@ -155,6 +158,36 @@ static void perf_exit_begin(struct dosvm *v)
     v->perf.phase_now = DOSVM_PH_ENTRY; v->perf.phase_route = DOSVM_ROUTE_ORDINARY;
     v->perf.phase_at = v->perf.stamp;
 }
+/* A timestamp before IRET includes its kernel return tail. Even with IF
+ * clear a physical IRQ can follow IRET without executing a guest instruction
+ * (Intel SDM 3A 5.6-5.8). Keep that interval out of keyboard progress until
+ * the incoming execution state proves progress. This is a lower bound:
+ * an identical-state loop cannot prove an application sample either.
+ * All guest returns arm here; all entry routes resolve via vme_import,
+ * before physical IRQ dispatch or instruction emulation changes the frame. */
+static void perf_guest_return(struct dosvm *v, const struct v86_frame *f)
+{
+    v->perf.return_frame = f->tf;
+    v->perf.return_pending_cycles = 0;
+    v->perf.return_pending = !perf_guest_isr(v);
+    v->perf.phase = 1; /* caller closed monitor accounting, IF clear */
+}
+static void perf_guest_arrive(struct dosvm *v, const struct v86_frame *f)
+{
+    if (!v->perf.return_pending) return;
+    const struct trap_frame *a = &v->perf.return_frame, *b = &f->tf;
+    /* No esp_dummy (PUSHAD's kernel ESP), vector/err, RF or protected
+     * segment saves: they can change on entry without guest execution. */
+    bool progress = a->eip != b->eip || (uint16_t)a->cs != (uint16_t)b->cs ||
+        ((a->eflags ^ b->eflags) & (V86_VM | 0xCD5u)) ||
+        a->eax != b->eax || a->ebx != b->ebx || a->ecx != b->ecx || a->edx != b->edx ||
+        a->esi != b->esi || a->edi != b->edi || a->ebp != b->ebp ||
+        a->user_esp != b->user_esp || (uint16_t)a->user_ss != (uint16_t)b->user_ss;
+    if (v->perf.phase != 2) perf_exit_begin(v);
+    if (!progress) v->perf.return_unproven_cycles += v->perf.return_pending_cycles;
+    v->perf.return_pending_cycles = 0;
+    v->perf.return_pending = false;
+}
 /* A sampled exit enters phase next: one RDTSC (dosvm_perf_mark). */
 void dosvm_perf_phase_mark(struct dosvm *v, unsigned next)
 {
@@ -171,6 +204,21 @@ uint64_t dosvm_guest_clock(const struct dosvm *v)
 {
     return v->perf.guest_cycles +
         (v->perf.phase == 1 ? dosvm_perf_stamp() - v->perf.stamp : 0);
+}
+/* fx-acc21: a make read by IRQ1 is not yet an application execution
+ * interval. Include open foreground CPU/I/O intervals without charging
+ * guest hardware handlers, descheduling, another task's CPU time, or an
+ * IRET interval without observed guest execution-state progress. */
+uint64_t dosvm_foreground_clock(struct dosvm *v)
+{
+    uint32_t flags = irq_save();
+    (void)dosvm_io_clock(v);
+    uint64_t cycles = v->pit.foreground_cycles - v->perf.return_unproven_cycles -
+        v->perf.return_pending_cycles;
+    if (v->perf.phase == 1 && !v->perf.return_pending && !perf_guest_isr(v))
+        cycles += dosvm_perf_stamp() - v->perf.stamp;
+    irq_restore(flags);
+    return cycles;
 }
 static struct dosvm *perf_current;
 static void perf_switch(struct dosvm *next)

@@ -1,6 +1,7 @@
 /* Keyboard queue/focus machinery migrated from cvgp; BIOS stays synthetic.
  * Research: f3-acceptance.md. SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include <ciuki/timing.h>
 #include "dosvm_internal.h"
 
 /* fx-dosvm-beta1: the 8042 output buffer (IBM PS/2 Technical Reference,
@@ -28,8 +29,11 @@ static void kbd_signal(struct dosvm *v)
  * (no OBF, no IRQ 1) until the hold has elapsed; dosvm_kbd_clock releases it
  * as the PIT timeline advances. Only a make that guest code read from port
  * 60h (the game's own handler, or a poll) after its release was already
- * queued is paced: a live press the guest observed while the host key was
- * still down keeps its later release timing. Otherwise a synthetic hold
+ * queued is paced. fx-acc21 also counts a make read in IRQ1 when no
+ * foreground CPU interval occurred before its break reaches the head:
+ * executing the handler or descheduling it is not an application sample.
+ * A live press with foreground progress keeps its later release timing.
+ * Otherwise a synthetic hold
  * can carry the triggering make into a dialog's next-key wait (Duke II,
  * fx-acc19). When only the ROM INT 9
  * translated it, the key is a character in the BIOS buffer and nothing in
@@ -54,8 +58,13 @@ static void kbd_pace(struct dosvm *v)
     k->hold_until = 0;
     if (!k->count || k->consumed) return;
     for (unsigned i = 0; i < DOSVM_KBD_DOWN; i++) {
-        const struct dosvm_kbd_down *d = &k->down[i];
+        struct dosvm_kbd_down *d = &k->down[i];
         if (!d->code || !d->released || d->break_seq != k->head_seq) continue;
+        if (d->guest && g_tsc_per_ms &&
+            dosvm_foreground_clock(v) == d->foreground) {
+            if (!d->catchup) k->stats.partial++;
+            d->catchup = true; d->since = (uint32_t)v->pit.us;
+        }
         uint32_t held = (uint32_t)v->pit.us - d->since;
         if (d->made && d->catchup && held < DOSVM_KBD_HOLD_US) {
             k->hold_until = v->pit.us + (DOSVM_KBD_HOLD_US - held); k->stats.paced++;
@@ -118,8 +127,9 @@ static uint8_t kbd_pop(struct dosvm *v, bool guest)
         struct dosvm_kbd_down *d = &k->down[i];
         if (!d->code) continue;
         if (!d->made && d->make_seq == k->head_seq) {
-            d->made = true; d->catchup = guest && d->released;
+            d->made = true; d->guest = guest; d->catchup = guest && d->released;
             d->since = (uint32_t)v->pit.us;
+            if (guest) d->foreground = dosvm_foreground_clock(v);
         }
         else if (d->released && d->break_seq == k->head_seq) d->code = 0;
     }
@@ -400,7 +410,8 @@ int dosvm_kbd_bios(struct dosvm *v)
  * the byte a running IRQ 1 handler already took), INT 9
  * translations, IRQ 1 raised/delivered/completed (irq1=), the buffer and
  * PIC state. Drops count input given up (queue full, forced flush); paced
- * counts breaks fx-keyhold held for the minimum key-down time. */
+ * counts breaks fx-keyhold held for the minimum key-down time; partial
+ * counts live makes rescued before any foreground execution (fx-acc21). */
 void dosvm_kbd_report(struct dosvm *v)
 {
     struct dosvm_kbd *k = &v->kbd;
@@ -419,10 +430,10 @@ void dosvm_kbd_report(struct dosvm *v)
     if ((!moved && !stuck) || g_ticks - k->log_tick < DOSVM_SERIAL_INTERVAL) { irq_restore(flags); return; }
     k->logged = now; k->log_tick = g_ticks;
     irq_restore(flags);
-    klog_periodic("[dosvm] kbd vm=%u gen=%u events=%u queued=%u in60=%u in64=%u repeats=%u int9=%u irq1=%u/%u/%u pending=%u obf=%u consumed=%u wait_ms=%llu data=%02x handler=%u irr=%02x isr=%02x imr=%02x vif=%u pm=%u drops=%u flushed=%u paced=%u",
+    klog_periodic("[dosvm] kbd vm=%u gen=%u events=%u queued=%u in60=%u in64=%u repeats=%u int9=%u irq1=%u/%u/%u pending=%u obf=%u consumed=%u wait_ms=%llu data=%02x handler=%u irr=%02x isr=%02x imr=%02x vif=%u pm=%u drops=%u flushed=%u paced=%u partial=%u",
         v->info.key.id, v->info.key.generation, now.events - last.events, now.queued - last.queued,
         now.reads60 - last.reads60, now.reads64 - last.reads64, now.repeats - last.repeats,
         now.bios - last.bios, now.raised - last.raised, now.delivered - last.delivered, now.eoi - last.eoi,
         pending, obf, consumed, (unsigned long long)age, data, held, irr, isr, imr, vif, pm,
-        now.drops - last.drops, now.flushed - last.flushed, now.paced - last.paced);
+        now.drops - last.drops, now.flushed - last.flushed, now.paced - last.paced, now.partial - last.partial);
 }
