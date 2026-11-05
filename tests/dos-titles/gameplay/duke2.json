@@ -33,7 +33,39 @@
   ],
   "play": [
     "up",
-    "ctrl"
+    "ctrl",
+    {
+      "key": "alt",
+      "hold": 0.5
+    },
+    {
+      "wait": 2
+    },
+    {
+      "key": "alt",
+      "hold": 0.5
+    },
+    {
+      "wait": 2
+    },
+    {
+      "key": "alt",
+      "hold": 0.5
+    },
+    {
+      "wait": 2
+    },
+    {
+      "key": "alt",
+      "hold": 0.5
+    },
+    {
+      "wait": 2
+    },
+    {
+      "key": "alt",
+      "hold": 0.5
+    }
   ],
   "quit": [
     "q",
@@ -63,5 +95,5 @@
     512,
     58
   ],
-  "verified": true
+  "verified": false
 }

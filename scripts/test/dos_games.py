@@ -277,15 +277,24 @@ def validate_keys(keys):
 
 def validate_inputs(inputs):
     """One game input phase (enter, play, quit): 1..64 key chords, optionally
+    using {"key": chord, "hold": seconds} for an explicit physical hold, or
     separated by timed pauses {"wait": seconds} that press no key. A screen
     fade or load is a timing fact, not a key event (Wolf3D drops keys pressed
     while it fades: IN_StartAck clears them), so the 64 limit counts keys only."""
     require(isinstance(inputs, list), 'game input list')
-    waits = [item for item in inputs if isinstance(item, dict)]
-    validate_keys([item for item in inputs if not isinstance(item, dict)])
-    for item in waits:
-        require(set(item) == {'wait'} and type(item['wait']) in (int, float) and 0 < item['wait'] <= MAX_WAIT,
-                'wait is {"wait": seconds}, 0..%d s with no key' % MAX_WAIT)
+    keys, waits = [], []
+    for item in inputs:
+        if not isinstance(item, dict):
+            keys.append(item)
+        elif set(item) == {'key', 'hold'}:
+            require(type(item['hold']) in (int, float) and .01 <= item['hold'] <= 2,
+                    'key hold is 0.01..2 seconds')
+            keys.append(item['key'])
+        else:
+            require(set(item) == {'wait'} and type(item['wait']) in (int, float) and 0 < item['wait'] <= MAX_WAIT,
+                    'wait is {"wait": seconds}, 0..%d s with no key' % MAX_WAIT)
+            waits.append(item)
+    validate_keys(keys)
     require(sum(item['wait'] for item in waits) <= MAX_WAITS, 'waits of one input phase at most %d s' % MAX_WAITS)
 
 
@@ -320,13 +329,18 @@ def menu_music_steps(title, role):
 
 
 def input_actions(inputs):
-    """Acceptance actions for a validated input phase: each key held GAME_HOLD s
-    with GAME_PAUSE s after it; a wait is a sleep that adds to that pause."""
+    """Keep explicit holds local to their key; plain keys retain GAME_HOLD.
+
+    Holds are host time, not a guarantee of an application sample. A wait
+    presses no key and adds to the normal GAME_PAUSE after a key release.
+    """
     actions = []
     for item in inputs:
-        if isinstance(item, dict):
+        if isinstance(item, dict) and 'key' in item:
+            actions.append({'keys': [item['key']], 'pause': GAME_PAUSE, 'hold': item['hold']})
+        elif isinstance(item, dict):
             actions.append({'sleep': item['wait']})
-        elif actions and 'keys' in actions[-1]:
+        elif actions and 'keys' in actions[-1] and actions[-1]['hold'] == GAME_HOLD:
             actions[-1]['keys'].append(item)
         else:
             actions.append({'keys': [item], 'pause': GAME_PAUSE, 'hold': GAME_HOLD})

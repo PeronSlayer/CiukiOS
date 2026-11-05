@@ -2541,49 +2541,41 @@
         "ctrl"
       ],
       "quit": [
-        "q",
+        {
+          "key": "q",
+          "hold": 1
+        },
         {
           "wait": 3
         },
-        "y",
+        {
+          "key": "y",
+          "hold": 0.5
+        },
         {
           "wait": 10
         },
-        "ret",
+        {
+          "key": "ret",
+          "hold": 0.5
+        },
         {
           "wait": 10
         },
-        "q",
+        {
+          "key": "q",
+          "hold": 1
+        },
         {
           "wait": 3
         },
-        "y"
+        {
+          "key": "y",
+          "hold": 0.5
+        }
       ],
       "lan": null,
-      "calibration": {
-        "image_sha256": "d205d786c7dd7e61e2e549caf81a2500f433a81431c9c310e43c5c039fb7136f",
-        "profile": "qemu-t23",
-        "reviewer": "Lead",
-        "when": "2026-11-05T06:57:21Z",
-        "run_id": "5621de98",
-        "steps_identity": "299864e1638a52c664baeb0f8e36cccbbb78309b8d962fec830a227418997baa",
-        "captures": {
-          "checkpoint.log": "9e8e85c14cbb82a25dbcce907a8ca808b955c417412a1c55303f72acf27de8cd",
-          "checkpoint.png": "fa8708b909c6bfbadbc94a87c2f46ae829053277a7ed5549ce020d651f722d34",
-          "checkpoint.ppm": "063b7e53d08d4820b94c5a40ace5cb2cdfffa86f344e466c1ea092f549921639"
-        },
-        "single": {
-          "region": [
-            0,
-            306,
-            640,
-            86
-          ],
-          "sha256": "87c46fc6b282babf9ebd6e2576de143d61cd3dab6d41851a1c18f0fdb44488ff"
-        },
-        "host": null,
-        "join": null
-      },
+      "calibration": null,
       "installed": {
         "directory": "build/downloads/dos-titles/cosmo-installed",
         "files": [
@@ -2684,7 +2676,39 @@
       ],
       "play": [
         "up",
-        "ctrl"
+        "ctrl",
+        {
+          "key": "alt",
+          "hold": 0.5
+        },
+        {
+          "wait": 2
+        },
+        {
+          "key": "alt",
+          "hold": 0.5
+        },
+        {
+          "wait": 2
+        },
+        {
+          "key": "alt",
+          "hold": 0.5
+        },
+        {
+          "wait": 2
+        },
+        {
+          "key": "alt",
+          "hold": 0.5
+        },
+        {
+          "wait": 2
+        },
+        {
+          "key": "alt",
+          "hold": 0.5
+        }
       ],
       "quit": [
         "q",
@@ -2709,30 +2733,7 @@
         }
       ],
       "lan": null,
-      "calibration": {
-        "image_sha256": "d205d786c7dd7e61e2e549caf81a2500f433a81431c9c310e43c5c039fb7136f",
-        "profile": "qemu-t23",
-        "reviewer": "Lead",
-        "when": "2026-11-05T06:57:21Z",
-        "run_id": "0985b82d",
-        "steps_identity": "460a7f0028fbd4f7c508075947ed0d03d5e5f35e1aa4131d71fe699a448028b5",
-        "captures": {
-          "checkpoint.log": "fab090b998cd0472575af87ba16a3db5dcaf5efcbb2f0d4134729f70238d27a0",
-          "checkpoint.png": "f171de0f46ddeeda608a95341da59b61b7edc06fefa348aecea793f9d35cbd5d",
-          "checkpoint.ppm": "74533e4dd135607df381fe4d4784808cb03eefb79854ebf8f64c9c82b69800d2"
-        },
-        "single": {
-          "region": [
-            16,
-            338,
-            512,
-            58
-          ],
-          "sha256": "9ec13e28a5dbb6e0f23ddd74941bb27d91bf6705c9344b8f4a7d4b651f806a04"
-        },
-        "host": null,
-        "join": null
-      },
+      "calibration": null,
       "installed": {
         "directory": "build/downloads/dos-titles/duke2-installed",
         "files": [
