@@ -1025,8 +1025,12 @@ static void upper_resources(void) {
   memcpy(spec, L("C:\\DIRTEST\\*.TXT"), 34);
   CHECK(DlgDirListW(host, spec, 20, 22, 0x10) && wide_is(spec, "*.TXT"));
   WCHAR item[32];
-  CHECK(SendMessageW(list, LB_GETCOUNT, 0, 0) == 1 &&
-        SendMessageW(list, LB_GETTEXT, 0, (LPARAM)item) && wide_is(item, "A.TXT"));
+  /* fx-claude-w32ui: DDL_DIRECTORY lists every directory, not only those
+   * matching the file specification (Wine 10.0 DIALOG_DlgDirListW sends
+   * the directories with "*.*"). */
+  CHECK(SendMessageW(list, LB_GETCOUNT, 0, 0) == 2 &&
+        SendMessageW(list, LB_GETTEXT, 0, (LPARAM)item) && wide_is(item, "A.TXT") &&
+        SendMessageW(list, LB_GETTEXT, 1, (LPARAM)item) && wide_is(item, "[SUB]"));
   CHECK(GetWindowTextA(label, name, 32) && !strcmp(name, "C:\\DIRTEST"));
   memcpy(spec, L("*.*"), 8);
   CHECK(DlgDirListW(host, spec, 20, 0, 0x10) &&
@@ -1036,6 +1040,74 @@ static void upper_resources(void) {
         SendMessageA(combo, CB_GETCOUNT, 0, 0) == 2);
   memcpy(spec, L("C:\\NOWHERE\\*.*"), 32);
   CHECK(!DlgDirListW(host, spec, 20, 0, 0) && GetLastError() == 3);
+  /* fx-claude-w32ui: the DlgDirList semantics the Windows 3.1-style file
+   * dialog relies on (comdlg32 FD31_WMInitDialog/FD31_ScanDir, the
+   * InstallShield "Choose Folder" of Half-Life): DDL_DRIVES|DDL_EXCLUSIVE
+   * lists the drives only, without a directory scan (the drive combo
+   * showed the files of the current directory ahead of "[-c-]");
+   * DDL_DIRECTORY|DDL_EXCLUSIVE lists directories only, a file needing a
+   * requested attribute (Microsoft DlgDirList, DDL_EXCLUSIVE); a
+   * non-exclusive DDL_DIRECTORY lists the files matching the specification
+   * and every directory; items go in file order, files, then "[dir]", then
+   * "[-x-]", whatever the sort style (Wine 10.0 dlls/user32/dialog.c
+   * DIALOG_DlgDirListW, listbox.c LISTBOX_Directory/FindFileStrPos). */
+  memcpy(spec, L("C:\\DIRTEST\\*.*"), 30);
+  CHECK(DlgDirListW(host, spec, 20, 0, 0x10) && wide_is(spec, "*.*"));
+  memcpy(spec, L(""), 2);
+  CHECK(DlgDirListComboBoxW(host, spec, 21, 0, 0x4000 | 0x8000) &&
+        SendMessageA(combo, CB_GETCOUNT, 0, 0) == 1 &&
+        SendMessageA(combo, CB_GETLBTEXT, 0, (LPARAM)name) == 5 && !strcmp(name, "[-c-]"));
+  memcpy(spec, L("*.*"), 8);
+  CHECK(DlgDirListW(host, spec, 20, 0, 0x10 | 0x8000) &&
+        SendMessageW(list, LB_GETCOUNT, 0, 0) == 1 &&
+        SendMessageW(list, LB_GETTEXT, 0, (LPARAM)item) && wide_is(item, "[SUB]"));
+  HWND plain = CreateWindowExA(0, "LISTBOX", "", WS_CHILD | LBS_HASSTRINGS, 0, 0,
+                               100, 100, host, (HANDLE)23, FIXTURE, 0);
+  CHECK(plain);
+  memcpy(spec, L("*.TXT"), 12);
+  CHECK(DlgDirListW(host, spec, 23, 0, 0x10 | 0x4000) &&
+        SendMessageW(plain, LB_GETCOUNT, 0, 0) == 3 &&
+        SendMessageW(plain, LB_GETTEXT, 0, (LPARAM)item) && wide_is(item, "A.TXT") &&
+        SendMessageW(plain, LB_GETTEXT, 1, (LPARAM)item) && wide_is(item, "[SUB]") &&
+        SendMessageW(plain, LB_GETTEXT, 2, (LPARAM)item) && wide_is(item, "[-c-]"));
+  memcpy(spec, L("*.*"), 8);
+  CHECK(DlgDirListW(host, spec, 20, 0, 0x10 | 0x4000) &&
+        SendMessageW(list, LB_GETCOUNT, 0, 0) == 4 &&
+        SendMessageW(list, LB_GETTEXT, 1, (LPARAM)item) && wide_is(item, "B.DOC") &&
+        SendMessageW(list, LB_GETTEXT, 2, (LPARAM)item) && wide_is(item, "[SUB]") &&
+        SendMessageW(list, LB_GETTEXT, 3, (LPARAM)item) && wide_is(item, "[-c-]"));
+  /* fx-claude-w32ui review P2: DDL_EXCLUSIVE | DDL_READWRITE (0) lists the
+   * files whose read-only/hidden/system/archive bits are all clear, and
+   * only those (Wine 10.0 LISTBOX_Directory compares the attribute masks
+   * for equality): P.RW (no attributes, the harness's ".RW" rule) is
+   * listed, the archive files and the directory are not; with
+   * DDL_DIRECTORY it joins the directories. */
+  snprintf(path, sizeof(path), "%s/DIRTEST/P.RW", drive_dir);
+  fclose(fopen(path, "w"));
+  SendMessageA(plain, LB_RESETCONTENT, 0, 0);
+  CHECK(SendMessageA(plain, LB_DIR, 0x8000, (LPARAM) "C:\\DIRTEST\\*.*") == 0 &&
+        SendMessageW(plain, LB_GETCOUNT, 0, 0) == 1 &&
+        SendMessageW(plain, LB_GETTEXT, 0, (LPARAM)item) && wide_is(item, "P.RW"));
+  SendMessageA(plain, LB_RESETCONTENT, 0, 0);
+  CHECK(SendMessageA(plain, LB_DIR, 0x8010, (LPARAM) "C:\\DIRTEST\\*.*") == 1 &&
+        SendMessageW(plain, LB_GETCOUNT, 0, 0) == 2 &&
+        SendMessageW(plain, LB_GETTEXT, 0, (LPARAM)item) && wide_is(item, "P.RW") &&
+        SendMessageW(plain, LB_GETTEXT, 1, (LPARAM)item) && wide_is(item, "[SUB]"));
+  /* fx-claude-w32ui review P2: LB_DIR returns the index of the last item
+   * it added, as it stands after later insertions moved it (Wine
+   * maxinsert): the harness enumerates in byte order, B.TXT before
+   * a.TXT, which the case-insensitive file order puts first. */
+  snprintf(path, sizeof(path), "%s/DIRTEST3", drive_dir);
+  CHECK(!mkdir(path, 0755));
+  snprintf(path, sizeof(path), "%s/DIRTEST3/B.TXT", drive_dir);
+  fclose(fopen(path, "w"));
+  snprintf(path, sizeof(path), "%s/DIRTEST3/a.TXT", drive_dir);
+  fclose(fopen(path, "w"));
+  SendMessageA(plain, LB_RESETCONTENT, 0, 0);
+  CHECK(SendMessageA(plain, LB_DIR, 0, (LPARAM) "C:\\DIRTEST3\\*.*") == 1 &&
+        SendMessageW(plain, LB_GETCOUNT, 0, 0) == 2 &&
+        SendMessageW(plain, LB_GETTEXT, 0, (LPARAM)item) && wide_is(item, "a.TXT") &&
+        SendMessageW(plain, LB_GETTEXT, 1, (LPARAM)item) && wide_is(item, "B.TXT"));
   DestroyWindow(host);
   puts("PASS f5-20B clipboard formats icons extraction DlgDirList");
 }

@@ -337,3 +337,116 @@ static void test_ping_waits(void) {
   u32_backend.call=ui_kernel_call;desk_reply_hook=0;discard();
   puts("TRACE fx-q3ping PING in a message wait: GetMessage, MsgWait timeout=500, PeekMessage+Sleep, DialogBox, second thread answered");
 }
+/* fx-claude-w32ui: damage painted within the 17 ms pacing window after a
+ * published frame is published before the thread blocks in its message
+ * wait, not held until the next event. Windows 98 USER/GDI puts the bits of
+ * a released DC on screen at once; the pacing only coalesces frames while
+ * the thread keeps drawing. The last control of a dialog painted within
+ * 17 ms of the first stayed invisible until the pointer moved. */
+static UINT damage_at_wait,damage_waits;
+static int32_t damage_backend_call(void *record,DWORD bytes) {
+  struct ciuki_w32_header *header=record;
+  if(header->operation==W32_WAIT && ((struct ciuki_w32_wait_args *)record)->timeout) {
+    damage_at_wait=sent_count(DESK_DAMAGE);damage_waits++;
+  }
+  return ui_kernel_call(record,bytes);
+}
+static void test_damage_before_wait(void) {
+  discard();u32_flush();ui_kernel_pause(40);
+  u32_backend.call=damage_backend_call;damage_waits=0;
+  UINT before=sent_count(DESK_DAMAGE);
+  RECT a={1,2,4,6},b={10,10,12,12};
+  CHECK(InvalidateRect(windows[0],&a,0) && UpdateWindow(windows[0]));
+  UINT first=sent_count(DESK_DAMAGE);
+  CHECK(first==before+1); /* the pacing window has passed: published at EndPaint */
+  ui_kernel_pause(5);
+  CHECK(InvalidateRect(windows[0],&b,0) && UpdateWindow(windows[0]));
+  CHECK(sent_count(DESK_DAMAGE)==first); /* paced while the thread keeps running */
+  uint64_t deadline;
+  ui_kernel_idle_begin(UINT32_MAX);
+  CHECK(MsgWaitForMultipleObjectsEx(0,0,30,QS_ALLINPUT,MWMO_INPUTAVAILABLE)==W32_WAIT_TIMEOUT);
+  CHECK(ui_kernel_idle_end(&deadline)==1);
+  CHECK(damage_waits>=1 && damage_at_wait==first+1);
+  /* The same before a PeekMessage that finds nothing: the thread is idle. */
+  ui_kernel_pause(40);
+  CHECK(InvalidateRect(windows[0],&a,0) && UpdateWindow(windows[0]));
+  UINT again=sent_count(DESK_DAMAGE);
+  ui_kernel_pause(5);
+  CHECK(InvalidateRect(windows[0],&b,0) && UpdateWindow(windows[0]));
+  CHECK(sent_count(DESK_DAMAGE)==again);
+  MSG m;
+  CHECK(!PeekMessageA(&m,0,0,0,PM_REMOVE) && sent_count(DESK_DAMAGE)==again+1);
+  u32_backend.call=ui_kernel_call;discard();
+  puts("TRACE fx-claude-w32ui paced damage published before the message wait and an empty PeekMessage");
+}
+/* fx-claude-w32ui: a placement that changes nothing the directory holds (a
+ * move or a resize: the record has no position) sends no W32R_WINDOW_SET;
+ * one that changes the style (hide, show) sends one. A window dragged at
+ * the desktop (DESK_CONFIGURE per pointer motion) no longer waits for a
+ * w32srv round trip per motion. */
+static UINT window_sets;
+static DWORD counting_rpc(const void *in,DWORD n,void *out,DWORD cap,DWORD *used) {
+  const struct w32r_request *r=in;
+  if(n>=sizeof(*r) && r->op==W32R_WINDOW_SET) window_sets++;
+  return w32r_exchange(in,n,out,cap,used);
+}
+static void test_placement_directory_traffic(void) {
+  discard();
+  RECT r;CHECK(GetWindowRect(windows[0],&r) && IsWindowVisible(windows[0]));
+  u32_backend.rpc=counting_rpc;window_sets=0;
+  CHECK(SetWindowPos(windows[0],0,r.left+8,r.top+8,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE));
+  CHECK(SetWindowPos(windows[0],0,0,0,r.right-r.left+8,r.bottom-r.top+8,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE));
+  CHECK(window_sets==0);
+  CHECK(SetWindowPos(windows[0],0,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_HIDEWINDOW));
+  CHECK(window_sets==1);
+  CHECK(SetWindowPos(windows[0],0,r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_NOZORDER|SWP_NOACTIVATE|SWP_SHOWWINDOW));
+  CHECK(window_sets==2 && IsWindowVisible(windows[0]));
+  u32_backend.rpc=w32r_exchange;discard();
+  puts("TRACE fx-claude-w32ui placement directory traffic: move/resize 0 W32R_WINDOW_SET, hide 1, show 1");
+}
+/* fx-claude-w32ui review P2: an unchanged directory record is told apart
+ * from a changed one by its bytes, never by a hash alone. The test finds
+ * two titles whose records collide under the FNV-1a the first version used
+ * (a birthday search over "Document " + 10 characters, about 2^16 hashes)
+ * and expects the change between them to reach w32srv. */
+static DWORD record_fnv(const struct u32_window *w,const char *title) {
+  uint8_t data[1045];
+  struct w32r_window v={U32_PTR(w->handle),w->pid,w->tid,U32_PTR(w->parent),w->cls->atom,w->style};
+  w32_copy(data,&v,24);
+  UINT n=u32_utf8((char *)data+24,1021,title);
+  DWORD hash=2166136261u;
+  for(UINT i=0;i<25+n;i++)hash=(hash^data[i])*16777619u;
+  return hash;
+}
+static void test_record_collision(void) {
+  discard();
+  struct u32_window *w=u32_window(windows[0]);CHECK(w && IsWindowVisible(windows[0]));
+  enum {SLOTS=1u<<18};
+  static DWORD seen_hash[SLOTS];static DWORD seen_seed[SLOTS];static uint8_t seen_used[SLOTS];
+  memset(seen_used,0,sizeof(seen_used));
+  char first[32]="",second[32]="";
+  static const char alphabet[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+  for(DWORD seed=1;seed<4000000u && !first[0];seed++) {
+    char title[32];DWORD x=seed*2654435761u;
+    memcpy(title,"Document ",9);
+    for(UINT i=0;i<10;i++){title[9+i]=alphabet[x%62];x=x/62+seed*(i+7);}
+    title[19]=0;
+    DWORD h=record_fnv(w,title);
+    for(DWORD slot=h&(SLOTS-1);;slot=(slot+1)&(SLOTS-1)) {
+      if(!seen_used[slot]){seen_used[slot]=1;seen_hash[slot]=h;seen_seed[slot]=seed;break;}
+      if(seen_hash[slot]==h) {
+        DWORD y=seen_seed[slot]*2654435761u;
+        memcpy(first,"Document ",9);
+        for(UINT i=0;i<10;i++){first[9+i]=alphabet[y%62];y=y/62+seen_seed[slot]*(i+7);}
+        first[19]=0;memcpy(second,title,20);break;
+      }
+    }
+  }
+  CHECK(first[0] && second[0] && strcmp(first,second) && record_fnv(w,first)==record_fnv(w,second));
+  u32_backend.rpc=counting_rpc;window_sets=0;
+  CHECK(SetWindowTextA(windows[0],first) && window_sets==1);
+  CHECK(SetWindowTextA(windows[0],second) && window_sets==2);
+  CHECK(SetWindowTextA(windows[0],second) && window_sets==2);
+  u32_backend.rpc=w32r_exchange;discard();
+  puts("TRACE fx-claude-w32ui directory record compared by bytes: colliding titles both sent, unchanged title not");
+}

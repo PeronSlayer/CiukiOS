@@ -467,9 +467,17 @@ void u32_damage(struct u32_window *w, RECT r) {
   if (IntersectRect(&cut, &r, &bounds))
     u32_region_add(&root->damage, cut);
 }
-void u32_flush(void) {
+/* fx-claude-w32ui: the pacing (one DESK_DAMAGE batch per 17 ms) only
+ * coalesces frames while the thread keeps drawing. Windows 98 USER/GDI puts
+ * the bits of a released DC on screen at once; here the desktop composes
+ * the shared surface at its own frame rate, so holding damage buys nothing
+ * once the thread stops drawing. A thread about to block in its message
+ * wait, or finding its queue empty, publishes what it has (u32_flush_now):
+ * before, the controls of a dialog painted within 17 ms of its first frame
+ * stayed invisible until the next event (a pointer move) woke the thread. */
+static void flush(BOOL force) {
   DWORD now = u32_ticks();
-  if ((int32_t)(now - next_frame) < 0)
+  if (!force && (int32_t)(now - next_frame) < 0)
     return;
   BOOL any = 0;
   for (UINT i = 0; i < U32_WINDOWS; i++) {
@@ -502,6 +510,8 @@ void u32_flush(void) {
   if (any)
     next_frame = now + 17;
 }
+void u32_flush(void) { flush(0); }
+void u32_flush_now(void) { flush(1); }
 /* fx-hlrun: erasing before painting. Windows sends WM_ERASEBKGND outside
  * WM_PAINT when a window is shown, resized or uncovered (SetWindowPos
  * without SWP_DEFERERASE, RDW_ERASENOW, WM_SYNCPAINT): the DC is clipped to

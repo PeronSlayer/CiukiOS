@@ -415,7 +415,20 @@ int16_t W32API VkKeyScanW(WCHAR c) {
 /* The path part of the specification becomes the current directory (as on
  * Windows), the list is filled with LB_DIR/CB_DIR from the remaining file
  * specification, the static control shows the current directory, and the
- * caller's buffer is left holding the file specification. */
+ * caller's buffer is left holding the file specification, upper-cased.
+ * fx-claude-w32ui (Windows 98 USER; Wine 10.0 dlls/user32/dialog.c
+ * DIALOG_DlgDirListW): a specification that names an existing directory
+ * makes it current and lists everything in it; DDL_DRIVES alone means the
+ * drives only (DDL_EXCLUSIVE is implied); DDL_DIRECTORY sends two
+ * requests, the files matching the specification (unless exclusive), then
+ * every directory and drive with DDL_EXCLUSIVE and "*.*", so the
+ * directories are not filtered by the file specification. */
+static BOOL has_wildcard(const char *s) {
+  for (; s && *s; s++)
+    if (*s == '*' || *s == '?')
+      return 1;
+  return 0;
+}
 static int dir_list(HWND dlg, char *spec, int list, int path, UINT type,
                     BOOL combo) {
   BOOL(W32API * set_dir)(const char *) =
@@ -423,7 +436,9 @@ static int dir_list(HWND dlg, char *spec, int list, int path, UINT type,
   DWORD(W32API * get_dir)(DWORD, char *) =
       (DWORD(W32API *)(DWORD, char *))u32_kernel("GetCurrentDirectoryA");
   char pattern[260] = "*.*";
-  if (spec && *spec) {
+  if (spec && *spec && !has_wildcard(spec) && set_dir && set_dir(spec)) {
+    u32_strcpy(spec, w32_strlen(spec) + 1, pattern);
+  } else if (spec && *spec) {
     UINT n = w32_strlen(spec), cut = n;
     while (cut && spec[cut - 1] != '\\' && spec[cut - 1] != '/' &&
            spec[cut - 1] != ':')
@@ -444,15 +459,28 @@ static int dir_list(HWND dlg, char *spec, int list, int path, UINT type,
     if (spec[cut])
       u32_strcpy(pattern, sizeof(pattern), spec + cut);
     u32_strcpy(spec, n + 1, pattern);
+    for (char *p = spec; *p; p++)
+      if (*p >= 'a' && *p <= 'z')
+        *p -= 'a' - 'A';
   }
   if (list) {
     HWND c = GetDlgItem(dlg, list);
     if (!c)
       return 0;
+    UINT attrib = type & ~0x2000u; /* DDL_POSTMSGS: always sent */
+    if (attrib == 0x4000u /* DDL_DRIVES */)
+      attrib |= 0x8000u;
+    UINT dir = combo ? CB_DIR : LB_DIR;
     SendMessageA(c, combo ? 0x14bu /* CB_RESETCONTENT */ : LB_RESETCONTENT, 0,
                  0);
-    if ((int)SendMessageA(c, combo ? CB_DIR : LB_DIR, type & ~0x2000u,
-                          (LPARAM)pattern) == -2)
+    if (attrib & 0x10u /* DDL_DIRECTORY */) {
+      if (!(attrib & 0x8000u) &&
+          (int)SendMessageA(c, dir, attrib & ~0x4010u, (LPARAM)pattern) == -2)
+        return 0;
+      if ((int)SendMessageA(c, dir, (attrib & 0x4010u) | 0x8000u,
+                            (LPARAM) "*.*") == -2)
+        return 0;
+    } else if ((int)SendMessageA(c, dir, attrib, (LPARAM)pattern) == -2)
       return 0;
   }
   if (path) {

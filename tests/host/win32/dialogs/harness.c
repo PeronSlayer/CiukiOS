@@ -392,9 +392,25 @@ static HANDLE W32API fake_find_first(const char *pattern, uint8_t *data) {
     if (stat(g.gl_pathv[i], &st))
       continue;
     snprintf(found.names[found.count], 260, "%s", name);
-    found.attrs[found.count++] = S_ISDIR(st.st_mode) ? 0x10 : 0x20;
+    /* fx-claude-w32ui review: a ".RW" file has no attribute at all (a
+     * read/write file whose archive bit is clear); other files are archive. */
+    size_t len = strlen(name);
+    found.attrs[found.count++] = S_ISDIR(st.st_mode) ? 0x10
+                                 : len > 3 && !strcmp(name + len - 3, ".RW") ? 0
+                                 : 0x20;
   }
   globfree(&g);
+  /* Enumerate in byte order whatever the host locale (glob sorts by strcoll). */
+  for (DWORD i = 1; i < found.count; i++)
+    for (DWORD j = i; j && strcmp(found.names[j - 1], found.names[j]) > 0; j--) {
+      char t[260];
+      DWORD a = found.attrs[j - 1];
+      memcpy(t, found.names[j - 1], 260);
+      memcpy(found.names[j - 1], found.names[j], 260);
+      memcpy(found.names[j], t, 260);
+      found.attrs[j - 1] = found.attrs[j];
+      found.attrs[j] = a;
+    }
   if (!found.count) {
     SetLastError(2);
     return K32_INVALID;
@@ -415,6 +431,12 @@ static BOOL W32API fake_find_close(HANDLE h) {
   return h == (HANDLE)(uintptr_t)0x9900;
 }
 static DWORD W32API fake_drives(void) { return 1u << 2; }
+/* fx-claude-w32ui: DlgDirList lists a drive by its type, as Wine's
+ * LISTBOX_Directory does: C: is the one fixed disk, every other root has
+ * no drive (DRIVE_NO_ROOT_DIR). */
+static DWORD W32API fake_drive_type(const char *root) {
+  return root && (root[0] == 'C' || root[0] == 'c') && root[1] == ':' ? 3 : 1;
+}
 #define ICON_MODULE ((HANDLE)(uintptr_t)0x6100)
 static const uint8_t *icon_module_image;
 static DWORD icon_module_bytes;
@@ -495,7 +517,8 @@ void *W32API GetProcAddress(HANDLE h, const char *s) {
                   {"FindClose", (void *)fake_find_close},
                   {"SetCurrentDirectoryA", (void *)fake_set_dir},
                   {"GetCurrentDirectoryA", (void *)fake_get_dir},
-                  {"GetLogicalDrives", (void *)fake_drives}};
+                  {"GetLogicalDrives", (void *)fake_drives},
+                  {"GetDriveTypeA", (void *)fake_drive_type}};
     for (UINT i = 0; i < sizeof(kernel) / sizeof(*kernel); i++)
       if (!strcmp(kernel[i].name, s))
         return kernel[i].fn;

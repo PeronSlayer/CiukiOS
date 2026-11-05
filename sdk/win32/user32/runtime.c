@@ -287,15 +287,41 @@ BOOL u32_directory_window(HWND h, struct w32r_window *v, char *title) {
   }
   return 1;
 }
+/* fx-claude-w32ui: the directory record (owner, parent, class, style,
+ * title; no position) is sent to w32srv only when it changed. Every
+ * placement called this: a window dragged at the desktop cost one
+ * synchronous w32srv round trip per pointer motion (DESK_CONFIGURE ->
+ * u32_set_window_pos -> here), waiting behind whatever the single-threaded
+ * server was doing (an installer's registry writes). The visible-area
+ * cache still follows every placement. */
+static BOOL same_bytes(const void *a, const void *b, UINT n) {
+  const uint8_t *x = a, *y = b;
+  for (UINT i = 0; i < n; i++)
+    if (x[i] != y[i])
+      return 0;
+  return 1;
+}
 BOOL u32_sync_window(struct u32_window *w) {
   uint8_t data[1045];
   struct w32r_window v = {U32_PTR(w->handle), w->pid,       w->tid,
                           U32_PTR(w->parent), w->cls->atom, w->style};
   w32_copy(data, &v, 24);
   UINT n = u32_utf8((char *)data + 24, 1021, w->title);
+  /* Compared by bytes (review P2: two titles collided under a 32-bit
+   * hash), the fixed fields and the title USER holds. */
+  if (w->synced && same_bytes(&w->synced_record, &v, sizeof(v)) &&
+      same_bytes(w->synced_title, w->title, sizeof(w->title))) {
+    u32_display_cache();
+    return 1;
+  }
   struct w32r_reply r;
   BOOL ok = u32_directory(W32R_WINDOW_SET, w->handle, 0, 0, 0, "", data, 25 + n,
                           &r, 0, 0);
+  if (ok) {
+    w->synced = 1;
+    w->synced_record = v;
+    w32_copy(w->synced_title, w->title, sizeof(w->title));
+  }
   u32_display_cache();
   return ok;
 }

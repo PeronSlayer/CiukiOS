@@ -3755,7 +3755,11 @@ extern int host_pixel_format(DWORD,int);
 extern BOOL W32API w32_user_gl_target(DWORD,DWORD *);
 extern BOOL W32API w32_user_gl_damage(DWORD);
 #include "g5b_clipboard_test.h"
+#ifndef U32_TEST_EXTERNAL_MODULES
+/* fx-claude-w32ui: the WordPad/metafile bridge links only in the user32
+ * fixture; the dialogs harness (external modules) has no WordPad objects. */
 #include "metaview_test.h"
+#endif
 static void test_production_gdi(void) {
   CHECK(host_gdi_proc && host_ddraw_seam);
   /* An old v1 table ends before the v2 tail. ASan guards its exact size. */
@@ -3856,7 +3860,9 @@ static void test_production_gdi(void) {
   test_cf_bitmap();
   test_legacy_clipboard();
   test_g5b_handles();
+#ifndef U32_TEST_EXTERNAL_MODULES
   test_metaview_bridge();
+#endif
   test_draw_icon();
   test_legacy_icon();
   test_palette();
@@ -4207,6 +4213,9 @@ static void run(void) {
   test_creation_typeahead();
   puts("STEP paint");
   test_paint();
+  test_damage_before_wait();
+  test_placement_directory_traffic();
+  test_record_collision();
   puts("STEP clipboard");
   test_clipboard();
   test_extras();

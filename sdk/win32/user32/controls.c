@@ -1419,6 +1419,23 @@ static void list_show(HWND h, struct control *c, int index) {
     c->top = 0;
   list_scrollbar(h, c);
 }
+/* fx-claude-w32ui: a fixed-height owner-drawn list box is measured once,
+ * at creation, with itemID -1: the answer is the height of every item and
+ * survives WM_SETFONT (Wine 10.0 dlls/user32/listbox.c LISTBOX_Create; an
+ * owner-drawn list keeps its height in LISTBOX_SetFont). The drop-down
+ * list of a combo box takes the combo's measured height instead
+ * (combo_open), as Wine's list takes lphc->fixedOwnerDrawHeight. */
+static void measure_fixed(HWND h, struct control *c) {
+  struct u32_window *w = u32_window(h);
+  if (c->kind != LISTBOX || !(w->style & LBS_OWNERDRAWFIXED) ||
+      (w->style & LBS_OWNERDRAWVARIABLE))
+    return;
+  MEASUREITEMSTRUCT m = {2u, w->id, (UINT)-1, 0, c->item_height, 0};
+  SendMessageA(w->parent ? w->parent : w->owner, WM_MEASUREITEM, w->id,
+               (LPARAM)&m);
+  if ((c = control(h)) && m.itemHeight && m.itemHeight < 256)
+    c->item_height = m.itemHeight;
+}
 static void measure_item(HWND h, struct control *c, UINT at) {
   struct u32_window *w = u32_window(h);
   if (!(w->style & LBS_OWNERDRAWVARIABLE))
@@ -1445,7 +1462,10 @@ static int list_compare(HWND h, struct control *c, const struct item *a,
     DWORD locale;
   } compare = {c->kind == COMBOLIST ? 3u : 2u, w->id, h, 0, a->data, (UINT)-1,
                (uintptr_t)value, 0};
-  return (int)SendMessageA(w->parent, WM_COMPAREITEM, w->id, (LPARAM)&compare);
+  /* fx-claude-w32ui: a combo's drop-down list (a popup owned by the combo)
+   * asks the combo, which forwards to its parent as ODT_COMBOBOX. */
+  return (int)SendMessageA(w->parent ? w->parent : w->owner, WM_COMPAREITEM,
+                           w->id, (LPARAM)&compare);
 }
 static int list_add(HWND h, struct control *c, int at, LPARAM value,
                     BOOL sort) {
@@ -1500,13 +1520,54 @@ static int list_add(HWND h, struct control *c, int at, LPARAM value,
 }
 /* f5-20B: LB_DIR, LB_ADDFILE and CB_DIR (DlgDirList) over the KERNEL32
  * file search. Directories are listed as "[name]", drives as "[-x-]".
- * Without DDL_EXCLUSIVE, files with no read-only, hidden or system
- * attribute are listed plus those whose attributes were requested; with it,
- * only files having a requested attribute. Returns the index of the last
- * item added. */
+ * Returns the index of the last item added.
+ *
+ * fx-claude-w32ui: the semantics of Windows 98 USER (Microsoft DlgDirList,
+ * DDL_*; Wine 10.0 dlls/user32/listbox.c LISTBOX_Directory and
+ * LISTBOX_FindFileStrPos), which comdlg32's Windows 3.1-style file dialog
+ * relies on (Half-Life's InstallShield "Choose Folder"):
+ * - DDL_DRIVES | DDL_EXCLUSIVE alone lists the drives and scans no
+ *   directory (the drive combo listed the current directory's files
+ *   ahead of "[-c-]" and selected one of them as the current drive);
+ * - with DDL_EXCLUSIVE a file is listed only when its read-only, hidden,
+ *   system and archive bits equal the requested ones (Wine's equality
+ *   test; DDL_EXCLUSIVE | DDL_READWRITE is the plain read/write files),
+ *   so DDL_DIRECTORY | DDL_EXCLUSIVE is the directories plus any file
+ *   with all four bits clear; without it, hidden and system files need their
+ *   attribute while read-only and archive files are always listed, as the
+ *   DOS Find First search attribute ignores those two bits;
+ * - items are inserted in file order whatever the sort style: files,
+ *   then "[directory]", then "[-drive-]", each group case-insensitively;
+ * - a drive is listed when its root has a type (GetDriveType above
+ *   DRIVE_NO_ROOT_DIR), from GetLogicalDrives when that is unavailable. */
 #define DDL_DIRECTORY 0x10u
 #define DDL_DRIVES 0x4000u
 #define DDL_EXCLUSIVE 0x8000u
+static int file_order(const char *s, const char *p) {
+  if (p[0] == '[') {
+    if (s[0] != '[')
+      return -1;
+    if (p[1] == '-')
+      return s[1] == '-' ? (int)(uint8_t)u32_lower(u32_scalar((uint8_t)s[2])) -
+                               (int)(uint8_t)u32_lower(u32_scalar((uint8_t)p[2]))
+                         : -1;
+    return s[1] == '-' ? 1 : u32_stricmp(s, p);
+  }
+  return s[0] == '[' ? 1 : u32_stricmp(s, p);
+}
+static int dir_insert(HWND h, UINT add, const char *text) {
+  struct control *c = control(h);
+  if (!c)
+    return LB_ERR;
+  UINT at = c->count;
+  for (UINT i = 0; i < c->count; i++)
+    if (file_order(text, c->items[i].text ? c->items[i].text : "") < 0) {
+      at = i;
+      break;
+    }
+  return (int)SendMessageA(h, add == CB_ADDSTRING ? CB_INSERTSTRING : LB_INSERTSTRING,
+                           at, (LPARAM)text);
+}
 static int dir_fill(HWND h, UINT add, UINT attrib, const char *spec) {
   HANDLE(W32API * first)(const char *, void *) =
       (HANDLE(W32API *)(const char *, void *))u32_kernel("FindFirstFileA");
@@ -1514,10 +1575,12 @@ static int dir_fill(HWND h, UINT add, UINT attrib, const char *spec) {
       (BOOL(W32API *)(HANDLE, void *))u32_kernel("FindNextFileA");
   BOOL(W32API * close)(HANDLE) = (BOOL(W32API *)(HANDLE))u32_kernel("FindClose");
   DWORD(W32API * drives)(void) = (DWORD(W32API *)(void))u32_kernel("GetLogicalDrives");
+  DWORD(W32API * drive_type)(const char *) =
+      (DWORD(W32API *)(const char *))u32_kernel("GetDriveTypeA");
   int last = LB_ERR;
   if (!spec || !*spec)
     spec = "*.*";
-  if (first && next && close) {
+  if (attrib != (DDL_DRIVES | DDL_EXCLUSIVE) && first && next && close) {
     /* WIN32_FIND_DATAA: attributes at 0, file name at 44 (260 bytes). */
     uint8_t data[320];
     HANDLE f = first(spec, data);
@@ -1536,34 +1599,42 @@ static int dir_fill(HWND h, UINT add, UINT attrib, const char *spec) {
           text[n + 1] = 0;
         } else {
           UINT special = fa & 0x27u; /* read-only, hidden, system, archive */
-          BOOL take = attrib & DDL_EXCLUSIVE
-                          ? (special & attrib) != 0 ||
-                                (!(attrib & 0x27u) && !(fa & 0x7u))
-                          : !((fa & 0x7u) & ~attrib);
+          /* fx-claude-w32ui review P2: with DDL_EXCLUSIVE the file's four
+           * attribute bits must equal the requested ones, so
+           * DDL_EXCLUSIVE | DDL_READWRITE (0) lists the plain read/write
+           * files alone (Wine 10.0 LISTBOX_Directory). */
+          BOOL take = attrib & DDL_EXCLUSIVE ? special == (attrib & 0x27u)
+                                             : !((fa & 0x6u) & ~attrib);
           if (!take)
             continue;
           u32_strcpy(text, sizeof(text), name);
         }
-        int at = (int)SendMessageA(h, add, 0, (LPARAM)text);
+        int at = dir_insert(h, add, text);
         if (at < 0) {
           close(f);
           return at;
         }
-        last = at;
+        /* The last item's index as it stands after this insertion moved
+         * earlier ones (Wine 10.0 LISTBOX_Directory maxinsert). */
+        last = at <= last ? last + 1 : at;
       } while (next(f, data));
       close(f);
     }
   }
-  if ((attrib & DDL_DRIVES) && drives) {
-    DWORD mask = drives();
-    for (UINT d = 0; d < 26; d++)
-      if (mask & (1u << d)) {
-        char text[6] = {'[', '-', (char)('a' + d), '-', ']', 0};
-        int at = (int)SendMessageA(h, add, 0, (LPARAM)text);
-        if (at < 0)
-          return at;
-        last = at;
-      }
+  if (attrib & DDL_DRIVES) {
+    DWORD mask = drive_type ? 0x3ffffffu : drives ? drives() : 0;
+    for (UINT d = 0; d < 26; d++) {
+      if (!(mask & (1u << d)))
+        continue;
+      char root[4] = {(char)('A' + d), ':', '\\', 0};
+      if (drive_type && drive_type(root) <= 1)
+        continue;
+      char text[6] = {'[', '-', (char)('a' + d), '-', ']', 0};
+      int at = dir_insert(h, add, text);
+      if (at < 0)
+        return at;
+      last = at <= last ? last + 1 : at;
+    }
   }
   return last;
 }
@@ -1718,13 +1789,16 @@ static LRESULT list_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
     if (!valid)
       return LB_ERR;
     struct item it = c->items[wp];
-    if (owner_drawn(w)) {
+    /* fx-claude-w32ui: the drop-down list is a copy of the combo's items;
+     * only the combo itself announces a deletion, as ODT_COMBOBOX. */
+    if (owner_drawn(w) && c->kind != COMBOLIST) {
       struct {
         UINT type, id, item;
         HWND hwnd;
         uintptr_t data;
-      } del = {2, w->id, (UINT)wp, h, it.data};
-      SendMessageA(w->parent, WM_DELETEITEM, w->id, (LPARAM)&del);
+      } del = {c->kind == COMBOBOX ? 3u : 2u, w->id, (UINT)wp, h, it.data};
+      SendMessageA(w->parent ? w->parent : w->owner, WM_DELETEITEM, w->id,
+                   (LPARAM)&del);
       if (!(c = control(h)) || wp >= c->count)
         return LB_ERR;
     }
@@ -2633,6 +2707,44 @@ static LRESULT combo_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
   case WM_CTLCOLORSTATIC:
     return w->parent ? SendMessageA(w->parent, m, wp, (LPARAM)h)
                      : DefWindowProcA(h, m, wp, lp);
+  /* fx-claude-w32ui: the owner-draw messages of the drop-down list (a
+   * popup owned by the combo) reach the combo, which names itself
+   * (ODT_COMBOBOX, its ID, itself as the item window) and forwards them to
+   * its parent (Wine 10.0 dlls/user32/combo.c COMBO_WndProc; Windows 98
+   * USER). The parent's WM_DRAWITEM then draws the list rows; before, the
+   * drop-down of an owner-drawn combo (the drive list of comdlg32's
+   * Windows 3.1-style file dialog) opened blank. */
+  case WM_DRAWITEM:
+    if (lp) {
+      DRAWITEMSTRUCT *d = (DRAWITEMSTRUCT *)lp;
+      d->CtlType = 3;
+      d->CtlID = w->id;
+      d->hwndItem = h;
+    }
+    return w->parent ? SendMessageA(w->parent, m, w->id, lp) : 0;
+  case WM_MEASUREITEM:
+    if (lp) {
+      MEASUREITEMSTRUCT *mi = (MEASUREITEMSTRUCT *)lp;
+      mi->CtlType = 3;
+      mi->CtlID = w->id;
+    }
+    return w->parent ? SendMessageA(w->parent, m, w->id, lp) : 0;
+  case WM_COMPAREITEM:
+    if (lp) {
+      struct { UINT type, id; HWND item; } *ci = (void *)lp;
+      ci->type = 3;
+      ci->id = w->id;
+      ci->item = h;
+    }
+    return w->parent ? SendMessageA(w->parent, m, w->id, lp) : 0;
+  case WM_DELETEITEM:
+    if (lp) {
+      struct { UINT type, id, item; HWND hwnd; } *di = (void *)lp;
+      di->type = 3;
+      di->id = w->id;
+      di->hwnd = h;
+    }
+    return w->parent ? SendMessageA(w->parent, m, w->id, lp) : 0;
   case WM_ENABLE:
     if (c->edit)
       EnableWindow(c->edit, (BOOL)wp);
@@ -2651,6 +2763,32 @@ static void combo_create(HWND h) {
   GetWindowRect(h, &r);
   c->drop_height = r.bottom - r.top;
   c->field_height = f->height + 8;
+  /* fx-claude-w32ui: an owner-drawn combo box is measured at creation, as
+   * Wine 10.0 dlls/user32/combo.c CBGetTextAreaHeight does: once with
+   * itemID -1 for its selection field (ODT_COMBOBOX, the combo's ID; the
+   * field is the answer plus 6), and, for CBS_OWNERDRAWFIXED, once with
+   * itemID 0 for the height of every list item (Windows sends it on the
+   * list's behalf; comdlg32's Windows 3.1-style file dialog answers 16 for
+   * its drive icons). The answers survive WM_SETFONT (font_changed). */
+  if (w->style & (CBS_OWNERDRAWFIXED | CBS_OWNERDRAWVARIABLE)) {
+    HWND target = w->parent ? w->parent : w->owner;
+    MEASUREITEMSTRUCT field = {3u, w->id, (UINT)-1, (UINT)(r.right - r.left),
+                               c->field_height - 6, 0};
+    SendMessageA(target, WM_MEASUREITEM, w->id, (LPARAM)&field);
+    if (!(c = control(h)) || !(w = u32_window(h)))
+      return;
+    if (field.itemHeight && field.itemHeight < 256)
+      c->field_height = field.itemHeight + 6;
+    if ((w->style & CBS_OWNERDRAWFIXED) && !(w->style & CBS_OWNERDRAWVARIABLE)) {
+      MEASUREITEMSTRUCT item = {3u, w->id, 0, (UINT)(r.right - r.left),
+                                c->item_height, 0};
+      SendMessageA(target, WM_MEASUREITEM, w->id, (LPARAM)&item);
+      if (!(c = control(h)) || !(w = u32_window(h)))
+        return;
+      if (item.itemHeight && item.itemHeight < 256)
+        c->item_height = item.itemHeight;
+    }
+  }
   if (combo_type(w) != CBS_SIMPLE) {
     struct u32_window *self = u32_window(h);
     self->rect.bottom = self->rect.top + c->field_height;
@@ -2759,14 +2897,17 @@ static LRESULT create(HWND h) {
 static void font_changed(HWND h, struct control *c) {
   const struct u32_font_info *f = font_of(c);
   struct u32_window *w = u32_window(h);
+  /* fx-claude-w32ui: an owner-drawn list or combo keeps the heights its
+   * owner measured (CBS_OWNERDRAWFIXED/VARIABLE share the LBS_ bits). */
   if ((c->kind == LISTBOX || c->kind == COMBOBOX || c->kind == COMBOLIST) &&
-      !(w->style & (LBS_OWNERDRAWVARIABLE))) {
+      !owner_drawn(w)) {
     c->item_height = (UINT)f->height;
     for (UINT i = 0; i < c->count; i++)
       c->items[i].height = c->item_height;
   }
   if (c->kind == COMBOBOX) {
-    c->field_height = f->height + 8;
+    if (!owner_drawn(w))
+      c->field_height = f->height + 8;
     if (combo_type(w) != CBS_SIMPLE)
       w->rect.bottom = w->rect.top + c->field_height;
     if (c->edit)
@@ -2790,10 +2931,20 @@ LRESULT W32API u32_control_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   if (!c)
     return DefWindowProcA(h, m, wp, lp);
   if (m == WM_CREATE) {
-    if (c->kind == COMBOBOX)
+    if (c->kind == COMBOBOX) {
+      /* fx-claude-w32ui review P1: the creation measures run the owner's
+       * WM_MEASUREITEM, which may destroy the combo or its parent. */
       combo_create(h);
+      if (!(c = control(h)) || !(w = u32_window(h)))
+        return 0;
+    }
     if (c->kind == EDIT)
       layout(h, c);
+    if (c->kind == LISTBOX) {
+      measure_fixed(h, c);
+      if (!(c = control(h)) || !(w = u32_window(h)))
+        return 0;
+    }
     if (c->kind == LISTBOX && !(w->style & LBS_NOINTEGRALHEIGHT) &&
         !(w->style & LBS_OWNERDRAWVARIABLE) && c->item_height) {
       int bx, by;
