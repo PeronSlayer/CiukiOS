@@ -1521,6 +1521,100 @@ class GameplayTests(Base):
         self.path = self.root / gameplay.PLANS / 'heretic.json'
         cal.write_json(self.path, self.value)
 
+    def test_safe_observation_is_bound_to_recipe_and_promotion(self):
+        self.value.update(idle=self.value['quit'][:2],
+                          gameplay_note='Capture movement and attack, then observe audio in the quit dialog.')
+        cal.write_json(self.path, self.value)
+        case = gameplay.recipe(self.value, root=self.root)
+        gameplay.validate_case(case, self.root)
+        original_identity = gameplay.steps_identity(self.value)
+        changed = copy.deepcopy(self.value)
+        changed['idle'] = ['f10']
+        self.assertNotEqual(gameplay.steps_identity(changed), original_identity)
+        changed_case = copy.deepcopy(case)
+        play = next(s for s in changed_case['steps'] if s.get('name') == 'play')
+        play['actions'].pop(-2)  # removing the dialog settle changes the recipe
+        with self.assertRaisesRegex(ValueError, 'complete acceptance recipe'):
+            gameplay.validate_case(changed_case, self.root)
+        result, report = self.exploration()
+        self.assertTrue(report['complete'])
+        self.assertEqual(result['outcome'], 'not_run')
+        with self.assertRaisesRegex(ValueError, 'not confirmed'):
+            gameplay.promote('heretic', 'Lead', self.root)
+        self.value['verified'] = True
+        cal.write_json(self.path, self.value)
+        with patch.object(cal, 'utc_now', return_value='2026-10-30T00:00:00Z'):
+            gameplay.promote('heretic', 'Lead', self.root)
+        title, _ = games.title_for('heretic', self.root)
+        self.assertEqual(title['idle'], self.value['idle'])
+        self.assertEqual(title['gameplay_note'], self.value['gameplay_note'])
+        self.assertEqual(title['calibration']['steps_identity'], original_identity)
+        self.assertEqual(games.acceptance_case(title)['steps'], case['steps'])
+
+    def test_safe_observation_drafts_are_unverified_and_old_routes_do_not_inherit_it(self):
+        title, _ = games.title_for('heretic', self.root)
+        title.update(idle=title['quit'][:2], gameplay_note='Observe audio safely in the quit confirmation after live input.')
+        save_title(self.root, title)
+        self.path.unlink()
+        cal.main(['generate', '--gameplay', '--title', 'heretic'], self.root)
+        value = gameplay.load_steps('heretic', self.root)
+        self.assertFalse(value['verified'])
+        self.assertEqual(value['idle'], title['idle'])
+        self.assertEqual(value['gameplay_note'], title['gameplay_note'])
+        role = gameplay.role_draft(title, 'host')
+        gameplay.validate_steps(role, title)
+        self.assertNotIn('idle', role)
+        self.assertNotIn('gameplay_note', role)
+        self.assertEqual(role['quit'], title['quit'])
+        # Exploring an older draft restores its complete original route.
+        restored = gameplay.with_inputs(title, self.value)
+        self.assertNotIn('idle', restored)
+        self.assertNotIn('gameplay_note', restored)
+        self.assertEqual(restored['quit'], self.value['quit'])
+
+    def test_two_revised_drafts_keep_gameplay_proof_before_safe_observation(self):
+        for ident in ('shadowwarrior', 'wacky'):
+            with self.subTest(title=ident):
+                value = gameplay.load_steps(ident)
+                self.assertIn('up' if ident == 'shadowwarrior' else 'alt', value['play'])
+                self.assertIn('ctrl', value['play'])
+                case = gameplay.recipe(value)
+                gameplay.validate_case(case)
+                actions = next(s for s in case['steps'] if s.get('name') == 'play')['actions']
+                capture = actions.index({'screendump': 'active-gameplay'})
+                self.assertEqual(actions[capture + 1:], games.input_actions(value['idle']) + [{'sleep': 30}])
+        sw = gameplay.load_steps('shadowwarrior')
+        self.assertEqual(sw['play'], ['esc', 'up', 'ctrl'])
+        self.assertEqual(sw['quit'][len(sw['idle'])], 'q')
+        wacky = gameplay.load_steps('wacky')
+        self.assertIn('wait_screen', wacky['enter'][-1])
+        self.assertEqual(wacky['quit'][len(wacky['idle']):][:2], ['down', {'wait': 2}])
+        gates = [v for v in wacky['quit'] if isinstance(v, dict) and 'wait_screen' in v]
+        self.assertEqual(len(gates), 3)  # paused race, track selection, main menu
+        changed = copy.deepcopy(wacky)
+        changed['enter'][-1]['wait_screen']['timeout'] -= 1
+        self.assertNotEqual(gameplay.steps_identity(changed), gameplay.steps_identity(wacky))
+
+    def test_other_eighteen_drafts_preserve_catalog_inputs_and_calibration_identity(self):
+        unchanged = [t for t in games.load()[0] if t['id'] not in ('shadowwarrior', 'wacky')]
+        self.assertEqual(len(unchanged), 18)
+        for title in unchanged:
+            with self.subTest(title=title['id']):
+                value = gameplay.load_steps(title['id'])
+                self.assertNotIn('idle', value)
+                self.assertNotIn('gameplay_note', value)
+                gameplay.validate_case(gameplay.recipe(value))
+                calibration = title['calibration']
+                if calibration and calibration['single'] is not None:
+                    self.assertEqual(gameplay.recipe(value)['steps'], games.acceptance_case(title)['steps'])
+                    self.assertEqual(gameplay.steps_identity(value), calibration['steps_identity'])
+                else:
+                    # Descent II was already an unpromoted, different draft.
+                    self.assertEqual(title['id'], 'descent2')
+                    self.assertFalse(value['verified'])
+                    self.assertEqual(gameplay.steps_identity(value),
+                                     'dca7ad0e2ab84db06550757c265a27f7859044b8937c7bdcd41599525902ecc8')
+
     def exploration(self):
         case = gameplay.recipe(self.value, root=self.root)
         gameplay.validate_case(case, self.root)

@@ -86,7 +86,7 @@ STEP_KEYS = {'name', 'check', 'wait', 'fail', 'since', 'timeout', 'wait_event', 
              'screen_settle', 'screen', 'required', 'on_fail', 'known_failure', 'requires', 'unless', 'fallback',
              'arm', 'note', 'wizard', 'dismiss_low_resources'}
 TEMPLATE_KEYS = {'template', 'prefix', 'check', 'note', 'settle', 'timeout', 'user', 'password'}
-ACTION_KEYS = {'keys', 'text', 'pause', 'media', 'screendump', 'sleep', 'hold', 'mouse', 'power_cut'}
+ACTION_KEYS = {'keys', 'text', 'pause', 'media', 'screendump', 'sleep', 'hold', 'mouse', 'power_cut', 'wait_screen'}
 ASSERTION_KEYS = {'name', 'check', 'pattern', 'from', 'to', 'min', 'max', 'required', 'known_failure', 'note', 'tcg_user_work'}
 FIGURE_KEYS = {'name', 'check', 'pattern', 'from', 'to', 'reducer', 'page'}
 WIZARD_KEYS = {'keys', 'then', 'idle', 'max', 'focus', 'press_when', 'close_when', 'close_keys', 'max_closes',
@@ -349,10 +349,25 @@ def media_var(name):
     return 'media_%s_root' % name.replace('-', '_')
 
 
+def validate_screen_wait(spec, where):
+    refuse(isinstance(spec, dict) and set(spec) == {'region', 'sha256', 'timeout'},
+           where + ': wait_screen region, sha256, timeout')
+    region = spec['region']
+    refuse(isinstance(region, list) and len(region) == 4
+           and all(type(v) is int and 0 <= v <= 2048 for v in region) and min(region[2:]) > 0,
+           where + ': wait_screen bounded nonempty region')
+    refuse(isinstance(spec['sha256'], str) and re.fullmatch('[0-9a-f]{64}', spec['sha256']),
+           where + ': wait_screen SHA-256')
+    refuse(type(spec['timeout']) in (int, float) and 1 <= spec['timeout'] <= 120,
+           where + ': wait_screen timeout 1..120 seconds')
+
+
 def validate_action(action, where):
     refuse(isinstance(action, dict) and action and not set(action) - ACTION_KEYS, where + ': action keys ' + ', '.join(sorted(ACTION_KEYS)))
-    kinds = [k for k in ('keys', 'text', 'media', 'screendump', 'sleep', 'mouse', 'power_cut') if k in action]
-    refuse(len(kinds) == 1, where + ': one of keys, text, media, screendump, sleep, mouse or power_cut per action')
+    kinds = [k for k in ('keys', 'text', 'media', 'screendump', 'sleep', 'mouse', 'power_cut', 'wait_screen') if k in action]
+    refuse(len(kinds) == 1, where + ': one stimulus per action')
+    if 'wait_screen' in action:
+        validate_screen_wait(action['wait_screen'], where)
     if 'mouse' in action:
         mouse = action['mouse']
         refuse(isinstance(mouse, dict) and set(mouse) <= {'dx', 'dy', 'button'} and mouse,
@@ -1419,6 +1434,8 @@ class Session:
                 out.append({'screendump': action['screendump'], 'pause': pause})
             elif 'sleep' in action:
                 out.append({'sleep': action['sleep']})
+            elif 'wait_screen' in action:
+                out.append({'wait_screen': action['wait_screen']})
             elif 'power_cut' in action:
                 out.append({'power_cut': True, 'pause': pause})
         return out
@@ -1431,6 +1448,24 @@ class Session:
     def _perform(self, item, qmp, now):
         """Send one queued stimulus; returns the pause before the next one."""
         log = self.state[self.index].setdefault('stimuli', [])
+        if 'wait_screen' in item:
+            # An opt-in visual barrier: leave later keys queued until the
+            # expected region is present for a full second. Poll through the
+            # normal event loop, preserving serial/failure/timeout handling.
+            spec = item['wait_screen']
+            item.setdefault('deadline', now + spec['timeout'])
+            if now >= item['deadline']:
+                raise StepFailure('step %s: wait_screen timed out' % self.steps[self.index]['name'], 'screen')
+            current = self._pace_hash(qmp, spec['region'])
+            if current != spec['sha256']:
+                item.pop('matched_since', None)
+            else:
+                item.setdefault('matched_since', now)
+                if now - item['matched_since'] >= 1:
+                    log.append({'t': self._rel(now), 'wait_screen': spec, 'result': 'matched'})
+                    return 0
+            self.ctx['queue'].insert(0, item)
+            return SCREEN_POLL
         if 'chord' in item:
             qmp.input_events([key_event(k, True) for k in item['chord']])
             time.sleep(item['hold'])

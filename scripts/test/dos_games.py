@@ -33,7 +33,7 @@ TITLE_KEYS = {'id', 'name', 'target', 'executable', 'genre', 'coverage_targets',
 # Optional: input from the main menu into the game, sent after the menu music is proven
 # (Terminal Velocity mixes its music into the digital stream: the check must hear it at the
 # menu before any action can trigger an effect; lead 2026-10-30).
-OPTIONAL_TITLE_KEYS = {'start', 'begin', 'music_note'}
+OPTIONAL_TITLE_KEYS = {'start', 'begin', 'music_note', 'idle', 'gameplay_note'}
 # Music played from red-book CD tracks (Quake): the edition in the catalog may carry no tracks, so
 # no music check applies and `music_note` says why (lead 2026-10-30); the effects checks stay.
 MUSIC_SOURCES = ('digital', 'opl', 'general-midi', 'cd-audio')
@@ -69,9 +69,10 @@ def load(root=ROOT):
                     and title['music_note'].isascii(), 'music_note text')
         for phase in ('enter', 'play', 'quit'):
             validate_inputs(title[phase])
-        for phase in ('start', 'begin'):
+        for phase in ('start', 'begin', 'idle'):
             if phase in title:
                 validate_inputs(title[phase])
+        validate_gameplay_note(title)
         coverage = title['coverage_targets']
         require(isinstance(coverage, dict) and set(coverage) == {'video', 'extender', 'extender_version', 'extender_evidence', 'music', 'mouse', 'joystick'}, 'coverage fields')
         require(type(coverage['mouse']) is bool and type(coverage['joystick']) is bool, 'input coverage boolean')
@@ -276,17 +277,37 @@ def validate_keys(keys):
 
 
 def validate_inputs(inputs):
-    """One game input phase (enter, play, quit): 1..64 key chords, optionally
-    separated by timed pauses {"wait": seconds} that press no key. A screen
+    """One game input phase: 1..64 key chords, optionally separated by timed
+    pauses {"wait": seconds} or bounded {"wait_screen": spec} visual barriers.
+    Both wait without pressing keys. A screen
     fade or load is a timing fact, not a key event (Wolf3D drops keys pressed
     while it fades: IN_StartAck clears them), so the 64 limit counts keys only."""
     require(isinstance(inputs, list), 'game input list')
-    waits = [item for item in inputs if isinstance(item, dict)]
+    records = [item for item in inputs if isinstance(item, dict)]
+    waits = [item for item in records if 'wait' in item]
     validate_keys([item for item in inputs if not isinstance(item, dict)])
     for item in waits:
         require(set(item) == {'wait'} and type(item['wait']) in (int, float) and 0 < item['wait'] <= MAX_WAIT,
                 'wait is {"wait": seconds}, 0..%d s with no key' % MAX_WAIT)
-    require(sum(item['wait'] for item in waits) <= MAX_WAITS, 'waits of one input phase at most %d s' % MAX_WAITS)
+    import acceptance
+    for item in records:
+        if 'wait' not in item:
+            require(set(item) == {'wait_screen'}, 'input record is wait or wait_screen')
+            acceptance.validate_screen_wait(item['wait_screen'], 'DOS game input')
+    require(sum(item.get('wait', item.get('wait_screen', {}).get('timeout', 0)) for item in records) <= MAX_WAITS,
+            'waits of one input phase at most %d s' % MAX_WAITS)
+
+
+def validate_gameplay_note(value):
+    if 'gameplay_note' in value:
+        note = value['gameplay_note']
+        require(isinstance(note, str) and note.isascii() and 20 <= len(note) <= 1000,
+                'gameplay_note: 20..1000 ASCII characters')
+    require('idle' not in value or 'gameplay_note' in value, 'safe idle requires gameplay_note')
+    if 'idle' in value:
+        require(value['idle'] == value['quit'][:len(value['idle'])]
+                and len(value['idle']) < len(value['quit']),
+                'safe idle must be a strict prefix of quit inputs')
 
 
 def start_step(title):
@@ -325,7 +346,7 @@ def input_actions(inputs):
     actions = []
     for item in inputs:
         if isinstance(item, dict):
-            actions.append({'sleep': item['wait']})
+            actions.append({'sleep': item['wait']} if 'wait' in item else dict(item))
         elif actions and 'keys' in actions[-1]:
             actions[-1]['keys'].append(item)
         else:
@@ -942,6 +963,9 @@ def acceptance_case(title, role='single'):
             title = dos_gameplay.with_inputs(title, record['steps'])
         else:
             title = {**title, 'enter': (title['lan'] or {}).get(role + '_input') or title['enter']}
+        # Single-player menus do not stop network combat. Keep the full quit
+        # route below, but never move its opening into the network play phase.
+        title = {k: v for k, v in title.items() if k not in ('idle', 'gameplay_note')}
     ident = title['id']
     base = {'id': 'acc-dos-' + ident + ('' if role == 'single' else '-' + role),
             'kind': 'acceptance', 'probe': 'acceptance', 'profile': 'qemu-t23', 'item': 3,
@@ -1001,9 +1025,19 @@ def acceptance_case(title, role='single'):
     ]
     if title['coverage_targets']['mouse']:
         step = next(s for s in steps if s.get('name') == 'play')
-        at = len(step['actions']) - 1   # after the play inputs, before the 30 s of play
+        at = len(step['actions']) - 1   # after play inputs, before observation
         step['actions'].insert(at, {'mouse': {'dx': 40, 'dy': -12, 'button': 'left'}, 'pause': 1})
         step['actions'].insert(at + 1, {'mouse': {'dx': -40, 'dy': 12}, 'pause': 1})
+    if 'idle' in title:
+        # fx-swcal: brief live input, then a blocking game menu while the
+        # unchanged delivered-audio window completes. Capture before opening
+        # the menu, after mouse input, so review still proves live gameplay.
+        step = next(s for s in steps if s.get('name') == 'play')
+        step['actions'][-1:-1] = ([{'screendump': 'active-gameplay'}]
+                                + input_actions(title['idle']))
+        step['note'] = title['gameplay_note']
+        next(s for s in steps if s.get('name') == 'quit')['actions'] = input_actions(
+            title['quit'][len(title['idle']):])
     base['steps'] = steps
     return base
 
