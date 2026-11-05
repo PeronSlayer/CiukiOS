@@ -874,7 +874,10 @@ class RunnerTests(unittest.TestCase):
         harness=self.root/'console_arbitration.c'
         harness.write_text(r'''
 #define main framebuffer_fixture_main
+/* Supply the console harness's sleep stub instead of the framebuffer stub. */
+#define FBDEV_FIXTURE_SLEEP
 #include "tests/host/fbdev_test.c"
+#undef FBDEV_FIXTURE_SLEEP
 #undef main
 #undef GUARD
 #define CIUKI_CPU_H
