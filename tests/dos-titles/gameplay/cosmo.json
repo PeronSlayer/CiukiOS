@@ -31,23 +31,38 @@
     "ctrl"
   ],
   "quit": [
-    "q",
+    {
+      "key": "q",
+      "hold": 1
+    },
     {
       "wait": 3
     },
-    "y",
+    {
+      "key": "y",
+      "hold": 0.5
+    },
     {
       "wait": 10
     },
-    "ret",
+    {
+      "key": "ret",
+      "hold": 0.5
+    },
     {
       "wait": 10
     },
-    "q",
+    {
+      "key": "q",
+      "hold": 1
+    },
     {
       "wait": 3
     },
-    "y"
+    {
+      "key": "y",
+      "hold": 0.5
+    }
   ],
   "region": [
     0,
@@ -55,5 +70,5 @@
     640,
     86
   ],
-  "verified": true
+  "verified": false
 }

@@ -1605,7 +1605,15 @@ class GameplayTests(Base):
                 self.assertNotIn('gameplay_note', value)
                 gameplay.validate_case(gameplay.recipe(value))
                 calibration = title['calibration']
-                if calibration and calibration['single'] is not None:
+                if title['id'] in ('duke2', 'cosmo', 'blakestone'):
+                    # fx-acc23 changes these routes alongside the two fx-swcal drafts.
+                    # Their old review must stay cleared until the new inputs are reviewed.
+                    self.assertIsNone(calibration)
+                    self.assertFalse(value['verified'])
+                    for phase in ('enter', 'play', 'quit'):
+                        self.assertEqual(value[phase], title[phase])
+                    self.assertEqual(gameplay.recipe(value)['steps'], games.acceptance_case(title)['steps'])
+                elif calibration and calibration['single'] is not None:
                     self.assertEqual(gameplay.recipe(value)['steps'], games.acceptance_case(title)['steps'])
                     self.assertEqual(gameplay.steps_identity(value), calibration['steps_identity'])
                 else:

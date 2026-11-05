@@ -6804,7 +6804,7 @@
         "q"
        ],
        "pause": 1,
-       "hold": 0.2
+       "hold": 1
       },
       {
        "sleep": 3
@@ -6814,7 +6814,7 @@
         "y"
        ],
        "pause": 1,
-       "hold": 0.2
+       "hold": 0.5
       },
       {
        "sleep": 10
@@ -6824,7 +6824,7 @@
         "ret"
        ],
        "pause": 1,
-       "hold": 0.2
+       "hold": 0.5
       },
       {
        "sleep": 10
@@ -6834,7 +6834,7 @@
         "q"
        ],
        "pause": 1,
-       "hold": 0.2
+       "hold": 1
       },
       {
        "sleep": 3
@@ -6844,7 +6844,7 @@
         "y"
        ],
        "pause": 1,
-       "hold": 0.2
+       "hold": 0.5
       }
      ]
     },
@@ -7066,6 +7066,53 @@
        ],
        "pause": 1,
        "hold": 0.2
+      },
+      {
+       "keys": [
+        "alt"
+       ],
+       "pause": 1,
+       "hold": 0.5
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": [
+        "alt"
+       ],
+       "pause": 1,
+       "hold": 0.5
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": [
+        "alt"
+       ],
+       "pause": 1,
+       "hold": 0.5
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": [
+        "alt"
+       ],
+       "pause": 1,
+       "hold": 0.5
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": [
+        "alt"
+       ],
+       "pause": 1,
+       "hold": 0.5
       },
       {
        "sleep": 30
@@ -8338,11 +8385,57 @@
      "actions": [
       {
        "keys": [
-        "up",
-        "ctrl"
+        "up"
        ],
        "pause": 1,
        "hold": 0.2
+      },
+      {
+       "keys": [
+        "ctrl+up"
+       ],
+       "pause": 1,
+       "hold": 2
+      },
+      {
+       "sleep": 3
+      },
+      {
+       "keys": [
+        "ctrl+up"
+       ],
+       "pause": 1,
+       "hold": 2
+      },
+      {
+       "sleep": 3
+      },
+      {
+       "keys": [
+        "ctrl+up"
+       ],
+       "pause": 1,
+       "hold": 2
+      },
+      {
+       "sleep": 3
+      },
+      {
+       "keys": [
+        "ctrl+up"
+       ],
+       "pause": 1,
+       "hold": 2
+      },
+      {
+       "sleep": 3
+      },
+      {
+       "keys": [
+        "ctrl+up"
+       ],
+       "pause": 1,
+       "hold": 2
       },
       {
        "mouse": {
