@@ -8,6 +8,11 @@
 
 struct task;
 struct kwaiter;
+/* Kernel-only incoming donation index. Storage belongs to the waiter. */
+struct kdonor {
+    struct task *task, *owner;
+    struct kdonor *next, **prev;
+};
 /* Intrusive, preallocated timers. All deadlines are <2^63 ms away.
  * Cancel removes armed AND due entries. A false cancel result means a
  * callback is executing: retain owner/storage until it returns. Callbacks
@@ -111,12 +116,18 @@ void ksync_priority_changed(struct task *t) __attribute__((weak));
  * or either task exits. Weak: harnesses without sync.c skip both calls. */
 /* KSYNC_DEPEND_IO (T23 trial 2ca3b0b6): a requester waiting for its block
  * request lends its priority to the queue's executor task (blkreq.c). */
-enum { KSYNC_DEPEND_DRIVE = 1, KSYNC_DEPEND_CACHE = 2, KSYNC_DEPEND_IO = 3 };
+/* CHANNEL: a nonblocking reply receive, retained across the client's polling
+ * sleeps and revoked on reply completion, cancellation, close or task exit. */
+enum { KSYNC_DEPEND_DRIVE = 1, KSYNC_DEPEND_CACHE = 2, KSYNC_DEPEND_IO = 3, KSYNC_DEPEND_CHANNEL = 4 };
 void ksync_depend(struct task *owner, const void *object, unsigned reason) __attribute__((weak));
 void ksync_depend_release(const void *object) __attribute__((weak));
 /* The same release for an explicitly named owner (owner-only callers keep
  * ksync_depend_release, which names the calling task). */
 void ksync_depend_revoke(struct task *owner, const void *object) __attribute__((weak));
+/* Transfer polling dependencies when a request is received by a different
+ * handler. A NULL replacement revokes them; cycle-closing edges are dropped. */
+void ksync_depend_retarget(struct task *owner, struct task *replacement,
+                           const void *object) __attribute__((weak));
 void kmutex_init(struct kmutex *m);
 /* A named class for lock-order records; same mutex semantics. */
 static inline void kmutex_init_named(struct kmutex *m, const char *name)

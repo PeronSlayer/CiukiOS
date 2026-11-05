@@ -27,11 +27,14 @@ static uint32_t endpoint_high_water, service_exchanges;
 struct channel {
     struct channel_queue inbox[2];
     struct kwait changed[2];
+    struct kwait receive[2]; /* reply dependencies; send-space waits stay ownerless */
+    uint32_t outbound[2]; /* ordinary send/read credits, never RPC correlation */
+    bool reading[2];
     bool open[2];
     bool revoked[2], handed[2];
     uint32_t generation[2];
     struct security_subject *subjects[2];
-    struct { uint32_t id, generation; } receiver[2];
+    struct { uint32_t id, generation, slot; bool native; } receiver[2];
     struct channel *security_next;
     uint32_t service, service_generation;
     bool accepted, exchange, admitted, complete[2], replying;
@@ -52,10 +55,100 @@ static bool channel_security_readable(struct channel *c, unsigned side)
 static void channel_security_message(struct channel *, unsigned, struct ciuki_message *);
 static struct task *channel_receiver(struct channel *c, unsigned side)
 {
+    if (c->receiver[side].native) {
+        struct proc_thread *thread = proc_thread_slot(c->receiver[side].slot);
+        struct task *t = thread ? thread->task : 0;
+        return t && t->id == c->receiver[side].id && t->generation == c->receiver[side].generation &&
+            t->state != T_ZOMBIE && t->state != T_DEAD ? t : 0;
+    }
+    if (!c->receiver[side].id) return 0;
     for (struct task *t = sched_tasks(); t; t = t->all_next)
         if (t->id == c->receiver[side].id && t->generation == c->receiver[side].generation &&
             t->state != T_ZOMBIE && t->state != T_DEAD) return t;
     return 0;
+}
+/* Before the first receive (including SERVICE_ACCEPT), only an unambiguous
+ * live peer task may stand in for the handler. Never pick an arbitrary thread
+ * of a multithreaded process. Stored identities include the task generation. */
+static struct task *channel_handler(struct channel *c, unsigned side)
+{
+    struct task *receiver = channel_receiver(c, side);
+    if (receiver) return receiver;
+    for (unsigned i = 0; i < CIUKI_THREAD_MAX; i++) {
+        struct proc_thread *thread = proc_thread_slot(i);
+        struct task *t = thread ? thread->task : 0;
+        if (!t || t->state == T_ZOMBIE || t->state == T_DEAD ||
+            thread->process->subject != c->subjects[side]) continue;
+        if (receiver) return 0;
+        receiver = t;
+    }
+    return receiver;
+}
+static void channel_receive_owners(struct channel *c)
+{
+    uint32_t f = irq_save();
+    for (unsigned side = 0; side < 2; side++) {
+        bool request = c->service ? !side && c->exchange && !c->complete[1] : c->outbound[side] && c->reading[side];
+        struct task *owner = request && c->open[0] && c->open[1] &&
+            !c->revoked[0] && !c->revoked[1] ? channel_handler(c, side ^ 1) : 0;
+        if (c->receive[side].owner == owner) continue;
+        if (ksync_depend_retarget)
+            ksync_depend_retarget(c->receive[side].owner, owner, &c->receive[side]);
+        kwait_set_owner(&c->receive[side], owner);
+    }
+    irq_restore(f);
+}
+static void channel_receiving(struct channel *c, unsigned side)
+{
+    uint32_t f = irq_save();
+    c->receiver[side].id = g_current->id;
+    c->receiver[side].generation = g_current->generation;
+    struct proc_thread *thread = proc_thread_for(g_current);
+    c->receiver[side].native = thread != 0;
+    c->receiver[side].slot = thread ? thread->slot : 0;
+    channel_receive_owners(c);
+    irq_restore(f);
+}
+static void channel_reading_done(struct channel *c, unsigned side)
+{
+    if (c->service) return;
+    uint32_t f = irq_save();
+    struct kwait *q = &c->receive[side];
+    bool reading = q->head != 0;
+    /* One poll timeout must not revoke another client's persistent read.
+     * Inspect only this owner's incoming donors, not the global task list. */
+    for (struct kdonor *d = q->owner ? q->owner->donors : 0; d; d = d->next)
+        if (d->task->depend_object == q) { reading = true; break; }
+    c->reading[side] = reading;
+    channel_receive_owners(c);
+    irq_restore(f);
+}
+static void channel_sent(struct channel *c, unsigned side)
+{
+    /* A send may be a notification, request, reply or callback. It cannot
+     * classify the peer's turn. Every sender is eligible to wait for data;
+     * only an actual read wait installs donation. Framed services instead
+     * have an explicit complete-reply boundary. */
+    if (!c->service && c->outbound[side] != UINT32_MAX) c->outbound[side]++;
+    channel_receiving(c, side);
+}
+static void channel_wake(struct channel *c, unsigned side)
+{
+    /* Ordinary messages carry no reply/callback discriminator. Data becoming
+     * readable satisfies the current read wait, without classifying the
+     * message or consuming the sender's eligibility for its next read.
+     * Withdraw before wake so a runnable client need not compete against
+     * the priority it just lent its peer. */
+    if (!c->service && c->inbox[side].head && c->reading[side]) {
+        c->reading[side] = false;
+        channel_receive_owners(c);
+    }
+    kwait_wake_all(&c->changed[side]);
+    /* A partial service reply is not completion: keep its client's donation
+     * in place until the last fragment, cancellation or peer loss. */
+    if (!c->service || channel_security_readable(c, side) ||
+        c->revoked[0] || c->revoked[1] || !c->open[side ^ 1])
+        kwait_wake_all(&c->receive[side]);
 }
 static bool channel_ui_authority(struct process *p)
 {
@@ -113,6 +206,7 @@ void channel_release(struct desktop_description *d)
     if (receiver && receiver->focused) task_focus(0);
     irq_restore(f);
     c->open[side] = false;
+    channel_receive_owners(c);
     struct channel_message *m = c->inbox[side].head;
     while (m) {
         struct channel_message *next = m->next;
@@ -121,8 +215,8 @@ void channel_release(struct desktop_description *d)
         m = next;
     }
     c->inbox[side] = (struct channel_queue){ 0 };
-    kwait_wake_all(&c->changed[0]);
-    kwait_wake_all(&c->changed[1]);
+    channel_wake(c, 0);
+    channel_wake(c, 1);
     if (net_fd_changed) net_fd_changed(0, 0);
     if (w32_changed_wake) w32_changed_wake();
     if (c->service) channel_security_discard(c);
@@ -180,6 +274,8 @@ int channel_pair(struct process *p, int32_t fds[2])
         c->subjects[i] = p->subject;
         c->generation[i] = generation;
         kwait_init(&c->changed[i]);
+        kwait_init(&c->receive[i]);
+        c->receive[i].owner_preemptible = true;
     }
     c->security_next=security_channels; security_channels=c;
     desktop_objects.channels++;
@@ -282,7 +378,7 @@ int channel_send(struct process *p, int32_t fd, uint32_t message, uint32_t flags
         if (c->service) {
             err=channel_security_frame(c,d->u.endpoint.side,w);
             if (!err) {
-                kwait_wake_all(&c->changed[peer]);
+                channel_wake(c, peer);
                 if (net_fd_changed) net_fd_changed(0,0);
                 if (w32_changed_wake) w32_changed_wake();
                 /* sec-own: PID 1 serves OWNER in its maintenance turn; wake
@@ -302,14 +398,13 @@ int channel_send(struct process *p, int32_t fd, uint32_t message, uint32_t flags
              * polling never grant a boost. Identify the endpoint's UI thread,
              * not an arbitrary first thread in its process. */
             uint32_t f = irq_save();
-            c->receiver[d->u.endpoint.side].id = g_current->id;
-            c->receiver[d->u.endpoint.side].generation = g_current->generation;
+            channel_sent(c, d->u.endpoint.side);
             struct task *receiver = channel_receiver(c, peer);
             if (receiver && (hints & CIUKI_CHANNEL_FOCUS)) task_focus(receiver);
             if (receiver && (hints & CIUKI_CHANNEL_UNFOCUS) && receiver->focused) task_focus(g_current);
             if (hints & CIUKI_CHANNEL_INPUT) task_input_delivered(receiver);
             irq_restore(f);
-            kwait_wake_all(&c->changed[peer]);
+            channel_wake(c, peer);
             if (net_fd_changed) net_fd_changed(0, 0);
             if (w32_changed_wake) w32_changed_wake();
             op->message = 0;
@@ -362,6 +457,11 @@ int channel_recv(struct process *p, int32_t fd, uint32_t message, uint32_t flags
     if (t) { t->operation = &op; t->cleanup = channel_receive_cleanup; }
     struct channel *c = d->u.endpoint.channel;
     unsigned side = d->u.endpoint.side;
+    /* An idle poller must not replace the thread that already dequeued this
+     * request. Bind a different handler only when it actually receives data. */
+    bool handling = c->service ? side == 1 && c->exchange && c->admitted : c->reading[side ^ 1];
+    if (!handling) channel_receiving(c, side);
+    else channel_receive_owners(c);
     for (;;) {
         if (!security_process_live(p)) { err = -EACCES; break; }
         channel_security_timeout(c);
@@ -373,6 +473,7 @@ int channel_recv(struct process *p, int32_t fd, uint32_t message, uint32_t flags
             channel_security_message(c,side,&out);
             err=copy_to_user(message,&out,sizeof(out));
             if (!err) {
+                if (side==1) channel_receiving(c,side);
                 /* Pinned copy cannot yield: first server copy and CANCEL
                  * serialize at this transport admission boundary. */
                 if (side==1) c->admitted=true;
@@ -383,7 +484,7 @@ int channel_recv(struct process *p, int32_t fd, uint32_t message, uint32_t flags
                     c->body_pages[0][page]=0;
                 }
                 if (side==0 && c->drained[side]) channel_security_discard(c);
-                kwait_wake_all(&c->changed[side]);
+                channel_wake(c, side);
                 if (net_fd_changed) net_fd_changed(0,0);
                 err=1;
             }
@@ -404,8 +505,7 @@ int channel_recv(struct process *p, int32_t fd, uint32_t message, uint32_t flags
             if (err > 0) {
                 err = copy_to_user(message, &out, sizeof(out));
                 if (!err) {
-                    c->receiver[side].id = g_current->id;
-                    c->receiver[side].generation = g_current->generation;
+                    channel_receiving(c,side);
                     for (unsigned i = 0; i < out.fd_count; i++) {
                         p->fds[out.fds[i]] = (struct proc_fd){ &m->attachments[i]->object, FD_CLOEXEC };
                         m->attachments[i] = 0;
@@ -413,9 +513,12 @@ int channel_recv(struct process *p, int32_t fd, uint32_t message, uint32_t flags
                     q->head = m->next;
                     if (!q->head) q->tail = 0;
                     q->count--; desktop_objects.messages--;
+                    if (!c->service) {
+                        if (c->outbound[side]) c->outbound[side]--;
+                    }
                     if (c->service && side==1) c->admitted=true;
                     if (c->service && side==0 && !q->count) channel_security_discard(c);
-                    kwait_wake_all(&c->changed[side]);
+                    channel_wake(c, side);
                     if (net_fd_changed) net_fd_changed(0, 0);
                     channel_message_free(m);
                     err = 1;
@@ -427,9 +530,22 @@ int channel_recv(struct process *p, int32_t fd, uint32_t message, uint32_t flags
          * Authentication leases are already revoked; service channels above
          * discard unadmitted work/replies and never drain after revocation. */
         if (!c->open[side ^ 1] || c->revoked[side^1]) { err = 0; break; }
+        c->reading[side] = true;
+        channel_receive_owners(c);
         if ((flags & DONTWAIT) || (d->flags & O_NONBLOCK)) { err = -EAGAIN; break; }
         if (channel_interrupted(p)) { err = -EINTR; break; }
-        kwait_wait_until(&c->changed[side], channel_receive_ready, &op, UINT64_MAX);
+        kwait_wait_until(&c->receive[side], channel_receive_ready, &op, UINT64_MAX);
+    }
+    /* libreg's deadline-aware transport polls with DONTWAIT and sleeps
+     * between attempts. As with VFS reservation polling, its dependency must
+     * survive those sleeps. Reply completion revokes it by queue identity. */
+    if (ksync_depend) {
+        if (err == -EAGAIN && c->receive[side].owner)
+            ksync_depend(c->receive[side].owner, &c->receive[side], KSYNC_DEPEND_CHANNEL);
+        else if (g_current->depend_object == &c->receive[side]) ksync_depend(0, 0, 0);
+    }
+    if (!c->service && err != -EAGAIN) {
+        channel_reading_done(c, side);
     }
     if (t) { t->operation = 0; t->cleanup = 0; }
     channel_receive_cleanup(&op);
@@ -539,7 +655,8 @@ void channel_fd_closed(struct process *p, struct proc_object *object)
             (c->service || !channel_endpoint_inherited(p, d, c->subjects[side]))) {
             c->revoked[side] = true;
             if (c->service) channel_security_discard(c);
-            kwait_wake_all(&c->changed[0]); kwait_wake_all(&c->changed[1]);
+            channel_receive_owners(c);
+            channel_wake(c, 0); channel_wake(c, 1);
             channel_security_reclaim(c);
         }
     }
@@ -624,6 +741,28 @@ int channel_poll_events(struct desktop_description *d)
     if (!c->open[side ^ 1] || revoked) events |= POLLHUP;
     return events;
 }
+/* Called only for an actual blocking POLLIN wait, after poll's readiness
+ * pass. Querying readiness (including timeout=0) must have no donation side
+ * effects. The retained description, not an fd number, is the identity. */
+bool channel_poll_depend(struct desktop_description *d, bool waiting)
+{
+    if (!ksync_depend) return false;
+    struct channel *c = d->u.endpoint.channel;
+    unsigned side = d->u.endpoint.side;
+    if (waiting) {
+        if (!c->service) c->reading[side] = true;
+        channel_receive_owners(c);
+        if (c->receive[side].owner) {
+            ksync_depend(c->receive[side].owner, &c->receive[side], KSYNC_DEPEND_CHANNEL);
+            if (g_current->depend_object == &c->receive[side]) g_current->depend_until_wake = true;
+            return g_current->depend_object == &c->receive[side];
+        }
+    } else {
+        if (g_current->depend_object == &c->receive[side]) ksync_depend(0, 0, 0);
+        channel_reading_done(c, side);
+    }
+    return false;
+}
 
 /* Initial controller-installed handoff; ordinary inheritance never calls it.
  * No delivery/old request can survive the initial binding change. */
@@ -684,7 +823,7 @@ int channel_kernel_notify(struct proc_object *end, const void *data, uint32_t le
     if (q->tail) q->tail->next=m; else q->head=m;
     q->tail=m; q->count++;
     desktop_objects.messages++;
-    kwait_wake_all(&c->changed[peer]);
+    channel_wake(c, peer);
     if (net_fd_changed) net_fd_changed(0,0);
     if (w32_changed_wake) w32_changed_wake();
     return 1;
@@ -739,6 +878,7 @@ static void channel_security_discard(struct channel *c)
     c->delivered[0]=c->delivered[1]=0;
     c->drained[0]=c->drained[1]=false;
     c->replying=false;
+    channel_receive_owners(c);
 }
 static void channel_security_timeout(struct channel *c)
 {
@@ -746,7 +886,7 @@ static void channel_security_timeout(struct channel *c)
     if (!security_subject_live(c->subjects[0]) || !security_subject_live(c->subjects[1]) ||
         ((!c->admitted || (c->replying && !c->complete[1])) && g_ticks>=c->deadline)) {
         channel_security_discard(c); c->revoked[0]=c->revoked[1]=true;
-        kwait_wake_all(&c->changed[0]); kwait_wake_all(&c->changed[1]);
+        channel_wake(c, 0); channel_wake(c, 1);
     }
 }
 static int channel_security_server_fd(const struct channel *c, const struct process *p)
@@ -783,7 +923,8 @@ void channel_security_revoke(struct process *p)
         for (unsigned side=0;side<2;side++) if (c->subjects[side]==p->subject) {
             c->revoked[side]=true;
             if (c->service) channel_security_discard(c);
-            kwait_wake_all(&c->changed[0]); kwait_wake_all(&c->changed[1]);
+            channel_receive_owners(c);
+            channel_wake(c, 0); channel_wake(c, 1);
         }
         if (c->revoked[0] || c->revoked[1]) channel_security_reclaim(c);
     }
@@ -857,6 +998,7 @@ static int channel_security_frame(struct channel *c, unsigned side, const struct
     }
     c->received[side]+=h[9];
     if (c->received[side]==h[13]) c->complete[side]=true;
+    channel_sent(c, side);
     return 0;
 }
 static void channel_security_message(struct channel *c, unsigned side, struct ciuki_message *out)
@@ -908,7 +1050,7 @@ int channel_security_link(struct process *p, uint32_t operation, const struct ci
         /* Also drop late replies for admitted/unknown cancellation. An admitted
          * worker's retained subject revokes and its durable protocol recovers. */
         channel_security_discard(c); c->revoked[0]=c->revoked[1]=true;
-        kwait_wake_all(&c->changed[0]); kwait_wake_all(&c->changed[1]);
+        channel_wake(c, 0); channel_wake(c, 1);
         channel_security_reclaim(c);
         return 0;
     }
@@ -931,7 +1073,7 @@ int channel_security_link(struct process *p, uint32_t operation, const struct ci
                 c->revoked[0] || c->revoked[1] || !security_subject_live(c->subjects[0])) continue;
             int fd=channel_security_server_fd(c,p);
             if (fd<0) continue;
-            c->accepted=true; channel_link_output(c,1,fd,out); return 0;
+            c->accepted=true; channel_receiving(c,1); channel_link_output(c,1,fd,out); return 0;
         }
         return -EAGAIN;
     }
@@ -1038,6 +1180,7 @@ int channel_owner_next(struct owner_exchange *exchange,void *body,size_t cap,siz
         c->admitted=true;
         for(unsigned i=0;i<c->received[0];i++) ((uint8_t *)body)[i]=((uint8_t *)P2V(c->body_pages[0][i/PAGE_SIZE]))[i%PAGE_SIZE];
         c->delivered[1]=c->received[0]; c->drained[1]=true;
+        channel_receiving(c,1);
         for(unsigned i=0;i<2;i++) { if(c->body_pages[0][i]) pmm_free(c->body_pages[0][i]); c->body_pages[0][i]=0; }
         return 1;
     }
@@ -1061,7 +1204,7 @@ int channel_owner_reply(struct owner_exchange *exchange,int status,const void *b
         if(e) { channel_security_discard(c); c->revoked[0]=c->revoked[1]=true; return e; }
         offset+=n;
     } while(offset<bytes);
-    kwait_wake_all(&c->changed[0]); if(net_fd_changed) net_fd_changed(0,0); return 0;
+    channel_wake(c,0); if(net_fd_changed) net_fd_changed(0,0); return 0;
 }
 void channel_owner_done(struct owner_exchange *exchange)
 {

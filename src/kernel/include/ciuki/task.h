@@ -88,8 +88,13 @@ struct task {
      * for (sync.c ksync_depend; never a physical device wait). */
     bool share_group, share_lent; /* lent: a member waits for this task */
     uint8_t depend_reason;
+    bool depend_until_wake; /* poll() read wait; reservation sleeps remain persistent */
     struct task *depends_on, *depend_next;
     const void *depend_object;
+    struct kdonor dependency_donor, *donors;
+    /* Nonrecursive sync graph work list; used only under irq_save. */
+    struct task *sync_next;
+    bool sync_queued;
     /* f1-101: a registered producer of an audio stream that the mixer finds
      * behind its target lead (task.c producer table), and the boost level it
      * holds while the producer CPU budget allows (0 otherwise). */

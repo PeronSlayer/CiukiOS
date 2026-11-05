@@ -38,6 +38,8 @@ static _Atomic unsigned live_pins;
 static struct file_description regular, directory;
 static struct desktop_description input_description, unsupported_description;
 static struct desktop_description *channel_description;
+bool desktop_object_is_channel(const struct proc_object *o)
+{ return channel_description && o==&channel_description->object; }
 static _Atomic unsigned input_pending;
 struct proc_thread *proc_thread_for(const struct task *t) { (void)t; thread.process=&client; return &thread; }
 struct process *proc_current(void) { return &client; }

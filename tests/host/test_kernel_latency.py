@@ -429,6 +429,7 @@ static void test_irq_restore(uint32_t f) {
                 ('acc_serialcap_test.c', []),
                 ('scheduler_priorities_test.c', []),
                 ('control_display_wait_test.c', ['apps/control/display.c']),
+                ('channel_donation_test.c', ['apps/control/display.c']),
                 ('timer_audio_load_test.c', []),
                 ('fs/wait_latency_test.c', []),
                 ('fs/publish_fifo_test.c', []),
@@ -453,8 +454,8 @@ static void test_irq_restore(uint32_t f) {
                                 '-fsanitize=address,undefined', '-I', str(ROOT / 'src/kernel/include'),
                                 *(['-fsanitize-coverage=trace-pc-guard'] if unit == 'dos_foreground_share_test.c' else []),
                                 '-I', str(temp),
-                                *(poll_includes if unit == 'control_display_wait_test.c' else []),
-                                *(['-idirafter', str(ROOT / 'sdk/sysroot-overlay/include')] if unit == 'control_display_wait_test.c' else []),
+                                *(poll_includes if unit in ('control_display_wait_test.c', 'channel_donation_test.c') else []),
+                                *(['-idirafter', str(ROOT / 'sdk/sysroot-overlay/include')] if unit in ('control_display_wait_test.c', 'channel_donation_test.c') else []),
                                 str(ROOT / 'tests/host' / unit),
                                 *(str(ROOT / path) for path in extra),
                                 str(ROOT / 'src/kernel/lib/fmt.c'), '-o', str(binary)], check=True)

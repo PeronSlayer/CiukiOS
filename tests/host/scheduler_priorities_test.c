@@ -432,7 +432,9 @@ static void device_donation_recovery(void)
         struct kwaiter waiter = {.task = &hog, .queue = &queue, .donating = true};
         if (!kind) ksync_depend(&normal, &queue, KSYNC_DEPEND_IO);
         else {
-            queue.head = waiters = &waiter; hog.waiting_on = &queue;
+            queue.head = waiters = &waiter;
+            hog.waiting_on = &queue;
+            donor_add(&waiter.donor, &hog, &normal); /* synthetic wait's incoming index */
             donation_update(&normal);
         }
         CHECK(normal.inherited_priority == CIUKI_SCHED_NORMAL);
@@ -441,7 +443,7 @@ static void device_donation_recovery(void)
         CHECK(hog.state == T_BLOCKED && !hog.device_demoted && hog.effective_priority == SCHED_DEVICE);
         CHECK(normal.inherited_priority == SCHED_DEVICE && g_current == &normal);
         if (!kind) { running(&hog); ksync_depend(0, 0, 0); hog.state = T_BLOCKED; }
-        else { waiters = 0; hog.waiting_on = 0; donation_update(&normal); }
+        else wait_unlink(&waiter);
         CHECK(!normal.inherited_priority);
     }
     puts("fx-dossched blocked device recovery: real kwait/reservation donation raises the runnable owner before waiter wake PASS");

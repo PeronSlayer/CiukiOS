@@ -694,6 +694,7 @@ static void cpu_emit(void)
     for (unsigned i = 0; i < inherit_count; i++)
         klog_periodic("[sched] inherit from=%s#%u to=%s#%u level=%u reason=%s count=%u",
             inherits[i].from, inherits[i].from_id, inherits[i].to, inherits[i].to_id, inherits[i].level,
+            inherits[i].reason == KSYNC_DEPEND_CHANNEL ? "channel" :
             inherits[i].reason == KSYNC_DEPEND_CACHE ? "cache" : inherits[i].reason == KSYNC_DEPEND_IO ? "io" : "drive",
             inherits[i].count);
     if (inherit_dropped) klog_periodic("[sched] inherit lost=%u", inherit_dropped);
