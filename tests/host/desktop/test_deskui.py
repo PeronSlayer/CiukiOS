@@ -160,6 +160,8 @@ class DeskuiTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix=name + "-", dir=self.parent) as temp:
             folder = Path(temp)
             env = dict(os.environ, TMPDIR=temp, ASAN_OPTIONS="detect_leaks=0")
+            if name == "native-startup":
+                env['ICONS_IO_LIMIT'] = '65536'  # guest regular-file short transfers
             binary = folder / name
             include = folder / "include/ciuki"
             include.mkdir(parents=True)
@@ -177,7 +179,12 @@ class DeskuiTests(unittest.TestCase):
             result = subprocess.run([str(binary), *([str(output)] if frames else []), *extra],
                                     env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            stdout = result.stdout + (result.stderr if name == "files-transfer" else "")
+            stdout = result.stdout + (result.stderr if name in ("files-transfer", "native-startup") else "")
+            if name == "native-startup":
+                identity = re.search(r'STARTUP identity (pid=\d+ window=0x[0-9a-f]+)', result.stdout)
+                self.assertIsNotNone(identity, stdout)
+                for record in ('[deskui] startup', '[files] startup', '[deskui] first-frame'):
+                    self.assertEqual(result.stderr.count(record+' '+identity[1]+' '), 1, stdout)
             print(stdout.strip())
             if name == "files-ui":
                 from PIL import Image
@@ -350,6 +357,16 @@ class DeskuiTests(unittest.TestCase):
         self.assertIn("PASS Files UI", stdout)
         self.assertEqual(len(digests), 35)   # FM-1: Small Icons plus three thumbnail frames
         self.check_frames(digests, FILES_FRAMES, "FILES")
+
+    def test_native_startup_stages(self):
+        self.run_harness("native-startup", ["tests/host/desktop/native_startup_test.c",
+            "tests/host/desktop/icon_io.c",
+            "tests/host/desktop/fake_vfs.c", "apps/files/app.c", "apps/files/model.c", "apps/files/transfer.c", *TOOLKIT,
+            "apps/desktop/protocol.c", "apps/libdeskui/clipboard.c", "apps/libdeskui/clipstore.c",
+            "tests/host/desktop/resize_transport.c", "tests/host/desktop/resize_client.c",
+            *(f"apps/desktop/{n}.c" for n in ("client", "input", "shell", "autoplay", "autoplay_content",
+                "settings", "power_policy", "settings_io", "wallpaper", "keymap", "folder"))],
+            cflags=("-include", str(ROOT / "tests/host/desktop/replay_base.h"), "-pthread", "-Wl,--wrap=pread"))
 
     def test_files_qemu_script_targets(self):
         """files-qemu-t23 relative moves land on the harness's layout targets."""

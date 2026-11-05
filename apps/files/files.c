@@ -123,15 +123,6 @@ static void close_window(struct files_app *a) { du_window_close(&((struct files_
  * so the desktop presents that frame before it reports the checkpoint. */
 static void checkpoint(struct files_app *a, int stage) { ((struct files_main *)a->user)->checkpoint = stage; }
 
-static int portrait(uint32_t *pixels)
-{
-    FILE *f = fopen("/system/assets/ciuki-portrait.xrgb", "rb");
-    if (!f) return -1;
-    size_t n = fread(pixels, 4, 256 * 256, f);
-    fclose(f);
-    return n == 256 * 256 ? 0 : -1;
-}
-
 static void close_declined(struct files_app *a)
 { du_window_close_reply(&((struct files_main *)a->user)->window,0); }
 static int close_request(struct du_window *w, void *user) { (void)w; return files_close_request(user); }
@@ -429,7 +420,7 @@ int main(int argc, char **argv)
     a->shell_open=shell_open; a->shell_record=shell_record; a->folder_open=open_folder; a->dos_settings=dos_settings;
     a->shell_paths=shell_paths; a->shell_count=shell_count;
     a->global_resource_warnings=!test;
-    a->user = m; a->test = test; a->spawn = launch; a->drop=drop; a->drag_begin=drag_begin; a->drag_status=drag_status; a->close = close_window; a->close_declined=close_declined; a->portrait = portrait;
+    a->user = m; a->test = test; a->spawn = launch; a->drop=drop; a->drag_begin=drag_begin; a->drag_status=drag_status; a->close = close_window; a->close_declined=close_declined;
     a->poll_clipboard=1; a->media_label_key=media_label_key; a->media_label=media_label; a->media_autoplay=media_autoplay; a->media_read=media_read; a->media_remove=media_remove; a->media_blockers=media_blockers;
     a->media_load=media_load; a->media_space=media_space; a->ntfs_status=ntfs_status;
     a->media_defrag=media_defrag; a->media_convert=media_convert; a->media_format=media_format; a->cleanup_fs=fm_native_cleanup_vfs();

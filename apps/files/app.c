@@ -18,6 +18,14 @@
 #include <string.h>
 #include <strings.h>
 #include <time.h>
+#ifdef __linux__ /* Guest ABI macros overlap the host's unistd enumerators. */
+#undef _SC_ARG_MAX
+#undef _SC_OPEN_MAX
+#undef _SC_PAGESIZE
+#undef _SC_THREAD_KEYS_MAX
+#undef _SC_THREAD_STACK_MIN
+#endif
+#include <unistd.h>
 #include <pthread.h>
 #include "../desktop/tz_env.h"
 
@@ -3506,8 +3514,15 @@ int files_presentation_argument(const char *argument)
     return !strcmp(argument,"--open")?1:!strcmp(argument,"--explore")?2:0;
 }
 
+static uint64_t setup_clock(void)
+{
+    struct timespec t;
+    if (clock_gettime(CLOCK_MONOTONIC,&t)) return 0;
+    return (uint64_t)t.tv_sec*1000000000ull+(unsigned)t.tv_nsec;
+}
 int files_setup(struct files_app *a, struct du_ui *u, const struct fm_vfs *fs, const char *path)
 {
+    uint64_t start=setup_clock();
     a->ui = u; u->event = files_event; u->user = a; u->layout = resize_layout;
     a->width = u->canvas.width; a->height = u->canvas.height;
     a->rename_index = -1; a->split = a->width >= 700 ? 180 : 150;
@@ -3557,16 +3572,28 @@ int files_setup(struct files_app *a, struct du_ui *u, const struct fm_vfs *fs, c
     du_add(u, DU_STATUS, W_STATUS, zero, "");
     struct du_widget *rename = du_add(u, DU_EDIT, W_RENAME, zero, "");
     rename->hidden = 1; rename->def = 1;
+    uint64_t widgets=setup_clock();
     if (a->portrait) {
         uint32_t *pixels = malloc(256 * 256 * 4);
         if (pixels && !a->portrait(pixels)) { shrink(pixels, a->ciuki16, 16); shrink(pixels, a->ciuki32, 32); a->ciuki = 1; }
         free(pixels);
+    } else {
+        /* Reuse the toolkit's exact approved portrait conversion. The
+         * address and Places widgets already need it; never read and scale
+         * another 256 KiB copy just for Files. Custom callbacks stay intact. */
+        const uint32_t *small=du_icon_argb(DU_ICON_CIUKI,16), *large=du_icon_argb(DU_ICON_CIUKI,32);
+        if (small && large) {
+            memcpy(a->ciuki16,small,sizeof(a->ciuki16));
+            memcpy(a->ciuki32,large,sizeof(a->ciuki32)); a->ciuki=1;
+        }
     }
+    uint64_t portrait=setup_clock();
     places_build(a);
     favorites_menu(a);
     files_layout(a);
     du_focus(u, W_LIST);
     u->service=files_service;
+    uint64_t layout=setup_clock();
     int worker_error = scan_start(a);
     if (worker_error) return worker_error;
     if (files_navigate(a, path ? path : FM_COMPUTER)) {
@@ -3574,6 +3601,14 @@ int files_setup(struct files_app *a, struct du_ui *u, const struct fm_vfs *fs, c
         if (files_navigate(a, FM_COMPUTER)) return -EIO;
     }
     if (a->media_read && !a->test) du_timer_start(u,T_MEDIA,1000000000u,1);
+    uint64_t end=setup_clock();
+    struct du_icon_stats icons; du_icon_snapshot(&icons);
+    fprintf(stderr,"[files] startup pid=%u window=%p widgets_us=%llu portrait_us=%llu layout_us=%llu scan_us=%llu total_us=%llu icon_reads=%llu icon_bytes=%llu\n",
+        (unsigned)getpid(),(void *)u,
+        (unsigned long long)((widgets-start)/1000),(unsigned long long)((portrait-widgets)/1000),
+        (unsigned long long)((layout-portrait)/1000),(unsigned long long)((end-layout)/1000),
+        (unsigned long long)((end-start)/1000),(unsigned long long)icons.read_requests,
+        (unsigned long long)(icons.store_bytes+icons.portrait_bytes));
     return 0;
 }
 

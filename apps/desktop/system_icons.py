@@ -215,7 +215,7 @@ def payloads():
     used = {r['icon'] for r in rows} - {'process-working-*'}
     used.update(f'process-working-{i:02}' for i in range(32))
     used.add('ciuki')
-    files, manifest = {'tango.cis': data}, []
+    files, manifest = {'tango.cis': data, 'startup.cia': startup_atlas(parsed, rgba, c)}, []
     for name in sorted(set(icons) | {'ciuki', 'ciuki-computer'}):
         identity = name in ('ciuki', 'ciuki-computer')
         haiku = name in SELECTED
@@ -241,7 +241,8 @@ def payloads():
                 entry['png'][str(size)] = {'path': path, 'sha256': sha(files[path])}
         manifest.append(entry)
     files['MANIFEST.JSON'] = (json.dumps({'icons': manifest, 'runtime_composites': {'ciuki-computer': ['computer', 'ciuki']},
-        'store_sha256': record['store_sha256'], 'sizes': [16, 32, 48]}, indent=2, sort_keys=True) + '\n').encode()
+        'store_sha256': record['store_sha256'], 'startup_sha256': sha(files['startup.cia']),
+        'sizes': [16, 32, 48]}, indent=2, sort_keys=True) + '\n').encode()
     files['INVENTORY.JSON'] = INVENTORY.read_bytes()
     return files
 
@@ -250,7 +251,42 @@ def output_names():
     rows = json.loads(INVENTORY.read_text())
     names = {r['icon'] for r in rows} - {'process-working-*'}
     names.update(f'process-working-{i:02}' for i in range(32))
-    return ('MANIFEST.JSON', 'INVENTORY.JSON', *(f'{n}-{s}.png' for n in sorted(names) for s in (16, 32, 48)))
+    return ('MANIFEST.JSON', 'INVENTORY.JSON', 'startup.cia', *(f'{n}-{s}.png' for n in sorted(names) for s in (16, 32, 48)))
+
+
+def startup_atlas(parsed=None, rgba=None, c=None):
+    """Private CIUKIA01 atlas: exact decoded first-frame pixels, <=256 KiB.
+
+    The original lazy CIUKICS1 store remains independently pinned. Native
+    programs load its directory first and its pixels on a matching request,
+    avoiding per-icon I/O and runtime portrait scaling. No source image or
+    icon mapping changes.
+    """
+    c = c or converter()
+    if parsed is None:
+        parsed = c.parse_store(build_store()[0])
+    if rgba is None:
+        _, rgba = portrait_pixels(c)
+    names = ('go-previous', 'go-next', 'go-up', 'edit-cut', 'edit-copy',
+             'edit-paste', 'edit-undo', 'edit-delete', 'document-properties',
+             'format-justify-fill', 'applications-other', 'folder',
+             'preferences-desktop', 'user-desktop', 'drive-harddisk',
+             'drive-optical', 'drive-removable-media', 'media-floppy',
+             'document-new', 'document-open', 'document-save', 'document-print')
+    images = [(name, size, parsed[name][size]) for name in sorted(names) for size in (16, 22, 32)]
+    images += [('ciuki', size, c.area_scale(rgba, 256, size)) for size in (16, 22, 32, 48)]
+    directory, pixels = bytearray(), bytearray()
+    offset = 32 + 80 * len(images)
+    for name, size, image in images:
+        # Pixel storage is little-endian ARGB, matching the i686 renderer.
+        argb = bytearray(image)
+        argb[0::4], argb[2::4] = image[2::4], image[0::4]
+        directory += struct.pack('<64sIIII', name.encode(), size, offset + len(pixels), c.fnv1a(image), 0)
+        pixels += argb
+    total = offset + len(pixels)
+    if len(images) > 128 or total > 256 * 1024:
+        raise ValueError('Startup atlas exceeds its fixed reader budget')
+    return struct.pack('<8sIIIIII', b'CIUKIA01', 1, len(images), offset, total, 0, 0) + directory + pixels
 
 
 def check():

@@ -10,10 +10,12 @@ under build/host; the contact sheet is kept at build/host/icons/contact-sheet-32
 import hashlib
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import re
 import subprocess
+import struct
 import sys
 import tarfile
 import tempfile
@@ -411,6 +413,143 @@ def write_png(ppm, target):
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) +
                        chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+
+
+class StartupIconTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from . import icon_assets
+        (ROOT / 'build/host').mkdir(parents=True, exist_ok=True)
+        cls.temp = tempfile.TemporaryDirectory(prefix='startup-icons-', dir=ROOT / 'build/host')
+        cls.folder = Path(cls.temp.name)
+        cls.atlas = cls.folder / 'startup.cia'
+        cls.icons = icon_assets.load('startup_icons', ROOT / 'apps/desktop/system_icons.py')
+        cls.data = cls.icons.startup_atlas()
+        cls.binary = cls.folder / 'probe'
+        # Match this repository runner's existing ASan/UBSan environment.
+        cls.env = dict(os.environ, TMPDIR=cls.temp.name, ASAN_OPTIONS='detect_leaks=0')
+        cls.flags = [f'-DDU_ICON_STORE_PATH="{icon_assets.store()}"',
+                     f'-DDU_ICON_PORTRAIT_PATH="{icon_assets.portrait()}"',
+                     f'-DDU_ICON_STARTUP_PATH="{cls.atlas}"']
+        subprocess.run(['clang', '-std=c17', '-D_POSIX_C_SOURCE=200809L', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+            '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-ffunction-sections', '-fdata-sections',
+            '-Wl,--gc-sections', '-include', str(ROOT / 'tests/host/desktop/replay_base.h'),
+            '-I', str(ROOT / 'src/kernel/include'), *cls.flags,
+            str(ROOT / 'tests/host/desktop/startup_icons_test.c'), str(ROOT / 'apps/libdeskui/icons.c'),
+            str(ROOT / 'tests/host/desktop/icon_io.c'), '-Wl,--wrap=pread',
+            '-o', str(cls.binary)], check=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.temp.cleanup()
+
+    def probe(self, name, size, legacy=False, env=None):
+        result = subprocess.run([str(self.binary), name, str(size), *(['legacy'] if legacy else [])],
+            capture_output=True, text=True, env={**self.env, **(env or {})}, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        lines = result.stdout.splitlines()
+        return lines[0], dict(pair.split('=') for pair in lines[1].split())
+
+    def setUp(self):
+        self.atlas.write_bytes(self.data)
+
+    def test_exact_pixels_and_read_budget(self):
+        self.assertEqual(self.data, self.icons.startup_atlas())
+        count = struct.unpack_from('<I', self.data, 12)[0]
+        self.assertLessEqual(len(self.data), 256 * 1024)
+        for i in range(count):
+            name, size, _, _, _ = struct.unpack_from('<64sIIII', self.data, 32 + 80 * i)
+            name = name.split(b'\0')[0].decode()
+            with self.subTest(name=name, size=size):
+                actual, stats = self.probe(name, size)
+                expected, _ = self.probe(name, size, legacy=True)
+                self.assertEqual(actual, expected)
+                self.assertEqual((stats['reads'], stats['portrait'], stats['decoded']), ('3', '0', '0'))
+                self.assertEqual(int(stats['bytes']), len(self.data))
+                self.assertLessEqual(int(stats['heap']), 256 * 1024)
+        print(f'PASS startup atlas: {count} exact legacy images, {len(self.data)} bytes, three Linux reads, warm hits issue no I/O')
+
+    def test_guest_read_limit_and_miss_before_hit(self):
+        directory = struct.unpack_from('<I', self.data, 16)[0]
+        expected, _ = self.probe('ciuki', 16, legacy=True)
+        actual, stats = self.probe('ciuki', 16, env={'ICONS_IO_LIMIT': '65536'})
+        self.assertEqual(actual, expected)
+        self.assertEqual((stats['reads'], int(stats['bytes']), stats['portrait'], stats['decoded']),
+                         ('5', len(self.data), '0', '0'))
+        # Both an absent name and an absent size must avoid pixel allocation/I/O.
+        for name, size in (('applications-games', 32), ('folder', 48), ('places/folder', 16)):
+            with self.subTest(name=name, size=size):
+                expected, legacy = self.probe(name, size, legacy=True)
+                actual, miss = self.probe(name, size, env={'ICONS_IO_LIMIT': '65536'})
+                self.assertEqual(actual, expected)
+                overhead = 0 if '/' in name else directory
+                self.assertEqual(int(miss['bytes'])-int(legacy['bytes']), overhead)
+                self.assertEqual(int(miss['heap'])-int(legacy['heap']), overhead)
+                self.assertEqual(int(miss['reads'])-int(legacy['reads']), 0 if '/' in name else 2)
+                self.assertEqual(miss['fds'], legacy['fds'])
+        result = subprocess.run([str(self.binary), 'applications-games', '32'], capture_output=True, text=True,
+            env={**self.env, 'ICONS_IO_LIMIT': '65536', 'ICONS_NEXT_HIT': '1'}, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+        lines = result.stdout.splitlines()
+        before = dict(pair.split('=') for pair in lines[1].split())
+        after = dict(pair.split('=') for pair in lines[2].split())
+        self.assertEqual(after['next'], self.probe('ciuki', 16, legacy=True)[0])
+        self.assertEqual(int(after['reads'])-int(before['reads']), 3)
+        self.assertEqual(int(after['bytes'])-int(before['bytes']), len(self.data)-directory)
+        self.assertEqual(int(after['heap'])-int(before['heap']), len(self.data)-directory)
+        self.assertEqual(after['decoded'], before['decoded'])
+        result = subprocess.run([str(self.binary), 'applications-games', '32'], capture_output=True, text=True,
+            env={**self.env, 'ICONS_IO_LIMIT': '65536', 'ICONS_NEXT_HIT': '1', 'ICONS_REMOVE_ATLAS': '1'}, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+        after = dict(pair.split('=') for pair in result.stdout.splitlines()[2].split())
+        self.assertEqual(after['next'], self.probe('ciuki', 16, legacy=True)[0])
+        self.assertEqual(after['portrait'], '262144')  # failed reopen uses original loader
+        print('PASS guest atlas: five 64 KiB-capped reads; misses retain only directory; later hit loads pixels once')
+
+    def test_missing_corrupt_and_uncached_fallbacks(self):
+        expected, _ = self.probe('ciuki', 16, legacy=True)
+        self.atlas.unlink()
+        self.assertEqual(self.probe('ciuki', 16)[0], expected)
+        for offset, value in ((0, 0), (8, 2), (12, 129), (16, 0), (20, 0), (24, 1),
+                              (32 + 64, 65535), (32 + 68, 1), (32 + 76, 1)):
+            broken = bytearray(self.data)
+            struct.pack_into('<I', broken, offset, value)
+            self.atlas.write_bytes(broken)
+            self.assertEqual(self.probe('ciuki', 16)[0], expected)
+        for data in (b'', self.data[:31], self.data[:-1], bytes(256 * 1024 + 1)):
+            self.atlas.write_bytes(data)
+            self.assertEqual(self.probe('ciuki', 16)[0], expected)
+        for kind in ('unterminated', 'duplicate'):
+            broken = bytearray(self.data)
+            if kind == 'unterminated':
+                broken[32:96] = b'x' * 64
+            else:
+                broken[112:180] = broken[32:100]  # duplicate name/size, retain the next pixel offset
+            self.atlas.write_bytes(broken)
+            self.assertEqual(self.probe('ciuki', 16)[0], expected)
+        # A valid envelope with damaged pixels falls back for that image.
+        broken = bytearray(self.data)
+        name, size, offset, _, _ = struct.unpack_from('<64sIIII', broken, 32)
+        name = name.split(b'\0')[0].decode()
+        broken[offset] ^= 1
+        self.atlas.write_bytes(broken)
+        self.assertEqual(self.probe(name, size)[0], self.probe(name, size, legacy=True)[0])
+        self.atlas.write_bytes(self.data)
+        for name, size in (('folder', 48), ('places/folder', 16), ('applications-games', 32)):
+            self.assertEqual(self.probe(name, size)[0], self.probe(name, size, legacy=True)[0])
+        print('PASS startup atlas: missing, truncated, oversized, corrupt metadata/pixels and uncached icons use the original loader')
+
+    def test_short_interrupted_reads_and_payload_manifest(self):
+        expected, _ = self.probe('ciuki', 16)
+        actual, stats = self.probe('ciuki', 16, env={'ICONS_IO_LIMIT': '257', 'ICONS_IO_INTERRUPT': '1'})
+        self.assertEqual(actual, expected)
+        self.assertGreater(int(stats['reads']), 1)
+        files = self.icons.payloads()
+        self.assertEqual(files['startup.cia'], self.data)
+        self.assertEqual(set(files), set(self.icons.output_names()) | {'tango.cis'})
+        self.assertEqual(json.loads(files['MANIFEST.JSON'])['startup_sha256'], self.icons.sha(self.data))
+        print('PASS startup atlas: interrupted/short reads, image payload inclusion and manifest SHA-256')
+
 
 
 if __name__ == "__main__":

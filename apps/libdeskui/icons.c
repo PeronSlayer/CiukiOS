@@ -36,6 +36,9 @@
 #ifndef DU_ICON_PORTRAIT_PATH
 #define DU_ICON_PORTRAIT_PATH "/system/assets/ciuki-portrait.xrgb"
 #endif
+#ifndef DU_ICON_STARTUP_PATH
+#define DU_ICON_STARTUP_PATH "/system/icons/startup.cia"
+#endif
 
 #define HEADER 48u
 #define ENTRY 16u
@@ -48,6 +51,7 @@ struct cached { struct du_icon icon; uint32_t pixels[]; };
 
 static const unsigned sizes[4] = {16, 22, 32, 48};
 static struct du_icon unavailable;   /* negative cache marker */
+static int startup_used;
 static struct {
     int state;                      /* 0 not opened, 1 open, -1 unavailable */
     int file;
@@ -103,7 +107,7 @@ static int slot_of(unsigned size)
 
 int du_icon_paths(const char *store, const char *portrait)
 {
-    if (S.state || S.ciuki[0] || S.ciuki[1] || S.ciuki[2] || S.ciuki[3]) return -1;
+    if (startup_used || S.state || S.ciuki[0] || S.ciuki[1] || S.ciuki[2] || S.ciuki[3]) return -1;
     if ((store && strlen(store) >= sizeof(S.store)) || (portrait && strlen(portrait) >= sizeof(S.portrait))) return -1;
     if (store) strcpy(S.store, store);
     if (portrait) strcpy(S.portrait, portrait);
@@ -245,6 +249,100 @@ static uint32_t fnv(const uint32_t *px, uint32_t count)
     return h;
 }
 
+/* Private, optional decoded working set (system_icons.py). Keep file buffers
+ * process-local: no writable surface or cross-client cache is introduced.
+ * Explicit test/custom asset paths use only those assets, never this atlas. */
+static struct {
+    int state, file;                /* 1 directory only, 2 pixels loaded, -1 failed */
+    uint8_t *index, *pixels;
+    unsigned count, index_bytes, pixel_bytes;
+    struct { const char *name; struct du_icon icon; uint32_t offset, hash; int checked; } entries[128];
+} warm;
+
+static void startup_fail(void)
+{
+    release(warm.index,warm.index_bytes); release(warm.pixels,warm.pixel_bytes);
+    warm.index=warm.pixels=NULL;
+    if (warm.file>=0) close(warm.file);
+    warm.file=-1; warm.state=-1;
+}
+
+static int startup_index(void)
+{
+    warm.state=-1;
+    warm.file=open(DU_ICON_STARTUP_PATH,O_RDONLY|O_CLOEXEC);
+    if (warm.file<0) return -1;
+    struct stat st;
+    uint8_t header[32];
+    if (fstat(warm.file,&st) || st.st_size<32 || st.st_size>256*1024 ||
+        read_range(warm.file,0,header,sizeof(header),0) || memcmp(header,"CIUKIA01",8) ||
+        le32(header+8)!=1 || !le32(header+12) || le32(header+12)>128 ||
+        le32(header+16)!=32+80*le32(header+12) || le32(header+20)!=(unsigned)st.st_size ||
+        le32(header+16)>(unsigned)st.st_size || le32(header+24) || le32(header+28)) goto fail;
+    warm.count=le32(header+12); warm.index_bytes=le32(header+16);
+    warm.pixel_bytes=(unsigned)st.st_size-warm.index_bytes;
+    warm.index=allocate(warm.index_bytes,0);
+    if (!warm.index) goto fail;
+    memcpy(warm.index,header,sizeof(header));
+    if (read_range(warm.file,32,warm.index+32,warm.index_bytes-32,0)) goto fail;
+    unsigned at=warm.index_bytes;
+    for (unsigned i=0;i<warm.count;i++) {
+        const uint8_t *e=warm.index+32+80*i;
+        unsigned n=le32(e+64), off=le32(e+68);
+        if (!e[0] || !memchr(e,0,64) || slot_of(n)<0 || off!=at ||
+            off>(unsigned)st.st_size || n*n*4>(unsigned)st.st_size-off || le32(e+76)) goto fail;
+        for (unsigned j=0;j<i;j++)
+            if (warm.entries[j].icon.size==n && !strcmp(warm.entries[j].name,(const char *)e)) goto fail;
+        warm.entries[i].name=(const char *)e;
+        warm.entries[i].icon.size=n;
+        warm.entries[i].offset=off-warm.index_bytes;
+        warm.entries[i].hash=le32(e+72);
+        at+=n*n*4;
+    }
+    if (at!=(unsigned)st.st_size) goto fail;
+    warm.state=1; startup_used=1;
+    return 0;
+fail:
+    startup_fail(); return -1;
+}
+
+static const struct du_icon *startup_icon(const char *name,unsigned size)
+{
+    /* Qualified names retain the store's context check. A miss must not
+     * allocate/read the decoded pixel working set, even on the first call. */
+    if (S.store[0] || S.portrait[0] || strchr(name,'/')) return NULL;
+    if (!warm.state && startup_index()) return NULL;
+    if (warm.state<0) return NULL;
+    for (unsigned i=0;i<warm.count;i++) if (warm.entries[i].icon.size==size && !strcmp(warm.entries[i].name,name)) {
+        if (warm.state==1) {
+            if (warm.file<0) {
+                struct stat st;
+                warm.file=open(DU_ICON_STARTUP_PATH,O_RDONLY|O_CLOEXEC);
+                if (warm.file<0 || fstat(warm.file,&st) ||
+                    st.st_size!=(off_t)(warm.index_bytes+warm.pixel_bytes)) {
+                    startup_fail(); return NULL;
+                }
+            }
+            warm.pixels=allocate(warm.pixel_bytes,0);
+            if (!warm.pixels || read_range(warm.file,warm.index_bytes,warm.pixels,warm.pixel_bytes,0)) {
+                startup_fail(); return NULL;
+            }
+            close(warm.file); warm.file=-1; warm.state=2;
+            for (unsigned j=0;j<warm.count;j++)
+                warm.entries[j].icon.argb=(const uint32_t *)(warm.pixels+warm.entries[j].offset);
+        }
+        if (!warm.entries[i].checked) {
+            warm.entries[i].checked=fnv(warm.entries[i].icon.argb,size*size)==warm.entries[i].hash ? 1 : -1;
+            if (warm.entries[i].checked>0) S.stats.cached++;
+        }
+        return warm.entries[i].checked>0 ? &warm.entries[i].icon : NULL;
+    }
+    /* Leave the fallback loader its original descriptor budget. Metadata
+     * stays useful for a later hit without keeping this optional file open. */
+    if (warm.file>=0) { close(warm.file); warm.file=-1; }
+    return NULL;
+}
+
 /* Decode stored image k (size x size) into out; scaled images recurse once. */
 static int decode(unsigned k, uint32_t *out, unsigned size, int depth)
 {
@@ -301,6 +399,8 @@ const struct du_icon *du_icon(const char *tango_name, unsigned size)
 {
     int slot = slot_of(size);
     if (!tango_name || slot < 0) return NULL;
+    const struct du_icon *ready=startup_icon(tango_name,size);
+    if (ready) return ready;
     if (!strcmp(tango_name, DU_ICON_CIUKI)) return ciuki(slot);
     if (open_store()) return NULL;
     int n = find(tango_name);

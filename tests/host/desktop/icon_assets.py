@@ -51,4 +51,11 @@ def portrait():
 
 def defines():
     """Compiler flags that make icons.c use the pinned host copies."""
-    return [f'-DDU_ICON_STORE_PATH="{store()}"', f'-DDU_ICON_PORTRAIT_PATH="{portrait()}"']
+    return [f'-DDU_ICON_STORE_PATH="{store()}"', f'-DDU_ICON_PORTRAIT_PATH="{portrait()}"',
+            f'-DDU_ICON_STARTUP_PATH="{startup()}"']
+
+
+def startup():
+    icons = load("host_startup_icons", ROOT / "apps/desktop/system_icons.py")
+    data = icons.startup_atlas()
+    return _fresh(FOLDER / "startup.cia", hashlib.sha256(data).hexdigest(), lambda: data)
