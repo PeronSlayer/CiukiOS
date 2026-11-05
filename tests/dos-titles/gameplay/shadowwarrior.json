@@ -36,9 +36,6 @@
   ],
   "play": [
     "esc",
-    {
-      "wait": 2
-    },
     "up",
     "ctrl"
   ],
@@ -47,7 +44,7 @@
     {
       "wait": 4
     },
-    "up",
+    "q",
     {
       "wait": 2
     },
@@ -74,5 +71,12 @@
     190,
     38
   ],
-  "verified": true
+  "verified": false,
+  "idle": [
+    "esc",
+    {
+      "wait": 4
+    }
+  ],
+  "gameplay_note": "fx-swcal: movement/attack and mouse input are captured before the blocking menu or quit dialog. Observe audio there instead of leaving the player exposed to enemies for 30 seconds; continue the existing quit route without reopening gameplay. Lead must verify survival, audio and clean return. img23 reached health 62, then Up/Enter entered New Game and the player died. Use the Q shortcut independently of cursor position."
 }

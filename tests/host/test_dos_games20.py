@@ -108,6 +108,49 @@ def ready_title(root, ident='heretic', image_sha='a' * 64):
 
 
 class CatalogTests(unittest.TestCase):
+    def test_safe_observation_captures_live_input_before_menu_and_keeps_exit_checks(self):
+        title, _ = games.title_for('doom')
+        safe = {**title, 'idle': title['quit'][:2],
+                'gameplay_note': 'Observe audio in the quit dialog after movement and attack.'}
+        games.validate_gameplay_note(safe)
+        case = games.acceptance_case(safe)
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
+            root = catalog_root(tmp)
+            save_title(root, safe)
+            acceptance.validate_case(case, root)
+        steps = {s.get('name'): s for s in case['steps']}
+        actions = steps['play']['actions']
+        capture = actions.index({'screendump': 'active-gameplay'})
+        self.assertEqual(actions[:capture], games.input_actions(title['play']) + [
+            {'mouse': {'dx': 40, 'dy': -12, 'button': 'left'}, 'pause': 1},
+            {'mouse': {'dx': -40, 'dy': 12}, 'pause': 1}])
+        self.assertEqual(actions[capture + 1:], games.input_actions(safe['idle']) + [{'sleep': 30}])
+        self.assertEqual(steps['quit']['actions'], games.input_actions(['y']))
+        original = {s.get('name'): s for s in games.acceptance_case(title)['steps']}
+        for name in ('gameplay', 'digital', 'opl', 'returned', 'cleanup', 'desktop'):
+            self.assertEqual(steps[name], original[name])
+        # A single-player menu does not pause an IPX game. Full exit remains.
+        pair = {s.get('name'): s for s in games.acceptance_case(safe, 'host')['steps']}
+        self.assertEqual(pair['play'], {s.get('name'): s for s in games.acceptance_case(title, 'host')['steps']}['play'])
+        self.assertEqual(pair['quit']['actions'], games.input_actions(title['quit']))
+
+    def test_safe_observation_validates_inputs_note_and_exit_prefix_in_catalog(self):
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
+            root = catalog_root(tmp)
+            title, _ = games.title_for('doom', root)
+            title.update(idle=title['quit'][:2], gameplay_note='Hold the quit dialog while the audio window completes.')
+            save_title(root, title)
+            games.load(root)
+            for changes in ({'idle': []}, {'idle': ['made-up']}, {'idle': ['esc']},
+                            {'idle': title['quit']}, {'gameplay_note': ''}, {'gameplay_note': 42}):
+                with self.subTest(changes=changes):
+                    save_title(root, {**title, **changes})
+                    with self.assertRaises(ValueError):
+                        games.load(root)
+            changed = dict(title); del changed['gameplay_note']; save_title(root, changed)
+            with self.assertRaisesRegex(ValueError, 'safe idle requires gameplay_note'):
+                games.load(root)
+
     def test_all_dos_and_ipx_returns_check_desktop_after_resource_dismissal(self):
         suite = json.loads((ROOT / 'tests/suites/acc-t23.json').read_text())
         recipes = []
@@ -524,6 +567,55 @@ class CatalogTests(unittest.TestCase):
 
 
 class FrameTests(unittest.TestCase):
+    def test_screen_barrier_holds_following_keys_through_slow_fades_and_fails_closed(self):
+        spec = {'region': [10, 10, 20, 20], 'sha256': 'a' * 64, 'timeout': 10}
+        action = {'wait_screen': spec}
+        acceptance.validate_action(action, 'visual barrier')
+        games.validate_inputs(['esc', action, 'up'])
+        self.assertEqual(games.input_actions(['esc', action, 'up'])[1], action)
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
+            session = acceptance.Session(games.acceptance_case(games.load()[0][0]), '12345678', Path(tmp))
+            session.launched = 0
+            item, key = session._expand([action, {'keys': ['up']}])
+            session.ctx = {'queue': [key]}
+            # Preview, unreadable frame, partial fade, briefly matching frame,
+            # another fade, then the expected region held for a full second.
+            with patch.object(session, '_pace_hash', side_effect=['b' * 64, None, 'c' * 64,
+                                                                 'a' * 64, 'b' * 64,
+                                                                 'a' * 64, 'a' * 64, 'a' * 64]):
+                for now in (0, 1, 3, 4, 5, 6, 6.5):
+                    session._perform(item, None, now)
+                    self.assertIs(session.ctx['queue'].pop(0), item)
+                    self.assertEqual(session.ctx['queue'], [key])
+                self.assertEqual(session._perform(item, None, 7), 0)
+            self.assertEqual(session.ctx['queue'], [key])
+            self.assertEqual(session.state[0]['stimuli'][-1]['result'], 'matched')
+            # A new barrier has its own deadline; timeouts never send more keys.
+            item = session._expand([action])[0]
+            with patch.object(session, '_pace_hash', return_value=None):
+                session._perform(item, None, 20)
+                self.assertIs(session.ctx['queue'].pop(0), item)
+                with self.assertRaisesRegex(acceptance.StepFailure, 'wait_screen timed out'):
+                    session._perform(item, None, 30)
+                self.assertEqual(session.ctx['queue'], [key])
+            # A delayed host tick cannot turn a match after the bound into success.
+            item['matched_since'] = 28
+            with patch.object(session, '_pace_hash', return_value=spec['sha256']):
+                with self.assertRaisesRegex(acceptance.StepFailure, 'wait_screen timed out'):
+                    session._perform(item, None, 31)
+            self.assertEqual(action, {'wait_screen': spec})  # runtime state stays out of recipe identity
+        for bad in ({}, {**spec, 'timeout': True}, {**spec, 'timeout': float('nan')},
+                    {**spec, 'timeout': 121}, {**spec, 'sha256': 'bad'},
+                    {**spec, 'region': [0, 0, 0, 1]}, {**spec, 'extra': 1}):
+            with self.subTest(spec=bad), self.assertRaises(res.Refusal):
+                games.validate_inputs(['esc', {'wait_screen': bad}])
+        with self.assertRaises(res.Refusal):
+            acceptance.validate_action({**action, 'keys': ['up']}, 'mixed barrier')
+        with self.assertRaisesRegex(ValueError, 'at most 600'):
+            games.validate_inputs(['esc', *[{'wait_screen': {**spec, 'timeout': 120}} for _ in range(6)]])
+        with self.assertRaises(ValueError):
+            games.validate_inputs(['esc', {'wait': 2, 'wait_screen': spec}])
+
     def test_mouse_actions_use_balanced_real_qmp_events(self):
         action = {'mouse': {'dx': 40, 'dy': -12, 'button': 'left'}, 'hold': 0.01}
         acceptance.validate_action(action, 'mouse fixture')

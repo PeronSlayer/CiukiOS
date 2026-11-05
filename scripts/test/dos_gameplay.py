@@ -32,11 +32,13 @@ def validate_steps(value, title):
     if role is not None:
         fields |= {'role', 'args', 'executable'}
         cal.require(role in ROLES and title['lan'] is not None, 'IPX host/join title required')
-    cal.require(isinstance(value, dict) and fields <= set(value) <= fields | ({'start'} if role else {'start', 'begin'}), 'gameplay step file fields')
+    optional = {'start'} if role else {'start', 'begin', 'idle', 'gameplay_note'}
+    cal.require(isinstance(value, dict) and fields <= set(value) <= fields | optional, 'gameplay step file fields')
     cal.require(type(value['schema_version']) is int and value['schema_version'] == 1 and value['title'] == title['id']
                 and value['profile'] == cal.PROFILE, 'gameplay step identity')
     for phase in phases(value):
         games.validate_inputs(value[phase])
+    games.validate_gameplay_note(value)
     if role:
         lan = {r + '_' + k: None for r in ROLES for k in ('args', 'executable', 'input')}
         lan.update({role + '_args': value['args'], role + '_executable': value['executable'], role + '_input': value['enter']})
@@ -50,15 +52,18 @@ def validate_steps(value, title):
 
 
 def phases(value):
-    """The input phases a step file or title carries; `start` only when present (an absent
-    `start` keeps the step identity and the generated case of a title unchanged)."""
-    return (('start',) if 'start' in value else ()) + ('enter',) + (('begin',) if 'begin' in value else ()) + ('play', 'quit')
+    """Optional input phases exist only when carried by the step file or title."""
+    return (tuple(p for p in ('start',) if p in value) + ('enter',)
+            + tuple(p for p in ('begin',) if p in value) + ('play',)
+            + tuple(p for p in ('idle',) if p in value) + ('quit',))
 
 
 def with_inputs(title, value):
     """The title with the step file's input phases; a `start` the step file does not have is dropped."""
-    title = {k: v for k, v in title.items() if k not in ('start', 'begin')}
+    title = {k: v for k, v in title.items() if k not in ('start', 'begin', 'idle', 'gameplay_note')}
     title = {**title, **{p: value[p] for p in phases(value)}}
+    if 'gameplay_note' in value:
+        title['gameplay_note'] = value['gameplay_note']
     if 'role' in value:
         role = value['role']
         title['lan'] = {**title['lan'], role + '_args': value['args'], role + '_executable': value['executable'], role + '_input': value['enter']}
@@ -227,10 +232,12 @@ class Session(acceptance.Session):
         of the screen as that input meets it, so the lead reviews every screen of the route.
         The recipe, its pacing and the acceptance case are unchanged; acceptance never dumps."""
         step = self.steps[self.index]['name']
-        if step in INPUT_STEPS and ('chord' in item or 'sleep' in item):
+        if step in INPUT_STEPS and ('chord' in item or 'sleep' in item
+                                    or ('wait_screen' in item and 'deadline' not in item)):
             ctx = self.input_screens.setdefault(step, [0])
             ctx[0] += 1
-            what = '+'.join(item['chord']) if 'chord' in item else 'w%g' % item['sleep']
+            what = ('+'.join(item['chord']) if 'chord' in item else
+                    'w%g' % item['sleep'] if 'sleep' in item else 'wait-screen')
             name = 'input-%02d-%s-%02d-%s.png' % (self.index, step, ctx[0], re.sub('[^a-z0-9.+-]', '-', what.lower()))
             qmp.command('screendump', {'filename': str(self.directory / name), 'format': 'png'})
             if self.role:
@@ -366,6 +373,7 @@ def dispatch(args, root=games.ROOT):
             path.parent.mkdir(parents=True, exist_ok=True)
             cal.write_json(path, {'schema_version': 1, 'title': args.title, 'profile': cal.PROFILE,
                                   **{p: title[p] for p in phases(title)},
+                                  **({'gameplay_note': title['gameplay_note']} if 'gameplay_note' in title else {}),
                                   'region': [0, 32, 640, 336], 'verified': False})
         print('Gameplay step file (never overwritten):', path)
         return 0
@@ -400,7 +408,7 @@ def role_draft(title, role):
     return {'schema_version': 1, 'title': ident, 'profile': cal.PROFILE, 'role': role,
             'args': lan[role + '_args'] if lan[role + '_args'] is not None else args,
             'executable': lan[role + '_executable'] or executable,
-            **{p: title[p] for p in phases(title) if p != 'begin'},
+            **{p: title[p] for p in phases(title) if p not in ('begin', 'idle')},
             'enter': lan[role + '_input'] or title['enter'], 'region': [0, 32, 640, 336], 'verified': False}
 
 
