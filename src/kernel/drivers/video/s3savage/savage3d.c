@@ -917,8 +917,13 @@ static int probe_sample(struct savage3d_device *d,struct render3d_resource *cons
             if (now_us(d)-start>=1000) { e=-ETIMEDOUT; break; }
             if (n==0) {
                 s->color[i]=memory_read(d,true,y*8192+x*4,4);
-                /* 128-byte x 16-row destination tiles, not texture subtiles. */
-                uint32_t off=((y/16)*2+x/32)*2048+(y%16)*128+(x%32)*4;
+                /* Fixed 64x64 ARGB probe: 32x16-pixel tiles containing
+                 * four by two 8x8 subtiles (Mesa 7.7 tileInfo_pro[4],
+                 * corroborated by the T23 img23 physical readings).
+                 * A 128-byte-row layout reads different pixels inside
+                 * each tile; see docs/validation/fx-25-savage-oracle.md. */
+                uint32_t off=((y/16)*2+x/32)*2048+
+                    ((y%16)/8*4+(x%32)/8)*256+((y%8)*8+x%8)*4;
                 s->physical_color[i]=memory_read(d,false,base(target)+off,4);
                 if (v->sample_count==1) {
                     uint32_t texture_offset;

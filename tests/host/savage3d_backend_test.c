@@ -57,12 +57,14 @@ static uint32_t physical3d(uint32_t address,unsigned bytes)
     CHECK(address>=gpu3d.heap.first && (uint64_t)address+bytes<=gpu3d.heap.first+gpu3d.heap.bytes);
     return address-gpu3d.heap.first;
 }
-/* Independent destination tile model: 128 byte rows x 16 rows / tile.
+/* Independent destination tile model: 128 bytes wide x 16 rows / tile,
+ * with row-major 8x8-pixel subtiles (Mesa tileInfo_pro; T23 img23 samples).
  * A tiled aperture is an alias, and its 4/8 KiB pitch is not physical pitch. */
 static uint32_t destination3d(uint32_t base,unsigned pitch,unsigned bytes,unsigned x,unsigned y)
 {
-    unsigned byte_x=x*bytes, tiles=pitch/128;
-    return base+(y/16*tiles+byte_x/128)*2048+(y%16)*128+byte_x%128;
+    unsigned byte_x=x*bytes, tiles=pitch/128, sub=8*bytes;
+    return base+(y/16*tiles+byte_x/128)*2048+
+        ((y%16)/8*(128/sub)+byte_x%128/sub)*(sub*8)+(y%8)*sub+byte_x%sub;
 }
 static uint32_t load3d(uint32_t address,unsigned bytes)
 {
@@ -980,7 +982,7 @@ int main(int argc,char **argv)
     else if (argc==2 && !strcmp(argv[1],"scanout")) { scanout_receipt3d(); scanout_5653d(); resident3d(); }
     else if (argc==2 && !strcmp(argv[1],"cache")) cache_epoch3d();
     else if (argc==2 && !strcmp(argv[1],"power")) { t23_power3d(); t23_img13_3d(); t23_phase2_3d(); }
-    else if (argc==2 && !strcmp(argv[1],"probe2")) { probe2_golden3d(); probe2_decisions3d(); probe2_subtiles3d(); }
+    else if (argc==2 && !strcmp(argv[1],"probe2")) { probe2_destination3d(); probe2_golden3d(); probe2_decisions3d(); probe2_subtiles3d(); }
     else if (argc==2 && !strcmp(argv[1],"color-boundary")) { for (unsigned f=14;f<=17;f++) fullsize3d(64,64,f); }
     else if (argc==2 && !strcmp(argv[1],"probe2-format")) backend3d(0,false);
     else if (argc==2 && !strcmp(argv[1],"probe2-decisions")) probe2_decisions3d();
