@@ -25,11 +25,15 @@ Pro and XP. The [LaCie manual, section 4.1.2](https://www.seagate.com/lacie-cont
 describes that generation's partition wizard, size, drive letter and formatting
 options. These vendor procedures support the Windows 2000/XP workflow;
 the Microsoft guidance above supplies the administrator and protected-volume
-rules. CiukiOS's live-system rescan fallback is its own explicit safety policy.
+rules. CiukiOS follows that live basic-disk workflow on the system disk as well;
+see [fx-diskmgmt2 validation](../validation/fx-diskmgmt2.md).
 
 Repository decision: reuse `pt_*` for MBR/EBR publication and the kernel's
 existing `format_write` for FAT initialization. A partition-editor lease
-does not detach mounted filesystems. The kernel validates every editor write
+keeps mounted filesystems attached. Only a validated deletion may detach its
+idle data target, using the existing VFS clean-unmount and notification path.
+Open handles, active CWDs, pagefiles, dirty cache and active/system volumes
+continue to refuse deletion; there is no forced dismount. The kernel validates every editor write
 as a partition-table sector, preserves boot code, the system/active entries
 and every mounted volume, and rejects overlaps and the LBA28 ceiling. Raw
 system-volume data remain inaccessible through the disk node. Formatting
@@ -61,10 +65,9 @@ Full format reads the surface, as the existing Windows 98-style formatter
 does; it is not a secure erase. Existing data on an explicitly formatted or
 deleted target are destructive by design; unrelated partitions are preserved.
 
-The mounted-system-disk rescan remains unsupported: after creating and
-formatting there, report “Restart the computer to use the new drive”. Boot
-uses the existing partition scanner and mount path. Non-system rescans use
-the existing mount publication path and the first unoccupied letter, including
+The selected-extent rescan supports the mounted system disk without
+restarting. Boot and live attachment share the existing partition scanner
+and mount path. Rescans assign the first unoccupied letter, including
 reserved optical/floppy letters. Failed publication restores any retained
 unmounted identity so its letter remains usable by Terminal FORMAT. Disk
 Management and Terminal FORMAT pass the selected disk/start/count to the kernel
@@ -74,8 +77,31 @@ and sectors untouched. The rescan returns the selected target's letter directly;
 it never publishes every partition merely to find that letter. This enforces
 the amendment's unrelated-data guarantee through the complete format workflow,
 including the existing mount writer, rather than just through FAT initialization.
-No resize, GPT, dynamic disks or new disk
-writer is introduced.
+Formatting, partition-type publication and attachment share one editor
+lease. A private record of the exact empty volume just initialized by the
+kernel proves its integrity, so it is writable when Format completes. Release,
+a new format or an attempted table-sector write inside that extent discards
+the record. A later independent rescan always uses the normal integrity gate.
+The existing media observer's per-letter generation also reports fixed-volume
+mount epochs, with no removable bit or type. An open Files/Computer view
+refreshes on arrival/removal and returns to Computer if its fixed drive was
+deleted. The desktop's existing observer receives the namespace event.
+Data-volume FAT32 formatting uses Microsoft's inclusive sector-count
+cluster-size table (4/8/16/32 KiB through 8/16/32/above 32 GiB). Large fixed
+volumes publish bounded read-only mounts with FSInfo hints intact; the storage
+worker proves mirror integrity and counts unknown free space before enabling
+writes. Dirty ownership checks and recovery resume in bounded worker turns,
+including the final turn, with the volume kept read-only. Cold FAT windows
+use contiguous cache-aware reads per copy; final activation performs bounded
+flag-sector work. Multi-volume deletion reserves and checks the complete
+removed set, including native/Win32 directory pins on FAT and NTFS, before
+detaching any drive. Background recovery requires the live mount's explicit
+write request on unchanged, unleased media and does no I/O during Setup.
+Repair refreshes every frontend's cached metadata before cluster reclamation.
+Chain traversal batches links from one bounded FAT window before yielding;
+deferred C: completion also starts the boot log and pagefile once. See
+[`fx-diskmgmt2` evidence](../validation/fx-diskmgmt2.md).
+No resize, GPT, dynamic disks or new disk writer is introduced.
 
 The lead's failure-atomicity amendment in `docs/directives/fx-diskmgmt.md`
 defines publication as follows. Every unrelated partition's data is never

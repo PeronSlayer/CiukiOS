@@ -28,6 +28,8 @@ struct storage_volume {
     bool present, read_gate, removable, safely_removed;
     bool unformatted; /* retained raw media identity; no FAT namespace */
     bool formatting; /* namespace protected: retained raw-format owner, even while detached */
+    bool write_requested; /* explicit activation authorizes deferred fixed-volume repair */
+    uint32_t write_generation; /* medium on which that authorization was granted */
     bool optical; /* f9-01: Setup C: over the boot CD's image view; disk = ATA slot */
     uint32_t read_sequence, write_sequence;
     uint32_t census_next_ms; /* fx-17b: next background free-count step */
@@ -57,6 +59,12 @@ struct storage_ntfs {
 #define STORAGE_LEASE_REASON 24u
 struct storage_lease {
     bool partition_tool; /* constrained table editor, never Setup publish authority */
+    /* Private proof of the empty FAT just durably initialized by this lease.
+     * Consumed by selected-extent attachment, discarded on release/acquire. */
+    bool formatted;
+    uint32_t format_start;
+    uint32_t format_sectors;
+    uint32_t format_generation;
     uint32_t holder, state, generation; /* state: CIUKI_DISK_LEASE_* */
     uint32_t drive, reasons;            /* published letter index and its mount reasons */
     uint64_t reads, writes, flushes;    /* raw node sectors and flushes */
@@ -86,6 +94,7 @@ struct storage {
     int disk_errors[STORAGE_DISKS];
     bool disks[STORAGE_DISKS], ready, stopped;
     bool writer_running, writer_quiescing; /* protected by vfs namespace */
+    bool bootlog_pending, pagefile_pending; /* one-time services awaiting writable C: */
     unsigned next_drive;
     uint32_t sequence, writer_ticks;
     uint32_t hold_reported[26]; /* fx-23: hold start (+1) already named by storage_hold_watch */
@@ -97,6 +106,22 @@ struct storage {
     struct cdview boot_cd;
     struct storage_disk raw[STORAGE_DISKS];
 };
+/* Namespace lock held (or quiescent host fixture). Fixed volumes retain
+ * type NONE and no removable bit; their mount epoch still changes the
+ * media snapshot so an open Computer view refreshes on attach/detach. */
+static inline uint32_t storage_media_fixed_generation(const struct storage *s,unsigned d)
+{
+    if (!s || !s->ready || d<3 || d>=26) return 0;
+    const struct storage_volume *v=&s->volumes[d];
+    if (v->present && !v->removable && v->fat.mounted && s->vfs.volumes[d]==&v->fat &&
+        v->part.parent && !v->part.parent->quarantined) return s->vfs.generation[d];
+    for (unsigned i=0;i<STORAGE_NTFS;i++) {
+        const struct storage_ntfs *n=&s->ntfs[i];
+        if (n->present && n->drive==d && n->ro.mounted && s->vfs.ro_volumes[d]==&n->ro &&
+            n->ro.dev && !n->ro.dev->quarantined) return s->vfs.generation[d];
+    }
+    return 0;
+}
 /* f9-01: what storage_init activates; pure, so the host suite checks it. */
 struct storage_start_policy {
     bool writer, enable_write, bootlog, pagefile, optical_poller, disk0_system;
@@ -183,6 +208,8 @@ int storage_activate_removable(struct storage *, struct blkdev *);
  * 128-sector step per volume per call, paced to a quarter of the device
  * time it used; returns the number of counts still running. */
 unsigned storage_census_service(struct storage *, uint32_t now_ms);
+void storage_boot_services_start(struct storage *, bool disk_log, bool paging);
+void storage_boot_services_service(struct storage *); /* separate writer turn, never census I/O */
 /* fx-23: name drive reservations held for 2 s or more, once per hold. */
 unsigned storage_hold_watch(struct storage *, uint32_t now_ms);
 /* T23 trial 2ca3b0b6: the boot log, the black box and the write-back all

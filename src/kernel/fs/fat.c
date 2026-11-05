@@ -405,6 +405,7 @@ static int readsec_device(struct fat_volume *v, uint64_t s, void *b) {
         e=window_sector(v,s,&p); if (!e) memcpy(b,p,512);
     } else if (v->preparing) e=blkdev_read(v->dev,v->start+s,1,b);
     else if (v->dev->logical) e=logical_fat_read(v,s,b);
+    else if (v->mount_pending || v->bounded_io) e=cache_read(v->cache,v->dev,v->start+s,b);
     else e=cache_read_ahead(v->cache,v->dev,v->start+s,readahead_count(v,s),b);
     if (e && (e==-FS_EQUARANTINED || v->dev->quarantined)) {
         v->ro_reasons|=FAT_RO_WRITE_ERROR;
@@ -461,16 +462,24 @@ static int publication_begin(struct fat_volume *v) {
  * reads, so a count is never older than the last publication it saw. */
 struct fat_census {
     uint32_t sectors, cursor, started_ms;
+    bool integrity, agree;
+    uint32_t pending, total;
+    uint8_t *runs; /* one bounded contiguous window per FAT copy */
+    struct fat_background *background;
     uint8_t *free;     /* entries free per sector, valid once counted */
     uint32_t *dirty;   /* sectors still to count */
 };
+#define FAT_MOUNT_CENSUS_BYTES (512u*1024u)
+static int census_begin(struct fat_volume *);
 static void census_mark(struct fat_volume *v, uint64_t s) {
     struct fat_census *c=v->census;
     if (!c) return;
     uint64_t base=v->reserved+(uint64_t)v->active_fat*v->fat_sectors;
     if (s<base || s-base>=c->sectors) return;
     uint32_t i=(uint32_t)(s-base);
-    __atomic_or_fetch(&c->dirty[i/32],1u<<(i%32),__ATOMIC_RELEASE);
+    uint32_t bit=1u<<(i%32);
+    if (!(__atomic_fetch_or(&c->dirty[i/32],bit,__ATOMIC_ACQ_REL)&bit))
+        __atomic_add_fetch(&c->pending,1,__ATOMIC_RELEASE);
 }
 static int writesec(struct fat_volume *v, uint64_t s, const void *b) {
     int interrupted=fs_request_check(); if (interrupted) return write_error(v,interrupted);
@@ -2573,10 +2582,8 @@ static int scan_reclaim(struct fat_volume *v, struct fat_scan_state *s) {
     }
     return 0;
 }
-static int scan_volume(struct fat_volume *v, bool repair, bool explicit_check) {
-    v->scan_complete=false;v->scan_fast=false;v->scan_passes=0;
-    v->ro_reasons&=~(FAT_RO_LOST|FAT_RO_COPIES);v->lost_clusters=0;
-    bool agree=true;int e=scan_census(v,repair,&agree);if (e) return e;
+static int scan_after_census(struct fat_volume *v, bool repair, bool explicit_check, bool agree) {
+    int e;
     if (!repair && !explicit_check && cleanbit(v) && agree &&
         !(v->ro_reasons&(FAT_RO_DIRTY|FAT_RO_IO_FLAG|FAT_RO_CORRUPT|FAT_RO_ACTIVE_ONLY))) {
         v->scan_fast=true;v->scan_complete=true;return 0;
@@ -2603,8 +2610,17 @@ static int scan_volume(struct fat_volume *v, bool repair, bool explicit_check) {
 out:
     scan_release(v,&s);return e;
 }
+static int scan_volume(struct fat_volume *v, bool repair, bool explicit_check) {
+    v->scan_complete=false;v->scan_fast=false;v->scan_passes=0;
+    v->ro_reasons&=~(FAT_RO_LOST|FAT_RO_COPIES);v->lost_clusters=0;
+    bool agree=true;int e=scan_census(v,repair,&agree);if (e) return e;
+    return scan_after_census(v,repair,explicit_check,agree);
+}
 /* Explicit diagnostics always check ownership, including clean volumes. */
 int fat_scan(struct fat_volume *v) {
+    if (v->mount_pending) {
+        fat_census_end(v); v->mount_pending=false;
+    }
     uint32_t began=fs_now_ms();
     struct fat_prepare_cache *p=0;
     if (!v->prepare_cache) {
@@ -2621,7 +2637,7 @@ static void mount_notice(struct fat_volume *v, const char *field, unsigned value
     if (klog) klog("[storage] fat mount field=%s value=%u action=ignore start=%llu",
                    field,value,(unsigned long long)v->start);
 }
-static int mount_volume(struct fat_volume *v, struct block_cache *cache, struct blkdev *dev, uint64_t start, uint64_t sectors, bool wr, bool preparing, struct fat_prepare_cache *private) {
+static int mount_volume(struct fat_volume *v, struct block_cache *cache, struct blkdev *dev, uint64_t start, uint64_t sectors, bool wr, bool preparing, bool lazy, struct fat_prepare_cache *private) {
     memset(v,0,sizeof(*v)); v->cache=cache; v->dev=dev; v->start=start; v->sectors=sectors;
     /* fx-dosvm-beta1: a logical provider carries one mount; its FAT window
      * (fx-fatwindow: when its owner attached one) starts empty. */
@@ -2696,14 +2712,14 @@ static int mount_volume(struct fat_volume *v, struct block_cache *cache, struct 
         }
     }
     uint32_t zero=0,one=0;
-    for (unsigned copy=0;copy<(preparing && !private ? v->fats : 1u);copy++) {
+    for (unsigned copy=0;copy<v->fats;copy++) {
         uint32_t z,o;
-        unsigned f=preparing && !private ? copy : v->active_fat;
+        unsigned f=(v->ro_reasons&FAT_RO_ACTIVE_ONLY) ? v->active_fat : copy;
         if ((e=get_copy(v,f,0,&z)) || (e=get_copy(v,f,1,&o))) return e;
         if (z!=((mask(v)&~255u)|v->media) || (v->type==12 ? !eoc(v,o) : (o|(cleanbit(v)|errorbit(v)))!=mask(v))) {
             mount_notice(v,"reserved_entries",f); v->ro_reasons|=FAT_RO_CORRUPT;
         }
-        if (copy && (z!=zero || o!=one)) v->ro_reasons|=FAT_RO_COPIES;
+        if (copy && (z!=zero || ((o^one)&~(cleanbit(v)|errorbit(v))))) v->ro_reasons|=FAT_RO_COPIES;
         zero=z;one=o;
         if (cleanbit(v) && !(one&cleanbit(v))) v->ro_reasons|=FAT_RO_DIRTY;
         if (errorbit(v) && !(one&errorbit(v))) v->ro_reasons|=FAT_RO_IO_FLAG;
@@ -2714,12 +2730,27 @@ static int mount_volume(struct fat_volume *v, struct block_cache *cache, struct 
     v->readonly=v->ro_reasons!=0; v->mounted=true;
     /* Only the removable header path has no windows. No full FAT read or
      * ownership proof is needed to publish a deliberately read-only drive. */
-    v->scan_deferred=preparing && !private;
+    v->mount_pending=lazy && !preparing && v->type==32 &&
+        ((uint64_t)(v->clusters+2)*4>FAT_MOUNT_CENSUS_BYTES || v->sectors>1048576u);
+    v->scan_deferred=(preparing && !private) || v->mount_pending;
     if (v->scan_deferred && v->type!=32) v->free_unknown=true; /* FAT12/16 keep no free-count hint */
     uint32_t scan_begin=fs_now_ms();
     e=v->scan_deferred ? 0 : scan_volume(v,false,false);
     if (!v->scan_deferred) v->scan_ms=fs_now_ms()-scan_begin;
     if (e && e!=-FS_EUCLEAN) { v->mounted=false; return e; }
+    if (v->mount_pending) {
+        /* FSInfo is a free-space hint, never mirror/ownership proof. Large
+         * fixed volumes stay read-only until the worker proves the same
+         * gate as scan_volume, in bounded FAT windows. No mount-time FAT
+         * walk and no dirty/repair writes on an unproved volume. */
+        v->readonly=true; v->scan_extent=2;
+        if (v->free_unknown) v->free_clusters=v->clusters;
+        e=census_begin(v);
+        if (e) { v->mounted=false; return e; }
+        v->census->integrity=true; v->census->agree=true;
+        v->diagnostic="read-only; background integrity check";
+        return 0;
+    }
     if (v->ro_reasons) v->readonly=true;
     if (v->ro_reasons&~(FAT_RO_REQUEST|FAT_RO_DIRTY|FAT_RO_LOST|FAT_RO_IO_FLAG)) {
         context(v,0);fat_revoke_write(v,fat_readonly_reason(v),0);
@@ -2729,25 +2760,28 @@ static int mount_volume(struct fat_volume *v, struct block_cache *cache, struct 
     return 0;
 }
 static int mount_with_windows(struct fat_volume *v, struct block_cache *cache, struct blkdev *dev,
-                              uint64_t start, uint64_t sectors, bool wr, bool preparing) {
+                              uint64_t start, uint64_t sectors, bool wr, bool preparing, bool lazy) {
     uint32_t began=fs_now_ms();memset(v,0,sizeof(*v));
     struct fat_prepare_cache *private=alloc_windows(v);
     if (!private) return -FS_ENOMEM;
-    int e=mount_volume(v,cache,dev,start,sectors,wr,preparing,private);
+    int e=mount_volume(v,cache,dev,start,sectors,wr,preparing,lazy,private);
     v->prepare_cache=0;
     fs_contig_free(private,sizeof(*private));
     v->mount_ms=fs_now_ms()-began;
     return e;
 }
 int fat_mount(struct fat_volume *v, struct block_cache *cache, struct blkdev *dev, uint64_t start, uint64_t sectors, bool wr) {
-    return mount_with_windows(v,cache,dev,start,sectors,wr,false);
+    return mount_with_windows(v,cache,dev,start,sectors,wr,false,false);
+}
+int fat_mount_lazy(struct fat_volume *v, struct block_cache *cache, struct blkdev *dev, uint64_t start, uint64_t sectors) {
+    return mount_with_windows(v,cache,dev,start,sectors,false,false,true);
 }
 int fat_prepare(struct fat_volume *v, struct block_cache *cache, struct blkdev *dev, uint64_t start, uint64_t sectors) {
-    return mount_with_windows(v,cache,dev,start,sectors,false,true);
+    return mount_with_windows(v,cache,dev,start,sectors,false,true,false);
 }
 int fat_prepare_removable(struct fat_volume *v, struct block_cache *cache, struct blkdev *dev, uint64_t start, uint64_t sectors) {
     uint32_t began=fs_now_ms();
-    int e=mount_volume(v,cache,dev,start,sectors,false,true,0);
+    int e=mount_volume(v,cache,dev,start,sectors,false,true,false,0);
     v->mount_ms=fs_now_ms()-began;
     return e;
 }
@@ -2790,13 +2824,16 @@ static int enable_write(struct fat_volume *v) {
 }
 int fat_enable_write(struct fat_volume *v) {
     if (!v || !v->mounted) return -FS_EINVAL;
+    if (v->mount_pending) return -FS_EAGAIN;
     if (!v->readonly && v->writable_session) return 0;
     uint32_t began=fs_now_ms();struct fat_prepare_cache *p=0;
     bool recover=(v->ro_reasons&(FAT_RO_DIRTY|FAT_RO_LOST|FAT_RO_IO_FLAG))!=0;
-    if (!v->prepare_cache) {
+    bool bounded=v->scan_complete && !v->scan_deferred && !recover;
+    if (!v->prepare_cache && !bounded) {
         p=alloc_windows(v);if (!p) return -FS_ENOMEM;v->prepare_cache=p;
     }
-    int e=enable_write(v);
+    bool saved=v->bounded_io;v->bounded_io=bounded;
+    int e=enable_write(v);v->bounded_io=saved;
     if (p) { v->prepare_cache=0;fs_contig_free(p,sizeof(*p)); }
     v->repair_ms=fs_now_ms()-began;
     if (klog && recover) klog("[storage] repaired logs=%u lost=%u copies=%u dirty=%s elapsed_ms=%u mount_ms=%u error=%d",
@@ -2812,21 +2849,27 @@ static int census_begin(struct fat_volume *v) {
     if (!c) return -FS_ENOMEM;
     memset(c,0,sizeof(*c)); c->sectors=(uint32_t)(((uint64_t)(v->clusters+2)*4+511)/512);
     if (c->sectors>v->fat_sectors) c->sectors=v->fat_sectors;
+    c->runs=fs_contig_alloc(64u*512u*2u);
     c->free=fs_contig_alloc(c->sectors); c->dirty=fs_contig_alloc(((size_t)c->sectors+31)/32*4);
-    if (!c->free || !c->dirty) {
+    if (!c->free || !c->dirty || !c->runs) {
+        if (c->runs) fs_contig_free(c->runs,64u*512u*2u);
         if (c->free) fs_contig_free(c->free,c->sectors);
         if (c->dirty) fs_contig_free(c->dirty,((size_t)c->sectors+31)/32*4);
         fs_contig_free(c,sizeof(*c)); return -FS_ENOMEM;
     }
     memset(c->free,0,c->sectors); memset(c->dirty,0xff,((size_t)c->sectors+31)/32*4);
     if (c->sectors%32) c->dirty[c->sectors/32]=(1u<<(c->sectors%32))-1u; /* no padding bits */
+    c->pending=c->sectors;
     c->started_ms=fs_now_ms(); v->census=c;
     return 0;
 }
+static void background_end(struct fat_volume *);
 void fat_census_end(struct fat_volume *v) {
     struct fat_census *c=v ? v->census : 0;
     if (!c) return;
+    background_end(v);
     v->census=0;
+    fs_contig_free(c->runs,64u*512u*2u);
     fs_contig_free(c->free,c->sectors); fs_contig_free(c->dirty,((size_t)c->sectors+31)/32*4);
     fs_contig_free(c,sizeof(*c));
 }
@@ -2834,37 +2877,76 @@ static bool census_take(struct fat_census *c, uint32_t i) {
     uint32_t bit=1u<<(i%32);
     if (!(__atomic_load_n(&c->dirty[i/32],__ATOMIC_ACQUIRE)&bit)) return false;
     __atomic_and_fetch(&c->dirty[i/32],~bit,__ATOMIC_ACQ_REL);
+    __atomic_sub_fetch(&c->pending,1,__ATOMIC_RELEASE);
     return true;
 }
+/* cache_read_run keeps dirty cache hits authoritative and coalesces cold
+ * gaps; a cold turn reads one contiguous run from each copy, with no
+ * speculative read-ahead and no per-sector mirror seeks. */
+static int census_read(struct fat_volume *v,uint64_t sector,unsigned count,void *b) {
+    int e=fs_request_check();
+    if (v->prepare_cache || v->preparing || v->dev->logical) {
+        for (unsigned i=0;!e && i<count;i++) e=readsec(v,sector+i,(uint8_t *)b+i*512u);
+    } else if (!e) e=cache_read_run(v->cache,v->dev,v->start+sector,count,b);
+    if (e==-FS_EQUARANTINED || v->dev->quarantined) {
+        v->ro_reasons|=FAT_RO_WRITE_ERROR;fat_revoke_write(v,"device_quarantined",0);
+        return -FS_EIO;
+    }
+    return e;
+}
+#include "fat_census.inc"
 int fat_census_step(struct fat_volume *v, unsigned budget) {
     struct fat_census *c=v ? v->census : 0;
     if (!c || !v->mounted) return 1;
     if (v->dev->quarantined) return -FS_EIO;
+    if (!budget) return 0;
     context(v,0);
+    if (budget>64) budget=64;
+    if (c->background) {
+        int e=background_step(v,budget);
+        if (e<0) { v->mount_pending=v->scan_deferred=false;fat_census_end(v); }
+        return e;
+    }
+    unsigned count=c->sectors-c->cursor;if (count>budget) count=budget;
+    uint32_t first=c->cursor;
     uint64_t base=v->reserved+(uint64_t)v->active_fat*v->fat_sectors;
-    uint8_t b[512]; unsigned done=0, scanned=0;
-    while (done<budget && scanned<c->sectors) {
-        uint32_t i=c->cursor; c->cursor=(c->cursor+1)%c->sectors; scanned++;
-        if (!census_take(c,i)) continue;
-        int e=readsec(v,base+i,b);
-        if (e) { census_mark(v,base+i); return e; }
+    bool mirror=c->integrity && v->fats==2 && !(v->ro_reasons&FAT_RO_ACTIVE_ONLY);
+    bool needed=false;
+    for (unsigned j=0;j<count;j++) if (__atomic_load_n(&c->dirty[(first+j)/32],__ATOMIC_ACQUIRE)&(1u<<((first+j)%32))) needed=true;
+    int e=0;
+    if (needed) {
+        if ((e=census_read(v,base+first,count,c->runs))) return e;
+        if (mirror && (e=census_read(v,v->reserved+(uint64_t)v->fat_sectors+first,count,c->runs+64u*512u))) return e;
+    }
+    for (unsigned j=0;j<count;j++) {
+        uint32_t i=first+j;if (!census_take(c,i)) continue;
+        const uint8_t *b=c->runs+j*512u,*other=c->runs+(64u+j)*512u;
         unsigned n=0;
         for (unsigned k=0;k<128;k++) {
             uint32_t cl=i*128u+k;
-            if (cl>=2 && cl<v->clusters+2 && !(fs_rd32(b+k*4)&0x0fffffffu)) n++;
+            if (cl>=v->clusters+2) break;
+            uint32_t a=fs_rd32(b+k*4)&0x0fffffffu;
+            uint32_t second=mirror ? fs_rd32(other+k*4)&0x0fffffffu : a;
+            if (cl==1 && c->integrity) { a|=cleanbit(v)|errorbit(v);second|=cleanbit(v)|errorbit(v); }
+            if (c->integrity && a!=second) { c->agree=false; if (cl<2) v->ro_reasons|=FAT_RO_COPIES; }
+            if (cl<2) continue;
+            if (!a && (!c->integrity || !second)) n++;
+            if (c->integrity) {
+                if ((a || second) && cl+1>v->scan_extent) v->scan_extent=cl+1;
+                if (a && !eoc(v,a) && a!=mask(v)-8 && (!valid(v,a) || a==cl)) c->agree=false;
+            }
         }
-        c->free[i]=(uint8_t)n; done++;
+        c->total=c->total-c->free[i]+n;c->free[i]=(uint8_t)n;
     }
-    for (uint32_t w=0;w<(c->sectors+31)/32;w++) if (__atomic_load_n(&c->dirty[w],__ATOMIC_ACQUIRE)) return 0;
-    /* Nothing dirty: every count is at least as new as every publication,
-     * and the caller's drive reservation keeps it that way while we sum. */
-    uint64_t free=0;
-    for (uint32_t i=0;i<c->sectors;i++) free+=c->free[i];
-    uint32_t ms=fs_now_ms()-c->started_ms;
-    v->free_clusters=(uint32_t)free; v->free_unknown=false;
-    if (klog) klog("[storage] free_count clusters=%u free=%u elapsed_ms=%u source=background",v->clusters,(uint32_t)free,ms);
-    fat_census_end(v);
-    return 1;
+    c->cursor=(first+count)%c->sectors;
+    if (__atomic_load_n(&c->pending,__ATOMIC_ACQUIRE)) return 0;
+    v->free_clusters=c->total;v->free_unknown=false;
+    if (c->integrity) {
+        if (!c->agree || v->ro_reasons&(FAT_RO_DIRTY|FAT_RO_IO_FLAG|FAT_RO_CORRUPT|FAT_RO_ACTIVE_ONLY))
+            return background_begin(v);
+        v->scan_fast=v->scan_complete=true;v->scan_deferred=v->mount_pending=false;
+    }
+    fat_census_end(v);return 1;
 }
 uint32_t fat_free_estimate(const struct fat_volume *v, bool *known) {
     const struct fat_census *c=v->census;

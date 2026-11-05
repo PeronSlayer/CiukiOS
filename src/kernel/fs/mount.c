@@ -15,6 +15,7 @@
 #endif
 #include <ciuki/kernel.h>
 #include <ciuki/bootlog.h>
+#pragma weak bootlog_activate
 #include <ciuki/blackbox.h>
 #pragma weak blackbox_bind
 #pragma weak blackbox_flush
@@ -337,7 +338,7 @@ int storage_add_disk(struct storage *s, unsigned disk, struct blkdev *dev)
         e = !superfloppy ? fat_convert_recover(dev,part->start,part->count) : 0;
         bool pending=false;
         if (!e && boot) e=fat_convert_boot_pending(dev,part->start,part->count,&pending);
-        if (!e) e = fat_mount(&v->fat, &s->cache, &v->io, 0, part->count, false);
+        if (!e) e = fat_mount_lazy(&v->fat, &s->cache, &v->io, 0, part->count);
         if (!e && pending) {
             int conversion=fat_convert_boot(&v->fat,dev,part->start);
             fat_census_end(&v->fat);
@@ -382,7 +383,22 @@ int storage_publish_locked(struct storage *s, unsigned disk, unsigned d,
         .capacity = part->count, .sector_size = 512, .ctx = v };
     refresh_volume(v);
     cache_invalidate(&s->cache, &v->io, true);
-    e = VFS_IO(&s->vfs, fat_mount(&v->fat, &s->cache, &v->io, 0, part->count, false));
+    e = s->raw[disk].lease.partition_tool ?
+        VFS_IO(&s->vfs, fat_mount_lazy(&v->fat, &s->cache, &v->io, 0, part->count)) :
+        VFS_IO(&s->vfs, fat_mount(&v->fat, &s->cache, &v->io, 0, part->count, false));
+    struct storage_lease *lease=&s->raw[disk].lease;
+    if (!e && v->fat.mount_pending && lease->partition_tool && lease->formatted &&
+        lease->format_start==part->start && lease->format_sectors==part->count &&
+        lease->format_generation==s->raw[disk].dev->media_generation &&
+        !(v->fat.ro_reasons&~FAT_RO_REQUEST)) {
+        /* The same exclusive lease durably wrote both empty FATs, the
+         * single root cluster and boot-last metadata. That construction
+         * proves the empty volume without rereading millions of zeros.
+         * No intervening raw data write or competing mount is authorized. */
+        lease->formatted=false;
+        fat_census_end(&v->fat);v->fat.mount_pending=false;v->fat.scan_deferred=false;
+        v->fat.scan_complete=v->fat.scan_fast=true;
+    }
     if (!e) {
         if (reasons) *reasons = v->fat.ro_reasons;
         v->writes_before_gate = v->writes;
@@ -392,9 +408,13 @@ int storage_publish_locked(struct storage *s, unsigned disk, unsigned d,
     if (!e) {
         v->read_sequence = ++s->sequence; v->present = true;
         refresh_volume(v);
-        e = VFS_IO(&s->vfs, fat_enable_write(&v->fat));
+        v->write_requested=true;v->write_generation=v->io.media_generation;
+        if (!v->fat.mount_pending) e = VFS_IO(&s->vfs, fat_enable_write(&v->fat));
     }
-    if (!e) { v->write_sequence = ++s->sequence; e = vfs_attach_locked(&s->vfs, d, &v->fat); }
+    if (!e) {
+        if (!v->fat.readonly) v->write_sequence = ++s->sequence;
+        e = vfs_attach_locked(&s->vfs, d, &v->fat);
+    }
     if (e) {
         fat_census_end(&v->fat);
         v->fat.mounted = false;
@@ -656,7 +676,13 @@ static bool format_geometry(uint64_t sectors, unsigned type, bool floppy, struct
     unsigned reserved=type==32 ? 32 : 1, entries=type==32 ? 0 : floppy ? 224 : 512;
     uint32_t root=(entries*32u+511)/512;
     if (sectors<=reserved+root+2u) return false;
-    for (unsigned spc=1;spc<=64;spc*=2) {
+    /* fatgen103 p.20: inclusive upper bounds in 512-byte volume sectors.
+     * Data formatting shares this policy across libdisk, FORMAT and Files;
+     * Setup's pinned loader geometry is a separate contract. */
+    unsigned first=type!=32 ? 1 : sectors<=66600 ? 0 : sectors<=532480 ? 1 :
+        sectors<=16777216 ? 8 : sectors<=33554432 ? 16 : sectors<=67108864 ? 32 : 64;
+    if (!first) return false;
+    for (unsigned spc=first;spc<=64;spc*=2) {
         /* Start with the FAT large enough for all data before subtracting
          * either FAT. The final cluster count can only be smaller. */
         uint64_t max=(sectors-reserved-root)/spc;
@@ -666,7 +692,10 @@ static bool format_geometry(uint64_t sectors, unsigned type, bool floppy, struct
         /* Keep the specification's recommended 16-cluster margin. */
         if ((type==12 && (!clusters || clusters>4068)) ||
             (type==16 && (clusters<4101 || clusters>65508)) ||
-            (type==32 && (clusters<65541 || clusters>0x0fffffedu))) continue;
+            (type==32 && (clusters<65541 || clusters>0x0fffffedu))) {
+            if (type==32) return false; /* never silently change the default */
+            continue;
+        }
         *g=(struct removable_geometry){(uint32_t)sectors,(uint32_t)fat,(uint32_t)clusters,
             root,(uint32_t)(reserved+2*fat+root),type,spc,reserved,entries};
         return true;
@@ -866,7 +895,7 @@ int storage_partition_info(struct storage *s,unsigned disk,const struct partitio
     struct blkdev *view=e ? 0 : blkpart_device(&v->part);
     if(!e) {
         struct vfs_io_state io=vfs_io_begin_locked(&s->vfs);
-        e=fat_mount(&v->fat,&s->cache,view,0,p->count,false);
+        e=fat_mount_lazy(&v->fat,&s->cache,view,0,p->count);
         vfs_io_end_locked(&s->vfs,io);
     }
     r->filesystem=e ? 0 : v->fat.type;memset(r->label,0,sizeof(r->label));
@@ -1274,6 +1303,14 @@ int storage_enable_write(struct storage *s, unsigned d)
     if (s->writer_error) return s->writer_error;
     if (v->error) return v->error;
     if (v->writes_before_gate) { v->refused++; return -FS_EROFS; }
+    /* Large fixed volumes publish their read-only header mount now. The
+     * worker opens the write session only after the full integrity gate. */
+    vfs_lock(&s->vfs,vfs_drive_mask(d));
+    refresh_volume(v);
+    v->write_requested=true;v->write_generation=v->io.media_generation;
+    bool pending=v->fat.mount_pending;
+    vfs_unlock(&s->vfs);
+    if (pending) return 0;
 #ifndef FS_HOST
     /* G14: ScanDisk repairs what the read gate would refuse (cross-links,
      * FAT copies) and the dirty volume, before any write session. */
@@ -1345,16 +1382,65 @@ static void census_pause(void *arg)
 static const struct vfs_request census_request={.deadline=UINT64_MAX/2,.now=census_now,.pause=census_pause,
     .operation="census",.site="mount",.background=true};
 #define CENSUS_YIELD_MS 20u
+/* Namespace + drive reservation held. A repair authorization never follows
+ * a replaced medium, a detached volume, another disk owner, or Setup. */
+static bool census_owned(struct storage *s,struct storage_volume *v,unsigned d)
+{
+    if (s->setup_mode || s->writer_error || v->error || v->formatting || v->optical ||
+        !v->present || !v->fat.mounted || s->vfs.volumes[d]!=&v->fat || !v->part.parent ||
+        v->part.parent->quarantined || v->writes_before_gate) return false;
+    for (unsigned i=0;i<STORAGE_DISKS;i++) if (s->raw[i].dev==v->part.parent &&
+        (s->raw[i].lease.state==CIUKI_DISK_LEASE_HELD ||
+         s->raw[i].lease.state==CIUKI_DISK_LEASE_PUBLISHED || s->raw[i].lease.io_active)) return false;
+    return !v->fat.mount_pending || (v->write_requested && v->disk<STORAGE_DISKS &&
+        s->raw[v->disk].dev==v->part.parent && v->write_generation==v->part.parent->media_generation);
+}
+/* Run only after publication and without namespace/volume locks. Taking the
+ * pending flags once avoids repeating service initialization on later turns. */
+void storage_boot_services_service(struct storage *s)
+{
+    if (!s || !s->ready || s->stopped || s->setup_mode) return;
+    if (!__atomic_load_n(&s->bootlog_pending,__ATOMIC_RELAXED) &&
+        !__atomic_load_n(&s->pagefile_pending,__ATOMIC_RELAXED)) return;
+    vfs_lock(&s->vfs,0);
+    struct storage_volume *v=&s->volumes[2];
+    bool ready=(s->bootlog_pending || s->pagefile_pending) && !s->writer_error &&
+        v->present && !v->error && s->vfs.volumes[2]==&v->fat && !v->fat.readonly;
+    bool logging=ready && s->bootlog_pending,paging=ready && s->pagefile_pending;
+    if (ready) {
+        vfs_reserve_locked(&s->vfs,vfs_drive_mask(2));
+        s->bootlog_pending=s->pagefile_pending=false;
+        int e=VFS_IO(&s->vfs,log_directory(&v->fat));
+        if (e) klog("[storage] log_directory result=%d",e);
+    }
+    vfs_unlock(&s->vfs);
+    if (logging && bootlog_activate) {
+        int e=bootlog_activate(&s->vfs,true,s->sequence);
+        klog("[storage] disk_log=%s error=%d",e ? "unavailable" : "available",e);
+    }
+    if (paging && (!system_performance || system_performance()->vm!=2)) {
+        int e=storage_pagefile_bind(s,2,"C:/SYSTEM/PAGEFILE.SWP");
+        klog("[storage] pagefile drive=C result=%d",e);
+    }
+}
+void storage_boot_services_start(struct storage *s,bool disk_log,bool paging)
+{
+    if (!s || !s->ready || s->stopped || s->setup_mode) return;
+    vfs_lock(&s->vfs,0);
+    s->bootlog_pending|=disk_log;s->pagefile_pending|=paging;
+    vfs_unlock(&s->vfs);
+    storage_boot_services_service(s);
+}
 unsigned storage_census_service(struct storage *s, uint32_t now)
 {
-    if (!s || !s->ready || s->stopped) return 0;
+    if (!s || !s->ready || s->stopped || s->setup_mode) return 0;
     unsigned running=0;
     for (unsigned d=0;d<26;d++) {
         /* fx-fsload: an absent letter costs no namespace turn (see below). */
         if (!__atomic_load_n(&s->volumes[d].present,__ATOMIC_RELAXED)) continue;
         vfs_lock(&s->vfs,0);
         struct storage_volume *v=&s->volumes[d];
-        bool due=v->present && v->removable && v->fat.census && v->fat.mounted &&
+        bool due=v->present && v->fat.census && v->fat.mounted &&
             (!v->census_next_ms || (int32_t)(now-v->census_next_ms)>=0);
         bool counting=v->present && v->fat.census;
         bool contended=due && s->vfs.diagnostic_waiters[d];
@@ -1363,10 +1449,19 @@ unsigned storage_census_service(struct storage *s, uint32_t now)
         if (!due || contended) { running+=counting; continue; }
         vfs_lock(&s->vfs,vfs_drive_mask(d)); vfs_tag_locked(&s->vfs,"census"); vfs_site_locked(&s->vfs,"mount");
         int e=1; uint32_t began=fs_now_ms();
-        if (v->present && v->fat.census && v->fat.mounted) {
+        if (v->fat.census && census_owned(s,v,d)) {
             refresh_volume(v);
             struct fs_request_scope scope; fs_request_enter(&scope,&census_request);
-            e=VFS_IO(&s->vfs,fat_census_step(&v->fat,128));
+            bool integrity=v->fat.mount_pending;
+            e=VFS_IO(&s->vfs,fat_census_step(&v->fat,64));
+            if (integrity && !v->fat.mount_pending) {
+                v->read_gate=!(v->fat.ro_reasons&~(FAT_RO_REQUEST|FAT_RO_DURABILITY|FAT_RO_DIRTY|FAT_RO_LOST|FAT_RO_IO_FLAG));
+                if (e>=0 && v->read_gate && v->write_requested) {
+                    e=VFS_IO(&s->vfs,fat_enable_write(&v->fat));
+                    if (!e && !v->write_sequence) v->write_sequence=++s->sequence;
+                }
+                fs_event_wake(&s->vfs.volume_changed);
+            }
             fs_request_leave(&scope);
             if (e<0) {
                 klog("[storage] free_count drive=%c result=%d state=abandoned",'A'+d,e);
@@ -1374,8 +1469,8 @@ unsigned storage_census_service(struct storage *s, uint32_t now)
             }
         }
         uint32_t spent=fs_now_ms()-began;
-        /* At most a quarter of the medium's time: the reservation is held
-         * for one FAT read-ahead window, then readers and writers own it. */
+        /* At most a quarter of the medium's time: one contiguous FAT
+         * window or resumable integrity/recovery step, then other work. */
         v->census_next_ms=fs_now_ms()+3*spent+20;
         if (!e) running++;
         vfs_unlock(&s->vfs);
@@ -1966,6 +2061,11 @@ static void storage_timer(void *arg)
             (void)storage_hold_watch(s,(uint32_t)now);
             window=(uint32_t)now; passes=0; kicks=k;
         }
+        /* Service startup is its own turn, after a completed census has
+         * released its request and reservation. Never hide log reservation
+         * or pagefile setup inside the final bounded integrity step. */
+        storage_writer_progress(s,"boot-services");
+        storage_boot_services_service(s);
         bool log_due=bootlog_due((uint32_t)now);
         bool due = cache_writeback_due(&s->cache, now) || log_due || (uint32_t)(now-last_raw)>=1000;
         if (due && !s->stopped) {
@@ -2106,18 +2206,8 @@ void storage_init(void)
         .disk = 0, .partition = 1, .readonly = true, .reason = "loader_fingerprints_absent" });
     if (s->setup_mode) storage_setup_records(devices);
     if (policy.optical_poller) optical_start_service(s);
-    if (policy.bootlog) {
-        struct storage_volume *boot = storage_volume(s, 2);
-        e = bootlog_activate(&s->vfs, boot && !boot->error && !boot->fat.readonly, s->sequence);
-        klog("[storage] disk_log=%s error=%d", e ? "unavailable" : "available", e);
-    }
     if (system_settings_load) system_settings_load(&s->vfs);
-    if (policy.pagefile && (!system_performance || system_performance()->vm != 2)) {
-        /* M4: the pager manager opens and grows the file asynchronously;
-         * without it commit stays RAM-only and the system remains usable. */
-        e = storage_pagefile_bind(s, 2, "C:/SYSTEM/PAGEFILE.SWP");
-        klog("[storage] pagefile drive=C result=%d", e);
-    }
+    storage_boot_services_start(s,policy.bootlog,policy.pagefile);
     if (policy.writer) {
         if (timer) task_start(timer);
         else klog("[storage] writeback unavailable; volumes read-only error=%d", s->writer_error);

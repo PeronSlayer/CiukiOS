@@ -42,10 +42,15 @@ int main(int argc,char **argv)
     at_click_widget(u,DMV_QUICK);assert(!du_get(u,DMV_QUICK)->value);frame(a,folder,"diskmgmt-format-full");
     at_click_widget(u,DMV_APPLY);assert(du_dialog_id(u)==DMV_CONFIRM);frame(a,folder,"diskmgmt-format-confirm");confirm(u,0);
     assert(a->busy && request.op==DM_FORMAT && request.flags==0 && !strcmp(request.label,"GAMES"));
-    restart=1;settle(a);assert(du_dialog_id(u)==DMV_RESULT);frame(a,folder,"diskmgmt-restart");at_tap(u,DU_KEY_ENTER);restart=0;
+    letter='E';snapshot.region[1].letter='E';snapshot.region[1].mounted=1;settle(a);
+    assert(du_dialog_id(u)==DMV_RESULT && strstr(a->message,"E:") && du_get(u,DMV_FORMAT)->disabled && !du_get(u,DMV_DELETE)->disabled);
+    frame(a,folder,"diskmgmt-formatted");at_tap(u,DU_KEY_ENTER);letter=0;
+    snapshot.region[1].letter=0;snapshot.region[1].mounted=0;at_click_widget(u,DMV_REFRESH);settle(a);
     choose(a,1);at_click_widget(u,DMV_FORMAT);at_click_widget(u,DMV_APPLY);confirm(u,0);assert(request.flags==CIUKI_FORMAT_QUICK);
-    letter='E';settle(a);assert(strstr(a->message,"E:"));frame(a,folder,"diskmgmt-mounted");at_tap(u,DU_KEY_ENTER);letter=0;
+    letter='E';snapshot.region[1].letter='E';snapshot.region[1].mounted=1;settle(a);assert(strstr(a->message,"E:"));frame(a,folder,"diskmgmt-mounted");at_tap(u,DU_KEY_ENTER);letter=0;
     choose(a,1);at_click_widget(u,DMV_DELETE);assert(du_dialog_id(u)==DMV_CONFIRM);frame(a,folder,"diskmgmt-delete-confirm");confirm(u,0);assert(a->busy && request.op==DM_DELETE);error=-EBUSY;settle(a);frame(a,folder,"diskmgmt-refused");at_tap(u,DU_KEY_ENTER);error=0;
+    choose(a,1);at_click_widget(u,DMV_DELETE);confirm(u,0);snapshot.region[1].letter=0;snapshot.region[1].mounted=0;snapshot.region[1].free=1;
+    settle(a);assert(!a->snapshot.region[1].letter);frame(a,folder,"diskmgmt-deleted");
     int before=calls;at_click_widget(u,DMV_REFRESH);assert(a->busy && calls==before+1 && request.op==DM_REFRESH);settle(a);
     /* A free extended interval defaults to logical; it cannot become an
      * overlapping primary. Invalid input never starts a worker. */
@@ -57,5 +62,5 @@ int main(int argc,char **argv)
     a->host.administrator=0; /* Guest follows the same refused mutation route. */
     dmv_event(u,&(struct du_event){.type=DU_EV_DIALOG,.id=DMV_CONFIRM,.index=0},a);assert(calls==before);
     du_release(u);free(pixels);free(u);free(a);
-    puts("PASS diskmgmt UI: create primary/logical, size validation, format quick/full/label, destructive cancel/confirm, restart/letter/error, refresh, Standard/Guest refusal");return 0;
+    puts("PASS diskmgmt UI: create primary/logical, size validation, format quick/full/label, destructive cancel/confirm, immediate letter/error, refresh, Standard/Guest refusal");return 0;
 }

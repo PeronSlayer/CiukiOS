@@ -838,6 +838,11 @@ bool vfs_identity_busy(struct vfs *v, struct fat_volume *vol) {
 static void identity_change(void *ctx, struct fat_volume *vol, const struct fat_entry *old,
                              const struct fat_entry *entry, enum fat_identity_change why) {
     struct vfs *v=ctx;
+    /* Background recovery runs under the volume's mutation guard with the
+     * namespace released. Publish every frontend's metadata under the short
+     * namespace lock before any detached cluster can be reclaimed. */
+    bool repair=why==FAT_ID_REPAIR && entry;
+    if (repair) fs_lock_take(&v->lock);
     /* The caller reserves this volume through publication. Description
      * slots on it cannot close/reopen until this callback has returned. */
     for (unsigned i=0;i<VFS_DESCRIPTIONS;i++) {
@@ -845,6 +850,12 @@ static void identity_change(void *ctx, struct fat_volume *vol, const struct fat_
         if (d->refs && d->node->volume==vol && d->node->entry.parent==old->parent &&
             d->node->entry.index==old->index) cache_stream_cancel(&d->stream);
     }
+    if (repair) for (unsigned i=0;i<VFS_NODES;i++) {
+        struct vfs_node *node=&v->nodes[i];
+        if (node->refs && node->volume==vol && node->entry.parent==old->parent && node->entry.index==old->index)
+            node->entry=*entry;
+    }
+    if (repair && px_legacy_changed) px_legacy_changed(v,vol,old,entry,true);
     fs_lock_take(&v->identity_lock);
     change_record(v,vol,old->parent,old->index);
     if (why==FAT_ID_RENAME && entry) change_record(v,vol,entry->parent,entry->index);
@@ -863,6 +874,7 @@ static void identity_change(void *ctx, struct fat_volume *vol, const struct fat_
         else invalidate_pages(v,id); /* writes/truncate also invalidate partial EOF pages */
     }
     fs_lock_drop(&v->identity_lock);
+    if (repair) fs_lock_drop(&v->lock);
 }
 int vfs_attach_locked(struct vfs *v, unsigned d, struct fat_volume *vol) {
     if (d>=26 || !vol || !vol->mounted) return -FS_EINVAL;

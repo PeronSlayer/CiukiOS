@@ -414,6 +414,8 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
                     state.type[d]=CIUKI_MEDIA_OPTICAL;
                 }
             }
+            for (unsigned d=3;d<26;d++) if (!state.type[d])
+                state.generation[d]=storage_media_fixed_generation(s,d);
             vfs_unlock(&s->vfs);
         }
         return copy_to_user(address,&state,bytes);

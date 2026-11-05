@@ -97,7 +97,7 @@ int dm_execute(const struct dm_request *q,int administrator,char *letter,int *re
     int e=pt_read(q->region.disk,t);
     if (!e && memcmp(&q->identity,&t->id,sizeof(t->id))) e=-EAGAIN;
     if (!e && (q->op==DM_DELETE || q->op==DM_FORMAT) &&
-        (q->region.free || q->region.system || q->region.active || q->region.mounted)) e=-EBUSY;
+        (q->region.free || q->region.system || q->region.active || (q->op==DM_FORMAT && q->region.mounted))) e=-EBUSY;
     if (!e && q->op==DM_CREATE) {
         if (!q->region.free || !q->sectors || q->sectors>q->region.sectors ||
             (q->region.logical && q->kind!=PT_LOGICAL) || (!q->region.logical && q->kind==PT_LOGICAL)) e=-EINVAL;
@@ -111,13 +111,8 @@ int dm_execute(const struct dm_request *q,int administrator,char *letter,int *re
         }
         if (!e) e=pt_commit(t);
     } else if (!e && q->op==DM_DELETE) { e=pt_delete(t,q->region.number); if(!e)e=pt_commit(t); }
-    else if (!e && q->op==DM_FORMAT) e=pt_format(t,q->region.start,q->region.sectors,32,q->flags,q->label);
+    else if (!e && q->op==DM_FORMAT) e=pt_format_attach(t,q->region.start,q->region.sectors,32,q->flags,q->label,letter);
     else if (!e) e=-EINVAL;
     free(t);
-    if (!e && q->op==DM_FORMAT) {
-        int scan=pt_rescan_target(q->region.disk,q->region.start,q->region.sectors,letter);
-        if (scan==-EOPNOTSUPP) *restart=1;
-        else if (scan) return scan;
-    }
     return e;
 }

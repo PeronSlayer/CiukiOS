@@ -181,6 +181,29 @@ static void removable_ui_tests(void)
  * asks "Please insert a disk into drive D:" with Retry/Cancel; a disc
  * inserted before Retry is browsed; after the eject D: stays listed. */
 static void dialog_answer(int index);
+static void fixed_volume_ui_tests(void)
+{
+    fake_image_tree();memset(&app,0,sizeof(app));du_init(&ui,pixels,WIDTH,HEIGHT);
+    app.media_read=read_media;app.media_remove=remove_media;
+    media_state=(struct ciuki_media_state){.version=CIUKI_MEDIA_VERSION,.size=sizeof(media_state)};
+    assert(!files_setup(&app,&ui,&fake_vfs,FM_COMPUTER));assert(list_find("E:")<0);
+    fake_create("/mnt/e",FM_DIR);media_state.generation[4]=9;
+    struct du_event poll={.type=DU_EV_TICK,.id=2};files_event(&ui,&poll,&app);
+    int row=list_find("E:");assert(row>=0 && app.rows[row].icon16 && app.rows[row].icon32);
+    assert(!app.media.removable_mask && app.media.type[4]==CIUKI_MEDIA_NONE);
+    assert(!files_navigate(&app,"/mnt/e"));
+    fake_nodes[fake_lookup("/mnt/e")].live=0;media_state.generation[4]=0;
+    files_event(&ui,&poll,&app);assert(!app.model.path[0] && list_find("E:")<0);
+    fake_create("/mnt/e",FM_DIR);media_state.generation[4]=11;
+    files_event(&ui,&poll,&app);assert(list_find("E:")>=0);
+    assert(!files_navigate(&app,"/mnt/e"));
+    fake_nodes[fake_lookup("/mnt/e")].live=0;media_state.generation[4]=0;
+    key(DU_KEY_F5); /* Refresh consumes the removal before the poll. */
+    assert(!app.model.path[0] && list_find("E:")<0 && !app.media.generation[4]);
+    files_event(&ui,&poll,&app);assert(!app.model.path[0] && list_find("E:")<0);
+    files_destroy(&app);fake_assert_clean();
+    puts("PASS Files fixed-volume live update: open Computer view gains new drive, deleted folder returns to Computer on poll or Refresh-before-poll, letter reuse; no removable classification");
+}
 static void empty_optical_ui_tests(void)
 {
     fake_image_tree(); memset(&app,0,sizeof(app)); du_init(&ui,pixels,WIDTH,HEIGHT);
@@ -1114,6 +1137,7 @@ int main(int argc, char **argv)
     computer_ui_tests();
     ntfs_warning_tests();
     removable_ui_tests();
+    fixed_volume_ui_tests();
     empty_optical_ui_tests();
     floppy_ui_tests();
     external_removal_tests();

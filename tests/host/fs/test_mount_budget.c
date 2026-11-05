@@ -8,10 +8,12 @@
 struct media {
     struct blkdev dev;
     uint32_t total, fat, data, clusters, far;
-    unsigned spc, reads, max_read, writes, flushes, saved;
+    unsigned spc, reads, max_read, writes, flushes, saved, chain_length, read_sectors;
+    uint64_t command_ms, previous_end;
+    bool command_seen;
     bool dirty, diff, cross, cycle, orphan, bad, fail_read, cross_high, live_diff;
     bool excess, eof_diff, eof_reverse, empty_file, tail_diff, far_tail;
-    bool invalid_hints;
+    bool invalid_hints, logs, broken_log, large_directory;
     struct { uint64_t lba;uint8_t bytes[512]; } changes[64];
 };
 static char memory_record[256];
@@ -26,7 +28,9 @@ static void put_fat(struct media *m,uint8_t *buf,uint64_t lba,uint32_t n,unsigne
 static int read_blocks(struct blkdev *d,uint64_t lba,uint32_t n,void *out) {
     struct media *m=d->ctx;assert(!blkdev_range(d,lba,n) && n<=128);
     if (m->fail_read) return -FS_EIO;
-    m->reads++;if (n>m->max_read) m->max_read=n;
+    m->command_ms+=111+(m->command_seen && lba!=m->previous_end ? 9 : 0);
+    m->command_seen=true;m->previous_end=lba+n;
+    m->read_sectors+=n;m->reads++;if (n>m->max_read) m->max_read=n;
     uint8_t *buf=out;memset(buf,0,n*512);
     for (unsigned i=0;i<n;i++) {
         uint8_t *b=buf+i*512;uint64_t sec=lba+i;
@@ -42,17 +46,53 @@ static int read_blocks(struct blkdev *d,uint64_t lba,uint32_t n,void *out) {
         } else if (sec==m->data) {
             uint32_t first=m->cross_high ? m->far : 3;
             memcpy(b,"FIRST   BIN",11);b[11]=FAT_ATTR_ARCHIVE;fs_wr16(b+26,(uint16_t)first);fs_wr16(b+20,(uint16_t)(first>>16));fs_wr32(b+28,512);
+            if (m->chain_length) fs_wr32(b+28,m->chain_length*m->spc*512u);
             if (m->empty_file) fs_wr32(b+28,0);
             if (m->live_diff) fs_wr32(b+28,m->spc*512+512);
             if (m->cross || m->cross_high) {
                 memcpy(b+32,"SECOND  BIN",11);b[43]=FAT_ATTR_ARCHIVE;fs_wr16(b+58,(uint16_t)first);
                 fs_wr16(b+52,(uint16_t)(first>>16));fs_wr32(b+60,512);
             }
-        } else if (sec==m->data+m->spc) memset(b,0x5a,512);
+            if(m->logs) { memset(b,0,512);memcpy(b,"SYSTEM     ",11);b[11]=FAT_ATTR_DIR;fs_wr16(b+26,4); }
+        } else if (m->logs && sec==m->data+2*m->spc) {
+            memcpy(b,"LOGS       ",11);b[11]=FAT_ATTR_DIR;fs_wr16(b+26,5);
+        } else if (m->logs && sec==m->data+3*m->spc) {
+            memcpy(b,"BOOT    LOG",11);b[11]=FAT_ATTR_ARCHIVE;fs_wr16(b+26,3);fs_wr32(b+28,512);
+        } else if (m->logs && sec==m->data+4*m->spc) {
+            memcpy(b,"recovered\n",10);if(m->broken_log)b[0]=1;
+        } else if (sec==m->data+m->spc) {
+            if(m->logs)memcpy(b,"first log\n",10);else memset(b,0x5a,512);
+        }
+    }
+    if(m->large_directory) for(unsigned i=0;i<n;i++) {
+        uint64_t sec=lba+i;
+        if ((sec>=m->data && sec<m->data+m->spc) ||
+            (sec>=m->data+98*m->spc && sec<m->data+161*m->spc)) {
+            uint8_t *b=buf+i*512;memset(b,0,512);
+            for(unsigned slot=0;slot<16;slot++)b[slot*32]=0xe5;
+            if(sec==m->data+161*m->spc-1) {
+                b+=15*32;memset(b,0,32);memcpy(b,"FIRST   BIN",11);b[11]=FAT_ATTR_ARCHIVE;fs_wr16(b+26,3);fs_wr32(b+28,512);
+            }
+        }
     }
     for (unsigned f=0;f<2;f++) {
         put_fat(m,buf,lba,n,f,0,0x0ffffff8);put_fat(m,buf,lba,n,f,1,m->dirty ? EOC&~0x08000000u : EOC);
         put_fat(m,buf,lba,n,f,2,EOC);put_fat(m,buf,lba,n,f,3,m->cycle ? 4 : EOC);
+        if(m->large_directory) {
+            put_fat(m,buf,lba,n,f,2,100);
+            for(uint32_t c=100;c<=162;c++)put_fat(m,buf,lba,n,f,c,c==162 ? EOC : c+1);
+        }
+        if(m->logs) {
+            put_fat(m,buf,lba,n,f,3,m->eof_diff && f==1 ? EOC : 6);
+            put_fat(m,buf,lba,n,f,4,EOC);put_fat(m,buf,lba,n,f,5,EOC);put_fat(m,buf,lba,n,f,6,EOC);
+        }
+        if (m->chain_length) {
+            uint64_t base=32+(uint64_t)f*m->fat;
+            uint32_t first=lba>base ? (uint32_t)(lba-base)*128u : 0;
+            uint32_t end=(uint32_t)(lba+n>base ? lba+n-base : 0)*128u;
+            if(first<3)first=3;if(end>3+m->chain_length)end=3+m->chain_length;
+            for(uint32_t c=first;c<end;c++)put_fat(m,buf,lba,n,f,c,c+1==3+m->chain_length ? EOC : c+1);
+        }
         if (m->cycle) put_fat(m,buf,lba,n,f,4,3);
         if (m->orphan || (m->diff && f==1)) put_fat(m,buf,lba,n,f,m->far,EOC);
         if (m->bad) put_fat(m,buf,lba,n,f,m->far,0x0ffffff7);
@@ -75,6 +115,8 @@ static int read_blocks(struct blkdev *d,uint64_t lba,uint32_t n,void *out) {
 }
 static int write_blocks(struct blkdev *d,uint64_t lba,uint32_t n,const void *buf) {
     struct media *m=d->ctx;assert(!blkdev_range(d,lba,n) && n<=CACHE_WRITEBACK_BLOCKS);m->writes+=n;
+    m->command_ms+=111+(m->command_seen && lba!=m->previous_end ? 9 : 0);
+    m->command_seen=true;m->previous_end=lba+n;
     for (unsigned k=0;k<n;k++) {
         unsigned i=0;for (;i<m->saved;i++) if (m->changes[i].lba==lba+k) break;
         assert(i<64);if (i==m->saved) m->saved++;
@@ -82,7 +124,7 @@ static int write_blocks(struct blkdev *d,uint64_t lba,uint32_t n,const void *buf
     }
     return 0;
 }
-static int flush_blocks(struct blkdev *d) { ((struct media *)d->ctx)->flushes++;return 0; }
+static int flush_blocks(struct blkdev *d) { struct media *m=d->ctx;m->flushes++;m->command_ms+=111;return 0; }
 static void init(struct media *m,unsigned gib,unsigned spc) {
     memset(m,0,sizeof(*m));m->total=gib*2097152u;m->spc=spc;
     m->fat=((m->total/spc+2)*4u+511)/512;m->data=32+2*m->fat;
@@ -233,8 +275,113 @@ static void removable(void) {
     }
     puts("PASS F1-74 removable FAT: 7 single-sector reads, zero allocations/writes/flushes at mount; explicit full ownership upgrade, stale/unknown hints, dirty repair, clean crosslink/cycle and mirror refusal, durability/memory/I/O failure, bounded multipass fallback");
 }
+static void lazy_fixed(void) {
+    for (unsigned mode=0;mode<19;mode++) {
+        struct media m;struct block_cache cache;struct fat_volume v;
+        init(&m,4,mode==6 ? 64 : 8);
+        m.invalid_hints=mode==1;
+        m.dirty=m.orphan=mode==2;
+        m.live_diff=mode==3;
+        if (mode==4) m.dirty=m.cross=true;
+        if (mode>=7) { m.dirty=true;m.chain_length=4096;m.orphan=true; }
+        if (mode==8) { m.chain_length=0;m.excess=m.eof_diff=true; }
+        if (mode==9) m.diff=true;
+        if (mode>=10) m.chain_length=0;
+        if (mode==10) m.excess=m.eof_diff=m.eof_reverse=true;
+        if (mode==11) m.excess=m.empty_file=true;
+        if (mode==12) m.cross_high=true;
+        if (mode>=14 && mode<=16) { m.logs=true;m.eof_diff=mode==15;m.broken_log=mode==16; }
+        if (mode==17) m.large_directory=true;
+        assert(!cache_init(&cache,128*1024));
+        assert(!fat_mount_lazy(&v,&cache,&m.dev,0,m.dev.capacity));
+        assert(v.mount_pending && v.census && v.readonly && !v.scan_complete && m.reads<=7 && !m.writes);
+        assert(v.free_unknown==m.invalid_hints && (v.free_unknown || !v.free_clusters));
+        assert(fat_enable_write(&v)==-FS_EAGAIN && !m.writes);
+        if (mode==5) m.fail_read=true;
+        if (mode==12 || mode==13) fs_host_page_fail=1;
+        struct media unrelated;init(&unrelated,4,8);
+        assert(!cache_attach(&cache,&unrelated.dev));
+        int e=0;unsigned turns=0,census_commands=0;
+        for (unsigned i=0;v.census && i<100000;i++) {
+            /* A foreground read and unrelated dirty write are pending on
+             * every turn, including ownership, recovery and final cleanup. */
+            if (mode!=5 && !m.empty_file && !m.cross_high && !m.logs && !m.large_directory) readable(&v);
+            uint8_t log[512]={0};log[0]=(uint8_t)i;
+            assert(!cache_write(&cache,&unrelated.dev,unrelated.data+2,log));
+            unsigned before=m.read_sectors,commands=m.reads;uint64_t latency=m.command_ms;
+            unsigned budget=mode==18 ? 1 : 64;
+            e=fat_census_step(&v,budget);turns++;assert(v.readonly);census_commands+=m.reads-commands;
+            assert(m.command_ms-latency<=8u*120u);
+            assert(!cache_barrier(&cache,&unrelated.dev));
+            assert(unrelated.writes==turns);
+            /* The final ownership/recovery/cleanup turn has the same bound. */
+            assert(m.read_sectors-before<=2*budget);
+            if (e<0) break;
+        }
+        if (mode==2) assert(census_commands<2000); /* includes reclamation of the far orphan */
+        if (mode==5) {
+            assert(e==-FS_EIO && v.readonly && !m.writes);
+            fat_census_end(&v);
+        } else {
+            if (v.mount_pending || v.census || (!v.scan_complete && mode!=4 && mode!=12))
+                fprintf(stderr,"lazy mode=%u result=%d pending=%u census=%u complete=%u reasons=%u extent=%u\n",mode,e,v.mount_pending,v.census!=0,v.scan_complete,v.ro_reasons,v.scan_extent);
+            assert(!v.mount_pending && !v.census && (v.scan_complete || mode==4 || mode==12));
+            unsigned activation=m.read_sectors;uint64_t activation_ms=m.command_ms;
+            int upgrade=fat_enable_write(&v);
+            assert(m.read_sectors-activation<=2 && m.command_ms-activation_ms<=8u*120u);
+            if (mode==3 || mode==4 || mode==12) assert(upgrade==-FS_EROFS && v.readonly && !m.writes);
+            else {
+                unsigned used=m.logs ? (m.broken_log ? 4 : 5) : m.large_directory ? 65 : 1+(m.chain_length ? m.chain_length : m.empty_file ? 0 : 1);
+                assert(!upgrade && !v.readonly && v.free_clusters==v.clusters-used);
+                if(m.logs) {
+                    struct fat_entry log;assert(!fat_lookup(&v,5,"BOOT.LOG",&log));
+                    assert(log.size==(m.broken_log ? 512 : m.spc*512+10) && v.repaired_logs==1);
+                    assert(!fat_scan(&v) && !v.lost_clusters && !(v.ro_reasons&(FAT_RO_COPIES|FAT_RO_CORRUPT)));
+                }
+                if (mode==2) assert(v.dirty_recovered && v.repaired_lost==1);
+                assert(!fat_unmount(&v));
+            }
+        }
+        fs_host_page_fail=0;
+        assert(!cache_dirty_bytes(&cache,&unrelated.dev));
+        cache_destroy(&cache);assert(!fs_host_contig_live);
+    }
+    puts("PASS lazy fixed FAT32: bounded header/worker windows, valid FSInfo retained, unknown census, dirty recovery, long chains/directories, EOF/log repair, late-pass cross-link refusal, one-sector budgets and I/O failure; foreground reads/unrelated writeback between ALL turns; no writes before proof");
+}
+static void census_transport_and_memory(void) {
+    for(unsigned failure=1;failure<=5;failure++) {
+        struct media m;struct block_cache cache;struct fat_volume v;
+        init(&m,32,1);assert(!cache_init(&cache,128*1024));
+        unsigned pages=fs_host_memory_live();fs_host_contig_fail=failure;
+        assert(fat_mount_lazy(&v,&cache,&m.dev,0,m.dev.capacity)==-FS_ENOMEM);
+        fs_host_contig_fail=0;
+        assert(!v.census && !v.mounted && !m.writes && m.reads<=7 && fs_host_memory_live()==pages);
+        cache_destroy(&cache);assert(!fs_host_contig_live);
+    }
+    struct media m;struct block_cache cache;struct fat_volume v;
+    init(&m,32,1);assert(!cache_init(&cache,128*1024));
+    assert(!fat_mount_lazy(&v,&cache,&m.dev,0,m.dev.capacity));
+    m.max_read=0;
+    for(unsigned turn=0;turn<16;turn++) {
+        unsigned commands=m.reads;uint64_t latency=m.command_ms;
+        assert(!fat_census_step(&v,64));
+        assert(m.reads-commands<=2 && m.command_ms-latency<=240);
+    }
+    assert(m.max_read==64 && !m.writes);
+    /* A dirty sector in the next window is newer than the disk. The
+     * census must split the run around it, never overwrite it from media. */
+    uint32_t cl=(16*64+7)*128+4;uint8_t bytes[512];
+    assert(!read_blocks(&m.dev,v.reserved+cl/128,1,bytes));
+    assert(!fs_rd32(bytes+(cl%128)*4));fs_wr32(bytes+(cl%128)*4,EOC);
+    assert(!cache_write(&cache,&m.dev,v.reserved+cl/128,bytes));
+    assert(!fat_census_step(&v,64) && v.scan_extent==cl+1 && !m.writes);
+    fat_census_end(&v);cache_invalidate(&cache,&m.dev,true);cache_destroy(&cache);
+    assert(!fs_host_contig_live);
+    puts("PASS census transport/memory: <=2 contiguous commands per cold mirrored turn, <=240 ms at 111 ms/command + 9 ms/seek; dirty cached FAT data overrides disk; five large-geometry mount/census allocation failures cleanly release all memory");
+}
 int main(void) {
+    census_transport_and_memory();lazy_fixed();
     removable();
     layout(4,64,false);layout(4,8,true);layout(32,8,true);layout(32,1,true);
-    fallback();integrity();tail_recovery();return 0;
+    fallback();integrity();tail_recovery();assert(!fs_host_memory_live());return 0;
 }

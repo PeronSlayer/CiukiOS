@@ -15,6 +15,7 @@
 #include <ciuki/abi.h>
 #include <ciuki/kernel.h>
 #include "fake.h"
+#include "pagefile.h"
 #include "../../../apps/systools/diskmgmt.h"
 static unsigned checks;
 #define CHECK(x) do { checks++; if(!(x)) { fprintf(stderr,"diskmgmt:%d: %s\n",__LINE__,#x); exit(1); } } while(0)
@@ -112,7 +113,9 @@ static void logical(void)
     unsigned primary_free=0,logical_free=0,system=0;
     for(unsigned i=0;i<s->count;i++) { struct dm_region *r=&s->region[i];if(r->free) { if(r->logical)logical_free++;else primary_free++; } if(r->system) { system++;CHECK(r->mounted && r->letter=='C'); } }
     CHECK(primary_free && logical_free && system==1);free(s);
-    char letter;CHECK(pt_rescan(0,262144,131072,&letter)==-EOPNOTSUPP);CHECK(store->vfs.volumes[2]);preserved();
+    char letter;OK(pt_rescan(0,262144,131072,&letter));CHECK(letter>='D' && store->vfs.volumes[2]);
+    unsigned drive=(unsigned)(letter-'A');CHECK(store->vfs.volumes[drive]);
+    OK(vfs_detach(&store->vfs,drive));memset(&store->volumes[drive],0,sizeof(store->volumes[drive]));preserved();
 }
 static void cut_primary(void)
 {
@@ -176,7 +179,7 @@ static void model_and_failures(void)
     strcpy(q.label,"TEMP");OK(pt_read(0,table));q.identity=table->id;
     char letter=0;int restart=0;
     CHECK(dm_execute(&q,0,&letter,&restart)==-EPERM);
-    OK(dm_execute(&q,1,&letter,&restart));CHECK(restart && !letter);
+    OK(dm_execute(&q,1,&letter,&restart));CHECK(!restart && letter>='D');
     q.op=DM_DELETE;OK(dm_execute(&q,1,&letter,&restart));
     CHECK(dm_execute(&q,1,&letter,&restart)==-EAGAIN); /* stale selection */
     OK(pt_read(0,table));unsigned writes=media.writes;media.fail_write_call=writes+1;
@@ -198,10 +201,11 @@ static void model_and_failures(void)
     OK(storage_disk_control(store,0,&caller,DISK_LEASE_RELEASE,&release,sizeof(release)));
     struct storage_volume *v=&store->volumes[4];
     struct partition p={.start=262144,.count=131072,.type=0x0c};
-    OK(blkpart_init(&v->part,&media.dev,&p));v->present=true;v->disk=0;v->partition=2;v->drive=4;
+    OK(blkpart_init(&v->part,&media.dev,&p));v->io=v->part.block;v->present=true;v->disk=0;v->partition=2;v->drive=4;
     struct ciuki_media_format f={.version=CIUKI_MEDIA_VERSION,.size=sizeof(f),.drive=4};
     OK(pt_format_drive(4,false,&f));CHECK(f.filesystem==32 && f.sectors==131072);
-    f.flags=CIUKI_FORMAT_QUICK;strcpy(f.label,"GAMES");CHECK(pt_format_drive(4,true,&f)==1); /* successful restart fallback */
+    f.flags=CIUKI_FORMAT_QUICK;strcpy(f.label,"GAMES");OK(pt_format_drive(4,true,&f));CHECK(store->vfs.volumes[4]);
+    OK(vfs_detach(&store->vfs,4));
     memset(v,0,sizeof(*v));
 }
 /* Pause the actual device call after validation, while namespace is free. */
@@ -483,16 +487,22 @@ static void disk0_busy(void)
 {
     struct storage_volume *v=&store->volumes[4];
     struct partition p={.start=262144,.count=131072,.type=0x0c};
-    OK(blkpart_init(&v->part,&media.dev,&p));v->present=true;v->disk=0;v->drive=4;v->partition=2;
+    OK(blkpart_init(&v->part,&media.dev,&p));v->io=v->part.block;v->present=true;v->disk=0;v->drive=4;v->partition=2;
     struct vfs_table *cwd=calloc(1,sizeof(*cwd));CHECK(cwd);
-    for(unsigned kind=0;kind<4;kind++) {
+    for(unsigned kind=0;kind<7;kind++) {
         if(kind==0)v->fat.mounted=true;
         if(kind==1)store->vfs.volumes[4]=&v->fat;
         if(kind==2)store->vfs.nodes[VFS_NODES-1]=(struct vfs_node){.refs=1,.volume=&v->fat};
         if(kind==3) { cwd->cwd_cluster[4]=2;store->vfs.tables[VFS_TABLES-1]=cwd; }
+        if(kind==4)store->vfs.transaction_users[4]++;
+        if(kind==5)v->fat.census=(struct fat_census *)(uintptr_t)1;
+        if(kind==6) { uint8_t bytes[512]={0};OK(cache_write(&store->cache,&v->io,0,bytes)); }
         unsigned writes=media.writes;
         OK(pt_read(0,table));CHECK(pt_format(table,p.start,p.count,32,CIUKI_FORMAT_QUICK,"BUSY")<0);
         OK(pt_read(0,table));OK(pt_delete(table,2));CHECK(pt_commit(table)<0 && media.writes==writes);
+        if(kind==4)store->vfs.transaction_users[4]--;
+        v->fat.census=0;
+        if(kind==6)cache_invalidate(&store->cache,&v->io,true);
         v->fat.mounted=false;store->vfs.volumes[4]=0;memset(&store->vfs.nodes[VFS_NODES-1],0,sizeof(struct vfs_node));store->vfs.tables[VFS_TABLES-1]=0;
     }
     free(cwd);memset(v,0,sizeof(*v));
@@ -611,6 +621,11 @@ static void populate(uint32_t start,uint64_t *data_lba,uint8_t hash[32])
 }
 static void all_format_boundaries(void)
 {
+    /* Just above 512 MiB: exercise the lease-local empty-volume proof,
+     * bounded writable activation and publication, as well as type commit. */
+    const uint32_t target_sectors=1048584;
+    uint8_t expanded[512];OK(fake_raw_read(&media,0,expanded));fs_wr32(expanded+490,1572864);OK(fake_raw_write(&media,0,expanded));
+    OK(fake_raw_read(&media,659999,expanded));fs_wr32(expanded+458,target_sectors);OK(fake_raw_write(&media,659999,expanded));
     uint64_t data_lba[2];uint8_t hash[2][32];populate(262144,&data_lba[0],hash[0]);populate(526336,&data_lba[1],hash[1]);
     /* This final matrix never restores the disk baseline: the target may
      * keep any content between failures. Avoid an unused per-sector undo
@@ -632,12 +647,15 @@ static void all_format_boundaries(void)
         fail_command=0;OK(pt_read(0,table));*old=*table;*next=*table;next->sector[2][450]=0x0c;
         command_reads=command_writes=command_flushes=0;media.events=0;fail_kind=kind;
         fail_command=scenario ? 0 : cut;if(scenario)media.cut_at=cut;
-        int e=pt_format(table,660000,131072,32,CIUKI_FORMAT_QUICK,"TARGET");fail_command=0;
+        char letter=0;
+        int e=pt_format_attach(table,660000,target_sectors,32,CIUKI_FORMAT_QUICK,"TARGET",&letter);fail_command=0;
+        CHECK(!store->raw[0].lease.formatted);
+        if(!e)CHECK(letter>='D' && !store->volumes[letter-'A'].fat.readonly && !store->volumes[letter-'A'].fat.mount_pending);
         if(!cut) { CHECK(!e);limits[0]=command_reads;limits[1]=command_writes;limits[2]=command_flushes;events=media.events; }
         else { CHECK(e<0);cases++; }
         fake_power_loss(&media);
         for(unsigned i=0;i<media.events;i++)if(media.trace[i].kind=='W' || media.trace[i].kind=='P')
-            CHECK(media.trace[i].lba==659999 || (media.trace[i].lba>=660000 && media.trace[i].lba<791072));
+            CHECK(media.trace[i].lba==659999 || (media.trace[i].lba>=660000 && media.trace[i].lba<660000+target_sectors));
         OK(fake_raw_read(&media,659999,after));
         CHECK(!memcmp(before,after,512) || !memcmp(original_ebr,after,512));
         if(cut && memcmp(before,after,512))committed_errors++;
@@ -647,12 +665,19 @@ static void all_format_boundaries(void)
         uint8_t boot[512];OK(fake_raw_read(&media,660000,boot));
         if(fs_rd16(boot+510)==0xaa55 && fs_rd16(boot+11)==512) {
             struct storage_volume *v=calloc(1,sizeof(*v));CHECK(v);
-            struct partition p={.start=660000,.count=131072,.type=0x0c};OK(blkpart_init(&v->part,&media.dev,&p));
+            struct partition p={.start=660000,.count=target_sectors,.type=0x0c};OK(blkpart_init(&v->part,&media.dev,&p));
             struct blkdev *dev=blkpart_device(&v->part);OK(fat_mount(&v->fat,&store->cache,dev,0,p.count,false));
             CHECK(v->fat.type==32 && !memcmp(v->fat.volume_label,"TARGET",6));
             OK(fat_scan(&v->fat));
             CHECK(!(v->fat.ro_reasons&(FAT_RO_COPIES|FAT_RO_CORRUPT|FAT_RO_LOST)));
             fat_census_end(&v->fat);cache_invalidate(&store->cache,dev,true);free(v);
+        }
+        /* Simulate losing volatile mount state without clean-unmount writes:
+         * the next injected cut starts from the actual persisted disk. */
+        for(unsigned d=3;d<26;d++)if(store->volumes[d].present && store->volumes[d].part.start==660000) {
+            struct storage_volume *v=&store->volumes[d];v->fat.mounted=false;
+            if(store->vfs.volumes[d])OK(vfs_detach(&store->vfs,d));
+            fat_census_end(&v->fat);cache_invalidate(&store->cache,&v->io,true);memset(v,0,sizeof(*v));
         }
         for(unsigned i=0;i<2;i++) {
             uint8_t payload[512],actual[32];OK(fake_raw_read(&media,data_lba[i],payload));
@@ -663,7 +688,151 @@ static void all_format_boundaries(void)
     media.reorder=false;media.dev.read=device_read;media.dev.write=device_write;media.dev.flush=device_flush;
     media.undo_enabled=undo;
     free(old);free(next);free(actual);
-    printf("PASS formatter/type atomicity: %u injected I/O-call failures/per-sector power cuts (four persistence modes); exact old/new tables, complete published FAT32 or invalid boot, populated primary/logical file SHA-256 unchanged; %u errors after table commit (allowed by amendment)\n",cases,committed_errors);
+    printf("PASS format/attach atomicity: %u injected I/O-call failures/per-sector power cuts (four persistence modes); lease proof/activation/attachment cuts, exact old/new tables, complete published FAT32 or invalid boot, populated primary/logical file SHA-256 unchanged; %u errors after table commit (allowed by amendment)\n",cases,committed_errors);
+}
+static void live_delete_boundaries(void)
+{
+    unsigned cases=0;
+    for (unsigned mode=0;mode<4;mode++) {
+        unsigned events=0;
+        for (unsigned cut=0;cut<=events;cut++) {
+            storage_destroy(store);fake_reset(&media);
+            media.reorder=mode!=3;media.cut_mode=mode;
+            OK(storage_setup(store,0));OK(storage_add_disk(store,0,&media.dev));
+            primary();OK(pt_read(0,table));OK(pt_format(table,262144,131072,32,CIUKI_FORMAT_QUICK,"GAMES"));
+            char letter=0;OK(pt_rescan(0,262144,131072,&letter));CHECK(letter=='D');
+            uint8_t old[512],next[512],actual[512];OK(fake_raw_read(&media,0,old));
+            memcpy(next,old,512);memset(next+462,0,16);
+            OK(pt_read(0,table));OK(pt_delete(table,2));
+            unsigned before=media.events;if(cut)media.cut_at=before+cut;
+            int e=pt_commit(table);
+            if(!cut) { OK(e);events=media.events-before;CHECK(!store->vfs.volumes[3] && !store->volumes[3].present); }
+            else { CHECK(e<0);cases++; }
+            fake_power_loss(&media);OK(fake_raw_read(&media,0,actual));
+            CHECK(!memcmp(actual,old,512) || !memcmp(actual,next,512));preserved();
+        }
+    }
+    storage_destroy(store);fake_reset(&media);media.reorder=false;
+    OK(storage_setup(store,0));OK(storage_add_disk(store,0,&media.dev));
+    printf("PASS live mounted-data deletion: %u power cuts across clean unmount and table commit, four persistence modes, exact old/new table, no system-data writes\n",cases);
+}
+static void background_open_identity(void)
+{
+    storage_destroy(store);fake_reset(&media);media.reorder=false;slot=0;
+    OK(storage_setup(store,0));OK(storage_add_disk(store,0,&media.dev));
+    OK(pt_read(0,table));OK(pt_create(table,PT_PRIMARY,262144,1048584));OK(pt_commit(table));OK(pt_read(0,table));
+    char letter=0;OK(pt_format_attach(table,262144,1048584,32,CIUKI_FORMAT_QUICK,"RECOVER",&letter));CHECK(letter=='D');
+    OK(vfs_detach(&store->vfs,3));storage_destroy(store);
+    uint8_t boot[512],bytes[512];OK(fake_raw_read(&media,262144,boot));
+    uint32_t fat=fs_rd32(boot+36),reserved=fs_rd16(boot+14),root=262144+reserved+2*fat;
+    for(unsigned copy=0;copy<2;copy++) {
+        uint64_t sec=262144+reserved+(uint64_t)copy*fat;OK(fake_raw_read(&media,sec,bytes));
+        fs_wr32(bytes+4,fs_rd32(bytes+4)&~0x08000000u);fs_wr32(bytes+12,0x0fffffffu);OK(fake_raw_write(&media,sec,bytes));
+    }
+    memset(bytes,0,512);memcpy(bytes,"EMPTY   BIN",11);bytes[11]=FAT_ATTR_ARCHIVE;fs_wr16(bytes+26,3);OK(fake_raw_write(&media,root,bytes));
+    OK(storage_setup(store,0));OK(storage_add_disk(store,0,&media.dev));
+    struct storage_volume *v=&store->volumes[3];CHECK(v->fat.mount_pending && v->fat.readonly);
+    struct vfs_table handles;OK(vfs_table_init(&store->vfs,&handles,3));
+    int empty=vfs_open(&handles,"D:/EMPTY.BIN",VFS_READ,VFS_DENY_NONE,0);CHECK(empty>=0);
+    bool old=false;for(unsigned i=0;i<VFS_NODES;i++)if(store->vfs.nodes[i].refs && store->vfs.nodes[i].volume==&v->fat && store->vfs.nodes[i].entry.first==3)old=true;
+    CHECK(old);
+    /* The worker has no repair authority merely because a volume was found.
+     * Setup may start its writer for a different destination; it must never
+     * read, repair or flush this unrelated dirty volume. */
+    unsigned reads=media.reads,writes=media.writes,flushes=media.flush_calls;
+    for(unsigned turn=0;turn<3000;turn++) { v->census_next_ms=0;(void)storage_census_service(store,fs_now_ms()); }
+    CHECK(media.reads==reads && media.writes==writes && media.flush_calls==flushes);
+    OK(storage_enable_write(store,3));
+    for(unsigned mode=0;mode<7;mode++) {
+        store->setup_mode=mode==0;store->writer_error=mode==1 ? -FS_EIO : 0;
+        store->vfs.volumes[3]=mode==2 ? 0 : &v->fat;
+        store->raw[0].lease.state=mode==3 ? CIUKI_DISK_LEASE_HELD : CIUKI_DISK_LEASE_NONE;
+        store->raw[1].dev=mode==4 ? &media.dev : 0;
+        store->raw[1].lease.state=mode==4 ? CIUKI_DISK_LEASE_PUBLISHED : CIUKI_DISK_LEASE_NONE;
+        media.dev.media_generation=mode==5 ? 1 : 0;v->formatting=mode==6;
+        for(unsigned turn=0;turn<3000;turn++) { v->census_next_ms=0;(void)storage_census_service(store,fs_now_ms()); }
+        CHECK(media.reads==reads && media.writes==writes && media.flush_calls==flushes && v->fat.mount_pending);
+    }
+    store->setup_mode=false;store->writer_error=0;store->vfs.volumes[3]=&v->fat;
+    store->raw[0].lease.state=CIUKI_DISK_LEASE_NONE;store->raw[1].dev=0;store->raw[1].lease.state=CIUKI_DISK_LEASE_NONE;
+    media.dev.media_generation=0;v->formatting=false;
+    for(unsigned turn=0;v->fat.census && turn<10000;turn++) {
+        unsigned before=media.reads;v->census_next_ms=0;(void)storage_census_service(store,fs_now_ms());CHECK(media.reads-before<=128);
+    }
+    CHECK(!v->fat.census && !v->fat.readonly && v->fat.dirty_recovered);
+    for(unsigned i=0;i<VFS_NODES;i++)if(store->vfs.nodes[i].refs && store->vfs.nodes[i].volume==&v->fat)CHECK(!store->vfs.nodes[i].entry.first);
+    int other=vfs_open(&handles,"D:/OTHER.BIN",VFS_READ|VFS_WRITE|VFS_CREATE,VFS_DENY_NONE,0);CHECK(other>=0);
+    size_t done=0;OK(vfs_write(&handles,other,"other",5,&done));CHECK(done==5);
+    int writer=vfs_open(&handles,"D:/EMPTY.BIN",VFS_WRITE,VFS_DENY_NONE,0);CHECK(writer>=0);
+    OK(vfs_write(&handles,writer,"fresh",5,&done));CHECK(done==5);OK(vfs_close(&handles,writer));
+    uint64_t position=0;OK(vfs_seek(&handles,other,0,0,&position));memset(bytes,0,sizeof(bytes));
+    OK(vfs_read(&handles,other,bytes,5,&done));CHECK(done==5 && !memcmp(bytes,"other",5));
+    OK(vfs_close(&handles,other));OK(vfs_close(&handles,empty));vfs_table_destroy(&handles);
+    storage_destroy(store);fake_reset(&media);OK(storage_setup(store,0));OK(storage_add_disk(store,0,&media.dev));
+    puts("PASS background recovery ownership: zero I/O without write authorization, during Setup, writer failure, detach, own/alias lease, replacement media or format; open VFS metadata refreshed before cluster reuse");
+}
+struct deletion_hold { bool entered, release; };
+static void *hold_second_drive(void *arg)
+{
+    struct deletion_hold *h=arg;
+    vfs_lock(&store->vfs,vfs_drive_mask(4));
+    struct vfs_io_state io=vfs_io_begin_locked(&store->vfs);
+    pthread_mutex_lock(&barrier_lock);h->entered=true;pthread_cond_broadcast(&barrier_cond);
+    while(!h->release)pthread_cond_wait(&barrier_cond,&barrier_lock);
+    pthread_mutex_unlock(&barrier_lock);
+    vfs_io_end_locked(&store->vfs,io);vfs_unlock(&store->vfs);return NULL;
+}
+static void *wait_second_drive(void *arg)
+{ (void)arg;vfs_lock(&store->vfs,vfs_drive_mask(4));vfs_unlock(&store->vfs);return NULL; }
+static void multi_volume_delete(void)
+{
+    storage_destroy(store);fake_reset(&media);media.reorder=false;slot=0;
+    OK(storage_setup(store,0));OK(storage_add_disk(store,0,&media.dev));primary();
+    OK(pt_read(0,table));OK(pt_create(table,PT_PRIMARY,526336,131072));OK(pt_commit(table));
+    char letter=0;
+    for(unsigned i=0;i<2;i++) {
+        OK(pt_read(0,table));OK(pt_format_attach(table,i ? 526336 : 262144,131072,32,CIUKI_FORMAT_QUICK,"DATA",&letter));
+        CHECK(letter==(char)('D'+i));
+    }
+    struct ciuki_disk_info lease={.version=CIUKI_DISK_VERSION,.size=sizeof(lease)};
+    OK(storage_disk_control(store,0,&caller,DISK_PARTITION_ACQUIRE,&lease,sizeof(lease)));
+    struct editor_job job={.deletion=true};OK(fake_raw_read(&media,0,job.mbr));memset(job.mbr+462,0,32);
+    /* A dependency on the second target must leave BOTH letters attached. */
+    struct vfs_table cwd;OK(vfs_table_init(&store->vfs,&cwd,4));cwd.cwd_cluster[4]=2;
+    unsigned writes=media.writes;
+    CHECK(storage_disk_io(store,0,&caller,true,0,job.mbr,512)==-EBUSY);
+    CHECK(store->vfs.volumes[3] && store->vfs.volumes[4] && media.writes==writes);
+    vfs_table_destroy(&cwd);
+    struct deletion_hold hold={0};pthread_t holder,editor,waiter;
+    CHECK(!pthread_create(&holder,0,hold_second_drive,&hold));
+    pthread_mutex_lock(&barrier_lock);
+    while(!hold.entered)pthread_cond_wait(&barrier_cond,&barrier_lock);
+    pthread_mutex_unlock(&barrier_lock);
+    CHECK(!pthread_create(&editor,0,editor_worker,&job));
+    uint32_t start=fs_now_ms();
+    for (;;) {
+        vfs_lock(&store->vfs,0);bool queued=store->vfs.diagnostic_waiters[4]!=0;
+        CHECK(store->vfs.volumes[3] && store->vfs.volumes[4] && !(store->vfs.reserved&vfs_drive_mask(3)));
+        vfs_unlock(&store->vfs);if(queued)break;CHECK(fs_now_ms()-start<5000);fs_service();
+    }
+    CHECK(!pthread_create(&waiter,0,wait_second_drive,0));
+    for (;;) {
+        vfs_lock(&store->vfs,0);bool queued=store->vfs.diagnostic_waiters[4]>=2;vfs_unlock(&store->vfs);
+        if(queued)break;CHECK(fs_now_ms()-start<5000);fs_service();
+    }
+    pthread_mutex_lock(&barrier_lock);hold.release=true;pthread_cond_broadcast(&barrier_cond);pthread_mutex_unlock(&barrier_lock);
+    CHECK(!pthread_join(holder,0) && !pthread_join(editor,0) && !pthread_join(waiter,0));
+    CHECK(job.result==512 && !store->vfs.volumes[3] && !store->vfs.volumes[4] && store->vfs.volumes[2]);
+    struct ciuki_disk_request release={.version=CIUKI_DISK_VERSION,.size=sizeof(release)};
+    OK(storage_disk_control(store,0,&caller,DISK_LEASE_RELEASE,&release,sizeof(release)));
+    /* The pagefile is an independent dependency, with no open-node masking. */
+    OK(pt_read(0,table));OK(pt_create(table,PT_PRIMARY,262144,131072));OK(pt_commit(table));OK(pt_read(0,table));
+    OK(pt_format_attach(table,262144,131072,32,CIUKI_FORMAT_QUICK,"PAGE",&letter));CHECK(letter=='D');
+    OK(storage_pagefile_bind(store,3,"D:/PAGEFILE.SWP"));CHECK(storage_volume_pagefile(store,&store->volumes[3].fat));
+    OK(pt_read(0,table));OK(pt_delete(table,2));writes=media.writes;
+    CHECK(pt_commit(table)<0 && media.writes==writes && store->vfs.volumes[3]);
+    storage_destroy(store);fake_reset(&media);OK(storage_setup(store,0));OK(storage_add_disk(store,0,&media.dev));
+    puts("PASS multi-volume deletion: second-target CWD preflight preserves both letters; active second drive plus queued waiter admits complete set without panic; independent pagefile refusal");
 }
 int main(int argc,char **argv)
 {
@@ -671,7 +840,7 @@ int main(int argc,char **argv)
     CHECK(argc==2);OK(fake_open(&media,argv[1]));media.undo_enabled=true;
     store=storage_get();OK(storage_setup(store,0));OK(storage_add_disk(store,0,&media.dev));CHECK(store->vfs.volumes[2]);
     OK(fake_raw_read(&media,0,original));table=malloc(sizeof(*table));CHECK(table);disk_set_backend(&backend);
-    all_table_boundaries();cut_primary();safety();cut_logical();logical();crafted_kernel_refusals();disk0_busy();race_exclusion();model_and_failures();
+    background_open_identity();multi_volume_delete();live_delete_boundaries();all_table_boundaries();cut_primary();safety();cut_logical();logical();crafted_kernel_refusals();disk0_busy();race_exclusion();model_and_failures();
     /* Remount only the newly formatted non-system partition through the
      * same publication path. Reserve D: for an optical drive first. */
     storage_destroy(store);OK(storage_setup(store,0));slot=1;store->raw[1].dev=&media.dev;
@@ -689,7 +858,9 @@ int main(int argc,char **argv)
     OK(pt_format_drive(6,false,&rawformat));rawformat.flags=CIUKI_FORMAT_QUICK;strcpy(rawformat.label,"RETRY");
     OK(pt_format_drive(6,true,&rawformat));CHECK(store->vfs.volumes[6]);
     OK(pt_read(1,table));unsigned writes=media.writes;CHECK(pt_format(table,262144,131072,32,CIUKI_FORMAT_QUICK,"BUSY")<0);CHECK(media.writes==writes);
+    store->vfs.transaction_users[4]++;
     OK(pt_delete(table,2));CHECK(pt_commit(table)<0 && media.writes==writes);
+    store->vfs.transaction_users[4]--;
     /* Reformat an unmounted FAT16-type extent as FAT32 and publish its
      * type through pt_commit, then retain its pre-existing E: identity. */
     storage_destroy(store);OK(storage_setup(store,0));store->raw[1].dev=&media.dev;
@@ -734,8 +905,7 @@ int main(int argc,char **argv)
     storage_destroy(store);fake_reset(&media);slot=0;OK(storage_setup(store,0));OK(storage_add_disk(store,0,&media.dev));
     primary();logical(); /* Leave formatted fixtures for independent fsck/mtools. */
     all_format_boundaries();
-    /* The restart fallback must actually expose both new FAT volumes when
-     * the ordinary boot mount path scans the same unchanged MBR/EBRs. */
+    /* Reboot still discovers both volumes through the ordinary scanner. */
     storage_destroy(store);OK(storage_setup(store,0));OK(storage_add_disk(store,0,&media.dev));
     CHECK(store->vfs.volumes[2] && store->vfs.volumes[3] && store->vfs.volumes[4]);
     CHECK(!strcmp(store->volumes[3].fat.volume_label,"GAMES") && !strcmp(store->volumes[4].fat.volume_label,"LOGICAL"));

@@ -23,13 +23,15 @@ int pt_active(struct pt_table *, unsigned primary);
  * Refuses multi-parent edits in a single commit (apply operations one by one). */
 int pt_commit(struct pt_table *);
 int pt_format(struct pt_table *, uint32_t start, uint32_t sectors, unsigned filesystem, unsigned flags, const char *label);
-/* 0: attached, -EOPNOTSUPP: restart required; otherwise -errno. */
+/* Format, publish type and attach the selected volume under one lease. */
+int pt_format_attach(struct pt_table *, uint32_t start, uint32_t sectors, unsigned filesystem, unsigned flags, const char *label, char *letter);
+/* 0: attached at once, including on the system disk; otherwise -errno. */
 int pt_rescan(unsigned disk, uint32_t start, uint32_t sectors, char *letter);
 /* Publish only the selected extent and return its assigned letter. */
 int pt_rescan_target(unsigned disk, uint32_t start, uint32_t sectors, char *letter);
 struct ciuki_media_format;
 /* Retained letter of a fixed FAT partition that failed to mount.
- * Execute returns 1 for successful formatting requiring a restart. */
+ * Execute formats and attaches immediately. */
 int pt_format_drive(unsigned drive, bool execute, struct ciuki_media_format *);
 int pt_info(unsigned disk, uint32_t start, uint32_t sectors, unsigned *filesystem, char label[12]);
 #endif

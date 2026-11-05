@@ -1,13 +1,14 @@
 {
   "diskmgmt-create-confirm.xrgb": "f268086f979b2fef9b12577a77985dc6b41a22581efd2e35c235fb3f0e472f51",
-  "diskmgmt-delete-confirm.xrgb": "1c04251021acddb7b11bfe4f708bc0ff30b0d7e0ddc5e3570a3d978854cd4a5f",
+  "diskmgmt-delete-confirm.xrgb": "13245e19035d007386147897696131ccc44b62d83328ea55566f68bd699030bf",
+  "diskmgmt-deleted.xrgb": "37dd9bb7607c62e9cbb008350c525b6c24e202eaa47438b06f0ee98aedafb957",
   "diskmgmt-format-confirm.xrgb": "cecc6b53d8f49bc11d83e0fa35cd1d6a9330036716558d4b89ab11a0853d39d9",
   "diskmgmt-format-full.xrgb": "017488eca5acc2908ef1dd82e6cac4fa4414aa1f42bc1779998eca235cdf6af3",
-  "diskmgmt-logical.xrgb": "29eb55c5d3b8af01edcbf5759b6a9459a9041f1f8df9832fc191c5e569908bef",
-  "diskmgmt-mounted.xrgb": "bbeae776bb8a99f668ba8444333e1cc5cdeddc7d8db945c7e7fa998c5eec10df",
+  "diskmgmt-formatted.xrgb": "ae31db257358c635a9fba0494a6f2fd497917dc457c119564d3ccbc563e7fdbf",
+  "diskmgmt-logical.xrgb": "ce6afbfe065f3404dbcde1ed1ba3d3454abe2cb28edbd596fbda22a424817475",
+  "diskmgmt-mounted.xrgb": "ae31db257358c635a9fba0494a6f2fd497917dc457c119564d3ccbc563e7fdbf",
   "diskmgmt-new.xrgb": "93608ef7e31d29c64319d0b08f04035bfe90ea85310272bc18fbf0e54f51d1c6",
   "diskmgmt-overview.xrgb": "1702a098900279e3679be4e2e099945a0e94286cbbd2d2e32b22345d112865ec",
-  "diskmgmt-refused.xrgb": "43785bbd82c59eb28c0b0ae67121ca3231448c20e85f6af176e4e09741a58b33",
-  "diskmgmt-restart.xrgb": "88b36bac81ecdd35072c01dfb61862f6d84b09c995ca30de7a507abef2a1066d",
-  "diskmgmt-standard.xrgb": "5b8c1c7452d49e0451ba14e1c23c987a241870591bfb0cd7d6c7bd2bb2901f95"
+  "diskmgmt-refused.xrgb": "f5d63a2d5192385b3902c88abf0cd60a34a3930649c63a8477cc9e7f827a7fb7",
+  "diskmgmt-standard.xrgb": "d836618ebddd4d957531ba8b54597e6db920814405087f1ad1860470dfe81d08"
 }

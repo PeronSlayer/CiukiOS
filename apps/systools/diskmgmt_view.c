@@ -14,7 +14,7 @@ static void controls(struct dm_app *a)
     int locked=a->busy || !a->host.administrator || a->editing;
     du_get(a->ui,DMV_NEW)->disabled=locked || !r || !r->free;
     du_get(a->ui,DMV_FORMAT)->disabled=locked || !r || r->free || r->container || r->system || r->active || r->mounted;
-    du_get(a->ui,DMV_DELETE)->disabled=locked || !r || r->free || r->system || r->active || r->mounted;
+    du_get(a->ui,DMV_DELETE)->disabled=locked || !r || r->free || r->system || r->active;
     du_get(a->ui,DMV_REFRESH)->disabled=a->busy || a->editing;
     du_get(a->ui,DMV_LIST)->disabled=a->busy || a->editing;
     for(int id=DMV_SIZE;id<=DMV_CANCEL;id++) du_get(a->ui,id)->hidden=!a->editing;
@@ -72,7 +72,6 @@ void dmv_poll(struct dm_app *a)
     a->busy=0; a->editing=0;
     if (done<0) e=done;
     if (e) snprintf(a->message,sizeof(a->message),"Operation refused or failed (%d). Refresh before retrying.",e);
-    else if (restart) snprintf(a->message,sizeof(a->message),"Restart the computer to use the new drive");
     else if (letter) snprintf(a->message,sizeof(a->message),"Format complete. The new drive is %c:.",letter);
     else snprintf(a->message,sizeof(a->message),"%s",a->host.administrator ? "Ready. Select unallocated space or an unmounted data partition." : "Administrator access required. Disk Management is read-only.");
     if (a->selected>=(int)a->snapshot.count) a->selected=-1;

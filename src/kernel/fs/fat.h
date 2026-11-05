@@ -19,7 +19,7 @@ struct fat_times { uint16_t create_date, create_time, access_date, write_date, w
 int fat_alias_basis(const uint16_t *,unsigned,uint8_t out[11]);
 enum fat_publication_stage { FAT_P_DATA, FAT_P_CHAIN, FAT_P_LINK, FAT_P_DIRECTORY,
     FAT_P_FSINFO, FAT_P_DELETE, FAT_P_RENAME, FAT_P_RECLAIM, FAT_P_FLAGS, FAT_P_STAGES };
-enum fat_identity_change { FAT_ID_WRITE, FAT_ID_TRUNCATE, FAT_ID_RENAME, FAT_ID_UNLINK };
+enum fat_identity_change { FAT_ID_WRITE, FAT_ID_TRUNCATE, FAT_ID_RENAME, FAT_ID_UNLINK, FAT_ID_REPAIR };
 /* f3-51c: an open file's last resolved (cluster index -> cluster) pair, the
  * model of MS-DOS's SFT sf_cluspos/sf_lstclus (FNDCLUS continues from it when
  * the target is at or after it, else from sf_firclus). It is a hint, valid
@@ -101,6 +101,7 @@ struct fat_volume {
     bool strict_names; /* managed policy: malformed LFN must not alias-fallback */
     bool preparing; /* unpublished mount: complete direct I/O, no cache mutex */
     bool scan_complete, scan_fast, scan_deferred;
+    bool mount_pending; /* fixed-volume read gate being proved by the worker */
     /* fx-17: removable media made writable without an ownership scan
      * (Windows 98 VFAT / Linux vfat model). free_unknown: no trusted free
      * count yet (FAT12/16, invalid FSInfo); dirty_preserved: the medium was
@@ -110,6 +111,7 @@ struct fat_volume {
     /* fx-17b: background count of the active FAT while free_unknown (see
      * fat_census_step). Owned by the mounted volume; freed at removal. */
     struct fat_census *census;
+    bool bounded_io; /* integrity/activation: no speculative metadata reads */
     uint32_t scan_extent, scan_passes, scan_needed_bytes, scan_available_bytes;
     uint32_t mount_ms, repair_ms, scan_ms;
     uint32_t repaired_lost, repaired_logs, repaired_copies, log_directory;
@@ -293,6 +295,8 @@ int fat_chain_clusters(struct fat_volume *, struct fat_chain_walk *, bool cached
 /* Mount does not write unless requested AND validation and durability pass.
  * requested RO always issues zero writes/flushes. why is retained in volume. */
 int fat_mount(struct fat_volume *, struct block_cache *, struct blkdev *, uint64_t start, uint64_t sectors, bool writable);
+/* Automatic fixed-volume discovery: bounded header mount, worker proves large FATs. */
+int fat_mount_lazy(struct fat_volume *, struct block_cache *, struct blkdev *, uint64_t, uint64_t);
 int fat_prepare(struct fat_volume *, struct block_cache *, struct blkdev *, uint64_t start, uint64_t sectors);
 /* Removable read-only publication: bounded headers only, no read-ahead or
  * ownership scan. The explicit write upgrade validates ownership first. */
@@ -304,9 +308,10 @@ int fat_prepare_removable(struct fat_volume *, struct block_cache *, struct blkd
  * retain their write gate. */
 int fat_enable_write(struct fat_volume *);
 int fat_enable_write_removable(struct fat_volume *v);
-/* fx-17b: one bounded step (at most `budget` FAT sectors) of the background
- * free-cluster count. Caller holds the drive reservation. Returns 1 when
- * the count is known (or no count runs), 0 after progress, <0 on error. */
+/* One bounded background turn: at most min(budget,64) FAT sectors per
+ * copy, or one ownership/recovery/allocation/retirement step. Caller holds
+ * the drive reservation. Returns 1 when all phases finish (or none runs),
+ * 0 after progress, <0 on error. Fixed volumes stay RO until completion. */
 int fat_census_step(struct fat_volume *v, unsigned budget);
 void fat_census_end(struct fat_volume *v);
 int fat_census_start(struct fat_volume *v); /* read-only volumes: count free space anyway */

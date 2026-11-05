@@ -21,6 +21,8 @@ extern int px_legacy_closed(struct vfs *, struct vfs_node *) __attribute__((weak
 /* Only open descriptions on this volume block detach, never cwd pins or
  * synthetic device/namespace nodes. Mutation pin checks remain separate. */
 extern bool px_volume_busy(struct vfs *, struct fat_volume *) __attribute__((weak));
+/* Stronger destructive-editor preflight, also including directory pins. */
+extern bool px_volume_directories_busy(struct vfs *, struct fat_volume *, struct fs_ro_volume *) __attribute__((weak));
 extern int px_ro_share(struct vfs *, unsigned, uint64_t, unsigned, unsigned, unsigned, uint64_t) __attribute__((weak));
 extern bool px_ro_busy(struct vfs *, struct fs_ro_volume *) __attribute__((weak));
 extern void px_volume_detached(struct vfs *, unsigned) __attribute__((weak));
