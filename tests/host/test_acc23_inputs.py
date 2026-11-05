@@ -2,6 +2,7 @@
 
 The application models follow Duke2Reconstructed ReadOptionsFile/ReadInput and
 Cosmore TitleLoop/WaitSpinner/ProcessGameInput, cited in fx-acc23 validation.
+Blake Stone's PollKeyboardButtons/PollControls sample the attack key state.
 They establish recipe defects, not a runtime pass or measured frame bound.
 """
 import copy
@@ -53,6 +54,34 @@ def cosmo_quit(presses, title_sees_enter, sample_phase):
         elif state == 'menu' and key in ('ret', 'b', 'spc'):
             state = 'game'
     return state
+
+
+def blake_play_inputs(rows, interval_ms, phase_ms):
+    """Sample attack and forward movement, with AutoCharge release/recharge.
+
+    PollControls copies buttonheld before polling Keyboard[]. T_Player fires
+    on a new sampled edge, not every IRQ1 make. The 1/4 guest speed and
+    60..200 ms polling intervals are stress parameters, not measured bounds.
+    """
+    spans, now = [], 0
+    for row in acceptance.Session._expand(None, rows):
+        if 'sleep' in row:
+            now += row['sleep'] * 250
+        else:
+            if 'chord' in row:
+                spans.append((now, now + row['hold'] * 250, row['chord']))
+            now += max(row.get('hold', 0), row.get('pause', 0)) * 250
+    held, ready, shots, forward_ms = False, 0, 0, 0
+    for at in range(phase_ms, int(now) + 1001, interval_ms):
+        down = any(start <= at < end and 'ctrl' in chord for start, end, chord in spans)
+        if any(start <= at < end and 'up' in chord for start, end, chord in spans):
+            forward_ms += interval_ms
+        if down and not held and at >= ready:
+            shots += 1
+            # Initial attack frames: 12 ticks; recharge: 50 ticks, at 70 Hz.
+            ready = at + 62000 / 70
+        held = down
+    return shots, forward_ms / 1000
 
 
 class InputsTests(unittest.TestCase):
@@ -112,9 +141,36 @@ class InputsTests(unittest.TestCase):
             for phase_ms in range(1, 94):
                 self.assertEqual(cosmo_quit(presses, title_sees_enter, phase_ms / 1000), 'dos')
 
+    def test_blake_samples_repeated_fire_during_scored_play(self):
+        title = next(t for t in dos_games.load()[0] if t['id'] == 'blakestone')
+        play = actions(title, 'play')
+        old = dos_games.input_actions(['up', 'ctrl'])
+        # The supplied scored Ctrl exposure is 46,129 us. A 200 ms host
+        # press at 1/4 speed can fit entirely between application samples.
+        self.assertEqual(blake_play_inputs(old, 100, 20)[0], 0)
+        for interval in (60, 100, 160, 200):
+            for phase in range(interval):
+                with self.subTest(interval=interval, phase=phase):
+                    shots, forward_seconds = blake_play_inputs(play, interval, phase)
+                    self.assertGreaterEqual(shots, 4)
+                    # AutoCharge itself is AdLib-only (original sound 23
+                    # is absent from DigiMap). Advance down the starting
+                    # corridor to engage guards with mapped digital sounds;
+                    # standing still and firing cannot certify PCM.
+                    self.assertGreaterEqual(forward_seconds, 2)
+        self.assertEqual(title['audio'], 'both')
+        self.assertEqual(title['music'], 'opl')
+        case = dos_games.acceptance_case(title)
+        for name in ('digital', 'opl', 'returned', 'cleanup'):
+            self.assertIn(name, [s.get('name') for s in case['steps']])
+        # Exploration exercises the same play inputs before its trailing
+        # observation sleep; the menu/entry shot is never scored as play.
+        explored = dos_gameplay.recipe(dos_gameplay.load_steps('blakestone'))
+        self.assertEqual(next(s['actions'] for s in explored['steps'] if s.get('name') == 'play'), play)
+
     def test_changed_recipes_require_fresh_lead_review(self):
         titles = {t['id']: t for t in dos_games.load()[0]}
-        for ident in ('duke2', 'cosmo'):
+        for ident in ('duke2', 'cosmo', 'blakestone'):
             title = titles[ident]
             plan = dos_gameplay.load_steps(ident)
             self.assertFalse(plan['verified'])
@@ -125,7 +181,7 @@ class InputsTests(unittest.TestCase):
             modified['quit'][0] = {'key': 'q', 'hold': .75}
             self.assertNotEqual(dos_gameplay.steps_identity(plan), dos_gameplay.steps_identity(modified))
         suite = json.loads((ROOT / 'tests/suites/acc-t23.json').read_text())
-        for ident in ('duke2', 'cosmo'):
+        for ident in ('duke2', 'cosmo', 'blakestone'):
             self.assertEqual(next(c for c in suite['cases'] if c['id'] == 'acc-dos-' + ident),
                              dos_games.acceptance_case(titles[ident]))
 

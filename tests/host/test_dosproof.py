@@ -42,6 +42,20 @@ def header():
 
 
 class OutputTests(unittest.TestCase):
+    def test_entry_pcm_cannot_satisfy_scored_gameplay_effects(self):
+        # Blake Stone img23: entry sound delivered, then only OPL music
+        # during play. Nonzero cumulative PCM totals are not new effects.
+        def entry_only(path, second, values):
+            if path == 'pcm':
+                values[1:5] = [19956487442, 19956487442, 33337, 33337]
+        result = dos_output.assess(records(entry_only), 2, 7, 'both')
+        self.assertEqual(result['failures'], ['pcm: silent/low-energy channel 0',
+                                              'pcm: silent/low-energy channel 1'])
+        self.assertEqual(result['paths']['pcm']['energy'], [0, 0])
+        self.assertEqual(result['paths']['pcm']['nonzero'], [0, 0])
+        self.assertGreater(result['paths']['opl']['energy'][0], 0)
+        self.assertGreater(result['paths']['sink']['energy'][0], 0)
+
     def test_sustained_output_and_failure_controls(self):
         self.assertEqual(dos_output.assess(records(),2,7,'both')['status'],'pass')
         for source in ('pcm','opl','sink'):

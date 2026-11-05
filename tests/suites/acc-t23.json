@@ -8385,11 +8385,57 @@
      "actions": [
       {
        "keys": [
-        "up",
-        "ctrl"
+        "up"
        ],
        "pause": 1,
        "hold": 0.2
+      },
+      {
+       "keys": [
+        "ctrl+up"
+       ],
+       "pause": 1,
+       "hold": 2
+      },
+      {
+       "sleep": 3
+      },
+      {
+       "keys": [
+        "ctrl+up"
+       ],
+       "pause": 1,
+       "hold": 2
+      },
+      {
+       "sleep": 3
+      },
+      {
+       "keys": [
+        "ctrl+up"
+       ],
+       "pause": 1,
+       "hold": 2
+      },
+      {
+       "sleep": 3
+      },
+      {
+       "keys": [
+        "ctrl+up"
+       ],
+       "pause": 1,
+       "hold": 2
+      },
+      {
+       "sleep": 3
+      },
+      {
+       "keys": [
+        "ctrl+up"
+       ],
+       "pause": 1,
+       "hold": 2
       },
       {
        "mouse": {

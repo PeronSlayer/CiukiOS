@@ -166,3 +166,164 @@ no Hocus input or acceptance check was changed.
 Exact host commands/results, lead exploration/promotion/acceptance commands
 and outstanding sanitizer/runtime work are in
 `build/codex/fx-acc23-report.md`.
+
+## Round 2: Blake Stone scored digital effects
+
+Research checked after `date -Iseconds`: 2026-11-05T10:22:43+01:00.
+The additional supplied run is `3d72ebbf`, VM 1 / generation 8149, on
+the same img23 SHA-256 and build recorded above. Its result has zero
+dropped serial lines. Gameplay, normal return and lifecycle cleanup pass;
+only delivered-audio fails. The complete evidence remains under
+`build/codex/acc23-runs/acc-dos-blakestone/`.
+
+### Sources, implementation comparison and decision
+
+- The [original released 3D_PLAY.C](https://raw.githubusercontent.com/johndrinkwater/blake-stone/master/3D_PLAY.C),
+  `PollKeyboardButtons` / `PollControls`, polls `Keyboard[buttonscan[i]]`
+  once per frame and remembers the preceding sampled button state. Its
+  default attack binding is Ctrl. The
+  [released 3D_AGENT.C](https://raw.githubusercontent.com/johndrinkwater/blake-stone/master/3D_AGENT.C),
+  `T_Player` / `GunAttack`, requires a new sampled attack edge and plays
+  `ATKAUTOCHARGESND` for the starting AutoCharge pistol, including misses.
+  Attack animation precedes the shot and
+  [3D_DEF.H](https://raw.githubusercontent.com/johndrinkwater/blake-stone/master/3D_DEF.H)
+  specifies a 50-tick recharge. These original sources are for Planet
+  Strike, not a byte-identical reconstruction of this Aliens of Gold
+  executable. The [maintained Aliens of Gold/Planet Strike implementation](https://raw.githubusercontent.com/bibendovsky/bstone/master/src/bstone/src/3d_agent.cpp)
+  retains this weapon/sound relationship; it is corroboration, not proof
+  of the exact original executable's input timing.
+- [Original ID_SD.C](https://raw.githubusercontent.com/johndrinkwater/blake-stone/master/ID_SD.C),
+  `SD_PlaySound`, `SDL_SBPlaySeg` and `SDL_StartSB`, routes mapped digital
+  effects to unsigned single-cycle 8-bit DMA (DSP 14h), with time constant
+  114, yielding 7,042 Hz, in segments bounded by DMA and asset pages.
+  The [Creative hardware guide](https://pdos.csail.mit.edu/6.828/2018/readings/hardware/SoundBlaster.pdf),
+  DSP commands 14h/40h, specifies that PCM path. Repository
+  `src/kernel/vm/dosvm_sb16.c:sb_execute` implements it independently of
+  the nine Creative ADPCM commands inspected in round 1. Do not change
+  ADPCM decoding on evidence that does not identify a compressed command.
+- The Windows 98 Resource Kit's local read-only `wrkc28_4.htm`, Virtual
+  Machine Manager and Process Scheduling, was reread. A running DOS VM
+  and its foreground CPU progress do not establish an application-level
+  key sample. No VM architecture, scheduling or memory policy change
+  follows from this evidence.
+
+The pinned `CONFIG.BS1` binds attack to scan 1Dh at file offset 2C0h;
+sound/music/digital modes at 2A8h/2AAh/2ACh are 2/1/3. Its SHA-256 is
+`54cbc70c48d862b0b33a31109e4c71dc25c82a6a2e0f5c714ec69ab260f1fd95`.
+The installed `BS_AOG.EXE` matches the pinned hash
+`ce2ea135dae9bbbdb75a8e8cd827f1adb8e79c4b65611e569e2b4485713afcfd`.
+No media or configuration is changed.
+
+Static inspection of the pinned original establishes a second, decisive
+stimulus defect: AutoCharge sound 23 has **no digital mapping**. A correctly
+sampled Ctrl shot or left mouse attack can therefore be AdLib-only. The
+earlier PCM increment cannot be attributed to those Ctrl presses; level
+entry and combat sounds must be distinguished.
+
+Decision: retain `audio: both`, OPL music, the existing scored window and
+all energy/channel/duration/freshness/fault checks. Replace the isolated
+scored shot with bounded forward-and-fire bursts down the starting
+corridor, engaging guards whose responses can produce mapped digital
+effects. Merely lengthening stationary Ctrl presses is insufficient.
+Clear the old complete-recipe calibration and require new lead review.
+This corrects a proven-wrong assumption about the starting weapon; it
+does not prove which application sample the short Ctrl reached or exclude
+a later PCM fault. A continued failure after qualified combat needs
+verbose DSP start/complete/IRQ/DMA evidence.
+
+### Original executable and asset inspection
+
+Scratch-only LZEXE decoding gives a 328,192-byte load module. Its data
+segment starts at load offset 41B20h. All offsets below are load-module
+offsets, not offsets in the packed file. No game bytes are added to Git.
+
+- Default attack/control scans at 42BD2h are 1Dh/38h/36h/39h/02h...
+  `PollKeyboardButtons` at 13CE9h indexes DS:10B2h, tests the word key
+  table at DS:3B47h and writes DS:C5B4h. Code at 1410Ah copies sampled
+  state to DS:C5C6h and clears the current state. Code at 1FEF5h requires
+  current attack nonzero and previous attack zero before `Cmd_Fire`.
+  This confirms sampled-state semantics in this exact Aliens of Gold
+  executable, independently of the Planet Strike source.
+- `GunAttack` at 1FA7Bh selects sound 23 for AutoCharge (1FAACh), 24 for
+  pistol (1FABDh), 26 for burst rifle and 11 for ion cannon. Its switch
+  emits the sound before target selection. Recharge is set to 50 at
+  1FDADh. AutoCharge does not itself call `MakeAlertNoise`.
+- Initialization at 29F4Fh fills `DigiMap` (DS:584Dh) with -1. Setup at
+  93BCh consumes byte pairs from load offset 365B0h until sentinel 100.
+  Those pairs contain 24->1, 26->2, 16->7, 17->8, 18->3 and 19->4,
+  but **no 23**. The zero-filled on-disk `DigiMap` storage is not its
+  initialized runtime content. `SD_PlaySound` at 2A8B9h tests this map
+  before choosing the digital path. The actual DMA starter writes DSP
+  14h at 29356h, followed by the length-minus-one bytes.
+- The pinned `VSWAP.BS1` contains non-silent mapped samples. For sound
+  IDs 16/17/18/19, digitized sample IDs are 7/8/3/4 and byte lengths are
+  7,492/22,828/7,257/10,600. All have nonzero unsigned-PCM energy and
+  non-midpoint samples. The pistol's sample 1 has 11,263 bytes. This
+  edition has digital audio; changing the case to OPL-only would drop
+  real coverage and is rejected.
+- RLEW decoding of the pinned `Game1_Floor1` map gives spawn (37,54),
+  facing west, and an open corridor on row 54. Patrol guard markers are
+  (20,54), code 114, and (22,54), code 148 (medium/harder). The
+  [original map object dispatcher](https://raw.githubusercontent.com/johndrinkwater/blake-stone/master/3D_GAME.C)
+  identifies those as Rent-a-Cop patrols. Forward motion toward combat
+  supplies a gameplay stimulus absent from the old almost-stationary
+  recipe. Actual guard engagement and delivered PCM need lead captures;
+  the host model does not simulate enemy AI or certify a guest-speed bound.
+
+### What the evidence proves
+
+- Serial 620 attaches DSP 4.05; 970 reports musical OPL writes. Line 1573
+  reports `play_dma=1 hz=7042 units=4096`, before scored play. PCM first
+  gains energy at 1580; by 1590 each channel totals energy 19,956,487,442
+  and 33,337 nonzero frames. Those totals stay fixed through 1980.
+  Thus actual PCM was published before play, rather than merely a DMA
+  marker. The log has no verbose `sb state=... cmd=...` records: the
+  original source suggests 14h, but the observed marker alone cannot
+  distinguish PCM from compressed playback or enumerate later commands.
+- The gameplay checkpoint shows a live level with the starting pistol,
+  100% health and a ready charge. Play runs from 256.251 to 316.657 s
+  (final output snapshot 316.744 s). Each path publishes 960,000 frames
+  at 48 kHz in the measured delta. PCM energy/nonzero increments are
+  exactly zero on both channels. OPL and sink each gain 29,502,527,159
+  energy and 954,363 nonzero frames per channel. Starvation/FIFO/halt
+  deltas are all zero and the captured sink waveform passes. Music
+  therefore cannot substitute for a digital gameplay effect.
+- The sole scored Up/Ctrl records are lines 1622/1623, exposures
+  37,479/46,129 us, `why=live`, `hold=0`, `lost=0`. Their IRQ1 make/break
+  transport succeeds, but neither record certifies a frame sample.
+  A brief left mouse click also occurs; mouse attack uses sampled button
+  state in the original source, so that click is not proof of firing.
+  Two earlier Ctrl records (1577/1578) coincide with the entry PCM:
+  one live 29,754 us and one queued 128 us with a 200,000 us hold.
+  The static sound map rules out attributing that PCM to AutoCharge alone.
+- Normal program return is line 1993 and clean lifecycle cleanup is
+  2002 (`result=0 data_loss=0 retained=0`). The final screenshot is the
+  desktop. No quit-path or blanket PCM-delivery failure is established.
+
+### Change, regression and class audit
+
+Blake Stone retains its entry, initial Up, mouse exercise and complete quit
+sequence. Scored play now holds Ctrl+Up five times for two host seconds
+each, with release and a three-second wait between bursts. The host model
+varies all 520 sampling phases across 60/100/160/200 ms intervals at
+quarter guest speed, including sampled release and AutoCharge recharge.
+The old isolated tap can miss every sample and moves very little; the new
+plan supplies at least four sampled fire edges and two seconds of sampled
+forward movement in every modeled phase. These are stress parameters,
+not measured guest-time bounds; lead captures must establish combat and PCM.
+
+The old Blake Stone complete-recipe identity is
+`4241505401051e994b73b7aaaa180f9523503de20f442876f63f6de4e0e101ba`.
+Its catalog calibration is cleared and gameplay plan becomes unverified.
+The gate regression explicitly keeps a nonzero cumulative entry-PCM
+total fixed during play and verifies that both silent PCM channels fail
+despite sustained OPL/sink delivery. Entry audio cannot satisfy this gate.
+
+The round 1 audit identified nineteen Up/Ctrl-only play recipes and the
+sampled-input consumers in fx-acc18. This additional failure establishes
+Blake Stone's wrong assumption that a stationary AutoCharge shot certifies
+digital effects, plus its short exposure, not incorrect controls for all
+other games. Only its single-player generated case changes in round
+2. The remaining 82 cases, all non-play actions and every acceptance
+predicate/timeout retain their round 1 values. No kernel/SDK/ABI change,
+new panic path or vendored code is introduced.

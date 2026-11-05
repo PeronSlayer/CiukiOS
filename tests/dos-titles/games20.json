@@ -3457,7 +3457,38 @@
       ],
       "play": [
         "up",
-        "ctrl"
+        {
+          "key": "ctrl+up",
+          "hold": 2
+        },
+        {
+          "wait": 3
+        },
+        {
+          "key": "ctrl+up",
+          "hold": 2
+        },
+        {
+          "wait": 3
+        },
+        {
+          "key": "ctrl+up",
+          "hold": 2
+        },
+        {
+          "wait": 3
+        },
+        {
+          "key": "ctrl+up",
+          "hold": 2
+        },
+        {
+          "wait": 3
+        },
+        {
+          "key": "ctrl+up",
+          "hold": 2
+        }
       ],
       "quit": [
         "esc",
@@ -3479,30 +3510,7 @@
         "ret"
       ],
       "lan": null,
-      "calibration": {
-        "image_sha256": "d205d786c7dd7e61e2e549caf81a2500f433a81431c9c310e43c5c039fb7136f",
-        "profile": "qemu-t23",
-        "reviewer": "Lead",
-        "when": "2026-11-05T06:57:21Z",
-        "run_id": "e61a21e4",
-        "steps_identity": "4241505401051e994b73b7aaaa180f9523503de20f442876f63f6de4e0e101ba",
-        "captures": {
-          "checkpoint.log": "270e06d9dafe51becab4a550dcc5966ce83322c3d1e6d86a2cb36ce1fff87a0e",
-          "checkpoint.png": "6e21f265d0eec5c0df0d1121c3419f01ae8ca94797e4d5ede8d6cd9ae93eeaf4",
-          "checkpoint.ppm": "d22fae0e0b68f2a814f9b4e532da6ab52aee4c013fa2a6b8ffcd6ebe36a42d19"
-        },
-        "single": {
-          "region": [
-            0,
-            0,
-            640,
-            28
-          ],
-          "sha256": "2af31ec7bc38a711fe2f022e60cf6489578c22cddbcd7bb3c5bb9b25d0642396"
-        },
-        "host": null,
-        "join": null
-      },
+      "calibration": null,
       "installed": {
         "directory": "build/downloads/dos-titles/blakestone-installed",
         "files": [

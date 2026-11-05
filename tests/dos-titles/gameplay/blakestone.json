@@ -46,7 +46,38 @@
   ],
   "play": [
     "up",
-    "ctrl"
+    {
+      "key": "ctrl+up",
+      "hold": 2
+    },
+    {
+      "wait": 3
+    },
+    {
+      "key": "ctrl+up",
+      "hold": 2
+    },
+    {
+      "wait": 3
+    },
+    {
+      "key": "ctrl+up",
+      "hold": 2
+    },
+    {
+      "wait": 3
+    },
+    {
+      "key": "ctrl+up",
+      "hold": 2
+    },
+    {
+      "wait": 3
+    },
+    {
+      "key": "ctrl+up",
+      "hold": 2
+    }
   ],
   "quit": [
     "esc",
@@ -73,5 +104,5 @@
     640,
     28
   ],
-  "verified": true
+  "verified": false
 }
