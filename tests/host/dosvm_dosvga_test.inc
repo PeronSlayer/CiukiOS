@@ -23,7 +23,12 @@ static void test_dosvga(void)
     int10(v,0x13,0,0,0);
     CHECK(!dosvm_fullscreen_enter(key)); hardware=card_bus;
     dosvm_fullscreen_switch(v->task); CHECK(fs_ports);
-    for (unsigned p=0;p<65536;p++) CHECK(!!(fs_bitmap[p/8]&(1u<<(p%8)))==!(p==0x3CA || p==0x3CC));
+    /* fx-claude-dosperf: the sequencer and graphics controller DATA ports
+     * are the owner's while the shadow index is standard (DOOM's OUT
+     * DX,AL to 3C5h); the index ports stay trapped. */
+    for (unsigned p=0;p<65536;p++) CHECK(!!(fs_bitmap[p/8]&(1u<<(p%8)))==!arch_vga_direct_port(p));
+    for (unsigned p=0x3B0;p<0x3E0;p++) CHECK(arch_vga_direct_port(p)==
+        (p==0x3C5 || p==0x3CA || p==0x3CC || p==0x3CF));
     dosvm_fullscreen_switch(&caller); dosvga_denied();
     /* A stop/mode transaction can revoke the lease before the worker has
      * cleared fullscreen or set hold. A scheduler hook must not reopen it. */
@@ -141,7 +146,14 @@ static void test_dosvga_indexed(void)
     port_out(v,0x3D4,2,0x4838); port_out(v,0x3D4,2,0xA539);
     CHECK(fs_card.seq[0]==seq && fs_card.gc[0]==gc && fs_card.crtc[0]==cr);
     CHECK(v->vga.seq_index==0x10 && v->vga.gc_index==0x20 && v->vga.crtc_index==0x39);
+    /* fx-claude-dosperf: with an extension index selected the data ports
+     * exit again (Codex review P1); a standard index reopens them. */
+    dosvm_fullscreen_switch(v->task);
+    CHECK((fs_bitmap[0x3C5/8]&(1u<<(0x3C5%8))) && (fs_bitmap[0x3CF/8]&(1u<<(0x3CF%8))));
+    CHECK(!(fs_bitmap[0x3CA/8]&(1u<<(0x3CA%8))));
     port_out(v,0x3C4,1,2); port_out(v,0x3CE,1,4); port_out(v,0x3D4,1,0x0D);
+    dosvm_fullscreen_switch(v->task);
+    CHECK(!(fs_bitmap[0x3C5/8]&(1u<<(0x3C5%8))) && !(fs_bitmap[0x3CF/8]&(1u<<(0x3CF%8))));
     (void)port_in(v,0x3DA,1); port_out(v,0x3C0,1,0x32);
     port_out(v,0x3C8,1,37); port_out(v,0x3C9,1,0x11); port_out(v,0x3C9,1,0x22);
     CHECK(v->vga.attr_data_phase && v->vga.dac_component==2);
@@ -355,6 +367,6 @@ static void test_dosvga_all(void)
     test_dosvga(); test_dosvga_cursors(); test_dosvga_indexed();
     test_dosvga_palette(); test_dosvga_strings(); test_dosvga_string_limits(); test_dosvga_counted();
     test_dosvga_power();
-    test_dosvga_bus();
+    test_dosvga_bus(); test_dosvga_direct();
     printf("fx-dosvga checks=%u PASS\n",checks);
 }

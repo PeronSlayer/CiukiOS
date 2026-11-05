@@ -864,6 +864,7 @@ void dosvm_bios_clock(struct dosvm *);
 /* fx-fsload: INT 21h AH=2Ch for a protected-mode caller, answered from the
  * virtual BIOS clock (dosvm_bios.c); false: reflect to real mode. */
 bool dosvm_dos_time(struct dosvm *, struct v86_frame *);
+bool dosvm_bios_time(struct dosvm *, struct v86_frame *);
 bool dosvm_mouse_query(struct dosvm *, struct v86_frame *);
 /* fx-fsload: the bound unified kernel's own INT 21h entry (dos_file_vm.c). */
 bool dosvm_file_kernel_int21(const struct dosvm *, uint32_t vector) __attribute__((weak));
@@ -937,6 +938,8 @@ int dpmi_pm_trap(struct dosvm *, struct v86_frame *, uint32_t cr2, uint32_t dr6)
 bool dpmi_lean_eligible(const struct dosvm *, const struct v86_frame *);
 bool dpmi_lean_quiet(const struct dosvm *, const struct v86_frame *);
 void dpmi_lean_retire(struct dosvm *, const struct v86_frame *);
+bool dpmi_lean_trace_holds(const struct dosvm *, const struct v86_frame *);
+void dpmi_lean_trace_resume(struct dosvm *, const struct v86_frame *);
 bool dpmi_lean_flags(struct dosvm *, struct v86_frame *, const struct dpmi_seg *, uint8_t op);
 void dpmi_entry_flags(struct dosvm *, struct v86_frame *, const struct dpmi_seg *, uint8_t op);
 int dpmi_io_repeat(struct dosvm *, struct v86_frame *);

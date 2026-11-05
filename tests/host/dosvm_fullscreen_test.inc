@@ -275,7 +275,9 @@ static void test_fullscreen_service(void)
         CHECK((pte&(PTE_U|PTE_W|PTE_PCD|PTE_PWT))==(PTE_U|PTE_W|PTE_PCD|PTE_PWT));
     }
     dosvm_fullscreen_switch(v->task); CHECK(fs_ports);
-    for (unsigned p=0;p<65536;p++) CHECK(!!(fs_bitmap[p/8]&(1u<<(p%8)))==!(p==0x3CA || p==0x3CC));
+    /* fx-claude-dosperf: the owner's sequencer/GC pairs and the read-only
+     * feature/misc aliases are direct; everything else stays trapped. */
+    for (unsigned p=0;p<65536;p++) CHECK(!!(fs_bitmap[p/8]&(1u<<(p%8)))==!arch_vga_direct_port(p));
     CHECK((fs_bitmap[0x3BC/8]&0xF0)==0xF0); /* 3BCh-3BFh: parallel port, denied */
     CHECK(fs_bitmap[8192]==0xFF);
     dosvm_fullscreen_switch(&caller); CHECK(!fs_ports);

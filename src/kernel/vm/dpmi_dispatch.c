@@ -1326,6 +1326,27 @@ static void if_trace_mark(struct dpmi *d, const struct v86_frame *f)
     d->if_trace_depth = (uint8_t)d->depth; d->if_trace_client = (uint8_t)d->clients;
 }
 static void if_trace_drop(struct dpmi *d) { d->if_traced = d->if_trace_live = false; }
+/* fx-claude-dosperf: the plain-CLI proof across a register-only PM INT
+ * service retired at trap entry (dosvm.c fast_control: INT 21h AH=2Ch,
+ * INT 1Ah AH=00h). T23 img23 (04876b555): Warcraft II polls AH=2Ch
+ * 7.1-7.5k times a second from inside its own CLI region (cli_off per
+ * call), so the entry route refused every call (control_fast time=0) and
+ * each took the 28 us ordinary route. holds: if_trace_exit's boundary test
+ * (no owned step is involved at such an entry). resume: the branch of
+ * if_recovery_prepare that applies with IF clear and no IRQ pending, at the
+ * frame the client resumes at. The caller checked that nothing is pending. */
+bool dpmi_lean_trace_holds(const struct dosvm *v, const struct v86_frame *f)
+{
+    const struct dpmi *d = &v->dpmi;
+    return d->if_traced && d->if_trace_live && (uint16_t)f->tf.cs == d->if_trace_cs && f->tf.eip == d->if_trace_eip &&
+        (uint16_t)f->tf.user_ss == d->if_trace_ss && f->tf.user_esp == d->if_trace_esp &&
+        d->depth == d->if_trace_depth && d->clients == d->if_trace_client;
+}
+void dpmi_lean_trace_resume(struct dosvm *v, const struct v86_frame *f)
+{
+    v->dpmi.if_traced = true;
+    if_trace_mark(&v->dpmi, f);
+}
 /* At a PM exit, before any owned trap is consumed: the proof survives only
  * when the client is still at the boundary it was resumed at (the
  * instruction there trapped, faulted or was interrupted before it ran) or

@@ -127,6 +127,8 @@ static void outb(uint16_t p,uint8_t b) {
 }
 void arch_vga_io(bool on) { fs_ports=on; arch_vga_bitmap(fs_bitmap,on); }
 void arch_vga_status_trap(void) { arch_vga_status_bitmap(fs_bitmap); }
+void arch_vga_extension_trap(bool seq_extension, bool gc_extension)
+{ arch_vga_extension_bitmap(fs_bitmap,seq_extension,gc_extension); }
 void *vmm_map_mmio(uint32_t p,uint32_t bytes,bool uncached)
 { CHECK(p==0xA0000 && bytes==0x20000 && uncached); return P2V(p); }
 int display_fullscreen_begin(uint16_t mode)
