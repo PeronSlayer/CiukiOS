@@ -258,8 +258,20 @@ void klog(const char *f,...) {(void)f;}
         self.assertIn('PASS fx-accellost watchdog: ',result.stdout) # turn stamp, labelled shell calls
         timing=subprocess.run([str(binary),'--startup-timestamps'],capture_output=True,text=True,env=env,timeout=10)
         self.assertEqual(timing.returncode,0,timing.stdout+timing.stderr)
-        self.assertIn('pid=42 process_ms=0 window_ms=200 paint_ms=300 present_ms=100 total_ms=600 '
-                      'window_tick_ms=1200 frame_tick_ms=1600',timing.stderr)
+        self.assertIn('pid=42 window=7 process_ms=0 window_ms=200 paint_ms=300 present_ms=100 total_ms=600',timing.stderr)
+        self.assertIn('first-stats pid=42 window=7 window_tick_ms=1200 frame_tick_ms=1600',timing.stderr)
+        self.assertIn('composite_us=20000 adapter_us=40000 presents=3 lfb_bytes=100000',timing.stderr)
+        records=timing.stderr.splitlines()
+        self.assertEqual(len(records),6,timing.stderr)
+        self.assertTrue(all(len(line.encode())<=240 for line in records),timing.stderr)
+        self.assertEqual(len(records[-1].encode()),234)  # all counter/ID widths
+        # klog's 256-byte buffer also holds '[user UINT32_MAX] ' and newline/NUL.
+        self.assertTrue(all(len('[user 4294967295] '+line+'\n\0')<=256 for line in records))
+        for pid,window in ((42,7),(43,8),(4294967295,4294967295)):
+            for kind in ('first-frame name=','first-stats pid='):
+                self.assertEqual(sum(kind in line and f'pid={pid} window={window} ' in line for line in records),1)
+        self.assertIn('name='+'n'*40+' pid=43 window=8 ',timing.stderr)
+        self.assertIn('presents=18446744073709551615 lfb_bytes=18446744073709551615',timing.stderr)
         result=subprocess.run([str(binary),'--links'],capture_output=True,text=True,env=env,timeout=10)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS F2-95 shortcut scan: ',result.stdout)

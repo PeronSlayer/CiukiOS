@@ -436,13 +436,6 @@ int poll(struct pollfd *fds,nfds_t n,int timeout)
     if(timeout){struct timespec t={.tv_nsec=(long)timeout*1000000};nanosleep(&t,NULL);}
     return 0;
 }
-/* This display/IPC fixture has no working-directory backend. A future
- * scenario requiring one must extend the kernel bridge explicitly. */
-ciuki_pid_t ciuki_spawn_cwd(const char *path,char *const argv[],char *const env[],const struct ciuki_spawn_fd *mapping,uint32_t count,uint32_t flags,const char *cwd)
-{
-    (void)path;(void)argv;(void)env;(void)mapping;(void)count;(void)flags;(void)cwd;
-    errno=ENOSYS;return -1;
-}
 static int run_desktop(int argc,char **argv)
 {
     char display[32],input[32];
@@ -769,10 +762,23 @@ int main(int argc,char **argv)
 {
     gate_main_thread=pthread_self();
     if (argc==2 && !strcmp(argv[1],"--startup-timestamps")) {
-        struct desk_client c={.pid=42,.launched_ns=1000000000ull,
+        assert(!setenv("CIUKI_DESK_DIAG","1",1)); /* same 240-byte gate as native */
+        struct desk_client c={.pid=42,.window_id=7,.launched_ns=1000000000ull,
             .window_ns=1200000000ull,.damage_ns=1500000000ull};
+        static struct desktop frame;
+        frame.frame_stats.composite_ns=20000000;
+        frame.frame_stats.present_ns=40000000;
+        frame.frame_stats.presents=3;
+        frame.frame_stats.lfb_bytes=100000;
         strcpy(c.application,"fixture.exe");
-        first_frame_record(NULL,&c,1600000000ull);
+        first_frame_record(&frame,&c,1600000000ull);
+        memset(c.application,'n',40); c.application[40]=0; c.pid=43; c.window_id=8;
+        first_frame_record(&frame,&c,1600000000ull);
+        c.pid=c.window_id=UINT32_MAX;
+        c.window_ns=c.damage_ns=UINT64_MAX;
+        frame.frame_stats.composite_ns=frame.frame_stats.present_ns=UINT64_MAX;
+        frame.frame_stats.presents=frame.frame_stats.lfb_bytes=UINT64_MAX;
+        first_frame_record(&frame,&c,UINT64_MAX);
         return 0;
     }
     idle_policy_test();

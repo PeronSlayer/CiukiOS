@@ -22,6 +22,16 @@
 #define DU_PROCESS_LOCAL
 #endif
 static DU_PROCESS_LOCAL struct du_window *clip_window;
+/* Observe the process's opening window without changing the public window
+ * record or protocol. PID + UI address joins Files/toolkit records even when
+ * concurrent launches share the console; the address is a local window token,
+ * not the desktop's server-assigned ID. Submission releases the slot. */
+static DU_PROCESS_LOCAL struct {
+    struct du_window *window;
+    uint64_t opened, ready, render_begin, render_end, copy_end;
+} startup;
+static uint64_t startup_us(uint64_t begin,uint64_t end)
+{ return end>=begin ? (end-begin)/1000 : 0; }
 struct clip_saved { struct clip_saved *next; struct du_window *window; struct ciuki_message message; };
 static DU_PROCESS_LOCAL struct clip_saved *clip_saved_head,*clip_saved_tail;
 static DU_PROCESS_LOCAL unsigned clip_saved_count;
@@ -85,6 +95,17 @@ static int flush(struct du_window *w)
             if (errno == EAGAIN || errno == EINTR) return 0;
             w->error = errno; w->closed = 1; return -1;
         }
+        if (startup.window==w && startup.copy_end && w->tx[w->head].data[1]==DESK_DAMAGE) {
+            uint64_t submitted=du_now();
+            fprintf(stderr,"[deskui] first-frame pid=%u window=%p setup_us=%llu render_us=%llu copy_us=%llu queue_us=%llu total_us=%llu\n",
+                (unsigned)getpid(),(void *)w->ui,
+                (unsigned long long)startup_us(startup.ready,startup.render_begin),
+                (unsigned long long)startup_us(startup.render_begin,startup.render_end),
+                (unsigned long long)startup_us(startup.render_end,startup.copy_end),
+                (unsigned long long)startup_us(startup.copy_end,submitted),
+                (unsigned long long)startup_us(startup.opened,submitted));
+            startup.window=NULL;
+        }
         w->head = (w->head + 1) % 16; w->count--;
     }
     return 0;
@@ -100,6 +121,7 @@ uint64_t du_now(void)
 static int window_open(struct du_window *w, struct du_ui *u, int channel, int width, int height,
                        const char *title, int min_width, int min_height)
 {
+    uint64_t began=du_now();
     memset(w, 0, sizeof(*w)); w->surface = w->old_surface = -1; w->channel = channel; w->ui = u;
     w->resizable = min_width > 0 && min_height > 0;
     size_t len = strlen(title);
@@ -107,6 +129,7 @@ static int window_open(struct du_window *w, struct du_ui *u, int channel, int wi
         min_width < 0 || min_height < 0 || (min_width == 0) != (min_height == 0) ||
         min_width > width || min_height > height) { errno = EINVAL; return -1; }
     (void)desk_theme_poll(DESK_SETTINGS_PATH,du_now());
+    uint64_t themed=du_now();
     w->dpi=desk_appearance_active ? desk_appearance.dpi : 96;
     desk_theme_logical(1);
     int physical_w=(width*(int)w->dpi+48)/96, physical_h=(height*(int)w->dpi+48)/96;
@@ -121,8 +144,8 @@ static int window_open(struct du_window *w, struct du_ui *u, int channel, int wi
      * file reads): the erased face, never a black (zeroed) surface. The
      * first present then damages only what differs from it. The shell's
      * theme is read first, as the first turn would. */
-    (void)desk_theme_poll(DESK_SETTINGS_PATH, du_now());
     for (size_t k = 0, n = (size_t)w->info.stride / 4 * w->info.height; k < n; k++) w->pixels[k] = DU_FACE;
+    uint64_t surfaced=du_now();
     w->back = malloc((size_t)width * (size_t)height * 4);
     if (!w->back) { errno = ENOMEM; goto fail; }
     du_init(u, w->back, width, height);
@@ -133,6 +156,7 @@ static int window_open(struct du_window *w, struct du_ui *u, int channel, int wi
     u->wake=du_completion_notify; u->wake_ctx=w->completion;
     u->now = du_now();
     u->sound = dialog_sound; u->sound_ctx = w;
+    uint64_t buffered=du_now();
     struct ciuki_message m;
     desk_message(&m, DESK_HELLO, 4); queue(w, &m);
     desk_message(&m, DESK_CREATE_WINDOW, 44 + (unsigned)len);
@@ -150,7 +174,18 @@ static int window_open(struct du_window *w, struct du_ui *u, int channel, int wi
     desk_message(&m, DESK_SESSION_ANSWER, 12); desk_put32(m.data + 8, DU_SESSION_AGREE); queue(w, &m);
     desk_message(&m,DESK_INPUT_SETTINGS,16);queue(w,&m);
     clip_window=w; du_clip_bind(native_clip,w);
-    desk_message(&m, DESK_POWER_REPLY, 12); desk_put32(m.data+8,1); queue(w,&m);    return flush(w);
+    desk_message(&m, DESK_POWER_REPLY, 12); desk_put32(m.data+8,1); queue(w,&m);
+    int result=flush(w);
+    if (!result && !startup.window) {
+        startup.window=w; startup.opened=began; startup.ready=du_now();
+        startup.render_begin=startup.render_end=startup.copy_end=0;
+        fprintf(stderr,"[deskui] startup pid=%u window=%p theme_us=%llu surface_us=%llu buffers_us=%llu handshake_us=%llu total_us=%llu\n",
+            (unsigned)getpid(),(void *)u,
+            (unsigned long long)startup_us(began,themed),(unsigned long long)startup_us(themed,surfaced),
+            (unsigned long long)startup_us(surfaced,buffered),(unsigned long long)startup_us(buffered,startup.ready),
+            (unsigned long long)startup_us(began,startup.ready));
+    }
+    return result;
 fail: { int error = errno ? errno : EINVAL; du_window_destroy(w); errno = error; return -1; }
 }
 int du_window_open(struct du_window *w, struct du_ui *u, int ch, int width, int height, const char *title)
@@ -452,9 +487,14 @@ int du_window_turn(struct du_window *w, uint64_t now)
     }
     /* ui-look: follow the shell's theme setting (read at once, then a stat every 2 s). */
     if (desk_theme_poll(DESK_SETTINGS_PATH, now)) w->ui->dirty = 1;
-    if (w->configured && !w->swap_sent && !w->present_pending && w->ui->dirty) { du_render(w->ui);
+    if (w->configured && !w->swap_sent && !w->present_pending && w->ui->dirty) {
+        int first=startup.window==w && !startup.render_begin;
+        if (first) startup.render_begin=du_now();
+        du_render(w->ui);
+        if (first) startup.render_end=du_now();
         int mode=w->present_rendered; w->present_rendered=1;
-        du_window_present(w); w->present_rendered=mode; }
+        du_window_present(w); w->present_rendered=mode;
+        if (first) startup.copy_end=du_now(); }
     while (w->configured && w->damaged && w->count < 16 && !w->manual_damage) {
         struct ciuki_message m; desk_message(&m, DESK_DAMAGE, 24);
         struct du_rect damage=w->replacement || !w->damage_count ? w->damage : w->damages[0];
@@ -539,6 +579,7 @@ int du_run(struct du_window *w, void (*idle)(void *), void *arg)
 
 void du_window_destroy(struct du_window *w)
 {
+    if (startup.window==w) startup.window=NULL;
     if (clip_window==w) { du_clip_release(); du_clip_bind(NULL,NULL); clip_window=NULL; }
     struct clip_saved **at=&clip_saved_head,*previous=NULL;
     while (*at) {

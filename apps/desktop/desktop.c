@@ -747,7 +747,7 @@ static void launch_timing_record(const struct launch_job *job)
     (void)write(STDERR_FILENO,"\n",1);
 #endif
 }
-/* fx-15: click -> first frame on screen, one line per launched program, also
+/* fx-15: click -> first frame on screen, also
  * in quiet boots: process_ms (queue and spawn, from the click), window_ms
  * (process start to CREATE_WINDOW), paint_ms (CREATE_WINDOW to the first
  * frame: program initialisation and first render), present_ms (first frame
@@ -758,21 +758,24 @@ static unsigned long long span_ms(uint64_t from, uint64_t to)
 { return from && to && to>=from ? (unsigned long long)((to-from)/1000000u) : 0ull; }
 static void first_frame_record(struct desktop *d, const struct desk_client *c, uint64_t presented)
 {
-    (void)d;
-    char line[320];
+    /* The debug syscall accepts at most 240 bytes. Both records fit even
+     * with a 40-byte name, UINT32_MAX IDs and maximum-width uint64 counters.
+     * The shorter statistics label also fits klog's 256-byte buffer with
+     * its kernel PID prefix. It describes only the completing frame. */
+    char line[241];
     uint64_t click=c->launch_input_ns ? c->launch_input_ns : c->launched_ns;
-    int n=snprintf(line,sizeof(line),"[desktop] first-frame name=%.40s pid=%u process_ms=%llu window_ms=%llu paint_ms=%llu present_ms=%llu total_ms=%llu window_tick_ms=%llu frame_tick_ms=%llu",
-                   c->application[0] ? c->application : c->title,(unsigned)c->pid,span_ms(click,c->launched_ns),
+    int n=snprintf(line,sizeof(line),"[desktop] first-frame name=%.40s pid=%u window=%u process_ms=%llu window_ms=%llu paint_ms=%llu present_ms=%llu total_ms=%llu",
+                   c->application[0] ? c->application : c->title,(unsigned)c->pid,(unsigned)c->window_id,span_ms(click,c->launched_ns),
                    span_ms(c->launched_ns,c->window_ns),span_ms(c->window_ns,c->damage_ns),span_ms(c->damage_ns,presented),
-                   span_ms(click,presented),(unsigned long long)(c->window_ns/1000000u),
-                   (unsigned long long)(presented/1000000u));
-    if (n<=0 || (size_t)n>=sizeof(line)) return;
-#ifdef __i386__
-    (void)ciuki_raw_debug_write(CU_PTR(line),(uint32_t)n,0,0,0,0);
-#else
-    (void)write(STDERR_FILENO,line,(size_t)n);
-    (void)write(STDERR_FILENO,"\n",1);
-#endif
+                   span_ms(click,presented));
+    if (n>0 && (size_t)n<sizeof(line)) desk_diag_record(line,n);
+    n=snprintf(line,sizeof(line),"[desktop] first-stats pid=%u window=%u window_tick_ms=%llu frame_tick_ms=%llu composite_us=%llu adapter_us=%llu presents=%llu lfb_bytes=%llu",
+                   (unsigned)c->pid,(unsigned)c->window_id,(unsigned long long)(c->window_ns/1000000u),
+                   (unsigned long long)(presented/1000000u),
+                   (unsigned long long)(d->frame_stats.composite_ns/1000),
+                   (unsigned long long)(d->frame_stats.present_ns/1000),
+                   (unsigned long long)d->frame_stats.presents,(unsigned long long)d->frame_stats.lfb_bytes);
+    if (n>0 && (size_t)n<sizeof(line)) desk_diag_record(line,n);
 }
 /* fx-accept: the desktop's display mode once startup applied (or kept) the
  * saved preference, also in quiet boots: the acceptance suite checks a normal
