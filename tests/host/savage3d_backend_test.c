@@ -585,7 +585,10 @@ static void backend3d(unsigned fault,bool variants)
         background_start3d=background_phase_start3d=m.us;
         background_cpu3d=0; background_frames3d=0; m.exact_clock=true;
     }
-    CHECK(!fbdev_render3d_prepare(42)); CHECK(fbdev_change_begin()==-EBUSY);
+    CHECK(!fbdev_render3d_prepare(42));
+    uint64_t before_mode_wait=g_ticks;
+    CHECK(fbdev_change_begin()==-ETIMEDOUT && g_ticks-before_mode_wait==5000);
+    CHECK(render3d_preparing && !changing && !render3d_mode_waiting && device.present);
     if (fault==5) scratch3d.contexts[0].resources[1].offset=gpu3d.heap.first-4096;
     int e=savage3d_probe(&gpu3d);
     probe_power_writes3d=power_writes3d;

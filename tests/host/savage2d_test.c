@@ -1,6 +1,7 @@
 /* Production register driver + production framebuffer renderer, ASan/UBSan.
  * SPDX-License-Identifier: GPL-2.0-only */
 #define DISPLAY_DRIVER_FIXTURE_PCI
+#define FBDEV_FIXTURE_SLEEP
 #define main framebuffer_regression_main
 #define savage2d_init boot_init
 #include "fbdev_test.c"
@@ -2590,6 +2591,15 @@ static void f2_92_used_and_flip(void)
     m.stuck=false; m.busy=0; finish();
     puts("f2-92 indicator: OK (drawing: software) until the first engine draw, used=1 record once, draw failure quarantines and flips to NO PASS");
 }
+static unsigned activation_notifications;
+static bool check_activation_notification;
+void savage3d_boot_diagnostic(struct savage2d *s,const struct fb_device *fb)
+{
+    if (!check_activation_notification) return;
+    CHECK(s==&engine && fb==&device && s->active && !s->quarantined);
+    CHECK(!locks && !accel_initializing && !accel_queued && !disk_size);
+    activation_notifications++;
+}
 int main(void)
 {
     sweep_persistence();
@@ -2647,6 +2657,12 @@ int main(void)
     engine.quarantined=true; CHECK(savage2d_check_begin(&settings_vfs,&retained)==-EIO);
     finish();
     puts("Savage hardware selection: all registry IDs/defaults, durable retained marker, no in-session quarantine bypass PASS");
+    boot_fixture_accel(false); m.busy=12;
+    check_activation_notification=true;
+    fbdev_accel_schedule(&settings_vfs); run_accel_init();
+    CHECK(activation_notifications==1);
+    check_activation_notification=false;
+    finish();
     printf("savage2d register/presenter model: %s (%u failures)\n",failures ? "FAIL" : "PASS",failures);
     return failures ? 1 : 0;
 }

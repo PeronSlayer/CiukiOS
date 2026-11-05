@@ -75,6 +75,7 @@ static void cleanup(void *arg)
 }
 extern int display_present_render3d(void *,uint32_t,const struct ciuki_w32_render3d_args *,const void *,uint32_t);
 extern int render3d_native_refresh(struct render3d_service *) __attribute__((weak));
+extern int render3d_native_prepare(void) __attribute__((weak));
 /* The service for the current mode generation. After a mode change the
  * owner's hook already cancelled/lost its device; quarantined service memory
  * is retained, because an unproven writer cannot be freed. */
@@ -208,10 +209,17 @@ uint32_t w32_render3d_call(struct proc_thread *t,struct ciuki_w32_render3d_args 
 {
     if (!render3d_wire_valid(a) || (a->action!=CIUKI_R3D_PRESENT && a->bytes &&
         (!a->address || (uint64_t)a->address+a->bytes>UINT32_MAX))) { a->error=EINVAL; return 0; }
+    bool prepared=false;
+    if ((a->action==CIUKI_R3D_QUERY || a->action==CIUKI_R3D_OPEN) && render3d_native_prepare) {
+        int e=render3d_native_prepare();
+        if (e==-ETIMEDOUT || e==-EBUSY) { a->error=(uint32_t)-e; a->result=0; return 0; }
+        prepared=!e;
+    }
     if (a->action==CIUKI_R3D_QUERY) {
         struct ciuki_r3d_caps out;
         uint32_t flags=irq_save();
-        bool cached=caps_snapshot.version && caps_snapshot.generation==fbdev_get()->generation;
+        bool cached=(!prepared || (service && service->backend)) && caps_snapshot.version &&
+            caps_snapshot.generation==fbdev_get()->generation;
         if (cached) {
             /* Read only, bounded qualification predicates. A worker in flight
              * publishes no hardware authority until its mutation completes. */

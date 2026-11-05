@@ -276,11 +276,14 @@ void gl_sw_record(const struct gl_context *c, int closing) {
   struct census_line l={0};
   const char *worker=c->sw.cpu==SW_CPU_PACKED ? "mmx-sse1" : "scalar";
   if (!closing) {
-    /* Selection only; the close counters prove actual triangle execution.
-     * Reuse the open write, outside every draw/present loop. */
-    word(&l,"[gl] path="); word(&l,worker); word(&l," phase=open");
+    /* Selection only; close/presenter counters prove actual execution.
+     * Emit once at creation and again only when the selection changes. */
+    word(&l,"[gl] path="); word(&l,c->path_hardware ? "render3d" : worker);
+    word(&l," phase=select reason="); word(&l,c->path_reason ? c->path_reason : "unprepared");
     field(&l," c=",(uintptr_t)c->handle);
     field(&l," caps=",c->sw.cpu);
+    field(&l," width=",c->sw.width); field(&l," height=",c->sw.height);
+    field(&l," depth=",c->depth_bits); field(&l," stencil=",c->stencil_bits);
     word(&l,"\n"); gl_debug_write(l.data,l.used);
     return;
   }

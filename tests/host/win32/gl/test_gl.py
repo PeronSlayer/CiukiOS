@@ -214,6 +214,8 @@ class GLTests(unittest.TestCase):
  def test_hardware_adapter(self):
   p=subprocess.run([str(self.binary),'--hardware'],capture_output=True,text=True,timeout=60)
   print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+  self.assertRegex(p.stdout,r'\[gl\] path=(?:scalar|mmx-sse1) phase=select reason=qualification_timeout')
+  self.assertRegex(p.stdout,r'\[gl\] path=(?:scalar|mmx-sse1) phase=select reason=qualification_busy')
  def test_render3d_minimum(self):
   binary=self.out/'minimum'
   subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
@@ -231,6 +233,7 @@ class GLTests(unittest.TestCase):
   self.assertIsNotNone(row);self.assertGreater(int(row[2]),10000)
   self.assertLess(int(row[1])*3,int(row[2]))
   self.assertEqual(len(re.findall(r'^GL_HW_REPLAY .* frames=4 ',p.stdout,re.M)),4)
+  self.assertRegex(p.stdout,r"\[gl\] path=render3d phase=select reason=qualified")
   check_savage_h1(p.stdout)
   self.assertEqual(len(re.findall(r'^GL_T23_LEASE .* retained_targets=1 minimum_recheck=1 PASS$',p.stdout,re.M)),2)
   check_lease_flow(p.stdout,16)
@@ -238,6 +241,7 @@ class GLTests(unittest.TestCase):
   p=subprocess.run([str(self.binary),'--hardware-quake3-default'],capture_output=True,text=True,timeout=900)
   print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
   check_quake3(p.stdout,sanitize=True,default_format=True)
+  self.assertRegex(p.stdout,r"\[gl\] path=render3d phase=select reason=qualified")
   check_savage_h1(p.stdout)
   self.assertEqual(len(re.findall(r'^GL_T23_LEASE .* retained_targets=1 minimum_recheck=1 PASS$',p.stdout,re.M)),2)
   check_lease_flow(p.stdout,24)
@@ -257,7 +261,7 @@ class GLTests(unittest.TestCase):
    p=subprocess.run([str(self.binary),'--quake3'],capture_output=True,text=True,env=env,timeout=120)
    print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
    check_quake3(p.stdout,sanitize=True)
-   opened=re.findall(r'^\[gl\] path=(\S+) phase=open c=(\d+) caps=(\d+)\s*$',p.stdout,re.M)
+   opened=re.findall(r'^\[gl\] path=(\S+) phase=select reason=\S+ c=(\d+) caps=(\d+) width=\d+ height=\d+ depth=\d+ stencil=\d+\s*$',p.stdout,re.M)
    closed=re.findall(r'GL_SW phase=close c=(\d+) caps=(\d+) worker=(\S+)',p.stdout)
    self.assertTrue(opened,p.stdout)
    self.assertEqual([(c,caps,path) for path,c,caps in opened],closed)

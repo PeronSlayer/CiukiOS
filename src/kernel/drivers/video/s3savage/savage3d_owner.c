@@ -69,16 +69,32 @@ static struct savage2d *pending_engine;
 static struct fb_device pending_fb;
 static struct task *probe_task;
 static bool probe_finished;
+/* Admission may finish before the read-only serial dump. Worker lifetime
+ * still protects the evidence from reuse by another mode's qualification. */
+static bool probe_ready;
+/* One allowance per pending attempt, shared by every format QUERY/OPEN.
+ * The count also bounds repeated queries when the platform clock stalls. */
+static bool client_wait_started, client_wait_timeout;
+static uint64_t client_wait_start;
+static unsigned client_wait_sleeps;
 /* fx-accellost: one deferred retry of a contended background attempt. */
 #define SAVAGE3D_PROBE_RETRY_MS 10000u
 static bool background_run, probe_deferred, probe_retried;
 /* A read-only refusal is deterministic for the device: once per boot.
  * fx-savage3d2: so is a contained engine failure (3D refused, 2D kept). */
 static bool state_unreadable, refused_boot;
-static struct kwait probe_wait;
-static bool desktop_ready;
-static uint32_t desktop_generation;
 static uint64_t probe_started, phase_started, phase_deadline=UINT64_MAX, revalidate_deadline;
+static uint64_t next_yield, phase_yield_us;
+static unsigned phase_yields;
+/* Three modes, each with 4 raster + 23 precision + 34 D24/S8 + 4 RGB565
+ * phases and preparation, plus mandatory phases/retries. No UART waits
+ * from these extra records are charged to qualification. */
+static struct probe_cost_record {
+    const char *name;
+    unsigned index, width, height, yields;
+    uint64_t elapsed, work[5], yield_us;
+} probe_costs[224];
+static unsigned probe_cost_count;
 /* fx-selftest: the last qualification's outcome and phases, read-only. */
 static struct render3d_qualification_report last_report;
 static const char *budget_reason;
@@ -137,7 +153,15 @@ static int probe_checkpoint(void *ctx)
         else budget_reason="budget_work";
     }
     if (probe_check()) return -ETIMEDOUT;
-    task_yield();
+    /* Check frequently, schedule once per CPU slice. Yielding every pixel
+     * window from P_IDLE made unrelated runnable work exhaust the gate. */
+    uint64_t now=probe_now();
+    if (device.diagnosing || now>=next_yield) {
+        task_yield();
+        uint64_t resumed=probe_now();
+        phase_yield_us+=resumed-now; phase_yields++;
+        next_yield=resumed+1000;
+    }
     return probe_check();
 }
 static void probe_phase(void *ctx,const char *name,unsigned index,bool begin,int error)
@@ -145,9 +169,19 @@ static void probe_phase(void *ctx,const char *name,unsigned index,bool begin,int
     (void)ctx;
     if (begin) {
         phase_started=probe_now();
+        next_yield=phase_started;
+        phase_yield_us=0; phase_yields=0;
+        memset(device.probe_cost,0,sizeof(device.probe_cost));
         phase_deadline=phase_started+(!strncmp(name,"marker",6) ? SAVAGE3D_PROBE_MARKER_US : SAVAGE3D_PROBE_PHASE_US);
     } else {
         phase_deadline=UINT64_MAX; /* cleanup/logging after a phase is not budget_phase (P3-4) */
+        if (probe_cost_count<sizeof(probe_costs)/sizeof(probe_costs[0])) {
+            struct probe_cost_record *r=&probe_costs[probe_cost_count++];
+            *r=(struct probe_cost_record){.name=name,.index=index,
+                .width=device.mode_width,.height=device.mode_height,.yields=phase_yields,
+                .elapsed=probe_now()-phase_started,.yield_us=phase_yield_us};
+            memcpy(r->work,device.probe_cost,sizeof(r->work));
+        }
         if (last_report.phase_count<RENDER3D_QUALIFICATION_PHASES) {
             uint64_t us=probe_now()-phase_started;
             last_report.phases[last_report.phase_count].name=name;
@@ -157,6 +191,15 @@ static void probe_phase(void *ctx,const char *name,unsigned index,bool begin,int
     }
     klog("[3d] probe phase=%s index=%u state=%s elapsed_us=%llu total_us=%llu error=%d",
         name,index,begin ? "begin" : "end",probe_now()-phase_started,probe_now()-probe_started,error);
+}
+static void log_costs(void)
+{
+    for (unsigned i=0;i<probe_cost_count;i++) {
+        const struct probe_cost_record *r=&probe_costs[i];
+        klog("[3d] probe cost=%s index=%u width=%u height=%u elapsed_us=%llu scalar_us=%llu upload_us=%llu engine_us=%llu read_us=%llu compare_us=%llu yields=%u yield_us=%llu",
+            r->name,r->index,r->width,r->height,r->elapsed,r->work[0],r->work[1],r->work[2],
+            r->work[3],r->work[4],r->yields,r->yield_us);
+    }
 }
 /* The VFS request clock and deadline are microseconds; the block layer
  * converts the remainder to milliseconds itself (blkreq.c). */
@@ -424,6 +467,7 @@ int savage3d_owner_stop(struct savage2d *engine)
     return e;
 }
 static void qualification(void);
+static void reap_probe(void);
 /* fx-savage3d trial evidence: the first minimum job's firmware registers,
  * each as BAR0 offset and value, the MM48C24 handling and the job time.
  * fx-savage3d2: restored= is the MM48C24 readback at the end of the job
@@ -530,6 +574,53 @@ static void log_registers(const struct pci_func *pci)
 }
 int savage3d_owner_prepare(uint32_t generation)
 {
+    /* Queries precede GL format selection. Wait on the client, outside the
+     * display worker's wire deadline; never return a transient software cap
+     * merely because the boot worker has not run yet. Frozen clocks are
+     * bounded by the iteration count too. No presenter lock is held here. */
+    if (!layout_key.valid && pending_engine && generation!=scheduled_generation) {
+        const struct fb_device *fb=fbdev_get();
+        if (fb && fb->generation==generation) savage3d_boot_diagnostic(pending_engine,fb);
+    }
+    if (probe_task && ((!__atomic_load_n(&probe_finished,__ATOMIC_ACQUIRE) &&
+        !(__atomic_load_n(&probe_ready,__ATOMIC_ACQUIRE) && generation==pending_fb.generation)) ||
+        (!layout_key.valid && generation!=pending_fb.generation))) {
+        uint64_t started=probe_now();
+        unsigned tries=0;
+        bool done=false;
+        if (!client_wait_started) { client_wait_start=started; client_wait_started=true; }
+        while (tries<SAVAGE3D_PROBE_TOTAL_US/1000 && probe_now()-started<SAVAGE3D_PROBE_TOTAL_US &&
+            client_wait_sleeps<SAVAGE3D_PROBE_TOTAL_US/1000 &&
+            probe_now()-client_wait_start<SAVAGE3D_PROBE_TOTAL_US) {
+            bool finished=__atomic_load_n(&probe_finished,__ATOMIC_ACQUIRE);
+            const struct fb_device *fb=fbdev_get();
+            /* A client can switch modes before the boot worker first runs.
+             * Retire that obsolete worker and nominate the current mode in
+             * the same wait budget, even without another desktop frame. */
+            bool obsolete=finished && !layout_key.valid && generation!=pending_fb.generation &&
+                fb && fb->generation==generation;
+            if (obsolete) {
+                reap_probe();
+                if (!probe_task) savage3d_boot_diagnostic(pending_engine,fb);
+            }
+            done=!probe_task ||
+                (!obsolete && finished) ||
+                (__atomic_load_n(&probe_ready,__ATOMIC_ACQUIRE) && generation==pending_fb.generation);
+            if (done) break;
+            if (probe_task==g_current) return -EBUSY;
+            tries++; client_wait_sleeps++;
+            task_sleep_ms(1);
+        }
+        if (!done) done=!probe_task ||
+            (__atomic_load_n(&probe_finished,__ATOMIC_ACQUIRE) &&
+             (layout_key.valid || generation==pending_fb.generation)) ||
+            (__atomic_load_n(&probe_ready,__ATOMIC_ACQUIRE) && generation==pending_fb.generation);
+        if (done || !client_wait_timeout)
+            klog("[3d] probe phase=client_wait generation=%u waited_us=%llu bound_us=%u result=%s",
+                generation,probe_now()-started,SAVAGE3D_PROBE_TOTAL_US,done ? "finished" : "timeout");
+        if (!done) client_wait_timeout=true;
+        if (!done) return -ETIMEDOUT;
+    }
     if (layout_key.valid && generation!=device.generation && !revalidation_pending && !probe_active) {
         /* The full-screen lease can reach GL before the new mode's 2D
          * marker worker or first presentation. Wait without presenter for
@@ -737,13 +828,15 @@ static void qualification(void)
 {
     struct savage2d *engine=pending_engine;
     const struct fb_device *fb=&pending_fb;
-    if (!layout_key.valid && desktop_generation!=fb->generation) {
+    const struct fb_device *current=fbdev_get();
+    if (!current || current->generation!=fb->generation) {
         klog("[3d] probe result=blocked reason=mode_changed error=%d hardware=0 marker=clear elapsed_us=0",-ENODEV);
         last_report=(struct render3d_qualification_report){.scheduled=true,.finished=true,.error=-ENODEV,
             .result="blocked",.reason="mode_changed",.marker="clear"};
         return;
     }
     probe_active=true; budget_reason=0; checkpoint_count=0; revalidate_deadline=0;
+    probe_cost_count=0;
     last_report=(struct render3d_qualification_report){.scheduled=true};
     optional_gate=optional_stop=false; optional_reason=0; phase_deadline=UINT64_MAX;
     probe_started=probe_now();
@@ -756,8 +849,8 @@ static void qualification(void)
     uint32_t required=0;
     struct render3d_extent heap={0};
     int e;
-    /* The first desktop frame may finish while the 2D marker CLEAR is still
-     * retiring. Wait here, never in .record, within the preparation budget. */
+    /* 2D activation may still be retiring its marker CLEAR. Wait here,
+     * never in .record, within the preparation budget. */
     do {
         e=probe_checkpoint(0); if (e) break;
         e=fbdev_render3d_prepare(fb->generation);
@@ -973,6 +1066,7 @@ static void qualification(void)
         r->depth24=device.depth24_qualified; r->color565=device.color565_qualified;
         r->finished=true;
     }
+    if (background_run && !probe_deferred) __atomic_store_n(&probe_ready,true,__ATOMIC_RELEASE);
     klog("[3d] probe result=%s reason=%s error=%d hardware=%u phase=%u expected=%08x actual=%08x guard=%u status=%08x packets=%llu triangles=%llu copies=%llu marker=%s contained=%u accel2d=%u elapsed_us=%llu",
         result,!e ? "pixel_depth_copy_guards_restore" : reason,e,
         engine->render3d_qualified,device.failed_phase,device.expected,device.actual,device.guard_offset,
@@ -983,12 +1077,11 @@ static void qualification(void)
      * deadline checks, marker decisions and cleanup first, including the
      * cached minimum's 50 ms gate. Output latency is not an engine failure. */
     if (minimum_ran) log_registers(pci);
+    log_costs();
 }
-static bool probe_ready(void *ctx) { (void)ctx; return desktop_ready; }
 static void probe_main(void *ctx)
 {
     (void)ctx;
-    (void)kwait_wait_until(&probe_wait,probe_ready,0,UINT64_MAX);
     background_run=true;
     qualification();
     if (probe_deferred) {
@@ -1020,11 +1113,8 @@ static void reap_probe(void)
 }
 void savage3d_desktop_presented(uint32_t generation)
 {
-    desktop_generation=generation;
+    (void)generation;
     reap_probe();
-    if (!probe_task || desktop_ready) return;
-    desktop_ready=true;
-    kwait_wake_all(&probe_wait);
 }
 void savage3d_boot_diagnostic(struct savage2d *engine,const struct fb_device *fb)
 {
@@ -1041,11 +1131,11 @@ void savage3d_boot_diagnostic(struct savage2d *engine,const struct fb_device *fb
         layout_key.vram==g_boot.display.vram_bytes && layout_key.cursor==engine->cursor_offset;
     if (same) { revalidation_pending=true; return; }
     layout_key.valid=false;
-    desktop_ready=desktop_generation==fb->generation;
-    kwait_init(&probe_wait);
     probe_finished=false;
-    probe_task=task_create_kernel("savage-3d-probe",probe_main,0,P_IDLE);
+    probe_ready=false;
+    client_wait_started=client_wait_timeout=false; client_wait_sleeps=0;
+    probe_task=task_create_kernel("savage-3d-probe",probe_main,0,P_NORMAL);
     if (!probe_task) { klog("[3d] probe result=blocked reason=worker_memory error=%d",-ENOMEM); return; }
-    klog("[3d] probe phase=queued elapsed_us=0 budget_us=%u after=desktop_frame priority=idle",SAVAGE3D_PROBE_TOTAL_US);
+    klog("[3d] probe phase=queued elapsed_us=0 budget_us=%u after=display_active priority=normal",SAVAGE3D_PROBE_TOTAL_US);
     task_start(probe_task);
 }

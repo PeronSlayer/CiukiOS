@@ -55,6 +55,7 @@ static unsigned drawing;
  * 1 ms wait slices while keeping its `drawing` claim. Mode changes wait. */
 static bool accel_inflight;
 static bool render3d_preparing;
+static bool render3d_mode_waiting;
 static uint32_t video_cache_epoch;
 static struct display_batch *batch_owner;
 static bool batch_cursor_shape;
@@ -352,6 +353,9 @@ static void accel_marker_run(void)
     presenter_unlock();
     accel_queued = false;
     accel_class_end();
+    /* Activation, not the first draw, nominates the driver's boot work.
+     * Marker I/O is complete and no presenter lock is held here. */
+    display_driver_record();
 }
 
 static bool accel_marker_pending(void *arg)
@@ -1110,9 +1114,30 @@ static bool change_idle(int handle, gen_t generation)
 int fbdev_change_begin(void)
 {
     if (batch_owner) { batch_owner->cancel=true; return -EBUSY; }
-    if (!initialized || changing || accel_initializing || accel_inflight || render3d_preparing || !live()) return -EBUSY;
+    if (!initialized || changing || render3d_mode_waiting || accel_initializing || accel_inflight || !live()) return -EBUSY;
     if (!console_framebuffer_revoke || !console_framebuffer_changed) return -ENODEV;
+    /* A boot probe is temporary ownership, not a refusal of fullscreen.
+     * Reserve the next mode change while leaving the current pin usable:
+     * its owner must still enter the engine to restore/return its cache.
+     * Never sleep with the presenter held or revoke an unproven writer. */
+    if (render3d_preparing) {
+        const unsigned bound_ms=5000;
+        uint64_t started=g_ticks;
+        unsigned sleeps=0;
+        render3d_mode_waiting=true;
+        while (render3d_preparing && sleeps<bound_ms && g_ticks-started<bound_ms) {
+            sleeps++;
+            task_sleep_ms(1);
+        }
+        klog("[display] mode_prepare_wait waited_ms=%llu sleeps=%u bound_ms=%u result=%s",
+            g_ticks-started,sleeps,bound_ms,render3d_preparing ? "timeout" : "finished");
+        if (render3d_preparing) { render3d_mode_waiting=false; return -ETIMEDOUT; }
+        if (!initialized || changing || accel_initializing || accel_inflight || !live()) {
+            render3d_mode_waiting=false; return -EBUSY;
+        }
+    }
     changing = true; /* stop submissions before waiting for the last presenter */
+    render3d_mode_waiting=false;
     kmutex_lock(&presenter);
     if (accel_initializing || accel_inflight || render3d_preparing) {
         changing = false; presenter_unlock(); return -EBUSY;
@@ -1287,7 +1312,7 @@ int fbdev_render3d_prepare(uint32_t generation)
     if (!initialized || !live()) return -EBUSY;
     kmutex_lock(&presenter);
     int e=-EBUSY;
-    if (!changing && !accel_initializing && !render3d_preparing &&
+    if (!changing && !render3d_mode_waiting && !accel_initializing && !render3d_preparing &&
         acceleration && device.generation==generation) {
         render3d_preparing=true; e=0;
     }

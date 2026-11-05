@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 static unsigned enabled, generation = 1, reject_blend, fail_accept, fail_submit, fail_finish, fail_read;
+static unsigned query_error;
 static unsigned opens;
 static unsigned submissions, vertices, uploads, reads, loads, closes, presents, live, texture_live;
 static unsigned max_vertices = GL_HW_VERTICES, budget = 4 * 1024 * 1024;
@@ -31,8 +32,9 @@ static void free_image(struct sw_texture *t) {
 }
 static int query(unsigned dc, const struct gl_hw_format *f, struct gl_hw_caps *out) {
   (void)dc;
+  if (query_error) { *out=(struct gl_hw_caps){.query_error=query_error}; return 0; }
   if (!enabled || f->width > 1024 || f->height > 1024) return 0;
-  *out = (struct gl_hw_caps){GL_HW_VERSION, generation, 1024, max_vertices, 2, budget, 4*f->width*f->height};
+  *out = (struct gl_hw_caps){GL_HW_VERSION, generation, 1024, max_vertices, 2, budget, 4*f->width*f->height, 0};
   return 1;
 }
 static int open_model(unsigned dc, const struct gl_hw_format *f, unsigned *id) {
@@ -276,6 +278,11 @@ void gl_hardware_tests(void) {
   scene(); unsigned golden = checksum(); end(dc,rc);
   dc=make(&rc); texture_scene(); unsigned texture_golden=checksum(); end(dc,rc);
   enabled=1;
+  query_error=GL_HW_QUERY_TIMEOUT;
+  dc=make(&rc); scene(); assert(checksum()==golden); end(dc,rc);
+  query_error=GL_HW_QUERY_BUSY;
+  dc=make(&rc); scene(); assert(checksum()==golden); end(dc,rc);
+  query_error=0;
   swap_front_tests(0);
   swap_front_tests(1);
   for (unsigned variant=0; variant<5; variant++) {

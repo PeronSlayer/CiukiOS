@@ -61,8 +61,55 @@ static void lease(uint16_t mode)
     g_ticks+=10000;display_watchdog_poll();
     assert(!switches && fbdev_get()->mode_id==0x118 && !awaiting_frame);
 }
-int main(void)
+static unsigned probe_waits, probe_release_after=3;
+static bool probe_frozen_clock;
+static void finish_probe(void)
 {
+    /* The actual preparation pin keeps the old display/engine owned until
+     * the scheduled worker finishes its cleanup. No presenter lock here. */
+    assert(render3d_preparing && !changing && fbdev_get()->mode_id==0x118);
+    assert(!accel_stops && accel_ports_owned && suspended);
+    assert(!presenter.owner && fbdev_render3d_prepare(fbdev_get()->generation)==-EBUSY);
+    if (probe_frozen_clock) g_ticks--;
+    if (++probe_waits==probe_release_after) { fbdev_render3d_prepared(); probe_sleep=0; }
+}
+#ifndef DISPLAY_MODE_TEST_MAIN
+#define DISPLAY_MODE_TEST_MAIN main
+#endif
+int DISPLAY_MODE_TEST_MAIN(void)
+{
+    fixture(); is_supersavage=native_supported=prepare_failure=true;
+    g_boot.display.modes[1].pitch=1280;
+    acceleration=&test_acceleration; accel_ports_owned=true;
+    assert(!fbdev_render3d_prepare(fbdev_get()->generation));
+    probe_sleep=finish_probe;
+    lease(0x111);
+    assert(probe_waits==3 && !render3d_preparing && !probe_sleep);
+    puts("boot preparation pin: bounded fullscreen lease entry, desktop ownership and restoration PASS");
+    for (unsigned stalled=0;stalled<3;stalled++) {
+        fixture(); is_supersavage=native_supported=prepare_failure=true;
+        g_boot.display.modes[1].pitch=1280;
+        acceleration=&test_acceleration; accel_ports_owned=true;
+        desktop.state=other.state=PROC_LIVE; other.personality=PROC_WIN32;
+        assert(!fbdev_render3d_prepare(fbdev_get()->generation));
+        probe_waits=0; probe_release_after=stalled ? 0 : 5000;
+        probe_frozen_clock=stalled==2; probe_sleep=finish_probe;
+        if (!stalled) lease(0x111); /* release at the exact wait boundary */
+        else {
+            struct proc_thread t={.process=&desktop};
+            struct ciuki_w32_display_args a={.action=W32_DISPLAY_GRANT,.pid=other.pid,.mode=0x111,.scale=1,
+                .surface={640,480,2560,640*480*4,CIUKI_PRESENT_XRGB8888}};
+            /* The display service maps failed mode transactions to EIO. */
+            assert(!w32_display_call(&t,&a) && a.error==EIO && !a.result);
+            assert(!display_present_active() && !suspended && !accel_stops && !switches && !native_begins);
+            assert(fbdev_get()->present && fbdev_get()->mode_id==0x118 && render3d_preparing);
+            fbdev_render3d_prepared(); probe_sleep=0;
+            lease(0x111); /* timeout released the mode reservation */
+        }
+        assert(probe_waits==5000 && !render3d_preparing);
+    }
+    probe_frozen_clock=false;
+    puts("boot pin deadline: exact-boundary completion, stalled/frozen clocks retain ownership and permit later entry PASS");
     fixture(); prepare_failure=true;
     g_boot.display.mode_count=3;
     g_boot.display.modes[2]=g_boot.display.modes[0];g_boot.display.modes[2].id=0x112;

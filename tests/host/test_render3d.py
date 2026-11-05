@@ -183,13 +183,31 @@ class RenderTests(unittest.TestCase):
         # owner's decisions after a qualified minimum; others call them.
         wraps = ['-Wl,--wrap='+n for n in ('savage3d_probe', 'savage3d_fullsize_probe',
                                            'savage3d_color565_probe', 'savage3d_depth24_probe')]
-        self.build_run('owner',['tests/host/savage3d_owner_test.c','src/kernel/lib/fmt.c',
+        # Run a real owner while its real fbdev pin is held, then switch to
+        # the lease caller. Localize the second fixture's hardware namespace.
+        bridge_objects=[]
+        for i,source in enumerate(('tests/host/render3d_mode_bridge.c','tests/host/render3d_cds_bridge.c','src/kernel/core/display_present.c',
+                                  'src/kernel/vm/vga_presenter.c','src/kernel/vm/virtual_vga.c','apps/desktop/protocol.c')):
+            obj=OUT/f'owner_mode_{i}.o'; bridge_objects.append(str(obj))
+            subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
+                '-fsanitize='+sanitizer,'-fno-sanitize-recover=undefined','-ffunction-sections','-fdata-sections',
+                '-DW32_HOST_MODEL','-I',str(ROOT/'sdk/win32/include'),
+                '-I',str(ROOT/'src/kernel/include'),'-c',str(ROOT/source),'-o',str(obj)],check=True)
+        bridge=OUT/'owner_mode.o'
+        subprocess.run(['ld','-r',*bridge_objects,'-o',str(bridge)],check=True)
+        definitions=subprocess.run(['nm','--defined-only','--extern-only','-j',str(bridge)],
+                                   check=True,capture_output=True,text=True).stdout.split()
+        subprocess.run(['objcopy',*['--localize-symbol='+n for n in definitions if not n.startswith('owner_mode_')],str(bridge)],check=True)
+        self.build_run('owner',['tests/host/savage3d_owner_test.c','tests/host/render3d_enumeration_test.c',
+            'sdk/win32/gdi32/pixelformat.c','sdk/win32/gdi32/render3d.c','sdk/win32/services/bytes.c','src/kernel/lib/fmt.c',
             'src/kernel/drivers/video/attempt.c','src/kernel/drivers/video/render3d.c',
             'src/kernel/drivers/video/render3d_scalar.c','src/kernel/drivers/video/s3savage/savage3d.c',
-            'src/kernel/drivers/video/s3savage/savage3d_owner.c',str(blkreq)], args=['0'],
-            flags=['-pthread',*wraps])
-        # perfgl diagnostic expiries (31–36), probe2 slow UART dumps (37–38).
-        for variant in range(1,39):
+            'src/kernel/drivers/video/s3savage/savage3d_owner.c',str(blkreq),str(bridge)], args=['0'],
+            flags=['-pthread','-DW32_HOST_MODEL','-I',str(ROOT/'sdk/win32/include'),*wraps])
+        # perfgl expiries (31–36), slow UART (37–38,42), early qualification,
+        # client waits, pacing, frozen clock and obsolete boot mode (39–44),
+        # actual format enumeration (45–46) and CDS during a pinned probe (47).
+        for variant in range(1,48):
             subprocess.run([str(OUT/'owner'),str(variant)],check=True)
         # Initial service/resources, both full-size services, texture staging,
         # and texture copies all fail once, with bounded heap fidelity active.

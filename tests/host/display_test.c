@@ -233,7 +233,9 @@ bool deadline_passed(uint64_t d) { return g_ticks - d < (UINT64_C(1) << 63); }
 static unsigned present_sleeps, busy_sleeps, present_step;
 static const unsigned irregular_steps[]={3,17,90,4,136};
 static bool present_wait;
+static void (*probe_sleep)(void);
 void task_sleep_ms(uint32_t ms) {
+    if (probe_sleep) { assert(ms==1); g_ticks++; probe_sleep(); return; }
 #ifdef DISPLAY_WORKER_SCHEDULING
     extern void scheduling_sleep(uint32_t);
     if (!present_wait) { scheduling_sleep(ms); return; }
