@@ -1516,20 +1516,8 @@ static void test_dpmi_nested_flags_images(void)
 
 /* The lock fixture also uses this helper without the optional guest CPU. */
 static void client_desc(struct dosvm *, unsigned, uint32_t, uint32_t, uint8_t, uint8_t);
-#ifdef CIUKI_DOSVM_GUEST_CPU
-static struct dosvm *if_cpu_vm;
-static bool if_cpu_read(uint32_t at, void *buffer, unsigned bytes)
-{ return !dosvm_read(if_cpu_vm, at, buffer, bytes); }
-static bool if_cpu_write(uint32_t at, const void *buffer, unsigned bytes)
-{ return !dosvm_write(if_cpu_vm, at, buffer, bytes); }
-static void if_cpu_descriptor(uint16_t sel, bool write, uint32_t desc[2])
-{
-    (void)write; CHECK((sel & 4) && (sel >> 3) < DPMI_LDT_ENTRIES);
-    memcpy(desc, if_cpu_vm->dpmi.ldt[sel >> 3], 8);
-}
-static void if_cpu_unexpected(const char *why)
-{ fprintf(stderr, "f3-15 CPU: %s\n", why); CHECK(false); }
-/* fx-irqstack: trap_return's IRET to the client (isr.asm). To a 16-bit SS
+/* Also used by keyboard-return checks without the optional guest CPU.
+ * fx-irqstack: trap_return's IRET to the client (isr.asm). To a 16-bit SS
  * the CPU loads SP only and ESP[31:16] keeps the ESP the IRET executed with
  * (Intel's "Use of ESP in 16-bit code with 32-bit interrupt handlers"; QEMU
  * helper_ret_protected SET_ESP; Linux espfix32): the worker's kernel stack,
@@ -1550,6 +1538,19 @@ static uint32_t iret_user_esp(struct dosvm *v, const struct v86_frame *f)
 #endif
     return rights & (1u << 22) ? f->tf.user_esp : (esp & 0xFFFF0000u) | (uint16_t)f->tf.user_esp;
 }
+#ifdef CIUKI_DOSVM_GUEST_CPU
+static struct dosvm *if_cpu_vm;
+static bool if_cpu_read(uint32_t at, void *buffer, unsigned bytes)
+{ return !dosvm_read(if_cpu_vm, at, buffer, bytes); }
+static bool if_cpu_write(uint32_t at, const void *buffer, unsigned bytes)
+{ return !dosvm_write(if_cpu_vm, at, buffer, bytes); }
+static void if_cpu_descriptor(uint16_t sel, bool write, uint32_t desc[2])
+{
+    (void)write; CHECK((sel & 4) && (sel >> 3) < DPMI_LDT_ENTRIES);
+    memcpy(desc, if_cpu_vm->dpmi.ldt[sel >> 3], 8);
+}
+static void if_cpu_unexpected(const char *why)
+{ fprintf(stderr, "f3-15 CPU: %s\n", why); CHECK(false); }
 static int if_cpu_run(struct dosvm *v, struct gcpu_event *ev)
 {
     struct gcpu_state s = {.eax=cur.tf.eax, .ebx=cur.tf.ebx, .ecx=cur.tf.ecx, .edx=cur.tf.edx,

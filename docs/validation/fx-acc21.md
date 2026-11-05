@@ -129,6 +129,51 @@ tracing or a hardware retirement counter. Such an interval cannot prove
 an input sample and may receive the bounded catch-up hold. This does not
 claim an exact native instruction count or runtime game attribution.
 
+## ESPFIX P2 follow-up: expected post-IRET stack state
+
+The lead's `fx-acc21-review-0333.md` identifies a return-side register
+change that supplies no evidence of guest execution. Rechecked the
+[upstream Linux ESPFIX32 return code](https://raw.githubusercontent.com/torvalds/linux/master/arch/x86/entry/entry_32.S),
+`CHECK_AND_APPLY_ESPFIX`: IRET to a 16-bit stack does not restore ESP's high
+word. Linux compensates through its ESPFIX segment. CiukiOS's
+`arch_espfix`/`arch_espfix_prepare` and `trap_return` instead deliberately
+return a zero high word. Thus an outgoing `ESP=12340800h` resumes as
+`00000800h` on SS.B=0 without a client instruction.
+[Intel SDM volume 3A, sections 3.4.5 and 16.3](https://www.intel.com/content/dam/support/us/en/documents/processors/pentium4/sb/25366821.pdf)
+distinguish the stack's B bit from the code's D
+bit; [DPMI 0.9, sections 3.1.4/3.2](https://www.phatcode.net/res/262/files/dpmi09.html)
+distinguish host return work from client execution. The local Resource
+Kit's Running Games paragraph remains unrelated to ESPFIX mechanics.
+
+Decision: normalize only the saved expected return ESP to its post-IRET
+value for a protected-mode ring-3 return to a decoded SS.B=0 descriptor.
+Compare the actual arriving ESP in full. Preserve full expected ESP for
+SS.B=1 and V86 returns, and determine stack width from SS, independently
+of client/code bitness. Do not alter the outgoing hardware frame, ESPFIX,
+raw accounting, or keyboard timing. The existing independent
+`iret_user_esp` model must transform the regression's incoming frame before
+any modeled guest instruction; use a nonzero outgoing high word across
+ordinary, lean, fast and worker routes. Check unchanged execution and
+actual PC/register/flags/SP/high-ESP progress for both stack widths and
+timer/input interrupts.
+
+The extended return matrix reproduces the missing hold on the committed
+pre-fix product, then passes all 480 cases with the normalization. Together
+with the existing collapse/control/worker cases there are 1,262 scenarios.
+The focused keyboard suite completes 7,885,705 functional checks, then
+fails LSan shutdown under the sandbox's ptrace restriction; no sanitizer
+settings were changed. The plain repository cost-fixture recipe separately
+passes the 480-case return selection (1,386,153 checks, exit 0). Current
+exact commands, broader checks and remaining lead work are recorded in
+the report; earlier all-return counts below are historical.
+The broad DOS fixture completes 179,179,596 functional checks, maximum
+record 237 bytes; its command exits 1 with 11 of 24 groups blocked at LSan
+shutdown. The fresh plain fixture separately passes 7,885,705 keyboard
+checks, the existing live-key/lease/REP controls and 903,488 PM/PVI checks.
+Five target VM units compile with canonical flags and the 4 KiB frame
+bound; both unchanged calibration validators pass. Sanitizer completion
+and runtime/image qualification remain with the lead.
+
 ## Earlier P2 follow-up: kernel return bridge
 
 The lead's `fx-acc21-review-0203.md` identified an accounting error at the

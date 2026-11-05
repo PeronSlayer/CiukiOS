@@ -168,6 +168,14 @@ static void perf_exit_begin(struct dosvm *v)
 static void perf_guest_return(struct dosvm *v, const struct v86_frame *f)
 {
     v->perf.return_frame = f->tf;
+    /* trap_return's ESPFIX makes ESP[31:16] zero for a ring-3 SS.B=0
+     * return, without executing guest code. Record the expected resumed
+     * state so this transformation cannot prove foreground progress.
+     * SS.B=1 and V86 IRET restore all of ESP, independently of CS.D. */
+    struct dpmi_seg stack;
+    if (!(f->tf.eflags & V86_VM) && (f->tf.cs & 3) == 3 &&
+        dpmi_seg(v, (uint16_t)f->tf.user_ss, &stack) && !stack.big)
+        v->perf.return_frame.user_esp = (uint16_t)f->tf.user_esp;
     v->perf.return_pending_cycles = 0;
     v->perf.return_pending = !perf_guest_isr(v);
     v->perf.phase = 1; /* caller closed monitor accounting, IF clear */

@@ -208,6 +208,10 @@ static void keycollapse_return_probe(struct dosvm *v, unsigned progress, unsigne
     uint64_t raw = v->pit.foreground_cycles;
     fake_tsc += 10; /* return tail only, or tail plus one observed instruction */
     struct v86_frame hw = cur;
+    /* Apply the real return transformation before any modeled instruction.
+     * ESPFIX zeroes the high word for SS.B=0, independently of CS.D.
+     * V86 and SS.B=1 returns preserve the full outgoing ESP. */
+    if (!(cur.tf.eflags & V86_VM)) hw.tf.user_esp = iret_user_esp(v, &cur);
     hw.tf.vector = irq; hw.tf.err = 0;
     hw.tf.esp_dummy ^= 0x12345678; /* kernel PUSHAD scratch is not progress */
     hw.tf.eflags |= 0x10000; /* fault RF metadata is not progress */
@@ -215,6 +219,7 @@ static void keycollapse_return_probe(struct dosvm *v, unsigned progress, unsigne
     if (progress == 2) hw.tf.ecx--;       /* REP iteration, same EIP */
     if (progress == 3) hw.tf.user_esp -= 2;
     if (progress == 4) hw.tf.eflags ^= V86_CF;
+    if (progress == 5) hw.tf.user_esp ^= 0x10000; /* guest changes only ESP's high word */
     /* Until the saved hardware state arrives, elapsed return cycles alone
      * are not evidence. Entry must resolve BEFORE physical input dispatch. */
     uint64_t unconfirmed = dosvm_foreground_clock(v);
@@ -250,8 +255,9 @@ static void test_keycollapse_returns(void)
     perf_switch(0); g_tsc_per_ms = 1000;
     unsigned cases = 0;
     for (unsigned mode = 0; mode < 6; mode++)
+    for (unsigned stack = 0; stack < (mode == 0 || mode == 5 ? 1u : 2u); stack++)
     for (unsigned route = 0; route < 4; route++)
-    for (unsigned progress = 0; progress < 5; progress++)
+    for (unsigned progress = 0; progress < 6; progress++)
     for (unsigned irq = 0x20; irq <= 0x21; irq++) {
         struct keyhold_guest unused; uint8_t got[4] = {0};
         struct dosvm *v = keyhold_vm(mode, &unused);
@@ -259,6 +265,11 @@ static void test_keycollapse_returns(void)
         CHECK(dosvm_kbd_event(v, 0x15, 1)); step(v, 0x20, 0);
         CHECK(kbdloss_take(v, mode, 0, got, 0) && got[0] == 0x15);
         CHECK(!perf_guest_isr(v));
+        if (in_pm()) {
+            client_desc(v, 901, STACK_SEG << 4, 0xFFFFFFFFu, 0xF2, stack ? 0x40 : 0);
+            cur.tf.user_ss = (901u << 3) | 7;
+        }
+        cur.tf.user_esp = 0x12340800; /* nonzero high word exposes the ESPFIX-only change */
         if (!route) {
             unsigned lean = v->perf.lean_exits, fast = v->perf.fast_exits;
             step(v, 0x27, 0);
@@ -288,7 +299,7 @@ static void test_keycollapse_returns(void)
         if (route < 3) keycollapse_return_probe(v, progress, irq);
         perf_switch(0); destroy(v, true); empty(); cases++;
     }
-    CHECK(cases == 240);
+    CHECK(cases == 480);
     g_tsc_per_ms = calibration; fake_tsc = stamp;
-    printf("fx-acc21 all returns: %u cases, six modes, ordinary/lean/fast/worker, immediate timer/input IRQ, zero instructions and PC/REP/stack/flags progress PASS\n", cases);
+    printf("fx-acc21 all returns: %u cases, six modes, SS.B=0/1 independent of CS.D, ESPFIX model, ordinary/lean/fast/worker, immediate timer/input IRQ, zero instructions and PC/REP/stack/flags/high-ESP progress PASS\n", cases);
 }
