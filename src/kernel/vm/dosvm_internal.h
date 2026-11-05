@@ -509,7 +509,7 @@ struct dosvm {
          * Total guest/PIT CPU accounting remains independent of this filter. */
         struct trap_frame return_frame;
         uint64_t return_pending_cycles, return_unproven_cycles;
-        bool return_pending;
+        bool return_pending, return_watch; /* guest make until confirmed progress */
         bool trap_active;
         unsigned cause;
         uint64_t trap_cycles, cost_cycles[DOSVM_COST_COUNT], last_cost_cycles[DOSVM_COST_COUNT];

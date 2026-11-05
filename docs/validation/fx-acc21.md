@@ -1,5 +1,122 @@
 # fx-acc21: gameplay return and keyboard exposure
 
+## Round 5: return-filter cost audit
+
+Research checked after `date -Iseconds`: 2026-11-05T05:37:38+01:00.
+The img22 Raptor captures show the ACE attempts at the main menu (C opens
+Credits), before the pilot-name form opens. The empty form persists through
+the attempted quit. Wacky's input sequence remains in setup menus; its
+final timeout captures show an idle demo race. Neither run records a
+natural DOS return, dropped keyboard byte or catch-up hold. These captures
+do not demonstrate a termination fault. The img21 Raptor capture directory is needed
+to compare the first divergence; the retained lead log identifies run
+`c93016a5` in the removed beta-img21 checkout.
+
+Inspection bisect: with CPUID VME/PVI absent, `fx-t20-dospm` cannot install
+PVI or import a CPU VIF. Its saved-image change only relaxes equality for
+VIF/VIP; a transport-free image takes the same software path. In contrast,
+`a2c3b2ef1` snapshots and compares every guest return and, with the ESPFIX
+follow-up, decodes every PM return stack even when no guest key has been
+read. This adds work to flag/port loops unrelated to keyboard catch-up.
+It is a confirmed unnecessary cost, not yet a measured attribution of the
+particular img22 menu divergence.
+
+Decision before editing: watch returns only after a calibrated guest make
+read, until the first incoming frame proves foreground progress with
+nonzero CPU time. Other returns need no frame snapshot, stack lookup or
+comparison. Keep the cumulative clock and the existing pending exclusion
+intact; preserve all active-key routes, ESPFIX, ISR and off-CPU rules.
+Verify the inactive/ISR/active work with the existing instrumented host
+cost fixture, and retain the moving-clock keyboard regressions. Do not
+change keyboard holds, recipe keys or waits.
+
+Primary sources rechecked: [Intel SDM 3A, 15.4 and 5.6–5.8](https://www.intel.com/content/dam/support/us/en/documents/processors/pentium4/sb/25366821.pdf),
+[Linux ESPFIX32](https://raw.githubusercontent.com/torvalds/linux/master/arch/x86/entry/entry_32.S),
+[DPMI 0.9, 2.3 and 17](https://www.phatcode.net/res/262/files/dpmi09.html),
+[HP keyboard reference](https://h10032.www1.hp.com/ctg/Manual/c00236571.pdf),
+[DOSBox keyboard FIFO](https://raw.githubusercontent.com/dosbox-staging/dosbox-staging/main/src/hardware/input/keyboard.cpp)
+and the read-only Resource Kit `wrkc25_3.htm`, Running Games. These support
+the transport/ownership distinctions, not a game-specific hold policy or
+a claim that CPU progress proves an input sample.
+
+Round 5 result: the instrumented 100-return inactive loop executes 5,959
+basic blocks / 28,581 scalar bytes with the exact `a2c3b2ef1` helpers,
+6,759 / 28,281 and 100 stack lookups with `0caa04ed0`, and 699 / 2,201
+with no stack lookups after the fix. Both historical helpers fail the new
+work regression. This measures synthetic helper work, not game speed.
+The active controls preserve immediate-IRQ exclusion, ESPFIX, raw CPU
+accounting, progress retirement and later make re-arming. All 10,666,016
+keyboard and 181,959,819 broad DOS functional checks pass; the scripts
+still exit 1 at LSan shutdown under ptrace (3/5 and 11/24 groups).
+The existing plain cost/keyboard/PM/VGA controls, shared contention-budget
+fixture, five canonical target VM compilations and both recipe validators
+pass. No sanitizer policy was changed. Full command evidence and runtime
+limits are in `build/codex/fx-acc21-report.md`.
+
+## Round 4: img22 and attribution limits
+
+Research rechecked after `date -Iseconds`: 2026-11-05T05:24:29+01:00.
+The complete directive, launcher and lead reviews 0203/0248/0333/0403
+were read. Img22 run `29c3096a`, image
+`288b4815eff58cefbce48e6b353a3a4fca5c08775796adb17e2d566f02c1460a`,
+contains `a2c3b2ef1` but not the reviewed ESPFIX fix `0caa04ed0`.
+Every supplied input capture, the gameplay capture and failure capture
+were inspected. The quit Up again leaves New Game selected; Enter opens
+Episode, later Enter opens Skill, and the final screen shows a dead player.
+No program return or VM fault is recorded. All keyboard records have zero
+drops, flushes, paced and partial counts. This is a failed menu/input
+sequence, not evidence of a failed DOS termination operation.
+
+Serial line 47 says `vme=off pvi=off cpuid_vme_pvi=0`.
+The [Intel SDM section 15.4](https://www.intel.com/content/dam/support/us/en/documents/processors/pentium4/sb/25366821.pdf#page=580)
+and actual `vme_return` gate exclude native PVI on this run. The existing
+`vm_perf_pm_flags` records are disk-only (`rec_diag_disk_bootlog` in
+`perf_live`), and are absent from the supplied serial-only evidence.
+DOS/4GW's 32-bit code does not establish SS.B: rechecked Intel's stack
+descriptor rules and the [Linux ESPFIX32 implementation](https://raw.githubusercontent.com/torvalds/linux/master/arch/x86/entry/entry_32.S).
+The captures have no stack descriptor or per-press foreground evidence,
+so attributing this particular Up to ESPFIX would be speculation.
+
+Rechecked the [released Shadow Warrior menus](https://raw.githubusercontent.com/Azarien/shadow-warrior/refs/heads/master/source/menus.c),
+`MNU_DoMenu`, `MNU_PrevItem` and `MNU_CheckForMenus`: input is sampled in
+the application loop and Up wraps the first item to the last. This is
+corroboration from the released CD source, not a claim of shareware binary
+identity. Rechecked [DPMI 0.9 sections 2.3/3.1.4/3.2](https://www.phatcode.net/res/262/files/dpmi09.html),
+the [HP keyboard manual](https://h10032.www1.hp.com/ctg/Manual/c00236571.pdf),
+the [upstream DOSBox keyboard FIFO](https://raw.githubusercontent.com/dosbox-staging/dosbox-staging/main/src/hardware/input/keyboard.cpp)
+and local read-only Resource Kit `wrkc25_3.htm`, Running Games. None makes
+foreground CPU progress proof of an application input sample, or specifies
+CiukiOS's hold policy. No new key timing or recipe change is justified.
+
+Decision before the Round 4 edit: retain `0caa04ed0`, extend its regression
+to the actual Up/Enter keys, and capture bounded per-press pacing decisions
+at the break's queue-head boundary. Record the make's stack width, queued
+versus live release, guest exposure, filtered foreground cycles and excluded
+return cycles. Buffer eight decisions per VM; report only at the existing
+keyboard report interval with explicit overflow accounting. This must not
+print, allocate, wait or alter input ordering at an IRQ boundary. Also send
+the existing PM flag summary to periodic serial, preserving its disk record.
+These records resolve missing attribution on the next lead replay; they
+do not turn the existing img22 evidence into proof of a game fix.
+
+The main checkout's `chain-beta-img20/explore.txt` records Shadow Warrior
+`rc=0` (607 s). A bounded search including ignored lead logs found
+`chain-beta-img20/cal-shadowwarrior.log` and `rebind.txt`: pass run
+`9ebd047b`, image `e75442ac...`, under the now-removed beta-img20 worktree's
+`build/test-runs/dos-calibration/9ebd047b`. The lead was asked for the capture
+directory. Step-by-step img20 comparison remains unavailable and must not
+be reported as completed.
+
+Round 4 host evidence: the old return algorithm fails PM32 Up / SS.B=0
+with zero modeled guest instructions; retaining `0caa04ed0` passes the
+expanded 1,440-case return matrix. Broad/focused fixtures complete
+181,959,931 / 10,666,016 functional checks, then stop at LSan's ptrace
+restriction (11 of 24 / 3 of 5 groups). The existing plain cost fixture
+also passes keyboard, PM/PVI and VGA/REP controls. Five target VM units
+compile with canonical flags; both unchanged recipe validators pass.
+Exact commands and limits are in the report. Neither a rebuilt image nor
+the game's use of ESPFIX has been qualified by this host evidence.
+
 Research checked after `date -Iseconds` on 2026-11-05. This record covers
 host evidence; it does not qualify a rebuilt image or a game replay.
 

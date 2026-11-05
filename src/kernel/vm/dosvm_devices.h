@@ -7,6 +7,9 @@
  * keys tracked for it at once. */
 #define DOSVM_KBD_HOLD_US 200000u
 #define DOSVM_KBD_DOWN 8u
+#define DOSVM_KBD_EXPOSURES 8u
+enum dosvm_key_reason { DOSVM_KEY_BIOS, DOSVM_KEY_UNCALIBRATED, DOSVM_KEY_QUEUED,
+    DOSVM_KEY_NO_FOREGROUND, DOSVM_KEY_LIVE };
 /* INT 33h callback continuation F000:1020 (INT FD; HLT). F000:1000-1011 is the
  * f3-03 EMS entry and its EMMXXXX0 name: sharing 1000h sent every callback
  * RETF into the EMS service (f3-01 host finding, 2026-10-11). */
@@ -68,9 +71,21 @@ struct dosvm_kbd {
      * port 60h keeps its last byte. */
     uint32_t head_seq;
     uint64_t hold_until;
+    /* One decision per break reaching the head, never per poll/IRQ.
+     * IRQ-side producers only copy scalars; the ordinary reporter drains
+     * this bounded FIFO, counting overwritten diagnostics separately. */
+    struct dosvm_key_exposure {
+        uint64_t foreground, excluded;
+        uint32_t seq, us, hold;
+        uint16_t code;
+        uint8_t bits, return_bits, reason; /* 0 V86, 1 unknown PM stack, 16/32 SS.B */
+    } exposure[DOSVM_KBD_EXPOSURES];
+    unsigned exposure_head, exposure_count;
+    uint32_t exposure_lost;
     struct dosvm_kbd_down {
         uint16_t code;
         bool made, released, catchup, guest;
+        uint8_t bits;
         uint32_t make_seq, break_seq, since;
         uint64_t foreground;
     } down[DOSVM_KBD_DOWN];

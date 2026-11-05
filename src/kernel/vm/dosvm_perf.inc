@@ -163,10 +163,13 @@ static void perf_exit_begin(struct dosvm *v)
  * (Intel SDM 3A 5.6-5.8). Keep that interval out of keyboard progress until
  * the incoming execution state proves progress. This is a lower bound:
  * an identical-state loop cannot prove an application sample either.
- * All guest returns arm here; all entry routes resolve via vme_import,
- * before physical IRQ dispatch or instruction emulation changes the frame. */
+ * While a guest make needs this proof, all foreground returns arm here;
+ * all entry routes resolve via vme_import, before physical IRQ dispatch
+ * or instruction emulation changes the frame. */
 static void perf_guest_return(struct dosvm *v, const struct v86_frame *f)
 {
+    v->perf.phase = 1; /* caller closed monitor accounting, IF clear */
+    if (!v->perf.return_watch || perf_guest_isr(v)) return;
     v->perf.return_frame = f->tf;
     /* trap_return's ESPFIX makes ESP[31:16] zero for a ring-3 SS.B=0
      * return, without executing guest code. Record the expected resumed
@@ -177,8 +180,7 @@ static void perf_guest_return(struct dosvm *v, const struct v86_frame *f)
         dpmi_seg(v, (uint16_t)f->tf.user_ss, &stack) && !stack.big)
         v->perf.return_frame.user_esp = (uint16_t)f->tf.user_esp;
     v->perf.return_pending_cycles = 0;
-    v->perf.return_pending = !perf_guest_isr(v);
-    v->perf.phase = 1; /* caller closed monitor accounting, IF clear */
+    v->perf.return_pending = true;
 }
 static void perf_guest_arrive(struct dosvm *v, const struct v86_frame *f)
 {
@@ -193,6 +195,10 @@ static void perf_guest_arrive(struct dosvm *v, const struct v86_frame *f)
         a->user_esp != b->user_esp || (uint16_t)a->user_ss != (uint16_t)b->user_ss;
     if (v->perf.phase != 2) perf_exit_begin(v);
     if (!progress) v->perf.return_unproven_cycles += v->perf.return_pending_cycles;
+    /* One nonzero confirmed interval proves progress for every make
+     * already read. A later make re-arms the filter at its own baseline.
+     * An identical-state loop remains unproven, as before. */
+    else if (v->perf.return_pending_cycles) v->perf.return_watch = false;
     v->perf.return_pending_cycles = 0;
     v->perf.return_pending = false;
 }
@@ -447,10 +453,14 @@ static void perf_live(struct dosvm *v, const struct dosvm_perf_sample *s, unsign
                       const struct dosvm_disk_cost *disk)
 {
     const struct dosvm_pm_flags_count *pm = &s->pm_flags;
-    if (pm->cli || pm->sti || pm->pvi_returns || pm->pvi_gp)
+    if (pm->cli || pm->sti || pm->pvi_returns || pm->pvi_gp) {
         rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_pm_flags vm=%u gen=%u n=%u cli=%u sti=%u cli_off=%u armed=%u pvi_returns=%u pvi_gp=%u",
             v->info.key.id, v->info.key.generation, n, pm->cli, pm->sti,
             pm->cli_off, pm->cli_armed, pm->pvi_returns, pm->pvi_gp);
+        klog_periodic("[dosvm] pm_flags vm=%u gen=%u n=%u cli=%u sti=%u cli_off=%u armed=%u pvi_returns=%u pvi_gp=%u",
+            v->info.key.id, v->info.key.generation, n, pm->cli, pm->sti,
+            pm->cli_off, pm->cli_armed, pm->pvi_returns, pm->pvi_gp);
+    }
     if (s->control_fast[0] || s->control_fast[1] || s->control_fast[2] || s->control_fast[3])
         klog_periodic("[dosvm] control_fast vm=%u gen=%u window_ms=%u flags=%u time=%u mouse=%u vme_returns=%u vme_if_min=%u vme_vip_gp=%u",
             v->info.key.id, v->info.key.generation, s->ms,
