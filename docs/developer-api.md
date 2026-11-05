@@ -6453,8 +6453,9 @@ memory locked"). Any other value returns EINVAL.
 #define CIUKI_DOSVM_MEMORY_LOCKED 1u
 ```
 
-fx-vme CREATE cpu_flags: per-program Advanced compatibility setting.
-Zero enables CPU-detected VME; this bit keeps the legacy software monitor.
+CREATE cpu_flags: per-program Advanced compatibility setting.
+Zero enables CPU-detected VME and guarded DPMI PVI; this bit keeps the
+legacy software monitor for both modes. The VME name is retained for ABI compatibility.
 Unknown bits return EINVAL. The setting applies for the session lifetime.
 
 ```c

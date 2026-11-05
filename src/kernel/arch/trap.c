@@ -119,7 +119,9 @@ void trap_dispatch(struct trap_frame *tf)
     /* Recover before the pinned-context assertion/fatal exception path.
      * No registered foreign callback means this hook is inert. */
     if (ndis_execution_exception && ndis_execution_exception(tf)) return;
-    if ((tf->eflags & V86_VM) && dosvm_vme_enter) dosvm_vme_enter(tf);
+    /* Native VIF belongs to the CPU in V86 and guarded DPMI PM windows.
+     * Import before fast paths and before physical IRQ dispatch. */
+    if (((tf->eflags & V86_VM) || (tf->cs & 3) == 3) && dosvm_vme_enter) dosvm_vme_enter(tf);
     if (tf->vector==14 && ledger_assert_pinned_context) ledger_assert_pinned_context(true,tf->eip);
     /* Eligible DOS ports and PM flags/time/mouse calls retire at entry,
      * IF clear to IRET, without the per-exit task stamps. A false return

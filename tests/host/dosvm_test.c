@@ -704,6 +704,7 @@ static char fault_pc_record[256], fault_regs_record[256], fault_stack_record[256
 static unsigned fault_pc_records, fault_regs_records, fault_stack_records;
 static char phase_rows[4][256]; /* fx-exitcost: vm_perf_phase rows */
 static char cpu_row[256];       /* fx-oplpoll: the last vm_perf_cpu row */
+static char pm_flags_row[256];  /* fx-t20-dospm: PM flags/PVI window counters */
 static unsigned phase_row_count;
 void rec_diag_disk_bootlog(const char *probe,const char *fmt,...)
 {
@@ -721,6 +722,7 @@ void rec_diag_disk_bootlog(const char *probe,const char *fmt,...)
     if (strstr(extra, "group=vm_stack part=0 ")) { strcpy(fault_stack_record, wire); fault_stack_records++; }
     if (strstr(extra, "group=vm_perf_phase ")) strcpy(phase_rows[phase_row_count++ % 4], wire);
     if (strstr(extra, "group=vm_perf_cpu ")) strcpy(cpu_row, wire);
+    if (strstr(extra, "group=vm_perf_pm_flags ")) strcpy(pm_flags_row, wire);
     if ((unsigned)n > max_record) max_record = n;
 }
 void rec_emit(const char *probe, const char *event, const char *fmt, ...)
@@ -1369,11 +1371,13 @@ static void test_t23dosperf(void) {}
 #include "dosvm_adpcm_test.inc"
 #include "dosvm_dossched_test.inc"
 #include "dosvm_vme_test.inc"
+#include "dosvm_dospm_test.inc"
 int main(void)
 {
     ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram);
     if (getenv("CIUKI_VM_ACC19")) { test_livekey(); test_acc19_idle_keyboard(); test_acc19_vga(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_VME")) { test_perfdos(); test_vme(); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_DOSPM")) { test_dospm(); printf("DOS PM checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_ACC18_AUDIO")) { test_audio_adpcm(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DOSSCHED")) {
         test_dossched_pit(); test_dossched_sb();
@@ -1562,6 +1566,7 @@ int main(void)
     test_exit_cost();
     test_perfdos();
     test_vme();
+    test_dospm();
     test_idle();
     test_fullscreen_transport();
     test_fullscreen_service();

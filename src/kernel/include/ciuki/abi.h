@@ -3530,8 +3530,9 @@ struct ciuki_dosvm_limits {
  * memory locked"). Any other value returns EINVAL. */
 #define CIUKI_DOSVM_MEMORY_PAGED 0u
 #define CIUKI_DOSVM_MEMORY_LOCKED 1u
-/* fx-vme CREATE cpu_flags: per-program Advanced compatibility setting.
- * Zero enables CPU-detected VME; this bit keeps the legacy software monitor.
+/* CREATE cpu_flags: per-program Advanced compatibility setting.
+ * Zero enables CPU-detected VME and guarded DPMI PVI; this bit keeps the
+ * legacy software monitor for both modes. The VME name is retained for ABI compatibility.
  * Unknown bits return EINVAL. The setting applies for the session lifetime. */
 #define CIUKI_DOSVM_CPU_DISABLE_VME 1u
 #define CIUKI_DOSVM_VIDEO_READY 1u /* STATUS.changed launch flags */

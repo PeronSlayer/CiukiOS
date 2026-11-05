@@ -1011,8 +1011,11 @@ proven:;
     /* PUSHF's image of the real flags: IF set (the host never runs a client
      * disabled), IOPL 0, NT and TF clear, status flags as now (POP and the
      * trapped CLI change none). */
-    /* PUSHFD also preserves AC/ID. RF/VM are cleared by PUSHFD. Comparing
-     * against a truncated uint16_t rejected legitimate high flags. */
+    /* PUSHFD also preserves AC/ID and the CPU's VIF/VIP transport bits.
+     * The latter can survive a previous guarded PVI window (including a
+     * PUSHFD stepped after POPFD), independently of the current frame.
+     * Ignore only VIF/VIP in the proof; retain them in the planted image.
+     * RF/VM are cleared by PUSHFD. All other equality checks stay exact. */
     uint32_t want = (f->tf.eflags & (width == 4 ? 0x00240CD5u : 0x0CD5u)) | V86_IF | 2u;
     if (!pop) {                             /* decoded PUSHF; CLI */
         struct dpmi_seg ss;
@@ -1020,7 +1023,8 @@ proven:;
         uint32_t lin, image = 0;
         if (!dpmi_seg(v, sel, &ss)) return false;
         uint32_t esp = ss.big ? f->tf.user_esp : (uint16_t)f->tf.user_esp;
-        if (!dpmi_ptr(v, sel, esp, width, true, &lin) || dosvm_read(v, lin, &image, width) || image != want) return false;
+        if (!dpmi_ptr(v, sel, esp, width, true, &lin) || dosvm_read(v, lin, &image, width) ||
+            (image & ~(V86_VIF | V86_VIP)) != want) return false;
         /* An old SS may alias this slot. Clean up before planting, so its
          * intact-image check cannot erase the replacement's TF. */
         armed_prune(v, f, true);
@@ -1030,7 +1034,7 @@ proven:;
         return !dosvm_write(v, lin, &image, width);
     }
     uint32_t *r = pop_register(f, pop);
-    if (!r || (width == 4 ? *r : (uint16_t)*r) != want) return false;
+    if (!r || ((width == 4 ? *r : (uint16_t)*r) & ~(V86_VIF | V86_VIP)) != want) return false;
     armed_prune(v, f, true);
     *r |= V86_TF;
     *planted = (struct dpmi_armed){.width = (uint8_t)width, .client = (uint8_t)d->clients, .depth = (uint8_t)d->depth};
@@ -1677,6 +1681,8 @@ static void pm_flags_insn(struct dosvm *v, struct v86_frame *f, const struct dpm
     struct dpmi *d = &v->dpmi;
     v->perf.cause = DOSVM_COST_PM_FLAGS;
     if (op == 0xFA) {
+        v->perf.pm_flags.cli++;
+        if (!v86_vif(&v->monitor)) v->perf.pm_flags.cli_off++;
         /* A fresh CLI starts a fresh ordinary-code grace period even if
          * virtual IF was already clear and an IRQ has long been pending. */
         d->if_waiting = false;
@@ -1688,10 +1694,12 @@ static void pm_flags_insn(struct dosvm *v, struct v86_frame *f, const struct dpm
         if (armed) {
             armed_push(v, &planted);
             d->stats.if_armed++;
+            v->perf.pm_flags.cli_armed++;
         }
         v86_set_vif(&v->monitor, false);
         dosvm_trace(v, DOSVM_TRACE_FLAGS, f, 0, armed, 0);
     } else if (!v86_vif(&v->monitor)) {
+        v->perf.pm_flags.sti++;
         /* STI shadow: no IRQ before the next instruction retires. That
          * instruction is stepped only through shadow_step_plant, which
          * refuses PUSHF (TF would leak into its image: PUSHF does not trap
@@ -1711,7 +1719,7 @@ static void pm_flags_insn(struct dosvm *v, struct v86_frame *f, const struct dpm
          * shadow (Raptor's dialog loop, a6ac1e89). */
         shadow_step_plant(v, f);
         return;
-    }
+    } else v->perf.pm_flags.sti++;
     f->tf.eip = next;
     if (op == 0xFA) {                   /* fx-raptorkbd: the client's own CLI: IF known clear here */
         d->if_traced = true;

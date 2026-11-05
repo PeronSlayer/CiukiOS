@@ -149,6 +149,7 @@ static void uart_delay(unsigned bytes)
 void arch_ldt_load(const void *base, unsigned entries) { (void)base; (void)entries; }
 bool g_cpu_vme; /* libx86emu is the no-VME CPU; never advertise native VME */
 void arch_vme_install(const uint8_t *map, bool enabled) { (void)map; CHECK(!enabled); }
+void arch_pvi_install(bool enabled) { CHECK(!enabled); }
 /* Debug registers of the runner's CPU: DR0-DR3/DR7 as loaded by the VM,
  * data breakpoints checked by the CPU wrapper on every guest access. */
 static uint32_t debug_addr[4], debug_dr7, debug_dr6;
