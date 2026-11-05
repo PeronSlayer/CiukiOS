@@ -1572,11 +1572,12 @@ class GameplayTests(Base):
         self.assertNotIn('gameplay_note', restored)
         self.assertEqual(restored['quit'], self.value['quit'])
 
-    def test_two_revised_drafts_keep_gameplay_proof_before_safe_observation(self):
-        for ident in ('shadowwarrior', 'wacky'):
+    def test_three_revised_drafts_keep_gameplay_proof_before_safe_observation(self):
+        controls = {'shadowwarrior': 'up', 'wacky': 'alt', 'wolf3d': 'up'}
+        for ident, movement in controls.items():
             with self.subTest(title=ident):
                 value = gameplay.load_steps(ident)
-                self.assertIn('up' if ident == 'shadowwarrior' else 'alt', value['play'])
+                self.assertIn(movement, value['play'])
                 self.assertIn('ctrl', value['play'])
                 case = gameplay.recipe(value)
                 gameplay.validate_case(case)
@@ -1594,10 +1595,13 @@ class GameplayTests(Base):
         changed = copy.deepcopy(wacky)
         changed['enter'][-1]['wait_screen']['timeout'] -= 1
         self.assertNotEqual(gameplay.steps_identity(changed), gameplay.steps_identity(wacky))
+        wolf = gameplay.load_steps('wolf3d')
+        self.assertEqual(wolf['idle'], ['f10', {'wait': 2}])
+        self.assertEqual(wolf['quit'][len(wolf['idle']):], ['y'])
 
-    def test_other_eighteen_drafts_preserve_catalog_inputs_and_calibration_identity(self):
-        unchanged = [t for t in games.load()[0] if t['id'] not in ('shadowwarrior', 'wacky')]
-        self.assertEqual(len(unchanged), 18)
+    def test_other_seventeen_drafts_preserve_catalog_inputs_and_calibration_identity(self):
+        unchanged = [t for t in games.load()[0] if t['id'] not in ('shadowwarrior', 'wacky', 'wolf3d')]
+        self.assertEqual(len(unchanged), 17)
         for title in unchanged:
             with self.subTest(title=title['id']):
                 value = gameplay.load_steps(title['id'])

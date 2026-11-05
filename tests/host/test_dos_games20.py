@@ -108,6 +108,46 @@ def ready_title(root, ident='heretic', image_sha='a' * 64):
 
 
 class CatalogTests(unittest.TestCase):
+    def test_wolf3d_observation_waits_in_quit_dialog_after_live_inputs(self):
+        # fx-acc25: the supplied run loses a life; its long observation
+        # leaves combat running. Verify the real exploration plan, not a
+        # synthetic title with an idle field added only by this test.
+        import dos_gameplay
+        value = dos_gameplay.load_steps('wolf3d')
+        title, _ = games.title_for('wolf3d')
+        case = dos_gameplay.recipe(value)
+        dos_gameplay.validate_case(case)
+        steps = {s.get('name'): s for s in case['steps']}
+        actions = steps['play']['actions']
+        self.assertIn({'screendump': 'active-gameplay'}, actions)
+        capture = actions.index({'screendump': 'active-gameplay'})
+        self.assertEqual(actions[:capture], games.input_actions(value['play']) + [
+            {'mouse': {'dx': 40, 'dy': -12, 'button': 'left'}, 'pause': 1},
+            {'mouse': {'dx': -40, 'dy': 12}, 'pause': 1}])
+        # Independently track the application's state while the production
+        # plan runs: the audio wait must start inside the confirmation,
+        # and the final key must confirm it rather than reopen gameplay.
+        dialog, observed = False, False
+        for action in actions[capture + 1:] + steps['quit']['actions']:
+            for key in action.get('keys', []):
+                if key == 'f10':
+                    self.assertFalse(dialog)
+                    dialog = True
+                elif key == 'y':
+                    self.assertTrue(dialog and observed)
+                    dialog = False
+                else:
+                    self.fail('unexpected key in Wolf3D observation/exit: ' + key)
+            if action.get('sleep') == 30:
+                self.assertTrue(dialog, 'combat remains live during audio observation')
+                observed = True
+        self.assertTrue(observed)
+        self.assertFalse(dialog)
+        self.assertEqual(steps['quit']['actions'], games.input_actions(['y']))
+        original = {s.get('name'): s for s in games.acceptance_case(title)['steps']}
+        for name in ('enter-game', 'gameplay', 'digital', 'opl', 'returned', 'cleanup', 'desktop'):
+            self.assertEqual(steps[name], original[name])
+
     def test_safe_observation_captures_live_input_before_menu_and_keeps_exit_checks(self):
         title, _ = games.title_for('doom')
         safe = {**title, 'idle': title['quit'][:2],
