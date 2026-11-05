@@ -59,7 +59,7 @@ class RenderTests(unittest.TestCase):
             # Draw: 17 state, write-mask setup/restore, bitmap restore and events.
             small_words,events=18*2+18*2+5,38
             # Final color-to-linear copy, write mask and complete state restore.
-            present_words=8+2+18*2+5+21*2
+            present_words=9+2+18*2+5+21*2
             words=triangles*28+batches*(small_words+events*2)+present_words
             observations=(triangles*28+7)//8+batches*events*2+19*2
             submit_us=(words*120+observations*250)/mhz
@@ -227,6 +227,9 @@ class RenderTests(unittest.TestCase):
 
     def test_t23_probe_command_golden(self):
         self.run_shader_case("probe2")
+
+    def test_color_boundary(self):
+        self.run_shader_case("color-boundary")
 
     def test_cache_epoch(self):
         self.run_shader_case("cache")

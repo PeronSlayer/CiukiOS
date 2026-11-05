@@ -506,6 +506,27 @@ static void log_registers(const struct pci_func *pci)
     for (unsigned i=0;i<v->diagnostic_count && i<2;i++)
         klog("[3d] probe phase=minimum_diagnostic texture=0 depth_test=%u error=%d color=%08x copy=%08x depth=%u admission=refused",
             i,v->diagnostic[i].error,v->diagnostic[i].color,v->diagnostic[i].copy,v->diagnostic[i].depth);
+    if (v->copy_words[0]) {
+        const uint32_t *p=v->copy_words;
+        klog("[3d] probe phase=copy_words setup=%08x dest=%08x dest_bd=%08x source=%08x source_bd=%08x cmd=%08x src_xy=%08x dst_xy=%08x wh=%08x",
+            p[0],p[1],p[2],p[3],p[4],p[5],p[6],p[7],p[8]);
+    }
+    if (v->sweep_ran) {
+        klog("[3d] probe phase=sweep_summary cases=%u limit=%u working_mask=%08x error=%d admission=refused tile_selector=1 linear_3d=unsupported dest_bit7=trial_only base_2k=%08x base_qword=%08x",
+            v->sweep_count,SAVAGE3D_SWEEP_CASES,v->sweep_working,v->sweep_error,
+            (v->minimum_base[0]>>11)<<8,(v->minimum_base[0]>>3)&0x003fff00u);
+        for (unsigned i=0;i<v->sweep_count && i<SAVAGE3D_SWEEP_CASES;i++) {
+            const struct savage3d_sweep_result *s=&v->sweep[i];
+            klog("[3d] probe phase=sweep index=%u name=%s bpp=%u mask=%08x valid=%x failures=%x error=%d working=%u status=%08x event=%08x us=%u reset=%x",
+                i,s->name,s->format,s->mask,s->valid,s->failures,s->error,
+                !!(v->sweep_working&(1u<<i)),s->status,s->event,s->us,s->reset);
+            klog("[3d] probe phase=sweep_state index=%u local=%08x tex0=%08x blend0=%08x dest=%08x draw0=%08x draw1=%08x copy=4bcc0900",
+                i,s->state[0],s->state[1],s->state[5],s->state[12],s->state[13],s->state[14]);
+            for (unsigned p=0;p<4;p++)
+                klog("[3d] probe phase=sweep_pixel index=%u point=%u before_copy=%08x after_copy=%08x copy=%08x z=%u linear_view=%08x",
+                    i,p,s->before[p],s->after[p],s->copy[p],s->depth[p],s->linear[p]);
+        }
+    }
 }
 int savage3d_owner_prepare(uint32_t generation)
 {

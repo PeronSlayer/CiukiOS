@@ -108,7 +108,9 @@ static uint32_t sample3d(unsigned stage,long double u,long double v,long double 
         if (filter==3 && level<max) c=c*(1-(l-level))+sample_channel3d(stage,level+1,u,v,shift,true)*(l-level);
         out|=(uint32_t)(c+.5L)<<shift;
     }
-    return out;
+    /* RE046-B ETT (MM4858C/90 bit 21). Mesa explicitly enables this
+     * for texture alpha testing/blending, as does ICD 6957d9e7. */
+    return (tc&0x00200000u) ? out : out|0xff000000u;
 }
 static unsigned argument3d(unsigned selector,bool second,uint32_t diffuse,uint32_t current,uint32_t tex,unsigned shift)
 {
@@ -134,7 +136,7 @@ static uint32_t combine3d(uint32_t diffuse,uint32_t current,uint32_t tex,unsigne
     uint32_t bc=m.reg[(0x4859c+stage*4)/4],out=0;
     /* Inversion, bias, diffuse postmultiply and shifts are not emitted. */
     CHECK(!(bc&0xe400c0e0u));
-    CHECK(!(m.reg[(0x4858c+stage*4)/4]&0xfff00000u));
+    CHECK(!(m.reg[(0x4858c+stage*4)/4]&0xffd00000u));
     for (unsigned shift=0;shift<32;shift+=8) {
         bool alpha=shift==24;
         unsigned ctl=alpha ? bc>>16 : bc;

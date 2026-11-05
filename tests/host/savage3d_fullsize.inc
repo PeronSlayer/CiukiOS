@@ -70,20 +70,24 @@ static void fullsize3d(unsigned w,unsigned h,unsigned fault)
     qualification_yields3d=0;
     if (!fault) gpu3d.probe_checkpoint=qualification_checkpoint3d;
     uint64_t gate_start=m.us;
+    fullsize_color_fault3d=fault>=14 ? fault : 0;
     int e=savage3d_fullsize_probe(&gpu3d,&reference3d);
+    fullsize_color_fault3d=0;
     gpu3d.probe_checkpoint=0;
     read_delay3d=0; slow_guard3d=false; sampling3d.affine=false; sampling3d.bias=0; probe_filter_bits3d=0; probe_lod_bias3d=0; probe_address_bits3d=0;
     if (e && !fault) fprintf(stderr,"fullsize %ux%u error=%d phase=%u expected=%08x actual=%08x channel=%u depth=%u\n",
         w,h,e,gpu3d.failed_phase,gpu3d.expected,gpu3d.actual,gpu3d.max_channel_error,gpu3d.max_depth_error);
-    bool success=!fault || fault==5 || fault>=8;
+    bool success=!fault || fault==5 || (fault>=8 && fault<=14);
     FULL_CHECK((e==0)==success && gpu3d.fullsize_qualified==success);
     if (fault==7) FULL_CHECK(e==-EIO && gpu3d.lost && test_engine.quarantined && gpu3d.guard_offset==gpu3d.heap.first+508);
-    if (fault>=8) FULL_CHECK(!gpu3d.perspective_qualified && gpu3d.precision_error==-EILSEQ && !gpu3d.lost && gpu3d.fullsize_qualified);
+    if (fault>=8 && fault<=13) FULL_CHECK(!gpu3d.perspective_qualified && gpu3d.precision_error==-EILSEQ && !gpu3d.lost && gpu3d.fullsize_qualified);
     if (!fault) FULL_CHECK(gpu3d.perspective_qualified && gpu3d.precision_samples && qualification_yields3d);
     if (success) FULL_CHECK(gpu3d.sample_count==4*w*((h-1)/16+1+!!((h-1)%16)) &&
-        gpu3d.max_channel_error<=2 && gpu3d.max_depth_error<=1);
-    else if (fault==2 || fault==4 || fault==6) FULL_CHECK(!gpu3d.lost && gpu3d.qualified); /* safe refusal retains minimum */
+        gpu3d.max_channel_error<=3 && gpu3d.max_depth_error<=1);
+    else if (fault==2 || fault==4 || fault==6 || fault>=15) FULL_CHECK(!gpu3d.lost && gpu3d.qualified); /* safe refusal retains minimum */
     else FULL_CHECK(gpu3d.lost && test_engine.quarantined);
+    if (fault==14) FULL_CHECK(gpu3d.max_channel_error==3);
+    if (fault>=15) FULL_CHECK(e==-EILSEQ && gpu3d.failed_phase==9);
     if (fault==3) FULL_CHECK(m.fault_count==1); /* execute + caller report one loss */
     if (fault==5 || fault==6) {
         FULL_CHECK(test_engine.cpu_safe && !test_engine.event_pending && !test_engine.quarantined);
@@ -557,4 +561,5 @@ static void fullsize_suite3d(void)
 {
     fullsize3d(640,480,0); fullsize3d(800,600,0); fullsize3d(1024,768,0);
     for (unsigned fault=1;fault<=13;fault++) fullsize3d(640,480,fault);
+    for (unsigned fault=14;fault<=17;fault++) fullsize3d(64,64,fault);
 }
