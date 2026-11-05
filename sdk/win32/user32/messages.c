@@ -439,6 +439,10 @@ static BOOL peek_message(MSG *out, HWND h, UINT lo, UINT hi, UINT flags,BOOL own
     struct ciuki_w32_message_args idle = {.action = W32_MSG_INPUT_IDLE, .tid = t->id};
     u32_message(&idle);
   }
+  /* fx-claude-w32ui: an empty queue is an idle point: the frames painted
+   * since the last paced batch go to the desktop now, whether the thread
+   * blocks next or keeps polling (a PeekMessage loop). */
+  u32_flush_now();
   return 0;
 found:
   t->last = *out;
@@ -569,6 +573,9 @@ DWORD W32API MsgWaitForMultipleObjectsEx(DWORD n, const HANDLE *handles,
      * already reached it. Publish the due timer and never sleep in that gap. */
     if (timer_due)
       u32_mark();
+    /* fx-claude-w32ui: never block with a paced frame still unpublished. */
+    if (slice && !check_only)
+      u32_flush_now();
     struct ciuki_w32_wait_args a = {
         .header = K32_HEADER(W32_WAIT, a),
         .handles = U32_PTR(values),

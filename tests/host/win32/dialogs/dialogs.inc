@@ -694,14 +694,26 @@ static void test_edit(void) {
 /* ---- LISTBOX / COMBOBOX / SCROLLBAR ------------------------------------ */
 static UINT list_notifications[64], list_notification_count, drawitems,
     measured;
+static MEASUREITEMSTRUCT last_measure;
+static DRAWITEMSTRUCT last_draw;
+static BOOL measure_destroys; /* fx-claude-w32ui review P1: WM_MEASUREITEM destroys its own window */
 static LRESULT W32API list_parent(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   if (m == WM_COMMAND && list_notification_count < 64)
     list_notifications[list_notification_count++] = (UINT)wp;
-  if (m == WM_DRAWITEM)
+  if (m == WM_DRAWITEM) {
+    last_draw = *(const DRAWITEMSTRUCT *)lp;
     drawitems++;
+  }
+  if (m == WM_MEASUREITEM && measure_destroys) {
+    measured++;
+    DestroyWindow(h);
+    return 1;
+  }
   if (m == WM_MEASUREITEM) {
     MEASUREITEMSTRUCT *mi = (MEASUREITEMSTRUCT *)lp;
-    mi->itemHeight = 20 + mi->itemID % 3;
+    /* itemID -1 (a fixed-height measure at creation) counts as item 0. */
+    mi->itemHeight = 20 + (mi->itemID == (UINT)-1 ? 0 : mi->itemID % 3);
+    last_measure = *mi;
     measured++;
     return 1;
   }
@@ -793,6 +805,89 @@ static void test_lists(void) {
   CHECK(measured == 3 && SendMessageA(owner, LB_GETITEMHEIGHT, 1, 0) == 21);
   drain(0);
   CHECK(drawitems >= 3);
+  /* fx-claude-w32ui: a fixed-height owner-drawn list box is measured once
+   * at creation (ODT_LISTBOX, its ID, itemID -1), never per item, and keeps
+   * that height through WM_SETFONT (Windows 98 USER; Wine 10.0
+   * dlls/user32/listbox.c LISTBOX_Create, LISTBOX_SetFont: an owner-drawn
+   * list keeps its item height). comdlg32's Windows 3.1-style file dialog
+   * (Half-Life's InstallShield "Choose Folder") answers 16 for its
+   * 16x16 folder and drive icons; rows at the font height overlapped. */
+  measured = drawitems = 0;
+  HWND fixed = CreateWindowExA(0, "LISTBOX", "",
+                               WS_CHILD | WS_VISIBLE | LBS_OWNERDRAWFIXED |
+                                   LBS_HASSTRINGS,
+                               330, 8, 150, 120, parent, (HANDLE)17, FIXTURE, 0);
+  CHECK(fixed && measured == 1 && last_measure.CtlType == 2 &&
+        last_measure.CtlID == 17 && last_measure.itemID == (UINT)-1);
+  CHECK(SendMessageA(fixed, LB_GETITEMHEIGHT, 0, 0) == 20);
+  for (UINT i = 0; i < 2; i++)
+    SendMessageA(fixed, LB_ADDSTRING, 0, (LPARAM) "fixed");
+  CHECK(measured == 1 && SendMessageA(fixed, LB_GETITEMHEIGHT, 1, 0) == 20);
+  SendMessageA(fixed, WM_SETFONT,
+               (WPARAM)GDI(DWORD(W32API *)(int), GetStockObject)(17), 1);
+  RECT second;
+  CHECK(SendMessageA(fixed, LB_GETITEMHEIGHT, 0, 0) == 20 &&
+        SendMessageA(fixed, LB_GETITEMRECT, 1, (LPARAM)&second) != LB_ERR &&
+        second.top == 20 && second.bottom == 40);
+  drain(0);
+  CHECK(drawitems >= 2 && last_draw.CtlType == 2 && last_draw.CtlID == 17 &&
+        last_draw.hwndItem == fixed);
+  /* An owner-drawn combo box: the creation measure names ODT_COMBOBOX and
+   * the combo's ID; its drop-down list (a popup ComboLBox owned by the
+   * combo) draws through the combo's parent, the DRAWITEMSTRUCT naming
+   * ODT_COMBOBOX, the combo's ID and the combo as hwndItem (Wine 10.0
+   * dlls/user32/combo.c COMBO_WndProc WM_DRAWITEM/WM_MEASUREITEM forward
+   * to the owner). The drive list of the Windows 3.1-style file dialog
+   * dropped down blank without it. */
+  measured = drawitems = 0;
+  HWND odcombo = CreateWindowExA(0, "COMBOBOX", "",
+                                 WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST |
+                                     CBS_OWNERDRAWFIXED | CBS_HASSTRINGS,
+                                 170, 300, 150, 120, parent, (HANDLE)18, FIXTURE, 0);
+  CHECK(odcombo && measured >= 1 && last_measure.CtlType == 3 &&
+        last_measure.CtlID == 18);
+  for (UINT i = 0; i < 3; i++)
+    SendMessageA(odcombo, CB_ADDSTRING, 0, (LPARAM) "drive");
+  CHECK(SendMessageA(odcombo, CB_GETITEMHEIGHT, 0, 0) == 20);
+  CHECK(SendMessageA(odcombo, CB_SETCURSEL, 1, 0) == 1);
+  drain(0);
+  CHECK(drawitems >= 1 && last_draw.CtlType == 3 && last_draw.CtlID == 18 &&
+        last_draw.hwndItem == odcombo && (last_draw.itemState & 0x1000u));
+  SetFocus(odcombo);
+  CHECK(SendMessageA(odcombo, CB_SHOWDROPDOWN, 1, 0));
+  HWND odpopup = FindWindowA("ComboLBox", 0);
+  CHECK(odpopup && IsWindowVisible(odpopup));
+  drawitems = 0;
+  drain(0);
+  CHECK(drawitems >= 3 && last_draw.CtlType == 3 && last_draw.CtlID == 18 &&
+        last_draw.hwndItem == odcombo && !(last_draw.itemState & 0x1000u));
+  CHECK(SendMessageA(odcombo, CB_SHOWDROPDOWN, 0, 0));
+  DestroyWindow(odcombo);
+  DestroyWindow(fixed);
+  /* fx-claude-w32ui review P1: a WM_MEASUREITEM handler that destroys the
+   * parent (and so the combo or list being created) leaves the creation
+   * with no control to touch: CreateWindowEx fails cleanly, nothing freed
+   * is read (ASan). Both the combo's creation measures and the fixed list's
+   * measure are covered. */
+  for (UINT kind = 0; kind < 2; kind++) {
+    HWND victim = CreateWindowExA(0, "List Parent", "Victim", WS_CAPTION | WS_VISIBLE,
+                                  30, 50, 300, 200, 0, 0, FIXTURE, 0);
+    CHECK(victim);
+    measure_destroys = 1;
+    measured = 0;
+    HWND dead = kind == 0
+                    ? CreateWindowExA(0, "COMBOBOX", "",
+                                      WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST |
+                                          CBS_OWNERDRAWFIXED | CBS_HASSTRINGS,
+                                      8, 8, 150, 120, victim, (HANDLE)19, FIXTURE, 0)
+                    : CreateWindowExA(0, "LISTBOX", "",
+                                      WS_CHILD | WS_VISIBLE | LBS_OWNERDRAWFIXED |
+                                          LBS_HASSTRINGS,
+                                      8, 8, 150, 120, victim, (HANDLE)19, FIXTURE, 0);
+    measure_destroys = 0;
+    CHECK(measured == 1 && !IsWindow(victim) && (!dead || !IsWindow(dead)));
+    drain(0);
+  }
   /* Drop-down list combo box: popup list window, keyboard, notifications. */
   HWND combo = CreateWindowExA(0, "COMBOBOX", "",
                                WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST |

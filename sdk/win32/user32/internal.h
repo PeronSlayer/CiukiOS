@@ -78,6 +78,9 @@ struct u32_window {
   DWORD lease_w, lease_h, lease_bpp;
   BOOL lease_wanted;
   BOOL lease_failed; /* permanent driver failure: GL uses composition */
+  BOOL synced;       /* fx-claude-w32ui: the directory holds a record of this window */
+  struct w32r_window synced_record; /* ... with these fields and title (u32_sync_window */
+  char synced_title[256];           /* skips an unchanged one, compared by bytes) */
   BOOL destroy_request; /* U32_DESTROY is honoured only when USER sent it */
   BOOL closing;         /* q3exec3: DESK_CLOSE sent; nothing else names the window */
   BOOL desktop_close;   /* G3: a desktop CLOSE_REQUEST posted WM_SYSCOMMAND SC_CLOSE (T23 c42f556e; it
@@ -229,6 +232,7 @@ BOOL u32_sent(void);
 void u32_pump(void);
 void u32_caret_sync(void);
 void u32_flush(void);
+void u32_flush_now(void); /* fx-claude-w32ui: publish paced damage before blocking */
 BOOL u32_connect(void);
 void u32_input_snapshot(const uint32_t *);
 UINT u32_input_value(UINT);
