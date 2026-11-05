@@ -57,8 +57,6 @@ static uint32_t regs30[0x80000/4];
 static unsigned slow_logs3, slow_results3;
 static bool slow_dump_closed3=true;
 static unsigned diagnostics30, minimum_pixels30, layouts30, minimum_states30, minimum_vertices30;
-static unsigned sweep_mode3, sweep_trials3, sweep_pixels3, sweep_results3, sweep_limits3;
-static bool sweep_expired3, sweep_dump3;
 static bool diagnostic_expired;
 static unsigned diagnostic_read_checks;
 void task_reap(struct task *t)
@@ -78,13 +76,6 @@ void task_yield(void)
     assert(worker_running3 && frame3 && !locked3);
     if ((variant3==15 || variant3==16) && size_of(THREE_KEY)) now3+=variant3==15 ? 600000 : 5000000;
     if (variant3==28 && !jumped28) { jumped28=true; now3+=SAVAGE3D_PROBE_PHASE_US+1000; } /* boot contention */
-    if (sweep_mode3 && observed3 && observed3->evidence.sweep_started && !sweep_expired3 &&
-        ((sweep_mode3==1 && observed3->evidence.sweep_count==1) ||
-         (sweep_mode3==2 && observed3->evidence.sweep_count==3))) {
-        assert(!observed3->dirty && engine3.cpu_safe && !engine3.event_pending);
-        sweep_expired3=true;
-        now3+=sweep_mode3==1 ? SAVAGE3D_PROBE_PHASE_US : SAVAGE3D_PROBE_TOTAL_US-SAVAGE3D_PROBE_MARKER_US;
-    }
     if (variant3>=31 && variant3<=36 && observed3 && observed3->diagnosing && !diagnostic_expired) {
         bool expire=(variant3==31 || variant3==35) && packets3==24;
         expire|=variant3==32 && packets3==48 && observed3->evidence.diagnostic_count==1;
@@ -127,24 +118,6 @@ void klog(const char *fmt,...)
     assert(strstr(line,"[3d] probe") || strstr(line,"[3d] fullsize") || strstr(line,"[3d] precision") ||
         strstr(line,"[3d] runtime") || strstr(line,"[3d] attachment") || strstr(line,"[accel] retry ") ||
         strstr(line,"[3d] stop_failed") || strstr(line,"[3d] release_failed") || strstr(line,"[3d] stop state="));
-    if (strstr(line,"phase=sweep_")) {
-        assert(strlen(line)<254 && !prepared3 && observed3 && !observed3->probe_checkpoint);
-        if (strstr(line,"phase=sweep_trial ")) sweep_trials3++;
-        if (strstr(line,"phase=sweep_pixel ")) sweep_pixels3++;
-        if (strstr(line,"phase=sweep_limits ")) sweep_limits3++;
-        if (strstr(line,"phase=sweep_result ")) {
-            assert(strstr(line,"working=none") && strstr(line,"admission=refused")); sweep_results3++;
-        }
-        if (sweep_mode3==4 && !sweep_dump3) {
-            struct render3d_qualification_report report;
-            assert(!size_of(THREE_KEY) && claimed3==released3 && engine3.active && !engine3.quarantined);
-            render3d_qualification_report(&report);
-            assert(!report.active && !report.qualified && report.error==-EIO &&
-                report.marker && !strcmp(report.marker,"clear"));
-            now3+=SAVAGE3D_PROBE_TOTAL_US+SAVAGE3D_PROBE_PHASE_US;
-            sweep_dump3=true;
-        }
-    }
     if (strstr(line,"[3d] stop_failed")) memcpy(stop_record3,line,strlen(line)+1);
     if (strstr(line,"[3d] stop state=")) memcpy(lost_record3,line,strlen(line)+1);
     if ((variant3==37 || variant3==38) && strstr(line,"phase=sample stage=slow_log")) {
@@ -206,31 +179,18 @@ void klog(const char *fmt,...)
         if (strstr(line,"phase=minimum_vertex")) minimum_vertices30++;
     }
     if (variant3>=30 && variant3<=36 && variant3!=34 && strstr(line,"[3d] probe result=")) {
-        if (sweep_mode3==3) {
-            assert(strstr(line,"result=failed reason=color_sweep") && strstr(line,"marker=retained contained=0 accel2d=0"));
-            return;
-        }
         /* Initial minimum plus two solid diagnostic jobs, all restored. */
         assert(strstr(line,"result=refused reason=engine_probe error=-5 hardware=0 phase=7"));
         /* The initial color mismatch wins over its independent bad D16,
          * even after auxiliary draws and their timeout checkpoints. */
         assert(strstr(line,"expected=004080c0 actual=00000000"));
-        if (variant3==30) {
-            assert(observed3 && observed3->evidence.sweep_started);
-            if (!sweep_mode3 || sweep_mode3==4) assert(strstr(line,"packets=468 triangles=21 copies=19"));
-            else assert(strstr(line,"marker=clear contained=1 accel2d=1"));
-        }
-        else if (variant3==36) assert(strstr(line,"packets=72 triangles=3 copies=3"));
+        if (variant3==30 || variant3==36) assert(strstr(line,"packets=72 triangles=3 copies=3"));
         else if (variant3==31 || variant3==35) assert(strstr(line,"packets=24 triangles=1 copies=1"));
         else assert(strstr(line,"packets=48 triangles=2 copies=2"));
         assert(strstr(line,"marker=clear contained=1 accel2d=1")); refused30++;
     }
     if (variant3>=31 && variant3<=36 && strstr(line,"phase=optional_refused gate=minimum_diagnostic")) {
         assert(strstr(line,variant3==35 ? "reason=budget_total" : "reason=budget_phase"));
-        optional_refusals3++;
-    }
-    if (sweep_mode3 && strstr(line,"phase=optional_refused gate=color_sweep")) {
-        assert(strstr(line,sweep_mode3==1 ? "reason=budget_phase" : "reason=budget_total"));
         optional_refusals3++;
     }
     if (variant3==34 && strstr(line,"[3d] probe result=")) {
@@ -404,9 +364,6 @@ int savage2d_render3d_packet(struct savage2d *s,const uint32_t *words,unsigned n
 {
     assert(s==&engine3 && words && n && locked3 && size_of(THREE_KEY)==14 && !opened && !table_open); packets3++;
     if (variant3>=30 && variant3<=36) {
-        if (sweep_mode3==3 && observed3 && observed3->evidence.sweep_started) {
-            engine3.cpu_safe=false; return -ETIMEDOUT;
-        }
         if (variant3==34 && observed3 && observed3->diagnosing) {
             engine3.cpu_safe=false; diagnostic_expired=true;
             now3+=SAVAGE3D_PROBE_PHASE_US;
@@ -484,7 +441,6 @@ static void owner_free3(void *ctx,void *p) { (void)ctx; kfree(p); }
 int main(int argc,char **argv)
 {
     assert(argc==2 || argc==3); variant3=(unsigned)atoi(argv[1]); reset();
-    if (variant3>=39 && variant3<=42) { sweep_mode3=variant3-38; variant3=30; }
     if (argc==3) { assert(variant3==23); fail_page3=(unsigned)atoi(argv[2]); }
     g_boot.display.vram_bytes=16*1024*1024;
     strcpy(g_boot.options,variant3==0 ? "x3d=probe 3d=probeX" : "3d=probe");
@@ -589,7 +545,7 @@ int main(int argc,char **argv)
         assert(logs3==logs); fb3.generation--;
         puts("all-ones MMIO window: clean refusal naming MM48C40 before any write, 2D kept, stop accepted, once per boot PASS");
     }
-    else if (variant3>=30 && variant3<=36 && variant3!=34 && sweep_mode3!=3) {
+    else if (variant3>=30 && variant3<=36 && variant3!=34) {
         /* fx-savage3d2: a contained minimum failure is a refusal. The 2D
          * engine stays active and unquarantined, MM48C24 is back to the
          * firmware value, claims and cache return, the marker clears, the
@@ -603,21 +559,13 @@ int main(int argc,char **argv)
             !engine3.render3d_qualified && !quarantined3 && claimed3==2 && released3==2 &&
             !size_of(THREE_KEY) && commits==2 && truncates==1 && engine3.rows==2048 && !power3);
         assert(samples30==4 && pixels30==16 && states30==5 && vertices30==6 && results30==1);
-        if (variant3==30) {
-            unsigned trials=sweep_mode3==1 ? 1 : sweep_mode3==2 ? 3 : 16;
-            assert(sweep_limits3==1 && sweep_trials3==trials && sweep_pixels3==trials*6 && sweep_results3==1);
-            assert(observed3->evidence.sweep_count==trials && !observed3->evidence.sweep_matches &&
-                observed3->evidence.sweep_error==((sweep_mode3==1 || sweep_mode3==2) ? -ETIMEDOUT : 0));
-            if (sweep_mode3==1 || sweep_mode3==2) assert(sweep_expired3 && optional_refusals3==1);
-            if (sweep_mode3==4) assert(sweep_dump3);
-        } else assert(!sweep_limits3 && !sweep_trials3 && !sweep_pixels3 && !sweep_results3);
         assert(!savage3d_owner_stop(&engine3) && !lost_record3[0] && !stop_record3[0]);
         fb3.generation++; unsigned logs=logs3; savage3d_boot_diagnostic(&engine3,&fb3);
         assert(logs3==logs); fb3.generation--;
         puts("contained minimum failure: refused, 2D engine kept, MM48C24 restored, marker cleared, claims/cache returned, once per boot PASS");
     }
-    else if (variant3==34 || sweep_mode3==3) {
-        assert((diagnostic_expired || sweep_mode3==3) && engine3.quarantined && !engine3.active && !engine3.cpu_safe &&
+    else if (variant3==34) {
+        assert(diagnostic_expired && engine3.quarantined && !engine3.active && !engine3.cpu_safe &&
             quarantined3==2 && !released3 && size_of(THREE_KEY)==14 && !truncates);
         puts("diagnostic hardware timeout without idle proof: fault and retained marker PASS");
     }

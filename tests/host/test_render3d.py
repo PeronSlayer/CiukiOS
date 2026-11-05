@@ -188,9 +188,8 @@ class RenderTests(unittest.TestCase):
             'src/kernel/drivers/video/render3d_scalar.c','src/kernel/drivers/video/s3savage/savage3d.c',
             'src/kernel/drivers/video/s3savage/savage3d_owner.c',str(blkreq)], args=['0'],
             flags=['-pthread',*wraps])
-        # Diagnostic expiries (31–36), slow UART dumps (37–38), failed-minimum
-        # sweep phase/total expiry, lost idle proof and slow dump (39–42).
-        for variant in range(1,43):
+        # perfgl diagnostic expiries (31–36), probe2 slow UART dumps (37–38).
+        for variant in range(1,39):
             subprocess.run([str(OUT/'owner'),str(variant)],check=True)
         # Initial service/resources, both full-size services, texture staging,
         # and texture copies all fail once, with bounded heap fidelity active.
@@ -228,9 +227,6 @@ class RenderTests(unittest.TestCase):
 
     def test_t23_probe_command_golden(self):
         self.run_shader_case("probe2")
-
-    def test_t23_color_sweep(self):
-        self.run_shader_case("sweep")
 
     def test_cache_epoch(self):
         self.run_shader_case("cache")

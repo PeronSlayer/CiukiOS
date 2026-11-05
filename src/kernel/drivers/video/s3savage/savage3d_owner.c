@@ -75,7 +75,6 @@ static bool background_run, probe_deferred, probe_retried;
 /* A read-only refusal is deterministic for the device: once per boot.
  * fx-savage3d2: so is a contained engine failure (3D refused, 2D kept). */
 static bool state_unreadable, refused_boot;
-static bool color_sweep_started; /* once for this boot, across mode generations */
 static struct kwait probe_wait;
 static bool desktop_ready;
 static uint32_t desktop_generation;
@@ -507,37 +506,6 @@ static void log_registers(const struct pci_func *pci)
     for (unsigned i=0;i<v->diagnostic_count && i<2;i++)
         klog("[3d] probe phase=minimum_diagnostic texture=0 depth_test=%u error=%d color=%08x copy=%08x depth=%u admission=refused",
             i,v->diagnostic[i].error,v->diagnostic[i].color,v->diagnostic[i].copy,v->diagnostic[i].depth);
-    if (v->sweep_started) {
-        const char *draw_working=0,*copy_working=0;
-        klog("[3d] probe phase=sweep_limits trials=%u tf=0:linear,1:destination tf2_3=excluded format=rgb565,xrgb8888 argb=unavailable base=icd_qword_equals_mesa_2k alpha_test=off admission=refused",
-            SAVAGE3D_SWEEP_TRIALS);
-        for (unsigned i=0;i<v->sweep_count;i++) {
-            const struct savage3d_sweep_result *s=&v->sweep[i];
-            if (!s->error && s->restored && !s->control && !(s->failures&17u)) {
-                if (!draw_working) draw_working=s->name;
-                if (!(s->failures&6u) && !copy_working) copy_working=s->name;
-            }
-            klog("[3d] probe phase=sweep_trial index=%u name=%s error=%d match=%u control=%u failures=%02x restored=%u us=%u status=%08x event=%08x",
-                i,s->name,s->error,s->match,s->control,s->failures,s->restored,s->us,s->status,s->event);
-            klog("[3d] probe phase=sweep_layout index=%u bitmap=%08x tf=%u mask=%08x tile=%08x base_qword=%08x base_2k=%08x",
-                i,s->bitmap,(s->bitmap>>24)&3,s->plane_mask,s->tile,s->base_qword,s->base_2k);
-            for (unsigned j=0;j<17;j+=4) {
-                unsigned n=17-j; if (n>4) n=4;
-                klog("[3d] probe phase=sweep_state index=%u first=%u count=%u values=%08x,%08x,%08x,%08x",
-                    i,j,n,s->state[j],n>1 ? s->state[j+1] : 0,n>2 ? s->state[j+2] : 0,n>3 ? s->state[j+3] : 0);
-            }
-            for (unsigned stage=0;stage<2;stage++) {
-                const struct savage3d_sweep_sample *p=stage ? &s->after : &s->before;
-                static const uint8_t points[SAVAGE3D_SWEEP_POINTS][2]={{16,16},{48,12},{63,63}};
-                for (unsigned j=0;j<SAVAGE3D_SWEEP_POINTS;j++)
-                    klog("[3d] probe phase=sweep_pixel index=%u stage=%s xy=%u:%u tiled=%08x linear=%08x alias=%08x copy=%08x z=%u",
-                        i,stage ? "after_copy" : "before_copy",points[j][0],points[j][1],p->tiled[j],p->linear[j],p->alias[j],p->copy[j],p->depth[j]);
-            }
-        }
-        klog("[3d] probe phase=sweep_result trials=%u matches=%u working=%s draw_working=%s copy_working=%s error=%d admission=refused",
-            v->sweep_count,v->sweep_matches,v->sweep_winner ? v->sweep[v->sweep_winner-1].name : "none",
-            draw_working ? draw_working : "none",copy_working ? copy_working : "none",v->sweep_error);
-    }
 }
 int savage3d_owner_prepare(uint32_t generation)
 {
@@ -853,12 +821,6 @@ static void qualification(void)
         reason=e==-ENXIO ? (device.refusal ? device.refusal : "state_unreadable") : "engine_probe";
         if (!e) e=probe_checkpoint(0);
         probe_phase(0,"minimum",0,false,e);
-        if (e==-EIO && device.refused && device.contained && !optional_reason && !color_sweep_started) {
-            color_sweep_started=true;
-            int sweep=savage3d_color_sweep(&device);
-            if (sweep && !device.contained) { e=sweep; reason="color_sweep"; }
-            if (optional_reason) (void)optional_contained("color_sweep");
-        }
         device.consumer=0;
         revalidate_deadline=0;
         if (optional_reason) {
