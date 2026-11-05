@@ -1,6 +1,7 @@
 /* Intel SDM 23.3, methods 3/6, and 23.4 guarded PM virtual interrupts.
  * Research: validation/fx-vme.md and validation/fx-t20-dospm.md.
  * SPDX-License-Identifier: GPL-2.0-only */
+#include "dos_unified.h" /* fx-claude-vme: the DFV2 bind record's SDA PSP field */
 static void vme_intercept(struct dosvm *v, unsigned vector)
 {
     v->int_redirection[vector >> 3] |= (uint8_t)(1u << (vector & 7));
@@ -126,6 +127,102 @@ static bool pvi_eligible(struct dosvm *v, const struct v86_frame *f, bool pendin
     }
     return pvi_refuse(v, DOSVM_PVI_LENGTH);
 }
+/* Observed real-mode frames (dosvm_internal.h). With CR4.VME=1 a 16-bit
+ * IRET at IOPL<3 retires natively (SDM 23.3.2: VIF+VIP "can only occur
+ * immediately following execution of a POPF or IRET"; Bochs
+ * iret16_stack_return_from_v86), so the returns the monitor must observe
+ * keep the software route instead: the frame layout, the returned FLAGS
+ * and every observer stay exactly as on the trapped path. */
+/* The kernel's current PSP (FreeDOS cu_psp, SDA+10h): canonical unified
+ * sessions publish the SDA field through the DFV2 bind record
+ * (dos_unified.c current(): the live value the H56/H57 process events are
+ * checked against on every EXEC_BEGIN/COMMIT/EXIT); legacy file-API
+ * sessions bind the same word as binding.selected_psp. The kernel writes
+ * it in load_transfer() before transferring to the child (FreeDOS task.c). */
+static bool observe_psp(struct dosvm *v, uint16_t *psp)
+{
+    struct dos_file_far p = {0, 0};
+    if (v->unified && v->unified->bound) p = v->unified->layout.field[DFV2_PSP];
+    else if (v->files) p = v->files->binding.selected_psp;
+    if (!p.seg && !p.off) return false;
+    return !dosvm_read(v, ((uint32_t)p.seg << 4) + p.off, psp, 2);
+}
+void dosvm_observe_arm(struct dosvm *v, const struct v86_frame *f, bool exec)
+{
+    /* Callers construct or reflect real-mode frames only (interrupt_service
+     * runs for V86 INT emulation; the DPMI and file-API sites build RM
+     * frames whose VM bit is not always set yet). */
+    if (!v->monitor.vme) return;
+    if (v->observed_count == ARRAY_SIZE(v->observed)) { v->observed_overflow = true; return; }
+    unsigned n = v->observed_count++;
+    v->observed[n].ss = (uint16_t)f->tf.user_ss;
+    v->observed[n].sp = (uint16_t)f->tf.user_esp;
+    v->observed[n].seq = ++v->observed_seq;
+    v->observed[n].dormant = false;
+    /* Dormancy needs the kernel's current PSP; without it the record
+     * stays live (slower, never unobserved). */
+    v->observed[n].exec = exec && observe_psp(v, &v->observed[n].psp);
+    if (!v->observed[n].exec) v->observed[n].psp = 0;
+}
+/* The kernel returns from a termination to the parent's EXEC frame: arm
+ * that frame (its own INT 21h/4Bh record is dormant while the child ran). */
+void dosvm_observe_termination(struct dosvm *v)
+{
+    if (!v->monitor.vme || !v->exec_pending) return;
+    const uint8_t top = v->exec_pending - 1;
+    struct v86_frame parent = {.tf = {.user_ss = v->exec_frame[top].ss,
+        .user_esp = v->exec_frame[top].sp, .eflags = V86_VM}};
+    dosvm_observe_arm(v, &parent, false);
+}
+/* An EXEC completed: its own record, the child's and anything armed
+ * since are gone; records armed before it (an INT 21h hook running a
+ * helper program) stay live. */
+static void observe_retire_seq(struct dosvm *v, uint32_t seq)
+{
+    unsigned n = 0;
+    /* Rollover-safe order: a record is older than the EXEC when the signed
+     * distance is negative (sequences are never 2^31 apart in one VM). */
+    for (unsigned i = 0; i < v->observed_count; i++)
+        if ((int32_t)(v->observed[i].seq - seq) < 0) v->observed[n++] = v->observed[i];
+    v->observed_count = (uint8_t)n;
+    if (!n) v->observed_overflow = false;
+}
+/* Wrap-aware "SP at or above the frame": a signed 16-bit distance, so a
+ * caller at SP=0000 whose frame sits at FFFA stays inside the window. */
+static bool observe_unwound(uint16_t ss, uint16_t sp, uint16_t frame_ss, uint16_t frame_sp)
+{
+    return ss == frame_ss && (int16_t)(uint16_t)(sp - frame_sp) >= 0;
+}
+static bool observe_active(struct dosvm *v, const struct v86_frame *f)
+{
+    uint16_t ss = (uint16_t)f->tf.user_ss, sp = (uint16_t)f->tf.user_esp, psp = 0;
+    bool psp_known = false, live = false;
+    unsigned n = 0;
+    for (unsigned i = 0; i < v->observed_count; i++) {
+        struct dosvm_observed *r = &v->observed[i];
+        if (observe_unwound(ss, sp, r->ss, r->sp)) continue; /* consumed or unwound */
+        if (r->exec && !r->dormant) {
+            if (!psp_known) psp_known = observe_psp(v, &psp);
+            if (psp_known && psp != r->psp) r->dormant = true; /* the child runs */
+        }
+        if (!r->dormant) live = true;
+        v->observed[n++] = v->observed[i];
+    }
+    v->observed_count = (uint8_t)n;
+    if (!n) v->observed_overflow = false;
+    /* A reflected IRQ frame popped without its IRET (RETF 2, manual pop):
+     * the record completes here, as dosvm_rm_irq_return would. */
+    uint16_t active = v->irq.rm_active;
+    while (active) {
+        unsigned irq = (unsigned)__builtin_ctz((unsigned)active);
+        active &= (uint16_t)~(1u << irq);
+        if (!observe_unwound(ss, sp, v->irq.rm[irq].ss, (uint16_t)(v->irq.rm[irq].sp + 6))) continue;
+        v->irq.rm[irq].active = false;
+        v->irq.rm_active &= (uint16_t)~(1u << irq);
+        if (!irq) dosvm_pit_complete(v);
+    }
+    return live || v->observed_overflow || v->irq.rm_active;
+}
 static void vme_return(struct dosvm *v, struct v86_frame *f)
 {
     v->monitor.vme = g_cpu_vme && v->vme_allowed;
@@ -148,22 +245,34 @@ static void vme_return(struct dosvm *v, struct v86_frame *f)
         arch_pvi_install(true);
         return;
     }
-    v86_flags_export(&v->monitor, f, pending);
+    /* fx-claude-vme, SDM Vol. 3B 23.3.2: VIF is the guest's IF; VIP marks a
+     * deferred interrupt while VIF is clear, so the next STI/POPF/IRET that
+     * sets VIF faults and the monitor delivers it. With VIF set the tail has
+     * already delivered, or planted TF for a boundary it must observe (STI
+     * shadow, mouse callback): VIF=VIP=1 is never installed. The img24
+     * guarded policy (VME only while VIF=0, VIP always set) made every
+     * IF-enable and, with VIF=1, every PUSHF/POPF/CLI/STI/IRET exit:
+     * vme_returns=14709 vme_vip_gp=13932, rm_pushf+rm_popf+rm_cli+rm_sti
+     * 29.5k exits per 5 s in Duke Nukem 3D. */
+    v86_flags_export(&v->monitor, f, pending && !v86_vif(&v->monitor));
     /* Mouse callbacks need the same boundary proof as PIC requests, even
      * if readiness appeared after the ordinary tail's dispatch attempt. */
     if ((f->tf.eflags & V86_VM) && v86_vif(&v->monitor) && pending)
         f->tf.eflags |= V86_TF;
     /* No guest-selected physical IOPL or NT, even after native POPF.
-     * Firmware workers and native processes always install VME=0. */
+     * Firmware workers and native processes always install VME=0. A
+     * single-stepped instruction, attached network upcalls (no exported
+     * VIP predicate for upcall readiness) and an observed frame keep the
+     * software route. */
     bool enabled = g_cpu_vme && v->vme_allowed && (f->tf.eflags & V86_VM) &&
         !(v->monitor.vflags & 0x4000u) && !(f->tf.eflags & V86_TF) && !v->network_attached &&
-        !v86_vif(&v->monitor);
-    /* Physical IF is already set: native STI has no hardware shadow.
-     * Keep the interrupt window guarded while VIF=0 so every IF-enable
-     * traps BEFORE retirement, even without a pending device request.
-     * With VIF=1 use the software route; VIF=VIP=1 must never run natively.
-     * VIP here also represents this monitor obligation, not a PIC edge. */
-    if (enabled) f->tf.eflags |= V86_VIP;
+        !observe_active(v, f);
+    /* Native STI retires with physical IF already set: Intel's one
+     * instruction interrupt delay applies to a physical IF transition only
+     * (STI, Vol. 2B). A request arriving in that window is delivered at
+     * the next exit, one instruction early; an implementation inference,
+     * recorded in validation/fx-claude-vme.md. The software STI shadow
+     * still covers the trapped (VIP) STI and MOV SS. */
     f->tf.eflags &= ~0x7000u;
     /* Outside a guarded PM window keep the original native PUSHFD image. */
     if (!(f->tf.eflags & V86_VM)) f->tf.eflags &= ~(V86_VIF | V86_VIP);

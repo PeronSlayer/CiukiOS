@@ -1779,6 +1779,7 @@ bool dosvm_trap(struct trap_frame *tf)
         if (f->tf.cs == v->exec_frame[top].cs && f->tf.eip == v->exec_frame[top].ip &&
             f->tf.user_ss == v->exec_frame[top].ss && (uint16_t)f->tf.user_esp == v->exec_frame[top].sp) {
             v->exec_pending = top;
+            observe_retire_seq(v, v->exec_frame[top].seq); /* the child's frames are gone with it */
             if (v->launch_exec && !(f->tf.eflags & V86_CF) && f->tf.cs == v->launch_cs && f->tf.eip == v->launch_ip &&
                 f->tf.user_ss == v->launch_ss && (uint16_t)f->tf.user_esp == v->launch_sp) {
                 v->launch_returned = true; v->launch_returned_tick = g_ticks;
@@ -1944,6 +1945,7 @@ static int interrupt_dispatch(void *arg, struct v86_frame *f, uint8_t vector)
             v->exec_frame[v->exec_pending].cs = (uint16_t)f->tf.cs; v->exec_frame[v->exec_pending].ip = f->tf.eip;
             v->exec_frame[v->exec_pending].ss = (uint16_t)f->tf.user_ss;
             v->exec_frame[v->exec_pending].sp = (uint16_t)f->tf.user_esp;
+            v->exec_frame[v->exec_pending].seq = ++v->observed_seq; /* fx-claude-vme: retire order */
             v->exec_pending++;
         } else v->exec_overflow = true;
         v->launch_returned = false;
@@ -1998,13 +2000,30 @@ static int interrupt_service(void *arg, struct v86_frame *f, uint8_t vector)
     uint16_t cs=f->tf.cs,ip=f->tf.eip,ss=f->tf.user_ss,sp=f->tf.user_esp;
     uint64_t begin = perf_monitor_stamp(v);
     int e = interrupt_dispatch(arg, f, vector);
+    /* fx-claude-vme: -ENOSYS reflects to the guest IVT (v86_emulate). A
+     * DOS or multiplex call's return frame carries observers (EXEC/launch,
+     * file API, failures); keep its IRET on the trapped route. */
+    if (e == -ENOSYS && (vector == 0x21 || vector == 0x2F || vector == 0x23 || vector == 0x24)) {
+        /* 23h/24h: the kernel may abort the program from these handlers.
+         * Only 4B00h (load and execute) transfers to a child: 4B01h (load)
+         * makes the loaded PSP current and still returns to its caller,
+         * 4B03h (overlay) creates no PSP (FreeDOS task.c DosExec). */
+        dosvm_observe_arm(v, f, vector == 0x21 && ax == 0x4B00);
+        bool termination = vector == 0x20 || vector == 0x27 || vector == 0x23 || vector == 0x24 ||
+            (vector == 0x21 && ((ax >> 8) == 0x4C || (ax >> 8) == 0x00 || (ax >> 8) == 0x31));
+        if (termination) dosvm_observe_termination(v);
+    } else if (e == -ENOSYS && (vector == 0x20 || vector == 0x27)) dosvm_observe_termination(v);
     /* Native multiplex replies (notably DPMI 1687h) return directly from
      * the monitor, without an IRET. Close only a completed original frame;
      * reflected/handler/mode-changing calls keep their existing return edge. */
     if (!e && vector==0x2f && dosvm_file_return &&
         f->tf.cs==cs && f->tf.eip==ip && (uint16_t)f->tf.user_ss==ss && (uint16_t)f->tf.user_esp==sp)
         dosvm_file_return(v,f);
-    perf_vector_end(v, 0, vector, ax, begin);
+    /* fx-claude-vme: for the private INT FEh the guest AX identifies
+     * nothing; record the stub offset (return address) instead, so a
+     * vm_perf_vector row names the DPMI/hook/BIOS stub (img24: "int fe"
+     * rows of 100 us per call could not be attributed). */
+    perf_vector_end(v, 0, vector, vector == 0xFE ? ip : ax, begin);
     return e;
 }
 

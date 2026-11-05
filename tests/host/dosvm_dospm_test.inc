@@ -411,7 +411,8 @@ static void dospm_check_flags(struct dosvm *v, bool pm, bool vif)
         bool pending = dosvm_pic_pending(&v->monitor) >= 0;
         CHECK(!v->pvi_live && !pvi_installed());
         CHECK(!!(cur.tf.eflags & V86_VIF) == vif);
-        CHECK(!!(cur.tf.eflags & V86_VIP) == (pending || v->vme_live));
+        /* fx-claude-vme: VIP only for a deferred request while VIF is clear (SDM 23.3.2). */
+        CHECK(!!(cur.tf.eflags & V86_VIP) == (pending && !vif));
         CHECK((vme_cr4 & 3u) == (v->vme_live ? 1u : 0u));
     }
 }

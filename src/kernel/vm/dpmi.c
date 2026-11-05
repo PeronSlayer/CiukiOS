@@ -437,6 +437,10 @@ int dpmi_terminate_int(struct dosvm *v, struct v86_frame *f, uint8_t vector, con
     n.tf.user_ss = ss;
     n.tf.user_esp = sp;
     if (dpmi_real_int(v, &n, vector, image)) return -EFAULT;
+    /* fx-claude-vme: the kernel's IRET to the parent's EXEC frame must trap.
+     * The record holds the caller level of the frame just pushed. */
+    struct v86_frame caller = n; caller.tf.user_esp = (uint16_t)(n.tf.user_esp + 6);
+    dosvm_observe_arm(v, &caller, false); dosvm_observe_termination(v);
     /* Replace the host return address dpmi_real_int pushed (IP, CS). */
     uint32_t frame = ((uint32_t)ss << 4) + (uint16_t)n.tf.user_esp;
     if (dosvm_write(v, frame, &rip, 2) || dosvm_write(v, frame + 2, &rcs, 2)) return -EFAULT;
