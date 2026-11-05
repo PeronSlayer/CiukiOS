@@ -41,6 +41,8 @@ struct cost_probe {
     /* Work counters (kernel-only code counts through task->cost). */
     uint32_t pmm_runs, pmm_holes, pmm_tentative, pmm_words, pmm_bits;
     uint32_t locks, lock_waits, yields, donations, scopes;
+    uint32_t donation_nodes; /* cycle/propagation nodes, including empty owners */
+    uint32_t donation_scans; /* dependency/owned-queue cleanup list visits */
     uint32_t lookups, misses, victims, evict_sync, inline_batches;
     uint32_t tx, publishes, barriers, barrier_bytes;
     uint32_t switches; /* times the caller was dispatched during the call */

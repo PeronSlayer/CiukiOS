@@ -14,6 +14,16 @@ volatile uint64_t g_ticks;
 void pmm_free(uint32_t page) { (void)page; abort(); }
 void kfree(void *p) { (void)p; abort(); }
 void kwait_wake_all(struct kwait *q) { (void)q; abort(); }
+/* Service timeout cleanup now retires request dependencies. This fixture
+ * still admits only ordinary readiness; reaching those boundaries is a bug.
+ * stack_test.c supplies its real fixture process lookup instead. */
+__attribute__((weak)) void kwait_set_owner(struct kwait *q,struct task *t)
+{ (void)q;(void)t;abort(); }
+__attribute__((weak)) struct task *sched_tasks(void) { abort(); }
+__attribute__((weak)) struct proc_thread *proc_thread_for(const struct task *t)
+{ (void)t;abort(); }
+__attribute__((weak)) struct proc_thread *proc_thread_slot(unsigned slot)
+{ (void)slot;abort(); }
 /* fx-acceptwake: listener readiness reaches the role table; this fixture
  * opens no listening descriptor (H01 and the native poll fixture do). */
 struct process *proc_supervisor(void) { abort(); }

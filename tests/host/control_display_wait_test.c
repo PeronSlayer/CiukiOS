@@ -8,13 +8,19 @@
 #define CIUKI_CPU_H
 #include <ciuki/process.h>
 #include <ciuki/biosvm.h>
+#ifndef P2V
 #define P2V(p) ((void *)(uintptr_t)(p))
+#endif
 #define V2P(p) ((uint32_t)(uintptr_t)(p))
 #define main latency_fixture_main
 #include "kernel_latency_test.c"
 #undef main
 #define ktime_cycles sync_unused_cycles
+#ifdef CIUKI_SYNC_TEST_SOURCE
+#include CIUKI_SYNC_TEST_SOURCE
+#else
 #include "../../src/kernel/core/sync.c"
+#endif
 #undef ktime_cycles
 static void timer_fixture_reset(void)
 {
@@ -48,9 +54,14 @@ void cu_wait_change(unsigned seq,uint64_t deadline)
 }
 #include <ciuki/desktop.h>
 extern int channel_poll_events(struct desktop_description *) __attribute__((weak));
+extern bool channel_poll_depend(struct desktop_description *, bool) __attribute__((weak));
 extern int channel_listen_poll_events(struct process *, const struct desktop_description *) __attribute__((weak));
 #pragma weak channel_fd_closed
+#ifdef CIUKI_CHANNEL_TEST_SOURCE
+#include CIUKI_CHANNEL_TEST_SOURCE
+#else
 #include "../../src/kernel/proc/channel.c"
+#endif
 /* This pacing fixture has no credential/session store. Model one live subject
  * and count its channel references; credential policy is exercised by H01. */
 static unsigned subject_token, subject_refs;
@@ -68,8 +79,10 @@ int security_subject_get(struct security_subject *s)
 { CHECK(s==fixture_subject()); subject_refs++; return 0; }
 void security_subject_put(struct security_subject *s)
 { if (s) { CHECK(s==fixture_subject() && subject_refs); subject_refs--; } }
+#ifndef CIUKI_CHANNEL_DONATION_TEST
 void pmm_free(uint32_t page) { (void)page; CHECK(false); }
 uint32_t pmm_alloc(void) { CHECK(false); return 0; }
+#endif
 void security_process_stopping(struct process *p)
 { CHECK(p && p->subject==fixture_subject()); channel_security_revoke(p); }
 /* Pending service endpoint reclamation is outside this ordinary-channel
@@ -83,7 +96,11 @@ struct process *security_service_server(uint32_t service,uint32_t session)
 struct process *proc_supervisor(void) { CHECK(false); return NULL; }
 int desktop_close(struct process *p,int32_t fd) { (void)p;(void)fd;CHECK(false);return -EBADF; }
 #include "../../src/kernel/drivers/i8042.c"
+#ifdef CIUKI_SOCKET_TEST_SOURCE
+#include CIUKI_SOCKET_TEST_SOURCE
+#else
 #include "../../src/kernel/net/lwip/sockets.c"
+#endif
 
 /* The pacing fixture never opens an AF_IPX socket (f6-25 bridge owner). */
 int net_ipx_call(unsigned t,unsigned op,void *b,unsigned n,unsigned f,struct ciuki_sockaddr_ipx *a,unsigned *e)
@@ -130,8 +147,18 @@ int surface_attachment(struct process *p,int32_t fd,struct desktop_description *
 { (void)p;(void)fd;(void)d;return -EBADF; }
 struct proc_thread *proc_thread_for(const struct task *t)
 { return t==&ui ? &ui_thread : t==&normal ? &worker_thread : NULL; }
+#ifdef CIUKI_CHANNEL_DONATION_TEST
+static struct proc_thread *ipc_threads[CIUKI_THREAD_MAX];
+static unsigned ipc_slot_visits;
+#endif
 struct proc_thread *proc_thread_slot(unsigned i)
-{ return i==0 ? &ui_thread : i==1 ? &worker_thread : NULL; }
+{
+#ifdef CIUKI_CHANNEL_DONATION_TEST
+    ipc_slot_visits++;
+    if (i<CIUKI_THREAD_MAX && ipc_threads[i]) return ipc_threads[i];
+#endif
+    return i==0 ? &ui_thread : i==1 ? &worker_thread : NULL;
+}
 bool task_alive(const struct task *t) { return t && t->state!=T_ZOMBIE && t->state!=T_DEAD; }
 void ww_interrupt(struct ww_waiter *w,int e) { (void)w;(void)e; }
 void task_kill(struct task *t,int e) { (void)e;CHECK(t!=g_current);t->state=T_ZOMBIE; }
@@ -227,6 +254,11 @@ static void dispatch(void)
     blocked_cpu=ui.run_cycles;blocked_kernel=ui.kernel_ticks;
     while (g_current!=return_to) {
         CHECK(g_ticks<70001);
+        if (ui.state!=T_BLOCKED || ui.run_cycles!=blocked_cpu || ui.kernel_ticks!=blocked_kernel)
+            fprintf(stderr,"poll dispatch source=%u tick=%llu state=%u CPU=%llu/%llu kernel=%llu/%llu waiter=%p peer_priority=%u\n",
+                source,(unsigned long long)g_ticks,ui.state,(unsigned long long)ui.run_cycles,
+                (unsigned long long)blocked_cpu,(unsigned long long)ui.kernel_ticks,
+                (unsigned long long)blocked_kernel,(void *)ui.depends_on,normal.effective_priority);
         CHECK(ui.state==T_BLOCKED && ui.run_cycles==blocked_cpu && ui.kernel_ticks==blocked_kernel);
         if (source==TIMEOUT || source==SPURIOUS_TIMEOUT || source==LISTEN_OTHER) CHECK(ui.wake_tick==event_ms);
         else CHECK(no_timer(&ui));
@@ -316,7 +348,11 @@ static void dispatch_idle_worker(void)
     }
     depth--;
 }
+#ifdef CIUKI_CHANNEL_DONATION_TEST
+int channel_fixture_main(void)
+#else
 int main(void)
+#endif
 {
     CHECK(cp_display_wait_ms(0,UINT64_MAX)==-1);
     CHECK(cp_display_wait_ms(1000,1000)==1);

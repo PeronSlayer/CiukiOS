@@ -1041,6 +1041,7 @@ int net_socket_option(struct process *p, int fd, unsigned set, int level, int na
 }
 
 extern int channel_poll_events(struct desktop_description *) __attribute__((weak));
+extern bool channel_poll_depend(struct desktop_description *, bool) __attribute__((weak));
 extern int channel_listen_poll_events(struct process *, const struct desktop_description *) __attribute__((weak));
 /* fx-26: state-change readiness of /dev/mixer (audio_dev.c) and /dev/media
  * (media_dev.c): POLLIN while the description has not read the current state. */
@@ -1151,7 +1152,23 @@ int net_poll(struct process *p, struct ciuki_pollfd *fds, unsigned count, int ti
         if (result || !timeout) break;
         if (interrupted(p)) { result = -EINTR; break; }
         if (cu_now() >= deadline) break;
+        /* A poller has one reservation edge, like a VFS polling client.
+         * Select the first outstanding request among channel reads.
+         * Refresh after spurious wakes/handler changes, and retire on every
+         * return (timeout, signal, close, readiness or process cleanup). */
+        struct desktop_description *donated = NULL;
+        if (channel_poll_depend) for (unsigned i = 0; i < count; i++) {
+            struct proc_object *o = op->objects[i];
+            if ((fds[i].events & POLLIN) && o && file_fd_object(p, fds[i].fd) == o &&
+                p->fd_generation[fds[i].fd] == op->generations[i] && desktop_object_is_channel(o)) {
+                if (channel_poll_depend((struct desktop_description *)o, true)) {
+                    donated = (struct desktop_description *)o;
+                    break;
+                }
+            }
+        }
         cu_wait_change(seq, deadline);
+        if (donated) channel_poll_depend(donated, false);
     }
     if (owned) {
         if (op->thread) { op->thread->cleanup = op->outer_cleanup; op->thread->operation = op->outer_operation; }

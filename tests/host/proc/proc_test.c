@@ -93,6 +93,7 @@ void as_destroy(struct aspace *as) { CHECK(!as->pages && !as->tables); if (as->p
 void ktimer_wait_task(struct task *t, uint64_t d) { t->wake_tick=d; }
 #endif
 void kwait_init(struct kwait *q) { memset(q,0,sizeof(*q)); }
+void kwait_set_owner(struct kwait *q, struct task *owner) { q->owner=owner; }
 void kwait_wake_all(struct kwait *q) { (void)q; }
 void kwait_wake_io(struct kwait *q) { (void)q; }
 void kwait_wake_irq(struct kwait *q, bool io) { if(io) kwait_wake_io(q); else kwait_wake_all(q); }
