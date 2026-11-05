@@ -246,6 +246,21 @@ struct dosvm {
         uint16_t rm_active; /* constant-time foreground/ISR accounting */
         uint16_t owed; /* non-PIT requests retain one latched request/line */
     } irq;
+    /* fx-claude-vme: observed real-mode frames. A reflected INT 21h/2Fh/
+     * 23h/24h (file observers, EXEC/launch, termination and abort returns)
+     * is recorded with the caller's SS:SP; while one is outstanding, or an
+     * irq.rm[] record is live, the session keeps the software flags route
+     * so the handler's IRET traps exactly as before (CR4.VME=0: SDM
+     * 23.2.7). A record ends only when its frame is consumed or provably
+     * unwound (same SS, SP at or above the caller's, wrap-aware), when the
+     * EXEC it belongs to completes (sequence order keeps live ancestors),
+     * or with the VM. An EXEC record is dormant while its child runs
+     * (the kernel's current PSP changed); the child's termination arms the
+     * parent frame again. No time or count expiry. */
+    struct dosvm_observed { uint16_t ss, sp, psp; uint32_t seq; bool exec, dormant; } observed[16];
+    uint8_t observed_count;
+    bool observed_overflow; /* a frame could not be recorded: keep the route until drained */
+    uint32_t observed_seq;
     struct v86_frame frame;  /* working copy of the trapped frame (f3-04) */
     /* fx-exitcost: the fields every exit reads sit beside the frame, in the
      * first pages of this 800 KiB block (a P-III has 64 data TLB entries
@@ -280,7 +295,7 @@ struct dosvm {
     bool launch_returned, exec_overflow;
     uint64_t launch_returned_tick;
     uint8_t exec_pending;
-    struct { uint16_t cs, ss, sp; uint32_t ip; } exec_frame[4];
+    struct { uint16_t cs, ss, sp; uint32_t ip, seq; } exec_frame[4]; /* seq: observed-frame order */
     struct dos_file *files; /* published only after f3-50's checked BIND */
     struct dos_file_volume *file_volume;
     struct v86_frame file_saved;
@@ -760,6 +775,13 @@ static inline void dosvm_context_restore(struct dosvm *v, struct v86_frame *to, 
     to->tf.eflags &= ~(V86_VIF | V86_VIP);
 }
 void dosvm_vme_enter(struct trap_frame *); /* IF=0, before physical IRQ dispatch */
+/* fx-claude-vme: record an observed reflected frame before v86_reflect
+ * pushes it (f holds the caller's SS:SP); exec: an INT 21h/4Bh call whose
+ * child runs on its own stack. dosvm_observe_termination re-arms the
+ * parent's EXEC frame on every termination path (V86 INT, DPMI TERMCHECK,
+ * protected-mode termination, file-API abort). No-ops on the software policy. */
+void dosvm_observe_arm(struct dosvm *, const struct v86_frame *, bool exec);
+void dosvm_observe_termination(struct dosvm *);
 void dosvm_isr_begin(struct dosvm *, struct dpmi_record *, unsigned irq);
 void dosvm_isr_end(struct dosvm *, const struct dpmi_record *);
 void dosvm_irq_complete(struct dosvm *, const struct dpmi_record *);

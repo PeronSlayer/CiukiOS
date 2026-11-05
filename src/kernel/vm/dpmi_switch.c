@@ -505,6 +505,7 @@ int dpmi_v86_return(struct dosvm *v, struct v86_frame *f)
                 if (rec.vector == 0x21 && (uint8_t)(f->tf.eax >> 8) == 0x31) dpmi_resident(v);
                 else { dpmi_exit_record(v, rec.vector, (uint16_t)f->tf.eax, false); dpmi_terminate(v, false); }
             }
+            dosvm_observe_arm(v, f, false); dosvm_observe_termination(v); /* fx-claude-vme */
             status=v86_reflect(&v->monitor, f, rec.vector) < 0 ? -EFAULT : 0;
         } else status=dpmi_dos_complete(v, f, &rec, &result);
         if (dosvm_file_reflected_return) dosvm_file_reflected_return(v,&result,result_vif);

@@ -414,7 +414,7 @@ int dosvm_file_interrupt(struct dosvm *v,struct v86_frame *f,uint8_t vector,unsi
             v86_set_vif(&v->monitor,false); /* abort keeps the critical-handler INT state */
             struct dos_file_far p=v->files->binding.selected_psp;
             if (dosvm_write(v,((uint32_t)p.seg<<4)+p.off,&owning,2)) return -EFAULT;
-            vm_low(&f->tf.eax,0x4c00); return v86_reflect(&v->monitor,f,0x21);
+            vm_low(&f->tf.eax,0x4c00); dosvm_observe_arm(v,f,false); dosvm_observe_termination(v); return v86_reflect(&v->monitor,f,0x21);
         }
         if (completed!=DOS_FILE_DONE) return -FS_EIO;
         int e=file_finish(v,f,&result); v86_set_vif(&v->monitor, (result.flags&V86_IF)!=0); return e;
