@@ -125,10 +125,42 @@ enum dosvm_pvi_refusal {
     DOSVM_PVI_NONRESIDENT, DOSVM_PVI_NO_STI, DOSVM_PVI_SS_LOAD,
     DOSVM_PVI_RESTORE, DOSVM_PVI_LENGTH, DOSVM_PVI_NO_CLI, DOSVM_PVI_REFUSALS
 };
+/* fx-claude-exitcost: why a #GP exit left the lean/trap-entry routes for
+ * the ordinary tail (T23 img25: lean=0 fast=0 in every window of Duke
+ * Nukem 3D, every exit on the 15 us ordinary tail, no record said why).
+ * One count per refused decision, at the first failing predicate. */
+enum dosvm_lean_refusal {
+    DOSVM_LEAN_STATE,      /* stopping, DOS not ready, HLT */
+    DOSVM_LEAN_HOLD,       /* full-screen hold or suspension */
+    DOSVM_LEAN_IDLE,       /* an idle poll record is open */
+    DOSVM_LEAN_NETWORK,    /* IPX/NE2000 attached */
+    DOSVM_LEAN_SB_IRQ,     /* Sound Blaster IRQ entry pending */
+    DOSVM_LEAN_RESCHED,    /* g_need_resched */
+    DOSVM_LEAN_DPMI,       /* dpmi_lean_eligible: obligation, seed, tracker */
+    DOSVM_LEAN_MOUSE,      /* mouse callback pending */
+    DOSVM_LEAN_SHADOW,     /* STI/MOV SS shadow or TF */
+    DOSVM_LEAN_PENDING,    /* lean_quiet: a virtual IRQ became pending */
+    DOSVM_LEAN_DMA,        /* lean_quiet: DMA pins to settle */
+    DOSVM_LEAN_RETURN,     /* lean_quiet: an interrupted context's return point */
+    DOSVM_LEAN_FRAME,      /* lean_quiet: EXEC/launch frame reached */
+    DOSVM_LEAN_DECODE,     /* segment, client code page or service not decodable/applicable */
+    DOSVM_LEAN_ERROR,      /* device error or frame fault on the retired instruction */
+    DOSVM_LEAN_REFUSALS
+};
+/* Ledger semantics (vm_perf_lean): checks counts each exit once when it is
+ * a route candidate (a decoded hot port access, a PM CLI/STI, an offered
+ * register-only PM INT service, or a decode failure of one); a candidate
+ * that ends on the ordinary tail is attributed to exactly one reason, the
+ * one that refused last (route_reason, committed in dosvm_trap); lean
+ * counts the lean route only and fast the trap-entry route, disjoint, so
+ * checks == lean + fast + refused for every window. Burst-boundary checks
+ * inside one exit (opl_poll_quiet) count nothing. */
 struct dosvm_pm_flags_count {
     uint32_t cli, sti, cli_off, cli_armed, pvi_returns, pvi_gp;
     /* One outcome per PM return decision, not per retired instruction. */
     uint32_t pvi_checks, pvi_refused[DOSVM_PVI_REFUSALS];
+    /* fx-claude-exitcost: lean/trap-entry decisions (both modes). */
+    uint32_t lean_checks, lean_refused[DOSVM_LEAN_REFUSALS];
 };
 struct dosvm_perf_sample {
     uint32_t vga_mode; /* low 16: VBE mode (0: VGA), bit 16: fullscreen at snapshot */
@@ -237,6 +269,9 @@ struct dosvm {
     struct task *task;
     struct v86 monitor;
     uint8_t int_redirection[32];
+    /* fx-claude-exitcost: int_redirection is rebuilt only when the PIC
+     * bases it depends on change (vme_bitmap), not at every return. */
+    uint8_t vme_map_base[2]; bool vme_map_valid;
     bool vme_allowed, vme_live; /* session compatibility; CPU owns VIF until entry */
     bool pvi_live; /* guarded PM CPU frame owns VIF until trap entry */
     /* fx-dospic: IRQ completion is independent of an early PIC EOI.
@@ -272,6 +307,10 @@ struct dosvm {
         void *arg;
     } ports[DOSVM_PORTS];
     uint8_t port_hint[4]; /* checked slot hints: PIT, keyboard, VGA, other */
+    uint64_t service_tick;     /* fx-claude-exitcost: host tick of the last printer/network service (IF on) */
+    uint64_t uart_tick;        /* host tick of the last UART service (any IF) */
+    uint8_t route_reason;      /* 1 + enum dosvm_lean_refusal of the last refusal in this exit, 0 none */
+    bool route_counted;        /* this exit was counted in lean_checks */
     bool video_dac_burst;      /* DAC OUT or modeled status IN retired here */
     /* fx-doomwin: dosvm_trap_fast retired this exit's plane select (since
      * fx-exitcost, or hot port access) but an obligation appeared

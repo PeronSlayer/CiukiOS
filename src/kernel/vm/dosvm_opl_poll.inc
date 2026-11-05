@@ -352,7 +352,9 @@ static int opl_poll_step(struct opl_poll *p, uint16_t *port, unsigned *len)
 static bool opl_poll_quiet(struct dosvm *v, const struct v86_frame *f)
 {
     uint32_t flags = irq_save();
+    uint8_t reason = v->route_reason; /* ledger: a boundary check is not a route decision */
     bool quiet = lean_before(v, f) && lean_quiet(v, f);
+    v->route_reason = reason;
     irq_restore(flags);
     return quiet;
 }
