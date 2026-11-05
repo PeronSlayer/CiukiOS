@@ -837,6 +837,7 @@ static unsigned launch_service(struct desktop *d)
     return count;
 }
 void desk_v3_fixture_report(const char *line);
+static int browser_fixture_services_start(struct desktop *);
 /* f6-18 GATE_BROWSER: start /Programs/netsurf --channel-fd=3 --test=browser <url>
  * through the ordinary launch path (same environment, channel and client slot
  * as a menu launch) and name the child to the controller; the kernel validates
@@ -844,6 +845,8 @@ void desk_v3_fixture_report(const char *line);
  * f6-19: the window channel comes from NetSurf's program record, not from the gate. */
 static int desk_browser_fixture_begin(struct desktop *d,const char *url)
 {
+    int ready=browser_fixture_services_start(d);
+    if (ready) return ready;
     static char gate_browser_url[48];
     struct desk_program program;
     memset(&program,0,sizeof(program));
@@ -2217,7 +2220,7 @@ __attribute__((weak)) int desk_w32_fixture_begin(struct desktop *d,const char *n
 __attribute__((weak)) void desk_w32_fixture_tick(struct desktop *d) { (void)d; }
 void desk_v3_fixture_report(const char *line)
 { (void)ciuki_raw_probe_report(CU_PTR(line),(uint32_t)strlen(line),0,0,0,0); }
-__attribute__((weak)) void desk_w32_start(struct desktop *d) { (void)d; }
+__attribute__((weak)) int desk_w32_start(struct desktop *d) { (void)d; return -ENOSYS; }
 __attribute__((weak)) void desk_w32_poll(struct desktop *d) { (void)d; }
 __attribute__((weak)) int desk_w32_console_fd(void) { return -1; }
 __attribute__((weak)) int desk_w32_listen_fd(void) { return -1; } /* fx-acceptwake */
@@ -3457,6 +3460,17 @@ static void links_service(struct desktop *d)
 }
 /* fx-exeicons: the own-icon worker wakes the desktop when it published. */
 static void icons_wake(void *ctx) { desk_wake(ctx); }
+static int browser_fixture_services_start(struct desktop *d)
+{
+    /* The browser's saved-file Open uses Files -> shell-open -> the normal
+     * resolver and launch broker. Gate setup otherwise skips these services. */
+    int error=desk_w32_start(d);
+    if(error)return error;
+    links_start(d);
+    d->v3_lease=win32_lease; d->v3_lease_poll=desk_w32_presenter_poll;
+    d->v3_restart=win32_restart;
+    return d->open_path ? 0 : -EAGAIN;
+}
 static void shell_discovery_start(struct desktop *d, int gate)
 {
     /* The shortcut worker snapshots profile.programs at construction. Load
@@ -3712,7 +3726,9 @@ int main(int argc, char **argv)
         desktop_turn_begin(now);
         desktop_wait("mixer-poll");
         mixer_poll(d,now,&mixer_poll_next);
-        if (!gate || gate_play || desk_v3_fixture_active() || desk_dialogs_fixture_active() || desk_upper_fixture_active() || desk_w32_fixture_active()) { desktop_wait("w32-poll"); desk_w32_poll(d); desktop_wait("storage-poll"); storage_poll(d,now); }
+        /* A gate with the ordinary shell resolver also consumes its broker's
+         * native launch mailbox (for example Download Complete > Open). */
+        if (!gate || gate_play || d->open_path || desk_v3_fixture_active() || desk_dialogs_fixture_active() || desk_upper_fixture_active() || desk_w32_fixture_active()) { desktop_wait("w32-poll"); desk_w32_poll(d); desktop_wait("storage-poll"); storage_poll(d,now); }
         if (gate_play && !gate_play_ready && desk_w32_fixture_ready()) {
             gate_play_ready=1;
             desk_v3_fixture_report("case=play-ready");

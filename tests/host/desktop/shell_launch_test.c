@@ -256,7 +256,7 @@ static int startup_thread_create(pthread_t *thread,const pthread_attr_t *attr,
     if(startup_capture_thread && entry==links_thread) {
         struct links_worker *w=arg;
         snprintf(startup_worker_programs,sizeof(startup_worker_programs),"%s",w->profile_programs);
-        return EAGAIN;
+        return startup_capture_thread==2 ? 0 : EAGAIN;
     }
     return pthread_create(thread,attr,entry,arg);
 }
@@ -1478,9 +1478,14 @@ __attribute__((noinline)) static void test_netsurf_record(void)
     /* GATE_BROWSER: no gate-only grant any more; the record supplies the channel. */
     expect_netsurf[0]="--test=browser"; expect_netsurf[1]="https://ciuki.test/";
     captured_report[0]=0;
+    startup_capture_thread=2;
     pid=desk_browser_fixture_begin(&d,"https://ciuki.test/");
+    startup_capture_thread=0;
     char line[48]; snprintf(line,sizeof(line),"case=browser child=%d",pid);
     assert(pid>0 && netsurf_spawns==3 && !strcmp(captured_report,line) && !d.launch_argv[0]);
+    assert(links_worker && d.open_path);
+    struct links_worker *w=links_worker;links_worker=NULL;
+    pthread_cond_destroy(&w->changed);pthread_mutex_destroy(&w->mutex);free(w);
     expect_netsurf[0]=expect_netsurf[1]=NULL;
     drop_all(&d); fake_reset();
     puts("PASS f6-19 NetSurf record: Programs root (not Developer), internet-web-browser icon, \"Web browser\", "
@@ -1903,6 +1908,127 @@ static void test_repair_prompt(struct desktop *d,struct links_worker *w)
     }
     puts("PASS fx-os-session repair UI: worker waits without blocking desktop; Enter accepts, No/Escape/close/cancellation refuse");
 }
+#ifdef DESK_BROWSER_BROKER_TEST
+/* Keep the real broker registration, authorization and mailbox consumer.
+ * Only the kernel endpoint syscall is replaced. */
+#include <ciuki/w32_core.h>
+#include <ciuki/w32_diagnostics.h>
+#include "../../../apps/desktop/win32_adapter.h"
+static unsigned browser_broker_attempts, browser_broker_listens;
+static unsigned browser_broker_failure;
+int ciuki_channel_recv(int fd,struct ciuki_message *m,uint32_t flags)
+{ (void)fd;(void)m;(void)flags;abort(); }
+int desk_w32_ready(void) { return -EPIPE; } /* no PE/registry launches here */
+uint32_t desk_w32_record(void *record,uint32_t bytes)
+{
+    struct ciuki_w32_header *header=record;
+    if(header->operation==W32_REPORT) {
+        assert(bytes==sizeof(struct ciuki_w32_report_args));return 0;
+    }
+    if(header->operation==W32_SYSTEM) {
+        struct ciuki_w32_system_args *a=record;
+        assert(bytes==sizeof(*a) && a->action==W32_S_LAUNCH_FEEDBACK);
+        return 0;
+    }
+    struct w32r_service *a=record;
+    assert(bytes==sizeof(*a));
+    if(a->service==2) { /* unrelated idle registry poll has no host server */
+        assert(a->action==W32_SVC_CONNECT);a->error=1062;return 0;
+    }
+    assert(a->service==1);
+    if(a->action==W32_SVC_REGISTER) {
+        browser_broker_attempts++;
+        if(browser_broker_failure==1)a->error=5;
+        else if(browser_broker_failure==2)return (uint32_t)-ENOSYS;
+        else if(!browser_broker_failure)a->result=1;
+    } else if(a->action==W32_SVC_LISTEN) {
+        browser_broker_listens++;a->result=1;a->endpoint=99;
+    } else assert(a->action==W32_SVC_ACCEPT);
+    return 0;
+}
+#endif
+static void test_browser_saved_file_services(void)
+{
+    static struct desktop d;
+    uint8_t elf[52]={0x7f,'E','L','F',1,1,1}; elf[16]=2; elf[18]=3; elf[20]=1; elf[40]=52;
+    fake_reset(); desk_init(&d,&fake_ops,1024,768); desk_shell_enable(&d);
+    d.launch=launch_program; d.terminate=fake_terminate; d.authority_fd=-1;
+    shell_discovery_start(&d,1);
+    assert(!links_worker && !d.open_path);
+    expect_netsurf[0]="--test=browser";expect_netsurf[1]="https://fixture.test/dl/small";
+    unsigned before=netsurf_spawns;
+#ifdef DESK_BROWSER_BROKER_TEST
+    /* LOGON owns w32srv in this session; no host service process is needed. */
+    d.logon_session=1;
+    startup_capture_thread=2; /* the resolver could start if incorrectly reached */
+    for(unsigned failure=1;failure<=3;failure++) {
+        browser_broker_failure=failure;captured_report[0]=0;
+        assert(desk_browser_fixture_begin(&d,expect_netsurf[1])==-EAGAIN);
+        assert(browser_broker_attempts==failure && !browser_broker_listens);
+        assert(netsurf_spawns==before && !links_worker && !d.open_path && !captured_report[0]);
+        assert(!d.v3_lease && !d.v3_lease_poll && !d.v3_restart);
+        desk_w32_poll(&d); /* failed registration must never service launches */
+    }
+    browser_broker_failure=0;
+#endif
+    startup_capture_thread=1;
+    assert(desk_browser_fixture_begin(&d,expect_netsurf[1])==-EAGAIN);
+    assert(netsurf_spawns==before && !links_worker && !d.open_path);
+    /* Capture a successful worker creation, without running an unbounded
+     * scan against the host VFS. Requests still use the production queue. */
+    startup_capture_thread=2;
+    assert(desk_browser_fixture_begin(&d,expect_netsurf[1])>0);
+    startup_capture_thread=0;expect_netsurf[0]=expect_netsurf[1]=NULL;
+    assert(netsurf_spawns==before+1 && links_worker && links_worker->desktop==&d);
+    assert(d.open_path==shell_open_path && d.v3_launch==link_launch_async);
+    assert(d.v3_lease==win32_lease && d.v3_lease_poll==desk_w32_presenter_poll && d.v3_restart==win32_restart);
+    /* Launch exactly the Files argument sent by Download Complete > Open,
+     * then feed its native shell-open request through desktop authorization. */
+    desk_program_add(&d,"files",elf,sizeof(elf));
+    expect_files_arg="--open=/Documents/beta-small.txt";
+    int pid=desk_task_launch(&d,"files",expect_files_arg);assert(pid>0);expect_files_arg=NULL;
+    int slot=-1;for(int i=0;i<DESK_CLIENTS;i++)if(d.clients[i].channel>=0 && d.clients[i].pid==(uint32_t)pid)slot=i;
+    assert(slot>=0 && d.clients[slot].program==DESK_APP_FILES);
+    window(&d,slot,(uint32_t)pid,62,"Files");
+    const char *path="/Documents/beta-small.txt";unsigned n=(unsigned)strlen(path);
+    struct ciuki_message m;desk_message(&m,DESK_LAUNCH,26+n);desk_put32(m.data+4,44);desk_put32(m.data+8,10);
+    memcpy(m.data+12,"shell-open",10);desk_put32(m.data+22,n);memcpy(m.data+26,path,n);
+    struct desk_packet reply[DESK_TX_MAX];drain(&d,slot);v2(&d,slot,(uint32_t)pid,&m);
+    assert(queued(&d,slot,DESK_TASK_RESULT,reply)==1 && !reply[0].result);
+    assert(links_worker->launch_requested==4 && !strcmp(links_worker->source,path));
+    drain(&d,slot);v2(&d,slot,(uint32_t)pid,&m);
+    assert(queued(&d,slot,DESK_TASK_RESULT,reply)==1 && reply[0].result==-EBUSY);
+    links_worker->launch_requested=0;d.clients[slot].program=0;
+    drain(&d,slot);v2(&d,slot,(uint32_t)pid,&m);
+    assert(queued(&d,slot,DESK_TASK_RESULT,reply)==1 && reply[0].result==-EPERM && !links_worker->launch_requested);
+    /* Replay the native editor's creation protocol with the path argument
+     * that the resolver hands to its registered text-file application. */
+    desk_program_add(&d,"ciuknote",elf,sizeof(elf));expect_note_arg=path;
+#ifdef DESK_BROWSER_BROKER_TEST
+    /* Consume a resolved association through the real native mailbox, rather
+     * than manually launching the editor after a successful fixture setup. */
+    struct desk_launch_record record={.label="CiukNote",.target="C:\\Programs\\ciuknote",.show=1};
+    strcpy(record.arguments,path);
+    assert(!desk_w32_launch(DESK_W32_ELF,&record));
+    int note=pid_source;
+    desk_w32_poll(&d);
+    assert(pid_source==note+1 && browser_broker_attempts==5 && browser_broker_listens==2);
+#else
+    int note=desk_task_launch(&d,"ciuknote",path);assert(note>0);
+#endif
+    expect_note_arg=NULL;
+    int editor=-1;for(int i=0;i<DESK_CLIENTS;i++)if(d.clients[i].channel>=0 && d.clients[i].pid==(uint32_t)note)editor=i;
+    assert(editor>=0);
+    window(&d,editor,(uint32_t)note,63,"CiukNote - beta-small.txt");
+    assert(d.clients[editor].version==DESK_SHELL_VERSION);
+    struct links_worker *w=links_worker;links_worker=NULL;
+    pthread_cond_destroy(&w->changed);pthread_mutex_destroy(&w->mutex);free(w);
+    drop_all(&d);fake_reset();
+#ifdef DESK_BROWSER_BROKER_TEST
+    puts("PASS fx-dlreopen broker: registration denial, transport failure and empty result reject fixture; retry registers, polls native mailbox and creates editor");
+#endif
+    puts("PASS fx-dlreopen: browser fixture starts saved-file services, refuses worker failure, Files queues the saved path, busy/unrelated requests fail closed, native editor window created");
+}
 static void test_g26c_path_queue(void)
 {
     struct desktop *d=calloc(1,sizeof(*d));struct links_worker *w=calloc(1,sizeof(*w));assert(d && w);
@@ -2092,6 +2218,7 @@ int main(int argc,char **argv)
         fprintf(f,"%s\n",cwd);for(int i=3;i<argc;i++)fprintf(f,"%s%s",i==3?"":"|",argv[i]);fputc('\n',f);assert(!fclose(f));return 0;
     }
     if(argc==2 && !strcmp(argv[1],"--native-cwd")){test_native_cwd_children();return 0;}
+    if(argc==2 && !strcmp(argv[1],"--browser-reopen")){test_browser_saved_file_services();return 0;}
 
     if (argc==2 && !strcmp(argv[1],"--files-computer")) { test_files_computer_launchers(); return 0; }
     #ifndef DESK_FOOTPRINT_TEST

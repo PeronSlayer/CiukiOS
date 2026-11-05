@@ -55,7 +55,8 @@ int desk_w32_fresh_clients(const struct ciuki_proc_system *, const struct ciuki_
 int desk_w32_service_exited(struct desk_w32_supervisor *, const struct desk_w32_supervisor_ops *, uint32_t, int, uint64_t);
 struct desktop;
 int desk_w32_native_shortcut(struct desktop *, const struct desk_launch_record *);
-void desk_w32_start(struct desktop *);
+/* Zero once the desktop endpoint registered; negative errno otherwise. */
+int desk_w32_start(struct desktop *);
 void desk_w32_presenter_poll(struct desktop *);
 void desk_w32_poll(struct desktop *);
 void desk_w32_child_exited(struct desktop *, uint32_t, int);

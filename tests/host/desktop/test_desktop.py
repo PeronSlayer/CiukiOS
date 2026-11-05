@@ -606,15 +606,46 @@ class DesktopTests(unittest.TestCase):
                             "-c", str(ROOT / "tests/host/proc/desktop_test.c"), "-o", str(bridge)], check=True, env=env)
             sources += [bridge, ROOT / "tests/host/proc/signal_legacy.c", ROOT / "src/kernel/lib/fmt.c"]
             sources += [ROOT / "src/kernel/probes/selector.c", ROOT / "src/kernel/lib/sha256.c"]
-            subprocess.run(["clang", "-std=c17", "-D_POSIX_C_SOURCE=200809L", "-include", str(ROOT / "tests/host/desktop/replay_base.h"), "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+            compile_command = ["clang", "-std=c17", "-D_POSIX_C_SOURCE=200809L", "-include", str(ROOT / "tests/host/desktop/replay_base.h"), "-O1", "-g", "-Wall", "-Wextra", "-Werror",
                             "-DDESK_POLL_LEDGER_TEST",
                             "-fsanitize=address,undefined", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
                             "-I", str(folder / "include"), "-I", str(ROOT / "apps/desktop"),
-                            "-I", str(ROOT / "src/kernel/include"), *(str(p) for p in sources), "-o", str(binary)],
+                            "-I", str(ROOT / "src/kernel/include")]
+            # Review P2: replay registration failures and successful mailbox
+            # consumption with the production broker, not the weak host stub.
+            broker_binary = folder / "broker-test"
+            broker_sources = [ROOT / "apps/desktop" / n for n in
+                              ("win32_native.c", "win32_launch.c", "win32_service.c", "win32_restart.c")]
+            subprocess.run([*compile_command, "-DDESK_BROWSER_BROKER_TEST",
+                            "-I", str(ROOT / "sdk/win32/include"),
+                            "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"),
+                            *(str(p) for p in sources + broker_sources), "-pthread", "-o", str(broker_binary)],
+                           check=True, env=env)
+            broker = subprocess.run([str(broker_binary), "--browser-reopen"],
+                                    env=dict(env, CIUKI_DESK_DIAG="1"), capture_output=True, text=True)
+            self.assertEqual(broker.returncode, 0, broker.stdout + broker.stderr)
+            self.assertIn("PASS fx-dlreopen broker:", broker.stdout)
+            print(broker.stdout, end="")
+            subprocess.run([*compile_command, *(str(p) for p in sources), "-o", str(binary)],
                            check=True, env=env)
             subprocess.run([str(binary), "--native-cwd"], check=True, env=env)
             subprocess.run([str(binary), "--files-computer"], check=True, env=env)
             subprocess.run([str(binary), "--g26c-path"], check=True, env=env)
+            reopen = subprocess.run([str(binary), "--browser-reopen"], check=True,
+                                    env=dict(env, CIUKI_DESK_DIAG="1"), capture_output=True, text=True)
+            print(reopen.stdout, end="")
+            # The kernel adds this prefix in the guest. Use the real host
+            # desktop diagnostics, not a fabricated completion record.
+            records = ["[user 8] " + line for line in broker.stderr.splitlines()]
+            for suite in ("beta-download", "acc-t23"):
+                case = next(c for c in json.loads((ROOT / f"tests/suites/{suite}.json").read_text())["cases"]
+                            if c["id"] == "beta-download-small")
+                pattern = next(s["wait"] for s in case["steps"] if s["name"] == "reopen")
+                matched = [line for line in records if re.search(pattern, line)]
+                self.assertEqual(len(matched), 1, broker.stderr)
+                for wrong in ("Files", "CiukNote", "CiukNote_-_other.txt"):
+                    self.assertNotRegex(matched[0].replace("CiukNote_-_beta-small.txt", wrong), pattern)
+                self.assertNotRegex(matched[0].replace("state=shown", "state=minimized"), pattern)
             subprocess.run([str(binary)], check=True, env=env)
             subprocess.run([str(binary), "--launch-input"], check=True, env=env)
             # fx-8: a 3891 ms spawn (T23 423b803a NetSurf) runs on the launcher

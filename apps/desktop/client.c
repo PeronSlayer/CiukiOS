@@ -1049,6 +1049,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         } else if (c->initial_show==3) desk_zoom(d,i);
         else if (c->initial_show==7) desk_minimize(d,i);
         c->initial_show=0;
+        desk_window_record(d,i,desk_window_state(d,i));
         if (c->dosbox) desk_dos_pointer(d);   /* fx-pif: the capture follows the placed window */
         if (d->shell) desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height);
         if (d->shell_test && c->pid == d->shell_pid && d->shell_stage == 2) d->shell_stage = 3;
@@ -1173,6 +1174,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         if (strcmp(c->title, p.title)) {
             memcpy(c->title, p.title, sizeof(c->title));
             desk_caption_damage(d,i);
+            desk_window_record(d,i,desk_window_state(d,i));
         }
         break;
     case DESK_MOVE: desk_move(d, i, p.x, p.y); break;
