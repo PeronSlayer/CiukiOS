@@ -185,7 +185,17 @@ int desk_firstboot(struct desktop *d)
         if(count<0 && errno!=EAGAIN && errno!=EINTR){record(NULL,"[firstboot] input=closed result=failed");break;}
         for(int i=0;i<count;i++){
             struct ciuki_input_event *e=&events[i];
-            if(e->type==CIUKI_INPUT_RESYNC){presented=0;du_screen_resync(d);(void)desk_pointer_sync(d);}
+            if(e->type==CIUKI_INPUT_RESYNC){
+                presented=0;du_screen_resync(d);(void)desk_pointer_sync(d);
+                if(d->logon_session){
+                    /* Preserve the activation notification for the normal
+                     * session loop: LOGON may have queued a secure-menu
+                     * action. Release the modal scene before it is fetched;
+                     * unfinished setup stays pending for a later logon. */
+                    d->logon_query=1;
+                    goto finished;
+                }
+            }
             if(e->type==CIUKI_INPUT_MOTION){
                 if(desk_pointer_sync(d))continue;
                 int64_t x=(int64_t)d->mouse_x+e->value,y=(int64_t)d->mouse_y+e->value2;
@@ -219,6 +229,7 @@ int desk_firstboot(struct desktop *d)
         failed=draw<0;
         struct timespec pause={.tv_sec=0,.tv_nsec=20000000};nanosleep(&pause,NULL);
     }
+finished:
     cancel_service(&native,FB_SOUND);
     free(frame.canvas);
     d->system_paint=NULL; d->system_context=NULL;
