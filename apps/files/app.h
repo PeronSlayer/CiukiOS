@@ -31,6 +31,11 @@ struct files_label_key {
 struct files_drive_label {
     uint32_t generation;
     int valid;
+    /* fx-claude-fluid: the kernel's volume label taken without content
+     * reads (first open); the next media tick performs the AUTORUN.INF
+     * pass. For fixed drives, a refresh is pending until the volume label
+     * is read successfully or the drive is confirmed unmounted. */
+    int provisional;
     char text[33];
     struct files_label_key key;
     /* fx-autorun: AUTORUN.INF open= names a program this drive's AutoPlay

@@ -1607,6 +1607,25 @@ __attribute__((noinline)) static void test_launch_timing(void)
     d.power.state=DESK_POWER_IDLE; /* Cancel restores the measured launch path. */
     assert(launch_program(&d,&p)>0 && d.launch_mark); /* console verbose after a quiet launch */
     assert(launch_timing.click_us==900000 && !d.launch_click_ns);
+    /* fx-claude-fluid: trial img24 recorded a 93.6 s launch queue: a
+     * program's open-folder request (DESK_LAUNCH_CLIENT) 93 s after the
+     * owner's last input took that input's stamp. Neither a non-input origin
+     * nor a stamp older than DESK_LAUNCH_CLICK_NS is the launch's click; a
+     * recent click keeps its stamp. */
+    drop_all(&d); fake_reset(); next_pair=20;
+    d.action=-1; input.monotonic_ns=1000000000; desk_input(&d,&input);
+    assert(d.launch_click_ns==1000000000);
+    d.now_ns=94000000000ull; desk_launch_origin(&d,DESK_LAUNCH_CLIENT,NULL);
+    assert(launch_program(&d,&p)>0 && d.launch_mark);
+    assert(launch_timing.click_us!=1000000 && !d.launch_click_ns);
+    memset(&d.launch_request,0,sizeof(d.launch_request));
+    drop_all(&d); fake_reset(); next_pair=20;
+    d.action=-1; input.monotonic_ns=1000000000; desk_input(&d,&input); d.now_ns=94000000000ull;
+    assert(launch_program(&d,&p)>0 && launch_timing.click_us!=1000000 && !d.launch_click_ns);
+    drop_all(&d); fake_reset(); next_pair=20;
+    d.action=-1; input.monotonic_ns=93000000000ull; desk_input(&d,&input); d.now_ns=94000000000ull;
+    assert(launch_program(&d,&p)>0 && launch_timing.click_us==93000000 && !d.launch_click_ns);
+    d.now_ns=0;
     drop_all(&d); fake_reset(); timing_model=trace_verbose=0;
     puts("PASS launch timing: three policies/models, quiet mode, CREATE/DAMAGE/present distinction, failed present retry, no duplicate frames, bounded startup polling, shutdown blocks launch before tracing");
 }
