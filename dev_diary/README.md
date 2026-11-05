@@ -199,3 +199,4 @@ Documenti di design, validazione, fonti esterne.
 | [Linea Beta: immagini da img7 a img12, prove su hardware reale e correzioni](2026-11-02-01-linea-beta-img7-img12-prove-hardware.md) | 2 novembre 2026 | integrazione, modifica, verifica, decisione |
 | [Linea Beta: immagini da img13 a img16 e decisioni del proprietario sulla 1.0 Beta](2026-11-03-01-linea-beta-img13-img16-decisioni-beta.md) | 3 novembre 2026 | integrazione, verifica, decisione |
 | [Linea Beta: accettazione di img17, follow-up delle review e integrazione di img18](2026-11-04-01-linea-beta-img17-integrazione-img18.md) | 4 novembre 2026 | integrazione, verifica, decisione |
+| [Prove hardware di img18 e img20, immagini da img19 a img23](2026-11-05-01-prove-t23-img18-img20-immagini-img19-img23.md) | 5 novembre 2026 | prova hardware, integrazione, verifica, decisione |
