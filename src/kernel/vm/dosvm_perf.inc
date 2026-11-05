@@ -469,6 +469,30 @@ static void perf_live(struct dosvm *v, const struct dosvm_perf_sample *s, unsign
                 v->info.key.id, v->info.key.generation, n, reasons[i], pm->pvi_refused[i]);
         }
     }
+    /* fx-claude-exitcost: the route ledger. checks: lean/trap-entry
+     * decisions; lean/fast: exits those routes retired (vm_perf_remap,
+     * vm_perf_checkpoint); one row per refusal reason seen. */
+    bool lean_rows = pm->lean_checks || s->lean_exits || s->fast_exits;
+    for (unsigned i = 0; i < DOSVM_LEAN_REFUSALS; i++) lean_rows |= pm->lean_refused[i] != 0;
+    if (lean_rows) {
+        /* lean: the lean route only; fast: the trap-entry route (perf.lean_exits
+         * includes it, as vm_perf_remap reports). checks == lean + fast + refused. */
+        uint32_t lean_only = s->lean_exits - s->fast_exits;
+        rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_lean vm=%u gen=%u n=%u checks=%u lean=%u fast=%u",
+            v->info.key.id, v->info.key.generation, n, pm->lean_checks, lean_only, s->fast_exits);
+        klog_periodic("[dosvm] lean vm=%u gen=%u n=%u checks=%u lean=%u fast=%u",
+            v->info.key.id, v->info.key.generation, n, pm->lean_checks, lean_only, s->fast_exits);
+        static const char *const lean_reasons[DOSVM_LEAN_REFUSALS] = {
+            "state", "hold", "idle", "network", "sb_irq", "resched", "dpmi", "mouse",
+            "shadow", "pending", "dma", "return", "frame", "decode", "error"
+        };
+        for (unsigned i = 0; i < DOSVM_LEAN_REFUSALS; i++) if (pm->lean_refused[i]) {
+            rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_lean vm=%u gen=%u n=%u reason=%s refused=%u",
+                v->info.key.id, v->info.key.generation, n, lean_reasons[i], pm->lean_refused[i]);
+            klog_periodic("[dosvm] lean vm=%u gen=%u n=%u reason=%s refused=%u",
+                v->info.key.id, v->info.key.generation, n, lean_reasons[i], pm->lean_refused[i]);
+        }
+    }
     if (pm->cli || pm->sti || pm->pvi_returns || pm->pvi_gp) {
         rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_pm_flags vm=%u gen=%u n=%u cli=%u sti=%u cli_off=%u armed=%u pvi_returns=%u pvi_gp=%u",
             v->info.key.id, v->info.key.generation, n, pm->cli, pm->sti,
@@ -755,6 +779,8 @@ static void perf_disk_report(struct dosvm *v)
     PM_DELTA(pvi_returns); PM_DELTA(pvi_gp);
     PM_DELTA(pvi_checks);
     for (unsigned i = 0; i < DOSVM_PVI_REFUSALS; i++) PM_DELTA(pvi_refused[i]);
+    PM_DELTA(lean_checks);
+    for (unsigned i = 0; i < DOSVM_LEAN_REFUSALS; i++) PM_DELTA(lean_refused[i]);
 #undef PM_DELTA
     v->perf.last_pm_flags = r->pm_flags;
     s->oplpoll.runs = r->oplpoll.runs - v->perf.last_oplpoll.runs;

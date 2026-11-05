@@ -8,6 +8,12 @@ static void vme_intercept(struct dosvm *v, unsigned vector)
 }
 static void vme_bitmap(struct dosvm *v)
 {
+    /* fx-claude-exitcost: the map depends on the two PIC bases only. Every
+     * V86 return rebuilt it (a 32-byte clear and 34 bit sets, about 120
+     * instructions on the fast route's return phase); rebuild on change. */
+    uint8_t base0 = v->monitor.pic[0].base, base1 = v->monitor.pic[1].base;
+    if (v->vme_map_valid && v->vme_map_base[0] == base0 && v->vme_map_base[1] == base1) return;
+    v->vme_map_base[0] = base0; v->vme_map_base[1] = base1; v->vme_map_valid = true;
     memset(v->int_redirection, 0, sizeof(v->int_redirection));
     /* Match interrupt_dispatch/dpmi_v86_int, including idle, termination,
      * PM handler hooks and the private ROM/callback entry vectors. */

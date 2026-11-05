@@ -128,7 +128,8 @@ void trap_dispatch(struct trap_frame *tf)
      * may hand an already retired instruction to the ordinary tail;
      * dosvm_trap consumes that handoff without emulating it again. */
     if (tf->vector == 13 && dosvm_trap_fast &&
-        (!tf->err || tf->err == (0x21u << 3 | 2) || tf->err == (0x33u << 3 | 2)) &&
+        (!tf->err || tf->err == (0x21u << 3 | 2) || tf->err == (0x33u << 3 | 2) ||
+         tf->err == (0x1Au << 3 | 2)) && /* fx-claude-exitcost: dosvm_trap_fast's own list */
         ((tf->eflags & V86_VM) || (tf->cs & 3) == 3) && dosvm_trap_fast(tf)) return;
     cpu_trap_enter(tf);
     /* F1: VM has CPL3 regardless of the low bits in real-mode CS.

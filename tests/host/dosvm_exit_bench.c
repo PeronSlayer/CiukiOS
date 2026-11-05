@@ -1,10 +1,30 @@
 /* f3-33: aggregate thread CPU cost on production exits, with fake trap
  * transport. This cannot measure the CPU's ring transition or hardware IRET.
  * SPDX-License-Identifier: GPL-2.0-only */
+/* fx-claude-exitcost: per-step marks of the ordinary route (dosvm.c
+ * DOSVM_EXIT_PROBE), recorded as host instructions and TSC cycles. */
+static void exit_probe(unsigned step);
+#define DOSVM_EXIT_PROBE(step) exit_probe(step)
 #define main dosvm_tests_main
 #include "dosvm_test.c"
 #undef main
 #include <time.h>
+long long insn_count(void);
+#define EXIT_PROBE_STEPS 21u
+static long long probe_insn[EXIT_PROBE_STEPS], probe_cycles[EXIT_PROBE_STEPS];
+static long long probe_last_insn, probe_last_cycles;
+static unsigned probe_exits;
+static bool probe_on;
+static void exit_probe(unsigned step)
+{
+    if (!probe_on) return;
+    long long insn = insn_count(), cycles = (long long)__builtin_ia32_rdtsc();
+    if (step) {
+        probe_insn[step] += insn - probe_last_insn;
+        probe_cycles[step] += cycles - probe_last_cycles;
+    } else probe_exits++;
+    probe_last_insn = insn_count(); probe_last_cycles = (long long)__builtin_ia32_rdtsc();
+}
 static uint64_t exit_ns(void)
 {
     struct timespec t;
@@ -506,6 +526,104 @@ static void exit_duke3c4_bench(void)
     }
     tsc_clock_hook = 0; g_tsc_per_ms = rate;
 }
+/* fx-claude-exitcost: where the ordinary route's instructions go, step by
+ * step (entry, lean decision, pre-dispatch checks, emulation, delivery,
+ * settle/checkpoints, HLT loop, frame check/reports, IF-clear return, frame
+ * restore), with the fast/lean routes of the same instruction for scale.
+ * The lean route is refused by an idle poll record that matches no frame
+ * (lean_before: v->idle.depth), the way a real obligation would. */
+static const char *const probe_names[EXIT_PROBE_STEPS] = {
+    "entry", "frame", "lean_decision", "pre_checks", "emulate", "deliver1_idle_poll",
+    "settle_checkpoints", "hlt_loop", "prefault2", "exit_end", "restore",
+    "d_services", "d_prefault", "d_flags_boundary", "d_kbd_net_mouse", "d_pic_delivery",
+    "fs_checkpoint_frame_check", "sched_reports", "unused", "if_clear_sync", "vme_return"};
+static void probe_case(struct dosvm *v, const char *name, const uint8_t *code, unsigned len, uint32_t address,
+                       uint16_t dx, uint32_t ax, uint32_t err, bool ordinary, unsigned n)
+{
+    if (len) CHECK(!dosvm_write(v, address, code, len));
+    uint32_t ip = in_pm() ? address : address - 0x30000u, flags = cur.tf.eflags, cs = cur.tf.cs;
+    uint16_t sp = (uint16_t)cur.tf.user_esp;
+    v->idle.depth = ordinary ? 1 : 0; v->idle.poll[0].cs = 0xFFFFFFFFu; v->idle.poll[0].pm = !in_pm();
+    for (unsigned i = 0; i < 64; i++) {
+        cur.tf.cs = cs; cur.tf.eip = ip; cur.tf.edx = dx; cur.tf.eax = ax; cur.tf.eflags = flags;
+        cur.tf.user_esp = (cur.tf.user_esp & 0xFFFF0000u) | sp;
+        cost_step(v, 13, err); CHECK(!left);
+    }
+    /* CIUKI_VM_EXIT_PROBE=old: the per-exit work before fx-claude-exitcost
+     * (the redirection bitmap rebuilt and the periodic services run at
+     * every exit), for the before/after columns. */
+    bool old = !strcmp(getenv("CIUKI_VM_EXIT_PROBE"), "old");
+    /* Whole-exit totals with the marks disabled (Codex review P2: the marks'
+     * PMU/TSC reads must not be in the route comparison); the per-step
+     * breakdown from a second, marked run of the same exits. */
+    unsigned fast = 0, lean = v->perf.lean_exits;
+    probe_on = false;
+    long long i0 = insn_count(); uint64_t c0 = __builtin_ia32_rdtsc();
+    for (unsigned i = 0; i < n; i++) {
+        cur.tf.cs = cs; cur.tf.eip = ip; cur.tf.edx = dx; cur.tf.eax = ax; cur.tf.eflags = flags;
+        cur.tf.user_esp = (cur.tf.user_esp & 0xFFFF0000u) | sp;
+        if (old) { v->vme_map_valid = false; v->service_tick = 0; v->uart_tick = 0; }
+        fast += cost_step(v, 13, err); CHECK(!left);
+    }
+    uint64_t c1 = __builtin_ia32_rdtsc(); long long i1 = insn_count();
+    lean = v->perf.lean_exits - lean;
+    memset(probe_insn, 0, sizeof(probe_insn)); memset(probe_cycles, 0, sizeof(probe_cycles));
+    probe_exits = 0; probe_on = true;
+    for (unsigned i = 0; i < n; i++) {
+        cur.tf.cs = cs; cur.tf.eip = ip; cur.tf.edx = dx; cur.tf.eax = ax; cur.tf.eflags = flags;
+        cur.tf.user_esp = (cur.tf.user_esp & 0xFFFF0000u) | sp;
+        if (old) { v->vme_map_valid = false; v->service_tick = 0; v->uart_tick = 0; }
+        cost_step(v, 13, err); CHECK(!left);
+    }
+    probe_on = false;
+    printf("exit_probe case=%s route=%s exits=%u host_insn=%lld host_cycles=%llu", name,
+           fast == n ? "entry" : lean == n ? "lean" : probe_exits == n ? "ordinary" : "mixed", n,
+           (i1 - i0) / n, (unsigned long long)((c1 - c0) / n));
+    if (probe_exits == n) for (unsigned s = 1; s < EXIT_PROBE_STEPS; s++)
+        printf(" %s=%lld/%lld", probe_names[s], probe_insn[s] / n, probe_cycles[s] / n);
+    printf("\n");
+    v->idle.depth = 0;
+    cur.tf.cs = cs;
+}
+static void exit_probe_bench(void)
+{
+    const unsigned n = 20000;
+    uint64_t rate = g_tsc_per_ms;
+    cost_tsc = 1ull << 42; tsc_clock_hook = cost_clock; g_tsc_per_ms = 1130000;
+    g_cpu_vme = true; /* the T23: CR4.VME policy on every V86 return */
+    struct dosvm *v = exit_vm(false);
+    v->vme_allowed = true; v->monitor.vme = true;
+    dosvm_pit_init(v); dosvm_opl_init(v);
+    perf_switch(v);
+    const uint8_t in_dx[] = {0xEC, 0x90}, out_dx16[] = {0xEF, 0x90}, pushf[] = {0x9C, 0x90}, cli[] = {0xFA, 0x90};
+    const uint8_t pm_out16[] = {0x66, 0xEF, 0x90};
+    cur.tf.user_ss = 0x2000; cur.tf.user_esp = 0x1000;
+    probe_case(v, "rm_pushf", pushf, 2, 0x30000, 0, 0, 0, false, n);
+    probe_case(v, "rm_cli_ordinary", cli, 2, 0x30010, 0, 0, 0, true, n);
+    probe_case(v, "rm_cli_lean", cli, 2, 0x30020, 0, 0, 0, false, n);
+    probe_case(v, "rm_opl_status_222_ordinary", in_dx, 2, 0x30030, 0x222, 0, 0, true, n);
+    probe_case(v, "rm_opl_status_222_entry", in_dx, 2, 0x30040, 0x222, 0, 0, false, n);
+    fast_planar(v);
+    probe_case(v, "rm_vga_3c4_word_ordinary", out_dx16, 2, 0x30050, 0x3C4, 0x0202, 0, true, n);
+    probe_case(v, "rm_vga_3c4_word_entry", out_dx16, 2, 0x30060, 0x3C4, 0x0202, 0, false, n);
+    perf_switch(0); destroy(v, true); empty();
+    v = exit_vm(true);
+    dosvm_pit_init(v); dosvm_opl_init(v);
+    perf_switch(v);
+    v->monitor.vif = false; v->dpmi.if_armed = false; v->dpmi.return_steps = 0;
+    v->dpmi.cli_settled = true; v->dpmi.cli_miss_tick = 0; if (g_ticks < 5000) g_ticks = 5000;
+    probe_case(v, "pm_cli_ordinary", cli, 2, 0x30100, 0, 0, 0, true, n);
+    probe_case(v, "pm_cli_entry", cli, 2, 0x30110, 0, 0, 0, false, n);
+    probe_case(v, "pm_opl_status_220_ordinary", in_dx, 2, 0x30120, 0x220, 0, 0, true, n);
+    probe_case(v, "pm_opl_status_220_entry", in_dx, 2, 0x30130, 0x220, 0, 0, false, n);
+    fast_planar(v);
+    probe_case(v, "pm_vga_3c4_word_ordinary", pm_out16, 3, 0x30140, 0x3C4, 0x0202, 0, true, n);
+    probe_case(v, "pm_vga_3c4_word_entry", pm_out16, 3, 0x30150, 0x3C4, 0x0202, 0, false, n);
+    const uint8_t pm31[] = {0xCD, 0x31, 0x90};
+    probe_case(v, "pm_int31_version", pm31, 3, 0x30160, 0, 0x0400, 0x31u << 3 | 2, false, n);
+    perf_switch(0); destroy(v, true); empty();
+    tsc_clock_hook = 0; g_tsc_per_ms = rate; g_cpu_vme = false; arch_vme_install(0, false);
+}
 int main(void)
 {
     const unsigned n=20000;
@@ -513,6 +631,7 @@ int main(void)
     memset(ram, 0, HOST_PAGES * PAGE_SIZE);
     init_slot_storage();
     if (getenv("CIUKI_VM_DUKE3C4_BENCH")) { exit_duke3c4_bench(); free(ram); return 0; }
+    if (getenv("CIUKI_VM_EXIT_PROBE")) { exit_probe_bench(); free(ram); return 0; }
     exit_cost_bench();
     exit_duke3c4_bench();
     exit_oplwrite_bench();

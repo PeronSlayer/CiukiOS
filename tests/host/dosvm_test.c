@@ -1421,6 +1421,7 @@ static void test_t23dosperf(void) {}
 #include "dosvm_adpcm_test.inc"
 #include "dosvm_dossched_test.inc"
 #include "dosvm_vme_test.inc"
+#include "dosvm_exitcost2_test.inc" /* fx-claude-exitcost: route ledger, bitmap cache, per-tick services, owner map */
 #include "dosvm_dospm_test.inc"
 int main(void)
 {
@@ -1530,6 +1531,7 @@ int main(void)
     if (getenv("CIUKI_VM_T23DOSPERF")) { test_t23dosperf(); printf("t23-dosperf checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
     if (getenv("CIUKI_VM_DOOMWIN")) { test_doomwin(); printf("fx-doomwin checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
     if (getenv("CIUKI_VM_EXITCOST")) { test_exitcost(); printf("fx-exitcost checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
+    if (getenv("CIUKI_VM_EXITCOST2")) { test_exitcost2(); printf("fx-claude-exitcost checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
 #ifndef OPLPOLL_HEAD_BASELINE
     if (getenv("CIUKI_VM_OPLPOLL")) { test_oplpoll(); printf("fx-oplpoll checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
 #endif
@@ -1627,6 +1629,7 @@ int main(void)
     test_exit_cost();
     test_perfdos();
     test_vme();
+    test_exitcost2();
     test_dospm();
     test_idle();
     test_fullscreen_transport();

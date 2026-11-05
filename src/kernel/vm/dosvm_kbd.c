@@ -442,6 +442,9 @@ int dosvm_kbd_bios(struct dosvm *v)
 void dosvm_kbd_report(struct dosvm *v)
 {
     struct dosvm_kbd *k = &v->kbd;
+    /* fx-claude-exitcost: the interval alone decides most calls (one per
+     * ordinary exit); read it before the IRQ-off snapshot below. */
+    if (g_ticks - k->log_tick < DOSVM_SERIAL_INTERVAL) return;
     uint32_t flags = irq_save();
     k->stats.delivered = v->monitor.stats.delivered[1];
     k->stats.eoi = k->stats.delivered - ((v->monitor.pic[0].isr & 2u) ? 1u : 0u);
