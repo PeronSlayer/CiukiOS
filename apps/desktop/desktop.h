@@ -105,6 +105,9 @@ struct desk_vram_entry {
 #define DESK_LINKS_GAMES 2u
 #define DESK_FRAME_NS 16666667ull /* VBE does not expose measured refresh; conservative 60 Hz */
 #define DESK_SMALL_FRAME_NS 33333333ull  /* f2-95: 30 fps for continuous small damage */
+/* fx-claude-fluid: an input stamp older than this against the turn clock is
+ * not the click that started a launch (launch_program, desktop.c). */
+#define DESK_LAUNCH_CLICK_NS 10000000000ull
 /* fx-fsload: after this many consecutive refused frames (a full-screen DOS
  * VM owns the adapter) the retry waits DESK_REFUSED_NS instead of a frame. */
 #define DESK_REFUSED_FRAMES 8u

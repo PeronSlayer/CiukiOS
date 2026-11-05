@@ -387,6 +387,120 @@ static void label_cache_tests(void)
     files_destroy(&app);fake_assert_clean();
     puts("PASS Files labels: cached UI/selection/layout, unchanged polls, per-drive generation, volume/AUTORUN metadata changes, retry, absence/reinsert and F5");
 }
+/* fx-claude-fluid: fixed drives (C: and every mounted fixed partition) are
+ * named "LABEL (X:)" like Windows 98 My Computer, from the kernel's mount
+ * record (volume_label: MEDIA_GET_LABEL, no content read); the first open of
+ * a window takes every label that way and never reads removable content
+ * (trial img24: 2.67 s CD-ROM hold before the first listing); the first media
+ * tick performs the AUTORUN.INF pass for removable drives only. Old code:
+ * a fixed drive was a bare letter and the first open read the media. */
+static unsigned volume_calls[26];
+static char volume_texts[26][33];
+static int volume_errors[26];
+static int hold_volume_read, volume_read_entered;
+static int volume_read(unsigned d,char out[33])
+{
+    if (__atomic_load_n(&hold_volume_read,__ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&volume_read_entered,1,__ATOMIC_RELEASE);
+        while (__atomic_load_n(&hold_volume_read,__ATOMIC_ACQUIRE)) {
+            struct timespec pause={.tv_sec=0,.tv_nsec=1000000}; nanosleep(&pause,NULL);
+        }
+    }
+    volume_calls[d]++; if (volume_errors[d]) return volume_errors[d]; snprintf(out,33,"%s",volume_texts[d]); return 0;
+}
+/* Bypass event()/key(): those helpers wait for the worker after each input. */
+static void fixed_label_f5_async(void)
+{
+    for (int down=1;down>=0;down--) {
+        clock_ns+=20000000ull;
+        struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=DU_KEY_F5,.value=down,.monotonic_ns=clock_ns};
+        du_input(&ui,&e);
+    }
+}
+static void fixed_label_tests(void)
+{
+    fake_image_tree(); fake_create("/mnt/d",FM_DIR); fake_create("/mnt/e",FM_DIR);
+    memset(&app,0,sizeof(app)); du_init(&ui,pixels,WIDTH,HEIGHT);
+    memset(volume_calls,0,sizeof(volume_calls)); memset(volume_texts,0,sizeof(volume_texts)); memset(volume_errors,0,sizeof(volume_errors));
+    memset(label_calls,0,sizeof(label_calls)); memset(key_calls,0,sizeof(key_calls)); memset(label_keys,0,sizeof(label_keys)); label_error=0;
+    strcpy(volume_texts[2],"CIUKIOS"); strcpy(volume_texts[3],"GAMES"); strcpy(volume_texts[4],"STICK");
+    app.media_read=read_media; app.media_label=label_read; app.media_label_key=label_source; app.volume_label=volume_read;
+    /* D: a fixed FAT32 partition attached after boot (type NONE, mount generation 5); E: a USB stick. */
+    media_state=(struct ciuki_media_state){.version=CIUKI_MEDIA_VERSION,.size=sizeof(media_state),.removable_mask=1u<<4};
+    media_state.generation[3]=5; media_state.generation[4]=77; media_state.type[4]=CIUKI_MEDIA_USB;
+    assert(!files_setup(&app,&ui,&fake_vfs,FM_COMPUTER));
+    /* First open: every label from the mount records, no removable content read. */
+    assert(volume_calls[2]==1 && volume_calls[3]==1 && volume_calls[4]==1 && !label_calls[4] && !key_calls[4]);
+    int row=list_find("C:"); assert(row>=0 && !strcmp(app.rows[row].text[0],"CIUKIOS (C:)"));
+    row=list_find("D:"); assert(row>=0 && !strcmp(app.rows[row].text[0],"GAMES (D:)") && !strcmp(app.rows[row].text[2],"Disk Drive"));
+    row=list_find("E:"); assert(row>=0 && !strcmp(app.rows[row].text[0],"STICK (E:)"));
+    assert(app.drive_labels[4].provisional && !app.drive_labels[3].provisional && !app.drive_labels[2].provisional);
+    /* The first media tick: the AUTORUN.INF pass for E: only; fixed labels stay, no new mount-record calls. */
+    struct du_event poll={.type=DU_EV_TICK,.id=2};
+    files_event(&ui,&poll,&app);
+    assert(label_calls[4]==1 && key_calls[4]==1 && !app.drive_labels[4].provisional);
+    row=list_find("E:"); assert(row>=0 && strstr(app.rows[row].text[0],"Drive 4 label 0"));
+    assert(volume_calls[2]==1 && volume_calls[3]==1 && volume_calls[4]==1);
+    for (unsigned i=0;i<3;i++) files_event(&ui,&poll,&app);
+    assert(volume_calls[2]==1 && volume_calls[3]==1 && label_calls[4]==1); /* unchanged ticks cost nothing */
+    /* Properties set D:'s label: the next tick re-reads the fixed drives. */
+    strcpy(volume_texts[3],"DATA"); app.drive_labels[3].valid=0; app.drive_labels[3].provisional=1;
+    files_event(&ui,&poll,&app);
+    assert(volume_calls[3]==2 && !app.drive_labels[3].provisional);
+    row=list_find("D:"); assert(row>=0 && !strcmp(app.rows[row].text[0],"DATA (D:)"));
+    /* A partition attached later (new mount generation) appears with its label; a bare volume stays a letter. */
+    fake_create("/mnt/f",FM_DIR); strcpy(volume_texts[5],"NEW"); media_state.generation[5]=9;
+    fake_create("/mnt/g",FM_DIR); media_state.generation[6]=10;
+    files_event(&ui,&poll,&app);
+    row=list_find("F:"); assert(row>=0 && !strcmp(app.rows[row].text[0],"NEW (F:)"));
+    row=list_find("G:"); assert(row>=0 && !strcmp(app.rows[row].text[0],"G:"));
+    /* Detach clears the cache; a failing read shows the bare letter. */
+    fake_nodes[fake_lookup("/mnt/f")].live=0; media_state.generation[5]=0;
+    volume_errors[3]=-EIO;
+    files_event(&ui,&poll,&app);
+    assert(list_find("F:")<0 && !app.drive_labels[5].valid);
+    row=list_find("D:"); assert(row>=0 && !strcmp(app.rows[row].text[0],"D:"));
+    volume_errors[3]=0;
+    /* F5 re-reads every fixed label. */
+    strcpy(volume_texts[2],"SYSTEM"); unsigned before=volume_calls[2];
+    key(DU_KEY_F5);
+    assert(volume_calls[2]==before+1);
+    row=list_find("C:"); assert(row>=0 && !strcmp(app.rows[row].text[0],"SYSTEM (C:)"));
+    row=list_find("D:"); assert(row>=0 && !strcmp(app.rows[row].text[0],"DATA (D:)"));
+    /* A second F5 cancels a running refresh and substitutes navigation.
+     * Its pending label invalidation must survive that navigation and a
+     * failed read on the next unchanged-media tick, then recover unaided. */
+    strcpy(volume_texts[2],"REFRESHED"); strcpy(volume_texts[3],"RETRIED");
+    __atomic_store_n(&volume_read_entered,0,__ATOMIC_RELEASE);
+    __atomic_store_n(&hold_volume_read,1,__ATOMIC_RELEASE);
+    fixed_label_f5_async(); assert(app.loading);
+    for (unsigned i=0;i<5000 && !__atomic_load_n(&volume_read_entered,__ATOMIC_ACQUIRE);i++) {
+        struct timespec pause={.tv_sec=0,.tv_nsec=1000000}; nanosleep(&pause,NULL);
+    }
+    assert(__atomic_load_n(&volume_read_entered,__ATOMIC_ACQUIRE));
+    fixed_label_f5_async();
+    __atomic_store_n(&hold_volume_read,0,__ATOMIC_RELEASE);
+    files_test_wait(&app);
+    assert(!app.drive_labels[2].valid && app.drive_labels[2].provisional);
+    assert(!app.drive_labels[3].valid && app.drive_labels[3].provisional);
+    volume_errors[2]=volume_errors[3]=-EIO;
+    files_event(&ui,&poll,&app);
+    assert(!app.drive_labels[2].valid && app.drive_labels[2].provisional);
+    assert(!app.drive_labels[3].valid && app.drive_labels[3].provisional);
+    volume_errors[2]=volume_errors[3]=0;
+    before=volume_calls[2]; unsigned d_before=volume_calls[3];
+    files_event(&ui,&poll,&app);
+    assert(volume_calls[2]==before+1 && volume_calls[3]==d_before+1);
+    assert(app.drive_labels[2].valid && !app.drive_labels[2].provisional);
+    assert(app.drive_labels[3].valid && !app.drive_labels[3].provisional);
+    row=list_find("C:"); assert(row>=0 && !strcmp(app.rows[row].text[0],"REFRESHED (C:)"));
+    row=list_find("D:"); assert(row>=0 && !strcmp(app.rows[row].text[0],"RETRIED (D:)"));
+    files_event(&ui,&poll,&app);
+    assert(volume_calls[2]==before+1 && volume_calls[3]==d_before+1);
+    puts("PASS Files asynchronous double-F5: fixed-label refresh survives cancellation and failed reads, recovers on unchanged media, then stops retrying");
+    files_destroy(&app); fake_assert_clean();
+    puts("PASS Files fixed-drive labels: C: and fixed partitions named LABEL (X:), first open without removable content reads, provisional until the media tick, set-label/attach/detach/failure/F5");
+}
 /* fx-autorun: My Computer's AutoPlay verb (Microsoft "Enabling and Disabling
  * AutoRun", "Autorun.inf Entries" shell): a drive whose AUTORUN.INF names a
  * program gets a bold AutoPlay item first, double-click/Enter runs it, Open
@@ -1142,6 +1256,7 @@ int main(int argc, char **argv)
     floppy_ui_tests();
     external_removal_tests();
     label_cache_tests();
+    fixed_label_tests();
     autoplay_verb_tests();
     blocker_dialog_tests();
     /* Default associations run through the actual Files controller. */

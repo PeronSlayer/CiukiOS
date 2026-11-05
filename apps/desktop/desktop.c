@@ -653,7 +653,20 @@ static int launch_program(struct desktop *d, const struct desk_program *program)
     if (d->power.state) return launch_failed(program,EBUSY,"power");
     /* Recheck each launch: the operator can change console verbosity at run time. */
     d->launch_mark = ciuki_launch_mark(CIUKI_LAUNCH_STATUS,0,0) > 0 ? ciuki_launch_mark : NULL;
-    uint64_t click_ns = d->launch_click_ns ? d->launch_click_ns : monotonic();
+    /* fx-claude-fluid: input() stamps launch_click_ns on every event while
+     * no action is pending, so a launch that no input started (a program's
+     * open-folder request, AutoPlay, a scheduled task) inherited the last
+     * input's time: trial img24 recorded a 93.6 s launch queue and a 94.2 s
+     * click-to-frame total for the Files window an installer opened 93 s
+     * after the owner's last click, and the frame latency statistics took
+     * the same 93 s. Only a shell, Run or
+     * game launch is input-driven; a stamp older than DESK_LAUNCH_CLICK_NS
+     * against the turn clock is not this launch's input either. */
+    unsigned origin = d->launch_request.origin;
+    int input_driven = origin==DESK_LAUNCH_SHELL || origin==DESK_LAUNCH_RUN || origin==DESK_LAUNCH_GAME;
+    int stale = !input_driven || (d->launch_click_ns && d->now_ns &&
+        (d->now_ns < d->launch_click_ns || d->now_ns - d->launch_click_ns > DESK_LAUNCH_CLICK_NS));
+    uint64_t click_ns = d->launch_click_ns && !stale ? d->launch_click_ns : monotonic();
     d->launch_click_ns = 0;
     int child=-1;
     for (int j=0; j<DESK_CLIENTS; j++) if (!d->children[j].pid && !d->children[j].pending) { child=j; break; }

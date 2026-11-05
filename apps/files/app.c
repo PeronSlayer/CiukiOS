@@ -655,20 +655,78 @@ static int media_drive(const char *path)
     if (!path || strncmp(path,"/mnt/",5) || path[5]<'a' || path[5]>'z' || path[5]=='c' || (path[6] && path[6]!='/')) return -1;
     return path[5]-'a';
 }
+/* fx-claude-fluid: the letters with a mounted volume (fm_volumes_slots:
+ * C: always, then the mounted D:..Z:), one namespace listing. */
+static int mounted_letter(const char *name, const struct fm_meta *meta, void *ctx)
+{
+    (void)meta; uint32_t *mask=ctx;
+    if (name[0]>='A' && name[0]<='Z' && name[1]==':' && !name[2]) *mask|=1u<<(name[0]-'A');
+    return 0;
+}
+/* fx-claude-fluid: a fixed drive (C: and every mounted fixed partition)
+ * shows its volume label like Windows 98 My Computer ("GAMES (D:)"). The
+ * label is the kernel's mount record (MEDIA_GET_LABEL: boot-sector label,
+ * no content read), re-read on an explicit listing (open, F5), when the
+ * volume's mount generation changes (attach/detach) and after Properties
+ * set it (provisional). Trial img24: a new FAT32 partition formatted with a
+ * label in Disk Management was listed as a bare letter. */
+static int fixed_label_refresh(struct files_app *a, unsigned d, uint32_t mounted)
+{
+    struct files_drive_label *label=&a->drive_labels[d];
+    int was=label->valid;
+    char text[33]={0};
+    if (!(mounted & (1u<<d))) {
+        int changed=was || label->provisional;
+        memset(label,0,sizeof(*label)); return changed;
+    }
+    if (a->volume_label(d,text)) {
+        int changed=was || !label->provisional;
+        memset(label,0,sizeof(*label)); label->provisional=1; return changed;
+    }
+    text[32]=0;
+    int changed=!was || strcmp(label->text,text) || label->generation!=a->media.generation[d];
+    memset(label,0,sizeof(*label));
+    memcpy(label->text,text,sizeof(text)); label->generation=a->media.generation[d]; label->valid=1;
+    return changed;
+}
 /* Content reads are restricted to arrival/generation or label-source changes.
- * Failures keep the previous successful cache and are retried by media ticks. */
+ * Failures keep the previous successful cache and are retried by media ticks.
+ * fx-claude-fluid: the first listing of a window (SCAN_NAVIGATE without
+ * history) never reads removable content: trial img24 held the CD-ROM drive
+ * 2.67 s for AUTORUN.INF and its program on files#75 before the first
+ * listing was published (a drive-scope hold of 2670 ms on the Files worker,
+ * one waiter), the window title and toolbar already on screen. The kernel's
+ * volume label is shown provisionally; the first media tick (1 s) does the
+ * AUTORUN.INF label/AutoPlay pass in the background. */
 static int labels_refresh(struct files_app *a, const struct files_scan *s)
 {
     int changed=0;
-    for (unsigned d=3;d<26;d++) {
+    int first=s->kind==SCAN_NAVIGATE && !a->model.history_count && a->volume_label;
+    int fixed_needed=a->volume_label && (s->kind!=SCAN_MEDIA || s->changed);
+    for (unsigned d=2;d<26 && a->volume_label && !fixed_needed;d++)
+        if (!(a->media.removable_mask & (1u<<d)) && a->drive_labels[d].provisional) fixed_needed=1;
+    uint32_t mounted=0; int enumerated=0;
+    if (fixed_needed && !scan_cancelled(s) && !fm_volumes_slots(&a->model.fs,0,mounted_letter,&mounted)) enumerated=1;
+    for (unsigned d=2;d<26;d++) {
         if (scan_cancelled(s)) break;
         struct files_drive_label *label=&a->drive_labels[d];
         if (!(a->media.removable_mask & (1u<<d))) {
-            changed|=label->valid; memset(label,0,sizeof(*label)); continue;
+            if (!a->volume_label) { changed|=label->valid; memset(label,0,sizeof(*label)); continue; }
+            if (enumerated) changed|=fixed_label_refresh(a,d,mounted);
+            continue;
+        }
+        if (d<3) continue;
+        if (first) {
+            char text[33]={0};
+            if (a->volume_label(d,text)) continue;
+            text[32]=0; memset(label,0,sizeof(*label));
+            memcpy(label->text,text,sizeof(text)); label->generation=a->media.generation[d];
+            label->valid=1; label->provisional=1; changed=1;
+            continue;
         }
         struct files_label_key key={0};
         if (a->media_label_key && a->media_label_key(d,&key)) continue;
-        int same=label->valid && label->generation==a->media.generation[d] &&
+        int same=label->valid && !label->provisional && label->generation==a->media.generation[d] &&
             !strcmp(label->key.volume,key.volume) && label->key.size==key.size &&
             label->key.ino==key.ino && label->key.modified==key.modified && label->key.inf_status==key.inf_status;
         if (same || (!a->media_label && !a->media_autoplay)) continue;
@@ -676,7 +734,7 @@ static int labels_refresh(struct files_app *a, const struct files_scan *s)
         if (a->media_autoplay ? a->media_autoplay(d,text,&autoplay,&label->autoplay_record) : a->media_label(d,text)) continue;
         text[32]=0;
         memcpy(label->text,text,sizeof(text)); label->key=key; label->autoplay=autoplay;
-        label->generation=a->media.generation[d]; label->valid=1; changed=1;
+        label->generation=a->media.generation[d]; label->valid=1; label->provisional=0; changed=1;
     }
     return changed;
 }
@@ -705,9 +763,11 @@ static void autoplay_run(struct files_app *a,int d)
     if (r) { *r=a->drive_labels[d].autoplay_record; e=operation_spawn_record(a,r); free(r); }
     if (e<0) files_launch_failed(a,e);
 }
+/* fx-claude-fluid: removable and fixed drives (C: included) alike; a fixed
+ * drive's cache is filled only through fixed_label_refresh. */
 static const char *drive_label(const struct files_app *a,int drive)
 {
-    if (drive<3 || drive>=26 || !(a->media.removable_mask & (1u<<drive)) ||
+    if (drive<2 || drive>=26 ||
         !a->drive_labels[drive].valid || a->drive_labels[drive].generation!=a->media.generation[drive]) return "";
     return a->drive_labels[drive].text;
 }
@@ -783,7 +843,10 @@ void files_update(struct files_app *a)
         time_text(t->modified, sizeof(t->modified), computer ? 0 : e->meta.modified);
         t->location[0] = 0;
         if (m->searching && e->result) { char parent[FM_PATH]; if (!fm_parent(parent, m->result_paths[e->result-1])) fm_display_path(t->location, parent); }
-        const char *volume_label=drive_label(a,drive);
+        /* fx-claude-fluid: the label row covers C: too (Windows 98 My Computer
+         * names every drive "LABEL (X:)"); `drive` keeps its media meaning. */
+        int label_drive=computer && e->name[1]==':' && !e->name[2] && e->name[0]>='A' && e->name[0]<='Z' ? e->name[0]-'A' : -1;
+        const char *volume_label=drive_label(a,label_drive);
         if (computer && a->media_space) {
             int letter=e->name[1]==':' && !e->name[2] && e->name[0]>='A' && e->name[0]<='Z' ? e->name[0]-'A' : -1;
             struct ciuki_media_space sp;
@@ -1417,7 +1480,7 @@ static int scan_submit(struct files_app *a, enum scan_kind kind, const char *pat
     memcpy(b->leaf, a->leaf, sizeof(b->leaf)); b->leaf_count = a->leaf_count;
     b->media = a->media; memcpy(b->drive_labels, a->drive_labels, sizeof(b->drive_labels));
     b->media_read = a->media_read; b->media_label_key = a->media_label_key; b->media_label = a->media_label;
-    b->media_autoplay = a->media_autoplay;
+    b->media_autoplay = a->media_autoplay; b->volume_label = a->volume_label;
     b->ntfs_status=a->ntfs_status; b->ntfs_notified=a->ntfs_notified;
     memcpy(b->ntfs_notice,a->ntfs_notice,sizeof(b->ntfs_notice));
     b->media_load = a->media_load; b->model.drive_slots = a->model.drive_slots;
@@ -2065,7 +2128,11 @@ static int property_accept(struct du_ui *u,int button,void *ctx)
             const char *label=u->dialog.items[4].text;
             if (!u->dialog.items[4].disabled && strcmp(label,a->property_label)) {
                 error=a->set_label ? a->set_label((unsigned)a->property_drive,label) : -ENOSYS;
-                if (!error) { snprintf(a->property_label,sizeof(a->property_label),"%.11s",label); a->drive_labels[a->property_drive].valid=0; }
+                if (!error) {
+                    snprintf(a->property_label,sizeof(a->property_label),"%.11s",label);
+                    /* fx-claude-fluid: provisional until the next media tick re-reads it (fixed drives too). */
+                    a->drive_labels[a->property_drive].valid=0; a->drive_labels[a->property_drive].provisional=1;
+                }
             }
         } else {
             if (a->set_attributes && !u->dialog.items[4].disabled) {
@@ -2912,8 +2979,13 @@ static void command(struct files_app *a, int id)
     case C_SORT_NAME: case C_SORT_SIZE: case C_SORT_TYPE: case C_SORT_MODIFIED:
         fm_sort(m, (unsigned)(id - C_SORT_NAME), 0); icon_layout(a,1,0); files_update(a); break;
     case C_REFRESH: {
+        /* Keep fixed-label refresh pending even if this scan is replaced by
+         * navigation or fails: unchanged media ticks must retry it. */
+        for (unsigned d=2;d<26;d++) {
+            a->drive_labels[d].valid=0;
+            if (!(a->media.removable_mask & (1u<<d))) a->drive_labels[d].provisional=1;
+        }
         if (a->loading) { char path[FM_PATH]; strcpy(path, a->loading_path); files_navigate(a, path); break; }
-        for (unsigned d=3;d<26;d++) a->drive_labels[d].valid=0;
         a->note[0] = 0;
         int r = scan_submit(a, SCAN_REFRESH, NULL, 0);
         if (r) error_box(a, "Files", "Cannot refresh the folder:", r);
