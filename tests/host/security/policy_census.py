@@ -414,6 +414,8 @@ MAP['devctl'] = {
     'INPUT_TOUCHPAD_GET': (GRANT + ' (cached touchpad policy)', 'tests/host/security/input_devices_test.c::INPUT_TOUCHPAD_GET'),
     'INPUT_TOUCHPAD_SET': (GRANT + ' (transient personal touchpad policy)', 'tests/host/security/input_devices_test.c::INPUT_TOUCHPAD_SET'),
     'INPUT_KEYBOARD_SET': (GRANT + ' (transient keyboard state)', DEV + '::INPUT_KEYBOARD_SET'),
+    'INPUT_POINTER_GET': (GRANT + ' (active input owner; copied screen hotspot only)', 'tests/host/security/logon_service_test.c::INPUT_POINTER_GET'),
+    'INPUT_POINTER_SET': (GRANT + ' (active input owner; generation and screen bounds)', 'tests/host/security/logon_service_test.c::INPUT_POINTER_SET'),
     'LPT_GET_CONFIG': ('own-session port owner (LPT fd)', 'tests/host/lpt_test.c::lpt_devctl'),
     'LPT_GET_STATUS': ('own-session port owner (LPT fd)', FILES + '::LPT_GET_STATUS'),
     'LPT_SET_CONFIG': ('writable port owner', 'tests/host/lpt_test.c::LPT_SET_CONFIG'),

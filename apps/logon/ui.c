@@ -546,7 +546,7 @@ static void centred(struct du_canvas *c, int font, int cx, int y, const char *s,
 /* Word wrap within width; returns the next y. */
 int lui_paragraph(struct du_canvas *c, int x, int y, int w, const char *s, uint32_t ink)
 {
-    char line[160]; int line_h=desk_font_line(DESK_FONT_UI)+3;
+    char line[160]; int line_h=desk_font_line(desk_theme->font_ui)+3;
     while (*s) {
         size_t n=0, fit=0;
         /* fx-logonfs: '\n' is a hard line break, never a glyph. */
@@ -554,14 +554,14 @@ int lui_paragraph(struct du_canvas *c, int x, int y, int w, const char *s, uint3
             if (s[n]==' ' || !s[n+1] || s[n+1]=='\n') {
                 size_t end=s[n]==' ' ? n : n+1;
                 memcpy(line,s,end); line[end]=0;
-                if (du_text_width_font(DESK_FONT_UI,line)>w && fit) break;
+                if (du_text_width_font(desk_theme->font_ui,line)>w && fit) break;
                 fit=end;
             }
             n++;
         }
         if (!fit) fit=n;
         memcpy(line,s,fit); line[fit]=0;
-        text(c,DESK_FONT_UI,x,y,line,ink); y+=line_h;
+        text(c,desk_theme->font_ui,x,y,line,ink); y+=line_h;
         s+=fit; while (*s==' ') s++;
         if (*s=='\n') s++;
     }
@@ -570,18 +570,18 @@ int lui_paragraph(struct du_canvas *c, int x, int y, int w, const char *s, uint3
 static void button(struct du_canvas *c, const struct lui_item *it, int focus)
 {
     du_raised(c,it->box,0,focus);
-    int tw=du_text_width_font(DESK_FONT_UI,it->label);
-    text(c,DESK_FONT_UI,it->box.x+(it->box.w-tw)/2,it->box.y+(it->box.h-desk_font_cap(DESK_FONT_UI))/2,it->label,desk_theme->ink);
+    int tw=du_text_width_font(desk_theme->font_ui,it->label);
+    text(c,desk_theme->font_ui,it->box.x+(it->box.w-tw)/2,it->box.y+(it->box.h-desk_font_cap(desk_theme->font_ui))/2,it->label,desk_theme->ink);
     if (focus) du_focus_ring(c,(struct du_rect){it->box.x+3,it->box.y+3,it->box.w-6,it->box.h-6});
 }
 static void field(struct du_canvas *c, const struct lui_item *it, const char *value, int secret, int focus)
 {
-    du_well(c,it->box,WHITE);
+    du_well(c,it->box,desk_theme->window);
     char shown[64]; size_t n=strlen(value);
     if (secret) { memset(shown,'*',n); shown[n]=0; } else snprintf(shown,sizeof(shown),"%s",value);
     du_text_fit(c,it->box.x+6,it->box.y+6,it->box.w-12,shown,desk_theme->ink);
     if (focus) {
-        int x=it->box.x+6+du_text_width_font(DESK_FONT_UI,shown);
+        int x=it->box.x+6+du_text_width_font(desk_theme->font_ui,shown);
         if (x>it->box.x+it->box.w-4) x=it->box.x+it->box.w-4;
         du_vline(c,x,it->box.y+4,it->box.h-8,desk_theme->ink);
     }
@@ -600,7 +600,7 @@ static void user_glyph(struct du_canvas *c, int x, int y, const char *name)
     du_fill(c,(struct du_rect){x,y,30,30},WARN);
     du_outline(c,(struct du_rect){x,y,30,30},WHITE);
     char initial[2]={(char)(name[0]>='a' && name[0]<='z' ? name[0]-32 : name[0]),0};
-    centred(c,DESK_FONT_TITLE,x+15,y+9,initial,LUI_BAND);
+    centred(c,desk_theme->font_title,x+15,y+9,initial,LUI_BAND);
 }
 /* sec-user-06: one serial record per painted view change (mode, view,
  * items, listed accounts, status class), so the suites drive Welcome, the
@@ -651,7 +651,7 @@ void lui_paint(struct lui *u, struct du_canvas *c)
     du_hline(c,0,56,LUI_W,LINE); du_hline(c,0,423,LUI_W,LINE);
     portrait(u,c,70,90,160);
     centred(c,DESK_FONT_LARGE,150,268,"CiukiOS",WHITE);
-    centred(c,DESK_FONT_UI,150,300,TAGLINE,SOFT);
+    centred(c,desk_theme->font_ui,150,300,TAGLINE,SOFT);
     du_vline(c,300,80,320,LINE);
     uint32_t mode=u->state_valid ? u->state.mode : 0;
     const char *head=NULL, *body=NULL; char line[320];
@@ -731,14 +731,14 @@ void lui_paint(struct lui *u, struct du_canvas *c)
         else { head="CiukiOS Security";
             snprintf(line,sizeof(line),"You are logged on as %s.",u->state.owner_name[0] ? u->state.owner_name : "a user"); body=line; }
     }
-    if (head) text(c,DESK_FONT_TITLE,RIGHT_X,90,head,WHITE);
+    if (head) text(c,desk_theme->font_title,RIGHT_X,90,head,WHITE);
     int y=114;
     if (body) y=lui_paragraph(c,RIGHT_X,y,RIGHT_W,body,SOFT);
     if (mode==LGN_MODE_WELCOME && u->view==LUI_VIEW_TYPED && u->view!=LUI_VIEW_CONFIRM_POWER) {
-        text(c,DESK_FONT_UI,RIGHT_X,134,"User name:",WHITE);
-        text(c,DESK_FONT_UI,RIGHT_X,190,"Password:",WHITE);
+        text(c,desk_theme->font_ui,RIGHT_X,134,"User name:",WHITE);
+        text(c,desk_theme->font_ui,RIGHT_X,190,"Password:",WHITE);
     }
-    if (mode==LGN_MODE_LOCKED && !blank_locked(u) && u->view!=LUI_VIEW_OVERRIDE) text(c,DESK_FONT_UI,RIGHT_X,174,"Password:",WHITE);
+    if (mode==LGN_MODE_LOCKED && !blank_locked(u) && u->view!=LUI_VIEW_OVERRIDE) text(c,desk_theme->font_ui,RIGHT_X,174,"Password:",WHITE);
     /* sec-user-04: field captions of the override and enrollment forms. */
     for (unsigned i=0;i<u->item_count;i++) {
         const struct lui_item *it=&u->items[i];
@@ -748,7 +748,7 @@ void lui_paint(struct lui *u, struct du_canvas *c)
             caption=u->view==LUI_VIEW_OVERRIDE ? "Administrator's password:" : "New password:";
         if (it->action==LUI_FIELD_NAME && (u->view==LUI_VIEW_OVERRIDE || mode==LGN_MODE_ENROLL))
             caption=u->view==LUI_VIEW_OVERRIDE ? "Administrator's user name:" : "Administrator name:";
-        if (caption) text(c,DESK_FONT_UI,it->box.x,it->box.y-14,caption,WHITE);
+        if (caption) text(c,desk_theme->font_ui,it->box.x,it->box.y-14,caption,WHITE);
     }
     for (unsigned i=0;i<u->item_count;i++) {
         const struct lui_item *it=&u->items[i]; int f=(int)i==u->focus;
@@ -757,7 +757,7 @@ void lui_paint(struct lui *u, struct du_canvas *c)
             if (f || hot || it->index==u->selected) du_fill(c,it->box,TILE);
             if (f) du_outline(c,it->box,LINE);
             user_glyph(c,it->box.x+4,it->box.y+4,it->label);
-            text(c,DESK_FONT_TITLE,it->box.x+44,it->box.y+13,it->label,WHITE);
+            text(c,desk_theme->font_title,it->box.x+44,it->box.y+13,it->label,WHITE);
         } else if (it->action==LUI_ROW) {   /* sec-user-04: one G32 source row */
             int chosen=it->index==u->first_admin;
             if (chosen || f || hot) du_fill(c,it->box,TILE);
@@ -770,20 +770,16 @@ void lui_paint(struct lui *u, struct du_canvas *c)
             field(c,it,field_text(u,it->action),it->action==LUI_FIELD_PASSWORD || it->action==LUI_FIELD_OLD || it->action==LUI_FIELD_CONFIRM,f);
         else if (it->action==LUI_TYPED || it->action==LUI_BACK || it->action==LUI_OVERRIDE) {
             if (it->action==LUI_BACK && it->box.y<400) { button(c,it,f); continue; }
-            text(c,DESK_FONT_UI,it->box.x,it->box.y+8,it->label,hot || f ? WHITE : SOFT);
-            du_hline(c,it->box.x,it->box.y+8+desk_font_cap(DESK_FONT_UI)+3,du_text_width_font(DESK_FONT_UI,it->label),hot || f ? WHITE : SOFT);
+            text(c,desk_theme->font_ui,it->box.x,it->box.y+8,it->label,hot || f ? WHITE : SOFT);
+            du_hline(c,it->box.x,it->box.y+8+desk_font_cap(desk_theme->font_ui)+3,du_text_width_font(desk_theme->font_ui,it->label),hot || f ? WHITE : SOFT);
         } else button(c,it,f);
     }
     /* sec-user-04: the taller forms keep their status under the portrait. */
     if (u->status[0] && (u->view==LUI_VIEW_OVERRIDE || mode==LGN_MODE_ENROLL)) lui_paragraph(c,24,326,252,u->status,WARN);
     else if (u->status[0]) lui_paragraph(c,RIGHT_X,y>290 ? y+8 : 300,RIGHT_W,u->status,WARN);
     if (u->state_valid && (u->state.flags&LGN_STATE_SAFE)) {
-        text(c,DESK_FONT_BOLD,8,8,"Safe Mode",WHITE); text(c,DESK_FONT_BOLD,LUI_W-8-du_text_width_font(DESK_FONT_BOLD,"Safe Mode"),8,"Safe Mode",WHITE);
+        text(c,desk_theme->font_bold,8,8,"Safe Mode",WHITE); text(c,desk_theme->font_bold,LUI_W-8-du_text_width_font(desk_theme->font_bold,"Safe Mode"),8,"Safe Mode",WHITE);
     }
-    /* Arrow pointer. */
-    for (int j=0;j<12 && !u->host_pointer;j++) for (int i=0;i<=j/2;i++) {
-        int px=u->mouse_x+i, py=u->mouse_y+j;
-        if (px>=0 && py>=0 && px<LUI_W && py<LUI_H) c->pixels[py*c->width+px]=(!i || i==j/2 || j==11) ? 0 : WHITE;
-    }
+    /* Pointer belongs to the shared desktop compositor, never the view. */
     u->dirty=0;
 }

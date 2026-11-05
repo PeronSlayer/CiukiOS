@@ -2,6 +2,7 @@
 #include "../files/operations.h"
 #include "worker_role.h"
 #include "desktop.h"
+#include "pointer_position.h"
 #include "../files/link_recovery.h"
 #include "../dosbox/program.h"   /* fx-pif: DOS program profiles' shortcut keys */
 #include <ciuki/present_abi.h>
@@ -3572,6 +3573,17 @@ static void shell_setup(struct desktop *d, int gate)
 }
 extern void desk_recovery_init(struct desktop *, int, int) __attribute__((weak));
 extern void desk_recovery_start(struct desktop *) __attribute__((weak));
+/* Session grants stay suspended until LOGON receives readiness. Never enter
+ * the interactive wizard while waiting for that activation: its redraw
+ * retries would prevent the readiness message from being sent. An active
+ * input-grant GET proves ownership without weakening the grant boundary. */
+static int firstboot_turn(struct desktop *d, int *pending, int ready)
+{
+    if (!*pending) return 0;
+    if (d->logon_session && (!ready || !d->pointer_position || d->pointer_position(d,0))) return 0;
+    *pending=0;
+    return desk_firstboot(d);
+}
 int main(int argc, char **argv)
 {
     /* fx-acc1/fx-autorun: stderr is line buffered for every native program
@@ -3660,6 +3672,8 @@ int main(int argc, char **argv)
     d->batch=ciuki_display_batch;
     d->fence=ciuki_display_fence;
     d->display_info=ciuki_display_info;
+    d->pointer_position=logon_session ? desk_native_pointer_position : NULL;
+    d->pointer_resync=logon_session;
     d->gfx_benchmark=gfx_benchmark;
     if (desk_load_portrait(portrait)) { fprintf(stderr,"desktop: approved Ciuki asset unavailable\n"); free(portrait); free(d); return gate_setup_error(gate,GATE_SETUP_PORTRAIT,EIO); }
     d->portrait=portrait;
@@ -3673,7 +3687,7 @@ int main(int argc, char **argv)
     d->wake=du_completion_notify; d->wake_ctx=&desktop_completion;
     d->safe_mode=safe_mode;
     if (desk_recovery_init) desk_recovery_init(d,safe_mode,terminal_shell);
-    int firstboot_pages=gate || terminal_shell ? 0 : desk_firstboot(d);
+    int firstboot_pending=!gate && !terminal_shell;
     shell_setup(d,gate);
     if (!gate && !test) {
         char *spool_argv[] = {"/System/printspool",NULL};
@@ -3687,8 +3701,6 @@ int main(int argc, char **argv)
     if (fullscreen_test) d->realtime_second=12*3600;
     display_start(d);
     if (!gate) display_start_record(d);
-    if(firstboot_pages&(1u<<FB_DISPLAY))desk_task_launch_args(d,"control",(const char *const[]){"--panel=display"},1);
-    if(firstboot_pages&(1u<<FB_CHANGE_CLOCK))desk_task_launch_args(d,"control",(const char *const[]){"--panel=datetime"},1);
     /* f3-02: --launch=<name> starts one /Programs menu program through the same
      * path as a menu click (the f3:vm-window probe opens /Programs/dosbox so). */
     if (launch && !gate) startup_launch(d,launch);
@@ -3955,6 +3967,9 @@ int main(int argc, char **argv)
          * concealed): the session's readiness; then LOGON's menu choices. */
         if (d->logon_session && render_ready && !desk_logon_ready_sent()) { startup_stage("session_ready"); desk_logon_ready(d); }
         if (d->logon_session) desk_logon_poll(d);
+        int firstboot_pages=firstboot_turn(d,&firstboot_pending,desk_logon_ready_sent());
+        if(firstboot_pages&(1u<<FB_DISPLAY))desk_task_launch_args(d,"control",(const char *const[]){"--panel=display"},1);
+        if(firstboot_pages&(1u<<FB_CHANGE_CLOCK))desk_task_launch_args(d,"control",(const char *const[]){"--panel=datetime"},1);
         desktop_stage(STALL_REPORT); startup_flush();
         if (!gate && d->shell && d->presents && !startup_sound) { startup_sound=1; desk_sound(d,SOUND_STARTUP); desk_sound(d,SOUND_LOGON); }
         if (!gate && d->shell && d->presents && !accel_noticed && (accel_noticed=accel_notice(d))) d->accel_lost=0;

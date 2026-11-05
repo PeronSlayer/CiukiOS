@@ -8,6 +8,8 @@
  * the trusted domain; RESYNC or ATTENTION after a domain switch wakes it.
  */
 #include "ui.h"
+#include "frame.h"
+#include "../desktop/pointer_position.h"
 #include "sys_ciuki.h"
 #include "../desktop/theme.h"
 #include "../libdeskui/keymap.h"
@@ -26,9 +28,10 @@
 
 static struct lui ui;
 static struct lgn_client logon_link, auth_link;
-static uint32_t design[LUI_W * LUI_H];
+static struct lui_frame frame;
+static struct desktop screen;
 static uint32_t portrait_pixels[256 * 256];
-static struct { int display, input, surface; unsigned width, height; size_t mapped; uint32_t *pixels; int mouse_x, mouse_y; } N;
+static struct { int display, input, surface; unsigned width, height; size_t mapped; uint32_t *pixels; } N;
 
 static uint64_t now_ms(void *ctx) { (void)ctx; return lgn_client_ciuki.now_ms(NULL); }
 static int call(void *ctx, unsigned service, uint32_t op, const void *body, size_t n, void *reply, size_t cap,
@@ -55,6 +58,7 @@ static int descriptor(const char *name)
 }
 static void surface_close(void)
 {
+    desk_render_release(&screen);
     if (N.pixels) munmap(N.pixels,N.mapped);
     if (N.surface>=0) close(N.surface);
     N.pixels=NULL; N.surface=-1;
@@ -73,71 +77,39 @@ static int surface_open(void)
     void *p=ciuki_surface_map(N.surface,PROT_READ|PROT_WRITE);
     if (p==MAP_FAILED) { int e=-errno; surface_close(); return e; }
     N.pixels=p; N.width=fb.width; N.height=fb.height;
+    screen.width=fb.width; screen.height=fb.height;
+    screen.pixels=p; screen.output=N.surface;
+    screen.lfb_bytes_per_pixel=(fb.bpp+7)/8;
+    du_screen_invalidate(&screen);
+    desk_accel_reset(&screen,fb.generation);
     return 0;
 }
-/* fx-logonfs: the logon, log-off and shutdown screens fill the display, as
- * Windows XP's Welcome screen does. The 640x480 design keeps its layout; its
- * bands are pinned to the top and bottom edges at full width (left half of a
- * band row to the left edge, right half to the right edge, so "Turn Off
- * Computer" and "Safe Mode" sit in the corners), and the content rows are
- * centred in between. Screen and design coordinates map both ways here. */
-static int content_top(void) { return LUI_TOP + ((int)N.height - LUI_TOP - (LUI_H - LUI_BOTTOM) - (LUI_BOTTOM - LUI_TOP)) / 2; }
-static int design_row(int y)
-{
-    if (y < LUI_TOP) return y;
-    if (y >= (int)N.height - (LUI_H - LUI_BOTTOM)) return y - ((int)N.height - LUI_H);
-    int dy = y - content_top() + LUI_TOP;
-    return dy >= LUI_TOP && dy < LUI_BOTTOM ? dy : -1;
-}
-static int design_col(int dy, int x)
-{
-    if (dy < LUI_TOP || dy >= LUI_BOTTOM) {
-        if (x < LUI_W / 2) return x;
-        if (x >= (int)N.width - LUI_W / 2) return x - ((int)N.width - LUI_W);
-        return -1;
-    }
-    int dx = x - ((int)N.width - LUI_W) / 2;
-    return dx >= 0 && dx < LUI_W ? dx : -1;
-}
-static void pointer(void)
-{
-    for (int j=0;j<12;j++) for (int i=0;i<=j/2;i++) {
-        int px=N.mouse_x+i, py=N.mouse_y+j;
-        if (px>=0 && py>=0 && px<(int)N.width && py<(int)N.height)
-            N.pixels[(size_t)py*N.width+px]=(!i || i==j/2 || j==11) ? 0 : 0xffffffu;
-    }
-}
+static uint64_t monotonic_ns(void) { return now_ms(NULL)*1000000ull; }
 static int present(void)
 {
     if (surface_open()) return -EAGAIN;
-    struct du_canvas c={design,LUI_W,LUI_H,{0,0,LUI_W,LUI_H}};
-    ui.host_pointer=1;
-    if (N.mouse_x<0 || N.mouse_x>=(int)N.width || N.mouse_y>=(int)N.height) {
-        N.mouse_x=(int)N.width/2; N.mouse_y=(int)N.height/2;
-        int dy=design_row(N.mouse_y), dx=dy<0 ? -1 : design_col(dy,N.mouse_x);
-        ui.mouse_x=dx<0 ? -1000 : dx; ui.mouse_y=dx<0 ? -1000 : dy;
+    int e=desk_pointer_sync(&screen);
+    if (e) return e;
+    lui_frame_pointer(&screen,&ui);
+    if (ui.dirty || !screen.frame_valid) lui_frame_bind(&screen,&frame,&ui);
+    screen.now_ns=monotonic_ns();
+    errno=0;
+    int r=desk_redraw(&screen);
+    /* Accelerator callbacks return negative errors directly; the shared
+     * compositor can return -1 without changing errno during recovery. */
+    if (r<0) return errno ? -errno : r<-1 ? r : -EIO;
+    /* A busy/fenced pointer transition is an incomplete frame even if no
+     * syscall failed. Do not enable the trusted controls until it commits. */
+    if (!screen.frame_valid || !screen.scanout_valid || screen.damage.count || screen.present_damage.count ||
+        screen.cursor_dirty || screen.recovering_fence) return -EAGAIN;
+    static int reported=-1;
+    int state=screen.hw_cursor ? (screen.hw_colour_cursor ? 2 : 1) : 0;
+    if (state!=reported) {
+        char line[128];
+        snprintf(line,sizeof(line),"[logon-ui] renderer=desktop pointer=%s generation=%u",state==2 ? "argb" : state ? "hw" : "sw",screen.accel_generation);
+        lgn_log_ciuki(line); reported=state;
     }
-    lui_paint(&ui,&c);
-    int ox=((int)N.width-LUI_W)/2;
-    for (int y=0;y<(int)N.height;y++) {
-        uint32_t *row=N.pixels+(size_t)y*N.width;
-        int dy=design_row(y);
-        if (dy<0) { for (unsigned x=0;x<N.width;x++) row[x]=LUI_BACKGROUND; continue; }
-        const uint32_t *src=design+(size_t)dy*LUI_W;
-        if (dy<LUI_TOP || dy>=LUI_BOTTOM) {
-            int half=LUI_W/2, right=(int)N.width-half;
-            memcpy(row,src,(size_t)half*4);
-            for (int x=half;x<right;x++) row[x]=src[half];
-            memcpy(row+right,src+half,(size_t)half*4);
-            continue;
-        }
-        for (int x=0;x<ox;x++) row[x]=src[0];
-        memcpy(row+ox,src,LUI_W*4);
-        for (int x=ox+LUI_W;x<(int)N.width;x++) row[x]=src[LUI_W-1];
-    }
-    pointer();
-    struct ciuki_rect r={.src_x=0,.src_y=0,.dst_x=0,.dst_y=0,.width=N.width,.height=N.height};
-    return ciuki_present(N.display,N.surface,&r) ? -errno : 0;
+    return 0;
 }
 static void load_portrait(const uint32_t **out)
 {
@@ -165,6 +137,44 @@ static int machine_layout(void)
 static void sleep_ms(unsigned ms)
 { struct timespec t={.tv_sec=(time_t)(ms/1000u),.tv_nsec=(long)(ms%1000u)*1000000L}; nanosleep(&t,NULL); }
 
+/* One native input/query/presentation iteration; also exercised by host
+ * regressions with the real view and compositor. */
+static int step(const struct ciuki_input_event *events,int n,int owed)
+{
+    for (int i=0;i<n;i++) {
+        struct ciuki_input_event e=events[i];
+        if (e.type==CIUKI_INPUT_RESYNC || e.type==CIUKI_INPUT_ATTENTION) {
+            du_screen_resync(&screen);
+            /* A hidden session can change modes. Restore/apply motion only
+             * after surface_open has refreshed the physical clamp bounds. */
+            if (!surface_open()) (void)desk_pointer_sync(&screen);
+            owed=1;
+        }
+        if (e.type==CIUKI_INPUT_MOTION) {
+            if (screen.pointer_resync && (surface_open() || desk_pointer_sync(&screen))) continue;
+            int64_t x=(int64_t)screen.mouse_x+e.value, y=(int64_t)screen.mouse_y+e.value2;
+            screen.mouse_x=x<0 ? 0 : x>=screen.width ? (int)screen.width-1 : (int)x;
+            screen.mouse_y=y<0 ? 0 : y>=screen.height ? (int)screen.height-1 : (int)y;
+            desk_cursor_motion(&screen);
+            lui_frame_pointer(&screen,&ui);
+            e.value=ui.mouse_x; e.value2=ui.mouse_y;
+        }
+        lui_input(&ui,&e);
+    }
+    int was_visible=ui.visible;
+    lui_tick(&ui);
+    if (ui.visible && desk_theme_poll(DESK_SETTINGS_PATH,monotonic_ns())) ui.dirty=1;
+    /* RESYNC already restored the hotspot before this batch's motion.
+     * Rebuild the frame without requesting that old position a second time. */
+    if (ui.visible && !was_visible) { du_screen_invalidate(&screen); owed=1; }
+    if (ui.visible && (ui.dirty || owed || screen.cursor_dirty || screen.pointer_next)) {
+        int e=present();
+        lui_presented(&ui,e);
+        owed=e!=0;
+    }
+    return owed;
+}
+
 int main(void)
 {
     memset(&N,0,sizeof(N)); N.surface=-1;
@@ -180,39 +190,22 @@ int main(void)
     lgn_client_init(&logon_link,&lgn_client_ciuki,LGN_SERVICE_LOGON,LGN_ROLE_LOGON);
     lgn_client_init(&auth_link,&lgn_client_ciuki,LGN_SERVICE_AUTH,LGN_ROLE_ACCOUNT);
     lui_init(&ui,&host,portrait,machine_layout());
-    N.mouse_x=N.mouse_y=-1;   /* fx-logonfs: centred on the first screen */
+    (void)desk_theme_poll(DESK_SETTINGS_PATH,monotonic_ns());
+    du_screen_init(&screen,LUI_W,LUI_H);
+    screen.display=N.display; screen.input=N.input;
+    screen.ops.present=ciuki_present;
+    screen.time_ns=monotonic_ns;
+    screen.accel=ciuki_display_accel; screen.accel_info=ciuki_display_accel_info;
+    screen.engine_info=ciuki_display_engine_info;
+    screen.commands=ciuki_display_commands; screen.batch=ciuki_display_batch; screen.fence=ciuki_display_fence;
+    screen.display_info=ciuki_display_info;
+    screen.pointer_position=desk_native_pointer_position;
     lgn_log_ciuki("[logon-ui] trusted logon screen starting");
     int owed=1;
     for (;;) {
         struct ciuki_input_event events[32];
         int n=ciuki_input_read(N.input,events,32);
-        for (int i=0;i<n;i++) {
-            struct ciuki_input_event e=events[i];
-            if (e.type==CIUKI_INPUT_MOTION) {
-                /* fx-logonfs: the pointer moves over the whole screen; the
-                 * design sees its mapped position, or none over the gaps. */
-                int w=N.pixels ? (int)N.width : LUI_W, h=N.pixels ? (int)N.height : LUI_H;
-                if (N.mouse_x<0) { N.mouse_x=w/2; N.mouse_y=h/2; }
-                N.mouse_x+=e.value; N.mouse_y+=e.value2;
-                if (N.mouse_x<0) N.mouse_x=0;
-                if (N.mouse_x>=w) N.mouse_x=w-1;
-                if (N.mouse_y<0) N.mouse_y=0;
-                if (N.mouse_y>=h) N.mouse_y=h-1;
-                int dy=N.pixels ? design_row(N.mouse_y) : N.mouse_y;
-                int dx=dy<0 ? -1 : N.pixels ? design_col(dy,N.mouse_x) : N.mouse_x;
-                e.value=dx<0 ? -1000 : dx; e.value2=dx<0 ? -1000 : dy;
-            }
-            if (e.type==CIUKI_INPUT_RESYNC || e.type==CIUKI_INPUT_ATTENTION) owed=1;
-            lui_input(&ui,&e);
-        }
-        int was_visible=ui.visible;
-        lui_tick(&ui);
-        if (ui.visible && !was_visible) owed=1;
-        if (ui.visible && (ui.dirty || owed)) {
-            int e=present();
-            lui_presented(&ui,e);
-            owed=e!=0;
-        }
+        owed=step(events,n,owed);
         sleep_ms(ui.visible ? (owed ? 10u : 20u) : 100u);
     }
 }

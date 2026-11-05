@@ -63,7 +63,6 @@ struct lui {
     struct lui_item items[LUI_ITEMS];
     unsigned item_count;
     int mouse_x, mouse_y, layout;
-    int host_pointer;                     /* fx-logonfs: the host draws the pointer */
     unsigned modifiers;
     const uint32_t *portrait;             /* 256x256 XRGB approved Ciuki portrait, or NULL */
     /* sec-user-04: second secrets of the enrollment form, the protected G32

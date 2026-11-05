@@ -503,6 +503,12 @@ struct desktop {
     char v3_details[640];
     int (*v3_fault_close)(uint32_t);
     uint32_t width, height, *pixels;
+    /* Trusted/system scenes use the ordinary compositor and presenter with
+     * their own toolkit content, without starting a shell or client server. */
+    void (*system_paint)(struct desktop *, struct desk_box);
+    void *system_context;
+    int (*pointer_position)(struct desktop *, int publish);
+    int pointer_resync;
     const uint32_t *portrait;
     uint64_t saver_idle, saver_frame, saver_poll;
     unsigned saver_active, saver_kind, saver_sequence, saver_reported;
@@ -1040,6 +1046,7 @@ int desk_pointer_pending(struct desktop *); /* 1 queued/completed, 2 decoding */
 void desk_pointer_tick(struct desktop *);
 int desk_pointer_install(struct desktop *, int slot, unsigned id, const void *, unsigned bytes, unsigned size);
 void desk_cursor_motion(struct desktop *);
+int desk_pointer_sync(struct desktop *);
 void desk_text(struct desktop *, struct desk_box, int32_t, int32_t,
                const char *, int, uint32_t);
 int desk_redraw(struct desktop *);

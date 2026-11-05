@@ -38,6 +38,8 @@ static uint32_t trusted_owner, trusted_descriptions, trusted_presenting;
 static uint32_t user_session, active_session;
 static bool console_trusted, neutral_pending;
 static uint64_t neutral_frames;
+static bool pointer_position_valid;
+static int32_t pointer_x, pointer_y;
 /* sec-user-06: trusted-gate latency (desktop.h grants_console_timing). */
 static struct grants_console_timing timing;
 static uint64_t conceal_tick, activate_tick;
@@ -337,9 +339,8 @@ int grant_batch_authorized(struct process *p, struct desktop_description *d)
 {
     if (!d || d->kind!=DESKTOP_DISPLAY) return -EBADF;
     if (d->owner!=p->pid || !(d->maximum&PROT_WRITE)) return -EACCES;
-    /* sec-k07: the trusted UI has no batch engine; batches re-check the
-     * domain through this callback between slices and stop when concealed. */
-    if (d->grant_trusted) return -EOPNOTSUPP;
+    /* Both presenters use the same engine. Re-check the owning domain
+     * between slices, including the trusted domain's neutral-frame gate. */
     int domain=grant_domain(d,DESKTOP_DISPLAY);
     if (domain==-EACCES) return domain;
     if (display_suspended || domain) return -EBUSY;
@@ -615,6 +616,35 @@ int grant_input_devctl(struct process *p, int32_t fd, uint32_t command, uint32_t
     int err=grant_check(p,fd,DESKTOP_INPUT,PROT_READ);
     if (err) return err;
     if (!security_process_live(p)) return -EACCES;
+    if (command==INPUT_POINTER_GET || command==INPUT_POINTER_SET) {
+        struct ciuki_pointer_position pos;
+        if (bytes!=sizeof(pos)) return -EINVAL;
+        struct ua_pin pin;
+        err=ua_pin(p->memory,&pin,address,bytes,command==INPUT_POINTER_GET);
+        if (err) return err;
+        err=copy_from_user(&pos,address,bytes);
+        uint32_t flags=irq_save();
+        if (!err) err=grant_check(p,fd,DESKTOP_INPUT,PROT_READ);
+        if (!err && !security_process_live(p)) err=-EACCES;
+        const struct fb_device *fb=fbdev_get();
+        if (!err && pos.size!=sizeof(pos)) err=-EINVAL;
+        if (!err && (!fb->width || !fb->height)) err=-ENODEV;
+        if (!err && command==INPUT_POINTER_SET) {
+            if (pos.generation!=fb->generation) err=-EAGAIN;
+            else if (pos.x<0 || pos.y<0 || (uint32_t)pos.x>=fb->width || (uint32_t)pos.y>=fb->height) err=-EINVAL;
+            else { pointer_x=pos.x; pointer_y=pos.y; pointer_position_valid=true; }
+        } else if (!err) {
+            pos.generation=fb->generation;
+            pos.x=pointer_position_valid ? pointer_x : (int32_t)fb->width/2;
+            pos.y=pointer_position_valid ? pointer_y : (int32_t)fb->height/2;
+            if ((uint32_t)pos.x>=fb->width) pos.x=(int32_t)fb->width-1;
+            if ((uint32_t)pos.y>=fb->height) pos.y=(int32_t)fb->height-1;
+        }
+        irq_restore(flags);
+        if (!err && command==INPUT_POINTER_GET) err=copy_to_user(address,&pos,bytes);
+        ua_unpin(p->memory,&pin);
+        return err;
+    }
     /* sec-user-05: joystick preferences are per session. Before any
      * calibration or joystick operation the caller's scope is selected:
      * SYSTEM the machine store, an interactive session its own profile store
