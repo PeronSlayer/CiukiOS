@@ -1,0 +1,13 @@
+# fx-t23-img23: Savage 3D colour writes and PVI eligibility on the owner's beta-img23 trial
+
+- **Written:** 2026-11-05 11:40 by the lead. Implementer: Codex `gpt-6.1-sol`, effort `xhigh`; one queue entry per item, worktree `/home/peronslayer/Desktop/CiukiOS-wt-fx-t24-<item>`, branch from `wt/beta-img23`.
+- **Evidence:** boot log of the owner's img23 session (image build `04876b555`) at `build/codex/t23-img23b-BOOT.LOG` in each worktree; the img20 log at `build/codex/t23-img20-BOOT.LOG`. The owner reports DOS games and Quake III unchanged.
+
+## Items
+
+1. **savage-sweep** — With fx-t20-savage-color's copy-order fix the probe still reads `color=00000000 copy=00000000` while Z is written (`depth=16384`, `outside_depth=65535`), line 331/379. The colour writes do not land. Since the sources alone have not identified the defect after two rounds, build a **bounded boot-time diagnostic sweep** that runs once, only when the minimum probe fails, inside the existing containment/deadline/marker rules, and tries a small set of documented alternatives one at a time, logging each result: colour destination linear versus tiled (and the tile selector), destination format word variants allowed by the SuperSavage/Savage4 sources (16 bpp versus 32 bpp, alpha channel), colour write mask/plane mask and DrawCtrl bits, Z-only versus colour+Z draw order, alpha test/blend disabled, texture stage forced to vertex colour, colour base alignment (8-byte versus 2 KiB units), and a CPU-written colour buffer read back through the 3D engine as a sanity check. One trial boot must then name the working combination. Sources: vendor ICD in the driver pack (as fx-savage-probe2), Mesa savage DRI savage4 paths, Linux DRM savage, X.Org savage. Never write reserved bits.
+2. **pvi2** — PVI never engaged on img23: `[cpu] vme=on pvi=off cpuid_vme_pvi=1 pvi_policy=guarded-cli-run` and every `vm_perf_pm_flags` window shows `pvi_returns=0 pvi_gp=0` (Warcraft II gen 57754: cli 33661 / sti 72938 per window, monitor up to 423 ‰). Add per-reason eligibility counters (why each CLI run was refused: prefix, non-resident, no STI end, SS load, POPF/IRET inside, length, ownership), find which rule refuses Warcraft's DOS/4GW runs, and widen the policy only as far as the Intel SDM PVI semantics and the fx-t20-dospm reviews allow (POPF/IRET still monitored). If CR4.PVI is never set in this configuration, fix that. Quantify on a recorded Warcraft-like trace.
+
+## Rules
+
+Research primary sources first; record links and decisions in `docs/validation/fx-t24-<item>.md`. Those of `launch-codex.sh`. Host tests only (`nice -n 19`), regressions that fail on the old code, i686 compilation; list the serial records the next hardware trial must show. Report in `build/codex/fx-t24-<item>.md`.
