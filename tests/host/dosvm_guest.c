@@ -199,6 +199,7 @@ uint32_t pmm_alloc_contig(uint32_t pages)
     return 0;
 }
 uint32_t pmm_alloc_zone(int zone) { (void)zone; return pmm_alloc(); }
+uint32_t pmm_alloc_normal_run(uint32_t pages) { return pmm_alloc_contig(pages); }
 void pmm_free(uint32_t p) { allocated[p / PAGE_SIZE] = false; used_pages--; }
 uint32_t pmm_free_count(void) { return HOST_PAGES - 4096 - used_pages; }
 uint32_t vmm_kernel_pd(void) { return kpd_phys; }
@@ -2163,7 +2164,9 @@ int main(int argc, char **argv)
         CHECK(value >= 100 && value <= 1000000);
         slice_left = guest_slice = (unsigned)value;
     }
-    ram = calloc(HOST_PAGES, PAGE_SIZE); CHECK(ram);
+    ram = aligned_alloc(PAGE_SIZE, HOST_PAGES * PAGE_SIZE); CHECK(ram);
+    memset(ram, 0, HOST_PAGES * PAGE_SIZE);
+    CHECK(dosvm_init()==0);
     disk_path = argv[1];
     disk_image = fopen(argv[1], "rb"); CHECK(disk_image);
     if (getenv("GUEST_VERBOSE")) g_boot.flags |= CBI_F_VERBOSE;

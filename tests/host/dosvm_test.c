@@ -148,6 +148,12 @@ uint32_t pmm_alloc_contig(uint32_t pages)
     }
     return 0;
 }
+uint32_t pmm_alloc_normal_run(uint32_t pages)
+{
+    uint32_t phys = pmm_alloc_contig(pages);
+    if (phys) memset(P2V(phys),0xA5,pages*PAGE_SIZE);
+    return phys;
+}
 void ledger_move(uint32_t phys, uint32_t pages, enum mm_owner from, enum mm_owner to)
 {
     (void)from;
@@ -941,8 +947,41 @@ static int finish_test_vm(struct ciuki_dosvm_command *c,unsigned bytes)
     CHECK(!dosvm_stop((struct dosvm_key){c->id,c->generation},DOSVM_EXIT));
     return dosvm_call(CIUKI_DOSVM_CLOSE,c,bytes);
 }
+static unsigned slot_storage_pages(void)
+{ return PAGE_ALIGN_UP(sizeof(*slots)*DOSVM_LIMIT)/PAGE_SIZE; }
 static void empty(void)
-{ struct dosvm_ledger l; dosvm_snapshot(&l); CHECK(!l.vms && !l.pages && !l.tasks && !l.handles && !l.devices && !l.resident && !l.reserved); CHECK(!used_pages && !heap_blocks && !handles && !tables && !scratch && !g_task_count && !g_user_mappings); for (unsigned i=0;i<DOSVM_LIMIT;i++) CHECK(!slots[i].disk_busy); }
+{ struct dosvm_ledger l; dosvm_snapshot(&l); CHECK(!l.vms && !l.pages && !l.tasks && !l.handles && !l.devices && !l.resident && !l.reserved); CHECK(used_pages==slot_storage_pages() && !heap_blocks && !handles && !tables && !scratch && !g_task_count && !g_user_mappings); for (unsigned i=0;i<DOSVM_LIMIT;i++) CHECK(!slots[i].disk_busy); }
+static void init_slot_storage(void)
+{
+    CHECK(!slots && !used_pages);
+    unsigned before = allocation_calls;
+    struct dosvm_ledger ledger;
+    dosvm_snapshot(&ledger); CHECK(!ledger.vms && !ledger.pages && !ledger.reserved);
+    CHECK(!dosvm_lookup((struct dosvm_key){1,1}) && !owner(&caller));
+    CHECK(!dosvm_task_audio_irq() && !dosvm_task_focus() && !dosvm_task_present());
+    uint32_t generation = 0;
+    CHECK(!dosvm_clock_turn(0,&generation));
+    dosvm_tick(); dosvm_disk_poll(); dosvm_task_switch(&caller);
+    CHECK(!dosvm_game_remove_reserve(1)); dosvm_game_remove_release(1);
+    struct dosvm *v = (void *)1;
+    CHECK(dosvm_create(0,&v)==-ENOMEM && !v && allocation_calls==before);
+    fail_at = allocation_calls + 1;
+    CHECK(dosvm_init()==-ENOMEM && !slots && !used_pages);
+    fail_at = 0;
+    CHECK(dosvm_init()==0 && slots);
+    uint32_t phys = V2P(slots), pages = slot_storage_pages();
+    CHECK(phys>=0x1000000 && !(phys&(PAGE_SIZE-1)) && used_pages==pages);
+    CHECK(!((uintptr_t)slots%_Alignof(struct dosvm)));
+    bool zero = true;
+    for (size_t at=0;at<sizeof(*slots)*DOSVM_LIMIT;at++) if (((uint8_t *)slots)[at]) zero = false;
+    CHECK(zero);
+    for (uint32_t p=phys/PAGE_SIZE;p<phys/PAGE_SIZE+pages;p++) CHECK(allocated[p] && page_owner[p]==MM_KERNEL);
+    before = allocation_calls;
+    struct dosvm *storage = slots;
+    CHECK(!dosvm_init() && slots==storage && allocation_calls==before);
+    dosvm_tick(); dosvm_disk_poll(); CHECK(allocation_calls==before);
+    empty();
+}
 static void destroy(struct dosvm *v, bool forced)
 { struct dosvm_key key=dosvm_key(v); CHECK(dosvm_destroy(key,forced)==0); CHECK(dosvm_destroy(key,forced)==0 && !dosvm_valid(key) && !dosvm_keyboard(key,'X') && !dosvm_irq_raise(key,0)); }
 static void line(struct dosvm *v, const char *text)
@@ -1120,7 +1159,7 @@ static void test_cleanup_errors(void)
         retained->overlay_open && used_pages && handles && tables);
     simulated_file_error=0; destroy(retained,false); empty();
     struct dosvm *v=create(); uint8_t sector[512]={7}; CHECK(!dosvm_disk_write(v,5,sector)); unsigned committed=commits;
-    fail_delete=true; CHECK(dosvm_destroy(dosvm_key(v),false)==-V86_EIO && v->info.state==DOSVM_STOPPING && !used_pages && !handles && scratch==1 && tables==1 && commits==committed+1);
+    fail_delete=true; CHECK(dosvm_destroy(dosvm_key(v),false)==-V86_EIO && v->info.state==DOSVM_STOPPING && used_pages==slot_storage_pages() && !handles && scratch==1 && tables==1 && commits==committed+1);
     fail_delete=false; destroy(v,false); empty();
     v=create(); CHECK(!dosvm_disk_write(v,5,sector)); fail_commit=true; CHECK(dosvm_destroy(dosvm_key(v),false)==-V86_EIO && v->info.data_loss && v->info.state==DOSVM_DEAD); fail_commit=false; empty();
     v=create(); fail_close=true; CHECK(dosvm_destroy(dosvm_key(v),true)==-V86_EIO && v->info.state==DOSVM_DEAD); fail_close=false; empty();
@@ -1385,7 +1424,9 @@ static void test_t23dosperf(void) {}
 #include "dosvm_dospm_test.inc"
 int main(void)
 {
-    ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram);
+    ram = aligned_alloc(PAGE_SIZE, HOST_PAGES * PAGE_SIZE); CHECK(ram);
+    memset(ram, 0, HOST_PAGES * PAGE_SIZE);
+    init_slot_storage();
     if (getenv("CIUKI_VM_ACC19")) { test_livekey(); test_acc19_idle_keyboard(); test_acc19_vga(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_VME")) { test_perfdos(); test_vme(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DOSPM")) { test_dospm(); printf("DOS PM checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }

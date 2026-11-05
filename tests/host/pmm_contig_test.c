@@ -58,6 +58,12 @@ int main(void)
     uint32_t normal_first=4096+descriptor_bytes/PAGE_SIZE;
     CHECK(normal == 12288-descriptor_bytes/PAGE_SIZE && dma > 3000);               /* 16..64 MiB; the kernel image is reserved */
     CHECK(!pmm_alloc_contig(0));
+    CHECK(!pmm_alloc_normal_run(0) && !pmm_alloc_normal_run(normal+1));
+    CHECK(zone_normal()==normal && zone_dma()==dma);
+    uint32_t permanent = pmm_alloc_normal_run(808);
+    CHECK(permanent>=0x1000000u && zone_normal()==normal-808 && zone_dma()==dma);
+    release(permanent,808);
+    CHECK(zone_normal()==normal && zone_dma()==dma && ledger_reconcile());
     CHECK(!pmm_alloc_dma_run(0,8) && !pmm_alloc_dma_run(8,0) && !pmm_alloc_dma_run(8,3) && !pmm_alloc_dma_run(3841,8));
     uint32_t isa=pmm_alloc_dma_run(8,8);
     CHECK(isa>=0x300000 && isa+32768<=0x1000000 && !(isa&32767));
@@ -87,6 +93,7 @@ int main(void)
     CHECK(!pmm_alloc_contig(normal + dma + 1) && zone_normal() == normal && zone_dma() == dma);
     uint32_t everything = pmm_alloc_contig(normal);
     CHECK(everything == normal_first*PAGE_SIZE && !zone_normal());                              /* the whole zone, to its last page */
+    CHECK(!pmm_alloc_normal_run(1) && zone_dma()==dma);
     uint32_t spill = pmm_alloc_contig(4);                                            /* NORMAL exhausted: DMA zone */
     CHECK(spill && spill < (16u << 20) && spill >= (1u << 20) && zone_dma() == dma - 4);
     release(spill, 4); release(everything, normal);
@@ -97,6 +104,7 @@ int main(void)
     uint32_t held[6144]; unsigned count = 0;
     for (unsigned i = 0; i < normal; i += 2) held[count++] = (normal_first + i) * PAGE_SIZE;
     for (unsigned i = 0; i < count; i++) { bitmap[(held[i] >> 12) >> 5] |= 1u << ((held[i] >> 12) & 31); zone_free[ZONE_NORMAL]--; ledger_alloc_page(held[i] >> 12); }
+    CHECK(!pmm_alloc_normal_run(2) && zone_normal()==normal-count && zone_dma()==dma);
     uint32_t pair = pmm_alloc_contig(2);
     CHECK(pair && pair < (16u << 20) && zone_normal() == normal - count);
     release(pair, 2);

@@ -159,7 +159,7 @@ void vmm_init(void)
     /* Tables must be reachable through the boot map (0-16 MiB). */
     kpd_phys = pmm_alloc_zone(ZONE_DMA);
     if (!kpd_phys)
-        panic("vmm: no page for the kernel directory");
+        panic("vmm: 16 MiB boot-map DMA exhausted for kernel directory; free DMA=%u pages", pmm_zone_free(ZONE_DMA));
     mm_claim(kpd_phys, 1, MM_TABLE);
     kpd = table_va(kpd_phys);
     memset(kpd, 0, PAGE_SIZE);
@@ -191,7 +191,7 @@ void vmm_init(void)
         }
         uint32_t pt = pmm_alloc_zone(ZONE_DMA);
         if (!pt)
-            panic("vmm: no page for kernel table %u", i);
+            panic("vmm: 16 MiB boot-map DMA exhausted for kernel table %u; free DMA=%u pages", i, pmm_zone_free(ZONE_DMA));
         mm_claim(pt, 1, MM_TABLE);
         memset(table_va(pt), 0, PAGE_SIZE);
         kpd[i] = pt | PTE_P | PTE_W | PTE_A;

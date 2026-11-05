@@ -34,6 +34,7 @@ fi
 if [[ ${1:-} != --dosvm ]]; then
 python3 -B "$root/tests/host/test_play_observer.py"
 python3 -B "$root/tests/host/test_kheap_limits.py"
+python3 -B "$root/tests/host/test_kernel_boot_memory.py"
 
 # f1-112: real COM arbitration, serial PnP/mouse codecs and virtual UART.
 python3 -B "$root/tests/host/test_com.py"

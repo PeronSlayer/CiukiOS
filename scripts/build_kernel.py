@@ -24,6 +24,17 @@ SRC = ROOT / "src" / "kernel"
 OUT = ROOT / "build" / "f0"
 OBJ = OUT / "obj"
 
+# arch/entry.asm maps four 4 MiB regions. core/vmm.c needs a directory and
+# every PDE 768..1022 in the non-PSE worst case. Static entry/descriptor/DF
+# tables and stacks are already in __kernel_end. Reserve another nine ISA
+# DMA pages for early drivers (ledger_test.c trial_zone_profiles), then keep
+# 2 MiB spare. See docs/validation/fx-lowmem.md before changing this budget.
+BOOT_MAP_LIMIT = 16 * 1024 * 1024
+BOOT_TABLE_PAGES = 1 + (1023 - 768)
+BOOT_OTHER_DMA_PAGES = 9
+BOOT_MIN_HEADROOM = 2 * 1024 * 1024
+KERNEL_VBASE = 0xC0000000
+
 # Keep the 4 KiB single-frame bound after f2-20's increase to 16 KiB task
 # stacks. The app controller and supervisor keep a stricter 1 KiB bound for
 # the existing storage frames, formatters and interrupt frames.
@@ -157,6 +168,34 @@ def audit(elf: Path) -> None:
     if bad:
         raise SystemExit("FPU/SIMD audit failed:\n" + "\n".join(bad[:20]))
     print("[build-kernel] FPU/SIMD audit passed")
+
+
+def check_boot_memory(kernel_end: int) -> int:
+    """Reject image growth that would consume the early DMA reserve."""
+    if not KERNEL_VBASE + 0x100000 <= kernel_end <= 0xFFFFFFFF:
+        raise SystemExit(f"boot-map guard: invalid __kernel_end=0x{kernel_end:x}")
+    physical_end = (kernel_end - KERNEL_VBASE + 4095) & ~4095
+    table_bytes = BOOT_TABLE_PAGES * 4096
+    other_bytes = BOOT_OTHER_DMA_PAGES * 4096
+    headroom = BOOT_MAP_LIMIT - physical_end - table_bytes - other_bytes
+    message = (f"__kernel_end=0x{kernel_end:08x} (physical end 0x{physical_end:08x}); "
+               f"worst-case kernel tables={BOOT_TABLE_PAGES} pages ({table_bytes} bytes), "
+               f"other early DMA={BOOT_OTHER_DMA_PAGES} pages ({other_bytes} bytes); "
+               f"remaining boot-map headroom={headroom} bytes, required={BOOT_MIN_HEADROOM} bytes "
+               f"below the {BOOT_MAP_LIMIT}-byte (16 MiB) boot-map limit")
+    if headroom < BOOT_MIN_HEADROOM:
+        raise SystemExit("boot-map guard failed: " + message +
+                         ". Move resident buffers out of image BSS into NORMAL memory.")
+    print("[build-kernel] boot-map guard passed: " + message)
+    return headroom
+
+
+def audit_boot_memory(elf: Path) -> int:
+    symbols = subprocess.check_output(["llvm-nm", "--defined-only", str(elf)], text=True)
+    ends = re.findall(r"^([0-9a-fA-F]+)\s+\S\s+__kernel_end$", symbols, re.M)
+    if len(ends) != 1:
+        raise SystemExit("boot-map guard: expected exactly one __kernel_end symbol")
+    return check_boot_memory(int(ends[0], 16))
 
 
 def main() -> int:
@@ -314,6 +353,7 @@ def main() -> int:
                                "probes_f3_probes_workloads": 5}.get(obj.stem, -1))
     run(["ld.lld", "-m", "elf_i386", "-T", str(SRC / "linker.ld"), "--no-undefined",
          "-Map", str(OUT / "VMM.map"), "-o", str(elf), *map(str, objs)])
+    audit_boot_memory(elf)
     audit(elf)
     clock_record = {"utc_epoch": epoch, "kernel_sha256": hashlib.sha256(elf.read_bytes()).hexdigest(),
                     "version": version, "version_full": full_version, "version_display": read_version()["display"]}

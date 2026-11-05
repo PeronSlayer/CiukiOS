@@ -502,7 +502,7 @@ static void test_foreign_drive_errors(void)
     struct ciuki_dosvm_command w, shut;
     unsigned stages = launch_stages, errors = launch_errors;
     CHECK(!create_window(0, "DOOM", &w));
-    CHECK(launch_stages == stages + 1 && launch_errors == errors && !launch_stage_pages);
+    CHECK(launch_stages == stages + 1 && launch_errors == errors && launch_stage_pages==slot_storage_pages());
     CHECK(strstr(last_launch_log, "[launch-stage] name=dosbox pid=10 stage=vm-create window=DOOM"));
     struct dosvm *v = dosvm_lookup((struct dosvm_key){w.id, w.generation});
     CHECK(v && v->dpmi_enabled && !strcmp(last_base, DOSVM_BUNDLED_BASE));

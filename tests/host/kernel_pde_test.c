@@ -17,6 +17,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdarg.h>
+#include <setjmp.h>
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
 #include <ciuki/mm.h>
@@ -40,7 +42,15 @@ static void host_invlpg(uint32_t va) { (void)va; }
 static uint32_t host_irq_save(void) { return 0x200; }
 static void host_irq_restore(uint32_t flags) { (void)flags; }
 void klog(const char *fmt, ...) { (void)fmt; }
-void panic(const char *fmt, ...) { printf("panic: %s\n", fmt); abort(); }
+static bool expected_panic;
+static jmp_buf panic_return;
+static char panic_message[256];
+void panic(const char *fmt, ...)
+{
+    va_list ap; va_start(ap, fmt); vsnprintf(panic_message, sizeof(panic_message), fmt, ap); va_end(ap);
+    if (expected_panic) longjmp(panic_return, 1);
+    printf("panic: %s\n", panic_message); abort();
+}
 void kpreempt_point(void) { }
 
 /* Synthetic physical memory for page tables and directories only; the
@@ -52,7 +62,14 @@ uint32_t pmm_alloc(void)
     if (next_page >= sizeof(ram)) return 0;
     uint32_t p = next_page; next_page += PAGE_SIZE; return p;
 }
-uint32_t pmm_alloc_zone(int zone) { (void)zone; return pmm_alloc(); }
+static uint32_t dma_pages_left = UINT32_MAX;
+uint32_t pmm_zone_free(int zone) { return zone==ZONE_DMA ? dma_pages_left : 0; }
+uint32_t pmm_alloc_zone(int zone)
+{
+    CHECK(zone==ZONE_DMA);
+    if (!dma_pages_left) return 0;
+    dma_pages_left--; return pmm_alloc();
+}
 void pmm_free(uint32_t phys) { (void)phys; }
 
 #undef irq_save
@@ -249,9 +266,21 @@ static void tlb_tests(void)
     CHECK(vmm_kernel_pte(KERNEL_VBASE + MIB(40)) == (MIB(40) | PTE_P | PTE_W));
     g_cpu_pse = g_cpu_pge = false; mtrr_split = 0; test_ro_start = test_ro_end = 0;
 }
+static void boot_map_exhaustion(void)
+{
+    expected_panic = true;
+    dma_pages_left = 0;
+    if (!setjmp(panic_return)) { vmm_init(); CHECK(false); }
+    CHECK(strstr(panic_message,"16 MiB boot-map DMA exhausted for kernel directory; free DMA=0 pages"));
+    dma_pages_left = 253; next_page = 0x1000;
+    if (!setjmp(panic_return)) { vmm_init(); CHECK(false); }
+    CHECK(strstr(panic_message,"kernel table 1020; free DMA=0 pages"));
+    expected_panic = false; dma_pages_left = UINT32_MAX;
+}
 int main(void)
 {
     unsigned spawn_errors, index, total; uint32_t xor;
+    boot_map_exhaustion();
     tlb_tests();
     total = replay(false, &spawn_errors, &index, &xor);
     printf("f6-21b negative control (PDE without the accessed flag): after the two spawns shared_kernel_errors=%u first=%u xor=%03x; "
