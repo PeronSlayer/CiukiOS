@@ -1061,7 +1061,9 @@ static void draw_check(struct du_canvas *c, struct du_widget *w, int focused)
         if (focused && desk_theme->focus_style == DESK_FOCUS_RING) du_focus_ring(c, (struct du_rect){bx - 2, by - 2, 16, 16});
     }
     int tx = bx + size + 6, ty = b.y + (b.h - DU_GLYPH_H) / 2;
-    if (w->disabled) du_text_disabled(c, tx, ty, w->text); else du_label(c, tx, ty, w->text, DU_INK, 1);
+    /* A disabled label keeps its mnemonic semantics: embossed, ampersand hidden, underline drawn. */
+    if (w->disabled) { du_label(c, tx + 1, ty + 1, w->text, DU_HILITE, 1); du_label(c, tx, ty, w->text, DU_GRAY, 1); }
+    else du_label(c, tx, ty, w->text, DU_INK, 1);
     if (focused && desk_theme->focus_style == DESK_FOCUS_DOTTED)
         du_dotted(c, (struct du_rect){tx - 2, ty - 3, du_label_width(w->text) + 4, DU_GLYPH_H + 7});
 }

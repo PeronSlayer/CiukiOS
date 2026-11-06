@@ -2241,7 +2241,7 @@ static void property_page(struct files_app *a)
         button->hidden=!tools; button->disabled=!a->media_defrag;
     }
     if (a->property_drive>=0 && a->backup_call && d->count>6) d->items[6].hidden=(uint8_t)!tools;
-    snprintf(d->text,sizeof(d->text),"%s",sharing ? "File and Printer Sharing for Microsoft Networks\n\nChoose Sharing Settings to share this drive or folder, set its\nshare name, comment, access type and passwords, or stop sharing.\n\nA share name ending in $ is hidden from browse lists." : tools ?
+    snprintf(d->text,sizeof(d->text),"%s",sharing ? "File and Printer Sharing for Microsoft Networks\n\nChoose Sharing... to share this drive or folder, set its\nshare name, comment, access type and passwords, or stop sharing.\n\nA share name ending in $ is hidden from browse lists." : tools ?
         (a->backup_call ? "Error-checking\nCheck Now checks this drive for errors with ScanDisk.\n\nBackup\n\n\nDefragmentation\nUse Defragment Now below." : "Error-checking\nCheck Now checks this drive for errors with ScanDisk.\n\nBackup\nBackup Now: Backup is not installed.\n\nDefragmentation\nUse Defragment Now below.") : version ? a->property_version :
         screen ? property_screen_text :
         a->property_drive>=0 ? "" : a->property_text);
