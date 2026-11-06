@@ -13,12 +13,16 @@ class PrintingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="printing-", dir=parent) as scratch:
             sources = ["tests/host/desktop/printers_test.c" if ui else "tests/host/printing_test.c", "apps/libprint/print.c"]
             if ui:
-                sources += ["apps/libdeskui/" + s + ".c" for s in ("draw", "widgets", "list", "menu", "dialog", "textarea", "icons", "icon_map", "iconx", "fileicon")]
-                sources += ["apps/desktop/compositor.c", "apps/desktop/theme.c"]
+                sources += ["apps/files/model.c", "apps/libprint/render.c", "apps/accessories/acc.c", "apps/accessories/viewer_model.c", "apps/accessories/viewer_stb.c"]
+                sources += ["apps/libdeskui/" + s + ".c" for s in ("draw", "widgets", "list", "menu", "dialog", "controls", "textarea", "icons", "icon_map", "iconx", "fileicon")]
+                sources += ["apps/desktop/compositor.c", "apps/desktop/theme.c", "apps/desktop/protocol.c"]
+                sources += ["apps/w32srv/"+n+".c" for n in ("registry","storage","defaults","directory","protocol","posix_io")]
             else:
                 sources += ["apps/libprint/render.c"]
             binary = Path(scratch) / "printing"
             flags = ["clang", "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections", "-pthread", "-I", str(ROOT / "src/kernel/include")]
+            if ui:
+                flags += ["-I", str(ROOT / "sdk/win32/include")]
             env = dict(os.environ, TMPDIR=scratch)
             if not ui:
                 flags.append("-Wl,--wrap=open")  # printing_test.c counts the library's opens

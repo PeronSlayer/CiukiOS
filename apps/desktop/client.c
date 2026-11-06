@@ -1238,7 +1238,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         int files_system=p.opcode==DESK_LAUNCH && c->program==DESK_APP_FILES && !c->taskman &&
             ((!strcmp(p.title,"control") && !strcmp(p.argument,"--panel=home")) ||
              ((!strcmp(p.title,"printers") || !strcmp(p.title,"schedtask")) && !p.argument[0]));
-        int shell_open = p.opcode==DESK_LAUNCH && c->program==DESK_APP_FILES && !c->taskman &&
+        int shell_open = p.opcode==DESK_LAUNCH && (c->program==DESK_APP_FILES || !strcmp(c->application,"printers")) && !c->taskman &&
                          !strcmp(p.title,"shell-open") && p.argument[0]=='/';
         /* fx-pif: Files' Properties of an MS-DOS program opens its PIF pages
          * (the DOS Box sheet alone, "--settings=<absolute path>"). */

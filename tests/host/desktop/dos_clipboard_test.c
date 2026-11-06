@@ -28,6 +28,19 @@ static unsigned enters,alts,keys,page=437,releases;
 static struct dosbox_key emitted[4096];
 static unsigned emitted_count;
 static int reject_at=-1;
+static int alias_failure;
+int desk_w32_dos_media(void){return 3;} /* mounted host D: is guest E: */
+int ciuki_file_info_get(const char *path,struct ciuki_file_info *out)
+{
+    if(alias_failure){errno=ENODEV;return -1;}
+    memset(out,0,sizeof(*out));out->mask=CIUKI_FILE_INFO_SHORT_NAME;
+    if(!strcmp(path,"/") || !strcmp(path,"/Games") || !strcmp(path,"/mnt/d") || !strcmp(path,"/mnt/d/Data"))out->attributes=CIUKI_ATTR_DIRECTORY;
+    const char *base=strrchr(path,'/');base=base?base+1:path;
+    if(!strcmp(base,"two words.txt"))base="TWOWOR~2.TXT";
+    snprintf(out->short_name,sizeof(out->short_name),"%s",base);
+    for(char *p=out->short_name;*p;p++)if(*p>='a' && *p<='z')*p-=32;
+    return 0;
+}
 int ciuki_surface_create(uint32_t w,uint32_t h,uint32_t f)
 {
     for (unsigned i=1;i<32;i++) if (!surfaces[i].p) {
@@ -72,6 +85,22 @@ int main(void)
 {
     uint32_t *pixels=malloc(640*480*4); assert(pixels); for (unsigned i=0;i<640*480;i++) pixels[i]=i;
     clip_init(&store); dos_clip_init(3,pixels); dos_clip_vm(1,1,9);
+    char dropped[]="build/host/g5/drop-XXXXXX";int dropped_fd=mkstemp(dropped);assert(dropped_fd>=0);
+    FILE *drop=fopen(dropped,"wb");assert(drop);
+    assert(fputs("X\nF/Games/two words.txt\nD/mnt/d/Data\n",drop)>=0 && !fclose(drop));
+    assert(!close(dropped_fd));
+    assert(!dos_clip_drop(dropped) && !strcmp((char *)state.paste,"\"D:\\GAMES\\TWOWOR~2.TXT\" \"E:\\DATA\""));
+    assert(dos_clip_drop(dropped)==-EBUSY && !enters);
+    dos_clip_policy(1);
+    for(unsigned i=0;i<200 && state.paste;i++){state.next_key=0;dos_clip_tick(1);}
+    assert(!state.paste && !enters);emitted_count=keys=0;
+    alias_failure=1;assert(dos_clip_drop(dropped)==-ENODEV && !state.paste && !keys);alias_failure=0;
+    drop=fopen(dropped,"wb");assert(drop);assert(fputs("X\nF/good.txt\nF/bad\rname.txt\n",drop)>=0 && !fclose(drop));
+    assert(dos_clip_drop(dropped)==-EINVAL && !state.paste && !keys);
+    drop=fopen(dropped,"wb");assert(drop);assert(fputs("X\nF/Network/share/file.txt\n",drop)>=0 && !fclose(drop));
+    assert(dos_clip_drop(dropped)==-EOPNOTSUPP && !state.paste);
+    assert(!unlink(dropped));dos_clip_policy(0);
+    puts("PASS fx-bc DOS file drops: quoted drive paths, no Enter, busy, invalid tail and UNC refusal");
     assert(!dos_clip_action(1) && paused && dos_clip_marking());
     state.x0=state.y0=0; state.x1=3; state.y1=1; assert(dos_clip_dirty());
     assert(!dos_clip_action(2) && !paused && !dos_clip_marking()); assert(!strcmp(du_system_clipboard_text_get(),"dog\nx"));

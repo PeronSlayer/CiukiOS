@@ -9,7 +9,7 @@ static void dnd_click(int x, int y, unsigned modifiers, int button)
     desk_shell_button(&d,button,1); desk_shell_button(&d,button,0); d.sh.modifiers=0;
 }
 static void dnd_at(const char *name, int *x, int *y)
-{ int k=named(name); assert(k>=0); *x=d.sh.icons[k].box.x+48; *y=d.sh.icons[k].box.y+30; }
+{ int k=named(name); if(k<0){fprintf(stderr,"missing desktop object: %s\n",name);for(int i=0;i<d.sh.icon_count;i++)fprintf(stderr,"  icon: %s\n",d.sh.icons[i].label);} assert(k>=0); *x=d.sh.icons[k].box.x+48; *y=d.sh.icons[k].box.y+30; }
 static int dnd_marked(const char *name) { int k=named(name); assert(k>=0); return desk_shell_icon_marked(&d,k); }
 static int dnd_count(void) { int n=0; for (int k=0;k<d.sh.icon_count;k++) n+=desk_shell_icon_marked(&d,k); return n; }
 static void dnd_move(int x, int y) { d.mouse_x=x; d.mouse_y=y; desk_shell_motion(&d); }
@@ -305,4 +305,42 @@ static void fx19_desktop_cases(void)
     desk_put32(msg.data+16,1); assert(desk_parse(&msg,0,NULL,&p) && !desk_parse(&msg,1,NULL,&p));
     desk_drop_client(&d,note); desk_drop_client(&d,files);
     puts("PASS fx-19 protocol: DRAG_BEGIN/STATUS/DROP/ACCEPT_FILES shapes, direction and ranges");
+}
+static void fx_bc_program_drop_case(void)
+{
+    close_message();
+    d.sh.cfg.icon_auto_arrange=0;d.sh.icon_scroll=0;
+    /* Win98's program-default exception must reach the real shell cursor and
+     * transfer, not only the model helper. Do not move the source program. */
+    fake_file(DESK_FOLDER "/drop-program.EXE",8,1);
+    assert(cfg_icon_move_at(&d.sh.cfg,"drop-program.EXE",d.width,d.height,800,200));dnd_files();
+    int px,py,fx,fy;dnd_at("drop-program.EXE",&px,&py);dnd_at("DndFolder",&fx,&fy);
+    dnd_click(px,py,0,1);d.now_ns+=1000000000ull;d.mouse_x=px;d.mouse_y=py;
+    desk_shell_button(&d,1,1);dnd_move(fx,fy);desk_cursor_update(&d);
+    assert(d.sh.dnd.kind==SH_DROP_ICON && d.sh.dnd.effect==FM_EFFECT_LINK && d.cursor_shape==DESK_CURSOR_DRAG_LINK);
+    desk_shell_button(&d,1,0);settle();
+    assert(fake_lookup(DESK_FOLDER "/drop-program.EXE")>=0 && fake_lookup(DESK_FOLDER "/DndFolder/Shortcut to drop-program.EXE.lnk")>=0);
+    puts("PASS fx-bc executable drop: default shortcut cursor, real link creation and original program preserved");
+}
+
+static struct desk_launch_record printer_drop_record;
+static int printer_drop_launch(struct desktop *desktop,const struct desk_launch_record *record)
+{ (void)desktop;printer_drop_record=*record;return 100; }
+static void fx_bc_printer_drop_case(void)
+{
+    close_message();dnd_files();
+    fake_file("/Programs/printers",84,0);fake_nodes[fake_lookup("/Programs/printers")].meta.exec=1;
+    struct desk_launch_record link={.label="Office Laser",.target="/Programs/printers",.arguments="\"--printer=1:Office Laser\"",.show=1};
+    uint8_t bytes[DESK_LINK_BYTES];unsigned n=desk_link_encode(&link,bytes,sizeof(bytes));assert(n);
+    assert(!fm_write_new(&fake_vfs,DESK_FOLDER "/Office Laser.lnk",bytes,n));
+    assert(cfg_icon_move_at(&d.sh.cfg,"Office Laser.lnk",d.width,d.height,800,380));command(DF_REFRESH,-1);desk_folder_changed(&d);settle();
+    int ax,ay,px,py;dnd_at("dnd-a.txt",&ax,&ay);dnd_at("Office Laser.lnk",&px,&py);
+    dnd_click(ax,ay,0,1);d.now_ns+=1000000000ull;d.mouse_x=ax;d.mouse_y=ay;
+    desk_shell_button(&d,1,1);dnd_move(px,py);desk_cursor_update(&d);
+    assert(d.sh.dnd.kind==SH_DROP_PROGRAM && d.sh.dnd.effect==FM_EFFECT_COPY && d.sh.dnd.drop_index==named("Office Laser.lnk"));
+    int (*saved)(struct desktop *,const struct desk_launch_record *)=d.v3_launch;d.v3_launch=printer_drop_launch;
+    desk_shell_button(&d,1,0);d.v3_launch=saved;settle();
+    assert(!strcmp(printer_drop_record.target,"/Programs/printers") && strstr(printer_drop_record.arguments,"--printer=1:Office Laser") && strstr(printer_drop_record.arguments,"dnd-a.txt"));
+    assert(fake_lookup(DESK_FOLDER "/dnd-a.txt")>=0 && fake_lookup(DESK_FOLDER "/Office Laser.lnk")>=0);
+    puts("PASS fx-bc desktop printer shortcut: copy-only target feedback, selected queue plus document reaches native broker, source retained");
 }

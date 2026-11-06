@@ -78,6 +78,28 @@ unsigned fm_drop_effect(int source_volume, int target_volume, unsigned keys, uns
     return allowed & wanted ? wanted : FM_EFFECT_NONE;
 }
 
+unsigned fm_drop_items_effect(char *const *paths, const char *types, unsigned count,
+                              int target_volume, unsigned keys, unsigned allowed)
+{
+    if (!paths || !types || !count) return FM_EFFECT_NONE;
+    if (!(keys & (FM_KEY_CTRL | FM_KEY_SHIFT | FM_KEY_ALT)) && target_volume && (allowed & FM_EFFECT_LINK)) {
+        unsigned programs = 0;
+        for (unsigned i = 0; i < count; i++) {
+            if (!paths[i] || types[i] != 'F') break;
+            const char *name = fm_basename(paths[i]), *ext = strrchr(name, '.');
+            int program = ext && (!compare(ext,".exe") || !compare(ext,".com") ||
+                                  !compare(ext,".bat") || !compare(ext,".pif"));
+            /* Installed native executables have no extension. Never inspect
+             * file contents from the pointer-motion path. */
+            if (!program && !strncmp(paths[i],"/Programs/",10) && !strchr(paths[i]+10,'/')) program = 1;
+            if (!program) break;
+            programs++;
+        }
+        if (programs == count) return FM_EFFECT_LINK;
+    }
+    return fm_drop_effect(fm_volume(paths[0]),target_volume,keys,allowed);
+}
+
 int fm_drop_check(char *const *sources, unsigned count, const char *destination, unsigned effect)
 {
     if (!count || !destination || destination[0] != '/') return -EINVAL;

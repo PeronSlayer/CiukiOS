@@ -74,11 +74,11 @@ class InstallerShellTests(unittest.TestCase):
             self.assertEqual(actual,expected['files'])
             self.assertEqual((root/'spawn.txt').read_text().splitlines(),expected['spawns'])
             link = (root/'C/WINDOWS/Desktop/Fixture.lnk').read_bytes()
-            self.assertEqual(link[:8],b'CIUKLNK3')
+            self.assertIn(link[:8],(b'CIUKLNK3',b'CIUKLNK4'))
             self.assertEqual(struct.unpack_from('<Ii',link,8),(3,-3))
             self.assertEqual(struct.unpack_from('<I',link,36),(0x0646,))
             lengths = struct.unpack_from('<5I',link,16)
-            at,fields = 40,[]
+            at,fields = (72 if link[:8]==b'CIUKLNK4' else 40),[]
             for n in lengths:
                 fields.append(link[at:at+n].decode('utf-8'))
                 at += n
@@ -94,7 +94,8 @@ class InstallerShellTests(unittest.TestCase):
         record = shell.build(self.out,0x73000000,flags)
         pe = census.inspect((self.out/record['path']).read_bytes())
         exports = {name for e in pe['exports'] for name in e['names']}
-        for name in ('SHFileOperationA','SHGetFolderPathA','ShellExecuteExA','DllGetClassObject','SHGetMalloc'):
+        for name in ('SHFileOperationA','SHGetFolderPathA','ShellExecuteExA','DllGetClassObject','SHGetMalloc',
+                     'DragQueryFileW','DragQueryPoint'):
             self.assertIn(name,exports)
         source = self.out/'layout.c'
         source.write_text('#include <w32/shell.h>\n'

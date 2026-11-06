@@ -14,6 +14,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <sys/file.h>
+#include <time.h>
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wmacro-redefined"
 #include "host.h"
@@ -173,6 +174,29 @@ HANDLE W32API FindFirstFileA(const char *w,WIN32_FIND_DATAA *d){
   struct find *f=calloc(1,sizeof(*f));assert(f);strcpy(f->path,p);f->dir=opendir(p);
   if(!f->dir || !next(f,d)){if(f->dir)closedir(f->dir);free(f);return K32_INVALID;}return f;
 }
+static int wide_path(const WCHAR *w,char out[260])
+{ return shell_ansi(w,out,260); }
+HANDLE W32API CreateFileW(const WCHAR *w,DWORD a,DWORD share,SECURITY_ATTRIBUTES *sa,DWORD d,DWORD flags,HANDLE t)
+{ char p[260];return wide_path(w,p)?CreateFileA(p,a,share,sa,d,flags,t):K32_INVALID; }
+DWORD W32API GetFileAttributesW(const WCHAR *w)
+{ char p[260];return wide_path(w,p)?GetFileAttributesA(p):~0u; }
+BOOL W32API GetFileInformationByHandle(HANDLE h,BY_HANDLE_FILE_INFORMATION *out)
+{
+  struct stat st;if(fstat((int)(intptr_t)h-16,&st))return fail();
+  memset(out,0,sizeof(*out));out->attributes=S_ISDIR(st.st_mode)?16:128;
+  out->serial=(DWORD)st.st_dev;out->index_low=(DWORD)st.st_ino;out->index_high=(DWORD)((uint64_t)st.st_ino>>32);
+  out->size_low=(DWORD)st.st_size;out->size_high=(DWORD)((uint64_t)st.st_size>>32);out->links=1;
+  uint64_t ft=host_find_filetime?host_find_filetime:(1791700000ull+11644473600ull)*10000000ull;
+  out->write.low=(DWORD)ft;out->write.high=(DWORD)(ft>>32);return 1;
+}
+static void wide_find(const WIN32_FIND_DATAA *a,WIN32_FIND_DATAW *w)
+{ memset(w,0,sizeof(*w));w->attributes=a->attributes;w->write=a->write;w->creation=a->creation;w->size_low=a->size_low;w->size_high=a->size_high;assert(shell_wide(a->name,w->name,260)); }
+HANDLE W32API FindFirstFileW(const WCHAR *w,WIN32_FIND_DATAW *out)
+{ char p[260];WIN32_FIND_DATAA a;if(!wide_path(w,p))return K32_INVALID;HANDLE h=FindFirstFileA(p,&a);if(h!=K32_INVALID)wide_find(&a,out);return h; }
+BOOL W32API FindNextFileW(HANDLE h,WIN32_FIND_DATAW *out)
+{ WIN32_FIND_DATAA a;if(!next(h,&a))return 0;wide_find(&a,out);return 1; }
+DWORD W32API GetTickCount(void)
+{ struct timespec t;assert(!clock_gettime(CLOCK_MONOTONIC,&t));return (DWORD)((uint64_t)t.tv_sec*1000+t.tv_nsec/1000000); }
 BOOL W32API FindNextFileA(HANDLE h,WIN32_FIND_DATAA *d){return next(h,d);}
 BOOL W32API FindClose(HANDLE h){struct find *f=h;closedir(f->dir);free(f);return 1;}
 int W32API MessageBoxA(HANDLE w,const char *text,const char *title,DWORD flags){(void)w;(void)text;(void)title;(void)flags;return host_cancel?2:1;}
@@ -225,7 +249,14 @@ BOOL W32API CiukiShellOpenFolder(HWND h,const char *path){
   strcpy(host_folder_launch[host_folder_launches++],path);return 1;
 }
 HANDLE W32API GetModuleHandleA(const char *name){(void)name;return 0;}
-void *W32API GetProcAddress(HANDLE h,const char *name){(void)h;(void)name;return 0;}
+char host_link_selection[260];unsigned host_link_dialogs;
+#include "../../../../sdk/win32/shell/link_dialog.h"
+static BOOL W32API host_choose_link(struct link_openfile *o)
+{ host_link_dialogs++;assert(o->size>=sizeof(*o) && o->max_file==260);return !host_cancel && host_link_selection[0] && shell_wide(host_link_selection,o->file,o->max_file); }
+HANDLE W32API LoadLibraryExA(const char *name,HANDLE file,DWORD flags)
+{ (void)file;(void)flags;return !strcmp(name,"comdlg32.dll")?(HANDLE)1:0; }
+BOOL W32API FreeLibrary(HANDLE library){(void)library;return 1;}
+void *W32API GetProcAddress(HANDLE h,const char *name){(void)h;return !strcmp(name,"GetOpenFileNameW")?(void *)host_choose_link:0;}
 void w32_report_refusal(uint32_t why,const char *name,uint32_t code){(void)name;assert(why==W32_REFUSE_MSI && code==120);host_refusals++;}
 void *w32r_alloc(uint32_t n){return malloc(n?n:1);}
 void w32r_free(void *p){free(p);}

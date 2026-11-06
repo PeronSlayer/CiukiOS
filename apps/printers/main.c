@@ -3,12 +3,19 @@
 #include "../libdeskui/deskui.h"
 #include "../libdeskui/job.h"
 #include "../accessories/acc.h"
+#include "../accessories/viewer.h"
+#include "../files/operations.h"
+#include "../desktop/profile.h"
+#include <fcntl.h>
+#include <unistd.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
 
-enum { LIST=1,JOBS,ADD,DEFAULT,PRINTER_PAUSE,PURGE,PAUSE,RESUME,CANCEL,STATUS,NAME,PORT,DRIVER,FINISH,BACK,INTRO };
+enum { LIST=1,JOBS,ADD,DEFAULT,PRINTER_PAUSE,PURGE,PAUSE,RESUME,CANCEL,STATUS,NAME,PORT,DRIVER,FINISH,BACK,INTRO,PRINT_DROP,SHORTCUT };
 struct printers {
     struct du_window window;
     struct du_ui ui;
@@ -23,7 +30,110 @@ struct printers {
     int command,error,wizard;
     unsigned selected,id,driver;
     char name[64],port[CP_PATH];
+    char **drop_paths;
+    unsigned drop_count,drop_submitted;
+    char **handlers;
+    unsigned handler_count,handler_next;
+    uint32_t pending_serial;
+    int requested,close_pending;
+    char requested_name[64];
+    char shortcut[FM_PATH];
+    int (*dispatch)(struct printers *,const char *);
 };
+static void message(struct du_window *,const struct desk_packet *,void *);
+static int launch_handler(struct printers *a,const char *path)
+{
+    size_t n=strlen(path);if(n>DESK_ARG_MAX)return -ENAMETOOLONG;
+    struct ciuki_message m;desk_message(&m,DESK_LAUNCH,(unsigned)(26+n));
+    if(!++a->window.request_serial)++a->window.request_serial;
+    desk_put32(m.data+4,a->window.request_serial);desk_put32(m.data+8,10);
+    memcpy(m.data+12,"shell-open",10);desk_put32(m.data+22,(uint32_t)n);memcpy(m.data+26,path,n);
+    if(du_window_queue(&a->window,&m))return -errno;
+    a->pending_serial=a->window.request_serial;return 0;
+}
+static int write_record(const char *path,const struct desk_launch_record *r)
+{
+    uint8_t *bytes=malloc(DESK_LINK_BYTES);if(!bytes)return -ENOMEM;
+    unsigned n=desk_link_encode(r,bytes,DESK_LINK_BYTES);int e=n?0:-EINVAL;
+    int fd=e?-1:open(path,O_WRONLY|O_CREAT|O_EXCL,0600);if(!e && fd<0)e=-errno;
+    if(fd>=0){
+        unsigned at=0;while(!e && at<n){ssize_t done=write(fd,bytes+at,n-at);if(done<0){if(errno==EINTR)continue;e=-errno;}else if(!done)e=-EIO;else at+=(unsigned)done;}
+        if(!e && fsync(fd))e=-errno;
+        if(close(fd) && !e)e=-errno;
+        if(e)unlink(path);
+    }
+    free(bytes);return e;
+}
+static int stage_handler(struct printers *a,const struct desk_launch_record *r)
+{
+    char path[256];int n=snprintf(path,sizeof(path),"%s/printto-%u-%u.lnk",profile_temp(),(unsigned)getpid(),a->handler_count);
+    if(n<0 || (unsigned)n>=sizeof(path) || (unsigned)n>DESK_ARG_MAX)return -ENAMETOOLONG;
+    int e=write_record(path,r);if(e)return e;
+    char *copy=strdup(path);if(!copy){unlink(path);return -ENOMEM;}
+    a->handlers[a->handler_count++]=copy;return 0;
+}
+static int create_shortcut(struct printers *a)
+{
+    char directory[200];if(!profile_folder(directory,sizeof(directory),"Desktop"))snprintf(directory,sizeof(directory),"%s/Desktop",profile_home());
+    if(a->selected>=CP_PRINTERS)return -ENODEV;
+    const struct cp_printer *p=&a->config.printers[a->selected];
+    if(!p->present || strchr(p->name,'"'))return -EINVAL;
+    struct desk_launch_record *r=calloc(1,sizeof(*r));if(!r)return -ENOMEM;
+    snprintf(r->label,sizeof(r->label),"%s",p->name);strcpy(r->target,"/Programs/printers");r->show=1;
+    snprintf(r->arguments,sizeof(r->arguments),"\"--printer=%u:%s\"",a->selected,p->name);
+    char name[64];snprintf(name,sizeof(name),"%s",p->name);
+    for(char *q=name;*q;q++)if(strchr("/\\:*?<>|",*q) || (unsigned char)*q<32)*q='_';
+    int e=-EEXIST;
+    for(unsigned i=0;i<1000 && e==-EEXIST;i++){
+        if(i)snprintf(a->shortcut,sizeof(a->shortcut),"%s/%s (%u).lnk",directory,name,i);
+        else snprintf(a->shortcut,sizeof(a->shortcut),"%s/%s.lnk",directory,name);
+        e=write_record(a->shortcut,r);
+    }
+    free(r);return e;
+}
+static void drop_free(struct printers *a)
+{
+    for(unsigned i=0;i<a->drop_count;i++)free(a->drop_paths[i]);
+    free(a->drop_paths);a->drop_paths=NULL;a->drop_count=0;
+    for(unsigned i=0;i<a->handler_count;i++){unlink(a->handlers[i]);free(a->handlers[i]);}
+    free(a->handlers);a->handlers=NULL;a->handler_count=a->handler_next=0;a->pending_serial=0;
+}
+static int print_file(struct printers *a,const char *path)
+{
+    struct stat source;if(stat(path,&source))return -1;
+    if(!S_ISREG(source.st_mode)){errno=EINVAL;return -1;}
+    const struct cp_printer *printer=&a->config.printers[a->selected];
+    if(printer->driver>CP_PCL){errno=EINVAL;return -1;}
+    struct desk_launch_record *handler=calloc(1,sizeof(*handler));if(!handler){errno=ENOMEM;return -1;}
+    int registered=fm_printto(path,printer->name,"CiukiOS native",printer->port,handler);
+    if(!registered){int e=stage_handler(a,handler);free(handler);if(e){errno=-e;return -1;}return 1;}
+    free(handler);
+    if(registered!=-ENOENT && registered!=-ENOEXEC && registered!=-ENOSYS && registered!=-EPIPE){errno=-registered;return -1;}
+    const char *ext=strrchr(path,'.');int image=viewer_is_image_name(path);
+    int text=ext && (!strcasecmp(ext,".txt") || !strcasecmp(ext,".log") ||
+        !strcasecmp(ext,".ini") || !strcasecmp(ext,".csv") || !strcasecmp(ext,".md"));
+    if(!image && !text){errno=EOPNOTSUPP;return -1;}
+    FILE *f=fopen(path,"rb");if(!f)return -1;
+    struct stat st;int e=0;
+    if(fstat(fileno(f),&st))e=errno;
+    else if(!S_ISREG(st.st_mode))e=EINVAL;
+    else if(st.st_size<0 || (uint64_t)st.st_size>CP_MAX_BYTES)e=EFBIG;
+    size_t n=e?0:(size_t)st.st_size;uint8_t *data=e?NULL:malloc(n?n:1);
+    if(!e && !data)e=ENOMEM;
+    if(!e && (fread(data,1,n,f)!=n || ferror(f)))e=EIO;
+    if(fclose(f) && !e)e=EIO;
+    int result=-1;
+    if(!e && image){
+        struct viewer_image im={0};int decoded=viewer_decode(data,n,path,&im);
+        if(decoded)e=-decoded;
+        else {result=cp_submit_image(a->root,a->selected,acc_basename(path),im.pixels,(unsigned)im.width,(unsigned)im.height,NULL,NULL);if(result<0)e=errno;}
+        viewer_free(&im);
+    }else if(!e){
+        if(memchr(data,0,n))e=EILSEQ;
+        else {result=cp_submit_text(a->root,a->selected,acc_basename(path),data,n,NULL,NULL);if(result<0)e=errno;}
+    }
+    free(data);if(e)errno=e;return result<0?-1:0;
+}
 static void background(void *v)
 {
     struct printers *a=v;int e=0;
@@ -36,6 +146,19 @@ static void background(void *v)
     case RESUME:e=cp_job_control(a->root,a->id,CP_RESUME);break;
     case CANCEL:e=cp_job_control(a->root,a->id,CP_CANCEL);break;
     case FINISH:e=cp_add_printer(a->root,a->name,a->port,a->driver,NULL);break;
+    case SHORTCUT:e=create_shortcut(a);if(e)errno=-e;break;
+    case PRINT_DROP:
+        a->drop_submitted=0;
+        if(cp_config_load(a->root,&a->config)){e=-1;break;}
+        if(a->selected>=CP_PRINTERS || !a->config.printers[a->selected].present ||
+           (a->requested && strcmp(a->requested_name,a->config.printers[a->selected].name))){errno=ENODEV;e=-1;break;}
+        a->handlers=calloc(a->drop_count,sizeof(*a->handlers));if(!a->handlers){errno=ENOMEM;e=-1;break;}
+        for(unsigned i=0;i<a->drop_count;i++){
+            int printed=print_file(a,a->drop_paths[i]);
+            if(printed<0){e=-1;break;}
+            if(printed!=1)a->drop_submitted++;
+        }
+        break;
     }
     a->error=e?errno:0;
     if(cp_config_load(a->root,&a->loaded_config)){a->error=errno;return;}
@@ -45,7 +168,7 @@ static void background(void *v)
 }
 static void schedule(struct printers *a,int command)
 {
-    if(a->work.started)return;a->command=command;
+    if(a->work.started || a->handlers)return;a->command=command;
     int e=du_job_start_ui(&a->work,background,a,&a->ui);
     if(e)du_set_text(du_get(&a->ui,STATUS),"Cannot start print queue worker.");
 }
@@ -58,7 +181,8 @@ static void refresh(struct printers *a)
         a->printer_items[k].text[0]=a->labels[k];a->printer_items[k].text[1]=a->config.printers[i].port;
     }
     struct du_widget *w=du_get(&a->ui,LIST);w->items=a->printer_items;w->count=a->printers;if(w->active>=w->count)w->active=0;
-    if(a->printers)a->selected=a->printer_ids[w->active];
+    if(a->requested)for(unsigned i=0;i<a->printers;i++)if(a->printer_ids[i]==a->selected)w->active=i;
+    if(a->printers && !a->requested)a->selected=a->printer_ids[w->active];
     unsigned n=0;
     for(unsigned i=0;i<a->count;i++)if(a->jobs[i].printer==a->selected){
         snprintf(a->job_labels[n],sizeof(a->job_labels[n]),"%u",a->jobs[i].id);
@@ -72,6 +196,7 @@ static void refresh(struct printers *a)
 static void wizard(struct printers *a,int show)
 {
     a->wizard=show;
+    du_get(&a->ui,SHORTCUT)->hidden=show;
     for(int id=LIST;id<=CANCEL;id++){struct du_widget *w=du_get(&a->ui,id);if(w)w->hidden=show;}
     for(int id=NAME;id<=INTRO;id++){struct du_widget *w=du_get(&a->ui,id);if(w)w->hidden=!show;}
     if(show){du_set_text(du_get(&a->ui,NAME),"My Printer");du_set_text(du_get(&a->ui,PORT),"/dev/lpt0");a->driver=CP_TEXT;du_set_text(du_get(&a->ui,DRIVER),"Driver: Generic Text");}
@@ -80,9 +205,27 @@ static void wizard(struct printers *a,int show)
 static void event(struct du_ui *u,const struct du_event *e,void *v)
 {
     struct printers *a=v;
+    if(e->type==DU_EV_DROPFILES){
+        if(a->work.started || a->handlers || a->wizard || u->dialog.kind){du_set_text(du_get(u,STATUS),"Finish the current printer operation before dropping documents.");return;}
+        struct du_widget *list=du_get(u,LIST);int hit=du_list_hit(list,e->x,e->y);
+        if(!du_contains(du_list_body(list),e->x,e->y) || hit<0 || (unsigned)hit>=a->printers){du_set_text(du_get(u,STATUS),"Drop documents onto a printer in the list.");return;}
+        char path[DU_TEXT_MAX];int folder=0,n=du_drop_entry(0,path,sizeof(path),&folder);
+        if(n<=0 || n>128){du_set_text(du_get(u,STATUS),"Cannot read the dropped documents (maximum 128).");return;}
+        a->drop_paths=calloc((unsigned)n,sizeof(*a->drop_paths));if(!a->drop_paths)return;
+        for(int i=0;i<n;i++){
+            if(du_drop_entry((unsigned)i,path,sizeof(path),&folder)!=n || folder || !path[0] || strlen(path)>=sizeof(path)-1 || !(a->drop_paths[i]=strdup(path))){
+                drop_free(a);du_set_text(du_get(u,STATUS),"Drop files only; folders and unreadable paths cannot be printed.");return;
+            }
+            a->drop_count++;
+        }
+        list->active=hit;du_focus(u,LIST);du_invalidate(u,list->box);
+        a->requested=0;a->selected=a->printer_ids[hit];schedule(a,PRINT_DROP);
+        if(!a->work.started)drop_free(a);
+        return;
+    }
     if(e->type==DU_EV_TICK){if(!a->wizard)schedule(a,0);return;}
-    if(e->type==DU_EV_SELECT && e->id==LIST && !a->work.started){refresh(a);return;}
-    if(e->type!=DU_EV_ACTIVATE || a->work.started)return;
+    if(e->type==DU_EV_SELECT && e->id==LIST && !a->work.started && !a->handlers){a->requested=0;refresh(a);return;}
+    if(e->type!=DU_EV_ACTIVATE || a->work.started || a->handlers)return;
     if(e->id==ADD){wizard(a,1);return;}
     if(e->id==BACK){wizard(a,0);return;}
     if(e->id==DRIVER){static const char *const names[]={"Driver: Generic Text","Driver: PostScript","Driver: PCL 5"};a->driver=(a->driver+1)%3;du_set_text(du_get(u,DRIVER),names[a->driver]);return;}
@@ -96,7 +239,46 @@ static void event(struct du_ui *u,const struct du_event *e,void *v)
     schedule(a,e->id);
 }
 static void idle(void *v)
-{struct printers *a=v;if(du_job_ready(&a->work)){du_job_finish(&a->work);a->config=a->loaded_config;a->count=a->loaded_count;memcpy(a->jobs,a->loaded_jobs,a->count*sizeof(a->jobs[0]));refresh(a);}}
+{
+    struct printers *a=v;
+    if(du_job_ready(&a->work)){
+        du_job_finish(&a->work);a->config=a->loaded_config;a->count=a->loaded_count;memcpy(a->jobs,a->loaded_jobs,a->count*sizeof(a->jobs[0]));refresh(a);
+        if(a->command==PRINT_DROP){
+            char status[256];snprintf(status,sizeof(status),"%u of %u document(s) queued%s%s",a->drop_submitted,a->drop_count,a->error?": ":".",a->error?strerror(a->error):"");
+            du_set_text(du_get(&a->ui,STATUS),status);
+            if(!a->handler_count)drop_free(a);
+        }
+    }
+    if(!a->work.started && a->handlers && !a->pending_serial){
+        if(a->handler_next<a->handler_count){
+            int e=a->dispatch(a,a->handlers[a->handler_next]);
+            if(e && e!=-EAGAIN){a->error=-e;a->handler_next++;}
+        }else{
+            char text[256];snprintf(text,sizeof(text),"%u of %u document(s) submitted%s%s",a->drop_submitted,a->drop_count,a->error?": ":".",a->error?strerror(a->error):"");
+            du_set_text(du_get(&a->ui,STATUS),text);drop_free(a);
+        }
+    }
+    if(a->close_pending && !a->work.started && !a->handlers){a->close_pending=0;du_window_close(&a->window);}
+}
+static void message(struct du_window *w,const struct desk_packet *p,void *v)
+{
+    (void)w;struct printers *a=v;
+    if(p->opcode!=DESK_TASK_RESULT || p->request!=DESK_LAUNCH || !a->pending_serial || p->serial!=a->pending_serial)return;
+    if(p->result<0)a->error=-p->result;else a->drop_submitted++;
+    a->pending_serial=0;a->handler_next++;
+}
+static int close_request(struct du_window *w,void *v)
+{
+    (void)w;struct printers *a=v;
+    if(a->work.started || a->handlers){a->close_pending=1;du_set_text(du_get(&a->ui,STATUS),"Wait for the current printer operation to finish.");return 0;}
+    return 1;
+}
+static int query_end_session(struct du_window *w,uint32_t flags,void *v)
+{
+    (void)w;(void)flags;struct printers *a=v;
+    if(a->work.started || a->handlers){du_set_text(du_get(&a->ui,STATUS),"Wait for the current printer operation to finish.");return DU_SESSION_VETO;}
+    return DU_SESSION_AGREE;
+}
 static void setup(struct printers *a)
 {
     struct du_ui *u=&a->ui;u->event=event;u->user=a;
@@ -104,7 +286,8 @@ static void setup(struct printers *a)
     du_add(u,DU_BUTTON,ADD,(struct du_rect){12,120,116,26},"Add Printer...");
     du_add(u,DU_BUTTON,DEFAULT,(struct du_rect){136,120,120,26},"Set as Default");
     du_add(u,DU_BUTTON,PRINTER_PAUSE,(struct du_rect){264,120,164,26},"Pause / Resume Printer");
-    du_add(u,DU_BUTTON,PURGE,(struct du_rect){436,120,140,26},"Purge Queue");
+    du_add(u,DU_BUTTON,PURGE,(struct du_rect){436,120,100,26},"Purge Queue");
+    du_add(u,DU_BUTTON,SHORTCUT,(struct du_rect){544,120,104,26},"Shortcut");
     w=du_add(u,DU_LISTVIEW,JOBS,(struct du_rect){12,158,636,174},"");w->view=DU_DETAILS;w->column_count=3;w->columns[0]=(struct du_column){"Job",48,0};w->columns[1]=(struct du_column){"Document",300,0};w->columns[2]=(struct du_column){"Status / bytes",260,0};
     du_add(u,DU_BUTTON,PAUSE,(struct du_rect){12,342,100,26},"Pause Job");du_add(u,DU_BUTTON,RESUME,(struct du_rect){120,342,100,26},"Resume Job");du_add(u,DU_BUTTON,CANCEL,(struct du_rect){228,342,100,26},"Cancel Job");
     du_add(u,DU_LABEL,STATUS,(struct du_rect){12,382,636,34},"Reading print queue...");
@@ -115,10 +298,28 @@ static void setup(struct printers *a)
 }
 int main(int argc,char **argv)
 {
-    int channel,test;const char *path;if(acc_args(argc,argv,"printers",&channel,&test,&path)||path)return 2;
     struct printers *a=calloc(1,sizeof(*a));if(!a)return 1;
-    if(du_window_open(&a->window,&a->ui,channel,660,430,"Printers")){free(a);return 1;}
-    setup(a);
-    wizard(a,0);du_timer_start(&a->ui,1,1000000000ull,1);schedule(a,0);
-    int r=du_run(&a->window,idle,a);du_job_finish(&a->work);du_window_destroy(&a->window);free(a);return r<0;
+    int channel=3;
+    for(int i=1;i<argc;i++){
+        if(!strncmp(argv[i],"--channel-fd=",13)){char *end;long n=strtol(argv[i]+13,&end,10);if(*end || n<3 || n>=128){free(a);return 2;}channel=(int)n;}
+        else if(!strcmp(argv[i],"--test=printers"))continue;
+        else if(!strncmp(argv[i],"--printer=",10)){
+            char *end;unsigned long n=strtoul(argv[i]+10,&end,10);
+            if(a->requested || end==argv[i]+10 || *end!=':' || !end[1] || strlen(end+1)>=sizeof(a->requested_name) || n>=CP_PRINTERS){free(a);return 2;}
+            a->requested=1;a->selected=(unsigned)n;strcpy(a->requested_name,end+1);
+        }else if(argv[i][0]=='-'){drop_free(a);free(a);return 2;}
+        else {
+            char path[FM_PATH];if(a->drop_count==128 || acc_native_path(argv[i],path,sizeof(path))<0){drop_free(a);free(a);return 2;}
+            char **paths=realloc(a->drop_paths,(a->drop_count+1)*sizeof(*paths));if(!paths){drop_free(a);free(a);return 1;}
+            a->drop_paths=paths;a->drop_paths[a->drop_count]=strdup(path);if(!a->drop_paths[a->drop_count]){drop_free(a);free(a);return 1;}a->drop_count++;
+        }
+    }
+    extern uint32_t files_registry_exchange(const void *,uint32_t,void *,uint32_t,uint32_t *);
+    fm_registry_exchange=files_registry_exchange;
+    a->dispatch=launch_handler;
+    if(du_window_open(&a->window,&a->ui,channel,660,430,"Printers")){drop_free(a);free(a);return 1;}
+    setup(a);a->window.message=message;a->window.close_request=close_request;a->window.query_end_session=query_end_session;a->window.user=a;
+    du_window_accept_files(&a->window,1);
+    wizard(a,0);du_timer_start(&a->ui,1,1000000000ull,1);schedule(a,a->drop_count?PRINT_DROP:0);
+    int r=du_run(&a->window,idle,a);du_job_finish(&a->work);drop_free(a);du_window_destroy(&a->window);free(a);return r<0;
 }

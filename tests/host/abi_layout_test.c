@@ -34,6 +34,40 @@ _Static_assert(sizeof(((struct ciuki_system_font *)0)->leaf)==128,"ciuki_system_
 #include "../../sdk/win32/include/w32/gdi32.h"
 /* fx-t20-w32api: existing fixed-width time records and new declarations. */
 #include "../../sdk/win32/include/w32/kernel32.h"
+/* fx-bc: private cross-DLL OPENFILENAME v4, with every field checked on
+ * the target compile and the sandbox's native-width fallback. */
+#include "../../sdk/win32/shell/link_dialog.h"
+_Static_assert(sizeof(struct link_openfile)==(sizeof(void *)==4?76:136),"link OpenFile size");
+_Static_assert(_Alignof(struct link_openfile)==sizeof(void *),"link OpenFile alignment");
+#define LINK_FIELD(field,target,native) _Static_assert(__builtin_offsetof(struct link_openfile,field)==(sizeof(void *)==4?(target):(native)),"link OpenFile." #field)
+LINK_FIELD(size,0,0);
+LINK_FIELD(owner,4,8);
+LINK_FIELD(instance,8,16);
+LINK_FIELD(filter,12,24);
+LINK_FIELD(custom,16,32);
+LINK_FIELD(max_custom,20,40);
+LINK_FIELD(filter_index,24,44);
+LINK_FIELD(file,28,48);
+LINK_FIELD(max_file,32,56);
+LINK_FIELD(file_title,36,64);
+LINK_FIELD(max_title,40,72);
+LINK_FIELD(directory,44,80);
+LINK_FIELD(title,48,88);
+LINK_FIELD(flags,52,96);
+LINK_FIELD(file_offset,56,100);
+LINK_FIELD(extension_offset,58,102);
+LINK_FIELD(extension,60,104);
+LINK_FIELD(data,64,112);
+LINK_FIELD(hook,68,120);
+LINK_FIELD(template_name,72,128);
+#undef LINK_FIELD
+#include "../../sdk/win32/include/w32/shell_exports.h"
+/* fx-bc: the new HDROP query exports carry no new wire records/constants. */
+#define ABI_SHELL_EXPORT(name) ABI_SHELL_EXPORT_##name = 1,
+enum { W32_SHELL_EXPORTS(ABI_SHELL_EXPORT) };
+#undef ABI_SHELL_EXPORT
+_Static_assert(ABI_SHELL_EXPORT_DragQueryFileW==1,"DragQueryFileW platform forwarding");
+_Static_assert(ABI_SHELL_EXPORT_DragQueryPoint==1,"DragQueryPoint platform forwarding");
 _Static_assert(sizeof(SYSTEMTIME)==16,"SYSTEMTIME size");
 _Static_assert(_Alignof(SYSTEMTIME)==2,"SYSTEMTIME alignment");
 _Static_assert(__builtin_offsetof(SYSTEMTIME,year)==0,"SYSTEMTIME.year");

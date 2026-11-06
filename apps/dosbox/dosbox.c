@@ -745,6 +745,8 @@ int main(int argc, char **argv)
         if (ciuki_dosvm(CIUKI_DOSVM_BACKGROUND,&c)) goto done;
         if (db_policy(&window,id,generation)) goto done;
     }
+    desk_message(&m,DESK_ACCEPT_FILES,8);desk_put32(m.data+4,1);
+    if(send_packet(channel,&m))goto done;
     int running = 1, fullscreen = 0, fullscreen_painted = 0, fullscreen_seen = 0;
     int returned_seen=0, kept_early=0;
     uint32_t ack_serial=0, ack_wait=0; uint64_t ack_until=0; unsigned ack_ahead=0;
@@ -828,6 +830,13 @@ int main(int argc, char **argv)
             } else if (packet.opcode == DESK_CONFIGURE) {
                 if (packet.width != CIUKI_DOSVM_WIDTH || packet.height != CIUKI_DOSVM_HEIGHT) goto done;
                 configured = 1;
+                desk_message(&m,DESK_ACCEPT_FILES,8);desk_put32(m.data+4,1);
+                if(send_packet(channel,&m))goto done;
+            } else if (packet.opcode == DESK_DROP_FILES) {
+                int e=!id || failure || loading || fullscreen || window.properties || window.font_menu ||
+                    autorun_next<autorun_count ? -EBUSY : dos_clip_drop(DESK_DRAG_FILE);
+                db_notice(&window,e ? "Cannot insert dropped paths now. Finish the current input or check the guest code page." :
+                    "Dropped paths inserted. Press Enter when the command is ready.");
             } else if (packet.opcode == DESK_PING) {
                 desk_message(&m, DESK_PONG, 8); desk_put32(m.data + 4, packet.serial);
                 if (send_packet(channel, &m)) goto done;

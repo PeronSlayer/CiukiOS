@@ -14,7 +14,9 @@ class ClipboardTests(unittest.TestCase):
                         "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
                         "-fno-sanitize-recover=all", "-ffunction-sections", "-fdata-sections", "-pthread",
                         "-Wl,--gc-sections", "-I", str(ROOT / "src/kernel/include"),
+                        "-I", str(ROOT / "sdk/win32/include"),
                         "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"),
+                        *(["-include", str(ROOT/"tests/host/desktop/replay_base.h")] if name=="clipboard-dos-test" else []),
                         *[str(ROOT / s) for s in sources], "-o", str(binary)], check=True)
         subprocess.run([str(binary)], check=True)
 
@@ -32,7 +34,7 @@ class ClipboardTests(unittest.TestCase):
                      "apps/libdeskui/clipboard.c", "tests/host/desktop/paint_clipboard_test.c"])
 
     def test_dos_window(self):
-        self.harness("clipboard-dos-test", ["apps/desktop/protocol.c", "apps/libdeskui/clipstore.c",
+        self.harness("clipboard-dos-test", ["apps/desktop/protocol.c", "apps/desktop/win32_launch.c", "apps/libdeskui/clipstore.c",
                      "apps/libdeskui/clipboard.c", "tests/host/desktop/dos_clipboard_test.c"])
 
     def test_store_and_clients(self):

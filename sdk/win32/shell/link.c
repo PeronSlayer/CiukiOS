@@ -9,7 +9,7 @@ struct interface {const void *const *vt;struct link *owner;};
 struct link {
   struct interface a,w,p;
   ULONG refs;BOOL dirty;DWORD show;LONG icon_index;uint16_t hotkey;
-  BOOL has_identity;uint8_t identity[32];
+  BOOL has_identity,loaded;uint8_t identity[32];
   char label[64],target[260],args[1024],cwd[260],icon[260],filename[260];
 };
 int shell_guid(const SHELL_GUID *g,DWORD a) {
@@ -82,7 +82,8 @@ static HRESULT W32API icon_set_a(struct interface *i,const char *s,int index){re
 static HRESULT W32API icon_set_w(struct interface *i,const WCHAR *s,int index){return icon_set(i,s,index,1);}
 static HRESULT W32API relative_a(struct interface *i,const char *s,DWORD reserved){(void)i;(void)s;return reserved?E_INVALID:E_NOTIMPL;}
 static HRESULT W32API relative_w(struct interface *i,const WCHAR *s,DWORD reserved){(void)i;(void)s;return reserved?E_INVALID:E_NOTIMPL;}
-static HRESULT W32API resolve(struct interface *i,HANDLE owner,DWORD flags){(void)owner;(void)flags;char path[260];HRESULT r=get(i->owner->target,path,260,0);if(r)return r;return GetFileAttributesA(path)==~0u?failure():0;}
+static HRESULT W32API save(struct interface *,const WCHAR *,BOOL);
+#include "link_search.h"
 static HRESULT W32API classid(struct interface *i,SHELL_GUID *out){(void)i;if(!out)return E_INVALID;*out=(SHELL_GUID){.a=0x21401,.d={0xc0,0,0,0,0,0,0,0x46}};return 0;}
 static HRESULT W32API dirty(struct interface *i){return i->owner->dirty?0:1;}
 static int valid(const struct link *l){
@@ -99,6 +100,7 @@ static HRESULT W32API save(struct interface *i,const WCHAR *name,BOOL remember){
     if(!shell_copy(l->label,sizeof(l->label),base))return E_INVALID;
   }
   if(!valid(l))return E_INVALID;
+  if(!l->has_identity && !l->filename[0])l->has_identity=link_information(l->target,l->identity);
   uint8_t *bytes=shell_alloc(4096);if(!bytes)return (HRESULT)0x8007000eu;
   w32_copy(bytes,l->has_identity?"CIUKLNK4":"CIUKLNK3",8);w32_put32(bytes+8,l->show);w32_put32(bytes+12,(DWORD)l->icon_index);w32_put32(bytes+36,l->hotkey);
   const char *fields[]={l->label,l->target,l->args,l->cwd,l->icon};DWORD at=l->has_identity?72:40;
@@ -142,7 +144,7 @@ static HRESULT W32API load(struct interface *i,const WCHAR *name,DWORD mode){
   w32_copy(l->label,tmp->label,sizeof(l->label));w32_copy(l->target,tmp->target,sizeof(l->target));
   w32_copy(l->args,tmp->args,sizeof(l->args));w32_copy(l->cwd,tmp->cwd,sizeof(l->cwd));w32_copy(l->icon,tmp->icon,sizeof(l->icon));
   l->has_identity=tmp->has_identity;w32_copy(l->identity,tmp->identity,32);
-  l->show=tmp->show;l->icon_index=tmp->icon_index;l->hotkey=tmp->hotkey;l->dirty=0;shell_copy(l->filename,260,filename);shell_free(tmp);return 0;
+  l->show=tmp->show;l->icon_index=tmp->icon_index;l->hotkey=tmp->hotkey;l->dirty=0;l->loaded=1;shell_copy(l->filename,260,filename);shell_free(tmp);return 0;
 }
 static HRESULT W32API completed(struct interface *i,const WCHAR *name){(void)i;(void)name;return 0;}
 static HRESULT W32API current(struct interface *i,WCHAR **out){
