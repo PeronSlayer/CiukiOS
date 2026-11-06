@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
 #include <ciuki/files.h>
+#include <ciuki/vfs_hooks.h>
 #include <ciuki/security.h>
 #include "../fs/owner.h"
 /* Standalone legacy harnesses do not link the new policy engine. Its
@@ -257,6 +258,20 @@ static bool ro_legacy_open(struct px_node *n)
         if (o->refs && o->ro == n->ro && o->ro_id == n->ro_id) return true;
     }
     return false;
+}
+/* fx-bc-ntfsw round 3: the VFS (DOS) side changed a file; refresh every
+ * native node naming it. Namespace lock held. */
+static void ro_node_update(struct px_node *n);
+void px_ro_changed(struct vfs *v, struct fs_ro_volume *ro, uint64_t id)
+{
+    struct px_namespace *s = space_find(v); if (!s) return;
+    for (struct px_node *n = s->nodes; n; n = n->next)
+        if (n->ro == ro && n->ro_id == id && n->linked) {
+            uint64_t size = n->ro_size; uint32_t attr = n->entry.attr; struct fat_times t = n->entry.times;
+            ro_node_update(n);
+            if (size != n->ro_size || attr != n->entry.attr || memcmp(&t, &n->entry.times, sizeof(t)))
+                file_clock_now(CLOCK_REALTIME, 0, &n->ctime);
+        }
 }
 /* Fresh size, attributes and alias of a node after a change. */
 static void ro_node_update(struct px_node *n)
@@ -1461,7 +1476,7 @@ static int ro_info_set(struct px_node *n, const struct ciuki_file_info *in)
     uint64_t a = in->mask & CIUKI_FILE_INFO_ACCESSED ? ro_filetime(in->accessed, 0) : 0;
     uint64_t w = in->mask & CIUKI_FILE_INFO_MODIFIED ? ro_filetime(in->modified, 0) : 0;
     if (c || a || w) err = px_error(VFS_IO(n->space->vfs,fs_ro_set_times(n->ro,n->ro_id,c,a,w)));
-    ro_node_update(n); if (!err) px_changed_locked(n);
+    vfs_ro_changed_locked(n->space->vfs, n->ro, n->ro_id); if (!err) px_changed_locked(n);
     return err;
 }
 static int file_info_set_inner(struct px_node *n, const struct ciuki_file_info *in)
@@ -1650,7 +1665,7 @@ static int open_inner(struct px_namespace *s, struct px_node *cwd, const char *p
         if ((err=px_range_locked(r.node,0,r.node->ro_size))) return err;
         vfs_tag_locked(s->vfs,"truncate");
         err = px_error(VFS_IO(s->vfs,fs_ro_resize(r.node->ro,r.node->ro_id,0)));
-        ro_node_update(r.node); px_changed_locked(r.node);
+        vfs_ro_changed_locked(s->vfs, r.node->ro, r.node->ro_id); px_changed_locked(r.node);
         if (err) return err;
     } else if (flags & O_TRUNC) {
         if ((err=px_range_locked(r.node,0,r.node->entry.size))) return err;

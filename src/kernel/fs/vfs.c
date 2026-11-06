@@ -1071,21 +1071,24 @@ static bool ro_open_id(struct vfs *v, struct fs_ro_volume *ro, uint64_t id)
         if (v->nodes[i].refs && v->nodes[i].ro == ro && v->nodes[i].ro_id == id) return true;
     return false;
 }
-/* Size, times and attributes of an open node after a change through it. */
-static void ro_node_refresh(struct vfs *v, struct vfs_node *node)
+/* Size, times and attributes of every open node of one file after a change
+ * through either layer (fx-bc-ntfsw round 3: one file object). */
+void vfs_ro_changed_locked(struct vfs *v, struct fs_ro_volume *ro, uint64_t id)
 {
     struct fs_ro_node fresh;
-    if (VFS_IO(v, fs_ro_refresh(node->ro, node->ro_id, &fresh))) return;
+    if (!ro || VFS_IO(v, fs_ro_refresh(ro, id, &fresh))) return;
     for (unsigned i = 0; i < VFS_NODES; i++) {
         struct vfs_node *n = &v->nodes[i];
-        if (!n->refs || n->ro != node->ro || n->ro_id != node->ro_id) continue;
-        n->ro_size = fresh.size; n->entry.size = fresh.size > UINT32_MAX ? UINT32_MAX : (uint32_t)fresh.size;
-        n->entry.attr = fresh.attr;
+        if (!n->refs || n->ro != ro || n->ro_id != id) continue;
+        n->ro_size = fresh.size;
         struct fs_ro_node named = fresh; memcpy(named.name, n->entry.name, sizeof(named.name));
         memcpy(named.alias, n->entry.alias, sizeof(named.alias));
         ro_entry(&named, &n->entry);
+        n->entry.size = fresh.size > UINT32_MAX ? UINT32_MAX : (uint32_t)fresh.size;
     }
+    if (px_ro_changed) px_ro_changed(v, ro, id);
 }
+static void ro_node_refresh(struct vfs *v, struct vfs_node *node) { vfs_ro_changed_locked(v, node->ro, node->ro_id); }
 static uint64_t ro_filetime(uint16_t date, uint16_t time, uint8_t tenths) { return fs_dos_filetime(date, time, tenths); }
 static __attribute__((noinline)) int ro_open(struct vfs_table *t, const char *path, unsigned flags, unsigned deny, unsigned mode, unsigned *status,
                    uint8_t attr)

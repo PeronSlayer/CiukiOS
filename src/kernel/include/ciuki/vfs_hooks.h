@@ -25,6 +25,12 @@ extern bool px_volume_busy(struct vfs *, struct fat_volume *) __attribute__((wea
 extern bool px_volume_directories_busy(struct vfs *, struct fat_volume *, struct fs_ro_volume *) __attribute__((weak));
 extern int px_ro_share(struct vfs *, unsigned, uint64_t, unsigned, unsigned, unsigned, uint64_t) __attribute__((weak));
 extern bool px_ro_busy(struct vfs *, struct fs_ro_volume *) __attribute__((weak));
+/* fx-bc-ntfsw round 3: one file object. A change to a file of a writable
+ * fs_ro volume (NTFS) through either layer refreshes every VFS node and
+ * every native node naming it, so DOS and Win32 see the same size, times
+ * and attributes at once. vfs_ro_changed_locked does both sides. */
+void vfs_ro_changed_locked(struct vfs *, struct fs_ro_volume *, uint64_t id);
+extern void px_ro_changed(struct vfs *, struct fs_ro_volume *, uint64_t id) __attribute__((weak));
 extern void px_volume_detached(struct vfs *, unsigned) __attribute__((weak));
 /* fx-chainwalk round 3: chains of a volume moved outside the px and legacy
  * paths (refresh closed nodes), and the check that none of its named files

@@ -9,7 +9,9 @@
  * at that moment, --lost none keeps all of it, --lost all drops it, --lost
  * last drops the newest request and --lost odd every second one (the device
  * reordered them): only flushes order writes.
- * Commands: mkdir P | create P | write P OFF LEN SEED | truncate P SIZE |
+ * Commands: mkdir P | create P | write P OFF LEN SEED | appends P COUNT LEN SEED
+ * (COUNT appends of LEN bytes at the end, one call each) | exact (no
+ * preallocation from here on) | truncate P SIZE |
  * rm P | rmdir P | mv A B | attrib P HEX | times P C A W | sync | umount |
  * manifest | free | check (read-only remount: strict walk of every
  * directory with hashes). Output lines: OK/ERR per command, CUT, FILE,
@@ -184,6 +186,21 @@ int main(int argc, char **argv)
         if (!strcmp(cmd,"mkdir") || !strcmp(cmd,"create")) {
             const char *p=argv[++i]; e=resolve(p,&node,&parent,leaf);
             if (e==-2) e=ntfs_rw_create(vol,&parent,leaf,0x20,!strcmp(cmd,"mkdir"),&node); else if (!e) e=-17;
+        } else if (!strcmp(cmd,"exact")) {
+            ntfs_rw_preallocate(vol,false);
+        } else if (!strcmp(cmd,"appends")) {
+            const char *p=argv[++i]; unsigned long count=strtoul(argv[++i],0,10); size_t len=strtoull(argv[++i],0,10);
+            unsigned seed=(unsigned)strtoul(argv[++i],0,10);
+            e=resolve(p,&node,&parent,leaf);
+            uint8_t *buf=malloc(len ? len : 1); uint64_t flushes_before=disk.flushes;
+            for (unsigned long k=0;!e && k<count;k++) {
+                struct ntfs_ro_node now; e=ntfs_ro_open(vol,node.reference,&now); if (e) break;
+                for (size_t b=0;b<len;b++) buf[b]=pattern(now.size+b,seed);
+                size_t done=0; e=ntfs_rw_pwrite(vol,&node,now.size,buf,len,&done);
+                if (!e && done!=len) e=-5;
+            }
+            free(buf);
+            printf("APPENDS %lu %zu FLUSHES %llu\n",count,len,(unsigned long long)(disk.flushes-flushes_before));
         } else if (!strcmp(cmd,"write")) {
             const char *p=argv[++i]; uint64_t off=strtoull(argv[++i],0,10); size_t len=strtoull(argv[++i],0,10); unsigned seed=(unsigned)strtoul(argv[++i],0,10);
             e=resolve(p,&node,&parent,leaf);

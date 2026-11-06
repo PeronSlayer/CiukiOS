@@ -140,6 +140,35 @@ int main(int argc, char **argv)
   uint8_t back[4096]; CHECK(!ua_read(client->memory, back, BUF, sizeof(back)));
   CHECK(!memcmp(back, data + 100000, sizeof(back)));
   close_handle(h);
+  /* Round 3, one file object: a Win32 handle and a DOS-side (VFS) handle on
+   * the same file see each other's size and times at once, without reopening. */
+  {
+    struct vfs_table dos; CHECK(!vfs_table_init(&vfs, &dos, 2));
+    uint32_t wh = w32_open("E:\\shared.dat", 0xc0000000u, 1, &error); CHECK(!error && wh);
+    int dh = vfs_open(&dos, "E:/shared.dat", VFS_READ | VFS_WRITE, VFS_DENY_NONE, 0); CHECK(dh >= 0);
+    CHECK(!w32_write(wh, data, 3000));
+    struct fat_entry st; uint64_t pos, end; size_t done;
+    CHECK(!vfs_handle_stat(&dos, dh, &st, &pos) && st.size == 3000);
+    CHECK(!vfs_seek(&dos, dh, 0, VFS_SEEK_END, &end) && end == 3000);
+    CHECK(!vfs_write(&dos, dh, data + 3000, 5000, &done) && done == 5000);
+    info = handle_info(wh); CHECK(info.size_low == 8000);
+    struct ciuki_w32_file_args e2 = {.action = W32_F_SEEK, .handle = wh, .flags = 2};
+    CHECK(!w32_file_call(client_thread, &e2) && !e2.error && e2.low == 8000);
+    CHECK(!w32_write(wh, data + 8000, 1000));
+    CHECK(!vfs_handle_stat(&dos, dh, &st, &pos) && st.size == 9000);
+    /* Times set on one side show on the other. */
+    struct ciuki_w32_file_info t2 = {.write_date = (uint16_t)((2006 - 1980) << 9 | 7 << 5 | 8), .write_time = (uint16_t)(9 << 11)};
+    CHECK(!ua_write(client->memory, USER2, &t2, sizeof(t2)));
+    struct ciuki_w32_file_args st2 = {.action = W32_F_TIMES, .handle = wh, .buffer = USER2, .bytes = sizeof(t2), .flags = 4};
+    CHECK(!w32_file_call(client_thread, &st2) && !st2.error);
+    CHECK(!vfs_handle_stat(&dos, dh, &st, &pos) && st.times.write_date == t2.write_date && st.times.write_time == t2.write_time);
+    CHECK(!vfs_handle_times(&dos, dh, (uint16_t)((2007 - 1980) << 9 | 1 << 5 | 2), (uint16_t)(3 << 11)));
+    info = handle_info(wh); CHECK(info.write_date == (uint16_t)((2007 - 1980) << 9 | 1 << 5 | 2) && info.write_time == (uint16_t)(3 << 11));
+    /* SetEndOfFile from Win32 shrinks what DOS sees. */
+    CHECK(!w32_seek(wh, 4096) && !w32_handle(W32_F_TRUNCATE, wh));
+    CHECK(!vfs_handle_stat(&dos, dh, &st, &pos) && st.size == 4096);
+    CHECK(!vfs_close(&dos, dh)); close_handle(wh); vfs_table_destroy(&dos);
+  }
   /* Unmount: the dirty flag is cleared after every write is durable. */
   CHECK(!vfs_detach(&vfs, 4));
   CHECK(!ntfs.mounted);

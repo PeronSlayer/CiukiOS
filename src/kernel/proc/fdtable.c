@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
 #include <ciuki/files.h>
+#include <ciuki/vfs_hooks.h>
 #include <ciuki/security.h>
 #pragma weak channel_fd_closed
 #include <ciuki/desktop.h>
@@ -493,6 +494,8 @@ static int description_io_locked(struct file_description *d, void *buffer, size_
     if (write && n->ro && position + *done > n->ro_size) { /* fx-bc-ntfsw */
         n->ro_size = position + *done; n->entry.size = n->ro_size > UINT32_MAX ? UINT32_MAX : (uint32_t)n->ro_size;
     }
+    /* fx-bc-ntfsw round 3: one file object; the DOS side sees it at once. */
+    if (write && n->ro && *done) vfs_ro_changed_locked(n->space->vfs, n->ro, n->ro_id);
     if (write && (*done || memcmp(&before, &n->entry, sizeof(before)))) {
         uint8_t phase=cost_switch(cost,COST_POST);
         px_changed_locked(n);
@@ -537,6 +540,7 @@ int file_truncate_locked(struct file_description *d, uint64_t length)
         if (locked) return locked;
         int err = px_error(VFS_IO(d->node->space->vfs,fs_ro_resize(d->node->ro,d->node->ro_id,length)));
         if (!err) { d->node->ro_size = length; d->node->entry.size = (uint32_t)length; px_changed_locked(d->node); }
+        vfs_ro_changed_locked(d->node->space->vfs, d->node->ro, d->node->ro_id); /* round 3 */
         return err;
     }
     cache_stream_cancel(&d->lock_description.stream);

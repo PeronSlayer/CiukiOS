@@ -317,3 +317,145 @@ runlist spill, an alias rename and a sparse fill. The sparse, spill,
 attribute-list, non-resident bitmap and compressed tests fail on the engine
 before this phase (checked); the short-name test fails on any engine that
 writes no DOS alias.
+
+## Round 3: flush batching, Windows 8.3 aliases, workspace
+
+### Sources
+
+- Microsoft, [SetFileValidData](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-setfilevaliddata):
+  every stream has a file size, an allocation size (whole clusters) and a
+  valid data length (VDL, the bytes actually written, always ≤ the file size).
+  Reads past the VDL return zeros, which is why Windows never shows another
+  file's old clusters through a file extended without writing.
+- Linux ntfs3 [fs/ntfs3/file.c](https://github.com/torvalds/linux/blob/master/fs/ntfs3/file.c)
+  (`ntfs_extend_initialized_size`, `i_valid`): the same VDL model on Linux.
+- ntfs-3g [libntfs-3g/attrib.c](https://github.com/tuxera/ntfs-3g/blob/edge/libntfs-3g/attrib.c)
+  (`ntfs_attr_pwrite`, `ntfs_attr_truncate`): extends `allocated_size` and
+  `initialized_size` and zero-fills up to the write position, but issues no
+  ordering flushes of its own; it depends on the device and on its own cache.
+- ReactOS [sdk/lib/rtl/dos8dot3.c](https://github.com/reactos/reactos/blob/master/sdk/lib/rtl/dos8dot3.c)
+  (`RtlGenerate8dot3Name`, `RtlpGetCheckSum`, `RtlpShortIllegals`; latest
+  change 30f2ad7949) is the open reimplementation of the Windows NT routine.
+  Wine's `ntdll.spec` only stubs `RtlGenerate8dot3Name`. The Microsoft
+  [8dot3name documentation](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/fsutil-8dot3name)
+  describes the same form: the first six characters plus `~1`…`~4`, then two
+  characters, four hexadecimal digits of a hash, and `~1`.
+- Memory: `src/kernel/include/ciuki/mm.h` and `docs/design/boot-memory.md`.
+  The zones are LOW (< 1 MiB), DMA (< 16 MiB: ISA DMA, the boot identity map
+  and the kernel load window) and NORMAL (from PFN `PMM_NORMAL_START_PFN` =
+  4096, i.e. 16 MiB). `pmm_alloc_contig` (`fs_contig_alloc`) takes NORMAL
+  first and falls back to DMA. `fs_normal_page_alloc` takes NORMAL only.
+
+### Decisions
+
+1. **One barrier per transaction, not per cluster run.** Before this round,
+   every extending `pwrite` issued a device flush (`cache_barrier`), so 1 MiB
+   of 512-byte appends cost 2047 barriers. Now:
+   - **Valid data length, as Windows keeps it.** An append that needs no new
+     clusters is not a barrier. The record keeps the durable initialized size
+     and gets the new data size. The mount reads the real valid length from
+     its pending list. The next ordering point publishes it: `sync`, unmount,
+     a namespace operation, or a full pending list. That point is one barrier
+     for all pending files, then each record. A power cut before it leaves
+     the new size reading zeros past the durable length, never stale
+     clusters.
+   - **Allocation in steps.** An extension past the allocation takes 1/8 of
+     the file at once (64 KiB to 1 MiB, exact when space is short). That
+     allocation is still ordered: `$Bitmap` and data first, a barrier, then
+     the record, with the real valid length published in the same record.
+     The step beyond the data is trimmed at the next ordering point: the
+     record first, a barrier, then the `$Bitmap` bits, so a cut leaks
+     clusters and never reuses them.
+   - `ntfs_rw_preallocate(v, false)` restores exact allocation; the host
+     tests that need fragmented runlists use it.
+   - Measured on 2048 appends of 512 bytes (1 MiB): **2047 barriers before,
+     15 after** (`appends` in `ntfs_rw_harness`). The file ends with
+     allocated size = data size = 1 MiB.
+2. **8.3 aliases equal Windows'.**
+   - The extended-characters setting is off, the NTFS default.
+   - Characters kept: 21h–7Eh other than `.`. The `RtlpShortIllegals` set
+     becomes `_`; a–z become upper case.
+   - Base: six characters before the last dot. Extension: the dot plus up to
+     three characters.
+   - A base of two characters or fewer takes the 16-bit `RtlpGetCheckSum` of
+     the long name at once, as four hex digits, least significant first.
+     Otherwise the candidates are `~1`…`~4`, then the checksum replaces
+     characters 2–5 and the index restarts at `~1`.
+   - This replaces round 2's FNV-1a. One deviation: a bare `.` extension (a
+     name ending in a dot, invalid in Win32) is dropped instead of written.
+3. **The workspace is a small core plus pages.**
+   - A stream keeps 16 runs inline. Longer run lists continue in 4 KiB pages,
+     taken on demand and kept by that stream slot until unmount; a resident
+     value gets one page. Streams are never copied by value: `stream_assign`
+     copies into the target's own pages.
+   - `$UpCase` lives in 32 pages. The record and index buffers come from the
+     page source: 4 KiB pages, plus 16 KiB runs for index blocks, attribute
+     lists and security descriptors.
+   - The adapter's directory snapshot (1026 entries, 32 KiB of names) moved
+     to pages too.
+   - Classic callers (`ntfs_ro_mount`, `ntfs_rw_mount`, the host tests) get
+     the same requests from an arena at the end of their workspace.
+
+### Figures
+
+| | before (round 2) | after (round 3) |
+| --- | --- | --- |
+| contiguous run per mount (adapter header + library) | about 936 KiB (836 KiB library) | 19,008 B library core on i686 (22,400 B x86-64) + 2.4 KiB adapter header |
+| fixed pages, read-only mount | in the run | 176 KiB: 4 pages, `$UpCase` (32 pages), 2 × 16 KiB runs |
+| fixed pages, read-write mount | in the run | +148 KiB: 9 pages, 7 × 16 KiB runs |
+| on demand, worst case | in the run | 18 streams × 7 pages = 504 KiB (run lists up to 1024 fragments, resident values) |
+| barriers per MiB of 512-byte appends | 2047 | 15 |
+
+**Low memory.** Every 4 KiB page comes from `fs_normal_page_alloc` (the
+NORMAL zone, above 16 MiB): none comes from the 0–16 MiB boot map or
+ZONE_DMA. The core and the 16 KiB buffers are short runs from `fs_contig_alloc`
+(NORMAL first). Only when NORMAL has no run of four free pages left do they
+fall back to the DMA zone, as every f4-04 parser workspace already does. When
+NORMAL single pages run out, the mount fails with ENOMEM; it never consumes
+ISA DMA pages.
+
+### Verification (round 3)
+
+Full runs and counts are in the lane report. New regressions:
+
+- `test_small_appends_batch_their_barriers`: at most 32 barriers per MiB.
+  Round 2 had 2047.
+- `test_power_cut_during_appends_never_exposes_stale_clusters`: the volume
+  holds the clusters of a deleted file with a known pattern. At every cut,
+  the appended file is its old bytes, then the new ones, then only zeros,
+  and never contains the stale pattern.
+- `test_short_names_match_windows_vectors`: ReactOS vectors for 7, 5 and 6
+  names, read back through ntfs-3g by alias. It fails on round 2's FNV
+  checksum and on its two-character bases without a checksum.
+- `test_ntfs.c`: a read-only mount now holds three contiguous runs (the
+  adapter header with the core, and the two 16 KiB read buffers).
+
+## Round 3: one file object, LFN functions, VFS-level flush regression
+
+- **One file object (Windows has one per open file).** The VFS (DOS) and the
+  POSIX namespace (Win32, native programs) keep separate node caches for an
+  NTFS file. A change through either layer now calls
+  `vfs_ro_changed_locked(vfs, ro, id)` (`vfs_hooks.h`), which reads the
+  file's authoritative metadata once (`fs_ro_refresh`, the engine's pending
+  valid-data length included) and refreshes every VFS node of that MFT
+  reference and, through the weak `px_ro_changed`, every native node. The
+  call sites are: VFS write, set size, open with truncation, handle and path
+  times, attributes; native write, ftruncate, open with truncation, file
+  information; Win32 SetFileTime and SetFileAttributes. This mirrors the FAT
+  arrangement, where `px_legacy_changed` carries VFS changes to the native
+  nodes. Regression: `kernel32_ntfs.c` keeps a Win32 handle and a VFS (DOS
+  side) handle open on one file and checks size, end-of-file seek, write
+  times and SetEndOfFile across them without reopening. It fails on round 2
+  (`info.size_low == 8000`).
+- **LFN functions 71xxh.** The DOS VM's unified IFS (`dos_unified_ifs.c`,
+  `dos_unified_lfn.inc`) already reaches NTFS through the same `vfs_*`
+  calls; no code change was needed. `tests/host/dos/ntfs_int21_test.c` now
+  binds the unified IFS to the NTFS drive and runs 7139h, 713Bh, 716Ch
+  (create and open, writes and closes through the redirector SFT), 71A6h,
+  7160h (short and long forms, the on-disk 8.3 aliases), 714Eh/71A1h, 7156h,
+  7143h (attributes, write date and time), 7141h and 713Ah; ntfs-3g reads
+  the result back.
+- **VFS-level flush regression.** `test_ntfs.c` mode `appends` writes 1 MiB
+  in 512-byte appends through `vfs_write`. On round 2 the device saw 2047
+  flushes; with the round-3 engine it sees 15
+  (`test_small_appends_through_the_vfs_batch_their_flushes`, bound 40).

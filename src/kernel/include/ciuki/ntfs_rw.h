@@ -42,8 +42,8 @@ enum ntfs_rw_error {
 typedef int (*ntfs_rw_write_blocks)(void *, uint64_t lba, uint32_t count, const void *);
 typedef int (*ntfs_rw_flush)(void *);
 
-/* Equal to ntfs_ro_workspace_size(): one workspace layout serves both mounts
- * (the write engine's record, index-block and descriptor scratch included). */
+/* The classic workspace: state plus an arena for the write engine's buffers
+ * and run pages (worst case); ntfs_rw_mount_paged needs ntfs_ro_core_size(). */
 size_t ntfs_rw_workspace_size(void);
 /* Mounts read-write. now is the current UTC FILETIME (100 ns since 1601).
  * On refusal *reason says why: NTFS_RO_DIRTY (chkdsk pending), RECOVERY_REQUIRED,
@@ -55,8 +55,18 @@ int ntfs_rw_mount(void *workspace, size_t bytes, ntfs_ro_read_blocks read,
                   struct ntfs_ro **out, enum ntfs_ro_reason *reason);
 /* Flushes, clears the dirty flag this mount set, flushes again. A failure
  * leaves the flag set (chkdsk on Windows); the context is unusable after. */
+/* Same, with buffers from a page source (ntfs_ro.h); the workspace needs only
+ * ntfs_ro_core_size() bytes. */
+int ntfs_rw_mount_paged(void *workspace, size_t bytes, const struct ntfs_ro_pages *, ntfs_ro_read_blocks read,
+                        ntfs_rw_write_blocks write, ntfs_rw_flush flush, void *opaque,
+                        uint32_t sector_size, uint64_t volume_sectors, uint64_t now,
+                        struct ntfs_ro **out, enum ntfs_ro_reason *reason);
 int ntfs_rw_unmount(struct ntfs_ro *);
 void ntfs_rw_clock(struct ntfs_ro *, uint64_t now);
+/* Round 3: an extension past the allocation takes 1/8 of the file (64 KiB to
+ * 1 MiB) at once, trimmed at the next ordering point (sync, unmount, a
+ * namespace change); off allocates exactly (tests that need fragmentation). */
+void ntfs_rw_preallocate(struct ntfs_ro *, bool on);
 bool ntfs_rw_writable(const struct ntfs_ro *);
 /* Creates a file (empty resident $DATA) or directory (empty $I30 root) with
  * the Windows-style inherited security descriptor of the parent. The name is

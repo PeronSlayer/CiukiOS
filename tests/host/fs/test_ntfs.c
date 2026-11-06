@@ -51,6 +51,10 @@ static unsigned parser_allocations(void)
 {
     return fs_host_contig_live-(storage && storage->cache.writeback_buffer ? 1u : 0u);
 }
+/* fx-bc-ntfsw round 3: a read-only mount holds three contiguous runs (the
+ * adapter header with the ~20 KiB library core, and the 16 KiB attribute
+ * list and index buffers); every other buffer is a single page. */
+#define MOUNT_RUNS 3u
 static struct vfs_table table;
 static const char *image_path;
 static struct storage *start(void)
@@ -408,7 +412,7 @@ static int mode_lifecycle(void)
 {
     extern unsigned fs_host_contig_live;
     start(); struct storage_ntfs *n = volume(); CHECK(n->present && !n->error && n->ro.mounted);
-    unsigned drive = n->drive; CHECK(drive == 3 && parser_allocations() == 1);
+    unsigned drive = n->drive; CHECK(drive == 3 && parser_allocations() == MOUNT_RUNS);
     tables(); char p[FS_PATH_BYTES + 3];
     uint32_t generation = storage->vfs.generation[drive]; uint64_t before = tree_hash_all();
     /* Open files and a cwd pin refuse unmount; closing releases it. */
@@ -424,7 +428,7 @@ static int mode_lifecycle(void)
     CHECK(!strcmp(table.cwd[drive], "/"));
     /* Remount: the same letter, a new VFS generation, identical content. */
     uint64_t reads = disk.reads; generation = storage->vfs.generation[drive];
-    CHECK(storage_ntfs_mount(storage, 0) == (int)drive && parser_allocations() == 1);
+    CHECK(storage_ntfs_mount(storage, 0) == (int)drive && parser_allocations() == MOUNT_RUNS);
     CHECK(storage->vfs.generation[drive] > generation && disk.reads > reads);   /* cache was invalidated */
     CHECK(tree_hash_all() == before);
     expect_file("/resident.txt", "Ciuki NTFS resident\n", 20);
@@ -480,7 +484,7 @@ static int mode_faults(void)
     fs_host_contig_fail = 2; start(); struct storage_ntfs *n = volume();
     CHECK(n->present && n->error == -FS_ENOMEM && !n->ro.mounted && !strcmp(n->ro.diagnostic, "ntfs_workspace") && !parser_allocations());
     CHECK(!vfs_drive_present(&storage->vfs, n->drive));
-    CHECK(storage_ntfs_mount(storage, 0) == (int)n->drive && parser_allocations() == 1);
+    CHECK(storage_ntfs_mount(storage, 0) == (int)n->drive && parser_allocations() == MOUNT_RUNS);
     stop(); CHECK(!parser_allocations());
     /* Count the device reads of a good mount, then fail each one in turn. */
     start(); uint64_t mount_reads = disk.reads; CHECK(volume()->ro.mounted); stop();
@@ -495,9 +499,9 @@ static int mode_faults(void)
             CHECK(!parser_allocations() && !n->ro.mounted && (!n->present || !vfs_drive_present(&storage->vfs, n->drive)));
             if (n->present) {
                 CHECK(n->error == -FS_EIO);
-                disk.fail_read_at = 0; CHECK(storage_ntfs_mount(storage, 0) == (int)n->drive && parser_allocations() == 1);
+                disk.fail_read_at = 0; CHECK(storage_ntfs_mount(storage, 0) == (int)n->drive && parser_allocations() == MOUNT_RUNS);
             }
-        } else CHECK(n->present && n->ro.mounted && parser_allocations() == 1);
+        } else CHECK(n->present && n->ro.mounted && parser_allocations() == MOUNT_RUNS);
         CHECK(!disk.writes && !disk.flushes && !n->writes && !n->flushes);
         storage_destroy(storage); close(disk.fd); CHECK(!parser_allocations());
     }
@@ -640,6 +644,25 @@ static int mode_rw(const char *cut)
     stop(); return failures ? 1 : 0;
 }
 
+/* Round 3: 2048 appends of 512 bytes (1 MiB) through the VFS, as a DOS
+ * program writes a file; device flushes and write requests are counted. */
+static int mode_appends(void)
+{
+    rw_start(); struct storage_ntfs *n = volume();
+    if (n->error || !n->ro.writable) { stop(); return 3; }
+    OK(vfs_table_init(&storage->vfs, &table, 2));
+    char p[FS_PATH_BYTES + 3]; volume_path(p, "/APPEND.LOG");
+    int h = vfs_open(&table, p, VFS_WRITE | VFS_CREATE, VFS_DENY_NONE, 0); CHECK(h >= 0);
+    uint64_t flushes = disk.flushes, writes = disk.writes; uint8_t buf[512];
+    for (unsigned i = 0; i < 2048 && h >= 0; i++) {
+        for (unsigned k = 0; k < sizeof(buf); k++) buf[k] = rw_byte((uint64_t)i * 512 + k, 9);
+        size_t done; CHECK(!vfs_write(&table, h, buf, sizeof(buf), &done) && done == sizeof(buf));
+    }
+    if (h >= 0) CHECK(!vfs_close(&table, h));
+    printf("A\tflushes=%llu sectors=%llu\n", (unsigned long long)(disk.flushes - flushes), (unsigned long long)(disk.writes - writes));
+    stop(); return failures ? 1 : 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 3) { fprintf(stderr, "usage: test_ntfs image tree|behavior kind|refusal|lifecycle|faults\n"); return 2; }
@@ -650,5 +673,6 @@ int main(int argc, char **argv)
     if (!strcmp(argv[2], "lifecycle")) return mode_lifecycle();
     if (!strcmp(argv[2], "faults")) return mode_faults();
     if (!strcmp(argv[2], "rw")) return mode_rw(argc == 4 ? argv[3] : 0);
+    if (!strcmp(argv[2], "appends")) return mode_appends();
     return 2;
 }

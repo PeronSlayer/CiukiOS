@@ -1,6 +1,7 @@
 /* Drive-path file service. Native paths and descriptors retain their F2 ABI.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/files.h>
+#include <ciuki/vfs_hooks.h>
 #include <ciuki/kernel.h>
 #include <ciuki/w32_core.h>
 #include <ciuki/w32_objects.h>
@@ -709,13 +710,8 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
           uint64_t at = a->flags & 2 ? fs_dos_filetime(f.access_date, 0, 0) : 0;
           uint64_t w = a->flags & 4 ? fs_dos_filetime(f.write_date, f.write_time, 0) : 0;
           e = px_error(VFS_IO(s->vfs, fs_ro_set_times(d->node->ro, d->node->ro_id, c, at, w)));
-          struct fs_ro_node fresh;
-          if (!e && !VFS_IO(s->vfs, fs_ro_refresh(d->node->ro, d->node->ro_id, &fresh))) {
-            struct fat_times *ft = &d->node->entry.times; uint16_t time; uint8_t tenths;
-            fs_filetime_dos(fresh.create_time, &ft->create_date, &ft->create_time, &ft->create_tenths);
-            fs_filetime_dos(fresh.access_time, &ft->access_date, &time, &tenths);
-            fs_filetime_dos(fresh.write_time, &ft->write_date, &ft->write_time, &tenths);
-          }
+          /* Round 3: both layers' nodes of this file refresh at once. */
+          vfs_ro_changed_locked(s->vfs, d->node->ro, d->node->ro_id);
           if (!e)
             px_changed_locked(d->node);
         } else if (!d->node->volume)
@@ -953,9 +949,7 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
             e = -EACCES;
           else if (!(e = px_policy_check_locked(r.node, px_process_subject(p), POLICY_META))) {
             e = px_error(VFS_IO(s->vfs, fs_ro_set_attr(r.node->ro, r.node->ro_id, (uint8_t)(a->flags & 39))));
-            struct fs_ro_node fresh;
-            if (!e && !VFS_IO(s->vfs, fs_ro_refresh(r.node->ro, r.node->ro_id, &fresh)))
-              r.node->entry.attr = fresh.attr;
+            vfs_ro_changed_locked(s->vfs, r.node->ro, r.node->ro_id);
           }
         } else if (!r.node->volume)
           e = -EROFS;

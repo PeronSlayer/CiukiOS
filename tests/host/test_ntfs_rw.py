@@ -533,10 +533,12 @@ class NtfsRwTest(unittest.TestCase):
         Harness.ok(self, img, *cmds)
         names = dos_names(img, "/")
         for alias in ("LONGFI~1.TEX", "LONGFI~2.TEX", "LONGFI~3.TEX", "LONGFI~4.TEX", "PROGRA~1", "readme.txt",
-                      "UPPER.TXT", "PROFIL~1", "A_B_C~1.TXT"):
+                      "UPPER.TXT", "3028~1.PRO", "A_B_C~1.TXT"):
             self.assertIn(alias, names)
-        hashed = [n for n in names if re.fullmatch(r"LO[0-9A-F]{4}~1\.TEX", n)]
-        self.assertEqual(len(hashed), 2, names)
+        # Round 3: the fifth and sixth take Windows' checksum form (vectors of
+        # RtlGenerate8dot3Name, see test_short_names_match_windows_vectors).
+        hashed = sorted(n for n in names if re.fullmatch(r"LO[0-9A-F]{4}~1\.TEX", n))
+        self.assertEqual(hashed, ["LOA3F1~1.TEX", "LOA3FF~1.TEX"], names)
         self.assertNotIn("README.TXT", names)
         self.assertEqual(cat(img, "/PROGRA~1/MYAPP~1.EXE"), b"")
         # Rename and remove through either name drop the whole pair.
@@ -552,6 +554,100 @@ class NtfsRwTest(unittest.TestCase):
                    "/Program Files/SHORT.EXE": b"", "/Renamed Long Name.text": pattern(0, 3000, 5)}
         for i in range(2, 6): m.files[f"/Long File Name {i}.text"] = b""
         self.verify(img, m)
+
+    # Vectors computed by ReactOS RtlGenerate8dot3Name (sdk/lib/rtl/dos8dot3.c,
+    # commit 30f2ad7949), compiled unchanged around a UNICODE_STRING shim with
+    # AllowExtendedCharacters FALSE (the NTFS default); see
+    # docs/validation/fx-bc-ntfsw.md, round 3. Each list is the order of
+    # creation in one directory, so later names collide with earlier aliases.
+    WINDOWS_8DOT3 = [
+        ("/v1", [("Program Files A.txt", "PROGRA~1.TXT"), ("Program Files B.txt", "PROGRA~2.TXT"),
+                 ("Program Files C.txt", "PROGRA~3.TXT"), ("Program Files D.txt", "PROGRA~4.TXT"),
+                 ("Program Files E.txt", "PR5102~1.TXT"), ("Program Files F.txt", "PR5502~1.TXT"),
+                 ("Program Files G.txt", "PR5902~1.TXT")]),
+        ("/v2", [("My Documents 1", "MYDOCU~1"), ("My Documents 2", "MYDOCU~2"), ("My Documents 3", "MYDOCU~3"),
+                 ("My Documents 4", "MYDOCU~4"), ("My Documents 5", "MY5AFB~1")]),
+        ("/v3", [("a b.cfg", "AB26D3~1.CFG"), ("x y.cfg", "XY2064~1.CFG"), ("Setup [old].exe", "SETUP_~1.EXE"),
+                 ("photo+1.jpeg", "PHOTO_~1.JPE"), ("na\u00efve.txt", "NAVE~1.TXT"), (".profile", "3028~1.PRO")]),
+    ]
+
+    def test_short_names_match_windows_vectors(self):
+        """Regression (fails on the round-2 FNV-1a checksum and its 2-character
+        bases without a checksum): 8.3 aliases equal Windows NT/XP's for every
+        collision count, readable by ntfs-3g through the alias."""
+        img = self.image(self._testMethodName + ".img")
+        cmds = []
+        for directory, pairs in self.WINDOWS_8DOT3:
+            cmds += ["mkdir", directory]
+            for long_name, _ in pairs: cmds += ["create", f"{directory}/{long_name}", "write", f"{directory}/{long_name}", 0, 10, len(long_name)]
+        Harness.ok(self, img, *cmds)
+        m = Model()
+        for directory, pairs in self.WINDOWS_8DOT3:
+            m.dirs.add(directory)
+            self.assertEqual(sorted(dos_names(img, directory)), sorted(alias for _, alias in pairs), directory)
+            for long_name, alias in pairs:
+                data = pattern(0, 10, len(long_name)); m.files[f"{directory}/{long_name}"] = data
+                self.assertEqual(cat(img, f"{directory}/{alias}"), data, alias)
+        self.verify(img, m)
+
+    # ---- round 3: barriers per transaction, not per cluster run -------------
+    def test_small_appends_batch_their_barriers(self):
+        """Regression (fails on round 2, which flushed the device once per
+        append: 2047 barriers per MiB of 512-byte appends): appends inside the
+        preallocated step need no barrier; the step grows by 1/8 of the file,
+        and the excess is trimmed at the next ordering point."""
+        img = self.image(self._testMethodName + ".img", mib=64)
+        out = Harness.ok(self, img, "create", "/log.txt", "appends", "/log.txt", 2048, 512, 3)
+        flushes = int(out.split("APPENDS 2048 512 FLUSHES ")[1].split()[0])
+        self.assertLessEqual(flushes, 32, out[-500:])          # per MiB written
+        m = Model(); m.files = {"/log.txt": pattern(0, 2048 * 512, 3)}
+        self.verify(img, m)
+        info = subprocess.run(["ntfsinfo", "-F", "/log.txt", str(img)], capture_output=True, text=True, env=ENV).stdout
+        self.assertIn("Allocated size:\t\t 1048576 (0x100000)", info)   # the step was trimmed at unmount
+        # Appends interleaved with namespace changes still publish and trim.
+        out = Harness.ok(self, img, "appends", "/log.txt", 100, 700, 3, "create", "/other", "appends", "/log.txt", 50, 300, 3)
+        size = 2048 * 512 + 100 * 700 + 50 * 300
+        m.files = {"/log.txt": pattern(0, size, 3), "/other": b""}
+        self.verify(img, m)
+
+    def test_power_cut_during_appends_never_exposes_stale_clusters(self):
+        """Valid data length (Windows ValidDataLength): after a cut, an
+        appended file holds its old bytes, then the new ones, then possibly
+        zeros up to its size; never the bytes a deleted file left in the
+        clusters it now owns."""
+        base = self.image(self._testMethodName + "-base.img", mib=32)
+        Harness.ok(self, base, "create", "/stale.bin", "write", "/stale.bin", 0, 3 << 20, 99, "rm", "/stale.bin",
+                   "create", "/keep.txt", "write", "/keep.txt", 0, 5000, 7,
+                   "create", "/log.txt", "write", "/log.txt", 0, 10000, 3)
+        seq = ["appends", "/log.txt", 400, 512, 3, "sync", "appends", "/log.txt", 300, 1000, 3]
+        final = 10000 + 400 * 512 + 300 * 1000
+        want = pattern(0, final, 3)  # the deleted file's bytes differ from want at every offset
+        work = OUT / (self._testMethodName + "-work.img")
+        shutil.copyfile(base, work)
+        out = Harness.ok(self, work, *seq)
+        total = int(out.split("WRITES ")[1].split()[0])
+        step = max(1, total // int(os.environ.get("NTFSW_APPEND_CUTS", "40")))
+        checked = 0
+        for n in sorted(set(range(1, total + 1, step)) | {total}):
+            for mode in ("none", "all", "odd"):
+                subprocess.run(["cp", "--reflink=auto", "--sparse=always", str(base), str(work)], check=True)
+                Harness.run(work, *seq, cut=n, lost=mode)
+                where = f"cut {n} lost {mode}"
+                if cat(work, "/keep.txt") is None:
+                    subprocess.run(["ntfsfix", str(work)], capture_output=True, env=ENV)
+                self.assertEqual(cat(work, "/keep.txt"), pattern(0, 5000, 7), where)
+                got = cat(work, "/log.txt")
+                self.assertIsNotNone(got, where)
+                self.assertGreaterEqual(len(got), 10000, where); self.assertLessEqual(len(got), final, where)
+                valid = 0                                                     # first difference from the data
+                while valid < len(got) and got[valid:valid + 4096] == want[valid:valid + 4096]: valid += 4096
+                valid = min(valid, len(got))
+                while valid < len(got) and got[valid] == want[valid]: valid += 1
+                self.assertTrue(got[valid:] == bytes(len(got) - valid), f"{where}: non-zero bytes past offset {valid}")
+                rc, out, _ = Harness.run(work, "check")
+                self.assertIn("OK check 0", out, where)
+                checked += 1
+        self.assertGreater(checked, 60)
 
     def sparse_file(self, img, name, writes):
         """libntfs-3g writes leave holes: a sparse $DATA (flag 0x8000)."""
@@ -590,7 +686,8 @@ class NtfsRwTest(unittest.TestCase):
         self.verify(img, m)
 
     def fragment(self, img, files, rounds, chunk=4096):
-        cmds = []
+        # Exact allocation: preallocation (round 3) would hand out 64 KiB+ steps.
+        cmds = ["exact"]
         for f in files: cmds += ["create", f]
         for i in range(rounds):
             for k, f in enumerate(files): cmds += ["write", f, i * chunk, chunk, k + 1]
@@ -830,7 +927,7 @@ class NtfsRwTest(unittest.TestCase):
         self.sparse_file(base, "hole.bin", (((1 << 20) - 1, b"\0"),))
         self.assertFalse(self.has_list(base, "/a.bin"))
         old_a = cat(base, "/a.bin")
-        seq = []
+        seq = ["exact"]
         for i in range(150, 200): seq += ["write", "/a.bin", i * 4096, 4096, 1, "write", "/b.bin", i * 4096, 4096, 2]
         seq += ["mv", "/Long Name One.txt", "/Other Long Name.txt", "write", "/hole.bin", 300000, 10, 3]
         new_a = b"".join(pattern(i * 4096, 4096, 1) for i in range(200))

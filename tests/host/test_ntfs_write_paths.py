@@ -156,7 +156,7 @@ class NtfsWritePaths(unittest.TestCase):
         shutil.copyfile(base, work)
         out = self.run_bin("test_ntfs", work, "rw").stdout
         total = int(out.split("requests=")[1].split()[0])
-        self.assertGreater(total, 100)
+        self.assertGreater(total, 50)   # round 3 batches allocation: about 94 requests
         step = int(os.environ.get("NTFSW_CUT_STEP", "7"))
         checked = repaired = 0
         check = OUT / f"{self._testMethodName}.check"
@@ -178,6 +178,20 @@ class NtfsWritePaths(unittest.TestCase):
         self.assertGreater(checked, 10)
         self.assertLessEqual(repaired, 3)
 
+    def test_small_appends_through_the_vfs_batch_their_flushes(self):
+        """Round 3 regression: 1 MiB of 512-byte appends through the VFS.
+        The round-2 engine flushed the device at every cluster allocation
+        (2047 flushes here, 15 now); allocation is now batched and ordered by
+        one barrier per transaction."""
+        disk = self.vfs_disk(self._testMethodName)
+        out = self.run_bin("test_ntfs", disk, "appends").stdout
+        flushes = int(out.split("flushes=")[1].split()[0])
+        print(f"\n{self._testMethodName}: {flushes} device flushes for 1 MiB in 512-byte appends")
+        self.assertLessEqual(flushes, 40)
+        volume = OUT / f"{self._testMethodName}.check"; extract(disk, volume)
+        self.ntfs3g_consistent(volume)
+        self.assertEqual(RW.cat(volume, "/APPEND.LOG"), pattern(0, 1 << 20, 9))
+
     # ---- DOS INT 21h ------------------------------------------------------
     def test_dos_int21_file_services(self):
         volume = RW.mkimg(OUT / f"{self._testMethodName}.vol", mib=64)
@@ -189,7 +203,14 @@ class NtfsWritePaths(unittest.TestCase):
         self.assertEqual(RW.cat(volume, "/SAVEGAME/SLOT2.DAT"), pattern(0, 300, 3))
         self.assertEqual(RW.cat(volume, "/EXTENDED.DAT"), pattern(0, 700, 4))
         self.assertEqual(RW.cat(volume, "/Long Directory Name/Saved Game With Long Name.sav"), b"long")  # rewritten through SAVEDG~1.SAV
-        self.assertEqual(RW.listing(volume, "/"), ["EXTENDED.DAT", "Long Directory Name", "SAVEGAME"])
+        self.assertEqual(RW.listing(volume, "/"), ["EXTENDED.DAT", "Long Directory LFN", "Long Directory Name", "SAVEGAME"])
+        # Round 3: the LFN functions (71xxh) through the unified IFS.
+        self.assertEqual(RW.listing(volume, "/Long Directory LFN"), ["Renamed Long File.txt"])
+        self.assertEqual(RW.cat(volume, "/Long Directory LFN/Renamed Long File.txt"), pattern(0, 600, 7))
+        info = subprocess.run(["ntfsinfo", "-F", "/Long Directory LFN/Renamed Long File.txt", str(volume)],
+                              capture_output=True, text=True).stdout
+        self.assertIn("File Altered Time:\t Sat Feb  3 11:18:52 2001 UTC", info)
+        self.assertIn("File attributes:\t ARCHIVE (0x00000020)", info)
         info = subprocess.run(["ntfsinfo", "-F", "/SAVEGAME/SLOT1.DAT", str(volume)], capture_output=True, text=True).stdout
         self.assertIn("File Altered Time:\t Fri Dec 31 10:20:30 1999 UTC", info)
         self.assertIn("File attributes:\t ARCHIVE (0x00000020)", info)
@@ -205,7 +226,9 @@ class NtfsWritePaths(unittest.TestCase):
         self.assertEqual(RW.cat(volume, "/Games/Half-Life Demo/config settings.cfg"), pattern(0, 150000, 1))
         self.assertEqual(RW.cat(volume, "/log.txt"), b"line1\nline2\n")
         self.assertEqual(RW.cat(volume, "/Readme First.txt"), b"replaced")
-        self.assertEqual(RW.listing(volume, "/"), ["Games", "Readme First.txt", "log.txt"])
+        self.assertEqual(RW.listing(volume, "/"), ["Games", "Readme First.txt", "log.txt", "shared.dat"])
+        # Round 3: written alternately through Win32 and a DOS-side handle, then cut by SetEndOfFile.
+        self.assertEqual(RW.cat(volume, "/shared.dat"), pattern(0, 4096, 1))
         info = subprocess.run(["ntfsinfo", "-F", "/log.txt", str(volume)], capture_output=True, text=True).stdout
         self.assertIn("File Creation Time:\t Thu May  6 07:08:18 2004 UTC", info)
         self.assertIn("File Altered Time:\t Tue Oct 11 12:13:28 2005 UTC", info)

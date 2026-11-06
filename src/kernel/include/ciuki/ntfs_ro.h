@@ -34,13 +34,31 @@ struct ntfs_ro_entry {
 typedef int (*ntfs_ro_emit)(void *, const struct ntfs_ro_entry *);
 
 /* Caller reserves/charges this workspace (alignment of uint64_t) before
- * mount. No allocation, private block cache or global state. Serialize calls
- * on a context; callbacks must not reenter it. Entries expire on return.
- * Invalidate handles/context on media replacement before any further call. */
+ * mount. No private block cache or global state. Serialize calls on a
+ * context; callbacks must not reenter it. Entries expire on return.
+ * Invalidate handles/context on media replacement before any further call.
+ *
+ * Memory (fx-bc-ntfsw round 3). ntfs_ro_mount takes everything from the
+ * workspace (ntfs_ro_workspace_size bytes: state plus an arena for the worst
+ * case). ntfs_ro_mount_paged needs only ntfs_ro_core_size() contiguous bytes;
+ * buffers, $UpCase and long run lists come from the page source: alloc(ctx,
+ * bytes) returns zeroed memory of 4096 bytes or a 16384-byte buffer (any
+ * address the caller maps), release returns it. Allocation happens at mount
+ * and on demand (a run list past 16 fragments, a resident value); all of it
+ * is released by unmount, or by a failed mount. */
+struct ntfs_ro_pages {
+    void *(*alloc)(void *ctx, size_t bytes);
+    void (*release)(void *ctx, void *p, size_t bytes);
+    void *ctx;
+};
 size_t ntfs_ro_workspace_size(void);
+size_t ntfs_ro_core_size(void);
 int ntfs_ro_mount(void *workspace, size_t bytes, ntfs_ro_read_blocks, void *opaque,
                   uint32_t sector_size, uint64_t volume_sectors,
                   struct ntfs_ro **out, enum ntfs_ro_reason *reason);
+int ntfs_ro_mount_paged(void *workspace, size_t bytes, const struct ntfs_ro_pages *, ntfs_ro_read_blocks,
+                        void *opaque, uint32_t sector_size, uint64_t volume_sectors,
+                        struct ntfs_ro **out, enum ntfs_ro_reason *reason);
 void ntfs_ro_unmount(struct ntfs_ro *);
 int ntfs_ro_root(struct ntfs_ro *, struct ntfs_ro_node *);
 int ntfs_ro_open(struct ntfs_ro *, uint64_t reference, struct ntfs_ro_node *);

@@ -7,6 +7,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "../../../src/kernel/vm/dos_file_hook.h"
 #include "../../../src/kernel/vm/dos_file_volume.h"
+#include "../../../src/kernel/vm/dos_unified_ifs.h"
 #include <ciuki/fs_ro.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -65,6 +66,94 @@ static uint32_t seek_h(unsigned h, unsigned origin, uint32_t at)
   f = call(f); CHECK(!(f.flags & 1)); return (uint32_t)f.dx << 16 | f.ax; }
 static uint8_t byte_at(uint32_t off, unsigned seed) { return (uint8_t)((off * 131 + seed) & 0xff); }
 
+
+/* ---- round 3: LFN functions 71xxh through the unified IFS (the DOS VM's
+ * redirector), as tests/host/dos_file_lfn_test.inc drives it on FAT. ---- */
+static int lfn_mount(void *arg, struct dfv2_ifs *s) { (void)arg; return dfv2_ifs_map(s, 2, &table, 3, false); }
+static struct dfv2_call lfn(struct dfv2_backend *b, uint16_t ax, uint16_t bx, uint16_t cx, uint16_t dx, uint16_t si)
+{
+    struct dfv2_call k = {.ax = ax, .bx = bx, .cx = cx, .dx = dx, .si = si, .ds = 0x9800, .es = 0x9900, .flags = 0x203};
+    struct dfv2_critical critical = {0};
+    CHECK(b->request(b->arg, DFV2_ROLE_DIRECT, &k, &critical) == DOS_FILE_DONE); CHECK(!critical.raise);
+    return k;
+}
+static void lfn_io(struct dfv2_backend *b, uint16_t ax, uint16_t cx, bool expect_ok)
+{
+    struct dfv2_call io = {.ax = ax, .es = 0x9500, .ds = 0x9800, .si = 0x300, .cx = cx}; struct dfv2_critical c = {0};
+    CHECK(b->request(b->arg, DFV2_ROLE_LOCAL, &io, &c) == DOS_FILE_DONE && !(io.flags & 1) == expect_ok);
+}
+static void lfn_phase(void)
+{
+    uint8_t *input = guest + 0x98000, *output = guest + 0x99000, *psp = guest + 0x20000;
+    struct dos_unified u = {0}; struct dfv2_ifs ifs; struct dfv2_backend back; struct dfv2_layout *l = &u.layout;
+    l->cds = (struct dos_file_far){0, 0x9000}; l->cds_count = 26; l->cds_stride = 88;
+    l->sda = (struct dos_file_far){0, 0x9200}; l->sda_bytes = 0x78c;
+    l->sft_count = 1; l->slot[0] = (struct dos_file_far){0, 0x9500};
+    l->field[DFV2_DRIVE] = (struct dos_file_far){0x16, 0x9200};
+    l->drive_dpb = (struct dos_file_far){0, 0x9300}; l->lol = (struct dos_file_far){0, 0x9400};
+    memset(guest + 0x90000, 0, 88 * 26); memset(guest + 0x92000, 0, 0x78c); memset(guest + 0x93000, 0, 26 * 61); guest[0x92016] = 2;
+    for (unsigned g = 0; g < 3; g += 2) {
+        uint8_t *c = guest + 0x90000 + 88 * g;
+        c[0] = (uint8_t)('A' + g); c[1] = ':'; c[2] = '\\'; c[0x43] = 0x00; c[0x44] = 0x40; c[0x4f] = 2; c[0x50] = 0;
+        c[0x47] = 0; c[0x48] = 0; c[0x49] = g ? 0x00 : 0x00; c[0x4a] = g ? 0x88 : 0x97;
+    }
+    memset(guest + 0x97000, 0, 61); guest[0x97017] = 0xf0; memset(guest + 0x95000, 0, 0x40); /* free SFT slot */
+    struct dfv2_ifs_host host = {.mount = lfn_mount};
+    dfv2_ifs_init(&ifs, &u, &ops, &host, 1, 78); dfv2_ifs_backend(&ifs, &back);
+    u.staged = l; CHECK(!back.prepare(back.arg, DFV2_EVENT_BIND, 0x2000, 0));
+    back.commit(back.arg, DFV2_EVENT_BIND, 0x2000); u.staged = 0; CHECK(ifs.active);
+    u.layout.field[DFV2_PSP] = (struct dos_file_far){DFV2_SDA_PSP, 0x9200};
+    guest[0x92000 + DFV2_SDA_PSP] = 0x00; guest[0x92000 + DFV2_SDA_PSP + 1] = 0x20;
+    psp[0x32] = 20; psp[0x33] = 0; psp[0x34] = 0x18; psp[0x35] = 0; psp[0x36] = 0x00; psp[0x37] = 0x20; memset(psp + 0x18, 255, 20);
+    guest[0x92000 + DFV2_SDA_DTA] = 0x00; guest[0x92000 + DFV2_SDA_DTA + 1] = 0x03; guest[0x92000 + DFV2_SDA_DTA + 2] = 0x00; guest[0x92000 + DFV2_SDA_DTA + 3] = 0x98;
+    struct dfv2_call k;
+    /* 7139h MKDIR and 713Bh CHDIR with long names. */
+    strcpy((char *)input, "C:\\Long Directory LFN"); k = lfn(&back, 0x7139, 0, 0, 0, 0); CHECK(!(k.flags & 1));
+    k = lfn(&back, 0x713b, 0, 0, 0, 0); CHECK(!(k.flags & 1));
+    /* 716Ch create a long name (action 10h create), write through the
+     * redirector's SFT, close. */
+    strcpy((char *)input, "Long File Name One.txt"); k = lfn(&back, 0x716c, 0x42, 0x20, 0x10, 0);
+    CHECK(!(k.flags & 1) && k.cx == 2);
+    for (unsigned i = 0; i < 600; i++) input[0x300 + i] = (uint8_t)((i * 131 + 7) & 0xff);
+    lfn_io(&back, 0x1109, 600, true); lfn_io(&back, 0x1106, 0, true); psp[0x18] = 255;
+    /* 71A6h is needed only on an open handle; reopen (action 01h open). */
+    k = lfn(&back, 0x716c, 0x42, 0, 0x01, 0); CHECK(!(k.flags & 1) && k.cx == 1);
+    k = lfn(&back, 0x71a6, 0, 0, 0x100, 0); CHECK(!(k.flags & 1));
+    /* BY_HANDLE_FILE_INFORMATION: size high at 20h, size low at 24h, links at 28h. */
+    CHECK(!input[0x120] && !input[0x121] && !input[0x122] && !input[0x123]);
+    CHECK((input[0x124] | input[0x125] << 8 | input[0x126] << 16 | input[0x127] << 24) == 600 && input[0x128] == 1);
+    lfn_io(&back, 0x1106, 0, true); psp[0x18] = 255;
+    /* 7160h short and long names from the NTFS volume. */
+    strcpy((char *)input, "Long File Name One.txt"); k = lfn(&back, 0x7160, 0, 1, 0, 0); CHECK(!(k.flags & 1));
+    /* LONGDI~1 is "Long Directory Name" from the first phase. */
+    CHECK(!strcmp((char *)output, "C:\\LONGDI~2\\LONGFI~1.TXT"));
+    strcpy((char *)input, (char *)output); k = lfn(&back, 0x7160, 0, 2, 0, 0); CHECK(!(k.flags & 1));
+    CHECK(!strcmp((char *)output, "C:\\Long Directory LFN\\Long File Name One.txt"));
+    /* 714Eh/714Fh/71A1h find with long names. */
+    strcpy((char *)input, "*.txt"); k = lfn(&back, 0x714e, 0, 0x16, 0, 1); CHECK(!(k.flags & 1));
+    CHECK(!strcmp((char *)output + 0x2c, "Long File Name One.txt")); uint16_t search = k.ax;
+    k = lfn(&back, 0x71a1, search, 0, 0, 0); CHECK(!(k.flags & 1));
+    /* 7156h RENAME, 7143h attributes and times, 7141h DELETE, 713Ah RMDIR. */
+    strcpy((char *)input, "Long File Name One.txt"); strcpy((char *)output, "Renamed Long File.txt");
+    k = lfn(&back, 0x7156, 0, 0, 0, 0); CHECK(!(k.flags & 1));
+    strcpy((char *)input, "Renamed Long File.txt");
+    k = lfn(&back, 0x7143, 1, 0x21, 0, 0); CHECK(!(k.flags & 1));
+    k = lfn(&back, 0x7143, 0, 0, 0, 0); CHECK(!(k.flags & 1) && (k.cx & 0x27) == 0x21);
+    struct dfv2_call stamp = {.ax = 0x7143, .bx = 3, .cx = 0x5a5a, .di = (uint16_t)((2001 - 1980) << 9 | 2 << 5 | 3), .ds = 0x9800, .flags = 0x203};
+    struct dfv2_critical crit = {0};
+    CHECK(back.request(back.arg, DFV2_ROLE_DIRECT, &stamp, &crit) == DOS_FILE_DONE && !(stamp.flags & 1));
+    k = lfn(&back, 0x7143, 4, 0, 0, 0); CHECK(!(k.flags & 1) && k.cx == 0x5a5a && k.di == (uint16_t)((2001 - 1980) << 9 | 2 << 5 | 3));
+    k = lfn(&back, 0x7141, 0, 0, 0, 0); CHECK((k.flags & 1) && k.ax == 5);       /* read-only */
+    k = lfn(&back, 0x7143, 1, 0x20, 0, 0); CHECK(!(k.flags & 1));
+    strcpy((char *)input, "Doomed Long Name.tmp"); k = lfn(&back, 0x716c, 0x42, 0x20, 0x10, 0); CHECK(!(k.flags & 1));
+    lfn_io(&back, 0x1106, 0, true); psp[0x18] = 255;
+    k = lfn(&back, 0x7141, 0, 0, 0, 0); CHECK(!(k.flags & 1));
+    strcpy((char *)input, "C:\\"); k = lfn(&back, 0x713b, 0, 0, 0, 0); CHECK(!(k.flags & 1));
+    strcpy((char *)input, "C:\\Empty Long Directory"); k = lfn(&back, 0x7139, 0, 0, 0, 0); CHECK(!(k.flags & 1));
+    k = lfn(&back, 0x713a, 0, 0, 0, 0); CHECK(!(k.flags & 1));
+    strcpy((char *)input, "C:\\Long Directory LFN"); k = lfn(&back, 0x713a, 0, 0, 0, 0); CHECK(k.flags & 1);   /* not empty */
+    back.destroy(back.arg);
+}
 int main(int argc, char **argv)
 {
     CHECK(argc == 2);
@@ -147,10 +236,11 @@ int main(int argc, char **argv)
     h = handle_ok(path(0x3d00, "C:\\SAVEGAME\\SLOT2.DAT", 0));
     f = frame(0x6800); f.bx = (uint16_t)h; CHECK(!(call(f).flags & 1)); close_h(h);
 
+    lfn_phase();
     dos_file_cancel(&bridge); vfs_table_destroy(&table);
     OK(vfs_detach(&space, 3)); CHECK(!ntfs.mounted);
     vfs_destroy(&space); cache_destroy(&cache); close(fd);
-    printf("PASS fx-bc-ntfsw DOS INT 21h 39h/3Ch/3Dh/3Fh/40h/42h/41h/56h/3Ah/4300h/4301h/5700h/5701h/36h/68h/6Ch on NTFS checks=%u writes=%llu flushes=%llu\n",
+    printf("PASS fx-bc-ntfsw DOS INT 21h 39h/3Ch/3Dh/3Fh/40h/42h/41h/56h/3Ah/4300h/4301h/5700h/5701h/36h/68h/6Ch and LFN 7139h/713Ah/713Bh/7141h/7143h/714Eh/7156h/7160h/716Ch/71A1h/71A6h on NTFS checks=%u writes=%llu flushes=%llu\n",
            checks, (unsigned long long)writes, (unsigned long long)flushes);
     return 0;
 }
