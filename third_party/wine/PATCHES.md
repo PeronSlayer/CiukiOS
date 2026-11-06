@@ -31,7 +31,11 @@ integer pixel centres, render-to-texture and scissor draw/clear. Alpha
 textures are sampleable but cannot be render targets on the XRGB drawable;
 sampled textures require power-of-two dimensions. All fog capability families
 are cleared, unsupported fog/lighting/stage combinations fail ValidateDevice,
-and factor-only stages run without a bound texture.
+and factor-only stages run without a bound texture. Flat list/strip/fan draws
+use the D3D provoking diffuse color at each emitted corner while preserving
+strip winding and per-corner UVs. Every draw applies point/wireframe/solid
+polygon mode. Constant and slope-scale depth bias remain unsupported: both
+capabilities are cleared and nonzero bias fails validation and draw admission.
 Native host fixtures execute the actual Wine wrappers and renderer with software GL and
 the qualified Savage model. PE32 and physical qualification remain separate.
 These are runtime candidates, excluded from the qualified builtin

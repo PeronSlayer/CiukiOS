@@ -198,11 +198,20 @@ void WINAPI entry(void) {
         else if(!strcmp(only,"npot")) success=ff_npot(device);
         else if(!strcmp(only,"states")) success=ff_states(device,surface,0);
         else if(!strcmp(only,"texture-stage")) success=ff_states(device,surface,1);
+        else if(!strcmp(only,"flat")) success=ff_flat(device,surface);
+        else if(!strcmp(only,"fill")) success=ff_fill(device,surface);
+#if D3D_VERSION == 9
+        else if(!strcmp(only,"bias")) success=ff_bias(device);
+#endif
         goto done;
     }
 #endif
     if(!ff_alpha(device,d3d) || !ff_npot(device) || !ff_geometry(device,surface) ||
-        !ff_rtt(device,surface) || !ff_states(device,surface,0)) goto done;
+        !ff_rtt(device,surface) || !ff_states(device,surface,0) ||
+        !ff_flat(device,surface) || !ff_fill(device,surface)) goto done;
+#if D3D_VERSION == 9
+    if(!ff_bias(device)) goto done;
+#endif
     DX(Surface,Release)(surface); surface=NULL;
     CHECK(CALL(Reset,&pp));
     stage = "texture";

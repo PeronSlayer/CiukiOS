@@ -909,7 +909,10 @@ render targets, retaining alpha formats for sampling. XYZ and XYZRHW share
 the D3D viewport mapping and winding, including render-to-texture; regressions
 also cover integer pixel centres, scissor draw/clear and texture-factor stages
 without a texture. Fog/lighting remain unadvertised and unsupported fixed-function
-combinations fail ValidateDevice.
+combinations fail ValidateDevice. Flat shading preserves D3D provoking vertices
+for lists, strips and fans, including indexed draws and strip winding; polygon
+fill modes are applied on every draw. Constant/slope depth bias are unadvertised
+and nonzero values fail ValidateDevice.
 Native host C executes the real Wine D3D7/8/9 COM/device/draw/present paths on
 CiukiOS software GL and the qualified Savage model, with exact backbuffer
 and GDI-client checksums and actual Savage draw/MMIO deltas; D3D8/9 Reset

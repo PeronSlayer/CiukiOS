@@ -167,8 +167,8 @@
           },
           "opengl32.dll": {
             "missing": [],
-            "present": 46,
-            "required": 46
+            "present": 47,
+            "required": 47
           },
           "user32.dll": {
             "missing": [],
@@ -269,17 +269,17 @@
     },
     "wined3d.dll": {
       "base": 1962934272,
-      "file_bytes": 2445312,
+      "file_bytes": 2449408,
       "license": "LGPL-2.1-or-later",
       "memory": {
         "private_cow_commitment_pages": 10,
-        "reserved_image_pages": 605,
-        "shared_seed_pages": 597,
-        "startup_committed_pages_model": 607
+        "reserved_image_pages": 606,
+        "shared_seed_pages": 598,
+        "startup_committed_pages_model": 608
       },
       "qualified": false,
-      "sha256": "56b480b6a66140d2c89968783744dfa52aa421359d95bfb953688a7423daa603",
-      "size_of_image": 2478080,
+      "sha256": "1c7f559fa42fe17472938c8c4e56718ce8c55078088257cf469794c9d5def302",
+      "size_of_image": 2482176,
       "wine_reused": true
     }
   },
@@ -347,7 +347,7 @@
     "0019-direct3d-msvcrt.patch": "350bf82debf03b9a71e475c88a6e212ce9eac34f3c4baffa94cd42c1ed0997c0",
     "0020-direct3d-c99-math.patch": "286ab931f3259d2901accd61b9de9108533fb685b2091fb50bcb46daacac88f4",
     "0021-direct3d-win98-display.patch": "68af62cfbd795b5849c242662a13f665f2eeb913fe9b7bb31856056602de7fc3",
-    "0022-ciuki-fixed-function-gl.patch": "64fb32196c587b9d8b32c2812b0bee190f22d0ea565f792b860601475161a3c5"
+    "0022-ciuki-fixed-function-gl.patch": "c8d3afa0490c7e06a507e7b06b3a533677f42221d1772cfcb30128143c53c885"
   },
   "qualification": "GL 1.1 fixed-function adapter implemented; native Wine COM/software and Savage-model evidence in docs/validation/fx-bc-d3d.md; PE32 and physical qualification remain separate gates.",
   "qualified": false,
@@ -359,11 +359,11 @@
     "coalescible_constants": 7715,
     "duplicates": [],
     "libraries": {
-      "dlls/winecrt0/i386-windows/libwinecrt0.a": "1f84dbf4c8aa8210239e62faa7113022725c4aad9ab15b8030b16731b354e670",
-      "libs/dxguid/i386-windows/libdxguid.a": "cf48b8dbe5cfafbbce98ed6446b58ebd7e90e66bf373d32149b7a0444ae850f6",
-      "libs/musl/i386-windows/libmusl.a": "a8e813f333e9d73a7136b0c31e68554f10085ad6ac92488bed3a75f6979a886f",
-      "libs/uuid/i386-windows/libuuid.a": "1744ecadd040838c8181d097d6fecf70de827846bd0791f4ba4223e7ee333b1e",
-      "libs/vkd3d/i386-windows/libvkd3d.a": "3bbb8a769b7012907a84a1e4b4c84445b7bf98b73c8eb55f3760110801c64f0c"
+      "dlls/winecrt0/i386-windows/libwinecrt0.a": "bd090b763fce6e2a41e1c2f08a058eb32882f85e1d6804de458a4b40919cde83",
+      "libs/dxguid/i386-windows/libdxguid.a": "47eac49909795cb530b5ad527abe082cb7ad84b2a2fd81453cbf321b3b39e384",
+      "libs/musl/i386-windows/libmusl.a": "69fca7e8a3eb0d9e538f4ba433db7c0d31686df1ef4856206ce9149ca1b418b4",
+      "libs/uuid/i386-windows/libuuid.a": "987a93aeded2c59d68c4411b2c92ad1fe2fd00a3d76349b4db6650c7b7db38b7",
+      "libs/vkd3d/i386-windows/libvkd3d.a": "7acdf9a59c84e7271bb65e87d45f808a02130d9d558bd0dd92b9e3a92b418e97"
     },
     "strong_external_symbols": 4198
   },

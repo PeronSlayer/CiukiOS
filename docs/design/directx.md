@@ -14,7 +14,10 @@ centres, render-to-texture sampling and scissor draw/clear. Sampled textures
 require power-of-two dimensions. Alpha-bearing textures remain sampleable,
 but alpha render targets are refused because the GL drawable is XRGB.
 Fog and lighting are unadvertised; ValidateDevice rejects their use and
-unsupported stage combinations. The game-path
+unsupported stage combinations. Flat diffuse colors follow D3D list/strip/fan
+provoking vertices, and point/wireframe/solid fill modes are applied on each draw.
+Constant and slope-scale depth bias are unadvertised and nonzero bias fails
+ValidateDevice. The game-path
 coverage table and primary sources are in [Direct3D validation](../validation/fx-bc-d3d.md).
 Round 2 supplies display, clipping, memory DC and synchronization dependencies.
 PE32 execution remains a separate sandbox-blocked gate; native C does not

@@ -1,5 +1,68 @@
 # fx-bc-d3d: pinned Wine Direct3D candidates
 
+## P2 review decisions
+
+Primary sources checked for review `fx-bc-d3d-review-1221.md`:
+Microsoft [shading modes](https://learn.microsoft.com/en-us/windows/win32/direct3d9/shading-modes),
+[triangle strips](https://learn.microsoft.com/en-us/windows/win32/direct3d9/triangle-strips)
+and [triangle fans](https://learn.microsoft.com/en-us/windows/win32/direct3d9/triangle-fans)
+define the D3D provoking vertex. In zero-based draw order it is the first
+vertex of each list primitive, vertex i of strip primitive i, and outer
+vertex i+1 of fan face i. OpenGL 1.1 section 2.13.7 and table 2.9 select the
+last vertex instead ([specification](https://registry.khronos.org/OpenGL/specs/gl/glspec11.pdf)).
+The pre-P2 adapter forwarded the original stream with GL_FLAT, losing that
+convention. Expand flat strips/fans into independent primitives and supply
+the D3D provoking diffuse color at every emitted vertex. Preserve the odd
+strip triangle's winding, indices, positions and texture coordinates.
+Gouraud streams retain their original topology.
+
+Microsoft [D3DFILLMODE](https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dfillmode)
+requires point, wireframe or solid polygon rendering. The rasterizer descriptor
+already contains the requested mode, but the pre-P2 adapter ignored it. Set both GL
+polygon faces on every draw using the existing GL 1.1 PolygonMode path.
+
+Microsoft [depth bias](https://learn.microsoft.com/en-us/windows/win32/direct3d9/depth-bias)
+defines a slope term plus a constant term, including wireframe triangles.
+The pre-P2 adapter applied neither, cleared DEPTHBIAS, but inherited
+SLOPESCALEDEPTHBIAS. Use the review's permitted refusal: clear both capability
+bits and reject nonzero constant/slope bias in ValidateDevice and at the draw
+boundary. Do not claim support from the presence of a GL entry point alone.
+Positive/negative values and zero restoration are tested through real D3D9 COM.
+No kernel or public SDK ABI change is needed.
+
+The local read-only Windows 98 Resource Kit chapter 12
+(`/home/peronslayer/Desktop/CiukiOS/build/rskt/wrkc12_1.htm`, DirectX overview)
+was checked again: expose the adapter's actual rendering facilities. No
+Resource Kit material is copied or redistributed.
+
+### P2 functional and build evidence
+
+The real pinned Wine COM fixtures now check flat diffuse colors for all six
+primitive types, both direct and reverse-indexed storage, with alternating
+strip winding checked under culling. D3D fan faces use successive outer
+provoking vertices. Point/wireframe/solid pixel samples and transitions back
+to solid are checked; D3D9 rejects positive/negative constant and slope bias,
+accepts restored zero (including negative zero), and exposes neither bias cap.
+All five new P2 selectors fail against the complete preserved pre-P2 renderer;
+all 15 old/new selectors and six D3D7/8/9 software/Savage scenes pass after the
+fix. Original RGB checksums remain `065cc9c5`; D3D8/9 Savage fixtures still
+record 24 draws / 1,633 MMIO writes and D3D7 records 4 / 258. Flat and non-solid
+work may use the coherent GL software fallback within the Savage route.
+
+Two clean i686 builds reproduce their final PE bytes and patch inputs; all
+six PE fixtures and private Wine ABI assertions compile. Eager imports close,
+and llvm-nm again finds 4,198 strong static-library definitions without a
+duplicate. The final WineD3D SHA-256 is
+`1c7f559fa42fe17472938c8c4e56718ce8c55078088257cf469794c9d5def302`;
+`config/wine-d3d.json` retains unqualified status for every candidate.
+No public SDK or kernel ABI header changed. The full D3D suite has 17 passes,
+two failures and one error at retained LeakSanitizer exit scans, and one
+pre-PE SIGSYS skip. The separate ASan/UBSan renderer run reaches all six
+scene PASS markers without ASan/UBSan diagnostics, then all six processes
+fail the retained LSan ptrace exit scans; leak freedom remains unverified.
+Exact commands, sanitizer results and remaining runtime gates are in `build/codex/fx-bc-d3d-report.md`. Earlier sections retain their
+historical evidence for earlier source states.
+
 ## Review fix decisions
 
 The [D3D9 viewport mapping](https://learn.microsoft.com/en-us/windows/win32/direct3d9/viewports-and-clipping)

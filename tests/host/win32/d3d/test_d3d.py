@@ -168,7 +168,8 @@ class NativeRenderingTests(unittest.TestCase):
 
     def test_review_regressions(self):
         for version in (8, 9):
-            for case in ('geometry', 'alpha', 'npot', 'states', 'texture-stage'):
+            for case in ('geometry', 'alpha', 'npot', 'states', 'texture-stage', 'flat', 'fill',
+                         *(['bias'] if version == 9 else [])):
                 with self.subTest(version=version, case=case):
                     result = subprocess.run([str(self.binary), f'--wined3d-native-{version}-software'],
                         env={**os.environ, 'CIUKI_D3D_CHECK': case}, capture_output=True, text=True, timeout=120)

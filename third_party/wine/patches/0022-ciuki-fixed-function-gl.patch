@@ -126,7 +126,7 @@ Copyright 2026 CiukiOS contributors. LGPL-2.1-or-later, like WineD3D.
                  state->index_buffer =  NULL;
 --- a/dlls/wined3d/directx.c
 +++ b/dlls/wined3d/directx.c
-@@ -3326,6 +3326,193 @@
+@@ -3326,6 +3326,194 @@
      return adapter;
  }
  
@@ -174,7 +174,8 @@ Copyright 2026 CiukiOS contributors. LGPL-2.1-or-later, like WineD3D.
 +    caps->ddraw_caps.dds_caps |= WINEDDSCAPS_3DDEVICE;
 +    caps->RasterCaps &= ~(WINED3DPRASTERCAPS_FOGVERTEX | WINED3DPRASTERCAPS_FOGTABLE |
 +        WINED3DPRASTERCAPS_FOGRANGE | WINED3DPRASTERCAPS_WFOG | WINED3DPRASTERCAPS_ZFOG |
-+        WINED3DPRASTERCAPS_MIPMAPLODBIAS | WINED3DPRASTERCAPS_DEPTHBIAS);
++        WINED3DPRASTERCAPS_MIPMAPLODBIAS | WINED3DPRASTERCAPS_DEPTHBIAS |
++        WINED3DPRASTERCAPS_SLOPESCALEDEPTHBIAS);
 +    caps->PrimitiveMiscCaps &= ~(WINED3DPMISCCAPS_BLENDOP | WINED3DPMISCCAPS_SEPARATEALPHABLEND);
 +    caps->ShadeCaps &= ~(WINED3DPSHADECAPS_SPECULARFLATMONO | WINED3DPSHADECAPS_SPECULARFLATRGB |
 +        WINED3DPSHADECAPS_SPECULARGOURAUDMONO | WINED3DPSHADECAPS_SPECULARGOURAUDRGB |
@@ -320,7 +321,7 @@ Copyright 2026 CiukiOS contributors. LGPL-2.1-or-later, like WineD3D.
  static BOOL wined3d_adapter_create_output(struct wined3d_adapter *adapter, const WCHAR *output_name)
  {
      HRESULT hr;
-@@ -3417,7 +3582,7 @@
+@@ -3417,7 +3605,7 @@
      if (wined3d_settings.renderer == WINED3D_RENDERER_VULKAN)
          return wined3d_adapter_vk_create(ordinal, wined3d_creation_flags);
  
@@ -701,7 +702,7 @@ Copyright 2026 CiukiOS contributors. LGPL-2.1-or-later, like WineD3D.
  {
 --- /dev/null
 +++ b/dlls/wined3d/ciuki_gl.c
-@@ -0,0 +1,409 @@
+@@ -0,0 +1,457 @@
 +/* CiukiOS GL 1.1 fixed-function renderer for WineD3D's CPU-owned resources.
 + * Copyright 2026 CiukiOS contributors
 + * SPDX-License-Identifier: LGPL-2.1-or-later
@@ -954,6 +955,17 @@ Copyright 2026 CiukiOS contributors. LGPL-2.1-or-later, like WineD3D.
 +    }
 +}
 +
++static BOOL legacy_vertex_index(const BYTE *indices, unsigned int index_size,
++        unsigned int index, int base_vertex, unsigned int *vertex)
++{
++    if (!indices) { *vertex = index; return TRUE; }
++    *vertex = 0;
++    memcpy(vertex, indices + (size_t)index * index_size, index_size);
++    if ((int64_t)*vertex + base_vertex < 0 || (int64_t)*vertex + base_vertex > UINT_MAX) return FALSE;
++    *vertex += base_vertex;
++    return TRUE;
++}
++
 +void wined3d_legacy_draw(struct wined3d_device *device, const struct wined3d_state *state,
 +        const struct wined3d_draw_parameters *parameters)
 +{
@@ -971,12 +983,33 @@ Copyright 2026 CiukiOS contributors. LGPL-2.1-or-later, like WineD3D.
 +    const BYTE *indices = NULL;
 +    unsigned int index_size = state->index_format == WINED3DFMT_R16_UINT ? 2 : 4;
 +    GLuint texture_name = 0;
-+    unsigned int i, j, vertex, index;
++    unsigned int i, j, vertex, color_vertex, index, provoking, count = p->index_count;
++    unsigned int primitive_size = 1;
++    GLenum mode;
++    BOOL flat = state->render_states[WINED3D_RS_SHADEMODE] == WINED3D_SHADE_FLAT;
 +    BOOL begun = FALSE;
 +    const char *step = "validation";
 +    float position[4], value[4];
 +    if (!rt || !decl || parameters->indirect || p->instance_count > 1 || state->shader[WINED3D_SHADER_TYPE_VERTEX] ||
-+        state->shader[WINED3D_SHADER_TYPE_PIXEL] || state->primitive_type > WINED3D_PT_TRIANGLEFAN) goto invalid;
++        state->shader[WINED3D_SHADER_TYPE_PIXEL] || state->primitive_type < WINED3D_PT_POINTLIST ||
++        state->primitive_type > WINED3D_PT_TRIANGLEFAN || (r && (r->depth_bias != 0.0f || r->scale_bias != 0.0f))) goto invalid;
++    mode = modes[state->primitive_type];
++    if (flat)
++    {
++        /* GL 1.1 flat colors come from the last vertex. Decompose connected
++         * primitives and supply D3D's provoking color at every corner; keep
++         * geometry/UVs and odd-strip winding unchanged, including clipping. */
++        uint64_t expanded = count;
++        if (state->primitive_type == WINED3D_PT_LINESTRIP)
++            expanded = count > 1 ? (uint64_t)(count - 1) * 2 : 0;
++        else if (state->primitive_type == WINED3D_PT_TRIANGLESTRIP || state->primitive_type == WINED3D_PT_TRIANGLEFAN)
++            expanded = count > 2 ? (uint64_t)(count - 2) * 3 : 0;
++        if (expanded > UINT_MAX) goto invalid;
++        count = expanded;
++        primitive_size = state->primitive_type >= WINED3D_PT_TRIANGLELIST ? 3 :
++            state->primitive_type >= WINED3D_PT_LINELIST ? 2 : 1;
++        mode = primitive_size == 3 ? GL_TRIANGLES : primitive_size == 2 ? GL_LINES : GL_POINTS;
++    }
 +    if (FAILED(wined3d_legacy_context_create(device, rt->width, rt->height)) || !wglMakeCurrent(d->dc, d->rc)) goto invalid;
 +    glPixelStorei(GL_PACK_ALIGNMENT, 1); glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
 +    glMatrixMode(GL_PROJECTION); glLoadIdentity(); glMatrixMode(GL_MODELVIEW); glLoadIdentity();
@@ -1003,6 +1036,8 @@ Copyright 2026 CiukiOS contributors. LGPL-2.1-or-later, like WineD3D.
 +    toggle(GL_ALPHA_TEST, state->render_states[WINED3D_RS_ALPHATESTENABLE]);
 +    glAlphaFunc(compare_func(state->render_states[WINED3D_RS_ALPHAFUNC]), state->render_states[WINED3D_RS_ALPHAREF] / 255.0f);
 +    glShadeModel(state->render_states[WINED3D_RS_SHADEMODE] == WINED3D_SHADE_FLAT ? GL_FLAT : GL_SMOOTH);
++    glPolygonMode(GL_FRONT_AND_BACK, !r || r->fill_mode == WINED3D_FILL_SOLID ? GL_FILL :
++        r->fill_mode == WINED3D_FILL_WIREFRAME ? GL_LINE : GL_POINT);
 +    if (r)
 +    {
 +        toggle(GL_CULL_FACE, r->cull_mode != WINED3D_CULL_NONE);
@@ -1069,20 +1104,34 @@ Copyright 2026 CiukiOS contributors. LGPL-2.1-or-later, like WineD3D.
 +    }
 +    if (parameters->indexed && !wined3d_buffer_load_location(state->index_buffer, context, WINED3D_LOCATION_SYSMEM)) goto invalid;
 +    step = "vertices";
-+    glBegin(modes[state->primitive_type]); begun = TRUE;
-+    for (i = 0; i < p->index_count; ++i)
++    glBegin(mode); begun = TRUE;
++    for (i = 0; i < count; ++i)
 +    {
-+        index = p->start_idx + i;
-+        if (indices) { vertex = 0; memcpy(&vertex, indices + (size_t)index * index_size, index_size);
-+            if ((int64_t)vertex + p->base_vertex_idx < 0 || (int64_t)vertex + p->base_vertex_idx > UINT_MAX) goto invalid;
-+            vertex += p->base_vertex_idx; }
-+        else vertex = index;
++        index = i;
++        provoking = i;
++        if (flat)
++        {
++            unsigned int primitive = i / primitive_size, corner = i % primitive_size;
++            provoking = primitive * primitive_size;
++            if (state->primitive_type == WINED3D_PT_LINESTRIP)
++                index = primitive + corner, provoking = primitive;
++            else if (state->primitive_type == WINED3D_PT_TRIANGLESTRIP)
++            {
++                index = primitive + ((primitive & 1) && corner ? 3 - corner : corner);
++                provoking = primitive;
++            }
++            else if (state->primitive_type == WINED3D_PT_TRIANGLEFAN)
++                index = corner == 2 ? 0 : primitive + 1 + corner, provoking = primitive + 1;
++        }
++        if (!legacy_vertex_index(indices, index_size, p->start_idx + index, p->base_vertex_idx, &vertex) ||
++            !legacy_vertex_index(indices, index_size, p->start_idx + provoking, p->base_vertex_idx, &color_vertex)) goto invalid;
 +        position[0] = position[1] = position[2] = 0; position[3] = 1;
 +        glColor4f(1, 1, 1, 1); glTexCoord2f(0, 0);
 +        for (j = 0; j < decl->element_count; ++j)
 +        {
 +            const struct wined3d_vertex_declaration_element *e = &decl->elements[j];
-+            if (!read_element(state, e, vertex, value)) goto invalid;
++            if (!read_element(state, e, flat && e->usage == WINED3D_DECL_USAGE_COLOR && !e->usage_idx ?
++                color_vertex : vertex, value)) goto invalid;
 +            if (e->usage == WINED3D_DECL_USAGE_POSITION || e->usage == WINED3D_DECL_USAGE_POSITIONT)
 +                memcpy(position, value, sizeof(position));
 +            else if (e->usage == WINED3D_DECL_USAGE_COLOR && !e->usage_idx) glColor4fv(value);
@@ -1113,13 +1162,16 @@ Copyright 2026 CiukiOS contributors. LGPL-2.1-or-later, like WineD3D.
 +}
 --- a/dlls/wined3d/device.c
 +++ b/dlls/wined3d/device.c
-@@ -3964,6 +3964,36 @@
+@@ -3964,6 +3964,39 @@
  
      TRACE("device %p, num_passes %p.\n", device, num_passes);
  
 +    if (wined3d_adapter_is_legacy(device->adapter))
 +    {
 +        const uint32_t *t = state->texture_states[0];
++        if (int_to_float(state->rs[WINED3D_RS_DEPTHBIAS]) != 0.0f ||
++            int_to_float(state->rs[WINED3D_RS_SLOPESCALEDEPTHBIAS]) != 0.0f)
++            return WINED3DERR_CONFLICTINGRENDERSTATE;
 +        if (state->rs[WINED3D_RS_FOGENABLE] || state->rs[WINED3D_RS_SPECULARENABLE] ||
 +            (state->rs[WINED3D_RS_LIGHTING] && state->vertex_declaration &&
 +            !state->vertex_declaration->position_transformed)) return WINED3DERR_CONFLICTINGRENDERSTATE;

@@ -313,5 +313,148 @@ static int ff_states(Device *device, Surface *surface, int stage_only) {
 fail: return 0;
 }
 
+/* The first vertex of a D3D fan face is the outer vertex, not its hub.
+ * Nonuniform colors also distinguish adjacent strip faces and line segments. */
+static int ff_pixel(Surface *surface, unsigned x, unsigned y, DWORD expected) {
+    D3DLOCKED_RECT lock;
+    if (FAILED(DX(Surface,LockRect)(surface,&lock,NULL,D3DLOCK_READONLY))) return 0;
+    DWORD actual=((DWORD *)((BYTE *)lock.pBits+y*lock.Pitch))[x]&0xffffff;
+    int valid=actual==expected;
+    if(!valid) { output("FAIL pixel x="); hex(x); output(" y="); hex(y);
+        output(" actual="); hex(actual); output(" expected="); hex(expected); output("\n"); }
+    return SUCCEEDED(DX(Surface,UnlockRect)(surface)) && valid;
+}
+
+static HRESULT ff_draw(Device *device, D3DPRIMITIVETYPE type, unsigned count,
+        const struct vertex *vertices, unsigned vertex_count, int indexed) {
+    /* Reverse storage and index it back: the provoking vertex must follow
+     * the index sequence rather than the physical vertex-buffer order. */
+    struct vertex reverse[8];
+    WORD indices[8];
+    if(vertex_count>8) return D3DERR_INVALIDCALL;
+    for(unsigned i=0;i<vertex_count;++i) {
+        reverse[vertex_count-1-i]=vertices[i]; indices[i]=vertex_count-1-i;
+    }
+    HRESULT hr=DX(Device,BeginScene)(device);
+    if(FAILED(hr)) return hr;
+    hr=indexed ? CALL(DrawIndexedPrimitiveUP,type,0,vertex_count,count,indices,D3DFMT_INDEX16,reverse,sizeof(reverse[0])) :
+        CALL(DrawPrimitiveUP,type,count,vertices,sizeof(vertices[0]));
+    HRESULT end=DX(Device,EndScene)(device);
+    return FAILED(hr)?hr:end;
+}
+
+static int ff_flat(Device *device, Surface *surface) {
+    const FFViewport full={0,0,64,64,0,1};
+    static const struct vertex strip[6]={
+        {4,4,.25f,1,0xffff0000,0,0}, {60,4,.25f,1,0xff00ff00,0,0},
+        {4,60,.25f,1,0xff0000ff,0,0}, {60,60,.25f,1,0xffffff00,0,0},
+        {4,60,.25f,1,0xffff00ff,0,0}, {60,4,.25f,1,0xff00ffff,0,0}};
+    static const struct vertex fan[4]={
+        {4,4,.25f,1,0xffff0000,0,0},{60,4,.25f,1,0xff00ff00,0,0},
+        {60,60,.25f,1,0xffffff00,0,0},{4,60,.25f,1,0xff0000ff,0,0}};
+    static const struct vertex lines[4]={
+        {4,12,.25f,1,0xffff0000,0,0},{28,12,.25f,1,0xff00ff00,0,0},
+        {28,36,.25f,1,0xff0000ff,0,0},{52,36,.25f,1,0xffffff00,0,0}};
+    FF_CHECK(CALL(SetViewport,&full));
+    FF_CHECK(CALL(SetTexture,0,NULL));
+    FF_CHECK(CALL(SetTextureStageState,0,D3DTSS_COLOROP,D3DTOP_DISABLE));
+    FF_CHECK(CALL(SetRenderState,D3DRS_LIGHTING,FALSE));
+    FF_CHECK(CALL(SetRenderState,D3DRS_ZENABLE,FALSE));
+    FF_CHECK(CALL(SetRenderState,D3DRS_CULLMODE,D3DCULL_NONE));
+    FF_CHECK(CALL(SetRenderState,D3DRS_SHADEMODE,D3DSHADE_FLAT));
+    FF_CHECK(ff_fvf(device,D3DFVF_XYZRHW|D3DFVF_DIFFUSE|D3DFVF_TEX1));
+    DWORD passes;
+    FF_CHECK(CALL(ValidateDevice,&passes));
+    for(int indexed=0;indexed<2;++indexed) {
+        for(unsigned type=D3DPT_POINTLIST;type<=D3DPT_TRIANGLEFAN;++type) {
+            const struct vertex *v=type<=D3DPT_LINESTRIP?lines:type==D3DPT_TRIANGLEFAN?fan:strip;
+            unsigned n=type==D3DPT_TRIANGLELIST?6:4;
+            unsigned count=type==D3DPT_POINTLIST?4:type==D3DPT_LINESTRIP?3:2;
+            FF_CHECK(CALL(Clear,0,NULL,D3DCLEAR_TARGET,0xff000000,1,0));
+            FF_CHECK(ff_draw(device,type,count,v,n,indexed));
+            if(type==D3DPT_POINTLIST) {
+                FF_EXPECT(ff_pixel(surface,4,12,0xff0000));
+                FF_EXPECT(ff_pixel(surface,28,12,0x00ff00));
+            } else if(type==D3DPT_LINELIST) {
+                FF_EXPECT(ff_pixel(surface,12,12,0xff0000));
+                FF_EXPECT(ff_pixel(surface,40,36,0x0000ff));
+            } else if(type==D3DPT_LINESTRIP) {
+                FF_EXPECT(ff_pixel(surface,12,12,0xff0000));
+                FF_EXPECT(ff_pixel(surface,28,20,0x00ff00));
+                FF_EXPECT(ff_pixel(surface,40,36,0x0000ff));
+            } else if(type==D3DPT_TRIANGLEFAN) {
+                FF_EXPECT(ff_pixel(surface,40,12,0x00ff00));
+                FF_EXPECT(ff_pixel(surface,12,40,0xffff00));
+            } else {
+                FF_EXPECT(ff_pixel(surface,12,12,0xff0000));
+                FF_EXPECT(ff_pixel(surface,52,40,type==D3DPT_TRIANGLESTRIP?0x00ff00:0xffff00));
+            }
+        }
+        /* The odd strip triangle keeps its winding after decomposition. */
+        FF_CHECK(CALL(SetRenderState,D3DRS_CULLMODE,D3DCULL_CCW));
+        FF_CHECK(CALL(Clear,0,NULL,D3DCLEAR_TARGET,0xff000000,1,0));
+        FF_CHECK(ff_draw(device,D3DPT_TRIANGLESTRIP,2,strip,4,indexed));
+        FF_EXPECT(ff_pixel(surface,12,12,0xff0000));
+        FF_EXPECT(ff_pixel(surface,52,40,0x00ff00));
+        FF_CHECK(CALL(SetRenderState,D3DRS_CULLMODE,D3DCULL_NONE));
+    }
+    FF_CHECK(CALL(SetRenderState,D3DRS_SHADEMODE,D3DSHADE_GOURAUD));
+    output("PASS fixed-function D3D flat provoking vertices: all six topologies, indexed and direct, strip winding\n");
+    return 1;
+fail: return 0;
+}
+
+static int ff_fill(Device *device, Surface *surface) {
+    const FFViewport full={0,0,64,64,0,1};
+    const struct vertex triangle[3]={
+        {4,4,.25f,1,0xffff0000,0,0},{60,4,.25f,1,0xffff0000,0,0},{4,60,.25f,1,0xffff0000,0,0}};
+    const unsigned modes[]={D3DFILL_WIREFRAME,D3DFILL_SOLID,D3DFILL_POINT,D3DFILL_SOLID};
+    FF_CHECK(CALL(SetViewport,&full));
+    FF_CHECK(CALL(SetTexture,0,NULL));
+    FF_CHECK(CALL(SetTextureStageState,0,D3DTSS_COLOROP,D3DTOP_DISABLE));
+    FF_CHECK(CALL(SetRenderState,D3DRS_LIGHTING,FALSE));
+    FF_CHECK(CALL(SetRenderState,D3DRS_ZENABLE,FALSE));
+    FF_CHECK(CALL(SetRenderState,D3DRS_CULLMODE,D3DCULL_NONE));
+    FF_CHECK(ff_fvf(device,D3DFVF_XYZRHW|D3DFVF_DIFFUSE|D3DFVF_TEX1));
+    for(unsigned i=0;i<4;++i) {
+        DWORD passes;
+        FF_CHECK(CALL(SetRenderState,D3DRS_FILLMODE,modes[i]));
+        FF_CHECK(CALL(ValidateDevice,&passes));
+        FF_CHECK(CALL(Clear,0,NULL,D3DCLEAR_TARGET,0xff000000,1,0));
+        FF_CHECK(ff_draw(device,D3DPT_TRIANGLELIST,1,triangle,3,i&1));
+        FF_EXPECT(ff_pixel(surface,12,12,modes[i]==D3DFILL_SOLID?0xff0000:0));
+        FF_EXPECT(ff_pixel(surface,20,4,modes[i]==D3DFILL_POINT?0:0xff0000));
+        FF_EXPECT(ff_pixel(surface,4,4,0xff0000));
+    }
+    output("PASS fixed-function wireframe, point, solid, and fill-state restoration\n");
+    return 1;
+fail: return 0;
+}
+
+#if D3D_VERSION == 9
+static int ff_bias(Device *device) {
+    Caps caps;
+    DWORD passes;
+    const float values[]={1000.0f,-1000.0f};
+    FF_CHECK(CALL(GetDeviceCaps,&caps));
+    FF_EXPECT(!(caps.RasterCaps&(D3DPRASTERCAPS_SLOPESCALEDEPTHBIAS|D3DPRASTERCAPS_DEPTHBIAS)));
+    for(unsigned state=0;state<2;++state) for(unsigned i=0;i<2;++i) {
+        union { float f; DWORD bits; } value;
+        value.f=values[i];
+        FF_CHECK(CALL(SetRenderState,state?D3DRS_DEPTHBIAS:D3DRS_SLOPESCALEDEPTHBIAS,value.bits));
+        FF_EXPECT(FAILED(CALL(ValidateDevice,&passes)));
+        FF_CHECK(CALL(SetRenderState,state?D3DRS_DEPTHBIAS:D3DRS_SLOPESCALEDEPTHBIAS,0));
+        FF_CHECK(CALL(ValidateDevice,&passes));
+    }
+    /* Negative zero is also zero bias. */
+    FF_CHECK(CALL(SetRenderState,D3DRS_SLOPESCALEDEPTHBIAS,0x80000000));
+    FF_CHECK(CALL(ValidateDevice,&passes));
+    FF_CHECK(CALL(SetRenderState,D3DRS_SLOPESCALEDEPTHBIAS,0));
+    output("PASS fixed-function unsupported depth biases: caps cleared, nonzero rejected, zero restored\n");
+    return 1;
+fail: return 0;
+}
+#endif
+
 #undef FF_CHECK
 #undef FF_EXPECT
