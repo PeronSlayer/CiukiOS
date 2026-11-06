@@ -51,7 +51,9 @@ class DesktopFolderTests(unittest.TestCase):
                     print(accepted.stdout.strip())
             for kind in ('handoff-copy', 'handoff-move', 'handoff-send', 'handoff-copy-single', 'handoff-copy-stale',
                          'legacy-copy', 'legacy-move', 'legacy-stale', 'paste-device', 'paste-missing',
-                         'drag-source', 'drag-destination', 'drag-link', 'link-result', 'wizard-target', 'generation-new', 'generation-copy', 'generation-finish', 'generation-undo'):
+                         'drag-source', 'drag-destination', 'drag-link', 'link-result', 'wizard-target', 'generation-new', 'generation-copy', 'generation-finish', 'generation-undo',
+                         'shortcut-drop-ok', 'shortcut-drop-device', 'shortcut-drop-type', 'shortcut-drop-generation',
+                         'browse-nav-ok', 'browse-nav-device', 'browse-nav-type', 'browse-nav-generation'):
                 with self.subTest(captured=kind):
                     result=subprocess.run([str(binary),'--captured',kind],capture_output=True,text=True,env=env,timeout=30)
                     self.assertEqual(result.returncode,0,result.stdout+'\n'+result.stderr)

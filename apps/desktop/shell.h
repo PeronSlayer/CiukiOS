@@ -146,6 +146,7 @@ struct sh_dnd {
     int folder_opened;
     int resolved_icon, resolved_kind;
     char resolved_destination[FM_PATH];
+    struct desk_file_item resolved_item;
     int icons[SH_DRAG_IMAGE_ITEMS]; unsigned icon_count;   /* desktop source: dragged icons drawn */
     struct desk_box image;            /* drag image bounds as last painted */
 };
@@ -164,6 +165,7 @@ struct desk_shell {
     unsigned program_balloon_count;
     uint32_t balloon_window, balloon_id;
     struct desk_launch_record shortcut_record;
+    struct desk_file_item shortcut_item;
     char shortcut_source[260], shortcut_number[24], shortcut_status[160];
     unsigned shortcut_field, shortcut_repair;
     unsigned shortcut_picker, shortcut_icon_focus, shortcut_icon_page, shortcut_icon_selected;

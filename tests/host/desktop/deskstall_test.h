@@ -214,6 +214,11 @@ static void capture_menu_choose(const char *label)
     for (int i=0;i<d.sh.menus[0].count;i++) if (!strcmp(d.sh.menus[0].items[i].label,label)) row=i;
     assert(row>=0); d.sh.menus[0].hot=row; key(DU_KEY_ENTER);
 }
+static int captured_link_read(struct desktop *desktop,const char *path,struct desk_launch_record *out)
+{
+    assert(desktop->v3_link_count==1 && !strcmp(path,desktop->v3_links[0].source));
+    *out=desktop->v3_links[0].launch; return 0;
+}
 static void captured_producer_case(const char *kind)
 {
     stall_profile="/Documents/PersonalDesktop"; stall_init(1024,768); stall_profile=NULL;
@@ -293,6 +298,53 @@ static void captured_producer_case(const char *kind)
         assert(fake_lookup(DESK_FOLDER "/Target/source.txt")<0);
         int links=0; for (unsigned i=0;i<FAKE_NODES;i++) if (fake_nodes[i].live && strstr(fake_nodes[i].path,"/Target/") && strstr(fake_nodes[i].path,".lnk")) links++;
         assert(!links);
+    } else if (!strncmp(kind,"shortcut-drop-",14)) {
+        /* The target is outside both displayed Desktop roots and custom menus. */
+        const char *outside="/Documents/Outside";
+        fake_create(outside,FM_DIR); fake_nodes[fake_lookup(outside)].meta.dev=17;
+        struct desk_launch_record record={.show=1};
+        strcpy(record.label,"Outside"); strcpy(record.target,outside);
+        fm_link_identity(&fake_vfs,&record);
+        char link[FM_PATH]; stall_guard=0;
+        assert(!fm_shortcut(&f->model,&record,link)); assert(!fm_refresh(&f->model)); desk_folder_changed(&d); stall_guard=1;
+        int icon=named(fm_basename(link)); assert(icon>=3);
+        d.v3_links=calloc(1,sizeof(*d.v3_links)); assert(d.v3_links);
+        d.v3_link_count=1; d.v3_links[0].launch=record; strcpy(d.v3_links[0].source,link);
+        d.v3_link_read=captured_link_read;
+        d.sh.media.generation[2]=41; desk_folder_media_update(&d);
+        source=named("source.txt"); assert(source>=3);
+        d.sh.icon_selected=source; d.sh.icons[source].selected=1;
+        int x=d.sh.icons[source].box.x+48,y=d.sh.icons[source].box.y+30;
+        d.mouse_x=x; d.mouse_y=y; d.buttons=1; d.now_ns+=1000000000ull;
+        desk_shell_button(&d,1,1); dnd_move(x+12,y+12); stall_settle();
+        assert(d.sh.dnd.active && d.sh.dnd.count==1);
+        d.sh.modifiers=DU_CTRL;
+        x=d.sh.icons[icon].box.x+48; y=d.sh.icons[icon].box.y+30; dnd_move(x,y);
+        assert(d.sh.dnd.kind==SH_DROP_ICON && !strcmp(d.sh.dnd.destination,outside));
+        assert(d.sh.dnd.destination_item.known && d.sh.dnd.destination_item.meta.dev==17);
+        if (strstr(kind,"device")) fake_nodes[fake_lookup(outside)].meta.dev++;
+        else if (strstr(kind,"type")) fake_nodes[fake_lookup(outside)].meta.type=FM_OTHER;
+        else if (strstr(kind,"generation")) { d.sh.media.generation[2]=42; desk_folder_media_update(&d); }
+        /* A cached-resolution hover must keep its first captured generation. */
+        dnd_move(x+1,y+1);
+        assert(d.sh.dnd.destination_item.generation==41);
+        d.buttons=0; desk_shell_button(&d,1,0); d.sh.modifiers=0; stall_settle();
+        assert((fake_lookup("/Documents/Outside/source.txt")>=0)==(strstr(kind,"-ok")!=NULL));
+    } else if (!strncmp(kind,"browse-nav-",11)) {
+        const char *outside="/Documents/Outside";
+        fake_create(outside,FM_DIR); fake_nodes[fake_lookup(outside)].meta.dev=17;
+        fake_file("/Documents/Outside/inside.txt",2,1);
+        desk_folder_shortcut_begin(&d); f->picker=calloc(1,sizeof(*f->picker)); assert(f->picker);
+        fm_init(f->picker,&fake_vfs); assert(!fm_navigate(f->picker,"/Documents"));
+        assert(fm_select_name(f->picker,"Outside",0)>=0); f->wizard=3; f->wizard_focus=1;
+        d.sh.media.generation[2]=41; desk_folder_media_update(&d);
+        stall_arm(); desk_folder_shortcut_key(&d,DU_KEY_ENTER,0); stall_wait_entered();
+        if (strstr(kind,"device")) fake_nodes[fake_lookup(outside)].meta.dev++;
+        else if (strstr(kind,"type")) fake_nodes[fake_lookup(outside)].meta.type=FM_OTHER;
+        else if (strstr(kind,"generation")) { d.sh.media.generation[2]=42; desk_folder_media_update(&d); }
+        stall_release(); stall_settle();
+        if (strstr(kind,"-ok")) assert(!strcmp(f->picker->path,outside) && !f->wizard_error[0]);
+        else assert(!strcmp(f->picker->path,"/Documents") && f->wizard_error[0]);
     } else if (!strcmp(kind,"link-result")) {
         /* Inspect this operation's published view before a later idle poll
          * can hide a broken publication by repairing it. */
@@ -330,6 +382,7 @@ static void captured_producer_case(const char *kind)
         assert(fake_lookup("/Documents/PersonalDesktop/Rejected.lnk")<0);
     } else assert(!"unknown captured producer");
     printf("PASS captured producer %s: accepted physical path, device metadata and generation retained\n",kind);
+    free(d.v3_links); d.v3_links=NULL; d.v3_link_count=0;
     stall_destroy();
 }
 static void deferred_command_cases(void)

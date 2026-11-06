@@ -53,6 +53,7 @@ struct desk_folder {
 struct desk_launch_record;
 struct desktop;
 struct desk_box;
+int desk_folder_capture_meta(struct desktop *,const char *,const struct fm_meta *,struct desk_file_item *);
 int desk_folder_capture_entry(struct desktop *,unsigned,struct desk_file_item *);
 int desk_folder_capture_path(struct desktop *,const char *,struct desk_file_item *);
 void desk_folder_media_update(struct desktop *);

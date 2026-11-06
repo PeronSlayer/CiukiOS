@@ -16,10 +16,10 @@ static int g18_pending_snapshot(struct desktop *desktop,struct desk_link_entry *
 { (void)desktop; (void)out; (void)cap; g18_snapshot_polls++; return -EAGAIN; }
 static const uint32_t *g18_icon_snapshot(struct desktop *desktop,const char *source,unsigned size)
 { (void)desktop; (void)source; return size==16 ? g18_icon16 : size==32 ? g18_icon32 : NULL; }
-static int g18_save_shortcut(struct desktop *desktop,const char *source,const struct desk_launch_record *record)
+static int g18_save_shortcut(struct desktop *desktop,const struct desk_file_item *item,const struct desk_launch_record *record)
 {
     (void)desktop;
-    assert(!strcmp(source,"/Users/Test/Start Menu/Programs/Vendor/Tools/Editor.lnk"));
+    assert(!strcmp(item->path,"/Users/Test/Start Menu/Programs/Vendor/Tools/Editor.lnk"));
     g18_shortcut_saves++; g18_saved_record=*record; return 0;
 }
 static int g18_read_shortcut(struct desktop *desktop,const char *source,struct desk_launch_record *record)

@@ -2962,6 +2962,7 @@ struct links_scan {
     const struct desk_link_entry *previous; const struct link_stamp *previous_stamps; unsigned previous_count;
     unsigned stats, reads;
     char programs[USERS_PATH];
+    struct desk_folder *folder;
 };
 /* 1 directory, 0 regular file, -1 anything else or gone. */
 static int link_entry_kind(const char *file, const struct dirent *entry, struct link_stamp *stamp, struct links_scan *s)
@@ -2990,6 +2991,19 @@ static int link_reuse(const struct links_scan *s, const char *file, const struct
             !strcmp(s->previous[k].source,file)) { *out=s->previous[k].launch; return 1; }
     return 0;
 }
+/* Storage-worker snapshot: directory enumeration has no device ID. Only
+ * recognized shortcut files need this physical stat; never defer it to UI. */
+static int link_source_capture(struct desk_folder *folder,const char *path,struct desk_file_item *item)
+{
+    memset(item,0,sizeof(*item)); strcpy(item->path,path); item->volume=fm_volume(path);
+    if (folder && item->volume>='A' && item->volume<='Z')
+        item->generation=__atomic_load_n(&folder->media_generation[item->volume-'A'],__ATOMIC_ACQUIRE);
+    const struct fm_vfs *fs=fm_native_vfs();
+    int r=fs->stat_path(fs->ctx,path,&item->meta);
+    if (!r && folder && item->volume>='A' && item->volume<='Z' &&
+        item->generation!=__atomic_load_n(&folder->media_generation[item->volume-'A'],__ATOMIC_ACQUIRE)) r=-ESTALE;
+    item->known=!r; return r;
+}
 static void links_directory(struct links_scan *s, const char *path, unsigned desktop, unsigned cap, unsigned depth)
 {
     if (!depth || !s->budget || s->count>=cap) return;
@@ -3005,6 +3019,7 @@ static void links_directory(struct links_scan *s, const char *path, unsigned des
         if (kind || n<4 || (strcasecmp(file+n-4,".lnk") && (n<6 || strcasecmp(file+n-6,".ciuki")))) continue;
         /* Whole entries are cleared: snapshots compare by bytes. */
         struct desk_link_entry *e=&s->out[s->count]; memset(e,0,sizeof(*e));
+        s->stats++; if (link_source_capture(s->folder,file,&e->source_item)) continue;
         if (!link_reuse(s,file,&stamp,&e->launch)) { s->reads++; if (link_read(NULL,file,&e->launch)) continue; }
         snprintf(e->source,sizeof(e->source),"%s",file); e->desktop=desktop;
         e->source_size=stamp.size; e->source_modified=stamp.mtime; s->stamps[s->count++]=stamp;
@@ -3052,7 +3067,7 @@ struct links_worker {
     char source[260];
     char profile_programs[USERS_PATH];
     int edit_requested, edit_busy, edit_done, edit_result;
-    char edit_source[260];
+    struct desk_file_item edit_item;
     struct desk_launch_record edit_record;
     unsigned char icon_valid[DESK_LINKS], scratch_icon_valid[DESK_LINKS];
     uint32_t icons[DESK_LINKS][DESK_SHORTCUT_PIXELS], scratch_icons[DESK_LINKS][DESK_SHORTCUT_PIXELS];
@@ -3140,7 +3155,7 @@ static int run_history_drain(struct desktop *d)
 __attribute__((noinline)) static void links_scan_once(struct links_worker *w, int games)
 {
     struct links_scan s={.out=w->scratch,.stamps=w->scratch_stamps,.cap=DESK_LINKS,
-        .previous=w->published,.previous_stamps=w->published_stamps,.previous_count=w->count};
+        .previous=w->published,.previous_stamps=w->published_stamps,.previous_count=w->count,.folder=w->desktop->sh.folder};
     pthread_mutex_lock(&w->mutex);
     snprintf(s.programs,sizeof(s.programs),"%s",w->profile_programs);
     pthread_mutex_unlock(&w->mutex);
@@ -3245,6 +3260,27 @@ static int link_repair_accept(void *ctx,const char *source,const char *target)
     w->resolve_deadline=monotonic()+UINT64_C(3000000000);
     pthread_mutex_unlock(&w->mutex);return accepted;
 }
+static int links_edit_once(struct links_worker *w)
+{
+    /* Re-read the source before replacement: stale or deleted links
+     * fail explicitly and are never silently recreated. */
+    if (!w->desktop->sh.folder || !w->edit_item.known) return -ESTALE;
+    int result=desk_folder_validate_items(w->desktop,&w->edit_item,1);
+    if (result) return result;
+    struct desk_launch_record *old=malloc(sizeof(*old));
+    result=old ? link_read(NULL,w->edit_item.path,old) : -ENOMEM;
+    if(!result) {
+        struct desk_launch_record updated=w->edit_record;
+        if(strcmp(old->target,updated.target)) {
+            updated.target_type=updated.target_dev=0;updated.target_ino=updated.target_size=0;updated.target_modified=0;
+        }
+        fm_link_identity(fm_native_vfs(),&updated);
+        result=desk_folder_validate_items(w->desktop,&w->edit_item,1);
+        if (!result) result=desk_shortcut_write(w->edit_item.path,&updated);
+    }
+    free(old);
+    return result;
+}
 static void *links_thread(void *arg)
 {
     desk_worker_role("links");
@@ -3276,19 +3312,7 @@ static void *links_thread(void *arg)
         else { w->scan_requested=0; games=w->games_requested; w->games_requested=0; w->scanning=1; }
         pthread_mutex_unlock(&w->mutex);
         if(edit){
-            /* Re-read the source before replacement: stale or deleted links
-             * fail explicitly and are never silently recreated. */
-            struct desk_launch_record *old=malloc(sizeof(*old));
-            int result=old ? link_read(NULL,w->edit_source,old) : -ENOMEM;
-            if(!result) {
-                struct desk_launch_record updated=w->edit_record;
-                if(strcmp(old->target,updated.target)) {
-                    updated.target_type=updated.target_dev=0;updated.target_ino=updated.target_size=0;updated.target_modified=0;
-                }
-                fm_link_identity(fm_native_vfs(),&updated);
-                result=desk_shortcut_write(w->edit_source,&updated);
-            }
-            free(old);
+            int result=links_edit_once(w);
             pthread_mutex_lock(&w->mutex);
             w->edit_result=result;w->edit_done=1;w->edit_busy=0;w->scan_requested=1;
             desk_wake(w->desktop);pthread_mutex_unlock(&w->mutex);
@@ -3436,17 +3460,16 @@ static const uint32_t *link_icon_cached(struct desktop *d,const char *source,uns
                links_fallbacks[k][0] ? desk_shell_icon(du_icon_name(links_fallbacks[k]),(int)size) : NULL;
     return NULL;
 }
-static int link_save_async(struct desktop *d,const char *source,const struct desk_launch_record *record)
+static int link_save_async(struct desktop *d,const struct desk_file_item *item,const struct desk_launch_record *record)
 {
-    if(!source || !record || !desk_launch_valid(record))return -EINVAL;
-    unsigned k=0;for(;k<d->v3_link_count;k++)if(!strcmp(source,d->v3_links[k].source))break;
-    if(k==d->v3_link_count)return -ENOENT;
+    if(!item || !item->path[0] || !record || !desk_launch_valid(record))return -EINVAL;
+    if (!item->known) return -ESTALE;
     struct links_worker *w=links_worker;
-    if(!w || pthread_mutex_trylock(&w->mutex))return -EBUSY;
+    if(!w || w->desktop!=d || pthread_mutex_trylock(&w->mutex))return -EBUSY;
     int result=0;
     if(w->edit_requested || w->edit_busy || w->edit_done)result=-EBUSY;
     else {
-        snprintf(w->edit_source,sizeof(w->edit_source),"%s",source);w->edit_record=*record;w->edit_requested=1;
+        w->edit_item=*item;w->edit_record=*record;w->edit_requested=1;
         pthread_cond_signal(&w->changed);
     }
     pthread_mutex_unlock(&w->mutex);return result;
