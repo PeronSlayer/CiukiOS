@@ -373,6 +373,7 @@ static const struct program_info programs[] = {
     {"gfxdemo", "Graphics Demo", "video-display", "accessories", NULL},
     {"charmap", "Character Map", "accessories-character-map", "accessories", NULL},
     {"wordpad", "WordPad", "x-office-document", "accessories", NULL},
+    {"briefcase", "Briefcase", "folder", "accessories", NULL},
     {"clock", "Clock", "haiku-clock", "accessories", NULL},
     {"help", "CiukiOS Help", "help-browser", "accessories", NULL},
     {"mixer", "Volume Control", "audio-volume-high", "accessories", NULL},

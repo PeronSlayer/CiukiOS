@@ -49,7 +49,7 @@ def build(out):
                           # fx-exitproc: the exit-thread lock takeover (registry.c).
                           ' w32_get_services\n'
                           # sec-user-05: the machine SID over ntdll's REGISTRY link (identity.c).
-                          ' w32_registry_machine\n')
+                          ' w32_registry_machine\n RtlIsTextUnicode@12\n')
     run(['llvm-dlltool', '-m', 'i386', '-k', '-d', definition, '-l', out/'ntdll.lib'])
     store = {'schema': 1, 'dlls': []}
     coverage = {}
@@ -59,7 +59,7 @@ def build(out):
         sources = [CORE/'services/bytes.c', CORE/'services/stack.S']
         if stem == 'advapi32':
             sources += [CORE/'advapi32'/n for n in ('registry.c','registry_ex.c','security.c','text.c','rpc.c','gate.S',
-                                                    'identity.c')]  # sec-user-05 token/SID/name facade
+                                                    'identity.c','unicode.c')]  # sec-user-05 token/SID/name facade
         elif stem == 'version':
             sources += [CORE/'version/version.c', CORE/'version/install.c', CORE/'services/files.c', CORE/'advapi32/text.c']
         else:
@@ -85,7 +85,7 @@ def build(out):
             nm = subprocess.run(['llvm-nm','--defined-only',str(obj)],check=True,capture_output=True,text=True).stdout
             # Public facade implementations have stdcall decoration; helper
             # functions and the cdecl libmspack API never become PE exports.
-            if source.name in ('registry.c','registry_ex.c','security.c','identity.c','version.c','install.c','lz32.c'):
+            if source.name in ('registry.c','registry_ex.c','security.c','identity.c','unicode.c','version.c','install.c','lz32.c'):
                 implemented.update(re.findall(r'\b_([A-Za-z][A-Za-z0-9_]*)@\d+\b', nm))
                 for name,bytes_ in re.findall(r'\bT _([A-Za-z][A-Za-z0-9_]*W)@(\d+)\b',nm):
                     run(['llvm-objcopy','--redefine-sym',f'_{name}@{bytes_}=_w32_real_{name}@{bytes_}',obj])

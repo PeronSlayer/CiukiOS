@@ -514,6 +514,34 @@ int W32API CompareStringOrdinal(const WCHAR *a, int n, const WCHAR *b, int m, BO
   }
   return n < m ? 1 : n > m ? 3 : 2;
 }
+/* Ordinal searches use code-unit offsets, including embedded NULs in counted
+ * strings. NLS linguistic flags must not silently become ordinal searches. */
+int W32API FindStringOrdinal(DWORD flags, const WCHAR *source, int n,
+                             const WCHAR *value, int m, BOOL fold) {
+  if (!source || !value || n < -1 || m < -1) {
+    SetLastError(87);
+    return -1;
+  }
+  if (!flags) flags = 0x00400000u;
+  if (flags != 0x00400000u && flags != 0x00800000u &&
+      flags != 0x00100000u && flags != 0x00200000u) {
+    SetLastError(1004);
+    return -1;
+  }
+  if (n == -1) n = (int)k32_wlen(source);
+  if (m == -1) m = (int)k32_wlen(value);
+  SetLastError(0); /* -1 with success means no match. */
+  if (m > n) return -1;
+  int first = flags == 0x00800000u || flags == 0x00200000u ? n - m : 0;
+  int last = flags == 0x00100000u || flags == 0x00200000u ? first :
+             flags == 0x00800000u ? 0 : n - m;
+  int step = flags == 0x00800000u ? -1 : 1;
+  for (int at = first;; at += step) {
+    if (CompareStringOrdinal(source + at, m, value, m, fold) == 2) return at;
+    if (at == last) break;
+  }
+  return -1;
+}
 /* Output assembly for the picture-string formatters. */
 struct text {
   char data[256];

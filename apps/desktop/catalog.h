@@ -25,6 +25,7 @@ static const struct desk_catalog_entry desk_catalog[] = {
     {"logview", "Log Viewer", "haiku-log-viewer", 0, ""},   /* G13: boot, NetSurf, Setup and crash logs */
     {"quickview", "Quick View", "document-print-preview", 1, ""},   /* FM-32: opened from a file's context menu, no file types */
     {"clipbrd", "Clipboard Viewer", "edit-paste", 1, "clp"},
+    {"briefcase", "Briefcase", "folder", 1, ""},
     {"calc", "Calculator", "accessories-calculator", 0, ""},
     {"charmap", "Character Map", "accessories-character-map", 0, ""},
     {"clock", "Clock", "haiku-clock", 0, ""},   /* Haiku clock; Settings > Date & Time keeps the Tango calendar */
@@ -33,13 +34,13 @@ static const struct desk_catalog_entry desk_catalog[] = {
     {"recorder", "Sound Recorder", "audio-input-microphone", 0, ""},
     {"mplayer", "Media Player", "video-x-generic", 1, "mid|rmi|avi"},
     {"music", "Music Player", "audio-x-generic", 1, "wav|mp3|ogg|m3u"},
-    {"viewer", "Image Viewer", "image-x-generic", 1, "bmp|png|jpg|jpeg|jpe|gif|xrgb"},
+    {"viewer", "Image Viewer", "image-x-generic", 1, "bmp|png|jpg|jpeg|jpe|gif|xrgb|tif|tiff"},
     /* G27 card and board games (Programs > Games). */
     {"mines", "Minesweeper", "haiku-mines", 0, ""},
     {"solitaire", "Solitaire", "applications-games", 0, ""},
     {"freecell", "FreeCell", "applications-games", 0, ""},
     {"hearts", "Hearts", "emblem-favorite", 0, ""},
-    {"serial", "Serial Terminal", "haiku-serial", 0, ""},   /* G27: Accessories > Serial Terminal */
+    {"serial", "Serial Terminal", "haiku-serial", 1, "cserial"},   /* Native direct-COM/modem connection files. */
     /* Viewer is the default; keep Paint available in the shell's Open With. */
     {"paint", "CiukPaint", "applications-graphics", 1, "bmp|png"},
     /* G28: WordPad opens Rich Text Format, and since G28b Word 6/95/97 (.doc) and Write (.wri) documents (text files stay with CiukNote). */

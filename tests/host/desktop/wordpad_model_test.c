@@ -86,7 +86,7 @@ static void test_model(void)
     /* paragraphs */
     insert(&d, 6, "\nSecond\nThird");
     assert(d.npara == 3);
-    struct wp_pstyle center = {WP_P_ALIGN, {WP_CENTER, 0, 0, 0, 0, 0, 0, {0}}};
+    struct wp_pstyle center = {WP_P_ALIGN, {WP_CENTER, 0, 0, 0, 0, 0, 0, {0}, {0}}};
     assert(!wp_style_paras(&d, 8, 9, &center));
     assert(d.paras[1].a.align == WP_CENTER && d.paras[0].a.align == WP_LEFT && d.paras[2].a.align == WP_LEFT);
     insert(&d, 9, "\n");   /* splitting copies the attributes */
@@ -123,7 +123,7 @@ static void test_slices(void)
     insert(&a, 0, "one two\nthree four\nfive");
     struct wp_cstyle it = {1, 24, 3, WP_ITALIC, 0};
     assert(!wp_style_chars(&a, 4, 7, &it)); check(&a);
-    struct wp_pstyle right = {WP_P_ALIGN | WP_P_BULLET, {WP_RIGHT, 1, 0, 0, 0, 0, 0, {0}}};
+    struct wp_pstyle right = {WP_P_ALIGN | WP_P_BULLET, {WP_RIGHT, 1, 0, 0, 0, 0, 0, {0}, {0}}};
     assert(!wp_style_paras(&a, 9, 12, &right));
     assert(!wp_slice(&s, &a, 4, 14)); check(&s);
     assert(s.len == 10 && s.npara == 2 && !memcmp(s.text, "two\nthree ", 10));
@@ -294,7 +294,7 @@ static void test_rtf_round_trip(void)
     int f = wp_font_add(&m, "Lucida Console", WP_MONO), c = wp_color_add(&m, 0x336699);
     struct wp_cstyle st = {f, 36, c, WP_BOLD | WP_ITALIC | WP_UNDERLINE | WP_STRIKE, 0};
     assert(!wp_style_chars(&m, 2, 12, &st));
-    struct wp_pstyle ps = {WP_P_ALIGN | WP_P_BULLET | WP_P_LEFT | WP_P_FIRST | WP_P_RIGHT | WP_P_TABS, {WP_RIGHT, 1, 2, 0, 900, -300, 100, {500, 1500, 3000}}};
+    struct wp_pstyle ps = {WP_P_ALIGN | WP_P_BULLET | WP_P_LEFT | WP_P_FIRST | WP_P_RIGHT | WP_P_TABS, {WP_RIGHT, 1, 2, 0, 900, -300, 100, {500, 1500, 3000}, {0}}};
     ps.v.ntabs = 3; assert(!wp_style_paras(&m, 9, 12, &ps));
     assert(!wp_rtf_write(&m, &out, &n) && !wp_rtf_read(&e, out, n, &rep)); check(&e);
     assert(same(&m, &e)); free(out);
@@ -379,15 +379,15 @@ static void test_layout(void)
     assert(!wp_layout_build(&l, &d, &OPS, 8, 0) && l.n >= 20);
     /* alignment, indents */
     assert(!wp_reset(&d)); insert(&d, 0, "abcd\nabcd\nabcd");
-    struct wp_pstyle right = {WP_P_ALIGN, {WP_RIGHT, 0, 0, 0, 0, 0, 0, {0}}}, ctr = {WP_P_ALIGN, {WP_CENTER, 0, 0, 0, 0, 0, 0, {0}}};
+    struct wp_pstyle right = {WP_P_ALIGN, {WP_RIGHT, 0, 0, 0, 0, 0, 0, {0}, {0}}}, ctr = {WP_P_ALIGN, {WP_CENTER, 0, 0, 0, 0, 0, 0, {0}, {0}}};
     assert(!wp_style_paras(&d, 5, 6, &right) && !wp_style_paras(&d, 10, 11, &ctr));
-    struct wp_pstyle ind = {WP_P_LEFT | WP_P_RIGHT, {0, 0, 0, 0, 750, 0, 1500, {0}}};   /* 50 px left, 100 px right */
+    struct wp_pstyle ind = {WP_P_LEFT | WP_P_RIGHT, {0, 0, 0, 0, 750, 0, 1500, {0}, {0}}};   /* 50 px left, 100 px right */
     assert(!wp_style_paras(&d, 0, 1, &ind));
     assert(!wp_layout_build(&l, &d, &OPS, 300, 0) && l.n == 3);
     assert(l.lines[0].indent == 50 && l.lines[0].shift == 0);
     assert(l.lines[1].shift == 300 - 40 && l.lines[2].shift == (300 - 40) / 2);
     /* hanging bullet */
-    struct wp_pstyle bul = {WP_P_BULLET | WP_P_LEFT | WP_P_FIRST, {0, 1, 0, 0, 720, -360, 0, {0}}};
+    struct wp_pstyle bul = {WP_P_BULLET | WP_P_LEFT | WP_P_FIRST, {0, 1, 0, 0, 720, -360, 0, {0}, {0}}};
     assert(!wp_style_paras(&d, 10, 11, &bul));
     assert(!wp_layout_build(&l, &d, &OPS, 300, 0));
     assert((l.lines[2].flags & WP_LINE_BULLET) && l.lines[2].indent == 48 && wp_layout_bullet_x(&d, &l.lines[2]) == 24);
@@ -396,7 +396,7 @@ static void test_layout(void)
     assert(!wp_layout_build(&l, &d, &OPS, 400, 0));
     gn = 0; wp_layout_pieces(&l, &d, &OPS, 0, collect, NULL);
     assert(gn == 5 && gxs[0] == 0 && gxs[1] == 10 && gxs[2] == 48 && gxs[3] == 58 && gxs[4] == 96);
-    struct wp_pstyle tabs = {WP_P_TABS, {0, 0, 2, 0, 0, 0, 0, {300, 600}}};    /* 20 px, 40 px */
+    struct wp_pstyle tabs = {WP_P_TABS, {0, 0, 2, 0, 0, 0, 0, {300, 600}, {0}}};    /* 20 px, 40 px */
     assert(!wp_style_paras(&d, 0, 1, &tabs) && !wp_layout_build(&l, &d, &OPS, 400, 0));
     gn = 0; wp_layout_pieces(&l, &d, &OPS, 0, collect, NULL);
     assert(gn == 5 && gxs[2] == 20 && gxs[4] == 40);
@@ -426,7 +426,7 @@ static void test_layout_hit(void)
     insert(&d, 0, "The quick brown fox jumps over the lazy dog.\tTabbed text \xc3\xa8 and\vsoft break\nSecond paragraph with some more words to wrap around.\n\nLast");
     struct wp_cstyle b = {-1, 28, -1, WP_BOLD, 0};
     assert(!wp_style_chars(&d, 10, 25, &b));
-    struct wp_pstyle ps = {WP_P_ALIGN, {WP_CENTER, 0, 0, 0, 0, 0, 0, {0}}};
+    struct wp_pstyle ps = {WP_P_ALIGN, {WP_CENTER, 0, 0, 0, 0, 0, 0, {0}, {0}}};
     assert(!wp_style_paras(&d, 80, 81, &ps));
     for (int width = 40; width <= 400; width += 37) {
         assert(!wp_layout_build(&l, &d, &OPS, width, 0));
@@ -666,7 +666,7 @@ static void test_rtf_pictures(void)
     free(out);
     /* justified paragraphs round trip */
     assert(!wp_reset(&d)); insert(&d, 0, "justified text");
-    struct wp_pstyle j = {WP_P_ALIGN, {WP_JUSTIFY, 0, 0, 0, 0, 0, 0, {0}}}; assert(!wp_style_paras(&d, 0, 0, &j));
+    struct wp_pstyle j = {WP_P_ALIGN, {WP_JUSTIFY, 0, 0, 0, 0, 0, 0, {0}, {0}}}; assert(!wp_style_paras(&d, 0, 0, &j));
     assert(!wp_rtf_write(&d, &out, &n) && strstr(out, "\\qj") && !wp_rtf_read(&e, out, n, &rep) && e.paras[0].a.align == WP_JUSTIFY); free(out);
     /* a truncated picture group and a huge \bin do not crash */
     const char cut[] = "{\\rtf1 a{\\pict\\pngblip 8950"; assert(!wp_rtf_read(&e, cut, sizeof(cut) - 1, &rep));
@@ -695,7 +695,7 @@ static void test_layout_justify_nowrap_pictures(void)
     struct wp_layout l; wp_layout_init(&l); sw_doc = &d;
     /* justified: full lines reach the right edge exactly, the last line and soft-break lines do not */
     insert(&d, 0, "aa bb cc dd ee ff gg hh ii jj\nshort one");
-    struct wp_pstyle j = {WP_P_ALIGN, {WP_JUSTIFY, 0, 0, 0, 0, 0, 0, {0}}}; assert(!wp_style_paras(&d, 0, d.len, &j));
+    struct wp_pstyle j = {WP_P_ALIGN, {WP_JUSTIFY, 0, 0, 0, 0, 0, 0, {0}, {0}}}; assert(!wp_style_paras(&d, 0, d.len, &j));
     assert(!wp_layout_build(&l, &d, &OPS, 100, 0) && l.n >= 4);
     for (unsigned i = 0; i < l.n; i++) {
         const struct wp_line *ln = &l.lines[i];
@@ -709,13 +709,13 @@ static void test_layout_justify_nowrap_pictures(void)
         size_t back = wp_layout_hit(&l, &d, &OPS, x, y); assert(back == pos || (d.text[pos] == ' ' && back + 1 >= pos));
     }
     /* left aligned paragraphs are not stretched */
-    struct wp_pstyle left = {WP_P_ALIGN, {WP_LEFT, 0, 0, 0, 0, 0, 0, {0}}}; assert(!wp_style_paras(&d, 0, 1, &left));
+    struct wp_pstyle left = {WP_P_ALIGN, {WP_LEFT, 0, 0, 0, 0, 0, 0, {0}, {0}}}; assert(!wp_style_paras(&d, 0, 1, &left));
     assert(!wp_layout_build(&l, &d, &OPS, 100, 0) && !l.lines[0].extra);
     /* no wrap: one line per paragraph, the widest line is the content width, alignment refers to the window */
     assert(!wp_reset(&d)); insert(&d, 0, "this line is much longer than the window\nshort");
     l.nowrap = 1;
     assert(!wp_layout_build(&l, &d, &OPS, 100, 0) && l.n == 2 && l.content_w == 400 && l.height > 0);
-    struct wp_pstyle right = {WP_P_ALIGN, {WP_RIGHT, 0, 0, 0, 0, 0, 0, {0}}}; assert(!wp_style_paras(&d, 41, 42, &right));
+    struct wp_pstyle right = {WP_P_ALIGN, {WP_RIGHT, 0, 0, 0, 0, 0, 0, {0}, {0}}}; assert(!wp_style_paras(&d, 41, 42, &right));
     assert(!wp_layout_build(&l, &d, &OPS, 100, 0) && l.lines[1].shift == 100 - 50);   /* "short" is 50 px: right of the 100 px window */
     l.nowrap = 0; assert(!wp_layout_build(&l, &d, &OPS, 100, 3) && l.n > 4 && l.content_w <= 100);    /* a mode change rebuilds from the top */
     /* pictures: on the baseline, wrapping like words, the caret on either side */
@@ -733,12 +733,41 @@ static void test_layout_justify_nowrap_pictures(void)
     wp_layout_free(&l); wp_free(&d);
 }
 
+static void test_tab_alignment(void)
+{
+    const char raw[]="{\\rtf1\\ansi\\tqc\\tx1500\\tqr\\tx3000\\tqdec\\tx4500\\tx6000 \\tab AB\\tab 123\\tab 12.5\\tab end}";
+    struct wp_doc d,e; struct wp_report rep; assert(!wp_init(&d) && !wp_init(&e));
+    assert(!wp_rtf_read(&d,raw,strlen(raw),&rep));
+    assert(d.paras[0].a.ntabs==4);
+    for (unsigned i=0;i<4;i++) assert(d.paras[0].a.tab_align[i]==(i+1)%4);
+    char *saved; size_t bytes; assert(!wp_rtf_write(&d,&saved,&bytes));
+    assert(strstr(saved,"\\tqc\\tx1500") && strstr(saved,"\\tqr\\tx3000") && strstr(saved,"\\tqdec\\tx4500"));
+    assert(!wp_rtf_read(&e,saved,bytes,&rep)); assert(wp_pattr_eq(&d.paras[0].a,&e.paras[0].a)); free(saved);
+    struct wp_layout l; wp_layout_init(&l); assert(!wp_layout_build(&l,&d,&OPS,600,0));
+    /* Fake font is 12 px per glyph at the RTF default 12 pt. Field starts:
+     * center 100 - 12; right 200 - 36; decimal 300 - 24; left 400. */
+    const size_t positions[]={1,4,8,13}; const int wanted[]={88,164,276,400};
+    for (unsigned i=0;i<4;i++) {
+        int x,y,h; wp_layout_caret(&l,&d,&OPS,positions[i],&x,&y,&h); assert(x==wanted[i]);
+        assert(wp_layout_hit(&l,&d,&OPS,x,y+h/2)==positions[i]);
+    }
+    const char grouped[]="{\\rtf1\\ansi\\tqdec\\tx4500 \\tab 1,000.5}";
+    assert(!wp_rtf_read(&d,grouped,strlen(grouped),&rep)); assert(!wp_layout_build(&l,&d,&OPS,600,0));
+    int x,y,h; wp_layout_caret(&l,&d,&OPS,1,&x,&y,&h); assert(x==240); /* C locale: comma groups, period aligns */
+    /* Copy/slice and paragraph mutations retain alignment. */
+    struct wp_pstyle ps={WP_P_TABS,wp_default_pattr()}; ps.v.ntabs=2; ps.v.tabs[0]=720; ps.v.tabs[1]=1440;
+    ps.v.tab_align[0]=WP_TAB_RIGHT; ps.v.tab_align[1]=WP_TAB_DECIMAL;
+    assert(!wp_style_paras(&e,0,e.len,&ps)); assert(e.paras[0].a.tab_align[1]==WP_TAB_DECIMAL);
+    wp_layout_free(&l); wp_free(&d); wp_free(&e);
+}
+
 int main(void)
 {
     test_model(); test_slices(); test_limits(); test_sanitize();
     test_rtf_read(); test_rtf_edge(); test_rtf_round_trip(); test_rtf_fuzz(); test_text();
     test_layout(); test_layout_hit(); test_layout_incremental(); test_pages(); test_large(); test_random_edits();
     test_pictures_model(); test_rtf_pictures(); test_layout_justify_nowrap_pictures();
+    test_tab_alignment();
     puts("PASS wordpad model");
     return 0;
 }

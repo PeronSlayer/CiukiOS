@@ -32,6 +32,7 @@
 enum wp_family { WP_SANS, WP_SERIF, WP_MONO, WP_FAMILIES };
 enum { WP_BOLD = 1, WP_ITALIC = 2, WP_UNDERLINE = 4, WP_STRIKE = 8 };
 enum wp_align { WP_LEFT, WP_CENTER, WP_RIGHT, WP_JUSTIFY };
+enum wp_tab_align { WP_TAB_LEFT, WP_TAB_CENTER, WP_TAB_RIGHT, WP_TAB_DECIMAL };
 
 struct wp_font { char name[32]; uint8_t family; };
 /* colour 0 is "automatic" (black); pic is the 1-based picture of a U+FFFC character (0: text). Runs with a picture never merge. */
@@ -40,6 +41,7 @@ struct wp_pattr {
     uint8_t align, bullet, ntabs, pad;
     int32_t left, first, right;       /* twips; first is relative to left (negative: hanging) */
     int32_t tabs[WP_TABS];            /* ascending stops from the left margin */
+    uint8_t tab_align[WP_TABS];       /* enum wp_tab_align, paired with tabs */
 };
 struct wp_run { uint32_t len; struct wp_cattr a; };
 struct wp_para { uint32_t len; struct wp_pattr a; };   /* bytes including its "\n" */
@@ -158,6 +160,10 @@ int wp_is_word(const char *buf, size_t n);                                     /
 int wp_word_read(struct wp_doc *, const uint8_t *buf, size_t n, struct wp_report *);
 int wp_is_write(const char *buf, size_t n);                                    /* wIdent 0xBE31 or 0xBE32 and wTool 0xAB00 */
 int wp_write_read(struct wp_doc *, const uint8_t *buf, size_t n, struct wp_report *);
+/* Native legacy exporters. Unrepresentable text/properties return EILSEQ or
+ * ENOTSUP; the caller can offer RTF without silently losing document data. */
+int wp_word_write(const struct wp_doc *, char **out, size_t *n);
+int wp_write_write(const struct wp_doc *, char **out, size_t *n);
 int wp_text_read(struct wp_doc *, const char *buf, size_t n);                  /* UTF-8 (BOM allowed) or Windows-1252, CRLF/CR/LF */
 int wp_text_write(const struct wp_doc *, char **out, size_t *n, int crlf);     /* UTF-8 */
 /* Windows-1252 byte 0x80..0x9f to Unicode (0 for the five undefined bytes). */

@@ -23,6 +23,7 @@ ICON_NOTICES = _system_icons.NOTICES
 ICON_FILES = ("tango.cis", *ICON_NOTICES, *_system_icons.output_names())
 # Accessories recovered from the 0.8 line (apps/accessories; launcher names in apps/desktop/catalog.h).
 ACCESSORIES = {
+    "briefcase": ["briefcase_main.c", "briefcase_view.c", "briefcase.c", "com_bridge.c", "../files/model.c", "../files/vfs.c", "../../src/kernel/lib/sha256.c"],
     "clipbrd": ["clipbrd_main.c"],
     "calc": ["calc_main.c", "calc_view.c", "calc_model.c"],
     "charmap": ["charmap_main.c", "charmap_view.c", "charmap_model.c"],
@@ -41,10 +42,10 @@ ACCESSORIES = {
     # G28: WordPad (RTF editor); links libfont for the Liberation faces and shares CiukNote's file helpers.
     # G28b adds the Word and Write importers, the picture codec (stb) and the shared printing code.
     "wordpad": ["../wordpad/main.c", "../wordpad/app.c", "../wordpad/rich.c", "../wordpad/rtf.c", "../wordpad/layout.c",
-                "../wordpad/ole.c", "../wordpad/msword.c", "../wordpad/write.c", "../wordpad/image.c",
-                "../wordpad/fonts.c", "../ciuknote/doc.c", "../ciuknote/vfs.c"],
+                "../wordpad/ole.c", "../wordpad/msword.c", "../wordpad/write.c", "../wordpad/export.c", "../wordpad/image.c",
+                "../wordpad/fonts.c", "../wordpad/objects.c", "com_bridge.c", "../ciuknote/doc.c", "../ciuknote/vfs.c"],
     "paint": ["../paint/main.c", "../paint/paint.c", "../paint/io.c", "../paint/stb.c", "../paint/xform.c", "wallpaper.c", "../desktop/settings.c"],
-    "viewer": ["viewer_main.c", "viewer_view.c", "viewer_model.c", "viewer_stb.c", "wallpaper.c", "../desktop/settings.c"],
+    "viewer": ["viewer_main.c", "viewer_view.c", "viewer_model.c", "viewer_stb.c", "scan.c", "com_bridge.c", "wallpaper.c", "../desktop/settings.c"],
     # G27 games (apps/games): engine, window and main; the card drawing is shared.
     "mines": ["../games/mines_main.c", "../games/mines_view.c", "../games/mines_model.c", "../games/cards.c"],
     "solitaire": ["../games/solitaire_main.c", "../games/solitaire_view.c", "../games/solitaire_model.c", "../games/cards.c"],

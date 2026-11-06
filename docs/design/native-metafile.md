@@ -44,15 +44,16 @@ PICT and OLE activation remain outside this contract.
 | Dimensions | Raw and placeable WMF; clipboard mode/extents; EMF physical frame/reference device, pixel-bounds fallback |
 | Mapping | Modes 1–8, window/viewport origins and extents; equal-axis isotropic scale; negative isotropic aspect metadata |
 | State | 16 SaveDC levels, colours, text alignment, character spacing, fill rule, rectangle intersection/exclusion |
-| Vector | Pixels, solid/cosmetic pens, solid/null brushes, lines, rectangles, ellipses, polygons and polylines (16/32-bit points) |
+| Vector | Pixels, solid/cosmetic and dashed cosmetic pens, solid/null brushes, lines, rectangles, rounded rectangles, ellipses, polygons and polylines (16/32-bit points); all sixteen ROP2 combinations |
 | Text | ANSI and Unicode printable ASCII; existing bundled CiukiOS Sans regular/bold, scaled in both axes; alignment, opaque/clipped rectangles and positive dx arrays |
-| DIB | SRCCOPY, RGB colours, source crop, destination stretch/reflection; packed uncompressed/bitfield DIBs through the existing decoder |
+| DIB | All ternary raster combinations with a solid pattern, RGB colours, source crop, destination stretch/reflection; packed uncompressed/bitfield/RLE4/RLE8 DIBs through the existing decoder; WMF PatBlt for source-independent operations |
 | Palette | 1–256 LOGPALETTE entries, ordered RGB swatches with grid borders |
 | Retention | Original WMF/EMF bytes and mode/extents in WordPad/RTF; serialized WMF/EMF/palette payloads in native CLP files |
 
 Text substitutes the existing bundled font; exact face matching, non-ASCII
 characters, rotated/reflected text, custom font widths, negative dx/spacing,
-dashed pens, thick ellipse outlines, hatched brushes, non-copy raster operations,
+geometric dashed pens, dashed curve outlines, thick ellipse outlines, hatched brushes,
+non-copy thick strokes and filled polygons,
 world transforms, arcs, paths, complex regions, poly-polygons and EMF+ playback
 are explicitly unsupported. Palette entries using PC_EXPLICIT also return an
 unsupported result because their display palette index is not an RGB colour.

@@ -17,6 +17,21 @@ BOOL W32API IsDBCSLeadByte(uint8_t ch) {
   (void)ch;
   return 0;
 }
+/* This query tests byte ranges only; it does not promise that the conversion
+ * routines implement the corresponding multibyte encoding. */
+BOOL W32API IsDBCSLeadByteEx(DWORD cp, uint8_t ch) {
+  if (cp == 932)
+    return (ch >= 0x81 && ch <= 0x9f) || (ch >= 0xe0 && ch <= 0xfc);
+  if (cp == 936 || cp == 949 || cp == 950)
+    return ch >= 0x81 && ch <= 0xfe;
+  if (cp == 1361)
+    return (ch >= 0x84 && ch <= 0xd3) || (ch >= 0xd8 && ch <= 0xde) ||
+           (ch >= 0xe0 && ch <= 0xf9);
+  if (page(cp) || cp == 65001 || cp == 65000)
+    return 0;
+  SetLastError(87);
+  return 0;
+}
 BOOL W32API GetCPInfo(DWORD cp, void *out) {
   if (!page(cp) || !out) {
     SetLastError(87);

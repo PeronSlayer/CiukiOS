@@ -154,6 +154,7 @@ int ciuki_batch_surface_info(int display,int surface,struct ciuki_batch_surface_
 }
 int ciuki_input_read(int d,struct ciuki_input_event *e,uint32_t n) { return RET(CU_CALL(INPUT_READ,d,CU_PTR(e),n,0,0,0)); }
 int ciuki_channel_pair(int fds[2]) { return RET(CU_CALL(CHANNEL_PAIR,CU_PTR(fds),0,0,0,0,0)); }
+int pipe(int fds[2]) { return RET(CU_CALL(CHANNEL_PAIR,CU_PTR(fds),CIUKI_CHANNEL_PIPE,0,0,0,0)); }
 int ciuki_channel_send(int f,const struct ciuki_message *m,uint32_t flags) { return RET(CU_CALL(CHANNEL_SEND,f,CU_PTR(m),flags,0,0,0)); }
 int ciuki_channel_recv(int f,struct ciuki_message *m,uint32_t flags) { return RET(CU_CALL(CHANNEL_RECV,f,CU_PTR(m),flags,0,0,0)); }
 int ciuki_wait_word(uint32_t *w,uint32_t e,const struct ciuki_timespec *d,int clock) { return RET(CU_CALL(WAIT_WORD,CU_PTR(w),e,CU_PTR(d),clock,0,0)); }

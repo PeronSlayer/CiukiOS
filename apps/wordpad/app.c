@@ -48,7 +48,8 @@ static const struct du_menu_item edit_template[] = {
     {"&Undo", M_UNDO, K_Z, DU_CTRL, 0}, {"&Redo", M_REDO, K_Y, DU_CTRL, 0}, {NULL, 0, 0, 0, DU_ITEM_SEPARATOR},
     {"Cu&t", M_CUT, K_X, DU_CTRL, 0}, {"&Copy", M_COPY, K_C, DU_CTRL, 0}, {"&Paste", M_PASTE, K_V, DU_CTRL, 0},
     {"C&lear", M_CLEAR, DU_KEY_DELETE, 0, 0}, {"Select &All", M_SELALL, K_A, DU_CTRL, 0}, {NULL, 0, 0, 0, DU_ITEM_SEPARATOR},
-    {"&Find...", M_FIND, K_F, DU_CTRL, 0}, {"Find &Next", M_FINDNEXT, K_F3, 0, 0}, {"R&eplace...", M_REPLACE, K_H, DU_CTRL, 0}};
+    {"&Find...", M_FIND, K_F, DU_CTRL, 0}, {"Find &Next", M_FINDNEXT, K_F3, 0, 0}, {"R&eplace...", M_REPLACE, K_H, DU_CTRL, 0},
+    {"&Edit Object", M_OBJECT_EDIT, 0, 0, 0}, {"&Update Link", M_OBJECT_UPDATE, 0, 0, 0}};
 static const struct du_menu_item view_template[] = {
     {"&Toolbar", M_TOOLBAR, 0, 0, 0}, {"&Format Bar", M_FORMATBAR, 0, 0, 0}, {"&Ruler", M_RULER, 0, 0, 0}, {"&Status Bar", M_STATUS, 0, 0, 0},
     {NULL, 0, 0, 0, DU_ITEM_SEPARATOR}, {"&Options...", M_OPTIONS, 0, 0, 0}};
@@ -856,10 +857,12 @@ static void paint_ruler(struct wp_app *a, struct du_canvas *c)
         int v = wp_twips_px(a->rdrag.pos);
         if (a->rdrag.kind == R_FIRST) first = v; else if (a->rdrag.kind == R_LEFT) { first += v - left; left = v; } else if (a->rdrag.kind == R_RIGHT) right = width - v;
     }
-    for (unsigned t = 0; t < pa.ntabs; t++) {   /* a left tab stop: an L */
+    for (unsigned t = 0; t < pa.ntabs; t++) {
         int v = a->rdrag.active && a->rdrag.kind == R_TAB && a->rdrag.index == (int)t ? a->rdrag.pos : pa.tabs[t], x = x0 + wp_twips_px(v);
         du_fill(&cv, (struct du_rect){x, r.y + r.h - 11, 1, 7}, DU_INK);
-        du_fill(&cv, (struct du_rect){x, r.y + r.h - 5, 5, 1}, DU_INK);
+        unsigned align=pa.tab_align[t];
+        du_fill(&cv, (struct du_rect){x-(align==WP_TAB_RIGHT ? 4 : align==WP_TAB_CENTER ? 2 : 0), r.y + r.h - 5, 5, 1}, DU_INK);
+        if (align==WP_TAB_DECIMAL) du_fill(&cv,(struct du_rect){x+3,r.y+r.h-8,2,2},DU_INK);
     }
     du_triangle(&cv, x0 + first, r.y + 3, 1, 3, DU_INK);               /* first-line indent */
     du_triangle(&cv, x0 + left, r.y + r.h - 4, 0, 3, DU_INK);          /* left indent */
@@ -932,6 +935,12 @@ static void paint_hook(struct du_ui *u, void *user)
     struct du_canvas *c = &u->canvas;
     if (a->preview) paint_preview(a, c); else paint_doc(a, c);
     paint_ruler(a, c);
+    for(unsigned i=0;i<2;i++) {
+        struct du_widget *grip=W(a,i?W_FBGRIP:W_TBGRIP);if(!grip||grip->hidden)continue;
+        struct du_rect r=grip->box;
+        if(a->band_edge[i]<2){du_fill(c,(struct du_rect){r.x+2,r.y,1,r.h},DU_SHADOW);du_fill(c,(struct du_rect){r.x+3,r.y,1,r.h},DU_LIGHT);}
+        else {du_fill(c,(struct du_rect){r.x,r.y+2,r.w,1},DU_SHADOW);du_fill(c,(struct du_rect){r.x,r.y+3,r.w,1},DU_LIGHT);}
+    }
     /* Pressed look of the toggled format buttons. */
     if (a->preview || !a->show_format) return;
     struct du_rect keep_clip = c->clip;
@@ -962,6 +971,40 @@ static const struct { int id; const char *icon; } toolbar_buttons[] = {
     {M_COPY, "action:copy"}, {M_PASTE, "action:paste"}, {M_UNDO, "action:undo"}, {W_SEP4, NULL}, {M_DATETIME, "program:clock"}};
 static const uint32_t *icon(const char *object, unsigned size) { return du_icon_argb(du_icon_name(object), size); }
 
+static const int band_ids[2][16]={
+    {M_NEW,M_OPEN,M_SAVE,W_SEP1,M_PRINT,M_PREVIEW,W_SEP2,M_FIND,W_SEP3,M_CUT,M_COPY,M_PASTE,M_UNDO,W_SEP4,M_DATETIME,0},
+    {W_FONTBTN,W_SIZEBTN,W_COLORBTN,W_SEP1+10,M_BOLD,M_ITALIC,M_UNDERLINE,W_SEP1+11,M_LEFT,M_CENTER,M_RIGHT,M_BULLET,0}};
+static void band_layout(struct wp_app *a,unsigned index,int *left,int *right,int *top,int *bottom)
+{
+    struct du_widget *band=W(a,index?W_FORMATBAR:W_TOOLBAR),*grip=W(a,index?W_FBGRIP:W_TBGRIP);
+    grip->hidden=band->hidden;if(band->hidden)return;
+    struct du_rect prior=band->box,target;int edge=a->band_edge[index],height=prior.h;
+    if(edge==0||edge==1) {
+        target=(struct du_rect){*left,edge?*bottom-height:*top,*right-*left,height};
+        if(edge)*bottom-=height;else *top+=height;
+        for(unsigned k=0;band_ids[index][k];k++) {
+            struct du_widget *child=W(a,band_ids[index][k]);if(!child)continue;
+            child->box.x+=target.x-prior.x;child->box.y+=target.y-prior.y;
+        }
+        grip->box=(struct du_rect){target.x+target.w-10,target.y+4,8,height-8};
+    } else {
+        int room=*bottom-*top;if(room<32)room=32;
+        int cw=index?156:30,x=0,y=8;
+        for(unsigned k=0;band_ids[index][k];k++) {
+            struct du_widget *child=W(a,band_ids[index][k]);if(!child)continue;
+            int sep=child->kind==DU_SEPARATOR,step=sep?8:26;
+            if(y+step>room&&y>8){x+=cw;y=8;}
+            child->box=(struct du_rect){x+2,y,sep?cw-4:child->box.w,sep?2:24};y+=step;
+        }
+        int width=x+cw;target=(struct du_rect){edge==2?*left:*right-width,*top,width,room};
+        if(edge==2)*left+=width;else *right-=width;
+        for(unsigned k=0;band_ids[index][k];k++) {
+            struct du_widget *child=W(a,band_ids[index][k]);if(child){child->box.x+=target.x;child->box.y+=target.y;}
+        }
+        grip->box=(struct du_rect){target.x+2,target.y, width-4,7};
+    }
+    band->box=target;
+}
 static void preview_fit(struct wp_app *a);
 void wp_layout_ui(struct wp_app *a)
 {
@@ -994,7 +1037,11 @@ void wp_layout_ui(struct wp_app *a)
         if (b->kind == DU_TOOLBUTTON) b->box.h = FORMATBAR_H - 4;
     }
     if (show_fb) y += FORMATBAR_H;
-    a->ruler_box = (struct du_rect){0, y, w, a->show_ruler && !preview ? RULER_H : 0};
+    int band_left=0,band_right=w,band_bottom=h-status_h-bar_h;
+    y=MENUBAR_H+1;
+    band_layout(a,0,&band_left,&band_right,&y,&band_bottom);
+    band_layout(a,1,&band_left,&band_right,&y,&band_bottom);
+    a->ruler_box = (struct du_rect){band_left, y, band_right-band_left, a->show_ruler && !preview ? RULER_H : 0};
     struct du_widget *rl = W(a, W_RULER);
     rl->box = a->ruler_box; rl->hidden = !a->show_ruler || preview;
     if (a->show_ruler && !preview) y += RULER_H;
@@ -1014,17 +1061,17 @@ void wp_layout_ui(struct wp_app *a)
         static const int ids[] = {M_PV_PRINT, M_PV_PREV, M_PV_NEXT, M_PV_ZOOMOUT, M_PV_ZOOMIN, M_PV_CLOSE};
         for (unsigned i = 0; i < 6; i++) W(a, ids[i])->hidden = 1;
     }
-    int bar_y = h - status_h - bar_h;
+    int bar_y = h-status_h-bar_h;
     int hs = a->hs_visible && !preview ? HSB_H : 0;
-    a->doc_box = (struct du_rect){0, y, w - SB_W, bar_y - y - hs};
+    a->doc_box = (struct du_rect){band_left, y, band_right-band_left - SB_W, band_bottom - y - hs};
     if (a->doc_box.h < 16) a->doc_box.h = 16;
     a->doc_w = a->doc_box.w - 2 * PAD; a->doc_h = a->doc_box.h;
     struct du_widget *d = W(a, W_DOC);
     d->box = a->doc_box;
     struct du_widget *sb = W(a, W_SCROLL);
-    sb->box = (struct du_rect){w - SB_W, y, SB_W, a->doc_box.h};
+    sb->box = (struct du_rect){band_right - SB_W, y, SB_W, a->doc_box.h};
     struct du_widget *hb = W(a, W_HSCROLL);
-    hb->box = (struct du_rect){0, y + a->doc_box.h, w - SB_W, HSB_H}; hb->hidden = !hs;
+    hb->box = (struct du_rect){band_left, y + a->doc_box.h, band_right-band_left-SB_W, HSB_H}; hb->hidden = !hs;
     struct du_widget *st = W(a, W_STATUS);
     st->hidden = !a->show_status; st->box = (struct du_rect){0, h - STATUS_H, w, STATUS_H};
     st->panels[0] = w > 220 ? w - 130 : w / 2; st->panels[1] = 0;
@@ -1207,6 +1254,7 @@ static void new_document(struct wp_app *a)
     wp_reset(&a->doc);
     reset_document(a);
     a->path[0] = 0; a->named = 0; a->format = WP_FMT_RTF; a->crlf = 1;
+    a->legacy_save_selected=0;
     relayout(a); reveal(a); invalidate_doc(a); wp_refresh(a);
 }
 /* PNG, JPEG, GIF and BMP files are not read as text. */
@@ -1251,6 +1299,7 @@ int wp_open_bytes(struct wp_app *a, const char *path, const char *raw, size_t n)
     wp_free(&a->doc); a->doc = fresh;
     reset_document(a);
     snprintf(a->path, sizeof(a->path), "%s", path); a->named = 1; a->format = fmt;
+    a->legacy_save_selected=0;
     a->crlf = 1;
     for (size_t i = 0; i < n && fmt == WP_FMT_TEXT; i++) if (raw[i] == '\n') { a->crlf = i > 0 && raw[i - 1] == '\r'; break; }
     if (a->recent) a->recent(a->path);
@@ -1280,13 +1329,15 @@ static int load_file(struct wp_app *a, const char *path)
 static int save_file(struct wp_app *a, const char *path, int format)
 {
     char *data = NULL; size_t n = 0;
-    if (format != WP_FMT_TEXT) format = WP_FMT_RTF;   /* an imported Word or Write document is saved as Rich Text Format */
-    int e = format == WP_FMT_RTF ? wp_rtf_write(&a->doc, &data, &n) : wp_text_write(&a->doc, &data, &n, a->crlf);
+    int e = format == WP_FMT_RTF ? wp_rtf_write(&a->doc, &data, &n) :
+            format == WP_FMT_WORD ? wp_word_write(&a->doc, &data, &n) :
+            format == WP_FMT_WRITE ? wp_write_write(&a->doc, &data, &n) : wp_text_write(&a->doc, &data, &n, a->crlf);
     if (!e) e = a->fs->save(a->fs->ctx, path, data, n);
     free(data);
     if (!e) {
         if (path != a->path) snprintf(a->path, sizeof(a->path), "%s", path);
         a->named = 1; a->modified = 0; a->format = format; a->note[0] = 0;
+        a->legacy_save_selected=format==WP_FMT_WORD || format==WP_FMT_WRITE;
         if (a->recent) a->recent(a->path);
     }
     return e;
@@ -1327,10 +1378,11 @@ static void guard(struct wp_app *a, enum wp_after after)
 }
 int wp_close_request(struct wp_app *a)
 {
+    if(a->object_busy){a->object_cancel=1;return 0;}
     if (a->modified) { ask_save_changes(a, WP_AFTER_EXIT); return 0; }
     return 1;
 }
-static int imported(const struct wp_app *a) { return a->format == WP_FMT_WORD || a->format == WP_FMT_WRITE; }
+static int imported(const struct wp_app *a) { return !a->legacy_save_selected && (a->format == WP_FMT_WORD || a->format == WP_FMT_WRITE); }
 static void command_save(struct wp_app *a)
 {
     if (!a->named || imported(a)) { file_dialog(a, 1, ""); return; }   /* a Word or Write document is saved under a new .rtf name */
@@ -1410,7 +1462,9 @@ static int ends_with_text_ext(const char *name)
 }
 static void save_as_target(struct wp_app *a, const char *target)
 {
-    int format = ends_with_text_ext(cn_basename(target)) ? WP_FMT_TEXT : WP_FMT_RTF;
+    const char *ext=strrchr(cn_basename(target),'.');
+    int format = ends_with_text_ext(cn_basename(target)) ? WP_FMT_TEXT :
+                 ext && !strcasecmp(ext,".doc") ? WP_FMT_WORD : ext && !strcasecmp(ext,".wri") ? WP_FMT_WRITE : WP_FMT_RTF;
     int r = save_file(a, target, format);
     if (r) { failure(a, "The file could not be saved:", cn_basename(target), r); abandon(a); return; }
     static char folder[CN_PATH]; folder_of(folder, sizeof(folder), target);
@@ -1547,13 +1601,21 @@ static int tabs_accept(struct du_ui *u, int button, void *ctx)
         while (*s && *s != ' ' && *s != ';' && *s != ',' && n < sizeof(one) - 1) one[n++] = *s++;
         one[n] = 0;
         if (!n) break;
+        unsigned align=WP_TAB_LEFT; char *kind=strchr(one,':');
+        if (kind) {
+            *kind++=0;
+            if (!strcmp(kind,"C") || !strcmp(kind,"c")) align=WP_TAB_CENTER;
+            else if (!strcmp(kind,"R") || !strcmp(kind,"r")) align=WP_TAB_RIGHT;
+            else if (!strcmp(kind,"D") || !strcmp(kind,"d")) align=WP_TAB_DECIMAL;
+            else if (strcmp(kind,"L") && strcmp(kind,"l")) { snprintf(u->dialog.text,sizeof(u->dialog.text),"Use L, C, R or D after a colon for tab alignment."); return 1; }
+        }
         int t;
-        if (parse_units(one, a->units, &t) || t <= 0) { snprintf(u->dialog.text, sizeof(u->dialog.text), "Tab stops are positions in %s, for example 0.5 1.5 3.", unit_names[a->units]); return 1; }
-        if (st.v.ntabs >= WP_TABS) break;
+        if (parse_units(one, a->units, &t) || t <= 0) { snprintf(u->dialog.text, sizeof(u->dialog.text), "Tab stops are positions in %s, for example 0.5 1.5:R 3:D.", unit_names[a->units]); return 1; }
+        if (st.v.ntabs >= WP_TABS) { snprintf(u->dialog.text,sizeof(u->dialog.text),"At most %u tab stops can be set.",WP_TABS); return 1; }
         int at = (int)st.v.ntabs;
-        while (at > 0 && st.v.tabs[at - 1] > t) { st.v.tabs[at] = st.v.tabs[at - 1]; at--; }
-        if (at > 0 && st.v.tabs[at - 1] == t) continue;
-        st.v.tabs[at] = t; st.v.ntabs++;
+        while (at > 0 && st.v.tabs[at - 1] > t) { st.v.tabs[at] = st.v.tabs[at - 1]; st.v.tab_align[at]=st.v.tab_align[at-1]; at--; }
+        if ((at > 0 && st.v.tabs[at - 1] == t) || (at < st.v.ntabs && st.v.tabs[at] == t)) continue;
+        st.v.tabs[at] = t; st.v.tab_align[at]=(uint8_t)align; st.v.ntabs++;
     }
     du_dialog_close(u);
     apply_paras(a, &st);
@@ -1563,16 +1625,18 @@ static void tabs_paint(struct du_ui *u, void *ctx)
 {
     struct wp_app *a = ctx; char t[80];
     snprintf(t, sizeof(t), "Tab stop positions (%s, separated by spaces):", unit_names[a->units]); label_at(u, 4, t, 0, -16);
-    label_at(u, 4, "Leave empty to use the default stops every half inch.", 0, 30);
+    label_at(u, 4, "Optional suffix: :L left, :C center, :R right, :D decimal.", 0, 30);
+    label_at(u, 4, "Leave empty for default stops every half inch.", 0, 48);
 }
 static void tabs_dialog(struct wp_app *a)
 {
-    sheet_open(a, D_TABS, "Tabs", 380, 200, "Tab stops", tabs_accept, tabs_paint);
+    sheet_open(a, D_TABS, "Tabs", 410, 220, "Tab stops", tabs_accept, tabs_paint);
     struct wp_pattr pa = wp_pattr_at(&a->doc, a->cursor);
     char text[160] = ""; size_t k = 0;
     for (unsigned i = 0; i < pa.ntabs && k + 12 < sizeof(text); i++) {
         char one[24]; format_units(one, sizeof(one), pa.tabs[i], a->units);
-        k += (size_t)snprintf(text + k, sizeof(text) - k, "%s%s", i ? " " : "", one);
+        static const char *const suffix[]={"",":C",":R",":D"};
+        k += (size_t)snprintf(text + k, sizeof(text) - k, "%s%s%s", i ? " " : "", one,suffix[pa.tab_align[i]<=WP_TAB_DECIMAL ? pa.tab_align[i] : 0]);
     }
     du_property_control(a->ui, 4, DU_EDIT, 320, (struct du_rect){24, 60, 320, 22}, text);
 }
@@ -1705,9 +1769,9 @@ static const char *const wrap_keys[WP_FORMATS] = {"wrap_rich", "wrap_text", "wra
 static void settings_save(struct wp_app *a)
 {
     char buf[320];
-    int n = snprintf(buf, sizeof(buf), "units=%d\n%s=%d\n%s=%d\n%s=%d\n%s=%d\ntoolbar=%d\nformatbar=%d\nruler=%d\nstatusbar=%d\n", a->units,
+    int n = snprintf(buf, sizeof(buf), "units=%d\n%s=%d\n%s=%d\n%s=%d\n%s=%d\ntoolbar=%d\nformatbar=%d\nruler=%d\nstatusbar=%d\ntoolbar_edge=%d\nformatbar_edge=%d\n", a->units,
                      wrap_keys[0], a->wrap[0], wrap_keys[1], a->wrap[1], wrap_keys[2], a->wrap[2], wrap_keys[3], a->wrap[3],
-                     a->show_toolbar, a->show_format, a->show_ruler, a->show_status);
+                     a->show_toolbar, a->show_format, a->show_ruler, a->show_status,a->band_edge[0],a->band_edge[1]);
     if (n > 0) (void)a->fs->save(a->fs->ctx, WP_SETTINGS, buf, (size_t)n);
 }
 static void settings_load(struct wp_app *a)
@@ -1722,6 +1786,8 @@ static void settings_load(struct wp_app *a)
             *eq = 0;
             int v = atoi(eq + 1);
             if (!strcmp(line, "units")) { if (v >= 0 && v < WP_UNITS) a->units = v; }
+            else if (!strcmp(line,"toolbar_edge") && v>=0 && v<=3)a->band_edge[0]=v;
+            else if (!strcmp(line,"formatbar_edge") && v>=0 && v<=3)a->band_edge[1]=v;
             else if (!strcmp(line, "toolbar")) a->show_toolbar = v != 0;
             else if (!strcmp(line, "formatbar")) a->show_format = v != 0;
             else if (!strcmp(line, "ruler")) a->show_ruler = v != 0;
@@ -1857,13 +1923,30 @@ static int object_accept(struct du_ui *u, int button, void *ctx)
     struct wp_app *a = ctx;
     if (button != 0) return 0;
     struct du_dialog *d = &u->dialog;
-    if (!d->items[6].value && !d->items[7].text[0]) {   /* Create New: a blank Bitmap Image (a typed file name selects Create from File) */
-        du_dialog_close(u);
-        insert_blank_bitmap(a);
-        return 0;
+    int create_new=!d->items[6].value && !d->items[7].text[0];
+    int selected=d->items[5].active;
+    if(create_new && selected<=0) {
+        du_dialog_close(u);insert_blank_bitmap(a);return 0;
     }
-    struct wp_pic *p = NULL;
-    int r = d->items[7].text[0] ? picture_from_file(a, d->items[7].text, &p) : -ENOENT;
+    int link=d->items[8].value!=0;
+    struct wp_pic *p=NULL;int r=-ENOTSUP;
+    if(!create_new && !link)r=d->items[7].text[0]?picture_from_file(a,d->items[7].text,&p):-ENOENT;
+    if(create_new || link || ((r==-ENOTSUP||r==-EINVAL) && a->object_from_file)) {
+        char target[CN_PATH];r=0;
+        if(create_new) {
+            if(selected<1||(unsigned)selected>a->object_class_count||!a->object_operation)r=-EINVAL;
+            else strcpy(target,a->object_classes[selected-1].clsid);
+        } else r=cn_resolve(target,a->dir[0]?a->dir:"/",d->items[7].text);
+        if(!r) {
+            a->object_busy=1;a->object_cancel=0;int key_wait=u->key_wait;u->key_wait=1;
+            if(create_new||link)r=a->object_operation?a->object_operation(a->host,create_new?WP_OBJECT_NEW:WP_OBJECT_LINK,target,NULL,&p):-ENOSYS;
+            else r=a->object_from_file(a->host,target,&p);
+            u->key_wait=key_wait;a->object_busy=0;
+            if(a->object_cancel){if(p)wp_pic_unref(p);p=NULL;r=-ECANCELED;}
+        }
+        if(!u->dialog.kind){if(p)wp_pic_unref(p);return 0;}
+        if(r) {snprintf(d->text,sizeof(d->text),"%s",r==-ECANCELED?"Object insertion cancelled.":"The registered OLE server could not create this object.");return 1;}
+    }
     if (r) { snprintf(d->text, sizeof(d->text), "%s", picture_error(r)); return 1; }
     du_dialog_close(u);
     insert_picture(a, p);
@@ -1871,22 +1954,48 @@ static int object_accept(struct du_ui *u, int button, void *ctx)
 }
 static void object_paint(struct du_ui *u, void *ctx)
 {
-    (void)ctx;
-    label_at(u, 7, "File name of a BMP, PNG, JPEG or GIF picture:", 0, -16);
-    label_at(u, 7, "The picture is inserted at the caret and kept in the document.", 0, 30);
+    struct wp_app *a=ctx;
+    label_at(u, 7, (a->object_from_file||a->object_operation)?"File name of a picture or OLE document:":"File name of a BMP, PNG, JPEG or GIF picture:", 0, -16);
+    label_at(u, 7, a->object_operation?"Link keeps the source file connected to this document.":a->object_from_file?"The object is embedded and kept in the document.":"The picture is inserted at the caret and kept in the document.", 0, a->object_operation?58:30);
 }
 static void object_dialog(struct wp_app *a)
 {
-    sheet_open(a, D_INSERTOBJ, "Insert Object", 400, 300, "Insert Object", object_accept, object_paint);
+    a->object_class_count=0;
+    if(a->object_catalog) {
+        a->object_busy=1;a->object_cancel=0;
+        int n=a->object_catalog(a->host,a->object_classes,31);a->object_busy=0;
+        if(n>0 && n<=31)a->object_class_count=(unsigned)n;
+        if(a->object_cancel)return;
+    }
+    sheet_open(a, D_INSERTOBJ, "Insert Object", 400, a->object_operation?330:300, "Insert Object", object_accept, object_paint);
     struct du_widget *r1 = du_property_control(a->ui, 4, DU_RADIO, 430, (struct du_rect){24, 48, 160, 22}, "Create &New");
     r1->total = 431; r1->value = 1;
     a->object_items[0] = (struct du_item){.text = {"Bitmap Image"}};
     struct du_widget *l = du_property_control(a->ui, 5, DU_LISTVIEW, 432, (struct du_rect){40, 72, 330, 52}, "");
-    l->items = a->object_items; l->count = 1; l->view = DU_DETAILS; l->column_count = 1; l->columns[0] = (struct du_column){"Object Type", 310, 0};
+    for(unsigned i=0;i<a->object_class_count;i++)a->object_items[i+1]=(struct du_item){.text={a->object_classes[i].name}};
+    l->items = a->object_items; l->count = (int)a->object_class_count+1; l->view = DU_DETAILS; l->column_count = 1; l->columns[0] = (struct du_column){"Object Type", 310, 0};
     l->inactive_selection = 1; l->selection_active = 1; l->active = 0;
     struct du_widget *r2 = du_property_control(a->ui, 6, DU_RADIO, 433, (struct du_rect){24, 140, 160, 22}, "Create from &File");
     r2->total = 431; r2->value = 0;
     du_property_control(a->ui, 7, DU_EDIT, 434, (struct du_rect){40, 188, 330, 22}, "");
+    struct du_widget *link=du_property_control(a->ui,8,DU_CHECKBOX,435,(struct du_rect){40,214,160,22},"&Link");
+    link->hidden=!a->object_operation;
+}
+static void object_modify(struct wp_app *a,enum wp_object_op op)
+{
+    size_t at=a->cursor<a->anchor?a->cursor:a->anchor;
+    struct wp_pic *old=wp_pic_at(&a->doc,at),*result=NULL;
+    if(!old||!old->objlen||!a->object_operation)return;
+    if(op==WP_OBJECT_UPDATE && old->objkind!=WP_OBJ_LINK && old->objkind!=WP_OBJ_AUTLINK)return;
+    a->object_busy=1;a->object_cancel=0;int key_wait=a->ui->key_wait;a->ui->key_wait=1;
+    int e=a->object_operation(a->host,op,NULL,old,&result);
+    a->ui->key_wait=key_wait;a->object_busy=0;
+    if(e||a->object_cancel||!result) {
+        if(result)wp_pic_unref(result);
+        if(!a->object_cancel)memory_note(a,e?e:-EIO);
+        return;
+    }
+    a->anchor=at;a->cursor=wp_next(&a->doc,at);insert_picture(a,result);
 }
 
 /* ---- popups ------------------------------------------------------------------------------------------------------- */
@@ -1979,6 +2088,8 @@ static void command(struct wp_app *a, int id)
     case M_PRINT: print_document(a); break;
     case M_INSERTPIC: picture_dialog(a); break;
     case M_INSERTOBJ: object_dialog(a); break;
+    case M_OBJECT_EDIT: object_modify(a,WP_OBJECT_EDIT);break;
+    case M_OBJECT_UPDATE: object_modify(a,WP_OBJECT_UPDATE);break;
     case M_OPTIONS: options_dialog(a); break;
     case M_JUSTIFY: set_align(a, WP_JUSTIFY); break;
     case M_CONTEXTHELP: du_context_help(a->ui, 1); break;
@@ -2402,11 +2513,15 @@ static void ruler_apply(struct wp_app *a)
     case R_RIGHT: st.mask = WP_P_RIGHT; st.v.right = snap_twips(a, ruler_width_twips(a) - pos); if (st.v.right < 0) st.v.right = 0; break;   /* the margin snaps, not the position */
     case R_TAB: {
         st.mask = WP_P_TABS; st.v.ntabs = 0;
-        int list[WP_TABS + 1], n = 0;
-        for (unsigned t = 0; t < o->ntabs; t++) if ((int)t != a->rdrag.index) list[n++] = o->tabs[t];
-        if (pos > 0 && n <= WP_TABS) list[n++] = pos;   /* a negative position: the tab was dragged away */
-        for (int i = 1; i < n; i++) for (int k = i; k > 0 && list[k - 1] > list[k]; k--) { int t = list[k]; list[k] = list[k - 1]; list[k - 1] = t; }
-        for (int i = 0; i < n && st.v.ntabs < WP_TABS; i++) if (!st.v.ntabs || list[i] > st.v.tabs[st.v.ntabs - 1]) st.v.tabs[st.v.ntabs++] = list[i];
+        struct { int pos; uint8_t align; } list[WP_TABS + 1]; int n = 0;
+        for (unsigned t = 0; t < o->ntabs; t++) if ((int)t != a->rdrag.index) { list[n].pos=o->tabs[t]; list[n++].align=o->tab_align[t]; }
+        if (pos > 0 && n <= WP_TABS) { list[n].pos=pos; list[n++].align=a->rdrag.index>=0 ? o->tab_align[a->rdrag.index] : WP_TAB_LEFT; }
+        for (int i = 1; i < n; i++) for (int k = i; k > 0 && list[k - 1].pos > list[k].pos; k--) {
+            int t=list[k].pos; uint8_t align=list[k].align; list[k]=list[k-1]; list[k-1].pos=t; list[k-1].align=align;
+        }
+        for (int i = 0; i < n && st.v.ntabs < WP_TABS; i++) if (!st.v.ntabs || list[i].pos > st.v.tabs[st.v.ntabs - 1]) {
+            st.v.tabs[st.v.ntabs]=list[i].pos; st.v.tab_align[st.v.ntabs++]=list[i].align;
+        }
         break;
     }
     default: return;
@@ -2471,12 +2586,33 @@ static void format_combo_commit(struct wp_app *a, int id)
 void wp_event(struct du_ui *u, const struct du_event *e, void *ctx)
 {
     struct wp_app *a = ctx; int id = e->id;
+    if(a->object_busy) {
+        if((e->type==DU_EV_KEY&&e->key==DU_KEY_ESC)||(e->type==DU_EV_DIALOG&&id==D_INSERTOBJ&&e->index))a->object_cancel=1;
+        return;
+    }
     switch (e->type) {
     case DU_EV_CHANGE:
         if (id == W_SCROLL) { a->top = W(a, W_SCROLL)->value; invalidate_doc(a); }
         else if (id == W_HSCROLL) { a->left = W(a, W_HSCROLL)->value; invalidate_doc(a); }
         return;
     case DU_EV_POINTER:
+        if(id==W_TBGRIP||id==W_FBGRIP) {
+            int band=id==W_FBGRIP;
+            if(e->index==DU_POINTER_DOWN&&e->key==1){a->band_drag=band+1;a->band_original=a->band_edge[band];}
+            else if(a->band_drag==band+1) {
+                if(e->index==DU_POINTER_CANCEL){a->band_edge[band]=a->band_original;a->band_drag=0;}
+                else if(e->index==DU_POINTER_UP&&e->key==1) {
+                    int edge=-1;
+                    if(e->y<=MENUBAR_H+24)edge=0;
+                    else if(e->y>=u->canvas.height-(a->show_status?STATUS_H:0)-24)edge=1;
+                    else if(e->x<=24)edge=2;else if(e->x>=u->canvas.width-24)edge=3;
+                    if(edge>=0)a->band_edge[band]=edge;
+                    a->band_drag=0;settings_save(a);
+                }
+                if(!a->band_drag){wp_layout_ui(a);wp_refresh(a);du_invalidate(u,(struct du_rect){0,0,u->canvas.width,u->canvas.height});}
+            }
+            return;
+        }
         if (id == W_DOC) handle_pointer(a, e);
         else if (id == W_RULER) handle_ruler_pointer(a, e);
         return;
@@ -2574,6 +2710,10 @@ int wp_attach(struct wp_app *a, struct du_ui *u)
     du_add(u, DU_TOOLBAR, W_PVBAR, zero, "");
     static const struct { int id; const char *label; } pv[] = {{M_PV_PRINT, "&Print..."}, {M_PV_PREV, "Pre&vious"}, {M_PV_NEXT, "&Next Page"}, {M_PV_ZOOMOUT, "Zoom &Out"}, {M_PV_ZOOMIN, "Zoom &In"}, {M_PV_CLOSE, "&Close"}};
     for (unsigned i = 0; i < 6; i++) du_add(u, DU_BUTTON, pv[i].id, zero, pv[i].label);
+    for(unsigned i=0;i<2;i++) {
+        struct du_widget *grip=du_add(u,DU_CANVAS,i?W_FBGRIP:W_TBGRIP,zero,"");
+        if(!grip)return -ENOMEM;du_set_tip(grip,"Drag to dock the bar at a window edge");
+    }
     struct du_widget *doc = du_add(u, DU_CANVAS, W_DOC, zero, "");
     if (!doc) return -ENOMEM;
     doc->accepts_tab = 1; doc->wheel_events = 1; doc->pointer_cursor = DESK_CURSOR_TEXT;

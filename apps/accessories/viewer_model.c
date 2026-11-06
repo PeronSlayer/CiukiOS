@@ -17,6 +17,7 @@ int fsync(int);
 #include <strings.h>
 #include "../../third_party/stb/stb_image.h"
 #include "../../third_party/stb/stb_image_write.h"
+#include "viewer_tiff.inc"
 
 static const char *extension(const char *name)
 {
@@ -27,7 +28,7 @@ static const char *extension(const char *name)
 }
 int viewer_is_image_name(const char *name)
 {
-    static const char *const known[] = { "png", "jpg", "jpeg", "jpe", "bmp", "gif", "xrgb" };
+    static const char *const known[] = { "png", "jpg", "jpeg", "jpe", "bmp", "gif", "xrgb", "tif", "tiff" };
     const char *e = extension(name);
     for (unsigned i = 0; i < sizeof(known) / sizeof(*known); i++) if (!strcasecmp(e, known[i])) return 1;
     return 0;
@@ -38,6 +39,7 @@ int viewer_decode(const uint8_t *data, size_t size, const char *name, struct vie
 {
     memset(out, 0, sizeof(*out));
     if (!data || !size) return -EINVAL;
+    if(size>=4 && ((!memcmp(data,"II\x2a\0",4)) || (!memcmp(data,"MM\0\x2a",4))))return viewer_tiff_page(data,size,0,out);
     if (!strcasecmp(extension(name), "xrgb")) {
         /* Raw XRGB8888 (B,G,R,0) squares: the portrait and cached wallpapers. */
         size_t pixels = size / 4, side = 0;
@@ -102,7 +104,8 @@ int viewer_export_matches(const char *path, enum viewer_export_format format)
     const char *e = extension(path);
     return format == VIEWER_BMP ? !strcasecmp(e, "bmp") :
            format == VIEWER_PNG ? !strcasecmp(e, "png") :
-           format == VIEWER_JPEG && (!strcasecmp(e, "jpg") || !strcasecmp(e, "jpeg") || !strcasecmp(e, "jpe"));
+           format == VIEWER_JPEG ? (!strcasecmp(e, "jpg") || !strcasecmp(e, "jpeg") || !strcasecmp(e, "jpe")) :
+           format == VIEWER_TIFF && (!strcasecmp(e,"tif") || !strcasecmp(e,"tiff"));
 }
 struct export_writer { FILE *file; size_t bytes; int error; };
 static void export_bytes(void *ctx, void *data, int n)
@@ -113,6 +116,36 @@ static void export_bytes(void *ctx, void *data, int n)
     errno = 0;
     if (fwrite(data, 1, (size_t)n, w->file) != (size_t)n) w->error = errno ? -errno : -EIO;
     else w->bytes += (size_t)n;
+}
+int viewer_export_pages(const char *path,unsigned pages,int (*page)(void *,unsigned,struct viewer_image *),void *ctx)
+{
+    if(!path || !viewer_export_matches(path,VIEWER_TIFF) || !pages || pages>256 || !page || strlen(path)+12>=VIEWER_PATH)return -EINVAL;
+    char temp[VIEWER_PATH];snprintf(temp,sizeof(temp),"%s.XXXXXX",path);int fd=mkstemp(temp);if(fd<0)return -errno;
+    FILE *f=fdopen(fd,"wb");if(!f) { int e=-errno;close(fd);remove(temp);return e; }
+    struct export_writer wr={.file=f};uint8_t header[8]={'I','I',42,0,8,0,0,0};export_bytes(&wr,header,8);int e=wr.error;
+    for(unsigned i=0;!e && i<pages;i++) {
+        struct viewer_image im={0};e=page(ctx,i,&im);
+        uint64_t size=(uint64_t)(unsigned)im.width*(unsigned)im.height*3;
+        if(!e && (!im.pixels || im.width<=0 || im.height<=0 || im.width>VIEWER_MAX_SIDE || im.height>VIEWER_MAX_SIDE || size>VIEWER_MAX_FILE || wr.bytes+132+size+(size&1)>VIEWER_MAX_FILE))e=-EFBIG;
+        if(!e) {
+            uint32_t start=(uint32_t)wr.bytes,values[]={ (uint32_t)im.width,(uint32_t)im.height,start+126,1,2,start+132,3,(uint32_t)im.height,(uint32_t)size,1 };
+            const unsigned ids[]={256,257,258,259,262,273,277,278,279,284},types[]={4,4,3,3,3,4,3,4,4,3};
+            uint8_t ifd[132]={0};ifd[0]=10;
+            for(unsigned t=0;t<10;t++) { uint8_t *p=ifd+2+t*12;p[0]=(uint8_t)ids[t];p[1]=(uint8_t)(ids[t]>>8);p[2]=(uint8_t)types[t];bmp32(p+4,t==2 ? 3 : 1);bmp32(p+8,values[t]); }
+            bmp32(ifd+122,i+1<pages ? start+132+(uint32_t)size+(unsigned)(size&1) : 0);ifd[126]=ifd[128]=ifd[130]=8;export_bytes(&wr,ifd,sizeof(ifd));
+            uint8_t *row=malloc((size_t)im.width*3);if(!row)e=-ENOMEM;
+            for(int y=0;!e && !wr.error && y<im.height;y++) {
+                for(int x=0;x<im.width;x++) { uint32_t c=im.pixels[(size_t)y*im.width+x];row[3*x]=(uint8_t)(c>>16);row[3*x+1]=(uint8_t)(c>>8);row[3*x+2]=(uint8_t)c; }
+                export_bytes(&wr,row,im.width*3);
+            }
+            free(row);uint8_t zero=0;if(size&1)export_bytes(&wr,&zero,1);
+        }
+        viewer_free(&im);if(!e)e=wr.error;
+    }
+    if(!e && (fflush(f) || fsync(fileno(f))))e=-(errno ? errno : EIO);
+    if(fclose(f) && !e)e=-(errno ? errno : EIO);
+    if(!e)e=acc_publish_file(temp,path);else remove(temp);
+    return e;
 }
 static int export_bmp(const struct viewer_image *im, struct export_writer *wr)
 {
@@ -133,8 +166,15 @@ static int export_bmp(const struct viewer_image *im, struct export_writer *wr)
     free(row);
     return wr->error;
 }
+static int export_one(void *ctx,unsigned index,struct viewer_image *out)
+{
+    (void)index;const struct viewer_image *im=ctx;
+    if(!im || !im->pixels || im->width<=0 || im->height<=0 || (uint64_t)(unsigned)im->width*(unsigned)im->height>VIEWER_MAX_PIXELS)return -EINVAL;
+    *out=*im;size_t n=(size_t)im->width*im->height*4;out->pixels=malloc(n);if(!out->pixels)return -ENOMEM;memcpy(out->pixels,im->pixels,n);return 0;
+}
 int viewer_export(const struct viewer_image *im, const char *path, enum viewer_export_format format, int quality)
 {
+    if(format==VIEWER_TIFF)return viewer_export_pages(path,1,export_one,(void *)im);
     if (!im || !im->pixels || !path || !*path || im->width <= 0 || im->height <= 0 ||
         im->width > VIEWER_MAX_SIDE || im->height > VIEWER_MAX_SIDE ||
         (uint64_t)im->width * im->height > VIEWER_MAX_PIXELS) return -EINVAL;

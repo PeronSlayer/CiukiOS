@@ -34,7 +34,7 @@ enum { DEST_BODY, DEST_SKIP, DEST_FONT, DEST_COLOR, DEST_LIST, DEST_PN, DEST_PIC
 #define LIST_TEXT 48
 
 struct gstate {
-    int dest, uc, fnum, cf, fs, nonshp;
+    int dest, uc, fnum, cf, fs, nonshp, tab_align;
     unsigned flags;
     struct wp_pattr p;
 };
@@ -342,7 +342,7 @@ static void word(struct rd *r, const char *w, int has, int v)
     }
     else if (!strcmp(w, "line")) { body(r, "\v", 1); }
     else if (!strcmp(w, "tab") || !strcmp(w, "cell")) body(r, "\t", 1);
-    else if (!strcmp(w, "pard")) g->p = wp_default_pattr();
+    else if (!strcmp(w, "pard")) { g->p = wp_default_pattr(); g->tab_align = WP_TAB_LEFT; }
     else if (!strcmp(w, "plain")) { g->fnum = -1; g->fs = 24; g->flags = 0; g->cf = 0; }
     else if (!strcmp(w, "b")) g->flags = on ? g->flags | WP_BOLD : g->flags & ~(unsigned)WP_BOLD;
     else if (!strcmp(w, "i")) g->flags = on ? g->flags | WP_ITALIC : g->flags & ~(unsigned)WP_ITALIC;
@@ -364,9 +364,16 @@ static void word(struct rd *r, const char *w, int has, int v)
     else if (!strcmp(w, "li") || !strcmp(w, "lin")) g->p.left = v < 0 ? 0 : v > WP_INDENT_MAX ? WP_INDENT_MAX : v;
     else if (!strcmp(w, "ri") || !strcmp(w, "rin")) g->p.right = v < 0 ? 0 : v > WP_INDENT_MAX ? WP_INDENT_MAX : v;
     else if (!strcmp(w, "fi")) g->p.first = v < -WP_INDENT_MAX ? -WP_INDENT_MAX : v > WP_INDENT_MAX ? WP_INDENT_MAX : v;
+    else if (!strcmp(w, "tqc")) g->tab_align = WP_TAB_CENTER;
+    else if (!strcmp(w, "tqr")) g->tab_align = WP_TAB_RIGHT;
+    else if (!strcmp(w, "tqdec")) g->tab_align = WP_TAB_DECIMAL;
+    else if (!strcmp(w, "tql")) g->tab_align = WP_TAB_LEFT;
     else if (!strcmp(w, "tx")) {
-        if (has && v > 0 && v <= WP_INDENT_MAX && g->p.ntabs < WP_TABS && (!g->p.ntabs || v > g->p.tabs[g->p.ntabs - 1]))
-            g->p.tabs[g->p.ntabs++] = v;
+        if (has && v > 0 && v <= WP_INDENT_MAX && g->p.ntabs < WP_TABS && (!g->p.ntabs || v > g->p.tabs[g->p.ntabs - 1])) {
+            g->p.tabs[g->p.ntabs] = v;
+            g->p.tab_align[g->p.ntabs++] = (uint8_t)g->tab_align;
+        }
+        g->tab_align = WP_TAB_LEFT;
     }
     else if (!strcmp(w, "deff")) r->deff = has ? v : 0;
     else if (!strcmp(w, "ansicpg")) { if (has && v != 1252) r->rep->unknown_charset++; }
@@ -431,7 +438,7 @@ int wp_rtf_read(struct wp_doc *doc, const char *buf, size_t n, struct wp_report 
     if (e) { free(r); return e; }
     r->doc = &work; r->rep = rep; r->s = (const unsigned char *)buf; r->n = n; r->pn_parent = -1; r->deff = 0;
     for (int i = 0; i < FONT_NUMBERS; i++) r->fmap[i] = r->cmap[i] = -1;
-    r->st[0] = (struct gstate){DEST_BODY, 1, -1, 0, 24, 0, 0, wp_default_pattr()};
+    r->st[0] = (struct gstate){.dest=DEST_BODY, .uc=1, .fnum=-1, .fs=24, .p=wp_default_pattr()};
     while (r->i < r->n && !r->err) {
         unsigned c = r->s[r->i++];
         if (c == '{') {
@@ -660,7 +667,10 @@ int wp_rtf_write(const struct wp_doc *d, char **out, size_t *len)
         if (a->first) putf(&b, "\\fi%d", (int)a->first);
         if (a->left) putf(&b, "\\li%d", (int)a->left);
         if (a->right) putf(&b, "\\ri%d", (int)a->right);
-        for (unsigned t = 0; t < a->ntabs; t++) putf(&b, "\\tx%d", (int)a->tabs[t]);
+        for (unsigned t = 0; t < a->ntabs; t++) {
+            static const char *const align[] = {"", "\\tqc", "\\tqr", "\\tqdec"};
+            putf(&b, "%s\\tx%d", align[a->tab_align[t] <= WP_TAB_DECIMAL ? a->tab_align[t] : 0], (int)a->tabs[t]);
+        }
         put(&b, " ", 1);
         size_t left = tl;
         while (left) {

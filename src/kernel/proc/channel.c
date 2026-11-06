@@ -25,6 +25,8 @@ struct channel_queue { struct channel_message *head, *tail; unsigned count; };
 static struct channel *security_channels;
 static uint32_t endpoint_high_water, service_exchanges;
 struct channel {
+    uint8_t *pipe_buffer;
+    unsigned pipe_head,pipe_bytes;uint32_t pipe_page;
     struct channel_queue inbox[2];
     struct kwait changed[2];
     struct kwait receive[2]; /* reply dependencies; send-space waits stay ownerless */
@@ -182,7 +184,7 @@ bool channel_connected(const struct process *a, const struct process *b)
     if (!a || !b || a == b) return false;
     for (unsigned i = 0; i < CIUKI_OPEN_MAX; i++) {
         struct desktop_description *x = desktop_fd(a, (int32_t)i);
-        if (!x || x->kind != DESKTOP_CHANNEL) continue;
+        if (!x || x->kind != DESKTOP_CHANNEL || x->u.endpoint.channel->pipe_buffer) continue;
         struct channel *c = x->u.endpoint.channel;
         if (!c->open[0] || !c->open[1]) continue;
         for (unsigned j = 0; j < CIUKI_OPEN_MAX; j++) {
@@ -227,6 +229,7 @@ void channel_release(struct desktop_description *d)
         desktop_objects.channels--;
         security_subject_put(c->subjects[0]);
         security_subject_put(c->subjects[1]);
+        if(c->pipe_page){pmm_free(c->pipe_page);desktop_objects.pages--;}
         kfree(c);
     }
 }
@@ -328,11 +331,74 @@ static bool channel_send_ready(void *arg)
     return c->revoked[0] || c->revoked[1] || !c->open[peer] || c->inbox[peer].count < CIUKI_CHANNEL_QUEUE_MAX ||
         channel_interrupted(op->process);
 }
+/* Pipes share descriptor ownership, inheritance, poll wakeups, security and
+ * operation cancellation with channels. They never enter the message/RPC
+ * protocol. Writes of at most 4096 bytes publish atomically; larger writes
+ * may return a partial count. No pin/copy failure consumes buffered bytes. */
+bool channel_is_pipe(const struct desktop_description *d)
+{ return d&&d->kind==DESKTOP_CHANNEL&&d->u.endpoint.channel->pipe_buffer; }
+int channel_pipe_pair(struct process *p,int32_t fds[2])
+{
+    uint32_t page=pmm_alloc();if(!page)return -ENOMEM;
+    int e=channel_pair(p,fds);if(e){pmm_free(page);return e;}
+    struct desktop_description *r=desktop_fd(p,fds[0]),*w=desktop_fd(p,fds[1]);
+    r->u.endpoint.channel->pipe_buffer=P2V(page);r->u.endpoint.channel->pipe_page=page;
+    memset(P2V(page),0,4096);desktop_objects.pages++;r->flags=O_RDONLY;w->flags=O_WRONLY;
+    p->fds[fds[0]].flags=p->fds[fds[1]].flags=0;
+    return 0;
+}
+struct pipe_wait { struct channel_operation *op;unsigned bytes;bool write; };
+static bool pipe_ready(void *ctx)
+{
+    struct pipe_wait *w=ctx;struct channel *c=w->op->endpoint->u.endpoint.channel;
+    unsigned side=w->op->endpoint->u.endpoint.side;
+    return c->revoked[0]||c->revoked[1]||!c->open[side^1]||channel_interrupted(w->op->process)||
+        (w->write ? 4096-c->pipe_bytes>=w->bytes : c->pipe_bytes!=0);
+}
+int channel_pipe_rw(struct process *p,struct desktop_description *d,uint32_t address,uint32_t bytes,bool write)
+{
+    if(!channel_is_pipe(d)||d->u.endpoint.side!=(unsigned)write)return -EBADF;
+    if(bytes>CIUKI_IO_MAX)return -EINVAL;
+    struct channel *c=d->u.endpoint.channel;
+    if(!security_process_live(p)||!security_subject_matches(c->subjects[d->u.endpoint.side],p))return -EACCES;
+    if(!bytes)return 0;
+    struct channel_operation *op=channel_begin(p,d);if(!op)return -ENOMEM;
+    uint32_t n=bytes<4096?bytes:4096;
+    int e=ua_pin(p->memory,&op->pin,address,n,!write);op->pinned=!e;
+    if(e)return channel_end(op,e);
+    struct pipe_wait wait={op,bytes<=4096?bytes:1,write};
+    for(;;) {
+        if(!security_process_live(p)||c->revoked[d->u.endpoint.side])return channel_end(op,-EACCES);
+        if(channel_interrupted(p))return channel_end(op,-EINTR);
+        if(write&&(!c->open[0]||c->revoked[0])) {
+            struct proc_thread *t=proc_thread_for(g_current);if(t)proc_signal_pipe(t);
+            return channel_end(op,-EPIPE);
+        }
+        unsigned available=write?4096-c->pipe_bytes:c->pipe_bytes;
+        if(available && (!write||bytes>4096||available>=bytes)) {
+            if(n>available)n=available;
+            unsigned at=write?(c->pipe_head+c->pipe_bytes)%4096:c->pipe_head;
+            unsigned first=n<4096-at?n:4096-at;
+            /* Pinned copies cannot yield or fail after a partial publication. */
+            e=write?copy_from_user(c->pipe_buffer+at,address,first):copy_to_user(address,c->pipe_buffer+at,first);
+            if(!e&&first<n)e=write?copy_from_user(c->pipe_buffer,address+first,n-first):copy_to_user(address+first,c->pipe_buffer,n-first);
+            if(e)return channel_end(op,e);
+            if(write)c->pipe_bytes+=n;
+            else {c->pipe_head=(c->pipe_head+n)%4096;c->pipe_bytes-=n;}
+            channel_wake(c,0);channel_wake(c,1);
+            if(net_fd_changed)net_fd_changed(0,0);
+            return channel_end(op,(int)n);
+        }
+        if(!write&&(!c->open[1]||c->revoked[1]))return channel_end(op,0);
+        if(d->flags&O_NONBLOCK)return channel_end(op,-EAGAIN);
+        kwait_wait_until(&c->changed[d->u.endpoint.side],pipe_ready,&wait,UINT64_MAX);
+    }
+}
 
 int channel_send(struct process *p, int32_t fd, uint32_t message, uint32_t flags)
 {
     struct desktop_description *d = desktop_fd(p, fd);
-    if (!d || d->kind != DESKTOP_CHANNEL) return -EBADF;
+    if (!d || d->kind != DESKTOP_CHANNEL || channel_is_pipe(d)) return -EBADF;
     if (!security_process_live(p) || !security_subject_matches(d->u.endpoint.channel->subjects[d->u.endpoint.side], p)) return -EACCES;
     if (flags & ~(DONTWAIT | CIUKI_CHANNEL_FOCUS | CIUKI_CHANNEL_UNFOCUS | CIUKI_CHANNEL_INPUT)) return -EINVAL;
     unsigned hints = flags & ~DONTWAIT;
@@ -441,7 +507,7 @@ static bool channel_receive_ready(void *arg)
 int channel_recv(struct process *p, int32_t fd, uint32_t message, uint32_t flags)
 {
     struct desktop_description *d = desktop_fd(p, fd);
-    if (!d || d->kind != DESKTOP_CHANNEL) return -EBADF;
+    if (!d || d->kind != DESKTOP_CHANNEL || channel_is_pipe(d)) return -EBADF;
     if (!security_process_live(p) || !security_subject_matches(d->u.endpoint.channel->subjects[d->u.endpoint.side], p)) return -EACCES;
     if (flags & ~DONTWAIT) return -EINVAL;
     /* The syscall contract has no ENOMEM result for receive. A small
@@ -734,6 +800,11 @@ int channel_service_listen(struct process *p, uint32_t service, bool w32, int32_
 int channel_poll_events(struct desktop_description *d)
 {
     struct channel *c = d->u.endpoint.channel; unsigned side = d->u.endpoint.side;
+    if(c->pipe_buffer) {
+        bool revoked=c->revoked[0]||c->revoked[1];
+        if(!side)return (c->pipe_bytes||!c->open[1]||revoked?POLLIN:0)|(!c->open[1]||revoked?POLLHUP:0);
+        return !c->open[0]||revoked?POLLERR:(c->pipe_bytes<4096?POLLOUT:0);
+    }
     channel_security_timeout(c);
     bool revoked=c->revoked[0] || c->revoked[1];
     int events = (c->service ? channel_security_readable(c,side) : c->inbox[side].count!=0) || !c->open[side ^ 1] ? POLLIN : 0;
@@ -746,6 +817,7 @@ int channel_poll_events(struct desktop_description *d)
  * effects. The retained description, not an fd number, is the identity. */
 bool channel_poll_depend(struct desktop_description *d, bool waiting)
 {
+    if(channel_is_pipe(d))return false;
     if (!ksync_depend) return false;
     struct channel *c = d->u.endpoint.channel;
     unsigned side = d->u.endpoint.side;

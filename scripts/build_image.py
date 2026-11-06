@@ -270,6 +270,8 @@ def desktop_license_payloads():
     """Desktop dependencies' licence/notice/provenance inventory."""
     sources = {f"/system/licenses/{name}": ROOT / "third_party/stb/LICENSE"
                for name in ("stb_image.txt", "stb_image_write.txt", "stb_vorbis.txt")}
+    sources["/system/licenses/TIFF-fax.txt"] = ROOT / "third_party/tiff/LICENSE"
+    sources["/system/licenses/TIFF-fax-UPSTREAM.json"] = ROOT / "third_party/tiff/UPSTREAM.json"
     sources["/system/licenses/Yamaha-DS1-NOTICE.txt"] = ROOT / "third_party/yamaha/NOTICE.txt"
     sources["/system/licenses/Yamaha-DS1-UPSTREAM.json"] = ROOT / "third_party/yamaha/UPSTREAM.json"
     sources["/system/licenses/minimp3.txt"] = ROOT / "third_party/minimp3/LICENSE"
@@ -350,7 +352,7 @@ def desktop_payloads():
                "/Programs/sysinfo": DESKTOP / "sysinfo", "/Programs/sysmon": DESKTOP / "sysmon",
                "/Programs/sectest": DESKTOP / "sectest",   # sec-user-06: runtime security probe
                "/Programs/control": DESKTOP / "control", "/Programs/ciukide": DESKTOP / "ciukide",
-               "/Programs/clipbrd": DESKTOP / "clipbrd", "/Programs/calc": DESKTOP / "calc", "/Programs/charmap": DESKTOP / "charmap", "/Programs/clock": DESKTOP / "clock",
+               "/Programs/briefcase": DESKTOP / "briefcase", "/Programs/clipbrd": DESKTOP / "clipbrd", "/Programs/calc": DESKTOP / "calc", "/Programs/charmap": DESKTOP / "charmap", "/Programs/clock": DESKTOP / "clock",
                "/Programs/wordpad": DESKTOP / "wordpad", "/Programs/help": DESKTOP / "help", "/Programs/logview": DESKTOP / "logview", "/Programs/quickview": DESKTOP / "quickview", "/Programs/mixer": DESKTOP / "mixer", "/Programs/recorder": DESKTOP / "recorder", "/Programs/viewer": DESKTOP / "viewer",
                "/Programs/mines": DESKTOP / "mines", "/Programs/solitaire": DESKTOP / "solitaire", "/Programs/freecell": DESKTOP / "freecell", "/Programs/hearts": DESKTOP / "hearts", "/Programs/serial": DESKTOP / "serial",
                "/Programs/terminal": DESKTOP / "terminal",
@@ -909,16 +911,27 @@ def win32_payloads(folder=None):
     from scripts.win32 import upper_dlls
     staged, staged_dir = upper_dlls.stage_reused(folder, store)
     if staged_dir:
+        from scripts.win32 import wsh
+        staged = wsh.stage(staged_dir, staged)
         manifest = staged_dir / "builtin-store.json"
         sources["/System/Win32/builtin-store.json"] = manifest
         sources["/System/Win32/BUILTIN.BIN"] = staged_dir / "BUILTIN.BIN"
         for dll in staged["dlls"]:
-            if dll.get("wine_reused") is True:
+            if dll.get("wine_reused") is True or dll.get("wine_wsh") is True:
                 sources["/System/Win32/" + dll["name"]] = staged_dir / dll["path"]
         for name in ("LICENSE", "COPYING.LIB", "AUTHORS", "SOURCE-OFFER.txt", "PATCHES.md", "README.md",
                      "musl-COPYRIGHT.txt", "zlib-NOTICE.txt"):
             sources["/system/licenses/WINE-" + name] = ROOT / "third_party/wine" / name
         store = staged
+        sources["/WINDOWS/WSCRIPT.EXE"] = staged_dir / "wscript.exe"
+        sources["/WINDOWS/COMMAND/CSCRIPT.EXE"] = staged_dir / "cscript.exe"
+        sources["/System/Win32/reconcile.exe"] = staged_dir / "reconcile.exe"
+        sources["/System/Win32/oleobject.exe"] = staged_dir / "oleobject.exe"
+        sources["/System/Win32/twainscan.exe"] = staged_dir / "twainscan.exe"
+        sources["/WINDOWS/TWAIN_32.DLL"] = staged_dir / "twain_32.dll"
+        for name in ("jscript.dll", "vbscript.dll", "scrrun.dll", "wshom.ocx", "twain_32.dll"):
+            sources["/WINDOWS/SYSTEM/" + name] = staged_dir / name
+        sources["/system/licenses/WSH-build.json"] = wsh.CACHE / "build.json"
     fixtures=json.loads((folder / "fixtures.json").read_text())
     sources["/System/Win32/Fixtures/fixtures.json"]=folder / "fixtures.json"
     for name,digest in fixtures["files"].items():
@@ -937,7 +950,7 @@ def win32_payloads(folder=None):
     # installers and GetFontData; installed faces share this writable folder.
     native_fonts,_=font_payloads()
     sources.update({"/WINDOWS/FONTS/"+Path(name).name:source for name,source in native_fonts.items() if name.endswith(".ttf")})
-    return sources, {"/WINDOWS", "/WINDOWS/SYSTEM", "/WINDOWS/SYSTEM32", "/WINDOWS/TEMP", "/WINDOWS/FONTS", "/WINDOWS/Desktop", "/WINDOWS/Start Menu", "/WINDOWS/Start Menu/Programs", "/WINDOWS/Start Menu/Programs/StartUp", "/WINDOWS/Application Data", "/Program Files", "/Program Files/Common Files", "/Documents", "/WINDOWS/CRASH", "/System", "/system/licenses", "/System/Win32", "/System/Win32/Fixtures"}, {
+    return sources, {"/WINDOWS", "/WINDOWS/COMMAND", "/WINDOWS/SYSTEM", "/WINDOWS/SYSTEM32", "/WINDOWS/TEMP", "/WINDOWS/FONTS", "/WINDOWS/Desktop", "/WINDOWS/Start Menu", "/WINDOWS/Start Menu/Programs", "/WINDOWS/Start Menu/Programs/StartUp", "/WINDOWS/Application Data", "/Program Files", "/Program Files/Common Files", "/Documents", "/WINDOWS/CRASH", "/System", "/system/licenses", "/System/Win32", "/System/Win32/Fixtures"}, {
         "manifest_sha256": sha256(manifest), "builtins": store["dlls"],
         "msvcrt_policy": store.get("msvcrt_policy")}
 

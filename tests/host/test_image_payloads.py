@@ -29,6 +29,19 @@ lua = load("lua_payload_build", ROOT / "apps/lua/build_lua.py")
 
 
 class ImagePayloadTests(unittest.TestCase):
+    def test_tiff_fax_notice_and_source_provenance(self):
+        sources = image.desktop_license_payloads()
+        vendor = ROOT / "third_party/tiff"
+        self.assertEqual(sources["/system/licenses/TIFF-fax.txt"], vendor / "LICENSE")
+        self.assertEqual(sources["/system/licenses/TIFF-fax-UPSTREAM.json"], vendor / "UPSTREAM.json")
+        record = json.loads((vendor / "UPSTREAM.json").read_text())
+        table = (vendor / "t4.h").read_bytes()
+        self.assertEqual(hashlib.sha256(table).hexdigest(), record["vendored_sha256"])
+        original = table.replace(b"static const tableentry TIFFFax", b"const tableentry TIFFFax")
+        self.assertEqual(hashlib.sha256(original).hexdigest(), record["source_sha256"])
+        self.assertEqual((vendor / "LICENSE").read_text().strip(),
+                         table.decode().split("\n#ifndef", 1)[0].strip())
+
     def test_firmware_delivery_and_sfc(self):
         sources, directories, record = image.firmware_payloads()
         self.assertIn("/System/firmware", directories)

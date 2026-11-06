@@ -213,7 +213,8 @@ int wp_write_read(struct wp_doc *dst, const uint8_t *buf, size_t n, struct wp_re
         for (unsigned t = 0; t < 14 && m.ntabs < WP_TABS; t++) {
             int dx = (int)r16(pp, 22 + 4 * t);
             if (dx <= 0 || dx > WP_INDENT_MAX || (m.ntabs && dx <= m.tabs[m.ntabs - 1])) continue;
-            m.tabs[m.ntabs++] = dx;
+            m.tabs[m.ntabs] = dx;
+            m.tab_align[m.ntabs++] = (uint8_t)(r8(pp,24+4*t)&3u);
         }
         work.paras[work.npara - 1].a = m;
         if (hf & 0x10) {   /* a picture paragraph */

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT
- * CiukiOS direct-COM connection format v1; deliberately not HyperTerminal .ht. */
+ * CiukiOS connections: direct-COM v1 and modem v2; not HyperTerminal .ht. */
 #include "serial.h"
 #include <errno.h>
 #include <string.h>
@@ -13,10 +13,13 @@ int fsync(int);
 /* Canonical ASCII, bounded and exact: no optional/defaulted or ignored fields. */
 static int format(const struct serial_term *t, char *out, size_t cap)
 {
-    return snprintf(out, cap,
-        "CiukiOS Serial 1\nport=%u\nbaud=%u\ndata=%d\nparity=%d\nstop=%d\noutputs=%u\necho=%d\nsend_lf=%d\nreceive_lf=%d\nansi=%d\n",
-        t->port, t->line.baud, t->line.data_bits, t->line.parity,
+    int n=snprintf(out, cap,
+        "CiukiOS Serial %u\nport=%u\nbaud=%u\ndata=%d\nparity=%d\nstop=%d\noutputs=%u\necho=%d\nsend_lf=%d\nreceive_lf=%d\nansi=%d\n",
+        t->receive_folder[0] ? 3u : t->phone[0] ? 2u : 1u,t->port, t->line.baud, t->line.data_bits, t->line.parity,
         t->line.stop_bits, t->outputs, t->local_echo, t->send_lf, t->receive_lf, t->ansi);
+    if ((t->phone[0] || t->receive_folder[0]) && n>=0 && (size_t)n<cap) n+=snprintf(out+n,cap-(size_t)n,"phone=%s\n",t->phone);
+    if (t->receive_folder[0] && n>=0 && (size_t)n<cap) n+=snprintf(out+n,cap-(size_t)n,"auto_zmodem=%d\nfolder=%s\n",t->auto_zmodem,t->receive_folder);
+    return n;
 }
 static int valid(const struct serial_term *t)
 {
@@ -25,7 +28,10 @@ static int valid(const struct serial_term *t)
         t->line.parity >= SERIAL_NONE && t->line.parity <= SERIAL_SPACE &&
         t->line.stop_bits >= 1 && t->line.stop_bits <= 2 && !(t->outputs & ~11u) &&
         (unsigned)t->local_echo <= 1 && (unsigned)t->send_lf <= 1 &&
-        (unsigned)t->receive_lf <= 1 && (unsigned)t->ansi <= 1;
+        (unsigned)t->receive_lf <= 1 && (unsigned)t->ansi <= 1 &&
+        memchr(t->phone,0,sizeof(t->phone)) && (!t->phone[0] || serial_phone_valid(t->phone)) &&
+        (unsigned)t->auto_zmodem<=1 && memchr(t->receive_folder,0,sizeof(t->receive_folder)) &&
+        !strpbrk(t->receive_folder,"\r\n") && (!t->auto_zmodem || t->receive_folder[0]);
 }
 void serial_profile_new(struct serial_term *t)
 {
@@ -34,10 +40,11 @@ void serial_profile_new(struct serial_term *t)
 }
 int serial_profile_save(const struct serial_term *t, const char *path)
 {
-    char data[256], temp[512];
+    char data[1024], temp[512];
     if (!path || !*path || !valid(t)) return -EINVAL;
     if (snprintf(temp, sizeof(temp), "%s.tmp", path) >= (int)sizeof(temp)) return -ENAMETOOLONG;
     int n = format(t, data, sizeof(data));
+    if (n<0 || (size_t)n>=sizeof(data))return -EFBIG;
     FILE *f = fopen(temp, "wbx"); /* exclusive: never truncate another writer's staging file */
     if (!f) return -errno;
     int r = 0;
@@ -53,7 +60,7 @@ int serial_profile_load(struct serial_term *t, const char *path)
     if (strlen(path) >= 512) return -ENAMETOOLONG;
     FILE *f = fopen(path, "rb");
     if (!f) return -errno;
-    char data[256], canonical[256]; size_t n = fread(data, 1, sizeof(data), f);
+    char data[1024], canonical[1024]; size_t n = fread(data, 1, sizeof(data), f);
     int bad = ferror(f); int end = feof(f); if (fclose(f)) bad = 1;
     if (bad) return -EIO;
     if (!end || n >= sizeof(data) || memchr(data, 0, n)) return -EINVAL;
@@ -61,17 +68,34 @@ int serial_profile_load(struct serial_term *t, const char *path)
     /* Bound every conversion to prevent numeric overflow before validation. */
     struct serial_term *p = calloc(1, sizeof(*p));
     if (!p) return -ENOMEM;
-    int used = 0;
+    int used = 0; unsigned version=0;
     int fields = sscanf(data,
-        "CiukiOS Serial 1\nport=%3u\nbaud=%6u\ndata=%2d\nparity=%2d\nstop=%2d\noutputs=%3u\necho=%2d\nsend_lf=%2d\nreceive_lf=%2d\nansi=%2d\n%n",
-        &p->port, &p->line.baud, &p->line.data_bits, &p->line.parity, &p->line.stop_bits,
+        "CiukiOS Serial %1u\nport=%3u\nbaud=%6u\ndata=%2d\nparity=%2d\nstop=%2d\noutputs=%3u\necho=%2d\nsend_lf=%2d\nreceive_lf=%2d\nansi=%2d\n%n",
+        &version,&p->port, &p->line.baud, &p->line.data_bits, &p->line.parity, &p->line.stop_bits,
         &p->outputs, &p->local_echo, &p->send_lf, &p->receive_lf, &p->ansi, &used);
+    if (fields==11 && version==2 && used>0 && (size_t)used<n) {
+        int tail=0;
+        if (sscanf(data+used,"phone=%32[0-9+*#,Ww]\n%n",p->phone,&tail)!=1 || tail<=0) fields=0;
+        else used+=tail;
+    }
+    if (fields==11 && version==3 && used>0 && (size_t)used<n) {
+        const char *line=data+used,*endline=strchr(line,'\n');
+        if (!endline || strncmp(line,"phone=",6) || endline-line<6 || endline-line>38)fields=0;
+        else {
+            size_t phone=(size_t)(endline-line)-6;memcpy(p->phone,line+6,phone);p->phone[phone]=0;
+            used=(int)(endline-data)+1;int tail=0;
+            if (sscanf(data+used,"auto_zmodem=%1d\nfolder=%511[^\r\n]\n%n",&p->auto_zmodem,p->receive_folder,&tail)!=2 || tail<=0)fields=0;
+            else used+=tail;
+        }
+    }
     int r = -EINVAL;
-    if (fields == 10 && used == (int)n && valid(p) && format(p, canonical, sizeof(canonical)) == (int)n && !memcmp(data, canonical, n)) {
+    if (fields == 11 && (version==1 || version==2 || version==3) && used == (int)n && valid(p) && format(p, canonical, sizeof(canonical)) == (int)n && !memcmp(data, canonical, n)) {
         serial_disconnect(t); serial_close_files(t);
         t->port = p->port; t->line = p->line; t->outputs = p->outputs;
         t->local_echo = p->local_echo; t->send_lf = p->send_lf;
         t->receive_lf = p->receive_lf; t->ansi = p->ansi;
+        strcpy(t->phone,p->phone);
+        strcpy(t->receive_folder,p->receive_folder);t->auto_zmodem=p->auto_zmodem;t->zdetect_used=0;
         screen_init(&t->screen, t->ansi); t->scroll_back = 0;
         t->message[0] = 0; r = 0;
     }
@@ -82,5 +106,5 @@ int serial_profile_load(struct serial_term *t, const char *path)
 int serial_profile_open(struct serial_term *t, const char *path)
 {
     int r = serial_profile_load(t, path);
-    return r ? r : serial_connect(t);
+    return r ? r : t->phone[0] ? serial_dial(t,t->phone) : serial_connect(t);
 }

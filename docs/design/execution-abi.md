@@ -1001,7 +1001,7 @@ exactly; process exit MUST use call 0 and MUST NOT receive a duplicate number.
 | 59 | `surface_info(B=fd,C=info*)` | 0; immutable geometry and allocation length. | N | EBADF, EFAULT |
 | 60 | `present(B=display_fd,C=surface_fd,D=rect*)` | 0 after synchronous, clipped copy to qualified F1 framebuffer. | D | EBADF, EFAULT, EINVAL, EACCES, ENODEV, EIO, EINTR |
 | 61 | `input_read(B=input_fd,C=events*,D=capacity)` | Event count; capacity in records, 1–64. | I | EBADF, EFAULT, EINVAL, EACCES, ENODEV, EIO, EAGAIN, EINTR |
-| 62 | `channel_pair(B=two_fds*)` | 0; two CLOEXEC bidirectional bounded message endpoints. | N | EFAULT, ENOMEM, EMFILE, ENFILE |
+| 62 | `channel_pair(B=two_fds*, C=mode)` | Mode 0: two CLOEXEC bidirectional message endpoints. `CIUKI_CHANNEL_PIPE` (1): read then write byte-stream endpoints, blocking, CLOEXEC clear, shared across dup/spawn; 4096-byte bounded buffer and atomic short writes, EOF/EPIPE/poll semantics. | N | EINVAL, EFAULT, ENOMEM, EMFILE, ENFILE |
 | 63 | `channel_send(B=fd,C=message*,D=flags)` | 0 after atomic enqueue; flags=0 or DONTWAIT=1. | I | EBADF, EFAULT, EINVAL, EMSGSIZE, EAGAIN, EPIPE, EINTR, ENOMEM |
 | 64 | `channel_recv(B=fd,C=message*,D=flags)` | 1 for one message, 0 for peer-closed and drained. | I | EBADF, EFAULT, EINVAL, EAGAIN, EMFILE, EINTR |
 | 65 | `thread_join(B=tid,C=value*)` | 0 and optional opaque u32 exit value; reap joinable thread. | I | ESRCH, EINVAL, EDEADLK, EFAULT, EINTR |

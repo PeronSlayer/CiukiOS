@@ -2,6 +2,7 @@
 #include "registry.h"
 #include <stdio.h>
 #include <string.h>
+#include "wsh_defaults.inc"
 static struct wr_key *ensure(struct wr_server *s,unsigned root,const char *path)
 {
     /* Persisted deletion of a default key/value is an application change.
@@ -20,6 +21,42 @@ static int string(struct wr_server *s,struct wr_key *k,const char *name,const ch
     uint8_t utf16[1024];size_t n=strlen(value)+1;if(n*2>sizeof(utf16))return 0;
     for(size_t i=0;i<n;i++){utf16[i*2]=(uint8_t)value[i];utf16[i*2+1]=0;}
     return !wr_put(s,k,name,1,utf16,(uint32_t)n*2);
+}
+/* A component installation runs once even on an older persisted hive.
+ * Its durable marker prevents deleted associations from reappearing at boot. */
+static struct wr_key *component_key(struct wr_server *s,const char *path)
+{
+    struct wr_key *key=s->roots[0];char part[W32R_NAME];
+    while(*path) {
+        const char *end=strchr(path,'\\');size_t n=end?(size_t)(end-path):strlen(path);
+        if(!n||n>=sizeof(part))return NULL;memcpy(part,path,n);part[n]=0;
+        struct wr_key *next=wr_child(s,key,part);if(!next)next=wr_add_key(s,key,part,0);
+        if(!next)return NULL;key=next;if(!end)break;path=end+1;
+    }
+    return key;
+}
+static int component_string(struct wr_server *s,struct wr_key *key,const char *name,const char *text)
+{
+    if(!key)return 0;
+    for(struct wr_value *v=key->values;v;v=v->next)if(wr_equal(v->name,name))return 1;
+    uint8_t data[1024];size_t bytes=strlen(text)+1;if(bytes>sizeof(data)/2)return 0;
+    for(size_t i=0;i<bytes;i++){data[2*i]=(uint8_t)text[i];data[2*i+1]=0;}
+    return !wr_put(s,key,name,1,data,(uint32_t)bytes*2);
+}
+static int wsh_install(struct wr_server *s)
+{
+    static const char marker[]="Software\\CiukiOS\\Components\\WSH";
+    struct wr_key *installed=wr_walk(s,0,marker);
+    if(installed)for(struct wr_value *v=installed->values;v;v=v->next)
+        if(wr_equal(v->name,"Installed")&&v->type==4&&v->bytes==4&&v->data[0]==1&&!v->data[1]&&!v->data[2]&&!v->data[3])return 1;
+    for(unsigned i=0;i<sizeof(wsh_defaults)/sizeof(*wsh_defaults);i++) {
+        char path[512];int n=snprintf(path,sizeof(path),"Software\\Classes\\%s",wsh_defaults[i].key);
+        if(n<0||(size_t)n>=sizeof(path))return 0;
+        struct wr_key *key=component_key(s,path);
+        if(!key||(wsh_defaults[i].value&&!component_string(s,key,wsh_defaults[i].name,wsh_defaults[i].value)))return 0;
+    }
+    installed=component_key(s,marker);const uint8_t version[4]={1,0,0,0};
+    return installed&&!wr_put(s,installed,"Installed",4,version,sizeof(version));
 }
 static int directplay(struct wr_server *s)
 {
@@ -130,6 +167,7 @@ int wr_defaults(struct wr_server *s,unsigned width,unsigned height,unsigned bpp)
     for(unsigned i=0;i<sizeof(classes)/sizeof(*classes);i++){
         char path[512];snprintf(path,sizeof(path),"Software\\Classes\\%s",classes[i][0]);if(!string(s,ensure(s,0,path),"",classes[i][1],0))return 0;
     }
+    if(!wsh_install(s))return 0;
     static const char *const input_classes[]={
         "Software\\Classes\\CLSID\\{25E609E0-B259-11CF-BFC7-444553540000}\\InprocServer32",
         "Software\\Classes\\CLSID\\{25E609E4-B259-11CF-BFC7-444553540000}\\InprocServer32"};

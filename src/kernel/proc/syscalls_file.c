@@ -4,6 +4,9 @@
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
 #include <ciuki/files.h>
+#include <ciuki/desktop.h>
+#pragma weak channel_is_pipe
+#pragma weak desktop_fd_syscall
 #include <ciuki/clock.h>
 #include <ciuki/signal.h>
 #include <ciuki/audio.h>
@@ -547,6 +550,7 @@ bool file_syscall(struct trap_frame *tf)
     if ((tf->eax < CIUKI_SYS_OPEN || tf->eax > CIUKI_SYS_NANOSLEEP) && tf->eax != CIUKI_SYS_UNAME && tf->eax != CIUKI_SYS_DEVCTL &&
         tf->eax != CIUKI_SYS_FILE_INFO) return false;
     struct process *p = proc_current();
+    if(p&&channel_is_pipe&&desktop_fd_syscall&&channel_is_pipe(desktop_fd(p,(int32_t)tf->ebx))&&desktop_fd_syscall(tf))return true;
     tf->eax = (uint32_t)(p ? file_dispatch(p, tf) : -ENOSYS);
     return true;
 }

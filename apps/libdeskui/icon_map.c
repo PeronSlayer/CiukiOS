@@ -49,6 +49,7 @@ const struct du_icon_map du_icon_map[] = {
     /* Accessories (apps/desktop/catalog.h: the launcher's Tango names). */
     {"program:cdplayer", "media-optical"},
     {"program:clipbrd", "edit-paste"},                  /* same catalogue icon in Files and the desktop */
+    {"program:briefcase", "folder"},
     {"program:recorder", "audio-input-microphone"},
     {"program:calc", "accessories-calculator"},
     {"program:charmap", "accessories-character-map"},
@@ -201,6 +202,7 @@ const struct du_icon_map du_icon_map[] = {
     {"type:.lnk", "emblem-symbolic-link"},
     {"type:.htm", "text-html"}, {"type:.html", "text-html"},
     {"type:.lua", "text-x-script"}, {"type:.bat", "text-x-script"}, {"type:.cmd", "text-x-script"},
+    {"type:.js", "text-x-script"}, {"type:.vbs", "text-x-script"},
     {"type:.sh", "text-x-script"}, {"type:.py", "text-x-script"}, {"type:.pl", "text-x-script"},
     {"type:.awk", "text-x-script"}, {"type:.c", "text-x-script"}, {"type:.h", "text-x-script"},
     {"type:.cpp", "text-x-script"}, {"type:.asm", "text-x-script"}, {"type:.s", "text-x-script"},
