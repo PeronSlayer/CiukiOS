@@ -119,7 +119,12 @@ static int vn_open(struct vfs_table *t,const char *p,unsigned flags,unsigned den
 }
 static int vn_handle(struct vfs_table *t,int h,unsigned op,void *p,size_t n,size_t *done,uint64_t at,uint64_t *position,int *handled)
 {
-    *handled=0; vfs_lock(t->vfs,0); struct vfs_description *d=get(t,h);
+    /* Every handle operation reaches here before its own admission: take the
+     * namespace through the request's bounded, cancellable admission (as
+     * handle_lock does), never an unbounded vfs_lock. A refused admission
+     * is the operation's result for native and network handles alike. */
+    *handled=0; int admitted=vfs_admit(t->vfs,0,t->request); if(admitted) { *handled=1; return admitted; }
+    struct vfs_description *d=get(t,h);
     if(!d || !d->network) { vfs_unlock(t->vfs); return 0; }
     *handled=1; struct np_identity id; int e=vn_identity(t,&id);
     struct vfs_network_file *f=d->network;
