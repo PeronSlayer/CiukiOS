@@ -11,6 +11,8 @@
 3. **`acc-dos-raptor`** (run `1cbf4695`): `gameplay frame does not match reviewed checkpoint`. Compare the failing frame with the reviewed checkpoint. Decide whether it is a CiukiOS defect (VGA, timer, input timing) or recipe nondeterminism. Fix the defect; if it is the recipe, make the recipe deterministic, as fx-swcal did.
 4. **`acc-quake3`** reports NOT_RUN because `legacy/local/win32-play/workloads.json` is missing. Make the case report the missing private workload as `not_run` with a clear message, both in a worktree and on main. It must never read files outside the checkout that runs it. Record the expected format in `docs/validation/fx-acc26.md`, so the owner can supply it.
 
+5. **NetSurf host suites.** `tests.host.netsurf` fails on main and in img26 before item 1 is touched. `test_event_wait` (dns.c includes `ciuki/net.h` -> `abi.h`, whose `AF_*`/`SOCK_*` integers redefine the host libc ones under `-Werror`), `test_modern` and `test_wan` have errors, and `test_amendment`, `test_fx24b`, `test_local`, `test_network` and `test_surface` one error each; one error comes from a stale `build/external/netsurf-host` frontend (`chrome.c`: no member `main` in `struct browser_window_features`). Make every NetSurf host suite green on a fresh worktree, so that item 1's regression runs in them.
+
 ## Rules
 
 Rules of `launch-codex.sh`. Host tests only (`nice -n 19`), regressions that fail on the old code, i686 compilation. List the QEMU acceptance items the lead must rerun. Report in `build/codex/fx-acc26.md`.
