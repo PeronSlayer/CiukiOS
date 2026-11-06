@@ -42,7 +42,9 @@ struct desk_w32_supervisor {
     unsigned rapid_exits;   /* consecutive deaths within DESK_W32_RAPID_NS of a start */
 };
 struct desk_w32_supervisor_ops {
-    int (*spawn)(void *); /* must use exact /System/Win32/w32srv */
+    /* Exact /System/Win32/w32srv; -EINPROGRESS while the worker is pending,
+     * -ECHILD if its child exited before the PID could be published. */
+    int (*spawn)(void *);
     void (*record)(void *, const char *, int, uint64_t);
     void *ctx;
 };
@@ -59,6 +61,7 @@ int desk_w32_native_shortcut(struct desktop *, const struct desk_launch_record *
 int desk_w32_start(struct desktop *);
 void desk_w32_presenter_poll(struct desktop *);
 void desk_w32_poll(struct desktop *);
+uint64_t desk_w32_storage_deadline(void);
 void desk_w32_child_exited(struct desktop *, uint32_t, int);
 int desk_w32_shutdown(void); /* flush barrier: 1 ready, 0 pending, negative errno */
 #endif

@@ -309,6 +309,24 @@ class IconStoreTests(unittest.TestCase):
         self.assertIn("PASS lazy cache", out)
         print(out.strip())
 
+    def test_async_icon_storage_isolation(self):
+        binary=self.folder/'icons-async'
+        subprocess.run([*FLAGS,'-pthread','-I',str(ROOT/'apps/libdeskui'),
+                        '-I',str(ROOT/'src/kernel/include'),'-include',str(ROOT/'tests/host/desktop/replay_base.h'),
+                        str(ROOT/'tests/host/desktop/icons_async_test.c'),str(ROOT/'apps/libdeskui/icons.c'),
+                        '-Wl,--wrap=pread,--wrap=pthread_create','-o',str(binary)],check=True,env=self.env)
+        for mode in ('normal','fail'):
+            result=subprocess.run([str(binary),str(self.baseline),str(self.assets.portrait()),mode],
+                                  capture_output=True,text=True,env=self.env,timeout=15)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            if mode=='normal':
+                rgba=self.icons.parse_store(self.data)['drive-optical'][48]
+                expected=2166136261
+                for i in range(0,len(rgba),4):
+                    for b in (rgba[i+2],rgba[i+1],rgba[i],rgba[i+3]): expected=((expected^b)*16777619)&0xffffffff
+                self.assertIn(f'hash={expected:08x}',result.stdout)
+            print(result.stdout.strip())
+
     def test_positional_read_boundaries(self):
         normal = self.harness("probe", "folder", 32)
         self.assertEqual(self.harness("probe", "folder", 32,

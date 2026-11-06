@@ -126,11 +126,13 @@ struct sh_icon { char label[FM_NAME], program[24], argument[FM_PATH]; const char
 enum { SH_DROP_NONE, SH_DROP_DESKTOP, SH_DROP_ICON, SH_DROP_TRASH, SH_DROP_FILES, SH_DROP_APP, SH_DROP_TASK, SH_DROP_START, SH_DROP_QUICK, SH_DROP_TOOLBAR, SH_DROP_PROGRAM /* G19: folder and program icons */ };
 #define SH_DRAG_IMAGE_ITEMS 8
 struct sh_dnd {
-    int active, menu;                 /* menu: right-drag menu waits for a choice */
+    int active, menu, loading;        /* loading: manifest worker, pointer stays with the source */
     int source;                       /* Files client index, or -1 for desktop icons */
-    uint32_t source_pid, serial;
+    uint32_t source_pid, source_window_id, serial;
     unsigned button;                  /* CIUKI_BUTTON_LEFT or CIUKI_BUTTON_RIGHT */
     char **paths; char *types; unsigned count;
+    struct desk_file_item *items;
+    struct desk_file_item destination_item;
     int source_volume; unsigned source_allowed;
     int kind, target;                 /* SH_DROP_*, icon or client index */
     unsigned effect, allowed, keys;
@@ -147,6 +149,7 @@ struct sh_dnd {
     int icons[SH_DRAG_IMAGE_ITEMS]; unsigned icon_count;   /* desktop source: dragged icons drawn */
     struct desk_box image;            /* drag image bounds as last painted */
 };
+void desk_shell_drag_ready(struct desktop *,int error,char **,char *,struct desk_file_item *,unsigned);
 #define SH_NOTICE_QUEUE 16u
 struct sh_service_notice {
     char title[48], text[320], details[640];
@@ -279,6 +282,7 @@ struct desk_shell {
     int custom_refresh, custom_item, custom_menu_root, custom_drag, custom_dragging;
     int custom_press_x, custom_press_y, prompt_mode;
     char custom_open[CFG_PATH_MAX],prompt_path[CFG_PATH_MAX];
+    struct desk_file_item prompt_item;
     unsigned recent_serial;
     int address_focus;unsigned address_length;char address_text[CFG_PATH_MAX];
     int bar_drag, bar_resize, bar_hidden, bar_raised;

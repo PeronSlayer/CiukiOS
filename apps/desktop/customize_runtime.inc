@@ -109,7 +109,10 @@ static void *custom_thread(void *arg)
         w->pending=0;w->busy=1;unsigned gen=w->gen;pthread_mutex_unlock(&w->lock);
         uint64_t started=monotonic();
         int seed_error=w->seeded ? 0 : custom_seed(w);w->seeded=1;
-        int error=sh_edit_apply(&w->edit);
+        int error=desk_folder_validate_items(w->desktop,&w->edit.item,1);
+        if (!error) error=desk_folder_validate_items(w->desktop,&w->edit.destination_item,1);
+        if (!error && w->edit.sources_count<=SH_FOLDER_ITEMS) error=desk_folder_validate_items(w->desktop,w->edit.source_items,w->edit.sources_count);
+        if (!error) error=sh_edit_apply(&w->edit);
         if (!error && seed_error) error=seed_error;
         if (!error && w->open[0]) error=custom_open_path(w->open);
         struct sh_folder_snapshot *s=calloc(1,sizeof(*s));

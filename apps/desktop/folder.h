@@ -8,20 +8,29 @@
 #define DESK_TRASH "/Documents/Trash"   /* the pre-G2 Trash folder: its items are migrated into C:\RECYCLED (RB_LEGACY_TRASH) */
 #define DESK_FOLDER_POLL_SLOTS (2u * FM_ENTRIES)
 enum { DF_NONE, DF_REFRESH, DF_FOLDER, DF_TEXT, DF_BITMAP, DF_RENAME, DF_DELETE, DF_PASTE, DF_CUT, DF_COPY, DF_PROPERTIES, DF_EMPTY, DF_UNDO, DF_SHORTCUT, DF_PASTE_SHORTCUT, DF_PASTE_INTO, DF_SHORTCUT_FINISH };
+#include "file_item.h"
 struct desk_folder {
     struct fm_model model;
     struct fm_job job;
     struct files_transfer *transfer;
     struct fm_model result;
+    struct desk_file_item container, result_container;
+    struct fm_model clipboard_io; /* transfer-owned manifest/consumption state */
     struct fm_model *picker;
     int wizard, wizard_window, wizard_focus, picker_scroll, picker_click;
     uint64_t picker_click_ns;
     int wizard_select_all;
+    unsigned wizard_serial;
     char shortcut_target[260], shortcut_args[1024], shortcut_name[FM_NAME];
+    struct desk_file_item shortcut_item;
     char picker_path[FM_PATH], wizard_error[160];
     int result_error, clipboard_job, dialog_window, undo_job;
     /* G2 Recycle Bin: the delete awaiting its confirmation, the policy read for it,
      * the running bin job (RB op) and the full/empty state of the icon. */
+    struct desk_file_item *pending_items;
+    struct desk_file_item *expected; unsigned expected_count, expected_sources;
+    struct desk_file_item *clipboard_items; unsigned clipboard_count;
+    uint32_t media_generation[26]; /* atomic publication to storage workers */
     struct rb_policy policy; char **pending; unsigned pending_count, delete_flags;
     int bin_op, bin_full, bin_full_job; unsigned command_flags;
     enum fm_job_kind display_kind;
@@ -37,15 +46,25 @@ struct desk_folder {
     uint64_t poll_ns;
     unsigned revision;
     struct folder_worker *worker;
+    struct folder_action *action;  /* private, worker-owned storage operation */
+    struct folder_command *queued; /* paths captured from the displayed list */
     struct desk_union *merged;      /* sec-user-05: per-user + All Users desktop view, or NULL */
 };
 struct desk_launch_record;
 struct desktop;
 struct desk_box;
+int desk_folder_capture_entry(struct desktop *,unsigned,struct desk_file_item *);
+int desk_folder_capture_path(struct desktop *,const char *,struct desk_file_item *);
+void desk_folder_media_update(struct desktop *);
+const struct fm_vfs *desk_folder_storage(struct desktop *);
+int desk_folder_validate_items(struct desktop *,const struct desk_file_item *,unsigned);
+int desk_folder_transfer_items(struct desktop *,const struct desk_file_item *,unsigned,const struct desk_file_item *,unsigned,int,int,int32_t,int32_t);
+int desk_folder_delete_items(struct desktop *,const struct desk_file_item *,unsigned,unsigned);
 int desk_folder_init(struct desktop *, const struct fm_vfs *);
 int desk_folder_init_async(struct desktop *, const struct fm_vfs *);
 void desk_folder_destroy(struct desktop *);
 void desk_folder_service(struct desktop *);
+void desk_folder_command(struct desktop *, int command, int index, int multi, unsigned flags);
 void desk_folder_rename(struct desktop *, int);
 void desk_folder_drop(struct desktop *, int source, int copy);
 /* G2: Delete, Shift+Delete (flags RB_PERMANENT) and drops on the Recycle Bin icon. Asks first unless the
@@ -60,6 +79,9 @@ void desk_folder_cancelled(struct desktop *);
 /* fx-19 drag data object through the folder's VFS (the shell does no I/O). */
 int desk_folder_drag_save(struct desktop *, char *const *paths, const char *types, unsigned count);
 int desk_folder_drag_load(struct desktop *, char ***paths, char **types, unsigned *count);
+int desk_folder_drag_begin_async(struct desktop *, int client, unsigned button, unsigned count);
+int desk_folder_drag_save_async(struct desktop *, unsigned button);
+int desk_folder_selection_handoff(struct desktop *,const struct desk_file_item *,unsigned,unsigned);
 int desk_folder_transfer(struct desktop *, char *const *paths, unsigned count, const char *destination,
                          unsigned effect, int trash, int place, int32_t x, int32_t y);
 void desk_folder_dialog_paint(struct desktop *, struct desk_box, struct desk_box);
@@ -67,6 +89,7 @@ void desk_folder_dialog_click(struct desktop *, int x, int y);
 void desk_folder_dialog_key(struct desktop *, int code, int value);
 void desk_folder_cancel(struct desktop *);
 int desk_folder_link_read(struct desktop *, const char *, struct desk_launch_record *);
+int desk_folder_cached_stat(struct desktop *, const char *, struct fm_meta *);
 int desk_folder_link_create(struct desktop *, const char *, const char *, const struct desk_launch_record *);
 void desk_folder_shortcut_begin(struct desktop *);
 void desk_folder_shortcut_close(struct desktop *);

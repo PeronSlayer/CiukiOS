@@ -4,19 +4,23 @@
 #include <ciuki/channel.h>
 #include <ciuki/spawn.h>
 #include "../../../apps/desktop/desktop.h"
+#include "../../../apps/desktop/win32_adapter.h"
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <pthread.h>
 extern int desk_w32_console_fd(void);
 extern int desk_w32_console_ready(void);
 static unsigned connects, pairs, sends, closes, pending, hungup;
 static uint32_t connect_error;
 static uint64_t now_ns;
+static unsigned rpc_entered,rpc_release;
+int __real_clock_gettime(clockid_t,struct timespec *);
 int __wrap_clock_gettime(clockid_t id,struct timespec *t)
-{ assert(id==CLOCK_MONOTONIC);t->tv_sec=(time_t)(now_ns/1000000000);t->tv_nsec=(long)(now_ns%1000000000);return 0; }
+{ if(id!=CLOCK_MONOTONIC)return __real_clock_gettime(id,t);t->tv_sec=(time_t)(now_ns/1000000000);t->tv_nsec=(long)(now_ns%1000000000);return 0; }
 /* ASan retains global function-pointer tables even when their callers are
  * discarded. These unrelated syscall seams must never run in this replay. */
 int ciuki_proc_list(void *p,uint32_t n) {(void)p;(void)n;abort();}
@@ -43,6 +47,12 @@ int __wrap_close(int fd)
 { assert(fd==100 || fd==101);closes++;return 0; }
 int ciuki_channel_send(int fd,const struct ciuki_message *m,uint32_t flags)
 {
+    if(m->length==256) {
+        assert(fd==99 && !m->fd_count && flags==DONTWAIT);
+        __atomic_store_n(&rpc_entered,1,__ATOMIC_RELEASE);
+        while(!__atomic_load_n(&rpc_release,__ATOMIC_ACQUIRE)) {struct timespec t={0,1000000};nanosleep(&t,NULL);}
+        errno=EPIPE;return -1;
+    }
     assert(fd==99 && flags==DONTWAIT && m->length==8 && m->fd_count==1 && m->fds[0]==101);
     uint32_t words[2];memcpy(words,m->data,8);
     assert(words[0]==W32C_WATCH_MAGIC && words[1]==1);
@@ -56,10 +66,34 @@ int ciuki_channel_recv(int fd,struct ciuki_message *m,uint32_t flags)
     pending--;memset(m,0,sizeof(*m));m->length=4;
     uint32_t magic=W32C_WATCH_MAGIC;memcpy(m->data,&magic,4);return 1;
 }
+static void *blocked_rpc(void *unused)
+{
+    (void)unused;
+    struct {struct w32r_request r;char empty[2];} request={.r={.version=1,.op=W32R_ENDSESSION,.path_bytes=1,.name_bytes=1}};
+    struct w32r_reply reply;uint32_t used;
+    assert(desk_w32_exchange(&request,sizeof(request.r)+2,&reply,sizeof(reply),&used)==1062);
+    return NULL;
+}
+static uint64_t realtime_ns(void)
+{struct timespec t;assert(!__real_clock_gettime(CLOCK_MONOTONIC,&t));return (uint64_t)t.tv_sec*1000000000ull+t.tv_nsec;}
 int main(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IONBF,0);
     assert(argc==2);
+    if(!strcmp(argv[1],"busy")) {
+        pthread_t thread;assert(!pthread_create(&thread,NULL,blocked_rpc,NULL));
+        while(!__atomic_load_n(&rpc_entered,__ATOMIC_ACQUIRE)) {struct timespec t={0,1000000};nanosleep(&t,NULL);}
+        uint64_t begin=realtime_ns(),max=0;unsigned turns=0;
+        do {
+            uint64_t at=realtime_ns();
+            assert(desk_w32_console_fd()==100 && !desk_w32_console_ready());
+            uint64_t ns=realtime_ns()-at;if(ns>max)max=ns;
+            turns++;struct timespec t={0,1000000};nanosleep(&t,NULL);
+        } while(realtime_ns()-begin<2100000000ull);
+        assert(turns>100 && max<20000000ull && connects==2);
+        __atomic_store_n(&rpc_release,1,__ATOMIC_RELEASE);assert(!pthread_join(thread,NULL));
+        printf("PASS fx-deskstall console: registry_rpc_held_ms=2100 turns=%u watch_max_us=%llu bound_us=20000\n",turns,(unsigned long long)(max/1000));return 0;
+    }
     if(!strcmp(argv[1],"denied")){
         /* Denied until the desktop holds the display-owner grant: the
          * watcher backs off like any failure and recovers once admitted. */

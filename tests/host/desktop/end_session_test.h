@@ -9,9 +9,11 @@ static unsigned es_terms; static uint32_t es_term_pid; static int es_term_sig;
 static int es_terminate(uint32_t pid, int sig) { es_terms++; es_term_pid=pid; es_term_sig=sig; return 0; }
 static unsigned es_w32_calls[8]; static uint32_t es_w32_flags; static struct desk_w32_status es_w32_next;
 static int es_w32_error;   /* review P1-3: BEGIN/STATUS fail with this -errno while set */
+static int es_w32_pending_action=-1;
 static int es_w32(struct desktop *d, unsigned action, uint32_t flags, struct desk_w32_status *st)
 {
     (void)d; assert(action<8 && st); es_w32_calls[action]++;
+    if ((int)action==es_w32_pending_action) return -EAGAIN;
     if (es_w32_error && (action==DESK_W32_SESSION_BEGIN || action==DESK_W32_SESSION_STATUS)) return es_w32_error;
     if (action==DESK_W32_SESSION_BEGIN) es_w32_flags=flags;
     *st=action==DESK_W32_SESSION_STATUS ? es_w32_next : (struct desk_w32_status){0};
@@ -20,6 +22,7 @@ static int es_w32(struct desktop *d, unsigned action, uint32_t flags, struct des
 static void es_setup(void)
 {
     shutdown_setup();
+    es_w32_pending_action=-1;
     shutdown_desktop.terminate=es_terminate; es_terms=es_term_pid=0; es_term_sig=0;
     memset(es_w32_calls,0,sizeof(es_w32_calls)); es_w32_flags=0; memset(&es_w32_next,0,sizeof(es_w32_next)); es_w32_error=0;
 }
@@ -346,6 +349,24 @@ static void test_end_session(void)
     shutdown_reap(341,0); shutdown_at(46500000000ull); assert(shutdown_calls==1);
     shutdown_cleanup();
     puts("PASS G3 Win32: broker turn with EWX|HOLD, FALSE cancels with END_SESSION(0), unfetched query hung -> End Task, COMMIT once then power");
+    /* fx-deskstall: pending worker results are neither broker failure nor an
+     * accepted COMMIT. Keep the query alive and retain a retry deadline. */
+    es_setup(); d->w32_session=es_w32; es_w32_pending_action=DESK_W32_SESSION_BEGIN;
+    desk_session_begin(d,2); desk_session_cancel(d);
+    assert(!d->session.state && es_w32_calls[DESK_W32_SESSION_CANCEL]==1 && !d->power.state);
+    shutdown_cleanup();
+    es_setup(); d->w32_session=es_w32; es_w32_pending_action=DESK_W32_SESSION_BEGIN;
+    desk_session_begin(d,2);
+    for (unsigned i=0;i<60;i++) shutdown_at(d->now_ns+DESK_SESSION_POLL_NS);
+    assert(d->session.state && !d->session.w32_error_since && !d->session.w32_unknown && !d->power.state);
+    es_w32_pending_action=DESK_W32_SESSION_COMMIT; es_w32_next.state=DESK_W32_HELD;
+    shutdown_at(d->now_ns+DESK_SESSION_POLL_NS);
+    assert(d->session.state && d->session.at==d->session.count && !d->power.state && desk_session_deadline(d));
+    desk_session_cancel(d); assert(d->session.state && d->session.w32_commit_pending);
+    es_w32_pending_action=-1; shutdown_at(d->now_ns+DESK_SESSION_POLL_NS);
+    assert(!d->session.state && d->power.state!=DESK_POWER_IDLE && !d->session.w32_unknown);
+    shutdown_cleanup();
+    puts("PASS fx-deskstall end-session: pending Begin survives 12 seconds, pending Commit retains the query and wakes for retry before power");
 
     /* 6. Closing one window (WM_CLOSE) and End Task from Task Manager: no
      * deadline while the program answers PINGs (its prompt may stay open);

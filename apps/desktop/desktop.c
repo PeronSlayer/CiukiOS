@@ -227,6 +227,8 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
     if (desk_clip_wake) loop_deadline(now,desk_clip_wake(d,now),&wait);
     if(d->shell && d->shell_caret_next)loop_deadline(now,d->shell_caret_next,&wait);
     loop_deadline(now,timer,&wait);
+    extern uint64_t desk_w32_storage_deadline(void) __attribute__((weak));
+    if (desk_w32_storage_deadline) loop_deadline(now,desk_w32_storage_deadline(),&wait);
     if (d->shell && !d->sh.gate && !d->power.state) {
         loop_deadline(now,d->saver_poll ? d->saver_poll : now+1000000000ull,&wait);
         if (d->saver_active && !d->monitor_off && d->saver_frame!=UINT64_MAX) loop_deadline(now,d->saver_frame,&wait);
@@ -409,14 +411,14 @@ static int spawn_demo(struct desktop *d, const char *kind, int gate)
     }
     return (int)pid;
 }
-static void scan_programs(struct desktop *d)
+static int scan_inventory(struct desk_program *programs,unsigned *count)
 {
-    d->program_count=0;
+    *count=0;
     DIR *dir=opendir("/Programs");
-    if (!dir) { strcpy(d->notice,"Programs are unavailable"); return; }
+    if (!dir) return -errno;
     struct dirent *entry;
     while ((entry=readdir(dir))) {
-        char path[sizeof(d->programs[0].path)];
+        char path[sizeof(programs[0].path)];
         int len=snprintf(path,sizeof(path),"/Programs/%s",entry->d_name);
         if (len<=0 || len>=(int)sizeof(path)) continue;
         struct stat st;
@@ -425,10 +427,12 @@ static void scan_programs(struct desktop *d)
         if (!file) continue;
         uint8_t header[52]; size_t n=fread(header,1,sizeof(header),file);
         int ok=!ferror(file); if (fclose(file)) ok=0;
-        if (ok) desk_program_add(d,entry->d_name,header,n);
+        if (ok) desk_program_insert(programs,count,entry->d_name,header,n);
     }
-    closedir(dir);
+    closedir(dir); return 0;
 }
+static void scan_programs(struct desktop *d)
+{ if (scan_inventory(d->programs,&d->program_count)) strcpy(d->notice,"Programs are unavailable"); }
 static int terminate_authority=-1;
 static int terminate_child(uint32_t pid, int sig)
 { return ciuki_proc_terminate((ciuki_pid_t)pid,sig,terminate_authority); }
@@ -1181,6 +1185,7 @@ static void power_machine_load(struct desktop *d)
     if (!cfg_read_at(PP_MACHINE_FILE,text,sizeof(text),&n) && pp_machine_parse(&d->sh.power_machine,text,n))
         pp_machine_defaults(&d->sh.power_machine);
 }
+#include "storage_reads.inc"
 static void settings_save_failed(struct desktop *d,int error);
 static void settings_load(struct desktop *d)
 {
@@ -1260,6 +1265,9 @@ static int settings_save(struct desktop *d)
     return result;
 }
 static int media_busy(void);
+static int media_remove_busy(void);
+static int observer_repair_busy(void);
+static int power_cleanup_busy(void);
 static void media_stop(void);
 static void master_candidate_latest(struct desktop *d);
 static int custom_busy(void);
@@ -1268,7 +1276,7 @@ static int shutdown_wait(struct desktop *d)
 {
     master_candidate_latest(d); /* fx-9b: a press after the last mixer poll too */
     if (master_candidate_save(d->mixer_fd)) return 0; /* fx-9b: the last key change first */
-    if (custom_busy() || media_busy()) return 0;
+    if (custom_busy() || media_busy() || media_remove_busy() || observer_repair_busy() || shell_reads.job.started) return 0;
     if (desk_autoplay_busy(d)) return 0;
     if (desk_folder_busy(d)) return 0;
     if (wallpaper_worker_started && desk_wall_worker_busy(&wallpaper_worker)) return 0;
@@ -1604,6 +1612,7 @@ static struct {
     int started, failed, pending, busy, ready, stopping, observed, ok;
     int blocking; /* completion wake installed: the UI takes the short mailbox lock, else trylock */
     int fd;       /* fx-26: the worker's /dev/media description, polled by the service loop (-1 none) */
+    int initial_fd; /* transfer the startup observer; never final-close it on the UI thread */
     unsigned commit;
     int confirm_pending, rescan, choice, always;
     struct ciuki_media_volume confirmation;
@@ -1616,6 +1625,35 @@ static int media_lock(void)
     if (media_worker.blocking) { pthread_mutex_lock(&media_worker.lock); return 0; }
     return pthread_mutex_trylock(&media_worker.lock);
 }
+static struct observer_repair {
+    struct cp_job job;
+    int old,fd;
+    const char *path;
+} observer_repairs[2];
+static void observer_repair_work(void *ctx)
+{
+    struct observer_repair *r=ctx; desk_worker_role("observer-open");
+    observer_close(&r->old); r->fd=-1; observer_open(&r->fd,r->path);
+}
+static void observer_repair_submit(struct desktop *d,unsigned which,int old)
+{
+    struct observer_repair *r=&observer_repairs[which];
+    if (r->job.started || d->power.state) return;
+    r->old=old; r->path=which ? "/dev/mixer" : "/dev/net";
+    int e=cp_job_start(&r->job,observer_repair_work,r,d->wake,d->wake_ctx);
+    if (!e) { if (which) d->mixer_observer_fd=-1; else d->network_fd=-1; }
+}
+static void observer_repair_poll(struct desktop *d)
+{
+    for (unsigned i=0;i<2;i++) {
+        struct observer_repair *r=&observer_repairs[i];
+        if (!cp_job_ready(&r->job)) continue;
+        cp_job_finish(&r->job);
+        if (i) d->mixer_observer_fd=r->fd; else d->network_fd=r->fd;
+    }
+}
+static int observer_repair_busy(void)
+{ return observer_repairs[0].job.started || observer_repairs[1].job.started; }
 static void observers_prepare(struct desktop *d)
 {
     if (!media_worker.started) observer_open(&d->media_fd,"/dev/media");
@@ -1642,13 +1680,18 @@ static void observers_detach(struct desktop *d)
 }
 static void network_read(struct desktop *d)
 {
-    if (d->power.state && d->power.prepared) return;
-    int fd = observer_open(&d->network_fd,"/dev/net");
+    if ((d->power.state && d->power.prepared) || power_cleanup_busy()) return;
+    int fd=d->network_fd;
+    if (fd<0) {
+        if (d->wake) observer_repair_submit(d,0,-1);
+        else fd=observer_open(&d->network_fd,"/dev/net");
+    }
     struct ciuki_net_state state = { .version = CIUKI_NET_VERSION, .size = sizeof(state) };
     if (fd >= 0) {
         if (ciuki_devctl(fd, NET_GET_STATE, &state, sizeof(state)) < 0) {
             state = (struct ciuki_net_state){ .version = CIUKI_NET_VERSION, .size = sizeof(state) };
-            observer_close(&d->network_fd);
+            if (d->wake) observer_repair_submit(d,0,d->network_fd);
+            else observer_close(&d->network_fd);
         }
     }
     desk_shell_network_update(d, &state);
@@ -1670,7 +1713,7 @@ static int lowres_media_query(void *ctx,unsigned request,void *out,unsigned byte
 static void *media_run(void *arg)
 {
     desk_worker_role("media");
-    struct desktop *d=arg; int fd=-1;
+    struct desktop *d=arg; int fd=media_worker.initial_fd;
     for (;;) {
         pthread_mutex_lock(&media_worker.lock);
         while (!media_worker.pending && !media_worker.stopping)
@@ -1718,13 +1761,19 @@ static void *media_run(void *arg)
 }
 static int media_read(struct desktop *d)
 {
+    if (power_cleanup_busy()) return 0;
     if (d->power.state) return 0;
     if (!media_worker.started && !media_worker.failed) {
         media_worker.stopping=media_worker.pending=media_worker.busy=media_worker.ready=0;
         media_worker.commit=0; media_worker.confirm_pending=0; media_worker.blocking=d->wake!=NULL;
+        media_worker.initial_fd=d->wake ? d->media_fd : -1;
         int error=pthread_create(&media_worker.thread,NULL,media_run,d);
         if (error) { media_worker.failed=1; desk_shell_notify_error(d,"Media worker unavailable",error); }
-        else { media_worker.started=1; observer_close(&d->media_fd); }
+        else {
+            media_worker.started=1;
+            if (d->wake) d->media_fd=-1;
+            else observer_close(&d->media_fd);
+        }
     }
     if (!media_worker.started) return 0;
     /* Polling and submissions never wait for a busy mailbox. */
@@ -1786,21 +1835,8 @@ static void media_stop(void)
     pthread_join(media_worker.thread,NULL);
     media_worker.started=0;
 }
-static void media_remove(struct desktop *d)
+static void media_remove_result(struct desktop *d,struct ciuki_media_remove r,int optical,int e,const char *reason)
 {
-    struct ciuki_media_remove r={CIUKI_MEDIA_VERSION,sizeof(r),(uint32_t)d->sh.want_remove,d->sh.remove_generation};
-    int optical=r.drive<26 && d->sh.media.type[r.drive]==CIUKI_MEDIA_OPTICAL;
-    d->sh.want_remove=0;
-    if (d->power.state && d->power.prepared) return;
-    int fd=observer_open(&d->media_fd,"/dev/media"), e=fd<0 ? errno : 0;
-    struct ciuki_media_blockers blockers={.version=CIUKI_MEDIA_VERSION,.size=sizeof(blockers),.drive=r.drive,.generation=r.generation};
-    char reason[320]; desk_media_blocker_text(reason,sizeof(reason),NULL,desk_media_notice_body(d->width,d->height));
-    if (fd>=0) {
-        if (ciuki_devctl(fd,MEDIA_SAFE_REMOVE,&r,sizeof(r))) e=errno;
-        if (e==EBUSY && !ciuki_devctl(fd,MEDIA_GET_BLOCKERS,&blockers,sizeof(blockers)))
-            desk_media_blocker_text(reason,sizeof(reason),&blockers,desk_media_notice_body(d->width,d->height));
-        if (e && e!=EBUSY) observer_close(&d->media_fd);
-    }
     /* The successful command already proves this generation was detached.
      * Apply that fact before the success notice; its later worker observation
      * must not replace the notice with a duplicate detach notification. */
@@ -1811,13 +1847,58 @@ static void media_remove(struct desktop *d)
         state.type[r.drive]=optical ? CIUKI_MEDIA_OPTICAL : CIUKI_MEDIA_SAFE_REMOVED;
         desk_shell_media_update(d,&state);
     }
-    observer_close(&d->media_fd);
     d->now_ns=monotonic();
     media_worker.rescan=1; media_read(d);
     d->now_ns=monotonic();
     if (e==EBUSY) desk_shell_notify(d,"Drive is in use",reason,DU_DLG_ICON_WARNING,SH_NOTIFY_DETAILS);
     else if (e) desk_shell_notify_error(d,"Media removal failed",e);
     else desk_shell_notify(d,"Removable media",optical ? "The disc has been ejected." : "It is safe to unplug the USB device.",DU_DLG_ICON_INFO,SH_NOTIFY_MEDIA);
+}
+static struct {
+    struct cp_job job;
+    struct ciuki_media_remove request;
+    struct ciuki_media_blockers blockers;
+    int error,optical,have_blockers;
+} removal;
+static int media_remove_busy(void) { return removal.job.started; }
+static void media_remove_work(void *unused)
+{
+    (void)unused; desk_worker_role("media-remove");
+    int fd=-1; observer_open(&fd,"/dev/media");
+    removal.error=fd<0 ? errno : 0; removal.have_blockers=0;
+    if (fd>=0) {
+        if (ciuki_devctl(fd,MEDIA_SAFE_REMOVE,&removal.request,sizeof(removal.request))) removal.error=errno;
+        if (removal.error==EBUSY) {
+            removal.blockers=(struct ciuki_media_blockers){.version=CIUKI_MEDIA_VERSION,.size=sizeof(removal.blockers),
+                .drive=removal.request.drive,.generation=removal.request.generation};
+            removal.have_blockers=!ciuki_devctl(fd,MEDIA_GET_BLOCKERS,&removal.blockers,sizeof(removal.blockers));
+        }
+        observer_close(&fd);
+    }
+}
+static void media_remove_poll(struct desktop *d)
+{
+    if (!cp_job_ready(&removal.job)) return;
+    cp_job_finish(&removal.job);
+    char reason[320];
+    desk_media_blocker_text(reason,sizeof(reason),removal.have_blockers ? &removal.blockers : NULL,desk_media_notice_body(d->width,d->height));
+    media_remove_result(d,removal.request,removal.optical,removal.error,reason);
+}
+static void media_remove(struct desktop *d)
+{
+    if (removal.job.started || (d->power.state && d->power.prepared)) return;
+    removal.request=(struct ciuki_media_remove){CIUKI_MEDIA_VERSION,sizeof(removal.request),(uint32_t)d->sh.want_remove,d->sh.remove_generation};
+    removal.optical=removal.request.drive<26 && d->sh.media.type[removal.request.drive]==CIUKI_MEDIA_OPTICAL;
+    if (d->wake) {
+        int e=cp_job_start(&removal.job,media_remove_work,NULL,d->wake,d->wake_ctx);
+        if (e) desk_shell_notify_error(d,"Media worker unavailable",e);
+        d->sh.want_remove=0; return;
+    }
+    /* Synchronous adapter for isolated host models without an event loop. */
+    d->sh.want_remove=0; media_remove_work(NULL);
+    char reason[320];
+    desk_media_blocker_text(reason,sizeof(reason),removal.have_blockers ? &removal.blockers : NULL,desk_media_notice_body(d->width,d->height));
+    media_remove_result(d,removal.request,removal.optical,removal.error,reason);
 }
 /* Queue the pending key-applied master (fx-9b); 1 while it is not saved. */
 static int master_candidate_save(int fd)
@@ -1841,10 +1922,17 @@ static void master_candidate_latest(struct desktop *d)
 }
 static void mixer_read(struct desktop *d)
 {
+    if (power_cleanup_busy()) return;
     if (d->power.state && d->power.prepared) return;
     int old_volume=d->sh.volume, old_muted=d->sh.muted, old_state=d->sh.mixer_state;
     int fd=d->mixer_fd;
-    if (fd<0) fd=observer_open(&d->mixer_observer_fd,"/dev/mixer"); /* public, read-only */
+    if (fd<0) {
+        fd=d->mixer_observer_fd;
+        if (fd<0) {
+            if (d->wake) observer_repair_submit(d,1,-1);
+            else fd=observer_open(&d->mixer_observer_fd,"/dev/mixer");
+        }
+    }
     struct ciuki_mixer_master m={.version=CIUKI_AUDIO_VERSION,.size=sizeof(m)};
     /* f1-100: no periodic hardware (EC) reads; the popup's open (want_reload
      * bit 8) asks the kernel for one on the control handle, the plain read
@@ -1853,7 +1941,8 @@ static void mixer_read(struct desktop *d)
         !ciuki_devctl(fd,MIXER_REFRESH_MASTER,&m,sizeof(m));
     if (fd<0 || (!refreshed && ciuki_devctl(fd,MIXER_GET_MASTER,&m,sizeof(m))<0)) {
         d->sh.mixer_state=-1;
-        observer_close(&d->mixer_observer_fd);
+        if (d->wake) observer_repair_submit(d,1,d->mixer_observer_fd);
+        else observer_close(&d->mixer_observer_fd);
         /* fx-26: a description that cannot be read would stay readable:
          * back to the 250 ms observation rather than a busy loop. */
         if (fd>=0 && mixer_events>0) mixer_events=0;
@@ -2123,8 +2212,10 @@ static struct { int boot; uint32_t launched, shown, backup, frames; uint64_t nex
  * deadline the desktop's start-up backup shares. The answer is a debug-log
  * line the kernel hands to the running self-test check (selftest.h). An
  * account that is not an administrator gets EPERM from the broker. */
-static void selftest_registry_backup(void)
+static struct cp_job selftest_registry_job;
+static void selftest_registry_backup_work(void *unused)
 {
+    (void)unused; desk_worker_role("registry-backup");
     struct rc_backup made; memset(&made,0,sizeof(made));
     uint64_t t0=monotonic();
     int e=rc_backup("","Self-test",(int64_t)time(NULL),false,&made);
@@ -2133,6 +2224,14 @@ static void selftest_registry_backup(void)
     int n=snprintf(line,sizeof(line),"[selftest] registry_backup backup_ms=%llu result=%d bytes=%u files=%u",
                    (unsigned long long)ms,e,e ? 0u : (unsigned)made.bytes,e ? 0u : (unsigned)made.files);
     if (n>0 && n<(int)sizeof(line)) (void)ciuki_raw_debug_write((uint32_t)(uintptr_t)line,(uint32_t)n,0,0,0,0);
+}
+static void selftest_registry_backup(struct desktop *d)
+{
+    int e=cp_job_start(&selftest_registry_job,selftest_registry_backup_work,NULL,d->wake,d->wake_ctx);
+    if (e) {
+        char line[128]; int n=snprintf(line,sizeof(line),"[selftest] registry_backup backup_ms=0 result=%d bytes=0 files=0",e);
+        if (n>0 && n<(int)sizeof(line)) (void)ciuki_raw_debug_write((uint32_t)(uintptr_t)line,(uint32_t)n,0,0,0,0);
+    }
 }
 #endif
 /* fx-selftest2: one step of a running display script per service turn,
@@ -2159,6 +2258,7 @@ static void selftest_frames_turn(struct desktop *d)
 static void selftest_poll(struct desktop *d)
 {
 #ifdef __i386__
+    if (cp_job_ready(&selftest_registry_job)) cp_job_finish(&selftest_registry_job);
     if (!selftest_view.boot || d->now_ns<selftest_view.next_ns) return;
     selftest_view.next_ns=d->now_ns+500000000ull;
     static struct ciuki_devices_info info;
@@ -2170,7 +2270,7 @@ static void selftest_poll(struct desktop *d)
         if (!strcmp(v->reason,"launch-dosbox")) {
             if (selftest_view.launched!=v->generation) { selftest_view.launched=v->generation; startup_launch(d,"dosbox"); }
         } else if (!strcmp(v->reason,"registry-backup")) {   /* sec-user-06 */
-            if (selftest_view.backup!=v->generation) { selftest_view.backup=v->generation; selftest_registry_backup(); }
+            if (selftest_view.backup!=v->generation) { selftest_view.backup=v->generation; selftest_registry_backup(d); }
         } else if (!strcmp(v->reason,"accel-state") || !strcmp(v->reason,"frame-test")) {   /* fx-selftest2 */
             if (selftest_view.frames!=v->generation) {
                 selftest_view.frames=v->generation;
@@ -2267,6 +2367,27 @@ static uint32_t power_call_serial;   /* review 2, finding 3: the request the run
  * and close take VFS locks) runs on the power worker, never on the input
  * thread. The input thread snapshots the descriptors to keep. */
 static int power_keep[CIUKI_OPEN_MAX]; static unsigned power_keep_count; static int power_files_pending;
+static struct {
+    struct cp_job job;
+    int pending,orderly,fds[4];
+} power_cleanup;
+static int power_cleanup_busy(void) { return power_cleanup.pending; }
+static void power_cleanup_work(void *unused)
+{
+    (void)unused; desk_worker_role("power-cleanup");
+    if (power_cleanup.orderly) { custom_stop(); media_stop(); }
+    for (unsigned i=0;i<4;i++) if (power_cleanup.fds[i]>=0) close(power_cleanup.fds[i]);
+}
+static void power_cleanup_poll(struct desktop *d)
+{
+    if (cp_job_ready(&power_cleanup.job)) {
+        cp_job_finish(&power_cleanup.job); power_cleanup.pending=0;
+    }
+    if (power_cleanup.pending && !power_cleanup.job.started) {
+        int e=cp_job_start(&power_cleanup.job,power_cleanup_work,NULL,d->wake,d->wake_ctx);
+        if (e) fprintf(stderr,"[desktop] power cleanup worker unavailable error=%d\n",e);
+    }
+}
 static void power_prepare_files(void)
 {
     fflush(NULL);
@@ -2293,6 +2414,8 @@ static void *power_call_worker(void *arg)
 static void logon_end(struct desktop *d, unsigned notice);
 static int power_request(struct desktop *d, int action)
 {
+    power_cleanup_poll(d);
+    if (power_cleanup_busy()) { errno=EINPROGRESS; return -1; }
     if (!run_history_drain(d)) { errno=EAGAIN; return -1; }
     /* sec-user-03: a LOGON session ends here after G3; LOGON collects the
      * session and then makes the orderly power call itself. */
@@ -2354,9 +2477,22 @@ static int power_alive(struct desktop *d, uint32_t pid)
 }
 static void power_prepare(struct desktop *d)
 {
-    if (d->power.force_power) observers_detach(d);   /* review 4, finding 1: no join on the forced path */
-    else observers_close(d);   /* observer channels and idle workers: no VFS lock */
-    if (d->mixer_fd>=0) { close(d->mixer_fd); d->mixer_fd=-1; d->sh.mixer_state=1; }
+    if (d->wake) {
+        /* Device descriptions are VFS files too: even their final close can
+         * wait for a namespace lock. Only detach UI ownership here. Force
+         * never waits for this job; orderly power polls its completion. */
+        if (!power_cleanup.pending) {
+            power_cleanup.fds[0]=d->media_fd; power_cleanup.fds[1]=d->network_fd;
+            power_cleanup.fds[2]=d->mixer_observer_fd; power_cleanup.fds[3]=d->mixer_fd;
+            d->media_fd=d->network_fd=d->mixer_observer_fd=d->mixer_fd=-1; d->sh.mixer_state=1;
+            power_cleanup.orderly=!d->power.force_power; power_cleanup.pending=1;
+            power_cleanup_poll(d);
+        }
+    } else {
+        if (d->power.force_power) observers_detach(d);
+        else observers_close(d);
+        if (d->mixer_fd>=0) { close(d->mixer_fd); d->mixer_fd=-1; d->sh.mixer_state=1; }
+    }
     /* Settings, wallpaper and icon readers use scoped FILE/DIR handles.
      * Also release inherited file-backed logs, preserving input, display,
      * output, IPC and the termination authority for retry/Cancel. The
@@ -2504,9 +2640,13 @@ static void user_service(struct desktop *d)
          * made by the accounts service has Documents but no Documents/Pictures
          * (apps/accounts/owner_kernel.c skeleton); the icon then opened Files on a
          * missing folder (beta-img10: "Cannot open the folder" over an empty C:\). */
-        char pictures[sizeof(s->profile.documents)+16]; struct stat st;
-        snprintf(pictures,sizeof(pictures),"%s/Pictures",s->profile.documents[0] ? s->profile.documents : "/Documents");
-        d->pictures_exists=!stat(pictures,&st) && S_ISDIR(st.st_mode);
+        d->pictures_exists=0;
+        if (d->wake) shell_reads_request(SHELL_READ_PICTURES);
+        else {
+            char path[USERS_PATH+16]; struct stat st;
+            snprintf(path,sizeof(path),"%s/Pictures",s->profile.documents[0] ? s->profile.documents : "/Documents");
+            d->pictures_exists=!stat(path,&st) && S_ISDIR(st.st_mode);
+        }
     }
     s->icon_count=0; desk_shell_apply(d);
     int error=d->autoplay_fs ? desk_folder_init_async(d,d->autoplay_fs) : -ENOSYS;
@@ -2531,6 +2671,12 @@ static void shell_service(struct desktop *d)
     desktop_wait("lowres"); lowres_service(d);
     struct desk_shell *sh=&d->sh;
     if (!d->shell) return;
+    power_cleanup_poll(d);
+    if (power_cleanup_busy()) { if (d->power.state) desk_power_tick(d); return; }
+    observer_repair_poll(d);
+    media_remove_poll(d);
+    shell_reads_service(d);
+    if (d->power.state) desk_folder_service(d);
     if (d->now_ns >= sh->power_poll_ns) {
         sh->power_poll_ns = d->now_ns + 1000000000ull;
         struct ciuki_power_status status;
@@ -2591,6 +2737,7 @@ static void shell_service(struct desktop *d)
         return;
     }
     user_service(d);
+    shell_reads_service(d);
     if (sh->gate) { sh->want_save=sh->want_mixer=sh->want_power=0; sh->want_reload&=~1; sh->want_run[0]=0; }
     desktop_wait("folder-service"); desk_folder_service(d);
     custom_service(d);
@@ -2604,7 +2751,7 @@ static void shell_service(struct desktop *d)
         return;
     }
     if (sh->want_programs) {
-        sh->want_programs=0;desktop_wait("program-scan");scan_programs(d);
+        sh->want_programs=0; programs_reload(d);
     }
     if (sh->want_reload & 1) {
         settings_reload_pending=settings_reload_request=1;
@@ -2648,13 +2795,14 @@ static void shell_service(struct desktop *d)
             /* Display Properties saved its confirmed mode in this snapshot.
              * Scanout/lease notifications never supply a durable preference. */
             desk_saver_config(d);
-            power_machine_load(d);        /* sec-k08 (U4-6): the machine's power buttons */
+            if (d->wake) shell_reads_request(SHELL_READ_POWER); /* keep the cached machine policy while reading */
+            else power_machine_load(d);
             desk_shell_power_config(d);   /* G11: Control Panel's power_* lines */
             desk_pointer_reload(d);       /* WM-21: Browse changes one role without a scheme change */
 
             /* Explicit desktop Refresh also updates the launch inventory;
              * Control Panel display settings must not rescan its ELF files. */
-            if (settings_reload_wallpaper) { desktop_wait("program-scan"); scan_programs(d); }
+            if (settings_reload_wallpaper) programs_reload(d);
             int image_changed=strcmp(old_wall,sh->cfg.wallpaper) || settings_reload_wallpaper;
             int appearance_changed=old_document!=sh->cfg.document_icon || old_recycle!=sh->cfg.recycle_icon || old_pointer!=sh->cfg.pointer_scheme || old_appearance_set!=sh->cfg.appearance_set || memcmp(&old_appearance,&sh->cfg.appearance,sizeof(old_appearance));
             int icons_changed=old_icons!=sh->cfg.desktop_icons || old_spacing_x!=sh->cfg.icon_spacing_x ||
@@ -2733,6 +2881,7 @@ static void shell_service(struct desktop *d)
         desktop_wait("run-command"); run_command(d,line);
     }
     if (!sh->gate) links_service(d); /* submit new Run/Browse work before sleeping */
+    shell_reads_service(d);
     desktop_wait("shell-done");
 }
 __attribute__((weak)) int desk_startup_begin(int skip) { (void)skip; return -ENOSYS; }
@@ -3001,6 +3150,8 @@ __attribute__((noinline)) static void links_scan_once(struct links_worker *w, in
     for(unsigned k=0;k<s.count;k++)
         w->scratch_icon_valid[k]=(unsigned char)desk_shortcut_icon_load(w->scratch[k].source,w->scratch_icons[k],
                                                                           w->scratch_fallbacks[k],sizeof(w->scratch_fallbacks[k]));
+    for (unsigned k=0;k<s.count;k++) if (!w->scratch[k].launch.target_type)
+        fm_link_identity(fm_native_vfs(),&w->scratch[k].launch);
     w->dos_scratch_count=dosbox_profile_hotkeys(w->dos_scratch,DESK_DOS_HOTKEYS);
     unsigned removed=w->games_removed;
     for(unsigned g=1;games && g<=CIUKI_DOSVM_GAME_COUNT;g++){
@@ -3577,6 +3728,8 @@ static void shell_setup(struct desktop *d, int gate)
     }
     if (!gate) { startup_stage("fonts_icons_ready"); mixer_read(d); system_read(d); wallpaper_load(d); wallpaper_preload(d); wallpaper_worker_prepare(d); }
     else desk_shell_wallpaper_update(d);
+    if (!gate && du_icons_async_start(icons_wake,d))
+        fprintf(stderr,"[desktop] system icon worker unavailable; keeping cached icons\n");
     if (!gate && !d->logon_session) {
         /* Keep the ordinary first desktop frame when logon is disabled;
          * hold input only until the worker has read the optional policy. */

@@ -1,0 +1,567 @@
+/* SPDX-License-Identifier: MIT
+ * Real input/service/composite/present turns while an injected VFS sleeps.
+ * Every VFS entry asserts that it runs off the UI thread, including errors. */
+static pthread_mutex_t stall_lock=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t stall_changed=PTHREAD_COND_INITIALIZER;
+static _Atomic int stall_guard;
+static int stall_block,stall_entered,stall_released,stall_skip;
+static unsigned stall_wakes,stall_frames;
+static void stall_wake(void *ctx) { (void)ctx; __atomic_add_fetch(&stall_wakes,1,__ATOMIC_RELAXED); }
+static void stall_vfs(void)
+{
+    if (!stall_guard) return;
+    assert(!pthread_equal(pthread_self(),poll_frame));
+    pthread_mutex_lock(&stall_lock);
+    if (stall_block && stall_skip) --stall_skip;
+    else if (stall_block) {
+        stall_entered=1; pthread_cond_signal(&stall_changed);
+        while (!stall_released) pthread_cond_wait(&stall_changed,&stall_lock);
+        stall_block=0;
+    }
+    pthread_mutex_unlock(&stall_lock);
+}
+static int stall_list(void *c,const char *p,unsigned f,fm_emit emit,void *arg)
+{ stall_vfs(); return fake_vfs.list(c,p,f,emit,arg); }
+static int stall_stat(void *c,const char *p,struct fm_meta *m)
+{ stall_vfs(); return fake_vfs.stat_path(c,p,m); }
+static int stall_open(void *c,const char *p,int w)
+{ stall_vfs(); return fake_vfs.open(c,p,w); }
+static int stall_read(void *c,int fd,void *p,unsigned n)
+{ stall_vfs(); return fake_vfs.read(c,fd,p,n); }
+static int stall_write(void *c,int fd,const void *p,unsigned n)
+{ stall_vfs(); return fake_vfs.write(c,fd,p,n); }
+static int stall_close(void *c,int fd) { stall_vfs(); return fake_vfs.close(c,fd); }
+static int stall_sync(void *c,int fd) { stall_vfs(); return fake_vfs.sync(c,fd); }
+static int stall_mkdir(void *c,const char *p) { stall_vfs(); return fake_vfs.mkdir(c,p); }
+static int stall_unlink(void *c,const char *p) { stall_vfs(); return fake_vfs.unlink(c,p); }
+static int stall_rmdir(void *c,const char *p) { stall_vfs(); return fake_vfs.rmdir(c,p); }
+static int stall_rename(void *c,const char *p,const char *q) { stall_vfs(); return fake_vfs.rename(c,p,q); }
+static int stall_present(int display,int surface,const struct ciuki_rect *r)
+{ (void)display; (void)surface; assert(r->width && r->height); ++stall_frames; return 0; }
+static void stall_arm(void)
+{
+    pthread_mutex_lock(&stall_lock); stall_block=1; stall_entered=stall_released=0; pthread_mutex_unlock(&stall_lock);
+}
+static void stall_wait_entered(void)
+{
+    pthread_mutex_lock(&stall_lock);
+    while (!stall_entered) pthread_cond_wait(&stall_changed,&stall_lock);
+    pthread_mutex_unlock(&stall_lock);
+}
+static void stall_release(void)
+{
+    pthread_mutex_lock(&stall_lock); stall_released=1; pthread_cond_broadcast(&stall_changed); pthread_mutex_unlock(&stall_lock);
+}
+static void stall_wait_wake(unsigned before)
+{
+    for (unsigned k=0;__atomic_load_n(&stall_wakes,__ATOMIC_RELAXED)==before;k++) {
+        assert(k<5000); struct timespec pause={0,1000000}; nanosleep(&pause,NULL);
+    }
+}
+static void stall_settle(void)
+{
+    for (unsigned k=0;k<5000;k++) {
+        d.now_ns=folder_clock(CLOCK_MONOTONIC); desk_folder_service(&d);
+        if (!desk_folder_busy(&d)) return;
+        struct timespec pause={0,1000000}; nanosleep(&pause,NULL);
+    }
+    assert(!"storage action did not complete");
+}
+static void stall_turns(const char *name)
+{
+    stall_wait_entered();
+    uint64_t begin=folder_clock(CLOCK_MONOTONIC),max=0; unsigned turns=0,frames=stall_frames;
+    do {
+        uint64_t at=folder_clock(CLOCK_MONOTONIC); d.now_ns=at;
+        unsigned before=stall_frames;
+        struct ciuki_input_event ev={.type=CIUKI_INPUT_MOTION,.value=(turns&1) ? 1 : -1,.value2=0,.monotonic_ns=at};
+        desk_input(&d,&ev); desk_folder_service(&d);
+        assert(!desk_redraw(&d));
+        assert(stall_frames>before);
+        uint64_t ns=folder_clock(CLOCK_MONOTONIC)-at; if (ns>max) max=ns;
+        ++turns; struct timespec pause={0,2000000}; nanosleep(&pause,NULL);
+    } while (folder_clock(CLOCK_MONOTONIC)-begin<2100000000ull);
+    assert(desk_folder_busy(&d) && turns>100 && stall_frames>frames);
+    assert(max<20000000ull);
+    printf("PASS fx-deskstall %s: blocked_ms=2100 turns=%u presents=%u input_to_present_max_us=%llu bound_us=20000\n",
+        name,turns,stall_frames-frames,(unsigned long long)(max/1000));
+    stall_release(); stall_settle();
+}
+static const char *stall_profile;
+static void stall_init(unsigned width,unsigned height)
+{
+    poll_frame=pthread_self(); fake_reset(); fake_image_tree();
+    fake_create(DESK_FOLDER,FM_DIR); fake_create(DESK_TRASH,FM_DIR);
+    fake_file(DESK_FOLDER "/source.txt",7,1);
+    struct desk_ops ops=fake_ops; ops.present=stall_present;
+    desk_init(&d,&ops,width,height); d.launch=launch; d.icon=du_icon_argb;
+    d.pixels=calloc(width*height,4); assert(d.pixels);
+    static struct fm_vfs fs; fs=fake_vfs;
+    fs.list=stall_list; fs.stat_path=stall_stat; fs.open=stall_open; fs.read=stall_read;
+    fs.write=stall_write; fs.close=stall_close; fs.sync=stall_sync; fs.mkdir=stall_mkdir;
+    fs.rename=stall_rename; fs.unlink=stall_unlink; fs.rmdir=stall_rmdir;
+    if (stall_profile) snprintf(d.sh.profile.desktop,sizeof(d.sh.profile.desktop),"%s",stall_profile);
+    desk_shell_enable(&d); assert(!desk_folder_init(&d,&fs));
+    d.wake=stall_wake; d.wake_ctx=NULL; stall_guard=1;
+}
+static void stall_destroy(void)
+{
+    stall_guard=0; d.wake=NULL; desk_folder_destroy(&d);
+    for (int i=0;i<DESK_CLIENTS;i++) if (d.clients[i].channel>=0) desk_drop_client(&d,i);
+    desk_render_release(&d); free(d.pixels);
+}
+static void accepted_command_case(const char *kind)
+{
+    const char *user="/Documents/PersonalDesktop";
+    stall_profile=user; stall_init(1024,768); stall_profile=NULL;
+    int source=named("source.txt"); assert(source>=3);
+    struct desk_folder *f=d.sh.folder;
+    if (strstr(kind,"-volume")) {
+        if (!strcmp(kind,"rename-volume")) {
+            strcpy(f->edit,"Refused.txt"); stall_arm(); desk_folder_command(&d,DF_RENAME,source-3,0,0); desk_folder_service(&d);
+        } else if (!strcmp(kind,"delete-volume")) {
+            stall_arm(); desk_folder_command(&d,DF_DELETE,source-3,0,RB_PERMANENT); desk_folder_service(&d);
+        } else {
+            char *paths[]={DESK_FOLDER "/source.txt"}; stall_arm();
+            assert(!desk_folder_transfer(&d,paths,1,"/Documents",!strcmp(kind,"move-volume") ? FM_EFFECT_MOVE : FM_EFFECT_COPY,0,0,0,0));
+        }
+        stall_wait_entered(); fake_nodes[fake_lookup(DESK_FOLDER "/source.txt")].meta.dev++;
+        stall_release(); stall_settle();
+        assert(fake_lookup(DESK_FOLDER "/source.txt")>=0 && fake_lookup(DESK_FOLDER "/Refused.txt")<0 && fake_lookup("/Documents/source.txt")<0);
+        assert(!d.sh.confirm && !f->pending_count);
+    } else if (!strcmp(kind,"browse-edit") || !strcmp(kind,"next-edit")) {
+        desk_folder_shortcut_begin(&d); strcpy(f->shortcut_target,DESK_FOLDER "/source.txt");
+        stall_arm(); desk_folder_shortcut_action(&d,!strcmp(kind,"browse-edit") ? 1 : 3); stall_wait_entered();
+        desk_folder_shortcut_key(&d,0,'X');
+        stall_release(); stall_settle();
+        assert(f->wizard==1 && !strcmp(f->shortcut_target,DESK_FOLDER "/source.txtX"));
+    } else if (!strcmp(kind,"rename")) {
+        strcpy(f->edit,"Accepted.txt");
+        stall_skip=1; stall_arm(); desk_folder_command(&d,DF_RENAME,source-3,0,0); desk_folder_service(&d); stall_wait_entered();
+        fake_file("/Documents/PersonalDesktop/source.txt",3,4);
+        struct fm_model changed; fm_init(&changed,&f->model.fs); strcpy(changed.path,user);
+        stall_guard=0; assert(!fm_refresh(&changed)); fm_destroy(&changed); stall_guard=1;
+        stall_release(); stall_settle();
+        assert(fake_lookup(DESK_FOLDER "/Accepted.txt")>=0);
+        assert(fake_lookup("/Documents/PersonalDesktop/source.txt")>=0);
+        assert(fake_lookup("/Documents/PersonalDesktop/Accepted.txt")<0);
+    } else if (!strcmp(kind,"delete") || !strcmp(kind,"copy") || !strcmp(kind,"move")) {
+        /* Remove the accepted personal item during I/O: a merged VFS must
+         * never fall back to the same-named shared item. */
+        fake_file("/Documents/PersonalDesktop/source.txt",3,4);
+        stall_guard=0; assert(!fm_refresh(&f->model)); desk_folder_changed(&d); stall_guard=1;
+        source=named("source.txt");
+        if (!strcmp(kind,"delete")) {
+            desk_folder_command(&d,DF_DELETE,source-3,0,RB_PERMANENT); desk_folder_service(&d); stall_settle();
+            assert(d.sh.confirm); stall_arm(); confirm(); stall_wait_entered();
+        } else {
+            char *paths[]={"/Documents/PersonalDesktop/source.txt"};
+            stall_arm(); assert(!desk_folder_transfer(&d,paths,1,"/Documents",!strcmp(kind,"move") ? FM_EFFECT_MOVE : FM_EFFECT_COPY,0,0,0,0)); stall_wait_entered();
+        }
+        assert(!fake_vfs.unlink(fake_vfs.ctx,"/Documents/PersonalDesktop/source.txt"));
+        stall_release(); stall_settle();
+        assert(fake_lookup(DESK_FOLDER "/source.txt")>=0);
+        assert(fake_lookup("/Documents/source.txt")<0);
+    } else if (!strcmp(kind,"new")) {
+        stall_arm(); command(DF_REFRESH,-1); stall_wait_entered();
+        desk_folder_command(&d,DF_TEXT,-1,0,0);
+        strcpy(f->model.path,"/Documents");
+        stall_release(); stall_settle();
+        assert(fake_lookup("/Documents/PersonalDesktop/New Text Document.txt")>=0);
+        assert(fake_lookup("/Documents/New Text Document.txt")<0);
+        f->editing=-1;
+    } else if (!strcmp(kind,"properties")) {
+        stall_arm(); command(DF_REFRESH,-1); stall_wait_entered();
+        desk_folder_command(&d,DF_PROPERTIES,source-3,0,0);
+        fake_nodes[fake_lookup(DESK_FOLDER "/source.txt")].meta.size=999;
+        stall_release(); stall_settle();
+        assert(strstr(d.sh.message_text,"Size: 7 bytes"));
+    } else if (!strcmp(kind,"wizard")) {
+        desk_folder_shortcut_begin(&d); f->wizard=2;
+        strcpy(f->shortcut_target,DESK_FOLDER "/source.txt"); strcpy(f->shortcut_args,"accepted args"); strcpy(f->shortcut_name,"Accepted");
+        stall_arm(); command(DF_REFRESH,-1); stall_wait_entered();
+        desk_folder_shortcut_action(&d,3);
+        strcat(f->shortcut_name,"X"); strcpy(f->shortcut_target,"/Programs/files"); strcpy(f->shortcut_args,"later args");
+        stall_release(); stall_settle();
+        int n=fake_lookup("/Documents/PersonalDesktop/Accepted.lnk"); assert(n>=0);
+        struct desk_launch_record record;
+        assert(desk_link_decode(fake_nodes[n].data,(unsigned)fake_nodes[n].meta.size,&record));
+        assert(!strcmp(record.target,DESK_FOLDER "/source.txt") && !strcmp(record.arguments,"accepted args"));
+    } else {
+        desk_folder_shortcut_begin(&d);
+        f->picker=calloc(1,sizeof(*f->picker)); assert(f->picker);
+        fm_init(f->picker,&fake_vfs); assert(!fm_navigate(f->picker,DESK_FOLDER)); f->wizard=3; f->wizard_focus=1;
+        fm_select_name(f->picker,"source.txt",0);
+        stall_arm(); desk_folder_shortcut_action(&d,2); stall_wait_entered();
+        desk_folder_shortcut_action(&d,3); assert(f->wizard==1);
+        stall_release(); stall_settle();
+        assert(f->wizard==1 && !strcmp(f->shortcut_target,DESK_FOLDER "/source.txt"));
+    }
+    printf("PASS accepted %s: immutable physical identity and accepted values survive deferred execution\n",kind);
+    stall_destroy();
+}
+/* Review-0403: every secondary producer uses the same accepted identity.
+ * Mutate the union's latest map without publishing its rows to the desktop. */
+static void capture_change_map(void)
+{
+    struct fm_model changed; fm_init(&changed,&d.sh.folder->model.fs);
+    strcpy(changed.path,d.sh.folder->model.path);
+    stall_guard=0; assert(!fm_refresh(&changed)); fm_destroy(&changed); stall_guard=1;
+}
+static void capture_menu_choose(const char *label)
+{
+    int row=-1;
+    for (int i=0;i<d.sh.menus[0].count;i++) if (!strcmp(d.sh.menus[0].items[i].label,label)) row=i;
+    assert(row>=0); d.sh.menus[0].hot=row; key(DU_KEY_ENTER);
+}
+static void captured_producer_case(const char *kind)
+{
+    stall_profile="/Documents/PersonalDesktop"; stall_init(1024,768); stall_profile=NULL;
+    struct desk_folder *f=d.sh.folder;
+    fake_file(DESK_FOLDER "/z.txt",4,2); fake_create(DESK_FOLDER "/Target",FM_DIR);
+    stall_guard=0; assert(!fm_refresh(&f->model)); desk_folder_changed(&d); stall_guard=1;
+    int source=named("source.txt"),z=named("z.txt"),target=named("Target");
+    assert(source>=3 && z>=3 && target>=3);
+    d.focus=-1; d.sh.icon_selected=source; d.sh.icons[source].selected=1;
+    if (!strncmp(kind,"handoff-",8)) {
+        strcpy(d.programs[0].name,"files"); strcpy(d.programs[0].path,"/Programs/files"); d.program_count=1; launched[0]=0;
+        int single=strstr(kind,"single")!=NULL, stale=strstr(kind,"stale")!=NULL;
+        if (!single) d.sh.icons[z].selected=1;
+        d.sh.menu_owner=source; desk_menu_open(&d,SH_MENU_ICON,500,200);
+        fake_file("/Documents/PersonalDesktop/source.txt",3,3); capture_change_map();
+        const char *label=strstr(kind,"move") ? "Move To Folder..." : strstr(kind,"send") ? "Send To..." : "Copy To Folder...";
+        if (stale) stall_arm();
+        capture_menu_choose(label);
+        if (stale) {
+            stall_wait_entered(); fake_nodes[fake_lookup(DESK_FOLDER "/source.txt")].meta.dev++;
+            stall_release();
+        }
+        stall_settle();
+        if (stale) assert(!launched[0]);
+        else {
+            const char *manifest=strchr(launched,'@'); assert(manifest);
+            char **paths=NULL; unsigned count=0;
+            assert(!fm_shell_selection_read(&fake_vfs,manifest+1,&paths,&count));
+            assert(count==(single ? 1u : 2u) && !strcmp(paths[0],DESK_FOLDER "/source.txt"));
+            if (!single) assert(!strcmp(paths[1],DESK_FOLDER "/z.txt"));
+            fm_drag_free(paths,NULL,count);
+        }
+    } else if (!strncmp(kind,"legacy-",7)) {
+        fake_create("/Documents/PersonalDesktop/Target",FM_DIR); capture_change_map();
+        d.mouse_x=d.sh.icons[target].box.x+48; d.mouse_y=d.sh.icons[target].box.y+30;
+        stall_arm(); desk_folder_drop(&d,-1,strstr(kind,"move") ? 0 : 1); stall_wait_entered();
+        if (strstr(kind,"stale")) fake_nodes[fake_lookup(DESK_FOLDER "/Target")].meta.dev++;
+        stall_release(); stall_settle();
+        assert(fake_lookup("/Documents/PersonalDesktop/Target/source.txt")<0);
+        assert((fake_lookup(DESK_FOLDER "/Target/source.txt")>=0)==(strstr(kind,"stale")==NULL));
+    } else if (!strncmp(kind,"paste-",6)) {
+        command(DF_COPY,source-3); stall_settle();
+        stall_arm(); command(DF_REFRESH,-1); stall_wait_entered();
+        d.sh.menu_owner=target; desk_menu_open(&d,SH_MENU_ICON,500,200); capture_menu_choose("Paste");
+        /* Refresh completes before Paste Into dispatch, replacing the UI's
+         * accepted metadata, or removing the row entirely. */
+        if (strstr(kind,"missing")) {
+            assert(!fake_vfs.rmdir(fake_vfs.ctx,DESK_FOLDER "/Target"));
+            unsigned before=__atomic_load_n(&stall_wakes,__ATOMIC_RELAXED);
+            stall_release(); stall_wait_wake(before);
+            fake_create(DESK_FOLDER "/Target",FM_DIR);
+            fake_nodes[fake_lookup(DESK_FOLDER "/Target")].meta.dev++;
+        } else {
+            fake_nodes[fake_lookup(DESK_FOLDER "/Target")].meta.dev++;
+            stall_release();
+        }
+        stall_settle();
+        assert(fake_lookup(DESK_FOLDER "/Target/source.txt")<0);
+    } else if (!strncmp(kind,"drag-",5)) {
+        int x=d.sh.icons[source].box.x+48,y=d.sh.icons[source].box.y+30;
+        d.mouse_x=x; d.mouse_y=y; d.buttons=1; d.now_ns+=1000000000ull;
+        desk_shell_button(&d,1,1); dnd_move(x+12,y+12); stall_settle();
+        assert(d.sh.dnd.active && d.sh.dnd.count==1);
+        assert(d.sh.dnd.items && d.sh.dnd.items[0].known);
+        fake_file("/Documents/PersonalDesktop/source.txt",3,3); capture_change_map();
+        d.sh.modifiers=strstr(kind,"link") ? DU_CTRL|DU_SHIFT : DU_CTRL;
+        dnd_move(d.sh.icons[target].box.x+48,d.sh.icons[target].box.y+30);
+        assert(d.sh.dnd.kind==SH_DROP_ICON);
+        if (strstr(kind,"source")) {
+            int node=fake_lookup(DESK_FOLDER "/source.txt"); fake_nodes[node].meta.dev++;
+            f->model.entries[source-3].meta=fake_nodes[node].meta;
+        } else {
+            int node=fake_lookup(DESK_FOLDER "/Target"); fake_nodes[node].meta.dev++;
+            f->model.entries[target-3].meta=fake_nodes[node].meta;
+        }
+        d.buttons=0; desk_shell_button(&d,1,0); d.sh.modifiers=0; stall_settle();
+        assert(fake_lookup(DESK_FOLDER "/Target/source.txt")<0);
+        int links=0; for (unsigned i=0;i<FAKE_NODES;i++) if (fake_nodes[i].live && strstr(fake_nodes[i].path,"/Target/") && strstr(fake_nodes[i].path,".lnk")) links++;
+        assert(!links);
+    } else if (!strcmp(kind,"link-result")) {
+        /* Inspect this operation's published view before a later idle poll
+         * can hide a broken publication by repairing it. */
+        f->poll_ns=folder_clock(CLOCK_MONOTONIC);
+        char *paths[]={DESK_FOLDER "/source.txt"};
+        assert(!desk_folder_transfer(&d,paths,1,"/Documents/PersonalDesktop",FM_EFFECT_LINK,0,0,0,0)); stall_settle();
+        assert(named("source.txt")>=3 && named("Target")>=3);
+        int link=named("Shortcut to source.txt.lnk"); assert(link>=3);
+        assert(!strcmp(d.sh.icons[link].argument,"/Documents/PersonalDesktop/Shortcut to source.txt.lnk"));
+    } else if (!strcmp(kind,"wizard-target")) {
+        desk_folder_shortcut_begin(&d); f->picker=calloc(1,sizeof(*f->picker)); assert(f->picker);
+        fm_init(f->picker,&fake_vfs); assert(!fm_navigate(f->picker,DESK_FOLDER)); f->wizard=3; f->wizard_focus=1;
+        assert(fm_select_name(f->picker,"source.txt",0)>=0); desk_folder_shortcut_action(&d,3);
+        assert(f->wizard==1 && f->shortcut_item.known);
+        desk_folder_shortcut_action(&d,3); stall_settle(); assert(f->wizard==2);
+        strcpy(f->shortcut_name,"Refused");
+        fake_nodes[fake_lookup(DESK_FOLDER "/source.txt")].meta.dev++;
+        desk_folder_shortcut_action(&d,3); stall_settle();
+        assert(fake_lookup("/Documents/PersonalDesktop/Refused.lnk")<0);
+    } else if (!strncmp(kind,"generation-",11)) {
+        d.sh.media.generation[2]=41; desk_folder_media_update(&d);
+        if (strstr(kind,"undo")) { strcpy(f->edit,"Kept.txt"); command(DF_RENAME,source-3); stall_settle(); }
+        stall_arm(); command(DF_REFRESH,-1); stall_wait_entered();
+        if (strstr(kind,"new")) desk_folder_command(&d,DF_TEXT,-1,0,0);
+        else if (strstr(kind,"undo")) desk_folder_command(&d,DF_UNDO,-1,0,0);
+        else if (strstr(kind,"finish")) {
+            desk_folder_shortcut_begin(&d); f->wizard=2;
+            strcpy(f->shortcut_target,DESK_FOLDER "/source.txt"); strcpy(f->shortcut_name,"Rejected"); desk_folder_shortcut_action(&d,3);
+        } else desk_folder_command(&d,DF_COPY,source-3,0,0);
+        d.sh.media.generation[2]=42; desk_folder_media_update(&d);
+        stall_release(); stall_settle();
+        assert(!f->model.clipboard_count);
+        if (strstr(kind,"undo")) assert(fake_lookup(DESK_FOLDER "/Kept.txt")>=0 && fake_lookup(DESK_FOLDER "/source.txt")<0);
+        assert(fake_lookup("/Documents/PersonalDesktop/New Text Document.txt")<0);
+        assert(fake_lookup("/Documents/PersonalDesktop/Rejected.lnk")<0);
+    } else assert(!"unknown captured producer");
+    printf("PASS captured producer %s: accepted physical path, device metadata and generation retained\n",kind);
+    stall_destroy();
+}
+static void deferred_command_cases(void)
+{
+    stall_init(1024,768);
+    stall_arm(); command(DF_REFRESH,-1); stall_wait_entered();
+    /* Refresh will insert an item ahead of the one the user still sees. */
+    fake_file(DESK_FOLDER "/a.txt",1,1);
+    int source=named("source.txt"); assert(source>=3);
+    d.sh.icon_selected=source; d.sh.icons[source].selected=1; d.focus=-1;
+    key(DU_KEY_DELETE);
+    stall_release(); stall_settle();
+    assert(d.sh.folder->pending_count==1);
+    assert(!strcmp(d.sh.folder->pending[0],DESK_FOLDER "/source.txt"));
+    assert(d.sh.confirm); confirm(); stall_settle();
+    assert(fake_lookup(DESK_FOLDER "/a.txt")>=0);
+    assert(fake_lookup(DESK_FOLDER "/source.txt")<0);
+    puts("PASS deferred command identity: Refresh insertion cannot retarget Delete");
+    stall_destroy();
+
+    /* Exercise both keyboard and context-menu producers. The user can change
+     * the selection/text again while an older Refresh owns its snapshot. */
+    const int commands[]={DF_COPY,DF_CUT,DF_RENAME,DF_SHORTCUT,DF_DELETE};
+    for (unsigned k=0;k<sizeof(commands)/sizeof(*commands);k++) {
+        stall_init(1024,768);
+        fake_file(DESK_FOLDER "/z.txt",2,2);
+        stall_guard=0; assert(!fm_refresh(&d.sh.folder->model)); desk_folder_changed(&d); stall_guard=1;
+        stall_arm(); command(DF_REFRESH,-1); stall_wait_entered();
+        fake_file(DESK_FOLDER "/a.txt",1,1);
+        source=named("source.txt"); int z=named("z.txt"); assert(source>=3 && z>=3);
+        d.focus=-1; d.sh.icon_selected=source; d.sh.icons[source].selected=1;
+        if (commands[k]==DF_RENAME) {
+            key(DU_KEY_F2); strcpy(d.sh.folder->edit,"renamed.txt"); key(DU_KEY_ENTER);
+            strcpy(d.sh.folder->edit,"later-input.txt");
+        } else if (commands[k]==DF_SHORTCUT) g19_context(source,"Create Shortcut");
+        else {
+            d.sh.icons[z].selected=1; /* immutable multi-selection */
+            if (commands[k]==DF_DELETE) { d.sh.modifiers=DU_SHIFT; key(DU_KEY_DELETE); }
+            else { d.sh.modifiers=DU_CTRL; key(commands[k]==DF_COPY ? 0x2e : 0x2d); }
+            d.sh.modifiers=0;
+        }
+        d.sh.icons[source].selected=d.sh.icons[z].selected=0;
+        d.sh.icon_selected=0; d.sh.focus_unselected=1;
+        stall_release(); stall_settle();
+        struct desk_folder *f=d.sh.folder;
+        if (commands[k]==DF_COPY || commands[k]==DF_CUT) {
+            assert(f->model.clipboard_count==2 && f->model.cut==(commands[k]==DF_CUT));
+            assert(!strcmp(f->model.clipboard[0],DESK_FOLDER "/source.txt"));
+            assert(!strcmp(f->model.clipboard[1],DESK_FOLDER "/z.txt"));
+        } else if (commands[k]==DF_RENAME) {
+            assert(fake_lookup(DESK_FOLDER "/renamed.txt")>=0 && fake_lookup(DESK_FOLDER "/later-input.txt")<0);
+            assert(fake_lookup(DESK_FOLDER "/source.txt")<0);
+        } else if (commands[k]==DF_SHORTCUT) {
+            assert(f->model.count==4); int links=0;
+            for (unsigned i=0;i<f->model.count;i++) if (strstr(f->model.entries[i].name,".lnk")) {
+                char path[FM_PATH]; struct desk_launch_record record;
+                assert(!fm_entry_path(&f->model,i,path) && !fm_link_read(&fake_vfs,path,&record));
+                assert(!strcmp(record.target,DESK_FOLDER "/source.txt")); ++links;
+            }
+            assert(links==1);
+        } else {
+            assert(f->pending_count==2 && (f->delete_flags&RB_PERMANENT));
+            assert(!strcmp(f->pending[0],DESK_FOLDER "/source.txt") && !strcmp(f->pending[1],DESK_FOLDER "/z.txt"));
+            confirm(); stall_settle();
+            assert(fake_lookup(DESK_FOLDER "/source.txt")<0 && fake_lookup(DESK_FOLDER "/z.txt")<0);
+        }
+        assert(fake_lookup(DESK_FOLDER "/a.txt")>=0);
+        printf("PASS deferred command %d: captured target, selection, flags and edit survive Refresh\n",commands[k]);
+        stall_destroy();
+    }
+    for (unsigned replace=0;replace<2;replace++) {
+        stall_init(1024,768);
+        stall_arm(); command(DF_REFRESH,-1); stall_wait_entered();
+        source=named("source.txt"); d.focus=-1; d.sh.icon_selected=source;
+        key(DU_KEY_DELETE);
+        assert(!fake_vfs.unlink(fake_vfs.ctx,DESK_FOLDER "/source.txt"));
+        if (replace) fake_create(DESK_FOLDER "/source.txt",FM_DIR);
+        fake_file(DESK_FOLDER "/a.txt",1,1);
+        stall_release(); stall_settle();
+        assert(!d.sh.confirm && !d.sh.folder->pending_count);
+        assert(fake_lookup(DESK_FOLDER "/a.txt")>=0);
+        if (replace) assert(fake_lookup(DESK_FOLDER "/source.txt")>=0);
+        puts("PASS deferred command revalidation: missing or changed-type target is refused");
+        stall_destroy();
+    }
+    for (unsigned edit=0;edit<2;edit++) {
+        stall_init(1024,768);
+        stall_arm(); command(DF_REFRESH,-1); stall_wait_entered();
+        fake_file(DESK_FOLDER "/a.txt",1,1);
+        source=named("source.txt"); d.focus=-1; d.sh.icon_selected=source;
+        if (edit) { key(DU_KEY_F2); strcpy(d.sh.folder->edit,"renamed.txt"); }
+        else { d.sh.menu_owner=source; desk_menu_open(&d,SH_MENU_ICON,500,200); }
+        unsigned before=__atomic_load_n(&stall_wakes,__ATOMIC_RELAXED);
+        stall_release(); stall_wait_wake(before); desk_folder_service(&d);
+        assert(named("a.txt")<0 && named("source.txt")==source && d.sh.folder->action);
+        if (edit) key(DU_KEY_ENTER);
+        else {
+            int row=-1;
+            for (int i=0;i<d.sh.menus[0].count;i++) if (!strcmp(d.sh.menus[0].items[i].label,"Copy")) row=i;
+            assert(row>=0); d.sh.menus[0].hot=row; key(DU_KEY_ENTER);
+        }
+        stall_settle();
+        if (edit) assert(fake_lookup(DESK_FOLDER "/renamed.txt")>=0);
+        else assert(d.sh.folder->model.clipboard_count==1 && !strcmp(d.sh.folder->model.clipboard[0],DESK_FOLDER "/source.txt"));
+        puts("PASS deferred snapshot: open context menu/inline edit pins displayed identities");
+        stall_destroy();
+    }
+    stall_init(1024,768);
+    source=named("source.txt"); command(DF_COPY,source-3); stall_settle();
+    fake_create(DESK_FOLDER "/Target",FM_DIR);
+    stall_guard=0; assert(!fm_refresh(&d.sh.folder->model)); desk_folder_changed(&d); stall_guard=1;
+    stall_arm(); command(DF_REFRESH,-1); stall_wait_entered();
+    fake_create(DESK_FOLDER "/AAA",FM_DIR);
+    source=named("Target"); d.focus=-1; d.sh.icon_selected=source;
+    g19_context(source,"Paste"); stall_release(); stall_settle();
+    assert(fake_lookup(DESK_FOLDER "/Target/source.txt")>=0);
+    assert(fake_lookup(DESK_FOLDER "/AAA/source.txt")<0);
+    puts("PASS deferred Paste Into: inserted folder cannot replace captured destination");
+    stall_destroy();
+    stall_init(1024,768);
+    fake_create(DESK_FOLDER "/Target",FM_DIR);
+    stall_guard=0; assert(!fm_refresh(&d.sh.folder->model)); desk_folder_changed(&d); stall_guard=1;
+    int target=named("Target"); source=named("source.txt");
+    assert(target>=3 && source>=3);
+    d.sh.icon_selected=source;
+    d.mouse_x=d.sh.icons[target].box.x+48; d.mouse_y=d.sh.icons[target].box.y+30;
+    stall_arm(); desk_folder_drop(&d,-1,1); stall_wait_entered();
+    /* A new selection used to change the completion-time destination test. */
+    d.sh.icon_selected=target; d.mouse_x=900; d.mouse_y=600;
+    stall_release(); stall_settle();
+    assert(fake_lookup(DESK_FOLDER "/Target/source.txt")>=0);
+    puts("PASS deferred legacy drop: captured destination survives selection/pointer changes");
+    stall_destroy();
+}
+static void deferred_drag_cases(void)
+{
+    stall_init(1024,768);
+    d.sh.cfg.icon_auto_arrange=0;
+    int source=named("source.txt"); assert(source>=3);
+    struct desk_box before=d.sh.icons[source].box;
+    int x=before.x+48,y=before.y+30;
+    d.now_ns+=1000000000ull; d.mouse_x=x; d.mouse_y=y; d.buttons=1;
+    desk_shell_button(&d,CIUKI_BUTTON_LEFT,1);
+    stall_arm(); dnd_move(x+10,y+10); stall_wait_entered();
+    assert(d.sh.dnd.loading && !d.sh.dnd.active);
+    int selected=dnd_count();
+    d.sh.modifiers=DU_CTRL; key(0x1e); d.sh.modifiers=0;
+    assert(dnd_count()==selected); /* loading owns the same selection as a drag */
+    dnd_move(x+200,y+200);
+    stall_release(); stall_settle();
+    assert(d.sh.dnd.active && d.sh.dnd.start_x==x && d.sh.dnd.start_y==y);
+    d.buttons=0; desk_shell_button(&d,CIUKI_BUTTON_LEFT,0);
+    source=named("source.txt");
+    assert(!d.sh.dnd.active && d.sh.icons[source].box.x==before.x+200 && d.sh.icons[source].box.y==before.y+200);
+    puts("PASS deferred drag origin: full press-to-release displacement survives blocked manifest I/O");
+    stall_destroy();
+    /* Release/Esc while the worker is held must not resurrect the drag. */
+    for (unsigned cancel=0;cancel<2;cancel++) {
+        stall_init(1024,768); source=named("source.txt"); before=d.sh.icons[source].box;
+        x=before.x+48; y=before.y+30;
+        d.now_ns+=1000000000ull; d.mouse_x=x; d.mouse_y=y; d.buttons=1;
+        desk_shell_button(&d,CIUKI_BUTTON_LEFT,1);
+        stall_arm(); dnd_move(x+10,y+10); stall_wait_entered();
+        if (cancel) key(DU_KEY_ESC);
+        else { d.buttons=0; desk_shell_button(&d,CIUKI_BUTTON_LEFT,0); }
+        stall_release(); stall_settle();
+        assert(!d.sh.dnd.active && !d.sh.dnd.loading);
+        source=named("source.txt");
+        assert(d.sh.icons[source].box.x==before.x && d.sh.icons[source].box.y==before.y);
+        stall_destroy();
+    }
+    puts("PASS deferred drag cancellation: release and Esc discard late completion");
+    for (unsigned reused=0;reused<2;reused++) {
+        stall_init(1024,768);
+        char *paths[]={DESK_FOLDER "/source.txt"}; char types[]={'F'};
+        assert(!fm_drag_save(&fake_vfs,paths,types,1));
+        fake_channel(55); int client=desk_add_client(&d,55); assert(client>=0);
+        d.clients[client].window=1; d.clients[client].minimized=2;
+        d.clients[client].pid=500; d.clients[client].window_id=123;
+        d.clients[client].version=DESK_SHELL_VERSION; d.clients[client].program=DESK_APP_FILES;
+        d.buttons=1; d.mouse_x=50; d.mouse_y=70;
+        stall_arm(); assert(!desk_shell_drag_begin(&d,client,1,1)); stall_wait_entered();
+        dnd_move(250,270);
+        if (reused) ++d.clients[client].window_id;
+        stall_release(); stall_settle();
+        if (reused) assert(!d.sh.dnd.active && !d.sh.dnd.loading);
+        else { assert(d.sh.dnd.active && d.sh.dnd.start_x==50 && d.sh.dnd.start_y==70); desk_shell_drag_cancel(&d); }
+        stall_destroy();
+    }
+    puts("PASS deferred Files drag: begin origin retained, recycled source window refused");
+}
+static void deskstall_cases(void)
+{
+    stall_init(320,240);
+    /* No automatic poll is submitted while a command owns its snapshot. */
+    stall_arm(); command(DF_REFRESH,-1); stall_turns("refresh");
+    stall_arm(); command(DF_FOLDER,-1); stall_turns("new-folder");
+    assert(fake_lookup(DESK_FOLDER "/New Folder")>=0); d.sh.folder->editing=-1;
+    int source=named("source.txt"); assert(source>=3);
+    strcpy(d.sh.folder->edit,"renamed.txt");
+    stall_arm(); command(DF_RENAME,source-3); stall_turns("rename");
+    assert(fake_lookup(DESK_FOLDER "/renamed.txt")>=0);
+    source=named("renamed.txt"); assert(source>=3);
+    stall_arm(); command(DF_COPY,source-3); stall_turns("clipboard");
+    stall_arm(); command(DF_SHORTCUT,source-3); stall_turns("shortcut");
+    desk_folder_shortcut_begin(&d);
+    stall_arm(); desk_folder_shortcut_action(&d,1); stall_turns("browse");
+    assert(d.sh.folder->wizard==3);
+    /* A late result after Cancel cannot reopen the wizard/browser. */
+    desk_folder_shortcut_action(&d,4); assert(d.sh.folder->wizard==1);
+    stall_arm(); desk_folder_shortcut_action(&d,1); stall_wait_entered();
+    desk_folder_shortcut_close(&d); stall_release(); stall_settle();
+    assert(!d.sh.folder->wizard && !d.sh.folder->picker);
+    /* Delete's policy and type probe run on a worker before asking Yes/No. */
+    source=named("renamed.txt"); assert(source>=3);
+    stall_arm(); command(DF_DELETE,source-3); stall_turns("delete-policy");
+    assert(d.sh.confirm); desk_folder_cancelled(&d); d.sh.confirm=0;
+    close_message();
+    strcpy(d.programs[0].name,"files"); strcpy(d.programs[0].path,"/Programs/files"); d.program_count=1;
+    char *selected[]={DESK_FOLDER "/renamed.txt",DESK_FOLDER "/New Folder"};
+    struct desk_file_item selected_items[2];
+    for (unsigned i=0;i<2;i++) assert(!desk_folder_capture_path(&d,selected[i],&selected_items[i]));
+    stall_arm(); assert(!desk_folder_selection_handoff(&d,selected_items,2,FILES_COPY_TO)); stall_turns("selection-handoff");
+    assert(!strcmp(program,"files") && strstr(launched,"--file-action=") && strchr(launched,'@'));
+    /* A source's existing manifest is read on the action worker. */
+    char types[]={'F','D'}; assert(!fm_drag_save(&fake_vfs,selected,types,2));
+    fake_channel(55); int client=desk_add_client(&d,55); assert(client>=0);
+    d.clients[client].window=1; d.clients[client].minimized=2; d.clients[client].pid=500;
+    d.clients[client].version=DESK_SHELL_VERSION; d.clients[client].program=DESK_APP_FILES;
+    d.buttons=1;
+    stall_arm(); assert(!desk_shell_drag_begin(&d,client,1,2)); stall_turns("drag-manifest");
+    assert(d.sh.dnd.active && d.sh.dnd.count==2); desk_shell_drag_cancel(&d); d.buttons=0;
+    assert(stall_wakes);
+    stall_destroy();
+}

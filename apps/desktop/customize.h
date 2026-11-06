@@ -4,6 +4,7 @@
 #define CIUKI_CUSTOMIZE_H
 #include "settings.h"
 #include "profile.h"
+#include "file_item.h"
 #define SH_START_FOLDER "/Windows/Start Menu"
 #define SH_PROGRAMS_FOLDER SH_START_FOLDER "/Programs"
 #define SH_QUICK_FOLDER "/Windows/Application Data/Microsoft/Internet Explorer/Quick Launch"
@@ -33,16 +34,19 @@ enum { SH_ROOT_START, SH_ROOT_PROGRAMS, SH_ROOT_QUICK, SH_ROOT_LINKS, SH_ROOT_DE
 /* own_icon (fx-exeicons): the entry shows its own icon (a shortcut's
  * IconLocation or target program, a program, an icon file); the shell asks
  * libdeskui's file icon cache for it by path, icon stays its default. */
-struct sh_folder_item { char label[64], path[CFG_PATH_MAX], icon[40]; int folder, parent, own_icon; };
+struct sh_folder_item { char label[64], path[CFG_PATH_MAX], icon[40]; int folder, parent, own_icon; struct fm_meta meta; int meta_known; };
 struct sh_folder_snapshot {
     char folders[SH_FOLDERS][CFG_PATH_MAX];
     struct sh_folder_item entries[SH_ENTRIES];
+    struct fm_meta folder_meta[SH_FOLDERS];
+    int folder_meta_known[SH_FOLDERS];
     unsigned count, folders_count;
     int truncated,native_seeded;
 };
 enum { SH_EDIT_NONE, SH_EDIT_REFRESH, SH_EDIT_ADD, SH_EDIT_DELETE, SH_EDIT_RENAME, SH_EDIT_ORDER, SH_EDIT_CLEAR, SH_EDIT_TOOLBAR };
 struct sh_edit_request {
     int operation;
+    struct desk_file_item item, destination_item, source_items[SH_FOLDER_ITEMS];
     char path[CFG_PATH_MAX], destination[CFG_PATH_MAX], name[64];
     unsigned count;
     char order[SH_FOLDER_ITEMS][CFG_PATH_MAX];

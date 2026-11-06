@@ -172,8 +172,9 @@ static void registry(const char *dir)
     unavailable=1;assert(desk_w32_ready()==-EPIPE);unavailable=0;wr_destroy(&server);
     puts("PASS uninstall RPC: four fields, 32 record bound, malformed/unavailable endpoint, path validation, flush");
 }
-static unsigned spawned,records,fail_spawn;
-static int spawn(void *ctx){assert(ctx==&spawned);spawned++;return fail_spawn ? -EIO : (int)(100+spawned);}
+static unsigned spawned,records;
+static int fail_spawn;
+static int spawn(void *ctx){assert(ctx==&spawned);spawned++;return fail_spawn ? fail_spawn : (int)(100+spawned);}
 static void record(void *ctx,const char *text,int pid,uint64_t ns)
 {assert(ctx==&spawned);assert(strstr(text,"[win32] w32srv"));if(pid>0)assert(ns<=2000000000ull);records++;}
 static void supervision(void)
@@ -184,7 +185,7 @@ static void supervision(void)
     assert(desk_w32_service_exited(&s,&o,101,11,10));
     desk_w32_supervise(&s,&o,1000010);assert(s.pid==102 && records==1);
     assert(desk_w32_service_exited(&s,&o,102,9,1000020));
-    fail_spawn=1;desk_w32_supervise(&s,&o,1000020);assert(!s.pid);
+    fail_spawn=-EIO;desk_w32_supervise(&s,&o,1000020);assert(!s.pid);
     unsigned before=spawned;desk_w32_supervise(&s,&o,1000021);assert(spawned==before);
     fail_spawn=0;desk_w32_supervise(&s,&o,101000020);assert(s.pid && s.starts==3);
     s.stopping=1;s.pid=0;before=spawned;desk_w32_supervise(&s,&o,2000000000);assert(spawned==before);
@@ -219,6 +220,26 @@ static void backoff(void)
     pid=s.pid;now+=1000000;assert(desk_w32_service_exited(&s,&o,pid,9,now));assert(deferrals==d0+1 && s.rapid_exits==4 && s.retry_ns==now+2000000000ull);
     puts("PASS supervision back-off: refused start deferred 250 ms..5 s, crash after service immediate, fourth rapid crash deferred");
 }
+static void pending_start(void)
+{
+    struct desk_w32_supervisor s={0};struct desk_w32_supervisor_ops o={spawn,NULL,&spawned};
+    fail_spawn=-EINPROGRESS;
+    desk_w32_supervise(&s,&o,1);assert(!s.pid && !s.retry_ns && !s.starts && !s.rapid_exits);
+    fail_spawn=-EAGAIN;
+    desk_w32_supervise(&s,&o,2);assert(!s.pid && s.retry_ns==100000002 && !s.starts);
+    uint64_t now=s.retry_ns;
+    const uint64_t delays[]={250000000ull,500000000ull,1000000000ull,2000000000ull,4000000000ull,5000000000ull,5000000000ull};
+    fail_spawn=-ECHILD;
+    for(unsigned i=0;i<sizeof(delays)/sizeof(delays[0]);i++) {
+        desk_w32_supervise(&s,&o,now);
+        assert(!s.pid && s.starts==i+1 && s.rapid_exits==i+1 && s.retry_ns==now+delays[i]);
+        unsigned before=spawned;desk_w32_supervise(&s,&o,s.retry_ns-1);assert(spawned==before);
+        now=s.retry_ns;
+    }
+    fail_spawn=0;desk_w32_supervise(&s,&o,now);assert(s.pid);
+    assert(desk_w32_service_exited(&s,&o,s.pid,11,now+3000000000ull) && !s.rapid_exits);
+    puts("PASS fx-deskstall supervision: pending spawn does not back off; resource failure waits 100 ms; pre-publication death waits 250 ms..5 s; service resets count");
+}
 /* Codex review of wt/q3crash (P2) and re-review: --fresh-clients only on a
  * cold boot, decided by PID order (monotonic in a boot), never by ticks. */
 static void fresh_clients(void)
@@ -247,7 +268,7 @@ static void fresh_clients(void)
 }
 int main(int argc,char **argv)
 {
-    assert(argc==2);registry(argv[1]);supervision();backoff();fresh_clients();
+    assert(argc==2);registry(argv[1]);supervision();backoff();pending_start();fresh_clients();
     uint8_t pe[68]={0};pe[0]='M';pe[1]='Z';pe[60]=64;memcpy(pe+64,"PE\0\0",4);
     char path[512];snprintf(path,sizeof(path),"%s/fixture.exe",argv[1]);file(path,pe,sizeof(pe));
     struct desk_launch_record r={.label="Fixture",.show=1};snprintf(r.target,sizeof(r.target),"%s",path);

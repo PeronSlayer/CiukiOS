@@ -629,8 +629,14 @@ static void custom_request(struct desktop *d,int op,const char *path,const char 
     }
     if (d->sh.edit.operation) { desk_shell_message(d,"Start Menu","Another shell operation is in progress. Try again shortly.",1); return; }
     memset(&d->sh.edit,0,sizeof(d->sh.edit)); d->sh.edit.operation=op;
-    if (path) snprintf(d->sh.edit.path,sizeof(d->sh.edit.path),"%s",path);
-    if (dest) snprintf(d->sh.edit.destination,sizeof(d->sh.edit.destination),"%s",dest);
+    if (path) {
+        snprintf(d->sh.edit.path,sizeof(d->sh.edit.path),"%s",path);
+        (void)desk_folder_capture_path(d,path,&d->sh.edit.item);
+    }
+    if (dest) {
+        snprintf(d->sh.edit.destination,sizeof(d->sh.edit.destination),"%s",dest);
+        (void)desk_folder_capture_path(d,dest,&d->sh.edit.destination_item);
+    }
     if (name) snprintf(d->sh.edit.name,sizeof(d->sh.edit.name),"%s",name);
 }
 static void custom_prompt(struct desktop *d,int mode,const char *initial)
@@ -638,6 +644,7 @@ static void custom_prompt(struct desktop *d,int mode,const char *initial)
     int i=desk_internal_open(d,DESK_INTERNAL_RUN);
     if (i<0) return;
     d->sh.prompt_mode=mode;
+    if (mode==3) (void)desk_folder_capture_path(d,d->sh.prompt_path,&d->sh.prompt_item);
     snprintf(d->clients[i].title,sizeof(d->clients[i].title),"%s",mode==1 ? "Address" : mode==2 ? "New Toolbar" : "Rename");
     snprintf(d->sh.run_text,sizeof(d->sh.run_text),"%s",initial ? initial : "");
     d->sh.run_length=(unsigned)strlen(d->sh.run_text); damage_all(d);
@@ -1235,7 +1242,7 @@ static void game_data_action(struct desktop *d,int index,unsigned button)
 static void desktop_refresh(struct desktop *d)
 {
     d->v3_links_force|=DESK_LINKS_SCAN; d->v3_links_next=0; desk_links_refresh(d);
-    if (d->sh.folder) d->sh.folder->command=DF_REFRESH;
+    desk_folder_command(d,DF_REFRESH,-1,0,0);
     d->sh.background_valid=0; damage_all(d);
 }
 static void act(struct desktop *d, const struct sh_item *it)
@@ -1398,7 +1405,7 @@ static void act(struct desktop *d, const struct sh_item *it)
         break;
     }
     case SH_ACT_ICONS_SHOW:
-        if (d->sh.dnd.active) desk_shell_drag_cancel(d);
+        if (d->sh.dnd.active || d->sh.dnd.loading) desk_shell_drag_cancel(d);
         d->sh.band=0; d->sh.icon_pending=0; d->sh.icon_editing=-1;
         if (d->sh.folder) d->sh.folder->editing=-1;
         d->sh.cfg.desktop_icons=!d->sh.cfg.desktop_icons; d->sh.want_save=1;
@@ -1412,9 +1419,9 @@ static void act(struct desktop *d, const struct sh_item *it)
         break;
     case SH_ACT_FILE:
         if (d->sh.folder) {
-            d->sh.folder->command=it->arg; d->sh.folder->index=d->sh.menu_owner-3;
-            if (it->arg==DF_CUT || it->arg==DF_COPY || it->arg==DF_DELETE || it->arg==DF_SHORTCUT) d->sh.folder->multi=selection_sync(d)>1;
-            d->sh.folder->command_flags=0;
+            int multi=0;
+            if (it->arg==DF_CUT || it->arg==DF_COPY || it->arg==DF_DELETE || it->arg==DF_SHORTCUT) multi=selection_sync(d)>1;
+            desk_folder_command(d,it->arg,d->sh.menu_owner-3,multi,0);
         }
         break;
     case SH_ACT_DRAG:
@@ -1426,18 +1433,15 @@ static void act(struct desktop *d, const struct sh_item *it)
         if (!it->arg) { launch_named(d,"files",path); break; }
         if (it->arg==FILES_NEW_SHORTCUT || it->arg==FILES_NEW_REGISTERED) path="";
         char manifest[FM_PATH]=""; int selected=selection_sync(d);
-        if (selected>1 && (it->arg==FILES_COPY_TO || it->arg==FILES_MOVE_TO || it->arg==FILES_SEND_TO)) {
+        if (selected && (it->arg==FILES_COPY_TO || it->arg==FILES_MOVE_TO || it->arg==FILES_SEND_TO)) {
             struct fm_model *model=&d->sh.folder->model;
-            char **paths=calloc((unsigned)selected,sizeof(*paths)); unsigned used=0; int e=paths?0:-ENOMEM;
-            for (unsigned i=0;!e && i<model->count;i++) if (model->entries[i].selected) {
-                paths[used]=malloc(FM_PATH); if (!paths[used]) e=-ENOMEM;
-                else e=fm_entry_path(model,i,paths[used]);
-                used++;
-            }
-            if (!e) e=fm_shell_selection_write(&model->fs,paths,used,manifest);
-            fm_drag_free(paths,NULL,used);
-            if (e) { desk_shell_message(d,"Files","The selected items could not be passed to Files.",1); break; }
-            path=manifest;
+            struct desk_file_item *items=calloc((unsigned)selected,sizeof(*items)); unsigned used=0; int e=items ? 0 : -ENOMEM;
+            for (unsigned i=0;!e && i<model->count;i++) if (model->entries[i].selected)
+                e=desk_folder_capture_entry(d,i,&items[used++]);
+            if (!e) e=desk_folder_selection_handoff(d,items,used,(unsigned)it->arg);
+            free(items);
+            if (e) desk_shell_message(d,"Files","The selected items could not be passed to Files.",1);
+            break;
         }
         int n=snprintf(argument,sizeof(argument),"--file-action=%d:%s%s",it->arg,manifest[0]?"@":"",path);
         if (n<0 || (unsigned)n>=sizeof(argument)) desk_shell_message(d,"Files","This path is too long for the desktop launch channel.",1);
@@ -1747,7 +1751,7 @@ void desk_shell_media_update(struct desktop *d,const struct ciuki_media_state *s
         desk_shell_notify(d,DESK_USB_UNRECOGNIZED_TITLE,DESK_USB_UNRECOGNIZED_TEXT,DU_DLG_ICON_WARNING,SH_NOTIFY_DETAILS);
     for (unsigned i=3;i<26;i++) if (!(state->removable_mask&(1u<<i)) ||
         state->generation[i]!=d->sh.media.generation[i]) d->sh.media_labels[i][0]=0;
-    d->sh.media=*state; d->sh.media_scroll=0;
+    d->sh.media=*state; desk_folder_media_update(d); d->sh.media_scroll=0;
     if (!(state->removable_mask & ~7u)) d->sh.media_open=0;
     damage(d, resized ? (struct desk_box){0,0,(int)d->width,DESK_BAR} : tray_box(d));
     if (d->sh.media_open) damage(d,outer(media_popup(d)));
@@ -2151,6 +2155,7 @@ static void broadcast_service(struct desktop *d)
     if (b->running) {
         if (b->w32_running) {
             int e=d->w32_power ? d->w32_power(d,DESK_W32_POWER_STATUS,0,0,&st) : -ENODEV;
+            if (e==-EAGAIN) return;
             if (e || st.state!=DESK_W32_PENDING) {
                 if (!e && st.state==DESK_W32_VETOED) b->denied=1;
                 b->w32_running=0;
@@ -2712,7 +2717,7 @@ static void desktop_icon_sort(struct desktop *d)
 static void icons_build(struct desktop *d)
 {
     /* Indices change: a desktop-source drag and a band end here. */
-    if (d->sh.dnd.active && d->sh.dnd.source < 0) desk_shell_drag_cancel(d);
+    if ((d->sh.dnd.active || d->sh.dnd.loading) && d->sh.dnd.source < 0) desk_shell_drag_cancel(d);
     d->sh.dnd.resolved_icon=-1;
     d->sh.band = 0; d->sh.icon_pending = 0; d->sh.icon_editing=-1;
     d->sh.icon_count = 0; d->sh.icon_selected=-1; d->sh.focus_unselected=0; d->sh.anchor=-1; d->sh.icon_scroll=0;
@@ -2765,8 +2770,9 @@ static int desktop_program_target(struct desktop *d, const char *path, const str
     for (unsigned i=0;i<d->program_count;i++) if (!strcmp(path,d->programs[i].path)) return 1;
     const char *ext=strrchr(path,'.');
     if (ext && (!strcasecmp(ext,".exe") || !strcasecmp(ext,".com") || !strcasecmp(ext,".bat") || !strcasecmp(ext,".pif"))) return 1;
+    if (d->wake) return 0; /* a header probe belongs to the launch worker */
     if (!d->sh.folder) return 0;
-    struct fm_vfs *fs=&d->sh.folder->model.fs;
+    const struct fm_vfs *fs=desk_folder_storage(d);
     int fd=fs->open(fs->ctx,path,0); if (fd<0) return 0;
     uint8_t signature[4]; unsigned at=0;
     while (at<sizeof(signature)) { int n=fs->read(fs->ctx,fd,signature+at,sizeof(signature)-at); if (n<=0) break; at+=(unsigned)n; }
@@ -2795,6 +2801,7 @@ static int shortcut_resolve(struct desktop *d, struct desk_launch_record *record
 int desk_shell_open_record(struct desktop *d, const struct desk_launch_record *record, unsigned depth)
 {
     if (!desk_launch_valid(record) || depth>=8) return -EINVAL;
+    if (d->wake && d->v3_launch) return d->v3_launch(d,record);
     /* The native shell also works without an asynchronous path resolver.
      * An installed resolver owns the request, including any refusal. */
     if (desk_target_url(record->target)) return d->open_path ? d->open_path(d,record->target) : desk_task_launch(d,"netsurf",record->target);
@@ -2829,7 +2836,7 @@ int desk_shell_open_record(struct desktop *d, const struct desk_launch_record *r
     }
     struct fm_meta meta;
     if (!d->sh.folder) return d->v3_launch ? d->v3_launch(d,record) : -ENODEV;
-    struct fm_vfs *fs=&d->sh.folder->model.fs;
+    const struct fm_vfs *fs=desk_folder_storage(d);
     r=fs->stat_path(fs->ctx,path,&meta); if (r) return r;
     if (meta.type==FM_DIR) return desk_task_launch(d,"files",path);
     if (desktop_program_target(d,path,&meta)) {
@@ -3412,8 +3419,9 @@ static void dnd_free(struct desktop *d)
 {
     struct sh_dnd *g = &d->sh.dnd;
     for (unsigned i = 0; g->paths && i < g->count; i++) free(g->paths[i]);
-    free(g->paths); free(g->types);
+    free(g->paths); free(g->types); free(g->items); g->items=NULL;
     g->paths = NULL; g->types = NULL; g->count = 0;
+    g->loading=0;
 }
 /* Which object is under the pointer and what a drop there would do. */
 static void dnd_evaluate(struct desktop *d)
@@ -3500,7 +3508,8 @@ static void dnd_evaluate(struct desktop *d)
                     struct desk_launch_record *record=malloc(sizeof(*record));
                     if (record && !desk_folder_link_read(d,linkpath,record) && !shortcut_resolve(d,record,0) && !desk_target_url(record->target)) {
                         char path[FM_PATH]; struct fm_meta meta;
-                        if (!fm_posix_path(path,record->target) && !d->sh.folder->model.fs.stat_path(d->sh.folder->model.fs.ctx,path,&meta)) {
+                        if (!fm_posix_path(path,record->target) &&
+                            !(d->wake ? desk_folder_cached_stat(d,path,&meta) : desk_folder_storage(d)->stat_path(desk_folder_storage(d)->ctx,path,&meta))) {
                             if (meta.type==FM_DIR) { kind=SH_DROP_ICON; target=k; allowed=g->source_allowed; snprintf(destination,sizeof(destination),"%s",path); }
                             else if (desktop_program_target(d,path,&meta)) { kind=SH_DROP_PROGRAM; target=k; allowed=FM_EFFECT_COPY; }
                         }
@@ -3547,18 +3556,20 @@ static void dnd_evaluate(struct desktop *d)
     }
     g->kind = kind; g->target = target;
     snprintf(g->destination, sizeof(g->destination), "%s", destination);
+    memset(&g->destination_item,0,sizeof(g->destination_item));
+    if (*destination) (void)desk_folder_capture_path(d,destination,&g->destination_item);
     g->effect = effect; g->allowed = allowed;
     if (kind == SH_DROP_FILES) dnd_over(d, 0);
     if (task != g->hover_task) { g->hover_task = task; g->hover_ns = d->now_ns ? d->now_ns : 1; }
     if (drop_index != g->drop_index) { int old = g->drop_index; g->drop_index = drop_index; icon_repaint(d, old); icon_repaint(d, drop_index); }
 }
-static void dnd_start(struct desktop *d)
+static void dnd_start(struct desktop *d,int32_t origin_x,int32_t origin_y)
 {
     struct sh_dnd *g = &d->sh.dnd;
     g->start_hover_ns=0;g->opened_start=0;
     g->active = 1; g->menu = 0; g->resolved_icon=-1; g->serial = ++dnd_counter ? dnd_counter : ++dnd_counter;
     g->kind = SH_DROP_NONE; g->target = -1; g->status_target = -1; g->hover_task = -1; g->drop_index = -1;
-    g->start_x = d->mouse_x; g->start_y = d->mouse_y; g->image = (struct desk_box){0, 0, 0, 0};
+    g->start_x = origin_x; g->start_y = origin_y; g->image = (struct desk_box){0, 0, 0, 0};
     g->source_volume = g->count ? fm_volume(g->paths[0]) : 0;
     g->source_allowed = volume_optical(d, g->source_volume) ? FM_EFFECT_COPY | FM_EFFECT_LINK : FM_EFFECTS;
     tooltip_hide(d);
@@ -3568,50 +3579,85 @@ static void dnd_start(struct desktop *d)
 int desk_shell_drag_begin(struct desktop *d, int client, unsigned button, unsigned count)
 {
     struct sh_dnd *g = &d->sh.dnd;
-    if (!d->shell || g->active || d->sh.levels || d->sh.band || d->drag >= 0 || d->power.state) return -EBUSY;
+    if (!d->shell || g->active || g->loading || d->sh.levels || d->sh.band || d->drag >= 0 || d->power.state) return -EBUSY;
     dnd_free(d);
+    if (d->wake) {
+        g->source=client; g->source_pid=d->clients[client].pid; g->button=button==2 ? CIUKI_BUTTON_RIGHT : CIUKI_BUTTON_LEFT;
+        g->source_window_id=d->clients[client].window_id;
+        g->start_x=d->mouse_x; g->start_y=d->mouse_y;
+        int r=desk_folder_drag_begin_async(d,client,button,count);
+        if (!r) g->loading=1;
+        return r;
+    }
     int r = desk_folder_drag_load(d, &g->paths, &g->types, &g->count);
     if (!r && g->count != count) r = -EINVAL;
+    if (!r) {
+        g->items=calloc(g->count,sizeof(*g->items)); if (g->count && !g->items) r=-ENOMEM;
+        for (unsigned i=0;!r && i<g->count;i++) r=desk_folder_capture_path(d,g->paths[i],&g->items[i]);
+    }
     if (r) { dnd_free(d); return r; }
     g->source = client; g->source_pid = d->clients[client].pid; g->button = button == 2 ? CIUKI_BUTTON_RIGHT : CIUKI_BUTTON_LEFT;
+    g->source_window_id=d->clients[client].window_id;
     g->icon_count = 0;
     /* The source still holds the button: it stops receiving motion. */
-    dnd_start(d);
+    dnd_start(d,d->mouse_x,d->mouse_y);
     return 0;
 }
 /* The desktop's own selection leaves the threshold square. */
 static void dnd_desktop_begin(struct desktop *d, unsigned button)
 {
     struct sh_dnd *g = &d->sh.dnd;
+    if (g->loading) return;
     dnd_free(d); g->icon_count = 0;
     int files = marked_count(d, 1), n = 0;
     if (files) {
-        g->paths = calloc((size_t)files, sizeof(*g->paths)); g->types = calloc((size_t)files, 1);
-        if (!g->paths || !g->types) { dnd_free(d); return; }
+        g->paths = calloc((size_t)files, sizeof(*g->paths)); g->types = calloc((size_t)files, 1); g->items=calloc((size_t)files,sizeof(*g->items));
+        if (!g->paths || !g->types || !g->items) { dnd_free(d); return; }
     }
     for (int k = 0; k < d->sh.icon_count; k++) if (desk_shell_icon_marked(d, k)) {
         if (g->icon_count < SH_DRAG_IMAGE_ITEMS) g->icons[g->icon_count++] = k;
         if (!icon_is_entry(d, k) || n >= files) continue;
         g->paths[n] = malloc(FM_PATH);
         if (!g->paths[n]) { dnd_free(d); return; }
-        snprintf(g->paths[n], FM_PATH, "%s", d->sh.icons[k].argument);
+        if (desk_folder_capture_entry(d,(unsigned)(k-3),&g->items[n])) { free(g->paths[n]); g->paths[n]=NULL; dnd_free(d); return; }
+        strcpy(g->paths[n],g->items[n].path);
         g->types[n] = d->sh.folder->model.entries[k - 3].meta.type == FM_DIR ? 'D' : 'F';
         g->count = (unsigned)++n;
     }
     if (!g->icon_count) { dnd_free(d); return; }
-    if (g->count && desk_folder_drag_save(d, g->paths, g->types, g->count)) { dnd_free(d); g->count = 0; }
     g->source = -1; g->source_pid = 0; g->button = button;
+    g->start_x=d->sh.drag_start_x; g->start_y=d->sh.drag_start_y;
     d->sh.icon_drag = -1; d->sh.icon_pending = 0;
-    int x = d->mouse_x, y = d->mouse_y;
-    d->mouse_x = d->sh.drag_start_x; d->mouse_y = d->sh.drag_start_y;
-    dnd_start(d);                       /* the image origin is the press point */
-    d->mouse_x = x; d->mouse_y = y;
-    dnd_evaluate(d); dnd_image_damage(d);
+    if (d->wake && g->count) {
+        int r=desk_folder_drag_save_async(d,button);
+        if (r) { dnd_free(d); desk_shell_notify_error(d,"Cannot prepare drag",r); }
+        else g->loading=1;
+        return;
+    }
+    if (g->count && desk_folder_drag_save(d, g->paths, g->types, g->count)) { dnd_free(d); g->count = 0; }
+    dnd_start(d,g->start_x,g->start_y); /* hover uses the current pointer */
+}
+void desk_shell_drag_ready(struct desktop *d,int error,char **paths,char *types,struct desk_file_item *items,unsigned count)
+{
+    struct sh_dnd *g=&d->sh.dnd;
+    unsigned held=g->button==CIUKI_BUTTON_RIGHT ? 2u : 1u;
+    int valid=g->loading && (d->buttons&held) && !d->power.state && !g->active;
+    if (g->source>=0) valid=valid && g->source<DESK_CLIENTS && d->clients[g->source].window &&
+        d->clients[g->source].pid==g->source_pid && d->clients[g->source].window_id==g->source_window_id;
+    if (error || !valid) {
+        for (unsigned i=0;i<count;i++) free(paths[i]);
+        free(paths); free(types); free(items);
+        if (g->loading) dnd_free(d);
+        return;
+    }
+    if (g->source>=0) { g->paths=paths; g->types=types; g->items=items; g->count=count; g->icon_count=0; }
+    g->loading=0; dnd_start(d,g->start_x,g->start_y);
 }
 static void dnd_finish(struct desktop *d, unsigned performed)
 {
     struct sh_dnd *g = &d->sh.dnd;
-    if (g->source >= 0 && g->source < DESK_CLIENTS && d->clients[g->source].window && d->clients[g->source].pid == g->source_pid) {
+    if (g->source >= 0 && g->source < DESK_CLIENTS && d->clients[g->source].window && d->clients[g->source].pid == g->source_pid &&
+        d->clients[g->source].window_id==g->source_window_id) {
         uint32_t w[1] = {performed};
         dnd_send(d, g->source, DESK_DRAG_END, 8, w, 1);
     }
@@ -3629,6 +3675,7 @@ static void dnd_finish(struct desktop *d, unsigned performed)
 void desk_shell_drag_cancel(struct desktop *d)
 {
     struct sh_dnd *g = &d->sh.dnd;
+    if (g->loading) { dnd_free(d); return; }
     if (!g->active) return;
     if (g->kind == SH_DROP_FILES) dnd_over(d, 1);
     dnd_finish(d, FM_EFFECT_NONE);
@@ -3661,6 +3708,9 @@ static void dnd_commit(struct desktop *d, unsigned effect)
 {
     struct sh_dnd *g = &d->sh.dnd;
     if (!g->active) return;
+    if (g->count && !g->items) {
+        desk_shell_notify_error(d,"Cannot complete drop",-ESTALE); dnd_finish(d,FM_EFFECT_NONE); return;
+    }
     int x = g->menu ? g->menu_x : d->mouse_x, y = g->menu ? g->menu_y : d->mouse_y;
     unsigned performed = FM_EFFECT_NONE;
     if (effect && (effect & g->allowed) == effect) switch (g->kind) {
@@ -3670,13 +3720,17 @@ static void dnd_commit(struct desktop *d, unsigned effect)
         if (!d->sh.edit.operation && g->count && g->count<=SH_FOLDER_ITEMS) {
             custom_request(d,SH_EDIT_ADD,NULL,g->destination,NULL);
             d->sh.edit.sources_count=g->count;
-            for (unsigned k=0;k<g->count;k++) snprintf(d->sh.edit.sources[k],CFG_PATH_MAX,"%s",g->paths[k]);
+            d->sh.edit.destination_item=g->destination_item;
+            for (unsigned k=0;k<g->count;k++) {
+                snprintf(d->sh.edit.sources[k],CFG_PATH_MAX,"%s",g->paths[k]);
+                d->sh.edit.source_items[k]=g->items[k];
+            }
             performed=FM_EFFECT_LINK;
         } else desk_shell_message(d,"Shortcuts","Another shell operation is in progress, or too many items were selected. Try a smaller selection.",1);
         break;
     }
     case SH_DROP_TOOLBAR:
-        if (g->count==1 && !d->sh.edit.operation) { custom_request(d,SH_EDIT_TOOLBAR,g->paths[0],NULL,NULL);performed=FM_EFFECT_LINK; }
+        if (g->count==1 && !d->sh.edit.operation) { custom_request(d,SH_EDIT_TOOLBAR,g->paths[0],NULL,NULL); d->sh.edit.item=g->items[0]; performed=FM_EFFECT_LINK; }
         break;
     case SH_DROP_FILES:
         if (g->target >= 0 && files_target(d, g->target)) {
@@ -3720,8 +3774,8 @@ static void dnd_commit(struct desktop *d, unsigned effect)
     case SH_DROP_DESKTOP: case SH_DROP_ICON: case SH_DROP_TRASH: {
         if (g->kind == SH_DROP_DESKTOP && g->source < 0 && effect == FM_EFFECT_MOVE) { dnd_reposition(d); performed = effect; break; }
         if (!g->count) break;
-        int r = g->kind == SH_DROP_TRASH ? desk_folder_delete_request(d, g->paths, g->count, 0) :
-                desk_folder_transfer(d, g->paths, g->count, g->destination, effect, 0, g->kind == SH_DROP_DESKTOP, x, y);
+        int r = g->kind == SH_DROP_TRASH ? desk_folder_delete_items(d, g->items, g->count, 0) :
+                desk_folder_transfer_items(d, g->items, g->count, &g->destination_item, effect, 0, g->kind == SH_DROP_DESKTOP, x, y);
         if (r == -EBUSY) desk_shell_message(d, "Desktop", "Another file operation is in progress.\nTry again when it has finished.", 1);
         else if (r) desk_shell_notify_error(d, "Desktop", r);
         else performed = effect;
@@ -5001,7 +5055,11 @@ static void run_commit(struct desktop *d, int index)
     if (d->sh.prompt_mode) {
         if (d->sh.prompt_mode==1) snprintf(d->sh.custom_open,sizeof(d->sh.custom_open),"%.*s",(int)sizeof(d->sh.custom_open)-1,d->sh.run_text);
         else if (d->sh.prompt_mode==2) custom_request(d,SH_EDIT_TOOLBAR,d->sh.run_text,NULL,NULL);
-        else if (d->sh.prompt_mode==3) custom_request(d,SH_EDIT_RENAME,d->sh.prompt_path,NULL,d->sh.run_text);
+        else if (d->sh.prompt_mode==3) {
+            int pending=d->sh.edit.operation;
+            custom_request(d,SH_EDIT_RENAME,d->sh.prompt_item.path,NULL,d->sh.run_text);
+            if (!pending && d->sh.edit.operation==SH_EDIT_RENAME) d->sh.edit.item=d->sh.prompt_item;
+        }
         desk_request_close(d, index);
         return;
     }
@@ -5185,6 +5243,10 @@ int desk_shell_button(struct desktop *d, int button, int down)
     }
     /* fx-19: a drag session sees the buttons first (drop, right-drag menu);
      * a release still reaches the source window that holds the button. */
+    if (d->sh.dnd.loading) {
+        if (!down && (unsigned)button==d->sh.dnd.button) desk_shell_drag_cancel(d);
+        return down; /* retain source release routing; ignore new presses */
+    }
     if (d->sh.dnd.active && !d->sh.dnd.menu) return desk_shell_drag_button(d, button, down) && down;
     int32_t x = d->mouse_x, y = d->mouse_y;
     for (unsigned k=0;k<SH_PROGRAM_TRAY;k++) if (desk_contains(program_tray_box(d,k),x,y)) {
@@ -5213,7 +5275,7 @@ int desk_shell_button(struct desktop *d, int button, int down)
         struct desk_box b=d->sh.icons[f->editing+3].box;
         b.y+=LABEL_TOP; b.h=24;
         if (desk_contains(b,x,y)) return 1;
-        f->command=DF_RENAME; f->index=f->editing; return 1;
+        desk_folder_command(d,DF_RENAME,f->editing,0,0); return 1;
     }
     if (!down) {
         if (button == CIUKI_BUTTON_LEFT && d->sh.band) { band_end(d); return 1; }
@@ -5519,6 +5581,7 @@ void desk_shell_motion(struct desktop *d)
     if (d->sh.bar_drag) { bar_motion(d);return; }
     if (d->sh.custom_drag>=0 && (abs(x-d->sh.custom_press_x)>4 || abs(y-d->sh.custom_press_y)>4)) d->sh.custom_dragging=1;
     bar_reveal(d);
+    if (d->sh.dnd.loading) return;
     if (d->sh.dnd.active && !d->sh.dnd.menu) { desk_shell_drag_motion(d); return; }
     /* SM_CXDRAG/SM_CYDRAG: 4 pixels on either side of the press point. */
     if (d->sh.icon_drag>=0 && !d->sh.icon_dragged && (abs(x-d->sh.drag_start_x)>4 || abs(y-d->sh.drag_start_y)>4)) {
@@ -5585,7 +5648,7 @@ void desk_shell_tick(struct desktop *d)
     }
     /* fx-exeicons: the icon worker published own icons: repaint whatever
      * shows file icons (desktop items, open menus, the taskbar). */
-    unsigned icons=du_file_icons_generation();
+    unsigned icons=du_file_icons_generation()+du_icons_async_generation();
     if (icons!=d->sh.icon_generation) {
         d->sh.icon_generation=icons;
         for (int k=0;k<d->sh.icon_count;k++) damage(d,desk_shell_icon_extent(d,k));
@@ -6272,7 +6335,7 @@ int desk_shell_key(struct desktop *d, int code, int value)
     if (d->sh.address_focus && address_key(d,code,value)) return 1;
     if (value && d->sh.tooltip) { tooltip_hide(d); d->sh.hover_since=0; }
     int alt = code == 0x38 || code == 0x138, ctrl = code == 0x1d || code == 0x11d, shift = code == 0x2a || code == 0x36;
-    if (d->sh.dnd.active && code == DU_KEY_ESC) {
+    if ((d->sh.dnd.active || d->sh.dnd.loading) && code == DU_KEY_ESC) {
         /* Escape also cancels a right-drag menu with Ctrl still held; it
          * must be handled before Ctrl+Esc can open the Start menu. */
         if (value) {
@@ -6280,7 +6343,7 @@ int desk_shell_key(struct desktop *d, int code, int value)
         }
         return 1;
     }
-    if (d->sh.dnd.active && !d->sh.dnd.menu) {
+    if ((d->sh.dnd.active || d->sh.dnd.loading) && !d->sh.dnd.menu) {
         /* QueryContinueDrag: modifier changes update the effect. */
         if (ctrl || shift) {
             unsigned bit = ctrl ? DU_CTRL : DU_SHIFT;
@@ -6504,7 +6567,7 @@ int desk_shell_key(struct desktop *d, int code, int value)
         d->shell_caret_hidden=0;d->shell_caret_next=0;
         size_t n=strlen(f->edit);
         if (code==DU_KEY_ESC) f->editing=-1;
-        else if (code==DU_KEY_ENTER) { f->command=DF_RENAME; f->index=f->editing; }
+        else if (code==DU_KEY_ENTER) desk_folder_command(d,DF_RENAME,f->editing,0,0);
         else if (code==0x1e && (d->sh.modifiers&DU_CTRL)) f->select_all=1;
         else if (code==DU_KEY_LEFT || code==DU_KEY_RIGHT || code==DU_KEY_HOME || code==DU_KEY_END) {
             if (code==DU_KEY_HOME) f->cursor=0;
@@ -6626,15 +6689,16 @@ int desk_shell_key(struct desktop *d, int code, int value)
             if (code==DU_KEY_F2 && icon_can_rename(d,s)) { desktop_icon_rename_begin(d,s); return 1; }
             if (code==DU_KEY_DELETE && primary>=0) {
                 /* G2: Shift+Delete bypasses the Recycle Bin. */
-                d->sh.folder->command=DF_DELETE; d->sh.folder->index=primary-3; d->sh.folder->multi=selection_sync(d)>1;
-                d->sh.folder->command_flags=(d->sh.modifiers&(DU_CTRL|DU_ALT|DU_SHIFT))==DU_SHIFT ? RB_PERMANENT : 0; return 1;
+                int multi=selection_sync(d)>1;
+                unsigned flags=(d->sh.modifiers&(DU_CTRL|DU_ALT|DU_SHIFT))==DU_SHIFT ? RB_PERMANENT : 0;
+                desk_folder_command(d,DF_DELETE,primary-3,multi,flags); return 1;
             }
 
             if (d->sh.modifiers&DU_CTRL) {
                 int command=code==0x2c ? DF_UNDO : code==0x2f ? DF_PASTE : code==0x2e ? DF_COPY : code==0x2d ? DF_CUT : 0;
                 if (command && (command==DF_PASTE || command==DF_UNDO || primary>=0)) {
-                    d->sh.folder->command=command; d->sh.folder->index=primary-3;
-                    if (command!=DF_PASTE) d->sh.folder->multi=selection_sync(d)>1;
+                    int multi=command!=DF_PASTE && selection_sync(d)>1;
+                    desk_folder_command(d,command,primary-3,multi,0);
                     return 1;
                 }
             }
@@ -6685,7 +6749,7 @@ void desk_shell_apply(struct desktop *d)
     if(d->sh.cfg.appearance_set) desk_appearance_apply(&d->sh.cfg.appearance);
     desk_theme_changed(d); d->cursor_loaded=DESK_CURSOR_COUNT; d->cursor_dirty=1;
     if (!d->sh.cfg.desktop_icons) {
-        if (d->sh.dnd.active) desk_shell_drag_cancel(d);
+        if (d->sh.dnd.active || d->sh.dnd.loading) desk_shell_drag_cancel(d);
         d->sh.band=0; d->sh.icon_pending=0; d->sh.icon_editing=-1;
         if (d->sh.folder) d->sh.folder->editing=-1;
     }
@@ -6764,9 +6828,10 @@ int desk_link_launch(struct desktop *d, unsigned index)
     int result=d->v3_link_read ? d->v3_link_read(d,d->v3_links[index].source,record) : desk_folder_link_read(d,d->v3_links[index].source,record);
     if (!result && !desk_launch_valid(record)) result=-EINVAL;
     if (!result) {
+        if (d->wake && d->v3_launch) { result=d->v3_launch(d,record); free(record); return result; }
         /* G19 opens a target inside the VFS itself (program, folder, document, chained link); G18 hands any other
          * target (a Win32 or DOS program) to the asynchronous launcher so the desktop never waits for it. */
-        char path[FM_PATH]; struct fm_meta meta; struct fm_vfs *fs=d->sh.folder ? &d->sh.folder->model.fs : NULL;
+        char path[FM_PATH]; struct fm_meta meta; const struct fm_vfs *fs=desk_folder_storage(d);
         int inside=fs && !desk_target_url(record->target) && !fm_posix_path(path,record->target) && !fs->stat_path(fs->ctx,path,&meta);
         result=!inside && d->v3_launch ? d->v3_launch(d,record) : desk_shell_open_record(d,record,0);
     }

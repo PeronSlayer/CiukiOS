@@ -68,7 +68,7 @@ static void row_start_custom(unsigned m)
     tap(DU_KEY_HOME);step("Start menu scroll back to top");
     desk_menu_close(&d);
     struct sh_dnd *g=&d.sh.dnd;g->active=1;g->button=1;g->source=-1;g->count=1;
-    g->paths=calloc(1,sizeof(char *));g->paths[0]=strdup("/Documents/source.txt");g->types=malloc(1);g->types[0]='F';
+    g->paths=calloc(1,sizeof(char *));g->paths[0]=strdup("/Documents/source.txt");g->types=malloc(1);g->types[0]='F'; g->items=calloc(1,sizeof(*g->items)); assert(g->items && !desk_folder_capture_path(&d,g->paths[0],g->items));
     struct desk_box start=desk_start_button(&d);pointer_to(start.x+start.w/2,start.y+start.h/2);turn(600000000ull);
     assert(d.menu_open);step("external drag hover opens Start");
     press(1,0);step("shortcut drop closes its Start menu");

@@ -44,8 +44,29 @@ class DesktopFolderTests(unittest.TestCase):
             converter=importlib.util.module_from_spec(spec);spec.loader.exec_module(converter)
             portrait=folder / 'portrait.xrgb';portrait.write_bytes(converter.convert(ROOT / 'assets/brand/ciuki-logo.png'))
             frames=folder / 'frames';frames.mkdir()
+            for kind in ('rename','delete','copy','move','new','properties','wizard','browse','rename-volume','delete-volume','copy-volume','move-volume','browse-edit','next-edit'):
+                with self.subTest(accepted=kind):
+                    accepted=subprocess.run([str(binary),'--accepted',kind],capture_output=True,text=True,env=env,timeout=30)
+                    self.assertEqual(accepted.returncode,0,accepted.stdout+'\n'+accepted.stderr)
+                    print(accepted.stdout.strip())
+            for kind in ('handoff-copy', 'handoff-move', 'handoff-send', 'handoff-copy-single', 'handoff-copy-stale',
+                         'legacy-copy', 'legacy-move', 'legacy-stale', 'paste-device', 'paste-missing',
+                         'drag-source', 'drag-destination', 'drag-link', 'link-result', 'wizard-target', 'generation-new', 'generation-copy', 'generation-finish', 'generation-undo'):
+                with self.subTest(captured=kind):
+                    result=subprocess.run([str(binary),'--captured',kind],capture_output=True,text=True,env=env,timeout=30)
+                    self.assertEqual(result.returncode,0,result.stdout+'\n'+result.stderr)
+                    print(result.stdout.strip())
+            for mode in ('--deferred-commands','--deferred-drag'):
+                with self.subTest(mode=mode):
+                    deferred=subprocess.run([str(binary),mode],capture_output=True,text=True,env=env,timeout=30)
+                    self.assertEqual(deferred.returncode,0,deferred.stdout+'\n'+deferred.stderr)
+                    print(deferred.stdout.strip())
             result=subprocess.run([str(binary),str(frames),str(portrait)],capture_output=True,text=True,env=env,timeout=30)
             self.assertEqual(result.returncode,0,result.stdout+'\n'+result.stderr)
+            print(result.stdout.strip())
+            result=subprocess.run([str(binary),'--storage-stall'],capture_output=True,text=True,env=env,timeout=60)
+            self.assertEqual(result.returncode,0,result.stdout+'\n'+result.stderr)
+            self.assertEqual(result.stdout.count('bound_us=20000'),9,result.stdout)
             print(result.stdout.strip())
             transfer_pins={}
             transfer_review=ROOT / 'build/codex/f2-85-frames'
