@@ -191,7 +191,10 @@ static void test_exitcost2_owner_map(void)
     destroy(a, true);
     CHECK(!owner(old) && owner(b->task) == b);
     struct dosvm *c = create();
-    CHECK(owner(c->task) == c && owner(b->task) == b && !owner(old));
+    CHECK(owner(c->task) == c && owner(b->task) == b);
+    /* malloc may reuse the reaped task's address for c's live worker.
+     * The old address was already checked absent before creating c. */
+    if (c->task != old) CHECK(!owner(old));
     destroy(b, true); destroy(c, true); empty();
 }
 /* Hardware-like condition for the img25 question (coordinator): a DPMI

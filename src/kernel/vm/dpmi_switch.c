@@ -231,6 +231,112 @@ static void struct_write(struct dosvm *v, uint8_t *s, const struct v86_frame *f,
     }
 }
 
+/* Guest callbacks may edit/free/reallocate their descriptors and mappings.
+ * Cache only a successful segment translation, with no borrowed RAM address. */
+static bool real_ptr(struct dosvm *v, uint16_t sel, uint32_t off, uint32_t *linear)
+{
+    struct dpmi *d = &v->dpmi;
+    unsigned i = sel >> 3;
+    bool ldt = (sel & 4) && d->active && i < DPMI_LDT_ENTRIES && d->kind[i] != DPMI_FREE;
+    if (ldt && d->real_cache.valid && d->real_cache.sel == sel && d->real_cache.off == off &&
+        !memcmp(d->real_cache.desc, d->ldt[i], sizeof(d->real_cache.desc))) {
+        if (!dosvm_range(v, d->real_cache.linear, 0x32, true)) return false;
+        *linear = d->real_cache.linear;
+        d->chain.cache_hits++;
+        return true;
+    }
+    d->chain.cache_misses++;
+    if (!dpmi_ptr(v, sel, off, 0x32, true, linear)) return false;
+    if (ldt) {
+        d->real_cache.valid = true;
+        d->real_cache.sel = sel; d->real_cache.off = off; d->real_cache.linear = *linear;
+        memcpy(d->real_cache.desc, d->ldt[i], sizeof(d->real_cache.desc));
+    }
+    return true;
+}
+
+static bool chain_rom(struct dosvm *v, uint32_t offset, const uint8_t *bytes, unsigned size)
+{
+    uint32_t flags, linear = 0xf0000u + offset;
+    uint32_t phys = as_lookup(&v->as, linear, &flags);
+    /* The optimization is for our immutable ROM, never a guest mapping
+     * that happens to have the same segment and offset. */
+    if (!phys || (flags & (PTE_U | PTE_W)) != PTE_U ||
+        phys != v->frames[linear >> 12] + (linear & 4095u)) return false;
+    return !memcmp(P2V(phys), bytes, size);
+}
+static bool chain_debug(const struct dosvm *v)
+{
+    const struct dpmi *d = &v->dpmi;
+    return d->client_tf || d->dr7 || d->return_steps || d->return_step ||
+           d->if_step || d->if_restore_step || v->irq.rm_active || v->network_attached;
+}
+
+/* A trapped IRET already reached the host's private return stub. Execute
+ * that stub in this exit, after observers of the real IRET have run. A
+ * pending enabled IRQ still gets its original boundary before the stub. */
+int dpmi_chain_return(struct dosvm *v, struct v86_frame *f)
+{
+    struct dpmi *d = &v->dpmi;
+    static const uint8_t stub[] = {0xcd, 0xfe};
+    if (v->frame_pm || !d->active || !d->depth || d->rec[d->depth - 1].kind != DPMI_REC_REALCALL ||
+        d->rec[d->depth - 1].arg[0] != 0x0302 ||
+        f->tf.cs != 0xf000 || f->tf.eip != DPMI_RM_RETURN ||
+        (f->tf.eflags & V86_TF) || chain_debug(v) || v->monitor.shadow ||
+        (v86_vif(&v->monitor) && (v86_irq_pending(&v->monitor) >= 0 ||
+            (!v->mouse.active && v->mouse.mask && v->mouse.pending_mask))) ||
+        !chain_rom(v, DPMI_RM_RETURN, stub, sizeof(stub))) return 0;
+    /* The ordinary tail also settles the 8042 and releases owed PIC/PIT
+     * requests. Honor that logical IRET boundary before the stub restores
+     * the PM caller's (possibly clear) IF; a raw IRR test alone misses it. */
+    unsigned depth = d->depth;
+    uint32_t ss = f->tf.user_ss, sp = f->tf.user_esp;
+    int e = dosvm_deliver_irq(v, f);
+    if (e || v->frame_pm || d->depth != depth || f->tf.user_ss != ss || f->tf.user_esp != sp ||
+        f->tf.cs != 0xf000 || f->tf.eip != DPMI_RM_RETURN ||
+        (f->tf.eflags & V86_TF) || chain_debug(v) || v->monitor.shadow) return e;
+    e = v86_emulate(&v->monitor, f);
+    if (!e) d->chain.iret++;
+    return e;
+}
+
+/* Retire only the fixed BIOS IRQ 0 body, with an unhooked INT 1Ch.
+ * Preserve its stack writes and use the ordinary instruction/services for
+ * EOI, INT 1Ch, both IRETs and the DPMI return. There is no guest-code loop:
+ * at most five emulated instructions plus the return stub. */
+static int real_timer_chain(struct dosvm *v, struct v86_frame *f, uint16_t image)
+{
+    struct dpmi *d = &v->dpmi;
+    static const uint8_t timer[] = {0xcd,0xfe,0x50,0xb0,0x20,0xe6,0x20,0x58,0xcd,0x1c,0xcf};
+    static const uint8_t tick[] = {0xcd,0xfe,0xcf}, stub[] = {0xcd,0xfe};
+    uint16_t ivt[2], sp = (uint16_t)f->tf.user_esp;
+    uint32_t stack = (f->tf.user_ss << 4) + sp;
+    if (f->tf.cs != 0xf000 || f->tf.eip != 0x80 || (image & V86_TF) || chain_debug(v) ||
+        d->vec[0x1c].sel != DPMI_HOST_CS || d->vec[0x1c].off != DPMI_PM_INT + 0x1c ||
+        dosvm_read(v, 0x1c * 4, ivt, sizeof(ivt)) || ivt[0] != 0x1c0 || ivt[1] != 0xf000 ||
+        sp < 6 || (stack - 6 < 0xc0000 && stack + 6 > 0xa0000) ||
+        !dosvm_range(v, stack - 6, 12, true) ||
+        !chain_rom(v, 0x80, timer, sizeof(timer)) || !chain_rom(v, 0x1c0, tick, sizeof(tick)) ||
+        !chain_rom(v, DPMI_RM_RETURN, stub, sizeof(stub))) return 0;
+    /* INT FEh at 0080h runs only the host clock service. IF is clear
+     * throughout the body until the final IRET loads the caller's image. */
+    f->tf.eip = 0x82;
+    int e = dosvm_bios(v, f, 8);
+    if (e) return e;
+    if (!rm_push(v, f, (uint16_t)f->tf.eax)) return -EFAULT;
+    f->tf.eax = (f->tf.eax & ~255u) | 0x20;
+    f->tf.eip = 0x85;
+    if ((e = v86_emulate(&v->monitor, f))) return e; /* OUT 20h,AL */
+    uint16_t ax;
+    if (!dpmi_rm_pop(v, f, &ax)) return -EFAULT;
+    dpmi_low(&f->tf.eax, ax); f->tf.eip = 0x88;
+    for (unsigned i = 0; i < 4; i++)
+        if ((e = v86_emulate(&v->monitor, f))) return e; /* INT 1Ch, FEh, IRET, IRET */
+    d->chain.bios++;
+    e = dpmi_chain_return(v, f);
+    return e ? e : 1;
+}
+
 /* 0300h/0301h/0302h. Returns 0 switched, 1 failure (CF), <0 fault. */
 int dpmi_translation(struct dosvm *v, struct v86_frame *f, unsigned ax)
 {
@@ -238,7 +344,7 @@ int dpmi_translation(struct dosvm *v, struct v86_frame *f, unsigned ax)
     uint16_t sel = (uint16_t)f->tf.es;
     uint32_t off = dpmi_off(v, f->tf.edi), lin, src = 0;
     uint8_t s[0x32];
-    if (!dpmi_ptr(v, sel, off, sizeof(s), true, &lin) || dosvm_read(v, lin, s, sizeof(s))) return 1;
+    if (!real_ptr(v, sel, off, &lin) || dosvm_read(v, lin, s, sizeof(s))) return 1;
     unsigned words = (uint16_t)f->tf.ecx;
     struct dpmi_seg ss;
     if (!dpmi_seg(v, (uint16_t)f->tf.user_ss, &ss)) return 1;
@@ -320,6 +426,10 @@ int dpmi_translation(struct dosvm *v, struct v86_frame *f, unsigned ax)
     dpmi_set_pm(v, false);
     *f = n;
     d->stats.realcalls++;
+    if (ax == 0x0302 && !words) {
+        int e = real_timer_chain(v, f, image);
+        if (e < 0) return e;
+    }
     return 0;
 }
 
@@ -485,6 +595,30 @@ int dpmi_v86_return(struct dosvm *v, struct v86_frame *f)
 {
     struct dpmi *d = &v->dpmi;
     if (!d->depth) { d->stats.stale++; return -EFAULT; }
+    /* The timer's common REALCALL needs none of the IRQ/translation record
+     * payload. Restore its continuation without copying that whole record,
+     * then write the RMCS result prefix. Reserved and control fields may
+     * have been changed by a nested callback and must not be overwritten. */
+    const struct dpmi_record *r = &d->rec[d->depth - 1];
+    if (r->kind == DPMI_REC_REALCALL) {
+        struct v86_frame result = *f, saved = r->saved;
+        uint16_t sel = r->sel;
+        uint32_t off = r->off;
+        bool pm = r->saved_pm, result_vif = v86_vif(&v->monitor);
+        pop_record(v); dpmi_set_pm(v, pm); *f = saved;
+        f->tf.eflags &= ~(V86_VIF | V86_VIP);
+        dosvm_vif_restore(v, (saved.tf.eflags & V86_VIF) != 0, DOSVM_IF_TRAMPOLINE);
+        uint32_t lin; uint8_t s[0x32];
+        if (!real_ptr(v, sel, off, &lin)) return -EFAULT;
+        struct_write(v, s, &result, false);
+        vm_w16(s + 0x20, (uint16_t)((result.tf.eflags & 0x0cd5u) | 2u | (result_vif ? V86_IF : 0)));
+        /* One dirtying transaction when the RMCS is on a pool stack.
+         * Preserve the reserved dword as it is now, not as it was at entry. */
+        if (dosvm_read(v, lin + 0x0c, s + 0x0c, 4) || dosvm_write(v, lin, s, 0x2a)) return -EFAULT;
+        dpmi_carry(f, false);
+        if (dosvm_file_reflected_return) dosvm_file_reflected_return(v, &result, result_vif);
+        return 0;
+    }
     struct dpmi_record rec = d->rec[d->depth - 1];
     if (rec.kind != DPMI_REC_REALCALL && rec.kind != DPMI_REC_REFLECT && rec.kind != DPMI_REC_HOSTCALL)
         return -EFAULT;
@@ -510,20 +644,6 @@ int dpmi_v86_return(struct dosvm *v, struct v86_frame *f)
         } else status=dpmi_dos_complete(v, f, &rec, &result);
         if (dosvm_file_reflected_return) dosvm_file_reflected_return(v,&result,result_vif);
         return status;
-    }
-    if (rec.kind == DPMI_REC_REALCALL) {
-        uint32_t lin;
-        uint8_t s[0x32];
-        if (!dpmi_ptr(v, rec.sel, rec.off, sizeof(s), true, &lin) || dosvm_read(v, lin, s, sizeof(s)))
-            return -EFAULT;
-        struct_write(v, s, &result, false);
-        /* struct_write took IF from the restored caller; report the flags
-         * the real-mode routine returned with. */
-        vm_w16(s + 0x20, (uint16_t)((result.tf.eflags & 0x0CD5u) | 2u | (result_vif ? V86_IF : 0)));
-        if (dosvm_write(v, lin, s, sizeof(s))) return -EFAULT;
-        dpmi_carry(f, false);
-        if (dosvm_file_reflected_return) dosvm_file_reflected_return(v,&result,result_vif);
-        return 0;
     }
     /* fx-dpmi21: a translated MS-DOS call copies its results back and may
      * issue its next chunk; the observer sees each DOS return first. */

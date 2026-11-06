@@ -1611,7 +1611,7 @@ static void stack_prefault(struct dosvm *v, const struct v86_frame *f)
 }
 /* Commit at eligible monitor boundaries, including the final IF-clear
  * return after scheduling/reporting. Physical PIC programming is unchanged. */
-static int dosvm_deliver_irq(struct dosvm *v, struct v86_frame *f)
+int dosvm_deliver_irq(struct dosvm *v, struct v86_frame *f)
 {
     if (v->monitor.state == V86_HALTED && !v->pit.halted) dosvm_pit_halt(v, true);
     /* fx-claude-exitcost: the UART, printer and network services are
@@ -1852,6 +1852,8 @@ bool dosvm_trap(struct trap_frame *tf)
             if (v->monitor.stats.insn[V86_IRET]!=iret_count && dosvm_file_return &&
                 !(v->dpmi.depth && f->tf.cs==0xf000 && f->tf.eip==DPMI_RM_RETURN))
                 dosvm_file_return(v,f);
+            if (!e && v->monitor.stats.insn[V86_IRET] != iret_count)
+                e = dpmi_chain_return(v, f);
             if (!e && !v->frame_pm && (v->perf.cause == DOSVM_COST_VGA_IO ||
                 (v->perf.cause == DOSVM_COST_PIT_PIC && v->perf.io_port >= 0x40 &&
                  v->perf.io_port <= 0x43))) e = dosvm_port_bursts(v, f);

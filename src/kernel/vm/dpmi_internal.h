@@ -195,6 +195,14 @@ struct dpmi {
     uint32_t ldt[DPMI_LDT_ENTRIES][2] __attribute__((aligned(8)));
     uint8_t kind[DPMI_LDT_ENTRIES], owner[DPMI_LDT_ENTRIES];
     bool active, bits32, shadow, rm_a20;
+    /* fx-dos26: checked RMCS translation, not a physical pointer. Raw LDT
+     * identity and current page permissions are checked on every use. */
+    struct {
+        uint32_t desc[2], off, linear;
+        uint16_t sel;
+        bool valid;
+    } real_cache;
+    struct { uint32_t cache_hits, cache_misses, bios, iret; } chain;
     /* f3-06 POPF compatibility: a flags image saved before a CLI carries
      * TF, so its POPF/IRET traps once (dpmi_dispatch.c). 2026-10-25: the
      * number of planted images still owned, armed[0..if_armed-1], newest
@@ -344,6 +352,8 @@ int dpmi_real_int(struct dosvm *, struct v86_frame *, uint8_t vector, uint16_t i
 bool dpmi_rm_target_live(struct dosvm *, uint16_t cs, uint16_t ip);
 bool dpmi_rm_pop(struct dosvm *, struct v86_frame *, uint16_t *);
 int dpmi_v86_return(struct dosvm *, struct v86_frame *);
+int dpmi_chain_return(struct dosvm *, struct v86_frame *);
+int dosvm_deliver_irq(struct dosvm *, struct v86_frame *); /* retire a logical RM return boundary */
 int dpmi_translation(struct dosvm *, struct v86_frame *, unsigned ax);
 int dpmi_callback_enter(struct dosvm *, struct v86_frame *, unsigned slot);
 /* Host asynchronous far call; REFLECT/HWINT record preserves the complete

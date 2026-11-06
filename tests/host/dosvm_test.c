@@ -1423,11 +1423,13 @@ static void test_t23dosperf(void) {}
 #include "dosvm_vme_test.inc"
 #include "dosvm_exitcost2_test.inc" /* fx-claude-exitcost: route ledger, bitmap cache, per-tick services, owner map */
 #include "dosvm_dospm_test.inc"
+#include "dosvm_dpmichain_test.inc"
 int main(void)
 {
     ram = aligned_alloc(PAGE_SIZE, HOST_PAGES * PAGE_SIZE); CHECK(ram);
     memset(ram, 0, HOST_PAGES * PAGE_SIZE);
     init_slot_storage();
+    if (getenv("CIUKI_VM_DPMICHAIN")) { test_dpmichain(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_ACC19")) { test_livekey(); test_acc19_idle_keyboard(); test_acc19_vga(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_VME")) { test_perfdos(); test_vme(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DOSPM")) { test_dospm(); printf("DOS PM checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
@@ -1561,7 +1563,7 @@ int main(void)
     test_maximum_creation();
     test_maximum_teardown();
     test_vga_transaction_bound();
-    test_admission(); test_creation_failures(); test_memory_disk(); test_bios_bounds(); test_vm_identity(); test_desktop_c(); test_lifecycle_records(); test_cleanup_errors(); test_memory_services(true); test_memory_services(false); test_devices(); test_audio(); test_dpmi(); test_dpmi21(""); test_dos_mouse();
+    test_admission(); test_creation_failures(); test_memory_disk(); test_bios_bounds(); test_vm_identity(); test_desktop_c(); test_lifecycle_records(); test_cleanup_errors(); test_memory_services(true); test_memory_services(false); test_devices(); test_audio(); test_dpmi(); test_dpmichain(); test_dpmi21(""); test_dos_mouse();
 #ifdef CIUKI_DOSVM_GUEST_CPU
     test_rte200();
 #endif
