@@ -51,3 +51,13 @@ and the documented failure for unavailable TLS). They are LGPL-2.1-or-later.
 Their qualification status is recorded in config/wine-upper.json; a build
 alone does not authorize distribution as a qualified system DLL. The exact
 patch, archive, recipe and notices are part of their corresponding source.
+
+The fx-bc-d3d recipe builds unqualified WineD3D, D3D8, D3D9 and DirectDraw
+candidates from the same pinned archive. They are not staged in an OS image.
+Their corresponding source includes that complete archive, patches 0019–0022
+after the upper patch set, scripts/win32/wine_d3d.py and the shared build
+helpers, config/wine-d3d.json and tests/host/win32/d3d/. Retain the bundled
+VKD3D notices (vkd3d-AUTHORS.txt and vkd3d-COPYING.txt) and musl-COPYRIGHT.txt
+alongside Wine's notices with any future binary distribution. The LGPL
+source/replaceability obligations above apply to these candidates as well;
+a local build or URL alone is not a corresponding-source distribution.

@@ -579,11 +579,70 @@ static void font_boundary(void) {
   assert(refs == 0);
   puts("PASS font boundary");
 }
+static DWORD clip_version = 0x80000000u;
+DWORD W32API GetVersion(void) { return clip_version; }
 static int left_clip(void *opaque, int x, int y) {
   (void)opaque;
   return x >= 3 && y >= 2;
 }
 static void child_dc(void) {
+  {
+    extern int32_t W32API D3DKMTCreateDCFromMemory(void *);
+    extern int32_t W32API D3DKMTDestroyDCFromMemory(const void *);
+    struct {
+      void *memory;
+      DWORD format, width, height, pitch;
+      HDC device;
+      const PALETTEENTRY *colors;
+      HDC dc;
+      HBITMAP bitmap;
+    } a = {0};
+    DWORD data[12] = {0};
+    a.memory = data; a.format = 22; a.width = 3; a.height = 2; a.pitch = 24;
+    a.device = CreateCompatibleDC(0);
+    assert(a.device && D3DKMTCreateDCFromMemory(&a) == 0);
+    assert(SetPixel(a.dc, 1, 1, RGB(7, 19, 31)) == RGB(7, 19, 31));
+    assert(data[7] == 0x07131f && data[4] == 0); /* aliases padded rows, top down */
+    data[0] = 0xabcdef;
+    assert(GetPixel(a.dc, 0, 0) == RGB(0xab, 0xcd, 0xef));
+    HGDIOBJ pair[2] = {a.dc, a.bitmap}, bad[2] = {a.device, a.bitmap};
+    assert(D3DKMTDestroyDCFromMemory(bad) < 0 && GetPixel(a.dc, 0, 0) != CLR_INVALID);
+    assert(D3DKMTDestroyDCFromMemory(pair) == 0 && D3DKMTDestroyDCFromMemory(pair) < 0);
+    assert(data[0] == 0xabcdef); /* caller's storage is never freed */
+    a.format = 23; a.width = 2; a.height = 1; a.pitch = 8;
+    assert(!D3DKMTCreateDCFromMemory(&a));
+    assert(SetPixel(a.dc, 0, 0, RGB(255, 0, 0)) == RGB(255, 0, 0));
+    assert(((uint16_t *)data)[0] == 0xf800);
+    pair[0] = a.dc; pair[1] = a.bitmap;
+    assert(!D3DKMTDestroyDCFromMemory(pair));
+    const DWORD formats[] = {20, 21, 22, 24, 25, 26, 30, 41};
+    a.width = a.height = 1; a.pitch = 8;
+    for (unsigned i = 0; i < sizeof(formats) / sizeof(formats[0]); i++) {
+      a.format = formats[i];
+      assert(!D3DKMTCreateDCFromMemory(&a));
+      assert(SetPixel(a.dc, 0, 0, RGB(255, 255, 255)) == RGB(255, 255, 255));
+      assert(GetPixel(a.dc, 0, 0) == RGB(255, 255, 255));
+      pair[0] = a.dc; pair[1] = a.bitmap;
+      assert(!D3DKMTDestroyDCFromMemory(pair));
+    }
+    PALETTEENTRY table[256] = {{255, 0, 0, 0}};
+    a.colors = table; a.format = 41; data[0] = 0;
+    assert(!D3DKMTCreateDCFromMemory(&a) && GetPixel(a.dc, 0, 0) == RGB(255, 0, 0));
+    pair[0] = a.dc; pair[1] = a.bitmap;
+    assert(!D3DKMTDestroyDCFromMemory(pair)); a.colors = 0;
+    long allocated = test_allocations, bytes = test_bytes;
+    for (int fail = 0; fail < 2; fail++) {
+      a.format = 22; a.dc = 0x111; a.bitmap = 0x222; test_fail_after = fail;
+      assert(D3DKMTCreateDCFromMemory(&a) < 0 && a.dc == 0x111 && a.bitmap == 0x222);
+      test_fail_after = -1;
+      assert(test_allocations == allocated && test_bytes == bytes);
+    }
+    a.pitch = 1; a.dc = 0x111; a.bitmap = 0x222;
+    assert(D3DKMTCreateDCFromMemory(&a) < 0 && a.dc == 0x111 && a.bitmap == 0x222);
+    a.pitch = 8; a.format = 0;
+    assert(D3DKMTCreateDCFromMemory(&a) < 0 && a.dc == 0x111);
+    assert(DeleteDC(a.device));
+  }
   DWORD pixels[32 * 24] = {0};
   struct w32_dib s = test_dib(pixels, 32, 24, 32, 0, 1);
   s.masks[0] = s.masks[1] = s.masks[2] = 0;
@@ -601,6 +660,23 @@ static void child_dc(void) {
   assert(GetDCOrgEx(dc, &point) && point.x == 7 && point.y == 9);
   assert(w32_gdi_set_screen_origin(dc, (POINT){107, 209}));
   assert(GetDCOrgEx(dc, &point) && point.x == 107 && point.y == 209);
+  {
+    extern int W32API GetRandomRgn(HDC, HRGN, int);
+    RECT box;
+    assert(GetRandomRgn(dc, out, 4) == 1 && GetRgnBox(out, &box) == SIMPLEREGION);
+    assert(box.left == 0 && box.top == 0 && box.right == 13 && box.bottom == 11);
+    clip_version = 0; /* NT version shims use screen coordinates. */
+    assert(GetRandomRgn(dc, out, 4) == 1 && GetRgnBox(out, &box) == SIMPLEREGION);
+    assert(box.left == 107 && box.top == 209 && box.right == 120 && box.bottom == 220);
+    /* SYSRGN ignores the much smaller application clip above. */
+    assert(PtInRegion(out, 119, 219) && !PtInRegion(out, 106, 209));
+    clip_version = 0x80000000u;
+    assert(GetRandomRgn(dc, out, 1) == 1 && GetRgnBox(out, &box) == SIMPLEREGION);
+    assert(box.left == 8 && box.top == 10 && box.right == 10 && box.bottom == 12);
+    assert(GetRandomRgn(dc, out, 2) == 0 && GetRgnBox(out, &box) == SIMPLEREGION && box.left == 8);
+    assert(GetRandomRgn(0, out, 4) == -1 && GetRandomRgn(dc, 0, 4) == -1);
+    assert(GetRandomRgn(dc, out, 5) == -1 && GetRgnBox(out, &box) == SIMPLEREGION && box.left == 8);
+  }
   assert(SetViewportOrgEx(dc, 1, 2, 0));
   assert(SetPixel(dc, 0, 0, RGB(1, 2, 3)) == RGB(1, 2, 3));
   assert(pixels[11 * 32 + 8] == 0x010203);
@@ -1181,6 +1257,12 @@ static void quake3(void) {
    * PFD_GENERIC_FORMAT, depth of at least 15 bits (Quake III GLW_ChoosePFD
    * keeps them and takes format 9 for its 32/24/8 request). */
   PIXELFORMATDESCRIPTOR pfd;
+  assert(DescribePixelFormat(window, 0, 0, NULL) == 10);
+  assert(DescribePixelFormat(window, -1, 0, NULL) == 10);
+  assert(DescribePixelFormat(window, 11, 1, NULL) == 10);
+  assert(DescribePixelFormat(0, 0, 0, NULL) == 0);
+  assert(DescribePixelFormat(window, 0, 40, &pfd) == 0);
+  assert(DescribePixelFormat(window, 11, 40, &pfd) == 0);
   assert(DescribePixelFormat(window, 1, 40, &pfd) == 10);
   for (int n = 1; n <= 10; n++) {
     assert(DescribePixelFormat(window, n, 40, &pfd) == 10);

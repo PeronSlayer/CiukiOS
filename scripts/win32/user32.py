@@ -16,7 +16,8 @@ MINUS_ONE_FAILURES = {
     'ImmGetCompositionStringW',
     'PropertySheetW',
     'GetMessageW', 'VkKeyScanW', 'VkKeyScanExW', 'DialogBoxParamA', 'DialogBoxIndirectParamA',
-    'ChangeDisplaySettingsA', 'ChangeDisplaySettingsW', 'WaitForInputIdle', 'GetMenuState',
+    'ChangeDisplaySettingsA', 'ChangeDisplaySettingsW', 'ChangeDisplaySettingsExW',
+    'WaitForInputIdle', 'GetMenuState',
     'GetMenuItemCount', 'GetMenuItemID', 'CheckMenuItem', 'EnableMenuItem',
 }
 

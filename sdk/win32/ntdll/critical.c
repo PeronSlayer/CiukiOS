@@ -39,6 +39,12 @@ BOOLEAN W32API RtlTryEnterCriticalSection(RTL_CRITICAL_SECTION *c) {
     }
     return 0;
 }
+BOOLEAN W32API RtlIsCriticalSectionLockedByThread(RTL_CRITICAL_SECTION *c) {
+    const struct w32_services *s = w32_get_services();
+    return c && s && s->thread_id &&
+        __atomic_load_n(&c->OwningThread, __ATOMIC_ACQUIRE) == s->thread_id(s->opaque) &&
+        c->RecursionCount > 0;
+}
 /* fx-exitproc: the thread running ExitProcess's DLL_PROCESS_DETACH, set
  * after the kernel terminated every other thread (CiukiProcessExit). */
 static volatile ULONG exit_thread;

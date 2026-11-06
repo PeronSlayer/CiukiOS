@@ -1,0 +1,371 @@
+{
+  "archive_sha256": "c5e0b3f5f7efafb30e9cd4d9c624b85c583171d33549d933cd3402f341ac3601",
+  "audit": {
+    "core_pe_sha256": {
+      "advapi32.dll": "f1d540c81bd09734c1776f90bc84ace35e658d0d4a7ca284fecebc3ba0fb5609",
+      "avifil32.dll": "1ce3ed18e81bb43d21a066b9bed844194cebafe139463b9288a4fb777261d206",
+      "ciukishell.dll": "42c61cfe483bd28e8aa8dd68cad47c1e130804508027d622a728f67e2fdd2927",
+      "comctl32.dll": "8d7eb0beb67752e31f5ff2bc5d51cebd0e1da19d496a029dcefec0909143d1e3",
+      "comdlg32.dll": "859b99b4b82f4aa5bfe8cd8586c1d7743fc4c92131777990aef2561cbce79c8c",
+      "crtdll.dll": "1c56dd2bb2f3de7bc972924b8beaa6dad647c77bc09f5a6a915006344aeb36b4",
+      "crypt32.dll": "76bfdc6da73e3bc910f00e5ee34b350ed21151ecf978f985e27217ae31ef34d9",
+      "cryptui.dll": "3f709d722b2e52845afa5fccfb15cd1335ac5df944ca840e61836da37a4b44dc",
+      "ddraw.dll": "aa661117a4c8f67fac831cfd2a939642a28bd0f9260bec06d33490a9d6e83d59",
+      "dhcpcsvc.dll": "d2ee33b12c752866a87ba40579cddc86334525b7cef28bc4d5acd3eb9fd14459",
+      "dinput.dll": "8774b306f8f49922f4802f5b8d35e8021a99876e17b44a388aa10dc6425414fa",
+      "dinput8.dll": "2f7c127cf05f1dee4a051293ad8b4aeb8c84f966063aefddc5832fdbad58f49d",
+      "dplayx.dll": "5ba9965df79b392af4606b94956ae6fdbab4e7e4284898b4e5a813d61e1ea98b",
+      "dsetup.dll": "097508d230eea47cad5a259ecd53e513b54ffb0f1aa69af6592336e7ebaac949",
+      "dsetup32.dll": "09c1b854bca382c0ca2fb867ffb0335b4eba63aa705bd56cfb6d92f87e233dd1",
+      "dsound.dll": "bfa698f238939bd6807041decfcc28302f92c2500db1ccccfbb1870e990bcf79",
+      "gdi32.dll": "7cac6b3232a54a1a48dec787de0ca51ff0ad9d085d4ea51edfa2cdff08c35083",
+      "gdiplus.dll": "4c29142d12dad8e02b2dae68e56c148b6a1b2686b25a0fba245acbb7017969ef",
+      "glu32.dll": "e571f828dc7d0a6283a5a33f1f82e1fd0d5a5f97e3c887ec30d2cae1c0efc867",
+      "iccvid.dll": "944389fd624b18f492e4810540fe80a7f8a9d3b789157395a89705cae7f84540",
+      "imaadp32.acm": "8cd824bccabea2a75707254296ad91fb58cfcf42337dd2d362450a465f41b63e",
+      "imm32.dll": "e3a5eaeb4209e156eb9cd6dde39ac297255c6a23fa49aa5d864e539b97df2724",
+      "iphlpapi.dll": "5c3a310309fc8276b63802f6f793a15059b9e2430de2bd41355263d32eba5d73",
+      "kernel32.dll": "335139f36fb2f96ba3bdabadd4d4c707d1c2b56b5d6f46d37a8b267f53f58b40",
+      "lz32.dll": "1e7e8dd8a9e4a57646395f0fbc20977bd2e4888e7137f6fe97d6b8beeb1b2dcb",
+      "mciavi32.dll": "59f895d912d0e424c1ffcf7ceb9e83356e3eb6a1f9cc11d2e9a49fb304fc36e7",
+      "mlang.dll": "e12cb843362af6f1ed436d49424b3598b13be0b877122a65fb2cb0fa6870dfa2",
+      "mpr.dll": "6f9bf6248a70caeb0e6d40f7b2377546bfeca48fe1c5d0c91f9f700fdc81123b",
+      "msacm32.dll": "1f34c1bbd4704a9be2c33dfe70ed20f80767ceb5232478b0f312eb499a73bf53",
+      "msadp32.acm": "3dd096988ae633ad7affb32639febaf8d91f0ecd29cc7e77239f22cec8b426e1",
+      "msrle32.dll": "d722f13a1ec5126041e30a046216ce9af06ea3a530ad33d06b78f7ce205f82b2",
+      "msvfw32.dll": "1b02ea6ce95871d777f2b12f9faa1a22924ca8d600c785298a1d02863ae2c277",
+      "msvidc32.dll": "3bd3feac2f74917d9824cedf646d7614d74e2858e2d8dbfd8daf1e328dcd2026",
+      "ntdll.dll": "4775c584af602fe8565dff2d7e646afb41389588468fab36374be95b32dc7d1f",
+      "ole32.dll": "f41cd7a4e60118f32d455140bc25d073006dc62f31d5e076b1102f08338ea532",
+      "opengl32.dll": "7deaa25af7d36a5dcadacc3b2822eb4629fd9b37baa329f1775c7781f5ec77bc",
+      "secur32.dll": "3ad926d21c67db4c93ebdc1903744b5c284495635c0cdaeb4c114c1f14aceb57",
+      "shdocvw.dll": "e92013610b09e3e04ef74f6292733a78e2ea6ea61d27961bed431e56acbe76cf",
+      "shell32.dll": "0eb583699e3f5395c011a306f0f9cbce1ea3e4e12dca7e87d8ca870e9f7ca765",
+      "urlmon.dll": "011ac273b2970cb885679f8bbb504eab5d38269c92c9c49dfb418990ceaf0a14",
+      "user32.dll": "69d94677803a3353fb4197c49f71595bd4bdd4f9fd18537bb0bbfc0e59aeaa0b",
+      "uxtheme.dll": "ad72d1b7e7ebc6094c5e2b0b89809b20e3ba5428a01e65eafee46a494fe6aea3",
+      "version.dll": "41c2ee52c2fc5a75c723a8c0c9abbf9507447aaf3eefd4fd01eb2b77364a1ffa",
+      "windowscodecs.dll": "025f9a835841975eafc78205a42921b4bd0f39923bc443f3bad8b7679cb3c59d",
+      "winmm.dll": "9046e8543f455e7a3259794920ca2884d895164199bcb1b77c90cfda732789c7",
+      "winspool.drv": "5c0acac9dba5f495f335ea2f406d2b5875d48742dcb611b5f3a3f7a3ec42a8b0",
+      "wintrust.dll": "23c01f79172883acdaee8b518a80ade7d2f8c1318c9f69294d84413886c8d675",
+      "ws2_32.dll": "1364fea739c42f1ce43fe61c32bf38aa3d831f31d5de6d9cf5d141b1ee54e132",
+      "wsock32.dll": "f14388f655f7c9718bd4b9a32db4f5a558eb19647a7eb1d78d9c5865f399e7f8"
+    },
+    "import_closure_passed": true,
+    "imports": {
+      "d3d8.dll": {
+        "eager_missing": 0,
+        "forwarders": 0,
+        "forwarders_unresolved": [],
+        "imports": {
+          "kernel32.dll": {
+            "missing": [],
+            "present": 7,
+            "required": 7
+          },
+          "msvcrt.dll": {
+            "missing": [],
+            "present": 19,
+            "required": 19
+          },
+          "wined3d.dll": {
+            "missing": [],
+            "present": 144,
+            "required": 144
+          }
+        }
+      },
+      "d3d9.dll": {
+        "eager_missing": 0,
+        "forwarders": 0,
+        "forwarders_unresolved": [],
+        "imports": {
+          "kernel32.dll": {
+            "missing": [],
+            "present": 11,
+            "required": 11
+          },
+          "msvcrt.dll": {
+            "missing": [],
+            "present": 21,
+            "required": 21
+          },
+          "wined3d.dll": {
+            "missing": [],
+            "present": 175,
+            "required": 175
+          }
+        }
+      },
+      "ddraw.dll": {
+        "eager_missing": 0,
+        "forwarders": 0,
+        "forwarders_unresolved": [],
+        "imports": {
+          "advapi32.dll": {
+            "missing": [],
+            "present": 3,
+            "required": 3
+          },
+          "gdi32.dll": {
+            "missing": [],
+            "present": 11,
+            "required": 11
+          },
+          "kernel32.dll": {
+            "missing": [],
+            "present": 21,
+            "required": 21
+          },
+          "msvcrt.dll": {
+            "missing": [],
+            "present": 20,
+            "required": 20
+          },
+          "user32.dll": {
+            "missing": [],
+            "present": 14,
+            "required": 14
+          },
+          "wined3d.dll": {
+            "missing": [],
+            "present": 131,
+            "required": 131
+          }
+        }
+      },
+      "wined3d.dll": {
+        "eager_missing": 0,
+        "forwarders": 0,
+        "forwarders_unresolved": [],
+        "imports": {
+          "advapi32.dll": {
+            "missing": [],
+            "present": 3,
+            "required": 3
+          },
+          "gdi32.dll": {
+            "missing": [],
+            "present": 19,
+            "required": 19
+          },
+          "kernel32.dll": {
+            "missing": [],
+            "present": 54,
+            "required": 54
+          },
+          "msvcrt.dll": {
+            "missing": [],
+            "present": 63,
+            "required": 63
+          },
+          "ntdll.dll": {
+            "missing": [],
+            "present": 8,
+            "required": 8
+          },
+          "opengl32.dll": {
+            "missing": [],
+            "present": 47,
+            "required": 47
+          },
+          "user32.dll": {
+            "missing": [],
+            "present": 52,
+            "required": 52
+          }
+        }
+      }
+    },
+    "missing": [],
+    "qualified": false,
+    "upper_pe_sha256": {
+      "advpack.dll": "bcd9c814631ba3278a1ea9a9e2ab6ab24118194df6381ec0474ce3c2ec2e8cea",
+      "cabinet.dll": "64b049e00ddfeb1881f674d40e03420e7cb445d2cd1caac675162e5f3dff726a",
+      "combase.dll": "3dc27ea3f48ede460f95ba0ecf03e979748e3a60896a104f237c17e0c0b12cff",
+      "comctl32.dll": "2a53a0928333182841b15f7395b8db48a01b9016a2194e420f7c29780b6b212b",
+      "comdlg32.dll": "88dc12a9b05acf4006b2bd87c0ac02b04558fe62e7985066563a499e2063f160",
+      "coml2.dll": "a503cc5b92f4bd1e3fb10fd88ef8e0ebf2cab7ad9ec4a03ff01a8eae8edd4045",
+      "dplay.dll": "781fc1f42428ae067cf67a8ac93e5a54a197ab21242c6fdb10b9982ae91f0644",
+      "dplayx.dll": "70af7c0a6f4e47fc0aed5c6edf263f732648631974649d91de72d5cd9d20924d",
+      "dpwsockx.dll": "c308629e8b22bbd05a91291fd5d507e3fbf2f6e317ff8a9ab52db97eab8268c6",
+      "imm32.dll": "a324dd082d0accc61198d88f29566f72708cfd717217722caba42fd7ee9e0a9c",
+      "msvcrt.dll": "8161d40c05af35d2ca99ced2c4d4cead51b3a11d12104fb2ada2e22d67c89967",
+      "ole32.dll": "af5a3bd5db02edd9747d383e515f0cd66fa309dd9b7d4e606d9746b79ef612ea",
+      "oleaut32.dll": "83d80452bdb4c017ab938cb9d737ebe136b4e82d99b11bcb7615162c22cadee8",
+      "oledlg.dll": "4ea51ccd43084b663556235711ee96a168909f6f1f16e5d17856d3663b55f72e",
+      "riched20.dll": "c29478a4fa6a9dbde02f20421742de80f5f724f1a056a2e57c7f9568e75798f4",
+      "riched32.dll": "f90eb4347ef58b55ad10986295bdc41b5cfaec7158459d172c1aabbcb0339293",
+      "rpcrt4.dll": "49ef1848edb7a8b6ea3f5a3087c76581495f02e80e15fbb8b87a6be657d7ecb2",
+      "setupapi.dll": "7ca99e8f76aef0f9ae33da81c35115afee7421262e3186d3e7b7eeb18b9a887d",
+      "shcore.dll": "c0a9ea8c303f6f6ef299527426d1175c2b4cbf0371eb9e24570b99a2e8ff69a6",
+      "shell32.dll": "0b371c8d0ca931e546e6ac390a5498089aaa5617caa4dbac4e0e64c39552f4fe",
+      "shlwapi.dll": "f0519aad6c7fca0a66b28f7da043bb58a0ff09afee0f4b3c6c94752779a00c12",
+      "wininet.dll": "50a55e749b5e723d39efb084f582949fec7af078b4f675e12b3868f268716190"
+    },
+    "w21_bound": [
+      {
+        "importer": "wined3d.dll",
+        "kind": "import",
+        "linked": "kernel32.dll",
+        "name": "SetThreadDescription",
+        "provider": "kernel32.dll",
+        "status": "W21 typed failure",
+        "symbol": "SetThreadDescription"
+      }
+    ]
+  },
+  "base_region": [
+    1962934272,
+    1979711488
+  ],
+  "cflags": "-O2 -g0 -march=pentiumpro -mno-sse -mno-sse2 -mno-mmx -fno-ident",
+  "dlls": {
+    "d3d8.dll": {
+      "base": 1965424640,
+      "file_bytes": 131072,
+      "license": "LGPL-2.1-or-later",
+      "memory": {
+        "private_cow_commitment_pages": 2,
+        "reserved_image_pages": 32,
+        "shared_seed_pages": 32,
+        "startup_committed_pages_model": 34
+      },
+      "qualified": false,
+      "sha256": "e67cf4f945d1019fa57f191293a5a14923a6f0778f2ee43588778d5966913f8f",
+      "size_of_image": 131072,
+      "wine_reused": true
+    },
+    "d3d9.dll": {
+      "base": 1965555712,
+      "file_bytes": 167936,
+      "license": "LGPL-2.1-or-later",
+      "memory": {
+        "private_cow_commitment_pages": 2,
+        "reserved_image_pages": 41,
+        "shared_seed_pages": 41,
+        "startup_committed_pages_model": 43
+      },
+      "qualified": false,
+      "sha256": "206ea42bd2ebcb9a35ced77d8757a2ba917fc9919fea5a06145da86a626ca0fa",
+      "size_of_image": 167936,
+      "wine_reused": true
+    },
+    "ddraw.dll": {
+      "base": 1965752320,
+      "file_bytes": 364544,
+      "license": "LGPL-2.1-or-later",
+      "memory": {
+        "private_cow_commitment_pages": 2,
+        "reserved_image_pages": 89,
+        "shared_seed_pages": 89,
+        "startup_committed_pages_model": 91
+      },
+      "qualified": false,
+      "sha256": "30bc151fd0d9141dd0fb0162b75a807e319453350d573c271fc17bf0f17350e4",
+      "size_of_image": 364544,
+      "wine_reused": true
+    },
+    "wined3d.dll": {
+      "base": 1962934272,
+      "file_bytes": 2449408,
+      "license": "LGPL-2.1-or-later",
+      "memory": {
+        "private_cow_commitment_pages": 10,
+        "reserved_image_pages": 606,
+        "shared_seed_pages": 598,
+        "startup_committed_pages_model": 608
+      },
+      "qualified": false,
+      "sha256": "1c7f559fa42fe17472938c8c4e56718ce8c55078088257cf469794c9d5def302",
+      "size_of_image": 2482176,
+      "wine_reused": true
+    }
+  },
+  "filters": {
+    "0006-shell32-icon-trim.json": {
+      "bytes_after": 357298,
+      "bytes_before": 1776519,
+      "images_after": 235,
+      "images_before": 430
+    }
+  },
+  "gl_requirements": {
+    "extensions": [
+      "GL_ARB_fragment_shader",
+      "GL_ARB_shading_language_100",
+      "GL_ARB_vertex_shader",
+      "GL_EXT_framebuffer_object"
+    ],
+    "glsl": [
+      1,
+      20
+    ],
+    "texture_alternatives": [
+      "GL_ARB_texture_non_power_of_two",
+      "normalized texrect"
+    ]
+  },
+  "identical_runs": 2,
+  "ldflags": "--no-default-config -Wl,-timestamp:0",
+  "memory_model": "Cold section-store header/raw seed page union; writable COW commitment promises counted separately, not resident pages. Excludes DllMain heaps, page tables, metadata and other modules; not guest RSS or a whole-system 128 MiB fit result.",
+  "modules": [
+    "wined3d",
+    "d3d8",
+    "d3d9",
+    "ddraw"
+  ],
+  "notices": {
+    "AUTHORS": "fe43e15c714a48a051759b8f928cd1fc0678b8f611a60f3a63afe714e68749c0",
+    "COPYING.LIB": "e237fa56668030e928551ddd60f05df5fe957f75eab874bbd017e085ed722e7c",
+    "LICENSE": "62ee29c6334de7719922090246c7377d20ed941b4a5903486a7652b45c0affc0",
+    "SOURCE-OFFER.txt": "7b8b9fd9d1b90dc7cf9df82523a27291d7adf8350def12fd5a06c080357ca58d",
+    "musl-COPYRIGHT.txt": "f9bc4423732350eb0b3f7ed7e91d530298476f8fec0c6c427a1c04ade22655af",
+    "vkd3d-AUTHORS.txt": "bdb8193da040d5748b991c9edf53d44895c21e1b6e6069a4c2268e700b442f97",
+    "vkd3d-COPYING.txt": "02a0f51700a3e09d41ca61759ea80054595a89a8e66383acec6df3e6c3300df8"
+  },
+  "patches": {
+    "0001-in-process-rpc-only.patch": "579a606cb07ec8f91404a2728e65af36a6bd95ef335968a52d5fb272c215ecbf",
+    "0002-disable-rpcss-activation.patch": "93a93e66fb2434bfc397bacd1b0a5c64eb1ca946e9ed98ecf0e522aeb6e022e0",
+    "0003-setupdi-unsupported.patch": "1c92e3ce44705942df5d719b883c63bfac3c611be0d604ae93ae663d9b2b2436",
+    "0004-single-msvcrt-crt.patch": "dbb16d028322a51c3270543214f1c0a0864ca821657d4b8a4ced3f8655c444e7",
+    "0005-builtin-region-base.patch": "f35d63a7a96108f60f8aa1c6d795172cd13d6ba07e452869f6d528b8cb2a9de0",
+    "0006-shell32-icon-trim.json": "48157747e1c418e99e1484303f920fab644696f63b8e08695727c405b0d97d0c",
+    "0007-kernelbase-retarget.patch": "4de38f4475f23eea73877b4a6ab13203a57cfb7be4df845c95e57241e32be0dd",
+    "0008-kernelbase-compile-in.patch": "3cc7558345be2bdc19182c63020a6435c9a346aefc2e33674485622651bf739f",
+    "0009-shell32-wine-private-calls.patch": "7ad67fb7f42f39aff801fbf355b7e1ef4ae24e8ab9461529971a3bd96df56eca",
+    "0010-msvcrt-sbcs-code-page.patch": "f8a8a9fd32068f1178b327a4f6b727a0319ad6104ceb5750f6d0bd3e7c442870",
+    "0011-directplay-lan.patch": "bfd3ed25ec82479e9b195f4c2abafc2dd1445948ddbc12ecf3e07a13322f66eb",
+    "0012-directplay-lobby.patch": "7a48280f6b928187c8dc74f8bb4ccf6856dec440a22cd67e23f46387cfd24383",
+    "0013-directplay-enumeration.patch": "fa3d13ff507e75f0b7f549ff65cdd9ac251b486532f3eb569988b4655d4d8415",
+    "0014-directplay-ipx.patch": "694344d687101098795630d37a30d60516525964e1788e891597d9e6877da7e1",
+    "0015-directplay-lobby-lifetime.patch": "28699775c3b60229d60d046dcedad1136675c325f0fc9a9a9bf4fcda6ad218c8",
+    "0016-wininet-no-tls.patch": "5b23e05c89226401e3877b34dead46cb256669502e5a21a26f5215b65ad85ebb",
+    "0017-comdlg32-mru-multiselect.patch": "d66d725f5f7e4bb604b968ac894fb8237dd1184884f7e2ad64b8ed6ed382ea2d",
+    "0018-directplay-lobby-messages.patch": "7697e6f3262c7dcdf6bb3801e0842ee0bde5dba7d32763bb81598f830e21a534",
+    "0019-direct3d-msvcrt.patch": "350bf82debf03b9a71e475c88a6e212ce9eac34f3c4baffa94cd42c1ed0997c0",
+    "0020-direct3d-c99-math.patch": "286ab931f3259d2901accd61b9de9108533fb685b2091fb50bcb46daacac88f4",
+    "0021-direct3d-win98-display.patch": "68af62cfbd795b5849c242662a13f665f2eeb913fe9b7bb31856056602de7fc3",
+    "0022-ciuki-fixed-function-gl.patch": "c8d3afa0490c7e06a507e7b06b3a533677f42221d1772cfcb30128143c53c885"
+  },
+  "qualification": "GL 1.1 fixed-function adapter implemented; native Wine COM/software and Savage-model evidence in docs/validation/fx-bc-d3d.md; PE32 and physical qualification remain separate gates.",
+  "qualified": false,
+  "reproducibility": "Final PE bytes and build inputs; intermediate archives are not reproducibility products.",
+  "schema": 1,
+  "status": "PE build evidence only; import/load gates required",
+  "strip": "llvm-objcopy --strip-all",
+  "symbol_audit": {
+    "coalescible_constants": 7715,
+    "duplicates": [],
+    "libraries": {
+      "dlls/winecrt0/i386-windows/libwinecrt0.a": "bd090b763fce6e2a41e1c2f08a058eb32882f85e1d6804de458a4b40919cde83",
+      "libs/dxguid/i386-windows/libdxguid.a": "47eac49909795cb530b5ad527abe082cb7ad84b2a2fd81453cbf321b3b39e384",
+      "libs/musl/i386-windows/libmusl.a": "69fca7e8a3eb0d9e538f4ba433db7c0d31686df1ef4856206ce9149ca1b418b4",
+      "libs/uuid/i386-windows/libuuid.a": "987a93aeded2c59d68c4411b2c92ad1fe2fd00a3d76349b4db6650c7b7db38b7",
+      "libs/vkd3d/i386-windows/libvkd3d.a": "7acdf9a59c84e7271bb65e87d45f808a02130d9d558bd0dd92b9e3a92b418e97"
+    },
+    "strong_external_symbols": 4198
+  },
+  "wine_commit": "b073859675060c9211fcbccfd90e4e87520dc2c2"
+}

@@ -57,7 +57,12 @@ static PIXELFORMATDESCRIPTOR describe(int n,unsigned accelerated) {
 int W32API DescribePixelFormat(HDC h, int n, unsigned size,
                                PIXELFORMATDESCRIPTOR *out) {
   GDI_GUARD;
-  if (!gdi_dc(h) || n < 1 || n > FORMAT_COUNT)
+  if (!gdi_dc(h))
+    return 0;
+  /* A NULL descriptor asks only for the count (WineD3D uses index zero). */
+  if (!out)
+    return FORMAT_COUNT;
+  if (n < 1 || n > FORMAT_COUNT)
     return 0;
   if (out) {
     if (size < 40)

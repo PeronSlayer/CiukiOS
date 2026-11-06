@@ -1,0 +1,94 @@
+CiukiOS Wine 10.0: Direct3D candidates use the system MSVCRT
+Pinned base: b073859675060c9211fcbccfd90e4e87520dc2c2
+LGPL-2.1-or-later. See ../LICENSE, ../AUTHORS and ../SOURCE-OFFER.txt.
+The graphics candidate recipe uses the Windows 98 CRT, as the P4 set does.
+No GL capability checks or rendering paths are removed.
+Compile VKD3D and the bundled musl against MSVCRT as well. Link the bundled
+musl C99 math implementations for VKD3D's constant folding. Supply the two
+float declarations hidden by the legacy CRT headers. Array growth already
+knows the old logical size; realloc and an explicit zero of the added tail
+preserve that helper's zero-initialization contract without _recalloc.
+
+--- a/dlls/wined3d/Makefile.in
++++ b/dlls/wined3d/Makefile.in
+@@ -1,6 +1,6 @@
+ MODULE    = wined3d.dll
+ IMPORTLIB = wined3d
+-IMPORTS   = $(VKD3D_PE_LIBS) dxguid opengl32 user32 gdi32 advapi32
++IMPORTS   = $(VKD3D_PE_LIBS) dxguid opengl32 user32 gdi32 advapi32 msvcrt musl
+ EXTRAINCL = $(VKD3D_PE_CFLAGS)
+ 
+ SOURCES = \
+--- a/dlls/d3d8/Makefile.in
++++ b/dlls/d3d8/Makefile.in
+@@ -1,6 +1,6 @@
+ MODULE    = d3d8.dll
+ IMPORTLIB = d3d8
+-IMPORTS   = dxguid uuid wined3d
++IMPORTS   = dxguid uuid wined3d msvcrt
+ 
+ SOURCES = \
+ 	buffer.c \
+--- a/dlls/d3d9/Makefile.in
++++ b/dlls/d3d9/Makefile.in
+@@ -1,6 +1,6 @@
+ MODULE    = d3d9.dll
+ IMPORTLIB = d3d9
+-IMPORTS   = dxguid uuid wined3d
++IMPORTS   = dxguid uuid wined3d msvcrt
+ 
+ SOURCES = \
+ 	buffer.c \
+--- a/dlls/ddraw/Makefile.in
++++ b/dlls/ddraw/Makefile.in
+@@ -1,6 +1,6 @@
+ MODULE    = ddraw.dll
+ IMPORTLIB = ddraw
+-IMPORTS   = dxguid uuid wined3d user32 gdi32 advapi32
++IMPORTS   = dxguid uuid wined3d user32 gdi32 advapi32 msvcrt
+ 
+ SOURCES = \
+ 	clipper.c \
+--- a/libs/vkd3d/Makefile.in
++++ b/libs/vkd3d/Makefile.in
+@@ -1,4 +1,5 @@
+ EXTLIB    = libvkd3d.a
++IMPORTS   = msvcrt
+ EXTRAINCL = $(VKD3D_PE_CFLAGS) -I$(srcdir)/include/private -I$(srcdir)/libs/vkd3d -I$(srcdir)/libs/vkd3d-shader
+ EXTRADEFS = \
+ 	-DWINE_NO_NAMELESS_EXTENSION \
+--- a/libs/musl/Makefile.in
++++ b/libs/musl/Makefile.in
+@@ -1,4 +1,5 @@
+ EXTLIB    = libmusl.a
++IMPORTS   = msvcrt
+ EXTRAINCL = -I$(srcdir)/src/internal -I$(srcdir)/arch/generic
+ EXTRADEFS = -D_ACRTIMP= -D_NO_CRT_MATH_INLINE
+ 
+--- a/dlls/wined3d/utils.c
++++ b/dlls/wined3d/utils.c
+@@ -6753,10 +6753,11 @@
+     if (new_capacity < count)
+         new_capacity = count;
+ 
+-    new_elements = _recalloc(*elements, new_capacity, size);
++    new_elements = realloc(*elements, new_capacity * size);
+     if (!new_elements)
+         return FALSE;
+ 
++    memset((char *)new_elements + *capacity * size, 0, (new_capacity - *capacity) * size);
+     *elements = new_elements;
+     *capacity = new_capacity;
+     return TRUE;
+--- a/libs/vkd3d/libs/vkd3d-shader/hlsl_constant_ops.c
++++ b/libs/vkd3d/libs/vkd3d-shader/hlsl_constant_ops.c
+@@ -23,5 +23,9 @@
+ #include "hlsl.h"
+ 
++/* Implemented by the bundled musl, absent from the legacy MSVCRT headers. */
++float __cdecl fmaxf(float, float);
++float __cdecl fminf(float, float);
++
+ static bool fold_abs(struct hlsl_ctx *ctx, struct hlsl_constant_value *dst,
+         const struct hlsl_type *dst_type, const struct hlsl_ir_constant *src)
+ {

@@ -70,7 +70,8 @@ class GLTests(unittest.TestCase):
  def setUpClass(cls):
   cls.build(sanitize=True)
  @classmethod
- def build(cls,sanitize,profile=True,gamma_hooks=True,kernel_family="savage",ubsan=False):
+ def build(cls,sanitize,profile=True,gamma_hooks=True,kernel_family="savage",ubsan=False,
+           extra_sources=(),extra_flags=(),extra_link_flags=()):
   family=KERNEL_FAMILIES[kernel_family]
   out=ROOT/'build/host/win32/gl';out.mkdir(parents=True,exist_ok=True);cls.out=out
   spec=importlib.util.spec_from_file_location('glbuild',ROOT/'sdk/libgl/build.py');gl=importlib.util.module_from_spec(spec);spec.loader.exec_module(gl)
@@ -94,11 +95,13 @@ class GLTests(unittest.TestCase):
   units += [ROOT/'src/kernel/drivers/video'/n for n in video_units]
   units += [ROOT/n for n in family.get('support_sources',())]
   units += [ROOT/'src/kernel/lib/fmt.c']
+  units += [Path(p) for p in extra_sources]
   cls.binary=out/(('engine' if sanitize else 'benchmark')+('' if gamma_hooks else '-no-gamma')+('' if kernel_family=='savage' else '-'+family['name']))
   flags=['-std=c17','-D_GNU_SOURCE','-DW32_HOST_MODEL','-O2','-g','-ffp-contract=off','-Wall','-Wextra','-Werror','-Wno-unused-function','-fno-vectorize','-fno-slp-vectorize','-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'sdk/libgl/vendor/include')]
   flags+=['-I'+str(ROOT/'src/kernel/include'),'-I'+str(ROOT/'tests/host'),'-I'+str(out)]
   if family['define']:flags+=['-D'+family['define']]
   flags+=['-D'+define for define in family.get('extra_defines',())]
+  flags+=list(extra_flags)
   if sanitize or ubsan:flags+=['-fsanitize='+('address,undefined' if sanitize else 'undefined'),'-fno-sanitize-recover=all']
   if profile:flags+=['-DSW_PROFILE']
   if not gamma_hooks:flags+=['-DGL_TEST_NO_GAMMA']
@@ -114,7 +117,7 @@ class GLTests(unittest.TestCase):
   subprocess.run(['clang',*flags,'-include',str(HERE/'aliases.h'),'-c',
     str(ROOT/'src/probes/win32_gl/glu.c'),'-o',str(glu_fixture)],check=True)
   units += [glu_fixture]
-  subprocess.run(['clang',*flags,*map(str,units),str(lib),'-lm','-pthread','-o',str(cls.binary)],check=True)
+  subprocess.run(['clang',*flags,*map(str,units),str(lib),'-lm','-pthread',*extra_link_flags,'-o',str(cls.binary)],check=True)
   # The differential oracle includes the authored scalar backend, with every
   # external definition renamed. Audit the linked symbol table for collisions.
   nm=subprocess.check_output(['nm','--defined-only',str(cls.binary)],text=True)

@@ -26564,6 +26564,12 @@
       "symbol": "IsBadWritePtr"
     }
   ],
+  "direct3d_candidates": {
+    "qualified": false,
+    "recipe": "scripts/win32/build-wine-dlls.sh --d3d-build",
+    "record": "config/wine-d3d.json",
+    "status": "fx-bc-d3d round 3: GL 1.1 fixed-function renderer and real Wine native host D3D7/8/9 checks pass on software/Savage model; separate PE32/physical qualification gates remain"
+  },
   "dlls": {
     "advpack.dll": {
       "base": 1954873344,

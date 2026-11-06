@@ -1,0 +1,360 @@
+From: CiukiOS contributors
+Subject: [PATCH] WineD3D: use the Windows 98 display and GDI presentation path
+
+Keep the Wine 10 renderer and wrapper ABI, but do not require WDDM
+objects unavailable on a Windows 98 style display system. Actual outputs
+are enumerated by USER, modes retain the presenter lease, and downloaded
+backbuffers use GDI DIB presentation. DXGI exclusive ownership is refused.
+
+--- a/dlls/wined3d/directx.c
++++ b/dlls/wined3d/directx.c
+@@ -76,83 +76,42 @@
+ 
+ void CDECL wined3d_output_release_ownership(const struct wined3d_output *output)
+ {
+-    D3DKMT_SETVIDPNSOURCEOWNER set_owner_desc = {0};
+-
++    /* No WDDM ownership objects on Windows 98. D3D7/8/9 release their real
++     * presenter lease by restoring the mode through USER. */
+     TRACE("output %p.\n", output);
+-
+-    set_owner_desc.hDevice = output->kmt_device;
+-    D3DKMTSetVidPnSourceOwner(&set_owner_desc);
+-}
++}
++
+ 
+ HRESULT CDECL wined3d_output_take_ownership(const struct wined3d_output *output, BOOL exclusive)
+ {
+-    D3DKMT_SETVIDPNSOURCEOWNER set_owner_desc;
+-    D3DKMT_VIDPNSOURCEOWNER_TYPE owner_type;
+-    NTSTATUS status;
+-
+-    TRACE("output %p, exclusive %#x.\n", output, exclusive);
+-
+-    owner_type = exclusive ? D3DKMT_VIDPNSOURCEOWNER_EXCLUSIVE : D3DKMT_VIDPNSOURCEOWNER_SHARED;
+-    set_owner_desc.pType = &owner_type;
+-    set_owner_desc.pVidPnSourceId = &output->vidpn_source_id;
+-    set_owner_desc.VidPnSourceCount = 1;
+-    set_owner_desc.hDevice = output->kmt_device;
+-    status = D3DKMTSetVidPnSourceOwner(&set_owner_desc);
+-
+-    switch (status)
+-    {
+-        case STATUS_GRAPHICS_VIDPN_SOURCE_IN_USE:
+-            return DXGI_ERROR_NOT_CURRENTLY_AVAILABLE;
+-        case STATUS_INVALID_PARAMETER:
+-            return E_INVALIDARG;
+-        case STATUS_PROCEDURE_NOT_FOUND:
+-            return E_NOINTERFACE;
+-        case STATUS_SUCCESS:
+-            return S_OK;
+-        default:
+-            FIXME("Unhandled error %#lx.\n", status);
+-            return E_FAIL;
+-    }
+-}
++    /* This is the DXGI output-ownership interface, not the D3D7/8/9
++     * fullscreen mode path. Do not manufacture a WDDM exclusive owner. */
++    TRACE("output %p, exclusive %d.\n", output, exclusive);
++    return exclusive ? E_NOINTERFACE : S_OK;
++}
++
+ 
+ static void wined3d_output_cleanup(const struct wined3d_output *output)
+ {
+-    D3DKMT_DESTROYDEVICE destroy_device_desc;
+-
+     TRACE("output %p.\n", output);
+-
+-    destroy_device_desc.hDevice = output->kmt_device;
+-    D3DKMTDestroyDevice(&destroy_device_desc);
+-}
++}
++
+ 
+ static HRESULT wined3d_output_init(struct wined3d_output *output, unsigned int ordinal,
+         struct wined3d_adapter *adapter, const WCHAR *device_name)
+ {
+-    D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME open_adapter_desc;
+-    D3DKMT_CREATEDEVICE create_device_desc = {{0}};
+-    D3DKMT_CLOSEADAPTER close_adapter_desc;
+-
+-    TRACE("output %p, device_name %s.\n", output, wine_dbgstr_w(device_name));
+-
+-    lstrcpyW(open_adapter_desc.DeviceName, device_name);
+-    if (D3DKMTOpenAdapterFromGdiDisplayName(&open_adapter_desc))
++    DEVMODEW mode = {.dmSize = sizeof(mode)};
++    if (ordinal || !EnumDisplaySettingsExW(device_name, ENUM_CURRENT_SETTINGS, &mode, 0))
+         return E_INVALIDARG;
+-    close_adapter_desc.hAdapter = open_adapter_desc.hAdapter;
+-    D3DKMTCloseAdapter(&close_adapter_desc);
+-
+-    create_device_desc.hAdapter = adapter->kmt_adapter;
+-    if (D3DKMTCreateDevice(&create_device_desc))
+-        return E_FAIL;
+-
+     output->ordinal = ordinal;
+     lstrcpyW(output->device_name, device_name);
+     output->adapter = adapter;
+     output->screen_format = WINED3DFMT_UNKNOWN;
+-    output->kmt_device = create_device_desc.hDevice;
+-    output->vidpn_source_id = open_adapter_desc.VidPnSourceId;
+-
++    output->kmt_device = 0;
++    output->vidpn_source_id = 0;
+     return WINED3D_OK;
+ }
++
+ 
+ /* Adjust the amount of used texture memory */
+ UINT64 adapter_adjust_memory(struct wined3d_adapter *adapter, INT64 amount)
+@@ -175,15 +134,12 @@
+ 
+ void wined3d_adapter_cleanup(struct wined3d_adapter *adapter)
+ {
+-    D3DKMT_CLOSEADAPTER close_adapter_desc;
+     unsigned int output_idx;
+ 
+     for (output_idx = 0; output_idx < adapter->output_count; ++output_idx)
+         wined3d_output_cleanup(&adapter->outputs[output_idx]);
+     free(adapter->outputs);
+     free(adapter->formats);
+-    close_adapter_desc.hAdapter = adapter->kmt_adapter;
+-    D3DKMTCloseAdapter(&close_adapter_desc);
+ }
+ 
+ ULONG CDECL wined3d_incref(struct wined3d *wined3d)
+@@ -1023,9 +979,7 @@
+         struct wined3d_video_memory_info *info)
+ {
+     static unsigned int once;
+-    D3DKMT_QUERYVIDEOMEMORYINFO query_memory_info;
+     struct wined3d_adapter_identifier adapter_id;
+-    NTSTATUS status;
+     HRESULT hr;
+ 
+     TRACE("adapter %p, node_idx %u, group %d, info %p.\n", adapter, node_idx, group, info);
+@@ -1034,20 +988,6 @@
+     {
+         WARN("Invalid memory segment group %#x.\n", group);
+         return E_INVALIDARG;
+-    }
+-
+-    query_memory_info.hProcess = NULL;
+-    query_memory_info.hAdapter = adapter->kmt_adapter;
+-    query_memory_info.PhysicalAdapterIndex = node_idx;
+-    query_memory_info.MemorySegmentGroup = (D3DKMT_MEMORY_SEGMENT_GROUP)group;
+-    status = D3DKMTQueryVideoMemoryInfo(&query_memory_info);
+-    if (status == STATUS_SUCCESS)
+-    {
+-        info->budget = query_memory_info.Budget;
+-        info->current_usage = query_memory_info.CurrentUsage;
+-        info->current_reservation = query_memory_info.CurrentReservation;
+-        info->available_reservation = query_memory_info.AvailableForReservation;
+-        return WINED3D_OK;
+     }
+ 
+     /* D3DKMTQueryVideoMemoryInfo() failed, fallback to fake memory info */
+@@ -3409,9 +3349,7 @@
+ BOOL wined3d_adapter_init(struct wined3d_adapter *adapter, unsigned int ordinal, const LUID *luid,
+         const struct wined3d_adapter_ops *adapter_ops)
+ {
+-    D3DKMT_OPENADAPTERFROMLUID open_adapter_desc;
+     unsigned int output_idx = 0, primary_idx = 0;
+-    D3DKMT_CLOSEADAPTER close_adapter_desc;
+     DISPLAY_DEVICEW display_device;
+     BOOL ret = FALSE;
+ 
+@@ -3419,25 +3357,13 @@
+     adapter->output_count = 0;
+     adapter->outputs = NULL;
+ 
+-    if (luid)
+-    {
+-        adapter->luid = *luid;
+-    }
+-    else
+-    {
+-        WARN("Allocating a random LUID.\n");
+-        if (!AllocateLocallyUniqueId(&adapter->luid))
+-        {
+-            ERR("Failed to allocate a LUID, error %#lx.\n", GetLastError());
+-            return FALSE;
+-        }
+-    }
+-    TRACE("adapter %p LUID %08lx:%08lx.\n", adapter, adapter->luid.HighPart, adapter->luid.LowPart);
+-
+-    open_adapter_desc.AdapterLuid = adapter->luid;
+-    if (D3DKMTOpenAdapterFromLuid(&open_adapter_desc))
++    /* One physical display, enumerated below. Its private identifier is
++     * stable across processes; it is not an allocated NT security LUID. */
++    if (ordinal || (luid && (luid->HighPart || luid->LowPart != 1)))
+         return FALSE;
+-    adapter->kmt_adapter = open_adapter_desc.hAdapter;
++    adapter->luid.LowPart = 1;
++    adapter->luid.HighPart = 0;
++    adapter->kmt_adapter = 0;
+ 
+     display_device.cb = sizeof(display_device);
+     while (EnumDisplayDevicesW(NULL, output_idx++, &display_device, 0))
+@@ -3453,6 +3379,9 @@
+             goto done;
+     }
+     TRACE("Initialised %Iu outputs for adapter %p.\n", adapter->output_count, adapter);
++
++    if (!adapter->output_count)
++        goto done;
+ 
+     /* Make the primary output first */
+     if (primary_idx)
+@@ -3476,8 +3405,6 @@
+         for (output_idx = 0; output_idx < adapter->output_count; ++output_idx)
+             wined3d_output_cleanup(&adapter->outputs[output_idx]);
+         free(adapter->outputs);
+-        close_adapter_desc.hAdapter = adapter->kmt_adapter;
+-        D3DKMTCloseAdapter(&close_adapter_desc);
+     }
+     return ret;
+ }
+--- a/dlls/wined3d/utils.c
++++ b/dlls/wined3d/utils.c
+@@ -5758,20 +5758,14 @@
+ 
+ BOOL wined3d_get_primary_adapter_luid(LUID *luid)
+ {
+-    D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME open_adapter_param;
+-    D3DKMT_CLOSEADAPTER close_adapter_param;
+-
+-    if (!wined3d_get_primary_display(open_adapter_param.DeviceName))
++    WCHAR name[CCHDEVICENAME];
++    if (!wined3d_get_primary_display(name))
+         return FALSE;
+-
+-    if (D3DKMTOpenAdapterFromGdiDisplayName(&open_adapter_param))
+-        return FALSE;
+-
+-    *luid = open_adapter_param.AdapterLuid;
+-    close_adapter_param.hAdapter = open_adapter_param.hAdapter;
+-    D3DKMTCloseAdapter(&close_adapter_param);
++    luid->LowPart = 1;
++    luid->HighPart = 0;
+     return TRUE;
+ }
++
+ 
+ uint32_t wined3d_format_pack(const struct wined3d_format *format, const struct wined3d_uvec4 *value)
+ {
+--- a/dlls/wined3d/swapchain.c
++++ b/dlls/wined3d/swapchain.c
+@@ -400,67 +400,53 @@
+         struct wined3d_context *context, const RECT *src_rect, const RECT *dst_rect)
+ {
+     struct wined3d_texture *back_buffer = swapchain->back_buffers[0];
+-    D3DKMT_DESTROYDCFROMMEMORY destroy_desc;
+-    D3DKMT_CREATEDCFROMMEMORY create_desc;
+-    const struct wined3d_format *format;
+-    unsigned int row_pitch, slice_pitch;
+-    HDC src_dc, dst_dc;
+-    NTSTATUS status;
+-    HBITMAP bitmap;
+-
+-    static unsigned int once;
+-
+-    TRACE("swapchain %p, context %p, src_rect %s, dst_rect %s.\n",
+-            swapchain, context, wine_dbgstr_rect(src_rect), wine_dbgstr_rect(dst_rect));
+-
+-    if (!once++)
+-        FIXME("Using GDI present.\n");
+-
+-    format = back_buffer->resource.format;
+-    if (!format->ddi_format)
+-    {
+-        WARN("Cannot create a DC for format %s.\n", debug_d3dformat(format->id));
++    const struct wined3d_format *format = back_buffer->resource.format;
++    BITMAPV4HEADER info = {0};
++    unsigned int row_pitch, slice_pitch, pitch, y;
++    const BYTE *pixels;
++    BYTE *packed = NULL;
++    HDC dc;
++
++    /* Windows 98 DIB presentation uses GDI, without NT's DC-from-memory
++     * WDDM objects. Use the actual downloaded backbuffer and its masks. */
++    if (format->byte_count < 2 || format->byte_count > 4)
+         return;
+-    }
+-
+     wined3d_texture_load_location(back_buffer, 0, context, WINED3D_LOCATION_SYSMEM);
++    if (!(pixels = back_buffer->resource.heap_memory))
++        return;
+     wined3d_texture_get_pitch(back_buffer, 0, &row_pitch, &slice_pitch);
+-
+-    create_desc.pMemory = back_buffer->resource.heap_memory;
+-    create_desc.Format = format->ddi_format;
+-    create_desc.Width = wined3d_texture_get_level_width(back_buffer, 0);
+-    create_desc.Height = wined3d_texture_get_level_height(back_buffer, 0);
+-    create_desc.Pitch = row_pitch;
+-    create_desc.hDeviceDc = CreateCompatibleDC(NULL);
+-    create_desc.pColorTable = NULL;
+-
+-    status = D3DKMTCreateDCFromMemory(&create_desc);
+-    DeleteDC(create_desc.hDeviceDc);
+-    if (status)
+-    {
+-        WARN("Failed to create DC, status %#lx.\n", status);
++    info.bV4Size = sizeof(info);
++    info.bV4Width = wined3d_texture_get_level_width(back_buffer, 0);
++    info.bV4Height = -wined3d_texture_get_level_height(back_buffer, 0);
++    info.bV4Planes = 1;
++    info.bV4BitCount = format->byte_count * 8;
++    info.bV4V4Compression = format->byte_count == 3 ? BI_RGB : BI_BITFIELDS;
++    info.bV4RedMask = wined3d_mask_from_size(format->red_size) << format->red_offset;
++    info.bV4GreenMask = wined3d_mask_from_size(format->green_size) << format->green_offset;
++    info.bV4BlueMask = wined3d_mask_from_size(format->blue_size) << format->blue_offset;
++    pitch = (info.bV4Width * format->byte_count + 3) & ~3u;
++    if (row_pitch < pitch)
+         return;
+-    }
+-
+-    src_dc = create_desc.hDc;
+-    bitmap = create_desc.hBitmap;
+-
+-    TRACE("Created source DC %p, bitmap %p for backbuffer %p.\n", src_dc, bitmap, back_buffer);
+-
+-    if (!(dst_dc = GetDCEx(swapchain->win_handle, 0, DCX_USESTYLE | DCX_CACHE)))
+-        ERR("Failed to get destination DC.\n");
+-
+-    if (!StretchBlt(dst_dc, dst_rect->left, dst_rect->top, dst_rect->right - dst_rect->left,
+-            dst_rect->bottom - dst_rect->top, src_dc, src_rect->left, src_rect->top,
+-            src_rect->right - src_rect->left, src_rect->bottom - src_rect->top, SRCCOPY))
+-        ERR("Failed to blit.\n");
+-
+-    ReleaseDC(swapchain->win_handle, dst_dc);
+-    destroy_desc.hDc = src_dc;
+-    destroy_desc.hBitmap = bitmap;
+-    if ((status = D3DKMTDestroyDCFromMemory(&destroy_desc)))
+-        ERR("Failed to destroy src dc, status %#lx.\n", status);
+-}
++    if (row_pitch != pitch)
++    {
++        if (!(packed = calloc(-info.bV4Height, pitch)))
++            return;
++        for (y = 0; y < -info.bV4Height; ++y)
++            memcpy(packed + y * pitch, pixels + y * row_pitch, info.bV4Width * format->byte_count);
++        pixels = packed;
++    }
++    if ((dc = GetDCEx(swapchain->win_handle, 0, DCX_USESTYLE | DCX_CACHE)))
++    {
++        if (!StretchDIBits(dc, dst_rect->left, dst_rect->top,
++                dst_rect->right - dst_rect->left, dst_rect->bottom - dst_rect->top,
++                src_rect->left, src_rect->top, src_rect->right - src_rect->left,
++                src_rect->bottom - src_rect->top, pixels, (const BITMAPINFO *)&info, DIB_RGB_COLORS, SRCCOPY))
++            ERR("Failed to present downloaded back buffer.\n");
++        ReleaseDC(swapchain->win_handle, dc);
++    }
++    free(packed);
++}
++
+ 
+ /* A GL context is provided by the caller */
+ static void swapchain_blit(const struct wined3d_swapchain *swapchain,

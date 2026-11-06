@@ -153,7 +153,8 @@ static const struct {
                EXPORT(GetMetaFileBitsEx), EXPORT(SetMetaFileBitsEx), EXPORT(GetEnhMetaFileBits),
                EXPORT(SetEnhMetaFileBits), EXPORT(DeleteMetaFile), EXPORT(DeleteEnhMetaFile),
                EXPORT(GetWinMetaFileBits), EXPORT(SetWinMetaFileBits),
-               EXPORT(ExcludeClipRect), EXPORT(GetClipBox) /* fx-hlrun: ExcludeUpdateRgn */};
+               EXPORT(ExcludeClipRect), EXPORT(GetClipBox), /* fx-hlrun: ExcludeUpdateRgn */
+               EXPORT(GetDCOrgEx), EXPORT(DPtoLP)};
 void *host_gdi_proc(const char *name) {
   for (unsigned i = 0; i < sizeof(exports) / sizeof(*exports); i++)
     if (!strcmp(exports[i].name, name))

@@ -2,6 +2,74 @@
  * LGPL-2.1-or-later */
 #include "internal.h"
 #include "../../../apps/libdeskui/dibparse.h"
+/* D3DKMT's DC-from-memory operation has a useful Windows 98 equivalent:
+ * a GDI memory DC over caller-owned DIB storage. No WDDM adapter/device is
+ * created. Keep the SDK record private; GDI handles are 32-bit on the wire. */
+struct memory_dc {
+  void *memory;
+  DWORD format, width, height, pitch;
+  HDC device;
+  const PALETTEENTRY *colors;
+  HDC dc;
+  HBITMAP bitmap;
+};
+#ifndef W32_HOST_MODEL
+_Static_assert(sizeof(struct memory_dc) == 36, "D3DKMT_CREATEDCFROMMEMORY PE32");
+_Static_assert(__builtin_offsetof(struct memory_dc, dc) == 28, "D3D memory DC output");
+#endif
+int32_t W32API D3DKMTCreateDCFromMemory(void *record) {
+  GDI_GUARD;
+  struct memory_dc *a = record;
+  if (!a || !a->memory || !gdi_dc(a->device) || !a->width || !a->height ||
+      a->width > GDI_LIMIT || a->height > GDI_LIMIT ||
+      (uint64_t)a->pitch * a->height > UINT32_MAX)
+    return (int32_t)0xc000000du;
+  struct w32_dib dib = {.bits = a->memory, .width = a->width, .height = a->height,
+      .pitch = a->pitch, .size = a->pitch * a->height, .top_down = 1};
+  switch (a->format) {
+  case 20: /* R8G8B8 */
+    dib.bpp = 24; dib.masks[0] = 0xff0000; dib.masks[1] = 0xff00; dib.masks[2] = 0xff; break;
+  case 21: case 22: /* A8R8G8B8 / X8R8G8B8 */
+    dib.bpp = 32; dib.masks[0] = 0xff0000; dib.masks[1] = 0xff00; dib.masks[2] = 0xff; break;
+  case 23: /* R5G6B5 */
+    dib.bpp = 16; dib.masks[0] = 0xf800; dib.masks[1] = 0x7e0; dib.masks[2] = 0x1f; break;
+  case 24: case 25: /* X1R5G5B5 / A1R5G5B5 */
+    dib.bpp = 16; dib.masks[0] = 0x7c00; dib.masks[1] = 0x3e0; dib.masks[2] = 0x1f; break;
+  case 26: case 30: /* A4R4G4B4 / X4R4G4B4 */
+    dib.bpp = 16; dib.masks[0] = 0xf00; dib.masks[1] = 0xf0; dib.masks[2] = 0xf; break;
+  case 41: /* P8 */
+    dib.bpp = 8; dib.color_count = 256;
+    if (!a->colors) gdi_system_palette(dib.colors);
+    else for (unsigned i = 0; i < 256; i++)
+      dib.colors[i] = (DWORD)a->colors[i].peRed << 16 | (DWORD)a->colors[i].peGreen << 8 | a->colors[i].peBlue;
+    break;
+  default: return (int32_t)0xc00000bbu;
+  }
+  if (!w32_dib_validate(&dib)) return (int32_t)0xc000000du;
+  HDC dc = CreateCompatibleDC(a->device);
+  if (!dc) return (int32_t)0xc0000017u;
+  HBITMAP bitmap;
+  struct object *o = gdi_new(GDI_BITMAP, &bitmap);
+  if (!o) { DeleteDC(dc); return (int32_t)0xc0000017u; }
+  o->u.bitmap.dib = dib;
+  o->u.bitmap.dib_section = 1;
+  o->u.bitmap.external_dc = dc;
+  if (!SelectObject(dc, bitmap)) {
+    DeleteObject(bitmap); DeleteDC(dc); return (int32_t)0xc0000017u;
+  }
+  a->dc = dc; a->bitmap = bitmap;
+  return 0;
+}
+int32_t W32API D3DKMTDestroyDCFromMemory(const void *record) {
+  GDI_GUARD;
+  const HGDIOBJ *a = record;
+  struct dc *d = a ? gdi_dc(a[0]) : 0;
+  struct object *b = a ? gdi_object(a[1], GDI_BITMAP) : 0;
+  if (!d || !b || !b->u.bitmap.external_dc || b->u.bitmap.external_dc != a[0] ||
+      d->s.bitmap != a[1]) return (int32_t)0xc000000du;
+  if (!DeleteDC(a[0]) || !DeleteObject(a[1])) return (int32_t)0xc0000001u;
+  return 0;
+}
 static int gdi_layout(HDC h, const BITMAPINFO *info, unsigned usage, void *bits,
                       struct w32_dib *d, struct dib_layout *layout) {
   /* Pointer APIs have no allocation-length parameter. The caller supplies a

@@ -50,6 +50,9 @@ void W32API SetLastError(DWORD n) { (void)n; }
 DWORD W32API GetLastError(void) { return 2; }
 DWORD W32API GetCurrentProcessId(void) { return 1; }
 DWORD W32API GetTickCount(void) { return 1; }
+/* The standalone PE's boundary reports the same Win9x convention as the
+ * default personality; production GetRandomRgn now queries it explicitly. */
+DWORD W32API GetVersion(void) { return 0xc0000000u | (2222u << 16) | 0x0a04u; }
 BOOL W32API CreateDirectoryA(const char *p,void *s) { (void)p;(void)s;return 0; }
 BOOL W32API RemoveDirectoryA(const char *p) { (void)p;return 0; }
 BOOL W32API MoveFileA(const char *a,const char *b) { (void)a;(void)b;return 0; }

@@ -175,7 +175,15 @@ def run(args, cwd, log):
                    stdout=log, stderr=subprocess.STDOUT, check=True)
 
 
-def build(output, archive=None):
+def build(output, archive=None, *, modules=MODULES, patches=PATCHES,
+          base=UPPER_BASE, limit=UPPER_LIMIT):
+    """Build a pinned PE set; separate candidate sets never alter P4 records.
+
+    The graphics lane uses the same extraction, tools, flags and upstream
+    build rules, with its own modules, patch and reserved address interval.
+    Defaults retain the canonical upper-DLL recipe and module ordering.
+    """
+    region_base = base
     output = Path(output).resolve()
     archive = Path(archive or ARCHIVE).resolve()
     source = ROOT / 'build/external/wine-10.0'
@@ -201,11 +209,11 @@ def build(output, archive=None):
     work.mkdir()
     pe_dir = output / 'pe'
     pe_dir.mkdir(exist_ok=True)
-    for name in MODULES:
+    for name in modules:
         (pe_dir / (name + '.dll')).unlink(missing_ok=True)
     patch_hashes, filters = {}, {}
     with (output / 'build.log').open('w') as log:
-        for name in PATCHES:
+        for name in patches:
             path = ROOT / 'third_party/wine/patches' / name
             patch_hashes[name] = sha(path)
             if name.endswith('.patch'):
@@ -218,8 +226,7 @@ def build(output, archive=None):
              '--without-fontconfig', '--without-vulkan', '--without-opengl',
              '--without-gnutls', 'CC=clang', 'CXX=clang++',
              'i386_CFLAGS=' + CFLAGS, 'i386_LDFLAGS=' + LDFLAGS], work, log)
-        base = UPPER_BASE
-        for name in MODULES:
+        for name in modules:
             target = f'dlls/{name}/i386-windows/{name}.dll'
             run(['make', '-j1', 'i386_LDFLAGS=' + LDFLAGS + f' -Wl,-base:{base:#x}', target], work, log)
             # winegcc always appends -debug:dwarf outside macOS, which keeps a
@@ -229,11 +236,11 @@ def build(output, archive=None):
             if pe.base != base:
                 raise ValueError(f'{name}.dll linked at {pe.base:#x}, expected {base:#x}')
             base = (base + pe.size + 0xffff) & ~0xffff
-            if base > UPPER_LIMIT:
+            if base > limit:
                 raise ValueError('upper DLLs exceed the reserved builtin region')
             print('Built ' + name + '.dll', flush=True)
     records = {}
-    for name in MODULES:
+    for name in modules:
         path = pe_dir / (name + '.dll')
         pe = census.PE(path.read_bytes())
         records[path.name] = {'sha256': sha(path), 'file_bytes': path.stat().st_size,
@@ -243,7 +250,7 @@ def build(output, archive=None):
                               'qualified': False}
     result = {'wine_commit': pin['commit'], 'archive_sha256': pin['archive_sha256'],
               'patches': patch_hashes, 'filters': filters, 'cflags': CFLAGS, 'ldflags': LDFLAGS,
-              'base_region': [UPPER_BASE, UPPER_LIMIT], 'strip': 'llvm-objcopy --strip-all',
+              'base_region': [region_base, limit], 'strip': 'llvm-objcopy --strip-all',
               'dlls': records, 'memory_model': upper_dlls.MEMORY_MODEL,
               'status': 'PE build evidence only; import/load gates required'}
     dump(output / 'build.json', result)

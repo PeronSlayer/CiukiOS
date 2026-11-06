@@ -302,6 +302,22 @@ static uint64_t now(void) {
 }
 int main(int argc, char **argv) {
   setvbuf(stdout,0,_IONBF,0); /* Keep evidence even if a sanitizer exit scan fails. */
+#ifdef W32_WINE_D3D_NATIVE
+  if (argc > 1 && !strncmp(argv[1], "--wined3d-native-", 17)) {
+    extern void gl_wined3d_native(int, int);
+    gl_wined3d_native(atoi(argv[1]+17), strstr(argv[1], "savage") != 0);
+    test_reset();
+    return 0;
+  }
+#endif
+#ifdef W32_WINE_D3D_GATE
+  if (argc > 1 && (!strcmp(argv[1], "--wined3d-software") || !strcmp(argv[1], "--wined3d-savage"))) {
+    extern void gl_wined3d_gate(int);
+    gl_wined3d_gate(!strcmp(argv[1], "--wined3d-savage"));
+    test_reset();
+    return 0;
+  }
+#endif
   if (argc>1 && !strcmp(argv[1],"--perfgl")) {
     extern void gl_perfgl_tests(void); gl_perfgl_tests(); test_reset(); return 0;
   }

@@ -27,6 +27,7 @@ struct bitmap {
   DWORD alloc_size, offset;
   HDC selected_dc;
   int mono, dib_section;
+  HDC external_dc; /* D3D memory DC: aliases caller storage, never owns it. */
   SIZE dimension;
 };
 struct brush {

@@ -292,9 +292,10 @@ void u32_display_event(struct u32_window *w, const struct desk_packet *p) {
 /* DEVMODEA offsets: dmSize, dmFields, dmBitsPerPel, dmPelsWidth,
  * dmPelsHeight, dmDisplayFlags, dmDisplayFrequency; the minimum dmSize that
  * holds them (the Windows 95 DEVMODE through dmDisplayFrequency). The
- * Unicode forms stay Windows 9x typed failures (scripts/win32/user32.py). */
+ * Unicode forms use the same mode and presenter policy. */
 struct devmode_layout { UINT size, fields, bpp, width, height, flags, freq, minimum; };
 static const struct devmode_layout devmode_a = {36, 40, 104, 108, 112, 116, 120, 124};
+static const struct devmode_layout devmode_w = {68, 72, 168, 172, 176, 180, 184, 188};
 static const DWORD logical_sizes[][2] = {{320, 200}, {320, 240}, {400, 300}, {512, 384},
                                          {640, 400}, {640, 480}, {800, 600}, {1024, 768}};
 static BOOL display_query(struct ciuki_display_info *d) {
@@ -364,9 +365,14 @@ static LONG change_settings(const uint8_t *dm, const struct devmode_layout *l, D
       cds_release();
     return DISP_SUCCESSFUL;
   }
-  DWORD size = w32_u16(dm + l->size), fields = w32_u32(dm + l->fields);
+  DWORD size = w32_u16(dm + l->size);
   if (size < l->minimum)
     return DISP_BADPARAM;
+  DWORD fields = w32_u32(dm + l->fields);
+  if (l == &devmode_w &&
+      (((fields & 0x20u) && (w32_u32(dm + 76) || w32_u32(dm + 80))) ||
+       ((fields & 0x80u) && w32_u32(dm + 84))))
+    return DISP_BADMODE; /* one unrotated primary display */
   struct ciuki_display_info d;
   if (!display_query(&d))
     return DISP_BADMODE;
@@ -412,6 +418,25 @@ static LONG change_settings(const uint8_t *dm, const struct devmode_layout *l, D
 }
 LONG W32API ChangeDisplaySettingsA(void *dm, DWORD flags) {
   return change_settings(dm, &devmode_a, flags);
+}
+LONG W32API ChangeDisplaySettingsW(void *dm, DWORD flags) {
+  return change_settings(dm, &devmode_w, flags);
+}
+static BOOL display_name(const WCHAR *name) {
+  if (!name || !*name) return 1;
+  static const char *const names[] = {"DISPLAY", "\\\\.\\DISPLAY1"};
+  for (UINT n = 0; n < 2; n++) {
+    UINT i = 0;
+    while (names[n][i] && (name[i] == names[n][i] ||
+           (name[i] >= 'a' && name[i] <= 'z' && name[i] - 32 == names[n][i]))) i++;
+    if (!names[n][i] && !name[i]) return 1;
+  }
+  return 0;
+}
+LONG W32API ChangeDisplaySettingsExW(const WCHAR *device, void *dm, HWND hwnd,
+                                     DWORD flags, void *reserved) {
+  if (!display_name(device) || hwnd || reserved) return DISP_BADPARAM;
+  return change_settings(dm, &devmode_w, flags);
 }
 /* Value-only display query for gdi32 GetDeviceCaps (HORZRES, VERTRES,
  * BITSPIXEL of display DCs): width, height and bits per pixel of the
@@ -497,4 +522,47 @@ static BOOL enum_settings(const char *device, DWORD index, uint8_t *dm, const st
 }
 BOOL W32API EnumDisplaySettingsA(const char *device, DWORD index, void *dm) {
   return enum_settings(device, index, dm, &devmode_a);
+}
+BOOL W32API EnumDisplaySettingsExW(const WCHAR *device, DWORD index, void *dm, DWORD flags) {
+  if (!display_name(device) || (flags & ~3u)) return u32_fail(87);
+  uint8_t *out = dm;
+  _Alignas(WCHAR) uint8_t mode[188] = {0};
+  if (!out || w32_u16(out + 68) < sizeof(mode)) return u32_fail(87);
+  uint16_t size = w32_u16(out + 68);
+  w32_put16(mode + 68, sizeof(mode));
+  if (!enum_settings(0, index, mode, &devmode_w)) return 0;
+  u32_to_wide((WCHAR *)mode, 32, "DISPLAY", -1);
+  w32_put16(mode + 64, 0x401); w32_put16(mode + 66, 0x401);
+  w32_put16(mode + 68, size);
+  w32_put32(mode + 72, w32_u32(mode + 72) | 0x20u); /* primary dmPosition = (0,0) */
+  w32_copy(out, mode, sizeof(mode));
+  return 1;
+}
+BOOL W32API EnumDisplaySettingsW(const WCHAR *device, DWORD index, void *dm) {
+  return EnumDisplaySettingsExW(device, index, dm, 0);
+}
+/* DISPLAY_DEVICEW is a fixed 840-byte Platform SDK record. Keep the ABI
+ * local to this facade, as with the existing DEVMODE conversion above. */
+BOOL W32API EnumDisplayDevicesW(const WCHAR *device, DWORD index, void *record, DWORD flags) {
+  U32_GUARD;
+  uint8_t *out = record;
+  if (!out || w32_u32(out) != 840 || (flags & ~1u)) return u32_fail(87);
+  if (flags) return u32_fail(50); /* no Vista monitor interface-name namespace */
+  if (index || !display_name(device)) return 0;
+  struct ciuki_display_info d;
+  if (!display_query(&d)) return u32_fail(31);
+  w32_fill(out + 4, 0, 836);
+  BOOL monitor = device && *device;
+  u32_to_wide((WCHAR *)(out + 4), 32, monitor ? "\\\\.\\DISPLAY1\\Monitor0" : "\\\\.\\DISPLAY1", -1);
+  u32_to_wide((WCHAR *)(out + 68), 128, monitor ? "CiukiOS display monitor" :
+               (d.product[0] && d.product[63] == 0 ? d.product : "CiukiOS display adapter"), -1);
+  w32_put32(out + 324, monitor ? 3u : 5u); /* attached/primary; monitor active/attached */
+  char identity[] = "PCI\\VEN_0000&DEV_0000";
+  for (UINT i = 0; i < 4; i++) {
+    identity[8 + i] = "0123456789ABCDEF"[(d.pci_vendor >> (12 - i * 4)) & 15];
+    identity[17 + i] = "0123456789ABCDEF"[(d.pci_device >> (12 - i * 4)) & 15];
+  }
+  u32_to_wide((WCHAR *)(out + 328), 128, monitor ? "MONITOR\\CIUKI0001" :
+               (d.pci_vendor && d.pci_vendor != 0xffff ? identity : "CIUKIOS\\DISPLAY1"), -1);
+  return 1;
 }
