@@ -2552,6 +2552,21 @@ class RunnerIntegrationTests(unittest.TestCase):
         self.assertEqual(json.loads((directory / 'result.json').read_text())['outcome'], result['outcome'])
         return result, directory
 
+    def test_private_play_precheck_uses_the_running_checkout(self):
+        def local_only(spec, root):
+            self.assertEqual(root, self.root)
+            raise ValueError('private sustained-play workload missing in this checkout: ' + spec['manifest'])
+        spec = {'manifest': 'legacy/local/win32-play/workloads.json', 'record': 'play-11',
+                'serial': 'legacy/local/win32-play/play-11-serial.log',
+                'identity': 'legacy/local/win32-play/play-11-identity.json'}
+        with patch.object(acceptance.win32_play, 'load', side_effect=local_only) as loader:
+            result, directory = self.run_case(case(id='private-play', play_gate=spec,
+                                                  steps=[{'name': 'unreached', 'wait': '^NEVER$'}]))
+        loader.assert_called_once()
+        self.assertEqual(result['outcome'], 'not_run')
+        self.assertIn('workload missing in this checkout: legacy/local/win32-play/workloads.json', result['reason'])
+        self.assertFalse((directory / 'run.qcow2').exists())
+
     def restart_case(self):
         quick = [{'keys': ['ctrl+esc', 'u'], 'pause': 0.05}]
         return case(
@@ -2761,7 +2776,8 @@ class MainTests(unittest.TestCase):
                 self.assertEqual((checkpoint['cases'][-1]['case'],checkpoint['cases'][-1]['outcome']),('acc-netsurf-live','not_run'))
                 self.assertNotEqual(acceptance.verdict(checkpoint['cases'])[0],'ACCEPTED')
             calls.append(c['id'])
-            failed = c['id'] in ('acc-quake3', 'acc-desktop-cd') and self.gate_fails or c['id'] == 'acc-quake3'
+            failed = (c['id'] in ('acc-quake3', 'acc-desktop-cd') and self.gate_fails or c['id'] == 'acc-quake3'
+                      or c['id'] == 'beta-download-large' and self.download_fails)
             result = {'run_id': 'r' + str(len(calls)), 'outcome': 'fail' if failed else 'pass', 'reason': 'x',
                       'acceptance': {'item': c.get('item'), 'title': c.get('title'), 'checks': {'boot': {'status': 'fail' if failed else 'pass'}}},
                       'image': {'sha256': 'cd' * 32}, 'build_manifest': {'revision': 'r'}}
@@ -2770,8 +2786,9 @@ class MainTests(unittest.TestCase):
         out = SCRATCH / 'main-root'
         (out / 'build/test-runs').mkdir(parents=True, exist_ok=True)
         image = out / 'image.raw'; image.write_bytes(b'image')
-        for gate_fails, expected in ((False, len(SUITE['cases'])), (True, 1)):
-            self.gate_fails = gate_fails; calls.clear()
+        for gate_fails, download_fails, expected in ((False, False, len(SUITE['cases'])),
+                                                    (False, True, len(SUITE['cases'])), (True, False, 1)):
+            self.gate_fails = gate_fails; self.download_fails = download_fails; calls.clear()
             (out / 'build/test-runs/acc-t23').mkdir(parents=True, exist_ok=True)
             with patch.object(runner, 'ROOT', out), patch.object(runner, 'run_case', fake_run), \
                     patch.object(runner, 'load_suite', lambda name: copy.deepcopy(SUITE)), \

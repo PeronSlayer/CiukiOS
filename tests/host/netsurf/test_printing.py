@@ -3,14 +3,18 @@ from pathlib import Path
 import os
 import subprocess
 import unittest
+from tests.host.netsurf.test_local import recipe
 
 ROOT=Path(__file__).resolve().parents[3]
 
 class BrowserPrinting(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if 'CIUKI_NETSURF_SOURCE' not in os.environ and 'CIUKI_NETSURF_PREFIX' not in os.environ:
+            recipe().build(host=True)
+
     def test_shortcuts_and_viewport(self):
         base=ROOT / "build/external/netsurf-host"
-        if not (base / "source/netsurf").is_dir():
-            base=Path("/home/peronslayer/Desktop/CiukiOS/build/external/netsurf-host")
         source=Path(os.environ.get("CIUKI_NETSURF_SOURCE",base / "source")) / "netsurf"
         prefix=Path(os.environ.get("CIUKI_NETSURF_PREFIX",base / "prefix"))
         if not (source / "include/netsurf/browser_window.h").is_file():

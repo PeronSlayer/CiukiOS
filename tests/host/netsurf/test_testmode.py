@@ -14,7 +14,7 @@ class TestModeTests(unittest.TestCase):
         out.mkdir(parents=True, exist_ok=True)
         binary = out / "netsurf-testmode-test"
         subprocess.run(["nice", "-n", "19", "clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
-                        "-fsanitize=address,undefined", "-I", str(ROOT / "build/external/netsurf-target/prefix/include"),
+                        "-fsanitize=address,undefined", "-I", str(ROOT / "third_party/bearssl/inc"),
                         "-I", str(PORT), str(ROOT / "tests/host/netsurf/testmode_test.c"), "-o", str(binary)], check=True)
         result = subprocess.run([str(binary)], check=True, capture_output=True, text=True, timeout=30)
         self.assertIn("PASS browser test profile", result.stdout)

@@ -607,6 +607,28 @@ class CatalogTests(unittest.TestCase):
 
 
 class FrameTests(unittest.TestCase):
+    def test_raptor_draft_waits_for_registration_before_typing(self):
+        import dos_gameplay
+        value = dos_gameplay.load_steps('raptor')
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
+            session = acceptance.Session(dos_gameplay.recipe(value), '12345678', Path(tmp))
+            session.launched = 0
+            session.ctx = {'queue': session._expand(games.input_actions(value['enter']))}
+            qmp = FakeQMP()
+            now = 0
+            with patch.object(session, '_pace_hash', return_value='loading'), patch.object(acceptance.time, 'sleep'):
+                # The former recipe typed the pilot name after its fixed wait,
+                # even if the game had not yet displayed the registration form.
+                while now < 100:
+                    now += max(.5, session._perform(session.ctx['queue'].pop(0), qmp, now))
+                self.assertNotIn('a', qmp.pressed())
+                barrier = session.ctx['queue'][0]['wait_screen']
+            with patch.object(session, '_pace_hash', return_value=barrier['sha256']), patch.object(acceptance.time, 'sleep'):
+                for _ in range(4):
+                    now += max(.5, session._perform(session.ctx['queue'].pop(0), qmp, now))
+                self.assertEqual(qmp.pressed()[-1], 'a')
+            self.assertFalse(value['verified'])
+
     def test_screen_barrier_holds_following_keys_through_slow_fades_and_fails_closed(self):
         spec = {'region': [10, 10, 20, 20], 'sha256': 'a' * 64, 'timeout': 10}
         action = {'wait_screen': spec}

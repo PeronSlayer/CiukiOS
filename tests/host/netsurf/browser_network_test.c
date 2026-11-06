@@ -21,6 +21,7 @@
 #include "content/handlers/html/form_internal.h"
 #include "sdk/netsurf/port/budget.h"
 #include "sdk/netsurf/port/tls.h"
+#include "sdk/netsurf/port/net.h"
 #include "sdk/netsurf/port/download_store.h"
 #include "fixture-anchors.h"
 #include <errno.h>
@@ -39,6 +40,23 @@ static const char *capture_path;
 static struct hlcache_handle *completed_page;
 static struct timespec lookup_started;
 static const char *fixture_mode;
+static bool response_seen;
+static _Atomic bool response_stalled;
+bool __real_ciuki_http_feed(struct ciuki_http *,const void *,size_t);
+bool __wrap_ciuki_http_feed(struct ciuki_http *http,const void *data,size_t bytes)
+{
+    bool result=__real_ciuki_http_feed(http,data,bytes);
+    if(bytes)response_seen=true;
+    return result;
+}
+void __real_ciuki_net_poll(struct ciuki_net *);
+void __wrap_ciuki_net_poll(struct ciuki_net *net)
+{
+    __real_ciuki_net_poll(net);
+    /* Start inactivity after the response read/callback has returned; a
+     * clock jump inside that callback models local work, not a peer stall. */
+    if(fixture_mode && !strcmp(fixture_mode,"browser-timeout") && response_seen)response_stalled=true;
+}
 static bool reload_entropy,reloaded;
 static unsigned download_attempts;
 int __real_ciuki_download_begin(struct ciuki_download_store *,const char *,const char *);
@@ -111,13 +129,18 @@ int __real_clock_gettime(clockid_t,struct timespec *);
 int __wrap_clock_gettime(clockid_t clock,struct timespec *out)
 {
     int r=__real_clock_gettime(clock,out);if(!r && clock==CLOCK_REALTIME)out->tv_sec=1790000000;
-    if(!r && clock==CLOCK_MONOTONIC && fixture_mode && !strcmp(fixture_mode,"browser-timeout") && fixture_slow_started())out->tv_sec+=31;
     /* Simulated boot uptime: shift the real clock instead of freezing it,
      * so NetSurf's scheduler and the fetch timeouts keep advancing. */
     if(!r && clock==CLOCK_MONOTONIC && fixture_mode && !strncmp(fixture_mode,"browser-entropy",15)){
         if(!monotonic_shifted){monotonic_shift=(!strcmp(fixture_mode,"browser-entropy-late")?75:12)-out->tv_sec;monotonic_shifted=true;}
         out->tv_sec+=monotonic_shift;
     }
+    return r;
+}
+int ciuki_network_clock(clockid_t clock,struct timespec *out)
+{
+    int r=__wrap_clock_gettime(clock,out);
+    if(!r && clock==CLOCK_MONOTONIC && response_stalled)out->tv_sec+=31;
     return r;
 }
 bool __real_nsfb_event(nsfb_t *,nsfb_event_t *,int);

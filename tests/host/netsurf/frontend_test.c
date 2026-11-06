@@ -21,6 +21,7 @@ int __wrap_clock_gettime(clockid_t clock,struct timespec *out)
     return result;
 }
 void amendment_layout_checks(struct content *);
+#include "netsurf/browser_window.h"
 #define NETSURF_HOMEPAGE "about:welcome"
 #define main netsurf_entry
 #include "framebuffer/gui.c"

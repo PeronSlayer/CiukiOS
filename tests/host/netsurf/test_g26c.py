@@ -3,12 +3,16 @@ from pathlib import Path
 import os
 import subprocess
 import unittest
+from tests.host.netsurf.test_local import recipe
 ROOT=Path(__file__).resolve().parents[3]
 class BrowserIntegration(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if 'CIUKI_NETSURF_BASE' not in os.environ:
+            recipe().build(host=True)
+
     def test_document_printing(self):
         base=Path(os.environ.get('CIUKI_NETSURF_BASE',ROOT/'build/external/netsurf-host'))
-        if not (base/'source/netsurf').is_dir():
-            base=Path('/home/peronslayer/Desktop/CiukiOS/build/external/netsurf-host')
         source=base/'source/netsurf'
         self.assertTrue((source/'include/netsurf/browser_window.h').is_file(),'prepared upstream headers required')
         out=ROOT/'build/host/g26c';out.mkdir(parents=True,exist_ok=True)

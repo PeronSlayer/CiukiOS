@@ -2146,7 +2146,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
             accept_session=lan_live.Session(case,run_id,directory,root,read_ppm=read_ppm,observe_screen=observe_normal_boot_screen,
                                            sync=lan_sync,guest_index=lan_index)
         else:
-            accept_session=acceptance.Session(case,run_id,directory,ROOT,read_ppm=read_ppm,observe_screen=observe_normal_boot_screen)
+            accept_session=acceptance.Session(case,run_id,directory,root,read_ppm=read_ppm,observe_screen=observe_normal_boot_screen)
         parser=accept_session.parser
     pending=b'';panic_start=None;armed_stats=None;terminal_time=None
     screen_before = directory/'desktop-before.ppm'

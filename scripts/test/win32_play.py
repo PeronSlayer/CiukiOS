@@ -142,6 +142,7 @@ def observer_parameters(record):
 def load(spec, root=ROOT):
     require(isinstance(spec, dict) and set(spec) == {'manifest', 'record'}, 'play gate reference')
     path = local_file(spec['manifest'], root, PRIVATE)
+    require(path.is_file(), 'private sustained-play workload missing in this checkout: ' + spec['manifest'])
     require(path.stat().st_size <= 1024*1024, 'private plan size cap')
     data = validate(json.loads(path.read_text()))
     rows = [r for r in data['records'] if r['id'] == spec['record']]
