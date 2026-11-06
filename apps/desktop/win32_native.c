@@ -3,6 +3,7 @@
 #include "../libdeskui/deskui.h"
 #include "win32_adapter.h"
 #include "win32_restart.h"
+#include "worker_role.h"
 #include <ciuki/channel.h>
 #include <ciuki/proc.h>
 #include <ciuki/spawn.h>
@@ -145,9 +146,11 @@ static unsigned console_retry_ms=1000;
  * Descriptor transfer is checked against compat_writer_pid by the server. */
 int desk_w32_console_fd(void)
 {
-    pthread_mutex_lock(&rpc_lock);
+    /* This UI-owned watch has its own channel and no registry packets. Do
+     * not take rpc_lock: a worker can hold it throughout disk-backed RPC.
+     * ServiceConnect and the DONTWAIT enrollment use kernel channels only. */
     if(console_watch>=0 || clock_ns()<console_retry_at){
-        int fd=console_watch;pthread_mutex_unlock(&rpc_lock);return fd;
+        return console_watch;
     }
     struct w32r_service a;int pair[2];
     if(!service(2,2,&a) && a.result && !ciuki_channel_pair(pair)){
@@ -161,7 +164,6 @@ int desk_w32_console_fd(void)
         console_retry_at=clock_ns()+(uint64_t)console_retry_ms*1000000;
         if(console_retry_ms<30000){console_retry_ms*=2;if(console_retry_ms>30000)console_retry_ms=30000;}
     }else{console_retry_at=0;console_retry_ms=1000;}
-    pthread_mutex_unlock(&rpc_lock);
     return console_watch;
 }
 int desk_w32_console_ready(void)
@@ -245,7 +247,7 @@ uint32_t desk_w32_profile_exchange(const char *name,const char *root,const void 
     pthread_mutex_unlock(&profile_lock);
     return e;
 }
-static int spawn_service(void *ctx)
+static int spawn_service_blocking(void *ctx)
 {
     (void)ctx;char *argv[]={"/System/Win32/w32srv",fresh_clients()?"--fresh-clients":NULL,NULL};
     char user_env[64],root_env[160];
@@ -257,6 +259,9 @@ static int spawn_service(void *ctx)
     pthread_mutex_unlock(&profile_lock);
     return pid<0 ? -errno : pid;
 }
+static int broker_spawn_service(void);
+static int spawn_service(void *ctx)
+{ return owner && owner->wake ? broker_spawn_service() : spawn_service_blocking(ctx); }
 static void record_service(void *ctx,const char *event,int pid,uint64_t elapsed)
 {(void)ctx;fprintf(stderr,"%s pid=%d elapsed_ms=%llu\n",event,pid,(unsigned long long)(elapsed/1000000));}
 static const struct desk_w32_supervisor_ops supervision={spawn_service,record_service,NULL};
@@ -493,27 +498,26 @@ int desk_w32_shutdown(void)
 static struct desk_restart restart;
 static unsigned restart_closing_pending;
 static uint32_t restart_progress_window;
+#include "win32_storage_order.h"
 static uint32_t restart_call(void *ctx,unsigned op,unsigned action,uint32_t flags,
                              struct w32r_reply *reply,void *data,size_t cap)
 {
-    (void)ctx;
     struct {struct w32r_request r;char empty[2];} a={.r={.version=1,.op=op,
         .index=action,.flags=flags,.path_bytes=1,.name_bytes=1}};
     /* The compositor's authoritative order is copied, with authenticated
      * PID+HWND pairs. w32srv validates each pair against its window directory. */
-    uint8_t order[DESK_CLIENTS*8];unsigned count=0;
-    if(op==W32R_ENDSESSION && action==W32R_SESSION_BEGIN && owner){
-        int indices[DESK_CLIENTS];
-        for(unsigned i=0;i<DESK_CLIENTS;i++)if(owner->clients[i].window && owner->clients[i].v3_win32_hwnd){
-            unsigned at=count++;while(at && owner->clients[indices[at-1]].order<owner->clients[i].order){indices[at]=indices[at-1];at--;}indices[at]=(int)i;
-        }
-        for(unsigned i=0;i<count;i++){const struct desk_client *c=&owner->clients[indices[i]];desk_put32(order+i*8,c->v3_win32_hwnd);desk_put32(order+i*8+4,c->pid);}
+    struct restart_order local;
+    const struct restart_order *order=ctx;
+    unsigned count=0;
+    if(op==W32R_ENDSESSION && action==W32R_SESSION_BEGIN){
+        if (!order) { restart_order_capture(&local); order=&local; }
+        count=order->count;
     }
     a.r.data_bytes=count*8;
     uint32_t size=(uint32_t)sizeof(a.r)+2+a.r.data_bytes;
     uint8_t *input=malloc(size),*out=malloc(sizeof(*reply)+cap);
     if(!input || !out){free(input);free(out);return 8;}
-    memcpy(input,&a,sizeof(a.r)+2);if(count)memcpy(input+sizeof(a.r)+2,order,count*8);
+    memcpy(input,&a,sizeof(a.r)+2);if(count)memcpy(input+sizeof(a.r)+2,order->bytes,count*8);
     uint32_t used=0,e=desk_w32_exchange(input,size,out,(uint32_t)(sizeof(*reply)+cap),&used);
     free(input);
     if(!e){
@@ -608,6 +612,8 @@ static int restart_launch(void *ctx,const char *command)
     pthread_mutex_unlock(&restart_launch_lock);return -EAGAIN;
 }
 static const struct desk_restart_ops restart_ops={NULL,restart_call,restart_alive,restart_kill,restart_launch,restart_notice,restart_record};
+static int w32_session_open;   /* UI-owned, including asynchronous broker deliveries */
+#include "win32_storage.inc"
 /* One sleeping worker for the entire desktop lifetime. The mailbox is never
  * held during RPC, nor while the desktop applies a result or draws a frame.
  * Scheduling is driven by desktop ticks; missed frames never queue RPCs. */
@@ -639,6 +645,8 @@ static void *restart_idle_worker(void *unused)
 }
 static void restart_idle_poll(struct desktop *d,uint64_t now)
 {
+    if (d->session.state || d->power.state) return;
+    if (broker_async() && broker_restart_busy()) return;
     int active=!!__atomic_load_n(&launch_inflight,__ATOMIC_ACQUIRE);
     for(unsigned i=0;i<DESK_CLIENTS;i++)if(d->clients[i].v3_win32_hwnd){active=1;break;}
     if(!pthread_mutex_trylock(&launch_lock)){
@@ -660,7 +668,15 @@ static void restart_idle_poll(struct desktop *d,uint64_t now)
     /* A direct restart supersedes a completed idle poll. */
     if(idle.ready && restart.stage){idle.ready=idle.busy=0;}
     pthread_mutex_unlock(&idle_lock);
-    if(take)desk_restart_idle_result(&restart,&restart_ops,&reply,now);
+    if(take) {
+        if (broker_async()) {
+            if (broker_restart_submit(BR_IDLE,0,0,&reply)) {
+                pthread_mutex_lock(&idle_lock); idle.reply=reply; idle.ready=idle.busy=1; idle.error=0; idle.result_epoch=idle_epoch; pthread_mutex_unlock(&idle_lock);
+            }
+            return;
+        }
+        desk_restart_idle_result(&restart,&restart_ops,&reply,now);
+    }
     if(restart.stage || d->v3_dialog_kind)return;
     unsigned interval=active?DESK_RESTART_IDLE_MS:DESK_RESTART_QUIET_MS;
     if(idle_polled && now-idle_last<interval)return;
@@ -676,12 +692,20 @@ static void restart_idle_poll(struct desktop *d,uint64_t now)
 _Static_assert(DESK_W32_SESSION_BEGIN==W32R_SESSION_BEGIN && DESK_W32_SESSION_STATUS==W32R_SESSION_STATUS &&
                DESK_W32_SESSION_RESET==W32R_SESSION_RESET && DESK_W32_SESSION_CANCEL==W32R_SESSION_CANCEL &&
                DESK_W32_SESSION_COMMIT==W32R_SESSION_COMMIT && DESK_W32_SESSION_HOLD==W32R_SESSION_HOLD,"G3 seam values");
-static int w32_session_open;   /* a HOLD session may still deliver WM_ENDSESSION */
 static int w32_session(struct desktop *d,unsigned action,uint32_t flags,struct desk_w32_status *st)
 {
     (void)d;
     if(!authorized)return -ENODEV;
-    if(restart.stage)return -EBUSY;   /* an ExitWindowsEx restart owns the broker */
+    if(restart.stage || (broker_async() && broker_restart_busy()))return -EBUSY;
+    if (broker_async()) {
+        if (action==W32R_SESSION_CANCEL || action==W32R_SESSION_RESET) return broker_fire(BR_SESSION,action);
+        struct w32r_reply r={0};
+        int e=broker_query(BR_SESSION,action,flags,0,&r,NULL,0);
+        if (e) return e;
+        if (action==W32R_SESSION_BEGIN) w32_session_open=1;
+        st->state=r.key; st->pid=r.count; st->hwnd=r.type; st->delivered=r.disposition;
+        return 0;
+    }
     struct w32r_reply r;
     if(action==W32R_SESSION_BEGIN){   /* a finished or abandoned earlier session is cleared first */
         if(restart_call(NULL,W32R_ENDSESSION,W32R_SESSION_RESET,0,&r,NULL,0))return -EIO;
@@ -700,7 +724,28 @@ static int w32_power(struct desktop *d,unsigned action,uint32_t event,uint32_t l
 {
     (void)d;
     if(!authorized)return -ENODEV;
-    if(restart.stage)return -EBUSY;   /* an ExitWindowsEx restart owns the broker */
+    if(restart.stage || (broker_async() && broker_restart_busy()))return -EBUSY;
+    if (broker_async()) {
+        static int begin_pending; static uint32_t begin_event,begin_lparam;
+        if (action==DESK_W32_POWER_RESET) { begin_pending=0; return broker_fire(BR_POWER,action); }
+        struct w32r_reply r={0};
+        if (action==DESK_W32_POWER_BEGIN) {
+            begin_event=event; begin_lparam=lparam; begin_pending=1;
+            int e=broker_query(BR_POWER,action,event,lparam,&r,NULL,0);
+            if (e==-EAGAIN) { st->state=DESK_W32_PENDING; return 0; }
+            begin_pending=0;
+            return e;
+        }
+        if (begin_pending) {
+            int e=broker_query(BR_POWER,DESK_W32_POWER_BEGIN,begin_event,begin_lparam,&r,NULL,0);
+            if (e) return e;
+            begin_pending=0;
+        }
+        int e=broker_query(BR_POWER,action,event,lparam,&r,NULL,0);
+        if (e) return e;
+        st->state=r.key; st->pid=r.count; st->hwnd=st->delivered=0;
+        return 0;
+    }
     struct {struct w32r_request r;char empty[2];} a={.r={.version=1,.op=W32R_ENDSESSION,.index=action,
         .type=event,.flags=lparam,.path_bytes=1,.name_bytes=1}};
     struct w32r_reply r;uint32_t used=0;
@@ -716,8 +761,14 @@ static int w32_power(struct desktop *d,unsigned action,uint32_t event,uint32_t l
 static void w32_session_reap(struct desktop *d,uint64_t ms)
 {
     static uint64_t next;
+    if (restart.stage || (broker_async() && broker_restart_busy())) return;
     if(!w32_session_open || d->session.state || d->power.state || ms<next)return;
     next=ms+DESK_SESSION_POLL_NS/1000000;
+    if (broker_async()) {
+        pthread_mutex_lock(&broker.lock); int e=0;
+        if (!broker_find(BR_REAP,0,0,0)) (void)broker_enqueue(BR_REAP,0,0,0,&e);
+        pthread_mutex_unlock(&broker.lock); return;
+    }
     struct w32r_reply r;
     if(restart_call(NULL,W32R_ENDSESSION,W32R_SESSION_STATUS,0,&r,NULL,0) || r.key==1 || r.key==2){
         (void)restart_call(NULL,W32R_ENDSESSION,W32R_SESSION_RESET,0,&r,NULL,0);w32_session_open=0;
@@ -732,6 +783,18 @@ static int w32_power_pids(struct desktop *d,uint32_t *pids,unsigned cap)
     if(!authorized)return -ENODEV;
     if(!pids || !cap)return -EINVAL;
     struct w32r_reply r;uint8_t bytes[4*64];
+    if (broker_async()) {
+        int e=broker_query(BR_LIST,0,0,0,&r,bytes,sizeof(bytes));
+        if (e) return e;
+        if (r.count>64 || r.data_bytes!=r.count*4) return -EIO;
+        unsigned n=0;
+        for (unsigned i=0;i<r.count;i++) {
+            uint32_t pid=desk_get32(bytes+i*4); if (!pid) continue;
+            if (n>=cap) return -ENOSPC;
+            pids[n++]=pid;
+        }
+        return (int)n;
+    }
     uint32_t e=restart_call(NULL,W32R_SHUTDOWN,W32R_SHUTDOWN_LIST,0,&r,bytes,sizeof(bytes));
     /* Review P2-4: an error is reported, never "no programs". */
     if(e || r.count>64 || r.data_bytes!=r.count*4){fprintf(stderr,"[win32] power list unavailable error=%u\n",e);return e==1115?-EBUSY:-EIO;}
@@ -745,7 +808,16 @@ static int w32_power_pids(struct desktop *d,uint32_t *pids,unsigned cap)
     return (int)n;
 }
 int ciuki_win32_shell_restart(uint32_t pid,uint32_t flags)
-{return !authorized || !owner?-EPIPE:desk_restart_begin(&restart,&restart_ops,pid,flags,clock_ns()/1000000);}
+{
+    if (!authorized || !owner) return -EPIPE;
+    if (owner->session.state || owner->power.state) return -EBUSY;
+    if (!broker_async()) return desk_restart_begin(&restart,&restart_ops,pid,flags,clock_ns()/1000000);
+    if (flags&~0x1fu) return -EINVAL;
+    if (restart.stage) return -EBUSY;
+    return broker_restart_submit(BR_BEGIN,pid,flags,NULL);
+}
+uint64_t desk_w32_storage_deadline(void)
+{ return broker_async() && restart.stage && !broker_restart_busy() ? restart.next_poll*1000000ull : UINT64_MAX; }
 /* One kernel snapshot counts all live launches, even before USER connects.
  * Completion is reported only after a successful compositor presentation. */
 static void launch_feedback_poll(struct desktop *d,uint32_t presented)
@@ -787,6 +859,7 @@ extern void desk_console_poll(struct desktop *) __attribute__((weak));
 void desk_w32_poll(struct desktop *d)
 {
     if(!authorized)return;
+    if (broker_async()) broker_apply(d);
     if(desk_console_poll)desk_console_poll(d);
     fault_poll(d);
     int message_present=0;
@@ -801,7 +874,11 @@ void desk_w32_poll(struct desktop *d)
     }
     uint64_t ms=clock_ns()/1000000;
     restart_idle_poll(d,ms);
-    if(restart.stage)desk_restart_tick(&restart,&restart_ops,ms);
+    if(restart.stage) {
+        if (broker_async()) {
+            if (ms>=restart.next_poll && !broker_restart_busy()) (void)broker_restart_submit(BR_TICK,0,0,NULL);
+        } else desk_restart_tick(&restart,&restart_ops,ms);
+    }
     w32_session_reap(d,ms);
     uint64_t now=clock_ns();
     if(!d->power.state){
@@ -864,6 +941,7 @@ void desk_w32_child_exited(struct desktop *d,uint32_t pid,int status)
     (void)d;
     if(desk_w32_service_exited(&supervisor,&supervision,pid,status,clock_ns())){
         restart.boot_checked=0;
+        if (broker_async()) broker_reset_epoch();
         idle_epoch++;idle_polled=0;
         if(supervisor.stopping){
             shutdown_done=1;

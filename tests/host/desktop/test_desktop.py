@@ -626,6 +626,18 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(broker.returncode, 0, broker.stdout + broker.stderr)
             self.assertIn("PASS fx-dlreopen broker:", broker.stdout)
             print(broker.stdout, end="")
+            # fx-deskstall: the same repository harness sanitizer environment
+            # also exercises the production storage mailbox and restart FSM.
+            storage_binary=folder/'win32-storage-test'
+            storage_sources=[ROOT/'tests/host/desktop/win32_storage_test.c',ROOT/'tests/host/desktop/fake.c',
+                *(ROOT/'apps/desktop'/f'{name}.c' for name in ('client','protocol','input','compositor','theme','win32_restart')),
+                *SHELL_SOURCES,
+                *(ROOT/'apps/libdeskui'/f'{name}.c' for name in ('icons','icon_map','iconx','fileicon'))]
+            subprocess.run([*compile_command,'-I',str(ROOT/'sdk/win32/include'),
+                            *(str(p) for p in storage_sources),'-pthread','-o',str(storage_binary)],check=True,env=env)
+            storage=subprocess.run([str(storage_binary)],check=True,capture_output=True,text=True,env=env,timeout=30)
+            self.assertIn('PASS fx-deskstall broker:',storage.stdout)
+            print(storage.stdout,end='')
             subprocess.run([*compile_command, *(str(p) for p in sources), "-o", str(binary)],
                            check=True, env=env)
             subprocess.run([str(binary), "--native-cwd"], check=True, env=env)

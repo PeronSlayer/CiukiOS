@@ -243,6 +243,7 @@ struct desk_ops {
     int (*present)(int, int, const struct ciuki_rect *);
 };
 struct desk_program { char name[64], path[DESK_ARG_MAX + 1]; };
+int desk_program_insert(struct desk_program *, unsigned *, const char *, const uint8_t *, size_t);
 /* fx-8: who asked for a launch, so that a launch completing on the launcher
  * worker reports its result the way the synchronous call did (Windows 9x
  * shell: ShellExecute returns at once, a failure is reported later). */
@@ -421,6 +422,7 @@ struct desk_session {
     uint64_t w32_error_since;   /* first broker error of the current retry window, 0 none */
     int w32_unknown;            /* the broker never answered: Win32 programs not asked */
     int w32_committed;          /* COMMIT delivered WM_ENDSESSION(TRUE) (read by desk_power_begin) */
+    int w32_commit_pending;     /* all agreed; the queued Commit is the closing boundary */
     uint32_t w32_killed_pid;    /* End Task killed this process during the Win32 turn (finding 1) */
     uint64_t w32_killed_ns;
     int escalated;              /* review 3, finding 6: the user asked for the End Task dialog; it stays until answered */

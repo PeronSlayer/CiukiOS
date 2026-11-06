@@ -204,9 +204,16 @@ static inline void sh_item_icon(struct sh_folder_item *e,int is_dir,size_t len)
     }
     free(r);
 }
+static inline struct fm_meta sh_stat_meta(const struct stat *st)
+{
+    return (struct fm_meta){.type=S_ISDIR(st->st_mode) ? FM_DIR : S_ISREG(st->st_mode) ? FM_FILE : FM_OTHER,
+        .size=(uint64_t)st->st_size,.ino=(uint64_t)st->st_ino,.dev=(uint32_t)st->st_dev,
+        .mode=(uint32_t)st->st_mode,.modified=(int64_t)st->st_mtime};
+}
 static inline void sh_folder_scan(struct sh_folder_snapshot *s,unsigned folder)
 {
     const char *path=s->folders[folder]; if (!*path) return;
+    struct stat parent; if (!stat(path,&parent)) { s->folder_meta[folder]=sh_stat_meta(&parent); s->folder_meta_known[folder]=1; }
     DIR *dir=opendir(path); if (!dir) return;
     unsigned first=s->count;
     struct dirent *de;
@@ -216,6 +223,7 @@ static inline void sh_folder_scan(struct sh_folder_snapshot *s,unsigned folder)
         struct sh_folder_item *e=&s->entries[s->count];
         if (sh_join(e->path,sizeof(e->path),path,de->d_name)) { s->truncated=1; continue; }
         struct stat st; if (stat(e->path,&st)) continue;
+        e->meta=sh_stat_meta(&st); e->meta_known=1;
         int is_dir=S_ISDIR(st.st_mode); size_t len=strlen(de->d_name);
         if ((folder==SH_ROOT_START || folder==SH_ROOT_PROGRAMS || folder==SH_ROOT_USER_PROGRAMS) && !is_dir &&
             (len<4 || strcasecmp(de->d_name+len-4,".lnk"))) continue;
@@ -282,8 +290,20 @@ static inline int sh_menu_remove(const char *path,unsigned depth)
     closedir(dir);
     return err ? err : rmdir(path) ? -errno : 0;
 }
+static inline int sh_item_validate(const struct desk_file_item *item)
+{
+    if (!item->path[0]) return 0;
+    struct stat st; if (stat(item->path,&st)) return -errno;
+    struct fm_meta meta=sh_stat_meta(&st);
+    return item->known && (meta.type!=item->meta.type || meta.dev!=item->meta.dev) ? -ESTALE : 0;
+}
 static inline int sh_edit_apply(const struct sh_edit_request *r)
 {
+    int error=sh_item_validate(&r->item); if (error) return error;
+    error=sh_item_validate(&r->destination_item); if (error) return error;
+    for (unsigned i=0;i<r->sources_count && i<SH_FOLDER_ITEMS;i++) {
+        error=sh_item_validate(&r->source_items[i]); if (error) return error;
+    }
     switch (r->operation) {
     case SH_EDIT_ADD:
         if (r->sources_count) {

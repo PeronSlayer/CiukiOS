@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "win32_adapter.h"
 #include <sys/wait.h>
+#include <errno.h>
 #include <ciuki/abi.h>
 /* PIDs are monotonic within a boot (process.c) and restart at the next one,
  * so the window server's persisted owners are valid exactly when they
@@ -31,13 +32,28 @@ int desk_w32_fresh_clients(const struct ciuki_proc_system *s, const struct ciuki
 #define DESK_W32_RAPID_NS UINT64_C(2000000000)
 #define DESK_W32_BACKOFF_MIN_NS UINT64_C(250000000)
 #define DESK_W32_BACKOFF_MAX_NS UINT64_C(5000000000)
+static uint64_t restart_delay(unsigned deaths)
+{
+    unsigned step=deaths>6 ? 6 : deaths;
+    uint64_t delay=DESK_W32_BACKOFF_MIN_NS<<(step-1);
+    return delay>DESK_W32_BACKOFF_MAX_NS ? DESK_W32_BACKOFF_MAX_NS : delay;
+}
 void desk_w32_supervise(struct desk_w32_supervisor *s, const struct desk_w32_supervisor_ops *o, uint64_t now)
 {
     if (s->stopping || s->pid || now<s->retry_ns) return;
     int pid=o->spawn(o->ctx);
+    if (pid==-EINPROGRESS) return; /* storage worker is creating the child */
     if (pid>0) {
         s->pid=(uint32_t)pid; s->start_ns=now;
         if (s->starts++ && o->record) o->record(o->ctx,"[win32] w32srv restart",pid,now-s->death_ns);
+    } else if (pid==-ECHILD) {
+        /* The worker's child died before publication; its exit may already
+         * have been consumed by the common reaper. Never bind that PID or
+         * lose the refused-start backoff merely because creation is async. */
+        ++s->starts; ++s->rapid_exits; s->death_ns=now;
+        uint64_t delay=restart_delay(s->rapid_exits);
+        s->retry_ns=now+delay;
+        if (o->record) o->record(o->ctx,"[win32] w32srv start lost; retry deferred",pid,delay);
     } else {
         s->retry_ns=now+UINT64_C(100000000); /* bounded retries, input remains live */
         if (o->record) o->record(o->ctx,"[win32] w32srv unavailable",pid,0);
@@ -51,9 +67,7 @@ int desk_w32_service_exited(struct desk_w32_supervisor *s, const struct desk_w32
     int rapid=now-s->start_ns<DESK_W32_RAPID_NS, refused=WIFEXITED(status) && WEXITSTATUS(status);
     s->rapid_exits=rapid ? s->rapid_exits+1 : 0;
     if (rapid && (refused || s->rapid_exits>3)) {
-        unsigned step=s->rapid_exits>6 ? 6 : s->rapid_exits;   /* 250 ms << 5 = 8 s, capped to 5 s */
-        uint64_t delay=DESK_W32_BACKOFF_MIN_NS<<(step-1);
-        if (delay>DESK_W32_BACKOFF_MAX_NS) delay=DESK_W32_BACKOFF_MAX_NS;
+        uint64_t delay=restart_delay(s->rapid_exits);
         s->retry_ns=now+delay;
         if (o && o->record) o->record(o->ctx,"[win32] w32srv restart deferred",(int)pid,delay);
     }

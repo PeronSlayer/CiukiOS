@@ -2263,6 +2263,31 @@ static void test_firstboot_activation(void)
     free(d);
     puts("PASS firstboot scheduler: readiness before wizard, suspended GET stays pending, active grant starts once");
 }
+static void metadata_completed(void *unused) { (void)unused; }
+static void test_metadata_interaction_identity(void)
+{
+    static struct desktop d;
+    fake_reset(); desk_init(&d,&fake_ops,640,480); desk_shell_enable(&d);
+    assert(!shell_reads.job.started && !shell_reads.pending);
+    strcpy(d.programs[0].name,"old"); d.program_count=1;
+    shell_reads.mask=SHELL_READ_PROGRAMS; shell_reads.count=1; shell_reads.programs_error=0;
+    strcpy(shell_reads.programs[0].name,"new");
+    assert(!cp_job_start(&shell_reads.job,metadata_completed,NULL,NULL,NULL));
+    while (!cp_job_ready(&shell_reads.job)) { struct timespec pause={0,1000000}; nanosleep(&pause,NULL); }
+    int *pins[]={&d.sh.levels,&d.sh.band,&d.sh.dnd.active,&d.sh.dnd.loading};
+    for (unsigned k=0;k<sizeof(pins)/sizeof(*pins);k++) {
+        *pins[k]=1; shell_reads_service(&d);
+        assert(shell_reads.job.started && !strcmp(d.programs[0].name,"old")); *pins[k]=0;
+    }
+    int *indexes[]={&d.sh.icon_drag,&d.sh.icon_editing,&d.sh.custom_drag};
+    for (unsigned k=0;k<sizeof(indexes)/sizeof(*indexes);k++) {
+        *indexes[k]=0; shell_reads_service(&d);
+        assert(shell_reads.job.started && !strcmp(d.programs[0].name,"old")); *indexes[k]=-1;
+    }
+    shell_reads_service(&d);
+    assert(!shell_reads.job.started && !strcmp(d.programs[0].name,"new"));
+    puts("PASS deferred metadata: menus, selections, edits and drags retain their displayed inventory");
+}
 int main(int argc,char **argv)
 {
     if(argc==10 && !strcmp(argv[1],"--native-child")) {
@@ -2278,6 +2303,7 @@ int main(int argc,char **argv)
     test_custom_launch_result();
     test_session_recovery_worker();
     #endif
+    test_metadata_interaction_identity();
     test_initial_personal_programs();
     test_failed_settings_snapshot();
     test_settings_end_session();

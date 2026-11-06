@@ -1681,7 +1681,8 @@ void desk_heartbeat(struct desktop *d, uint64_t now)
 
 /* A bounded /Programs entry parser, independent of directory enumeration order.
  * This is an admission filter, never a replacement for kernel ELF validation. */
-int desk_program_add(struct desktop *d, const char *name, const uint8_t *elf, size_t n)
+int desk_program_insert(struct desk_program *programs, unsigned *program_count,
+                        const char *name, const uint8_t *elf, size_t n)
 {
     size_t len = 0;
     if (!name || !elf) return 0;
@@ -1698,17 +1699,19 @@ int desk_program_add(struct desktop *d, const char *name, const uint8_t *elf, si
     for (size_t k=0; k<=len; k++) lower[k] = name[k]>='A' && name[k]<='Z' ? name[k]+32 : name[k];
     if (!strcmp(lower,"desktop")) return 0;
     unsigned at = 0;
-    while (at < d->program_count && strcmp(d->programs[at].name,name) < 0) at++;
-    if (at < d->program_count && !strcmp(d->programs[at].name,name)) return 0;
+    while (at < *program_count && strcmp(programs[at].name,name) < 0) at++;
+    if (at < *program_count && !strcmp(programs[at].name,name)) return 0;
     if (at >= DESK_MENU_MAX) return 0;
-    unsigned count = d->program_count < DESK_MENU_MAX ? d->program_count+1 : DESK_MENU_MAX;
-    memmove(d->programs+at+1,d->programs+at,(count-at-1)*sizeof(d->programs[0]));
-    struct desk_program *p = &d->programs[at];
+    unsigned count = *program_count < DESK_MENU_MAX ? *program_count+1 : DESK_MENU_MAX;
+    memmove(programs+at+1,programs+at,(count-at-1)*sizeof(*programs));
+    struct desk_program *p = &programs[at];
     memcpy(p->name,name,len+1);
     snprintf(p->path,sizeof(p->path),"/Programs/%s",name);
-    d->program_count = count;
+    *program_count = count;
     return 1;
 }
+int desk_program_add(struct desktop *d, const char *name, const uint8_t *elf, size_t n)
+{ return desk_program_insert(d->programs,&d->program_count,name,elf,n); }
 void desk_shell_enable(struct desktop *d)
 {
     if (d->shell) return;
@@ -2504,6 +2507,7 @@ static void power_list_w32(struct desktop *d)
     if (!d->power_w32_pids) return;
     uint32_t pids[DESK_POWER_TARGETS];
     int n=d->power_w32_pids(d,pids,DESK_POWER_TARGETS);
+    if (n==-EAGAIN) { p->w32_list_retry=1; return; }
     if (n<0) {
         if (p->w32_list_error!=n) fprintf(stderr,"[desktop] power win32 list unavailable error=%d\n",-n);
         p->w32_list_error=n; p->w32_list_retry=1; return;
@@ -2877,11 +2881,13 @@ static int session_w32(struct desktop *d, unsigned action, uint32_t flags, struc
 void desk_session_cancel(struct desktop *d)
 {
     struct desk_session *s=&d->session;
-    if (s->state!=DESK_SESSION_QUERY) return;
+    if (s->state!=DESK_SESSION_QUERY || s->w32_commit_pending) return;
     for (unsigned k=0; k<s->count; k++) {
         struct desk_session_part *p=&s->parts[k];
         if (p->kind==DESK_PART_WIN32) {
-            if (p->state==DESK_PART_QUERIED || p->state==DESK_PART_AGREED) (void)session_w32(d,DESK_W32_SESSION_CANCEL,0,NULL);
+            /* BEGIN may already be queued while this participant is still
+             * WAITING. Cancel must follow it and invalidate its late reply. */
+            (void)session_w32(d,DESK_W32_SESSION_CANCEL,0,NULL);
             continue;
         }
         int i=session_slot(d,p->window_id);
@@ -2905,7 +2911,10 @@ static void session_finish(struct desktop *d)
         int i=session_slot(d,p->window_id);
         if (i>=0 && p->kind==DESK_PART_WINDOW && d->clients[i].session_aware && p->answered) d->clients[i].session_end=1;
     }
-    if (w32 && !session_w32(d,DESK_W32_SESSION_COMMIT,0,NULL)) {
+    int commit=w32 ? session_w32(d,DESK_W32_SESSION_COMMIT,0,NULL) : 0;
+    if (commit==-EAGAIN) { s->w32_commit_pending=1; s->w32_next=d->now_ns+DESK_SESSION_POLL_NS; return; }
+    s->w32_commit_pending=0;
+    if (w32 && !commit) {
         s->w32_committed=1;   /* review P1-2: the power sequence waits for the deliveries to end */
         for (int i=0; i<DESK_CLIENTS; i++) if (d->clients[i].window && d->clients[i].v3_win32_hwnd) d->clients[i].session_end=2;
     } else if (w32) { s->w32_unknown=1; fprintf(stderr,"[desktop] end-session win32 commit failed: programs not asked to end\n"); }
@@ -3013,6 +3022,7 @@ static void session_step(struct desktop *d)
             /* fx-dosmode: Windows 98 restarted for MS-DOS mode (lParam 0, EWX_REBOOT). */
             uint32_t ewx=s->action==1 || s->action==DESK_ACTION_DOSMODE ? DESK_EWX_REBOOT : s->action==2 ? DESK_EWX_SHUTDOWN|DESK_EWX_POWEROFF : DESK_EWX_LOGOFF;
             int r=session_w32(d,DESK_W32_SESSION_BEGIN,ewx|DESK_W32_SESSION_HOLD,&st);
+            if (r==-EAGAIN) { s->w32_next=d->now_ns+DESK_SESSION_POLL_NS; return; }
             if (r==-ENODEV) { p->state=DESK_PART_AGREED; s->at++; continue; }   /* no Win32 subsystem on this desktop */
             if (r) {
                 if (!session_broker_failed(d,s,"begin",r)) return;
@@ -3028,6 +3038,7 @@ static void session_step(struct desktop *d)
          * two polls (20 ms) by the handler that just fetched its query counts. */
         uint32_t before=s->w32_poll_mark; s->w32_poll_mark=d->next_window_id;
         int r=session_w32(d,DESK_W32_SESSION_STATUS,0,&st);
+        if (r==-EAGAIN) { s->w32_next=d->now_ns+DESK_SESSION_POLL_NS; return; }
         if (r) {
             if (!session_broker_failed(d,s,"status",r)) return;
             (void)session_w32(d,DESK_W32_SESSION_CANCEL,0,NULL);   /* best effort: a late broker frees its queried windows */
@@ -3224,6 +3235,7 @@ uint64_t desk_session_deadline(const struct desktop *d)
 {
     uint64_t next=0;
     const struct desk_session *s=&d->session;
+    if (s->state==DESK_SESSION_QUERY && s->at>=s->count && s->w32_next) next=s->w32_next;
     if (s->state==DESK_SESSION_QUERY && s->at<s->count) {
         const struct desk_session_part *p=&s->parts[s->at];
         if (p->kind==DESK_PART_WIN32) next=s->w32_next ? s->w32_next : d->now_ns;

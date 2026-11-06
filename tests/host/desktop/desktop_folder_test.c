@@ -109,8 +109,14 @@ static int in_bin(const char *original)
 #include "desktop_recycle_test.h"
 #include "desktop_g19_test.h"
 #include "desktop_arrange_test.h"
+#include "deskstall_test.h"
 int main(int argc,char **argv)
 {
+    if (argc==3 && !strcmp(argv[1],"--captured")) { captured_producer_case(argv[2]); return 0; }
+    if (argc==3 && !strcmp(argv[1],"--accepted")) { accepted_command_case(argv[2]); return 0; }
+    if (argc==2 && !strcmp(argv[1],"--deferred-commands")) { deferred_command_cases(); return 0; }
+    if (argc==2 && !strcmp(argv[1],"--deferred-drag")) { deferred_drag_cases(); return 0; }
+    if (argc==2 && !strcmp(argv[1],"--storage-stall")) { deskstall_cases(); return 0; }
     setvbuf(stdout,NULL,_IOLBF,0); assert(argc==3); poll_frame=pthread_self(); out=argv[1]; fake_reset(); fake_image_tree();
     fake_create(DESK_FOLDER,FM_DIR); fake_create(DESK_TRASH,FM_DIR);
     fake_create(DESK_FOLDER "/Projects",FM_DIR); fake_file(DESK_FOLDER "/readme.txt",5,20);

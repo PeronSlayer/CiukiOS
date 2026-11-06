@@ -28,6 +28,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "deskui.h"
+#include "../desktop/worker_role.h"
 #include "iconx.h"
 #include "iconpng.h"
 #include <dirent.h>
@@ -521,7 +522,7 @@ static struct {
     pthread_mutex_t lock;
     pthread_cond_t changed;
     pthread_t thread;
-    int running, stopping;
+    int running, stopping, async_requested;
     void (*wake)(void *); void *wake_ctx;
     struct fi_entry *entries[FI_CAP]; unsigned count;
     struct fi_entry *head, *tail;
@@ -639,6 +640,7 @@ static void work_here(struct fi_entry *e, unsigned want)
 }
 static void *worker(void *arg)
 {
+    desk_worker_role("file-icons");
     (void)arg;
     pthread_mutex_lock(&C.lock);
     for (;;) {
@@ -671,12 +673,16 @@ static void *worker(void *arg)
 int du_file_icons_start(void (*wake)(void *), void *ctx)
 {
     pthread_mutex_lock(&C.lock);
+    C.async_requested=1;
     C.wake = wake; C.wake_ctx = ctx;
     int e = 0;
     if (!C.running) {
         C.stopping = 0;
         e = pthread_create(&C.thread, NULL, worker, NULL);
-        if (!e) C.running = 1;
+        if (!e) {
+            C.running = 1;
+            for (unsigned i=0;i<C.count;i++) if (!C.entries[i]->have) enqueue(C.entries[i]);
+        }
     }
     pthread_mutex_unlock(&C.lock);
     return -e;
@@ -691,7 +697,7 @@ void du_file_icons_stop(void)
     pthread_mutex_unlock(&C.lock);
     if (running) pthread_join(C.thread, NULL);
     pthread_mutex_lock(&C.lock);
-    C.running = 0; C.stopping = 0;
+    C.running = 0; C.stopping = 0; C.async_requested=0;
     for (unsigned k = 0; k < C.count; k++) entry_free(C.entries[k]);
     C.count = 0; C.head = C.tail = NULL;
     pthread_mutex_unlock(&C.lock);
@@ -768,13 +774,13 @@ const uint32_t *du_file_icon_flags(const char *key, int64_t mtime, unsigned size
         e->want = 1u << slot | (1u << 0) | (1u << 2);   /* the asked size, 16 and 32 together */
         C.entries[C.count++] = e;
         if (C.running) enqueue(e);
-        else work_here(e, e->want);
+        else if (!C.async_requested) work_here(e, e->want);
     }
     e->used = now;
     if (e->state == FI_DONE && e->own && !(e->have & (1u << slot))) {
         e->want |= 1u << slot;
         if (C.running) enqueue(e);
-        else work_here(e, 1u << slot);
+        else if (!C.async_requested) work_here(e, 1u << slot);
     }
     if (e->state != FI_QUEUED || e->have) {
         if (e->own && e->px[slot]) result = e->px[slot];

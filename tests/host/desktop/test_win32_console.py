@@ -39,8 +39,9 @@ class ConsoleWindowTests(unittest.TestCase):
                         '-I'+str(ROOT/'src/kernel/include'),'-I'+str(ROOT/'sdk/win32/include'),
                         '-idirafter',str(ROOT/'sdk/sysroot-overlay/include'),
                         str(ROOT/'tests/host/desktop/win32_console_channel_test.c'),
-                        str(ROOT/'apps/desktop/win32_native.c'),'-pthread','-o',str(program)],check=True)
-        for scenario in ('ready','denied','transient'):
+                        str(ROOT/'apps/desktop/win32_native.c'),str(ROOT/'apps/desktop/win32_restart.c'),
+                        '-pthread','-o',str(program)],check=True)
+        for scenario in ('ready','denied','transient','busy'):
             with self.subTest(scenario=scenario):
                 result=subprocess.run([program,scenario],capture_output=True,text=True,timeout=15)
                 self.assertEqual(result.returncode,0,result.stdout+result.stderr)

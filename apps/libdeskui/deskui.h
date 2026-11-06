@@ -148,10 +148,18 @@ const char *du_theme_name(void);
  * name, size or store is unavailable. Icons are decoded on first use and stay
  * valid for the life of the process. DU_ICON_CIUKI is the identity icon, the
  * approved Ciuki portrait conversion (/system/assets/ciuki-portrait.xrgb)
- * reduced with the store's area filter. Not thread-safe. */
+ * reduced with the store's area filter. Synchronous mode is single-threaded;
+ * after async startup, lookups use a synchronized cache and never do I/O. */
 struct du_icon { unsigned size; const uint32_t *argb; };   /* straight-alpha AARRGGBB */
 #define DU_ICON_CIUKI "ciuki"
 const struct du_icon *du_icon(const char *tango_name, unsigned size);
+/* Desktop startup switches all later system-icon misses to a bounded worker.
+ * NULL means pending/unavailable; generation changes request a repaint.
+ * Start once after startup warmup. Stop joins the worker and is a teardown
+ * operation: never call it from the input/presentation loop. */
+int du_icons_async_start(void (*wake)(void *), void *ctx);
+unsigned du_icons_async_generation(void);
+void du_icons_async_stop(void);
 const uint32_t *du_icon_argb(const char *tango_name, unsigned size);   /* du_icon()->argb or NULL */
 void du_icon_draw(struct du_canvas *, int x, int y, const struct du_icon *, enum du_icon_mode);
 int du_icon_paths(const char *store, const char *portrait);   /* before the first lookup; NULL keeps the default */

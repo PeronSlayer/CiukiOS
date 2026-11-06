@@ -43,6 +43,25 @@ __attribute__((noinline)) static void g20_storage(void)
     assert(!sh_join(second,sizeof(second),dir,"Web.lnk"));
     assert(!sh_shortcut_read(second,r) && !strcmp(r->target,"/Programs/netsurf") && !strcmp(r->arguments,"\"https://example.com/\""));
     static struct sh_edit_request edit;memset(&edit,0,sizeof(edit));
+    /* Every shell edit keeps the accepted metadata, including folder-backed
+     * toolbar actions and the source/destination of shortcut drops. */
+    struct stat accepted; assert(!stat(path,&accepted));
+    struct desk_file_item item={.meta=sh_stat_meta(&accepted),.known=1}; strcpy(item.path,path);
+    item.meta.dev++;
+    const int stale_ops[]={SH_EDIT_RENAME,SH_EDIT_DELETE,SH_EDIT_ORDER,SH_EDIT_TOOLBAR};
+    for (unsigned i=0;i<sizeof(stale_ops)/sizeof(*stale_ops);i++) {
+        memset(&edit,0,sizeof(edit)); edit.operation=stale_ops[i]; edit.item=item;
+        strcpy(edit.path,path); strcpy(edit.name,"Refused"); assert(sh_edit_apply(&edit)==-ESTALE);
+        assert(!access(path,F_OK));
+    }
+    memset(&edit,0,sizeof(edit)); edit.operation=SH_EDIT_ADD; edit.sources_count=1;
+    strcpy(edit.destination,dir); strcpy(edit.sources[0],path); edit.source_items[0]=item;
+    assert(sh_edit_apply(&edit)==-ESTALE);
+    edit.source_items[0].meta.dev--; assert(!stat(dir,&accepted));
+    strcpy(edit.destination_item.path,dir); edit.destination_item.meta=sh_stat_meta(&accepted); edit.destination_item.known=1;
+    edit.destination_item.meta.dev++; assert(sh_edit_apply(&edit)==-ESTALE);
+    memset(&edit,0,sizeof(edit));
+    puts("PASS captured shell edits: Rename/Delete/Order/Toolbar and shortcut-drop source/destination refuse changed devices");
     edit.operation=SH_EDIT_RENAME;strcpy(edit.path,path);strcpy(edit.name,"Renamed");assert(!sh_edit_apply(&edit));
     assert(!sh_join(path,sizeof(path),dir,"Renamed.lnk"));assert(!sh_shortcut_read(path,r));
     strcpy(edit.name,"Copy");assert(sh_edit_apply(&edit)==-EEXIST);strcpy(edit.name,"../escape");assert(sh_edit_apply(&edit)==-EINVAL);
@@ -112,6 +131,14 @@ static void g20_start(void)
     d.sh.edit.operation=0;desk_menu_open(&d,SH_MENU_START,0,0);m=&d.sh.menus[0];right(m->box.x+60,g20_menu_y(m,0));
     assert(d.sh.menus[0].kind==SH_MENU_START_ITEM);frame_matches("G20 Start right click");g20_menu_click("Delete");
     assert(d.sh.edit.operation==SH_EDIT_DELETE && !strcmp(d.sh.edit.path,SH_START_FOLDER "/Pin 1.lnk"));d.sh.edit.operation=0;
+    desk_menu_open(&d,SH_MENU_START,0,0); m=&d.sh.menus[0];
+    d.sh.custom->entries[0].meta=(struct fm_meta){.type=FM_FILE,.dev=17}; d.sh.custom->entries[0].meta_known=1;
+    right(m->box.x+60,g20_menu_y(m,0)); g20_menu_click("Rename"); assert(d.sh.prompt_mode==3);
+    d.sh.custom->entries[0].meta.dev=18;
+    strcpy(d.sh.run_text,"Accepted"); d.sh.run_length=(unsigned)strlen(d.sh.run_text); tap(DU_KEY_ENTER);
+    assert(d.sh.edit.operation==SH_EDIT_RENAME && d.sh.edit.item.known && d.sh.edit.item.meta.dev==17);
+    d.sh.edit.operation=0;
+    puts("PASS captured Start rename prompt: a refreshed shell snapshot cannot replace the accepted device");
     d.sh.cfg.start_small=1;desk_menu_open(&d,SH_MENU_START,0,0);assert(d.sh.menus[0].icon==16 && d.sh.menus[0].row_h==SH_SUB_ROW);frame_matches("G20 small Start icons");
     d.sh.custom->count=4;struct sh_folder_item *favorite=&d.sh.custom->entries[3];
     *favorite=(struct sh_folder_item){.parent=SH_ROOT_FAVORITES,.folder=-1};strcpy(favorite->label,"Web");strcpy(favorite->path,SH_FAVORITES_FOLDER "/Web.url");
@@ -162,16 +189,16 @@ static void g20_toolbars(void)
     assert(d.sh.edit.operation==SH_EDIT_TOOLBAR && !strcmp(d.sh.edit.path,"/Documents/Tools"));d.sh.edit.operation=0;
     /* External drags create shortcuts, preserving the source. */
     struct sh_dnd *g=&d.sh.dnd;
-    g->active=1;g->button=1;g->source=-1;g->count=1;g->paths=calloc(1,sizeof(char *));g->paths[0]=strdup("/Documents/source.txt");g->types=malloc(1);g->types[0]='F';
+    g->active=1;g->button=1;g->source=-1;g->count=1;g->paths=calloc(1,sizeof(char *));g->paths[0]=strdup("/Documents/source.txt");g->types=malloc(1);g->types[0]='F'; g->items=calloc(1,sizeof(*g->items)); assert(g->items && !desk_folder_capture_path(&d,g->paths[0],g->items));
     struct desk_box q=desk_quick_launch_button(&d);point(q.x+5,q.y+5);assert(g->kind==SH_DROP_QUICK && g->effect==FM_EFFECT_LINK);
     event(CIUKI_INPUT_BUTTON,1,0,0);assert(d.sh.edit.operation==SH_EDIT_ADD && d.sh.edit.sources_count==1 && !strcmp(d.sh.edit.destination,SH_QUICK_FOLDER));frame_matches("G20 drop shortcut into Quick Launch");
-    d.sh.edit.operation=0;g->active=1;g->button=1;g->source=-1;g->count=1;g->paths=calloc(1,sizeof(char *));g->paths[0]=strdup("/Documents/source.txt");g->types=malloc(1);g->types[0]='F';
+    d.sh.edit.operation=0;g->active=1;g->button=1;g->source=-1;g->count=1;g->paths=calloc(1,sizeof(char *));g->paths[0]=strdup("/Documents/source.txt");g->types=malloc(1);g->types[0]='F'; g->items=calloc(1,sizeof(*g->items)); assert(g->items && !desk_folder_capture_path(&d,g->paths[0],g->items));
     struct desk_box b=desk_start_button(&d);point(b.x+b.w/2,b.y+b.h/2);assert(g->kind==SH_DROP_START);
     d.now_ns+=600000000ull;desk_shell_tick(&d);assert(d.menu_open && d.sh.menus[0].kind==SH_MENU_START);frame_matches("G20 hover opens Start during an external drag");
     struct sh_menu *menu=&d.sh.menus[0];point(menu->box.x+60,g20_menu_y(menu,g20_menu_index(menu,"Programs")));
     assert(d.sh.levels==2 && !strcmp(g->destination,SH_PROGRAMS_FOLDER));event(CIUKI_INPUT_BUTTON,1,0,0);
     assert(d.sh.edit.operation==SH_EDIT_ADD && !strcmp(d.sh.edit.destination,SH_PROGRAMS_FOLDER) && !d.menu_open);frame_matches("G20 drop shortcut into Programs");
-    d.sh.edit.operation=0;g->active=1;g->button=1;g->source=-1;g->count=1;g->paths=calloc(1,sizeof(char *));g->paths[0]=strdup("/Documents/Tools");g->types=malloc(1);g->types[0]='D';
+    d.sh.edit.operation=0;g->active=1;g->button=1;g->source=-1;g->count=1;g->paths=calloc(1,sizeof(char *));g->paths[0]=strdup("/Documents/Tools");g->types=malloc(1);g->types[0]='D'; g->items=calloc(1,sizeof(*g->items)); assert(g->items && !desk_folder_capture_path(&d,g->paths[0],g->items));
     point(W-5,H-10);assert(g->kind==SH_DROP_TOOLBAR);event(CIUKI_INPUT_BUTTON,1,0,0);assert(d.sh.edit.operation==SH_EDIT_TOOLBAR);frame_matches("G20 folder drag creates a toolbar");
     free(d.sh.custom);d.sh.custom=NULL;clean();
 }
