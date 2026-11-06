@@ -219,6 +219,16 @@ struct savage3d_device {
      * left the shared engine idle and restored. */
     uint32_t dirty;
     bool refused, contained;
+    /* fx-t26 (lead decision 2026-11-06): the gate in which a 3D command
+     * never completed (hang_gate, its mode size), and whether that gate was
+     * optional with the CR66 reset proving the engine idle and every
+     * borrowed register restored (optional_hang: the qualified minimum is
+     * kept, the optional gates stop for this boot). job_saved points at the
+     * running job's saved registers for the 2D owner's reset hook. */
+    bool optional_hang;
+    const char *hang_gate;
+    uint32_t hang_width, hang_height;
+    const void *job_saved;
     struct savage3d_evidence evidence;
     unsigned minimum_round;
     /* Nonzero only inside the contained, bounded boot diagnostic. */

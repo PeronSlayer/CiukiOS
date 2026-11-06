@@ -23,8 +23,12 @@
 #define SRC_GBD 0x00000020u
 #define COLOR 0x00008000u
 #define WAIT_US 20000u
-#define WAIT_POLLS 256u
 #define POLL_US 5u
+/* A frozen clock still needs a finite bound, but not a shorter deadline.
+ * fx-t26: 256 polls ended a mode-size 3D clear after only 1275 us of
+ * delays (T23: 1702 us including MMIO), quarantining a working minimum.
+ * Include the first observation and the one at the 20-ms boundary. */
+#define WAIT_POLLS (WAIT_US / POLL_US + 1u)
 #define INITIAL_POLL_US 1000u
 #define INITIAL_POLLS (WAIT_US / INITIAL_POLL_US + 1u)
 #define STATUS_SAMPLES 8u
@@ -44,7 +48,7 @@
 /* Display-service waits: 1 ms polling slices, the lock released between
  * them; the same 20 ms deadline, the iteration bound scaled to it. */
 #define SLICE_US 1000u
-#define SLICED_POLLS (WAIT_US / POLL_US + 1u)
+#define SLICED_POLLS WAIT_POLLS
 /* X.Org WaitQueue4 (savage_driver.c:501-516) and savagefb
  * savage4_waitfifo (savagefb_driver.c:266-270): MM48C60 bits 20:0 count
  * used BCI entries. */
@@ -78,6 +82,7 @@ static void init_record(const char *, uint32_t, unsigned, uint32_t, uint32_t);
 static void init_failure_readback(struct savage2d *);
 static void relinquish_access(void);
 static void runtime_fault(struct savage2d *);
+static bool lockup_fallback(const struct savage2d *);
 static void note_used(void);
 static int verify_write(void *);
 static uint8_t port_cr_read(struct savage2d *s, uint8_t index)
@@ -341,7 +346,7 @@ static int sync_engine(void *ctx)
                 (void)wait_idle(s);
             }
         }
-        return s->cpu_safe ? 0 : -EIO;
+        return s->cpu_safe || lockup_fallback(s) ? 0 : -EIO;
     }
     if (s->cpu_safe) return 0;
     if (!s->status_ready) return s->cpu_safe ? 0 : -EIO;
@@ -349,7 +354,62 @@ static int sync_engine(void *ctx)
     if (wait_idle(s)) return fault(s);
     return 0;
 }
-static int send_bci_domain(struct savage2d *s, const uint32_t *words, unsigned n, uint32_t wait)
+/* fx-t26 (lead decision 2026-11-06; T23 img26: a 640x480 3D clear timed
+ * out with MM48C60=07400000 and the plain fault() quarantined 2D for the
+ * whole boot, every later "recover ... refused reason=engine_fault").
+ * A 3D command whose completion is not proven is reset at once, while the
+ * 3D caller still holds the presenter and before fault() gives up the
+ * leases: reset_engine()'s CR66 bit-1 pulse, 10 ms each way (X.Org
+ * SavagePreInit / SavageInitialize2DEngine), then one fresh idle
+ * observation; the event tag died with the reset. With idle proven,
+ * fault() releases every lease cleanly. Either way the fault is the 3D
+ * owner's: the bounded render3d recovery (savage2d_recoverable, two a
+ * boot) re-initialises 2D with a full activation and self-test, and an
+ * engine that still cannot prove idle leaves the desktop on the DIB path. */
+/* fx-t26 lead decision (both resets failed): the job's whole target range
+ * must be known and disjoint from the scanout and the cursor page. */
+static bool span_disjoint(uint32_t first, uint32_t end, uint32_t base, uint32_t bytes)
+{ return end <= base || first >= base + bytes; }
+static bool hang_target_offscreen(const struct savage2d *s)
+{
+    if (!s->fb || s->render3d_end <= s->render3d_first || !s->fb->pitch) return false;
+    uint32_t scanout = s->fb->pitch * s->fb->height;
+    if (!span_disjoint(s->render3d_first, s->render3d_end, s->offset, scanout)) return false;
+    return !s->cursor_offset || span_disjoint(s->render3d_first, s->render3d_end, s->cursor_offset, 4096u);
+}
+/* X.Org savage falls back to software drawing after an engine lockup. Here
+ * only when no outstanding engine write can reach a visible pixel: the hung
+ * command was a 3D job proven offscreen (submitted after a 2D completion
+ * proof, so nothing 2D is queued) and no reset could prove idle. 2D
+ * acceleration stays off for the boot (savage2d_recoverable). */
+static bool lockup_fallback(const struct savage2d *s)
+{
+    return s->quarantined && s->render3d_hang && !s->render3d_reset && s->lockup_confirmed &&
+        s->hang_offscreen && !s->cpu_safe;
+}
+static int render3d_hang(struct savage2d *s)
+{
+    if (s->quarantined) return -EIO;
+    s->render3d_hang = true; s->render3d_reset = false;
+    s->hang_status = s->status;
+    s->hang_offscreen = hang_target_offscreen(s);
+    const char *why = s->reason ? s->reason : "idle_timeout";
+    int e = -ENODEV;
+    if (s->touched && s->io.read_port && s->io.write_port) {
+        s->reason = 0;
+        e = reset_engine(s);
+        if (!e) { s->event_pending = false; e = wait_idle(s); }
+        else s->cpu_safe = false;
+        if (!e && s->render3d_restore) (void)s->render3d_restore(s->render3d_restore_ctx);
+    }
+    s->hang_reset_error = e;
+    s->render3d_reset = !e;
+    s->reason = why;
+    s->render3d_fault = true;
+    if (s == &engine) recover_pending = true;
+    return fault(s);
+}
+static int send_bci_domain(struct savage2d *s, const uint32_t *words, unsigned n, uint32_t wait, bool render3d)
 {
     if (n > BCI_FIFO_WORDS - (s->supersavage ? 2u : 0u)) return -EINVAL;
     if (sync_engine(s)) return -EIO;
@@ -375,11 +435,11 @@ static int send_bci_domain(struct savage2d *s, const uint32_t *words, unsigned n
     int err = wait_idle(s);
     if (s->supersavage && initializing)
         init_record("event", SAVAGE_EVENT_STATUS, 32, s->event_tag, s->event_status);
-    if (err) return fault(s);
+    if (err) return render3d ? render3d_hang(s) : fault(s);
     return 0;
 }
 static int send_bci(struct savage2d *s, const uint32_t *words, unsigned n)
-{ return send_bci_domain(s,words,n,BCI_WAIT_2D); }
+{ return send_bci_domain(s,words,n,BCI_WAIT_2D,false); }
 int savage2d_render3d_packet(struct savage2d *s, const uint32_t *words, unsigned n)
 {
     if (!s || !words || !n || n>30) return -EINVAL;
@@ -388,7 +448,9 @@ int savage2d_render3d_packet(struct savage2d *s, const uint32_t *words, unsigned
     /* No sliced wait may release presenter halfway through a global-state
      * transition. This <=32-word burst retains both-engine idle/event proof. */
     int (*pause)(void *)=s->pause; s->pause=0;
-    int e=send_bci_domain(s,words,n,BCI_WAIT_2D|0x00010000u);
+    /* A pending 2D completion is the 2D engine's own fault, never a 3D hang. */
+    int e=sync_engine(s);
+    if (!e) e=send_bci_domain(s,words,n,BCI_WAIT_2D|0x00010000u,true);
     s->pause=pause;
     return e;
 }
@@ -499,7 +561,9 @@ int savage2d_render3d_batch(struct savage2d *s,const uint32_t *words,unsigned n)
         if (!e && fifo_busy && s->io.delay_us(s->io.ctx,POLL_US)) { s->reason="delay_failed"; e=-EIO; }
         fifo_busy=false; fifo_free=0;
         if (!e) e=wait_idle_budget(s,&budget);
-        if (e) e=fault(s);
+        /* Words were submitted: whatever stopped the stream, completion is
+         * unproven and the fault is the 3D owner's (render3d_hang). */
+        if (e) e=render3d_hang(s);
     }
     s->pause=pause; return e;
 }
@@ -754,7 +818,8 @@ static unsigned capabilities(void *ctx)
     struct savage2d *s = ctx;
     return s->active && !s->quarantined ? 1u | (s->cursor ? 2u : 0u) : 0u;
 }
-static bool cpu_ready(void *ctx) { return ((struct savage2d *)ctx)->cpu_safe; }
+static bool cpu_ready(void *ctx)
+{ const struct savage2d *s = ctx; return s->cpu_safe || lockup_fallback(s); }
 enum savage_chip savage2d_chip(uint16_t device)
 {
     switch (device) {
@@ -830,6 +895,8 @@ static int start_chip_config(struct savage2d *s, const struct savage_io *io, con
         cursor_set, cursor_move, cursor_show, stop_engine, capabilities, cpu_ready,
         write_rect, offscreen_rows, set_pause, .verify_write=verify_write, .cursor_off=cursor_off};
     s->render3d_fault = s->fault_owed = false;
+    s->render3d_hang = s->render3d_reset = false; s->hang_status = 0; s->hang_reset_error = 0;
+    s->hang_offscreen = s->lockup_confirmed = false;
     s->rows = d->height; s->offscreen_first = d->height; s->pause = 0; s->pause_arg = 0;
     s->fb = d; s->write_state = 0; s->offscreen_ok = false;
     s->reason = 0; s->idle_mask = s->idle_value = s->status = 0; s->status_logged = false;
@@ -1443,6 +1510,15 @@ static int stop_reset(struct savage2d *s)
     if (!e) { s->event_pending = false; s->final_idle_checked = true; e = wait_idle(s); }
     klog("[accel] savage stop_reset error=%d reason=%s status=%08x cpu_safe=%u ports=%s",
         e, s->reason ? s->reason : "none", s->status, s->cpu_safe, claimed ? "reclaimed" : "held");
+    if (e && s->render3d_hang && !s->render3d_reset && !s->lockup_confirmed) {
+        /* fx-t26 lead decision: both resets failed after a 3D hang. One
+         * record; CPU drawing resumes only for a proven-offscreen job. */
+        s->lockup_confirmed = true;
+        uint32_t scanout = s->fb ? s->fb->pitch * s->fb->height : 0;
+        klog("[accel] savage lockup cpu=%s target=%08x-%08x scanout=%08x-%08x cursor=%08x status=%08x accel2d=off scope=boot",
+            s->hang_offscreen ? "software" : "blocked", s->render3d_first, s->render3d_end,
+            s->offset, s->offset + scanout, s->cursor_offset, s->hang_status);
+    }
     if (claimed && port_claim >= 0) release_access(&port_claim, port_generation, port_idle);
     stop_resets++; stop_reset_error = e;
     return e;
@@ -2042,7 +2118,8 @@ bool savage2d_recoverable(const char *trigger, const char **why)
     (void)trigger;
     *why = 0;
     if (!engine.quarantined) return false;
-    *why = !engine.render3d_fault ? "engine_fault" : attempt_blocked ? "attempt_blocked" :
+    *why = !engine.render3d_fault ? "engine_fault" : engine.lockup_confirmed ? "lockup" :
+        attempt_blocked ? "attempt_blocked" :
         recoveries >= SAVAGE_RECOVERIES ? "budget" : 0;
     return !*why;
 }

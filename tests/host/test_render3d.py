@@ -207,7 +207,10 @@ class RenderTests(unittest.TestCase):
         # wide cost counters (53) exercise the production callbacks. Variants
         # 54-56 cover a continuously runnable normal competitor and actual
         # upload/readback cancellation, followed by desktop requalification.
-        for variant in range(1,57):
+        # fx-t26: 57-58 a genuine hang in the first optional gate, the CR66
+        # reset proving idle (minimum kept, re-validated after the 2D
+        # recovery) or not (3D off for this boot only).
+        for variant in range(1,59):
             subprocess.run([str(OUT/'owner'),str(variant)],check=True)
         # Initial service/resources, both full-size services, texture staging,
         # and texture copies all fail once, with bounded heap fidelity active.
@@ -248,6 +251,9 @@ class RenderTests(unittest.TestCase):
 
     def test_color_boundary(self):
         self.run_shader_case("color-boundary")
+
+    def test_t23_img26_admission(self):
+        self.run_shader_case("img26")
 
     def test_cache_epoch(self):
         self.run_shader_case("cache")

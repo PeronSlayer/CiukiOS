@@ -33,7 +33,8 @@ static struct {
     uint32_t last[12], fifo[12];
     unsigned count, packets, reads, writes, drains, index_writes, pauses;
     unsigned palette_read, palette_write;
-    uint64_t now;
+    uint64_t now, release_at;
+    unsigned step;
     bool newer, frozen, stall, dead, corrupt, hide_fail, readback_fail, stall_after;
 } model;
 static uint8_t reference[32*32*4];
@@ -158,7 +159,11 @@ static void write_index(void *ctx, uint16_t port, uint8_t index, uint8_t value)
     model.xrx[index]=value;
 }
 static uint64_t now(void *ctx)
-{ (void)ctx; if (!model.frozen) model.now+=25; return model.now; }
+{
+    (void)ctx; if (!model.frozen) model.now+=model.step ? model.step : 25;
+    if (model.release_at && model.now>=model.release_at) { model.stall=false; model.release_at=0; }
+    return model.now;
+}
 static void drain(void *ctx) { (void)ctx; model.drains++; }
 static struct video_io fake_io(void)
 { return (struct video_io){&model,read_reg,write_reg,read_index,write_index,now,drain}; }
@@ -386,7 +391,15 @@ static void timeout_tests(bool newer, const char *kind)
     const struct accel_ops *ops=&s->ops;
     ops->set_pause(s,pause_wait,&model);
     if (!strcmp(kind,"dead")) model.dead=true;
-    else if (!strcmp(kind,"cursor-fault")) {
+    else if (!strcmp(kind,"slow")) {
+        /* fx-t26: a 1 us clock per poll and an engine that finishes after
+         * 6 ms, more than 4096 unpaced polls but inside the 20 ms deadline. */
+        model.step=1; model.stall=true; model.release_at=model.now+6000;
+        uint64_t started=model.now;
+        assert(!ops->sync(s) && !s->quarantined && ops->cpu_ready(s) && ops->capabilities(s));
+        assert(model.now-started>=6000 && model.now-started<VIDEO_WAIT_US && model.reads>VIDEO_WAIT_POLLS);
+        model.step=0; return;
+    } else if (!strcmp(kind,"cursor-fault")) {
         struct accel_cursor c={0}; assert(!ops->cursor_set(s,&c)); assert(!ops->cursor_show(s,true));
         model.hide_fail=true;
         assert(ops->cursor_show(s,false)==-EIO && s->quarantined && !ops->cpu_ready(s));
@@ -599,7 +612,8 @@ int main(int argc, char **argv)
     else if (!strcmp(test,"reservation")) reservation_tests();
     else if (strstr(test,"marker")) marker_tests(newer,test);
     else if (!strcmp(test,"timeout") || !strcmp(test,"frozen") || !strcmp(test,"cancel") ||
-        !strcmp(test,"dead") || !strcmp(test,"submitted") || !strcmp(test,"cursor-fault")) timeout_tests(newer,test);
+        !strcmp(test,"dead") || !strcmp(test,"submitted") || !strcmp(test,"cursor-fault") ||
+        !strcmp(test,"slow")) timeout_tests(newer,test);
     else production_tests(newer,test);
     printf("%s %s PASS\n",argv[1],test); return 0;
 }

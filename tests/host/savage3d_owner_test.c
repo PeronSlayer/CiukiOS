@@ -77,7 +77,7 @@ static unsigned minimum_calls3;
 static struct task worker_task3;
 struct task *g_current;
 static unsigned reaped3, marker_checks3, optional_calls3[2], fullsize_calls3, d24_logs3, optional_refusals3;
-static char stop_record3[512], lost_record3[512];
+static char stop_record3[512], lost_record3[512], hang_record3[512];
 /* fx-accellost: variant 7 is the T23 all-ones state read, variant 28 a
  * prepare-phase budget overrun deferred and retried once. */
 static unsigned refusals7, deferred28, retry_sleeps28, results28;
@@ -103,7 +103,7 @@ static unsigned sweep_lines3,sweep_states3,sweep_pixels3,sweep_summaries3;
 void task_reap(struct task *t)
 {
     assert(t==&worker_task3 && t!=g_current && t->state==T_ZOMBIE &&
-        reaped3<((variant3==44 || variant3>=54) ? 2u : 1u));
+        reaped3<((variant3==44 || (variant3>=54 && variant3<=56)) ? 2u : 1u));
     reaped3++; t->state=T_DEAD; worker3=0;
 }
 void kwait_init(struct kwait *q) { memset(q,0,sizeof(*q)); }
@@ -134,7 +134,7 @@ void task_yield(void)
     }
     if (variant3==41) { now3+=2000; paced_yields3++; }
     if ((variant3==15 || variant3==16) && size_of(THREE_KEY)) now3+=variant3==15 ? 600000 : SAVAGE3D_PROBE_TOTAL_US;
-    if (variant3>=49 && observed3 && observed3->probe_work.kind) now3+=2000;
+    if (variant3>=49 && variant3<=56 && observed3 && observed3->probe_work.kind) now3+=2000;
     if (variant3==28 && !jumped28) { jumped28=true; now3+=SAVAGE3D_PROBE_PHASE_US+1000; } /* boot contention */
     if (variant3>=31 && variant3<=36 && observed3 && observed3->diagnosing && !diagnostic_expired) {
         bool expire=(variant3==31 || variant3==35) && packets3==24;
@@ -153,7 +153,7 @@ void task_sleep_ms(uint32_t ms)
     assert(!locked3 && (ms==1 || (variant3==28 && ms==10000 && deferred28==1 && !retry_sleeps28++) ||
         (variant3==29 && ms==SAVAGE3D_MARKER_RETRY_MS && !prepared3 && !retry_sleeps29++)));
     if (variant3!=43 && variant3!=46) now3+=ms*1000ull;
-    if ((variant3==39 || variant3==40 || variant3>=43) && !worker_running3) {
+    if ((variant3==39 || variant3==40 || (variant3>=43 && variant3<=56)) && !worker_running3) {
         client_sleeps3++;
         if (variant3==39 || variant3==44) {
             worker_running3=true; worker3(0); worker_running3=false;
@@ -212,9 +212,11 @@ void klog(const char *fmt,...)
     }
     assert(strstr(line,"[3d] probe") || strstr(line,"[3d] fullsize") || strstr(line,"[3d] precision") ||
         strstr(line,"[3d] runtime") || strstr(line,"[3d] attachment") || strstr(line,"[accel] retry ") ||
-        strstr(line,"[3d] stop_failed") || strstr(line,"[3d] release_failed") || strstr(line,"[3d] stop state="));
+        strstr(line,"[3d] stop_failed") || strstr(line,"[3d] release_failed") || strstr(line,"[3d] stop state=") ||
+        strstr(line,"[3d] engine_hang "));
     if (strstr(line,"[3d] stop_failed")) memcpy(stop_record3,line,strlen(line)+1);
     if (strstr(line,"[3d] stop state=")) memcpy(lost_record3,line,strlen(line)+1);
+    if (strstr(line,"[3d] engine_hang ")) { assert(!hang_record3[0]); memcpy(hang_record3,line,strlen(line)+1); }
     if ((variant3==37 || variant3==38) && strstr(line,"phase=sample stage=slow_log")) {
         /* Variant 37 reproduces the reviewed first-minimum 600 ms delay.
          * Variant 38 isolates the cached 50 ms bound, then exceeds the
@@ -518,6 +520,25 @@ int __wrap_savage3d_fullsize_probe(struct savage3d_device *d,struct render3d_ser
 {
     if (variant3<21) return __real_savage3d_fullsize_probe(d,r);
     assert(d->consumer && r && d->fullsize_testing==false);
+    if ((variant3==57 || variant3==58) && !fullsize_calls3++) {
+        /* fx-t26 lead decision: the first 640x480 clear never completes. The
+         * 2D owner's CR66 reset has run: it proved idle (57; the job's
+         * hook gave back MM48C24, nothing dirty) or it did not (58). The real
+         * classifier decides; the owner keeps or drops the minimum. */
+        assert(d->qualified && d->mode_width==640 && d->mode_height==480);
+        d->fullsize_testing=true;
+        d->probe_phase(d->probe_ctx,"fullsize",1,true,0);
+        struct savage2d *e=d->engine;
+        e->quarantined=true; e->active=false; e->event_pending=false; e->render3d_fault=true;
+        e->render3d_hang=true; e->hang_status=0x07400000; e->render3d_reset=variant3==57;
+        e->cpu_safe=variant3==57; e->hang_reset_error=variant3==57 ? 0 : -EIO;
+        d->failed_phase=3;
+        savage3d_backend()->quarantine(d);
+        assert(variant3==57 ? d->optional_hang && d->qualified && !d->lost && !d->refused : d->lost && !d->qualified);
+        d->probe_phase(d->probe_ctx,"fullsize",1,false,-EIO);
+        d->fullsize_testing=false;
+        return -EIO;
+    }
     if (variant3==41) {
         /* A small CPU window is not a scheduler quantum. Model 12,000
          * checkpoints with 2 ms of runnable competition on every yield.
@@ -586,7 +607,20 @@ static int optional3(struct savage3d_device *d,bool depth24)
         if (variant3==27) { d->engine->cpu_safe=false; savage3d_backend()->quarantine(d); }
         return e;
     }
-    if (variant3==23 && !depth24) return -EILSEQ; /* clean numeric refusal */
+    if (variant3==23 && !depth24) {
+        if (optional_calls3[0]==2) {
+            /* fx-t26: a local readback/setup error after restoration must
+             * preserve the minimum and the previously admitted D16/D24
+             * gates. Exercise the real fault classifier, then the owner's
+             * target cache, marker CLEAR and claim/cache return. */
+            savage3d_backend()->quarantine(d);
+            assert(d->qualified && d->fullsize_qualified && d->perspective_qualified &&
+                d->depth24_qualified && !d->color565_qualified && !d->refused && !d->lost &&
+                d->engine->render3d_qualified && d->engine->active && !d->engine->quarantined);
+            return -EIO;
+        }
+        return -EILSEQ; /* clean numeric refusal at the other targets */
+    }
     if (depth24) d->depth24_qualified=true; else d->color565_qualified=true;
     return 0;
 }
@@ -714,7 +748,7 @@ int main(int argc,char **argv)
     if (variant3==42) assert(cost_queries3);
     if (variant3==48) assert(delayed_begin);
     if (variant3==53) assert(cost_parts3==12);
-    if (variant3>=49) assert(now3>SAVAGE3D_PROBE_TOTAL_US);
+    if (variant3>=49 && variant3<=56) assert(now3>SAVAGE3D_PROBE_TOTAL_US);
     if (variant3==45 || variant3==46) assert(!savage3d_owner_prepare(42));
     if (argc==3) {
         assert(page_failures3==1 && !page_live3 && !page_bytes3 &&
@@ -725,7 +759,7 @@ int main(int argc,char **argv)
         goto teardown;
     }
     bool admitted=variant3==21 || variant3==22 || variant3==23 || variant3==24 || variant3==25 || variant3==26 ||
-        variant3==28 || variant3==29 || variant3==37 || variant3==38 || variant3>=39;
+        variant3==28 || variant3==29 || variant3==37 || variant3==38 || (variant3>=39 && variant3<=56);
     assert(!locked3 && !prepared3 && engine3.render3d_qualified==admitted);
     if (variant3==21) {
         assert(prepare_ok3 && minimum_started3 && !page_live3);
@@ -758,6 +792,46 @@ int main(int argc,char **argv)
             assert(optional_calls3[0]==3 && optional_calls3[1]==3);
             assert(d24_logs3==9 || variant3==22 || variant3==50); /* prepare begin/end, result */
             if (variant3==22 || variant3==50) assert(optional_refusals3==3);
+        }
+    }
+    else if (variant3==57 || variant3==58) {
+        /* fx-t26 lead decision (T23 img26 BOOT1 333-335): a genuine hang in
+         * the first optional gate. No further optional gate; the marker is
+         * cleared, so 3D is off for this boot only; one engine_hang record. */
+        struct render3d_qualification_report report; render3d_qualification_report(&report);
+        assert(fullsize_calls3==1 && !optional_calls3[0] && !optional_calls3[1]);
+        assert(!size_of(THREE_KEY) && commits==2 && truncates==1 && !strcmp(report.marker,"clear"));
+        assert(strstr(hang_record3,"[3d] engine_hang gate=fullsize width=640 height=480 phase=3 status=07400000") &&
+            strstr(hang_record3,"scope=boot marker=clear recovery=render3d_fault"));
+        if (variant3==57) {
+            assert(strstr(hang_record3,"reset=ok reset_error=0 minimum=kept"));
+            assert(!strcmp(report.result,"requalify") && !strcmp(report.reason,"engine_hang_reset") &&
+                !report.qualified && !report.lost && report.error==-EAGAIN);
+            assert(claimed3==2 && released3==2 && !quarantined3 && !observed3->lost && !observed3->refused);
+            /* The bounded 2D recovery's stop keeps the raster evidence; its
+             * activation clears the hang (savage2d start_chip_config). */
+            assert(!savage3d_owner_stop(&engine3));
+            engine3.quarantined=false; engine3.active=true;
+            engine3.render3d_hang=engine3.render3d_reset=engine3.render3d_fault=false;
+            savage3d_boot_diagnostic(&engine3,&fb3); /* same mode generation: cached check only */
+            assert(!worker3);
+            worker_running3=true;
+            assert(!savage3d_owner_prepare(42));
+            worker_running3=false;
+            render3d_qualification_report(&report);
+            assert(engine3.render3d_qualified && observed3->qualified && fullsize_calls3==1 &&
+                !optional_calls3[0] && !optional_calls3[1] && !strcmp(report.result,"qualified") &&
+                claimed3==released3 && !quarantined3 && !size_of(THREE_KEY));
+            puts("img26 optional hang, reset proved idle: minimum kept, optional gates stopped, marker cleared, minimum re-validated after the 2D recovery PASS");
+        } else {
+            assert(strstr(hang_record3,"reset=failed reset_error=-5 minimum=disabled"));
+            assert(!strcmp(report.result,"failed") && report.lost && quarantined3==2 && !released3);
+            /* Off for this boot: no further attempt on this or a later mode. */
+            engine3.quarantined=false; engine3.active=true;
+            unsigned logs=logs3; savage3d_boot_diagnostic(&engine3,&fb3);
+            fb3.generation++; savage3d_boot_diagnostic(&engine3,&fb3); fb3.generation--;
+            assert(logs3==logs && !worker3);
+            puts("img26 optional hang, reset failed: 3D disabled for this boot only (marker cleared), resources retained PASS");
         }
     }
     else if (variant3==27) {
