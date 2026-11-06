@@ -31,7 +31,7 @@ class BriefcaseTests(unittest.TestCase):
         icons = load("briefcase_icons", "tests/host/desktop/icon_assets.py")
         sources = ["apps/accessories/briefcase.c", "apps/accessories/briefcase_view.c",
                    "apps/accessories/acc.c", "apps/files/model.c", "apps/files/vfs.c",
-                   "src/kernel/lib/sha256.c", "tests/host/desktop/briefcase_test.c", *harness.TOOLKIT]
+                   "apps/files/smb_client.c", "src/kernel/lib/sha256.c", "tests/host/desktop/briefcase_test.c", *harness.TOOLKIT]
         with tempfile.TemporaryDirectory(prefix="briefcase-", dir=parent) as temp:
             folder = Path(temp)
             (folder / "disk").mkdir()
