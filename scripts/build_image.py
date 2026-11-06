@@ -273,6 +273,8 @@ def desktop_license_payloads():
     sources["/system/licenses/Yamaha-DS1-NOTICE.txt"] = ROOT / "third_party/yamaha/NOTICE.txt"
     sources["/system/licenses/Yamaha-DS1-UPSTREAM.json"] = ROOT / "third_party/yamaha/UPSTREAM.json"
     sources["/system/licenses/minimp3.txt"] = ROOT / "third_party/minimp3/LICENSE"
+    sources["/system/licenses/NETSHARE-BearSSL.txt"] = ROOT / "third_party/bearssl/LICENSE.txt"
+    sources["/system/licenses/NETSHARE-BearSSL-SOURCE.txt"] = ROOT / "third_party/bearssl/README.ciuki"
     sources["/system/licenses/HELP-LIBMSpack-LGPL.txt"] = ROOT / "sdk/win32/lz32/mspack/COPYING.LIB"
     sources["/system/licenses/HELP-LIBMSpack-NOTICE.txt"] = ROOT / "sdk/win32/lz32/NOTICE.md"
     sources["/system/licenses/HELP-LIBMSpack-UPSTREAM.json"] = ROOT / "sdk/win32/lz32/mspack/UPSTREAM.json"
@@ -337,6 +339,7 @@ def desktop_payloads():
                "/Programs/regedit": DESKTOP / "regedit",
                "/Programs/hwreport": DESKTOP / "hwreport",
                "/Programs/printers": DESKTOP / "printers", "/System/printspool": DESKTOP / "printspool",
+               "/Programs/netshare": DESKTOP / "netshare",
                "/Programs/resmeter": DESKTOP / "resmeter", "/Programs/schedtask": DESKTOP / "schedtask",
                "/Programs/diskmgmt": DESKTOP / "diskmgmt",
                "/Programs/sysinfo": DESKTOP / "sysinfo", "/Programs/sysmon": DESKTOP / "sysmon",

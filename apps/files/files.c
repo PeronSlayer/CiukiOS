@@ -56,6 +56,12 @@ static int dos_settings(struct files_app *a,const char *path)
     if (n<0 || (size_t)n>=sizeof(argument)) return -ENAMETOOLONG;
     return launch_window(a->user,"dosbox",argument);
 }
+static int sharing(struct files_app *a,const char *path)
+{
+    char argument[DESK_ARG_MAX+1];int n=snprintf(argument,sizeof(argument),"folder:%s",path);
+    if (n<0 || (size_t)n>=sizeof(argument)) return -ENAMETOOLONG;
+    return launch_window(a->user,"netshare",argument);
+}
 static int shell_record(struct files_app *a,const struct desk_launch_record *record)
 {
     struct files_main *m=a->user;
@@ -417,7 +423,7 @@ int main(int argc, char **argv)
     struct files_app *a = &m->app;
     a->presentation=presentation;
     fm_registry_exchange=files_registry_exchange;
-    a->shell_open=shell_open; a->shell_record=shell_record; a->folder_open=open_folder; a->dos_settings=dos_settings;
+    a->shell_open=shell_open; a->shell_record=shell_record; a->folder_open=open_folder; a->dos_settings=dos_settings;a->sharing=sharing;
     a->shell_paths=shell_paths; a->shell_count=shell_count;
     a->global_resource_warnings=!test;
     a->user = m; a->test = test; a->spawn = launch; a->drop=drop; a->drag_begin=drag_begin; a->drag_status=drag_status; a->close = close_window; a->close_declined=close_declined;

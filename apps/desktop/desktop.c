@@ -595,7 +595,7 @@ static int launch_prepare(struct desktop *d, const struct desk_program *program,
     /* fx-pif: the DOS Box takes its single argument too: the command a DOS
      * program's launch types (desk_w32_dos_command), so the program's own
      * profile and PIF apply, or Files' "--settings=<path>". */
-    if (graphical && (kind || takes_file || !strcmp(program->name,"dosbox")) && d->launch_arg) argv[at++]=d->launch_arg;
+    if (graphical && (kind || takes_file || !strcmp(program->name,"dosbox") || !strcmp(program->name,"netshare")) && d->launch_arg) argv[at++]=d->launch_arg;
     /* Run dialog: the typed arguments after the desktop's own. */
     if (d->launch_argv[0]) for (unsigned k=0; k<CIUKI_ARGV_MAX && d->launch_argv[k] && at<LAUNCH_ARGV-1; k++) argv[at++]=d->launch_argv[k];
     unsigned used=0;
@@ -3713,6 +3713,11 @@ int main(int argc, char **argv)
         spool_env[profile_env_add(&spool_profile,spool_env,1)] = NULL;
         if(ciuki_spawn(spool_argv[0],spool_argv,spool_env,NULL,0,0)<0)
             fprintf(stderr,"desktop: background print service unavailable (errno=%d)\n",errno);
+        if (!safe_mode) {
+            char *share_argv[]={"/Programs/netshare","--serve",NULL};
+            if (ciuki_spawn(share_argv[0],share_argv,spool_env,NULL,0,0)<0)
+                fprintf(stderr,"desktop: peer sharing service unavailable (errno=%d)\n",errno);
+        }
     }
     if (fullscreen_test) d->realtime_second=12*3600;
     display_start(d);

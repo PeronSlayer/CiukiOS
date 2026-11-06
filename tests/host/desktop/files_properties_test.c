@@ -48,6 +48,9 @@ static int set_dos_usage(const char *path,unsigned usage)
 static unsigned dos_settings_calls; static char dos_settings_path[256];
 static int dos_settings(struct files_app *a,const char *path)
 { (void)a; dos_settings_calls++; snprintf(dos_settings_path,sizeof(dos_settings_path),"%s",path); return 0; }
+static unsigned sharing_calls;
+static int sharing(struct files_app *a,const char *path)
+{ (void)a;assert(!strcmp(path,"/Documents/Sub"));sharing_calls++;return 0; }
 static int attributes(const char *path,uint32_t bits)
 {
     sets++; if (refuse) return -EROFS;
@@ -208,6 +211,13 @@ int main(int argc,char **argv)
     int settings=fake_lookup("/system/settings/files.view"); assert(settings>=0);
     fake_nodes[settings].data[0]='X'; fresh->show_hidden=0; assert(fm_view_load(fresh,&columns)==-EINVAL && !fresh->show_hidden);
     fm_destroy(fresh); free(fresh);
+    /* fx-bc nw2: native folder Properties has a keyboard-accessible Sharing
+     * page which opens the same editor as Network > Sharing. */
+    app.sharing=sharing;sheet("/Documents/Sub");assert(app.property_have_sharing);
+    assert(ui.dialog.items[3].count==2 && !strcmp(ui.dialog.items[3].items[1].text[0],"Sharing"));
+    assert(ui.dialog.items[14].hidden);ui.dialog.items[3].active=1;ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_SELECT},&app);
+    assert(!ui.dialog.items[14].hidden && ui.dialog.items[4].hidden);same_as_full("Sharing page");dump(argv[1],"g6-sharing");
+    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=ui.dialog.items[14].id},&app);assert(sharing_calls==1);cancel();
     files_destroy(&app); du_dialog_close(&ui); fake_assert_clean();
     puts("PASS G6 Properties: file/folder/drive, allocation, alias/dates, Cancel/Apply/OK, error retry, read-only, labels, Tools, Ctrl+Tab, hidden/system and raw totals");
     return 0;

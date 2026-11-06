@@ -14,6 +14,7 @@ static const struct desk_catalog_entry desk_catalog[] = {
     {"scandisk", "ScanDisk", "drive-harddisk", 1, ""},
     {"msconfig", "System Configuration", "preferences-system", 0, ""},
     {"printers", "Printers", "printer", 0, ""},
+    {"netshare", "Network Neighborhood and Sharing", "network-workgroup", 0, ""},
     /* G30 system tools (apps/systools). */
     {"resmeter", "Resource Meter", "haiku-resource-meter", 0, ""},
     {"schedtask", "Scheduled Tasks", "x-office-calendar", 0, ""},

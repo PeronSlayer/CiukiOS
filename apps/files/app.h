@@ -157,6 +157,8 @@ struct files_app {
     /* fx-pif: open the program's other PIF pages (Program, Font, Memory,
      * Misc) in the DOS Box sheet: protocol LAUNCH "dosbox --settings=<path>". */
     int (*dos_settings)(struct files_app *, const char *);
+    int (*sharing)(struct files_app *, const char *);
+    int property_have_sharing;
     unsigned property_dos_usage;
     int property_have_dos;
     int (*volume_label)(unsigned, char out[33]);

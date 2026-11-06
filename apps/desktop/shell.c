@@ -2739,7 +2739,7 @@ static void icons_build(struct desktop *d)
         if (!fm_join(path,d->sh.profile.documents[0] ? d->sh.profile.documents : "/Documents","Pictures"))
             icon_add(d,"Pictures","files",path,"folder",SH_ACT_LAUNCH,0);
     }
-    icon_add(d,"Network Neighborhood","control","--panel=network","network-workgroup",SH_ACT_LAUNCH,0);
+    icon_add(d,"Network Neighborhood","netshare","browse:","network-workgroup",SH_ACT_LAUNCH,0);
     for (int k=0;k<d->sh.icon_count;k++) {
         char override[FM_NAME];
         if (icon_can_rename(d,k) && cfg_icon_label(&d->sh.cfg,icon_position_name(d,k),override,sizeof(override)))

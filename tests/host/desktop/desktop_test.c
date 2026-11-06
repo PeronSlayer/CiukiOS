@@ -1181,6 +1181,26 @@ static void test_note_wordpad(void)
     #undef WP_LAUNCH
     cleanup(); puts("PASS WordPad launch: CiukNote, Files and Quick View hand over a document, nothing else");
 }
+static unsigned sharing_launches;
+static int sharing_launch(struct desktop *desktop,const struct desk_program *p)
+{ assert(!strcmp(p->name,"netshare") || !strcmp(p->name,"files"));assert(!desktop->launch_arg || desktop->launch_arg[0]);sharing_launches++;return 321; }
+static void sharing_request(int i,const char *name,const char *argument,int expected)
+{
+    struct ciuki_message m;unsigned n=(unsigned)strlen(name),a=(unsigned)strlen(argument);
+    request(&m,DESK_LAUNCH,(a ? 16 : 12)+n+a);m.data[0]=DESK_SHELL_VERSION;desk_put32(m.data+4,61);desk_put32(m.data+8,n);
+    memcpy(m.data+12,name,n);if (a) { desk_put32(m.data+12+n,a);memcpy(m.data+16+n,argument,a); }desk_receive(&d,i,&m);assert(terminal_result(i)==expected);
+}
+static void test_sharing_launch(void)
+{
+    setup(640,480);int i=client(5,12,64,48,0x123456);d.clients[i].version=DESK_SHELL_VERSION;desk_flush(&d,i);
+    strcpy(d.programs[0].name,"netshare");strcpy(d.programs[0].path,"/Programs/netshare");strcpy(d.programs[1].name,"files");strcpy(d.programs[1].path,"/Programs/files");d.program_count=2;d.launch=sharing_launch;sharing_launches=0;
+    d.clients[i].program=0;sharing_request(i,"netshare","folder:/Documents",-EPERM);
+    d.clients[i].program=DESK_APP_FILES;sharing_request(i,"netshare","folder:/Documents",321);sharing_request(i,"netshare","--serve",-EPERM);
+    d.clients[i].program=DESK_APP_CONTROL;sharing_request(i,"netshare","",321);sharing_request(i,"netshare","--serve",-EPERM);
+    d.clients[i].program=0;strcpy(d.clients[i].application,"netshare");sharing_request(i,"files","\\\\CIUKI-PC",321);
+    sharing_request(i,"files","/System",-EPERM);sharing_request(i,"files","\\\\HOST\\path",-EPERM);sharing_request(i,"control","",-EPERM);
+    assert(sharing_launches==3);cleanup();puts("PASS sharing launch: Files folder editor, Control Panel services and bounded browser UNC requests; ordinary clients denied");
+}
 static void test_terminal(void)
 {
     setup(640,480); int i=client(5,12,64,48,0x123456);
@@ -1736,7 +1756,7 @@ int main(void)
     test_protocol(); test_titles(); test_folder_windows(); test_cursor_requests(); test_resize_protocol(); test_damage();
     test_resize(); test_resize_title_buttons(); test_input(); test_console_typing(); test_lifecycle(); test_ping_receive_budget();
     test_compositor(); test_icon_full_label(); test_shell(); test_media_shell(); test_graphics_menu();
-    test_graphics_service(); test_native_lease(); test_menu(); test_ide_launch(); test_note_wordpad(); test_terminal();
+    test_graphics_service(); test_native_lease(); test_menu(); test_ide_launch(); test_note_wordpad(); test_sharing_launch(); test_terminal();
     test_volume_steps(); test_hid_consumer(); test_dos_fullscreen_menu(); test_dos_fullscreen_restore_frame();
     test_game_data_properties();
     test_power_status();

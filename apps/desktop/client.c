@@ -1244,6 +1244,13 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
          * (the DOS Box sheet alone, "--settings=<absolute path>"). */
         int dos_settings = p.opcode==DESK_LAUNCH && c->program==DESK_APP_FILES && !c->taskman &&
                            !strcmp(p.title,"dosbox") && !strncmp(p.argument,"--settings=/",12);
+        int share_settings=p.opcode==DESK_LAUNCH && c->program==DESK_APP_FILES && !c->taskman &&
+                           !strcmp(p.title,"netshare") && !strncmp(p.argument,"folder:/",8);
+        int network_open=p.opcode==DESK_LAUNCH && !strcmp(c->application,"netshare") &&
+                         !strcmp(p.title,"files") && p.argument[0]=='\\' && p.argument[1]=='\\' &&
+                         p.argument[2] && strlen(p.argument)<=17;
+        if (network_open) for (const char *n=p.argument+2;*n;n++)
+            if (!((*n>='a' && *n<='z') || (*n>='A' && *n<='Z') || (*n>='0' && *n<='9') || *n=='-' || *n=='_')) network_open=0;
         /* G28: CiukNote hands a document above its limit to WordPad (one absolute path argument). */
         int note_wordpad = p.opcode == DESK_LAUNCH && c->program == DESK_APP_NOTE && !c->taskman &&
                            !strcmp(p.title, "wordpad") && p.argument[0] == '/';
@@ -1259,7 +1266,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         int panel_launch=p.opcode==DESK_LAUNCH && c->program==DESK_APP_CONTROL &&
                          ((!strcmp(p.title,"control") && (!strcmp(p.argument,"--panel=display") || !strcmp(p.argument,"--panel=power"))) ||
                           (!strcmp(p.title,"files") && !strcmp(p.argument,file_types)) ||
-                          (!strcmp(p.title,"diskmgmt") && !p.argument[0]));
+                          ((!strcmp(p.title,"diskmgmt") || !strcmp(p.title,"netshare")) && !p.argument[0]));
         int install=p.opcode==DESK_LAUNCH && c->program==DESK_APP_CONTROL && !strcmp(p.title,"install") && p.argument[0];
         /* G15: every program's F1 and Help menu opens CiukiOS Help (topic:<id> or no argument). */
         int help_open = p.opcode == DESK_LAUNCH && !c->taskman && !strcmp(p.title, "help") && desk_help_argument(p.argument);
@@ -1283,7 +1290,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
             r->recent = files_open; snprintf(r->argument, sizeof(r->argument), "%s", p.argument);
         }
         int32_t result = terminal_win ? (desk_recovery_win ? desk_recovery_win(d) : -ENOSYS) :
-            !c->taskman && !files_open && !files_system && !shell_open && !dos_settings && !note_wordpad && !quickview_edit && !ide_run && !ide_guide && !terminal_launch && !terminal_end && !install && !panel_launch && !help_open && !sysapp_launch && !scheduled_run && !browser_wallpaper ? -EPERM :
+            !c->taskman && !files_open && !files_system && !shell_open && !dos_settings && !share_settings && !network_open && !note_wordpad && !quickview_edit && !ide_run && !ide_guide && !terminal_launch && !terminal_end && !install && !panel_launch && !help_open && !sysapp_launch && !scheduled_run && !browser_wallpaper ? -EPERM :
             p.opcode == DESK_END_TASK ? (terminal_end && p.pid == 1 ? -EPERM : desk_task_end(d, p.window_id, p.pid)) :
             p.opcode == DESK_SWITCH_TO ? desk_task_switch(d, p.window_id) :
             shell_open ? (d->power.state ? -EBUSY : d->open_path ? d->open_path(d,p.argument) : -ENOSYS) :
