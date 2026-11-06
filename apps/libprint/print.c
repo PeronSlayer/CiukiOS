@@ -462,9 +462,18 @@ int cp_service_step(const char *r){return cp_service_next(r,NULL);}
 /* The canonical worker links emf.c and the toolkit player. Producers and
  * RAW-only host adapters need no decoder or bitmap/font dependencies. */
 #pragma weak cp_emf_replay
-#pragma weak cp_network_write
-#pragma weak cp_network_finish
-#pragma weak cp_network_cancel
+/* Network print targets go through the network-provider contract
+ * (provider.h). Until a provider is linked, these weak defaults report the
+ * network as unavailable (application ELFs may not carry undefined weak
+ * symbols), the same outcome as the earlier missing-provider check. */
+/* A linked provider defines cp_network_provider=1 together with the calls. */
+__attribute__((weak)) const int cp_network_provider=0;
+__attribute__((weak)) int cp_network_write(const struct cp_network_job *job, uint32_t offset, const void *data, size_t n)
+{ (void)job; (void)offset; (void)data; (void)n; errno=ENETDOWN; return -1; }
+__attribute__((weak)) int cp_network_finish(const struct cp_network_job *job)
+{ (void)job; errno=ENETDOWN; return -1; }
+__attribute__((weak)) int cp_network_cancel(const struct cp_network_job *job)
+{ (void)job; errno=ENETDOWN; return -1; }
 static int remote_job(const char *r,const char *target,const struct cp_job *j,struct cp_network_job *out)
 {
     *out=(struct cp_network_job){.queue=base(r),.target=target,.id=j->id,.copy=j->completed,.bytes=j->bytes};
@@ -497,7 +506,7 @@ int cp_service_next(const char *r,unsigned *offline)
         if(controlled){
             if(ctl=='c'){
                 const char *port=j.target[0]?j.target:c->printers[j.printer].port;
-                if(cp_port_network(port) && cp_network_cancel){
+                if(cp_port_network(port) && cp_network_provider){
                     struct cp_network_job remote;
                     if(remote_job(r,port,&j,&remote) || (cp_network_cancel(&remote) && errno!=ENOENT)){if(offline)(*offline)++;continue;}
                 }
@@ -507,7 +516,7 @@ int cp_service_next(const char *r,unsigned *offline)
                 const char *port=j.target[0]?j.target:c->printers[j.printer].port;
                 if(j.target[0] && cp_port_network(port)){
                     struct cp_network_job remote;
-                    if(!cp_network_cancel || remote_job(r,port,&j,&remote) ||
+                    if(!cp_network_provider || remote_job(r,port,&j,&remote) ||
                        (cp_network_cancel(&remote) && errno!=ENOENT)){if(offline)(*offline)++;continue;}
                 }
                 char key[CP_PATH+64];if(!path(key,sizeof(key),r,id,"network-key"))unlink(key);
@@ -571,7 +580,7 @@ int cp_service_next(const char *r,unsigned *offline)
         int network=cp_port_network(target);
         if(n>=0 && network){
             struct cp_network_job remote;
-            if(!cp_network_write || !cp_network_finish){errno=ENETDOWN;e=-1;}
+            if(!cp_network_provider){errno=ENETDOWN;e=-1;}
             else if(remote_job(r,target,&j,&remote))e=-1;
             else if(n>0){
                 int wrote=cp_network_write(&remote,j.offset,buf,(size_t)n);
