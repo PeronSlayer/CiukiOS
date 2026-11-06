@@ -8,7 +8,11 @@ import threading
 
 RECORD = re.compile(r'^\[dos-output\] vm=(\d+) gen=(\d+) path=(pcm|opl|sink) frames=(\d+) energy=(\d+),(\d+) nonzero=(\d+),(\d+) rate=(\d+) starved=(\d+) fifo=(\d+) halts=(\d+)$')
 MIN_SECONDS = 20
-PLAY_TIMEOUT = 180
+# qemu-t23 uses a fixed icount shift: img24 Duke delivered only 17 s of
+# publication in 180 host seconds. Allow the measured ~212 s plus margin;
+# duration/freshness gates still require actual audio, with a fixed deadline.
+# See docs/validation/fx-26-dukeaudio.md.
+PLAY_TIMEOUT = 300
 
 
 def assess(lines, vm, generation, audio, *, end_time=None):
