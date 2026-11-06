@@ -14,6 +14,11 @@ fi
 dosvm_exceptions=0  # --dosvm-exceptions: shared fixtures, focused exception checks only
 dosvm_keyboard=0
 dosvm_adpcm=0
+dosvm_t26=0
+if [[ ${1:-} == --dosvm-t26 ]]; then
+    dosvm_t26=1
+    set -- --dosvm
+fi
 if [[ ${1:-} == --dosvm-adpcm ]]; then
     dosvm_adpcm=1
     set -- --dosvm
@@ -448,7 +453,7 @@ else
             -Wl,--gc-sections -fsanitize=address,undefined -I "$root/src/kernel/include" \
             "$root/tests/host/ledger_test.c" -o "$out/ledger_test_normal"
     }
-    if ((!dosvm_exceptions && !dosvm_dosvga)); then host_run_group dosvm-profile-build group_profile_build; fi
+    if ((!dosvm_exceptions && !dosvm_dosvga && !dosvm_t26)); then host_run_group dosvm-profile-build group_profile_build; fi
 fi
 # fx-vme: CPU gating belongs to both full and DOS-only canonical runs.
 group_cpu_vme() {
@@ -496,7 +501,9 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -Wno-pointer-to-int-cast -fsanitize=
     "$root/src/kernel/vm/vga_x86.c" "$root/src/kernel/vm/vga_presenter.c" \
     "$out/dosvm_audio_vm_source.o" "$out/dosvm_audio_opl3.o" "$out/dosvm_audio_mixer.o" \
     "${guest_cpu[@]}" "$pool" -pthread -Wl,-u,pool_fixture_start -o "$out/dosvm_test"
-if ((dosvm_adpcm)); then
+if ((dosvm_t26)); then
+    CIUKI_VM_T26=all "$out/dosvm_test"
+elif ((dosvm_adpcm)); then
     CIUKI_VM_ACC18_AUDIO=1 "$out/dosvm_test"
 elif ((dosvm_keyboard)); then
     CIUKI_VM_KEYBOARD=1 "$out/dosvm_test"
@@ -509,6 +516,11 @@ else
 fi
 
 }
+if ((dosvm_t26)); then
+    host_run_group dosvm-t26 group_dosvm_default
+    host_summary dosvm-t26
+    exit 0
+fi
 if ((dosvm_adpcm)); then
     host_run_group dosvm-adpcm group_dosvm_default
     host_summary dosvm-adpcm

@@ -1515,8 +1515,15 @@ static void idle_track_poll(struct dosvm *v, const struct v86_frame *f, bool pm)
     v->idle.poll[i].ss = f->tf.user_ss;
     v->idle.poll[i].sp = pm ? f->tf.user_esp : (uint16_t)f->tf.user_esp;
     v->idle.poll[i].pm = pm;
+    /* fx-t26: VME may execute a 16-bit IRET without an exit. The poll's
+     * returned ZF must pass idle_poll_return before the caller runs on:
+     * otherwise this record survives forever and refuses every lean/fast
+     * game exit as "idle". A PM reflection returns via its host trampoline;
+     * only the real-mode caller needs the existing VME return observer. */
+    if (!pm) dosvm_observe_arm(v, f, false);
 }
-/* True when it entered idle_wait (input poll, maybe a sleep). */
+/* Consume the result before dispatch can replace its frame. True requests
+ * an idle wait after pending IRQs/upcalls have had their boundary. */
 static bool idle_poll_return(struct dosvm *v, const struct v86_frame *f)
 {
     for (unsigned n = v->idle.depth; n; n--) {
@@ -1531,7 +1538,6 @@ static bool idle_poll_return(struct dosvm *v, const struct v86_frame *f)
         unsigned threshold=v->window_idle ? 1u+(101u-v->window_idle)*15u/100u : DOSVM_IDLE_POLLS;
         if (++v->idle.polls >= threshold) {
             v->idle.polls = 0;
-            idle_wait(v, DOSVM_IDLE_16);
             return true;
         }
         return false;
@@ -1905,6 +1911,10 @@ bool dosvm_trap(struct trap_frame *tf)
             }
         }
     }
+    /* fx-t26: consume the poll result at the returned caller frame before
+     * IRQ/mouse/network delivery can replace it. Defer any idle wait until
+     * after delivery, preserving the audio/interrupt boundary below. */
+    bool poll_yield = e >= 0 && v->info.state < DOSVM_STOPPING && idle_poll_return(v, f);
     /* Restored IF can expose an audio edge now. Commit it before any idle
      * wait, preemption point or UART/report work. */
     bool delivered = false;
@@ -1913,7 +1923,10 @@ bool dosvm_trap(struct trap_frame *tf)
         e = dosvm_deliver_irq(v, f);
         delivered = !e;
     }
-    if (e >= 0 && v->info.state < DOSVM_STOPPING && idle_poll_return(v, f)) delivered = false;
+    if (!e && poll_yield && v->info.state < DOSVM_STOPPING && idle_safe(v)) {
+        idle_wait(v, DOSVM_IDLE_16);
+        delivered = false;
+    }
     DOSVM_EXIT_PROBE(5); /* first IRQ delivery */
     /* f3-46: the instruction is complete. Virtual DMA pins follow the
      * device state just programmed; then the VM's pages are pageable again. */
