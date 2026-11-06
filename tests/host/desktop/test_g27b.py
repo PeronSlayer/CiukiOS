@@ -14,6 +14,9 @@ class G27BTests(unittest.TestCase):
 
     def test_native_terminal(self):
         # Share the production GUI/key-dispatch fixture with Terminal's own suite.
+        # Importable both as tests.host.desktop.test_g27b and as a script.
+        import sys
+        if str(Path(__file__).parent) not in sys.path: sys.path.insert(0, str(Path(__file__).parent))
         from test_terminal import TerminalTests
         TerminalTests('test_native_terminal').test_native_terminal()
 

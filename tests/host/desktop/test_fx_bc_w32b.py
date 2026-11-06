@@ -37,7 +37,7 @@ class W32BShellTests(unittest.TestCase):
                                   'apps/libdeskui/clipboard.c', 'tests/host/desktop/dos_clipboard_test.c'])
 
     def test_printer_drop_ubsan(self):
-        sources = ['tests/host/desktop/printers_test.c', 'apps/libprint/print.c',
+        sources = ['tests/host/desktop/printers_test.c', 'apps/libprint/print.c', 'apps/libprint/dialog.c',
                    'apps/files/model.c', 'apps/libprint/render.c', 'apps/accessories/acc.c',
                    'apps/accessories/viewer_model.c', 'apps/accessories/viewer_stb.c',
                    'apps/desktop/compositor.c', 'apps/desktop/theme.c', 'apps/desktop/protocol.c']
@@ -73,7 +73,7 @@ class W32BShellTests(unittest.TestCase):
         out=ROOT/'build/host/fx-bc-w32b/native'
         out.mkdir(parents=True,exist_ok=True)
         sources=[ROOT/p for p in ('apps/printers/main.c','apps/files/model.c',
-            'apps/files/registry_transport.c','apps/libprint/print.c','apps/libprint/render.c',
+            'apps/files/registry_transport.c','apps/libprint/print.c','apps/libprint/render.c','apps/libprint/dialog.c',
             'apps/accessories/acc.c','apps/accessories/viewer_model.c','apps/accessories/viewer_stb.c',
             'apps/desktop/protocol.c','apps/desktop/compositor.c','apps/desktop/theme.c')]
         sources+=sorted((ROOT/'apps/libdeskui').glob('*.c'))
