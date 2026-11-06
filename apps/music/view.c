@@ -17,7 +17,7 @@ static void layout(struct du_ui *u, void *ctx)
     du_get(u,M_LIST)->columns[0].width=w-44;
     du_get(u,M_STATUS)->box=(struct du_rect){0,h-22,w,22};
 }
-static void send(struct music_app *a, enum music_action action, const char *path, uint64_t value)
+static void music_send(struct music_app *a, enum music_action action, const char *path, uint64_t value)
 {
     struct music_command c={.action=action,.value=value};
     if (path) {
@@ -126,30 +126,30 @@ void music_event(struct du_ui *u, const struct du_event *e, void *ctx)
 {
     struct music_app *a=ctx;
     if (e->type==DU_EV_CONSUMER) {
-        if (e->key==CIUKI_CONSUMER_PLAY_PAUSE) send(a,a->snapshot.state==MUSIC_PLAYING ? MUSIC_PAUSE : MUSIC_PLAY,NULL,0);
-        else if (e->key==CIUKI_CONSUMER_NEXT) send(a,MUSIC_NEXT,NULL,0);
-        else if (e->key==CIUKI_CONSUMER_PREVIOUS) send(a,MUSIC_PREV,NULL,0);
+        if (e->key==CIUKI_CONSUMER_PLAY_PAUSE) music_send(a,a->snapshot.state==MUSIC_PLAYING ? MUSIC_PAUSE : MUSIC_PLAY,NULL,0);
+        else if (e->key==CIUKI_CONSUMER_NEXT) music_send(a,MUSIC_NEXT,NULL,0);
+        else if (e->key==CIUKI_CONSUMER_PREVIOUS) music_send(a,MUSIC_PREV,NULL,0);
         else return;
     } else if (e->type==DU_EV_TICK) {
         if (e->id==M_POLL) volume(a);
-        if (e->id==M_SEEK_APPLY && a->seek_waiting) { a->seek_waiting=0; send(a,MUSIC_SEEK,NULL,a->seek_target); }
+        if (e->id==M_SEEK_APPLY && a->seek_waiting) { a->seek_waiting=0; music_send(a,MUSIC_SEEK,NULL,a->seek_target); }
         if (e->id==M_APPLY) {
             a->waiting=0; a->local_error=a->backend->master_set ? a->backend->master_set(a->backend->ctx,(unsigned)a->volume) : -ENODEV;
         }
     } else if (e->type==DU_EV_DIALOG && !e->index && e->text && *e->text) {
-        if (e->id==M_D_OPEN) send(a,MUSIC_OPEN,e->text,0);
-        else if (e->id==M_D_ADD || e->id==M_D_FOLDER) send(a,MUSIC_ADD,e->text,0);
-        else if (e->id==M_D_SAVE) send(a,MUSIC_SAVE,e->text,0);
+        if (e->id==M_D_OPEN) music_send(a,MUSIC_OPEN,e->text,0);
+        else if (e->id==M_D_ADD || e->id==M_D_FOLDER) music_send(a,MUSIC_ADD,e->text,0);
+        else if (e->id==M_D_SAVE) music_send(a,MUSIC_SAVE,e->text,0);
     } else if (e->type==DU_EV_DROPFILES) {
         /* fx-19 WM_DROPFILES: a dropped song or playlist plays now, as Windows
          * Media Player; further items and folders join the playlist. */
         if (u->dialog.kind) return;
         char path[MUSIC_PATH]; int folder=0, n=du_drop_entry(0,path,sizeof(path),&folder);
         if (n<=0 || !path[0]) return;
-        if (!folder) send(a,MUSIC_OPEN,path,0);
-        else { send(a,MUSIC_CLEAR,NULL,0); send(a,MUSIC_ADD,path,0); }
-        for (int i=1;i<n && i<64 && !a->local_error;i++) if (du_drop_file((unsigned)i,path,sizeof(path))>0 && path[0]) send(a,MUSIC_ADD,path,0);
-    } else if (e->type==DU_EV_OPEN && e->id==M_LIST && e->index>=0) send(a,MUSIC_SELECT,NULL,(unsigned)e->index);
+        if (!folder) music_send(a,MUSIC_OPEN,path,0);
+        else { music_send(a,MUSIC_CLEAR,NULL,0); music_send(a,MUSIC_ADD,path,0); }
+        for (int i=1;i<n && i<64 && !a->local_error;i++) if (du_drop_file((unsigned)i,path,sizeof(path))>0 && path[0]) music_send(a,MUSIC_ADD,path,0);
+    } else if (e->type==DU_EV_OPEN && e->id==M_LIST && e->index>=0) music_send(a,MUSIC_SELECT,NULL,(unsigned)e->index);
     else if (e->type==DU_EV_CHANGE) {
         if (e->id==M_SEEK) {
             a->seek_target=a->snapshot.duration*(unsigned)du_get(u,M_SEEK)->value/1000; a->seek_waiting=1;
@@ -173,13 +173,13 @@ void music_event(struct du_ui *u, const struct du_event *e, void *ctx)
                     .name="playlist.m3u",.filters=types,.filter_count=2,.default_ext="m3u"};
                 du_file_open(u,M_D_SAVE,&o);
             } break;
-        case M_CLEAR: send(a,MUSIC_CLEAR,NULL,0); break;
+        case M_CLEAR: music_send(a,MUSIC_CLEAR,NULL,0); break;
         case M_EXIT: if (a->backend->quit) a->backend->quit(a->backend->ctx); break;
-        case M_PLAY: send(a,MUSIC_PLAY,NULL,0); break;
-        case M_PAUSE: send(a,MUSIC_PAUSE,NULL,0); break;
-        case M_STOP: send(a,MUSIC_STOP,NULL,0); break;
-        case M_PREV: send(a,MUSIC_PREV,NULL,0); break;
-        case M_NEXT: send(a,MUSIC_NEXT,NULL,0); break;
+        case M_PLAY: music_send(a,MUSIC_PLAY,NULL,0); break;
+        case M_PAUSE: music_send(a,MUSIC_PAUSE,NULL,0); break;
+        case M_STOP: music_send(a,MUSIC_STOP,NULL,0); break;
+        case M_PREV: music_send(a,MUSIC_PREV,NULL,0); break;
+        case M_NEXT: music_send(a,MUSIC_NEXT,NULL,0); break;
         case M_ABOUT:
             du_message(u,M_ABOUT,"About Music Player","CiukiOS Music Player - Classic computing, one woof at a time.\n"
                        "WAV PCM, MP3 (minimp3, CC0), Ogg Vorbis (stb_vorbis, MIT).\nSpace: play/pause; S: stop; arrows: seek 5 seconds.\n"
@@ -188,11 +188,11 @@ void music_event(struct du_ui *u, const struct du_event *e, void *ctx)
         }
         u->focus=-1;
     } else if (e->type==DU_EV_KEY) {
-        if (e->ch==' ') send(a,a->snapshot.state==MUSIC_PLAYING ? MUSIC_PAUSE : MUSIC_PLAY,NULL,0);
-        else if (e->ch=='s' || e->ch=='S') send(a,MUSIC_STOP,NULL,0);
+        if (e->ch==' ') music_send(a,a->snapshot.state==MUSIC_PLAYING ? MUSIC_PAUSE : MUSIC_PLAY,NULL,0);
+        else if (e->ch=='s' || e->ch=='S') music_send(a,MUSIC_STOP,NULL,0);
         else if (e->key==DU_KEY_LEFT || e->key==DU_KEY_RIGHT) {
             uint64_t pos=a->snapshot.position, step=(uint64_t)a->snapshot.rate*5;
-            send(a,MUSIC_SEEK,NULL,e->key==DU_KEY_RIGHT ? pos+step : pos>step ? pos-step : 0);
+            music_send(a,MUSIC_SEEK,NULL,e->key==DU_KEY_RIGHT ? pos+step : pos>step ? pos-step : 0);
         } else return;
     } else return;
     music_update(a,&a->snapshot);
