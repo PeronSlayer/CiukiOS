@@ -220,6 +220,24 @@ int power_source_standby(void)
     f = irq_save(); off_running = false; resume_echo = true; irq_restore(f);   /* sec-k08 */
     return e;
 }
+bool power_source_can_hibernate(void)
+{
+    uint32_t f=irq_save();struct power_source_ops ops=provider_ops;
+    bool ready=source.active && !stopped && !off_running && !handoff_pending;
+    irq_restore(f);
+    return ready && ops.can_hibernate && ops.hibernate && ops.can_hibernate(ops.ctx) &&
+        power_devices_resume_ready && power_devices_resume_ready();
+}
+int power_source_hibernate(void)
+{
+    if(!power_source_can_hibernate())return -ENOTSUP;
+    uint32_t f=irq_save();
+    if(off_running || stopped || handoff_pending || !source.active) { irq_restore(f);return -EBUSY; }
+    struct power_source_ops ops=provider_ops;off_running=true;irq_restore(f);
+    int e=ops.hibernate(ops.ctx);
+    f=irq_save();off_running=false;resume_echo=true;irq_restore(f);
+    return e;
+}
 int power_source_cancel_standby(void)
 {
     uint32_t f=irq_save();

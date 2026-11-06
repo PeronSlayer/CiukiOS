@@ -31,7 +31,7 @@ struct files_disk {
     int (*space_call)(unsigned,struct ciuki_media_space *);
     int (*backup_call)(int,const char *,const char *,const char *,const char *,enum bk_replace,const struct bk_callbacks *,struct bk_result *);
     char archive[FM_PATH], backup_source[FM_PATH], base[FM_PATH], restore_root[FM_PATH];
-    int backup_mode, backup_page;
+    int backup_mode, backup_page, backup_compress;
     unsigned backup_invalid;
     enum bk_replace replace;
     struct bk_result backup_result;
@@ -42,7 +42,7 @@ struct files_disk {
 /* Native Files delegates session warnings to the desktop broker (ER-6);
  * standalone UI fixtures retain their allocation-triggered warning path. */
 static const struct du_item disk_pages[]={{.text={"Options"}}};
-static const char *const disk_categories[]={"Temporary files (older than one week)","Recycle Bin","Temporary Internet files (unavailable)"};
+static const char *const disk_categories[]={"Temporary files (older than one week)","Recycle Bin","Temporary Internet files"};
 
 static int disk_cancelled(void *ctx)
 { struct files_disk *w=ctx; return __atomic_load_n(&w->cancel,__ATOMIC_ACQUIRE); }
@@ -78,7 +78,7 @@ static void *disk_run(void *ctx)
     } else if (w->mode==DISK_SPACE_QUERY)
         error=w->space_call ? w->space_call(w->drive,&w->space) : -ENOSYS;
     else if (w->mode==DISK_BACKUP_RUN) {
-        const struct bk_callbacks cb={.ctx=w,.cancel=disk_cancelled,.progress=disk_backup_progress};
+        const struct bk_callbacks cb={.ctx=w,.cancel=disk_cancelled,.progress=disk_backup_progress,.options=w->backup_compress ? 0 : BK_QIC_RAW};
         struct bk_result result={0};
         error=w->backup_call ? w->backup_call(w->backup_mode,w->archive,w->backup_source,w->base,w->restore_root,w->replace,&cb,&result) : -ENOSYS;
         pthread_mutex_lock(&w->lock); w->backup_result=result; pthread_mutex_unlock(&w->lock);
@@ -216,6 +216,7 @@ static void disk_backup_capture(struct files_app *a)
     if (!w->backup_page) {
         for (unsigned i=0;i<4;i++) if (d->items[4+i].value) w->backup_mode=(int)i;
         inputs[0]=d->items[9].text; outputs[0]=w->archive;
+        w->backup_compress=d->items[10].value;
     } else if (w->backup_page==1) {
         inputs[0]=d->items[5].text; outputs[0]=w->backup_source;
         inputs[1]=d->items[7].text; outputs[1]=w->base; count=2;
@@ -239,7 +240,8 @@ static void disk_backup_page(struct files_app *a)
         for (unsigned i=0;i<4;i++) du_property_control(a->ui,4+i,DU_RADIO,650+(int)i,(struct du_rect){20+(int)i*120,92,116,24},modes[i])->value=(int)i==w->backup_mode;
         du_property_control(a->ui,8,DU_LABEL,0,(struct du_rect){20,140,100,24},"Archive:");
         du_property_control(a->ui,9,DU_EDIT,660,(struct du_rect){125,138,355,24},w->archive);
-        snprintf(d->text,sizeof(d->text),"Choose the job and archive. Select files and restore options on the other tabs.");
+        du_property_control(a->ui,10,DU_CHECKBOX,664,(struct du_rect){24,178,450,24},"Compress data in Microsoft .qic archives")->value=w->backup_compress;
+        snprintf(d->text,sizeof(d->text),"Use .qic for Windows 95/98 interchange, .cbk for Ciuki archives.\nSelect files and restore options on the other tabs.");
     } else if (w->backup_page==1) {
         du_property_control(a->ui,4,DU_LABEL,0,(struct du_rect){20,92,112,24},"Files / folder:");
         du_property_control(a->ui,5,DU_EDIT,661,(struct du_rect){134,90,350,24},w->backup_source);
@@ -285,7 +287,7 @@ int files_backup_open(struct files_app *a,const char *source,const char *archive
     if (mode<0 || mode>3 || a->loading || a->reading || a->job_active || files_disk_busy(a) || du_dialog_id(a->ui)) return -EBUSY;
     disk_stop(a); struct files_disk *w=calloc(1,sizeof(*w)); if (!w) return -ENOMEM;
     int e=pthread_mutex_init(&w->lock,NULL); if (e) { free(w); return -e; }
-    a->disk=w; w->app=a; w->backup_call=a->backup_call; w->backup_mode=mode; w->replace=BK_OLDER;
+    a->disk=w; w->app=a; w->backup_call=a->backup_call; w->backup_mode=mode; w->replace=BK_OLDER;w->backup_compress=1;
     snprintf(w->archive,sizeof(w->archive),"%s",archive ? archive : "/Documents/Backup.cbk");
     snprintf(w->backup_source,sizeof(w->backup_source),"%s",source ? source : profile_home());
     static const struct du_item pages[]={{.text={"Job"}},{.text={"Files"}},{.text={"Restore"}}};
@@ -366,7 +368,8 @@ static void disk_cleanup_options(struct files_app *a)
     for (unsigned i=0;i<FM_CLEAN_CATEGORIES;i++) {
         const struct fm_cleanup_category *category=fm_cleanup_category(w->cleanup,i);
         char amount[48],label[240]; files_size_text(amount,sizeof(amount),category->bytes);
-        snprintf(label,sizeof(label),"%s: %s",disk_categories[i],amount);
+        snprintf(label,sizeof(label),"%s%s: %s",disk_categories[i],
+                 i==FM_CLEAN_INTERNET && !category->available ? " (unavailable)" : "",amount);
         struct du_widget *b=du_property_control(a->ui,4+i,DU_CHECKBOX,600+(int)i,(struct du_rect){24,76+(int)i*34,450,26},label);
         b->disabled=!category->available || !category->items;
     }
@@ -404,8 +407,48 @@ static void disk_format_options(struct files_app *a)
     du_property_control(a->ui,10,DU_CHECKBOX,630,(struct du_rect){24,180,450,24},"Copy &system files (unified CiukiDOS)")->disabled=w->drive>=2 || !w->image_call;
     du_property_control(a->ui,11,DU_CHECKBOX,631,(struct du_rect){24,210,450,24},"Copy system files &only (keep existing files)")->disabled=w->drive>=2 || !w->image_call || w->format.filesystem!=12;
 }
+enum { D_DISK_TOOL=5300, W_DISK_TOOL };
+static void disk_tool_queue(struct files_app *a,int tool,unsigned drive)
+{
+    a->disk_drive=(int)drive;
+    a->disk_pending=tool==FM_TOOL_DEFRAG ? 4 : tool==FM_TOOL_CONVERT ? 5 : tool==FM_TOOL_BACKUP ? 6 : 1;
+}
+static int disk_tool_accept(struct du_ui *u,int button,void *ctx)
+{
+    struct files_app *a=ctx;
+    if (button==0) {
+        unsigned at=u->dialog.items[4].active;
+        if (at>=a->disk_tool_count) return 1;
+        disk_tool_queue(a,a->disk_tool_active,a->disk_tool_drives[at]);
+    }
+    return 0;
+}
+static void disk_tool_choose(struct files_app *a,int tool)
+{
+    a->disk_tool_count=0; a->disk_tool_active=tool;
+    for (unsigned i=0;i<a->model.count;i++) {
+        char path[FM_PATH];
+        if (fm_entry_path(&a->model,i,path) || !fm_drive_root(path)) continue;
+        int d=fm_volume(path)-'A';
+        if (d<2 || d>=26 || a->media.type[d]==CIUKI_MEDIA_OPTICAL) continue;
+        if (tool==FM_TOOL_CONVERT && a->media.type[d]!=CIUKI_MEDIA_NONE) continue;
+        unsigned k=a->disk_tool_count++;
+        snprintf(a->disk_tool_labels[k],sizeof(a->disk_tool_labels[k]),"Drive %c:",'A'+d);
+        a->disk_tool_items[k]=(struct du_item){.text={a->disk_tool_labels[k]}};
+        a->disk_tool_drives[k]=(unsigned)d;
+    }
+    du_property_sheet(a->ui,D_DISK_TOOL,fm_disk_tools[tool-1].label,400,300,disk_pages,1);
+    struct du_dialog *d=&a->ui->dialog;
+    d->accept=disk_tool_accept; d->accept_ctx=a; d->items[2].hidden=d->items[2].disabled=1;
+    du_set_text(&d->items[0],"&Select"); d->items[0].disabled=!a->disk_tool_count;
+    snprintf(d->text,sizeof(d->text),"Select the drive to use:");
+    struct du_widget *list=du_property_control(a->ui,4,DU_LISTVIEW,W_DISK_TOOL,(struct du_rect){24,78,350,150},"No supported drive is available.");
+    list->items=a->disk_tool_items; list->count=a->disk_tool_count; list->view=DU_LIST;
+    d->focus=4;
+}
 static int disk_dialog_result(struct files_app *a,const struct du_event *e)
 {
+    if (e->id==D_DISK_TOOL) return 1;
     if (maintenance_result(a,e)) return 1;
     struct files_disk *w=a->disk;
     if (!w || e->id<D_DISK_SCAN || e->id>D_BACKUP_CONFIRM) return 0;
@@ -464,6 +507,13 @@ static void disk_allocation_completed(struct files_app *a)
 static void disk_service(struct files_app *a)
 {
     maintenance_service(a);
+    if (a->disk_tool_request && !a->reading && !a->loading && !a->job_active && !du_dialog_id(a->ui) && !files_disk_busy(a)) {
+        int tool=a->disk_tool_request; a->disk_tool_request=0;
+        if (tool>=FM_TOOL_DEFRAG && tool<=FM_TOOL_BACKUP) {
+            if (a->disk_tool_drive>=2 && a->disk_tool_drive<26) disk_tool_queue(a,tool,(unsigned)a->disk_tool_drive);
+            else disk_tool_choose(a,tool);
+        }
+    }
     struct files_disk *w=a->disk;
     if (w && w->started) {
         pthread_mutex_lock(&w->lock); int done=w->done,error=w->error; struct fm_cleanup_progress view=w->view; struct bk_result backup=w->backup_result; pthread_mutex_unlock(&w->lock);
@@ -534,13 +584,20 @@ static void disk_service(struct files_app *a)
     }
     if (a->disk_pending && !a->reading && !a->loading && !a->job_active && !du_dialog_id(a->ui) && !files_disk_busy(a)) {
         int pending=a->disk_pending; unsigned drive=(unsigned)a->disk_drive; a->disk_pending=0;
-        if (pending==4 || pending==5) (void)files_maintenance_open(a,drive,pending==5);
-        else if (pending!=3) (void)files_disk_open(a,drive,pending==2);
+        int error=0;
+        if (pending==4 || pending==5) error=files_maintenance_open(a,drive,pending==5);
+        else if (pending==6) {
+            char root[16];
+            if (drive==2) strcpy(root,"/"); else snprintf(root,sizeof(root),"/mnt/%c",'a'+drive);
+            error=files_backup_open(a,root,NULL,0);
+        }
+        else if (pending!=3) error=files_disk_open(a,drive,pending==2);
         else {
             disk_stop(a); w=calloc(1,sizeof(*w)); if (!w) return;
             int e=pthread_mutex_init(&w->lock,NULL); if (e) { free(w); return; }
             a->disk=w; w->app=a; w->drive=drive; w->space_call=a->media_space;
             (void)disk_launch(a,DISK_SPACE_QUERY);
         }
+        if (error) error_box(a,"Disk Tools","The selected tool could not be opened:",error);
     }
 }

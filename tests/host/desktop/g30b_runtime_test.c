@@ -60,9 +60,16 @@ static void boot_settings(void)
     struct system_perf p = system_perf_default(), old = p;
     const char valid[] = "version=1\nrole=1\nread_ahead=0\ngraphics=0\nvm=1\nmin_mb=32\nmax_mb=128\n";
     assert(system_perf_parse(&p, valid, sizeof(valid) - 1));
-    assert(p.role == 1 && !p.read_ahead && !p.graphics && p.vm == 1 && p.min_mb == 32 && p.max_mb == 128);
-    const char *bad[] = {"version=1\nmin_mb=33\n", "version=1\nvm=1\nmin_mb=128\nmax_mb=32\n", "version=1\nmax_mb=42949672960\n",
-        "version=1\nvm=-1\n", "version=1\nversion=1\n", "version=2\n", "role=1\n", "version=1\ngraphics=2\n"};
+    assert(p.role == 1 && !p.read_ahead && !p.graphics && p.vm == 1 && p.min_kib == 32768 && p.max_kib == 131072);
+    assert(p.swap_drive==2); /* old settings retain C: */
+    const char drive[]="version=1\nvm=1\nswap_drive=3\n";
+    assert(system_perf_parse(&p,drive,sizeof(drive)-1) && p.swap_drive==3);
+    const char kib[]="version=1\nvm=1\nmin_kib=0\nmax_kib=20005\ngraphics=2\n";
+    assert(system_perf_parse(&p,kib,sizeof(kib)-1) && !p.min_kib && p.max_kib==20005 && p.graphics==2);
+    const char mixed[]="version=1\nmin_kib=4\nmin_mb=16\n"; assert(!system_perf_parse(&p,mixed,sizeof(mixed)-1));
+    const char *bad[] = {"version=1\nmin_mb=33\n", "version=1\nvm=1\nmin_kib=128\nmax_kib=32\n", "version=1\nmax_kib=42949672960\n",
+        "version=1\nvm=-1\n", "version=1\nversion=1\n", "version=2\n", "role=1\n", "version=1\ngraphics=4\n",
+        "version=1\nswap_drive=1\n","version=1\nswap_drive=26\n","version=1\nswap_drive=3\nswap_drive=4\n"};
     for (unsigned i = 0; i < sizeof(bad) / sizeof(*bad); i++) { p = old; assert(!system_perf_parse(&p, bad[i], strlen(bad[i])) && !memcmp(&p, &old, sizeof(p))); }
     puts("PASS G30B boot profile selection, disable/driver/remove and performance validation");
 }

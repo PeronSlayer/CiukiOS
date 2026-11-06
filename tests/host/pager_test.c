@@ -25,7 +25,7 @@ void cache_reclaim_step(struct block_cache *c, bool speculative, struct reclaim_
 { (void)c; (void)speculative; *r = (struct reclaim_result){ .scanned = 1, .done = true }; }
 #include "../../src/kernel/core/reclaim.c"
 #include <ciuki/system_settings.h>
-static struct system_perf g30_performance = {0,3,1,0,16,1024};
+static struct system_perf g30_performance = {0,3,1,0,16384,1048576,2};
 const struct system_perf *system_performance(void) { return &g30_performance; }
 #define PAGER_HOST_MODEL 1
 #include "../../src/kernel/core/pager.c"
@@ -753,7 +753,7 @@ static void bounds(void)
 
 static void manual_limits(void)
 {
-    g30_performance.vm = 1; g30_performance.min_mb = 32; g30_performance.max_mb = 64;
+    g30_performance.vm = 1; g30_performance.min_kib = 32768; g30_performance.max_kib = 65536;
     start(128, 4096, 2048, false);
     CHECK(pager.extents == 2 && disk.extents == 2);
     pager.want = 10;
@@ -764,6 +764,16 @@ static void manual_limits(void)
     CHECK(pager.extents == 2 && disk.extents == 2);
     disk.extents = 6; /* a previous boot used a larger maximum */
     start(128, 4096, 2048, true); CHECK(pager.extents == 4 && disk.extents == 4);
+    g30_performance.min_kib=16388; g30_performance.max_kib=20005;
+    start(128,4096,2048,false);
+    CHECK(pager.extents==2 && pager.capacity==20005/4);
+    CHECK(state_get(pager.extent[1],20005/4-PAGER_EXTENT_SLOTS)==ST_BAD);
+    pager.want=10; for (unsigned i=0;i<10;i++) { g_ticks+=1000; manager(); }
+    CHECK(pager.extents==2 && pager.capacity==5001);
+    g30_performance.min_kib=0; g30_performance.max_kib=5;
+    start(128,4096,2048,false);
+    CHECK(pager.state==PAGER_ACTIVE && !pager.extents);
+    pager.want=1; manager(); CHECK(pager.extents==1 && pager.capacity==1);
     g30_performance = system_perf_default();
     puts("PASS G30B manual backing file minimum/maximum and shrink floor on production pager");
 }

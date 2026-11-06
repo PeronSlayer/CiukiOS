@@ -132,7 +132,7 @@ static bool line_is(const char *t, size_t n, const char *key, const char *const 
 }
 static bool power_buttons(const char *t, size_t n)
 {
-    static const char *const button[] = {"shutdown", "standby"}, *const lid[] = {"none", "standby", "shutdown"};
+    static const char *const button[] = {"shutdown", "standby", "hibernate"}, *const lid[] = {"none", "standby", "shutdown", "hibernate"};
     bool seen_button = false, seen_lid = false;
     size_t at = 0;
     if (!n || n > 127) return false;
@@ -140,8 +140,8 @@ static bool power_buttons(const char *t, size_t n)
         size_t end = at;
         while (end < n && t[end] != '\n') end++;
         if (end == n) return false;
-        if (!seen_button && line_is(t + at, end - at, "power_button=", button, 2)) seen_button = true;
-        else if (!seen_lid && line_is(t + at, end - at, "power_lid=", lid, 3)) seen_lid = true;
+        if (!seen_button && line_is(t + at, end - at, "power_button=", button, 3)) seen_button = true;
+        else if (!seen_lid && line_is(t + at, end - at, "power_lid=", lid, 4)) seen_lid = true;
         else return false;
         at = end + 1;
     }

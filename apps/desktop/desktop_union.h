@@ -209,7 +209,7 @@ static inline struct desk_union *desk_union_create(const struct fm_vfs *base, co
         base->rename ? desk_union_rename : NULL,base->unlink ? desk_union_unlink : NULL,base->rmdir ? desk_union_rmdir : NULL,
         base->open ? desk_union_open : NULL,base->read ? desk_union_read : NULL,base->write ? desk_union_write : NULL,
         base->sync ? desk_union_sync : NULL,base->close ? desk_union_close : NULL,
-        base->metadata ? desk_union_metadata : NULL,desk_union_physical};
+        base->metadata ? desk_union_metadata : NULL,desk_union_physical,NULL,NULL};
     return u;
 }
 static inline void desk_union_destroy(struct desk_union *u)

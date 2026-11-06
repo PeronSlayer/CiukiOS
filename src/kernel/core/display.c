@@ -12,15 +12,23 @@
 #include <ciuki/blackbox.h>
 #include <ciuki/display_driver.h>
 #include <ciuki/edid.h>
+#include <ciuki/vbe_timing.h>
+static uint32_t current_refresh,requested_refresh,previous_refresh;
+/* The actual BIOS clock need not equal the EDID request. Only the request
+ * can be looked up again when a mode transaction must be restored. */
+static uint32_t current_refresh_request;
 #include <ciuki/dos_video_modes.h>
 #include <ciuki/selftest.h>
 static const struct display_mode_provider *fullscreen_provider;
 static const struct display_mode_provider *present_provider;
 static struct fb_device present_previous;
+static uint32_t present_refresh_actual,present_refresh_request;
 static void *fullscreen_window;
 static struct display_lfb fullscreen_lfb;
 
 static bool switching, awaiting_frame;
+static bool monitor_asleep;
+static int monitor_power_run(int state);
 static bool awaiting_restored_frame;
 static bool fullscreen_display;
 static bool fullscreen_native;
@@ -35,6 +43,7 @@ static uint64_t fullscreen_return_tick;
 #define NATIVE_RETURN_MS 2000u
 static unsigned fullscreen_return_budget;
 extern void dosvm_fullscreen_poll(void) __attribute__((weak));
+extern void power_devices_resume_failed(void) __attribute__((weak));
 extern bool display_present_active(void) __attribute__((weak));
 extern int display_present_revoke_kernel(void) __attribute__((weak));
 extern void display_present_poll(void) __attribute__((weak));
@@ -60,6 +69,7 @@ static struct fb_device previous;
 static struct task *watchdog;
 static bool check_display;
 static struct fb_device check_previous;
+static uint32_t check_previous_refresh;
 static bool check_sweeping;
 static uint64_t check_deadline;
 static int check_result;
@@ -152,7 +162,7 @@ void display_console_changed(void) { changed(); }
 void display_present_returned(void)
 {
     changed();
-    previous=*fbdev_get();
+    previous=*fbdev_get();previous_refresh=current_refresh_request;
     awaiting_frame=true; awaiting_restored_frame=true; awaiting_native_frame=false;
     awaiting_present_frame=true;
     frame_deadline=deadline_after_ms(10000);
@@ -179,6 +189,7 @@ int display_refresh_query(struct ciuki_display_refresh *out)
         out->width=d.modes[i].width; out->height=d.modes[i].height; break;
     }
     if(!out->width) return -EINVAL;
+    if(mode==fbdev_get()->mode_id) out->current_millihz=current_refresh;
     struct ciuki_monitor_info m={.version=CIUKI_MONITOR_VERSION,.size=sizeof(m)};
     e=display_monitor_query(&m); if(e) return e;
     for(unsigned i=0;i<m.timing_count;i++) if(m.timings[i].width==out->width && m.timings[i].height==out->height) {
@@ -248,7 +259,14 @@ static int mode_failure(uint16_t id, const char *stage, int error)
 static int apply(uint16_t id, struct fb_device *out)
 {
     uint8_t info[256];
-    int e = biosvm_video_switch(id, info);
+    uint32_t rate=requested_refresh;
+    int e;
+    if(rate) {
+        const struct ciuki_boot_display_mode *m=listed(id);uint8_t timing[59];
+        if(!m || g_boot.display.vbe_version<0x300 || !(g_boot.flags&CBI_F_EDID_VALID) ||
+            !vbe_timing_edid(g_boot.edid,m->width,m->height,rate,timing))return -EOPNOTSUPP;
+        e=biosvm_video_switch_timing(id,timing,info,&rate);
+    } else e=biosvm_video_switch(id, info);
     if (e) return mode_failure(id,"bios-switch",e);
     e=fbdev_mode_decode(id, info, out);
     if (e) return mode_failure(id,"mode-decode",e);
@@ -256,14 +274,15 @@ static int apply(uint16_t id, struct fb_device *out)
     if (!m || m->width != out->width || m->height != out->height || m->bpp != out->bpp)
         return mode_failure(id,"mode-inventory",-EINVAL);
     e=fbdev_change_commit(out);
-    if (!e) fbdev_change_clear(); /* fx-q3vbe: the BIOS kept memory (D15) */
+    if (!e) {current_refresh=rate;current_refresh_request=requested_refresh;fbdev_change_clear();} /* fx-q3vbe: the BIOS kept memory (D15) */
     return e ? mode_failure(id,"framebuffer-commit",e) : 0;
 }
 
 static int restore(void)
 {
     struct fb_device restored;
-    int e = apply(previous.mode_id, &restored);
+    uint32_t wanted=requested_refresh;requested_refresh=previous_refresh;
+    int e = apply(previous.mode_id, &restored);requested_refresh=wanted;
     if (!e) changed();
     log_mode(previous.mode_id, e);
     return e;
@@ -271,7 +290,8 @@ static int restore(void)
 static int check_restore(void)
 {
     struct fb_device restored;
-    int e = apply(check_previous.mode_id, &restored);
+    uint32_t wanted=requested_refresh;requested_refresh=check_previous_refresh;
+    int e = apply(check_previous.mode_id, &restored);requested_refresh=wanted;
     if (!e && (restored.width != check_previous.width || restored.height != check_previous.height ||
         restored.pitch != check_previous.pitch || restored.bpp != check_previous.bpp ||
         restored.phys != check_previous.phys)) e = -EIO;
@@ -289,7 +309,7 @@ int display_check_begin(uint16_t id)
     if (!listed(id) || !listed(fbdev_get()->mode_id)) return -EOPNOTSUPP;
     if (!fbdev_get()->present) return -ENODEV;
     if (display_worker_start()) return -ENOMEM;
-    check_previous = *fbdev_get();
+    check_previous = *fbdev_get();check_previous_refresh=current_refresh_request;
     check_result = 0;
     int e = biosvm_video_prepare();
     if (e) return e;
@@ -477,7 +497,7 @@ int display_worker_start(void)
     return 0;
 }
 
-int display_set_for_present(struct process *p, uint16_t id, bool delegated)
+static int display_set_impl(struct process *p, uint16_t id, bool delegated)
 {
     if (!p || p->pid != supervisor_desktop_pid() || !grants_display_owner(p)) return refuse(id, -EPERM);
     const struct ciuki_boot_display_mode *m = listed(id);
@@ -490,12 +510,12 @@ int display_set_for_present(struct process *p, uint16_t id, bool delegated)
     const struct fb_device *f=fbdev_get();
     /* Firmware mode numbers can alias one scanout layout. In particular a
      * lease of the boot layout must work even when firmware is unavailable. */
-    if (m->width==f->width && m->height==f->height && m->bpp==f->bpp && m->pitch==f->pitch)
+    if (m->width==f->width && m->height==f->height && m->bpp==f->bpp && m->pitch==f->pitch && requested_refresh==current_refresh_request)
         return refuse(id, 0);
     const struct display_mode_provider *provider=present_provider;
     bool returning=provider!=0;
     if (returning && id!=present_previous.mode_id) return refuse(id,-EBUSY);
-    if (!returning && delegated) {
+    if (!returning && delegated && !requested_refresh) {
         int binding=display_driver_mode_bind(f,&provider);
         if (binding) return refuse(id,binding);
         if (provider && (!provider->publish || (m->bpp!=16 && m->bpp!=32) || !provider->supported(f,id)))
@@ -515,7 +535,11 @@ int display_set_for_present(struct process *p, uint16_t id, bool delegated)
      * provider implements) looked like a lease without a BIOS call. */
     const char *path = !provider ? "firmware-vbe" : returning ? "native-return" : "native-driver";
     switching = true;
-    previous = *fbdev_get();
+    previous = *fbdev_get();previous_refresh=current_refresh_request;
+    if(provider && !returning) {
+        present_previous=previous;
+        present_refresh_actual=current_refresh;present_refresh_request=current_refresh_request;
+    }
     int e = provider ? 0 : biosvm_video_prepare();
     if (e) { switching = false; klog("[display] mode_path mode=%u path=%s result=%d",id,path,-EIO); return refuse(id, mode_failure(id,"bios-prepare",e)); }
     if (grants_display_busy()) { switching = false; return refuse(id, -EBUSY); }
@@ -529,6 +553,7 @@ int display_set_for_present(struct process *p, uint16_t id, bool delegated)
         } else if (returning) {
             e=provider->end();
             if (!e) e=fbdev_change_commit(&present_previous);
+            if (!e) {current_refresh=present_refresh_actual;current_refresh_request=present_refresh_request;}
             if (e && !biosvm_video_prepare()) { path="native-return-firmware-vbe"; e=apply(id,&next); }
             provider->complete(!e);
             if (!e) present_provider=0;
@@ -552,11 +577,14 @@ int display_set_for_present(struct process *p, uint16_t id, bool delegated)
                 next.bpp!=m->bpp || next.pitch!=m->pitch)) e=-EIO;
             if (!e && provider) e=fbdev_change_commit(&next);
             if (!e && provider) {
-                present_previous=previous;
+                current_refresh=current_refresh_request=0;
                 present_provider=provider;
             } else if (e && provider) {
                 int recovered=provider->end();
-                if (!recovered) recovered=fbdev_change_commit(&previous);
+                if (!recovered) {
+                    recovered=fbdev_change_commit(&previous);
+                    if(!recovered)changed(); /* republish the new mapping generation after rollback */
+                }
                 if (recovered && !biosvm_video_prepare()) recovered=restore();
                 provider->complete(!recovered);
                 if (recovered) {
@@ -583,6 +611,21 @@ int display_set_for_present(struct process *p, uint16_t id, bool delegated)
     return e;
 }
 
+static bool delegated_saved;
+static uint16_t delegated_mode;
+static uint32_t delegated_refresh;
+int display_set_for_present(struct process *p,uint16_t id,bool delegated)
+{
+    if(!p || p->pid!=supervisor_desktop_pid() || !grants_display_owner(p))return refuse(id,-EPERM);
+    bool captured=delegated && !delegated_saved;
+    if(captured){delegated_mode=fbdev_get()->mode_id;delegated_refresh=current_refresh_request;delegated_saved=true;}
+    bool returning=delegated && delegated_saved && id==delegated_mode;
+    uint32_t request=requested_refresh;
+    if(returning)requested_refresh=delegated_refresh;
+    int e=display_set_impl(p,id,delegated);requested_refresh=request;
+    if((!e && returning) || (e && captured))delegated_saved=false;
+    return e;
+}
 int display_set(struct process *p, uint16_t id)
 {
     if (!p || p->pid != supervisor_desktop_pid() || !grants_display_owner(p)) return refuse(id,-EPERM);
@@ -591,11 +634,26 @@ int display_set(struct process *p, uint16_t id)
         int e=display_present_revoke_kernel();
         if (e<0) return refuse(id,e);
         reclaimed=e>0;
-        if (reclaimed && id==fbdev_get()->mode_id) return refuse(id,0);
+        if (reclaimed && id==fbdev_get()->mode_id && requested_refresh==current_refresh_request) return refuse(id,0);
         if (reclaimed && listed(id)) awaiting_frame=false; /* new set supersedes the return repaint */
     }
     int e=display_set_for_present(p,id,false);
     if (e && reclaimed && fbdev_get()->present) display_present_returned();
+    return e;
+}
+
+static int display_set_refresh(struct process *p,uint16_t id,uint32_t rate)
+{
+    if(!p || p->pid!=supervisor_desktop_pid() || !grants_display_owner(p))return -EPERM;
+    if(switching || requested_refresh || fullscreen_display || present_provider || check_display || awaiting_frame)return -EBUSY;
+    if(rate) {
+        uint8_t timing[59];const struct ciuki_boot_display_mode *m=listed(id);
+        if(!m || g_boot.display.vbe_version<0x300 || !(g_boot.flags&CBI_F_EDID_VALID) ||
+            !vbe_timing_edid(g_boot.edid,m->width,m->height,rate,timing))return -EOPNOTSUPP;
+    }
+    requested_refresh=rate;
+    int e=display_set(p,id);
+    requested_refresh=0;
     return e;
 }
 
@@ -656,11 +714,9 @@ invalid:
     irq_restore(irq); return -EINVAL;
 }
 
-static bool monitor_asleep;
 static struct fb_device monitor_previous;
-static int monitor_power(struct process *p, int state)
+static int monitor_power_run(int state)
 {
-    if (!p || p->pid!=supervisor_desktop_pid() || !grants_display_owner(p)) return -EPERM;
     if (state!=-1 && state!=1 && state!=2) return -EINVAL;
     if (fullscreen_display || check_display || awaiting_frame ||
         (display_present_active && display_present_active()) || (switching && !monitor_asleep)) return -EBUSY;
@@ -681,12 +737,55 @@ static int monitor_power(struct process *p, int state)
     /* Never discard the suspended transaction on a failed wake: input can
      * retry it. Failed entry restores the on state before resuming drawing. */
     if (e && monitor_asleep) return e;
-    if (e) (void)biosvm_video_dpms(0);
+    if (e && e!=-EOPNOTSUPP) {
+        int rollback=biosvm_video_dpms(0);
+        if(rollback){monitor_asleep=true;return rollback;}
+    }
     int restored=fbdev_change_commit(&monitor_previous);
     if (restored) { monitor_asleep=true; return restored; }
     monitor_asleep=false; switching=false;
     fbdev_change_end(); (void)grants_display_suspend(false); changed();
     return e;
+}
+static int monitor_power(struct process *p,int state)
+{
+    if(!p || p->pid!=supervisor_desktop_pid() || !grants_display_owner(p))return -EPERM;
+    return monitor_power_run(state);
+}
+static bool power_display_saved, power_video_valid;
+static struct fb_device power_display;
+static uint32_t power_refresh_request;
+int display_power_suspend(void)
+{
+    if(monitor_asleep){int e=monitor_power_run(-1);if(e)return e;}
+    if(switching || fullscreen_display || present_provider || check_display || awaiting_frame || power_display_saved)return -EBUSY;
+    int e=biosvm_video_prepare();if(e)return e;
+    e=grants_display_suspend(true);if(e)return e;
+    power_display=*fbdev_get();power_refresh_request=current_refresh_request;
+    e=fbdev_change_begin();if(e){(void)grants_display_suspend(false);return e;}
+    switching=true;
+    e=biosvm_video_power_state(false);
+    power_video_valid=!e;
+    /* VBE state save is optional. A normalized mode/CRTC reprogram is a
+     * supported fallback; an execution fault remains a hard refusal. */
+    if(e && e!=-EOPNOTSUPP){
+        int restored=fbdev_change_commit(&power_display);
+        if(restored && power_devices_resume_failed)power_devices_resume_failed();
+        switching=false;fbdev_change_end();(void)grants_display_suspend(false);changed();
+        return restored ? restored : e;
+    }
+    power_display_saved=true;return 0;
+}
+int display_power_resume(void)
+{
+    if(!power_display_saved)return 0;
+    int e=power_video_valid ? biosvm_video_power_state(true) : -EOPNOTSUPP;
+    if(e){struct fb_device restored;uint32_t request=requested_refresh;requested_refresh=power_refresh_request;
+        e=apply(power_display.mode_id,&restored);requested_refresh=request;}
+    else e=fbdev_change_commit(&power_display);
+    if(!e)fbdev_change_clear();
+    power_display_saved=false;power_video_valid=false;switching=false;
+    fbdev_change_end();(void)grants_display_suspend(false);changed();return e;
 }
 
 int32_t display_syscall(struct trap_frame *tf)
@@ -698,10 +797,19 @@ int32_t display_syscall(struct trap_frame *tf)
         if(!e) e=display_monitor_query(&q);
         return e ? e : copy_to_user(tf->ecx,&q,sizeof(q));
     }
-    if(tf->ebx==CIUKI_DISPLAY_REFRESH) {
+    if(tf->ebx==CIUKI_DISPLAY_SET_REFRESH) {
+        struct ciuki_display_refresh q;
+        int e=copy_from_user(&q,tf->ecx,24);
+        if(e)return e;
+        if(q.version!=CIUKI_MONITOR_VERSION || q.size!=sizeof(q) || q.mode_id>UINT16_MAX)return -EINVAL;
+        return display_set_refresh(proc_current(),(uint16_t)q.mode_id,q.current_millihz);
+    }
+    if(tf->ebx==CIUKI_DISPLAY_REFRESH || tf->ebx==CIUKI_DISPLAY_REFRESH_REQUEST) {
         struct ciuki_display_refresh q;
         int e=copy_from_user(&q,tf->ecx,12);
         if(!e) e=display_refresh_query(&q);
+        if(!e && tf->ebx==CIUKI_DISPLAY_REFRESH_REQUEST)
+            q.current_millihz=q.mode_id==fbdev_get()->mode_id ? current_refresh_request : 0;
         return e ? e : copy_to_user(tf->ecx,&q,sizeof(q));
     }
     if (tf->ebx == CIUKI_DISPLAY_SCREEN) {
@@ -866,7 +974,7 @@ int display_fullscreen_begin(uint16_t mode)
     if (display_worker_start()) return fullscreen_windowed(-ENOMEM);
     if (!native && mode>0x7F && !dos_video_mode(mode)) return fullscreen_windowed(-EOPNOTSUPP);
     switching=true;
-    previous=*fbdev_get();
+    previous=*fbdev_get();previous_refresh=current_refresh_request;
     int e=native ? 0 : biosvm_video_prepare();
     if (e) { switching=false; return fullscreen_windowed(-EIO); }
     e=display_fullscreen_checkpoint("grant-suspend",0);

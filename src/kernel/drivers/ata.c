@@ -1110,6 +1110,7 @@ static int identify(struct ata_device *d)
             c->fault_cause = "chipset_program";
             return failure(d, now(c), alternate(c));
         }
+        d->power_timing=plan;d->power_timing_valid=true;
     }
     if (mode >= 0) {
         d->udma_mode = (uint8_t)mode;
@@ -1727,12 +1728,14 @@ int ata_standby_timer_all(uint32_t seconds, struct ata_standby_result *out)
 /* ATA-6 STANDBY IMMEDIATE E0h / IDLE IMMEDIATE E1h. No SRST and no
  * allocation/claim retirement; ordinary I/O waits at channel admission. */
 static bool power_asleep[ATA_CHANNELS][ATA_DEVICES];
+static bool power_context_lost;
+void ata_power_context_lost(void){power_context_lost=true;}
 bool ata_power_resume_ready(void)
 {
     for (unsigned i = 0; i < ATA_CHANNELS; i++) {
         struct ata_channel *c = &channels[i];
         if (!c->discovered) continue;
-        if (c->stopped || c->quiescing || ata_addin_match(c->pci)) return false;
+        if (c->stopped || c->quiescing || !ata_addin_power_ready(c)) return false;
         for (unsigned u = 0; u < ATA_DEVICES; u++) {
             struct ata_device *d = &c->devices[u];
             if (d->present && (!d->identified || d->block.quarantined || d->power_sleep_refused ||
@@ -1750,6 +1753,9 @@ static int ata_power_command(struct ata_device *d, uint8_t command)
     int e = select_device(d, start, end, 0);
     if (!e) {
         device_control(c, (uint8_t)(c->control_shadow & ~ATA_NIEN));
+        if(command==0xef){reg_write(c,1,3);reg_write(c,2,(uint8_t)(0x40|d->udma_mode));}
+        if(command==0xc6)reg_write(c,2,d->multiple_sectors);
+        if(command==0xe3)reg_write(c,2,d->standby_count);
         e = issue(d, command, start, &sequence);
     }
     if (!e) e = wait_irq_result(d, &sequence, start, end, ATA_CLASSIFY_ABORT);
@@ -1765,14 +1771,26 @@ int ata_power_resume(void)
         struct ata_channel *c = &channels[i];
         if (!c->sleeping) continue;
         ata_lock(c);
-        for (unsigned u = 0; u < ATA_DEVICES; u++) if (power_asleep[i][u]) {
-            int e = ata_power_command(&c->devices[u], 0xe1);
+        int restore=ata_addin_power_restore(c);
+        if(restore && !first)first=restore;
+        if(restore && !c->stopped)(void)failure(&c->devices[0],now(c),alternate(c));
+        for (unsigned u = 0; u < ATA_DEVICES; u++) {
+            struct ata_device *d=&c->devices[u];
+            if(!power_asleep[i][u] && !(power_context_lost && d->identified && d->present))continue;
+            int e=restore;
+            if(!e && power_asleep[i][u])e=ata_power_command(d,0xe1);
+            if(!e && power_context_lost && d->power_timing_valid)e=ata_chipset_program(c,&d->power_timing);
+            if(!e && power_context_lost && d->dma_enabled)e=ata_power_command(d,0xef);
+            if(e && power_context_lost)d->dma_enabled=false;
+            if(!e && power_context_lost && !d->atapi && d->multiple_sectors)e=ata_power_command(d,0xc6);
+            if(!e && power_context_lost && !d->atapi)e=ata_power_command(d,0xe3);
             if (e && !first) first = e;
             power_asleep[i][u] = false;
         }
         c->sleeping = false; c->sleep_owner = NULL;
         ata_unlock(c);
     }
+    power_context_lost=false;
     return first;
 }
 int ata_power_suspend(void)
@@ -1788,6 +1806,8 @@ int ata_power_suspend(void)
         }
         if (e) break;
         ata_lock(c);
+        e=ata_addin_power_save(c);
+        if(e){ata_unlock(c);break;}
         c->sleep_owner = g_current; c->sleeping = true;
         for (unsigned u = 0; !e && u < ATA_DEVICES; u++) {
             struct ata_device *d = &c->devices[u];

@@ -46,7 +46,7 @@ static int p_read(void *c, int fd, void *b, unsigned n) { (void)c; int r = (int)
 static int p_write(void *c, int fd, const void *b, unsigned n) { (void)c; int r = (int)write(fd, b, n); return r < 0 ? -errno : r; }
 static int p_sync(void *c, int fd) { (void)c; return fsync(fd) ? -errno : 0; }
 static int p_close(void *c, int fd) { (void)c; return close(fd) ? -errno : 0; }
-static const struct fm_vfs posix = {NULL, p_list, p_stat, p_mkdir, p_rename, p_unlink, p_rmdir, p_open, p_read, p_write, p_sync, p_close, NULL, NULL};
+static const struct fm_vfs posix = {NULL, p_list, p_stat, p_mkdir, p_rename, p_unlink, p_rmdir, p_open, p_read, p_write, p_sync, p_close, NULL, NULL, NULL, NULL};
 static void touch(const char *dir, const char *name)
 { char p[FM_PATH]; snprintf(p, sizeof(p), "%s/%s", dir, name); int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0600); CHECK(fd >= 0); close(fd); }
 static int present(const char *dir, const char *name)

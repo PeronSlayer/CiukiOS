@@ -80,7 +80,7 @@ struct desk_run_ui {
 /* Built-in (internal) windows: desk_client.internal holds the kind. */
 /* Shut Down CiukiOS radio group (Windows 98 "Shut Down Windows"): geometry is relative to the dialog content.
  * fx-dosmode: SD_DOSMODE, "Restart in CiukiDOS mode", where desk_dosmode_available. */
-enum { SD_STANDBY, SD_SHUTDOWN, SD_RESTART, SD_DOSMODE, SD_CHOICES, SD_RADIO_X = 72, SD_RADIO_Y = 52, SD_RADIO_STEP = 22, SD_RADIO_W = 230 };
+enum { SD_STANDBY, SD_SHUTDOWN, SD_RESTART, SD_DOSMODE, SD_HIBERNATE, SD_CHOICES, SD_RADIO_X = 72, SD_RADIO_Y = 52, SD_RADIO_STEP = 22, SD_RADIO_W = 230 };
 #define DESK_CONSOLE_WINDOWS 1 /* console presentation is a program window */
 enum { DESK_INTERNAL_NONE, DESK_INTERNAL_ABOUT, DESK_INTERNAL_RUN, DESK_INTERNAL_SHUTDOWN,
        DESK_INTERNAL_MESSAGE, DESK_INTERNAL_POWER, DESK_INTERNAL_AUTOPLAY, DESK_INTERNAL_TRANSFER, DESK_INTERNAL_PROGRAMS, DESK_INTERNAL_GAME_DATA,
@@ -110,7 +110,7 @@ enum sh_action { SH_ACT_NONE, SH_ACT_SUBMENU, SH_ACT_LAUNCH, SH_ACT_ABOUT, SH_AC
                  SH_ACT_START_OPEN, SH_ACT_START_DELETE, SH_ACT_START_RENAME, SH_ACT_START_EXPLORE, SH_ACT_TOOLBAR_EXPLORE, SH_ACT_FOLDER_EXPLORE, SH_ACT_START_PROPERTIES,
                  SH_ACT_ICON_SORT /* G19: By Name/Type/Size/Date */, SH_ACT_ICON_AUTO, SH_ACT_ICONS_SHOW,
                  SH_ACT_QUICKVIEW /* FM-32: Quick View of a desktop file */,
-                 SH_ACT_FIND_INTERNET, SH_ACT_FIND_PEOPLE, SH_ACT_FIND_COMPUTER };
+                 SH_ACT_FIND_INTERNET, SH_ACT_FIND_PEOPLE, SH_ACT_FIND_COMPUTER, SH_ACT_DISK_TOOL };
 #define SH_ITEM_SEPARATOR 1u
 #define SH_ITEM_DISABLED 2u
 #define SH_ITEM_DEFAULT 4u
@@ -158,6 +158,9 @@ struct sh_service_notice {
     uint32_t pid, flags;
 };
 struct desk_shell {
+    uint32_t web_hash[CFG_WEB_ITEMS];
+    uint64_t web_retry[CFG_WEB_ITEMS];
+    unsigned web_started, web_tries[CFG_WEB_ITEMS];
     struct lr_state lowres;
     unsigned icon_generation;   /* fx-exeicons: du_file_icons_generation() last painted */
     struct sh_program_tray program_tray[SH_PROGRAM_TRAY];
@@ -221,7 +224,7 @@ struct desk_shell {
     struct pp_alarm_state power_alarm;
     struct pp_broadcast_state power_broadcast;
     struct ciuki_power_events power_events;
-    int power_events_valid, power_can_standby;
+    int power_events_valid, power_can_standby, power_can_hibernate;
     int power_meter_hidden;   /* !show_meter; zero (shown) in a zeroed desktop */
     uint32_t power_monitor_seconds, power_disk_sent;
     uint64_t power_sleep_notice_ns;

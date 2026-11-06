@@ -10,7 +10,8 @@ static struct du_ui ui;
 static uint32_t pixels[CP_WIDTH * CP_HEIGHT];
 static struct ciuki_devices_info sample;
 static const char *renders;
-static unsigned disk_launches;
+static unsigned disk_launches,power_caps;
+static int capabilities(void *ctx){(void)ctx;return (int)power_caps;}
 static int disk_management(void *ctx) { (void)ctx;disk_launches++;return 0; }
 
 /* in-memory hwprofiles.cfg */
@@ -28,6 +29,12 @@ static int perf_save(void *c, const struct system_perf *p) { (void)c; if (fail_s
 static int devices(void *c, struct ciuki_devices_info *out) { (void)c; *out = sample; return 0; }
 static int power(void *c) { (void)c; power_calls++; return 0; }
 static int memory(void *c, uint64_t *t, uint64_t *f) { (void)c; *t = mem_total; *f = mem_free; return 0; }
+static unsigned pager_state=CIUKI_PAGER_ACTIVE;
+static int live_pager(void *ctx,struct ciuki_pager_status *out)
+{
+    (void)ctx;*out=(struct ciuki_pager_status){.version=1,.size=sizeof(*out),.state=pager_state,
+        .drive=3,.capacity_pages=32768,.used_pages=8192};return 0;
+}
 static int engine_info(void *c, struct ciuki_display_engine_info *e) { (void)c; memset(e, 0, sizeof(*e)); e->version = CIUKI_DISPLAY_ENGINE_VERSION; e->kind = CIUKI_ENGINE_SOFTWARE; return 0; }
 static int catalog(void *c, struct aw_model *out, unsigned cap)
 {
@@ -61,7 +68,7 @@ static void attach(int page)
 {
     memset(&app, 0, sizeof(app));
     app.host = (struct cp_host){.load = settings_load, .devices = devices, .hw_load = hw_load, .hw_save = hw_save, .boot_serial = boot_serial, .perf_save = perf_save, .power = power,
-        .memory = memory, .engine_info = engine_info, .driver_catalog = catalog, .disk_management=disk_management, .screen_w = 1024, .screen_h = 768,
+        .power_capabilities=capabilities, .memory = memory, .engine_info = engine_info, .driver_catalog = catalog, .disk_management=disk_management, .screen_w = 1024, .screen_h = 768,
         .mem_total_k = 512 * 1024, .mem_free_k = 400 * 1024, .version = "0.9.0", .build = "host", .machine = "i686"};
     du_init(&ui, pixels, CP_WIDTH, CP_HEIGHT); ui.focused_window = 1;
     assert(!cp_attach(&app, &ui, page));
@@ -227,12 +234,16 @@ static void performance(void)
     assert(ui.dialog.accept(&ui, 0, ui.dialog.accept_ctx) == 0 && !perf_saved.graphics);
     at_tap(&ui, DU_KEY_ESC);
     click("Virtual Memory..."); render("g30-performance-vm"); ui.dialog.items[4].value = 0; ui.dialog.items[5].value = 1;
-    strcpy(ui.dialog.items[7].text, "32"); strcpy(ui.dialog.items[8].text, "128");
-    assert(ui.dialog.accept(&ui, 0, ui.dialog.accept_ctx) == 0 && perf_saved.vm == 1 && perf_saved.min_mb == 32 && perf_saved.max_mb == 128);
-    strcpy(ui.dialog.items[7].text, "129");
-    assert(ui.dialog.accept(&ui, 0, ui.dialog.accept_ctx) == 1 && perf_saved.min_mb == 32);
+    strcpy(ui.dialog.items[7].text, "32768"); strcpy(ui.dialog.items[8].text, "131072");
+    du_set_text(&ui.dialog.items[11],"D");
+    assert(ui.dialog.accept(&ui, 0, ui.dialog.accept_ctx) == 0 && perf_saved.vm == 1 && perf_saved.min_kib == 32768 && perf_saved.max_kib == 131072 && perf_saved.swap_drive==3);
+    du_set_text(&ui.dialog.items[11],"A");
+    assert(ui.dialog.accept(&ui,0,ui.dialog.accept_ctx)==1 && perf_saved.swap_drive==3);
+    du_set_text(&ui.dialog.items[11],"D");
+    strcpy(ui.dialog.items[7].text, "131073");
+    assert(ui.dialog.accept(&ui, 0, ui.dialog.accept_ctx) == 1 && perf_saved.min_kib == 32768);
     strcpy(ui.dialog.items[7].text, "64"); fail_save = 1;
-    assert(ui.dialog.accept(&ui, 0, ui.dialog.accept_ctx) == 1 && app.perf_settings.min_mb == 32);
+    assert(ui.dialog.accept(&ui, 0, ui.dialog.accept_ctx) == 1 && app.perf_settings.min_kib == 32768);
     fail_save = 0; at_tap(&ui, DU_KEY_ESC);
 
     /* acceleration from the accelerator record, a CardBus bridge counts as a PC Card socket */
@@ -245,6 +256,14 @@ static void performance(void)
     mem_free = 40 * 1024; tab(0); tab(4);
     assert(find(DU_LABEL, "System resources are low, which reduces performance.") && find(DU_LABEL, "7% free")); render("g30-performance-low");
     mem_free = 400 * 1024;
+    app.host.pager_status=live_pager;tab(0);tab(4);
+    assert(find(DU_LABEL,"Active on D: 131072 KiB, 32768 KiB used"));
+    render("g30-performance-live-pager");
+    pager_state=CIUKI_PAGER_FAILED;tab(0);tab(4);
+    assert(find(DU_LABEL,"Pagefile unavailable (RAM-only commit)"));
+    pager_state=CIUKI_PAGER_OFF;tab(0);tab(4);
+    assert(find(DU_LABEL,"Pagefile inactive (RAM-only commit)"));
+    app.host.pager_status=NULL;pager_state=CIUKI_PAGER_ACTIVE;
     /* the other tabs stay reachable */
     tab(1); assert(app.page == CP_DEVICES); tab(3); assert(app.page == CP_DRIVERS); tab(5); assert(app.page == CP_SYSTEM && app.system_tab == 5);
 }
@@ -304,6 +323,54 @@ static void profiles(void)
     assert(hp_save(&app.hp, again, sizeof(again)) > 0);
 }
 
+static void hibernate_properties(void)
+{
+    reset_file();power_caps=CIUKI_POWER_CAN_HIBERNATE;attach(CP_POWER);app.host.save=hw_save;
+    struct du_widget *tabs=kind(DU_TABS);assert(tabs && tabs->count==4);
+    assert(!strcmp(tabs->items[3].text[0],"Hibernate"));tab(3);
+    struct du_widget *enable=find(DU_CHECKBOX,"Enable hibernation");assert(enable && enable->value);
+    render("g30-power-hibernate");at_click_widget(&ui,enable->id);
+    assert(!app.pw_cfg.hibernate && strstr(file,"power_hibernate=0"));
+    power_caps=0;attach(CP_POWER);tabs=kind(DU_TABS);assert(tabs && tabs->count==3);
+    for(unsigned i=0;i<tabs->count;i++)assert(strcmp(tabs->items[i].text[0],"Hibernate"));
+    puts("PASS Hibernate properties: firmware-gated tab, enable/disable and per-user persistence");
+}
+static void display_acceleration(void)
+{
+    reset_file();attach(CP_DISPLAY);tab(CP_SCREEN_SETTINGS);click("Advanced...");
+    assert(du_dialog_id(&ui)==4134 && ui.dialog.items[11].kind==DU_TRACKBAR);
+    assert(ui.dialog.items[11].lo==0 && ui.dialog.items[11].hi==3 && ui.dialog.items[11].value==3);
+    render("g30-display-acceleration");
+    ui.dialog.items[11].value=0;
+    assert(ui.dialog.accept(&ui,0,ui.dialog.accept_ctx)==1 && !perf_saved.graphics && !app.perf_settings.graphics);
+    click("Advanced...");ui.dialog.items[11].value=1;fail_save=1;
+    assert(ui.dialog.accept(&ui,0,ui.dialog.accept_ctx)==1 && !app.perf_settings.graphics);
+    assert(strstr(ui.dialog.items[9].text,"could not be saved"));
+    fail_save=0;assert(ui.dialog.accept(&ui,1,ui.dialog.accept_ctx)==1 && !app.perf_settings.graphics);
+    reset_file();attach(CP_DISPLAY);tab(CP_SCREEN_SETTINGS);click("Advanced...");
+    struct du_widget *driver=&ui.dialog.items[12];assert(driver->id==4155);
+    at_click(&ui,driver->box.x+driver->box.w/2,driver->box.y+driver->box.h/2);
+    assert(app.page==CP_DEVICES && !du_dialog_id(&ui));
+}
+static void web_properties(void)
+{
+    reset_file();attach(CP_DISPLAY);app.host.save=hw_save;tab(CP_WEB);
+    assert(du_get(&ui,CP_WEB_LIST) && du_get(&ui,CP_WEB_URL));
+    du_post(&ui,DU_EV_ACTIVATE,CP_WEB_ENABLE,0);assert(app.cfg.web_enabled);
+    du_set_text(du_get(&ui,CP_WEB_URL),"file:///Documents/Desktop.html");du_post(&ui,DU_EV_CHANGE,CP_WEB_URL,0);
+    du_set_text(du_get(&ui,CP_WEB_WIDTH),"400");du_post(&ui,DU_EV_CHANGE,CP_WEB_WIDTH,0);
+    render("g30-display-web");
+    assert(!cp_display_store(&app) && strstr(file,"web0_url=file:///Documents/Desktop.html"));
+    struct ciuki_settings cfg;cfg_defaults(&cfg);assert(!cfg_parse(&cfg,file,strlen(file)));
+    assert(cfg.web_enabled && cfg.web[0].width==400 && !strcmp(cfg.web[0].url,"file:///Documents/Desktop.html"));
+    du_set_text(du_get(&ui,CP_WEB_URL),"javascript:invalid");du_post(&ui,DU_EV_CHANGE,CP_WEB_URL,0);
+    assert(cp_display_store(&app)<0 && !strstr(file,"javascript:"));
+    du_set_text(du_get(&ui,CP_WEB_URL),"https://example.org/");du_post(&ui,DU_EV_CHANGE,CP_WEB_URL,0);
+    assert(!cp_display_store(&app));
+    unsigned revision=app.cfg.web_revision;click("Refresh Web items");assert(app.cfg.web_revision==revision+1);
+    click("Remove item");assert(!app.cfg.web[0].url[0]);assert(!cp_display_store(&app));
+    puts("PASS Web Display: add/edit, per-user serialization, invalid URL refusal, refresh, remove");
+}
 static void reboot_state(void)
 {
     device_fixture(&sample); reset_file();
@@ -324,7 +391,7 @@ static void reboot_state(void)
 int main(int argc, char **argv)
 {
     assert(argc == 2); renders = argv[1];
-    device_actions(); update_driver(); add_hardware(); add_hardware_more(); performance(); profiles(); reboot_state();
+    device_actions(); update_driver(); add_hardware(); add_hardware_more(); performance(); profiles(); reboot_state(); display_acceleration(); web_properties(); hibernate_properties();
     device_fixture(&sample);reset_file();attach(CP_SYSTEM);
     render("g30-disk-management");click("Disk Management...");assert(disk_launches==1);
     cp_detach(&app);

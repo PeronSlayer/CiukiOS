@@ -354,6 +354,7 @@ static int v3_parse(const struct ciuki_message *m, int client,
         p->count=desk_get32(b+32);
         if (p->count>DESK_TITLE_MAX || (n!=36+p->count && n!=44+p->count) || !desk_utf8_valid(b+36,p->count) ||
             (p->style&~DESK_V3_STYLES) || (p->style&3)>DESK_V3_TOOL ||
+            ((p->style&DESK_V3_DESKTOP) && ((p->style&3)!=DESK_V3_POPUP || (p->style&(DESK_V3_TOPMOST|DESK_V3_MODAL)))) ||
             (!!p->owner != !!p->owner_generation) || ((p->style&DESK_V3_MODAL) && !p->owner)) return 0;
         if (n==44+p->count) {
             if (desk_get32(b+36+p->count)!=DESK_V3_CREATE_STATE_VERSION) return 0;
@@ -366,7 +367,8 @@ static int v3_parse(const struct ciuki_message *m, int client,
         p->x=(int32_t)desk_get32(b); p->y=(int32_t)desk_get32(b+4);
         p->width=desk_get32(b+8); p->height=desk_get32(b+12); p->scale=desk_get32(b+16);
         p->flags=desk_get32(b+20); p->style=desk_get32(b+24);
-        if (p->flags>3 || (p->style&~DESK_V3_STYLES) || (p->style&3)>DESK_V3_TOOL) return 0;
+        if (p->flags>3 || (p->style&~DESK_V3_STYLES) || (p->style&3)>DESK_V3_TOOL ||
+            ((p->style&DESK_V3_DESKTOP) && ((p->style&3)!=DESK_V3_POPUP || (p->style&(DESK_V3_TOPMOST|DESK_V3_MODAL))))) return 0;
         expected=28; break;
     case DESK_V3_LIMITS:
         if (!client || n!=16) return 0;
@@ -488,7 +490,8 @@ static int v3_parse(const struct ciuki_message *m, int client,
         p->width=desk_get32(b); p->height=desk_get32(b+4); p->scale=desk_get32(b+8); p->serial=desk_get32(b+12);
         p->x=(int32_t)desk_get32(b+16); p->y=(int32_t)desk_get32(b+20);
         p->flags=desk_get32(b+24); p->style=desk_get32(b+28);
-        if (!p->serial || p->flags>3 || (p->style&~DESK_V3_STYLES) || (p->style&3)>DESK_V3_TOOL) return 0;
+        if (!p->serial || p->flags>3 || (p->style&~DESK_V3_STYLES) || (p->style&3)>DESK_V3_TOOL ||
+            ((p->style&DESK_V3_DESKTOP) && ((p->style&3)!=DESK_V3_POPUP || (p->style&(DESK_V3_TOPMOST|DESK_V3_MODAL))))) return 0;
         expected=32; break;
     case DESK_V3_RESULT:
         if (client || n!=8) return 0;
@@ -994,7 +997,7 @@ int desk_parse(const struct ciuki_message *m, int client,
         if (p->request == DESK_SETTINGS_MASTER) {
             if (p->values[0] > 100 || p->values[1] > 100 || p->values[2] > 1) return 0;
         } else if (p->request == DESK_SETTINGS_DISPLAY || p->request == DESK_SETTINGS_DISPLAY_PREVIEW) {
-            if (p->values[0] > UINT16_MAX || p->values[1] || p->values[2]) return 0;
+            if (p->values[0] > UINT16_MAX || p->values[1]>300000 || p->values[2]) return 0;
         } else if (p->request==DESK_SETTINGS_SAVER_PREVIEW) {
             if (p->values[0]>2 || p->values[1] || p->values[2]) return 0;
         } else if (p->request == DESK_SETTINGS_SOUND_TEST) {

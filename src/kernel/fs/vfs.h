@@ -111,6 +111,9 @@ struct vfs_node { struct fat_volume *volume; struct fat_entry entry; unsigned re
 struct vfs_description { struct vfs_node *node; uint64_t position; unsigned refs, access, deny;
     uint64_t owner; unsigned dos_mode; enum vfs_owner_type owner_type; bool io_active; struct cache_stream stream;
     struct fat_cursor cursor;
+    uint32_t startup_order[VFS_STARTUP_READS],startup_begin;
+    unsigned startup_count;
+    bool startup_started,startup_written;
     unsigned granted; /* sec-k03: POLICY_* rights frozen at a subject table's open; 0 = kernel table */ };
 /* fx-chainwalk round 2: a legacy open (DOS 3Fh, unified IFS) matches a
  * vfs_node only while it is open, so an open, read, close per access learned
@@ -308,6 +311,8 @@ void vfs_tag_locked(struct vfs *,const char *tag);
 /* Namespace held (exec): queues an advisory record of the image's actual
  * reads for the background flusher. No I/O, no lock is dropped. */
 void vfs_startup_record_locked(struct vfs *,struct fat_volume *,const struct fat_entry *,const uint32_t *,unsigned);
+void vfs_startup_observe_locked(struct vfs_description *,struct fat_volume *,const struct fat_entry *,uint64_t,size_t);
+void vfs_startup_finish_locked(struct vfs *,struct vfs_description *,struct fat_volume *,const struct fat_entry *);
 /* Nothing held: writes every queued start into its volume's CIUKIST.LOG,
  * one write and commit per volume. With `wait` it first waits for a flush in
  * progress (the start-log task); without it, it returns -FS_EBUSY at once

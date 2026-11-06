@@ -36,7 +36,7 @@ FLAGS = ["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-D_PO
 REQUIRED = {
     "program:cdplayer": "media-optical", "program:netsurf": "internet-web-browser",  # f6-19 the browser application
     "program:files": "system-file-manager", "program:ciuknote": "accessories-text-editor",
-    "program:scandisk": "drive-harddisk", "program:diskmgmt": "drive-harddisk",
+    "program:scandisk": "drive-harddisk", "program:diskmgmt": "drive-harddisk", "program:diskmaint": "drive-harddisk",
     "program:tasks": "utilities-system-monitor", "program:dosbox": "media-floppy", "program:terminal": "utilities-terminal",
     "program:demo": None, "program:hello": None, "program:lua": None, "program:libc_smoke": None,
     "menu:settings": None, "menu:run": None, "menu:help": None, "menu:about": "ciuki", "menu:shutdown": None,
@@ -206,7 +206,7 @@ class IconStoreTests(unittest.TestCase):
                 owners.setdefault(tango, []).append(obj)
         self.assertEqual({t: o for t, o in owners.items() if len(o) > 1},
                          {"applications-games": ["program:solitaire", "program:freecell"],
-                          "drive-harddisk": ["program:scandisk", "program:diskmgmt"]})
+                          "drive-harddisk": ["program:scandisk", "program:diskmgmt", "program:diskmaint"]})
         for obj, tango in table.items():
             if tango == "ciuki":
                 self.assertTrue(obj.endswith((":computer", ":about", ":start")), obj)

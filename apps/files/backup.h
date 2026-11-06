@@ -5,11 +5,13 @@
 #define BK_MAX_FILES 4096u
 struct bk_result { unsigned files, folders, skipped; uint64_t bytes; };
 enum bk_replace { BK_NEVER, BK_OLDER, BK_ALWAYS, BK_ASK };
+#define BK_QIC_RAW 1u
 struct bk_callbacks {
     void *ctx;
     int (*cancel)(void *);
     void (*progress)(void *, const char *, const struct bk_result *);
     int (*replace)(void *, const char *); /* 1 yes, 0 skip, negative cancel */
+    unsigned options;
 };
 /* base=NULL is full. Differential compares the base catalogue's fixed file
  * set, not a fresh directory scan. All errors are negative CiukiOS errno. */

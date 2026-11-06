@@ -143,11 +143,13 @@ int main(void)
     desk_message(&m,DESK_SETTINGS,24); m.data[0] = DESK_SHELL_VERSION;
     desk_put32(m.data+8,DESK_SETTINGS_DISPLAY); desk_put32(m.data+12,0x111);
     assert(desk_parse(&m,1,NULL,&p) && p.values[0] == 0x111);
-    desk_put32(m.data+16,1); assert(!desk_parse(&m,1,NULL,&p));
+    desk_put32(m.data+16,60000); assert(desk_parse(&m,1,NULL,&p) && p.values[1]==60000);
+    desk_put32(m.data+16,300001); assert(!desk_parse(&m,1,NULL,&p));
     desk_put32(m.data+16,0); desk_put32(m.data+12,65536); assert(!desk_parse(&m,1,NULL,&p));
     desk_put32(m.data+8,DESK_SETTINGS_DISPLAY_PREVIEW);desk_put32(m.data+12,0x111);
     assert(desk_parse(&m,1,NULL,&p) && p.request==DESK_SETTINGS_DISPLAY_PREVIEW);
-    desk_put32(m.data+16,1);assert(!desk_parse(&m,1,NULL,&p));
+    desk_put32(m.data+16,75000);assert(desk_parse(&m,1,NULL,&p) && p.values[1]==75000);
+    desk_put32(m.data+16,300001);assert(!desk_parse(&m,1,NULL,&p));
     puts("PASS display IPC: Control Panel settings relay, bounded uint16 id and reserved values");
     /* Native request admission, completed frame classification and reply. */
     c->program=DESK_APP_CONTROL; c->pid=7; c->tx_count=0; d.display_set=mode_set;

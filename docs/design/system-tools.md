@@ -260,10 +260,12 @@ Implementation decisions:
   MAC and availability changes rebase each source; a reset never creates a large
   rate. No new syscall or counter ABI is needed.
 - Performance edits persist in `/system/settings/performance.cfg`, with restart
-  notice and validation. Graphics exposes the implemented Full/None choices;
-  intermediate Windows driver compatibility levels are not emulated. Virtual
-  memory uses the existing system-volume backing file and 16 MiB extent granularity;
-  manual limits stay inside the existing 1 GiB metadata limit and keep the disk
+  notice and validation. Graphics exposes Full, Most (software cursor), Basic
+  (software MMIO blits) and None. Virtual memory permits a selected fixed-FAT
+  drive and KiB limits rounded to 4 KiB pages, including a zero minimum and
+  a final partial 16 MiB metadata extent. The live copied pager query reports
+  actual availability/capacity separately from saved preferences. Legacy MiB
+  settings migrate; manual limits stay inside the existing 1 GiB metadata limit and keep the disk
   free-space reserve. File-system read-ahead can be disabled; Mobile uses a shorter
   dirty-age interval; Server a longer one (500/1000/2000 ms are CiukiOS
   scheduling choices, not Windows registry constants). Name/path cache sizing

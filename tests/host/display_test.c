@@ -129,9 +129,16 @@ static void mode_info(uint16_t id, uint8_t m[256])
     else { m[54] = 5; m[55] = 11; m[56] = 6; m[57] = 5; m[58] = 5; }
 }
 static int dpms_error;
+static int dpms_off_error;
 static unsigned dpms_state, dpms_calls;
-int biosvm_video_dpms(unsigned state) { assert(suspended); dpms_calls++; dpms_state=state; return dpms_error; }
+int biosvm_video_dpms(unsigned state) { assert(suspended); dpms_calls++; dpms_state=state; return state && dpms_off_error ? dpms_off_error : dpms_error; }
 int biosvm_video_prepare(void) { return prepare_failure ? -EPERM : 0; }
+static int power_state_error;
+static unsigned power_state_saves,power_state_restores;
+static unsigned power_failed_rollbacks;
+void power_devices_resume_failed(void) __attribute__((weak));
+void power_devices_resume_failed(void) { power_failed_rollbacks++; }
+int biosvm_video_power_state(bool restore) { assert(suspended);if(restore)power_state_restores++;else power_state_saves++;return power_state_error; }
 int biosvm_video_switch(uint16_t id, uint8_t m[256])
 {
     assert(!accel_ports_owned);
@@ -145,6 +152,14 @@ int biosvm_video_switch(uint16_t id, uint8_t m[256])
     mode_info(id, m);
     if (bad_info) { bad_info = false; wr32(m + 40, 0x100000); }
     return 0;
+}
+static uint8_t programmed_timing[59];
+static uint32_t programmed_rate, normalized_rate;
+int biosvm_video_switch_timing(uint16_t id,const uint8_t crtc[59],uint8_t m[256],uint32_t *rate)
+{
+    assert(crtc && rate);memcpy(programmed_timing,crtc,59);programmed_rate=*rate;
+    if(normalized_rate)*rate=normalized_rate;
+    return biosvm_video_switch(id,m);
 }
 void klog(const char *fmt, ...) {
     if (strstr(fmt,"fullscreen_log error=")) log_errors++;
@@ -340,6 +355,11 @@ static void fixture(void)
     is_supersavage=false;log_active=true;log_sync_error=0;log_syncs=0;
     log_requests=log_errors=0;
     awaiting_restored_frame=awaiting_present_frame=false;
+    current_refresh=current_refresh_request=requested_refresh=previous_refresh=0;programmed_rate=0;
+    normalized_rate=0;power_state_error=0;power_state_saves=power_state_restores=0;
+    power_failed_rollbacks=0;
+    dpms_error=dpms_off_error=0;
+    delegated_saved=false;delegated_mode=0;delegated_refresh=0;
     initialized = changing = switching = awaiting_frame = check_display = check_boot = check_sweeping = false;
     check_result=0; check_deadline=0;
     acceleration=0; accel_ports_owned=false; accel_stops=0; accel_stop_error=0;
@@ -464,6 +484,7 @@ static void present_mode_tests(void)
         if (publish) native_publish_error=-EIO; else native_begin_error=-EIO;
         assert(display_set_for_present(&desktop,0x111,true)==-EIO);
         assert(!switches && native_ends==1 && native_recovered && fbdev_get()->present && !present_provider);
+        assert(display_change_counter()); /* desktop must learn the rollback mapping's generation */
     }
     puts("PASS fx-biosvm present: layout alias skips all mode sets; geometry/pitch changes require transactions; native packed grant/restore and failed-entry rollback with BIOS unavailable");
 }
@@ -958,6 +979,15 @@ static void monitor_test(void)
     dpms_error=0;
     assert(!monitor_power(&desktop,1) && dpms_state==1);
     assert(!monitor_power(&desktop,-1) && dpms_state==0);
+    fixture();dpms_error=dpms_off_error=-EIO;
+    assert(monitor_power(&desktop,2)==-EIO && monitor_asleep && switching && suspended && changing);
+    assert(!fbdev_get()->present && !fbdev_get()->mapped);
+    dpms_error=dpms_off_error=0;
+    assert(!monitor_power(&desktop,-1) && !monitor_asleep && !switching && !suspended && !changing);
+    assert(fbdev_get()->present && fbdev_get()->mapped);
+    fixture();dpms_off_error=-EIO;
+    assert(monitor_power(&desktop,2)==-EIO && !monitor_asleep && !switching && !suspended && !changing);
+    assert(fbdev_get()->present && fbdev_get()->mapped);
     fixture();
     delegated_test=true;
     struct ciuki_screen_control delegated={.version=1,.size=sizeof(delegated)};
@@ -973,8 +1003,124 @@ static void monitor_test(void)
     q.action=0; assert(!screen_control(&desktop,&q) && !q.inhibited);
     puts("PASS G10 monitor: DPMS off/on/low-power, serialized ownership, failed-wake retry, unsupported entry rollback, fullscreen exclusion");
 }
-int main(void)
+static void refresh_fixture(void)
 {
+    fixture();
+    uint8_t *e=g_boot.edid;
+    memset(e,0,128);for(unsigned i=1;i<7;i++)e[i]=255;
+    e[8]=0x4c;e[9]=0x2d;e[18]=1;e[19]=3;
+    uint8_t *d=e+54;d[0]=0x64;d[1]=0x19;d[3]=0x40;d[4]=0x41;d[6]=38;d[7]=0x30;
+    d[8]=24;d[9]=136;d[10]=0x36;d[17]=0x18;
+    unsigned sum=0;for(unsigned i=0;i<127;i++)sum+=e[i];e[127]=(uint8_t)-sum;
+    g_boot.flags|=CBI_F_EDID_VALID;
+}
+static void refresh_programming_tests(void)
+{
+    refresh_fixture();
+    assert(display_set_refresh(&other,0x118,60004)==-EPERM);
+    assert(display_set_refresh(&desktop,0x118,75000)==-EOPNOTSUPP && !switches);
+    g_boot.display.vbe_version=0x200;
+    assert(display_set_refresh(&desktop,0x118,60004)==-EOPNOTSUPP && !switches);
+    g_boot.display.vbe_version=0x300;
+    assert(!display_set_refresh(&desktop,0x118,60004) && switches==1 && programmed_rate==60004);
+    assert(programmed_timing[0]==0x40 && programmed_timing[1]==5 && programmed_timing[12]==12);
+    assert(vbe_timing_u32(programmed_timing+13)==65000000);
+    struct ciuki_display_refresh q={.version=1,.size=sizeof(q),.mode_id=0x118};
+    assert(!display_refresh_query(&q) && q.current_millihz==60004);
+    assert(display_set_refresh(&desktop,0x118,0)==-EBUSY);
+    display_frame_complete(fbdev_get()->generation,true);
+    assert(!display_set_for_present(&desktop,0x111,true) && !current_refresh);
+    assert(!display_set_for_present(&desktop,0x118,true) && current_refresh==60004 && programmed_rate==60004);
+    assert(!display_set_refresh(&desktop,0x118,0) && switches==4);
+    assert(!display_refresh_query(&q) && !q.current_millihz);
+    display_frame_complete(fbdev_get()->generation,true);
+    fail_firmware=true;
+    assert(display_set_refresh(&desktop,0x118,60004)==-EIO && fbdev_get()->present && !current_refresh);
+    puts("PASS refresh: real EDID CRTC encoding, same-layout programming, VBE2/foreign/unsupported refusal, frame barrier, default and failed-set rollback");
+}
+static void rounded_refresh_tests(void)
+{
+    refresh_fixture();normalized_rate=60013;
+    assert(!display_set_refresh(&desktop,0x118,60004) && current_refresh==60013);
+    struct ciuki_display_refresh query={.version=1,.size=sizeof(query),.mode_id=0x118};
+    memcpy(user+16,&query,sizeof(query));
+    struct trap_frame tf={.ebx=CIUKI_DISPLAY_REFRESH_REQUEST,.ecx=16};
+    assert(!display_syscall(&tf));memcpy(&query,user+16,sizeof(query));
+    assert(query.current_millihz==60004 && current_refresh==60013);
+    tf.ebx=CIUKI_DISPLAY_REFRESH;assert(!display_syscall(&tf));memcpy(&query,user+16,sizeof(query));
+    assert(query.current_millihz==60013);
+    tf.ebx=CIUKI_DISPLAY_REFRESH_REQUEST;tf.ecx=sizeof(user)-8;assert(display_syscall(&tf)==-EFAULT);
+    display_frame_complete(fbdev_get()->generation,true);
+    assert(!display_set_for_present(&desktop,0x111,true));
+    assert(!display_set_for_present(&desktop,0x118,true));
+    assert(current_refresh==60013 && programmed_rate==60004 && fbdev_get()->present && fbdev_get()->mapped);
+    /* Set/preview rollback, frame timeout, hardware-check restore and DOS
+     * native/firmware fallback all save the same validated request. */
+    power_state_error=0;
+    sequence_count=0;
+    fail_firmware=true;
+    assert(display_set(&desktop,0x111)==-EIO && current_refresh==60013 && programmed_rate==60004);
+    assert(!display_set(&desktop,0x111));
+    g_ticks=frame_deadline;display_watchdog_poll();
+    assert(fbdev_get()->mode_id==0x118 && current_refresh==60013 && programmed_rate==60004);
+    sequence_count=0;
+    g_boot.flags|=CBI_F_HW_CHECK;check_boot=true;
+    assert(!display_check_begin(0x111) && !display_check_end());check_boot=false;
+    assert(current_refresh==60013 && programmed_rate==60004);
+    assert(!display_fullscreen_begin(0x13));fs_end_failure=true;
+    assert(!display_fullscreen_end() && current_refresh==60013 && programmed_rate==60004);
+    display_frame_complete(fbdev_get()->generation,true);
+    refresh_fixture();normalized_rate=60013;
+    assert(!display_set_refresh(&desktop,0x118,60004));
+    display_frame_complete(fbdev_get()->generation,true);
+    is_supersavage=native_supported=prepare_failure=suspended=true;
+    g_boot.display.modes[1].pitch=1280;
+    assert(!display_set_for_present(&desktop,0x111,true) && present_provider);
+    assert(!current_refresh && !current_refresh_request);
+    assert(!display_set_for_present(&desktop,0x118,true) && !present_provider);
+    assert(current_refresh==60013 && current_refresh_request==60004 && fbdev_get()->present);
+    prepare_failure=suspended=is_supersavage=false;
+    power_state_error=-EOPNOTSUPP;
+    assert(!display_power_suspend() && !display_power_resume());
+    assert(current_refresh==60013 && programmed_rate==60004 && fbdev_get()->present && fbdev_get()->mapped);
+    puts("PASS rounded refresh: delegated return and sleep fallback reuse EDID request, retain actual rate and mapping");
+}
+static void power_display_tests(void)
+{
+    fixture();unsigned before=display_change_counter();
+    assert(!display_power_suspend() && suspended && switching && power_state_saves);
+    assert(display_power_suspend()==-EBUSY && display_set(&desktop,0x111)==-EBUSY);
+    assert(!display_power_resume() && !suspended && !switching && power_state_restores);
+    assert(display_change_counter()!=before && !display_power_resume());
+    fixture();power_state_error=-EOPNOTSUPP;
+    assert(!display_power_suspend() && !display_power_resume() && !suspended && switches==1);
+    fixture();power_state_error=-EIO;before=display_change_counter();
+    uint32_t old_generation=fbdev_get()->generation;
+    assert(display_power_suspend()==-EIO && !suspended && !switching);
+    assert(fbdev_get()->present && fbdev_get()->mapped && !changing);
+    assert(display_change_counter()!=before && fbdev_get()->generation!=old_generation);
+    assert(!fbdev_fill(&(struct fb_rect){.width=1,.height=1},0x123456));
+    fixture();power_state_error=-EIO;fail_framebuffer_claim=true;
+    assert(display_power_suspend()<0 && !suspended && !switching && !changing && !fbdev_get()->present);
+    assert(power_failed_rollbacks==1);
+    assert(!power_display_saved && !display_power_resume());
+    fixture();power_state_error=-EOPNOTSUPP;
+    assert(!display_power_suspend());fail_restore=true;
+    assert(display_power_resume()==-EIO && !suspended && !switching && !changing && !fbdev_get()->present);
+    unsigned attempts=switches;assert(!display_power_resume() && switches==attempts);
+    power_state_error=0;
+    puts("PASS deep-sleep display: quiesced firmware save/restore, no concurrent mode change, optional-save reprogram fallback, failed-save rollback");
+}
+int main(int argc,char **argv)
+{
+    if(argc==2) {
+        if(!strcmp(argv[1],"power-save"))power_display_tests();
+        else {assert(!strcmp(argv[1],"rounded-refresh"));rounded_refresh_tests();}
+        free(aperture);free(window);free(firmware_window);return 0;
+    }
+    rounded_refresh_tests();
+    power_display_tests();
+    refresh_programming_tests();
     savage_revoke_tests();
     present_mode_tests();
     screen_policy_test(); monitor_test();

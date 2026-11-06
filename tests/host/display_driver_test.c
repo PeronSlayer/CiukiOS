@@ -153,8 +153,11 @@ void grants_display_yield(void)
 }
 void console_framebuffer_revoke(void) { }
 void console_framebuffer_changed(const struct fb_device *fb) { (void)fb; }
+static struct system_perf graphics_policy;
+const struct system_perf *system_performance(void) { return &graphics_policy; }
 static void setup(void)
 {
+    graphics_policy=system_perf_default();
     memset(&g_boot,0,sizeof(g_boot)); g_boot.display.vram_bytes=8*1024*1024;
     device=(struct fb_device){.width=32,.height=32,.pitch=128,.size=sizeof(pixels),.phys=0xe0000000,
         .mapped=pixels,.bpp=32,.red_size=8,.red_pos=16,.green_size=8,.green_pos=8,.blue_size=8,
@@ -292,12 +295,24 @@ static void native_comparison(void)
     setup(); activate(); refuse=-EOPNOTSUPP;
     CHECK(fbdev_accel_validate(g_ticks+100,NULL,NULL,&tested)==-EOPNOTSUPP && !tested && !software_count[0]);
 }
+static void graphics_restrictions(void)
+{
+    setup();graphics_policy.graphics=2;native_cursor=true;activate();
+    CHECK((fbdev_native_capabilities()&1u) && !(fbdev_native_capabilities()&2u));
+    struct ciuki_accel_request q={.size=sizeof(q),.operation=CIUKI_ACCEL_CURSOR_SHOW,.generation=42,.colour=1};
+    CHECK(fbdev_accel_request(&q)==-EOPNOTSUPP);
+    CHECK(!(policy_commands((1u<<CIUKI_CMD_CURSOR_ARGB_SET)|(1u<<CIUKI_CMD_CURSOR_MOVE)|(1u<<CIUKI_CMD_CURSOR_SHOW))));
+    setup();graphics_policy.graphics=3;fbdev_accel_schedule(NULL);CHECK(!starts && !begins && !eligible_calls);
+    setup();graphics_policy.graphics=0;fbdev_accel_schedule(NULL);CHECK(!starts && !begins && !eligible_calls);
+    setup();native_cursor=true;activate();CHECK(fbdev_native_capabilities()&2u);
+    puts("PASS four graphics positions: Most masks hardware cursor, Basic/None prevent MMIO driver admission, Full restores capabilities");
+}
 #ifdef DISPLAY_DRIVER_NO_MAIN
 #define main display_driver_regression_main
 #endif
 int main(void)
 {
-    selection(); lifecycle(); registry_status(); punting(); native_comparison();
+    selection(); lifecycle(); registry_status(); punting(); native_comparison(); graphics_restrictions();
     printf("display driver integration: %u failures (registry, policy, marker, retained-attempt status, unsafe guard, sliced waits, mode race, offscreen revocation, punts, native-only comparison)\n",failures);
     return failures ? 1 : 0;
 }

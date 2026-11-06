@@ -11,6 +11,7 @@ static inline uint64_t fb_read_tsc(void)
     return ((uint64_t)hi << 32) | lo;
 }
 #include <ciuki/abi.h>
+#include <ciuki/system_settings.h>
 #include <ciuki/mm.h>
 #include <ciuki/registry.h>
 #include <ciuki/fbdev.h>
@@ -100,8 +101,18 @@ void fbdev_console_region(unsigned rows)
     __atomic_store_n(&console_rows, rows, __ATOMIC_RELEASE);
 }
 
+static bool policy_software_cursor(void)
+{ return system_performance && system_performance()->graphics != 1; }
+static uint32_t policy_commands(uint32_t bits)
+{
+    return policy_software_cursor() ? bits & ~((1u << CIUKI_CMD_CURSOR_ARGB_SET) |
+        (1u << CIUKI_CMD_CURSOR_MOVE) | (1u << CIUKI_CMD_CURSOR_SHOW)) : bits;
+}
 unsigned fbdev_native_capabilities(void)
-{ return acceleration && !accel_initializing ? acceleration->capabilities(acceleration->ctx) : 0; }
+{
+    unsigned caps = acceleration && !accel_initializing ? acceleration->capabilities(acceleration->ctx) : 0;
+    return policy_software_cursor() ? caps & ~2u : caps;
+}
 
 bool fbdev_cpu_ready(void)
 { return !acceleration || acceleration->cpu_ready(acceleration->ctx); }
@@ -800,7 +811,7 @@ int fbdev_accel_request(const struct ciuki_accel_request *q)
         (void)present_end(&device,&c,false); goto done;
     }
     struct fb_rect busy = {0,0,(int32_t)device.width,(int32_t)device.height};
-    if (!acceleration || !(acceleration->capabilities(acceleration->ctx)&2u)) {
+    if (!acceleration || policy_software_cursor() || !(acceleration->capabilities(acceleration->ctx)&2u)) {
         /* fx-accellost: the desktop hides a pointer it abandons before it
          * draws the software one; a quarantine may still owe that hide. */
         err=-EOPNOTSUPP;
@@ -1448,6 +1459,8 @@ static int batch_begin(void *arg, struct display_batch *b)
 static int batch_native(void *arg, const struct swdib_command *c)
 {
     (void)arg;
+    if (policy_software_cursor() && (c->record->opcode == CIUKI_CMD_CURSOR_ARGB_SET ||
+        c->record->opcode == CIUKI_CMD_CURSOR_MOVE || c->record->opcode == CIUKI_CMD_CURSOR_SHOW)) return -EOPNOTSUPP;
     bool stretch=c->record->opcode==CIUKI_CMD_SCALED && c->record->filter==CIUKI_FILTER_NEAREST_EDGE;
     if (!acceleration || accel_blocked || !acceleration->command_bits ||
         !(acceleration->command_bits(acceleration->ctx)&(1u<<c->record->opcode)) ||
@@ -1576,7 +1589,8 @@ int fbdev_command_info(uint32_t generation, struct ciuki_command_info *out)
     int e=!live() ? -ENODEV : generation!=device.generation ? -EAGAIN : 0;
     if (!e) {
         uint32_t native=acceleration && !accel_initializing && !accel_blocked && acceleration->command_bits ? acceleration->command_bits(acceleration->ctx) : 0;
-        *out=(struct ciuki_command_info){.size=sizeof(*out),.version=1,.software_commands=0x7fe,.native_commands=native,.capabilities=CIUKI_CAP_BATCH};
+        *out=(struct ciuki_command_info){.size=sizeof(*out),.version=1,.software_commands=0x7fe,.native_commands=policy_commands(native),.capabilities=CIUKI_CAP_BATCH};
+        native=out->native_commands;
         display_driver_command_counters(out);
         if (native&(1u<<CIUKI_CMD_MONO)) out->capabilities|=CIUKI_CAP_MONO;
         if (native&(1u<<CIUKI_CMD_INVERT)) out->capabilities|=CIUKI_CAP_INVERT;

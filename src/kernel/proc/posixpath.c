@@ -1685,15 +1685,20 @@ int px_drop_locked(struct px_node *n)
  * anchors refuse removal), the OWNER lease, then the creator-owned root
  * record transaction when the child is such a root entry. An open creator
  * root entry is EBUSY: its record cannot be retired by a deferred close. */
-static int remove_as(struct px_node *n, const struct security_subject *subject)
+static int remove_as_checked(struct px_node *n, const struct security_subject *subject, bool idle)
 {
     int err = px_policy_check_locked(n, subject, POLICY_REMOVE);
     if (!err) err = lease_check(n, 0, subject);
     if (err) return err;
     struct policy_label l;
+    bool creator = subject != PX_KERNEL && creator_root_entry(n,&l);
+    /* Policy/label resolution can release the physical namespace lock.
+     * Recheck after it, immediately before the namespace transaction excludes
+     * new read-only opens (which do not need the volume writer turn). */
+    if (idle && (n->refs || legacy_open(n) || n->delete_pending)) return -EBUSY;
     /* Kernel-internal (PX_KERNEL) maintenance is unattributed raw work and
      * carries no OWNER transaction; a stale record then denies (H02). */
-    if (subject == PX_KERNEL || !creator_root_entry(n, &l)) return remove_node(n);
+    if (!creator) return remove_node(n);
     if (n->refs || legacy_open(n) || n->delete_pending) return -EBUSY;
     struct px_creator c;
     err = creator_change(n, &l, 0, subject, &c);
@@ -1706,6 +1711,8 @@ static int remove_as(struct px_node *n, const struct security_subject *subject)
     int drop = px_drop_locked(n);
     return err ? err : f ? f : drop;
 }
+static int remove_as(struct px_node *n, const struct security_subject *subject)
+{ return remove_as_checked(n,subject,false); }
 /* Win32 DeleteFile: authorized intent first; the deletion may be deferred
  * to the last close of the same node identity (no later path lookup). */
 int px_delete_as_locked(struct px_node *n, const struct security_subject *subject)
@@ -1763,6 +1770,33 @@ int px_remove_check_as_locked(struct px_namespace *s, struct px_node *cwd, const
     if (!subject) return -EACCES;
     struct px_path r;
     return remove_check(s,cwd,path,dir,subject,&r);
+}
+/* The volume turn survives transaction safe points. Comparing a stat then
+ * calling ordinary unlink would reopen the race, including POSIX open files
+ * which are otherwise allowed to survive unlink. */
+int px_remove_match_as_locked(struct px_namespace *s, struct px_node *cwd, const char *path,
+                              const struct ciuki_file_remove *match, const struct security_subject *subject)
+{
+    if (!subject || !match) return -EACCES;
+    if (px_validate(path)) return -EINVAL;
+    uint32_t turn = 0;
+    int err = px_error(vfs_turn_take_locked(s->vfs,path_drives(s,cwd,path),&turn));
+    struct px_path r;
+    if (!err) err = remove_check(s,cwd,path,(match->mode & S_IFMT)==S_IFDIR,subject,&r);
+    struct ciuki_stat st;
+    if (!err) err = px_stat_locked(r.node,&st);
+    if (!err && (st.st_dev != match->device || st.st_ino != match->inode ||
+        st.st_mode != match->mode || (uint64_t)st.st_size != match->file_size ||
+        st.st_mtim.tv_sec != match->modified ||
+        (r.node->entry.attr & (CIUKI_ATTR_SETTABLE | CIUKI_ATTR_DIRECTORY)) != match->attributes)) err = -EAGAIN;
+    if (!err && (r.node->refs || legacy_open(r.node) || r.node->delete_pending)) err = -EBUSY;
+    if (!err && (r.node->entry.attr & (FAT_ATTR_RO | FAT_ATTR_SYSTEM))) err = -EACCES;
+    if (!err) {
+        vfs_tag_locked(s->vfs,"cleanup"); vfs_site_locked(s->vfs,"native");
+        err = remove_as_checked(r.node,subject,true);
+    }
+    vfs_turn_drop_locked(s->vfs,turn);
+    return err;
 }
 static int remove_inner(struct px_namespace *s, struct px_node *cwd, const char *path, bool dir,
                         const struct security_subject *subject)

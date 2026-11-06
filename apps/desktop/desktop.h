@@ -120,6 +120,7 @@ struct desk_gfx_stats {
     uint64_t convert_ns,copy_ns,slot_ns;
 };
 struct desk_client {
+    unsigned web_slot; /* 1..CFG_WEB_ITEMS, assigned at Web CREATE only */
     int channel, surface, hello, window, unresponsive, ping_pending, ping_queued, resync_pending;
     int configure_pending, focus_pending, close_pending;
     int commit_pending, resizable, zoomed;
@@ -221,9 +222,13 @@ struct desk_client {
     struct ciuki_message tx[DESK_TX_MAX];
     unsigned tx_head, tx_count;
 };
+static inline int desk_web_client(const struct desk_client *c)
+{ return c->version==DESK_V3_VERSION && (c->v3_style&DESK_V3_DESKTOP); }
+static inline int desk_layer_above(const struct desk_client *a,const struct desk_client *b)
+{ return desk_web_client(a)!=desk_web_client(b) ? !desk_web_client(a) : a->order>b->order; }
 static inline int desk_task_visible(const struct desk_client *c)
 {
-    return c->window && (c->version!=DESK_V3_VERSION ||
+    return c->window && !desk_web_client(c) && (c->version!=DESK_V3_VERSION ||
         ((c->v3_style&3)!=DESK_V3_TOOL && !c->owner_id && c->minimized!=2));
 }
 /* fx-acc10: a client the liveness PING covers. desk_tick sends PINGs and
@@ -391,7 +396,7 @@ struct desk_power_broadcast {
     int running, denied;            /* denied: the last finished query */
     struct desk_pbt current, done;  /* done: the last finished broadcast (event + 1, 0 none) */
     uint64_t started_ns;
-    int standby, standby_lparam;    /* DESK_STANDBY_* */
+    int standby, standby_lparam, hibernate;    /* DESK_STANDBY_* */
     unsigned broadcasts, standbys;
     int standby_error;
     int resume_pending;
@@ -700,6 +705,7 @@ struct desktop {
      * call 73 STANDBY (0 or -1 with errno). NULL: none. */
     int (*w32_power)(struct desktop *, unsigned action, uint32_t event, uint32_t lparam, struct desk_w32_status *);
     int (*power_standby)(void);
+    int (*power_hibernate)(void);
     int (*power_cancel_standby)(void);
     struct desk_power_broadcast pbt;
     /* Shutdown syscall seams; elapsed time is d->now_ns. alive: 0 gone,
@@ -763,6 +769,7 @@ struct desktop {
     /* Title buttons (desk_title_code): under the pointer, and pressed with the left button. */
     int title_hot, title_down;
     uint32_t display_counter;
+    uint32_t display_requested_rate;
     uint16_t display_mode, display_pending;
     uint16_t display_start_mode; /* saved startup request awaiting a complete frame */
     int (*display_set)(struct desktop *, uint16_t);
@@ -898,6 +905,8 @@ int desk_show_desktop(struct desktop *);        /* Win+D: minimise all, again re
 int desk_arrange_undo_kind(const struct desktop *);   /* DESK_ARRANGE_* the Undo item reverses, 0 none */
 int desk_arrange_undo(struct desktop *);        /* Shift+Win+M, Undo Cascade/Tile/Minimize All */
 void desk_request_close(struct desktop *, int index);
+int desk_web_paint(struct desktop *, struct desk_box clip);
+int desk_web_icon_hit(const struct desktop *, int x, int y);
 /* T23 c42f556e: a close the user asked for (title button, Alt+F4, the
  * caption icon, the task button's Close). Asked again while the window is
  * still "Closing..." and not showing its own prompt, it opens "This program

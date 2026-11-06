@@ -3,7 +3,7 @@
 #include <ciuki/kernel.h>
 #include <ciuki/files.h>
 #include <ciuki/system_settings.h>
-static struct system_perf performance = {0, 3, 1, 0, 16, 1024};
+static struct system_perf performance = {0, 3, 1, 0, 16384, 1048576, 2};
 static struct { uint32_t id; bool disabled; char driver[32]; } choices[32];
 static unsigned choice_count, boot_profile;
 static bool boot_choices;
@@ -87,6 +87,6 @@ void system_settings_load(struct vfs *v)
     unsigned selected = boot_profile;
     if (n > 0) system_hw_parse(text, (size_t)n, selected);
     vfs_table_destroy(&table);
-    klog("[settings] profile=%u choices=%u role=%u read_ahead=%u graphics=%u vm=%u min_mb=%u max_mb=%u",
-        selected, choice_count, performance.role, performance.read_ahead, performance.graphics, performance.vm, performance.min_mb, performance.max_mb);
+    klog("[settings] profile=%u choices=%u role=%u read_ahead=%u graphics=%u vm=%u min_kib=%u max_kib=%u swap_drive=%c",
+        selected, choice_count, performance.role, performance.read_ahead, performance.graphics, performance.vm, performance.min_kib, performance.max_kib,'A'+performance.swap_drive);
 }

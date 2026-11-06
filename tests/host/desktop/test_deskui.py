@@ -353,9 +353,20 @@ class DeskuiTests(unittest.TestCase):
         self.assertIn("PASS FDISK", stdout)
 
     def test_backup(self):
+        def fixtures(folder):
+            # Independent upstream synthetic writer, using only Go's standard
+            # library. No network/module resolution or target execution.
+            go=folder/"go";go.mkdir()
+            for name in ("testqic.go","compress.go"):
+                text=(ROOT/"tests/host/qic_reference"/name).read_text().replace("package testqic","package main",1)
+                (go/name).write_text(text)
+            (go/"main.go").write_text('package main\nimport ("os";"path/filepath")\nfunc main(){for _,v:=range []Variant{Win95,Win98}{for _,c:=range []bool{false,true}{n:="95";if v==Win98{n="98"};n+="-raw";if c{n=n[:2]+"-packed"};b:=Build(Options{Variant:v,Compress:c});if e:=os.WriteFile(filepath.Join(os.Args[1],"reference-"+n+".qic"),b,0600);e!=nil{panic(e)}}}}\n')
+            env=dict(os.environ,GO111MODULE="off",GOMAXPROCS="1",GOCACHE=str(ROOT/"build/host/go-cache"))
+            subprocess.run(["go","run",*(str(p) for p in sorted(go.glob("*.go"))),str(folder)],env=env,check=True)
+            return folder
         stdout, _ = self.run_harness("backup", ["tests/host/desktop/backup_test.c",
             "apps/files/backup.c", "apps/files/vfs.c", "apps/files/model.c"],
-            lambda folder: folder, cflags=("-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"))
+            fixtures, cflags=("-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"))
         self.assertIn("PASS Backup", stdout)
 
     def test_network_objects(self):

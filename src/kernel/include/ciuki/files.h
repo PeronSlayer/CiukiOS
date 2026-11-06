@@ -218,6 +218,8 @@ int px_mkdir_as_locked(struct px_namespace *, struct px_node *, const char *, ui
 int px_remove_as_locked(struct px_namespace *, struct px_node *, const char *, bool directory,
                         const struct security_subject *);
 /* Read-only unlink/rmdir preflight; no namespace reservation or mutation. */
+int px_remove_match_as_locked(struct px_namespace *, struct px_node *, const char *,
+                              const struct ciuki_file_remove *, const struct security_subject *);
 int px_remove_check_as_locked(struct px_namespace *, struct px_node *, const char *, bool directory,
                               const struct security_subject *);
 int px_rename_as_locked(struct px_namespace *, struct px_node *, const char *, const char *,

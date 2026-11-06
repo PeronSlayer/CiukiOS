@@ -176,7 +176,7 @@ int desk_title_code(const struct desktop *d, int32_t x, int32_t y)
      * programs link this file without input.c. */
     int i=-1;
     for (int k=0; k<DESK_CLIENTS; k++) if (d->clients[k].window && !d->clients[k].minimized &&
-        inside(d->clients[k].frame,x,y) && (i<0 || d->clients[k].order>d->clients[i].order)) i=k;
+        inside(d->clients[k].frame,x,y) && (i<0 || desk_layer_above(&d->clients[k],&d->clients[i]))) i=k;
     if (i<0 || (d->shell && inside(desk_taskbar(d),x,y) && desk_taskbar_above(d,i))) return 0;
     for (int k=0; k<3; k++) {
         if (k && !d->shell) break;
@@ -1153,7 +1153,7 @@ static void visible_paint(struct desktop *d, struct desk_box clip,
         unsigned n=1;
         for (unsigned k=0;k<count;k++) {
             struct desk_client *c=&d->clients[windows[k]];
-            if (!c->internal && !c->collapsed && !c->pixels) continue;
+            if ((!c->internal && !c->collapsed && !c->pixels) || desk_web_client(c)) continue;
             struct desk_box f=c->frame;
             int boundaries[3]={f.y,f.y+desk_theme->radius,f.y+f.h};
             for (unsigned j=0;j<3;j++) if (boundaries[j]>y && boundaries[j]<bottom) bottom=boundaries[j];
@@ -1222,7 +1222,7 @@ static int window_damage(struct desktop *d, int index, struct desk_box box)
             (int)d->height},&box)) return 0;
     int windows[DESK_CLIENTS]; unsigned count=0;
     for (int i=0;i<DESK_CLIENTS;i++) if (i!=index && d->clients[i].window &&
-        !d->clients[i].minimized && d->clients[i].order>c->order) windows[count++]=i;
+        !d->clients[i].minimized && desk_layer_above(&d->clients[i],c)) windows[count++]=i;
     /* Determine visibility independently of the accumulated damage: a
      * synchronous PRESENT can be covered while another window is dirty. */
     struct desk_damage saved=d->damage;
@@ -1408,6 +1408,24 @@ static void saver_scene(struct desktop *d, struct desk_box clip)
 /* The client whose opaque backing store alone shows in CLIP (on screen,
  * inside its content, no higher window, shadow, shell overlay or chrome
  * over it), or -1. */
+/* Component surfaces participate only in the desktop background pass. */
+int desk_web_paint(struct desktop *d,struct desk_box clip)
+{
+    if(d->sh.user_gate || d->sh.gate) return 0;
+    int any=0;uint64_t last=0;
+    for(unsigned n=0;n<DESK_CLIENTS;n++) {
+        int next=-1;
+        for(int i=0;i<DESK_CLIENTS;i++) {
+            struct desk_client *c=&d->clients[i];
+            if(c->window && !c->minimized && desk_web_client(c) && c->order>last &&
+                (next<0 || c->order<d->clients[next].order)) next=i;
+        }
+        if(next<0) break;
+        any=1;last=d->clients[next].order;
+        if(clip.w && clip.h) client_rows(d,&d->clients[next],clip);
+    }
+    return any;
+}
 static int client_only(const struct desktop *d, struct desk_box clip)
 {
     if (d->geometry_outline || d->animation.active || d->menu_open || d->sh.levels || d->sh.volume_open || d->sh.network_open || d->sh.media_open || d->sh.tooltip || desk_shell_chrome_intersects(d,clip) || d->sh.switcher ||
@@ -1415,13 +1433,13 @@ static int client_only(const struct desktop *d, struct desk_box clip)
         return -1;
     for (int i=0;i<DESK_CLIENTS;i++) {
         const struct desk_client *c=&d->clients[i];
-        if (!c->window || c->minimized || c->collapsed || c->internal || !c->pixels) continue;
+        if (!c->window || c->minimized || c->collapsed || c->internal || !c->pixels || desk_web_client(c)) continue;
         struct desk_box content=desk_content(c), b;
         if (c->info.width<(unsigned)content.w || c->info.height<(unsigned)content.h ||
             !desk_intersect(content,clip,&b) || memcmp(&b,&clip,sizeof(b))) continue;
         int clear=1;
         for (int j=0;j<DESK_CLIENTS;j++) if (d->clients[j].window && !d->clients[j].minimized &&
-            d->clients[j].order>c->order && desk_intersect(desk_outer(&d->clients[j]),clip,&b)) { clear=0; break; }
+            desk_layer_above(&d->clients[j],c) && desk_intersect(desk_outer(&d->clients[j]),clip,&b)) { clear=0; break; }
         if (clear) return i;
     }
     return -1;
@@ -1441,7 +1459,7 @@ static void scene(struct desktop *d, struct desk_box clip)
     uint64_t last=0;
     for (unsigned n=0; n<DESK_CLIENTS; n++) {
         int next=-1;
-        for (int i=0; i<DESK_CLIENTS; i++) if (d->clients[i].window && !d->clients[i].minimized && d->clients[i].order>last &&
+        for (int i=0; i<DESK_CLIENTS; i++) if (d->clients[i].window && !d->clients[i].minimized && !desk_web_client(&d->clients[i]) && d->clients[i].order>last &&
             (next<0 || d->clients[i].order<d->clients[next].order)) next=i;
         if (next<0) break;
         last=d->clients[next].order; windows[count++]=next;
@@ -1971,7 +1989,7 @@ static int region_uncovered(struct desktop *d,pixman_region32_t *region,int inde
 {
     for (int i=0;i<DESK_CLIENTS;i++) {
         struct desk_client *c=&d->clients[i];
-        if (i==index || !c->window || c->minimized || c->order<=d->clients[index].order ||
+        if (i==index || !c->window || c->minimized || !desk_layer_above(c,&d->clients[index]) ||
             (!c->internal && !c->collapsed && !c->pixels)) continue;
         struct desk_box f=c->frame; f.x+=dx;f.y+=dy;
         int radius=desk_theme->radius;
@@ -2005,7 +2023,7 @@ static int copy_region(struct desktop *d,pixman_region32_t *region,const struct 
     if(d->pointer_trail_count) {pixman_region32_clear(region);return 0;}
     for (int i=0;i<DESK_CLIENTS;i++) {
         struct desk_client *c=&d->clients[i];
-        if (i==index || !c->window || c->minimized || c->order<=d->clients[index].order) continue;
+        if (i==index || !c->window || c->minimized || !desk_layer_above(c,&d->clients[index])) continue;
         /* A higher shadow is translucent: recompute it rather than moving
          * its old blend along with the window underneath. */
         if (!copy_cut(region,r,desk_outer(c))) {
@@ -2076,6 +2094,7 @@ static const uint32_t *vram_source(struct desktop *d, const struct desk_vram_ent
  * content is exactly its pixels without the X byte (client_rows). */
 static int vram_window_ok(const struct desktop *d, const struct desk_client *c)
 {
+    if(desk_web_client(c)) return 0;
     struct desk_box b=desk_content(c);
     return c->window && !c->minimized && !c->collapsed && !c->internal && c->pixels &&
         (c->v3_style&3)!=DESK_V3_POPUP && !c->gfx_width && !c->gfx_height &&

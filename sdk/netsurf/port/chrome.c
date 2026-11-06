@@ -622,6 +622,7 @@ static void profile_tick(void *unused)
 void ciuki_chrome_render(void)
 {
     profile_poll();
+    if(ciuki_browser_web()) { if(surface) (void)ciuki_browser_cursor(surface,content_cursor);return; }
     if(active)cp_ui_poll(&printing,&ui);
     proxy_dialog();
     downloads_poll();
@@ -740,7 +741,7 @@ static bool print_key(int code)
 }
 bool ciuki_chrome_input(const struct ciuki_input_event *input)
 {
-    if(!active)return false;
+    if(!active || ciuki_browser_web())return false;
     struct ciuki_input_event e=*input;
     if(e.type==CIUKI_INPUT_RESYNC) { wallpaper_menu_end();du_menu_close(&ui);wallpaper_release();ciuki_chrome_release();return false; }
     if(ui.popup) {
@@ -1035,7 +1036,11 @@ int ciuki_chrome_arguments(int *argc,char **argv)
     atexit(exit_fallback);
     for(int i=1;i<*argc;) {
         const char *a=argv[i];bool consumed=false;
-        if(!strncmp(a,"--channel-fd=",13)) {
+        if(!strncmp(a,"--desktop-web=",14)) {
+            if(!ciuki_browser_web_argument || ciuki_browser_web_argument(a+14)) { exit_reason="bad-arguments";return -1; }
+            consumed=true;
+        }
+        else if(!strncmp(a,"--channel-fd=",13)) {
             char *end;long n=strtol(a+13,&end,10);if(*end || n<3 || n>63) { exit_reason="bad-arguments";return -1; }
             ciuki_browser_channel=n;consumed=true;
         }

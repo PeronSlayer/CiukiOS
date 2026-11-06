@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "vfs.h"
 #include <ciuki/system_settings.h>
-static struct system_perf g30_performance = {0,3,1,0,16,1024};
+static struct system_perf g30_performance = {0,3,1,0,16384,1048576,2};
 const struct system_perf *system_performance(void) { return &g30_performance; }
 #include "fake.h"
 #include <ciuki/ledger.h>

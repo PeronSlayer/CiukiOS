@@ -68,8 +68,34 @@ static void addin_cable(struct fake *f, bool cable)
     else chip_model.regs[0][0x5a]=cable ? 0 : 2u>>s->channel;
     if(s->family==ATA_CHIP_PDC_OLD) s->cable80=cable && pci[0].device!=0x4d33;
 }
+static void test_addin_power(void)
+{
+    static const unsigned chips[][4]={{0x105a,0x4d38,1,0},{0x105a,0x4d69,1,1},{0x1103,4,2,0},{0x1103,4,5,1},{0x1103,9,1,0}};
+    for(unsigned i=0;i<ARRAY_SIZE(chips);i++) {
+        struct fake f;addin_fixture(&f,chips[i][0],chips[i][1],chips[i][2],chips[i][3]);
+        addin_prepare_ok(&f);struct ata_channel *c=&f.channel;
+        uint8_t *r=chip_model.regs[0];fs_wr16(r,pci[0].vendor);fs_wr16(r+2,pci[0].device);fs_wr16(r+4,7);
+        for(unsigned k=0;k<6;k++)fs_wr32(r+0x10+4*k,pci[0].bar[k]);
+        CHECK(ata_addin_power_ready(c));CHECK(!ata_addin_power_save(c) && c->power_context.saved);
+        unsigned base=c->chipset.family==ATA_CHIP_PDC_OLD ? 0x60 : 0x40;
+        uint8_t timing[16];memcpy(timing,r+base,16);
+        memset(r+base,0,16);for(unsigned k=0;k<6;k++)fs_wr32(r+0x10+4*k,0);
+        if(c->chipset.family==ATA_CHIP_PDC_NEW) {
+            fs_wr16(addin_model.regs+0x1202,0);
+            for(unsigned k=0;k<8;k++)fs_wr32(addin_model.regs+0x110c+0x100*(k/4)+4*(k%4),0);
+        }
+        CHECK(!ata_addin_power_restore(c) && !c->power_context.saved);
+        CHECK(fs_rd16(r+4)==7);
+        for(unsigned k=0;k<6;k++)CHECK(fs_rd32(r+0x10+4*k)==pci[0].bar[k]);
+        if(c->chipset.family!=ATA_CHIP_PDC_NEW)CHECK(!memcmp(timing,r+base,16));
+        CHECK(!ata_addin_power_save(c));unsigned writes=addin_model.writes;r[0]^=1;
+        CHECK(ata_addin_power_restore(c)==-FS_EIO && addin_model.writes==writes && c->power_context.saved);
+    }
+    puts("PASS add-in power: Promise old/new and HighPoint 36/37/N BAR/clock/timing restore after lost registers; changed hardware refuses before MMIO writes");
+}
 static void test_addin_modes(bool promise)
 {
+    test_addin_power();
     static const struct {unsigned vendor,id,rev,ceiling;} chips[]={
         {0x105a,0x4d33,1,2},{0x105a,0x4d38,1,4},{0x105a,0x0d30,1,5},{0x105a,0x4d30,1,5},
         {0x105a,0x4d68,1,5},{0x105a,0x4d69,1,6},{0x105a,0x6269,1,6},

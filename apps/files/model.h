@@ -64,6 +64,9 @@ struct fm_vfs {
      * entry path in a merged view (the desktop's per-user + All Users
      * folders); fm_entry_path hands it to clipboards, jobs and launches. */
     int (*physical)(void *, const char *, char *);
+    /* Optional atomic snapshot comparison and unopened-file removal. */
+    int (*remove_if)(void *, const char *, const struct fm_meta *);
+    int (*internet_cache)(void *, char out[FM_PATH]); /* current user only, no creation */
 };
 /* G7: private Files search criteria, never a public ABI record. */
 struct fm_search_query {

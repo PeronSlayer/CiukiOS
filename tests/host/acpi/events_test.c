@@ -15,7 +15,9 @@ static uint64_t now;
 static const char *scenario;
 static ACPI_OSD_HANDLER irq_fn;
 static void *irq_context;
-static bool finish_safe, finish_called, driving_off, off_driven;
+static bool finish_safe, finish_called, driving_off, off_driven, driving_sleep, sleep_driven;
+static unsigned vectors,vector_finishes,checkpoints;
+static unsigned sleep_state=1;
 static bool repeat_more = true;
 static unsigned ec_step;
 static uint8_t ec_address, ec_value = 1, ec_command, ec_reply;
@@ -44,6 +46,11 @@ static uint64_t clock100ns(void) { return now; }
 static void pause_ms(uint32_t ms)
 {
     now += ms ? (uint64_t)ms*10000 : 1;
+    if (driving_sleep && !sleep_driven) {
+        sleep_driven=true;
+        assert(acpi_power_off_owned()==-16 && acpi_power_standby_owned()==-16);
+        fw_power_poll();
+    }
     if (driving_off && !off_driven) { off_driven=true; fw_power_poll(); }
 }
 static int stall(uint32_t us) { now += (uint64_t)us*10; return 0; }
@@ -64,7 +71,9 @@ static ACPI_STATUS write_access(unsigned space, uint64_t a, unsigned width, UINT
     if (!fw_region_check(space,a,width,pci)) return AE_ACCESS;
     if (a!=0x62 && a!=0x66) writes++; /* EC data transactions are not ownership writes (fx-3: EC-backed _TMP) */
     if (a==0xb2) {
-        if (value==0xf1) { enables++; if (strcmp(scenario,"enable-timeout")) io[0x604]|=1; }
+        if (value==0xf1) { enables++; if (strcmp(scenario,"enable-timeout") &&
+            (strcmp(scenario,"s4-enable-timeout") || !sleep_driven)) io[0x604]|=1; }
+        else if(value==0xf2) { assert(driving_sleep && sleep_state==4 && vectors>vector_finishes); if(strcmp(scenario,"s4-timeout"))io[0x601]|=0x80; }
         else { assert(value==0xf0); disables++; if (!strcmp(scenario,"rollback")) return AE_ERROR; io[0x604]&=~1u; }
     } else if (a==0x66) {
         ec_command=value; ec_step=0;
@@ -88,11 +97,13 @@ static ACPI_STATUS write_access(unsigned space, uint64_t a, unsigned width, UINT
         else { assert(ec_command==0x81); ec_value=value; }
     } else {
         if (a==0x604 && (value&0x2000)) {
-            uint32_t pts=0; assert(!fw_integer(ACPI_ROOT_OBJECT,"PTSV",&pts) && pts==5);
+            uint32_t pts=0; assert(!fw_integer(ACPI_ROOT_OBJECT,"PTSV",&pts) && pts==(driving_sleep ? sleep_state : 5u));
             assert(!io[0x622] && !io[0x623] && !(io[0x601]&0x80));
+            if (driving_sleep && strcmp(scenario,"s1-timeout") && strcmp(scenario,"s3-timeout")) io[0x601]|=0x80;
         }
         for (unsigned i=0;i<width/8;i++) {
             if ((a+i>=0x600 && a+i<0x602) || (a+i>=0x620 && a+i<0x622)) io[a+i]&=~(value>>(i*8));
+            else if(a+i==0x604) io[a+i]=((value>>(i*8))&~1u)|(io[a+i]&1); /* SCI_EN is read-only */
             else io[a+i]=value>>(i*8);
         }
     }
@@ -139,8 +150,19 @@ static void publish(const struct ciuki_power_status *p)
 { assert(p->version==CIUKI_POWER_VERSION && p->size==sizeof(*p) && p->battery_count<=CIUKI_POWER_BATTERIES); publishes++; }
 static unsigned sleep_requests;
 static void sleep_notice(void) { sleep_requests++; }
+static int wake_prepare(uint32_t phys) {
+    assert(phys==0x17000 && vectors==vector_finishes);
+    if(!strcmp(scenario,"s3-vector-failure"))return -12;
+    vectors++;return 0;
+}
+static void wake_finish(void) { assert(vectors==vector_finishes+1);vector_finishes++; }
+static int sleep_enter(int (*enter)(void *),void *arg) {
+    assert(vectors==vector_finishes+1);checkpoints++;int e=enter(arg);
+    if(!strcmp(scenario,"s4-legacy") || !strcmp(scenario,"s4-enable-timeout"))io[0x604]&=~1u;
+    return e;
+}
 static const struct fw_ops ops={allocate,release,charge,map,unmap,clock100ns,pause_ms,stall,thread,lock,unlock,access,
-    write_access,claim,sci,unsci,finish,reserve,activate,retire,publish,NULL,sleep_notice};
+    write_access,claim,sci,unsci,finish,reserve,activate,retire,publish,NULL,sleep_notice,wake_prepare,wake_finish,sleep_enter};
 static void fire(void)
 { assert(irq_fn); fw_interrupt=true; (void)irq_fn(irq_context); fw_interrupt=false; }
 static void repeat(void *arg)
@@ -227,6 +249,39 @@ int main(int argc, char **argv)
         if (!strcmp(scenario,"t23-legacy") || !strcmp(scenario,"no-crt") || !strcmp(scenario,"rollback")) legacy_quirk();
     } else {
         assert(!s && fw_owned && irq_fn && acpi_power_can_off());
+        if (!strncmp(scenario,"s4",2) && !strcmp(scenario,"s4-no-bios")) assert(!acpi_power_can_hibernate());
+        else if (!strncmp(scenario,"s1",2) || !strncmp(scenario,"s3",2) || !strncmp(scenario,"s4",2)) {
+            sleep_state=(unsigned)(scenario[1]-'0');
+            assert(sleep_state==4 ? acpi_power_can_hibernate() : acpi_power_can_standby());
+            driving_sleep=true;
+            int result=sleep_state==4 ? acpi_power_hibernate_owned() : acpi_power_standby_owned();
+            driving_sleep=false;
+            if (!strcmp(scenario,"s1") || !strcmp(scenario,"s3") || !strcmp(scenario,"s4") || !strcmp(scenario,"s4-legacy")) {
+                assert(!result && (sleep_state==4 ? acpi_power_can_hibernate() : acpi_power_can_standby()));
+                assert(io[0x604]&1);
+                assert(enables==(!strcmp(scenario,"s4-legacy") ? 2u : 1u));
+                uint32_t value;assert(!fw_integer(ACPI_ROOT_OBJECT,"GTSV",&value) && value==sleep_state);
+                assert(!fw_integer(ACPI_ROOT_OBJECT,"BFSV",&value) && value==sleep_state);
+                assert(!fw_integer(ACPI_ROOT_OBJECT,"WAKV",&value) && value==sleep_state);
+            }
+            else {
+                assert(result<0);
+                if(strcmp(scenario,"s3-vector-failure"))assert(sleep_state==4 ? !acpi_power_can_hibernate() : !acpi_power_can_standby());
+                if(!strcmp(scenario,"s4-enable-timeout")) {
+                    uint32_t value;assert(!fw_integer(ACPI_ROOT_OBJECT,"BFSV",&value) && !value);
+                    assert(!fw_integer(ACPI_ROOT_OBJECT,"WAKV",&value) && !value);
+                    assert(enables==2 && !fw_owned && finish_called && now>=30000000);
+                }
+            }
+            assert(vectors==vector_finishes);
+            if(sleep_state!=1 && strcmp(scenario,"s3-vector-failure"))assert(checkpoints==1);
+            assert(!(io[0x605]&0x20)); /* SLP_EN clear, even on refusal */
+            printf("PASS power %s: ordered sleep entry, fixed-button wake, vector lifetime, control restore, failure latch\n",scenario);
+            if(!fw_owned) {
+                assert(!strcmp(scenario,"s4-enable-timeout") && !irq_fn && retires==1);
+                (void)AcpiTerminate();fw_os_cleanup();assert(!live && !maps);return 0;
+            }
+        }
         if (!strcmp(scenario,"events")) {
             io[0x601]|=2; fire();
             assert(sleep_requests==1 && !(io[0x601]&2) && !fw_power.shutdown_requests);
@@ -321,7 +376,7 @@ int main(int argc, char **argv)
         if (strcmp(scenario,"ec-timeout")) {
             driving_off=true; int result=acpi_power_off_owned(); driving_off=false;
             assert(result==-5);
-            if (!strcmp(scenario,"pts-failure")) assert(!(io[0x605]&0x20));
+            if (!strcmp(scenario,"pts-failure") || !strcmp(scenario,"s1-pts-failure")) assert(!(io[0x605]&0x20));
             else assert(io[0x605]&0x20);
         }
         fw_power_stop(); (void)AcpiTerminate(); fw_os_cleanup();

@@ -6,6 +6,8 @@
  * Query requires version=CIUKI_DISPLAY_VERSION and size=sizeof(*info). */
 int ciuki_display_query(struct ciuki_display_info *);
 int ciuki_display_set(uint16_t mode_id);
+int ciuki_display_set_refresh(uint16_t mode_id,uint32_t millihz);
 int ciuki_display_monitor(struct ciuki_monitor_info *);
 int ciuki_display_refresh(struct ciuki_display_refresh *);
+int ciuki_display_refresh_request(struct ciuki_display_refresh *);
 #endif

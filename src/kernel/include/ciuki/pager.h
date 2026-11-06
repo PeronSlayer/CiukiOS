@@ -75,6 +75,7 @@ struct pager_backend {
     int (*grow)(void *ctx, uint32_t extent, struct pager_map *out);
     int (*shrink)(void *ctx, uint32_t extents);
     int (*space)(void *ctx, uint64_t *free_bytes, uint64_t *capacity_bytes);
+    uint32_t (*allocation_unit)(void *ctx); /* disk clusters; NULL means page granularity */
     int (*submit)(void *ctx, struct pager_io *);
     int (*wait)(void *ctx, struct pager_io *);
     bool (*cancel)(void *ctx, struct pager_io *);

@@ -18,8 +18,13 @@ disk_read:
     xor ecx, ecx
 .search:
     mov si, cx
-    shl si, 2
-    cmp edx, [gs:cv_targets+si]
+    add si, cx
+    add si, cx
+    movzx edi, word [gs:cv_targets+si]
+    movzx ebp, byte [gs:cv_targets+si+2]
+    shl ebp, 16
+    or edi, ebp
+    cmp edx, edi
     jne .next
     mov eax, ecx
     shl eax, 1
@@ -129,8 +134,8 @@ fat_mount:
     mov [disk_heads], ax
 .bpb:
     mov eax, [B(partition_lba)]
-    cmp eax, 2048
-    jne fat_error
+    cmp eax, 49                    ; the fixed 48-sector loader must fit
+    jb fat_error
     mov bx, sector
     call disk_read
     call cv_init

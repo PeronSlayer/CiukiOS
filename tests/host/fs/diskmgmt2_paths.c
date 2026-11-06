@@ -204,17 +204,48 @@ static void deferred_services(bool paging)
     bootlog_snapshot(&before);CHECK(after.storage_calls==before.storage_calls);
     CHECK(!bootlog_shutdown());bootlog_reset();storage_destroy(store);fake_reset(&disk[0]);
 }
+static void selected_pagefile(bool absent)
+{
+    performance=system_perf_default();performance.vm=1;performance.swap_drive=absent ? 25 : 3;
+    prepare(false);CHECK(!storage_enable_write(store,2) && !store->volumes[2].fat.readonly);
+    if (!absent) CHECK(!storage_enable_write(store,3));
+    storage_boot_services_start(store,false,true);
+    if (!absent) {
+        CHECK(store->pagefile_pending && !storage_pagefile());
+        settle(3);storage_boot_services_service(store);
+        struct pagefile *pf=storage_pagefile();
+        CHECK(!store->pagefile_pending && pf && pf->volume==&store->volumes[3].fat && pf->drive==3);
+        CHECK(!strcmp(pf->path,"D:/PAGEFILE.SWP") && storage_volume_pagefile(store,&store->volumes[3].fat));
+        performance.min_kib=4;performance.max_kib=21;
+        uint32_t existing;CHECK(!pagefile_backend.open(pf,&existing) && !existing);
+        struct pager_map map;
+        CHECK(!pagefile_backend.grow(pf,0,&map));
+        unsigned slots=0;for(unsigned i=0;i<map.runs;i++)slots+=map.run[i].count;
+        CHECK(slots==5 && pagefile_backend.grow(pf,1,&map)==-FS_ENOSPC);
+        struct fat_entry entry;CHECK(!vfs_handle_stat(&pf->table,pf->handle,&entry,0) && entry.size==20480);
+        pagefile_backend.close(pf);
+        performance.max_kib=13;
+        CHECK(!pagefile_backend.open(pf,&existing) && existing==1);
+        CHECK(!vfs_handle_stat(&pf->table,pf->handle,&entry,0) && entry.size==12288);
+        CHECK(!pagefile_backend.grow(pf,0,&map));slots=0;for(unsigned i=0;i<map.runs;i++)slots+=map.run[i].count;
+        CHECK(slots==3);pagefile_backend.close(pf);
+        puts("PASS pagefile KiB limits: partial extent, maximum slack excluded, smaller maximum on reopen");
+    } else CHECK(!store->pagefile_pending && !storage_pagefile());
+    storage_destroy(store);fake_reset(&disk[0]);performance=system_perf_default();
+}
 int main(int argc,char **argv)
 {
-    CHECK(argc==2);ram=calloc(HOST_PAGES,PAGE_SIZE);CHECK(ram);
+    CHECK(argc==2 || (argc==3 && !strcmp(argv[2],"--pwst")));ram=calloc(HOST_PAGES,PAGE_SIZE);CHECK(ram);
     controller.state=T_RUNNING;g_current=&controller;proc_init();
     CHECK(!fake_open(&disk[0],argv[1]));disk[0].undo_enabled=true;
     client_thread=make_process(proc_supervisor(),&client);g_current=client_thread->task;g_current->state=T_RUNNING;
     struct w32_process w32_state={0};client->w32=&w32_state;client->cwd_retain=px_retain;client->cwd_release=px_release;
-    recovery(false,false);recovery(true,false);recovery(false,true);recovery(true,true);
-    long_name_recovery(false,false);long_name_recovery(true,false);long_name_recovery(false,true);long_name_recovery(true,true);
-    delete_cwd(false,false);delete_cwd(false,true);delete_cwd(true,true);deferred_services(true);deferred_services(false);
+    if (argc==2) {
+        recovery(false,false);recovery(true,false);recovery(false,true);recovery(true,true);
+        long_name_recovery(false,false);long_name_recovery(true,false);long_name_recovery(false,true);long_name_recovery(true,true);
+        delete_cwd(false,false);delete_cwd(false,true);delete_cwd(true,true);deferred_services(true);deferred_services(false);
+    } else { selected_pagefile(false);selected_pagefile(true); }
     client->w32=0;all_closed();stop_collect(client);fake_close(&disk[0]);
     CHECK(!pages_used && !fs_host_memory_live());free(ram);
-    puts("PASS recovery through native and Win32 cached files: reclaimed cluster reused without corrupting other file; long names and LFN slots retained across recovery then deleted without orphans (held/closed native, Win32 and legacy caches); FAT/NTFS native CWD-only deletion refusal; production boot log and pagefile backend activate exactly once after C: recovery");return 0;
+    puts(argc==3 ? "PASS selected fixed-FAT pagefile and missing-drive refusal" : "PASS recovery through native and Win32 cached files: reclaimed cluster reused without corrupting other file; long names and LFN slots retained across recovery then deleted without orphans (held/closed native, Win32 and legacy caches); FAT/NTFS native CWD-only deletion refusal; production boot log and pagefile backend activate exactly once after C: recovery");return 0;
 }

@@ -17,6 +17,16 @@ static uint32_t portrait[256 * 256];
 static char saved[CFG_TEXT_MAX]; static size_t saved_n;
 static int query_error, save_error, queue_error, requests, saves;
 static uint16_t requested;
+static uint32_t requested_rate,current_rate;
+static uint32_t current_request;
+static int rates_enabled;
+static int rates(void *ctx,struct ciuki_display_refresh *r)
+{
+    (void)ctx;assert(rates_enabled);r->current_millihz=current_rate;
+    r->supported_count=2;r->rates_millihz[0]=60004;r->rates_millihz[1]=75000;return 0;
+}
+static int rate_request(void *ctx,struct ciuki_display_refresh *r)
+{(void)ctx;r->current_millihz=current_request;return 0;}
 static struct ciuki_message wire;
 /* The SDK query symbol is supplied only by this host harness. */
 int ciuki_display_query(struct ciuki_display_info *d)
@@ -36,7 +46,7 @@ static int apply(void *ctx, unsigned request, int value, int flag)
     cp_settings_message(&wire, (unsigned)++requests, request, value, flag);
     static struct desk_packet p;
     assert(desk_parse(&wire, 1, NULL, &p) && p.request == request && p.serial == (unsigned)requests);
-    if (request == DESK_SETTINGS_DISPLAY || request == DESK_SETTINGS_DISPLAY_PREVIEW) { assert(!flag && !p.values[1] && !p.values[2]); requested = (uint16_t)p.values[0]; }
+    if (request == DESK_SETTINGS_DISPLAY || request == DESK_SETTINGS_DISPLAY_PREVIEW) { assert((rates_enabled || !flag) && p.values[1]==(uint32_t)flag && !p.values[2]); requested = (uint16_t)p.values[0];requested_rate=(uint32_t)flag; }
     return 0;
 }
 static int open_applet(void *ctx,int page)
@@ -70,6 +80,7 @@ static void attach(int page)
 }
 static void init(void)
 {
+    rates_enabled=0;current_rate=requested_rate=0;
     display_fixture(&info); query_error = save_error = queue_error = requests = saves = 0; requested = 0;
     strcpy(saved, "wallpaper=none\ndisplay_mode=280\nfuture_key=kept\nrecent=/Documents/note.txt\n"); saved_n = strlen(saved);
     attach(CP_ADAPTER);
@@ -141,11 +152,56 @@ static void check_layout(void)
         }
     }
 }
+static void refresh_transactions(const char *renders)
+{
+    init();rates_enabled=1;a.host.refresh_rates=rates;cp_open(&a,CP_DISPLAY);
+    select(CP_DISPLAY_TABS_ID,CP_SCREEN_SETTINGS);assert(!cp_display_refresh(&a));
+    at_click_widget(&u,4133);assert(du_dialog_id(&u)==4134);
+    assert(!u.dialog.items[14].disabled && u.dialog.items[14].count==3);
+    u.dialog.focus=14;at_tap(&u,DU_KEY_DOWN);assert(u.dialog.items[14].value==1);
+    du_invalidate(&u,u.dialog.box);
+    du_render(&u);at_save(renders,"control-display-refresh",&u);
+    assert(u.dialog.accept(&u,0,u.dialog.accept_ctx)==1);
+    assert(a.mode_state==CP_MODE_WAIT && requested==0x118 && requested_rate==60004 && !saves);
+    current_rate=requested_rate;cp_display_result(&a,0);assert(a.mode_state==CP_MODE_CONFIRM);
+    choose(1);assert(a.mode_state==CP_MODE_REVERT && requested_rate==0 && !a.cfg.display_refresh);
+    current_rate=0;cp_display_result(&a,0);assert(a.mode_state==CP_MODE_IDLE && !saves);
+    a.cfg.display_refresh=75000;a.display_dirty=1;cp_display_sync(&a);at_click_widget(&u,CP_APPLY);
+    assert(a.mode_state==CP_MODE_WAIT && requested_rate==75000);
+    current_rate=75000;cp_display_result(&a,0);choose(0);
+    assert(a.mode_state==CP_MODE_IDLE && saves==1 && strstr(saved,"display_refresh=75000\n"));
+    a.cfg.display_refresh=60004;a.display_dirty=1;cp_display_sync(&a);at_click_widget(&u,CP_APPLY);
+    cp_display_result(&a,-EOPNOTSUPP);assert(a.mode_state==CP_MODE_IDLE && a.cfg.display_refresh==75000);
+    assert(!cp_display_leave(&a) && a.mode_state==CP_MODE_REVERT && requested_rate==0);
+    current_rate=0;cp_display_result(&a,0);assert(cp_display_leave(&a) && !a.display_session);
+    cp_detach(&a);rates_enabled=0;
+    puts("PASS refresh properties: real Advanced combo, same-mode preview/ack, Revert, Keep persistence and firmware refusal");
+}
+static void rounded_refresh_transactions(void)
+{
+    init();assert(cp_display_leave(&a));rates_enabled=1;current_rate=60013;current_request=60004;
+    a.host.refresh_rates=rates;a.host.refresh_request=rate_request;cp_open(&a,CP_DISPLAY);
+    select(CP_DISPLAY_TABS_ID,CP_SCREEN_SETTINGS);
+    a.cfg.display_refresh=75000;a.display_dirty=1;cp_display_sync(&a);at_click_widget(&u,CP_APPLY);
+    assert(a.mode_state==CP_MODE_WAIT && requested_rate==75000);
+    current_rate=current_request=75000;cp_display_result(&a,0);choose(1);
+    assert(a.mode_state==CP_MODE_REVERT && requested_rate==60004);
+    current_rate=60013;current_request=60004;cp_display_result(&a,0);assert(a.mode_state==CP_MODE_IDLE && !saves);
+    a.cfg.display_refresh=75000;a.display_dirty=1;cp_display_sync(&a);at_click_widget(&u,CP_APPLY);
+    current_rate=current_request=75000;cp_display_result(&a,0);choose(0);
+    assert(saves==1 && a.mode_state==CP_MODE_IDLE);
+    assert(!cp_display_leave(&a) && a.mode_state==CP_MODE_REVERT && requested_rate==60004);
+    current_rate=60013;current_request=60004;cp_display_result(&a,0);assert(cp_display_leave(&a));
+    cp_detach(&a);rates_enabled=0;
+    puts("PASS rounded refresh properties: Revert sends the validated EDID request while checking the normalized actual rate");
+}
 int main(int argc, char **argv)
 {
     taskbar_settings();
     assert(argc == 3);
     FILE *f = fopen(argv[2], "rb"); assert(f && fread(portrait, 4, 256 * 256, f) == 256 * 256); fclose(f);
+    refresh_transactions(argv[1]);
+    rounded_refresh_transactions();
     init(); cp_open(&a,CP_DISPLAY); select(CP_DISPLAY_TABS_ID,CP_SCREEN_SAVER);
     assert(du_get(&u,CP_SAVER_KIND) && du_get(&u,CP_SAVER_WAIT)); check_layout();
     assert(!strcmp(du_get(&u,CP_SAVER_KIND)->text,"(None)"));
@@ -352,7 +408,8 @@ int main(int argc, char **argv)
     changed_mode(requested); cp_display_result(&a,0); cp_tick(&a); assert(a.quit); cp_detach(&a);
     static struct desk_packet p;
     cp_settings_message(&wire, 42, DESK_SETTINGS_DISPLAY, 0x118, 0); assert(desk_parse(&wire, 1, NULL, &p));
-    assert(!desk_parse(&wire, 0, NULL, &p)); desk_put32(wire.data + 16, 1); assert(!desk_parse(&wire, 1, NULL, &p));
+    assert(!desk_parse(&wire, 0, NULL, &p)); desk_put32(wire.data + 16, 75000);assert(desk_parse(&wire,1,NULL,&p) && p.values[1]==75000);
+    desk_put32(wire.data + 16, 300001); assert(!desk_parse(&wire, 1, NULL, &p));
     cp_settings_message(&wire, 42, DESK_SETTINGS_DISPLAY, 0x118, 0); wire.data[0] = DESK_VERSION; assert(!desk_parse(&wire, 1, NULL, &p));
     cp_settings_message(&wire, 42, DESK_SETTINGS_DISPLAY, 0x118, 0); wire.length = 20; assert(!desk_parse(&wire, 1, NULL, &p));
     cp_settings_message(&wire, 42, DESK_SETTINGS_DISPLAY, 65536, 0); assert(!desk_parse(&wire, 1, NULL, &p));

@@ -237,6 +237,23 @@ int main(void)
     /* The v3 protocol requires packed rows and rejects padded strides. */
     padding=64;
     assert(ciuki_browser_open(s,&ops,3,640,480)==-1 && s->closed && !strcmp(s->close_reason,"surface-open-failed"));
+    padding=0;
+    assert(ciuki_browser_web_argument("1,10,60,480,320,bad")==-1);
+    assert(ciuki_browser_web_argument("5,10,60,480,320")==-1);
+    assert(ciuki_browser_web_argument("1,10,60,299,320")==-1);
+    assert(!ciuki_browser_web_argument("2,10,60,480,320"));
+    before=sends;
+    assert(!ciuki_browser_open(s,&ops,3,480,320));
+    assert(CIUKI_BROWSER_TOP==0 && CIUKI_BROWSER_STATUS==0);
+    struct desk_packet component;
+    assert(desk_parse(&sent[(before+1)%256],1,&s->current.info,&component));
+    assert(component.style==(DESK_V3_POPUP|DESK_V3_DESKTOP) && component.x==10 && component.y==60 && !strcmp(component.title,"Desktop Web 2"));
+    p=result(DESK_CREATE_WINDOW,s->create_request,0);assert(!ciuki_browser_packet(s,&p));
+    struct ciuki_input_event top={.type=CIUKI_INPUT_MOTION,.value=20,.value2=0};ciuki_browser_input(s,&top);
+    assert(ciuki_browser_event(s,&out) && out.value.vector.y==0);
+    ciuki_browser_close(s);for(int i=4;i<nextfd;i++)assert(!fds[i].live);
+    ciuki_web_component=(struct ciuki_web_geometry){0};
+    puts("PASS desktop Web surface: bounded geometry, frameless style, no chrome strips, page input at first row");
     free(s);puts("NetSurf v3 surface: damage, colour, ownership, resize, stale/OOM, input and cleanup passed");fflush(stdout);
     puts("PASS f2-99 browser cursor: all upstream semantic shapes, system bitmap index zero, unchanged suppression and backpressure retry");
     fflush(stdout);return 0;

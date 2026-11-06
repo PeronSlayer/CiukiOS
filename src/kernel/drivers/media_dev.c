@@ -1,4 +1,10 @@
 /* Copied removable-media control. SPDX-License-Identifier: GPL-2.0-only */
+#include <ciuki/pager.h>
+#include <ciuki/system_settings.h>
+#include "../fs/pagefile.h"
+#pragma weak pager_snapshot
+#pragma weak storage_pagefile
+
 #include <ciuki/kernel.h>
 #include <ciuki/security_device.h>
 #include <ciuki/security_storage.h>
@@ -174,6 +180,7 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
     case MEDIA_GET_STATE: case MEDIA_GET_VOLUME: case MEDIA_GET_SPACE: case MEDIA_GET_BLOCKERS:
     case MEDIA_GET_LABEL: case MEDIA_SET_LABEL: case MEDIA_GET_FORMAT: case MEDIA_GET_FORMAT_STATUS: case MEDIA_GET_CONVERT:
     case MEDIA_CD_STATE: case MEDIA_CD_INFO: case MEDIA_CD_TOC: case MEDIA_CD_POSITION:
+    case MEDIA_GET_PAGER:
     case MEDIA_GET_NTFS_STATUS: /* fx-classaudit: copied mount state and reason, no disk I/O */
         break;
     default: return -ENOTTY;
@@ -322,6 +329,24 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
         }
         vfs_unlock(&s->vfs);
         return e ? e : copy_to_user(address,&out,bytes);
+    }
+    if (op==MEDIA_GET_PAGER) {
+        struct ciuki_pager_status out, valid = {.version=CIUKI_PAGER_STATUS_VERSION,.size=sizeof(valid)};
+        if (bytes!=sizeof(out)) return -EINVAL;
+        int e=copy_from_user(&out,address,bytes); if (e) return e;
+        if (memcmp(&out,&valid,sizeof(out))) return -EINVAL;
+        if (!pager_snapshot) return -ENOSYS;
+        struct pager_stats stats;
+        pager_snapshot(&stats);
+        out.state=stats.state; out.capacity_pages=stats.capacity;
+        out.used_pages=stats.used; out.free_pages=stats.free; out.reserved_pages=stats.reserved;
+        out.error=stats.sticky; out.drive=26;
+        struct pagefile *pf=storage_pagefile ? storage_pagefile() : NULL;
+        if (pf) out.drive=pf->drive;
+        const struct system_perf *perf=system_performance ? system_performance() : NULL;
+        out.min_kib=perf && perf->vm==1 ? perf->min_kib : 16384;
+        out.max_kib=perf && perf->vm==1 ? perf->max_kib : 1048576;
+        return copy_to_user(address,&out,bytes);
     }
     if (op==MEDIA_GET_SPACE) {
         struct ciuki_media_space sp;

@@ -41,7 +41,7 @@ cv_init:
     mov eax, [sector+104]
     cmp eax, 2
     jb fat_error
-    cmp eax, 8192
+    cmp eax, 10922
     ja fat_error
     cmp eax, edx
     ja fat_error
@@ -74,8 +74,12 @@ cv_init:
     pop cx
     mov eax, [cv_header+8]
     mov si, cx
-    shl si, 2
-    mov [gs:cv_targets+si], eax
+    add si, cx
+    add si, cx
+    mov [gs:cv_targets+si], ax
+    mov edx, eax
+    shr edx, 16
+    mov [gs:cv_targets+si+2], dl
     mov dx, cx
     inc dx
     cmp dx, [cv_count]

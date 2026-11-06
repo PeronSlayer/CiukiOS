@@ -1,6 +1,7 @@
 #include "input_text.h"
 /* SPDX-License-Identifier: MIT */
 #include "desktop.h"
+extern int desk_web_icon_hit(const struct desktop *,int,int) __attribute__((weak));
 extern int desk_console_pointer(struct desktop *) __attribute__((weak));
 #include "diag_record.h"
 #include <string.h>
@@ -236,7 +237,8 @@ int desk_hit(const struct desktop *d, int32_t x, int32_t y)
     int best = -1;
     for (int i = 0; i < DESK_CLIENTS; i++) if (d->clients[i].window && !d->clients[i].minimized &&
         (desk_contains(d->clients[i].frame, x, y) || desk_resize_hit(&d->clients[i], x, y)) &&
-        (best < 0 || d->clients[i].order > d->clients[best].order)) best = i;
+        (best < 0 || desk_layer_above(&d->clients[i],&d->clients[best]))) best = i;
+    if(best>=0 && desk_web_client(&d->clients[best]) && d->shell && desk_web_icon_hit && desk_web_icon_hit(d,x,y)) return -1;
     if (d->shell && desk_contains(desk_taskbar(d),x,y) && desk_taskbar_above(d,best)) return -1;
     return best;
 }

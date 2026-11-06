@@ -129,6 +129,8 @@ struct controller {
 };
 struct poll_deadline { uint64_t end; unsigned polls; };
 static struct controller native;
+static unsigned input_sleep_mode;
+#pragma weak biosvm_input_power_pause
 extern bool dosvm_fullscreen_input(uint16_t,uint16_t,int32_t) __attribute__((weak));
 static unsigned usb_devices;
 static unsigned repeat_delay = 1, repeat_speed = 31, lock_leds;
@@ -1570,6 +1572,27 @@ int i8042_stop(gen_t generation)
 }
 
 const char *i8042_backend(void) { return native.stats.firmware ? "firmware" : "native"; }
+bool input_power_resume_ready(void)
+{ return !native.stats.quarantined && (!native.stats.firmware || biosvm_backend_state()!=BIOSVM_DISABLED_BACKEND); }
+int input_power_suspend(void)
+{
+    if(input_sleep_mode)return -16;
+    if(!input_power_resume_ready())return -I8042_EIO;
+    unsigned mode=!native.stats.active ? 1 : native.stats.firmware ? 3 : 2;
+    int e=mode==2 ? i8042_stop(native.stats.generation) :
+        mode==3 ? biosvm_input_power_pause ? biosvm_input_power_pause(true) : -ENOSYS : 0;
+    if(!e)input_sleep_mode=mode;return e;
+}
+int input_power_resume(void)
+{
+    unsigned mode=input_sleep_mode;if(!mode)return 0;int e=0;
+    if(mode==2)e=i8042_init();
+    if(mode==3){gen_t generation=native.stats.generation;
+        if(!input_firmware_begin(generation))e=-I8042_EIO;
+        int r=biosvm_input_power_pause ? biosvm_input_power_pause(false) : -ENOSYS;if(!e)e=r;}
+    uint32_t flags=irq_save();queue_resync(&native,g_ticks);irq_restore(flags);
+    input_sleep_mode=0;return e;
+}
 void i8042_snapshot(struct i8042_stats *out)
 {
     if (!out) return;

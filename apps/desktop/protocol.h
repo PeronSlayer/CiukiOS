@@ -20,7 +20,8 @@
 #define DESK_V3_TOPMOST 4u
 #define DESK_V3_MODAL 8u
 #define DESK_V3_CONTEXTHELP 16u   /* G15 WS_EX_CONTEXTHELP: the "?" caption button (it replaces minimise and zoom) */
-#define DESK_V3_STYLES 31u
+#define DESK_V3_DESKTOP 32u /* frameless Web component, beneath icons; POPUP only */
+#define DESK_V3_STYLES 63u
 /* CREATE_WINDOW: legacy payload = 36 + title bytes, initially shown.
  * Extended payload = legacy payload followed by u32 version, u32 state.
  * State uses PLACE values: 0 shown, 1 minimized, 2 hidden, 3 maximized.

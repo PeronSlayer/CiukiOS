@@ -7,6 +7,7 @@
 #include "../desktop/icon_labels.h"
 #include "../desktop/settings.h"
 #include "transfer.h"
+#include "disk_tools.h"
 #include "transfer_ui.h"
 #include "../desktop/catalog.h"
 #include "../desktop/quickview.h"

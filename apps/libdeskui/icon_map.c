@@ -24,6 +24,7 @@ const struct du_icon_map du_icon_map[] = {
     {"program:resmeter", "haiku-resource-meter"},
     {"program:schedtask", "x-office-calendar"},
     {"program:diskmgmt", "drive-harddisk"},
+    {"program:diskmaint", "drive-harddisk"},
     {"program:sysinfo", "haiku-system-info"},
     {"program:sysmon", "haiku-system-monitor"},
     {"program:regedit", "haiku-registry"},

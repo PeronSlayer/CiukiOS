@@ -55,7 +55,7 @@ class DisplayTests(unittest.TestCase):
         self.assertEqual(len(model.display_inventory(c,[])['oem']),63)
         print('PASS loader controller strings: normalized far pointers, one-MiB bounds, printable ASCII, NUL/truncation')
 
-    def build_run(self, names, include=(), cflags=()):
+    def build_run(self, names, include=(), cflags=(), run_args=()):
         parent=ROOT/'build/host'; parent.mkdir(parents=True,exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='display-',dir=parent) as folder:
             env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0',TMPDIR=folder)
@@ -65,12 +65,18 @@ class DisplayTests(unittest.TestCase):
                             *cflags,
                             *sum((['-I',str(ROOT/i)] for i in include),[]),
                             *(str(ROOT/n) for n in names),'-o',str(binary)],check=True,env=env)
-            result=subprocess.run([str(binary)],capture_output=True,text=True,env=env)
+            result=subprocess.run([str(binary), *run_args],capture_output=True,text=True,env=env)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             print(result.stdout.strip())
 
     def test_kernel_switch(self):
         self.build_run(['tests/host/display_test.c'])
+
+    def test_failed_power_save_restores_framebuffer(self):
+        self.build_run(['tests/host/display_test.c'], run_args=['power-save'])
+
+    def test_rounded_refresh_restore(self):
+        self.build_run(['tests/host/display_test.c'], run_args=['rounded-refresh'])
 
     def test_checkpoint_queue(self):
         self.build_run(['tests/host/fullscreen_checkpoint_test.c'], cflags=[

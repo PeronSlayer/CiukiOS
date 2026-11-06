@@ -188,6 +188,10 @@ struct files_app {
     const struct fm_vfs *cleanup_fs;
     int global_resource_warnings; /* native desktop owns ER-6 session episodes */
     int disk_pending, disk_drive;
+    int disk_tool_request, disk_tool_drive, disk_tool_active;
+    struct du_item disk_tool_items[26];
+    char disk_tool_labels[26][16];
+    unsigned disk_tool_drives[26], disk_tool_count;
     uint32_t disk_low_seen;
     int (*file_info)(const char *, struct ciuki_file_info *);
     int (*set_attributes)(const char *, uint32_t);

@@ -2,6 +2,7 @@
 /* SPDX-License-Identifier: MIT
  * Shared file clipboard over the same VFS as Files. Text remains independent. */
 #include "model.h"
+#include "operations.h"
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -372,3 +373,4 @@ int fm_view_save(struct fm_model *m,int attributes)
 }
 
 #include "navigation.inc"
+#include "maintenance_settings.inc"

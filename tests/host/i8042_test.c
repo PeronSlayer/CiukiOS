@@ -2055,8 +2055,22 @@ static void test_g12_preferences(void)
     printf("PASS G12 PS/2 typematic, USB timing policy, shared lock LEDs, invalid bounds\n");
 }
 
+static void test_power_resume(void)
+{
+    reset_native();t23_bus();input_sleep_mode=0;
+    CHECK(!i8042_init() && input_power_resume_ready());gen_t generation=native.stats.generation;
+    CHECK(!input_power_suspend() && !native.stats.active && !native.stats.quarantined);
+    CHECK(input_power_suspend()==-16);
+    hw.config=0x77;
+    CHECK(!input_power_resume() && native.stats.active && native.stats.generation!=generation);
+    CHECK((hw.config&0x73)==3 && input_power_resume_ready());
+    struct input_event event;CHECK(input_read(&event) && event.type==INPUT_RESYNC);
+    CHECK(!input_power_resume());
+    puts("PASS PS/2 deep sleep: verified stop, fresh controller/mouse protocol and generation after reset, queue resync, no double suspend");
+}
 int main(int argc, char **argv)
 {
+    if(argc==2 && !strcmp(argv[1],"power-resume")){test_power_resume();return failures ? 1 : 0;}
     setvbuf(stdout,NULL,_IONBF,0);
     if(argc==2 && !strcmp(argv[1],"g12-settings")){test_g12_preferences();return failures ? 1 : 0;}
     if (argc == 2) {
