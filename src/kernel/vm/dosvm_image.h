@@ -18,6 +18,9 @@ void dosvm_image_query(uint32_t *state, uint32_t *progress, uint32_t *error);
  * (0, or -EBUSY past wait_ms) and resumes it when the shutdown is refused. */
 int dosvm_image_shutdown(uint32_t wait_ms);
 void dosvm_image_shutdown_resume(void);
+/* Nonblocking desktop end-session fence, independent of the storage and
+ * game-removal holds. False restores an interrupted check after Cancel. */
+void dosvm_image_end_session(bool ending);
 /* Host harnesses: no task; the test drives the steps. */
 bool dosvm_image_step(void);
 void dosvm_image_test_mode(void);

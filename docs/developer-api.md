@@ -3028,6 +3028,15 @@ an orderly REBOOT/OFF is still running.
 ```c
 #define CIUKI_POWER_FORCE_REBOOT 9u
 #define CIUKI_POWER_FORCE_OFF 10u
+```
+
+Nonblocking optional-maintenance fence after end-session commits. The
+desktop cancels it only before an irreversible power stage. No I/O here;
+the ordinary storage preflight still waits for readers and flushes.
+
+```c
+#define CIUKI_POWER_END_SESSION 11u
+#define CIUKI_POWER_CANCEL_END_SESSION 12u
 #define CIUKI_POWER_CAN_STANDBY 16u
 #define CIUKI_POWER_POLICY_VERSION 1u
 #define CIUKI_POWER_EVENTS_VERSION 1u
@@ -9010,6 +9019,12 @@ T23 c42f556e: FORCE_REBOOT / FORCE_OFF end a shutdown that cannot finish
 after the user chose it: a bounded best-effort flush, then reset or
 soft-off; data not yet written may be lost. Usable while an orderly
 REBOOT/OFF call is still blocked on another thread.
+
+END_SESSION cancels optional background verification without waiting or
+touching storage. CANCEL_END_SESSION restores pending maintenance after
+a cancelled shutdown (EBUSY once shutdown runs or devices have stopped).
+Both are idempotent, use the ordinary power authority, and return 0 on
+acceptance. REBOOT/OFF still perform the full durable storage shutdown.
 
 ```c
 int ciuki_power(uint32_t action);

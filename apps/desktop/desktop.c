@@ -493,6 +493,10 @@ static struct {
     pthread_cond_t changed;
     pthread_t thread;
     int started;
+    /* Shutdown control shares this existing slot. Persistent desktop workers
+     * can fill CIUKI_PROCESS_THREAD_MAX; ending a session must need no slot. */
+    void *(*control)(void *);
+    void *control_arg;
     unsigned sequence;
     void (*wake)(void *);
     void *wake_ctx;
@@ -526,6 +530,16 @@ static void *launcher_run(void *unused)
     (void)unused;
     pthread_mutex_lock(&launcher.lock);
     for (;;) {
+        if (launcher.control) {
+            void *(*entry)(void *)=launcher.control;
+            void *arg=launcher.control_arg;
+            pthread_mutex_unlock(&launcher.lock);
+            entry(arg);
+            pthread_mutex_lock(&launcher.lock);
+            launcher.control=NULL; launcher.control_arg=NULL;
+            if (launcher.wake) launcher.wake(launcher.wake_ctx);
+            continue;
+        }
         struct launch_job *job=NULL;
         for (unsigned i=0;i<DESK_CLIENTS;i++) {
             struct launch_job *j=&launcher.jobs[i];
@@ -558,6 +572,34 @@ static int launcher_start(struct desktop *d)
     if (error) return error;
     launcher.started=1; d->launch_async=1;
     return 0;
+}
+static int launcher_control_start(void *(*entry)(void *),void *arg)
+{
+    pthread_mutex_lock(&launcher.lock);
+    int error=launcher.control ? EAGAIN : 0;
+    if (!error) {
+        launcher.control=entry; launcher.control_arg=arg;
+        pthread_cond_signal(&launcher.changed);
+    }
+    pthread_mutex_unlock(&launcher.lock);
+    return error;
+}
+static int launcher_control_idle(void)
+{
+    pthread_mutex_lock(&launcher.lock);
+    int idle=!launcher.control;
+    pthread_mutex_unlock(&launcher.lock);
+    return idle;
+}
+static int power_worker_start(void *(*entry)(void *),void *arg)
+{
+    if (launcher.started) return launcher_control_start(entry,arg);
+    /* Isolated/gate desktop without a persistent launcher. */
+    pthread_t thread; pthread_attr_t attr;
+    pthread_attr_init(&attr); pthread_attr_setdetachstate(&attr,PTHREAD_CREATE_DETACHED);
+    int error=pthread_create(&thread,&attr,entry,arg);
+    pthread_attr_destroy(&attr);
+    return error;
 }
 static int launcher_inflight(void)
 {
@@ -2369,7 +2411,7 @@ static uint32_t power_call_serial;   /* review 2, finding 3: the request the run
 static int power_keep[CIUKI_OPEN_MAX]; static unsigned power_keep_count; static int power_files_pending;
 static struct {
     struct cp_job job;
-    int pending,orderly,fds[4];
+    int pending,orderly,shared,fds[4];
 } power_cleanup;
 static int power_cleanup_busy(void) { return power_cleanup.pending; }
 static void power_cleanup_work(void *unused)
@@ -2380,12 +2422,24 @@ static void power_cleanup_work(void *unused)
 }
 static void power_cleanup_poll(struct desktop *d)
 {
-    if (cp_job_ready(&power_cleanup.job)) {
-        cp_job_finish(&power_cleanup.job); power_cleanup.pending=0;
+    if (cp_job_ready(&power_cleanup.job) && (!power_cleanup.shared || launcher_control_idle())) {
+        if (power_cleanup.shared) power_cleanup.job.started=0;
+        else cp_job_finish(&power_cleanup.job);
+        power_cleanup.pending=0;
     }
     if (power_cleanup.pending && !power_cleanup.job.started) {
-        int e=cp_job_start(&power_cleanup.job,power_cleanup_work,NULL,d->wake,d->wake_ctx);
-        if (e) fprintf(stderr,"[desktop] power cleanup worker unavailable error=%d\n",e);
+        int e;
+        power_cleanup.shared=launcher.started;
+        if (power_cleanup.shared) {
+            struct cp_job *job=&power_cleanup.job;
+            job->work=power_cleanup_work; job->arg=NULL;
+            job->notify=d->wake; job->notify_ctx=d->wake_ctx;
+            __atomic_store_n(&job->done,0,__ATOMIC_RELEASE);
+            e=-launcher_control_start(cp_job_worker,job);
+            if (!e) job->started=1;
+        } else e=cp_job_start(&power_cleanup.job,power_cleanup_work,NULL,d->wake,d->wake_ctx);
+        if (e && !(power_cleanup.shared && e==-EAGAIN))
+            fprintf(stderr,"[desktop] power cleanup worker unavailable error=%d\n",e);
     }
 }
 static void power_prepare_files(void)
@@ -2433,16 +2487,14 @@ static int power_request(struct desktop *d, int action)
     } else pthread_mutex_unlock(&power_call_lock);
     int ready=desk_w32_shutdown();
     if(ready<=0){errno=ready<0 ? -ready : EBUSY;return -1;}
-    pthread_t thread; pthread_attr_t attr;
-    pthread_attr_init(&attr); pthread_attr_setdetachstate(&attr,PTHREAD_CREATE_DETACHED);
     pthread_mutex_lock(&power_call_lock); power_call_running=1; power_call_serial=d->power.serial; pthread_mutex_unlock(&power_call_lock);
-    int e=pthread_create(&thread,&attr,power_call_worker,(void *)(intptr_t)action);
-    pthread_attr_destroy(&attr);
+    int e=power_worker_start(power_call_worker,(void *)(intptr_t)action);
     if (e) {
         /* No thread: never run the call on the input thread (it may block
          * inside the kernel); retried, then the busy dialog and Force. */
         pthread_mutex_lock(&power_call_lock); power_call_running=0; pthread_mutex_unlock(&power_call_lock);
-        fprintf(stderr,"[desktop] power worker thread unavailable error=%d\n",e);
+        if (!launcher.started || e!=EAGAIN)
+            fprintf(stderr,"[desktop] power worker thread unavailable error=%d\n",e);
         errno=EAGAIN; return -1;
     }
     errno=EINPROGRESS; return -1;
@@ -2453,6 +2505,11 @@ static int power_request(struct desktop *d, int action)
 static int power_force_request(int action)
 { return ciuki_power(action==1 ? CIUKI_POWER_FORCE_REBOOT : CIUKI_POWER_FORCE_OFF); }
 static int power_state(void) { return ciuki_power(CIUKI_POWER_QUERY); }
+static void power_maintenance(int ending)
+{
+    if (ciuki_power(ending ? CIUKI_POWER_END_SESSION : CIUKI_POWER_CANCEL_END_SESSION))
+        fprintf(stderr,"[desktop] power maintenance ending=%d error=%d\n",ending,errno);
+}
 static int power_cancel_standby(void) { return ciuki_power(CIUKI_POWER_CANCEL_STANDBY); }
 static int power_standby(void) { return ciuki_power(CIUKI_POWER_STANDBY); }   /* G11 */
 static int power_alive(struct desktop *d, uint32_t pid)
@@ -2540,10 +2597,7 @@ static int session_flush(struct desktop *d)
     if (session_flush_running) {pthread_mutex_unlock(&session_flush_lock);return -EAGAIN;}
     session_flush_running=1;session_flush_serial=d->power.serial;
     pthread_mutex_unlock(&session_flush_lock);
-    pthread_t thread;pthread_attr_t attr;
-    pthread_attr_init(&attr);pthread_attr_setdetachstate(&attr,PTHREAD_CREATE_DETACHED);
-    int error=pthread_create(&thread,&attr,session_flush_worker,NULL);
-    pthread_attr_destroy(&attr);
+    int error=power_worker_start(session_flush_worker,NULL);
     if (error) {
         pthread_mutex_lock(&session_flush_lock);session_flush_running=0;pthread_mutex_unlock(&session_flush_lock);
         return -error;
@@ -3690,6 +3744,7 @@ static void shell_setup(struct desktop *d, int gate)
     d->power_request=power_request; d->power_state=power_state; d->power_prepare=power_prepare; d->power_alive=power_alive;
     d->power_force_request=power_force_request;
     d->power_standby=power_standby;
+    d->power_maintenance=power_maintenance;
     d->power_cancel_standby=power_cancel_standby;
     const char *mixer=getenv("CIUKI_MIXER_FD");
     fd=mixer ? number(mixer,CIUKI_OPEN_MAX-1) : -1;

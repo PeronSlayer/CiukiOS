@@ -2287,6 +2287,11 @@ struct ciuki_power_status {
  * an orderly REBOOT/OFF is still running. */
 #define CIUKI_POWER_FORCE_REBOOT 9u
 #define CIUKI_POWER_FORCE_OFF 10u
+/* Nonblocking optional-maintenance fence after end-session commits. The
+ * desktop cancels it only before an irreversible power stage. No I/O here;
+ * the ordinary storage preflight still waits for readers and flushes. */
+#define CIUKI_POWER_END_SESSION 11u
+#define CIUKI_POWER_CANCEL_END_SESSION 12u
 #define CIUKI_POWER_CAN_STANDBY 16u
 #define CIUKI_POWER_POLICY_VERSION 1u
 #define CIUKI_POWER_EVENTS_VERSION 1u

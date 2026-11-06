@@ -34,5 +34,9 @@ int main(void)
     result=(uint32_t)-EPERM; assert(ciuki_power_policy(&q)==-1 && errors._errno==EPERM);
     result=(uint32_t)-ENOTSUP; assert(ciuki_power(CIUKI_POWER_STANDBY)==-1 && action==5 && errors._errno==ENOTSUP);
     result=0; assert(!ciuki_power(CIUKI_POWER_CANCEL_STANDBY) && action==8 && !address && !bytes);
+    assert(!ciuki_power(CIUKI_POWER_END_SESSION) && called==73 && action==11 && !address && !bytes);
+    assert(!ciuki_power(CIUKI_POWER_CANCEL_END_SESSION) && called==73 && action==12 && !address && !bytes);
+    result=(uint32_t)-EBUSY;
+    assert(ciuki_power(CIUKI_POWER_CANCEL_END_SESSION)==-1 && errors._errno==EBUSY);
     puts("PASS power SDK: exact call/extent/header, errno and capability query; G11 EVENTS, POLICY, STANDBY"); return 0;
 }

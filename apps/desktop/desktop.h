@@ -716,6 +716,7 @@ struct desktop {
      * worker tags its result with power.serial (review 2, finding 3). */
     int (*power_request)(struct desktop *, int action);
     int (*power_state)(void); /* query capabilities and irreversible progress */
+    void (*power_maintenance)(int ending); /* nonblocking optional-maintenance fence */
     void (*power_prepare)(struct desktop *);
     int (*session_flush)(struct desktop *); /* 0 committed, negative errno: retry before ending the session */
     void (*logoff)(struct desktop *); /* G32: called after G3 has closed the session */

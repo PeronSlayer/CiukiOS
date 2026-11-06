@@ -24,6 +24,11 @@ static int sync_error, quiesce_error, off_error;
 static bool qualified, setup_active;
 static char order[32], durable[256], last[256];
 static unsigned stages, checkpoints;
+static unsigned maintenance_calls;
+static bool maintenance_ending;
+void dosvm_image_end_session(bool ending) __attribute__((weak));
+void dosvm_image_end_session(bool ending)
+{ maintenance_calls++; maintenance_ending=ending; }
 bool setup_mode(void) { return setup_active; }
 static jmp_buf reboot_return;
 int power_devices_quiesce_terminal(void) __attribute__((weak));
@@ -542,6 +547,18 @@ static void test_s5_fallback(void)
 int main(void)
 {
     setvbuf(stdout,NULL,_IOLBF,0);
+    reset(); maintenance_calls=0;
+    assert(!power_syscall(CIUKI_POWER_END_SESSION) && maintenance_ending && maintenance_calls==1 && !stages);
+    assert(!power_syscall(CIUKI_POWER_CANCEL_END_SESSION) && !maintenance_ending && maintenance_calls==2 && !stages);
+    desktop.pid=7;
+    assert(power_syscall(CIUKI_POWER_END_SESSION)==-EPERM && maintenance_calls==2);
+    desktop.pid=42; power_running=true;
+    assert(power_syscall(CIUKI_POWER_CANCEL_END_SESSION)==-EBUSY && maintenance_calls==2);
+    power_running=false; power_progress=CIUKI_POWER_STOPPED;
+    assert(power_syscall(CIUKI_POWER_CANCEL_END_SESSION)==-EBUSY && maintenance_calls==2);
+    power_progress=CIUKI_POWER_UNCERTAIN;
+    assert(power_syscall(CIUKI_POWER_END_SESSION)==-EBUSY && maintenance_calls==2);
+    puts("PASS fx-t26 power maintenance: nonblocking end/cancel, authority, running/stopped/uncertain refusal");
     test_forced();
     test_audio_settings_flush();
     test_refusal_component();

@@ -27,6 +27,11 @@
  * after the user chose it: a bounded best-effort flush, then reset or
  * soft-off; data not yet written may be lost. Usable while an orderly
  * REBOOT/OFF call is still blocked on another thread. */
+/* END_SESSION cancels optional background verification without waiting or
+ * touching storage. CANCEL_END_SESSION restores pending maintenance after
+ * a cancelled shutdown (EBUSY once shutdown runs or devices have stopped).
+ * Both are idempotent, use the ordinary power authority, and return 0 on
+ * acceptance. REBOOT/OFF still perform the full durable storage shutdown. */
 int ciuki_power(uint32_t action);
 /* Read-only cached firmware status of the one active power provider (ACPI,
  * or APM 1.2 when the OS does not own ACPI; see `provider`); initializes version/size

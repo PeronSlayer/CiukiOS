@@ -43,6 +43,7 @@
 #include <ciuki/power_sleep.h>
 #include <ciuki/ata_power.h>
 #pragma weak blackbox_checkpoint
+extern void dosvm_image_end_session(bool ending) __attribute__((weak));
 #endif
 
 #define ACPI_TABLE_MAX   (256u * 1024u)   /* a DSDT above this is refused */
@@ -774,7 +775,15 @@ int32_t power_syscall(uint32_t action)
                 power_source_standby_reason() == CIUKI_POWER_STANDBY_AVAILABLE ? CIUKI_POWER_CAN_STANDBY : 0);
     if (!power_authorized(caller)) return -EPERM;
     if (security_device_system(caller) && !security_device_setup(caller) &&
-        action != CIUKI_POWER_REBOOT && action != CIUKI_POWER_OFF) return -EPERM;
+        action != CIUKI_POWER_REBOOT && action != CIUKI_POWER_OFF &&
+        action != CIUKI_POWER_END_SESSION && action != CIUKI_POWER_CANCEL_END_SESSION) return -EPERM;
+    if (action == CIUKI_POWER_END_SESSION || action == CIUKI_POWER_CANCEL_END_SESSION) {
+        uint32_t f = irq_save();
+        bool busy = power_running || power_progress;
+        if (!busy && dosvm_image_end_session) dosvm_image_end_session(action == CIUKI_POWER_END_SESSION);
+        irq_restore(f);
+        return busy ? -EBUSY : 0;
+    }
     if (action == CIUKI_POWER_STANDBY || action == CIUKI_POWER_CANCEL_STANDBY) {
         uint32_t f=irq_save(); bool busy=power_running || power_progress;
         if (!busy) power_running=true;

@@ -2550,6 +2550,7 @@ void desk_power_begin(struct desktop *d, int action)
     if (!++power_serials) ++power_serials;
     d->power.serial=power_serials;
     d->power.state=DESK_POWER_CLOSING; d->power.action=action;
+    if (d->power_maintenance && (action==1 || action==2)) d->power_maintenance(1);
     d->power.previous_focus=d->focus;
     d->power.close_deadline=d->now_ns+DESK_POWER_CLOSE_NS;
     desk_menu_close(d);
@@ -2606,6 +2607,7 @@ void desk_power_cancel(struct desktop *d)
     if (d->sound_cancel) d->sound_cancel(d);
     if (!d->power.state || d->power.state==DESK_POWER_DONE) return;
     int window=d->power.window, focus=d->power.previous_focus;
+    if (d->power_maintenance && (d->power.action==1 || d->power.action==2)) d->power_maintenance(0);
     d->power.state=DESK_POWER_IDLE;
     if (window>=0 && d->clients[window].internal==DESK_INTERNAL_POWER) desk_drop_client(d,window);
     for (int i=0; i<DESK_CLIENTS; i++) {
