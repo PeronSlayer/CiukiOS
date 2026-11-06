@@ -11,6 +11,9 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 class EventWaitTests(unittest.TestCase):
+    def test_browser_probe_progress_budget(self):
+        self.compile_run('browser-progress', ['tests/host/netsurf/browser_progress_test.c'], [], 'undefined')
+
     def test_response_progress(self):
         self.response_progress("address,undefined")
 

@@ -28,8 +28,15 @@
     },
     {
       "wait_screen": {
-        "region": [312, 264, 56, 42],
-        "sha256": "b3c8e26c1db8005e004c7eba33d584dc1fdd61a82f2363ec887328a9166f26a4",
+        "region": [312, 264, 56, 18],
+        "sha256": "e1d94f216bb512fa103ef6adee12b66070895864533f4a4d3b5f56632fd71b46",
+        "timeout": 120
+      }
+    },
+    {
+      "wait_screen": {
+        "region": [312, 286, 80, 18],
+        "sha256": "4df20e92eef846faf597f5b341400f5b4e7ab1967e99734c466db9fe6eb8b1d1",
         "timeout": 120
       }
     },
@@ -129,5 +136,5 @@
     400
   ],
   "verified": false,
-  "gameplay_note": "Candidate: wait for stable new-pilot NAME/CALLSIGN labels before typing (img25 run 1cbf4695, excluding text fields/cursor), then wait for the unchanged reviewed gameplay region instead of a fixed 40 s sleep. Intermediate transitions still require lead exploration against reviewed run 2fd0857e; do not promote without that comparison."
+  "gameplay_note": "Unverified candidate: separate stable NAME and CALLSIGN label barriers before typing (img25 run 1cbf4695, excluding editable fields/cursor), then the existing candidate HUD hash instead of a fixed 40 s sleep. Reviewed run 2fd0857e is unavailable; no comparison or complete-route verification is claimed. The lead calibrates intermediate transitions and the gameplay checkpoint in QEMU, reviews it, then promotes."
 }

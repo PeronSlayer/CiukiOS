@@ -89,6 +89,8 @@ struct gui_download_window {
     struct ciuki_download_task *task;
     bool failed,save_task,cancelling;
     size_t progress;
+    size_t reported_bytes[2];
+    uint64_t reported_ms[2];
     uint64_t total;
     char destination[560];
 };
@@ -890,12 +892,24 @@ static struct gui_download_window *download_create(struct download_context *cont
     ciuki_log_line("[netsurf] download event=create quota=%zu",d->store.quota);
     d->context=context;d->total=download_context_get_total_length(context);downloads[slot]=d;ciuki_chrome_status("Downloading... A Save dialog will open when the file is ready.");return d;
 }
+static void download_progress(struct gui_download_window *d,unsigned phase,size_t bytes)
+{
+    struct timespec clock;
+    uint64_t now=0;
+    if(!clock_gettime(CLOCK_MONOTONIC,&clock))now=(uint64_t)clock.tv_sec*1000u+clock.tv_nsec/1000000u;
+    if(bytes<=d->reported_bytes[phase])return;
+    if(bytes-d->reported_bytes[phase]<CIUKI_DOWNLOAD_BUFFER && now-d->reported_ms[phase]<1000u)return;
+    d->reported_bytes[phase]=bytes;d->reported_ms[phase]=now;
+    ciuki_log_line("[netsurf] download event=progress phase=%s bytes=%zu",phase ? "save" : "receive",bytes);
+    ciuki_test_download_progress(phase,bytes);
+}
 static nserror download_data(struct gui_download_window *d,const char *data,unsigned int size)
 {
     if(d->failed || ciuki_download_write(&d->store,data,size)) {
         ciuki_log_line("[netsurf] download event=storage-error errno=%d",errno);
         d->failed=true;ciuki_chrome_status("Download failed: storage full or file too large.");return NSERROR_SAVE_FAILED;
     }
+    download_progress(d,0,d->store.bytes);
     return NSERROR_OK;
 }
 static void download_error(struct gui_download_window *d,const char *message)
@@ -921,7 +935,9 @@ static void downloads_poll(void)
     bool busy=false;
     for(unsigned i=0;i<4;i++)if(downloads[i] && downloads[i]->task) {
         struct gui_download_window *d=downloads[i];int error=0;
-        if(!ciuki_download_task_take(d->task,&d->store,&d->progress,&error)) { busy=true;continue; }
+        int done=ciuki_download_task_take(d->task,&d->store,&d->progress,&error);
+        if(d->save_task)download_progress(d,1,d->progress);
+        if(!done) { busy=true;continue; }
         d->task=NULL;
         if(progress_download==d) {
             progress_download=NULL;

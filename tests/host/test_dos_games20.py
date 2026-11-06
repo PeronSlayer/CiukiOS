@@ -623,10 +623,18 @@ class FrameTests(unittest.TestCase):
                     now += max(.5, session._perform(session.ctx['queue'].pop(0), qmp, now))
                 self.assertNotIn('a', qmp.pressed())
                 barrier = session.ctx['queue'][0]['wait_screen']
-            with patch.object(session, '_pace_hash', return_value=barrier['sha256']), patch.object(acceptance.time, 'sleep'):
-                for _ in range(4):
-                    now += max(.5, session._perform(session.ctx['queue'].pop(0), qmp, now))
-                self.assertEqual(qmp.pressed()[-1], 'a')
+            self.assertEqual(barrier['region'], [312, 264, 56, 18])
+            # Both independent labels must settle before the first name key.
+            for region in ([312, 264, 56, 18], [312, 286, 80, 18]):
+                barrier = session.ctx['queue'][0]['wait_screen']
+                self.assertEqual(barrier['region'], region)
+                with patch.object(session, '_pace_hash', return_value=barrier['sha256']), patch.object(acceptance.time, 'sleep'):
+                    for _ in range(3):
+                        now += max(.5, session._perform(session.ctx['queue'].pop(0), qmp, now))
+                self.assertNotIn('a', qmp.pressed())
+            with patch.object(acceptance.time, 'sleep'):
+                session._perform(session.ctx['queue'].pop(0), qmp, now)
+            self.assertEqual(qmp.pressed()[-1], 'a')
             self.assertFalse(value['verified'])
 
     def test_screen_barrier_holds_following_keys_through_slow_fades_and_fails_closed(self):

@@ -330,6 +330,21 @@ static void tcp_tests(void)
     CHECK(net_socket_io(&client,receiver,text,5,MSG_PEEK,NULL,false,NULL)==5 && !memcmp(text,"hello",5));
     CHECK(net_socket_io(&client,receiver,text,3,0,NULL,false,NULL)==3 && !memcmp(text,"hel",3));
     CHECK(net_socket_io(&client,receiver,text,128,0,NULL,false,NULL)==8 && !memcmp(text,"lo world",8));
+    /* Separate queued sends must be drained in one receive/credit update,
+     * without waiting for future packets or consuming anything for PEEK. */
+    CHECK(net_socket_io(&client,sender,"abc",3,0,NULL,true,NULL)==3);
+    CHECK(net_socket_io(&client,sender,"def",3,0,NULL,true,NULL)==3);
+    unsigned queued=0;uint64_t queued_until=cu_now()+1000;
+    do {
+        unsigned length=sizeof(queued);
+        CHECK(!net_socket_option(&client,receiver,0,SOL_SOCKET,SO_RX_BYTES,&queued,&length,NULL));
+        if(queued==6)break;
+        cu_sleep(1);
+    } while(cu_now()<queued_until);
+    CHECK(queued==6);
+    CHECK(net_socket_io(&client,receiver,text,3,MSG_PEEK,NULL,false,NULL)==3 && !memcmp(text,"abc",3));
+    CHECK(net_socket_io(&client,receiver,text,128,0,NULL,false,NULL)==6 && !memcmp(text,"abcdef",6));
+    CHECK(net_socket_io(&client,receiver,text,128,MSG_DONTWAIT,NULL,false,NULL)==-EAGAIN);
     CHECK(net_socket_io(&client,sender,text,0,0,NULL,true,NULL)==0);
     CHECK(net_socket_io(&client,receiver,text,0,0,NULL,false,NULL)==0);
     CHECK(!net_socket_shutdown(&client,sender,SHUT_WR,NULL));

@@ -78,7 +78,10 @@ int main(int argc,char **argv)
     assert(argc==2);ui_thread=pthread_self();
     struct ciuki_download_store s;char destination[700],temporary[560];
     snprintf(destination,sizeof(destination),"%s/worker.bin",argv[1]);
-    begin(&s,argv[1]);int fd=s.fd;strcpy(temporary,s.temporary);
+    begin(&s,argv[1]);
+    char extra[4096];memset(extra,'C',sizeof(extra));
+    for(unsigned i=1;i<32;i++)assert(!ciuki_download_write(&s,extra,sizeof(extra)));
+    int fd=s.fd;strcpy(temporary,s.temporary);
     create_error=1;assert(!ciuki_download_task_start(&s,NULL) && errno==EAGAIN);
     assert(s.fd==fd && !strcmp(s.temporary,temporary));create_error=0;
     struct ciuki_download_task *t=ciuki_download_task_start(&s,NULL);assert(t && s.fd==-1 && !s.temporary[0]);
@@ -86,7 +89,7 @@ int main(int argc,char **argv)
     /* Cancel a save after progress, with read held indefinitely by the test. */
     arm(1,1);t=ciuki_download_task_start(&s,destination);assert(t);wait_gate();
     size_t progress;int error;
-    for(unsigned i=0;i<100;i++)assert(!ciuki_download_task_take(t,&s,&progress,&error) && progress==1024);
+    for(unsigned i=0;i<100;i++)assert(!ciuki_download_task_take(t,&s,&progress,&error) && progress==65536);
     ciuki_download_task_cancel(t);release_gate();assert(take(t,&s)==ECANCELED);
     assert(access(destination,F_OK) && access(temporary,F_OK) && !temporaries(argv[1]));
     /* The UI also stays free while destination fsync is stalled. */

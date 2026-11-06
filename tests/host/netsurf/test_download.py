@@ -14,6 +14,38 @@ OUT = ROOT / 'build/host/beta-download'
 
 
 class Downloads(unittest.TestCase):
+    def test_storage_requests_and_throughput(self):
+        self.storage_requests_and_throughput('address,undefined')
+
+    def test_storage_requests_and_throughput_ubsan(self):
+        self.storage_requests_and_throughput('undefined')
+
+    def storage_requests_and_throughput(self, sanitizer):
+        OUT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='throughput-', dir=OUT) as folder:
+            folder = Path(folder)
+            image, binary = folder / 'fat32.img', folder / 'throughput'
+            with image.open('wb') as stream:
+                stream.truncate(288 * 1024 * 1024)
+            subprocess.run(['mkfs.fat', '--invariant', '-F', '32', '-s', '8', str(image)], check=True)
+            sources = ['tests/host/netsurf/download_throughput_test.c',
+                       'sdk/netsurf/port/download_store.c', 'sdk/netsurf/port/http.c',
+                       *['src/kernel/fs/' + p + '.c' for p in
+                         ('fs_port', 'blkreq', 'cache', 'path', 'fat', 'vfs', 'fs_ro')]]
+            subprocess.run(['clang', '-std=c17', '-D_POSIX_C_SOURCE=200809L', '-D_DEFAULT_SOURCE',
+                            '-DFS_HOST', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                            '-fsanitize=' + sanitizer, '-fno-sanitize-recover=all',
+                            '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+                            '-I' + str(ROOT), '-I' + str(ROOT / 'src/kernel/include'),
+                            *[str(ROOT / p) for p in sources], '-lz', '-pthread',
+                            '-Wl,--wrap=write,--wrap=read,--wrap=lseek,--wrap=fsync,--wrap=close',
+                            '-o', str(binary)], check=True)
+            result = subprocess.run([binary, image, folder], capture_output=True, text=True,
+                                    env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'), timeout=120)
+            print(result.stdout, end='')
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            subprocess.run(['fsck.fat', '-n', str(image)], check=True)
+
     def test_native_space_query(self):
         OUT.mkdir(parents=True, exist_ok=True)
         binary = OUT / 'native-space'

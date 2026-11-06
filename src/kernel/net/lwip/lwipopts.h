@@ -59,11 +59,14 @@
 #define MEMP_NUM_TCPIP_MSG_API 64
 #define MEMP_NUM_TCPIP_MSG_INPKT 64
 #define TCPIP_MBOX_SIZE 64
-#define DEFAULT_TCP_RECVMBOX_SIZE 8
+/* Win98 DefaultRcvWindow permits a full unscaled 16-bit receive window.
+ * Queue one MSS per slot plus two control/short-segment slots. The existing
+ * 128-pbuf shared pool bounds total memory; no eager per-socket data buffer. */
+#define DEFAULT_TCP_RECVMBOX_SIZE ((TCP_WND + TCP_MSS - 1) / TCP_MSS + 2)
 #define DEFAULT_UDP_RECVMBOX_SIZE 8
 #define DEFAULT_ACCEPTMBOX_SIZE 4
 #define TCP_MSS 1460
-#define TCP_WND 11680
+#define TCP_WND 65535
 #define TCP_SND_BUF 11680
 #define TCP_SND_QUEUELEN 32
 #define TCP_LISTEN_BACKLOG 1

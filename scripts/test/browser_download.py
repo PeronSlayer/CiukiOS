@@ -2,9 +2,10 @@
 
 The existing f6:browser probe supplies fixture DNS and its gated CA, then the
 acceptance timeline drives real dialogs by QMP. No browser Save is simulated
-by the runner. The probe's 120 guest-second deadline still applies.
+by the runner. Increasing payload counts renew the probe/step/runner idle budgets.
 """
 import hashlib
+import re
 from pathlib import Path
 import struct
 
@@ -12,6 +13,33 @@ ROUTES = {'small': 1024, 'large': 32 * 1024 * 1024, 'chunked': 32 * 1024 * 1024,
           'cancel': 32 * 1024 * 1024, 'truncated': 32 * 1024 * 1024,
           'empty': 0, 'empty-chunked': 0, 'duplicate': 1024, 'denied': 1024, 'full': 8 * 1024 * 1024 + 1}
 BLOCK = (b'Ciuki download fixture. Classic computing, one woof at a time.\n' * 128)[:4096]
+
+
+class ProgressBudget:
+    """Only increasing, bounded payload counts renew a download idle budget.
+
+    Receive and Save have independent counters. Repeated logs, readiness,
+    unrelated output and backwards/over-quota values never buy more time.
+    Both the outer runner and the acceptance steps use this same policy.
+    """
+    pattern = re.compile(r'^(?:\[console\] )?\[netsurf\] download event=progress phase=(receive|save) bytes=([1-9][0-9]{0,8})$')
+
+    def __init__(self, start=0):
+        self.scan = start
+        self.bytes = {'receive': 0, 'save': 0}
+
+    def observe(self, rows, now, deadline, seconds, phase=None):
+        for row in rows[self.scan:]:
+            match = self.pattern.fullmatch(row['text'])
+            if not match:
+                continue
+            name, count = match[1], int(match[2])
+            if self.bytes[name] < count <= 256 * 1024 * 1024:
+                self.bytes[name] = count
+                if phase is None or name == phase:
+                    deadline = max(deadline, now + seconds)
+        self.scan = len(rows)
+        return deadline
 EXISTING = b'Ciuki existing destination\n'
 
 

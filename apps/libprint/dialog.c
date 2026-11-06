@@ -127,7 +127,7 @@ static int property_key(struct du_ui *u,unsigned code)
 }
 static int single(const char *text,unsigned *out)
 {unsigned b,c,d;return integers(text,out,&b,&c,&d,1);}
-static int accept(struct du_ui *u,int button,void *arg)
+static int print_accept(struct du_ui *u,int button,void *arg)
 {
     struct cp_ui *p=arg;struct du_dialog *d=&u->dialog;
     if(button==d->cancel)return 0;
@@ -190,7 +190,7 @@ static void page_dialog(struct cp_ui *p,struct du_ui *u,int properties)
     static const char *const names[]={"&Left:","&Top:","&Right:","&Bottom:"};
     unsigned values[]={p->page.left,p->page.top,p->page.right,p->page.bottom};
     for(unsigned i=0;i<4;i++){label(u,17+i,names[i],12+115*i,y+126,110);number(u,5+i,values[i],12+115*i,y+148,102);}
-    field(u,9,DU_LABEL,"",y+178);u->dialog.accept=accept;u->dialog.accept_ctx=p;
+    field(u,9,DU_LABEL,"",y+178);u->dialog.accept=print_accept;u->dialog.accept_ctx=p;
     u->dialog.on_event=page_event;u->dialog.focus=2;
     if(properties){
         /* The tab body is rendered before its controls. All controls retain
@@ -255,7 +255,7 @@ static void print_dialog(struct cp_ui *p,struct du_ui *u)
     label(u,16,"&To:",278,156,40);number(u,14,p->page.last?p->page.last:1,324,152,72);
     label(u,4,"Number of &copies:",12,194,160);number(u,5,p->page.copies,180,190,72);
     field(u,6,DU_CHECKBOX,"Print to &file",228);field(u,7,DU_EDIT,"/Documents/print-output.prn",254);
-    field(u,9,DU_LABEL,"",286);u->dialog.focus=2;u->dialog.accept=accept;u->dialog.accept_ctx=p;
+    field(u,9,DU_LABEL,"",286);u->dialog.focus=2;u->dialog.accept=print_accept;u->dialog.accept_ctx=p;
     u->dialog.on_event=print_event;p->active=1;
 }
 void cp_ui_text(struct cp_ui *p,struct du_ui *u,const char *title,const char *text,size_t bytes)

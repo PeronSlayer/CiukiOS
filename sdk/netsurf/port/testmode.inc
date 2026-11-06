@@ -14,8 +14,8 @@
  * republishes as evidence. fx-11c: the outcome is the first throbber stop
  * with a document in the window AND an observed http/https fetch; the
  * navigation's own initial stop (empty window, "about:blank") is not one.
- * The bound is the fetcher's 30 s request limit (then the error page) inside
- * the probe's 120 s. SPDX-License-Identifier: MIT */
+ * The fetcher has a 30 s response-inactivity limit. Positive download bytes
+ * also renew the probe's 120 s inactivity budget. SPDX-License-Identifier: MIT */
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -230,6 +230,14 @@ static void ciuki_test_send(const char *line,size_t n)
 #else
     (void)ciuki_raw_probe_report(CU_PTR(line),(uint32_t)n,0,0,0,0);
 #endif
+}
+
+static void ciuki_test_download_progress(unsigned phase,size_t bytes)
+{
+    if(!test_active)return;
+    char line[96];
+    int n=snprintf(line,sizeof(line),"case=browser-download phase=%u bytes=%zu",phase,bytes);
+    if(n>0 && (size_t)n<sizeof(line))ciuki_test_send(line,(size_t)n);
 }
 
 /* Called when the throbber stops; the kernel accepts exactly one report per

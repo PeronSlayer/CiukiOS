@@ -86,7 +86,7 @@
      "^C:\\\\Documents\\\\\\.netsurf-"
     ]
    },
-   "note": "Uses the isolated f6:browser fixture gate and real browser dialogs; the independent stopped-overlay file/hash and absence oracle is required. The existing probe has a 120 guest-second deadline."
+   "note": "Uses the isolated f6:browser fixture gate and real browser dialogs; the independent stopped-overlay file/hash and absence oracle is required. Receive and Save waits are inactivity budgets renewed only by increasing payload counts; the guest probe and outer runner use the same progress policy."
   },
   {
    "kind": "acceptance",
@@ -151,7 +151,7 @@
      "^C:\\\\Documents\\\\\\.netsurf-"
     ]
    },
-   "note": "Uses the isolated f6:browser fixture gate and real browser dialogs; the independent stopped-overlay file/hash and absence oracle is required. The existing probe has a 120 guest-second deadline."
+   "note": "Uses the isolated f6:browser fixture gate and real browser dialogs; the independent stopped-overlay file/hash and absence oracle is required. Receive and Save waits are inactivity budgets renewed only by increasing payload counts; the guest probe and outer runner use the same progress policy."
   },
   {
    "kind": "acceptance",
@@ -216,7 +216,7 @@
      "^C:\\\\Documents\\\\\\.netsurf-"
     ]
    },
-   "note": "Uses the isolated f6:browser fixture gate and real browser dialogs; the independent stopped-overlay file/hash and absence oracle is required. The existing probe has a 120 guest-second deadline."
+   "note": "Uses the isolated f6:browser fixture gate and real browser dialogs; the independent stopped-overlay file/hash and absence oracle is required. Receive and Save waits are inactivity budgets renewed only by increasing payload counts; the guest probe and outer runner use the same progress policy."
   },
   {
    "kind": "acceptance",
@@ -265,7 +265,7 @@
      "^C:\\\\Documents\\\\beta-cancel\\.txt$"
     ]
    },
-   "note": "Uses the isolated f6:browser fixture gate and real browser dialogs; the independent stopped-overlay file/hash and absence oracle is required. The existing probe has a 120 guest-second deadline."
+   "note": "Uses the isolated f6:browser fixture gate and real browser dialogs; the independent stopped-overlay file/hash and absence oracle is required. Receive and Save waits are inactivity budgets renewed only by increasing payload counts; the guest probe and outer runner use the same progress policy."
   },
   {
    "kind": "acceptance",
@@ -304,7 +304,7 @@
      "^C:\\\\Documents\\\\beta-truncated\\.txt$"
     ]
    },
-   "note": "Uses the isolated f6:browser fixture gate and real browser dialogs; the independent stopped-overlay file/hash and absence oracle is required. The existing probe has a 120 guest-second deadline."
+   "note": "Uses the isolated f6:browser fixture gate and real browser dialogs; the independent stopped-overlay file/hash and absence oracle is required. Receive and Save waits are inactivity budgets renewed only by increasing payload counts; the guest probe and outer runner use the same progress policy."
   },
   {
    "kind": "acceptance",
@@ -389,7 +389,7 @@
      "^C:\\\\Documents\\\\\\.netsurf-"
     ]
    },
-   "note": "Uses the isolated f6:browser fixture gate and real browser dialogs; the independent stopped-overlay file/hash and absence oracle is required. The existing probe has a 120 guest-second deadline."
+   "note": "Uses the isolated f6:browser fixture gate and real browser dialogs; the independent stopped-overlay file/hash and absence oracle is required. Receive and Save waits are inactivity budgets renewed only by increasing payload counts; the guest probe and outer runner use the same progress policy."
   },
   {
    "kind": "acceptance",
@@ -475,7 +475,7 @@
      "^C:\\\\Documents\\\\\\.netsurf-"
     ]
    },
-   "note": "Uses the isolated f6:browser fixture gate and real browser dialogs; the independent stopped-overlay file/hash and absence oracle is required. The existing probe has a 120 guest-second deadline."
+   "note": "Uses the isolated f6:browser fixture gate and real browser dialogs; the independent stopped-overlay file/hash and absence oracle is required. Receive and Save waits are inactivity budgets renewed only by increasing payload counts; the guest probe and outer runner use the same progress policy."
   },
   {
    "kind": "acceptance",
@@ -514,7 +514,7 @@
      "^C:\\\\Documents\\\\beta-full\\.txt$"
     ]
    },
-   "note": "Uses the isolated f6:browser fixture gate and real browser dialogs; the independent stopped-overlay file/hash and absence oracle is required. The existing probe has a 120 guest-second deadline."
+   "note": "Uses the isolated f6:browser fixture gate and real browser dialogs; the independent stopped-overlay file/hash and absence oracle is required. Receive and Save waits are inactivity budgets renewed only by increasing payload counts; the guest probe and outer runner use the same progress policy."
   },
   {
    "kind": "acceptance",

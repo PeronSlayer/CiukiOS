@@ -2224,6 +2224,8 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
         if cancel_event is not None and cancel_event.is_set():raise EvidenceError('LAN peer failed before launch')
         launched=time.monotonic()
         deadline=launched+(NORMAL_BOOT_LOADER_SECONDS if normal else case['timeout'])
+        download_budget=browser_download.ProgressBudget() if case.get('browser_download') else None
+        if download_budget:result['timeout']['policy']='download-payload-inactivity'
         host_ms=lambda:int((time.monotonic()-launched)*1000)
         if normal or accept:parser.clock=lambda:time.monotonic()-launched
         if accept:accept_session.output_clock_origin=launched
@@ -2300,7 +2302,11 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
         while True:
             now=time.monotonic()
             if cancel_event is not None and cancel_event.is_set():raise EvidenceError('LAN peer failed; stopping guest')
-            if now>=deadline:
+            if download_budget:
+                deadline=download_budget.observe(parser.lines,now,deadline,case['timeout'])
+            # Give pending serial bytes one collection turn at the boundary;
+            # only payload progress may renew a download's outer budget.
+            if now>=deadline and not download_budget:
                 result['timeout']['occurred']=True;raise EvidenceError('host monotonic deadline exceeded')
             res.check_budget(runs)
             ready,_,_=select.select([fd,process.stdout.fileno()],[],[],.025)
@@ -2339,6 +2345,9 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                     raise EvidenceError('unexpected reset')
                 result['observed_qemu_status']=status
             now=time.monotonic()
+            if download_budget:
+                deadline=download_budget.observe(parser.lines,now,deadline,case['timeout'])
+                result['timeout'].update(progress_bytes=dict(download_budget.bytes),deadline_after_seconds=deadline-launched)
             if now>=deadline:
                 result['timeout']['occurred']=True;raise EvidenceError('host monotonic deadline exceeded')
             if parser.terminal and parser.terminal.get('status')=='not_run':

@@ -4,9 +4,9 @@ Scope: `docs/directives/fx-acc26.md`. Host evidence does not qualify an image.
 
 ## Research and implementation decisions
 
-The directive names no external specification or Resource Kit chapter. The
-Windows 98 Resource Kit is available read-only; no resource limits, scheduler
-policy or Windows subsystem interfaces are changed by this repair.
+The original directive names no external specification or Resource Kit chapter.
+Round 1 changes no resource limits or scheduler policy. Round 2 uses the owner's
+read-only Resource Kit to qualify the download buffers and receive window below.
 
 - [RFC 9112 section 9.5](https://www.rfc-editor.org/rfc/rfc9112.html#section-9.5)
   permits connection timeouts without prescribing their duration. Use a bounded
@@ -55,18 +55,113 @@ recipe sends fixed sleeps and speculative keys. The reviewed run `2fd0857e`
 is referenced by the catalog but its captures were not supplied initially.
 The catalog's right-edge hash alone is insufficient to reconstruct that frame.
 
-The Raptor draft now waits for NAME/CALLSIGN labels before typing, using region
-`[312,264,56,42]` from the supplied failure PPM. The crop excludes the insertion
-cursor, both editable fields, the pointer and the changing bottom caption.
-Its SHA-256 is
-`b3c8e26c1db8005e004c7eba33d584dc1fdd61a82f2363ec887328a9166f26a4`.
+The Raptor draft now waits separately for the NAME and CALLSIGN labels before
+typing, using regions `[312,264,56,18]` and `[312,286,80,18]` from the supplied
+failure PPM. Both exclude editable fields, cursor, pointer and bottom caption.
+The hashes are respectively
+`e1d94f216bb512fa103ef6adee12b66070895864533f4a4d3b5f56632fd71b46`
+and `4df20e92eef846faf597f5b341400f5b4e7ab1967e99734c466db9fe6eb8b1d1`.
 The final 40-second sleep is replaced with a barrier on the existing reviewed
-gameplay region/hash. Both barriers require a stable match for one second and
+gameplay region/hash. All three barriers require a stable match for one second and
 fail after 120 seconds. The draft is explicitly unverified. Intermediate
 navigation still needs the missing input captures and lead exploration; the
-promoted catalog and acceptance checkpoint are unchanged.
+promoted catalog and acceptance checkpoint are unchanged. The reviewed run is
+unavailable; round 2 requires lead QEMU calibration and promotion of the new
+recipe, without claiming a comparison against missing evidence.
 
 ## Host harness repairs
+
+### Round 2: batching, receive credit and progress budgets
+
+Primary sources checked before these changes:
+
+- The owner's read-only Windows 98 Resource Kit, Chapter 10,
+  `build/rskt/wrkc10_7.htm` (VFAT lazy-write throughput) and
+  `wrkc10_6.htm` (VCACHE), describes writing into the cache and deferring disk
+  I/O. Chapter 31, `wrkc31_9.htm`, documents `DefaultRcvWindow` as a configurable
+  16-bit value, with default **8192**. Chapter 15, `wrkc15_3.htm`, describes
+  Windows 98's large-window negotiation for buffers above 64 KiB. The selected
+  65,535-byte unscaled window is a supported tuned setting, **not** a claim that
+  Windows 98's default was 64 KiB. No Resource Kit text is redistributed.
+- [lwIP 2.2.1 TCP options](https://github.com/lwip-tcpip/lwip/blob/STABLE-2_2_1_RELEASE/src/include/lwip/opt.h)
+  and [netconn receive source](https://github.com/lwip-tcpip/lwip/blob/STABLE-2_2_1_RELEASE/src/api/api_lib.c)
+  define receive-window limits, mailbox sizing and manual receive credit.
+  Use the maximum unscaled window with enough mailbox entries for its MSS
+  segments, retaining the existing bounded shared pbuf pool. Drain immediately
+  queued TCP pbuf chains into a single caller buffer and return credit once;
+  never wait to fill a buffer, and never advance credit on PEEK.
+- [RFC 7323 section 2](https://www.rfc-editor.org/rfc/rfc7323.html#section-2)
+  distinguishes unscaled windows from negotiated scaled windows. A 65,535-byte
+  window needs no scaling or new public socket option.
+- [RFC 9112 section 9.5](https://www.rfc-editor.org/rfc/rfc9112.html#section-9.5)
+  informs the response-inactivity policy. Renew outer download budgets only
+  for increasing payload byte counts, separately for receive and Save. A
+  progressing transfer can exceed 90/120/180 seconds; a stalled transfer still
+  fails within its current inactivity allowance. Duplicate, decreasing,
+  over-quota and unrelated records cannot renew it.
+
+Download path audit:
+
+| Layer | Finding and change |
+| --- | --- |
+| Fetch/parser callback | HTTP delivery is bounded to 16 KiB, but TCP/TLS/chunk boundaries often produce much smaller callbacks. Preserve those framing/fairness bounds; batch at the store boundary. |
+| Staging writer | Previously queried free space and wrote each callback. Now owns a dynamically allocated 64 KiB buffer; checks space and writes full batches, plus the final tail. Completion drains the tail and calls `fsync` once. Cancellation discards pending bytes and frees the buffer; worker ownership moves the pointer exactly once. |
+| Save worker | Previously read/wrote 1 KiB. Now accumulates short source reads into 64 KiB batches and writes them together; one destination `fsync` at completion. Retry, short I/O, cancellation and error cleanup remain exercised. |
+| Native/VFS write | Native syscalls already permit a 64 KiB run. Both native `fdtable.c` and legacy `vfs_write` call `FAT_TX_WRITE`, whose C2 allocation/publication boundaries synchronously wait for durability. There was no per-callback application `fsync`. |
+| FAT/cache | DATA, detached FAT chain, live tail link, owning directory and FSInfo each have ordered durability boundaries. Cache writeback coalesces contiguous sectors to at most 32 KiB; dependencies currently require a durable predecessor before publication. Those C2 boundaries remain; removing them requires changing the filesystem durability contract and its power-loss tests, not deleting calls to `barrier()`. |
+| lwIP receive | Window was 11,680 bytes and mailbox eight segments. Window is now 65,535; mailbox capacity is `ceil(TCP_WND/TCP_MSS)+2` (47). Shared pbuf pool remains 128 × 1536 bytes. Copies from each queued chain are combined into one receive result/credit update; TLS/parser copies retain their ownership boundaries. |
+
+The supplied T23-profile ledger was checked before sizing: boot-end LOW zone
+has 860 free pages and 2840 reserved pages; NORMAL has 122982 free and 768
+reserved pages. Network ownership is 524 pages (518 LOW, 6 NORMAL) and its commit reservation
+is 1024 pages. The receive change adds no static payload pool and keeps the
+4 MiB network ceiling; each active download owns only one 64 KiB userspace
+buffer, with the existing four-download maximum.
+
+The new production parser/store/VFS/FAT/cache regression counts actual device
+read/write/flush requests, bounds them to 256/MiB plus 32 fixed requests, and
+requires one application completion sync and 16 full application writes/MiB
+(plus one tail when necessary), on both receive and Save. It includes 630-byte,
+MSS and chunked delivery, a partial final batch, exact saved-byte readback and
+an independent `fsck.fat -n` check. Its serial throughput model explicitly
+accounts for link speed, RTT/window, copy cost, device request and flush cost;
+the model is not QEMU or hardware throughput evidence. The fixture uses a clean
+FAT32 volume with 4 KiB clusters; fragmentation, real RTT and actual T23
+storage service time still require lead measurement.
+
+Round 2 host results: four final UBSan storage/worker/guest-budget tests and
+40 runner/Raptor/private-workload tests pass. The old img25 writer fails the
+new production-path bound (8979 requests for 1 MiB + 7 bytes, versus 227 with
+buffering). For 32 MiB the buffered fixture records 6929 receive requests and
+7269 Save requests, 512 application writes and one application sync per phase.
+The explicit conservative model predicts 35.667 s receive and 35.752 s Save;
+these are modeled values, not measured guest throughput. Both device paths
+still perform 2563 internal flushes under C2.
+
+The full NetSurf host discovery ran 108 tests: 144 failure records, 35 errors,
+two skips. Diagnostics identify the sandbox's LeakSanitizer shutdown, denied
+localhost socket creation and denied i386 execution; no C compile/link error
+remains. Leak detection was retained. Two clean i686 NetSurf builds produce
+identical hashes for 20 libraries and 92 installed files. The production
+network's 64 translation units compile/link for i686, with its full budget
+proof at 3,350,528 bytes below 4 MiB; the complete guest browser controller also
+compiles with production flags. The real lwIP host run reaches all 29 PASS
+groups, including queued-chain/PEEK/FIN/EAGAIN and resource-exhaustion coverage,
+then fails at LeakSanitizer shutdown. Full green sanitizer qualification and
+image acceptance remain the lead's work.
+
+**Contract decision still needed:** an absolute single *kernel/device* barrier
+for the entire download conflicts with the current C2 synchronous-write
+contract (also asserted by `tests/host/fs/w32write_paths.c`). This round
+provides one application sync at each staging/Save completion and removes
+packet-sized application writes. It preserves the mandatory internal C2
+barriers. A true asynchronous FAT metadata writer needs a separately approved
+ordering/error/close contract and power-cut qualification.
+
+Raptor's reviewed run remains unavailable. The stable NAME/CALLSIGN-label
+barrier and candidate HUD checkpoint recipe is explicitly `verified: false`.
+The lead must calibrate all remaining transitions in QEMU, review the resulting
+gameplay checkpoint and promote the recipe; no reviewed comparison is claimed.
 
 The nine download gates are removed consistently from both the integrated
 `acc-t23.json` and standalone `beta-download.json`. Every download case has

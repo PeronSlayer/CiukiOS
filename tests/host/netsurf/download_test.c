@@ -114,7 +114,10 @@ static void faults(const char *dir)
         if(mode==1) { short_io=1;write_fault=2; }
         if(mode==2)zero_write=1;
         if(mode==3) { s.bytes=SIZE_MAX; }
-        assert(ciuki_download_write(&s,"abcdef",6)<0 && s.fd<0);
+        /* Small callback data is now accepted into the bounded buffer;
+         * storage failures surface when that buffer is drained. */
+        if(mode==3)assert(ciuki_download_write(&s,"abcdef",6)<0 && s.fd<0);
+        else assert(!ciuki_download_write(&s,"abcdef",6) && ciuki_download_complete(&s)<0 && s.fd<0);
         space_fault=short_io=write_fault=zero_write=0;clean(dir);
     }
     assert(!ciuki_download_begin(&s,dir,"x"));assert(!ciuki_download_write(&s,"Ciuki",5));

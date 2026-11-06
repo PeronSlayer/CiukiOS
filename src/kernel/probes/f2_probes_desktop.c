@@ -11,6 +11,7 @@
 #include <ciuki/entropy_pool.h>
 #include "selector.h"
 #include "play_observer.h"
+#include "browser_progress.h"
 #pragma weak play_runtime_window
 
 extern bool probes_operator_mode;
@@ -160,6 +161,7 @@ static struct {
      * the browser then reports one page outcome through probe call 3. */
     bool browser, browser_done;
     uint32_t browser_child, page_status, page_bytes;
+    struct browser_progress download_progress;
     char page_tls[17], page_url[97];
 } native_reports;
 static bool installer_report_stage(unsigned,unsigned,unsigned);
@@ -331,6 +333,11 @@ static bool native_report(struct process *p, const char *line, unsigned length)
         struct process *peer=proc_find(child);
         NATIVE_REQUIRE(peer && peer->ppid==p->pid && peer->personality==PROC_NATIVE && peer->state==PROC_LIVE,"browser_identity");
         native_reports.browser_child=child;
+    } else if (browser && !strncmp(line,"case=browser-download ",22)) {
+        uint32_t phase,bytes;
+        NATIVE_REQUIRE(report_unsigned(line,"phase",&phase) && phase<=1,"download_phase");
+        NATIVE_REQUIRE(report_unsigned(line,"bytes",&bytes) && bytes<=256u*1024u*1024u,"download_bytes");
+        (void)browser_progress_update(&native_reports.download_progress,phase,bytes,g_ticks);
     } else if (browser && !strncmp(line,"case=browser-page ",18)) {
         /* One outcome per case; every field is re-validated here so that no
          * browser text reaches the record grammar unchecked. */
@@ -920,9 +927,11 @@ static int probe_browser(void)
     pass=child && child->ppid==server->pid && child->personality==PROC_NATIVE && !native_reports.invalid;
     rec_emit(name,"DATA","case=fixture path=/Programs/netsurf pid=%u server_pid=%u url=%s now=%u",child_pid,server->pid,selected.url,now);
     if (!pass) { failure=native_reports.invalid ? native_reports.invalid_check : "browser_identity"; goto cleanup; }
-    /* DNS override, TLS handshake, redirects and the 64 KiB body under TCG: 120 s bound. */
+    /* Page/setup is bounded; a download renews only on increasing payload
+     * counts from the identified browser child, never polling or log spam. */
     deadline=g_ticks+120000;
-    while (g_ticks<deadline && native_live(server) && !native_reports.browser_done && !native_reports.invalid &&
+    while (g_ticks<browser_progress_deadline(&native_reports.download_progress,deadline) &&
+           native_live(server) && !native_reports.browser_done && !native_reports.invalid &&
            (child=proc_find(child_pid)) && child->state==PROC_LIVE) task_sleep_ms(5);
     child=proc_find(child_pid);
     pass=native_reports.browser_done && !native_reports.invalid;

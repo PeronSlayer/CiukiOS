@@ -671,24 +671,33 @@ static int attempt(struct request *r)
                 address_out(&r->address, &peer, peer_port);
             TEST_HOOK(5);
             if ((cancelled = commit(r))) return cancelled;
-            if (!s->tcp_rx && !s->eof) {
-                e = netconn_recv_tcp_pbuf_flags(c, &s->tcp_rx, NETCONN_DONTBLOCK | NETCONN_NOAUTORCVD | NETCONN_NOFIN);
-                if (e == ERR_WOULDBLOCK && netconn_is_flag_set(c, NETCONN_FIN_RX_PENDING)) {
-                    s->eof = true; s->shut |= 1; cu_changed();
-                } else if (e == ERR_CLSD) s->eof = true;
-                else if (e) return error_number(e);
-                if (!s->tcp_rx) s->eof = true;
-                s->rx_offset = 0;
-            }
-            if (s->eof && !s->tcp_rx) return 0;
-            unsigned left = s->tcp_rx->tot_len - s->rx_offset;
-            unsigned n = r->bytes < left ? r->bytes : left;
-            pbuf_copy_partial(s->tcp_rx, r->buffer, (u16_t)n, (u16_t)s->rx_offset);
-            if (!(r->flags & MSG_PEEK)) {
-                s->rx_offset += n; (void)netconn_tcp_recvd(c, n);
-                if (s->rx_offset == s->tcp_rx->tot_len) { pbuf_free(s->tcp_rx); s->tcp_rx = NULL; s->rx_offset = 0; }
-            }
-            return (int)n;
+            unsigned received=0;
+            int receive_error=0;
+            do {
+                if (!s->tcp_rx && !s->eof) {
+                    e = netconn_recv_tcp_pbuf_flags(c, &s->tcp_rx, NETCONN_DONTBLOCK | NETCONN_NOAUTORCVD | NETCONN_NOFIN);
+                    if (e == ERR_WOULDBLOCK && netconn_is_flag_set(c, NETCONN_FIN_RX_PENDING)) {
+                        s->eof = true; s->shut |= 1; cu_changed();
+                    } else if (e == ERR_CLSD) s->eof = true;
+                    else if (e) { receive_error=error_number(e);break; }
+                    if (!s->tcp_rx) s->eof = true;
+                    s->rx_offset = 0;
+                }
+                if (s->eof && !s->tcp_rx) break;
+                unsigned left = s->tcp_rx->tot_len - s->rx_offset;
+                unsigned room=r->bytes-received;
+                unsigned n = room < left ? room : left;
+                pbuf_copy_partial(s->tcp_rx, (uint8_t *)r->buffer+received, (u16_t)n, (u16_t)s->rx_offset);
+                received+=n;
+                if (!(r->flags & MSG_PEEK)) {
+                    s->rx_offset += n;
+                    if (s->rx_offset == s->tcp_rx->tot_len) { pbuf_free(s->tcp_rx); s->tcp_rx = NULL; s->rx_offset = 0; }
+                }
+                /* Drain only already queued chains; never wait to fill a read.
+                 * PEEK keeps the retained chain and never advances receive credit. */
+            } while(received<r->bytes && !(r->flags & MSG_PEEK));
+            if(received && !(r->flags & MSG_PEEK)) (void)netconn_tcp_recvd(c,received);
+            return received ? (int)received : receive_error;
         } else {
             if ((cancelled = commit(r))) return cancelled;
             if (!s->udp_rx) {
