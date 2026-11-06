@@ -2,7 +2,7 @@
 
 - **Written:** 2026-11-06 02:40 by the lead.
 - **Implementer:** Codex `gpt-6.1-sol`, effort `xhigh`. Worktree `/home/peronslayer/Desktop/CiukiOS-wt-fx-acc26`, branch `wt/fx-acc26`, from `wt/beta-img26`.
-- **Evidence:** the img25 acceptance (`acc-t23`, image `940c330e…`) under `/home/peronslayer/Desktop/CiukiOS-wt-beta-img25/build/test-runs/acc-t23/`. Verdict BLOCKED: 42 PASS, 8 FAIL, 34 NOT_RUN.
+- **Evidence:** the img25 acceptance (`acc-t23`, image `940c330e…`) copied to `build/img25-acc/` in the worktree (summary.json and runs 9f4f8a3c download, 1cbf4695 Raptor, adbbdc52 Duke 3D). Verdict BLOCKED: 42 PASS, 8 FAIL, 34 NOT_RUN.
 
 ## Items
 
