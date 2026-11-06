@@ -19,6 +19,7 @@ int clip_request(struct clip_store *, uint32_t client,
                  const struct desk_clip_wire *, const void *, struct desk_clip_wire *, void **);
 int clip_text_encode(const char *, size_t, void **, uint32_t *);
 int clip_text_decode(const void *, uint32_t, char **);
+int clip_text_decode_ansi(const void *, uint32_t, char **);
 int clip_dib_encode(const uint32_t *, unsigned stride, unsigned width, unsigned height, void **, uint32_t *);
 int clip_dib_decode(const void *, uint32_t, uint32_t **, unsigned *, unsigned *);
 #endif

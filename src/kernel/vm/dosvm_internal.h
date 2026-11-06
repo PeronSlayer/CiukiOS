@@ -41,8 +41,8 @@ void dosvm_client_priority(struct dosvm *);
  * audio/DMA, joystick, three FDC, three LPT, four COM, two VGA and one NIC.
  * Eight extra descriptors occupy existing page-alignment padding (96 bytes
  * on i686); the VM allocation, memory quotas and number of VMs are unchanged. */
-#define DOSVM_PORTS 24u
-_Static_assert(DOSVM_PORTS >= 23, "integrated peripheral port ranges");
+#define DOSVM_PORTS 27u
+_Static_assert(DOSVM_PORTS >= 27, "integrated peripheral port ranges including NE2000 and ECP");
 /* f3-02 presenter: fixed 640x480 XRGB window surface, integer scale only.
  * Graphics follows completion writes or the guest's programmed refresh;
  * unchanged pages do not trigger harvest. */
@@ -441,6 +441,7 @@ struct dosvm {
     uint8_t midnight, disk_status;
     struct dosvm_lpt_state lpt[3];
     struct dosvm_print_capture print_capture;
+    struct dosvm_print_capture print_capture_extra[2];
     uint32_t ports_changed;
     int printer_fd;
     bool printer_open;

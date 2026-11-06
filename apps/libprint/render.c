@@ -67,14 +67,26 @@ int cp_submit_image(const char *r,unsigned printer,const char *title,const uint3
     if((uint64_t)dw*height>(uint64_t)dh*width)dw=(unsigned)((uint64_t)dh*width/height);else dh=(unsigned)((uint64_t)dw*height/width);
     if(!dw || !dh){errno=EINVAL;return -1;}
     char temp[CP_PATH+96];FILE *f=cp_tempfile(r,temp,sizeof(temp));if(!f)return -1;
-    if(selected(&page,1)){
+    if(cp_render_image(f,driver,pixels,width,height,&page)){cp_tempclose(f,temp);return -1;}
+    return finish(f,temp,r,printer,title,&page,target);
+}
+
+int cp_render_image(FILE *f,unsigned driver,const uint32_t *pixels,unsigned width,unsigned height,const struct cp_page *p)
+{
+    if(driver==CP_TEXT || driver>CP_PCL || !pixels || !width || !height || !cp_page_valid(p) ||
+       (driver==CP_PCL && !pcl_paper(p))){errno=ENOTSUP;return -1;}
+    unsigned w,h;geometry(p,&w,&h);
+    unsigned dw=w-p->left-p->right,dh=h-p->top-p->bottom;
+    if((uint64_t)dw*height>(uint64_t)dh*width)dw=(unsigned)((uint64_t)dh*width/height);else dh=(unsigned)((uint64_t)dw*height/width);
+    if(!dw || !dh){errno=EINVAL;return -1;}
+    if(selected(p,1)){
         if(driver==CP_POSTSCRIPT){
-            ps_begin(f,&page,w,h);fprintf(f,"gsave %u %u translate %u %u scale\n%u %u 8 [%u 0 0 -%u 0 %u]\n{currentfile %u string readhexstring pop} false 3 colorimage\n",page.left,h-page.top-dh,dw,dh,width,height,width,height,height,width*3);
+            ps_begin(f,p,w,h);fprintf(f,"gsave %u %u translate %u %u scale\n%u %u 8 [%u 0 0 -%u 0 %u]\n{currentfile %u string readhexstring pop} false 3 colorimage\n",p->left,h-p->top-dh,dw,dh,width,height,width,height,height,width*3);
             for(unsigned y=0;y<height;y++){for(unsigned x=0;x<width;x++)fprintf(f,"%06x",pixels[(size_t)y*width+x]&0xffffffu);fputc('\n',f);}fputs("grestore showpage\n%%EOF\n",f);
         }else{
             /* PCL 5 standard 75 dpi raster, fit in the printable point bounds. */
             dw=dw*75/72;dh=dh*75/72;
-            fprintf(f,"\033E\033&l%uO\033&l%uA\033*p%ux%uY\033*t75R\033*r%uS\033*r%uT\033*r1A\033*b0M",page.landscape,pcl_paper(&page),page.left*300/72,page.top*300/72,dw,dh);
+            fprintf(f,"\033E\033&l%uO\033&l%uA\033*p%ux%uY\033*t75R\033*r%uS\033*r%uT\033*r1A\033*b0M",p->landscape,pcl_paper(p),p->left*300/72,p->top*300/72,dw,dh);
             unsigned rowbytes=(dw+7)/8;unsigned char row[319];
             for(unsigned y=0;y<dh;y++){
                 memset(row,0,rowbytes);unsigned sy=(unsigned)((uint64_t)y*height/dh);
@@ -84,7 +96,7 @@ int cp_submit_image(const char *r,unsigned printer,const char *title,const uint3
             fputs("\033*rC\f\033E",f);
         }
     }
-    return finish(f,temp,r,printer,title,&page,target);
+    if(ferror(f)){errno=EIO;return -1;}return 0;
 }
 
 /* ---- G28b: formatted documents ------------------------------------------------------------------------------------------ */

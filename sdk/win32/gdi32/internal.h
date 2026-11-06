@@ -198,6 +198,8 @@ int gdi_record_bitmap(struct dc *, int, int, int, int, const struct w32_dib *,
                       int, int, int, int, DWORD);
 void gdi_record_free(struct dc *);
 HDC gdi_printer_create(const char *, const char *, const char *, const void *, int);
+HDC gdi_printer_reset(HDC, const void *, int);
+void gdi_dc_reset_state(struct dc *);
 void gdi_printer_free(struct dc *);
 int gdi_printer_caps(struct dc *, int);
 void gdi_printer_exit(void);

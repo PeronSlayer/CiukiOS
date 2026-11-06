@@ -93,12 +93,14 @@ BOOL W32API GetCharABCWidthsFloatA(HDC h,unsigned a,unsigned b,void *out) {
   gdi_free(abc,(b-a+1)*sizeof(ABC));return ok;
 }
 HDC W32API ResetDCA(HDC h,const void *mode) {
-  GDI_GUARD;(void)mode;
+  GDI_GUARD;
   struct dc *d=gdi_dc(h);if(!d) return 0;
-  /* A memory/display DC has no driver settings to reset. Printer settings
-   * need a new printer DC; the current spool implementation cannot reset. */
-  if(d->printer) {SetLastError(50);return 0;}
+  if(d->printer)return gdi_printer_reset(h,mode,0);
   return h;
+}
+HDC W32API ResetDCW(HDC h,const void *mode) {
+  GDI_GUARD;struct dc *d=gdi_dc(h);if(!d)return 0;
+  return d->printer?gdi_printer_reset(h,mode,1):h;
 }
 int W32API DrawEscape(HDC h,int escape,int n,const char *in) {
   return ExtEscape(h,escape,n,in,0,0);

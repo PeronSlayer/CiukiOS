@@ -12,6 +12,8 @@
 #define SetLastError unused_SetLastError
 #define GetFullPathNameA unused_GetFullPathNameA
 #define FlushFileBuffers unused_FlushFileBuffers
+#define LoadLibraryA unused_LoadLibraryA
+#define GetProcAddress unused_GetProcAddress
 #include "support.c"
 #undef CreateFileA
 #undef ReadFile
@@ -25,14 +27,77 @@
 #undef SetLastError
 #undef GetFullPathNameA
 #undef FlushFileBuffers
+#undef LoadLibraryA
+#undef GetProcAddress
 #include "../../../../apps/libprint/print.h"
+#include "../../../../apps/libprint/internal.h"
+#include "../../../../apps/libprint/details.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <w32/printing.h>
+#include <w32/server.h>
 static char root[512];
 static DWORD last_error;
-static unsigned short_write;
+static unsigned short_write,spool_rings;
+/* Mutate optional files after the datatype read has completed. This models
+ * a worker finishing a slot and another producer publishing fresh metadata
+ * between sizing and packing, without a probabilistic thread race. */
+static unsigned snapshot_armed,snapshot_shrink,snapshot_type_id;
+static void *snapshot_type_handle;
+static unsigned snapshot_details_reads[CP_JOBS+1],snapshot_type_reads[CP_JOBS+1];
+static void snapshot_metadata(unsigned id,int populated){
+  char p[1024];snprintf(p,sizeof(p),"%s/j%03u/details",root,id);
+  if(populated){
+    struct cp_details d={.magic=CP_DETAILS_MAGIC,.pages=19,.submitted={2026,11,5,6}};
+    memset(d.user,'U',63);memset(d.machine,'M',63);
+    FILE *f=fopen(p,"wb");assert(f && fwrite(&d,1,sizeof(d),f)==sizeof(d) && !fclose(f));
+  }else assert(!unlink(p) || errno==ENOENT);
+  snprintf(p,sizeof(p),"%s/j%03u/type",root,id);
+  FILE *f=fopen(p,"wb");assert(f && fputc(populated?'E':'R',f)!=EOF && !fclose(f));
+}
+DWORD w32_server_exchange(const void *in,DWORD bytes,void *out,DWORD cap,DWORD *used){
+  const struct w32r_request *request=in;assert(bytes==sizeof(*request)+2 && cap==sizeof(struct w32r_reply));
+  assert(request->op==W32R_PROCESS_OWNER || request->op==W32R_PRINT_NOTIFY);if(request->op==W32R_PRINT_NOTIFY)spool_rings++;struct w32r_reply *reply=out;
+  *reply=(struct w32r_reply){.version=W32R_VERSION,.key=GetCurrentProcessId()};*used=sizeof(*reply);return 0;
+}
+typedef intptr_t (*property_callback)(uintptr_t,unsigned,uintptr_t,intptr_t);
+static intptr_t dialog_data;
+static unsigned dialog_result=2,dialog_copies,dialog_paper,dialog_landscape;
+static unsigned dialog_width,dialog_height,dialog_ended;
+static intptr_t property_get(uintptr_t h,int index){assert(h==44 && index==-21);return dialog_data;}
+static intptr_t property_set(uintptr_t h,int index,intptr_t data){assert(h==44 && index==-21);dialog_data=data;return 0;}
+static BOOL property_end(uintptr_t h,intptr_t result){assert(h==44);dialog_ended=(unsigned)result;return 1;}
+static intptr_t property_send(uintptr_t h,int id,unsigned msg,uintptr_t w,intptr_t l){
+  assert(h==44 && id==100);(void)l;
+  if(msg==0x14e){dialog_paper=(unsigned)w;return 0;}if(msg==0x147)return dialog_paper;
+  assert(msg==0x143);return 0;
+}
+static BOOL property_set_int(uintptr_t h,int id,unsigned value,BOOL sign){
+  assert(h==44 && !sign);if(id==103)dialog_copies=value;else if(id==104)dialog_width=value;else {assert(id==105);dialog_height=value;}return 1;
+}
+static unsigned property_get_int(uintptr_t h,int id,BOOL *ok,BOOL sign){
+  assert(h==44 && !sign);*ok=1;return id==103?dialog_copies:id==104?dialog_width:dialog_height;
+}
+static BOOL property_check(uintptr_t h,int first,int last,int which){assert(h==44 && first==101 && last==102);dialog_landscape=which==102;return 1;}
+static unsigned property_checked(uintptr_t h,int id){assert(h==44 && id==102);return dialog_landscape;}
+static intptr_t property_dialog(void *instance,const void *bytes,uintptr_t parent,property_callback callback,intptr_t context){
+  (void)parent;assert(!instance);const uint8_t *b=bytes;assert(w32_u16(b+8)==13 && w32_u16(b+14)==250);
+  dialog_data=0;dialog_ended=0;assert(callback(44,0x110,0,context)==1);
+  if(dialog_result==1){dialog_paper=2;assert(callback(44,0x111,100|(1u<<16),0));dialog_copies=2;dialog_landscape=1;}
+  assert(callback(44,0x111,dialog_result,0) && dialog_ended==dialog_result);return dialog_ended;
+}
+void *W32API LoadLibraryA(const char *name){return !strcmp(name,"user32.dll")?(void *)1:unused_LoadLibraryA(name);}
+void *W32API GetProcAddress(void *module,const char *name){
+  (void)module;
+#define PROC(n,f) if(!strcmp(name,n))return (void *)f
+  PROC("DialogBoxIndirectParamA",property_dialog);PROC("SendDlgItemMessageA",property_send);
+  PROC("SetDlgItemInt",property_set_int);PROC("GetDlgItemInt",property_get_int);
+  PROC("CheckRadioButton",property_check);PROC("IsDlgButtonChecked",property_checked);
+  PROC("EndDialog",property_end);PROC("GetWindowLongA",property_get);PROC("SetWindowLongA",property_set);
+#undef PROC
+  return 0;
+}
 DWORD W32API GetFullPathNameA(const char *s, DWORD n, char *out, char **file) {
   (void)file;
   unsigned len = (unsigned)strlen(s);
@@ -58,6 +123,13 @@ void *W32API CreateFileA(const char *name, DWORD access, DWORD sharing,
   (void)flags;
   (void)template;
   char path[1024];
+  unsigned id=0;char leaf[32];
+  if(snapshot_armed && !strncmp(name,CP_ROOT,strlen(CP_ROOT)) &&
+     sscanf(name+strlen(CP_ROOT),"/j%u/%31s",&id,leaf)==2 && id<=CP_JOBS){
+    if(!strcmp(leaf,"details"))snapshot_details_reads[id]++;
+    if(!strcmp(leaf,"type"))snapshot_type_reads[id]++;
+    else id=0;
+  }
   if (!host_path(path, name)) {
     last_error = 2;
     return (void *)(intptr_t)-1;
@@ -72,12 +144,17 @@ void *W32API CreateFileA(const char *name, DWORD access, DWORD sharing,
     host_error();
     return (void *)(intptr_t)-1;
   }
-  return (void *)(uintptr_t)(fd + 1);
+  void *handle=(void *)(uintptr_t)(fd+1);
+  if(snapshot_armed && id){snapshot_type_handle=handle;snapshot_type_id=id;}
+  return handle;
 }
 BOOL W32API ReadFile(void *h, void *out, DWORD n, DWORD *got, void *ov) {
   (void)ov;
   ssize_t result = read((int)(uintptr_t)h - 1, out, n);
   *got = result < 0 ? 0 : (DWORD)result;
+  if(snapshot_armed && h==snapshot_type_handle){
+    snapshot_type_handle=0;snapshot_metadata(snapshot_type_id,!snapshot_shrink);
+  }
   return result >= 0;
 }
 BOOL W32API WriteFile(void *h, const void *in, DWORD n, DWORD *put, void *ov) {
@@ -92,7 +169,8 @@ BOOL W32API FlushFileBuffers(void *h) { return !fsync((int)(uintptr_t)h - 1); }
 BOOL W32API CloseHandle(void *h) { return close((int)(uintptr_t)h - 1) == 0; }
 BOOL W32API DeleteFileA(const char *p) {
   char path[1024];
-  return host_path(path, p) && unlink(path) == 0;
+  if(host_path(path,p) && !unlink(path))return 1;
+  host_error();return 0;
 }
 BOOL W32API RemoveDirectoryA(const char *p) {
   char path[1024];
@@ -128,17 +206,155 @@ static void load_job(unsigned id, struct cp_job *job) {
 }
 static void discard_job(unsigned id) {
   char p[1024];
-  const char *files[] = {"job", "data", "ctl", "job.tmp"};
-  for (unsigned i = 0; i < 4; i++) {
+  const char *files[] = {"job", "data", "ctl", "job.tmp", "owner", "type", "render", "render.tmp", "details", "network-key"};
+  for (unsigned i = 0; i < sizeof(files)/sizeof(files[0]); i++) {
     snprintf(p, sizeof(p), "%s/j%03u/%s", root, id, files[i]);
     unlink(p);
   }
   snprintf(p, sizeof(p), "%s/j%03u", root, id);
   assert(!rmdir(p));
 }
+static void snapshot_string(const void *value,const char *expected,int wide,
+                            const uint8_t *buffer,DWORD bytes){
+  const uint8_t *p=value;unsigned n=(unsigned)strlen(expected)+1,unit=wide?2:1;
+  assert(p>=buffer && p<=buffer+bytes && n*unit<=(size_t)(buffer+bytes-p));
+  for(unsigned i=0;i<n;i++){assert(p[i*unit]==(uint8_t)expected[i]);if(wide)assert(!p[i*unit+1]);}
+}
+static void job_snapshot_case(unsigned scenario){
+  int wide=scenario&1,enumerate=(scenario>>1)&1;unsigned level=1+((scenario>>2)&1);
+  snapshot_shrink=(scenario>>3)&1;
+  void *handle;assert(OpenPrinterA("PostScript",&handle,0));
+  unsigned ids[2],count=enumerate?2:1;
+  DOC_INFO_1A doc={"Snapshot",0,"RAW"};
+  for(unsigned i=0;i<count;i++){
+    ids[i]=StartDocPrinterA(handle,1,&doc);assert(ids[i] && EndDocPrinter(handle));
+    snapshot_metadata(ids[i],snapshot_shrink);
+  }
+  DWORD needed=0,returned=0;
+#define SNAP_QUERY(out,cap) (enumerate ? (wide ? EnumJobsW(handle,0,2,level,out,cap,&needed,&returned) : EnumJobsA(handle,0,2,level,out,cap,&needed,&returned)) : (wide ? GetJobW(handle,ids[0],level,out,cap,&needed) : GetJobA(handle,ids[0],level,out,cap,&needed)))
+  assert(!SNAP_QUERY(0,0) && last_error==122 && needed);
+  DWORD capacity=needed;
+  uint8_t *buffer=malloc(capacity+1024);assert(buffer);memset(buffer,0xa5,capacity+1024);
+  snapshot_armed=1;
+  assert(SNAP_QUERY(buffer,capacity));snapshot_armed=0;
+  assert(needed==capacity && (!enumerate || returned==count));
+  for(unsigned i=capacity;i<capacity+1024;i++)assert(buffer[i]==0xa5);
+  char user[64]={0},machine[64]={0};
+  if(snapshot_shrink){memset(user,'U',63);memset(machine,'M',63);}
+  unsigned record=level==1?sizeof(JOB_INFO_1A):sizeof(JOB_INFO_2A);
+  for(unsigned i=0;i<count;i++){
+    assert(snapshot_details_reads[ids[i]]==1 && snapshot_type_reads[ids[i]]==1);
+    JOB_INFO_1A *one=(void *)(buffer+i*record);JOB_INFO_2A *two=(void *)one;
+    assert(one->JobId==ids[i]);
+    snapshot_string(one->pMachineName,machine,wide,buffer,capacity);
+    snapshot_string(one->pUserName,user,wide,buffer,capacity);
+    snapshot_string(level==1?one->pDatatype:two->pDatatype,snapshot_shrink?"EMF":"RAW",wide,buffer,capacity);
+    assert((level==1?one->TotalPages:two->TotalPages)==(snapshot_shrink?19u:0u));
+    if(level==2){
+      snapshot_string(two->pNotifyName,user,wide,buffer,capacity);
+      assert((uint8_t *)two->pDevMode>=buffer && (uint8_t *)two->pDevMode+(wide?220:156)<=buffer+capacity);
+    }
+    discard_job(ids[i]);
+  }
+  free(buffer);assert(ClosePrinter(handle));
+#undef SNAP_QUERY
+  puts("PASS exact-buffer GetJob/EnumJobs metadata and datatype snapshot");
+}
+/* Independent physical sizes: never reconstruct paper from raster pixels. */
+static void paper_replay_matrix(const struct cp_config *config) {
+  const unsigned papers[][5]={{9,595,842,20990,29704},{1,612,792,21590,27940},{5,612,1008,21590,35560},
+                              {0,577,811,20355,28610},{0,144,145,5080,5115},{0,2447,2448,86325,86360}};
+  const unsigned printers[]={1,2,0};
+  for(unsigned driver=0;driver<3;driver++)for(unsigned paper=0;paper<6;paper++)for(unsigned initial=0;initial<2;initial++){
+    if(paper>=4 && driver!=1)continue; /* extreme custom sizes: text has bounded output */
+    unsigned printer=printers[driver];
+    uint8_t mode[156]={0};w32_put16(mode+36,156);w32_put32(mode+40,paper>=3?13:3);
+    w32_put16(mode+44,initial+1);w32_put16(mode+46,papers[paper][0]);
+    if(paper>=3){w32_put16(mode+48,(papers[paper][2]*254+36)/72);w32_put16(mode+50,(papers[paper][1]*254+36)/72);}
+    HDC dc=CreateDCA(0,config->printers[printer].name,0,mode);
+    if(!driver && paper==3){assert(!dc && last_error==50);continue;}
+    assert(dc);
+    DOCINFOA info={sizeof(info),"Paper matrix",0,"EMF",0};
+    unsigned id=(unsigned)StartDocA(dc,&info);assert(id>0);
+    for(unsigned page=0;page<2;page++){
+      unsigned landscape=initial^page;
+      if(page){w32_put16(mode+44,landscape+1);assert(ResetDCA(dc,mode)==dc);}
+      unsigned w=papers[paper][landscape?2:1],h=papers[paper][landscape?1:2];
+      assert(GetDeviceCaps(dc,4)==(int)((w*254+360)/720) && GetDeviceCaps(dc,6)==(int)((h*254+360)/720));
+      assert(StartPage(dc)==1);
+      if(driver==1)assert(TextOutA(dc,0,0,"Matrix",6));
+      else assert(SetPixel(dc,0,0,0)!=CLR_INVALID);
+      assert(EndPage(dc)==1);
+    }
+    assert(EndDoc(dc)==1 && DeleteDC(dc));
+    char path[1024];snprintf(path,sizeof(path),"%s/j%03u/data",root,id);
+    FILE *f=fopen(path,"rb");assert(f);uint8_t header[88];
+    for(unsigned page=0;page<2;page++){
+      unsigned landscape=initial^page,w=papers[paper][landscape?2:1],h=papers[paper][landscape?1:2];
+      long start=ftell(f);assert(start>=0 && fread(header,1,88,f)==88);
+      assert(w32_u32(header+32)==papers[paper][landscape?4:3]);
+      assert(w32_u32(header+36)==papers[paper][landscape?3:4]);
+      assert((w32_u32(header+32)*72+1270)/2540==w && (w32_u32(header+36)*72+1270)/2540==h);
+      assert(w32_u32(header+72)==w*4/3 && w32_u32(header+76)==h*4/3);
+      assert(!fseek(f,start+(long)w32_u32(header+48),SEEK_SET));
+    }
+    assert(fgetc(f)==EOF && !fclose(f));
+    struct cp_job job;
+    if(driver==2){
+      /* Exercise complete PS replay without thousands of unrelated durable
+       * delivery checkpoints for each RGB page. PCL goes through the worker. */
+      assert(!cp_emf_replay(path,config->printers[printer].port,CP_POSTSCRIPT,&config->printers[printer].page));
+      discard_job(id);
+    }else{
+      for(unsigned step=0;step<2000 && !cp_job_read(root,id,&job);step++)assert(cp_service_step(root)>=0);
+      assert(cp_job_read(root,id,&job)<0);
+    }
+    f=fopen(config->printers[printer].port,"rb");assert(f);char prefix[128]={0};
+    assert(fread(prefix,1,sizeof(prefix)-1,f)>10 && !fclose(f));
+    char expected[32];snprintf(expected,sizeof(expected),"\033&l%uO\033&l%uA",initial,paper==0?26:paper==1?2:3);
+    if(!driver)assert(strstr(prefix,expected));
+    else if(driver==1)assert(!strcmp(prefix,"Matrix\r\n\fMatrix\r\n\f"));
+    else {snprintf(expected,sizeof(expected),"/PageSize [%u %u]",papers[paper][initial?2:1],papers[paper][initial?1:2]);assert(strstr(prefix,expected));}
+    assert(!unlink(config->printers[printer].port));
+  }
+  puts("PASS A4/Letter/Legal/custom portrait/landscape CreateDC, physical caps, ResetDC, text/raster EMF and end-to-end PCL/text/PostScript replay");
+}
+static void win32_port_changes(struct cp_config *config){
+  for(unsigned wide=0;wide<2;wide++)for(unsigned level=2;level<=5;level+=3){
+    store_config(config);void *handle=NULL;assert(OpenPrinterA("PostScript",&handle,0));
+    char payload[2300],actual[2300],next[CP_PATH];memset(payload,'W',sizeof(payload));
+    snprintf(next,sizeof(next),"%s/win32-next",root);
+    DOC_INFO_1A doc={"Win32 port change",0,"RAW"};unsigned id=StartDocPrinterA(handle,1,&doc);DWORD put;
+    assert(id && WritePrinter(handle,payload,sizeof(payload),&put) && put==sizeof(payload) && EndDocPrinter(handle));
+    assert(cp_service_step(root)==1);struct cp_job job;
+    assert(!cp_job_read(root,id,&job) && job.offset==1024);
+    assert(!cp_job_control(root,id,CP_PAUSE) && !cp_service_step(root));
+    if(wide){
+      WCHAR port[CP_PATH];for(unsigned i=0;i<=strlen(next);i++)port[i]=(unsigned char)next[i];
+      PRINTER_INFO_2W p2={.pPortName=port};PRINTER_INFO_5W p5={.pPortName=port};
+      assert(SetPrinterW(handle,level,level==2?(void *)&p2:(void *)&p5,0));
+    }else{
+      PRINTER_INFO_2A p2={.pPortName=next};PRINTER_INFO_5A p5={.pPortName=next};
+      assert(SetPrinterA(handle,level,level==2?(void *)&p2:(void *)&p5,0));
+    }
+    struct cp_config saved;assert(!cp_config_load(root,&saved) && !strcmp(saved.printers[0].port,next));
+    assert(!cp_job_control(root,id,CP_RESUME));
+    for(unsigned step=0;step<10 && !cp_job_read(root,id,&job);step++)assert(cp_service_step(root)>=0);
+    assert(cp_job_read(root,id,&job)<0 && access(next,F_OK)<0);
+    FILE *f=fopen(config->printers[0].port,"rb");
+    assert(f && fread(actual,1,sizeof(actual),f)==sizeof(actual) && fgetc(f)==EOF && !fclose(f) && !memcmp(actual,payload,sizeof(actual)));
+    assert(!unlink(config->printers[0].port));
+    id=StartDocPrinterA(handle,1,&doc);
+    assert(id && WritePrinter(handle,"new",3,&put) && EndDocPrinter(handle) && ClosePrinter(handle));
+    assert(cp_service_step(root)==1 && cp_job_read(root,id,&job)<0);
+    f=fopen(next,"rb");assert(f && fread(actual,1,4,f)==3 && !memcmp(actual,"new",3) && !fclose(f) && !unlink(next));
+  }
+  store_config(config);
+  puts("PASS SetPrinterA/W levels 2/5 preserve old partial routes while subsequent jobs use the new port");
+}
 int main(int argc, char **argv) {
   setbuf(stdout, 0);
-  assert(argc == 2);
+  assert(argc == 2 || argc == 3);
   assert(strlen(argv[1]) < sizeof(root));
   strcpy(root, argv[1]);
   assert(!mkdir(root, 0700));
@@ -157,6 +373,11 @@ int main(int argc, char **argv) {
   c.printers[2].driver = CP_TEXT;
   strcpy(c.printers[2].name, "Text");
   store_config(&c);
+  if(argc==3){
+    job_snapshot_case((unsigned)atoi(argv[2]));
+    char p[1024];snprintf(p,sizeof(p),"%s/printers",root);assert(!unlink(p) && !rmdir(root));
+    test_reset();return 0;
+  }
   DWORD needed = 0, returned = 9;
   assert(!EnumPrintersA(PRINTER_ENUM_LOCAL, 0, 2, 0, 0, &needed, &returned));
   assert(last_error == 122 && returned == 0 &&
@@ -206,10 +427,56 @@ int main(int argc, char **argv) {
   void *handle;
   assert(!OpenPrinterA("Missing", &handle, 0) && !handle);
   assert(OpenPrinterA("PostScript", &handle, 0));
+
+  assert(DeviceCapabilitiesA("PostScript",0,2,0,0)==3);
+  uint16_t paper_ids[3];assert(DeviceCapabilitiesA("PostScript",0,2,paper_ids,0)==3);
+  assert(paper_ids[0]==1 && paper_ids[1]==5 && paper_ids[2]==9);
+  assert(DeviceCapabilitiesA("PostScript",0,8,0,0)==156 && DeviceCapabilitiesA("PostScript",0,10,0,0)==0x401);
+  assert(DeviceCapabilitiesA("PostScript",0,7,0,0)==0 && DeviceCapabilitiesA("PostScript",0,18,0,0)==99);
+  uint16_t bin=0;assert(DeviceCapabilitiesA("PostScript",0,6,&bin,0)==1 && bin==7);
+  char bins[24];assert(DeviceCapabilitiesA("PostScript",0,12,bins,0)==1 && !strcmp(bins,"Automatic"));
+  WCHAR caps_name[]={'P','o','s','t','S','c','r','i','p','t',0},paper_names[192];
+  assert(DeviceCapabilitiesW(caps_name,0,16,paper_names,0)==3 && paper_names[0]=='L' && paper_names[128]=='A');
+  assert(DeviceCapabilitiesA("Missing",0,2,0,0)==-1);
+  uint8_t devmode[156],merged[156];assert(DocumentPropertiesA(0,handle,0,0,0,0)==156);
+  assert(DocumentPropertiesA(0,handle,0,devmode,0,2)==1 && w32_u16(devmode+36)==156);
+  w32_put32(devmode+40,0x101);w32_put16(devmode+44,2);w32_put16(devmode+54,3);
+  assert(DocumentPropertiesA(0,handle,0,merged,devmode,10)==1);
+  assert(w32_u16(merged+44)==2 && w32_u16(merged+54)==3);
+  memset(merged,0xa5,sizeof(merged));assert(DocumentPropertiesA(0,handle,0,merged,0,6)==2);
+  for(unsigned i=0;i<sizeof(merged);i++)assert(merged[i]==0xa5);
+  dialog_result=1;assert(DocumentPropertiesA(0,handle,0,merged,0,6)==1);
+  assert(w32_u16(merged+44)==2 && w32_u16(merged+46)==9 && w32_u16(merged+54)==2);
+  dialog_result=2;assert(!PrinterProperties(0,handle));
+  assert(!GetPrinterDriverA(handle,0,2,0,0,&needed) && last_error==122);
+  buf=malloc(needed);assert(buf);DWORD driver_size=needed;
+  assert(!GetPrinterDriverA(handle,0,2,buf,needed-1,&needed) && needed==driver_size);
+  assert(GetPrinterDriverA(handle,0,2,buf,driver_size,&needed));
+  assert(!strcmp(((DRIVER_INFO_2A *)buf)->pName,"CiukiOS native") && strstr(((DRIVER_INFO_2A *)buf)->pDriverPath,"gdi32.dll"));free(buf);
+  assert(!GetPrinterDriverW(handle,0,1,0,0,&needed) && last_error==122);buf=malloc(needed);assert(buf);
+  assert(GetPrinterDriverW(handle,0,1,buf,needed,&needed) && ((DRIVER_INFO_1W *)buf)->pName[0]=='C');free(buf);
+  for(unsigned level=3;level<=5;level+=2){
+    assert(!GetPrinterDriverA(handle,0,level,0,0,&needed) && last_error==122);
+    buf=malloc(needed);assert(GetPrinterDriverA(handle,0,level,buf,needed,&needed));
+    if(level==3){DRIVER_INFO_3A *d=buf;assert(!strcmp(d->pDefaultDataType,"RAW") && !d->pDependentFiles[0] && !d->pDependentFiles[1]);}
+    else assert(((DRIVER_INFO_5A *)buf)->dwDriverVersion==0x100);
+    free(buf);
+  }
+  puts("PASS printer capabilities, ANSI/Unicode driver records, exact buffers and DEVMODE merge");
   assert(!GetPrinterA(handle, 2, 0, 0, &needed) && last_error == 122);
   buf = malloc(needed);
   assert(GetPrinterA(handle, 2, buf, needed, &needed));
   assert(((PRINTER_INFO_2A *)buf)->Attributes & PRINTER_ATTRIBUTE_DEFAULT);
+  PRINTER_INFO_4A offline={.Attributes=PRINTER_ATTRIBUTE_WORK_OFFLINE};
+  assert(SetPrinterA(handle,4,&offline,0));assert(GetPrinterA(handle,2,buf,needed,&needed));
+  assert((((PRINTER_INFO_2A *)buf)->Attributes&PRINTER_ATTRIBUTE_WORK_OFFLINE) && (((PRINTER_INFO_2A *)buf)->Status&0x80));
+  assert(cp_printer_is_offline(root,0)==1);offline.Attributes=0;assert(SetPrinterA(handle,4,&offline,0));
+  assert(!cp_printer_is_offline(root,0));
+  assert(GetPrinterA(handle,2,buf,needed,&needed));
+  PRINTER_INFO_2A *settings=buf;assert(settings->pDevMode);
+  w32_put16((uint8_t *)settings->pDevMode+54,2);assert(SetPrinterA(handle,2,settings,0));
+  assert(DocumentPropertiesA(0,handle,0,devmode,0,2)==1 && w32_u16(devmode+54)==2);
+  w32_put16((uint8_t *)settings->pDevMode+54,1);assert(SetPrinterA(handle,2,settings,0));
   assert(SetDefaultPrinterA("PCL"));
   assert(!cp_printer_pause(root, 0, 1));
   assert(GetPrinterA(handle, 2, buf, needed, &needed));
@@ -218,7 +485,7 @@ int main(int argc, char **argv) {
   assert(!cp_printer_pause(root, 0, 0));
   assert(SetDefaultPrinterA("PostScript"));
   free(buf);
-  DOC_INFO_1A doc = {"RAW test", 0, "EMF"};
+  DOC_INFO_1A doc = {"RAW test", 0, "unsupported"};
   assert(!StartDocPrinterA(handle, 1, &doc) && last_error == 1804);
   doc.pDatatype = "RAW";
   unsigned id = StartDocPrinterA(handle, 1, &doc);
@@ -231,7 +498,7 @@ int main(int argc, char **argv) {
   assert(EndPagePrinter(handle));
   assert(EndDocPrinter(handle));
   struct cp_job job;
-  load_job(id, &job);
+  assert(spool_rings>0);load_job(id, &job);
   assert(job.magic == CP_JOB_MAGIC && job.bytes == 3 &&
          !strcmp(job.title, "RAW test"));
   assert(!EnumJobsA(handle, 0, 10, 1, 0, 0, &needed, &returned) &&
@@ -242,6 +509,15 @@ int main(int argc, char **argv) {
   assert(((JOB_INFO_1A *)buf)->JobId == id &&
          !strcmp(((JOB_INFO_1A *)buf)->pDocument, "RAW test"));
   free(buf);
+  assert(!GetJobA(handle,id,2,0,0,&needed) && last_error==122);
+  void *fulljob=malloc(needed);assert(fulljob);
+  assert(!GetJobA(handle,id,2,fulljob,needed-1,&needed) && last_error==122);
+  assert(GetJobA(handle,id,2,fulljob,needed,&needed));JOB_INFO_2A *j2=fulljob;
+  assert(j2->JobId==id && j2->Size==3 && j2->TotalPages==1 && j2->Submitted.wYear>=2026);
+  assert(!strcmp(j2->pDatatype,"RAW") && !strcmp(j2->pUserName,"User") && j2->pDevMode);
+  free(fulljob);
+  assert(!GetJobW(handle,id,2,0,0,&needed) && last_error==122);fulljob=malloc(needed);
+  assert(GetJobW(handle,id,2,fulljob,needed,&needed) && ((JOB_INFO_2W *)fulljob)->pDocument[0]=='R');free(fulljob);
   assert(SetJobA(handle, id, 0, 0, JOB_CONTROL_PAUSE));
   char path[1024];
   snprintf(path, sizeof(path), "%s/j%03u/ctl", root, id);
@@ -275,12 +551,20 @@ int main(int argc, char **argv) {
   HDC dc = CreateDCA("WINSPOOL", "PostScript", 0, 0);
   assert(dc && GetDeviceCaps(dc, 2) == 2 && GetDeviceCaps(dc, 8) == 816 &&
          GetDeviceCaps(dc, 88) == 96);
+
+  uint8_t reset_mode[156]={0};w32_put16(reset_mode+36,156);w32_put32(reset_mode+40,1);w32_put16(reset_mode+44,2);
+  assert(SetTextColor(dc,RGB(255,0,0))!=CLR_INVALID);assert(SaveDC(dc)>0);
+  assert(ResetDCA(dc,reset_mode)==dc && GetDeviceCaps(dc,8)==1056);
+  assert(GetTextColor(dc)==0 && !RestoreDC(dc,-1));
+  w32_put16(reset_mode+44,0);assert(!ResetDCA(dc,reset_mode) && GetDeviceCaps(dc,8)==1056);
+  w32_put16(reset_mode+44,1);assert(ResetDCA(dc,reset_mode)==dc && GetDeviceCaps(dc,8)==816);
   DOCINFOA info = {sizeof(info), "GDI page", 0, 0, 0};
   assert(StartPage(dc) == -1);
   id = (unsigned)StartDocA(dc, &info);
   assert(id > 0);
   assert(StartPage(dc) == 1);
   assert(SetPixel(dc, 0, 0, 0) != CLR_INVALID);
+  assert(!ResetDCA(dc,reset_mode) && last_error==1906);
   assert(EndDoc(dc) == -1);
   assert(EndPage(dc) == 1);
   assert(EndDoc(dc) == 1);
@@ -305,16 +589,24 @@ int main(int argc, char **argv) {
   snprintf(path, sizeof(path), "%s/j%03u/data", root, id);
   f = fopen(path, "rb");
   assert(f);
-  char pcl[80] = {0};
-  assert(fread(pcl, 1, sizeof(pcl) - 1, f) > 20);
-  fclose(f);
-  assert(strstr(pcl, "\033&l2A\033&l0O"));
-  assert(strstr(pcl, "\033*t100R\033*r850S\033*r1A\033*b0M\033*b107W"));
-  assert(job.bytes ==
-         (uint32_t)(strlen("\033E\033&l2A\033&l0O\033*t100R\033*r850S\033*"
-                           "r1A\033*b0M") +
-                    1100 * (strlen("\033*b107W") + 107) + strlen("\033*rB\f")));
-  discard_job(id);
+  uint8_t emf_header[88];
+  assert(fread(emf_header,1,sizeof(emf_header),f)==sizeof(emf_header));fclose(f);
+  assert(w32_u32(emf_header)==1 && w32_u32(emf_header+40)==0x464d4520u);
+  assert(w32_u32(emf_header+48)==job.bytes && w32_u32(emf_header+52)==3);
+  for(unsigned step=0;step<1000 && !cp_job_read(root,id,&job);step++)assert(cp_service_step(root)>=0);
+  assert(cp_job_read(root,id,&job)<0);
+  f=fopen(c.printers[1].port,"rb");assert(f);char pcl[100]={0};assert(fread(pcl,1,sizeof(pcl)-1,f)>20);fclose(f);
+  assert(strstr(pcl,"\033*t75R") && strstr(pcl,"\033*r1A"));assert(!unlink(c.printers[1].port));
+  uint8_t legal_mode[156]={0};w32_put16(legal_mode+36,156);w32_put32(legal_mode+40,2);w32_put16(legal_mode+46,5);
+  dc=CreateDCA(0,"PCL",0,legal_mode);assert(dc);id=(unsigned)StartDocA(dc,&info);
+  assert(id>0 && StartPage(dc)==1 && SetPixel(dc,0,0,0)!=CLR_INVALID && EndPage(dc)==1 && EndDoc(dc)==1 && DeleteDC(dc));
+  snprintf(path,sizeof(path),"%s/j%03u/data",root,id);f=fopen(path,"rb");assert(f);
+  assert(fread(emf_header,1,88,f)==88 && w32_u32(emf_header+52)==4);fclose(f);
+  for(unsigned step=0;step<2000 && !cp_job_read(root,id,&job);step++)assert(cp_service_step(root)>=0);
+  assert(cp_job_read(root,id,&job)<0);assert(!unlink(c.printers[1].port));
+  puts("PASS tiled Legal EMF page replays within existing player limits");
+  paper_replay_matrix(&c);
+  win32_port_changes(&c);
   dc = CreateDCA("WINSPOOL", "PostScript", 0, 0);
   assert(dc);
   assert(StartDocA(dc, &info) > 0);
@@ -329,11 +621,12 @@ int main(int argc, char **argv) {
   snprintf(path, sizeof(path), "%s/j%03u/data", root, id);
   f = fopen(path, "rb");
   assert(f);
-  char text[64] = {0};
-  assert(fread(text, 1, sizeof(text) - 1, f) == 15);
-  assert(!strcmp(text, "Hello\r\nWorld\r\n\f"));
-  fclose(f);
-  discard_job(id);
+  assert(fread(emf_header,1,88,f)==88 && w32_u32(emf_header+40)==0x464d4520);fclose(f);
+  for(unsigned step=0;step<1000;step++){int progress=cp_service_step(root);assert(progress>=0);if(!progress)break;}
+  f=fopen(c.printers[2].port,"rb");assert(f);char text[64]={0};
+  assert(fread(text,1,sizeof(text)-1,f)==15 && !strcmp(text,"Hello\r\nWorld\r\n\f"));fclose(f);
+  assert(cp_job_read(root,id,&job)<0);
+  assert(!unlink(c.printers[2].port));
   assert(OpenPrinterA("PostScript", &handle, 0));
   doc.pOutputFile = "C:\\Documents\\file.prn";
   id = StartDocPrinterA(handle, 1, &doc);
@@ -358,11 +651,17 @@ int main(int argc, char **argv) {
   WCHAR device[] = {'P', 'o', 's', 't', 'S', 'c', 'r', 'i', 'p', 't', 0};
   dc = CreateDCW(0, device, 0, mode_w);
   assert(dc && GetDeviceCaps(dc, 8) == 1056);
+  assert(ResetDCW(dc,mode_w)==dc && GetDeviceCaps(dc,8)==1056);
   id = (unsigned)StartDocA(dc, &info);
   assert(id > 0 && EndDoc(dc) == 1 && DeleteDC(dc));
   load_job(id, &job);
   assert(job.page.copies == 3 && job.page.landscape == 1);
   discard_job(id);
+  c.printers[3]=c.printers[1];strcpy(c.printers[3].name,"Network Laser");strcpy(c.printers[3].port,"\\\\server\\printer");store_config(&c);
+  assert(!EnumPrintersA(PRINTER_ENUM_CONNECTIONS,0,4,0,0,&needed,&returned) && last_error==122);
+  buf=malloc(needed);assert(EnumPrintersA(PRINTER_ENUM_CONNECTIONS,0,4,buf,needed,&needed,&returned) && returned==1);
+  assert(((PRINTER_INFO_4A *)buf)->Attributes&PRINTER_ATTRIBUTE_NETWORK);free(buf);
+  assert(OpenPrinterA("\\\\server\\printer",&handle,0));assert(ClosePrinter(handle));
   c.printers[0].page.landscape = 1;
   c.printers[0].page.left = 700;
   assert(cp_page_valid(&c.printers[0].page));

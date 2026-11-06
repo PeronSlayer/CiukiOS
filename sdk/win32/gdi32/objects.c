@@ -182,15 +182,7 @@ static void state_refs(struct dc_state *s, int delta) {
   gdi_ref(s->bitmap, delta);
   gdi_ref(s->palette, delta);
 }
-static HDC new_dc(int memory, const struct w32_dib *surface) {
-  HDC h;
-  struct object *o = gdi_new(memory ? GDI_MEMDC : GDI_DC, &h);
-  if (!o)
-    return 0;
-  struct dc *d = &o->u.dc;
-  d->memory = memory;
-  if (surface)
-    d->surface = *surface;
+static void dc_defaults(struct dc *d) {
   d->s = (struct dc_state){.pen = stock_handle(7),
                            .brush = stock_handle(0),
                            .font = stock_handle(13),
@@ -208,6 +200,23 @@ static HDC new_dc(int memory, const struct w32_dib *surface) {
                            .map = MM_TEXT,
                            .window_ext = {1, 1},
                            .viewport_ext = {1, 1}};
+}
+void gdi_dc_reset_state(struct dc *d) {
+  gdi_path_free(d);state_refs(&d->s,-1);gdi_region_free(&d->s.clip);
+  while(d->saved){struct saved *s=d->saved;d->saved=s->next;state_refs(&s->state,-1);
+    gdi_region_free(&s->state.clip);gdi_path_destroy(s->path);gdi_free(s,sizeof(*s));}
+  d->level=0;dc_defaults(d);
+}
+static HDC new_dc(int memory, const struct w32_dib *surface) {
+  HDC h;
+  struct object *o = gdi_new(memory ? GDI_MEMDC : GDI_DC, &h);
+  if (!o)
+    return 0;
+  struct dc *d = &o->u.dc;
+  d->memory = memory;
+  if (surface)
+    d->surface = *surface;
+  dc_defaults(d);
   return h;
 }
 HDC W32API CreateCompatibleDC(HDC ref) {

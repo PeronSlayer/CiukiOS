@@ -38,6 +38,7 @@ BOOL W32API UpdateColors(HDC);
 BOOL W32API GetCharWidthFloatA(HDC,unsigned,unsigned,float *);
 BOOL W32API GetCharABCWidthsFloatA(HDC,unsigned,unsigned,void *);
 HDC W32API ResetDCA(HDC,const void *);
+HDC W32API ResetDCW(HDC,const void *);
 int W32API ExtEscape(HDC,int,int,const char *,int,char *);
 int W32API DrawEscape(HDC,int,int,const char *);
 int W32API Escape(HDC,int,int,const char *,void *);

@@ -3,6 +3,80 @@
 #define CIUKI_W32_PRINTING_H
 #include "gdi32.h"
 typedef struct {
+  char *pName;
+} DRIVER_INFO_1A;
+typedef struct {
+  WCHAR *pName;
+} DRIVER_INFO_1W;
+typedef struct {
+  DWORD cVersion;
+  char *pName;
+  char *pEnvironment;
+  char *pDriverPath;
+  char *pDataFile;
+  char *pConfigFile;
+} DRIVER_INFO_2A;
+typedef struct {
+  DWORD cVersion;
+  WCHAR *pName;
+  WCHAR *pEnvironment;
+  WCHAR *pDriverPath;
+  WCHAR *pDataFile;
+  WCHAR *pConfigFile;
+} DRIVER_INFO_2W;
+typedef struct {
+  DWORD cVersion;
+  char *pName;
+  char *pEnvironment;
+  char *pDriverPath;
+  char *pDataFile;
+  char *pConfigFile;
+  char *pHelpFile;
+  char *pDependentFiles;
+  char *pMonitorName;
+  char *pDefaultDataType;
+} DRIVER_INFO_3A;
+typedef struct {
+  DWORD cVersion;
+  WCHAR *pName;
+  WCHAR *pEnvironment;
+  WCHAR *pDriverPath;
+  WCHAR *pDataFile;
+  WCHAR *pConfigFile;
+  WCHAR *pHelpFile;
+  WCHAR *pDependentFiles;
+  WCHAR *pMonitorName;
+  WCHAR *pDefaultDataType;
+} DRIVER_INFO_3W;
+typedef struct {
+  DWORD cVersion;
+  char *pName;
+  char *pEnvironment;
+  char *pDriverPath;
+  char *pDataFile;
+  char *pConfigFile;
+  DWORD dwDriverAttributes;
+  DWORD dwConfigVersion;
+  DWORD dwDriverVersion;
+} DRIVER_INFO_5A;
+typedef struct {
+  DWORD cVersion;
+  WCHAR *pName;
+  WCHAR *pEnvironment;
+  WCHAR *pDriverPath;
+  WCHAR *pDataFile;
+  WCHAR *pConfigFile;
+  DWORD dwDriverAttributes;
+  DWORD dwConfigVersion;
+  DWORD dwDriverVersion;
+} DRIVER_INFO_5W;
+BOOL W32API GetPrinterDriverA(void *, char *, DWORD, void *, DWORD, DWORD *);
+BOOL W32API GetPrinterDriverW(void *, WCHAR *, DWORD, void *, DWORD, DWORD *);
+int W32API DeviceCapabilitiesA(const char *, const char *, uint16_t, void *, const void *);
+int W32API DeviceCapabilitiesW(const WCHAR *, const WCHAR *, uint16_t, void *, const void *);
+LONG W32API DocumentPropertiesA(DWORD, void *, const char *, void *, const void *, DWORD);
+LONG W32API DocumentPropertiesW(DWORD, void *, const WCHAR *, void *, const void *, DWORD);
+typedef struct {
   uint16_t wYear;
   uint16_t wMonth;
   uint16_t wDayOfWeek;
@@ -170,11 +244,63 @@ typedef struct {
   DWORD PagesPrinted;
   W32_PRINT_TIME Submitted;
 } JOB_INFO_1W;
+typedef struct {
+  DWORD JobId;
+  char *pPrinterName;
+  char *pMachineName;
+  char *pUserName;
+  char *pDocument;
+  char *pNotifyName;
+  char *pDatatype;
+  char *pPrintProcessor;
+  char *pParameters;
+  char *pDriverName;
+  void *pDevMode;
+  char *pStatus;
+  void *pSecurityDescriptor;
+  DWORD Status;
+  DWORD Priority;
+  DWORD Position;
+  DWORD StartTime;
+  DWORD UntilTime;
+  DWORD TotalPages;
+  DWORD Size;
+  W32_PRINT_TIME Submitted;
+  DWORD Time;
+  DWORD PagesPrinted;
+} JOB_INFO_2A;
+typedef struct {
+  DWORD JobId;
+  WCHAR *pPrinterName;
+  WCHAR *pMachineName;
+  WCHAR *pUserName;
+  WCHAR *pDocument;
+  WCHAR *pNotifyName;
+  WCHAR *pDatatype;
+  WCHAR *pPrintProcessor;
+  WCHAR *pParameters;
+  WCHAR *pDriverName;
+  void *pDevMode;
+  WCHAR *pStatus;
+  void *pSecurityDescriptor;
+  DWORD Status;
+  DWORD Priority;
+  DWORD Position;
+  DWORD StartTime;
+  DWORD UntilTime;
+  DWORD TotalPages;
+  DWORD Size;
+  W32_PRINT_TIME Submitted;
+  DWORD Time;
+  DWORD PagesPrinted;
+} JOB_INFO_2W;
 #define PRINTER_ENUM_DEFAULT 1u
 #define PRINTER_ENUM_LOCAL 2u
 #define PRINTER_ENUM_CONNECTIONS 4u
 #define PRINTER_ATTRIBUTE_DEFAULT 4u
 #define PRINTER_ATTRIBUTE_LOCAL 0x40u
+#define PRINTER_ATTRIBUTE_NETWORK 0x10u
+#define PRINTER_ATTRIBUTE_WORK_OFFLINE 0x400u
 #define PRINTER_CONTROL_PAUSE 1u
 #define PRINTER_CONTROL_RESUME 2u
 #define PRINTER_CONTROL_PURGE 3u
@@ -182,6 +308,7 @@ typedef struct {
 #define JOB_CONTROL_RESUME 2u
 #define JOB_CONTROL_CANCEL 3u
 #define JOB_CONTROL_DELETE 5u
+#define JOB_CONTROL_RESTART 4u
 #define JOB_STATUS_PAUSED 1u
 #define JOB_STATUS_ERROR 2u
 #define JOB_STATUS_PRINTING 0x10u
@@ -190,6 +317,11 @@ BOOL W32API EnumJobsA(void *, DWORD, DWORD, DWORD, void *, DWORD, DWORD *,
                       DWORD *);
 BOOL W32API EnumJobsW(void *, DWORD, DWORD, DWORD, void *, DWORD, DWORD *,
                       DWORD *);
+BOOL W32API GetJobA(void *, DWORD, DWORD, void *, DWORD, DWORD *);
+BOOL W32API GetJobW(void *, DWORD, DWORD, void *, DWORD, DWORD *);
+BOOL W32API PrinterProperties(DWORD, void *);
+LONG W32API AdvancedDocumentPropertiesA(DWORD, void *, const char *, void *, const void *);
+LONG W32API AdvancedDocumentPropertiesW(DWORD, void *, const WCHAR *, void *, const void *);
 BOOL W32API SetJobA(void *, DWORD, DWORD, void *, DWORD);
 BOOL W32API SetJobW(void *, DWORD, DWORD, void *, DWORD);
 BOOL W32API EnumPrintersA(DWORD, char *, DWORD, void *, DWORD, DWORD *,

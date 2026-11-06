@@ -16,7 +16,7 @@
 #define CP_MAX_BYTES (16u * 1024u * 1024u)
 enum cp_driver { CP_TEXT, CP_POSTSCRIPT, CP_PCL };
 enum cp_state { CP_QUEUED, CP_PAUSED, CP_PRINTING, CP_OFFLINE, CP_ERROR };
-enum cp_control { CP_PAUSE = 1, CP_RESUME, CP_CANCEL };
+enum cp_control { CP_PAUSE = 1, CP_RESUME, CP_CANCEL, CP_RESTART };
 /* Dimensions and margins are points (1/72 inch); ranges are inclusive, 0=all. */
 struct cp_page {
     uint32_t width, height, landscape;
@@ -41,7 +41,7 @@ struct cp_job {
     uint32_t magic, version, id, printer, state, bytes, offset, completed;
     struct cp_page page;
     char title[CP_TITLE];
-    char target[CP_PATH];
+    char target[CP_PATH]; /* explicit output, or worker-pinned delivery route */
 };
 void cp_page_default(struct cp_page *);
 int cp_page_valid(const struct cp_page *);
@@ -51,6 +51,15 @@ int cp_config_save(const char *root, const struct cp_config *);
 int cp_add_printer(const char *root, const char *name, const char *port, unsigned driver, unsigned *index);
 int cp_set_default(const char *root, unsigned printer);
 int cp_printer_pause(const char *root, unsigned printer, int pause);
+/* Offline is a durable user choice, independent of printer/job pause. */
+int cp_printer_offline(const char *root, unsigned printer, int offline);
+int cp_printer_is_offline(const char *root, unsigned printer);
+/* Change one printer without replacing unrelated concurrent settings. */
+int cp_printer_update(const char *root, unsigned printer, const struct cp_printer *);
+/* Reclaim only reservations whose producer owner PID is known to be dead.
+ * A complete job.tmp with matching data is published; incomplete jobs are
+ * discarded. Unknown/live owners are retained. Called by the worker. */
+int cp_recover_queue(const char *root);
 int cp_job_read(const char *root, unsigned id, struct cp_job *);
 /* The slots that exist (jNNN folders), ascending, from one directory read:
  * returns their count, or -1/errno. Scanners read only these slots. */
@@ -63,6 +72,8 @@ int cp_purge(const char *root, unsigned printer);
 int cp_submit_text(const char *root, unsigned printer, const char *title, const void *text, size_t bytes, const struct cp_page *, const char *target);
 int cp_submit_image(const char *root, unsigned printer, const char *title, const uint32_t *pixels, unsigned width, unsigned height, const struct cp_page *, const char *target);
 int cp_submit_raw(const char *root, unsigned printer, const char *title, const void *data, size_t bytes, const struct cp_page *, const char *target);
+/* Consecutive standard EMF pages; replay is deferred to printspool. */
+int cp_submit_emf(const char *root, unsigned printer, const char *title, const void *data, size_t bytes, const struct cp_page *, const char *target);
 /* G28b: a formatted document for word processors: pages of positioned text, rules and pictures. Coordinates are twips
  * (1/20 point) from the top left of the paper, whatever the orientation; ops are in page order. family 0 sans, 1 serif,
  * 2 mono; flags 1 bold, 2 italic; size in half-points; text is UTF-8 in `text` (the op's offset and length). PostScript
@@ -89,7 +100,9 @@ void cp_doc_free(struct cp_doc *);
 int cp_submit_doc(const char *root, unsigned printer, const char *title, const struct cp_doc *, const struct cp_page *, const char *target);
 /* Stream large raw jobs without loading them into memory. */
 int cp_submit_file(const char *root, unsigned printer, const char *title, const char *source, const struct cp_page *, const char *target);
-/* One bounded (1024 bytes) background service step. Returns 1 progress, 0 idle,
+/* One bounded (1024 output bytes) background service step. EMF conversion
+ * precedes delivery in the worker, bounded by the spool/player limits.
+ * Returns 1 progress, 0 idle,
  * -1 error; offline jobs remain queued and are retried on later calls. */
 int cp_service_step(const char *root);
 /* The same step; *offline (if not NULL) counts the published, runnable jobs

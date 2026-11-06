@@ -106,9 +106,10 @@ int main(void)
     unsigned before = atomic_load(&scans); pause_ms(2500);
     unsigned idle = atomic_load(&scans) - before;
     printf("idle: %u folder reads in 2500 ms (safety rescan every %u ms)\n", idle, (unsigned)CP_IDLE_RESCAN_MS);
-    assert(idle >= 2 && idle <= 3 && "an idle spooler waits for a job; only the safety rescan reads its folder");
+    assert(idle >= 4 && idle <= 6 && "an idle spooler waits for a job; only the safety rescan reads its folder");
 
-    /* A job published without a ring is found by the safety rescan. */
+    /* Recovery shares each safety wake with delivery (one directory read each).
+     * A job published without a ring is found by the safety rescan. */
     atomic_store(&muted, 1);
     before = atomic_load(&scans);
     int quiet = cp_submit_raw(NULL, CP_PRINTERS, "unrung", "Q", 1, NULL, target);
@@ -116,7 +117,7 @@ int main(void)
     unsigned quiet_ms = slot_gone((unsigned)quiet, 3000);
     atomic_store(&muted, 0);
     printf("unrung: job %d printed after %u ms, %u folder reads\n", quiet, quiet_ms, atomic_load(&scans) - before);
-    assert(quiet_ms <= CP_IDLE_RESCAN_MS + 300 && atomic_load(&scans) - before <= 3);
+    assert(quiet_ms <= CP_IDLE_RESCAN_MS + 300 && atomic_load(&scans) - before <= 4);
 
     before = atomic_load(&scans);
     int id = cp_submit_raw(NULL, CP_PRINTERS, "wake", "ABC", 3, NULL, target);
@@ -142,7 +143,7 @@ int main(void)
     unsigned offline = atomic_load(&scans) - before;
     struct cp_job j; assert(!cp_job_read(NULL, (unsigned)id, &j) && j.state == CP_OFFLINE);
     printf("offline: %u folder reads in 1000 ms (retry %u ms)\n", offline, (unsigned)CP_RETRY_MS);
-    assert(offline >= 2 && offline <= 6 && "offline jobs are retried on the retry interval");
+    assert(offline >= 2 && offline <= 8 && "offline jobs are retried on the retry interval");
     assert(!mkdir(missing, 0700));      /* no ring: the retry timer must find it */
     ms = slot_gone((unsigned)id, 2000);
     printf("offline: printed %u ms after the port appeared\n", ms);
