@@ -6,6 +6,32 @@ import unittest
 ROOT=Path(__file__).resolve().parents[3]
 
 class Win32BrokerTests(unittest.TestCase):
+    def session_service_startup(self,sanitizers):
+        out=ROOT/'build/host/security/session-services'
+        out.mkdir(parents=True,exist_ok=True)
+        program=out/('kernel-'+sanitizers.replace(',','-'))
+        env=dict(os.environ,TMPDIR=str(out))
+        sources=['tests/host/win32/kernel_core_test.c','src/kernel/fs/path.c',
+                 'tests/host/proc/signal_legacy.c','tests/host/proc/desktop_legacy.c']
+        subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
+                        '-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
+                        '-fsanitize='+sanitizers,'-fno-sanitize-recover=all',
+                        '-I'+str(ROOT/'src/kernel/include'),
+                        *[str(ROOT/s) for s in sources],'-o',str(program)],check=True,env=env)
+        for mode,marker in [('--service-records','fx-t26 W32 service records:'),
+                            ('--session-services','fx-t26 W32 session services:')]:
+            with self.subTest(mode=mode):
+                result=subprocess.run([str(program),mode],capture_output=True,text=True,env=env,timeout=60)
+                print(result.stdout,end='')
+                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                self.assertIn(marker,result.stdout)
+
+    def test_session_service_startup(self):
+        self.session_service_startup('address,undefined')
+
+    def test_session_service_startup_ubsan(self):
+        self.session_service_startup('undefined')
+
     def test_broker_and_restart(self):
         out=ROOT/'build/host/security/win32-broker'
         out.mkdir(parents=True,exist_ok=True)

@@ -13,9 +13,16 @@
 enum { NATIVE_CONTROL_REGISTRY = 3 };
 static bool registry_desktop(struct process *p)
 {
-    return p && p->state==PROC_LIVE && p->personality==PROC_NATIVE &&
-        p->pid==supervisor_desktop_pid() && p->w32 &&
-        p->w32->service==W32_SERVICE_DESKTOP && grants_display_owner(p);
+    if (!p || p->state!=PROC_LIVE || p->personality!=PROC_NATIVE ||
+        !security_process_live(p) || !p->w32 || p->w32->service!=W32_SERVICE_DESKTOP) return false;
+    /* Session IPC is available before logon activates the display grant.
+     * The fixed-launch role, not PID 1's pre-LOGON desktop, is authority. */
+    if (security_roles_active()) {
+        const struct ciuki_credential *c=security_credential(p);
+        return c && security_role(p)==CIUKI_SECURITY_ROLE_DESKTOP &&
+            security_session_desktop(c->session_id)==p;
+    }
+    return p->pid==supervisor_desktop_pid() && grants_display_owner(p);
 }
 struct service_link {
     struct service_link *next;
@@ -44,10 +51,11 @@ extern void display_present_process_exit(struct process *) __attribute__((weak))
 #pragma weak secure_service_notify /* sec-k07: w32srv accept notification */
 bool w32_service_desktop_client(struct process *desktop, uint32_t pid)
 {
-    if (!desktop || desktop->pid!=supervisor_desktop_pid() ||
-        desktop->state!=PROC_LIVE || !desktop->w32 ||
+    if (!desktop || desktop->personality!=PROC_NATIVE ||
+        desktop->state!=PROC_LIVE || !security_process_live(desktop) || !desktop->w32 ||
         desktop->w32->service!=W32_SERVICE_DESKTOP ||
-        (security_roles_active() ? security_role(desktop)!=CIUKI_SECURITY_ROLE_DESKTOP : service_pid[0]!=desktop->pid)) return false;
+        (security_roles_active() ? !registry_desktop(desktop) :
+            desktop->pid!=supervisor_desktop_pid() || service_pid[0]!=desktop->pid)) return false;
     for (struct service_link *l=links;l;l=l->next)
         if (l->server==desktop && l->client->pid==pid && l->accepted &&
             l->client->state==PROC_LIVE && security_same(desktop,l->client) &&
@@ -372,7 +380,8 @@ uint32_t w32_service_call(struct proc_thread *t, struct ciuki_w32_service_args *
               (registry_desktop(p) ||
                (p->personality==PROC_NATIVE && p->state==PROC_LIVE &&
                 p->w32->service==NATIVE_CONTROL_REGISTRY &&
-                registry_desktop(proc_find(p->ppid)))))) {
+                registry_desktop(proc_find(p->ppid)) &&
+                security_same(p,proc_find(p->ppid)))))) {
             klog("[win32] service pid=%u action=connect service=%u error=5",p->pid,a->service);
             a->error = 5;
             return 0;
@@ -421,10 +430,9 @@ uint32_t w32_service_call(struct proc_thread *t, struct ciuki_w32_service_args *
             a->result = 1;
         }
     } else if (a->action == W32_SVC_FOCUS || a->action == W32_SVC_INPUT) {
-        bool registered=security_roles_active() ? security_session_desktop(security_credential(p)->session_id)==p :
-            server_for(W32_SERVICE_DESKTOP)==p;
-        if (p->w32->service != W32_SERVICE_DESKTOP || !registered
-            || p->pid != supervisor_desktop_pid()) {
+        bool registered=security_roles_active() ? registry_desktop(p) :
+            server_for(W32_SERVICE_DESKTOP)==p && p->pid==supervisor_desktop_pid();
+        if (p->w32->service != W32_SERVICE_DESKTOP || !registered) {
             a->error = 5;
             return 0;
         }
