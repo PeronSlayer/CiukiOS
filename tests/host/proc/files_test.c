@@ -114,6 +114,11 @@ bool setup_mode(void) { return setup_test_mode; }
 static unsigned setup_rtc_writes;
 static uint16_t setup_rtc_date,setup_rtc_time;
 bool fs_rtc_store(uint16_t d,uint16_t t,uint8_t tenths) { CHECK(tenths<200);setup_rtc_writes++;setup_rtc_date=d;setup_rtc_time=t;return true; }
+/* fx-bc-nw1: net_dev.c serializes its interface query with the device
+ * mutex. Single-threaded fixtures get a checked owner; harnesses with
+ * their own lock model (audio_test.c, sync.c users) override these. */
+__attribute__((weak)) void kmutex_lock(struct kmutex *m) { CHECK(!m->owner); m->owner=g_current; }
+__attribute__((weak)) void kmutex_unlock(struct kmutex *m) { CHECK(m->owner==g_current); m->owner=0; }
 #include "../../../src/kernel/drivers/net_dev.c"
 /* Register-model net suite checks the production snapshot. This boundary
  * fixture exercises the real namespace/fd/syscall/user-copy path without a NIC. */

@@ -14,6 +14,8 @@ int storage_format_removable(struct storage *s,struct ciuki_media_format *r,bool
 { (void)s;(void)r;(void)execute; maintenance_calls++; return -FS_EOPNOTSUPP; }
 int storage_floppy_copy(struct storage *s,struct ciuki_floppy_image *r,storage_floppy_copy_fn fn,void *arg,bool write)
 { (void)s;(void)r;(void)fn;(void)arg;(void)write; maintenance_calls++; return -FS_EOPNOTSUPP; }
+int storage_format_status(struct storage *s, struct ciuki_media_format_status *r, bool cancel)   /* fx-bc-fm2 */
+{ (void)s; (void)r; (void)cancel; return -FS_EOPNOTSUPP; }
 static uint32_t log_clock(void) {
     vfs_lock(&vfs,vfs_drive_mask(volume_drive(0)));
     struct fat_entry log; uint8_t header[16]; size_t done;
