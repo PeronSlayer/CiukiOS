@@ -2237,7 +2237,7 @@ static const struct expectation expectations[] = {
     {"components.ciuki_force_control.parameters",6u,6u},
     {"strideof.ciuki_force_control.parameters",sizeof(((struct ciuki_force_control *)0)->parameters[0]),24u},
     {"constant.CIUKI_FORCE_VERSION",CIUKI_FORCE_VERSION,1u},
-    {"constant.INPUT_FORCE_CONTROL",INPUT_FORCE_CONTROL,18693u},
+    {"constant.INPUT_FORCE_CONTROL",INPUT_FORCE_CONTROL,0x490au},
     {"constant.CIUKI_FORCE_QUERY",CIUKI_FORCE_QUERY,0u},
     {"constant.CIUKI_FORCE_ACQUIRE",CIUKI_FORCE_ACQUIRE,1u},
     {"constant.CIUKI_FORCE_RELEASE",CIUKI_FORCE_RELEASE,2u},

@@ -5,6 +5,10 @@
 #define main latency_fixture_main
 #include "../kernel_latency_test.c"
 #undef main
+/* The scheduler block above already expanded the proc_task_switch stub;
+ * vfs.c now reaches <ciuki/process.h> (network_legacy.inc -> security.h),
+ * whose real declaration the function-like macro would rewrite. */
+#undef proc_task_switch
 #define P2V(p) ((void *)(uintptr_t)(p))
 #define V2P(p) ((uint32_t)(uintptr_t)(p))
 /* The clock instruction is irrelevant to wait policy; keep sync's production

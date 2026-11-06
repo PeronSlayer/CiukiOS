@@ -24,7 +24,7 @@
  * {offset,positive coefficient,negative coefficient,positive saturation,
  * negative saturation,dead band}. No raw USB/user pointers cross this ABI. */
 #define CIUKI_FORCE_VERSION 1u
-#define INPUT_FORCE_CONTROL 0x4905u
+#define INPUT_FORCE_CONTROL 0x490au
 #define CIUKI_FORCE_QUERY 0u
 #define CIUKI_FORCE_ACQUIRE 1u
 #define CIUKI_FORCE_RELEASE 2u

@@ -151,7 +151,9 @@ class KernelLatencyTests(unittest.TestCase):
             ('drivers/ata.c', 'ata_init'): ['pic_unmask(c->irq)'],
             ('drivers/i8042.c', 'quarantine'): ['pic_mask(1)', 'pic_mask(12)'],
             ('drivers/i8042.c', 'i8042_init'): ['pic_unmask(1)', 'pic_unmask(12)'],
-            ('audio/backend.c', 'audio_backend_shutdown'): ['pic_mask(5)'],
+            # fx-bc-mm: the SB16 quarantine-only mask moved, unchanged, into the
+            # per-device shutdown shared by the primary and auxiliary engines.
+            ('audio/backend.c', 'backend_dma_shutdown'): ['pic_mask(5)'],
             ('audio/backend.c', 'backend_dma_init'): ['pic_unmask(5)'],
             ('vm/biosvm.c', 'biosvm_init_for'): ['pic_unmask(1)', 'pic_unmask(12)'],
             ('probes/registry_probe.c', 'shared_fixture'): ['pic_mask((unsigned)irq)'],
