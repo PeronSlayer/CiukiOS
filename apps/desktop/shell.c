@@ -214,7 +214,7 @@ static const struct icon_map *icon_lookup(const char *name)
 }
 static const uint32_t *portrait_src;   /* 256x256 approved array, from desk_shell_reset */
 static const uint32_t *(*store_icon)(const char *object, unsigned size);   /* d->icon: the Tango store, or NULL */
-static void bind(const struct desktop *d) { portrait_src = d->portrait; store_icon = d->icon; }
+static void bind_shell(const struct desktop *d) { portrait_src = d->portrait; store_icon = d->icon; }
 static int store_size(int size) { return size == 16 || size == 22 || size == 32 || size == 48; }
 #define ICON_CACHE 40
 static struct { const char *name; int size; uint32_t pixels[48 * 48]; } icon_cache[ICON_CACHE];
@@ -4011,7 +4011,7 @@ int desk_web_icon_hit(const struct desktop *d,int x,int y)
 { return d->sh.cfg.desktop_icons && icon_hit(d,x,y)>=0; }
 void desk_shell_background(struct desktop *d, struct desk_box clip)
 {
-    bind(d);
+    bind_shell(d);
     if(desk_web_paint(d,(struct desk_box){0})) {
         /* Changing HTML invalidates the cached icon background. Rebuild only
          * the damaged rectangle, then paint icons over those live pixels. */
@@ -4174,7 +4174,7 @@ void desk_shell_topbar(struct desktop *d, struct desk_box clip)
     /* Free space separates the orb and system status; captions stay in frames. */
     struct desk_box bar = {0,0,(int32_t)d->width,DESK_BAR}, b;
     if (!desk_intersect(bar,clip,&b)) return;
-    bind(d);
+    bind_shell(d);
     struct du_canvas c = canvas(d,b);
     draw_start_well(d,&c);
     draw_tray(d,&c);
@@ -4183,13 +4183,13 @@ void desk_shell_start(struct desktop *d, struct desk_box clip)
 {
     struct desk_box b;
     if (!desk_intersect(desk_start_bounds(d),clip,&b)) return;
-    bind(d);
+    bind_shell(d);
     struct du_canvas c=canvas(d,b);
     draw_start(d,&c);
 }
 void desk_shell_overlay(struct desktop *d, struct desk_box clip)
 {
-    bind(d);
+    bind_shell(d);
     if (d->sh.notification.active) draw_notification(d,clip);
     for (int l = 0; l < d->sh.levels; l++) draw_menu(d, &d->sh.menus[l], clip);
     if (d->sh.volume_open) draw_volume(d, clip);
@@ -4229,7 +4229,7 @@ static int tooltip_visible(const struct desktop *d)
 { return d->sh.tooltip && !d->sh.notification.active && !d->sh.volume_open && !d->sh.network_open && !d->sh.media_open && !d->sh.levels; }
 void desk_shell_reconcile(struct desktop *d)
 {
-    bind(d);
+    bind_shell(d);
     for (int i=0;i<DESK_CLIENTS;i++) {
         struct desk_task_shown now={.box=desk_task_button(d,i)}, *was=&d->task_shown[i];
         const struct desk_client *c=&d->clients[i];
@@ -4313,7 +4313,7 @@ int desk_shell_caption_icon(struct desktop *d, int i, uint64_t stamp, int menu_w
 const uint32_t *desk_shell_window_icon(struct desktop *d, int index, int size)
 {
     if (index < 0 || index >= DESK_CLIENTS) return NULL;
-    bind(d);
+    bind_shell(d);
     return client_pixels(d, index, size);
 }
 
@@ -4913,7 +4913,7 @@ void desk_internal_paint(struct desktop *d, int index, struct desk_box content, 
     const struct desk_client *cl = &d->clients[index];
     struct desk_box b;
     if (!desk_intersect(content, clip, &b)) return;
-    bind(d);
+    bind_shell(d);
     struct du_canvas c = canvas(d, b);
     du_fill(&c, R(content), SH_FACE);
     switch (cl->internal) {
@@ -6783,7 +6783,7 @@ int desk_shell_key(struct desktop *d, int code, int value)
 /* ---- settings ---------------------------------------------------------- */
 void desk_shell_prepare_icons(struct desktop *d)
 {
-    bind(d);
+    bind_shell(d);
     if (!store_icon) return;
     /* The real Tango reader caches and decodes on first use. Reserve all
      * bounded shell/menu/window variants now, including the generic icon
@@ -6802,7 +6802,7 @@ void desk_shell_prepare_icons(struct desktop *d)
 }
 void desk_shell_reset(struct desktop *d)
 {
-    bind(d);
+    bind_shell(d);
     cfg_defaults(&d->sh.cfg);
     pp_defaults(&d->sh.power_cfg);
     d->sh.power_disk_sent = CIUKI_POWER_UNKNOWN;
@@ -6815,7 +6815,7 @@ void desk_shell_reset(struct desktop *d)
 }
 void desk_shell_apply(struct desktop *d)
 {
-    bind(d);
+    bind_shell(d);
     desk_pointer_reload(d);
     if (desk_theme_use(cfg_effective_theme(&d->sh.cfg))) desk_theme_use(DESK_THEME_DEFAULT);   /* G25: high contrast names the scheme */
     if(d->sh.cfg.appearance_set) desk_appearance_apply(&d->sh.cfg.appearance);

@@ -42,7 +42,7 @@ unsigned fake_live(void)
     unsigned n=0; for (int i=0; i<128; i++) n+=(unsigned)fds[i].live+(unsigned)fds[i].mapped;
     return n;
 }
-static int send(int fd, const struct ciuki_message *m, uint32_t flags)
+static int fake_send(int fd, const struct ciuki_message *m, uint32_t flags)
 {
     assert((flags & DONTWAIT) && !(flags & ~(DONTWAIT | CIUKI_CHANNEL_FOCUS | CIUKI_CHANNEL_UNFOCUS | CIUKI_CHANNEL_INPUT)));
     if (fd==fake_closed_peer) { raise(SIGPIPE); errno=EPIPE; return -1; }
@@ -86,7 +86,7 @@ static int present(int display, int surface, const struct ciuki_rect *r)
     if (fake_fail_present) { errno=EINTR; return -1; }
     assert(fake_presents<64); fake_present_surfaces[fake_presents]=surface; fake_rects[fake_presents++]=*r; return 0;
 }
-const struct desk_ops fake_ops={send,info,map,unmap,close_fd,present};
+const struct desk_ops fake_ops={fake_send,info,map,unmap,close_fd,present};
 
 /* Host shell discovery has no VM; fixtures can override this query. */
 __attribute__((weak)) int ciuki_dosvm(uint32_t op,struct ciuki_dosvm_command *c)
