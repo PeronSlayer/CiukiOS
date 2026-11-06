@@ -145,7 +145,9 @@ int main(void) {
     arch_io_install(NULL,0); assert(g_tss.io_bitmap[0x300/8]==0xff);
     /* fx-dosvga permits the misc read alias, while indexed AC stays trapped. */
     arch_vga_io(true); assert(!(g_tss.io_bitmap[0x3cc/8] & (1u<<(0x3cc%8))));
-    assert(g_tss.io_bitmap[0x3c0/8]==0xff);
+    /* Attribute controller index/data stay trapped; fx-claude-dosperf lets the
+     * sequencer data port 3C5h in the same bitmap byte pass directly. */
+    assert(g_tss.io_bitmap[0x3c0/8] & (1u<<(0x3c0%8)) && g_tss.io_bitmap[0x3c1/8] & (1u<<(0x3c1%8)));
     arch_io_install(NULL,0);
     for (unsigned i=0;i<ARCH_IO_BYTES;i++) assert(g_tss.io_bitmap[i]==0xff);
     arch_io_install(&grant,1); arch_io_install(&invalid,1);
