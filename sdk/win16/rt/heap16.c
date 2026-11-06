@@ -288,7 +288,7 @@ uint8_t *w16_global_pointer(struct w16_global_heap *g, uint16_t h, uint32_t *byt
 static uint32_t discard(struct w16_global_heap *g, struct w16_global_block *b)
 {
     if (b->kind & (W16_GBLOCK_DISCARDED | W16_GBLOCK_NOTIFYING)) return 0;
-    if (!(b->flags & W16_GMEM_MOVEABLE) || !can_move(g, b)) return W16_ERROR_BUSY;
+    if ((b->kind & W16_GBLOCK_BUSY) || !(b->flags & W16_GMEM_MOVEABLE) || !can_move(g, b)) return W16_ERROR_BUSY;
     if ((b->flags & W16_GMEM_NOTIFY) && g->notify) {
         /* GlobalNotify: the callback may reenter the heap; this block cannot
          * be freed or discarded again until it returns. */
@@ -325,7 +325,7 @@ uint32_t w16_global_compact(struct w16_global_heap *g, uint32_t wanted)
         uint32_t best = UINT32_MAX;
         for (uint32_t i = 0; i < W16_GLOBAL_BLOCKS_MAX; i++) {
             const struct w16_global_block *b = &g->blocks[i];
-            if (!(b->kind & W16_GBLOCK_LIVE) || (b->kind & (W16_GBLOCK_DISCARDED | W16_GBLOCK_NOTIFYING)) ||
+            if (!(b->kind & W16_GBLOCK_LIVE) || (b->kind & (W16_GBLOCK_DISCARDED | W16_GBLOCK_NOTIFYING | W16_GBLOCK_BUSY)) ||
                 !discardable(b) || !can_move(g, b)) continue;
             if (best == UINT32_MAX || g->lru[i] < g->lru[best]) best = i;
         }
@@ -333,7 +333,7 @@ uint32_t w16_global_compact(struct w16_global_heap *g, uint32_t wanted)
     }
 }
 
-uint32_t w16_global_realloc(struct w16_global_heap *g, uint16_t h, uint32_t bytes, uint16_t flags, uint16_t *result)
+static uint32_t resize(struct w16_global_heap *g, uint16_t h, uint32_t bytes, uint16_t flags, uint16_t *result)
 {
     struct w16_global_block *b = lookup(g, h);
     uint32_t size, e, base;
@@ -350,6 +350,7 @@ uint32_t w16_global_realloc(struct w16_global_heap *g, uint16_t h, uint32_t byte
     }
     if (!bytes) {
         if (!(flags & W16_GMEM_MOVEABLE) || !(b->flags & W16_GMEM_MOVEABLE)) return W16_ERROR_INVALID_PARAMETER;
+        b->kind &= (uint8_t)~W16_GBLOCK_BUSY;    /* an explicit discard of this very block */
         e = discard(g, b);
         if (!e) *result = b->handle;
         return e;
@@ -359,6 +360,9 @@ uint32_t w16_global_realloc(struct w16_global_heap *g, uint16_t h, uint32_t byte
     if (b->kind & W16_GBLOCK_ARENA) {
         /* In place only (INT 31h 0102h semantics). */
         uint32_t have = b->bytes / 16u, want = (size + 15u) / 16u, p;
+        /* A DOS block keeps its selector (INT 31h 0102h names it by DX): no
+         * growth that would need a new selector run. */
+        if (!w16_sel_fits_in_place(g->sel, b->selector, want * 16u)) return W16_ERROR_NOT_ENOUGH_MEMORY;
         if (want > have)
             for (p = b->arena_paragraph + have; p < b->arena_paragraph + want; p++)
                 if (p >= W16_ARENA_PARAGRAPH_END || para_used(g, p)) return W16_ERROR_NOT_ENOUGH_MEMORY;
@@ -366,6 +370,9 @@ uint32_t w16_global_realloc(struct w16_global_heap *g, uint16_t h, uint32_t byte
         if ((e = arena_pages(g, b->base, want * 16u, true))) return e;
         e = w16_sel_rebase(g->sel, b->selector, b->base, want * 16u, &sel);
         if (e) { arena_pages(g, b->base, want * 16u, false); return e; }
+        if (sel != b->selector) {                /* cannot happen after the check; never return a stale one */
+            g->by_index[W16_SEL_INDEX(b->selector)] = 0; b->selector = b->handle = sel; index_block(g, b);
+        }
         arena_pages(g, b->base, have * 16u, false);
         if (want > have) para_mark(g, b->arena_paragraph + have, want - have, true);
         else para_mark(g, b->arena_paragraph + want, have - want, false);
@@ -413,6 +420,19 @@ uint32_t w16_global_realloc(struct w16_global_heap *g, uint16_t h, uint32_t byte
     return 0;
 }
 
+/* The block being resized is marked busy for the whole operation, so the
+ * compaction its own allocation may trigger never discards its contents. */
+uint32_t w16_global_realloc(struct w16_global_heap *g, uint16_t h, uint32_t bytes, uint16_t flags, uint16_t *result)
+{
+    struct w16_global_block *b = lookup(g, h);
+    if (!b) { if (result) *result = 0; return W16_ERROR_INVALID_HANDLE; }
+    if (b->kind & W16_GBLOCK_BUSY) { if (result) *result = 0; return W16_ERROR_BUSY; }
+    uint32_t index = (uint32_t)(b - g->blocks);
+    b->kind |= W16_GBLOCK_BUSY;
+    uint32_t e = resize(g, h, bytes, flags, result);
+    g->blocks[index].kind &= (uint8_t)~W16_GBLOCK_BUSY;
+    return e;
+}
 uint32_t w16_global_dos_alloc(struct w16_global_heap *g, uint32_t bytes, uint16_t owner, uint32_t *dx_ax)
 {
     struct w16_global_block *b;

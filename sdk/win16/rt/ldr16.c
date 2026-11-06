@@ -228,11 +228,38 @@ static void release_deps(struct w16_loader *l, uint32_t slot, uint32_t upto)
         if (b && !(b & (BIND_BUILTIN | BIND_WEAK)) && BIND_SLOT(b) != slot) w16_ldr_release(l, BIND_SLOT(b));
     }
 }
+/* Release with cycle-safe lifetimes. The back edge of an import cycle is
+ * weak (no use counted) while the cycle loads. When a module's last use
+ * goes but another live module still imports it through such an edge, that
+ * edge becomes a counted use and the module stays: its relocated callers
+ * never point at freed selectors. It then drops its own uses (marked weak
+ * first, so none is dropped twice); the cycle unloads when its last
+ * outside use goes. */
 uint32_t w16_ldr_release(struct w16_loader *l, uint32_t slot)
 {
     if (!l || slot >= W16_MODULES_MAX || l->modules[slot].state == W16_MOD_FREE || !l->modules[slot].usage) return 0;
     struct w16_module *m = &l->modules[slot];
     if (--m->usage) return m->usage;
+    for (uint32_t k = 0; k < W16_MODULES_MAX; k++) {
+        struct w16_module *h = &l->modules[k];
+        if (k == slot || h->state == W16_MOD_FREE || !h->usage || l->releasing[k] || !h->bindings) continue;
+        for (uint32_t i = 0; i < h->image->module_count; i++)
+            if ((h->bindings[i] & BIND_WEAK) && !(h->bindings[i] & BIND_BUILTIN) && BIND_SLOT(h->bindings[i]) == slot) {
+                h->bindings[i] &= (uint16_t)~BIND_WEAK; m->usage++;
+            }
+    }
+    if (m->usage) {
+        uint32_t count = m->image->module_count;
+        l->releasing[slot] = 1;
+        for (uint32_t i = 0; i < count && l->modules[slot].state != W16_MOD_FREE; i++) {
+            uint16_t b = m->bindings[i];
+            if (!b || (b & (BIND_BUILTIN | BIND_WEAK)) || BIND_SLOT(b) == slot) continue;
+            m->bindings[i] = (uint16_t)(b | BIND_WEAK);
+            w16_ldr_release(l, BIND_SLOT(b));
+        }
+        l->releasing[slot] = 0;
+        return l->modules[slot].state == W16_MOD_FREE ? 0 : l->modules[slot].usage;
+    }
     release_deps(l, slot, m->image->module_count);
     destroy(l, slot);
     return 0;
@@ -550,6 +577,11 @@ uint32_t w16_entry_regs(const struct w16_loader *l, uint32_t slot, enum w16_entr
         return 0;                                  /* SS:SP: the caller's stack */
     }
     if (kind != W16_ENTRY_PROGRAM || !m->dgroup || !instance) return W16_ERROR_INVALID_PARAMETER;
+    /* A task needs a data stack segment (Appendix K: SS is zero only in a
+     * library) and SP 0 is computed only on DGROUP (P4): checked here, at task
+     * creation, so the structural load of such a module stays as f5-19a's. */
+    if (!n->ss || n->ss > n->segment_count || !(n->segments[n->ss - 1].flags & NE_SEG_DATA) ||
+        (n->ss != m->dgroup && !n->sp)) return W16_ERROR_BAD_FORMAT;
     r->ebx = n->stack; r->ecx = n->heap;
     r->esi = prev_instance; r->edi = instance;
     r->ds = ds; r->es = psp;

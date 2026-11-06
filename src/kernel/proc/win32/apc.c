@@ -187,12 +187,16 @@ void w32_user_return(struct proc_thread *t, struct trap_frame *tf)
         proc_stop(t->process, (int32_t)W32_STATUS_NO_MEMORY, 0);
         return;
     }
-    w32_context_capture(s->context, tf);
+    /* f5-19b P1 (review 1025 #8): inside RUN the thread's Win32 context is
+     * the flat frame saved at RUN entry, not the live 16-bit frame;
+     * SetThreadContext is refused there (error 5), so nothing is restored. */
+    bool run16 = t->task && t->task->w16_run;
+    w32_context_capture(s->context, run16 ? &t->task->w16_saved : tf);
     fpu_w32_export(t->task, s->context);
     s->safe = true;
     w32_changed_wake();
     park_until_resumed(t);
-    if (t->process->state == PROC_LIVE) {
+    if (t->process->state == PROC_LIVE && !run16) {
         w32_context_restore(tf, s->context);
         fpu_w32_import(t->task, s->context);
     }
@@ -284,6 +288,10 @@ uint32_t w32_context_call(struct proc_thread *caller, struct ciuki_w32_context_a
             if (copy_to_user(a->context, &c, sizeof(c)))
                 a->error = 998;
         } else {
+            if (t->task && t->task->w16_run) {   /* f5-19b P1: no context set inside RUN */
+                a->error = 5;
+                return 0;
+            }
             if (copy_from_user(&c, a->context, sizeof(c))) {
                 a->error = 998;
                 return 0;

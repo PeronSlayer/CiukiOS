@@ -203,6 +203,19 @@ void w32_crash_capture(struct proc_thread *t,const struct ciuki_w32_context *c,u
         f.stack[0],f.stack[1],f.stack[2],f.stack[3],f.stack[4],f.stack[5],f.stack[6],f.stack[7]);
     s->dialog_queued=diag_enqueue(t->process,&f);
 }
+/* f5-19b P6/f5-16: the Win16 crash record (kind W32_REPORT_WIN16_FAULT,
+ * the 64-byte record in `module`); the host process ends as a crash, so the
+ * group ledger treats it as an abnormal host exit. */
+void w32_win16_crash_report(struct proc_thread *t,const void *record,uint32_t bytes,uint32_t code,uint32_t ip,uint32_t address,
+                            const uint32_t registers[9],const uint32_t stack[8],uint32_t valid){
+    struct w32_diagnostic_state *s=diag_state(t->process);if(!s||s->crashed||bytes!=64)return;
+    s->crashed=true;t->process->w32->exit_reason=W32_EXIT_CRASH;
+    struct ciuki_w32_fault f={.kind=W32_REPORT_WIN16_FAULT,.pid=t->process->pid,.tid=t->tid,.code=code,.eip=ip,.offset=address,.valid=valid};
+    memcpy(f.registers,registers,sizeof(f.registers));memcpy(f.stack,stack,sizeof(f.stack));
+    diag_name(f.exe,sizeof(f.exe),t->process->name);memcpy(f.module,record,64);
+    w32_log("[win32] win16 crash pid=%u tid=%u code=%08x ip=%04x address=%08x",f.pid,f.tid,code,ip,address);
+    s->dialog_queued=diag_enqueue(t->process,&f);
+}
 /* G13 (ER-1, SY-8): a native program killed by a processor fault goes to the
  * same desktop mailbox as a Win32 crash, so the desktop shows "has performed
  * an illegal operation" and writes the crash file (the Dr. Watson snapshot,

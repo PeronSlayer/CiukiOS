@@ -162,6 +162,7 @@ static inline void sti(void) { host_flags |= 0x200u; }
 static inline void cli(void) { host_flags &= ~0x200u; }
 #endif
 void arch_ldt_load(const void *base, unsigned entries) { (void)base; (void)entries; } /* no LDTR on the host */
+void arch_ldt_load_plain(const void *base, unsigned entries) { (void)base; (void)entries; }
 #include "../../../src/kernel/proc/win32/win16.c"
 /* Display is a device endpoint here; its production implementation is
  * exercised by display_present_test.c. */

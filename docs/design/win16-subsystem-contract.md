@@ -2194,8 +2194,19 @@ host; wave 2 (`int`) remains. Sources and decisions are recorded in
 - **P6 selector discipline** is implemented by pins: a pinned run freed by
   the program becomes not present at once and returns to the kernel at the
   last unpin; aliases of freed backing become not-present placeholders.
-- **§5.1 import cycles.** The back edge of a cyclic DLL import counts no
-  use, so the cycle unloads with its root.
+- **§5.1 import cycles** (amended after review 1025). The back edge of a
+  cyclic DLL import counts no use while the cycle loads. When a module's
+  last use goes while another live module still imports it through such an
+  edge, the edge becomes a counted use and the module stays (no relocated
+  call ever points at freed selectors); the cycle unloads when its last
+  outside use goes.
+- **Win16 crash record delivered** (review 1025). A named 16-bit fault of
+  the host reaches the desktop as `W32_REPORT_WIN16_FAULT` (a `kind` of
+  `W32_REPORT_NEXT`), carrying the 64-byte `ciuki_w32_win16_fault` in the
+  fault record's `module` field; the desktop shows Windows' "illegal
+  operation" dialog with the 16-bit state and writes a WCRASH file.
+- **Selector 40h** stays null for a Win16 host (`arch_ldt_load_plain`);
+  only DPMI clients get the bimodal BIOS selector.
 - **P4 self-load.** `ne_load_policy_ex(…, NE_POLICY_SELFLOAD, …)` is the
   explicit policy flag; every other caller keeps `self-loading-unsupported`.
 - **P2 hook.** `CiukiUserSetWaitHooks` (user32 export, `w/user_surface.h`);

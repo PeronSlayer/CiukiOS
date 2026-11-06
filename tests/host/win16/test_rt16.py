@@ -569,6 +569,49 @@ class LoaderTests(unittest.TestCase):
         self.assertNotEqual(self.host.call('h_find', b'DLLB', C.byref(sb)), 0)
         self.assertBaseline()
 
+    def test_review_1025_cycle_retained_from_outside(self):
+        """#4: A imports B, B imports A (back edge weak); B retained by another
+        root survives A's release with A kept alive, then both go."""
+        a = {'header': {'flags': 0x8001, 'autodata': 2, 'heap': 0, 'stack': 0, 'cs': 0, 'ip': 0, 'ss': 0, 'sp': 0},
+             'modules': ['DLLB'], 'resident': [['DLLA', 0], ['A1', 1]],
+             'entries': [{'kind': 'fixed', 'segment': 1, 'offset': 4, 'flags': 1}],
+             'segments': [{'flags': 0x0050, 'hex': code(16), 'allocation': 16, 'relocs': [
+                 {'type': 3, 'flags': 1, 'source': 8, 'target1': 1, 'target2': 1}]},
+                 {'flags': 0x0041, 'hex': '00' * 16, 'allocation': 16}]}
+        b = dict(a, modules=['DLLA'], resident=[['DLLB', 0], ['B1', 1]],
+                 entries=[{'kind': 'fixed', 'segment': 1, 'offset': 6, 'flags': 1}])
+        b_image = fixtures.synthetic(spec(b))
+        self.host.add('DLLB', b_image)
+        r, slot_a, _, _ = self.host.load(fixtures.synthetic(spec(a)))
+        self.assertEqual(r, 0)
+        r, slot_b, _, _ = self.host.load(b_image)               # a second root retains B
+        self.assertEqual(r, 0)
+        self.assertEqual(self.host.call('h_release', slot_a), 1)  # A stays: B's call into A is live
+        found = U32()
+        self.assertEqual(self.host.call('h_find', b'DLLA', C.byref(found)), 0)
+        a1 = self.host.segment(slot_a, 1)[0]
+        self.assertTrue(present(self.host.descriptor(a1)))
+        self.assertEqual(self.host.segment(slot_b, 1)[3][8:12], far(a1, 4))
+        self.assertEqual(self.host.call('h_release', slot_b), 0)
+        self.assertNotEqual(self.host.call('h_find', b'DLLA', C.byref(found)), 0)
+        self.assertNotEqual(self.host.call('h_find', b'DLLB', C.byref(found)), 0)
+        self.assertBaseline()
+
+    def test_review_1025_program_without_stack_segment(self):
+        """#7: a program with SS 0 loads (structure as f5-19a) but has no
+        task entry registers; never an index of segment -1."""
+        app = dict(APP, header=dict(APP['header'], ss=0, sp=0))
+        r, slot, rule, _ = self.host.load(fixtures.synthetic(spec(app)))
+        self.assertEqual((r, rule), (0, 'ok'))
+        regs = Regs()
+        inst = self.host.module(slot)['instance']
+        self.assertEqual(self.host.call('h_regs', slot, 1, inst, 0, 0x1ff, C.byref(regs)), 11)
+        code_ss = dict(APP, header=dict(APP['header'], ss=1, sp=0x20))       # SS on a code segment
+        r, slot2, _, _ = self.host.load(fixtures.synthetic(spec(dict(code_ss, resident=[['APP2', 0], ['Main', 1]]))))
+        self.assertEqual(self.host.call('h_regs', slot2, 1, self.host.module(slot2)['instance'], 0, 0x1ff, C.byref(regs)), 11)
+        self.host.call('h_release', slot); self.host.call('h_release', slot2)
+        self.assertBaseline()
+
     def test_prolog_patterns_by_flags_and_data_model(self):
         forms = [b'\x1e\x58\x90', b'\x8c\xd8\x90', b'\x55\x8b\xec']
         for model in (1, 2):
@@ -619,6 +662,7 @@ class LoaderTests(unittest.TestCase):
         self.assertEqual((s1b, h1b, st), (s1, h1, 1))
         self.assertTrue(present(self.host.descriptor(s1)))
         self.assertEqual(after, before)
+        self.assertEqual((self.host.descriptor(s1)[1] >> 8) & 0xf, 0xb)   # review 1025 #2: still code
         self.host.call('h_release', slot)
         self.assertBaseline()
 

@@ -94,6 +94,8 @@ uint32_t w16_sel_rebase(struct w16_selector_manager *m, uint16_t head, uint32_t 
                         uint16_t *selector);
 /* Not-present for every tile and alias, the index kept (discarded blocks). */
 uint32_t w16_sel_invalidate(struct w16_selector_manager *m, uint16_t head);
+/* Would a rebase to `bytes` keep the head selector (no new run)? */
+bool w16_sel_fits_in_place(const struct w16_selector_manager *m, uint16_t head, uint32_t bytes);
 uint32_t w16_sel_pin(struct w16_selector_manager *m, uint16_t selector);
 uint32_t w16_sel_unpin(struct w16_selector_manager *m, uint16_t selector);
 uint32_t w16_sel_specific(struct w16_selector_manager *m, uint16_t selector, bool allocate); /* INT 31h 000Dh */
@@ -152,6 +154,7 @@ bool w16_mock_lookup(void *mock, uint16_t selector, uint32_t *low, uint32_t *hig
 #define W16_GBLOCK_READONLY 0x10u
 #define W16_GBLOCK_NOTIFYING 0x20u
 #define W16_GBLOCK_DISCARDED 0x40u
+#define W16_GBLOCK_BUSY 0x80u          /* being resized: never discarded by its own allocation */
 #define W16_ARENA_PAGES ((W16_ARENA_END - W16_ARENA_BASE) / W16_PAGE)
 typedef bool (*w16_global_notify_fn)(void *cookie, uint16_t handle); /* false: keep the block */
 struct w16_global_heap {
@@ -312,6 +315,7 @@ struct w16_loader {
     struct w16_module modules[W16_MODULES_MAX];
     struct ne_workspace *work;                  /* metadata memory, one per loader */
     uint32_t depth;
+    uint8_t releasing[W16_MODULES_MAX];         /* appended: a module dropping its own deps */
 };
 uint32_t w16_ldr_init(struct w16_loader *l, struct w16_global_heap *heap, struct w16_stub_table *stubs,
                       const struct w16_builtin *builtins, uint32_t builtin_count, w16_open_fn open, void *cookie);

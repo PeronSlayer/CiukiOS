@@ -297,7 +297,19 @@ void proc_signal_fault(struct trap_frame *tf, uint32_t cr2)
 
 extern void w32_user_return(struct proc_thread *,struct trap_frame *) __attribute__((weak));
 extern void ndis_user_return(struct trap_frame *) __attribute__((weak));
+extern void w32_win16_resume(struct trap_frame *) __attribute__((weak));
+static void signal_return(struct trap_frame *tf);
+/* f5-19b P1 (review 1025 #1): the Win16 frame re-check runs after every
+ * hook that can block on this path (a Win32 suspension parks the thread in
+ * w32_user_return; another thread may free its selectors meanwhile), with
+ * IF clear up to the IRET in isr.asm. A selector made invalid ends RUN with
+ * STALE_FRAME, never a kernel fault while restoring segments or on IRET. */
 void proc_signal_return_to_user(struct trap_frame *tf)
+{
+    signal_return(tf);
+    if ((tf->cs & 3) == 3 && g_current && g_current->w16_run && w32_win16_resume) w32_win16_resume(tf);
+}
+static void signal_return(struct trap_frame *tf)
 {
     if ((tf->cs & 3) != 3)
         return;
