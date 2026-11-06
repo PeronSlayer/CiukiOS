@@ -15,7 +15,10 @@ static int test_close(int);
 static int test_unmap(void *,size_t);
 #define close test_close
 #define munmap test_unmap
+/* replay_base.h brings <sys/socket.h>; keep the module's static send apart. */
+#define send dosbox_clipboard_send
 #include "../../../apps/dosbox/clipboard.c"
+#undef send
 #undef close
 #undef munmap
 #include <assert.h>

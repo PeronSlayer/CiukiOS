@@ -76,8 +76,7 @@ BOOL IsCharUpperW(WCHAR);
 BOOL IsCharLowerW(WCHAR);
 int wsprintfA(char *, const char *, ...);
 int wsprintfW(WCHAR *, const WCHAR *, ...);
-UINT DdeInitializeW(DWORD *, void *, DWORD, DWORD);
-UINT DdeInitializeA(DWORD *, void *, DWORD, DWORD);
+/* DdeInitializeA/W: typed callback prototypes come from user32_test.c (fx-bc-fm2). */
 BOOL DdeUninitialize(DWORD);
 uintptr_t DdeCreateStringHandleW(DWORD, const WCHAR *, int);
 uintptr_t DdeCreateStringHandleA(DWORD, const char *, int);
