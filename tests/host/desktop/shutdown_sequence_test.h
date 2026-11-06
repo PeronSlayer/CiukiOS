@@ -1,6 +1,12 @@
 /* Included by the production desktop launcher harness. SPDX-License-Identifier: MIT */
 static struct desktop shutdown_desktop;
 static unsigned shutdown_calls, shutdown_prepares, shutdown_terms;
+static unsigned shutdown_maintenance_ends, shutdown_maintenance_resumes;
+static void shutdown_maintenance(int ending)
+{
+    if (ending) shutdown_maintenance_ends++;
+    else shutdown_maintenance_resumes++;
+}
 static int shutdown_error, shutdown_busy_left, shutdown_vm_live;
 static int shutdown_in_progress;   /* review P1-1: the call runs on another thread and has not returned */
 static int shutdown_progress;
@@ -119,6 +125,16 @@ static int shutdown_display_set(struct desktop *d, uint16_t id)
 static void test_shutdown_sequence(void)
 {
     struct desktop *d=&shutdown_desktop;
+    for (int action=1;action<=2;action++) {
+        shutdown_setup(); d->power_maintenance=shutdown_maintenance;
+        shutdown_maintenance_ends=shutdown_maintenance_resumes=0;
+        desk_power_begin(d,action);
+        assert(shutdown_maintenance_ends==1 && !shutdown_maintenance_resumes && !shutdown_prepares && !shutdown_calls);
+        desk_power_begin(d,action); assert(shutdown_maintenance_ends==1);
+        desk_power_cancel(d); assert(shutdown_maintenance_resumes==1);
+        shutdown_cleanup();
+    }
+    puts("PASS fx-t26 end-session: restart/off fence optional maintenance before cleanup; Cancel resumes it once");
     /* The audio completion seam precedes descriptor cleanup and the power syscall. */
     shutdown_setup(); d->sound_shutdown=shutdown_sound; shutdown_sound_checks=0;
     shutdown_client(210,"Files",1,2);

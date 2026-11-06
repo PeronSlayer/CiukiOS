@@ -640,6 +640,7 @@ class DesktopTests(unittest.TestCase):
             print(storage.stdout,end='')
             subprocess.run([*compile_command, *(str(p) for p in sources), "-o", str(binary)],
                            check=True, env=env)
+            subprocess.run([str(binary), "--power-capacity"], check=True, env=env)
             subprocess.run([str(binary), "--native-cwd"], check=True, env=env)
             subprocess.run([str(binary), "--files-computer"], check=True, env=env)
             subprocess.run([str(binary), "--g26c-path"], check=True, env=env)

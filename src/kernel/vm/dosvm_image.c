@@ -57,6 +57,7 @@ static struct {
     struct task *task;
     bool desktop, armed, starting, busy, cancel, held, settled, raised;
     bool quiesced, resume_arm; /* sec-wire: stopped for the storage shutdown preflight */
+    bool session_ending, session_arm;
     uint64_t urgent_until;
     unsigned waiters;
     uint32_t state, error, size, at, blocks, pauses;
@@ -75,7 +76,7 @@ static struct {
 
 /* Game removal (held) or the storage shutdown preflight (quiesced) keeps
  * new checks out. */
-static bool held_now(void) { return iv.held || iv.quiesced; }
+static bool held_now(void) { return iv.held || iv.quiesced || iv.session_ending; }
 static bool hex64(const char *s)
 {
     for (unsigned i = 0; i < 64; i++)
@@ -296,7 +297,9 @@ static bool begin(void)
 /* Request clocks are in microseconds (blk_request_remaining_ms). */
 static uint64_t iv_now(void *arg) { (void)arg; return (uint64_t)g_ticks * 1000u; }
 static void iv_pause(void *arg) { (void)arg; task_sleep_ms(1); }
+static bool iv_cancelled(void *arg) { (void)arg; return iv.cancel; }
 static struct vfs_request iv_request = {.deadline = UINT64_MAX / 2, .now = iv_now, .pause = iv_pause,
+                                       .cancelled = iv_cancelled,
                                        .operation = "verify", .site = "vfs", .background = true};
 static bool urgent(void);
 static int block_read(void *block, uint32_t amount, size_t *got)
@@ -309,7 +312,7 @@ static int block_read(void *block, uint32_t amount, size_t *got)
     return e;
 }
 /* One 64 KiB block; false once finished. */
-static bool step_block(void)
+static bool stop_requested(void)
 {
     struct storage *s = storage_get();
     if (iv.cancel || !s || s->stopped) {
@@ -318,14 +321,20 @@ static bool step_block(void)
         report(cancelled ? "cancelled" : "stopped");
         finish(cancelled ? CIUKI_DOSVM_IMAGE_UNCHECKED : CIUKI_DOSVM_IMAGE_FAILED,
                cancelled ? -ECANCELED : -EIO, "hash");
-        return false;
+        return true;
     }
+    return false;
+}
+static bool step_block(void)
+{
+    if (stop_requested()) return false;
     if (iv.at < iv.size) {
         uint32_t amount = iv.size - iv.at < IV_BLOCK ? iv.size - iv.at : IV_BLOCK;
         uint8_t *block = P2V(iv.buffer);
         size_t got = 0;
         iv.block_started = g_ticks;
         int e = block_read(block, amount, &got);
+        if (stop_requested()) return false;
         if (!e && got != amount) e = -FS_EIO;
         if (e) {
             klog("[dosvm] image verify result=failed step=read at=%u error=%d", iv.at, e);
@@ -335,6 +344,7 @@ static bool step_block(void)
         for (uint32_t done = 0; done < amount; done += IV_CHUNK) {
             sha256_update(&iv.hash, block + done, amount - done < IV_CHUNK ? amount - done : IV_CHUNK);
             kpreempt_point();
+            if (stop_requested()) return false;
         }
         iv.at += amount; iv.blocks++;
         if (iv.at < iv.size) return true;
@@ -342,6 +352,7 @@ static bool step_block(void)
     uint8_t binary[32]; struct vfs_file_version after;
     sha256_final(&iv.hash, binary); sha256_hex(binary, iv.sha);
     int e = vfs_handle_version(&iv.table, iv.fd, &after);
+    if (stop_requested()) return false;
     if (e || !vfs_file_version_equal(&after, &iv.version)) {
         /* Deny-write holds the bytes; a raw change still voids the result. */
         klog("[dosvm] image verify result=failed step=version error=%d", e ? e : -FS_EAGAIN);
@@ -469,6 +480,23 @@ void dosvm_image_release(void)
  * ends cancelled, unchecked) is armed again on resume. 0, or -EBUSY when the check still holds the image at the
  * deadline (the preflight then refuses before any change). */
 static bool pending(void);
+void dosvm_image_end_session(bool ending)
+{
+    uint32_t f = irq_save();
+    if (ending) {
+        if (!iv.session_ending) iv.session_arm = pending();
+        iv.session_ending = true;
+        iv.armed = false;
+        if (iv.busy || iv.starting) iv.cancel = true;
+    } else if (iv.session_ending) {
+        iv.session_ending = false;
+        if (iv.session_arm && iv.desktop && (iv.task || iv.test)) iv.armed = true;
+        iv.session_arm = false;
+        if (!iv.busy && !iv.starting && !held_now()) iv.cancel = false;
+    }
+    irq_restore(f);
+    if (iv.task) kwait_wake_all(&iv.wake);
+}
 int dosvm_image_shutdown(uint32_t wait_ms)
 {
     uint32_t f = irq_save();
@@ -495,7 +523,7 @@ void dosvm_image_shutdown_resume(void)
     /* Restore exactly the pending check the preflight took away. */
     if (iv.quiesced && iv.resume_arm && iv.desktop && (iv.task || iv.test)) iv.armed = true;
     iv.quiesced = iv.resume_arm = false;
-    if (!iv.busy) iv.cancel = false;
+    if (!iv.busy && !held_now()) iv.cancel = false;
     irq_restore(f);
     if (iv.task) kwait_wake_all(&iv.wake);
 }

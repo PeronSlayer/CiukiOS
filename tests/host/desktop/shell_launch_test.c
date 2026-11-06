@@ -42,6 +42,8 @@ static const char *findnet_options_path="/nonexistent/fx-findnet-internet.cfg";
 #define INTERNET_OPTIONS_PATH findnet_options_path
 #include <pthread.h>
 static int startup_capture_thread;
+static int power_refuse_threads;
+static unsigned power_refused_threads;
 static char startup_worker_programs[128];
 static int startup_thread_create(pthread_t *,const pthread_attr_t *,void *(*)(void *),void *);
 static struct ciuki_display_info startup_display_info;
@@ -254,6 +256,7 @@ const struct fm_vfs *fm_native_vfs(void) { if (shortcut_edit_fs) return shortcut
 static int startup_thread_create(pthread_t *thread,const pthread_attr_t *attr,
                                  void *(*entry)(void *),void *arg)
 {
+    if (power_refuse_threads) { ++power_refused_threads; return EAGAIN; }
     if(startup_capture_thread && entry==links_thread) {
         struct links_worker *w=arg;
         snprintf(startup_worker_programs,sizeof(startup_worker_programs),"%s",w->profile_programs);
@@ -675,7 +678,7 @@ static unsigned power_kernel_reboots;
 int ciuki_power(uint32_t action)
 {
     last_power_action=action;
-    if (power_kernel_success && action==CIUKI_POWER_REBOOT) {
+    if (power_kernel_success && (action==CIUKI_POWER_REBOOT || action==CIUKI_POWER_OFF)) {
         __atomic_add_fetch(&power_kernel_reboots,1,__ATOMIC_RELAXED); return 0;
     }
     errno=ENOSYS; return -1;
@@ -1636,6 +1639,7 @@ __attribute__((noinline)) static void test_launch_timing(void)
     puts("PASS launch timing: three policies/models, quiet mode, CREATE/DAMAGE/present distinction, failed present retry, no duplicate frames, bounded startup polling, shutdown blocks launch before tracing");
 }
 #include "shutdown_sequence_test.h"
+#include "power_capacity_test.h"
 #include "display_start_test.h"
 #include "end_session_test.h"
 #include "dosmode_session_test.h"
@@ -2363,6 +2367,7 @@ static void test_metadata_interaction_identity(void)
 }
 int main(int argc,char **argv)
 {
+    if (argc==2 && !strcmp(argv[1],"--power-capacity")) { test_power_capacity(); return 0; }
     if(argc==10 && !strcmp(argv[1],"--native-child")) {
         FILE *f=fopen(argv[2],"wb");assert(f);char cwd[700];assert(getcwd(cwd,sizeof(cwd)));
         fprintf(f,"%s\n",cwd);for(int i=3;i<argc;i++)fprintf(f,"%s%s",i==3?"":"|",argv[i]);fputc('\n',f);assert(!fclose(f));return 0;
