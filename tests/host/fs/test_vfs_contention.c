@@ -107,6 +107,9 @@ static void *write_thread(void *arg) {
     assert(!vfs_admit(&v,1u<<2,writer.request)); vfs_tag_locked(&v,"write");
     struct vfs_node *node=writer.handles[handle]->node; v.io_file[2]=node;
     assert(!VFS_IO(&v,fat_write(&volume,&node->entry,0,data,sizeof(data),&done)) && done==sizeof(data));
+    /* This negative control deliberately retains its whole-operation guard
+     * across an explicit sync; ordinary writes now acknowledge cache bytes. */
+    assert(!VFS_IO(&v,fat_commit(&volume)));
     v.io_file[2]=0; vfs_unlock(&v); return 0;
 }
 static void *wait_thread(void *arg) {

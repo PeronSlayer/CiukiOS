@@ -76,6 +76,9 @@ static int timed_write(struct blkdev *d,uint64_t lba,uint32_t n,const void *p) {
 }
 static int timed_flush(struct blkdev *d) { modeled_transfer(); return saved_flush(d); }
 static void begin(void) {
+    /* Each measured operation starts cold and durable; the preceding
+     * ordinary write may have returned buffered. Sync outside the span. */
+    CHECK(!fat_commit(&volumes[0]));
     CHECK(!cache.dirty_bytes); cache_invalidate(&cache,&disk[0].dev,false);
     max_mutex=max_logical=commands=releases=namespace_takes=hold_records=hold_record_max=0;
     warm_base=vfs.warm_restarts; fallback_base=vfs.cold_fallbacks; measured=true;

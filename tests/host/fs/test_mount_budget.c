@@ -11,8 +11,8 @@ struct media {
     unsigned spc, reads, max_read, writes, flushes, saved, chain_length, read_sectors;
     uint64_t command_ms, previous_end;
     bool command_seen;
-    bool dirty, diff, cross, cycle, orphan, bad, fail_read, cross_high, live_diff;
-    bool excess, eof_diff, eof_reverse, empty_file, tail_diff, far_tail;
+    bool dirty, diff, cross, cycle, orphan, bad, fail_read, cross_high, live_diff, short_chain;
+    bool excess, eof_diff, eof_reverse, empty_file, tail_diff, far_tail, tail_owner;
     bool invalid_hints, logs, broken_log, large_directory;
     unsigned directory_clusters;
     bool directory_lfn;
@@ -49,11 +49,17 @@ static int read_blocks(struct blkdev *d,uint64_t lba,uint32_t n,void *out) {
             uint32_t first=m->cross_high ? m->far : 3;
             memcpy(b,"FIRST   BIN",11);b[11]=FAT_ATTR_ARCHIVE;fs_wr16(b+26,(uint16_t)first);fs_wr16(b+20,(uint16_t)(first>>16));fs_wr32(b+28,512);
             if (m->chain_length) fs_wr32(b+28,m->chain_length*m->spc*512u);
+            if (m->cycle) fs_wr32(b+28,3*m->spc*512u); /* cycle within visible data */
+            if (m->short_chain) fs_wr32(b+28,2*m->spc*512u);
             if (m->empty_file) fs_wr32(b+28,0);
             if (m->live_diff) fs_wr32(b+28,m->spc*512+512);
             if (m->cross || m->cross_high) {
                 memcpy(b+32,"SECOND  BIN",11);b[43]=FAT_ATTR_ARCHIVE;fs_wr16(b+58,(uint16_t)first);
                 fs_wr16(b+52,(uint16_t)(first>>16));fs_wr32(b+60,512);
+            }
+            if (m->tail_owner) {
+                memcpy(b+32,"SECOND  BIN",11);b[43]=FAT_ATTR_ARCHIVE;
+                fs_wr16(b+58,m->empty_file ? 3 : 4);fs_wr32(b+60,512);
             }
             if(m->logs) { memset(b,0,512);memcpy(b,"SYSTEM     ",11);b[11]=FAT_ATTR_DIR;fs_wr16(b+26,4); }
         } else if (m->logs && sec==m->data+2*m->spc) {
@@ -195,7 +201,7 @@ static void fallback(void) {
     puts("PASS F1-70 late-pass cross-link: all earlier passes complete, no orphan reclamation or dirty-flag writes before final ownership proof");
 }
 static void integrity(void) {
-    for (unsigned mode=0;mode<6;mode++) {
+    for (unsigned mode=0;mode<7;mode++) {
         struct media m;struct block_cache cache;struct fat_volume v;
         init(&m,4,64);m.dirty=true;
         if (mode==0) m.cross=true;
@@ -204,10 +210,11 @@ static void integrity(void) {
         if (mode==3) m.bad=true;
         if (mode==4) m.fail_read=true;
         if (mode==5) m.live_diff=true;
+        if (mode==6) m.short_chain=true;
         assert(!cache_init(&cache,16384));
         int e=fat_prepare(&v,&cache,&m.dev,0,m.dev.capacity);
         assert(!m.writes && !m.flushes);
-        if (mode<2) assert(!e && v.readonly && v.ro_reasons&FAT_RO_CORRUPT && fat_enable_write(&v)==-FS_EROFS && !m.writes);
+        if (mode<2 || mode==6) assert(!e && v.readonly && v.ro_reasons&FAT_RO_CORRUPT && fat_enable_write(&v)==-FS_EROFS && !m.writes);
         if (mode==2) assert(!e && v.lost_clusters==1 && !fat_enable_write(&v) && !v.readonly && v.repaired_copies==1);
         if (mode==3) { uint32_t n;assert(!e && !fat_enable_write(&v) && !fat_get_cluster(&v,m.far,&n) && n==0x0ffffff7); }
         if (mode==4) assert(e==-FS_EIO && !v.mounted);
@@ -217,41 +224,56 @@ static void integrity(void) {
     puts("PASS F1-70 integrity: cross-link/cycle/live-copy disagreement refuse writes, RO file remains readable, high unowned copy difference repaired, bad cluster preserved, read failure not retried");
 }
 static void tail_recovery(void) {
-    for (unsigned mode=0;mode<6;mode++) {
+    for (unsigned lazy=0;lazy<2;lazy++) for (unsigned mode=0;mode<9;mode++) {
         struct media m;struct block_cache cache;struct fat_volume v;
         init(&m,4,8);m.dirty=m.excess=true;
         m.eof_diff=mode==1 || mode==2;m.eof_reverse=mode==2;
-        m.empty_file=mode==3;m.orphan=mode==4;m.tail_diff=m.far_tail=mode==5;
+        m.empty_file=mode==3 || mode==6 || mode==8;m.orphan=mode==4;
+        m.tail_diff=m.far_tail=mode==5 || mode==6;m.tail_owner=mode==7 || mode==8;
         assert(!cache_init(&cache,16384));
         if (mode>=4) fs_host_page_fail=1;
-        assert(!fat_prepare(&v,&cache,&m.dev,0,m.dev.capacity));
-        assert(v.scan_complete && !m.writes && !m.flushes);
-        if (mode>=4) assert(v.scan_passes>1 && v.scan_available_bytes==4096);
-        if (mode==5) {
-            assert(v.ro_reasons&FAT_RO_COPIES);
-            assert(fat_enable_write(&v)==-FS_EROFS && !m.writes && !m.flushes);
-            uint32_t link;assert(!fat_get_cluster(&v,3,&link) && link==m.far);
-            readable(&v);
+        if (lazy) {
+            assert(!fat_mount_lazy(&v,&cache,&m.dev,0,m.dev.capacity));
+            assert(v.mount_pending && !m.writes && !m.flushes);
+            unsigned turns=0;
+            while (v.census) { assert(++turns<100000);assert(fat_census_step(&v,1)>=0); }
+            assert(!v.mount_pending);
         } else {
-            assert((v.ro_reasons&FAT_RO_DIRTY) && !(v.ro_reasons&FAT_RO_COPIES));
-            if (mode==4) fs_host_page_fail=1;
-            assert(!fat_enable_write(&v) && !v.readonly);
-            assert(v.repaired_copies==(unsigned)(mode==1 || mode==2));
-            assert(v.free_clusters==v.clusters-(mode==3 ? 1 : 2));
-            struct fat_entry file;assert(!fat_lookup(&v,2,"FIRST.BIN",&file));
-            assert(file.size==(mode==3 ? 0 : 512) && file.first==(mode==3 ? 0 : 3));
-            for (unsigned f=0;f<2;f++) {
-                uint8_t raw[512];assert(!read_blocks(&m.dev,32+(uint64_t)f*m.fat,1,raw));
-                assert((fs_rd32(raw+12)&EOC)==(mode==3 ? 0 : EOC));
-                assert(!(fs_rd32(raw+16)&EOC));
-            }
-            if (mode!=3) readable(&v);
-            assert(!fat_scan(&v) && !v.lost_clusters && !(v.ro_reasons&(FAT_RO_COPIES|FAT_RO_CORRUPT)));
-            assert(!fat_unmount(&v));
+            assert(!fat_prepare(&v,&cache,&m.dev,0,m.dev.capacity));
+            assert(!m.writes && !m.flushes);
         }
+        if (!v.scan_complete || v.ro_reasons&(FAT_RO_COPIES|FAT_RO_CORRUPT))
+            fprintf(stderr,"tail recovery lazy=%u mode=%u complete=%u reasons=%u\n",lazy,mode,v.scan_complete,v.ro_reasons);
+        assert(v.scan_complete && !(v.ro_reasons&(FAT_RO_COPIES|FAT_RO_CORRUPT)));
+        if (mode>=4 && mode<=6) assert(v.scan_passes>1 && v.scan_available_bytes==4096);
+        if (!lazy) assert(v.ro_reasons&FAT_RO_DIRTY);
+        if (mode==4 && !lazy) fs_host_page_fail=1;
+        assert(!fat_enable_write(&v) && !v.readonly);
+        assert(v.repaired_copies==(unsigned)(mode==1 || mode==2 || mode==5 || mode==6));
+        unsigned used=1+!m.empty_file+m.tail_owner;
+        assert(v.free_clusters==v.clusters-used);
+        struct fat_entry file;assert(!fat_lookup(&v,2,"FIRST.BIN",&file));
+        assert(file.size==(m.empty_file ? 0 : 512) && file.first==(m.empty_file ? 0 : 3));
+        if (m.tail_owner) {
+            assert(!fat_lookup(&v,2,"SECOND.BIN",&file));
+            assert(file.size==512 && file.first==(m.empty_file ? 3 : 4));
+            uint8_t data[512];size_t done;
+            assert(!fat_read(&v,&file,0,data,512,&done) && done==512);
+            for (unsigned i=0;i<512;i++) assert(data[i]==(m.empty_file ? 0x5a : 0));
+        }
+        for (unsigned f=0;f<2;f++) {
+            uint8_t raw[512];assert(!read_blocks(&m.dev,32+(uint64_t)f*m.fat,1,raw));
+            assert((fs_rd32(raw+12)&EOC)==(m.empty_file && !m.tail_owner ? 0 : EOC));
+            assert((fs_rd32(raw+16)&EOC)==(mode==7 ? EOC : 0));
+            assert(!read_blocks(&m.dev,32+(uint64_t)f*m.fat+m.far/128,1,raw));
+            assert(!(fs_rd32(raw+(m.far%128)*4)&EOC));
+        }
+        if (!m.empty_file) readable(&v);
+        assert(!fat_scan(&v) && !v.lost_clusters && !(v.ro_reasons&(FAT_RO_COPIES|FAT_RO_CORRUPT)));
+        assert(!fat_unmount(&v));
         cache_destroy(&cache);assert(!cache.workspace_in_use && !fs_host_contig_live);
     }
-    puts("PASS F0-32/F1-70 merge tails: ordinary/zero-size excess, EOF disagreement in both mirror directions, 4 KiB multipass repair, late-pass excess-tail disagreement refuses all writes");
+    puts("PASS sync/lazy visible-prefix recovery: ordinary/zero-size excess, both EOF mirror directions, 4 KiB multipass far-tail divergence reclaimed in both copies, other visible owners/data preserved");
 }
 static void removable(void) {
     for(unsigned mode=0;mode<10;mode++) {
@@ -293,7 +315,7 @@ static void removable(void) {
     puts("PASS F1-74 removable FAT: 7 single-sector reads, zero allocations/writes/flushes at mount; explicit full ownership upgrade, stale/unknown hints, dirty repair, clean crosslink/cycle and mirror refusal, durability/memory/I/O failure, bounded multipass fallback");
 }
 static void lazy_fixed(void) {
-    for (unsigned mode=0;mode<19;mode++) {
+    for (unsigned mode=0;mode<21;mode++) {
         struct media m;struct block_cache cache;struct fat_volume v;
         init(&m,4,mode==6 ? 64 : 8);
         m.invalid_hints=mode==1;
@@ -309,6 +331,8 @@ static void lazy_fixed(void) {
         if (mode==12) m.cross_high=true;
         if (mode>=14 && mode<=16) { m.logs=true;m.eof_diff=mode==15;m.broken_log=mode==16; }
         if (mode==17) m.large_directory=true;
+        if (mode==19) m.cycle=true;
+        if (mode==20) m.short_chain=true;
         assert(!cache_init(&cache,128*1024));
         assert(!fat_mount_lazy(&v,&cache,&m.dev,0,m.dev.capacity));
         assert(v.mount_pending && v.census && v.readonly && !v.scan_complete && m.reads<=7 && !m.writes);
@@ -340,13 +364,13 @@ static void lazy_fixed(void) {
             assert(e==-FS_EIO && v.readonly && !m.writes);
             fat_census_end(&v);
         } else {
-            if (v.mount_pending || v.census || (!v.scan_complete && mode!=4 && mode!=12))
+            if (v.mount_pending || v.census || (!v.scan_complete && mode!=4 && mode!=12 && mode<19))
                 fprintf(stderr,"lazy mode=%u result=%d pending=%u census=%u complete=%u reasons=%u extent=%u\n",mode,e,v.mount_pending,v.census!=0,v.scan_complete,v.ro_reasons,v.scan_extent);
-            assert(!v.mount_pending && !v.census && (v.scan_complete || mode==4 || mode==12));
+            assert(!v.mount_pending && !v.census && (v.scan_complete || mode==4 || mode==12 || mode>=19));
             unsigned activation=m.read_sectors;uint64_t activation_ms=m.command_ms;
             int upgrade=fat_enable_write(&v);
             assert(m.read_sectors-activation<=2 && m.command_ms-activation_ms<=8u*120u);
-            if (mode==3 || mode==4 || mode==12) assert(upgrade==-FS_EROFS && v.readonly && !m.writes);
+            if (mode==3 || mode==4 || mode==12 || mode>=19) assert(upgrade==-FS_EROFS && v.readonly && !m.writes);
             else {
                 unsigned used=m.logs ? (m.broken_log ? 4 : 5) : m.large_directory ? 65 : 1+(m.chain_length ? m.chain_length : m.empty_file ? 0 : 1);
                 assert(!upgrade && !v.readonly && v.free_clusters==v.clusters-used);

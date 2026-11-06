@@ -15,6 +15,8 @@ static struct vfs_table table;
 static int image_fd,stage_fd=-1,save_fd=-1,stage_handle=-1,save_handle=-1;
 static unsigned writes,reads,flushes,syswrites,syncs,small_writes;
 static size_t payload;
+/* Device-cost evidence uses byte boundaries, independent of host load. */
+uint32_t fs_host_clock_ms(void) { return 100; }
 static unsigned char payload_byte(size_t at)
 { return (unsigned char)(at*17u+(at>>9)*7u+(at>>17)); }
 static int rd(struct blkdev *d,uint64_t lba,uint32_t n,void *p)
@@ -66,6 +68,9 @@ static void bounded(const char *phase)
     /* Includes metadata, FAT copies, allocation, reads and hardware flushes,
      * not just userspace write calls. Fails with packet-sized store writes. */
     assert(requests<=256*mib+32);
+    /* One ordered pair per MiB (including the final partial batch), one
+     * completion sync and at most four fixed create/publication flushes. */
+    assert(flushes<=2*((payload+1024*1024-1)/(1024*1024))+5);
     /* Conservative serial throughput model, no overlap credited: 100 Mbit/s
      * link, 40 ms RTT, negotiated window, 0.25 ms/device request, 5 ms/flush,
      * 100 MiB/s copy rate and four payload copies (pbuf/TLS/parser/store).

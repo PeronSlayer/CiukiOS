@@ -191,6 +191,12 @@ static int background_next(struct fat_volume *v,struct fat_background *b) {
 static int background_chain(struct fat_volume *v,struct fat_background *b) {
     uint32_t c=b->cluster,a,other;
     if (!valid(v,c) || b->length>=v->clusters) return corrupt(v,"chain_owner",c);
+    /* Match scan_chain: ordinary files own only their published prefix.
+     * Empty-file reservations claim nothing; boot logs and directories still
+     * prove their complete recovery chains before any repair may write. */
+    if (!b->directory && !b->log_file && !b->needed) {
+        v->ro_reasons|=FAT_RO_DIRTY;b->phase=BG_TREE;return 0;
+    }
     int e=background_pair(v,c,&a,&other);if (e) return e;
     if (scan_owned(v,&b->scan,c,true)) return corrupt(v,"chain_owner",c);
     b->length++;
@@ -213,7 +219,11 @@ static int background_chain(struct fat_volume *v,struct fat_background *b) {
         }
         b->root=false;return 0;
     }
-    if (!valid(v,a) || a==b->anchor) return corrupt(v,"chain_link",c);
+    if (!valid(v,a)) return corrupt(v,"chain_link",c);
+    if (!b->directory && !b->log_file && b->length==b->needed) {
+        v->ro_reasons|=FAT_RO_DIRTY;b->phase=BG_TREE;return 0;
+    }
+    if (a==b->anchor) return corrupt(v,"chain_link",c);
     if (++b->distance==b->power) { b->anchor=a;b->distance=0;b->power*=2; }
     b->cluster=a;return 0;
 }

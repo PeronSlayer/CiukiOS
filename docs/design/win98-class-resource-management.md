@@ -284,11 +284,49 @@ on stable media through a qualified flush or verified disabled device cache.
 
 `fsync`, explicit sync, durable removal and shutdown wait for their required
 frontier and propagate sticky per-device errors. Buffered `write` completion
-and durable completion are distinguishable. Until ordered asynchronous
-publication is reviewed and power-cut tested, retain current synchronous FAT
-barriers even if this prevents meeting the throughput/latency target. Report
-that gap rather than weakening recovery. No on-disk journal is introduced
-implicitly.
+and durable completion are distinguishable. The fx-acc26 round 3 lead decision
+below supersedes the interim requirement for synchronous ordinary-write
+barriers. No on-disk journal is introduced implicitly.
+
+**fx-acc26 round 3: batched C2 publication.** Ordinary physical FAT writes
+(native, Win32 and callers of the shared FAT writer) acknowledge cache
+acceptance. Across files on the same device, accumulate extensions through
+the shared write-behind cache. At most one ordered barrier pair is issued
+per 1 MiB of initialized file data or per second of writing. The pair drains
+DATA, flushes, drains all FAT-chain/EOF-link sectors, flushes, then submits
+directory sizes/first-cluster fields and advisory FSInfo. Metadata stays
+resident and ineligible for eviction/background device writes until its
+predecessor stage has passed its flush. Device admission freezes during a
+finite batch. Memory pressure may evict DATA without a flush; it cannot
+evict dependent metadata out of order. Metadata pressure waits for the timed
+boundary or reports an allocation/admission error rather than silently
+publishing an unsafe length. The byte count is initialized sectors, including
+zeroed gaps; a transaction crossing the byte limit checkpoints on retirement.
+If pressure submits all DATA before the caller admits metadata, the device
+retains the ordered batch's timed flush debt even with no dirty cache sectors.
+
+An explicit completion sync drains a partial batch with the same pair and
+flushes its directory publication. A directory tail already submitted by a
+full batch needs only that final flush; the next batch's DATA flush can also
+make it durable. With no new writes, the lazy writer flushes this remaining
+device-cache tail on its following one-second turn. Accepted/durable frontier
+records remain distinct. An interruption may lose the unflushed tail, leave
+unowned chains or divergent FAT copies, but cannot publish a size covering
+uninitialized clusters. Ordinary overwrite contents are not crash-atomic.
+Delete, rename, truncate/COW, clean flags, reservations and the private logical
+DOS journal retain their operation-specific ordering. Their explicit barriers
+also drain pending ordinary writes. Per-device transport errors stay sticky;
+timeout/cancel/EAGAIN retain retryable debt and never mark the medium failed.
+
+Primary research: the owner's Windows 98 Resource Kit `wrkc10_6.htm`
+(VCACHE) and `wrkc10_7.htm` (VFAT lazy-write throughput), read from the
+read-only `build/rskt` tree, support delayed cache acceptance, but do not
+specify a crash-ordering protocol or the 1 MiB bound. Those are this lead's
+explicit policy. [Microsoft FAT 1.03](https://www.pcjs.org/documents/papers/microsoft/MS_FAT_OVERVIEW_103-2000-12-06.pdf)
+defines the chain, directory size and advisory FSInfo representation.
+[Microsoft's File Caching documentation](https://learn.microsoft.com/en-us/windows/win32/fileio/file-caching)
+corroborates delayed writes and explicit flushing; its current cache-manager
+details are not evidence of Windows 98's internal implementation.
 
 **fx-wgate: interrupted durable waits.** Request timeout, cancellation and
 `EAGAIN` are caller results, never media-health evidence. They do not latch
@@ -298,7 +336,7 @@ interrupted barrier owes a flush even after its dirty-byte count reaches
 zero. The lazy writer or the next barrier drains that debt. Only qualified
 device/media failures latch health state. A confirmed successful flush may
 advance durability even when its caller's deadline has just elapsed; the
-caller still receives its interruption result. FAT keeps every C2 boundary
+caller still receives its interruption result. FAT keeps every C2 stage
 and mount recovery reclaims detached chains left by an interrupted operation.
 For a logical DOS FAT, an interrupted update retains its cluster/value and
 media generation until every FAT copy is published. No later write or
@@ -309,6 +347,27 @@ retryable timeout; generation loss, quarantine and actual transport failures
 retain device-error precedence. Nested durability scopes keep their original
 total deadline. Transient lazy-flush debt is separate from confirmed data
 loss and clears on successful retry.
+
+**Recovery of a batched ordinary extension.** The directory's published size
+defines the regular file's visible ownership prefix. Validate every cluster
+and both FAT copies in that prefix, retaining the qualified EOC/link exception
+at its EOF. Do not follow an unflushed excess tail or require its mirrors to
+agree: a cut during the batch's FAT stage may leave that tail incomplete.
+After the full volume ownership proof, detach only the proven EOF (or clear
+the first-cluster field of a zero-length ordinary file) and flush before the
+existing bitmap reclamation frees unowned clusters. Never release such a tail
+by following links: it can end in an uninitialized FAT entry or another file's
+owned cluster. Prefix short chains, mirror disagreements before EOF and
+crosslinks between visible prefixes still close the write gate. Directories
+and the three reserved boot logs retain full-chain ownership validation;
+their unpublished text recovery is unchanged. Imported FAT12 split EOF links
+retain full-chain validation and their existing append/detach refusal.
+This uses the file-size boundary in FAT 1.03's FAT Directory Structure section and the
+same distinction between excess allocation and short data that
+[dosfstools 4.2 `check_file`](https://raw.githubusercontent.com/dosfstools/dosfstools/v4.2/src/check.c)
+makes when truncating an overlong regular-file chain before assigning owners
+to excess clusters. The separate full-volume proof and ordered detach/reclaim
+are CiukiOS's policy, not a claim about VCACHE's internal algorithm.
 
 The existing immutable DOS journal may buffer aligned DATA writes into
 already owned, initialized clusters. Its deny-all read/write handle extends

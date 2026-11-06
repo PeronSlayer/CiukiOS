@@ -157,7 +157,9 @@ static void late_protection(bool absent) {
     unsigned writes=media[0].writes;
     media[0].dev.write=absent ? 0 : protected_write;
     uint8_t b[512]={0}; size_t n;
-    CHECK(vfs_write(&table,h,b,sizeof(b),&n)==-FS_EROFS && !n);
+    int written=vfs_write(&table,h,b,sizeof(b),&n);
+    if (absent) CHECK(written==-FS_EROFS && !n);
+    else { CHECK(!written && n==sizeof(b)); CHECK(vfs_commit(&table,h)==-FS_EROFS); }
     CHECK(absent ? !protected_calls && media[0].writes==writes : protected_calls!=0);
     struct fat_volume *v=&s->volumes[4].fat;
     CHECK(v->readonly && (v->ro_reasons&FAT_RO_WRITE_ERROR) && (v->ro_reasons&FAT_RO_WRITE_PROTECTED));

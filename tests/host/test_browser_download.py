@@ -20,6 +20,24 @@ import run as runner
 
 
 class DownloadAcceptance(unittest.TestCase):
+    def test_truncated_failure_wait_renews_only_on_receive_progress(self):
+        from tests.host.test_acceptance import FakeQMP, drive
+        prefix = '[console] [netsurf] download event='
+        case = copy.deepcopy(next(c for c in self.cases() if c['id'] == 'beta-download-truncated'))
+        self.assertEqual(case['steps'][-1]['name'], 'failure-cleanup')
+        for stalled in (False, True):
+            rows = [(0, prefix + 'create quota=268435456')]
+            rows += [(t, prefix + 'progress phase=receive bytes=' +
+                      str((1 if stalled else t) * 154 * 1024)) for t in range(1, 107)]
+            rows.append((107, prefix + 'transport-error'))
+            with self.subTest(stalled=stalled), tempfile.TemporaryDirectory() as folder:
+                session = acceptance.Session(case, '12345678', Path(folder), ROOT)
+                drive(session, FakeQMP(parser=session.parser), until=110, step=.5, lines=rows)
+                self.assertEqual(bool(session.failed), stalled, session.state)
+                self.assertTrue(session.done or session.failed, session.state)
+                if stalled:
+                    self.assertEqual(session.state[-1]['failure_kind'], 'timeout')
+
     def test_progress_budgets_outlive_img25_rate_and_expire_when_idle(self):
         # The real recipe needs ~213 s at img25's measured 154 KiB/s.
         # Replay beyond its former 90 s step and 180 s outer deadlines.
