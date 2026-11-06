@@ -359,7 +359,12 @@ void ciuki_lwip_assert_core(void)
     if (!(flags & 512)) ciuki_lwip_assert_fail("core called from IRQ/atomic context");
 #endif
 }
-void ciuki_lwip_alive(void) { if (++core_batch == 16) { core_batch = 0; cu_yield(); } }
+extern void net_ppp_maintenance(void) __attribute__((weak));
+void ciuki_lwip_alive(void)
+{
+    if (net_ppp_maintenance) net_ppp_maintenance();
+    if (++core_batch==16) { core_batch=0;cu_yield(); }
+}
 void ciuki_lwip_assert_fail(const char *message)
 {
 #ifdef LWIP_HOST

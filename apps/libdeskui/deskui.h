@@ -198,6 +198,9 @@ struct du_icon_source {
     int resolved;                          /* the file was read: fallback is what it shows; 0 the caller's default */
 };
 struct du_file_icon_stats { uint32_t lookups, hits, queued, extracted, defaults, stale, evicted, refused, entries, bytes; };
+/* Optional HKCR reader; install before starting the icon worker. Called only
+ * by synchronous resolution or the worker, never a cache-hit repaint. */
+extern int (*du_file_icon_registry)(const char *, const char *, char *, unsigned);
 int du_file_icon_candidate(const char *name, int directory);   /* own icon/type resolution candidate; includes extensionless Programs entries */
 int du_file_icon_shortcut(const char *name);                   /* .lnk, .ciuki, .pif, .url: drawn with the shortcut overlay */
 /* Synchronous resolution and extraction (file I/O; workers and tools).
@@ -214,6 +217,7 @@ const uint32_t *du_file_icon_flags(const char *key, int64_t mtime, unsigned size
 int du_file_icon_fallback(const char *key, char *out, size_t cap);   /* resolved default; 1 own, 0 none, -1 unknown */
 int du_file_icon_groups(const char *key);   /* cached group count; -1 pending, 0 absent/malformed; queues worker */
 int du_file_icons_start(void (*wake)(void *), void *ctx);   /* background worker; 0 or -errno */
+void du_file_icons_invalidate(void);                       /* association change; retained pixel pointers keep their grace period */
 void du_file_icons_stop(void);                               /* joins the worker, empties the cache */
 unsigned du_file_icons_generation(void);                     /* changes when results were published */
 void du_file_icons_snapshot(struct du_file_icon_stats *);

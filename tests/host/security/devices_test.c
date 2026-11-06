@@ -28,6 +28,8 @@ int storage_defrag(struct storage *s,struct ciuki_media_defrag *r,bool step)
 { (void)s;(void)r;(void)step;backend_calls++;return -FS_EOPNOTSUPP; }
 int storage_format_removable(struct storage *s,struct ciuki_media_format *r,bool apply)
 { (void)s;(void)r;(void)apply;backend_calls++;return -FS_EOPNOTSUPP; }
+int storage_format_status(struct storage *s,struct ciuki_media_format_status *r,bool cancel)
+{ (void)s;(void)r;(void)cancel;backend_calls++;return -FS_EOPNOTSUPP; }
 int storage_floppy_copy(struct storage *s,struct ciuki_floppy_image *r,storage_floppy_copy_fn fn,void *ctx,bool write)
 { (void)s;(void)r;(void)fn;(void)ctx;(void)write;backend_calls++;return -FS_EOPNOTSUPP; }
 int storage_scandisk(unsigned drive,struct ciuki_scandisk *r,bool *schedule)
@@ -237,6 +239,7 @@ static void management_tests(void)
 {
     int fd=file_open(client,"/dev/media",O_RDONLY,0);CHECK(fd>=0);
     struct ciuki_media_format format={.version=2,.size=sizeof(format),.drive=4,.generation=1};
+    struct ciuki_media_format_status format_status={.version=CIUKI_MEDIA_VERSION,.size=sizeof(format_status),.drive=4,.generation=1};
     struct ciuki_media_convert convert={.version=2,.size=sizeof(convert),.drive=2};
     struct ciuki_media_defrag defrag={.version=2,.size=sizeof(defrag),.drive=2};
     format.version=convert.version=defrag.version=CIUKI_MEDIA_VERSION;
@@ -251,6 +254,7 @@ static void management_tests(void)
         for(unsigned op=1;op<=4;op++) { time.operation=op;CHECK(timezone_call(client,&time)==-EPERM); }
         CHECK(store_writes==writes && rtc_writes()==rtcw);
         CHECK(device(fd,MEDIA_FORMAT,&format,sizeof(format))==-EPERM);
+        CHECK(device(fd,MEDIA_CANCEL_FORMAT,&format_status,sizeof(format_status))==-EPERM);
         CHECK(device(fd,MEDIA_CONVERT,&convert,sizeof(convert))==-EPERM);
         CHECK(device(fd,MEDIA_DEFRAG_ANALYZE,&defrag,sizeof(defrag))==-EPERM);
         CHECK(device(fd,MEDIA_DEFRAG_STEP,&defrag,sizeof(defrag))==-EPERM);
@@ -262,6 +266,7 @@ static void management_tests(void)
         CHECK(!recovery(CIUKI_RECOVERY_STATUS,&status,sizeof(status)) && !(status.flags&CIUKI_RECOVERY_AUTHORITY));
         CHECK(!recovery(CIUKI_RECOVERY_REPORT,&scan,sizeof(scan)));
         CHECK(backend_calls+config_calls==before);
+        CHECK(device(fd,MEDIA_GET_FORMAT_STATUS,&format_status,sizeof(format_status))==-EOPNOTSUPP);
         struct ciuki_media_label label={.version=CIUKI_MEDIA_VERSION,.size=sizeof(label),.drive=2,.label="SECURITY"};
         CHECK(device(fd,MEDIA_SET_LABEL,&label,sizeof(label))==-EPERM);
         CHECK(!device(fd,MEDIA_CD_STATE,&format,sizeof(format)));
@@ -280,6 +285,7 @@ static void management_tests(void)
     CHECK(device(fd,MEDIA_CONVERT,&convert,sizeof(convert))==-EOPNOTSUPP);
     CHECK(!recovery(CIUKI_RECOVERY_SCANDISK,&scan,sizeof(scan)));
     CHECK(device(fd,MEDIA_FORMAT,&format,sizeof(format))==-EOPNOTSUPP); /* admitted to fake engine */
+    CHECK(device(fd,MEDIA_CANCEL_FORMAT,&format_status,sizeof(format_status))==-EOPNOTSUPP);
     defrag.drive=4;CHECK(device(fd,MEDIA_DEFRAG_ANALYZE,&defrag,sizeof(defrag))==-EOPNOTSUPP);
     struct process *worker;struct proc_thread *wt=make_process(proc_supervisor(),&worker);
     worker->cwd=space->root;px_retain(worker->cwd);worker->cwd_retain=px_retain;worker->cwd_release=px_release;

@@ -593,6 +593,11 @@ def dos_payloads(out):
     metadata["dos_conformance"] = {"reference": "host-harness-only", "kernel": "unified"}
     conformance_spec=importlib.util.spec_from_file_location("dos_conformance",ROOT/"scripts/dos_conformance.py")
     conformance=importlib.util.module_from_spec(conformance_spec); conformance_spec.loader.exec_module(conformance)
+    unified=conformance.module("unified_system_disk",ROOT/"scripts/unified_dos.py")
+    system_files,system_identity=unified.system_disk_payloads(out.parent/"system-disk")
+    directories.add("/system/dos/sys")
+    for name,path in system_files.items(): sources["/system/dos/sys/"+name]=path
+    metadata["system_disk"]=system_identity
     identity=dos_manifest["identity"]
     license_dir=Path(dos_manifest["licenses"])
     for name in ("CIUKIDOS.TXT","FDK-GPL2.TXT","FREECOM.TXT","SUPPL.TXT","SHARE.TXT","CIUKIDOS.JSN"):
@@ -911,6 +916,8 @@ def win32_payloads(folder=None):
         require(Path(name).name == name, "fixture path")
         require(sha256(folder / "fixtures" / name) == digest, "fixture hash")
         sources["/System/Win32/Fixtures/" + name]=folder / "fixtures" / name
+        if name in ("assocopen.exe", "sendmail.exe"):
+            sources["/System/Win32/" + name]=folder / "fixtures" / name
         if name == "mplayer.exe":
             sources["/System/Win32/mplayer.exe"]=folder / "fixtures" / name
         if name == "cdplayer.exe":

@@ -16,6 +16,12 @@
 #define netif_poll ciuki_lwip_netif_poll
 #define atoi ciuki_lwip_atoi
 #define strcmp ciuki_lwip_strcmp
+#define strtol ciuki_lwip_strtol
+#define strstr ciuki_lwip_strstr
+#define strrchr ciuki_lwip_strrchr
+long ciuki_lwip_strtol(const char *,char **,int);
+char *ciuki_lwip_strstr(const char *,const char *);
+char *ciuki_lwip_strrchr(const char *,int);
 int ciuki_lwip_atoi(const char *);
 int ciuki_lwip_strcmp(const char *, const char *);
 #define LWIP_NO_UNISTD_H 1

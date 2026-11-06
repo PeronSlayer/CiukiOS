@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * G29 disk dialogs. Included by app.c; no filesystem I/O in a UI callback. */
 #include "cleanup.h"
+#include "system_disk.h"
 #include "maintenance_ui.inc"
 
 /* Keep main disk dialogs (212..224), G29b (225..227), Find (228), and G8 (240..244). */
@@ -26,6 +27,7 @@ struct files_disk {
     int (*load_call)(unsigned);
     int (*state_call)(struct ciuki_media_state *);
     int (*format_call)(int,struct ciuki_media_format *);
+    int (*format_status)(int,struct ciuki_media_format_status *);
     int (*space_call)(unsigned,struct ciuki_media_space *);
     int (*backup_call)(int,const char *,const char *,const char *,const char *,enum bk_replace,const struct bk_callbacks *,struct bk_result *);
     char archive[FM_PATH], backup_source[FM_PATH], base[FM_PATH], restore_root[FM_PATH];
@@ -35,6 +37,7 @@ struct files_disk {
     struct bk_result backup_result;
     unsigned drive, selected;
     int mode, started, done, error, cancel, warning;
+    int system_files, system_only, system_committing;
 };
 /* Native Files delegates session warnings to the desktop broker (ER-6);
  * standalone UI fixtures retain their allocation-triggered warning path. */
@@ -99,7 +102,17 @@ static void *disk_run(void *ctx)
         if (!error) { w->image.drive=w->drive; w->image.generation=format.generation; error=w->image_call(w->mode==DISK_COPY_WRITE,&w->image,w->image_data); }
         if (!error && w->mode==DISK_COPY_READ && disk_cancelled(w)) error=-ECANCELED;
     }
-    else error=w->format_call ? w->format_call(w->mode==DISK_FORMAT_RUN,&w->format) : -ENOSYS;
+    else {
+        if (!w->system_only || w->mode!=DISK_FORMAT_RUN)
+            error=w->format_call ? w->format_call(w->mode==DISK_FORMAT_RUN,&w->format) : -ENOSYS;
+        if (!error && w->mode==DISK_FORMAT_RUN && w->system_files) {
+            struct fm_system_disk request={.drive=w->drive,.generation=w->format.generation,
+                .sectors=w->format.sectors,.image=w->image_call,.cancel=disk_cancelled,.ctx=w};
+            __atomic_store_n(&w->system_committing,1,__ATOMIC_RELEASE);
+            error=fm_system_disk_install(&w->fs,&request);
+            __atomic_store_n(&w->system_committing,0,__ATOMIC_RELEASE);
+        }
+    }
     pthread_mutex_lock(&w->lock); w->error=error; w->done=1; pthread_mutex_unlock(&w->lock);
     du_wake(w->app->ui);
     return NULL;
@@ -112,7 +125,7 @@ static void disk_wait_dialog(struct files_app *a,int mode)
                      mode==DISK_FORMAT_QUERY ? "Reading removable disk information..." :
                      mode==DISK_CLEAN_RUN ? "Removing selected files..." : mode==DISK_BACKUP_RUN ? "Processing the backup job..." : mode==DISK_COPY_READ ? "Reading the source disk..." : mode==DISK_COPY_WRITE ? "Writing and verifying the destination disk..." : "Formatting disk. Please wait.";
     du_progress(a->ui,mode==DISK_CLEAN_SCAN || mode==DISK_FORMAT_QUERY ? D_DISK_SCAN : D_DISK_PROGRESS,title,text,0,0);
-    if (mode==DISK_FORMAT_RUN || mode==DISK_COPY_WRITE) a->ui->dialog.items[0].disabled=1;
+    if ((mode==DISK_FORMAT_RUN && !a->disk->format_status) || mode==DISK_COPY_WRITE) a->ui->dialog.items[0].disabled=1;
 }
 static int disk_launch(struct files_app *a,int mode)
 {
@@ -132,6 +145,10 @@ static void disk_stop(struct files_app *a)
     struct files_disk *w=a->disk;
     if (!w) return;
     __atomic_store_n(&w->cancel,1,__ATOMIC_RELEASE);
+    if (w->started && w->mode==DISK_FORMAT_RUN && w->format_status) {
+        struct ciuki_media_format_status status={.version=CIUKI_MEDIA_VERSION,.size=sizeof(status),.drive=w->drive,.generation=w->format.generation};
+        (void)w->format_status(1,&status);
+    }
     if (w->started) pthread_join(w->thread,NULL);
     fm_cleanup_destroy(w->cleanup);
     pthread_mutex_destroy(&w->lock); free(w->image_data); free(w); a->disk=NULL;
@@ -148,7 +165,7 @@ static int disk_close_request(struct files_app *a)
         return 0;
     }
     struct files_disk *w=a->disk;
-    if (w->mode==DISK_FORMAT_RUN || w->mode==DISK_COPY_WRITE) {
+    if ((w->mode==DISK_FORMAT_RUN && !w->format_status) || w->mode==DISK_COPY_WRITE) {
         if (a->close_declined) a->close_declined(a);
     } else {
         a->close_pending=1;
@@ -179,6 +196,8 @@ int files_disk_open(struct files_app *a,unsigned drive,int format)
     a->disk=w; w->app=a; w->drive=drive;
     w->fs=*(a->cleanup_fs ? a->cleanup_fs : &a->model.fs);
     w->format_call=a->media_format; w->space_call=a->media_space;
+    w->image_call=a->media_image;
+    w->format_status=a->media_format_status;
     w->format=(struct ciuki_media_format){.version=CIUKI_MEDIA_VERSION,.size=sizeof(w->format),
         .drive=drive,.generation=a->media.generation[drive]};
     return disk_launch(a,format ? DISK_FORMAT_QUERY : DISK_CLEAN_SCAN);
@@ -327,6 +346,11 @@ static int disk_options_accept(struct du_ui *u,int button,void *ctx)
         }
         w->format.filesystem=family;
         w->format.flags=u->dialog.items[9].value ? CIUKI_FORMAT_QUICK : w->drive<2 ? CIUKI_FORMAT_LOW_LEVEL : 0;
+        w->system_only=!u->dialog.items[11].disabled && u->dialog.items[11].value;
+        w->system_files=w->system_only || (!u->dialog.items[10].disabled && u->dialog.items[10].value);
+        if (w->system_files && (family!=12 || w->drive>=2)) {
+            snprintf(u->dialog.text,sizeof(u->dialog.text),"System disks require a FAT12 diskette."); return 1;
+        }
         memcpy(w->format.label,label,n+1);
     }
     return 0;
@@ -357,8 +381,7 @@ static void disk_format_paint(struct du_ui *u,void *ctx)
 {
     (void)ctx;
     int x=u->dialog.items[9].box.x,y=u->dialog.items[9].box.y+38;
-    du_text(&u->canvas,x,y,"Copy system files: unavailable.",DU_INK);
-    du_text(&u->canvas,x,y+34,"Formatting erases all files on this disk.",DU_INK);
+    du_text(&u->canvas,x,y+62,"Formatting erases all files; system-files-only keeps them.",DU_INK);
 }
 static void disk_format_options(struct files_app *a)
 {
@@ -378,6 +401,8 @@ static void disk_format_options(struct files_app *a)
     du_property_control(a->ui,7,DU_LABEL,0,(struct du_rect){24,111,105,24},"Volume &label:");
     du_property_control(a->ui,8,DU_EDIT,628,(struct du_rect){132,110,230,24},w->format.label);
     du_property_control(a->ui,9,DU_CHECKBOX,629,(struct du_rect){24,148,400,24},"&Quick format (skip the surface check)")->value=1;
+    du_property_control(a->ui,10,DU_CHECKBOX,630,(struct du_rect){24,180,450,24},"Copy &system files (unified CiukiDOS)")->disabled=w->drive>=2 || !w->image_call;
+    du_property_control(a->ui,11,DU_CHECKBOX,631,(struct du_rect){24,210,450,24},"Copy system files &only (keep existing files)")->disabled=w->drive>=2 || !w->image_call || w->format.filesystem!=12;
 }
 static int disk_dialog_result(struct files_app *a,const struct du_event *e)
 {
@@ -386,7 +411,7 @@ static int disk_dialog_result(struct files_app *a,const struct du_event *e)
     if (!w || e->id<D_DISK_SCAN || e->id>D_BACKUP_CONFIRM) return 0;
     switch (e->id) {
     case D_DISK_SCAN: case D_DISK_PROGRESS:
-        if (w->mode!=DISK_FORMAT_RUN && w->mode!=DISK_COPY_WRITE) __atomic_store_n(&w->cancel,1,__ATOMIC_RELEASE);
+        if ((w->mode!=DISK_FORMAT_RUN || w->format_status) && w->mode!=DISK_COPY_WRITE) __atomic_store_n(&w->cancel,1,__ATOMIC_RELEASE);
         if (w->started) disk_wait_dialog(a,w->mode);
         break;
     case D_BACKUP:
@@ -413,7 +438,7 @@ static int disk_dialog_result(struct files_app *a,const struct du_event *e)
     case D_CLEANUP: case D_FORMAT:
         if (e->index==0) {
             char text[240];
-            snprintf(text,sizeof(text),e->id==D_FORMAT ? "WARNING: Formatting will erase ALL data on drive %c:.\nContinue?" :
+            snprintf(text,sizeof(text),e->id==D_FORMAT ? (w->system_only ? "Copy unified CiukiDOS system files to drive %c:?\nExisting system files will be replaced; other files are kept." : "WARNING: Formatting will erase ALL data on drive %c:.\nContinue?") :
                 "Permanently delete the selected files from drive %c:?\nYou cannot undo this operation.",'A'+w->drive);
             du_message(a->ui,e->id==D_FORMAT ? D_FORMAT_CONFIRM : D_CLEAN_CONFIRM,e->id==D_FORMAT ? "Confirm Format" : "Disk Cleanup",text,DU_DLG_ICON_WARNING,yes_no,2,1,1);
         }
@@ -443,6 +468,26 @@ static void disk_service(struct files_app *a)
     if (w && w->started) {
         pthread_mutex_lock(&w->lock); int done=w->done,error=w->error; struct fm_cleanup_progress view=w->view; struct bk_result backup=w->backup_result; pthread_mutex_unlock(&w->lock);
         if (!done) {
+            int system=__atomic_load_n(&w->system_committing,__ATOMIC_ACQUIRE);
+            if (w->mode==DISK_FORMAT_RUN && system && du_dialog_id(a->ui)==D_DISK_PROGRESS) {
+                du_progress(a->ui,D_DISK_PROGRESS,"Format","Preparing and installing unified CiukiDOS system files...",0,0);
+                a->ui->dialog.items[0].disabled=1;
+            } else if (w->mode==DISK_FORMAT_RUN && w->format_status && du_dialog_id(a->ui)==D_DISK_PROGRESS) {
+                struct ciuki_media_format_status status={.version=CIUKI_MEDIA_VERSION,.size=sizeof(status),.drive=w->drive,.generation=w->format.generation};
+                int cancel=__atomic_load_n(&w->cancel,__ATOMIC_ACQUIRE);
+                int e=w->format_status(cancel,&status);
+                if (e==-EBUSY && cancel) e=w->format_status(0,&status);
+                if (!e) {
+                    static const char *const phases[]={"Preparing disk","Formatting tracks","Checking disk surface","Creating filesystem","Publishing filesystem"};
+                    char text[240];
+                    const char *phase=status.phase<5 ? phases[status.phase] : "Formatting disk";
+                    snprintf(text,sizeof(text),"%s\n%llu of %llu sectors%s",phase,(unsigned long long)status.completed,(unsigned long long)status.total,
+                        status.state==CIUKI_FORMAT_CANCEL_REQUESTED ? "\nCancelling..." : status.state==CIUKI_FORMAT_COMMITTING ? "\nFinishing the filesystem publication..." : "");
+                    unsigned value=status.total ? (unsigned)((status.completed<status.total ? status.completed : status.total)*1000/status.total) : 0;
+                    du_progress(a->ui,D_DISK_PROGRESS,"Format",text,value,status.total ? 1000 : 0);
+                    a->ui->dialog.items[0].disabled=status.state!=CIUKI_FORMAT_RUNNING;
+                }
+            }
             if (w->mode==DISK_BACKUP_RUN && du_dialog_id(a->ui)==D_DISK_PROGRESS) {
                 char text[200]; snprintf(text,sizeof(text),"Files: %u    Folders: %u    Skipped: %u\nProcessed: %llu bytes",backup.files,backup.folders,backup.skipped,(unsigned long long)backup.bytes);
                 if (strcmp(a->ui->dialog.text,text)) { snprintf(a->ui->dialog.text,sizeof(a->ui->dialog.text),"%s",text); du_invalidate(a->ui,a->ui->dialog.box); }
@@ -477,7 +522,8 @@ static void disk_service(struct files_app *a)
             char text[256];
             if (w->mode==DISK_CLEAN_RUN) snprintf(text,sizeof(text),"%s\nDeleted: %u file(s), %llu bytes\nSkipped: %u    Errors: %u%s%s",view.state==FM_CLEAN_CANCELLED ? "Disk Cleanup cancelled." : "Disk Cleanup finished.",
                 view.items,(unsigned long long)view.bytes,view.skipped,view.errors,view.first_error ? "\nFirst error: " : "",view.first_error ? strerror(-view.first_error) : "");
-            else snprintf(text,sizeof(text),"Format complete.\nDrive %c:    FAT%u\nCapacity: %llu bytes\nAllocation unit: %u bytes\nLabel: %.11s",'A'+w->drive,w->format.filesystem,(unsigned long long)w->format.sectors*512,w->format.cluster_bytes,w->format.label);
+            else if (error==-ECANCELED) snprintf(text,sizeof(text),"Format cancelled.\nCheck drive %c: before using it.",'A'+w->drive);
+            else snprintf(text,sizeof(text),"%s\nDrive %c:    FAT%u\nCapacity: %llu bytes\nAllocation unit: %u bytes\nLabel: %.11s%s",w->system_only ? "System files copied and boot sector verified." : "Format complete.",'A'+w->drive,w->format.filesystem,(unsigned long long)w->format.sectors*512,w->format.cluster_bytes,w->format.label,w->system_files && !w->system_only ? "\nCiukiDOS system files and bootstrap installed." : "");
             du_message(a->ui,D_DISK_SUMMARY,w->mode==DISK_CLEAN_RUN ? "Disk Cleanup" : "Format",text,view.errors ? DU_DLG_ICON_WARNING : DU_DLG_ICON_INFO,NULL,0,0,0);
             if (a->worker) { a->drive_labels[w->drive].valid=0; scan_submit(a,SCAN_REFRESH,NULL,0); }
         }

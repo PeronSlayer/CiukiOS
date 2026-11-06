@@ -715,12 +715,22 @@ static int format_label(const char label[12], char padded[11])
     for (;n<11;n++) padded[n]=' ';
     return 0;
 }
+static void format_progress(struct storage_volume *v,uint32_t phase,uint32_t completed,uint32_t total)
+{
+    __atomic_add_fetch(&v->format_sequence,1,__ATOMIC_ACQ_REL);
+    __atomic_store_n(&v->format_phase,phase,__ATOMIC_RELAXED);
+    __atomic_store_n(&v->format_completed,completed,__ATOMIC_RELAXED);
+    __atomic_store_n(&v->format_total,total,__ATOMIC_RELAXED);
+    __atomic_add_fetch(&v->format_sequence,1,__ATOMIC_RELEASE);
+}
 static int format_live(struct storage_volume *v, uint32_t generation)
 {
     struct blkdev *dev=v->part.parent;
     int e=fs_request_check();
     if (e) return e;
     if (!dev || dev->quarantined || dev->media_generation!=generation) return -FS_EIO;
+    if (v->formatting && __atomic_load_n(&v->format_generation,__ATOMIC_ACQUIRE)==generation &&
+        __atomic_load_n(&v->format_state,__ATOMIC_ACQUIRE)==CIUKI_FORMAT_CANCEL_REQUESTED) return -CIUKI_ECANCELED;
     return 0;
 }
 static int format_transfer(struct storage_volume *v, uint32_t generation, uint32_t lba,
@@ -737,6 +747,16 @@ static int format_flush(struct storage_volume *v, uint32_t generation)
     struct blkdev *dev=blkpart_device(&v->part);
     e=dev->flush ? dev->flush(dev) : blkdev_durable(dev) ? 0 : -FS_EROFS;
     return e ? e : format_live(v,generation);
+}
+static int format_invalidate(struct storage_volume *v,uint32_t generation,uint8_t *buffer)
+{
+    struct blkdev *dev=v->part.parent;
+    if (!dev || dev->quarantined || dev->media_generation!=generation) return -FS_EIO;
+    struct blkdev *view=blkpart_device(&v->part);
+    memset(buffer,0,512);
+    int e=view->write(view,0,1,buffer);
+    if (!e && !dev->quarantined && dev->media_generation==generation && view->flush) e=view->flush(view);
+    return e;
 }
 static void format_boot(uint8_t b[512], const struct removable_geometry *g,
                         const struct storage_volume *v, const char label[11], uint32_t serial,
@@ -810,6 +830,7 @@ static int format_write(struct storage_volume *v, const struct ciuki_media_forma
     int e=0;
     if (r->flags&CIUKI_FORMAT_LOW_LEVEL) {
         if (!floppy_format_track || g->type!=12) return -FS_EOPNOTSUPP;
+        format_progress(v,CIUKI_FORMAT_PHASE_TRACKS,0,g->sectors);
         for (unsigned track=0;track<g->sectors/sectors_per_track;track++) {
             e=format_live(v,r->generation); if (e) return e;
             e=floppy_format_track(v->part.parent,track/heads,track%heads);
@@ -817,6 +838,7 @@ static int format_write(struct storage_volume *v, const struct ciuki_media_forma
              * read pass diagnoses metadata and marks only bad data. */
             if (e && e!=-FS_EIO) return e;
             if ((e=format_live(v,r->generation))) return e;
+            format_progress(v,CIUKI_FORMAT_PHASE_TRACKS,(track+1)*sectors_per_track,g->sectors);
             fs_service();
         }
     }
@@ -833,6 +855,7 @@ static int format_write(struct storage_volume *v, const struct ciuki_media_forma
              (fs_rd16(b+24)==9 || fs_rd16(b+24)==15 || fs_rd16(b+24)==18 || fs_rd16(b+24)==36))
         sectors_per_track=fs_rd16(b+24);
     if (!(r->flags&CIUKI_FORMAT_QUICK)) {
+        format_progress(v,CIUKI_FORMAT_PHASE_SCAN,0,g->sectors);
         for (uint32_t lba=0;lba<g->sectors;) {
             unsigned n=v->drive<2 ? 1 : g->sectors-lba<8 ? g->sectors-lba : 8;
             e=format_transfer(v,r->generation,lba,n,b,false);
@@ -842,20 +865,21 @@ static int format_write(struct storage_volume *v, const struct ciuki_media_forma
                 unsigned cluster=2+(lba-g->data)/g->spc;
                 bad[cluster/8]|=(uint8_t)(1u<<(cluster%8));
             }
-            lba+=n; fs_service();
+            lba+=n; format_progress(v,CIUKI_FORMAT_PHASE_SCAN,lba,g->sectors); fs_service();
         }
     }
     memset(b,0,512);
+    uint32_t end=g->data+(g->type==32 ? g->spc : 0);
+    format_progress(v,CIUKI_FORMAT_PHASE_METADATA,0,end);
     e=format_transfer(v,r->generation,0,1,b,true);
     if (!e) e=format_flush(v,r->generation);
     if (e) return e;
     /* Reserved sectors, both FATs and the root directory/cluster. */
-    uint32_t end=g->data+(g->type==32 ? g->spc : 0);
     memset(b,0,4096);
     for (uint32_t lba=1;lba<end;) {
         unsigned n=end-lba<8 ? end-lba : 8;
         e=format_transfer(v,r->generation,lba,n,b,true); if (e) return e;
-        lba+=n; fs_service();
+        lba+=n; format_progress(v,CIUKI_FORMAT_PHASE_METADATA,lba,end); fs_service();
     }
     for (unsigned copy=0;copy<2;copy++) {
         memset(b,0,512);
@@ -882,7 +906,15 @@ static int format_write(struct storage_volume *v, const struct ciuki_media_forma
     if (!serial) serial=1;
     format_boot(b,g,v,label,serial,sectors_per_track,heads);
     if (g->type==32) e=format_transfer(v,r->generation,6,1,b,true);
+    if (!e && v->formatting && __atomic_load_n(&v->format_generation,__ATOMIC_ACQUIRE)==r->generation) {
+        uint32_t running=CIUKI_FORMAT_RUNNING;
+        if (!__atomic_compare_exchange_n(&v->format_state,&running,CIUKI_FORMAT_COMMITTING,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))
+            e=running==CIUKI_FORMAT_CANCEL_REQUESTED ? -CIUKI_ECANCELED : -FS_EBUSY;
+    }
+    if (!e) format_progress(v,CIUKI_FORMAT_PHASE_COMMIT,0,1);
+    if (!e) fs_service();
     if (!e) e=format_publish_boot(v,r->generation,b,b+512);
+    if (!e) format_progress(v,CIUKI_FORMAT_PHASE_COMMIT,1,1);
     return e;
 }
 /* Typed metadata only. Mount a private read-only view with the existing FAT
@@ -974,12 +1006,18 @@ int storage_format_removable(struct storage *s, struct ciuki_media_format *r, bo
          * changed publication while we yielded the namespace. */
         if (!v->present || (!v->unformatted && s->vfs.volumes[d]!=&v->fat) || dev!=v->part.parent ||
             dev->quarantined || dev->media_generation!=r->generation) e=-FS_EIO;
-        uint8_t *buffer=0;
+        uint8_t *buffer=0; bool detached=false,claimed=false;
         if (!e) { buffer=fs_page_alloc(); if (!buffer) e=-FS_ENOMEM; }
         if (!e && !format_geometry(v->part.block.capacity,r->filesystem,d<2,&g)) e=-FS_EINVAL;
         if (!e) {
             v->formatting=true;
+            claimed=true;
+            __atomic_store_n(&v->format_generation,r->generation,__ATOMIC_RELEASE);
+            __atomic_store_n(&v->format_error,0,__ATOMIC_RELAXED);
+            format_progress(v,CIUKI_FORMAT_PHASE_NONE,0,0);
+            __atomic_store_n(&v->format_state,CIUKI_FORMAT_RUNNING,__ATOMIC_RELEASE);
             e=storage_remove_removable_locked(s,dev,false);
+            detached=!e;
         }
         if (!e) {
             v->safely_removed=false;
@@ -1002,18 +1040,83 @@ int storage_format_removable(struct storage *s, struct ciuki_media_format *r, bo
                 cache_invalidate(&s->cache,&v->io,true);
             }
         }
+        if (e && detached && dev==v->part.parent && !dev->quarantined && dev->media_generation==r->generation &&
+            ((r->flags&CIUKI_FORMAT_LOW_LEVEL) || __atomic_load_n(&v->format_phase,__ATOMIC_ACQUIRE)>=CIUKI_FORMAT_PHASE_METADATA)) {
+            /* A partial FAT must not survive as mountable. Cancellation is
+             * deliberately ignored only for this boot-sector invalidation. */
+            int invalid=VFS_IO(&s->vfs,format_invalidate(v,r->generation,buffer));
+            if (invalid) { e=invalid; v->error=e; }
+            v->unformatted=true; v->fat.mounted=false; v->read_gate=false;
+            v->present=dev==v->part.parent && !dev->quarantined && dev->media_generation==r->generation;
+            if (v->present) s->vfs.drive_flags[d]|=VFS_DRIVE_REMOVABLE;
+            else s->vfs.drive_flags[d]&=~VFS_DRIVE_REMOVABLE;
+            cache_invalidate(&s->cache,&v->io,true); namespace_changed();
+        } else if (e && detached && dev==v->part.parent && !dev->quarantined && dev->media_generation==r->generation) {
+            /* A surface-read cancellation has not changed the filesystem.
+             * Restore the old mount rather than invalidating its data. */
+            int restored=0;
+            if (!v->unformatted) {
+                refresh_volume(v);
+                restored=VFS_IO(&s->vfs,fat_prepare_removable(&v->fat,&s->cache,&v->io,0,v->io.capacity));
+                v->fat.preparing=false; v->fat.write_through=true;
+                if (!restored) { v->read_gate=true; restored=VFS_IO(&s->vfs,fat_enable_write_removable(&v->fat)); }
+                if (!restored && dev->media_generation==r->generation && !dev->quarantined) restored=vfs_attach_locked(&s->vfs,d,&v->fat);
+                else if (!restored) restored=-FS_EIO;
+            }
+            if (!restored) { v->present=true; s->vfs.drive_flags[d]|=VFS_DRIVE_REMOVABLE; namespace_changed(); }
+            else { v->present=false; v->read_gate=false; v->fat.mounted=false; cache_invalidate(&s->cache,&v->io,true); }
+        }
+        if (claimed) {
+            __atomic_store_n(&v->format_error,e ? (uint32_t)-e : 0,__ATOMIC_RELAXED);
+            __atomic_store_n(&v->format_state,e==-CIUKI_ECANCELED ? CIUKI_FORMAT_CANCELLED : e ? CIUKI_FORMAT_FAILED : CIUKI_FORMAT_DONE,__ATOMIC_RELEASE);
+        }
         v->formatting=false;
         if (buffer) fs_page_free(buffer);
     }
     vfs_unlock(&s->vfs);
     return e;
 }
+int storage_format_status(struct storage *s,struct ciuki_media_format_status *r,bool cancel)
+{
+    if (!r || r->version!=CIUKI_MEDIA_VERSION || r->size!=sizeof(*r) || r->drive>=26 || !r->generation || r->reserved) return -FS_EINVAL;
+    if (!s || !s->ready || s->stopped) return -FS_ENOENT;
+    vfs_lock(&s->vfs,0);
+    struct storage_volume *v=&s->volumes[r->drive]; struct blkdev *dev=v->part.parent;
+    int e=!v->removable || !dev ? -FS_ENOENT : dev->quarantined || dev->media_generation!=r->generation ? -FS_EIO : 0;
+    if (!e && cancel) {
+        if (s->setup_mode || !v->formatting || __atomic_load_n(&v->format_generation,__ATOMIC_ACQUIRE)!=r->generation) e=-FS_ENOENT;
+        else {
+            uint32_t state=CIUKI_FORMAT_RUNNING;
+            if (!__atomic_compare_exchange_n(&v->format_state,&state,CIUKI_FORMAT_CANCEL_REQUESTED,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE) && state!=CIUKI_FORMAT_CANCEL_REQUESTED) e=-FS_EBUSY;
+        }
+    }
+    if (!e) {
+        int copied=0;
+        for (unsigned attempt=0;attempt<8 && !copied;attempt++) {
+            uint32_t sequence=__atomic_load_n(&v->format_sequence,__ATOMIC_ACQUIRE);
+            if (sequence&1) continue;
+            r->phase=__atomic_load_n(&v->format_phase,__ATOMIC_RELAXED);
+            r->completed=__atomic_load_n(&v->format_completed,__ATOMIC_RELAXED);
+            r->total=__atomic_load_n(&v->format_total,__ATOMIC_RELAXED);
+            __atomic_thread_fence(__ATOMIC_ACQUIRE);
+            copied=sequence==__atomic_load_n(&v->format_sequence,__ATOMIC_ACQUIRE);
+        }
+        if (!copied) e=-FS_EAGAIN;
+        r->state=__atomic_load_n(&v->format_state,__ATOMIC_ACQUIRE);
+        r->error=__atomic_load_n(&v->format_error,__ATOMIC_RELAXED);
+        if (__atomic_load_n(&v->format_generation,__ATOMIC_ACQUIRE)!=r->generation) {
+            r->state=r->phase=r->error=0; r->completed=r->total=0;
+        }
+    }
+    vfs_unlock(&s->vfs); return e;
+}
 /* Whole-diskette operations: retained physical view, exclusive namespace,
  * source snapshot before any destination write, exact capacity and read-back. */
 int storage_floppy_copy(struct storage *s, struct ciuki_floppy_image *r, storage_floppy_copy_fn copy, void *ctx, bool write)
 {
     if (!s || !s->ready || s->stopped || !r || !copy || r->version!=CIUKI_MEDIA_VERSION ||
-        r->size!=sizeof(*r) || r->drive>=2 || !r->generation || r->flags || r->reserved ||
+        r->size!=sizeof(*r) || r->drive>=2 || !r->generation || r->reserved ||
+        (r->flags && (!write || r->flags!=CIUKI_FLOPPY_COMPARE)) ||
         !r->sectors || r->sectors>5760) return -FS_EINVAL;
     unsigned d=r->drive;
     vfs_lock(&s->vfs,0);
@@ -1021,6 +1124,7 @@ int storage_floppy_copy(struct storage *s, struct ciuki_floppy_image *r, storage
     struct storage_volume *v=&s->volumes[d]; struct blkdev *dev=v->part.parent;
     int e=!v->present || !v->removable || v->formatting ? -FS_EBUSY :
         !dev || dev->capacity!=r->sectors || v->partition ? -FS_EINVAL : format_live(v,r->generation);
+    if (!e && r->flags==CIUKI_FLOPPY_COMPARE && v->unformatted) e=-FS_EINVAL;
     if (!e && write && !blkdev_durable(dev)) e=-FS_EROFS;
     uint8_t *check=0,*buffer=0,*boot=0;
     if (!e) {
@@ -1044,6 +1148,15 @@ int storage_floppy_copy(struct storage *s, struct ciuki_floppy_image *r, storage
         }
     }
     bool boot_touched=false;
+    if (!e && write && r->flags==CIUKI_FLOPPY_COMPARE) {
+        for (uint32_t lba=0;!e && lba<r->sectors;) {
+            unsigned n=r->sectors-lba<8 ? r->sectors-lba : 8;
+            e=copy(ctx,(r->sectors+lba)*512,buffer,n*512,false);
+            if (!e) e=VFS_IO(&s->vfs,format_transfer(v,r->generation,lba,n,check,false));
+            if (!e && memcmp(check,buffer,n*512)) e=-FS_EAGAIN;
+            lba+=n;
+        }
+    }
     if (!e && write) {
         memset(buffer,0,512); boot_touched=true;
         e=VFS_IO(&s->vfs,format_transfer(v,r->generation,0,1,buffer,true));
@@ -1068,18 +1181,20 @@ int storage_floppy_copy(struct storage *s, struct ciuki_floppy_image *r, storage
     }
     /* Failed writes leave an unpublished raw identity for an explicit
      * retry/format; never remount a partially copied FAT as usable. */
-    if (held && !e) {
+    bool remounted=false;
+    if (held && (!e || (write && !boot_touched))) {
+        int deferred=e;
         refresh_volume(v);
         e=VFS_IO(&s->vfs,fat_prepare_removable(&v->fat,&s->cache,&v->io,0,v->io.capacity));
         v->fat.preparing=false; v->fat.write_through=true;
         /* Reading a write-protected source must not require a new write
          * session. Preserve its original read-only mount on return. */
-        if (!e && (write || !readonly)) e=VFS_IO(&s->vfs,fat_enable_write_removable(&v->fat));
+        if (!e && (write || !readonly)) { v->read_gate=true; e=VFS_IO(&s->vfs,fat_enable_write_removable(&v->fat)); }
         if (!e) e=format_live(v,r->generation);
         if (!e) e=vfs_attach_locked(&s->vfs,d,&v->fat);
-        if (!e) { v->present=true; v->unformatted=false; s->vfs.drive_flags[d]|=VFS_DRIVE_REMOVABLE; }
+        if (!e) { v->present=true; v->unformatted=false; s->vfs.drive_flags[d]|=VFS_DRIVE_REMOVABLE; remounted=true; e=deferred; }
     }
-    if (held && e) {
+    if (held && e && !remounted) {
         if (write && boot_touched) {
             /* Also undo publication when readback or FAT remount fails. The
              * generation gate prevents touching a replacement diskette. A
@@ -1089,7 +1204,7 @@ int storage_floppy_copy(struct storage *s, struct ciuki_floppy_image *r, storage
             if (!VFS_IO(&s->vfs,format_transfer(v,r->generation,0,1,buffer,true)))
                 (void)VFS_IO(&s->vfs,format_flush(v,r->generation));
         }
-        v->present=true; v->unformatted=true; v->fat.mounted=false; cache_invalidate(&s->cache,&v->io,true);
+        v->present=true; v->unformatted=true; v->fat.mounted=false; v->read_gate=false; cache_invalidate(&s->cache,&v->io,true);
     }
     if (claimed) v->formatting=false;
     if (check) fs_page_free(check);

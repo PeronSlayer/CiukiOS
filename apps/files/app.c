@@ -41,7 +41,7 @@ enum {
     D_DELETE = 200, D_REPLACE, D_ERROR, D_PROPERTIES, D_INFO, D_PROGRESS, D_CANCEL_JOB, D_BIN_PURGE, D_BIN_EMPTY, D_BIN_PROPS, D_BIN_ITEM, D_INSERT, D_FIND = 228,
     C_GO_DOCUMENTS = 300, C_GO_GAMES, C_GO_CONTROL, C_GO_DESKTOP, C_MUSIC, C_GO_RECYCLE, C_RESTORE, C_EMPTY_BIN, C_BIN_PROPS, C_DELETE_NOW,
     C_OPTIONS = 310, C_ATTRIBUTES = 311,
-    C_CLEANUP = 312, C_FORMAT = 313, C_COPY_DISK = 314, C_BACKUP = 315, C_DEFRAG = 316, C_CONVERT = 317, C_AUTOPLAY = 318,
+    C_CLEANUP = 312, C_FORMAT = 313, C_COPY_DISK = 314, C_BACKUP = 315, C_DEFRAG = 316, C_CONVERT = 317, C_AUTOPLAY = 318, C_SHARING = 319,
     C_ARRANGE = 360, C_AUTO_ARRANGE, C_LINE_UP, D_EXTENSION,
     C_QUICKVIEW = 370,   /* FM-32: Quick View of the selected file */
     C_SMALL_ICONS = 372,   /* FM-1: View > Small Icons */
@@ -92,6 +92,7 @@ static void open_with(struct files_app *,const char *);
 static int operations_command(struct files_app *,int);
 static int operations_result(struct files_app *,const struct du_event *);
 static int operations_undo_prepare(void *);
+static int operations_finished(struct files_app *);
 static void bin_item_properties(struct files_app *, unsigned);
 static void drop_free(struct files_app *);
 static void bin_properties(struct files_app *);
@@ -117,6 +118,7 @@ static const struct du_menu_item file_template[] = {
     {"Create &Shortcut",FILES_SHORTCUT,0,0,0},{"Send &To...",FILES_SEND_TO,0,0,0},
     {"New &Shortcut...",FILES_NEW_SHORTCUT,0,0,0},{"New &Bitmap Image",FILES_NEW_BITMAP,0,0,0},
     {"New &Document...",FILES_NEW_REGISTERED,0,0,0},
+    {"&Briefcase Update Status...",FILES_BRIEFCASE_STATUS,0,0,0},
     {"&Find Files or Folders...",C_FIND,FM_FIND_KEY,0,0}};
 static const struct du_menu_item edit_template[] = {
     {"Cu&t", C_CUT, 0x2d, DU_CTRL, 0}, {"&Copy", C_COPY, 0x2e, DU_CTRL, 0}, {"&Paste", C_PASTE, 0x2f, DU_CTRL, 0},
@@ -888,7 +890,7 @@ void files_update(struct files_app *a)
         const char *launcher=fm_computer_program(m,i);
         if (launcher) {
             t->size[0]=t->modified[0]=t->label[0]=0; strcpy(t->type,"System Folder");
-            drive_icon=!strcmp(launcher,"control")?"menu:control-panel":!strcmp(launcher,"printers")?"printer":"x-office-calendar";
+            drive_icon=!strcmp(launcher,"control")?"menu:control-panel":!strcmp(launcher,"printers")?"printer":!strcmp(launcher,"dialup")?"network-wired":"x-office-calendar";
         }
         a->rows[i] = (struct du_item){{t->label[0] ? t->label : e->name, t->size, t->type, t->modified,
                                       a->attribute_column ? t->attributes : m->searching ? t->location : t->attributes,
@@ -1818,6 +1820,7 @@ static void open_item(struct files_app *a, unsigned index, int with_note)
     const char *launcher=fm_computer_program(&a->model,index);
     if (launcher) {
         if (!strcmp(launcher,"control")) open_control(a);
+        else if (!strcmp(launcher,"dialup")) { char *argv[]={"files","dialup:",NULL};int r=spawn(a,"/Programs/files",argv);if (r<0) files_launch_failed(a,r); }
         else { char program[64]; snprintf(program,sizeof(program),"/Programs/%s",launcher); char *argv[]={(char *)launcher,NULL}; int r=spawn(a,program,argv); if (r<0) files_launch_failed(a,r); }
         return;
     }
@@ -1876,7 +1879,7 @@ static int job_begin(struct files_app *a)
 }
 static void job_launch(struct files_app *a)
 {
-    a->job.record_undo=!a->job.undoing && a->job.kind!=FM_PROPERTIES && fm_undo_supported(&a->job.fs);
+    a->job.record_undo=a->job.undoing || (a->job.kind!=FM_PROPERTIES && fm_undo_supported(&a->job.fs));
     a->job.chunk=FM_CHUNK;
     a->job_active=1;
     if (a->job.kind==FM_PROPERTIES) { a->transfer->prepare=property_prepare; a->transfer->ctx=a; }
@@ -1920,7 +1923,20 @@ static int start_bin_job(struct files_app *a, int op, char *const *paths, unsign
 static int fold_drive(char c) { return (c >= 'A' && c <= 'Z' ? c - 'A' : c - 'a'); }
 /* G6 property-sheet controller. The toolkit owns pending control values;
  * the job owns the stable source paths until this modal sheet closes. */
-static const struct du_item property_pages[] = {{.text={"General"}}, {.text={"Tools"}}};
+static const struct du_item property_pages[] = {{.text={"General"}}, {.text={"Tools"}}, {.text={"Sharing"}}};
+static const struct du_item folder_property_pages[] = {{.text={"General"}}, {.text={"Sharing"}}};
+#define PROPERTY_SHARING 431
+static int property_shareable(const struct files_app *a)
+{
+    return a->job.count==1 && a->job.sources && a->job.sources[0][0]=='/' &&
+        (a->property_drive>=0 || a->job.property_meta.type==FM_DIR);
+}
+static int sharing_open(struct files_app *a,const char *path)
+{
+    char argument[FM_PATH+8];int n=snprintf(argument,sizeof(argument),"folder:%s",path);
+    if (n<0 || (size_t)n>=sizeof(argument)) return -ENAMETOOLONG;
+    char *argv[]={"netshare",argument,NULL};return spawn(a,"/Programs/netshare",argv);
+}
 static const struct du_item version_pages[] = {{.text={"General"}}, {.text={"Version"}}};
 static const struct du_item screen_pages[] = {{.text={"General"}}, {.text={"Screen"}}};
 /* fx-dosfull: the Screen page's Usage group (slot 8) and its choices (slots
@@ -1973,20 +1989,25 @@ static void property_page(struct files_app *a)
 {
     struct du_dialog *d=&a->ui->dialog;
     int tools=a->property_drive>=0 && d->items[3].active==1;
+    int sharing=property_shareable(a) && d->items[3].active==(a->property_drive>=0?2:1);
     int screen=a->property_drive<0 && a->property_have_dos && d->items[3].active==1;
     int version=a->property_drive<0 && !a->property_have_dos && d->items[3].active==1;
     /* G14: Check Now lives on a drive sheet's Tools page only; every other control hides there.
      * fx-dosfull: the Usage group lives on a DOS program's Screen page only. */
     for (unsigned i=4;i<d->count;i++) {
         int usage=a->property_have_dos && d->items[i].id>=PROPERTY_USAGE && d->items[i].id<=PROPERTY_DOS_SETTINGS;
-        d->items[i].hidden=(uint8_t)(usage ? !screen : a->property_drive>=0 && d->items[i].id==PROPERTY_CHECK_NOW ? !tools : tools || version || screen);
+        d->items[i].hidden=(uint8_t)(d->items[i].id==PROPERTY_SHARING ? !sharing : sharing || (usage ? !screen : a->property_drive>=0 && d->items[i].id==PROPERTY_CHECK_NOW ? !tools : tools || version || screen));
     }
     if (a->property_drive>=0) {
         struct du_widget *button=du_property_control(a->ui,9,DU_BUTTON,C_DEFRAG,(struct du_rect){24,252,190,25},"&Defragment Now...");
         button->hidden=!tools; button->disabled=!a->media_defrag;
     }
     if (a->property_drive>=0 && a->backup_call && d->count>6) d->items[6].hidden=(uint8_t)!tools;
-    snprintf(d->text,sizeof(d->text),"%s",tools ?
+    if (property_shareable(a)) {
+        struct du_widget *button=du_property_control(a->ui,10,DU_BUTTON,PROPERTY_SHARING,(struct du_rect){24,210,250,26},"&Sharing Settings...");
+        button->hidden=!sharing;button->disabled=!a->spawn;
+    }
+    snprintf(d->text,sizeof(d->text),"%s",sharing ? "File and Printer Sharing for Microsoft Networks\n\nChoose Sharing Settings to share this drive or folder, set its\nshare name, comment, access type and passwords, or stop sharing.\n\nA share name ending in $ is hidden from browse lists." : tools ?
         (a->backup_call ? "Error-checking\nCheck Now checks this drive for errors with ScanDisk.\n\nBackup\n\n\nDefragmentation\nUse Defragment Now below." : "Error-checking\nCheck Now checks this drive for errors with ScanDisk.\n\nBackup\nBackup Now: Backup is not installed.\n\nDefragmentation\nUse Defragment Now below.") : version ? a->property_version :
         screen ? property_screen_text :
         a->property_drive>=0 ? "" : a->property_text);
@@ -1994,6 +2015,11 @@ static void property_page(struct files_app *a)
 static void property_changed(struct du_ui *u,const struct du_event *e,void *ctx)
 {
     struct files_app *a=ctx;
+    if (e->type==DU_EV_ACTIVATE && e->id==PROPERTY_SHARING && property_shareable(a)) {
+        int r=sharing_open(a,a->job.sources[0]);
+        if (r<0) { snprintf(u->dialog.text,sizeof(u->dialog.text),"Cannot open Sharing Settings: %s",strerror(-r));du_invalidate(u,u->dialog.box); }
+        return;
+    }
     if (e->type==DU_EV_ACTIVATE && e->id==C_DEFRAG && a->property_drive>=0) {
         a->disk_drive=a->property_drive; a->disk_pending=4; du_dialog_close(u); return;
     }
@@ -2203,8 +2229,10 @@ static void properties_dialog(struct files_app *a)
         (unsigned long long)j->files,(unsigned long long)j->folders,
         have && j->count==1 && (info->mask & CIUKI_FILE_INFO_SHORT_NAME) ? info->short_name : "-",created,modified,accessed);
     int version=a->property_have_version, dos=a->property_have_dos;
-    du_property_sheet(a->ui,D_PROPERTIES,title,520,362,dos ? screen_pages : version ? version_pages : property_pages,
-                      a->property_drive>=0 || version || dos ? 2 : 1);
+    int sharing=property_shareable(a);
+    du_property_sheet(a->ui,D_PROPERTIES,title,520,362,dos ? screen_pages : version ? version_pages :
+                      a->property_drive>=0 ? property_pages : sharing ? folder_property_pages : property_pages,
+                      a->property_drive>=0 ? 3 : version || dos || sharing ? 2 : 1);
     struct du_dialog *d=&a->ui->dialog;
     d->accept=property_accept; d->accept_ctx=a; d->changed=property_changed; d->paint=property_paint; d->sheet_ctx=a;
     d->items[2].disabled=1;
@@ -2283,6 +2311,7 @@ __attribute__((noinline)) static void job_finished(struct files_app *a)
     du_timer_stop(a->ui, T_JOB);
     if (du_dialog_id(a->ui) == D_PROGRESS || du_dialog_id(a->ui) == D_REPLACE) du_dialog_close(a->ui);
     if (a->close_pending) { if (a->close) a->close(a); return; }
+    if (operations_finished(a)) return;
     enum fm_job_kind kind = j->kind;
     /* Static: job_finished runs once per job on the UI thread and du_message
      * copies the text; on the stack it pushed job_tick over the 4 KiB frame limit. */
@@ -2313,7 +2342,8 @@ __attribute__((noinline)) static void job_finished(struct files_app *a)
     else if (j->state == FM_DONE && j->bin)
         snprintf(a->note, sizeof(a->note), "%u item(s) %s%s", j->completed - j->skipped,
                  j->bin->mode == RB_RECYCLE ? (j->bin->recycled == j->completed - j->skipped ? "sent to the Recycle Bin" : j->bin->recycled ? "deleted, some sent to the Recycle Bin" : "deleted") :
-                 j->bin->mode == RB_RESTORE ? "restored" : a->bin_op == BIN_EMPTY ? "deleted, the Recycle Bin is empty" : "deleted",
+                 j->bin->mode == RB_RESTORE ? "restored" : j->bin->mode==RB_EXPORT ? (j->kind==FM_COPY ? "copied from the Recycle Bin" : "moved from the Recycle Bin") :
+                 a->bin_op == BIN_EMPTY ? "deleted, the Recycle Bin is empty" : "deleted",
                  j->skipped ? ", some skipped" : "");
     else if (j->state == FM_DONE)
         snprintf(a->note, sizeof(a->note), "%u item(s) %s%s%s", j->completed - j->skipped,
@@ -2704,6 +2734,7 @@ static void context(struct files_app *a, const struct du_event *e)
         if (autoplay >= 0) popup_add(a, "Auto&Play", C_AUTOPLAY, DU_ITEM_DEFAULT);
         popup_add(a, "&Open", C_OPEN, autoplay >= 0 ? 0 : DU_ITEM_DEFAULT);
         if (it->meta.type==FM_DIR) popup_add(a,"E&xplore",C_EXPLORE_SELECTION,0);
+        if (n==1 && it->meta.type==FM_DIR && !fm_is_recycle(m->path)) popup_add(a,"S&haring...",C_SHARING,a->spawn?0:DU_ITEM_DISABLED);
         if (m->searching) popup_add(a, "Open Containing &Folder", C_FIND_FOLDER, 0);
         int target=removal_target(a);
         if (target>=3) popup_add(a, removal_label(a,target), C_SAFE_REMOVE, 0);
@@ -2943,6 +2974,14 @@ static void command(struct files_app *a, int id)
         if (a->navigation.hidden&FM_HIDE_ADDRESS) du_combo_drop(a->ui,W(a,W_ADDRESS),0);
         files_layout(a); files_update(a); break;
     case C_GO_CONTROL: open_control(a); break;
+    case C_SHARING: {
+        char path[FM_PATH];
+        if (fm_selected(&a->model,NULL)==1 && a->model.active<a->model.count &&
+            a->model.entries[a->model.active].meta.type==FM_DIR && !fm_entry_path(&a->model,a->model.active,path)) {
+            int r=sharing_open(a,path);if (r<0) files_launch_failed(a,r);
+        }
+        break;
+    }
     case C_GO_ROOT: files_navigate(a, FM_COMPUTER); break;
     case C_GO_RECYCLE: files_navigate(a, FM_RECYCLE); break;
     case C_RESTORE: if (fm_selected(m, NULL)) run_bin_selection(a, BIN_RESTORE); break;
@@ -3231,7 +3270,6 @@ static int drag_source_paths(struct files_app *a, const struct du_event *e, char
 static void drag_start(struct files_app *a, const struct du_event *e)
 {
     if ((e->id != W_LIST && e->id != W_TREE) || !a->drag_begin || a->loading || a->rename_index >= 0) return;
-    if (e->id == W_LIST && fm_is_recycle(a->model.path)) return;   /* G2: items leave the bin through Restore */
     char **paths; char *types; unsigned count;
     if (drag_source_paths(a, e, &paths, &types, &count)) return;
     int r = fm_drag_save(&a->model.fs, paths, types, count);
@@ -3312,6 +3350,7 @@ static unsigned drag_evaluate(struct files_app *a, int x, int y, unsigned keys, 
     }
     /* A CD source permits copy and shortcuts; a CD target accepts nothing. */
     *allowed = read_only_volume(a, target) ? 0 : read_only_volume(a, source) ? FM_EFFECT_COPY | FM_EFFECT_LINK : FM_EFFECTS;
+    for (unsigned i=0;i<a->drag_count;i++) if (rb_stored_path(a->drag_paths[i])) *allowed &= FM_EFFECT_MOVE;
     for (unsigned i = 0; i < a->drag_count && *allowed; i++) if (a->drag_types[i] == 'D' && fm_beneath(destination, a->drag_paths[i])) *allowed = 0;
     unsigned effect = fm_drop_effect(source, target, keys, *allowed);
     if (effect && fm_drop_check(a->drag_paths, a->drag_count, destination, effect)) {
@@ -3686,7 +3725,6 @@ int files_setup(struct files_app *a, struct du_ui *u, const struct fm_vfs *fs, c
 
 void files_destroy(struct files_app *a)
 {
-    operations_destroy(a);
     fm_drag_free(a->shell_paths,NULL,a->shell_count); a->shell_paths=NULL; a->shell_count=0;
     disk_stop(a);
     a->ui->service=NULL;
@@ -3705,6 +3743,7 @@ void files_destroy(struct files_app *a)
     thumb_destroy(a);
     du_timer_stop(a->ui,T_JOB);
     transfer_stop(a);
+    operations_destroy(a);
     fm_job_destroy(&a->job);
     fm_destroy(&a->model);
     free(a->rows); free(a->texts); free(a->tree); free(a->tree_items);

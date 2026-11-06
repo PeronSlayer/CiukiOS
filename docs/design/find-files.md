@@ -17,7 +17,7 @@ criteria for the current folder; desktop F3, Win+F and Start > Find > Files
 or Folders open Files with `find:`. This is an ordinary launch argument,
 requiring no syscall or protocol allocation. Keep Win+Ctrl+F separate.
 
-The criteria have three pages (Name & Location, Date Modified, Advanced),
+The criteria have three pages (Name & Location, Date, Advanced),
 with Find Now, Cancel and Next Page. Named accepts case-insensitive `*` and
 `?`, `*.*` also matches extensionless names, bare terms match name substrings,
 and space/semicolon-separated alternatives accept quoted names. Containing
@@ -65,7 +65,18 @@ No syscall or desktop protocol allocation is needed.
 
 [File Times](https://learn.microsoft.com/en-us/windows/win32/sysinfo/file-times)
 confirms that not all filesystems record creation/access timestamps and FAT
-access has day resolution. This merge retains the delivered Date Modified
-criteria; creation/access date choices and Find Computer remain gaps.
+access has day resolution. fx-bc fm2 adds Modified, Created and Last accessed
+radio choices on the Date page. Creation/access searches query actual metadata
+on the worker; missing timestamps produce an incomplete-search warning. The
+portable adapter never substitutes inode change time for creation. Tests
+distinguish all three fields, retain inclusive local-date/DST handling, and
+exercise the real radio controls with a reviewed pinned frame.
+Find Computer opens the private Files `computer:` view. A cancellable worker
+checks LMHOSTS, the nw2 expiring browser cache and live NBNS queries on all
+enabled local adapters. Names, transactions, record lengths, suffix and reply
+subnet are checked; malformed, stale and spoofed replies do not become results.
+Wildcard searches consume the bounded browse cache; Open passes the selected
+computer's UNC name to the nw1 Files provider. These provider endpoints are
+verified against their lane sources; merged guest qualification is separate.
 Internet and People are implemented by fx-findnet, described in
 `find-people-internet.md`. No guest or hardware qualification is claimed by host tests.

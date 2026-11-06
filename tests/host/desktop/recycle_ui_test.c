@@ -268,7 +268,7 @@ static void bin_view_tests(void)
     activate(K_EMPTY_BIN);
     assert(du_dialog_id(&ui) != D_BIN_EMPTY); key(DU_KEY_ENTER);
     /* The normal File menu returns outside the bin. */
-    assert(!files_navigate(&app, "/Documents")); assert(ui.menus[0].items == app.file_items && ui.menus[0].count == 17);
+    assert(!files_navigate(&app, "/Documents")); assert(ui.menus[0].items == app.file_items && ui.menus[0].count == 18);
     assert(!strcmp(LIST()->columns[1].title, "Size") && LIST()->column_count == 4);
     files_destroy(&app); fake_assert_clean();
     puts("PASS Files Recycle Bin view: columns, original name/location/date, menus, sorting, read-only items, item properties, Restore, Delete, Empty with the sound event");
@@ -358,13 +358,47 @@ static void drop_tests(void)
     files_destroy(&app); fake_assert_clean();
     puts("PASS Files drop on the Recycle Bin window: move only, Ctrl/Alt refused, confirmation, CD and bin items refused, removable media delete for good");
 }
+static int export_begins;
+static int export_begin(struct files_app *a,int button,unsigned count)
+{ (void)a; assert(button==1 && count==1); export_begins++; return 0; }
+static void export_tests(void)
+{
+    setup("/Documents/Desktop");
+    fake_file("/Documents/Desktop/Original name.txt",24,5);
+    assert(!files_navigate(&app,"/Documents/Desktop"));
+    select_row(list_find("Original name.txt")); activate(K_DELETE); yes(); tick();
+    assert(!files_navigate(&app,"Recycle Bin"));
+    int row=row_of("Original name.txt"); assert(row>=0);
+    select_row(row); app.drag_begin=export_begin;
+    struct du_rect label=du_list_label(LIST(),(unsigned)row);
+    motion(label.x+8,label.y+8); press(1); motion(label.x+24,label.y+8); release(1);
+    assert(export_begins==1);
+    char **paths=NULL,*types=NULL; unsigned count=0;
+    assert(!fm_drag_load(&fake_vfs,&paths,&types,&count) && count==1 && types[0]=='F');
+    assert(strstr(paths[0],"/RECYCLED/Dc") && !strstr(paths[0],"Original name"));
+    fm_drag_free(paths,types,count);
+    assert(!files_navigate(&app,"/mnt/d")); app.drag_status=on_status;
+    struct du_rect body=du_list_body(LIST()); int x=body.x+body.w/2,y=body.y+body.h/2;
+    files_drag_over(&app,101,0,x,y,0);
+    assert(status_effect==FM_EFFECT_MOVE && status_allowed==FM_EFFECT_MOVE);
+    files_drag_over(&app,101,0,x,y,FM_KEY_CTRL); assert(status_effect==FM_EFFECT_NONE);
+    files_drag_over(&app,101,0,x,y,FM_KEY_ALT); assert(status_effect==FM_EFFECT_NONE);
+    files_drag_drop(&app,101,x,y,FM_EFFECT_MOVE); tick();
+    assert(fake_lookup("/mnt/d/Original name.txt")>=0);
+    assert(strstr(app.note,"moved from the Recycle Bin"));
+    struct rb_usage usage; assert(!rb_usage(&fake_vfs,'C',&usage) && !usage.items);
+    dump("bin-drag-out");
+    assert(!files_navigate(&app,"Recycle Bin") && !app.model.count);
+    files_destroy(&app); fake_assert_clean();
+    puts("PASS fx-bc fm2 Recycle Bin drag-out: real mouse threshold, move-only negotiation, cross-drive original name and INFO2 cleanup");
+}
 
 int main(int argc, char **argv)
 {
     out_dir = argc > 1 ? argv[1] : NULL;
     pixels = calloc(WIDTH * HEIGHT + 1, 4); assert(pixels);
     pixels[WIDTH * HEIGHT] = 0xdeadbeefu;
-    delete_tests(); bin_view_tests(); properties_tests(); drop_tests();
+    delete_tests(); bin_view_tests(); properties_tests(); drop_tests(); export_tests();
     puts("PASS Files Recycle Bin UI");
     return 0;
 }

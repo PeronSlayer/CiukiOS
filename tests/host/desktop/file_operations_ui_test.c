@@ -15,19 +15,20 @@ static struct du_ui ui;
 static struct wr_server registry;
 static uint32_t *pixels,*reference;
 static unsigned frames,launches;
+static int spawn_error;
 static const char *frame_directory;
-static char launched[260],argument[1040];
+static char launched[260],argument[1040],argument2[1040];
 static uint32_t exchange(const void *in,uint32_t n,void *out,uint32_t cap,uint32_t *used)
 { size_t count=0; uint32_t e=wr_dispatch(&registry,42,in,n,out,cap,&count); *used=(uint32_t)count; return e; }
 static int spawn_test(struct files_app *a,const char *program,char *const argv[])
-{ (void)a; launches++; snprintf(launched,sizeof(launched),"%s",program); snprintf(argument,sizeof(argument),"%s",argv[1]?argv[1]:""); return 7; }
+{ (void)a; launches++; snprintf(launched,sizeof(launched),"%s",program); snprintf(argument,sizeof(argument),"%s",argv[1]?argv[1]:""); snprintf(argument2,sizeof(argument2),"%s",argv[1] && argv[2]?argv[2]:""); return spawn_error?spawn_error:7; }
 static void frame(void)
 {
     du_render(&ui); memcpy(reference,pixels,760*520*4); ui.dirty=1; du_render(&ui);
     if (memcmp(reference,pixels,760*520*4)) fprintf(stderr,"redraw mismatch frame=%u dialog=%d focus=%d popup=%u\n",frames,du_dialog_id(&ui),ui.dialog.focus,ui.popup_count);
     assert(!memcmp(reference,pixels,760*520*4)); assert(pixels[760*520]==0x1234abcdu); frames++;
     int id=du_dialog_id(&ui);
-    if (id>=240 && id<=244) {
+    if (id>=240 && id<=246) {
         char path[1100]; snprintf(path,sizeof(path),"%s/g8-dialog-%d.xrgb",frame_directory,id);
         FILE *f=fopen(path,"wb"); assert(f && fwrite(pixels,4,760*520,f)==760*520 && !fclose(f));
     }
@@ -70,8 +71,94 @@ static void choose_dest(void)
     ui.dialog.on_event(&ui,&pick);
     ui.dialog.focus=0; accept();   /* the OK button */
 }
+static unsigned mail_cleanup_calls;
+static char mail_replacement[FM_PATH],mail_created_path[FM_PATH];
+static int mail_output_fd=-1;
+static int mail_failure_open(void *ctx,const char *path,int make)
+{
+    (void)ctx;int fd=fake_vfs.open(fake_vfs.ctx,path,make);
+    if(make && fd>=0 && (strstr(path,"/Message-") || strstr(path,"/selection-"))) {
+        mail_output_fd=fd;snprintf(mail_created_path,sizeof(mail_created_path),"%s",path);
+    }
+    return fd;
+}
+static int mail_failed_write(void *ctx,int fd,const void *bytes,unsigned n)
+{ (void)ctx;return fd==mail_output_fd?-EIO:fake_vfs.write(fake_vfs.ctx,fd,bytes,n); }
+static int mail_replace_on_cleanup(void *ctx,const char *path)
+{
+    (void)ctx;int e=fake_vfs.unlink(fake_vfs.ctx,path);
+    if(strcmp(path,mail_created_path))return e;
+    mail_cleanup_calls++;
+    if(mail_cleanup_calls==1) {
+        assert(!e);snprintf(mail_replacement,sizeof(mail_replacement),"%s",path);fake_file(path,9,201);
+    }
+    return e;
+}
+static void mail_frame(int mapi,const char *failure)
+{
+    char path[1100];snprintf(path,sizeof(path),"%s/g8-dialog-mail-%s-%s.xrgb",frame_directory,mapi?"mapi":"native",failure);
+    FILE *f=fopen(path,"wb");assert(f && fwrite(pixels,4,760*520,f)==760*520 && !fclose(f));
+}
+/* Fresh-process replay: every exclusive candidate really exists. Keeping this
+ * tree small also exercises the exact 128-name limit without enlarging VFS. */
+static int mail_creation_replay(const char *directory,int mapi)
+{
+    frame_directory=directory;setvbuf(stdout,NULL,_IONBF,0);
+    struct wr_io io;wr_posix_io(&io,directory);assert(wr_init(&registry,&io,0));fm_registry_exchange=exchange;
+    fake_reset();
+    static const char *const dirs[]={"/Programs","/system","/system/settings","/Documents",
+        "/Documents/Desktop","/Documents/Mail Drafts",FM_SENDTO,"/work"};
+    for(unsigned i=0;i<sizeof(dirs)/sizeof(dirs[0]);i++)assert(fake_create(dirs[i],FM_DIR)>=0);
+    fake_file("/work/a.txt",12,11);
+    int provider=fake_file("/Programs/mail",4,1);memcpy(fake_nodes[provider].data,"\177ELF",4);
+    assert(!fm_registry_root_set(W32R_HKLM,"Software\\Clients\\Mail","","Creation Test"));
+    if(mapi)assert(!fm_registry_root_set(W32R_HKLM,"Software\\Clients\\Mail\\Creation Test","DLLPath","C:\\Mail\\mapi.dll"));
+    else assert(!fm_registry_root_set(W32R_HKLM,"Software\\Clients\\Mail\\Creation Test\\shell\\compose\\command","","\"/Programs/mail\" \"%1\""));
+    pixels=calloc(760*520+1,4);reference=calloc(760*520,4);assert(pixels && reference);pixels[760*520]=0x1234abcd;
+    du_init(&ui,pixels,760,520);app.spawn=spawn_test;assert(!files_setup(&app,&ui,&fake_vfs,"/work"));settle();
+    char path[FM_PATH];
+    for(unsigned i=1;i<=128;i++) {
+        snprintf(path,sizeof(path),mapi?"/system/settings/selection-%u.dat":"/Documents/Mail Drafts/Message-%u.eml",i);
+        fake_file(path,9,(unsigned char)i);
+    }
+    select_name("a.txt");unsigned previous=launches;action(FILES_SEND_TO);action(403);settle();
+    assert(app.job.state==FM_FAILED && app.job.error==EEXIST && launches==previous);mail_frame(mapi,"collision");
+    for(unsigned i=1;i<=128;i++) {
+        snprintf(path,sizeof(path),mapi?"/system/settings/selection-%u.dat":"/Documents/Mail Drafts/Message-%u.eml",i);
+        int node=fake_lookup(path);assert(node>=0);assert(fake_nodes[node].meta.size==9);
+        for(unsigned j=0;j<9;j++)assert(fake_nodes[node].data[j]==(unsigned char)(i+j));
+    }
+    assert(fake_nodes[fake_lookup("/work/a.txt")].data[0]==11);fake_assert_clean();cancel();
+    /* Retry after exhausted creation must work and dispatch only the new file. */
+    select_name("a.txt");action(FILES_SEND_TO);action(403);settle();
+    assert(app.job.state==FM_DONE && launches==previous+1 && fake_lookup(argument)>=0);
+    assert(strstr(argument,mapi?"selection-129.dat":"Message-129.eml"));
+    /* A failed creator already cleaned its output. Another operation can
+     * claim the same name before the worker observes that failure. */
+    for(unsigned i=1;i<=128;i++) {
+        snprintf(path,sizeof(path),mapi?"/system/settings/selection-%u.dat":"/Documents/Mail Drafts/Message-%u.eml",i);
+        assert(!fake_vfs.unlink(NULL,path));
+    }
+    app.model.fs.open=mail_failure_open;app.model.fs.write=mail_failed_write;app.model.fs.unlink=mail_replace_on_cleanup;
+    previous=launches;select_name("a.txt");action(FILES_SEND_TO);action(403);settle();
+    assert(app.job.state==FM_FAILED && app.job.error==EIO && launches==previous);
+    int replacement=fake_lookup(mail_replacement);assert(replacement>=0 && mail_cleanup_calls==1);
+    assert(fake_nodes[replacement].meta.size==9 && fake_nodes[replacement].data[0]==201);
+    mail_frame(mapi,"partial");
+    app.model.fs.open=fake_vfs.open;app.model.fs.write=fake_vfs.write;app.model.fs.unlink=fake_vfs.unlink;cancel();
+    /* Conversely, a completed creation remains owned until dispatch. */
+    spawn_error=-ENOEXEC;select_name("a.txt");action(FILES_SEND_TO);action(403);settle();
+    assert(app.job.state==FM_DONE && launches==previous+1 && fake_lookup(argument)<0);
+    assert(fake_lookup(mail_replacement)==replacement && fake_nodes[replacement].data[0]==201);
+    mail_frame(mapi,"launch");spawn_error=0;cancel();
+    files_destroy(&app);du_release(&ui);wr_destroy(&registry);fm_registry_exchange=NULL;fake_assert_clean();fake_reset();
+    free(pixels);free(reference);
+    printf("PASS Mail Recipient %s creation ownership: all 128 existing files/bytes survive, no dispatch on EEXIST, retry dispatches owned output, partial cleanup runs once, launch failure cleans owned output; %u frames equal full redraw\n",mapi?"Simple MAPI":"native",frames);
+    return 0;
+}
 int main(int argc,char **argv)
 {
+    if(argc==3)return mail_creation_replay(argv[1],!strcmp(argv[2],"mapi"));
     assert(argc==2); frame_directory=argv[1]; setvbuf(stdout,NULL,_IONBF,0);
     struct wr_io io; wr_posix_io(&io,argv[1]); assert(wr_init(&registry,&io,0)); fm_registry_exchange=exchange;
     fake_image_tree(); fake_create("/work",FM_DIR); fake_create("/dest",FM_DIR); fake_create("/system/settings",FM_DIR);
@@ -137,16 +224,30 @@ int main(int argc,char **argv)
     action(FILES_OPEN_WITH); du_set_text(&ui.dialog.items[3],"/Programs/paint"); ui.dialog.items[4].value=1; ui.dialog.focus=0; accept();
     assert(!fm_association("/work/a.txt",NULL,&r) && !strcmp(r.target,"/Programs/paint"));
     action(FILES_TYPES); assert(du_dialog_id(&ui)==244);
-    du_set_text(&ui.dialog.items[5],"Ciuki edited text"); du_set_text(&ui.dialog.items[6],"C:\\Windows\\Paint.exe,2");
-    du_set_text(&ui.dialog.items[7],"edit"); du_set_text(&ui.dialog.items[9],"\"/Programs/ciuknote\" \"%1\"");
-    ui.dialog.items[11].value=0; ui.dialog.focus=0; accept();
+    du_set_text(&ui.dialog.items[6],"Ciuki edited text"); du_set_text(&ui.dialog.items[7],"C:\\Windows\\Paint.exe,2");
+    du_set_text(&ui.dialog.items[8],"edit"); du_set_text(&ui.dialog.items[10],"\"/Programs/ciuknote\" \"%1\"");
+    ui.dialog.items[12].value=0; ui.dialog.focus=20; key(DU_KEY_ENTER); assert(du_dialog_id(&ui)==245);
+    du_set_text(&ui.dialog.items[2],"[Open(\"%1\")]");du_set_text(&ui.dialog.items[3],"FM2SERVER");
+    du_set_text(&ui.dialog.items[4],"System");du_set_text(&ui.dialog.items[5],"[First(\"%1\")]");
+    ui.dialog.focus=0;accept();assert(du_dialog_id(&ui)==244);
+    assert(!strcmp(ui.dialog.items[8].text,"edit"));ui.dialog.focus=0;accept();
     struct fm_filetype *type=calloc(1,sizeof(*type)); assert(type); strcpy(type->extension,".txt"); assert(!fm_filetype_get(type));
-    assert(!strcmp(type->description,"Ciuki edited text") && !strcmp(type->verb,"edit") && (type->edit_flags&0x10000)); free(type);
+    assert(!strcmp(type->description,"Ciuki edited text") && !strcmp(type->verb,"edit") && (type->edit_flags&0x10000));
+    assert(!strcmp(type->dde[1].command,"[Open(\"%1\")]") && !strcmp(type->dde[1].application,"FM2SERVER") && !strcmp(type->dde[1].ifexec,"[First(\"%1\")]"));
+    memset(type->dde,0,sizeof(type->dde));assert(!fm_filetype_set(type));free(type);
     char type_buffer[80]; assert(!strcmp(fm_type_name(&app.model.entries[app.model.active],type_buffer,sizeof(type_buffer)),"Ciuki edited text"));
     action(FILES_TYPES); ui.dialog.focus=3; key(DU_KEY_ENTER);
-    assert(du_dialog_id(&ui)==244 && ui.dialog.items[4].text[0]=='.');
-    du_set_text(&ui.dialog.items[4],".txt"); ui.dialog.focus=2; key(DU_KEY_ENTER);
-    assert(!strcmp(ui.dialog.items[5].text,"Ciuki edited text")); cancel();
+    assert(du_dialog_id(&ui)==244 && ui.dialog.items[5].text[0]=='.');
+    du_set_text(&ui.dialog.items[5],".txt"); ui.dialog.focus=2; key(DU_KEY_ENTER);
+    assert(!strcmp(ui.dialog.items[6].text,"Ciuki edited text")); cancel();
+    /* A new extension must not overwrite .txt's loaded ProgID. */
+    action(FILES_TYPES); du_set_text(&ui.dialog.items[5],".fm2"); du_set_text(&ui.dialog.items[6],"New independent type");
+    ui.dialog.focus=0; accept();
+    type=calloc(1,sizeof(*type)); assert(type); strcpy(type->extension,".txt"); assert(!fm_filetype_get(type));
+    assert(!strcmp(type->description,"Ciuki edited text"));
+    strcpy(type->extension,".fm2"); assert(!fm_filetype_get(type) && !strcmp(type->progid,"CiukiOS.fm2")); free(type);
+    action(FILES_TYPES); du_set_text(&ui.dialog.items[5],".fm2"); ui.dialog.focus=4; key(DU_KEY_ENTER); settle();
+    char removed[260]; assert(fm_registry_get(".fm2","",removed,sizeof(removed))==-ENOENT);
     select_name("a.txt"); action(FILES_SEND_TO); assert(ui.popup_count>=5); action(400); settle();
     assert(fake_lookup("/Documents/Desktop/Shortcut to a.txt.lnk")>=0);
     action(FILES_SEND_TO); action(401); settle(); assert(fake_lookup("/Documents/a.txt")>=0);
@@ -161,6 +262,93 @@ int main(int argc,char **argv)
     for (unsigned i=0;i<app.popup_count;i++) if (strstr(app.popup[i].label,"Paint")) paint_action=app.popup[i].id;
     assert(paint_action); unsigned launch_count=launches; action(paint_action); settle();
     assert(launches==launch_count+1 && !strcmp(launched,"/Programs/paint") && !strcmp(argument,"/work/a.txt"));
+    /* Native Briefcase and Mail Recipient run through the real worker and
+     * toolkit. Reconciliation is observable data, rather than a copy label. */
+    select_name("a.txt"); assert(fm_select_name(&app.model,"b.txt",1)>=0);
+    action(FILES_SEND_TO); action(404); settle(); assert(du_dialog_id(&ui)==246 && ui.dialog.items[8].count==2);
+    assert(fake_lookup("/Documents/Desktop/My Briefcase/a.txt")>=0 && fake_lookup("/Documents/Desktop/My Briefcase/b.txt")>=0);
+    unsigned briefcase_a=0;for(unsigned i=0;i<ui.dialog.items[8].count;i++)if(!strcmp(ui.dialog.items[8].items[i].text[0],"a.txt"))briefcase_a=i;
+    int oa=fake_lookup("/work/a.txt"),ba=fake_lookup("/Documents/Desktop/My Briefcase/a.txt");fake_nodes[oa].data[0]^=1;
+    ui.dialog.items[8].active=briefcase_a;ui.dialog.focus=0;accept();ba=fake_lookup("/Documents/Desktop/My Briefcase/a.txt");assert(du_dialog_id(&ui)==246 && fake_nodes[oa].data[0]==fake_nodes[ba].data[0]);
+    fake_nodes[oa].data[1]^=1;fake_nodes[ba].data[2]^=1;
+    ui.dialog.items[8].active=briefcase_a;ui.dialog.focus=4;accept();oa=fake_lookup("/work/a.txt");assert(du_dialog_id(&ui)==246 && fake_nodes[oa].data[2]==fake_nodes[ba].data[2]);
+    cancel();action(FILES_BRIEFCASE_STATUS);settle();assert(du_dialog_id(&ui)==246);cancel();
+    /* Another status window splits a.txt while this sheet still shows a,b.
+     * Its saved a row must never become b after the worker reloads metadata. */
+    action(FILES_BRIEFCASE_STATUS);settle();assert(du_dialog_id(&ui)==246);
+    struct fm_briefcase stale={0};
+    assert(!fm_briefcase_open(&fake_vfs,"/Documents/Desktop/My Briefcase",0,&stale));
+    unsigned split_a=stale.count;
+    for(unsigned i=0;i<stale.count;i++)if(!strcmp(stale.records[i].member,"a.txt"))split_a=i;
+    assert(split_a<stale.count);
+    assert(!fm_briefcase_update(&fake_vfs,stale.root,&stale.records[split_a],FM_BC_SPLIT,NULL));
+    fm_briefcase_free(&stale);
+    int original_b=fake_lookup("/work/b.txt"),copy_b=fake_lookup("/Documents/Desktop/My Briefcase/b.txt");
+    fake_nodes[original_b].data[0]=55;fake_nodes[copy_b].data[0]=99;
+    ui.dialog.items[8].active=briefcase_a;ui.dialog.focus=3;accept();
+    copy_b=fake_lookup("/Documents/Desktop/My Briefcase/b.txt");
+    assert(fake_nodes[copy_b].data[0]==99);
+    assert(app.job.state==FM_FAILED && app.job.error==EBUSY);cancel();
+    /* Update a folder row through the real dialog and transfer worker. */
+    fake_create("/work/briefcase-folder",FM_DIR);fake_create("/work/briefcase-folder/sub",FM_DIR);
+    fake_file("/work/briefcase-folder/sub/child.txt",8,11);
+    char *folder_source[]={"/work/briefcase-folder"};
+    assert(!fm_briefcase_add(&fake_vfs,"/Documents/Desktop/My Briefcase",folder_source,1,NULL));
+    fake_nodes[fake_lookup("/work/briefcase-folder/sub/child.txt")].data[0]=55;
+    fake_file("/work/briefcase-folder/sub/new.txt",8,56);
+    action(FILES_BRIEFCASE_STATUS);settle();assert(du_dialog_id(&ui)==246);
+    unsigned folder_row=ui.dialog.items[8].count;
+    for(unsigned i=0;i<ui.dialog.items[8].count;i++)if(!strcmp(ui.dialog.items[8].items[i].text[0],"briefcase-folder"))folder_row=i;
+    assert(folder_row<ui.dialog.items[8].count);ui.dialog.items[8].active=folder_row;
+    ui.dialog.focus=0;accept();assert(du_dialog_id(&ui)==246);
+    assert(fake_nodes[fake_lookup("/Documents/Desktop/My Briefcase/briefcase-folder/sub/child.txt")].data[0]==55);
+    assert(fake_lookup("/Documents/Desktop/My Briefcase/briefcase-folder/sub/new.txt")>=0);cancel();
+    /* Changing the folder loads a fresh status sheet first; a stale selected
+     * row must not apply a conflict choice to another Briefcase. */
+    char *other_source[]={"/work/b.txt"};assert(!fm_briefcase_add(&fake_vfs,"/Documents/Second Briefcase",other_source,1,NULL));
+    int other_original=fake_lookup("/work/b.txt"),other_copy=fake_lookup("/Documents/Second Briefcase/b.txt");
+    fake_nodes[other_original].data[0]^=1;fake_nodes[other_copy].data[1]^=1;
+    unsigned char other_saved=fake_nodes[other_copy].data[0];
+    action(FILES_BRIEFCASE_STATUS);settle();du_set_text(&ui.dialog.items[9],"/Documents/Second Briefcase");ui.dialog.focus=3;accept();
+    assert(du_dialog_id(&ui)==246 && !strcmp(ui.dialog.items[9].text,"/Documents/Second Briefcase"));
+    assert(fake_nodes[other_copy].data[0]==other_saved && fake_nodes[other_original].data[0]!=fake_nodes[other_copy].data[0]);cancel();
+    assert(!fm_registry_root_set(W32R_HKLM,"Software\\Clients\\Mail","","Ciuki Mail"));
+    assert(!fm_registry_root_set(W32R_HKLM,"Software\\Clients\\Mail\\Ciuki Mail\\shell\\compose\\command","","\"/Programs/paint\" \"%1\""));
+    select_name("a.txt");assert(fm_select_name(&app.model,"b.txt",1)>=0);launch_count=launches;
+    action(FILES_SEND_TO);action(403);settle();assert(launches==launch_count+1 && !strcmp(launched,"/Programs/paint"));
+    assert(strstr(argument,"/Documents/Mail Drafts/Message-") && strstr(argument,".eml"));
+    int draft=fake_lookup(argument);assert(draft>=0);char *draft_text=calloc(1,(size_t)fake_nodes[draft].meta.size+1);assert(draft_text);
+    memcpy(draft_text,fake_nodes[draft].data,(size_t)fake_nodes[draft].meta.size);
+    assert(strstr(draft_text,"X-Unsent: 1") && strstr(draft_text,"filename*=UTF-8''a.txt") && strstr(draft_text,"filename*=UTF-8''b.txt"));free(draft_text);
+    /* DLLPath-only Windows clients receive the full bounded selection file,
+     * which the private PE consumes; they never receive a MIME draft. */
+    assert(!fm_registry_root_set(W32R_HKCU,"Software\\Clients\\Mail","","Windows Mail"));
+    assert(!fm_registry_root_set(W32R_HKLM,"Software\\Clients\\Mail\\Windows Mail","DLLPath","D:\\Mail\\mapi.dll"));
+    select_name("a.txt");assert(fm_select_name(&app.model,"b.txt",1)>=0);launch_count=launches;
+    action(FILES_SEND_TO);action(403);settle();assert(launches==launch_count+1 && !strcmp(launched,"/System/Win32/sendmail.exe"));
+    char **mail_paths=NULL;unsigned mail_count=0;assert(!fm_shell_selection_read(&fake_vfs,argument,&mail_paths,&mail_count));
+    assert(mail_count==2 && !strcmp(mail_paths[0],"/work/a.txt") && !strcmp(mail_paths[1],"/work/b.txt"));
+    fm_drag_free(mail_paths,NULL,mail_count);assert(!fake_vfs.unlink(NULL,argument));
+    assert(!fm_registry_root_set(W32R_HKCU,"Software\\Clients\\Mail","",""));
+    /* Native and Win32 SendTo agree on the profile-root folder. Installed
+     * providers replace built-ins and receive the whole selected list. */
+    fake_create("/Windows",FM_DIR); fake_create("/Windows/Profiles",FM_DIR);
+    fake_create("/Windows/Profiles/fm2",FM_DIR); fake_create("/Windows/Profiles/fm2/SendTo",FM_DIR);
+    assert(!setenv("USERPROFILE","/Windows/Profiles/fm2",1));
+    uint8_t encoded[DESK_LINK_BYTES];
+    r=(struct desk_launch_record){.label="Mail Recipient",.target="/Programs/paint",.show=1};
+    unsigned encoded_size=desk_link_encode(&r,encoded,sizeof(encoded)); assert(encoded_size);
+    assert(!fm_write_new(&fake_vfs,"/Windows/Profiles/fm2/SendTo/Mail Recipient.lnk",encoded,encoded_size));
+    r=(struct desk_launch_record){.label="Briefcase",.target="/Programs/ciuknote",.show=1};
+    encoded_size=desk_link_encode(&r,encoded,sizeof(encoded)); assert(encoded_size);
+    assert(!fm_write_new(&fake_vfs,"/Windows/Profiles/fm2/SendTo/Briefcase.lnk",encoded,encoded_size));
+    select_name("a.txt"); assert(fm_select_name(&app.model,"b.txt",1)>=0);
+    action(FILES_SEND_TO); assert(app.popup_count==5); launch_count=launches; action(403); settle();
+    assert(launches==launch_count+1 && !strcmp(launched,"/Programs/paint"));
+    assert(!strcmp(argument,"/work/a.txt") && !strcmp(argument2,"/work/b.txt"));
+    action(FILES_SEND_TO); launch_count=launches; action(404); settle();
+    assert(launches==launch_count+1 && !strcmp(launched,"/Programs/ciuknote") && !strcmp(argument2,"/work/b.txt"));
+    assert(!unsetenv("USERPROFILE"));
     assert(!fm_registry_set(".ciuki\\ShellNew","NullFile","")); action(FILES_NEW_REGISTERED);
     assert(app.popup_count==1); action(460); settle();
     assert(fake_lookup("/work/New Document.ciuki")>=0);

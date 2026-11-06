@@ -139,8 +139,9 @@ static int floppy_image_call(struct process *p, const struct security_subject *s
     if (bytes!=sizeof(r)) return -EINVAL;
     int e=copy_from_user(&r,address,sizeof(r)); if (e) return e;
     if (r.version!=CIUKI_MEDIA_VERSION || r.size!=sizeof(r) || r.drive>=2 || !r.generation ||
-        !r.sectors || r.sectors>5760 || !r.buffer || r.flags || r.reserved) return -EINVAL;
-    uint32_t length=r.sectors*512;
+        !r.sectors || r.sectors>5760 || !r.buffer || r.reserved ||
+        (r.flags && (op!=MEDIA_FLOPPY_WRITE || r.flags!=CIUKI_FLOPPY_COMPARE))) return -EINVAL;
+    uint32_t length=r.sectors*512*(r.flags==CIUKI_FLOPPY_COMPARE ? 2u : 1u);
     struct floppy_image_operation *o=kzalloc(sizeof(*o)); if (!o) return -ENOMEM;
     o->process=p; o->address=r.buffer;
     struct proc_thread *thread=proc_thread_for(g_current);
@@ -163,7 +164,7 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
     bool admin=security_storage_admin(subject);
     switch (op) {
     case MEDIA_FLOPPY_READ: case MEDIA_FLOPPY_WRITE:
-    case MEDIA_FORMAT: case MEDIA_CONVERT: case MEDIA_DEFRAG_ANALYZE: case MEDIA_DEFRAG_STEP:
+    case MEDIA_FORMAT: case MEDIA_CANCEL_FORMAT: case MEDIA_CONVERT: case MEDIA_DEFRAG_ANALYZE: case MEDIA_DEFRAG_STEP:
         if (!admin) return -EPERM;
         break;
     case MEDIA_SAFE_REMOVE: case MEDIA_FLOPPY_LOAD:
@@ -171,7 +172,7 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
         if (!security_device_session(p) && !security_device_system(p)) return -EPERM;
         break;
     case MEDIA_GET_STATE: case MEDIA_GET_VOLUME: case MEDIA_GET_SPACE: case MEDIA_GET_BLOCKERS:
-    case MEDIA_GET_LABEL: case MEDIA_SET_LABEL: case MEDIA_GET_FORMAT: case MEDIA_GET_CONVERT:
+    case MEDIA_GET_LABEL: case MEDIA_SET_LABEL: case MEDIA_GET_FORMAT: case MEDIA_GET_FORMAT_STATUS: case MEDIA_GET_CONVERT:
     case MEDIA_CD_STATE: case MEDIA_CD_INFO: case MEDIA_CD_TOC: case MEDIA_CD_POSITION:
     case MEDIA_GET_NTFS_STATUS: /* fx-classaudit: copied mount state and reason, no disk I/O */
         break;
@@ -206,6 +207,20 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
         vfs_unlock(&s->vfs);
         if (e) return e;
         e=px_error(storage_defrag(s,&r,op==MEDIA_DEFRAG_STEP));
+        return e ? e : copy_to_user(address,&r,sizeof(r));
+    }
+    if (op==MEDIA_GET_FORMAT_STATUS || op==MEDIA_CANCEL_FORMAT) {
+        struct ciuki_media_format_status r;
+        if (bytes!=sizeof(r)) return -EINVAL;
+        int e=copy_from_user(&r,address,sizeof(r)); if (e) return e;
+        if (r.version!=CIUKI_MEDIA_VERSION) return -EOPNOTSUPP;
+        if (r.size!=sizeof(r) || r.drive>=26 || !r.generation || r.reserved) return -EINVAL;
+        if (op==MEDIA_CANCEL_FORMAT) {
+            if (!s || !s->ready) return -ENODEV;
+            vfs_lock(&s->vfs,0); e=security_storage_broker(subject,s,r.drive); vfs_unlock(&s->vfs);
+            if (e) return e;
+        }
+        e=px_error(storage_format_status(s,&r,op==MEDIA_CANCEL_FORMAT));
         return e ? e : copy_to_user(address,&r,sizeof(r));
     }
     if (op==MEDIA_GET_FORMAT || op==MEDIA_FORMAT) {
@@ -317,12 +332,29 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
             sp.free_clusters || sp.reserved) return -EINVAL;
         unsigned d=sp.drive; e=-ENOENT;
         if (s && s->ready) {
-            vfs_lock(&s->vfs,0);
+            vfs_lock(&s->vfs,vfs_drive_mask(d));
             struct fat_volume *v=s->vfs.volumes[d];
             if (v && v->mounted) {
                 bool known; sp.free_clusters=fat_free_estimate(v,&known);
                 sp.flags=known ? 0 : CIUKI_MEDIA_SPACE_COUNTING;
                 sp.cluster_bytes=(uint32_t)v->spc*512; sp.total_clusters=v->clusters; e=0;
+            } else {
+                struct fs_ro_volume *ro=s->vfs.ro_volumes[d];
+                if (ro && ro->mounted) {
+                    e=vfs_ro_check_locked(&s->vfs,d);
+                    if (!e) {
+                        struct fs_ro_space space={0};
+                        e=ro->ops->space ? VFS_IO(&s->vfs,ro->ops->space(ro,&space)) : -EOPNOTSUPP;
+                        if (!e) e=vfs_ro_check_locked(&s->vfs,d);
+                        if (!e && (!space.cluster_bytes || space.total_clusters>UINT32_MAX ||
+                                   space.free_clusters>space.total_clusters)) e=-EOVERFLOW;
+                        if (!e) {
+                            sp.cluster_bytes=space.cluster_bytes;
+                            sp.total_clusters=(uint32_t)space.total_clusters;
+                            sp.free_clusters=(uint32_t)space.free_clusters;
+                        }
+                    }
+                }
             }
             vfs_unlock(&s->vfs);
         }

@@ -130,6 +130,17 @@ int main(int argc, char **argv)
     location("C:\\Custom", "C:\\Custom\\folder.ico", 2);                           /* read-only folder: desktop.ini */
     location("C:\\Plain", "C:\\WINDOWS\\SYSTEM\\SHELL32.DLL", 3);                  /* writable folder: ignored */
     location("D:\\", "D:\\cd.ico", 2);                                             /* AUTORUN.INF icon= */
+    host_put("C:\\GAMES\\report.fm2","document");
+    host_registry("Software\\Classes\\.fm2","","FM2.Document");
+    host_registry("Software\\Classes\\FM2.Document\\DefaultIcon","","\"C:\\GAMES\\DOOM.ICO\",2");
+    location("C:\\GAMES\\report.fm2","C:\\GAMES\\DOOM.ICO",2);
+    host_registry("Software\\Classes\\.fm2\\DefaultIcon","","C:\\SIERRA\\Half-Life\\hl.exe,-3");
+    location("C:\\GAMES\\report.fm2","C:\\SIERRA\\Half-Life\\hl.exe",-3);
+    struct fileinfo associated;
+    assert(SHGetFileInfoA("C:\\GAMES\\report.fm2",0,&associated,sizeof(associated),0x100)==1 &&
+           associated.icon==(HICON)(uintptr_t)0x5000 && !strcmp(last_path,"C:\\SIERRA\\Half-Life\\hl.exe") && last_index==-3);
+    host_registry("Software\\Classes\\.fm2\\DefaultIcon","","\"%1\"");
+    location("C:\\GAMES\\report.fm2","C:\\GAMES\\report.fm2",0);
     puts("PASS SHGFI_ICONLOCATION: programs, shortcuts (IconLocation, %SystemRoot%, relative, target), PIF, URL, desktop.ini, AUTORUN.INF");
 
     struct fileinfo fi;

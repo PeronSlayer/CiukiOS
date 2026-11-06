@@ -5,6 +5,7 @@
  * Files model. Paths are absolute POSIX paths; FAT names compare without case. */
 #include "model.h"
 #include "operations.h"
+#include "system_disk.h"
 #include "entry_order.h"
 #include "../desktop/catalog.h"
 #if defined(__ciuki__) || defined(__i386__)
@@ -27,8 +28,13 @@ static unsigned fold(unsigned c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
 static int rb_job_begin(struct fm_job *);
 static void rb_job_finish(struct fm_job *);
 static void rb_job_free(struct fm_job *);
+static int rb_export_attach(struct fm_job *);
 static void undo_root(struct fm_job *, const struct fm_frame *);
 static void undo_finish(struct fm_job *);
+static int undo_copying(const struct fm_job *);
+static int undo_copy_prepare(struct fm_job *,const struct fm_frame *);
+static int undo_copy_mark(struct fm_job *,const struct fm_frame *);
+static void undo_copy_abort(struct fm_job *);
 static int undo_lock(const struct fm_vfs *);
 static void undo_unlock(struct fm_job *);
 static void undo_forget(struct fm_job *, const char *);
@@ -191,12 +197,12 @@ int fm_volumes_slots(const struct fm_vfs *fs, uint32_t slots, fm_emit emit, void
 }
 int fm_volumes(const struct fm_vfs *fs, fm_emit emit, void *ctx) { return fm_volumes_slots(fs, 0, emit, ctx); }
 
-static const char *const computer_names[]={"Control Panel","Printers","Scheduled Tasks"};
-static const char *const computer_programs[]={"control","printers","schedtask"};
+static const char *const computer_names[]={"Control Panel","Printers","Dial-Up Networking","Scheduled Tasks"};
+static const char *const computer_programs[]={"control","printers","dialup","schedtask"};
 const char *fm_computer_program(const struct fm_model *m,unsigned index)
 {
     if (m->path[0] || m->searching || index>=m->count || m->entries[index].meta.type!=FM_OTHER) return NULL;
-    for (unsigned i=0;i<3;i++) if (!strcmp(m->entries[index].name,computer_names[i])) return computer_programs[i];
+    for (unsigned i=0;i<sizeof(computer_names)/sizeof(*computer_names);i++) if (!strcmp(m->entries[index].name,computer_names[i])) return computer_programs[i];
     return NULL;
 }
 
@@ -351,7 +357,7 @@ static int browser_listing(struct fm_vfs *fs, const char *path, uint32_t fixed, 
         memset(l, 0, sizeof(*l));
         r = fm_volumes_slots(fs, slots, collect, l);
         struct fm_meta launcher={.type=FM_OTHER};
-        for (unsigned i=0;!r && i<3;i++) r=collect(computer_names[i],&launcher,l);
+        for (unsigned i=0;!r && i<sizeof(computer_names)/sizeof(*computer_names);i++) r=collect(computer_names[i],&launcher,l);
         if (r) { free(l->entries); memset(l, 0, sizeof(*l)); }
     } else {
         memset(l, 0, sizeof(*l));
@@ -800,7 +806,7 @@ static int push(struct fm_job *j, const char *source, const char *target)
     return 0;
 }
 
-int fm_job_start(struct fm_job *j, const struct fm_vfs *fs, enum fm_job_kind kind, char *const *paths, unsigned n, const char *destination)
+static int job_start(struct fm_job *j, const struct fm_vfs *fs, enum fm_job_kind kind, char *const *paths, unsigned n, const char *destination)
 {
     memset(j, 0, sizeof(*j)); j->input = j->output = -1; j->fs = *fs; j->kind = kind;
     j->chunk = FM_CHUNK;
@@ -828,6 +834,15 @@ int fm_job_start(struct fm_job *j, const struct fm_vfs *fs, enum fm_job_kind kin
     j->counting = kind != FM_PROPERTIES;
     j->state = FM_RUNNING;
     return 0;
+}
+int fm_job_start(struct fm_job *j, const struct fm_vfs *fs, enum fm_job_kind kind, char *const *paths, unsigned n, const char *destination)
+{
+    int r=job_start(j,fs,kind,paths,n,destination);
+    if (!r && (kind==FM_COPY || kind==FM_MOVE)) {
+        r=rb_export_attach(j);
+        if (r) fm_job_destroy(j);
+    }
+    return r;
 }
 
 static void metadata(struct fm_job *j, struct fm_frame *f)
@@ -1036,7 +1051,8 @@ static int job_step(struct fm_job *j)
             if (f->exists && f->existing.type != f->meta.type) return fail(j, f->meta.type == FM_DIR ? -ENOTDIR : -EISDIR);
             if (f->exists && !f->approved && !j->yes_all) { j->prompt_dir = f->meta.type == FM_DIR; j->state = FM_REPLACE; return 0; }
             if (f->exists) j->undo_unsafe = 1;
-            if (j->kind == FM_MOVE && (f->meta.type == FM_FILE || (j->depth == 1 && !f->exists))) {
+            if(j->depth==1) { r=undo_copy_prepare(j,f);if(r)return fail(j,r); }
+            if (j->kind == FM_MOVE && !undo_copying(j) && (f->meta.type == FM_FILE || (j->depth == 1 && !f->exists))) {
                 r = j->fs.rename(j->fs.ctx, f->source, f->target);
                 if (!r) {
                     if (f->meta.type == FM_FILE) { j->files++; j->bytes += f->meta.size; }
@@ -1049,7 +1065,10 @@ static int job_step(struct fm_job *j)
                 if (r != -EXDEV && !(other && (r == -EROFS || r == -EACCES || r == -EPERM || r == -EBUSY))) return fail(j, r);
             }
             if (f->meta.type == FM_FILE) { r = begin_file(j, f); if (r) return fail(j, r); return 1; }
-            if (!f->exists) { r = j->fs.mkdir(j->fs.ctx, f->target); if (r) return fail(j, r); }
+            if (!f->exists) {
+                r = j->fs.mkdir(j->fs.ctx, f->target); if (r) return fail(j, r);
+                r=undo_copy_mark(j,f);if(r)return fail(j,r);
+            }
             j->folders++;
         }
         struct listing l;
@@ -1097,8 +1116,9 @@ static int job_step(struct fm_job *j)
         r = j->fs.rename(j->fs.ctx, j->temporary, f->target);
         if (r) return fail(j, r);
         j->temporary[0] = 0;
+        r=undo_copy_mark(j,f);if(r)return fail(j,r);
         metadata(j, f);
-        if (j->kind == FM_MOVE) { r = j->fs.unlink(j->fs.ctx, f->source); if (r) keep_source(j, f->source, r, 0); }
+        if (j->kind == FM_MOVE && !undo_copying(j)) { r = j->fs.unlink(j->fs.ctx, f->source); if (r) keep_source(j, f->source, r, 0); }
         j->files++; pop(j);
         return 1;
     }
@@ -1112,7 +1132,7 @@ static int job_step(struct fm_job *j)
         if (r) return fail(j, r);
         return 1;
     }
-    if (j->kind == FM_DELETE || (j->kind == FM_MOVE && !j->skip_seen)) {
+    if (j->kind == FM_DELETE || (j->kind == FM_MOVE && !j->skip_seen && !undo_copying(j))) {
         r = j->fs.rmdir(j->fs.ctx, f->source);
         /* A folder whose files were kept, or whose medium refuses removal,
          * stays beside its complete copy. */
@@ -1148,6 +1168,7 @@ void fm_job_cancel(struct fm_job *j) { j->cancel = 1; if (j->state == FM_REPLACE
 void fm_job_destroy(struct fm_job *j)
 {
     if (j->fs.close) cleanup(j);
+    undo_copy_abort(j);
     for (unsigned i = 0; i < j->depth; i++) free_frame(&j->frames[i]);
     for (unsigned i = 0; i < j->count; i++) free(j->sources ? j->sources[i] : NULL);
     free(j->sources);
@@ -1163,4 +1184,5 @@ void fm_job_destroy(struct fm_job *j)
 
 #include "recycle.inc"
 #include "operations.inc"
+#include "system_disk.inc"
 #include "cleanup.inc"

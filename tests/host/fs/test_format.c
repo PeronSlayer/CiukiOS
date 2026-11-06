@@ -23,6 +23,8 @@ static struct fake media;
 static struct storage *observed_storage;
 static unsigned observed_drive, observed_guards;
 static bool replace_medium, guard_checked;
+static unsigned cancel_phase, cancel_seen, progress_seen, commit_refused;
+static bool cancel_invalidation_error;
 struct ciuki_boot_info g_boot;
 void klog(const char *fmt, ...) { (void)fmt; }
 void fs_host_service(void)
@@ -30,7 +32,29 @@ void fs_host_service(void)
     struct storage *s=observed_storage;
     if (!s) return;
     struct storage_volume *v=&s->volumes[observed_drive];
-    if (!v->formatting || v->present || guard_checked) return;
+    if (!v->formatting || v->present) return;
+    if (s->vfs.active) return; /* namespace-held error cleanup is not a raw yield point */
+    uint32_t state=__atomic_load_n(&v->format_state,__ATOMIC_ACQUIRE);
+    if (state!=CIUKI_FORMAT_RUNNING && state!=CIUKI_FORMAT_COMMITTING) return;
+    /* This hook runs on the formatter's task, also inside the later FAT
+     * mount/census volume lock. Observe raw-format yield points only; an
+     * actual status caller is a separate task with no filesystem locks. */
+    if (__atomic_load_n(&v->format_phase,__ATOMIC_ACQUIRE)==CIUKI_FORMAT_PHASE_COMMIT &&
+        __atomic_load_n(&v->format_completed,__ATOMIC_ACQUIRE)) return;
+    struct ciuki_media_format_status status={.version=CIUKI_MEDIA_VERSION,.size=sizeof(status),.drive=observed_drive,.generation=media.dev.media_generation};
+    unsigned reads=media.reads,writes=media.writes;
+    OK(storage_format_status(s,&status,false));
+    CHECK(status.completed<=status.total && media.reads==reads && media.writes==writes);
+    if (status.completed) progress_seen++;
+    if (status.state==CIUKI_FORMAT_COMMITTING) {
+        CHECK(storage_format_status(s,&status,true)==-FS_EBUSY); commit_refused++;
+    }
+    if (cancel_phase && status.phase==cancel_phase && status.completed && !cancel_seen) {
+        OK(storage_format_status(s,&status,true)); CHECK(status.state==CIUKI_FORMAT_CANCEL_REQUESTED);
+        OK(storage_format_status(s,&status,true)); cancel_seen++;
+        if (cancel_invalidation_error) media.fail_write_call=media.writes+1;
+    }
+    if (guard_checked) return;
     guard_checked=true;
     CHECK(s->vfs.mutating&vfs_drive_mask(observed_drive));
     CHECK(!s->vfs.volumes[observed_drive]); observed_guards++;
@@ -158,9 +182,57 @@ static void failures(void)
         if (fault==3) { observed_storage=s; observed_drive=0; replace_medium=true; guard_checked=false; r.flags=0; }
         CHECK(storage_format_removable(s,&r,true)<0);
         observed_storage=0;
-        CHECK(!s->volumes[0].present && !s->vfs.volumes[0]);
+        CHECK(!s->vfs.volumes[0]);
+        if (fault==1 || fault==2) CHECK(s->volumes[0].present && s->volumes[0].unformatted);
         stop(s);
     }
+}
+static void cancellation(void)
+{
+    for (unsigned attempt=0;attempt<4;attempt++) {
+        unsigned phase=attempt<3 ? attempt+1 : CIUKI_FORMAT_PHASE_METADATA;
+        cancel_invalidation_error=attempt==3;
+        struct storage *s=start(0); struct ciuki_media_format r=request(0);
+        if (phase==CIUKI_FORMAT_PHASE_SCAN) {
+            CHECK(storage_activate_removable(s,&media.dev)==1);
+            static struct vfs_table table; OK(vfs_table_init(&s->vfs,&table,0));
+            int fd=vfs_open(&table,"/keep.txt",VFS_CREATE|VFS_WRITE,VFS_DENY_NONE,0); CHECK(fd>=0);
+            size_t done=0; OK(vfs_write(&table,fd,"intact",6,&done)); CHECK(done==6); OK(vfs_close(&table,fd));
+            OK(vfs_flush_drive(&table,0)); vfs_table_destroy(&table);
+        }
+        OK(storage_format_removable(s,&r,false));
+        r.flags=phase==CIUKI_FORMAT_PHASE_TRACKS ? CIUKI_FORMAT_LOW_LEVEL : phase==CIUKI_FORMAT_PHASE_METADATA ? CIUKI_FORMAT_QUICK : 0;
+        cancel_phase=phase; cancel_seen=progress_seen=0;
+        observed_storage=s; observed_drive=0; guard_checked=false;
+        CHECK(storage_format_removable(s,&r,true)==(cancel_invalidation_error ? -FS_EIO : -CIUKI_ECANCELED));
+        observed_storage=0; cancel_phase=0;
+        CHECK(cancel_seen==1 && progress_seen && s->volumes[0].present);
+        if (phase==CIUKI_FORMAT_PHASE_SCAN) CHECK(s->vfs.volumes[0] && !s->volumes[0].unformatted);
+        else CHECK(!s->vfs.volumes[0] && s->volumes[0].unformatted);
+        struct ciuki_media_format_status status={.version=CIUKI_MEDIA_VERSION,.size=sizeof(status),.drive=0,.generation=media.dev.media_generation};
+        OK(storage_format_status(s,&status,false));
+        CHECK(status.state==(cancel_invalidation_error ? CIUKI_FORMAT_FAILED : CIUKI_FORMAT_CANCELLED));
+        CHECK(status.error==(cancel_invalidation_error ? FS_EIO : CIUKI_ECANCELED));
+        CHECK(storage_format_status(s,&status,true)==-FS_ENOENT);
+        status.generation++; CHECK(storage_format_status(s,&status,false)==-FS_EIO); status.generation--;
+        status.reserved=1; CHECK(storage_format_status(s,&status,false)==-FS_EINVAL); status.reserved=0;
+        uint8_t boot[512]; fake_power_loss(&media); OK(fake_raw_read(&media,0,boot));
+        CHECK((fs_rd16(boot+510)==0xaa55)==(phase==CIUKI_FORMAT_PHASE_SCAN));
+        if (phase==CIUKI_FORMAT_PHASE_SCAN) {
+            static struct vfs_table table; OK(vfs_table_init(&s->vfs,&table,0));
+            int fd=vfs_open(&table,"/keep.txt",VFS_READ,VFS_DENY_NONE,0); CHECK(fd>=0);
+            char text[6]; size_t done=0; OK(vfs_read(&table,fd,text,sizeof(text),&done)); CHECK(done==6 && !memcmp(text,"intact",6));
+            OK(vfs_close(&table,fd)); vfs_table_destroy(&table);
+        }
+        /* The retained raw identity can be formatted again without ejecting. */
+        r=request(0); OK(storage_format_removable(s,&r,false)); CHECK(!!(r.flags&CIUKI_FORMAT_UNFORMATTED)==(phase!=CIUKI_FORMAT_PHASE_SCAN));
+        r.flags=CIUKI_FORMAT_QUICK; OK(storage_format_removable(s,&r,true));
+        OK(storage_format_status(s,&status,false)); CHECK(status.state==CIUKI_FORMAT_DONE && !status.error && s->vfs.volumes[0]);
+        stop(s);
+    }
+    cancel_invalidation_error=false;
+    CHECK(commit_refused);
+    puts("PASS fx-bc fm2 Format: real per-phase progress, read-only status, stale/reserved checks, track/surface/metadata cancellation, invalid boot after power loss, retry and commit refusal");
 }
 static int partition_read(struct blkdev *dev, uint64_t lba, uint32_t n, void *buf)
 {
@@ -246,13 +318,23 @@ static void blank_and_copy(void)
         size_t done=0; OK(vfs_write(&table,fd,payload,sizeof(payload),&done)); CHECK(done==sizeof(payload)); OK(vfs_close(&table,fd));
     }
     OK(vfs_flush_drive(&table,0)); vfs_table_destroy(&table);
-    void *image=malloc((size_t)media.dev.capacity*512); CHECK(image);
+    size_t image_bytes=(size_t)media.dev.capacity*512;
+    uint8_t *image=malloc(image_bytes*2); CHECK(image);
     struct ciuki_floppy_image c={.version=CIUKI_MEDIA_VERSION,.size=sizeof(c),.drive=0,
         .generation=media.dev.media_generation,.sectors=(uint32_t)media.dev.capacity};
     s->volumes[0].formatting=true;
     CHECK(storage_floppy_image(s,&c,image,false)==-FS_EBUSY && s->volumes[0].formatting);
     s->volumes[0].formatting=false;
     OK(storage_floppy_image(s,&c,image,false));
+    memcpy(image+image_bytes,image,image_bytes);
+    c.flags=CIUKI_FLOPPY_COMPARE;
+    uint8_t changed[512]; OK(fake_raw_read(&media,c.sectors-1,changed)); changed[511]^=1;
+    OK(fake_raw_write(&media,c.sectors-1,changed));
+    unsigned unchanged_writes=media.writes;
+    CHECK(storage_floppy_image(s,&c,image,true)==-FS_EAGAIN);
+    CHECK(media.writes==unchanged_writes && s->vfs.volumes[0] && !s->volumes[0].unformatted);
+    uint8_t retained[512]; OK(fake_raw_read(&media,c.sectors-1,retained)); CHECK(!memcmp(retained,changed,512));
+    memcpy(image+image_bytes+(c.sectors-1)*512,changed,512);
     unsigned writes=media.writes;
     c.sectors--; CHECK(storage_floppy_image(s,&c,image,true)==-FS_EINVAL); c.sectors++;
     c.generation++; CHECK(storage_floppy_image(s,&c,image,true)==-FS_EIO); c.generation--;
@@ -275,10 +357,18 @@ static void blank_and_copy(void)
         OK(vfs_read(&table,fd,bytes,sizeof(bytes),&done)); CHECK(done==sizeof(payload) && !memcmp(bytes,payload,sizeof(payload))); OK(vfs_close(&table,fd));
     }
     vfs_table_destroy(&table);
+    c.flags=0; /* The following case tests a destructive raw-copy failure. */
     media.fail_write=20; CHECK(storage_floppy_image(s,&c,image,true)<0);
     CHECK(!s->vfs.volumes[0] && s->volumes[0].unformatted);
     OK(fake_raw_read(&media,0,boot)); CHECK(fs_rd16(boot+510)!=0xaa55);
     fake_power_loss(&media); OK(fake_raw_read(&media,0,boot)); CHECK(fs_rd16(boot+510)!=0xaa55);
+    CHECK(!s->volumes[0].read_gate);
+    OK(storage_floppy_image(s,&c,image,true));
+    CHECK(s->vfs.volumes[0] && !s->volumes[0].unformatted && s->volumes[0].read_gate);
+    OK(vfs_table_init(&s->vfs,&table,0));
+    int created=vfs_open(&table,"/AFTER.TXT",VFS_CREATE|VFS_WRITE,VFS_DENY_NONE,0); CHECK(created>=0);
+    size_t after_bytes=0; OK(vfs_write(&table,created,"after",5,&after_bytes)); CHECK(after_bytes==5);
+    OK(vfs_commit(&table,created)); OK(vfs_close(&table,created)); vfs_table_destroy(&table);
     free(image); stop(s);
 }
 static void floppy_publication_failure(void)
@@ -350,6 +440,18 @@ static void partition_and_family(void)
     CHECK(!scan.corrupt && !scan.crosslinks && !scan.lost && !scan.divergent && !scan.dirty);
     stop(s);
 }
+static void fixed_generation_zero(void)
+{
+    struct storage *s=storage_get(); OK(storage_setup(s,0));
+    uint32_t generation=media.dev.media_generation; media.dev.media_generation=0;
+    s->raw[0].dev=&media.dev;
+    struct partition p={.count=media.dev.capacity,.type=6};
+    struct ciuki_disk_format r={.filesystem=16,.flags=CIUKI_FORMAT_QUICK,.label="FIXED"};
+    vfs_lock(&s->vfs,0); int e=storage_format_partition(s,0,&p,&r); vfs_unlock(&s->vfs); OK(e);
+    uint8_t boot[512]; OK(fake_raw_read(&media,0,boot)); CHECK(fs_rd16(boot+510)==0xaa55 && !memcmp(boot+43,"FIXED      ",11));
+    media.dev.media_generation=generation; stop(s);
+    puts("PASS shared formatter: fixed partition with generation zero bypasses removable-only cancellation state");
+}
 int main(int argc, char **argv)
 {
     CHECK(argc==4);
@@ -358,8 +460,8 @@ int main(int argc, char **argv)
         unsigned family=i==0 ? 12 : i==1 ? 16 : 32;
         success(family,i==0 ? 0 : 4,true);
         success(family,i==0 ? 0 : 4,false);
-        if (!i) { editor_lease(); readonly_copy(); blank_and_copy(); floppy_publication_failure(); low_level_format(); bad_clusters(); refusals(); failures(); }
-        if (i==1) partition_and_family();
+        if (!i) { editor_lease(); readonly_copy(); blank_and_copy(); floppy_publication_failure(); low_level_format(); bad_clusters(); refusals(); failures(); cancellation(); }
+        if (i==1) { partition_and_family(); fixed_generation_zero(); }
         fake_close(&media);
     }
     printf("PASS removable format: FAT12/16/32 quick/full, labels, remount/write, stale/fixed/busy/durability/failure refusals checks=%u\n",checks);

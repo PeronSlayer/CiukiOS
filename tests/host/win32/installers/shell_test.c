@@ -306,6 +306,53 @@ static void expanded_commands(void){
   assert(!unsetenv("CIUKI_ASSOC_PROGRAM") && !unsetenv("CIUKI_ASSOC_ARG"));
   puts("PASS fx-os-fileops Win32 expanded commands: launching environment, case, spaces, unset and literal placeholders");
 }
+/* Shell policy is tested separately from USER's real copied DDE transport. */
+typedef void *(*fm2_shell_callback)(unsigned int,unsigned int,void *,uintptr_t,uintptr_t,void *,uintptr_t,uintptr_t);
+static unsigned fm2_connect_after,fm2_connects,fm2_strings,fm2_dde_inits,fm2_dde_ends;
+static BOOL fm2_busy;
+static char fm2_service[260],fm2_topic[260],fm2_command[4096];
+unsigned int W32API DdeInitializeA(DWORD *id,fm2_shell_callback callback,DWORD flags,DWORD reserved) {
+  assert(callback && flags==0x10u && !reserved);*id=1;fm2_strings=0;fm2_connects=0;fm2_dde_inits++;return 0;
+}
+uintptr_t W32API DdeCreateStringHandleA(DWORD id,const char *text,int page) {
+  assert(id==1 && page==1004 && fm2_strings<2);strcpy(fm2_strings?fm2_topic:fm2_service,text);return ++fm2_strings;
+}
+BOOL W32API DdeFreeStringHandle(DWORD id,uintptr_t string) {assert(id==1 && string>=1 && string<=2);return 1;}
+uintptr_t W32API DdeConnect(DWORD id,uintptr_t service,uintptr_t topic,void *ctx) {
+  assert(id==1 && service==1 && topic==2 && !ctx);return ++fm2_connects>=fm2_connect_after?3:0;
+}
+uintptr_t W32API DdeClientTransaction(void *data,DWORD bytes,uintptr_t conversation,uintptr_t item,unsigned int format,unsigned int type,DWORD timeout,DWORD *result) {
+  assert(conversation==3 && !item && !format && type==0x4050u && timeout==30000);
+  assert(bytes && bytes==strlen(data)+1 && bytes<=sizeof(fm2_command));strcpy(fm2_command,data);
+  *result=fm2_busy?0x4000u:0x8000u;return !fm2_busy;
+}
+BOOL W32API DdeDisconnect(uintptr_t conversation) {assert(conversation==3);return 1;}
+BOOL W32API DdeUninitialize(DWORD id) {assert(id==1);fm2_dde_ends++;return 1;}
+static void execute_dde(void) {
+  host_registry("Software\\Classes\\.fm2dde","","FM2.DDE");
+  host_registry("Software\\Classes\\FM2.DDE\\shell","","edit");
+  host_registry("Software\\Classes\\FM2.DDE\\shell\\edit\\command","","\"C:\\Tools\\FM2VIEW.EXE\" /dde");
+  host_registry("Software\\Classes\\FM2.DDE\\shell\\edit\\ddeexec","","[Open(\"%1\",%*)]");
+  host_registry("Software\\Classes\\FM2.DDE\\shell\\edit\\ddeexec\\application","","FM2SERVER");
+  host_registry("Software\\Classes\\FM2.DDE\\shell\\edit\\ddeexec\\topic","","Document");
+  host_registry("Software\\Classes\\FM2.DDE\\shell\\edit\\ddeexec\\ifexec","","[First(\"%1\")]");
+  fm2_connect_after=1;strcpy(host_last_exe,"not-started");
+  SHELL_EXECUTE a={.size=sizeof(a),.file="C:\\A B.fm2dde",.parameters="/extra",.show=1};
+  assert(ShellExecuteExA(&a) && !strcmp(host_last_exe,"not-started") && !a.process);
+  assert(!strcmp(fm2_command,"[Open(\"C:\\A B.fm2dde\",/extra)]") && !strcmp(fm2_service,"FM2SERVER") && !strcmp(fm2_topic,"Document"));
+  fm2_connect_after=2;assert(ShellExecuteExA(&a));
+  assert(!strcmp(host_last_exe,"C:\\Tools\\FM2VIEW.EXE") && !strcmp(fm2_command,"[First(\"C:\\A B.fm2dde\")]") && fm2_connects==2);
+  host_registry("Software\\Classes\\FM2.DDE\\shell\\edit\\ddeexec\\application","","");
+  host_registry("Software\\Classes\\FM2.DDE\\shell\\edit\\ddeexec\\topic","","");
+  fm2_connect_after=1;assert(ShellExecuteExA(&a));assert(!strcmp(fm2_service,"FM2VIEW") && !strcmp(fm2_topic,"System"));
+  fm2_busy=1;strcpy(host_last_exe,"not-started");assert(!ShellExecuteExA(&a) && GetLastError()==170 && !strcmp(host_last_exe,"not-started"));fm2_busy=0;
+  host_registry("Software\\Classes\\FM2.DDE\\shell","","");
+  fm2_connect_after=1;assert(ShellExecuteExA(&a)); /* No Open: first registered verb is Edit. */
+  fm2_connect_after=~0u;DWORD begin=GetTickCount();assert(!ShellExecuteExA(&a) && GetLastError()==1156);
+  assert((DWORD)(GetTickCount()-begin)==30000 && fm2_dde_inits==fm2_dde_ends);
+  puts("PASS FM-25 ShellExecute DDE: registered default verb, existing server without process, command launch plus ifexec, default application/System, refusal and bounded discovery timeout");
+}
+
 static void execute(void){
   host_registry("Software\\Classes\\.ciuki","","CiukiFixture");
   host_registry("Software\\Classes\\CiukiFixture\\shell\\open\\command","","\"C:\\Program Files\\Ciuki Fixture\\fixture.exe\" \"%1\" %*");
@@ -349,6 +396,7 @@ static void execute(void){
   const char *folders[]={"C:\\Refused","E:\\Games","C:\\WINDOWS\\Start Menu\\Programs\\Ciuki Game\\Extras","C:\\WINDOWS\\Start Menu\\Programs\\Ciuki Game"};
   for(unsigned i=0;i<sizeof(folders)/sizeof(*folders);i++)assert(RemoveDirectoryA(folders[i]));
   puts("PASS ShellExecute folders: Files launch, Explorer-class window and title, reuse, explore, other drive, refusal");
+  execute_dde();
 }
 static void versions(void){
   extern DWORD VerInstallFileA(DWORD,const char *,const char *,const char *,const char *,const char *,char *,DWORD *);

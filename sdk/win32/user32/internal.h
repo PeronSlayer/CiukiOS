@@ -224,6 +224,7 @@ BOOL u32_directory_utf8(UINT, HWND, DWORD, DWORD, DWORD, const char *, const voi
 BOOL u32_directory_window(HWND, struct w32r_window *, char *);
 BOOL u32_sync_window(struct u32_window *);
 LRESULT u32_invoke(HWND, UINT, WPARAM, LPARAM);
+BOOL u32_dde_raw_message(HWND,WPARAM,LPARAM,LRESULT *);
 LRESULT u32_hooks(int, int, WPARAM, LPARAM);
 BOOL u32_hook_set(int kind); /* fx-hlrun */
 BOOL u32_queue(DWORD, HWND, UINT, WPARAM, LPARAM, UINT, DWORD, POINT);

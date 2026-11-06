@@ -63,10 +63,10 @@ FILES_FRAMES = {'files-about.xrgb': '9acdc53c21b9f454609fad85877f111a9bc39b5499b
  'files-band-icons.xrgb': 'c3d37e64eaa293dc552486fbf2fca790c8bd72734d9aa9f547351ec00d9f32b8',
  'files-band-list.xrgb': 'c9ffd29119724bd1f44aacc85383b27b8889b8b8d06f3117bb62086a0dab829a',
  'files-c-drive.xrgb': '867b0d7965b0a0905681406e9537b17b42271c1d657add9286064146037ce6c5',
- 'files-computer.xrgb': 'ee7cf2b8621e3849c2f1890aa3569f147176c99cbc6dcebf5c182a9c243b409c',
+ 'files-computer.xrgb': '024bda274fcdb728fc0cc046f6df60c9d3915e6a53b7b0ba9e3f0546507d4425',
  'files-confirm-delete.xrgb': 'cc2fc1d5bfb6ce492e02a89c74d0bce2e7a99f592ea2814a3cc763ca19a107cc',
  'files-context-background.xrgb': '35a574bfb9683ea6d0949e13c1506ae18f23f1d38c51446309cdca7edc29c8ef',
- 'files-context-item.xrgb': '20ed0a88a8d067645497a2cec735e1f765ed0fcb37abc495ef1524adbad4b02a',
+ 'files-context-item.xrgb': '5c0778cdef517b1d59ac034612a0c3036a3a0cb9ca50bd11667b2575d89c1a89',
  'files-copy-progress.xrgb': '3d224286c28e9ffbfb1abe8bfbf1cd995ee978a631450f2390e84efa2f428d21',
  'files-cp1-system.xrgb': 'c3f802e6234220f2e1147505512919339346452778459116d4a4898f325a5506',
  'files-cp2-new-folder.xrgb': 'f58570398946778387f332711078d6adeb64e7e75c179811beeac89c69c0e42b',
@@ -74,14 +74,14 @@ FILES_FRAMES = {'files-about.xrgb': '9acdc53c21b9f454609fad85877f111a9bc39b5499b
  'files-cp4-copied.xrgb': '27e65f8de1a72ccd3ce52c4acc4fa20250c0ca7e81f4765453810f660d0b4c4c',
  'files-cp5-deleted.xrgb': '1f7f641c7754be1869034ce1556d192edf1050f5ed54ed6463c822914fe50112',
  'files-drop-target.xrgb': '4c416cb879ebc8b7fb9af7afd784bfb6d5ae86b9369b8d88eb66a42341cc1e97',
- 'files-empty-cd-computer.xrgb': '02912499bfff02a64cd434af3d06a392c1be310219ccdc0236f231a751198b14',
- 'files-empty-cd-insert.xrgb': '8652123f977203ded162b19f820d8377a3ea0a17f03e22628f90e92f24c67005',
+ 'files-empty-cd-computer.xrgb': '3e8686da7afccd6e87aea93bf9e24cd8e7b2c65af2369e5b73957fad00ca9767',
+ 'files-empty-cd-insert.xrgb': 'd017736fbfe9657ca95bddab0559670a842c81d00bd5a279126ddefe65269030',
  'files-help.xrgb': 'b2c24a6dd791cbe59f56d98f9d10fbdd293bbcfe442581804c1e778e2b71eb62',
- 'files-menu-file.xrgb': 'bbf3d9853bcc2e725e76dc112044b970a876b8c2a84455eb55aff2fd80b20b7d',
+ 'files-menu-file.xrgb': 'fdc63a4967b7164744e43efe68c6c2045737c6cecd95d939f29e196c10838310',
  'files-menu-view.xrgb': '50310fa3c56e2599b0b540ac19af221944a9722bdeebcd1d55da87f285155cbd',
  'files-multi-select.xrgb': '02a5de74b906a7845767f19cc59773f790bd319133ebfd8cca5a4600ae4d4fa7',
  'files-programs-icons.xrgb': 'a4b9af66836a281b9481af6825aa5d2093e6a763c9d76ad6d2048911a4e58d49',
- 'files-properties.xrgb': 'a83ad8644d95cfea3ffe5105e1a107defb7e27df770cfb437c035d16d88da5fc',
+ 'files-properties.xrgb': 'eb413e83ffd0ec85e43aae6341389ed99ebcdda3962329c8046c20048e1eee75',
  'files-rename-error.xrgb': '2d50aeda6b63c7ba39ea9a4d66e410e254a7bcc544c70432690a512a9635bc50',
  'files-replace-prompt.xrgb': 'ba88a4185dd17ef441b74f01c0725b1ef827685ab1e52a1151e2b9478f68fe0c',
  'files-root-details.xrgb': 'b0868e3f5936fbf7a486fe043533c8cd9ebffdb0c55f3eaa2e9eff4d59161c4d',
@@ -102,12 +102,12 @@ PIN = "PIN-FROM-FIRST-RUN"
 # fx-dosfull: a DOS program's Screen page (Usage); fx-pif: its button to the other PIF pages
 # (reviewed 2026-10-29: the button sits below the Usage group, inside the page).
 G6_FRAMES = {'g6-attributes.xrgb': '26ea6f48b1c307fee4edcb065c9d811762d0ad6c3cd4132e7bc55f8a6478c94e',
- 'g6-counting.xrgb': '26bd897cb5cb75cb15a7410f8f82cbfac6c766a78aa0c5c0305f177e715b2428',
+ 'g6-counting.xrgb': '108cb787be691df6540e59f45b2a35987037a74594f392f1e07ef071d0c528c1',
  'g6-dos-screen.xrgb': 'ad95cf6975f9fc86bc818305cb8eb3bc705bdceaf7ce8cb2a8705d8532086c48',
- 'g6-drive.xrgb': '61cfb11700d189b96c67f3d2c27b84465e68ffb2089c62155070deb6a3128475',
+ 'g6-drive.xrgb': 'fd12d80e863a7fe9dc7d9fe36419a9034c5995d7f1b38ce42169767d6b9842cd',
  'g6-file.xrgb': '8754dc6f5c52b1bc284466092938e6bde0650e506b7e3447b0718c6853915e5a',
- 'g6-folder.xrgb': 'd8a9676abee10f8043ed711cf3fbbd3d70f31addc209470babcf054964fa12e7',
- 'g6-tools.xrgb': 'da80973d35bead4784e0e590507a0624d0305caf26c2cacb07f60e65390c2b51',
+ 'g6-folder.xrgb': '966784ea4d99fc119b50e0a6bd7098d9d55fc551baae8e2ac9c035474ab46892',
+ 'g6-tools.xrgb': '7b70b2c0345f6fd78a9f759c58f60cf2036f5d684660cd8099659063a0d50055',
  'g6-version.xrgb': '65a70c3a3b5744ccd63adcc7236f06147768e22e47ab02b7972bc4ca0ba54a74'}
 
 
@@ -118,8 +118,8 @@ NAVIGATION_FRAMES = {'navigation-arrange.xrgb': '967b9ef4eea6d854f429d866277874d
  'navigation-extension-warning.xrgb': '7abc3685fcd6324793270e3a0bce411abd298f68a4e1e9fa1e794603f148f6e6',
  'navigation-manual-icons.xrgb': '2939ee170479dce50d1900706b07a8d5ac49cafd2bb90e872fdef225c8858a16',
  'surface-cancel-expansion.xrgb': '0cb8a9d922bfb8a67e7901a3a4c47af68b2e463875fc0cb04f5ecb23c29c5816',
- 'surface-computer-icons.xrgb': '01b23f78ab67bc8f00e9de364dcf2dde040067d1aff801db80d63c06a2cf555c',
- 'surface-computer.xrgb': 'cc3a676a10db3435a43e3bb079bc808d40184fadab1a8e7cb9dafcbeee12b8c0',
+ 'surface-computer-icons.xrgb': 'c8e2a124890bc94d24ab0ccb7ef9265863a55e690f6819b97556b44c58df59b8',
+ 'surface-computer.xrgb': '5aa7f6c58dd1f2901aa01087cde2cd0c3adfa3099ff5d38af321f503eb203a98',
  'surface-expand-all.xrgb': '758c54ebc38b4731e08d7aa54fef2d325d20173c7252a09d9195a0650cc447f5',
  'surface-expansion-pending.xrgb': '0cb8a9d922bfb8a67e7901a3a4c47af68b2e463875fc0cb04f5ecb23c29c5816',
  'surface-expansion-resize.xrgb': 'addc469ea21031637c1afde0282cef0f8d30280bd9eb36b4c88c2e03739b8c3d',
@@ -271,11 +271,12 @@ class DeskuiTests(unittest.TestCase):
         self.assertIn("PASS Files idle", stdout)
 
     def test_find_files(self):
-        stdout, _ = self.run_harness("files-search", ["tests/host/desktop/files_search_test.c",
+        stdout, digests = self.run_harness("files-search", ["tests/host/desktop/files_search_test.c",
             "tests/host/desktop/fake_vfs.c", "apps/files/model.c", "apps/files/transfer.c", *TOOLKIT,
-            "apps/desktop/protocol.c", "tests/host/desktop/resize_transport.c", "apps/libdeskui/clipboard.c", "apps/libdeskui/clipstore.c", "tests/host/desktop/resize_client.c"])
+            "apps/desktop/protocol.c", "tests/host/desktop/resize_transport.c", "apps/libdeskui/clipboard.c", "apps/libdeskui/clipstore.c", "tests/host/desktop/resize_client.c"], frames=True)
         self.assertIn("PASS G7 model", stdout)
         self.assertIn("PASS G7 UI", stdout)
+        self.check_frames(digests, json.loads((ROOT / "tests/host/desktop/find-goldens.json").read_text()), "FIND")
 
     def test_files_version(self):
         stdout, _ = self.run_harness("files-version", ["tests/host/desktop/files_version_test.c", "apps/files/vfs.c", "apps/files/model.c"])
@@ -326,6 +327,21 @@ class DeskuiTests(unittest.TestCase):
             "apps/files/backup.c", "apps/files/vfs.c", "apps/files/model.c"],
             lambda folder: folder, cflags=("-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"))
         self.assertIn("PASS Backup", stdout)
+
+    def test_network_objects(self):
+        stdout, digests = self.run_harness("network-objects", [
+            "tests/host/desktop/network_objects_test.c", *TOOLKIT],
+            lambda folder: folder, frames=True, cflags=("-pthread",))
+        self.assertIn("PASS Files network objects", stdout)
+        self.assertEqual(digests, {
+            "dialup-connected.xrgb": "72ef235b30f5ee951e40676a5648d517b42e7bef03a0161d432398870ce1fcdd",
+            "dialup-folder.xrgb": "4fead959887a764b1bea2ee458ca9f3d60912778ab2c78ac003ce2116ab21a17",
+            "dialup-properties.xrgb": "d3f18dd94662c13632c8f366355d4dcf81d80a589720fcc5e5ea2bf10dc43c45",
+            "dialup-server-types.xrgb": "3582fa5fc57bbf19074d890cb0adcba4ee0ea533d2f37b3fbb9681b5f5760e40",
+            "dialup-tcpip.xrgb": "a8c335c2f62ccb688c47116438d6b7d3b44f8d8d4f479868445b58f2dfede4e0",
+            "find-computer.xrgb": "3189a0ac0d78761a673b356594511f5607b61092ea0d6eb5d96d0cd18fae6999",
+        })
+        print("NETWORK_OBJECTS", json.dumps(digests, sort_keys=True))
 
     def test_files_disk_ui(self):
         stdout, _ = self.run_harness("files-disk-ui", ["tests/host/desktop/files_disk_ui_test.c",

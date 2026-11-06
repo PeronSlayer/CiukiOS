@@ -1,13 +1,22 @@
 /* SPDX-License-Identifier: MIT -- G8 controller, compiled into app.c. */
-enum { D_OP_DEST=240,D_OP_LINK,D_OP_WITH,D_OP_BROWSE,D_OP_TYPES };
+enum { D_OP_DEST=240,D_OP_LINK,D_OP_WITH,D_OP_BROWSE,D_OP_TYPES,D_OP_DDE };
 enum { OP_SEND_BASE=400,OP_NEW_BASE=460 };
 struct files_operations {
     char **paths; unsigned count, type_index;
-    int action, browse_with;
-    char program[260], selected[FM_PATH];
+    int action, browse_with, dde_action;
+    char program[260], selected[FM_PATH], sendto[FM_PATH];
     struct fm_filetype type;
     char targets[32][FM_PATH], labels[32][96], extensions[32][64];
     unsigned target_count, extension_count;
+    int service,briefcase_button;
+    unsigned briefcase_index,briefcase_all;
+    struct fm_briefcase_record briefcase_selection;
+    enum fm_briefcase_action briefcase_action;
+    char service_root[FM_PATH],draft[FM_PATH];
+    struct desk_launch_record mail_record;
+    struct fm_briefcase briefcase;
+    enum fm_briefcase_state *briefcase_states;
+    struct du_item *briefcase_rows;
 };
 static struct files_operations *operations(struct files_app *a)
 {
@@ -19,8 +28,9 @@ static void operations_paths_free(struct files_operations *o)
     for (unsigned i=0;i<o->count;i++) free(o->paths[i]);
     free(o->paths); o->paths=NULL; o->count=0;
 }
+static void send_service_clear(struct files_operations *);
 static void operations_destroy(struct files_app *a)
-{ if (a->operations) { operations_paths_free(a->operations); free(a->operations); a->operations=NULL; } }
+{ if (a->operations) { operations_paths_free(a->operations); send_service_clear(a->operations); free(a->operations); a->operations=NULL; } }
 static int operation_lister_emit(const char *name,const struct fm_meta *meta,void *ctx)
 {
     struct { struct du_file_entry *rows; unsigned count,capacity; int folders; } *l=ctx;
@@ -104,7 +114,7 @@ static void open_with(struct files_app *a,const char *path)
     d->focus=3; d->accept=with_accept; d->accept_ctx=a;
     du_invalidate(a->ui,(struct du_rect){d->box.x-4,d->box.y-4,d->box.w+12,d->box.h+12});
 }
-enum { FT_EXT=4,FT_DESC=5,FT_ICON=6,FT_VERB=7,FT_OPEN=8,FT_EDIT=9,FT_PRINT=10,FT_CONFIRM=11 };
+enum { FT_EXT=5,FT_DESC=6,FT_ICON=7,FT_VERB=8,FT_OPEN=9,FT_EDIT=10,FT_PRINT=11,FT_CONFIRM=12 };
 static void type_show(struct files_app *a)
 {
     struct fm_filetype *t=&a->operations->type; struct du_dialog *d=&a->ui->dialog;
@@ -117,14 +127,32 @@ static int type_accept(struct du_ui *u,int button,void *ctx)
 {
     struct files_app *a=ctx; struct files_operations *o=a->operations; struct fm_filetype *t=&o->type;
     if (button==1) return 0;
+    if (strlen(u->dialog.items[FT_EXT].text)>=sizeof(t->extension)) {
+        snprintf(u->dialog.text,sizeof(u->dialog.text),"The extension is too long."); return 1;
+    }
+    if (strcasecmp(t->extension,u->dialog.items[FT_EXT].text)) {
+        /* Editing the extension starts a different type. Never overwrite
+         * the ProgID which belongs to the type previously displayed. */
+        t->progid[0]=0; memset(t->command_types,0,sizeof(t->command_types));
+    }
     snprintf(t->extension,sizeof(t->extension),"%.63s",u->dialog.items[FT_EXT].text);
+    if (button==4) {
+        int e=fm_filetype_remove(t->extension);
+        if (e) { snprintf(u->dialog.text,sizeof(u->dialog.text),"Cannot remove this association: %s (%d)",strerror(-e),-e); return 1; }
+        return 0;
+    }
     if (button==2 || button==3) {
         int e=0;
         if (button==3) {
             for (unsigned i=0;i<4096;i++) {
                 char name[260]; e=fm_registry_enum("",o->type_index++,name,sizeof(name));
                 if (e) { o->type_index=0; break; }
-                if (name[0]=='.' && strlen(name)<sizeof(t->extension)) { strcpy(t->extension,name); break; }
+                if (name[0]=='.' && strlen(name)<sizeof(t->extension)) {
+                    strcpy(t->extension,name);
+                    e=fm_filetype_get(t);
+                    if (e==-ENOENT) continue;
+                    break;
+                }
             }
         }
         if (!e) e=fm_filetype_get(t);
@@ -133,6 +161,9 @@ static int type_accept(struct du_ui *u,int button,void *ctx)
         return 1;
     }
     if (!t->progid[0]) snprintf(t->progid,sizeof(t->progid),"CiukiOS%s",t->extension);
+    for (unsigned i=0;i<3;i++) if (strlen(u->dialog.items[FT_OPEN+i].text)>=sizeof(t->commands[i])) {
+        snprintf(u->dialog.text,sizeof(u->dialog.text),"The application command is too long."); return 1;
+    }
     snprintf(t->description,sizeof(t->description),"%.259s",u->dialog.items[FT_DESC].text);
     snprintf(t->icon,sizeof(t->icon),"%.259s",u->dialog.items[FT_ICON].text);
     snprintf(t->verb,sizeof(t->verb),"%.63s",u->dialog.items[FT_VERB].text);
@@ -142,34 +173,106 @@ static int type_accept(struct du_ui *u,int button,void *ctx)
     if (e) { snprintf(u->dialog.text,sizeof(u->dialog.text),"Cannot save this file type: %s (%d)",strerror(-e),-e); return 1; }
     return 0;
 }
+static void file_types_sheet(struct files_app *a);
+static int type_dde_accept(struct du_ui *u,int button,void *ctx)
+{
+    struct files_app *a=ctx;struct files_operations *o=a->operations;
+    if(button)return 0;
+    char *fields[]={o->type.dde[o->dde_action].command,o->type.dde[o->dde_action].application,
+                   o->type.dde[o->dde_action].topic,o->type.dde[o->dde_action].ifexec};
+    unsigned caps[]={1024,260,260,1024};
+    for(unsigned i=0;i<4;i++)if(strlen(u->dialog.items[2+i].text)>=caps[i]) {
+        strcpy(u->dialog.text,"The DDE field is too long.");return 1;
+    }
+    for(unsigned i=0;i<4;i++)snprintf(fields[i],caps[i],"%s",u->dialog.items[2+i].text);
+    return 0;
+}
+static void type_dde(struct files_app *a)
+{
+    struct files_operations *o=a->operations;struct du_dialog *d=&a->ui->dialog;
+    const char *verb=d->items[FT_VERB].text;
+    o->dde_action=!strcasecmp(verb,"open")?0:!strcasecmp(verb,"edit")?1:!strcasecmp(verb,"print")?2:-1;
+    if(o->dde_action<0) { strcpy(d->text,"Select Open, Edit or Print in Default action to edit its DDE settings.");return; }
+    if(strlen(d->items[FT_EXT].text)>=sizeof(o->type.extension)) { strcpy(d->text,"The extension is too long.");return; }
+    if(strcasecmp(o->type.extension,d->items[FT_EXT].text)) {o->type.progid[0]=0;memset(o->type.command_types,0,sizeof(o->type.command_types));}
+    snprintf(o->type.extension,sizeof(o->type.extension),"%.63s",d->items[FT_EXT].text);
+    snprintf(o->type.description,sizeof(o->type.description),"%.259s",d->items[FT_DESC].text);
+    snprintf(o->type.icon,sizeof(o->type.icon),"%.259s",d->items[FT_ICON].text);
+    snprintf(o->type.verb,sizeof(o->type.verb),"%.63s",d->items[FT_VERB].text);
+    for(unsigned i=0;i<3;i++)snprintf(o->type.commands[i],sizeof(o->type.commands[i]),"%s",d->items[FT_OPEN+i].text);
+    if(d->items[FT_CONFIRM].value)o->type.edit_flags&=~0x10000u;else o->type.edit_flags|=0x10000u;
+    static const char *const buttons[]={"&OK","Cancel"};
+    char title[96];snprintf(title,sizeof(title),"File Types - %s DDE",o->type.verb);
+    du_message(a->ui,D_OP_DDE,title,"Leave DDE command empty to use only the application command.",0,buttons,2,0,1);
+    d=&a->ui->dialog;int w=a->width-12<600?a->width-12:600;
+    d->box=(struct du_rect){(a->width-w)/2,(a->height-280)/2,w,280};
+    for(unsigned i=0;i<2;i++)d->items[i].box=(struct du_rect){d->box.x+w-178+(int)i*82,d->box.y+246,78,23};
+    const char *labels[]={"DDE command:","Application:","Topic:","If not running:"};
+    const char *fields[]={o->type.dde[o->dde_action].command,o->type.dde[o->dde_action].application,
+                         o->type.dde[o->dde_action].topic,o->type.dde[o->dde_action].ifexec};
+    for(unsigned i=0;i<4;i++) {
+        bin_control(a,6+i,DU_LABEL,labels[i],12,76+(int)i*37,112,22);
+        bin_control(a,2+i,DU_EDIT,fields[i],128,76+(int)i*37,w-142,22);
+    }
+    d->focus=2;d->accept=type_dde_accept;d->accept_ctx=a;
+    du_invalidate(a->ui,(struct du_rect){d->box.x-4,d->box.y-4,d->box.w+12,d->box.h+12});
+}
 static void file_types(struct files_app *a)
 {
     struct files_operations *o=operations(a); if (!o) return;
     memset(&o->type,0,sizeof(o->type)); strcpy(o->type.extension,".txt");
     (void)fm_filetype_get(&o->type); if (!o->type.verb[0]) strcpy(o->type.verb,"open");
-    static const char *const buttons[]={"&Save","Cancel","&Load","&Next Type"};
+    file_types_sheet(a);
+}
+static int type_sheet_event(struct du_ui *u,const struct du_event *event)
+{
+    if (event->type==DU_EV_ACTIVATE && event->id==493) {
+        type_dde(u->dialog.accept_ctx); return 1;
+    }
+    return 0;
+}
+static void file_types_sheet(struct files_app *a)
+{
+    static const char *const buttons[]={"&Save","Cancel","&Load","&Next Type","&Remove"};
     du_message(a->ui,D_OP_TYPES,"Folder Options - File Types","",0,buttons,4,0,1);
     struct du_dialog *d=&a->ui->dialog; int w=a->width-12<600?a->width-12:600;
     int h=a->height-12<390?a->height-12:390;
     d->box=(struct du_rect){(a->width-w)/2,(a->height-h)/2,w,h};
-    for (unsigned i=0;i<4;i++) d->items[i].box=(struct du_rect){d->box.x+w-340+(int)i*82,d->box.y+h-30,78,23};
+    /* du_message's stock row holds four buttons; this custom sheet lays
+     * out five and supplies the fifth closing-button identity explicitly. */
+    bin_control(a,4,DU_BUTTON,buttons[4],0,0,1,1)->id=d->items[0].id-4;
+    d->buttons=5;
+    int bw=(w-24)/5;
+    for (unsigned i=0;i<5;i++) d->items[i].box=(struct du_rect){d->box.x+12+(int)i*bw,d->box.y+h-30,bw-4,23};
     static const char *const labels[]={"Extension:","Description:","Icon:","Default action:","Open command:","Edit command:","Print command:"};
-    int y=62,step=(h-108)/8;
+    int y=62,step=(h-137)/8;
     for (unsigned i=0;i<7;i++) {
-        bin_control(a,12+i,DU_LABEL,labels[i],12,y,112,22);
+        bin_control(a,13+i,DU_LABEL,labels[i],12,y,112,22);
         bin_control(a,FT_EXT+i,DU_EDIT,"",128,y,w-142,22); y+=step;
     }
     bin_control(a,FT_CONFIRM,DU_CHECKBOX,"&Confirm open after download",128,y,w-142,22);
-    d->focus=FT_EXT; d->accept=type_accept; d->accept_ctx=a; type_show(a);
+    bin_control(a,20,DU_BUTTON,"&DDE for default action...",128,y+23,w-142,22)->id=493;
+    d->focus=FT_EXT; d->accept=type_accept; d->accept_ctx=a; d->on_event=type_sheet_event; type_show(a);
     du_invalidate(a->ui,(struct du_rect){d->box.x-4,d->box.y-4,d->box.w+12,d->box.h+12});
 }
+#include "sendto_ui.inc"
+
 static int sendto_emit(const char *name,const struct fm_meta *meta,void *ctx)
 {
-    (void)meta; struct files_app *a=ctx; struct files_operations *o=a->operations;
-    if (o->target_count>=32 || name[0]=='.') return 0;
+    struct files_app *a=ctx; struct files_operations *o=a->operations;
+    if (name[0]=='.') return 0;
     unsigned i=o->target_count;
-    if (fm_join(o->targets[i],FM_SENDTO,name)) return 0;
+    /* A registered provider replaces its built-in item, rather than leaving
+     * an always-unavailable Mail/Briefcase entry next to a working one. */
+    if (meta->type==FM_FILE) {
+        if (!strcasecmp(name,"Mail Recipient.lnk")) i=3;
+        else if (!strcasecmp(name,"Briefcase.lnk")) i=4;
+    }
+    if (i>=32) return 0;
+    if (fm_join(o->targets[i],o->sendto,name)) return 0;
+    if (i<5) return 0;
     snprintf(o->labels[i],sizeof(o->labels[i]),"%.95s",name);
+    char *ext=strrchr(o->labels[i],'.'); if (ext && !strcasecmp(ext,".lnk")) *ext=0;
     o->target_count++; return 0;
 }
 static void sendto_menu(struct files_app *a)
@@ -179,8 +282,11 @@ static void sendto_menu(struct files_app *a)
     static const char *const names[]={"Desktop (create shortcut)","My Documents","Floppy (A:)","Mail Recipient","Briefcase"};
     for (unsigned i=0;i<5;i++) { snprintf(o->labels[i],sizeof(o->labels[i]),"%s",names[i]); o->targets[i][0]=0; }
     o->target_count=5;
-    int e=a->model.fs.mkdir(a->model.fs.ctx,FM_SENDTO);
-    if (!e || e==-EEXIST) (void)a->model.fs.list(a->model.fs.ctx,FM_SENDTO,FM_LIST_NAMES_ONLY,sendto_emit,a);
+    const char *root=profile_root_path();
+    if (root) snprintf(o->sendto,sizeof(o->sendto),"%s/SendTo",root);
+    else snprintf(o->sendto,sizeof(o->sendto),"%s",FM_SENDTO);
+    int e=a->model.fs.mkdir(a->model.fs.ctx,o->sendto);
+    if (!e || e==-EEXIST) (void)a->model.fs.list(a->model.fs.ctx,o->sendto,FM_LIST_NAMES_ONLY,sendto_emit,a);
     for (unsigned i=0;i<o->target_count;i++) popup_add(a,o->labels[i],OP_SEND_BASE+(int)i,0);
     du_popup(a->ui,a->popup,a->popup_count,40,60,W_LIST);
 }
@@ -192,8 +298,11 @@ static int operations_send(struct files_app *a,unsigned index)
         struct fm_model *desktop=calloc(1,sizeof(*desktop)); if (!desktop) e=-ENOMEM;
         else { fm_init(desktop,&a->model.fs); profile_child(desktop->path,sizeof(desktop->path),"Desktop"); /* sec-user-04 */ e=fm_link_selection(desktop,o->paths,o->count); fm_destroy(desktop); free(desktop); }
     } else if (index==1 || index==2) e=start_job(a,FM_COPY,o->paths,o->count,index==1?profile_home():"/mnt/a"); /* sec-user-04 */
-    else if (index==3 || index==4) {
-        du_message(a->ui,D_INFO,"Send To",index==3 ? "No mail program is registered. Install and register a mail application in SendTo." : "Briefcase synchronization is not installed. Add a destination folder to SendTo to copy files there.",DU_DLG_ICON_INFO,NULL,0,0,0);
+    else if ((index==3 || index==4) && !o->targets[index][0]) {
+        if(index==3)snprintf(o->service_root,sizeof(o->service_root),"%s/Mail Drafts",profile_home());
+        else { o->service_root[0]=0;briefcase_default(o); }
+        e=send_service_start(a,index==3?OP_SERVICE_MAIL:OP_SERVICE_ADD);
+        if(!e)return 0;
     } else {
         struct desk_launch_record *r=calloc(1,sizeof(*r)); struct fm_meta meta;
         if (!r) e=-ENOMEM;
@@ -204,7 +313,7 @@ static int operations_send(struct files_app *a,unsigned index)
                 e=fm_launch_resolve(&a->model.fs,o->targets[index],NULL,r);
                 if (e==1) {
                     char *args[1]; int n=fm_launch_arguments(r->arguments,args,1);
-                    e=n==1?start_job(a,FM_COPY,o->paths,o->count,args[0]):-EINVAL;
+                    e=index<5 ? -ENOEXEC : n==1?start_job(a,FM_COPY,o->paths,o->count,args[0]):-EINVAL;
                 } else if (!e) {
                     size_t at=strlen(r->arguments);
                     for (unsigned i=0;i<o->count && !e;i++) {
@@ -243,10 +352,15 @@ static int operations_undo_prepare(void *ctx)
 }
 static int operations_command(struct files_app *a,int id)
 {
-    if (!((id>=FILES_UNDO && id<=FILES_NEW_REGISTERED) || (id>=OP_SEND_BASE && id<OP_SEND_BASE+32) || (id>=OP_NEW_BASE && id<OP_NEW_BASE+32))) return 0;
+    if(id==493 && du_dialog_id(a->ui)==D_OP_TYPES && a->operations) { type_dde(a);return 1; }
+    if (!((id>=FILES_UNDO && id<=FILES_BRIEFCASE_STATUS) || (id>=OP_SEND_BASE && id<OP_SEND_BASE+32) || (id>=OP_NEW_BASE && id<OP_NEW_BASE+32))) return 0;
     if (a->loading || a->job_active || du_dialog_id(a->ui)) return 1;
     struct files_operations *o=operations(a); if (!o) { error_box(a,"Files","Cannot open the file operation:",-ENOMEM); return 1; }
     if (id==FILES_TYPES) { file_types(a); return 1; }
+    if (id==FILES_BRIEFCASE_STATUS) {
+        o->service_root[0]=0;briefcase_default(o);int e=send_service_start(a,OP_SERVICE_STATUS);
+        if(e)error_box(a,"Briefcase","Cannot open the Briefcase:",e);return 1;
+    }
     if (id==FILES_UNDO) {
         int e=job_begin(a); char *paths[]={FM_UNDO_FILE};
         if (!e) e=fm_job_start(&a->job,&a->model.fs,FM_MOVE,paths,1,a->model.path[0]?a->model.path:"/");
@@ -289,9 +403,13 @@ static int operations_command(struct files_app *a,int id)
 }
 static int operations_result(struct files_app *a,const struct du_event *event)
 {
-    if (event->id<D_OP_DEST || event->id>D_OP_TYPES) return 0;
+    if (event->id<D_OP_DEST || event->id>D_OP_BRIEFCASE) return 0;
     struct files_operations *o=a->operations; if (!o) return 1;
     int e=0;
+    if(event->id==D_OP_BRIEFCASE) {
+        e=briefcase_result(a,event);if(e<0)error_box(a,"Briefcase","Cannot complete the operation:",e);return 1;
+    }
+    if(event->id==D_OP_DDE) { file_types_sheet(a);return 1; }
     if (event->id==D_OP_DEST) {
         if (event->index==0) {
             char *destination=malloc(FM_PATH); e=destination?fm_posix_path(destination,event->text):-ENOMEM;
@@ -312,7 +430,7 @@ static int operations_result(struct files_app *a,const struct du_event *event)
     } else if (event->id==D_OP_WITH && o->browse_with) {
         o->browse_with=0; o->action=FILES_OPEN_WITH;
         e=du_file_dialog(a->ui,D_OP_BROWSE,0,"Choose a program","/Programs","",operation_list,a);
-    } else if (event->id==D_OP_TYPES && event->index==0) {
+    } else if (event->id==D_OP_TYPES && (event->index==0 || event->index==4)) {
         operations_refreshed(a,0);
     } else if (event->id==D_OP_BROWSE) {
         if (event->index==0) snprintf(o->program,sizeof(o->program),"%.259s",event->text);

@@ -21,6 +21,7 @@ KERNEL = dict(codecs.KERNEL, SetLastError=4, GetLastError=0,
 KERNEL.update(GlobalLock=4, GlobalUnlock=4, GlobalSize=4, GlobalFree=4,
     HeapReAlloc=16, HeapSize=12,
     GetDriveTypeA=4, GetDiskFreeSpaceExA=16, GetSystemTime=4, SystemTimeToFileTime=8, Sleep=4)   # G2: SHFileOperation's Recycle Bin
+KERNEL.update(GetTickCount=0)
 KERNEL.update(GetEnvironmentVariableA=12)   # sec-user-05: USERPROFILE-derived personal folders
 
 def build(out, base, flags):
@@ -36,9 +37,11 @@ def build(out, base, flags):
             'SetWindowTextA':8,'PeekMessageA':20,'PostQuitMessage':4,
             'TranslateMessage':4,'DispatchMessageA':4,'DestroyWindow':4,
             'IsWindow':4,'CiukiShellOpenFolder':8,   # fx-q3vise: ShellExecute(Ex) of a folder
-            'CiukiShellIcon':4}),                    # fx-exeicons: SHGetFileInfo's default icons
+            'CiukiShellIcon':4,
+            'DdeInitializeA':16,'DdeCreateStringHandleA':12,'DdeFreeStringHandle':8,
+            'DdeConnect':16,'DdeClientTransaction':32,'DdeDisconnect':4,'DdeUninitialize':4}),                    # fx-exeicons: SHGetFileInfo's default icons
         codecs.import_library(objdir, 'advapi32', {'RegOpenKeyExA': 20,
-            'RegQueryValueExA': 24, 'RegCloseKey': 4,
+            'RegQueryValueExA': 24, 'RegCloseKey': 4, 'RegEnumKeyExA': 32,
             'CheckTokenMembership': 12})]   # sec-user-05: IsUserAnAdmin
     # cdecl diagnostic functions are exported by ntdll with plain names.
     definition = objdir/'ntdll.def'
@@ -72,6 +75,30 @@ def build(out, base, flags):
         '/safeseh:no', '/base:'+hex(base), '/timestamp:0', '/incremental:no',
         '/subsystem:windows,4.0', '/osversion:4.0', '/def:'+str(definition),
         '/out:'+str(image), *objects, resource, *libraries])),check=True)
+    # Private PE bridge used by native Explorer for ddeexec associations.
+    helper_obj=objdir/'assocopen.obj'
+    codecs.run(['clang',*flags,'-c',ROOT/'sdk/win32/tools/assocopen.c','-o',helper_obj])
+    helper_kernel=codecs.import_library(objdir,'kernel32',{'GetCommandLineA':0,'ExitProcess':4,'GetLastError':0})
+    helper_shell=codecs.import_library(objdir,'ciukishell',{'ShellExecuteExA':4})
+    helper_user=codecs.import_library(objdir,'user32',{'MessageBoxA':16})
+    codecs.run(['lld-link','/machine:x86','/entry:entry@0','/nodefaultlib','/safeseh:no',
+        '/base:0x00400000','/timestamp:0','/incremental:no','/subsystem:windows,4.0',
+        '/osversion:4.0','/out:'+str(out/'assocopen.exe'),helper_obj,helper_kernel,helper_shell,helper_user])
+    # Native Mail Recipient -> installed Windows Simple MAPI provider.
+    mail_obj=objdir/'sendmail.obj'
+    codecs.run(['clang',*flags,'-c',ROOT/'sdk/win32/tools/sendmail.c','-o',mail_obj])
+    mail_kernel=codecs.import_library(objdir,'kernel32',{
+        'GetCommandLineA':0,'ExitProcess':4,'GetLastError':0,
+        'GetProcessHeap':0,'HeapAlloc':12,'HeapFree':12,
+        'CreateFileA':28,'ReadFile':20,'GetFileSize':8,'CloseHandle':4,
+        'DeleteFileA':4,'GetFileAttributesA':4,'LoadLibraryA':4,
+        'GetProcAddress':8,'FreeLibrary':4,'ExpandEnvironmentStringsA':12,
+        'WideCharToMultiByte':32})
+    mail_registry=codecs.import_library(objdir,'advapi32',{
+        'RegOpenKeyExA':20,'RegQueryValueExA':24,'RegCloseKey':4})
+    codecs.run(['lld-link','/machine:x86','/entry:entry@0','/nodefaultlib','/safeseh:no',
+        '/base:0x00400000','/timestamp:0','/incremental:no','/subsystem:windows,4.0',
+        '/osversion:4.0','/out:'+str(out/'sendmail.exe'),mail_obj,mail_kernel,mail_registry,helper_user])
     raw = image.read_bytes()
     return {'name': image.name, 'path': image.name, 'base': base,
         'size': census.PE(raw).size, 'sha256': hashlib.sha256(raw).hexdigest(),

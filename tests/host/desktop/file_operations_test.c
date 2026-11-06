@@ -3,6 +3,7 @@
 #include "../../../apps/files/link_recovery.h"
 #include "../../../apps/files/operations.h"
 #include "../../../apps/desktop/run_model.h"
+#include "../../../apps/desktop/download_policy.h"
 #include "../../../apps/w32srv/registry.h"
 #include <assert.h>
 #include <errno.h>
@@ -59,6 +60,58 @@ static __attribute__((noinline)) void undo_tests(void)
     assert(fm_undo_start(j,&fake_vfs)==-ENOENT);
     fm_destroy(m); free(m); free(j); fake_assert_clean();
     puts("PASS G8 Undo: rename/case, multi-copy/move/recycled delete, changed copies/descendants, replacement and permanent-delete safety");
+}
+static int export_unlink(void *ctx,const char *path)
+{ return !strcmp(path,"/RECYCLED/Dc1.txt") ? -EACCES : fake_vfs.unlink(ctx,path); }
+static void recycle_export_tests(void)
+{
+    baseline(); fake_create("/mnt/d",FM_DIR);
+    struct fm_job *j=calloc(1,sizeof(*j)); assert(j);
+    struct rb_policy policy; rb_policy_default(&policy);
+    char *source[]={"/work/a.txt"},*stored[]={"/RECYCLED/Dc1.txt"};
+    assert(!rb_delete_job(j,&fake_vfs,source,1,&policy,0,0)); finish(j); fm_job_destroy(j);
+    struct rb_usage usage;
+    assert(!rb_usage(&fake_vfs,'C',&usage) && usage.items==1);
+    /* Copy preserves INFO2; drag negotiation permits Move only. */
+    assert(!fm_job_start(j,&fake_vfs,FM_COPY,stored,1,"/dest")); finish(j); fm_job_destroy(j);
+    assert(fake_lookup("/dest/a.txt")>=0 && fake_lookup("/dest/Dc1.txt")<0);
+    assert(!rb_usage(&fake_vfs,'C',&usage) && usage.items==1);
+    assert(!fm_job_start(j,&fake_vfs,FM_MOVE,stored,1,"/dest"));
+    for (unsigned n=0;j->state==FM_RUNNING;n++) { assert(n<30000); fm_job_step(j); }
+    assert(j->state==FM_REPLACE); fm_job_answer(j,FM_NO); finish(j); fm_job_destroy(j);
+    assert(fake_lookup(stored[0])>=0 && !rb_usage(&fake_vfs,'C',&usage) && usage.items==1);
+    /* Cross-volume moves which keep their originals retain INFO2. */
+    struct fm_vfs fs=fake_vfs; fs.unlink=export_unlink;
+    assert(!fm_job_start(j,&fs,FM_MOVE,stored,1,"/mnt/d")); finish(j);
+    assert(j->kept==1 && fake_lookup("/mnt/d/a.txt")>=0 && fake_lookup(stored[0])>=0);
+    fm_job_destroy(j); assert(!rb_usage(&fake_vfs,'C',&usage) && usage.items==1);
+    assert(!fake_vfs.unlink(fake_vfs.ctx,"/dest/a.txt")); /* independent non-overwrite inverse */
+    assert(!fm_job_start(j,&fake_vfs,FM_MOVE,stored,1,"/dest")); j->record_undo=1; finish(j); fm_job_destroy(j);
+    assert(fake_lookup(stored[0])<0 && !rb_usage(&fake_vfs,'C',&usage) && !usage.items);
+    int inverse=fm_undo_start(j,&fake_vfs); if(inverse) fprintf(stderr,"export inverse=%d\n",inverse); assert(!inverse); finish(j); fm_job_destroy(j);
+    assert(fake_lookup(stored[0])>=0 && fake_lookup("/dest/a.txt")<0);
+    assert(!rb_usage(&fake_vfs,'C',&usage) && usage.items==1);
+    assert(!rb_restore_job(j,&fake_vfs,stored,1)); j->record_undo=1; finish(j); fm_job_destroy(j);
+    assert(fake_lookup("/work/a.txt")>=0 && fake_lookup(stored[0])<0);
+    assert(!fm_undo_start(j,&fake_vfs)); finish(j); fm_job_destroy(j);
+    assert(fake_lookup("/work/a.txt")<0 && fake_lookup(stored[0])>=0);
+    assert(!rb_restore_job(j,&fake_vfs,stored,1)); finish(j); fm_job_destroy(j);
+    assert(fake_lookup("/work/a.txt")>=0); /* original INFO2 survived both inverses */
+    fake_create("/work/A folder",FM_DIR); fake_file("/work/A folder/child.txt",35,4);
+    char *folder[]={"/work/A folder"},*folder_stored[]={"/RECYCLED/Dc2"};
+    assert(!rb_delete_job(j,&fake_vfs,folder,1,&policy,0,0)); finish(j); fm_job_destroy(j);
+    assert(!fm_job_start(j,&fake_vfs,FM_MOVE,folder_stored,1,"/mnt/d")); finish(j); fm_job_destroy(j);
+    assert(fake_lookup("/mnt/d/A folder/child.txt")>=0 && fake_lookup(folder_stored[0])<0);
+    assert(!rb_usage(&fake_vfs,'C',&usage) && !usage.items);
+    /* An orphan can be recovered under its visible stored name. */
+    fake_file("/RECYCLED/Dc91.dat",17,2); char *orphan[]={"/RECYCLED/Dc91.dat"};
+    assert(!fm_job_start(j,&fake_vfs,FM_MOVE,orphan,1,"/dest"));
+    fm_job_cancel(j); while (j->state==FM_RUNNING) fm_job_step(j);
+    assert(j->state==FM_CANCELLED && fake_lookup(orphan[0])>=0); fm_job_destroy(j);
+    assert(!fm_job_start(j,&fake_vfs,FM_MOVE,orphan,1,"/dest")); finish(j); fm_job_destroy(j);
+    assert(fake_lookup("/dest/Dc91.dat")>=0 && !rb_usage(&fake_vfs,'C',&usage) && !usage.items);
+    free(j); fake_assert_clean();
+    puts("PASS fx-bc fm2 Recycle Bin export: original names, copy, collision/No, kept originals, cross-volume folders, orphans and cancellation");
 }
 static void partial_and_concurrent_undo_tests(void)
 {
@@ -513,6 +566,39 @@ static __attribute__((noinline)) void association_tests(const char *directory)
     assert(t->command_types[1]==2 && !strcmp(t->commands[1],expanded));
     assert(!fm_filetype_set(t));
     assert(!fm_association("/work/a.txt","edit",r));
+    char shared_icon[260];strcpy(shared_icon,t->icon);
+    assert(!fm_registry_set(".txt\\DefaultIcon","","C:\\Icons\\Override.ico,2"));
+    assert(!fm_filetype_get(t) && !strcmp(t->icon,"C:\\Icons\\Override.ico,2"));
+    strcpy(t->icon,"C:\\Icons\\Changed.ico,3");assert(!fm_filetype_set(t));
+    assert(!fm_registry_get(".txt\\DefaultIcon","",value,sizeof(value)) && !strcmp(value,t->icon));
+    char shared_key[400];snprintf(shared_key,sizeof(shared_key),"%s\\DefaultIcon",t->progid);
+    assert(!fm_registry_get(shared_key,"",value,sizeof(value)) && !strcmp(value,shared_icon));
+    /* Every verb's DDE fields survive a real shared-HKCR round trip. */
+    for(unsigned i=0;i<3;i++) {
+        snprintf(t->dde[i].command,sizeof(t->dde[i].command),"[Open%u(\"%%1\")]",i);
+        strcpy(t->dde[i].application,"FM2SERVER");strcpy(t->dde[i].topic,"System");
+        snprintf(t->dde[i].ifexec,sizeof(t->dde[i].ifexec),"[First%u(\"%%1\")]",i);
+    }
+    assert(!fm_filetype_set(t));memset(t,0,sizeof(*t));strcpy(t->extension,".txt");assert(!fm_filetype_get(t));
+    assert(!strcmp(t->dde[2].command,"[Open2(\"%1\")]") && !strcmp(t->dde[1].application,"FM2SERVER") && !strcmp(t->dde[0].ifexec,"[First0(\"%1\")]"));
+    assert(fm_association_uses_dde("/work/a.txt","print")==1);
+    assert(!fm_launch_resolve(&fake_vfs,"/work/a.txt",NULL,r));
+    assert(!strcmp(r->target,"/System/Win32/assocopen.exe") && !strcmp(r->arguments,"\"/work/a.txt\" \"\""));
+    assert(!desk_download_confirm("/work/a.txt",exchange));
+    t->edit_flags=0x30000;assert(!fm_filetype_set(t));assert(desk_download_confirm("/work/a.txt",exchange));
+    t->edit_flags=0;assert(!fm_filetype_set(t));assert(desk_download_confirm("/work/a.txt",exchange));
+    assert(desk_download_confirm("/work/a.unknown",exchange) && desk_download_confirm("/work/noextension",exchange));
+    for(unsigned i=0;i<3;i++)memset(&t->dde[i],0,sizeof(t->dde[i]));
+    assert(!fm_filetype_set(t));assert(!fm_association_uses_dde("/work/a.txt","print"));
+    /* Removing one extension never destroys a shared ProgID or ShellNew. */
+    assert(!fm_registry_set(".fm2alias","",t->progid));
+    assert(!fm_registry_set(".fm2alias\\ShellNew","NullFile",""));
+    assert(!fm_filetype_remove(".fm2alias"));
+    assert(fm_registry_get(".fm2alias","",value,sizeof(value))==-ENOENT);
+    assert(!fm_registry_get(".fm2alias\\ShellNew","NullFile",value,sizeof(value)));
+    assert(!fm_association("/work/a.txt","edit",r));
+    assert(fm_filetype_remove(".missing")==-ENOENT);
+    assert(fm_filetype_remove("bad")==-EINVAL && fm_filetype_remove(".bad\\path")==-EINVAL);
     assert(!unsetenv("CIUKI_ASSOC_PROGRAM") && !unsetenv("CIUKI_ASSOC_ARG"));
     assert(!fm_registry_set("CiukiOS.txt\\shell\\edit\\command","","bad %q"));
     assert(fm_launch_resolve(&fake_vfs,"/work/a.txt",NULL,r)<0); /* no catalogue bypass */
@@ -555,6 +641,43 @@ static __attribute__((noinline)) void launch_tests(void)
     strcpy(args,"\"unfinished"); assert(fm_launch_arguments(args,argv,4)==-EINVAL);
     free(r); fake_assert_clean(); puts("PASS G8 shared launcher: native ELF, EXE/COM/BAT/PIF, folder, URL, arguments and typed failures");
 }
+
+static void creation_cleanup_audit_tests(void)
+{
+    baseline();assert(!fake_vfs.mkdir(NULL,"/system/settings"));
+    int policy_temp=fake_file("/system/settings/recycle.cfg.new",9,73);
+    struct rb_policy policy;rb_policy_default(&policy);assert(!rb_policy_save(&fake_vfs,&policy));
+    assert(fake_lookup("/system/settings/recycle.cfg.new")==policy_temp);
+    for(unsigned i=0;i<9;i++)assert(fake_nodes[policy_temp].data[i]==73+i);
+    int published=fake_lookup(RB_POLICY_FILE);assert(published>=0);
+    unsigned bytes=(unsigned)fake_nodes[published].meta.size;unsigned char *saved=malloc(bytes);assert(saved);
+    memcpy(saved,fake_nodes[published].data,bytes);
+    /* A failure after acquiring the alternate removes only that alternate. */
+    fake_countdown=4;assert(rb_policy_save(&fake_vfs,&policy)==-EIO);fake_countdown=0;
+    assert(fake_lookup("/system/settings/recycle.cfg.new")==policy_temp);
+    assert(fake_lookup("/system/settings/recycle.cfg.new.1")<0);
+    assert(fake_lookup(RB_POLICY_FILE)==published && !memcmp(saved,fake_nodes[published].data,bytes));
+    char temp[FM_PATH];
+    for(unsigned i=1;i<32;i++) { snprintf(temp,sizeof(temp),"/system/settings/recycle.cfg.new.%u",i);fake_file(temp,9,(unsigned char)i); }
+    assert(rb_policy_save(&fake_vfs,&policy)==-EEXIST);
+    assert(fake_lookup("/system/settings/recycle.cfg.new")==policy_temp);
+    assert(fake_lookup(RB_POLICY_FILE)==published && !memcmp(saved,fake_nodes[published].data,bytes));free(saved);
+    for(unsigned i=1;i<32;i++) {
+        snprintf(temp,sizeof(temp),"/system/settings/recycle.cfg.new.%u",i);int n=fake_lookup(temp);assert(n>=0 && fake_nodes[n].meta.size==9);
+        for(unsigned j=0;j<9;j++)assert(fake_nodes[n].data[j]==i+j);
+        assert(!fake_vfs.unlink(NULL,temp));
+    }
+    struct fm_job *job=calloc(1,sizeof(*job));assert(job);char *a[]={"/work/a.txt"},*b[]={"/work/b.txt"};
+    assert(!rb_delete_job(job,&fake_vfs,a,1,&policy,0,0));finish(job);fm_job_destroy(job);
+    int info_temp=fake_file("/RECYCLED/INFO2.tmp",9,83);
+    assert(!rb_delete_job(job,&fake_vfs,b,1,&policy,0,0));finish(job);fm_job_destroy(job);free(job);
+    assert(fake_lookup("/RECYCLED/INFO2.tmp")==info_temp);
+    for(unsigned i=0;i<9;i++)assert(fake_nodes[info_temp].data[i]==83+i);
+    assert(fake_lookup("/RECYCLED/INFO2.tmp.1")<0 && fake_lookup("/system/settings/recycle.cfg.new.1")<0);
+    fake_assert_clean();puts("PASS Files creation audit: existing Recycle policy/INFO2 temporary files preserved; owned alternate temporaries published and cleaned");
+}
+#include "sendto_test.inc"
+#include "undo_info2_test.inc"
 int main(int argc,char **argv)
 {
-    recovery_tests(); setvbuf(stdout,NULL,_IONBF,0); assert(argc==2); undo_tests(); partial_and_concurrent_undo_tests(); abandoned_undo_tests(); link_tests(); association_tests(argv[1]); launch_tests(); run_resolver_tests(); fake_reset(); return 0; }
+    recovery_tests(); setvbuf(stdout,NULL,_IONBF,0); assert(argc==2); recycle_export_tests(); creation_cleanup_audit_tests(); undo_info2_failure_tests(); undo_tests(); partial_and_concurrent_undo_tests(); abandoned_undo_tests(); link_tests(); association_tests(argv[1]); launch_tests(); run_resolver_tests(); briefcase_publication_tests(); briefcase_folder_update_tests(); briefcase_creation_race_tests(); briefcase_selection_tests(); briefcase_tests(); mail_tests(argv[1]); fake_reset(); return 0; }

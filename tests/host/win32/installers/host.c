@@ -140,7 +140,9 @@ BOOL W32API GetDiskFreeSpaceExA(const char *root,uint64_t *available,uint64_t *t
   uint64_t capacity=root && root[0]=='E' && host_secondary_capacity?host_secondary_capacity:host_capacity;
   if(available)*available=0;if(total)*total=capacity;if(free)*free=0;return 1;
 }
-void W32API Sleep(DWORD ms){(void)ms;}
+static DWORD host_ticks;
+DWORD W32API GetTickCount(void){return host_ticks;}
+void W32API Sleep(DWORD ms){host_ticks+=ms;}
 void W32API GetSystemTime(SYSTEMTIME *t){*t=(SYSTEMTIME){2026,10,3,14,17,46,40,0};}
 BOOL W32API SystemTimeToFileTime(const SYSTEMTIME *t,FILETIME *f){(void)t;uint64_t v=(1792000000ull+11644473600ull)*10000000ull;f->low=(DWORD)v;f->high=(DWORD)(v>>32);return 1;}   /* the fixed clock above */
 DWORD W32API GetFileSize(HANDLE h,DWORD *high){struct stat st;assert(!fstat((int)(intptr_t)h-16,&st));if(high)*high=(DWORD)((uint64_t)st.st_size>>32);return (DWORD)st.st_size;}

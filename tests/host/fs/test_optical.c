@@ -64,6 +64,8 @@ int main(int argc,char **argv)
     int e=fs_ro_mount(&volume,&iso9660_ops,&cache,&dev,session,sectors);
     if (e) { printf("REFUSED\t%d\n",e); CHECK(!writes && !flushes && !range_rejections); cache_destroy(&cache); vfs_destroy(&vfs); fclose(f); return failures ? 1 : 0; }
     uint64_t identity=volume.volume_identity; char label[33]; memcpy(label,volume.volume_label,sizeof(label));
+    struct fs_ro_space space={0}; CHECK(volume.ops->space && !volume.ops->space(&volume,&space));
+    CHECK(space.cluster_bytes==2048 && space.total_clusters && space.total_clusters<=sectors && !space.free_clusters);
     CHECK(identity);
     CHECK(!vfs_attach_ro(&vfs,3,&volume)); CHECK(!vfs_table_init(&vfs,&table,2));
     struct fs_ro_node root; CHECK(!volume.ops->root(&volume,&root)); e=walk(root.id,"",0);

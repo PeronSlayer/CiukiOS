@@ -2,6 +2,7 @@
 #include "fake.h"
 #include "../../../apps/libdeskui/deskui.h"
 #include "../../../apps/files/folder_window.h"
+#include "../../../apps/desktop/network_launch.h"
 #include <assert.h>
 #include <limits.h>
 #include <stdio.h>
@@ -1726,6 +1727,14 @@ static void test_folder_windows(void)
     desk_close_folder_parents(&d,indices[3]);
     assert(d.clients[indices[0]].closing && d.clients[indices[2]].closing && d.clients[indices[3]].closing);
     assert(!d.clients[indices[1]].closing); /* C:\ is not a parent of E:\Folder. */
+    /* Closing an active DUN relay hides its owned status window. Opening
+     * the connection folder restores this window, without a second modem
+     * owner or a process/session disconnect. */
+    i=indices[6];t.client=i;assert(!files_folder_publish(DESK_DIALUP_FOLDER,1,folder_publish_queue,&t));
+    d.clients[i].closing=1;desk_put32(m.data+4,DESK_CLOSE_LATER);desk_receive(&d,i,&m);
+    assert(d.clients[i].minimized && !d.clients[i].closing && !d.clients[i].close_later);
+    uint32_t relay_pid=d.clients[i].pid;assert(desk_task_launch(&d,"files","dialup:")==(int)relay_pid);
+    assert(!d.clients[i].minimized && d.focus==i);
     cleanup(); puts("PASS fx-select folder windows: bounded full-length UTF-8 publication/retry/authorization, plain and Shift caption closes, strict ancestors, close deferral/cancellation");
 }
 

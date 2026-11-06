@@ -128,12 +128,15 @@ int main(int argc,char **argv)
     ui.dialog.items[3].active=1; ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_SELECT},&app);
     assert(strstr(ui.dialog.text,"1.2.3.4") && ui.dialog.items[4].hidden); dump(argv[1],"g6-version"); cancel();
     sheet("/Documents/Sub"); assert(app.job.files==1 && app.job.bytes==11 && app.job.allocated==4096); dump(argv[1],"g6-folder"); cancel();
-    sheet("/"); assert(app.property_drive==2 && app.property_have_space && ui.dialog.items[3].count==2);
+    sheet("/"); assert(app.property_drive==2 && app.property_have_space && ui.dialog.items[3].count==3);
     assert(!strcmp(app.property_rows[0],"102,400 bytes 0 MB") && !strcmp(app.property_rows[1],"307,200 bytes 0 MB") && !strcmp(app.property_rows[2],"409,600 bytes 0 MB") && !ui.dialog.text[0]); dump(argv[1],"g6-drive");
     du_set_text(&ui.dialog.items[4],"DATA"); apply(); assert(label_sets==1 && !strcmp(label,"DATA"));
     struct ciuki_input_event ctrl={.type=CIUKI_INPUT_KEY,.code=DU_KEY_LCTRL,.value=1};
     du_input(&ui,&ctrl); press(DU_KEY_TAB); ctrl.value=0; du_input(&ui,&ctrl);
     same_as_full("drive sheet, Ctrl+Tab to Tools");
+    ctrl.value=1; du_input(&ui,&ctrl); press(DU_KEY_TAB); ctrl.value=0; du_input(&ui,&ctrl);
+    same_as_full("drive sheet, Ctrl+Tab to Sharing");
+    assert(ui.dialog.items[3].active==2 && strstr(ui.dialog.text,"File and Printer Sharing") && !ui.dialog.items[10].hidden);
     ctrl.value=1; du_input(&ui,&ctrl); press(DU_KEY_TAB); ctrl.value=0; du_input(&ui,&ctrl);
     same_as_full("drive sheet, Ctrl+Tab back to General");
     ctrl.value=1; du_input(&ui,&ctrl); press(DU_KEY_TAB); ctrl.value=0; du_input(&ui,&ctrl);

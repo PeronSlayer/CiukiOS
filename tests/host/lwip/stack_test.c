@@ -650,6 +650,7 @@ static void cycles(void)
 #include "f624.inc"
 #include "winsock_suite.inc"
 #include "poll_concurrency.inc"
+#include "ppp.inc"
 int main(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IOLBF,0);
@@ -657,6 +658,10 @@ int main(int argc,char **argv)
     security_fixture_identity(&client,1000,1,true,0);arch_tests();
     ciuki_lwip_seed(0x12345678);CHECK(!net_stack_init());
     CHECK(entropy_before_transport);
+    if(argc==2 && !strcmp(argv[1],"--fx-dialup-ppp")) {
+        CHECK(!net_stack_attach(0,client_mac,true));check_address(PP_HTONL(0xc0000264));
+        dialup_ppp_tests();CHECK(!live_pins);cu_host_shutdown();return 0;
+    }
     if(argc==2 && !strcmp(argv[1],"--q3logoff")) {
         concurrent_poll_tests();refusal_tests();mixed_tests();lifecycle_tests();preparation_races();
         CHECK(!live_pins);cu_host_shutdown();return 0;

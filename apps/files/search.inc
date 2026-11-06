@@ -102,8 +102,17 @@ static int search_accept(struct search_walk *w, const struct fm_entry *e)
 {
     const struct fm_search_query *q = w->q;
     if (!fm_search_name(q->named, e->name)) return 0;
-    if (q->date_from_set && e->meta.modified < q->date_from) return 0;
-    if (q->date_to_set && e->meta.modified > q->date_to) return 0;
+    int64_t date=e->meta.modified;
+    if (q->date_kind && (q->date_from_set || q->date_to_set)) {
+        struct fm_meta times;
+        int r=w->m->fs.stat_path(w->m->fs.ctx,w->full,&times);
+        if (r) return r;
+        unsigned bit=q->date_kind==1 ? FM_TIME_CREATED : FM_TIME_ACCESSED;
+        if (!(times.time_mask & bit)) return -ENOTSUP;
+        date=q->date_kind==1 ? times.created : times.accessed;
+    }
+    if (q->date_from_set && date < q->date_from) return 0;
+    if (q->date_to_set && date > q->date_to) return 0;
     if (q->size_mode && (e->meta.type != FM_FILE || (q->size_mode == 1 ? e->meta.size < q->size_bytes : e->meta.size > q->size_bytes))) return 0;
     if (*q->type && compare(q->type, "all")) {
         if (!compare(q->type, "folders")) { if (e->meta.type != FM_DIR) return 0; }
@@ -177,6 +186,7 @@ static int search_root(struct search_walk *w, const char *root)
 }
 int fm_search(struct fm_model *m, const struct fm_search_query *query)
 {
+    if (query->date_kind>2) return -EINVAL;
     /* Build a new snapshot; errors/cancellation never destroy the old one. */
     struct fm_model *out = calloc(1, sizeof(*out));
     struct search_walk *w = calloc(1, sizeof(*w));

@@ -285,5 +285,10 @@ static int read_file(struct fs_ro_volume *v, uint64_t id, uint64_t position, voi
     }
     return 0;
 }
+static int ntfs_space(struct fs_ro_volume *v, struct fs_ro_space *out)
+{
+    struct ntfs_fs *s=v->state;
+    return result(s,ntfs_ro_space(s->lib,&out->cluster_bytes,&out->total_clusters,&out->free_clusters));
+}
 const struct fs_ro_ops ntfs_ops = { "ntfs", probe, mount_ntfs, unmount_ntfs, root_node, lookup_ntfs,
-    readdir_ntfs, read_file, metadata, generation, FS_RO_STREAM_SYNTAX | FS_RO_DRIVER_COLLATION };
+    readdir_ntfs, read_file, metadata, generation, FS_RO_STREAM_SYNTAX | FS_RO_DRIVER_COLLATION, ntfs_space };

@@ -184,7 +184,10 @@ HANDLE W32API GlobalAlloc(DWORD flags, DWORD n) {
   }
   return HeapAlloc((HANDLE)1, flags, n);
 }
+static HANDLE fm2_raw_block;
+static unsigned fm2_raw_block_frees;
 HANDLE W32API GlobalFree(HANDLE h) {
+  if(h && h==fm2_raw_block)fm2_raw_block_frees++;
   if (h && h==global_reuse_once) {
     CHECK(!global_reuse_ready);
     memset(h,0xa5,((DWORD *)h)[-7]);
@@ -4137,6 +4140,126 @@ static void test_caret_channel(void)
   puts("TRACE text caret: EDIT typing, navigation, scroll, authored controls, translation, hide/destroy and idle silence");
 }
 
+typedef void *(W32API *fm2_dde_callback)(UINT,UINT,void *,uintptr_t,uintptr_t,void *,uintptr_t,uintptr_t);
+extern UINT W32API DdeInitializeA(DWORD *,fm2_dde_callback,DWORD,DWORD);
+extern UINT W32API DdeInitializeW(DWORD *,fm2_dde_callback,DWORD,DWORD);
+extern uintptr_t W32API DdeCreateStringHandleA(DWORD,const char *,int);
+extern BOOL W32API DdeFreeStringHandle(DWORD,uintptr_t);
+extern uintptr_t W32API DdeNameService(DWORD,uintptr_t,uintptr_t,UINT);
+extern uintptr_t W32API DdeConnect(DWORD,uintptr_t,uintptr_t,void *);
+extern uintptr_t W32API DdeClientTransaction(void *,DWORD,uintptr_t,uintptr_t,UINT,UINT,DWORD,DWORD *);
+extern BOOL W32API DdeDisconnect(uintptr_t);
+extern BOOL W32API DdeUninitialize(DWORD);
+extern DWORD W32API DdeGetData(uintptr_t,void *,DWORD,DWORD);
+static unsigned fm2_dde_executes,fm2_dde_confirms,fm2_dde_closes;
+static BOOL fm2_dde_wide,fm2_dde_refuse;
+static void *W32API fm2_dde_server(UINT type,UINT format,void *conversation,uintptr_t topic,uintptr_t service,void *data,uintptr_t x,uintptr_t y) {
+  (void)format;(void)conversation;(void)topic;(void)service;(void)x;(void)y;
+  if(type==0x1062u)return (void *)1;
+  if(type==0x8072u){fm2_dde_confirms++;return 0;}
+  if(type==0x80c2u){fm2_dde_closes++;return 0;}
+  CHECK(type==0x4050u);fm2_dde_executes++;
+  uint8_t buffer[128];DWORD bytes=DdeGetData((uintptr_t)data,buffer,sizeof(buffer),0);
+  if(fm2_dde_wide) {
+    WCHAR expected[]={'[','O','p','e','n','(',0xe9,')',']',0};
+    CHECK(bytes==sizeof(expected) && !memcmp(buffer,expected,sizeof(expected)));
+  } else CHECK(bytes==10 && !memcmp(buffer,"[Open(\xe9)]",10));
+  return (void *)(uintptr_t)(fm2_dde_refuse?0:0x8000u);
+}
+static void *W32API fm2_dde_client(UINT t,UINT f,void *c,uintptr_t a,uintptr_t b,void *d,uintptr_t x,uintptr_t y) {
+  (void)t;(void)f;(void)c;(void)a;(void)b;(void)d;(void)x;(void)y;return 0;
+}
+static void test_association_dde(void) {
+  for(unsigned wide=0;wide<2;wide++) {
+    ui_kernel_switch(2);DWORD server_instance=0;fm2_dde_wide=wide;
+    CHECK(!(wide?DdeInitializeW(&server_instance,fm2_dde_server,0,0):DdeInitializeA(&server_instance,fm2_dde_server,0,0)));
+    uintptr_t name=DdeCreateStringHandleA(server_instance,"FM2SERVER",1004);
+    CHECK(name && DdeNameService(server_instance,name,0,1));
+    CHECK(DdeFreeStringHandle(server_instance,name)); /* registration retains HSZ */
+    ui_kernel_switch(0);DWORD client=0;CHECK(!DdeInitializeA(&client,fm2_dde_client,0x10,0));
+    uintptr_t app=DdeCreateStringHandleA(client,"fm2server",1004),topic=DdeCreateStringHandleA(client,"System",1004);
+    peer=2;ui_kernel_schedule(schedule_peer);
+    uintptr_t conversation=DdeConnect(client,app,topic,0);CHECK(conversation);
+    DWORD result=0;char command[]="[Open(\xe9)]";
+    CHECK(DdeClientTransaction(command,sizeof(command),conversation,0,0,0x4050u,100,&result) && result==0x8000u);
+    fm2_dde_refuse=1;CHECK(!DdeClientTransaction(command,sizeof(command),conversation,0,0,0x4050u,100,&result));fm2_dde_refuse=0;
+    CHECK(DdeDisconnect(conversation) && DdeFreeStringHandle(client,app) && DdeFreeStringHandle(client,topic) && DdeUninitialize(client));
+    ui_kernel_schedule(0);ui_kernel_switch(2);CHECK(DdeUninitialize(server_instance));ui_kernel_switch(0);
+  }
+  peer=1;
+  CHECK(fm2_dde_executes==4 && fm2_dde_confirms==2 && fm2_dde_closes==2);
+  puts("PASS FM-25 association DDE: real copied cross-process connect/execute/ACK/refusal/disconnect, ANSI/Unicode callbacks and registration string lifetime");
+}
+extern ATOM W32API RegisterClassW(const WNDCLASSW *);
+extern LPARAM W32API PackDDElParam(UINT,uintptr_t,uintptr_t);
+extern DWORD W32API GlobalSize(HANDLE);
+extern UINT W32API DdeGetLastError(DWORD);
+static unsigned fm2_raw_executes,fm2_raw_closes;
+static BOOL fm2_raw_refuse,fm2_raw_drop;
+static int fm2_atom_name(ATOM atom,const char *expected) {
+  struct w32r_reply r;char text[256];
+  return u32_directory(W32R_ATOM_NAME,(HWND)(uintptr_t)atom,0,0,0,"",0,0,&r,text,sizeof(text)) &&
+      r.data_bytes && !strcmp(text,expected);
+}
+static ATOM fm2_atom_add(const char *text) {
+  struct w32r_reply r;CHECK(u32_directory(W32R_ATOM_ADD,0,0,0,0,text,0,0,&r,0,0));return (ATOM)r.key;
+}
+static LRESULT W32API fm2_raw_server(HWND h,UINT m,WPARAM wp,LPARAM lp) {
+  if(m==0x3e0u) {
+    if(!fm2_atom_name((ATOM)((uintptr_t)lp&65535u),"FM2RAW") ||
+       !fm2_atom_name((ATOM)(((uintptr_t)lp>>16)&65535u),"System"))return 0;
+    ATOM service=fm2_atom_add("FM2RAW"),topic=fm2_atom_add("System");
+    SendMessageA((HWND)wp,0x3e4u,(WPARAM)h,(LPARAM)((DWORD)service|((DWORD)topic<<16)));return 0;
+  }
+  if(m==0x3e8u) {
+    DWORD target_pid=0,client_pid=0;GetWindowThreadProcessId(h,&target_pid);GetWindowThreadProcessId((HWND)wp,&client_pid);
+    DWORD origin_pid=0;GetWindowThreadProcessId(windows[0],&origin_pid);
+    CHECK(target_pid==client_pid && target_pid!=origin_pid); /* surrogate and HGLOBAL are server-local */
+    fm2_raw_executes++;fm2_raw_block=(HANDLE)lp;
+    const void *text=GlobalLock((HANDLE)lp);CHECK(text);
+    if(IsWindowUnicode(h)) {
+      WCHAR expected[]={'[','O','p','e','n','(',0xe9,')',']',0};
+      CHECK(IsWindowUnicode((HWND)wp) && GlobalSize((HANDLE)lp)==sizeof(expected) && !memcmp(text,expected,sizeof(expected)));
+    } else CHECK(!IsWindowUnicode((HWND)wp) && GlobalSize((HANDLE)lp)==10 && !memcmp(text,"[Open(\xe9)]",10));
+    GlobalUnlock((HANDLE)lp);
+    if(!fm2_raw_drop) {
+      LPARAM ack=PackDDElParam(0x3e4u,fm2_raw_refuse?0:0x8000u,(uintptr_t)lp);
+      CHECK(PostMessageA((HWND)wp,0x3e4u,(WPARAM)h,ack));
+    }
+    return 0;
+  }
+  if(m==0x3e1u) {fm2_raw_closes++;CHECK(PostMessageA((HWND)wp,m,(WPARAM)h,0));return 0;}
+  return DefWindowProcA(h,m,wp,lp);
+}
+static void test_raw_association_dde(void) {
+  for(unsigned wide=0;wide<2;wide++) {
+    ui_kernel_switch(2);HWND target;
+    if(wide) {
+      static const WCHAR name[]={'F','M','2','R','a','w','W',0},title[]={0};
+      WNDCLASSW cls={.lpfnWndProc=fm2_raw_server,.lpszClassName=name};CHECK(RegisterClassW(&cls));
+      target=CreateWindowExW(0,name,title,0x80000000u,0,0,1,1,0,0,0,0);
+    } else {
+      WNDCLASSA cls={.lpfnWndProc=fm2_raw_server,.lpszClassName="FM2RawA"};CHECK(RegisterClassA(&cls));
+      target=CreateWindowExA(0,cls.lpszClassName,"",0x80000000u,0,0,1,1,0,0,0,0);
+    }
+    CHECK(target);ui_kernel_switch(0);DWORD client=0;CHECK(!DdeInitializeA(&client,fm2_dde_client,0x10,0));
+    uintptr_t app=DdeCreateStringHandleA(client,"FM2RAW",1004),topic=DdeCreateStringHandleA(client,"System",1004);
+    peer=2;ui_kernel_schedule(schedule_peer);uintptr_t conversation=DdeConnect(client,app,topic,0);CHECK(conversation);
+    char command[]="[Open(\xe9)]";DWORD result=0;
+    CHECK(DdeClientTransaction(command,sizeof(command),conversation,0,0,0x4050u,100,&result) && result==0x8000u);
+    fm2_raw_refuse=1;CHECK(!DdeClientTransaction(command,sizeof(command),conversation,0,0,0x4050u,100,&result));fm2_raw_refuse=0;
+    unsigned free_before=fm2_raw_block_frees;
+    fm2_raw_drop=1;CHECK(!DdeClientTransaction(command,sizeof(command),conversation,0,0,0x4050u,10,&result));fm2_raw_drop=0;
+    CHECK(DdeGetLastError(client)==0x4005u && fm2_raw_block_frees==free_before);
+    CHECK(DdeDisconnect(conversation) && DdeFreeStringHandle(client,app) && DdeFreeStringHandle(client,topic) && DdeUninitialize(client));
+    CHECK(fm2_raw_block_frees==free_before+1);fm2_raw_block=0;
+    ui_kernel_schedule(0);ui_kernel_switch(2);CHECK(DestroyWindow(target));ui_kernel_switch(0);
+  }
+  peer=1;
+  CHECK(fm2_raw_executes==6 && fm2_raw_closes==2);
+  puts("PASS FM-25 raw DDE: original WNDPROC INITIATE/EXECUTE/ACK/TERMINATE, copied cross-process payloads, server-local ANSI/Unicode HGLOBAL, refusal and timeout cleanup");
+}
+
 static void run(void) {
   puts("STEP init");
   ui_kernel_init();
@@ -4231,6 +4354,8 @@ static void run(void) {
   test_g18_shell();
   test_shell_folder();
 #endif
+  test_association_dde();
+  test_raw_association_dde();
   test_hidden_create();
   test_window_icons();
 #ifndef U32_TEST_EXTERNAL_MODULES

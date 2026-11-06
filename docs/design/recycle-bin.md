@@ -74,7 +74,11 @@ The Win32 `SHFileOperation` side is described under "Win32".
 5. **INFO2 writes** are exclusive-temporary + replacing rename (as the file
    clipboard), under `INFO2.lck` (exclusive create; contention after 1.5 s
    fails the job with EBUSY and leaves the items where they are), because Files
-   and the shell may both delete. Lock age never proves abandonment: directory
+   and the shell may both delete. Native INFO2 and policy publication preserve
+   occupied temporary names, try up to 32 exclusive candidates (the reserved
+   name, then `.1` through `.31`), and remove only their own failed output.
+   Occupied names are not evidence of a crash and are not blindly deleted.
+   Lock age never proves abandonment: directory
    scans can legitimately hold it for longer than 30 s. Both APIs record the
    native PID and process start tick and recover only a dead identity, under
    the same short broker guard used by desktop Undo (see below).

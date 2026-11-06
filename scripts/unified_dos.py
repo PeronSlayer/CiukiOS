@@ -735,6 +735,41 @@ def fork_guest_files(qualified=FORK_QUALIFIED):
     return files, identity
 
 
+def system_disk_payloads(output):
+    """Native Format's system files, from the same qualified unified fork.
+
+    Assemble the pinned K2043 FAT12 bootstrap only; this does not construct,
+    boot or qualify a floppy image and never uses the historical profile.
+    """
+    output=Path(output); output.mkdir(parents=True,exist_ok=True)
+    members=sources()
+    source=output/"boot.asm"; source.write_bytes(members["boot/boot.asm"])
+    boot=output/"BOOT12.BIN"
+    subprocess.run(["nasm","-f","bin","-dISFAT12",str(source),"-o",str(boot)],check=True)
+    raw=boot.read_bytes()
+    if len(raw)!=512 or raw[54:59]!=b"FAT12" or raw[510:]!=b"\x55\xaa":
+        raise ValueError("unified FAT12 system bootstrap invalid")
+    files,identity=fork_guest_files()
+    shell_sources=sources("shell")
+    suppl={name:data for name,data in shell_sources.items()
+           if name.lower() in ("suppl/src/copying","suppl/src/copying.lb")}
+    if len(suppl)!=2: raise ValueError("system disk SUPPL notices missing")
+    payloads={"BOOT12.BIN":raw,
+              "KERNEL.SYS":files["/KERNEL.SYS"],"COMMAND.COM":files["/COMMAND.COM"],
+              "CIUKIDF.SYS":files["/CIUKIDF.SYS"],
+              "FDCONFIG.SYS":b"DOS=LOW\r\nFILES=40\r\nBUFFERS=10\r\nDEVICE=\\CIUKIDF.SYS /LOCAL\r\nSHELL=\\COMMAND.COM \\ /P=\\FDAUTO.BAT /E:1024\r\n",
+              "FDAUTO.BAT":b"@echo off\r\nSET PATH=\\\r\necho CiukiDOS system disk\r\n",
+              "COPYING.TXT":members["COPYING"],"FREECOM.TXT":files["/D48/SHELL.LIC"],
+              "SUPPL.TXT":b"\n".join(suppl[name] for name in sorted(suppl))}
+    result={}
+    for name,data in payloads.items():
+        path=output/name; path.write_bytes(data); result[name]=path
+    source.unlink()
+    return result,dict(kernel=identity["kernel"]["sha256"],
+                       payloads={name:sha(data) for name,data in payloads.items()},
+                       bootstrap_source=ledger("kernel")["boot/boot.asm"])
+
+
 def guest_files(qualified=None):
     """Never accept arbitrary prebuilt binaries or a failed checker output."""
     if qualified is None and FORK_QUALIFIED.is_file():

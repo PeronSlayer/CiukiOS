@@ -7,8 +7,13 @@
 #define FM_SENDTO "/Documents/SendTo"
 enum { FILES_UNDO=340, FILES_COPY_TO, FILES_MOVE_TO, FILES_SEND_TO, FILES_SHORTCUT,
        FILES_PASTE_SHORTCUT, FILES_NEW_SHORTCUT, FILES_NEW_BITMAP, FILES_OPEN_WITH,
-       FILES_TYPES, FILES_NEW_REGISTERED };
-struct fm_undo_entry { char source[FM_PATH], target[FM_PATH]; uint64_t stamp; };
+       FILES_TYPES, FILES_NEW_REGISTERED, FILES_BRIEFCASE_STATUS };
+struct fm_undo_entry {
+    char source[FM_PATH], target[FM_PATH];
+    uint64_t stamp;
+    uint8_t info2[RB_RECORD]; /* exact original record for Undo Restore/export */
+    unsigned applied; /* runtime inverse cursor; not serialized */
+};
 struct fm_undo_log { unsigned kind, count; struct fm_undo_entry *entries; };
 int fm_undo_supported(const struct fm_vfs *);
 void fm_undo_free(struct fm_undo_log *);
@@ -41,13 +46,17 @@ struct fm_filetype {
     char extension[64], progid[260], description[260], icon[260], verb[64];
     char commands[3][1024]; /* open, edit, print; raw registry templates */
     unsigned command_types[3]; /* 0/new and 1 = REG_SZ; 2 = REG_EXPAND_SZ */
+    struct { char command[1024], application[260], topic[260], ifexec[1024]; } dde[3];
     uint32_t edit_flags;
 };
 int fm_filetype_get(struct fm_filetype *);
 int fm_filetype_set(const struct fm_filetype *);
+int fm_filetype_remove(const char *extension);
 int fm_associate(const char *path, const char *program);
 int fm_browser_default(void);
 int fm_association(const char *path, const char *verb, struct desk_launch_record *);
+/* 1 when a nonempty ddeexec is registered, 0 absent, negative errno. */
+int fm_association_uses_dde(const char *path, const char *verb);
 /* 0 program/document/URL, 1 folder, negative errno. Re-read links on use. */
 struct fm_link_resolution;
 int fm_link_repair(const struct fm_vfs *,const char *,struct desk_launch_record *,struct fm_link_resolution *);
@@ -57,6 +66,27 @@ int fm_launch_resolve(const struct fm_vfs *, const char *path, const char *verb,
 int fm_command_record(const char *, const char *, struct desk_launch_record *);
 int fm_launch_arguments(char *, char **, unsigned);
 int fm_shellnew(struct fm_model *, const char *extension, char out[FM_PATH]);
+/* Output paths are empty on failure; success transfers a newly created file. */
 int fm_shell_selection_write(const struct fm_vfs *, char *const *, unsigned, char out[FM_PATH]);
 int fm_shell_selection_read(const struct fm_vfs *, const char *, char ***, unsigned *);
+/* Private Send To services. No SDK/kernel ABI changes. All I/O runs on a worker. */
+struct fm_send_callbacks { void *ctx; int (*cancelled)(void *); };
+enum fm_briefcase_state { FM_BC_CURRENT, FM_BC_UPDATE_COPY, FM_BC_UPDATE_ORIGINAL,
+    FM_BC_CONFLICT, FM_BC_ORPHAN, FM_BC_COPY_MISSING, FM_BC_BOTH_MISSING, FM_BC_UNAVAILABLE };
+enum fm_briefcase_action { FM_BC_UPDATE, FM_BC_KEEP_ORIGINAL, FM_BC_KEEP_COPY, FM_BC_SPLIT };
+struct fm_briefcase_record { char source[FM_PATH], member[FM_PATH]; uint64_t baseline; unsigned directory; };
+struct fm_briefcase { char root[FM_PATH]; struct fm_briefcase_record *records; unsigned count; };
+void fm_briefcase_free(struct fm_briefcase *);
+int fm_briefcase_open(const struct fm_vfs *, const char *, int, struct fm_briefcase *);
+int fm_briefcase_add(const struct fm_vfs *, const char *, char *const *, unsigned, const struct fm_send_callbacks *);
+int fm_briefcase_status(const struct fm_vfs *, const struct fm_briefcase *, unsigned, enum fm_briefcase_state *, const struct fm_send_callbacks *);
+const char *fm_briefcase_state_name(enum fm_briefcase_state);
+/* Pass the displayed relationship (member/source/kind), never a saved row
+ * index. The worker resolves and validates it under the manifest lock.
+ * NULL selects all current relationships. A missing/rebound pair is EBUSY. */
+int fm_briefcase_update(const struct fm_vfs *, const char *, const struct fm_briefcase_record *, enum fm_briefcase_action, const struct fm_send_callbacks *);
+/* 0 native unsent .eml command, 1 Windows Simple MAPI selection helper. */
+int fm_mail_client(struct desk_launch_record *, const char *);
+/* On failure, partial drafts are cleaned here and the output is empty. */
+int fm_mail_draft(const struct fm_vfs *, const char *, char *const *, unsigned, char [FM_PATH], const struct fm_send_callbacks *);
 #endif

@@ -12,6 +12,7 @@
 #include "netif/ethernet.h"
 #include <ciuki/net_stack.h>
 #include <ciuki/net_control.h>
+#include <ciuki/net_ppp.h>
 #include <ciuki/kernel.h>
 #ifndef LWIP_HOST
 #include <ciuki/ledger.h>
@@ -82,13 +83,13 @@ void ciuki_stack_dhcp_dns(struct netif *n, unsigned index, uint32_t address)
     struct ethernet_port *p = n->state;
     if (!p || index >= 3) return;
     p->acquired_dns[index] = address;
-    if (p->primary && !p->config.dns[0]) {
+    if (netif_default==&p->interface && !p->config.dns[0]) {
         ip_addr_t a; ip_addr_set_ip4_u32_val(a, address); dns_setserver((u8_t)index, &a);
     }
 }
 static void configured_dns(struct ethernet_port *p)
 {
-    if (p->primary && p->config.enabled && p->address && !p->released && p->config.dns[0] && netif_is_link_up(&p->interface))
+    if (netif_default==&p->interface && p->config.enabled && p->address && !p->released && p->config.dns[0] && netif_is_link_up(&p->interface))
         for (unsigned i = 0; i < DNS_MAX_SERVERS; i++) {
             ip_addr_t a; ip_addr_set_ip4_u32_val(a, p->config.dns[i]); dns_setserver((u8_t)i, &a);
         }
@@ -304,7 +305,7 @@ static void link_update(void *arg)
             netif_set_link_down(&p->interface);
             netif_set_addr(&p->interface, IP4_ADDR_ANY4, IP4_ADDR_ANY4, IP4_ADDR_ANY4);
             /* DNS TTL/source/question validation remains upstream; no fallback. */
-            if (p->primary)
+            if (netif_default==&p->interface)
                 for (unsigned i = 0; i < DNS_MAX_SERVERS; i++) dns_setserver(i, IP_ADDR_ANY);
             f = sys_arch_protect(); p->dhcp_started = false; p->dhcp_error = 0; p->dhcp_retry = 0; sys_arch_unprotect(f);
         }
@@ -332,7 +333,7 @@ static void link_update(void *arg)
     if (up && p->config.enabled && !p->config.dhcp) {
         ip4_addr_t a = {p->config.address}, m = {p->config.mask}, g = {p->config.gateway};
         netif_set_addr(&p->interface, &a, &m, &g);
-        if (p->primary) for (unsigned i = 0; i < DNS_MAX_SERVERS; i++) {
+        if (netif_default==&p->interface) for (unsigned i = 0; i < DNS_MAX_SERVERS; i++) {
             ip_addr_t dns; ip_addr_set_ip4_u32_val(dns, p->config.dns[i]); dns_setserver((u8_t)i, &dns);
         }
     }
@@ -408,7 +409,7 @@ static void config_core(void *arg)
     status(n);
     o->config = p->config;
     o->address = p->address; o->mask = ip4_addr_get_u32(netif_ip4_netmask(n)); o->gateway = ip4_addr_get_u32(netif_ip4_gw(n));
-    for (unsigned i = 0; i < DNS_MAX_SERVERS; i++) o->dns[i] = !p->address ? 0 : p->primary ? dns_server(i) :
+    for (unsigned i = 0; i < DNS_MAX_SERVERS; i++) o->dns[i] = !p->address ? 0 : netif_default==n ? dns_server(i) :
         p->config.dns[0] || !p->config.dhcp ? p->config.dns[i] : p->acquired_dns[i];
     struct dhcp *d = netif_dhcp_data(n);
     if (d && dhcp_supplied_address(n)) {
@@ -547,6 +548,7 @@ int net_stack_init(void)
     if (cu_sockets_init()) return -ENOMEM;
     extern int net_control_init(void);
     if (net_control_init()) return -ENOMEM;
+    if (net_ppp_init()) return -ENOMEM;
     /* Records only: without the message the stack runs, unobserved. */
     watch_message = tcpip_callbackmsg_new(watch, NULL); stack_started = cu_now();
     started = true; return 0;
@@ -601,4 +603,18 @@ int net_route_snapshot(struct ciuki_net_routes *out)
 {
     if(!started)return -ENETDOWN;memset(out,0,sizeof(*out));
     return tcpip_callback_wait(route_snapshot_core,out)==ERR_OK?0:-ENOMEM;
+}
+
+/* Called on tcpip_thread after the dial-up netif goes down. DHCP may have
+ * renewed while PPP was active: restore current physical configuration. */
+void net_stack_ppp_dns_restore(struct netif *previous,const uint32_t saved[2])
+{
+    for (unsigned i=0;i<2;i++) {
+        uint32_t value=saved[i];
+        for (unsigned p=0;p<2;p++) if (previous==&ports[p].interface) {
+            value=netif_is_up(previous) && netif_is_link_up(previous) && ports[p].address?
+                ports[p].config.dns[0]?ports[p].config.dns[i]:ports[p].acquired_dns[i]:0;
+        }
+        ip_addr_t address;ip_addr_set_ip4_u32_val(address,value);dns_setserver((u8_t)i,&address);
+    }
 }

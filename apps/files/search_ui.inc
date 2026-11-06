@@ -13,6 +13,7 @@ static int find_accept(struct du_ui *u, int button, void *ctx)
         a->find_edit.recursive = d->items[9].value;
     } else if (a->find_page == 1) {
         find_text(a->find_from, sizeof(a->find_from), d, 4); find_text(a->find_to, sizeof(a->find_to), d, 6);
+        a->find_edit.date_kind=d->items[9].value ? 1u : d->items[10].value ? 2u : 0u;
     } else {
         find_text(a->find_edit.type, sizeof(a->find_edit.type), d, 4); find_text(a->find_size, sizeof(a->find_size), d, 6);
         a->find_edit.size_mode = d->items[7].value ? 2 : 1;
@@ -39,7 +40,7 @@ static void find_pair(struct files_app *a, unsigned index, const char *label, co
 static void find_dialog(struct files_app *a)
 {
     static const char *const buttons[] = {"&Find Now", "Cancel", "&Next Page"};
-    static const char *const titles[] = {"Find: Name & Location", "Find: Date Modified", "Find: Advanced"};
+    static const char *const titles[] = {"Find: Name & Location", "Find: Date", "Find: Advanced"};
     du_message(a->ui, D_FIND, titles[a->find_page], "", 0, buttons, 3, 0, 1);
     struct du_dialog *d = &a->ui->dialog;
     int w = a->width-16 < 540 ? a->width-16 : 540, h = 306;
@@ -51,9 +52,13 @@ static void find_dialog(struct files_app *a)
         find_pair(a, 7, "&Look in (folder, drive or Computer):", a->find_edit.look_in, 148);
         bin_control(a, 9, DU_CHECKBOX, "Include &subfolders", 16, 210, w-32, 24)->value = (uint8_t)a->find_edit.recursive;
     } else if (a->find_page == 1) {
-        find_pair(a, 3, "Modified &from (YYYY-MM-DD, inclusive):", a->find_from, 36);
-        find_pair(a, 5, "Modified &through (YYYY-MM-DD, inclusive):", a->find_to, 104);
-        bin_control(a, 7, DU_LABEL, "Leave either date empty for no limit.", 16, 186, w-32, 28);
+        find_pair(a, 3, "&From (YYYY-MM-DD, inclusive):", a->find_from, 36);
+        find_pair(a, 5, "&Through (YYYY-MM-DD, inclusive):", a->find_to, 96);
+        bin_control(a, 7, DU_LABEL, "Leave either date empty for no limit.", 16, 152, w-32, 20);
+        static const char *const dates[]={"&Modified","&Created","Last &accessed"};
+        int column=(w-32)/3;
+        for (unsigned i=0;i<3;i++)
+            bin_control(a,8+i,DU_RADIO,dates[i],16+(int)i*column,186,column,24)->value=a->find_edit.date_kind==i;
     } else {
         find_pair(a, 3, "Of &type (all, folders, files, .txt or *.txt):", a->find_edit.type, 36);
         find_pair(a, 5, "&Size in KiB (blank for any size):", a->find_size, 104);

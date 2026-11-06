@@ -464,13 +464,13 @@ static int launch_program(struct files_app *a,const char *program,char *const ar
 static void computer_tests(void)
 {
     fake_image_tree(); start(FM_COMPUTER); app.spawn=launch_program;
-    const char *const names[]={"Control Panel","Printers","Scheduled Tasks"};
-    const char *const programs[]={"/Programs/control","/Programs/printers","/Programs/schedtask"};
-    for (unsigned i=0;i<3;i++) {
+    const char *const names[]={"Control Panel","Printers","Scheduled Tasks","Dial-Up Networking"};
+    const char *const programs[]={"/Programs/control","/Programs/printers","/Programs/schedtask","/Programs/files"};
+    for (unsigned i=0;i<4;i++) {
         int at=find(names[i]); assert(at>=0); char path[FM_PATH]; assert(fm_entry_path(&app.model,(unsigned)at,path)==-EPERM);
         fm_select_none(&app.model); fm_select(&app.model,(unsigned)at,0); launched=0; pick(10);
         assert(launched==1 && !strcmp(launched_program,programs[i]));
-        assert(!strcmp(launched_argument,i?"":"--panel=home"));
+        assert(!strcmp(launched_argument,i==3?"dialup:":i?"":"--panel=home"));
     }
     launch_error=-ENOENT; pick(10); assert(du_dialog_id(&ui)); du_dialog_close(&ui); launch_error=0;
     frame("surface-computer"); pick(18); frame("surface-computer-icons"); files_destroy(&app); fake_assert_clean();

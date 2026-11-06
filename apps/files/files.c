@@ -1,6 +1,18 @@
 /* SPDX-License-Identifier: MIT
  * Files entry point: desktop channel, native VFS, program launching. */
+/* Host socket enumerators and the profile lock precede the guest ABI. */
+#include <arpa/inet.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include "../control/profile_lock.h"
+#ifdef __clang__
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wmacro-redefined"
+#endif
 #include "app.h"
+#ifdef __clang__
+#pragma clang diagnostic pop
+#endif
 #include "folder_window.h"
 #include "cleanup.h"
 #include "../desktop/autoplay.h"
@@ -105,7 +117,7 @@ static int launch(struct files_app *a, const char *program, char *const argv[])
     const struct desk_catalog_entry *entry = name ? desk_catalog_find(name) : NULL;
     if (name && (!strcmp(name,"printers") || !strcmp(name,"schedtask")) && argv[0] && !argv[1])
         return launch_window(a->user,name,"");
-    if ((!strcmp(program, "/Programs/ciuknote") || !strcmp(program, "/Programs/control") || (entry && entry->takes_file)) && argv[0] && argv[1] && !argv[2])
+    if ((!strcmp(program, "/Programs/ciuknote") || !strcmp(program, "/Programs/control") || !strcmp(program, "/Programs/netshare") || !strcmp(program, "/Programs/files") || !strcmp(program, "/Programs/serial") || (entry && entry->takes_file)) && argv[0] && argv[1] && !argv[2])
         return launch_window(a->user, program + sizeof("/Programs/") - 1, argv[1]);
     char tz[DESK_TZ_ENV_BYTES];
     /* sec-user-05: the session's profile home and private temporaries. */
@@ -270,6 +282,12 @@ static int media_format(int write,struct ciuki_media_format *request)
     int e=ciuki_devctl(fd,write ? MEDIA_FORMAT : MEDIA_GET_FORMAT,request,sizeof(*request)) ? -errno : 0;
     close(fd); return e;
 }
+static int media_format_status(int cancel,struct ciuki_media_format_status *request)
+{
+    int fd=open("/dev/media",O_RDONLY|O_CLOEXEC); if (fd<0) return -errno;
+    int e=ciuki_devctl(fd,cancel ? MEDIA_CANCEL_FORMAT : MEDIA_GET_FORMAT_STATUS,request,sizeof(*request)) ? -errno : 0;
+    close(fd); return e;
+}
 static int native_backup(int mode,const char *archive,const char *source,const char *base,
                           const char *root,enum bk_replace policy,const struct bk_callbacks *cb,struct bk_result *result)
 {
@@ -333,6 +351,8 @@ static int native_set_dos_usage(const char *path, unsigned usage)
     return dosbox_profile_usage_save(key,usage) ? -errno : 0;
 }
 
+#include "network_objects.inc"
+
 static int find_people(int channel)
 {
     struct { struct du_window window; struct du_ui ui; struct people_app app; } *m=calloc(1,sizeof(*m));
@@ -347,7 +367,7 @@ static int find_people(int channel)
 int main(int argc, char **argv)
 {
     (void)setlocale(LC_ALL, ""); /* G24: opt into the user's regional formats. */
-    int channel = 3, test = 0, bin_properties = 0, find = 0, people=0, shell_action=0, folder_options=0, cleanup_drive=-1, presentation=0;
+    int channel = 3, test = 0, bin_properties = 0, find = 0, people=0, computer=0, dialup=0, shell_action=0, folder_options=0, cleanup_drive=-1, presentation=0;
     const char *shell_path=NULL,*open_document=NULL,*select_target=NULL; char shell_parent[FM_PATH];
     char **shell_paths=NULL; unsigned shell_count=0;
     const char *path = FM_COMPUTER, *property=NULL;
@@ -380,6 +400,8 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "recycle:properties")) { path = "Recycle Bin"; bin_properties = 1; }
         else if (!strcmp(argv[i], "find:")) { find = 1; path = FM_COMPUTER; }
         else if (!strcmp(argv[i], "people:")) people=1;
+        else if (!strcmp(argv[i], "computer:")) computer=1;
+        else if (!strcmp(argv[i], "dialup:")) dialup=1;
         else if (!strncmp(argv[i],"--file-action=",14)) {
             char *end; long action=strtol(argv[i]+14,&end,10);
             if (*end!=':' || action<FILES_UNDO || action>FILES_NEW_REGISTERED) return 2;
@@ -397,6 +419,7 @@ int main(int argc, char **argv)
         else return 2;
     }
     if(people)return find_people(channel);
+    if(computer || dialup)return files_network_run(channel,dialup);
     if (property) { if (property[0]!='/' || fm_parent(property_parent,property)) return 2; path=property_parent; }
     struct files_main *m = calloc(1, sizeof(*m));
     if (!m) return 1;
@@ -417,13 +440,14 @@ int main(int argc, char **argv)
     struct files_app *a = &m->app;
     a->presentation=presentation;
     fm_registry_exchange=files_registry_exchange;
+    du_file_icon_registry=fm_registry_get;
     a->shell_open=shell_open; a->shell_record=shell_record; a->folder_open=open_folder; a->dos_settings=dos_settings;
     a->shell_paths=shell_paths; a->shell_count=shell_count;
     a->global_resource_warnings=!test;
     a->user = m; a->test = test; a->spawn = launch; a->drop=drop; a->drag_begin=drag_begin; a->drag_status=drag_status; a->close = close_window; a->close_declined=close_declined;
     a->poll_clipboard=1; a->media_label_key=media_label_key; a->media_label=media_label; a->media_autoplay=media_autoplay; a->media_read=media_read; a->media_remove=media_remove; a->media_blockers=media_blockers;
     a->media_load=media_load; a->media_space=media_space; a->ntfs_status=ntfs_status;
-    a->media_defrag=media_defrag; a->media_convert=media_convert; a->media_format=media_format; a->cleanup_fs=fm_native_cleanup_vfs();
+    a->media_defrag=media_defrag; a->media_convert=media_convert; a->media_format=media_format; a->media_format_status=media_format_status; a->cleanup_fs=fm_native_cleanup_vfs();
     a->backup_call=native_backup; a->media_image=media_image; a->media_format=media_format; a->cleanup_fs=fm_native_cleanup_vfs();
     a->file_info=native_info; a->set_attributes=native_attributes; a->set_label=native_label; a->volume_label=native_volume_label; a->version_info=fm_native_version;
     a->dos_usage=native_dos_usage; a->set_dos_usage=native_set_dos_usage;
