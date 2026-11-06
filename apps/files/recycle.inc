@@ -249,7 +249,13 @@ struct rb_dirent { char name[RB_NAME]; struct fm_meta meta; uint8_t used; };
 struct rb_dirs { struct rb_dirent *v; unsigned count, capacity; };
 static int rb_reserved(const char *name)
 {
-    return !compare(name, RB_INFO) || !compare(name, RB_INFO ".bak") || !compare(name, RB_INFO ".tmp") || !compare(name, RB_INFO ".lck") || !compare(name, "desktop.ini");
+    if (!compare(name, RB_INFO) || !compare(name, RB_INFO ".bak") || !compare(name, RB_INFO ".tmp") || !compare(name, RB_INFO ".lck") || !compare(name, "desktop.ini")) return 1;
+    /* rb_publish's exact alternate family; unrelated names remain orphans.
+     * Keep sdk/win32/shell/fileop.c's reader consistent. */
+    const char *prefix = RB_INFO ".tmp.";
+    for (; *prefix; prefix++, name++) if (fold((unsigned char)*name) != fold((unsigned char)*prefix)) return 0;
+    if (name[0] >= '1' && name[0] <= '9' && !name[1]) return 1;
+    return name[0] >= '1' && name[0] <= '3' && name[1] >= '0' && name[1] <= '9' && !name[2] && (name[0] < '3' || name[1] <= '1');
 }
 static int rb_dirs_emit(const char *name, const struct fm_meta *meta, void *ctx)
 {

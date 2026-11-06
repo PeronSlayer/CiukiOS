@@ -46,6 +46,18 @@ class InstallerShellTests(unittest.TestCase):
             self.assertEqual(p.returncode,0,p.stdout+p.stderr)
             print(p.stdout,end='')
 
+    def recycle_metadata(self, mode):
+        with tempfile.TemporaryDirectory(dir=self.out) as name:
+            p=subprocess.run([self.interop,name,mode],capture_output=True,text=True,timeout=60)
+            self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+            print(p.stdout,end='')
+
+    def test_recycle_metadata_native(self):
+        self.recycle_metadata('metadata-native')
+
+    def test_recycle_metadata_win32(self):
+        self.recycle_metadata('metadata-win32')
+
     def test_recycle_interop_address_and_leak_sanitizers(self):
         with tempfile.TemporaryDirectory(dir=self.out) as name:
             p=subprocess.run([self.interop_sanitized,name],capture_output=True,text=True,timeout=60)

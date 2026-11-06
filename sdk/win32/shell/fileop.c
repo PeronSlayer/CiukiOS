@@ -163,15 +163,26 @@ static int rb_stored(const uint8_t *rec,char drive,char out[48]){
  * native loader they remain unrestorable, but participate in oldest-first
  * trimming and reserve their stored record numbers. */
 struct rb_orphan { char name[64]; uint64_t bytes,date; DWORD index; int removed; };
+static int rb_reserved(const char *name){
+  if(!w32_stricmp(name,"INFO2") || !w32_stricmp(name,"INFO2.tmp") || !w32_stricmp(name,"INFO2.bak") ||
+     !w32_stricmp(name,"INFO2.lck") || !w32_stricmp(name,"desktop.ini"))return 1;
+  /* Native rb_publish can leave INFO2.tmp.1 through .31 after interruption.
+   * Match apps/files/recycle.inc, including case and exact suffix bounds. */
+  const char *prefix="info2.tmp.";
+  for(;*prefix;prefix++,name++){
+    char c=*name;if(c>='A' && c<='Z')c=(char)(c+32);
+    if(c!=*prefix)return 0;
+  }
+  if(name[0]>='1' && name[0]<='9' && !name[1])return 1;
+  return name[0]>='1' && name[0]<='3' && name[1]>='0' && name[1]<='9' && !name[2] && (name[0]<'3' || name[1]<='1');
+}
 static DWORD rb_orphans(const char *dir,char drive,const uint8_t *buf,DWORD count,
                         struct rb_orphan **out,DWORD *used,DWORD *next){
   char pattern[260];shell_join(pattern,dir,"*");WIN32_FIND_DATAA data;
   HANDLE find=FindFirstFileA(pattern,&data);if(find==K32_INVALID){DWORD e=GetLastError();return e==2 || e==18?0:e;}
   DWORD error=0;
   do{
-    if(!w32_strcmp(data.name,".") || !w32_strcmp(data.name,"..") || w32_strlen(data.name)>=64 ||
-       !w32_stricmp(data.name,"INFO2") || !w32_stricmp(data.name,"INFO2.tmp") || !w32_stricmp(data.name,"INFO2.bak") ||
-       !w32_stricmp(data.name,"INFO2.lck") || !w32_stricmp(data.name,"desktop.ini"))continue;
+    if(!w32_strcmp(data.name,".") || !w32_strcmp(data.name,"..") || w32_strlen(data.name)>=64 || rb_reserved(data.name))continue;
     int known=0;
     for(DWORD i=0;i<count;i++){
       const uint8_t *rec=buf+RB_HDR+i*RB_REC;char name[48];if(!rec[0])continue;rb_stored(rec,drive,name);

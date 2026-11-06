@@ -188,6 +188,10 @@ static void bin_view_tests(void)
     for (unsigned i = 0; i < 10000 && j->state == FM_RUNNING; i++) fm_job_step(j);
     fm_job_destroy(j); free(j);
     /* Go > Recycle Bin and the typed address both reach it. */
+    for(unsigned i=1;i<32;i++) {
+        char path[FM_PATH];snprintf(path,sizeof(path),"/RECYCLED/%s.%u",i%2?"INFO2.tmp":"iNfO2.TmP",i);
+        fake_file(path,100,17);
+    }
     address("Computer"); assert(!app.model.path[0]);
     address("Recycle Bin");
     assert(!strcmp(app.model.path, FM_RECYCLE) && !strcmp(du_get(&ui, W_ADDRESS)->text, "Recycle Bin") && app.model.count == 3);
@@ -264,6 +268,11 @@ static void bin_view_tests(void)
     int emptied = 0; for (unsigned i = before; i < sound_count; i++) emptied |= sounds[i] == 13;   /* SOUND_EMPTY_RECYCLE */
     assert(emptied);
     int info = fake_lookup("/RECYCLED/INFO2"); assert(info >= 0 && fake_nodes[info].meta.size == RB_HEADER);
+    for(unsigned i=1;i<32;i++) {
+        char path[FM_PATH];snprintf(path,sizeof(path),"/RECYCLED/%s.%u",i%2?"INFO2.tmp":"iNfO2.TmP",i);
+        int node=fake_lookup(path);assert(node>=0 && fake_nodes[node].meta.size==100);
+        for(unsigned k=0;k<100;k++)assert(fake_nodes[node].data[k]==(unsigned char)(17+k));
+    }
     dump("bin-empty");
     activate(K_EMPTY_BIN);
     assert(du_dialog_id(&ui) != D_BIN_EMPTY); key(DU_KEY_ENTER);

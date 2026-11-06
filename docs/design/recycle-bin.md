@@ -78,6 +78,12 @@ The Win32 `SHFileOperation` side is described under "Win32".
    occupied temporary names, try up to 32 exclusive candidates (the reserved
    name, then `.1` through `.31`), and remove only their own failed output.
    Occupied names are not evidence of a crash and are not blindly deleted.
+   Both native and Win32 readers reserve the exact case-insensitive metadata
+   names `INFO2`, `INFO2.bak`, `INFO2.lck`, `desktop.ini`, `INFO2.tmp` and
+   `INFO2.tmp.1` through `.31`. Residual publication metadata is excluded from
+   listing, usage/quota, full/empty detection, Empty and stored-path exports;
+   unrelated names (including `.0`, `.01`, `.32` or suffix extensions) remain
+   recoverable user orphans. Metadata classification does not permit cleanup.
    Lock age never proves abandonment: directory
    scans can legitimately hold it for longer than 30 s. Both APIs record the
    native PID and process start tick and recover only a dead identity, under

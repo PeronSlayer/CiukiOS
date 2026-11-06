@@ -139,6 +139,85 @@ static void eviction(void)
     host_find_filetime=0;
     puts("PASS fx-os-fileops cross-API eviction: T+900ms index 1 survives, T+100ms index 2 evicted, orphan seconds aligned, identical files and full INFO2 bytes");
 }
+static void metadata_bytes(const char *leaf,unsigned size,unsigned char value)
+{
+    char path[FM_PATH];snprintf(path,sizeof(path),"/RECYCLED/%s",leaf);
+    int fd=nopen(NULL,path,0);assert(fd>=0);
+    unsigned char bytes[128];int got=native.read(native.ctx,fd,bytes,sizeof(bytes));
+    assert(got==(int)size);for(unsigned i=0;i<size;i++)assert(bytes[i]==value);
+    assert(!native.close(native.ctx,fd));
+}
+static void metadata_recovery(unsigned windows)
+{
+    for(unsigned missing=0;missing<2;missing++) {
+        host_capacity=1000;
+        assert(CreateDirectoryA("C:\\Work",0));
+        char content[38];memset(content,'o',37);content[37]=0;
+        host_put("C:\\Work\\old.bin",content);
+        struct fm_job *j=native_delete("/Work/old.bin");assert(j->state==FM_DONE);destroy(j);
+        if(missing) {
+            assert(DeleteFileA("C:\\RECYCLED\\INFO2"));
+            char path[1400];mapped("/RECYCLED/Dc1.bin",path);
+            struct timespec times[2]={{.tv_sec=now_value-1},{.tv_sec=now_value-1}};
+            assert(!utimensat(AT_FDCWD,path,times,0));
+        }
+        /* Residual partial publications are deliberately larger than quota. */
+        char residual[101];memset(residual,'m',100);residual[100]=0;
+        host_put("C:\\RECYCLED\\desktop.ini",residual);
+        for(unsigned i=1;i<32;i++) {
+            char path[80];snprintf(path,sizeof(path),"C:\\RECYCLED\\%s.%u",i%2?"INFO2.tmp":"iNfO2.TmP",i);
+            host_put(path,residual);
+        }
+        memset(content,'n',37);host_put("C:\\Work\\new.bin",content);
+        host_find_filetime=(uint64_t)(now_value+100+11644473600ll)*10000000ull;
+        if(windows)win_delete("C:\\Work\\new.bin");
+        else { j=native_delete("/Work/new.bin");assert(j->state==FM_DONE);destroy(j); }
+        host_find_filetime=0;
+        /* 74 user bytes fit the 100-byte quota. Metadata cannot evict either. */
+        metadata_bytes("Dc1.bin",37,'o');metadata_bytes("Dc2.bin",37,'n');
+        struct rb_usage usage;assert(!rb_usage(&native,'C',&usage) && usage.items==2 && usage.bytes==74);
+        metadata_bytes("desktop.ini",100,'m');
+        for(unsigned i=1;i<32;i++) {
+            char leaf[32];snprintf(leaf,sizeof(leaf),"%s.%u",i%2?"INFO2.tmp":"iNfO2.TmP",i);
+            metadata_bytes(leaf,100,'m');
+        }
+        /* Empty removes user objects only, even after orphan recovery. */
+        j=calloc(1,sizeof(*j));assert(j);assert(!rb_empty_job(j,&native,0));finish(j);
+        assert(j->state==FM_DONE && j->completed==2);destroy(j);
+        assert(!rb_usage(&native,'C',&usage) && !usage.items && !usage.bytes && !rb_full(&native,0));
+        metadata_bytes("desktop.ini",100,'m');
+        for(unsigned i=1;i<32;i++) {
+            char leaf[32];snprintf(leaf,sizeof(leaf),"%s.%u",i%2?"INFO2.tmp":"iNfO2.TmP",i);
+            metadata_bytes(leaf,100,'m');
+        }
+        clear();
+    }
+    printf("PASS %s recycle metadata recovery: all 31 alternates excluded, 74/100 user-byte quota preserved, missing INFO2 orphans retained, Empty preserves metadata bytes\n",windows?"Win32":"native");
+
+    /* Prefix lookalikes remain user orphans and must still consume quota. */
+    const char *ordinary[]={"INFO2.tmp.0","INFO2.tmp.01","INFO2.tmp.32","INFO2.tmp.310",
+        "INFO2.tmp.1x","INFO2.tmp.","INFO2.tmpx","INFO2.bak.1","INFO2.lck.1","desktop.ini.1","notes.txt","D","Dc"};
+    assert(CreateDirectoryA("C:\\RECYCLED",0) && CreateDirectoryA("C:\\Work",0));
+    for(unsigned i=0;i<sizeof(ordinary)/sizeof(*ordinary);i++) {
+        char path[1400],leaf[FM_PATH];snprintf(leaf,sizeof(leaf),"/RECYCLED/%s",ordinary[i]);mapped(leaf,path);
+        assert(!fm_write_new(&native,leaf,"1234567890123456789012345678901234567",37));
+        struct timespec times[2]={{.tv_sec=now_value-1},{.tv_sec=now_value-1}};
+        assert(!utimensat(AT_FDCWD,path,times,0));
+    }
+    host_sparse("C:\\Work\\new.bin",74);
+    host_find_filetime=(uint64_t)(now_value-1+11644473600ll)*10000000ull;
+    if(windows)win_delete("C:\\Work\\new.bin");
+    else { struct fm_job *j=native_delete("/Work/new.bin");assert(j->state==FM_DONE);destroy(j); }
+    host_find_filetime=0;
+    for(unsigned i=0;i<sizeof(ordinary)/sizeof(*ordinary);i++) {
+        char path[FM_PATH];snprintf(path,sizeof(path),"/RECYCLED/%s",ordinary[i]);struct fm_meta meta;
+        assert(nstat(NULL,path,&meta)==-ENOENT);
+    }
+    struct rb_usage usage;assert(!rb_usage(&native,'C',&usage) && usage.items==1 && usage.bytes==74);
+    assert(GetFileAttributesA("C:\\RECYCLED\\Dc1.bin")==128);clear();
+    printf("PASS %s recycle metadata boundaries: 13 unrelated/prefix-lookalike orphans charged and trimmed\n",windows?"Win32":"native");
+}
+
 static unsigned paused;
 static void restart_scan(const char *path)
 {
@@ -381,9 +460,14 @@ static void session_cleanup(void)
 }
 int main(int argc,char **argv)
 {
-    assert(argc==2);host_init(argv[1]);base=fm_native_vfs();native=*base;
+    assert(argc==2 || argc==3);host_init(argv[1]);base=fm_native_vfs();native=*base;
     native.stat_path=nstat;native.list=nlist;native.mkdir=nmkdir;native.rename=nrename;native.unlink=nunlink;
     native.rmdir=nrmdir;native.open=nopen;rb_clock_hook=clock_now;rb_capacity_hook=capacity_of;
     fm_transaction_guard_hook=transaction_guard;
-    assert(shell_mkdirs("C:\\system\\settings"));eviction();scan_lock();killed_owners();reused_and_partial();concurrent_recovery();session_cleanup();host_finish();return 0;
+    assert(shell_mkdirs("C:\\system\\settings"));
+    if(argc==3) {
+        assert(!strcmp(argv[2],"metadata-native") || !strcmp(argv[2],"metadata-win32"));
+        metadata_recovery(!strcmp(argv[2],"metadata-win32"));host_finish();return 0;
+    }
+    metadata_recovery(0);metadata_recovery(1);eviction();scan_lock();killed_owners();reused_and_partial();concurrent_recovery();session_cleanup();host_finish();return 0;
 }

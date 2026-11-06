@@ -3,6 +3,58 @@
 This lane implements and verifies the Explorer-object requirements in
 `docs/directives/fx-bc.md`. Host evidence is separate from guest qualification.
 
+## P2 round: Recycle Bin metadata audit
+
+Rechecked the read-only Windows 98 Resource Kit `wrkc10_5.htm`, section
+“Managing the Recycle Bin to Free Disk Space”: deleted files remain on disk;
+a per-drive capacity percentage controls the bin. Rechecked Microsoft's
+[SHFILEOPSTRUCTA](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/ns-shellapi-shfileopstructa)
+for fully qualified `FOF_ALLOWUNDO` deletion and
+[CreateFileA](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilea)
+for exclusive `CREATE_NEW` failure on occupied names. These sources describe
+the user/API contract, not CiukiOS's private temporary filenames.
+
+Repository audit: native `rb_publish` writes `INFO2.tmp` or exactly
+`INFO2.tmp.1` through `.31`; `rb_save` publishes `INFO2`; native/Win32 lock
+operations use `INFO2.lck`; Win32 publication/recovery uses `INFO2.bak`.
+`desktop.ini` is the existing shell folder metadata exclusion. Native policy
+temporaries (`recycle.cfg.new` and `.1` through `.31`) live in
+`/system/settings`, outside every RECYCLED directory. No other metadata name
+is produced by either Recycle Bin service. Both readers already exclude the
+five unnumbered names; neither excludes the numbered native temporaries.
+
+Decision before implementation: both readers must reserve the same exact
+case-insensitive numbered family, including when it names a directory, and
+must keep unrelated names as recoverable orphans. Metadata must not appear in
+native listing, usage, full/empty detection, Empty or stored-path exports, or
+Win32 orphan quota/trimming. Classification grants no cleanup ownership;
+occupied alternates remain untouched. Recovery tests cover missing INFO2 and
+quota preservation in both APIs. No ABI or persistent format changes.
+
+Host evidence: the new model test fails on the reviewed code when alternates
+become bin content. An injected failed write and failed cleanup leave a real
+100-byte `INFO2.tmp.1`; the next delete loses a user file before the fix and
+preserves both 37-byte files after it. Independent native and Win32 probes
+also fail before the fix by losing the older payload. After the fix, both
+APIs preserve all 31 alternates byte-for-byte with valid or missing INFO2,
+retain 74 user bytes under a 100-byte quota, and preserve metadata through
+Empty. Thirteen unrelated/prefix-lookalike names remain charged and trimmed.
+Native tests also cover a metadata-named directory, stored-path rejection,
+listing, usage, description and empty/full detection.
+
+`tests.host.desktop.test_recycle` passes all three ASan/UBSan tests under its
+unchanged repository LSan-off policy. All ten UI goldens remain unchanged
+when 31 alternates are present; the populated and empty real-toolkit frames
+were visually reviewed. `tests.host.win32.installers.test_installers` passes
+seven tests (including UBSan interop and i386 PE qualification); its two
+leak-enabled tests retain their explicit sandbox skips. The full four-test
+File Operations suite reaches all model/mail/UI success markers, then fails
+each LeakSanitizer exit scan under sandbox restrictions; it is not a full
+pass. Leak detection was not disabled there. Both changed production units
+compile for i686 with warnings as errors and a 4 KiB frame limit (maximum
+reported stack usage: native 3,644 bytes; Win32 3,964 bytes). Exact commands
+and logs are in the P2 section of `build/codex/fx-bc-fm2-report.md`.
+
 ## Round 1 research record (superseded where noted below)
 
 - Windows 98 Resource Kit, chapter 10, `wrkc10_5.htm`, “Managing the Recycle
