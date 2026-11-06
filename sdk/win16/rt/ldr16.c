@@ -230,22 +230,26 @@ static void release_deps(struct w16_loader *l, uint32_t slot, uint32_t upto)
 }
 /* Release with cycle-safe lifetimes. The back edge of an import cycle is
  * weak (no use counted) while the cycle loads. When a module's last use
- * goes but another live module still imports it through such an edge, that
- * edge becomes a counted use and the module stays: its relocated callers
- * never point at freed selectors. It then drops its own uses (marked weak
- * first, so none is dropped twice); the cycle unloads when its last
- * outside use goes. */
+ * goes but other live modules still import it through such an edge, those
+ * edges become counted uses and the module stays: its relocated callers
+ * never point at freed selectors. It then gives up only its own uses of
+ * those holders (marked weak first, so none is dropped twice), which
+ * breaks the reference cycle; every other import it needs (a module C
+ * outside the cycle) stays counted (review 1442). The cycle unloads when
+ * its last outside use goes. */
 uint32_t w16_ldr_release(struct w16_loader *l, uint32_t slot)
 {
     if (!l || slot >= W16_MODULES_MAX || l->modules[slot].state == W16_MOD_FREE || !l->modules[slot].usage) return 0;
     struct w16_module *m = &l->modules[slot];
     if (--m->usage) return m->usage;
+    uint8_t holder[W16_MODULES_MAX / 8u] = { 0 };
     for (uint32_t k = 0; k < W16_MODULES_MAX; k++) {
         struct w16_module *h = &l->modules[k];
         if (k == slot || h->state == W16_MOD_FREE || !h->usage || l->releasing[k] || !h->bindings) continue;
         for (uint32_t i = 0; i < h->image->module_count; i++)
             if ((h->bindings[i] & BIND_WEAK) && !(h->bindings[i] & BIND_BUILTIN) && BIND_SLOT(h->bindings[i]) == slot) {
                 h->bindings[i] &= (uint16_t)~BIND_WEAK; m->usage++;
+                holder[k / 8] |= (uint8_t)(1u << (k % 8));
             }
     }
     if (m->usage) {
@@ -254,8 +258,10 @@ uint32_t w16_ldr_release(struct w16_loader *l, uint32_t slot)
         for (uint32_t i = 0; i < count && l->modules[slot].state != W16_MOD_FREE; i++) {
             uint16_t b = m->bindings[i];
             if (!b || (b & (BIND_BUILTIN | BIND_WEAK)) || BIND_SLOT(b) == slot) continue;
+            uint32_t target = BIND_SLOT(b);
+            if (!((holder[target / 8] >> (target % 8)) & 1u)) continue;   /* not a holder: still needed */
             m->bindings[i] = (uint16_t)(b | BIND_WEAK);
-            w16_ldr_release(l, BIND_SLOT(b));
+            w16_ldr_release(l, target);
         }
         l->releasing[slot] = 0;
         return l->modules[slot].state == W16_MOD_FREE ? 0 : l->modules[slot].usage;

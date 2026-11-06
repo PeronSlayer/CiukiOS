@@ -802,6 +802,23 @@ static void test_review_1025_part(int part)
     EQ(w.sel.entries[W16_SEL_INDEX(dos)].run, 2);
     EQ(w16_global_dos_free(g, dos), 0);
     }
+    if (part == 7 || !part) {
+    /* review 1442 #1: data block -> code alias A -> data alias B; growing the
+     * block past 64 KiB drops A (code is one tile) and B must still follow
+     * the block (targets fixed before any alias changes), then go with it. */
+    uint16_t blk, ca, da;
+    EQ(w16_global_alloc(g, W16_GMEM_MOVEABLE, 0x100, 4, &blk), 0);
+    EQ(w16_sel_alias(&w.sel, (uint16_t)(blk + 1), true, &ca), 0);
+    EQ(w16_sel_alias(&w.sel, ca, false, &da), 0);
+    EQ(w16_global_realloc(g, blk, 0x20000, 0, &r), 0);
+    uint16_t head = w16_global_block_of(g, r)->selector;
+    CHECK(!present(&w, ca)); EQ(w.sel.entries[W16_SEL_INDEX(ca)].kind, W16_SEL_PLACEHOLDER);
+    CHECK(present(&w, da)); EQ(base_of(&w, da), w16_global_block_of(g, r)->base); EQ(type_of(&w, da), 3);
+    EQ(w.sel.entries[W16_SEL_INDEX(da)].alias_of, head);           /* flattened to its tile */
+    EQ(w16_global_free(g, r), 0);
+    CHECK(!present(&w, da)); EQ(w.sel.entries[W16_SEL_INDEX(da)].kind, W16_SEL_PLACEHOLDER);
+    EQ(w16_sel_free(&w.sel, da), 0); EQ(w16_sel_free(&w.sel, ca), 0);
+    }
     w16_global_free_owner(g, 1);
     EQ(g->live, 0); EQ(w.mock.commit_bytes, 0); EQ(w.sel.used, 16);
 }

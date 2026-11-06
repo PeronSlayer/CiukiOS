@@ -80,6 +80,18 @@ static inline int desk_win16_fault_text(const struct ciuki_w32_fault *f, char *o
         f->registers[0] & 0xffffu, f->registers[1] & 0xffffu, f->registers[2] & 0xffffu, f->registers[3] & 0xffffu,
         f->registers[4] & 0xffffu, f->registers[5] & 0xffffu, f->registers[6] & 0xffffu, f->registers[8] & 0xffffu,
         thunk[0] ? thunk : "-", desk_w16_u16(r, 38), desk_w16_u32(r, 56), desk_w16_u32(r, 60));
+    /* The eight dwords captured at SS:SP (review 1442): unreadable ones as ????????. */
+    if (n > 0 && (size_t)n < cap) {
+        int k = snprintf(out + n, cap - (size_t)n, "\nStack (SS:SP):");
+        if (k < 0 || (size_t)k >= cap - (size_t)n) return -1;
+        n += k;
+    }
+    for (unsigned i = 0; i < 8 && n > 0 && (size_t)n < cap; i++) {
+        int k = f->valid & (1u << i) ? snprintf(out + n, cap - (size_t)n, "%s%08X", i % 4 ? " " : "\n", f->stack[i])
+                                     : snprintf(out + n, cap - (size_t)n, "%s????????", i % 4 ? " " : "\n");
+        if (k < 0 || (size_t)k >= cap - (size_t)n) return -1;
+        n += k;
+    }
     return n > 0 && (size_t)n < cap ? n : -1;
 }
 #endif

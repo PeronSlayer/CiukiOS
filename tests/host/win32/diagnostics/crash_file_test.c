@@ -71,7 +71,7 @@ int main(int argc,char **argv){
     if(argc==4){
         /* f5-19b: the Win16 record (kind W32_REPORT_WIN16_FAULT, 64 bytes in module). */
         struct ciuki_w32_fault w={.kind=W32_REPORT_WIN16_FAULT,.pid=42,.tid=43,.code=13u|0x782u<<8,.eip=0x1234,.offset=0x1234};
-        strcpy(w.exe,"NOTEPAD.EXE");w.registers[0]=0x5f03;w.registers[7]=0xfffe;
+        strcpy(w.exe,"NOTEPAD.EXE");w.registers[0]=0x5f03;w.registers[7]=0xfffe;w.stack[0]=0xdeadbeef;w.stack[2]=0x0badf00d;w.valid=0x05;
         unsigned char *r=(unsigned char *)w.module;
         r[0]=1;r[4]=13;r[8]=0x82;r[9]=0x07;r[16]=0x8f;r[18]=0x34;r[19]=0x12;r[20]=0x97;r[22]=0xfe;r[23]=0xff;r[24]=0x9f;
         memcpy(r+28,"NOTEPAD",7);r[37]=1;r[38]=107;memcpy(r+40,"USER",4);r[56]=3;r[60]=2;

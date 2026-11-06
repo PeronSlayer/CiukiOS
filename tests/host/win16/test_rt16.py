@@ -597,6 +597,38 @@ class LoaderTests(unittest.TestCase):
         self.assertNotEqual(self.host.call('h_find', b'DLLB', C.byref(found)), 0)
         self.assertBaseline()
 
+    def test_review_1442_retained_cycle_keeps_other_imports(self):
+        """A imports B and C, B imports A; B retained by a second root.
+        Releasing A keeps A and C: A's relocated call into C stays valid."""
+        lib = {'header': {'flags': 0x8001, 'autodata': 2, 'heap': 0, 'stack': 0, 'cs': 0, 'ip': 0, 'ss': 0, 'sp': 0},
+               'entries': [{'kind': 'fixed', 'segment': 1, 'offset': 4, 'flags': 1}],
+               'segments': [{'flags': 0x0050, 'hex': code(16), 'allocation': 16},
+                            {'flags': 0x0041, 'hex': '00' * 16, 'allocation': 16}]}
+        def relocs(*targets):
+            return [{'type': 3, 'flags': 1, 'source': 8 + 4 * n, 'target1': n + 1, 'target2': 1} for n in range(len(targets))]
+        a = dict(lib, modules=['DLLB', 'DLLC'], resident=[['DLLA', 0], ['A1', 1]],
+                 segments=[dict(lib['segments'][0], relocs=relocs('B', 'C')), lib['segments'][1]])
+        b = dict(lib, modules=['DLLA'], resident=[['DLLB', 0], ['B1', 1]],
+                 segments=[dict(lib['segments'][0], relocs=relocs('A')), lib['segments'][1]])
+        c = dict(lib, resident=[['DLLC', 0], ['C1', 1]])
+        b_image = fixtures.synthetic(spec(b))
+        self.host.add('DLLB', b_image)
+        self.host.add('DLLC', fixtures.synthetic(spec(c)))
+        r, slot_a, _, _ = self.host.load(fixtures.synthetic(spec(a)))
+        self.assertEqual(r, 0)
+        r, slot_b, _, _ = self.host.load(b_image)
+        self.assertEqual(r, 0)
+        self.assertEqual(self.host.call('h_release', slot_a), 1)
+        slot_c = U32()
+        self.assertEqual(self.host.call('h_find', b'DLLC', C.byref(slot_c)), 0)
+        c1 = self.host.segment(slot_c.value, 1)[0]
+        self.assertTrue(present(self.host.descriptor(c1)))
+        self.assertEqual(self.host.segment(slot_a, 1)[3][12:16], far(c1, 4))
+        self.assertEqual(self.host.call('h_release', slot_b), 0)
+        for name in (b'DLLA', b'DLLB', b'DLLC'):
+            self.assertNotEqual(self.host.call('h_find', name, C.byref(slot_c)), 0)
+        self.assertBaseline()
+
     def test_review_1025_program_without_stack_segment(self):
         """#7: a program with SS 0 loads (structure as f5-19a) but has no
         task entry registers; never an index of segment -1."""

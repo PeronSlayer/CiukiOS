@@ -31,6 +31,9 @@ class DiagnosticTests(unittest.TestCase):
             for line in ('Win16 fault','16-bit module: NOTEPAD, segment 1','General protection fault (selector 0782)',
                          'CS:IP 008F:1234  SS:SP 0097:FFFE  DS 009F  ES 0000','AX 5F03','Last call: USER.107','Group 3, generation 2'):
                 self.assertIn(line,text)
+            # review 1442: the captured SS:SP dwords, unreadable ones as ????????.
+            self.assertEqual(text.split('Stack (SS:SP):')[1].split()[:8],
+                             ['DEADBEEF','????????','0BADF00D']+['????????']*5)
             self.assertIn('PASS native crash text rotation',result.stdout)
             files=sorted(Path(native).iterdir());self.assertEqual(len(files),8)
             texts=[f.read_text() for f in files]
