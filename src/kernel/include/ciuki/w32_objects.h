@@ -3,6 +3,8 @@
 #ifndef CIUKI_W32_OBJECTS_H
 #define CIUKI_W32_OBJECTS_H
 #include <ciuki/w32_transport.h>
+#include <ciuki/arch.h>
+#include <ciuki/w32_win16.h>
 #include <ciuki/win32.h>
 #include <ciuki/ledger.h>
 #include <ciuki/w32_diagnostics.h>
@@ -38,7 +40,28 @@ struct w32_process {
     bool closing, gui, input_idle;
     bool service_pending; /* accepted client retired: server must drain its hangup */
     uint64_t launch_feedback_until; /* monotonic ms; zero after presentation/idle */
+    /* f5-19b P6: group ledger reference (members only), the host record (the
+     * group's Win16 host only) and the attached flag (a PE child the host
+     * spawned with W32_SPAWN_WIN16_ATTACH: it dies with an abnormal host end). */
+    struct w16_group *w16_group;
+    struct w16_host *w16_host;
+    bool w16_attached;
 };
+/* f5-19b P1: one LDT per Win16 host, 16-bit descriptors only. */
+struct w16_host {
+    uint64_t *ldt;              /* capacity entries, kernel memory charged to the host */
+    uint8_t *allocated;         /* one byte per entry: 1 allocated */
+    uint32_t capacity, generation, allocated_count;
+    struct w16_dos_session *dos;
+};
+uint32_t w32_win16_dos_call(struct proc_thread *,struct ciuki_w32_win16_dos_args *);
+void w32_win16_dos_cleanup(struct process *);
+/* f5-19b P6: kernel-private group ledger entry. */
+struct w16_group {
+    uint32_t id, generation, host_pid, members, attached;
+    bool dying, used;
+};
+
 struct w32_apc_node {
     struct w32_apc_node *next;
     uint32_t routine, argument, low, high;
@@ -183,4 +206,27 @@ void w32_log(const char *, ...);
 void w32_refusal_queue(struct process *, uint32_t, const char *, uint32_t);
 bool w32_refuse_image_name(struct process *, const char *);
 int w32_diagnostic_image(struct process *,uint32_t,uint32_t);
+/* f5-19b (win16.c): the Win16 host's LDT and RUN operations, the trap and
+ * resume rules, the scheduler's LDT choice, launch classification and the
+ * group ledger (win16-subsystem-contract.md P1, P6). */
+struct ciuki_file;
+uint32_t w32_ldt_call(struct proc_thread *, struct ciuki_w32_ldt_args *);
+uint32_t w32_win16_call(struct proc_thread *, struct ciuki_w32_win16_args *, struct trap_frame *, bool *replaced);
+bool w32_win16_trap(struct trap_frame *, uint32_t cr2); /* ring-3 trap of a thread in RUN or with an LDT CS */
+void w32_win16_resume(struct trap_frame *);    /* frame re-check before every return to a 16-bit frame */
+void w32_win16_thread_created(struct proc_thread *); /* task.w16_host for a new host thread */
+const void *w32_win16_ldt(const struct task *, unsigned *entries); /* scheduler hook (dosvm_task_switch) */
+bool w32_win16_thread_limit(const struct process *); /* true: no more threads for this host */
+void w32_win16_process_init(struct process *);    /* membership from the spawner (P6) */
+void w32_win16_process_cleanup(struct process *); /* ledger and LDT teardown */
+/* Eight dwords at SS:SP of a Win16 host's 16-bit stack (LDT translated). */
+void w32_win16_stack_words(struct process *p, uint16_t ss, uint32_t sp, uint32_t stack[8], uint32_t *valid);
+void w32_win16_crash_report(struct proc_thread *t, const void *record, uint32_t bytes, uint32_t code, uint32_t ip,
+                            uint32_t address, const uint32_t registers[9], const uint32_t stack[8], uint32_t valid);
+bool w32_win16_attach(struct process *child, struct process *parent); /* host-private spawn flag */
+enum w32_win16_class { W32_W16_CLASS_PE = 1, W32_W16_CLASS_NE_WINDOWS, W32_W16_CLASS_REFUSED };
+int w32_win16_classify(const struct ciuki_file *, const char **rule);
+int w32_win16_host_prepare(struct process *, const char **check); /* group, host record, arena */
+bool w32_win16_member(const struct process *);
+bool w32_win16_host(const struct process *);
 #endif

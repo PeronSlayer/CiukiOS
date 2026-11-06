@@ -908,6 +908,8 @@ def win32_payloads(folder=None):
     require(any(d["name"] == "ntdll.dll" for d in store["dlls"]), "missing builtin ntdll")
     binary=struct.pack("<II", 1, len(store["dlls"]))
     sources={"/System/Win32/builtin-store.json": manifest,
+             "/System/Win16/win16host.exe": folder / "win16/win16host.exe",
+             "/System/Win16/win16host.json": folder / "win16/win16host.json",
              "/System/Win32/is5boot.exe": folder / "is5boot.exe",
              "/system/licenses/IS5-blast.txt": ROOT / "sdk/win32/is5boot/blast-LICENSE.txt",
              "/System/Win32/SHIMS.INI": ROOT / "assets/win32/SHIMS.INI",
@@ -977,7 +979,7 @@ def win32_payloads(folder=None):
     # installers and GetFontData; installed faces share this writable folder.
     native_fonts,_=font_payloads()
     sources.update({"/WINDOWS/FONTS/"+Path(name).name:source for name,source in native_fonts.items() if name.endswith(".ttf")})
-    return sources, {"/WINDOWS", "/WINDOWS/COMMAND", "/WINDOWS/SYSTEM", "/WINDOWS/SYSTEM32", "/WINDOWS/TEMP", "/WINDOWS/FONTS", "/WINDOWS/Desktop", "/WINDOWS/Start Menu", "/WINDOWS/Start Menu/Programs", "/WINDOWS/Start Menu/Programs/StartUp", "/WINDOWS/Application Data", "/Program Files", "/Program Files/Common Files", "/Documents", "/WINDOWS/CRASH", "/System", "/system/licenses", "/System/Win32", "/System/Win32/Fixtures"}, {
+    return sources, {"/WINDOWS", "/WINDOWS/COMMAND", "/System/Win16", "/WINDOWS/SYSTEM", "/WINDOWS/SYSTEM32", "/WINDOWS/TEMP", "/WINDOWS/FONTS", "/WINDOWS/Desktop", "/WINDOWS/Start Menu", "/WINDOWS/Start Menu/Programs", "/WINDOWS/Start Menu/Programs/StartUp", "/WINDOWS/Application Data", "/Program Files", "/Program Files/Common Files", "/Documents", "/WINDOWS/CRASH", "/System", "/system/licenses", "/System/Win32", "/System/Win32/Fixtures"}, {
         "manifest_sha256": sha256(manifest), "builtins": store["dlls"],
         "msvcrt_policy": store.get("msvcrt_policy")}
 

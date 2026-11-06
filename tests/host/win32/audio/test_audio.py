@@ -68,7 +68,7 @@ class Audio(unittest.TestCase):
         self.__class__.pe_store=out
         store=json.loads(manifest.read_text())
         export_sets={d['name']:{name for e in census.inspect((out/d['path']).read_bytes())['exports'] for name in e['names']} for d in store['dlls']}
-        self.assertTrue({'CiukiAudioNotify','CiukiCaptureCreate','CiukiCaptureEnumerate'}
+        self.assertTrue({'CiukiAudioNotify','CiukiCaptureCreate','CiukiCaptureEnumerate','CiukiAudioCallbackDrained'}
                         <= export_sets['winmm.dll'])
         for dll in ('dsound.dll','winmm.dll'):
             if dll=='dsound.dll':

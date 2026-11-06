@@ -172,11 +172,29 @@ void wa_deliver(const struct wa_event *e) {
     ((fn)t)(e->handle, e->message, e->callback.instance, e->p1, e->p2);
   }
 }
+static uintptr_t dispatch_instance;
+static uint32_t dispatch_active;
 static void dispatch(void *o, const struct wa_event *e) {
-  (void)o; /* release around foreign code; callbacks may reenter */
+    (void)o; /* release around foreign code; callbacks may reenter */
+  dispatch_instance=e->callback.instance;
+  dispatch_active=1;
   LeaveCriticalSection(&guard);
   wa_deliver(e);
   EnterCriticalSection(&guard);
+  dispatch_active=0;
+}
+/* A nonblocking per-client barrier. After reset/close or successful
+ * unprepare, the caller may retire callback cookies/header storage only
+ * when neither the queue nor a fetched foreign callback references it.
+ * The single WinMM worker changes these fields under the audio guard. */
+BOOL W32API CiukiAudioCallbackDrained(uintptr_t instance) {
+  CiukiAudioLock();
+  BOOL drained=!(dispatch_active && dispatch_instance==instance);
+  for(unsigned i=0;drained && i<engine.callback_count;i++)
+    if(engine.events[(engine.callback_head+i)%WA_CALLBACKS].callback.instance==instance)
+      drained=0;
+  CiukiAudioUnlock();
+  return drained;
 }
 static void init(void) {
   uint32_t expected = 0;

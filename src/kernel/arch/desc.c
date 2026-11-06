@@ -117,16 +117,22 @@ void arch_vga_extension_trap(bool seq_extension, bool gc_extension)
  * while an LDT is loaded: the running VM's memory starts at linear 0. */
 static const void *ldt_base;
 static unsigned ldt_count;
-void arch_ldt_load(const void *base, unsigned entries)
+/* f5-19b: a DPMI client's LDT comes with the bimodal BIOS selector 40h (F3
+ * amendment); a Win16 host's LDT does not: there selector 40h stays null and
+ * the runtime serves __0040H from its synthetic BIOS data (execution-abi.md,
+ * Win16 amendment). */
+static bool ldt_bios;
+static void ldt_install(const void *base, unsigned entries, bool bios)
 {
     if (!entries)
         base = 0;
-    if (base == ldt_base && entries == ldt_count)
+    if (base == ldt_base && entries == ldt_count && (!base || bios == ldt_bios))
         return;
     uint16_t selector = 0;
     if (base) {
         set_gdt(ARCH_LDT_GDT_INDEX, (uint32_t)base, entries * 8 - 1, 0x82, 0x00);
-        set_gdt(ARCH_BIOS_GDT_INDEX, ARCH_BIOS_DATA_BASE, ARCH_BIOS_DATA_LIMIT, ARCH_BIOS_DATA_ACCESS, 0x00);
+        if (bios) set_gdt(ARCH_BIOS_GDT_INDEX, ARCH_BIOS_DATA_BASE, ARCH_BIOS_DATA_LIMIT, ARCH_BIOS_DATA_ACCESS, 0x00);
+        else memset(&gdt[ARCH_BIOS_GDT_INDEX], 0, sizeof(gdt[0]));
         selector = SEL_LDT;
     }
     __asm__ volatile("lldt %0" :: "r"(selector) : "memory");
@@ -136,7 +142,10 @@ void arch_ldt_load(const void *base, unsigned entries)
     }
     ldt_base = base;
     ldt_count = entries;
+    ldt_bios = bios && base;
 }
+void arch_ldt_load(const void *base, unsigned entries) { ldt_install(base, entries, true); }
+void arch_ldt_load_plain(const void *base, unsigned entries) { ldt_install(base, entries, false); }
 
 /* VM-local DPMI watchpoints (Intel SDM Vol. 3B 17.2): local enables only,
  * never kernel addresses (validated by the DPMI host). */

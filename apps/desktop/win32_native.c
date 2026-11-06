@@ -73,7 +73,7 @@ static void fault_poll(struct desktop *d)
     struct ciuki_w32_report_args a={.header={1,sizeof(a),W32_REPORT,0},.action=W32_REPORT_NEXT,
         .buffer=(uint32_t)(uintptr_t)&f,.bytes=sizeof(f)};
     if(desk_w32_record(&a,sizeof(a))||!a.result)return;
-    if(f.kind==W32_REPORT_CRASH||f.kind==W32_REPORT_NATIVE_FAULT){
+    if(f.kind==W32_REPORT_CRASH||f.kind==W32_REPORT_NATIVE_FAULT||f.kind==W32_REPORT_WIN16_FAULT){
         struct ciuki_w32_fault *copy=malloc(sizeof(*copy));
         if(copy){*copy=f;pthread_t thread;if(pthread_create(&thread,NULL,crash_disk_worker,copy)){free(copy);fprintf(stderr,"[win32] warning check=crash-file-worker\n");}else pthread_detach(thread);}
         else fprintf(stderr,"[win32] warning check=crash-file-allocation\n");

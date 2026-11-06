@@ -277,7 +277,9 @@ static LRESULT send(HWND h, UINT m, WPARAM wp, LPARAM lp, UINT flags,
       return u32_fail(1460);
     }
     UINT saved = u32_suspend();
+    const struct u32_wait_hooks *hooks = u32_block_begin();
     u32_backend.pause(1);
+    u32_block_end(hooks);
     u32_resume(saved);
   }
   if (m == WM_GETTEXT && bytes) {
@@ -589,7 +591,9 @@ DWORD W32API MsgWaitForMultipleObjectsEx(DWORD n, const HANDLE *handles,
         .reserved = (flags & MWMO_INPUTAVAILABLE ? 0 : W32_WAIT_NEW_INPUT) |
                     (check_only ? 0 : u32_desktop.disconnected ? W32_WAIT_SESSION : W32_WAIT_SERVICES)};
     UINT saved = u32_suspend();
+    const struct u32_wait_hooks *hooks = a.timeout ? u32_block_begin() : 0;
     int32_t status = u32_backend.call(&a, sizeof(a));
+    u32_block_end(hooks);
     u32_resume(saved);
     if (status || a.error) {
       u32_fail(a.error ? a.error : 87);

@@ -3706,6 +3706,12 @@ void desk_w32_fault_dialog(struct desktop *d,const struct ciuki_w32_fault *f)
         }
         desk_shell_notice_dialog(d,"Windows program error",text,DU_DLG_ICON_ERROR,1,f->pid,0,details);return;
     }
+    if(f->kind==W32_REPORT_WIN16_FAULT){
+        /* f5-19b: a 16-bit Windows program; Windows 3.1/9x wording, 16-bit registers in Details. */
+        snprintf(text,sizeof(text),"%.63s has performed an illegal operation and will be shut down.",f->exe);
+        if(desk_win16_fault_text(f,details,sizeof(details))<0)snprintf(details,sizeof(details),"Details are not available.");
+        desk_shell_notice_dialog(d,"Windows program error",text,DU_DLG_ICON_ERROR,1,f->pid,0,details);return;
+    }
     if(f->kind==W32_REPORT_NATIVE_FAULT){
         /* G13: Windows 9x wording for a native program's fault; the program is already shut down. */
         char title[64];snprintf(title,sizeof(title),"%.40s",f->exe);

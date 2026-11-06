@@ -31,6 +31,10 @@ extern void v86_leave(uint32_t) __attribute__((noreturn));
 extern int audio_vm_attach(struct dosvm_key) __attribute__((weak));
 extern void audio_vm_detach(struct dosvm_key) __attribute__((weak));
 extern void audio_vm_kick(void) __attribute__((weak));
+/* f5-19b P1: the Win16 host LDT of a host thread (proc/win32/win16.c). */
+extern const void *w32_win16_ldt(const struct task *, unsigned *) __attribute__((weak));
+/* Weak: host harnesses of the DOS VM provide arch_ldt_load only. */
+extern void arch_ldt_load_plain(const void *, unsigned) __attribute__((weak));
 static struct dosvm *slots;
 _Static_assert(_Alignof(struct dosvm) <= PAGE_SIZE, "DOS VM slot backing alignment");
 /* fx-lowmem: 808 target pages formerly occupied the 16 MiB boot map.
@@ -1256,7 +1260,12 @@ void dosvm_task_switch(const struct task *t)
         arch_ldt_load(v->dpmi.ldt, DPMI_LDT_ENTRIES);
         arch_debug_load(address, v->dpmi.dr7);
     } else {
-        arch_ldt_load(0, 0);
+        /* f5-19b P1: a thread of a Win16 host gets the host LDT; everything
+         * else a null LDTR (execution-abi.md, Win16 amendment). */
+        unsigned entries = 0;
+        const void *ldt = w32_win16_ldt ? w32_win16_ldt(t, &entries) : 0;
+        if (ldt && arch_ldt_load_plain) arch_ldt_load_plain(ldt, entries);   /* selector 40h stays null */
+        else arch_ldt_load(ldt, entries);
         arch_debug_load((const uint32_t[4]){0}, 0);
     }
 }

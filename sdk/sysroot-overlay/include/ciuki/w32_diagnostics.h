@@ -25,7 +25,19 @@ struct ciuki_w32_compat_args {
  * record, never an action: a native (ELF) program was shut down by a
  * processor fault. */
 enum w32_report_action { W32_REPORT_CRASH=1, W32_REPORT_REFUSE,
-    W32_REPORT_NEXT, W32_REPORT_CLOSE, W32_REPORT_REASON, W32_REPORT_NATIVE_FAULT };
+    W32_REPORT_NEXT, W32_REPORT_CLOSE, W32_REPORT_REASON, W32_REPORT_NATIVE_FAULT,
+    W32_REPORT_WIN16_FAULT };
+/* W32_REPORT_WIN16_FAULT (f5-19b P6/f5-16) is both an action and a kind.
+ * As an action, the Win16 host reports a 16-bit fault it decided to end the
+ * group for (buffer = struct ciuki_w32_win16_fault, context = the 16-bit
+ * registers); the kernel fills group and generation. As the `kind` of a
+ * W32_REPORT_NEXT record (kernel-named faults and host reports alike):
+ * code = vector | error code << 8, eip = (E)IP, offset = fault address,
+ * registers = EAX EBX ECX EDX ESI EDI EBP ESP EFLAGS (full width: USE32
+ * frames, f5-19e), stack = dwords at
+ * SS:SP, exe = program name, and `module` carries the 64-byte struct
+ * ciuki_w32_win16_fault of <ciuki/w32_win16.h> (CS, IP, SS, SP, DS, ES, NE
+ * module, segment, last thunk, group id and generation) byte for byte. */
 /* W32_REFUSE_WIN16 (fx-autorun) is queued only by the kernel's spawn
  * admission, for a 16-bit Windows (NE) program other than an InstallShield 5
  * setup stub; user-mode W32_REPORT_REFUSE stays limited to codes 1..7. */

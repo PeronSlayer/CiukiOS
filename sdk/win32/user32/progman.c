@@ -166,8 +166,10 @@ BOOL u32_progman_message(HWND h,UINT m,WPARAM wp,LPARAM lp,LRESULT *result)
         if(!server){u32_progman_rpc(W32R_PROGMAN_CLOSE,r.key,"","",&r,0,0);return 0;}
         raw[i].server=server;raw[i].client=(HWND)wp;raw[i].id=r.key;raw[i].used=u32_ticks();
         ATOM sa=atom_add(service),ta=atom_add(topic);
+        if(!sa || !ta){if(sa)atom_delete(sa);if(ta)atom_delete(ta);raw_close(i);return 0;}
         SendMessageA((HWND)wp,0x3e4,(WPARAM)server,(LPARAM)((DWORD)sa|((DWORD)ta<<16)));
-        atom_delete(sa);atom_delete(ta);*result=0;return 1;
+        /* WM_DDE_ACK transfers these atom references to the receiver. */
+        *result=0;return 1;
     }
     UINT i;for(i=0;i<16;i++)if(raw[i].server==h && raw[i].client==(HWND)wp)break;
     if(i==16)return 0;

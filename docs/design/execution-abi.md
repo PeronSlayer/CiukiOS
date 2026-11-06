@@ -1914,6 +1914,24 @@ in, and LDTR is null for every other task; F2's TLS descriptor stays at
 index 7. The F0 protection probe now expects a nine-entry GDT, LDTR null and
 index 8 not present outside a DPMI worker.
 
+**[F5] Win16 amendment (2026-11-06, f5-19b).** The null branch of
+`dosvm_task_switch` is replaced by one rule: a DOS VM worker with an active
+DPMI client gets its VM LDT and watchpoints (unchanged); a thread of a Win16
+host (`task.w16_host`, set when the kernel creates the host at an NE launch,
+P6) gets the host's LDT at GDT index 10 through `w32_win16_ldt`; every
+other task gets a null LDTR. The sentence "LDTR is null for every other
+task" above and in the selector 40h amendment reads with that exception.
+Selector 40h (index 8) stays null for a Win16 host: the Win16 runtime serves
+`__0040H` from its own read-only synthetic BIOS data area (P3). The host's
+LDT is created by `W32_LDT` CREATE (loaded at once for the calling thread,
+at the next switch for the others) and freed with the host process after its
+last thread exits. A Win16 host may hold `W32_WIN16_THREADS_MAX` (32)
+threads instead of `CIUKI_PROCESS_THREAD_MAX`; the ring-3 trap path takes a
+thread running 16-bit code inside `W32_WIN16` RUN before the native IRQ and
+INT 80h branches (`trap.c`), and `W32_SPAWN_WIN16_ATTACH` (kernel32-private,
+honoured only for the host) attaches a PE child to the host's group so that
+an abnormal host end terminates it. Records: the operations table below.
+
 **[F3] Selector 40h amendment (2026-10-25).** GDT index 8, selector 40h,
 is now the running VM's BIOS data area for its DPMI clients (base 400h,
 limit FFFFh, DPL 3 writable data: the "bimodal" selector 40h Windows
@@ -2756,6 +2774,8 @@ words. The regular transport still pins/copies its request before effects.
 | Operation | Bytes | Meaning |
 | --- | ---: | --- |
 | `W32_COMPAT` (`0x10d`) | 48 | action 1 hashes a readable original snapshot into 65 ASCII SHA-256 bytes and returns PE timestamp, image size and file size; action 2 copies the 800-byte shim settings exactly once before EXE/DLL callbacks. |
+| `W32_LDT` (`0x10f`) | 40 | f5-19b P1: the Win16 host's LDT. Accepted only from the Win16 host of a group (otherwise `W32_STATUS_ACCESS_DENIED`, error 5). Action 1 CREATE (capacity 16–8,192, once per host, else error 183); 2 ALLOC the lowest free contiguous run of 1–256 entries, not present (error 8 when none); 3 FREE an allocated run (6 for an unallocated entry); 4 SET a raw 16-bit descriptor checked by `sdk/win16/rt/desc16.h` (S=1, DPL 3, data or non-conforming code, D/B=0 → error 50, L=0, non-empty extent inside [`CIUKI_W32_LOW`, `CIUKI_W32_APP_LIMIT`) mapped with read, plus write for writable data; P=0 stores a placeholder); 5 GET the words. Selectors are `(index << 3) | 7`. |
+| `W32_WIN16` (`0x110`) | 92 | f5-19b P1: the blocking RUN call (action 1). The frame is validated against the live LDT (CS present non-conforming 16-bit code with EIP inside the limit; SS present writable 16-bit data with SP inside; DS/ES/FS/GS null or loadable, RPL 3; EFLAGS = (in & 40DD5h) \| 202h), the caller's flat frame is saved in the thread (one slot) and the thread returns to user mode in the 16-bit frame. Physical IRQs, #NM and resolved page faults resume the 16-bit code; every other trap ends RUN with `event` 1 (CPU exception: `vector`, `error_code`, `address` = CR2 for #PF), 2 (INT 80h, never a syscall) or 3 (a frame made invalid by an LDT change, re-checked before every return to 16-bit code), written into the record with the 16-bit state, and the flat frame comes back with EAX = 0. A failed copy-out, an LDT CS outside RUN or a GDT CS inside RUN terminates the host (`win16-run-copy-out`, `win16-outside-run`, `win16-flat-transfer`). |
 | `W32_REPORT` (`0x10e`) | 48 | action 1 submits exception code/context; action 2 submits a refusal enum/error/module; action 3 copies the next 224-byte fault to the authorized native desktop; action 4 closes its crashed PID using the retained exception exit code; action 5 tags the calling Win32 process for virtual restart. |
 
 Report actions 3/4 require the live delegated desktop PID; ordinary native

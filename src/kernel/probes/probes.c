@@ -438,8 +438,10 @@ static int probe_protection(void)
                         ((uint32_t)tls[4] << 16) | ((uint32_t)tls[7] << 24);
     /* f3-04 DOS VM LDT slot (index 10 since the selector 40h amendment) and
      * the DPMI BIOS data slot (index 8, selector 40h): outside a DPMI worker
-     * both are null and LDTR is 0 (execution-abi.md). fx-irqstack: the
-     * ESPFIX stack, index 11, is the last entry. */
+     * and outside a Win16 host thread (f5-19b: index 10 then holds the host
+     * LDT, index 8 stays null) both are null and LDTR is 0
+     * (execution-abi.md). fx-irqstack: the ESPFIX stack, index 11, is the
+     * last entry. The probe runs on a kernel task: neither applies. */
     const uint8_t *ldt_slot = (const uint8_t *)(uintptr_t)(gdtr.base + ARCH_LDT_GDT_INDEX * 8);
     const uint8_t *bios_slot = (const uint8_t *)(uintptr_t)(gdtr.base + ARCH_BIOS_GDT_INDEX * 8);
     uint16_t ldtr;

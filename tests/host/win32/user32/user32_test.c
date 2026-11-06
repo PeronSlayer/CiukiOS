@@ -52,6 +52,8 @@ DWORD W32API GetLastError(void) { return errors[ui_kernel_current()]; }
 void W32API SetLastError(DWORD n) { errors[ui_kernel_current()] = n; }
 DWORD W32API GetCurrentThreadId(void) { return ui_kernel_tid(); }
 DWORD W32API GetCurrentProcessId(void) { return ui_kernel_pid(); }
+/* fx-bc-pr gdi32 spool records stamp submission times; this fixture has no kernel32 clock. */
+__attribute__((weak)) void W32API GetSystemTime(SYSTEMTIME *out) { memset(out,0,sizeof(*out)); }
 DWORD W32API GetTickCount(void) { return ui_kernel_ticks(); }
 static int g23_files_enabled,g23_temporary,g23_flush_failure,g23_rename_failure;
 static BOOL message_drive_held, use_appearance_snapshot;
@@ -73,9 +75,11 @@ static DWORD cursor_fixture_bytes;
 static int g18_snapshot_fds[8];
 static unsigned g18_snapshot_closes,g18_snapshot_maps,g18_snapshot_unmaps;
 static int g18_snapshot(const char *);
+extern int host_app_file(unsigned,uintptr_t,uintptr_t,uintptr_t,uintptr_t,uintptr_t *) __attribute__((weak));
 HANDLE W32API CreateFileA(const char *name, DWORD access, DWORD share,
                           SECURITY_ATTRIBUTES *security, DWORD creation,
                           DWORD flags, HANDLE template) {
+  uintptr_t app_result;if(host_app_file && host_app_file(1,(uintptr_t)name,access,creation,0,&app_result))return (HANDLE)app_result;
   message_file_requests++; CHECK(!message_drive_held);
   if(cursor_fixture && !strcmp(name,"a.ani")) return (HANDLE)0x733;
   if(g23_files_enabled && !strcmp(name,"C:\\system\\settings\\desktop.cfg")) return (HANDLE)0x731;
@@ -94,12 +98,14 @@ HANDLE W32API CreateFileA(const char *name, DWORD access, DWORD share,
   return K32_INVALID;
 }
 DWORD W32API GetFileSize(HANDLE h,DWORD *high) {
+  uintptr_t result;if(host_app_file && host_app_file(3,(uintptr_t)h,(uintptr_t)high,0,0,&result))return (DWORD)result;
   if(high)*high=0;
   if(cursor_fixture && (uintptr_t)h==0x733) return cursor_fixture_bytes;
   (void)h;return ~0u;
 }
 BOOL W32API ReadFile(HANDLE h, void *data, DWORD bytes, DWORD *count,
                      OVERLAPPED *o) {
+  uintptr_t result;if(host_app_file && host_app_file(2,(uintptr_t)h,(uintptr_t)data,bytes,(uintptr_t)count,&result))return (BOOL)result;
   message_file_requests++; CHECK(!message_drive_held);
   if(cursor_fixture && (uintptr_t)h==0x733) {
     DWORD n=cursor_fixture_bytes<bytes ? cursor_fixture_bytes : bytes;
@@ -117,6 +123,7 @@ BOOL W32API ReadFile(HANDLE h, void *data, DWORD bytes, DWORD *count,
   return 0;
 }
 BOOL W32API CloseHandle(HANDLE h) {
+  uintptr_t result;if(host_app_file && host_app_file(6,(uintptr_t)h,0,0,0,&result))return (BOOL)result;
   (void)h;
   return 1;
 }
@@ -125,12 +132,15 @@ __attribute__((weak)) BOOL W32API WriteFile(HANDLE h, const void *data,
                                             DWORD bytes, DWORD *written,
                                             OVERLAPPED *o) {
   (void)o;
+  uintptr_t result;if(host_app_file && host_app_file(5,(uintptr_t)h,(uintptr_t)data,bytes,(uintptr_t)written,&result))return (BOOL)result;
   return host_appearance_write(h, data, bytes, written);
 }
 __attribute__((weak)) BOOL W32API FlushFileBuffers(HANDLE h) {
+  uintptr_t result;if(host_app_file && host_app_file(7,(uintptr_t)h,0,0,0,&result))return (BOOL)result;
   return host_appearance_flush(h);
 }
 __attribute__((weak)) BOOL W32API DeleteFileA(const char *name) {
+  uintptr_t result;if(host_app_file && host_app_file(8,(uintptr_t)name,0,0,0,&result))return (BOOL)result;
   if (g23_files_enabled &&
       !strcmp(name, "C:\\system\\settings\\desktop.cfg.appearance.tmp") &&
       g23_temporary) {
@@ -953,6 +963,43 @@ static void test_desktop_close(void) {
   CHECK(!IsWindow(h) && !close_acks(before, wire));
   puts("PASS T23 desktop close is SC_CLOSE: an SC_CLOSE-ignoring window survives and declines, grayed Close declines at once, enabled Close destroys");
 }
+/* f5-19b (Win16 contract P2): the wait hooks run at the two blocking sites
+ * only, always with the USER lock released (token before USER lock), in
+ * matched pairs; with no table USER behaves as before. */
+static unsigned hook_before, hook_after, hook_depth;
+static void hook_block_before(void) {
+  CHECK(u32_suspend() == 0);                 /* the USER lock is not held here */
+  CHECK(hook_depth == 0);
+  hook_depth++; hook_before++;
+}
+static void hook_block_after(void) {
+  CHECK(u32_suspend() == 0);                 /* nor here: taken back after the hook */
+  CHECK(hook_depth == 1);
+  hook_depth--; hook_after++;
+}
+static void test_win16_wait_hooks(void) {
+  static const struct u32_wait_hooks hooks = {1, hook_block_before, hook_block_after};
+  static const struct u32_wait_hooks wrong = {2, hook_block_before, hook_block_after};
+  uintptr_t result = 0;
+  CiukiUserSetWaitHooks(&wrong);
+  CHECK(MsgWaitForMultipleObjectsEx(0, 0, 2, QS_POSTMESSAGE, 0) == W32_WAIT_TIMEOUT);
+  CHECK(hook_before == 0);                   /* an unknown table version is ignored */
+  CiukiUserSetWaitHooks(&hooks);
+  CHECK(MsgWaitForMultipleObjectsEx(0, 0, 0, QS_POSTMESSAGE, 0) == W32_WAIT_TIMEOUT);
+  CHECK(hook_before == 0);                   /* a poll does not block: no yield */
+  CHECK(MsgWaitForMultipleObjectsEx(0, 0, 5, QS_POSTMESSAGE, 0) == W32_WAIT_TIMEOUT);
+  CHECK(hook_before >= 1 && hook_after == hook_before && !hook_depth);
+  unsigned waits = hook_before;
+  CHECK(!SendMessageTimeoutA(windows[1], WM_USER + 4, 0, 0, 0, 3, &result) &&
+        GetLastError() == 1460);
+  CHECK(hook_before > waits && hook_after == hook_before && !hook_depth); /* the reply pause */
+  CiukiUserSetWaitHooks(0);
+  unsigned total = hook_before;
+  CHECK(MsgWaitForMultipleObjectsEx(0, 0, 5, QS_POSTMESSAGE, 0) == W32_WAIT_TIMEOUT);
+  CHECK(!SendMessageTimeoutA(windows[1], WM_USER + 4, 0, 0, 0, 3, &result));
+  CHECK(hook_before == total);
+  printf("TRACE f5-19b wait hooks: waits=%u sends=%u lock-order=token-before-USER\n", waits, total - waits);
+}
 static void test_send(void) {
   ui_kernel_schedule(schedule_peer);
   traces = 0;
@@ -977,6 +1024,7 @@ static void test_send(void) {
   uintptr_t result = 0;
   CHECK(!SendMessageTimeoutA(windows[1], WM_USER + 4, 0, 0, 0, 3, &result) &&
         GetLastError() == 1460);
+  test_win16_wait_hooks();
   CHECK(SendNotifyMessageA(windows[1], WM_USER + 5, 0, 0));
   ui_kernel_switch(1);
   MSG m;
@@ -4340,6 +4388,17 @@ static void test_raw_association_dde(void) {
   puts("PASS FM-25 raw DDE: original WNDPROC INITIATE/EXECUTE/ACK/TERMINATE, copied cross-process payloads, server-local ANSI/Unicode HGLOBAL, refusal and timeout cleanup");
 }
 
+#ifndef U32_TEST_EXTERNAL_MODULES
+extern void app16_shell_fs(struct ws_fs *) __attribute__((weak));
+void host_app_shell_init(const char *root) {
+  static char programs[1024],windows[1024];struct ws_fs fs;if(app16_shell_fs)app16_shell_fs(&fs);else ws_posix_fs(&fs);
+  snprintf(programs,sizeof(programs),"%s/C/WINDOWS/Start Menu/Programs",root);
+  snprintf(windows,sizeof(windows),"%s/C/WINDOWS",root);
+  struct ws_config config={programs,windows};server.shell=ws_create(&fs,&config,&server);CHECK(server.shell);
+  server.shell_call=ws_call;server.shell_exit=ws_exit;
+}
+void host_app_shell_done(void) {ws_destroy(server.shell);server.shell=0;server.shell_call=0;server.shell_exit=0;}
+#endif
 static void run(void) {
   puts("STEP init");
   ui_kernel_init();
@@ -4354,6 +4413,12 @@ static void run(void) {
                                 ui_kernel_tid,  ui_kernel_pid, ui_kernel_ticks,
                                 surface,        drop,          ui_kernel_pause};
   u32_set_backend(&backend);
+  extern void test_w16apps(void) __attribute__((weak));
+  if(test_w16apps) {
+    host_modules=1;u32_set_gdi(0);test_w16apps();wr_destroy(&server);
+    for(unsigned i=0;i<2;i++){char path[256];snprintf(path,sizeof(path),"%s/SERVICE.CRS.%u",dir,i);unlink(path);}
+    rmdir(dir);ui_kernel_finish();puts("PASS production Win16 application fixture");return;
+  }
   test_input_idle();
   u32_set_gdi(&test_gdi);
   WNDCLASSA cls = {.style = 8,
@@ -4447,6 +4512,9 @@ static void run(void) {
   test_display();
   test_quake3();
   test_production_gdi();
+  /* Optional adapter replay shares the production USER/GDI transports. */
+  extern void test_w16ui(void) __attribute__((weak));
+  if (test_w16ui) test_w16ui();
 #ifdef U32_TEST_GL
   test_gl_failure();
 #endif

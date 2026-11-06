@@ -1030,7 +1030,18 @@ REFUSED sector-offset-overflow
 FILE segment-32bit.ne
 SHA256 0f77558d1b440dadb1c9c4dc31f6c86f64e03989249da7a777f60e5b47278e16
 SIZE 1088
-REFUSED segment-32bit-unsupported
+FORMAT NE i386-compatible-16 EXE
+TARGET Windows EXPECTED 030a LINKER 5.1
+FLAGS 0002 LOAD-POLICY segment-32bit-unsupported
+STARTUP {"autodata": 2, "cs": 1, "heap": 16, "ip": 0, "sp": 32, "ss": 2, "stack": 16}
+EXPORT {"flags": 1, "kind": "fixed", "names": ["Main"], "offset": 0, "ordinal": 1, "segment": 1}
+SEGMENT {"allocation": 32, "file_offset": 1024, "flags": 8256, "initialized_size": 32, "reloc_count": 0, "sector": 64, "stored_size": 32}
+SEGMENT {"allocation": 64, "file_offset": 1056, "flags": 65, "initialized_size": 16, "reloc_count": 0, "sector": 66, "stored_size": 16}
+NAME {"nonresident": false, "ordinal": 0, "text": "FIXTURE"}
+NAME {"nonresident": false, "ordinal": 1, "text": "Main"}
+NAME {"nonresident": true, "ordinal": 0, "text": "Synthetic NE"}
+DYNAMIC not-observed (original engine and child traces still required)
+EVIDENCE static-host-only; no NE execution
 
 FILE segment-count-limit.ne
 SHA256 c3a1f0ea9aede35c2beedc2d2940e239a6d4e559e9c90035cf0368a572248be8

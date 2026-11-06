@@ -1,0 +1,250 @@
+/* Private Win16 host bridge interface, not a kernel/wire ABI.
+ * SPDX-License-Identifier: MIT */
+#ifndef CIUKI_WIN16_UI_INTERNAL_H
+#define CIUKI_WIN16_UI_INTERNAL_H
+#include "records.h"
+#include <stddef.h>
+#include <w32/controls.h>
+
+enum w16ui_handle_kind {
+    W16UI_WINDOW = 1, W16UI_MENU, W16UI_DC, W16UI_GDI, W16UI_INSTANCE,
+    W16UI_ICON, W16UI_CURSOR, W16UI_TASK, W16UI_GLOBAL,
+    W16UI_WAVEOUT, W16UI_WAVEIN, W16UI_MIDIOUT, W16UI_MM_TIMER, W16UI_MMIO, W16UI_MIDIIN
+};
+enum w16ui_class {
+    W16UI_UNKNOWN, W16UI_SCALAR, W16UI_HANDLE, W16UI_REPACK,
+    W16UI_POINTER, W16UI_RETAINED, W16UI_CALLBACK, W16UI_TRANSFER,
+    W16UI_DROP, W16UI_PRIVATE
+};
+enum w16ui_record {
+    W16UI_POINT, W16UI_RECT, W16UI_MSG, W16UI_WNDCLASS, W16UI_CREATE,
+    W16UI_PAINT, W16UI_WINDOWPOS, W16UI_DRAWITEM, W16UI_MEASUREITEM,
+    W16UI_DELETEITEM, W16UI_COMPAREITEM, W16UI_MINMAX, W16UI_MDICREATE
+};
+enum w16ui_control {
+    W16UI_BUTTON, W16UI_STATIC, W16UI_EDIT, W16UI_LISTBOX, W16UI_COMBOBOX,
+    W16UI_SCROLLBAR, W16UI_COMBOLBOX,
+    W16UI_CONTROLS
+};
+enum w16ui_procedure_kind { W16UI_PROC_WINDOW, W16UI_PROC_DIALOG, W16UI_PROC_TIMER, W16UI_PROC_WORDBREAK, W16UI_PROC_ABORT };
+enum { W16UI_HANDLES = 2048, W16UI_CALLBACKS = 512, W16UI_DEPTH = 32,
+       W16UI_COPY_LIMIT = 65536, W16UI_INVALID_HANDLE = 6,
+       W16UI_BAD_POINTER = 487, W16UI_SYNC_ONLY = 1159,
+       W16UI_UNSUPPORTED = 50, W16UI_NO_MEMORY = 8 };
+
+struct w16ui_handle {
+    uintptr_t native;
+    uint32_t owner;
+    uint16_t kind;
+    uint16_t used;
+};
+struct w16ui_callback {
+    uint32_t farproc;
+    uintptr_t native;
+    uint32_t owner;
+    uint16_t instance;
+    uint16_t used;
+    uint16_t procedure_kind;
+};
+struct w16ui_message;
+struct w16ui_call;
+struct w16ui;
+struct w16ui_dialog_state {
+    struct w16ui_dialog_state *previous;
+    uint32_t guest;
+    void *native;
+    int (*sync)(struct w16ui *,struct w16ui_dialog_state *,int);
+    struct w16ui_dialog_state *next_retained;
+    uintptr_t window;
+};
+struct w16ui_resource_scope {
+    struct w16ui_resource_scope *previous;
+    const uint8_t *bytes;
+    uint32_t size;
+};
+/* read/write validate selectors, limits AND page permissions each time.
+ * Allocations never expose a host pointer to a guest. Callback create must
+ * produce an executable ANSI thunk on the task's owning worker. A NULL hook
+ * is a named failure, never a fake-success implementation. The runtime
+ * supplies these hooks over P9; temporary buffers stay live across reentry. */
+struct w16ui_ops {
+    int (*read)(void *, uint32_t, void *, uint32_t);
+    int (*write)(void *, uint32_t, const void *, uint32_t);
+    void *(*allocate)(void *, uint32_t);
+    void (*release)(void *, void *);
+    int (*callback)(void *, uint32_t, uint16_t, uintptr_t *);
+    void (*revoke)(void *, uintptr_t);
+    void (*diagnostic)(void *, const char *, uint32_t);
+    uint32_t (*window_style)(void *, uintptr_t);
+    uintptr_t (*resolve)(void *, const char *, const char *);
+    int (*stub16)(void *, uintptr_t, uint32_t *);
+    void (*free_stub16)(void *, uint32_t);
+    void (*yield)(void *);
+    int (*control_text_length)(void *, uintptr_t, unsigned, unsigned);
+    int (*queue_size)(void *, unsigned);
+    int (*temporary)(void *, uint32_t, uint32_t *);
+    void (*free_temporary)(void *, uint32_t);
+    int (*enter16)(void *, uint32_t, uint16_t, const struct w16ui_message *, uint32_t *);
+    int (*resource)(void *, uint16_t, uint16_t, uint32_t, const uint8_t **, uint32_t *);
+    int (*identity32)(void *, unsigned, uint16_t, uintptr_t *);
+    int (*identity16)(void *, unsigned, uintptr_t, uint16_t *);
+    /* Huge buffers are validated against ONE allocated selector run. */
+    int (*huge_read)(void *, uint32_t, void *, uint32_t);
+    int (*huge_write)(void *, uint32_t, const void *, uint32_t);
+    int (*edit_handle)(void *, uintptr_t, int, uint16_t *);
+    int (*transfer)(void *, struct w16ui_call *, struct w16ui_message *, int);
+    int (*toolhelp)(void *, unsigned, const uint32_t *, uint32_t *);
+    int (*file_resource)(void *,const char *,unsigned,unsigned,const uint8_t **,uint32_t *);
+    uint32_t (*extent)(void *,uint32_t);
+    int (*global_lock)(void *,uint16_t,uint32_t *,uint32_t *);
+    void (*global_unlock)(void *,uint16_t);
+    int (*callback_typed)(void *,uint32_t,uint16_t,unsigned,uintptr_t *);
+    int (*enter16_typed)(void *,uint32_t,uint16_t,unsigned,const struct w16ui_message *,uint32_t *);
+    int (*kernel)(void *,unsigned,const uint32_t *,uint32_t *);
+    /* Custom Pascal words in source push order, for non-window callbacks. */
+    int (*invoke_words)(void *,uint32_t,uint16_t,const uint16_t *,unsigned,unsigned,uint32_t *);
+    int (*post_allowed)(void *,uintptr_t);
+    /* Wakes the owning runtime worker; it must call multimedia_poll under
+     * the group token before returning to RUN. Never enters guest code here. */
+    int (*wake16)(void *,uint16_t);
+    int (*file_image)(void *,const char *,const uint8_t **,uint32_t *);
+    int (*escaping)(void *);
+    int (*named_resource)(void *,uint16_t,const char *,uint32_t,const uint8_t **,uint32_t *);
+    int (*poll)(void *);
+};
+#define W16UI_WAKE_MESSAGE 0x7ff0u
+#define W16UI_WAKE_PARAM 0x57313601u
+struct w16ui {
+    struct {char name[256],menu[256];uint16_t atom,instance,menu_id;} class_menus[64];
+    struct {uintptr_t native,sender,peer;uint16_t guest;uint8_t live;} dde_execute[64];
+    struct w16ui_ops ops;
+    void *opaque;
+    struct w16ui_handle handles[W16UI_HANDLES];
+    struct w16ui_callback callbacks[W16UI_CALLBACKS];
+    uintptr_t controls[W16UI_CONTROLS];
+    uint32_t owner;
+    uint32_t group_handles;
+    uint32_t error;
+    uint32_t depth;
+    uint32_t dying;
+    uint32_t copies;
+    const char *reason;
+    struct w16ui_dialog_state *dialog;
+    struct w16ui_resource_scope *resource_scope;
+    struct w16ui_multimedia *multimedia;
+    struct w16ui_mmio *mmio;
+    struct w16ui_dialog_state *retained_dialogs;
+};
+struct w16ui_message {
+    uint16_t hwnd;
+    uint16_t message;
+    uint16_t wparam;
+    uint32_t lparam;
+};
+struct w16ui_call {
+    HWND hwnd;
+    UINT message;
+    WPARAM wparam;
+    LPARAM lparam;
+};
+struct w16ui_export {
+    const char *module;
+    const char *name;
+    const char *arguments;
+    uint16_t ordinal;
+    uint16_t stack_bytes;
+    char result;
+    const char *backend;
+};
+/* Exactly one begin/finish per synchronous call, also on backend failure.
+ * Caller-owned scope allows nested callbacks without shared scratch data. */
+struct w16ui_scope {
+    struct w16ui_call call;
+    struct w16ui_message original;
+    void *blocks[16];
+    uint32_t block_count;
+    uint32_t copied;
+    uint32_t copy_limit;
+    uint32_t copy_far;
+    uint32_t copy_bytes;
+    uint32_t record;
+    uint32_t active;
+    uint32_t result_kind;
+    uint32_t nccalc_pos;
+    void *primary;
+    struct {uintptr_t handle;uint8_t *bytes;uint32_t size;} native_globals[2];
+    uint32_t native_global_count;
+    uintptr_t native_global_unlock;
+    uintptr_t native_global_free;
+};
+void w16ui_init(struct w16ui *, const struct w16ui_ops *, void *, uint32_t);
+int w16ui_fail(struct w16ui *, uint32_t, const char *);
+int w16ui_handle32(struct w16ui *, unsigned, uint16_t, uintptr_t *);
+int w16ui_handle16(struct w16ui *, unsigned, uintptr_t, uint16_t *);
+int w16ui_forget(struct w16ui *, unsigned, uint16_t);
+int w16ui_callback32(struct w16ui *, uint32_t, uint16_t, uintptr_t *);
+int w16ui_callback32_as(struct w16ui *,uint32_t,uint16_t,unsigned,uintptr_t *);
+int w16ui_callback16(struct w16ui *, uintptr_t, uint32_t *);
+void w16ui_shutdown(struct w16ui *);
+unsigned w16ui_message_class(uint16_t);
+uint16_t w16ui_control32(const struct w16ui *, uintptr_t, uint16_t);
+uint16_t w16ui_control16(uint16_t);
+uint32_t w16ui_record_size16(unsigned);
+uint32_t w16ui_record_size32(unsigned);
+int w16ui_record32(struct w16ui *, unsigned, const void *, void *);
+int w16ui_record16(struct w16ui *, unsigned, const void *, void *);
+int w16ui_begin(struct w16ui *, struct w16ui_scope *, const struct w16ui_message *, uintptr_t, int);
+int w16ui_finish(struct w16ui *, struct w16ui_scope *, intptr_t, uint32_t *);
+void w16ui_cancel(struct w16ui *, struct w16ui_scope *);
+int w16ui_send(struct w16ui *, const struct w16ui_message *, WNDPROC, int, uint32_t *);
+int w16ui_dispatch(struct w16ui *, const struct w16_msg *, uint32_t *);
+int w16ui_bind_controls(struct w16ui *);
+int w16ui_pack16(struct w16ui *, const struct w16ui_call *, struct w16ui_message *);
+int w16ui_call16(struct w16ui *, uint32_t, uint16_t, const struct w16ui_call *, intptr_t *);
+int w16ui_call16_as(struct w16ui *,uint32_t,uint16_t,unsigned,const struct w16ui_call *,intptr_t *);
+void *w16ui_scope_block(struct w16ui *, struct w16ui_scope *, uint32_t);
+void *w16ui_scope_string(struct w16ui *, struct w16ui_scope *, uint32_t, int);
+const struct w16ui_export *w16ui_exports(uint32_t *);
+const struct w16ui_export *w16ui_find_export(const char *, unsigned, const char *);
+int w16ui_export_call(struct w16ui *, const struct w16ui_export *, uint32_t, uint32_t *);
+int w16ui_special(struct w16ui *, const struct w16ui_export *, const uint32_t *, struct w16ui_scope *, uintptr_t *);
+int w16ui_resource_export(struct w16ui *,const struct w16ui_export *,const uint32_t *,struct w16ui_scope *,uintptr_t *);
+int w16ui_gdi_export(struct w16ui *,const struct w16ui_export *,const uint32_t *,struct w16ui_scope *,uintptr_t *);
+int w16ui_gdi_extra(struct w16ui *,const struct w16ui_export *,const uint32_t *,struct w16ui_scope *,uintptr_t *);
+int w16ui_dialog_export(struct w16ui *,const struct w16ui_export *,const uint32_t *,struct w16ui_scope *,uintptr_t *);
+int w16ui_print_export(struct w16ui *,uint32_t,struct w16ui_scope *,uintptr_t *);
+int w16ui_find_dialog(struct w16ui *,unsigned,uint32_t,uintptr_t *);
+int w16ui_modeless_collect(struct w16ui *);
+int w16ui_modeless_stop(struct w16ui *);
+int w16ui_version_export(struct w16ui *,const struct w16ui_export *,const uint32_t *,struct w16ui_scope *,uintptr_t *);
+int w16ui_image_export(struct w16ui *,const struct w16ui_export *,const uint32_t *,struct w16ui_scope *,uintptr_t *);
+int w16ui_kernel_export(struct w16ui *,const struct w16ui_export *,const uint32_t *,struct w16ui_scope *,uintptr_t *);
+int w16ui_shell_export(struct w16ui *,const struct w16ui_export *,const uint32_t *,struct w16ui_scope *,uintptr_t *);
+int w16ui_multimedia_export(struct w16ui *,const struct w16ui_export *,const uint32_t *,struct w16ui_scope *,uintptr_t *);
+int w16ui_multimedia_poll(struct w16ui *);
+/* Stop/reset producers, then call release only after the runtime has joined
+ * native workers. Late native entries must still see the revoked ledger. */
+int w16ui_multimedia_stop(struct w16ui *);
+int w16ui_multimedia_release(struct w16ui *);
+int w16ui_multimedia_retire_task(struct w16ui *,uint16_t);
+int w16ui_multimedia_extra(struct w16ui *,const struct w16ui_export *,const uint32_t *,struct w16ui_scope *,uintptr_t *);
+int w16ui_mmio_stop(struct w16ui *);
+int w16ui_mmio_retire_task(struct w16ui *,uint16_t);
+int w16ui_read(struct w16ui *,uint32_t,void *,uint32_t);
+int w16ui_write(struct w16ui *,uint32_t,const void *,uint32_t);
+int w16ui_read_huge(struct w16ui *,uint32_t,void *,uint32_t);
+int w16ui_write_huge(struct w16ui *,uint32_t,const void *,uint32_t);
+int w16ui_version_query(const uint8_t *,uint32_t,const char *,uint32_t *,uint16_t *);
+int w16ui_version_ansi(const uint8_t *,uint32_t,uint8_t *,uint32_t,uint32_t *);
+int w16ui_ne_resource(const uint8_t *,uint32_t,unsigned,unsigned,const uint8_t **,uint32_t *);
+int w16ui_dialog_template(const uint8_t *,uint32_t,uint8_t *,uint32_t,uint32_t *);
+int w16ui_menu_template(const uint8_t *,uint32_t,uint8_t *,uint32_t,uint32_t *);
+int w16ui_template_handle(struct w16ui *,struct w16ui_scope *,uint16_t,uint32_t,int,uintptr_t *);
+int w16ui_get_message(struct w16ui *, uint32_t, uint16_t, uint16_t, uint16_t, unsigned, int, void (*)(void *), int *);
+int w16ui_wsprintf(struct w16ui *,const uint32_t *,struct w16ui_scope *,uintptr_t *);
+int w16ui_dde32(struct w16ui *,const struct w16ui_message *,struct w16ui_call *);
+int w16ui_dde16(struct w16ui *,const struct w16ui_call *,struct w16ui_message *);
+void w16ui_dde_finish(struct w16ui *,const struct w16ui_call *);
+void w16ui_dde_shutdown(struct w16ui *);
+void w16ui_dde_dequeue(struct w16ui *,const struct w16ui_call *);
+#endif

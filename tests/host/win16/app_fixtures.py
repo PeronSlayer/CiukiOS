@@ -1,0 +1,87 @@
+import os, json, struct, subprocess, hashlib, shutil
+from pathlib import Path
+ROOT=Path(__file__).resolve().parents[3]
+OUT=ROOT/"build/host/win16/apps"
+def env():
+    OUT.mkdir(parents=True,exist_ok=True)
+    return dict(os.environ,TMPDIR=str(OUT))
+def watcom():
+    """Open Watcom 1.9 Win16 compiler pieces, extracted once from the pinned
+    installer (build/downloads/openwatcom, or the main checkout's) into
+    build/tools/ow19-win16. Returns None when the installer is absent."""
+    tools = ROOT / 'build/tools/ow19-win16'
+    if (tools / 'binl/wcl').exists() and (tools / 'lib286/win/clibs.lib').exists():
+        return tools
+    for base in (ROOT, ROOT.parent / 'CiukiOS'):
+        installer = base / 'build/downloads/openwatcom/open-watcom-c-linux-1.9'
+        if installer.exists():
+            break
+    else:
+        return None
+    tools.mkdir(parents=True, exist_ok=True)
+    subprocess.run(['nice', '-n', '19', 'unzip', '-q', '-o', str(installer), 'binl/wcc', 'binl/wcl', 'binl/wlink',
+                    'binl/wrc', 'binl/*.lnk', 'h/*', 'lib286/*', '-x', 'h/os2/*', 'h/nt/*', 'h/os21x/*',
+                    'lib286/os2/*'], cwd=tools, check=True, timeout=300)
+    for tool in (tools / 'binl').iterdir():
+        tool.chmod(0o755)
+    return tools
+
+
+APPS = ROOT / 'tests/host/win16/apps'
+
+
+def build_app(tools, name, libs=(), rc=None):
+    """Builds tests/host/win16/apps/<name>.c as a small-model Windows 3.x NE
+    (exported procedures with Windows prologs, -zW) and binds its .rc."""
+    out = OUT / 'apps'
+    out.mkdir(parents=True, exist_ok=True)
+    exe = out / f'{name}.exe'
+    environment = dict(env(), WATCOM=str(tools), INCLUDE=f"{tools / 'h'}:{tools / 'h/win'}",
+                       PATH=f"{tools / 'binl'}:{os.environ['PATH']}")
+    subprocess.run(['nice', '-n', '19', str(tools / 'binl/wcl'), '-q', '-bt=windows', '-l=windows', '-ms', '-0', '-zW',
+                    f'-i={APPS}', f'-fe={exe}', str(APPS / f'{name}.c'), *libs], cwd=out, env=environment,
+                   check=True, timeout=120)
+    if rc:
+        subprocess.run(['nice', '-n', '19', str(tools / 'binl/wrc'), '-q', '-bt=windows', f'-i={APPS}',
+                        f"-i={tools / 'h/win'}", str(APPS / rc), str(exe)], cwd=out, env=environment,
+                       check=True, timeout=120)
+    return exe
+
+
+def import_names(tools):
+    """(module, ordinal) <-> name from the IMPDEF records of Watcom's Win16
+    import libraries: an independent source for the fixtures' API names."""
+    by_ordinal, by_name = {}, {}
+    for lib in sorted((tools / 'lib286/win').glob('*.lib')):
+        data, at = lib.read_bytes(), 0
+        while (at := data.find(b'\xa0\x01', at)) >= 0:
+            if at >= 4 and data[at-4] == 0x88 and data[at+2]:
+                j = at + 3
+                name = data[j+1:j+1+data[j]].decode('latin-1'); j += 1 + data[j]
+                module = data[j+1:j+1+data[j]].decode('latin-1').upper(); j += 1 + data[j]
+                ordinal = struct.unpack_from('<H', data, j)[0]
+                by_ordinal[(module, ordinal)] = name.upper()
+                by_name[f'{module}.{name.upper()}'] = f'{module}.{ordinal}'
+            at += 2
+    return by_ordinal, by_name
+
+
+def manifest():
+    return json.loads((APPS / 'fixtures.json').read_text())
+
+
+def build_all(tools):
+    spec = manifest()['fixtures']
+    prebuilt=os.environ.get('CIUKI_APP16_PREBUILT')
+    if prebuilt:
+        out=OUT/'apps';out.mkdir(parents=True,exist_ok=True);images={}
+        for name,f in spec.items():
+            for source,digest in f['source_sha256'].items():
+                assert hashlib.sha256((APPS/source).read_bytes()).hexdigest()==digest, source
+            source=Path(prebuilt)/(name+'.exe')
+            assert hashlib.sha256(source.read_bytes()).hexdigest()==f['ne_sha256'], name
+            images[name]=out/(name+'.exe');shutil.copyfile(source,images[name])
+        return images
+    return {name: build_app(tools, name, f.get('libs', ()), f.get('rc')) for name, f in spec.items()}
+
+

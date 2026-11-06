@@ -7,6 +7,10 @@
 #define W32_SYSTEM 0x10au
 #define W32_PROCESS 0x10bu
 #define W32_SNAPSHOT 0x10cu
+/* f5-19b P6: kernel32-private CreateProcess flag (the PROFILE_USER bit, no
+ * CiukiOS meaning otherwise): the child is attached to the caller's Win16
+ * group. Honoured only when the caller is the group's host. */
+#define W32_SPAWN_WIN16_ATTACH 0x10000000u
 enum w32_file_action {
   W32_F_OPEN = 1,
   W32_F_READ,

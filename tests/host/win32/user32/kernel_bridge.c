@@ -188,3 +188,12 @@ void ui_kernel_finish(void) {
   free(ram);
   puts("PASS USER production kernel queues and teardown");
 }
+
+/* This fixture creates no Win16 DOS session. */
+
+/* Win16 admission observes the same production queue used by GetMessage. */
+int ui_kernel_queue_count(uint32_t tid,uint32_t *count) {
+    struct ciuki_w32_message_args a={.action=W32_MSG_STATUS,.tid=tid};
+    if(w32_message_call(ui_threads[current_thread],&a) || a.error)return 0;
+    *count=a.token;return 1;
+}

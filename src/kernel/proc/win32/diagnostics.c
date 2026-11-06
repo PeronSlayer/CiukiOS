@@ -203,6 +203,19 @@ void w32_crash_capture(struct proc_thread *t,const struct ciuki_w32_context *c,u
         f.stack[0],f.stack[1],f.stack[2],f.stack[3],f.stack[4],f.stack[5],f.stack[6],f.stack[7]);
     s->dialog_queued=diag_enqueue(t->process,&f);
 }
+/* f5-19b P6/f5-16: the Win16 crash record (kind W32_REPORT_WIN16_FAULT,
+ * the 64-byte record in `module`); the host process ends as a crash, so the
+ * group ledger treats it as an abnormal host exit. */
+void w32_win16_crash_report(struct proc_thread *t,const void *record,uint32_t bytes,uint32_t code,uint32_t ip,uint32_t address,
+                            const uint32_t registers[9],const uint32_t stack[8],uint32_t valid){
+    struct w32_diagnostic_state *s=diag_state(t->process);if(!s||s->crashed||bytes!=64)return;
+    s->crashed=true;t->process->w32->exit_reason=W32_EXIT_CRASH;
+    struct ciuki_w32_fault f={.kind=W32_REPORT_WIN16_FAULT,.pid=t->process->pid,.tid=t->tid,.code=code,.eip=ip,.offset=address,.valid=valid};
+    memcpy(f.registers,registers,sizeof(f.registers));memcpy(f.stack,stack,sizeof(f.stack));
+    diag_name(f.exe,sizeof(f.exe),t->process->name);memcpy(f.module,record,64);
+    w32_log("[win32] win16 crash pid=%u tid=%u code=%08x ip=%04x address=%08x",f.pid,f.tid,code,ip,address);
+    s->dialog_queued=diag_enqueue(t->process,&f);
+}
 /* G13 (ER-1, SY-8): a native program killed by a processor fault goes to the
  * same desktop mailbox as a Win32 crash, so the desktop shows "has performed
  * an illegal operation" and writes the crash file (the Dr. Watson snapshot,
@@ -246,6 +259,26 @@ uint32_t w32_report_call(struct proc_thread *t,struct ciuki_w32_report_args *a){
         }return 0;
     }
     if(p->personality!=PROC_WIN32)return W32_STATUS_ACCESS_DENIED;
+    if(a->action==W32_REPORT_WIN16_FAULT){
+        if(!p->w32 || !p->w32->w16_host || !p->w32->w16_group)return W32_STATUS_ACCESS_DENIED;
+        struct ciuki_w32_win16_fault f;struct ciuki_w32_context c;
+        if(copy_from_user(&f,a->buffer,sizeof(f)) || copy_from_user(&c,a->context,sizeof(c)))return W32_STATUS_ACCESS_VIOLATION;
+        if(f.version!=1 || f.module[8] || f.thunk_module[8])return W32_STATUS_INVALID_PARAMETER;
+        /* Membership is kernel-owned. The host supplies only diagnostic
+         * module/thunk metadata, never an authority or a continuation. */
+        f.group=p->w32->w16_group->id;f.generation=p->w32->w16_group->generation;
+        w32_log("[win16] fault pid=%u tid=%u cs=%04x ip=%08x ss=%04x sp=%08x ds=%04x es=%04x module=%s segment=%u thunk=%s.%u group=%u gen=%u vector=%u error=%08x address=%08x",
+            p->pid,t->tid,f.cs,c.eip,f.ss,c.esp,f.ds,f.es,f.module,f.segment,f.thunk_module,f.thunk_ordinal,
+            f.group,f.generation,f.vector,f.error_code,f.address);
+        /* One record for kernel-named and host-reported Win16 faults: the
+         * desktop gets the 64-byte record and the 16-bit registers. */
+        /* Full width: a USE32 (f5-19e) frame needs EIP/ESP and 32-bit registers. */
+        uint32_t regs[9]={c.eax,c.ebx,c.ecx,c.edx,c.esi,c.edi,c.ebp,c.esp,c.eflags},stack[8]={0},valid=0;
+        w32_win16_stack_words(p,f.ss,c.esp,stack,&valid);
+        w32_win16_crash_report(t,&f,sizeof f,(f.vector&0xffu)|(f.error_code&0xffffffu)<<8,c.eip,f.address,regs,stack,valid);
+        p->raw_exit=(int)a->code;
+        return 0;
+    }
     if(a->action==W32_REPORT_REASON){if(a->code!=W32_EXIT_RESTART)return W32_STATUS_INVALID_PARAMETER;p->w32->exit_reason=a->code;return 0;}
     char module[64]={0};
     if(a->module){for(unsigned i=0;i<sizeof(module)-1;i++){if(a->module>UINT32_MAX-i||copy_from_user(module+i,a->module+i,1))return W32_STATUS_ACCESS_VIOLATION;if(!module[i])break;}}

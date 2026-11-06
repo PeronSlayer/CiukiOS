@@ -187,6 +187,10 @@ def build(out=None):
     (out/'fixtures').mkdir(exist_ok=True)
     for name in hashes:shutil.copyfile(fixture_source/name,out/'fixtures'/name)
     (out/'fixtures.json').write_text(json.dumps({'schema':1,'files':hashes},sort_keys=True,indent=2)+'\n')
+    # The NE launch choke point opens this executable; it is a process,
+    # outside the fixed-base builtin DLL store.
+    from scripts.win16 import host as win16host
+    win16host.build(out/'win16')
     return manifest
 
 if __name__=='__main__': print(build())

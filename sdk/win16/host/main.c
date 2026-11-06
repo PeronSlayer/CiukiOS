@@ -1,0 +1,309 @@
+/* CiukiOS PE32 executable host and real memory/thread/wait/RUN services.
+ * SPDX-License-Identifier: MIT */
+#include "host.h"
+#include <w32/shell.h>
+#include <w32/user_surface.h>
+#include <ciuki/w32_transport.h>
+#include <ciuki/w32_diagnostics.h>
+HANDLE W32API GetModuleHandleA(const char *);
+HANDLE W32API LoadLibraryA(const char *);
+void W32API ExitProcess(DWORD);
+DWORD W32API WaitForSingleObject(HANDLE,DWORD);
+BOOL W32API CloseHandle(HANDLE);
+int W32API WideCharToMultiByte(UINT,DWORD,const WCHAR *,int,char *,int,const char *,BOOL *);
+char *W32API GetEnvironmentStringsA(void);
+BOOL W32API FreeEnvironmentStringsA(char *);
+struct native_host {
+    struct w16_host host;
+    struct w16_gate gate;
+    HANDLE workers[W16_TASKS_MAX];
+    struct {struct native_host *host;unsigned task;} work[W16_TASKS_MAX];
+    struct {uint32_t tid,depth;} waits[W16_TASKS_MAX];
+    struct {char name[W16_MODULE_PATH];const uint8_t *bytes;uint32_t size;} files[W16_MODULES_MAX];
+    uint32_t file_count;
+    volatile uint32_t worker_count;
+    uint32_t primary_thread,primary_exit;
+    char application[W16_MODULE_PATH];
+    uint16_t dos_backing;
+    uint16_t dos_psp[W16_TASKS_MAX];
+};
+static struct native_host *active;
+static void import_trace(const char *kind,const char *module,unsigned ordinal,const char *name) {
+    char text[128];unsigned at=0;
+    if(name && *name)while(*name && at+1<sizeof(text))text[at++]=*name++;
+    else {
+        if(at+1<sizeof(text))text[at++]='#';
+        char digits[10];unsigned count=0;do{digits[count++]=(char)('0'+ordinal%10);ordinal/=10;}while(ordinal);
+        while(count && at+1<sizeof(text))text[at++]=digits[--count];
+    }
+    text[at]=0;w32_diag(kind,module,text);
+}
+static void trace(void *p,const char *module,unsigned ordinal,const char *name) {(void)p;import_trace("lookup",module,ordinal,name);}
+static void demand(void *p,const char *module,unsigned ordinal,const char *name,int ok) {(void)p;import_trace(ok?"lookup":"lookup-miss",module,ordinal,name);}
+static struct ciuki_w32_header header(uint32_t operation,uint32_t bytes) {
+    return (struct ciuki_w32_header){1,bytes,operation,0};
+}
+static uint32_t gate(uint32_t n,uintptr_t a,uint32_t b,uint32_t c) {
+    (void)c;if(n!=W16_SYS_W32)return 0xc000000du;
+    return (uint32_t)w32_ciuki_call((void *)a,b);
+}
+static int probe(void *p,uint32_t address,uint32_t bytes,int write) {
+    (void)p;
+    if(!bytes || address<CIUKI_W32_LOW || address>=CIUKI_W32_APP_LIMIT ||
+       bytes>CIUKI_W32_APP_LIMIT-address)return 0;
+    while(bytes) {
+        struct ciuki_w32_memory_info info;
+        if(VirtualQuery((void *)(uintptr_t)address,&info,sizeof(info))!=sizeof(info) || info.state!=0x1000 ||
+           info.protect&0x101u || (write && !(info.protect&0xccu)))return 0;
+        uint32_t available=info.region_size-(address-info.base);
+        if(!available)return 0;
+        if(available>=bytes)return 1;
+        address+=available;bytes-=available;
+    }
+    return 1;
+}
+static uint32_t commit(void *p,uint32_t bytes,uint32_t *linear) {
+    (void)p;void *at=VirtualAlloc(0,bytes,0x3000,0x40);
+    if(!at)return 8;*linear=(uint32_t)(uintptr_t)at;return 0;
+}
+static uint32_t commit_at(void *p,uint32_t linear,uint32_t bytes) {
+    (void)p;return VirtualAlloc((void *)(uintptr_t)linear,bytes,0x1000,0x40)?0:8;
+}
+static uint32_t release(void *p,uint32_t linear,uint32_t bytes) {
+    (void)p;
+    return VirtualFree((void *)(uintptr_t)linear,linear<W16_ARENA_END?bytes:0,linear<W16_ARENA_END?0x4000:0x8000)?0:87;
+}
+static uint8_t *pointer(void *p,uint32_t linear,uint32_t bytes) {
+    return probe(p,linear,bytes,0)?(uint8_t *)(uintptr_t)linear:0;
+}
+static void *allocate(void *p,uint32_t bytes){(void)p;return HeapAlloc(GetProcessHeap(),8,bytes);}
+static void deallocate(void *p,void *block){(void)p;HeapFree(GetProcessHeap(),0,block);}
+static const struct w16_memory_ops memory={commit,commit_at,release,pointer,allocate,deallocate};
+static uint32_t tid(void *p){(void)p;return (uint32_t)(uintptr_t)NtCurrentTeb()->ClientId.UniqueThread;}
+static void wait_word(void *p,volatile uint32_t *word,uint32_t value) {
+    (void)p;struct ciuki_w32_word_args a={.header=header(W32_WORD,sizeof(a)),.address=(uint32_t)(uintptr_t)word,.expected=value};
+    w32_ciuki_call(&a,sizeof(a));
+}
+static void wake_word(void *p,volatile uint32_t *word) {
+    (void)p;struct ciuki_w32_word_args a={.header=header(W32_WORD,sizeof(a)),.address=(uint32_t)(uintptr_t)word,.wake=1};
+    w32_ciuki_call(&a,sizeof(a));
+}
+static void nudge(void *p,uint32_t thread) {
+    (void)p;(void)PostThreadMessageA(thread,W16UI_WAKE_MESSAGE,W16UI_WAKE_PARAM,0);
+}
+static void ack_nudge(void *p) {
+    (void)p;MSG message;
+    while(PeekMessageA(&message,0,W16UI_WAKE_MESSAGE,W16UI_WAKE_MESSAGE,0) &&
+          !message.hwnd && message.wParam==W16UI_WAKE_PARAM && !message.lParam)
+        PeekMessageA(&message,0,W16UI_WAKE_MESSAGE,W16UI_WAKE_MESSAGE,1);
+}
+static void pause_cpu(void *p){(void)p;Sleep(0);}
+static uintptr_t resolve(void *p,const char *module,const char *name) {
+    (void)p;HANDLE library=GetModuleHandleA(module);if(!library)library=LoadLibraryA(module);
+    return library?(uintptr_t)GetProcAddress(library,name):0;
+}
+static int same(const char *a,const char *b){while(*a && w16_upper(*a)==w16_upper(*b)){a++;b++;}return !*a && !*b;}
+DWORD W32API SearchPathA(const char *,const char *,const char *,DWORD,char *,char **);
+DWORD W32API GetSystemDirectoryA(char *,DWORD);
+DWORD W32API GetWindowsDirectoryA(char *,DWORD);
+DWORD W32API GetEnvironmentVariableA(const char *,char *,DWORD);
+static uint32_t find_image(struct native_host *n,const char *name,char *resolved) {
+    const char *application=n->application;
+    if(n->host.binding.current) {
+        unsigned task=(unsigned)(n->host.binding.current-n->host.tasks);
+        if(task<W16_TASKS_MAX)application=n->host.loader.modules[n->host.state[task].slot].path;
+    }
+    /* Dependencies are opened before the new task is published. Its EXE
+     * already owns a LOADING module record with the resolved pathname. */
+    for(unsigned i=0;i<W16_MODULES_MAX;i++) {
+        struct w16_module *m=&n->host.loader.modules[i];
+        if(m->state==W16_MOD_LOADING && !m->library)application=m->path;
+    }
+    char directory[W16_MODULE_PATH];unsigned length=0,end=0;
+    while(application[length] && length+1<sizeof(directory)) {
+        directory[length]=application[length];if(directory[length]=='/' || directory[length]=='\\')end=length+1;length++;
+    }
+    directory[end]=0;
+    uint32_t found=end?SearchPathA(directory,name,".DLL",W16_MODULE_PATH,resolved,0):0;
+    if(!found)found=SearchPathA(".",name,".DLL",W16_MODULE_PATH,resolved,0);
+    uint32_t size;
+    if(!found && (size=GetSystemDirectoryA(directory,sizeof(directory))) && size<sizeof(directory))
+        found=SearchPathA(directory,name,".DLL",W16_MODULE_PATH,resolved,0);
+    if(!found && (size=GetWindowsDirectoryA(directory,sizeof(directory))) && size<sizeof(directory))
+        found=SearchPathA(directory,name,".DLL",W16_MODULE_PATH,resolved,0);
+    if(!found && (size=GetEnvironmentVariableA("PATH",0,0)) && size<=32768) {
+        char *path=HeapAlloc(GetProcessHeap(),0,size);
+        if(path) {
+            uint32_t copied=GetEnvironmentVariableA("PATH",path,size);
+            if(copied && copied<size)found=SearchPathA(path,name,".DLL",W16_MODULE_PATH,resolved,0);
+            HeapFree(GetProcessHeap(),0,path);
+        }
+    }
+    return found;
+}
+static uint32_t open_image(void *p,const char *name,const uint8_t **bytes,uint32_t *size,char *path,uint32_t capacity) {
+    struct native_host *n=p;char resolved[W16_MODULE_PATH];
+    /* Use the guest's application directory, never the PE host directory. */
+    uint32_t length=find_image(n,name,resolved);
+    if(!length)return 126;
+    if(length>=sizeof(resolved) || length+1>capacity)return 87;
+    for(unsigned i=0;i<n->file_count;i++)if(same(resolved,n->files[i].name)) {
+        *bytes=n->files[i].bytes;*size=n->files[i].size;w16_copy(path,n->files[i].name,length+1);return 0;
+    }
+    if(n->file_count==W16_MODULES_MAX) {
+        for(unsigned i=0;i<n->file_count;) {
+            int live=0;for(unsigned j=0;j<W16_MODULES_MAX;j++)
+                if(n->host.loader.modules[j].state && n->host.loader.modules[j].bytes==n->files[i].bytes)live=1;
+            if(live){i++;continue;}
+            VirtualFree((void *)n->files[i].bytes,0,0x8000);
+            n->files[i]=n->files[--n->file_count];
+        }
+        if(n->file_count==W16_MODULES_MAX)return 8;
+    }
+    struct ciuki_w32_loader_args a={.header=header(W32_LOADER,sizeof(a)),.action=W32_LDR_OPEN,.path=(uint32_t)(uintptr_t)resolved};
+    if(w32_ciuki_call(&a,sizeof(a)))return 126;
+    unsigned slot=n->file_count++;w16_copy(n->files[slot].name,resolved,length+1);
+    n->files[slot].bytes=*bytes=(const uint8_t *)(uintptr_t)a.address;n->files[slot].size=*size=a.bytes;
+    w16_copy(path,resolved,length+1);return 0;
+}
+static int queue_count(void *p,uint32_t thread,uint32_t *count) {
+    (void)p;struct ciuki_w32_message_args a={.header=header(W32_MESSAGE,sizeof(a)),.action=W32_MSG_STATUS,.tid=thread};
+    if(w32_ciuki_call(&a,sizeof(a)) || a.error)return 0;
+    *count=a.token;return 1;
+}
+static uint32_t dos(void *p,struct w16_task *task,struct ciuki_w32_win16_args *frame) {
+    struct native_host *n=p;unsigned index=(unsigned)(task-n->host.tasks);
+    if(index>=W16_TASKS_MAX)return 87;
+    struct ciuki_w32_win16_dos_args a={.header=header(W32_WIN16_DOS,sizeof(a)),.psp=task->psp};
+    if(!frame) {
+        if(!n->dos_psp[index])return 0;
+        a.action=W32_W16_DOS_CLOSE;w32_ciuki_call(&a,sizeof(a));n->dos_psp[index]=0;return a.error;
+    }
+    if(!n->dos_psp[index]) {
+        if(!n->dos_backing) {
+            uint32_t error=w16_global_alloc(&n->host.globals,0,16384,0,&n->dos_backing);if(error)return error;
+        }
+        a.action=W32_W16_DOS_OPEN;a.backing=n->dos_backing;
+        if(w32_ciuki_call(&a,sizeof(a)))return 5;
+        if(a.error)return a.error;n->dos_psp[index]=task->psp;
+    }
+    a.action=W32_W16_DOS_CALL;a.backing=0;a.error=0;
+    a.ax=(uint16_t)frame->eax;a.bx=(uint16_t)frame->ebx;a.cx=(uint16_t)frame->ecx;a.dx=(uint16_t)frame->edx;
+    a.ds=frame->ds;a.es=frame->es;a.si=(uint16_t)frame->esi;a.di=(uint16_t)frame->edi;a.bp=(uint16_t)frame->ebp;a.flags=(uint16_t)frame->eflags;
+    if(w32_ciuki_call(&a,sizeof(a)))return 5;
+    if(a.error)return a.error;
+    frame->eax=(frame->eax&0xffff0000u)|a.ax;frame->ebx=(frame->ebx&0xffff0000u)|a.bx;
+    frame->ecx=(frame->ecx&0xffff0000u)|a.cx;frame->edx=(frame->edx&0xffff0000u)|a.dx;
+    frame->esi=(frame->esi&0xffff0000u)|a.si;frame->edi=(frame->edi&0xffff0000u)|a.di;
+    frame->ebp=(frame->ebp&0xffff0000u)|a.bp;frame->ds=a.ds;frame->es=a.es;
+    frame->eflags=(frame->eflags&~1u)|(a.flags&1u);return 0;
+}
+static void before_block(void) {
+    struct native_host *n=active;if(!n)return;uint32_t thread=tid(n);
+    for(unsigned i=0;i<W16_TASKS_MAX;i++)if(n->host.state[i].tid==thread) {
+        w16_host_before_wait(&n->host,&n->waits[i].depth);return;
+    }
+}
+static void after_block(void) {
+    struct native_host *n=active;if(!n)return;uint32_t thread=tid(n);
+    for(unsigned i=0;i<W16_TASKS_MAX;i++)if(n->host.state[i].tid==thread) {
+        uint32_t depth=n->waits[i].depth;n->waits[i].depth=0;w16_host_after_wait(&n->host,depth);
+        return;
+    }
+}
+static const struct u32_wait_hooks hooks={1,before_block,after_block};
+static DWORD W32API worker_main(void *p) {
+    /* The owner publishes tid and all task state before `start`. */
+    struct {struct native_host *host;unsigned task;} *work=p;
+    struct w16_host_state *s=&work->host->host.state[work->task];
+    while(!__atomic_load_n(&s->start,__ATOMIC_ACQUIRE))wait_word(work->host,&s->start,0);
+    struct native_host *n=work->host;
+    uint32_t error=w16_host_execute(&n->host,work->task);
+    if(error)ExitProcess(n->host.failure?0xc0000005u:error);
+    uint32_t result=s->exit_code;
+    if(tid(n)==n->primary_thread)n->primary_exit=result;
+    __atomic_sub_fetch(&n->worker_count,1,__ATOMIC_RELEASE);
+    wake_word(n,&n->worker_count);
+    return result;
+}
+static void reap(void *p,unsigned i) {
+    struct native_host *n=p;
+    if(n->workers[i]){WaitForSingleObject(n->workers[i],0xffffffffu);CloseHandle(n->workers[i]);n->workers[i]=0;}
+}
+static uint32_t worker(void *p,struct w16_host *h,unsigned i,uint32_t *thread) {
+    (void)h;struct native_host *n=p;n->work[i].host=n;n->work[i].task=i;
+    __atomic_add_fetch(&n->worker_count,1,__ATOMIC_RELAXED);
+    n->workers[i]=CreateThread(0,0,worker_main,&n->work[i],0,thread);
+    if(!n->workers[i]){__atomic_sub_fetch(&n->worker_count,1,__ATOMIC_RELEASE);return 8;}
+    if(!n->primary_thread)n->primary_thread=*thread;return 0;
+}
+static void fault(void *p,const struct ciuki_w32_win16_args *f,const char *name) {
+    struct native_host *n=p;
+    w32_diag("win16","runtime",name);
+    if(!f)return;
+    struct ciuki_w32_win16_fault fault={.version=1,.vector=f->vector,.error_code=f->error_code,.address=f->address,
+        .cs=f->cs,.ip=(uint16_t)f->eip,.ss=f->ss,.sp=(uint16_t)f->esp,.ds=f->ds,.es=f->es};
+    for(unsigned i=0;i<W16_MODULES_MAX;i++)if(n->host.loader.modules[i].state) {
+        const struct w16_module *m=&n->host.loader.modules[i];
+        for(unsigned s=0;s<m->image->segment_count;s++)if(m->seg_selector[s]==f->cs) {
+            w16_copy(fault.module,m->name,9);fault.segment=(uint8_t)(s+1);
+        }
+    }
+    int32_t stub=w16_stubs_lookup(&n->host.stubs,f->cs,(uint16_t)f->eip);
+    if(stub>0) {
+        const struct w16_export *e=n->host.stubs.entries[stub].export_entry;
+        unsigned i=0;while(e->module[i] && i<8){fault.thunk_module[i]=e->module[i];i++;}fault.thunk_ordinal=e->ordinal;
+    }
+    struct ciuki_w32_context context={.eax=f->eax,.ebx=f->ebx,.ecx=f->ecx,.edx=f->edx,.esi=f->esi,
+        .edi=f->edi,.ebp=f->ebp,.esp=f->esp,.eip=f->eip,.eflags=f->eflags};
+    struct ciuki_w32_report_args report={.header=header(W32_REPORT,sizeof(report)),.action=W32_REPORT_WIN16_FAULT,
+        .code=0xc0000005u,.context=(uint32_t)(uintptr_t)&context,.buffer=(uint32_t)(uintptr_t)&fault,.bytes=sizeof(fault)};
+    w32_ciuki_call(&report,sizeof(report));
+}
+static uint32_t launch_pe(void *p,const char *command,uint16_t show) {
+    (void)p;struct shell_startup startup={.size=sizeof(startup),.flags=1,.show=show};struct shell_process process;
+    char copy[512];unsigned n=0;while(command[n] && n+1<sizeof(copy)){copy[n]=command[n];n++;}copy[n]=0;
+    if(command[n])return 2;
+    if(!CreateProcessA(0,copy,0,0,0,0,0,0,&startup,&process))return GetLastError();
+    CloseHandle(process.thread);CloseHandle(process.process);return 33;
+}
+static int ansi(const UNICODE_STRING *text,char *out,unsigned capacity) {
+    if(text->Length/2>=capacity)return 0;
+    int n=WideCharToMultiByte(0,0,text->Buffer,text->Length/2,out,(int)capacity-1,0,0);
+    if(n<0 || (!n && text->Length))return 0;out[n]=0;return 1;
+}
+void W32API entry(void) {
+    struct native_host *n=HeapAlloc(GetProcessHeap(),8,sizeof(*n));if(!n)ExitProcess(8);
+    n->gate.gate=gate;
+    struct w16_host_ops ops={.tid=tid,.wait=wait_word,.wake=wake_word,.pause=pause_cpu,.resolve=resolve,.probe=probe,
+        .worker=worker,.queue_count=queue_count,.launch_pe=launch_pe,.fault=fault,.dos=dos,.trace=trace,.demand=demand,
+        .nudge=nudge,.ack_nudge=ack_nudge,.reap=reap};
+    uint32_t error=w16_host_init(&n->host,&ops,n,&memory,n,&w16_ldt_real_ops,&n->gate,&w16_run_real_ops,&n->gate,open_image,n);
+    if(error){fault(n,0,"win16-host-authority-or-initialization");ExitProcess(error);}
+    active=n;
+    uintptr_t hook=resolve(n,"user32.dll","CiukiUserSetWaitHooks");
+    if(!hook || !w16ui_bind_controls(&n->host.ui))ExitProcess(127);
+    ((void (W32API *)(const struct u32_wait_hooks *))hook)(&hooks);
+    struct w32_process_parameters *parameters=NtCurrentTeb()->ProcessEnvironmentBlock->ProcessParameters;
+    char path[W16_MODULE_PATH],command[512],resolved[W16_MODULE_PATH];
+    if(!ansi(&parameters->ImagePathName,path,sizeof(path)) || !ansi(&parameters->CommandLine,command,sizeof(command)))ExitProcess(87);
+    w16_copy(n->application,path,sizeof(path));
+    const char *tail=command;
+    if(*tail=='"'){tail++;while(*tail && *tail!='"')tail++;if(*tail)tail++;}
+    else while(*tail && *tail!=' ' && *tail!='\t')tail++;
+    while(*tail==' ' || *tail=='\t')tail++;
+    const uint8_t *bytes;uint32_t size;error=open_image(n,path,&bytes,&size,resolved,sizeof(resolved));
+    if(error)ExitProcess(error);
+    char *environment=GetEnvironmentStringsA();unsigned task;
+    error=w16_host_task(&n->host,bytes,size,path,tail,environment,(uint16_t)parameters->ShowWindowFlags,&task);
+    if(environment)FreeEnvironmentStringsA(environment);
+    if(error)ExitProcess(error);
+    uint32_t workers;
+    while((workers=__atomic_load_n(&n->worker_count,__ATOMIC_ACQUIRE)))wait_word(n,&n->worker_count,workers);
+    for(unsigned i=0;i<W16_TASKS_MAX;i++)reap(n,i);
+    uint32_t result=n->primary_exit;
+    ((void (W32API *)(const struct u32_wait_hooks *))hook)(0);active=0;
+    if(!w16_host_destroy(&n->host,0))ExitProcess(487);
+    for(unsigned i=0;i<n->file_count;i++)VirtualFree((void *)n->files[i].bytes,0,0x8000);
+    HeapFree(GetProcessHeap(),0,n);ExitProcess(result);
+}

@@ -65,34 +65,52 @@ void w32_thread_cleanup(struct proc_thread *t)
 
 /* Only the two IS5 stub operations are replaced; no Win16 code is run. */
 #include "is5boot.h"
-/* fx-autorun: a 16-bit Windows program (MZ with an "NE" header whose target
- * OS byte, NE+0x36, is 2) that the IS5 admission did not take. Windows 9x
- * runs it in its Win16 subsystem; CiukiOS has none yet (the Win16 subsystem
- * follows the 1.0 Beta), so the refusal names that instead of calling the
- * file an invalid Win32 application. Classification as Wine 10.0
- * server/mapping.c get_image_params (STATUS_INVALID_IMAGE_WIN_16). */
-static bool w32_win16_image(const struct ciuki_file *file) {
-    uint8_t dos[64],ne[64];
-    if(file->bytes<64 || file->read(file->cookie,0,dos,64) || is5_word(dos)!=0x5a4d)return false;
-    uint32_t h=is5_word(dos+60)|(uint32_t)is5_word(dos+62)<<16;
-    return h>=64 && h<=file->bytes && file->bytes-h>=64 && !file->read(file->cookie,h,ne,64) &&
-           is5_word(ne)==0x454e && ne[54]==2;
-}
+/* f5-19b P6: the single process-creation choke point classifies every MZ
+ * image (w32_win16_classify, f5-19a names). A Windows NE launched by a
+ * process outside any Win16 group starts the builtin host image with the NE
+ * as the process's retained snapshot (its image path stays the NE's, so the
+ * runtime opens it through W32_LOADER); the kernel marks the process as the
+ * host of a new group and reserves the arena before anything else is mapped.
+ * A launch by a member of a group is refused by name (error 50); a missing
+ * host image keeps today's Win16 refusal dialog (fx-autorun) by name. */
+#define W16_HOST_IMAGE "/System/Win16/win16host.exe"
 int w32_spawn(struct process *p, const struct ciuki_file *file, const struct proc_strings *s, uint64_t mask)
 {
     if (!s->argc || s->argc > 2) return -EINVAL;
     int bootstrap = is5_redirect(p, file, s, mask);
     if (bootstrap != 1) return bootstrap;
-    if (w32_win16_image(file)) {
-        klog("[win32] load check=win16-application error=193");
-        w32_refusal_queue(p,W32_REFUSE_WIN16,p->name,193);
+    const char *rule = 0;
+    int kind = w32_win16_classify(file, &rule);
+    if (kind == W32_W16_CLASS_REFUSED) {
+        klog("[win32] load check=%s error=193", rule);
+        w32_refusal_queue(p,W32_REFUSE_IMAGE,p->name,193);
         return -ENOEXEC;
     }
+    bool win16 = kind == W32_W16_CLASS_NE_WINDOWS;
+    struct ciuki_file host = {0};
+    const struct ciuki_file *image = file;
+    if (win16) {
+        struct process *parent = p->ppid ? proc_find(p->ppid) : 0;
+        if (parent && w32_win16_member(parent)) {
+            klog("[win32] load check=%s error=50 pid=%u by=%u", W32_WIN16_FAULT_MEMBER_LAUNCH, p->pid, parent->pid);
+            w32_refusal_queue(p,W32_REFUSE_WIN16,p->name,50);
+            return -ENOTSUP;
+        }
+        const struct ciuki_file_ops *ops = proc_get_file_ops();
+        int e = !ops ? -ENOENT : file_image_open_as ? file_image_open_as(p->cwd, p->subject, W16_HOST_IMAGE, false, &host) :
+            ops->open(p->cwd, W16_HOST_IMAGE, &host);
+        if (e) {
+            klog("[win32] load check=win16-host-missing error=193 image=%s", W16_HOST_IMAGE);
+            w32_refusal_queue(p,W32_REFUSE_WIN16,p->name,193);
+            return -ENOEXEC;
+        }
+        image = &host;
+    }
     uint32_t scratch = pmm_alloc();
-    if (!scratch) return -ENOMEM;
+    if (!scratch) { if (host.close) host.close(host.cookie); return -ENOMEM; }
     struct w32_image *im = P2V(scratch);
     _Static_assert(sizeof(*im) <= PAGE_SIZE, "PE metadata scratch");
-    int err = w32_pe_validate(file, im);
+    int err = w32_pe_validate(image, im);
     if (err) { klog("[win32] load check=%s error=193", im->failure ? im->failure : "read");
         w32_refusal_queue(p,im->failure&&(!strncmp(im->failure,"machine-not-i386",17)||!strncmp(im->failure,"unsupported-subsystem",21)||!strncmp(im->failure,"optional-magic-not-pe32",23)||!strncmp(im->failure,"unsupported-runtime",20))?W32_REFUSE_RUNTIME:W32_REFUSE_IMAGE,p->name,193);goto done; }
     /* fx-autorun: a DLL started as a program gets the same "not a valid
@@ -102,10 +120,15 @@ int w32_spawn(struct process *p, const struct ciuki_file *file, const struct pro
     p->personality = PROC_WIN32; p->memory->win32 = true;
     err = w32_process_init(p);
     if (err) goto done;
+    if (win16) {
+        const char *check = 0;
+        err = w32_win16_host_prepare(p, &check);
+        if (err) { klog("[win32] load pid=%u check=%s error=%u", p->pid, check, err == -ENOTSUP ? 50u : 8u); goto done; }
+    }
     p->w32->gui = im->subsystem == 2;
     err=w32_diagnostic_image(p,im->timestamp,im->bytes);if(err)goto done;
     p->w32_image = im->base; p->w32_stack_reserve = im->stack_reserve; p->w32_stack_commit = im->stack_commit;
-    err = w32_image_map(p, file, im, false);
+    err = w32_image_map(p, image, im, false);
     if (err) {klog("[win32] load check=image-address-range error=193");goto done;}
     const struct ciuki_file_ops *ops = proc_get_file_ops();
     struct ciuki_file loader = {0};
@@ -177,6 +200,7 @@ int w32_spawn(struct process *p, const struct ciuki_file *file, const struct pro
     }
 done:
     if (!err && p->w32) p->w32->launch_feedback_until = w32_now() + 5000;
+    if (host.close) host.close(host.cookie);
     pmm_free(scratch);
     return err;
 }

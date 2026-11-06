@@ -8,7 +8,7 @@ from scripts.win32 import user32
 ROOT=Path(__file__).resolve().parents[4]
 HERE=Path(__file__).resolve().parent
 
-def build_fixture(out, gl=False):
+def build_fixture(out, gl=False, extra_sources=(), extra_includes=(), extra_libraries=(), extra_flags=()):
     """Production USER, gdi32 and DirectDraw (native adapter included) with the
     fixture transports. Returns the ASan/UBSan binary."""
     from scripts.win32 import ddraw, gdi32
@@ -27,6 +27,8 @@ def build_fixture(out, gl=False):
         # GetProcAddress binding calls exports through the importer's own
         # prototype (DWORD gdi32 handles), exactly as the PE32 build does.
         '-fno-sanitize=function','-I'+str(ROOT/'src/kernel/include')]
+    flags += list(extra_flags)
+    flags += ['-I'+str(path) for path in extra_includes]
     if gl:
         flags += ['-DU32_TEST_GL','-Wno-unused-function','-I'+str(ROOT/'sdk/libgl/vendor/include')]
     bridge=out/'kernel.o'
@@ -38,6 +40,7 @@ def build_fixture(out, gl=False):
         ROOT/'sdk/win32/services/bytes.c',HERE/'user32_test.c',
         *[ROOT/'apps/w32srv'/n for n in ('registry.c','storage.c','directory.c','defaults.c','protocol.c','posix_io.c','progman.c','restart.c','shell_fs.c')]]
     rich_compiled=set()
+    sources += list(extra_sources)
     for i,source in enumerate(sources):
         obj=out/f'{i}.o';objects.append(obj)
         extra=['-DCIUKI_USER_RICH'] if source in user32.RICH_SOURCES and source not in rich_compiled else []
@@ -72,7 +75,7 @@ def build_fixture(out, gl=False):
     subprocess.run([*flags,'-no-pie','-Wl,--gc-sections',*map(str,objects),
         str(ROOT/'src/kernel/fs/path.c'),str(ROOT/'tests/host/proc/signal_legacy.c'),
         str(ROOT/'tests/host/proc/desktop_legacy.c'),*([str(gl_library),'-lm'] if gl else []),
-        '-pthread','-o',str(binary)],check=True)
+        *map(str,extra_libraries),'-pthread','-o',str(binary)],check=True)
     return binary
 
 def run_fixture(out,binary):

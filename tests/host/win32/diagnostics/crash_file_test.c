@@ -40,7 +40,7 @@ static int user_logs(void)
 }
 int main(int argc,char **argv){
     {int r=user_logs();if(r)return 10+r;}
-    if(argc!=2&&argc!=3)return 1;
+    if(argc<2||argc>4)return 1;
     struct ciuki_w32_fault f={.kind=W32_REPORT_CRASH,.code=0xc0000005,.eip=0x401234,.offset=0x1234,.valid=0x81};
     strcpy(f.exe,"fixture.exe");strcpy(f.module,"fixture.dll");f.stack[0]=0x12345678;f.stack[7]=0x87654321;
     for(unsigned i=0;i<12;i++){f.registers[0]=i;if(desk_w32_crash_store(argv[1],&f))return 2;}
@@ -60,13 +60,23 @@ int main(int argc,char **argv){
         if(desk_w32_crash_store_as(dir,NULL,&f)!=-EINVAL)return 24;
         puts("PASS profile log folder without the log service: WCRASHn.TXT");
     }
-    if(argc==3){
+    if(argc>=3){
         /* G13: native fault records share the rotation and the first line. */
         struct ciuki_w32_fault n={.kind=W32_REPORT_NATIVE_FAULT,.pid=7,.tid=9,.code=14u|6u<<8,.eip=0x401234,.offset=0x10,.valid=0x03};
         strcpy(n.exe,"crasher");n.registers[7]=0xbffffff0;n.stack[0]=0xdeadbeef;n.stack[1]=0x01020304;
         for(unsigned i=0;i<10;i++){n.pid=100+i;if(desk_w32_crash_store(argv[2],&n))return 3;}
         struct ciuki_w32_fault bad=n;bad.kind=W32_REPORT_REFUSE;if(!desk_w32_crash_store(argv[2],&bad))return 4;
         puts("PASS native crash text rotation");
+    }
+    if(argc==4){
+        /* f5-19b: the Win16 record (kind W32_REPORT_WIN16_FAULT, 64 bytes in module). */
+        struct ciuki_w32_fault w={.kind=W32_REPORT_WIN16_FAULT,.pid=42,.tid=43,.code=13u|0x782u<<8,.eip=0x1234,.offset=0x1234};
+        strcpy(w.exe,"NOTEPAD.EXE");w.registers[0]=0x5f03;w.registers[7]=0xfffe;w.stack[0]=0xdeadbeef;w.stack[2]=0x0badf00d;w.valid=0x05;
+        unsigned char *r=(unsigned char *)w.module;
+        r[0]=1;r[4]=13;r[8]=0x82;r[9]=0x07;r[16]=0x8f;r[18]=0x34;r[19]=0x12;r[20]=0x97;r[22]=0xfe;r[23]=0xff;r[24]=0x9f;
+        memcpy(r+28,"NOTEPAD",7);r[37]=1;r[38]=107;memcpy(r+40,"USER",4);r[56]=3;r[60]=2;
+        if(desk_w32_crash_store(argv[3],&w))return 6;
+        puts("PASS win16 crash text");
     }
     return 0;
 }

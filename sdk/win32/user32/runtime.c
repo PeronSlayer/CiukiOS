@@ -96,6 +96,22 @@ UINT u32_suspend(void) {
   __atomic_store_n(&owner, 0, __ATOMIC_RELEASE);
   return n;
 }
+/* f5-19b P2 wait hooks (w/user_surface.h): called with the USER lock
+ * released, so a Win16 host's token is never taken under it. */
+static const struct u32_wait_hooks *volatile wait_hooks;
+void W32API CiukiUserSetWaitHooks(const struct u32_wait_hooks *h) {
+  wait_hooks = h && h->version == 1 && h->before_block && h->after_block ? h : 0;
+}
+/* The table read at the start is the one that ends the block, so a pair
+ * never splits when the host replaces the table meanwhile. */
+const struct u32_wait_hooks *u32_block_begin(void) {
+  const struct u32_wait_hooks *h = wait_hooks;
+  if (h) h->before_block();
+  return h;
+}
+void u32_block_end(const struct u32_wait_hooks *h) {
+  if (h) h->after_block();
+}
 void u32_resume(UINT n) {
   if (n) {
     u32_lock();

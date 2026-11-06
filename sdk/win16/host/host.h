@@ -1,0 +1,104 @@
+/* Executable Win16 host, private runtime boundary (P1-P6).
+ * SPDX-License-Identifier: MIT */
+#ifndef CIUKI_WIN16_HOST_H
+#define CIUKI_WIN16_HOST_H
+#include "../rt/mixed16.h"
+#include "../ui/runtime_binding.h"
+#include "winmem.h"
+#define W16_HOST_EXPORTS 1024u
+struct w16_host;
+struct w16_host_ops {
+    uint32_t (*tid)(void *);
+    void (*wait)(void *, volatile uint32_t *, uint32_t);
+    void (*wake)(void *, volatile uint32_t *);
+    void (*pause)(void *);
+    uintptr_t (*resolve)(void *, const char *, const char *);
+    int (*probe)(void *, uint32_t, uint32_t, int);
+    uint32_t (*worker)(void *, struct w16_host *, unsigned, uint32_t *);
+    int (*queue_count)(void *, uint32_t, uint32_t *);
+    uint32_t (*launch_pe)(void *, const char *, uint16_t);
+    uint32_t (*dos)(void *, struct w16_task *, struct ciuki_w32_win16_args *);
+    void (*fault)(void *, const struct ciuki_w32_win16_args *, const char *);
+    void (*trace)(void *, const char *, unsigned, const char *);
+    void (*demand)(void *, const char *, unsigned, const char *, int);
+    void (*nudge)(void *, uint32_t);
+    void (*ack_nudge)(void *);
+    /* Join the prior native worker before its task slot is overwritten. */
+    void (*reap)(void *,unsigned);
+};
+struct w16_host_state {
+    struct ciuki_w32_win16_args frame;
+    struct w16_local_heap local;
+    struct w16_thunk_segment thunks;
+    uint16_t tdb, psp_block, env_block;
+    uint32_t slot, tid, exit_code;
+    volatile uint32_t events;
+    volatile uint32_t start;
+    volatile uint32_t nudged;
+    uint8_t ready, running, waiting, exiting;
+    uint8_t escaped;
+    uint16_t library_uses[W16_MODULES_MAX];
+    struct {uint16_t ss; uint32_t sp;} boundary[W16_CALLBACK_DEPTH];
+};
+struct w16_host {
+    struct w16_host_ops ops;
+    void *cookie;
+    const struct w16_memory_ops *memory;
+    void *memory_cookie;
+    const struct w16_run_ops *run;
+    void *run_cookie;
+    struct w16_selector_manager selectors;
+    struct w16_global_heap globals;
+    struct w16_stub_table stubs;
+    struct w16_loader loader;
+    struct w16_task tasks[W16_TASKS_MAX];
+    struct w16_host_state state[W16_TASKS_MAX];
+    struct w16ui ui;
+    struct w16ui_binding binding;
+    struct w16_export exports[W16_HOST_EXPORTS];
+    struct w16_builtin builtins[16];
+    uint32_t export_count, builtin_count;
+    uint32_t load_policy; /* explicit per-launch W16_LDR_ALLOW_USE32 opt-in */
+    uint16_t interrupt_stubs;
+    uint16_t init_order[W16_MODULES_MAX], init_count;
+    uintptr_t clock;
+    void *lz[16];
+    volatile uint32_t token, epoch, dying;
+    uint32_t recursion, directed, locked;
+    uint32_t polling;
+    uint8_t initialized[W16_MODULES_MAX];
+    struct w16_local_heap *library_local[W16_MODULES_MAX];
+    const char *failure;
+    uint16_t return32;
+    uint16_t bios_ivt,bios_bda,bios_rom,bios_zero;
+    struct {uint32_t procedure,registers;uint8_t used;} real_callbacks[W16_RM_CALLBACKS_MAX];
+    uint32_t protected_vectors[256],real_vectors[256];
+    struct {uint32_t base,bytes,token;} linear[W16_GLOBAL_BLOCKS_MAX];
+    uint32_t linear_sequence;
+    struct w16_winmem winmem;
+};
+uint32_t w16_host_init(struct w16_host *, const struct w16_host_ops *, void *,
+    const struct w16_memory_ops *, void *, const struct w16_ldt_ops *, void *,
+    const struct w16_run_ops *, void *, w16_open_fn, void *);
+int w16_host_destroy(struct w16_host *, int);
+uint32_t w16_host_task(struct w16_host *, const uint8_t *, uint32_t, const char *,
+                       const char *, const char *, uint16_t, unsigned *);
+uint32_t w16_host_execute(struct w16_host *, unsigned);
+void w16_host_retire_module(void *, uint32_t);
+int w16_host_enter(struct w16_host *, unsigned);
+void w16_host_leave(struct w16_host *);
+void w16_host_yield(struct w16_host *, uint16_t);
+int w16_host_poll(struct w16_host *);
+void w16_host_before_wait(struct w16_host *, uint32_t *);
+void w16_host_after_wait(struct w16_host *, uint32_t);
+int w16_host_callback(void *, struct w16_task *, const struct w16_callback_frame *, uint32_t *);
+/* Used by USE32 extenders: full-width code/stack, independent CS.D and SS.B. */
+uint32_t w16_host_call32(struct w16_host *, unsigned, struct w16_address32,
+                        const uint32_t *, unsigned, uint32_t *);
+uint32_t w16_host_event(struct w16_host *, unsigned, int *);
+uint32_t w16_host_release_module(struct w16_host *,unsigned,unsigned);
+uint32_t w16_host_lz(struct w16_host *,unsigned,unsigned,const uint32_t *);
+void w16_host_lz_close_task(struct w16_host *,unsigned);
+void w16_host_lz_destroy(struct w16_host *);
+int32_t w16_host_openfile(struct w16_host *,unsigned,uint32_t,uint32_t,unsigned);
+#endif
