@@ -319,6 +319,12 @@ struct w16_loader {
     uint8_t releasing[W16_MODULES_MAX];         /* appended: members being collected or rolled back */
     uint32_t born[W16_MODULES_MAX];             /* appended: creation sequence of each slot */
     uint32_t births;                            /* appended: next creation sequence (from 1) */
+    /* appended: called for every module the loader frees on a release (its
+     * last use gone, or its import cycle collected), before its imports are
+     * released and before it is destroyed: the host runs WEP and drops its
+     * own per-module state. Not called by a failed load's rollback. */
+    void (*retire)(void *cookie, uint32_t slot);
+    void *retire_cookie;
 };
 uint32_t w16_ldr_init(struct w16_loader *l, struct w16_global_heap *heap, struct w16_stub_table *stubs,
                       const struct w16_builtin *builtins, uint32_t builtin_count, w16_open_fn open, void *cookie);

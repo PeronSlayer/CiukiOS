@@ -66,6 +66,21 @@ int main(int argc,char **argv) {
             unload(f,i,b);assert(f->weps==before+2 && !h->initialized[bs]);
             a=library(f,i,"FIXDLL");assert(a>=32);
         }
+    } else if(!strcmp(argv[1],"cycle")) {
+        /* FIXDLL <-> DEPDLL: the loader collects the cycle as a unit at the
+         * last FreeLibrary. Both WEPs run once, the host's per-module state
+         * goes, and a fresh LoadLibrary initializes both again. */
+        for(unsigned round=0;round<8;round++) {
+            f->weps=f->lib_entries=0;
+            uint16_t a=library(f,i,"FIXDLL");assert(a>=32);assert(f->lib_entries==2);
+            unsigned as,bs;assert(!w16_ldr_find(&h->loader,"FIXDLL",&as));assert(!w16_ldr_find(&h->loader,"DEPDLL",&bs));
+            assert(h->initialized[as]==2 && h->initialized[bs]==2 && h->init_count==2);
+            unload(f,i,a);
+            assert(f->weps==2);
+            assert(w16_ldr_find(&h->loader,"FIXDLL",&as) && w16_ldr_find(&h->loader,"DEPDLL",&bs));
+            assert(!h->init_count);
+            for(unsigned k=0;k<W16_MODULES_MAX;k++)assert(h->initialized[k]!=2 || h->loader.modules[k].state);
+        }
     } else if(!strcmp(argv[1],"failedinit")) {
         uint8_t *bad=malloc(dn);memcpy(bad,dll,dn);unsigned at;
         for(at=0;at+4<dn;at++)if(!memcmp(bad+at,"\xb8\x01\x00\xcb",4))break;

@@ -159,6 +159,7 @@ uint32_t w16_host_init(struct w16_host *h,const struct w16_host_ops *ops,void *c
     for(unsigned n=0;n<256;n++){stub[n*4]=0xcd;stub[n*4+1]=0xf1;stub[n*4+2]=0xcf;stub[n*4+3]=0xcc;}
     if((e=builtins(h)))goto failed;
     if((e=w16_ldr_init(&h->loader,&h->globals,&h->stubs,h->builtins,h->builtin_count,open,open_cookie)))goto failed;
+    h->loader.retire=w16_host_retire_module;h->loader.retire_cookie=h;
     struct w16ui_ops uiops={.resolve=resolve,.yield=yield,.wake16=wake,.escaping=escaping,.poll=poll_events};
     w16ui_init(&h->ui,&uiops,&h->binding,0);
     h->ui.group_handles=1; /* Windows 9x USER/GDI identities span cooperative tasks. */

@@ -226,6 +226,33 @@ uint32_t w16_host_release_module(struct w16_host *h,unsigned task,unsigned slot)
     }
     h->initialized[slot]=0;w16_ldr_release(&h->loader,slot);return 0;
 }
+/* The loader frees a module itself when the module's import cycle is
+ * collected as a unit (sdk/win16/rt/ldr16.c, review 1514), or when its last
+ * use goes outside w16_host_release_module. Run its WEP and drop the host's
+ * per-module state then, exactly once (state 3: the host's own release is
+ * already doing it). */
+void w16_host_retire_module(void *p,uint32_t slot) {
+    struct w16_host *h=p;
+    if(slot>=W16_MODULES_MAX)return;
+    struct w16_module *m=&h->loader.modules[slot];
+    uint8_t initialized=h->initialized[slot];
+    if(initialized==3)return;
+    if(initialized==2) {
+        unsigned task=h->binding.current?(unsigned)(h->binding.current-h->tasks):W16_TASKS_MAX;
+        if(task<W16_TASKS_MAX && (h->tasks[task].flags&W16_TASK_LIVE)) {
+            h->initialized[slot]=3;(void)module_call(h,task,slot,1,W16_WEP_FREE_DLL);
+        }
+    }
+    retire_callbacks(h,0,m);
+    if(h->library_local[slot]) {
+        if(h->binding.local==h->library_local[slot])h->binding.local=0;
+        h->memory->meta_free(h->memory_cookie,h->library_local[slot]);h->library_local[slot]=0;
+    }
+    for(unsigned n=0;n<h->init_count;n++)if(h->init_order[n]==slot) {
+        for(unsigned j=n+1;j<h->init_count;j++)h->init_order[j-1]=h->init_order[j];h->init_count--;break;
+    }
+    h->initialized[slot]=0;
+}
 static struct w16_local_heap *local_for(struct w16_host *h,unsigned i,uint16_t ds) {
     if(ds==h->state[i].local.selector || ds==h->tasks[i].dgroup)return &h->state[i].local;
     for(unsigned j=0;j<W16_MODULES_MAX;j++) {

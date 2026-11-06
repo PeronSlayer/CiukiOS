@@ -84,6 +84,7 @@ int w16_host_destroy(struct w16_host *, int);
 uint32_t w16_host_task(struct w16_host *, const uint8_t *, uint32_t, const char *,
                        const char *, const char *, uint16_t, unsigned *);
 uint32_t w16_host_execute(struct w16_host *, unsigned);
+void w16_host_retire_module(void *, uint32_t);
 int w16_host_enter(struct w16_host *, unsigned);
 void w16_host_leave(struct w16_host *);
 void w16_host_yield(struct w16_host *, uint16_t);

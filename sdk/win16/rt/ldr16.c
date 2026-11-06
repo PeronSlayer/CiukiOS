@@ -64,7 +64,7 @@ static void meta_free(const struct w16_loader *l, void *p) { if (p) mem(l)->meta
 uint32_t w16_ldr_find(const struct w16_loader *l, const char *name, uint32_t *slot)
 {
     for (uint32_t i = 0; i < W16_MODULES_MAX; i++)
-        if (l->modules[i].state != W16_MOD_FREE && same_cstr(l->modules[i].name, name)) { *slot = i; return 0; }
+        if (l->modules[i].state != W16_MOD_FREE && !l->releasing[i] && same_cstr(l->modules[i].name, name)) { *slot = i; return 0; }
     return W16_ERROR_MOD_NOT_FOUND;
 }
 static int builtin_of(const struct w16_loader *l, const uint8_t *name, uint32_t len)
@@ -264,6 +264,11 @@ static void reach(const struct w16_loader *l, uint32_t start, bool forward, uint
 static void collect(struct w16_loader *l, const uint8_t *component)
 {
     for (uint32_t k = 0; k < W16_MODULES_MAX; k++) if (in_set(component, k)) l->releasing[k] = 1;
+    /* Windows order: a DLL's WEP runs when it is freed, before the DLLs it
+     * imports are released. Members are marked first, so a WEP that loads
+     * or frees modules never reaches a member being collected. */
+    if (l->retire)
+        for (uint32_t k = 0; k < W16_MODULES_MAX; k++) if (in_set(component, k)) l->retire(l->retire_cookie, k);
     for (uint32_t k = 0; k < W16_MODULES_MAX; k++) {
         if (!in_set(component, k)) continue;
         const struct w16_module *m = &l->modules[k];

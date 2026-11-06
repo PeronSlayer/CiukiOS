@@ -23,6 +23,8 @@ class Review1436(unittest.TestCase):
                 {'flags':0x41,'zero':True,'allocation':128}]}
         dll=fixtures.synthetic({'model':model});(OUT/'fixdll.dll').write_bytes(dll)
         (OUT/'depdll.dll').write_bytes(dll.replace(b'DEPDLL',b'KERNEL').replace(b'FIXDLL',b'DEPDLL'))
+        # Merge review (fx-bc-w16rt cycles): DEPDLL imports FIXDLL back.
+        (OUT/'cycdll.dll').write_bytes(dll.replace(b'DEPDLL',b'SWAPPD').replace(b'FIXDLL',b'DEPDLL').replace(b'SWAPPD',b'FIXDLL'))
         sources=[ROOT/'tests/host/win16/review1436_test.c',ROOT/'tests/host/win16/ui_host_endpoints.c',
             *sorted((ROOT/'sdk/win16/host').glob('*.c')),*sorted((ROOT/'sdk/win16/ui').glob('*.c')),
             *sorted((ROOT/'sdk/win16/rt').glob('*.c')),ROOT/'sdk/win16/ne/ne.c']
@@ -36,6 +38,8 @@ class Review1436(unittest.TestCase):
         subprocess.run(['nice','-n','19',str(OUT/'lifecycle'),name,*map(str,[OUT/'keeper.exe',OUT/'fixdll.dll',OUT/'depdll.dll'])],check=True,env=os.environ)
 
     def test_dependency_unload(self):self.run_case('unload')
+    def test_cycle_unload_runs_every_wep(self):
+        subprocess.run(['nice','-n','19',str(OUT/'lifecycle'),'cycle',*map(str,[OUT/'keeper.exe',OUT/'fixdll.dll',OUT/'cycdll.dll'])],check=True,env=os.environ)
     def test_sequential_tasks(self):self.run_case('tasks')
     def test_failed_initialization(self):self.run_case('failedinit')
     def test_argument_span(self):self.run_case('stack')
