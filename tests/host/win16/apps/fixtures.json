@@ -1,0 +1,137 @@
+{
+ "schema": 1,
+ "toolchain": "Open Watcom 1.9 (build/downloads/openwatcom/open-watcom-c-linux-1.9): wcl -q -bt=windows -l=windows -ms -0 -zW; wrc -bt=windows for .rc",
+ "crt_prefix": [
+  "KERNEL.INITTASK",
+  "KERNEL.WAITEVENT",
+  "USER.INITAPP",
+  "KERNEL.GETMODULEFILENAME"
+ ],
+ "screen": "screen_crc32 is pinned by the first green run on production USER/GDI (lead, QEMU or the user32 host fixture); null until then",
+ "fixtures": {
+  "hello16": {
+   "libs": [],
+   "command": "",
+   "gate": "required",
+   "exit": 7,
+   "after_crt": [
+    "KERNEL.GETVERSION"
+   ],
+   "survey_frontier": null,
+   "gdi_sequence": [],
+   "screen_crc32": null
+  },
+  "notepad16": {
+   "libs": [
+    "commdlg.lib"
+   ],
+   "rc": "notepad16.rc",
+   "command": "CIUKI.TXT",
+   "gate": "target",
+   "exit": 0,
+   "after_crt": [
+    "USER.LOADICON",
+    "USER.LOADCURSOR",
+    "USER.REGISTERCLASS",
+    "USER.CREATEWINDOW"
+   ],
+   "survey_frontier": "USER.LOADICON",
+   "script": [
+    "file CIUKI.TXT = 'woof'",
+    "idle",
+    "WM_COMMAND IDM_SAVE with GetSaveFileName answering C:\\CIUKI.TXT",
+    "WM_CLOSE"
+   ],
+   "gdi_sequence": [
+    "GDI.SETBKMODE",
+    "GDI.TEXTOUT"
+   ],
+   "screen_crc32": null
+  },
+  "write16": {
+   "libs": [
+    "commdlg.lib"
+   ],
+   "command": "/p",
+   "gate": "target",
+   "exit": 0,
+   "after_crt": [
+    "USER.LOADCURSOR",
+    "GDI.GETSTOCKOBJECT",
+    "USER.REGISTERCLASS",
+    "USER.CREATEWINDOW"
+   ],
+   "survey_frontier": "USER.LOADCURSOR",
+   "script": [
+    "idle (WM_PAINT)",
+    "WM_CHAR 'p' posted by the program: PrintDlg answers a printer DC",
+    "WM_CLOSE"
+   ],
+   "gdi_sequence": [
+    "GDI.CREATEFONTINDIRECT",
+    "GDI.CREATEFONTINDIRECT",
+    "GDI.CREATECOMPATIBLEDC",
+    "GDI.SELECTOBJECT",
+    "GDI.CREATEBITMAP",
+    "GDI.CREATEPATTERNBRUSH",
+    "GDI.SELECTOBJECT",
+    "GDI.GETTEXTMETRICS",
+    "GDI.SETTEXTCOLOR",
+    "GDI.TEXTOUT",
+    "GDI.SELECTOBJECT",
+    "GDI.GETTEXTEXTENT",
+    "GDI.TEXTOUT",
+    "GDI.SELECTOBJECT",
+    "GDI.STRETCHBLT",
+    "GDI.BITBLT",
+    "GDI.SELECTOBJECT",
+    "GDI.RECTANGLE",
+    "GDI.SELECTOBJECT",
+    "GDI.MOVETO",
+    "GDI.LINETO",
+    "GDI.STARTDOC",
+    "GDI.STARTPAGE",
+    "GDI.ENDPAGE",
+    "GDI.ENDDOC"
+   ],
+   "screen_crc32": null
+  },
+  "install16": {
+   "libs": [
+    "ver.lib",
+    "lzexpand.lib"
+   ],
+   "command": "A:",
+   "gate": "target",
+   "exit": 0,
+   "after_crt": [
+    "GDI.GETSTOCKOBJECT",
+    "USER.LOADCURSOR",
+    "USER.REGISTERCLASS",
+    "USER.CREATEWINDOW"
+   ],
+   "survey_frontier": "GDI.GETSTOCKOBJECT",
+   "setup": [
+    "A:\\NOTEPAD.EX_ (COMPRESS.EXE output)",
+    "A:\\README.TXT",
+    "A:\\CIUKIDLL.DL_ with a 1.2 version resource",
+    "C:\\CIUKI exists",
+    "a PROGMAN DDE server acknowledging WM_DDE_EXECUTE"
+   ],
+   "expected_files": [
+    "C:\\CIUKI\\NOTEPAD16.EXE",
+    "C:\\CIUKI\\README.TXT",
+    "<SYSTEM>\\CIUKIDLL.DLL"
+   ],
+   "expected_profile": {
+    "WIN.INI": "[CiukiOS] Installed=1",
+    "SYSTEM.INI": "[386Enh] CiukiDevice=CIUKI.386"
+   },
+   "gdi_sequence": [
+    "GDI.TEXTOUT"
+   ],
+   "screen_crc32": null
+  }
+ },
+ "names": "Calls are names from the SDK; the test resolves them to ordinals with the Watcom import libraries (lib286/win/*.lib IMPDEF records)"
+}

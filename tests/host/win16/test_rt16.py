@@ -10,6 +10,7 @@ and compared with bytes computed here from the NE relocation rules
 import ctypes as C
 import os
 from pathlib import Path
+import json
 import shutil
 import struct
 import subprocess
@@ -18,7 +19,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
-from scripts.win16 import fixtures  # noqa: E402
+from scripts.win16 import census, fixtures  # noqa: E402
 
 OUT = ROOT / 'build/host/win16/rt16'
 RT = [ROOT / f'sdk/win16/rt/{n}.c' for n in ('sel16', 'ldt16', 'heap16', 'local16', 'thunk16', 'ldr16')]
@@ -162,6 +163,161 @@ class AbiAndBuildTests(unittest.TestCase):
             with self.subTest(source=source.name):
                 subprocess.run(['nice', '-n', '19', 'clang', *I686, '-I', str(ROOT / 'src/kernel/include'), '-c',
                                 str(source), '-o', os.devnull], check=True, env=env(), timeout=60)
+
+
+def watcom():
+    """Open Watcom 1.9 Win16 compiler pieces, extracted once from the pinned
+    installer (build/downloads/openwatcom, or the main checkout's) into
+    build/tools/ow19-win16. Returns None when the installer is absent."""
+    tools = ROOT / 'build/tools/ow19-win16'
+    if (tools / 'binl/wcl').exists() and (tools / 'lib286/win/clibs.lib').exists():
+        return tools
+    for base in (ROOT, ROOT.parent / 'CiukiOS'):
+        installer = base / 'build/downloads/openwatcom/open-watcom-c-linux-1.9'
+        if installer.exists():
+            break
+    else:
+        return None
+    tools.mkdir(parents=True, exist_ok=True)
+    subprocess.run(['nice', '-n', '19', 'unzip', '-q', '-o', str(installer), 'binl/wcc', 'binl/wcl', 'binl/wlink',
+                    'binl/wrc', 'binl/*.lnk', 'h/*', 'lib286/*', '-x', 'h/os2/*', 'h/nt/*', 'h/os21x/*',
+                    'lib286/os2/*'], cwd=tools, check=True, timeout=300)
+    for tool in (tools / 'binl').iterdir():
+        tool.chmod(0o755)
+    return tools
+
+
+APPS = ROOT / 'tests/host/win16/apps'
+
+
+def build_app(tools, name, libs=(), rc=None):
+    """Builds tests/host/win16/apps/<name>.c as a small-model Windows 3.x NE
+    (exported procedures with Windows prologs, -zW) and binds its .rc."""
+    out = OUT / 'apps'
+    out.mkdir(parents=True, exist_ok=True)
+    exe = out / f'{name}.exe'
+    environment = dict(env(), WATCOM=str(tools), INCLUDE=f"{tools / 'h'}:{tools / 'h/win'}",
+                       PATH=f"{tools / 'binl'}:{os.environ['PATH']}")
+    subprocess.run(['nice', '-n', '19', str(tools / 'binl/wcl'), '-q', '-bt=windows', '-l=windows', '-ms', '-0', '-zW',
+                    f'-i={APPS}', f'-fe={exe}', str(APPS / f'{name}.c'), *libs], cwd=out, env=environment,
+                   check=True, timeout=120)
+    if rc:
+        subprocess.run(['nice', '-n', '19', str(tools / 'binl/wrc'), '-q', '-bt=windows', f'-i={APPS}',
+                        f"-i={tools / 'h/win'}", str(APPS / rc), str(exe)], cwd=out, env=environment,
+                       check=True, timeout=120)
+    return exe
+
+
+def import_names(tools):
+    """(module, ordinal) <-> name from the IMPDEF records of Watcom's Win16
+    import libraries: an independent source for the fixtures' API names."""
+    by_ordinal, by_name = {}, {}
+    for lib in sorted((tools / 'lib286/win').glob('*.lib')):
+        data, at = lib.read_bytes(), 0
+        while (at := data.find(b'\xa0\x01', at)) >= 0:
+            if at >= 4 and data[at-4] == 0x88 and data[at+2]:
+                j = at + 3
+                name = data[j+1:j+1+data[j]].decode('latin-1'); j += 1 + data[j]
+                module = data[j+1:j+1+data[j]].decode('latin-1').upper(); j += 1 + data[j]
+                ordinal = struct.unpack_from('<H', data, j)[0]
+                by_ordinal[(module, ordinal)] = name.upper()
+                by_name[f'{module}.{name.upper()}'] = f'{module}.{ordinal}'
+            at += 2
+    return by_ordinal, by_name
+
+
+def manifest():
+    return json.loads((APPS / 'fixtures.json').read_text())
+
+
+def build_all(tools):
+    spec = manifest()['fixtures']
+    return {name: build_app(tools, name, f.get('libs', ()), f.get('rc')) for name, f in spec.items()}
+
+
+def crt_runner():
+    program = OUT / 'crt16_test'
+    subprocess.run(['nice', '-n', '19', 'clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                    '-Wno-unused-parameter', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                    '-I', str(ROOT / 'src/kernel/include'), str(ROOT / 'tests/host/win16/crt16_test.c'),
+                    str(ROOT / 'tests/host/win16/x86run.c'), str(ROOT / 'tests/host/dosvm_guest_cpu.c'),
+                    *map(str, RT), str(NE), '-lx86emu', '-o', str(program)], check=True, env=env(), timeout=180)
+    return program
+
+
+class ExecutionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tools = watcom()
+        if cls.tools is None:
+            raise unittest.SkipTest('Open Watcom 1.9 installer not present under build/downloads/openwatcom')
+        cls.apps = build_all(cls.tools)
+        cls.runner = crt_runner()
+        cls.ordinals, cls.names = import_names(cls.tools)
+
+    def test_real_watcom_program_runs_through_the_run_contract(self):
+        """A real Open Watcom Win16 CRT program: loader, stubs and RUN events on libx86emu."""
+        # GetVersion's low byte is 3 (Windows 3.95 to 16-bit callers); WinMain returns it + 4.
+        result = subprocess.run([str(self.runner), str(self.apps['hello16']), '7'], capture_output=True, text=True,
+                                env=env(), timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for step in ('InitTask', 'WaitEvent', 'InitApp', 'int21:30', 'GetModuleFileName', 'GetVersion', 'int21:4c'):
+            self.assertIn(step, result.stdout)
+        print(result.stdout, end='')
+
+    def test_fixture_manifest_resolves_and_survey_frontiers(self):
+        """Every fixture builds, its CRT runs on real code to the first API the
+        test dispatcher does not serve, and that API is the manifest's."""
+        spec = manifest()
+        needs = {}
+        for name, f in spec['fixtures'].items():
+            with self.subTest(fixture=name):
+                for call in spec['crt_prefix'] + f['after_crt'] + f['gdi_sequence']:
+                    self.assertIn(call, self.names, f'manifest call {call} has no import-library ordinal')
+                result = subprocess.run([str(self.runner), str(self.apps[name]), 'survey'], capture_output=True,
+                                        text=True, env=env(), timeout=120)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                for step in ('InitTask', 'WaitEvent', 'InitApp', 'GetModuleFileName'):
+                    self.assertIn(step, result.stdout)
+                if f['survey_frontier']:
+                    self.assertIn(f"frontier {self.names[f['survey_frontier']]} ", result.stdout)
+                image = census.inspect(self.apps[name].read_bytes())
+                needs[name] = sorted(f"{i['dll'].upper()}.{s[1:]} {self.ordinals.get((i['dll'].upper(), int(s[1:])), '?')}"
+                                     for i in image['imports'] for s in i['symbols'])
+                print(result.stdout.splitlines()[0])
+        (OUT / 'api-needs.json').write_text(json.dumps(needs, indent=1) + '\n')
+
+    def test_fixtures_on_the_production_host(self):
+        """The production host (sdk/win16/host, lane w16ui) runs each fixture on
+        x86run; required gates assert, target gates report their status."""
+        host = ROOT / 'sdk/win16/host'
+        if not (host / 'host.h').exists():
+            self.skipTest('sdk/win16/host (lane w16ui) is not in this tree yet')
+        sys.path.insert(0, str(ROOT))
+        from scripts.win16 import ui
+        program = OUT / 'app16_host_test'
+        sources = [ROOT / 'tests/host/win16/app16_host_test.c', ROOT / 'tests/host/win16/x86run.c',
+                   ROOT / 'tests/host/dosvm_guest_cpu.c', host / 'run.c', host / 'tasks.c', *RT, NE,
+                   *[ui.DIRECTORY / n for n in ui.SOURCES],
+                   *[ui.DIRECTORY / f'{n}.c' for n in ('runtime_binding', 'runtime_kernel', 'procedures',
+                                                         'runtime_adapter', 'toolhelp')],
+                   ROOT / 'tests/host/win16/ui_host_endpoints.c']
+        subprocess.run(['nice', '-n', '19', 'clang', '-std=c17', '-O1', '-g', '-DW32_HOST_MODEL',
+                        '-I', str(ROOT / 'src/kernel/include'), '-I', str(ROOT / 'sdk/win32/include'),
+                        '-I', str(ROOT / 'sdk/win16/rt'), '-I', str(ui.DIRECTORY), *map(str, sources),
+                        '-lx86emu', '-o', str(program)], check=True, env=env(), timeout=300)
+        spec = manifest()
+        for name, f in spec['fixtures'].items():
+            result = subprocess.run([str(program), str(self.apps[name]), f.get('command', '')], capture_output=True,
+                                    text=True, env=env(), timeout=300)
+            print(result.stdout.splitlines()[0] if result.stdout else result.stderr[-300:])
+            if f['gate'] != 'required':
+                continue
+            with self.subTest(fixture=name):
+                self.assertIn(f"status=0 exit={f['exit']} faults=0", result.stdout)
+                calls = [line.split()[0] for line in result.stdout.splitlines()[1:]]
+                want = [self.names[c] for c in spec['crt_prefix'] + f['after_crt']]
+                self.assertEqual(calls[:len(want)], want)
 
 
 class RuntimeUnitTests(unittest.TestCase):

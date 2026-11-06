@@ -198,3 +198,22 @@ is therefore always taken before the USER lock.
 DOS 7.10 instead of Wine's 7.0; execute-only code made readable; aliases of
 freed blocks become placeholders; import cycles count no back-edge use;
 page-granular global allocation pending G08.
+
+## Wave 2 harness (2026-11-06)
+
+Real compiler output now runs in host tests: `tests/host/win16/x86run.c`
+implements the RUN contract (kernel entry checks, EFLAGS mask, the P1
+event shape) on the libx86emu guest CPU of the f3-04 runner, and
+`crt16_test.c` runs an Open Watcom 1.9 Win16 program (`apps/hello16.c`,
+`wcl -bt=windows -l=windows -ms -0`) from its program entry through the
+normal CRT (InitTask, WaitEvent, InitApp, INT 21h 30h, GetModuleFileName,
+GetVersion) to INT 21h 4Ch. Evidence quality: an emulator. The production
+host and ABI version 2 wait for the lead's ownership decision (lane report,
+wave 2 section).
+
+Round 2 (lead decision (a): lane w16ui owns the host, USE32 and ABI v2):
+Notepad-, Write/GDI- and installer-class fixtures (`tests/host/win16/apps`,
+manifest `fixtures.json`), the production-host runner
+`app16_host_test.c` and the API needs of each fixture, named from the
+IMPDEF records of Open Watcom's Win16 import libraries. Review of w16ui's
+host: `build/codex/fx-bc-w16rt-w16ui-review.md`.
