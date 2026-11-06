@@ -5,6 +5,7 @@
 #include "pointer_position.h"
 #include "../files/link_recovery.h"
 #include "../dosbox/realmode.h"
+#define CP_JOB_OVERFLOW_PROVIDER /* cp_job_overflow/_wait below (control/job.h) */
 #include "../libdeskui/job.h"
 #include "../dosbox/program.h"   /* fx-pif: DOS program profiles' shortcut keys */
 #include <ciuki/present_abi.h>
