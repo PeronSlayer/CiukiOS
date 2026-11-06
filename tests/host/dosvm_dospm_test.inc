@@ -219,9 +219,24 @@ static void dospm_pushf(struct dosvm *v, unsigned width)
     CHECK(dpmi_push(v, &cur, cur.tf.eflags & ~0x30000u, width));
     cur.tf.eip++;
 }
-static void test_dospm_restore(void)
+/* Same-ring IRET/IRETD at CPL3, IOPL0: ordinary flags load, IF/VIF/VIP
+ * unchanged (Intel SDM 23.4). Unlike pm_iret's host-stub fixture, retain
+ * the CPU transport bits so a native-PVI successor cannot hide their loss.
+ * These tests supply a valid same-CS return with NT/VM/IOPL clear. */
+static void dospm_iret(struct dosvm *v, unsigned width)
 {
-    /* CPU instruction model, not monitor-import calls: POPF loads TF;
+    uint32_t ip, sel, image;
+    CHECK(dpmi_pop(v, &cur, &ip, width));
+    CHECK(dpmi_pop(v, &cur, &sel, width));
+    CHECK(dpmi_pop(v, &cur, &image, width));
+    CHECK(sel == cur.tf.cs && !(image & (V86_VM | 0x7000u)));
+    uint32_t mask = width == 4 ? 0x00250DD5u : 0x0DD5u;
+    cur.tf.eflags = (cur.tf.eflags & ~mask) | (image & mask);
+    cur.tf.eip = ip;
+}
+static void test_dospm_restore_kind(bool iret)
+{
+    /* CPU instruction model, not monitor-import calls: POPF/IRET load TF;
      * BS is due after its successor, or after MOV/POP SS's successor.
      * The pre-0018 policy runs that CLI natively and repairs IF too late.
      * Prefixes here are valid ignored CLI prefixes, never LOCK. NOP is
@@ -234,9 +249,21 @@ static void test_dospm_restore(void)
         v86_start(); enter(v, bits != 0); perfdos_settled(v);
         perfdos_code(v, bits != 0, 0xFFFF, 0x500);
         unsigned width = bits ? 4 : 2, n = 0;
-        uint8_t code[16] = {0x9C, 0x58, 0xFA, 0xFA}; n = 4;
+        uint8_t code[32] = {0x9C, 0x58, 0xFA, 0xFA}; n = 4;
         if (ss == 2) code[n++] = 0x16; /* PUSH SS, below the saved image */
-        code[n++] = 0x50; code[n++] = 0x9D; /* PUSH (E)AX; POPF[D] */
+        code[n++] = 0x50; /* PUSH (E)AX: the armed FLAGS image */
+        unsigned target = 0;
+        if (iret) {
+            code[n++] = 0x0E; /* PUSH CS */
+            code[n++] = 0x68; /* PUSH immediate return IP */
+            target = n; n += width;
+        }
+        code[n++] = iret ? 0xCF : 0x9D;
+        uint32_t resume = 0x500 + n;
+        if (iret) {
+            if (width == 4) vm_w32(code + target, resume);
+            else vm_w16(code + target, (uint16_t)resume);
+        }
         if (ss == 1) { code[n++] = 0x8E; code[n++] = 0xD1; } /* MOV SS,CX */
         if (ss == 2) code[n++] = 0x17; /* POP SS */
         if (pre) code[n++] = prefixes[pre];
@@ -247,7 +274,12 @@ static void test_dospm_restore(void)
         if (!dospm_native(0xFA)) step(v, 13, 0);
         if (ss == 2) { CHECK(dpmi_push(v, &cur, cur.tf.user_ss, width)); cur.tf.eip++; }
         CHECK(dpmi_push(v, &cur, cur.tf.eax, width)); cur.tf.eip++;
-        dospm_popf(v, width); CHECK(cur.tf.eflags & V86_TF);
+        if (iret) {
+            CHECK(dpmi_push(v, &cur, cur.tf.cs, width)); cur.tf.eip++;
+            CHECK(dpmi_push(v, &cur, resume, width)); cur.tf.eip += 1 + width;
+            dospm_iret(v, width);
+        } else dospm_popf(v, width);
+        CHECK(cur.tf.eip == resume && (cur.tf.eflags & V86_TF));
         if (ss == 1) { cur.tf.ecx = cur.tf.user_ss; cur.tf.eip += 2; }
         if (ss == 2) {
             uint32_t selector; CHECK(dpmi_pop(v, &cur, &selector, width));
@@ -267,13 +299,19 @@ static void test_dospm_restore(void)
         v->monitor.pic[0].imr = 0xFE; CHECK(dosvm_irq_raise(dosvm_key(v), 0));
         step(v, 0x20, 0);
         if (vif != !disable || v->monitor.stats.delivered[0] != !disable)
-            fprintf(stderr, "DOS PM restore successor: pm=%u native=%u ss=%u prefix=%02x cli=%u vif=%u irq=%u\n",
-                bits ? 32 : 16, native, ss, prefixes[pre], disable, vif, (unsigned)v->monitor.stats.delivered[0]);
+            fprintf(stderr, "DOS PM restore successor: iret=%u pm=%u native=%u ss=%u prefix=%02x cli=%u vif=%u irq=%u\n",
+                iret, bits ? 32 : 16, native, ss, prefixes[pre], disable, vif, (unsigned)v->monitor.stats.delivered[0]);
         CHECK(vif == !disable && v->monitor.stats.delivered[0] == !disable);
         CHECK(!pvi_installed());
         destroy(v, true); empty(); g_cpu_vme = false;
     }
-    puts("DOS PM: PM16/PM32 POPF successor CLI/NOP, all valid legacy prefixes, MOV/POP SS debug shadows, software/PVI IF and IRQ equivalence PASS");
+    printf("DOS PM: PM16/PM32 %s successor CLI/NOP, all valid legacy prefixes, MOV/POP SS debug shadows, software/PVI IF and IRQ equivalence PASS\n",
+           iret ? "IRET" : "POPF");
+}
+static void test_dospm_restore(void)
+{
+    test_dospm_restore_kind(false);
+    test_dospm_restore_kind(true);
 }
 static void test_dospm_consecutive_images(void)
 {
@@ -706,6 +744,7 @@ static void test_dospm(void)
     if (only && !strcmp(only, "ownership")) { test_dospm_stack_observation(); return; }
     if (only && !strcmp(only, "paths")) { test_dospm_paths(); return; }
     if (only && !strcmp(only, "successors")) { test_dospm_restore(); return; }
+    if (only && !strcmp(only, "iret-successors")) { test_dospm_restore_kind(true); return; }
     if (only && !strcmp(only, "pvi2")) { test_pvi2(); return; }
     if (only && !strcmp(only, "pvi2-plain")) { test_pvi2_plain(); return; }
     test_dospm_policy(); test_dospm_transport(); test_dospm_guards();
