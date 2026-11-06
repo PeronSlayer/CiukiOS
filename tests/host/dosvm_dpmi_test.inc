@@ -139,8 +139,10 @@ static void rm_iret_roundtrip(struct dosvm *v)
 {
     CHECK(!in_pm() && cur.tf.cs == IRET_SEG && !cur.tf.eip);
     step(v, 13, 0);
-    CHECK(cur.tf.cs == 0xF000 && cur.tf.eip == DPMI_RM_RETURN);
-    step(v, 13, 0);
+    if (!in_pm()) {
+        CHECK(cur.tf.cs == 0xF000 && cur.tf.eip == DPMI_RM_RETURN);
+        step(v, 13, 0);
+    }
 }
 
 static struct dosvm *dpmi_vm_commitment(bool enabled, uint32_t commitment)

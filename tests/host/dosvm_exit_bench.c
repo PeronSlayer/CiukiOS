@@ -398,6 +398,86 @@ static void exit_cost_bench(void)
     perf_switch(0); destroy(v, true); empty();
     tsc_clock_hook = 0; g_tsc_per_ms = rate;
 }
+/* fx-dos26: the complete 0302h round trip, including the real-mode IRET
+ * and private return stub. Play only the BIOS's nontrapping instructions;
+ * every sensitive instruction uses the production trap transport. */
+static unsigned chain_round(struct dosvm *v)
+{
+    unsigned exits = 0;
+    do {
+        if (!in_pm() && cur.tf.cs == 0xf000 && cur.tf.eip == 0x82) {
+            rm_push16(v, (uint16_t)cur.tf.eax); /* PUSH AX; MOV AL,20h */
+            cur.tf.eax = (cur.tf.eax & ~255u) | 0x20;
+            cur.tf.eip = 0x85;
+        } else if (!in_pm() && cur.tf.cs == 0xf000 && cur.tf.eip == 0x87) {
+            dpmi_low(&cur.tf.eax, rm_pop16(v)); /* POP AX */
+            cur.tf.eip = 0x88;
+        }
+        cost_step(v, 13, in_pm() ? 0x31u << 3 | 2 : 0);
+        CHECK(++exits <= 12);
+    } while (!in_pm());
+    CHECK(!v->dpmi.depth && !(cur.tf.eflags & V86_CF));
+    return exits;
+}
+static void exit_dpmichain_bench(void)
+{
+    const unsigned n = 20000;
+    struct dosvm *v = exit_vm(true);
+    v->dpmi.cli_settled = true;
+    const uint8_t code[] = {0xcd, 0x31, 0x90}, iret = 0xcf;
+    CHECK(!dosvm_write(v, 0x30000, code, sizeof(code)));
+    CHECK(!dosvm_write(v, 0x5000, &iret, 1));
+    struct v86_frame caller_frame = cur;
+    uint64_t rate = g_tsc_per_ms;
+    cost_tsc = 1ull << 42; tsc_clock_hook = cost_clock; g_tsc_per_ms = 1130000;
+    perf_switch(v);
+    for (unsigned pool = 0; pool < 2; pool++) {
+        uint32_t structure = pool ? v->dpmi.hstack.base + 0x200 : 0x22000;
+        for (unsigned bios = 0; bios < 2; bios++) {
+            uint8_t s[0x32] = {0};
+            vm_w32(s + 0x1c, 0x12345678); vm_w16(s + 0x20, 0x0203);
+            vm_w16(s + 0x2a, bios ? 0x80 : 0); vm_w16(s + 0x2c, bios ? 0xf000 : 0x500);
+            CHECK(!dosvm_write(v, structure, s, sizeof(s)));
+            unsigned exits = 0;
+            long long first = insn_count(); uint64_t start = exit_ns();
+            for (unsigned i = 0; i < n; i++) {
+                cur = caller_frame; cur.tf.eip = 0x30000; cur.tf.eax = 0x0302;
+                cur.tf.ecx = 0; cur.tf.edi = structure; v->monitor.vif = true;
+                exits += chain_round(v);
+            }
+            uint64_t ns = exit_ns() - start; long long last = insn_count();
+            printf("dpmichain_bench case=%s memory=%s calls=%u exits=%u host_ns=%llu host_insn=%lld\n",
+                   bios ? "bios8" : "guest_iret", pool ? "pool" : "low", n, exits,
+                   (unsigned long long)(ns / n), first < 0 || last < 0 ? -1 : (last - first) / n);
+        }
+        /* Isolate img25's 1046h return service. Construct the suspended call
+         * and play its native IRET outside each measurement. The two PMU/clock
+         * probes per call add a common overhead before and after. */
+        uint8_t s[0x32] = {0};
+        vm_w16(s + 0x20, 0x0203); vm_w16(s + 0x2c, 0x500);
+        CHECK(!dosvm_write(v, structure, s, sizeof(s)));
+        uint64_t return_ns = 0; long long return_insn = 0;
+        for (unsigned i = 0; i < n; i++) {
+            cur = caller_frame; cur.tf.eip = 0x30002; cur.tf.eax = 0x0302;
+            cur.tf.ecx = 0; cur.tf.edi = structure; v->monitor.vif = true;
+            CHECK(!dpmi_translation(v, &cur, 0x0302) && !in_pm());
+            uint16_t ip = rm_pop16(v), cs = rm_pop16(v), flags = rm_pop16(v);
+            cur.tf.eip = ip; cur.tf.cs = cs;
+            cur.tf.eflags = (flags & 0x0cd5u) | V86_VM | V86_IF | 2;
+            v86_set_vif(&v->monitor, (flags & V86_IF) != 0);
+            long long first = insn_count(); uint64_t start = exit_ns();
+            cost_step(v, 13, 0);
+            return_ns += exit_ns() - start; long long last = insn_count();
+            if (first < 0 || last < 0) return_insn = -1;
+            else if (return_insn >= 0) return_insn += last - first;
+            CHECK(in_pm() && !v->dpmi.depth);
+        }
+        printf("dpmichain_bench case=return_1046 memory=%s calls=%u exits=%u host_ns=%llu host_insn=%lld\n",
+               pool ? "pool" : "low", n, n, (unsigned long long)(return_ns / n), return_insn < 0 ? -1 : return_insn / n);
+    }
+    perf_switch(0); tsc_clock_hook = 0; g_tsc_per_ms = rate;
+    destroy(v, true); empty();
+}
 /* fx-oplpoll: one OPL register write as the trial's games issue it (the
  * shapes of tests/host/dosvm_oplpoll_test.inc; no game bytes), every exit
  * on trap entry first (cost_step), the instructions that do not trap on
@@ -630,9 +710,11 @@ int main(void)
     ram = aligned_alloc(PAGE_SIZE, HOST_PAGES * PAGE_SIZE); CHECK(ram);
     memset(ram, 0, HOST_PAGES * PAGE_SIZE);
     init_slot_storage();
+    if (getenv("CIUKI_VM_DPMICHAIN_BENCH")) { exit_dpmichain_bench(); free(ram); return 0; }
     if (getenv("CIUKI_VM_DUKE3C4_BENCH")) { exit_duke3c4_bench(); free(ram); return 0; }
     if (getenv("CIUKI_VM_EXIT_PROBE")) { exit_probe_bench(); free(ram); return 0; }
     exit_cost_bench();
+    exit_dpmichain_bench();
     exit_duke3c4_bench();
     exit_oplwrite_bench();
     exit_poll_bench();

@@ -546,6 +546,9 @@ static void perf_live(struct dosvm *v, const struct dosvm_perf_sample *s, unsign
     rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_share vm=%u gen=%u n=%u guest_permille=%llu monitor_permille=%llu off_cpu_us=%llu",
                   id, gen, n, wall ? s->guest_us * 1000 / wall : 0,
                   wall ? s->monitor_us * 1000 / wall : 0, wall > cpu ? wall - cpu : 0);
+    rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_chain vm=%u gen=%u n=%u cumulative=1 bios=%u iret=%u cache=%u/%u",
+                  id, gen, n, v->dpmi.chain.bios, v->dpmi.chain.iret,
+                  v->dpmi.chain.cache_hits, v->dpmi.chain.cache_misses);
     rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_video vm=%u gen=%u n=%u frames=%u flips=%u harvests=%u pages=%u present_rate=%u",
                   id, gen, n, s->frames, s->flips, s->harvests, s->pages, s->present_rate);
     /* Compare steady-state windows before/after a port policy change.
