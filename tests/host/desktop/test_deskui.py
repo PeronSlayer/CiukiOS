@@ -342,6 +342,9 @@ class DeskuiTests(unittest.TestCase):
     def test_files_explorer_cache_full(self):
         self.explorer_regression("--cache-full")
 
+    def test_files_explorer_bar_depth(self):
+        self.explorer_regression("--bar-depth")
+
     def test_partition_tool(self):
         stdout, _ = self.run_harness("partition-tool", ["tests/host/partition_tool_test.c",
             "sdk/libdisk/disk.c", "sdk/libdisk/format.c", "sdk/libdisk/sha256.c"],

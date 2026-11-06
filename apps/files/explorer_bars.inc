@@ -469,13 +469,17 @@ static void bar_refresh(struct files_app *a)
     bar_rows(a);
     if (!W(a,W_BAR)->hidden) du_invalidate(a->ui,W(a,W_BAR)->box);
 }
-static void bar_folder_toggle(struct files_app *a,const char *path)
+static void bar_folder_toggle(struct files_app *a,const char *path,unsigned depth)
 {
     if (bar_is_open(a,path)) {   /* closes it and every folder inside it */
         for (unsigned i=0;i<a->bar_open_count;)
             if (fm_beneath(a->bar_open[i],path)) { memmove(a->bar_open[i],a->bar_open[i+1],(a->bar_open_count-i-1)*FM_PATH); a->bar_open_count--; }
             else i++;
     } else {
+        /* bar_children cannot display children below this depth. Keep the
+         * folder reachable without pinning an invisible listing or claiming
+         * expansion, just as when the listing cache is full. */
+        if (depth>=DU_SUBMENU_DEPTH) { files_navigate(a,path); return; }
         if (!a->bar_open) { a->bar_open=calloc(FILES_BAR_OPEN,FM_PATH); if (!a->bar_open) return; }
         int dir=favdir_slot(a,path);
         /* All cached listings may be pinned by other open folders, menus
@@ -496,10 +500,10 @@ static void bar_open_row(struct files_app *a,unsigned row,int toggle_only)
     char *path=malloc(FM_PATH); if (!path) return;
     const struct files_favdir *d=r.dir>=0?a->favdirs[r.dir]:NULL;
     if (r.kind==BAR_ROOT && r.index<a->favorite_count) {
-        if (a->favorite_folder[r.index]) bar_folder_toggle(a,a->favorite_paths[r.index]);
+        if (a->favorite_folder[r.index]) bar_folder_toggle(a,a->favorite_paths[r.index],a->bar_rows[row].depth);
         else if (!toggle_only) command(a,C_FAVORITE_BASE+r.index);
     } else if (r.kind==BAR_ENTRY && d && r.index<d->count && !fm_join(path,d->path,d->v[r.index].name)) {
-        if (d->v[r.index].dir) bar_folder_toggle(a,path);
+        if (d->v[r.index].dir) bar_folder_toggle(a,path,a->bar_rows[row].depth);
         else if (!toggle_only) {
             if (a->loading) { a->pending_command=C_FAVORITE_BASE; snprintf(a->pending_favorite,FM_PATH,"%s",path); }
             else favorite_open(a,path);

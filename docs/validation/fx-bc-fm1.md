@@ -74,6 +74,43 @@ follow from the production toolkit's borrowed item and label pointers.
   fail at LeakSanitizer shutdown because sandbox ptrace access is unavailable.
   Their leak detection settings are unchanged; full passes need a lead rerun.
 
+## Review 1119: Favorites bar depth fallback
+
+The Resource Kit `wrkc20_3.htm` (Explorer Bars) and `wrkc06_3.htm`
+(Organizing Favorites) were rechecked in the read-only Resource Kit tree.
+They describe Favorites containing folders and subfolders, with their contents
+accessible through Explorer. Microsoft's [Shell Links](https://learn.microsoft.com/en-us/windows/win32/shell/links)
+also documents shortcuts to files and folders. Neither source specifies a
+Favorites tree depth limit. The existing bar renderer stops recursion at
+`DU_SUBMENU_DEPTH`, but activation previously marked that row expanded and
+loaded an invisible listing. The local implementation decision is to keep the
+bounded renderer and open that folder in Files at the limit, before allocating
+a cache slot or recording expansion, as for cache exhaustion. This is a
+CiukiOS fallback, not a claim about Windows 98's tree depth.
+
+The regression creates `Favorites/L1/.../L17/Inside.lnk` and a further `L18`
+folder. `test_files_explorer_bar_depth` fails against the committed bar code
+at the assertion that L17 opens and its contents appear, then passes with the
+fix. It uses the production controller, worker and toolkit with eight cache
+slots still available. Row clicks, expand-glyph clicks, Enter, Right and
+keypad + all open the folder without false expansion or an invisible pending
+listing. It follows Inside to its target and opens L18 and its shortcut; the
+parent still collapses and reopens in place. Two new toolkit frames were
+visually reviewed and pinned (L17 selected, then its contents displayed);
+incremental and full redraws match, and all 25 earlier frame hashes are
+unchanged. Exact commands and results are in
+`build/codex/fx-bc-fm1-report.md`. The full deskui suite passes all 27 tests,
+including the separate depth regression, existing cache/reload regressions and
+the Explorer harness with all 27 frame pins. ASan/UBSan remain enabled with
+the harness's existing leak-detection setting.
+The changed production translation unit (`apps/files/app.c`, including
+`explorer_bars.inc`) also compiles for i686 with warnings as errors and the
+4096-byte frame limit. The file-operations rerun completes its behavioral
+checks and 81 UI frames, but both tests fail at LeakSanitizer shutdown with
+the sandbox ptrace restriction; `detect_leaks=1` is unchanged. It still needs
+a lead rerun on a host that permits LeakSanitizer tracing. No public header,
+ABI record or vendored code changes in this round.
+
 ## Behaviour and decisions
 
 ### FM-10 menus (File, Edit, View, Go, Favorites, Tools, Help)
@@ -123,7 +160,7 @@ The existing tree pane, Places, splitter, F6/Shift+F6, keypad `+`, `-` and `*` a
 - **Folder:** the shared shell store (`sh_favorites_path`: `<USERPROFILE>/Favorites`, or `/Windows/Favorites`), as before.
 - **Add Favorite dialog (round 2):** a form with the Name (the folder's by default), the "Create in" folder and OK, Cancel and Create in... . Create in... opens Browse for Folder over the Favorites folder, with Make New Folder and in-place rename (the same toolkit dialog as Copy To Folder), then returns to Add Favorite with the name kept. Windows 98 expands the same tree inside the dialog ("Create in <<"); here it is the separate Browse for Folder step, recorded as a layout deviation.
 - **Name validation (review fix, round 2).** Round 1 cut the typed name to 63 bytes before checking it, so a 79-character name with ':' at position 71 created a truncated file. The whole name is now checked (`favorite_name_check`: Windows file-name rules through `fm_valid_name`, and `<name>.lnk` within the 255-byte VFS name limit); an invalid name keeps the dialog open with the reason. The whole name becomes the file name; only the 64-byte launch label is shortened, on a UTF-8 character boundary. Audit of the class: `fm_shortcut_named` no longer cuts a given title, and a "Shortcut to <label>" name never ends in a partial UTF-8 character; Organize Favorites' Rename and Create Folder validate the complete text the same way.
-- **Favorites Explorer Bar (round 2):** the top-level entries; a folder opens in place on a click and closes on a second click (PCPlus-98), at any depth, listed on demand. A shortcut opens on a click; arrow keys only move, Enter opens or toggles.
+- **Favorites Explorer Bar (round 2, review 1119):** the top-level entries; a folder opens in place on a click and closes on a second click (PCPlus-98), listed on demand. A row at depth `DU_SUBMENU_DEPTH` (16, the seventeenth folder) opens its folder in Files instead of expanding beyond the renderer's depth limit; deeper contents remain accessible there. The same fallback applies when the listing cache is full. A shortcut opens on a click; Up/Down only move, Enter opens or toggles, and Right/keypad + expand or use the folder fallback.
 - **Organize Favorites (round 2):** the Windows 98 dialog (RK-20: move, rename and delete favorites; create, move, rename and delete subfolders): the folder's list (folders first), Up One Level, Create Folder, Rename, Move to Folder... (Browse for Folder over Favorites), Delete (the Windows 98 Recycle Bin confirmation and policy) and Close. A double-click opens a subfolder. The Links folder cannot be renamed, moved or deleted (KB-179599). Because the toolkit shows one modal dialog at a time, each sub-dialog returns to Organize Favorites at the same folder and selection.
 
 ### Links toolbar (round 2)

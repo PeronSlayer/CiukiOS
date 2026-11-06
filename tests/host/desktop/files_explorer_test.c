@@ -275,6 +275,64 @@ static void favorites_depth_tests(void)
     puts("PASS fx-bc-fm1 Favorites depth: cascades to the 16th level by keyboard and mouse, the deepest folder opens");
 }
 
+/* Review 1119 P2: the bar's depth guard must not hide a loaded listing.
+ * Exercise the boundary with free cache slots through real toolkit input. */
+static void favorites_bar_depth_tests(void)
+{
+    for (unsigned mode=0;mode<5;mode++) {
+        fake_image_tree(); unsetenv("USERPROFILE"); fake_create("/Windows",FM_DIR); fake_create(FAV,FM_DIR);
+        char path[FM_PATH]="" FAV;
+        for (unsigned i=1;i<=DU_SUBMENU_DEPTH+1;i++) {
+            size_t n=strlen(path); snprintf(path+n,sizeof(path)-n,"/L%u",i); fake_create(path,FM_DIR);
+        }
+        make_link(path,"Inside","/Games");
+        char deeper[FM_PATH]; assert(!fm_join(deeper,path,"L18")); fake_create(deeper,FM_DIR);
+        make_link(deeper,"Deeper","/System");
+        start("/Documents"); activate(BAR_FAVORITES);
+        app.split=480; files_layout(&app);   /* deep rows remain visible to mouse input */
+        du_focus(&ui,BAR);
+        for (unsigned depth=0;depth<DU_SUBMENU_DEPTH;depth++) {
+            assert(widget(BAR)->active==depth && app.bar_rows[depth].depth==depth && !app.bar_rows[depth].expanded);
+            key(DU_KEY_RIGHT);
+            assert(app.bar_rows[depth].expanded && !strcmp(app.model.path,"/Documents"));
+            key(DU_KEY_DOWN);
+        }
+        int row=bar_find("L17"); assert(row==DU_SUBMENU_DEPTH && widget(BAR)->active==(unsigned)row);
+        unsigned cached=0;
+        for (unsigned i=0;i<FILES_FAVDIRS;i++) if (app.favdirs[i]) cached++;
+        assert(cached==DU_SUBMENU_DEPTH && cached<FILES_FAVDIRS && app.bar_open_count==DU_SUBMENU_DEPTH);
+        assert(!app.bar_rows[row].expanded && !app.favorites_pending);
+        if (!mode) frame("fm1-favorites-bar-depth");
+        if (!mode) {
+            struct du_rect r=du_list_row(widget(BAR),(unsigned)row);
+            click(r.x+r.w-30,r.y+r.h/2);   /* to the right of the deep row's indent */
+        }
+        else if (mode==1) {
+            struct du_rect r=du_list_row(widget(BAR),(unsigned)row);
+            click(r.x+9+row*16,r.y+DU_ROW/2);   /* expand glyph */
+        } else key(mode==2?DU_KEY_ENTER:mode==3?DU_KEY_RIGHT:0x4e /* keypad + */);
+        assert(!strcmp(app.model.path,path) && find("Inside.lnk")>=0 && find("L18")>=0);
+        row=bar_find("L17"); assert(row>=0 && !app.bar_rows[row].expanded);
+        assert(app.bar_open_count==DU_SUBMENU_DEPTH && !app.favorites_pending && bar_find("(Loading...)")<0);
+        for (unsigned i=0;i<FILES_FAVDIRS;i++) assert(!app.favdirs[i] || !fm_same_path(app.favdirs[i]->path,path));
+        if (!mode) frame("fm1-favorites-bar-depth-open");
+        /* Both the leaf shortcut and a still deeper folder are reachable. */
+        du_focus(&ui,LIST); widget(LIST)->active=(unsigned)find("Inside.lnk"); key(DU_KEY_ENTER);
+        assert(!strcmp(app.model.path,"/Games"));
+        assert(!files_navigate(&app,path)); settle();
+        du_focus(&ui,LIST); widget(LIST)->active=(unsigned)find("L18"); key(DU_KEY_ENTER);
+        assert(!strcmp(app.model.path,deeper) && find("Deeper.lnk")>=0);
+        du_focus(&ui,LIST); widget(LIST)->active=(unsigned)find("Deeper.lnk"); key(DU_KEY_ENTER);
+        assert(!strcmp(app.model.path,"/System"));
+        /* Collapsing/reopening the boundary's parent still works in place. */
+        du_focus(&ui,BAR); widget(BAR)->active=(unsigned)row;
+        key(DU_KEY_LEFT); key(DU_KEY_LEFT); assert(bar_find("L17")<0 && app.bar_open_count==DU_SUBMENU_DEPTH-1);
+        key(DU_KEY_RIGHT); assert(bar_find("L17")>=0 && app.bar_open_count==DU_SUBMENU_DEPTH);
+        files_destroy(&app); fake_assert_clean();
+    }
+    puts("PASS fx-bc-fm1 Favorites bar depth: mouse row/glyph, Enter/Right/keypad + open the boundary folder with free cache slots; shortcuts, deeper folders and parent collapse remain reachable");
+}
+
 /* Review 1011 P1: a cached listing is still borrowed by menu invalidation
  * when the worker publishes a changed listing. Exercise real re-open/refresh
  * paths, including descendants whose parent rows change. */
@@ -598,9 +656,10 @@ int main(int argc,char **argv)
     if (argc>1 && !strcmp(argv[1],"--reload-favorites")) { favorites_reload_tests(); return 0; }
     if (argc>1 && !strcmp(argv[1],"--reload-links")) { links_reload_tests(); return 0; }
     if (argc>1 && !strcmp(argv[1],"--cache-full")) { favorites_cache_tests(); return 0; }
+    if (argc>1 && !strcmp(argv[1],"--bar-depth")) { favorites_bar_depth_tests(); return 0; }
     setvbuf(stdout,NULL,_IONBF,0); frame_dir=argc>1?argv[1]:NULL;
     menu_tests(); favorites_tests(); favorites_full_tests(); favorites_depth_tests(); add_favorite_tests();
     organize_tests(); links_tests(); history_tests(); toolbar_tests(); undo_tests();
-    favorites_reload_tests(); links_reload_tests(); favorites_cache_tests();
+    favorites_reload_tests(); links_reload_tests(); favorites_cache_tests(); favorites_bar_depth_tests();
     return 0;
 }
