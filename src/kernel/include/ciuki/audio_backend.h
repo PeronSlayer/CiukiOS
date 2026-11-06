@@ -22,19 +22,25 @@ struct audio_transport {
     bool ready, running, quarantine, idle_tail, tail_drained;
 };
 struct audio_dma_device;
+struct file_description;
 struct audio_capture_ops {
     int (*start)(struct audio_dma_device *);
     int (*halt)(struct audio_dma_device *);
     int (*cursor)(struct audio_dma_device *, unsigned *);
+    struct audio_frame (*sample)(struct audio_dma_device *, unsigned);
 };
 struct audio_capture {
     struct audio_frame *pcm;
     struct mm_pin pin, descriptor_pin;
     uint32_t phys, generation;
     uint64_t produced, consumed, observed, progressed;
-    unsigned last_frame, pages;
+    unsigned last_frame, pages, rate, phase;
+    unsigned source; /* actual ADC source, including live mixer changes */
     uint16_t select, gain;
+    uint16_t active_select, active_gain;
+    uint32_t saved[4];
     bool running, failed, codec_changed;
+    bool native16; /* SB16: ADC owns DMA5, DAC uses DMA1 */
 };
 struct audio_dma_ops {
     int (*prepare)(struct audio_dma_device *);
@@ -47,8 +53,22 @@ struct audio_dma_ops {
 };
 /* Fixed cyclic transport; IRQ reads/acks only its source, inhibits it on
  * exhaustion. Thread context alone publishes, converts and retires buffers. */
+struct audio_maestro_state {
+    struct audio_dma_device *owner;
+    uint16_t shadow[32], base[6], config[5], ring[3], record[2], dock[7];
+    uint32_t clock, capture_rate, capture_generation;
+    uint64_t capture_observation, capture_produced, capture_consumed;
+    unsigned capture_frame;
+    bool saved, record_saved, dock_saved, e500, capture_running;
+};
 struct audio_dma_device {
     struct audio_transport state;
+    struct audio_maestro_state maestro_engine,maestro_sleep;
+    unsigned maestro_sleep_capture_source;
+    struct mm_pin playback_pins[3];
+    uint64_t cursor_retry_since;
+    bool cursor_retrying;
+    char playback_owner[24];
     struct kmutex register_lock; /* whole DSP/codec transactions, thread context */
     struct ac97_io io;
     struct pci_func pci;
@@ -60,6 +80,10 @@ struct audio_dma_device {
     enum audio_backend_kind kind;
     uint16_t base, bytes, command, codec_saved[8];
     uint16_t mixer_line_saved[3];
+    uint8_t mixer_native_saved[6], mixer_switch_saved, mixer_boost_saved;
+    unsigned mixer_native_mask;
+    uint16_t mixer_ac97_boost_saved;
+    bool mixer_boost_changed, mixer_switch_changed;
     unsigned mixer_line_mask;
     uint32_t phys, desc_phys, control, serial, saved_link, saved_legacy;
     uint32_t mmio_phys;
@@ -84,20 +108,28 @@ struct audio_dma_device {
     bool touched, irq_attached, proving, inhibited, codec_changed;
     bool link_changed, legacy_changed;
     uint8_t ak[26], dsp_major, dsp_minor, saved_mixer[6];
+    bool sb_playback8; /* same pinned arena, U8 ring only while/after ADC16 */
     struct cmipci_state cmi;
     /* Optional voice engines; audio_dev.c exposes copies, never DMA mappings. */
     const struct audio_capture_ops *capture_ops;
     int (*capture_source)(struct audio_dma_device *, unsigned);
     uint32_t capture_sources; /* zero uses the AC97 four-input set */
+    struct file_description *capture_owner;
     bool capture_reserved; /* public fd reservation excludes diagnostic starts */
     int (*voice_codec_read)(struct audio_dma_device *, uint16_t, uint16_t *);
     int (*voice_codec_write)(struct audio_dma_device *, uint16_t, uint16_t);
     int (*voice_restore)(struct audio_dma_device *);
     struct audio_capture capture;
+    const void *midi_owner;
+    uint8_t midi_tx[512];
+    unsigned midi_head, midi_count;
+    bool midi_irq_only;
     uint32_t voice_saved[4];
     unsigned voice_saved_count;
 };
 extern struct audio_dma_device audio_dma;
+int audio_dma_master_locked(struct audio_dma_device *, const struct ciuki_mixer_master *);
+int audio_lines_master(const struct ciuki_mixer_master *);
 int audio_backend_suspend(void);
 int audio_backend_resume(void);
 bool audio_backend_resume_ready(void);
@@ -115,6 +147,12 @@ bool trident_match(const struct pci_func *, enum audio_backend_kind *);
 bool ali5451_match(const struct pci_func *, enum audio_backend_kind *);
 bool es137x_match(const struct pci_func *, enum audio_backend_kind *);
 bool via82xx_match(const struct pci_func *, enum audio_backend_kind *);
+int es1370_mixer_write(struct audio_dma_device *,unsigned,unsigned);
+int es137x_midi_open(struct audio_dma_device *,const void *);
+int es137x_midi_write(struct audio_dma_device *,const void *,uint8_t);
+bool es137x_midi_pending(struct audio_dma_device *,const void *);
+void es137x_midi_close(struct audio_dma_device *,const void *);
+int audio_midi_port(uint32_t);
 int es137x_codec_read(struct audio_dma_device *, uint16_t, uint16_t *);
 int es137x_codec_write(struct audio_dma_device *, uint16_t, uint16_t);
 int via82xx_codec_read(struct audio_dma_device *, uint16_t, uint16_t *);
@@ -134,6 +172,10 @@ int audio_dma_prove(struct audio_dma_device *);
 int audio_dma_codec_prepare(struct audio_dma_device *, int (*read)(struct audio_dma_device *,uint16_t,uint16_t *),
                             int (*write)(struct audio_dma_device *,uint16_t,uint16_t));
 int audio_dma_codec_mute(struct audio_dma_device *, bool, int (*write)(struct audio_dma_device *,uint16_t,uint16_t));
+struct audio_dma_device *audio_playback_device(unsigned);
+bool audio_capture_claim_idle(int,gen_t) __attribute__((weak));
+int audio_capture_resolve(uint32_t,struct audio_dma_device **,unsigned *) __attribute__((weak));
+int audio_capture_enumerate(struct ciuki_audio_endpoint *) __attribute__((weak));
 int audio_backend_init(void);
 void audio_backend_snapshot(struct audio_transport *);
 void audio_backend_idle(bool);

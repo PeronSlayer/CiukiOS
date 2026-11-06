@@ -173,10 +173,35 @@ int32_t w32_ciuki_call(void *p, uint32_t n) {
   (void)n;
   return 0;
 }
+/* Two physical endpoint protocol fixtures. The production worker and wave
+ * handles must retain separate engines, submission clocks and preferences. */
+static int multiple_model;
+static unsigned multiple_preferred,multiple_opened,multiple_closed;
+static struct {unsigned physical;uint64_t accepted,consumed;int16_t marker;} multiple_fd[8];
+static int multiple_native(uint32_t n,uintptr_t a,uintptr_t b,uintptr_t c,uintptr_t d)
+{
+  if(n==CIUKI_SYS_OPEN){if(!strcmp((const char *)a,"/dev/mixer"))return 80;
+    assert(!strcmp((const char *)a,"/dev/audio") && b==(O_WRONLY|O_NONBLOCK));assert(multiple_opened<8);
+    multiple_fd[multiple_opened].physical=multiple_preferred;return 100+(int)multiple_opened++;}
+  if(n==CIUKI_SYS_CLOSE){if(a!=80){assert(a>=100 && a<108);multiple_closed++;}return 0;}
+  if(n==CIUKI_SYS_DEVCTL && a==80){if(b!=MIXER_ENUM_ENDPOINT)return -ENODEV;
+    struct ciuki_audio_endpoint *q=(void *)c;assert(d==sizeof(*q));if(q->role!=CIUKI_ENDPOINT_PLAYBACK || q->index>=2)return -ENOENT;
+    q->identity=0x1001+q->index*0x1000;q->selected=q->index==multiple_preferred;strcpy(q->name,q->index?"Second physical output":"First physical output");return 0;}
+  assert(a>=100 && a<108);unsigned at=(unsigned)a-100;
+  if(n==CIUKI_SYS_DEVCTL){
+    if(b==AUDIO_PLAYBACK_SELECT){const struct ciuki_audio_endpoint *q=(const void *)c;assert(d==sizeof(*q) && (q->identity==0x1001 || q->identity==0x2001));multiple_fd[at].physical=q->identity==0x2001;return 0;}
+    if(b==AUDIO_SET_FORMAT){struct ciuki_audio_format *f=(void *)c;assert(d==sizeof(*f) && f->rate==48000);f->output_rate=48000;return 0;}
+    if(b==AUDIO_SET_SOURCE || b==AUDIO_SET_PRODUCER_TARGET || b==AUDIO_NOTIFY_SOUND)return 0;
+    assert(b==AUDIO_GET_STATUS);struct ciuki_audio_status *q=(void *)c;assert(d==sizeof(*q));q->consumed_frames=multiple_fd[at].consumed;q->stream_generation=1;return 0;}
+  assert(n==CIUKI_SYS_WRITE && !(c%4));const int16_t *pcm=(const void *)b;
+  for(unsigned i=0;i<c/2;i++)if(pcm[i]){if(!multiple_fd[at].marker)multiple_fd[at].marker=pcm[i];break;}
+  multiple_fd[at].accepted+=c/4;return (int)c;
+}
 int wa_native_model(uint32_t n, uintptr_t a, uintptr_t b, uintptr_t c,
                     uintptr_t d) {
+  if(multiple_model)return multiple_native(n,a,b,c,d);
   if (n == CIUKI_SYS_OPEN) {
-    if (!strcmp((const char *)a, "/dev/mixer")) return -19;
+    if (!strcmp((const char *)a, "/dev/mixer")) return 19;
     assert(!strcmp((const char *)a, "/dev/audio"));
     if (b == (O_RDONLY | O_NONBLOCK)) { opened_capture=preferred_capture; return capture_available ? 18 : -19; }
     assert(b == (O_WRONLY | O_NONBLOCK));
@@ -186,13 +211,19 @@ int wa_native_model(uint32_t n, uintptr_t a, uintptr_t b, uintptr_t c,
     return 17;
   }
   if (n == CIUKI_SYS_CLOSE) {
-    if (a == 18) return 0;
+    if (a == 18 || a==19) return 0;
     assert(a == 17);
     closed++;
     return 0;
   }
   if (n == CIUKI_SYS_DEVCTL) {
+    if(a==19){if(b!=MIXER_ENUM_ENDPOINT)return -ENODEV;
+      struct ciuki_audio_endpoint *q=(void *)c;assert(d==sizeof(*q));
+      if(q->role==CIUKI_ENDPOINT_PLAYBACK){if(q->index)return -ENOENT;q->identity=0x1001;q->selected=1;strcpy(q->name,"Primary fixture output");return 0;}
+      if(q->role==CIUKI_ENDPOINT_CAPTURE){if(!capture_available || q->index>=4)return -ENOENT;q->source=q->index;q->identity=0x1004+q->source;q->selected=q->source==preferred_capture;strcpy(q->name,"Fixture capture");return 0;}return -ENOENT;
+    }
     if (a == 18) {
+      if(b==AUDIO_CAPTURE_SELECT){struct ciuki_audio_endpoint *q=(void *)c;assert(d==sizeof(*q) && q->role==CIUKI_ENDPOINT_CAPTURE && q->identity>=0x1004 && q->identity<=0x1007);opened_capture=(q->identity&7)-4;return 0;}
       if (b == AUDIO_CAPTURE_READ) {
         struct ciuki_audio_capture_data *p=(void *)c;
         assert(d==sizeof(*p) && p->frames==128 && capture_running);
@@ -338,14 +369,18 @@ DWORD W32API GetFileSize(HANDLE h,DWORD *hi) { (void)h;(void)hi;return 0; }
 BOOL W32API ReadFile(HANDLE h,void *p,DWORD n,DWORD *got,OVERLAPPED *o)
 { (void)h;(void)p;(void)n;(void)got;(void)o;return 0; }
 extern int W32API PlaySoundA(const char *,void *,uint32_t);
-static void test_memory_sound(void)
+static void memory_wav(uint8_t wav[48])
 {
-  uint8_t wav[48]={0};
+  w32_fill(wav,0,48);
   w32_put32(wav,0x46464952); w32_put32(wav+4,40); w32_put32(wav+8,0x45564157);
   w32_put32(wav+12,0x20746d66); w32_put32(wav+16,16);
   w32_put16(wav+20,1); w32_put16(wav+22,1); w32_put32(wav+24,44100);
   w32_put32(wav+28,88200); w32_put16(wav+32,2); w32_put16(wav+34,16);
   w32_put32(wav+36,0x61746164); w32_put32(wav+40,4); w32_put32(wav+44,0x00020001);
+ }
+static void test_memory_sound(void)
+{
+  uint8_t wav[48];memory_wav(wav);
   unsigned before=sound_notices;
   assert(PlaySoundA((const char *)wav,0,5));
   assert(sound_notices==before+1 && (sound_kinds&CIUKI_SOUND_PLAYSOUND));
@@ -595,6 +630,53 @@ static void test_worker(void) {
   event_failure=thread_failure=priority_failure=0;
   puts("PASS worker event/thread/priority creation failures roll back");
 }
+extern uint32_t W32API waveOutGetNumDevs(void);
+extern uint32_t W32API waveOutGetID(uintptr_t,uint32_t *);
+struct position_fixture {uint32_t type,value[2];};
+extern uint32_t W32API waveOutGetPosition(uintptr_t,struct position_fixture *,uint32_t);
+static void test_multiple_outputs(void)
+{
+  wa_close(&engine);multiple_model=1;multiple_preferred=0;quitting=0;
+  struct wa_format f={1,2,48000,192000,4,16,0};uintptr_t first,other,mapper;
+  assert(waveOutGetNumDevs()==2);
+  assert(!waveOutOpen(&first,0,&f,0,0,0) && !waveOutOpen(&other,1,&f,0,0,0));
+  assert(multiple_opened==2 && !multiple_fd[0].physical && multiple_fd[1].physical==1);
+  int16_t a[1024],b[1024];for(unsigned i=0;i<1024;i++){a[i]=1200;b[i]=3400;}
+  struct wa_header ah={.data=(void *)a,.bytes=sizeof(a)},bh={.data=(void *)b,.bytes=sizeof(b)};
+  assert(!waveOutPrepareHeader(first,&ah,sizeof(ah)) && !waveOutPrepareHeader(other,&bh,sizeof(bh)));
+  assert(!waveOutWrite(first,&ah,sizeof(ah)) && !waveOutWrite(other,&bh,sizeof(bh)));
+  worker_pass();assert(multiple_fd[0].accepted==512 && multiple_fd[1].accepted==512);
+  assert(multiple_fd[0].marker==1200 && multiple_fd[1].marker==3400);
+  multiple_fd[0].consumed=128;multiple_fd[1].consumed=384;worker_pass();
+  struct position_fixture pa={.type=2},pb={.type=2};
+  assert(!waveOutGetPosition(first,&pa,sizeof(pa)) && !waveOutGetPosition(other,&pb,sizeof(pb)));
+  assert(pa.value[0]==128 && pb.value[0]==384 && !(ah.flags&WA_DONE) && !(bh.flags&WA_DONE));
+  multiple_preferred=1;assert(!waveOutOpen(&mapper,UINT32_MAX,&f,0,0,0) && multiple_opened==2);
+  uintptr_t retained;assert(!waveOutOpen(&retained,0,&f,0,0,0) && multiple_opened==2);assert(!waveOutClose(retained));
+  uint32_t id=99;assert(!waveOutGetID(mapper,&id) && id==1);assert(!waveOutGetID(first,&id) && id==0);
+  uint32_t error=99;
+  struct wa_engine *preferred=CiukiAudioAcquire(48000,&error);
+  assert(preferred==outputs[2].engine && !error); /* DirectSound's default entry */
+  uint8_t wav[48];memory_wav(wav);
+  unsigned first_sources=engine.source_count,other_sources=preferred->source_count;
+  multiple_preferred=0;assert(PlaySoundA((const char *)wav,0,5));
+  assert(engine.source_count==first_sources+1 && preferred->source_count==other_sources);
+  multiple_preferred=1;
+  assert(!PlaySoundA((const char *)wav,0,5|0x10)); /* NOSTOP retains the old sound */
+  assert(engine.source_count==first_sources+1 && preferred->source_count==other_sources);
+  assert(PlaySoundA((const char *)wav,0,5));
+  assert(engine.source_count==first_sources && preferred->source_count==other_sources+1);
+  multiple_preferred=2; /* no selectable default; the old source still belongs to output 1 */
+  assert(PlaySoundA(0,0,0));
+  multiple_preferred=0;
+  assert(engine.source_count==first_sources && preferred->source_count==other_sources);
+  assert(!waveOutClose(mapper));
+  multiple_fd[0].consumed=multiple_fd[0].accepted;multiple_fd[1].consumed=multiple_fd[1].accepted;worker_pass();
+  assert((ah.flags&WA_DONE) && (bh.flags&WA_DONE));assert(!waveOutClose(first) && !waveOutClose(other));
+  wa_close(&engine);for(unsigned i=1;i<WA_OUTPUT_CONTEXTS;i++)if(outputs[i].engine){wa_close(outputs[i].engine);wa_free(outputs[i].engine);outputs[i]=(struct output_context){.fd=-1};}
+  assert(multiple_closed==multiple_opened && !private_bytes);multiple_model=0;
+  puts("PASS two physical waveOut engines: separate PCM, consumed positions, frozen handles, mapper preference, callbacks and teardown");
+}
 int main(void) {
   struct wa_format f = {1, 1, 44100, 88200, 2, 16, 0};
   uintptr_t wave;
@@ -648,6 +730,7 @@ int main(void) {
   assert(closed == 1);
   test_input();
   test_worker();
+  test_multiple_outputs();
   /* fx-exitproc audit: ExitProcess terminated the mixer worker inside an
    * MCI/wave call, holding the audio lock. winmm's process detach
    * (lpReserved non-NULL) neither takes that lock nor waits for the

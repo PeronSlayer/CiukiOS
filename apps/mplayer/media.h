@@ -15,7 +15,8 @@ struct mp_request {
     char path[MP_PATH];
 };
 struct mp_reply {
-    uint32_t version, serial, error, kind, mode, position, length, tracks, track, milliseconds, start;
+    uint32_t version, serial, error, kind, mode, position, length, tracks, track, milliseconds, start, has_video;
+    uint32_t old_closed; /* MP_OPEN: previous MCI owner is confirmed released */
 };
 struct mp_selection {
     uint32_t length, position, in, out, kind, scale, rewind, repeat;
@@ -31,6 +32,6 @@ uint32_t mp_pixel_position(uint32_t, unsigned, unsigned);
 int mp_copy_reference(const struct mp_selection *, const char *, struct mp_reference *, void *, size_t, size_t *);
 /* Broker session uses the existing MCI implementation through this callback. */
 typedef uint32_t (*mp_mci)(void *,uint32_t,uint32_t,uint32_t,void *);
-struct mp_session { mp_mci command; void *context; uint32_t device,kind; };
+struct mp_session { mp_mci command; void *context; uint32_t device,kind,has_video; };
 void mp_session_command(struct mp_session *, const struct mp_request *, struct mp_reply *);
 #endif

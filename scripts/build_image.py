@@ -273,6 +273,10 @@ def desktop_license_payloads():
     sources["/system/licenses/Yamaha-DS1-NOTICE.txt"] = ROOT / "third_party/yamaha/NOTICE.txt"
     sources["/system/licenses/Yamaha-DS1-UPSTREAM.json"] = ROOT / "third_party/yamaha/UPSTREAM.json"
     sources["/system/licenses/minimp3.txt"] = ROOT / "third_party/minimp3/LICENSE"
+    sources["/system/licenses/ActiveMovie-PL-MPEG-MIT.txt"] = ROOT / "third_party/pl_mpeg/LICENSE"
+    sources["/system/licenses/ActiveMovie-PL-MPEG-NOTICE.txt"] = ROOT / "third_party/pl_mpeg/README.ciuki.md"
+    sources["/system/licenses/ActiveMovie-FFmpeg-NOTICE.txt"] = ROOT / "third_party/ffmpeg/README.ciuki.md"
+    sources["/system/licenses/ActiveMovie-LGPL-2.1.txt"] = ROOT / "sdk/win32/COPYING.LIB"
     sources["/system/licenses/HELP-LIBMSpack-LGPL.txt"] = ROOT / "sdk/win32/lz32/mspack/COPYING.LIB"
     sources["/system/licenses/HELP-LIBMSpack-NOTICE.txt"] = ROOT / "sdk/win32/lz32/NOTICE.md"
     sources["/system/licenses/HELP-LIBMSpack-UPSTREAM.json"] = ROOT / "sdk/win32/lz32/mspack/UPSTREAM.json"
@@ -911,6 +915,8 @@ def win32_payloads(folder=None):
         require(Path(name).name == name, "fixture path")
         require(sha256(folder / "fixtures" / name) == digest, "fixture hash")
         sources["/System/Win32/Fixtures/" + name]=folder / "fixtures" / name
+        if name == "codecs.exe":
+            sources["/System/Win32/codecs.exe"]=folder / "fixtures" / name
         if name == "mplayer.exe":
             sources["/System/Win32/mplayer.exe"]=folder / "fixtures" / name
         if name == "cdplayer.exe":

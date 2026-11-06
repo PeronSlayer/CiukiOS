@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
 #include <ciuki/usb.h>
+#include <ciuki/force.h>
+extern struct usb_force *usb_force_parse(const uint8_t *, unsigned) __attribute__((weak));
+extern int usb_force_input(struct usb_hid *,const uint8_t *,unsigned) __attribute__((weak));
+extern void usb_force_detach(struct usb_hid *) __attribute__((weak));
 #include <ciuki/input.h>
 #include <ciuki/mm.h>
 /* Weak defaults keep isolated USB controller fixtures independent of i8042. */
@@ -219,17 +223,22 @@ static void discard_reports(struct usb_hid *h)
 {
     struct usb_hid_reports *p=h->reports; h->reports=0;
     if (p) { kfree(p->layout); kfree(p); }
+    if (h->force) { kfree(h->force); h->force=0; }
 }
 int usb_hid_attach(struct usb_device *d, struct usb_hid *hid, unsigned report_len)
 {
-    if (hid->active || hid->reports) return -EINVAL;
+    if (hid->active || hid->reports || hid->force) return -EINVAL;
     bool boot=hid->boot_capable || hid->protocol==1 || hid->protocol==2;
     int err=0;
     if (boot) { err=usb_control(d,0x21,11,0,hid->interface,0,0); if (err) return err; }
     err=usb_control(d,0x21,10,0,hid->interface,0,0);
     if (err && !(err==-USB_EPIPE && (hid->protocol==2 || !boot))) return err;
     if (report_len && report_len<=USB_HID_DESCRIPTOR_MAX && (hid->protocol!=2 || hid->packet>=4)) {
-        uint8_t b[USB_HID_DESCRIPTOR_MAX];
+        uint8_t *b=kzalloc(USB_HID_DESCRIPTOR_MAX);
+        if (!b) {
+            if (!boot) return -ENOMEM;
+            goto descriptor_unavailable;
+        }
         err=usb_control(d,0x81,6,0x2200,hid->interface,b,report_len);
         if (err>0) descriptor_record(d,hid,b,(unsigned)err);
         bool parsed=false;
@@ -245,6 +254,9 @@ int usb_hid_attach(struct usb_device *d, struct usb_hid *hid, unsigned report_le
                 }
             }
         }
+        if (parsed && hid->reports && (hid->reports->caps.classes&CIUKI_HID_JOYSTICK) && usb_force_parse)
+            hid->force=usb_force_parse(b,report_len);
+        kfree(b);
         bool fits=parsed;
         if (hid->reports && hid->reports->layout) {
             const struct hid_layout *l=hid->reports->layout;
@@ -262,6 +274,7 @@ int usb_hid_attach(struct usb_device *d, struct usb_hid *hid, unsigned report_le
             if (err<0 && err!=-USB_EPIPE && !(boot && err==-ENOMEM)) return err;
         }
     }
+descriptor_unavailable:
     if (!boot && !hid->report_protocol) { hid->unsupported=true; return -USB_ENOTSUP; }
     hid->leds=0xff;
     if (hid->reports) {
@@ -314,6 +327,7 @@ int usb_hid_report(struct usb_device *d, struct usb_hid *h, const uint8_t *b, un
         drop_record(d,h,!h->active ? "inactive" : "missing_report",len,0);
         return -EINVAL;
     }
+    if (usb_force_input) { int force=usb_force_input(h,b,len); if (force) return force>0?0:force; }
     if (h->reports) {
         struct hid_values values;
         int result=hid_decode(h->reports->layout,b,len,&values);
@@ -380,6 +394,7 @@ int usb_hid_report(struct usb_device *d, struct usb_hid *h, const uint8_t *b, un
 }
 void usb_hid_release(struct usb_device *d, struct usb_hid *h)
 {
+    if (usb_force_detach) usb_force_detach(h);
     if (!h->active) return;
     if (d->host->ops->interrupt_stop) d->host->ops->interrupt_stop(d,h);
     if (h->reports) {

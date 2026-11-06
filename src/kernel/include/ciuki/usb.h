@@ -81,7 +81,7 @@
  * or is off the QH element is unlinked, retired and relinked once. */
 #define USB_UHCI_ADVANCE_FRAMES 4u
 #define USB_BULK_STALL_MS 200u
-#define USB_HID_DESCRIPTOR_MAX 512u
+#define USB_HID_DESCRIPTOR_MAX 2040u
 #define USB_MOUSE_REPORTS 8u
 struct usb_mouse_field { uint16_t bit; uint8_t size; };
 struct usb_mouse_report {
@@ -149,6 +149,7 @@ struct usb_packet_trace {
     uint8_t endpoint, pid, toggle;
     bool valid;
 };
+struct usb_force;
 struct usb_hid {
     uint8_t interface, protocol, endpoint, packet, interval, toggle;
     uint8_t previous[8], leds;
@@ -165,6 +166,7 @@ struct usb_hid {
     struct usb_mouse_report mouse[USB_MOUSE_REPORTS];
     uint8_t mouse_reports;
     bool report_protocol, report_ids;
+    struct usb_force *force; /* exact descriptor-derived PID reports; retained */
     struct usb_hid_reports *reports; /* bounded, retained with monotonic device record */
 };
 struct usb_storage_trace {

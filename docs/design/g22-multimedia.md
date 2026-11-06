@@ -1,5 +1,28 @@
 # G22 multimedia completion
 
+The fx-bc continuation and its primary-source decisions are recorded in
+[`../validation/fx-bc-mm.md`](../validation/fx-bc-mm.md). It supersedes the
+PCM-only Recorder and 48-kHz-only native MIDI limits described in the older
+entries below. Recorder imports PCM, Microsoft ADPCM and IMA ADPCM, saves
+PCM or IMA ADPCM, edits with insert/mix, speed and echo effects, and resolves
+the actual preferred recording source from the mixer endpoints. Its 60-second
+editing limit and atomic-save failure behavior remain in force. Native MIDI
+supports the two admitted backend rates, 44.1 and 48 kHz, and bounded GM1
+reset/master-volume SysEx. This does not claim General MIDI instrument-bank
+fidelity, support for every capture controller, or completed hardware evidence.
+
+Round 2 adds GSM real-time capture compression and WAV import/export,
+Microsoft ADPCM saving, a complete DMXOPL3 FM program/percussion bank,
+non-AC97 analog controls/boost, and VIA/ES1371 copied capture. See the latest
+state and remaining mandatory work in `../validation/fx-bc-mm.md`.
+
+Round 3 adds stereo destination-master control, public Maestro/Yamaha/ES1370/
+SB16 capture, retained input-rate conversion and AudioPCI physical MIDI output
+with native/WinMM/MCI routing. SB16 capture is eight-bit duplex input expanded
+to S16. OLE, DirectShow MPEG/QuickTime, multiple playback controllers, foreign
+codec setup and force feedback remain unimplemented; this continuation is
+incomplete. See the validation document for exact limits and evidence.
+
 Research and implementation contract, 2026-10-23. Scope: inventory MM-1,
 MM-3–MM-7, MM-9 and AX-9. Hardware qualification belongs to the lead.
 
@@ -398,3 +421,40 @@ recording boost remains unavailable because no backend implements a qualified
 boost setter. Multiple simultaneously admitted hardware transports remain
 outside the existing singleton backend; capture inputs are ports of the one
 active device, not additional sound cards.
+
+## fx-bc round 2 continuation
+
+The current implementation and limits are recorded in
+[fx-bc multimedia validation](../validation/fx-bc-mm.md), superseding the
+earlier missing-code statements above. Recorder now uses the shared ACM
+IMA/MS ADPCM and GSM WAV49 encoders/decoders; GSM capture encodes into a
+bounded cache while retaining editable PCM. Public copied input also covers
+ES1371, VIA686/8233, SiS 7012 and ALi M5455. Non-AC97 analog CD/Line/Mic
+controls and hardware boost on AC97/AK4531/CMI use saved hardware registers
+and delegated per-user settings. Multimedia Advanced lists admitted devices
+and the built-in codecs. Native and DOS FM use the complete licensed DMXOPL3
+bank (128 programs and 47 percussion keys); the existing 18-voice bound stays.
+ACM includes Microsoft ADPCM and GSM encoding, and VfW includes RLE4/8,
+MS Video 1 and Cinepak keyframe encoding. The latter two are basic lossy
+encoders. Multiple controllers, alternate/physical MIDI, OLE media objects,
+remaining capture families, MPEG/QuickTime and force feedback remain open.
+
+## fx-bc round 4 continuation
+
+The current lane implementation supersedes that open-code list; qualification
+and capability bounds are recorded in [fx-bc validation](../validation/fx-bc-mm.md).
+Recorder and Media Player publish self-contained OLE compound-storage objects,
+with native WordPad RTF persistence and an in-process COM playback server.
+ActiveMovie supplies MPEG-1 and QuickTime 2 playback through the shared MCI
+renderer and a COM RenderFile playback graph. Codec modules can be installed,
+removed and configured through Multimedia Advanced using their actual
+DriverProc entry points and Windows registry registration.
+
+Admitted PCI auxiliaries have independent playback/capture rings, claims,
+pins, IRQ memberships and clocks. Preferences select future opens; existing
+handles retain their device. AudioPCI UARTs expose physical MIDI output to
+Windows, native and DOS clients, with retained byte retries and note cleanup.
+SB16 uses its real 16-bit ADC when that DMA engine is free, with legal 8/16-bit
+duplex arbitration. SoundFont, Wave and digital CD source controls are checked
+together through the production mixer. Unsupported physical paths remain
+unavailable. Host evidence does not replace lead guest/hardware qualification.

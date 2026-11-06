@@ -3,6 +3,7 @@
  * f5-12B adds AVIStreamSampleToTime/TimeToSample (strh dwScale/dwRate).
  */
 #include "codec.h"
+#include "active_movie.h"
 #ifndef W32_HOST_MODEL
 #define IMPORT __declspec(dllimport)
 #else
@@ -39,6 +40,8 @@ struct file {
   void *handle;
   uint32_t refs, length, streams, movi, movi_end, index, index_bytes;
   struct stream stream[4];
+  struct am_movie *movie;
+  struct am_info movie_info;
 };
 struct view {
   struct file *file;
@@ -248,6 +251,7 @@ uint32_t W32API AVIFileRelease(void *h) {
     return f->refs;
   for (i = 0; i < 4; i++)
     release(f->stream[i].frames);
+  am_movie_close(f->movie);
   CloseHandle(f->handle);
   for (i = 0; i < 8; i++)
     if (files[i] == f)
@@ -296,6 +300,33 @@ static int32_t open_file(void **out, const void *name, uint32_t mode, void *cls,
   f->refs = 1;
   f->length = GetFileSize(f->handle, &high);
   files[slot] = f;
+  if (!high && f->length <= 64u*1024u*1024u && readat(f,0,header,12) &&
+      le32(header)!=CC_FOUR('R','I','F','F')) {
+    uint8_t *source=alloc(f->length);
+    if(source && readat(f,0,source,f->length))f->movie=am_movie_open(source,f->length,&f->movie_info);
+    release(source);
+    if(!f->movie){AVIFileRelease(f);return AVIERR+102;}
+    struct am_info *info=&f->movie_info;
+    f->streams=0;
+    if(info->frames && info->width && info->height){
+      struct stream *v=&f->stream[f->streams++];
+      uint32_t *vh=(void *)v->header;
+      vh[0]=VIDE;vh[5]=info->scale;vh[6]=info->rate;vh[8]=info->frames;
+      v->samples=v->count=info->frames;v->header_seen=1;v->format_len=40;
+      struct cc_bitmap bitmap={40,(int32_t)info->width,-(int32_t)info->height,1,24,0,
+        ((info->width*3+3)&~3u)*info->height,0,0,0,0};
+      cc_copy(v->format,&bitmap,40);
+    }
+    if(info->audio_frames){
+      struct stream *a=&f->stream[f->streams++];uint32_t *ah=(void *)a->header;
+      uint32_t unit=info->audio_channels*2;
+      ah[0]=CC_FOUR('a','u','d','s');ah[5]=1;ah[6]=info->audio_rate;ah[8]=info->audio_frames;ah[11]=unit;
+      a->samples=info->audio_frames;a->header_seen=1;a->format_len=18;
+      struct cc_wave pcm={1,(uint16_t)info->audio_channels,info->audio_rate,info->audio_rate*unit,(uint16_t)unit,16,0};
+      cc_copy(a->format,&pcm,18);
+    }
+    *out=f;return 0;
+  }
   if (high || f->length > 0x7fffffffu || !readat(f, 0, header, 12) ||
       le32(header) != CC_FOUR('R', 'I', 'F', 'F') ||
       le32(header + 8) != CC_FOUR('A', 'V', 'I', ' ')) {
@@ -424,6 +455,21 @@ int32_t W32API AVIStreamRead(void *h, int32_t start, int32_t count,
   if (at >= s->samples || !count)
     return 0;
   uint32_t unit = le32(s->header + 44);
+  if(v->file->movie){
+    uint32_t requested=count==-1?1u:(uint32_t)count;
+    if(requested>s->samples-at)requested=s->samples-at;
+    uint32_t bytes_per_sample=unit?unit:((struct cc_bitmap *)(void *)s->format)->bytes;
+    if(buffer && requested>(uint32_t)capacity/bytes_per_sample)requested=(uint32_t)capacity/bytes_per_sample;
+    if(!requested)return AVIERR+116;
+    if(requested>0x7fffffffu/bytes_per_sample)return AVIERR+102;
+    if(buffer){
+      if(unit){if(!am_movie_audio(v->file->movie,at,requested,buffer))return AVIERR+107;}
+      else for(uint32_t j=0;j<requested;j++)if(!am_movie_video(v->file->movie,at+j,
+           (uint8_t *)buffer+j*bytes_per_sample,((v->file->movie_info.width*3+3)&~3u)))return AVIERR+107;
+    }
+    if(bytes)*bytes=(int32_t)(requested*bytes_per_sample);if(samples)*samples=(int32_t)requested;
+    return 0;
+  }
   if (unit) {
     uint32_t lo = 0, hi = s->count;
     while (lo < hi) {
@@ -553,6 +599,15 @@ void *W32API AVIStreamGetFrameOpen(void *h, struct cc_bitmap *desired) {
     return 0;
   g->view = v;
   g->last = 0xffffffffu;
+  if(v->file->movie){
+    const struct cc_bitmap *input=(const void *)s->format;
+    if(desired && (desired->width!=input->width || desired->height!=input->height || desired->bits!=24 || desired->compression)) {release(g);return 0;}
+    g->image=alloc(40+input->bytes);
+    if(!g->image){release(g);return 0;}
+    cc_copy(g->image,input,40);g->raw=2;g->frame_bytes=input->bytes;
+    AVIStreamAddRef(v);getters[i]=g;return g;
+  }
+
   const struct cc_bitmap *input=(const void *)s->format;
   g->raw=input->compression==0;
   if(g->raw){
@@ -635,6 +690,12 @@ void *W32API AVIStreamGetFrame(void *h, int32_t pos) {
   if (target >= s->count)
     return 0;
   palette = g->image->bits <= 8 ? 1024 : 0;
+  if(g->raw==2){
+    if(!am_movie_video(g->view->file->movie,target,(uint8_t *)g->image+40,
+        ((uint32_t)g->image->width*3+3)&~3u))return 0;
+    g->last=target;return g->image;
+  }
+
   if(g->raw){
     struct frame *f=&s->frames[target];
     if(f->size!=g->frame_bytes || !readat(g->view->file,f->offset,

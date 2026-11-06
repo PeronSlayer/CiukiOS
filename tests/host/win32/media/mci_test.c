@@ -162,6 +162,7 @@ static void waveaudio(void) {
   expect("status w time format", 0, "milliseconds");
   /* play with notify, superseded by a later notify request */
   expect("play w from 100 to 300 notify", 0, "");
+    assert(mci_output_last_request==UINT32_MAX && mci_output_last_device==1);
   wait_ms(50);
   expect("status w mode", 0, "playing");
   cmd("status w position");
@@ -306,7 +307,7 @@ static void shortcuts_and_commands(void) {
   assert(mciGetDeviceIDA("tone.wav"));
   wait_ms(120);
   assert(!mciGetDeviceIDA("tone.wav"));
-  expect("sysinfo all quantity", 0, "4");
+  expect("sysinfo all quantity", 0, "5");
   expect("sysinfo all name 1", 0, "waveaudio");
   expect("sysinfo all name 3", 0, "avivideo");
   expect("sysinfo all name 4", 0, "cdaudio");

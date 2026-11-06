@@ -64,10 +64,9 @@ static int64_t sums[AUDIO_QUANTUM][2];
 /* Test observer: the observed process's gain-adjusted contribution only.
  * Serialized with the existing mixer, never allocated in a service turn. */
 static int64_t observed_sums[AUDIO_QUANTUM][2], observed_midi_before[AUDIO_QUANTUM][2];
-void audio_mix(struct audio_frame *out, unsigned frames)
+void audio_mix_endpoint(struct audio_frame *out,unsigned frames,unsigned endpoint,unsigned output_rate,uint64_t frame_base,bool hardware)
 {
     if (frames > AUDIO_QUANTUM) frames = AUDIO_QUANTUM;
-    unsigned output_rate = audio_output_rate();
     uint32_t observed_pid=play_runtime_audio_pid ? play_runtime_audio_pid() : 0;
     uint32_t observed_active[8]={0},observed_audible[8]={0};
     unsigned observed_starved=0;
@@ -75,7 +74,7 @@ void audio_mix(struct audio_frame *out, unsigned frames)
     memset(sums, 0, frames * sizeof(sums[0]));
     for (unsigned slot = 0; slot < AUDIO_STREAMS; slot++) {
         struct audio_stream *s = audio.streams[slot];
-        if (!s || !s->started) continue;
+        if (!s || !s->started || s->playback_endpoint!=endpoint) continue;
         if (observed_pid && s->sound_pid==observed_pid && play_runtime_stream)
             play_runtime_stream(s->generation,s->rate,s->channels);
         if (s->midi) {
@@ -125,7 +124,7 @@ void audio_mix(struct audio_frame *out, unsigned frames)
                 observed_sums[i][0]+=mixed_l; observed_sums[i][1]+=mixed_r;
                 observed_active[i/32]|=1u<<(i%32);
             }
-            s->last_output = audio.output + i + 1;
+            s->last_output = frame_base + i + 1;
             s->phase += s->rate;
             while (s->phase >= output_rate && s->queued) mixer_retire(s,output_rate);
         }
@@ -139,8 +138,7 @@ void audio_mix(struct audio_frame *out, unsigned frames)
         audio_stream_lead(s); /* f1-101: the mixer reports the lead it really has */
         kwait_wake_io(&s->changed);
     }
-    if (audio_vm_mix) audio_vm_mix(sums, frames); /* every admitted VM, focused or not */
-    bool hardware = audio.master_in_codec || audio.master_in_hardware;
+    if (!endpoint && audio_vm_mix) audio_vm_mix(sums, frames); /* every admitted VM, focused or not */
     unsigned left = hardware && audio.master.left ? 100 : audio.master.left;
     unsigned right = hardware && audio.master.right ? 100 : audio.master.right;
     for (unsigned i = 0; i < frames; i++) {
@@ -156,17 +154,22 @@ void audio_mix(struct audio_frame *out, unsigned frames)
                  master_sample(observed_sums[i][1],audio.master.right)))
                 observed_audible[i/32]|=1u<<(i%32);
         }
-        play_runtime_pcm(audio.output,frames,observed_active,observed_audible,observed_starved);
+        play_runtime_pcm(frame_base,frames,observed_active,observed_audible,observed_starved);
     }
-    if (audio_vm_tap) audio_vm_tap(out, frames);
-    audio.output += frames;
+    if (!endpoint && audio_vm_tap) audio_vm_tap(out, frames);
+}
+void audio_mix(struct audio_frame *out,unsigned frames)
+{
+    if(frames>AUDIO_QUANTUM)frames=AUDIO_QUANTUM;
+    audio_mix_endpoint(out,frames,0,audio_output_rate(),audio.output,audio.master_in_codec || audio.master_in_hardware);
+    audio.output+=frames;
 }
 /* f1-101: lead in output frames, from the mixer's own queue. A draining,
  * stopped or failed stream has no producer to hurry. */
 void audio_stream_lead(struct audio_stream *s)
 {
     uint32_t rate = s->rate ? s->rate : AUDIO_RATE;
-    uint32_t lead = s->queued * audio_output_rate() / rate; /* <= 2048 * 48000 */
+    uint32_t lead = s->queued * audio_stream_output_rate(s) / rate; /* <= 2048 * 48000 */
     bool live = s->started && !s->draining && audio.ready && !audio.error;
     uint32_t target = s->producer_target ? s->producer_target : AUDIO_PRODUCER_TARGET;
     bool behind = live && audio_producer_behind(s->producer_behind, lead,
@@ -178,7 +181,7 @@ void audio_stream_lead(struct audio_stream *s)
 int audio_stream_producer_target(struct audio_stream *s, uint32_t output_frames)
 {
     if (output_frames <= AUDIO_QUANTUM ||
-        output_frames > AUDIO_RING * audio_output_rate() / s->rate) return -EINVAL;
+        output_frames > AUDIO_RING * audio_stream_output_rate(s) / s->rate) return -EINVAL;
     if (s->configured || s->midi) return -EBUSY;
     s->producer_target = output_frames;
     return 0;

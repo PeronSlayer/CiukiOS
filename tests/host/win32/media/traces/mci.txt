@@ -381,7 +381,7 @@ MIDI frame=121622 reset
 = 0 ''
 ... 120 ms
 > sysinfo all quantity
-= 0 '4'
+= 0 '5'
 > sysinfo all name 1
 = 0 'waveaudio'
 > sysinfo all name 3

@@ -5,6 +5,7 @@
  *   wordpad_test <prefix>       also write rendered screens as <prefix>-<name>.xrgb
  * SPDX-License-Identifier: MIT */
 #include "app.h"
+#include "../../../apps/libdeskui/mediaobj.h"
 #include "../../../apps/libdeskui/clipboard.h"
 #include "../../../apps/libdeskui/clipstore.h"
 #include <assert.h>
@@ -909,6 +910,24 @@ static void test_rich_clipboard(void)
     du_clip_bind(NULL, NULL); clip_destroy(&cstore);
 }
 
+static unsigned media_activations;
+static int activate_media_fixture(void *ctx,const void *data,uint32_t n)
+{
+    (void)ctx;struct du_media_view v;assert(!du_media_parse(data,n,&v));assert(v.kind==0 && v.in==17 && v.out==129 && v.bytes==4 && !memcmp(v.media,"WAVE",4));media_activations++;return 0;
+}
+static void test_media_embedding(void)
+{
+    clip_init(&cstore);du_clip_bind(ctransport,&cstore);cclient=1;reset();
+    void *data=NULL;uint32_t bytes=0;assert(!du_media_pack(0,17,129,0,"/gone/sound.wav","WAVE",4,&data,&bytes));
+    assert(!du_media_copy(data,bytes));free(data);app.activate_media=activate_media_fixture;
+    CTRL(0x2f);struct wp_pic *pic=wp_pic_at(&app.doc,0);assert(pic && pic->objkind==WP_OBJ_EMB && !strcmp(pic->cls,DU_MEDIA_CLASS));assert(!media_activations);screen("media-object");
+    char *saved=NULL;size_t n=0;assert(!wp_rtf_write(&app.doc,&saved,&n));int binary=0;for(size_t at=0;at+4<=n;at++)if(!memcmp(saved+at,"\\bin",4))binary=1;assert(binary);
+    reset();assert(!wp_rtf_read(&app.doc,saved,n,NULL));free(saved);app.activate_media=activate_media_fixture;
+    assert(!media_activations && wp_pic_at(&app.doc,0));assert(!wp_activate_media(&app,0) && media_activations==1);
+    app.cursor=app.anchor=0;ENTER;assert(media_activations==2);
+    du_clip_bind(NULL,NULL);clip_destroy(&cstore);reset();
+}
+
 static void test_emf_paste_size(int large)
 {
     clip_init(&cstore);du_clip_bind(ctransport,&cstore);reset();
@@ -1073,7 +1092,7 @@ int main(int argc, char **argv)
     test_startup(); test_typing_undo(); test_navigation_selection(); test_scrolling(); test_character_formatting();
     test_paragraph_formatting(); test_font_dialog(); test_clipboard(); test_find_replace(); test_files(); test_large_files();
     test_changes_prompts(); test_dialogs_insert_page_menu(); test_preview(); test_ruler_and_layout_ui();
-    test_undo_levels(); test_justify_ui(); test_options_units_wrap(); test_ruler_drag(); test_pictures(); test_rich_clipboard(); test_print();
+    test_undo_levels(); test_justify_ui(); test_options_units_wrap(); test_ruler_drag(); test_pictures(); test_rich_clipboard(); test_media_embedding(); test_print();
     test_open_word_write(); test_locale_help_tips();
     wp_detach(&app);
     puts("PASS wordpad");

@@ -336,6 +336,7 @@ bool proc_task_exiting(struct task *task, int code)
     return true;                        /* FPU release belongs to deferred teardown */
 }
 
+void usb_force_process_exit(struct process *) __attribute__((weak));
 void disk_process_exit(struct process *) __attribute__((weak));
 void net_resolve_process_exit(struct process *) __attribute__((weak));
 static void close_resources(struct process *p)
@@ -343,6 +344,7 @@ static void close_resources(struct process *p)
     if (channel_process_abort) channel_process_abort(p);
     if(w32_process_cleanup)w32_process_cleanup(p);
     /* f9-02: death revokes a destination-disk lease (no disk I/O). */
+    if (usb_force_process_exit) usb_force_process_exit(p);
     if (disk_process_exit) disk_process_exit(p);
     if (net_resolve_process_exit) net_resolve_process_exit(p);
     if (p->fds) {

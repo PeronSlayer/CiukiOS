@@ -1,7 +1,9 @@
 # DirectX audio and game controllers
 
-Scope: fx-dsound3d, MM-10. Direct3D remains outside the 1.0 beta; OpenGL
-is the beta 3D API. This note extends the reduced 3D/capture/input scope of
+Scope: fx-dsound3d, MM-10. The owner decision in `fx-bc-big.md` supersedes
+the former post-beta Direct3D restriction: wined3d is required for the beta
+and implemented in its separate `d3d` lane. This note covers the existing
+audio/input implementation and extends the reduced 3D/capture/input scope of
 f5-12A and the Win32 personality contract for the interfaces below.
 
 ## Research and implementation decisions
@@ -183,3 +185,15 @@ devices independently, following
 [DllCanUnloadNow](https://learn.microsoft.com/en-us/windows/win32/api/combaseapi/nf-combaseapi-dllcanunloadnow).
 Host PE construction verifies the worker's real thread imports; actual MTA
 activation still requires the lead's runtime evidence.
+
+fx-bc multimedia adds descriptor-driven USB PID force feedback, superseding
+the earlier no-force-feedback statement. DirectInput exposes effect objects
+and only the constant, ramp, periodic and condition types proved by the
+device's actual reports. Device-managed pools have bounded download/start/
+stop/unload, exclusive ownership and generation checks. Process death,
+soft detach and shutdown stop the real device before revoking ownership.
+Vendor-specific and driver-managed pools are not advertised. The authored
+USB and DirectInput fixtures establish host behavior; real motor/actuator
+and original-game checks remain with the lead. See
+[fx-bc multimedia validation](../validation/fx-bc-mm.md). The separately
+required wined3d implementation remains owned by lane `d3d`.

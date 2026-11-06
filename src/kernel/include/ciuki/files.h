@@ -36,11 +36,13 @@ struct px_node {
     bool stale;
 };
 struct audio_stream;
+struct audio_dma_device;
 struct file_description {
     struct proc_object object;
     struct file_description *next;
     struct px_node *node;
     struct audio_stream *audio;
+    struct audio_dma_device *capture_device; /* chosen once for this open description */
     uint32_t capture_generation, capture_source, capture_gain;
     struct vfs_file_identity *identity; /* common FAT identity retained through final close */
     struct vfs_node lock_node;

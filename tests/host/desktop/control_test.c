@@ -876,9 +876,51 @@ static void list_focus(void)
     }
     cp_detach(&a); du_release(&u);
 }
+/* The native toolkit controls carry the actual PE manager inventory. */
+static struct cpc_request codec_request_fixture;
+static struct cpc_result codec_result_fixture;
+static int codec_pending_fixture,codec_ready_fixture;
+static int codec_begin_fixture(void *ctx,const struct cpc_request *q)
+{ (void)ctx;assert(!codec_pending_fixture);codec_pending_fixture=1;codec_ready_fixture=0;codec_request_fixture=*q;return 0; }
+static int codec_poll_fixture(void *ctx,struct cpc_result *out)
+{ (void)ctx;if(!codec_pending_fixture || !codec_ready_fixture)return 0;*out=codec_result_fixture;codec_pending_fixture=0;return 1; }
+static void codec_fixture_list(void)
+{
+    codec_result_fixture=(struct cpc_result){.count=2};
+    codec_result_fixture.rows[0]=(struct cpc_row){.kind=CPC_AUDIO,.flags=CPC_BUILTIN,.name="System PCM",.path="msacm32.dll"};
+    codec_result_fixture.rows[1]=(struct cpc_row){.kind=CPC_VIDEO,.flags=CPC_CONFIGURABLE,.handler=0x54534554,.identity=123,.name="Authored codec",.alias="vidc.TEST",.path="C:\\Codecs\\peer.dll"};
+    codec_ready_fixture=1;
+}
+static void multimedia_codecs(void)
+{
+    attach(CP_MULTIMEDIA);a.host.codec_begin=codec_begin_fixture;a.host.codec_poll=codec_poll_fixture;
+    struct du_widget *advanced=find(DU_BUTTON,"Advanced...");assert(advanced);at_click_widget(&u,advanced->id);
+    int id=du_dialog_id(&u);assert(id);du_dialog_close(&u);power_emit(DU_EV_DIALOG,id,1,NULL);
+    assert(a.codec_open && a.codec_busy && codec_request_fixture.operation==CPC_LIST);
+    cp_jobs_poll(&a);assert(a.codec_busy);codec_fixture_list();cp_jobs_poll(&a);
+    assert(!a.codec_busy && a.codec_catalog.count==2 && du_get(&u,8700)->count==2);
+    assert(du_get(&u,8702)->disabled && du_get(&u,8704)->disabled);
+    power_emit(DU_EV_SELECT,8700,1,NULL);assert(a.codec_selected==1 && !du_get(&u,8702)->disabled && !du_get(&u,8704)->disabled);
+    at_click_widget(&u,8701);assert(du_dialog_id(&u)==8711);du_dialog_close(&u);
+    power_emit(DU_EV_OPEN,8700,1,NULL);assert(du_dialog_id(&u)==8711);du_dialog_close(&u);
+    power_emit(DU_EV_DIALOG,8708,0,"BAD");assert(!u.dialog.kind && strstr(a.codec_note,"exactly four"));
+    at_click_widget(&u,8702);assert(a.codec_busy && codec_request_fixture.operation==CPC_CONFIGURE && codec_request_fixture.identity==123);
+    codec_result_fixture=(struct cpc_result){0};codec_ready_fixture=1;cp_jobs_poll(&a);
+    assert(du_dialog_id(&u)==8711 && !a.codec_busy && a.codec_refresh_needed);
+    du_dialog_close(&u);cp_jobs_poll(&a);assert(a.codec_busy && codec_request_fixture.operation==CPC_LIST);codec_fixture_list();cp_jobs_poll(&a);
+    at_click_widget(&u,8704);assert(du_dialog_id(&u)==8710);du_dialog_close(&u);power_emit(DU_EV_DIALOG,8710,0,NULL);
+    assert(codec_request_fixture.operation==CPC_REMOVE && codec_request_fixture.handler==0x54534554);
+    codec_result_fixture=(struct cpc_result){.error=1223};codec_ready_fixture=1;cp_jobs_poll(&a);assert(!a.codec_busy && strstr(a.codec_note,"cancelled"));du_dialog_close(&u);
+    a.codec_install_kind=CPC_AUDIO;power_emit(DU_EV_DIALOG,8709,0,"/media/peer.acm");
+    assert(codec_request_fixture.operation==CPC_INSTALL && codec_request_fixture.kind==CPC_AUDIO && !strcmp(codec_request_fixture.text,"/media/peer.acm"));
+    at_click_widget(&u,8706);assert(!a.codec_open && find(DU_BUTTON,"Sound Recorder"));
+    codec_result_fixture=(struct cpc_result){.error=193};codec_ready_fixture=1;cp_jobs_poll(&a);assert(!a.codec_busy && !u.dialog.kind);
+    cp_detach(&a);du_release(&u);puts("PASS native Multimedia codecs: installed list, selection, properties, owner dialog request, registry install/remove requests, asynchronous adoption and page leave");
+}
 int main(int argc, char **argv)
 {
     if(argc==2 && !strcmp(argv[1],"--internet-only")) { setvbuf(stdout,NULL,_IONBF,0);internet_page();return 0; }
+    multimedia_codecs();
     users_controls();
     accounts_controls();   /* sec-user-04 */
     machine_power_buttons();   /* sec-k08 */

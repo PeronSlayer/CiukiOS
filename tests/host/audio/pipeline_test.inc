@@ -142,12 +142,12 @@ static void test_pipeline_backends(void)
             cmi_model_store(&cmi_hw,0x10,1,4);
             CHECK(backend_irq(11,"cmipci")); audio_service();
             unsigned at=((audio_dma.state.published-1)%32)*256;
-            CHECK(audio_dma.pcm[at].left==2646 && audio_dma.pcm[at].right==1931);
+            CHECK(audio_dma.pcm[at].left==13234 && audio_dma.pcm[at].right==9655);
             audio_stream_close(s);
         }
         if(kinds[i]>=AUDIO_TRIDENT_DX) {
             voice_sleep(&vh,6); g_ticks+=6; audio_service();
-            CHECK(!audio.error && audio_dma.pcm[AUDIO_VM_LEAD*AUDIO_QUANTUM].left==2400);
+            CHECK(!audio.error && audio_dma.pcm[AUDIO_VM_LEAD*AUDIO_QUANTUM].left==12000);
         }
         /* Cyclic IRQ inhibits immediately; worker recovers without killing
          * native fd state, and without any PIC mutation. */

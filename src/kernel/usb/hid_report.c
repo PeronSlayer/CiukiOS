@@ -60,7 +60,7 @@ bool hid_parse(struct hid_layout *out, const uint8_t *b, unsigned len)
     if (!out || !b || !len || len>HID_DESCRIPTOR_MAX) return false;
     struct hid_layout l={0};
     struct globals g={0}, stack[4]; unsigned sp=0, depth=0, joysticks=0;
-    uint32_t apps[8], low=0;
+    uint32_t apps[8], low=0; bool pid[8]={false};
     struct hid_usage local[HID_USAGE_MAX]; unsigned used=0;
     bool pending=false, unnumbered=false;
     for (unsigned at=0;at<len;) {
@@ -118,6 +118,7 @@ bool hid_parse(struct hid_layout *out, const uint8_t *b, unsigned len)
                     app=class(local[0].low) ? local[0].low : 0;
                     if (class(app)==CIUKI_HID_JOYSTICK && ++joysticks>1) return false;
                 } else if (!depth || v>=7 || (local[0].low>>16)>=0xff00) app=0;
+                pid[depth]=(depth && pid[depth-1]) || (local[0].low>>16)==15;
                 apps[depth++]=app;
             } else if (tag==0xc0) {
                 if (n || !depth) return false;
@@ -125,6 +126,7 @@ bool hid_parse(struct hid_layout *out, const uint8_t *b, unsigned len)
             } else if (tag==0x80 || tag==0x90 || tag==0xb0) {
                 if (!n || !depth || !g.size || g.size>32 || !g.count || g.count>256) return false;
                 unsigned kind=tag==0x80 ? HID_INPUT : tag==0x90 ? HID_OUTPUT : HID_FEATURE;
+                if (pid[depth-1]) { used=0; continue; }
                 unsigned r=0; while (r<l.reports && l.report[r].id!=g.id) r++;
                 if (r==l.reports) {
                     if (r==HID_REPORT_MAX) return false;

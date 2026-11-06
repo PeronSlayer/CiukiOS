@@ -1,0 +1,10 @@
+{
+  "repository": "https://github.com/sneakernets/DMXOPL",
+  "tree": "63bd4821c6adaff29074f1f6486261961c2014b4",
+  "path": "GENMIDI.op2",
+  "blob": "5c86b77875a5ee61b4978d1cca7ea7c1e5ff9528",
+  "sha256": "92fc03c7734c45b1ece2bfad1f79d1abbd2b27ec6b45fbfb1c5a74f5ce0138c9",
+  "license": "MIT",
+  "credit": "DMXOPL3 by Sneakernets",
+  "conversion": "midi_bank.h contains the 175 consecutive 36-byte records after the 8-byte #OPL_II# signature; bytes are unchanged"
+}

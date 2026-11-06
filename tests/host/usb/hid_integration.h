@@ -96,7 +96,9 @@ static void hid_extension_test(struct process *p, int fd)
     state=(struct ciuki_hid_state){.version=1,.size=sizeof(state),.device=1,.generation=78};
     CHECK(!hid_ioctl(p,fd,INPUT_HID_GET_STATE,&state,sizeof(state)) && state.keyboard[0]==16);
     fixture_detach(&host); drain_hid(p,fd,e);
-    for (int failure=0;failure<2;failure++) {
+    /* Descriptor scratch, report state and parsed layout each admit the
+     * boot protocol independently when their allocation fails. */
+    for (int failure=0;failure<3;failure++) {
         *d=(struct usb_device){.host=&host,.generation=78,.address=1,
             .hid={{.protocol=1,.endpoint=1,.packet=16,.interval=1}}};
         protocol_stall=false; alloc_fail=failure;

@@ -1,4 +1,5 @@
 /* Real sequencer with authored events and deterministic output-frame clock. */
+#define MPLAYER_TEST_FM
 #include "../../../../sdk/win32/audio/midi.c"
 #include <assert.h>
 #include <stdio.h>
@@ -6,6 +7,30 @@
 #include <string.h>
 static struct wa_engine engine;
 static uint32_t messages[20], at[20], count, done_count;
+static uint8_t wire[4096];
+static unsigned wire_count,selected_port,native_resets;
+static unsigned external_ports=1;
+static int tx_budget=-1;
+int wa_capture_native(uint32_t n,uintptr_t a,uintptr_t b,uintptr_t c,uintptr_t bytes) {
+  if(n==CIUKI_SYS_OPEN)return !strcmp((const char *)a,"/dev/mixer") ? 78 : 77;
+  if(n==CIUKI_SYS_CLOSE)return 0;
+  assert(n==CIUKI_SYS_DEVCTL);
+  if(a==78) {
+    if(b==MIXER_GET_DEFAULTS){((struct ciuki_audio_defaults *)c)->midi=0;return 0;}
+    assert(b==MIXER_ENUM_ENDPOINT);struct ciuki_audio_endpoint *q=(void *)c;
+    if(q->index>external_ports)return -ENOENT;q->identity=q->index ? 456+q->index-1 : 123;return 0;
+  }
+  assert(a==77);
+  if(b==AUDIO_RESET){native_resets++;return 0;}
+  if(b==AUDIO_MIDI_SELECT){selected_port=((struct ciuki_audio_endpoint *)c)->identity;return 0;}
+  assert(b==AUDIO_MIDI_WRITE && bytes==sizeof(struct ciuki_midi_data));
+  struct ciuki_midi_data *q=(void *)c;
+  assert(q->bytes && q->bytes<=128 && !q->accepted);
+  if(!tx_budget)return -EAGAIN;
+  unsigned take=q->bytes;if(tx_budget>0 && take>(unsigned)tx_budget)take=tx_budget;
+  assert(wire_count+take<=sizeof(wire));memcpy(wire+wire_count,q->data,take);wire_count+=take;
+  if(tx_budget>0)tx_budget-=take;q->accepted=take;return 0;
+}
 void *wa_alloc(uint32_t n) { return calloc(1, n); }
 void wa_free(void *p) { free(p); }
 void W32API CiukiAudioLock(void) {}
@@ -141,8 +166,42 @@ int main(void) {
   assert(midiStreamOut(h, &header, sizeof(header)) == 11);
   assert(!midiOutClose(h));
   wa_dispatch(&engine);
+  assert(midiOutGetNumDevs()==2 && !midiOutOpen(&h,1,0,0,0) && selected_port==456);
+  uint32_t id;assert(!midiOutGetID(h,&id) && id==1);
+  assert(midiOutSetVolume(h,0)==8 && midiOutGetVolume(h,&id)==8);
+  wire_count=0;
+  assert(!midiOutShortMsg(h,0xf8) && !midiOutShortMsg(h,0x01c2) && !midiOutShortMsg(h,5));
+  assert(wire_count==5 && wire[0]==0xf8 && wire[1]==0xc2 && wire[2]==1 && wire[3]==0xc2 && wire[4]==5);
+  uint8_t sysex[513];for(unsigned i=0;i<sizeof(sysex);i++)sysex[i]=i&127;
+  sysex[0]=0xf0;sysex[1]=0x7d;sysex[512]=0xf7;
+  header=(struct midi_header){.data=(void *)sysex,.bytes=sizeof(sysex)};
+  assert(!midiOutPrepareHeader(h,&header,sizeof(header)));
+  wire_count=0;tx_budget=200;
+  assert(!midiOutLongMsg(h,&header,sizeof(header)) && (header.flags&4) && !wire_count);
+  assert(wa_render(&engine,out,256)==256);engine.accepted+=256;wa_consumed(&engine,engine.accepted);wa_dispatch(&engine);
+  assert(wire_count==200 && (header.flags&4));
+  assert(midiOutShortMsg(h,0xf8)==67 && midiOutClose(h)==65 && midiOutUnprepareHeader(h,&header,sizeof(header))==65);
+  tx_budget=-1;
+  for(unsigned i=0;i<10;i++){assert(wa_render(&engine,out,256)==256);engine.accepted+=256;wa_consumed(&engine,engine.accepted);wa_dispatch(&engine);}
+  assert(wire_count==sizeof(sysex) && !memcmp(wire,sysex,sizeof(sysex)) && (header.flags&1));
+  assert(!device->pending && !midiOutUnprepareHeader(h,&header,sizeof(header)));
+  assert(done_count==2);
+  header.flags=2;tx_budget=0;
+  assert(!midiOutLongMsg(h,&header,sizeof(header)) && !midiOutReset(h) && (header.flags&1));
+  wa_dispatch(&engine);assert(!midiOutClose(h));wa_dispatch(&engine);
+  assert(native_resets>=2 && !device && fm_fd<0);
+  puts("PASS native MIDI route/caps/running status, partial 513-byte SysEx ownership/retry/reset");
   puts("PASS MIDI "
        "tempo/fractional-frames/SMPTE/long-event-padding/header-order/"
        "ownership");
+  tx_budget=-1;external_ports=3;assert(midiOutGetNumDevs()==4);
+  tx_budget=0;assert(midiOutOpen(&h,3,0,0,0)==WA_BUSY && !h && !device);
+  assert(fm_fd==-1 && !fm_external && !fm_count && !fm_sent && !midi_output);
+  tx_budget=-1;
+  assert(!midiOutOpen(&h,3,0,0,0) && selected_port==458);
+  assert(!midiOutGetID(h,&id) && id==3 && midiOutSetVolume(h,0)==8);
+  assert(!midiOutShortMsg(h,0x7f4090));assert(!midiOutClose(h));wa_dispatch(&engine);
+  external_ports=1;
+  puts("PASS multiple actual MIDI endpoint identities and explicit auxiliary UART open/GetID");
   return 0;
 }

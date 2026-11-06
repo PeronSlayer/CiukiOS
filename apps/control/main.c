@@ -57,6 +57,8 @@ struct cp_main { unsigned icon_generation; /* fx-exeicons: du_file_icons_generat
     struct ciuki_accel_info engine; int engine_ok; uint64_t engine_next; int title_page;
     uint32_t joystick_serial, touchpad_serial;
     int touchpad_supported; uint64_t touchpad_next;
+    struct cp_job codec_job;struct cpc_request codec_request;struct cpc_result codec_result;
+    int codec_pid,codec_closing;
     struct cp_job menu_job;
     struct cp_menu_result menu_result;
     struct sh_edit_request menu_edit;
@@ -107,6 +109,7 @@ static void programs_poll(struct cp_main *);
 static void registration_poll(struct cp_main *);
 static void removal_poll(struct cp_main *); /* fx-accuninst G9 */
 static void notify_completion(void *);
+#include "codecs_io.inc"
 static void settings_poll(struct cp_main *);
 static int settings_removal_snapshot(struct cp_main *,const char *,size_t,char *);
 static int user_begin(void *ctx,const struct users_request *q)
@@ -1485,6 +1488,7 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
     h->autoplay_list=autoplay_list; h->autoplay_forget=autoplay_forget;
     h->save_async=1; h->fonts_async=1; h->job_notify=notify_completion;
     h->audio_diagnostics = audio_query; h->capture_caps=capture_caps; h->audio_endpoint=audio_endpoint; h->touchpad_query=touchpad_query; h->audio_line=audio_line; h->multimedia_open=multimedia_open;
+    h->codec_begin=codec_begin;h->codec_poll=codec_poll_io;
     h->game_begin=game_begin;h->game_poll=game_poll_result;
     h->joystick = joystick_request; h->joystick_save_game = joystick_save_game; h->devices = devices; h->firmware = firmware; h->hwid_name = hwid_name; h->usb_hwid_name = usb_hwid_name; h->monotonic = monotonic; h->boot_load = boot_load; h->boot_save = boot_save;
     h->hw_load = hw_load; h->hw_save = hw_save; h->boot_serial = boot_serial; h->perf_load = perf_load; h->perf_save = perf_save; h->memory = memory_query; h->driver_catalog = driver_catalog;
@@ -1526,6 +1530,7 @@ static void control_destroy(struct cp_main *m)
 {
     du_file_icons_stop();
     cp_decoder_stop();
+    codec_stop(m);
     cp_job_finish(&m->users_worker.job);
     cp_job_finish(&m->accounts_job); cpa_wipe(&m->accounts_request,sizeof(m->accounts_request)); /* sec-user-04 */
     lgn_client_close(&accounts_link);

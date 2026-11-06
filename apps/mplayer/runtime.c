@@ -53,9 +53,9 @@ static void *worker(void *ctx)
             if(n!=1 || m.length!=sizeof(reply) || m.fd_count || m.sender_pid!=(uint32_t)r->pid)error=-EPIPE;
             else {
                 memcpy(&reply,m.data,sizeof(reply));
-                if(reply.version!=1 || reply.serial!=q.serial || reply.kind>MP_CD || reply.mode>MP_PAUSED)error=-EIO;
+                if(reply.version!=1 || reply.serial!=q.serial || reply.kind>MP_CD || reply.mode>MP_PAUSED || reply.old_closed>1 || (q.operation!=MP_OPEN && reply.old_closed))error=-EIO;
             }
-            if(error)reply.error=(uint32_t)-error;
+            if(error){reply.error=(uint32_t)-error;reply.old_closed=0;}
         }
         pthread_mutex_lock(&r->lock);
         /* Do not overwrite a result the UI has not consumed. */

@@ -432,8 +432,11 @@ int usb_retire_frames(struct usb_host *h, unsigned off, unsigned width, unsigned
     }
     usb_host_quarantine(h, "frame_clock_stalled"); return -USB_ETIMEDOUT;
 }
+extern void usb_force_device_detach(struct usb_device *,bool) __attribute__((weak));
 void usb_detach(struct usb_device *d, const char *reason)
 {
+    if (usb_force_device_detach)
+        usb_force_device_detach(d,reason && !strncmp(reason,"disconnected",sizeof("disconnected")));
     usb_storage_detach(d);
     for (unsigned i = 0; i < USB_HID_MAX; i++) usb_hid_release(d, &d->hid[i]);
     for (unsigned i = 0; i < d->hub_ports; i++) if (d->hub_child[i]) {
@@ -506,6 +509,7 @@ static void quiesce_abandon(void)
 {
     for (unsigned i = 0; i < host_count; i++) if (!hosts[i].quarantined) hosts[i].quiescing = false;
 }
+extern int usb_force_quiesce(struct usb_host *) __attribute__((weak));
 int usb_power_quiesce(void)
 {
     /* Retain arenas/claims even after a proved stop. Each general transfer
@@ -518,6 +522,10 @@ int usb_power_quiesce(void)
         if (!h->owned) continue;
         if (h->quarantined && h->reason && !strncmp(h->reason,"shutdown_stopped",17)) continue;
         if (!usb_host_take_until(h, h->io.now(h->io.cookie) + 2000)) { quiesce_abandon(); return -16; }
+        if (usb_force_quiesce) {
+            int force_error=usb_force_quiesce(h);
+            if (force_error) { usb_host_drop(h); quiesce_abandon(); return force_error; }
+        }
         h->ready = false;
         bool stopped = false;
         if (!h->quarantined && h->pci.prog_if == 0) stopped = uhci_isolate(h);
@@ -1119,6 +1127,7 @@ static bool root_debounce(struct usb_host *h, unsigned port)
     }
     return false;
 }
+extern void usb_force_service(struct usb_host *) __attribute__((weak));
 void usb_step(struct usb_host *h)
 {
     if (!h) return;
@@ -1128,6 +1137,7 @@ void usb_step(struct usb_host *h)
     if (!h->ready || h->quarantined) { fs_lock_drop(&h->transfer_lock); usb_storage_service(h); return; }
     h->busy = true;
     if (!usb_leases_valid(h)) { usb_host_drop(h); return; }
+    if (usb_force_service) usb_force_service(h);
     if ((!h->scanned || periodic_scan()) && usb_expired(h, h->next_scan)) {
         uint64_t tick = h->io.now(h->io.cookie);
         bool first_scan = !h->scanned;

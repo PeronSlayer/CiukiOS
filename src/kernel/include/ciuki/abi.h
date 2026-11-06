@@ -17,6 +17,56 @@
 #include <stdint.h>
 #include <ciuki/input_abi.h>
 
+/* Device-managed USB PID effects. Times are microseconds, forces -10000..10000,
+ * angles hundredths of a degree, axes bit 0=X bit 1=Y. Handles are opaque.
+ * Parameters: constant {magnitude}; ramp {start,end}; periodic
+ * {magnitude,offset,phase,period}; condition per axis
+ * {offset,positive coefficient,negative coefficient,positive saturation,
+ * negative saturation,dead band}. No raw USB/user pointers cross this ABI. */
+#define CIUKI_FORCE_VERSION 1u
+#define INPUT_FORCE_CONTROL 0x4905u
+#define CIUKI_FORCE_QUERY 0u
+#define CIUKI_FORCE_ACQUIRE 1u
+#define CIUKI_FORCE_RELEASE 2u
+#define CIUKI_FORCE_DOWNLOAD 3u
+#define CIUKI_FORCE_START 4u
+#define CIUKI_FORCE_STOP 5u
+#define CIUKI_FORCE_UNLOAD 6u
+#define CIUKI_FORCE_STATUS 7u
+#define CIUKI_FORCE_COMMAND 8u
+#define CIUKI_FORCE_STATE 9u
+#define CIUKI_FORCE_GAIN 10u
+#pragma pack(push, 4)
+struct ciuki_force_control {
+    uint32_t version;
+    uint32_t size;
+    uint32_t device;
+    uint32_t generation;
+    uint32_t operation;
+    uint32_t effect;
+    uint32_t type;
+    uint32_t flags;
+    uint32_t types;
+    uint32_t axes;
+    uint32_t duration;
+    uint32_t sample_period;
+    uint32_t gain;
+    uint32_t trigger;
+    uint32_t trigger_repeat;
+    uint32_t start_delay;
+    uint32_t direction[2];
+    uint32_t attack_level;
+    uint32_t attack_time;
+    uint32_t fade_level;
+    uint32_t fade_time;
+    int32_t parameters[2][6];
+    uint32_t iterations;
+    uint32_t state;
+    uint32_t token;
+    uint32_t reserved;
+};
+#pragma pack(pop)
+
 /* f1-113: common USB/analog joystick controls on the input grant. */
 #define CIUKI_JOYSTICK_VERSION 1u
 #define CIUKI_GAMEPORT_FIRST 257u
@@ -1924,6 +1974,9 @@ _Static_assert(sizeof(struct ciuki_audio_capture_data)==536,"audio capture data"
 #define AUDIO_CAPTURE_RELEASE 0x410fu
 #define AUDIO_MIDI_WRITE 0x4110u
 #define AUDIO_SET_PRODUCER_TARGET 0x4112u /* declare this stream's refill target before producing */
+#define AUDIO_CAPTURE_SELECT 0x4115u /* ciuki_audio_endpoint: capture identity before reservation/start */
+#define AUDIO_PLAYBACK_SELECT 0x4114u /* ciuki_audio_endpoint: playback identity before first write; zero resolves preference */
+#define AUDIO_MIDI_SELECT 0x4113u /* ciuki_audio_endpoint: MIDI identity, before first byte; 0 resolves default */
 /* Output frames after resampling, not source frames. A target must be more
  * than one output period and fit the source ring at its configured rate.
  * Omitted declarations retain the native 1792-frame target. The mixer enters
@@ -1937,10 +1990,11 @@ struct ciuki_audio_producer_target {
 };
 _Static_assert(sizeof(struct ciuki_audio_producer_target) == 16, "audio producer target");
 #define CIUKI_MIDI_BYTES 128u
-/* Open /dev/audio O_WRONLY. The first MIDI batch selects the per-fd FM
+/* Open /dev/audio O_WRONLY. The first MIDI batch selects the per-fd MIDI
  * output port; PCM writes then fail with EBUSY until AUDIO_RESET. Partial
  * batches report accepted bytes; EAGAIN accepts none. Close ends all notes.
- * This is a software output port, not an external physical UART. */
+ * AUDIO_MIDI_SELECT can choose an enumerated MIDI endpoint before writing.
+ * The default is resolved on the first write and remains fixed until RESET. */
 struct ciuki_midi_data {
     uint32_t version;
     uint32_t size;
@@ -1989,6 +2043,8 @@ _Static_assert(sizeof(struct ciuki_audio_defaults)==24,"audio defaults size");
 #define CIUKI_MIXER_LINE 4u
 #define CIUKI_MIXER_MIC 5u
 #define CIUKI_AUDIO_MIXED 6u
+/* Boolean hardware microphone boost, left/right are 0 or 100. */
+#define CIUKI_MIXER_MIC_BOOST 6u
 /* source is Wave/MIDI/CD or MIXED (the caller applies the line gains). */
 struct ciuki_audio_route {
     uint32_t version;

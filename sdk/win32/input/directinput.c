@@ -14,6 +14,7 @@ extern DWORD W32API GetCurrentProcessId(void);
 #define MAX_BUFFER 65536u
 struct input;
 struct device;
+struct force_effect;
 struct input_view {
   IDirectInput iface;
   struct input *owner;
@@ -33,6 +34,9 @@ struct input {
 struct device {
   struct device_view views[8];
   DWORD play_id;
+  struct force_effect *effects;
+  BOOL force_acquired;
+  DWORD force_gain;
   ULONG refs;
   DWORD version;
   BOOL keyboard;
@@ -98,6 +102,11 @@ static BOOL unknown(const GUID *g) {
   static const GUID iid = {0, 0, 0, {0xc0, 0, 0, 0, 0, 0, 0, 0x46}};
   return same(g, &iid);
 }
+static DWORD force_types(struct device *);
+static BOOL force_axis(struct device *,UINT);
+static void force_release(struct device *);
+static HRESULT force_claim(struct device *);
+static HRESULT force_gain_property(struct device *,DIPROPHEADER *,BOOL,UINT);
 static BOOL joy_call(UINT op, void *record, UINT bytes) {
   struct ciuki_w32_system_args a = {.header = K32_HEADER(W32_SYSTEM, a),
                                     .action = W32_S_JOYSTICK,
@@ -224,7 +233,7 @@ static DWORD object_count(struct device *d) {
 static DWORD object_type(struct device *d, UINT id) {
   if (d->joystick) {
     UINT obj = d->objects[id];
-    return obj < 8    ? DIDFT_ABSAXIS | (obj << 8)
+    return obj < 8    ? DIDFT_ABSAXIS | (obj << 8) | (force_axis(d,obj)?DIDFT_FFACTUATOR:0)
            : obj < 12 ? DIDFT_POV | ((obj - 8) << 8)
                       : DIDFT_PSHBUTTON | ((obj - 12) << 8);
   }
@@ -372,6 +381,7 @@ static HRESULT joy_refresh(struct device *d, BOOL emit) {
                               .generation = q.generation};
   if (!joy_call(0, &q, sizeof(q)) || q.session != d->locator.session ||
       !joy_call(2, &s, sizeof(s)) || !s.attached) {
+    force_release(d);
     d->lost = 1;
     d->acquired = 0;
     if (d->event)
@@ -436,6 +446,7 @@ static void W32API receive(void *context, HWND window,
         clear(d);
       if (d->acquired && (d->coop & DISCL_FOREGROUND) &&
           (kind == 2 || d->window != state.foreground)) {
+        force_release(d);
         d->acquired = 0;
         d->lost = 1;
         if (d->event)
@@ -546,6 +557,7 @@ static ULONG W32API drelease(IDirectInputDevice *p) {
   struct device *d = dv(p)->owner;
   ULONG refs = --d->refs;
   if (!refs) {
+    force_release(d);
     clear(d);
     struct device **link = &devices;
     while (*link && *link != d)
@@ -588,6 +600,7 @@ static HRESULT W32API create_ex(IDirectInput *p, const GUID *guid,
   /* One identity for every COM view of this device, without pointer reuse.
    * Exhaustion disables its observations rather than aliasing an old device. */
   if (play_device_id!=0xffffffffu) d->play_id=++play_device_id;
+  d->force_gain=10000;
   d->refs = 1;
   d->version = o->version;
   d->keyboard = keyboard;
@@ -666,13 +679,12 @@ static HRESULT W32API enumerate(IDirectInput *p, DWORD type, DIENUM callback,
     return DIERR_INVALIDPARAM;
   if (!iv(p)->owner->version)
     return DIERR_NOTINITIALIZED;
-  if (flags & 0x100)
-    return DI_OK;
+
   struct device d;
   w32_fill(&d, 0, sizeof(d));
   d.version = iv(p)->owner->version;
   BOOL wide = iv(p)->index & 1;
-  for (UINT k = 0; k < 2; k++) {
+  for (UINT k = 0; !(flags&DIEDFL_FORCEFEEDBACK) && k < 2; k++) {
     d.keyboard = k == 1;
     if (type && type != (d.keyboard ? 3u : 2u) &&
         type != (d.keyboard ? 0x13u : 0x12u))
@@ -695,6 +707,7 @@ static HRESULT W32API enumerate(IDirectInput *p, DWORD type, DIENUM callback,
     if (!joy_next(&d.locator, &d.caps))
       break;
     d.guid = joy_guid(&d.locator);
+    if ((flags&DIEDFL_FORCEFEEDBACK) && !force_types(&d)) continue;
     uint8_t record[1100];
     w32_put32(record,
               d.version < 0x500 ? (wide ? 1080 : 560) : (wide ? 1100 : 580));
@@ -779,6 +792,10 @@ static HRESULT W32API capabilities(IDirectInputDevice *p, DIDEVCAPS *caps) {
   w32_fill(caps, 0, size);
   caps->dwSize = size;
   caps->dwFlags = 1 | (d->joystick ? 2 | 8 : 4);
+  if (force_types(d)) {
+    caps->dwFlags|=DIDC_FORCEFEEDBACK;
+    if (size==44) caps->dwFFDriverVersion=0x100;
+  }
   caps->dwDevType = device_type(d);
   caps->dwAxes = d->joystick ? d->axis_count : d->keyboard ? 0 : 3;
   caps->dwButtons = d->joystick ? d->button_count : d->keyboard ? 256 : 8;
@@ -800,6 +817,7 @@ static HRESULT object_info(struct device_view *v, void *out, UINT id) {
   w32_put32((uint8_t *)out + 20,
             d->formatted ? d->offsets[id] : default_offset(d, id));
   w32_put32((uint8_t *)out + 24, object_type(d, id));
+  if (d->joystick && d->objects[id]<8 && force_axis(d,d->objects[id])) w32_put32((uint8_t *)out+28,DIDOI_FFACTUATOR);
   char name[32] = {0};
   if (d->joystick) {
     UINT obj = d->objects[id];
@@ -838,13 +856,14 @@ static HRESULT object_info(struct device_view *v, void *out, UINT id) {
 static HRESULT W32API objects(IDirectInputDevice *p, DIENUM callback,
                               void *context, DWORD flags) {
   GUARD;
-  if (!callback || flags & ~0xffff1fu)
+  if (!callback || flags & ~(0xffff1fu|DIDFT_FFACTUATOR))
     return DIERR_INVALIDPARAM;
   struct device_view *v = dv(p);
   struct device *d = v->owner;
   d->refs++;
   for (UINT i = 0; i < object_count(d); i++) {
-    if (flags && !(flags & object_type(d, i) & 255))
+    if ((flags&DIDFT_FFACTUATOR) && (!d->joystick || d->objects[i]>=8 || !force_axis(d,d->objects[i]))) continue;
+    if ((flags&255) && !(flags & object_type(d, i) & 255))
       continue;
     if ((flags & DIDFT_ANYINSTANCE) &&
         (flags & DIDFT_ANYINSTANCE) != DIDFT_ANYINSTANCE &&
@@ -945,6 +964,7 @@ static HRESULT W32API format(IDirectInputDevice *p, const DIDATAFORMAT *f) {
 static HRESULT property(struct device *d, const GUID *prop, DIPROPHEADER *h,
                         BOOL set) {
   uintptr_t id = (uintptr_t)prop;
+  if (id==7 || id==9) return force_gain_property(d,h,set,(UINT)id);
   UINT size = id == 4 ? 24 : 20;
   if (id < 1 || id > 5)
     return DIERR_UNSUPPORTED;
@@ -1091,9 +1111,14 @@ static HRESULT W32API acquire(IDirectInputDevice *p) {
   d->acquired = 1;
   if (d->joystick && joy_refresh(d, 0))
     return DIERR_INPUTLOST;
+  if (d->joystick && (d->coop&DISCL_EXCLUSIVE)) {
+    HRESULT force_hr=force_claim(d);
+    if (force_hr<0) { d->acquired=0; return force_hr; }
+  }
   d->refs++;
   BOOL ok = pointer();
   if (!ok) {
+    force_release(d);
     d->acquired = 0;
     clear(d);
   }
@@ -1107,6 +1132,7 @@ static HRESULT W32API unacquire(IDirectInputDevice *p) {
   GUARD;
   struct device *d = dv(p)->owner;
   BOOL acquired = d->acquired;
+  force_release(d);
   d->acquired = d->lost = 0;
   clear(d);
   pointer();
@@ -1222,43 +1248,8 @@ static HRESULT W32API dinitialize(IDirectInputDevice *p, HINSTANCE h,
              ? DI_OK
              : DIERR_INVALIDPARAM;
 }
-/* Unsupported methods keep every interface's exact stdcall arity. */
-static HRESULT W32API effect(IDirectInputDevice *p, const GUID *g,
-                             const void *params, void **out, void *outer) {
-  (void)p;
-  (void)g;
-  (void)params;
-  (void)outer;
-  if (out)
-    *out = 0;
-  return DIERR_UNSUPPORTED;
-}
-static HRESULT W32API enum_effects(IDirectInputDevice *p, DIENUM cb, void *ctx,
-                                   DWORD flags) {
-  (void)p;
-  (void)cb;
-  (void)ctx;
-  (void)flags;
-  return DIERR_UNSUPPORTED;
-}
-static HRESULT W32API effect_info(IDirectInputDevice *p, void *out,
-                                  const GUID *g) {
-  (void)p;
-  (void)out;
-  (void)g;
-  return DIERR_UNSUPPORTED;
-}
-static HRESULT W32API ffstate(IDirectInputDevice *p, DWORD *out) {
-  (void)p;
-  if (out)
-    *out = 0;
-  return DIERR_UNSUPPORTED;
-}
-static HRESULT W32API command(IDirectInputDevice *p, DWORD cmd) {
-  (void)p;
-  (void)cmd;
-  return DIERR_UNSUPPORTED;
-}
+#include "force.inc"
+
 static HRESULT W32API escape(IDirectInputDevice *p, void *params) {
   (void)p;
   (void)params;
@@ -1305,7 +1296,7 @@ static const IDirectInputDeviceVtbl device_vtable = {
     get_property, set_property, acquire,      unacquire,    get_state,
     get_data,     format,       notification, cooperative,  get_object,
     get_info,     dpanel,       dinitialize,  effect,       enum_effects,
-    effect_info,  ffstate,      command,      enum_effects, escape,
+    effect_info,  ffstate,      command,      enum_created, escape,
     poll,         send_data,    effects_file, write_file,   action,
     action,       escape};
 static const IDirectInputVtbl input_vtable = {

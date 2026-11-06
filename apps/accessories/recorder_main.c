@@ -54,6 +54,26 @@ static int stop(void *ctx)
 }
 static int closing(struct du_window *w,void *ctx)
 { (void)w; return recorder_close(&((struct recorder_main *)ctx)->app); }
+static void inputs(struct recorder_main *m)
+{
+    unsigned mask=0,preferred=0;
+    int fd=open("/dev/mixer",O_RDONLY|O_CLOEXEC);
+    if (fd>=0) {
+        struct ciuki_audio_endpoint endpoints[12];unsigned count=0,controller=0;
+        for(unsigned i=0;i<12;i++){
+            struct ciuki_audio_endpoint ep={.version=1,.size=sizeof(ep),.role=CIUKI_ENDPOINT_CAPTURE,.index=i};
+            if(ciuki_devctl(fd,MIXER_ENUM_ENDPOINT,&ep,sizeof(ep)))break;
+            endpoints[count++]=ep;if(!controller || ep.selected)controller=ep.identity>>3;
+        }
+        for(unsigned i=0;i<count;i++){
+            const struct ciuki_audio_endpoint *ep=&endpoints[i];
+            if((ep->identity>>3)!=controller || ep->source>=4)continue;
+            mask|=1u<<ep->source;if(ep->selected)preferred=ep->source;
+        }
+        close(fd);
+    }
+    recorder_inputs(&m->app,mask,preferred);
+}
 int main(int argc,char **argv)
 {
     int channel,test; const char *path;
@@ -63,12 +83,13 @@ int main(int argc,char **argv)
     if (du_window_open(&m->window,&m->ui,channel,REC_W,REC_H,"Sound Recorder")) { free(m); return 1; }
     struct recorder_backend backend={start,capture,playback,stop,m};
     recorder_attach(&m->app,&m->ui,&m->window,&backend);
+    inputs(m);
     m->window.close_request=closing; m->window.user=m;
     int error=path ? recorder_open(&m->app,path) : 0;
     if (error) {
         du_message(&m->ui,1700,"Sound Recorder",error==-EFBIG ?
             "Cannot open: the recording exceeds the 60 second limit or the file is too large." :
-            "Cannot open this file. Use PCM WAV, 8000-48000 Hz, mono/stereo, 8/16-bit.",DU_DLG_ICON_ERROR,NULL,0,0,0);
+            "Cannot open this file. Use PCM (8/16-bit) or Microsoft/IMA ADPCM WAV, 8000-48000 Hz, mono/stereo.",DU_DLG_ICON_ERROR,NULL,0,0,0);
     }
     du_timer_start(&m->ui,REC_TICK,10000000ull,1);
     if (test) du_window_move(&m->window,24,48);

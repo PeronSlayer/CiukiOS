@@ -47,6 +47,7 @@ struct dosvm_audio_block {
 #define DOSVM_EVENT_DAC 2u /* DSP 10h direct DAC level (8-bit unsigned) */
 #define DOSVM_EVENT_GAP 3u /* events were lost (overflow): resynchronise from the register file */
 #define DOSVM_EVENT_MIDI 4u /* independent MIDI FM register, never guest AdLib */
+#define DOSVM_EVENT_MIDI_BYTE 5u /* UART byte; reg=1 cancels the external port */
 struct dosvm_audio_event {
     uint64_t clock;      /* timeline frame of the guest write */
     uint32_t generation; /* VM generation */

@@ -9,6 +9,7 @@
 #include "help_request.h"
 #include "browser_launch.h"
 #include "diag_record.h"
+#include "profile.h"
 #include "../dosbox/autorun.h"   /* fx-dosmode: the DOS Box command rules */
 #include "../libdeskui/power_refusal.h"   /* fx-hlautorun */
 #include <errno.h>
@@ -18,9 +19,33 @@
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+extern int unlink(const char *);
 extern void desk_clip_receive(struct desktop *, int, const struct ciuki_message *, const struct desk_packet *) __attribute__((weak));
 extern void desk_clip_drop(struct desktop *, int) __attribute__((weak));
 extern int desk_recovery_win(struct desktop *) __attribute__((weak)); /* G14 */
+/* Only the authenticated WordPad launch may transfer an object stage.
+ * Match this desktop's inherited temporary directory and mkstemp's complete
+ * generated basename; a caller cannot request deletion of an arbitrary path. */
+static int embedded_media_argument(const char *argument)
+{
+    static const char option[]="--embedded=",stem[]="/ciuki-media-";
+    const char *dir=profile_temp();
+    if(!argument || strncmp(argument,option,sizeof(option)-1) || dir[0]!='/' ||
+       strstr(dir,"/../") || strstr(dir,"/./"))return 0;
+    size_t n=strlen(dir);const char *path=argument+sizeof(option)-1;
+    if(n>DESK_ARG_MAX || strlen(path)!=n+sizeof(stem)-1+6 ||
+       strncmp(path,dir,n) || strncmp(path+n,stem,sizeof(stem)-1))return 0;
+    const char *suffix=path+n+sizeof(stem)-1;
+    for(unsigned i=0;i<6;i++){
+        unsigned c=(unsigned char)suffix[i];
+        if(!((c>='a' && c<='z') || (c>='A' && c<='Z') || (c>='0' && c<='9')))return 0;
+    }
+    return !suffix[6];
+}
+static void embedded_media_failed(const char *argument)
+{
+    if(embedded_media_argument(argument))(void)unlink(argument+sizeof("--embedded=")-1);
+}
 static void power_target(struct desktop *, uint32_t, const char *, int owned, int w32);
 static void v3_configure(struct desktop *, int);
 static void session_answer(struct desktop *, int, uint32_t, uint32_t);
@@ -1245,6 +1270,8 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         int dos_settings = p.opcode==DESK_LAUNCH && c->program==DESK_APP_FILES && !c->taskman &&
                            !strcmp(p.title,"dosbox") && !strncmp(p.argument,"--settings=/",12);
         /* G28: CiukNote hands a document above its limit to WordPad (one absolute path argument). */
+        int wordpad_media=p.opcode==DESK_LAUNCH && !strcmp(c->application,"wordpad") && !c->taskman &&
+            !strcmp(p.title,"mplayer") && embedded_media_argument(p.argument);
         int note_wordpad = p.opcode == DESK_LAUNCH && c->program == DESK_APP_NOTE && !c->taskman &&
                            !strcmp(p.title, "wordpad") && p.argument[0] == '/';
         /* FM-32: Quick View's Open File for Editing starts the file's registered program
@@ -1280,10 +1307,11 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
             desk_launch_origin(d, DESK_LAUNCH_CLIENT, NULL);
             struct desk_launch_request *r = &d->launch_request;
             r->client = i; r->channel = c->channel; r->pid = c->pid; r->serial = p.serial; r->opcode = p.opcode;
-            r->recent = files_open; snprintf(r->argument, sizeof(r->argument), "%s", p.argument);
+            r->recent = files_open;r->embedded_media=wordpad_media;
+            snprintf(r->argument, sizeof(r->argument), "%s", p.argument);
         }
         int32_t result = terminal_win ? (desk_recovery_win ? desk_recovery_win(d) : -ENOSYS) :
-            !c->taskman && !files_open && !files_system && !shell_open && !dos_settings && !note_wordpad && !quickview_edit && !ide_run && !ide_guide && !terminal_launch && !terminal_end && !install && !panel_launch && !help_open && !sysapp_launch && !scheduled_run && !browser_wallpaper ? -EPERM :
+            !c->taskman && !files_open && !files_system && !shell_open && !dos_settings && !note_wordpad && !wordpad_media && !quickview_edit && !ide_run && !ide_guide && !terminal_launch && !terminal_end && !install && !panel_launch && !help_open && !sysapp_launch && !scheduled_run && !browser_wallpaper ? -EPERM :
             p.opcode == DESK_END_TASK ? (terminal_end && p.pid == 1 ? -EPERM : desk_task_end(d, p.window_id, p.pid)) :
             p.opcode == DESK_SWITCH_TO ? desk_task_switch(d, p.window_id) :
             shell_open ? (d->power.state ? -EBUSY : d->open_path ? d->open_path(d,p.argument) : -ENOSYS) :
@@ -1307,6 +1335,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
                 p.window_id == d->tasks_demo_window) d->tasks_stage = 5;
         }
         if (deferred) break;
+        if(wordpad_media && result<0)embedded_media_failed(p.argument);
         /* The launcher may have reused this slot's neighbours; c stays valid. */
         desk_message(&reply, DESK_TASK_RESULT, 16); desk_put32(reply.data + 4, p.serial);
         desk_put32(reply.data + 8, p.opcode); desk_put32(reply.data + 12, (uint32_t)result);
@@ -2395,6 +2424,9 @@ int desk_ide_launch(struct desktop *d,const char *path)
  * the Run and Games messages, AutoPlay's message, else a notification. */
 void desk_launch_completed(struct desktop *d, const struct desk_launch_request *r, const char *name, int result)
 {
+    /* Ownership survives the requester: clean failed spawn stages before
+     * checking whether its original slot/channel still exists. */
+    if(r->embedded_media && !strcmp(name,"mplayer") && result<0)embedded_media_failed(r->argument);
     if (!strcmp(name,"help")) {
         d->help_starting=0;
         if (result>0 && d->help_pending[0]) {

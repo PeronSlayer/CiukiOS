@@ -142,7 +142,7 @@ def video_frame(index, width=32, height=16):
     return codes + b'\x00\x00', bytes(pixels)
 
 
-def avi_clip(frames=6, width=32, height=16, audio='pcm'):
+def avi_clip(frames=6, width=32, height=16, audio='pcm', audio_frame_samples=None):
     """Interleaved AVI: 'vids' msvc 8-bit at 15 fps and an 'auds' stream."""
     palette = b''.join(bytes((i, i, i, 0)) for i in range(256))
     vfmt = struct.pack('<IiiHHIIiiII', 40, width, height, 1, 8, int.from_bytes(b'CRAM', 'little'), 0, 0, 0, 256, 0) + palette
@@ -150,7 +150,7 @@ def avi_clip(frames=6, width=32, height=16, audio='pcm'):
     rate = 22050  # the mixer's own rate: the sound track passes unchanged
     if audio == 'pcm':
         afmt = struct.pack('<HHIIHHH', 1, 1, rate, rate * 2, 2, 16, 0)
-        per_frame = rate // 15
+        per_frame = rate // 15 if audio_frame_samples is None else audio_frame_samples
         chunks = []
         pcm = b''
         for f in range(frames):

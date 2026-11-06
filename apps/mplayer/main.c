@@ -3,18 +3,22 @@
 #include "../accessories/acc.h"
 #include "../libdeskui/clipboard.h"
 #include "../libdeskui/clipstore.h"
+#include "../libdeskui/mediaobj.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+extern int unlink(const char *);
 enum { TITLE=1,POSITION,SELECTION,SEEK,PLAY,PAUSE,STOP,MARK_IN,MARK_OUT,BACK,FORWARD,STATUS,
     OPEN=30,COPY,EXIT,DEVICE_WAVE,DEVICE_MIDI,DEVICE_AVI,DEVICE_CD,TIME,FRAMES,TRACKS,REWIND,REPEAT,POLL,DIALOG };
 struct app {
     struct du_window window;struct du_ui ui;struct mp_runtime *runtime;
     struct mp_selection selection;struct mp_reply reply;struct mp_request pending;
     unsigned serial;int busy,autoplay,error,closing;
-    char path[MP_PATH];
+    char path[MP_PATH], embedded_path[MP_PATH],display_path[MP_PATH],retired_path[MP_PATH];
+    int retired_safe;
+    uint32_t embedded_in,embedded_out;int embedded_pending,consume_embedded;
     struct du_menu menus[5];struct du_menu_item file[3],edit[1],device[4],scale[3],options[2];
 };
 static void wake(void *ctx){du_wake(&((struct app *)ctx)->ui);}
@@ -25,12 +29,12 @@ static void label(struct app *a,int id,const char *text)
 static void show(struct app *a)
 {
     char text[512];struct mp_selection *s=&a->selection;
-    label(a,TITLE,a->path[0]?acc_basename(a->path):s->kind==MP_CD?"Audio CD":"Media Player");
+    label(a,TITLE,a->display_path[0]?acc_basename(a->display_path):a->path[0]?acc_basename(a->path):s->kind==MP_CD?"Audio CD":"Media Player");
     if(s->scale==MP_FRAMES)snprintf(text,sizeof(text),"Frame %u / %u",s->position,s->length?s->length-1:0);
     else if(s->scale==MP_TRACKS)snprintf(text,sizeof(text),"Track %u / %u",a->reply.track,a->reply.tracks);
     else snprintf(text,sizeof(text),"%u:%02u.%03u",a->reply.milliseconds/60000,a->reply.milliseconds/1000%60,a->reply.milliseconds%1000);
     label(a,POSITION,text);
-    snprintf(text,sizeof(text),"Selection: %u to %u %s",s->in,s->out,s->kind==MP_AVI?"frames":"ms");label(a,SELECTION,text);
+    snprintf(text,sizeof(text),"Selection: %u to %u %s",s->in,s->out,a->reply.has_video?"frames":"ms");label(a,SELECTION,text);
     struct du_widget *seek=du_get(&a->ui,SEEK);
     seek->hi=10000;seek->disabled=!s->length || a->busy;
     if(a->ui.capture<0)seek->value=s->length>1?(int)((uint64_t)s->position*10000/(s->length-1)):0;
@@ -44,13 +48,13 @@ static void show(struct app *a)
         struct du_widget *w=du_get(&a->ui,controls[i]);int disabled=a->busy || !s->length;
         if(w->disabled!=disabled){w->disabled=(uint8_t)disabled;du_invalidate(&a->ui,w->box);}
     }
-    a->scale[FRAMES-TIME].flags=s->kind!=MP_AVI?DU_ITEM_DISABLED:0;
+    a->scale[FRAMES-TIME].flags=!a->reply.has_video?DU_ITEM_DISABLED:0;
     a->scale[TRACKS-TIME].flags=s->kind!=MP_CD?DU_ITEM_DISABLED:0;
     a->options[0].flags=s->rewind?DU_ITEM_CHECKED:0;a->options[1].flags=s->repeat?DU_ITEM_CHECKED:0;
     if(a->error){
         if(s->kind==MP_CD)snprintf(text,sizeof(text),"CD audio unavailable: drive, disc or driver does not support this operation (error %d).",a->error);
         else snprintf(text,sizeof(text),"Media operation failed (error %d).",a->error);
-    }else snprintf(text,sizeof(text),"%s%s",a->busy?"Working...":a->reply.mode==MP_PLAYING?"Playing":a->reply.mode==MP_PAUSED?"Paused":"Stopped",s->kind==MP_AVI?" - video in its own window":"");
+    }else snprintf(text,sizeof(text),"%s%s",a->busy?"Working...":a->reply.mode==MP_PLAYING?"Playing":a->reply.mode==MP_PAUSED?"Paused":"Stopped",a->reply.has_video?" - video in its own window":"");
     label(a,STATUS,text);
 }
 static int send(struct app *a,unsigned op,uint32_t value)
@@ -69,36 +73,70 @@ static void play(struct app *a)
     if(p<a->selection.in || p>=a->selection.out)p=a->selection.in;
     (void)send(a,MP_PLAY,p);
 }
+/* One retired extraction is enough for the single outstanding OPEN. Keep
+ * it until the broker confirms close; an uncertain close blocks replacement. */
+static int retired_cleanup(struct app *a,int released)
+{
+    if(!a->retired_path[0])return 0;if(released)a->retired_safe=1;
+    if(!a->retired_safe)return -EBUSY;
+    if(unlink(a->retired_path) && errno!=ENOENT)return -errno;
+    a->retired_path[0]=0;a->retired_safe=0;return 0;
+}
+static void open_cd(struct app *a)
+{
+    if(a->busy)return;int e=retired_cleanup(a,0);
+    struct mp_request q={.version=1,.serial=++a->serial,.operation=MP_OPEN,.kind=MP_CD};
+    if(!e)e=mp_runtime_send(a->runtime,&q);
+    if(e){a->error=e;show(a);return;}
+    if(a->embedded_path[0]){strcpy(a->retired_path,a->embedded_path);a->retired_safe=0;a->embedded_path[0]=0;}
+    a->path[0]=a->display_path[0]=0;a->embedded_pending=0;a->selection.kind=MP_CD;
+    a->autoplay=0;a->pending=q;a->busy=1;a->error=0;show(a);
+}
 static void open_path(struct app *a,const char *path)
 {
-    if(a->busy)return;
-    if(!path || path[0]!='/' || strlen(path)>=sizeof(a->path)){a->error=-ENAMETOOLONG;show(a);return;}
-    const char *ext=strrchr(path,'.');unsigned kind=MP_WAVE;
-    if(ext && (!strcasecmp(ext,".mid") || !strcasecmp(ext,".rmi")))kind=MP_MIDI;
-    else if(ext && !strcasecmp(ext,".avi"))kind=MP_AVI;
-    strcpy(a->path,path);a->selection.kind=kind;a->autoplay=1;
-    (void)send(a,MP_OPEN,0);
+    /* --embedded transfers one closed staging file, including failed loads. */
+    int consume=a->consume_embedded;a->consume_embedded=0;
+    if(a->busy){if(consume && path)unlink(path);a->error=-EBUSY;show(a);return;}
+    if(!path || path[0]!='/' || strlen(path)>=sizeof(a->path)){
+        if(consume && path)unlink(path);a->error=-ENAMETOOLONG;show(a);return;
+    }
+    void *raw=NULL;uint32_t n=0;struct du_media_view v;
+    int e=du_media_read(path,&raw,&n),object=!e && !du_media_parse(raw,n,&v);
+    if(consume){unlink(path);if(e || !object){free(raw);a->error=e?e:-EINVAL;show(a);return;}}
+    e=retired_cleanup(a,0);if(e){free(raw);a->error=e;show(a);return;}
+    char extracted[MP_PATH]={0},display[MP_PATH];unsigned kind=MP_WAVE;const char *actual=path;
+    if(object){
+        e=du_media_temp(v.media,v.bytes,extracted,sizeof(extracted));
+        if(e){free(raw);a->error=e;show(a);return;}
+        kind=v.kind;actual=extracted;
+        snprintf(display,sizeof(display),"%s",v.source[0]?v.source:"Sound Recording");
+    }else{
+        const char *ext=strrchr(path,'.');
+        if(ext && (!strcasecmp(ext,".mid") || !strcasecmp(ext,".rmi")))kind=MP_MIDI;
+        else if(ext && (!strcasecmp(ext,".avi") || !strcasecmp(ext,".mpg") || !strcasecmp(ext,".mpeg") || !strcasecmp(ext,".mov") || !strcasecmp(ext,".qt") || !strcasecmp(ext,".m1v") || !strcasecmp(ext,".mpa") || !strcasecmp(ext,".mp1") || !strcasecmp(ext,".mp2") || !strcasecmp(ext,".mp3")))kind=MP_AVI;
+        snprintf(display,sizeof(display),"%s",path);
+    }
+    /* The broker replaces its session only after queue admission. Keep the
+     * current extraction and selection intact when admission is rejected. */
+    struct mp_request q={.version=1,.serial=++a->serial,.operation=MP_OPEN,.kind=kind,.end=a->selection.out};
+    memcpy(q.path,actual,strlen(actual)+1);e=mp_runtime_send(a->runtime,&q);
+    if(e){if(extracted[0])unlink(extracted);free(raw);a->error=e;show(a);return;}
+    if(a->embedded_path[0] && strcmp(a->embedded_path,actual)){strcpy(a->retired_path,a->embedded_path);a->retired_safe=0;}
+    if(object)strcpy(a->embedded_path,extracted);
+    else if(strcmp(a->embedded_path,actual))a->embedded_path[0]=0;
+    memmove(a->path,actual,strlen(actual)+1);strcpy(a->display_path,display);
+    a->embedded_pending=object;if(object){a->embedded_in=v.in;a->embedded_out=v.out;}
+    a->selection.kind=kind;a->autoplay=1;a->pending=q;a->busy=1;a->error=0;free(raw);show(a);
 }
 static void copy(struct app *a)
 {
-    uint8_t drop[2*MP_PATH+40];size_t n=0;struct mp_reference ref;
-    int e=mp_copy_reference(&a->selection,a->path,&ref,drop,sizeof(drop),&n);
-    int format=e?0:du_clip_register(MP_REFERENCE);
-    if(!e && format<=0)e=-EIO;
-    if(!e)e=du_clip_open();
-    if(!e){
-        e=du_clip_empty();if(!e)e=du_clip_put(DESK_CF_HDROP,drop,(uint32_t)n);
-        if(!e)e=du_clip_put((unsigned)format,&ref,sizeof(ref));
-        /* WordPad currently inserts text and pictures, not OLE packages. */
-        char text[MP_PATH+100];snprintf(text,sizeof(text),"%s [selection %u-%u %s]",a->path,ref.in,ref.out,ref.kind==MP_AVI?"frames":"ms");
-        void *wide=NULL;uint32_t bytes=0;
-        if(!e)e=clip_text_encode(text,strlen(text),&wide,&bytes);
-        if(!e)e=du_clip_put(DESK_CF_UNICODETEXT,wide,bytes);
-        free(wide);
-        int end=du_clip_close();if(!e)e=end;
-    }
-    a->error=e;show(a);
+    void *raw=NULL,*object=NULL;uint32_t bytes=0,n=0;
+    int e=du_media_read(a->path,&raw,&bytes);
+    if(!e)e=du_media_pack(a->selection.kind,a->selection.in,a->selection.out,a->selection.scale,a->display_path,raw,bytes,&object,&n);
+    if(!e)e=du_media_copy(object,n);
+    free(raw);free(object);a->error=e;show(a);
 }
+
 static void layout(struct du_ui *u,void *ctx)
 {
     (void)ctx;int w=u->canvas.width,h=u->canvas.height;
@@ -144,7 +182,7 @@ static void event(struct du_ui *u,const struct du_event *e,void *ctx)
     case DEVICE_WAVE:case DEVICE_MIDI:case DEVICE_AVI:
         du_file_dialog(u,DIALOG,0,"Open media file","/Documents","",du_posix_lister,0);break;
     case DEVICE_CD:
-        if(!a->busy){a->selection.kind=MP_CD;a->path[0]=0;a->autoplay=0;(void)send(a,MP_OPEN,0);}break;
+        open_cd(a);break;
     case PLAY:play(a);break;
     case PAUSE:(void)send(a,MP_PAUSE,0);break;
     case STOP:(void)send(a,MP_STOP,0);break;
@@ -154,7 +192,7 @@ static void event(struct du_ui *u,const struct du_event *e,void *ctx)
             uint32_t track=a->reply.track;if(e->id==FORWARD && track<a->reply.tracks)track++;else if(e->id==BACK && track>1)track--;
             (void)send(a,MP_TRACK,track);
         }else{
-            uint32_t p=a->selection.position,step=a->selection.kind==MP_AVI?1:1000;
+            uint32_t p=a->selection.position,step=a->reply.has_video?1:1000;
             p=e->id==BACK?(p>step?p-step:0):(a->selection.length && step<a->selection.length-p?p+step:a->selection.length?a->selection.length-1:0);
             (void)send(a,MP_SEEK,p);
         }break;
@@ -170,14 +208,21 @@ static void idle(void *ctx)
     struct app *a=ctx;struct mp_reply r;if(!mp_runtime_read(a->runtime,&r))return;
     unsigned op=a->pending.operation,was=a->reply.mode;
     a->busy=0;a->reply=r;a->error=(int)r.error;
+    if(op==MP_OPEN){int cleanup=retired_cleanup(a,r.old_closed!=0);if(cleanup && !a->error)a->error=cleanup;}
     if(!r.error){
-        if(op==MP_OPEN){mp_selection_open(&a->selection,r.kind,r.length);a->selection.in=r.start;}
+        if(op==MP_OPEN){mp_selection_open(&a->selection,r.kind,r.length);a->selection.in=r.start;
+            if(a->embedded_pending){
+                if(a->embedded_in>=r.start && a->embedded_in<=a->selection.out)a->selection.in=a->embedded_in;
+                if(a->embedded_out>=a->selection.in && a->embedded_out<=a->selection.out)a->selection.out=a->embedded_out;
+                a->embedded_pending=0;
+            }
+        }
         a->selection.position=r.position;
     }
     du_timer_stop(&a->ui,POLL);
     if(!r.error && r.mode==MP_PLAYING)du_timer_start(&a->ui,POLL,100000000,1);
     show(a);
-    if(!r.error && op==MP_OPEN && a->autoplay){a->autoplay=0;play(a);}
+    if(!a->error && op==MP_OPEN && a->autoplay){a->autoplay=0;play(a);}
     else if(!r.error && was==MP_PLAYING && r.mode==MP_STOPPED && op==MP_STATUS){
         if(a->selection.repeat)(void)send(a,MP_PLAY,a->selection.in);
         else if(a->selection.rewind)(void)send(a,MP_SEEK,a->selection.in);
@@ -185,13 +230,19 @@ static void idle(void *ctx)
 }
 int main(int argc,char **argv)
 {
-    int channel,test;const char *path;
-    if(acc_args(argc,argv,"mplayer",&channel,&test,&path))return 2;
-    struct app *a=calloc(1,sizeof(*a));if(!a)return 1;
+    int channel,test,consume=0;const char *path;
+    const char *transfer=NULL;
+    for(int i=1;i<argc;i++)if(!strncmp(argv[i],"--embedded=",11)){
+        const char *next=argv[i]+11;
+        if(transfer){unlink(transfer);if(strcmp(transfer,next))unlink(next);return 2;}
+        argv[i]+=11;transfer=argv[i];consume=1;
+    }
+    if(acc_args(argc,argv,"mplayer",&channel,&test,&path) || (transfer && path!=transfer)){if(transfer)unlink(transfer);return 2;}
+    struct app *a=calloc(1,sizeof(*a));if(!a){if(transfer)unlink(transfer);return 1;}
     int w,h;acc_window_size(520,290,&w,&h);
-    if(du_window_open_resizable(&a->window,&a->ui,channel,w,h,"Media Player",480,270)){free(a);return 1;}
+    if(du_window_open_resizable(&a->window,&a->ui,channel,w,h,"Media Player",480,270)){if(transfer)unlink(transfer);free(a);return 1;}
     a->runtime=mp_runtime_start(wake,a);
-    if(!a->runtime){du_window_destroy(&a->window);free(a);return 1;}
+    if(!a->runtime){if(transfer)unlink(transfer);du_window_destroy(&a->window);free(a);return 1;}
     a->file[0]=(struct du_menu_item){"&Open...",OPEN,0x18,DU_CTRL,0};
     a->file[1]=(struct du_menu_item){"&Copy Object",COPY,0x2e,DU_CTRL,0};a->file[2]=(struct du_menu_item){"E&xit",EXIT,0,0,0};
     const char *devices[]={"&Wave Audio...","&MIDI Sequencer...","&AVI Video...","&CD Audio"};
@@ -212,7 +263,8 @@ int main(int argc,char **argv)
     du_add(&a->ui,DU_STATUS,STATUS,zero,"");layout(&a->ui,a);show(a);
     du_window_accept_files(&a->window,1);
     if(test)du_window_move(&a->window,24,48);
+    a->consume_embedded=consume;
     if(path)open_path(a,path);
     int result=du_run(&a->window,idle,a);
-    mp_runtime_destroy(a->runtime);du_window_destroy(&a->window);free(a);return result<0?1:0;
+    mp_runtime_destroy(a->runtime);(void)retired_cleanup(a,1);if(a->embedded_path[0])unlink(a->embedded_path);du_window_destroy(&a->window);free(a);return result<0?1:0;
 }

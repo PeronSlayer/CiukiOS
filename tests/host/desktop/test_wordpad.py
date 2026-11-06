@@ -32,6 +32,7 @@ PIN = "PIN-FROM-FIRST-RUN"
 # button, to the Haiku clock (reviewed as a zoomed old/new comparison 2026-10-27; no other pixel changed).
 # A change here is a visible change of WordPad or libdeskui; none of these is guest evidence.
 APP_SCREENS = {
+    'wp-media-object.xrgb': 'f0387043d0be7a583796baaeef4adfcdf51ced0a130e5cc154ad1ecbbf4e95de',
     'wp-context.xrgb': '3f284a2051d0395ece8222185dd5c81fcbdee83089a50ed7bd48d1e5112a4b09',
     'wp-empty.xrgb': 'b9d9701b0ce3b658898916c4e6f5781cd9ea5b4e39ebd701ba169c63c95e4cc1',
     'wp-find.xrgb': '0ca3e0075f64155684b32c113e85c407813e19fd8ed9d7966b486c9b7b8d4faf',
@@ -62,7 +63,7 @@ TOOLKIT = ["apps/libdeskui/draw.c", "apps/libdeskui/widgets.c", "apps/libdeskui/
            "apps/desktop/compositor.c", "apps/desktop/theme.c", "apps/libdeskui/icons.c", "apps/libdeskui/icon_map.c", "apps/libdeskui/iconx.c", "apps/libdeskui/fileicon.c"]
 CORE = ["apps/wordpad/rich.c", "apps/wordpad/rtf.c", "apps/wordpad/layout.c"]
 IMPORT = ["apps/wordpad/ole.c", "apps/wordpad/msword.c", "apps/wordpad/write.c"]
-CLIPBOARD = ["apps/libdeskui/clipboard.c", "apps/libdeskui/clipstore.c", "apps/desktop/protocol.c"]
+CLIPBOARD = ["apps/libdeskui/mediaobj.c", "apps/libdeskui/clipboard.c", "apps/libdeskui/clipstore.c", "apps/desktop/protocol.c"]
 
 
 def load(name, path):
@@ -145,7 +146,7 @@ class WordpadTests(unittest.TestCase):
                 actual[p.name] = hashlib.sha256(p.read_bytes()).hexdigest()
             self.assertEqual(sorted(actual), sorted(f"wp-{n}.xrgb" for n in (
                 "empty", "formatted", "paragraphs", "font-dialog", "find", "opened", "context", "preview-1", "ruler-bullet", "replace-bar",
-                "justified", "options-dialog", "ruler-units", "nowrap-hscroll", "ruler-drag", "pictures", "pictures-frame", "insert-object", "word-opened", "word-picture")))
+                "justified", "options-dialog", "ruler-units", "nowrap-hscroll", "ruler-drag", "pictures", "pictures-frame", "insert-object", "word-opened", "word-picture", "media-object")))
             fresh = {k: v for k, v in actual.items() if APP_SCREENS[k] == PIN}
             if fresh:
                 print("APP_SCREENS", PIN, json.dumps(fresh, indent=1, sort_keys=True))
@@ -160,6 +161,16 @@ class WordpadTests(unittest.TestCase):
             for size in ("emf-small", "emf-large"):
                 with self.subTest(size=size):
                     self.assertIn("PASS wordpad EMF initial paste layout", self.run_binary(folder, binary, "", size))
+
+    def test_media_activation_stage_ownership(self):
+        """Actual WordPad activation/toolkit delivery: pending and transferred staging ownership."""
+        with self.scratch() as temp:
+            folder = Path(temp)
+            binary = self.compile(folder, "media-stage", ["apps/libdeskui/mediaobj.c", "apps/desktop/protocol.c",
+                                                         "apps/wordpad/image.c", "apps/wordpad/rich.c", "apps/libdeskui/metafile.c", "apps/libdeskui/clipstore.c",
+                                                         "tests/host/desktop/wordpad_media_stage_test.c"],
+                                  extra=["-idirafter", str(ROOT / "sdk/sysroot-overlay/include")])
+            self.assertIn("PASS WordPad media staging", self.run_binary(folder, binary))
 
     def test_real_fonts(self):
         ft = load("wordpad_ft", ROOT / "sdk/freetype/build.py")

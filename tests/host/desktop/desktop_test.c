@@ -2,6 +2,7 @@
 #include "fake.h"
 #include "../../../apps/libdeskui/deskui.h"
 #include "../../../apps/files/folder_window.h"
+#include "../../../apps/desktop/profile.h"
 #include <assert.h>
 #include <limits.h>
 #include <stdio.h>
@@ -1181,6 +1182,84 @@ static void test_note_wordpad(void)
     #undef WP_LAUNCH
     cleanup(); puts("PASS WordPad launch: CiukNote, Files and Quick View hand over a document, nothing else");
 }
+/* A delivered embedded launch owns its stage independently of WordPad. */
+static int media_launch_mode,media_launches;
+static struct desk_launch_request media_launch_request;
+static int media_launch_test(struct desktop *desktop,const struct desk_program *program)
+{
+    assert(!strcmp(program->name,"mplayer") && desktop->launch_arg);
+    media_launches++;media_launch_request=desktop->launch_request;
+    assert(media_launch_request.embedded_media);
+    if(media_launch_mode==1){errno=ENOEXEC;return -1;}
+    if(media_launch_mode==2){desktop->launch_deferred=1;return 0;}
+    return 702;
+}
+static void media_stage_file(char *path,size_t cap)
+{
+    const char *dir=profile_temp();
+    int n=snprintf(path,cap,"%s/ciuki-media-XXXXXX",dir);assert(n>0 && (size_t)n<cap);
+    int fd=mkstemp(path);assert(fd>=0 && !close(fd));
+}
+static void media_launch_message(struct ciuki_message *m,const char *argument)
+{
+    const char name[]="mplayer";unsigned n=sizeof(name)-1,p=(unsigned)strlen(argument);
+    request(m,DESK_LAUNCH,16+n+p);m->data[0]=DESK_SHELL_VERSION;
+    desk_put32(m->data+4,0x4d450001);desk_put32(m->data+8,n);memcpy(m->data+12,name,n);
+    desk_put32(m->data+12+n,p);memcpy(m->data+16+n,argument,p);
+}
+static void test_wordpad_media_launch(void)
+{
+    for(unsigned scenario=0;scenario<6;scenario++){
+        setup(640,480);int i=client(5,12,64,48,0x123456);
+        d.clients[i].version=DESK_SHELL_VERSION;strcpy(d.clients[i].application,"wordpad");desk_flush(&d,i);
+        strcpy(d.programs[0].name,"mplayer");strcpy(d.programs[0].path,"/Programs/mplayer");d.program_count=1;
+        d.launch=media_launch_test;media_launches=0;media_launch_mode=scenario==1?1:scenario==2 || scenario==3?2:0;
+        char path[DESK_ARG_MAX+1],argument[DESK_ARG_MAX+1];media_stage_file(path,sizeof(path));
+        assert(snprintf(argument,sizeof(argument),"--embedded=%s",path)>0);
+        struct ciuki_message m;media_launch_message(&m,argument);
+        if(scenario==4)d.power.state=1; /* failure before spawn */
+        if(scenario==5)d.program_count=0; /* no installed Media Player */
+        desk_receive(&d,i,&m);
+        if(scenario==2 || scenario==3){
+            assert(media_launches==1 && !access(path,F_OK));
+            desk_drop_client(&d,i); /* cleanup is owed even after requester disappears */
+            desk_launch_completed(&d,&media_launch_request,"mplayer",scenario==2?-ENOEXEC:702);
+        }else assert(terminal_result(i)==(scenario==0?702:scenario==1?-ENOEXEC:scenario==4?-EBUSY:-ENOENT));
+        if(scenario==0 || scenario==3){assert(!access(path,F_OK));assert(!unlink(path));}
+        else assert(access(path,F_OK)<0 && errno==ENOENT);
+        d.power.state=0;cleanup();
+    }
+    /* Arbitrary clients and paths never confer privileged unlink ownership,
+     * including a short string under a much longer temporary directory. */
+    setup(640,480);int i=client(5,12,64,48,0x123456);
+    d.clients[i].version=DESK_SHELL_VERSION;strcpy(d.clients[i].application,"paint");desk_flush(&d,i);
+    strcpy(d.programs[0].name,"mplayer");strcpy(d.programs[0].path,"/Programs/mplayer");d.program_count=1;
+    d.launch=media_launch_test;media_launch_mode=1;media_launches=0;
+    char path[DESK_ARG_MAX+1],argument[DESK_ARG_MAX+1];media_stage_file(path,sizeof(path));
+    assert(snprintf(argument,sizeof(argument),"--embedded=%s",path)>0);
+    struct ciuki_message m;media_launch_message(&m,argument);desk_receive(&d,i,&m);
+    assert(terminal_result(i)==-EPERM && !media_launches && !access(path,F_OK));
+    strcpy(d.clients[i].application,"wordpad");
+    const char *bad[]={"--embedded=/", "--embedded=/ciuki-media-", "--embedded=/tmp/ciuki-media-abcde",
+        "--embedded=/tmp/ciuki-media-abcdefg", "--embedded=/Documents/ciuki-media-abcdef",
+        "--embedded=/tmp/ciuki-media-../xyz", "--embedded=/tmp/ciuki-media-abc/ef"};
+    char *saved_profile=getenv("USERPROFILE")?strdup(getenv("USERPROFILE")):NULL;
+    char *saved_temp=getenv("TMPDIR")?strdup(getenv("TMPDIR")):NULL;
+    for(unsigned pass=0;pass<2;pass++){
+        if(pass){
+            assert(!setenv("USERPROFILE","/Windows/Profiles/long-stage-directory",1));
+            assert(!setenv("TMPDIR","/Windows/Profiles/long-stage-directory/Local Settings/Temp",1));
+        }
+        for(unsigned k=0;k<sizeof(bad)/sizeof(bad[0]);k++){
+            media_launch_message(&m,bad[k]);desk_receive(&d,i,&m);
+            assert(terminal_result(i)==-EPERM && !media_launches && !access(path,F_OK));
+        }
+    }
+    if(saved_profile){assert(!setenv("USERPROFILE",saved_profile,1));free(saved_profile);}else assert(!unsetenv("USERPROFILE"));
+    if(saved_temp){assert(!setenv("TMPDIR",saved_temp,1));free(saved_temp);}else assert(!unsetenv("TMPDIR"));
+    assert(!unlink(path));cleanup();
+    puts("PASS WordPad embedded launch: authenticated temporary ownership, immediate/deferred failures, closed requester, successful child retention, malformed path isolation");
+}
 static void test_terminal(void)
 {
     setup(640,480); int i=client(5,12,64,48,0x123456);
@@ -1202,7 +1281,8 @@ static void test_terminal(void)
     desk_receive(&d,i,&m); assert(!terminal_result(i) && terminal_line_count==1 && terminal_mix_count==0);
     d.clients[i].mixer=0; desk_receive(&d,i,&m); assert(terminal_result(i)==-EPERM && terminal_line_count==1);
     struct desk_packet decoded; desk_put32(m.data+20,CIUKI_MIXER_MIDI); desk_put32(m.data+24,1); assert(!desk_parse(&m,1,NULL,&decoded));
-    desk_put32(m.data+24,0); desk_put32(m.data+20,6); assert(!desk_parse(&m,1,NULL,&decoded));
+    desk_put32(m.data+24,0); desk_put32(m.data+20,CIUKI_MIXER_MIC_BOOST); assert(desk_parse(&m,1,NULL,&decoded));
+    desk_put32(m.data+20,CIUKI_MIXER_MIC_BOOST+1); assert(!desk_parse(&m,1,NULL,&decoded));
     request(&m,DESK_TERMINAL_POWER,12); m.data[0]=DESK_SHELL_VERSION; desk_put32(m.data+4,9); desk_put32(m.data+8,CIUKI_POWER_OFF);
     assert(desk_parse(&m,1,NULL,&packet) && packet.flags==CIUKI_POWER_OFF);
     struct ciuki_message bad=m; desk_put32(bad.data+8,CIUKI_POWER_QUERY); assert(!desk_parse(&bad,1,NULL,&packet));
@@ -1736,7 +1816,7 @@ int main(void)
     test_protocol(); test_titles(); test_folder_windows(); test_cursor_requests(); test_resize_protocol(); test_damage();
     test_resize(); test_resize_title_buttons(); test_input(); test_console_typing(); test_lifecycle(); test_ping_receive_budget();
     test_compositor(); test_icon_full_label(); test_shell(); test_media_shell(); test_graphics_menu();
-    test_graphics_service(); test_native_lease(); test_menu(); test_ide_launch(); test_note_wordpad(); test_terminal();
+    test_graphics_service(); test_native_lease(); test_menu(); test_ide_launch(); test_note_wordpad(); test_wordpad_media_launch(); test_terminal();
     test_volume_steps(); test_hid_consumer(); test_dos_fullscreen_menu(); test_dos_fullscreen_restore_frame();
     test_game_data_properties();
     test_power_status();

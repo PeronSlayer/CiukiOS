@@ -1,12 +1,26 @@
 /* G22 production recorder model, UI and WAV round trip. SPDX-License-Identifier: MIT */
 #include <unistd.h>
 #include "recorder.h"
+#include "../../../apps/libdeskui/clipboard.h"
+#include "../../../apps/libdeskui/clipstore.h"
+#include "../../../apps/libdeskui/mediaobj.h"
+#include "../../../apps/wordpad/ole.h"
 #include "acc_test.h"
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+static int media_transport(void *ctx,struct desk_clip_wire *q,const void *p,struct desk_clip_wire *r,void **out){return clip_request(ctx,1,q,p,r,out);}
+static void embedded_recording(unsigned format,void **owned,struct du_media_view *view)
+{
+    void *cfb=NULL;uint32_t bytes=0;struct wp_ole storage;uint8_t *stream=NULL;size_t n=0;
+    assert(!du_clip_open() && !du_clip_get(format,&cfb,&bytes) && !du_clip_close());
+    assert(!wp_ole_open(&storage,cfb,bytes) && !wp_ole_read(&storage,"CiukiMedia",&stream,&n));
+    wp_ole_close(&storage);free(cfb);assert(n>=DU_MEDIA_HEADER);
+    uint32_t payload=desk_get32(stream+28);assert(payload<=n-DU_MEDIA_HEADER);
+    assert(!du_media_parse(stream,DU_MEDIA_HEADER+payload,view));*owned=stream;
+}
 static unsigned starts, stops, source, gain, writes, reads;
 static int input_error, read_once, output_error;
 static unsigned closes, close_replies;
@@ -184,6 +198,119 @@ static void corpus_tests(struct recorder_app *a,const char *folder)
     du_dialog_close(a->ui); event(a,DU_EV_DIALOG,REC_D_OPEN,1,NULL);
     assert(a->pcm==pcm && a->position==11 && !a->dirty && !strcmp(a->path,saved));
 }
+static void compressed_tests(struct recorder_app *a,const char *folder)
+{
+    const unsigned rates[]={8000,44100,48000};
+    char path[512];
+    for (unsigned tag=2;tag<=17;tag+=15) for (unsigned ch=1;ch<=2;ch++)
+        for (unsigned r=0;r<3;r++) for (unsigned tail=0;tail<=3;tail+=3) {
+            snprintf(path,sizeof(path),"%s/adpcm-%u-%u-%u-%u.wav",folder,tag,ch,rates[r],tail);
+            assert(!recorder_open(a,path));
+            assert(a->file_format.tag==tag && a->file_format.bits==4 && a->file_format.channels==ch);
+            assert(a->save_format.tag==1 && a->save_format.bits==16 && a->save_format.rate==rates[r]);
+            snprintf(path,sizeof(path),"%s/adpcm-%u-%u-%u-%u.oracle",folder,tag,ch,rates[r],tail);
+            FILE *f=fopen(path,"rb"); assert(f);
+            unsigned header[2]; assert(fread(header,4,2,f)==2 && a->file_frames==header[0] && a->frames==header[1]);
+            for (unsigned i=0;i<a->frames*2;i++) { int16_t v; assert(fread(&v,2,1,f)==1 && a->pcm[i]==v); }
+            assert(fgetc(f)==EOF); fclose(f);
+            click(a,REC_PROPERTIES);
+            assert(strstr(a->ui->dialog.text,tag==17 ? "IMA ADPCM" : "Microsoft ADPCM"));
+            du_dialog_close(a->ui);
+        }
+    const char *bad[]={"no-fact","fact-short","fact-long","fact-drops-block","duplicate-fact",
+        "extension-short","extension-size","samples","index","reserved","header"};
+    int16_t *pcm=a->pcm; unsigned frames=a->frames;
+    a->dirty=1; a->position=7;
+    for (unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);i++) {
+        snprintf(path,sizeof(path),"%s/bad-adpcm-%s.wav",folder,bad[i]);
+        assert(recorder_open(a,path)==-EINVAL && a->pcm==pcm && a->frames==frames && a->dirty && a->position==7);
+    }
+    snprintf(path,sizeof(path),"%s/oversize-adpcm.wav",folder);
+    assert(recorder_open(a,path)==-EFBIG && a->pcm==pcm && a->dirty);
+    for (unsigned ch=1;ch<=2;ch++) for (unsigned r=0;r<3;r++) {
+        snprintf(path,sizeof(path),"%s/pcm-48000-2-16.wav",folder); assert(!recorder_open(a,path));
+        a->save_format=(struct rec_wav_format){rates[r],ch,4,17};
+        snprintf(path,sizeof(path),"%s/compress-%u-%u.wav",folder,rates[r],ch);
+        assert(!recorder_save(a,path) && !a->dirty && a->file_format.tag==17 && a->file_format.bits==4);
+        assert(!recorder_open(a,path));
+        snprintf(path,sizeof(path),"%s/compress-%u-%u.decoded",folder,rates[r],ch);
+        FILE *f=fopen(path,"wb"); assert(f && fwrite(a->pcm,4,a->frames,f)==a->frames); assert(!fclose(f));
+    }
+    a->frames=a->position=0; a->save_format=(struct rec_wav_format){8000,1,4,17};
+    snprintf(path,sizeof(path),"%s/compress-empty.wav",folder);
+    assert(!recorder_save(a,path) && !recorder_open(a,path) && !a->frames);
+}
+static void editing_tests(struct recorder_app *a,const char *folder,const char *renders)
+{
+    if (!a->pcm) { a->pcm=malloc(REC_FRAMES*4); assert(a->pcm); }
+    a->frames=3; a->position=3; a->dirty=0;
+    for (unsigned i=0;i<3;i++) { a->pcm[i*2]=(int16_t)(1000+i); a->pcm[i*2+1]=(int16_t)(-1000-(int)i); }
+    click(a,REC_SLOWER);
+    assert(a->frames==6 && a->position==6 && a->dirty);
+    for (unsigned i=0;i<6;i++) assert(a->pcm[i*2]==1000+(int)i/2 && a->pcm[i*2+1]==-1000-(int)i/2);
+    click(a,REC_FASTER); assert(a->frames==3 && a->position==3);
+    click(a,REC_ECHO); assert(a->frames==3+REC_RATE/10 && a->dirty);
+    assert(a->pcm[0]==1000 && a->pcm[REC_RATE/10*2]==500 && a->pcm[REC_RATE/10*2+1]==-500);
+    for (unsigned i=3;i<REC_RATE/10;i++) assert(!a->pcm[i*2] && !a->pcm[i*2+1]);
+    a->frames=REC_FRAMES; a->position=17; a->dirty=0;
+    click(a,REC_SLOWER); assert(a->frames==REC_FRAMES && a->position==17 && !a->dirty);
+    click(a,REC_ECHO); assert(a->frames==REC_FRAMES && !a->dirty && strstr(a->status,"60 second"));
+    char path[512]; snprintf(path,sizeof(path),"%s/pcm-8000-1-8.wav",folder);
+    int16_t old=a->pcm[0];
+    assert(recorder_splice(a,path,0)==-EFBIG && a->frames==REC_FRAMES && !a->dirty && a->pcm[0]==old);
+    a->frames=4; a->position=2;
+    a->pcm[0]=10; a->pcm[1]=20; a->pcm[4]=30; a->pcm[5]=40;
+    assert(!recorder_splice(a,path,0) && a->dirty && a->pcm[0]==10 && a->pcm[1]==20);
+    unsigned inserted=(8003u*REC_RATE+7999)/8000;
+    assert(a->frames==4+inserted && a->position==2 && a->pcm[4]==-32768 && a->pcm[5]==-32768);
+    assert(a->pcm[(inserted+2)*2]==30 && a->pcm[(inserted+2)*2+1]==40);
+    a->frames=1; a->position=0; a->pcm[0]=-100; a->pcm[1]=32767;
+    assert(!recorder_splice(a,path,1) && a->frames==inserted && a->pcm[0]==-32768 && a->pcm[1]==-1);
+    a->playing=1; assert(recorder_splice(a,path,0)==-EINVAL); a->playing=0;
+    click(a,REC_STOP); du_menu_open(a->ui,2,1); du_render(a->ui); at_save(renders,"recorder-effects",a->ui);
+    du_menu_close(a->ui);
+    /* Actual toolkit menu keyboard dispatch, with a focused trackbar. */
+    unsigned before=a->frames; a->ui->focus=(int)(du_get(a->ui,REC_POSITION)-a->ui->widgets);
+    at_chord(a->ui,DU_KEY_LALT,CIUKI_KEY_C); assert(a->ui->menu==2);
+    at_tap(a->ui,CIUKI_KEY_S); assert(a->frames==(before+1)/2);
+    recorder_inputs(a,(1u<<1)|(1u<<3),3);
+    assert(a->source==3 && strstr(du_get(a->ui,REC_SOURCE)->text,"Stereo Mix"));
+    click(a,REC_SOURCE); assert(a->source==1);
+    read_once=0; click(a,REC_RECORD); assert(a->recording && source==1); click(a,REC_STOP);
+    recorder_inputs(a,1,3); assert(a->source==0 && du_get(a->ui,REC_SOURCE)->disabled);
+    recorder_inputs(a,0,0); assert(du_get(a->ui,REC_RECORD)->disabled && du_get(a->ui,REC_SOURCE)->disabled && du_get(a->ui,REC_GAIN)->disabled);
+    unsigned calls=starts; click(a,REC_RECORD); assert(!a->recording && starts==calls);
+    du_render(a->ui); at_save(renders,"recorder-no-inputs",a->ui);
+}
+static void round2_formats(struct recorder_app *a,const char *folder)
+{
+    char source[512],path[512];snprintf(source,sizeof(source),"%s/pcm-48000-2-16.wav",folder);
+    const struct rec_wav_format formats[]={{8000,1,4,2},{44100,2,4,2},{8000,1,0,49},{48000,1,0,49}};
+    for(unsigned f=0;f<4;f++) {
+        assert(!recorder_open(a,source));a->save_format=formats[f];
+        unsigned count=(unsigned)((uint64_t)a->frames*formats[f].rate/REC_RATE);
+        snprintf(path,sizeof(path),"%s/round2-%u-%u.wav",folder,formats[f].tag,formats[f].rate);
+        assert(!recorder_save(a,path));assert(!recorder_open(a,path));
+        assert(a->file_frames==count && a->file_format.tag==formats[f].tag);
+    }
+    assert(!recorder_open(a,source));
+    for(unsigned n=1919;n<=1921;n++) {
+        struct rec_gsm *g=rec_gsm_begin(8000);assert(g);
+        for(unsigned at=0;at<n;) {unsigned take=n-at;if(take>127)take=127;assert(!rec_gsm_push(g,a->pcm+at*2,take));at+=take;}
+        struct rec_wav_format fmt={8000,1,0,49};assert(rec_gsm_matches(g,a->pcm,n,&fmt));
+        a->pcm[0]^=1;assert(!rec_gsm_matches(g,a->pcm,n,&fmt));a->pcm[0]^=1;
+        FILE *file=tmpfile();unsigned count=0;assert(file && !rec_gsm_save(file,g,&count) && count==n/6);rewind(file);
+        int16_t *decoded=NULL;unsigned frames=0,file_frames=0;
+        assert(!rec_wav_read(file,&decoded,&frames,&fmt,&file_frames) && file_frames==n/6);
+        free(decoded);fclose(file);free(g);
+    }
+    /* The live filter is active while capture is running and kept for Save. */
+    a->frames=a->position=0;a->dirty=0;a->save_format=(struct rec_wav_format){8000,1,0,49};
+    recorder_inputs(a,3,0);read_once=0;click(a,REC_RECORD);assert(a->recording && a->compressed);
+    recorder_pump(a);assert(a->frames==128 && rec_gsm_matches(a->compressed,a->pcm,a->frames,&a->save_format));
+    click(a,REC_STOP);snprintf(path,sizeof(path),"%s/round2-live.wav",folder);assert(!recorder_save(a,path));
+    assert(!recorder_open(a,path) && a->file_format.tag==49 && a->file_frames==21);
+}
 int main(int argc,char **argv)
 {
     assert(argc==3); static struct du_ui ui; static uint32_t pixels[REC_W*REC_H];
@@ -211,6 +338,39 @@ int main(int argc,char **argv)
     event(&a,DU_EV_CHANGE,REC_POSITION,500,NULL); assert(a.position==64);
     click(&a,REC_TRIM_BEFORE); assert(a.frames==64 && !a.position);
     event(&a,DU_EV_CHANGE,REC_POSITION,500,NULL); click(&a,REC_TRIM_AFTER); assert(a.frames==32 && a.position==32);
+    {struct clip_store clip;clip_init(&clip);du_clip_bind(media_transport,&clip);assert(a.dirty && a.frames==32);
+        click(&a,REC_COPY_OBJECT);assert(!strcmp(a.status,"Sound object copied"));int object=du_clip_register("Embedded Object");void *data=NULL;uint32_t bytes=0;
+        assert(!du_clip_open() && !du_clip_get((unsigned)object,&data,&bytes) && !du_clip_close());
+        assert(bytes>512 && !memcmp((uint8_t *)data+512,"CIUKMED1",8) && !memcmp((uint8_t *)data+512+256,"RIFF",4));
+        assert(a.frames==32 && a.dirty && a.edit_menu[4].id==REC_COPY_OBJECT);free(data);
+        void *original=NULL;
+        struct du_media_view baseline,view;
+        embedded_recording((unsigned)object,&original,&baseline);
+        char saved_path[sizeof(a.path)];memcpy(saved_path,a.path,sizeof(saved_path));
+        const unsigned lengths[]={224,240,255};
+        for(unsigned i=0;i<sizeof(lengths)/sizeof(lengths[0]);i++){
+            /* Valid absolute native paths: both components fit FAT long names.
+             * They intentionally need not exist; live PCM is the embedded data. */
+            const char name[]="recording.wav";size_t tail=sizeof(name)-1,length=lengths[i];
+            memset(a.path,'d',length);a.path[0]='/';a.path[length-tail-1]='/';
+            memcpy(a.path+length-tail,name,sizeof(name));
+            assert(strlen(a.path)==length && !recorder_copy_object(&a));
+            embedded_recording((unsigned)object,&data,&view);assert(!strcmp(view.source,name));
+            assert(view.bytes==baseline.bytes && !memcmp(view.media,baseline.media,view.bytes));
+            assert(strlen(a.path)==length && a.frames==32 && a.position==32 && a.dirty);free(data);
+        }
+        /* A legal 254-byte basename whose euro sign crosses the 223-byte
+         * metadata boundary must be shortened before the whole UTF-8 sequence. */
+        a.path[0]='/';memset(a.path+1,'n',221);memcpy(a.path+222,"\xe2\x82\xac",3);
+        memset(a.path+225,'t',30);a.path[255]=0;
+        assert(!recorder_copy_object(&a));
+        embedded_recording((unsigned)object,&data,&view);assert(strlen(view.source)==221);
+        for(unsigned i=0;i<221;i++)assert(view.source[i]=='n');
+        assert(view.bytes==baseline.bytes && !memcmp(view.media,baseline.media,view.bytes));
+        assert(strlen(a.path)==255 && !memcmp(a.path+222,"\xe2\x82\xac",3));
+        assert(a.frames==32 && a.position==32 && a.dirty);
+        memcpy(a.path,saved_path,sizeof(a.path));free(data);free(original);
+        du_clip_bind(NULL,NULL);clip_destroy(&clip);}
     {   /* the position and input-level controls are trackbars driven by the pointer */
         struct du_widget *pos=du_get(&ui,REC_POSITION), *gn=du_get(&ui,REC_GAIN);
         assert(pos->kind==DU_TRACKBAR && gn->kind==DU_TRACKBAR && pos->box.w>pos->box.h);
@@ -247,6 +407,7 @@ int main(int argc,char **argv)
     assert(recorder_open(&loaded,path)==-EINVAL && !loaded.frames);
     struct du_window window={0}; loaded.window=&window;
     corpus_tests(&loaded,argv[2]);
+    compressed_tests(&loaded,argv[2]); round2_formats(&loaded,argv[2]); editing_tests(&loaded,argv[2],argv[1]);
     recorder_destroy(&a); recorder_destroy(&loaded); du_dialog_close(&ui); unlink(path);
     puts("recorder: PASS PCM corpus/sample oracle, format selection/properties, RIFF chunks/padding/errors, 60s admission, atomic I/O failures/cancel/unsaved close, capture backpressure, effects/trim, partial writes/drain");
 }

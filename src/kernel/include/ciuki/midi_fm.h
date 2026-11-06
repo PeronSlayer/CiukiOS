@@ -1,17 +1,20 @@
-/* Bounded MIDI byte parser and 18-voice FM mapper. Original compact patches,
- * not a General MIDI wavetable. MIDI message semantics: MIDI Association;
+/* Bounded MIDI byte parser and 18-voice FM General MIDI mapper.
+ * DMXOPL3 bank by Sneakernets (MIT); MIDI semantics: MIDI Association;
  * OPL register renderer: the existing DBOPL port. SPDX-License-Identifier: GPL-2.0-only */
 #ifndef CIUKI_MIDI_FM_H
 #define CIUKI_MIDI_FM_H
 #include <stdint.h>
 #include <stdbool.h>
+#include <ciuki/midi_bank.h>
 struct midi_fm_channel { uint16_t bend; uint8_t program, volume, expression, pan, sustain; };
-struct midi_fm_voice { uint32_t age; uint8_t channel, note, velocity, key, held; };
+struct midi_fm_voice { uint32_t age; uint8_t channel, note, velocity, key, held, instrument, layer; };
 struct midi_fm {
     struct midi_fm_channel channel[16];
     struct midi_fm_voice voice[18];
     uint32_t age;
     uint8_t status, count, data[2];
+    uint16_t master;
+    uint8_t sysex_count, sysex_data[6];
     bool sysex;
 };
 typedef void (*midi_fm_output)(void *,unsigned,uint8_t);
@@ -22,7 +25,10 @@ static inline void midi_fm_pitch(struct midi_fm *m,unsigned v,midi_fm_output out
 {
     static const uint16_t f[13]={345,365,387,410,434,460,488,517,548,580,615,652,690};
     struct midi_fm_voice *s=&m->voice[v];
-    int pitch=(int)s->note*1024+((int)m->channel[s->channel].bend-8192)/4;
+    const uint8_t *patch=midi_fm_bank[s->instrument], *tone=patch+4+s->layer*16;
+    int base=patch[0]&1 ? patch[3] : (int)s->note+(int16_t)(tone[14]|(unsigned)tone[15]<<8);
+    int fine=s->layer ? ((int)patch[2]/2-64)*32 : 0;
+    int pitch=base*1024+fine+((int)m->channel[s->channel].bend-8192)/4;
     if (pitch<0) pitch=0;
     if (pitch>127*1024) pitch=127*1024;
     unsigned note=(unsigned)pitch/1024, semitone=note%12, frac=(unsigned)pitch%1024;
@@ -39,12 +45,21 @@ static inline void midi_fm_level(struct midi_fm *m,unsigned v,midi_fm_output out
 {
     struct midi_fm_voice *s=&m->voice[v]; struct midi_fm_channel *c=&m->channel[s->channel];
     unsigned level=(unsigned)s->velocity*c->volume*c->expression/(127*127);
-    out(ctx,0x43+midi_fm_op(v),(uint8_t)(63-level*63/127));
-    out(ctx,0xc0+midi_fm_ch(v),(uint8_t)((c->pan<96 ? 16 : 0)|(c->pan>31 ? 32 : 0)|6));
+    level=level*m->master/16383;
+    const uint8_t *tone=midi_fm_bank[s->instrument]+4+s->layer*16;
+    unsigned attenuation=63-level*63/127;
+    unsigned carrier=(tone[12]&63)+attenuation;
+    out(ctx,0x43+midi_fm_op(v),(uint8_t)((tone[11]&192)|(carrier>63 ? 63 : carrier)));
+    if (tone[6]&1) {
+        unsigned modulator=(tone[5]&63)+attenuation;
+        out(ctx,0x40+midi_fm_op(v),(uint8_t)((tone[4]&192)|(modulator>63 ? 63 : modulator)));
+    }
+    out(ctx,0xc0+midi_fm_ch(v),(uint8_t)((c->pan<96 ? 16 : 0)|(c->pan>31 ? 32 : 0)|(tone[6]&15)));
 }
 static inline void midi_fm_reset(struct midi_fm *m,midi_fm_output out,void *ctx)
 {
     *m=(struct midi_fm){0};
+    m->master=16383;
     for (unsigned c=0;c<16;c++) m->channel[c]=(struct midi_fm_channel){8192,0,100,127,64,0};
     out(ctx,0x105,1); out(ctx,0x104,0); out(ctx,0xbd,0);
     for (unsigned v=0;v<18;v++) {
@@ -62,23 +77,30 @@ static inline void midi_fm_message(struct midi_fm *m,midi_fm_output out,void *ct
             else { m->voice[v].key=0; midi_fm_pitch(m,v,out,ctx); }
         }
     } else if (type==9) {
-        unsigned v=0;
-        for (unsigned k=0;k<18;k++) {
-            if (!m->voice[k].key) { v=k; break; }
-            if (m->voice[k].age<m->voice[v].age) v=k;
+        /* GM percussion is key-selected and ignores program changes. */
+        if (ch==9 && (a<35 || a>81)) return;
+        unsigned instrument=ch==9 ? 128+a-35 : c->program;
+        const uint8_t *patch=midi_fm_bank[instrument];
+        unsigned layers=patch[0]&4 ? 2 : 1;
+        uint32_t age=++m->age; /* one MIDI note-on, possibly two hardware voices */
+        for (unsigned layer=0;layer<layers;layer++) {
+            unsigned v=0;
+            for (unsigned k=0;k<18;k++) {
+                if (!m->voice[k].key) { v=k; break; }
+                if (m->voice[k].age<m->voice[v].age) v=k;
+            }
+            out(ctx,0xb0+midi_fm_ch(v),0);
+            m->voice[v]=(struct midi_fm_voice){.age=age,.channel=ch,.note=a,
+                .velocity=b,.key=1,.instrument=instrument,.layer=layer};
+            unsigned op=midi_fm_op(v);
+            const uint8_t *tone=patch+4+layer*16;
+            out(ctx,0x20+op,tone[0]); out(ctx,0x23+op,tone[7]);
+            out(ctx,0x40+op,(tone[4]&192)|(tone[5]&63));
+            out(ctx,0x60+op,tone[1]); out(ctx,0x63+op,tone[8]);
+            out(ctx,0x80+op,tone[2]); out(ctx,0x83+op,tone[9]);
+            out(ctx,0xe0+op,tone[3]&7); out(ctx,0xe3+op,tone[10]&7);
+            midi_fm_level(m,v,out,ctx); midi_fm_pitch(m,v,out,ctx);
         }
-        out(ctx,0xb0+midi_fm_ch(v),0);
-        m->voice[v]=(struct midi_fm_voice){++m->age,(uint8_t)ch,(uint8_t)a,(uint8_t)b,1,0};
-        unsigned op=midi_fm_op(v), family=c->program/8;
-        /* Sixteen original two-operator colours. Channel 10 uses a short,
-         * percussive envelope. No external instrument bank is imported. */
-        static const uint8_t colour[16]={1,2,3,1,2,1,4,2,3,1,5,2,4,3,6,1};
-        out(ctx,0x20+op,(uint8_t)(colour[family]|0x20)); out(ctx,0x23+op,0x21);
-        out(ctx,0x40+op,(uint8_t)(24+family));
-        out(ctx,0x60+op,0xf2); out(ctx,0x63+op,ch==9 ? 0xf8 : 0xf2);
-        out(ctx,0x80+op,0x73); out(ctx,0x83+op,ch==9 ? 0x48 : 0x74);
-        out(ctx,0xe0+op,(uint8_t)(family%4)); out(ctx,0xe3+op,0);
-        midi_fm_level(m,v,out,ctx); midi_fm_pitch(m,v,out,ctx);
     } else if (type==12) c->program=(uint8_t)a;
     else if (type==14) {
         c->bend=(uint16_t)(a|(b<<7));
@@ -106,10 +128,26 @@ static inline void midi_fm_byte(struct midi_fm *m,uint8_t b,midi_fm_output out,v
     if (b>=0xf8) { if (b==0xff) midi_fm_reset(m,out,ctx); return; }
     if (b&128) {
         m->count=0;
-        if (b>=0xf0) { m->status=0; m->sysex=b==0xf0; return; }
+        if (b>=0xf0) {
+            const uint8_t *p=m->sysex_data;
+            if (b==0xf7 && m->sysex && (p[1]==0 || p[1]==127)) {
+                if (m->sysex_count==4 && p[0]==0x7e && p[2]==9 && p[3]==1)
+                    midi_fm_reset(m,out,ctx);
+                else if (m->sysex_count==6 && p[0]==0x7f && p[2]==4 && p[3]==1) {
+                    m->master=(uint16_t)(p[4]|(p[5]<<7));
+                    for (unsigned v=0;v<18;v++) midi_fm_level(m,v,out,ctx);
+                }
+            }
+            m->status=0; m->sysex=b==0xf0; m->sysex_count=0; return;
+        }
         m->sysex=false; m->status=b; return;
     }
-    if (!m->status || m->sysex) return;
+    if (m->sysex) {
+        if (m->sysex_count<sizeof(m->sysex_data)) m->sysex_data[m->sysex_count++]=b;
+        else m->sysex_count=sizeof(m->sysex_data)+1; /* discard until EOX/status */
+        return;
+    }
+    if (!m->status) return;
     m->data[m->count++]=b;
     unsigned need=(m->status>>4)==12 || (m->status>>4)==13 ? 1 : 2;
     if (m->count==need) { if (need==1) m->data[1]=0; midi_fm_message(m,out,ctx); m->count=0; }

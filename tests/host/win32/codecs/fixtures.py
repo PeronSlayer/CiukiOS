@@ -62,6 +62,48 @@ def reference(tag,ch,block):
     return struct.pack('<'+'h'*len(result),*result)
 
 
+def encode_ima(channels, alignment, values):
+    """Scalar IMA quantizer and planar 8-sample group packing (RIFF update).
+
+    Keep channel codes separate until the final wire packing; this oracle
+    shares no native helpers or native byte-offset calculations.
+    """
+    per = (alignment - 4 * channels) * 2 // channels + 1
+    result = bytearray()
+    frames = len(values) // channels
+    for start in range(0, frames, per):
+        count = min(per, frames-start)
+        headers, codes = [], []
+        for ch in range(channels):
+            lane = [values[(start+i)*channels+ch] for i in range(count)]
+            lane += [lane[-1]] * (per-count)
+            predictor = lane[0]
+            difference = abs(lane[1]-predictor) if count > 1 else 0
+            index = next((i for i, step in enumerate(STEPS) if step >= difference), 88)
+            headers.append(struct.pack('<hBB', predictor, index, 0))
+            lane_codes = []
+            for value in lane[1:]:
+                sign = 8 if value < predictor else 0
+                delta = abs(value-predictor)
+                step = STEPS[index]
+                code = sign
+                for mask, quantum in ((4, step), (2, step//2), (1, step//4)):
+                    if delta >= quantum:
+                        code |= mask
+                        delta -= quantum
+                lane_codes.append(code)
+                error = step//8 + (step if code&4 else 0) + (step//2 if code&2 else 0) + (step//4 if code&1 else 0)
+                predictor = max(-32768, min(32767, predictor + (-error if sign else error)))
+                index = max(0, min(88, index + (-1,-1,-1,-1,2,4,6,8)[code&7]))
+            codes.append(lane_codes)
+        result += b''.join(headers)
+        for group in range(0, per-1, 8):
+            for lane in codes:
+                eight = lane[group:group+8]
+                result += bytes(a | b<<4 for a,b in zip(eight[::2],eight[1::2]))
+    return bytes(result)
+
+
 def chunk(kind,payload):
     return kind+struct.pack('<I',len(payload))+payload+(b'\0' if len(payload)%2 else b'')
 

@@ -61,6 +61,11 @@ static void lines_refresh(struct mixer_app *a)
         if (e) l.available=0;
         a->lines[i]=l; mixer_join(l.left,l.right,&a->line_volume[i],&a->line_balance[i]);
     }
+    struct ciuki_mixer_line boost={.version=1,.size=sizeof(boost),.line=CIUKI_MIXER_MIC_BOOST};
+    int e=a->backend && a->backend->line_get ? a->backend->line_get(a->backend->ctx,&boost) : -ENODEV;
+    a->boost_available=!e && boost.available;a->boost=boost.left!=0;
+    struct du_widget *w=du_get(a->ui,MX_BOOST);
+    if(w){w->disabled=!a->boost_available;du_set_text(w,a->boost ? "[x] Microphone boost" : "[ ] Microphone boost");du_invalidate(a->ui,w->box);}
     lines_show(a);
 }
 static void lines_apply(struct mixer_app *a)
@@ -157,6 +162,7 @@ void mixer_attach(struct mixer_app *a, struct du_ui *u, const struct mixer_backe
     du_add(u, DU_LABEL, MX_LEVEL, (struct du_rect){14, 200, 86, 16}, "");
     du_add(u, DU_BUTTON, MX_MUTE, (struct du_rect){18, 224, 76, 22}, "[ ] &Mute");
     du_add(u,DU_BUTTON,MX_MODE,(struct du_rect){8,2,220,24},"&Recording controls");
+    du_add(u,DU_BUTTON,MX_BOOST,(struct du_rect){360,2,250,24},"[ ] Microphone boost");
     struct du_widget *b = du_add(u, DU_TRACKBAR, MX_BALANCE, (struct du_rect){24, 56, 64, 24}, "");
     du_trackbar_set(b, 0, 200, 100, 5, 20, 0);
     du_add(u, DU_LABEL, MX_LEFT, (struct du_rect){14, 60, 10, 18}, "L");
@@ -210,7 +216,16 @@ void mixer_event(struct du_ui *u, const struct du_event *e, void *user)
         else if (e->id == MX_T_POLL && !a->pending && !a->waiting && u->capture < 0) mixer_refresh(a);
         return;
     case DU_EV_ACTIVATE:
-        if (e->id==MX_MODE) {
+        if(e->id==MX_BOOST && a->boost_available) {
+            unsigned level=a->boost ? 0 : 100;
+            struct ciuki_mixer_line boost={.version=1,.size=sizeof(boost),.line=CIUKI_MIXER_MIC_BOOST,.left=level,.right=level};
+            int error=a->backend->line_set ? a->backend->line_set(a->backend->ctx,&boost) : -ENODEV;
+            if(error)snprintf(a->status,sizeof(a->status),"Microphone boost failed (error %d)",error);
+            else a->boost^=1;
+            du_set_text(du_get(u,MX_BOOST),a->boost ? "[x] Microphone boost" : "[ ] Microphone boost");
+            du_invalidate(u,du_get(u,MX_BOOST)->box);
+        }
+        else if (e->id==MX_MODE) {
             if (a->line_pending) lines_apply(a);
             a->recording^=1; lines_refresh(a);
         }

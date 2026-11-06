@@ -610,7 +610,14 @@ static void write_pic(struct sb *b, const struct wp_pic *p)
     int gw = p->goalw > 0 ? p->goalw : 1440, gh = p->goalh > 0 ? p->goalh : 720;
     char cls[32]; clean_name(cls, p->cls);
     putf(b, "{\\object%s{\\*\\objclass %s}\\objw%d\\objh%d", p->objkind == WP_OBJ_LINK ? "\\objlink" : p->objkind == WP_OBJ_AUTLINK ? "\\objautlink" : "\\objemb", cls, gw, gh);
-    if (p->objlen) { puts_(b, "{\\*\\objdata\n"); put_hex(b, p->objdata, p->objlen); puts_(b, "}"); }
+    if (p->objlen) {
+        puts_(b, "{\\*\\objdata\n");
+        /* RTF's counted binary form keeps a full PCM media object within the
+         * existing document limit; the reader already handles \\bin payloads. */
+        if(!strcmp(p->cls,"CiukiOS.Media.1")){putf(b,"\\bin%u ",p->objlen);put(b,(const char *)p->objdata,p->objlen);}
+        else put_hex(b,p->objdata,p->objlen);
+        puts_(b, "}");
+    }
     if (p->kind && p->len) { puts_(b, "{\\result "); put_picture(b, p); puts_(b, "}"); }
     puts_(b, "}");
 }

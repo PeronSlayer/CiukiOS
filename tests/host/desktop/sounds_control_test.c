@@ -47,6 +47,21 @@ static int cd_line(void *ctx,struct ciuki_mixer_line *line,int set) {
     return 0;
 }
 static int multimedia(void *c,unsigned which) { (void)c; mm_open=which+1; return 0; }
+/* Authored reply from the same private manager service used by the real
+ * panel. Completion stays pending until explicitly published by the peer. */
+static struct cpc_request codec_request;
+static int codec_pending,codec_ready;
+static int codec_begin(void *ctx,const struct cpc_request *q)
+{ (void)ctx;assert(!codec_pending && q->version==1 && q->operation==CPC_LIST && q->serial);codec_request=*q;codec_pending=1;codec_ready=0;return 0; }
+static int codec_poll(void *ctx,struct cpc_result *out)
+{
+    (void)ctx;if(!codec_pending || !codec_ready)return 0;codec_pending=0;
+    memset(out,0,sizeof(*out));out->count=3;
+    out->rows[0]=(struct cpc_row){.version=1,.serial=codec_request.serial,.count=3,.kind=CPC_AUDIO,.handler=49,.flags=CPC_BUILTIN,.name="GSM 6.10",.path="msgsm32.acm"};
+    out->rows[1]=(struct cpc_row){.version=1,.serial=codec_request.serial,.count=3,.kind=CPC_VIDEO,.handler=0x64697663,.flags=CPC_BUILTIN,.name="Cinepak",.path="iccvid.dll"};
+    out->rows[2]=(struct cpc_row){.version=1,.serial=codec_request.serial,.count=3,.kind=CPC_AUDIO,.identity=77,.flags=CPC_CONFIGURABLE,.alias="msacm.fixture",.name="Authored external codec",.path="C:\\Codecs\\fixture.acm"};
+    return 1;
+}
 static int capture_caps(void *c,struct ciuki_audio_capture *out)
 { (void)c; out->available=1; return 0; }
 static char desktop_saved[CFG_TEXT_MAX]; static size_t desktop_n;
@@ -55,21 +70,27 @@ static int load_desktop(void *ctx,char *text,size_t cap,size_t *n)
 static int save_desktop(void *ctx,const char *text,size_t n)
 { (void)ctx; assert(n<sizeof(desktop_saved)); memcpy(desktop_saved,text,n); desktop_n=n; return 0; }
 static unsigned endpoint_limit=2;
+static unsigned midi_limit=1;
 static int endpoint(void *ctx,struct ciuki_audio_endpoint *ep)
 {
     (void)ctx;
-    if (ep->role>2 || ep->index>=(ep->role==2 ? 1u : endpoint_limit)) return -1;
+    if (ep->role>2 || ep->index>=(ep->role==2 ? midi_limit : endpoint_limit)) return -1;
     ep->identity=100+ep->role*10+ep->index; ep->source=ep->index;
     ep->selected=!ep->index; ep->flags=ep->role==1 ? CIUKI_ENDPOINT_GAIN : 0;
     snprintf(ep->name,sizeof(ep->name),"Fake %s %c",ep->role==0 ? "playback" : ep->role==1 ? "capture" : "MIDI",'A'+ep->index);
     return 0;
 }
 static int pad(void *ctx) { (void)ctx; return 1; }
+static void mm_frame(struct du_ui *u,const uint32_t *pixels,const char *path,const char *suffix)
+{
+    char name[1024];snprintf(name,sizeof(name),"%s.%s",path,suffix);du_render(u);
+    FILE *f=fopen(name,"wb");assert(f && fwrite(pixels,4,CP_WIDTH*CP_HEIGHT,f)==CP_WIDTH*CP_HEIGHT);fclose(f);
+}
 int main(int argc,char **argv)
 {
     assert(argc==2); static struct cp_app a; static struct du_ui u; static uint32_t pixels[CP_WIDTH*CP_HEIGHT];
     strcpy(saved,"enabled=1\nerror=custom.wav\n");saved_n=strlen(saved);
-    a.host=(struct cp_host){.load=load_desktop,.save=save_desktop,.audio_endpoint=endpoint,.touchpad_query=pad,.mixer=mixer,.apply=apply,.load_sounds=load,.save_sounds=save,.audio_diagnostics=diagnostics,.sound_validate=validate,.sound_schemes=schemes,.sound_scheme=scheme,.multimedia_open=multimedia,.capture_caps=capture_caps,.audio_line=cd_line};
+    a.host=(struct cp_host){.load=load_desktop,.save=save_desktop,.audio_endpoint=endpoint,.touchpad_query=pad,.mixer=mixer,.apply=apply,.load_sounds=load,.save_sounds=save,.audio_diagnostics=diagnostics,.sound_validate=validate,.sound_schemes=schemes,.sound_scheme=scheme,.multimedia_open=multimedia,.capture_caps=capture_caps,.audio_line=cd_line,.codec_begin=codec_begin,.codec_poll=codec_poll};
     diag=(struct ciuki_audio_diagnostics){.version=1,.size=64,.codec_id=0x43525931,.controller=0x80862485,
         .flags=CIUKI_AUDIO_DIAG_READY,.irq_line=11,.fetched_frames=10,.irqs=1,.power=15,.master=0x0404,.pcm=0x0808,.rate=48000};
     du_init(&u,pixels,CP_WIDTH,CP_HEIGHT);u.focused_window=1;assert(!cp_attach(&a,&u,CP_SOUNDS));
@@ -142,6 +163,7 @@ int main(int argc,char **argv)
     assert(!have_named && !a.sound_name_count && !strcmp(a.sounds.file[SOUND_ERROR],"/Documents/My Sound.WAV"));
     cp_open(&a,CP_MULTIMEDIA); assert(cp_page_index("multimedia")==CP_MULTIMEDIA);
     assert(find(&u,"Preferred recording:"));
+    mm_frame(&u,pixels,argv[1],"multimedia");
     assert(a.endpoint_count[0]==2 && a.endpoint_count[1]==2 && a.endpoint_count[2]==1);
     struct du_widget *capture_combo=NULL,*playback_combo=NULL,*midi_combo=NULL,*gain=NULL;
     for (unsigned i=0;i<u.count;i++) {
@@ -153,6 +175,15 @@ int main(int argc,char **argv)
     }
     assert(capture_combo && playback_combo && midi_combo && gain && !capture_combo->disabled && midi_combo->disabled);
     unsigned capture_id=capture_combo->id, playback_id=playback_combo->id, gain_id=gain->id;
+    unsigned midi_id=midi_combo->id;
+    midi_limit=2;cp_device_refresh(&a);
+    assert(a.endpoint_count[2]==2 && !du_get(&u,midi_id)->disabled);
+    ev=(struct du_event){.type=DU_EV_SELECT,.id=midi_id,.index=1};u.event(&u,&ev,u.user);
+    assert(a.cfg.audio_preferred[2]==121 && request==DESK_SETTINGS_RELOAD);
+    midi_limit=1;cp_device_refresh(&a);
+    assert(a.endpoint_selected[2]==0 && a.cfg.audio_preferred[2]==121);
+    midi_limit=2;cp_device_refresh(&a);assert(a.endpoint_selected[2]==1);
+    mm_frame(&u,pixels,argv[1],"multimedia");
     ev=(struct du_event){.type=DU_EV_SELECT,.id=capture_id,.index=1};u.event(&u,&ev,u.user);
     assert(a.cfg.audio_preferred[1]==111 && request==DESK_SETTINGS_RELOAD);
     ev=(struct du_event){.type=DU_EV_CHANGE,.id=gain_id,.index=27};u.event(&u,&ev,u.user);
@@ -185,6 +216,22 @@ int main(int argc,char **argv)
     for (unsigned i=0;i<u.count;i++) if (u.widgets[i].kind==DU_TRACKBAR) cd_slider=&u.widgets[i];
     assert(cd_slider && !cd_slider->disabled && cd_slider->value==75);
     cd_slider->value=40; ev=(struct du_event){.type=DU_EV_CHANGE,.id=cd_slider->id};u.event(&u,&ev,u.user);assert(cd_volume==40);
+    ev=(struct du_event){.type=DU_EV_ACTIVATE,.id=find(&u,"Advanced...")->id};u.event(&u,&ev,u.user);
+    assert(strstr(u.dialog.text,"Playback:") && strstr(u.dialog.text,"(preferred)"));
+    int advanced=u.dialog.id;du_dialog_close(&u);
+    ev=(struct du_event){.type=DU_EV_DIALOG,.id=advanced,.index=1};u.event(&u,&ev,u.user);
+    assert(a.codec_open && a.codec_busy && codec_pending && !u.dialog.kind);
+    cp_jobs_poll(&a);assert(a.codec_busy && !a.codec_catalog.count);
+    codec_ready=1;cp_jobs_poll(&a);
+    struct du_widget *codecs=du_get(&u,8700);
+    assert(!a.codec_busy && codecs && codecs->kind==DU_LISTVIEW && codecs->count==3);
+    assert(!strcmp(codecs->items[0].text[0],"GSM 6.10") && !strcmp(codecs->items[1].text[0],"Cinepak"));
+    assert(du_get(&u,8702)->disabled && du_get(&u,8704)->disabled); /* retained system codecs */
+    ev=(struct du_event){.type=DU_EV_SELECT,.id=8700,.index=2};u.event(&u,&ev,u.user);
+    assert(a.codec_selected==2 && !du_get(&u,8702)->disabled && !du_get(&u,8704)->disabled);
+    mm_frame(&u,pixels,argv[1],"codecs");
+    ev=(struct du_event){.type=DU_EV_ACTIVATE,.id=8701};u.event(&u,&ev,u.user);
+    assert(strstr(u.dialog.text,"Authored external codec") && strstr(u.dialog.text,"msacm.fixture") && strstr(u.dialog.text,"fixture.acm"));du_dialog_close(&u);
     cp_open(&a,CP_MOUSE);
     ev=(struct du_event){.type=DU_EV_CHANGE,.id=find(&u,"Touchpad tapping")->id,.index=0};u.event(&u,&ev,u.user);
     ev=(struct du_event){.type=DU_EV_CHANGE,.id=find(&u,"Touchpad scrolling")->id,.index=0};u.event(&u,&ev,u.user);

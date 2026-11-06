@@ -50,6 +50,13 @@ int main(void)
     assert(mixer_record_line(&job,CIUKI_MIXER_LINE,&actual) && actual.left==60 && !actual.selected);
     recording.selected=1; assert(!mixer_pack_line(&job,&recording));
     assert(mixer_record_line(&job,CIUKI_MIXER_LINE,&actual) && actual.line==CIUKI_MIXER_LINE && actual.left==60 && actual.selected);
+    struct ciuki_mixer_line boost={.line=CIUKI_MIXER_MIC_BOOST,.left=100,.right=100};
+    assert(!mixer_pack_line(&job,&boost) && (job.mask&(1u<<11)) && (job.values[6]&0x100));
+    assert(mixer_record_line(&job,CIUKI_MIXER_LINE,&actual) && actual.selected);
+    recording.line=CIUKI_MIXER_MIC;assert(!mixer_pack_line(&job,&recording) && (job.values[6]&0x100));
+    assert(mixer_record_line(&job,CIUKI_MIXER_MIC,&actual) && actual.selected);
+    boost.left=0;assert(mixer_pack_line(&job,&boost)==-EINVAL);
+    boost.right=0;assert(!mixer_pack_line(&job,&boost) && !(job.values[6]&0x100));
     uint32_t serial=mixer_serial; settings_writer.stopping=1;
     job=mixer_pending; job.master.left=99;
     assert(mixer_submit(&job)==-EIO && mixer_serial==serial && mixer_pending.master.left==40);

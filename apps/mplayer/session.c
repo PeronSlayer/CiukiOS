@@ -22,6 +22,7 @@ void mp_session_command(struct mp_session *s,const struct mp_request *q,struct m
     if(q->operation==MP_OPEN){
         if(q->kind>MP_CD || q->path[MP_PATH-1] || (q->kind!=MP_CD && q->path[0]!='/')){r->error=MCIERR_PARAM_OVERFLOW;return;}
         if(s->device){e=call(s,MCI_CLOSE,0,0);if(e){r->error=e;return;}s->device=0;}
+        r->old_closed=1;
         const char *types[]={"waveaudio","sequencer","avivideo","cdaudio"};
         char windows[MP_PATH+4];unsigned n=0;const char *path=q->path;
         windows[n++]='C';windows[n++]=':';
@@ -32,9 +33,11 @@ void mp_session_command(struct mp_session *s,const struct mp_request *q,struct m
         struct mci_open p={.type=(uintptr_t)types[q->kind],.element=(uintptr_t)windows};
         e=call(s,MCI_OPEN,MCI_OPEN_TYPE|(q->kind==MP_CD?0:MCI_OPEN_ELEMENT),&p);
         if(!e){
-            s->device=p.device;s->kind=q->kind;
-            struct mci_set f={.time_format=q->kind==MP_AVI?MCI_FORMAT_FRAMES:MCI_FORMAT_MILLISECONDS};
-            e=call(s,MCI_SET,MCI_SET_TIME_FORMAT,&f);
+            s->device=p.device;s->kind=q->kind;s->has_video=0;
+            if(q->kind==MP_AVI){struct mci_caps c={.item=MCI_GETDEVCAPS_HAS_VIDEO};
+                e=call(s,MCI_GETDEVCAPS,MCI_GETDEVCAPS_ITEM,&c);if(!e)s->has_video=!!c.value;}
+            struct mci_set f={.time_format=s->has_video?MCI_FORMAT_FRAMES:MCI_FORMAT_MILLISECONDS};
+            if(!e)e=call(s,MCI_SET,MCI_SET_TIME_FORMAT,&f);
             if(e){call(s,MCI_CLOSE,0,0);s->device=0;}
         }
     }else if(!s->device)e=MCIERR_INVALID_DEVICE_ID;
@@ -51,7 +54,7 @@ void mp_session_command(struct mp_session *s,const struct mp_request *q,struct m
     case MP_CLOSE:e=call(s,MCI_CLOSE,0,0);if(!e)s->device=0;break;
     default:break;
     }
-    r->kind=s->kind;r->error=e;
+    r->kind=s->kind;r->has_video=s->has_video;r->error=e;
     if(!s->device)return;
     uint32_t mode=0;
     if(!e)e=status(s,MCI_STATUS_MODE,0,0,&mode);
@@ -63,7 +66,7 @@ void mp_session_command(struct mp_session *s,const struct mp_request *q,struct m
     if(!e)e=status(s,MCI_STATUS_NUMBER_OF_TRACKS,0,0,&r->tracks);
     if(s->kind==MP_CD && !e)e=status(s,MCI_STATUS_CURRENT_TRACK,0,0,&r->track);
     r->milliseconds=r->position;
-    if(s->kind==MP_AVI){
+    if(s->has_video){
         uint32_t fps=0;
         if(!status(s,MCI_DGV_STATUS_FRAME_RATE,0,0,&fps) && fps)
             r->milliseconds=mp_milliseconds(r->position,fps);
