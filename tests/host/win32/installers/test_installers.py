@@ -38,7 +38,7 @@ class InstallerShellTests(unittest.TestCase):
         subprocess.run([*command,'-fsanitize=undefined','-o',str(cls.program)],check=True)
         subprocess.run([*command,'-fsanitize=address,undefined','-o',str(cls.sanitized)],check=True)
         interop = [arg for arg in command if arg != str(ROOT/'tests/host/win32/installers/shell_test.c')]
-        interop += [str(ROOT/p) for p in ('apps/files/model.c','apps/files/vfs.c',
+        interop += [str(ROOT/p) for p in ('apps/files/model.c','apps/files/vfs.c','apps/files/smb_client.c',  # host vfs.c uses the fx-bc-nw1 SMB client
                     'tests/host/win32/installers/recycle_interop_test.c')]
         cls.interop = cls.out/'recycle-interop'
         cls.interop_sanitized = cls.out/'recycle-interop-asan'

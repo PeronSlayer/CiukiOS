@@ -35,10 +35,15 @@ def build(out, base, flags):
         exports.update({n: f'_{n}@{a}' for n, a in re.findall(r'\bT _(WNet\w+)@(\d+)\s*$', nm, re.M)})
     definition = objects/'mpr.def'
     definition.write_text('LIBRARY mpr.dll\nEXPORTS\n'+''.join(f' {n}={v}\n' for n,v in sorted(exports.items())))
+    # The builtin store verifies every DLL's fixed VERSIONINFO (stubs.verify_store).
+    rc = objects/'mpr-version.rc'
+    rc.write_text('LANGUAGE 9,1\n1 VERSIONINFO\nFILEVERSION 0,0,0,0\nPRODUCTVERSION 0,0,0,0\nFILEFLAGSMASK 0x3f\nFILEFLAGS 0\nFILEOS 0x40004\nFILETYPE 2\nBEGIN\nEND\n')
+    resource = rc.with_suffix('.res')
+    subprocess.run(['llvm-rc', '/fo', str(resource), str(rc)], check=True)
     image = out/'mpr.dll'
     subprocess.run(list(map(str, ['lld-link', '/machine:x86', '/dll', '/noentry', '/nodefaultlib', '/safeseh:no',
         '/base:'+hex(base), '/timestamp:0', '/incremental:no', '/subsystem:windows,4.0', '/osversion:4.0',
-        '/def:'+str(definition), '/out:'+str(image), *units, *libraries])), check=True)
+        '/def:'+str(definition), '/out:'+str(image), *units, resource, *libraries])), check=True)
     raw = image.read_bytes()
     return {'name': image.name, 'path': image.name, 'base': base, 'size': census.PE(raw).size,
             'sha256': hashlib.sha256(raw).hexdigest(), 'version': [0, 0, 0, 0]}
