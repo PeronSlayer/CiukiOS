@@ -111,6 +111,17 @@ int supervisor_spawn(const char *path, const char *const argv[], const char *cwd
 static int spawn_process(const char *path, const char *const argv[], const char *cwd,
                          bool desktop, bool setup, uint32_t role, struct process **out)
 {
+    /* fx-acc27: an interactive credential is never issued over an unmanaged
+     * system volume. supervisor_bootstrap binds OWNER and the volume policy
+     * before LOGON; test boots that start the desktop directly (the f6
+     * browser, installer, play and restart probes) skipped it, so every
+     * process ran without SEALED/SECRET rules (img26 beta-download-denied:
+     * NetSurf created /System/Services/beta-denied.txt, no "[owner] system
+     * volume C: policy bound" in that boot). Attach is once per boot. */
+    if (desktop) {
+        extern void owner_system_boot(void) __attribute__((weak));
+        if (owner_system_boot) owner_system_boot();
+    }
     const struct ciuki_file_ops *files = proc_get_file_ops();
     if (!files || !files->open) return -ENOENT;
     struct ciuki_file file = { 0 };

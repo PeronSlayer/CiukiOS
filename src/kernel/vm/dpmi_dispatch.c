@@ -1826,6 +1826,20 @@ static int emulate(struct dosvm *v, struct v86_frame *f)
         }
         break;
     }
+    case 0x0F: {
+        /* fx-acc27: MOV r32,CR0 / MOV CR0,r32 as in v86_emulate. PMODE/W's
+         * protected-mode EXEC (INT 21h 4B00h) path reads CR0 at CPL 3. */
+        uint8_t code[2];
+        if (!fetch(v, f, &cs, len, &code[0]) || !fetch(v, f, &cs, len + 1, &code[1]))
+            return dpmi_exception(v, f, 13, 0);
+        if ((code[0] != 0x20 && code[0] != 0x22) || ((code[1] >> 3) & 7))
+            return dpmi_exception(v, f, 13, 0);
+        uint32_t *reg = v86_gpr(f, code[1]);
+        if (code[0] == 0x20) *reg = V86_GUEST_CR0;
+        else if (*reg != V86_GUEST_CR0) return dpmi_exception(v, f, 13, 0);
+        next += 2;
+        break;
+    }
     default:
         return dpmi_exception(v, f, 13, 0);
     }

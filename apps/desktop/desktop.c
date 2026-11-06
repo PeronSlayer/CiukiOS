@@ -502,6 +502,47 @@ static struct {
     unsigned exited_next;
 } launcher={.lock=PTHREAD_MUTEX_INITIALIZER,.changed=PTHREAD_COND_INITIALIZER};
 static struct launch_job launch_sync_job;
+/* fx-acc27: on-demand work the desktop cannot give its own thread. The
+ * persistent workers fill CIUKI_PROCESS_THREAD_MAX (img26: UI, twelve
+ * startup workers, media, Win32 idle polling and storage broker = 16), so
+ * pthread_create returns EAGAIN for every on-demand job: the self-test
+ * registry backup answered result=-11, and folder actions, media removal,
+ * observer repair and shell metadata reads failed the same way. Such work
+ * runs in FIFO order on the launcher worker, which already exists for the
+ * desktop's lifetime and otherwise sleeps between launches (Windows 98
+ * SHELL32 likewise queues deferred shell work on existing threads). Guarded
+ * by launcher.lock; the input thread only enqueues. */
+#define LAUNCH_SPILL 32
+static struct {
+    struct { void (*run)(void *); void *arg; } items[LAUNCH_SPILL];
+    unsigned head, count, peak;
+    uint64_t ran;
+} launch_spill;
+int desk_worker_spill(void (*run)(void *), void *arg)
+{
+    if (!run) return EINVAL;
+    pthread_mutex_lock(&launcher.lock);
+    int error=!launcher.started ? EAGAIN : launch_spill.count==LAUNCH_SPILL ? EAGAIN : 0;
+    if (!error) {
+        unsigned at=(launch_spill.head+launch_spill.count++)%LAUNCH_SPILL;
+        launch_spill.items[at].run=run; launch_spill.items[at].arg=arg;
+        if (launch_spill.count>launch_spill.peak) launch_spill.peak=launch_spill.count;
+        pthread_cond_signal(&launcher.changed);
+    }
+    pthread_mutex_unlock(&launcher.lock);
+    return error;
+}
+static pthread_cond_t launch_spill_done=PTHREAD_COND_INITIALIZER;
+static void cp_job_spill_run(void *job) { (void)cp_job_worker(job); }
+int cp_job_overflow(struct cp_job *job) { return desk_worker_spill(cp_job_spill_run,job); }
+void cp_job_overflow_wait(struct cp_job *job)
+{
+    /* The launcher broadcasts under its lock after every spilled item, so a
+     * completion published before the wait cannot be missed. */
+    pthread_mutex_lock(&launcher.lock);
+    while (!__atomic_load_n(&job->done,__ATOMIC_ACQUIRE)) pthread_cond_wait(&launch_spill_done,&launcher.lock);
+    pthread_mutex_unlock(&launcher.lock);
+}
 /* Find Internet resolves its private sentinel on the launcher worker, so
  * menu handling performs no settings I/O. The URL remains one argv word. */
 static ciuki_pid_t launch_spawn(struct launch_job *job)
@@ -526,6 +567,16 @@ static void *launcher_run(void *unused)
     (void)unused;
     pthread_mutex_lock(&launcher.lock);
     for (;;) {
+        if (launch_spill.count) {   /* fx-acc27: work without a thread of its own */
+            unsigned at=launch_spill.head;
+            void (*run)(void *)=launch_spill.items[at].run; void *arg=launch_spill.items[at].arg;
+            launch_spill.head=(at+1)%LAUNCH_SPILL; launch_spill.count--; launch_spill.ran++;
+            pthread_mutex_unlock(&launcher.lock);
+            run(arg);
+            pthread_mutex_lock(&launcher.lock);
+            pthread_cond_broadcast(&launch_spill_done);
+            continue;
+        }
         struct launch_job *job=NULL;
         for (unsigned i=0;i<DESK_CLIENTS;i++) {
             struct launch_job *j=&launcher.jobs[i];

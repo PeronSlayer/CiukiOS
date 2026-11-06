@@ -42,6 +42,7 @@ static const char *findnet_options_path="/nonexistent/fx-findnet-internet.cfg";
 #define INTERNET_OPTIONS_PATH findnet_options_path
 #include <pthread.h>
 static int startup_capture_thread;
+static int startup_refuse_threads; /* fx-acc27: every remaining process thread slot occupied */
 static char startup_worker_programs[128];
 static int startup_thread_create(pthread_t *,const pthread_attr_t *,void *(*)(void *),void *);
 static struct ciuki_display_info startup_display_info;
@@ -254,6 +255,7 @@ const struct fm_vfs *fm_native_vfs(void) { if (shortcut_edit_fs) return shortcut
 static int startup_thread_create(pthread_t *thread,const pthread_attr_t *attr,
                                  void *(*entry)(void *),void *arg)
 {
+    if(startup_refuse_threads) return EAGAIN;
     if(startup_capture_thread && entry==links_thread) {
         struct links_worker *w=arg;
         snprintf(startup_worker_programs,sizeof(startup_worker_programs),"%s",w->profile_programs);
@@ -1631,6 +1633,7 @@ __attribute__((noinline)) static void test_launch_timing(void)
     puts("PASS launch timing: three policies/models, quiet mode, CREATE/DAMAGE/present distinction, failed present retry, no duplicate frames, bounded startup polling, shutdown blocks launch before tracing");
 }
 #include "shutdown_sequence_test.h"
+#include "thread_capacity_test.h"   /* fx-acc27 */
 #include "display_start_test.h"
 #include "end_session_test.h"
 #include "dosmode_session_test.h"
@@ -2547,6 +2550,7 @@ int main(int argc,char **argv)
     test_dos_mode_session();
     test_t23_hang_close();
     test_close_run_focus();
+    test_thread_capacity(); /* last: it leaves the launcher worker started */
     return 0;
 }
 

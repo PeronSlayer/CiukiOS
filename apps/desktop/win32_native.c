@@ -37,6 +37,18 @@ extern void desk_v3_pointer_release(struct desktop *) __attribute__((weak));
 extern void desk_links_refresh(struct desktop *) __attribute__((weak));
 extern void desk_request_close(struct desktop *,int) __attribute__((weak));
 static pthread_mutex_t crash_disk_lock=PTHREAD_MUTEX_INITIALIZER;
+/* fx-acc27: a short-lived worker without a free thread slot runs on the
+ * desktop's launcher worker (desktop.c desk_worker_spill). Never used for
+ * persistent loops. 0 or the pthread_create/spill error. */
+extern int desk_worker_spill(void (*)(void *),void *) __attribute__((weak));
+static int w32_short_worker(void *(*entry)(void *),void (*spill)(void *),void *arg)
+{
+    pthread_t thread;
+    int e=pthread_create(&thread,NULL,entry,arg);
+    if(!e){pthread_detach(thread);return 0;}
+    if(e==EAGAIN && desk_worker_spill)e=desk_worker_spill(spill,arg);
+    return e;
+}
 static void *crash_disk_worker(void *p)
 {
     pthread_mutex_lock(&crash_disk_lock);
@@ -61,6 +73,7 @@ static void *crash_disk_worker(void *p)
     if(error)fprintf(stderr,"[win32] warning check=crash-file-write error=%d\n",error);
     free(p);return NULL;
 }
+static void crash_disk_spill(void *p){(void)crash_disk_worker(p);}
 static int fault_close(uint32_t pid)
 {
     struct ciuki_w32_report_args a={.header={1,sizeof(a),W32_REPORT,0},.action=W32_REPORT_CLOSE,.code=pid};
@@ -75,7 +88,7 @@ static void fault_poll(struct desktop *d)
     if(desk_w32_record(&a,sizeof(a))||!a.result)return;
     if(f.kind==W32_REPORT_CRASH||f.kind==W32_REPORT_NATIVE_FAULT){
         struct ciuki_w32_fault *copy=malloc(sizeof(*copy));
-        if(copy){*copy=f;pthread_t thread;if(pthread_create(&thread,NULL,crash_disk_worker,copy)){free(copy);fprintf(stderr,"[win32] warning check=crash-file-worker\n");}else pthread_detach(thread);}
+        if(copy){*copy=f;if(w32_short_worker(crash_disk_worker,crash_disk_spill,copy)){free(copy);fprintf(stderr,"[win32] warning check=crash-file-worker\n");}}
         else fprintf(stderr,"[win32] warning check=crash-file-allocation\n");
     }
     d->v3_fault_close=fault_close;desk_w32_fault_dialog(d,&f);
@@ -598,6 +611,7 @@ static void *restart_launch_worker(void *unused)
     for(unsigned i=0;i<2;i++)if(report[i]>=0)close(report[i]);
     pthread_mutex_lock(&restart_launch_lock);restart_launch_result=result;restart_launch_ready=1;desk_wake(owner);pthread_mutex_unlock(&restart_launch_lock);return NULL;
 }
+static void restart_launch_spill(void *a){(void)restart_launch_worker(a);}
 static int restart_launch(void *ctx,const char *command)
 {
     (void)ctx;pthread_mutex_lock(&restart_launch_lock);
@@ -605,9 +619,7 @@ static int restart_launch(void *ctx,const char *command)
     if(!restart_launch_busy){
         if(strlen(command)>=sizeof(restart_command)){pthread_mutex_unlock(&restart_launch_lock);return -E2BIG;}
         strcpy(restart_command,command);restart_launch_busy=1;
-        pthread_t thread;
-        if(pthread_create(&thread,NULL,restart_launch_worker,NULL)){restart_launch_busy=0;pthread_mutex_unlock(&restart_launch_lock);return -EIO;}
-        pthread_detach(thread);
+        if(w32_short_worker(restart_launch_worker,restart_launch_spill,NULL)){restart_launch_busy=0;pthread_mutex_unlock(&restart_launch_lock);return -EIO;}
     }
     pthread_mutex_unlock(&restart_launch_lock);return -EAGAIN;
 }
