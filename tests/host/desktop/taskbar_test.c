@@ -391,9 +391,9 @@ static void windows_keys(void)
     unsigned before=launch_count;
     win(0x21); assert(launch_count==before+1 && !strcmp(launched,"files") && !strcmp(launched_arg,"find:"));
     assert(!d.sh.levels && !d.sh.logo_keys);
+    /* fx-bc-fm2: Win+Ctrl+F opens Files' Find Computer. */
     key(KEY_WIN,1); key(DU_KEY_LCTRL,1); tap(0x21); key(DU_KEY_LCTRL,0); key(KEY_WIN,0);
-    assert(strstr(d.sh.message_title,"Computer") && d.focus>=0 && d.clients[d.focus].internal==DESK_INTERNAL_MESSAGE);
-    desk_request_close(&d,d.focus);
+    assert(launch_count==before+2 && !strcmp(launched,"files") && !strcmp(launched_arg,"computer:"));
     /* Win+Break: System Properties */
     win(KEY_PAUSE); assert(!strcmp(launched,"control") && !strcmp(launched_arg,"--panel=system"));
     /* Win+F1: Help */
