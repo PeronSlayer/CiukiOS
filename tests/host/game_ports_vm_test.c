@@ -35,7 +35,11 @@ int dosvm_read(struct dosvm *v,uint32_t a,void *p,unsigned n)
 { assert(v==&vm && a+n<=sizeof(memory));memcpy(p,memory+a,n);return 0; }
 int dosvm_port_register(struct dosvm_key k,uint16_t a,uint16_t b,dosvm_port_handler h,void *p)
 { (void)k;(void)a;(void)b;(void)h;(void)p;return 0; }
+/* fx-bc-dos gave the shared seam an eight-port COM snapshot; this fixture
+ * keeps its own single-COM1 snapshot with the missing_com switch. */
+#define com_snapshot uart_seam_com_snapshot
 #include "dosvm_uart_seams.inc"
+#undef com_snapshot
 bool com_snapshot(unsigned i,struct ciuki_com_status *s,const char **why)
 { (void)why;if (i || missing_com) return false;*s=(struct ciuki_com_status){.number=1,.base=0x3f8,.flags=CIUKI_COM_READY};return true; }
 bool lpt_snapshot(unsigned i,struct ciuki_lpt_status *s,const char **why)
@@ -86,7 +90,8 @@ static void close_vm(void) { dosvm_uart_close(&vm);dosvm_lpt_stop(&vm);assert(!d
 int main(void)
 {
     setvbuf(stdout,NULL,_IONBF,0);
-    reset();assert(word(0x410)==0x4822);assert(!dosvm_game_ports_apply(&vm));assert(word(0x410)==0x822);close_vm();
+    /* fx-bc-dos: until settings apply, LPT1-3 all capture to the spooler (three LPT ports, four COM). */
+    reset();assert(word(0x410)==0xc822);assert(!dosvm_game_ports_apply(&vm));assert(word(0x410)==0x822);close_vm();
     struct game_ports_settings p;game_ports_defaults(&p);p.lpt_mode=GAME_LPT_PRINTER;save(&p,1);
     reset();lpt_owned=true;assert(!dosvm_game_ports_apply(&vm));
     assert(vm.print_capture.enabled && !vm.lpt[0].generation && word(0x408)==0x378);
