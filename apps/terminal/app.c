@@ -29,7 +29,8 @@ void term_row(const struct terminal *t,unsigned index,char *out,size_t size)
 static void prompt(struct terminal *t,char *out,size_t size)
 {
     if(t->foreground) {
-        snprintf(out,size,"%s",t->foreground==TERM_FOREGROUND_CHILD ? t->input : "");
+        if(t->input_secret) { size_t n=strlen(t->input);if(n>=size)n=size-1;memset(out,'*',n);out[n]=0; }
+        else snprintf(out,size,"%s",t->foreground==TERM_FOREGROUND_CHILD ? t->input : "");
         return;
     }
     char cwd[FM_PATH];
@@ -65,7 +66,8 @@ int term_foreground_begin(struct terminal *t,enum term_foreground mode)
 }
 void term_foreground_end(struct terminal *t)
 {
-    t->foreground=TERM_FOREGROUND_NONE; t->busy=t->saved_busy;
+    t->foreground=TERM_FOREGROUND_NONE; t->busy=t->saved_busy;t->input_secret=0;
+    memset(t->child_input,0,sizeof(t->child_input));memset(t->input,0,sizeof(t->input));
     strcpy(t->input,t->saved_input); t->cursor=t->saved_cursor; t->anchor=t->saved_anchor;
     t->child_length=0; t->child_eof=t->child_eof_pending=t->pause_key=0;
     t->selection_a=t->selection_b=0; t->output_focus=0;
@@ -294,8 +296,8 @@ static void child_submit(struct terminal *t)
     else t->child_input[t->child_length++]='\n';
     /* Keyboard echo belongs to the grid, even when stdout is captured. */
     char *capture=t->capture; t->capture=NULL;
-    term_write(t,t->input); if(t->child_eof_pending)term_write(t,"^Z"); term_write(t,"\n");
-    t->capture=capture; t->input[0]=0; t->cursor=t->anchor=0;
+    if(!t->input_secret)term_write(t,t->input); if(t->child_eof_pending)term_write(t,"^Z"); term_write(t,"\n");
+    t->capture=capture; memset(t->input,0,sizeof(t->input)); t->cursor=t->anchor=0;
     t->child_eof_pending=0; t->follow=1; update(t);
 }
 void term_event(struct du_ui *u,const struct du_event *e,void *ctx)
@@ -378,7 +380,7 @@ void term_event(struct du_ui *u,const struct du_event *e,void *ctx)
         else if(t->output_focus && e->key==0x1e) { t->selection_a=0; t->selection_b=(size_t)total(t)*t->columns; du_invalidate_widget(u,GRID); }
         else if(t->output_focus && e->key==0x2d)copy_selection(t);
         else if((!t->busy || (child && !t->child_eof)) && (e->key==0x1e || e->key==0x2d || e->key==0x2f)) {
-            struct du_widget edit={.kind=DU_EDIT,.id=GRID,.cursor=t->cursor,.anchor=t->anchor};
+            struct du_widget edit={.kind=DU_EDIT,.id=GRID,.cursor=t->cursor,.anchor=t->anchor,.secret=t->input_secret};
             strcpy(edit.text,t->input); du_edit_key(u,&edit,e->key);
             strcpy(t->input,edit.text); t->cursor=edit.cursor; t->anchor=edit.anchor;
             t->selection_a=t->selection_b=0; t->output_focus=0; t->follow=1; update(t);
@@ -403,7 +405,7 @@ void term_event(struct du_ui *u,const struct du_event *e,void *ctx)
     else if(e->key==DU_KEY_ESC) { t->input[0]=0; t->anchor=t->cursor=0; t->child_eof_pending=0; }
     else if(e->ch)insert(t,e->ch);
     else {
-        struct du_widget edit={.kind=DU_EDIT,.id=GRID,.cursor=t->cursor,.anchor=t->anchor};
+        struct du_widget edit={.kind=DU_EDIT,.id=GRID,.cursor=t->cursor,.anchor=t->anchor,.secret=t->input_secret};
         strcpy(edit.text,t->input); du_edit_key(u,&edit,e->key);
         strcpy(t->input,edit.text); t->cursor=edit.cursor; t->anchor=edit.anchor;
     }

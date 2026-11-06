@@ -48,12 +48,15 @@ enum {
     C_THUMBNAILS = 373,
     C_EXPLORER_BAR=380, C_TOOLBARS, C_STATUS_BAR, C_BAR_NONE, C_BAR_FOLDERS, C_STANDARD_BAR, C_ADDRESS_BAR, C_EXPLORE, C_PRESENT_OPEN, C_EXPLORE_SELECTION,
     C_FAVORITE_ADD=700, C_FAVORITE_ORGANIZE, C_FAVORITE_FOLDER, C_FAVORITE_REFRESH, C_FAVORITE_BASE=720,
+    C_NETWORK_MAP=750, C_NETWORK_DISCONNECT, D_NETWORK=752,
     C_HISTORY_BASE = 600, /* 400..491 belong to Send To / New templates */
     T_JOB = 1, T_MEDIA, T_BROWSER, T_DRAG_REFRESH
 };
 #define STATUS_H 20
 
-enum scan_kind { SCAN_NAVIGATE, SCAN_REFRESH, SCAN_HISTORY, SCAN_TREE, SCAN_MEDIA, SCAN_OPEN, SCAN_SEARCH, SCAN_COMPLETE, SCAN_PREFS, SCAN_ADDRESS, SCAN_FAVORITES, SCAN_FAVORITE_OPEN };
+enum scan_kind { SCAN_NAVIGATE, SCAN_REFRESH, SCAN_HISTORY, SCAN_TREE, SCAN_MEDIA, SCAN_OPEN, SCAN_SEARCH, SCAN_COMPLETE, SCAN_PREFS, SCAN_ADDRESS, SCAN_FAVORITES, SCAN_FAVORITE_OPEN, SCAN_NETWORK };
+static void network_dialog(struct files_app *,int);
+static void network_secret_clear(char *,size_t);
 struct files_scan {
     struct files_app state; /* Owned data only; never a UI or live model. */
     struct fm_vfs source;
@@ -63,7 +66,7 @@ struct files_scan {
     char target[FM_PATH];
     struct desk_launch_record favorite_record;
     int favorite_folder;
-    int delta, error, changed, labels_changed, metadata_only, clipboard_valid, navigation_error;
+    int delta, error, changed, labels_changed, metadata_only, clipboard_valid, navigation_error, network_prompt;
     uint64_t clipboard_key;
     uint16_t index[FM_ENTRIES*2];
     uint8_t seen[FM_ENTRIES], dirty[FM_ENTRIES];
@@ -117,7 +120,9 @@ static const struct du_menu_item file_template[] = {
     {"Create &Shortcut",FILES_SHORTCUT,0,0,0},{"Send &To...",FILES_SEND_TO,0,0,0},
     {"New &Shortcut...",FILES_NEW_SHORTCUT,0,0,0},{"New &Bitmap Image",FILES_NEW_BITMAP,0,0,0},
     {"New &Document...",FILES_NEW_REGISTERED,0,0,0},
-    {"&Find Files or Folders...",C_FIND,FM_FIND_KEY,0,0}};
+    {"&Find Files or Folders...",C_FIND,FM_FIND_KEY,0,0},
+    {"&Map Network Drive...",C_NETWORK_MAP,0,0,0},
+    {"&Disconnect Network Drive...",C_NETWORK_DISCONNECT,0,0,0}};
 static const struct du_menu_item edit_template[] = {
     {"Cu&t", C_CUT, 0x2d, DU_CTRL, 0}, {"&Copy", C_COPY, 0x2e, DU_CTRL, 0}, {"&Paste", C_PASTE, 0x2f, DU_CTRL, 0},
     {NULL, 0, 0, 0, DU_ITEM_SEPARATOR},
@@ -1120,6 +1125,7 @@ static void scan_free(struct files_scan *s)
     if (!s) return;
     fm_destroy(&s->state.model);
     free(s->state.tree);
+    volatile char *secret=s->state.network.password;for(size_t i=0;i<sizeof(s->state.network.password);i++)secret[i]=0;
     free(s);
 }
 static int scan_sniff(struct files_scan *s)
@@ -1364,6 +1370,7 @@ static void *scan_run(void *arg)
         else if (s->kind==SCAN_COMPLETE) s->error=fm_complete(&a->model,s->target,&a->completions);
         else if (s->kind==SCAN_ADDRESS) { /* Launch on publication, through the existing shell resolver. */ }
         else if (s->kind==SCAN_PREFS) { /* storage-only request */ }
+        else if(s->kind==SCAN_NETWORK) s->error=a->network_action?a->network_action(&a->network):-ENOSYS;
         else if (s->kind==SCAN_FAVORITES || s->kind==SCAN_FAVORITE_OPEN) s->error=favorites_work(s);
         else if (s->kind == SCAN_SEARCH) s->error = fm_search(&a->model, &a->find_edit);
         else if (s->kind == SCAN_OPEN) s->error = scan_sniff(s);
@@ -1426,6 +1433,12 @@ static void *scan_run(void *arg)
         if (!s->error && (s->kind==SCAN_NAVIGATE || s->kind==SCAN_HISTORY || s->kind==SCAN_ADDRESS)) {
             fm_address_visit(&a->navigation,s->kind==SCAN_ADDRESS?s->target:a->model.path); a->navigation_dirty=1;
         }
+        if((s->error==-EACCES||s->error==-ENOTCONN)&&a->network_action&&
+           (s->kind==SCAN_NAVIGATE||s->kind==SCAN_HISTORY||s->kind==SCAN_ADDRESS)) {
+            memset(&a->network,0,sizeof(a->network));a->network.query=1;
+            strcpy(a->network.unc,s->target);
+            s->network_prompt=!a->network_action(&a->network);
+        }
         if (s->kind!=SCAN_FAVORITES && s->kind!=SCAN_FAVORITE_OPEN && s->kind!=SCAN_COMPLETE && s->kind!=SCAN_PREFS && !scan_cancelled(s)) (void)favorites_read(a);
         if (a->navigation_dirty && !scan_cancelled(s))
             s->navigation_error=fm_navigation_save(&s->source,&a->navigation);
@@ -1468,6 +1481,8 @@ static int scan_submit(struct files_app *a, enum scan_kind kind, const char *pat
     s->state.tree = calloc(FILES_TREE, sizeof(*s->state.tree));
     if (!s->state.tree) { free(s); return -ENOMEM; }
     struct files_app *b = &s->state;
+    b->network_action=a->network_action;
+    if(kind==SCAN_NETWORK)b->network=a->network;
     b->tree_all=a->tree_all; strcpy(b->tree_all_path,a->tree_all_path);
     if (kind==SCAN_TREE) a->tree_all=0;
     b->navigation=a->navigation; b->navigation_loaded=a->navigation_loaded;
@@ -1518,7 +1533,7 @@ static int scan_submit(struct files_app *a, enum scan_kind kind, const char *pat
     a->tree_dirty = 0; a->tree_scanning=kind==SCAN_TREE;
     a->reading = 1;
     a->find_running = kind == SCAN_SEARCH || (kind == SCAN_REFRESH && a->model.searching);
-    if (kind == SCAN_NAVIGATE || kind == SCAN_HISTORY || kind == SCAN_REFRESH || kind == SCAN_SEARCH || kind==SCAN_ADDRESS) {
+    if (kind == SCAN_NAVIGATE || kind == SCAN_HISTORY || kind == SCAN_REFRESH || kind == SCAN_SEARCH || kind==SCAN_ADDRESS || kind==SCAN_NETWORK) {
         a->loading = 1;
         snprintf(a->loading_path, sizeof(a->loading_path), "%s", (kind == SCAN_REFRESH || kind == SCAN_SEARCH) ? a->model.path : s->target);
         if (kind == SCAN_HISTORY) {
@@ -1590,6 +1605,28 @@ static void scan_poll(struct files_app *a)
     }
     a->reading = a->find_running = a->tree_scanning = 0;
     du_timer_stop(a->ui, T_BROWSER);
+    if(s->kind==SCAN_NETWORK) {
+        a->loading=0;
+        a->network=b->network;a->network.query=0;network_secret_clear(a->network.password,sizeof(a->network.password));
+        if(s->error==-EACCES) {
+            files_update(a);scan_free(s);network_dialog(a,0);
+            snprintf(a->ui->dialog.text,sizeof(a->ui->dialog.text),"The network password was not accepted. Enter it again.");return;
+        }
+        if(s->error)error_box(a,"Network Drive","The network connection could not be changed:",s->error);
+        else {
+            char target[FM_PATH];snprintf(target,sizeof(target),"/mnt/%c",(char)(a->network.drive[0]>='a'?a->network.drive[0]:a->network.drive[0]+32));
+            if(a->network.retry[0])strcpy(target,a->network.retry);
+            a->network.retry[0]=0;
+            if(a->network.disconnect)target[0]=0;
+            files_navigate(a,target);
+        }
+        files_update(a);scan_free(s);return;
+    }
+    if(s->network_prompt) {
+        a->loading=0;a->network=b->network;a->network.query=0;network_secret_clear(a->network.password,sizeof(a->network.password));
+        files_update(a);scan_free(s);network_dialog(a,0);
+        snprintf(a->ui->dialog.text,sizeof(a->ui->dialog.text),"Enter the password to reconnect this network drive.");return;
+    }
     if (s->kind==SCAN_COMPLETE) {
         struct du_widget *edit=W(a,W_ADDRESS);
         if (!s->error && a->address_completing && du_focused(a->ui)==W_ADDRESS && !strcmp(edit->text,s->target)) {
@@ -2813,6 +2850,7 @@ static void open_control(struct files_app *a)
     if (r < 0) error_box(a, "Control Panel", "Cannot open Control Panel:", r);
 }
 
+#include "network_ui.inc"
 static void command(struct files_app *a, int id)
 {
     struct fm_model *m = &a->model;
@@ -2849,6 +2887,8 @@ static void command(struct files_app *a, int id)
                    id == C_NEW_FOLDER || id == C_NEW_TEXT || id == C_MUSIC || id == C_QUICKVIEW || id == C_SAFE_REMOVE)) return;
     if (!in_bin && (id == C_RESTORE || id == C_EMPTY_BIN || id == C_BIN_PROPS)) return;
     switch (id) {
+    case C_NETWORK_MAP:a->network.reconnect=0;a->network.query=0;a->network.retry[0]=0;network_dialog(a,0);break;
+    case C_NETWORK_DISCONNECT:a->network.reconnect=0;a->network.query=0;a->network.retry[0]=0;network_dialog(a,1);break;
     case C_ARRANGE: arrange_popup(a); break;
     case C_AUTO_ARRANGE:
         if (W(a,W_LIST)->view==DU_ICONS && !a->loading) {
@@ -3043,6 +3083,7 @@ static void dialog_result(struct files_app *a, const struct du_event *e)
     if (operations_result(a,e)) return;
     if (disk_dialog_result(a,e)) return;
     switch (e->id) {
+    case D_NETWORK:break; /* request submitted by the sheet accept callback */
     case D_ERROR: {
         static char text[DU_DIALOG_TEXT]; char title[64]; int icon;
         if (fm_job_report_next(&a->job, title, sizeof(title), text, sizeof(text), &icon))

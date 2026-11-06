@@ -13,6 +13,20 @@
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
+#include <fcntl.h>
+#include "network_use.inc"
+extern int term_internet_command(struct terminal *,int,char **);
+static const char *service_port(unsigned port,unsigned protocol,char numeric[8])
+{
+    static const struct { unsigned port;const char *name; } ports[]={
+        {20,"ftp-data"},{21,"ftp"},{22,"ssh"},{23,"telnet"},{25,"smtp"},{53,"domain"},
+        {67,"bootps"},{68,"bootpc"},{69,"tftp"},{80,"http"},{110,"pop3"},{111,"sunrpc"},
+        {119,"nntp"},{123,"ntp"},{135,"epmap"},{137,"netbios-ns"},{138,"netbios-dgm"},
+        {139,"netbios-ssn"},{143,"imap"},{161,"snmp"},{162,"snmptrap"},{443,"https"},{445,"microsoft-ds"}};
+    (void)protocol;
+    for(unsigned i=0;i<sizeof(ports)/sizeof(ports[0]);i++)if(port==ports[i].port)return ports[i].name;
+    snprintf(numeric,8,"%u",port);return numeric;
+}
 static uint64_t milliseconds(void)
 { struct timespec t={0};clock_gettime(CLOCK_MONOTONIC,&t);return (uint64_t)t.tv_sec*1000+(unsigned long)t.tv_nsec/1000000; }
 static void ip_text(char out[16],uint32_t ip)
@@ -35,9 +49,17 @@ static int config(struct terminal *t,int argc,char **argv,int statistics)
         if(op!=CIUKI_NETCTL_GET && !r.config.dhcp) { term_printf(t,"%s: DHCP is not enabled.\n",r.name);continue; }
         if(op!=CIUKI_NETCTL_GET && ciuki_net_control(op,&r))return -errno;
         if(statistics) {
-            term_printf(t,"%s (%s)  RX %llu  TX %llu  RX errors %llu  TX errors %llu\n",r.name,r.driver,
-                (unsigned long long)r.rx_packets,(unsigned long long)r.tx_packets,
-                (unsigned long long)r.rx_errors,(unsigned long long)r.tx_errors);
+            struct ciuki_net_counters q={.version=1,.size=sizeof(q),.index=i};
+            int fd=open("/dev/net",O_RDONLY);if(fd<0)return -errno;
+            int e=ciuki_devctl(fd,NET_GET_COUNTERS,&q,sizeof(q));int saved=e<0?-errno:0;close(fd);if(saved)return saved;
+            term_printf(t,"%s (%s)  RX %llu  TX %llu\n                         Received          Sent\n",r.name,r.driver,
+                (unsigned long long)r.rx_packets,(unsigned long long)r.tx_packets);
+            term_printf(t,"Bytes                    %llu  %llu\nUnicast packets          %llu  %llu\nNon-unicast packets      %llu  %llu\nDiscards                 %llu  %llu\nErrors                   %llu  %llu\nUnknown protocols        %llu\n",
+                (unsigned long long)q.rx_bytes,(unsigned long long)q.tx_bytes,
+                (unsigned long long)q.rx_unicast,(unsigned long long)q.tx_unicast,
+                (unsigned long long)q.rx_nonunicast,(unsigned long long)q.tx_nonunicast,
+                (unsigned long long)q.rx_discards,(unsigned long long)q.tx_discards,
+                (unsigned long long)q.rx_errors,(unsigned long long)q.tx_errors,(unsigned long long)q.rx_unknown);
         } else {
             char ip[16],mask[16],gateway[16];ip_text(ip,r.address);ip_text(mask,r.mask);ip_text(gateway,r.gateway);
             term_printf(t,"%s (%s)  %s\n  IP Address: %s\n  Subnet Mask: %s\n  Default Gateway: %s\n",r.name,r.driver,r.link==CIUKI_NET_LINK_UP?"connected":"disconnected",ip,mask,gateway);
@@ -128,7 +150,10 @@ static int netstat_once(struct terminal *t,const struct netstat_options *o)
         if(o->protocol && o->protocol!=(s->type==SOCK_STREAM?IPPROTO_TCP:IPPROTO_UDP))continue;
         char local[254],peer[254],le[272],pe[272];ip_text(local,s->local_address);ip_text(peer,s->peer_address);
         if(!o->numeric) { if(ciuki_hosts_reverse4(s->local_address,local,sizeof(local)))ip_text(local,s->local_address);if(ciuki_hosts_reverse4(s->peer_address,peer,sizeof(peer)))ip_text(peer,s->peer_address); }
-        snprintf(le,sizeof(le),"%s:%u",local,ntohs(s->local_port));snprintf(pe,sizeof(pe),"%s:%u",peer,ntohs(s->peer_port));
+        char lp[8],pp[8];unsigned proto=s->type==SOCK_STREAM?IPPROTO_TCP:IPPROTO_UDP;
+        if(o->numeric) { snprintf(lp,sizeof(lp),"%u",ntohs(s->local_port));snprintf(pp,sizeof(pp),"%u",ntohs(s->peer_port)); }
+        snprintf(le,sizeof(le),"%s:%s",local,o->numeric?lp:service_port(ntohs(s->local_port),proto,lp));
+        snprintf(pe,sizeof(pe),"%s:%s",peer,o->numeric?pp:service_port(ntohs(s->peer_port),proto,pp));
         term_printf(t,"%-5s %-23s %-23s %-13s %u\n",s->type==SOCK_STREAM?"TCP":"UDP",le,pe,
             s->type==SOCK_STREAM && s->state<=CIUKI_NET_SOCKET_CLOSE_WAIT?states[s->state]:"",s->pid);
         if(t->host.pump)t->host.pump(t->host.ctx);
@@ -177,6 +202,9 @@ static int probe(struct terminal *t,int fd,const struct sockaddr_in *target,unsi
 }
 int term_network_command(struct terminal *t,int argc,char **argv)
 {
+    if(!strcasecmp(argv[0],"FTP") || !strcasecmp(argv[0],"TELNET") || !strcasecmp(argv[0],"POP3") || !strcasecmp(argv[0],"SMTP") || !strcasecmp(argv[0],"NEWS"))
+        return term_internet_command(t,argc,argv);
+    if(!strcasecmp(argv[0],"NET"))return net_use(t,argc,argv);
     if(!strcasecmp(argv[0],"IPCONFIG"))return config(t,argc,argv,0);
     if(!strcasecmp(argv[0],"NETSTAT"))return netstat(t,argc,argv);
     int trace=!strcasecmp(argv[0],"TRACERT");

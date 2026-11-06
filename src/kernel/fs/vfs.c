@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "vfs.h"
+#include "network_legacy.h"
+#pragma weak np_close
+#pragma weak np_handle_check
 #include "../include/ciuki/vfs_hooks.h"
 #include <ciuki/kernel.h>
 #ifdef FS_HOST
@@ -170,8 +173,10 @@ void vfs_init(struct vfs *v) {
     fs_event_init(&v->volume_changed); fs_event_init(&v->startup_event);
     for (unsigned d=0;d<26;d++) { fs_lock_init(&v->volume_lock[d]); fs_lock_classify(&v->volume_lock[d],2,'A'+d); }
 }
+void vfs_network_destroy(struct vfs *) __attribute__((weak));
 void vfs_destroy(struct vfs *v) {
     if (files_detach) files_detach(v);
+    if (vfs_network_destroy) vfs_network_destroy(v);
     vfs_chain_forget(v,0);
     for (unsigned d=0;d<26;d++) fs_lock_destroy(&v->volume_lock[d]);
     fs_event_destroy(&v->startup_event);
@@ -1139,6 +1144,11 @@ static int release_description(struct vfs *v,struct vfs_description *d) {
     if (!d) return 0;
     int e=0;
     if (d->refs==1) {
+        if(d->network) {
+            struct vfs_network_file *f=d->network;
+            int e=VFS_PROVIDER_IO(v,np_close(v->network,f->id,f->token));
+            fs_contig_free(f,sizeof(*f)); memset(d->node,0,sizeof(*d->node)); memset(d,0,sizeof(*d)); return e;
+        }
         if (d->stream.cache) {
             /* Retain the closing slots/volume guard through retirement, but
              * never hold namespace across an issued speculative command.
@@ -1879,6 +1889,7 @@ static int handle_free(struct vfs_table *t) { for (unsigned i=0;i<VFS_HANDLES;i+
 static int open_claim(struct vfs_table *t, const char *path, unsigned flags, enum vfs_share deny, uint8_t attr, unsigned mode, unsigned *status, bool lfn, unsigned hint, bool access_date) {
     if (!(flags&3) || flags&~63u || deny>VFS_DENY_ALL || (flags&VFS_TRUNCATE && !(flags&VFS_WRITE)) || (flags&VFS_EXCLUSIVE && !(flags&VFS_CREATE))) return -FS_EINVAL;
     if (mode>4 && mode!=255) return -FS_EINVAL;
+    int handled=0,net=vn_open(t,path,flags,(unsigned)deny,mode,status,&handled); if(handled) return net;
     int ro=ro_target(t,path); if (ro<0) return ro;
     if (ro) return ro_open(t,path,flags,(unsigned)deny,mode,status);
     struct vfs *v=t->vfs; uint32_t turn=0;
@@ -2244,6 +2255,7 @@ int vfs_read_identity_lent_locked(struct vfs *v,struct vfs_file_identity *id,str
     return e;
 }
 int vfs_handle_stat(struct vfs_table *t,int h,struct fat_entry *entry,uint64_t *position) {
+    int handled=0,net=vn_handle(t,h,4,entry,0,0,0,position,&handled); if(handled) return net;
     int e=handle_lock(t,h); if (e) return e; operation_tag(t->vfs,"stat");
     struct vfs_description *d=get(t,h);
     e=!d ? -FS_EBADF : (d->node->generation!=t->vfs->generation[d->node->drive] || !vfs_identity_live(t->vfs,d->node->identity)) ? -FS_EIO : 0;
@@ -2260,6 +2272,7 @@ int vfs_handle_stat(struct vfs_table *t,int h,struct fat_entry *entry,uint64_t *
     vfs_unlock(t->vfs); return e;
 }
 int vfs_handle_version(struct vfs_table *t,int h,struct vfs_file_version *out) {
+    int handled=0,net=vn_handle(t,h,4,0,0,0,0,0,&handled); if(handled) return net ? net : -FS_EOPNOTSUPP;
     if (!out) return -FS_EINVAL;
     int e=handle_lock(t,h); if (e) return e; operation_tag(t->vfs,"stat");
     struct vfs *v=t->vfs; struct vfs_description *d=get(t,h);
@@ -2419,6 +2432,7 @@ int vfs_description_lock_locked(struct vfs *v,struct vfs_description *d,struct v
     return 0;
 }
 int vfs_lock_range(struct vfs_table *t,int h,uint32_t start,uint32_t length,bool unlock) {
+    int handled=0,net=vn_handle(t,h,unlock ? 6 : 5,0,length,0,start,0,&handled); if(handled) return net;
     int e=unlock ? 0 : table_live(t); if (e) return e; /* sec-k03 */
     e=handle_lock(t,h); if (e) return e;
     struct vfs_description *d=get(t,h);
@@ -2456,7 +2470,7 @@ static int finish_shrink_locked(struct vfs_table *t,struct vfs_description *d) {
 int vfs_close(struct vfs_table *t, int h) {
     int admission=handle_lock(t,h); if (admission) return admission;
     operation_tag(t->vfs,"close"); struct vfs_description *d=get(t,h);
-    int e=d ? finish_shrink_locked(t,d) : -FS_EBADF;
+    int e=d ? d->network ? 0 : finish_shrink_locked(t,d) : -FS_EBADF;
     if (!e) e=close_handle(t,(unsigned)h);
     vfs_unlock(t->vfs); return e;
 }
@@ -2507,6 +2521,7 @@ int vfs_read(struct vfs_table *t,int h,void *buf,size_t n,size_t *done)
 }
 static int read_impl(struct vfs_table *t, int h, void *buf, size_t n, size_t *done) {
     if (!done) return -FS_EINVAL; *done=0;
+    int handled=0,net=vn_handle(t,h,0,buf,n,done,0,0,&handled); if(handled) return net;
     int live=table_live(t); if (live) return live; /* sec-k03 */
     struct vfs *v=t->vfs;
     uint32_t start=fs_now_ms(); uint64_t begin=t->request ? t->request->now(t->request->arg) : 0;
@@ -2568,6 +2583,8 @@ static int read_impl(struct vfs_table *t, int h, void *buf, size_t n, size_t *do
     vfs_unlock(t->vfs); return e;
 }
 int vfs_write(struct vfs_table *t, int h, const void *buf, size_t n, size_t *done) {
+    if(!done) return -FS_EINVAL;
+    int handled=0,net=vn_handle(t,h,1,(void *)buf,n,done,0,0,&handled); if(handled) return net;
     uint32_t turn;
     if (!done) return -FS_EINVAL; *done=0;
     int live=table_live(t); if (live) return live; /* sec-k03 */
@@ -2623,6 +2640,20 @@ int vfs_seek(struct vfs_table *t, int h, int64_t off, enum vfs_whence whence, ui
         break;
     }
     struct vfs_description *d=get(t,h); int e=0;
+    if(d && d->network) {
+        struct np_identity who; e=vn_identity(t,&who); struct vfs_network_file *f=d->network;
+        if(!e && (who.uid!=f->id.uid || who.session!=f->id.session)) e=-FS_EACCES;
+        if(e) { vfs_unlock(t->vfs); return e; }
+        d->refs++; d->io_active=true;
+        e=VFS_PROVIDER_IO(t->vfs,np_handle_check(t->vfs->network,who,f->token));
+        uint64_t base=whence==VFS_SEEK_SET ? 0 : whence==VFS_SEEK_CUR ? d->position : f->info.size;
+        uint64_t magnitude=off<0 ? (uint64_t)(-(off+1))+1 : (uint64_t)off;
+        if(!e && ((off<0 && magnitude>base) || (off>=0 && magnitude>UINT64_MAX-base))) e=-FS_EINVAL;
+        if(!e) { d->position=off<0 ? base-magnitude : base+magnitude; *position=d->position; }
+        d->io_active=false; fs_event_wake(&t->vfs->volume_changed);
+        { int close=release_description(t->vfs,d); if(!e) e=close; }
+        vfs_unlock(t->vfs); return e;
+    }
     if (!d) e=-FS_EBADF;
     else if (d->node->generation!=t->vfs->generation[d->node->drive] ||
              !vfs_identity_live(t->vfs,d->node->identity)) e=-FS_EIO;
@@ -2637,6 +2668,7 @@ int vfs_seek(struct vfs_table *t, int h, int64_t off, enum vfs_whence whence, ui
     vfs_unlock(t->vfs); return e;
 }
 static int resize_file(struct vfs_table *t, int h, uint64_t size, bool dos) {
+    int handled=0,net=vn_handle(t,h,3,0,0,0,size,0,&handled); if(handled) return net;
     uint32_t turn;
     int live=table_live(t); if (live) return live; /* sec-k03 */
     int admission=handle_lock_writer(t,h,&turn); if (admission) return admission; operation_tag(t->vfs,"truncate"); struct vfs_description *d=get(t,h);
@@ -2677,6 +2709,7 @@ static int resize_file(struct vfs_table *t, int h, uint64_t size, bool dos) {
 int vfs_truncate(struct vfs_table *t, int h, uint64_t size) { return resize_file(t,h,size,false); }
 int vfs_dos_resize(struct vfs_table *t, int h, uint64_t size) { return resize_file(t,h,size,true); }
 int vfs_commit(struct vfs_table *t, int h) {
+    int handled=0,net=vn_handle(t,h,2,0,0,0,0,0,&handled); if(handled) return net;
     int admission=handle_lock(t,h); if (admission) return admission; operation_tag(t->vfs,"commit"); struct vfs_description *d=get(t,h);
     int e=!d ? -FS_EBADF : (d->node->generation!=t->vfs->generation[d->node->drive] || !vfs_identity_live(t->vfs,d->node->identity)) ? -FS_EIO : d->node->ro ? ro_handle(t->vfs,d->node) : finish_shrink_locked(t,d);
     if (!e && !d->node->ro) e=vfs_fat_transaction_locked(t->vfs,d->node->volume,(struct fat_transaction_args){.op=FAT_TX_COMMIT});
@@ -3036,6 +3069,7 @@ int vfs_pagefile_map(struct vfs_table *t, int h, struct vfs_pagefile_cursor *c, 
     vfs_unlock(t->vfs); return e;
 }
 int vfs_stat(struct vfs_table *t, const char *path, struct fat_entry *out) {
+    int handled=0,net=vn_stat_mutate(t,path,0,5,out,&handled); if(handled) return net;
     int ro=ro_target(t,path); if (ro<0) return ro;
     struct vfs_policy_target grant; /* sec-k03: READ through the subject's resolver */
     if (ro) {
@@ -3058,6 +3092,7 @@ int vfs_stat(struct vfs_table *t, const char *path, struct fat_entry *out) {
     vfs_unlock(t->vfs); return e;
 }
 static int metadata(struct vfs_table *t, const char *path, int attr, const struct fat_times *times) {
+    int handled=0,net=vn_metadata(t,path,attr,times,&handled); if(handled) return net;
     int ro=ro_target(t,path); if (ro<0) return ro;
     if (ro) return -FS_EROFS;
     uint32_t turn; int admission=path_lock_writer(t,path,0,0,&turn); if (admission) return admission; operation_tag(t->vfs,"attrib"); struct resolved r; struct fat_entry ent;
@@ -3131,6 +3166,7 @@ static int find_next(struct vfs_table *t, struct vfs_find *f, struct fat_entry *
     return e;
 }
 int vfs_find_first(struct vfs_table *t, const char *p, uint8_t mask, struct vfs_find *f, struct fat_entry *ent) {
+    f->network=false; int handled=0,net=vn_find_first(t,p,mask,f,ent,&handled); if(handled) return net;
     int ro=ro_target(t,p); if (ro<0) return ro;
     if (ro) {
         int admission=path_lock(t,p,0,0); if (admission) return admission; operation_tag(t->vfs,"find"); char parent[FS_PATH_BYTES];
@@ -3161,6 +3197,7 @@ int vfs_find_first(struct vfs_table *t, const char *p, uint8_t mask, struct vfs_
     vfs_unlock(t->vfs); return e;
 }
 int vfs_find_next(struct vfs_table *t, struct vfs_find *f, struct fat_entry *ent) {
+    if(f->network) return vn_find_next(t,f,ent);
     int live=table_live(t); if (live) return live; /* sec-k03 */
     /* Tagged before the reservation: a find is admitted beside readers. */
     int admission=vfs_admit(t->vfs,0,t->request); if (admission) return admission; operation_tag(t->vfs,"find");
@@ -3213,6 +3250,7 @@ static __attribute__((noinline)) int remove_announced(struct vfs *v,struct fat_v
     return e;
 }
 static int remove_path(struct vfs_table *t, const char *path, bool dir) {
+    int handled=0,net=vn_stat_mutate(t,path,0,dir ? 2 : 1,0,&handled); if(handled) return net;
     int ro=ro_target(t,path); if (ro<0) return ro;
     if (ro) return -FS_EROFS;
     uint32_t turn; int admission=path_lock_writer(t,path,0,0,&turn); if (admission) return admission; operation_tag(t->vfs,"unlink"); struct resolved r; struct fat_entry ent;
@@ -3271,6 +3309,7 @@ int vfs_log_rotate(struct vfs_table *t, const char *current, const char *previou
 int vfs_delete(struct vfs_table *t, const char *p) { return remove_path(t,p,false); }
 int vfs_rmdir(struct vfs_table *t, const char *p) { return remove_path(t,p,true); }
 int vfs_mkdir(struct vfs_table *t, const char *p, uint8_t attr) {
+    int handled=0,net=vn_stat_mutate(t,p,0,0,0,&handled); if(handled) return net;
     int ro=ro_target(t,p); if (ro<0) return ro;
     if (ro) return -FS_EROFS;
     uint32_t turn; int admission=path_lock_writer(t,p,0,0,&turn); if (admission) return admission; operation_tag(t->vfs,"mkdir"); struct resolved r; struct fat_entry ent;
@@ -3284,6 +3323,7 @@ int vfs_mkdir(struct vfs_table *t, const char *p, uint8_t attr) {
     writer_unlock(t->vfs,turn); return e;
 }
 int vfs_rename(struct vfs_table *t, const char *from, const char *to) {
+    int handled=0,net=vn_stat_mutate(t,from,to,3,0,&handled); if(handled) return net;
     int ro=ro_target(t,from); if (ro<0) return ro; if (ro) return -FS_EROFS;
     ro=ro_target(t,to); if (ro<0) return ro; if (ro) return -FS_EROFS;
     uint32_t turn; int admission=path_lock_writer(t,from,to,0,&turn); if (admission) return admission; operation_tag(t->vfs,"rename"); struct resolved a,b; struct fat_entry ent;
@@ -3520,3 +3560,5 @@ int vfs_startup_flush(struct vfs *v,bool wait)
     fs_page_free(data); fs_page_free(spare);
     return result ? result : (int)written;
 }
+
+#include "network_legacy.inc"

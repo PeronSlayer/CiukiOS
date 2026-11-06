@@ -7,6 +7,7 @@
 #include "operations.h"
 #include "backup.h"
 #include "navigation.h"
+#include "network.h"
 #include <ciuki/abi.h>
 #include "../libdeskui/deskui.h"
 
@@ -44,6 +45,8 @@ struct files_drive_label {
     struct desk_launch_record autoplay_record;
 };
 struct files_app {
+    struct files_network_request network;
+    int (*network_action)(struct files_network_request *); /* worker only */
     int presentation; /* 0 saved choice, 1 Open, 2 Explore */
     int tree_all, tree_scanning; char tree_all_path[FM_PATH];
     char tree_focus[FM_PATH];

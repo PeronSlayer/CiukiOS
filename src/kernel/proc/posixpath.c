@@ -4,6 +4,7 @@
 #include <ciuki/kernel.h>
 #include <ciuki/files.h>
 #include <ciuki/security.h>
+#include "../fs/network_native.h"
 #include "../fs/owner.h"
 /* Standalone legacy harnesses do not link the new policy engine. Its
  * subject-aware entry points still deny when the engine is unavailable. */
@@ -115,6 +116,7 @@ static bool directory(const struct px_node *n)
 static bool node_available(const struct px_node *n)
 {
     if (!n || !n->linked) return false;
+    if(n->network) return n->space->vfs->network!=0;
     if (n->ro) return !px_ro_check_locked((struct px_node *)n);
     if (!n->volume) n = n->space->root;
     return n && n->linked && n->volume && n->volume->mounted &&
@@ -168,6 +170,7 @@ static void node_runs_free(struct px_node *n)
 {
     if (n->runs) kfree(n->runs->points);
     kfree(n->runs); n->runs = 0;
+    fs_contig_free(n->network,sizeof(*n->network)); n->network=0;
 }
 /* Named identities survive close until mount teardown. Removed identities
  * need only their monotonically allocated number, not a permanent heap node.
@@ -185,6 +188,8 @@ static void node_forget(struct px_node *n)
         node_runs_free(n); kfree(n); n = parent;
     }
 }
+#include "network_native.inc"
+
 static bool entry_same(const struct fat_entry *a, const struct fat_entry *b)
 {
     return a->parent == b->parent && a->index == b->index;
@@ -408,6 +413,8 @@ int px_validate(const char *path)
     while (bytes < CIUKI_PATH_MAX && path[bytes]) bytes++;
     if (bytes == CIUKI_PATH_MAX) return -ENAMETOOLONG;
     if (!bytes) return -ENOENT;
+    if((path[0]=='/' || path[0]=='\\') && (path[1]=='/' || path[1]=='\\'))
+        return bytes>2 && path[2]!='?' && path[2]!='.' ? 0 : -EINVAL;
     const char *s = path;
     while (*s) {
         if (*s == '/') { s++; continue; }
@@ -519,6 +526,8 @@ int px_resolve_subject_locked(struct px_namespace *s,struct px_node *cwd,const c
 static int resolve_subject_common(struct px_namespace *s,struct px_node *cwd,const char *path,
                               bool missing_leaf,const struct security_subject *subject,struct px_path *out,struct px_node *root)
 {
+    if(path && !s->vfs->network && (path[0]=='/' || path[0]=='\\') && (path[1]=='/' || path[1]=='\\')) return -ENETUNREACH;
+    if(!root) { int handled=0; int net=pn_resolve(s,cwd,path,missing_leaf,subject ? subject : PX_KERNEL,out,&handled); if(handled) return net; }
     int err = px_validate(path);
     if (err) return err;
     for (unsigned attempt=0;;) {
@@ -682,6 +691,10 @@ static int unmanaged_check(struct px_node *volume,const struct ciuki_credential 
 }
 int px_policy_check_locked(struct px_node *n,const struct security_subject *subject,unsigned access)
 {
+    if(n && n->network) {
+        struct np_identity id; int e=pn_identity(subject,&id); if(e) return e;
+        return id.uid==n->network->id.uid && id.session==n->network->id.session ? 0 : -EACCES;
+    }
     if(subject==PX_KERNEL) return 0;
     if(!subject || !n || !access || (access&~POLICY_ALL)) return -EACCES;
     if(!security_subject_live || !security_subject_credential) return -EACCES;
@@ -1113,6 +1126,10 @@ int vfs_resolve_subject_locked(struct vfs_table *t,const struct security_subject
 }
 int px_getcwd_locked(struct px_node *n, char out[CIUKI_PATH_MAX])
 {
+    if(n && n->network) {
+        const char *p=n->network->display; size_t k=strlen(p); if(k>=CIUKI_PATH_MAX) return -ENAMETOOLONG;
+        memcpy(out,p,k+1); for(size_t i=0;i<k;i++) if(out[i]=='\\') out[i]='/'; return 0;
+    }
     if (!node_available(n)) return -ENOENT;
     if (n->volume || n->ro) {
         vfs_reserve_locked(n->space->vfs,vfs_drive_mask(n->drive));
@@ -1292,6 +1309,11 @@ static int px_stat_fill(struct px_node *n, struct ciuki_stat *out, uint32_t chai
         S_IFREG | (n->entry.attr & FAT_ATTR_RO ? 0444 : 0666) : S_IFCHR | ((n->kind == PX_NET || n->kind == PX_MEDIA) ? 0444 :
         n->kind == PX_DISK ? 0644 : 0666);
     out->st_blksize = 4096;
+    if(n->network) {
+        out->st_dev=0x80000000u|n->network->id.session; out->st_size=(int64_t)n->network->info.size;
+        out->st_blocks=(int64_t)((n->network->info.allocated+511)/512);
+        out->st_mtim.tv_sec=n->network->info.modified; out->st_ctim=out->st_mtim; return 0;
+    }
     if (n->ro) {
         out->st_dev=n->drive+1; out->st_size=n->kind==PX_FILE ? (int64_t)n->ro_size : 0;
         out->st_blksize=n->ro->dev->sector_size; out->st_blocks=(n->ro_size+511)/512;
@@ -1337,6 +1359,8 @@ int px_file_info_get_locked(struct px_node *n, struct ciuki_file_info *out)
     memset(out, 0, sizeof(*out));
     out->version = version; out->size = size; out->operation = CIUKI_FILE_INFO_GET;
     out->file_size = (uint64_t)st.st_size;
+    if(n->network) { out->attributes=n->network->info.attributes; out->allocated=n->network->info.allocated;
+        out->modified=n->network->info.modified; out->mask=CIUKI_FILE_INFO_ATTRIBUTES|CIUKI_FILE_INFO_ALLOCATED|CIUKI_FILE_INFO_MODIFIED; return 0; }
     if (n->ro) {
         out->mask = CIUKI_FILE_INFO_ATTRIBUTES | CIUKI_FILE_INFO_ALLOCATED;
         out->attributes = CIUKI_ATTR_READONLY | (directory(n) ? CIUKI_ATTR_DIRECTORY : 0);
@@ -1393,6 +1417,13 @@ int px_file_info_check(const struct ciuki_file_info *in)
 
 static int file_info_set_inner(struct px_node *n, const struct ciuki_file_info *in)
 {
+    if(n->network) {
+        if(in->mask&(CIUKI_FILE_INFO_CREATED|CIUKI_FILE_INFO_ACCESSED)) return -EOPNOTSUPP;
+        struct np_info info=n->network->info;
+        if(in->mask&CIUKI_FILE_INFO_ATTRIBUTES) info.attributes=(info.attributes&16)|(in->attributes&CIUKI_ATTR_SETTABLE);
+        if(in->mask&CIUKI_FILE_INFO_MODIFIED) info.modified=in->modified;
+        return px_network_metadata_locked(n,&info);
+    }
     if (n->ro) return -EROFS;
     if (!n->volume) return -EOPNOTSUPP;
     int err = px_ro_check_locked(n); if (err) return err;
@@ -1450,6 +1481,8 @@ int px_turn_take_path_locked(struct px_namespace *s, struct px_node *cwd, const 
 {
     *turn = 0;
     int err = px_validate(path); if (err) return err;
+    if(((path[0]=='/' || path[0]=='\\') && (path[1]=='/' || path[1]=='\\')) ||
+       (cwd && cwd->network && path[0]!='/' && path[0]!='\\' && path[1]!=':')) return 0;
     return px_error(vfs_turn_take_locked(s->vfs, path_drives(s, cwd, path), turn));
 }
 static int open_inner(struct px_namespace *, struct px_node *, const char *, uint32_t, struct file_description *,
@@ -1461,6 +1494,7 @@ int px_open_as_locked(struct px_namespace *s, struct px_node *cwd, const char *p
                       uint32_t flags, struct file_description *d, const struct security_subject *subject)
 {
     if (!subject) return -EACCES;
+    int handled=0,net=pn_open(s,cwd,path,flags,d,subject,&handled); if(handled) return net;
     if (!(flags & (O_CREAT | O_TRUNC)) || px_validate(path)) return open_inner(s, cwd, path, flags, d, subject);
     uint32_t turn; int err = px_error(vfs_turn_take_locked(s->vfs, path_drives(s, cwd, path), &turn));
     if (!err) err = open_inner(s, cwd, path, flags, d, subject);
@@ -1589,6 +1623,7 @@ int px_mkdir_as_locked(struct px_namespace *s, struct px_node *cwd, const char *
                        const struct security_subject *subject)
 {
     if (!subject) return -EACCES;
+    int handled=0,net=pn_mutate(s,cwd,path,0,0,0,subject,&handled); if(handled) return net;
     if (px_validate(path)) return mkdir_inner(s, cwd, path, mode, subject);
     uint32_t turn; int err = px_error(vfs_turn_take_locked(s->vfs, path_drives(s, cwd, path), &turn));
     if (!err) err = mkdir_inner(s, cwd, path, mode, subject);
@@ -1726,6 +1761,7 @@ int px_remove_as_locked(struct px_namespace *s, struct px_node *cwd, const char 
                         const struct security_subject *subject)
 {
     if (!subject) return -EACCES;
+    int handled=0,net=pn_mutate(s,cwd,path,0,dir ? 2 : 1,0,subject,&handled); if(handled) return net;
     if (px_validate(path)) return remove_inner(s, cwd, path, dir, subject);
     uint32_t turn; int err = px_error(vfs_turn_take_locked(s->vfs, path_drives(s, cwd, path), &turn));
     if (!err) err = remove_inner(s, cwd, path, dir, subject);
@@ -1833,6 +1869,7 @@ int px_rename_as_locked(struct px_namespace *s, struct px_node *cwd, const char 
                         const struct security_subject *subject)
 {
     if (!subject) return -EACCES;
+    int handled=0,net=pn_mutate(s,cwd,from,to,3,0,subject,&handled); if(handled) return net;
     if (px_validate(from) || px_validate(to)) return rename_inner(s, cwd, from, to, subject);
     uint32_t turn; int err = px_error(vfs_turn_take_locked(s->vfs, path_drives(s, cwd, from) | path_drives(s, cwd, to), &turn));
     if (!err) err = rename_inner(s, cwd, from, to, subject);
@@ -1939,6 +1976,7 @@ static int rename_commit(struct px_namespace *s, struct px_path *pa, struct px_p
 
 int px_getdents_locked(struct file_description *d, struct ciuki_dirent *out)
 {
+    if(d->node->network) return d->node->kind==PX_DIRECTORY ? pn_getdents(d,out) : -ENOTDIR;
     struct px_node *dir = d->node, *n = 0;
     vfs_tag_locked(dir->space->vfs,"readdir"); vfs_site_locked(dir->space->vfs,"native");
     uint64_t listed_size = 0; int64_t listed_mtime = 0; uint8_t listed_type = 0, listed_attr = 0;

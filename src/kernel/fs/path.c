@@ -1234,6 +1234,9 @@ int path_validate_name(const char *s, uint16_t out[256], unsigned *n) {
 }
 int path_normalize(const char *s, unsigned cur, const char *cwd, unsigned *drive, char out[FS_PATH_BYTES]) {
     if (!s || cur>=26 || !*s) return -FS_EINVAL;
+    /* UNC belongs to the redirector. A missing provider must not turn a
+     * remote name into an identically spelled local directory. */
+    if((s[0]=='/' || s[0]=='\\') && (s[1]=='/' || s[1]=='\\')) return -FS_EOPNOTSUPP;
     unsigned input_chars=0; const char *check=s;
     while (*check) { uint16_t c; int e=path_decode(&check,&c); if (e) return e; if (++input_chars>FS_PATH_CHARS) return -FS_ENAMETOOLONG; }
     *drive=cur;

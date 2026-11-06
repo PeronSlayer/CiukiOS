@@ -377,6 +377,7 @@ Contract constants use their published names. No host headers required.
 #define ENAMETOOLONG 36
 #define ENOSYS 38
 #define ENOTEMPTY 39
+#define EPROTO 71
 #define EOVERFLOW 75
 #define EILSEQ 84
 #define ENOTSOCK 88
@@ -461,6 +462,7 @@ Contract constants use their published names. No host headers required.
 #define CIUKI_ENAMETOOLONG ENAMETOOLONG
 #define CIUKI_ENOSYS ENOSYS
 #define CIUKI_ENOTEMPTY ENOTEMPTY
+#define CIUKI_EPROTO EPROTO
 #define CIUKI_EOVERFLOW EOVERFLOW
 #define CIUKI_EILSEQ EILSEQ
 #define CIUKI_EMSGSIZE EMSGSIZE
@@ -1251,6 +1253,60 @@ Initialize version/size and zero reserved fields before NET_GET_STATE.
 #define CIUKI_NET_VERSION 1u
 #define NET_GET_STATE 0x4301u
 #define NET_QUERY_DRIVER_PACK 0x4302u
+#define NET_PROVIDER_CONTROL 0x4303u
+#define NET_GET_COUNTERS 0x4304u
+```
+
+RFC 2233/2863 interface counters; one adapter snapshot under its mutex.
+Transmit backpressure is retriable and does not count as a discard.
+
+```c
+struct ciuki_net_counters {
+    uint32_t version;
+    uint32_t size;
+    uint32_t index;
+    uint32_t count;
+    uint64_t rx_bytes;
+    uint64_t tx_bytes;
+    uint64_t rx_unicast;
+    uint64_t tx_unicast;
+    uint64_t rx_nonunicast;
+    uint64_t tx_nonunicast;
+    uint64_t rx_discards;
+    uint64_t tx_discards;
+    uint64_t rx_errors;
+    uint64_t tx_errors;
+    uint64_t rx_unknown;
+};
+#define CIUKI_NETWORK_VERSION 1u
+#define CIUKI_NETWORK_MAP 1u
+#define CIUKI_NETWORK_DISCONNECT 2u
+#define CIUKI_NETWORK_QUERY 3u
+#define CIUKI_NETWORK_RECONNECT 4u
+#define CIUKI_NETWORK_ENUM 5u
+#define CIUKI_NETWORK_BROWSE 6u
+#define CIUKI_NETWORK_PRINT 8u
+#define CIUKI_NETWORK_REMEMBER 1u
+#define CIUKI_NETWORK_FORCE 4u
+```
+
+Session is derived from the retained caller, never supplied by userspace.
+Query returns target/user/domain and clears password. No password is saved.
+
+```c
+struct ciuki_network_mapping {
+    uint32_t version;
+    uint32_t size;
+    uint32_t operation;
+    uint32_t flags;
+    uint32_t letter;
+    uint32_t index;
+    uint32_t connected;
+    char target[1040];
+    char user[128];
+    char domain[128];
+    char password[128];
+};
 #define CIUKI_DRIVER_PACK_VERSION 1u
 ```
 
@@ -10450,6 +10506,12 @@ int edit_up_down;
 ```
 
 DU_EDIT: forward Up/Down as DU_EV_KEY for a spinner buddy
+
+```c
+int secret;
+```
+
+DU_EDIT: mask text; no copy, cut or undo history
 
 ```c
 int accepts_tab;

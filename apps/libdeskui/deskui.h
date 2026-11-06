@@ -276,6 +276,7 @@ struct du_widget {
     struct du_selection selection;
     const uint32_t *icon; int icon_size;    /* buttons, edit prefix icon */
     int edit_up_down;                       /* DU_EDIT: forward Up/Down as DU_EV_KEY for a spinner buddy */
+    int secret;                             /* DU_EDIT: mask text; no copy, cut or undo history */
     int accepts_tab;                        /* DU_CANVAS: deliver Tab as DU_EV_KEY */
     int wheel_events;                       /* DU_CANVAS: deliver the wheel as DU_POINTER_WHEEL (G28; off keeps the old behaviour) */
     int dropdown;                           /* toolbutton split arrow width */

@@ -5,6 +5,8 @@
 #include <ciuki/files.h>
 #include <ciuki/net.h>
 #include <ciuki/setup_mode.h>
+#include "../fs/network_runtime.h"
+#pragma weak network_mapping_user
 #pragma weak setup_mode
 #pragma weak net_count
 #pragma weak net_get
@@ -37,6 +39,22 @@ int net_devctl(struct process *p, int32_t fd, uint32_t op, uint32_t address, uin
     if (!file_fd_object(p, fd)) return -EBADF;
     struct file_description *d = file_fd(p, fd);
     if (!d || d->node->kind != PX_NET) return -ENOTTY;
+    if(op==NET_PROVIDER_CONTROL)
+        return network_mapping_user ? network_mapping_user(p,d->node->space->vfs,address,bytes) : -ENODEV;
+    if(op==NET_GET_COUNTERS) {
+        if(bytes!=sizeof(struct ciuki_net_counters))return -EINVAL;
+        struct ciuki_net_counters q;int e=copy_from_user(&q,address,sizeof(q));if(e)return e;
+        if(q.version!=1||q.size!=sizeof(q))return -EINVAL;
+        unsigned index=q.index;q=(struct ciuki_net_counters){.version=1,.size=sizeof(q),.index=index,.count=net_count?net_count():0};
+        struct netif *n=net_get?net_get(index):0;if(!n)return -ENODEV;
+        kmutex_lock(&n->mutex);
+        q.rx_bytes=n->stats.rx_bytes;q.tx_bytes=n->stats.tx_bytes;
+        q.rx_nonunicast=n->stats.rx_nonunicast;q.tx_nonunicast=n->stats.tx_nonunicast;
+        q.rx_unicast=n->stats.rx_packets-n->stats.rx_nonunicast;q.tx_unicast=n->stats.tx_submitted-n->stats.tx_nonunicast;
+        q.rx_discards=n->stats.rx_dropped;q.tx_discards=n->stats.tx_dropped;
+        q.rx_errors=n->stats.rx_errors;q.tx_errors=n->stats.tx_errors;q.rx_unknown=n->stats.rx_unknown;
+        kmutex_unlock(&n->mutex);return copy_to_user(address,&q,sizeof(q));
+    }
     if (op==CIUKI_SETUP_NET_QUERY) {
         if (!security_device_setup(p) || !setup_mode || !setup_mode()) return -EPERM;
         if (bytes!=sizeof(struct ciuki_setup_net)) return -EINVAL;

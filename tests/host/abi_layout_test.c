@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ciuki/abi.h>
+_Static_assert(CIUKI_NETWORK_ENUM==5u,"WNet includes device-less resources");
 #include "../../sdk/libdisk/include/libdisk.h"
 _Static_assert(sizeof(struct disk_volume)==20,"libdisk disk_volume ABI");
 _Static_assert(__builtin_offsetof(struct disk_volume,unmounted)==3,"libdisk unmounted offset");
@@ -34,6 +35,44 @@ _Static_assert(sizeof(((struct ciuki_system_font *)0)->leaf)==128,"ciuki_system_
 #include "../../sdk/win32/include/w32/gdi32.h"
 /* fx-t20-w32api: existing fixed-width time records and new declarations. */
 #include "../../sdk/win32/include/w32/kernel32.h"
+#include "../../sdk/win32/include/w32/mpr.h"
+_Static_assert(RESOURCE_CONNECTED==1u,"RESOURCE_CONNECTED");
+_Static_assert(RESOURCE_GLOBALNET==2u,"RESOURCE_GLOBALNET");
+_Static_assert(RESOURCE_REMEMBERED==3u,"RESOURCE_REMEMBERED");
+_Static_assert(RESOURCE_CONTEXT==5u,"RESOURCE_CONTEXT");
+_Static_assert(RESOURCETYPE_ANY==0u,"RESOURCETYPE_ANY");
+_Static_assert(RESOURCETYPE_DISK==1u,"RESOURCETYPE_DISK");
+_Static_assert(RESOURCETYPE_PRINT==2u,"RESOURCETYPE_PRINT");
+_Static_assert(RESOURCEUSAGE_CONNECTABLE==1u,"RESOURCEUSAGE_CONNECTABLE");
+_Static_assert(RESOURCEUSAGE_CONTAINER==2u,"RESOURCEUSAGE_CONTAINER");
+_Static_assert(RESOURCEDISPLAYTYPE_GENERIC==0u,"RESOURCEDISPLAYTYPE_GENERIC");
+_Static_assert(RESOURCEDISPLAYTYPE_SERVER==2u,"RESOURCEDISPLAYTYPE_SERVER");
+_Static_assert(RESOURCEDISPLAYTYPE_SHARE==3u,"RESOURCEDISPLAYTYPE_SHARE");
+_Static_assert(RESOURCEDISPLAYTYPE_NETWORK==6u,"RESOURCEDISPLAYTYPE_NETWORK");
+_Static_assert(CONNECT_UPDATE_PROFILE==1u,"CONNECT_UPDATE_PROFILE");
+_Static_assert(CONNECT_TEMPORARY==4u,"CONNECT_TEMPORARY");
+_Static_assert(CONNECT_INTERACTIVE==8u,"CONNECT_INTERACTIVE");
+_Static_assert(CONNECT_PROMPT==16u,"CONNECT_PROMPT");
+_Static_assert(CONNECT_REDIRECT==128u,"CONNECT_REDIRECT");
+_Static_assert(CONNECT_CURRENT_MEDIA==512u,"CONNECT_CURRENT_MEDIA");
+#define MPR_RECORD(T) \
+    _Static_assert(sizeof(T)==16+4*sizeof(void *),#T " size"); \
+    _Static_assert(_Alignof(T)==_Alignof(void *),#T " align"); \
+    _Static_assert(__builtin_offsetof(T,dwScope)==0,#T ".dwScope"); \
+    _Static_assert(__builtin_offsetof(T,dwType)==4,#T ".dwType"); \
+    _Static_assert(__builtin_offsetof(T,dwDisplayType)==8,#T ".dwDisplayType"); \
+    _Static_assert(__builtin_offsetof(T,dwUsage)==12,#T ".dwUsage"); \
+    _Static_assert(__builtin_offsetof(T,lpLocalName)==16,#T ".lpLocalName"); \
+    _Static_assert(__builtin_offsetof(T,lpRemoteName)==16+sizeof(void *),#T ".lpRemoteName"); \
+    _Static_assert(__builtin_offsetof(T,lpComment)==16+2*sizeof(void *),#T ".lpComment"); \
+    _Static_assert(__builtin_offsetof(T,lpProvider)==16+3*sizeof(void *),#T ".lpProvider")
+_Static_assert(__builtin_types_compatible_p(__typeof__(&WNetRestoreConnectionA),DWORD (W32API *)(HWND,const char *)),"MPR restore ANSI signature");
+_Static_assert(__builtin_types_compatible_p(__typeof__(&WNetGetLastErrorA),DWORD (W32API *)(DWORD *,char *,DWORD,char *,DWORD)),"MPR last-error ANSI signature");
+_Static_assert(__builtin_types_compatible_p(__typeof__(&WNetRestoreConnectionW),DWORD (W32API *)(HWND,const WCHAR *)),"MPR restore signature");
+_Static_assert(__builtin_types_compatible_p(__typeof__(&WNetGetLastErrorW),DWORD (W32API *)(DWORD *,WCHAR *,DWORD,WCHAR *,DWORD)),"MPR last-error signature");
+MPR_RECORD(NETRESOURCEA);
+MPR_RECORD(NETRESOURCEW);
+#undef MPR_RECORD
 _Static_assert(sizeof(SYSTEMTIME)==16,"SYSTEMTIME size");
 _Static_assert(_Alignof(SYSTEMTIME)==2,"SYSTEMTIME alignment");
 _Static_assert(__builtin_offsetof(SYSTEMTIME,year)==0,"SYSTEMTIME.year");
@@ -363,8 +402,8 @@ _Static_assert(DESK_CLIP_DISPLAY==11 && DESK_CLIP_DISPLAY_REPLY==12 && DESK_CLIP
 /* fx-os-terminal2: temporary key wait is native toolkit state only. */
 _Static_assert(sizeof(((struct du_ui *)0)->key_wait)==4,"fx-os-terminal2 du_ui.key_wait width");
 #if defined(__i386__)
-_Static_assert(__builtin_offsetof(struct du_ui,key_wait)==164112,"fx-os-terminal2 du_ui.key_wait offset");
-_Static_assert(sizeof(struct du_ui)==164116,"fx-os-terminal2 du_ui size");
+_Static_assert(__builtin_offsetof(struct du_ui,key_wait)==164512,"fx-os-terminal2 du_ui.key_wait offset");
+_Static_assert(sizeof(struct du_ui)==164516,"fx-os-terminal2 du_ui size");
 _Static_assert(_Alignof(struct du_ui)==4,"fx-os-terminal2 du_ui alignment");
 #endif
 #include "../../apps/libdeskui/textarea.h"
@@ -379,9 +418,9 @@ _Static_assert(__builtin_types_compatible_p(__typeof__(((struct du_ui *)0)->text
 _Static_assert(__builtin_offsetof(struct du_ui,text_caret)==__builtin_offsetof(struct du_ui,undo)+sizeof(((struct du_ui *)0)->undo),"canvas caret callback appended offset");
 _Static_assert(sizeof(((struct du_ui *)0)->text_caret)==sizeof(void *),"canvas caret callback extent");
 #if defined(__i386__)
-_Static_assert(sizeof(struct du_ui)==164116,"UI with canvas caret callback size");
+_Static_assert(sizeof(struct du_ui)==164516,"UI with canvas caret callback size");
 _Static_assert(_Alignof(struct du_ui)==4,"UI with canvas caret callback alignment");
-_Static_assert(__builtin_offsetof(struct du_ui,text_caret)==164108,"canvas caret callback target offset");
+_Static_assert(__builtin_offsetof(struct du_ui,text_caret)==164508,"canvas caret callback target offset");
 _Static_assert(sizeof(struct du_ta_font)==24,"text font adapter size");
 _Static_assert(_Alignof(struct du_ta_font)==4,"text font adapter alignment");
 _Static_assert(__builtin_offsetof(struct du_ta_font,ctx)==0,"text font ctx");
@@ -420,15 +459,17 @@ _Static_assert(_Alignof(struct du_icon_position)==4,"fx-files-nav du_icon_positi
 _Static_assert(__builtin_offsetof(struct du_icon_position,x)==0,"fx-files-nav du_icon_position.x");
 _Static_assert(__builtin_offsetof(struct du_icon_position,y)==4,"fx-files-nav du_icon_position.y");
 #if defined(__i386__)
-_Static_assert(sizeof(struct du_widget)==1576,"fx-files-nav du_widget size");
-_Static_assert(__builtin_offsetof(struct du_widget,icon_positions)==1532,"fx-files-nav du_widget.icon_positions");
-_Static_assert(__builtin_offsetof(struct du_widget,suggestions)==1536,"fx-files-nav du_widget.suggestions");
-_Static_assert(__builtin_offsetof(struct du_widget,previews)==1540,"fx-thumbnails du_widget.previews");
-_Static_assert(__builtin_offsetof(struct du_widget,own_find)==1544,"fx-shotfix1 du_widget.own_find");
-_Static_assert(__builtin_offsetof(struct du_widget,find)==1548,"fx-shotfix1 du_widget.find");
+_Static_assert(sizeof(struct du_widget)==1580,"fx-files-nav du_widget size");
+_Static_assert(__builtin_offsetof(struct du_widget,secret)==1176,"fx-bc nw1 password mask offset");
+_Static_assert(sizeof(((struct du_widget *)0)->secret)==4,"fx-bc nw1 password mask width");
+_Static_assert(__builtin_offsetof(struct du_widget,icon_positions)==1536,"fx-files-nav du_widget.icon_positions");
+_Static_assert(__builtin_offsetof(struct du_widget,suggestions)==1540,"fx-files-nav du_widget.suggestions");
+_Static_assert(__builtin_offsetof(struct du_widget,previews)==1544,"fx-thumbnails du_widget.previews");
+_Static_assert(__builtin_offsetof(struct du_widget,own_find)==1548,"fx-shotfix1 du_widget.own_find");
+_Static_assert(__builtin_offsetof(struct du_widget,find)==1552,"fx-shotfix1 du_widget.find");
 _Static_assert(sizeof(((struct du_widget *)0)->find)==16,"fx-shotfix1 du_widget.find extent");
-_Static_assert(__builtin_offsetof(struct du_widget,find_len)==1564,"fx-shotfix1 du_widget.find_len");
-_Static_assert(__builtin_offsetof(struct du_widget,find_ns)==1568,"fx-shotfix1 du_widget.find_ns");
+_Static_assert(__builtin_offsetof(struct du_widget,find_len)==1568,"fx-shotfix1 du_widget.find_len");
+_Static_assert(__builtin_offsetof(struct du_widget,find_ns)==1572,"fx-shotfix1 du_widget.find_ns");
 #endif
 /* G16B native common-dialog contracts; no kernel or wire IDs added. */
 _Static_assert(DU_FILE_ALLOW_MULTIPLE==32u,"G16B DU_FILE_ALLOW_MULTIPLE");
@@ -2000,6 +2041,7 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_TIME_ZONE_MAX", CIUKI_TIME_ZONE_MAX, 48u},
     {"constant.CIUKI_TIME_RULE_MAX", CIUKI_TIME_RULE_MAX, 64u},
     {"constant.CIUKI_TIME_NAME_MAX", CIUKI_TIME_NAME_MAX, 16u},
+    {"constant.EPROTO", EPROTO, 71u},
     {"constant.ENOTSOCK", ENOTSOCK, 88u},
     {"constant.EDESTADDRREQ", EDESTADDRREQ, 89u},
     {"constant.EPROTOTYPE", EPROTOTYPE, 91u},
@@ -2020,6 +2062,7 @@ static const struct expectation expectations[] = {
     {"constant.EHOSTUNREACH", EHOSTUNREACH, 113u},
     {"constant.EALREADY", EALREADY, 114u},
     {"constant.EINPROGRESS", EINPROGRESS, 115u},
+    {"constant.CIUKI_EPROTO", CIUKI_EPROTO, 71u},
     {"constant.CIUKI_ENOTSOCK", CIUKI_ENOTSOCK, 88u},
     {"constant.CIUKI_EDESTADDRREQ", CIUKI_EDESTADDRREQ, 89u},
     {"constant.CIUKI_EPROTOTYPE", CIUKI_EPROTOTYPE, 91u},
@@ -3049,6 +3092,48 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_net_control.tx_packets", __builtin_offsetof(struct ciuki_net_control, tx_packets), 360u},
     {"offsetof.ciuki_net_control.version", __builtin_offsetof(struct ciuki_net_control, version), 0u},
     {"sizeof.ciuki_net_control", sizeof(struct ciuki_net_control), 400u},
+    {"constant.NET_GET_COUNTERS", NET_GET_COUNTERS, 17156u},
+    {"sizeof.ciuki_net_counters", sizeof(struct ciuki_net_counters), 104u},
+    {"alignof.ciuki_net_counters", _Alignof(struct ciuki_net_counters), 4u},
+    {"offsetof.ciuki_net_counters.version", __builtin_offsetof(struct ciuki_net_counters, version), 0u},
+    {"offsetof.ciuki_net_counters.size", __builtin_offsetof(struct ciuki_net_counters, size), 4u},
+    {"offsetof.ciuki_net_counters.index", __builtin_offsetof(struct ciuki_net_counters, index), 8u},
+    {"offsetof.ciuki_net_counters.count", __builtin_offsetof(struct ciuki_net_counters, count), 12u},
+    {"offsetof.ciuki_net_counters.rx_bytes", __builtin_offsetof(struct ciuki_net_counters, rx_bytes), 16u},
+    {"offsetof.ciuki_net_counters.tx_bytes", __builtin_offsetof(struct ciuki_net_counters, tx_bytes), 24u},
+    {"offsetof.ciuki_net_counters.rx_unicast", __builtin_offsetof(struct ciuki_net_counters, rx_unicast), 32u},
+    {"offsetof.ciuki_net_counters.tx_unicast", __builtin_offsetof(struct ciuki_net_counters, tx_unicast), 40u},
+    {"offsetof.ciuki_net_counters.rx_nonunicast", __builtin_offsetof(struct ciuki_net_counters, rx_nonunicast), 48u},
+    {"offsetof.ciuki_net_counters.tx_nonunicast", __builtin_offsetof(struct ciuki_net_counters, tx_nonunicast), 56u},
+    {"offsetof.ciuki_net_counters.rx_discards", __builtin_offsetof(struct ciuki_net_counters, rx_discards), 64u},
+    {"offsetof.ciuki_net_counters.tx_discards", __builtin_offsetof(struct ciuki_net_counters, tx_discards), 72u},
+    {"offsetof.ciuki_net_counters.rx_errors", __builtin_offsetof(struct ciuki_net_counters, rx_errors), 80u},
+    {"offsetof.ciuki_net_counters.tx_errors", __builtin_offsetof(struct ciuki_net_counters, tx_errors), 88u},
+    {"offsetof.ciuki_net_counters.rx_unknown", __builtin_offsetof(struct ciuki_net_counters, rx_unknown), 96u},
+    {"constant.NET_PROVIDER_CONTROL", NET_PROVIDER_CONTROL, 17155u},
+    {"constant.CIUKI_NETWORK_VERSION", CIUKI_NETWORK_VERSION, 1u},
+    {"constant.CIUKI_NETWORK_MAP", CIUKI_NETWORK_MAP, 1u},
+    {"constant.CIUKI_NETWORK_DISCONNECT", CIUKI_NETWORK_DISCONNECT, 2u},
+    {"constant.CIUKI_NETWORK_QUERY", CIUKI_NETWORK_QUERY, 3u},
+    {"constant.CIUKI_NETWORK_RECONNECT", CIUKI_NETWORK_RECONNECT, 4u},
+    {"constant.CIUKI_NETWORK_ENUM", CIUKI_NETWORK_ENUM, 5u},
+    {"constant.CIUKI_NETWORK_BROWSE", CIUKI_NETWORK_BROWSE, 6u},
+    {"constant.CIUKI_NETWORK_PRINT", CIUKI_NETWORK_PRINT, 8u},
+    {"constant.CIUKI_NETWORK_REMEMBER", CIUKI_NETWORK_REMEMBER, 1u},
+    {"constant.CIUKI_NETWORK_FORCE", CIUKI_NETWORK_FORCE, 4u},
+    {"sizeof.ciuki_network_mapping", sizeof(struct ciuki_network_mapping), 1452u},
+    {"alignof.ciuki_network_mapping", _Alignof(struct ciuki_network_mapping), 4u},
+    {"offsetof.ciuki_network_mapping.version", __builtin_offsetof(struct ciuki_network_mapping, version), 0u},
+    {"offsetof.ciuki_network_mapping.size", __builtin_offsetof(struct ciuki_network_mapping, size), 4u},
+    {"offsetof.ciuki_network_mapping.operation", __builtin_offsetof(struct ciuki_network_mapping, operation), 8u},
+    {"offsetof.ciuki_network_mapping.flags", __builtin_offsetof(struct ciuki_network_mapping, flags), 12u},
+    {"offsetof.ciuki_network_mapping.letter", __builtin_offsetof(struct ciuki_network_mapping, letter), 16u},
+    {"offsetof.ciuki_network_mapping.index", __builtin_offsetof(struct ciuki_network_mapping, index), 20u},
+    {"offsetof.ciuki_network_mapping.connected", __builtin_offsetof(struct ciuki_network_mapping, connected), 24u},
+    {"offsetof.ciuki_network_mapping.target", __builtin_offsetof(struct ciuki_network_mapping, target), 28u},
+    {"offsetof.ciuki_network_mapping.user", __builtin_offsetof(struct ciuki_network_mapping, user), 1068u},
+    {"offsetof.ciuki_network_mapping.domain", __builtin_offsetof(struct ciuki_network_mapping, domain), 1196u},
+    {"offsetof.ciuki_network_mapping.password", __builtin_offsetof(struct ciuki_network_mapping, password), 1324u},
     {"constant.NET_QUERY_DRIVER_PACK", NET_QUERY_DRIVER_PACK, 0x4302u},
     {"constant.CIUKI_DRIVER_PACK_VERSION", CIUKI_DRIVER_PACK_VERSION, 1u},
     {"sizeof.ciuki_driver_pack_query", sizeof(struct ciuki_driver_pack_query), 120u},

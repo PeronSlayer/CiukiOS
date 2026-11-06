@@ -516,13 +516,13 @@ int du_edit_key(struct du_ui *u, struct du_widget *w, unsigned code)
     unsigned ch = du_key_char(u, code);
     /* EM_UNDO: Ctrl+Z and Alt+Backspace; a second undo redoes. */
     if ((ctrl && !(u->modifiers & DU_ALT) && code == 0x2c) || ((u->modifiers & DU_ALT) && code == DU_KEY_BACKSPACE))
-    { du_edit_undo(u, w); return 1; }
+    { if(!w->secret)du_edit_undo(u, w); return 1; }
     /* The state before an edit is kept for undo; typing and deleting runs count as one step. */
     char before[DU_TEXT_MAX]; size_t before_cursor = w->cursor, before_anchor = w->anchor; int kind = 0;
     if (ch) kind = 1;
     else if (code == DU_KEY_BACKSPACE || code == DU_KEY_DELETE) kind = 3;
     else if (ctrl && (code == 0x2d || code == 0x2f)) kind = 2;
-    if (kind) snprintf(before, sizeof(before), "%s", w->text);
+    if (kind && !w->secret) snprintf(before, sizeof(before), "%s", w->text);
     if (ch) {
         unsigned count=u->input_text_ready ? u->input_text_count : 1;
         for(unsigned k=0;k<count;k++) {char text[5];ciuki_input_utf8(u->input_text_ready ? u->input_text[k] : ch,text);du_edit_insert(w,text);}
@@ -530,7 +530,7 @@ int du_edit_key(struct du_ui *u, struct du_widget *w, unsigned code)
     else if (ctrl && !(u->modifiers & DU_ALT) && code == 0x1e) { w->anchor = 0; w->cursor = len; }
     else if (ctrl && (code == 0x2e || code == 0x2d)) {
         size_t a = sel_lo(w), b = sel_hi(w);
-        if (b > a) {
+        if (b > a && !w->secret) {
             char copy[DU_TEXT_MAX]; memcpy(copy, w->text + a, b - a); copy[b - a] = 0;
             if (!du_clipboard_set_n(copy, b - a) && code == 0x2d) du_edit_insert(w, "");
         }
@@ -549,7 +549,7 @@ int du_edit_key(struct du_ui *u, struct du_widget *w, unsigned code)
     } else if (code == DU_KEY_ENTER) { du_post(u, DU_EV_COMMIT, w->id, 0); return 1; }
     else if (code == DU_KEY_ESC) { du_post(u, DU_EV_CANCEL, w->id, 0); return 1; }
     else return 0;
-    if (kind && strcmp(before, w->text)) du_undo_note(u, w, before, before_cursor, before_anchor, kind);
+    if (kind && !w->secret && strcmp(before, w->text)) du_undo_note(u, w, before, before_cursor, before_anchor, kind);
     if (ch || code == DU_KEY_BACKSPACE || code == DU_KEY_DELETE || (ctrl && (code == 0x2d || code == 0x2f)))
         du_post(u, DU_EV_CHANGE, w->id, 0);
     du_invalidate(u,w->box);
@@ -583,7 +583,7 @@ int du_text_menu(struct du_ui *u, struct du_widget *w, int keyboard, int x, int 
     int readonly=ta && ta->readonly;
     int undo=ta ? du_ta_can_undo(ta) : u->undo.w==w;
     static const char *const labels[]={"&Undo","Cu&t","&Copy","&Paste","&Delete","Select &All"};
-    int enabled[]={undo && !readonly,selected && !readonly,selected,
+    int enabled[]={undo && !readonly && !w->secret,selected && !readonly && !w->secret,selected && !w->secret,
                    !readonly && du_clipboard_get()[0],selected && !readonly,
                    ta ? ta->len!=0 : w->text[0]!=0};
     for (unsigned i=0;i<6;i++) u->text_menu[i]=(struct du_menu_item){.label=labels[i],.id=(int)i,
@@ -608,7 +608,7 @@ void du_text_menu_command(struct du_ui *u, unsigned command)
 }
 
 static int draw_caret_visible=1;
-void du_draw_edit(struct du_canvas *c, struct du_widget *w, int focused)
+static void draw_edit_visible(struct du_canvas *c, struct du_widget *w, int focused)
 {
     struct du_rect b = w->box;
     int font = desk_theme->font_ui;
@@ -650,6 +650,16 @@ void du_draw_edit(struct du_canvas *c, struct du_widget *w, int focused)
     }
     if (focused && draw_caret_visible && w->cursor == w->anchor) du_vline(c, x + desk_text_measure_n(font, w->text + start, cursor_chars - w->offset) - 1, y - 3, DU_GLYPH_H + 6, DU_INK);
     c->clip = old;
+}
+void du_draw_edit(struct du_canvas *c, struct du_widget *w, int focused)
+{
+    if(!w->secret) { draw_edit_visible(c,w,focused);return; }
+    struct du_widget masked=*w;size_t n=du_cells(w->text);
+    masked.cursor=masked.anchor=0;
+    for(size_t i=0;w->text[i];i=du_utf8_next(w->text,i)) { if(i<w->cursor)masked.cursor++;if(i<w->anchor)masked.anchor++; }
+    memset(masked.text,'*',n);masked.text[n]=0;
+    draw_edit_visible(c,&masked,focused);w->offset=masked.offset;
+    volatile unsigned char *p=(void *)&masked;for(size_t i=0;i<sizeof(masked);i++)p[i]=0;
 }
 
 /* ---- buttons, status, progress, scrollbars ---- */

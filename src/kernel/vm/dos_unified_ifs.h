@@ -26,7 +26,7 @@
 /* sec-k05: a host view (D:, E:) carries the VM identity's gate; the
  * private C: provider has none. */
 struct dfv2_ifs_view { struct vfs_table *table; uint8_t drive; bool readonly; uint32_t generation;
-    const struct dos_host_gate *gate; };
+    const struct dos_host_gate *gate; bool network; };
 struct dfv2_ifs_file { bool used,dirty,unbuffered; uint8_t guest; int handle; uint32_t nonce,generation; struct vfs_table *table;
     void *object; /* gated view: the authorized object, rechecked per transfer */ };
 struct dfv2_ifs_search { bool used,lfn; uint8_t guest,required; uint16_t psp,handle; uint32_t stamp,nonce; struct vfs_table *table; struct vfs_find find;
@@ -62,7 +62,8 @@ struct dfv2_ifs {
     int (*write_ready)(void *); /* journal capacity wait, before any VFS lock */
     uint32_t (*write_progress)(void *,uint64_t *); /* journal commits completed (ifs-slow evidence) */
     uint32_t vm,generation,stamp,nonce;
-    struct dfv2_ifs_view view[26];
+    /* 26 is the UNC pseudo-view. It consumes no CDS or drive letter. */
+    struct dfv2_ifs_view view[27];
     uint32_t owned;               /* drives whose CDS this binding converted */
     struct dos_file_far dpb_chain[26],disk_device;
     unsigned dpb_count;

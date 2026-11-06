@@ -444,11 +444,13 @@ void dos_file_observe_return(struct dos_file *d,const struct dos_file_frame *f) 
               d->ops.monitor(d->ops.arg)-best->monitor,best->bytes); best->used=false;
     }
 }
+#include "dos_file_network.inc"
 bool dos_file_serves(unsigned vector,uint16_t ax) {
     if (vector==0x2f) return ax==0x1000 || ax==0x1203 || ax==0x1216 || ax==0x1220 || ax==0x1226 || ax==0x122d;
     if (vector!=0x21) return false;
     unsigned ah=ax>>8;
     if (ah==0x43 || ah==0x57 || ah==0x5c) return (ax&255)<=1;
+    if (ah==0x5f) return (ax&255)>=2 && (ax&255)<=4;
     if (ah==0x6c) return ax==0x6c00;
     return (ah>=0x0f && ah<=0x17) || (ah>=0x21 && ah<=0x24) || ah==0x27 || ah==0x28 || ah==0x29 || ah==0x38 || ah==0x65 || ah==0x66 || ah==0x0d || ah==0x0e || ah==0x19 || ah==0x1a || ah==0x1b || ah==0x1c || ah==0x1f || ah==0x32 || ah==0x2f || ah==0x36 ||
         (ah>=0x39 && ah<=0x47) || ah==0x4e || ah==0x4f || ah==0x56 || ah==0x57 || ah==0x59 ||
@@ -457,6 +459,16 @@ bool dos_file_serves(unsigned vector,uint16_t ax) {
 static int route(struct dos_file *d,const char *path,struct vfs_table **table,char native[FS_PATH_BYTES],unsigned *guest,bool write) {
     unsigned g=d->drive; const char *s=path;
     if (s[0] && s[1]==':') { g=(unsigned)(path_upper((uint8_t)s[0])-'A'); s+=2; }
+    struct vfs_table *nt=network_table(d);
+    if(!nt && (path[0]=='/' || path[0]=='\\') && (path[1]=='/' || path[1]=='\\')) return -FS_EOPNOTSUPP;
+    if(nt && vfs_network_resolve) {
+        char *unc=fs_contig_alloc(NP_PATH); if(!unc) return -FS_ENOMEM;
+        int net=vfs_network_resolve(nt,path,unc); fs_contig_free(unc,NP_PATH);
+        if(net<0) return net;
+        if(net>0) { if(strlen(path)>=FS_PATH_BYTES) return -FS_ENAMETOOLONG;
+            memcpy(native,path,strlen(path)+1); *table=nt; *guest=g;
+            nt->owner=owner(d,d->selected); nt->request=&d->request; d->active_drive=(uint8_t)g; return 0; }
+    }
     if (g>=26 || !d->view[g].table) return BAD_DRIVE;
     struct dos_file_view *v=&d->view[g];
     if (v->generation!=v->table->vfs->generation[v->drive] || !vfs_drive_present(v->table->vfs,v->drive)) return -FS_EAGAIN;
@@ -511,7 +523,7 @@ static int open_file(struct dos_file *d,struct dos_file_process *p,const char *p
         if (status) *status=1;
     }
     *s=(struct dos_file_description){.refs=1,.kind=kind,.mode=mode,.table=table,.handle=fd,.owner=p->psp,
-        .drive=(uint8_t)g,.device=(uint8_t)dev,.generation=table ? table->vfs->generation[d->view[g].drive] : 0,
+        .drive=(uint8_t)g,.device=(uint8_t)dev,.generation=table ? table->vfs->generation[table->handles[fd]->node->drive] : 0,
         .written=kind==DOS_FILE_REGULAR && (flags&(VFS_CREATE|VFS_TRUNCATE))!=0};
     p->handles[h]=(uint8_t)index; return h;
 }
@@ -583,6 +595,7 @@ static int search(struct dos_file *d,struct dos_file_process *p,struct dos_file_
 static __attribute__((noinline)) int handle_service(struct dos_file *d,struct dos_file_process *p,struct dos_file_frame *f) {
     unsigned ah=f->ax>>8,al=f->ax&255; int e=0; char path[FS_PATH_BYTES],native[FS_PATH_BYTES];
     struct vfs_table *t=0; unsigned g=0; struct fat_entry ent;
+    if (ah==0x5f) return network_service(d,f);
     if (ah==0x59) {
         if (f->bx) return -FS_EOPNOTSUPP;
         f->ax=p->error.code; f->bx=(uint16_t)((p->error.class_<<8)|p->error.action); f->cx=(uint16_t)((f->cx&255)|(p->error.locus<<8)); return 0;

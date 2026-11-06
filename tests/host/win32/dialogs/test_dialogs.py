@@ -127,7 +127,7 @@ class DialogTests(unittest.TestCase):
         user_sources = sorted((ROOT/'sdk/win32/user32').glob('*.c')) + [
             ROOT/'apps/libdeskui/v3.c', ROOT/'apps/libdeskui/iconx.c', ROOT/'apps/libdeskui/clipstore.c',
             ROOT/'apps/desktop/protocol.c', ROOT/'apps/desktop/keymap.c',
-            ROOT/'sdk/win32/services/bytes.c', HERE/'harness.c', EXERCISE/'exercise.c',
+            ROOT/'sdk/win32/services/bytes.c', ROOT/'sdk/win32/mpr/router.c', ROOT/'sdk/win32/mpr/dialog.c', HERE/'harness.c', EXERCISE/'exercise.c',
             *[ROOT/'apps/w32srv'/n for n in ('registry.c', 'storage.c', 'directory.c', 'defaults.c', 'protocol.c', 'posix_io.c', 'progman.c', 'restart.c', 'shell_fs.c')]]
         for i, source in enumerate(user_sources):
             obj = OUT/f'u{i}.o'
@@ -202,6 +202,18 @@ class DialogTests(unittest.TestCase):
         self.assertLessEqual(int(values['total_peak']), 2*1024*1024)
         self.assertGreater(int(values['evictions']), 0)
         print(text[text.find('FONT'):][:4000])
+
+    def test_mpr_network_dialogs(self):
+        self.execute('mpr')
+        a=(OUT/'frames/mpr-map-masked.bin').read_bytes()
+        b=(OUT/'frames/mpr-map-mask-equivalent.bin').read_bytes()
+        self.assertEqual(a,b)
+        expected=json.loads((HERE/"mpr-goldens.json").read_text())
+        self.assertEqual({n:hashlib.sha256((OUT/("frames/"+n+".bin")).read_bytes()).hexdigest() for n in expected},expected)
+        REVIEW.mkdir(parents=True,exist_ok=True)
+        for name in ('mpr-map-masked','mpr-disconnect','mpr-disconnect-busy','mpr-browse','mpr-restore'):
+            raw=(OUT/('frames/'+name+'.bin')).read_bytes()
+            (REVIEW/(name+'.png')).write_bytes(png(800,600,raw))
 
     def test_font_parser_bounds(self):
         self.execute('parser')

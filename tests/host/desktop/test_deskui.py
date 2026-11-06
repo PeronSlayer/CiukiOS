@@ -77,7 +77,8 @@ FILES_FRAMES = {'files-about.xrgb': '9acdc53c21b9f454609fad85877f111a9bc39b5499b
  'files-empty-cd-computer.xrgb': '02912499bfff02a64cd434af3d06a392c1be310219ccdc0236f231a751198b14',
  'files-empty-cd-insert.xrgb': '8652123f977203ded162b19f820d8377a3ea0a17f03e22628f90e92f24c67005',
  'files-help.xrgb': 'b2c24a6dd791cbe59f56d98f9d10fbdd293bbcfe442581804c1e778e2b71eb62',
- 'files-menu-file.xrgb': 'bbf3d9853bcc2e725e76dc112044b970a876b8c2a84455eb55aff2fd80b20b7d',
+ # fx-bc-nw1: reviewed File menu with Map/Disconnect Network Drive.
+ 'files-menu-file.xrgb': '283e7c253faef9f18160047e0a7755ea9f82267c145f87f555839a00cc8c2b77',
  'files-menu-view.xrgb': '50310fa3c56e2599b0b540ac19af221944a9722bdeebcd1d55da87f285155cbd',
  'files-multi-select.xrgb': '02a5de74b906a7845767f19cc59773f790bd319133ebfd8cca5a4600ae4d4fa7',
  'files-programs-icons.xrgb': 'a4b9af66836a281b9481af6825aa5d2093e6a763c9d76ad6d2048911a4e58d49',
@@ -157,6 +158,8 @@ class DeskuiTests(unittest.TestCase):
         cls.parent.mkdir(parents=True, exist_ok=True)
 
     def run_harness(self, name, sources, *args, frames=False, cflags=()):
+        if "apps/files/vfs.c" in sources:
+            sources = [*sources, "apps/files/smb_client.c"]
         with tempfile.TemporaryDirectory(prefix=name + "-", dir=self.parent) as temp:
             folder = Path(temp)
             env = dict(os.environ, TMPDIR=temp, ASAN_OPTIONS="detect_leaks=0")

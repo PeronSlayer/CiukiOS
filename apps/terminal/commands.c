@@ -216,10 +216,10 @@ static int number(const char *s,unsigned long max,unsigned long *v)
 static int system_cmd(struct terminal *t,int n,char **a)
 {
     const char *c=a[0]; int r;
-    if(equal(c,"PING") || equal(c,"TRACERT") || equal(c,"IPCONFIG") || equal(c,"NETSTAT"))
+    if(equal(c,"PING") || equal(c,"TRACERT") || equal(c,"IPCONFIG") || equal(c,"NETSTAT") || equal(c,"FTP") || equal(c,"TELNET") || equal(c,"POP3") || equal(c,"SMTP") || equal(c,"NEWS"))
         return t->host.network_command ? t->host.network_command(t,n,a) : -ENOSYS;
     if(equal(c,"NET")) {
-        if(n!=1)return -EINVAL;
+        if(n!=1)return t->host.network_command?t->host.network_command(t,n,a):-ENOSYS;
         struct ciuki_net_state s={.version=1,.size=sizeof(s)};
         r=t->host.net ? t->host.net(t->host.ctx,&s) : -ENODEV; if(r)return r;
         if(s.version!=1 || s.size!=sizeof(s))return -EIO;
@@ -286,6 +286,8 @@ static const char help[]=
 "VER  HELP  EXIT        START program [file]\n"
 "PING host             TRACERT host\n"
 "IPCONFIG [/all|/release|/renew]  NETSTAT [-s]\n"
+"FTP host [port]       TELNET host [port]\n"
+"POP3 host [port]      SMTP host [port]      NEWS host [port]\n"
 "NET                   AUDIO [volume 0..100|mute|unmute]\n"
 "TASKS [KILL pid]       DISPLAY            MEM\n"
 "DATE  TIME            SHUTDOWN            REBOOT\n"

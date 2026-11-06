@@ -172,6 +172,7 @@ static struct px_node net_node = { .kind = PX_NET }, other_node = { .kind = PX_M
 static struct file_description net_description = { .node = &net_node, .flags = O_RDONLY };
 static struct file_description other_description = { .node = &other_node };
 static struct ciuki_net_state user_state;
+static struct ciuki_net_counters user_counters;
 static int copy_read_error, copy_write_error;
 struct proc_object *file_fd_object(const struct process *p, int32_t fd)
 { (void)p; return fd == 3 ? &net_description.object : fd == 4 ? &other_description.object : 0; }
@@ -180,12 +181,12 @@ struct file_description *file_fd(const struct process *p, int32_t fd)
 int copy_from_user(void *dst, uint32_t src, uint32_t bytes)
 {
     if (src != 0x1000 || copy_read_error) return -EFAULT;
-    CHECK(bytes == sizeof(user_state)); memcpy(dst, &user_state, bytes); return 0;
+    CHECK(bytes == sizeof(user_state)||bytes==sizeof(user_counters)); memcpy(dst,bytes==sizeof(user_state)?(void *)&user_state:(void *)&user_counters,bytes); return 0;
 }
 int copy_to_user(uint32_t dst, const void *src, uint32_t bytes)
 {
     if (dst != 0x1000 || copy_write_error) return -EFAULT;
-    CHECK(bytes == sizeof(user_state)); memcpy(&user_state, src, bytes); return 0;
+    CHECK(bytes == sizeof(user_state)||bytes==sizeof(user_counters)); memcpy(bytes==sizeof(user_state)?(void *)&user_state:(void *)&user_counters,src,bytes); return 0;
 }
 
 static unsigned record_count;
@@ -479,6 +480,7 @@ static void test_paths(enum model_kind kind)
     CHECK(!netif_transmit(&d, d.generation, frame, 42));
     netif_poll(&d); CHECK(d.stats.tx_completed == 1 && d.stats.tx_bytes == 60);
     for (unsigned i = 0; i < 80; i++) {
+        frame[0]=(uint8_t)(i&1);
         unsigned len = i % 2 ? NET_FRAME_MAX : 60;
         model_receive(&h, frame, len, false);
         unsigned packet_io = h.packet_io, slept = sleeps;
@@ -488,6 +490,9 @@ static void test_paths(enum model_kind kind)
         CHECK(packet.length == len && !memcmp(packet.data, frame, len));
     }
     CHECK(d.stats.rx_packets == 80 && !d.quarantined);
+    CHECK(d.stats.rx_nonunicast==40&&d.stats.rx_unknown==80);
+    CHECK(!netif_transmit(&d,d.generation,frame,60));netif_poll(&d);
+    CHECK(d.stats.tx_submitted==2&&d.stats.tx_nonunicast==1&&d.stats.tx_completed==2);
     model_receive(&h, frame, 60, true); netif_poll(&d);
     CHECK(d.stats.rx_errors == 1 && !d.queue_count && !d.quarantined);
     if (kind == M_RTL) {
@@ -790,6 +795,13 @@ static void test_public_state(void)
         struct model h; struct netif *d = &devices[0]; model_setup(&h, d, kind);
         CHECK(!model_attach(&h, d)); device_count = 1;
         d->stats.rx_packets = 0x100000001ull; d->stats.tx_completed = 0x200000002ull;
+        d->stats.rx_bytes=0x300000003ull;d->stats.tx_bytes=0x400000004ull;
+        d->stats.rx_nonunicast=7;d->stats.tx_nonunicast=5;d->stats.tx_submitted=12;
+        d->stats.rx_dropped=3;d->stats.tx_dropped=2;d->stats.rx_unknown=11;
+        user_counters=(struct ciuki_net_counters){.version=1,.size=sizeof(user_counters)};
+        CHECK(!net_devctl(0,3,NET_GET_COUNTERS,0x1000,sizeof(user_counters)));
+        CHECK(user_counters.rx_bytes==0x300000003ull&&user_counters.tx_bytes==0x400000004ull&&user_counters.rx_nonunicast==7&&user_counters.tx_unicast==7);
+        CHECK(user_counters.rx_discards==3&&user_counters.tx_discards==2&&user_counters.rx_unknown==11);
         unsigned writes = h.writes, pci_writes = config_writes;
         user_state = (struct ciuki_net_state){ .version = 1, .size = sizeof(user_state) };
         CHECK(!state_query() && user_state.present && user_state.link == (uint32_t)d->link);

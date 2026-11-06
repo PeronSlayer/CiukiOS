@@ -46,6 +46,7 @@ struct netif_driver {
 };
 struct net_stats {
     uint64_t rx_packets, rx_bytes, rx_errors, rx_dropped;
+    uint64_t rx_nonunicast,tx_nonunicast,tx_dropped,rx_unknown;
     uint64_t tx_submitted, tx_completed, tx_bytes, tx_errors, tx_busy;
     uint64_t interrupts, budget_violations, max_irq_us, quarantines;
     uint64_t smi_attributed;

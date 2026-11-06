@@ -420,6 +420,10 @@ int netif_transmit(struct netif *d, gen_t generation, const void *frame, unsigne
     kmutex_lock(&d->mutex);
     int err = !d->ready || !d->running || d->stopping || d->quarantined || d->administratively_down || generation != d->generation ? -NET_ENODEV : 0;
     if (!err) err = d->driver->transmit(d, frame, length);
+    /* RFC 2233 ifOut*Pkts counts accepted requests; octets count completed
+     * packets. Do not confuse a driver's completion during submit with the
+     * destination of the new frame, or count a retried busy request twice. */
+    if(!err&&(((const uint8_t *)frame)[0]&1))d->stats.tx_nonunicast++;
     if (err == -NET_EBUSY || err == -EAGAIN) d->stats.tx_busy++;
     else if (err && err != -NET_ENODEV) quarantine_locked(d, "transmit_fault");
     else if (!err) d->stats.tx_submitted++;
@@ -457,6 +461,11 @@ bool netif_poll(struct netif *d)
     if (len < 0 || len > (int)NET_FRAME_MAX) quarantine_locked(d, "receive_fault");
     else if (len) {
         d->stats.rx_packets++; d->stats.rx_bytes += len; d->rx_activity = d->io.now(d->io.cookie);
+        if(d->scratch.data[0]&1)d->stats.rx_nonunicast++;
+        if(len>=14) {
+            unsigned type=(unsigned)d->scratch.data[12]*256+d->scratch.data[13];
+            if(type>1500&&type!=0x800&&type!=0x806&&type!=0x8137)d->stats.rx_unknown++;
+        }
         if (d->administratively_down || d->queue_count == NET_QUEUE_MAX) d->stats.rx_dropped++;
         else {
             unsigned at = (d->queue_head + d->queue_count) % NET_QUEUE_MAX;

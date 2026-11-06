@@ -849,6 +849,7 @@ static HWND owner_window(const char *title, DWORD style, int w, int h) {
 static void menus_frames(HWND, const char *);
 #include "fonts.inc"
 #include "dialogs.inc"
+#include "mpr.inc"
 #include "menus.inc"
 #include "upper.inc"
 #include "bridge.inc"
@@ -894,6 +895,8 @@ static void harness_run(void) {
   else if (!strcmp(mode, "vise"))
     test_vise();
 
+  else if (!strcmp(mode, "mpr"))
+    test_mpr_dialogs();
   else if (!strcmp(mode, "frames"))
     test_frames();
   else if (!strcmp(mode, "upper-user"))

@@ -21,6 +21,7 @@
   } while (0)
 static DWORD last_error, calls, signals, io_flags, io_bytes, io_low, io_high;
 static DWORD injected_error, opened, closes, copied, stat_path, seek_method;
+static int mapped_drive;
 /* f5-20A: deterministic FAT-to-FILETIME stand-in (time.c is not linked). */
 BOOL W32API DosDateTimeToFileTime(uint16_t date, uint16_t time, FILETIME *out) {
   out->low = date;
@@ -198,10 +199,11 @@ int32_t w32_ciuki_call(void *record, uint32_t bytes) {
     /* fx-emptydrive: the kernel's answers for C: (fixed), E: (empty CD-ROM:
      * ERROR_NOT_READY with the record copied) and F: (no drive). */
     char letter = a->path ? *(const char *)(uintptr_t)a->path : 'C';
-    struct ciuki_w32_disk_info info = {.drives = 0x1du, .sector_bytes = 512};
+    struct ciuki_w32_disk_info info = {.drives = 0x1du | (mapped_drive ? (1u<<25) : 0), .sector_bytes = 512};
     CHECK(a->bytes == sizeof(info));
     if (letter == 'F') { a->error = 15; break; }
-    if (letter == 'E') { info.type = 5; a->error = 21; }
+    if(letter=='Z' && mapped_drive) { info.type=4;a->error=50; }
+    else if (letter == 'E') { info.type = 5; a->error = 21; }
     else {
       info.type = 3; info.cluster_bytes = 4096; info.max_component = 255; info.serial = 0x1234;
       info.total_low = 4096u * 100; info.free_low = 4096u * 40;
@@ -366,6 +368,10 @@ static void *run(void *unused) {
   CHECK(UnlockFileEx((HANDLE)4,0,8,1,&lock)&&!lock.internal);
   upper_files();
   empty_drive_facade();
+  mapped_drive=1;SetLastError(1234);
+  CHECK((GetLogicalDrives()&(1u<<25))&&GetDriveTypeA("Z:\\")==4&&GetLastError()==1234);
+  DWORD a,b,c,d;CHECK(!GetDiskFreeSpaceA("Z:\\",&a,&b,&c,&d)&&GetLastError()==50);
+  mapped_drive=0;
   return 0;
 }
 int main(void) {
