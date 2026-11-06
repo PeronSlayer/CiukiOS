@@ -15,13 +15,14 @@ enum ntfs_ro_reason {
     /* DIRTY is advisory on a successful read-only mount; check the return code. */
     NTFS_RO_DIRTY, NTFS_RO_RECOVERY_REQUIRED, NTFS_RO_HIBERNATED
 };
-/* No write or flush operation exists. Success means every requested byte
- * was read. LBAs are relative to the containing volume, not the disk. */
+/* Reads only; writes go through ntfs_rw.h on the same context. Success means
+ * every requested byte was read. LBAs are relative to the containing volume, not the disk. */
 typedef int (*ntfs_ro_read_blocks)(void *, uint64_t lba, uint32_t count, void *);
 struct ntfs_ro;
 struct ntfs_ro_node {
     uint64_t reference, size;
     uint32_t directory;
+    uint32_t attributes;                           /* $STANDARD_INFORMATION flags (fx-bc-ntfsw) */
     uint64_t create_time, access_time, write_time; /* authoritative $STANDARD_INFORMATION */
 };
 struct ntfs_ro_entry {

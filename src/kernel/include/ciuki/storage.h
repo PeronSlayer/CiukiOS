@@ -51,6 +51,7 @@ struct storage_ntfs {
     int error;
     bool present;
     bool mounting; /* namespace protected; covers fs_ro_mount's unlocked I/O */
+    bool writable_allowed; /* fx-bc-ntfsw: read-write NTFS allowed (not Setup mode) */
     uint64_t reads, writes, flushes;
 };
 /* f9-02: raw whole-disk access and the destination lease (disklease.c,

@@ -1,8 +1,9 @@
 /* Read-only filesystem interface, F4. SPDX-License-Identifier: GPL-2.0-only
  *
  * Driver calls are serialized under the VFS namespace lock, may sleep and
- * use ONLY the supplied shared block cache. No private block cache, writes,
- * durability flushes or driver-owned aliases. IDs and sizes are 64-bit and
+ * use ONLY the supplied shared block cache. No private block cache or
+ * driver-owned aliases; writes only through the optional write operations
+ * below (fx-bc-ntfsw). IDs and sizes are 64-bit and
  * contain no implied cluster/LBA encoding. metadata() validates an ID.
  * readdir's cursor is opaque to the VFS, zero starts, and success advances
  * exactly one logical entry (all sections of a multi-extent file together).
@@ -50,6 +51,28 @@ struct fs_ro_node {
 struct fs_ro_volume;
 #define FS_RO_STREAM_SYNTAX 1u
 #define FS_RO_DRIVER_COLLATION 2u
+/* fx-bc-ntfsw: optional mutation of a mounted volume (NTFS). The driver
+ * sets fs_ro_volume.writable only for a read-write mount (clean volume,
+ * device with a qualified flush); otherwise ro_reason names why it stayed
+ * read-only and every mutation is EROFS. Calls are serialized under the VFS
+ * namespace lock like the read operations, write only through the shared
+ * block cache (cache_write) and order durability with cache_barrier.
+ * Names are single long-name components as the view shows them; attr uses
+ * the FAT bits (1 read-only, 2 hidden, 4 system, 0x20 archive); times are
+ * UTC FILETIMEs, zero leaving a time unchanged. remove() refuses a
+ * non-empty directory (ENOTEMPTY). Use the fs_ro_* wrappers below: they
+ * keep the VFS name views coherent. */
+struct fs_ro_write_ops {
+    int (*create)(struct fs_ro_volume *, uint64_t dir, const char *name, uint8_t attr, bool directory, struct fs_ro_node *out);
+    int (*write)(struct fs_ro_volume *, uint64_t id, uint64_t offset, const void *, size_t, size_t *done);
+    int (*resize)(struct fs_ro_volume *, uint64_t id, uint64_t size);
+    int (*remove)(struct fs_ro_volume *, uint64_t dir, const char *name);
+    int (*rename)(struct fs_ro_volume *, uint64_t from_dir, const char *from, uint64_t to_dir, const char *to);
+    int (*set_attr)(struct fs_ro_volume *, uint64_t id, uint8_t attr);
+    int (*set_times)(struct fs_ro_volume *, uint64_t id, uint64_t create, uint64_t access, uint64_t write);
+    int (*sync)(struct fs_ro_volume *);
+    int (*free_space)(struct fs_ro_volume *, uint64_t *bytes, uint32_t *cluster_bytes);
+};
 struct fs_ro_ops {
     const char *name;
     int (*probe)(struct block_cache *, struct blkdev *, uint64_t start);
@@ -62,6 +85,7 @@ struct fs_ro_ops {
     int (*metadata)(struct fs_ro_volume *, uint64_t id, struct fs_ro_node *);
     uint32_t (*generation)(struct fs_ro_volume *);
     uint32_t flags; /* FS_RO_* */
+    const struct fs_ro_write_ops *write; /* fx-bc-ntfsw: optional, see below */
 };
 struct fs_ro_view;
 struct fs_ro_volume {
@@ -76,6 +100,8 @@ struct fs_ro_volume {
     void *state;
     struct fs_ro_view *views; /* host VFS names, never cached media blocks */
     const char *diagnostic;
+    bool writable;            /* fx-bc-ntfsw: read-write mount (ops->write set) */
+    const char *ro_reason;    /* why a writable driver mounted read-only */
 };
 extern const struct fs_ro_ops iso9660_ops;
 extern const struct fs_ro_ops ntfs_ops;
@@ -89,4 +115,17 @@ int fs_ro_check(struct fs_ro_volume *);
 int fs_ro_lookup(struct fs_ro_volume *, uint64_t dir, const char *, struct fs_ro_node *);
 int fs_ro_next(struct fs_ro_volume *, uint64_t dir, uint32_t *cursor, struct fs_ro_node *);
 int fs_ro_read(struct fs_ro_volume *, uint64_t id, uint64_t offset, void *, size_t, size_t *);
+/* fx-bc-ntfsw mutation wrappers: EROFS unless the volume is writable. */
+int fs_ro_writable(struct fs_ro_volume *);
+int fs_ro_create(struct fs_ro_volume *, uint64_t dir, const char *name, uint8_t attr, bool directory, struct fs_ro_node *out);
+int fs_ro_write(struct fs_ro_volume *, uint64_t id, uint64_t offset, const void *, size_t, size_t *done);
+int fs_ro_resize(struct fs_ro_volume *, uint64_t id, uint64_t size);
+int fs_ro_remove(struct fs_ro_volume *, uint64_t dir, const char *name);
+int fs_ro_rename(struct fs_ro_volume *, uint64_t from_dir, const char *from, uint64_t to_dir, const char *to);
+int fs_ro_set_attr(struct fs_ro_volume *, uint64_t id, uint8_t attr);
+int fs_ro_set_times(struct fs_ro_volume *, uint64_t id, uint64_t create, uint64_t access, uint64_t write);
+int fs_ro_sync(struct fs_ro_volume *);
+int fs_ro_free_space(struct fs_ro_volume *, uint64_t *bytes, uint32_t *cluster_bytes);
+/* Fresh metadata of id (size, times, attributes) for a changed open file. */
+int fs_ro_refresh(struct fs_ro_volume *, uint64_t id, struct fs_ro_node *out);
 #endif

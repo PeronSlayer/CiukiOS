@@ -115,10 +115,22 @@ static struct blkdev *refresh_volume(struct storage_volume *v)
     return p;
 }
 
+/* fx-bc-ntfsw: the NTFS view forwards writes and flushes only where a
+ * read-write mount is allowed (never in Setup mode) and the parent has
+ * them; its write-cache state follows the parent, so blkdev_durable() on
+ * the view decides the mount mode exactly as for the physical disk. */
+static int ntfs_write(struct blkdev *, uint64_t, uint32_t, const void *);
+static int ntfs_flush(struct blkdev *);
 static struct blkdev *refresh_ntfs(struct storage_ntfs *n)
 {
     struct blkdev *p = blkpart_device(&n->part);
-    if (p) n->io.quarantined = p->quarantined;
+    if (p) {
+        n->io.quarantined = p->quarantined;
+        n->io.media_generation = p->media_generation;
+        n->io.write_cache_state = p->write_cache_state;
+        n->io.write = n->writable_allowed && p->write ? ntfs_write : 0;
+        n->io.flush = n->writable_allowed && p->flush ? ntfs_flush : 0;
+    }
     return p;
 }
 
@@ -178,14 +190,24 @@ static int ntfs_read(struct blkdev *dev, uint64_t lba, uint32_t count, void *buf
     refresh_ntfs(n);
     return e;
 }
-/* Read-only instrumentation: nothing is ever forwarded to the disk. */
+/* Counted forwarding; refused unless a read-write NTFS mount is allowed. */
 static int ntfs_write(struct blkdev *dev, uint64_t lba, uint32_t count, const void *buf)
 {
-    struct storage_ntfs *n = dev->ctx; (void)lba; (void)buf; n->writes += count; return -FS_EROFS;
+    struct storage_ntfs *n = dev->ctx; n->writes += count;
+    struct blkdev *p = refresh_ntfs(n);
+    int e = blkdev_range(p, lba, count);
+    if (!e && (!n->writable_allowed || !blkdev_durable(p))) e = -FS_EROFS;
+    if (!e) e = p->write(p, lba, count, buf);
+    refresh_ntfs(n);
+    return e;
 }
 static int ntfs_flush(struct blkdev *dev)
 {
-    struct storage_ntfs *n = dev->ctx; n->flushes++; return -FS_EROFS;
+    struct storage_ntfs *n = dev->ctx; n->flushes++;
+    struct blkdev *p = refresh_ntfs(n);
+    if (!n->writable_allowed || !p || !p->flush) return -FS_EROFS;
+    if (p->quarantined) return -FS_EQUARANTINED;
+    int e = p->flush(p); refresh_ntfs(n); return e;
 }
 static int ntfs_media(struct blkdev *dev)
 {
@@ -226,6 +248,7 @@ static int ntfs_add(struct storage *s, unsigned disk, unsigned partition, struct
     memset(n, 0, sizeof(*n));
     int e = blkpart_init(&n->part, dev, part);
     if (e) { memset(n, 0, sizeof(*n)); return e; }
+    n->writable_allowed = !s->setup_mode;
     n->io = (struct blkdev){ .read = ntfs_read, .write = ntfs_write, .flush = ntfs_flush, .media_check = ntfs_media,
         .capacity = part->count, .sector_size = 512, .write_cache_state = BLKDEV_CACHE_UNKNOWN, .ctx = n };
     refresh_ntfs(n);
@@ -2191,8 +2214,9 @@ void storage_init(void)
     for (unsigned i=0; i<STORAGE_NTFS; i++) {
         struct storage_ntfs *n=&s->ntfs[i];
         if (!n->present) continue;
-        klog("[storage] ntfs slot=%u disk=%u part=%u drive=%c mode=ro result=%d reason=%s",
-             i,n->disk,n->partition,n->error ? '-' : 'A'+n->drive,n->error,n->ro.diagnostic ? n->ro.diagnostic : "unavailable");
+        klog("[storage] ntfs slot=%u disk=%u part=%u drive=%c mode=%s result=%d reason=%s ro_reason=%s",
+             i,n->disk,n->partition,n->error ? '-' : 'A'+n->drive,n->ro.writable ? "rw" : "ro",n->error,
+             n->ro.diagnostic ? n->ro.diagnostic : "unavailable",n->ro.ro_reason ? n->ro.ro_reason : "none");
     }
     for (unsigned slot=0; slot<STORAGE_DISKS; slot++) {
         struct ata_device *dev=devices[slot];

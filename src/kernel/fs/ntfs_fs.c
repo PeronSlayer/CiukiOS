@@ -1,11 +1,16 @@
-/* NTFS read-only adapter: ntfs_ro (f4-03) behind the fs_ro interface (f4-04).
- * Decisions and research sources: docs/design/f4-acceptance.md, "## f4-04".
- * All media bytes come from the shared block cache through the library's
- * read callback; the adapter owns no block cache, issues no write or flush
- * and keeps one bounded directory snapshot inside its mount workspace.
+/* NTFS adapter: ntfs_ro (f4-03) and its write engine (fx-bc-ntfsw) behind
+ * the fs_ro interface (f4-04). Decisions and sources: docs/design/
+ * f4-acceptance.md "## f4-04" and docs/validation/fx-bc-ntfsw.md.
+ * All media bytes go through the shared block cache: reads by cache_read,
+ * writes by cache_write, the library's ordering points by cache_barrier.
+ * The adapter owns no block cache and keeps one bounded directory snapshot
+ * inside its mount workspace. A read-write mount needs a clean volume and a
+ * device with a qualified flush (blkdev_durable); otherwise the volume is
+ * mounted read-only and the reason is logged and kept in ro_reason.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/fs_ro.h>
 #include <ciuki/ntfs_ro.h>
+#include <ciuki/ntfs_rw.h>
 #ifdef FS_HOST
 #include <stdio.h>
 #define ntfs_log(...) do { fprintf(stderr,__VA_ARGS__); fputc('\n',stderr); } while (0)
@@ -75,30 +80,86 @@ static int probe(struct block_cache *cache, struct blkdev *dev, uint64_t start)
     if (e) return e;
     return !memcmp(boot + 3, "NTFS    ", 8) && boot[510] == 0x55 && boot[511] == 0xaa ? 0 : -FS_EINVAL;
 }
+/* Library write callback: whole sectors into the shared cache (write-back).
+ * The flush callback is the library's ordering point: every earlier write
+ * of this volume reaches stable media (cache_barrier drains and flushes). */
+static int lib_write(void *opaque, uint64_t lba, uint32_t count, const void *buf)
+{
+    struct ntfs_fs *s = opaque; struct fs_ro_volume *v = s->volume; const uint8_t *p = buf;
+    for (uint32_t i = 0; i < count; i++) {
+        int e = cache_write(v->cache, v->dev, v->start + lba + i, p + ((size_t)i << 9));
+        if (e) { if (!s->io_error) s->io_error = e; return -1; }
+    }
+    return 0;
+}
+static int lib_flush(void *opaque)
+{
+    struct ntfs_fs *s = opaque; struct fs_ro_volume *v = s->volume;
+    int e = cache_barrier(v->cache, v->dev);
+    if (e) { if (!s->io_error) s->io_error = e; return -1; }
+    return 0;
+}
 static void unmount_ntfs(struct fs_ro_volume *v)
 {
     struct ntfs_fs *s = v->state;
     if (!s) return;
-    if (s->lib) ntfs_ro_unmount(s->lib);
+    if (s->lib && v->writable) {
+        /* Clears the dirty flag after everything else is durable. A failure
+         * leaves it set: Windows runs chkdsk. */
+        s->io_error = 0;
+        int e = result(s, ntfs_rw_unmount(s->lib));
+        if (e) ntfs_log("[ntfs] unmount: dirty flag left set (error %d)", e);
+        v->writable = false;
+    } else if (s->lib) ntfs_ro_unmount(s->lib);
     fs_contig_free(s, s->bytes); v->state = 0;
 }
 /* Refusal reasons are the library's: dirty, recovery-required, hibernated,
- * unsupported geometry/limits, otherwise malformed. Nothing is repaired. */
+ * unsupported geometry/limits, otherwise malformed. Nothing is repaired.
+ * A read-write mount is attempted first when the device has a qualified
+ * flush; a dirty volume then stays read-only (chkdsk pending), as do Setup
+ * media and devices without durable writes. */
 static int mount_ntfs(struct fs_ro_volume *v)
 {
-    v->diagnostic = "ntfs_malformed";
+    v->diagnostic = "ntfs_malformed"; v->writable = false; v->ro_reason = 0;
     if (v->dev->sector_size != 512) { v->diagnostic = "ntfs_sector_size"; return -FS_EINVAL; }
     size_t ws = ntfs_ro_workspace_size(), total = workspace_offset() + ws;
+    if (ntfs_rw_workspace_size() > ws) { ws = ntfs_rw_workspace_size(); total = workspace_offset() + ws; }
     struct ntfs_fs *s = fs_contig_alloc(total);
     if (!s) { v->diagnostic = "ntfs_workspace"; return -FS_ENOMEM; }
     s->bytes = total; s->volume = v; v->state = s;
     enum ntfs_ro_reason reason = NTFS_RO_INVALID;
-    int e = ntfs_ro_mount((uint8_t *)s + workspace_offset(), ws, lib_read, s, 512, v->sectors, &s->lib, &reason);
+    void *workspace = (uint8_t *)s + workspace_offset();
+    int e;
+    bool durable = blkdev_durable(v->dev);
+    if (durable) {
+        e = ntfs_rw_mount(workspace, ws, lib_read, lib_write, lib_flush, s, 512, v->sectors,
+                          fs_filetime_now(), &s->lib, &reason);
+        if (!e) {
+            v->writable = true;
+            uint8_t boot[512];
+            e=cache_read(v->cache,v->dev,v->start,boot); if (e) return e;
+            v->volume_identity=fs_rd32(boot+72)|(uint64_t)fs_rd32(boot+76)<<32;
+            ntfs_log("[ntfs] mount: read-write");
+            v->diagnostic = "ntfs"; return 0;
+        }
+        e = result(s, e); s->lib = 0;
+        if (reason == NTFS_RO_DIRTY) v->ro_reason = "ntfs_dirty";
+        else if (reason == NTFS_RO_UNSUPPORTED) v->ro_reason = "ntfs_unsupported_for_write";
+        else if (reason != NTFS_RO_OK && reason != NTFS_RO_INVALID) {
+            /* Recovery-required and hibernated volumes are refused below too. */
+            v->ro_reason = reason == NTFS_RO_HIBERNATED ? "ntfs_hibernated" : "ntfs_recovery_required";
+        } else if (e == -FS_EIO || e == -FS_EQUARANTINED) {
+            /* A device error, not a format refusal: report it as such. */
+            fs_contig_free(s, s->bytes); v->state = 0; return e;
+        } else v->ro_reason = "ntfs_rw_refused";
+    } else v->ro_reason = v->dev->write ? "ntfs_device_flush_unqualified" : "ntfs_device_read_only";
+    e = ntfs_ro_mount(workspace, ws, lib_read, s, 512, v->sectors, &s->lib, &reason);
     if (!e) {
         uint8_t boot[512];
         e=cache_read(v->cache,v->dev,v->start,boot); if (e) return e;
         v->volume_identity=fs_rd32(boot+72)|(uint64_t)fs_rd32(boot+76)<<32;
         if (reason==NTFS_RO_DIRTY) ntfs_log("[ntfs] dirty flag: accepted read-only after clean journal and hibernation checks");
+        ntfs_log("[ntfs] mount: read-only reason=%s", v->ro_reason ? v->ro_reason : "unknown");
         v->diagnostic = "ntfs"; return 0;
     }
     e = result(s, e);
@@ -116,12 +177,17 @@ static uint32_t generation(struct fs_ro_volume *v)
     return v->dev->media_generation;
 }
 
-static void fill(struct fs_ro_node *out, uint64_t id, uint64_t parent, uint64_t size, bool directory, uint8_t flags)
+static bool writable(const struct fs_ro_volume *v) { return v->writable; }
+/* A read-only mount shows every node read-only; a writable one the node's
+ * own $STANDARD_INFORMATION bits (read-only, hidden, system, archive). */
+static void fill_mode(struct fs_ro_node *out, uint64_t id, uint64_t parent, uint64_t size, bool directory, uint8_t flags, bool rw)
 {
     memset(out, 0, sizeof(*out));
     out->id = id; out->parent = parent; out->size = directory ? 0 : size;
-    out->attr = (uint8_t)(FS_RO_READONLY | (flags & 0x26) | (directory ? FS_RO_DIRECTORY : 0));
+    out->attr = (uint8_t)((rw ? (flags & 0x27) : FS_RO_READONLY | (flags & 0x26)) | (directory ? FS_RO_DIRECTORY : 0));
 }
+static void fill(struct fs_ro_node *out, uint64_t id, uint64_t parent, uint64_t size, bool directory, uint8_t flags)
+{ fill_mode(out, id, parent, size, directory, flags, false); }
 static int root_node(struct fs_ro_volume *v, struct fs_ro_node *out)
 {
     struct ntfs_fs *s = v->state; struct ntfs_ro_node n;
@@ -140,7 +206,7 @@ static int metadata(struct fs_ro_volume *v, uint64_t id, struct fs_ro_node *out)
     if (!s) return -FS_EIO;
     s->io_error = 0;
     int e = result(s, ntfs_ro_open(s->lib, id, &n)); if (e) return e;
-    fill(out, id, 0, n.size, n.directory, 0);
+    fill_mode(out, id, 0, n.size, n.directory, (uint8_t)n.attributes, writable(v));
     out->create_time=n.create_time; out->access_time=n.access_time; out->write_time=n.write_time;
     return 0;
 }
@@ -220,6 +286,7 @@ static int resolve_nodes(struct ntfs_fs *s)
         if (s->io_error) return result(s, e);
         if (!e) {
             r->size=n.size; r->directory=n.directory!=0; r->status=0;
+            r->attrs=n.attributes; /* $STANDARD_INFORMATION; index copies may lag */
             r->create_time=n.create_time; r->access_time=n.access_time; r->write_time=n.write_time;
         }
         else { r->size = 0; r->status = e; }
@@ -250,7 +317,7 @@ static int readdir_ntfs(struct fs_ro_volume *v, uint64_t directory, struct fs_ro
     }
     if (index >= s->order_used) { c->opaque[0] = s->order_used; return -FS_ENOENT; }
     struct raw *r = &s->raw[s->order[index]];
-    fill(out, r->ref, directory, r->size, r->directory, (uint8_t)r->attrs);
+    fill_mode(out, r->ref, directory, r->size, r->directory, (uint8_t)r->attrs, writable(v));
     out->create_time=r->create_time; out->access_time=r->access_time; out->write_time=r->write_time;
     size_t length = strlen(s->pool + r->name) + 1;
     if (length > sizeof(out->name)) return -FS_ENAMETOOLONG;
@@ -268,7 +335,7 @@ static int lookup_ntfs(struct fs_ro_volume *v, uint64_t directory, const char *n
     if (!s) return -FS_EIO;
     s->io_error = 0;
     int e = result(s, ntfs_ro_lookup(s->lib, &dir, name, &n)); if (e) return e;
-    fill(out, n.reference, directory, n.size, n.directory, 0);
+    fill_mode(out, n.reference, directory, n.size, n.directory, (uint8_t)n.attributes, writable(v));
     return 0;
 }
 static int read_file(struct fs_ro_volume *v, uint64_t id, uint64_t position, void *buf, size_t bytes, size_t *done)
@@ -285,5 +352,82 @@ static int read_file(struct fs_ro_volume *v, uint64_t id, uint64_t position, voi
     }
     return 0;
 }
+/* ---- fx-bc-ntfsw: mutations (namespace lock held by the VFS) ---------- */
+static struct ntfs_fs *rw_state(struct fs_ro_volume *v)
+{
+    struct ntfs_fs *s = v->state;
+    if (!s || !s->lib || !v->writable) return 0;
+    s->io_error = 0; s->valid = false; /* the directory snapshot is stale */
+    ntfs_rw_clock(s->lib, fs_filetime_now());
+    return s;
+}
+static int node_of(struct ntfs_fs *s, uint64_t id, struct ntfs_ro_node *n)
+{ return result(s, ntfs_ro_open(s->lib, id, n)); }
+static int create_ntfs(struct fs_ro_volume *v, uint64_t dir, const char *name, uint8_t attr, bool directory, struct fs_ro_node *out)
+{
+    struct ntfs_fs *s = rw_state(v); if (!s) return -FS_EROFS;
+    struct ntfs_ro_node d, n; int e = node_of(s, dir, &d); if (e) return e;
+    e = result(s, ntfs_rw_create(s->lib, &d, name, attr & NTFS_RW_ATTR_MASK, directory, &n)); if (e) return e;
+    fill_mode(out, n.reference, dir, 0, directory, (uint8_t)n.attributes, true);
+    out->create_time = n.create_time; out->access_time = n.access_time; out->write_time = n.write_time;
+    size_t length = strlen(name) + 1;
+    if (length <= sizeof(out->name)) memcpy(out->name, name, length);
+    return 0;
+}
+static int write_ntfs(struct fs_ro_volume *v, uint64_t id, uint64_t offset, const void *buf, size_t bytes, size_t *done)
+{
+    struct ntfs_fs *s = rw_state(v); *done = 0; if (!s) return -FS_EROFS;
+    struct ntfs_ro_node n = { .reference = id }; const uint8_t *p = buf;
+    while (bytes) {
+        size_t chunk = bytes > READ_CHUNK ? READ_CHUNK : bytes, wrote = 0;
+        int e = result(s, ntfs_rw_pwrite(s->lib, &n, offset, p, chunk, &wrote));
+        if (e) return e;
+        *done += wrote; p += wrote; offset += wrote; bytes -= wrote;
+    }
+    return 0;
+}
+static int resize_ntfs(struct fs_ro_volume *v, uint64_t id, uint64_t size)
+{
+    struct ntfs_fs *s = rw_state(v); if (!s) return -FS_EROFS;
+    struct ntfs_ro_node n = { .reference = id };
+    return result(s, ntfs_rw_truncate(s->lib, &n, size));
+}
+static int remove_ntfs(struct fs_ro_volume *v, uint64_t dir, const char *name)
+{
+    struct ntfs_fs *s = rw_state(v); if (!s) return -FS_EROFS;
+    struct ntfs_ro_node d; int e = node_of(s, dir, &d); if (e) return e;
+    return result(s, ntfs_rw_remove(s->lib, &d, name));
+}
+static int rename_ntfs(struct fs_ro_volume *v, uint64_t from_dir, const char *from, uint64_t to_dir, const char *to)
+{
+    struct ntfs_fs *s = rw_state(v); if (!s) return -FS_EROFS;
+    struct ntfs_ro_node a, b; int e = node_of(s, from_dir, &a); if (!e) e = node_of(s, to_dir, &b); if (e) return e;
+    return result(s, ntfs_rw_rename(s->lib, &a, from, &b, to));
+}
+static int attr_ntfs(struct fs_ro_volume *v, uint64_t id, uint8_t attr)
+{
+    struct ntfs_fs *s = rw_state(v); if (!s) return -FS_EROFS;
+    struct ntfs_ro_node n = { .reference = id };
+    return result(s, ntfs_rw_set_attributes(s->lib, &n, attr & NTFS_RW_ATTR_MASK));
+}
+static int times_ntfs(struct fs_ro_volume *v, uint64_t id, uint64_t create, uint64_t access, uint64_t write)
+{
+    struct ntfs_fs *s = rw_state(v); if (!s) return -FS_EROFS;
+    struct ntfs_ro_node n = { .reference = id };
+    return result(s, ntfs_rw_set_times(s->lib, &n, create, access, write));
+}
+static int sync_ntfs(struct fs_ro_volume *v)
+{
+    struct ntfs_fs *s = rw_state(v); if (!s) return -FS_EROFS;
+    return result(s, ntfs_rw_sync(s->lib));
+}
+static int free_ntfs(struct fs_ro_volume *v, uint64_t *bytes, uint32_t *cluster)
+{
+    struct ntfs_fs *s = v->state; if (!s || !s->lib || !v->writable) return -FS_EROFS;
+    s->io_error = 0;
+    return result(s, ntfs_rw_free_space(s->lib, bytes, cluster));
+}
+static const struct fs_ro_write_ops ntfs_write_ops = { create_ntfs, write_ntfs, resize_ntfs, remove_ntfs,
+    rename_ntfs, attr_ntfs, times_ntfs, sync_ntfs, free_ntfs };
 const struct fs_ro_ops ntfs_ops = { "ntfs", probe, mount_ntfs, unmount_ntfs, root_node, lookup_ntfs,
-    readdir_ntfs, read_file, metadata, generation, FS_RO_STREAM_SYNTAX | FS_RO_DRIVER_COLLATION };
+    readdir_ntfs, read_file, metadata, generation, FS_RO_STREAM_SYNTAX | FS_RO_DRIVER_COLLATION, &ntfs_write_ops };

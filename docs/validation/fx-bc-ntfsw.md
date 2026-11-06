@@ -1,0 +1,319 @@
+# fx-bc-ntfsw: NTFS write support
+
+Directive: [fx-bc-big](../directives/fx-bc-big.md), lane `ntfsw` (owner
+decision 2026-11-05: the 1.0 beta completes NTFS write).
+
+## Scope delivered
+
+The independent NTFS library (`src/kernel/fs/ntfs_ro.c`, f4-03) gains a
+write engine behind a new header `src/kernel/include/ciuki/ntfs_rw.h`:
+
+| Operation | Function | Notes |
+| --- | --- | --- |
+| mount read-write | `ntfs_rw_mount` | the f4-03 checks, then refuses a dirty volume; the mount itself writes nothing |
+| create file / directory | `ntfs_rw_create` | empty resident `$DATA` or empty `$I30` root; inherited security descriptor |
+| write / extend | `ntfs_rw_pwrite` | resident and non-resident `$DATA`, resident→non-resident conversion, gaps read as zeros |
+| truncate | `ntfs_rw_truncate` | shrink frees clusters, grow exposes zeros (`initialized_size` stays) |
+| delete | `ntfs_rw_remove` | files and empty directories (`ENOTEMPTY` otherwise), hard-link count honoured |
+| rename / move | `ntfs_rw_rename` | across directories, case-only rename, `EEXIST`, `EINVAL` for a directory under itself |
+| attributes | `ntfs_rw_set_attributes` | read-only, hidden, system, archive (SetFileAttributes semantics: the mask is replaced) |
+| timestamps | `ntfs_rw_set_times` | creation, last access, last write; the MFT-change time follows the clock |
+| sync / unmount | `ntfs_rw_sync`, `ntfs_rw_unmount` | index duplicates updated, dirty flag cleared last |
+| free space | `ntfs_rw_free_space` | counted from `$Bitmap`, then tracked |
+
+`struct ntfs_ro_node` gains `attributes` (the `$STANDARD_INFORMATION` flags).
+It is a kernel-internal record (not in `abi.h`), so no ABI oracle row
+applies; `tests/host/test_ntfs_ro.py` mirrors the new layout.
+
+Not delivered here: the VFS (`vfs.c`/`ntfs_fs.c`) still mounts NTFS
+read-only. See "VFS integration" below.
+
+## Sources
+
+- ntfs-3g (Tuxera, GPL-2.0-or-later), the most widely used independent
+  write implementation:
+  [libntfs-3g/volume.c](https://github.com/tuxera/ntfs-3g/blob/edge/libntfs-3g/volume.c)
+  (read-write mount: `ntfs_volume_check_hiberfile` refuses `hibr`/`HIBR`,
+  `ntfs_volume_check_logfile`, then `ntfs_logfile_reset`),
+  [libntfs-3g/logfile.c](https://github.com/tuxera/ntfs-3g/blob/edge/libntfs-3g/logfile.c)
+  (`ntfs_empty_logfile` fills the whole `$LogFile` with 0xFF; an all-0xFF
+  journal is "empty"),
+  [libntfs-3g/runlist.c](https://github.com/tuxera/ntfs-3g/blob/edge/libntfs-3g/runlist.c)
+  (`ntfs_mapping_pairs_decompress` sign-extends the run length and rejects a
+  negative one; `ntfs_get_nr_significant_bytes` encodes lengths and deltas in
+  the minimum *signed* size),
+  [libntfs-3g/index.c](https://github.com/tuxera/ntfs-3g/blob/edge/libntfs-3g/index.c)
+  (`ntfs_ir_reparent` moves the root entries into a new block before the
+  index grows; `ntfs_ib_split` promotes the median; `ntfs_index_rm` replaces
+  an internal entry by its successor and removes emptied leaves).
+- Linux ntfs3 (Paragon):
+  [fs/ntfs3/fsntfs.c](https://github.com/torvalds/linux/blob/master/fs/ntfs3/fsntfs.c)
+  (`ntfs_set_state`: `VOLUME_FLAG_DIRTY` set on the first write of a mount,
+  cleared at unmount; `ntfs_loadlog_and_replay` fills `$LogFile` with -1 on a
+  writable mount, "this means empty logfile"),
+  [fs/ntfs3/ntfs.h](https://github.com/torvalds/linux/blob/master/fs/ntfs3/ntfs.h)
+  (record, attribute, `$STANDARD_INFORMATION`, `FILE_NAME` and index layouts).
+- Microsoft: [ACE inheritance rules](https://learn.microsoft.com/en-us/windows/win32/secauthz/ace-inheritance-rules)
+  (effective and inherit-only ACEs for new files and directories),
+  [fsutil dirty](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/fsutil-dirty)
+  (a volume with the dirty bit set is checked by chkdsk at the next boot),
+  [SetFileAttributes](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-setfileattributesa).
+- The f4-03 sources in [f4-acceptance.md](../design/f4-acceptance.md) for the
+  on-disk layout the reader already validates.
+
+No ntfs-3g code was imported: the engine is written against the layouts
+above and the existing reader, and ntfs-3g/libntfs-3g serve as independent
+oracles in the tests (allowed and preferred by the directive; porting was
+not needed for the subset below).
+
+## Decisions
+
+1. **Mount policy (ntfs-3g and ntfs3).** A read-write mount runs every f4-03
+   check (journal clean or empty, no hibernation, no Windows 8+ cached
+   metadata in a version 2.0 restart area, `hiberfil.sys` zero-headed) and
+   additionally refuses a volume whose dirty flag is set: Windows has a
+   chkdsk pending, and writing to it would hide damage. The mount writes
+   nothing; a read-write mount used only for reads leaves the volume
+   byte-identical (test).
+2. **No journal of our own, the Windows journal emptied (ntfs-3g, ntfs3).**
+   The engine does not write `$LogFile` records. At the first mutation of a
+   mount it sets the dirty flag (durable first), then empties `$LogFile`
+   (0xFF throughout) unless it is already empty; Windows then finds no
+   restart area, starts a new journal and never replays records that
+   predate unjournaled changes. Unmount clears the dirty flag after every
+   other write is durable. A crash leaves the flag set, so Windows runs
+   chkdsk, which reclaims anything the crash left behind.
+3. **Crash ordering instead of journaling.** Every operation orders its
+   writes with flushes so that a power cut leaves only what chkdsk
+   repairs (leaked clusters or records, an orphan record, an index key
+   present twice), never stale data exposed through a size, a lost name or
+   torn existing content:
+   - data and bitmap bits are durable before the record whose runlist or
+     size references them; a record is durable before the index entry
+     naming it; an index entry is removed before its record is freed;
+     truncation stores the shortened record before freeing clusters;
+   - index splits write the new block, then the directory record that
+     allocates it, then the parent that points to it, and only then the
+     truncated old block (duplicates, never losses); a removed internal key
+     is first replaced by its successor, then the successor leaves its leaf;
+     an emptied leaf's separator key is first copied into the neighbouring
+     leaf, then removed from the parent;
+   - `$MFTMirr` follows `$MFT` for records 0–3, except the unmount write that
+     clears the dirty flag, which updates the copy first: a cut between the
+     two writes leaves `$MFT` dirty (chkdsk restores the copy).
+   Residual windows (documented, not hidden): a torn multi-sector request
+   (the update sequence array detects it; chkdsk repairs it), and the
+   fallback when the neighbouring leaf has no room for a separator key
+   (ntfs-3g order: remove, then re-add).
+4. **Index engine.** `$I30` is a B+ tree over `$INDEX_ROOT` and
+   `$INDEX_ALLOCATION`; insertion splits the topmost overflowing node of the
+   search path first (the root by reparenting, which grows the tree by one
+   level); removal keeps the tree balanced (successor replacement, emptied
+   leaves unlinked). Collation uses the volume's `$UpCase`. New names get the
+   Win32-and-DOS namespace when they already are valid upper-case 8.3 names,
+   otherwise Win32
+   (no generated short names: Windows XP behaves the same with
+   `NtfsDisable8dot3NameCreation`).
+5. **Security.** A new node inherits its parent's descriptor by the
+   Microsoft ACE inheritance rules (generic rights and CREATOR OWNER/GROUP
+   mapped in effective ACEs). An identical descriptor already in
+   `$Secure:$SDS` is referenced by its id; otherwise the descriptor is stored
+   as a `$SECURITY_DESCRIPTOR` attribute (valid on NTFS 3.x; `$Secure` is not
+   extended).
+6. **Mapping pairs are signed (defect class).** Both the encoder and the
+   reader follow ntfs-3g/Windows: run lengths and LCN deltas use the minimum
+   signed width. The first engine draft wrote a 204-cluster run as the single
+   byte 0xCC (negative for ntfs-3g, "couldn't decompress runlist"), and the
+   f4-03 reader accepted such a length. Both are fixed; the reader now
+   rejects a length whose top bit is set (regression test, fails on the
+   f4-03 reader).
+7. **Limits (refused before anything is written, `EOPNOTSUPP`).** Records
+   with an attribute list or extension records, compressed, encrypted or
+   sparse streams, a non-resident `$I30` bitmap, an `$MFT` described through
+   an attribute list (no MFT growth then). A runlist that no longer fits in
+   the base record returns `ENOSPC`. Alternate data streams and hard-link
+   creation are not offered.
+8. **Workspace.** Still freestanding: no allocation, no private cache, no
+   globals; the write buffers live in the same caller-reserved workspace
+   (`ntfs_rw_workspace_size()` = `ntfs_ro_workspace_size()`, now larger). The
+   i686 kernel compile keeps every frame under the 4096-byte guard
+   (largest: `ntfs_rw_rename`, 1164 bytes).
+
+## VFS, DOS and Win32 integration (round 2, lead decision)
+
+The lead moved the VFS connection into this lane. Every program path now
+reaches the write engine:
+
+- **`fs_ro` write operations** (`fs_ro.h`, `fs_ro.c`): an optional
+  `struct fs_ro_write_ops` (create, write, resize, remove, rename, attributes,
+  times, sync, free space) and `fs_ro_*` wrappers. Name changes drop the
+  volume's name views (rebuilt on the next lookup, aliases recomputed); data
+  changes patch size, times and attributes in place. `fs_ro_volume` gains
+  `writable` and `ro_reason`. ISO 9660 has no write operations.
+- **NTFS adapter** (`ntfs_fs.c`): `ntfs_rw_mount` when the device has a
+  qualified flush (`blkdev_durable`); writes through `cache_write`, the
+  library's ordering points through `cache_barrier` (drain plus device
+  flush). Otherwise, and for a dirty volume, the f4-04 read-only mount with
+  `ro_reason` = `ntfs_device_read_only`, `ntfs_device_flush_unqualified`,
+  `ntfs_dirty`, `ntfs_unsupported_for_write`; the reason is logged
+  (`[ntfs] mount: read-only reason=…`) and in the `[storage] ntfs … mode=rw|ro
+  ro_reason=…` boot line. Unmount (`vfs_detach`, storage shutdown) runs
+  `ntfs_rw_unmount`, which clears the dirty flag last. A writable mount shows
+  each node's own attributes; a read-only mount keeps showing every node
+  read-only (f4-04).
+- **Storage** (`mount.c`, `storage.h`): the NTFS partition view forwards
+  writes and flushes to the disk and copies its write-cache state, except in
+  Setup mode (`writable_allowed`), so `blkdev_durable` on the view decides the
+  mode exactly as for the disk.
+- **VFS** (`vfs.c`, DOS and every `vfs_*` caller): open with
+  write/create/truncate (share modes, read-only attribute, archive bit on
+  create), write, set size (DOS `40h CX=0` included), commit, completion,
+  drive flush, handle times (`5701h`), attributes and times by path, delete,
+  rmdir (busy when open or a current directory), mkdir, rename (target
+  exists → `EEXIST`, case change allowed, FAT↔NTFS → `EXDEV`), free space.
+  Names passed down are the view's long names, so an 8.3 alias in a path
+  reaches the right file. DOS `36h` on an `fs_ro` volume reports the driver's
+  geometry and free space (`dos_file.c`; before, it failed).
+- **POSIX and Win32** (`posixpath.c`, `fdtable.c`, `syscalls_file.c`,
+  `win32/files.c`): open/create/truncate, write (append included), ftruncate,
+  fsync, mkdir, unlink/DeleteFile (deferred to the last close as on FAT),
+  rmdir, rename/MoveFile (a replaced target is removed first), file
+  information (real attributes, UTC times and the 8.3 alias), SetFileAttributes,
+  SetFileTime, GetDiskFreeSpace with the NTFS free count. POSIX nodes of an
+  NTFS volume carry the provider times; `legacy_open` matches NTFS nodes by
+  MFT reference (it compared FAT slots, which are zero on `fs_ro` nodes).
+- **Time** (`fs_port.c`): `fs_dos_filetime` and `fs_filetime_now` convert the
+  local DOS clock to UTC FILETIMEs (the inverse of `fs_filetime_dos`).
+
+Known limits of this integration: the VFS (DOS) and POSIX (Win32) layers keep
+separate node caches; each refreshes size and times after its own changes,
+so a file written concurrently through both shows the other side's size
+after its next open. Every cluster allocation is an ordering point
+(`cache_barrier`, a device flush): appending in small pieces costs one flush
+per newly allocated cluster run. The LFN functions `71xxh` are served by the
+unified IFS over the same `vfs_*` calls and are not exercised by the DOS host
+test. The NTFS workspace is about 836 KiB per mount (contiguous, from
+`fs_contig_alloc`) since `RUN_MAX` was raised to 1024.
+
+## Verification
+
+Host suite `tests/host/test_ntfs_rw.py` (11 tests, about 130 s,
+AddressSanitizer and UBSan on the library):
+
+- operations read back by ntfs-3g (`ntfscat`, `ntfsls`, `ntfsinfo`), sizes,
+  hashes, attributes and times; `ntfsresize --check` (cluster accounting),
+  `ntfsfix -n`; dirty flag clear and `$LogFile` all 0xFF after unmount;
+- a 900-name directory: creates (multi-level splits), 70 % removals
+  (merges), renames out and `rmdir`, verified after each phase;
+- random operation streams against a model on 512, 1024 and 4096-byte
+  clusters;
+- refused operations leave the image byte-identical; `ENOSPC` leaks nothing;
+- dirty, recovery-required and hibernated volumes are refused and untouched;
+  a clean Windows journal is emptied only at the first write;
+- power cuts at every third write request (and the last) of a mixed
+  sequence, in four loss modes (window kept, dropped, newest dropped, every
+  second dropped): untouched files intact for ntfs-3g, the modified files
+  old or new (never a new size over old data), the dirty flag set, the
+  read-only strict walk passes, the read-write mount refuses;
+- ntfs-3g (libntfs-3g) adds 60 directories to a tree CiukiOS built, and
+  CiukiOS removes half of them again;
+- regression: a negative run length is rejected by the reader.
+
+Round 2 suites: `tests/host/test_ntfs_write_paths.py` (VFS with ntfs-3g
+read-back, read-only fallbacks, power cuts at every write request behind the
+write-back cache, DOS INT 21h, Win32) and the phase-2 tests in
+`tests/host/test_ntfs_rw.py`; see the lane report for the numbers.
+
+## XP-volume write features (phase 2)
+
+Lead decision (same lane): the refusals that blocked ordinary Windows XP
+volumes are removed in the library (`src/kernel/fs/ntfs_ro.c`); the
+`ntfs_rw_*` signatures are unchanged.
+
+### Sources
+
+- ntfs-3g [libntfs-3g/attrlist.c](https://github.com/tuxera/ntfs-3g/blob/edge/libntfs-3g/attrlist.c)
+  and [attrib.c](https://github.com/tuxera/ntfs-3g/blob/edge/libntfs-3g/attrib.c)
+  (`ntfs_attr_record_move_away`, `ntfs_attr_update_mapping_pairs`: extents
+  in extension records, list entries sorted by type, name and lowest VCN,
+  sizes only in the extent at VCN 0, the 72-byte header and compressed size
+  of sparse attributes, allocation of holes on write);
+  [dir.c](https://github.com/tuxera/ntfs-3g/blob/edge/libntfs-3g/dir.c)
+  (`set_dos_name`: a long name whose upper-cased form is the DOS name is one
+  WIN32_AND_DOS name; otherwise a WIN32 + DOS pair);
+  [index.c](https://github.com/tuxera/ntfs-3g/blob/edge/libntfs-3g/index.c)
+  (`ntfs_ibm_add`/`ntfs_ibm_modify`: the $I30 bitmap grows by 8 bytes and
+  may be non-resident).
+- Linux ntfs3 [fs/ntfs3/ntfs.h](https://github.com/torvalds/linux/blob/master/fs/ntfs3/ntfs.h)
+  (`ATTR_LIST_ENTRY`, `ATTRIB` non-resident header with `total_size` for
+  sparse/compressed attributes).
+- Windows 8.3 aliases: the form of `RtlGenerate8dot3Name`
+  ([ReactOS rtl/dos8dot3.c](https://github.com/reactos/reactos/blob/master/sdk/lib/rtl/dos8dot3.c)):
+  up to 6 characters + `~1`..`~4`, then 2 characters + 4 hex digits + `~N`.
+
+### Decisions
+
+1. **Attribute lists are derived data.** `list_build` rebuilds the list
+   from the records themselves (base + listed extension records + new ones),
+   sorted by type, upcased name and lowest VCN; resident in the base when it
+   fits, else non-resident in fresh clusters. When every attribute is back in
+   the base the list is removed.
+2. **Extension records.** A non-resident attribute whose runlist no longer
+   fits (or any one of a file that already has a list) is rewritten as
+   extents in fresh extension records (`nr_commit`/`nr_spill`, one extent per
+   record, base reference with sequence). Crash order: new records (and a new
+   non-resident list) durable, then the base record, then the stale extents
+   are stripped from old records and emptied records freed (`base_store`,
+   `list_cleanup`); clusters are shared by old and new extents and never freed
+   by the cleanup. A base record without room for its list moves a complete
+   non-resident attribute (descriptor, $DATA, index allocation) or, failing
+   that, its largest FILE_NAME to an extension record, as Windows and ntfs-3g
+   do. FILE_NAMEs in extension records (ntfs-3g puts them there) are found by
+   unlink, rename, `names_sync` and the directory-cycle check.
+3. **Sparse files** (flag 0x8000): writes into holes split the sparse run and
+   allocate only the touched clusters, zeroing their unwritten bytes; writes
+   past the end and growth by truncate add holes; the 72-byte header keeps the
+   allocated (compressed) size. Compression unit kept as found (ntfs-3g uses 4).
+4. **$I30 bitmap.** Kept in a workspace buffer wherever it lives (resident in
+   the base, non-resident, resident in an extension record) and written at the
+   directory commit points; a non-resident bitmap grows in place (clusters
+   added when needed); a resident one that no longer fits its record becomes
+   non-resident.
+5. **8.3 aliases** (Windows XP default: on): names that are not valid DOS
+   names (after upper-casing) get a DOS alias in the form above, the first
+   candidate no name of the directory collates with; the checksum is FNV-1a
+   folded to 16 bits (Windows' own checksum values are not reproduced). The
+   alias FILE_NAME is in the record before either index entry. Unlink and
+   rename through either name drop the pair; a DOS alias is not counted as a
+   link.
+6. **Compressed and encrypted data** stay read-only for writing: write and
+   truncate return EROFS (30) before anything is written.
+7. **RUN_MAX** raised from 256 to 1024 fragments per stream (fragmented XP
+   files exceed 256); more is refused with EOPNOTSUPP. The workspace is
+   ~836 KiB (host build) as a result.
+8. **Reader (defect class found by the power-cut tests).** The strict walk
+   tolerated no allocated-but-unreachable $I30 block; a cut between a split's
+   bitmap update and its parent leaves exactly that. The reader now accepts it
+   (every reachable block must still be allocated, padding bits clear); chkdsk
+   frees it. Also fixed: a one-cluster allocation took two clusters
+   (`bitmap_scan`), and reparenting an empty root wrote its 24-byte END entry
+   past the attribute before growing it.
+
+### Verification (phase 2)
+
+`tests/host/test_ntfs_rw.py` now has 20 tests (about 7 minutes, ASan/UBSan);
+`verify()` also checks, record by record, the $MFT bitmap against in-use
+flags, that every in-use extension record is listed by its base and that every
+list entry names an existing attribute. New tests: generated short names (ntfs-3g
+`ntfsls -x` shows them, lookups by short path work, rename/remove through
+either name), sparse writes on a libntfs-3g sparse file (holes kept,
+compressed size equals allocated clusters), runlist spill/append/shrink/
+rename/delete with free space accounted, a libntfs-3g attribute-list file
+written/renamed/deleted, a directory whose index allocation spilled
+(long-named directories filled in turn), a non-resident $I30 bitmap fixture
+grown past 64 blocks, a full directory record whose bitmap moves out,
+compressed data refused with EROFS, and power cuts in four loss modes during a
+runlist spill, an alias rename and a sparse fill. The sparse, spill,
+attribute-list, non-resident bitmap and compressed tests fail on the engine
+before this phase (checked); the short-name test fails on any engine that
+writes no DOS alias.

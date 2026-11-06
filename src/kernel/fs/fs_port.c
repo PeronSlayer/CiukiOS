@@ -177,6 +177,24 @@ void fs_filetime_dos(uint64_t ft,uint16_t *date,uint16_t *time,uint8_t *tenths) 
     *tenths=(uint8_t)(dayseconds%2*100+(ft%10000000u)/100000u);
 }
 
+/* fx-bc-ntfsw: the inverse, local DOS date/time to a UTC FILETIME (NTFS
+ * stores UTC). Zero date means unavailable and maps to 0. */
+uint64_t fs_dos_filetime(uint16_t date,uint16_t time,uint8_t tenths) {
+    if (!date) return 0;
+    unsigned year=1980+(date>>9),month=(date>>5)&15,day=date&31;
+    if (month<1 || month>12 || !day) return 0;
+    static const uint16_t before[]={0,31,59,90,120,151,181,212,243,273,304,334};
+    int64_t days=0;
+    for (unsigned y=1970;y<year;y++) days+=365+(!(y%4) && (y%100 || !(y%400)));
+    days+=before[month-1]+(month>2 && !(year%4) && (year%100 || !(year%400)))+day-1;
+    int64_t seconds=days*86400+(time>>11)*3600+((time>>5)&63)*60+(time&31)*2+tenths/100;
+    if (timezone_offset_at) seconds-=timezone_offset_at(seconds);
+    return (uint64_t)(seconds+11644473600LL)*10000000u+(uint64_t)(tenths%100)*100000u;
+}
+uint64_t fs_filetime_now(void) {
+    uint16_t date,time; uint8_t tenths; fs_timestamp(&date,&time,&tenths);
+    return fs_dos_filetime(date,time,tenths);
+}
 /* Behavioral references, not copied implementation:
  * https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/rtc/rtc-mc146818-lib.c
  * Seconds are sampled BEFORE UIP and checked again AFTER the fields/UIP.

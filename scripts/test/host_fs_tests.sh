@@ -652,6 +652,19 @@ python3 tests/host/fs/kernel_compile.py
 
 }
 host_run_group kernel-compile group_kernel_compile
+# fx-bc-ntfsw: NTFS write engine on mkntfs images, ntfs-3g read-back and
+# power cuts (needs the ntfs-3g tools; skipped by the test when absent).
+group_ntfs_rw() {
+python3 -B -m unittest tests.host.test_ntfs_rw
+
+}
+host_run_group ntfs-rw group_ntfs_rw
+# fx-bc-ntfsw round 2: NTFS writes through the VFS, DOS INT 21h and Win32.
+group_ntfs_write_paths() {
+python3 -B -m unittest tests.host.test_ntfs_write_paths
+
+}
+host_run_group ntfs-write-paths group_ntfs_write_paths
 group_write_in_place() {
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \

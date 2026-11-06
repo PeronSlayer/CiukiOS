@@ -403,6 +403,8 @@ void fs_timestamp(uint16_t *date, uint16_t *time, uint8_t *tenths);
 /* UTC provider FILETIME -> local FAT calendar, saturating outside 1980..2107.
  * A missing (zero) provider time stays unavailable. */
 void fs_filetime_dos(uint64_t, uint16_t *date, uint16_t *time, uint8_t *tenths);
+uint64_t fs_dos_filetime(uint16_t date, uint16_t time, uint8_t tenths);
+uint64_t fs_filetime_now(void); /* fs_timestamp() as a UTC FILETIME */
 /* Read-only MC146818 boundary. begin/end serialize a single sample, never
  * the timeout; read must not acknowledge register C or write CMOS data. */
 struct fs_rtc_ops {

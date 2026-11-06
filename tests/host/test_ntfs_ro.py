@@ -19,6 +19,7 @@ FIX=importlib.util.module_from_spec(SPEC); SPEC.loader.exec_module(FIX)
 
 class Node(C.Structure):
     _fields_=[("reference",C.c_uint64),("size",C.c_uint64),("directory",C.c_uint32),
+              ("attributes",C.c_uint32),
               ("create_time",C.c_uint64),("access_time",C.c_uint64),("write_time",C.c_uint64)]
 class Entry(C.Structure):
     _fields_=[("reference",C.c_uint64),("size",C.c_uint64),("directory",C.c_uint32),
