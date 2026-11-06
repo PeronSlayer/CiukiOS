@@ -250,16 +250,40 @@ static void menu_notice(unsigned mode)
     desk_menu_close(&d); assert(d.focus==foreground);
     wm_end();
 }
+/* This scenario needs a real displayed file: accepted Delete requests validate
+ * their captured identity before opening the confirmation. Other window-model
+ * scenarios keep the shared empty, read-only Desktop fixture. */
+static int confirmation_list(void *ctx, const char *path, unsigned flags, fm_emit emit, void *arg)
+{
+    if (!strcmp(path,DESK_FOLDER)) {
+        struct fm_meta meta={.type=FM_FILE};
+        return emit("delete-me.txt",&meta,arg);
+    }
+    return vfs_list(ctx,path,flags,emit,arg);
+}
+static int confirmation_stat(void *ctx, const char *path, struct fm_meta *meta)
+{
+    if (!strcmp(path,DESK_FOLDER "/delete-me.txt")) {
+        *meta=(struct fm_meta){.type=FM_FILE}; return 0;
+    }
+    return vfs_stat(ctx,path,meta);
+}
 /* A delayed service failure must not answer or replace a user's question. */
 static void confirmation_notice(unsigned mode, int yes)
 {
     wm_begin(mode,1);
+    desk_folder_destroy(&d);
+    struct fm_vfs fs=wm_vfs; fs.list=confirmation_list; fs.stat_path=confirmation_stat;
+    assert(!desk_folder_init(&d,&fs));
     int owner=app_open("files",180,100,12,54)->slot;
-    char *paths[]={"/Documents/Desktop/delete-me.txt"};
+    char *paths[]={DESK_FOLDER "/delete-me.txt"};
     assert(!desk_folder_delete_request(&d,paths,1,0));
     int question=d.focus; uint32_t id=d.clients[question].window_id;
     assert(d.sh.confirm==SH_CONFIRM_DELETE && d.clients[question].owner_id==d.clients[owner].window_id);
     assert(d.sh.folder->pending_count==1);
+    assert(d.sh.folder->pending_items[0].known &&
+           d.sh.folder->pending_items[0].meta.type==FM_FILE &&
+           !strcmp(d.sh.folder->pending_items[0].path,paths[0]));
     char text[320]; snprintf(text,sizeof(text),"%s",d.sh.message_text);
     desk_shell_notice(&d,"Service error","A delayed launch failed.",1);
     desk_shell_notice_dialog(&d,"Restart CiukiOS","A delayed restart request.",DU_DLG_ICON_INFO,2,700,9,NULL);

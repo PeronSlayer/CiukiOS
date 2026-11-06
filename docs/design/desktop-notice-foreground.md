@@ -84,6 +84,19 @@ remain blocking even when later closed. A failed checkpoint in the multi-game
 case remains failed while later games continue. Images predating these close
 records cannot establish successful dismissal and need updated desktop code.
 
+## Delete confirmation fixture (integ26-lowres)
+
+The notice replay must provide an existing desktop file before requesting
+Delete. The Windows 98 Resource Kit, chapter 10, “Managing the Recycle Bin
+to Free Disk Space” (`wrkc10_5.htm`), describes deletion of existing files;
+[Microsoft's SHFILEOPSTRUCT documentation](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/ns-shellapi-shfileopstructa)
+describes the source paths and confirmation flags. Neither establishes a
+requirement to confirm deletion of a nonexistent source. After fx-deskstall,
+capture accepts the replay's path, but `item_validate()` gets `-ENOENT` (-2)
+from its empty VFS. Fix the fixture with a listed file and matching metadata,
+then retain the existing Yes/No and queued-notice assertions. Production
+validation remains appropriate for this case.
+
 ## Activation audit
 
 All production `desk_focus()` callers under `apps/desktop/` are classified
