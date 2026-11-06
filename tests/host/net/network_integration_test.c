@@ -134,8 +134,19 @@ static char remote_bytes[256]="hello";
 static unsigned remote_size=5,remote_opened,remote_closed,remote_mutations,shares_seen,remote_locks;
 static bool remote_exclusive,remote_unlock;static int remote_lock_error;
 static char listed_path[NP_PATH];
+/* "admission": another thread holds the namespace while network handles
+ * are opened and used under a request with a deadline and cancellation. */
+static _Atomic bool admission_hold,admission_held,admission_cancel;
+static uint64_t admission_clock; static unsigned admission_pauses;
+static uint64_t admission_now(void *a) { (void)a; return admission_clock; }
+static void admission_pause(void *a) { (void)a; admission_clock+=1000; admission_pauses++; sched_yield(); }
+static bool admission_cancelled(void *a) { (void)a; return admission_cancel; }
+static void *admission_holder(void *a)
+{ (void)a; CHECK(!pthread_mutex_lock(&vfs.lock)); admission_held=true; while(admission_hold) sched_yield();
+  admission_held=false; CHECK(!pthread_mutex_unlock(&vfs.lock)); return 0; }
 static void unlocked(void)
-{ CHECK(!pthread_mutex_trylock(&vfs.lock)); CHECK(!pthread_mutex_unlock(&vfs.lock)); }
+{ if(admission_held) return; /* the test thread holds it on purpose */
+  CHECK(!pthread_mutex_trylock(&vfs.lock)); CHECK(!pthread_mutex_unlock(&vfs.lock)); }
 static int remote_accepts(const char *p) { return p[0]=='\\' && p[1]=='\\'; }
 static int remote_connect(void *ctx,const struct np_mapping *m,const char *password,void **out)
 { unlocked(); CHECK(strstr(m->target,"server") && !strcmp(password,"")); *out=ctx; return 0; }
@@ -211,6 +222,28 @@ int main(int argc,char **argv)
             int64_t at;CHECK(locked_seek(file_fd(client,dir),0,SEEK_SET,&at)==-ENOTCONN);
             vfs_lock(&vfs,0);CHECK(file_description_authorize_locked(file_fd(client,dir),POLICY_READ)==-ENOTCONN);vfs_unlock(&vfs);
             CHECK(!file_close(client,dir));
+        } else if(!strcmp(argv[1],"admission")) {
+            /* Network open and handle I/O take the namespace through the
+             * request's admission: bounded by its deadline, cancellable, the
+             * refused open closes its remote handle. Before the fix both
+             * blocked in vfs_lock until the holder let go (never here). */
+            struct vfs_table *table=calloc(1,sizeof(*table));CHECK(table);CHECK(!vfs_table_init_subject(&vfs,table,2,client->subject));
+            int h=vfs_open(table,"Z:\\file",VFS_READ,VFS_DENY_NONE,0);CHECK(h>=0);
+            struct vfs_request request={.deadline=admission_clock+50000,.now=admission_now,.pause=admission_pause,.cancelled=admission_cancelled};
+            admission_hold=true;pthread_t holder;CHECK(!pthread_create(&holder,0,admission_holder,0));while(!admission_held)sched_yield();
+            table->request=&request;
+            unsigned opened=remote_opened,closed=remote_closed;uint8_t byte;size_t done=7;
+            CHECK(vfs_open(table,"Z:\\file",VFS_READ,VFS_DENY_NONE,0)==-VFS_ETIMEOUT);
+            CHECK(remote_opened==opened+1 && remote_closed==closed+1 && admission_pauses>=50);
+            request.deadline=admission_clock+50000;unsigned paused=admission_pauses;
+            CHECK(vfs_read(table,h,&byte,1,&done)==-VFS_ETIMEOUT && admission_pauses>=paused+50);
+            request.deadline=admission_clock+50000;admission_cancel=true;paused=admission_pauses;
+            CHECK(vfs_open(table,"Z:\\file",VFS_READ,VFS_DENY_NONE,0)==-VFS_ECANCELLED && remote_closed==closed+2);
+            CHECK(vfs_read(table,h,&byte,1,&done)==-VFS_ECANCELLED && admission_pauses==paused);
+            admission_cancel=false;admission_hold=false;CHECK(!pthread_join(holder,0));table->request=0;
+            done=0;CHECK(!vfs_read(table,h,&byte,1,&done));
+            CHECK(!vfs_close(table,h));vfs_table_destroy(table);free(table);
+            puts("PASS network admission: open and handle I/O behind a held namespace end at the request deadline or on cancellation; refused opens close the remote handle");
         } else if(!strcmp(argv[1],"relative-searches")) {
             struct vfs_table *table=calloc(1,sizeof(*table));CHECK(table);
             CHECK(!vfs_table_init_subject(&vfs,table,2,client->subject));

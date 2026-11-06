@@ -98,18 +98,24 @@ static int vn_open(struct vfs_table *t,const char *p,unsigned flags,unsigned den
             else if(!e) e=np_open(t->vfs->network,id,name,mode,&f->info);
             if(e>0) {
                 f->token=e;
-                vfs_lock(t->vfs,0); int h=handle_free(t); struct vfs_description *d=0; struct vfs_node *node=0;
-                for(unsigned i=0;i<VFS_DESCRIPTIONS;i++) if(!t->vfs->descriptions[i].refs) { d=&t->vfs->descriptions[i]; break; }
-                for(unsigned i=0;i<VFS_NODES;i++) if(!t->vfs->nodes[i].refs) { node=&t->vfs->nodes[i]; break; }
-                e=h<0 ? h : !d || !node ? -FS_EMFILE : 0;
+                /* Publish the handle through the request's bounded, cancellable
+                 * admission (as vn_handle and handle_lock); a refused admission
+                 * closes the remote handle and is the open's result. */
+                e=vfs_admit(t->vfs,0,t->request);
                 if(!e) {
-                    memset(d,0,sizeof(*d)); memset(node,0,sizeof(*node)); node->refs=1; node->drive=t->drive;
-                    node->generation=t->vfs->generation[node->drive]; vn_entry(&f->info,&node->entry);
-                    d->network=f; d->node=node; d->refs=1; d->access=flags&3; d->deny=deny;
-                    t->handles[h]=d; if(status) *status=flags&VFS_TRUNCATE ? 3 : flags&VFS_CREATE ? 2 : 1;
-                    e=h; f=0;
+                    int h=handle_free(t); struct vfs_description *d=0; struct vfs_node *node=0;
+                    for(unsigned i=0;i<VFS_DESCRIPTIONS;i++) if(!t->vfs->descriptions[i].refs) { d=&t->vfs->descriptions[i]; break; }
+                    for(unsigned i=0;i<VFS_NODES;i++) if(!t->vfs->nodes[i].refs) { node=&t->vfs->nodes[i]; break; }
+                    e=h<0 ? h : !d || !node ? -FS_EMFILE : 0;
+                    if(!e) {
+                        memset(d,0,sizeof(*d)); memset(node,0,sizeof(*node)); node->refs=1; node->drive=t->drive;
+                        node->generation=t->vfs->generation[node->drive]; vn_entry(&f->info,&node->entry);
+                        d->network=f; d->node=node; d->refs=1; d->access=flags&3; d->deny=deny;
+                        t->handles[h]=d; if(status) *status=flags&VFS_TRUNCATE ? 3 : flags&VFS_CREATE ? 2 : 1;
+                        e=h; f=0;
+                    }
+                    vfs_unlock(t->vfs);
                 }
-                vfs_unlock(t->vfs);
                 if(f) (void)np_close(t->vfs->network,id,f->token);
             }
             fs_contig_free(f,sizeof(*f));
