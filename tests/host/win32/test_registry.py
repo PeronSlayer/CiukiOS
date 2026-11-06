@@ -53,7 +53,10 @@ class RegistryTests(unittest.TestCase):
         (cls.out/'kwaj3.bin').write_bytes(b'KWAJ\x88\xf0\x27\xd1'+struct.pack('<HHHI',3,18,1,5)+payload)
 
     def execute(self,mode,*args):
-        p=subprocess.run([str(self.program),mode,*map(str,args)],capture_output=True,text=True,env=self.env,timeout=180)
+        # REGISTRY_EXHAUSTIVE=1: the faults case cuts every hive byte instead of
+        # sampling the body interior (about 26 minutes under ASan).
+        exhaustive=mode=='faults' and self.env.get('REGISTRY_EXHAUSTIVE')=='1'
+        p=subprocess.run([str(self.program),mode,*map(str,args)],capture_output=True,text=True,env=self.env,timeout=3600 if exhaustive else 180)
         self.assertEqual(p.returncode,0,p.stdout+p.stderr)
         self.assertIn('PASS',p.stdout)
         print(p.stdout,end='')

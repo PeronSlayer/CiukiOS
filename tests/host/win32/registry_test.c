@@ -217,8 +217,11 @@ static void faults(void)
      * pessimistic model. Since fx-bc-ax seeds the Wine 10.0 WSH classes the
      * SYSTEM hive is about 100 KiB and each cut reloads it, so the interior
      * of the body (one checksum class) is sampled on a prime stride instead
-     * of byte by byte (about 26 minutes under ASan otherwise). */
-    const size_t edge=1024,stride=211;
+     * of byte by byte (about 26 minutes under ASan otherwise).
+     * REGISTRY_EXHAUSTIVE=1 restores every cut (test_registry.py then
+     * allows the faults case 3600 s). */
+    const char *exhaustive=getenv("REGISTRY_EXHAUSTIVE");
+    const size_t edge=1024,stride=exhaustive && !strcmp(exhaustive,"1") ? 1 : 211;
     for(size_t cut=0;cut<=bytes;cut+=(cut>=edge && cut+edge<bytes)?stride:1){
         struct disk d;clone(&d,&base);start(&s,&d);k=create(&s,"Recovery");CHECK(!rpc(&s,10,W32R_SET,k,"","value",3,"new",3,0));
         CHECK(!wr_directory_commit(&s,1));d.event=0;d.fail=1;d.cut=cut;CHECK(wr_flush(&s)==1016);CHECK(s.hive[0].dirty);wr_destroy(&s);d.fail=0;start(&s,&d);
@@ -237,7 +240,7 @@ static void faults(void)
         start(&s,&d);k=create(&s,"Recovery");CHECK(!get(&s,k,"value")&&!memcmp(result+40,"old",3));CHECK(d.logs);wr_destroy(&s);clear(&d);
     }
     clear(&committed);
-    clear(&base);printf("fault byte positions=%zu\n",bytes+1);
+    clear(&base);printf("fault byte positions=%zu stride=%zu\n",bytes+1,stride);
 }
 static void lifecycle(void)
 {
