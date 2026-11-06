@@ -1,5 +1,42 @@
 # P5 patches
 
+## fx-bc-d3d candidate patches
+
+The optional `--d3d-build` recipe applies the existing upper-DLL patches,
+then `0019-direct3d-msvcrt.patch`, `0020-direct3d-c99-math.patch` and
+`0021-direct3d-win98-display.patch` and `0022-ciuki-fixed-function-gl.patch` to a
+fresh pinned Wine 10.0 extraction. They select the system MSVCRT ABI in
+WineD3D/D3D8/D3D9/DirectDraw and the bundled VKD3D and math libraries;
+WineD3D array growth uses its known logical capacity to zero the new tail
+after `realloc`. The math archive contains only the upstream C99
+min/max/log2 float/double units and their data/error helpers, avoiding
+overrides of existing MSVCRT functions. No GL admission checks, shader
+algorithms or rendering paths are removed. Wine and musl notices remain
+unchanged. `scripts/win32/wine_d3d.py` checks archive symbols with llvm-nm.
+Patch 0021 adapts adapter identity/output enumeration to the real Windows
+98 style single-display USER path, without NT WDDM objects or an NT LUID
+allocator. The DXGI-only exclusive ownership API refuses support. D3D7/8/9
+fullscreen changes retain the real USER presenter lease. Downloaded
+backbuffers use GDI StretchDIBits with their true masks and row pitch.
+Texture GetDC/ReleaseDC uses CiukiOS's implemented DC-from-memory functions,
+which alias caller-owned storage; these two imports remain intentional.
+Patch 0022 adds a separate GL 1.1 fixed-function WineD3D adapter using the
+existing CPU resource, device and command-stream machinery, real WGL draws,
+CPU-owned D16/color transfers and GDI presentation. It implements samplers,
+texture views/uploads and front-buffer notifications; DirectDraw Z surfaces
+no longer require texture sampling unless requested. Shader versions remain
+zero, and unsupported formats/features are not advertised. Native host
+review regressions cover asymmetric XYZ/XYZRHW projection and winding,
+integer pixel centres, render-to-texture and scissor draw/clear. Alpha
+textures are sampleable but cannot be render targets on the XRGB drawable;
+sampled textures require power-of-two dimensions. All fog capability families
+are cleared, unsupported fog/lighting/stage combinations fail ValidateDevice,
+and factor-only stages run without a bound texture.
+Native host fixtures execute the actual Wine wrappers and renderer with software GL and
+the qualified Savage model. PE32 and physical qualification remain separate.
+These are runtime candidates, excluded from the qualified builtin
+store; see `docs/validation/fx-bc-d3d.md` for the missing runtime gates.
+
 No patch is applied to a Wine tree by the P5 recipe. The codec implementations
 are maintained as normal source in `sdk/win32/codecs/`; they do not masquerade
 as unmodified Wine DLLs. Interface metadata in `codecs/` is unmodified.

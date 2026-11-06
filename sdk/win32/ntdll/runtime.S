@@ -23,6 +23,10 @@ SYM(_allrem):
 .globl SYM(_aulldiv)
 SYM(_aulldiv):
     movl $2,%ecx
+    jmp 1f
+.globl SYM(_aullrem)
+SYM(_aullrem):
+    movl $3,%ecx
 1:
     movl 12(%esp),%eax
     orl 16(%esp),%eax

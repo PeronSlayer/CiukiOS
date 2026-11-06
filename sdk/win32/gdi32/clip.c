@@ -1,5 +1,10 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "internal.h"
+#ifdef W32_HOST_MODEL
+extern DWORD W32API GetVersion(void) __attribute__((weak));
+#else
+__declspec(dllimport) DWORD W32API GetVersion(void);
+#endif
 int gdi_visible(void *opaque, int x, int y) {
   struct dc *d = opaque;
   struct w32_dib *s = gdi_target(d);
@@ -177,6 +182,46 @@ int W32API GetClipRgn(HDC h, HRGN region) {
                  gdi_region_shift(&r->u.region, -d->origin.x, -d->origin.y)
              ? 1
              : -1;
+}
+int W32API GetRandomRgn(HDC h, HRGN region, int kind) {
+  GDI_GUARD;
+  struct dc *d = gdi_dc(h);
+  struct object *r = gdi_object(region, GDI_REGION);
+  if (!d || !r || kind < 1 || kind > 4) return -1;
+  struct region out = {0};
+  if (kind == 1) {
+    if (!d->s.has_clip) return 0;
+    if (!gdi_region_copy(&out, &d->s.clip)) return -1;
+  } else if (kind == 2) {
+    /* No separate meta region has been installed in this DC. */
+    return 0;
+  } else if (kind == 3) {
+    if (!d->s.has_clip) return 0;
+    if (!gdi_region_copy(&out, &d->s.clip)) return -1;
+  } else {
+    /* SYSRGN is the visible window region, independent of the selected
+     * application clip. Win9x returns DC device coordinates; NT returns
+     * screen coordinates (Wine 10.0 ddraw/clipper.c). Match the version
+     * shim as well, so the clipper never adds the screen origin twice. */
+    DWORD version = 0x80000000u;
+#ifdef W32_HOST_MODEL
+    if (GetVersion) version = GetVersion();
+#else
+    version = GetVersion();
+#endif
+    POINT origin = version & 0x80000000u ? (POINT){0, 0} : d->screen_origin;
+    struct w32_dib *s = gdi_target(d);
+    if (!s || !gdi_region_add(&out, (RECT){0, 0, (LONG)s->width, (LONG)s->height}) ||
+        (d->has_visible && !gdi_region_combine(&out, &out, &d->visible, RGN_AND)) ||
+        (d->has_shape && !gdi_region_combine(&out, &out, &d->shape, RGN_AND)) ||
+        !gdi_region_shift(&out, origin.x - d->origin.x, origin.y - d->origin.y)) {
+      gdi_region_free(&out);
+      return -1;
+    }
+  }
+  gdi_region_free(&r->u.region);
+  r->u.region = out;
+  return 1;
 }
 BOOL W32API PtVisible(HDC h, int x, int y) {
   GDI_GUARD;

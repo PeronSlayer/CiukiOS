@@ -177,7 +177,9 @@ class User32Tests(unittest.TestCase):
         self.assertTrue({row['name'] for row in record['exports']}<=exports)
         self.assertTrue(set(record['unicode_stubs'])<=exports)
         self.assertTrue({'GetMessageA','SendMessageA','BeginPaint','CiukiUserSetGdi','w32_user_display_lease',
-            'w32_user_display_release','w32_user_display_poll','w32_user_display_clip','w32_user_thread_cleanup','w32_user_thread_exit'}<=exports)
+            'w32_user_display_release','w32_user_display_poll','w32_user_display_clip','w32_user_thread_cleanup','w32_user_thread_exit',
+            'ChangeDisplaySettingsW','ChangeDisplaySettingsExW','EnumDisplayDevicesW',
+            'EnumDisplaySettingsW','EnumDisplaySettingsExW','EnumDisplayMonitors'}<=exports)
         # Amendment 1 item 3: USER and kernel32 (advapi32: test_registry) share
         # one service endpoint through ntdll's w32_server_exchange, which holds
         # FastPebLock across the whole BEGIN/WRITE/READ transaction.
@@ -189,7 +191,12 @@ class User32Tests(unittest.TestCase):
         source=(out/'user32-objects/remainder.c').read_text()
         self.assertNotIn('__builtin_trap',source)
         self.assertIn('SetLastError(120)',source)
-        self.assertIn('return (uintptr_t)-1;',source)
+        # Display settings are real implementations now. The opt-in
+        # Unicode-refusal shim must still use their minus-one failure ABI.
+        wide=(out/'user32-objects/user32-wide.c').read_text()
+        for name in ('ChangeDisplaySettingsW','ChangeDisplaySettingsExW'):
+            self.assertEqual(user32.failure_return(name),'(uintptr_t)-1')
+            self.assertIn('"'+name+'",4)',wide)
         spec=user32.inventory()
         self.assertEqual(spec['GetMessageW'],('stdcall',16))
         self.assertEqual(spec['wsprintfA'],('varargs',8))
@@ -200,7 +207,7 @@ class User32Tests(unittest.TestCase):
         # Menu APIs are implemented by f5-10C; WaitForInputIdle, GetMessageW
         # and the DDEML by f5-20B. The remaining typed refusals.
         # (fx-hlrun implements ExcludeUpdateRgn.)
-        targets={'ChangeDisplaySettingsW':-1,'RegisterHotKey':0}
+        targets={'RegisterHotKey':0}
         definition=(out/'user32.def').read_text()
         declarations=[];calls=[]
         for i,(name,value) in enumerate(targets.items()):

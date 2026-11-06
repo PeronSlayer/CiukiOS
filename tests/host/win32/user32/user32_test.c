@@ -2510,6 +2510,18 @@ static void test_input_idle(void) {
   ui_kernel_child_wait(0, 0);
   puts("TRACE fx-q3hang input idle: no-queue GUI fails immediately, busy timeout, pending input, first idle latch, invalid/console, USER lock released");
 }
+extern BOOL W32API EnumDisplayMonitors(HDC, const RECT *,
+                                      BOOL (W32API *)(HANDLE, HDC, RECT *, LPARAM), LPARAM);
+extern HANDLE W32API MonitorFromPoint(POINT, DWORD);
+static UINT monitor_calls;
+static HDC monitor_dc;
+static RECT monitor_rect;
+static BOOL W32API monitor_callback(HANDLE monitor, HDC dc, RECT *r, LPARAM keep) {
+  CHECK(monitor == MonitorFromPoint((POINT){0, 0}, 1) && dc == monitor_dc &&
+        EqualRect(r, &monitor_rect));
+  monitor_calls++;
+  return (BOOL)keep;
+}
 static void test_quake3(void) {
   BOOL saved = host_modules;
   host_modules = 1;
@@ -2517,6 +2529,59 @@ static void test_quake3(void) {
   DWORD mode[3], caps[3];
   CHECK(w32_user_display_caps(caps) && caps[0] == 800 && caps[1] == 600 && caps[2] == 32);
   CHECK(ChangeDisplaySettingsA(0, 0) == 0 && !w32_user_display_mode(mode));
+  monitor_calls = 0; monitor_dc = 0; monitor_rect = (RECT){0, 0, 800, 600};
+  CHECK(EnumDisplayMonitors(0, 0, monitor_callback, 1) && monitor_calls == 1);
+  CHECK(!EnumDisplayMonitors(0, 0, monitor_callback, 0) && monitor_calls == 2);
+  monitor_rect = (RECT){4, 7, 19, 23};
+  CHECK(EnumDisplayMonitors(0, &monitor_rect, monitor_callback, 1) && monitor_calls == 3);
+  RECT outside = {900, 0, 950, 40};
+  CHECK(EnumDisplayMonitors(0, &outside, monitor_callback, 1) && monitor_calls == 3);
+  CHECK(!EnumDisplayMonitors(0, 0, 0, 1) && GetLastError() == 87);
+  {
+    extern BOOL W32API EnumDisplayDevicesW(const WCHAR *, DWORD, void *, DWORD);
+    extern BOOL W32API EnumDisplaySettingsExW(const WCHAR *, DWORD, void *, DWORD);
+    extern LONG W32API ChangeDisplaySettingsExW(const WCHAR *, void *, HWND, DWORD, void *);
+    WCHAR name[32] = {'\\','\\','.','\\','D','I','S','P','L','A','Y','1',0};
+    uint8_t dd[844], wide[224];
+    memset(dd, 0x55, sizeof(dd)); w32_put32(dd, 840);
+    CHECK(EnumDisplayDevicesW(0, 0, dd, 0) && w32_u32(dd + 324) == 5 && dd[840] == 0x55);
+    CHECK(w32_u16(dd + 4) == '\\' && !w32_u16(dd + 28));
+    CHECK(!EnumDisplayDevicesW(0, 1, dd, 0));
+    CHECK(EnumDisplayDevicesW(name, 0, dd, 0) && w32_u32(dd + 324) == 3);
+    w32_put32(dd, 839); CHECK(!EnumDisplayDevicesW(0, 0, dd, 0) && GetLastError() == 87);
+    w32_put32(dd, 840); CHECK(!EnumDisplayDevicesW(0, 0, dd, 2) && GetLastError() == 87);
+    CHECK(!EnumDisplayDevicesW(0, 0, dd, 1) && GetLastError() == 50);
+    memset(wide, 0x55, sizeof(wide)); w32_put16(wide + 68, 220);
+    CHECK(EnumDisplaySettingsExW(name, 0xffffffffu, wide, 0));
+    CHECK(w32_u32(wide + 168) == 32 && w32_u32(wide + 172) == 800 &&
+          w32_u32(wide + 176) == 600 && w32_u32(wide + 184) == 60 && wide[188] == 0x55);
+    CHECK(w32_u16(wide) == 'D' && !w32_u32(wide + 76) && !w32_u32(wide + 80) &&
+          !w32_u32(wide + 84) && (w32_u32(wide + 72) & 0x20));
+    for (DWORD i = 0; i < 21; i++) {
+      CHECK(EnumDisplaySettingsExW(name, i, wide, 0));
+      CHECK(ChangeDisplaySettingsExW(name, wide, 0, 2, 0) == 0);
+    }
+    CHECK(!EnumDisplaySettingsExW(name, 21, wide, 0));
+    w32_put32(wide + 172, 640); w32_put32(wide + 176, 480);
+    CHECK(ChangeDisplaySettingsExW(name, wide, 0, 4, 0) == 0);
+    CHECK(w32_user_display_mode(mode) && mode[0] == 640 && mode[1] == 480);
+    CHECK(EnumDisplaySettingsExW(name, 0xffffffffu, wide, 0) && w32_u32(wide + 172) == 640);
+    CHECK(EnumDisplaySettingsExW(name, 0xfffffffeu, wide, 0) && w32_u32(wide + 172) == 800);
+    CHECK(ChangeDisplaySettingsExW(name, 0, 0, 0, 0) == 0 && !w32_user_display_mode(mode));
+    name[11] = '2';
+    CHECK(!EnumDisplaySettingsExW(name, 0, wide, 0) && GetLastError() == 87);
+    CHECK(ChangeDisplaySettingsExW(name, 0, 0, 0, 0) == -5);
+    CHECK(ChangeDisplaySettingsExW(0, wide, (HWND)1, 0, 0) == -5);
+    CHECK(ChangeDisplaySettingsExW(0, wide, 0, 0, wide) == -5);
+    w32_put32(wide + 76, 1);
+    CHECK(ChangeDisplaySettingsExW(0, wide, 0, 2, 0) == -2);
+    w32_put32(wide + 76, 0); w32_put32(wide + 72, w32_u32(wide + 72) | 0x80u);
+    w32_put32(wide + 84, 1);
+    CHECK(ChangeDisplaySettingsExW(0, wide, 0, 2, 0) == -2);
+    w32_put16(wide + 68, 72);
+    CHECK(ChangeDisplaySettingsExW(0, wide, 0, 4, 0) == -5);
+    puts("TRACE D3D Unicode display enumeration and mode leases");
+  }
   /* Quake III GLW_SetMode: dmSize = sizeof(DEVMODE) (148), width and height. */
   q3_devmode(dm, 148, 0x80000 | 0x100000, 640, 480, 0);
   CHECK(ChangeDisplaySettingsA(dm, 2 /* CDS_TEST */) == 0 && !w32_user_display_mode(mode));
@@ -3783,6 +3848,9 @@ static void test_production_gdi(void) {
         0xc0c0c0);
   HDC first_dc=GetDC(windows[0]), simultaneous_dc=GetDC(windows[0]);
   CHECK(first_dc && simultaneous_dc);
+  monitor_calls = 0; monitor_dc = first_dc; monitor_rect = (RECT){1, 1, 2, 2};
+  CHECK(EnumDisplayMonitors(first_dc, &monitor_rect, monitor_callback, 1) && monitor_calls == 1);
+  monitor_dc = 0;
   CHECK(!host_pixel_format(U32_PTR(first_dc),0));
   CHECK(host_pixel_format(U32_PTR(first_dc),1));
   CHECK(host_pixel_format(U32_PTR(simultaneous_dc),0)==1);

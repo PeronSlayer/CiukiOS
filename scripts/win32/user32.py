@@ -15,7 +15,8 @@ ROOT = Path(__file__).resolve().parents[2]
 MINUS_ONE_FAILURES = {
     'ImmGetCompositionStringW',
     'GetMessageW', 'VkKeyScanW', 'VkKeyScanExW', 'DialogBoxParamA', 'DialogBoxIndirectParamA',
-    'ChangeDisplaySettingsA', 'ChangeDisplaySettingsW', 'WaitForInputIdle', 'GetMenuState',
+    'ChangeDisplaySettingsA', 'ChangeDisplaySettingsW', 'ChangeDisplaySettingsExW',
+    'WaitForInputIdle', 'GetMenuState',
     'GetMenuItemCount', 'GetMenuItemID', 'CheckMenuItem', 'EnableMenuItem',
 }
 

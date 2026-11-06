@@ -8,6 +8,9 @@ EXPORTS
     RtlEnterCriticalSection
     RtlLeaveCriticalSection
     RtlTryEnterCriticalSection
+    RtlIsCriticalSectionLockedByThread
+    NtDelayExecution
+    NtWaitForSingleObject
     RtlCreateHeap
     RtlDestroyHeap
     RtlAllocateHeap
@@ -121,5 +124,6 @@ EXPORTS
     _vsnwprintf
     _allrem
     _aulldiv
+    _aullrem
     _chkstk
     w32_registry_forget

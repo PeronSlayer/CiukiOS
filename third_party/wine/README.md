@@ -1,5 +1,16 @@
 # Wine provenance for CiukiOS
 
+The `fx-bc-d3d` candidate recipe shares the offline upper-DLL build pipeline
+for WineD3D, D3D8, D3D9 and Wine DirectDraw, including its D3D1–7 devices.
+Run `scripts/win32/build-wine-dlls.sh --d3d-build`, then `--d3d-audit` and
+`--d3d-fixtures`. Additional patches 0019–0022, their rationale and the
+retained musl notices are listed in PATCHES.md. Candidates do not enter an
+image and do not replace CiukiOS DirectDraw. Their build/audit evidence
+and remaining PE32/physical qualification gates are in `docs/validation/fx-bc-d3d.md`.
+The bundled VKD3D authors and licence are retained verbatim in
+`vkd3d-AUTHORS.txt` and `vkd3d-COPYING.txt`; its original per-file notices
+remain in the pinned archive. The bundled math notice is `musl-COPYRIGHT.txt`.
+
 Wine 10.0, tag `wine-10.0`, commit
 `b073859675060c9211fcbccfd90e4e87520dc2c2`.
 Upstream: https://gitlab.winehq.org/wine/wine/-/tree/wine-10.0

@@ -290,6 +290,12 @@ class Kernel32Files(unittest.TestCase):
             *[nt+n+'.c' for n in ('native','registry','strings','path','divide')]],'PASS ntdll upper checks=',extra=('-pthread',))
         self.assertIn('PASS ntdll upper NT registry paths access rights dispositions close routing',out)
 
+    def test_d3d_condition_variables(self):
+        out=self._host('d3d-condition',['tests/host/win32/d3d/condition.c',
+            'sdk/win32/kernel32/condition.c','sdk/win32/ntdll/critical.c'],
+            'PASS D3D condition variables:',extra=('-pthread',))
+        self.assertIn('no leaked events',out)
+
     def test_f5_15c_ntdll_vsnprintf_wine_semantics(self):
         """f5-15C lead decision: ntdll!_vsnprintf/_vsnwprintf implemented with
         Wine 10.0 dlls/ntdll/printf.h semantics instead of a W21 stub."""
@@ -311,6 +317,7 @@ class Kernel32Files(unittest.TestCase):
                'extern int64_t __attribute__((stdcall)) _alldiv(int64_t,int64_t);',
                'extern int64_t __attribute__((stdcall)) _allrem(int64_t,int64_t);',
                'extern uint64_t __attribute__((stdcall)) _aulldiv(uint64_t,uint64_t);',
+               'extern uint64_t __attribute__((stdcall)) _aullrem(uint64_t,uint64_t);',
                'int check(void){volatile int64_t a,b;volatile uint64_t u,v;']
         for a,b in cases:
             q,r=trunc(a,b)
@@ -319,7 +326,8 @@ class Kernel32Files(unittest.TestCase):
                          f'if((uint64_t)_alldiv(a,b)!=0x{wrap(q):x}ull)return 1;'
                          f'if((uint64_t)_allrem(a,b)!=0x{wrap(r):x}ull)return 2;'
                          f'u=0x{wrap(a):x}ull;v=0x{wrap(b):x}ull;'
-                         f'if(_aulldiv(u,v)!=0x{wrap(a)//wrap(b):x}ull)return 3;')
+                         f'if(_aulldiv(u,v)!=0x{wrap(a)//wrap(b):x}ull)return 3;'
+                         f'if(_aullrem(u,v)!=0x{wrap(a)%wrap(b):x}ull)return 4;')
         lines.append('return 0;}')
         driver=out/'helpers.c';driver.write_text('\n'.join(lines)+'\n')
         start=out/'helpers-start.S'

@@ -898,6 +898,27 @@ resolved (implemented, or stubbed with a W21 record) before the F5 gate.
 | P7 network (F6) | `wsock32`, `ws2_32`, `dplayx`, `dpwsockx` | F6 sockets; IPX under Q13 | f5-18 |
 | P8 3D (F7) | `d3dim`/`d3dim700` behind `ddraw`, `d3d8`, `opengl32`, `glu32` | F7 Mesa/DRM contract | F7 |
 
+**fx-bc-big amendment:** Direct3D through WineD3D is now required for the
+1.0 beta. `docs/validation/fx-bc-d3d.md` records the pinned Wine 10.0
+candidate recipe and D3D7/8/9 rendering gates. Round 2 implements the display,
+clip, memory DC and synchronization dependencies and the Windows 98 Wine
+display adaptation. Round 3 supplies a separate GL 1.1 fixed-function
+adapter with truthful zero shader versions, one texture stage and D16.
+The review fix requires power-of-two sampled textures and refuses alpha
+render targets, retaining alpha formats for sampling. XYZ and XYZRHW share
+the D3D viewport mapping and winding, including render-to-texture; regressions
+also cover integer pixel centres, scissor draw/clear and texture-factor stages
+without a texture. Fog/lighting remain unadvertised and unsupported fixed-function
+combinations fail ValidateDevice.
+Native host C executes the real Wine D3D7/8/9 COM/device/draw/present paths on
+CiukiOS software GL and the qualified Savage model, with exact backbuffer
+and GDI-client checksums and actual Savage draw/MMIO deltas; D3D8/9 Reset
+and managed retention pass. The modern GLSL adapter remains intact. PE32
+execution, integrated display and physical/original-title qualification remain open. A PE build does not waive the device/draw/present
+gates or qualify a title. Until those gates pass, the existing builtin
+keeps the following refusal behaviour; unqualified Wine DirectDraw does
+not replace it.
+
 **[F5]** Before P8, `ddraw`'s `QueryInterface` for any `IDirect3D*`
 interface MUST return `E_NOINTERFACE`, `Direct3DCreate8` MUST return NULL,
 and `opengl32` MUST exist and fail `ChoosePixelFormat` for accelerated

@@ -1,7 +1,26 @@
 # DirectX audio and game controllers
 
-Scope: fx-dsound3d, MM-10. Direct3D remains outside the 1.0 beta; OpenGL
-is the beta 3D API. This note extends the reduced 3D/capture/input scope of
+Scope: fx-dsound3d and fx-bc-d3d, MM-10. The owner's `fx-bc-big` decision
+moves Direct3D through wined3d into the 1.0 beta. Pinned Wine 10.0 now has a
+separate GL 1.1 fixed-function adapter over CiukiOS opengl32, retaining the
+modern GLSL adapter and its requirements. Real Wine D3D7/8/9 COM devices,
+texture/Z/indexed draws and GDI presentation pass as native host C on software
+GL and the qualified Savage model; all RGB checksums are `065cc9c5`. The
+Savage fixtures require actual draw/MMIO deltas. D3D8/9 also pass Reset,
+managed-resource retention and shader-capability rejection. Shader versions
+are zero; one fixed-function stage and D16 are supported. Review regressions
+cover asymmetric XYZ/XYZRHW viewport mapping, both windings, integer pixel
+centres, render-to-texture sampling and scissor draw/clear. Sampled textures
+require power-of-two dimensions. Alpha-bearing textures remain sampleable,
+but alpha render targets are refused because the GL drawable is XRGB.
+Fog and lighting are unadvertised; ValidateDevice rejects their use and
+unsupported stage combinations. The game-path
+coverage table and primary sources are in [Direct3D validation](../validation/fx-bc-d3d.md).
+Round 2 supplies display, clipping, memory DC and synchronization dependencies.
+PE32 execution remains a separate sandbox-blocked gate; native C does not
+qualify its ABI or physical scanout. Candidates remain excluded from the
+qualified store until the lead completes those gates and original-title checks.
+This note also extends the 3D/capture/input scope of
 f5-12A and the Win32 personality contract for the interfaces below.
 
 ## Research and implementation decisions

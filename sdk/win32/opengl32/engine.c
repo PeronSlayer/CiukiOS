@@ -282,12 +282,16 @@ int gl_record(struct gl_context *c, unsigned id, const union gl_arg *a) {
       pointer = 6;
     }
     int b = gl_pixel_bytes(f, type);
+    if (id == ID_glDrawPixels && f == GL_DEPTH_COMPONENT)
+      b = type == GL_UNSIGNED_SHORT ? 2 :
+          type == GL_UNSIGNED_INT || type == GL_FLOAT ? 4 : -1;
     if (w < 0 || h < 0 || w > 2048 || h > 2048 || b <= 0) {
       gl_error(c, GL_INVALID_VALUE);
       return 1;
     }
-    uint64_t n = (uint64_t)gl_pixel_stride(c->unpack[1] ? c->unpack[1] : w, f,
-                                           type, c->unpack[0]) *
+    unsigned pitch = ((unsigned)(c->unpack[1] ? c->unpack[1] : w) * b + c->unpack[0] - 1)
+        & ~(unsigned)(c->unpack[0] - 1);
+    uint64_t n = (uint64_t)pitch *
                      (h ? h - 1 + c->unpack[2] : 0) +
                  (uint64_t)(c->unpack[3] + w) * b;
     if (n > 16 * 1024 * 1024) {

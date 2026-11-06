@@ -309,6 +309,36 @@ static BOOL monitor_info(HANDLE m, void *out, BOOL wide) {
 }
 BOOL W32API GetMonitorInfoA(HANDLE m, void *out) { return monitor_info(m, out, 0); }
 BOOL W32API GetMonitorInfoW(HANDLE m, void *out) { return monitor_info(m, out, 1); }
+BOOL W32API EnumDisplayMonitors(HDC dc, const RECT *clip,
+                                BOOL (W32API *callback)(HANDLE, HDC, RECT *, LPARAM), LPARAM data) {
+  U32_GUARD;
+  if (!callback) return u32_fail(87);
+  RECT r = screen();
+  if (dc) {
+    /* GetClipBox returns logical coordinates; the callback for a DC uses
+     * that same coordinate space (Microsoft EnumDisplayMonitors). */
+    RECT visible;
+    HANDLE gdi = GetModuleHandleA("gdi32.dll");
+    int (W32API *clip_box)(HDC, RECT *) = gdi ? GetProcAddress(gdi, "GetClipBox") : 0;
+    BOOL (W32API *dc_origin)(HDC, POINT *) = gdi ? GetProcAddress(gdi, "GetDCOrgEx") : 0;
+    BOOL (W32API *to_logical)(HDC, POINT *, int) = gdi ? GetProcAddress(gdi, "DPtoLP") : 0;
+    if (!clip_box || !dc_origin || !to_logical || !clip_box(dc, &visible)) return 0;
+    POINT origin = {0, 0};
+    if (!dc_origin(dc, &origin)) return 0;
+    POINT corners[2] = {{r.left - origin.x, r.top - origin.y},
+                        {r.right - origin.x, r.bottom - origin.y}};
+    if (!to_logical(dc, corners, 2)) return 0;
+    r = (RECT){corners[0].x, corners[0].y, corners[1].x, corners[1].y};
+    if (r.left > r.right) { LONG swap = r.left; r.left = r.right; r.right = swap; }
+    if (r.top > r.bottom) { LONG swap = r.top; r.top = r.bottom; r.bottom = swap; }
+    if (!IntersectRect(&r, &r, &visible)) return 1;
+  }
+  if (clip && !IntersectRect(&r, &r, clip)) return 1;
+  UINT depth = u32_suspend();
+  BOOL result = callback(MONITOR, dc, &r, data);
+  u32_resume(depth);
+  return result;
+}
 UINT W32API GetDpiForWindow(HWND h) {
   U32_GUARD;
   if (!IsWindow(h)) {

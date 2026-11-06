@@ -147,6 +147,68 @@ static void pixel_rect(struct gl_context *c, double x0, double y0, double x1,
     for (int x = left; x < right; x++)
       sw_fragment(&c->sw, x, y, (int)c->raster[2], color);
 }
+/* Depth transfers use the same pixel-store addressing and fragment rules as
+ * color transfers. WineD3D keeps its D16 resources in system memory; do not
+ * replace a depth upload with a clear or silently lose Z on a target switch. */
+static void depth_pixels(struct gl_context *c, int read, int w, int h, int type,
+                         const union gl_arg *a) {
+  unsigned bytes = type == GL_UNSIGNED_SHORT ? 2 : 4;
+  int *store = read ? c->pack : c->unpack;
+  uint8_t *data = (uint8_t *)a[read ? 6 : 4].p;
+  if (!data) { gl_error(c, GL_INVALID_VALUE); return; }
+  unsigned pitch = ((unsigned)(store[1] ? store[1] : w) * bytes + store[0] - 1)
+      & ~(unsigned)(store[0] - 1);
+  data += (unsigned)store[2] * pitch + (unsigned)store[3] * bytes;
+  unsigned max_depth = c->sw.depth24 ? 0xffffffu : 0xffffu;
+  for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
+    uint8_t *p = data + (unsigned)y * pitch + (unsigned)x * bytes;
+    if (read) {
+      int64_t px = a[0].i + x, py = a[1].i + y;
+      unsigned value = 0;
+      if (px >= 0 && py >= 0 && (uint64_t)px < c->drawable_width &&
+          (uint64_t)py < c->drawable_height) {
+        px = gl_window_coord(c, px, 0); py = gl_window_coord(c, py, 1);
+        unsigned at = (c->sw.height - 1 - (unsigned)py) * c->sw.width + (unsigned)px;
+        value = c->sw.depth24 ? c->sw.depth24[at] : c->sw.depth[at];
+      }
+      if (type == GL_FLOAT) {
+        float f = (float)((double)value / max_depth); w32_copy(p, &f, 4);
+      } else if (type == GL_UNSIGNED_SHORT) {
+        uint16_t n = (uint16_t)(((uint64_t)value * 65535 + max_depth / 2) / max_depth);
+        w32_copy(p, &n, 2);
+      } else {
+        uint32_t n = (uint32_t)(((uint64_t)value * 0xffffffffu + max_depth / 2) / max_depth);
+        w32_copy(p, &n, 4);
+      }
+    } else if (c->raster_valid) {
+      double normalized;
+      if (type == GL_FLOAT) {
+        float f; w32_copy(&f, p, 4); normalized = f;
+      } else if (type == GL_UNSIGNED_SHORT) {
+        uint16_t n; w32_copy(&n, p, 2); normalized = (double)n / 65535;
+      } else {
+        uint32_t n; w32_copy(&n, p, 4); normalized = (double)n / 0xffffffffu;
+      }
+      if (!(normalized >= 0)) normalized = 0;
+      if (normalized > 1) normalized = 1;
+      int z = (int)(normalized * max_depth + 0.5);
+      int color[4];
+      for (unsigned k = 0; k < 4; ++k) color[k] = (int)(c->raster_color[k] * 255);
+      int left = gl_window_coord(c, c->raster[0] + x * c->zoom[0], 0);
+      int right = gl_window_coord(c, c->raster[0] + (x + 1) * c->zoom[0], 0);
+      int bottom = gl_window_coord(c, c->raster[1] + y * c->zoom[1], 1);
+      int top = gl_window_coord(c, c->raster[1] + (y + 1) * c->zoom[1], 1);
+      if (left > right) { int n = left; left = right; right = n; }
+      if (bottom > top) { int n = bottom; bottom = top; top = n; }
+      if (left < 0) left = 0;
+      if (bottom < 0) bottom = 0;
+      if (right > (int)c->sw.width) right = c->sw.width;
+      if (top > (int)c->sw.height) top = c->sw.height;
+      for (int yy = bottom; yy < top; ++yy) for (int xx = left; xx < right; ++xx)
+        sw_fragment(&c->sw, xx, yy, z, color);
+    }
+  }
+}
 void gl_pixels(struct gl_context *c, unsigned id, const union gl_arg *a,
                union gl_arg *r) {
   if (c->census && (id==ID_glDrawPixels || id==ID_glCopyPixels ||
@@ -221,6 +283,16 @@ void gl_pixels(struct gl_context *c, unsigned id, const union gl_arg *a,
   }
   int read = id == ID_glReadPixels, base = read ? 2 : 0;
   int w = a[base].i, h = a[base + 1].i, f = a[base + 2].i, t = a[base + 3].i;
+  if (f == GL_DEPTH_COMPONENT) {
+    if (t != GL_UNSIGNED_SHORT && t != GL_UNSIGNED_INT && t != GL_FLOAT) {
+      gl_error(c, GL_INVALID_ENUM); return;
+    }
+    if (w < 0 || h < 0 || w > 2048 || h > 2048) {
+      gl_error(c, GL_INVALID_VALUE); return;
+    }
+    if (w && h) depth_pixels(c, read, w, h, t, a);
+    return;
+  }
   /* Stencil readback is used by Quake's overdraw diagnostic. Pixel transfer
    * defaults are identity; stencil is not a texture/color upload format. */
   if (read && f == GL_STENCIL_INDEX && t == GL_UNSIGNED_BYTE) {

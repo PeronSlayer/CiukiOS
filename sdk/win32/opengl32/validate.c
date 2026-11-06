@@ -312,7 +312,9 @@ unsigned gl_validate(struct gl_context *c, unsigned id, const union gl_arg *a) {
   case ID_glDrawPixels:
     if (I(0) < 0 || I(1) < 0 || I(0) > 2048 || I(1) > 2048)
       return GL_INVALID_VALUE;
-    if (gl_pixel_bytes(I(2), I(3)) <= 0)
+    if (gl_pixel_bytes(I(2), I(3)) <= 0 &&
+        !(I(2) == GL_DEPTH_COMPONENT &&
+          (I(3) == GL_UNSIGNED_SHORT || I(3) == GL_UNSIGNED_INT || I(3) == GL_FLOAT)))
       return GL_INVALID_ENUM;
     return I(0) && I(1) && !P(4) ? GL_INVALID_VALUE : 0;
   case ID_glBitmap:
