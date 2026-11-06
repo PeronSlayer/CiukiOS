@@ -344,7 +344,7 @@ class AccessoriesTests(unittest.TestCase):
 
     def test_stb_provenance(self):
         data = (ROOT / "third_party/stb/stb_image.h").read_bytes()
-        self.assertEqual(hashlib.sha256(data).hexdigest(), "594c2fe35d49488b4382dbfaec8f98366defca819d916ac95becf3e75f4200b3")
+        self.assertEqual(hashlib.sha256(data).hexdigest(), "aaf6298f81054b7641c54d5d3b192edf285ce0649810ceba8be007f16a2ac0bd")   # upstream 594c2fe3... plus the documented fx-bc-mm STBI_NO_LIBC guard (third_party/stb/README.md)
         self.assertIn(b"ALTERNATIVE A - MIT License", (ROOT / "third_party/stb/LICENSE").read_bytes())
         self.assertEqual(hashlib.sha256((ROOT / "third_party/stb/stb_image_write.h").read_bytes()).hexdigest(),
                          "74784c1a723c8f2004ede16947eb0343f96ee30e1edd55f78beaf3ad0d7dee96")

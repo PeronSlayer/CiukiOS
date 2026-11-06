@@ -1,12 +1,19 @@
 # stb image codecs
 
-`stb_image.h` is the unmodified upstream single-file image loader by Sean
-Barrett, version 2.30, from <https://github.com/nothings/stb> at commit
+`stb_image.h` is the upstream single-file image loader by Sean Barrett,
+version 2.30, from <https://github.com/nothings/stb> at commit
 `f58f558c120e9b32c217290b80bad1a0729fbb2c`
 (`https://raw.githubusercontent.com/nothings/stb/f58f558c120e9b32c217290b80bad1a0729fbb2c/stb_image.h`).
-SHA-256 of the file: `594c2fe35d49488b4382dbfaec8f98366defca819d916ac95becf3e75f4200b3`
+SHA-256 of the upstream file: `594c2fe35d49488b4382dbfaec8f98366defca819d916ac95becf3e75f4200b3`
 (the same bytes are shipped by the Arch Linux `materialx` package, which was
 used to cross-check the download).
+
+Local change (fx-bc-mm): the three `<stdlib.h>`/`<string.h>` includes are
+wrapped in `#ifndef STBI_NO_LIBC`, so the freestanding ActiveMovie codec DLL
+(`sdk/win32/codecs/active_movie.c`, JPEG only, its own allocator and memory
+routines) can use the decoder without a C library. Without `STBI_NO_LIBC`
+the file behaves exactly as upstream. SHA-256 of the vendored file:
+`aaf6298f81054b7641c54d5d3b192edf285ce0649810ceba8be007f16a2ac0bd`.
 
 The file is dual licensed, at the user's choice, under the MIT licence or as
 Public Domain (Unlicense); the full text is in `LICENSE` and at the end of the
