@@ -10,6 +10,7 @@
 #include "shell_link.h"
 #include "startup.h"
 #include "access.h"
+#include "../libdeskui/mailbox.h"
 #include <stddef.h>
 #define DESK_CLIENTS 16
 /* T23 trial c42f556e (docs/validation/t23-win32-hang-shutdown-2026-10-25.md):
@@ -112,6 +113,8 @@ struct desk_vram_entry {
  * VM owns the adapter) the retry waits DESK_REFUSED_NS instead of a frame. */
 #define DESK_REFUSED_FRAMES 8u
 #define DESK_REFUSED_NS 100000000ull
+/* fx-t26 review: retry of a contended UI mailbox, within one frame. */
+#define DESK_MAILBOX_RETRY_NS (DESK_FRAME_NS/2)
 #define DESK_INPUT_ACTIVE_NS 250000000ull /* f2-95: input this recent keeps the display rate */
 #define DESK_POINTER_RETRY_NS 1000000000ull /* f2-96: software pointer offered back to the engine */
 struct desk_gfx_stats {
@@ -482,6 +485,8 @@ struct desktop {
     struct desk_clipboard *clipboard;
     void (*wake)(void *);
     void *wake_ctx;
+    unsigned mailbox_retry; /* UI-only debt: retry a contended mailbox next turn */
+    unsigned pointer_reload_pending;
     uint64_t drain_ns;  /* direct protocol fixtures only; live receive turns track each transport */
     unsigned games_removed;
     int (*install_program)(struct desktop *,const char *);
@@ -818,6 +823,11 @@ struct desktop {
     uint64_t vram_check_ns, vram_query_ns;
     int accel_lost;
 };
+/* fx-fsload/fx-t26: the display has refused DESK_REFUSED_FRAMES frames in a
+ * row (a full-screen VM owns the adapter). Windows 98 draws nothing then;
+ * background polls wait until display_poll sees the display change hands. */
+static inline int desk_display_refused(const struct desktop *d)
+{ return d->refused_frames>=DESK_REFUSED_FRAMES; }
 /* Event-order stamps also distinguish changes within one clock tick. */
 static inline void desk_track_sources(struct desktop *d)
 {

@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "settings_io.h"
 #include "worker_role.h"
+#include "../libdeskui/mailbox.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -80,26 +81,28 @@ static void *worker(void *arg)
     char *text=w->scratch;
     pthread_mutex_lock(&w->lock);
     for (;;) {
-        while (!w->pending && !w->log_pending && !w->stage_pending && !w->read_pending && !w->job_pending && !w->stopping) pthread_cond_wait(&w->changed,&w->lock);
-        if (!w->pending && !w->log_pending && !w->stage_pending && !w->read_pending && !w->job_pending && w->stopping) break;
+        while (!w->pending && !w->log_pending && !w->stage_pending && !w->read_pending && !w->job_pending && !w->aux_pending && !w->stopping) pthread_cond_wait(&w->changed,&w->lock);
+        if (!w->pending && !w->log_pending && !w->stage_pending && !w->read_pending && !w->job_pending && !w->aux_pending && w->stopping) break;
         int job=w->job_pending;
-        int staging=!job && w->stage_pending;
+        int aux=!job && w->aux_pending;
+        int staging=!job && !aux && w->stage_pending;
         unsigned stage=0; uint64_t us=0; int cached=0;
         if (staging) {
             while (!(w->stage_pending&(1u<<stage))) stage++;
             us=w->stage_us[stage]; cached=!!(w->stage_cached&(1u<<stage)); w->stage_pending&=~(1u<<stage);
         }
-        int reading=!job && !staging && !w->pending && !w->log_pending;
+        int reading=!job && !aux && !staging && !w->pending && !w->log_pending;
         unsigned read_serial=w->read_serial;
-        int logging=!job && !staging && !w->pending && !reading;
-        size_t n=job ? w->job_length : logging ? strlen(w->log) : w->length;
-        if (!reading && !staging) memcpy(text,job ? (char *)w->job : logging ? w->log : w->text,n);
+        int logging=!job && !aux && !staging && !w->pending && !reading;
+        size_t n=job ? w->job_length : aux ? w->aux_length : logging ? strlen(w->log) : w->length;
+        if (!reading && !staging) memcpy(text,job ? (char *)w->job : aux ? (char *)w->aux : logging ? w->log : w->text,n);
         if (job) w->job_pending=0;
+        else if (aux) w->aux_pending=0;
         else if (staging) { /* distinct bounded mailbox: startup records never coalesce */ }
         else if (reading) w->read_pending=0;
         else if (logging) w->log_pending=0; else w->pending=0;
         w->busy=1;
-        w->activity=job ? 3 : reading ? 2 : logging || staging ? 4 : 1;
+        w->activity=aux ? 5 : job ? 3 : reading ? 2 : logging || staging ? 4 : 1;
         pthread_mutex_unlock(&w->lock);
         int e=0;
         if (staging) {
@@ -107,19 +110,24 @@ static void *worker(void *arg)
                 cached ? (stage==4 ? " cache_hit=1" : " cache_hit=1 skipped=1") : "");
             e=fwrite(text,1,n,stderr)==n ? 0 : EIO;
         } else if (job) e=w->run_job(text,n);
+        else if (aux) e=w->run_aux(text,n);
         else if (reading) e=cfg_read_at(w->path,text,CFG_TEXT_MAX,&n);
         else e=logging ? (fwrite(text,1,n,stderr)==n ? 0 : EIO) : w->write(w,text,n);
         pthread_mutex_lock(&w->lock);
         w->busy=0; w->activity=0;
         if (job) {
             if (!w->job_pending) { memcpy(w->job,text,n); w->job_length=n; w->job_error=e; w->job_ready=1; }
+        } else if (aux) {
+            if (!w->aux_pending) { memcpy(w->aux,text,n); w->aux_length=n; w->aux_error=e; w->aux_ready=1; }
         } else if (reading) {
             if (read_serial==w->read_serial) {
                 memcpy(w->read_text,text,n); w->read_length=n; w->read_error=e; w->read_ready=1;
             }
         }
         else if (!logging && !staging && !w->pending) { w->error=e; w->completed=1; }
+        pthread_mutex_unlock(&w->lock);
         if (w->notify) w->notify(w->notify_ctx);
+        pthread_mutex_lock(&w->lock);
     }
     w->live=0; pthread_mutex_unlock(&w->lock); free(text); return NULL;
 }
@@ -139,7 +147,7 @@ int cfg_writer_start(struct cfg_writer *w, const char *path, const char *tempora
 }
 static int ui_lock(struct cfg_writer *w)
 {
-    int e=w->notify ? pthread_mutex_lock(&w->lock) : pthread_mutex_trylock(&w->lock);
+    int e=du_mailbox_trylock(&w->lock,&w->ui_retry);
     if (e) { errno=e==EBUSY ? EAGAIN : e; return -1; }
     return 0;
 }
@@ -162,7 +170,7 @@ int cfg_writer_try_submit(struct cfg_writer *w, const char *text, size_t n)
 int cfg_writer_busy(struct cfg_writer *w)
 {
     if (ui_lock(w)) return 1;
-    int busy=w->busy || w->pending || w->log_pending || w->stage_pending || w->read_pending || w->job_pending;
+    int busy=w->busy || w->pending || w->log_pending || w->stage_pending || w->read_pending || w->job_pending || w->aux_pending;
     pthread_mutex_unlock(&w->lock); return busy;
 }
 int cfg_writer_log(struct cfg_writer *w, const char *text)
@@ -224,5 +232,20 @@ int cfg_writer_job_result(struct cfg_writer *w, void *record, size_t *n, int *er
     if (ui_lock(w)) return 0;
     int ready=w->job_ready;
     if (ready) { *n=w->job_length; *error=w->job_error; memcpy(record,w->job,*n); w->job_ready=0; }
+    pthread_mutex_unlock(&w->lock); return ready;
+}
+int cfg_writer_aux_submit(struct cfg_writer *w,const void *record,size_t n)
+{
+    if (!w->run_aux || !n || n>sizeof(w->aux)) { errno=EINVAL; return -1; }
+    if (ui_lock(w)) return -1;
+    if (!w->live || w->stopping) { pthread_mutex_unlock(&w->lock); errno=EIO; return -1; }
+    memcpy(w->aux,record,n); w->aux_length=n; w->aux_pending=1; w->aux_ready=0;
+    pthread_cond_signal(&w->changed); pthread_mutex_unlock(&w->lock); return 0;
+}
+int cfg_writer_aux_result(struct cfg_writer *w,void *record,size_t *n,int *error)
+{
+    if (ui_lock(w)) return 0;
+    int ready=w->aux_ready;
+    if (ready) { memcpy(record,w->aux,w->aux_length); *n=w->aux_length; *error=w->aux_error; w->aux_ready=0; }
     pthread_mutex_unlock(&w->lock); return ready;
 }

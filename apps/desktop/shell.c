@@ -5726,6 +5726,7 @@ void desk_shell_tick(struct desktop *d)
      * shows file icons (desktop items, open menus, the taskbar). */
     unsigned icons=du_file_icons_generation()+du_icons_async_generation();
     if (icons!=d->sh.icon_generation) {
+        icon_cache_count=0; /* discard scaled defaults after a deferred icon lookup */
         d->sh.icon_generation=icons;
         for (int k=0;k<d->sh.icon_count;k++) damage(d,desk_shell_icon_extent(d,k));
         menus_damage(d);
