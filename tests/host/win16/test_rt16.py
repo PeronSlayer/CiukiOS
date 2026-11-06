@@ -629,6 +629,56 @@ class LoaderTests(unittest.TestCase):
             self.assertNotEqual(self.host.call('h_find', name, C.byref(slot_c)), 0)
         self.assertBaseline()
 
+    def test_review_1514_cycles_of_any_length(self):
+        """Cycles of 2, 3 and 4 DLLs (M0 -> M1 -> ... -> M0), each member also
+        importing an outside DLL X: released from their only root they unload
+        completely; held from outside (the last member loaded again) every
+        member and X stay with valid imports until that hold goes."""
+        lib = {'header': {'flags': 0x8001, 'autodata': 2, 'heap': 0, 'stack': 0, 'cs': 0, 'ip': 0, 'ss': 0, 'sp': 0},
+               'entries': [{'kind': 'fixed', 'segment': 1, 'offset': 4, 'flags': 1}],
+               'segments': [{'flags': 0x0050, 'hex': code(16), 'allocation': 16},
+                            {'flags': 0x0041, 'hex': '00' * 16, 'allocation': 16}]}
+        def module(name, imports):
+            relocs = [{'type': 3, 'flags': 1, 'source': 8 + 4 * k, 'target1': k + 1, 'target2': 1} for k in range(len(imports))]
+            return fixtures.synthetic(spec(dict(lib, modules=imports, resident=[[name, 0], ['E1', 1]],
+                                                segments=[dict(lib['segments'][0], relocs=relocs), lib['segments'][1]])))
+        for size in (2, 3, 4):
+            for held in (False, True):
+                with self.subTest(size=size, held=held):
+                    host = Host(self.lib)
+                    try:
+                        base = host.baseline()
+                        names = [f'CYC{size}M{k}' for k in range(size)]
+                        images = {n: module(n, [names[(k + 1) % size], 'OUTX']) for k, n in enumerate(names)}
+                        for n in names[1:]:
+                            host.add(n, images[n])
+                        host.add('OUTX', module('OUTX', []))
+                        r, root, _, _ = host.load(images[names[0]])
+                        self.assertEqual(r, 0)
+                        found = U32()
+                        if held:
+                            r, extra, _, _ = host.load(images[names[-1]])
+                            self.assertEqual(r, 0)
+                            self.assertGreater(host.call('h_release', root), 0)
+                            x = U32()
+                            self.assertEqual(host.call('h_find', b'OUTX', C.byref(x)), 0)
+                            x1 = host.segment(x.value, 1)[0]
+                            for k, n in enumerate(names):          # every member alive, imports valid
+                                self.assertEqual(host.call('h_find', n.encode(), C.byref(found)), 0)
+                                nxt = U32()
+                                self.assertEqual(host.call('h_find', names[(k + 1) % size].encode(), C.byref(nxt)), 0)
+                                seg = host.segment(found.value, 1)[3]
+                                self.assertEqual(seg[8:12], far(host.segment(nxt.value, 1)[0], 4))
+                                self.assertEqual(seg[12:16], far(x1, 4))
+                            self.assertEqual(host.call('h_release', extra), 0)
+                        else:
+                            self.assertEqual(host.call('h_release', root), 0)
+                        for n in names + ['OUTX']:
+                            self.assertNotEqual(host.call('h_find', n.encode(), C.byref(found)), 0, n)
+                        self.assertEqual(host.baseline(), base)
+                    finally:
+                        host.close()
+
     def test_review_1025_program_without_stack_segment(self):
         """#7: a program with SS 0 loads (structure as f5-19a) but has no
         task entry registers; never an index of segment -1."""

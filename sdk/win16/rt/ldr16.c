@@ -21,7 +21,6 @@
 #include "rt16.h"
 
 #define BIND_BUILTIN 0x8000u
-#define BIND_WEAK 0x4000u    /* back edge of an import cycle: no use counted */
 #define BIND_SLOT(b) ((uint32_t)((b) & 0x3fffu) - 1u)
 struct ctx { struct w16_loader *l; uint32_t slot; struct w16_load_error *error; };
 
@@ -225,49 +224,86 @@ static void release_deps(struct w16_loader *l, uint32_t slot, uint32_t upto)
     struct w16_module *m = &l->modules[slot];
     for (uint32_t i = 0; i < upto; i++) {
         uint16_t b = m->bindings[i];
-        if (b && !(b & (BIND_BUILTIN | BIND_WEAK)) && BIND_SLOT(b) != slot) w16_ldr_release(l, BIND_SLOT(b));
+        if (b && !(b & BIND_BUILTIN) && BIND_SLOT(b) != slot) w16_ldr_release(l, BIND_SLOT(b));
     }
 }
-/* Release with cycle-safe lifetimes. The back edge of an import cycle is
- * weak (no use counted) while the cycle loads. When a module's last use
- * goes but other live modules still import it through such an edge, those
- * edges become counted uses and the module stays: its relocated callers
- * never point at freed selectors. It then gives up only its own uses of
- * those holders (marked weak first, so none is dropped twice), which
- * breaks the reference cycle; every other import it needs (a module C
- * outside the cycle) stays counted (review 1442). The cycle unloads when
- * its last outside use goes. */
+/* Module lifetimes (review 1514). Every import of an NE module is a
+ * counted use, cycle back edges included, so a module's usage is its
+ * outside uses (tasks, LoadLibrary, LoadModule) plus its incoming import
+ * edges. When a release leaves a module in use, its strongly connected
+ * component (the modules that import it, directly or not, and that it
+ * imports) is collected as a unit if nothing outside the component uses
+ * any member: every member's usage equals the edges into it from members.
+ * A collected component releases its imports of outside modules, then all
+ * members are destroyed. Cycles of any length unload with their last
+ * outside use; a cycle held from outside keeps every member and every
+ * import of every member. `releasing[]` marks members being collected. */
+typedef uint8_t module_set[W16_MODULES_MAX / 8u];
+static inline bool in_set(const uint8_t *s, uint32_t k) { return (s[k / 8] >> (k % 8)) & 1u; }
+static inline void add_set(uint8_t *s, uint32_t k) { s[k / 8] |= (uint8_t)(1u << (k % 8)); }
+static bool live_module(const struct w16_loader *l, uint32_t k)
+{
+    return l->modules[k].state != W16_MOD_FREE && !l->releasing[k] && l->modules[k].bindings;
+}
+static uint32_t edge_target(const struct w16_module *m, uint32_t i)
+{
+    uint16_t b = m->bindings[i];
+    return !b || (b & BIND_BUILTIN) ? UINT32_MAX : BIND_SLOT(b);
+}
+/* Modules reachable from `start` along import edges (forward) or reaching
+ * it (backward). */
+static void reach(const struct w16_loader *l, uint32_t start, bool forward, uint8_t *out)
+{
+    uint32_t stack[W16_MODULES_MAX], top = 0;
+    w16_zero(out, sizeof(module_set));
+    add_set(out, start); stack[top++] = start;
+    while (top) {
+        uint32_t k = stack[--top];
+        for (uint32_t j = 0; j < W16_MODULES_MAX; j++) {
+            if (in_set(out, j) || !live_module(l, j)) continue;
+            const struct w16_module *from = &l->modules[forward ? k : j];
+            uint32_t to = forward ? j : k;
+            for (uint32_t i = 0; i < from->image->module_count; i++)
+                if (edge_target(from, i) == to) { add_set(out, j); stack[top++] = j; break; }
+        }
+    }
+}
+static void collect(struct w16_loader *l, const uint8_t *component)
+{
+    for (uint32_t k = 0; k < W16_MODULES_MAX; k++) if (in_set(component, k)) l->releasing[k] = 1;
+    for (uint32_t k = 0; k < W16_MODULES_MAX; k++) {
+        if (!in_set(component, k)) continue;
+        const struct w16_module *m = &l->modules[k];
+        for (uint32_t i = 0; i < m->image->module_count; i++) {
+            uint32_t t = edge_target(m, i);
+            if (t != UINT32_MAX && !in_set(component, t)) w16_ldr_release(l, t);
+        }
+    }
+    for (uint32_t k = 0; k < W16_MODULES_MAX; k++)
+        if (in_set(component, k)) { destroy(l, k); l->releasing[k] = 0; }
+}
 uint32_t w16_ldr_release(struct w16_loader *l, uint32_t slot)
 {
-    if (!l || slot >= W16_MODULES_MAX || l->modules[slot].state == W16_MOD_FREE || !l->modules[slot].usage) return 0;
+    if (!l || slot >= W16_MODULES_MAX || !live_module(l, slot) || !l->modules[slot].usage) return 0;
     struct w16_module *m = &l->modules[slot];
-    if (--m->usage) return m->usage;
-    uint8_t holder[W16_MODULES_MAX / 8u] = { 0 };
-    for (uint32_t k = 0; k < W16_MODULES_MAX; k++) {
-        struct w16_module *h = &l->modules[k];
-        if (k == slot || h->state == W16_MOD_FREE || !h->usage || l->releasing[k] || !h->bindings) continue;
-        for (uint32_t i = 0; i < h->image->module_count; i++)
-            if ((h->bindings[i] & BIND_WEAK) && !(h->bindings[i] & BIND_BUILTIN) && BIND_SLOT(h->bindings[i]) == slot) {
-                h->bindings[i] &= (uint16_t)~BIND_WEAK; m->usage++;
-                holder[k / 8] |= (uint8_t)(1u << (k % 8));
+    module_set component, forward, backward;
+    w16_zero(component, sizeof component);
+    if (--m->usage) {
+        reach(l, slot, true, forward);
+        reach(l, slot, false, backward);
+        for (uint32_t k = 0; k < sizeof component; k++) component[k] = (uint8_t)(forward[k] & backward[k]);
+        for (uint32_t k = 0; k < W16_MODULES_MAX; k++) {
+            if (!in_set(component, k)) continue;
+            uint32_t inside = 0;
+            for (uint32_t j = 0; j < W16_MODULES_MAX; j++) {
+                if (!in_set(component, j)) continue;
+                const struct w16_module *from = &l->modules[j];
+                for (uint32_t i = 0; i < from->image->module_count; i++) inside += edge_target(from, i) == k;
             }
-    }
-    if (m->usage) {
-        uint32_t count = m->image->module_count;
-        l->releasing[slot] = 1;
-        for (uint32_t i = 0; i < count && l->modules[slot].state != W16_MOD_FREE; i++) {
-            uint16_t b = m->bindings[i];
-            if (!b || (b & (BIND_BUILTIN | BIND_WEAK)) || BIND_SLOT(b) == slot) continue;
-            uint32_t target = BIND_SLOT(b);
-            if (!((holder[target / 8] >> (target % 8)) & 1u)) continue;   /* not a holder: still needed */
-            m->bindings[i] = (uint16_t)(b | BIND_WEAK);
-            w16_ldr_release(l, target);
+            if (l->modules[k].usage != inside) return m->usage;   /* used from outside: kept */
         }
-        l->releasing[slot] = 0;
-        return l->modules[slot].state == W16_MOD_FREE ? 0 : l->modules[slot].usage;
-    }
-    release_deps(l, slot, m->image->module_count);
-    destroy(l, slot);
+    } else add_set(component, slot);
+    collect(l, component);
     return 0;
 }
 void w16_ldr_destroy(struct w16_loader *l)
@@ -327,10 +363,8 @@ static uint32_t bind_modules(struct w16_loader *l, uint32_t slot, struct w16_loa
         if (b >= 0) { l->modules[slot].bindings[i] = (uint16_t)(BIND_BUILTIN | (uint32_t)b); continue; }
         text_copy(text, sizeof text, name, len, true);
         if (len < W16_MODULE_NAME && !w16_ldr_find(l, text, &dep)) {
-            /* A module still loading is an ancestor on this load path: the
-             * import closes a cycle and counts no use, so the cycle unloads
-             * with its root (Windows would keep both until shutdown). */
-            if (l->modules[dep].state == W16_MOD_LOADING) { l->modules[slot].bindings[i] = (uint16_t)(BIND_WEAK | (dep + 1u)); continue; }
+            /* Counted even when it closes a cycle with a module still
+             * loading: release collects whole components (review 1514). */
             l->modules[dep].usage++;
         } else {
             const uint8_t *bytes = 0; uint32_t size = 0; char path[W16_MODULE_PATH];
