@@ -243,6 +243,10 @@ struct storage_volume *storage_volume(struct storage *s, unsigned drive)
 int storage_enable_write(struct storage *s, unsigned drive)
 { write_enables++; s->volumes[drive].fat.readonly = false; return 0; }
 uint32_t rec_premature_records(void) { return 0; }
+/* fx-diskmgmt2 moved the boot log and pagefile starts behind one storage
+ * service entry; this harness covers storage_init's ordering, not them. */
+void storage_boot_services_start(struct storage *s, bool disk_log, bool paging)
+{ (void)s; (void)disk_log; (void)paging; }
 bool storage_setup_requested(void) { return setup_requested; }
 void storage_setup_media(struct storage *s, struct ata_device *d[STORAGE_DISKS])
 { CHECK(setup_requested && s->setup_mode && d[0] && !s->volumes[4].present); setup_media_calls++; }
