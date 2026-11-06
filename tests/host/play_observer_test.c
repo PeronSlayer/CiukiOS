@@ -91,7 +91,7 @@ static void setup(void)
     progress_resident=true; progress_reads=0;
     memset(&audio_dma,0,sizeof(audio_dma)); dma_selected=true;
     audio_dma.state.ready=true; audio_dma.ops=&hardware_ops; audio_dma.io.now=hardware_now;
-    hardware_frame=cursor_reads=0; cursor_error=0; dma_cursor_retrying=false;
+    hardware_frame=cursor_reads=0; cursor_error=0; audio_dma.cursor_retrying=false;
     desktop=(struct process){.pid=99,.state=PROC_LIVE,.pgid=1};
     process.pgid=1;
     process.pid=7; process.personality=PROC_WIN32; process.state=PROC_LIVE;
