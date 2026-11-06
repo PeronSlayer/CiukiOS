@@ -337,7 +337,7 @@ Missing eager imports, delayed imports and unresolved export forwarders of the c
 | setupapi.dll | 0 | 0 | 0 | 14 |
 | shcore.dll | 0 | 0 | 0 | 0 |
 | shell32.dll | 0 | 0 | 0 | 21 |
-| shlwapi.dll | 0 | 0 | 2 | 5 |
+| shlwapi.dll | 0 | 0 | 2 | 3 |
 | wininet.dll | 0 | 0 | 0 | 18 |
 
 | Audit | Action | Entries |
@@ -362,8 +362,8 @@ Closure of the f5-14B decisions in this build:
 | --- | ---: |
 | closed: CiukiOS W21 stub DLL (scripts/win32/upper_dlls.py ABSENT_DELAYED) | 57 |
 | closed: core export (f5-20A/f5-20B) | 757 |
-| closed: core typed W21 failure | 41 |
-| closed: implemented core export | 20 |
+| closed: core typed W21 failure | 39 |
+| closed: implemented core export | 22 |
 | closed: importer not reused | 50 |
 | closed: lazy forwarder to an absent DLL (decided) | 3 |
 | closed: no longer imported | 2 |
