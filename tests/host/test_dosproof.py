@@ -139,11 +139,64 @@ class OutputTests(unittest.TestCase):
             finally:
                 os.close(writer); cap.close()
 
+    def test_duke_icount_capture_survives_old_host_deadline(self):
+        title,_=dos_games.title_for('duke3d')
+        case=dos_games.acceptance_case(title)
+        play=next(s for s in case['steps'] if s.get('name')=='play')
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
+            cap=dos_output.Capture(Path(tmp)/'audio.fifo')
+            writer=os.open(cap.path,os.O_WRONLY)
+            session=acceptance.Session(case,'12345678',tmp)
+            session.steps=[dict(play,actions=[{'sleep':30}])]
+            session.state=[{'name':'play','check':'gameplay','status':'pending','required':True}]
+            session.vars.update(game_vm='2',game_gen='7')
+            session.audio_capture=cap; session.output_clock_origin=100
+            qmp=SimpleNamespace(events=[],command=lambda *args:None)
+            def write_frames(n):
+                target=len(cap.data)+n*4
+                os.write(writer,struct.pack('<hh',100,-100)*n)
+                deadline=time.monotonic()+3
+                while len(cap.data)<target and time.monotonic()<deadline: time.sleep(.005)
+                self.assertEqual(len(cap.data),target)
+            def feed(first,last,stamp):
+                session.parser.clock=lambda:stamp
+                for text in records()[first*3:(last+1)*3]:
+                    session.parser.feed((text+'\n').encode())
+            try:
+                os.write(writer,header())
+                session.tick(100,qmp)
+                # img24 2b21376a: at the 180-host-second cutoff the sink
+                # contains 18.112 seconds; publication spans only 17.003.
+                # Model those durations without replaying a VM or sleeping.
+                write_frames(869376); feed(0,17,179)
+                session.tick(280,qmp)
+                self.assertIsNone(session.failed)
+                self.assertFalse(session.done); self.assertTrue(cap.active)
+                self.assertIsNone(session.audio_waveform)
+                # Sink completion alone cannot certify the shorter paths.
+                write_frames(48000*20-869376); feed(18,18,199)
+                session.tick(300,qmp)
+                self.assertTrue(cap.ready()); self.assertFalse(session.done)
+                # Sufficient publications still need a fresh final snapshot.
+                feed(19,20,208)
+                session.tick(314,qmp)
+                self.assertFalse(session.done); self.assertTrue(cap.active)
+                feed(21,21,215)
+                session.tick(316,qmp)
+                self.assertTrue(session.done); self.assertIsNone(session.failed)
+                self.assertFalse(cap.active)
+                self.assertEqual(session.audio_waveform['status'],'pass')
+                self.assertEqual(session.audio_waveform['frames'],48000*20)
+                self.assertEqual(session.state[0]['finished'],216)
+            finally:
+                os.close(writer); cap.close()
+
     def test_stalled_capture_or_publication_times_out_without_quitting(self):
         title=dos_games.load()[0][0]
         case=dos_games.acceptance_case(title)
         play=next(s for s in case['steps'] if s.get('name')=='play')
-        for sink_ready,dwell in ((False,30),(True,30),(False,181),(True,181)):
+        for sink_ready,dwell in ((False,30),(True,30),
+                                 (False,play['timeout']+1),(True,play['timeout']+1)):
             with self.subTest(sink_ready=sink_ready,dwell=dwell),tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
                 cap=SimpleNamespace(arm=lambda:None,ready=lambda:sink_ready,
                                     finish=lambda **kw:{'status':'fail','frames':735232})
