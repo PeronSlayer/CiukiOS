@@ -28,7 +28,7 @@ BOOT_GOLDENS = {
     "wallpaper-change": "468d16e054fee44a27dd639ae440fa255e50e6b98ca1537f262727109d9f18b3"
 }
 
-def build_footprint(folder, env):
+def build_footprint(folder, env, overrides=None, extra_flags=()):
     """The production desktop.c launcher harness (DESK_FOOTPRINT_TEST)."""
     from . import icon_assets
     inc = folder / "include/ciuki"
@@ -58,7 +58,8 @@ def build_footprint(folder, env):
         # setup in memory_footprint_test.h explicitly undefines hooks.
         trace = source.is_relative_to(ROOT / "apps") or source.is_relative_to(ROOT / "sdk/libreg") or source.name == "shell_launch_test.c"
         flags = ["-include", str(host / "footprint_alloc.h")] if trace else []
-        subprocess.run([*common, *flags, "-c", str(source), "-o", str(target)], check=True, env=env)
+        actual = (overrides or {}).get(source, source)
+        subprocess.run([*common, *extra_flags, *flags, "-c", str(actual), "-o", str(target)], check=True, env=env)
         objects.append(str(target))
     binary = folder / "footprint"
     subprocess.run(["clang", "-fsanitize=address,undefined", "-Wl,--gc-sections",

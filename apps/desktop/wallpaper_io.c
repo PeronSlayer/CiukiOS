@@ -3,6 +3,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "wallpaper_io.h"
 #include "worker_role.h"
+#include "../libdeskui/mailbox.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -367,26 +368,21 @@ int desk_wall_worker_start(struct desk_wall_worker *w, const char *dir, void (*s
 }
 unsigned desk_wall_worker_submit(struct desk_wall_worker *w, const struct desk_wall_request *r)
 {
-    /* With a completion notification the mailbox lock is short and blocking (a failed
-     * trylock would strand the request: nothing wakes the event-driven loop to retry). */
-    if (w->notify) pthread_mutex_lock(&w->lock);
-    else if (pthread_mutex_trylock(&w->lock)) return 0;
+    if (du_mailbox_trylock(&w->lock,&w->ui_retry)) return 0;
     w->request=*r; if (!++w->serial) ++w->serial;
     unsigned serial=w->serial; w->pending=1; w->ready=0;
     pthread_cond_signal(&w->changed); pthread_mutex_unlock(&w->lock); return serial;
 }
 int desk_wall_worker_take(struct desk_wall_worker *w, unsigned serial, uint32_t **pixels, int *error, int *hit)
 {
-    if (w->notify) pthread_mutex_lock(&w->lock);
-    else if (pthread_mutex_trylock(&w->lock)) return 0;
+    if (du_mailbox_trylock(&w->lock,&w->ui_retry)) return 0;
     int ready=w->ready && w->completed_serial==serial;
     if (ready) { *pixels=w->pixels; w->pixels=NULL; *error=w->error; *hit=w->cache_hit; w->ready=0; }
     pthread_mutex_unlock(&w->lock); return ready;
 }
 int desk_wall_worker_busy(struct desk_wall_worker *w)
 {
-    if (w->notify) pthread_mutex_lock(&w->lock);
-    else if (pthread_mutex_trylock(&w->lock)) return 1;
+    if (du_mailbox_trylock(&w->lock,&w->ui_retry)) return 1;
     int busy=w->busy || w->pending; pthread_mutex_unlock(&w->lock); return busy;
 }
 void desk_wall_worker_stop(struct desk_wall_worker *w)

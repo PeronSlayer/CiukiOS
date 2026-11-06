@@ -926,6 +926,7 @@ static unsigned pointer_image_frame(const struct desktop *d,const struct desk_po
 }
 void desk_pointer_tick(struct desktop *d)
 {
+    if (d->pointer_reload_pending) desk_pointer_reload(d);
     pointer_poll(d);
     const struct desk_pointer_image *p=pointer_image(d);
     if (d->v3_cursor_hidden || d->saver_active || d->v3_lease_state || d->power.state) p=NULL;
@@ -1060,7 +1061,7 @@ static void pointer_poll(struct desktop *d)
     struct desk_pointer_worker *w=d->pointer_worker;
     if (!w) return;
     struct pointer_job *result=&w->taken;
-    pthread_mutex_lock(&w->lock);
+    if (du_mailbox_trylock(&w->lock,&d->mailbox_retry)) return;
     if (!w->ready) { pthread_mutex_unlock(&w->lock); return; }
     *result=w->result; memset(&w->result,0,sizeof(w->result)); w->ready=0;
     int current=result->generation==w->request.generation;
@@ -1078,18 +1079,20 @@ int desk_pointer_pending(struct desktop *d)
 {
     struct desk_pointer_worker *w=d->pointer_worker;
     if (!w) return 0;
-    pthread_mutex_lock(&w->lock); int pending=(w->pending || w->ready ? 1 : 0) | (w->busy ? 2 : 0); pthread_mutex_unlock(&w->lock);
+    if (du_mailbox_trylock(&w->lock,&d->mailbox_retry)) return 3;
+    int pending=(w->pending || w->ready ? 1 : 0) | (w->busy ? 2 : 0); pthread_mutex_unlock(&w->lock);
     return pending;
 }
 void desk_pointer_reload(struct desktop *d)
 {
+    d->pointer_reload_pending=1;
     unsigned scheme=(unsigned)d->sh.cfg.pointer_scheme;
     if (scheme>=CFG_POINTER_BUILTINS) scheme=0;
     struct desk_pointer_worker *w=d->pointer_worker;
     if (!w) {
         int needed=d->pointer_scheme_loaded!=(int)scheme;
         for (unsigned r=0;r<CFG_POINTER_ROLES;r++) needed|=strcmp(d->pointer_paths[r],d->sh.cfg.pointer_file[r])!=0;
-        if (!needed) return;
+        if (!needed) { d->pointer_reload_pending=0; return; }
         w=calloc(1,sizeof(*w)); if (!w) return;
         if (pthread_mutex_init(&w->lock,NULL)) { free(w); return; }
         if (pthread_cond_init(&w->changed,NULL)) { pthread_mutex_destroy(&w->lock); free(w); return; }
@@ -1099,7 +1102,8 @@ void desk_pointer_reload(struct desktop *d)
         }
         d->pointer_worker=w;
     }
-    pthread_mutex_lock(&w->lock);
+    if (du_mailbox_trylock(&w->lock,&d->mailbox_retry)) return;
+    d->pointer_reload_pending=0;
     int same=w->request.generation && scheme==w->request.scheme;
     for (unsigned r=0;r<CFG_POINTER_ROLES;r++)
         if (strcmp(w->request.paths[r],d->sh.cfg.pointer_file[r])) same=0;

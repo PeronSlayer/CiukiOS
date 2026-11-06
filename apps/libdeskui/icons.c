@@ -23,6 +23,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include "mailbox.h"
 #include <sys/stat.h>
 #ifdef __linux__ /* The native host's unistd enums follow different _SC values. */
 #undef _SC_ARG_MAX
@@ -432,7 +433,7 @@ static struct {
     pthread_cond_t changed;
     pthread_t thread;
     struct async_icon *entries;
-    unsigned count, next, generation;
+    unsigned count, next, generation, retry;
     int enabled, running, stopping, store_ready;
     void (*wake)(void *);
     void *ctx;
@@ -457,7 +458,7 @@ static void *icons_worker(void *unused)
         pthread_mutex_unlock(&A.lock);
         const struct du_icon *icon=icon_load(e->name,e->size);
         pthread_mutex_lock(&A.lock);
-        e->icon=icon; e->done=1; A.stats=S.stats;
+        e->icon=icon; __atomic_store_n(&e->done,1,__ATOMIC_RELEASE); A.stats=S.stats;
         __atomic_store_n(&A.store_ready,S.state>0,__ATOMIC_RELEASE);
         __atomic_add_fetch(&A.generation,1,__ATOMIC_RELEASE);
         void (*wake)(void *)=A.wake; void *ctx=A.ctx;
@@ -495,6 +496,8 @@ int du_icons_async_start(void (*wake)(void *),void *ctx)
 }
 unsigned du_icons_async_generation(void)
 { return __atomic_load_n(&A.generation,__ATOMIC_ACQUIRE); }
+unsigned du_icons_take_retry(void)
+{ return du_mailbox_take_retry(&A.retry); }
 void du_icon_snapshot(struct du_icon_stats *out)
 {
     if (!out) return;
@@ -523,9 +526,17 @@ const struct du_icon *du_icon(const char *name,unsigned size)
         if (!icon && S.state>0) { int n=find(name); if (n>=0) icon=S.cache[(unsigned)n*4+(unsigned)slot]; }
         return icon==&unavailable ? NULL : icon;
     }
-    /* This lock protects only names/pointers. The decoder drops it before
-     * open/pread/close; cached hits and queued misses cannot wait for I/O. */
-    if (pthread_mutex_lock(&A.lock)) return NULL;
+    /* Published names and completed pixels live for the process lifetime.
+     * Cached hits (including the approved portrait) need no worker lock. */
+    unsigned count=__atomic_load_n(&A.count,__ATOMIC_ACQUIRE);
+    for (unsigned k=0;k<count;k++) {
+        const struct async_icon *e=&A.entries[k];
+        if (e->size==size && !strcmp(e->name,name))
+            return __atomic_load_n(&e->done,__ATOMIC_ACQUIRE) ? e->icon : NULL;
+    }
+    /* A new miss must be queued. Even this short owner can be preempted;
+     * the UI retries its paint instead of waiting for its time slice. */
+    if (du_mailbox_trylock(&A.lock,&A.retry)) return NULL;
     const struct du_icon *icon=NULL;
     unsigned i=0;
     for (;i<A.count;i++) if (A.entries[i].size==size && !strcmp(A.entries[i].name,name)) {
@@ -533,7 +544,8 @@ const struct du_icon *du_icon(const char *name,unsigned size)
         break;
     }
     if (i==A.count && A.count<ASYNC_ICONS && A.running && !A.stopping) {
-        struct async_icon *e=&A.entries[A.count++]; strcpy(e->name,name); e->size=size;
+        struct async_icon *e=&A.entries[A.count]; strcpy(e->name,name); e->size=size;
+        __atomic_store_n(&A.count,A.count+1,__ATOMIC_RELEASE);
         pthread_cond_signal(&A.changed);
     }
     pthread_mutex_unlock(&A.lock); return icon;

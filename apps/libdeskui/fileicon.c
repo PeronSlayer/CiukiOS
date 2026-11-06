@@ -35,6 +35,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include "mailbox.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -526,7 +527,7 @@ static struct {
     void (*wake)(void *); void *wake_ctx;
     struct fi_entry *entries[FI_CAP]; unsigned count;
     struct fi_entry *head, *tail;
-    unsigned generation;
+    unsigned generation, retry;
     size_t bytes;
     struct du_file_icon_stats stats;
 } C = {.lock = PTHREAD_MUTEX_INITIALIZER, .changed = PTHREAD_COND_INITIALIZER};
@@ -619,7 +620,7 @@ static void publish(struct fi_entry *e, unsigned want, int own, int resolved, in
     e->own = e->own || own;
     if (!e->have) snprintf(e->fallback, sizeof(e->fallback), "%s", fallback);
     e->have |= want; e->state = FI_DONE;
-    if (notify) C.generation++;
+    if (notify) __atomic_add_fetch(&C.generation,1,__ATOMIC_RELEASE);
     C.stats.extracted++;
     if (!own) C.stats.defaults++;
 }
@@ -704,12 +705,9 @@ void du_file_icons_stop(void)
 }
 
 unsigned du_file_icons_generation(void)
-{
-    pthread_mutex_lock(&C.lock);
-    unsigned g = C.generation;
-    pthread_mutex_unlock(&C.lock);
-    return g;
-}
+{ return __atomic_load_n(&C.generation,__ATOMIC_ACQUIRE); }
+unsigned du_file_icons_take_retry(void)
+{ return du_mailbox_take_retry(&C.retry); }
 
 void du_file_icons_snapshot(struct du_file_icon_stats *out)
 {
@@ -754,7 +752,7 @@ const uint32_t *du_file_icon_flags(const char *key, int64_t mtime, unsigned size
     uint32_t h = hash_key(key);
     uint64_t now = now_ns();
     const uint32_t *result = NULL;
-    pthread_mutex_lock(&C.lock);
+    if (du_mailbox_trylock(&C.lock,&C.retry)) return NULL;
     C.stats.lookups++;
     struct fi_entry *e = NULL;
     for (unsigned k = 0; k < C.count; k++) {
@@ -808,7 +806,7 @@ int du_file_icon_groups(const char *key)
     /* A metadata lookup shares the preview's queue entry and read budget. */
     (void)du_file_icon_flags(key, 0, 32, 0);
     int groups = -1;
-    pthread_mutex_lock(&C.lock);
+    if (du_mailbox_trylock(&C.lock,&C.retry)) return -1;
     for (unsigned k = 0; k < C.count; k++) {
         struct fi_entry *e = C.entries[k];
         if (!e->dead && !strcmp(e->key, key) && e->have) { groups = e->groups < 0 ? 0 : e->groups; break; }
@@ -822,7 +820,7 @@ int du_file_icon_fallback(const char *key, char *out, size_t cap)
     if (!key || !out || !cap) return -1;
     uint32_t h = hash_key(key);
     int found = -1;
-    pthread_mutex_lock(&C.lock);
+    if (du_mailbox_trylock(&C.lock,&C.retry)) return -1;
     for (unsigned k = 0; k < C.count; k++) {
         struct fi_entry *c = C.entries[k];
         if (c->hash == h && !c->dead && !strcmp(c->key, key) && c->have) {

@@ -195,15 +195,16 @@ static unsigned fifo_head, fifo_count;
 /* Input and completion descriptors use the f2-88c native wait. */
 /* f2-95: which deadline shortened the wait (the [desktop] loop record). */
 enum { PAUSE_IDLE, PAUSE_INPUT, PAUSE_FRAME, PAUSE_ANIMATION, PAUSE_TIMER, PAUSE_PING, PAUSE_CLOSE,
-       PAUSE_NOTIFY, PAUSE_HOVER, PAUSE_POWER, PAUSE_CACHE, PAUSE_ACCESS, PAUSE_REASONS };
+       PAUSE_NOTIFY, PAUSE_HOVER, PAUSE_POWER, PAUSE_CACHE, PAUSE_ACCESS, PAUSE_MAILBOX, PAUSE_REASONS };
 static const char *const pause_names[PAUSE_REASONS]={"idle","input","frame","animation","timer","ping",
-    "close","notify","hover","power","cache","access"};
+    "close","notify","hover","power","cache","access","mailbox"};
 /* G25 accessibility glue (access_desktop.c): the filters' timers (SlowKeys, hot-key holds, MouseKeys, time-out). */
 extern void desk_access_tick(struct desktop *) __attribute__((weak));
 extern uint64_t desk_access_wake(const struct desktop *, uint64_t) __attribute__((weak));
 extern uint64_t desk_clip_wake(const struct desktop *, uint64_t) __attribute__((weak));
 extern void desk_access_settings_changed(struct desktop *) __attribute__((weak));
 static unsigned pause_reason;
+static uint64_t input_settings_retry_ns;
 static void loop_deadline_for(uint64_t now,uint64_t deadline,uint64_t *wait,unsigned reason)
 {
     if (deadline==UINT64_MAX) return;
@@ -216,6 +217,11 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
     uint64_t wait=input_pending ? 0 : UINT64_MAX;
     unsigned reason=PAUSE_FRAME;
     pause_reason=input_pending ? PAUSE_INPUT : PAUSE_IDLE;
+    /* fx-t26 review: a contended mailbox is retried within the frame, not
+     * every millisecond. The desktop's threads share one CPU reservation
+     * (5 % beside a full-screen VM, kernel task.c); a 1 ms retry loop spent
+     * it and starved the very worker that held the mailbox. */
+    if (d->mailbox_retry) loop_deadline_for(now,now+DESK_MAILBOX_RETRY_NS,&wait,PAUSE_MAILBOX);
     if (d->damage.count || d->move_damage.count || d->present_damage.count || d->cursor_dirty)
         loop_deadline(now,desk_frame_time(d,now),&wait);
     reason=PAUSE_ANIMATION;
@@ -224,6 +230,8 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
         loop_deadline(now,d->animation.started+(d->animation.step+1)*25000000ull,&wait);
     for(unsigned k=0;k<d->pointer_trail_count;k++)loop_deadline(now,d->pointer_trail[k].until,&wait);
     reason=PAUSE_TIMER;
+    if (d->shell && !d->sh.gate && !d->power.state && input_settings_retry_ns)
+        loop_deadline(now,input_settings_retry_ns,&wait);
     if (desk_clip_wake) loop_deadline(now,desk_clip_wake(d,now),&wait);
     if(d->shell && d->shell_caret_next)loop_deadline(now,d->shell_caret_next,&wait);
     loop_deadline(now,timer,&wait);
@@ -493,7 +501,11 @@ static struct {
     pthread_cond_t changed;
     pthread_t thread;
     int started;
-    unsigned sequence;
+    unsigned sequence, ui_prepared, ui_retry;
+    /* Input-thread only: slots handed out and not yet returned to FREE by
+     * launch_service. Only the input thread moves a slot out of or back to
+     * FREE, so admission needs no mailbox lock (fx-t26 review). */
+    unsigned ui_owned;
     void (*wake)(void *);
     void *wake_ctx;
     struct launch_job jobs[DESK_CLIENTS];
@@ -544,7 +556,9 @@ static void *launcher_run(void *unused)
         uint64_t end=monotonic();
         pthread_mutex_lock(&launcher.lock);
         job->begin_ns=begin; job->end_ns=end; job->pid=pid; job->error=pid<0 ? (error ? error : EIO) : 0; job->state=LAUNCH_DONE;
+        pthread_mutex_unlock(&launcher.lock);
         if (launcher.wake) launcher.wake(launcher.wake_ctx);
+        pthread_mutex_lock(&launcher.lock);
     }
     return NULL;
 }
@@ -561,11 +575,7 @@ static int launcher_start(struct desktop *d)
 }
 static int launcher_inflight(void)
 {
-    int busy=0;
-    pthread_mutex_lock(&launcher.lock);
-    for (unsigned i=0;i<DESK_CLIENTS;i++) busy|=launcher.jobs[i].state!=LAUNCH_FREE;
-    pthread_mutex_unlock(&launcher.lock);
-    return busy;
+    return launcher.ui_owned!=0;
 }
 static int launch_strings(struct launch_job *job, unsigned *used, const char *text, char **out)
 {
@@ -678,9 +688,10 @@ static int launch_program(struct desktop *d, const struct desk_program *program)
     struct launch_job *job=&launch_sync_job;
     if (d->launch_async) {
         job=NULL;
-        pthread_mutex_lock(&launcher.lock);
-        for (unsigned i=0;i<DESK_CLIENTS && !job;i++) if (launcher.jobs[i].state==LAUNCH_FREE) job=&launcher.jobs[i];
-        pthread_mutex_unlock(&launcher.lock);
+        /* A contended launcher mailbox is not a full queue: admission reads
+         * only the input thread's own slot ownership. */
+        for (unsigned i=0;i<DESK_CLIENTS && !job;i++)
+            if (!(launcher.ui_owned&(1u<<i))) job=&launcher.jobs[i];
         if (!job) return launch_failed(program,EAGAIN,"launch-queue");
     }
     /* A FREE job belongs to the input thread until it is queued. */
@@ -708,10 +719,18 @@ static int launch_program(struct desktop *d, const struct desk_program *program)
         d->clients[index].spawn_pending=1;
         d->children[child].pending=1;
         job->client=index; job->child=child; job->channel=pair[0]; job->child_fd=pair[1];
-        pthread_mutex_lock(&launcher.lock);
-        job->sequence=++launcher.sequence; job->state=LAUNCH_QUEUED;
-        pthread_cond_signal(&launcher.changed);
-        pthread_mutex_unlock(&launcher.lock);
+        /* Prepared jobs remain UI-owned until launch_service can publish
+         * them. No second acquisition can block after acceptance. */
+        job->sequence=++launcher.sequence;
+        launcher.ui_prepared|=1u<<(unsigned)(job-launcher.jobs);
+        launcher.ui_owned|=1u<<(unsigned)(job-launcher.jobs);
+        if (!du_mailbox_trylock(&launcher.lock,&d->mailbox_retry)) {
+            for (unsigned i=0;i<DESK_CLIENTS;i++) if (launcher.ui_prepared&(1u<<i)) {
+                launcher.jobs[i].state=LAUNCH_QUEUED;
+            }
+            launcher.ui_prepared=0;
+            pthread_cond_signal(&launcher.changed); pthread_mutex_unlock(&launcher.lock);
+        }
         d->launch_deferred=1;
         desk_cursor_update(d);
         return 0;
@@ -822,13 +841,19 @@ static unsigned launch_service(struct desktop *d)
     struct launch_job *job=&one;
     unsigned count=0;
     for (;;) {
-        pthread_mutex_lock(&launcher.lock);
+        if (du_mailbox_trylock(&launcher.lock,&d->mailbox_retry)) break;
+        if (launcher.ui_prepared) {
+            for (unsigned i=0;i<DESK_CLIENTS;i++) if (launcher.ui_prepared&(1u<<i)) {
+                launcher.jobs[i].state=LAUNCH_QUEUED;
+            }
+            launcher.ui_prepared=0; pthread_cond_signal(&launcher.changed);
+        }
         struct launch_job *next=NULL;
         for (unsigned i=0;i<DESK_CLIENTS;i++) {
             struct launch_job *j=&launcher.jobs[i];
             if (j->state==LAUNCH_DONE && (!next || (int)(j->sequence-next->sequence)<0)) next=j;
         }
-        if (next) { one=*next; next->state=LAUNCH_FREE; }
+        if (next) { one=*next; next->state=LAUNCH_FREE; launcher.ui_owned&=~(1u<<(unsigned)(next-launcher.jobs)); }
         pthread_mutex_unlock(&launcher.lock);
         if (!next) break;
         count++;
@@ -930,6 +955,21 @@ static struct desk_wall_worker wallpaper_worker;
 static int wallpaper_worker_started, wallpaper_worker_failed;
 static struct desk_wall_request wallpaper_request;
 static unsigned wallpaper_serial;
+/* Completion tokens can be consumed before the worker releases its mailbox.
+ * Retain explicit retry debt for that case and for contended submissions. */
+static void desktop_mailbox_retries(struct desktop *d)
+{
+    d->mailbox_retry|=du_mailbox_take_retry(&launcher.ui_retry);
+    d->mailbox_retry|=du_mailbox_take_retry(&settings_writer.ui_retry);
+    d->mailbox_retry|=du_mailbox_take_retry(&wallpaper_worker.ui_retry);
+    unsigned icons=du_icons_take_retry() | du_file_icons_take_retry();
+    if (icons) {
+        d->mailbox_retry=1;
+        d->sh.icon_generation=UINT32_MAX;
+        desk_render_release(d);
+        desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
+    }
+}
 enum desktop_stage { STALL_IDLE, STALL_INPUT, STALL_IPC, STALL_DISPLAY,
     STALL_THEME, STALL_LAUNCH, STALL_SHELL, STALL_RENDER, STALL_REPORT };
 static struct {
@@ -937,6 +977,7 @@ static struct {
     const struct desktop *desktop;
     unsigned live, stop, stage, pending, work, frame_ms, loop_ms;
     unsigned standby; /* published by the desktop thread with loop_ms */
+    unsigned refused; /* desktop thread: the display refuses frames (a full-screen VM owns it) */
     const char *wait;
 } desktop_watchdog;
 static pthread_mutex_t watchdog_lock=PTHREAD_MUTEX_INITIALIZER;
@@ -957,7 +998,9 @@ static void desktop_stage(unsigned stage)
     desktop_wait(stage<sizeof(desktop_stages)/sizeof(*desktop_stages) ? desktop_stages[stage] : "unknown");
     unsigned previous=__atomic_exchange_n(&desktop_watchdog.stage,stage,__ATOMIC_ACQ_REL);
     if (previous==STALL_IDLE && stage!=STALL_IDLE && desktop_watchdog.live) {
-        pthread_mutex_lock(&watchdog_lock);pthread_cond_signal(&watchdog_changed);pthread_mutex_unlock(&watchdog_lock);
+        /* The observer also has a timed wait. A missed signal may delay a
+         * diagnostic, but must never delay the desktop itself. */
+        pthread_cond_signal(&watchdog_changed);
     }
 }
 static void desktop_input_pending(void)
@@ -1018,7 +1061,8 @@ static int desktop_stall_record(uint32_t now,char *line,size_t size)
     if (settings_writer_started) {
         if (pthread_mutex_trylock(&settings_writer.lock)) settings="settings-lock";
         else {
-            if (settings_writer.activity==3 || settings_writer.job_pending) settings="mixer";
+            if (settings_writer.activity==5 || settings_writer.aux_pending) settings="input-settings";
+            else if (settings_writer.activity==3 || settings_writer.job_pending) settings="mixer";
             else if (settings_writer.activity==2 || settings_writer.read_pending) settings="settings-read";
             else if (settings_writer.activity==4 || settings_writer.stage_pending || settings_writer.log_pending) settings="settings-log";
             else if (settings_writer.busy || settings_writer.pending) settings="settings-write";
@@ -1030,9 +1074,14 @@ static int desktop_stall_record(uint32_t now,char *line,size_t size)
         frame!=__atomic_load_n(&desktop_watchdog.frame_ms,__ATOMIC_ACQUIRE) ||
         loop!=__atomic_load_n(&desktop_watchdog.loop_ms,__ATOMIC_ACQUIRE) ||
         wait!=__atomic_load_n(&desktop_watchdog.wait,__ATOMIC_ACQUIRE)) return 0;
-    int n=snprintf(line,size,"[desktop] stall stage=%s worker=%s/%s no_frame_ms=%u input_pending=%u work_pending=%u wait=%s wallpaper_wait=%s autoplay_wait=%s folder_wait=%s\n",
+    /* fx-t26 review: img26 recorded all its desktop stalls while a
+     * full-screen DOS VM owned the adapter. The desktop was not on screen
+     * and ran on its background share; the record says so explicitly. */
+    unsigned refused=__atomic_load_n(&desktop_watchdog.refused,__ATOMIC_ACQUIRE);
+    int n=snprintf(line,size,"[desktop] stall stage=%s worker=%s/%s no_frame_ms=%u input_pending=%u work_pending=%u wait=%s wallpaper_wait=%s autoplay_wait=%s folder_wait=%s%s\n",
         stage<sizeof(desktop_stages)/sizeof(*desktop_stages) ? desktop_stages[stage] : "unknown",
-        wall,settings,now-frame,pending,work,wait ? wait : "unknown",wall_wait ? wall_wait : "starting",desk_autoplay_activity(desktop_watchdog.desktop),desk_folder_activity(desktop_watchdog.desktop));
+        wall,settings,now-frame,pending,work,wait ? wait : "unknown",wall_wait ? wall_wait : "starting",desk_autoplay_activity(desktop_watchdog.desktop),desk_folder_activity(desktop_watchdog.desktop),
+        refused ? " display=refused" : "");
     return n>0 && (size_t)n<size ? n : 0;
 }
 static void *desktop_watchdog_run(void *unused)
@@ -1101,6 +1150,7 @@ static void desktop_watchdog_frame(struct desktop *d,uint64_t before,int result)
 {
     (void)before;
     desktop_watchdog_work(d);
+    __atomic_store_n(&desktop_watchdog.refused,desk_display_refused(d) ? 1u : 0u,__ATOMIC_RELEASE);
     int outstanding=d->damage.count || d->move_damage.count || d->present_damage.count || d->cursor_dirty;
     if (!result || errno==EBUSY || (!outstanding && !settings_reload_pending)) {
         /* The turn's input clock (no extra kernel entry on an idle turn). */
@@ -1214,7 +1264,9 @@ static int theme_poll_async(struct desktop *d,uint64_t now)
     static uint64_t next;
     static char text[CFG_TEXT_MAX]; size_t n; int error;
     if (!settings_writer_started || settings_reload_pending) return 0;
-    if (!theme_read_pending && now>=next && !cfg_writer_read(&settings_writer)) {
+    /* fx-t26 review: no background settings poll while a full-screen VM
+     * owns the display; display_poll ends the refusal when it returns. */
+    if (!theme_read_pending && now>=next && !desk_display_refused(d) && !cfg_writer_read(&settings_writer)) {
         theme_read_pending=1; next=now+2000000000ull;
     }
     if (!cfg_writer_read_result(&settings_writer,text,&n,&error)) return 0;
@@ -1610,20 +1662,17 @@ static struct {
     int lowres_request, lowres_ready;
     unsigned requested, completed;
     int started, failed, pending, busy, ready, stopping, observed, ok;
-    int blocking; /* completion wake installed: the UI takes the short mailbox lock, else trylock */
+    unsigned ui_retry;
     int fd;       /* fx-26: the worker's /dev/media description, polled by the service loop (-1 none) */
     int initial_fd; /* transfer the startup observer; never final-close it on the UI thread */
     unsigned commit;
     int confirm_pending, rescan, choice, always;
     struct ciuki_media_volume confirmation;
 } media_worker = {.lock=PTHREAD_MUTEX_INITIALIZER, .changed=PTHREAD_COND_INITIALIZER, .fd=-1};
-/* With a completion wake the mailbox lock is short (device queries run outside it) and a
- * failed trylock would strand a result nothing wakes the loop to collect; without one
- * (host harnesses) a contended mailbox is deferred, never waited on. */
+/* Completion consumers defer contended mailboxes and retain retry debt. */
 static int media_lock(void)
 {
-    if (media_worker.blocking) { pthread_mutex_lock(&media_worker.lock); return 0; }
-    return pthread_mutex_trylock(&media_worker.lock);
+    return du_mailbox_trylock(&media_worker.lock,&media_worker.ui_retry);
 }
 static struct observer_repair {
     struct cp_job job;
@@ -1752,8 +1801,8 @@ static void *media_run(void *arg)
         if (lowres && observed) {
             memcpy(media_worker.lowres_spaces,spaces,sizeof(spaces)); media_worker.lowres_ready=1;
         }
-        desk_wake(d);
         pthread_mutex_unlock(&media_worker.lock);
+        desk_wake(d);
     }
     __atomic_store_n(&media_worker.fd,-1,__ATOMIC_RELEASE);
     observer_close(&fd);
@@ -1765,7 +1814,7 @@ static int media_read(struct desktop *d)
     if (d->power.state) return 0;
     if (!media_worker.started && !media_worker.failed) {
         media_worker.stopping=media_worker.pending=media_worker.busy=media_worker.ready=0;
-        media_worker.commit=0; media_worker.confirm_pending=0; media_worker.blocking=d->wake!=NULL;
+        media_worker.commit=0; media_worker.confirm_pending=0;
         media_worker.initial_fd=d->wake ? d->media_fd : -1;
         int error=pthread_create(&media_worker.thread,NULL,media_run,d);
         if (error) { media_worker.failed=1; desk_shell_notify_error(d,"Media worker unavailable",error); }
@@ -2420,7 +2469,9 @@ static int power_request(struct desktop *d, int action)
     /* sec-user-03: a LOGON session ends here after G3; LOGON collects the
      * session and then makes the orderly power call itself. */
     if (d->logon_session && (action==1 || action==2)) logon_end(d,action==1 ? LGN_NOTICE_RESTART : LGN_NOTICE_SHUTDOWN);
-    pthread_mutex_lock(&power_call_lock);
+    /* Contention is not an in-flight call: EAGAIN retries without marking
+     * a worker that may not exist yet (fx-t26 review). */
+    if (du_mailbox_trylock(&power_call_lock,&d->mailbox_retry)) { errno=EAGAIN; return -1; }
     if (power_call_done) {
         int r=power_call_result; errno=power_call_errno; power_call_done=0;
         int stale=power_call_serial!=d->power.serial;
@@ -2529,7 +2580,7 @@ static int session_flush(struct desktop *d)
     if (!run_history_drain(d)) return -EAGAIN;
     if (!d->logon_session) return 0;
     if (settings_writer_started && cfg_writer_busy(&settings_writer)) return -EAGAIN;
-    pthread_mutex_lock(&session_flush_lock);
+    if (du_mailbox_trylock(&session_flush_lock,&d->mailbox_retry)) return -EAGAIN;
     if (session_flush_done) {
         int result=session_flush_result,stale=session_flush_serial!=d->power.serial;
         session_flush_done=0;
@@ -2627,8 +2678,10 @@ static void user_service(struct desktop *d)
     if (!links_profile_update(d)) { s->profile=old; return; }
     if (settings_writer_started) { cfg_writer_stop(&settings_writer); settings_writer_started=0; }
     int (*run_job)(void *,size_t)=settings_writer.run_job;
+    int (*run_aux)(void *,size_t)=settings_writer.run_aux;
     memset(&settings_writer,0,sizeof(settings_writer));
     settings_writer.notify=d->wake; settings_writer.notify_ctx=d->wake_ctx; settings_writer.run_job=run_job;
+    settings_writer.run_aux=run_aux;
     desk_folder_destroy(d);
     settings_reload_pending=settings_reload_request=settings_reload_wallpaper=theme_read_pending=0;
     s->cfg=user_worker.settings;
@@ -2665,6 +2718,7 @@ int ciuki_win32_shell_launch(const struct desk_launch_record *);
 #include "low_resources_runtime.inc"
 static void shell_service(struct desktop *d)
 {
+    input_settings_result(d);
     /* fx-accellost: every call before "mixer-result" carries its own label,
      * so a watchdog record names the call that blocks (all of them are
      * cached kernel snapshots or mailbox locks; none reaches firmware/EC). */
@@ -3089,6 +3143,7 @@ struct links_worker {
     unsigned dos_scratch_count, dos_count;
     unsigned cancel_launch,repair_result;uint64_t resolve_deadline;
     int repair_question,repair_answer;
+    int repair_ui_answer; /* UI-only answer retained until mailbox acquisition */
     char repair_source[FM_PATH],repair_target[260];
     unsigned requested_origin, completed_origin; /* fx-autorun: DESK_LAUNCH_* of the queued record launch */
     struct desk_link_entry published[DESK_LINKS], scratch[DESK_LINKS];
@@ -3099,7 +3154,7 @@ static int links_profile_update(struct desktop *d)
 {
     struct links_worker *w=links_worker;
     if (!w) return 1;
-    pthread_mutex_lock(&w->mutex);
+    if (du_mailbox_trylock(&w->mutex,&d->mailbox_retry)) return 0;
     if (w->scanning || w->launch_requested || w->launch_busy || w->save_requested || w->save_busy || w->edit_requested || w->edit_busy || w->edit_done) { pthread_mutex_unlock(&w->mutex); return 0; }
     snprintf(w->profile_programs,sizeof(w->profile_programs),"%s",d->sh.profile.programs);
     w->count=0; w->scanned_ns=0; w->scan_requested=1;
@@ -3127,7 +3182,7 @@ static void run_history_abandon(struct links_worker *w)
 static int run_history_idle(void)
 {
     struct links_worker *w=links_worker; if (!w) return 1;
-    pthread_mutex_lock(&w->mutex);
+    if (du_mailbox_trylock(&w->mutex,&w->desktop->mailbox_retry)) return 0;
     int idle=!w->run_requested && !w->run_busy && !w->run_done &&
         !w->history_requested && !w->history_busy && !w->history_done && !w->history_retry_ns &&
         !w->history_save[0] && !w->desktop->sh.run_save_count;
@@ -3136,7 +3191,7 @@ static int run_history_idle(void)
 static int run_history_drain(struct desktop *d)
 {
     struct links_worker *w=links_worker; if (!w) return 1;
-    pthread_mutex_lock(&w->mutex);
+    if (du_mailbox_trylock(&w->mutex,&d->mailbox_retry)) return 0;
     if (!w->history_drain_ns || w->history_drain_serial!=d->power.serial) {
         w->history_drain_serial=d->power.serial;
         w->history_drain_ns=d->now_ns+RUN_HISTORY_DRAIN_NS;
@@ -3186,8 +3241,8 @@ __attribute__((noinline)) static void links_scan_once(struct links_worker *w, in
     w->dos_count=w->dos_scratch_count; memcpy(w->dos_published,w->dos_scratch,w->dos_count*sizeof(*w->dos_published));
     w->scanned_ns=monotonic(); w->scanning=0;
     w->scans++; w->game_scans+=!!games; w->stats+=s.stats; w->reads+=s.reads;
-    desk_wake(w->desktop);
     pthread_mutex_unlock(&w->mutex);
+    desk_wake(w->desktop);
 }
 static int open_with_record(const char *path,struct desk_launch_record *record)
 {
@@ -3205,7 +3260,7 @@ static void links_history_once(struct links_worker *w)
     pthread_mutex_lock(&w->mutex);
     unsigned epoch=w->history_job_epoch;
     if (epoch!=w->history_epoch) {
-        w->history_busy=0; desk_wake(w->desktop); pthread_mutex_unlock(&w->mutex); return;
+        w->history_busy=0; pthread_mutex_unlock(&w->mutex); desk_wake(w->desktop); return;
     }
     strcpy(command,w->history_save);
     w->history_attempts++;
@@ -3217,12 +3272,12 @@ static void links_history_once(struct links_worker *w)
     if (!error && current && command[0]) error=desk_run_history_add(&w->history_work,command);
     pthread_mutex_lock(&w->mutex);
     if (epoch!=w->history_epoch) {
-        w->history_busy=0; desk_wake(w->desktop); pthread_mutex_unlock(&w->mutex); return;
+        w->history_busy=0; pthread_mutex_unlock(&w->mutex); desk_wake(w->desktop); return;
     }
     if (!error) w->history=w->history_work;
     if (!history_transient(error)) w->history_save[0]=0;
     w->history_busy=0; w->history_done=1; w->history_error=error;
-    desk_wake(w->desktop); pthread_mutex_unlock(&w->mutex);
+    pthread_mutex_unlock(&w->mutex); desk_wake(w->desktop);
 }
 static int link_cancelled(void *arg)
 {
@@ -3232,15 +3287,23 @@ static int link_cancelled(void *arg)
 static int link_cancel(struct desktop *d)
 {
     (void)d;struct links_worker *w=links_worker;if(!w)return 0;
-    pthread_mutex_lock(&w->mutex);int active=w->launch_requested || w->launch_busy;
+    if (du_mailbox_trylock(&w->mutex,&d->mailbox_retry)) {
+        /* Contended: only a link launch this thread started and has not yet
+         * collected can be active; otherwise Esc belongs to the UI. */
+        if (!d->launch_link_until) return 0;
+        __atomic_store_n(&w->cancel_launch,1,__ATOMIC_RELEASE); return 1;
+    }
+    int active=w->launch_requested || w->launch_busy;
     if(active){__atomic_store_n(&w->cancel_launch,1,__ATOMIC_RELEASE);pthread_cond_signal(&w->changed);}
     pthread_mutex_unlock(&w->mutex);return active;
 }
 static void link_repair_answer(struct desktop *d,int yes)
 {
     (void)d;struct links_worker *w=links_worker;if(!w)return;
-    pthread_mutex_lock(&w->mutex);
+    w->repair_ui_answer=yes ? 1 : -1;
+    if (du_mailbox_trylock(&w->mutex,&d->mailbox_retry)) return;
     if(w->repair_question){w->repair_answer=yes ? 1 : -1;pthread_cond_signal(&w->changed);}
+    w->repair_ui_answer=0;
     pthread_mutex_unlock(&w->mutex);
 }
 /* Only the worker waits for the user's choice. The input thread publishes
@@ -3251,7 +3314,8 @@ static int link_repair_accept(void *ctx,const char *source,const char *target)
     pthread_mutex_lock(&w->mutex);
     snprintf(w->repair_source,sizeof(w->repair_source),"%s",source);
     snprintf(w->repair_target,sizeof(w->repair_target),"%s",target);
-    w->repair_question=1;w->repair_answer=0;desk_wake(w->desktop);
+    w->repair_question=1;w->repair_answer=0;
+    pthread_mutex_unlock(&w->mutex);desk_wake(w->desktop);pthread_mutex_lock(&w->mutex);
     while(!w->repair_answer && !__atomic_load_n(&w->cancel_launch,__ATOMIC_ACQUIRE))
         pthread_cond_wait(&w->changed,&w->mutex);
     int accepted=w->repair_answer==1 && !__atomic_load_n(&w->cancel_launch,__ATOMIC_ACQUIRE);
@@ -3315,7 +3379,7 @@ static void *links_thread(void *arg)
             int result=links_edit_once(w);
             pthread_mutex_lock(&w->mutex);
             w->edit_result=result;w->edit_done=1;w->edit_busy=0;w->scan_requested=1;
-            desk_wake(w->desktop);pthread_mutex_unlock(&w->mutex);
+            pthread_mutex_unlock(&w->mutex);desk_wake(w->desktop);
         }else if (save) {
             struct ciuki_dosvm_command command={.version=CIUKI_DOSVM_VERSION,.size=sizeof(command)};
             command.launch.game=game;
@@ -3330,7 +3394,7 @@ static void *links_thread(void *arg)
             free(r);
             pthread_mutex_lock(&w->mutex);
             w->run_result=result; w->run_busy=0; w->run_done=1;
-            desk_wake(w->desktop); pthread_mutex_unlock(&w->mutex);
+            pthread_mutex_unlock(&w->mutex); desk_wake(w->desktop);
         } else if (history) {
             links_history_once(w);
         } else if (browse) {
@@ -3338,7 +3402,7 @@ static void *links_thread(void *arg)
             if (error==-ENOTDIR) { struct stat st; if (!stat(w->browse_path,&st) && S_ISREG(st.st_mode)) error=1; }
             pthread_mutex_lock(&w->mutex);
             w->browse_count=count; w->browse_error=error; w->browse_busy=0; w->browse_done=1;
-            desk_wake(w->desktop); pthread_mutex_unlock(&w->mutex);
+            pthread_mutex_unlock(&w->mutex); desk_wake(w->desktop);
         } else if (launch) {
             w->resolve_deadline=monotonic()+UINT64_C(3000000000);
             struct fm_link_resolution resolution={.cancelled=link_cancelled,.accept=link_repair_accept,.ctx=w};
@@ -3370,7 +3434,7 @@ static void *links_thread(void *arg)
             if(!result && link_cancelled(w))result=-ECANCELED;
             if (!result) result=ciuki_win32_shell_launch_origin(r,w->completed_origin);
             free(r);
-            pthread_mutex_lock(&w->mutex); w->repair_result=resolution.result; w->result=result; w->completed=1; w->launch_busy=0; w->scan_requested=1; desk_wake(w->desktop); pthread_mutex_unlock(&w->mutex);
+            pthread_mutex_lock(&w->mutex); w->repair_result=resolution.result; w->result=result; w->completed=1; w->launch_busy=0; w->scan_requested=1; pthread_mutex_unlock(&w->mutex); desk_wake(w->desktop);
         } else links_scan_once(w,games);
     }
     return NULL;
@@ -3392,7 +3456,9 @@ static int links_snapshot(struct desktop *d, struct desk_link_entry *out, unsign
 {
     struct links_worker *w=links_worker;
     if (!w) return -EAGAIN;
-    pthread_mutex_lock(&w->mutex);
+    if (du_mailbox_trylock(&w->mutex,&d->mailbox_retry)) {
+        d->v3_links_next=0; return -EAGAIN;
+    }
     unsigned n=w->count<cap ? w->count : cap;
     int same=n==d->v3_link_count && !memcmp(out,w->published,n*sizeof(*out));
     same=same && !memcmp(links_icon_valid,w->icon_valid,n*sizeof(*links_icon_valid)) &&
@@ -3492,7 +3558,8 @@ static int run_submit(struct desktop *d,const char *command)
 {
     if (!command || strlen(command)>=DESK_RUN_MAX) return -E2BIG;
     struct links_worker *w=links_worker; if (!w) return -ENOSYS;
-    pthread_mutex_lock(&w->mutex); int result=0;
+    if (du_mailbox_trylock(&w->mutex,&d->mailbox_retry)) return -EBUSY;
+    int result=0;
     if (w->run_requested || w->run_busy || w->run_done) result=-EBUSY;
     else { d->launch_run_until=d->now_ns+5000000000ull; desk_cursor_update(d); strcpy(w->run_command,command); w->run_requested=1; pthread_cond_signal(&w->changed); }
     pthread_mutex_unlock(&w->mutex); return result;
@@ -3559,9 +3626,11 @@ static void links_service(struct desktop *d)
         }
         return;
     }
-    /* f2-98c: completions arrive as events with no retry tick, so take the
-     * worker mutex (held briefly by the worker) instead of trylock. */
-    pthread_mutex_lock(&w->mutex);
+    if (du_mailbox_trylock(&w->mutex,&d->mailbox_retry)) return;
+    if (w->repair_ui_answer) {
+        if (w->repair_question) { w->repair_answer=w->repair_ui_answer; pthread_cond_signal(&w->changed); }
+        w->repair_ui_answer=0;
+    }
     d->games_removed=w->games_removed;
     unsigned save_done=w->save_done,save_game=w->save_game,save_op=w->save_operation;
     int save_result=w->save_result; struct ciuki_dosvm_command save_command=w->save_command;
@@ -3736,6 +3805,7 @@ static void shell_setup(struct desktop *d, int gate)
         if (result) desk_shell_notify_error(d,"Desktop folder unavailable",result);
         settings_writer.notify=d->wake; settings_writer.notify_ctx=d->wake_ctx;
         settings_writer.run_job=mixer_job_run;
+        settings_writer.run_aux=input_settings_job_run;
         settings_writer_started=!cfg_writer_start(&settings_writer,d->sh.profile.settings,d->sh.profile.temporary);
 #ifdef __i386__
         /* The native bootstrap owns file-worker lifetime. Host models attach
@@ -3927,6 +3997,7 @@ int main(int argc, char **argv)
     for (;;) {
         uint64_t now = monotonic();
         d->now_ns=now;
+        d->mailbox_retry=0;
         desktop_turn_begin(now);
         desktop_wait("mixer-poll");
         mixer_poll(d,now,&mixer_poll_next);
@@ -4118,7 +4189,7 @@ int main(int argc, char **argv)
         desktop_watchdog_work(d); desktop_stage(STALL_SHELL);
         if (d->sh.want_reload&1) desktop_input_pending();
         shell_service(d);
-        if(d->shell && !gate)input_settings_apply(d);
+        if(d->shell && !gate) { desktop_wait("input-settings"); input_settings_apply(d); }
         if (d->tasks_test && d->tasks_stage==6 && d->tasks_checkpoint && tasks_verify(d)) {
             d->tasks_stage=DESK_TASKS_DONE; input_dirty=1;
         }
@@ -4272,6 +4343,8 @@ int main(int argc, char **argv)
         uint64_t sleep_now=monotonic();
         desktop_watchdog_loop(sleep_now,d->power.state!=0);
         uint64_t timer=d->shell && !gate && !d->power.state ? mixer_poll_next : UINT64_MAX;
+        desktop_mailbox_retries(d);
+        d->mailbox_retry|=du_mailbox_take_retry(&media_worker.ui_retry);
         uint64_t wait=desktop_pause_ns(d,sleep_now,fifo_count!=0 || late_input,timer);
         /* The explicit crash-isolation probe has a shared-memory control
          * page without a descriptor. Its controller sampling is diagnostic

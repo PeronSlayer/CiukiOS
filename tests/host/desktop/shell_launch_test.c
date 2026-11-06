@@ -581,8 +581,15 @@ static void drop_all(struct desktop *d)
 static struct ciuki_proc_record fake_records[8];
 static int fake_record_count;
 /* Desktop shell services with explicit device boundaries. */
+#ifdef DESK_MAILBOX_TEST
+static int fx_t26_input_ctl(uint32_t,void *,int *);
+#endif
 int ciuki_devctl(int fd,uint32_t op,void *record,uint32_t size)
 {
+#ifdef DESK_MAILBOX_TEST
+    int policy_result;
+    if (fx_t26_input_ctl(op,record,&policy_result)) return policy_result;
+#endif
 #ifdef DESK_POLL_LEDGER_TEST
     if (poll_snapshot) desktop_poll_host_check(poll_equal);
 #endif
@@ -1754,6 +1761,9 @@ __attribute__((noinline)) static void test_network_service(void)
 #include "theme_wallpaper_performance_test.h"
 #include "wallpaper_boot_test.h"
 #include "event_latency_test.h"
+#ifdef DESK_MAILBOX_TEST
+#include "mailbox_latency_test.h"
+#endif
 #endif
 #include "dos_pif_desktop_test.h"   /* fx-pif: DOS windows' PIF settings */
 static void test_g9_run(void)
@@ -2358,6 +2368,9 @@ static void test_metadata_interaction_identity(void)
 }
 int main(int argc,char **argv)
 {
+#ifdef DESK_MAILBOX_TEST
+    if (argc==3 && !strcmp(argv[1],"--mailbox-latency")) { test_mailbox_latency(argv[2]); return 0; }
+#endif
     if(argc==10 && !strcmp(argv[1],"--native-child")) {
         FILE *f=fopen(argv[2],"wb");assert(f);char cwd[700];assert(getcwd(cwd,sizeof(cwd)));
         fprintf(f,"%s\n",cwd);for(int i=3;i<argc;i++)fprintf(f,"%s%s",i==3?"":"|",argv[i]);fputc('\n',f);assert(!fclose(f));return 0;

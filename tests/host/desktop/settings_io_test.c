@@ -79,11 +79,13 @@ static void contention(struct cfg_writer *w)
     size_t n=0; int error=0, job=0;
     assert(cfg_writer_try_submit(w,"retry",5)==-1 && errno==EAGAIN);
     assert(cfg_writer_job(w,&job,sizeof(job))==-1 && errno==EAGAIN);
+    assert(cfg_writer_aux_submit(w,&job,sizeof(job))==-1 && errno==EAGAIN);
     assert(cfg_writer_read(w)==-1 && errno==EAGAIN);
     assert(cfg_writer_log(w,"retry")==-1 && errno==EAGAIN);
     assert(cfg_writer_stage(w,0,0,0)==-1 && errno==EAGAIN);
     assert(!cfg_writer_read_result(w,stored,&n,&error));
     assert(!cfg_writer_job_result(w,&job,&n,&error));
+    assert(!cfg_writer_aux_result(w,&job,&n,&error));
     assert(!cfg_writer_result(w,&error) && cfg_writer_busy(w));
     pthread_mutex_unlock(&w->lock);
 }
@@ -110,9 +112,10 @@ static int result(struct cfg_writer *w)
     }
     assert(!"worker did not complete within 1 s"); return EIO;
 }
+static void completed(void *ctx) { (void)ctx; }
 int main(void)
 {
-    struct cfg_writer w={.write=write_snapshot,.run_job=setting_job};
+    struct cfg_writer w={.write=write_snapshot,.run_job=setting_job,.run_aux=setting_job,.notify=completed};
     assert(!cfg_writer_start(&w,"unused","unused"));
     contention(&w); /* even a suspended mailbox owner cannot block the UI */
     assert(!cfg_writer_submit(&w,"first",5));
@@ -132,10 +135,13 @@ int main(void)
     assert(!cfg_writer_submit(&w,"second",6)); assert(!cfg_writer_submit(&w,"latest",6));
     int value=20; assert(!cfg_writer_job(&w,&value,sizeof(value)));
     value=30; assert(!cfg_writer_job(&w,&value,sizeof(value))); value=999;
+    int aux=100; assert(!cfg_writer_aux_submit(&w,&aux,sizeof(aux)));
+    aux=200; assert(!cfg_writer_aux_submit(&w,&aux,sizeof(aux))); aux=999;
     pthread_mutex_lock(&lock); released=1; pthread_cond_signal(&changed); pthread_mutex_unlock(&lock);
     assert(!result(&w)); assert(!cfg_writer_busy(&w) && count==2 && !strcmp(stored,"latest"));
     size_t job_length; int job_error;
     assert(cfg_writer_job_result(&w,&value,&job_length,&job_error) && value==31 && job_length==sizeof(value) && job_error==EACCES);
+    assert(cfg_writer_aux_result(&w,&aux,&job_length,&job_error) && aux==201 && job_length==sizeof(aux) && job_error==EACCES);
     pthread_mutex_lock(&lock); error=EIO; pthread_mutex_unlock(&lock);
     assert(!cfg_writer_submit(&w,"failed",6)); assert(result(&w)==EIO);
     assert(cfg_writer_submit(&w,"",0)==-1 && errno==ENOSPC);

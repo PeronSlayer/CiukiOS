@@ -750,7 +750,9 @@ static void *folder_poll_worker(void *arg)
         }
         pthread_mutex_lock(&w->lock);
         w->busy=0; w->ready=1;
+        pthread_mutex_unlock(&w->lock);
         desk_wake(w->desktop);
+        pthread_mutex_lock(&w->lock);
     }
     pthread_mutex_unlock(&w->lock); return NULL;
 }
@@ -789,8 +791,7 @@ int desk_folder_busy(struct desktop *d)
     struct desk_folder *f=d->sh.folder; if (!f) return 0;
     if (f->action) return 1;
     struct folder_worker *w=f->worker; if (!w) return f->busy;
-    if (d->wake) pthread_mutex_lock(&w->lock);
-    else if (pthread_mutex_trylock(&w->lock)) return 1;
+    if (du_mailbox_trylock(&w->lock,&d->mailbox_retry)) return 1;
     int busy=f->busy || w->pending || w->busy;
     pthread_mutex_unlock(&w->lock); return busy;
 }
@@ -803,7 +804,7 @@ static void poll_service(struct desktop *d)
 {
     struct desk_folder *f=d->sh.folder; struct folder_worker *w=f->worker;
     if (!w) return;
-    pthread_mutex_lock(&w->lock);
+    if (du_mailbox_trylock(&w->lock,&d->mailbox_retry)) return;
     struct fm_model *m=&f->model;
     if (w->ready && !folder_view_pinned(d,0)) {
         if (w->bin_full!=f->bin_full && !f->busy) { f->bin_full=w->bin_full; desk_shell_bin_state(d,f->bin_full); }
@@ -820,7 +821,11 @@ static void poll_service(struct desktop *d)
         /* A rejected result stays worker-owned; its next refresh releases it. */
         w->ready=0;
     }
-    if (!w->ready && !w->pending && !w->busy && !d->sh.want_power && d->now_ns-f->poll_ns>=1000000000ull) {
+    /* fx-t26 review: img26's directory-compare ran through a whole
+     * full-screen DOS session on the desktop's 5 % background share. The
+     * folder is not on screen then; polling resumes when the display does. */
+    if (!w->ready && !w->pending && !w->busy && !d->sh.want_power && !desk_display_refused(d) &&
+        d->now_ns-f->poll_ns>=1000000000ull) {
         if (m->count>w->snapshot.capacity) {
             struct fm_entry *p=realloc(w->snapshot.entries,m->capacity*sizeof(*p));
             if (!p) { pthread_mutex_unlock(&w->lock); return; }
@@ -848,7 +853,7 @@ void desk_folder_service(struct desktop *d)
     if (f->busy) {
         if (d->sh.want_power) desk_folder_cancel(d);
         struct transfer_view *v=&f->transfer->ui_view; int finished;
-        pthread_mutex_lock(&f->transfer->lock);
+        if (du_mailbox_trylock(&f->transfer->lock,&d->mailbox_retry)) return;
         *v=f->transfer->view; finished=f->transfer->finished;
         pthread_mutex_unlock(&f->transfer->lock);
         f->display_kind=v->kind;
