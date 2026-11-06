@@ -42,8 +42,9 @@ struct ns_handle {
      * Never serialize runtime handles. Pending disposition is mirrored on
      * every open of the canonical link; delete_on_close is per-open. */
     uint32_t access, sharing;
+    /* Suppress automatic updates by this open; never cache timestamps here,
+     * since another open may explicitly update the same file. */
     uint8_t directory, print, printer, delete_pending, delete_on_close, suppress;
-    struct ns_metadata preserved;
     char path[NS_PATH];
     char title[96];
 };

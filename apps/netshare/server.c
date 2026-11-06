@@ -88,12 +88,22 @@ static int is_delete_pending(const struct ns_session *s,const char *name)
     }
     return 0;
 }
+static int pending_path(const struct ns_session *s,const char *name,int target)
+{
+    char prefix[NS_PATH];strcpy(prefix,name);
+    /* Test complete canonical components, including ancestors outside an
+     * overlapping export. A pending file named 'a' never matches 'ab'. */
+    for (;;) {
+        if (target && is_delete_pending(s,prefix)) return 1;
+        char *slash=strrchr(prefix,'/');if (!slash || !slash[1]) return 0;
+        if (slash==prefix) slash[1]=0;else *slash=0;target=1;
+    }
+}
 static int handle_close(struct ns_session *s,struct ns_handle *h)
 {
     if (!h->id) return 0;int error=0;
     if (!h->directory && fsync(h->fd)) error=errno;if (close(h->fd) && !error) error=errno;
     ns_locks_close(s,h->id);
-    if (h->suppress && ns_metadata_set(h->path,h->suppress,&h->preserved) && !error) error=errno;
     if (h->delete_on_close) {
         int empty=1;
         if (h->directory) {
@@ -163,12 +173,20 @@ static int block(struct command *q,unsigned words,size_t bytes)
     if (q->off>q->cap || len>q->cap-q->off || bytes>65535) return -1;
     memset(q->out+q->off,0,len);q->out[q->off]=(uint8_t)words;w16(q->out+q->off+1+words*2,(uint16_t)bytes);return (int)len;
 }
+static uint32_t resolve_path(struct command *q,const struct ns_share *share,const char *name,char out[NS_PATH],int wildcard,int target)
+{
+    int e=ns_resolve(share,name,out,wildcard);
+    /* On a missing/non-directory component the resolver leaves the canonical
+     * prefix in out. Check that prefix too, before returning its lookup error. */
+    if ((!e || errno==ENOENT || errno==ENOTDIR) && pending_path(q->s,out,target || e)) return 0xc0000056u;
+    return e ? error_status() : OK;
+}
 static uint32_t path(struct command *q,size_t pos,char out[NS_PATH],int wildcard)
 {
     char name[NS_PATH];
     if (string(q,&pos,name,sizeof(name),q->s->unicode)) return BAD;
     if (!q->tree || q->tree->share>=NS_SHARES || q->c->shares[q->tree->share].type!=NS_DISK) return DENIED;
-    if (ns_resolve(&q->c->shares[q->tree->share],name,out,wildcard)) return error_status();return OK;
+    return resolve_path(q,&q->c->shares[q->tree->share],name,out,wildcard,0);
 }
 static uint32_t relative_path(struct command *q,size_t pos,uint32_t root,char out[NS_PATH])
 {
@@ -180,14 +198,14 @@ static uint32_t relative_path(struct command *q,size_t pos,uint32_t root,char ou
     char name[NS_PATH],base[NS_PATH];
     if (string(q,&pos,name,sizeof(name),q->s->unicode)) return BAD;
     size_t len=strlen(name);while (len && (name[len-1]=='\\' || name[len-1]=='/')) name[--len]=0;
-    if (!h) { if (ns_resolve(&q->c->shares[q->tree->share],name,out,0)) return error_status();return OK; }
+    if (!h) return resolve_path(q,&q->c->shares[q->tree->share],name,out,0,0);
     if (ns_resolve(&q->c->shares[q->tree->share],"",base,0)) return error_status();
     size_t n=strlen(base);
     if (strncmp(base,h->path,n) || (n>1 && h->path[n] && h->path[n]!='/')) return DENIED;
     /* Reuse every component, symlink and secret-path check. The handle was
      * resolved within this export; changing the base cannot escape it. */
     struct ns_share relative={0};strcpy(relative.path,h->path);
-    if (ns_resolve(&relative,name,out,0)) return error_status();return OK;
+    return resolve_path(q,&relative,name,out,0,0);
 }
 static unsigned share_bits(uint32_t access)
 {
@@ -257,6 +275,7 @@ static uint32_t create(struct command *q,const char *name,uint32_t access,uint32
 {
     if (q->tree->share>=NS_SHARES || q->c->shares[q->tree->share].type!=NS_DISK) return DENIED;
     if (disposition>5 || options&0x00200000u) return NOTSUP;
+    if (pending_path(q->s,name,1)) return 0xc0000056u;
     /* Validate privilege/bits before querying the target as well. */
     uint32_t desired=access,e=grant_access(q,&access,0);if (e) return e;
     struct stat st;int exists=!stat(name,&st),directory=!!(options&1);
@@ -352,7 +371,8 @@ static uint32_t find(struct command *q,unsigned op,const uint8_t *p,size_t pn,si
         const char *pattern=base ? base+1 : name;
         if (strlen(pattern)>255) return BAD;
         char pat[256];strcpy(pat,pattern);if (base) *base=0;else name[0]=0;
-        if (q->tree->share>=NS_SHARES || q->c->shares[q->tree->share].type!=NS_DISK || ns_resolve(&q->c->shares[q->tree->share],name,resolved,0)) return DENIED;
+        if (q->tree->share>=NS_SHARES || q->c->shares[q->tree->share].type!=NS_DISK) return DENIED;
+        uint32_t e=resolve_path(q,&q->c->shares[q->tree->share],name,resolved,0,1);if (e) return e;
         DIR *dir=opendir(resolved);if (!dir) return error_status();
         *search=(struct ns_search){.id=serial(q->s),.tree=q->tid,.level=(uint16_t)level,.flags=(uint16_t)r16(p),.dir=dir};
         strcpy(search->path,resolved);strcpy(search->pattern,pat);
@@ -446,9 +466,13 @@ static uint32_t transaction(struct command *q,unsigned cmd,int *length)
                 if (!data_write(h->access)) return DENIED;
                 struct stat st;if (fstat(h->fd,&st)) return error_status();
                 uint64_t old=(uint64_t)st.st_size,now=r32(data),start=old<now ? old : now;
-                if (old!=now && ns_lock_conflict(q->s,h,start,old<now ? now-old : old-now,1)) return 0xc0000054u;
-                if (old!=now && ftruncate(h->fd,(off_t)now)) return error_status();
-                if (h->suppress && ns_metadata_set(h->path,h->suppress,&h->preserved)) return error_status();
+                if (old!=now) {
+                    if (ns_lock_conflict(q->s,h,start,old<now ? now-old : old-now,1)) return 0xc0000054u;
+                    struct ns_metadata before;unsigned mask=h->suppress&NS_META_MODIFIED;
+                    if (mask && ns_metadata_get(h->path,&before)) return error_status();
+                    if (ftruncate(h->fd,(off_t)now)) return error_status();
+                    if (mask && ns_metadata_set(h->path,mask,&before)) return error_status();
+                }
             } else if (level==0x102 && op==8 && dn==1) {
                 if (!(h->access&0x10000u) || share_root(q,file)) return DENIED;
                 if (data[0]>1) return BAD;
@@ -466,10 +490,7 @@ static uint32_t transaction(struct command *q,unsigned cmd,int *length)
                 struct ns_metadata m={0};unsigned mask=0;int64_t *times[]={&m.created,&m.accessed,&m.modified};
                 for (unsigned i=0;i<3;i++) { uint64_t t=r64(data+i*8);if (!t) continue;if (t==UINT64_MAX) {
                         if (!h) return BAD;
-                        struct ns_metadata old;if (ns_metadata_get(file,&old)) return error_status();
-                        int64_t values[]={old.created,old.accessed,old.modified};
-                        int64_t *saved[]={&h->preserved.created,&h->preserved.accessed,&h->preserved.modified};
-                        if (!(h->suppress&(1u<<i))) *saved[i]=values[i];h->suppress|=(uint8_t)(1u<<i);continue;
+                        h->suppress|=(uint8_t)(1u<<i);continue;
                     }
                     if (t>INT64_MAX) return BAD;
                     if (h && (h->suppress&(1u<<i))) continue;
@@ -656,10 +677,12 @@ static uint32_t command(struct command *q,unsigned cmd,int *length)
             if (mask && ns_metadata_set(h->path,mask,&m)) return error_status();*length=block(q,0,0);return OK;
         }
         uint32_t offset=r32(p+4);size_t n=r16(p+2);
+        struct ns_metadata before;unsigned mask=h->suppress&(cmd==0x0a ? NS_META_ACCESSED : NS_META_MODIFIED);
         if (cmd==0x0a) {
             if (!(h->access&1)) return DENIED;if (n>q->cap-q->off-48) n=q->cap-q->off-48;
             if (ns_lock_conflict(q->s,h,offset,n,0)) return 0xc0000054u;if (lseek(h->fd,offset,SEEK_SET)<0) return error_status();
-            *length=block(q,5,n+3);ssize_t got=read(h->fd,q->out+q->off+16,n);if (got<0) return error_status();w16(o,(uint16_t)got);q->out[q->off+13]=1;w16(q->out+q->off+14,(uint16_t)got);w16(q->out+q->off+11,(uint16_t)(got+3));*length=(int)got+16;
+            if (!n) mask=0;if (mask && ns_metadata_get(h->path,&before)) return error_status();
+            *length=block(q,5,n+3);ssize_t got=n ? read(h->fd,q->out+q->off+16,n) : 0;if (got<0) return error_status();w16(o,(uint16_t)got);q->out[q->off+13]=1;w16(q->out+q->off+14,(uint16_t)got);w16(q->out+q->off+11,(uint16_t)(got+3));*length=(int)got+16;
         } else {
             if (!q->tree->write || !(h->access&(2|4))) return DENIED;
             if (q->bytes<3 || q->b[0]!=1 || r16(q->b+1)!=n || n!=q->bytes-3) return BAD;
@@ -670,10 +693,12 @@ static uint32_t command(struct command *q,unsigned cmd,int *length)
             }
             if (ns_lock_conflict(q->s,h,offset,n,1)) return 0xc0000054u;
             if (lseek(h->fd,offset,SEEK_SET)<0) return error_status();ssize_t put;
-            if (!n) { if (ftruncate(h->fd,offset)) return error_status();put=0; }else { put=write(h->fd,q->b+3,n);if (put<0) return error_status(); }
+            int truncate=0;if (!n) { struct stat st;if (fstat(h->fd,&st)) return error_status();truncate=(uint64_t)st.st_size!=offset;if (!truncate) mask=0; }
+            if (mask && ns_metadata_get(h->path,&before)) return error_status();
+            if (!n) { if (truncate && ftruncate(h->fd,offset)) return error_status();put=0; }else { put=write(h->fd,q->b+3,n);if (put<0) return error_status(); }
             *length=block(q,1,0);w16(o,(uint16_t)put);
         }
-        if (h->suppress && ns_metadata_set(h->path,h->suppress,&h->preserved)) return error_status();return OK;
+        if (mask && ns_metadata_set(h->path,mask,&before)) return error_status();return OK;
     }
     if (cmd==0x80) {
         if (q->words || q->tree->share>=NS_SHARES || q->c->shares[q->tree->share].type!=NS_DISK) return BAD;
@@ -729,8 +754,10 @@ static uint32_t command(struct command *q,unsigned cmd,int *length)
             size_t n=r16(p+10),offset=q->off+28;if (n>q->cap-offset) n=q->cap-offset;
             if (ns_lock_conflict(q->s,h,r32(p+6),n,0)) return 0xc0000054u;
             if (lseek(h->fd,(off_t)r32(p+6),SEEK_SET)<0) return error_status();
-            *length=block(q,12,n+1);ssize_t got=read(h->fd,q->out+offset,n);if (got<0) return error_status();
-            if (h->suppress && ns_metadata_set(h->path,h->suppress,&h->preserved)) return error_status();
+            struct ns_metadata before;unsigned mask=n ? h->suppress&NS_META_ACCESSED : 0;
+            if (mask && ns_metadata_get(h->path,&before)) return error_status();
+            *length=block(q,12,n+1);ssize_t got=n ? read(h->fd,q->out+offset,n) : 0;if (got<0) return error_status();
+            if (mask && ns_metadata_set(h->path,mask,&before)) return error_status();
             w16(q->out+q->off+25,(uint16_t)(got+1));*length=(int)(28+got);o[0]=255;w16(o+10,(uint16_t)got);w16(o+12,(uint16_t)offset);return OK;
         }
         if (!q->tree->write || !(h->access&(2|4))) return DENIED;
@@ -746,8 +773,10 @@ static uint32_t command(struct command *q,unsigned cmd,int *length)
         if (h->print) { off_t end=lseek(h->fd,0,SEEK_CUR);if (end<0 || (uint64_t)end+n>CP_MAX_BYTES) return NOSPACE; }
         off_t at=lseek(h->fd,0,SEEK_CUR);if (at<0) return error_status();
         if (!h->print && ns_lock_conflict(q->s,h,(uint64_t)at,n,1)) return 0xc0000054u;
+        struct ns_metadata before;unsigned mask=n ? h->suppress&NS_META_MODIFIED : 0;
+        if (mask && ns_metadata_get(h->path,&before)) return error_status();
         ssize_t put=write(h->fd,q->packet+offset,n);if (put<0) return error_status();
-        if (h->suppress && ns_metadata_set(h->path,h->suppress,&h->preserved)) return error_status();
+        if (mask && ns_metadata_set(h->path,mask,&before)) return error_status();
         *length=block(q,cmd==0xc1 ? 0 : 6,0);if (cmd!=0xc1) { o[0]=255;w16(o+4,(uint16_t)put); }return OK;
     }
     if (cmd==0xc0) {

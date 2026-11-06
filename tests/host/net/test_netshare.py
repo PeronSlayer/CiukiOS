@@ -20,6 +20,19 @@ CORE = ['apps/netshare/config.c', 'apps/netshare/secrets.c', 'apps/netshare/lock
 
 
 class NetshareTests(unittest.TestCase):
+    def test_review_1434(self):
+        self.run_review(('ancestor-nt', 'ancestor-directory', 'ancestor-andx',
+                         'ancestor-core', 'ancestor-new', 'ancestor-mkdir', 'ancestor-rename',
+                         'ancestor-query', 'ancestor-set', 'ancestor-find',
+                         'ancestor-peer', 'ancestor-subshare', 'ancestor-relative', 'ancestor-deep',
+                         'ancestor-core-query', 'ancestor-attributes', 'ancestor-check',
+                         'ancestor-delete', 'ancestor-rmdir', 'ancestor-rename-source',
+                         'stamp-eof-noop', 'stamp-eof', 'stamp-core-noop', 'stamp-core-write',
+                         'stamp-andx-write', 'stamp-core-read', 'stamp-andx-read',
+                         'stamp-close', 'stamp-tree-close', 'stamp-session-close',
+                         'stamp-atime-core', 'stamp-atime-andx', 'stamp-atime-core-write',
+                         'stamp-atime-andx-write', 'stamp-atime-eof', 'stamp-atime-close'))
+
     def test_review_1219(self):
         self.run_review(('root-relative', 'root-invalid', 'root-high', 'root-type', 'root-tree', 'root-peer', 'root-pending',
                          'printer-read', 'printer-privilege', 'printer-unknown', 'printer-root', 'printer-legacy', 'printer-append', 'printer-read-close',

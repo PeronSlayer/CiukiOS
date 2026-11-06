@@ -201,7 +201,7 @@ static void test_close(const char *root)
     }
     const uint32_t sentinel[]={0,UINT32_MAX};
     for (unsigned i=0;i<2;i++) { stamp_file(path,1700000000);fid=file_open(2);file_close(fid,sentinel[i]);check_file(path,1700000000); }
-    stamp_file(path,1700000000);fid=file_open(2);file_handle(fid)->suppress=NS_META_MODIFIED;file_handle(fid)->preserved.modified=1700000000;file_close(fid,1700000100);check_file(path,1700000000);
+    stamp_file(path,1700000000);fid=file_open(2);file_handle(fid)->suppress=NS_META_MODIFIED;file_close(fid,1700000100);check_file(path,1700000000);
     /* Tree authorization remains necessary even with a previously writable
      * handle (e.g. after a configuration revocation). */
     fid=file_open(2);for (unsigned i=0;i<NS_TREES;i++) if (session.trees[i].id==tid) session.trees[i].write=0;
@@ -585,10 +585,118 @@ static void test_zero_noop(const char *root,const char *which)
     }
     check_file(path,1700000000);ns_session_close(&session);printf("PASS %s: no-op bypasses byte locks without changing data/mtime; real writes remain locked\n",which);
 }
+/* Round 1434: pending ancestors and operation-local timestamp suppression. */
+static uint32_t basic_times(uint16_t fid,uint64_t accessed,uint64_t modified)
+{
+    uint8_t *p=request(0x32,15);le16(p,6);le16(p+2,40);le16(p+4,2);le16(p+18,6);le16(p+20,68);
+    le16(p+22,40);le16(p+24,76);p[26]=1;le16(p+28,8);
+    uint8_t param[6]={0},data[40]={0};le16(param,fid);le16(param+2,0x101);
+    le32(data+8,(uint32_t)accessed);le32(data+12,(uint32_t)(accessed>>32));
+    le32(data+16,(uint32_t)modified);le32(data+20,(uint32_t)(modified>>32));
+    payload("\0\0\0",3);payload(param,6);payload("\0\0",2);payload(data,40);return dispatch();
+}
+static uint32_t eof_size(uint16_t fid,unsigned size)
+{
+    uint8_t *p=request(0x32,15);le16(p,6);le16(p+2,8);le16(p+4,2);le16(p+18,6);le16(p+20,68);
+    le16(p+22,8);le16(p+24,76);p[26]=1;le16(p+28,8);
+    uint8_t param[6]={0},data[8]={0};le16(param,fid);le16(param+2,0x104);le32(data,size);
+    payload("\0\0\0",3);payload(param,6);payload("\0\0",2);payload(data,8);return dispatch();
+}
+static uint32_t path_info(const char *name,int set)
+{
+    unsigned n=6+(unsigned)strlen(name)+1;
+    uint8_t *p=request(0x32,15);le16(p,n);le16(p+2,set ? 40 : 0);le16(p+4,2);le16(p+6,64);
+    le16(p+18,n);le16(p+20,68);le16(p+22,set ? 40 : 0);le16(p+24,68+n);p[26]=1;le16(p+28,set ? 6 : 5);
+    uint8_t param[NS_PATH+6]={0},data[40]={0};le16(param,0x101);strcpy((char *)param+6,name);le32(data+32,0x20);
+    payload("\0\0\0",3);payload(param,n);if (set) payload(data,40);return dispatch();
+}
+static void test_pending_ancestor(const char *root,const char *which)
+{
+    char path[NS_PATH],nested[NS_PATH],child[NS_PATH];init_files(root,path);tree("PUBLIC",NULL);
+    assert(snprintf(nested,sizeof(nested),"%s/nested",root)<NS_PATH && !mkdir(nested,0755));
+    assert(snprintf(child,sizeof(child),"%s/nested/new.txt",root)<NS_PATH);
+    assert(!nt_open_at("nested",0,0x10000,1,1));uint16_t dir=(uint16_t)get16(out+38);
+    uint16_t relative=0;if (!strcmp(which,"ancestor-relative")) { assert(!nt_open_at("",0,1,1,1));relative=(uint16_t)get16(out+38); }
+    assert(!disposition(dir,1));uint16_t original=tid;tree("LOCKED","full");
+    struct ns_session *peer=NULL,*peers[1];
+    if (!strcmp(which,"ancestor-peer")) {
+        peer=calloc(1,sizeof(*peer));assert(peer);peer->handles[0]=*file_handle(dir);memset(file_handle(dir),0,sizeof(struct ns_handle));
+        peers[0]=peer;session.peers=peers;session.peer_count=1;
+    }
+    const char *name="nested/new.txt";
+    if (!strcmp(which,"ancestor-subshare")) { strcpy(config.shares[2].path,nested);name="new.txt"; }
+    if (!strcmp(which,"ancestor-deep")) name="nested/missing/new.txt";
+    uint32_t status;
+    if (!strcmp(which,"ancestor-mkdir")) { request(0,0);payload("\4",1);payload(name,strlen(name)+1);status=dispatch(); }
+    else if (!strcmp(which,"ancestor-core") || !strcmp(which,"ancestor-new")) {
+        request(!strcmp(which,"ancestor-core") ? 3 : 0x0f,3);payload("\4",1);payload(name,strlen(name)+1);status=dispatch();
+    } else if (!strcmp(which,"ancestor-andx")) {
+        uint8_t *p=request(0x2d,15);p[0]=255;le16(p+6,0x42);le16(p+16,0x11);payload(name,strlen(name)+1);status=dispatch();
+    } else if (!strcmp(which,"ancestor-rename")) {
+        request(7,1);payload("\4authorization.txt\0\4",20);payload(name,strlen(name)+1);status=dispatch();
+    } else if (!strcmp(which,"ancestor-query") || !strcmp(which,"ancestor-set")) status=path_info(name,!strcmp(which,"ancestor-set"));
+    else if (!strcmp(which,"ancestor-core-query") || !strcmp(which,"ancestor-attributes") ||
+             !strcmp(which,"ancestor-check") || !strcmp(which,"ancestor-delete") || !strcmp(which,"ancestor-rmdir")) {
+        unsigned cmd=!strcmp(which,"ancestor-core-query") ? 8 : !strcmp(which,"ancestor-attributes") ? 9 :
+                     !strcmp(which,"ancestor-check") ? 0x10 : !strcmp(which,"ancestor-delete") ? 6 : 1;
+        uint8_t *p=request(cmd,cmd==9 ? 8 : cmd==6 ? 1 : 0);if (cmd==9) le16(p,0x20);
+        payload("\4",1);payload(name,strlen(name)+1);status=dispatch();
+    } else if (!strcmp(which,"ancestor-rename-source")) {
+        request(7,1);payload("\4",1);payload(name,strlen(name)+1);payload("\4elsewhere.txt",15);status=dispatch();
+    }
+    else if (!strcmp(which,"ancestor-find")) {
+        uint8_t *p=request(0x32,15);le16(p,21);le16(p+4,10);le16(p+6,1024);le16(p+18,21);le16(p+20,68);p[26]=1;le16(p+28,1);
+        uint8_t param[21]={0};le16(param+2,10);le16(param+6,0x104);memcpy(param+12,"nested/*",9);
+        payload("\0\0\0",3);payload(param,21);status=dispatch();
+    } else {
+        if (relative) tid=original;
+        status=nt_open_at(name,relative,2,3,!strcmp(which,"ancestor-directory") ? 1 : 0);
+    }
+    assert(status==0xc0000056u);
+    assert(access(child,F_OK) && !access(path,F_OK));
+    /* A component boundary matters: a pending 'nested' must not block its
+     * sibling 'nested-other'. Cancellation restores namespace access. */
+    if (!peer) {
+        tid=original;assert(!nt_open_at("nested-other",0,2,3,0));file_close((uint16_t)get16(out+38),0);
+        assert(!disposition(dir,0));assert(!nt_open_at("nested/new.txt",0,2,3,0));file_close((uint16_t)get16(out+38),0);
+    }
+    ns_session_close(&session);if (peer) { ns_session_close(peer);free(peer); }
+    printf("PASS %s: pending ancestors reject namespace requests before effects\n",which);
+}
+static void test_timestamp_peer(const char *root,const char *which)
+{
+    char path[NS_PATH];init_files(root,path);stamp_file(path,1700000000);tree("PUBLIC",NULL);
+    uint16_t a=file_open(0xc0000100u),b=file_open(0x100);
+    int atime=strstr(which,"atime")!=NULL;
+    struct ns_metadata initial={.accessed=1700000000};assert(!ns_metadata_set(path,NS_META_ACCESSED,&initial));
+    assert(!basic_times(a,atime ? UINT64_MAX : 0,atime ? 0 : UINT64_MAX));
+    uint64_t newer=(1700000300ull+11644473600ull)*10000000ull;
+    assert(!basic_times(b,atime ? newer : 0,atime ? 0 : newer));
+    if (!strcmp(which,"stamp-eof-noop")) assert(!eof_size(a,8));
+    else if (!strcmp(which,"stamp-eof") || !strcmp(which,"stamp-atime-eof")) assert(!eof_size(a,7));
+    else if (!strcmp(which,"stamp-core-noop")) assert(!core_write(a,8,0));
+    else if (!strcmp(which,"stamp-core-write") || !strcmp(which,"stamp-atime-core-write")) assert(!core_write(a,0,1));
+    else if (!strcmp(which,"stamp-andx-write") || !strcmp(which,"stamp-atime-andx-write")) assert(!andx_write(a,0,1,12));
+    else if (!strcmp(which,"stamp-close") || !strcmp(which,"stamp-atime-close")) file_close(a,atime ? 0 : 1700000500);
+    else if (!strcmp(which,"stamp-tree-close")) tree_close();
+    else if (!strcmp(which,"stamp-session-close")) ns_session_close(&session);
+    else {
+        int core=strstr(which,"core")!=NULL;uint8_t *p=request(core ? 0x0a : 0x2e,core ? 5 : 10);
+        if (core) { le16(p,a);le16(p+2,1); }else { p[0]=255;le16(p+4,a);le16(p+10,1); }assert(!dispatch());
+    }
+    struct ns_metadata after;assert(!ns_metadata_get(path,&after));
+    assert((atime ? after.accessed : after.modified)==1700000300);
+    struct stat st;assert(!stat(path,&st) && st.st_size==(!strcmp(which,"stamp-eof") || !strcmp(which,"stamp-atime-eof") ? 7 : 8));
+    ns_session_close(&session);assert(!ns_metadata_get(path,&after));
+    assert((atime ? after.accessed : after.modified)==1700000300);
+    printf("PASS %s: suppressed handle operations preserve another handle's latest timestamp\n",which);
+}
 int main(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IONBF,0);assert(argc==3);
-    if (!strcmp(argv[1],"nbns")) test_nbns();
+    if (!strncmp(argv[1],"ancestor-",9)) test_pending_ancestor(argv[2],argv[1]);
+    else if (!strncmp(argv[1],"stamp-",6)) test_timestamp_peer(argv[2],argv[1]);
+    else if (!strcmp(argv[1],"nbns")) test_nbns();
     else if (!strcmp(argv[1],"wack")) test_wack();
     else if (!strcmp(argv[1],"rap-comment")) test_rap_comment();
     else if (!strcmp(argv[1],"close")) test_close(argv[2]);

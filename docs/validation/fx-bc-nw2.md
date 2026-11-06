@@ -1,5 +1,57 @@
 # fx-bc nw2: peer sharing and browsing
 
+## P2 fix round: review 1434 source decisions (2026-11-06)
+
+Read the complete review `fx-bc-nw2-review-1434.md`, directive and launch rules;
+checked `date` before recording this section. Re-read Resource Kit
+`wrkc18_4.htm`, Peer Resource Sharing, lines 13–63 and 178–196, in the owner's
+read-only extraction. The existing share-level security decision is unchanged.
+
+- [MS-FSA pathname traversal](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-fsa/8ada5fbe-db4e-49fd-aef6-20d54b748e40),
+  phase 6, requires rejection when an intermediate directory link is deleted.
+  The existing exact-target create check misses ancestors. Decision: check
+  canonical ancestor components across live handles in all connected peers,
+  before path-based namespace effects, including NT relative opens, legacy
+  opens, mkdir/rename, TRANS2 path metadata and directory enumeration. Keep
+  exact-target standard-information queries available to report pending state;
+  include the final component when opening or enumerating a directory.
+- [MS-FSCC FileBasicInformation](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-fscc/16023025-8a78-492f-8b96-c873b042ac50)
+  scopes the -1 timestamp sentinel to subsequent operations on that handle.
+  The old suppression-time snapshot incorrectly overwrites later updates by
+  other opens. Decision: unchanged EOF performs no metadata work. Real IO
+  preserves only affected suppressed fields from immediately before the
+  operation; reads preserve access time, writes/truncates modification time.
+  Close/teardown must not replay a stale snapshot. Requests remain serialized
+  by the daemon; this is not a new filesystem synchronization contract.
+
+Before production edits, all 25 new independent wire-level cases failed at
+the pending-status or latest-timestamp assertion against the current code.
+The final audit expands this to 36 cases, all independently failing at those
+assertions on the saved actual pre-fix server/header and passing on the fix.
+It covers missing deep components, overlapping exports, different trees and
+peers, parent-relative NT names, legacy open/create/new, mkdir/rename/delete,
+Core and TRANS2 path metadata, directory checks/enumeration, component-boundary
+siblings and cancellation. Timestamp cases cover unchanged/changed EOF,
+Core/AndX reads/writes, independent access/modification suppression and
+explicit/tree/session close after another handle's timestamp update.
+
+Checked native `vfs_close`, `vfs_commit`, `release_description` and
+`finish_shrink_locked` in `src/kernel/fs/vfs.c`: they have no saved timestamp
+replay. FAT writes and size changes update modification time during the IO;
+the server now restores the immediate pre-operation value only when required.
+Creation time is unaffected by these existing-file IO operations. Native FAT
+still has no separate NT change-time field. This round changes no VFS code.
+
+All seven lane tests pass (80 independent review cases plus server/parser,
+browse/transport and seven real-toolkit frame pins); the frames were visually
+reviewed. The pinned i686 check compiles 21 TUs and links ELF32/i386; `nm`
+finds no duplicate strong external definitions. The ABI gate passes 3,676
+checks with its standard fixed-width fallback for the unavailable -m32 probe.
+ASan/UBSan use the user's accepted `detect_leaks=0`; leak freedom remains
+unverified. No public SDK/ABI changes; no API reference regeneration required.
+Exact commands, baseline hashes and remaining integration gates are recorded
+in `build/codex/fx-bc-nw2-report.md`. NW-12 remains partial.
+
 ## Fix round 3: review 1219 source decisions (2026-11-06)
 
 Read the complete review `fx-bc-nw2-review-1219.md` and rechecked the primary
