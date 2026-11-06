@@ -563,3 +563,152 @@ and pass with the fix.
 - **Mirrored records.** Records 0–3 change only after the dirty flag is
   durable; a cut between their two copies leaves a dirty volume, which
   chkdsk repairs.
+
+## Review fixes 2 (Codex review of c641847c6)
+
+Review: `build/lead-scratch/fx-bc-ntfsw-review-1202.md` (one P1, one P2,
+and an audit of every multi-step namespace operation). All four new
+regressions in `tests/host/test_ntfs_rw.py` fail with the library of
+c641847c6 put back in place, and pass with the fix.
+
+Sources: ntfs-3g `src/ntfs-3g.c` `ntfs_fuse_rename` (link the new name,
+then unlink the old one), `libntfs-3g/dir.c` `ntfs_link_i` (index entry and
+`$FILE_NAME` added together, the entry taken back if the attribute fails)
+and `libntfs-3g/attrib.c` `ntfs_attr_add` (an attribute the base record
+cannot hold goes to an extent record after `ntfs_inode_free_space`).
+
+1. **P1: a rename across directories unlinked the source first.**
+   - Cause. When the record had no room for two names, the fallback removed
+     the old names from the index before the destination entries were
+     inserted. Room was checked in the file record only, so a destination
+     index that needed a new block failed after the source was gone.
+   - Fix: link first, then unlink, in every case.
+     - `names_build` makes the new names and their index entries without
+       changing anything.
+     - `names_prepare` makes room in the destination index first. Its
+       splits keep the tree valid and stay. While it runs, `names_reserve`
+       keeps free the clusters the record step will need, so the index
+       cannot take the last cluster the file needs.
+     - `link_add` puts the names in the file record. If the record is full,
+       the resident `$DATA` and then a resident descriptor move to
+       clusters; with a list, non-resident `$DATA` moves to extension
+       records. Then, as ntfs-3g's `ntfs_attr_add` does, the names go to a
+       fresh extension record under a new or rebuilt list. The record is
+       stored, then the index entries are inserted.
+     - Only a complete new link lets the old link go. A failure at any step
+       takes the whole rename back (`rename_undo`).
+   - Case-only renames, and renames to the link's own 8.3 alias, collate
+     with the old name, so both cannot be in the index at once.
+     `rename_case` rewrites the colliding `$FILE_NAME` in place, in its
+     record and then in its index entry. The length and collation are the
+     same, so the entry keeps its place. Renamed to its alias, the alias
+     becomes the WIN32_AND_DOS name and the long name is removed afterwards.
+     Every step is undone on failure. Another hard link of the same file
+     under the new name gives EEXIST.
+   - Regression: `test_rename_into_a_full_directory_keeps_the_source`. The
+     review's case: an 8 MiB volume with 4096 bytes free, `/d` with six
+     197-character names, and `/A.TXT` moved there under a 204-character
+     name.
+     - With 4 KiB free: ENOSPC, and the strict walk, free space, ntfs-3g's
+       checks, the record checks and the index allocations are all
+       unchanged.
+     - With 8 KiB free: the one index block that fitted stays (in use,
+       accounted for); nothing else changes.
+     - With 12 KiB free: the rename succeeds and is read back by ntfs-3g.
+     - On c641847c6: ENOSPC and both names gone.
+2. **P2: a refused rename leaked the clusters it had moved data to.**
+   - Cause. `rename_room` moved the resident `$DATA` and descriptor to
+     clusters, then refused, and neither committed nor freed them.
+   - Fix: an undo journal (`undo_begin`, `undo_rollback`). Until an
+     operation's commit point it notes every cluster run (`alloc_clusters`)
+     and MFT record (`mft_alloc`) allocated, and it keeps the file record
+     as it was. A failure stores the old record image first, then frees
+     what it no longer references. While a journal is open, list cleanups
+     wait, so the old extension records stay valid for the restored base.
+     `$MFT` growth is not journaled: the MFT is larger, and no record
+     references the new entries.
+   - With the extension-record step above, the review's file no longer
+     needs a refusal at all.
+   - Regression: `test_rename_of_a_file_full_of_links_leaks_nothing`.
+     `/A.TXT` has 150 bytes and four hard links made by ntfs-3g
+     (`ntfs_link`).
+     - The rename succeeds. Free space drops by exactly the data's one
+       cluster. The link count is 6 (4 links + long name + alias) and the
+       file has an attribute list. ntfs-3g reads every name back, and the
+       record checks pass.
+     - On a full volume: ENOSPC with nothing changed.
+     - On c641847c6: ENOSPC, 8192 bytes leaked, and two orphan extension
+       records.
+
+**Fault injection.** The harness option `--failwrite N` fails only the
+N-th write request: a transient device error, nothing of it reaches the
+media, and later requests succeed. The command `writes` prints the count so
+far. `fault_sweep` fails each write request of an operation once, on a
+fresh copy, and compares the result with the states before and after the
+operation. Each state covers the strict walk with hashes, free space,
+`ntfsfix -n`, `ntfsresize --check`, the dirty flag, `record_problems`, and
+the bytes of every directory's `$INDEX_ALLOCATION`. The result must be one
+of:
+- the state before;
+- the state after, when the operation reported success;
+- the state before except for free space that is lower by exactly the
+  growth of a directory index, when a split made by the preparation stayed;
+- for the last two requests of a delete, or of a cleanup after the commit
+  point, the completed operation with the volume left dirty for chkdsk.
+
+Results (counts are failed requests):
+
+| Test | Requests | Before | Index grown | Post-commit |
+| --- | --- | --- | --- | --- |
+| `test_renames_survive_a_failed_write_anywhere` (11 scenarios) | 139 | 101 | 36 | 2 |
+| `test_deletes_and_creates_survive_a_failed_write_anywhere` (7 scenarios) | 56 | 50 | 0 | 6 |
+
+- Rename scenarios: into a directory that splits; across directories;
+  within a directory; case only; to its own alias; of a directory; through
+  an alias made by ntfs-3g; names into an extension record; an ntfs-3g link
+  moved to another directory; case only of an ntfs-3g link; in a large
+  directory.
+- Delete and create scenarios: delete with an alias; with an ntfs-3g
+  alias; of a link held in an extension record; in a large directory;
+  create and mkdir with an alias; create in a large directory.
+- On c641847c6 both sweeps fail at request 2. With only the dirty-flag fix
+  (below) applied to c641847c6, 43 of the requests of eight scenarios still
+  leave a different namespace on a volume reported clean (source lost or
+  half renamed).
+
+**Audit findings fixed (each found by the sweeps).**
+- **Setting the dirty flag.** If the `$MFTMirr` copy failed after the
+  primary was written, the volume was left dirty with a mirror mismatch.
+  `ensure_dirty` now clears the flag again: the mount found the volume
+  clean.
+- **Delete.** Until the record leaves use, a failure puts back the index
+  entries already removed (`names_undo`). They are kept before each
+  removal (`names_gone`), because an internal-entry removal that fails
+  halfway has already overwritten the key. A `$FILE_NAME` already stripped
+  from its extension record returns there with its old instance, which the
+  base's list still names. After the record is freed, what remains to free
+  is left to chkdsk, and the volume stays dirty (`keep_dirty`; unmount no
+  longer clears the flag).
+- **`ix_remove` of an internal entry.** If the successor's leaf could not
+  be stored, the key goes back in place of its copy, so the successor is
+  not duplicated.
+- **Splits.** `ix_grow` frees the clusters of a block whose directory
+  record was never stored. `ix_unsplit` takes back a split whose parent or
+  left block could not be stored: the parent points to the old block
+  again, and the new block's bit is cleared.
+- **Create and mkdir.** The names and their index room come first, then
+  the record under the journal. A failure frees the record and a
+  descriptor that went to clusters (that descriptor leaked before), and
+  removes any entry already inserted. If a split rebuilt the directory's
+  list in `sd2`, the inherited descriptor is computed again.
+- **Allocation.** `alloc_clusters` sets the bitmap bits before it extends
+  the stream, and a failed bitmap write clears what it may have set. The
+  in-memory free count changes only with the bits.
+- **Not undone by design.** A split made while preparing the destination
+  index stays: a valid, emptier tree that is in use and accounted for, as
+  ntfs-3g leaves one when a later step of `ntfs_link` fails. `$MFT` growth
+  also stays.
+- **Behaviour change.** With link-first, a rename within a directory
+  generates the new alias while the old one still exists, so
+  `Long name B.txt` gets `LONGNA~2.TXT` where Windows (unlink first) would
+  reuse `~1`.

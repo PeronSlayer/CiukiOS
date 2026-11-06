@@ -1,7 +1,7 @@
 /* fx-bc-ntfsw: host harness driving the NTFS write engine on a file-backed
  * volume image, with a power-cut model. SPDX-License-Identifier: GPL-2.0-only
  *
- *   ntfs_rw_harness IMAGE [--cut N | --cutflush N] [--lost none|all|last|first|odd] CMD...
+ *   ntfs_rw_harness IMAGE [--cut N | --cutflush N] [--lost none|all|last|first|odd] [--failwrite N] CMD...
  *
  * --cutflush N loses power during the N-th flush instead: the --lost subset
  * of that flush's window reaches the media, then every later request fails.
@@ -13,13 +13,16 @@
  * last drops the newest request, --lost first the oldest and --lost odd
  * every second one (the device
  * reordered them): only flushes order writes.
+ * --failwrite N fails only the N-th write request (a transient device
+ * error: nothing of it reaches the media, later requests succeed), so a
+ * failure path of the engine runs and its result is checked afterwards.
  * Commands: mkdir P | create P | write P OFF LEN SEED | appends P COUNT LEN SEED
  * (COUNT appends of LEN bytes at the end, one call each) | exact (no
  * preallocation from here on) | truncate P SIZE |
  * rm P | rmdir P | mv A B | attrib P HEX | times P C A W | sync | umount |
- * manifest | free | check (read-only remount: strict walk of every
- * directory with hashes). Output lines: OK/ERR per command, CUT, FILE,
- * DIR, FREE, WRITES, FLAGS. */
+ * manifest | free | writes (requests so far) | check (read-only remount:
+ * strict walk of every directory with hashes). Output lines: OK/ERR per
+ * command, CUT, FAILED, FILE, DIR, FREE, AT, WRITES, FLAGS. */
 #define _POSIX_C_SOURCE 200809L
 #include <ciuki/ntfs_rw.h>
 #include <ciuki/sha256.h>
@@ -31,7 +34,7 @@
 #include <sys/stat.h>
 
 struct pending { uint64_t lba; uint32_t count; uint8_t *data; };
-static struct { int fd; uint64_t sectors; uint64_t writes, flushes, cut_at, cutflush; bool cut;
+static struct { int fd; uint64_t sectors; uint64_t writes, flushes, cut_at, cutflush, fail_at; bool cut;
     const char *lost; struct pending *window; size_t count, cap; } disk;
 
 static int read_blocks(void *o, uint64_t lba, uint32_t n, void *buf)
@@ -64,6 +67,7 @@ static int write_blocks(void *o, uint64_t lba, uint32_t n, const void *buf)
     (void)o; if (lba+n>disk.sectors) { fprintf(stderr,"write beyond the volume: %llu+%u\n",(unsigned long long)lba,n); return -1; }
     if (disk.cut) return -1;
     disk.writes++;
+    if (disk.fail_at && disk.writes==disk.fail_at) { printf("FAILED %llu\n",(unsigned long long)disk.writes); fflush(stdout); return -1; }
     if (disk.cut_at && disk.writes==disk.cut_at) {
         disk.cut=true; apply_window(disk.lost);
         printf("CUT %llu\n",(unsigned long long)disk.writes); fflush(stdout);
@@ -180,6 +184,7 @@ int main(int argc, char **argv)
         if (!strcmp(argv[i],"--cut") && i+1<argc) { disk.cut_at=strtoull(argv[i+1],0,10); i+=2; }
         else if (!strcmp(argv[i],"--lost") && i+1<argc) { disk.lost=argv[i+1]; i+=2; }
         else if (!strcmp(argv[i],"--cutflush") && i+1<argc) { disk.cutflush=strtoull(argv[i+1],0,10); i+=2; }
+        else if (!strcmp(argv[i],"--failwrite") && i+1<argc) { disk.fail_at=strtoull(argv[i+1],0,10); i+=2; }
         else { fprintf(stderr,"bad option %s\n",argv[i]); return 2; }
     }
     disk.fd=open(argv[1],O_RDWR); if (disk.fd<0) { perror(argv[1]); return 2; }
@@ -237,6 +242,7 @@ int main(int argc, char **argv)
         else if (!strcmp(cmd,"clock")) { clock_ft=strtoull(argv[++i],0,16); ntfs_rw_clock(vol,clock_ft); }
         else if (!strcmp(cmd,"free")) { uint64_t b; uint32_t cb; e=ntfs_rw_free_space(vol,&b,&cb); if (!e) printf("FREE %llu %u\n",(unsigned long long)b,cb); }
         else if (!strcmp(cmd,"umount")) { e=ntfs_rw_unmount(vol); mounted=false; }
+        else if (!strcmp(cmd,"writes")) printf("AT %llu\n",(unsigned long long)disk.writes);
         else if (!strcmp(cmd,"manifest")) { struct ntfs_ro_node root; e=ntfs_ro_root(vol,&root); if (!e) e=walk_dir(&root,"",0); }
         else { fprintf(stderr,"unknown command %s\n",cmd); return 2; }
         printf("%s %s %d\n",e ? "ERR" : "OK",cmd,e);

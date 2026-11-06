@@ -95,9 +95,10 @@ class Harness:
                         "-o", str(cls.binary)], check=True)
 
     @classmethod
-    def run(cls, image, *cmds, cut=None, lost="none", cutflush=None):
+    def run(cls, image, *cmds, cut=None, lost="none", cutflush=None, fail=None):
         extra = ["--cut", str(cut), "--lost", lost] if cut else []
         if cutflush: extra = ["--cutflush", str(cutflush), "--lost", lost]
+        if fail: extra += ["--failwrite", str(fail)]
         p = subprocess.run([str(cls.binary), str(image), *extra, *map(str, cmds)],
                            capture_output=True, text=True, env=ENV)
         return p.returncode, p.stdout, p.stderr
@@ -235,6 +236,20 @@ class FullLayout(FIX.Layout):
         self.mapping.sort()
         p = self.record(0); a = next(a for a in FIX.attributes(p) if FIX.get32(p, a) == 0x80 and not p[a + 9])
         self.records = FIX.get64(p, a + 48) // self.record_size
+
+
+def index_bytes(image):
+    """Allocated bytes of every directory's $INDEX_ALLOCATION (fixture reader)."""
+    d = FullLayout(image); total = 0
+    try:
+        for n in range(d.records):
+            try: p = d.record(n)
+            except AssertionError: continue
+            if p[:4] != b"FILE" or not FIX.get16(p, 22) & 1: continue
+            total += sum(FIX.get64(p, a + 40) for a in FIX.attributes(p)
+                         if FIX.get32(p, a) == 0xa0 and p[a + 8] and FIX.get64(p, a + 16) == 0)
+    finally: d.close()
+    return total
 
 
 def encode_runs(runs):
@@ -871,6 +886,210 @@ class NtfsRwTest(unittest.TestCase):
         Harness.ok(self, img, "create", "/case.txt", "write", "/case.txt", 0, 700, 2, "mv", "/case.txt", "/CASE.TXT")
         m = Model(); m.files = {"/" + long_name: pattern(0, 600, 1), "/CASE.TXT": pattern(0, 700, 2)}
         self.verify(img, m)
+
+    # ---- review fixes 2 (Codex review of c641847c6) ----------------------
+    def free_bytes(self, image):
+        rc, out, err = Harness.run(image, "free")
+        m = re.search(r"FREE (\d+)", out)
+        return int(m.group(1)) if m else None
+
+    def vol_state(self, image):
+        """What a failed operation must leave as it was: the strict walk (names,
+        sizes, hashes), free space, ntfs-3g's checks, the dirty flag, the MFT
+        checks, and the directories' index allocations."""
+        rc, out, err = Harness.run(image, "check")
+        self.assertEqual(rc, 0, out[-500:] + err[-500:])
+        walk = sorted(l.rsplit(" ", 4)[0] if l.startswith("FILE ") else l.rsplit(" ", 1)[0]
+                      for l in out.splitlines() if l.startswith(("FILE ", "DIR ")))
+        problems = []
+        for tool in (["ntfsfix", "-n"], ["ntfsresize", "--check", "-f"]):
+            p = subprocess.run(tool + [str(image)], capture_output=True, text=True, env=ENV)
+            if p.returncode or "rror" in p.stdout + p.stderr: problems.append(tool[0])
+        if volume_flags(image) & 1: problems.append("dirty")
+        problems += record_problems(image)
+        return walk, self.free_bytes(image), problems, index_bytes(image)
+
+    def fault_sweep(self, name, setup, op):
+        """Fails each write request of op once (--failwrite: a transient device
+        error). The result is the state before op, or (op reported success)
+        the state after it. Two outcomes are allowed besides: a failure after
+        the index of the destination grew (names_prepare's splits stay, so free
+        space is lower by exactly the index growth, nothing else differs), and,
+        for the last two requests of an operation that frees a record or
+        cleans up extension records after its commit point, the completed
+        operation with the volume left dirty for chkdsk. Returns the counts."""
+        base = OUT / f"{self._testMethodName}-{name}.img"; work = OUT / f"{self._testMethodName}-{name}-w.img"
+        mkimg(base); setup(base)
+        shutil.copyfile(base, work)
+        before = self.vol_state(work)
+        out = Harness.ok(self, work, "writes", *op, "writes")
+        first, last = (int(x) for x in re.findall(r"AT (\d+)", out))
+        after = self.vol_state(work)
+        self.assertEqual((before[2], after[2]), ([], []), name)
+        self.assertNotEqual(before[0], after[0], name)
+        counts = {"before": 0, "after": 0, "index": 0, "post": 0}
+        for n in range(first + 1, last + 1):
+            shutil.copyfile(base, work)
+            rc, out, err = Harness.run(work, *op, fail=n)
+            self.assertIn(f"FAILED {n}", out, name)
+            done = all(l.startswith("OK") for l in out.splitlines()
+                       if l.startswith(("OK ", "ERR ")) and not l.endswith(("umount 0", "umount -5")))
+            st = self.vol_state(work); where = f"{name}: request {n} failed, op {'OK' if done else 'ERR'}, {st}"
+            if done: self.assertEqual(st, after, where); counts["after"] += 1
+            elif st == before: counts["before"] += 1
+            elif st[0] == before[0] and st[2] == [] and st[1] is not None and before[1] - st[1] == st[3] - before[3] > 0:
+                counts["index"] += 1
+            else:
+                self.assertGreaterEqual(n, last - 1, where)
+                self.assertEqual(st[0], after[0], where)
+                self.assertTrue(st[2] and all(x == "dirty" or x.startswith("bitmap/in-use") for x in st[2]), where)
+                counts["post"] += 1
+        for p in (base, work): p.unlink()
+        counts["requests"] = last - first
+        return counts
+
+    def test_rename_into_a_full_directory_keeps_the_source(self):
+        """Review fixes 2, P1 (fails on c641847c6: on an 8 MiB volume with 4096
+        bytes free, moving /A.TXT (600 bytes) into /d under a 204-character
+        name returned ENOSPC after both names had left the index). Link first,
+        as ntfs-3g's ntfs_fuse_rename: the destination index is prepared,
+        keeping free the clusters the record step needs (names_reserve), and
+        only a complete new link lets the old one go. Refused with 4 KiB free
+        (the destination needs two index blocks, the data one cluster):
+        nothing changes, free space included. With 8 KiB, the one index block
+        that fitted stays (in use, accounted), nothing else changes. With
+        12 KiB the rename succeeds."""
+        target = "/d/" + "Z" * 204
+        for spare, ok in ((4096, False), (8192, False), (12288, True)):
+            img = self.image(f"{self._testMethodName}-{spare}.img", mib=8)
+            cmds = ["mkdir", "/d", "create", "/A.TXT", "write", "/A.TXT", 0, 600, 1]
+            for i in range(6): cmds += ["create", "/d/" + chr(65 + i) * 197]
+            Harness.ok(self, img, *cmds)
+            free = self.free_bytes(img)
+            Harness.ok(self, img, "create", "/fill", "write", "/fill", 0, free - spare, 2)
+            self.assertEqual(self.free_bytes(img), spare)
+            before = self.vol_state(img)
+            rc, out, err = Harness.run(img, "mv", "/A.TXT", target, "free")
+            m = Model(); m.dirs.add("/d"); m.files = {"/d/" + chr(65 + i) * 197: b"" for i in range(6)}
+            m.files["/fill"] = pattern(0, free - spare, 2)
+            if ok:
+                self.assertIn("OK mv 0", out, out[-500:] + err[-500:])
+                m.files[target] = pattern(0, 600, 1); self.verify(img, m)
+                continue
+            self.assertIn("ERR mv -28", out, out[-500:] + err[-500:])
+            st = self.vol_state(img)                               # remounted, ntfs-3g checks
+            self.assertEqual((st[0], st[2]), (before[0], before[2]))
+            # Free space is unchanged but for index blocks a split made and
+            # kept (names_prepare: a valid tree, in use, no leak).
+            self.assertEqual(before[1] - st[1], st[3] - before[3])
+            self.assertIn(f"FREE {st[1]} ", out)                   # the same count in the mount
+            if spare == 4096: self.assertEqual(st, before)         # the review's case: nothing at all
+            m.files["/A.TXT"] = pattern(0, 600, 1); self.verify(img, m)
+
+    def test_rename_of_a_file_full_of_links_leaks_nothing(self):
+        """Review fixes 2, P2 (fails on c641847c6: a 150-byte /A.TXT with four
+        hard links made by ntfs-3g; the rename moved the resident data and
+        descriptor to clusters, then refused with ENOSPC and kept both clusters
+        and two extension records). The data still moves out (one cluster),
+        the new names go to an extension record (ntfs-3g's ntfs_attr_add), and
+        the rename succeeds; refused on a full volume, nothing changes."""
+        for full in (False, True):
+            img = self.image(f"{self._testMethodName}-{int(full)}.img")
+            Harness.ok(self, img, "create", "/A.TXT", "write", "/A.TXT", 0, 150, 1)
+            host = FIX.HostNtfs(str(img))
+            try:
+                for i in range(4): host_link(host, "/A.TXT", "/", f"link{i}" + "x" * 60)
+            finally: host.close()
+            if full:
+                free = self.free_bytes(img)
+                Harness.ok(self, img, "create", "/fill", "write", "/fill", 0, free, 2)
+                self.assertEqual(self.free_bytes(img), 0)
+            before = self.vol_state(img)
+            rc, out, err = Harness.run(img, "mv", "/A.TXT", "/" + "N" * 200)
+            m = Model(); m.files = {f"/link{i}" + "x" * 60: pattern(0, 150, 1) for i in range(4)}
+            if full:
+                self.assertIn("ERR mv -28", out, out[-500:] + err[-500:])
+                self.assertEqual(self.vol_state(img), before)
+                m.files["/A.TXT"] = pattern(0, 150, 1); m.files["/fill"] = pattern(0, free, 2)
+                self.verify(img, m); continue
+            self.assertIn("OK mv 0", out, out[-500:] + err[-500:])
+            self.assertEqual(before[1] - self.free_bytes(img), 4096)   # the data's one cluster, nothing else
+            m.files["/" + "N" * 200] = pattern(0, 150, 1); self.verify(img, m)
+            d = FullLayout(img)
+            try:
+                p = d.record(inode_of(img, "/" + "N" * 200))
+                self.assertEqual(FIX.get16(p, 18), 6)                  # 4 links + long name + alias
+                self.assertIsNotNone(attribute_list(d, p))
+            finally: d.close()
+            self.assertIn("NNNNNN~1", dos_names(img, "/"))
+
+    def namespace_scenarios(self):
+        long = "Long File Name.txt"
+        def basic(img):
+            Harness.ok(self, img, "mkdir", "/Dir Two", "create", "/" + long, "write", "/" + long, 0, 600, 1,
+                       "create", "/case.txt", "write", "/case.txt", 0, 300, 2, "mkdir", "/Sub Folder",
+                       "create", "/Sub Folder/inner file.dat", "write", "/Sub Folder/inner file.dat", 0, 5000, 3)
+        def links(img):
+            Harness.ok(self, img, "create", "/A.TXT", "write", "/A.TXT", 0, 150, 1, "mkdir", "/Other Dir")
+            host = FIX.HostNtfs(str(img))
+            try:
+                for i in range(4): host_link(host, "/A.TXT", "/", f"link{i}" + "x" * 60)
+                host_link(host, "/A.TXT", "/Other Dir", "elsewhere.dat")
+            finally: host.close()
+        def alias3g(img):
+            Harness.ok(self, img, "create", "/longername.text", "write", "/longername.text", 0, 900, 4)
+            host = FIX.HostNtfs(str(img))
+            try: host.alias("longername.text", "LONGER~1.TEX")
+            finally: host.close()
+        def split(img):
+            cmds = ["mkdir", "/d", "create", "/A.TXT", "write", "/A.TXT", 0, 600, 1]
+            for i in range(6): cmds += ["create", "/d/" + chr(65 + i) * 197]
+            Harness.ok(self, img, *cmds)
+        def big(img):
+            cmds = ["mkdir", "/big"]
+            for i in range(120): cmds += ["create", f"/big/File number {i:03d} with a long name.txt"]
+            for i in list(range(1, 40)) + list(range(41, 80)): cmds += ["rm", f"/big/File number {i:03d} with a long name.txt"]
+            Harness.ok(self, img, *cmds)
+        x60 = "x" * 60
+        return {
+            "rename": [("into a directory that splits", split, ["mv", "/A.TXT", "/d/" + "Z" * 204]),
+                       ("across directories", basic, ["mv", "/" + long, "/Dir Two/Another Long Name.txt"]),
+                       ("within a directory", basic, ["mv", "/" + long, "/Renamed Long Name.txt"]),
+                       ("case only", basic, ["mv", "/case.txt", "/CASE.TXT"]),
+                       ("to its own alias", basic, ["mv", "/" + long, "/longfi~1.txt"]),
+                       ("of a directory", basic, ["mv", "/Sub Folder", "/Dir Two/Moved Folder"]),
+                       ("through an ntfs-3g alias", alias3g, ["mv", "/LONGER~1.TEX", "/renamed through alias.text"]),
+                       ("names to an extension record", links, ["mv", "/A.TXT", "/" + "N" * 200]),
+                       ("of an ntfs-3g link to another directory", links, ["mv", "/link0" + x60, "/Other Dir/moved name.dat"]),
+                       ("case only of an ntfs-3g link", links, ["mv", "/link1" + x60, "/LINK1" + x60.upper()]),
+                       ("in a large directory", big, ["mv", "/big/File number 040 with a long name.txt", "/moved out of big.txt"])],
+            "other": [("delete with an alias", basic, ["rm", "/" + long]),
+                      ("delete with an ntfs-3g alias", alias3g, ["rm", "/longername.text"]),
+                      ("delete of a link held in an extension record", links, ["rm", "/link2" + x60]),
+                      ("delete in a large directory", big, ["rm", "/big/File number 040 with a long name.txt"]),
+                      ("create with an alias", basic, ["create", "/Brand New Long Name.txt"]),
+                      ("mkdir with an alias", basic, ["mkdir", "/Brand New Directory"]),
+                      ("create in a large directory", big, ["create", "/big/File number 0405 inserted.txt"])]}
+
+    def run_sweeps(self, kind):
+        totals = {}
+        for name, setup, op in self.namespace_scenarios()[kind]:
+            with self.subTest(name):
+                c = self.fault_sweep(name.replace(" ", "-"), setup, op)
+                for k, n in c.items(): totals[k] = totals.get(k, 0) + n
+        print(f"\n{self._testMethodName}: {totals}")
+        return totals
+
+    def test_renames_survive_a_failed_write_anywhere(self):
+        """Review fixes 2 (fails on c641847c6): every write request of each
+        rename fails once; the source stays intact and nothing leaks."""
+        self.assertGreater(self.run_sweeps("rename")["requests"], 100)
+
+    def test_deletes_and_creates_survive_a_failed_write_anywhere(self):
+        """Review fixes 2 (fails on c641847c6): the same for delete (aliases,
+        ntfs-3g links in extension records, internal index entries), create
+        and mkdir."""
+        self.assertGreater(self.run_sweeps("other")["requests"], 40)
 
     def test_mft_with_attribute_list_grows_consistently(self):
         """Review fix 1 (fails on 05b9631fa: growing an $MFT whose $DATA continues
