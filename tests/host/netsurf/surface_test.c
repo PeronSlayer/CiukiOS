@@ -24,7 +24,7 @@ static int info(int fd,struct ciuki_surface_info *out) { *out=fds[fd].info;retur
 static void *map(int fd,int prot) { (void)prot;return fds[fd].map; }
 static int unmap(void *p,size_t n) { assert(n && p);for(int i=4;i<nextfd;i++)if(fds[i].map==p)fds[i].map=NULL;free(p);unmapped++;return 0; }
 static int closefd(int fd) { assert(fd>=3 && fd<64);if(fd!=3) { assert(fds[fd].live);free(fds[fd].map);fds[fd].map=NULL;fds[fd].live=0; }closed++;return 0; }
-static int sendmsg(int fd,const struct ciuki_message *message,uint32_t flags)
+static int fixture_sendmsg(int fd,const struct ciuki_message *message,uint32_t flags)
 {
     assert(fd==3 && flags==DONTWAIT);
     if(fail_send || (fail_after && sends>=fail_after)) { errno=EAGAIN;return -1; }
@@ -32,9 +32,9 @@ static int sendmsg(int fd,const struct ciuki_message *message,uint32_t flags)
     sent[sends%256]=*message;
     sends++;return 0;
 }
-static int recvmsg(int fd,struct ciuki_message *message,uint32_t flags)
+static int fixture_recvmsg(int fd,struct ciuki_message *message,uint32_t flags)
 { assert(fd==3 && flags==DONTWAIT);*message=incoming;return 1; }
-static struct ciuki_browser_ops ops={.transport={sendmsg,recvmsg,info,closefd},.create=create,.map=map,.unmap=unmap};
+static struct ciuki_browser_ops ops={.transport={fixture_sendmsg,fixture_recvmsg,info,closefd},.create=create,.map=map,.unmap=unmap};
 static struct desk_packet packet(unsigned op,uint32_t request,unsigned bytes)
 {
     struct desk_packet result;
@@ -46,7 +46,7 @@ static struct desk_packet result(unsigned op,unsigned request,int error)
     struct desk_packet out;
     desk_v3_message(&incoming,DESK_V3_RESULT,8,request,1,1);
     desk_put32(incoming.data+16,op);desk_put32(incoming.data+20,error);
-    assert(du3_next(&(struct du3_connection){.channel=3,.transport={sendmsg,recvmsg,info,closefd}},&out)==1);
+    assert(du3_next(&(struct du3_connection){.channel=3,.transport={fixture_sendmsg,fixture_recvmsg,info,closefd}},&out)==1);
     return out;
 }
 static struct desk_packet configure(unsigned w,unsigned h,unsigned serial)

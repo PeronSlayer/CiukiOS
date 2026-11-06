@@ -141,7 +141,7 @@ static void pump(void)
 }
 static int defaults(nsfb_t *fb)
 { fb->width=ciuki_browser_web() ? (int)ciuki_web_component.width : 800;fb->height=ciuki_browser_web() ? (int)ciuki_web_component.height : 542;fb->format=NSFB_FMT_XRGB8888;select_plotters(fb);return 0; }
-static void bind(nsfb_t *fb,struct ciuki_browser_surface *s)
+static void bind_surface(nsfb_t *fb,struct ciuki_browser_surface *s)
 {
     fb->width=s->current.info.width;
     fb->height=s->current.info.height-CIUKI_BROWSER_TOP-CIUKI_BROWSER_STATUS;
@@ -163,7 +163,7 @@ static int initialise(nsfb_t *fb)
         .transport={ciuki_channel_send,ciuki_channel_recv,ciuki_surface_info,close},
         .create=ciuki_surface_create,.map=ciuki_surface_map,.unmap=munmap};
     if(ciuki_browser_open(s,&ops,channel,fb->width,fb->height+CIUKI_BROWSER_TOP+CIUKI_BROWSER_STATUS)) { free(s);return -1; }
-    fb->surface_priv=ciuki_browser_active=s; bind(fb,s);
+    fb->surface_priv=ciuki_browser_active=s; bind_surface(fb,s);
     du_clip_bind(clipboard_rpc,s);
     ciuki_chrome_init(s);ciuki_ui_pump=pump;return 0;
 }
@@ -178,7 +178,7 @@ static int finalise(nsfb_t *fb)
 static int geometry(nsfb_t *fb,int w,int h,enum nsfb_format_e format)
 {
     (void)format;
-    if(fb->surface_priv) { bind(fb,fb->surface_priv);return 0; }
+    if(fb->surface_priv) { bind_surface(fb,fb->surface_priv);return 0; }
     if(w>0)fb->width=w; if(h>0)fb->height=h;
     if(fb->width<300 || fb->width>1024 || fb->height<200 || fb->height>710)return -1;
     fb->format=NSFB_FMT_XRGB8888;select_plotters(fb);fb->linelen=fb->width*4;return 0;
@@ -207,7 +207,7 @@ static bool input(nsfb_t *fb,nsfb_event_t *event,int timeout)
      * contained key or button releases: resynchronise like a focus loss. */
     if(s->held_resync && !s->held_count) { s->held_resync=false; ciuki_browser_release(s); }
     if(s->resized) {
-        bind(fb,s);s->resized=false;ciuki_chrome_resize();
+        bind_surface(fb,s);s->resized=false;ciuki_chrome_resize();
         event->type=NSFB_EVENT_RESIZE;event->value.resize.w=fb->width;event->value.resize.h=fb->height;return true;
     }
     ciuki_chrome_render();ciuki_browser_present(s);
