@@ -8,6 +8,7 @@ struct dosvm_uart {
     int native;
     bool bound, failed;
 };
+int dosvm_uart_routes(struct dosvm *, uint32_t);
 int dosvm_uart_init(struct dosvm *);
 void dosvm_uart_close(struct dosvm *);
 void dosvm_uart_service(struct dosvm *, uint64_t ms);

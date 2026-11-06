@@ -32,18 +32,29 @@ class SessionShellTests(unittest.TestCase):
         self.assertEqual(image, unified.session_shell())
         self.assertLess(len(image), 512)
         self.assertIn(b"\\COMMAND.COM\0", image)
-        self.assertIn(b" C:\\ /E:1024 /K C:\\FDAUTO.BAT\r", image)
+        self.assertIn(b" C:\\ /E:01024 /K C:\\FDAUTO.BAT\r", image)
         self.assertNotIn(b"/P", image)
         # EXEC (INT 21h AX=4B00h), then OUT 0EAh,AL(0), then terminate
         self.assertIn(bytes.fromhex("b8004bcd21"), image)
         self.assertIn(bytes.fromhex("baea0030c0ee"), image)
-        tail_len = image[image.index(b" C:\\ /E:1024"):].index(b"\r")
-        self.assertEqual(image[image.index(b" C:\\ /E:1024") - 1], tail_len)
+        tail_len = image[image.index(b" C:\\ /E:01024"):].index(b"\r")
+        self.assertEqual(image[image.index(b" C:\\ /E:01024") - 1], tail_len)
 
     def test_session_shell_is_installed_and_read_back(self):
         source = (ROOT / "scripts/unified_dos.py").read_text()
         self.assertIn('files["/CIUKISH.COM"] = session_shell()', source)
         self.assertIn('read("/CIUKISH.COM") != session_shell()', source)
+
+    def test_initial_environment_before_first_exec(self):
+        parent=ROOT / "build/host"
+        parent.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="session-env-",dir=parent) as tmp:
+            out=Path(tmp);program=out / "CIUKISH.COM";binary=out / "session-environment"
+            subprocess.run(["nasm","-f","bin",str(ROOT / "src/com/dossh.asm"),"-o",str(program)],check=True)
+            subprocess.run(["clang","-std=c17","-O1","-g","-Wall","-Wextra","-Werror",
+                            "-fsanitize=address,undefined","-fno-sanitize-recover=all",
+                            str(ROOT / "tests/host/dos/session_environment_test.c"),"-lx86emu","-o",str(binary)],check=True)
+            subprocess.run([binary,program],check=True)
 
 
 if __name__ == "__main__":

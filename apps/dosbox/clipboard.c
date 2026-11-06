@@ -31,6 +31,7 @@ static void command(struct ciuki_dosvm_command *c)
 { memset(c,0,sizeof(*c)); c->version=1; c->size=sizeof(*c); c->id=state.id; c->generation=state.generation; }
 static int send(struct ciuki_message *m, uint64_t deadline)
 {
+    m->data[2]=DESK_PLACEMENT_MINOR;
     while (ciuki_channel_send(state.channel,m,DONTWAIT)) {
         if (errno!=EAGAIN && errno!=EINTR) return -errno;
         if (now()>=deadline) return -ETIMEDOUT;

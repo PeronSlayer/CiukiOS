@@ -41,8 +41,8 @@ void dosvm_client_priority(struct dosvm *);
  * audio/DMA, joystick, three FDC, three LPT, four COM, two VGA and one NIC.
  * Eight extra descriptors occupy existing page-alignment padding (96 bytes
  * on i686); the VM allocation, memory quotas and number of VMs are unchanged. */
-#define DOSVM_PORTS 24u
-_Static_assert(DOSVM_PORTS >= 23, "integrated peripheral port ranges");
+#define DOSVM_PORTS 26u
+_Static_assert(DOSVM_PORTS >= 25, "integrated peripheral port ranges");
 /* f3-02 presenter: fixed 640x480 XRGB window surface, integer scale only.
  * Graphics follows completion writes or the guest's programmed refresh;
  * unchanged pages do not trigger harvest. */
@@ -368,7 +368,11 @@ struct dosvm {
      * this program receives; and the CREATE conventional total in KB (640
      * unless limited), reported by INT 12h and 0040:0013. */
     uint16_t guest_keys;
+    bool detect_windows;
     uint16_t conventional_kb;
+    uint16_t environment_bytes;
+    bool no_hma;
+    bool slow_video, retain_video;
     uint32_t fullscreen_ip, fullscreen_cs;
     uint64_t fullscreen_progress;
     int fullscreen_error;
@@ -441,6 +445,7 @@ struct dosvm {
     uint8_t midnight, disk_status;
     struct dosvm_lpt_state lpt[3];
     struct dosvm_print_capture print_capture;
+    struct dosvm_print_capture print_extra[2]; /* independent LPT2/LPT3 spool jobs */
     uint32_t ports_changed;
     int printer_fd;
     bool printer_open;
@@ -743,6 +748,8 @@ bool dosvm_file_unified_info(const struct dosvm *,struct dosvm_unified_info *) _
  * the standalone monitor fixtures that do not link the CD audio task. */
 int dosvm_clipboard_interrupt(struct dosvm *,struct v86_frame *);
 int dosvm_clipboard_reflect(struct dosvm *,struct v86_frame *,uint16_t);
+int dosvm_windows_multiplex(struct dosvm *,struct v86_frame *);
+int dosvm_windows_reflect(struct dosvm *,struct v86_frame *,uint16_t);
 int dosvm_clipboard_client(struct dosvm *,unsigned,struct ciuki_dosvm_command *);
 void dosvm_clipboard_checkpoint(struct dosvm *);
 int dosvm_cdaudio_interrupt(struct dosvm *,struct v86_frame *) __attribute__((weak));
@@ -839,6 +846,7 @@ int dosvm_vga_port(struct dosvm *, uint16_t, unsigned, bool, uint32_t *, void *)
 int dosvm_vga_bios(struct dosvm *, struct v86_frame *);
 struct ciuki_rect;
 void dosvm_vbe_init(struct dosvm *);
+bool dosvm_vbe_backing(struct dosvm *);
 int dosvm_vbe_bios(struct dosvm *, struct v86_frame *);
 int dosvm_vbe_map(struct dosvm *, struct v86_frame *, unsigned);
 bool dosvm_vbe_dirty(struct dosvm *, bool clear);

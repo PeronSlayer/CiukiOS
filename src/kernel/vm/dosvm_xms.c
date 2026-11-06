@@ -269,8 +269,8 @@ int dosvm_xms(struct dosvm *v, struct v86_frame *f)
     struct vm_block *b=xms_handle(v,handle);
     uint8_t error=0;
     switch (fn) {
-    case 0: vm_low(&f->tf.eax,0x300); vm_low(&f->tf.ebx,0x100); vm_low(&f->tf.edx,1); return 0;
-    case 1: if (v->memory.hma) error=0x91; else v->memory.hma=true; break;
+    case 0: vm_low(&f->tf.eax,0x300); vm_low(&f->tf.ebx,0x100); vm_low(&f->tf.edx,v->no_hma ? 0 : 1); return 0;
+    case 1: if (v->no_hma) error=0x90; else if (v->memory.hma) error=0x91; else v->memory.hma=true; break;
     case 2: if (!v->memory.hma) error=0x93; else v->memory.hma=false; break;
     case 3: case 5: {
         uint16_t *count=fn==3 ? &v->memory.global_a20 : &v->memory.local_a20;

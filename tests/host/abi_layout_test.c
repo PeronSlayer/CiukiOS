@@ -336,6 +336,28 @@ _Static_assert(CTRL_C_EVENT==0u,"fx-w32console CTRL_C_EVENT");
 _Static_assert(CTRL_BREAK_EVENT==1u,"fx-w32console CTRL_BREAK_EVENT");
 _Static_assert(CTRL_CLOSE_EVENT==2u,"fx-w32console CTRL_CLOSE_EVENT");
 #include "../../apps/desktop/protocol.h"
+_Static_assert(CIUKI_SYSTEM_SETTING_DOS_CONFIG==7u,"physical DOS CONFIG setting");
+_Static_assert(CIUKI_SYSTEM_SETTING_DOS_AUTOEXEC==8u,"physical DOS AUTOEXEC setting");
+_Static_assert(CIUKI_SYSTEM_SETTING_DOS_BOOT==9u,"physical DOS boot setting");
+_Static_assert(DESK_PLACEMENT_MINOR==2u,"desktop placement minor");
+_Static_assert(sizeof(((struct desk_packet *)0)->profile_key)==97,"DOS original profile key extent");
+_Static_assert(__builtin_offsetof(struct desk_packet,profile_key)==__builtin_offsetof(struct desk_packet,touchpad)+sizeof(struct ciuki_touchpad_settings),"DOS original profile key appended");
+_Static_assert(sizeof(((struct desk_packet *)0)->startup_directory)==97,"DOS physical Start in extent");
+_Static_assert(__builtin_offsetof(struct desk_packet,startup_directory)==__builtin_offsetof(struct desk_packet,profile_key)+97,"DOS physical Start in appended");
+_Static_assert(__builtin_offsetof(struct desk_packet,placement)==__builtin_offsetof(struct desk_packet,profile_key)+196,"decoded placement alignment");
+_Static_assert(__builtin_offsetof(struct desk_packet,placement_version)==__builtin_offsetof(struct desk_packet,placement)+20,"decoded placement version");
+_Static_assert(CIUKI_DESKTOP_PLACEMENT_VERSION==1u,"placement version");
+_Static_assert(CIUKI_DESKTOP_MINIMIZED==1u,"placement minimized");
+_Static_assert(CIUKI_DESKTOP_MAXIMIZED==2u,"placement maximized");
+_Static_assert(CIUKI_DESKTOP_SHOW_FLAGS==3u,"placement show mask");
+_Static_assert(sizeof(struct ciuki_desktop_placement)==20,"placement size");
+_Static_assert(_Alignof(struct ciuki_desktop_placement)==4,"placement alignment");
+_Static_assert(__builtin_offsetof(struct ciuki_desktop_placement,x)==0,"placement x");
+_Static_assert(__builtin_offsetof(struct ciuki_desktop_placement,y)==4,"placement y");
+_Static_assert(__builtin_offsetof(struct ciuki_desktop_placement,normal_x)==8,"placement normal x");
+_Static_assert(__builtin_offsetof(struct ciuki_desktop_placement,normal_y)==12,"placement normal y");
+_Static_assert(__builtin_offsetof(struct ciuki_desktop_placement,show)==16,"placement show");
+
 _Static_assert(DESK_FOLDER_PATH == 97, "fx-shell-gaps1 folder identity wire ID");
 _Static_assert(DESK_FOLDER_OPEN == 98, "fx-shell-gaps1 folder open wire ID");
 _Static_assert(DESK_V3_CURSOR_FILE == 102u, "fx-cursors bounded cursor file transport");
@@ -3313,7 +3335,8 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_dosvm_policy.idle_sensitivity", __builtin_offsetof(struct ciuki_dosvm_policy,idle_sensitivity), 4u},
     {"offsetof.ciuki_dosvm_policy.guest_keys", __builtin_offsetof(struct ciuki_dosvm_policy,guest_keys), 8u},
     {"offsetof.ciuki_dosvm_policy.exclusive_foreground", __builtin_offsetof(struct ciuki_dosvm_policy,exclusive_foreground), 12u},
-    {"offsetof.ciuki_dosvm_policy.reserved", __builtin_offsetof(struct ciuki_dosvm_policy,reserved), 16u},
+    {"offsetof.ciuki_dosvm_policy.detect_windows", __builtin_offsetof(struct ciuki_dosvm_policy,detect_windows), 16u},
+    {"offsetof.ciuki_dosvm_policy.reserved", __builtin_offsetof(struct ciuki_dosvm_policy,reserved), 20u},
     /* fx-pif: Windows shortcut keys a DOS program receives (PIF option bits). */
     {"constant.CIUKI_DOSVM_KEY_ALT_TAB", CIUKI_DOSVM_KEY_ALT_TAB, 0x20u},
     {"constant.CIUKI_DOSVM_KEY_ALT_ESC", CIUKI_DOSVM_KEY_ALT_ESC, 0x40u},
@@ -3323,6 +3346,40 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_DOSVM_KEY_PRTSC", CIUKI_DOSVM_KEY_PRTSC, 0x400u},
     {"constant.CIUKI_DOSVM_KEY_CTRL_ESC", CIUKI_DOSVM_KEY_CTRL_ESC, 0x800u},
     {"constant.CIUKI_DOSVM_KEYS", CIUKI_DOSVM_KEYS, 0xFE0u},
+    {"constant.CIUKI_DOSVM_COM_DEFAULT", CIUKI_DOSVM_COM_DEFAULT, 0u},
+    {"constant.CIUKI_DOSVM_COM_NULL", CIUKI_DOSVM_COM_NULL, 1u},
+    {"constant.CIUKI_DOSVM_COM_DISABLED", CIUKI_DOSVM_COM_DISABLED, 2u},
+    {"constant.CIUKI_DOSVM_COM_3F8", CIUKI_DOSVM_COM_3F8, 3u},
+    {"constant.CIUKI_DOSVM_COM_2F8", CIUKI_DOSVM_COM_2F8, 4u},
+    {"constant.CIUKI_DOSVM_COM_3E8", CIUKI_DOSVM_COM_3E8, 5u},
+    {"constant.CIUKI_DOSVM_COM_2E8", CIUKI_DOSVM_COM_2E8, 6u},
+    {"constant.CIUKI_DOSVM_COM_SYSTEM_BASE", CIUKI_DOSVM_COM_SYSTEM_BASE, 7u},
+    {"constant.CIUKI_DOSVM_COM_MAX", CIUKI_DOSVM_COM_MAX, 14u},
+    {"constant.CIUKI_DESKTOP_PLACEMENT_VERSION", CIUKI_DESKTOP_PLACEMENT_VERSION, 1u},
+    {"constant.CIUKI_DESKTOP_MINIMIZED", CIUKI_DESKTOP_MINIMIZED, 1u},
+    {"constant.CIUKI_DESKTOP_MAXIMIZED", CIUKI_DESKTOP_MAXIMIZED, 2u},
+    {"constant.CIUKI_DESKTOP_SHOW_FLAGS", CIUKI_DESKTOP_SHOW_FLAGS, 3u},
+    {"constant.CIUKI_SYSTEM_SETTING_DOS_CONFIG", CIUKI_SYSTEM_SETTING_DOS_CONFIG, 7u},
+    {"constant.CIUKI_SYSTEM_SETTING_DOS_AUTOEXEC", CIUKI_SYSTEM_SETTING_DOS_AUTOEXEC, 8u},
+    {"constant.CIUKI_SYSTEM_SETTING_DOS_BOOT", CIUKI_SYSTEM_SETTING_DOS_BOOT, 9u},
+    {"sizeof.ciuki_desktop_placement", sizeof(struct ciuki_desktop_placement), 20u},
+    {"alignof.ciuki_desktop_placement", _Alignof(struct ciuki_desktop_placement), 4u},
+    {"offsetof.ciuki_desktop_placement.x", __builtin_offsetof(struct ciuki_desktop_placement,x), 0u},
+    {"offsetof.ciuki_desktop_placement.y", __builtin_offsetof(struct ciuki_desktop_placement,y), 4u},
+    {"offsetof.ciuki_desktop_placement.normal_x", __builtin_offsetof(struct ciuki_desktop_placement,normal_x), 8u},
+    {"offsetof.ciuki_desktop_placement.normal_y", __builtin_offsetof(struct ciuki_desktop_placement,normal_y), 12u},
+    {"offsetof.ciuki_desktop_placement.show", __builtin_offsetof(struct ciuki_desktop_placement,show), 16u},
+    {"sizeof.ciuki_dosvm_boot", sizeof(struct ciuki_dosvm_boot), 8u},
+    {"alignof.ciuki_dosvm_boot", _Alignof(struct ciuki_dosvm_boot), 4u},
+    {"offsetof.ciuki_dosvm_boot.environment_bytes", __builtin_offsetof(struct ciuki_dosvm_boot,environment_bytes), 0u},
+    {"offsetof.ciuki_dosvm_boot.flags", __builtin_offsetof(struct ciuki_dosvm_boot,flags), 4u},
+    {"offsetof.ciuki_dosvm_command.boot", __builtin_offsetof(struct ciuki_dosvm_command,boot), 20u},
+    {"constant.CIUKI_DOSVM_ENVIRONMENT_MIN", CIUKI_DOSVM_ENVIRONMENT_MIN, 256u},
+    {"constant.CIUKI_DOSVM_ENVIRONMENT_MAX", CIUKI_DOSVM_ENVIRONMENT_MAX, 4096u},
+    {"constant.CIUKI_DOSVM_BOOT_NO_HMA", CIUKI_DOSVM_BOOT_NO_HMA, 1u},
+    {"constant.CIUKI_DOSVM_BOOT_SLOW_VIDEO", CIUKI_DOSVM_BOOT_SLOW_VIDEO, 2u},
+    {"constant.CIUKI_DOSVM_BOOT_RETAIN_VIDEO", CIUKI_DOSVM_BOOT_RETAIN_VIDEO, 4u},
+    {"constant.CIUKI_DOSVM_BOOT_FLAGS", CIUKI_DOSVM_BOOT_FLAGS, 7u},
     /* fx-pif: CREATE memory limits (PIF Memory page), over the damage words. */
     {"constant.CIUKI_DOSVM_LIMIT_AUTO", CIUKI_DOSVM_LIMIT_AUTO, 0u},
     {"constant.CIUKI_DOSVM_LIMIT_NONE", CIUKI_DOSVM_LIMIT_NONE, 0xFFFFFFFFu},
@@ -3398,6 +3455,7 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_dosvm_command.text_chunk", __builtin_offsetof(struct ciuki_dosvm_command, text_chunk), 72u},
     {"offsetof.ciuki_dosvm_command.damage", __builtin_offsetof(struct ciuki_dosvm_command, damage), 112u},
     {"offsetof.ciuki_dosvm_command.limits", __builtin_offsetof(struct ciuki_dosvm_command, limits), 112u},
+    {"offsetof.ciuki_dosvm_command.port_routes", __builtin_offsetof(struct ciuki_dosvm_command, port_routes), 132u},
     {"offsetof.ciuki_dosvm_command.cpu_flags", __builtin_offsetof(struct ciuki_dosvm_command, cpu_flags), 128u},
     {"constant.CIUKI_AUDIO_VERSION", (uint32_t)(CIUKI_AUDIO_VERSION), 1u},
     {"constant.CIUKI_AUDIO_U8", (uint32_t)(CIUKI_AUDIO_U8), 1u},

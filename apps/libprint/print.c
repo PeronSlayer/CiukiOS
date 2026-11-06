@@ -193,11 +193,43 @@ int cp_printer_pause(const char *r,unsigned i,int pause)
     if(!e && (i>=CP_PRINTERS || !c->printers[i].present)){errno=EINVAL;e=-1;}if(!e){c->printers[i].paused=!!pause;e=config_save(r,c);}free(c);config_unlock(r);
     if(!e)cp_service_notify(r);return e;
 }
+static int job_valid(const struct cp_job *j,unsigned id)
+{
+    return j->magic==CP_JOB_MAGIC && j->version==1 && j->id==id && j->printer<CP_PRINTERS &&
+        j->state<=CP_ERROR && j->bytes<=CP_MAX_BYTES && j->offset<=j->bytes && cp_page_valid(&j->page) &&
+        j->completed<j->page.copies && valid_string(j->title,CP_TITLE) && valid_string(j->target,CP_PATH);
+}
 int cp_job_read(const char *r,unsigned id,struct cp_job *j)
 {
     char p[CP_PATH+64];if(id<1 || id>CP_JOBS){errno=EINVAL;return -1;}if(path(p,sizeof(p),r,id,"job"))return -1;
     if(read_saved(p,j,sizeof(*j)))return -1;
-    if(j->magic!=CP_JOB_MAGIC || j->version!=1 || j->id!=id || j->printer>=CP_PRINTERS || j->state>CP_ERROR || j->bytes>CP_MAX_BYTES || j->offset>j->bytes || !cp_page_valid(&j->page) || j->completed>=j->page.copies || !valid_string(j->title,CP_TITLE) || !valid_string(j->target,CP_PATH)) { errno=EINVAL;return -1; }return 0;
+    if(!job_valid(j,id)) { errno=EINVAL;return -1; }return 0;
+}
+/* DOS RAW capture checkpoints a committed prefix while holding data with
+ * VFS_DENY_ALL. A successful read-open proves the producer lease is gone.
+ * read_saved requires a complete backup before trusting a temporary record;
+ * a first half-written checkpoint is never recoverable. */
+static int recover_dos(const char *r,unsigned id,struct cp_job *j)
+{
+    char p[CP_PATH+64];
+    if(path(p,sizeof(p),r,id,"capture") || read_saved(p,j,sizeof(*j)))return -1;
+    if(!job_valid(j,id) || !j->bytes || j->offset || j->completed || j->state!=CP_QUEUED ||
+       strncmp(j->title,"DOS LPT",7) || j->target[0]){errno=EINVAL;return -1;}
+    if(path(p,sizeof(p),r,id,"data"))return -1;
+    int fd=open(p,O_RDONLY);if(fd<0)return -1;
+    struct stat st;
+    int e=fstat(fd,&st);
+    if(!e && (!S_ISREG(st.st_mode) || st.st_size<(off_t)j->bytes)){errno=EIO;e=-1;}
+    /* Retain this read handle until publication. A resumed VM cannot take
+     * its exclusive write lease between our check and the rename. */
+    if(!e){
+        struct cp_job published;
+        if(!cp_job_read(r,id,&published))*j=published;
+        else if(errno!=ENOENT)e=-1;
+        else if(!path(p,sizeof(p),r,id,"job"))e=save_record(p,j,sizeof(*j));
+        else e=-1;
+    }
+    int saved=errno;close(fd);errno=saved;return e;
 }
 /* One directory read names the reserved slots. Probing all 128 slots for
  * job and job.bak cost the background worker 256 failed path walks through
@@ -230,7 +262,8 @@ int cp_purge(const char *r,unsigned printer)
 }
 static void release(const char *r,unsigned id)
 {
-    char p[CP_PATH+64];const char *names[]={"data","job","job.tmp","job.bak","ctl","ctl.tmp","ctl.bak"};
+    char p[CP_PATH+64];const char *names[]={"data","job","job.tmp","job.bak","ctl","ctl.tmp","ctl.bak",
+        "capture","capture.tmp","capture.bak"};
     for(unsigned i=0;i<sizeof(names)/sizeof(names[0]);i++){if(!path(p,sizeof(p),r,id,names[i]))unlink(p);}if(!path(p,sizeof(p),r,id,""))rmdir(p);
 }
 /* Renderers only write a private temporary FILE; submission publishes it. */
@@ -268,7 +301,8 @@ int cp_service_next(const char *r,unsigned *offline)
     unsigned ids[CP_JOBS];int count=cp_job_ids(r,ids);if(count<=0)return count;  /* idle: no slot reserved */
     struct cp_config *c=malloc(sizeof(*c));if(!c)return -1;if(cp_config_load(r,c)){free(c);return -1;}
     for(int k=0;k<count;k++){
-        unsigned id=ids[k];struct cp_job j;char p[CP_PATH+64];if(cp_job_read(r,id,&j))continue;
+        unsigned id=ids[k];struct cp_job j;char p[CP_PATH+64];
+        if(cp_job_read(r,id,&j) && (errno!=ENOENT || recover_dos(r,id,&j)))continue;
         char ctl=0;if(!path(p,sizeof(p),r,id,"ctl") && !read_saved(p,&ctl,1)){
             if(ctl=='c'){release(r,id);free(c);return 1;}if(ctl=='p')j.state=CP_PAUSED;if(ctl=='r')j.state=CP_QUEUED;unlink(p);
             if(path(p,sizeof(p),r,id,"job") || save_record(p,&j,sizeof(j))){free(c);return -1;}

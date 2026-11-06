@@ -299,6 +299,29 @@ bool dosvm_bios_time(struct dosvm *v, struct v86_frame *f)
         i1a != (0xF000u << 16 | 0x1A * 16)) return false;
     return dosvm_bios(v, f, 0x1A) == 0;
 }
+/* PIF prevent-detection: Microsoft SDK Q75338 (validation/fx-bc-dos.md).
+ * Hidden is the pre-existing default and preserves every register. The
+ * visible compatibility version is Windows 98 enhanced mode, not a VxD
+ * service directory or permission to load another operating system. */
+int dosvm_windows_multiplex(struct dosvm *v,struct v86_frame *f)
+{
+    unsigned ax=(uint16_t)f->tf.eax;
+    if ((ax!=0x1600 && ax!=0x160a) || !v->detect_windows) return -ENOSYS;
+    low(&f->tf.eax,ax==0x1600 ? 0x0a04 : 0);
+    if (ax==0x160a) { low(&f->tf.ebx,0x040a); low(&f->tf.ecx,3); }
+    return 0;
+}
+int dosvm_windows_reflect(struct dosvm *v,struct v86_frame *f,uint16_t image)
+{
+    struct v86_frame returned=*f;
+    int e=dosvm_windows_multiplex(v,&returned);
+    if (e) return e;
+    returned.tf.cs=0xf000; returned.tf.eip=DPMI_RM_RETURN;
+    low(&returned.tf.user_esp,(uint16_t)(returned.tf.user_esp+6));
+    returned.tf.eflags=(returned.tf.eflags&~0x0cd5u)|(image&0x0cd5u)|V86_VM|V86_IF|2u;
+    v86_set_vif(&v->monitor,(image&V86_IF)!=0); *f=returned;
+    return 0;
+}
 int dosvm_bios(struct dosvm *v, struct v86_frame *f, uint8_t vector)
 {
     uint16_t ax = f->tf.eax;
@@ -460,6 +483,9 @@ int dosvm_bios(struct dosvm *v, struct v86_frame *f, uint8_t vector)
         ah(f, 0x86); carry(f, true); return 0;
     case 0x28: return 0; /* DOS idle callout: the default handler preserves all registers */
     case 0x2F:
+        if (ax==0x1600 || ax==0x160a) {
+            (void)dosvm_windows_multiplex(v,f); return 0; /* hidden: unchanged ROM default */
+        }
         if (ax == 0x1680) f->tf.eax &= ~255u; /* supported; slice released at INT reflection */
         else if (ax == 0x1687) low(&f->tf.eax, 0xFFFF); /* DPMI not implemented/advertised */
         else if (ax == 0x1686) low(&f->tf.eax, 1);

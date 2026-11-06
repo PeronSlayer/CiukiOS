@@ -392,10 +392,10 @@ void desk_queue(struct desktop *d, int i, const struct ciuki_message *m)
     }
     /* Coalesce unsent size proposals; committed acknowledgements stay in
      * FIFO order and must reach the client before it releases a surface. */
-    if (m->data[1] == DESK_CONFIGURE && m->length == 20 && !desk_get32(m->data + 16)) {
+    if (m->data[1] == DESK_CONFIGURE && (m->length == 20 || m->length == 40) && !desk_get32(m->data + 16)) {
         for (unsigned k = 0; k < c->tx_count; k++) {
             struct ciuki_message *q = &c->tx[(c->tx_head + k) % DESK_TX_MAX];
-            if (q->data[1] == DESK_CONFIGURE && q->length == 20 && !desk_get32(q->data + 16)) {
+            if (q->data[1] == DESK_CONFIGURE && q->length == m->length && !desk_get32(q->data + 16)) {
                 *q = *m; q->data[0] = (uint8_t)c->version; q->data[2] = (uint8_t)c->minor;
                 c->configure_pending = 0; return;
             }
@@ -440,13 +440,20 @@ static void configure(struct desktop *d, int i, int committed)
 {
     struct desk_client *c = &d->clients[i]; struct ciuki_message m;
     if (c->version==DESK_V3_VERSION) { v3_configure(d,i); return; }
-    desk_message(&m, DESK_CONFIGURE, c->minor ? 20 : 12);
+    desk_message(&m, DESK_CONFIGURE, c->minor==DESK_PLACEMENT_MINOR ? 40 : c->minor ? 20 : 12);
     desk_put32(m.data + 4, committed ? c->info.width : (uint32_t)(c->frame.w - 2 * DESK_BORDER));
     desk_put32(m.data + 8, committed ? c->info.height :
         (uint32_t)((c->collapsed ? c->shade_height : c->frame.h) - DESK_TITLE - DESK_BORDER));
     if (c->minor) {
         desk_put32(m.data + 12, committed ? c->applied_serial : c->resize_serial);
         desk_put32(m.data + 16, committed ? DESK_CONFIGURE_COMMITTED : 0);
+    }
+    if (c->minor==DESK_PLACEMENT_MINOR) {
+        desk_put32(m.data+20,(uint32_t)c->frame.x); desk_put32(m.data+24,(uint32_t)c->frame.y);
+        desk_put32(m.data+28,(uint32_t)(c->zoomed ? c->restore.x : c->frame.x));
+        desk_put32(m.data+32,(uint32_t)(c->zoomed ? c->restore.y : c->frame.y));
+        desk_put32(m.data+36,(c->minimized ? CIUKI_DESKTOP_MINIMIZED : 0u)|
+                               (c->zoomed ? CIUKI_DESKTOP_MAXIMIZED : 0u));
     }
     desk_queue(d, i, &m);
 }
@@ -700,6 +707,12 @@ void desk_zoom(struct desktop *d, int i)
 {
     if (i < 0 || i >= DESK_CLIENTS || !d->clients[i].window) return;
     struct desk_client *c = &d->clients[i];
+    if (!c->resizable && c->dosbox && c->minor==DESK_PLACEMENT_MINOR && !c->internal && desk_modal_target(d,i)==i) {
+        struct desk_box normal=c->zoomed ? c->restore : c->frame, work=desk_work_area(d);
+        c->zoomed=!c->zoomed; c->restore=normal;
+        desk_move(d,i,c->zoomed ? work.x : normal.x,c->zoomed ? work.y : normal.y);
+        configure(d,i,1); return;
+    }
     if (!c->resizable || c->internal || desk_modal_target(d,i)!=i) return;
     if (c->collapsed) desk_collapse(d, i);
     struct desk_box f;
@@ -779,6 +792,7 @@ void desk_move(struct desktop *d, int i, int32_t x, int32_t y)
     c->frame.x = x; c->frame.y = y;
     desk_track_sources(d);
     if (c->version==DESK_V3_VERSION) v3_configure(d,i);
+    else if (c->minor==DESK_PLACEMENT_MINOR) configure(d,i,1);
     if (copy) {
         if (continuing) { d->copy_rect.dst_x=x; d->copy_rect.dst_y=y+desk_theme->radius; }
         else d->copy_rect=(struct ciuki_rect){frame.x,frame.y+desk_theme->radius,x,y+desk_theme->radius,(uint32_t)frame.w,(uint32_t)(frame.h-desk_theme->radius)};
@@ -1034,7 +1048,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         unsigned slot=d->cascade++%8;
         desk_move(d, i, 20 + (int)slot * 18, DESK_BAR + 20 + (int)slot * 18);
         desk_damage_add(&d->damage, desk_outer(c), d->width, d->height);
-        configure(d, i, 1);
+        if(c->minor!=DESK_PLACEMENT_MINOR) configure(d,i,1);
         if (c->awaiting_frame) c->window_ns=client_clock(d);
         if (c->awaiting_frame && d->launch_mark) d->launch_mark(CIUKI_LAUNCH_CONFIGURE,c->pid,0);
         if (desk_autoplay_present_blocked(d,c)) desk_background(d,i);
@@ -1042,13 +1056,19 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
             c->order=++d->order; desk_v3_restack(d); d->menu_focus=i;
             desk_message(&reply,DESK_FOCUS,8); desk_queue(d,i,&reply);
         } else desk_focus(d, i);
-        if (c->initial_show==3 && !c->resizable && c->dosbox) {
+        if (p.placement_version) {
+            desk_move(d,i,p.placement.normal_x,p.placement.normal_y);
+            if (p.placement.show&CIUKI_DESKTOP_MAXIMIZED) desk_zoom(d,i);
+            if (p.placement.show&CIUKI_DESKTOP_MINIMIZED) desk_minimize(d,i);
+        } else if (c->initial_show==3 && c->minor==DESK_PLACEMENT_MINOR && c->dosbox) desk_zoom(d,i);
+        else if (c->initial_show==3 && !c->resizable && c->dosbox) {
             /* fx-pif: an MS-DOS window is already its largest (Windows 98
              * limits it to its screen); maximised, it goes to the top left. */
             struct desk_box work=desk_work_area(d); desk_move(d,i,work.x,work.y);
         } else if (c->initial_show==3) desk_zoom(d,i);
         else if (c->initial_show==7) desk_minimize(d,i);
         c->initial_show=0;
+        if(c->minor==DESK_PLACEMENT_MINOR) configure(d,i,1);
         desk_window_record(d,i,desk_window_state(d,i));
         if (c->dosbox) desk_dos_pointer(d);   /* fx-pif: the capture follows the placed window */
         if (d->shell) desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height);
@@ -1156,7 +1176,10 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
             /* The DOS Box minimises after typing its program's command
              * (the VM takes typed keys only with the focus). */
             if (p.values[2]==1) desk_minimize(d,i);
-            else if (p.values[2]==2 && !c->resizable) { struct desk_box work=desk_work_area(d); desk_move(d,i,work.x,work.y); }
+            else if (p.values[2]==2 && !c->resizable) {
+                if(c->minor==DESK_PLACEMENT_MINOR){if(!c->zoomed)desk_zoom(d,i);}
+                else {struct desk_box work=desk_work_area(d);desk_move(d,i,work.x,work.y);}
+            }
         }
         c->dos_policy=1; c->dos_run=p.values[2];
         desk_dos_pointer(d);
@@ -1324,7 +1347,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
     case DESK_DOS_MODE: {
         /* fx-dosmode: only a DOS Box this desktop launched hands over its
          * program; the request starts nothing by itself (warning, G3). */
-        int result = !c->dosbox || !d->shell || d->sh.gate ? -EPERM : desk_dosmode_request(d, p.argument, (int)(p.flags & DESK_DOS_MODE_WARN));
+        int result = !c->dosbox || !d->shell || d->sh.gate ? -EPERM : desk_dosmode_request_startup(d,p.argument,(int)(p.flags & DESK_DOS_MODE_WARN),p.profile_key,p.startup_directory);
         desk_message(&reply, DESK_TASK_RESULT, 16); desk_put32(reply.data + 4, p.serial);
         desk_put32(reply.data + 8, DESK_DOS_MODE); desk_put32(reply.data + 12, (uint32_t)result);
         desk_queue(d, i, &reply);
@@ -1744,6 +1767,7 @@ void desk_minimize(struct desktop *d, int i)
     desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
     desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height);
     if (c->version==DESK_V3_VERSION) v3_configure(d,i);
+    else if (c->minor==DESK_PLACEMENT_MINOR) configure(d,i,1);
     desk_animate(d,from,c->minimized ? desk_task_button(d,i) : c->frame);
     desk_cursor_update(d);
 }
@@ -1936,6 +1960,7 @@ int desk_minimize_all(struct desktop *d)
         c->minimized=1;
         desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
         if (c->version==DESK_V3_VERSION) v3_configure(d,i);
+        else if (c->minor==DESK_PLACEMENT_MINOR) configure(d,i,1);
     }
     if (d->focus>=0 && d->clients[d->focus].minimized) desk_focus(d,-1);
     desk_sound(d,SOUND_MINIMISE);
@@ -1965,6 +1990,7 @@ int desk_arrange_undo(struct desktop *d)
                 c->minimized=0;
                 desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
                 if (c->version==DESK_V3_VERSION) v3_configure(d,i);
+                else if (c->minor==DESK_PLACEMENT_MINOR) configure(d,i,1);
             }
             continue;
         }
@@ -2596,6 +2622,14 @@ void desk_power_cancel(struct desktop *d)
 {
     if (d->power.state==DESK_POWER_DONE) return; /* flushed/stopped session cannot resume */
     if (d->power.state && !desk_power_cancelable(d)) { fprintf(stderr,"[desktop] power cancel refused: call 73 in progress\n"); return; }
+    if (d->power.action==DESK_ACTION_DOSMODE && d->dosmode_cancel) {
+        int e=d->dosmode_cancel(d);
+        if(e){
+            d->power.last_error=e<0 ? -e : e;
+            snprintf(d->power.text,sizeof(d->power.text),"CiukiDOS restart could not be cancelled (error %d).\nRetry Cancel to clear the boot selection.",d->power.last_error);
+            desk_theme_changed(d);return;
+        }
+    }
     /* fx-dosmode: Cancel before the session started keeps the desktop. */
     if (d->power.state && d->power.action==DESK_ACTION_DOSMODE && d->dosmode.state==DESK_DOSMODE_PENDING) d->dosmode.state=DESK_DOSMODE_IDLE;
     if (d->sound_cancel) d->sound_cancel(d);
@@ -2682,16 +2716,11 @@ void desk_power_force(struct desktop *d)
     else strcpy(p->text,"Shutting down...\nWaiting for terminated programs.");
     desk_theme_changed(d);
 }
-static void dosmode_start(struct desktop *);
-/* The programs are closed: Log Off returns to logon (G32), MS-DOS mode
- * starts its session (fx-dosmode). */
+/* Log Off alone keeps a resident desktop; DOS mode follows system restart. */
 static void power_session_end(struct desktop *d)
 {
-    int action=d->power.action;
-    if (action==DESK_ACTION_DOSMODE && d->dosmode.state==DESK_DOSMODE_PENDING) d->dosmode.state=DESK_DOSMODE_ACTIVE;
     desk_power_cancel(d);
-    if (action==DESK_ACTION_DOSMODE) dosmode_start(d);
-    else if (d->logoff) d->logoff(d);
+    if (d->logoff) d->logoff(d);
 }
 void desk_power_tick(struct desktop *d)
 {
@@ -2727,7 +2756,7 @@ void desk_power_tick(struct desktop *d)
         }
         if (p->action==3 || p->action==DESK_ACTION_DOSMODE) {
             /* G32: retain G3 veto/close semantics, then return to logon.
-             * fx-dosmode: the same closing, then the MS-DOS mode session. */
+             * DOS mode: the same closing, followed by orderly machine restart. */
             if (pending) {
                 for (unsigned i=0; i<p->count; i++) if (power_live(d,&p->targets[i]) && !p->targets[i].terminated) power_terminate(d,&p->targets[i],SIGTERM);
                 if (d->now_ns<p->close_deadline+DESK_POWER_BUSY_NS) return;
@@ -2742,7 +2771,7 @@ void desk_power_tick(struct desktop *d)
         if (pending && d->now_ns<p->next_try+DESK_POWER_BUSY_NS) return;
     }
     if (d->now_ns<p->next_try) return;
-    if (p->action!=3 && p->action!=DESK_ACTION_DOSMODE && !p->force_power && d->sound_shutdown && !d->sound_shutdown(d)) {
+    if (p->action!=3 && !p->force_power && d->sound_shutdown && !d->sound_shutdown(d)) {
         /* Review 3, finding 1: the desktop's own readiness (sound tail,
          * settings/wallpaper/folder/media/custom workers) is bounded; a
          * worker stuck behind a filesystem lock leads to the busy dialog
@@ -2769,10 +2798,13 @@ void desk_power_tick(struct desktop *d)
         }
         p->flush_error=0;p->session_flushed=1;
     }
-    if (p->action==3 || p->action==DESK_ACTION_DOSMODE) {
+    if (p->action==3) {
         power_session_end(d);
         return;
     }
+    /* Physical DOS must pass the ordinary flush/unmount/quiesce path. A
+     * forced reset cannot establish that storage ownership boundary. */
+    if (p->action==DESK_ACTION_DOSMODE && p->force_power) { p->last_error=EPERM; power_busy(d); return; }
     if (!p->prepared) { p->prepared=1; if (d->power_prepare) d->power_prepare(d); }
     int r;
     if (p->force_power) {
@@ -3101,19 +3133,21 @@ void desk_session_begin(struct desktop *d, int action)
     fprintf(stderr,"[desktop] end-session begin action=%d programs=%u\n",action,s->count);
     session_step(d);
 }
-/* ---- fx-dosmode: Restart in MS-DOS mode and per-program MS-DOS mode ----
- * docs/design/dos-program-properties.md "MS-DOS mode" (DOS-9, SD-1). The
- * desktop keeps running; it closes the session's programs (G3, as Log Off),
- * starts one "dosbox --dos-mode" with the user's credential (an ordinary
- * desktop launch: no LOGON, SYSTEM or other authority is involved) and
- * starts nothing else until that DOS Box ends. */
+/* ---- DOS-9: Restart in CiukiDOS mode / per-program physical DOS ----
+ * G3 provides the normal warning/veto/closing policy. The native power
+ * adapter stages the selected PIF's files and one-shot before the existing
+ * orderly reboot, including LOGON's session collection when applicable. */
 int desk_dosmode_available(const struct desktop *d)
 {
     if (!d->shell || d->dosmode_restricted) return 0;
     for (unsigned k=0; k<d->program_count; k++) if (!strcmp(d->programs[k].name,"dosbox")) return 1;
     return 0;
 }
-int desk_dosmode_request(struct desktop *d, const char *command, int warn)
+int desk_dosmode_request(struct desktop *d,const char *command,int warn)
+{ return desk_dosmode_request_profile(d,command,warn,NULL); }
+int desk_dosmode_request_profile(struct desktop *d, const char *command, int warn,const char *key)
+{ return desk_dosmode_request_startup(d,command,warn,key,NULL); }
+int desk_dosmode_request_startup(struct desktop *d, const char *command, int warn,const char *key,const char *directory)
 {
     struct desk_dosmode *m=&d->dosmode;
     if (!d->shell || d->sh.gate) return -EPERM;
@@ -3131,8 +3165,12 @@ int desk_dosmode_request(struct desktop *d, const char *command, int warn)
     size_t n=strlen(command);
     char lines[DOSBOX_LINES_MAX][DOSBOX_COMMAND_MAX+4];
     if (n>=sizeof(m->command) || (n && dosbox_command_lines(command,lines)<0)) return -EINVAL;
+    if(key && strlen(key)>96)return -EINVAL;
+    if(directory && *directory && (!n || !dosbox_real_directory_valid(directory)))return -EINVAL;
+    snprintf(m->profile_key,sizeof(m->profile_key),"%s",key ? key : "");
+    snprintf(m->directory,sizeof(m->directory),"%s",directory ? directory : "");
     memcpy(m->command,command,n+1);
-    m->client=m->failed=0; m->pid=0;
+    m->client=m->failed=m->prepared=0; m->pid=0;
     if (warn) {
         /* "Warn before entering MS-DOS mode" (Windows 95/98 text in substance). */
         m->state=DESK_DOSMODE_CONFIRM;
@@ -3152,50 +3190,13 @@ void desk_dosmode_confirm(struct desktop *d, int yes)
     if (!yes || desk_session_busy(d) || d->sh.want_power) { m->state=DESK_DOSMODE_IDLE; return; }
     m->state=DESK_DOSMODE_PENDING; d->sh.want_power=DESK_ACTION_DOSMODE;
 }
-static void dosmode_start(struct desktop *d)
-{
-    struct desk_dosmode *m=&d->dosmode;
-    const struct desk_program *program=NULL;
-    for (unsigned k=0; k<d->program_count; k++) if (!strcmp(d->programs[k].name,"dosbox")) program=&d->programs[k];
-    int before[DESK_CLIENTS];
-    for (int i=0; i<DESK_CLIENTS; i++) before[i]=d->clients[i].dosbox && d->clients[i].channel>=0;
-    const char *args[3]={"--dos-mode","--name=CiukiDOS Mode",m->command};
-    int pid=m->state!=DESK_DOSMODE_ACTIVE ? -ECANCELED : program ? task_launch(d,program,NULL,args,m->command[0] ? 3u : 2u) : -ENOENT;
-    launch_done(d,0);
-    m->sessions++; m->since=d->now_ns; m->client=0; m->pid=pid>0 ? (uint32_t)pid : 0;
-    if (pid>=0) for (int i=0; i<DESK_CLIENTS; i++) if (d->clients[i].dosbox && d->clients[i].channel>=0 && !before[i]) m->client=i+1;
-    if (!pid && !m->client) pid=-ESRCH;   /* a queued spawn with no slot cannot be followed */
-    fprintf(stderr,"[desktop] ms-dos mode start session=%u program=%s result=%d\n",m->sessions,m->command[0] ? "set" : "prompt",pid<0 ? pid : 0);
-    if (pid<0) { m->state=DESK_DOSMODE_RETURNING; m->failed=1; return; }
-    m->state=DESK_DOSMODE_ACTIVE;
-}
-/* Windows 98 restarted Windows when MS-DOS mode ended: its logon, then the
- * Startup programs. The CiukiOS session never ended, so its owner unlocks it
- * (desk_session_return_lock) and the Startup programs run again. */
-static void dosmode_return(struct desktop *d)
-{
-    struct desk_dosmode *m=&d->dosmode;
-    int failed=m->failed;
-    m->state=DESK_DOSMODE_IDLE; m->client=m->failed=0; m->pid=0;
-    if (d->session.state || d->power.state) {
-        /* Shut Down, Restart or Log Off (the security menu) ended it: the
-         * session is ending, nothing returns. */
-        fprintf(stderr,"[desktop] ms-dos mode ended session=%u by the end of the session\n",m->sessions);
-        return;
-    }
-    fprintf(stderr,"[desktop] ms-dos mode ended session=%u failed=%d: returning to CiukiOS\n",m->sessions,failed);
-    d->startup=(struct desk_startup_gate){0};
-    desk_session_return_lock(d);
-    if (failed) desk_shell_message(d,"CiukiDOS Mode","CiukiDOS mode could not be started. CiukiOS has returned to the desktop.",1);
-    desk_damage_add(&d->damage,(struct desk_box){0,0,(int32_t)d->width,(int32_t)d->height},d->width,d->height);
-}
 void desk_dosmode_tick(struct desktop *d)
 {
     struct desk_dosmode *m=&d->dosmode;
     if (m->state==DESK_DOSMODE_CONFIRM && d->sh.confirm!=SH_CONFIRM_DOSMODE) m->state=DESK_DOSMODE_IDLE;   /* the question was replaced */
     else if (m->state==DESK_DOSMODE_PENDING && !d->session.state && !d->power.state && d->sh.want_power!=DESK_ACTION_DOSMODE)
         m->state=DESK_DOSMODE_IDLE;   /* G3 never began (busy, gate): nothing starts */
-    else if (m->state==DESK_DOSMODE_RETURNING) dosmode_return(d);
+
 }
 void desk_session_tick(struct desktop *d)
 {

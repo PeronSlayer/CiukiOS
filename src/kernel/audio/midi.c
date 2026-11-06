@@ -7,13 +7,13 @@
 #include <ciuki/midi_fm.h>
 #include <ciuki/opl3.h>
 struct audio_midi {
-    struct opl3_chip chip;
+    struct opl3_chip chip[MIDI_FM_CHIPS];
     struct midi_fm control;
     uint8_t bytes[512];
     unsigned head, count;
 };
 static void midi_register(void *ctx,unsigned reg,uint8_t value)
-{ opl3_write(&((struct audio_midi *)ctx)->chip,reg,value); }
+{ opl3_write(&((struct audio_midi *)ctx)->chip[reg/512],reg%512,value); }
 /* Called with audio.service held. The worker owns synthesis; the writer
  * only appends bytes. A failed allocation or rejected batch changes nothing. */
 int audio_midi_write(struct audio_stream *s,struct ciuki_midi_data *data)
@@ -24,7 +24,8 @@ int audio_midi_write(struct audio_stream *s,struct ciuki_midi_data *data)
     if (!s->midi) {
         struct audio_midi *m=desktop_buffer_alloc(sizeof(*m),MM_IO_REQUEST);
         if (!m) return -ENOMEM;
-        opl3_init(&m->chip); midi_fm_reset(&m->control,midi_register,m);
+        for (unsigned i=0;i<MIDI_FM_CHIPS;i++) opl3_init(&m->chip[i]);
+        midi_fm_reset(&m->control,midi_register,m);
         s->midi=m; s->source=CIUKI_MIXER_MIDI;
     }
     struct audio_midi *m=s->midi;
@@ -42,7 +43,12 @@ void audio_midi_close(struct audio_stream *s)
     desktop_buffer_free(s->midi,sizeof(*s->midi),MM_IO_REQUEST); s->midi=0;
 }
 bool audio_midi_active(struct audio_stream *s)
-{ return s && s->midi && (s->midi->count || !opl3_silent(&s->midi->chip)); }
+{
+    if (!s || !s->midi) return false;
+    if (s->midi->count) return true;
+    for (unsigned i=0;i<MIDI_FM_CHIPS;i++) if (!opl3_silent(&s->midi->chip[i])) return true;
+    return false;
+}
 static int32_t midi_samples[AUDIO_QUANTUM*2];
 void audio_midi_mix(struct audio_stream *s,int64_t (*sum)[2],unsigned frames)
 {
@@ -53,9 +59,11 @@ void audio_midi_mix(struct audio_stream *s,int64_t (*sum)[2],unsigned frames)
         uint8_t byte=m->bytes[m->head]; m->head=(m->head+1)%sizeof(m->bytes); m->count--;
         midi_fm_byte(&m->control,byte,midi_register,m);
     }
-    opl3_generate(&m->chip,midi_samples,frames);
-    for (unsigned i=0;i<frames;i++) for (unsigned c=0;c<2;c++)
-        sum[i][c]+=(midi_samples[i*2+c]*(int32_t)s->gain[c]/100)*
-            (int32_t)audio_source_gain(CIUKI_MIXER_MIDI,c)/100;
+    for (unsigned chip=0;chip<MIDI_FM_CHIPS;chip++) {
+        opl3_generate(&m->chip[chip],midi_samples,frames);
+        for (unsigned i=0;i<frames;i++) for (unsigned c=0;c<2;c++)
+            sum[i][c]+=(midi_samples[i*2+c]*(int32_t)s->gain[c]/100)*
+                (int32_t)audio_source_gain(CIUKI_MIXER_MIDI,c)/100;
+    }
     s->last_output=audio.output+frames;
 }

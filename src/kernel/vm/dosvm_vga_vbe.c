@@ -63,7 +63,7 @@ void dosvm_vbe_init(struct dosvm *v)
  * full-screen flush from other tasks through its PTE dirty bits: its pool
  * pages are pinned resident (and kept out of the global sampler) for the
  * buffer's lifetime, which is the VM's. */
-static bool vbe_backing(struct dosvm *v)
+bool dosvm_vbe_backing(struct dosvm *v)
 {
     if (v->vbe_buffer.used) return true;
     if (!dosvm_pool_alloc(v,&v->vbe_buffer,DOS_VBE_BYTES)) return false;
@@ -155,7 +155,7 @@ int dosvm_vbe_bios(struct dosvm *v,struct v86_frame *f)
         int e=dosvm_vga_bios(v,&mode); if (e) return e; ok=true;
     } else if (ax==0x4F02 && !(bx&~0xC1FFu) && vbe_available(v,bx&0x1FF)) {
         /* D14 selects the linear model, else the windowed (banked) one. */
-        if (vbe_backing(v)) {
+        if (dosvm_vbe_backing(v)) {
             uint8_t ctl;
             if (dosvm_read(v,0x487,&ctl,1)) return -EFAULT;
             ctl=(ctl&0x7F)|((bx&0x8000)>>8);
@@ -230,7 +230,7 @@ int dosvm_vbe_map(struct dosvm *v,struct v86_frame *f,unsigned ax)
     }
     uint32_t bytes=((uint32_t)(uint16_t)f->tf.esi<<16)|(uint16_t)f->tf.edi;
     if (ax!=0x0800 || address!=DOS_VBE_PHYS || !bytes || bytes>DOS_VBE_BYTES ||
-        !vbe_available(v,0x101) || !vbe_backing(v)) return 1;
+        !vbe_available(v,0x101) || !dosvm_vbe_backing(v)) return 1;
     v->vbe_mapped[client]=true;
     vm_low(&f->tf.ebx,v->vbe_buffer.base>>16); vm_low(&f->tf.ecx,v->vbe_buffer.base);
     return 0;

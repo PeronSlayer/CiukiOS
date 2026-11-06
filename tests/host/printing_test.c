@@ -14,11 +14,14 @@
 static char root[128],out[256];
 /* Linked with -Wl,--wrap=open: every open the library makes is counted. */
 static unsigned opens;
+static int deny_capture_data;
 int __real_open(const char *,int,...);
 int __wrap_open(const char *p,int flags,...)
 {
     unsigned mode=0;if(flags&O_CREAT){va_list a;va_start(a,flags);mode=va_arg(a,unsigned);va_end(a);}
-    opens++;return __real_open(p,flags,mode);
+    opens++;
+    if(deny_capture_data && strstr(p,"/j001/data") && flags==O_RDONLY){errno=EACCES;return -1;}
+    return __real_open(p,flags,mode);
 }
 static void makepath(char *p,size_t cap,unsigned id,const char *leaf){snprintf(p,cap,"%s/j%03u/%s",root,id,leaf);}
 static size_t slurp(const char *path,char *outbuf,size_t cap)
@@ -77,6 +80,39 @@ static void full_and_corrupt(void)
     /* An unpublished directory and partial metadata cannot become output. */
     makepath(p,sizeof(p),1,"");assert(!mkdir(p,0700));makepath(tmp,sizeof(tmp),1,"job.tmp");FILE *f=fopen(tmp,"wb");assert(f);fputs("bad",f);fclose(f);assert(cp_job_read(root,1,&j)==-1);assert(cp_service_step(root)==0);unlink(tmp);makepath(p,sizeof(p),1,"");rmdir(p);
 }
+static void dos_capture_recovery(void)
+{
+    char path[256],data[256],capture[256],backup[256],temp[256];
+    makepath(path,sizeof(path),1,"");assert(!mkdir(path,0700));
+    makepath(data,sizeof(data),1,"data");FILE *f=fopen(data,"wb");assert(f);
+    assert(fwrite("committed-tail",1,14,f)==14 && !fclose(f));
+    struct cp_job j={.magic=CP_JOB_MAGIC,.version=1,.id=1,.printer=1,.bytes=9};
+    cp_page_default(&j.page);strcpy(j.title,"DOS LPT2 VM 8");
+    makepath(capture,sizeof(capture),1,"capture");
+    makepath(backup,sizeof(backup),1,"capture.bak");makepath(temp,sizeof(temp),1,"capture.tmp");
+    f=fopen(capture,"wb");assert(f && fwrite(&j,1,sizeof(j),f)==sizeof(j) && !fclose(f));
+    /* Inject only the native mandatory-share refusal; recovery and service
+     * use the production queue code and real files. */
+    deny_capture_data=1;assert(cp_service_step(root)==0);
+    struct cp_job read;assert(cp_job_read(root,1,&read)==-1 && errno==ENOENT);
+    deny_capture_data=0;assert(cp_service_step(root)==1);
+    char b[64];assert(slurp(out,b,sizeof(b))==9 && !memcmp(b,"committed",9));
+    assert(access(path,F_OK)); /* capture records removed with consumed job */
+    /* Recover an interrupted replacement: backup proves that the complete
+     * new temporary is eligible. Never adopt a first partial temporary. */
+    assert(!mkdir(path,0700));f=fopen(data,"wb");assert(f && fwrite("new-data",1,8,f)==8 && !fclose(f));
+    j.bytes=3;f=fopen(backup,"wb");assert(f && fwrite(&j,1,sizeof(j),f)==sizeof(j) && !fclose(f));
+    j.bytes=8;f=fopen(temp,"wb");assert(f && fwrite(&j,1,sizeof(j),f)==sizeof(j) && !fclose(f));
+    assert(cp_service_step(root)==1 && slurp(out,b,sizeof(b))==8 && !strcmp(b,"new-data"));
+    assert(access(path,F_OK));
+    assert(!mkdir(path,0700));f=fopen(data,"wb");assert(f && !fclose(f));
+    f=fopen(temp,"wb");assert(f && fwrite(&j,1,sizeof(j)/2,f)==sizeof(j)/2 && !fclose(f));
+    assert(cp_service_step(root)==0 && !access(data,F_OK));assert(!unlink(temp));
+    /* A complete record cannot claim a prefix larger than the data. */
+    f=fopen(capture,"wb");assert(f && fwrite(&j,1,sizeof(j),f)==sizeof(j) && !fclose(f));
+    assert(cp_service_step(root)==0);assert(!unlink(capture) && !unlink(data) && !rmdir(path));
+    puts("PASS fx-bc DOS RAW crash recovery: committed prefix, live producer lease, interrupted checkpoint, short data and unpublished partial refusal");
+}
 static void producers_and_lock(void)
 {
     pid_t child=fork();assert(child>=0);
@@ -99,9 +135,10 @@ static void idle_scan(void)
 {
     drain();opens=0;assert(cp_service_step(root)==0);assert(opens==0);
     char p[256];makepath(p,sizeof(p),77,"");assert(!mkdir(p,0700));          /* an unpublished reservation */
-    opens=0;assert(cp_service_step(root)==0);assert(opens<=4);
+    /* An abandoned slot probes job/backup and DOS capture/backup. */
+    opens=0;assert(cp_service_step(root)==0);assert(opens<=6);
     int id=cp_submit_raw(root,1,"Scan","x",1,NULL,NULL);assert(id>0 && id!=77);
-    assert(!cp_printer_pause(root,1,1));opens=0;assert(cp_service_step(root)==0);assert(opens<=8);
+    assert(!cp_printer_pause(root,1,1));opens=0;assert(cp_service_step(root)==0);assert(opens<=10);
     unsigned ids[CP_JOBS];assert(cp_job_ids(root,ids)==2 && ids[0]==(unsigned)id && ids[1]==77);
     assert(!cp_printer_pause(root,1,0));drain();assert(cp_job_ids(root,ids)==1 && ids[0]==77);
     assert(!rmdir(p));assert(cp_job_ids(root,ids)==0);
@@ -110,6 +147,6 @@ int main(void)
 {
     setvbuf(stdout,NULL,_IONBF,0);
     char tmp[]="/tmp/ciuki-print-XXXXXX";char *p=mkdtemp(tmp);assert(p);snprintf(root,sizeof(root),"%s",p);snprintf(out,sizeof(out),"%s/output.prn",root);
-    assert(sizeof(struct cp_job)==424 && sizeof(struct cp_page)==40 && sizeof(struct cp_config)==2988);assert(offsetof(struct cp_job,page)==32 && offsetof(struct cp_job,title)==72 && offsetof(struct cp_job,target)==168);assert(!cp_init(root));assert(!cp_service_lock(root));assert(cp_service_lock(root)==-1 && errno==EBUSY);cp_service_unlock(root);raw_and_controls();offline_and_restart();rendering();full_and_corrupt();producers_and_lock();idle_scan();
+    assert(sizeof(struct cp_job)==424 && sizeof(struct cp_page)==40 && sizeof(struct cp_config)==2988);assert(offsetof(struct cp_job,page)==32 && offsetof(struct cp_job,title)==72 && offsetof(struct cp_job,target)==168);assert(!cp_init(root));assert(!cp_service_lock(root));assert(cp_service_lock(root)==-1 && errno==EBUSY);cp_service_unlock(root);raw_and_controls();offline_and_restart();rendering();full_and_corrupt();dos_capture_recovery();producers_and_lock();idle_scan();
     char path[256];snprintf(path,sizeof(path),"%s/printers",root);unlink(path);unlink(out);assert(!rmdir(root));puts("printing: PASS (queue, controls, recovery, drivers, offline, copies, range, full, idle scan)");return 0;
 }

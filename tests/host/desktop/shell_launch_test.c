@@ -1633,6 +1633,7 @@ __attribute__((noinline)) static void test_launch_timing(void)
 #include "display_start_test.h"
 #include "end_session_test.h"
 #include "dosmode_session_test.h"
+#include "dos_placement_test.h"
 #include "hang_close_test.h"
 static pthread_mutex_t wallpaper_test_lock=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t wallpaper_test_changed=PTHREAD_COND_INITIALIZER;
@@ -2450,6 +2451,7 @@ int main(int argc,char **argv)
     test_display_restart();
     test_end_session();
     test_dos_mode_session();
+    test_dos_placement();
     test_t23_hang_close();
     test_close_run_focus();
     return 0;

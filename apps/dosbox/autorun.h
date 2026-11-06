@@ -18,6 +18,16 @@
 #define DOSBOX_COMMAND_MAX 96u      /* well below DOS's 127-byte command tail */
 #define DOSBOX_LINES_MAX 3u
 #define DOSBOX_KEYS_MAX (4u * (DOSBOX_COMMAND_MAX + 16u))
+/* Physical restart Start in is an absolute DOS path, never batch syntax. */
+static inline int dosbox_real_directory_valid(const char *directory)
+{
+    size_t n=strlen(directory);
+    if(n<3 || n>96 || directory[1]!=':' || directory[2]!='\\' ||
+       !((directory[0]>='A' && directory[0]<='Z') || (directory[0]>='a' && directory[0]<='z')) ||
+       strpbrk(directory," \t\r\n;&|><\"%"))return 0;
+    for(size_t i=0;i<n;i++)if((unsigned char)directory[i]<32 || (unsigned char)directory[i]>126)return 0;
+    return !strchr(directory+2,':');
+}
 /* One key event. group: index of the first event of its character (a
  * shifted character is Shift down, key down, key up, Shift up); main: the
  * event that types it. line_end: Enter's release, after which the typist

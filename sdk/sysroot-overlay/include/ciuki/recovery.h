@@ -52,4 +52,7 @@ int ciuki_sfc_restore(const char *path, const char *source);
  * EINVAL for text the kernel would not accept). */
 int ciuki_system_job(unsigned job, uint32_t *done);
 int ciuki_system_setting_set(unsigned setting, const char *text, size_t length);
+/* DOS_CONFIG/DOS_AUTOEXEC stage physical DOS startup text; DOS_BOOT accepts
+ * one byte ('0' disarm, '1' arm). They retain the administrator policy and
+ * sealed raw paths. Arm only after both startup files have committed. */
 #endif

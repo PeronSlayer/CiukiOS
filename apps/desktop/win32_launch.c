@@ -136,6 +136,12 @@ int desk_w32_dos_prepare(const struct desk_launch_record *r,struct desk_dos_star
     /* Validate cwd first so a missing Start in reports its own failure. */
     e=dos_alias(cwd,out->directory,sizeof(out->directory),1);if(e)return e;
     e=dos_alias(path,out->executable,sizeof(out->executable),0);if(e)return e;
+    /* Only native root has an established physical DOS assignment (C:).
+     * A removable guest E: says nothing about its post-reboot drive letter. */
+    if(out->executable[0]=='C' && out->directory[0]=='C') {
+        strcpy(out->physical_executable,out->executable);
+        strcpy(out->physical_directory,out->directory);
+    }
     if(dosbox_native_key(path,out->profile))return -errno;
     e=dos_guest_drive(out->directory);if(e)return e;
     e=dos_guest_drive(out->executable);if(e)return e;

@@ -21,7 +21,11 @@ static size_t temp_bytes;
 static uint32_t owner_pid;
 static struct process worker;
 static unsigned rings, ring_signal;
-static struct { bool reserved, published; unsigned size; uint8_t data[8192]; struct cp_job job; } slots[CP_JOBS+1];
+static unsigned irq_edges[16];
+bool dosvm_irq_raise(struct dosvm_key key,unsigned irq)
+{ assert(key.id==vm.info.key.id && irq<16);irq_edges[irq]++;return true; }
+static struct { bool reserved, published, captured, capture_backup, capture_temp;
+    unsigned size; uint8_t data[8192]; struct cp_job job, capture, capture_bak; } slots[CP_JOBS+1];
 static unsigned file_slot[16], file_kind[16], file_at[16];
 static bool opened_fd[16];
 static uint8_t memory[4096];
@@ -56,8 +60,12 @@ int vfs_open(struct vfs_table *t,const char *path,unsigned flags,enum vfs_share 
     if ((cfg==2 && !config_present) || (cfg==3 && !backup_present) || (cfg==4 && !temp_present)) return -FS_ENOENT;
     for (unsigned fd=1;fd<16;fd++) if (!opened_fd[fd]) {
         opened_fd[fd]=true; file_at[fd]=0; file_slot[fd]=cfg ? 0 : path_slot(path);
-        file_kind[fd]=cfg ? cfg : strstr(path,"job.tmp") ? 1 : 0;
-        if (flags&VFS_TRUNCATE) memset(&slots[file_slot[fd]].job,0,sizeof(struct cp_job));
+        file_kind[fd]=cfg ? cfg : strstr(path,"job.tmp") ? 1 : strstr(path,"capture.tmp") ? 6 : 0;
+        if(!cfg && !file_kind[fd])assert(share==VFS_DENY_ALL);
+        if (flags&VFS_TRUNCATE) {
+            if(file_kind[fd]==6){memset(&slots[file_slot[fd]].capture,0,sizeof(struct cp_job));slots[file_slot[fd]].capture_temp=true;}
+            else memset(&slots[file_slot[fd]].job,0,sizeof(struct cp_job));
+        }
         active++; return (int)fd;
     }
     return -FS_ENOSPC;
@@ -88,7 +96,7 @@ int vfs_write(struct vfs_table *t,int fd,const void *p,size_t n,size_t *done)
     if (fail_write) { fail_write--; return -FS_EIO; }
     if (short_write) { short_write--; n=n>1 ? n/2 : 0; }
     unsigned id=file_slot[fd];
-    if (file_kind[fd]==1) { assert(n<=sizeof(struct cp_job)); memcpy(&slots[id].job,p,n); }
+    if (file_kind[fd]==1 || file_kind[fd]==6) { assert(n<=sizeof(struct cp_job)); memcpy(file_kind[fd]==1 ? &slots[id].job : &slots[id].capture,p,n); }
     else { assert(file_at[fd]+n<=sizeof(slots[id].data)); memcpy(slots[id].data+file_at[fd],p,n); slots[id].size=file_at[fd]+(unsigned)n; }
     file_at[fd]+=(unsigned)n; *done=n; position+=(unsigned)n; return 0;
 }
@@ -98,17 +106,38 @@ int vfs_close(struct vfs_table *t,int fd)
 { assert(t==&vm.disk_table && opened_fd[fd] && active); opened_fd[fd]=false; active--; return 0; }
 int vfs_rename(struct vfs_table *t,const char *from,const char *to)
 {
-    assert(t==&vm.disk_table && strstr(from,"job.tmp") && strstr(to,"\\job"));
+    assert(t==&vm.disk_table);
     if (fail_rename) { fail_rename--; return -FS_EIO; }
-    unsigned id=path_slot(from); assert(!slots[id].published && slots[id].job.bytes==slots[id].size);
+    unsigned id=path_slot(from);
+    if(strstr(from,"capture")){
+        if(strstr(to,"capture.bak")){
+            if(!slots[id].captured)return -FS_ENOENT;
+            slots[id].capture_bak=slots[id].capture;slots[id].capture_backup=true;slots[id].captured=false;
+        }else {assert(slots[id].capture_temp);slots[id].capture_temp=false;slots[id].captured=true;}
+        return 0;
+    }
+    assert(strstr(from,"job.tmp") && strstr(to,"\\job") && !slots[id].published && slots[id].job.bytes==slots[id].size);
     slots[id].published=true; return 0;
+}
+int vfs_delete(struct vfs_table *t,const char *path)
+{
+    assert(t==&vm.disk_table);unsigned id=path_slot(path);
+    assert(strstr(path,"capture.bak"));
+    if(!slots[id].capture_backup)return -FS_ENOENT;
+    slots[id].capture_backup=false;return 0;
 }
 int dosvm_write(struct dosvm *v,uint32_t at,const void *p,unsigned n)
 { assert(v==&vm && at+n<=sizeof(memory)); memcpy(memory+at,p,n); return 0; }
 int dosvm_read(struct dosvm *v,uint32_t at,void *p,unsigned n)
 { assert(v==&vm && at+n<=sizeof(memory)); memcpy(p,memory+at,n); return 0; }
+int dosvm_read_resident(struct dosvm *v,uint32_t at,void *p,unsigned n)
+{ if (at>sizeof(memory) || n>sizeof(memory)-at) return -EFAULT; return dosvm_read(v,at,p,n); }
+void dosvm_audio_record(struct dosvm *v,unsigned kind,uint32_t a,uint32_t b,uint32_t c)
+{ (void)v; (void)kind; (void)a; (void)b; (void)c; }
+void dosvm_sb_record_state(struct dosvm *v,unsigned why,uint16_t port)
+{ (void)v; (void)why; (void)port; }
 int dosvm_port_register(struct dosvm_key k,uint16_t first,uint16_t last,dosvm_port_handler fn,void *arg)
-{ (void)last; assert(k.id==1 && arg==&vm); ports[first==0x378 ? 0 : first==0x278 ? 1 : 2]=fn; return 0; }
+{ (void)last; assert(k.id==1 && arg==&vm); ports[(first&0x3ff)==0x378 ? 0 : (first&0x3ff)==0x278 ? 1 : 2]=fn; return 0; }
 bool lpt_snapshot(unsigned n,struct ciuki_lpt_status *s,const char **why)
 { (void)n; (void)s; (void)why; return false; }
 int lpt_open(unsigned n,uint32_t id,uint32_t gen,bool raw,uint32_t *out)
@@ -125,10 +154,12 @@ void proc_signal_post(struct process *p,struct proc_thread *t,uint32_t signo,uin
 { assert(p==&worker && !t && !sender); rings++; ring_signal=signo; }
 #include "../../src/kernel/vm/dosvm_print.c"
 #include "../../src/kernel/vm/dosvm_lpt.c"
+#include "../../src/kernel/vm/dosvm_dma.c"
 static void reset(void)
 {
     assert(!active); memset(&vm,0,sizeof(vm)); memset(slots,0,sizeof(slots)); memset(opened_fd,0,sizeof(opened_fd));
     vm.info.key=(struct dosvm_key){1,10}; vm.info.state=DOSVM_RUNNABLE; vm.table_ready=true;
+    memset(irq_edges,0,sizeof(irq_edges));
     g_ticks=position=fail_write=short_write=fail_commit=fail_rename=rings=ring_signal=owner_pid=0;
     worker=(struct process){0}; worker.pid=43; worker.state=PROC_LIVE;
     spool_dir=config_present=backup_present=temp_present=false; temp_bytes=sizeof(struct cp_config);
@@ -136,11 +167,122 @@ static void reset(void)
 }
 static unsigned bios(unsigned fn,unsigned byte)
 { struct v86_frame f={0}; f.tf.eax=0xaabb0000|(fn<<8)|byte; f.tf.eflags=0x247; assert(!dosvm_lpt_bios(&vm,&f)); assert((f.tf.eax&0xffff00ff)==(0xaabb0000|byte) && f.tf.eflags==0x247); return (f.tf.eax>>8)&255; }
+static unsigned bios_at(unsigned slot,unsigned fn,unsigned byte)
+{ struct v86_frame f={0}; f.tf.edx=slot; f.tf.eax=(fn<<8)|byte; assert(!dosvm_lpt_bios(&vm,&f)); return (f.tf.eax>>8)&255; }
 static uint32_t port(unsigned reg,bool write,uint32_t b,unsigned width)
 { assert(!ports[0](&vm,(uint16_t)(0x378+reg),width,write,&b,&vm)); return b; }
+static uint32_t port_at(unsigned slot,unsigned reg,bool write,uint32_t b)
+{ static const uint16_t base[]={0x378,0x278,0x3bc}; assert(!ports[slot](&vm,(uint16_t)(base[slot]+reg),1,write,&b,&vm)); return b; }
+static void enhanced_ports(void)
+{
+    reset();
+    port_at(0,3,true,0x20); assert(port_at(0,3,false,0)==0x20);
+    port_at(0,4,true,'E'); port_at(0,4,true,'P'); port_at(0,4,true,'P');
+    port(4,true,0x45444957,4); /* EPP OUTSD emits W I D E */
+    assert(!dosvm_print_flush(&vm,true) && slots[1].published && slots[1].size==7 && !memcmp(slots[1].data,"EPPWIDE",7));
+    reset();
+    port_at(0,0x402,true,0xe0); assert(port_at(0,0x400,false,0)==0x10 && port_at(0,0x401,false,0)==0x0b);
+    port_at(1,0x402,true,0xe0); assert(port_at(1,0x401,false,0)==0x38);
+    port_at(0,0x402,true,0xc0); /* FIFO loopback must not print */
+    for (unsigned i=0;i<16;i++) port_at(0,0x400,true,i);
+    assert((port_at(0,0x402,false,0)&3)==2 && !vm.print_capture.used);
+    for (unsigned i=0;i<16;i++) assert(port_at(0,0x400,false,0)==i);
+    assert((port_at(0,0x402,false,0)&3)==1);
+    port_at(0,0x402,true,0x60); /* ECP */
+    port_at(0,0,true,127); /* RLE: 128 copies of the next byte */
+    port_at(0,0x400,true,'X');
+    vm.info.state=DOSVM_STOPPING; /* flush retained bytes, reject new input */
+    assert(dosvm_print_port_byte(&vm,0,'!')==-ENODEV);
+    assert(!dosvm_print_flush(&vm,true) && slots[1].published && slots[1].size==128);
+    for (unsigned i=0;i<128;i++) assert(slots[1].data[i]=='X');
+    reset();
+    port_at(1,0x402,true,0x40); /* parallel FIFO on LPT2 */
+    port_at(1,0x400,true,'2');
+    assert(!dosvm_print_flush(&vm,true) && slots[1].published && slots[1].data[0]=='2' && strstr(slots[1].job.title,"LPT2"));
+    assert(!active);
+    puts("PASS fx-bc EPP/ECP capture: address/data, config and 16-byte test FIFO, ECR empty/full, 128-byte RLE, LPT2 FIFO, shutdown drain");
+    reset(); vm.print_capture.failed=true;
+    port_at(0,0x402,true,0x40);
+    for (unsigned i=0;i<16;i++) port_at(0,0x400,true,'a'+i);
+    assert((port_at(0,0x402,false,0)&3)==2 && !vm.print_capture.used);
+    port_at(0,4,true,'!'); assert(port_at(0,1,false,0)&1); /* full timeout */
+    port_at(0,1,true,1); assert(!(port_at(0,1,false,0)&1));
+    vm.print_capture.failed=false;
+    assert(!dosvm_print_flush(&vm,true) && slots[1].size==16 && !memcmp(slots[1].data,"abcdefghijklmnop",16));
+    puts("PASS fx-bc ECP backpressure: bounded FIFO survives spool refusal, full/timeout/reset and exact retry bytes");
+    reset();
+    memcpy(memory+0xc00,"DMA3",4);
+    dosvm_dma_init(&vm);
+    struct dosvm_dma_channel *dma=&vm.audio.dma.ch[3];
+    dma->base_address=dma->address=0xc00; dma->base_count=dma->count=3;
+    dma->mode=0x4b; dma->masked=false;
+    port_at(0,0x402,true,0x68); /* ECP DMA enabled */
+    assert(!dosvm_print_flush(&vm,true) && slots[1].published && slots[1].size==4 && !memcmp(slots[1].data,"DMA3",4));
+    assert(dma->masked && (vm.audio.dma.status[0]&8) && vm.print_capture.dma_terminal && (port_at(0,0x402,false,0)&4));
+    assert(!dosvm_print_flush(&vm,true) && !slots[2].reserved && !active); /* no TC replay */
+    reset();
+    dma=&vm.audio.dma.ch[3]; dma->address=0xffff; dma->count=0; dma->mode=0x4b; dma->masked=false;
+    port_at(0,0x402,true,0x68); dosvm_lpt_service(&vm);
+    assert(vm.print_capture.epp_timeout && !vm.print_capture.used && !slots[1].reserved);
+    puts("PASS fx-bc ECP DMA3: real virtual 8237 transfers, terminal count/mask, no replay, invalid guest address isolated");
+    reset();
+    port_at(0,0x402,true,0x44);assert(!irq_edges[7]); /* service masked */
+    port_at(0,0x402,true,0x40);assert(irq_edges[7]==1 && (port_at(0,0x402,false,0)&4));
+    for(unsigned i=0;i<10;i++)dosvm_lpt_service(&vm);
+    assert(irq_edges[7]==1); /* no polling interrupt storm */
+    port_at(0,0x402,true,0x40);assert(irq_edges[7]==2);
+    port_at(1,0x402,true,0x40);assert(irq_edges[5]==1);
+    port_at(0,0x402,true,0x00);port_at(0,0,true,'i');port_at(0,2,true,0x1d);
+    assert(irq_edges[7]==3);port_at(0,2,true,0x1d);assert(irq_edges[7]==3);
+    /* A RAW printer supplies no reverse bytes. Never feed stale output
+     * back into the guest, and never print a reverse FIFO write. */
+    port_at(0,2,true,0x2c);assert(port_at(0,0,false,0)==0xff);
+    port_at(0,0x402,true,0x60);port_at(0,0x400,true,'!');
+    assert(!vm.print_capture.fifo_count && !dosvm_print_flush(&vm,true) && slots[1].size==1 && slots[1].data[0]=='i');
+    puts("PASS fx-bc printer IRQ: ECR service arm/latch/threshold, no storm, separate LPT1/2 IRQs, SPP ACK edge and reverse isolation");
+}
+static void multiple_ports(void)
+{
+    reset();
+    uint16_t bases[3],equipment;
+    memcpy(bases,memory+0x408,sizeof(bases)); memcpy(&equipment,memory+0x410,2);
+    assert(bases[0]==0x378 && bases[1]==0x278 && bases[2]==0x3bc && (equipment&0xc000)==0xc000);
+    /* Distinct BIOS streams and an SPP stream. FF on one port must not
+     * publish, block or append another port's incomplete job. */
+    assert(bios_at(1,0,'2')==0x90 && bios_at(2,0,'3')==0x90);
+    port_at(0,0,true,'1'); port_at(0,2,true,13);
+    assert(bios_at(1,0,12)==0x90); dosvm_print_service(&vm);
+    assert(slots[1].published && !memcmp(slots[1].data,"2\f",2) && strstr(slots[1].job.title,"LPT2"));
+    assert(!slots[2].reserved && bios_at(2,2,0)==0x90);
+    assert(bios_at(2,0,12)==0x90); fail_write=1; dosvm_print_service(&vm);
+    assert(!slots[2].published && bios_at(2,2,0)==1);
+    assert(bios_at(0,0,12)==0x90); dosvm_print_service(&vm);
+    assert(slots[3].published && !memcmp(slots[3].data,"1\f",2) && strstr(slots[3].job.title,"LPT1"));
+    g_ticks=1000; dosvm_print_service(&vm);
+    assert(slots[2].published && !memcmp(slots[2].data,"3\f",2) && strstr(slots[2].job.title,"LPT3"));
+    assert(!active);
+    /* Shutdown retries every port even if the first port fails. */
+    assert(bios_at(0,0,'a')==0x90 && bios_at(1,0,'b')==0x90 && bios_at(2,0,'c')==0x90);
+    vm.info.state=DOSVM_STOPPING; fail_write=1;
+    assert(dosvm_print_flush(&vm,true)==-FS_EIO);
+    assert(slots[5].published && slots[5].data[0]=='b' && slots[6].published && slots[6].data[0]=='c');
+    assert(!slots[4].published && !dosvm_print_flush(&vm,true) && slots[4].published && slots[4].data[0]=='a' && !active);
+    /* Strobes and ACKs are private to each port, including LPT3's shorter
+     * SPP register extent. A wide cycle still captures no extra byte. */
+    reset();
+    for (unsigned i=0;i<3;i++) {
+        port_at(i,0,true,'A'+i); port_at(i,2,true,13); port_at(i,2,true,13);
+        assert(port_at(i,1,false,0)==0x98 && port_at(i,1,false,0)==0xd8);
+    }
+    assert(!dosvm_print_flush(&vm,true) && !active);
+    for (unsigned i=0;i<3;i++) assert(slots[i+1].size==1 && slots[i+1].data[0]=='A'+i);
+    puts("PASS fx-bc LPT1/2/3 independent BIOS/SPP jobs, ACK, BDA, FF, failure isolation and shutdown retry");
+}
 int main(void)
 {
+    enhanced_ports();
     setvbuf(stdout,0,_IONBF,0);
+    multiple_ports();
     reset(); uint16_t b; memcpy(&b,memory+0x408,2); assert(b==0x378);
     assert(bios(0,'A')==0x90 && bios(0,12)==0x90); dosvm_print_service(&vm);
     assert(slots[1].published && slots[1].size==2 && !memcmp(slots[1].data,"A\f",2));
@@ -182,7 +324,7 @@ int main(void)
     assert(vm.print_capture.used==1 && !slots[1].published && !dosvm_print_flush(&vm,true));
     assert(slots[1].published && slots[1].size==1 && slots[1].data[0]=='Z' && !active);
     reset(); assert(!dosvm_print_byte(&vm,'M') && !dosvm_print_flush(&vm,false));
-    short_write=1; assert(dosvm_print_flush(&vm,true)==-EIO && !slots[1].published && !active);
+    short_write=1; assert(dosvm_print_flush(&vm,true)==-EIO && !slots[1].published && active==1);
     assert(!dosvm_print_flush(&vm,true) && slots[1].published && slots[1].job.bytes==1 && !active);
     reset(); assert(!dosvm_print_byte(&vm,'R')); g_ticks=5000; fail_write=1; dosvm_print_service(&vm);
     assert(vm.print_capture.failed && vm.print_capture.used==1 && !slots[1].published);

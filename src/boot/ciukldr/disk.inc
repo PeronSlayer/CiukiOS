@@ -35,6 +35,7 @@ disk_read:
     ret
 disk_raw:
     call progress_require
+    mov byte [disk_status], 0
     pushad
     mov [disk_dap+8], eax
     mov [disk_dap+4], bx
@@ -88,6 +89,7 @@ disk_raw:
     call progress_require
     ret
 .failed:
+    mov byte [disk_status], 1
     cmp byte [disk_op], 0
     jne .ok
 disk_error:
@@ -96,6 +98,7 @@ disk_error:
 disk_msg db 'L:DISK',0
 disk_edd db 0
 disk_op db 0
+disk_status db 0
 disk_spt dw 0
 disk_heads dw 0
 align 4, db 0

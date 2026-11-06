@@ -181,7 +181,7 @@ int desk_title_code(const struct desktop *d, int32_t x, int32_t y)
     for (int k=0; k<3; k++) {
         if (k && !d->shell) break;
         if (k && d->clients[i].owner_id) continue;
-        if (k==2 && !d->clients[i].resizable) continue;
+        if (k==2 && !desk_can_zoom(&d->clients[i])) continue;
         struct desk_box b=title_box(&d->clients[i],1u<<k);
         if (b.w>0 && inside(b,x,y)) return i*4+k+1;
     }
@@ -799,7 +799,7 @@ static struct desk_frame_style frame_style(struct desktop *d, int i)
         .icon=desk_shell_window_icon ? desk_shell_window_icon(d,i,16) : NULL,
         .active=((i==d->focus) != !!c->flash) && !c->unresponsive, .alert=c->unresponsive, .collapsed=c->collapsed, .maximized=c->zoomed,
         .buttons=(c->v3_style&DESK_V3_CONTEXTHELP) && (c->v3_style&3)==DESK_V3_OVERLAPPED ? DESK_TB_CLOSE|DESK_TB_HELP :
-            d->shell && !c->owner_id && (c->v3_style&3)!=DESK_V3_TOOL ? DESK_TB_CLOSE|DESK_TB_MINIMIZE|(c->resizable ? DESK_TB_COLLAPSE : 0) : DESK_TB_CLOSE,
+            d->shell && !c->owner_id && (c->v3_style&3)!=DESK_V3_TOOL ? DESK_TB_CLOSE|DESK_TB_MINIMIZE|(desk_can_zoom(c) ? DESK_TB_COLLAPSE : 0) : DESK_TB_CLOSE,
         .hot=hot, .pressed=hot && code==d->title_down && (d->buttons&1u) ? hot : 0};
 }
 static void window(struct desktop *d, int i, struct desk_box clip)

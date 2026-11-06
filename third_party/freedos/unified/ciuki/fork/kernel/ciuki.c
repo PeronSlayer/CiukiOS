@@ -18,6 +18,8 @@
 
 /* Initialised data, not BSS: the image itself carries the zero state. */
 struct ciuki_hooks ASM CiukiHooks = { 0 };
+/* Loader cookie + BH=C7h select physical FAT32 startup, without CIUKIDF.SYS. */
+UBYTE ASM CiukiRealMode = 0;
 
 /* fx-dosmem: the query-only DPB bank is no longer kernel data. ciukinit.c
    allocates it at the late bind as DOS system data, in the UMB arena when

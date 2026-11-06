@@ -29,6 +29,7 @@ from run import selector as runner_selector
 LOADER_BYTES = 24576
 CONSOLE_HARNESS = r'''
 #define main framebuffer_fixture_main
+#define FBDEV_FIXTURE_SLEEP 1
 #include "tests/host/fbdev_test.c"
 #undef main
 #undef GUARD
@@ -126,9 +127,11 @@ class LoaderTests(unittest.TestCase):
                             '-o', str(binary)], cwd=ROOT, check=True)
             data = binary.read_bytes()
         entry, = struct.unpack_from('<H', data, 12)
-        # Decode the entire straight-line entry prefix, including ES=CS and
-        # CLD; no BIOS call/branch/interrupt can precede REP STOSB.
-        prefix = bytes.fromhex('fa fc 31c0 8ed0 66bc007c0000 8ee0 8cc8 8ed8 8ec0 31c0 bf')
+        # Decode the entire straight-line entry prefix, including the stale
+        # real-mode cookie invalidation, ES=CS and CLD. No BIOS call, branch
+        # or interrupt can precede REP STOSB.
+        prefix = bytes.fromhex('fa fc 31c0 8ed0 66bc007c0000 8ee0 64a3e205 '
+                               '8cc8 8ed8 8ec0 31c0 bf')
         self.assertEqual(data[entry:entry + len(prefix)], prefix)
         offset = entry + len(prefix)
         boot_info, = struct.unpack_from('<H', data, offset)

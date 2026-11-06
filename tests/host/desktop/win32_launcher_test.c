@@ -70,6 +70,14 @@ int main(int argc,char **argv)
     assert(!desk_w32_dos_prepare(&dos,&startup));
     assert(!strcmp(startup.executable,"E:\\PROGRA~7\\LONGAP~9.EXE") && !strcmp(startup.directory,"D:\\WORKIN~3") && !strcmp(startup.profile,"D:\\PROGRAM FILES\\LONG APPLICATION.EXE"));
     assert(!strcmp(startup.arguments,dos.arguments));
+    assert(!startup.physical_executable[0] && !startup.physical_directory[0]);
+    strcpy(dos.target,"C:\\Program Files\\long application.exe");
+    assert(!desk_w32_dos_prepare(&dos,&startup));
+    assert(!strcmp(startup.executable,"D:\\PROGRA~7\\LONGAP~9.EXE") && !strcmp(startup.directory,"D:\\WORKIN~3"));
+    assert(!strcmp(startup.physical_executable,"C:\\PROGRA~7\\LONGAP~9.EXE") && !strcmp(startup.physical_directory,"C:\\WORKIN~3"));
+    assert(!strcmp(startup.profile,"C:\\PROGRAM FILES\\LONG APPLICATION.EXE"));
+    dos.directory[0]=0;assert(!desk_w32_dos_prepare(&dos,&startup));
+    assert(!strcmp(startup.physical_directory,"C:\\PROGRA~7"));
     strcpy(dos.directory,"E:\\missing");assert(desk_w32_dos_prepare(&dos,&startup)==-ENOENT);
     strcpy(dos.directory,"E:\\denied");assert(desk_w32_dos_prepare(&dos,&startup)==-EACCES);
     strcpy(dos.directory,"E:\\not-directory");assert(desk_w32_dos_prepare(&dos,&startup)==-ENOTDIR);

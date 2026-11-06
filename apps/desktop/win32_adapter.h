@@ -7,7 +7,12 @@
 /* Transport returns Win32 error; complete copied response only, no retries of
  * mutations after ambiguous disconnect. Handles never survive one operation. */
 uint32_t desk_w32_exchange(const void *, uint32_t, void *, uint32_t, uint32_t *);
-struct desk_dos_startup { char executable[260], arguments[128], directory[68], profile[97]; };
+struct desk_dos_startup {
+    char executable[260], arguments[128], directory[68], profile[97];
+    /* Physical aliases before the DFV2 drive translation. Empty on volumes
+     * whose real-mode drive assignment is not known. */
+    char physical_executable[260], physical_directory[68];
+};
 int desk_w32_dos_prepare(const struct desk_launch_record *,struct desk_dos_startup *);
 int desk_w32_dos_command(const struct desk_launch_record *,char *,size_t);
 int ciuki_win32_uninstall_list(struct desk_uninstall_entry *, unsigned);

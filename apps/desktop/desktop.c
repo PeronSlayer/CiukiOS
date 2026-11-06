@@ -4,6 +4,8 @@
 #include "desktop.h"
 #include "pointer_position.h"
 #include "../files/link_recovery.h"
+#include "../dosbox/realmode.h"
+#include "../libdeskui/job.h"
 #include "../dosbox/program.h"   /* fx-pif: DOS program profiles' shortcut keys */
 #include <ciuki/present_abi.h>
 #include "../../sdk/sysroot-overlay/include/ciuki/dosvm.h"
@@ -2291,9 +2293,43 @@ static void *power_call_worker(void *arg)
     return NULL;
 }
 static void logon_end(struct desktop *d, unsigned notice);
+/* Staging uses a worker, then the existing orderly power worker (or LOGON).
+ * It never runs a DOS VM, changes storage ownership, or blocks the UI. */
+static struct du_job dosmode_boot_job;
+static char dosmode_boot_command[97],dosmode_boot_key[97],dosmode_boot_directory[97];
+static int dosmode_boot_result, dosmode_boot_errno;
+static void dosmode_boot_work(void *arg)
+{
+    (void)arg;
+    dosmode_boot_result=dosbox_real_prepare_startup(dosmode_boot_command,dosmode_boot_key,dosmode_boot_directory);
+    dosmode_boot_errno=errno;
+}
+static int dosmode_boot_prepare(struct desktop *d)
+{
+    if(d->dosmode.prepared)return 0;
+    if(!dosmode_boot_job.started){
+        snprintf(dosmode_boot_command,sizeof(dosmode_boot_command),"%s",d->dosmode.command);
+        snprintf(dosmode_boot_key,sizeof(dosmode_boot_key),"%s",d->dosmode.profile_key);
+        snprintf(dosmode_boot_directory,sizeof(dosmode_boot_directory),"%s",d->dosmode.directory);
+        int e=du_job_start(&dosmode_boot_job,dosmode_boot_work,NULL);
+        if(e){errno=-e;return -1;}
+    }
+    if(!du_job_ready(&dosmode_boot_job)){errno=EINPROGRESS;return -1;}
+    du_job_finish(&dosmode_boot_job);
+    if(dosmode_boot_result){errno=dosmode_boot_errno;return -1;}
+    d->dosmode.prepared=1;return 0;
+}
+static int dosmode_boot_cancel(struct desktop *d)
+{
+    if(dosmode_boot_job.started)return -EBUSY;
+    if(!d->dosmode.prepared)return 0;
+    if(dosbox_real_selection(0))return -errno;
+    d->dosmode.prepared=0;return 0;
+}
 static int power_request(struct desktop *d, int action)
 {
     if (!run_history_drain(d)) { errno=EAGAIN; return -1; }
+    if(action==DESK_ACTION_DOSMODE){if(dosmode_boot_prepare(d))return -1;action=1;}
     /* sec-user-03: a LOGON session ends here after G3; LOGON collects the
      * session and then makes the orderly power call itself. */
     if (d->logon_session && (action==1 || action==2)) logon_end(d,action==1 ? LGN_NOTICE_RESTART : LGN_NOTICE_SHUTDOWN);
@@ -3513,7 +3549,7 @@ static void shell_setup(struct desktop *d, int gate)
     int fd=authority ? number(authority,CIUKI_OPEN_MAX-1) : -1;
     d->authority_fd=fd>=3 && fcntl(fd,F_GETFD)>=0 ? fd : -1;
     terminate_authority=d->authority_fd;
-    d->power_request=power_request; d->power_state=power_state; d->power_prepare=power_prepare; d->power_alive=power_alive;
+    d->dosmode_cancel=dosmode_boot_cancel; d->power_request=power_request; d->power_state=power_state; d->power_prepare=power_prepare; d->power_alive=power_alive;
     d->power_force_request=power_force_request;
     d->power_standby=power_standby;
     d->power_cancel_standby=power_cancel_standby;

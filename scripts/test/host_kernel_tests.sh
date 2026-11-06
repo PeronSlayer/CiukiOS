@@ -56,6 +56,7 @@ python3 -B -m unittest discover -s "$root/tests/host" -p test_hardware_check.py
 python3 -B -m unittest discover -s "$root/tests/host" -p test_boot_modes.py
 python3 -B -m unittest discover -s "$root/tests/host" -p test_splash_progress.py
 python3 -B -m unittest discover -s "$root/tests/host" -p test_loader_menu.py
+python3 -B -m unittest discover -s "$root/tests/host" -p test_dos_realmode.py
 # G14: Startup menu, Step-by-step, ScanDisk message and boot-status sector
 # (assembled loader), the kernel's boot-status/ASD module, and Registry
 # Checker, System File Checker and the ScanDisk report text.

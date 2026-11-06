@@ -994,8 +994,23 @@ static void test_vm_midi(void)
     CHECK(!memcmp(adlib,v->audio.opl.regs,sizeof(adlib)));
     opl_w(v,0x388,0,0xb0,0x12); vq_run(20); /* leave only the recovered MIDI voice */
     CHECK(first_sound(vq_n-AUDIO_QUANTUM)<vq_n);
+    /* Leave only voices on the second GM chip. Both ordinary events and
+     * overflow reconstruction must render that chip, independently of OPL. */
+    a_out(v,0x330,0xff);
+    for (unsigned n=0;n<36;n++) {
+        a_out(v,0x330,0x90); a_out(v,0x330,40+n); a_out(v,0x330,127);
+    }
+    for (unsigned n=0;n<18;n++) {
+        a_out(v,0x330,0x80); a_out(v,0x330,40+n); a_out(v,0x330,0);
+    }
+    CHECK(v->audio.midi_regs[512+0xb0]&32);
+    for (unsigned i=0;i<DOSVM_EVENTS+8;i++) {
+        a_out(v,0x330,0xb0); a_out(v,0x330,7); a_out(v,0x330,100);
+    }
+    vq_run(40); CHECK(first_sound(vq_n-AUDIO_QUANTUM)<vq_n);
+    a_out(v,0x330,0xff); vq_run(20);
     destroy(v,true); vq_end(); empty();
-    puts("DOS MIDI renderer: audible UART output, independent AdLib mode/voices/reset and overflow snapshot recovery PASS");
+    puts("DOS MIDI renderer: audible UART output, independent AdLib, both GM chips and overflow snapshot recovery PASS");
 }
 
 /* fx-dosaudioidle: a game quits to the DOS prompt leaving its sound state as

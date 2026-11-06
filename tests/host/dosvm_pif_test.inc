@@ -21,8 +21,51 @@ static void test_pif_limits(void)
         {0,0,0,CIUKI_DOSVM_LIMIT_NONE},{0,0,0,65536},{0,0xFFFFFFFEu,0,0}};
     for (unsigned i=0;i<sizeof(bad)/sizeof(*bad);i++) CHECK(pif_create(bad[i][0],bad[i][1],bad[i][2],bad[i][3],NULL)==-EINVAL);
     struct ciuki_dosvm_command w,c;
+    c=command_for(0,0); strcpy(c.name,"COM profile"); c.port_routes=0x10000;
+    CHECK(dosvm_call(CIUKI_DOSVM_CREATE,&c,sizeof(c))==-EINVAL);
+    c.port_routes=15; CHECK(dosvm_call(CIUKI_DOSVM_CREATE,&c,sizeof(c))==-EINVAL);
+    c.port_routes=CIUKI_DOSVM_COM_SYSTEM_BASE+7;
+    CHECK(!dosvm_call(CIUKI_DOSVM_CREATE,&c,sizeof(c)));
+    struct dosvm *serial=dosvm_lookup((struct dosvm_key){c.id,c.generation});
+    CHECK(serial && serial->uart[0].native==7 && host_com_owner[7]==CIUKI_COM_OWNER_VM);
+    c=command_for(c.id,c.generation); CHECK(!dosvm_call(CIUKI_DOSVM_CLOSE,&c,sizeof(c)) && !host_com_owner[7]);
+    static const uint32_t environments[]={1,255,257,4097,0xffffffff};
+    for(unsigned i=0;i<sizeof(environments)/sizeof(*environments);i++){
+        c=command_for(0,0);strcpy(c.name,"Environment");c.boot.environment_bytes=environments[i];
+        CHECK(dosvm_call(CIUKI_DOSVM_CREATE,&c,sizeof(c))==-EINVAL);
+    }
+    c=command_for(0,0);strcpy(c.name,"Environment");c.boot.flags=8;
+    CHECK(dosvm_call(CIUKI_DOSVM_CREATE,&c,sizeof(c))==-EINVAL);
+    c.boot.flags=CIUKI_DOSVM_BOOT_NO_HMA|CIUKI_DOSVM_BOOT_SLOW_VIDEO|CIUKI_DOSVM_BOOT_RETAIN_VIDEO;c.boot.environment_bytes=4096;
+    CHECK(!dosvm_call(CIUKI_DOSVM_CREATE,&c,sizeof(c)));
+    struct dosvm *boot=dosvm_lookup((struct dosvm_key){c.id,c.generation});
+    CHECK(boot && boot->no_hma && boot->environment_bytes==4096 && boot->slow_video && boot->retain_video && boot->vbe_buffer.used);
+    CHECK(boot->vbe_buffer.bytes==DOS_VBE_BYTES && boot->memory.pool.pinned*PAGE_SIZE>=DOS_VBE_BYTES);
+    struct v86_frame fast=vf(0x0f00,0,0,0);
+    fast.tf.cs=0x2000;fast.tf.eip=0x100;fast.tf.user_ss=0x4000;fast.tf.user_esp=0x100;
+    fast.tf.eflags=V86_VM|V86_IF|2;
+    struct v86_frame slow=fast;
+    boot->slow_video=false;
+    CHECK(!interrupt_dispatch(boot,&fast,0x10) && fast.tf.cs==0x2000 && fast.tf.eip==0x100 && (uint16_t)fast.tf.eax==0x5003);
+    boot->slow_video=true;
+    CHECK(interrupt_dispatch(boot,&slow,0x10)==-ENOSYS);
+    CHECK(!v86_reflect(&boot->monitor,&slow,0x10) && slow.tf.cs==0xf000 && slow.tf.eip==0x100);
+    slow.tf.eip=0x102;
+    CHECK(!interrupt_dispatch(boot,&slow,0xfe) && (uint16_t)slow.tf.eax==(uint16_t)fast.tf.eax);
+    uint32_t hook=0x21000123u,original=0;
+    CHECK(!dosvm_read(boot,0x40,&original,4) && !dosvm_write(boot,0x40,&hook,4));
+    boot->slow_video=false;fast.tf.eax=0x0f00;
+    CHECK(interrupt_dispatch(boot,&fast,0x10)==-ENOSYS);
+    CHECK(!v86_reflect(&boot->monitor,&fast,0x10) && fast.tf.cs==0x2100 && fast.tf.eip==0x123);
+    CHECK(!dosvm_write(boot,0x40,&original,4));
+    struct v86_frame query=xf(0,0);CHECK(XMS(boot,query) && DX(query)==0);
+    query=xf(1,0xffff);CHECK(XMS(boot,query) && !AX(query) && (query.tf.ebx&255)==0x90 && !boot->memory.hma);
+    query=xf(0,0);query.tf.eax=0xabc4c149;query.tf.ebx=0xdef04853;query.tf.ecx=0x12340001;
+    CHECK(!interrupt_dispatch(boot,&query,0x2f) && query.tf.eax==0xabc40000 && query.tf.ecx==0x12341000 && query.tf.ebx==0xdef04853);
+    c=command_for(c.id,c.generation);CHECK(!dosvm_call(CIUKI_DOSVM_CLOSE,&c,sizeof(c)));empty();
     CHECK(!pif_create(400,2048,CIUKI_DOSVM_LIMIT_NONE,4096,&w));
     struct dosvm_key key={w.id,w.generation}; struct dosvm *v=dosvm_lookup(key); CHECK(v);
+    CHECK(!v->slow_video && !v->retain_video && !v->vbe_buffer.used);
     CHECK(v->conventional_kb==400 && v->memory.ems_kb==2048 && v->memory.xms_kb==CIUKI_DOSVM_LIMIT_NONE && v->memory.dpmi_kb==4096);
     /* The DOS kernel reads the total at boot (FreeDOS init_oem: INT 12h). */
     uint16_t bda=0; CHECK(!dosvm_read(v,0x413,&bda,2) && bda==400);
@@ -40,7 +83,7 @@ static void test_pif_limits(void)
     /* POLICY guest_keys: only the PIF key bits. */
     c=command_for(w.id,w.generation); c.policy.guest_keys=0x10; CHECK(dosvm_call(CIUKI_DOSVM_POLICY,&c,sizeof(c))==-EINVAL);
     c=command_for(w.id,w.generation); c.policy.guest_keys=0x1000; CHECK(dosvm_call(CIUKI_DOSVM_POLICY,&c,sizeof(c))==-EINVAL);
-    c=command_for(w.id,w.generation); c.policy.reserved[5]=1; CHECK(dosvm_call(CIUKI_DOSVM_POLICY,&c,sizeof(c))==-EINVAL);
+    c=command_for(w.id,w.generation); c.policy.reserved[4]=1; CHECK(dosvm_call(CIUKI_DOSVM_POLICY,&c,sizeof(c))==-EINVAL);
     c=command_for(w.id,w.generation); c.policy.idle_sensitivity=50;
     c.policy.guest_keys=CIUKI_DOSVM_KEY_ALT_ENTER|CIUKI_DOSVM_KEY_PRTSC|CIUKI_DOSVM_KEY_ALT_TAB;
     CHECK(!dosvm_call(CIUKI_DOSVM_POLICY,&c,sizeof(c)) && v->guest_keys==(CIUKI_DOSVM_KEY_ALT_ENTER|CIUKI_DOSVM_KEY_PRTSC|CIUKI_DOSVM_KEY_ALT_TAB));

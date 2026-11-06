@@ -24,6 +24,30 @@ start:
     mov ah, 0x4A
     int 0x21
     jc fatal
+    mov ax, 0xC149
+    mov bx, 0x4853
+    mov cx, 1
+    int 0x2F
+    test ax, ax
+    jnz .configured               ; an older monitor keeps /E:01024
+    cmp bx, 0x4853
+    jne .configured
+    cmp cx, 256
+    jb .configured
+    cmp cx, 4096
+    ja .configured
+    mov ax, cx
+    mov di, environment + 4
+    mov bx, 10
+    mov cx, 5
+.digit:
+    xor dx, dx
+    div bx
+    add dl, '0'
+    mov [di], dl
+    dec di
+    loop .digit
+.configured:
     mov dx, command
     mov bx, params
     mov ax, 0x4B00
@@ -43,7 +67,9 @@ fatal:
 command db '\COMMAND.COM',0
 params dw 0,tail,0,0x5C,0,0x6C,0
 tail db tail_end - tail_text
-tail_text db ' C:\ /E:1024 /K C:\FDAUTO.BAT'
+tail_text db ' C:\ /E:'
+environment db '01024'
+    db ' /K C:\FDAUTO.BAT'
 tail_end db 13
 align 16
 stack times 256 db 0

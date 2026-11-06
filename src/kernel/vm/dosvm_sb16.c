@@ -663,6 +663,7 @@ static void mpu_register(void *ctx,unsigned reg,uint8_t value)
     struct dosvm *v=ctx;
     /* A distinct synthesizer: probing/resetting MPU must leave the guest's
      * AdLib mode, address latch, registers and sounding voices untouched. */
+    if (reg>=MIDI_FM_REGISTERS) return;
     v->audio.midi_regs[reg]=value;
     v->audio.opl_writes++;
     if ((reg&0xff)>=0xb0 && (reg&0xff)<=0xb8 && (value&32)) v->audio.opl_key_writes++;
@@ -748,7 +749,8 @@ int dosvm_audio_init(struct dosvm *v)
     dosvm_dma_init(v);
     dosvm_opl_init(v);
     /* Initialise parser state without writes into a guest's OPL snapshot. */
-    for (unsigned c=0;c<16;c++) a->midi.channel[c]=(struct midi_fm_channel){8192,0,100,127,64,0};
+    a->midi.master_volume=16383;
+    for (unsigned c=0;c<16;c++) midi_fm_channel_init(&a->midi.channel[c]);
     struct dosvm_sb16 *s = &a->sb;
     s->base = DOSVM_SB_BASE; s->irq = DOSVM_SB_IRQ; s->dma8 = DOSVM_SB_DMA8; s->dma16 = DOSVM_SB_DMA16;
     s->rate = 22050; s->block_units = 0x800;
@@ -977,6 +979,16 @@ bool dosvm_audio_midi_registers(struct dosvm_key key,uint8_t regs[512],uint64_t 
     if (!regs || !v || v->info.state==DOSVM_DEAD) return false;
     uint32_t flags=irq_save();
     memcpy(regs,v->audio.midi_regs,512);
+    if (clock) *clock=dosvm_audio_now(v);
+    irq_restore(flags); return true;
+}
+
+bool dosvm_audio_midi_bank(struct dosvm_key key,unsigned bank,uint8_t regs[512],uint64_t *clock)
+{
+    struct dosvm *v=dosvm_lookup(key);
+    if (!regs || bank>=MIDI_FM_CHIPS || !v || v->info.state==DOSVM_DEAD) return false;
+    uint32_t flags=irq_save();
+    memcpy(regs,v->audio.midi_regs+bank*512,512);
     if (clock) *clock=dosvm_audio_now(v);
     irq_restore(flags); return true;
 }

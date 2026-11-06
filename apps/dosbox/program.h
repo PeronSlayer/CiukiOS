@@ -12,7 +12,12 @@
 #include "dosmode_settings.h"
 #include "profile_key.h"
 
-#define DOSBOX_PROFILE_MAGIC 0x35504644u /* DFP5: per-program CPU VME compatibility */
+#define DOSBOX_PROFILE_MAGIC 0x41504644u /* DFPA: outer placement */
+#define DOSBOX_PROFILE_MAGIC_V9 0x39504644u
+#define DOSBOX_PROFILE_MAGIC_V8 0x38504644u
+#define DOSBOX_PROFILE_MAGIC_V7 0x37504644u
+#define DOSBOX_PROFILE_MAGIC_V6 0x36504644u
+#define DOSBOX_PROFILE_MAGIC_V5 0x35504644u /* DFP5: per-program CPU VME compatibility */
 #define DOSBOX_PROFILE_MAGIC_V4 0x34504644u /* DFP4: PIF settings and MS-DOS mode in one record */
 #define DOSBOX_PROFILE_MAGIC_V3 0x33504644u /* DFP3 (fx-pif), migrated on load */
 #define DOSBOX_PROFILE_MAGIC_V2 0x32504644u /* DFP2 (fx-dosfull: screen usage 3), migrated on load */
@@ -40,6 +45,7 @@ static const uint32_t dosbox_conventional_choices[]={0,160,200,240,280,320,360,4
 static const uint32_t dosbox_ems_choices[]={0,DOSBOX_MEMORY_NONE,1024,2048,4096,8192,16384};
 static const uint32_t dosbox_xms_choices[]={0,DOSBOX_MEMORY_NONE,1024,2048,4096,8192,16384};
 static const uint32_t dosbox_dpmi_choices[]={0,1024,2048,4096,8192,16384};
+static const uint32_t dosbox_environment_choices[]={0,256,512,1024,2048,4096};
 #define DOSBOX_CHOICES(list) ((unsigned)(sizeof(list)/sizeof(*(list))))
 static inline int dosbox_choice(const uint32_t *list, unsigned count, uint32_t value)
 { for (unsigned i=0;i<count;i++) if (list[i]==value) return (int)i; return -1; }
@@ -54,11 +60,24 @@ struct dosbox_profile {
     uint32_t screen_saver, mouse_exclusive, windows_keys;
     struct dosbox_dosmode dosmode; /* DFP4: Program > Advanced, saved atomically with the sheet */
     uint32_t disable_vme; /* DFP5: Advanced compatibility; applies next launch */
+    uint32_t hide_windows; /* DFP6: Program prevent-detection checkbox */
+    uint32_t com[4]; /* DFP7: CIUKI_DOSVM_COM_* persisted by base */
+    uint32_t environment, use_hma; /* DFP8, effective before the first EXEC */
+    uint32_t toolbar, restore_settings, fast_rom, dynamic_video;
+    uint32_t scroll_x, scroll_y; /* remembered viewport, never guest coordinates */
+    uint32_t saved_zoom, saved_font, saved_screen, saved_view;
+    struct ciuki_desktop_placement placement;
+    uint32_t placement_valid;
 };
 /* A DFP1/DFP2 record ends before the DFP3 fields. */
 #define DOSBOX_PROFILE_V2_BYTES ((size_t)offsetof(struct dosbox_profile,hotkey))
 #define DOSBOX_PROFILE_V3_BYTES ((size_t)offsetof(struct dosbox_profile,dosmode))
 #define DOSBOX_PROFILE_V4_BYTES ((size_t)offsetof(struct dosbox_profile,disable_vme))
+#define DOSBOX_PROFILE_V6_BYTES ((size_t)offsetof(struct dosbox_profile,com))
+#define DOSBOX_PROFILE_V5_BYTES ((size_t)offsetof(struct dosbox_profile,hide_windows))
+#define DOSBOX_PROFILE_V7_BYTES ((size_t)offsetof(struct dosbox_profile,environment))
+#define DOSBOX_PROFILE_V9_BYTES ((size_t)offsetof(struct dosbox_profile,placement))
+#define DOSBOX_PROFILE_V8_BYTES ((size_t)offsetof(struct dosbox_profile,toolbar))
 
 /* fx-pif shortcut keys: the HOTKEYF modifier bits and US key positions the
  * desktop's shortcut hotkeys use (apps/desktop/shell_g18.h shortcut_vk). As
@@ -142,6 +161,9 @@ static inline void dosbox_profile_default(struct dosbox_profile *p, const char *
     p->close_on_exit=1; p->background=1; p->warn=1; p->idle=50;
     p->screen=strcmp(p->key,"@PROMPT") ? DOSBOX_SCREEN_GRAPHICS : DOSBOX_SCREEN_WINDOW;
     p->screen_saver=1; p->windows_keys=DOSBOX_WINDOWS_KEYS;   /* Windows 98 Misc defaults */
+    p->hide_windows=1; /* preserve the existing hidden VMM for old programs */
+    p->use_hma=1;
+    p->toolbar=p->restore_settings=p->fast_rom=p->dynamic_video=1;
 }
 /* A saved identity is a complete path, not an executable plus arguments.
  * Spaces in it never become part of a typed guest command. */
@@ -183,6 +205,7 @@ static inline int dosbox_profile_valid(const struct dosbox_profile *p)
         if (dosbox_command_lines(p->command,lines)<0) return 0;
     }
     if (p->directory[0] && strlen(p->directory)>DOSBOX_COMMAND_MAX-3) return 0;
+    for (unsigned i=0;i<4;i++) if (p->com[i]>CIUKI_DOSVM_COM_MAX) return 0;
     return p->close_on_exit<=1 && p->zoom<=2 && p->memory<=1 && p->screen<=DOSBOX_SCREEN_MAX &&
            p->background<=1 && p->quickedit<=1 && p->fast_paste<=1 && p->warn<=1 && p->idle<=100 &&
            dosbox_hotkey_valid(p->hotkey) && p->run<=DOSBOX_RUN_MAX && p->font<=DOSBOX_FONT_MAX &&
@@ -190,7 +213,14 @@ static inline int dosbox_profile_valid(const struct dosbox_profile *p)
            dosbox_choice(dosbox_ems_choices,DOSBOX_CHOICES(dosbox_ems_choices),p->ems)>=0 &&
            dosbox_choice(dosbox_xms_choices,DOSBOX_CHOICES(dosbox_xms_choices),p->xms)>=0 &&
            dosbox_choice(dosbox_dpmi_choices,DOSBOX_CHOICES(dosbox_dpmi_choices),p->dpmi)>=0 &&
-           p->screen_saver<=1 && p->mouse_exclusive<=1 && p->disable_vme<=1 && !(p->windows_keys&~DOSBOX_WINDOWS_KEYS) &&
+           dosbox_choice(dosbox_environment_choices,DOSBOX_CHOICES(dosbox_environment_choices),p->environment)>=0 && p->use_hma<=1 &&
+           p->toolbar<=1 && p->restore_settings<=1 && p->fast_rom<=1 && p->dynamic_video<=1 &&
+           p->scroll_x<=128 && p->scroll_y<=119 &&
+           p->saved_zoom<=2 && p->saved_font<=DOSBOX_FONT_MAX && p->saved_screen<=DOSBOX_SCREEN_MAX && p->saved_view<=1 && p->placement_valid<=1 && p->placement.show<=CIUKI_DESKTOP_SHOW_FLAGS &&
+           p->placement.x>=-8192 && p->placement.x<=8192 && p->placement.y>=-8192 && p->placement.y<=8192 &&
+           p->placement.normal_x>=-8192 && p->placement.normal_x<=8192 &&
+           p->placement.normal_y>=-8192 && p->placement.normal_y<=8192 &&
+           p->screen_saver<=1 && p->mouse_exclusive<=1 && p->disable_vme<=1 && p->hide_windows<=1 && !(p->windows_keys&~DOSBOX_WINDOWS_KEYS) &&
            dosbox_dosmode_valid(&p->dosmode) && !strcmp(p->dosmode.key,p->key);
 }
 /* 1 loaded, 0 missing, -1 invalid/I/O. The caller keeps complete defaults. */
@@ -237,8 +267,28 @@ static inline int dosbox_profile_load(struct dosbox_profile *p)
     /* Older profiles default to CPU-detected VME. Keep the whole sheet in
      * one atomic record; no separate compatibility settings file. */
     if (n==DOSBOX_PROFILE_V4_BYTES && next->magic==DOSBOX_PROFILE_MAGIC_V4) {
-        next->magic=DOSBOX_PROFILE_MAGIC; next->disable_vme=0;
-        n=sizeof(*next);
+        next->magic=DOSBOX_PROFILE_MAGIC_V5; next->disable_vme=0;
+        n=DOSBOX_PROFILE_V5_BYTES;
+    }
+    if (n==DOSBOX_PROFILE_V5_BYTES && next->magic==DOSBOX_PROFILE_MAGIC_V5) {
+        next->magic=DOSBOX_PROFILE_MAGIC_V6; next->hide_windows=1;
+        n=DOSBOX_PROFILE_V6_BYTES;
+    }
+    if (n==DOSBOX_PROFILE_V6_BYTES && next->magic==DOSBOX_PROFILE_MAGIC_V6) {
+        next->magic=DOSBOX_PROFILE_MAGIC_V7;
+        n=DOSBOX_PROFILE_V7_BYTES;
+    }
+    if (n==DOSBOX_PROFILE_V7_BYTES && next->magic==DOSBOX_PROFILE_MAGIC_V7) {
+        next->magic=DOSBOX_PROFILE_MAGIC_V8;next->use_hma=1;
+        n=DOSBOX_PROFILE_V8_BYTES;
+    }
+    if (n==DOSBOX_PROFILE_V8_BYTES && next->magic==DOSBOX_PROFILE_MAGIC_V8) {
+        next->magic=DOSBOX_PROFILE_MAGIC_V9;
+        next->toolbar=next->restore_settings=next->fast_rom=next->dynamic_video=1;
+        n=DOSBOX_PROFILE_V9_BYTES;
+    }
+    if (n==DOSBOX_PROFILE_V9_BYTES && next->magic==DOSBOX_PROFILE_MAGIC_V9) {
+        next->magic=DOSBOX_PROFILE_MAGIC; n=sizeof(*next);
     }
     if (n!=sizeof(*next) || !dosbox_profile_valid(next)) {
         free(next); errno=EINVAL; return -1;
@@ -246,7 +296,15 @@ static inline int dosbox_profile_load(struct dosbox_profile *p)
     *p=*next; free(next); return 1;
 }
 static inline void dosbox_profile_cpu(const struct dosbox_profile *p, struct ciuki_dosvm_command *c)
-{ c->cpu_flags=p->disable_vme ? CIUKI_DOSVM_CPU_DISABLE_VME : 0; }
+{
+    c->cpu_flags=p->disable_vme ? CIUKI_DOSVM_CPU_DISABLE_VME : 0;
+    c->boot.environment_bytes=p->environment;
+    c->boot.flags=(p->use_hma ? 0 : CIUKI_DOSVM_BOOT_NO_HMA)|
+        (p->fast_rom ? 0 : CIUKI_DOSVM_BOOT_SLOW_VIDEO)|
+        (p->dynamic_video ? 0 : CIUKI_DOSVM_BOOT_RETAIN_VIDEO);
+    c->port_routes=0;
+    for (unsigned i=0;i<4;i++) c->port_routes|=p->com[i]<<(4*i);
+}
 static inline int dosbox_profile_save(const struct dosbox_profile *p)
 {
     if (!dosbox_profile_valid(p)) { errno=EINVAL; return -1; }
@@ -321,8 +379,49 @@ static inline int dosbox_profile_usage_save(const char *key, uint32_t usage)
     int loaded=dosbox_profile_load(&p);
     if (loaded<0) return -1;
     if (!loaded) p.command[0]=0;
-    p.screen=usage;
+    if (!p.restore_settings) return 0;
+    if (!p.saved_view) { p.saved_zoom=p.zoom; p.saved_font=p.font; }
+    p.saved_screen=usage; p.saved_view=1;
     return dosbox_profile_save(&p);
+}
+/* Keep automatic window-state updates separate from the configured Font
+ * and Screen defaults. Clearing Restore affects the next launch without
+ * discarding the previous state or undoing explicit property edits. */
+static inline int dosbox_profile_view_save(const struct dosbox_profile *view,unsigned x,unsigned y)
+{
+    if (!view->restore_settings) return 0;
+    struct dosbox_profile p;
+    if (dosbox_profile_default_key(&p,view->key)) return -1;
+    int loaded=dosbox_profile_load(&p);
+    if (loaded<0) return -1;
+    if (!loaded) { p=*view; p.command[0]=0; }
+    if (!p.restore_settings) return 0;
+    p.saved_zoom=view->zoom; p.saved_font=view->font; p.saved_screen=view->screen; p.saved_view=1;
+    p.scroll_x=x; p.scroll_y=y;
+    p.placement=view->placement;p.placement_valid=view->placement_valid;
+    return dosbox_profile_save(&p);
+}
+static inline void dosbox_profile_view_clamp(const struct dosbox_profile *p,unsigned *x,unsigned *y)
+{
+    unsigned height=p->toolbar ? 452u : 480u;
+    unsigned max_x=p->zoom==2 ? 128u : 0u;
+    unsigned max_y=p->zoom==2 ? 479u-(height-1u)*100u/125u : p->zoom ? 480u-height : 0u;
+    if (*x>max_x) *x=max_x;
+    if (*y>max_y) *y=max_y;
+}
+static inline void dosbox_profile_view_restore(struct dosbox_profile *p,unsigned *x,unsigned *y)
+{
+    *x=*y=0;
+    if (!p->restore_settings || !p->saved_view) return;
+    p->zoom=p->saved_zoom; p->font=p->saved_font; p->screen=p->saved_screen;
+    *x=p->scroll_x; *y=p->scroll_y;
+    dosbox_profile_view_clamp(p,x,y);
+}
+static inline uint32_t dosbox_profile_run(const struct dosbox_profile *p)
+{
+    if(!p->restore_settings || !p->placement_valid)return p->run;
+    return p->placement.show&CIUKI_DESKTOP_MINIMIZED ? DOSBOX_RUN_MINIMIZED :
+           p->placement.show&CIUKI_DESKTOP_MAXIMIZED ? DOSBOX_RUN_MAXIMIZED : DOSBOX_RUN_NORMAL;
 }
 /* fx-pif: the stored programs with a Program "Shortcut key", for the
  * desktop's shortcut keys (the PIF hotkey starts the program, or switches

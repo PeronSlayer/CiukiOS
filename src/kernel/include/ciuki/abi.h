@@ -26,6 +26,20 @@
 #define CIUKI_JOY_CALIBRATE 1u
 #define CIUKI_JOY_ROUTE 2u
 #define CIUKI_JOY_CONFIGURE 3u
+
+/* Desktop v2.2 placement: outer screen coordinates, normal position and
+ * independent minimized/maximized bits. No renderer pointers cross IPC. */
+#define CIUKI_DESKTOP_PLACEMENT_VERSION 1u
+#define CIUKI_DESKTOP_MINIMIZED 1u
+#define CIUKI_DESKTOP_MAXIMIZED 2u
+#define CIUKI_DESKTOP_SHOW_FLAGS 3u
+struct ciuki_desktop_placement {
+    int32_t x;
+    int32_t y;
+    int32_t normal_x;
+    int32_t normal_y;
+    uint32_t show;
+};
 #define CIUKI_JOY_GET_ROUTE 4u
 #define CIUKI_JOY_NEXT 5u
 #define CIUKI_JOY_SAVE_GAME 6u /* axis=catalog game; route saved by hardware identity */
@@ -2757,6 +2771,9 @@ _Static_assert(sizeof(struct ciuki_system_job) == 32, "system job ABI");
 #define CIUKI_SYSTEM_SETTING_PERFORMANCE 2u
 #define CIUKI_SYSTEM_SETTING_ACCEL_RETRY 3u
 #define CIUKI_SYSTEM_SETTING_IPX_FRAME 6u  /* f6-27; 4 and 5 are sec-k08 CLOCK and POWER */
+#define CIUKI_SYSTEM_SETTING_DOS_CONFIG 7u
+#define CIUKI_SYSTEM_SETTING_DOS_AUTOEXEC 8u
+#define CIUKI_SYSTEM_SETTING_DOS_BOOT 9u
 #define CIUKI_SYSTEM_SETTING_MAX 24575u
 struct ciuki_system_setting {
     uint32_t version; /* 0 */
@@ -3501,7 +3518,8 @@ struct ciuki_dosvm_policy {
     uint32_t idle_sensitivity; /* 0..100: empty BIOS keyboard poll detection */
     uint32_t guest_keys; /* fx-pif: CIUKI_DOSVM_KEY_* bits */
     uint32_t exclusive_foreground; /* 0/1: foreground VM preference, independent of background suspension */
-    uint32_t reserved[6];
+    uint32_t detect_windows; /* 0/1: expose the enhanced Windows compatibility version; zero preserves hiding */
+    uint32_t reserved[5];
 };
 /* fx-pif CREATE limits (Windows 98 PIF Memory page). They overlay the damage
  * words, which CREATE takes nowhere else; zero is Auto everywhere. The
@@ -3519,6 +3537,18 @@ struct ciuki_dosvm_limits {
     uint32_t ems_kb; /* Auto, NONE or 1..LIMIT_MAX */
     uint32_t xms_kb; /* Auto, NONE or 1..LIMIT_MAX */
     uint32_t dpmi_kb; /* Auto or 1..LIMIT_MAX */
+};
+/* CREATE-only input overlays the state/reason output words. Zero retains
+ * legacy defaults: a 1024-byte initial FreeCOM environment and Uses HMA. */
+#define CIUKI_DOSVM_ENVIRONMENT_MIN 256u
+#define CIUKI_DOSVM_ENVIRONMENT_MAX 4096u
+#define CIUKI_DOSVM_BOOT_NO_HMA 1u
+#define CIUKI_DOSVM_BOOT_SLOW_VIDEO 2u /* execute the private video ROM stub before BIOS emulation */
+#define CIUKI_DOSVM_BOOT_RETAIN_VIDEO 4u /* reserve VBE backing before boot, retain until VM teardown */
+#define CIUKI_DOSVM_BOOT_FLAGS 7u
+struct ciuki_dosvm_boot {
+    uint32_t environment_bytes; /* 0 Auto; otherwise MIN..MAX, a multiple of 16 */
+    uint32_t flags; /* CIUKI_DOSVM_BOOT_FLAGS mask; all other bits must be zero */
 };
 #define CIUKI_DOSVM_IMAGE_UNCHECKED 0u /* not verified yet: CREATE verifies */
 #define CIUKI_DOSVM_IMAGE_VERIFYING 1u
@@ -3548,6 +3578,16 @@ struct ciuki_dosvm_limits {
  * legacy software monitor for both modes. The VME name is retained for ABI compatibility.
  * Unknown bits return EINVAL. The setting applies for the session lifetime. */
 #define CIUKI_DOSVM_CPU_DISABLE_VME 1u
+/* CREATE port_routes: four nibbles, one per guest COM1..4. */
+#define CIUKI_DOSVM_COM_DEFAULT 0u
+#define CIUKI_DOSVM_COM_NULL 1u
+#define CIUKI_DOSVM_COM_DISABLED 2u
+#define CIUKI_DOSVM_COM_3F8 3u
+#define CIUKI_DOSVM_COM_2F8 4u
+#define CIUKI_DOSVM_COM_3E8 5u
+#define CIUKI_DOSVM_COM_2E8 6u
+#define CIUKI_DOSVM_COM_SYSTEM_BASE 7u /* 7..14: assigned system COM1..8 */
+#define CIUKI_DOSVM_COM_MAX 14u
 #define CIUKI_DOSVM_VIDEO_READY 1u /* STATUS.changed launch flags */
 #define CIUKI_DOSVM_LAUNCH_FAILED 2u
 #define CIUKI_DOSVM_FULL_SCREEN 4u /* STATUS.changed */
@@ -3587,8 +3627,13 @@ struct ciuki_dosvm_command {
     uint32_t id; /* 8 */
     uint32_t generation; /* 12 */
     int32_t surface_fd; /* 16 */
-    uint32_t state; /* 20 */
-    uint32_t reason; /* 24 */
+    union {
+      struct {
+        uint32_t state; /* 20 */
+        uint32_t reason; /* 24 */
+      };
+      struct ciuki_dosvm_boot boot; /* 20: CREATE-only input */
+    };
     uint32_t focused; /* 28 */
     uint32_t changed; /* 32 */
     uint32_t video_mode; /* 36 */
@@ -3609,6 +3654,7 @@ struct ciuki_dosvm_command {
         struct {
          struct ciuki_dosvm_limits limits; /* 112: CREATE input (fx-pif) */
          uint32_t cpu_flags; /* 128: CREATE, CIUKI_DOSVM_CPU_* */
+         uint32_t port_routes; /* 132: CREATE, four CIUKI_DOSVM_COM_* nibbles */
         };
        };
       };

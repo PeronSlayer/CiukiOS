@@ -41,6 +41,7 @@ static void dos_metadata_delay(const char *path)
 static void *dos_launch_worker(void *record)
 { assert(!desk_w32_launch(DESK_W32_DOS,record));return NULL; }
 static unsigned native_launches,dos_launches;
+static int dos_native_root;
 static int expected_show=1;
 static unsigned expected_origin;
 static _Atomic unsigned autoplay_fixture;
@@ -49,11 +50,20 @@ static int autoplay_report;
 static uint32_t autoplay_pid=701;
 static _Thread_local int autoplay_rpc;
 int desk_task_launch(struct desktop *d,const char *name,const char *arg)
-{assert(d->launch_request.origin==expected_origin);assert(pthread_equal(pthread_self(),desktop_thread));assert(d && d->launch_show==3 && !strcmp(name,"dosbox") && !strcmp(arg,"E:\\INSTALL.BAT"));dos_launches++;return 152;}
+{assert(d->launch_request.origin==expected_origin);assert(pthread_equal(pthread_self(),desktop_thread));assert(d && d->launch_show==3 && !strcmp(name,"dosbox") && !strcmp(arg,dos_native_root ? "D:\\PROGRA~7\\LONGAP~9.EXE" : "E:\\INSTALL.BAT"));dos_launches++;return 152;}
 int desk_task_launch_args(struct desktop *d,const char *name,const char *const *args,unsigned count)
 {
-    assert(count==8 && !strcmp(args[0],"--executable") && !strcmp(args[2],"--arguments") && !strcmp(args[4],"--directory"));
-    assert(!strcmp(args[1],"E:\\INSTALL.BAT") && !args[3][0] && !strcmp(args[5],"E:\\") && !strcmp(args[6],"--profile-key") && !strcmp(args[7],"D:\\INSTALL.BAT"));
+    assert(count==12 && !strcmp(args[0],"--executable") && !strcmp(args[2],"--arguments") && !strcmp(args[4],"--directory"));
+    assert(!strcmp(args[8],"--physical-executable") && !strcmp(args[10],"--physical-directory"));
+    assert(!strcmp(args[6],"--profile-key"));
+    if(dos_native_root) {
+        assert(!strcmp(args[1],"D:\\PROGRA~7\\LONGAP~9.EXE") && !strcmp(args[3],"-fast") && !strcmp(args[5],"D:\\WORKIN~3"));
+        assert(!strcmp(args[7],"C:\\PROGRAM FILES\\LONG APPLICATION.EXE"));
+        assert(!strcmp(args[9],"C:\\PROGRA~7\\LONGAP~9.EXE") && !strcmp(args[11],"C:\\WORKIN~3"));
+    } else {
+        assert(!args[9][0] && !args[11][0]);
+        assert(!strcmp(args[1],"E:\\INSTALL.BAT") && !args[3][0] && !strcmp(args[5],"E:\\") && !strcmp(args[7],"D:\\INSTALL.BAT"));
+    }
     return desk_task_launch(d,name,args[1]);
 }
 static int readiness;
@@ -285,6 +295,10 @@ int main(void)
     __atomic_store_n(&metadata_release,1,__ATOMIC_RELEASE);
     assert(!pthread_join(dos_worker,NULL) && !dos_launches);
     desk_w32_poll(&d);assert(dos_launches==1 && native_launches==3 && d.launch_show==1);
+    dos_native_root=1;strcpy(dos.target,"C:\\Program Files\\long application.exe");
+    strcpy(dos.directory,"C:\\Working Directory");strcpy(dos.arguments,"-fast");
+    assert(!pthread_create(&dos_worker,NULL,dos_launch_worker,&dos));assert(!pthread_join(dos_worker,NULL));
+    desk_w32_poll(&d);assert(dos_launches==2 && d.launch_show==1);dos_native_root=0;
     puts("PASS DOS preparation: delayed metadata stays on worker; input polling remains responsive; immutable startup handoff");
     strcpy(r.target,"C:\\Documents\\control");r.arguments[0]=0;
     assert(desk_w32_native_shortcut(&d,&r)==-EPERM && native_launches==3);

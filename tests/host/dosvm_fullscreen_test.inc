@@ -152,6 +152,10 @@ static void test_fullscreen_dpmi_refusal(void)
     for (unsigned route=0;route<3;route++) {
         window_fixtures();
         struct dosvm *v=dpmi_vm(true);
+        /* This route inspects the private ROM frame itself. Select the
+         * PIF compatibility path for the nested V86 INT; the fast route's
+         * identical mode result and preserved hooks are checked by PIF. */
+        v->slow_video=route==2;
         v->owner_pid=10; v->window_input=true;
         CHECK(dosvm_input_focus(dosvm_key(v),true));
         v86_start(); enter(v,true); CHECK(in_pm());

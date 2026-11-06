@@ -157,6 +157,17 @@ int sysvc_setting_set(struct security_subject *s, unsigned setting, const char *
     struct system_perf perf;
     unsigned ipx=CIUKI_IPX_FRAME_AUTO;
     switch (setting) {
+    case CIUKI_SYSTEM_SETTING_DOS_CONFIG:
+    case CIUKI_SYSTEM_SETTING_DOS_AUTOEXEC:
+        if (!sysvc_printable(text,length)) return -EINVAL;
+        path=setting==CIUKI_SYSTEM_SETTING_DOS_CONFIG ? "/System/DOS/CONFIG.SYS" : "/System/DOS/AUTOEXEC.BAT";
+        keep=CIUKI_SYSTEM_SETTING_MAX;
+        break;
+    case CIUKI_SYSTEM_SETTING_DOS_BOOT: {
+        if (length!=1 || (text[0]!='0' && text[0]!='1')) return -EINVAL;
+        char record[512]={0}; memcpy(record,"CDOSB0010DOSBOOT",16);record[8]=text[0];
+        return sysvc_system_rewrite("/System/DOSBOOT.CFG",record,sizeof(record),sizeof(record));
+    }
     case CIUKI_SYSTEM_SETTING_HWPROFILES:
         if (!sysvc_printable(text, length)) return -EINVAL;
         path = SYSVC_HWPROFILES; keep = CIUKI_SYSTEM_SETTING_MAX;

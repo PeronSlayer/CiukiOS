@@ -43,11 +43,13 @@ int dos_clip_quick_edit(void) { return clip_quick_edit; }
 void dos_clip_tick(int focus){(void)focus;}
 int dos_clip_error(void){return 0;}
 /* fx-pif: DOS_POLICY messages to the desktop, read back with the desktop's parser. */
-static struct desk_packet policy; static unsigned policies;
+static struct desk_packet policy,sent_packet; static unsigned policies;
 int ciuki_channel_send(int fd,const struct ciuki_message *m,uint32_t flags)
 {
     (void)flags; assert(fd==3);
-    struct desk_packet p; assert(desk_parse(m,1,NULL,&p));
+    struct ciuki_surface_info surface={sizeof(surface),640,480,640*4,CIUKI_SURFACE_XRGB8888,640*480*4};
+    struct desk_packet p; assert(desk_parse(m,1,m->data[1]==DESK_CREATE_WINDOW ? &surface : NULL,&p));
+    sent_packet=p;
     if (p.opcode==DESK_DOS_POLICY) { policy=p; policies++; }
     return 0;
 }
@@ -199,12 +201,12 @@ static void usage_tests(void)
     /* The usage-only save: no stored command (the launcher's stays), other fields kept. */
     assert(!dosbox_profile_usage_save("\\GAMES\\X.EXE",DOSBOX_SCREEN_WINDOW));
     dosbox_profile_default(&read,"\\games\\x.exe -other");
-    assert(dosbox_profile_load(&read)==1 && !read.command[0] && read.screen==DOSBOX_SCREEN_WINDOW && read.close_on_exit==1 && read.idle==50);
+    assert(dosbox_profile_load(&read)==1 && !read.command[0] && read.saved_screen==DOSBOX_SCREEN_WINDOW && read.close_on_exit==1 && read.idle==50);
     assert(!dosbox_profile_path(read.key,path,sizeof(path)) && !unlink(path));
     dosbox_profile_default(&p,"\\GAMES\\Y.EXE -a"); p.zoom=2; strcpy(p.directory,"C:\\GAMES"); assert(!dosbox_profile_save(&p));
     assert(!dosbox_profile_usage_save("\\GAMES\\Y.EXE",DOSBOX_SCREEN_FULL));
     dosbox_profile_default(&read,"\\GAMES\\Y.EXE");
-    assert(dosbox_profile_load(&read)==1 && !strcmp(read.command,"\\GAMES\\Y.EXE -a") && read.zoom==2 && !strcmp(read.directory,"C:\\GAMES") && read.screen==DOSBOX_SCREEN_FULL);
+    assert(dosbox_profile_load(&read)==1 && !strcmp(read.command,"\\GAMES\\Y.EXE -a") && read.zoom==2 && !strcmp(read.directory,"C:\\GAMES") && read.saved_screen==DOSBOX_SCREEN_FULL);
     assert(dosbox_profile_usage_save("\\GAMES\\Y.EXE",DOSBOX_SCREEN_MAX+1)<0 && errno==EINVAL);
     assert(dosbox_profile_usage_save("\\games\\y.exe",DOSBOX_SCREEN_WINDOW)<0 && errno==EINVAL);   /* keys only */
     assert(!dosbox_profile_path(read.key,path,sizeof(path)) && !unlink(path));
@@ -228,7 +230,7 @@ static void usage_tests(void)
         assert(read.ems==2048 && read.xms==DOSBOX_MEMORY_NONE && read.mouse_exclusive && read.fast_paste && read.dosmode.enabled);
         assert(!strcmp(plan.arguments,launch.arguments) && !strcmp(plan.directory,"D:\\WORKIN~3"));
         assert(!dosbox_profile_mouse_save(plan.profile,1,0) && !dosbox_profile_usage_save(plan.profile,DOSBOX_SCREEN_WINDOW));
-        assert(dosbox_profile_load(&read)==1 && read.quickedit && !read.mouse_exclusive && read.screen==DOSBOX_SCREEN_WINDOW && read.dosmode.enabled);
+        assert(dosbox_profile_load(&read)==1 && read.quickedit && !read.mouse_exclusive && read.saved_screen==DOSBOX_SCREEN_WINDOW && read.dosmode.enabled);
         assert(!dosbox_profile_path(key,path,sizeof(path)) && !unlink(path));
     }
     puts("PASS Properties save -> aliased DOS launch: original long/spaced path identity, removable drive, memory/mouse/execution and DOS-mode policy");
@@ -334,7 +336,7 @@ static void ui_tests(void)
     for (unsigned i=0;i<640*480;i++) guest[i]=i;
     struct du_canvas canvas={pixels,640,480,{0,0,640,480}};
     for (unsigned page=0;page<5;page++) { db_properties(&window); db_page(&window,(int)page); db_paint(&window,&canvas,guest); assert(!window.dirty); }
-    assert(labels>100); window.properties=0; window.notice[0]=0; window.profile.zoom=0;
+    assert(labels>100); window.properties=0; window.notice[0]=0; window.profile.zoom=0; window.profile.toolbar=1;
     db_paint(&window,&canvas,guest); assert(pixels[28*640]==fit_reference(guest,0,0) && pixels[479*640+639]==fit_reference(guest,639,451));
     uint32_t src[15]={0},damage[15]={0}; src[17/32]|=1u<<(17%32);
     guest[17*640]=0xabcdef; db_paint_rows(&window,&canvas,guest,src,damage);
@@ -397,13 +399,15 @@ static void ui_tests(void)
         event(CIUKI_INPUT_MOTION,0,t.x+t.w,t.y+10); event(CIUKI_INPUT_BUTTON,CIUKI_BUTTON_LEFT,1,0); assert(window.draft.idle==100);
         window.properties=0;
     }
-    window.properties=0;
+    window.properties=0;window.profile.restore_settings=1;window.profile.scroll_x=window.profile.scroll_y=0;
+    assert(!dosbox_profile_save(&window.profile));
     window.mouse_x=20; window.mouse_y=10;
     event(CIUKI_INPUT_BUTTON,CIUKI_BUTTON_LEFT,1,0);
     event(CIUKI_INPUT_BUTTON,CIUKI_BUTTON_LEFT,0,0);
     assert(window.font_menu && window.font_choice==0);
     event(CIUKI_INPUT_KEY,CIUKI_KEY_DOWN,1,0);
-    assert(event(CIUKI_INPUT_KEY,CIUKI_KEY_ENTER,1,0)==DB_APPLY && !window.font_menu && window.profile.zoom==1);
+    assert(event(CIUKI_INPUT_KEY,CIUKI_KEY_ENTER,1,0)==DB_VIEW && !window.font_menu && window.profile.zoom==1);
+    assert(!window_action(DB_VIEW,7,3,0));
     event(CIUKI_INPUT_WHEEL,0,INT32_MIN,0); assert(window.scroll_y==28);
     event(CIUKI_INPUT_WHEEL,0,INT32_MAX,0); assert(!window.scroll_y);
     /* The toolbar's Full screen at a text screen from a Window usage: the
@@ -411,14 +415,14 @@ static void ui_tests(void)
     assert(window.profile.screen==DOSBOX_SCREEN_WINDOW);
     assert(!window_action(DB_FULLSCREEN,7,3,0) && fs==1 && window.profile.screen==DOSBOX_SCREEN_FULL);
     { struct dosbox_profile stored; dosbox_profile_default(&stored,"CUSTOM.EXE");
-      assert(dosbox_profile_load(&stored)==1 && stored.screen==DOSBOX_SCREEN_FULL && stored.zoom==1); }
+      assert(dosbox_profile_load(&stored)==1 && stored.saved_screen==DOSBOX_SCREEN_FULL && stored.saved_zoom==1); }
     /* A refusal (QEMU's readback, f3-29) keeps the window and the usage;
      * the toolbar's user sees why. */
     fs=0; window.notice[0]=0; fs_refuse=1; window.profile.screen=DOSBOX_SCREEN_WINDOW;
     assert(!window_action(DB_FULLSCREEN,7,3,0) && !fs && window.profile.screen==DOSBOX_SCREEN_WINDOW);
     assert(!strcmp(window.notice,"Full screen is unavailable on this display."));
     { struct dosbox_profile stored; dosbox_profile_default(&stored,"CUSTOM.EXE");
-      assert(dosbox_profile_load(&stored)==1 && stored.screen==DOSBOX_SCREEN_FULL); }
+      assert(dosbox_profile_load(&stored)==1 && stored.saved_screen==DOSBOX_SCREEN_FULL); }
     fs_refuse=0; window.notice[0]=0;
     char path[192]; assert(!dosbox_profile_path(window.profile.key,path,sizeof(path)) && !unlink(path));
     puts("PASS G17 UI: all five pages, every editable setting, Cancel/Apply/OK, modal input, full/incremental scaled view, exclusive policy");
@@ -630,7 +634,7 @@ static void advanced_tests(void)
     db_advanced_open(&window); assert(!window.dosmode_draft.enabled);
     window.dosmode_draft=draft; window.advanced_field=DB_ADV_OK; key(CIUKI_KEY_ENTER);
     assert(!window.advanced && window.draft.dosmode.enabled && window.draft.dosmode.custom && !window.profile.dosmode.enabled);
-    assert(!strcmp(window.notice,"Not supported in CiukiDOS mode: CONFIG.SYS 2; AUTOEXEC.BAT 2."));
+    assert(!strcmp(window.notice,"CiukiDOS mode settings are saved with OK or Apply."));
     /* The sheet's OK stores the program profile and its MS-DOS mode. */
     assert(event(CIUKI_INPUT_KEY,CIUKI_KEY_ENTER,1,0)==DB_APPLY && !window.properties && window.profile.dosmode.enabled);
     struct dosbox_profile saved; dosbox_profile_default(&saved,"\\GAMES\\X.EXE");
@@ -673,7 +677,7 @@ static void advanced_tests(void)
     key(CIUKI_KEY_ESCAPE); window.properties=0;
     char path[192]; assert(!dosbox_dosmode_path(stored.key,path,sizeof(path)) && access(path,F_OK) && errno==ENOENT);
     assert(!dosbox_profile_path("\\GAMES\\X.EXE",path,sizeof(path)) && !unlink(path));
-    puts("PASS fx-dosmode Advanced Program Settings: Tab/Enter/mouse, greyed choices, bounded typing, Esc/Cancel keep the stored settings, OK names unsupported lines, sheet OK stores, DOS prompt excluded");
+    puts("PASS fx-dosmode Advanced Program Settings: Tab/Enter/mouse, greyed choices, bounded typing, Esc/Cancel keep the stored settings, OK retains actual real-mode boot files, sheet OK stores, DOS prompt excluded");
 }
 /* fx-dosmode-merge: all older profile versions and their DFM1 companion
  * migrate to one record. A saved DFP4 owns the entire sheet thereafter. */
@@ -687,7 +691,8 @@ static void merged_profile_tests(void)
         {DOSBOX_PROFILE_MAGIC_V2,DOSBOX_PROFILE_V2_BYTES},
         {DOSBOX_PROFILE_MAGIC_V3,DOSBOX_PROFILE_V3_BYTES}};
     dosbox_profile_default(&p,"\\MERGE\\GAME.EXE -x");
-    assert(DOSBOX_PROFILE_MAGIC==0x35504644u && DOSBOX_PROFILE_V3_BYTES==468 && DOSBOX_PROFILE_V4_BYTES==2632 && sizeof(p)==2636);
+    assert(DOSBOX_PROFILE_MAGIC==0x41504644u && DOSBOX_PROFILE_V3_BYTES==468 && DOSBOX_PROFILE_V4_BYTES==2632 &&
+           DOSBOX_PROFILE_V5_BYTES==2636 && DOSBOX_PROFILE_V6_BYTES==2640 && DOSBOX_PROFILE_V7_BYTES==2656 && DOSBOX_PROFILE_V8_BYTES==2664 && DOSBOX_PROFILE_V9_BYTES==2704 && sizeof(p)==2728);
     assert(!dosbox_profile_path(p.key,path,sizeof(path)) && !dosbox_dosmode_path(p.key,companion,sizeof(companion)));
     dosbox_dosmode_default(&mode,p.key); mode.enabled=1; mode.custom=1; mode.warn=0;
     strcpy(mode.config,"FILES=30"); strcpy(mode.autoexec,"PATH C:\\GAME");
@@ -729,7 +734,7 @@ static void merged_profile_tests(void)
     assert(!dosbox_dosmode_save(&mode));  /* a stale enabled DFM1 cannot restore the flag */
     assert(dosbox_profile_load(&read)==1 && !read.dosmode.enabled && read.dosmode.custom);
     assert(!dosbox_profile_usage_save(p.key,DOSBOX_SCREEN_FULL) && !dosbox_profile_mouse_save(p.key,1,1));
-    assert(dosbox_profile_load(&read)==1 && read.screen==DOSBOX_SCREEN_FULL && read.quickedit && read.mouse_exclusive &&
+    assert(dosbox_profile_load(&read)==1 && read.saved_screen==DOSBOX_SCREEN_FULL && read.quickedit && read.mouse_exclusive &&
            read.hotkey==p.hotkey && read.xms==p.xms && !memcmp(&read.dosmode,&p.dosmode,sizeof(mode)));
     /* The nested key must name this executable; damaged flags are refused. */
     p=read; strcpy(p.dosmode.key,"OTHER.EXE"); assert(!dosbox_profile_valid(&p) && dosbox_profile_save(&p)<0);
@@ -746,7 +751,7 @@ static void pif_profile_tests(void)
     assert(p.magic==DOSBOX_PROFILE_MAGIC && !p.hotkey && p.run==DOSBOX_RUN_NORMAL && !p.conventional && !p.ems && !p.xms &&
            !p.dpmi && p.font==DOSBOX_FONT_RASTER && p.screen_saver==1 && !p.mouse_exclusive && p.windows_keys==CIUKI_DOSVM_KEYS);
     assert(DOSBOX_PROFILE_V3_BYTES==DOSBOX_PROFILE_V2_BYTES+10*4 && DOSBOX_PROFILE_V2_BYTES==428);
-    assert(sizeof(p)==DOSBOX_PROFILE_V3_BYTES+sizeof(p.dosmode)+sizeof(p.disable_vme));
+    assert(sizeof(p)==DOSBOX_PROFILE_V3_BYTES+sizeof(p.dosmode)+sizeof(p.disable_vme)+sizeof(p.hide_windows)+sizeof(p.com)+sizeof(p.environment)+sizeof(p.use_hma)+64);
     /* Shortcut keys: Windows HOTKEYF, the desktop's US key positions. */
     assert(dosbox_hotkey_make(CIUKI_KEY_D,0,0,0)==('D'|0x600u));                     /* a plain key gets Ctrl+Alt */
     assert(dosbox_hotkey_make(CIUKI_KEY_D,1,1,0)==('D'|0x300u));                     /* Ctrl+Shift+D */
@@ -883,14 +888,20 @@ static void pif_codec_tests(void)
            !memcmp(out+0x1A3,"WINDOWS 386 3.0",16) && !memcmp(out+0x221,"WINDOWS VMM 4.0",16));
     assert(!memcmp(out+2,"WOLF3D                        ",30) && !memcmp(out+0x24,"C:\\WOLF3D\\WOLF3D.EXE",21) && out[0x63]==0x10);
     /* fWinLie at 01C9h, where Chappell finds it in Windows 95 PIFs. */
-    assert((dosbox_pif_u32(out+0x1C9)&DOSBOX_PIF_WINLIE) && (dosbox_pif_u32(out+0x1C9)&DOSBOX_PIF_MAXIMIZED));
+    assert(!!(dosbox_pif_u32(out+0x1C9)&DOSBOX_PIF_WINLIE)==!!p.hide_windows && (dosbox_pif_u32(out+0x1C9)&DOSBOX_PIF_MAXIMIZED));
     assert(dosbox_pif_u16(out+0x1B9+0x18)==0x11 && dosbox_pif_u16(out+0x1B9+0x1A)==12 && dosbox_pif_u16(out+0x1B9+0x1C)==0x0F);
     assert(!memcmp(out+0x1B9+0x28,"-nowait",8) && dosbox_pif_u16(out+0x237+0x1A8)==4096 && dosbox_pif_u16(out+0x1B9+12)==0);
     dosbox_profile_default(&q,"C:\\WOLF3D\\WOLF3D.EXE"); assert(!dosbox_pif_import(out,sizeof(out),&q) && !memcmp(&q,&p,sizeof(p)));
+    p.hide_windows=1;
     p.screen=DOSBOX_SCREEN_GRAPHICS; p.conventional=0; p.ems=0; p.xms=0; p.dpmi=0; p.hotkey=0x25u|0xE00u; p.run=DOSBOX_RUN_MINIMIZED;
     p.font=DOSBOX_FONT_RASTER; p.windows_keys=CIUKI_DOSVM_KEYS; p.quickedit=0; p.mouse_exclusive=0; p.memory=1;
     assert(dosbox_pif_export(&p,"Wolf",out)>0 && !memcmp(out+2,"Wolf ",5) && dosbox_pif_u16(out+0x1B9+8)==0xFFFF);
     dosbox_profile_default(&q,"C:\\WOLF3D\\WOLF3D.EXE"); assert(!dosbox_pif_import(out,sizeof(out),&q) && !memcmp(&q,&p,sizeof(p)));
+    p.environment=4096;p.use_hma=0;
+    assert(dosbox_pif_export(&p,NULL,out)>0 && dosbox_pif_u16(out+0x237+0x1a6)==4096 && (dosbox_pif_u32(out+0x1c9)&0x2000));
+    dosbox_profile_default(&q,p.key);assert(!dosbox_pif_import(out,sizeof(out),&q) && q.environment==4096 && !q.use_hma);
+    struct dosbox_profile kept=q;dosbox_pif_w16(out+0x237+0x1a6,65535);
+    assert(dosbox_pif_import(out,sizeof(out),&q)<0 && !memcmp(&q,&kept,sizeof(q)));
     dosbox_profile_default(&q,""); assert(dosbox_pif_export(&q,NULL,out)<0 && errno==EINVAL);   /* the prompt has no program */
     puts("PASS fx-pif codec: Windows 98 and 3.1 PIF import (every mapped field), foreign PIF, malformed and looping chains refused, 995-byte export with fWinLie at 01C9h, round trip");
 }
@@ -940,7 +951,48 @@ static void pif_file_tests(void)
     assert(!unlink(stray));
     const char *keys[]={p.key,keen.key,dup.key,none.key};
     for (unsigned k=0;k<4;k++) { char file[192]; assert(!dosbox_profile_path(keys[k],file,sizeof(file)) && !unlink(file)); }
-    assert(!unlink(DOSBOX_PIF_ROOT "/wolf3d/WOLF3D.PIF") && !unlink(DOSBOX_PIF_ROOT "/wolf3d/Wolf3d.exe"));
+    /* Resource Kit chapter 25 fallback order; saves always stay adjacent. */
+    mkpath(DOSBOX_PIF_ROOT "/Windows"); mkpath(DOSBOX_PIF_ROOT "/Windows/Pif"); mkpath(DOSBOX_PIF_ROOT "/dospath");
+    write_record(DOSBOX_PIF_ROOT "/Windows/Pif/wolf3d.pif",f,(size_t)bytes);
+    write_record(DOSBOX_PIF_ROOT "/dospath/WOLF3D.PIF",f,(size_t)bytes);
+    const char *env=getenv("DOSPATH"); char *old_path=env ? strdup(env) : NULL;
+    assert(!setenv("DOSPATH","C:\\MISSING;C:\\DOSPATH",1));
+    assert(dosbox_pif_search(p.key,folder,sizeof(folder),name,sizeof(name))==1 && !strcmp(folder,DOSBOX_PIF_ROOT "/wolf3d/"));
+    assert(!unlink(DOSBOX_PIF_ROOT "/wolf3d/WOLF3D.PIF"));
+    assert(dosbox_pif_search(p.key,folder,sizeof(folder),name,sizeof(name))==1 && !strcmp(folder,DOSBOX_PIF_ROOT "/Windows/Pif/"));
+    dosbox_profile_default(&q,p.key); assert(dosbox_pif_adopt(&q,name,sizeof(name))==1 && q.idle==20);
+    assert(!dosbox_profile_path(q.key,path,sizeof(path)) && !unlink(path));
+    assert(!unlink(DOSBOX_PIF_ROOT "/Windows/Pif/wolf3d.pif"));
+    assert(dosbox_pif_search(p.key,folder,sizeof(folder),name,sizeof(name))==1 && !strcmp(folder,DOSBOX_PIF_ROOT "/dospath/"));
+    assert(!dosbox_pif_save(&p,NULL,name,sizeof(name)) && !access(DOSBOX_PIF_ROOT "/wolf3d/WOLF3D.PIF",R_OK));
+    if (old_path) { assert(!setenv("DOSPATH",old_path,1)); free(old_path); } else assert(!unsetenv("DOSPATH"));
+    assert(!unlink(DOSBOX_PIF_ROOT "/dospath/WOLF3D.PIF") && !rmdir(DOSBOX_PIF_ROOT "/dospath"));
+    assert(!unlink(DOSBOX_PIF_ROOT "/wolf3d/WOLF3D.PIF"));
+    mkpath(DOSBOX_PIF_ROOT "/Windows/Inf");
+    static const char inf[]="; copied fixture, no Windows database\r\n[PIF95]\r\n"
+        "wolf3d.exe=%wrong%,,0,0,wrong,missing.dat,0\r\n"
+        "wolf3d.exe=%wolf%,,0,0,wolf,Wolf3d.exe,1\r\n"
+        "[wrong]\r\nLowMem=160\r\n[wolf]\r\nLowMem=440\r\nEMSMem=4096\r\nXMSMem=None\r\n"
+        "Params=\"-test\" ; trailing comment\r\nEnable=cwe,afp,lie,eml\r\nDisable=bgd,asp,xml\r\n";
+    write_record(DOSBOX_PIF_ROOT "/Windows/Inf/Apps.inf",inf,sizeof(inf)-1);
+    dosbox_profile_default(&q,p.key);
+    assert(dosbox_pif_adopt(&q,name,sizeof(name))==1 && !strcmp(name,"APPS.INF"));
+    assert(q.conventional==440 && q.ems==4096 && q.xms==DOSBOX_MEMORY_NONE && q.fast_paste && q.close_on_exit && q.hide_windows && q.memory);
+    assert(!q.background && !(q.windows_keys&CIUKI_DOSVM_KEY_ALT_SPACE) && !strcmp(q.command,"C:\\WOLF3D\\WOLF3D.EXE -test"));
+    assert(!strcmp(q.directory,"C:\\WOLF3D\\") && !dosbox_profile_path(q.key,path,sizeof(path)) && !unlink(path));
+    struct dosbox_profile unchanged=q;
+    assert(dosbox_inf_import("[PIF95]\nWOLF3D.EXE=Name,,0,0,x\n[x]\nDisable=gmp\n",&q)<0 && errno==ENOTSUP && !memcmp(&q,&unchanged,sizeof(q)));
+    assert(dosbox_inf_import("[PIF95]\nWOLF3D.EXE=\"unclosed,,0,0,x\n",&q)<0 && errno==EINVAL);
+    assert(dosbox_inf_import("[PIF95]\nWOLF3D.EXE=Name,,0,0,x\n[x]\nLowMem=bad\n",&q)<0 && errno==EINVAL);
+    assert(dosbox_inf_import("[PIF95]\nWOLF3D.EXE=Name,,0,0,absent\n",&q)<0 && errno==EINVAL);
+    assert(!unlink(DOSBOX_PIF_ROOT "/Windows/Inf/Apps.inf") && !rmdir(DOSBOX_PIF_ROOT "/Windows/Inf"));
+    write_record(DOSBOX_PIF_ROOT "/Windows/_default.pif",f,(size_t)bytes);
+    dosbox_profile_default(&q,p.key);assert(dosbox_pif_adopt(&q,name,sizeof(name))==1 && !strcmp(name,"_default.pif") && q.idle==20);
+    assert(!dosbox_profile_path(q.key,path,sizeof(path)) && !unlink(path));
+    assert(!unlink(DOSBOX_PIF_ROOT "/Windows/_default.pif"));
+    puts("PASS fx-bc PIF defaults: Apps.inf executable/companion/section/parameters/limits/keys, atomic refusal, migrated _default.pif");
+    assert(!rmdir(DOSBOX_PIF_ROOT "/Windows/Pif") && !rmdir(DOSBOX_PIF_ROOT "/Windows"));
+    assert(!unlink(DOSBOX_PIF_ROOT "/wolf3d/Wolf3d.exe"));
     assert(!rmdir(DOSBOX_PIF_ROOT "/wolf3d") && !rmdir(DOSBOX_PIF_ROOT "/mnt/d") && !rmdir(DOSBOX_PIF_ROOT "/mnt") && !rmdir(DOSBOX_PIF_ROOT));
     puts("PASS fx-pif files: case-insensitive PIF beside the program, first-launch import saved as the profile, refused PIF keeps defaults, atomic write on request, desktop shortcut-key scan");
 }
@@ -954,7 +1006,7 @@ static void pif_ui_tests(void)
     for (unsigned i=0;i<DB_FIELD_COUNT;i++) {
         if (db_kind(i)==DB_KIND_HOTKEY) hotkey=i;
         if (db_fields[i].offset==offsetof(struct dosbox_profile,ems)) ems=i;
-        if (db_kind(i)==DB_KIND_INFO) info=i;
+        if (db_fields[i].offset==offsetof(struct dosbox_profile,hide_windows)) info=i;
         if (db_kind(i)==DB_KIND_BUTTON) button=i;
         if (db_kind(i)==DB_KIND_LABEL) label=i;
         if (db_kind(i)==DB_KIND_BIT && db_fields[i].maximum==CIUKI_DOSVM_KEY_ALT_TAB) alt_tab=i;
@@ -977,9 +1029,10 @@ static void pif_ui_tests(void)
     event(CIUKI_INPUT_KEY,CIUKI_KEY_TAB,1,0); assert(window.field==(int)hotkey+1);
     /* Tab never stops on labels or fixed information. */
     for (unsigned k=0;k<40;k++) { event(CIUKI_INPUT_KEY,CIUKI_KEY_TAB,1,0); assert(db_focusable((unsigned)window.field) && db_fields[window.field].page==0); }
-    /* A click on the fixed information changes nothing; Write .PIF asks for the export. */
+    /* The prevent-detection checkbox is editable; Write .PIF asks for the export. */
     struct du_rect r=db_control(info); uint32_t magic=window.draft.magic;
-    event(CIUKI_INPUT_MOTION,0,r.x+3,r.y+3); assert(event(CIUKI_INPUT_BUTTON,CIUKI_BUTTON_LEFT,1,0)==DB_NONE && window.draft.magic==magic && db_checked(&window.draft,info));
+    assert(window.draft.hide_windows);
+    event(CIUKI_INPUT_MOTION,0,r.x+3,r.y+3); assert(event(CIUKI_INPUT_BUTTON,CIUKI_BUTTON_LEFT,1,0)==DB_NONE && window.draft.magic==magic && !db_checked(&window.draft,info));
     r=db_control(button); event(CIUKI_INPUT_MOTION,0,r.x+5,r.y+5); assert(event(CIUKI_INPUT_BUTTON,CIUKI_BUTTON_LEFT,1,0)==DB_EXPORT_PIF);
     /* EMS combo: Auto, None, 1024 ... 16384, by stored value. */
     db_page(&window,2); window.field=(int)ems;
@@ -1086,7 +1139,7 @@ static void vme_profile_tests(void)
     struct ciuki_dosvm_command c={0}; dosbox_profile_cpu(&read,&c); assert(c.cpu_flags==CIUKI_DOSVM_CPU_DISABLE_VME);
     /* Existing mouse/screen updates must not lose the CPU compatibility bit. */
     assert(!dosbox_profile_usage_save(read.key,DOSBOX_SCREEN_FULL) && !dosbox_profile_mouse_save(read.key,1,1));
-    assert(dosbox_profile_load(&read)==1 && read.disable_vme && read.screen==DOSBOX_SCREEN_FULL && read.quickedit && read.xms==old.xms);
+    assert(dosbox_profile_load(&read)==1 && read.disable_vme && read.saved_screen==DOSBOX_SCREEN_FULL && read.quickedit && read.xms==old.xms);
     struct dosbox_profile other; dosbox_profile_default(&other,"C:\\OTHER.EXE");
     assert(!dosbox_profile_load(&other) && !other.disable_vme);
     read.disable_vme=2; assert(!dosbox_profile_valid(&read) && dosbox_profile_save(&read)<0);
@@ -1096,13 +1149,171 @@ static void vme_profile_tests(void)
     assert(!unlink(path));
     puts("PASS fx-vme program profile: DFP4 migration, default native, per-program CPU opt-out, keyboard/mouse, nested Cancel/OK, persistence and CREATE flags");
 }
+static void detection_profile_tests(void)
+{
+    struct dosbox_profile p,read;
+    dosbox_profile_default(&p,"C:\\DETECT\\TEST.EXE");
+    char path[192]; assert(!dosbox_profile_path(p.key,path,sizeof(path)));
+    p.magic=DOSBOX_PROFILE_MAGIC_V5; p.disable_vme=1; p.hide_windows=0;
+    write_record(path,&p,DOSBOX_PROFILE_V5_BYTES);
+    dosbox_profile_default(&read,p.command);
+    assert(dosbox_profile_load(&read)==1 && read.hide_windows && read.disable_vme);
+    read.hide_windows=0; assert(!dosbox_profile_save(&read));
+    assert(!dosbox_profile_usage_save(read.key,DOSBOX_SCREEN_FULL) && !dosbox_profile_mouse_save(read.key,1,1));
+    dosbox_profile_default(&p,read.command);
+    assert(dosbox_profile_load(&p)==1 && !p.hide_windows && p.disable_vme && p.quickedit);
+    p.hide_windows=2; assert(!dosbox_profile_valid(&p));
+    assert(!unlink(path));
+    puts("PASS fx-bc PIF detection: DFP5 migration preserves hidden default, editable flag persists across mouse/screen saves");
+}
+static void serial_profile_tests(void)
+{
+    struct dosbox_profile p,q; char path[192]; struct ciuki_dosvm_command c={0};
+    dosbox_profile_default(&p,"C:\\MODEM\\TERM.EXE");
+    assert(!dosbox_profile_path(p.key,path,sizeof(path)));
+    p.magic=DOSBOX_PROFILE_MAGIC_V6; p.hide_windows=0;
+    write_record(path,&p,DOSBOX_PROFILE_V6_BYTES);
+    dosbox_profile_default(&q,p.command);
+    assert(dosbox_profile_load(&q)==1 && !q.hide_windows && !q.com[0]);
+    for (unsigned i=0;i<4;i++) q.com[i]=i+2;
+    assert(!dosbox_profile_save(&q)); dosbox_profile_default(&p,q.command);
+    assert(dosbox_profile_load(&p)==1 && !memcmp(p.com,q.com,sizeof(p.com)));
+    dosbox_profile_cpu(&p,&c); assert(c.port_routes==0x5432);
+    q.com[0]=CIUKI_DOSVM_COM_SYSTEM_BASE+7;
+    assert(dosbox_profile_valid(&q)); dosbox_profile_cpu(&q,&c); assert((c.port_routes&15)==14);
+    q.com[0]=15; assert(!dosbox_profile_valid(&q));
+    window.profile=p; db_properties(&window); db_page(&window,5);
+    assert(window.page==5 && db_fields[window.field].offset==offsetof(struct dosbox_profile,com[0]));
+    key(CIUKI_KEY_RIGHT); assert(window.draft.com[0]==3 && window.profile.com[0]==2);
+    assert(!unlink(path));
+    puts("PASS fx-bc COM profile: DFP6 migration, base-stable per-program routing, bounds, persistence, CREATE and Ports page");
+}
+static void video_profile_tests(void)
+{
+    struct dosbox_profile p,q;dosbox_profile_default(&p,"C:\\VIDEO.EXE");
+    char path[192];assert(!dosbox_profile_path(p.key,path,sizeof(path)));
+    assert(p.toolbar && p.restore_settings && p.fast_rom && p.dynamic_video);
+    p.magic=DOSBOX_PROFILE_MAGIC_V8;write_record(path,&p,DOSBOX_PROFILE_V8_BYTES);
+    dosbox_profile_default(&q,p.key);assert(dosbox_profile_load(&q)==1 && q.toolbar && q.restore_settings && q.fast_rom && q.dynamic_video);
+    p=q;p.toolbar=p.fast_rom=p.dynamic_video=0;p.zoom=1;
+    assert(!dosbox_profile_save(&p));
+    struct ciuki_dosvm_command c={0};dosbox_profile_cpu(&p,&c);
+    assert(c.boot.flags==(CIUKI_DOSVM_BOOT_SLOW_VIDEO|CIUKI_DOSVM_BOOT_RETAIN_VIDEO));
+    uint8_t binary[DOSBOX_PIF_BYTES];assert(dosbox_pif_export(&p,"Video",binary)>0);
+    dosbox_profile_default(&q,p.key);assert(!dosbox_pif_import(binary,sizeof(binary),&q));
+    assert(!q.toolbar && q.restore_settings && !q.fast_rom && !q.dynamic_video);
+    p.zoom=2;p.font=DOSBOX_FONT_TRUETYPE;p.screen=DOSBOX_SCREEN_FULL;
+    assert(!dosbox_profile_view_save(&p,128,119));
+    dosbox_profile_default(&q,p.key);assert(dosbox_profile_load(&q)==1 && q.zoom==1 && !q.font && q.screen==DOSBOX_SCREEN_GRAPHICS);
+    unsigned x,y;dosbox_profile_view_restore(&q,&x,&y);
+    assert(q.zoom==2 && q.font==DOSBOX_FONT_TRUETYPE && q.screen==DOSBOX_SCREEN_FULL && x==128 && y==96);
+    dosbox_profile_default(&q,p.key);assert(dosbox_profile_load(&q)==1);q.restore_settings=0;assert(!dosbox_profile_save(&q));
+    p.zoom=0;assert(!dosbox_profile_view_save(&p,0,0));
+    assert(!dosbox_profile_usage_save(p.key,DOSBOX_SCREEN_WINDOW));
+    assert(dosbox_profile_load(&q)==1 && q.saved_zoom==2 && q.saved_screen==DOSBOX_SCREEN_FULL);
+    dosbox_profile_view_restore(&q,&x,&y);assert(q.zoom==1 && !q.font && !x && !y);
+    q.restore_settings=1;dosbox_profile_view_restore(&q,&x,&y);assert(q.zoom==2 && x==128 && y==96);
+    q.toolbar=2;assert(!dosbox_profile_valid(&q));q.toolbar=0;
+    /* Exercise the real sheet, including a launch with a restored font.
+     * Merely changing Restore must keep the configured font and saved view. */
+    assert(dosbox_profile_load(&q)==1);q.restore_settings=1;assert(!dosbox_profile_save(&q));
+    memset(&window,0,sizeof(window));window.profile=q;db_restore_view(&window);
+    assert(window.profile.zoom==2 && window.scroll_y==96 && window.base_zoom==1);
+    db_properties(&window);window.draft.restore_settings=0;assert(db_apply(&window,1)==DB_APPLY);
+    assert(!db_save_profile(&window));
+    assert(dosbox_profile_load(&q)==1 && q.zoom==1 && q.saved_view && q.saved_zoom==2 && !q.restore_settings);
+    memset(&window,0,sizeof(window));window.profile=q;db_restore_view(&window);
+    assert(window.profile.zoom==1 && !window.scroll_y);
+    db_properties(&window);window.draft.restore_settings=1;assert(db_apply(&window,1)==DB_APPLY);
+    assert(dosbox_profile_load(&q)==1 && q.zoom==1 && q.saved_view);
+    memset(&window,0,sizeof(window));window.profile=q;db_restore_view(&window);
+    assert(window.profile.zoom==2 && window.scroll_y==96);
+    window.profile.zoom=1;assert(!window_action(DB_VIEW,0,0,0));
+    assert(window.profile.saved_zoom==1 && window.draft.saved_zoom==1);
+    db_properties(&window);window.draft.restore_settings=0;assert(db_apply(&window,1)==DB_APPLY);
+    assert(dosbox_profile_load(&q)==1 && q.saved_zoom==1 && q.saved_view && !q.restore_settings);
+    db_properties(&window);window.draft.restore_settings=1;assert(db_apply(&window,1)==DB_APPLY);
+    window.profile.toolbar=1;window.profile.zoom=1;window.scroll_y=28;
+    db_properties(&window);window.draft.toolbar=0;assert(db_apply(&window,1)==DB_APPLY && !window.scroll_y);
+    window.profile.toolbar=1;window.profile.zoom=2;window.scroll_y=119;
+    db_properties(&window);window.draft.toolbar=0;assert(db_apply(&window,1)==DB_APPLY && window.scroll_y==96);
+    assert(!unlink(path));
+    memset(&window,0,sizeof(window));dosbox_profile_default(&window.profile,"C:\\VIDEO.EXE");window.profile.toolbar=0;
+    static uint32_t source[640*480],pixels[640*480+1];
+    for(unsigned i=0;i<640*480;i++)source[i]=i;
+    struct du_canvas canvas={pixels,640,480,{0,0,640,480}};pixels[640*480]=0xabcddcba;
+    db_paint(&window,&canvas,source);
+    assert(!memcmp(pixels,source,sizeof(source)) && pixels[640*480]==0xabcddcba);
+    assert(db_source_y(&window,0)==0 && db_source_y(&window,479)==479);
+    window.mouse_x=100;window.mouse_y=10;int action=DB_NONE;
+    struct ciuki_input_event key={.type=CIUKI_INPUT_BUTTON,.code=CIUKI_BUTTON_LEFT,.value=1};
+    assert(!db_input(&window,&key,&action) && action==DB_NONE && !window.pressed);
+    puts("PASS fx-bc video profile: DFP8 migration, real controls/PIF/CREATE, remembered view versus defaults, restore off, hidden toolbar full viewport/hit tests");
+}
+static void environment_profile_tests(void)
+{
+    struct dosbox_profile p,q;dosbox_profile_default(&p,"C:\\ENV.EXE");
+    assert(p.use_hma && !p.environment);
+    char path[192];assert(!dosbox_profile_path(p.key,path,sizeof(path)));
+    p.magic=DOSBOX_PROFILE_MAGIC_V7;write_record(path,&p,DOSBOX_PROFILE_V7_BYTES);
+    dosbox_profile_default(&q,p.key);assert(dosbox_profile_load(&q)==1 && q.use_hma && !q.environment);
+    q.environment=4096;q.use_hma=0;assert(!dosbox_profile_save(&q));
+    dosbox_profile_default(&p,q.key);assert(dosbox_profile_load(&p)==1 && p.environment==4096 && !p.use_hma);
+    struct ciuki_dosvm_command c={0};dosbox_profile_cpu(&p,&c);
+    assert(c.boot.environment_bytes==4096 && c.boot.flags==CIUKI_DOSVM_BOOT_NO_HMA);
+    p.environment=257;assert(!dosbox_profile_valid(&p));p.environment=4096;p.use_hma=2;assert(!dosbox_profile_valid(&p));
+    window.profile=q;db_properties(&window);db_page(&window,2);
+    unsigned environment=DB_FIELD_COUNT,hma=DB_FIELD_COUNT;
+    for(unsigned i=0;i<DB_FIELD_COUNT;i++){
+        if(db_fields[i].offset==offsetof(struct dosbox_profile,environment))environment=i;
+        if(db_fields[i].offset==offsetof(struct dosbox_profile,use_hma))hma=i;
+    }
+    assert(environment<DB_FIELD_COUNT && hma<DB_FIELD_COUNT);
+    window.field=(int)environment;key(CIUKI_KEY_LEFT);assert(window.draft.environment==2048 && window.profile.environment==4096);
+    window.field=(int)hma;key(CIUKI_KEY_SPACE);assert(window.draft.use_hma && !window.profile.use_hma);
+    assert(!unlink(path));
+    puts("PASS fx-bc initial environment/HMA: DFP7 migration, bounds, atomic persistence, CREATE inputs and real controls");
+}
+static void placement_profile_tests(void)
+{
+    struct dosbox_profile p,q;char path[192];
+    dosbox_profile_default(&p,"C:\\GAMES\\PLACED.EXE");
+    assert(!dosbox_profile_path(p.key,path,sizeof(path)));
+    p.magic=DOSBOX_PROFILE_MAGIC_V9;write_record(path,&p,DOSBOX_PROFILE_V9_BYTES);
+    dosbox_profile_default(&q,p.key);assert(dosbox_profile_load(&q)==1 && !q.placement_valid);
+    memset(&window,0,sizeof(window));window.profile=q;db_restore_view(&window);
+    struct ciuki_desktop_placement place={1,24,123,145,3};db_placement(&window,&place);
+    assert(!db_remember_view(&window));
+    assert(dosbox_profile_load(&q)==1 && q.placement_valid && q.placement.show==3 && q.placement.normal_x==123);
+    dosbox_profile_default(&p,"C:\\GAMES\\OTHER.EXE");assert(!dosbox_profile_load(&p) && !p.placement_valid);
+    db_properties(&window);place.normal_x=177;db_placement(&window,&place);assert(db_apply(&window,1)==DB_APPLY);
+    assert(dosbox_profile_load(&q)==1 && q.placement.normal_x==177);
+    db_properties(&window);window.draft.restore_settings=0;assert(db_apply(&window,1)==DB_APPLY);
+    place.normal_x=211;db_placement(&window,&place);assert(!db_remember_view(&window));
+    assert(!db_save_profile(&window));assert(dosbox_profile_load(&q)==1 && q.placement.normal_x==177 && !q.restore_settings);
+    db_properties(&window);window.draft.restore_settings=1;assert(db_apply(&window,1)==DB_APPLY);
+    assert(dosbox_profile_load(&q)==1 && q.placement.normal_x==177 && q.restore_settings);
+    window.profile=q;window.profile.placement.show=3;window.profile.restore_settings=1;window.profile.run=0;
+    assert(dosbox_profile_run(&window.profile)==DOSBOX_RUN_MINIMIZED);
+    struct ciuki_message m;autorun_count=10;
+    desk_message(&m,DESK_CREATE_WINDOW,19);desk_put32(m.data+4,640);desk_put32(m.data+8,480);
+    desk_put32(m.data+12,3);memcpy(m.data+16,"DOS",3);m.fd_count=1;m.fds[0]=12;
+    assert(!send_packet(3,&m) && sent_packet.placement_version==1 && sent_packet.placement.show==2);
+    assert(window.profile.placement.show==3); /* persistent state isn't the temporary startup state */
+    autorun_count=0;window.profile.placement.show=0;
+    assert(dosbox_profile_run(&window.profile)==DOSBOX_RUN_NORMAL);
+    window.profile.restore_settings=0;window.profile.run=DOSBOX_RUN_MAXIMIZED;
+    assert(dosbox_profile_run(&window.profile)==DOSBOX_RUN_MAXIMIZED);
+    assert(!unlink(path));
+    puts("PASS fx-bc placement profiles: DFP9 migration, DFPA persistence, original per-program key, open sheet receives latest position, Restore off/on preserves saved placement");
+}
 int main(int argc, char **argv)
 {
     setvbuf(stdout,NULL,_IONBF,0);
     char clip[192]; snprintf(clip,sizeof(clip),DOSBOX_SETTINGS_DIR "/clipboard");
     assert(!mkdir(DOSBOX_SETTINGS_DIR,0755) || errno==EEXIST); assert(!du_clipboard_path(clip));
     profile_tests(); usage_tests(); launch_tests(); ui_tests(); clipboard_tests(); dosmode_tests(); advanced_tests();
-    merged_profile_tests(); pif_profile_tests(); pif_codec_tests(); pif_file_tests(); pif_ui_tests(); textfont_tests(); vme_profile_tests();
+    merged_profile_tests(); pif_profile_tests(); pif_codec_tests(); pif_file_tests(); pif_ui_tests(); textfont_tests(); vme_profile_tests(); detection_profile_tests(); serial_profile_tests(); environment_profile_tests();video_profile_tests();placement_profile_tests();
     fit_tests(argc>1 ? argv[1] : NULL);
     assert(calls>0);
     assert(!unlink(clip)); du_clipboard_path(NULL); assert(!rmdir(DOSBOX_SETTINGS_DIR));

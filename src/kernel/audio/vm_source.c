@@ -13,7 +13,8 @@
 #include <ciuki/dosvm_audio.h>
 #include <ciuki/opl3.h>
 #include <ciuki/work.h>
-#pragma weak dosvm_audio_midi_registers /* old renderer-only host fixtures */
+#pragma weak dosvm_audio_midi_registers
+#pragma weak dosvm_audio_midi_bank /* old renderer-only host fixtures */
 
 #define VM_WINDOW 256u                      /* source frames held for interpolation */
 #define VM_EVENTS 128u
@@ -29,7 +30,7 @@ _Static_assert(DOSVM_AUDIO_HZ == AUDIO_RATE && OPL3_RATE == AUDIO_RATE, "one 48 
 /* WAVE_TABLEMUL has S16 waves and U16 attenuation. At most 36 operators,
  * conservatively all doubled as drums, plus S16 PCM and a held DAC level.
  * CT1745's largest gain is < 8; these bounds also cover cancellation. */
-#define VM_RAW_BOUND (36u * 32768u * 2u + 65536u + 32768u) /* MIDI port is S16 before VM gain */
+#define VM_RAW_BOUND (36u * 32768u * 2u + 65536u + 65536u) /* two MIDI chips, each S16 before VM gain */
 #define VM_MIX_BOUND (VM_RAW_BOUND * 8u)
 _Static_assert(VM_MIX_BOUND <= INT32_MAX / 100u, "VM diagnostic percentage fits int32");
 _Static_assert(VM_MIX_BOUND * DOSVM_LIMIT <= INT32_MAX / 2u, "VM resampler delta fits int32");
@@ -82,7 +83,7 @@ struct vm_slot {
     int16_t win[VM_WINDOW][2];
     /* OPL3 and direct DAC */
     struct opl3_chip chip;
-    struct opl3_chip midi_chip;
+    struct opl3_chip midi_chip[2];
     bool midi_used, midi_resync;
     uint64_t midi_resync_clock;
     bool opl_used, resync;
@@ -355,7 +356,8 @@ static void slot_reset(struct vm_slot *s, uint32_t epoch)
     s->rate = s->frac = 0; s->origin = s->idx = s->win_first = 0; s->win_count = 0;
     s->seq_last = 0; s->ev_head = s->ev_count = 0; s->dac = 0; s->dac_until = 0;
     s->chip = chip_template;
-    s->midi_chip = chip_template; s->midi_used = s->midi_resync = false;
+    for (unsigned i=0;i<2;i++) s->midi_chip[i] = chip_template;
+    s->midi_used = s->midi_resync = false;
     s->quiet = s->sounding = 0; s->held_logged = false; s->release_log_at = 0;
 }
 /* Both calls fail with -EINVAL once the token is revoked (VM stopped,
@@ -608,7 +610,9 @@ static void opl_resync(struct vm_slot *s)
         s->stats.opl_resyncs++;
     }
     if (dosvm_audio_midi_registers && dosvm_audio_midi_registers(s->key,resync_regs,&clock)) {
-        chip_snapshot(&s->midi_chip,resync_regs);
+        chip_snapshot(&s->midi_chip[0],resync_regs);
+        if (dosvm_audio_midi_bank && dosvm_audio_midi_bank(s->key,1,resync_regs,&clock))
+            chip_snapshot(&s->midi_chip[1],resync_regs);
         s->midi_used=true; s->midi_resync=true; s->midi_resync_clock=clock;
     }
 }
@@ -619,7 +623,8 @@ static void apply_event(struct vm_slot *s, const struct dosvm_audio_event *e)
     if (e->kind==DOSVM_EVENT_MIDI) {
         if (s->midi_resync && e->clock<=s->midi_resync_clock) return;
         if (e->clock+s->stats.delay_frames<s->next_t) s->stats.late_events++;
-        opl3_write(&s->midi_chip,e->reg,e->value); s->midi_used=true;
+        if (e->reg<1024) opl3_write(&s->midi_chip[e->reg/512],e->reg%512,e->value);
+        s->midi_used=true;
         return;
     }
     if (s->resync && e->clock <= s->resync_clock) return; /* already in the register snapshot */
@@ -669,8 +674,10 @@ static void fm_render(struct vm_slot *s,int32_t *out,unsigned frames)
 {
     if (s->opl_used) opl3_generate(&s->chip,out,frames);
     if (s->midi_used) {
-        opl3_generate(&s->midi_chip,midi_buf,frames);
-        for (unsigned i=0;i<frames*2;i++) out[i]+=sat16(midi_buf[i]);
+        for (unsigned chip=0;chip<2;chip++) {
+            opl3_generate(&s->midi_chip[chip],midi_buf,frames);
+            for (unsigned i=0;i<frames*2;i++) out[i]+=sat16(midi_buf[i]);
+        }
     }
 }
 static bool mix_samples(struct vm_slot *s, const struct dosvm_audio_info *info, int64_t (*sums)[2], unsigned frames)
@@ -696,7 +703,7 @@ static bool mix_samples(struct vm_slot *s, const struct dosvm_audio_info *info, 
             level_peak(&s->level.pending[0], p[c]);
             level_peak(&s->level.pending[1], o[c]);
             /* Conservative DBOPL bound: 36 operators * 32768 * 2 (drums),
-             * plus S16 PCM, DAC and clipped MIDI, amplified < 8:
+             * plus S16 PCM, DAC and two clipped MIDI chips, amplified < 8:
              * combined * 100 < 2^31.
              * Percentage truncation is toward zero, as before. */
             level_peak(&s->level.pending[2], combined * (int32_t)master[c] / 100);
@@ -738,7 +745,7 @@ static void source_activity(struct vm_slot *s, const struct dosvm_audio_info *in
     else s->quiet = s->quiet + frames > VM_QUIET_FRAMES ? VM_QUIET_FRAMES : s->quiet + frames;
     bool synth = false, rising = false, up;
     if (s->opl_used) { synth |= !opl3_scan(&s->chip, &up); rising |= up; }
-    if (s->midi_used) { synth |= !opl3_scan(&s->midi_chip, &up); rising |= up; }
+    if (s->midi_used) for (unsigned chip=0;chip<2;chip++) { synth |= !opl3_scan(&s->midi_chip[chip], &up); rising |= up; }
     bool armed = info->active || synth;
     bool was = s->busy;
     s->busy = raw_peak || input || rising || (armed && s->quiet < VM_QUIET_FRAMES);

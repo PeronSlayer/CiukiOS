@@ -38,6 +38,23 @@ f1-113: common USB/analog joystick controls on the input grant.
 #define CIUKI_JOY_CALIBRATE 1u
 #define CIUKI_JOY_ROUTE 2u
 #define CIUKI_JOY_CONFIGURE 3u
+```
+
+Desktop v2.2 placement: outer screen coordinates, normal position and
+independent minimized/maximized bits. No renderer pointers cross IPC.
+
+```c
+#define CIUKI_DESKTOP_PLACEMENT_VERSION 1u
+#define CIUKI_DESKTOP_MINIMIZED 1u
+#define CIUKI_DESKTOP_MAXIMIZED 2u
+#define CIUKI_DESKTOP_SHOW_FLAGS 3u
+struct ciuki_desktop_placement {
+    int32_t x;
+    int32_t y;
+    int32_t normal_x;
+    int32_t normal_y;
+    uint32_t show;
+};
 #define CIUKI_JOY_GET_ROUTE 4u
 #define CIUKI_JOY_NEXT 5u
 #define CIUKI_JOY_SAVE_GAME 6u
@@ -4324,6 +4341,9 @@ uint32_t reserved[4];
 f6-27; 4 and 5 are sec-k08 CLOCK and POWER
 
 ```c
+#define CIUKI_SYSTEM_SETTING_DOS_CONFIG 7u
+#define CIUKI_SYSTEM_SETTING_DOS_AUTOEXEC 8u
+#define CIUKI_SYSTEM_SETTING_DOS_BOOT 9u
 #define CIUKI_SYSTEM_SETTING_MAX 24575u
 struct ciuki_system_setting {
     uint32_t version;
@@ -6374,7 +6394,13 @@ uint32_t exclusive_foreground;
 0/1: foreground VM preference, independent of background suspension
 
 ```c
-uint32_t reserved[6];
+uint32_t detect_windows;
+```
+
+0/1: expose the enhanced Windows compatibility version; zero preserves hiding
+
+```c
+uint32_t reserved[5];
 };
 ```
 
@@ -6419,6 +6445,42 @@ uint32_t dpmi_kb;
 ```
 
 Auto or 1..LIMIT_MAX
+
+```c
+};
+```
+
+CREATE-only input overlays the state/reason output words. Zero retains
+legacy defaults: a 1024-byte initial FreeCOM environment and Uses HMA.
+
+```c
+#define CIUKI_DOSVM_ENVIRONMENT_MIN 256u
+#define CIUKI_DOSVM_ENVIRONMENT_MAX 4096u
+#define CIUKI_DOSVM_BOOT_NO_HMA 1u
+#define CIUKI_DOSVM_BOOT_SLOW_VIDEO 2u
+```
+
+execute the private video ROM stub before BIOS emulation
+
+```c
+#define CIUKI_DOSVM_BOOT_RETAIN_VIDEO 4u
+```
+
+reserve VBE backing before boot, retain until VM teardown
+
+```c
+#define CIUKI_DOSVM_BOOT_FLAGS 7u
+struct ciuki_dosvm_boot {
+    uint32_t environment_bytes;
+```
+
+0 Auto; otherwise MIN..MAX, a multiple of 16
+
+```c
+uint32_t flags;
+```
+
+CIUKI_DOSVM_BOOT_FLAGS mask; all other bits must be zero
 
 ```c
 };
@@ -6477,6 +6539,25 @@ Unknown bits return EINVAL. The setting applies for the session lifetime.
 
 ```c
 #define CIUKI_DOSVM_CPU_DISABLE_VME 1u
+```
+
+CREATE port_routes: four nibbles, one per guest COM1..4.
+
+```c
+#define CIUKI_DOSVM_COM_DEFAULT 0u
+#define CIUKI_DOSVM_COM_NULL 1u
+#define CIUKI_DOSVM_COM_DISABLED 2u
+#define CIUKI_DOSVM_COM_3F8 3u
+#define CIUKI_DOSVM_COM_2F8 4u
+#define CIUKI_DOSVM_COM_3E8 5u
+#define CIUKI_DOSVM_COM_2E8 6u
+#define CIUKI_DOSVM_COM_SYSTEM_BASE 7u
+```
+
+7..14: assigned system COM1..8
+
+```c
+#define CIUKI_DOSVM_COM_MAX 14u
 #define CIUKI_DOSVM_VIDEO_READY 1u
 ```
 
@@ -6601,7 +6682,9 @@ int32_t surface_fd;
 16
 
 ```c
-uint32_t state;
+union {
+      struct {
+        uint32_t state;
 ```
 
 20
@@ -6613,7 +6696,15 @@ uint32_t reason;
 24
 
 ```c
-uint32_t focused;
+};
+      struct ciuki_dosvm_boot boot;
+```
+
+20: CREATE-only input
+
+```c
+};
+    uint32_t focused;
 ```
 
 28
@@ -6696,6 +6787,12 @@ uint32_t cpu_flags;
 ```
 
 128: CREATE, CIUKI_DOSVM_CPU_*
+
+```c
+uint32_t port_routes;
+```
+
+132: CREATE, four CIUKI_DOSVM_COM_* nibbles
 
 ```c
 };
@@ -7649,6 +7746,16 @@ Byte encoding, independent of C alignment/padding. SDK: ciuki/desktop.h.
 v2.1: header byte 2; v1/v2.0 remain unchanged
 
 ```c
+#define DESK_PLACEMENT_MINOR 2u
+```
+
+v2.2: v2.1 plus placement tails
+
+CONFIGURE: v2.1 prefix + ciuki_desktop_placement (40 bytes total).
+CREATE: v2.1 payload + placement version + placement (optional).
+No tail selects the existing cascade/Program Run defaults.
+
+```c
 #define DESK_V3_VERSION 3u
 #define DESK_V3_HEADER 16u
 #define DESK_V3_OVERLAPPED 0u
@@ -8131,7 +8238,14 @@ instead of opening a window. u32 serial, u32 flags (DESK_DOS_MODE_WARN:
 "Warn before entering MS-DOS mode"), u32 command bytes (1..96), the
 printable ASCII command. Only a DOS Box the desktop launched may send
 it (others get TASK_RESULT EPERM); the desktop warns, asks every program
-(G3, a veto cancels) and starts "dosbox --dos-mode COMMAND" itself.
+(G3, a veto cancels) and performs the orderly physical-DOS restart.
+v2.2 permits an empty command for the global prompt, and optionally
+appends u32 original-profile-key length + ASCII bytes (1..96). The
+profile identity is independent of the actual executable's FAT alias.
+It may then append u32 explicit physical working-directory length +
+ASCII bytes (1..96). The command and directory are physical DOS paths,
+never DFV2 guest drive aliases. Earlier packet extents remain valid;
+older peers reject the longer extent instead of discarding Start in.
 
 ```c
 DESK_DOS_MODE = 100,
@@ -8442,6 +8556,20 @@ v3 GET reply only; receiver closes it
 
 ```c
 struct ciuki_touchpad_settings touchpad;
+    char profile_key[97];
+```
+
+v2.2 DOS_MODE tail: original per-program identity
+
+```c
+char startup_directory[97];
+```
+
+optional physical DOS_MODE Start in
+
+```c
+struct ciuki_desktop_placement placement;
+    uint32_t placement_version;
 };
 int desk_utf8_valid(const uint8_t *, unsigned);
 void desk_v3_message(struct ciuki_message *, unsigned op, unsigned payload,
@@ -9285,6 +9413,13 @@ EINVAL for text the kernel would not accept).
 ```c
 int ciuki_system_job(unsigned job, uint32_t *done);
 int ciuki_system_setting_set(unsigned setting, const char *text, size_t length);
+```
+
+DOS_CONFIG/DOS_AUTOEXEC stage physical DOS startup text; DOS_BOOT accepts
+one byte ('0' disarm, '1' arm). They retain the administrator policy and
+sealed raw paths. Arm only after both startup files have committed.
+
+```c
 #endif
 ```
 

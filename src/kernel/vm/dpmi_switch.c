@@ -148,6 +148,8 @@ int dpmi_real_int(struct dosvm *v, struct v86_frame *n, uint8_t vector, uint16_t
     n->tf.eflags = (image & 0x0CD5u & ~V86_TF) | V86_VM | V86_IF | 2u;
     v86_set_vif(&v->monitor, false);
     if (vector==0x2f) {
+        int windows=dosvm_windows_reflect(v,n,image);
+        if (windows!=-ENOSYS) return windows;
         int clip=dosvm_clipboard_reflect(v,n,image);
         if (clip!=-ENOSYS) return clip;
     }
@@ -298,7 +300,8 @@ int dpmi_translation(struct dosvm *v, struct v86_frame *f, unsigned ax)
     /* fx-10: MSCDEX answers INT 2Fh AH=15h on the translated frame. */
     int cd=-ENOSYS;
     if (ax==0x0300 && vector==0x2f) {
-        cd=dosvm_clipboard_reflect(v,&n,image);
+        cd=dosvm_windows_reflect(v,&n,image);
+        if (cd==-ENOSYS) cd=dosvm_clipboard_reflect(v,&n,image);
         if (cd!=-ENOSYS && cd) { pop_record(v); return cd; }
     }
     if (cd==-ENOSYS && ax==0x0300 && vector==0x2f && dosvm_cdaudio_reflect) {

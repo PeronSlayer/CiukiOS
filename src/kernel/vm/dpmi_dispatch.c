@@ -290,6 +290,7 @@ int dpmi_default_int(struct dosvm *v, struct v86_frame *f, uint8_t n, bool iret)
     case 0x31:
         return dpmi_int31(v, f) < 0 ? -EFAULT : 0;
     case 0x2F:
+        if ((ax==0x1600 || ax==0x160a) && v->detect_windows) return dosvm_windows_multiplex(v,f);
         if (ax == 0x1686) { dpmi_low(&f->tf.eax, 0); return 0; }
         if (ax == 0x168A) {
             if (dpmi_vendor_entry(v, f)) f->tf.eax &= ~0xFFu;
