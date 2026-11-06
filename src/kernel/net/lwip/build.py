@@ -16,7 +16,8 @@ SOURCES = tuple("core/" + n + ".c" for n in (
     "core/ipv4/" + n + ".c" for n in (
         "ip4", "ip4_addr", "icmp", "etharp", "dhcp", "acd")) + (
     "netif/ethernet.c", "api/tcpip.c", "api/api_lib.c", "api/api_msg.c",
-    "api/netbuf.c", "api/err.c")
+    "api/netbuf.c", "api/err.c") + tuple("netif/ppp/" + n + ".c" for n in (
+        'auth', 'chap-md5', 'chap-new', 'chap_ms', 'fsm', 'ipcp', 'lcp', 'magic', 'ppp', 'pppcrypt', 'pppos', 'upap', 'utils', 'vj', 'polarssl/md4', 'polarssl/md5', 'polarssl/sha1', 'polarssl/des'))
 
 
 def digest(path):

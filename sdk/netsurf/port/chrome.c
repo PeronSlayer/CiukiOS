@@ -38,6 +38,16 @@
 #include "apps/libprint/dialog.h"
 #include "printing.h"
 #include "apps/desktop/browser_launch.h"
+#include "apps/desktop/download_policy.h"
+#ifdef CIUKI_HOST
+extern uint32_t ciuki_browser_registry_exchange(const void *,uint32_t,void *,uint32_t,uint32_t *) __attribute__((weak));
+#define DOWNLOAD_REGISTRY ciuki_browser_registry_exchange
+#else
+extern uint32_t files_registry_exchange(const void *,uint32_t,void *,uint32_t,uint32_t *);
+#define DOWNLOAD_REGISTRY files_registry_exchange
+#endif
+static int download_confirm_on_worker(const char *path)
+{ return desk_download_confirm(path,DOWNLOAD_REGISTRY); }
 #include "apps/desktop/profile.h"
 #include "apps/desktop/wallpaper.h"
 #include "apps/desktop/settings.h"
@@ -493,7 +503,7 @@ static void event(struct du_ui *u,const struct du_event *e,void *unused)
         const char *path=e->text ? e->text : "";
         if(d && e->index==0 && path[0]) {
             char native[sizeof(d->destination)];
-            d->task=file_dialog_path(path,native,sizeof(native)) ? NULL : ciuki_download_task_start(&d->store,native);
+            d->task=file_dialog_path(path,native,sizeof(native)) ? NULL : ciuki_download_task_start_checked(&d->store,native,download_confirm_on_worker);
             if(!d->task) {
                 ciuki_log_line("[netsurf] download event=save-error errno=%d",errno);
                 ciuki_chrome_status("Unable to start saving the download. Choose another location.");
@@ -925,10 +935,13 @@ static void downloads_poll(void)
             if(!d->save_task)download_release(d);
         } else if(d->save_task) {
             bool saved=strlen(d->destination)<sizeof(saved_download);
+            int confirm=d->store.confirm_open || d->cancelling;
             if(saved)strcpy(saved_download,d->destination);
             ciuki_log_line("[netsurf] download event=saved bytes=%zu",d->store.bytes);
             ciuki_chrome_status("Download saved.");download_release(d);
-            if(saved && active && !ui.dialog.kind) {
+            if(saved && active && !ui.dialog.kind && !confirm) {
+                if(open_download(0))saved_download[0]=0;
+            } else if(saved && active && !ui.dialog.kind) {
                 static const char *const choices[]={"Open","Open With...","Close"};
                 du_message(&ui,SAVED_DOWNLOAD,"Download Complete",saved_download,DU_DLG_ICON_INFO,choices,3,2,2);
             }

@@ -82,6 +82,28 @@ class FileIconTests(unittest.TestCase):
         r['status'] = int(r['status'])
         return r
 
+    def test_registered_default_icon(self):
+        image = fx.Image(32,32,gradient(32,32),bpp=32)
+        self.write('association/root/icons/document.ico',fx.ico([image]))
+        self.write('association/root/report.fm2',b'document')
+        root=OUT/'association/root'
+        env={'FILE_ICONS_ROOT':str(root),'FILE_ICONS_ASSOC_EXT':'.fm2',
+             'FILE_ICONS_ASSOC_ICON':'"C:\\icons\\document.ico",0'}
+        result=parse(self.run_tool('resolve','/report.fm2',0,32,env=env))
+        self.assertEqual(result['own'],'1')
+        self.assertEqual(result['loaded'],'1')
+        self.assertEqual(result['fnv'],self.extract(root/'icons/document.ico',0,32)['fnv'])
+        self.write('association/root/icons/changed.ico',fx.ico([fx.Image(32,32,checker(70,100,200),bpp=32)]))
+        self.assertIn('PASS association cache',self.run_tool('assoc-cache','/report.fm2','C:'+chr(92)+'icons'+chr(92)+'changed.ico',env=env))
+        env['FILE_ICONS_ASSOC_ICON']='%1'
+        self.write('association/root/self.fm2',fx.ico([image]))
+        result=parse(self.run_tool('resolve','/self.fm2',0,32,env=env))
+        self.assertEqual(result['own'],'1')
+        self.assertEqual(result['loaded'],'1')
+        env['FILE_ICONS_ASSOC_EXT_ICON']='C:'+chr(92)+'icons'+chr(92)+'changed.ico'
+        result=parse(self.run_tool('resolve','/self.fm2',0,32,env=env))
+        self.assertEqual(result['fnv'],self.extract(root/'icons/changed.ico',0,32)['fnv'])
+
     # ---- images and directories ------------------------------------------------
     def test_generated_oracle_battery(self):
         folder = OUT / 'oracle'

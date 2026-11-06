@@ -137,16 +137,23 @@ static int rb_write_all(const struct fm_vfs *fs, int fd, const unsigned char *da
  * replacing rename (the same publication as the file clipboard). */
 static int rb_publish(const struct fm_vfs *fs, const char *path, const char *temp, const unsigned char *data, size_t n)
 {
-    fs->unlink(fs->ctx, temp);                                  /* a leftover of a crash */
-    int fd = fs->open(fs->ctx, temp, 1);
-    if (fd < 0) return fd;
+    /* A reserved name can belong to another writer or a crash. Neither
+     * grants ownership: preserve it and create an exclusive alternate. */
+    char *owned=malloc(FM_PATH); if (!owned) return -ENOMEM;
+    int fd=-EEXIST;
+    for (unsigned attempt=0;attempt<32 && fd==-EEXIST;attempt++) {
+        int length=attempt ? snprintf(owned,FM_PATH,"%s.%u",temp,attempt) : snprintf(owned,FM_PATH,"%s",temp);
+        if (length<0 || length>=FM_PATH) { free(owned); return -ENAMETOOLONG; }
+        fd=fs->open(fs->ctx,owned,1);
+    }
+    if (fd < 0) { free(owned); return fd; }
     int r = rb_write_all(fs, fd, data, n);
     if (!r) r = fs->sync(fs->ctx, fd);
     int closed = fs->close(fs->ctx, fd);
     if (!r) r = closed;
-    if (!r) r = fs->rename(fs->ctx, temp, path);
-    if (r) fs->unlink(fs->ctx, temp);
-    return r;
+    if (!r) r = fs->rename(fs->ctx, owned, path);
+    if (r) fs->unlink(fs->ctx, owned);
+    free(owned); return r;
 }
 
 /* ---- policy (Recycle Bin Properties) ---- */
@@ -242,7 +249,13 @@ struct rb_dirent { char name[RB_NAME]; struct fm_meta meta; uint8_t used; };
 struct rb_dirs { struct rb_dirent *v; unsigned count, capacity; };
 static int rb_reserved(const char *name)
 {
-    return !compare(name, RB_INFO) || !compare(name, RB_INFO ".bak") || !compare(name, RB_INFO ".tmp") || !compare(name, RB_INFO ".lck") || !compare(name, "desktop.ini");
+    if (!compare(name, RB_INFO) || !compare(name, RB_INFO ".bak") || !compare(name, RB_INFO ".tmp") || !compare(name, RB_INFO ".lck") || !compare(name, "desktop.ini")) return 1;
+    /* rb_publish's exact alternate family; unrelated names remain orphans.
+     * Keep sdk/win32/shell/fileop.c's reader consistent. */
+    const char *prefix = RB_INFO ".tmp.";
+    for (; *prefix; prefix++, name++) if (fold((unsigned char)*name) != fold((unsigned char)*prefix)) return 0;
+    if (name[0] >= '1' && name[0] <= '9' && !name[1]) return 1;
+    return name[0] >= '1' && name[0] <= '3' && name[1] >= '0' && name[1] <= '9' && !name[2] && (name[0] < '3' || name[1] <= '1');
 }
 static int rb_dirs_emit(const char *name, const struct fm_meta *meta, void *ctx)
 {
@@ -755,6 +768,24 @@ static int rb_inside_bin(char *const *paths, unsigned count)
     }
     return 1;
 }
+int rb_stored_path(const char *path)
+{
+    char parent[FM_PATH],dir[RB_DIRLEN];
+    return !fm_parent(parent,path) && !rb_dir(fm_drive_letter(path),dir) &&
+        fm_same_path(parent,dir) && !rb_reserved(fm_basename(path));
+}
+/* Every native recipient uses fm_job_start, including the desktop. Keep the
+ * stored paths in the drag object; resolve original names on the worker so
+ * an INFO2 read never runs in a mouse callback. */
+static int rb_export_attach(struct fm_job *j)
+{
+    for (unsigned i=0;i<j->count;i++) if (rb_stored_path(j->sources[i])) {
+        char dir[RB_DIRLEN];
+        if (!rb_dir(fm_drive_letter(j->destination),dir) && fm_beneath(j->destination,dir)) return -EPERM;
+        return rb_job_attach(j,RB_EXPORT,NULL,0);
+    }
+    return 0;
+}
 int rb_purge_job(struct fm_job *j, const struct fm_vfs *fs, char *const *paths, unsigned count)
 {
     if (!count || !rb_inside_bin(paths, count)) return -EINVAL;
@@ -767,7 +798,7 @@ int rb_purge_job(struct fm_job *j, const struct fm_vfs *fs, char *const *paths, 
 int rb_restore_job(struct fm_job *j, const struct fm_vfs *fs, char *const *paths, unsigned count)
 {
     if (!count || !rb_inside_bin(paths, count)) return -EINVAL;
-    int r = fm_job_start(j, fs, FM_MOVE, paths, count, "/");
+    int r = job_start(j, fs, FM_MOVE, paths, count, "/");
     if (r) return r;
     r = rb_job_attach(j, RB_RESTORE, NULL, 0);
     if (r) fm_job_destroy(j);
@@ -837,6 +868,7 @@ __attribute__((noinline)) static int rb_begin_restore(struct fm_job *j)
         for (unsigned k = 0; k < bins[di].count; k++) if (!compare(bins[di].items[k].stored, fm_basename(j->sources[i]))) item = &bins[di].items[k];
         char posix[FM_PATH], parent[FM_PATH];
         if (!item || !item->original[0] || fm_posix_path(posix, item->original) || !posix[0] || fm_parent(parent, posix)) { rb_refuse(j, i, RB_REFUSE_UNKNOWN); continue; }
+        b->item[i]=*item;
         r = rb_mkdir_p(&j->fs, parent);
         if (r) break;
         b->target[i] = strdup(posix);
@@ -847,12 +879,39 @@ __attribute__((noinline)) static int rb_begin_restore(struct fm_job *j)
     free(bins);
     return r;
 }
+__attribute__((noinline)) static int rb_begin_export(struct fm_job *j)
+{
+    struct rb_bin *bins=calloc(26,sizeof(*bins));
+    if (!bins) return -ENOMEM;
+    uint32_t loaded=0; int r=0;
+    for (unsigned i=0;i<j->count && !r;i++) {
+        if (!rb_stored_path(j->sources[i])) continue;
+        char drive=fm_drive_letter(j->sources[i]); int di=rb_letter(drive);
+        if (di<0) { r=-EINVAL; break; }
+        if (!(loaded & (1u<<di))) {
+            r=rb_peek(&j->fs,drive,&bins[di]);
+            if (r) break;
+            loaded|=1u<<di;
+        }
+        const struct rb_item *item=NULL;
+        for (unsigned k=0;k<bins[di].count;k++)
+            if (!compare(bins[di].items[k].stored,fm_basename(j->sources[i]))) item=&bins[di].items[k];
+        if (!item) { r=-ENOENT; break; }
+        j->bin->item[i]=*item;
+        char target[FM_PATH];
+        r=fm_join(target,j->destination,rb_item_leaf(item));
+        if (!r) { j->bin->target[i]=strdup(target); if (!j->bin->target[i]) r=-ENOMEM; }
+    }
+    for (unsigned i=0;i<26;i++) rb_bin_free(&bins[i]);
+    free(bins); return r;
+}
 __attribute__((noinline)) static int rb_job_begin(struct fm_job *j)
 {
     struct rb_job *b = j->bin;
     if (b->begun) return 0;
     b->begun = 1; b->now = rb_now();
     if (b->mode == RB_RESTORE) return rb_begin_restore(j);
+    if (b->mode == RB_EXPORT) return rb_begin_export(j);
     if (b->mode != RB_RECYCLE) return 0;
     uint32_t seen = 0;
     for (unsigned i = 0; i < j->count; i++) {
@@ -927,10 +986,16 @@ __attribute__((noinline)) static void rb_job_finish(struct fm_job *j)
     if (b->finished) return;
     b->finished = 1;
     if (!b->begun) return;
+    if (b->mode==RB_EXPORT && j->kind==FM_COPY) return;
     uint32_t seen = 0;
     for (unsigned i = 0; i < j->count; i++) {
+        if (b->mode==RB_EXPORT && !rb_stored_path(j->sources[i])) continue;
         char drive = fm_drive_letter(j->sources[i]); int di = rb_letter(drive);
         if (di < 0 || (seen & (1u << di)) || !b->done[i] || (b->mode == RB_RECYCLE && !b->recycle[i])) continue;
+        if (b->mode!=RB_RECYCLE) {
+            struct fm_meta source;
+            if (j->fs.stat_path(j->fs.ctx,j->sources[i],&source)!=-ENOENT) continue;
+        }
         seen |= 1u << di;
         struct rb_bin bin;
         int opened=rb_open(&j->fs, drive, 1, &bin);
@@ -1001,15 +1066,20 @@ __attribute__((noinline)) static void rb_job_finish(struct fm_job *j)
             for (unsigned k = 0; gone && k < ngone; k++) free(gone[k]);
             free(gone); free(keep);
         } else {
-            /* PURGE and RESTORE: the records of the items that left the bin. */
+            /* PURGE, RESTORE and EXPORT: only items which actually left.
+             * A cross-volume move may publish a copy but keep its original. */
             for (unsigned k = i; k < j->count; k++) {
                 if (fm_drive_letter(j->sources[k]) != drive || !b->done[k]) continue;
+                if (b->mode==RB_EXPORT && !rb_stored_path(j->sources[k])) continue;
+                struct fm_meta source;
+                if (j->fs.stat_path(j->fs.ctx,j->sources[k],&source)!=-ENOENT) continue;
                 for (unsigned x = 0; x < bin.count; x++) if (!compare(bin.items[x].stored, fm_basename(j->sources[k]))) {
                     memmove(&bin.items[x], &bin.items[x + 1], (bin.count - x - 1) * sizeof(bin.items[0])); bin.count--; break;
                 }
             }
             bin.dirty = 1;
-            rb_close(&j->fs, &bin, 1);
+            int saved=rb_close(&j->fs, &bin, 1);
+            if (saved) { j->error=-saved; j->state=FM_FAILED; j->undo_error=saved; }
         }
     }
 }

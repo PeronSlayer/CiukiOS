@@ -28,6 +28,8 @@ struct storage_volume {
     bool present, read_gate, removable, safely_removed;
     bool unformatted; /* retained raw media identity; no FAT namespace */
     bool formatting; /* namespace protected: retained raw-format owner, even while detached */
+    uint32_t format_generation, format_state, format_phase, format_sequence;
+    uint32_t format_completed, format_total, format_error;
     bool write_requested; /* explicit activation authorizes deferred fixed-volume repair */
     uint32_t write_generation; /* medium on which that authorization was granted */
     bool optical; /* f9-01: Setup C: over the boot CD's image view; disk = ATA slot */
@@ -168,6 +170,8 @@ struct ciuki_floppy_image;
 typedef int (*storage_floppy_copy_fn)(void *, uint32_t offset, void *, uint32_t bytes, bool output);
 int storage_floppy_copy(struct storage *, struct ciuki_floppy_image *, storage_floppy_copy_fn, void *, bool write);
 int storage_format_removable(struct storage *, struct ciuki_media_format *, bool execute);
+struct ciuki_media_format_status;
+int storage_format_status(struct storage *, struct ciuki_media_format_status *, bool cancel);
 struct ciuki_disk_format;
 /* Caller holds a partition-editor lease; exact unmounted extent only. */
 int storage_format_partition(struct storage *, unsigned, const struct partition *, struct ciuki_disk_format *);

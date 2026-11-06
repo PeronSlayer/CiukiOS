@@ -7,6 +7,7 @@
 #include "../libdeskui/deskui.h"
 #include "gate.h"
 #include "help_request.h"
+#include "network_launch.h"
 #include "browser_launch.h"
 #include "diag_record.h"
 #include "../dosbox/autorun.h"   /* fx-dosmode: the DOS Box command rules */
@@ -1185,6 +1186,12 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
          * desk_close_timeouts); a running DOS program gets the Windows 98
          * "cannot shut down this program automatically" warning. */
         if (c->window && c->closing && !d->power.state) {
+            /* A Dial-Up folder owns its serial relay. Closing hides its
+             * status window until reopened; the authenticated Files channel
+             * keeps answering pings and explicit Disconnect remains available. */
+            if(p.flags==DESK_CLOSE_LATER && c->program==DESK_APP_FILES && c->folder_valid && !strcmp(c->folder_path,DESK_DIALUP_FOLDER)) {
+                desk_minimize(d,i);p.flags=DESK_CLOSE_DECLINED;
+            }
             c->close_later=p.flags==DESK_CLOSE_LATER;
             if (p.flags==DESK_CLOSE_DECLINED) {
                 for (int k=0;k<DESK_CLIENTS;k++) if (d->clients[k].pid==c->pid && (k==i || c->pid) && d->clients[k].closing) {
@@ -1239,7 +1246,8 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
             ((!strcmp(p.title,"control") && !strcmp(p.argument,"--panel=home")) ||
              ((!strcmp(p.title,"printers") || !strcmp(p.title,"schedtask")) && !p.argument[0]) ||
              /* fx-bc-fm1: Tools > Find > People... */
-             (!strcmp(p.title,"files") && !strcmp(p.argument,"people:")));
+             (!strcmp(p.title,"files") && !strcmp(p.argument,"people:")) ||
+             desk_files_network_launch(p.title,p.argument));
         int shell_open = p.opcode==DESK_LAUNCH && (c->program==DESK_APP_FILES || !strcmp(c->application,"printers")) && !c->taskman &&
                          !strcmp(p.title,"shell-open") && p.argument[0]=='/';
         /* fx-pif: Files' Properties of an MS-DOS program opens its PIF pages
@@ -2348,6 +2356,15 @@ int desk_task_launch(struct desktop *d, const char *name, const char *argument)
     launch_clear(d);
     if (desk_session_busy(d) || dosmode_running(d)) return launch_done(d,-EBUSY);
     if (!strncmp(name,"/Programs/",sizeof("/Programs/")-1)) name+=sizeof("/Programs/")-1;
+    if(!strcmp(name,"files") && argument && !strcmp(argument,"dialup:")) {
+        for(int k=0;k<DESK_CLIENTS;k++) {
+            struct desk_client *c=&d->clients[k];
+            if(c->channel>=0 && c->window && c->program==DESK_APP_FILES && c->folder_valid && !strcmp(c->folder_path,DESK_DIALUP_FOLDER)) {
+                if(c->collapsed)desk_collapse(d,k);
+                (void)desk_task_switch(d,c->window_id);return launch_done(d,(int)c->pid);
+            }
+        }
+    }
     if (!strcmp(name,"help")) {
         const char *arg=argument && *argument ? argument : "topic:welcome";
         size_t n=strlen(arg); if (n>DESK_ARG_MAX) return launch_done(d,-EINVAL);

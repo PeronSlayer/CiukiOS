@@ -3541,6 +3541,7 @@ static void links_start(struct desktop *d)
     snprintf(w->profile_programs,sizeof(w->profile_programs),"%s",d->sh.profile.programs); /* sec-user-05 */
     w->scan_requested=w->games_requested=1; /* the first scan also queries the bundled games */
     fm_registry_exchange=desk_w32_exchange;
+    du_file_icon_registry=fm_registry_get;
     if (pthread_create(&w->thread,NULL,links_thread,w)) { pthread_cond_destroy(&w->changed); pthread_mutex_destroy(&w->mutex); free(w); return; }
     links_worker=w;
     d->cancel_link=link_cancel;d->repair_link=link_repair_answer;d->install_program=install_program; d->open_path=shell_open_path;

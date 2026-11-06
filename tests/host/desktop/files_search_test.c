@@ -14,6 +14,7 @@ static struct du_ui ui;
 static uint32_t pixels[620*380], reference[620*380];
 static int launched;
 static char launched_path[FM_PATH];
+static const char *frame_directory;
 static int on_spawn(struct files_app *a, const char *program, char *const argv[])
 { (void)a; assert(!strcmp(program,"/Programs/ciuknote")); assert(argv[1]); strcpy(launched_path,argv[1]); launched++; return 0; }
 static void wait_worker(void)
@@ -35,6 +36,14 @@ static void frame(void)
             assert(d->items[i].box.y+d->items[i].box.h<=d->box.y+d->box.h);
         }
     }
+}
+static void save_frame(const char *name)
+{
+    frame(); if (!frame_directory) return;
+    char path[FM_PATH]; snprintf(path,sizeof(path),"%s/%s.xrgb",frame_directory,name);
+    FILE *f=fopen(path,"wb"); assert(f && fwrite(pixels,1,sizeof(pixels),f)==sizeof(pixels)); assert(!fclose(f));
+    snprintf(path,sizeof(path),"%s/%s.size",frame_directory,name);
+    f=fopen(path,"w"); assert(f && fprintf(f,"620 380\n")>0); assert(!fclose(f));
 }
 static void button(unsigned index)
 {
@@ -118,6 +127,19 @@ static void model_tests(void)
     q->date_from_set=q->date_to_set=1; q->date_from=q->date_to=fake_nodes[fake_lookup("/one/same.txt")].meta.modified;
     assert(!fm_search(m,q) && m->count==1);
     q->date_from++; assert(!fm_search(m,q) && !m->count);
+    /* Created and last accessed must use their own fields, not modified or
+     * host inode change time. Missing metadata is an incomplete search. */
+    q->date_kind=1; q->date_from=q->date_to=fake_nodes[fake_lookup("/one/same.txt")].meta.created;
+    assert(!fm_search(m,q) && m->count==1 && !m->search_incomplete);
+    assert(!fm_entry_path(m,0,p) && !strcmp(p,"/one/same.txt"));
+    q->date_kind=2; q->date_from=q->date_to=fake_nodes[fake_lookup("/one/sub/Report.TXT")].meta.accessed;
+    assert(!fm_search(m,q) && m->count==1 && !m->search_incomplete);
+    assert(!fm_entry_path(m,0,p) && !strcmp(p,"/one/sub/Report.TXT"));
+    fake_nodes[fake_lookup("/one/sub/Report.TXT")].meta.time_mask=0;
+    assert(!fm_search(m,q) && !m->count && m->search_incomplete && m->search_error==-ENOTSUP);
+    fake_nodes[fake_lookup("/one/sub/Report.TXT")].meta.time_mask=FM_TIME_CREATED|FM_TIME_ACCESSED;
+    q->date_kind=3; assert(fm_search(m,q)==-EINVAL);
+    q->date_kind=0;
     q->date_from_set=q->date_to_set=0; strcpy(q->type,"folders"); assert(!fm_search(m,q) && m->count==1);
     strcpy(q->type,"files"); assert(!fm_search(m,q) && m->count==4);
     q->look_in[0]=0; q->type[0]=0; strcpy(q->named,"same.txt"); assert(!fm_search(m,q) && m->count==2);
@@ -174,8 +196,16 @@ static void ui_tests(void)
     assert(!strcmp(ui.dialog.items[8].text,"C:\\one"));
     du_set_text(&ui.dialog.items[4],"*.txt"); du_set_text(&ui.dialog.items[8],"Computer");
     button(2); assert(app.find_page==1); frame();
+    assert(ui.dialog.count==11 && ui.dialog.items[8].value && !ui.dialog.items[9].value && !ui.dialog.items[10].value);
+    struct du_rect date=ui.dialog.items[9].box;
+    struct ciuki_input_event choose={.type=CIUKI_INPUT_MOTION,.value=date.x+12,.value2=date.y+12}; du_input(&ui,&choose);
+    choose=(struct ciuki_input_event){.type=CIUKI_INPUT_BUTTON,.code=CIUKI_BUTTON_LEFT,.value=1}; du_input(&ui,&choose);
+    choose.value=0; du_input(&ui,&choose);
+    assert(ui.dialog.items[9].value && !ui.dialog.items[8].value && !ui.dialog.items[10].value);
+    save_frame("find-date-created");
     du_set_text(&ui.dialog.items[4],"2023-02-29"); button(0); assert(ui.dialog.id==D_FIND && strstr(ui.dialog.title,"Check dates"));
     du_set_text(&ui.dialog.items[4],""); button(2); assert(app.find_page==2); frame();
+    assert(app.find_edit.date_kind==1);
     du_set_text(&ui.dialog.items[4],"files"); button(0); assert(app.loading);
     du_menu_open(&ui,5,1); wait_worker(); assert(ui.menu==-1);
     assert(app.model.searching && app.model.count==4); assert(W(&app,W_LIST)->column_count==5); frame();
@@ -272,4 +302,4 @@ static void ui_tests(void)
     files_destroy(&app); du_release(&ui); fake_assert_clean();
     puts("PASS G7 UI: F3, all criteria pages, validation, results/actions, full-redraw equivalence, cancellation and stale-result exclusion");
 }
-int main(void) { setenv("TZ","UTC0",1); tzset(); tree(); model_tests(); tree(); ui_tests(); return 0; }
+int main(int argc,char **argv) { frame_directory=argc>1?argv[1]:NULL; setenv("TZ","UTC0",1); tzset(); tree(); model_tests(); tree(); ui_tests(); return 0; }

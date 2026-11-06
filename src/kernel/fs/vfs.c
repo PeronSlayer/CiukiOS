@@ -3357,7 +3357,15 @@ int vfs_getcwd(struct vfs_table *t, unsigned d, char out[FS_PATH_BYTES]) {
 int vfs_free_space(struct vfs_table *t, unsigned d, uint64_t *bytes, uint32_t *cb) {
     if (d<26 && t->vfs->ro_volumes[d]) {
         if (!bytes || !cb) return -FS_EINVAL; vfs_lock(t->vfs,vfs_drive_mask(d));
-        int e=vfs_ro_check_locked(t->vfs,d); if (!e) { *bytes=0; *cb=t->vfs->ro_volumes[d]->dev->sector_size; }
+        int e=vfs_ro_check_locked(t->vfs,d);
+        if (!e) {
+            struct fs_ro_volume *ro=t->vfs->ro_volumes[d];
+            struct fs_ro_space space={.cluster_bytes=ro->dev->sector_size};
+            if (ro->ops->space) e=VFS_IO(t->vfs,ro->ops->space(ro,&space));
+            if (!e) e=vfs_ro_check_locked(t->vfs,d);
+            if (!e && (!space.cluster_bytes || space.free_clusters>UINT64_MAX/space.cluster_bytes)) e=-FS_EINVAL;
+            if (!e) { *bytes=space.free_clusters*space.cluster_bytes; *cb=space.cluster_bytes; }
+        }
         vfs_unlock(t->vfs); return e;
     }
 

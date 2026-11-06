@@ -497,7 +497,7 @@ def build(host=False, clean=False, directory=None):
         stream.write("\nS_FRONTEND += ciuki/js_memory.c ciuki/printing.c ciuki/print_layout.c ciuki/navigation.c ciuki/multipart.c ciuki/framebench.c\n")
     # Build only the desktop toolkit, without its v1/v2 client transport.
     desk_objects=[]
-    for source in [p for p in sorted((ROOT / "apps/libdeskui").glob("*.c")) if p.name!="client.c"] + sorted((ROOT / "apps/libprint").glob("*.c")) + [ROOT / "apps/desktop" / n for n in ("protocol.c", "compositor.c", "theme.c")]:
+    for source in [p for p in sorted((ROOT / "apps/libdeskui").glob("*.c")) if p.name!="client.c"] + sorted((ROOT / "apps/libprint").glob("*.c")) + [ROOT / "apps/desktop" / n for n in ("protocol.c", "compositor.c", "theme.c")] + ([] if host else [ROOT / "apps/files/registry_transport.c"]):
         # The folder is part of the name: libdeskui/dialog.c and libprint/dialog.c (G31)
         # must not replace each other in the archive.
         obj=folder / ("desk-" + source.parent.name + "-" + source.stem + ".o")

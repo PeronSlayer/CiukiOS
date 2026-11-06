@@ -22,13 +22,19 @@ static int metadata_stat(void *ctx, const char *path, struct fm_meta *m)
     (void)ctx;
     struct stat s;
     if (stat(path, &s)) return -errno;
-    *m = (struct fm_meta){S_ISDIR(s.st_mode) ? FM_DIR : S_ISREG(s.st_mode) ? FM_FILE : FM_OTHER, (uint64_t)s.st_size,
-                          (uint64_t)s.st_ino, (uint32_t)s.st_dev, (uint32_t)s.st_mode, (int64_t)s.st_mtime, 0, 0, (uint64_t)s.st_blocks * 512u, 1};
+    *m = (struct fm_meta){.type=S_ISDIR(s.st_mode) ? FM_DIR : S_ISREG(s.st_mode) ? FM_FILE : FM_OTHER,
+        .size=(uint64_t)s.st_size, .ino=(uint64_t)s.st_ino, .dev=(uint32_t)s.st_dev,
+        .mode=(uint32_t)s.st_mode, .modified=(int64_t)s.st_mtime,
+        .allocated=(uint64_t)s.st_blocks * 512u, .allocated_known=1,
+        .accessed=(int64_t)s.st_atime, .time_mask=FM_TIME_ACCESSED};
 #if defined(__ciuki__) || defined(__i386__)
     struct ciuki_file_info info;
     if (!ciuki_file_info_get(path, &info)) {
         m->attributes = info.attributes; m->allocated = info.allocated;
         m->allocated_known = !!(info.mask & CIUKI_FILE_INFO_ALLOCATED);
+        m->time_mask=0;
+        if (info.mask & CIUKI_FILE_INFO_CREATED) { m->created=info.created; m->time_mask|=FM_TIME_CREATED; }
+        if (info.mask & CIUKI_FILE_INFO_ACCESSED) { m->accessed=info.accessed; m->time_mask|=FM_TIME_ACCESSED; }
     }
 #else
     m->attributes = (s.st_mode & 0200 ? 0u : 1u) | (S_ISDIR(s.st_mode) ? 16u : 0u);
@@ -113,11 +119,12 @@ static int cleanup_metadata_stat(void *ctx, const char *path, struct fm_meta *m)
     (void)ctx;
     struct stat s;
     if (lstat(path, &s)) return -errno;
-    *m = (struct fm_meta){S_ISDIR(s.st_mode) ? FM_DIR : S_ISREG(s.st_mode) ? FM_FILE : FM_OTHER,
-                          (uint64_t)s.st_size, (uint64_t)s.st_ino, (uint32_t)s.st_dev,
-                          (uint32_t)s.st_mode, (int64_t)s.st_mtime, 0,
-                          (s.st_mode & 0200 ? 0u : 1u) | (S_ISDIR(s.st_mode) ? 16u : 0u),
-                          (uint64_t)s.st_blocks * 512u, 1};
+    *m = (struct fm_meta){.type=S_ISDIR(s.st_mode) ? FM_DIR : S_ISREG(s.st_mode) ? FM_FILE : FM_OTHER,
+        .size=(uint64_t)s.st_size, .ino=(uint64_t)s.st_ino, .dev=(uint32_t)s.st_dev,
+        .mode=(uint32_t)s.st_mode, .modified=(int64_t)s.st_mtime,
+        .attributes=(s.st_mode & 0200 ? 0u : 1u) | (S_ISDIR(s.st_mode) ? 16u : 0u),
+        .allocated=(uint64_t)s.st_blocks * 512u, .allocated_known=1,
+        .accessed=(int64_t)s.st_atime, .time_mask=FM_TIME_ACCESSED};
     return 0;
 #endif
 }

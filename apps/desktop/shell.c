@@ -507,6 +507,7 @@ static const char *icon_position_name(const struct desktop *d, int index)
 static const struct { int kind; const char *label; char key; } access_keys[] = {
     {SH_MENU_START,"Programs",'p'},{SH_MENU_START,"Documents",'d'},{SH_MENU_START,"Settings",'s'},
     {SH_MENU_START,"Find",'f'},{SH_MENU_FIND,"Files or Folders...",'f'},
+    {SH_MENU_FIND,"Computer...",'c'},
     {SH_MENU_FIND,"On the Internet",'i'},{SH_MENU_FIND,"People...",'p'},
     {SH_MENU_START,"Help",'h'},{SH_MENU_START,"Run...",'r'},{SH_MENU_START,"Shut Down...",'u'},
     {SH_MENU_START,"Favorites",'a'},
@@ -692,6 +693,7 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         break;
     case SH_MENU_FIND:
         item(m, "Files or Folders...", "system-search", SH_ACT_FIND, 0, 0);
+        item(m, "Computer...", "network-workgroup", SH_ACT_FIND_COMPUTER, 0, 0);
         item(m, "On the Internet", "internet-web-browser", SH_ACT_FIND_INTERNET, 0, 0);
         item(m, "People...", "system-search", SH_ACT_FIND_PEOPLE, 0, 0);
         break;
@@ -1250,6 +1252,7 @@ static void act(struct desktop *d, const struct sh_item *it)
     char argument[24];
     switch (it->action) {
     case SH_ACT_FIND: desk_shell_find(d, 0); break;
+    case SH_ACT_FIND_COMPUTER: desk_shell_find(d, 1); break;
     case SH_ACT_FIND_PEOPLE: launch_named(d,"files","people:"); break;
     case SH_ACT_FIND_INTERNET: {
         const char *args[]={"search:"};
@@ -3576,6 +3579,7 @@ static void dnd_start(struct desktop *d,int32_t origin_x,int32_t origin_y)
     g->start_x = origin_x; g->start_y = origin_y; g->image = (struct desk_box){0, 0, 0, 0};
     g->source_volume = g->count ? fm_volume(g->paths[0]) : 0;
     g->source_allowed = volume_optical(d, g->source_volume) ? FM_EFFECT_COPY | FM_EFFECT_LINK : FM_EFFECTS;
+    for (unsigned i=0;i<g->count;i++) if (rb_stored_path(g->paths[i])) g->source_allowed &= FM_EFFECT_MOVE;
     tooltip_hide(d);
     dnd_evaluate(d); dnd_image_damage(d); desk_cursor_update(d);
 }
@@ -6219,10 +6223,7 @@ static int swallowed(struct desktop *d, int code, int release)
 void desk_shell_find(struct desktop *d, int computer)
 {
     desk_menu_close(d);
-    if (computer) {
-        desk_shell_message(d, "Find: Computer",
-            "Finding a computer on the network is not available in this version of CiukiOS yet.", 0);
-    } else launch_named(d, "files", "find:");
+    launch_named(d, "files", computer ? "computer:" : "find:");
 }
 /* Win+key shortcuts of the Microsoft Natural Keyboard (Windows 98 Resource Kit,
  * Appendix G): D, M, Shift+M, E, F, Ctrl+F, R, Tab, Break and F1. */

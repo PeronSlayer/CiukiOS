@@ -137,6 +137,69 @@ second generation/mode/session. Explicit selections require the current
 nonzero boot session; stale saved locators never select a replacement.
 Zero tuple uses the desktop default; CIUKI_JOY_DISABLED explicitly disables.
 
+Dial-Up PPP over an existing exclusive read/write COM description.
+INPUT/OUTPUT carry framed serial bytes; IPv4 belongs to the native stack.
+START returns a nonzero generation token. Every later request must supply
+that token and the same retained COM description. No password in STATUS.
+
+```c
+#define CIUKI_PPP_VERSION 1u
+#define CIUKI_PPP_CHUNK 1024u
+#define COM_PPP_START  0x434f0201u
+#define COM_PPP_INPUT  0x434f0202u
+#define COM_PPP_OUTPUT 0x434f0203u
+#define COM_PPP_STATUS 0x434f0204u
+#define COM_PPP_STOP   0x434f0205u
+#define CIUKI_PPP_DEFAULT_ROUTE 1u
+#define CIUKI_PPP_PEER_DNS 2u
+#define CIUKI_PPP_VJ 4u
+#define CIUKI_PPP_AUTH_PAP 1u
+#define CIUKI_PPP_AUTH_CHAP 2u
+#define CIUKI_PPP_AUTH_MSCHAP 4u
+#define CIUKI_PPP_AUTH_MSCHAP2 8u
+#define CIUKI_PPP_IDLE 0u
+#define CIUKI_PPP_CONNECTING 1u
+#define CIUKI_PPP_CONNECTED 2u
+#define CIUKI_PPP_CLOSING 3u
+#define CIUKI_PPP_FAILED 4u
+#pragma pack(push, 4)
+struct ciuki_ppp_config {
+    uint32_t version;
+    uint32_t size;
+    uint32_t token;
+    uint32_t flags;
+    uint32_t authentication;
+    uint32_t address;
+    uint32_t dns[2];
+    char username[64];
+    char password[64];
+    uint32_t reserved[2];
+};
+struct ciuki_ppp_status {
+    uint32_t version;
+    uint32_t size;
+    uint32_t token;
+    uint32_t state;
+    uint32_t phase;
+    int32_t error;
+    uint32_t address;
+    uint32_t peer;
+    uint32_t dns[2];
+    uint64_t received;
+    uint64_t transmitted;
+    uint32_t dropped;
+    uint32_t reserved;
+};
+struct ciuki_ppp_data {
+    uint32_t version;
+    uint32_t size;
+    uint32_t token;
+    uint32_t length;
+    uint8_t data[CIUKI_PPP_CHUNK];
+};
+#pragma pack(pop)
+```
+
 f1-111: independent COM v1 records, all fields fixed-width.
 
 ```c
@@ -1683,11 +1746,15 @@ floppy only; FORMAT TRACK, then FAT surface check
 ```c
 #define MEDIA_FLOPPY_READ 0x4d1cu
 #define MEDIA_FLOPPY_WRITE 0x4d1du
+#define CIUKI_FLOPPY_COMPARE 1u
 ```
 
 Entire diskette snapshot; bytes=sectors*512, <=2880 KiB. Kernel takes
 exclusive ownership for each call. WRITE requires an exact capacity match,
 and flushes and reads back every sector. buffer is a copied user address.
+WRITE with CIUKI_FLOPPY_COMPARE places an equally sized original snapshot
+after the replacement image. Under exclusive ownership the kernel compares
+every original byte before writing; a mismatch returns EAGAIN unchanged.
 
 ```c
 struct ciuki_floppy_image {
@@ -1712,6 +1779,39 @@ struct ciuki_media_format {
     uint32_t cluster_bytes;
     uint32_t supported_filesystems;
     char label[12];
+    uint32_t reserved;
+};
+```
+
+fx-bc fm2: copied status and cooperative cancel for removable formatting.
+CANCEL needs Format's authority. Generation identifies the physical medium.
+Progress is per phase; error is a positive errno. COMMITTING cannot cancel.
+
+```c
+#define MEDIA_GET_FORMAT_STATUS 0x4d23u
+#define MEDIA_CANCEL_FORMAT 0x4d24u
+#define CIUKI_FORMAT_IDLE 0u
+#define CIUKI_FORMAT_RUNNING 1u
+#define CIUKI_FORMAT_COMMITTING 2u
+#define CIUKI_FORMAT_DONE 3u
+#define CIUKI_FORMAT_CANCELLED 4u
+#define CIUKI_FORMAT_FAILED 5u
+#define CIUKI_FORMAT_CANCEL_REQUESTED 6u
+#define CIUKI_FORMAT_PHASE_NONE 0u
+#define CIUKI_FORMAT_PHASE_TRACKS 1u
+#define CIUKI_FORMAT_PHASE_SCAN 2u
+#define CIUKI_FORMAT_PHASE_METADATA 3u
+#define CIUKI_FORMAT_PHASE_COMMIT 4u
+struct ciuki_media_format_status {
+    uint32_t version;
+    uint32_t size;
+    uint32_t drive;
+    uint32_t generation;
+    uint32_t state;
+    uint32_t phase;
+    uint64_t completed;
+    uint64_t total;
+    uint32_t error;
     uint32_t reserved;
 };
 ```
@@ -10284,6 +10384,13 @@ the file was read: fallback is what it shows; 0 the caller's default
 ```c
 };
 struct du_file_icon_stats { uint32_t lookups, hits, queued, extracted, defaults, stale, evicted, refused, entries, bytes; };
+```
+
+Optional HKCR reader; install before starting the icon worker. Called only
+by synchronous resolution or the worker, never a cache-hit repaint.
+
+```c
+extern int (*du_file_icon_registry)(const char *, const char *, char *, unsigned);
 int du_file_icon_candidate(const char *name, int directory);
 ```
 
@@ -10335,6 +10442,12 @@ int du_file_icons_start(void (*wake)(void *), void *ctx);
 ```
 
 background worker; 0 or -errno
+
+```c
+void du_file_icons_invalidate(void);
+```
+
+association change; retained pixel pointers keep their grace period
 
 ```c
 void du_file_icons_stop(void);

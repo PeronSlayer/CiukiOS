@@ -3,6 +3,7 @@
 #include "../../sdk/win32/include/w32/server.h"
 
 uint32_t (*fm_registry_exchange)(const void *, uint32_t, void *, uint32_t, uint32_t *);
+extern void du_file_icons_invalidate(void) __attribute__((weak));
 
 static int op_read(const struct fm_vfs *fs, const char *path, uint8_t **out, unsigned limit, unsigned *used)
 {
@@ -222,15 +223,15 @@ static void undo_unlock(struct fm_job *j)
 {
     if (j->undo_locked) { j->fs.unlink(j->fs.ctx,FM_UNDO_FILE ".lck"); j->undo_locked=0; }
 }
-/* fx-bc-fm1 journal "CIUKUND2": header (magic, level count, 0), then the
+/* Merged journal "CIUKUND3": header (magic, level count, 0), then the
  * levels oldest first. A level is kind, flags, entry count, 0, and its
- * entries as source/target lengths, stamp and the two paths. All levels
- * share the bound of the former one-level journal. */
-#define UNDO_LIMIT (16u+FM_ENTRIES*(16u+2u*FM_PATH))
+ * entries as source/target lengths, stamp, the two paths and exact INFO2.
+ * The bound includes fm2's metadata; every level shares it. */
+#define UNDO_LIMIT (16u+FM_ENTRIES*(16u+RB_RECORD+2u*FM_PATH))
 static unsigned undo_level_size(const struct fm_undo_log *log)
 {
     unsigned size=16;
-    for (unsigned i=0;i<log->count;i++) size+=16+(unsigned)strlen(log->entries[i].source)+(unsigned)strlen(log->entries[i].target);
+    for (unsigned i=0;i<log->count;i++) size+=16+RB_RECORD+(unsigned)strlen(log->entries[i].source)+(unsigned)strlen(log->entries[i].target);
     return size;
 }
 static void undo_level_write(uint8_t *p,const struct fm_undo_log *log)
@@ -241,12 +242,14 @@ static void undo_level_write(uint8_t *p,const struct fm_undo_log *log)
         const struct fm_undo_entry *v=&log->entries[i]; unsigned a=(unsigned)strlen(v->source),b=(unsigned)strlen(v->target);
         desk_link_put32(p+at,a); desk_link_put32(p+at+4,b); desk_link_put32(p+at+8,(uint32_t)v->stamp); desk_link_put32(p+at+12,(uint32_t)(v->stamp>>32)); at+=16;
         memcpy(p+at,v->source,a); at+=a; memcpy(p+at,v->target,b); at+=b;
+        memcpy(p+at,v->info2,RB_RECORD); at+=RB_RECORD;
     }
 }
 /* offsets[l] is where level l starts; offsets[levels] is the end. */
 static int undo_parse(const uint8_t *p,unsigned n,unsigned *levels,unsigned offsets[FM_UNDO_LEVELS+1])
 {
-    if (n<16 || memcmp(p,"CIUKUND2",8) || desk_link_get32(p+12)) return -EINVAL;
+    int extended=n>=16 && !memcmp(p,"CIUKUND3",8);
+    if (n<16 || (!extended && memcmp(p,"CIUKUND2",8)) || desk_link_get32(p+12)) return -EINVAL;
     unsigned count=desk_link_get32(p+8),at=16;
     if (!count || count>FM_UNDO_LEVELS) return -EINVAL;
     for (unsigned l=0;l<count;l++) {
@@ -261,6 +264,7 @@ static int undo_parse(const uint8_t *p,unsigned n,unsigned *levels,unsigned offs
             unsigned a=desk_link_get32(p+at),b=desk_link_get32(p+at+4); at+=16;
             if (!a || !b || a>=FM_PATH || b>=FM_PATH || a>n-at || b>n-at-a || memchr(p+at,0,a+b) || p[at]!='/' || p[at+a]!='/') return -EINVAL;
             at+=a+b;
+            if (extended) { if (n-at<RB_RECORD) return -EINVAL; at+=RB_RECORD; }
         }
     }
     if (at!=n) return -EINVAL;
@@ -273,7 +277,57 @@ static int undo_stack_read(const struct fm_vfs *fs,uint8_t **p,unsigned *n,unsig
     int e=op_read(fs,FM_UNDO_FILE,p,UNDO_LIMIT,n);
     if (e==-ENOENT) return 0;
     if (e) return e;
-    e=undo_parse(*p,*n,levels,offsets);
+    /* fm2's CIUKUND2 was a single level (kind, nonzero entry count).
+     * fm1's same magic was a stack (level count, zero). CIUKUNDO was
+     * the original single level without INFO2. Wrap singles first. */
+    if (*n>=16 && (!memcmp(*p,"CIUKUNDO",8) ||
+        (!memcmp(*p,"CIUKUND2",8) && desk_link_get32(*p+12)))) {
+        unsigned kind=desk_link_get32(*p+8),count=desk_link_get32(*p+12);
+        int metadata=!memcmp(*p,"CIUKUND2",8);
+        if (kind>FM_DELETE || !count || count>FM_ENTRIES || *n>UNDO_LIMIT-16) e=-EINVAL;
+        else {
+            uint8_t *wrapped=calloc(1,*n+16);
+            if (!wrapped) e=-ENOMEM;
+            else {
+                memcpy(wrapped,metadata?"CIUKUND3":"CIUKUND2",8);desk_link_put32(wrapped+8,1);
+                desk_link_put32(wrapped+16,kind);desk_link_put32(wrapped+24,count);
+                memcpy(wrapped+32,*p+16,*n-16);free(*p);*p=wrapped;*n+=16;
+            }
+        }
+    }
+    if (!e) e=undo_parse(*p,*n,levels,offsets);
+    /* Normalize validated path-only stacks before append/pop/replace. */
+    if (!e && !memcmp(*p,"CIUKUND2",8)) {
+        unsigned entries=0;
+        for (unsigned l=0;l<*levels;l++) entries+=desk_link_get32(*p+offsets[l]+8);
+        /* Metadata can enlarge a valid old stack beyond the byte bound.
+         * Keep its newest levels, as undo_save_level does on append. */
+        unsigned drop=0;
+        while (drop+1<*levels && entries>(UNDO_LIMIT-(16+*n-offsets[drop]))/RB_RECORD) {
+            entries-=desk_link_get32(*p+offsets[drop]+8);drop++;
+        }
+        unsigned kept_bytes=16+*n-offsets[drop];
+        if (entries>(UNDO_LIMIT-kept_bytes)/RB_RECORD) e=-EINVAL;
+        else {
+            unsigned size=kept_bytes+entries*RB_RECORD,at=offsets[drop],to=16;
+            uint8_t *upgraded=calloc(1,size);
+            if (!upgraded) e=-ENOMEM;
+            else {
+                memcpy(upgraded,*p,16);memcpy(upgraded,"CIUKUND3",8);
+                desk_link_put32(upgraded+8,*levels-drop);
+                for (unsigned l=drop;l<*levels;l++) {
+                    unsigned count=desk_link_get32(*p+at+8);
+                    memcpy(upgraded+to,*p+at,16);at+=16;to+=16;
+                    for (unsigned i=0;i<count;i++) {
+                        unsigned size_entry=16+desk_link_get32(*p+at)+desk_link_get32(*p+at+4);
+                        memcpy(upgraded+to,*p+at,size_entry);at+=size_entry;to+=size_entry+RB_RECORD;
+                    }
+                }
+                free(*p);*p=upgraded;*n=size;
+            }
+        }
+    }
+    if (!e) e=undo_parse(*p,*n,levels,offsets);
     if (e) { free(*p); *p=NULL; *n=0; *levels=0; }
     return e;
 }
@@ -282,7 +336,7 @@ static int undo_stack_write(const struct fm_vfs *fs,const uint8_t *old,unsigned 
     unsigned extra=add?undo_level_size(add):0,size=16+(to-from)+extra;
     if (!kept && !add) return undo_remove(fs,FM_UNDO_FILE);
     uint8_t *p=calloc(1,size); if (!p) return -ENOMEM;
-    memcpy(p,"CIUKUND2",8); desk_link_put32(p+8,kept+(add?1u:0u));
+    memcpy(p,"CIUKUND3",8); desk_link_put32(p+8,kept+(add?1u:0u));
     if (to>from) memcpy(p+16,old+from,to-from);
     if (add) undo_level_write(p+16+(to-from),add);
     int e=op_publish(fs,FM_UNDO_FILE,p,size); free(p); return e;
@@ -312,6 +366,15 @@ static int undo_pop(const struct fm_vfs *fs)
     if (!e) e=levels<=1?undo_remove(fs,FM_UNDO_FILE):undo_stack_write(fs,old,16,offsets[levels-1],levels-1,NULL);
     free(old); return e;
 }
+/* An interrupted inverse changes its newest level, never pushes another. */
+static int undo_replace_top(const struct fm_vfs *fs,const struct fm_undo_log *pending)
+{
+    uint8_t *old=NULL;unsigned n=0,levels=0,offsets[FM_UNDO_LEVELS+1];
+    int e=undo_stack_read(fs,&old,&n,&levels,offsets);
+    if (!e && !levels) e=-EINVAL;
+    if (!e) e=undo_stack_write(fs,old,16,offsets[levels-1],levels-1,pending);
+    free(old);return e;
+}
 int fm_undo_load(const struct fm_vfs *fs,struct fm_undo_log *log)
 {
     memset(log,0,sizeof(*log)); uint8_t *p; unsigned n,levels,offsets[FM_UNDO_LEVELS+1];
@@ -323,6 +386,20 @@ int fm_undo_load(const struct fm_vfs *fs,struct fm_undo_log *log)
     for (unsigned i=0;!e && i<log->count;i++) {
         unsigned a=desk_link_get32(p+at),b=desk_link_get32(p+at+4); uint64_t stamp=((uint64_t)desk_link_get32(p+at+8)|((uint64_t)desk_link_get32(p+at+12)<<32)); at+=16;
         struct fm_undo_entry *v=&log->entries[i]; memcpy(v->source,p+at,a); at+=a; memcpy(v->target,p+at,b); at+=b; v->stamp=stamp;
+        {
+            if (n-at<RB_RECORD) { e=-EINVAL; break; }
+            memcpy(v->info2,p+at,RB_RECORD); at+=RB_RECORD;
+            if (v->info2[0] && (!memchr(v->info2,0,RB_PATH) || desk_link_get32(v->info2+264)>=26 ||
+                !rb_stored_path(v->source) || (uint32_t)(unsigned char)fm_drive_letter(v->source)!='A'+desk_link_get32(v->info2+264))) e=-EINVAL;
+            if(v->info2[0] && !e) {
+                unsigned drive=desk_link_get32(v->info2+264);char expected[RB_NAME];
+                rb_stored_name((char)('A'+drive),desk_link_get32(v->info2+260),(const char *)v->info2,expected);
+                if(rb_letter((char)v->info2[0])!=(int)drive || v->info2[1]!=':' ||
+                   (v->info2[2]!='\\' && v->info2[2]!='/') ||
+                   compare(expected,fm_basename(v->source)))e=-EINVAL;
+            }
+        }
+        if (v->source[0]!='/' || v->target[0]!='/') e=-EINVAL;
     }
     free(p); if (e) fm_undo_free(log); return e;
 }
@@ -330,7 +407,7 @@ int fm_undo_load(const struct fm_vfs *fs,struct fm_undo_log *log)
  * subsequently skip or fail. Never remove their replacement on Undo. */
 static void undo_forget(struct fm_job *j,const char *path)
 {
-    if (!j->undo || !path || !*path) return;
+    if (j->undoing || !j->undo || !path || !*path) return;
     unsigned out=0;
     for (unsigned i=0;i<j->undo->count;i++) {
         struct fm_undo_entry *v=&j->undo->entries[i];
@@ -339,9 +416,20 @@ static void undo_forget(struct fm_job *j,const char *path)
     }
     j->undo->count=out;
 }
+#include "undo_return.inc"
 static void undo_root(struct fm_job *j,const struct fm_frame *f)
 {
-    if (j->kind==FM_PROPERTIES || j->undoing || j->undo_error) return;
+    if (j->undoing) {
+        if (j->undo && j->next && j->next<=j->undo->count &&
+            j->skipped==j->undo_skips && j->kept==j->undo_kept && j->kept_folders==j->undo_folders) {
+            struct fm_undo_entry *v=&j->undo->entries[j->next-1];
+            int e=v->info2[0]?undo_copy_commit(j,f,v->info2):0;
+            if (e) { j->undo_error=e;j->error=-e;j->state=FM_FAILED; }
+            else v->applied=1;
+        }
+        return;
+    }
+    if (j->kind==FM_PROPERTIES || j->undo_error) return;
     if (j->undo_unsafe || j->skipped!=j->undo_skips || j->kept!=j->undo_kept || j->kept_folders!=j->undo_folders) {
         /* A root (file or folder) answered "No" at its own replace or merge
          * prompt changed nothing and keeps the history (fx-bc-fm1 round 2:
@@ -365,6 +453,16 @@ static void undo_root(struct fm_job *j,const struct fm_frame *f)
     }
     struct fm_undo_entry *v=&j->undo->entries[j->undo->count++];
     strcpy(v->source,f->source); strcpy(v->target,target);
+    if (j->kind==FM_MOVE && j->bin && (j->bin->mode==RB_RESTORE || j->bin->mode==RB_EXPORT)) {
+        const struct rb_item *item=&j->bin->item[j->next-1];
+        if (item->original[0]) {
+            memcpy(v->info2,item->original,RB_PATH); desk_link_put32(v->info2+260,item->index);
+            desk_link_put32(v->info2+264,(uint32_t)rb_letter(item->drive));
+            desk_link_put32(v->info2+268,(uint32_t)item->deleted_filetime);
+            desk_link_put32(v->info2+272,(uint32_t)(item->deleted_filetime>>32));
+            desk_link_put32(v->info2+276,item->size>UINT32_MAX ? UINT32_MAX : (uint32_t)item->size);
+        }
+    }
     j->undo_error=op_stamp(&j->fs,target,&v->stamp,j->kind==FM_COPY);
 }
 static void undo_publish(struct fm_job *j)
@@ -372,8 +470,23 @@ static void undo_publish(struct fm_job *j)
     if (j->undo_saved || (!j->record_undo && !j->undoing)) return;
     j->undo_saved=1;
     if (!fm_undo_supported(&j->fs)) { j->undo_error=-ENOSYS; return; }
-    /* A completed inverse removes only its own (the newest) level. */
-    if (j->undoing) { if (j->state==FM_DONE && !j->skipped && !j->kept && !j->kept_folders) (void)undo_pop(&j->fs); return; }
+    if (j->undoing) {
+        unsigned remaining=0;
+        for(unsigned i=0;j->undo && i<j->undo->count;i++)remaining+=!j->undo->entries[i].applied;
+        if(!remaining) {
+            int e=undo_pop(&j->fs);
+            if(e) { j->undo_error=e;j->fs.unlink(j->fs.ctx,FM_UNDO_FILE); }
+        }
+        else if(remaining<j->undo->count) {
+            struct fm_undo_log pending={.kind=j->undo->kind,.count=remaining,.flags=j->undo->flags};
+            pending.entries=calloc(remaining,sizeof(*pending.entries));int e=pending.entries?0:-ENOMEM;
+            for(unsigned i=0,at=0;!e && i<j->undo->count;i++)if(!j->undo->entries[i].applied)pending.entries[at++]=j->undo->entries[i];
+            if(!e)e=undo_replace_top(&j->fs,&pending);
+            fm_undo_free(&pending);
+            if(e) { j->undo_error=e;j->fs.unlink(j->fs.ctx,FM_UNDO_FILE); }
+        }
+        return;
+    }
     if (!j->completed) return;
     /* A replacement/merge, partial tree, kept source or permanent delete has
      * no safe inverse, and earlier levels may name what it replaced: the
@@ -386,6 +499,7 @@ static void undo_publish(struct fm_job *j)
 }
 static void undo_finish(struct fm_job *j)
 {
+    undo_copy_abort(j);
     undo_publish(j);
     undo_unlock(j);
 }
@@ -438,7 +552,11 @@ static int undo_start_locked(struct fm_job *j,const struct fm_vfs *fs)
         }
         if (e) fm_job_destroy(j);
     }
-    if (!e) j->undoing=1;
+    if (!e) {
+        j->undo=malloc(sizeof(*j->undo));
+        if (!j->undo) { e=-ENOMEM; fm_job_destroy(j); }
+        else { *j->undo=log; memset(&log,0,sizeof(log)); j->undoing=1; j->record_undo=1; }
+    }
     free(paths); fm_undo_free(&log); return e;
 }
 
@@ -676,7 +794,7 @@ int fm_link_selection(struct fm_model *m,char *const *paths,unsigned count)
 /* Registry requests use the Win32 service's existing records verbatim. */
 static int op_reg_error(uint32_t e)
 { switch(e) { case 0:return 0; case 2:case 3:case 259:return -ENOENT; case 5:return -EACCES; case 8:return -ENOMEM; case 234:return -EOVERFLOW; case 1062:return -EPIPE; default:return -EINVAL; } }
-static int op_reg_typed(unsigned type,unsigned op,uint32_t key,const char *path,const char *name,unsigned index,const uint8_t *data,unsigned bytes,struct w32r_reply **out)
+static int op_reg_access(unsigned type,uint32_t access,unsigned op,uint32_t key,const char *path,const char *name,unsigned index,const uint8_t *data,unsigned bytes,struct w32r_reply **out)
 {
     if (!fm_registry_exchange) return -ENOSYS;
     size_t a=strlen(path?path:"")+1,b=strlen(name?name:"")+1;
@@ -684,7 +802,7 @@ static int op_reg_typed(unsigned type,unsigned op,uint32_t key,const char *path,
     unsigned size=(unsigned)(sizeof(struct w32r_request)+a+b+bytes);
     uint8_t *wire=calloc(1,size); struct w32r_reply *reply=malloc(W32R_MAX);
     if (!wire || !reply) { free(wire); free(reply); return -ENOMEM; }
-    struct w32r_request request={.version=W32R_VERSION,.op=op,.key=key,.access=op==W32R_CREATE?0x2001fu:0x20019u,.index=index,.type=op==W32R_SET?type:0,.path_bytes=(uint32_t)a,.name_bytes=(uint32_t)b,.data_bytes=bytes};
+    struct w32r_request request={.version=W32R_VERSION,.op=op,.key=key,.access=access,.index=index,.type=op==W32R_SET?type:0,.path_bytes=(uint32_t)a,.name_bytes=(uint32_t)b,.data_bytes=bytes};
     memcpy(wire,&request,sizeof(request)); memcpy(wire+sizeof(request),path?path:"",a); memcpy(wire+sizeof(request)+a,name?name:"",b);
     if (bytes) memcpy(wire+sizeof(request)+a+b,data,bytes);
     uint32_t used=0,error=fm_registry_exchange(wire,size,reply,W32R_MAX,&used); free(wire);
@@ -695,6 +813,8 @@ static int op_reg_typed(unsigned type,unsigned op,uint32_t key,const char *path,
     if (e) free(reply); else *out=reply;
     return e;
 }
+static int op_reg_typed(unsigned type,unsigned op,uint32_t key,const char *path,const char *name,unsigned index,const uint8_t *data,unsigned bytes,struct w32r_reply **out)
+{ return op_reg_access(type,op==W32R_CREATE?0x2001fu:0x20019u,op,key,path,name,index,data,bytes,out); }
 static int op_reg(unsigned op,uint32_t key,const char *path,const char *name,unsigned index,const uint8_t *data,unsigned bytes,struct w32r_reply **out)
 { return op_reg_typed(1,op,key,path,name,index,data,bytes,out); }
 static void op_reg_close(uint32_t key)
@@ -716,9 +836,9 @@ int fm_registry_root_get(uint32_t root,const char *key,const char *name,char *ou
 /* Expand only command values, in the launching process, never in w32srv.
  * Escape literal percentages so environment values cannot inject %1/%*.
  * The normal command parser still owns placeholder substitution and quotes. */
-static int op_command_get(const char *key,char *out,unsigned cap)
+static int op_command_root_get(uint32_t root,const char *key,char *out,unsigned cap)
 {
-    unsigned type=0; int e=op_registry_string(W32R_HKCR,key,"",out,cap,&type);
+    unsigned type=0; int e=op_registry_string(root,key,"",out,cap,&type);
     if (e || type!=2) return e;
     char *input=strdup(out); if (!input) return -ENOMEM;
     extern char **environ;
@@ -747,6 +867,8 @@ static int op_command_get(const char *key,char *out,unsigned cap)
     if (!e) out[at]=0;
     free(input); return e;
 }
+static int op_command_get(const char *key,char *out,unsigned cap)
+{ return op_command_root_get(W32R_HKCR,key,out,cap); }
 static int op_registry_set(unsigned type,uint32_t root,const char *key,const char *name,const char *value)
 {
     /* Native UI commands are UTF-8; encode into the same UTF-16LE REG_SZ
@@ -799,6 +921,8 @@ static int op_extension(const char *path,char out[64])
 void fm_registered_types(struct fm_entry *entries,unsigned count)
 {
     if (!fm_registry_exchange) return;
+    /* An explicit folder scan/Refresh observes external association edits. */
+    if(du_file_icons_invalidate)du_file_icons_invalidate();
     struct type_name { char extension[64],label[80]; };
     struct type_name *cache=calloc(128,sizeof(*cache)); if (!cache) return;
     unsigned used=0;
@@ -932,6 +1056,27 @@ int fm_association(const char *path,const char *verb,struct desk_launch_record *
         strcpy(command,"\"/Programs/ciuknote\" \"%1\"");
     return fm_command_record(command,path,r);
 }
+int fm_association_uses_dde(const char *path,const char *verb)
+{
+    char ext[64],cls[260],key[400],action[64],command[1024];
+    int e=op_extension(path,ext);if(e)return e;
+    e=fm_registry_get(ext,"",cls,sizeof(cls));if(e)return e;
+    if(!cls[0] || strchr(cls,'\\') || strchr(cls,'/'))return -EINVAL;
+    if(!verb || !*verb) {
+        snprintf(key,sizeof(key),"%s\\shell",cls);e=fm_registry_get(key,"",action,sizeof(action));
+        if(e==-ENOENT || (!e && !action[0])) {
+            strcpy(action,"open");snprintf(key,sizeof(key),"%s\\shell\\open\\command",cls);
+            e=op_command_get(key,command,sizeof(command));
+            if(e==-ENOENT) { snprintf(key,sizeof(key),"%s\\shell",cls);e=fm_registry_enum(key,0,action,sizeof(action)); }
+        }
+        if(e && e!=-ENOENT)return e;
+        verb=action;
+    }
+    if(!*verb || strchr(verb,'\\') || strchr(verb,'/'))return -EINVAL;
+    snprintf(key,sizeof(key),"%s\\shell\\%s\\ddeexec",cls,verb);
+    e=fm_registry_get(key,"",command,sizeof(command));
+    return e==-ENOENT ? 0 : e ? e : command[0]!=0;
+}
 static int op_pif(const struct fm_vfs *fs,const char *path,struct desk_launch_record *r)
 {
     uint8_t *p; unsigned n; int e=op_read(fs,path,&p,DESK_LINK_BYTES,&n); if (e) return e;
@@ -1032,6 +1177,13 @@ int fm_launch_resolve_ex(const struct fm_vfs *fs,const char *path,const char *ve
                 snprintf(r->arguments,sizeof(r->arguments),"\"%s\"",current); e=0;
             }
             if (e) break;
+            int dde=fm_association_uses_dde(current,verb);
+            if(dde>0) {
+                if(strchr(current,'"') || (verb && strchr(verb,'"'))) { e=-EINVAL;break; }
+                strcpy(r->target,"/System/Win32/assocopen.exe");
+                int n=snprintf(r->arguments,sizeof(r->arguments),"\"%s\" \"%s\"",current,verb?verb:"");
+                if(n<0 || (unsigned)n>=sizeof(r->arguments)) { e=-E2BIG;break; }
+            } else if(dde<0 && dde!=-ENOENT && dde!=-ENOSYS && dde!=-EPIPE) { e=dde;break; }
         }
         if (arguments[0]) {
             size_t a=strlen(r->arguments),b=strlen(arguments);
@@ -1083,12 +1235,22 @@ int fm_filetype_get(struct fm_filetype *t)
     e=fm_registry_get(t->progid,"",t->description,sizeof(t->description)); if (e && e!=-ENOENT) return e;
     snprintf(key,sizeof(key),"%s\\DefaultIcon",t->progid);
     e=fm_registry_get(key,"",t->icon,sizeof(t->icon)); if (e && e!=-ENOENT) return e;
+    char override[260];snprintf(key,sizeof(key),"%s\\DefaultIcon",t->extension);
+    e=fm_registry_get(key,"",override,sizeof(override));if(e && e!=-ENOENT)return e;
+    if(!e && override[0])strcpy(t->icon,override);
     snprintf(key,sizeof(key),"%s\\shell",t->progid);
     e=fm_registry_get(key,"",t->verb,sizeof(t->verb)); if (e && e!=-ENOENT) return e;
     static const char *const verbs[]={"open","edit","print"};
     for (unsigned i=0;i<3;i++) {
         t->commands[i][0]=0; t->command_types[i]=0; snprintf(key,sizeof(key),"%s\\shell\\%s\\command",t->progid,verbs[i]);
         e=op_registry_string(W32R_HKCR,key,"",t->commands[i],sizeof(t->commands[i]),&t->command_types[i]); if (e && e!=-ENOENT) return e;
+        char *fields[]={t->dde[i].command,t->dde[i].application,t->dde[i].topic,t->dde[i].ifexec};
+        unsigned caps[]={sizeof(t->dde[i].command),sizeof(t->dde[i].application),sizeof(t->dde[i].topic),sizeof(t->dde[i].ifexec)};
+        const char *suffixes[]={"","\\application","\\topic","\\ifexec"};
+        for(unsigned k=0;k<4;k++) {
+            fields[k][0]=0;snprintf(key,sizeof(key),"%s\\shell\\%s\\ddeexec%s",t->progid,verbs[i],suffixes[k]);
+            e=fm_registry_get(key,"",fields[k],caps[k]);if(e && e!=-ENOENT)return e;
+        }
     }
     struct w32r_reply *r=NULL; e=op_reg(W32R_OPEN,W32R_HKCR,t->progid,"",0,NULL,0,&r);
     if (e) return e;
@@ -1101,12 +1263,23 @@ int fm_filetype_set(const struct fm_filetype *t)
 {
     if (t->extension[0]!='.' || !t->extension[1] || strchr(t->extension,'\\') || strchr(t->extension,'/') ||
         !t->progid[0] || strchr(t->progid,'\\') || strchr(t->progid,'/') || !t->verb[0] || strchr(t->verb,'\\') || strchr(t->verb,'/')) return -EINVAL;
-    char key[400]; int e=fm_registry_set(t->progid,"",t->description);
-    snprintf(key,sizeof(key),"%s\\DefaultIcon",t->progid); if (!e) e=fm_registry_set(key,"",t->icon);
+    char key[400],override[260];snprintf(key,sizeof(key),"%s\\DefaultIcon",t->extension);
+    int exists=fm_registry_get(key,"",override,sizeof(override));
+    if(exists && exists!=-ENOENT)return exists;
+    int own=!exists && override[0];
+    int e=fm_registry_set(t->progid,"",t->description);
+    snprintf(key,sizeof(key),"%s\\DefaultIcon",own?t->extension:t->progid);
+    if(!e)e=fm_registry_set(key,"",t->icon);
     snprintf(key,sizeof(key),"%s\\shell",t->progid); if (!e) e=fm_registry_set(key,"",t->verb);
     static const char *const verbs[]={"open","edit","print"};
     for (unsigned i=0;i<3 && !e;i++) {
         snprintf(key,sizeof(key),"%s\\shell\\%s\\command",t->progid,verbs[i]); e=op_registry_set(t->command_types[i]==2?2:1,W32R_HKCR,key,"",t->commands[i]);
+        const char *fields[]={t->dde[i].command,t->dde[i].application,t->dde[i].topic,t->dde[i].ifexec};
+        const char *suffixes[]={"","\\application","\\topic","\\ifexec"};
+        for(unsigned k=0;k<4 && !e;k++) {
+            snprintf(key,sizeof(key),"%s\\shell\\%s\\ddeexec%s",t->progid,verbs[i],suffixes[k]);
+            e=fm_registry_set(key,"",fields[k]);
+        }
     }
     struct w32r_reply *r=NULL;
     if (!e) e=op_reg(W32R_CREATE,W32R_HKCR,t->progid,"",0,NULL,0,&r);
@@ -1115,6 +1288,20 @@ int fm_filetype_set(const struct fm_filetype *t)
         e=op_reg_typed(3,W32R_SET,handle,"","EditFlags",0,flags,4,&r); free(r); op_reg_close(handle);
     }
     if (!e) e=fm_registry_set(t->extension,"",t->progid);
+    if(!e && du_file_icons_invalidate)du_file_icons_invalidate();
+    return e;
+}
+int fm_filetype_remove(const char *extension)
+{
+    if (!extension || extension[0]!='.' || !extension[1] || strlen(extension)>=64 ||
+        strchr(extension,'\\') || strchr(extension,'/')) return -EINVAL;
+    struct w32r_reply *r=NULL;
+    int e=op_reg_access(1,0x2001fu,W32R_OPEN,W32R_HKCR,extension,"",0,NULL,0,&r);
+    if (e) return e;
+    uint32_t handle=r->key; free(r); r=NULL;
+    e=op_reg(W32R_DELETE_VALUE,handle,"","",0,NULL,0,&r);
+    free(r); op_reg_close(handle);
+    if(!e && du_file_icons_invalidate)du_file_icons_invalidate();
     return e;
 }
 
@@ -1149,6 +1336,7 @@ int fm_launch_arguments(char *text,char **argv,unsigned cap)
 int fm_shell_selection_write(const struct fm_vfs *fs,char *const *paths,unsigned count,char out[FM_PATH])
 {
     static unsigned serial;
+    out[0]=0; /* Only a completed exclusive creation transfers ownership. */
     if (!count || count>FM_ENTRIES) return -EINVAL;
     unsigned size=12;
     for (unsigned i=0;i<count;i++) {
@@ -1166,7 +1354,7 @@ int fm_shell_selection_write(const struct fm_vfs *fs,char *const *paths,unsigned
             snprintf(out,FM_PATH,"/system/settings/selection-%u.dat",id); e=fm_write_new(fs,out,data,size);
         }
     }
-    free(data); return e;
+    free(data); if(e)out[0]=0; return e;
 }
 int fm_shell_selection_read(const struct fm_vfs *fs,const char *path,char ***out,unsigned *count)
 {
@@ -1208,3 +1396,5 @@ int fm_launch_record_resolve_ex(const struct fm_vfs *fs,struct desk_launch_recor
     if(!e)*record=*next;
     free(next);return e;
 }
+
+#include "sendto.inc"

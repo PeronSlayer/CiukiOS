@@ -244,14 +244,29 @@ Fresh Win32 hives register native text, image and audio types through the same
 HKCR entries Windows applications read. Existing hives keep their application
 changes. The old exact `txtfile` default `ciuknote.exe "%1"` resolves to the
 native CiukNote launcher; arbitrary relative or malformed commands are errors.
-The download checkbox stores the shared flag; browser download enforcement,
-extracted .ico icons and shortcut properties remain their subsystem's work.
+The download checkbox stores shared HKCR EditFlags. The browser now reads
+FTA_OpenIsSafe and FTA_AlwaysUnsafe before activating a completed download;
+unknown registrations and registry errors retain confirmation.
 
-The user SendTo folder is `/Documents/SendTo`. Native folder, application and
+The user SendTo folder is `<USERPROFILE>/SendTo` in an authenticated profile
+session, matching Win32 CSIDL_SENDTO, with `/Documents/SendTo` as the historical
+fallback. Native folder, application and
 shortcut destinations work, as do Desktop (shortcut), My Documents and A:.
-Mail Recipient and Briefcase report their absent provider; this repository has
-no mail attachment or Briefcase synchronization service. G18 still owns the
-Win32 SendTo/Recent CSIDL wiring. These two built-in destinations remain gaps.
+Installed `Mail Recipient.lnk` and `Briefcase.lnk` replace those built-in
+provider items and receive the entire selected path list. The built-in Mail
+Recipient uses the registered default mail client: a native compose command
+receives an unsent MIME draft, or its Windows Simple MAPI DLL receives actual
+attachment descriptors through the private PE helper. Briefcase retains real
+source/copy relationships and reconciles them as described below. Missing mail
+clients report an optional-provider error. Shortcut suffixes are hidden
+in the menu; the active profile never enumerates the historical shared folder.
+
+fx-bc fm2 also adds Remove to File Types. It removes only an extension's
+default mapping, keeping its ShellNew values and a ProgID shared with other
+extensions. Editing a different extension starts an independent ProgID and
+does not overwrite the previously loaded type. Next Type skips extensions
+whose association has been removed. The UI rejects oversized extensions and
+commands instead of silently truncating them.
 
 Undo is one shared last-operation journal. Replacements, directory merges,
 permanent deletion, and skipped/kept or partial trees have no inverse; complete
@@ -281,6 +296,78 @@ Cancellation, ambiguity and incomplete searches leave it untouched. Search stays
 on the original volume; NTFS distributed tracking is outside this contract.
 PIF memory/video policy is applied by the program-profile subsystem. Non-ASCII
 ANSI-link code pages remain outside G8.
+
+## fx-bc fm2 round 2 object contracts
+
+Recycle Restore and drag-out now retain each root's complete 280-byte INFO2
+record in the private CIUKUND2 Undo journal. Their inverse moves the item back
+and restores its original path, index, drive, deletion FILETIME and recorded
+size. Legacy CIUKUNDO remains readable. The inverse worker retains its journal
+while it runs; failed, skipped and replacement transfers preserve existing
+data and do not claim a successful inverse.
+
+File Types edits Open/Edit/Print DDE command, application, topic and ifexec
+through shared HKCR. The native resolver launches the private assocopen.exe
+helper, which uses the same Win32 ShellExecute implementation as Windows
+applications. An existing server receives DDE execution before any process
+launch; a new server receives ifexec after bounded discovery. Generic DDEML
+and raw WM_DDE servers execute in the receiving process with local handles.
+Original PROGMAN behavior remains. Default verb lookup uses the registered
+default, Open, then the first registered verb. Native and Win32 file icons
+use extension DefaultIcon overrides before ProgID DefaultIcon, including
+quoted paths, resource indices and %1. Save/Remove/Refresh invalidate the
+native cache while retaining pixels still used by a painting reader.
+
+Briefcase stores a bounded .ciuki-briefcase manifest of relative members,
+original paths and content fingerprints. Status, Update, Update All, Find
+Original, Open Original and Split operate on these relationships. Update
+copies the changed version only when its counterpart is unchanged; both
+changed requires an explicit Use Original or Use Briefcase choice. Missing
+and inaccessible partners remain relationships, and deletion never silently
+propagates. Recursive updates discover new descendants on either side.
+Updating a selected folder covers its existing and newly discovered subtree,
+with path-component boundaries preserving unrelated selections. Unresolved
+descendants retain their status while other eligible descendants update.
+Split removes relationships while preserving both copies. Publication uses
+the existing worker, synced temporary files, destination rechecks and rename.
+The source and destination content fingerprints (including a missing target)
+used for classification remain the expected values through publication;
+later reads only validate them. Already-current pairs revalidate both sides
+before saving that classified baseline. Imports and new descendants retain
+their initial missing-target observation, and failed import metadata saves
+remove only an unchanged published copy.
+An owner-identity lock serializes updates of the same Briefcase. The VFS has
+no conditional rename, so the final check and rename retain the same small
+concurrent-editor window as ordinary file replacements.
+Row actions pass an owned copy of the displayed relationship's relative
+member, original path and file/directory kind to the worker. After acquiring
+the owner lock and reloading the manifest, the worker resolves that identity
+again; a removed or rebound relationship returns EBUSY before discovery,
+copying or metadata publication. A relationship shifted by another window's
+Split still resolves to itself. UI row numbers never identify worker targets.
+Update All deliberately selects all current relationships under the lock.
+Find Original retains the displayed original path; Open Briefcase retains
+the displayed folder. Changing that folder first loads its status sheet.
+
+Mail Recipient resolves HKCU then HKLM Software\\Clients\\Mail. Native
+compose/open commands containing a draft placeholder receive multipart MIME
+with actual base64 bytes, X-Unsent and RFC 2231 UTF-8 filenames. DLLPath-only
+Windows clients receive the private sendmail.exe helper's Simple MAPI
+MAPISendMail invocation with MAPI_DIALOG | MAPI_LOGON_UI and all selected
+file paths. The provider owns composition, logon and transmission. The
+helper bounds and consumes the selection manifest, verifies PE32 descriptor
+layouts, maps native mounted paths to DOS drives, and refuses lossy ANSI
+conversion rather than attaching another file. Cancel, missing provider,
+unsupported API and attachment errors remain distinct. No send is claimed
+merely because the handoff succeeded.
+Draft/selection creators return an empty output on every failure; only a
+completed exclusive creation transfers ownership to the worker. The worker
+cleans that output on subsequent cancellation, provider-route change or
+launch failure. It never unlinks a failed exclusive-create candidate or
+repeats the creator's partial-output cleanup. Recycle policy/INFO2 publication
+also preserves occupied temporary names and tries bounded exclusive alternates.
+
+Research and host evidence: [fx-bc fm2 validation](../validation/fx-bc-fm2.md).
 An exclusive journal file lock serializes recording jobs, rename publication
 and inverse execution across processes. Destroying a cancelled worker releases
 its lock. `files.undo.lck` records the owner's PID and 64-bit process start

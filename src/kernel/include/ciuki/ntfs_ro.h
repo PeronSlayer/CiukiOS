@@ -41,6 +41,10 @@ int ntfs_ro_mount(void *workspace, size_t bytes, ntfs_ro_read_blocks, void *opaq
                   uint32_t sector_size, uint64_t volume_sectors,
                   struct ntfs_ro **out, enum ntfs_ro_reason *reason);
 void ntfs_ro_unmount(struct ntfs_ro *);
+/* Count the allocated bits in the volume's $Bitmap, excluding padding bits.
+ * Serialized like other parser calls; outputs change only on success. */
+int ntfs_ro_space(struct ntfs_ro *, uint32_t *cluster_bytes,
+                  uint64_t *total_clusters, uint64_t *free_clusters);
 int ntfs_ro_root(struct ntfs_ro *, struct ntfs_ro_node *);
 int ntfs_ro_open(struct ntfs_ro *, uint64_t reference, struct ntfs_ro_node *);
 /* Lookup accepts one UTF-8 component (up to 255 UTF-16 units). No ADS or

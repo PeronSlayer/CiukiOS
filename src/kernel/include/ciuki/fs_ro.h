@@ -48,6 +48,10 @@ struct fs_ro_node {
     int32_t status; /* 0 or negative FS_E*: lookup fails with it (see above) */
 };
 struct fs_ro_volume;
+struct fs_ro_space {
+    uint32_t cluster_bytes;
+    uint64_t total_clusters, free_clusters;
+};
 #define FS_RO_STREAM_SYNTAX 1u
 #define FS_RO_DRIVER_COLLATION 2u
 struct fs_ro_ops {
@@ -62,6 +66,7 @@ struct fs_ro_ops {
     int (*metadata)(struct fs_ro_volume *, uint64_t id, struct fs_ro_node *);
     uint32_t (*generation)(struct fs_ro_volume *);
     uint32_t flags; /* FS_RO_* */
+    int (*space)(struct fs_ro_volume *, struct fs_ro_space *);
 };
 struct fs_ro_view;
 struct fs_ro_volume {

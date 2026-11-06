@@ -177,6 +177,7 @@ struct files_app {
     int (*media_load)(unsigned drive);
     int (*media_space)(unsigned drive, struct ciuki_media_space *);
     int (*media_format)(int write, struct ciuki_media_format *);
+    int (*media_format_status)(int cancel, struct ciuki_media_format_status *);
     int (*media_image)(int write, struct ciuki_floppy_image *, void *);
     int (*backup_call)(int, const char *, const char *, const char *, const char *,
                        enum bk_replace, const struct bk_callbacks *, struct bk_result *);

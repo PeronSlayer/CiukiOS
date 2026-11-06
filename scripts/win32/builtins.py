@@ -123,6 +123,10 @@ def build(out=None):
     from scripts.win32 import fixtures
     fixture_source=ROOT/'build/host/win32/image-fixtures'
     hashes=fixtures.build(fixture_source)
+    shutil.copyfile(out/'assocopen.exe',fixture_source/'assocopen.exe')
+    hashes['assocopen.exe']=hashlib.sha256((fixture_source/'assocopen.exe').read_bytes()).hexdigest()
+    shutil.copyfile(out/'sendmail.exe',fixture_source/'sendmail.exe')
+    hashes['sendmail.exe']=hashlib.sha256((fixture_source/'sendmail.exe').read_bytes()).hexdigest()
     # Runtime-selected desktop v3 probe peer; raw production ABI, no imports.
     peer=out/'desktop-v3-peer.obj'
     subprocess.run(['clang',*flags,'-c',str(ROOT/'src/probes/desktop_v3/peer.c'),'-o',str(peer)],check=True)

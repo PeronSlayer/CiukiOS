@@ -24,7 +24,18 @@
 #define FM_COMPUTER ""
 enum fm_type { FM_FILE, FM_DIR, FM_OTHER };
 enum fm_kind { FM_KIND_FOLDER, FM_KIND_TEXT, FM_KIND_APP, FM_KIND_IMAGE, FM_KIND_AUDIO, FM_KIND_SCRIPT, FM_KIND_FILE };
-struct fm_meta { enum fm_type type; uint64_t size, ino; uint32_t dev, mode; int64_t modified; uint32_t exec; uint32_t attributes; uint64_t allocated; int allocated_known; };
+enum { FM_TIME_CREATED = 1u, FM_TIME_ACCESSED = 2u };
+struct fm_meta {
+    enum fm_type type;
+    uint64_t size, ino;
+    uint32_t dev, mode;
+    int64_t modified;
+    uint32_t exec, attributes;
+    uint64_t allocated;
+    int allocated_known;
+    int64_t created, accessed;
+    unsigned time_mask; /* Unknown creation time must not become Unix ctime. */
+};
 /* bin: 0, or index + 1 of the entry's record in fm_model.bin (G2: the Recycle
  * Bin view lists stored items under their stored names; the record has the
  * original name, location and deletion date). */
@@ -60,10 +71,12 @@ struct fm_search_query {
     int recursive, date_from_set, date_to_set, size_mode;
     int64_t date_from, date_to;
     uint64_t size_bytes;
+    unsigned date_kind; /* 0 modified (the historical default), 1 created, 2 accessed */
 };
 struct rb_item;
 struct rb_job;
 struct fm_undo_log;
+struct fm_undo_return;
 struct fm_model {
     struct fm_vfs fs; char path[FM_PATH], history[FM_HISTORY][FM_PATH]; unsigned history_count, history_at;
     struct fm_entry *entries; unsigned count, capacity, active, anchor, sort; int descending;
@@ -124,6 +137,7 @@ struct fm_job {
     struct rb_job *bin;
     /* G8: private transfer bookkeeping; never part of the SDK ABI. */
     struct fm_undo_log *undo;
+    struct fm_undo_return *undo_return;
     char **targets;
     int record_undo, undoing, undo_saved, undo_unsafe, undo_error, undo_locked;
     unsigned undo_skips, undo_kept, undo_folders;
@@ -257,7 +271,7 @@ struct rb_policy {
     unsigned percent;                  /* maximum size, percent of the drive (global) */
     int drive_nuke[26]; unsigned drive_percent[26];
 };
-enum rb_mode { RB_NONE, RB_RECYCLE, RB_PURGE, RB_RESTORE };
+enum rb_mode { RB_NONE, RB_RECYCLE, RB_PURGE, RB_RESTORE, RB_EXPORT };
 enum { RB_REFUSE_NONE, RB_REFUSE_LARGE, RB_REFUSE_LONG, RB_REFUSE_UNKNOWN };
 /* Delete flags. */
 enum { RB_PERMANENT = 1 };
@@ -282,6 +296,8 @@ extern uint64_t (*rb_capacity_hook)(char drive);
 uint64_t rb_capacity(char drive);
 uint64_t rb_limit(const struct rb_policy *, char drive);
 int rb_dir(char drive, char out[RB_DIRLEN]);
+/* A non-metadata item directly inside a fixed drive's RECYCLED folder. */
+int rb_stored_path(const char *);
 /* Desktop startup worker: recover only locks with a proven dead owner. */
 int rb_session_start(const struct fm_vfs *);
 const struct rb_item *rb_entry_item(const struct fm_model *, const struct fm_entry *);

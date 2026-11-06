@@ -103,12 +103,61 @@ static void review_frame(struct du_ui *u,const char *label,void *ctx)
     snprintf(path,sizeof(path),"%s/g29-%s.size",(const char *)ctx,name);
     f=fopen(path,"w"); assert(f); fprintf(f,"%d %d",u->canvas.width,u->canvas.height); fclose(f);
 }
+static int cooperative_format(int write,struct ciuki_media_format *r)
+{
+    if (!write) return disk_test_format(0,r);
+    __atomic_store_n(&entered,1,__ATOMIC_RELEASE);
+    while (!__atomic_load_n(&released,__ATOMIC_ACQUIRE)) { struct timespec t={.tv_nsec=1000000}; nanosleep(&t,NULL); }
+    return -ECANCELED;
+}
+static int cooperative_status(int cancel,struct ciuki_media_format_status *r)
+{
+    assert(pthread_equal(pthread_self(),disk_test_main));
+    assert(r->drive==4 && r->generation==17 && r->size==sizeof(*r));
+    r->state=cancel ? CIUKI_FORMAT_CANCEL_REQUESTED : CIUKI_FORMAT_RUNNING;
+    r->phase=CIUKI_FORMAT_PHASE_SCAN; r->completed=1024; r->total=4096;
+    if (cancel) __atomic_store_n(&released,1,__ATOMIC_RELEASE);
+    return 0;
+}
+static void format_progress_tests(const char *frames)
+{
+    for (int close=0;close<2;close++) {
+        fake_image_tree(); fake_create("/mnt/e",FM_DIR);
+        disk_test_app=calloc(1,sizeof(*disk_test_app)); disk_test_ui=calloc(1,sizeof(*disk_test_ui));
+        uint32_t *pixels=calloc(560*400,4); assert(disk_test_app && disk_test_ui && pixels);
+        struct files_app *a=disk_test_app; struct du_ui *u=disk_test_ui;
+        du_init(u,pixels,560,400); a->close=did_close; a->close_declined=did_decline;
+        a->media_format=cooperative_format; a->media_format_status=cooperative_status;
+        a->media.type[4]=CIUKI_MEDIA_USB; a->media.generation[4]=17;
+        assert(!files_setup(a,u,&fake_vfs,"/Documents")); disk_test_settle();
+        assert(!files_disk_open(a,4,1)); disk_test_settle();
+        du_set_text(&u->dialog.items[8],"GAMES"); entered=released=0;
+        disk_test_accept(0); disk_test_accept(0); wait_entered();
+        u->service(u,a);
+        assert(du_dialog_id(u)==215 && !u->dialog.items[0].disabled && u->dialog.progress==250 && u->dialog.progress_total==1000);
+        assert(strstr(u->dialog.text,"Checking disk surface") && strstr(u->dialog.text,"1024 of 4096 sectors"));
+        if (!close) disk_test_frame(frames ? review_frame : NULL,"format sector progress",(void *)frames);
+        int before=closed,declines=declined;
+        if (close) assert(!files_close_request(a) && a->close_pending && declined==declines);
+        else disk_test_press(DU_KEY_ESC);
+        disk_test_settle();
+        if (close) assert(closed==before+1);
+        else {
+            assert(du_dialog_id(u)==219 && strstr(u->dialog.text,"Format cancelled") && !strstr(u->dialog.text,"Format complete"));
+            disk_test_frame(frames ? review_frame : NULL,"format cancelled",(void *)frames);
+        }
+        files_destroy(a); du_release(u); free(pixels); free(a); free(u); fake_assert_clean();
+        disk_test_app=NULL; disk_test_ui=NULL;
+    }
+    puts("PASS fx-bc fm2 Format UI: sector progress, Cancel and close wait for cooperative worker completion, cancelled summary");
+}
 int main(int argc,char **argv)
 {
     assert(argc<=2);
     disk_ui_scenario(argc==2 ? review_frame : NULL,argc==2 ? argv[1] : NULL);
     maintenance_ui_scenario(argc==2 ? review_frame : NULL,argc==2 ? argv[1] : NULL);
     lifetimes();
+    format_progress_tests(argc==2 ? argv[1] : NULL);
     copy_disk_scenario(argc==2 ? review_frame : NULL,argc==2 ? argv[1] : NULL);
     backup_ui_scenario(argc==2 ? review_frame : NULL,argc==2 ? argv[1] : NULL);
     blank_ui_scenario(argc==2 ? review_frame : NULL,argc==2 ? argv[1] : NULL);

@@ -86,6 +86,69 @@ _Static_assert(sizeof(struct ciuki_joystick_identity)==56, "joystick identity AB
  * nonzero boot session; stale saved locators never select a replacement.
  * Zero tuple uses the desktop default; CIUKI_JOY_DISABLED explicitly disables. */
 
+/* Dial-Up PPP over an existing exclusive read/write COM description.
+ * INPUT/OUTPUT carry framed serial bytes; IPv4 belongs to the native stack.
+ * START returns a nonzero generation token. Every later request must supply
+ * that token and the same retained COM description. No password in STATUS. */
+#define CIUKI_PPP_VERSION 1u
+#define CIUKI_PPP_CHUNK 1024u
+#define COM_PPP_START  0x434f0201u
+#define COM_PPP_INPUT  0x434f0202u
+#define COM_PPP_OUTPUT 0x434f0203u
+#define COM_PPP_STATUS 0x434f0204u
+#define COM_PPP_STOP   0x434f0205u
+#define CIUKI_PPP_DEFAULT_ROUTE 1u
+#define CIUKI_PPP_PEER_DNS 2u
+#define CIUKI_PPP_VJ 4u
+#define CIUKI_PPP_AUTH_PAP 1u
+#define CIUKI_PPP_AUTH_CHAP 2u
+#define CIUKI_PPP_AUTH_MSCHAP 4u
+#define CIUKI_PPP_AUTH_MSCHAP2 8u
+#define CIUKI_PPP_IDLE 0u
+#define CIUKI_PPP_CONNECTING 1u
+#define CIUKI_PPP_CONNECTED 2u
+#define CIUKI_PPP_CLOSING 3u
+#define CIUKI_PPP_FAILED 4u
+#pragma pack(push, 4)
+struct ciuki_ppp_config {
+    uint32_t version;
+    uint32_t size;
+    uint32_t token;
+    uint32_t flags;
+    uint32_t authentication;
+    uint32_t address;
+    uint32_t dns[2];
+    char username[64];
+    char password[64];
+    uint32_t reserved[2];
+};
+struct ciuki_ppp_status {
+    uint32_t version;
+    uint32_t size;
+    uint32_t token;
+    uint32_t state;
+    uint32_t phase;
+    int32_t error;
+    uint32_t address;
+    uint32_t peer;
+    uint32_t dns[2];
+    uint64_t received;
+    uint64_t transmitted;
+    uint32_t dropped;
+    uint32_t reserved;
+};
+struct ciuki_ppp_data {
+    uint32_t version;
+    uint32_t size;
+    uint32_t token;
+    uint32_t length;
+    uint8_t data[CIUKI_PPP_CHUNK];
+};
+#pragma pack(pop)
+_Static_assert(sizeof(struct ciuki_ppp_config)==168, "PPP configuration ABI");
+_Static_assert(sizeof(struct ciuki_ppp_status)==64, "PPP status ABI");
+_Static_assert(sizeof(struct ciuki_ppp_data)==1040, "PPP serial data ABI");
+
 /* f1-111: independent COM v1 records, all fields fixed-width. */
 #define CIUKI_COM_VERSION 1u
 #define CIUKI_COM_MAX 8u
@@ -1485,9 +1548,13 @@ _Static_assert(sizeof(struct ciuki_media_label) == 32, "media label ABI");
 #define CIUKI_FORMAT_LOW_LEVEL 4u /* floppy only; FORMAT TRACK, then FAT surface check */
 #define MEDIA_FLOPPY_READ 0x4d1cu
 #define MEDIA_FLOPPY_WRITE 0x4d1du
+#define CIUKI_FLOPPY_COMPARE 1u
 /* Entire diskette snapshot; bytes=sectors*512, <=2880 KiB. Kernel takes
  * exclusive ownership for each call. WRITE requires an exact capacity match,
- * and flushes and reads back every sector. buffer is a copied user address. */
+ * and flushes and reads back every sector. buffer is a copied user address.
+ * WRITE with CIUKI_FLOPPY_COMPARE places an equally sized original snapshot
+ * after the replacement image. Under exclusive ownership the kernel compares
+ * every original byte before writing; a mismatch returns EAGAIN unchanged. */
 struct ciuki_floppy_image {
     uint32_t version;
     uint32_t size;
@@ -1513,6 +1580,36 @@ struct ciuki_media_format {
     uint32_t reserved;
 };
 _Static_assert(sizeof(struct ciuki_media_format) == 52, "media format ABI");
+/* fx-bc fm2: copied status and cooperative cancel for removable formatting.
+ * CANCEL needs Format's authority. Generation identifies the physical medium.
+ * Progress is per phase; error is a positive errno. COMMITTING cannot cancel. */
+#define MEDIA_GET_FORMAT_STATUS 0x4d23u
+#define MEDIA_CANCEL_FORMAT 0x4d24u
+#define CIUKI_FORMAT_IDLE 0u
+#define CIUKI_FORMAT_RUNNING 1u
+#define CIUKI_FORMAT_COMMITTING 2u
+#define CIUKI_FORMAT_DONE 3u
+#define CIUKI_FORMAT_CANCELLED 4u
+#define CIUKI_FORMAT_FAILED 5u
+#define CIUKI_FORMAT_CANCEL_REQUESTED 6u
+#define CIUKI_FORMAT_PHASE_NONE 0u
+#define CIUKI_FORMAT_PHASE_TRACKS 1u
+#define CIUKI_FORMAT_PHASE_SCAN 2u
+#define CIUKI_FORMAT_PHASE_METADATA 3u
+#define CIUKI_FORMAT_PHASE_COMMIT 4u
+struct ciuki_media_format_status {
+    uint32_t version;
+    uint32_t size;
+    uint32_t drive;
+    uint32_t generation;
+    uint32_t state;
+    uint32_t phase;
+    uint64_t completed;
+    uint64_t total;
+    uint32_t error;
+    uint32_t reserved;
+};
+_Static_assert(sizeof(struct ciuki_media_format_status) == 48, "media format status ABI");
 /* G29b: bounded defragmentation, one whole-file publication per STEP.
  * Sequence changes by another writer return EAGAIN; analyze and restart.
  * Map cells aggregate bits over ceil(clusters/128) ranges, never exact

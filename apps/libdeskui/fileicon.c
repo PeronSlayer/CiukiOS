@@ -63,6 +63,7 @@
 
 #include "iconpng.inc"
 
+int (*du_file_icon_registry)(const char *, const char *, char *, unsigned);
 static char root[DU_FILE_ICON_PATH];   /* host harnesses: every POSIX path lives under this prefix */
 
 int du_file_icons_root(const char *prefix)
@@ -269,7 +270,7 @@ int du_file_icon_candidate(const char *name, int directory)
     /* Extensionless /Programs entries are native executables. The resolver
      * validates their location and uses the same program:<name> Tango mapping
      * as the Start menu. Other extensionless files are harmless cache misses. */
-    return !*ext || ext_in(ext, own_types) || ext_in(ext, link_types) || !strcasecmp(ext, "pif") || !strcasecmp(ext, "url");
+    return du_file_icon_registry || !*ext || ext_in(ext, own_types) || ext_in(ext, link_types) || !strcasecmp(ext, "pif") || !strcasecmp(ext, "url");
 }
 
 /* /, or /mnt/<letter>: a medium's root, where AUTORUN.INF lives. */
@@ -447,6 +448,23 @@ static int resolve(const char *path, int directory, struct du_icon_source *out, 
         return 0;
     }
     set_fallback(out, du_icon_file(name, 0, 0));
+    if (du_file_icon_registry && *ext) {
+        char key[400], cls[260], icon[DU_FILE_ICON_PATH];
+        int32_t index = 0;int found=0;
+        if(snprintf(key,sizeof(key),".%s\\DefaultIcon",ext)<(int)sizeof(key) &&
+            !du_file_icon_registry(key,"",icon,sizeof(icon)) && icon[0])found=1;
+        if(!found && snprintf(key,sizeof(key),".%s",ext)<(int)sizeof(key) &&
+            !du_file_icon_registry(key,"",cls,sizeof(cls)) && cls[0] &&
+            !strchr(cls,'\\') && !strchr(cls,'/')) {
+            snprintf(key,sizeof(key),"%s\\DefaultIcon",cls);
+            found=!du_file_icon_registry(key,"",icon,sizeof(icon)) && icon[0];
+        }
+        if(found) {
+            iconx_location_split(icon,&index);
+            if(!strcmp(icon,"%1"))return set_own(out,path,folder,index);
+            return set_own(out,icon,folder,index);
+        }
+    }
     return 0;
 }
 
@@ -701,6 +719,19 @@ void du_file_icons_stop(void)
     for (unsigned k = 0; k < C.count; k++) entry_free(C.entries[k]);
     C.count = 0; C.head = C.tail = NULL;
     pthread_mutex_unlock(&C.lock);
+}
+
+void du_file_icons_invalidate(void)
+{
+    pthread_mutex_lock(&C.lock);
+    uint64_t now=now_ns();
+    for(unsigned k=0;k<C.count;k++) {
+        C.entries[k]->dead=1;C.entries[k]->used=now;
+    }
+    C.generation++;
+    void (*wake)(void *)=C.wake;void *ctx=C.wake_ctx;
+    pthread_mutex_unlock(&C.lock);
+    if(wake)wake(ctx);
 }
 
 unsigned du_file_icons_generation(void)

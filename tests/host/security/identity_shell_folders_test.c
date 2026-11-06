@@ -32,7 +32,8 @@ static int p_list(void *c, const char *path, unsigned flags, fm_emit emit, void 
 static int p_stat(void *c, const char *path, struct fm_meta *m)
 {
     (void)c; struct stat s; if (stat(path, &s)) return -errno;
-    *m = (struct fm_meta){S_ISDIR(s.st_mode) ? FM_DIR : FM_FILE, (uint64_t)s.st_size, (uint64_t)s.st_ino, 0, 0, s.st_mtime, 0, 0, 0, 0};
+    *m = (struct fm_meta){.type=S_ISDIR(s.st_mode) ? FM_DIR : FM_FILE,
+        .size=(uint64_t)s.st_size, .ino=(uint64_t)s.st_ino, .modified=s.st_mtime};
     return 0;
 }
 static int p_mkdir(void *c, const char *p) { (void)c; return mkdir(p, 0700) ? -errno : 0; }

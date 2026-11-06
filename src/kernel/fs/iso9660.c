@@ -431,5 +431,14 @@ static int mount_iso(struct fs_ro_volume *v)
     return 0;
 }
 static void unmount_iso(struct fs_ro_volume *v) { fs_free(v->state); v->state = 0; }
+static int iso_space(struct fs_ro_volume *v, struct fs_ro_space *out)
+{
+    struct iso_state *s=v->state;
+    /* ISO 9660 has no writable free-space allocator. Its declared logical
+     * volume size, bounded by the readable medium, is all used space. */
+    *out=(struct fs_ro_space){.cluster_bytes=ISO_BLOCK,
+        .total_clusters=s->blocks-v->start,.free_clusters=0};
+    return 0;
+}
 const struct fs_ro_ops iso9660_ops = { "iso9660", probe, mount_iso, unmount_iso,
-    root_node, lookup, readdir, read_file, metadata, generation, 0 };
+    root_node, lookup, readdir, read_file, metadata, generation, 0, iso_space };

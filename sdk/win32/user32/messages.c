@@ -87,6 +87,8 @@ LRESULT u32_invoke(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   struct u32_window *w = u32_window(h);
   if (!w)
     return 0;
+  LRESULT dde_result;
+  if(m==WM_COPYDATA && u32_dde_raw_message(h,wp,lp,&dde_result))return dde_result;
   if (m == U32_DESTROY) {
     /* Private, system-range message: an application cannot forge it. */
     if (!w->destroy_request)

@@ -68,6 +68,11 @@ static int temporaries(const char *directory)
     while((e=readdir(dir)))if(!strncmp(e->d_name,".netsurf-",9))count++;
     assert(!closedir(dir));return count;
 }
+static int confirm_on_worker(const char *path)
+{
+    assert(!pthread_equal(pthread_self(),ui_thread));
+    assert(!access(path,F_OK));return 0;
+}
 int main(int argc,char **argv)
 {
     assert(argc==2);ui_thread=pthread_self();
@@ -113,6 +118,9 @@ int main(int argc,char **argv)
         struct timespec delay={.tv_nsec=1000000};nanosleep(&delay,NULL);
     }
     assert(!temporaries(argv[1]) && access(destination,F_OK));
+    begin(&s,argv[1]);assert(!ciuki_download_complete(&s));
+    t=ciuki_download_task_start_checked(&s,destination,confirm_on_worker);assert(t);
+    assert(!take(t,&s) && !s.confirm_open && !unlink(destination));
     puts("PASS worker: bounded ownership, create failure, copy/flush progress, cancellation during read/fsync, empty flush, duplicate retry/hash readback, nonblocking abandonment/cleanup");
     return 0;
 }

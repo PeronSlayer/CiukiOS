@@ -1,0 +1,41 @@
+--- a/src/netif/ppp/chap_ms.c
++++ b/src/netif/ppp/chap_ms.c
+@@ -683,7 +683,10 @@
+ 
+     /* Convert to ASCII hex string. */
+     for (i = 0; i < LWIP_MAX((MS_AUTH_RESPONSE_LENGTH / 2), (int)sizeof(Digest)); i++)
+-	sprintf((char *)&authResponse[i * 2], "%02X", Digest[i]);
++	{ static const char hex[]="0123456789ABCDEF";
++          authResponse[i*2]=(u_char)hex[Digest[i]>>4];
++          authResponse[i*2+1]=(u_char)hex[Digest[i]&15]; }
++    authResponse[MS_AUTH_RESPONSE_LENGTH]=0;
+ }
+ 
+ 
+@@ -872,7 +875,7 @@
+  */
+ static void ChapMS2(ppp_pcb *pcb, const u_char *rchallenge, const u_char *PeerChallenge,
+ 	const char *user, const char *secret, int secret_len, unsigned char *response,
+-	u_char authResponse[], int authenticator) {
++	u_char authResponse[MS_AUTH_RESPONSE_LENGTH+1], int authenticator) {
+     /* ARGSUSED */
+     LWIP_UNUSED_ARG(authenticator);
+ #if !MPPE_SUPPORT
+--- a/src/netif/ppp/utils.c
++++ b/src/netif/ppp/utils.c
+@@ -88,12 +88,9 @@
+     size_t ret = strlen(src);
+ 
+     if (len != 0) {
+-	if (ret < len)
+-	    strcpy(dest, src);
+-	else {
+-	    strncpy(dest, src, len - 1);
+-	    dest[len-1] = 0;
+-	}
++        size_t copied=ret<len?ret:len-1;
++        memcpy(dest,src,copied);
++        dest[copied]=0;
+     }
+     return ret;
+ }

@@ -118,6 +118,7 @@ class NtfsReadOnly(unittest.TestCase):
             "list":[C.c_void_p,C.POINTER(Node),EMIT,C.c_void_p],
             "pread":[C.c_void_p,C.POINTER(Node),C.c_uint64,C.c_void_p,C.c_size_t,C.POINTER(C.c_size_t)],
             "unmount":[C.c_void_p],
+            "space":[C.c_void_p,C.POINTER(C.c_uint32),C.POINTER(C.c_uint64),C.POINTER(C.c_uint64)],
         }.items(): getattr(cls.lib,"ntfs_ro_"+name).argtypes=args
 
     def volume(self,kind,**args):
@@ -165,6 +166,23 @@ class NtfsReadOnly(unittest.TestCase):
         self.assertEqual(self.lib.ntfs_ro_open(v.v,a.reference^(1<<48),C.byref(n)),-5)
 
     def test_large_index_allocation_bitmap_and_mft_growth(self): self.verify_fixture("large")
+    def test_volume_free_space_matches_independent_bitmap(self):
+        for kind in ("clean", "large", "fragmented", "negative"):
+            if kind not in self.fixtures:
+                continue
+            with self.subTest(kind=kind):
+                v=self.volume(kind)
+                self.assertEqual(v.error,0)
+                cluster=C.c_uint32(); total=C.c_uint64(); free=C.c_uint64()
+                self.assertEqual(self.lib.ntfs_ro_space(v.v,C.byref(cluster),C.byref(total),C.byref(free)),0)
+                boot=os.pread(v.fd,512,0)
+                self.assertEqual(cluster.value,v.sector*boot[13])
+                expected_total=FIX.get64(boot,40)//boot[13]
+                bitmap=subprocess.check_output(["ntfscat",str(v.path),"$Bitmap"])
+                allocated=sum((bitmap[i//8]>>(i%8))&1 for i in range(expected_total))
+                self.assertEqual((total.value,free.value),(expected_total,expected_total-allocated))
+                # The query must leave directory/file parser state usable.
+                self.assertEqual(v.listing(v.root())[0],0)
     def test_fragmentation_and_attribute_extensions(self):
         self.assertTrue(self.fixtures["fragmented"]["attribute_list"])
         self.verify_fixture("fragmented")

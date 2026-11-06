@@ -633,6 +633,30 @@ int ntfs_ro_mount(void *workspace, size_t bytes, ntfs_ro_read_blocks read, void 
     return err;
 }
 void ntfs_ro_unmount(struct ntfs_ro *v) { if (v) v->mounted=false; }
+int ntfs_ro_space(struct ntfs_ro *v, uint32_t *cluster_bytes,
+                  uint64_t *total_clusters, uint64_t *free_clusters)
+{
+    if (!v || !v->mounted || !cluster_bytes || !total_clusters || !free_clusters)
+        return -NTFS_RO_EINVAL;
+    TRY(record_read(v,6,v->record,false));
+    uint64_t ref=6 | (uint64_t)u16(v->record+16)<<48;
+    TRY(build_stream(v,ref,0x80,"",&v->data));
+    uint64_t bytes=(v->clusters+7)/8, free=0;
+    if (v->data.size<bytes || v->data.initialized<bytes) return IO;
+    uint8_t bitmap[512];
+    for (uint64_t offset=0;offset<bytes;) {
+        uint32_t n=bytes-offset>512 ? 512 : (uint32_t)(bytes-offset);
+        TRY(stream_read(v,&v->data,offset,bitmap,n));
+        for (uint32_t i=0;i<n;i++) {
+            uint64_t first=(offset+i)*8;
+            unsigned bits=v->clusters-first<8 ? (unsigned)(v->clusters-first) : 8;
+            for (unsigned bit=0;bit<bits;bit++) free+=!(bitmap[i]&(1u<<bit));
+        }
+        offset+=n;
+    }
+    *cluster_bytes=v->cluster; *total_clusters=v->clusters; *free_clusters=free;
+    return 0;
+}
 int ntfs_ro_root(struct ntfs_ro *v, struct ntfs_ro_node *out)
 { if (!v || !v->mounted || !out) return -NTFS_RO_EINVAL; return node_info(v,v->root_ref,out); }
 int ntfs_ro_open(struct ntfs_ro *v, uint64_t ref, struct ntfs_ro_node *out)

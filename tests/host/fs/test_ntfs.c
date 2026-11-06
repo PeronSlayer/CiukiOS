@@ -119,6 +119,8 @@ static int mode_tree(void)
     CHECK(n->present);
     printf("M\t%d\t%s\t%u\t%u\n", n->error, n->ro.diagnostic ? n->ro.diagnostic : "", n->drive, n->ro.names_omitted);
     if (n->error) { stop(); return failures ? 1 : 0; }
+    struct fs_ro_space space={0}; OK(n->ro.ops->space(&n->ro,&space));
+    CHECK(space.cluster_bytes>=512 && space.total_clusters && space.free_clusters<=space.total_clusters);
     tables();
     struct fs_ro_node root; OK(n->ro.ops->root(&n->ro, &root));
     walk(&n->ro, n->drive, root.id, "", 0);
@@ -163,7 +165,9 @@ static void mutations(const char *file)
     CHECK(vfs_mkdir(&table, missing, 0) == -FS_EROFS && vfs_rmdir(&table, p) == -FS_EROFS);
     CHECK(!vfs_seek(&table, h, 0, VFS_SEEK_SET, &pos) && !vfs_commit(&table, h));
     uint64_t free_bytes; uint32_t unit;
-    CHECK(!vfs_free_space(&table, volume()->drive, &free_bytes, &unit) && !free_bytes && unit == 512);
+    struct fs_ro_space space={0}; OK(volume()->ro.ops->space(&volume()->ro,&space));
+    CHECK(!vfs_free_space(&table, volume()->drive, &free_bytes, &unit) &&
+          free_bytes==space.free_clusters*space.cluster_bytes && unit==space.cluster_bytes);
     CHECK(!vfs_close(&table, h));
 }
 static void expect_file(const char *path, const char *bytes, size_t length)

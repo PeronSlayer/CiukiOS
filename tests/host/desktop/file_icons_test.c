@@ -287,15 +287,36 @@ static int mtime_cmd(const char *key, const char *replacement, const char *host)
     return 0;
 }
 
+static int association_registry(const char *key,const char *name,char *out,unsigned cap) {
+    (void)name;const char *ext=getenv("FILE_ICONS_ASSOC_EXT"),*icon=getenv("FILE_ICONS_ASSOC_ICON");
+    char override[300];snprintf(override,sizeof(override),"%s\\DefaultIcon",ext?ext:"");
+    const char *value=ext && !strcmp(key,ext)?"Ciuki.IconFixture":!strcmp(key,override)?getenv("FILE_ICONS_ASSOC_EXT_ICON"):!strcmp(key,"Ciuki.IconFixture\\DefaultIcon")?icon:NULL;
+    if(!value)return -ENOENT;
+    if(strlen(value)>=cap)return -E2BIG;
+    strcpy(out,value);return 0;
+}
+static int association_cache(const char *subject,const char *location)
+{
+    assert(du_file_icon_candidate(subject,0));
+    const uint32_t *before=du_file_icon_flags(subject,17,32,0);assert(before);
+    uint32_t old_hash=fnv(before,32*32);unsigned generation=du_file_icons_generation();
+    assert(!setenv("FILE_ICONS_ASSOC_ICON",location,1));du_file_icons_invalidate();
+    assert(du_file_icons_generation()!=generation);
+    const uint32_t *after=du_file_icon_flags(subject,17,32,0);assert(after);
+    uint32_t new_hash=fnv(after,32*32);assert(old_hash!=new_hash && fnv(before,32*32)==old_hash);
+    du_file_icons_stop();printf("PASS association cache: unchanged file mtime, new icon, retained old pixels\n");return 0;
+}
 int main(int argc, char **argv)
 {
     setvbuf(stdout,NULL,_IONBF,0);
     if (argc < 2) return 2;
     const char *root = getenv("FILE_ICONS_ROOT");
     if (root) du_file_icons_root(root);
+    if(getenv("FILE_ICONS_ASSOC_EXT"))du_file_icon_registry=association_registry;
     const char *store = getenv("ICONS_STORE");
     if (store) du_icon_paths(store, getenv("ICONS_PORTRAIT"));
     const char *c = argv[1];
+    if(!strcmp(c,"assoc-cache") && argc==4)return association_cache(argv[2],argv[3]);
     if (!strcmp(c,"oracle") && argc==4) return oracle_cmd(argv[2],(unsigned)atoi(argv[3]));
     if (!strcmp(c, "extract") && argc >= 5) return extract_cmd(argv[2], atoi(argv[3]), (unsigned)atoi(argv[4]), argc > 5);
     if (!strcmp(c, "fuzz") && argc >= 4) return fuzz_cmd(argv[2], (unsigned)atoi(argv[3]));

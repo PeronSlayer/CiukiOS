@@ -1506,15 +1506,20 @@ __attribute__((noinline)) static void test_findnet_routes(void)
     desk_menu_open(&d,SH_MENU_START,0,0);key(&d,0x21);
     assert(d.sh.levels==2 && d.sh.menus[1].kind==SH_MENU_FIND);
     struct sh_menu *m=&d.sh.menus[1];
-    assert(m->count==3 && item_at(m,"Computer")<0 && item_at(m,"Computer...")<0);
-    assert(m->items[1].action==SH_ACT_FIND_INTERNET && m->items[1].mark==8);
-    assert(m->items[2].action==SH_ACT_FIND_PEOPLE && m->items[2].mark==1);
+    assert(m->count==4 && item_at(m,"Computer...")==1);
+    assert(m->items[1].action==SH_ACT_FIND_COMPUTER && m->items[1].mark==1);
+    assert(m->items[2].action==SH_ACT_FIND_INTERNET && m->items[2].mark==8);
+    assert(m->items[3].action==SH_ACT_FIND_PEOPLE && m->items[3].mark==1);
+    expect_files_arg="computer:";key(&d,0x2e);
+    assert(!d.sh.levels && d.children[0].pid);drop_all(&d);
+    desk_shell_find(&d,1);assert(d.children[0].pid);drop_all(&d);expect_files_arg=NULL;
+    desk_menu_open(&d,SH_MENU_FIND,0,0);
     expect_netsurf[0]=INTERNET_SEARCH_DEFAULT;expect_netsurf[1]=NULL;
     key(&d,0x17);assert(!d.sh.levels && netsurf_spawns==spawned+1);
     drop_all(&d);
     struct cp_internet_options options;internet_defaults(&options);strcpy(options.search,"https://example.test/search?mode=lite&lang=en");
     assert(!internet_save(path,&options));expect_netsurf[0]=options.search;
-    desk_menu_open(&d,SH_MENU_FIND,0,0);key(&d,DU_KEY_DOWN);key(&d,DU_KEY_DOWN);key(&d,DU_KEY_ENTER);
+    desk_menu_open(&d,SH_MENU_FIND,0,0);key(&d,DU_KEY_DOWN);key(&d,DU_KEY_DOWN);key(&d,DU_KEY_DOWN);key(&d,DU_KEY_ENTER);
     assert(!d.sh.levels && netsurf_spawns==spawned+2);drop_all(&d);
     expect_files_arg="people:";
     desk_menu_open(&d,SH_MENU_FIND,0,0);key(&d,0x19);
@@ -1524,7 +1529,7 @@ __attribute__((noinline)) static void test_findnet_routes(void)
     assert(!d.sh.levels && netsurf_spawns==spawned+2 && d.sh.notification.active);
     assert(!unlink(path) && !rmdir(directory));findnet_options_path="/nonexistent/fx-findnet-internet.cfg";
     expect_netsurf[0]=expect_netsurf[1]=NULL;drop_all(&d);fake_reset();
-    puts("PASS fx-findnet menu/launcher: Files, Internet and People routes/access keys, no Computer, current/default URL as one NetSurf argument and malformed-settings refusal");
+    puts("PASS fx-findnet/fm2 menu/launcher: Files, Computer, Internet and People routes/access keys, separate Computer endpoint, current/default URL as one NetSurf argument and malformed-settings refusal");
 }
 static unsigned music_mixer_calls;
 static int music_mixer_set(struct desktop *d,uint32_t l,uint32_t r,uint32_t mute)

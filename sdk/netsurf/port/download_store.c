@@ -21,6 +21,7 @@ struct ciuki_download_task {
     struct ciuki_download_store store;
     char destination[560];
     size_t progress;
+    int (*confirm)(const char *);
     int cancelled,committed,done,abandoned,error;
 };
 static int task_progress(struct ciuki_download_task *t,size_t bytes)
@@ -62,7 +63,7 @@ void ciuki_download_discard(struct ciuki_download_store *s)
 }
 int ciuki_download_begin(struct ciuki_download_store *s,const char *directory,const char *suggested)
 {
-    *s=(struct ciuki_download_store){.fd=-1};
+    *s=(struct ciuki_download_store){.fd=-1,.confirm_open=1};
     s->quota=DOWNLOAD_MAX;
     const char *quota=getenv("CIUKI_DOWNLOAD_QUOTA_BYTES");
     if(quota) {
@@ -162,6 +163,7 @@ static void *download_worker(void *arg)
         error=ECANCELED;
     }
     if(cancelled || (saving && !error))ciuki_download_discard(&t->store);
+    if(!cancelled && saving && !error && t->confirm)t->store.confirm_open=t->confirm(t->destination)!=0;
     pthread_mutex_lock(&t->lock);
     t->error=error;t->done=1;int abandoned=t->abandoned;
     pthread_mutex_unlock(&t->lock);
@@ -169,11 +171,13 @@ static void *download_worker(void *arg)
     return NULL;
 }
 struct ciuki_download_task *ciuki_download_task_start(struct ciuki_download_store *s,const char *destination)
+{ return ciuki_download_task_start_checked(s,destination,NULL); }
+struct ciuki_download_task *ciuki_download_task_start_checked(struct ciuki_download_store *s,const char *destination,int (*confirm)(const char *))
 {
     if(s->fd<0 || (destination && (!s->complete || destination[0]!='/'))) { errno=EINVAL;return NULL; }
     if(destination && strlen(destination)>=sizeof(((struct ciuki_download_task *)0)->destination)) { errno=ENAMETOOLONG;return NULL; }
     struct ciuki_download_task *t=calloc(1,sizeof(*t));if(!t)return NULL;
-    t->store=*s;if(destination)strcpy(t->destination,destination);
+    t->store=*s;t->store.confirm_open=1;t->confirm=confirm;if(destination)strcpy(t->destination,destination);
     int error=pthread_mutex_init(&t->lock,NULL);
     if(error) { free(t);errno=error;return NULL; }
     pthread_attr_t attr;error=pthread_attr_init(&attr);

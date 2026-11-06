@@ -6,6 +6,22 @@
 extern LONG W32API RegOpenKeyExA(DWORD,const char *,DWORD,DWORD,DWORD *);
 extern LONG W32API RegQueryValueExA(DWORD,const char *,DWORD *,DWORD *,void *,DWORD *);
 extern LONG W32API RegCloseKey(DWORD);
+extern LONG W32API RegEnumKeyExA(DWORD,DWORD,char *,DWORD *,void *,char *,DWORD *,void *);
+#ifdef W32_HOST_MODEL
+#define DDE_OPTIONAL __attribute__((weak))
+#else
+#define DDE_OPTIONAL
+#endif
+typedef void *(W32API *shell_dde_callback)(UINT,UINT,void *,uintptr_t,uintptr_t,void *,uintptr_t,uintptr_t);
+extern UINT W32API DdeInitializeA(DWORD *,shell_dde_callback,DWORD,DWORD) DDE_OPTIONAL;
+extern uintptr_t W32API DdeCreateStringHandleA(DWORD,const char *,int) DDE_OPTIONAL;
+extern BOOL W32API DdeFreeStringHandle(DWORD,uintptr_t) DDE_OPTIONAL;
+extern uintptr_t W32API DdeConnect(DWORD,uintptr_t,uintptr_t,void *) DDE_OPTIONAL;
+extern uintptr_t W32API DdeClientTransaction(void *,DWORD,uintptr_t,uintptr_t,UINT,UINT,DWORD,DWORD *) DDE_OPTIONAL;
+extern BOOL W32API DdeDisconnect(uintptr_t) DDE_OPTIONAL;
+extern BOOL W32API DdeUninitialize(DWORD) DDE_OPTIONAL;
+extern DWORD W32API GetTickCount(void);
+extern void W32API Sleep(DWORD);
 static const char *base(const char *s){const char *p=s;for(;*s;s++)if(*s=='\\' || *s=='/')p=s+1;return p;}
 static const char *extension(const char *s){const char *p=base(s),*ext="";for(;*p;p++)if(*p=='.')ext=p;return ext;}
 static int read_default(const char *key,char *out,DWORD cap,int expand){
@@ -67,6 +83,81 @@ static int print_operands(const char *parameters,char values[3][1024]){
   }
   while(*p==' ' || *p=='\t')p++;
   return !*p;
+}
+static DWORD association_verb(const char *file,const char *requested,char action[64]) {
+  if(requested && *requested) {
+    for(const char *p=requested;*p;p++)if(*p=='\\' || *p=='/')return 1155;
+    return shell_copy(action,64,requested)?0:206;
+  }
+  char cls[260],key[520];
+  if(read_default(extension(file),cls,sizeof(cls),0) && shell_join(key,cls,"shell")) {
+    if(read_default(key,action,64,0) && action[0])return 0;
+    char open[520],command[2048];DWORD at=0;
+    if(!append(open,sizeof(open),&at,key) || !append(open,sizeof(open),&at,"\\open\\command"))return 206;
+    if(!read_default(open,command,sizeof(command),1)) {
+      DWORD h=0,n=64;
+      if(!RegOpenKeyExA(0x80000000u,key,0,0x20019,&h)) {
+        LONG e=RegEnumKeyExA(h,0,action,&n,0,0,0,0);RegCloseKey(h);
+        if(!e && n && n<64) {action[n]=0;return 0;}
+      }
+    }
+  }
+  shell_copy(action,64,"open");return 0;
+}
+struct shell_dde {
+  DWORD instance;
+  uintptr_t service,topic;
+  char command[2048],ifexec[2048];
+};
+static void *W32API dde_callback(UINT type,UINT format,void *conversation,uintptr_t a,uintptr_t b,void *data,uintptr_t x,uintptr_t y) {
+  (void)type;(void)format;(void)conversation;(void)a;(void)b;(void)data;(void)x;(void)y;return 0;
+}
+static void dde_finish(struct shell_dde *d) {
+  if(d->service)DdeFreeStringHandle(d->instance,d->service);
+  if(d->topic)DdeFreeStringHandle(d->instance,d->topic);
+  if(d->instance)DdeUninitialize(d->instance);
+}
+static DWORD dde_prepare(const char *file,const char *verb,const char *exe,struct shell_dde *d) {
+#ifdef W32_HOST_MODEL
+  if(!DdeInitializeA)return 0;
+#endif
+  char cls[260],key[520],app[260],topic[260];DWORD at=0;
+  if(!read_default(extension(file),cls,sizeof(cls),0))return 0;
+  if(!append(key,sizeof(key),&at,cls) || !append(key,sizeof(key),&at,"\\shell\\") ||
+     !append(key,sizeof(key),&at,verb) || !append(key,sizeof(key),&at,"\\ddeexec"))return 206;
+  if(!read_default(key,d->command,sizeof(d->command),0) || !d->command[0])return 0;
+  DWORD root=at;
+  if(!append(key,sizeof(key),&at,"\\application"))return 206;
+  if(!read_default(key,app,sizeof(app),0) || !app[0]) {
+    shell_copy(app,sizeof(app),base(exe));
+    char *dot=0;for(char *p=app;*p;p++)if(*p=='.')dot=p;if(dot)*dot=0;
+  }
+  at=root;key[at]=0;if(!append(key,sizeof(key),&at,"\\topic"))return 206;
+  if(!read_default(key,topic,sizeof(topic),0) || !topic[0])shell_copy(topic,sizeof(topic),"System");
+  at=root;key[at]=0;if(!append(key,sizeof(key),&at,"\\ifexec"))return 206;
+  if(!read_default(key,d->ifexec,sizeof(d->ifexec),0) || !d->ifexec[0])shell_copy(d->ifexec,sizeof(d->ifexec),d->command);
+  if(DdeInitializeA(&d->instance,dde_callback,0x10u,0))return 1156;
+  d->service=DdeCreateStringHandleA(d->instance,app,1004);d->topic=DdeCreateStringHandleA(d->instance,topic,1004);
+  return d->service && d->topic?0:8;
+}
+/* 0 means no server answered, 1 processed, >1 a typed refusal. */
+static DWORD dde_execute(struct shell_dde *d,const char *file,const char *parameters,BOOL started) {
+  if(!d->instance)return 0;
+  uintptr_t conversation=DdeConnect(d->instance,d->service,d->topic,0);if(!conversation)return 0;
+  const char *templ=started?d->ifexec:d->command;char command[4096];DWORD at=0;command[0]=0;
+  for(unsigned i=0;templ[i];i++) {
+    const char *part=0;char c[2]={templ[i],0};
+    if(templ[i]=='%' && templ[i+1]) {
+      char next=templ[++i];
+      if(next=='1' || next=='l' || next=='L')part=file;
+      else if(next=='*')part=parameters?parameters:"";
+      else if(next=='%')part="%";
+      else {DdeDisconnect(conversation);return 1155;}
+    }
+    if(!append(command,sizeof(command),&at,part?part:c)){DdeDisconnect(conversation);return 206;}
+  }
+  DWORD result=0;BOOL ok=DdeClientTransaction(command,at+1,conversation,0,0,0x4050u,30000,&result)!=0;
+  DdeDisconnect(conversation);return ok?1:result&0x4000u?170:1156;
 }
 static DWORD command_for(const char *file,const char *verb,const char *parameters,char *exe,char *command){
   const char *ext=extension(file);char templ[2048];
@@ -177,10 +268,10 @@ static DWORD open_folder(const char *file,BOOL explore){
 BOOL W32API ShellExecuteExA(SHELL_EXECUTE *a){
   if(!a || a->size!=sizeof(*a) || !a->file){SetLastError(87);return 0;}
   a->process=0;a->instance=0;
-  const char *verb=a->verb && *a->verb?a->verb:"open";
-  DWORD e=refused(a->file);
-  if(!e && w32_stricmp(verb,"open") && w32_stricmp(verb,"explore") && w32_stricmp(verb,"print") && w32_stricmp(verb,"printto"))e=1155;
-  if(!e && w32_stricmp(verb,"print") && w32_stricmp(verb,"printto")){
+  char action[64];DWORD e=association_verb(a->file,a->verb,action);
+  const char *verb=action;
+  if(!e)e=refused(a->file);
+  if(!e && (!w32_stricmp(verb,"open") || !w32_stricmp(verb,"explore"))){
     DWORD attributes=GetFileAttributesA(a->file);
     if(attributes!=0xffffffffu && (attributes&0x10)){
       e=open_folder(a->file,!w32_stricmp(verb,"explore"));
@@ -191,11 +282,29 @@ BOOL W32API ShellExecuteExA(SHELL_EXECUTE *a){
   char exe[260];char *command=0;
   if(!e){command=shell_alloc(32768);if(!command)e=8;}
   if(!e)e=command_for(a->file,verb,a->parameters,exe,command);
-  if(!e){
+  struct shell_dde *dde=shell_alloc(sizeof(*dde));
+  if(!dde && !e)e=8;
+  if(dde)w32_fill(dde,0,sizeof(*dde));
+  if(!e)e=dde_prepare(a->file,verb,exe,dde);
+  DWORD handled=!e?dde_execute(dde,a->file,a->parameters,0):0;
+  if(handled>1)e=handled;
+  if(!e && handled==1)a->instance=(HANDLE)(uintptr_t)33;
+  if(!e && !handled){
     struct shell_startup s={.size=sizeof(s),.flags=1,.show=(uint16_t)a->show};struct shell_process p={0};
     if(!CreateProcessA(exe,command,0,0,0,0,0,a->directory,&s,&p))e=GetLastError();
-    else {CloseHandle(p.thread);if(a->mask&0x40)a->process=p.process;else CloseHandle(p.process);a->instance=(HANDLE)(uintptr_t)33;}
+    else {
+      CloseHandle(p.thread);
+      if(dde->instance) {
+        DWORD begin=GetTickCount();
+        do { handled=dde_execute(dde,a->file,a->parameters,1);if(handled)break;Sleep(10); }
+        while((DWORD)(GetTickCount()-begin)<30000);
+        if(handled!=1)e=handled?handled:1156;
+      }
+      if(!e && (a->mask&0x40))a->process=p.process;else CloseHandle(p.process);
+      if(!e)a->instance=(HANDLE)(uintptr_t)33;
+    }
   }
+  if(dde){dde_finish(dde);shell_free(dde);}
   shell_free(command);
   if(e){SetLastError(e);a->instance=(HANDLE)(uintptr_t)(e==2 || e==3?e:e==5?5:31);return 0;}
   return 1;
