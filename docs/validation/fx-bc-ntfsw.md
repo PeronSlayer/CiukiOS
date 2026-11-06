@@ -459,3 +459,107 @@ Full runs and counts are in the lane report. New regressions:
   in 512-byte appends through `vfs_write`. On round 2 the device saw 2047
   flushes; with the round-3 engine it sees 15
   (`test_small_appends_through_the_vfs_batch_their_flushes`, bound 40).
+
+## Review fixes (Codex review of c0f7b559b)
+
+Review: `build/lead-scratch/fx-bc-ntfsw-review-1049.md` (four P1, one P2).
+Each fix has a regression in `tests/host/test_ntfs_rw.py`. All five
+regressions fail with the library of 05b9631fa (round 3) put back in place,
+and pass with the fix.
+
+1. **P1: growing an `$MFT` that has an attribute list.**
+   - Cause. Round 2 accepts a base record with a list, so `mft_extend` wrote
+     the whole runlist into record 0's first extent. The list and the
+     extension extent stayed unchanged, and the volume no longer mounted.
+   - Fix. `mft_extent_prepare` finds the last extent of `$DATA` (and of
+     `$BITMAP` when it grows) through the list, in record 0 or an extension
+     record. It rewrites that extent with the new runs; its lowest VCN, and
+     so every list entry, is unchanged. Record 0's first extent gets the new
+     sizes.
+   - Order. Every image is prepared before anything is written, so a layout
+     that cannot take the runs is refused with nothing changed and its
+     clusters freed. Then the new records and the bitmaps, a barrier, the
+     extension extents, and record 0 last.
+   - Dedicated buffers (`mftext[2]`) keep growth safe inside a runlist spill.
+   - Regression: `test_mft_with_attribute_list_grows_consistently`. The
+     fixture moves `$MFT`'s last cluster into extension record 16 with a new
+     resident `$ATTRIBUTE_LIST`, and is checked by `ntfsfix -n` and
+     `ntfsresize --check`. Then 150 files are created; ntfs-3g reads all of
+     them, and the record checks (`FullLayout` follows the extents) pass. On
+     05b9631fa the extension extent never grew.
+2. **P1: link counts.**
+   - Cause. A WIN32 + DOS pair was written with link count 1. Windows and
+     ntfs-3g count every `$FILE_NAME` attribute there; Linux `fs/ntfs3`
+     keeps that count apart from `i_nlink`. So ntfs-3g's delete freed the
+     record after the first name and left the alias dangling, and our delete
+     did not count an alias made by ntfs-3g, leaving an orphan record.
+   - Fix. Create sets the count to the names it added. Rename adds the new
+     names and subtracts every removed `$FILE_NAME`. `names_pass` counts
+     aliases. Delete frees the record when no `$FILE_NAME` is left.
+   - Regression: `test_link_count_counts_the_dos_alias`.
+     - Ciuki creates a long name and ntfs-3g deletes it: the volume is
+       consistent.
+     - ntfs-3g adds an alias (`ntfs_set_ntfs_dos_name`) and Ciuki deletes
+       the file: the record and its `$MFT:$BITMAP` bit are freed.
+     - An ntfs-3g hard link (`ntfs_link`) plus an alias: count 3; deleting
+       the long name leaves 1, deleting the last link frees the record.
+3. **P1: filling a whole sparse run.**
+   - Cause. A runlist change was detected by the run count, so one hole
+     replaced by one allocated run went unnoticed and the record was never
+     rewritten.
+   - Fix. `stream_fill` reports that it allocated.
+   - Regression: `test_filling_a_whole_sparse_run_is_kept`, a 4096-byte
+     write into a one-cluster hole made by libntfs-3g, read back with
+     `ntfscat`.
+4. **P1: a failed rename removed the source.**
+   - Cause. The one-name fallback unlinked the old names before knowing the
+     new ones fit.
+   - Fix. `rename_room` checks, before any change, that the base record
+     holds the new names once the old ones are gone. If not, it first moves
+     a resident `$DATA`, then a resident `$SECURITY_DESCRIPTOR`, out of the
+     record, as Windows makes a stream non-resident when its record fills
+     (data durable before the record). With an attribute list already
+     present it then moves a non-resident attribute to an extension record.
+     Otherwise ENOSPC, with nothing changed.
+   - The two-name path runs only when the record already has room. Making
+     room for two names could create an attribute list that costs more
+     bytes than it frees.
+   - Regression: `test_rename_into_a_full_record_keeps_the_file`, the
+     review's case (1024-byte records, A.TXT with 600 bytes renamed to a
+     204-character name), now succeeds, and a case-only rename of a full
+     record too. On 05b9631fa: ENOSPC and both names gone.
+5. **P2: the dirty flag and `$MFTMirr`.**
+   - Cause. The copy and the primary of record 3 changed in one flush
+     window, so a cut could keep either one alone.
+   - Fix. A barrier between the two writes, in both directions: setting, the
+     primary goes first; clearing, the copy goes first. A cut then leaves
+     `$MFT` dirty beside a different copy, which chkdsk repairs. A clean
+     `$MFT` beside a stale copy, which ntfs-3g refuses and nothing would
+     repair, cannot occur.
+   - Harness. `--cutflush N` loses power during the N-th flush, and
+     `--lost first` drops the oldest request of that flush's window.
+   - Regression: `test_dirty_flag_clear_never_leaves_a_stale_mirror` cuts
+     every flush of a sequence in five loss modes. On 05b9631fa: flush 1
+     with `first` leaves a clean primary beside a dirty mirror.
+
+**Audit.**
+- **Attributes that may span extents.**
+  - `$DATA` everywhere (write, truncate, valid-length publication,
+    eviction), `$I30` `$INDEX_ALLOCATION` and `$BITMAP`, and resident-to-
+    non-resident conversions all go through `nr_commit`, which follows the
+    list.
+  - `$MFT` `$DATA` and `$BITMAP` now go through the list as above.
+  - `$ATTRIBUTE_LIST` itself is always one extent in its base record.
+  - `$Bitmap` is never resized.
+  - A new file's `$SECURITY_DESCRIPTOR` is written on a fresh record.
+- **Names.**
+  - Create, rename (two-name and one-name paths, case-only included),
+    delete through the long name or the alias, and names in extension
+    records (`names_unlink`) all count every `$FILE_NAME`.
+  - `names_sync` never changes the count.
+  - Files written by the earlier rounds with a count of 1 for two names are
+    freed correctly: a delete never keeps a record with no name left.
+- **Runlist changes.** No other path compares run counts.
+- **Mirrored records.** Records 0–3 change only after the dirty flag is
+  durable; a cut between their two copies leaves a dirty volume, which
+  chkdsk repairs.

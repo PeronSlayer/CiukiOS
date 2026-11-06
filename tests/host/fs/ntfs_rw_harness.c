@@ -1,13 +1,17 @@
 /* fx-bc-ntfsw: host harness driving the NTFS write engine on a file-backed
  * volume image, with a power-cut model. SPDX-License-Identifier: GPL-2.0-only
  *
- *   ntfs_rw_harness IMAGE [--cut N] [--lost none|all|last|odd] CMD...
+ *   ntfs_rw_harness IMAGE [--cut N | --cutflush N] [--lost none|all|last|first|odd] CMD...
+ *
+ * --cutflush N loses power during the N-th flush instead: the --lost subset
+ * of that flush's window reaches the media, then every later request fails.
  *
  * Write requests are buffered until the library flushes (the "unflushed
  * window"); a request is atomic, as one device command. --cut N fails the
  * N-th write request and every later one (power loss). Of the window open
  * at that moment, --lost none keeps all of it, --lost all drops it, --lost
- * last drops the newest request and --lost odd every second one (the device
+ * last drops the newest request, --lost first the oldest and --lost odd
+ * every second one (the device
  * reordered them): only flushes order writes.
  * Commands: mkdir P | create P | write P OFF LEN SEED | appends P COUNT LEN SEED
  * (COUNT appends of LEN bytes at the end, one call each) | exact (no
@@ -27,7 +31,7 @@
 #include <sys/stat.h>
 
 struct pending { uint64_t lba; uint32_t count; uint8_t *data; };
-static struct { int fd; uint64_t sectors; uint64_t writes, flushes, cut_at; bool cut;
+static struct { int fd; uint64_t sectors; uint64_t writes, flushes, cut_at, cutflush; bool cut;
     const char *lost; struct pending *window; size_t count, cap; } disk;
 
 static int read_blocks(void *o, uint64_t lba, uint32_t n, void *buf)
@@ -48,7 +52,8 @@ static void apply_window(const char *mode)
 {
     for (size_t k=0;k<disk.count;k++) {
         const struct pending *w=&disk.window[k];
-        bool keep=!strcmp(mode,"none") || (!strcmp(mode,"last") && k+1<disk.count) || (!strcmp(mode,"odd") && !(k&1));
+        bool keep=!strcmp(mode,"none") || (!strcmp(mode,"last") && k+1<disk.count) || (!strcmp(mode,"odd") && !(k&1)) ||
+                  (!strcmp(mode,"first") && k);
         if (keep && pwrite(disk.fd,w->data,(size_t)w->count*512,(off_t)(w->lba*512))!=(ssize_t)w->count*512) { perror("pwrite"); exit(3); }
         free(w->data);
     }
@@ -73,6 +78,13 @@ static int write_blocks(void *o, uint64_t lba, uint32_t n, const void *buf)
 static int flush_blocks(void *o)
 {
     (void)o; if (disk.cut) return -1;
+    if (disk.cutflush && disk.flushes+1==disk.cutflush) {
+        /* Power lost during this flush: only the --lost subset of its window
+         * reached the media. */
+        disk.cut=true; apply_window(disk.lost);
+        printf("CUT FLUSH %llu\n",(unsigned long long)disk.cutflush); fflush(stdout);
+        return -1;
+    }
     disk.flushes++; apply_window("none");
     return fsync(disk.fd) ? -1 : 0;
 }
@@ -167,6 +179,7 @@ int main(int argc, char **argv)
     while (i<argc && !strncmp(argv[i],"--",2)) {
         if (!strcmp(argv[i],"--cut") && i+1<argc) { disk.cut_at=strtoull(argv[i+1],0,10); i+=2; }
         else if (!strcmp(argv[i],"--lost") && i+1<argc) { disk.lost=argv[i+1]; i+=2; }
+        else if (!strcmp(argv[i],"--cutflush") && i+1<argc) { disk.cutflush=strtoull(argv[i+1],0,10); i+=2; }
         else { fprintf(stderr,"bad option %s\n",argv[i]); return 2; }
     }
     disk.fd=open(argv[1],O_RDWR); if (disk.fd<0) { perror(argv[1]); return 2; }

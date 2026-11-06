@@ -57,7 +57,7 @@ def listing(image, path):
 
 
 def volume_flags(image):
-    d = FIX.Layout(image)
+    d = FullLayout(image)
     try:
         p, a = d.data_attr(3, 0x70)
         return FIX.get16(p, a + FIX.get16(p, a + 20) + 10)
@@ -65,7 +65,7 @@ def volume_flags(image):
 
 
 def log_bytes(image):
-    d = FIX.Layout(image)
+    d = FullLayout(image)
     try:
         p, a = d.data_attr(2)
         mapping = FIX.runs(p, a); size = FIX.get64(p, a + 48); out = bytearray()
@@ -95,8 +95,9 @@ class Harness:
                         "-o", str(cls.binary)], check=True)
 
     @classmethod
-    def run(cls, image, *cmds, cut=None, lost="none"):
+    def run(cls, image, *cmds, cut=None, lost="none", cutflush=None):
         extra = ["--cut", str(cut), "--lost", lost] if cut else []
+        if cutflush: extra = ["--cutflush", str(cutflush), "--lost", lost]
         p = subprocess.run([str(cls.binary), str(image), *extra, *map(str, cmds)],
                            capture_output=True, text=True, env=ENV)
         return p.returncode, p.stdout, p.stderr
@@ -152,7 +153,7 @@ def record_problems(image):
     """MFT-level consistency the ntfs-3g tools do not check: $MFT bitmap
     against in-use flags, every in-use extension record named by its base's
     $ATTRIBUTE_LIST, every list entry naming an attribute that exists."""
-    d = FIX.Layout(image); problems = []
+    d = FullLayout(image); problems = []
     try:
         m = d.record(0)
         bmp = _read_value(d, m, next(a for a in FIX.attributes(m) if FIX.get32(m, a) == 0xb0))
@@ -192,6 +193,121 @@ def dos_names(image, path):
     p = subprocess.run(["ntfsls", "-f", "-x", "-p", path, str(image)], capture_output=True, text=True, env=ENV)
     if p.returncode: raise AssertionError(p.stderr)
     return sorted(x for x in p.stdout.splitlines() if x and x not in (".", ".."))
+
+
+def mft_bitmap_bit(image, number):
+    """$MFT:$BITMAP bit of a record (fixture-side reader)."""
+    d = FullLayout(image)
+    try:
+        p = d.record(0)
+        a = next(a for a in FIX.attributes(p) if FIX.get32(p, a) == 0xb0)
+        if not p[a + 8]: data = bytes(p[a + FIX.get16(p, a + 20):a + FIX.get16(p, a + 20) + FIX.get32(p, a + 16)])
+        else:
+            mapping = FIX.runs(p, a); size = FIX.get64(p, a + 48); data = b""
+            for off in range(0, size, d.cluster): d.f.seek(d.physical(mapping, off)); data += d.f.read(d.cluster)
+        return bool(data[number >> 3] >> (number & 7) & 1)
+    finally: d.close()
+
+
+def host_link(host, source, directory, name):
+    """ntfs_link (libntfs-3g dir.h): a hard link made by ntfs-3g."""
+    f = host.lib.ntfs_link; f.argtypes = [C.c_void_p, C.c_void_p, C.c_void_p, C.c_uint8]; f.restype = C.c_int
+    ni = host.inode(source); dir_ni = host.inode(directory)
+    utf = C.create_string_buffer(name.encode("utf-16le"))
+    assert f(ni, dir_ni, utf, len(name)) == 0
+    assert host.lib.ntfs_inode_close(dir_ni) == 0 and host.lib.ntfs_inode_close(ni) == 0
+
+
+class FullLayout(FIX.Layout):
+    """FIX.Layout maps $MFT from record 0's own extent; with an attribute
+    list (review fix 1 fixture) the later extents live in extension records."""
+    def __init__(self, image):
+        super().__init__(image)
+        m = self.record(0)
+        if not any(FIX.get32(m, a) == 0x20 for a in FIX.attributes(m)): return
+        lst = attribute_list(self, m)
+        for e in lst:
+            t, low, ref = e[0], e[2], e[3]
+            if t != 0x80 or not low or not ref & ((1 << 48) - 1): continue
+            q = self.record(ref & ((1 << 48) - 1))
+            a = next(a for a in FIX.attributes(q) if FIX.get32(q, a) == 0x80 and FIX.get64(q, a + 16) == low)
+            self.mapping = self.mapping + FIX.runs(q, a)
+        self.mapping.sort()
+        p = self.record(0); a = next(a for a in FIX.attributes(p) if FIX.get32(p, a) == 0x80 and not p[a + 9])
+        self.records = FIX.get64(p, a + 48) // self.record_size
+
+
+def encode_runs(runs):
+    """Mapping pairs with minimal signed widths (ntfs-3g, Windows)."""
+    def signed(n):
+        k = 1
+        while not -(1 << (8 * k - 1)) <= n < (1 << (8 * k - 1)): k += 1
+        return n.to_bytes(k, "little", signed=True)
+    out = b""; prev = 0
+    for vcn, lcn, length in runs:
+        ln = signed(length); dn = signed(lcn - prev); prev = lcn
+        out += bytes([len(ln) | len(dn) << 4]) + ln + dn
+    return out + b"\0"
+
+
+def mft_with_attribute_list(image, ext_number=16):
+    """Fixture: $MFT's last $DATA cluster moves to an extension record listed
+    by a new $ATTRIBUTE_LIST in record 0 (the layout Windows and ntfs-3g give
+    a fragmented $MFT). Built with the fixture writer, then checked by
+    ntfs-3g before use."""
+    d = FullLayout(image)
+    try:
+        p = d.record(0); seq0 = FIX.get16(p, 16)
+        data = next(a for a in FIX.attributes(p) if FIX.get32(p, a) == 0x80 and not p[a + 9])
+        mapping = FIX.runs(p, data); vcn, lcn, length = mapping[-1]
+        assert length >= 2
+        first = mapping[:-1] + [(vcn, lcn, length - 1)]; last = [(vcn + length - 1, lcn + length - 1, 1)]
+        # Record 0: the first extent ends one cluster earlier.
+        mp = data + FIX.get16(p, data + 32); end = data + FIX.get32(p, data + 4)
+        pairs = encode_runs(first); assert mp + len(pairs) <= end
+        p[mp:end] = pairs + bytes(end - mp - len(pairs))
+        FIX.put64(p, data + 24, vcn + length - 2)
+        # The extension record: one $DATA extent, base reference to record 0.
+        q = bytearray(d.record_size)
+        usa_count = d.record_size // 512 + 1; first_attr = (48 + usa_count * 2 + 7) & ~7
+        q[0:4] = b"FILE"; FIX.put16(q, 4, 48); FIX.put16(q, 6, usa_count); FIX.put16(q, 16, 1); FIX.put16(q, 18, 0)
+        FIX.put16(q, 20, first_attr); FIX.put16(q, 22, 1); FIX.put32(q, 28, d.record_size)
+        FIX.put64(q, 32, 0 | seq0 << 48); FIX.put16(q, 40, 1); FIX.put32(q, 44, ext_number); FIX.put16(q, 48, 1)
+        ext_pairs = encode_runs(last); alen = (64 + len(ext_pairs) + 7) & ~7
+        a = first_attr; FIX.put32(q, a, 0x80); FIX.put32(q, a + 4, alen); q[a + 8] = 1; FIX.put16(q, a + 10, 64)
+        FIX.put16(q, a + 14, 0); FIX.put64(q, a + 16, vcn + length - 1); FIX.put64(q, a + 24, vcn + length - 1)
+        FIX.put16(q, a + 32, 64); q[a + 64:a + 64 + len(ext_pairs)] = ext_pairs
+        FIX.put32(q, a + alen, 0xffffffff); FIX.put32(q, 24, a + alen + 8)
+        # $ATTRIBUTE_LIST in record 0, every attribute of record 0 plus the extent.
+        entries = []
+        for off in FIX.attributes(p):
+            t = FIX.get32(p, off); nl = p[off + 9]; name = bytes(p[off + FIX.get16(p, off + 10):off + FIX.get16(p, off + 10) + nl * 2])
+            low = FIX.get64(p, off + 16) if p[off + 8] else 0
+            entries.append((t, name, low, 0 | seq0 << 48, FIX.get16(p, off + 14)))
+        entries.append((0x80, b"", vcn + length - 1, ext_number | 1 << 48, 0))
+        entries.sort(key=lambda e: (e[0], e[1], e[2]))
+        value = b""
+        for t, name, low, ref, inst in entries:
+            rl = (26 + len(name) + 7) & ~7
+            value += (t.to_bytes(4, "little") + rl.to_bytes(2, "little") + bytes([len(name) // 2, 26]) + low.to_bytes(8, "little")
+                      + ref.to_bytes(8, "little") + inst.to_bytes(2, "little") + name).ljust(rl, b"\0")
+        inst = FIX.get16(p, 40); FIX.put16(p, 40, inst + 1)
+        alen = (24 + len(value) + 7) & ~7
+        attr = bytearray(alen); FIX.put32(attr, 0, 0x20); FIX.put32(attr, 4, alen); FIX.put16(attr, 14, inst)
+        FIX.put32(attr, 16, len(value)); FIX.put16(attr, 20, 24); attr[24:24 + len(value)] = value
+        at = next(off for off in FIX.attributes(p) if FIX.get32(p, off) > 0x20)
+        used = FIX.get32(p, 24); assert used + alen <= d.record_size
+        p[at + alen:used + alen] = p[at:used]; p[at:at + alen] = attr; FIX.put32(p, 24, used + alen)
+        # The list's own entry is not listed; fix the instance of entries is fine.
+        d.save_record(0, p); d.save_record(ext_number, q)
+        # $MFT:$BITMAP marks the extension record in use.
+        bm = next(a for a in FIX.attributes(p) if FIX.get32(p, a) == 0xb0)
+        if p[bm + 8]:
+            phys = d.physical(FIX.runs(p, bm), ext_number // 8 // d.cluster * d.cluster) + (ext_number // 8) % d.cluster
+            d.f.seek(phys); byte = d.f.read(1)[0]; d.f.seek(phys); d.f.write(bytes([byte | 1 << (ext_number & 7)]))
+        else:
+            v = bm + FIX.get16(p, bm + 20) + ext_number // 8; p[v] |= 1 << (ext_number & 7); d.save_record(0, p)
+    finally: d.close()
 
 
 class Model:
@@ -364,7 +480,7 @@ class NtfsRwTest(unittest.TestCase):
         Harness.ok(self, img, "create", "/data.txt", "write", "/data.txt", 0, 100, 1)
         if kind == "hibernated":
             Harness.ok(self, img, "create", "/hiberfil.sys", "write", "/hiberfil.sys", 0, 4096, 0)
-            d = FIX.Layout(img)
+            d = FullLayout(img)
             for number in range(24, d.records):
                 p = d.record(number)
                 if p[:4] != b"FILE" or not FIX.get16(p, 22) & 1: continue
@@ -375,7 +491,7 @@ class NtfsRwTest(unittest.TestCase):
                     d.f.seek(d.physical(FIX.runs(p, a), 0)); d.f.write(b"hibr")
             d.close()
         else:
-            d = FIX.Layout(img)
+            d = FullLayout(img)
             if kind == "dirty":
                 p, a = d.data_attr(3, 0x70); FIX.put16(p, a + FIX.get16(p, a + 20) + 10, 1); d.save_record(3, p)
             else:
@@ -454,6 +570,7 @@ class NtfsRwTest(unittest.TestCase):
                     # dirty and chkdsk (here ntfsfix) restores the copy.
                     p = subprocess.run(["ntfsfix", "-n", str(work)], capture_output=True, text=True, env=ENV)
                     self.assertIn("$MFTMirr does not match $MFT (record 3)", p.stdout + p.stderr, where)
+                    self.assertEqual(volume_flags(work) & 1, 1, f"{where}: clean $MFT beside a stale $MFTMirr")
                     subprocess.run(["ntfsfix", str(work)], capture_output=True, env=ENV)
                     mirror_repairs += 1
                 for p in untouched: self.assertEqual(cat(work, p), before[p], f"{where}: {p}")
@@ -472,7 +589,10 @@ class NtfsRwTest(unittest.TestCase):
                 rc, out, _ = Harness.run(work, "check")
                 self.assertIn("OK check 0", out, where)
         self.assertGreater(checked, 40)
-        self.assertLessEqual(mirror_repairs, 4)   # only the final $Volume write
+        # Only the two $Volume writes (dirty set, dirty clear), each cut
+        # between its copies in four loss modes; $MFT is dirty in every one
+        # of them (review fix 5: a barrier between the copies).
+        self.assertLessEqual(mirror_repairs, 8)
         subprocess.run(["cp", "--reflink=auto", "--sparse=always", str(base), str(work)], check=True)
         Harness.run(work, *seq, cut=total // 2, lost="all")
         rc, out, _ = Harness.run(work, "create", "/refused")
@@ -503,7 +623,7 @@ class NtfsRwTest(unittest.TestCase):
         img = self.image(self._testMethodName + ".img", cluster=512)
         Harness.ok(self, img, "create", "/runs.bin", "write", "/runs.bin", 0, 204 * 512, 1)
         self.assertEqual(cat(img, "/runs.bin"), pattern(0, 204 * 512, 1))
-        d = FIX.Layout(img)
+        d = FullLayout(img)
         for number in range(24, d.records):
             p = d.record(number)
             if p[:4] != b"FILE" or not FIX.get16(p, 22) & 1: continue
@@ -649,6 +769,136 @@ class NtfsRwTest(unittest.TestCase):
                 checked += 1
         self.assertGreater(checked, 60)
 
+    # ---- review fixes (Codex review of c0f7b559b) ----------------------------
+    def mirror_state(self, img):
+        """Flags of $Volume in record 3 of $MFT and of $MFTMirr."""
+        d = FullLayout(img)
+        try:
+            out = []
+            for base in (d.mft, d.mirror):
+                d.f.seek(base + 3 * d.record_size); p = FIX.unfix(d.f.read(d.record_size))
+                a = next(a for a in FIX.attributes(p) if FIX.get32(p, a) == 0x70)
+                out.append(FIX.get16(p, a + FIX.get16(p, a + 20) + 10))
+            return tuple(out)
+        finally: d.close()
+
+    def test_dirty_flag_clear_never_leaves_a_stale_mirror(self):
+        """Review fix 5 (fails on 05b9631fa: the $MFTMirr copy and the primary
+        that clear the dirty flag shared one flush window, so a cut there
+        could keep the primary alone: a clean volume beside a dirty mirror,
+        which ntfs-3g refuses). Every flush is cut in every loss mode."""
+        base = self.image(self._testMethodName + "-base.img")
+        seq = ["create", "/a.txt", "write", "/a.txt", 0, 5000, 1]
+        work = OUT / (self._testMethodName + "-work.img"); shutil.copyfile(base, work)
+        out = Harness.ok(self, work, *seq)
+        flushes = int(out.split("FLUSHES ")[1].split()[0])
+        self.assertEqual(self.mirror_state(work), (0, 0))
+        for n in range(1, flushes + 1):
+            for mode in ("none", "all", "last", "first", "odd"):
+                subprocess.run(["cp", "--reflink=auto", "--sparse=always", str(base), str(work)], check=True)
+                Harness.run(work, *seq, cutflush=n, lost=mode)
+                primary, mirror = self.mirror_state(work); where = f"flush {n} lost {mode}"
+                # A clean primary needs an identical copy; a dirty one sends
+                # Windows to chkdsk, which restores the copy.
+                if not primary & 1: self.assertEqual(mirror, primary, where)
+                if not primary & 1:
+                    p = subprocess.run(["ntfsfix", "-n", str(work)], capture_output=True, text=True, env=ENV)
+                    self.assertEqual(p.returncode, 0, f"{where}: {p.stdout} {p.stderr}")
+
+    def test_link_count_counts_the_dos_alias(self):
+        """Review fix 2 (fails on 05b9631fa: a WIN32 + DOS pair was written with
+        link count 1, so ntfs-3g's delete freed the record after the first
+        name and left the alias in the index; and an alias made by ntfs-3g
+        was not counted by our delete, which kept an orphan record)."""
+        img = self.image(self._testMethodName + ".img")
+        Harness.ok(self, img, "create", "/Long File Name.txt", "write", "/Long File Name.txt", 0, 3000, 1,
+                   "mkdir", "/Some Directory")
+        d = FullLayout(img)
+        try: self.assertEqual(FIX.get16(d.record(inode_of(img, "/Long File Name.txt")), 18), 2)
+        finally: d.close()
+        host = FIX.HostNtfs(str(img))
+        try: host.delete("Long File Name.txt")
+        finally: host.close()
+        self.assertEqual(dos_names(img, "/"), ["SOMEDI~1"])
+        m = Model(); m.dirs.add("/Some Directory"); self.verify(img, m)
+        # An alias made by ntfs-3g (ntfs_set_ntfs_dos_name: link count 2),
+        # deleted by Ciuki: both index entries and the record go.
+        Harness.ok(self, img, "create", "/longername.text")
+        host = FIX.HostNtfs(str(img))
+        try: host.alias("longername.text", "LONGER~1.TEX")
+        finally: host.close()
+        number = inode_of(img, "/longername.text")
+        d = FullLayout(img)
+        try: self.assertEqual(FIX.get16(d.record(number), 18), 2)
+        finally: d.close()
+        Harness.ok(self, img, "rm", "/longername.text")
+        d = FullLayout(img)
+        try:
+            p = d.record(number); self.assertEqual(FIX.get16(p, 22) & 1, 0, "record still in use")
+        finally: d.close()
+        self.assertFalse(mft_bitmap_bit(img, number), "MFT bitmap still set")
+        self.verify(img, m)
+        # Hard links (ntfs-3g) plus an alias: removing one link keeps the
+        # record with the right count, removing the last frees it.
+        Harness.ok(self, img, "create", "/Linked Long Name.dat", "write", "/Linked Long Name.dat", 0, 100, 2)
+        host = FIX.HostNtfs(str(img))
+        try: host_link(host, "/Linked Long Name.dat", "/Some Directory", "second.dat")
+        finally: host.close()
+        number = inode_of(img, "/Linked Long Name.dat")
+        d = FullLayout(img)
+        try: self.assertEqual(FIX.get16(d.record(number), 18), 3)
+        finally: d.close()
+        Harness.ok(self, img, "rm", "/Linked Long Name.dat")
+        d = FullLayout(img)
+        try: p = d.record(number); self.assertEqual((FIX.get16(p, 22) & 1, FIX.get16(p, 18)), (1, 1))
+        finally: d.close()
+        m.files = {"/Some Directory/second.dat": pattern(0, 100, 2)}; self.verify(img, m)
+        Harness.ok(self, img, "rm", "/Some Directory/second.dat")
+        self.assertFalse(mft_bitmap_bit(img, number))
+        m.files = {}; self.verify(img, m)
+
+    def test_rename_into_a_full_record_keeps_the_file(self):
+        """Review fix 4 (fails on 05b9631fa: on a 1024-byte record, A.TXT with
+        600 resident bytes renamed to a 204-character name returned ENOSPC
+        after both names had left the index). The resident data now moves out
+        first, as Windows does, and the rename succeeds; a case-only rename
+        of a full record too."""
+        img = self.image(self._testMethodName + ".img")
+        long_name = "L" * 200 + ".txt"
+        Harness.ok(self, img, "create", "/A.TXT", "write", "/A.TXT", 0, 600, 1, "sync", "mv", "/A.TXT", "/" + long_name)
+        self.assertIsNone(cat(img, "/A.TXT"))
+        self.assertEqual(cat(img, "/" + long_name), pattern(0, 600, 1))
+        Harness.ok(self, img, "create", "/case.txt", "write", "/case.txt", 0, 700, 2, "mv", "/case.txt", "/CASE.TXT")
+        m = Model(); m.files = {"/" + long_name: pattern(0, 600, 1), "/CASE.TXT": pattern(0, 700, 2)}
+        self.verify(img, m)
+
+    def test_mft_with_attribute_list_grows_consistently(self):
+        """Review fix 1 (fails on 05b9631fa: growing an $MFT whose $DATA continues
+        in an extension record rewrote record 0's extent with the whole
+        runlist and left the list and the extension extent as they were; the
+        volume no longer mounted). The last extent takes the new runs, record
+        0 the sizes; ntfs-3g mounts and reads every file."""
+        img = self.image(self._testMethodName + ".img", mib=64)
+        mft_with_attribute_list(img)
+        for tool in (["ntfsfix", "-n"], ["ntfsresize", "--check", "-f"]):
+            p = subprocess.run([*tool, str(img)], capture_output=True, text=True, env=ENV)
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)    # the fixture itself is valid
+        d = FullLayout(img)
+        try: records_before = d.records
+        finally: d.close()
+        cmds = []
+        for i in range(150): cmds += ["create", f"/file{i:03d}.dat", "write", f"/file{i:03d}.dat", 0, 100, i % 250]
+        Harness.ok(self, img, *cmds)
+        d = FullLayout(img)
+        try:
+            self.assertGreater(d.records, records_before)                # $MFT grew
+            self.assertIsNotNone(attribute_list(d, d.record(0)))       # still listed
+            q = d.record(16); a = next(a for a in FIX.attributes(q) if FIX.get32(q, a) == 0x80)
+            self.assertGreater(FIX.get64(q, a + 24), FIX.get64(q, a + 16))  # the last extent took the new runs
+        finally: d.close()
+        m = Model(); m.files = {f"/file{i:03d}.dat": pattern(0, 100, i % 250) for i in range(150)}
+        self.verify(img, m)
+
     def sparse_file(self, img, name, writes):
         """libntfs-3g writes leave holes: a sparse $DATA (flag 0x8000)."""
         host = FIX.HostNtfs(str(img))
@@ -660,6 +910,18 @@ class NtfsRwTest(unittest.TestCase):
                 self.assertEqual(host.lib.ntfs_attr_pwrite(a, off, len(data), C.c_char_p(data)), len(data))
             host.lib.ntfs_attr_close(a); host.lib.ntfs_inode_close(p); host.lib.ntfs_inode_close(root)
         finally: host.close()
+
+    def test_filling_a_whole_sparse_run_is_kept(self):
+        """Review fix 3 (fails on c0f7b559b/05b9631fa: the runlist change was
+        detected by the run count; one hole replaced by one allocated run kept
+        it, the record was not rewritten and the write read back as zeros)."""
+        img = self.image(self._testMethodName + ".img", mib=32)
+        self.sparse_file(img, "hole.bin", ((0, b"A" * 4096), (8192, b"C" * 4096)))
+        Harness.ok(self, img, "write", "/hole.bin", 4096, 4096, 5, "sync")
+        model = b"A" * 4096 + pattern(4096, 4096, 5) + b"C" * 4096
+        self.assertEqual(cat(img, "/hole.bin"), model)
+        m = Model(); m.files = {"/hole.bin": model}
+        self.verify(img, m)
 
     def test_sparse_files_allocate_on_write(self):
         """Regression (fails on the phase-1 engine: sparse $DATA was refused):
@@ -673,7 +935,7 @@ class NtfsRwTest(unittest.TestCase):
                    "truncate", "/sparse.bin", 30000000, "write", "/sparse.bin", 29999990, 10, 6)
         model[5000000:5007000] = pattern(5000000, 7000, 3); model.extend(bytes(30000000 - len(model)))
         model[20000000:20000100] = pattern(20000000, 100, 4); model[29999990:] = pattern(29999990, 10, 6)
-        d = FIX.Layout(img)
+        d = FullLayout(img)
         try:
             p, a = d.data_attr(inode_of(img, "/sparse.bin"))
             self.assertEqual(FIX.get16(p, a + 12) & 0x8000, 0x8000)
@@ -694,7 +956,7 @@ class NtfsRwTest(unittest.TestCase):
         return Harness.run(img, *cmds)
 
     def has_list(self, img, path):
-        d = FIX.Layout(img)
+        d = FullLayout(img)
         try: return attribute_list(d, d.record(inode_of(img, path))) is not None
         finally: d.close()
 
@@ -705,7 +967,7 @@ class NtfsRwTest(unittest.TestCase):
         img = self.image(self._testMethodName + ".img", mib=64)
         free = int(Harness.ok(self, img, "free").split("FREE ")[1].split()[0])
         def mft_bytes():
-            d = FIX.Layout(img)
+            d = FullLayout(img)
             try: return d.records * d.record_size
             finally: d.close()
         mft_before = mft_bytes()
@@ -787,7 +1049,7 @@ class NtfsRwTest(unittest.TestCase):
     def nonresident_bitmap(self, img, path):
         """Fixture: the $I30 bitmap of path moved to one free cluster, as
         Windows keeps large directories (independent of the engine)."""
-        d = FIX.Layout(img)
+        d = FullLayout(img)
         try:
             number = inode_of(img, path); p = d.record(number)
             a = next(a for a in FIX.attributes(p) if FIX.get32(p, a) == 0xb0 and FIX.attr_name(p, a) == "$I30")
@@ -825,7 +1087,7 @@ class NtfsRwTest(unittest.TestCase):
         for i in range(0, 700, 2): f = f"/big/{'n' * 150} {i:04d}"; cmds += ["rm", f]; del m.files[f]
         Harness.ok(self, img, *cmds)
         self.verify(img, m)
-        d = FIX.Layout(img)
+        d = FullLayout(img)
         try:
             p = d.record(inode_of(img, "/big"))
             a = next(a for a in FIX.attributes(p) if FIX.get32(p, a) == 0xb0)
@@ -842,7 +1104,7 @@ class NtfsRwTest(unittest.TestCase):
         cmds = ["mkdir", "/full"]; m = Model(); m.dirs.add("/full")
         for i in range(400): f = f"/full/{'q' * 150} {i:04d}"; cmds += ["create", f]; m.files[f] = b""
         Harness.ok(self, img, *cmds)
-        d = FIX.Layout(img)
+        d = FullLayout(img)
         try:
             number = inode_of(img, "/full"); p = d.record(number)
             old = next((a for a in FIX.attributes(p) if FIX.get32(p, a) == 0x50), None)
@@ -877,7 +1139,7 @@ class NtfsRwTest(unittest.TestCase):
         for i in range(400, 700): f = f"/full/{'q' * 150} {i:04d}"; cmds += ["create", f]; m.files[f] = b""
         Harness.ok(self, img, *cmds)
         self.verify(img, m)
-        d = FIX.Layout(img)
+        d = FullLayout(img)
         try:
             p = d.record(inode_of(img, "/full"))
             entries = attribute_list(d, p) or []
@@ -934,7 +1196,7 @@ class NtfsRwTest(unittest.TestCase):
         probe = OUT / (self._testMethodName + "-probe.img"); shutil.copyfile(base, probe)
         Harness.ok(self, probe, *seq)
         self.assertTrue(self.has_list(probe, "/a.bin"))      # the sequence spills the runlist
-        d = FIX.Layout(base)
+        d = FullLayout(base)
         try:
             p, a = d.data_attr(inode_of(base, "/hole.bin"))
             self.assertEqual(FIX.get16(p, a + 12) & 0x8000, 0x8000)

@@ -92,6 +92,7 @@ struct ntfs_ro {
     uint8_t *left;                      /* left half of a split, stored last */
     /* attribute lists and extension records (fx-bc-ntfsw phase 2) */
     uint8_t *extrec, *oldrec, *listbuf, *oldlist;
+    uint8_t *mftext[2];                 /* $MFT extension extents being grown (mft_extend may run inside a spill) */
     struct stream liststream, oldliststream, mftw1, mftw2, freeacc, ix_bmp, movestream;
     uint64_t newrefs[NEWREF_MAX], extrefs[EXT_MAX], droprefs[EXT_MAX];
     uint16_t listorder[256]; bool drophad[EXT_MAX];
@@ -798,7 +799,7 @@ static int fixup_apply(uint8_t *p, uint32_t size, uint16_t *usn_out)
  * follows the record; mirror_first reverses that for the unmount that clears
  * the dirty flag, so a cut between the two writes leaves $MFT still dirty
  * (chkdsk then repairs the copy) instead of a clean $MFT beside a stale copy. */
-static int record_store_ordered(struct ntfs_ro *v, uint64_t number, uint8_t *rec, bool mirror_first)
+static int record_store_ordered(struct ntfs_ro *v, uint64_t number, uint8_t *rec, bool mirror_first, bool barrier)
 {
     uint16_t usn;
     copy(v->staging,rec,v->record_size);
@@ -807,13 +808,13 @@ static int record_store_ordered(struct ntfs_ro *v, uint64_t number, uint8_t *rec
     if (number>=v->mft.size/v->record_size) return IO;
     bool mirrored=number<v->mirror_records;
     uint64_t copy_at=(v->mirror_lcn << v->cluster_shift)+number*v->record_size;
-    if (mirrored && mirror_first) TRY(disk_write(v,copy_at,v->staging,v->record_size));
+    if (mirrored && mirror_first) { TRY(disk_write(v,copy_at,v->staging,v->record_size)); if (barrier) TRY(wflush(v)); }
     TRY(stream_write(v,&v->mft,number*v->record_size,v->staging,v->record_size));
-    if (mirrored && !mirror_first) TRY(disk_write(v,copy_at,v->staging,v->record_size));
+    if (mirrored && !mirror_first) { if (barrier) TRY(wflush(v)); TRY(disk_write(v,copy_at,v->staging,v->record_size)); }
     return 0;
 }
 static int record_store(struct ntfs_ro *v, uint64_t number, uint8_t *rec)
-{ return record_store_ordered(v,number,rec,false); }
+{ return record_store_ordered(v,number,rec,false,false); }
 static void record_format(struct ntfs_ro *v, uint8_t *r, uint64_t number, uint16_t seq, uint16_t flags)
 {
     uint32_t usa_count=v->record_size/512+1, attrs=align8(48+usa_count*2);
@@ -1109,39 +1110,90 @@ static int free_clusters(struct ntfs_ro *v, struct stream *s, uint64_t keep)
     return 0;
 }
 
+/* Review fix 1. $MFT's $DATA and $BITMAP may continue in extension records
+ * listed by record 0's $ATTRIBUTE_LIST (Windows keeps the first extent in
+ * record 0). Growth rewrites the last extent with the new runs (its lowest
+ * VCN, so every list entry, is unchanged) and the sizes of the first one.
+ * The images are prepared in memory; nothing is stored here. *ext is the
+ * extension record that holds the last extent (0: record 0). */
+static int list_current(struct ntfs_ro *v, const uint8_t *rec, const uint8_t **list, uint32_t *len, bool *nonres);
+static int list_extent(struct ntfs_ro *v, const uint8_t *base, uint32_t type, bool last, uint64_t *ref, uint16_t *id,
+                       uint64_t *lowest)
+{
+    const uint8_t *list; uint32_t len; bool nonres; TRY(list_current(v,base,&list,&len,&nonres));
+    bool found=false;
+    for (uint32_t off=0;off+26<=len;off+=u16(list+off+4)) {
+        const uint8_t *e=list+off; if (u16(e+4)<26) return IO;
+        if (u32(e)!=type || e[6]) continue;
+        uint64_t lo=u64(e+8);
+        if (!found || (last ? lo>*lowest : lo<*lowest)) { *lowest=lo; *ref=u64(e+16); *id=u16(e+24); found=true; }
+    }
+    return found ? 0 : IO;
+}
+static int mft_extent_prepare(struct ntfs_ro *v, uint8_t *base, uint32_t type, const struct stream *s,
+                              uint8_t *ext, uint64_t *ext_ref)
+{
+    *ext_ref=0;
+    const uint8_t *listattr; TRY(find_attr(base,0x20,"",0,false,&listattr));
+    if (!listattr) { uint32_t off; TRY(rec_attr(base,type,"",&off)); return attr_set_nonresident(v,base,off,s,0); }
+    uint64_t ref, lowest; uint16_t id; TRY(list_extent(v,base,type,true,&ref,&id,&lowest));
+    uint8_t *rec=base;
+    if (ref&REF_MASK) { TRY(record_read(v,ref,ext,true)); rec=ext; *ext_ref=ref; }
+    const uint8_t *a; TRY(find_attr(rec,type,"",id,true,&a)); if (!a || !a[8] || u64(a+16)!=lowest) return IO;
+    uint32_t k=0; while (k<s->count && (*run_at(s,k)).vcn<lowest) k++;
+    if (k==s->count || (*run_at(s,k)).vcn!=lowest) return IO;
+    TRY(attr_put_extent(v,rec,(uint32_t)(a-rec),s,k,s->count,0,0));
+    if (lowest) {
+        /* The first extent, in record 0, carries the sizes. */
+        uint64_t fref, flo; uint16_t fid; TRY(list_extent(v,base,type,false,&fref,&fid,&flo));
+        if (flo || (fref&REF_MASK)) return UNSUP;
+        const uint8_t *f; TRY(find_attr(base,type,"",fid,true,&f)); if (!f || !f[8] || u64(f+16)) return IO;
+        uint8_t *w=base+(f-base);
+        put64(w+40,s->allocated); put64(w+48,s->size); put64(w+56,s->initialized);
+    }
+    return 0;
+}
 static int mft_extend(struct ntfs_ro *v)
 {
     uint64_t records=v->mft.size/v->record_size;
     uint32_t per_cluster=v->cluster>v->record_size ? v->cluster/v->record_size : 1;
     uint32_t grow=MFT_GROW>per_cluster ? MFT_GROW : per_cluster;
     uint64_t bytes=(uint64_t)grow*v->record_size, clusters=(bytes+v->cluster-1) >> v->cluster_shift;
-    /* $MFT's own record must hold its $DATA and $BITMAP (no attribute list). */
     TRY(record_read(v,0,v->auxrec,false)); TRY(rec_writable(v->auxrec));
     /* $MFT:$Bitmap first: it must cover the new records. */
     uint64_t need_bits=((records+grow+63)/64)*8;
     TRY(stream_assign(v,&v->mftw1,&v->mftbmp));
-    bool bitmap_grew=false;
+    uint64_t bmp_cov=v->mftw1.coverage, mft_cov=v->mft.coverage;
+    bool bitmap_grew=false; int e=0;
     if (need_bits>v->mftw1.initialized) {
         if (need_bits>v->mftw1.allocated) {
             uint64_t extra=(need_bits-v->mftw1.allocated+v->cluster-1) >> v->cluster_shift;
             TRY(alloc_clusters(v,&v->mftw1,extra,true));
         }
-        TRY(stream_zero(v,&v->mftw1,v->mftw1.initialized,need_bits-v->mftw1.initialized));
+        e=stream_zero(v,&v->mftw1,v->mftw1.initialized,need_bits-v->mftw1.initialized);
         v->mftw1.initialized=v->mftw1.size=need_bits; bitmap_grew=true;
     }
-    TRY(stream_assign(v,&v->mftw2,&v->mft));
-    TRY(alloc_clusters(v,&v->mftw2,clusters,true));
-    for (uint32_t i=0;i<grow;i++) {
-        uint16_t usn; record_format(v,v->block2,records+i,1,0);
-        TRY(fixup_apply(v->block2,v->record_size,&usn));
-        TRY(stream_write(v,&v->mftw2,(records+i)*v->record_size,v->block2,v->record_size));
-    }
+    if (!e) e=stream_assign(v,&v->mftw2,&v->mft);
+    if (!e) e=alloc_clusters(v,&v->mftw2,clusters,true);
+    if (e) { if (v->mftw1.coverage>bmp_cov) free_clusters(v,&v->mftw1,bmp_cov); return e; }
     v->mftw2.size=v->mftw2.initialized=(records+grow)*v->record_size;
-    TRY(wflush(v));
-    TRY(record_read(v,0,v->auxrec,false));
-    uint32_t off; TRY(rec_attr(v->auxrec,0x80,"",&off));
-    TRY(attr_set_nonresident(v,v->auxrec,off,&v->mftw2,0));
-    if (bitmap_grew) { TRY(rec_attr(v->auxrec,0xb0,"",&off)); TRY(attr_set_nonresident(v,v->auxrec,off,&v->mftw1,0)); }
+    /* Every record image is prepared before anything is written: a layout
+     * that cannot take the new runs refuses with nothing changed. */
+    uint64_t data_ext=0, bmp_ext=0;
+    e=mft_extent_prepare(v,v->auxrec,0x80,&v->mftw2,v->mftext[0],&data_ext);
+    if (!e && bitmap_grew) e=mft_extent_prepare(v,v->auxrec,0xb0,&v->mftw1,v->mftext[1],&bmp_ext);
+    if (!e && data_ext && bmp_ext && (data_ext&REF_MASK)==(bmp_ext&REF_MASK)) e=UNSUP; /* one image per record */
+    for (uint32_t i=0;!e && i<grow;i++) {
+        uint16_t usn; record_format(v,v->block2,records+i,1,0);
+        e=fixup_apply(v->block2,v->record_size,&usn);
+        if (!e) e=stream_write(v,&v->mftw2,(records+i)*v->record_size,v->block2,v->record_size);
+    }
+    if (!e) e=wflush(v); /* the new records and both bitmaps before any mapping */
+    if (e) {
+        if (v->mftw2.coverage>mft_cov) free_clusters(v,&v->mftw2,mft_cov);
+        if (v->mftw1.coverage>bmp_cov) free_clusters(v,&v->mftw1,bmp_cov);
+        return e;
+    }
     uint32_t used=u32(v->auxrec+24), pos=u16(v->auxrec+20);
     for (uint32_t i=0;i<ATTR_MAX;i++) {
         const uint8_t *a; TRY(attribute(v->auxrec,used,pos,&a)); if (!a) break;
@@ -1151,6 +1203,10 @@ static int mft_extend(struct ntfs_ro *v)
         }
         pos+=u32(a+4);
     }
+    /* Extension extents first, then record 0 with the sizes (a cut between
+     * leaves runs past the recorded size: chkdsk trims; the volume is dirty). */
+    if (data_ext) TRY(record_store(v,data_ext&REF_MASK,v->mftext[0]));
+    if (bmp_ext) TRY(record_store(v,bmp_ext&REF_MASK,v->mftext[1]));
     TRY(record_store(v,0,v->auxrec));
     TRY(stream_assign(v,&v->mft,&v->mftw2)); TRY(stream_assign(v,&v->mftbmp,&v->mftw1));
     return 0;
@@ -1485,7 +1541,10 @@ static int volume_flag(struct ntfs_ro *v, bool dirty)
     uint8_t *info=a+u16(a+20); uint16_t flags=u16(info+10);
     if (dirty) flags|=1; else flags&=(uint16_t)~1u;
     put16(info+10,flags);
-    TRY(record_store_ordered(v,3,v->auxrec,!dirty));
+    /* Review fix 5: a barrier between the two copies, in both directions:
+     * setting, the primary goes first; clearing, the copy goes first. Either
+     * cut leaves $MFT dirty beside a different copy, which chkdsk repairs. */
+    TRY(record_store_ordered(v,3,v->auxrec,!dirty,true));
     return wflush(v);
 }
 /* Empties $LogFile (every byte 0xFF), as ntfs-3g's ntfs_logfile_reset and
@@ -2425,7 +2484,7 @@ static int pending_note(struct ntfs_ro *v, uint64_t ref, uint64_t vdl, bool prea
 #define RO_STREAMS 5u    /* mft, data, allocation, bitmap, alist */
 #define ALL_STREAMS 18u
 #define RO_ARENA ((3u*4096u+LIST_MAX+INDEX_MAX+4096u+UPCASE_BYTES)+RO_STREAMS*(RUN_PAGES+1u)*4096u+16384u)
-#define RW_ARENA (RO_ARENA+8u*4096u+3u*INDEX_MAX+2u*SD_MAX+2u*LIST_MAX+IXBITS_MAX+ \
+#define RW_ARENA (RO_ARENA+10u*4096u+3u*INDEX_MAX+2u*SD_MAX+2u*LIST_MAX+IXBITS_MAX+ \
                   (ALL_STREAMS-RO_STREAMS)*(RUN_PAGES+1u)*4096u)
 size_t ntfs_ro_core_size(void) { return CORE_BYTES; }
 size_t ntfs_ro_workspace_size(void) { return CORE_BYTES+RO_ARENA; }
@@ -2616,7 +2675,8 @@ static int stream_hole(struct ntfs_ro *v, struct stream *s, uint64_t count)
 /* Sparse clusters [c0,c1) of s get real clusters (Windows allocates sparse
  * data on write); the bytes of new clusters outside [wfrom,wto) are zeroed.
  * Uses v->work2 as scratch. */
-static int stream_fill(struct ntfs_ro *v, struct stream *s, uint64_t c0, uint64_t c1, uint64_t wfrom, uint64_t wto)
+static int stream_fill(struct ntfs_ro *v, struct stream *s, uint64_t c0, uint64_t c1, uint64_t wfrom, uint64_t wto,
+                       bool *filled)
 {
     for (uint32_t i=0;i<s->count;i++) {
         struct run r=(*run_at(s,i));
@@ -2624,6 +2684,7 @@ static int stream_fill(struct ntfs_ro *v, struct stream *s, uint64_t c0, uint64_
         uint64_t a=r.vcn<c0 ? c0 : r.vcn, b=r.vcn+r.length>c1 ? c1 : r.vcn+r.length;
         struct stream *t=&v->work2; stream_clear(t);
         TRY(alloc_clusters(v,t,b-a,false));
+        *filled=true; /* a hole became clusters: the runlist changed even if its length did not */
         uint32_t pieces=(a>r.vcn)+t->count+(b<r.vcn+r.length);
         if (s->count-1+pieces>RUN_MAX) { free_clusters(v,t,0); return UNSUP; }
         { int e=run_room(v,s,s->count-1+pieces); if (e) { free_clusters(v,t,0); return e; } }
@@ -2697,7 +2758,7 @@ static int rw_mount(void *workspace, size_t bytes, const struct ntfs_ro_pages *p
         !(v->oldrec=mem_take(v,REC_MAX)) || !(v->io=mem_take(v,4096)) || !(v->block2=mem_take(v,INDEX_MAX)) ||
         !(v->staging=mem_take(v,INDEX_MAX)) || !(v->left=mem_take(v,INDEX_MAX)) || !(v->sd=mem_take(v,SD_MAX)) ||
         !(v->sd2=mem_take(v,SD_MAX)) || !(v->listbuf=mem_take(v,LIST_MAX)) || !(v->oldlist=mem_take(v,LIST_MAX)) ||
-        !(v->ixbits=mem_take(v,IXBITS_MAX))) {
+        !(v->ixbits=mem_take(v,IXBITS_MAX)) || !(v->mftext[0]=mem_take(v,REC_MAX)) || !(v->mftext[1]=mem_take(v,REC_MAX))) {
         v->mounted=false; mem_release_all(v); *out=0; if (reason) *reason=NTFS_RO_INVALID; return -NTFS_RO_ENOMEM;
     }
     v->write=write; v->flush=flush; v->now=now;
@@ -2800,7 +2861,7 @@ static int names_pass(struct ntfs_ro *v, struct ix *x, uint8_t *rec, uint64_t di
                     uint16_t nm[255]; for (uint32_t k=0;k<fn[64];k++) nm[k]=u16(fn+66+k*2);
                     /* A FILE_NAME without its index entry is damage: never drop it silently. */
                     int e=ix_remove(x,nm,fn[64]); if (e) return e==-NTFS_RO_ENOENT ? IO : e;
-                    if (fn[65]!=2) (*links)++;
+                    (*links)++; /* every $FILE_NAME is counted in the record's link count */
                     TRY(rec_remove_attr(v,rec,(uint32_t)(a-rec))); *changed=true; again=true; continue;
                 }
             }
@@ -2816,7 +2877,8 @@ static int names_pass(struct ntfs_ro *v, struct ix *x, uint8_t *rec, uint64_t di
  * pair, so removing or renaming through either the long name or its 8.3
  * alias drops both. Each leaves the index, then its record (extension
  * records are stored here; v->filerec by the caller, list rebuilt).
- * *links counts the removed names that are links (an alias is not one).
+ * *links counts every removed $FILE_NAME (aliases too: the record's link
+ * count counts them, review fix 2).
  * keep[] lists base attribute instances never touched (a rename's new names). */
 static int names_unlink(struct ntfs_ro *v, struct ix *x, uint64_t dir, const uint16_t *name,
                         uint32_t units, const uint16_t keep[2], bool drop, uint32_t *links)
@@ -2909,13 +2971,17 @@ int ntfs_rw_create(struct ntfs_ro *v, const struct ntfs_ro_node *dir, const char
     uint64_t number; uint16_t seq; TRY(mft_alloc(v,&number,&seq));
     uint64_t ref=number|(uint64_t)seq<<48; uint32_t flags=attributes&NTFS_RW_ATTR_MASK;
     record_format(v,v->filerec,number,seq,(uint16_t)(1|(is_dir ? 2 : 0)));
-    put16(v->filerec+18,1);
+    put16(v->filerec+18,0); /* set from the names added (names_link) */
     uint8_t si[72]; zero(si,sizeof(si));
     put64(si,v->now); put64(si+8,v->now); put64(si+16,v->now); put64(si+24,v->now); put32(si+32,flags);
     if (secid) put32(si+52,secid);
     e=attr_add_resident(v,v->filerec,0x10,"",si,secid ? 72 : 48,0,0);
     struct link l;
     if (!e) e=names_link(v,&x,dir->reference,ref,units,count,flags|(is_dir ? 0x10000000u : 0),0,0,&l);
+    /* Review fix 2: the record's link count is the number of $FILE_NAME
+     * attributes, the 8.3 alias included, as Windows and ntfs-3g count it
+     * (Linux fs/ntfs3 keeps that count apart from i_nlink). */
+    if (!e) put16(v->filerec+18,(uint16_t)l.count);
     if (!e) {
         if (is_dir) {
             uint8_t ir[48]; zero(ir,sizeof(ir));
@@ -2991,7 +3057,7 @@ int ntfs_rw_pwrite(struct ntfs_ro *v, const struct ntfs_ro_node *n, uint64_t off
         uint64_t durable=v->work.initialized;  /* as stored: published only behind a barrier */
         vdl_patch(v,n->reference,&v->work);    /* the valid data length this mount has written */
         uint64_t old_cov=v->work.coverage, need=(end+v->cluster-1) >> v->cluster_shift, first=off >> v->cluster_shift;
-        uint32_t runs_before=v->work.count;
+        uint32_t runs_before=v->work.count; bool filled=false;
         e=0;
         if (need>old_cov) {
             /* Sparse files keep the gap a hole, as Windows does. */
@@ -3010,8 +3076,10 @@ int ntfs_rw_pwrite(struct ntfs_ro *v, const struct ntfs_ro_node *n, uint64_t off
                 if (!e && v->work.coverage>need) prealloc=true;
             }
         }
-        if (!e && sparse) e=stream_fill(v,&v->work,first,need,off,end);
-        bool runs_changed=v->work.count!=runs_before || v->work.coverage!=old_cov;
+        if (!e && sparse) e=stream_fill(v,&v->work,first,need,off,end,&filled);
+        /* Review fix 3: a complete hole replaced by one allocated run keeps the
+         * run count; the fill itself marks the change. */
+        bool runs_changed=filled || v->work.count!=runs_before || v->work.coverage!=old_cov;
         if (!e && off>v->work.initialized) e=stream_zero(v,&v->work,v->work.initialized,off-v->work.initialized);
         if (!e) e=stream_write(v,&v->work,off,buf,len);
         uint64_t real=v->work.initialized>end ? v->work.initialized : end;
@@ -3213,6 +3281,54 @@ static int dir_contains(struct ntfs_ro *v, uint64_t ancestor, uint64_t dir)
     }
     return UNSUP;
 }
+/* Review fix 4. Room in the base record for the new names of a rename once
+ * the old ones (those of the base record that collate with the old name)
+ * are gone. A resident $DATA moves out first (Windows makes a stream
+ * non-resident when its record fills), then a non-resident one (base_room).
+ * ENOSPC leaves every name as it was. */
+static int attr_evict(struct ntfs_ro *v, uint64_t ref, uint32_t type)
+{
+    uint32_t doff; if (rec_attr(v->filerec,type,"",&doff) || v->filerec[doff+8]) return 0;
+    uint8_t *a=v->filerec+doff; uint32_t vl=u32(a+16);
+    if (!vl || u32(a+4)<=80) return 0; /* a non-resident header would not be smaller */
+    copy(v->sd2,a+u16(a+20),vl);
+    stream_clear(&v->work); v->work.present=1;
+    TRY(alloc_clusters(v,&v->work,(vl+v->cluster-1) >> v->cluster_shift,false));
+    int e=stream_write(v,&v->work,0,v->sd2,vl);
+    if (!e) { v->work.size=v->work.initialized=vl; e=wflush(v); }  /* data before the record */
+    if (!e) e=rec_remove_attr(v,v->filerec,doff);
+    if (!e) e=nr_commit(v,v->filerec,ref,type,"",&v->work,0,0);
+    if (e) { free_clusters(v,&v->work,0); return e; }
+    return 0;
+}
+static uint32_t rename_need(const uint16_t *tu, uint32_t tc)
+{ return align8(24+66+tc*2)+(name_space(tu,tc)==1 ? align8(24+66+12*2) : 0); }
+static int rename_room(struct ntfs_ro *v, uint64_t ref, uint64_t dir, const uint16_t *fu, uint32_t fc,
+                       const uint16_t *tu, uint32_t tc)
+{
+    uint32_t need=rename_need(tu,tc);
+    for (uint32_t step=0;step<4;step++) {
+        uint32_t old=0, used=u32(v->filerec+24), pos=u16(v->filerec+20);
+        for (uint32_t i=0;i<ATTR_MAX;i++) {
+            const uint8_t *a; TRY(attribute(v->filerec,used,pos,&a)); if (!a) break;
+            if (u32(a)==0x30 && !a[8]) {
+                const uint8_t *fn=a+u16(a+20);
+                if ((u64(fn)&REF_MASK)==(dir&REF_MASK) && !ix_collate(v,fu,fc,fn+66,fn[64])) old+=u32(a+4);
+            }
+            pos+=u32(a+4);
+        }
+        if (v->record_size-used+old>=need) return 0;
+        if (step==0) TRY(attr_evict(v,ref,0x80));      /* resident data out, as Windows does */
+        else if (step==1) TRY(attr_evict(v,ref,0x50)); /* then a resident security descriptor */
+        else if (step==2) {
+            /* Moving an attribute to an extension record only gains once an
+             * attribute list exists; a new list costs more than it frees. */
+            const uint8_t *list; TRY(find_attr(v->filerec,0x20,"",0,false,&list));
+            if (list) TRY(base_room(v,ref,need-old));
+        }
+    }
+    return ENOSPC_;
+}
 int ntfs_rw_rename(struct ntfs_ro *v, const struct ntfs_ro_node *from_dir, const char *from,
                    const struct ntfs_ro_node *to_dir, const char *to)
 {
@@ -3239,27 +3355,35 @@ int ntfs_rw_rename(struct ntfs_ro *v, const struct ntfs_ro_node *from_dir, const
     if (!is_dir) TRY(data_sizes(v,ref,v->filerec,&alloc,&size));
     uint32_t removed=0, nflags=flags|(is_dir ? 0x10000000u : 0); struct link l;
     static const uint16_t none[2]={0xffff,0xffff};
-    int e=case_only ? ENOSPC_ : names_link(v,&x,to_dir->reference,ref,tu,tc,nflags,alloc,size,&l);
+    /* Both names at once only when the record already has room (making room
+     * for two names could add an attribute list that costs more than it
+     * frees); otherwise the one-name path below, review fix 4. */
+    bool both=!case_only && v->record_size-u32(v->filerec+24)>=rename_need(tu,tc);
+    int e=both ? names_link(v,&x,to_dir->reference,ref,tu,tc,nflags,alloc,size,&l) : ENOSPC_;
     if (!e) {
         /* Link first: the record with both names, then the new entries. */
-        put16(v->filerec+18,(uint16_t)(u16(v->filerec+18)+1)); si_touch(v,v->filerec,false);
+        put16(v->filerec+18,(uint16_t)(u16(v->filerec+18)+l.count)); si_touch(v,v->filerec,false);
         TRY(file_store(v,ref)); TRY(wflush(v));
         TRY(ix_open(v,&x,to_dir->reference));
         TRY(names_index(&x,&l)); TRY(dir_touch_store(v,to_dir->reference)); TRY(wflush(v));
         TRY(ix_open(v,&x,from_dir->reference));
         TRY(names_unlink(v,&x,from_dir->reference,fu,fc,l.ids,true,&removed));
         TRY(dir_touch_store(v,from_dir->reference));
-        put16(v->filerec+18,(uint16_t)(u16(v->filerec+18)-removed)); si_touch(v,v->filerec,false);
+        { uint16_t c=u16(v->filerec+18); put16(v->filerec+18,(uint16_t)(c>removed ? c-removed : 1)); }
+        si_touch(v,v->filerec,false);
         return file_store(v,ref);
     }
     if (e!=ENOSPC_) return e;
+    /* Review fix 4: the replacement must fit once the old names are gone
+     * before any of them leaves the index; else nothing changes. */
+    TRY(rename_room(v,ref,from_dir->reference,fu,fc,tu,tc));
     /* No room for two names (or a case change): unlink the old names, then link. */
     TRY(ix_open(v,&x,from_dir->reference));
     TRY(names_unlink(v,&x,from_dir->reference,fu,fc,none,true,&removed));
     TRY(dir_touch_store(v,from_dir->reference));
     TRY(ix_open(v,&x,to_dir->reference));
     TRY(names_link(v,&x,to_dir->reference,ref,tu,tc,nflags,alloc,size,&l));
-    put16(v->filerec+18,(uint16_t)(u16(v->filerec+18)-removed+1)); si_touch(v,v->filerec,false);
+    put16(v->filerec+18,(uint16_t)(u16(v->filerec+18)-removed+l.count)); si_touch(v,v->filerec,false);
     TRY(file_store(v,ref)); TRY(wflush(v));
     TRY(ix_open(v,&x,to_dir->reference));
     TRY(names_index(&x,&l));
