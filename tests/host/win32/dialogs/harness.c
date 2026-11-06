@@ -494,7 +494,11 @@ void *W32API GetProcAddress(HANDLE h, const char *s) {
       {"GetPropA",(void *)GetPropA},{"SetPropA",(void *)SetPropA},
       {"EndDialog",(void *)EndDialog},{"SendDlgItemMessageA",(void *)SendDlgItemMessageA},
       {"SetDlgItemInt",(void *)SetDlgItemInt},{"GetDlgItemInt",(void *)GetDlgItemInt},
-      {"SetDlgItemTextA",(void *)SetDlgItemTextA}};
+      {"SetDlgItemTextA",(void *)SetDlgItemTextA},
+      /* fx-bc-pr Paper properties page (gdi32 printprops.c). */
+      {"DialogBoxIndirectParamA",(void *)DialogBoxIndirectParamA},
+      {"CheckRadioButton",(void *)CheckRadioButton},{"IsDlgButtonChecked",(void *)IsDlgButtonChecked},
+      {"GetWindowLongA",(void *)GetWindowLongA},{"SetWindowLongA",(void *)SetWindowLongA}};
     for(unsigned i=0;i<sizeof(user)/sizeof(*user);i++) if (!strcmp(user[i].name,s)) return user[i].fn;
   }
   if (m == 0x6002) {

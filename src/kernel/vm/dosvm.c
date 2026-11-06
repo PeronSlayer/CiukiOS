@@ -1177,6 +1177,8 @@ int dosvm_read(struct dosvm *v, uint32_t linear, void *b, unsigned n) { return t
 int dosvm_write(struct dosvm *v, uint32_t linear, const void *b, unsigned n) { return transfer(v, linear, (void *)b, n, true, true); }
 int dosvm_read_resident(struct dosvm *v, uint32_t linear, void *b, unsigned n)
 { return transfer(v, linear, b, n, false, false); }
+int dosvm_write_resident(struct dosvm *v, uint32_t linear, const void *b, unsigned n)
+{ return transfer(v, linear, (void *)b, n, true, false); }
 static int monitor_copy(void *arg, uint32_t linear, void *b, unsigned n, bool write)
 { return transfer(arg, linear, b, n, write, true); }
 static void *monitor_memory(void *arg, uint32_t linear, unsigned n, bool write)

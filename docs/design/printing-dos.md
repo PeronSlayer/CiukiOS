@@ -1,5 +1,47 @@
 # DOS printer capture (G31)
 
+## fx-bc update — round 2
+
+[Validation](../validation/fx-bc-pr.md) supersedes the original LPT1/SPP-only
+capture description below. LPT1/2/3 have independent 512-byte forward capture
+buffers, port-to-printer routing and default fallback. BIOS, SPP, EPP and ECP
+PIO feed the same RAW queue. Existing game None/File/Raw policy gates capture.
+The 3BCh low range remains three registers to protect VGA coexistence.
+
+The virtual ECP printer now separates address/RLE commands from data. Channel
+zero is the print channel; an unsupported logical channel reports a peripheral
+fault. Counts expand the next byte 1..128 times with bounded backpressure.
+Reverse ECP/EPP/PS2 data uses a separate bounded FIFO; an empty EPP read times
+out rather than inventing a byte. The virtual peripheral supplies its IEEE1284
+Device ID through negotiated nibble, byte and ECP modes. Nibble/byte data stays stable until the AutoFd acknowledgement edge; exhausted replies report no data and termination restores compatibility mode. Trusted reverse RLE input expands before delivery.
+PIO service interrupts latch at the threshold and re-arm only when serviceIntr
+is cleared; SPP ACK interrupt enable is respected. LPT2 uses IRQ5, LPT1/3 IRQ7.
+
+The configured virtual LPT1 DMA route remains channel 3/IRQ7. Forward, reverse
+and isolated test-FIFO DMA use the checked virtual 8237 with terminal-count,
+masking and auto-initialization semantics. Reverse writes use the production
+resident-only VM writer, preserve dirty versions and defer page-ins to the
+existing DMA settling path. No physical DMA is programmed, no memory/spool
+allocation limit is raised, and a stopping VM consumes no new transfer bytes.
+LPT2/3 are programmed-I/O ports; shared ISA DMA channels are not invented.
+
+DOS reservations record creator PID, boot epoch and printer route. A complete
+unpublished job is promoted after a crash; captured RAW data without completed
+metadata can also be recovered. Legacy owner-less reservations are aged and
+checked for a live DENY_WRITE handle before migration. Normal teardown retains
+the existing explicit retry/error path, so data is not freed beneath failed
+publication. The physical SPP/PS2/EPP/ECP driver remains the existing independently
+host-tested implementation; physical cable/printer qualification is with the lead.
+
+The following original G31 notes are historical; the round-2 section above
+supersedes their capture-mode restrictions.
+
+The register decisions follow the [SMSC FDC37C665GT/FDC37C666GT data sheet](https://media.digikey.com/pdf/Data%20Sheets/SMSC/FDC37C66xGT.pdf),
+printed pages 103–112 (command/data tagging, RLE count+1, direction, FIFO,
+serviceIntr, ACK, DMA terminal count and Device ID negotiation). The Resource
+Kit chapter 11 specifies RAW capture into the Windows 98 shared spooler; this
+is not the Windows NT NTVDM architecture.
+
 The Windows 98 Resource Kit, chapter 11, “Printing Support for MS-DOS-based
 Applications” (`wrkc11_1.htm`, supplied read-only Resource Kit extraction),
 specifies that DOS printer-port output joins the same background spooler as

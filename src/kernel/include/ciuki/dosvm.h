@@ -153,6 +153,7 @@ int dosvm_read(struct dosvm *, uint32_t linear, void *, unsigned bytes);
 /* f3-46: resident frames only (virtual DMA in the clock work): never pages
  * in or allocates; -EAGAIN when a pool page is not resident. */
 int dosvm_read_resident(struct dosvm *, uint32_t linear, void *, unsigned bytes);
+int dosvm_write_resident(struct dosvm *, uint32_t linear, const void *, unsigned bytes);
 int dosvm_write(struct dosvm *, uint32_t linear, const void *, unsigned bytes);
 int dosvm_set_a20(struct dosvm *, bool enabled);
 typedef int (*dosvm_port_handler)(struct dosvm *, uint16_t, unsigned, bool, uint32_t *, void *);

@@ -23,9 +23,11 @@ enum w32r_op {
     W32R_WINDOW_ALLOC, W32R_WINDOW_SET, W32R_WINDOW_GET, W32R_WINDOW_ENUM,
     W32R_WINDOW_FREE, W32R_SHUTDOWN, W32R_COMPAT,
     W32R_PROFILE_ACQUIRE = 24, W32R_PROFILE_RELEASE,
-    /* index=native PID (0=self). Reply key=PID, type/count=start tick low/high.
+    /* index=native PID (0=self). Reply key=PID, type/count=start tick low/high,
+     * disposition=current native boot counter (0 when unavailable).
      * 1168 means absent/zombie; all other failures refuse lock recovery. */
     W32R_PROCESS_OWNER = 26,
+    W32R_PRINT_NOTIFY = 27, /* empty request: ring this session's print worker */
     /* Ephemeral clipboard, copied data; key=HWND, index=TID, type=format.
      * Reply key=owner or prior viewer, type=head viewer, disposition=old owner.
      * OPEN/CLOSE are authenticated PID+TID locks, never persisted. */

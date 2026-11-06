@@ -15,7 +15,9 @@
 #include <ciuki/channel.h>
 #include <ciuki/display.h>
 #include <ciuki/proc.h>
+#include <ciuki/recovery.h>
 #include "process_owner.h"
+#include "../libprint/print.h"
 #include <ciuki/security.h>
 /* Private transport constants are not installed in the native SDK. */
 #include "../../src/kernel/include/ciuki/w32_transport.h"
@@ -31,6 +33,18 @@ static void stop(int signo){(void)signo;stopping=1;}
 static uint64_t now(void){struct timespec t;if(clock_gettime(CLOCK_MONOTONIC,&t))return 0;return (uint64_t)t.tv_sec*1000+(uint32_t)t.tv_nsec/1000000;}
 #ifdef __CIUKIOS__
 static int console_watch=-1;
+static uint32_t wr_boot_epoch(void)
+{
+    struct ciuki_recovery_status status;
+    return !ciuki_recovery_status(&status) && (status.flags&CIUKI_RECOVERY_VALID)?status.boots:0;
+}
+static uint32_t print_notify(void)
+{
+    /* The server's committed profile selects the queue. RPC bytes cannot
+     * name another user's queue or choose a PID to signal. A missing worker
+     * is harmless: its next start recovers the persistent queue. */
+    (void)cp_service_notify(NULL);return 0;
+}
 static void console_notify(void)
 {
     if(console_watch<0)return;
@@ -169,6 +183,8 @@ int main(int argc,char **argv)
 #ifdef __CIUKIOS__
     struct ciuki_display_info display={.version=CIUKI_DISPLAY_VERSION,.size=sizeof(display)};
     s.process_owner=wr_process_owner;
+    s.boot_epoch=wr_boot_epoch();
+    s.print_notify=print_notify;
     /* Start failures are said on the console (io.log is the kernel debug
      * write; stderr is not collected): q3crash 2026-10-25 had 323 silent exits. */
     char failure[96];

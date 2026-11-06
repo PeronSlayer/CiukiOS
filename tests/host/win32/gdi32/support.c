@@ -9,6 +9,11 @@
 #include <time.h>
 #include <unistd.h>
 #include <w32/services.h>
+#include <w32/printing.h>
+void W32API GetSystemTime(W32_PRINT_TIME *out){
+  time_t now=time(NULL);struct tm t;assert(gmtime_r(&now,&t));
+  *out=(W32_PRINT_TIME){t.tm_year+1900,t.tm_mon+1,t.tm_wday,t.tm_mday,t.tm_hour,t.tm_min,t.tm_sec,0};
+}
 long test_allocations, test_bytes, test_fail_after = -1;
 static void *allocate(void *opaque, uint32_t bytes) {
   (void)opaque;
@@ -168,6 +173,7 @@ void *W32API GetProcAddress(void *m, const char *a) {
   (void)m, (void)a;
   return 0;
 }
+__attribute__((weak)) BOOL W32API FreeLibrary(void *module){(void)module;return 1;}
 void W32API SetLastError(DWORD e) { (void)e; }
 DWORD W32API GetTickCount(void) {
   struct timespec now;

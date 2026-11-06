@@ -47,7 +47,13 @@ int main(void)
     /* Handlers before the lock: producers ring as soon as the owner exists. */
     if(handle(SIGTERM,stop) || handle(SIGINT,stop) || handle(SIGCHLD,wake))return 1;
     if(cp_init(NULL) || cp_service_lock(NULL))return 1;
+    if(cp_recover_queue(NULL)<0){cp_service_unlock(NULL);return 1;}
+    struct timespec checked;clock_gettime(CLOCK_MONOTONIC,&checked);
     while(running){
+        struct timespec now;clock_gettime(CLOCK_MONOTONIC,&now);
+        if((uint64_t)(now.tv_sec-checked.tv_sec)*1000u>=CP_IDLE_RESCAN_MS){
+            (void)cp_recover_queue(NULL);checked=now;
+        }
         uint32_t seen=__atomic_load_n(&doorbell,__ATOMIC_SEQ_CST);
         unsigned offline=0;int r=cp_service_next(NULL,&offline);
         if(r>0){

@@ -35,7 +35,7 @@ class LptTests(unittest.TestCase):
         out = ROOT / "build/host/lpt"
         out.mkdir(parents=True, exist_ok=True)
         flags = runpy.run_path(str(ROOT / "scripts/build_kernel.py"))["CFLAGS"]
-        sources = ("drivers/lpt.c", "drivers/lpt_native.c", "vm/dosvm_lpt.c", "vm/dosvm_print.c",
+        sources = ("drivers/lpt.c", "drivers/lpt_native.c", "vm/dosvm_lpt.c", "vm/dosvm_print.c", "vm/dosvm_dma.c",
                    "vm/dosvm_bios.c", "vm/dosvm_game_ports.c", "vm/dosvm_uart.c", "vm/dosvm_client.c", "vm/dosvm.c", "vm/dosvm_vga.c", "core/init.c", "core/devices.c",
                    "proc/posixpath.c", "proc/fdtable.c", "proc/syscalls_file.c")
         for rel in sources:

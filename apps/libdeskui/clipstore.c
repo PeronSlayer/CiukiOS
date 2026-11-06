@@ -201,6 +201,15 @@ int clip_text_decode(const void *data, uint32_t n, char **out)
     }
     s[used]=0; *out=s; return 0;
 }
+int clip_text_decode_ansi(const void *data,uint32_t n,char **out)
+{
+    if(!data || !n || n>DESK_CLIP_ITEM_MAX || ((const unsigned char *)data)[n-1])return -EINVAL;
+    struct clip_item source={.format=1,.bytes=n,.data=(unsigned char *)data};
+    /* CLP ANSI names are Windows-1252 (fx-bc-pr); w32a's synth takes an LCID. */
+    void *wide=NULL;uint32_t bytes=0;int e=synth(&source,13,&wide,&bytes,0x409);
+    if(!e)e=clip_text_decode(wide,bytes,out);
+    free(wide);return e;
+}
 int clip_dib_encode(const uint32_t *pixels, unsigned stride, unsigned w, unsigned h, void **out, uint32_t *bytes)
 {
     if (!pixels || !w || !h || w>2048 || h>2048 || stride<w) return -EINVAL;

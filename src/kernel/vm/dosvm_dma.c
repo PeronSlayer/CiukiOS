@@ -102,7 +102,7 @@ static void dma_terminal(struct dosvm_dma *d, unsigned channel)
  * that reached terminal count; 0 when the channel cannot serve the request
  * (masked, controller disabled, cascade), and a negative errno on a local
  * failure: a write or illegal transfer type, or an address outside the VM. */
-int dosvm_dma_read(struct dosvm *v, unsigned channel, uint8_t *buffer, unsigned transfers, bool *tc)
+static int dma_transfer(struct dosvm *v,unsigned channel,uint8_t *buffer,unsigned transfers,bool *tc,bool write)
 {
     struct dosvm_dma *d = &v->audio.dma;
     *tc = false;
@@ -110,7 +110,7 @@ int dosvm_dma_read(struct dosvm *v, unsigned channel, uint8_t *buffer, unsigned 
     struct dosvm_dma_channel *ch = &d->ch[channel];
     unsigned c = channel >> 2, size = c ? 2 : 1, type = (ch->mode >> 2) & 3;
     if (ch->masked || (d->command[c] & 4) || (ch->mode >> 6) == 3) return 0;
-    if (type == 1 || type == 3) { d->faults++; return -EINVAL; }
+    if (type == 3 || (write ? type==2 : type==1)) { d->faults++; return -EINVAL; }
     bool down = ch->mode & 0x20;
     unsigned done = 0;
     while (done < transfers) {
@@ -120,11 +120,12 @@ int dosvm_dma_read(struct dosvm *v, unsigned channel, uint8_t *buffer, unsigned 
         else if (run > 0x10000u - ch->address) run = 0x10000u - ch->address; /* page wrap */
         uint32_t phys = c ? ((uint32_t)(d->page[dma_page_of[channel]] & 0xFE) << 16) | ((uint32_t)ch->address << 1)
                           : ((uint32_t)d->page[dma_page_of[channel]] << 16) | ch->address;
-        if (type == 0) memset(buffer + done * size, 0xFF, run * size); /* verify: no memory cycle */
+        if (type == 0) { if(!write)memset(buffer + done * size, 0xFF, run * size); } /* verify: no memory cycle */
         else {
             /* f3-46: the clock work never pages in. A pool page whose pin
              * is still pending is an unanswered DREQ, not a fault. */
-            int e = dosvm_read_resident(v, phys, buffer + done * size, run * size);
+            int e = write ? dosvm_write_resident(v,phys,buffer+done*size,run*size) :
+                dosvm_read_resident(v, phys, buffer + done * size, run * size);
             if (e) {
                 if (e == -EAGAIN) { v->memory.pool.stats.dma_waits++; v->memory.pool.dma_dirty = true; return (int)done; }
                 d->faults++; return done ? (int)done : -EFAULT;
@@ -141,6 +142,10 @@ int dosvm_dma_read(struct dosvm *v, unsigned channel, uint8_t *buffer, unsigned 
     }
     return (int)done;
 }
+int dosvm_dma_read(struct dosvm *v,unsigned channel,uint8_t *buffer,unsigned transfers,bool *tc)
+{return dma_transfer(v,channel,buffer,transfers,tc,false);}
+int dosvm_dma_write(struct dosvm *v,unsigned channel,const uint8_t *buffer,unsigned transfers,bool *tc)
+{return dma_transfer(v,channel,(uint8_t *)buffer,transfers,tc,true);}
 
 bool dosvm_dma_window(struct dosvm *v, unsigned channel, uint32_t *linear, uint32_t *bytes)
 {

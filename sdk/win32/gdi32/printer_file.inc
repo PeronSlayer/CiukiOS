@@ -1,5 +1,10 @@
 /* Win98 Print-to-File asks for a filename before publishing the spool job.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
+IMPORT void *W32API LoadLibraryA(const char *);
+IMPORT void *W32API GetProcAddress(void *,const char *);
+static void *printer_user_proc(const char *name) {
+  void *m=LoadLibraryA("user32.dll"); return m ? GetProcAddress(m,name) : 0;
+}
 static int printer_output_file(char filename[260]) {
   struct {
     DWORD size;
