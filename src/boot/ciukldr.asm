@@ -134,8 +134,6 @@ ph_table equ raw_map
 %if MAX_PH*32 > CIUKI_E820_MAX*24
 %error ELF program headers must fit the raw E820 scratch
 %endif
-elf_header times 52 db 0
-fw_file times 64 db 0
 mode_buffer times 256 db 0
 mode_list times 512 dw 0
 align 8, db 0
@@ -201,6 +199,11 @@ cv_header resb 512
 cv_data resb 512
 hw_line resb 160
 hw_names resb 256
+; elf_open file_read fills all 52 bytes before the ELF identity check, and
+; fwcfg_request reads each 64-byte fw_cfg directory entry with INSB before
+; comparing it, so neither needs zeroed bytes in the fixed 48-sector file.
+elf_header resb 52
+fw_file resb 64
 loader_segment_end:
 %if loader_segment_end-mode_scores > 40960
 %error Converter buffers must fit the loader segment
