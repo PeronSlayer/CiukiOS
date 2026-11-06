@@ -321,7 +321,7 @@ Missing eager imports, delayed imports and unresolved export forwarders of the c
 | cabinet.dll | 0 | 0 | 0 | 0 |
 | combase.dll | 0 | 0 | 0 | 5 |
 | comctl32.dll | 0 | 0 | 0 | 20 |
-| comdlg32.dll | 0 | 0 | 0 | 11 |
+| comdlg32.dll | 0 | 0 | 0 | 5 |
 | coml2.dll | 0 | 0 | 0 | 0 |
 | dplay.dll | 0 | 0 | 0 | 0 |
 | dplayx.dll | 0 | 0 | 0 | 0 |
@@ -352,7 +352,7 @@ Missing eager imports, delayed imports and unresolved export forwarders of the c
 | f5-14b | `wine-retarget` | 197 |
 | f5-20b | `core-implement` | 233 |
 | f5-20c | `core-implement` | 9 |
-| f5-20c | `core-w21-stub` | 20 |
+| f5-20c | `core-w21-stub` | 19 |
 | f5-20c | `not-reused` | 37 |
 | f5-20c | `w21-unresolved-forwarder` | 2 |
 
@@ -362,7 +362,8 @@ Closure of the f5-14B decisions in this build:
 | --- | ---: |
 | closed: CiukiOS W21 stub DLL (scripts/win32/upper_dlls.py ABSENT_DELAYED) | 57 |
 | closed: core export (f5-20A/f5-20B) | 757 |
-| closed: core typed W21 failure | 61 |
+| closed: core typed W21 failure | 41 |
+| closed: implemented core export | 20 |
 | closed: importer not reused | 50 |
 | closed: lazy forwarder to an absent DLL (decided) | 3 |
 | closed: no longer imported | 2 |
@@ -446,7 +447,6 @@ Unique names per audit, rule and owning DLL:
 - f5-20c `core-census-w21` → iphlpapi.dll (1): GetAdaptersAddresses
 - f5-20c `core-census-w21` → kernel32.dll (1): SetThreadDescription
 - f5-20c `core-census-w21` → secur32.dll (9): AcquireCredentialsHandleW, DecryptMessage, DeleteSecurityContext, EncryptMessage, FreeContextBuffer, FreeCredentialsHandle, InitializeSecurityContextW, QueryContextAttributesW, QuerySecurityPackageInfoW
-- f5-20c `core-census-w21` → winspool.drv (1): DocumentPropertiesA
 - f5-20c `not-reused` → imm32.dll (37): DelayLoadFailureHook, EnterCriticalSection, FreeLibrary, GetFileVersionInfoSizeW, GetFileVersionInfoW, GetModuleHandleA, GetModuleHandleW, GetProcAddress, GetTickCount, GlobalAlloc, GlobalFree, HeapAlloc, HeapReAlloc, InitOnceExecuteOnce, IsDBCSLeadByte, LCMapStringW, LeaveCriticalSection, LoadLibraryW, MultiByteToWideChar, NtUserAssociateInputContext, NtUserBuildHimcList, NtUserCallHwnd, NtUserCallTwoParam, NtUserCreateInputContext, NtUserDestroyInputContext, NtUserDisableThreadIme, NtUserMessageCall, NtUserNotifyIMEStatus, NtUserQueryInputContext, NtUserQueryWindow, NtUserUpdateInputContext, RaiseException, ResolveDelayLoadedAPI, RtlSetLastWin32Error, User32InitializeImmEntryTable, VerQueryValueW, WideCharToMultiByte
 
 ### Load and DllMain evidence (generated)

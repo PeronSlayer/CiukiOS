@@ -32,14 +32,17 @@ def build_fixture(out, gl=False):
     bridge=out/'kernel.o'
     subprocess.run([*flags,'-c',str(ROOT/'tests/host/win32/user32/kernel_bridge.c'),'-o',str(bridge)],check=True)
     objects=[bridge]
-    sources=sorted((ROOT/'sdk/win32/user32').glob('*.c'))+[
+    sources=sorted((ROOT/'sdk/win32/user32').glob('*.c'))+user32.RICH_SOURCES+[
         ROOT/'apps/libdeskui/metafile.c',ROOT/'apps/libdeskui/clipboard.c',ROOT/'apps/libdeskui/clipfile.c',
         ROOT/'apps/wordpad/rich.c',ROOT/'apps/wordpad/rtf.c',ROOT/'apps/libdeskui/v3.c',ROOT/'apps/libdeskui/iconx.c',ROOT/'apps/libdeskui/clipstore.c',ROOT/'apps/desktop/protocol.c',ROOT/'apps/desktop/keymap.c',
         ROOT/'sdk/win32/services/bytes.c',HERE/'user32_test.c',
         *[ROOT/'apps/w32srv'/n for n in ('registry.c','storage.c','directory.c','defaults.c','protocol.c','posix_io.c','progman.c','restart.c','shell_fs.c')]]
+    rich_compiled=set()
     for i,source in enumerate(sources):
         obj=out/f'{i}.o';objects.append(obj)
-        subprocess.run([*flags,'-DW32_HOST_MODEL','-I'+str(ROOT/'sdk/win32/include'),'-I'+str(out),
+        extra=['-DCIUKI_USER_RICH'] if source in user32.RICH_SOURCES and source not in rich_compiled else []
+        rich_compiled.add(source)
+        subprocess.run([*flags,*extra,'-DW32_HOST_MODEL','-I'+str(ROOT/'sdk/win32/include'),'-I'+str(out),
             '-c',str(source),'-o',str(obj)],check=True)
     # gdi32/ddraw use DWORD handles: separate translation units, and any global
     # name USER also defines (FillRect, FrameRect...) stays private to them.
@@ -110,6 +113,7 @@ class User32Tests(unittest.TestCase):
         code,output=run_fixture(out,build_fixture(out))
         self.assertEqual(code,0,output)
         self.assertIn('TRACE fx-os-metaview Win32 WMF/EMF publish, native expected pixels, WordPad adapter/RTF and CLP byte retention',output)
+        self.assertIn('PASS fx-bc Win32 clipboard CP932, delayed CF_LOCALE, exact OEM bytes, cached handle and owner release',output)
         self.assertIn('PASS USER production kernel queues and teardown',output)
         self.assertIn('PASS IMM production USER:',output)
         self.assertNotIn('imm32.dll!',output)

@@ -12,6 +12,8 @@
 #define SetLastError unused_SetLastError
 #define GetFullPathNameA unused_GetFullPathNameA
 #define FlushFileBuffers unused_FlushFileBuffers
+#define LoadLibraryA unused_LoadLibraryA
+#define GetProcAddress unused_GetProcAddress
 #include "support.c"
 #undef CreateFileA
 #undef ReadFile
@@ -25,14 +27,41 @@
 #undef SetLastError
 #undef GetFullPathNameA
 #undef FlushFileBuffers
+#undef LoadLibraryA
+#undef GetProcAddress
 #include "../../../../apps/libprint/print.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <w32/printing.h>
+#include <pthread.h>
 static char root[512];
 static DWORD last_error;
 static unsigned short_write;
+static unsigned print_prompt_calls,print_prompt_accept;
+static HDC print_prompt_dc;
+static void *prompt_gdi_thread(void *unused) {
+  (void)unused;assert(GetDeviceCaps(print_prompt_dc,88)==96);return 0;
+}
+static BOOL W32API print_save(void *data) {
+  struct {
+    DWORD size;void *owner,*instance;const char *filter;char *custom;DWORD max_custom,index;
+    char *file;DWORD max_file;char *title;DWORD max_title;const char *directory,*caption;
+    DWORD flags;uint16_t offset,extension;const char *defext;intptr_t user;void *hook;const char *template;
+  } *ofn=data;
+  assert(ofn->size==sizeof(*ofn) && ofn->max_file==260 && !strcmp(ofn->caption,"Print to File") && !strcmp(ofn->defext,"prn"));
+  assert((ofn->flags&0x8080a)==0x8080a);print_prompt_calls++;
+  pthread_t thread;assert(!pthread_create(&thread,0,prompt_gdi_thread,0));assert(!pthread_join(thread,0));
+  if (!print_prompt_accept) return 0;
+  strcpy(ofn->file,"C:\\WINDOWS\\SPOOL\\selected.prn");return 1;
+}
+static DWORD W32API print_dialog_error(void) { return 0; }
+void *W32API LoadLibraryA(const char *s) { return !strcmp(s,"comdlg32.dll") ? (void *)1 : 0; }
+void *W32API GetProcAddress(void *m,const char *s) {
+  if (m==(void *)1 && !strcmp(s,"GetSaveFileNameA")) return (void *)print_save;
+  if (m==(void *)1 && !strcmp(s,"CommDlgExtendedError")) return (void *)print_dialog_error;
+  return 0;
+}
 DWORD W32API GetFullPathNameA(const char *s, DWORD n, char *out, char **file) {
   (void)file;
   unsigned len = (unsigned)strlen(s);
@@ -206,10 +235,55 @@ int main(int argc, char **argv) {
   void *handle;
   assert(!OpenPrinterA("Missing", &handle, 0) && !handle);
   assert(OpenPrinterA("PostScript", &handle, 0));
+  /* fx-bc: the real COMDLG32 default and page-setup paths consume these
+   * structures, not just the list of installed printer names. */
+  uint8_t mode[228]; memset(mode,0xa5,sizeof(mode));
+  assert(DocumentPropertiesA(0,handle,0,0,0,0)==156);
+  assert(DocumentPropertiesW(0,handle,0,0,0,0)==220);
+  assert(DocumentPropertiesA(0,handle,0,mode,0,2)==1);
+  assert(!strcmp((char *)mode,"PostScript") && w32_u16(mode+36)==156 &&
+         w32_u16(mode+38)==0 && w32_u16(mode+44)==1 && w32_u16(mode+46)==1 && mode[156]==0xa5);
+  w32_put32(mode+40,0x103); w32_put16(mode+44,2); w32_put16(mode+46,9); w32_put16(mode+54,3);
+  assert(DocumentPropertiesA(0,handle,0,mode,mode,10)==1);
+  assert(w32_u16(mode+44)==2 && w32_u16(mode+46)==9 && w32_u16(mode+54)==3 &&
+         w32_u16(mode+48)==2970 && w32_u16(mode+50)==2100);
+  uint8_t unchanged[228]; memcpy(unchanged,mode,sizeof(mode));
+  w32_put16(mode+54,100);
+  assert(DocumentPropertiesA(0,handle,0,unchanged,mode,10)==-1 && last_error==87 && w32_u16(unchanged+54)==3);
+  assert(DocumentPropertiesW(0,handle,0,mode,0,2)==1);
+  assert(w32_u16(mode+68)==220 && w32_u16(mode+76)==1 && w32_u16(mode+86)==1 && mode[220]==0xa5);
+  assert(DocumentPropertiesA(0,handle,0,mode,0,2)==1);
+  w32_put32(mode+40,14);w32_put16(mode+46,256);w32_put16(mode+48,3000);w32_put16(mode+50,2000);
+  assert(DocumentPropertiesA(0,handle,0,mode,mode,10)==1);
+  HDC custom=CreateDCA("WINSPOOL","PostScript",0,mode);assert(custom);
+  assert(GetDeviceCaps(custom,8)==754 && GetDeviceCaps(custom,10)==1133 && DeleteDC(custom));
+  void *older_handle=0;assert(OpenPrinterA("PostScript",&older_handle,0));
+  assert(DocumentPropertiesA(0,handle,0,mode,0,2)==1);
+  w32_put32(mode+40,0x100);w32_put16(mode+54,2);
+  assert(DocumentPropertiesA(0,handle,0,mode,mode,11)==1);
+  assert(DocumentPropertiesA(0,older_handle,0,mode,0,2)==1 && w32_u16(mode+54)==2);
+  w32_put32(mode+40,0x100);w32_put16(mode+54,1);
+  assert(DocumentPropertiesA(0,handle,0,mode,mode,11)==1 && ClosePrinter(older_handle));
+  DWORD driver_size=0;
+  assert(!GetPrinterDriverA(handle,0,3,0,0,&driver_size) && last_error==122);
+  uint8_t *driver=malloc(driver_size+8); memset(driver,0xa5,driver_size+8);
+  assert(!GetPrinterDriverA(handle,0,3,driver,driver_size-1,&needed) && last_error==122 && driver[0]==0xa5);
+  assert(GetPrinterDriverA(handle,0,3,driver,driver_size,&needed) && needed==driver_size && driver[driver_size]==0xa5);
+  struct { DWORD version; void *name,*environment,*path,*data,*config,*help,*dependencies,*monitor,*datatype; } *di=(void *)driver;
+  assert(!strcmp(di->path,"WINSPOOL") && !strcmp(di->environment,"Windows 4.0") && !strcmp(di->datatype,"RAW"));
+  assert(!((char *)di->dependencies)[0] && !((char *)di->dependencies)[1]); free(driver);
+  uint8_t caps[400]; memset(caps,0xa5,sizeof(caps));
+  assert(DeviceCapabilitiesA("PostScript",0,2,(char *)caps,0)==3 && w32_u16(caps)==1 && w32_u16(caps+4)==9 && caps[6]==0xa5);
+  assert(DeviceCapabilitiesA("PostScript",0,3,(char *)caps,0)==3 && w32_u32(caps+16)==2100 && w32_u32(caps+20)==2970 && caps[24]==0xa5);
+  assert(DeviceCapabilitiesA("PostScript",0,16,(char *)caps,0)==3 && !strcmp((char *)caps,"Letter") && !strcmp((char *)caps+128,"A4"));
+  assert(DeviceCapabilitiesA("PostScript",0,18,0,0)==99 && DeviceCapabilitiesA("PostScript",0,7,0,0)==0);
+  assert(DeviceCapabilitiesA("Missing",0,18,0,0)==-1 && last_error==1801);
+  puts("PASS fx-bc native printer DEVMODE A/W, in-place merge, driver buffer contracts, paper/bin/resolution capabilities");
   assert(!GetPrinterA(handle, 2, 0, 0, &needed) && last_error == 122);
   buf = malloc(needed);
   assert(GetPrinterA(handle, 2, buf, needed, &needed));
   assert(((PRINTER_INFO_2A *)buf)->Attributes & PRINTER_ATTRIBUTE_DEFAULT);
+  assert(((PRINTER_INFO_2A *)buf)->pDevMode && w32_u16((uint8_t *)((PRINTER_INFO_2A *)buf)->pDevMode+36)==156);
   assert(SetDefaultPrinterA("PCL"));
   assert(!cp_printer_pause(root, 0, 1));
   assert(GetPrinterA(handle, 2, buf, needed, &needed));
@@ -369,6 +443,20 @@ int main(int argc, char **argv) {
   store_config(&c);
   dc = CreateDCA("WINSPOOL", "PostScript", 0, 0);
   assert(dc && GetDeviceCaps(dc, 8) == 1056 && DeleteDC(dc));
+  /* COMDLG32 passes the printer's own driver name and a legacy port.
+   * Neither is a filename override. FILE: prompts at StartDoc, outside
+   * the GDI lock (the callback joins another thread that queries GDI). */
+  dc=CreateDCA("CiukiOS native","PostScript","LPT1:",0);assert(dc);
+  info=(DOCINFOA){sizeof(info),"Legacy port",0,0,0};
+  id=(unsigned)StartDocA(dc,&info);assert(id && EndDoc(dc)==1 && DeleteDC(dc));
+  load_job(id,&job);assert(!job.target[0] && !print_prompt_calls);discard_job(id);
+  print_prompt_dc=CreateDCA("CiukiOS native","PostScript","FILE:",0);assert(print_prompt_dc);
+  assert(StartDocA(print_prompt_dc,&info)==-1 && last_error==1223 && print_prompt_calls==1);
+  print_prompt_accept=1;
+  id=(unsigned)StartDocA(print_prompt_dc,&info);assert(id && print_prompt_calls==2);
+  assert(EndDoc(print_prompt_dc)==1 && DeleteDC(print_prompt_dc));
+  load_job(id,&job);assert(!strcmp(job.target,"/WINDOWS/SPOOL/selected.prn"));discard_job(id);
+  puts("PASS fx-bc PrintDlg driver/port tuple, FILE prompt cancel/accept, exact queued output target and no GDI lock across the dialog");
   test_reset();
   snprintf(path, sizeof(path), "%s/printers", root);
   assert(!unlink(path));

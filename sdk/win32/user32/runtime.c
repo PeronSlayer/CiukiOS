@@ -108,7 +108,8 @@ BOOL u32_fail(DWORD e) {
 }
 void *u32_alloc(DWORD n) {
   U32_GUARD;
-  if (n > 4 * 1024 * 1024 - private_bytes - 8)
+  if (private_bytes > 4 * 1024 * 1024 - 8 ||
+      n > 4 * 1024 * 1024 - private_bytes - 8)
     return (void *)(uintptr_t)u32_fail(8);
   DWORD *p = HeapAlloc(GetProcessHeap(), 8, n + 8);
   if (!p) {
@@ -400,7 +401,18 @@ BOOL W32API PtInRect(const RECT *r, POINT p) {
 }
 #ifndef W32_HOST_MODEL
 void *memcpy(void *d, const void *s, size_t n) { return w32_copy(d, s, n); }
+void *memmove(void *d,const void *s,size_t n) {
+  uint8_t *to=d;const uint8_t *from=s;
+  if((uintptr_t)to>(uintptr_t)from) { while(n) { --n;to[n]=from[n]; } }
+  else for(size_t i=0;i<n;i++) to[i]=from[i];
+  return d;
+}
 void *memset(void *d, int c, size_t n) { return w32_fill(d, c, n); }
+int memcmp(const void *a,const void *b,size_t n) {
+  const uint8_t *x=a,*y=b;
+  for(size_t i=0;i<n;i++) if(x[i]!=y[i]) return x[i]-y[i];
+  return 0;
+}
 int strcmp(const char *a, const char *b) {
   while (*a && *a == *b)
     a++, b++;
@@ -580,6 +592,7 @@ BOOL W32API UserDllMain(void *module, DWORD reason, void *reserved) {
     U32_GUARD;
     u32_exiting = 1;
     cleanup_thread(0, U32_TEARDOWN);
+    u32_property_sheet_process_cleanup();
     for (UINT i = 0; i < U32_CLASSES; i++) {
       u32_free(u32_classes[i].extra);
       w32_fill(&u32_classes[i], 0, sizeof(u32_classes[i]));

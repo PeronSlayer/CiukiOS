@@ -1497,8 +1497,9 @@ static void metafiles(void) {
   SetMapMode(s.dc, 1);
   RECT whole = {0, 0, 100, 50};
   CHECK(PlayEnhMetaFile(s.dc, converted, &whole));
-  /* Objects are not converted: the rectangle uses the default pen. */
-  CHECK(s.pixels[10 * 100 + 30] == 0 && s.pixels[45 * 100 + 50] == 0);
+  /* fx-bc: object colours survive conversion, together with the fill. */
+  CHECK(s.pixels[10 * 100 + 30] == 0xff0000 && s.pixels[45 * 100 + 50] == 0xff0000 &&
+        s.pixels[25 * 100 + 40] == 0x00ff00);
   CHECK(DeleteEnhMetaFile(converted) && DeleteMetaFile(hmf));
   free(bits);
   /* Enhanced metafiles: bits, header, playback scaled to a rectangle. */

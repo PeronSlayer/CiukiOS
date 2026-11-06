@@ -208,6 +208,10 @@ HANDLE W32API FindResourceA(HANDLE h, const void *n, const void *t) {
   (void)t;
   return 0;
 }
+HANDLE W32API FindResourceW(HANDLE h,const WCHAR *name,const WCHAR *type) {
+  char *a=u32_narrow(name),*b=u32_narrow(type);
+  HANDLE resource=FindResourceA(h,a,b);u32_text_free(a);u32_text_free(b);return resource;
+}
 HANDLE W32API LoadResource(HANDLE h, HANDLE r) {
   (void)h;
   (void)r;
@@ -672,18 +676,24 @@ static int ignore_sc_close; /* T23 c42f556e: the Quake III installer background 
 static unsigned g5_render_count,g5_all_count;
 static HWND g5_all_window;
 static HANDLE g5b_bitmap;
+static HANDLE g5b_metafile;
+static unsigned g5b_metafile_format,g5b_metafile_renders;
 static unsigned g5b_bitmap_renders,g5b_display_paints,g5b_display_sizes,g5b_display_scrolls,g5b_locale_renders;
+static unsigned g5b_locale_value=0x409;
 static BOOL g5b_display;
 
 static void (*quake_hook)(HWND h, UINT m);
 static LRESULT W32API procedure(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   if (quake_hook && (m==WM_KEYDOWN || m==WM_KEYUP || m==WM_CHAR || m==WM_SIZE)) quake_hook(h,m);
   if (m==WM_RENDERFORMAT && wp==CF_LOCALE) {
-    HANDLE locale=GlobalAlloc(2,4); CHECK(locale); w32_put32(GlobalLock(locale),0x409);
+    HANDLE locale=GlobalAlloc(2,4); CHECK(locale); w32_put32(GlobalLock(locale),g5b_locale_value);
     CHECK(SetClipboardData(CF_LOCALE,locale)==locale); g5b_locale_renders++; return 0;
   }
   if (m==WM_RENDERFORMAT && wp==CF_BITMAP && g5b_bitmap) {
     CHECK(SetClipboardData(CF_BITMAP,g5b_bitmap)==g5b_bitmap); g5b_bitmap_renders++; return 0;
+  }
+  if (m==WM_RENDERFORMAT && wp==g5b_metafile_format && g5b_metafile) {
+    CHECK(SetClipboardData((UINT)wp,g5b_metafile)==g5b_metafile);g5b_metafile_renders++;return 0;
   }
   if (g5b_display) {
     if (m==WM_ASKCBFORMATNAME) { CHECK(wp>=10); memcpy((void *)lp,"G5b owner",10); return 0; }

@@ -158,9 +158,16 @@ retaining a surface descriptor after a send attempt.
 
 - Native text fields and accessories use UTF-16 CF_UNICODETEXT with CRLF
   through their desktop connection. The toolkit exposes UTF-8/LF to apps.
-  Non-BMP characters round-trip. ANSI is CP1252; OEM is CP437 or CP850
-  according to the Western CF_LOCALE mappings in the core. Missing locale
-  uses the desktop's current US or Italian keyboard setting.
+  Non-BMP characters round-trip. ANSI/OEM synthesis uses CF_LOCALE and the
+  pinned Wine 10.0 NLS mappings for 30 SBCS/DBCS pages, including CP932/936/949/950
+  and CP1250–1258. Native and Win32 clients use the same store converter,
+  including delayed locale rendering. Missing locale uses the desktop's
+  current input locale (currently US or Italian); explicitly published bytes
+  are preserved. An unknown LCID uses the desktop's current ANSI/OEM pages.
+  Canonical reverse mappings include the Windows best-fit mappings, with `?` for unrepresentable characters and one
+  replacement per supplementary pair; this does not change the Win32
+  process ACP or add an IME. Output, including its terminator, must fit the
+  existing clipboard item quota. See [fx-bc w32a validation](../validation/fx-bc-w32a.md).
 - Files and desktop icons publish wide CF_HDROP with Windows drive paths
   and Preferred DropEffect (2 for move, 5 for copy/link). ANSI HDROP is
   accepted as CP1252. A complete move consumes the clipboard only if its

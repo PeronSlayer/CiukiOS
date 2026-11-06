@@ -10,6 +10,8 @@ extern unsigned W32API GetMetaFileBitsEx(DWORD,unsigned,void *);
 extern DWORD W32API SetMetaFileBitsEx(unsigned,const void *);
 extern unsigned W32API GetEnhMetaFileBits(DWORD,unsigned,void *);
 extern DWORD W32API SetEnhMetaFileBits(unsigned,const void *);
+extern unsigned W32API GetWinMetaFileBits(DWORD,unsigned,void *,int,DWORD);
+extern DWORD W32API SetWinMetaFileBits(unsigned,const void *,DWORD,const void *);
 extern BOOL W32API DeleteMetaFile(DWORD);
 extern BOOL W32API DeleteEnhMetaFile(DWORD);
 extern DWORD W32API w32_gdi_display_dc(void);
@@ -137,8 +139,8 @@ static const struct {
                /* USER's classic renderer, including the XOR tracking outline. */
                EXPORT(SetTextColor),      EXPORT(SetBkColor), EXPORT(SetBkMode),
                EXPORT(w32_gdi_draw_text), EXPORT(TextOutA), EXPORT(CreateFontIndirectA),
-               EXPORT(GetTextMetricsA), EXPORT(GetTextExtentPoint32A), EXPORT(GetCharWidth32A),
-               EXPORT(GetStockObject), EXPORT(BitBlt), EXPORT(CreatePen),
+               EXPORT(GetTextMetricsA), EXPORT(GetTextExtentPoint32A), EXPORT(GetTextExtentPoint32W), EXPORT(GetCharWidth32A),
+               EXPORT(GetStockObject), EXPORT(GetDeviceCaps), EXPORT(BitBlt), EXPORT(CreatePen),
                EXPORT(MoveToEx), EXPORT(LineTo), EXPORT(CreatePatternBrush),
                EXPORT(GetTextColor), EXPORT(GetBkColor), EXPORT(CreateDIBitmap),
                EXPORT(w32_gdi_display_dc),
@@ -150,6 +152,7 @@ static const struct {
                EXPORT(w32_gdi_live_objects), EXPORT(GetPaletteEntries), EXPORT(CreatePalette),
                EXPORT(GetMetaFileBitsEx), EXPORT(SetMetaFileBitsEx), EXPORT(GetEnhMetaFileBits),
                EXPORT(SetEnhMetaFileBits), EXPORT(DeleteMetaFile), EXPORT(DeleteEnhMetaFile),
+               EXPORT(GetWinMetaFileBits), EXPORT(SetWinMetaFileBits),
                EXPORT(ExcludeClipRect), EXPORT(GetClipBox) /* fx-hlrun: ExcludeUpdateRgn */};
 void *host_gdi_proc(const char *name) {
   for (unsigned i = 0; i < sizeof(exports) / sizeof(*exports); i++)

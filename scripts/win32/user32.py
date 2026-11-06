@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 # failure must retain the published return convention as well as error 120.
 MINUS_ONE_FAILURES = {
     'ImmGetCompositionStringW',
+    'PropertySheetW',
     'GetMessageW', 'VkKeyScanW', 'VkKeyScanExW', 'DialogBoxParamA', 'DialogBoxIndirectParamA',
     'ChangeDisplaySettingsA', 'ChangeDisplaySettingsW', 'WaitForInputIdle', 'GetMenuState',
     'GetMenuItemCount', 'GetMenuItemID', 'CheckMenuItem', 'EnableMenuItem',
@@ -22,6 +23,7 @@ MINUS_ONE_FAILURES = {
 # f5-20B: wsprintfA/W are cdecl (WINAPIV) varargs exports.
 CDECL_EXPORTS = ('wsprintfA', 'wsprintfW')
 UPPER = ROOT/'config/wine-upper.json'
+RICH_SOURCES = [ROOT/'apps/wordpad/rich.c', ROOT/'apps/wordpad/rtf.c']
 
 def upper_decisions(dll='user32.dll'):
     """core-implement/core-w21-stub decisions of the reused Wine DLLs owned by `dll`."""
@@ -118,13 +120,14 @@ def build(out, base, flags):
     out=Path(out);core=ROOT/'sdk/win32';objdir=out/'user32-objects';objdir.mkdir(parents=True,exist_ok=True)
     icon_header(objdir)
     flags=[*flags,'-I'+str(core/'user32/compat'),'-I'+str(objdir)]
-    sources=sorted((core/'user32').glob('*.c'))+[
+    sources=sorted((core/'user32').glob('*.c'))+RICH_SOURCES+[
         ROOT/'apps/libdeskui/v3.c',ROOT/'apps/libdeskui/iconx.c',ROOT/'apps/desktop/protocol.c',ROOT/'apps/desktop/keymap.c',
         core/'services/bytes.c',core/'services/stack.S',core/'advapi32/rpc.c',core/'advapi32/gate.S']
     objects=[];exports={}
     for i,source in enumerate(sources):
         obj=objdir/f'{i:02d}-{source.stem}.obj'
-        subprocess.run(['clang',*flags,'-c',str(source),'-o',str(obj)],check=True)
+        extra=['-DCIUKI_USER_RICH'] if source in RICH_SOURCES else []
+        subprocess.run(['clang',*flags,*extra,'-c',str(source),'-o',str(obj)],check=True)
         objects.append(str(obj))
         nm=subprocess.run(['llvm-nm','--defined-only',str(obj)],capture_output=True,text=True,check=True).stdout
         for name,arity in re.findall(r'\bT _([A-Za-z][A-Za-z0-9_]*)@(\d+)\s*$',nm,re.M):
@@ -160,7 +163,7 @@ def build(out, base, flags):
         'GetTickCount':0,'GetProcessHeap':0,'HeapAlloc':12,'HeapFree':12,
         'GlobalAlloc':8,'GlobalFree':4,'GlobalLock':4,'GlobalUnlock':4,'GlobalSize':4,
         'MultiByteToWideChar':24,'WideCharToMultiByte':32,
-        'CreateFileA':28,'ReadFile':20,'WriteFile':20,'FlushFileBuffers':4,'DeleteFileA':4,'GetFileSize':8,'CloseHandle':4,'FindResourceA':12,'LoadResource':8,'SizeofResource':8,'GetProcAddress':8,'GetModuleHandleA':4,'LoadLibraryA':4}
+        'CreateFileA':28,'ReadFile':20,'WriteFile':20,'FlushFileBuffers':4,'DeleteFileA':4,'GetFileSize':8,'CloseHandle':4,'FindResourceA':12,'FindResourceW':12,'LoadResource':8,'SizeofResource':8,'GetProcAddress':8,'GetModuleHandleA':4,'LoadLibraryA':4}
     imp=objdir/'kernel32.def';imp.write_text('LIBRARY kernel32.dll\nEXPORTS\n'+''.join(f' {n}@{a}\n' for n,a in kernel_imports.items()))
     lib=objdir/'kernel32.lib';subprocess.run(['llvm-dlltool','-m','i386','-k','-d',str(imp),'-l',str(lib)],check=True)
     rc=objdir/'version.rc';rc.write_text((out/'generated/user32.rc').read_text().replace('CiukiOS placeholder user32.dll','CiukiOS USER core') + '\n' + (ROOT/'sdk/win32/user32/editmenu.rc').read_text())

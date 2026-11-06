@@ -16,11 +16,15 @@
  * \picscalex \picscaley) and objects (\object \objemb \objlink \objautlink
  * with \objclass, \objdata and the \result picture) are kept in the document
  * and written back; \shppict is read, \nonshppict is skipped; \qj justifies. */
-#include "rich.h"
+#ifdef CIUKI_USER_RICH
+#include "../../sdk/win32/user32/rich_port.h"
+#else
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#endif
+#include "rich.h"
 
 /* ---- reader ------------------------------------------------------------------ */
 
@@ -343,6 +347,9 @@ static void word(struct rd *r, const char *w, int has, int v)
     else if (!strcmp(w, "b")) g->flags = on ? g->flags | WP_BOLD : g->flags & ~(unsigned)WP_BOLD;
     else if (!strcmp(w, "i")) g->flags = on ? g->flags | WP_ITALIC : g->flags & ~(unsigned)WP_ITALIC;
     else if (!strcmp(w, "strike")) g->flags = on ? g->flags | WP_STRIKE : g->flags & ~(unsigned)WP_STRIKE;
+#ifdef CIUKI_USER_RICH
+    else if (!strcmp(w, "protect")) g->flags = on ? g->flags | 16u : g->flags & ~16u;
+#endif
     else if (!strcmp(w, "ul") || !strcmp(w, "uld") || !strcmp(w, "uldb") || !strcmp(w, "ulw") || !strcmp(w, "ulth") ||
              !strcmp(w, "ulwave") || !strcmp(w, "uldash") || !strcmp(w, "uldashd") || !strcmp(w, "uldashdd") || !strcmp(w, "ulhwave"))
         g->flags = on ? g->flags | WP_UNDERLINE : g->flags & ~(unsigned)WP_UNDERLINE;
@@ -405,7 +412,11 @@ static void close_group(struct rd *r)
     }
 }
 
-int wp_is_rtf(const char *buf, size_t n) { return n >= 5 && !memcmp(buf, "{\\rtf", 5); }
+int wp_is_rtf(const char *buf, size_t n)
+{
+    return (n >= 5 && !memcmp(buf, "{\\rtf", 5)) ||
+           (n >= 6 && !memcmp(buf, "{\\urtf", 6));
+}
 
 int wp_rtf_read(struct wp_doc *doc, const char *buf, size_t n, struct wp_report *rep)
 {
@@ -569,6 +580,9 @@ static void delta(struct sb *b, struct wp_cattr *from, const struct wp_cattr *to
         {WP_BOLD, "\\b", "\\b0"}, {WP_ITALIC, "\\i", "\\i0"}, {WP_UNDERLINE, "\\ul", "\\ulnone"}, {WP_STRIKE, "\\strike", "\\strike0"}};
     for (unsigned i = 0; i < 4; i++)
         if ((from->flags ^ to->flags) & flags[i].bit) { token(b); puts_(b, to->flags & flags[i].bit ? flags[i].on : flags[i].off); }
+#ifdef CIUKI_USER_RICH
+    if ((from->flags ^ to->flags) & 16u) { token(b); puts_(b, to->flags & 16u ? "\\protect" : "\\protect0"); }
+#endif
     if (b->n != before) put(b, " ", 1);
     *from = *to;
 }

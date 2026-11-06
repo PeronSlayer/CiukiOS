@@ -638,9 +638,16 @@ def audit(output, core):
     return result
 
 
-def closure(entry, rows):
+def closure(entry, rows, w21_bound=None):
     """How one f5-14B decision closed in the current build (or 'open: ...')."""
     action = entry['action']
+    description=CLOSURE[action]
+    # Preserve the frozen decision's action, but describe today's binding.
+    # An implemented export must not still be reported as a typed failure.
+    if action=='core-w21-stub' and w21_bound is not None:
+        key=lambda e: tuple(e[k] for k in ('importer','kind','linked','symbol'))
+        if not any(key(e)==key(entry) for e in w21_bound):
+            description='implemented core export'
     if action == 'not-reused':
         return 'closed: ' + CLOSURE[action]
     row = rows[entry['importer']]
@@ -649,7 +656,7 @@ def closure(entry, rows):
         if not match:
             return 'closed: forwarder removed'
         if not match[0]['error']:
-            return 'closed: ' + CLOSURE[action] + ' -> ' + match[0]['chain'][-1]
+            return 'closed: ' + description + ' -> ' + match[0]['chain'][-1]
         if action == 'w21-unresolved-forwarder':
             return 'closed: ' + CLOSURE[action]
         return 'open: forwarder ' + match[0]['error'] + ' ' + match[0]['chain'][-1]
@@ -662,7 +669,7 @@ def closure(entry, rows):
         return 'closed: no longer imported'
     if found[0]['error']:
         return 'open: ' + found[0]['error'] + ' ' + found[0]['chain'][-1]
-    return 'closed: ' + CLOSURE[action] + ' -> ' + found[0]['chain'][-1]
+    return 'closed: ' + description + ' -> ' + found[0]['chain'][-1]
 
 
 def implemented_rows(rows):
@@ -852,7 +859,7 @@ def assemble_decisions(old_decisions, rows, current):
     """The record's decision rows: the frozen f5-14B rows with their closure
     in this build, the f5-20B outside-table rows, the re-audit's residual and
     W21-bound rows and the f5-20C implementation rows."""
-    history = [dict(e, audit='f5-14b', f5_20c=closure(e, rows))
+    history = [dict(e, audit='f5-14b', f5_20c=closure(e, rows,current['w21_bound']))
                for e in old_decisions if e.get('audit', 'f5-14b') == 'f5-14b']
     decided = {(e['importer'], e['owner'], e['name']) for e in history}
     residual = [dict(e, audit='f5-20c') for e in current['decisions']]
@@ -1310,12 +1317,15 @@ def validate(data, patches=ROOT / 'third_party/wine/patches'):
 # shell32 Drag*/SH*/ShellExecute*/Shell_NotifyIcon, ole32 Co*/Ole* init);
 # riched20 has no census function: its windowless text services unit.
 CONFORMANCE = {
-    'comctl32': ('imagelist',),
-    'comdlg32': ('finddlg', 'printdlg', 'filedlg'),
+    'comctl32': ('animate', 'button', 'combo', 'datetime', 'edit', 'header',
+                 'imagelist', 'ipaddress', 'listbox', 'listview', 'misc', 'monthcal',
+                 'pager', 'progress', 'propsheet', 'rebar', 'static', 'status',
+                 'tab', 'toolbar', 'tooltips', 'trackbar', 'treeview', 'updown'),
+    'comdlg32': ('finddlg', 'fontdlg', 'printdlg', 'filedlg'),
     'shell32': ('shellole', 'shlfolder', 'shellpath', 'shlfileop', 'shelllink', 'shlexec',
                 'brsfolder', 'systray'),
     'ole32': ('compobj', 'ole2'),
-    'riched20': ('txtsrv',),
+    'riched20': ('editor', 'richole', 'txtsrv'),
 }
 
 

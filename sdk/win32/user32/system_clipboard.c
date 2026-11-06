@@ -130,10 +130,23 @@ void *u32_clip_fetch(UINT f, DWORD *bytes) {
 }
 UINT u32_clip_enum(UINT previous) {
   struct desk_clip_wire r; if (!query(&r)) return 0;
-  UINT wire=previous ? to_wire(previous) : 0;
+  /* Win98 enumerates the available metafile counterpart after its source.
+   * Preserve explicit insertion order and never emit an explicit format twice. */
+  UINT list[DESK_CLIP_LIST_MAX], count=0;
   for (UINT i=0;i<r.count;i++) {
-    if (!previous) return from_wire(r.formats[i]);
-    if (r.formats[i]==wire) { if (i+1<r.count) return from_wire(r.formats[i+1]); break; }
+    UINT f=r.formats[i], counterpart=f==3 ? 14 : f==14 ? 3 : 0;
+    BOOL seen=0; for (UINT j=0;j<count;j++) if (list[j]==f) seen=1;
+    if (!seen && count<DESK_CLIP_LIST_MAX) list[count++]=f;
+    if (counterpart) {
+      seen=0; for (UINT j=0;j<r.count;j++) if (r.formats[j]==counterpart) seen=1;
+      for (UINT j=0;j<count;j++) if (list[j]==counterpart) seen=1;
+      if (!seen && count<DESK_CLIP_LIST_MAX) list[count++]=counterpart;
+    }
+  }
+  UINT wire=previous ? to_wire(previous) : 0;
+  for (UINT i=0;i<count;i++) {
+    if (!previous) return from_wire(list[i]);
+    if (list[i]==wire) { if (i+1<count) return from_wire(list[i+1]); break; }
   }
   SetLastError(0); return 0;
 }
@@ -190,7 +203,11 @@ void u32_clip_render_all(HWND hwnd, BOOL callbacks) {
 }
 
 int W32API CountClipboardFormats(void) {
-  U32_GUARD; struct desk_clip_wire r; return query(&r) ? (int)r.count : 0;
+  U32_GUARD; struct desk_clip_wire r;
+  if (!query(&r)) return 0;
+  BOOL wmf=0,emf=0;
+  for (UINT i=0;i<r.count;i++) { if (r.formats[i]==3) wmf=1; if (r.formats[i]==14) emf=1; }
+  return (int)r.count+(wmf!=emf);
 }
 int W32API GetPriorityClipboardFormat(const UINT *formats, int count) {
   U32_GUARD;
