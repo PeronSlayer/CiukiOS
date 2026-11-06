@@ -42,6 +42,11 @@ int ciuki_proc_list(void *out,uint32_t size)
     if(size<sizeof(struct ciuki_proc_system))return -1;
     struct ciuki_proc_system *system=out;memset(system,0,sizeof(*system));system->version=CIUKI_PROC_VERSION;return 0;
 }
+/* fx-bc-pr: boot epoch from the recovery syscall and the print worker
+ * wake-up from libprint; this platform has neither (epoch 0, no worker). */
+struct ciuki_recovery_status;
+int ciuki_recovery_status(struct ciuki_recovery_status *status){(void)status;errno=ENOSYS;return -1;}
+int cp_service_notify(const char *root){(void)root;return 0;}
 void host_posix_io(struct wr_io *,const char *);
 void wr_posix_io(struct wr_io *io,const char *directory)
 {(void)directory;host_posix_io(io,getenv("W32_HIVES"));}
