@@ -52,7 +52,7 @@
      "decision": "plan 10, row System; the TCC source snapshot also ships in \\System\\sdk\\tcc-source"},
     {"id": "windows", "title": "Windows personality (Wine-derived DLLs, CiukiOS DLLs, w32srv)", "class": "copyleft",
      "licence": "LGPL-2.1-or-later (Wine-derived libraries); CiukiOS DLLs under the system licence",
-     "paths": ["/System/Win32/", "/WINDOWS/CDPLAYER.EXE", "/system/licenses/WINE-*", "/system/licenses/WIN32-*"],
+     "paths": ["/System/Win32/", "/System/Win16/", "/WINDOWS/CDPLAYER.EXE", "/system/licenses/WINE-*", "/system/licenses/WIN32-*"],
      "archives": ["WINE100.TXZ", "CIUKIOS.ZIP"],
      "licence_files": ["third_party/wine/COPYING.LIB", "third_party/wine/LICENSE", "third_party/wine/SOURCE-OFFER.txt", "third_party/wine/AUTHORS"],
      "decision": "plan 10, row Windows personality; lead decision O3 (Wine source on the ISO)"},
@@ -187,6 +187,7 @@
       "warning": "Windows applications will be unavailable. Remove Windows application support?",
       "paths": [
         "/System/Win32/",
+        "/System/Win16/",
         "/WINDOWS/CDPLAYER.EXE"
       ]
     },
