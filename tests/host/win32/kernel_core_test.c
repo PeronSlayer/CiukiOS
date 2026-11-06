@@ -807,6 +807,7 @@ static void test_shared_tick(void)
 #define main kernel_mechanism_main
 #endif
 #include "../security/win32_isolation_test.inc"
+#include "kernel_session_services_test.inc"
 #ifdef CIUKI_H11_IDENTITY /* sec-user-05: H11 identity facade over these kernel tokens */
 #include "../security/identity_kernel_test.inc"
 #endif
@@ -824,6 +825,12 @@ int main(int argc, char **argv)
         free(parsed);free(b.data);return 0;
     }
     ram=calloc(HOST_PAGES,PAGE_SIZE);CHECK(ram);controller.state=T_RUNNING;g_current=&controller;
+    if(argc==2 && (!strcmp(argv[1],"--session-services") || !strcmp(argv[1],"--service-records"))){
+        setvbuf(stdout,NULL,_IONBF,0);
+        if(!strcmp(argv[1],"--session-services"))test_session_services();else test_service_records();
+        printf("fx-t26 resources: pages=%u mappings=%u heap=%u\n",pages_used,g_user_mappings,heap_blocks);
+        CHECK(!pages_used&&!g_user_mappings&&heap_blocks==(!strcmp(argv[1],"--session-services")?1u:0u));free(ram);return 0;
+    }
     if(argc==2&&!strcmp(argv[1],"--security")){
         setvbuf(stdout,NULL,_IONBF,0);test_security_isolation();
         CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;

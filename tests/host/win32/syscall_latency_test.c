@@ -74,6 +74,12 @@ int main(void) {
     CHECK(w32_latency_slow(&task,1251,1251));
     svc.pid=W32_INFINITE;w32_latency_expect(&task,&svc);
     CHECK(!w32_latency_slow(&task,3600000,3600000));
+    /* img26 BOOT1.LOG:628: action 7 is a deliberate server wait. Its
+     * 945 ms outside accounted blocking must still be reported; an on-time
+     * blocked wait of the same length must not become a connect delay. */
+    svc.pid=5000; w32_latency_expect(&task,&svc);
+    CHECK(w32_latency_slow(&task,5149,4204));
+    CHECK(!w32_latency_slow(&task,5149,5149));
     svc.action=W32_SVC_CONNECT;w32_latency_begin(&task,0);w32_latency_expect(&task,&svc);
     CHECK(w32_latency_slow(&task,251,251));
     struct ciuki_w32_word_args word={.header.operation=W32_WORD};

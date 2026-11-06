@@ -93,10 +93,8 @@ static int packet_wait(int fd,short events,uint64_t deadline)
     int n=poll(&watch,1,ms);
     return n<0 && errno==EINTR ? 0 : n>0 && !(watch.revents&(POLLHUP|POLLERR|POLLNVAL)) ? 0 : -1;
 }
-/* registry_desktop() admits the session desktop only once it holds the
- * display-owner grant, so Access Denied at an early connect is not final:
- * the power sequence's broker calls still connect, and the console watcher
- * retries with its capped backoff (img17 acc-safe-restart-shutdown). */
+/* Session-role admission is independent of display activation. Keep bounded
+ * retries for a server that is unavailable or a revoked/ending session. */
 static int legacy_service_denied_logged;
 static uint32_t service(unsigned action,unsigned role,struct w32r_service *a)
 {
@@ -849,8 +847,9 @@ int desk_w32_start(struct desktop *d)
      * main poll set (desk_w32_listen_fd): a Win32 program's connection ends
      * the desktop's wait, as a POSIX listening socket's does. */
     struct w32r_service listen;
-    if(!service(W32_SVC_LISTEN,1,&listen) && listen.result)w32_listener=(int)listen.endpoint;
-    else fprintf(stderr,"[win32] desktop listen unavailable error=%u\n",listen.error);
+    uint32_t listen_error=service(W32_SVC_LISTEN,1,&listen);
+    if(!listen_error && listen.result)w32_listener=(int)listen.endpoint;
+    else fprintf(stderr,"[win32] desktop listen unavailable error=%u\n",listen_error ? listen_error : 1062);
     authorized=1;d->launch_presented=launch_feedback_poll;d->w32_session=w32_session;d->w32_power=w32_power;d->power_w32_pids=w32_power_pids;
     if(!role_server)desk_w32_supervise(&supervisor,&supervision,clock_ns());
     return 0;
