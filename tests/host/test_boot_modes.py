@@ -581,6 +581,24 @@ int main(void)
         self.assertIn('runpy.run_path(str(ROOT / "scripts/convert_splash.py"))["build"](OUT / "splash.rgb565")', build)
         self.assertIn("f'-DCIUKI_SPLASH_BIN=\"{splash}\"',", build)
 
+    def test_desktop_credential_follows_volume_policy(self):
+        """fx-acc27: img26 beta-download-denied ran the f6 browser probe's
+        desktop (uid 1000, bootstrap credential) without the system volume
+        policy, so NetSurf created /System/Services/beta-denied.txt. Every
+        supervisor desktop spawn binds OWNER/policy before the credential."""
+        supervisor = (ROOT / 'src/kernel/proc/supervisor.c').read_text()
+        body = supervisor.split('static int spawn_process(const char *path, const char *const argv[], const char *cwd,\n'
+                                '                         bool desktop, bool setup, uint32_t role, struct process **out)\n{', 1)[1]
+        body = body.split('\n}\n', 1)[0]
+        self.assertIn('if (desktop) {', body)
+        self.assertLess(body.index('owner_system_boot();'), body.index('security_bootstrap_desktop(p)'))
+        self.assertLess(body.index('owner_system_boot();'), body.index('files->open('))
+        owner = (ROOT / 'src/kernel/fs/owner_system.c').read_text()
+        attach = owner.split('int owner_system_attach(', 1)[1].split('\n}', 1)[0]
+        self.assertIn('sys.vfs) return -EINVAL;', attach)  # once per boot: a second call is inert
+        policy = (ROOT / 'src/kernel/fs/security_policy.c').read_text()
+        self.assertIn('{"/System/Services",POLICY_SEALED}', policy)
+
     def test_wake_points_and_quiet_decision(self):
         main = (ROOT / 'src/kernel/core/main.c').read_text()
         self.assertLess(main.index('console_set_quiet(!text && cbi_quiet_console(g_boot.flags));'),

@@ -44,6 +44,7 @@ static const char *findnet_options_path="/nonexistent/fx-findnet-internet.cfg";
 static int startup_capture_thread;
 static int power_refuse_threads;
 static unsigned power_refused_threads;
+static int startup_refuse_threads; /* fx-acc27: every remaining process thread slot occupied */
 static char startup_worker_programs[128];
 static int startup_thread_create(pthread_t *,const pthread_attr_t *,void *(*)(void *),void *);
 static struct ciuki_display_info startup_display_info;
@@ -257,6 +258,7 @@ static int startup_thread_create(pthread_t *thread,const pthread_attr_t *attr,
                                  void *(*entry)(void *),void *arg)
 {
     if (power_refuse_threads) { ++power_refused_threads; return EAGAIN; }
+    if(startup_refuse_threads) return EAGAIN;
     if(startup_capture_thread && entry==links_thread) {
         struct links_worker *w=arg;
         snprintf(startup_worker_programs,sizeof(startup_worker_programs),"%s",w->profile_programs);
@@ -1647,6 +1649,7 @@ __attribute__((noinline)) static void test_launch_timing(void)
 }
 #include "shutdown_sequence_test.h"
 #include "power_capacity_test.h"
+#include "thread_capacity_test.h"   /* fx-acc27 */
 #include "display_start_test.h"
 #include "end_session_test.h"
 #include "dosmode_session_test.h"
@@ -2572,6 +2575,7 @@ int main(int argc,char **argv)
     test_dos_placement();
     test_t23_hang_close();
     test_close_run_focus();
+    test_thread_capacity(); /* last: it leaves the launcher worker started */
     return 0;
 }
 

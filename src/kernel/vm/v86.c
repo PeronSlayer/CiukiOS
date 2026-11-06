@@ -460,6 +460,32 @@ int v86_debug_step(struct v86 *v, struct v86_frame *f)
     return 0;
 }
 
+/* fx-acc27: MOV r32,CR0 and MOV CR0,r32 (0F 20 /r, 0F 22 /r; Intel SDM
+ * vol. 2, MOV-Move to/from Control Registers: the r/m field is always a
+ * general register, operand-size prefixes are ignored) are privileged, so
+ * in V86 mode they raise #GP(0). Real-mode DOS extenders read CR0 before
+ * choosing a host: PMODE/W 1.33 saves "the real mode value of CR0" in its
+ * startup under every host, DPMI included, and compares it again in its
+ * termination handler (pmodewe.asm, github.com/amindlost/pmodew). V86
+ * monitors therefore emulate these accesses: Jemm (src/EMU.ASM) emulates
+ * 0F 20..23 for V86 clients, and Windows 9x DOS boxes run PMODE/W programs.
+ * The VM sees one stable value (PE, MP, ET, NE and PG; never the lazy-FPU
+ * TS bit) and may write back exactly that value. Any other control
+ * register or a change of CR0 stays a fault: no V86 program may switch
+ * modes or paging behind the monitor. */
+uint32_t *v86_gpr(struct v86_frame *f, unsigned index)
+{
+    switch (index & 7) {
+    case 0: return &f->tf.eax;
+    case 1: return &f->tf.ecx;
+    case 2: return &f->tf.edx;
+    case 3: return &f->tf.ebx;
+    case 4: return &f->tf.user_esp;
+    case 5: return &f->tf.ebp;
+    case 6: return &f->tf.esi;
+    default: return &f->tf.edi;
+    }
+}
 int v86_emulate(struct v86 *v, struct v86_frame *f)
 {
     bool op32 = false, addr32 = false, rep = false;
@@ -657,6 +683,17 @@ int v86_emulate(struct v86 *v, struct v86_frame *f)
                 next = f->tf.eip;
         }
         v->stats.insn[write ? V86_OUTS : V86_INS]++;
+        break;
+    }
+    case 0x0F: {
+        uint8_t code[2];
+        if (len + 2 > 15 || copyseg(v, f->tf.cs, f->tf.eip + len, code, 2, false)) goto fault;
+        unsigned control = (code[1] >> 3) & 7;
+        if ((code[0] != 0x20 && code[0] != 0x22) || control != 0) goto fault;
+        uint32_t *reg = v86_gpr(f, code[1]);
+        if (code[0] == 0x20) *reg = V86_GUEST_CR0;
+        else if (*reg != V86_GUEST_CR0) goto fault;
+        next = (uint16_t)(f->tf.eip + len + 2);
         break;
     }
     default: goto fault;

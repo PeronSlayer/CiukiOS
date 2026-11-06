@@ -809,6 +809,45 @@ static void input_and_lease(void)
     assert(desk_v3_mode(&info,4096,200,8)==-EINVAL);
     puts("PASS v3 raw deltas, scaled clipping/warp, focus release, hotkeys, lease revocation/regrant/failure rollback");
 }
+/* fx-acc27 (img26 [dd8] FAIL round=59): Alt+Tab from the only, exclusive
+ * full-screen task deactivates it before its lease is revoked, leaves it for
+ * the desktop, and the next Alt+Tab reactivates and regrants it. With two
+ * tasks the holder's deactivation also precedes the revoke in its queue. */
+static int first_message(unsigned from, unsigned op, uint32_t value)
+{
+    for (unsigned k=from;k<fake_sent;k++)
+        if (fake_messages[k].data[1]==op && desk_get32(fake_messages[k].data+16)==value) return (int)k;
+    return -1;
+}
+static void alt_tab_leaves_lease_holder(void)
+{
+    setup(); int root=peer(10,42), a=create(root,20,1,1,0,0); desk_focus(&d,a); flush();
+    d.v3_lease=lease; request_lease(root,1); assert(d.v3_lease_state==1); flush();
+    unsigned before=fake_sent, revoked=revokes, granted=leases;
+    key(0x38,1); key(0x0f,1);
+    assert(!d.v3_lease_state && revokes==revoked+1 && d.focus==-1 && !d.sh.switcher);
+    key(0x0f,0); key(0x38,0); flush();
+    assert(d.focus==-1 && !d.v3_lease_state);
+    int inactive=first_message(before,DESK_V3_ACTIVATE,0), lost=first_message(before,DESK_V3_LEASE_EVENT,3);
+    assert(inactive>=0 && lost>inactive);
+    before=fake_sent;
+    key(0x38,1); key(0x0f,1); key(0x0f,0); key(0x38,0); flush();
+    assert(d.focus==a && d.v3_lease_state==1 && leases==granted+1);
+    int regrant=first_message(before,DESK_V3_LEASE_EVENT,1), active=first_message(before,DESK_V3_ACTIVATE,1);
+    assert(regrant>=0 && active>regrant);
+    desk_v3_revoke(&d); d.clients[a].v3_lease_wanted=0; flush(); cleanup();
+
+    setup(); root=peer(10,42); a=create(root,20,1,1,0,0); int b=create(root,21,2,1,0,0);
+    desk_focus(&d,b); desk_focus(&d,a); flush();
+    d.v3_lease=lease; request_lease(root,1); assert(d.v3_lease_state==1); flush();
+    before=fake_sent;
+    key(0x38,1); key(0x0f,1); assert(!d.v3_lease_state && d.focus==-1 && d.sh.switcher);
+    key(0x0f,0); key(0x38,0); flush(); assert(d.focus==b);
+    inactive=first_message(before,DESK_V3_ACTIVATE,0); lost=first_message(before,DESK_V3_LEASE_EVENT,3);
+    assert(inactive>=0 && lost>inactive);
+    d.clients[a].v3_lease_wanted=0; cleanup();
+    puts("PASS fx-acc27 Alt+Tab deactivates a full-screen lease holder before its revoke; the only task leaves for the desktop and returns with a regrant");
+}
 static void links(void)
 {
     static struct desk_launch_record r={.label="Game",.target="C:\\Games\\A game.exe",.arguments="-data \"A B\"",.directory="C:\\Games",.icon="C:\\Games\\icon.ico",.show=3,.icon_index=-2}, out;
@@ -1193,6 +1232,6 @@ int main(int argc,char **argv)
 #ifdef DESKTOP_ADAPTER_FIXTURE
     production_lease_replay();
 #endif
-    creation_typeahead(); protocol(); appearance_snapshots(); high_contrast_snapshot(); ownership(); modal_page_shown(); stale_updates(); window_order(); help_broker(); context_help(); input_and_lease(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); ping_receive_budget(); frames(argv[2]);
+    creation_typeahead(); protocol(); appearance_snapshots(); high_contrast_snapshot(); ownership(); modal_page_shown(); stale_updates(); window_order(); help_broker(); context_help(); input_and_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); ping_receive_budget(); frames(argv[2]);
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

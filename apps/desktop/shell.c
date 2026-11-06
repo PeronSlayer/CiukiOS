@@ -3961,6 +3961,33 @@ static void switcher_start(struct desktop *d, int reverse)
     d->sh.switch_pick = reverse ? d->sh.switch_count - 1 : (focused_first && d->sh.switch_count > 1 ? 1 : 0);
     damage(d, outer(switcher_box(d)));
 }
+/* fx-acc27: the switcher is drawn on the desktop mode, so Alt+Tab revokes a
+ * full-screen lease at the press. The lease holder is deactivated first, as
+ * DirectDraw deactivates (and by default minimises) an exclusive program
+ * that loses the display: it receives WM_ACTIVATEAPP(FALSE) no later than
+ * its surfaces are lost, and choosing it again is a real reactivation that
+ * regrants the lease. Before, the holder stayed focused but lost: with no
+ * other task the switcher committed to it, nothing regranted, and the
+ * program read DDERR_SURFACELOST while active (img26 [dd8] FAIL round=59).
+ * With no other task the desktop is the destination. */
+static int switcher_leaves_lease(const struct desktop *d)
+{
+    if (!d->v3_lease_state || d->focus<0 || d->focus>=DESK_CLIENTS) return 0;
+    const struct desk_client *c=&d->clients[d->focus];
+    return c->window_id && (c->window_id==d->v3_lease_window ||
+        (d->v3_lease_carrier && c->window_id==d->v3_lease_carrier) || (d->v3_lease_pid && c->pid==d->v3_lease_pid));
+}
+static void switcher_open(struct desktop *d, int reverse)
+{
+    int left=switcher_leaves_lease(d) ? d->focus : -1;
+    if (left<0) { desk_v3_revoke(d); desk_v3_pointer_release(d); switcher_start(d, reverse); return; }
+    switcher_start(d, reverse);   /* ordered with the holder still focused */
+    int others=0;
+    for (int k=0;k<d->sh.switch_count;k++) others|=d->sh.switch_list[k]!=left;
+    if (!others && d->sh.switcher) { damage(d, outer(switcher_box(d))); d->sh.switcher=0; d->sh.switch_count=0; }
+    desk_focus(d,-1);             /* deactivation, then the revoke (desk_focus) */
+    desk_v3_revoke(d); desk_v3_pointer_release(d);
+}
 static void switcher_step(struct desktop *d, int reverse)
 {
     if (!d->sh.switch_count) return;
@@ -6545,7 +6572,11 @@ int desk_shell_key(struct desktop *d, int code, int value)
             d->sh.alt_used = 1; return 1;
         }
         if (code == DU_KEY_TAB) {
-            if (value) { desk_v3_revoke(d); desk_v3_pointer_release(d); if (!d->sh.switcher) switcher_start(d, (d->sh.modifiers & DU_SHIFT) != 0); else switcher_step(d, (d->sh.modifiers & DU_SHIFT) != 0); }
+            if (value) {
+                int reverse=(d->sh.modifiers & DU_SHIFT) != 0;
+                if (d->sh.switcher) { desk_v3_revoke(d); desk_v3_pointer_release(d); switcher_step(d, reverse); }
+                else switcher_open(d, reverse);
+            }
             d->sh.alt_used = 1;
             return 1;
         }

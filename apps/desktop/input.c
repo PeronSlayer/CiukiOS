@@ -171,6 +171,11 @@ void desk_focus(struct desktop *d, int i)
         return;
     }
     if (i >= 0 && d->shell && d->sh.taskbar_key) desk_shell_taskbar_leave(d);   /* a window took the focus from the taskbar */
+    /* fx-acc27: the revoke follows the old focus's deactivation in its queue.
+     * DirectDraw loses an exclusive program's surfaces when it is deactivated
+     * (WM_ACTIVATEAPP FALSE); revoking first let a program read the loss
+     * while it still believed itself active (img26 [dd8] FAIL round=59). */
+    int revoke=0;
     if (d->v3_lease_state) {
         /* CDS can precede the drawable. Consume exactly one handoff from its
          * marked carrier to a mode-sized popup, never to a composed dialog.
@@ -188,7 +193,7 @@ void desk_focus(struct desktop *d, int i)
                 (uint32_t)b.h/c->v3_scale==d->v3_lease_h;
         }
         if (handoff) d->v3_lease_carrier=0;
-        else desk_v3_revoke(d);
+        else revoke=1;
     }
     desk_v3_pointer_release(d);
     struct ciuki_input_event e = { .monotonic_ns = d->now_ns };
@@ -206,6 +211,7 @@ void desk_focus(struct desktop *d, int i)
         } else desk_queue(d, d->focus, &m);
         focus_damage(d,d->focus);
     }
+    if (revoke) desk_v3_revoke(d);
     if (d->focus>=0) {
         d->clients[d->focus].text_caret=(struct desk_box){0};
         d->clients[d->focus].text_caret_stamp=0;

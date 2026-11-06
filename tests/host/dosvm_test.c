@@ -1375,6 +1375,7 @@ static void test_memory_services(bool locked)
 #include "dosvm_properties_test.inc"
 #include "dosvm_pif_test.inc"         /* fx-pif: PIF memory limits and Windows shortcut keys */
 #include "dosvm_fx27_test.inc"     /* fx-27: windowed DOS graphics budgets */
+#include "dosvm_acc27_test.inc"    /* fx-acc27: extender CR0 reads in V86 and DPMI PM */
 #include "dosvm_opl_detection_test.inc"
 #include "dosvm_opl_wait_test.inc"
 #include "dosvm_gameport_test.inc"
@@ -1526,6 +1527,7 @@ int main(void)
     if (getenv("CIUKI_VM_FX16")) { test_fx16(); printf("fx-16 checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
     if (getenv("CIUKI_VM_DOSPIC")) { test_dospic(); printf("fx-dospic checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
     if (getenv("CIUKI_VM_FX22")) { test_fx22(); printf("fx-22 checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
+    if (getenv("CIUKI_VM_ACC27")) { test_acc27_cr0(); printf("fx-acc27 checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
     if (getenv("CIUKI_VM_FX27")) { test_fx27(); printf("fx-27 checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
     if (getenv("CIUKI_VM_OPL_FIX")) { test_opl_timer_consistency(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_OPL_WAITS")) { test_opl_waits(); free(ram); fflush(stdout); return 0; }
@@ -1600,6 +1602,7 @@ int main(void)
     test_speed();
     test_cost_bursts();
     test_fx27();
+    test_acc27_cr0();
     test_gameport();
     test_irq0poll();
     test_irq0int();

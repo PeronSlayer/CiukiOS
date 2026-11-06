@@ -576,7 +576,21 @@ static void test_flags_interrupts(void)
     FIX(0xFA, 0xFB);
     CHECK(!v86_emulate(&v, &f)); CHECK(!v86_emulate(&v, &f));
     CHECK(!v86_debug_step(&v, &f) && !v.shadow);
+    /* fx-acc27: PMODE/W 1.33 reads CR0 in V86 under every host and writes
+     * the same value back at termination (img26 acc-dos-extenders: #GP at
+     * 1350:0544, 0F 20 C0). Reads give one stable value; only that value
+     * may be written; other control registers and changes still fault. */
     FIX(0x0F, 0x20, 0xC0);
+    CHECK(v86_emulate(&v, &f) == 0 && f.tf.eax == 0x80000033u && f.tf.eip == 0x103);
+    FIX(0x66, 0x0F, 0x20, 0xC6); f.tf.esi = 0x12345678;
+    CHECK(v86_emulate(&v, &f) == 0 && f.tf.esi == 0x80000033u && f.tf.eip == 0x104);
+    FIX(0x0F, 0x22, 0xC3); f.tf.ebx = 0x80000033u;
+    CHECK(v86_emulate(&v, &f) == 0 && f.tf.eip == 0x103);
+    FIX(0x0F, 0x22, 0xC0); f.tf.eax = 0x80000032u;
+    CHECK(v86_emulate(&v, &f) == -EFAULT && f.tf.eip == 0x100);
+    FIX(0x0F, 0x20, 0xD8);
+    CHECK(v86_emulate(&v, &f) == -EFAULT && f.tf.eip == 0x100);
+    FIX(0x0F, 0x09);
     CHECK(v86_emulate(&v, &f) == -EFAULT && v.fault.cs == 0x2000 && v.fault.ip == 0x100 && v.fault.bytes[0] == 0x0F);
     FIX(0xF0, 0xFA);
     CHECK(v86_emulate(&v, &f) == -EFAULT);

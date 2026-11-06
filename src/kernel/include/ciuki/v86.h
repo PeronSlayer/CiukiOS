@@ -130,6 +130,10 @@ int v86_irq_deliver(struct v86 *v, struct v86_frame *f);
 int v86_reflect(struct v86 *v, struct v86_frame *f, uint8_t vector);
 /* 0: resume, 1: sentinel complete, 2: halted, negative: disabled. */
 int v86_emulate(struct v86 *v, struct v86_frame *f);
+/* fx-acc27: the CR0 value a DOS VM reads with MOV r32,CR0 (PE, MP, ET, NE,
+ * PG; never the lazy-FPU TS bit) and the only value it may write back. */
+#define V86_GUEST_CR0 0x80000033u
+uint32_t *v86_gpr(struct v86_frame *f, unsigned index); /* ModRM r/m order */
 int v86_debug_step(struct v86 *v, struct v86_frame *f);
 void v86_prepare_return(struct v86 *, struct v86_frame *);
 void v86_retire_shadow(struct v86 *, const struct v86_frame *);
