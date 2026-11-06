@@ -26,7 +26,13 @@ void owner_mode_setup(struct savage2d *engine)
     acceleration=&probe_acceleration; accel_ports_owned=true;
 }
 int owner_mode_prepare(uint32_t generation) { return fbdev_render3d_prepare(generation); }
+bool owner_mode_interrupted(void) { return fbdev_render3d_interrupted(); }
 void owner_mode_prepared(void) { fbdev_render3d_prepared(); }
+int owner_mode_prepare_cancel(uint32_t generation,void (*cancel)(void))
+{ return fbdev_render3d_prepare_cancel(generation,cancel); }
+/* A synchronous admission call here would run on the desktop's lease
+ * stack, after suspending its grant, and can wait for another long probe. */
+int render3d_native_prepare(void) { assert(!"qualification inside CDS transition"); return -ENODEV; }
 static struct ciuki_w32_display_args cds_lease;
 int owner_mode_request(unsigned acquire,uint32_t *tuple)
 {
@@ -47,9 +53,15 @@ int owner_mode_request(unsigned acquire,uint32_t *tuple)
 void owner_mode_fullscreen(void)
 {
     assert(render3d_preparing && !presenter.owner);
+    /* CPU qualification owns no presenter: ordinary desktop pixels can
+     * still be submitted before the mode request cancels its pin. */
+    uint32_t pixel=0x123456;
+    assert(!fbdev_present_native(fbdev_get()->generation,0,0,&pixel,1));
+    uint64_t before=g_ticks;
     probe_sleep=owner_mode_resume;
     owner_mode_cds();
     probe_sleep=0;
+    assert(g_ticks-before==1); /* one checkpoint, never the five-second wait */
     assert(!render3d_preparing && !changing && !display_present_active() && !suspended && owner &&
         fbdev_get()->mode_id==0x118 && native_begins==1 && native_ends==1 && native_recovered);
     free(aperture); aperture=0; free(window); window=0;

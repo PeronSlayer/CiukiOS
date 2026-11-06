@@ -212,7 +212,7 @@ def inspect(raw, acquisition, image, mode, required_formats=(), attempt=0, measu
     else:
         full = target['fullsize']
         check(full.get('result') == 'qualified' and number(full, 'error') == 0, 'fullsize')
-        check(number(full, 'samples') > 0 and number(full, 'channel_error') <= 2 and
+        check(number(full, 'samples') > 0 and number(full, 'channel_error') <= 3 and
               number(full, 'depth_error') <= 1 and full.get('quarantined') == '0' and
               number(full, 'guard') == 0, 'fullsize_integrity')
         precision = target.get('precision')

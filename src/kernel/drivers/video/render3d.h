@@ -274,6 +274,11 @@ void fbdev_render3d_leave(void);
 void fbdev_render3d_yield(void);
 int fbdev_render3d_prepare(uint32_t);
 void fbdev_render3d_prepared(void);
+/* A mode waiter requests cancellation; the pin remains valid for cleanup. */
+bool fbdev_render3d_interrupted(void);
+/* Atomically acquire the pin and install a nonblocking cancellation/priority
+ * handoff. Automatically unregistered by prepared(). */
+int fbdev_render3d_prepare_cancel(uint32_t,void (*)(void));
 int fbdev_render3d_cache(uint32_t, int (*)(void *, bool), void *, bool);
 void render3d_device_lost(struct render3d_service *);
 /* Private software slice; returns 1 when complete, 0 for another slice. */

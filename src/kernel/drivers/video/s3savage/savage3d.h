@@ -25,9 +25,13 @@ const struct render3d_backend *savage3d_backend(void);
 #define SAVAGE3D_ALIAS_BYTES (1024u * 8192u)
 #define SAVAGE3D_BATCH_WORDS (256u * 28u)
 #define SAVAGE3D_TEXTURE_MIN (256u * 1024u)
-#define SAVAGE3D_PROBE_TOTAL_US 5000000u
+#define SAVAGE3D_PROBE_TOTAL_US 20000000u
+#define SAVAGE3D_PROBE_CLIENT_US 5000000u
 #define SAVAGE3D_PROBE_PHASE_US 500000u
 #define SAVAGE3D_PROBE_MARKER_US 1000000u
+/* img25 BEGIN waited 3.244 s in VFS. Keep CLEAR's separate 1 s reserve
+ * inside the attempt; this never authorizes a failed BEGIN. */
+#define SAVAGE3D_PROBE_BEGIN_US 4000000u
 /* One absolute deadline for each runtime CPU transfer: the uploads of one
  * job, or one on-demand attachment download, including its guards. Windows
  * of 128 accesses yield the presenter mutex; none restarts the deadline. */
@@ -155,10 +159,28 @@ struct savage3d_memory {
     int (*enter)(void *, uint32_t);
     void (*leave)(void *);
 };
+enum savage3d_probe_work_kind {
+    SAVAGE3D_PROBE_NONE, SAVAGE3D_PROBE_REFERENCE, SAVAGE3D_PROBE_READ,
+    SAVAGE3D_PROBE_COMPARE
+};
+/* Private, single background worker. Persistent cursors survive every yield;
+ * a new scene resets only its scalar job and comparison hashes. */
+struct savage3d_probe_work {
+    enum savage3d_probe_work_kind kind;
+    bool active;
+    struct render3d_job scalar;
+    unsigned resource, row, column;
+    uint32_t hardware_hash, reference_hash;
+    uint32_t levels[2][8];
+};
 struct savage3d_device {
     /* Qualification phase wall time: scalar, upload/guards, engine, read,
      * compare. Owner records scheduler time separately (overlaps these). */
     uint64_t probe_cost[5];
+    /* Last reference cursor: phase, triangle, row, column. A timed-out
+     * reference has not compared pixels; retain its progress separately. */
+    uint32_t probe_reference[4];
+    struct savage3d_probe_work probe_work;
     struct savage2d *engine;
     struct savage3d_memory memory;
     /* Optional, between bounded windows of an entered job (memory.ctx):
@@ -206,6 +228,9 @@ struct savage3d_device {
     void *probe_ctx;
     int (*probe_checkpoint)(void *);
     void (*probe_phase)(void *, const char *, unsigned, bool, int);
+    /* Begin/end one bounded, progressing window, outside engine ownership.
+     * CPU time extends wall time; hardware windows retain their watchdogs. */
+    int (*probe_slice)(void *, enum savage3d_probe_work_kind, bool);
     bool probe_transfers;
     int (*reserve)(void *);
     void (*unreserve)(void *);
