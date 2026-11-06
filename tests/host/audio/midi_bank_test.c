@@ -2,7 +2,7 @@
 #include <ciuki/midi_fm.h>
 #include <stdio.h>
 #include <string.h>
-static uint8_t registers[512];
+static uint8_t registers[MIDI_FM_REGISTERS];
 static void output(void *ctx,unsigned reg,uint8_t value)
 { (void)ctx;registers[reg]=value; }
 int main(void)

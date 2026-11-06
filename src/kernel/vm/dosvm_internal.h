@@ -368,7 +368,11 @@ struct dosvm {
      * this program receives; and the CREATE conventional total in KB (640
      * unless limited), reported by INT 12h and 0040:0013. */
     uint16_t guest_keys;
+    bool detect_windows;
     uint16_t conventional_kb;
+    uint16_t environment_bytes;
+    bool no_hma;
+    bool slow_video, retain_video;
     uint32_t fullscreen_ip, fullscreen_cs;
     uint64_t fullscreen_progress;
     int fullscreen_error;
@@ -744,6 +748,8 @@ bool dosvm_file_unified_info(const struct dosvm *,struct dosvm_unified_info *) _
  * the standalone monitor fixtures that do not link the CD audio task. */
 int dosvm_clipboard_interrupt(struct dosvm *,struct v86_frame *);
 int dosvm_clipboard_reflect(struct dosvm *,struct v86_frame *,uint16_t);
+int dosvm_windows_multiplex(struct dosvm *,struct v86_frame *);
+int dosvm_windows_reflect(struct dosvm *,struct v86_frame *,uint16_t);
 int dosvm_clipboard_client(struct dosvm *,unsigned,struct ciuki_dosvm_command *);
 void dosvm_clipboard_checkpoint(struct dosvm *);
 int dosvm_cdaudio_interrupt(struct dosvm *,struct v86_frame *) __attribute__((weak));
@@ -840,6 +846,7 @@ int dosvm_vga_port(struct dosvm *, uint16_t, unsigned, bool, uint32_t *, void *)
 int dosvm_vga_bios(struct dosvm *, struct v86_frame *);
 struct ciuki_rect;
 void dosvm_vbe_init(struct dosvm *);
+bool dosvm_vbe_backing(struct dosvm *);
 int dosvm_vbe_bios(struct dosvm *, struct v86_frame *);
 int dosvm_vbe_map(struct dosvm *, struct v86_frame *, unsigned);
 bool dosvm_vbe_dirty(struct dosvm *, bool clear);

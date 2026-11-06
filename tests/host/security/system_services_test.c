@@ -780,6 +780,21 @@ static void test_settings(void)
     CHECK(!kernel_exists("C:/System/Settings/accel-retry.cfg"));
     CHECK(!setting(&systemp,CIUKI_SYSTEM_SETTING_ACCEL_RETRY,retry,sizeof(retry)-1));
     CHECK(!kernel_read("C:/System/Settings/accel-retry.cfg",text,sizeof(text),&n) && n==sizeof(retry)-1 && !memcmp(text,retry,n));
+    /* Physical DOS boot inputs remain sealed, even for administrators.
+     * The typed SYSTEM service publishes startup files, then a fixed one-shot. */
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DOS_CONFIG,"FILES=30\r\n",10));
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DOS_AUTOEXEC,"CALL C:\\TEST.EXE\r\n",18));
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DOS_BOOT,"1",1));
+    CHECK(!kernel_read("C:/System/DOSBOOT.CFG",text,sizeof(text),&n) && n==512 && !memcmp(text,"CDOSB0011DOSBOOT",16));
+    CHECK(sys_open_as(&admin,"/System/DOSBOOT.CFG",O_RDWR)==-EACCES);
+    CHECK(sys_open_as(&admin,"/System/DOS/CONFIG.SYS",O_RDWR)==-EACCES);
+    CHECK(sys_open_as(&alice,"/System/DOS/AUTOEXEC.BAT",O_RDWR)==-EACCES);
+    CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_DOS_BOOT,"2",1)==-EINVAL);
+    CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_DOS_BOOT,"1x",2)==-EINVAL);
+    CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_DOS_CONFIG,"bad\0text",8)==-EINVAL);
+    CHECK(setting(&guest,CIUKI_SYSTEM_SETTING_DOS_BOOT,"1",1)==-EPERM);
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DOS_BOOT,"0",1));
+    CHECK(!kernel_read("C:/System/DOSBOOT.CFG",text,sizeof(text),&n) && n==512 && text[8]=='0');
     /* A shorter text replaces the whole file. */
     CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_HWPROFILES,"0:name=A\n",9));
     CHECK(!kernel_read("C:/System/HWPROF.CFG",text,sizeof(text),&n) && n==9);

@@ -53,7 +53,10 @@ static unsigned frames_after_return;
 int game_stored_usage(void)
 {
     struct dosbox_profile p; dosbox_profile_default(&p, "\\DOOM\\DOOM.EXE");
-    return dosbox_profile_load(&p) == 1 && !p.command[0] ? (int)p.screen : -1;
+    /* fx-bc-dos "Restore settings on startup" (Win98 default) stores the
+     * window view on close; only a usage other than the program default
+     * (graphics full screen) is a remembered choice. */
+    return dosbox_profile_load(&p) == 1 && !p.command[0] && p.screen != DOSBOX_SCREEN_GRAPHICS ? (int)p.screen : -1;
 }
 uint64_t game_window_closed(void) { return window_closed_at; }
 /* fx-pif mode "pif": the program's stored PIF settings (Memory, Misc keys,
@@ -90,6 +93,7 @@ void dos_clip_vm(uint32_t id, uint32_t generation, uint32_t server) { (void)id; 
 int dos_clip_recv(struct ciuki_message *m) { return ciuki_channel_recv(3, m, DONTWAIT); }
 int dos_clip_action(unsigned action) { assert(!action); return 0; }
 int dos_clip_input(const struct desk_packet *p) { (void)p; return 0; }
+int dos_clip_drop(const char *source) { (void)source; return -EOPNOTSUPP; } /* fx-bc-w32b drops; not driven here */
 void dos_clip_tick(int focused) { (void)focused; }
 int dos_clip_marking(void) { return 0; }
 int dos_clip_pasting(void) { return 0; }

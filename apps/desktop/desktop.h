@@ -226,6 +226,8 @@ static inline int desk_web_client(const struct desk_client *c)
 { return c->version==DESK_V3_VERSION && (c->v3_style&DESK_V3_DESKTOP); }
 static inline int desk_layer_above(const struct desk_client *a,const struct desk_client *b)
 { return desk_web_client(a)!=desk_web_client(b) ? !desk_web_client(a) : a->order>b->order; }
+static inline int desk_can_zoom(const struct desk_client *c)
+{ return c->resizable || (c->dosbox && c->minor==DESK_PLACEMENT_MINOR); }
 static inline int desk_task_visible(const struct desk_client *c)
 {
     return c->window && !desk_web_client(c) && (c->version!=DESK_V3_VERSION ||
@@ -457,23 +459,20 @@ struct desk_access {
     uint64_t mouse_stamp, focus_stamp, tracking_serial; int track_mx,track_my; int focus_cx, focus_cy; uint32_t focus_window;
     int mag_side;
 };
-/* fx-dosmode (DOS-9, SD-1): Restart in MS-DOS mode and the per-program MS-DOS
- * mode. Windows 98 ended every task, unloaded itself and ran real-mode MS-DOS
- * with that program's CONFIG.SYS/AUTOEXEC.BAT, then restarted Windows. Here
- * the VMM and this desktop stay resident: the session's programs are asked
- * and closed as at Log Off (action DESK_ACTION_DOSMODE), one exclusive
- * full-screen DOS Box runs with the user's own credential and the desktop
- * starts nothing until it ends; then it returns as Windows restarted: the
- * owner's logon (LOGON lock when the account has a password) and the
- * Startup programs again (docs/design/dos-program-properties.md). */
+/* DOS-9: close the session, commit physical-DOS startup and a loader
+ * one-shot, then use the ordinary flush/unmount/quiesce/reboot path.
+ * No resident DOS VM owns storage after this boundary. */
 #define DESK_ACTION_DOSMODE 4
 enum { DESK_DOSMODE_IDLE, DESK_DOSMODE_CONFIRM, DESK_DOSMODE_PENDING, DESK_DOSMODE_ACTIVE, DESK_DOSMODE_RETURNING };
 struct desk_dosmode {
+    int prepared;
     int state, client, failed;   /* client: slot + 1 of the session's DOS Box, 0 none */
     uint32_t pid;
     uint64_t since;
     unsigned sessions;
     char command[97];            /* empty: Restart in MS-DOS mode (the prompt) */
+    char profile_key[97];
+    char directory[97];          /* explicit physical Start in, empty: profile */
 };
 struct desk_render_cache;
 struct desk_clipboard;
@@ -698,6 +697,7 @@ struct desktop {
      * policy (NoRealMode), applied to Guest: no Restart in MS-DOS mode and
      * no per-program MS-DOS mode. Set from the kernel credential. */
     int dosmode_restricted;
+    int (*dosmode_cancel)(struct desktop *);
     struct desk_end_task end_task;
     unsigned slots_refused;   /* T23 c42f556e: client/window requests refused to keep DESK_SYSTEM_SLOTS */
     /* G3: the Win32 end-session broker; NULL or an error: no Win32 programs to ask. */
@@ -928,6 +928,8 @@ void desk_session_begin(struct desktop *, int action);   /* 1 restart, 2 shut do
  * command; warn: "Warn before entering MS-DOS mode". 0, -EACCES (restricted,
  * the user is told), -EBUSY, -EINVAL, -ENOENT (no /Programs/dosbox). */
 int desk_dosmode_request(struct desktop *, const char *command, int warn);
+int desk_dosmode_request_profile(struct desktop *, const char *, int, const char *);
+int desk_dosmode_request_startup(struct desktop *, const char *, int, const char *, const char *);
 void desk_dosmode_confirm(struct desktop *, int yes);   /* the warning's Yes/No */
 int desk_dosmode_available(const struct desktop *);     /* Shut Down lists Restart in MS-DOS mode */
 void desk_dosmode_tick(struct desktop *);

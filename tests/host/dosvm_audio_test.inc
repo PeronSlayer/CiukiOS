@@ -733,12 +733,15 @@ static void test_mpu_uart(void)
     struct dosvm_audio_event events[128];
     int n=dosvm_audio_events(v->info.key,token,events,128); CHECK(n>30);
     bool key=false;
+    do {
     for (int i=0;i<n;i++) {
         CHECK((events[i].kind==DOSVM_EVENT_MIDI || events[i].kind==DOSVM_EVENT_MIDI_BYTE) &&
               events[i].generation==v->info.key.generation);
         CHECK(events[i].clock<=v->audio.clock+48);
         if (events[i].kind==DOSVM_EVENT_MIDI && events[i].reg==0xb0 && (events[i].value&32)) key=true;
     }
+    n=dosvm_audio_events(v->info.key,token,events,128); CHECK(n>=0);
+    } while (n);
     CHECK(key);
     a_out(v,0x331,0xff); CHECK(!v->audio.mpu_uart && !v->audio.midi.voice[1].key);
     CHECK(a_in(v,0x331)==0xbf && a_in(v,0x330)==0xff);

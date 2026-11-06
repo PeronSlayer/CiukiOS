@@ -2048,9 +2048,19 @@ stop_return:
 static int interrupt_dispatch(void *arg, struct v86_frame *f, uint8_t vector)
 {
     struct dosvm *v = arg;
+    /* Fast ROM emulation bypasses only our unchanged private BIOS stub.
+     * A TSR's INT 10h hook always gets the original interrupt, and the
+     * compatibility path executes the stub/IRET with the original frame. */
+    if (vector==0x10 && !v->slow_video) {
+        uint32_t entry=0;
+        if (!dosvm_read(v,0x10*4,&entry,4) && entry==0xf0000100u)
+            return dosvm_bios(v,f,vector);
+    }
     /* fx-10: MSCDEX (AH=15h) before the guest's INT 2Fh chain, whose
      * FreeDOS handler leaves BX=0 ("MSCDEX not loaded"). */
     if (vector==0x2f) {
+        int windows=dosvm_windows_multiplex(v,f);
+        if (windows!=-ENOSYS) return windows;
         int clip=dosvm_clipboard_interrupt(v,f);
         if (clip!=-ENOSYS) return clip;
     }
@@ -2098,6 +2108,13 @@ static int interrupt_dispatch(void *arg, struct v86_frame *f, uint8_t vector)
      * Int2f?iret), so the ROM default answer was unreachable: no program saw
      * XMS and the XMS-swap FreeCOM stayed resident (tests/host/dos/dos_memory.py). */
     if (vector == 0x2F) {
+        /* CIUKISH startup query, before its first EXEC. A read-only local
+         * protocol: no pointer or kernel address crosses into the guest. */
+        if ((uint16_t)f->tf.eax==0xc149 && (uint16_t)f->tf.ebx==0x4853 && (uint16_t)f->tf.ecx==1) {
+            f->tf.eax&=0xffff0000u;
+            f->tf.ecx=(f->tf.ecx&0xffff0000u)|(v->environment_bytes ? v->environment_bytes : 1024u);
+            return 0;
+        }
         int xms = dosvm_xms_multiplex(v, f);
         if (xms != -ENOSYS) return xms;
     }
@@ -2450,7 +2467,12 @@ static int create_checked(const struct dosvm_config *config,struct dosvm **out,s
     if(out)*out=0;
     trace->stage="config";
     if (config && config->kernel && config->kernel!=CIUKI_DOSVM_UNIFIED) return -EINVAL;
-    if (config) for (unsigned i=0;i<4;i++) if (config->serial[i]>8) return -EINVAL;
+    if (config) {
+        if (config->environment_bytes && (config->environment_bytes<CIUKI_DOSVM_ENVIRONMENT_MIN ||
+            config->environment_bytes>CIUKI_DOSVM_ENVIRONMENT_MAX || (config->environment_bytes&15))) return -EINVAL;
+        if (config->port_routes&0xffff0000u) return -EINVAL;
+        for (unsigned i=0;i<4;i++) if (config->serial[i]>8 || ((config->port_routes>>(4*i))&15)>CIUKI_DOSVM_COM_MAX) return -EINVAL;
+    }
     /* fx-pif CREATE limits (ciuki/abi.h ciuki_dosvm_limits): zero is Auto. */
     if (config && ((config->conventional_kb && (config->conventional_kb<CIUKI_DOSVM_CONVENTIONAL_MIN ||
                                                 config->conventional_kb>CIUKI_DOSVM_CONVENTIONAL_MAX)) ||
@@ -2534,6 +2556,10 @@ static int game_create(const struct dosvm_config *config, struct dosvm **out, st
     } else dos_identity_internal(&v->identity);
     dos_identity_gate(&v->identity, &v->file_gate);
     v->conventional_kb = CIUKI_DOSVM_CONVENTIONAL_MAX;
+    v->environment_bytes=config && config->environment_bytes ? (uint16_t)config->environment_bytes : 1024;
+    v->no_hma=config && config->no_hma;
+    v->slow_video=config && config->slow_video;
+    v->retain_video=config && config->retain_video;
     if (config) {
         v->disable_file_bridge=config->disable_file_bridge || config->kernel!=0;
         v->game=config->game; v->kernel=config->kernel;
@@ -2636,6 +2662,7 @@ static int game_create(const struct dosvm_config *config, struct dosvm **out, st
     if (e) goto fail;
     trace->stage = "game-ports";
     if (v->game && dosvm_game_ports_apply && (e=dosvm_game_ports_apply(v))) goto fail;
+    if (config && config->port_routes && (e=dosvm_uart_routes(v,config->port_routes))) goto fail;
     if (v->game || v->kernel)
         rec_diag_disk_bootlog(dosvm_probe(v),"group=game_launch game=%u kernel=%s base_sha256=%s generation=%u bridge=%u cached=%u source=%s",
                       v->game,v->kernel==2 ? "unified" : "fixture",v->base_sha256,

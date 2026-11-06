@@ -19,6 +19,8 @@ int storage_format_removable(struct storage *s,struct ciuki_media_format *r,bool
 { (void)s; (void)r; (void)apply; return -FS_EOPNOTSUPP; }
 int storage_floppy_copy(struct storage *s,struct ciuki_floppy_image *r,storage_floppy_copy_fn fn,void *ctx,bool write)
 { (void)s; (void)r; (void)fn; (void)ctx; (void)write; return -FS_EOPNOTSUPP; }
+int storage_format_status(struct storage *s,struct ciuki_media_format_status *r,bool cancel)
+{ (void)s; (void)r; (void)cancel; return -FS_EOPNOTSUPP; }
 static uint32_t read_eflags(void) { return host_flags; }
 static bool vm_active_hook;
 static bool fullscreen_hook;

@@ -208,7 +208,7 @@ static void test_protocol(void)
     desk_message(&m,DESK_CLOSE_REQUEST,4); assert(!desk_parse(&m,0,NULL,&p));
     m.data[0]=DESK_SHELL_VERSION;
     assert(desk_parse(&m,0,NULL,&p) && !desk_parse(&m,1,NULL,&p));
-    m.data[2]=2; assert(!desk_parse(&m,0,NULL,&p));
+    m.data[2]=3; assert(!desk_parse(&m,0,NULL,&p)); /* minors 1 (resize) and 2 (fx-bc-dos placement) are known */
     puts("PASS protocol: every opcode/direction, lengths, fds, versions, geometry, events");
 }
 static int covers(struct desk_box b,int x,int y)
@@ -330,7 +330,7 @@ static void test_resize_protocol(void)
         bad=m;bad.length++;assert(!desk_parse(&bad,client,&s,&p));
         bad=m;bad.data[2]=0;assert(!desk_parse(&bad,client,&s,&p));
         bad=m;bad.data[0]=1;assert(!desk_parse(&bad,client,&s,&p));
-        bad=m;bad.data[2]=2;assert(!desk_parse(&bad,client,&s,&p));
+        bad=m;bad.data[2]=3;assert(!desk_parse(&bad,client,&s,&p));
         bad=m;bad.data[3]=1;assert(!desk_parse(&bad,client,&s,&p));
         bad=m;bad.fd_count=client?0:1;assert(!desk_parse(&bad,client,&s,&p));
         bad=m;bad.data[255]=1;assert(!desk_parse(&bad,client,&s,&p));

@@ -27,16 +27,21 @@ class UnifiedOnlyBuildTests(unittest.TestCase):
         reference = SimpleNamespace(module=lambda name, path: games if name=="build_games_disk" else SimpleNamespace())
         modules = {"build_dos_image": builder, "dos_conformance": reference}
         spec = lambda name, path: SimpleNamespace(name=name, loader=SimpleNamespace(exec_module=lambda module: None))
-        with patch.object(importlib.util, "spec_from_file_location", side_effect=spec), \
+        physical={"/system/dos/"+name: Path("synthetic/"+name) for name in ("KERNEL.SYS","COMMAND.COM","REALDOS.COM","WIN.COM")}
+        with patch.object(image,"dos_realmode_payloads",return_value=physical) as realmode, \
+             patch.object(importlib.util, "spec_from_file_location", side_effect=spec), \
              patch.object(importlib.util, "module_from_spec", side_effect=lambda spec: modules[spec.name]):
             result = image.dos_payloads(Path("synthetic/ciukios.img"))
         builder.build.assert_called_once_with()
+        realmode.assert_called_once_with(Path("synthetic/UNIFIED.IMG"),Path("synthetic"),reference)
         return result
 
     def test_canonical_payload_plan_has_one_unified_base_and_all_notices(self):
         sources, directories, metadata, free = self.payloads()
         self.assertEqual({p for p in sources if p.lower().endswith(".img")}, {"/system/dos/UNIFIED.IMG"})
         self.assertIn("/system/dos/UNIFIED.SHA", sources)
+        for name in ("KERNEL.SYS","COMMAND.COM","REALDOS.COM","WIN.COM"):
+            self.assertIn("/system/dos/"+name,sources)
         self.assertIn("/system/dos/D48PLAN.TXT", sources)
         self.assertEqual(metadata["dos_conformance"]["reference"], "host-harness-only")
         self.assertEqual(metadata["games"]["base"], "/system/dos/UNIFIED.IMG")

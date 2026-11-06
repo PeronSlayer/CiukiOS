@@ -25,13 +25,24 @@ void *desktop_buffer_alloc(uint32_t bytes,enum mm_owner owner)
 void desktop_buffer_free(void *p,uint32_t bytes,enum mm_owner owner)
 { CHECK(bytes && owner==MM_IO_REQUEST); kfree(p); }
 void audio_wake(void) { wakes++; }
-static uint8_t regs[512];
+static uint8_t regs[MIDI_FM_REGISTERS];
 static void reg_write(void *ctx,unsigned reg,uint8_t value)
-{ (void)ctx; CHECK(reg<512); regs[reg]=value; }
+{ (void)ctx; CHECK(reg<MIDI_FM_REGISTERS); regs[reg]=value; }
 static void bytes(struct midi_fm *m,const uint8_t *data,unsigned count)
 { for (unsigned i=0;i<count;i++) midi_fm_byte(m,data[i],reg_write,NULL); }
 static unsigned keys(const struct midi_fm *m)
-{ unsigned n=0; for (unsigned i=0;i<18;i++) n+=m->voice[i].key; return n; }
+{ unsigned n=0; for (unsigned i=0;i<MIDI_FM_VOICES;i++) n+=m->voice[i].key; return n; }
+/* Sounding notes: both hardware layers of one DMXOPL3 note share an age. */
+static unsigned notes(const struct midi_fm *m)
+{
+    unsigned n=0;
+    for (unsigned v=0;v<MIDI_FM_VOICES;v++) if (m->voice[v].key) {
+        bool first=true;
+        for (unsigned k=0;k<v;k++) if (m->voice[k].key && m->voice[k].age==m->voice[v].age) first=false;
+        n+=first;
+    }
+    return n;
+}
 static void parser(void)
 {
     struct midi_fm m; midi_fm_reset(&m,reg_write,NULL);
@@ -47,8 +58,8 @@ static void parser(void)
     bytes(&m,(const uint8_t[]){0xc1,40,0x91,70,100,0xe1,127,127},8);
     CHECK(m.channel[1].program==40 && m.channel[1].bend==16383);
     for (unsigned n=0;n<128;n++) bytes(&m,(const uint8_t[]){0x92,(uint8_t)n,127},3);
-    CHECK(keys(&m)==18);
-    bytes(&m,(const uint8_t[]){0xb2,120,0},3); CHECK(keys(&m)<18);
+    CHECK(keys(&m)==MIDI_FM_VOICES);
+    bytes(&m,(const uint8_t[]){0xb2,120,0},3); CHECK(keys(&m)<MIDI_FM_VOICES);
     bytes(&m,(const uint8_t[]){0xff},1); CHECK(!keys(&m) && !m.status);
     bytes(&m,(const uint8_t[]){0x90,60,127,0xf0,0x7f,0x7f,4,1,0,0xf8,0,0xf7},12);
     CHECK(keys(&m)==2 && !m.master && regs[0x43]==63 && !m.sysex);
@@ -137,10 +148,133 @@ static void resampling(void)
         audio_midi_close(&a); audio_midi_close(&b); CHECK(!allocations);
     }
 }
+/* MMA GM Level 1: 24 dynamic voices shared between melody and percussion,
+ * all sixteen channels, and the specified power-up/reset controller state. */
+static void gm_minimum(void)
+{
+    struct midi_fm m;midi_fm_reset(&m,reg_write,NULL);
+    for(unsigned ch=0;ch<16;ch++){
+        CHECK(m.channel[ch].volume==100 && m.channel[ch].bend==8192 && m.channel[ch].bend_semitones==2);
+        bytes(&m,(const uint8_t[]){(uint8_t)(0x90|ch),(uint8_t)(ch==9 ? 35 : 48+ch),100},3);
+    }
+    for(unsigned n=0;n<8;n++)bytes(&m,(const uint8_t[]){(uint8_t)(n<4 ? 0x99 : 0x90),(uint8_t)(n<4 ? 36+n : 76+n),110},3);
+    CHECK(notes(&m)==24);
+    unsigned drums=0;for(unsigned n=0;n<MIDI_FM_VOICES;n++){bool first=m.voice[n].key && m.voice[n].channel==9;for(unsigned k=0;k<n;k++)if(m.voice[k].key && m.voice[k].age==m.voice[n].age)first=false;drums+=first;}
+    CHECK(drums==5);
+    bytes(&m,(const uint8_t[]){0xf0,0x7e,0x7f,9,1,0xf7},6);CHECK(!notes(&m));
+    for(unsigned ch=0;ch<16;ch++)CHECK(m.channel[ch].volume==100 && m.channel[ch].bend==8192 && m.channel[ch].bend_semitones==2 && !m.channel[ch].program);
+    puts("PASS fx-bc GM1 minimum: 24 simultaneous melodic/percussion voices, sixteen channels, reset volume and two-semitone bend");
+}
+static void universal_messages(void)
+{
+    struct midi_fm m; midi_fm_reset(&m,reg_write,NULL);
+    bytes(&m,(const uint8_t[]){0xc0,40,0x90,60,127,0xb0,64,127},8);
+    CHECK(notes(&m)==1 && m.channel[0].program==40 && m.channel[0].sustain);
+    bytes(&m,(const uint8_t[]){0xf0,0x7e,0x7f,9,1},5);
+    CHECK(notes(&m)==1); /* no partial SysEx effect */
+    bytes(&m,(const uint8_t[]){0xf8,0xf7},2);
+    CHECK(!notes(&m) && !m.channel[0].program && !m.channel[0].sustain && !m.sysex && !m.status);
+    bytes(&m,(const uint8_t[]){0x90,60,127},3); uint8_t normal=regs[0x43];
+    bytes(&m,(const uint8_t[]){0xf0,0x7f,0x7f,4,1,0,0,0xf7},8);
+    CHECK(notes(&m)==1 && (regs[0x43]&63)==63);
+    bytes(&m,(const uint8_t[]){0xf0,0x7f,0x7f,4,1,127,127,0xf7},8);
+    CHECK(regs[0x43]==normal);
+    /* Truncated, overlong, other-device and interrupted messages change
+     * nothing. Real-time bytes never corrupt the in-progress message. */
+    bytes(&m,(const uint8_t[]){0xf0,0x7f,0x7f,4,1,0,0xf7},7); CHECK(regs[0x43]==normal);
+    bytes(&m,(const uint8_t[]){0xf0,0x7e,0x7f,9,1,0,0xf7},7); CHECK(notes(&m)==1);
+    bytes(&m,(const uint8_t[]){0xf0,0x7e,2,9,1,0xf7},6); CHECK(notes(&m)==1);
+    bytes(&m,(const uint8_t[]){0xf0,0x7e,0x7f,9,1,0x90,64,127,0xf7},9); CHECK(notes(&m)==2);
+    midi_fm_byte(&m,0xf0,reg_write,NULL);
+    for (unsigned i=0;i<10000;i++) midi_fm_byte(&m,0,reg_write,NULL);
+    midi_fm_byte(&m,0xf7,reg_write,NULL); CHECK(notes(&m)==2);
+    bytes(&m,(const uint8_t[]){0xf0,0x7e,0,9,1,0xf7},6); CHECK(!notes(&m));
+    puts("PASS fx-bc MIDI GM System On and Master Volume: complete bounded SysEx, real-time interleave, device filtering, malformed/long messages");
+}
+static struct opl3_chip gm_chip[MIDI_FM_CHIPS];
+static void controllers(void)
+{
+    struct midi_fm m; midi_fm_reset(&m,reg_write,NULL);
+    bytes(&m,(const uint8_t[]){0x90,60,110,0xe0,127,127},6);
+    unsigned original=regs[0xa0]|(unsigned)(regs[0xb0]&31)<<8;
+    bytes(&m,(const uint8_t[]){0xb0,101,0,100,0,6,12,38,50},9);
+    CHECK(m.channel[0].bend_semitones==12 && m.channel[0].bend_cents==50);
+    CHECK(original!=(regs[0xa0]|(unsigned)(regs[0xb0]&31)<<8));
+    bytes(&m,(const uint8_t[]){100,1,6,80,38,12,96,0},8);
+    CHECK(m.channel[0].fine==80*128+13);
+    bytes(&m,(const uint8_t[]){97,0,100,2,6,70,38,0},8);
+    CHECK(m.channel[0].fine==80*128+12 && m.channel[0].coarse==70);
+    bytes(&m,(const uint8_t[]){101,127,100,127,6,0,99,0,100,1,6,0},12);
+    CHECK(m.channel[0].fine==80*128+12 && m.channel[0].coarse==70); /* null and NRPN */
+    bytes(&m,(const uint8_t[]){1,127},2); CHECK(regs[0x23]&0x40);
+    bytes(&m,(const uint8_t[]){1,0,0xa0,60,100},5); CHECK(m.voice[0].pressure==100 && (regs[0x23]&0x40));
+    bytes(&m,(const uint8_t[]){0xa0,60,0,0xd0,100},5); CHECK(m.channel[0].pressure==100 && (regs[0x23]&0x40));
+    bytes(&m,(const uint8_t[]){0xb0,7,80,10,0,11,10,64,127,0x80,60,0,0xc0,40,0xb0,121,0},17);
+    CHECK(!notes(&m) && m.channel[0].volume==80 && m.channel[0].pan==0 && m.channel[0].program==40);
+    CHECK(m.channel[0].expression==127 && m.channel[0].bend==8192 && !m.channel[0].pressure);
+    CHECK(m.channel[0].fine==80*128+12 && m.channel[0].bend_semitones==12 && m.channel[0].rpn_msb==127);
+    midi_fm_reset(&m,reg_write,NULL);
+    bytes(&m,(const uint8_t[]){0x90,60,100,0xb0,66,127,0x90,64,100,0x80,60,0,64,0},14);
+    CHECK(notes(&m)==1 && m.voice[0].sostenuto && m.voice[0].held);
+    bytes(&m,(const uint8_t[]){0xb0,64,127,66,0},5); CHECK(notes(&m)==1);
+    bytes(&m,(const uint8_t[]){64,0},2); CHECK(!notes(&m));
+    bytes(&m,(const uint8_t[]){0x90,60,100,60,110,0x80,60,0},8);
+    CHECK(notes(&m)==1); /* one Note Off consumes the oldest physical key */
+    bytes(&m,(const uint8_t[]){0xb0,64,127,123,0},5); CHECK(notes(&m)==1);
+    bytes(&m,(const uint8_t[]){120,0},2); CHECK(!notes(&m) && (regs[0x43]&63)==63);
+    bytes(&m,(const uint8_t[]){64,0,126,1,0x90,60,100,64,100},9); CHECK(notes(&m)==1 && m.channel[0].mono);
+    bytes(&m,(const uint8_t[]){0xb0,127,0,0x90,60,100,64,100},8); CHECK(notes(&m)==2 && !m.channel[0].mono);
+    unsigned normal=regs[0x43]&63;
+    bytes(&m,(const uint8_t[]){0xb0,67,127},3); CHECK((regs[0x43]&63)>normal);
+    puts("PASS fx-bc GM controllers: RPN tuning/range/null/NRPN, modulation/pressure, reset preservation, independent pedals, repeated keys, channel modes");
+}
+static void gm_write(void *ctx,unsigned reg,uint8_t value)
+{
+    (void)ctx; CHECK(reg<MIDI_FM_REGISTERS);
+    opl3_write(&gm_chip[reg/512],reg%512,value);
+    regs[reg]=value;
+}
+static void gm_bytes(struct midi_fm *m,const uint8_t *d,unsigned n)
+{ for (unsigned i=0;i<n;i++) midi_fm_byte(m,d[i],gm_write,NULL); }
+static void gm_sound_set(void)
+{
+    struct midi_fm m;
+    static int32_t samples[480*2];
+    uint32_t grand=0;
+    for (unsigned p=0;p<128+47;p++) {
+        for (unsigned i=0;i<MIDI_FM_CHIPS;i++) opl3_init(&gm_chip[i]);
+        midi_fm_reset(&m,gm_write,NULL);
+        unsigned ch=p<128 ? 0 : 9, note=p<128 ? 60 : 35+p-128;
+        gm_bytes(&m,(const uint8_t[]){0xc0,(uint8_t)(p&127),0xb0,7,127},5);
+        gm_bytes(&m,(const uint8_t[]){(uint8_t)(0x90|ch),(uint8_t)note,127},3);
+        uint64_t energy=0; uint32_t signature=2166136261u;
+        for (unsigned block=0;block<200;block++) {
+            opl3_generate(&gm_chip[0],samples,480);
+            for (unsigned i=0;i<960;i++) {
+                energy+=samples[i]<0 ? -(int64_t)samples[i] : samples[i];
+                signature=(signature^(uint32_t)samples[i])*16777619u;
+            }
+        }
+        if (!energy) fprintf(stderr,"silent GM patch %u\n",p);
+        CHECK(energy>0); /* every program and percussion note actually renders */
+        if (!p) grand=signature;
+        if (p==1) CHECK(signature!=grand); /* old /8 family mapper sounds identical */
+    }
+    for (unsigned i=0;i<MIDI_FM_CHIPS;i++) opl3_init(&gm_chip[i]);
+    midi_fm_reset(&m,gm_write,NULL);
+    for (unsigned n=0;n<MIDI_FM_VOICES;n++)
+        gm_bytes(&m,(const uint8_t[]){(uint8_t)(0x90|(n%16)),(uint8_t)(40+n),100},3);
+    CHECK(keys(&m)==36 && (regs[512+0xb0]&32));
+    gm_bytes(&m,(const uint8_t[]){0xc0,127,0xb0,7,0},5);
+    CHECK(m.voice[0].instrument==0 && (regs[0x43]&63)==63); /* active patch stays */
+    gm_bytes(&m,(const uint8_t[]){0xff},1); CHECK(!notes(&m));
+    puts("PASS fx-bc GM sound set: 128 melodic and 47 percussion patches audible; 36 voices across 16 channels; bank two/reset/active-patch lifetime");
+}
 int main(void)
 {
     setvbuf(stdout,NULL,_IONBF,0);
     parser(); bank(); native_output(); resampling();
+    universal_messages(); controllers(); gm_sound_set(); gm_minimum();
     printf("MIDI parser/native FM: running status/realtime/GM reset/master volume/SysEx bounds/sustain/bend/voice bound/fuzz/queue/backpressure/close/44100+48000 partition invariance PASS; controller=%zu chip=%zu bytes\n",sizeof(struct midi_fm),sizeof(struct opl3_chip));
     return 0;
 }

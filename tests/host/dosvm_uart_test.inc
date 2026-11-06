@@ -20,6 +20,21 @@ static void test_serial_uart(void)
     eq.tf.eax=0;CHECK(!dosvm_bios(v,&eq,0x11) && eq.tf.eax==0x4822);
     uint32_t value=0xa5; CHECK(!dosvm_uart_port(v,0x3ff,1,true,&value,0));
     value=0; CHECK(!dosvm_uart_port(w,0x3ff,1,false,&value,0) && !value);
+    /* Arbitrary executable profiles share the exact lease/BDA transport. */
+    CHECK(dosvm_uart_routes(v,0x10000)==-EINVAL && dosvm_uart_routes(v,15)==-EINVAL);
+    CHECK(!dosvm_uart_routes(v,CIUKI_DOSVM_COM_2F8) && v->uart[0].native==1);
+    CHECK(dosvm_uart_routes(w,CIUKI_DOSVM_COM_2F8)==-EBUSY && w->uart[0].native==-1);
+    CHECK(!dosvm_uart_routes(v,CIUKI_DOSVM_COM_DISABLED) && !v->uart[0].bound && !host_com_owner[1]);
+    CHECK(!dosvm_read(v,0x400,bda,sizeof(bda)) && !bda[0]);
+    CHECK(!dosvm_uart_routes(v,CIUKI_DOSVM_COM_NULL) && v->uart[0].bound && v->uart[0].native==-1);
+    CHECK(!dosvm_uart_bind(key,0,0,&why) && !dosvm_uart_bind(key,1,1,&why));
+    CHECK(!dosvm_uart_routes(v,0x34) && v->uart[0].native==1 && v->uart[1].native==0);
+    CHECK(!dosvm_uart_routes(v,0x11) && !host_com_owner[0] && !host_com_owner[1]);
+    host_com_missing=1u<<7;
+    CHECK(dosvm_uart_routes(v,CIUKI_DOSVM_COM_SYSTEM_BASE+7)==-ENODEV && v->uart[0].native==-1 && !host_com_owner[7]);
+    host_com_missing=0;
+    CHECK(!dosvm_uart_routes(v,CIUKI_DOSVM_COM_SYSTEM_BASE+7) && v->uart[0].native==7 && host_com_owner[7]);
+    CHECK(!dosvm_uart_routes(v,CIUKI_DOSVM_COM_NULL) && !host_com_owner[7]);
     CHECK(!dosvm_uart_bind(key,0,0,&why) && host_com_owner[0]==CIUKI_COM_OWNER_VM);
     CHECK(dosvm_uart_bind(other,0,0,&why)==-EBUSY && why && w->uart[0].native==-1);
     CHECK(!dosvm_uart_bind(other,0,1,&why));
@@ -43,6 +58,35 @@ static void test_serial_uart(void)
     CHECK(!dosvm_uart_port(v,0x3fb,1,true,&value,0) && v->uart[0].model.lcr==previous);
     host_com_busy=false;
     CHECK(!dosvm_uart_bind(key,0,-1,&why) && !host_com_owner[0]);
+    /* A physical modem is an AT byte stream and modem-control lines, not
+     * Unimodem/TAPI in the DOS VM (Windows 98 Resource Kit ch. 21). */
+    CHECK(!dosvm_uart_bind(key,0,0,&why));
+    struct v86_frame modem_init={0}; modem_init.tf.eax=0x00e3;
+    CHECK(!dosvm_uart_bios(v,&modem_init) && host_com_line[0].baud==9600 && host_com_line[0].data_bits==8);
+    value=7; CHECK(!dosvm_uart_port(v,0x3fa,1,true,&value,0)); /* FIFO enabled/reset */
+    value=0x0b; CHECK(!dosvm_uart_port(v,0x3fc,1,true,&value,0));
+    CHECK(host_com_outputs[0]==(CIUKI_COM_DTR|CIUKI_COM_RTS));
+    unsigned modem_start=host_com_tx[0]; const char *at="ATZ\r";
+    for (unsigned i=0;at[i];i++) {
+        struct v86_frame modem={0}; modem.tf.eax=0x0100|(uint8_t)at[i];
+        CHECK(!dosvm_uart_bios(v,&modem) && !(modem.tf.eax&0x8000));
+        g_ticks+=2; dosvm_uart_service(v,g_ticks);
+    }
+    g_ticks+=2; dosvm_uart_service(v,g_ticks);
+    CHECK(host_com_tx[0]==modem_start+4 && !memcmp(host_com_sent[0]+modem_start,"ATZ\r",4));
+    memcpy(host_com_rx[0],"\r\nOK\r\n",6); host_com_rx_at[0]=0; host_com_rx_count[0]=6;
+    host_com_modem[0]=0xb0; dosvm_uart_service(v,g_ticks);
+    for (unsigned i=0;i<6;i++) {
+        struct v86_frame modem={0}; modem.tf.eax=0x0200;
+        CHECK(!dosvm_uart_bios(v,&modem) && !(modem.tf.eax&0x8000) && (uint8_t)modem.tf.eax==(uint8_t)"\r\nOK\r\n"[i]);
+    }
+    value=0; CHECK(!dosvm_uart_port(v,0x3fe,1,false,&value,0) && (value&0xf0)==0xb0);
+    host_com_modem[0]=0x30;
+    CHECK(!dosvm_uart_port(v,0x3fe,1,false,&value,0) && value==0x38); /* carrier drop and delta */
+    CHECK(!dosvm_uart_port(v,0x3fe,1,false,&value,0) && value==0x30);
+    value=0; CHECK(!dosvm_uart_port(v,0x3fc,1,true,&value,0) && !host_com_outputs[0]); /* DTR hangup */
+    host_com_modem[0]=0; host_com_rx_count[0]=host_com_rx_at[0]=0;
+    CHECK(!dosvm_uart_bind(key,0,-1,&why));
     struct v86_frame f={0}; f.tf.eax=0x00e3; CHECK(!dosvm_bios(v,&f,0x14) && (f.tf.eax&0x6000)==0x6000);
     CHECK(v->uart[0].model.dll==12 && v->uart[0].model.lcr==3);
     f.tf.eax=0x0155; CHECK(!dosvm_bios(v,&f,0x14) && !(f.tf.eax&0x8000));
@@ -85,4 +129,5 @@ static void test_serial_uart(void)
     config.serial[0]=9; CHECK(dosvm_create(&config,&v)==-EINVAL && !v); empty();
     g_ticks=saved_ticks; cpu_flags=saved_flags; native_progress=saved_progress;
     puts("VM serial: BDA, COM1-4, leases, INT14, IRQ aggregate, peer conflict, stop and teardown PASS");
+    puts("PASS fx-bc DOS physical modem transport: ATZ/OK byte stream, DTR/RTS, carrier/delta status and DTR hangup");
 }

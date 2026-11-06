@@ -475,11 +475,18 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
     allowed.version = c.version; allowed.size = c.size;
     if (op == CIUKI_DOSVM_CREATE) {
         allowed.surface_fd = c.surface_fd;
+        if ((c.boot.flags&~CIUKI_DOSVM_BOOT_FLAGS) ||
+            (c.boot.environment_bytes && (c.boot.environment_bytes<CIUKI_DOSVM_ENVIRONMENT_MIN ||
+             c.boot.environment_bytes>CIUKI_DOSVM_ENVIRONMENT_MAX || (c.boot.environment_bytes&15)))) return -EINVAL;
+        allowed.boot=c.boot;
         if (c.launch.kernel>CIUKI_DOSVM_UNIFIED || c.launch.game>CIUKI_DOSVM_GAME_COUNT ||
             c.launch.memory>CIUKI_DOSVM_MEMORY_LOCKED || (c.cpu_flags & ~CIUKI_DOSVM_CPU_DISABLE_VME) ||
             dosvm_launch_network(&c)>CIUKI_DOSVM_NETWORK_IPX || c.launch.reserved[5]>1) return -EINVAL;
         allowed.launch.kernel=c.launch.kernel; allowed.launch.game=c.launch.game;
         allowed.launch.memory=c.launch.memory;
+        if (c.port_routes&0xffff0000u) return -EINVAL;
+        for (unsigned i=0;i<4;i++) if (((c.port_routes>>(4*i))&15)>CIUKI_DOSVM_COM_MAX) return -EINVAL;
+        allowed.port_routes=c.port_routes;
         allowed.cpu_flags=c.cpu_flags;
         dosvm_launch_network_set(&allowed,dosvm_launch_network(&c));
         for (unsigned j=1;j<=6;j++) allowed.launch.reserved[j]=c.launch.reserved[j];
@@ -539,12 +546,13 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
         allowed.text_chunk.column=c.text_chunk.column;
     }
     if (op == CIUKI_DOSVM_POLICY) {
-        if (c.policy.marking>1 || c.policy.idle_sensitivity>100 || c.policy.exclusive_foreground>1 ||
+        if (c.policy.marking>1 || c.policy.idle_sensitivity>100 || c.policy.exclusive_foreground>1 || c.policy.detect_windows>1 ||
             (c.policy.guest_keys&~CIUKI_DOSVM_KEYS)) return -EINVAL;
         allowed.policy.marking=c.policy.marking;
         allowed.policy.idle_sensitivity=c.policy.idle_sensitivity;
         allowed.policy.guest_keys=c.policy.guest_keys;
         allowed.policy.exclusive_foreground=c.policy.exclusive_foreground;
+        allowed.policy.detect_windows=c.policy.detect_windows;
     }
     if (op == CIUKI_DOSVM_WAIT_PRESENT) {
         if (!c.wait.timeout_ms || c.wait.timeout_ms > CIUKI_DOSVM_WAIT_MAX_MS) return -EINVAL;
@@ -595,9 +603,13 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
         const struct dosvm_config config = {.probe = window_probe(), .base = workload, .dpmi = true,
             .game=(uint8_t)c.launch.game,.kernel=(uint8_t)c.launch.kernel,
             .memory_locked=c.launch.memory==CIUKI_DOSVM_MEMORY_LOCKED,
+            .port_routes=c.port_routes,
             .disable_vme=!!(c.cpu_flags & CIUKI_DOSVM_CPU_DISABLE_VME),
             .conventional_kb=c.limits.conventional_kb,.ems_kb=c.limits.ems_kb,
             .xms_kb=c.limits.xms_kb,.dpmi_kb=c.limits.dpmi_kb,
+            .environment_bytes=c.boot.environment_bytes,.no_hma=!!(c.boot.flags&CIUKI_DOSVM_BOOT_NO_HMA),
+            .slow_video=!!(c.boot.flags&CIUKI_DOSVM_BOOT_SLOW_VIDEO),
+            .retain_video=!!(c.boot.flags&CIUKI_DOSVM_BOOT_RETAIN_VIDEO),
             .disable_file_bridge=true,.cancelled=owner_stopping,.cancel_arg=p,.identity=&identity};
         e = dosvm_create(&config, &v);
         dos_identity_release(&identity); /* the VM holds its own reference */
@@ -642,7 +654,7 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
             e = closed_error(e); goto out;
         }
         c.id = key.id; c.generation = key.generation;
-        c.state = public_state(v); video_mode(v, &c);
+        c.state = public_state(v); c.reason=0; video_mode(v, &c);
     } else {
         struct dosvm_key key = {c.id, c.generation};
         if (!key.id || key.id > DOSVM_LIMIT) { e = -ESRCH; goto out; }
@@ -702,6 +714,7 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
             v->exclusive_foreground=c.policy.exclusive_foreground!=0;
             binding_priority(b,v);
             v->guest_keys=(uint16_t)c.policy.guest_keys;   /* fx-pif: PIF Windows shortcut keys */
+            v->detect_windows=c.policy.detect_windows!=0;
             if (v->window_marking) dosvm_kbd_release(v);
             dosvm_idle_wake(v);
             g_need_resched=true;

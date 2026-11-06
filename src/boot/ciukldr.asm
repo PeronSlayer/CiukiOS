@@ -22,6 +22,8 @@ entry:
     mov ss, ax
     mov esp, 0x7c00
     mov fs, ax
+    ; An aborted earlier physical-DOS boot must not influence a later VM.
+    mov [fs:0x5e2], ax          ; invalidate the cookie's first word (AX=0)
     mov ax, cs
     mov ds, ax
     mov es, ax
@@ -59,6 +61,11 @@ entry:
     call fat_mount
     call config_read
     call bootstat_read
+    call dosboot_select
+    cmp byte [dosboot_selected], 0
+    je .graphical
+    call dosboot_enter
+.graphical:
     mov al, 0
     call progress_begin
     call boot_menu
@@ -107,6 +114,7 @@ fatal:
 %include "src/boot/input_platform.inc"
 %include "src/boot/ciukldr/memory.inc"
 %include "src/boot/ciukldr/disk.inc"
+%include "src/boot/ciukldr/dosboot.inc"
 %include "src/boot/ciukldr/menu.inc"
 %include "src/boot/ciukldr/startup.inc"
 %include "src/boot/ciukldr/hwprofiles.inc"

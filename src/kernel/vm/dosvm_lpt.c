@@ -8,6 +8,7 @@
 #pragma weak dosvm_game_printer_bios
 #pragma weak dosvm_print_byte
 #pragma weak dosvm_print_byte_port
+#pragma weak dosvm_print_pending_byte
 #pragma weak dosvm_irq_raise
 static const uint16_t guest_lpt_bases[3]={0x378,0x278,0x3bc};
 static unsigned capture_irq(unsigned port){return port==1?5:7;}
@@ -19,7 +20,8 @@ void dosvm_lpt_service_irq(struct dosvm *v,unsigned port)
     if(!p->enabled || (p->ecr&0xc) || (mode!=2 && mode!=3 && mode!=6))return;
     unsigned used=mode==6?p->test_used:(p->control&0x20)?p->reverse_used:p->used;
     unsigned capacity=mode==6?sizeof(p->test_fifo):(p->control&0x20)?sizeof(p->reverse):sizeof(p->buffer);
-    bool ready=(p->control&0x20)?used>=8:capacity-used>=8 && !p->busy && !p->finish && !p->failed;
+    bool ready=(p->control&0x20)?used>=8:mode==6?capacity-used>=8:
+        sizeof(p->fifo)-p->fifo_count>=8 && !p->protocol_error;
     if(ready){p->ecr|=4;if(dosvm_irq_raise)(void)dosvm_irq_raise(v->info.key,capture_irq(port));}
 }
 int dosvm_lpt_receive(struct dosvm *v,unsigned port,uint8_t byte,bool command)
@@ -46,7 +48,7 @@ static void capture_device_id(struct dosvm *v,unsigned slot)
     (void)dosvm_lpt_receive(v,slot,0,false);(void)dosvm_lpt_receive(v,slot,sizeof(id)+1,false);
     for(unsigned i=0;i<sizeof(id)-1;i++)(void)dosvm_lpt_receive(v,slot,id[i],false);
 }
-static int capture_data(struct dosvm *v,unsigned slot,uint8_t byte,bool ecp)
+static int capture_data(struct dosvm *v,unsigned slot,uint8_t byte,bool ecp,bool drain)
 {
     struct dosvm_print_capture *p=slot?&v->print_capture_extra[slot-1]:&v->print_capture;
     unsigned count=ecp && p->repeat?p->repeat:1;
@@ -56,8 +58,40 @@ static int capture_data(struct dosvm *v,unsigned slot,uint8_t byte,bool ecp)
      * accepts channel zero; another channel reports a peripheral fault. */
     if(count>1){memset(p->buffer+p->used,byte,count);p->used+=count;p->last_byte=g_ticks;
         if(byte==12 || p->bytes+p->used==CP_MAX_BYTES)p->finish=true;
-    }else if(!dosvm_print_byte_port || dosvm_print_byte_port(v,slot,byte))return -EAGAIN;
+    }else if(drain ? !dosvm_print_pending_byte || dosvm_print_pending_byte(v,slot,byte) :
+             !dosvm_print_byte_port || dosvm_print_byte_port(v,slot,byte))return -EAGAIN;
     p->repeat=0;return 0;
+}
+/* fx-bc-dos: forward ECP bytes the spooler cannot take yet wait in the
+ * 16-entry FIFO (with their RLE runs) and drain in order at service time. */
+static void capture_drain(struct dosvm *v,unsigned slot,struct dosvm_print_capture *p)
+{
+    if((p->ecr>>5)==6)return; /* test mode loops back, never prints */
+    for(unsigned budget=16;budget-- && p->fifo_count;){
+        uint8_t saved=p->repeat;p->repeat=p->fifo_runs[p->fifo_head];
+        int e=capture_data(v,slot,p->fifo[p->fifo_head],true,true);
+        p->repeat=saved;if(e)break;
+        p->fifo_head=(uint8_t)((p->fifo_head+1)%sizeof(p->fifo));p->fifo_count--;
+    }
+}
+static int capture_queue(struct dosvm *v,unsigned slot,struct dosvm_print_capture *p,uint8_t byte,bool ecp)
+{
+    if((p->control&0x20) || p->protocol_error)return -EAGAIN; /* reverse direction or channel fault */
+    capture_drain(v,slot,p);
+    if(!p->fifo_count && !capture_data(v,slot,byte,ecp,false))return 0;
+    if(p->fifo_count==sizeof(p->fifo))return -EAGAIN;
+    unsigned tail=(p->fifo_head+p->fifo_count)%sizeof(p->fifo);
+    p->fifo[tail]=byte;p->fifo_runs[tail]=(uint8_t)(ecp && p->repeat?p->repeat:1);p->repeat=0;p->fifo_count++;
+    return 0;
+}
+void dosvm_lpt_service(struct dosvm *v)
+{
+    if(!v || !v->print_capture.enabled)return;
+    for(unsigned slot=0;slot<3;slot++){
+        struct dosvm_print_capture *p=slot?&v->print_capture_extra[slot-1]:&v->print_capture;
+        if(p->enabled)capture_drain(v,slot,p);
+        dosvm_lpt_service_irq(v,slot);
+    }
 }
 static bool guest_lpt_cancelled(void *context)
 {
@@ -88,8 +122,24 @@ static int guest_lpt_port(struct dosvm *v, uint16_t port, unsigned width, bool w
     unsigned slot=0;
     while (slot<3 && !(port>=guest_lpt_bases[slot] && (port<guest_lpt_bases[slot]+(slot==2?3:5) || (port>=guest_lpt_bases[slot]+0x400 && port<=guest_lpt_bases[slot]+0x402)))) slot++;
     if (slot==3) return -EINVAL;
+    if (width!=1 && width!=2 && width!=4) return -EINVAL;
+    uint32_t operand=*value;
     if (!write) *value=width==4 ? UINT32_MAX : width==2 ? 0xffff : 0xff;
-    if (width!=1) return 0; /* never split word cycles into hardware transactions */
+    if (width!=1) {
+        /* fx-bc-dos: INSW/OUTSD on the captured EPP data port or ECP FIFO
+         * are byte cycles in order; physical ports never see split cycles. */
+        unsigned offset=port-guest_lpt_bases[slot];
+        if (v->print_capture.enabled && (offset==4 || offset==0x400)) {
+            uint32_t result=0;
+            for (unsigned i=0;i<width;i++) {
+                uint32_t byte=(operand>>(8*i))&255;
+                int e=guest_lpt_port(v,port,1,write,&byte,arg); if (e) return e;
+                result|=(byte&255)<<(8*i);
+            }
+            if (!write) *value=result;
+        }
+        return 0;
+    }
     /* Preserve the OUT operand before initializing an IN result. */
     uint8_t b=(uint8_t)*value;
     if (v->print_capture.enabled) {
@@ -130,15 +180,18 @@ static int guest_lpt_port(struct dosvm *v, uint16_t port, unsigned width, bool w
                 if(p->test_used<sizeof(p->test_fifo)){
                     p->test_fifo[(p->test_read+p->test_used)%sizeof(p->test_fifo)]=b;p->test_used++;
                 }
-            }else if(reg==4 || (reg==0x400 && ((p->ecr>>5)==2 || (p->ecr>>5)==3))){
-                p->ack=!capture_data(v,slot,b,reg==0x400 && (p->ecr>>5)==3);
-                if(reg==4 && !p->ack)p->epp_timeout=true;
+            }else if(reg==0x400 && ((p->ecr>>5)==2 || (p->ecr>>5)==3)){
+                p->ack=!capture_queue(v,slot,p,b,(p->ecr>>5)==3);
+            }else if(reg==4){
+                p->ack=!capture_data(v,slot,b,false,false);
+                if(!p->ack)p->epp_timeout=true;
             } else if(reg==0x402){
                 /* LPT1 uses virtual 8237 channel 3, IRQ7. Other ports
                  * accept programmed I/O; no physical DMA is programmed. */
                 p->ecr=b&(slot?0xf4u:0xfcu);
                 if((b>>5)>=2)p->reverse_mode=0;
                 if(!(b&0xe0)){p->test_read=p->test_used=p->repeat=p->channel=0;p->protocol_error=false;}
+                if((b>>5)<2)p->fifo_head=p->fifo_count=0; /* SPP/PS2 discard the FIFO */
             }
             dosvm_lpt_service_irq(v,slot);
         } else if (!reg){
@@ -149,8 +202,9 @@ static int guest_lpt_port(struct dosvm *v, uint16_t port, unsigned width, bool w
         else if(reg==0x402){
             unsigned used=(p->ecr>>5)==6?p->test_used:(p->control&0x20)?p->reverse_used:p->used;
             unsigned size=(p->ecr>>5)==6?sizeof(p->test_fifo):(p->control&0x20)?sizeof(p->reverse):sizeof(p->buffer);
-            bool full=used==size || (!(p->control&0x20) && (p->ecr>>5)!=6 &&
-                (p->busy || p->finish || p->failed || p->protocol_error || (p->repeat && size-used<p->repeat)));
+            bool forward=!(p->control&0x20) && (p->ecr>>5)!=6;
+            if(forward){used=p->fifo_count;size=sizeof(p->fifo);} /* fx-bc-dos FIFO */
+            bool full=used==size || (forward && p->protocol_error);
             *value=p->ecr|(full?2u:0u)|(!used && !full?1u:0u);
         }
         else if(reg==0x400 && (p->ecr>>5)==6){
@@ -159,7 +213,8 @@ static int guest_lpt_port(struct dosvm *v, uint16_t port, unsigned width, bool w
         }
         else if(reg==0x400 && (p->ecr>>5)==7)*value=0x10; /* byte-wide FIFO */
         else if(reg==4 || (reg==0x400 && (p->ecr>>5)==3 && (p->control&0x20)))*value=capture_reverse(p,reg==4);
-        else if(reg==0x401 && (p->ecr>>5)==7)*value=0; /* no IRQ/DMA channel advertised */
+        /* Config B: LPT1 IRQ7/DMA3 (0Bh), LPT2 IRQ5 without DMA (38h), LPT3 IRQ7 without DMA (08h). */
+        else if(reg==0x401 && (p->ecr>>5)==7)*value=slot==0?0x0b:slot==1?0x38:0x08;
         else if (reg==2) *value=p->control;
         else if (reg==1) {
             *value=p->failed || p->protocol_error ? 0x10 : p->busy || p->finish || p->used==sizeof(p->buffer) ? 0x58 : p->ack ? 0x98 : 0xd8;

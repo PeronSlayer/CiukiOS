@@ -53,6 +53,21 @@ with our pinned inputs must match one another. Keep that distinction in evidence
 
 ## Architecture and activation
 
+**fx-bc round-5 physical-mode amendment (lead decision 2026-11-06).** The
+resident-VMM/IFS rules below apply to V86/DPMI sessions. Restart in CiukiDOS
+mode instead completes native shutdown (including volume flush/unmount and
+device quiesce) and resets. The loader consumes a one-shot configuration,
+then boots the **same unified kernel binary** in real mode from physical
+FAT32 C:. A private CDOSREAL cookie plus BH=C7h selects `/System/DOS/CONFIG.SYS`; no CIUKIDF.SYS means the
+existing local FAT backend stays active. Custom AUTOEXEC or DOSSTART runs;
+EXIT/program end/WIN flush DOS and reboot to the GUI. Root startup files are
+preserved. There is no concurrent VMM, second DOS kernel, live handover or
+private-journal export. See [DOS properties](dos-program-properties.md#physical-ciukidos-restart-and-outer-placement-fx-bc-round-5)
+and [fx-bc evidence](../validation/fx-bc-dos.md). The new fork sources still
+need a successful pinned rebuild/qualification outside this sandbox before
+image integration.
+
+
 One guest kernel binary, its DOS drivers and its shell run in the existing
 private V86/DPMI address space. The CiukiOS VMM remains a separately linked
 protected-mode binary. Communication is through the documented checked DFVM

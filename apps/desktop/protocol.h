@@ -12,6 +12,10 @@
 #define DESK_VERSION 1u
 #define DESK_SHELL_VERSION 2u
 #define DESK_RESIZE_MINOR 1u       /* v2.1: header byte 2; v1/v2.0 remain unchanged */
+#define DESK_PLACEMENT_MINOR 2u /* v2.2: v2.1 plus placement tails */
+/* CONFIGURE: v2.1 prefix + ciuki_desktop_placement (40 bytes total).
+ * CREATE: v2.1 payload + placement version + placement (optional).
+ * No tail selects the existing cascade/Program Run defaults. */
 #define DESK_V3_VERSION 3u
 #define DESK_V3_HEADER 16u
 #define DESK_V3_OVERLAPPED 0u
@@ -305,7 +309,14 @@ enum desk_opcode {
      * "Warn before entering MS-DOS mode"), u32 command bytes (1..96), the
      * printable ASCII command. Only a DOS Box the desktop launched may send
      * it (others get TASK_RESULT EPERM); the desktop warns, asks every program
-     * (G3, a veto cancels) and starts "dosbox --dos-mode COMMAND" itself. */
+     * (G3, a veto cancels) and performs the orderly physical-DOS restart.
+     * v2.2 permits an empty command for the global prompt, and optionally
+     * appends u32 original-profile-key length + ASCII bytes (1..96). The
+     * profile identity is independent of the actual executable's FAT alias.
+     * It may then append u32 explicit physical working-directory length +
+     * ASCII bytes (1..96). The command and directory are physical DOS paths,
+     * never DFV2 guest drive aliases. Earlier packet extents remain valid;
+     * older peers reject the longer extent instead of discarding Start in. */
     DESK_DOS_MODE = 100,
     /* Native v2, own window only, 8 bytes/no fds: DESK_NATIVE_* flags. */
     DESK_SET_WINDOW_FLAGS = 101,
@@ -441,6 +452,10 @@ struct desk_packet {
     struct desk_clip_wire clip; /* G5 CLIPBOARD / CLIPBOARD_EVENT */
     int clipboard_fd; /* v3 GET reply only; receiver closes it */
     struct ciuki_touchpad_settings touchpad;
+    char profile_key[97]; /* v2.2 DOS_MODE tail: original per-program identity */
+    char startup_directory[97]; /* optional physical DOS_MODE Start in */
+    struct ciuki_desktop_placement placement;
+    uint32_t placement_version;
 };
 int desk_utf8_valid(const uint8_t *, unsigned);
 void desk_v3_message(struct ciuki_message *, unsigned op, unsigned payload,

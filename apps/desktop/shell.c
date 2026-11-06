@@ -925,7 +925,7 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         item(m, "Move", NULL, SH_ACT_TASK_MOVE, owner, blocked || minimized || (c && c->zoomed) ? SH_ITEM_DISABLED : 0);
         item(m, "Size", NULL, SH_ACT_TASK_SIZE, owner, blocked || minimized || !c || !c->resizable || c->zoomed ? SH_ITEM_DISABLED : 0);
         item(m, "Minimize", NULL, SH_ACT_TASK_MINIMIZE, owner, blocked || minimized || (c && c->owner_id) ? SH_ITEM_DISABLED : 0);
-        item(m, "Maximize", NULL, SH_ACT_TASK_MAXIMIZE, owner, blocked || !c || !c->resizable || c->zoomed ? SH_ITEM_DISABLED : 0);
+        item(m, "Maximize", NULL, SH_ACT_TASK_MAXIMIZE, owner, blocked || !c || !desk_can_zoom(c) || c->zoomed ? SH_ITEM_DISABLED : 0);
         if (owner>=0 && owner<DESK_CLIENTS && d->clients[owner].dosbox)
             item(m,"Full screen    Alt+Enter",NULL,SH_ACT_DOS_FULLSCREEN,owner,0);
         if (c && c->dosbox) {

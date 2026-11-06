@@ -135,7 +135,7 @@ struct dosvm_audio {
     struct dosvm_sb16 sb;
     struct dosvm_opl opl;
     struct midi_fm midi;
-    uint8_t midi_regs[512];
+    uint8_t midi_regs[MIDI_FM_REGISTERS];
     bool mpu_uart, mpu_ack;
     /* MPU-401 evidence: accesses per port and the first command and data
      * bytes written, reported once by the worker if no note-on follows. */

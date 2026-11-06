@@ -45,6 +45,9 @@ int dosvm_game_ports_apply(struct dosvm *v)
     }
     for (unsigned i=0;i<3;i++) v->lpt[i].disabled=true;
     v->print_capture.enabled=p.lpt_mode==GAME_LPT_PRINTER;
+    /* Explicit None/File/Raw applies to every captured port. Never let a
+     * disabled game printer escape its chosen policy through LPT2/LPT3. */
+    for (unsigned i=0;i<2;i++) v->print_capture_extra[i].enabled=v->print_capture.enabled;
     if (p.lpt_mode==GAME_LPT_FILE) {
         char path[132];path[0]='C';path[1]=':';
         unsigned i=0;

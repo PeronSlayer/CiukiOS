@@ -91,4 +91,6 @@ bool dosvm_audio_info(struct dosvm_key, struct dosvm_audio_info *out);
 /* The authoritative OPL3 register file (index 000h-1FFh) at timeline *clock. */
 bool dosvm_audio_opl_registers(struct dosvm_key, uint8_t regs[512], uint64_t *clock);
 bool dosvm_audio_midi_registers(struct dosvm_key, uint8_t regs[512], uint64_t *clock);
+/* Additional GM synthesis bank; the original snapshot remains bank zero. */
+bool dosvm_audio_midi_bank(struct dosvm_key, unsigned bank, uint8_t regs[512], uint64_t *clock);
 #endif

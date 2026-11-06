@@ -18,7 +18,7 @@ static void fit_text_geometry(const uint8_t glyphs[95*32],unsigned columns,unsig
     static uint32_t guest[640*480],pixels[640*480];
     memset(guest,0,sizeof(guest)); memset(pixels,0,sizeof(pixels));
     struct du_canvas canvas={pixels,640,480,{0,0,640,480}};
-    struct dosbox_window w={0}; w.columns=columns; w.rows=rows;
+    struct dosbox_window w={0}; w.profile.toolbar=1; w.columns=columns; w.rows=rows;
     unsigned height=rows==50 ? 8 : 16, scale=columns==40 ? 2 : 1;
     const char *line="= . : ;  SET BLASTER=A220  INSTALL.EXE";
     for (unsigned row=0;row<rows;row++) for (unsigned col=0;line[col];col++)
@@ -53,7 +53,7 @@ static void fit_tests(const char *folder)
 {
     static uint32_t guest[640*480],pixels[640*480],nearest[640*480];
     struct du_canvas canvas={pixels,640,480,{0,0,640,480}};
-    struct dosbox_window w={0}; w.columns=80; w.rows=25;
+    struct dosbox_window w={0}; w.profile.toolbar=1; w.columns=80; w.rows=25;
     uint8_t glyphs[95*32];
     FILE *font=fopen(DOSFIT_FONT,"rb"); assert(font && !fseek(font,64+95,SEEK_SET));
     assert(fread(glyphs,1,sizeof(glyphs),font)==sizeof(glyphs) && !fclose(font));

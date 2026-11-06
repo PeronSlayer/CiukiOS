@@ -1,5 +1,8 @@
 # DOS windows and per-program properties (G17)
 
+The fx-bc round-5 [physical restart and placement contract](#physical-ciukidos-restart-and-outer-placement-fx-bc-round-5)
+supersedes the older resident-VM DOS-mode descriptions below.
+
 Researched on 2026-10-23 against the owner's Windows 98 Resource Kit,
 chapter 25, `wrkc25_3.htm` (Changing PIF Files, Changing Memory Settings,
 batch files and MS-DOS mode), and Microsoft's original Windows 95 Resource
@@ -78,8 +81,19 @@ Superseded by the fx-pif and fx-dosmode sections below: shortcut keys,
 Run state, numeric memory caps, fonts, reserved keys, PIF import/export and
 MS-DOS mode now share one Program sheet. Custom real-mode device drivers
 remain unsupported and reported; protection, screen restore and fast
-ROM/dynamic video memory remain managed by the VMM and VGA model. Host
+ROM/dynamic video policies are now exposed by DFP9 as documented below; Protected
+remains an unimplemented guest/binding dependency. Host
 tests establish source behaviour; the lead owns runtime qualification.
+
+The fx-bc DOS lane adds an editable Program-page prevent-detection checkbox
+(`hide_windows` in DFP6). DFP1 through DFP5 migrate with hiding enabled,
+preserving their previous behavior; the checkbox, `.PIF` fWinLie flag and
+owner-bound VM policy agree. When detection is enabled, INT 2Fh/1600h and
+160Ah expose the 4.10 enhanced-mode compatibility version to V86 and both
+DPMI client widths, including simulated real-mode interrupts. Hiding keeps
+the input registers unchanged. This does not implement arbitrary VxD
+services or a real-mode takeover. Research and limits:
+[fx-bc-dos](../validation/fx-bc-dos.md).
 
 ## Integration with the G5 system clipboard
 
@@ -473,13 +487,13 @@ Decisions (`apps/dosbox/program.h` DFP4 (PIF fields introduced in DFP3), `pif.h`
 | --- | --- | --- |
 | Shortcut key (Program) | A key pressed in the box, Ctrl+Alt added to a plain key; Esc, Enter, Tab, Print Screen and Backspace are not shortcut keys; Backspace clears. The key switches to the running program or starts it from its shortcut. | `hotkey` in HOTKEYF form (as `.lnk`: virtual key, Shift 1, Ctrl 2, Alt 4, E0 8). The running window states it in DOS_POLICY and the desktop switches to it (restoring a minimised one); the links worker scans the stored profiles (`dosbox_profile_hotkeys`) and the key starts the program (`dosbox --name=X <command>`); a running window wins, then `.lnk` shortcuts, then profiles. Ctrl+Alt+Del stays the system's. |
 | Run (Program) | Normal, Minimised, Maximised. | `run`, applied at the next launch: DOS_POLICY before CREATE_WINDOW (a shortcut's own Run wins). Maximised: the fixed-size DOS window goes to the work area's top-left corner (a Windows 98 DOS window is already as large as its screen). Minimised: the VM accepts typed keys only from the focused window (`dosvm_client.c` INPUT), so the DOS Box types the program's command first and then states Minimised; the desktop minimises once. Without a command the window starts minimised. |
-| Prevent MS-DOS-based programs from detecting Windows (Advanced) | Windows 95/98 report Windows through INT 2Fh 1600h unless this is set. | Always so: no CiukiOS VM answers 1600h (the ROM default leaves AL=0). Shown checked and fixed; exported PIFs set `fWinLie`. |
+| Prevent MS-DOS-based programs from detecting Windows (Advanced) | Windows 95/98 report Windows through INT 2Fh 1600h unless this is set. | DFP6 and later expose an editable hide-Windows policy; V86/PM16/PM32 1600h/160Ah return the enhanced-mode 4.10 version when detection is enabled. Hiding preserves the original guest chain/ROM response. PIF fWinLie carries that setting. |
 | Suggest MS-DOS mode as necessary (Advanced) | A wizard offers an MS-DOS mode shortcut for programs known (Apps.inf `dos`) to need it. | Not offered: there is no database or wizard for real-mode-only programs; Advanced offers the explicit MS-DOS mode session. Exported PIFs keep Windows' default (suggest). |
 | MS-DOS mode, its CONFIG.SYS/AUTOEXEC.BAT | Windows unloads and reboots into the configuration. | Advanced offers the fx-dosmode session and mapped configuration described above. Binary "CONFIG  SYS 4.0"/"AUTOEXECBAT 4.0" PIF records remain outside the codec and are ignored on import. |
 | Conventional memory Total (Memory) | Auto, 40...640 KB. | `conventional`: Auto (640) or 160...600 in 40 KB steps, the VM's INT 12h and 0040:0013 size (CREATE `limits.conventional_kb`), which the DOS kernel reads at boot (`init_oem`). The floor is CiukiDOS's own: DOSMEM (`tests/host/dos/dos_memory.py`) boots the unified guest at 160 KB with a 91 KiB block at the prompt (583 KiB at 640). |
 | Expanded (EMS) and Extended (XMS) memory | Auto, None, 1024...16384 KB. | `ems`, `xms`: Auto (the shared 24 MiB pool), None, or 1024...16384 KB; CREATE limits cap EMS pages (42h/43h/51h; the VMM's 8 MiB EMS window still bounds 16384), XMS handles, resizes and both queries (08h/88h/09h/89h/0Fh/8Fh/0Ah). None leaves no memory; the EMMXXXX0 device of `CIUKIEMM.SYS` stays (hiding it would change the unified DOS configuration). Limits never raise anything. |
 | MS-DOS protected-mode (DPMI) memory | Auto, 1024...16384 KB. | `dpmi`: Auto or 1024...16384 KB; 0500h reports the cap, 0501h/0503h keep to it, 0502h and client exit give it back. |
-| Initial environment, Protected, Uses HMA | Memory page check boxes and sizes. | Not offered: the environment belongs to the CiukiDOS shell's own configuration; protection and the HMA are the VMM's (G17). |
+| Initial environment, Protected, Uses HMA | Memory page check boxes and sizes. | fx-bc DFP8 adds Initial environment (Auto=1024, 256/512/1024/2048/4096 bytes) and Uses HMA. CREATE's 8-byte `boot` record overlays its state/reason output words: environment bytes and NO_HMA. The command remains 136 bytes. CIUKISH queries C149h/BX=4853h/CX=1 before its first EXEC; AX=0/CX=bytes selects FreeCOM's `/E`, with a 1024-byte fallback on an old or invalid response. HMA unchecked reports no HMA through XMS 00h and rejects 01h with 90h. DFP1–7 migrate with Auto/HMA enabled. Binary PIF interchange uses `fNoHMA` (386 flags bit 13) and the VMM environment word at 1A6h. Protected remains unimplemented. |
 | Font | Bitmap only / TrueType only / both, then a size. | `font`: the VGA raster (the program's own glyphs) or TrueType Liberation Mono (shipped, metric-compatible with Courier New). Text screens are redrawn from the VM's visible cells (CIUKI_DOSVM_TEXT) at the cell size the VM rasters; each cell's colours, the blinking state and the cursor come from the VM's raster; 40-column cells centre the face; graphics modes, marking and a missing face keep the raster. The size stays the window's Fit/100%/125%. |
 | Allow screen saver (Misc) | No saver while the program is in the foreground when cleared. | `screen_saver`: DOS_POLICY; the desktop suppresses its saver while that window has the focus. |
 | Mouse Exclusive mode (Misc) | The mouse belongs to the program; the Windows pointer is unavailable while the window is active. | `mouse_exclusive`, also the window menu's "Exclusive mode" (G5, now stored in the profile): the desktop captures, clips and hides the pointer while the window has the focus; Alt+Tab, Ctrl+Esc or a menu release it, a click in the window takes it again; QuickEdit is off. |
@@ -504,6 +518,26 @@ Screen page (`files_properties_test.c`, frame `g6-dos-screen`, reviewed),
 DOSMEM at 160 KB, and the ABI oracle rows (`tests/host/abi_layout_test.c`).
 
 ## Integration of PIF settings and MS-DOS mode (fx-dosmode-merge)
+
+The fx-bc round-2 DFP7 extension adds a Ports page for every DOS executable,
+including programs outside the catalogue. Each COM1–COM4 route is Default,
+Null, Disabled, one of the four standard ISA I/O bases, or a published
+system COM1–COM8 (including PnP/PCI ports at other bases). The CREATE
+`port_routes` word keeps four nibbles at offset 132 of the unchanged
+136-byte command. The VMM resolves the persisted base against native COM
+enumeration before guest boot, using the existing exclusive lease and UART
+transport. An explicit absent/busy port fails creation and normal teardown
+unwinds acquired leases. DFP1–DFP6 migrate with Default routes. These
+settings override catalogue routes; they apply at the next launch.
+
+PIF adoption also searches `C:\WINDOWS\PIF` and the DOS PATH after the
+executable's folder, as specified by Resource Kit chapter 25. `DOSPATH`
+supplies an explicit DOS search path; DOS-style entries in PATH are accepted
+when it is absent. Native Unix PATH directories are skipped. Saving always
+targets the executable's folder and does not replace a shared fallback.
+Case-insensitive lookup accepts long folder/file components within the
+profile's existing path bound. Apps.inf settings and extraction of PATH
+from a private guest AUTOEXEC.BAT are still absent.
 
 The merge rechecked Microsoft's [Program and Advanced property descriptions](https://techshelps.github.io/MSDN/DNWIN95/HTML/S65BF.HTM),
 [PROPPRG flags and hotkey](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/ns-shlobj_core-propprg),
@@ -543,3 +577,140 @@ An MS-DOS-mode reboot profile still refuses an explicit desktop startup with
 the existing windowed-mode message; its reboot handoff is unchanged. This
 follows the lead's Windows 98 decision, checked against Resource Kit Chapter
 25, Changing PIF Files and Setting Properties (`wrkc25_3.htm`).
+
+## fx-bc profile and lookup completion
+
+DFP9 retains DFP8 initial environment/Uses HMA and adds Display toolbar,
+Restore settings on startup, Fast ROM emulation and Dynamic video memory allocation.
+DFP8 adds the initial environment and Uses HMA controls described above;
+DFP1–7 migrate atomically with Auto/HMA enabled. A private read-only shell
+query chooses the environment before the first FreeCOM EXEC, rather than
+changing environment variables after the shell has allocated its block.
+
+After adjacent, Windows/PIF and the explicit DOS PATH, adoption reads
+Windows/Inf/Apps.inf. It selects the first matching executable whose optional
+companion exists, then applies its named section: working directory, Params,
+LowMem/EMSMem/XMSMem/DPMIMem, Enable/Disable and shortcut-key codes. LowMem
+is a minimum and rounds upward to a supported conventional total. Independent
+EMS/XMS lock requests combine into the existing shared locked pool; disabling
+one never cancels the other. Quoting and comments are bounded; malformed
+selected settings and unsupported required options fail without changing the
+profile. No matching database entry falls back to Windows/_default.pif.
+The database and fallback are read only; explicit PIF saves stay adjacent.
+The INF creation-inhibition field needs no automatic PIF writer here:
+automatic adoption writes only the private profile, and PIF export is manual.
+
+This is not a claim that the remaining PIF or real-mode requirements are
+implemented. Protected, the real-mode configuration wizard and complete custom boot-file
+interchange still require the guest/binding and boot/storage interfaces described
+in the completion audit. DFP9 implements the window/video controls described below. A standalone settings sheet also cannot inspect a
+previous private DOS session's modified AUTOEXEC PATH through the current
+native API. See [the completion audit](../validation/fx-bc-dos.md).
+
+
+## DFP9 window and video policy (fx-bc round 4)
+
+Display toolbar changes both rendering and input geometry. With the toolbar
+hidden, all 640 by 480 guest pixels occupy the client surface. The window menu
+remains available for clipboard/properties/full screen. Scroll offsets clamp to
+the actual viewport: at 125% the maximum vertical offset is 119 with the toolbar
+and 96 without it; at 100% those limits are 28 and zero.
+
+Restore settings on startup restores the previous viewport zoom, font, scroll
+position and window/full-screen usage. Automatic view updates preserve the
+configured Font/Screen defaults. Clearing Restore ignores the saved view on the
+next launch and retains it for re-enabling; changing an explicit Font/Screen
+choice replaces that saved view. Desktop v2.2 reports current and normal outer positions and minimized/maximized
+state in CONFIGURE. DFPA restores them through CREATE on the next launch and
+keeps them per original profile identity. The backing remains 640 by 480;
+maximizing places that fixed DOS surface at the workspace origin.
+
+Fast ROM emulation bypasses only the unchanged private F000:0100 video BIOS
+stub. An INT 10h hook always receives the interrupt. Clearing the setting uses
+the private ROM stub and its original interrupt/IRET frame. Both routes use the
+same checked synthetic video BIOS, rather than borrowing physical firmware.
+CREATE boot flag SLOW_VIDEO selects the compatibility route before boot.
+
+Dynamic video allocation keeps the existing on-demand VBE backing. Clearing it
+sets CREATE RETAIN_VIDEO, allocating/pinning the existing 1 MiB VBE buffer before
+the guest starts, within the same admitted pool/quota, and retaining it until VM
+teardown. Legacy VGA plane storage is fixed in both modes. The PIF codec carries
+video flags in the 386/VMM video groups and window flags in the VMM window group.
+Apps.inf emt selects the same fast-ROM policy; its obsolete rvm hint stays ignored,
+as Microsoft Q130971 specifies. No new global memory limit is introduced.
+
+The native command remains 136 bytes. DFP1 through DFP8 records migrate to DFP9
+with the toolbar, restore and dynamic-video defaults enabled. SLOW_VIDEO and
+RETAIN_VIDEO occupy bits 1 and 2 of the existing CREATE boot flags; zero preserves
+the default fast-ROM and on-demand backing choices.
+
+
+## Physical CiukiDOS restart and outer placement (fx-bc round 5)
+
+Lead decisions, 2026-11-06: DOS mode is a reboot after complete orderly
+shutdown, not a resident exclusive VM or a live transfer of disk ownership.
+The loader reserves its E820-checked 40000h–61000h staging/stack window and
+uses SS:SP=6000:1000 for K2043's pre-initialization BIOS calls. It consumes
+`/System/DOSBOOT.CFG` before entering the same unified
+kernel at 0060:0000 on physical FAT32 C:. It checks clean-shutdown/no-error
+FAT bits after consuming the selection. Dirty C: returns through the GUI's
+existing ScanDisk path. A failed consume cannot enter DOS; the next normal
+boot is CiukiOS. Root CONFIG.SYS/AUTOEXEC.BAT stay untouched.
+
+The native shutdown worker stages `/System/DOS/CONFIG.SYS` and AUTOEXEC.BAT,
+commits both, then arms the fixed 512-byte one-shot. Typed SYSTEM settings
+keys DOS_CONFIG (7), DOS_AUTOEXEC (8) and DOS_BOOT (9) retain the existing
+administrator policy; direct mutation of the boot selector and DOS subtree
+is sealed. No SYSTEM descriptor is handed to the client. The desktop closes
+programs through G3, finishes auxiliary/session work, closes descriptors,
+and requests the ordinary reboot path (through LOGON in a LOGON session).
+That path flushes/unmounts storage and quiesces devices before reset.
+
+The canonical image adapter exposes the exact qualified unified KERNEL.SYS
+and COMMAND.COM bytes outside the private V86 image. A private CDOSREAL cookie plus BH=C7h selects the
+physical CONFIG path in that same kernel; the cookie is consumed before CONFIG. Without CIUKIDF.SYS the existing
+local FAT backend stays active. Custom CONFIG lines execute as real DOS
+configuration, including external device drivers. The owned REALDOS.COM
+primary wrapper runs nonpermanent FreeCOM; AUTOEXEC runs the custom commands,
+working directory/batch and selected program, then WIN.COM. Current
+configuration calls the Windows-folder DOSSTART.BAT, falling back to C:\DOSSTART.BAT.
+EXIT, interpreter end, failed EXEC and WIN.COM flush DOS before a BIOS reset.
+The DOS_MODE v2.2 tail carries the original profile key separately from the
+executable's actual alias/command and can append an explicit physical working
+directory (a length followed by bytes). Files retains physical short aliases
+before mapping native C: to the V86 D: namespace. Those independent physical
+aliases pass through DOS Box and the authorized desktop request into the
+shutdown worker. Explicit Start in overrides the saved profile folder; absent
+Start in retains the profile/executable-folder fallback. Staging switches the
+DOS drive before CD and skips the program if CD fails. Older packet extents
+stay valid; an older receiver refuses the longer record rather than discarding
+its directory. The complete request must fit the existing 256-byte IPC payload;
+oversize input is refused before shutdown without truncating any field.
+
+Only native root has a known physical drive assignment (C:). Automatic
+physical restart refuses a startup prepared for removable media or supplied
+by an older launcher without the physical aliases; a V86 D:/E: alias or long
+profile key is insufficient to infer a post-reboot drive. Ordinary V86 launch
+keeps its existing drive mapping. Explicit typed physical-mode commands retain
+their physical DOS meaning, including custom-driver drive assignments.
+
+DFPA migrates DFP1–9 and stores outer position, normal position, minimized
+and maximized bits. v2.2 extends v2.1 CONFIGURE to 40 bytes, appending the
+20-byte `ciuki_desktop_placement`. CREATE optionally appends a version-1
+placement after the existing resize policy. Old protocol extents remain
+unchanged. Maximizing/minimizing retains the normal position, and desktop
+clamping handles changed display/workspace geometry. A saved minimized
+program uses the existing delayed-minimize policy: first submit its startup
+command, then minimize without requiring the user to restore it to start.
+Restore off ignores incoming placement and retains the saved position for
+re-enabling. Open property drafts receive the latest accepted placement.
+
+Host evidence and exact remaining requirements are in
+[fx-bc-dos validation](../validation/fx-bc-dos.md). The pinned Watcom kernel
+rebuild is blocked by this sandbox's 32-bit `wmake` SIGSYS. No current-source
+DOS kernel binary, physical-driver or image qualification is claimed. The
+lead must rebuild/qualify that fork before the canonical image. Programs for
+physical mode must be present on physical C:; a private V86 C: journal is not
+exported or handed to DOS by this restart. Protected, the configuration
+wizard, complete foreign custom PIF records and private PATH discovery remain
+explicit DOS-3 work.

@@ -15,6 +15,7 @@
 #pragma weak dosvm_dma_write
 #pragma weak dosvm_irq_raise
 #pragma weak dosvm_lpt_service_irq
+#pragma weak dosvm_lpt_service
 #pragma weak bootstat_status
 static int print_default_printer(struct dosvm *,unsigned,uint32_t *);
 
@@ -187,9 +188,16 @@ static void print_ring(struct dosvm *v)
 }
 int dosvm_print_byte_port(struct dosvm *v,unsigned port,uint8_t byte)
 {
+    if(!v || v->info.state>=DOSVM_STOPPING)return -ENODEV;
+    return dosvm_print_pending_byte(v,port,byte);
+}
+/* fx-bc-dos: bytes the guest queued before stop still reach the job. */
+int dosvm_print_pending_byte(struct dosvm *v,unsigned port,uint8_t byte)
+{
+    if(!v || v->info.state==DOSVM_DEAD)return -ENODEV;
     if(port>=3 || !v->print_capture.enabled)return -ENODEV;
     struct dosvm_print_capture *p=port?&v->print_capture_extra[port-1]:&v->print_capture;
-    if (!p->enabled || v->info.state>=DOSVM_STOPPING) return -ENODEV;
+    if (!p->enabled) return -ENODEV;
     if (p->busy || p->finish || p->failed || p->used==sizeof(p->buffer)) return -EAGAIN;
     p->buffer[p->used++]=byte; p->last_byte=g_ticks;
     if (byte==12 || p->bytes+p->used==CP_MAX_BYTES) p->finish=true;
@@ -236,15 +244,26 @@ int dosvm_print_flush(struct dosvm *v,bool final)
 {
     if(!v->print_capture.enabled)return 0;
     int result=0;
-    for(unsigned i=0;i<3;i++){
-        struct dosvm_print_capture *p=i?&v->print_capture_extra[i-1]:&v->print_capture;
-        int e=print_flush_port(v,p,i,final);if(e && !result)result=e;
+    /* fx-bc-dos: at shutdown drain the 16-entry ECP FIFO (up to 16*128 RLE
+     * bytes per port) before the final publication; one turn moves 16 entries. */
+    for(unsigned turn=0;turn<(final?129u:1u);turn++){
+        if(dosvm_lpt_service)dosvm_lpt_service(v);
+        bool pending=false;result=0;
+        for(unsigned i=0;i<3;i++){
+            struct dosvm_print_capture *p=i?&v->print_capture_extra[i-1]:&v->print_capture;
+            bool queued=p->fifo_count && (p->ecr>>5)!=6;
+            int e=print_flush_port(v,p,i,final && !queued);if(e && !result)result=e;
+            if(queued)pending=true;
+        }
+        if(result || !pending)break;
+        if(final && turn==128)result=-EAGAIN;
     }
     return result;
 }
 void dosvm_print_service(struct dosvm *v)
 {
     if(!v->print_capture.enabled)return;
+    if(dosvm_lpt_service)dosvm_lpt_service(v); /* queued ECP FIFO bytes first */
     for(unsigned i=0;i<3;i++){
         struct dosvm_print_capture *p=i?&v->print_capture_extra[i-1]:&v->print_capture;
         if(p->failed && g_ticks-p->retry_tick<1000)continue;
@@ -279,12 +298,13 @@ void dosvm_print_service(struct dosvm *v)
          * could subsequently be refused by spooler backpressure. */
         if(!i && v->info.state<DOSVM_STOPPING && dosvm_dma_read && (p->ecr&0x0c)==8 &&
            ((p->ecr>>5)==2 || (p->ecr>>5)==3) && !(p->control&0x20) &&
-           !p->busy && !p->finish && !p->failed && p->used<sizeof(p->buffer)){
+           !p->busy && !p->finish && !p->failed && !p->fifo_count && p->used<sizeof(p->buffer)){
             unsigned room=sizeof(p->buffer)-p->used;
             if(room>CP_MAX_BYTES-p->bytes-p->used)room=CP_MAX_BYTES-p->bytes-p->used;
             bool terminal=false;
             int n=room?dosvm_dma_read(v,3,p->buffer+p->used,room,&terminal):0;
             if(n>0 && (unsigned)n<=room){p->used+=(unsigned)n;p->last_byte=g_ticks;}
+            else if(n<0)p->epp_timeout=true; /* fx-bc-dos: faulting guest DMA buffer */
             if(terminal){
                 p->ecr|=4;p->finish=p->used || p->slot;
                 if(dosvm_irq_raise)(void)dosvm_irq_raise(v->info.key,7);

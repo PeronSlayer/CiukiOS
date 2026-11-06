@@ -1,4 +1,4 @@
-/* fx-dosmode (DOS-9): per-program MS-DOS mode, the Windows 98 Program >
+/* Historical V86 startup classification (not used for physical DOS-9): per-program MS-DOS mode, the Windows 98 Program >
  * Advanced dialog ("MS-DOS mode", "Warn before entering MS-DOS mode", "Use
  * current MS-DOS configuration" or "Specify a new MS-DOS configuration" with
  * CONFIG.SYS and AUTOEXEC.BAT for MS-DOS mode; Resource Kit ch. 25,

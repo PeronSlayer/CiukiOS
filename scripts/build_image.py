@@ -609,6 +609,7 @@ def dos_payloads(out):
     directories.add("/system/dos/sys")
     for name,path in system_files.items(): sources["/system/dos/sys/"+name]=path
     metadata["system_disk"]=system_identity
+    sources.update(dos_realmode_payloads(dos_image, Path(out).parent, conformance))
     identity=dos_manifest["identity"]
     license_dir=Path(dos_manifest["licenses"])
     for name in ("CIUKIDOS.TXT","FDK-GPL2.TXT","FREECOM.TXT","SUPPL.TXT","SHARE.TXT","CIUKIDOS.JSN"):
@@ -626,6 +627,29 @@ def dos_payloads(out):
     return sources, directories, metadata, free
 
 
+def dos_realmode_payloads(dos_image, out, conformance):
+    """Expose the exact qualified unified kernel on the SAME physical C:.
+
+    No second DOS kernel, nested disk boot, guest IFS or commercial payload.
+    The lead's canonical build installs these alongside the V86 base.
+    """
+    import io
+    nested = Path(dos_image).read_bytes()
+    offset = conformance.reference_offset(nested)
+    folder = Path(out) / "dos-realmode"
+    folder.mkdir(parents=True, exist_ok=True)
+    sources = {}
+    for name in ("KERNEL.SYS", "COMMAND.COM"):
+        target = folder / name
+        target.write_bytes(conformance.read_file(io.BytesIO(nested), "/" + name, offset))
+        sources["/system/dos/" + name] = target
+    for name, defines in (("REALDOS.COM", []), ("WIN.COM", ["-dCIUKI_DOS_RETURN_ONLY=1"])):
+        target = folder / name
+        run("nasm", "-f", "bin", *defines, str(ROOT / "src/com/realmode.asm"), "-o", target)
+        sources["/system/dos/" + name] = target
+    return sources
+
+
 def verify_unified_payloads(candidate, manifest):
     """Read the installed fork, sidecar and notices from the actual FAT32 image."""
     import io
@@ -641,6 +665,9 @@ def verify_unified_payloads(candidate, manifest):
         return conformance.read_file(io.BytesIO(nested),path,conformance.reference_offset(nested))
     notices={p.name:p.read_bytes() for p in Path(manifest["licenses"]).iterdir()}
     unified.readback(read_unified,manifest["identity"],notices)
+    for name in ("KERNEL.SYS", "COMMAND.COM"):
+        require(conformance.read_file(candidate,"/system/dos/"+name,PART_LBA*SECTOR)==read_unified("/"+name),
+                "physical DOS must use the exact unified " + name)
 
 
 def games_payloads(dos_image, out=None):

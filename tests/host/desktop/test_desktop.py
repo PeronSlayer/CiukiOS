@@ -711,10 +711,14 @@ class DesktopTests(unittest.TestCase):
         self.dosbox_loading_replay((38, 39, 40, 41), False)
 
     def test_dosbox_dos_mode(self):
-        # fx-dosmode: 42 a program set to MS-DOS mode hands itself to the desktop (no VM, no window);
-        # 43 Restart in MS-DOS mode (DOSSTART typed, exclusive full screen at the prompt, EXIT closes);
-        # 44 a program's MS-DOS mode session with a new configuration (mapped lines typed first).
+        # 42 warning, 43 global physical prompt, 44 custom program profile:
+        # all ask the desktop to restart without creating a VM or window.
         self.dosbox_loading_replay((42, 43, 44), False)
+
+    def test_dosbox_restart_launch_fields(self):
+        for scenario in range(50, 58):
+            with self.subTest(scenario=scenario):
+                self.dosbox_loading_replay((scenario,), False)
 
     def dosbox_loading_replay(self, scenarios, event_cases):
         parent = ROOT / "build/host"
@@ -735,6 +739,9 @@ class DesktopTests(unittest.TestCase):
                 result = subprocess.run([str(binary), str(scenario)], capture_output=True, text=True,
                                         timeout=30, env=dict(os.environ, ASAN_OPTIONS="detect_leaks=0"))
                 self.assertEqual(result.returncode, 0, f"scenario {scenario}: {result.stderr}")
+                if scenario >= 50:
+                    self.assertIn("PASS fx-bc restart scenario=%d " % scenario, result.stdout)
+                    continue
                 if 33 <= scenario <= 37: self.assertIn("PASS fx-dosfull scenario=%d " % scenario, result.stdout)
                 if scenario >= 45: self.assertIn("PASS fx-fsframe scenario=%d " % scenario, result.stdout)
                 expected = ("PASS fx-dosmode scenario=%d " % scenario if 42 <= scenario <= 44 else

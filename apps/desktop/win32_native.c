@@ -894,8 +894,9 @@ void desk_w32_poll(struct desktop *d)
             if(pending.kind==DESK_W32_DOS){
                 const struct desk_dos_startup *startup=&pending.dos;
                 int saved_show=d->launch_show;d->launch_show=(int)pending.record.show;
-                const char *args[]={"--executable",startup->executable,"--arguments",startup->arguments,"--directory",startup->directory,"--profile-key",startup->profile};
-                result=desk_task_launch_args(d,"dosbox",args,8);
+                const char *args[]={"--executable",startup->executable,"--arguments",startup->arguments,"--directory",startup->directory,"--profile-key",startup->profile,
+                    "--physical-executable",startup->physical_executable,"--physical-directory",startup->physical_directory};
+                result=desk_task_launch_args(d,"dosbox",args,12);
                 d->launch_show=saved_show;
             }else result=desk_w32_native_shortcut(d,&pending.record);
             memset(&d->launch_request,0,sizeof(d->launch_request));

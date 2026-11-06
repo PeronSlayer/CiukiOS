@@ -533,13 +533,14 @@ int desk_parse(const struct ciuki_message *m, int client,
     if (m->length < 4 || m->length > 256 || m->fd_count > 4 || m->reserved ||
         (m->data[0] != DESK_VERSION && m->data[0] != DESK_SHELL_VERSION) ||
         m->data[3] || (m->data[2] &&
-        (m->data[0] != DESK_SHELL_VERSION || m->data[2] != DESK_RESIZE_MINOR))) return 0;
+        (m->data[0] != DESK_SHELL_VERSION || (m->data[2] != DESK_RESIZE_MINOR && m->data[2] != DESK_PLACEMENT_MINOR)))) return 0;
     for (unsigned i = m->length; i < 256; i++) if (m->data[i]) return 0;
     for (unsigned i = m->fd_count; i < 4; i++) if (m->fds[i]) return 0;
     for (unsigned i = 0; i < m->fd_count; i++) if (m->fds[i] < 0) return 0;
     memset(p, 0, sizeof(*p));
     p->opcode = m->data[1];
-    int resize = m->data[2] == DESK_RESIZE_MINOR;
+    int resize = m->data[2] >= DESK_RESIZE_MINOR;
+    int placement = m->data[2] == DESK_PLACEMENT_MINOR;
     if (p->opcode==DESK_CLIPBOARD || p->opcode==DESK_CLIPBOARD_EVENT)
         return m->data[0]==DESK_SHELL_VERSION && client==(p->opcode==DESK_CLIPBOARD) &&
                clip_parse(m->data+4,m->length-4,client,m->fd_count,&p->clip);
@@ -553,13 +554,13 @@ int desk_parse(const struct ciuki_message *m, int client,
         return !client && m->data[0]==DESK_SHELL_VERSION && m->length==8 && !m->fd_count && p->flags>=1 && p->flags<=5;
     }
     if (p->opcode==DESK_DOS_FULLSCREEN)
-        return !client && m->data[0]==DESK_SHELL_VERSION && m->length==4 && !m->fd_count && !resize;
+        return !client && m->data[0]==DESK_SHELL_VERSION && m->length==4 && !m->fd_count && m->data[2]!=DESK_RESIZE_MINOR;
     if (p->opcode==DESK_DOS_POLICY) {
         /* fx-pif: flags, keys the desktop keeps, shortcut key, Run. */
         p->flags=desk_get32(m->data+4); p->values[0]=desk_get32(m->data+8);
         p->values[1]=desk_get32(m->data+12); p->values[2]=desk_get32(m->data+16);
         uint32_t hotkey=p->values[1];
-        return client && m->data[0]==DESK_SHELL_VERSION && m->length==20 && !m->fd_count && !resize &&
+        return client && m->data[0]==DESK_SHELL_VERSION && m->length==20 && !m->fd_count && (!resize || placement) &&
                !(p->flags&~DESK_DOS_FLAGS) && !(p->values[0]&~CIUKI_DOSVM_KEYS) && p->values[2]<=2 &&
                (!hotkey || (!(hotkey&0xfffff000u) && (hotkey&255u) && (hotkey&0x600u)));
     }
@@ -774,7 +775,8 @@ int desk_parse(const struct ciuki_message *m, int client,
         p->width = desk_get32(m->data + 4);
         p->height = desk_get32(m->data + 8);
         unsigned t = desk_get32(m->data + 12);
-        if (!t || t > DESK_TITLE_MAX || m->length != 16 + t + (resize ? 28u : 0u) ||
+        if (!t || t > DESK_TITLE_MAX || (m->length != 16 + t + (resize ? 28u : 0u) &&
+             !(placement && m->length == 16+t+28+24)) ||
             p->width != s->width || p->height != s->height) return 0;
         for (unsigned i = 0; i < t; i++) {
             if (m->data[16+i] < 32 || m->data[16+i] > 126) return 0;
@@ -795,6 +797,20 @@ int desk_parse(const struct ciuki_message *m, int client,
                     (p->width - p->min_width) % p->step_width || (p->height - p->min_height) % p->step_height) return 0;
             } else if (p->min_width || p->min_height || p->max_width || p->max_height || p->step_width || p->step_height) return 0;
             n += 28;
+        }
+        if (placement && m->length == n+24) {
+            p->placement_version=desk_get32(m->data+n);
+            p->placement.x=(int32_t)desk_get32(m->data+n+4);
+            p->placement.y=(int32_t)desk_get32(m->data+n+8);
+            p->placement.normal_x=(int32_t)desk_get32(m->data+n+12);
+            p->placement.normal_y=(int32_t)desk_get32(m->data+n+16);
+            p->placement.show=desk_get32(m->data+n+20);
+            if (p->placement_version!=CIUKI_DESKTOP_PLACEMENT_VERSION ||
+                p->placement.show>CIUKI_DESKTOP_SHOW_FLAGS ||
+                p->placement.x< -8192 || p->placement.x>8192 || p->placement.y< -8192 || p->placement.y>8192 ||
+                p->placement.normal_x< -8192 || p->placement.normal_x>8192 ||
+                p->placement.normal_y< -8192 || p->placement.normal_y>8192) return 0;
+            n+=24;
         }
         break;
     }
@@ -853,7 +869,7 @@ int desk_parse(const struct ciuki_message *m, int client,
         n = 12;
         break;
     case DESK_CONFIGURE:
-        if (client || m->length != (resize ? 20u : 12u)) return 0;
+        if (client || m->length != (placement ? 40u : resize ? 20u : 12u)) return 0;
         p->width = desk_get32(m->data + 4);
         p->height = desk_get32(m->data + 8);
         if (!p->width || !p->height || p->width > 2048 || p->height > 2048) return 0;
@@ -861,7 +877,19 @@ int desk_parse(const struct ciuki_message *m, int client,
             p->serial = desk_get32(m->data + 12); p->flags = desk_get32(m->data + 16);
             if ((p->flags & ~DESK_CONFIGURE_COMMITTED) || (!p->serial && !p->flags)) return 0;
         }
-        n = resize ? 20 : 12;
+        if (placement) {
+            p->placement_version=CIUKI_DESKTOP_PLACEMENT_VERSION;
+            p->placement.x=(int32_t)desk_get32(m->data+20);
+            p->placement.y=(int32_t)desk_get32(m->data+24);
+            p->placement.normal_x=(int32_t)desk_get32(m->data+28);
+            p->placement.normal_y=(int32_t)desk_get32(m->data+32);
+            p->placement.show=desk_get32(m->data+36);
+            if (p->placement.show>CIUKI_DESKTOP_SHOW_FLAGS ||
+                p->placement.x< -8192 || p->placement.x>8192 || p->placement.y< -8192 || p->placement.y>8192 ||
+                p->placement.normal_x< -8192 || p->placement.normal_x>8192 ||
+                p->placement.normal_y< -8192 || p->placement.normal_y>8192) return 0;
+        }
+        n = placement ? 40 : resize ? 20 : 12;
         break;
     case DESK_FOCUS:
         if (client || m->length != 8) return 0;
@@ -934,15 +962,33 @@ int desk_parse(const struct ciuki_message *m, int client,
         break;
     }
     case DESK_DOS_MODE: {
-        if (!client || m->data[0] != DESK_SHELL_VERSION || m->length < 17) return 0;
+        if (!client || m->data[0] != DESK_SHELL_VERSION || m->length < 16) return 0;
         p->serial = desk_get32(m->data + 4); p->flags = desk_get32(m->data + 8);
         unsigned a = desk_get32(m->data + 12);
-        if ((p->flags & ~DESK_DOS_MODE_WARN) || !a || a > 96 || m->length != 16 + a) return 0;
+        if ((p->flags & ~DESK_DOS_MODE_WARN) || (!a && !placement) || a > 96 || (m->length != 16+a && !(placement && m->length>=20+a))) return 0;
         for (unsigned i = 0; i < a; i++) {
             if (m->data[16 + i] < 32 || m->data[16 + i] > 126) return 0;
             p->argument[i] = (char)m->data[16 + i];
         }
-        n = 16 + a; break;
+        if(m->length!=16+a){
+            unsigned k=desk_get32(m->data+16+a);
+            if(!k || k>96 || m->length<20+a+k)return 0;
+            for(unsigned i=0;i<k;i++){
+                unsigned char c=m->data[20+a+i];if(c<32 || c>126)return 0;
+                p->profile_key[i]=(char)c;
+            }
+            unsigned at=20+a+k;
+            if(m->length!=at){
+                if(!a || m->length<at+4)return 0;
+                unsigned d=desk_get32(m->data+at);
+                if(!d || d>96 || m->length!=at+4+d)return 0;
+                for(unsigned i=0;i<d;i++){
+                    unsigned char c=m->data[at+4+i];if(c<32 || c>126)return 0;
+                    p->startup_directory[i]=(char)c;
+                }
+            }
+        }
+        n = m->length; break;
     }
     case DESK_TERMINAL_POWER:
         if (!client || m->data[0] != DESK_SHELL_VERSION || m->length != 12) return 0;

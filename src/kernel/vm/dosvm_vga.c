@@ -658,6 +658,9 @@ int dosvm_vga_init(struct dosvm *v)
     video_write(v, 0x1F * 4 + 2, 0x00);
     video_write(v, 0x1F * 4 + 3, 0xF0);
     dosvm_vbe_init(v);
+    /* Dynamic allocation remains the default. The compatibility choice
+     * admits and pins the same bounded backing before the guest starts. */
+    if (v->retain_video && !dosvm_vbe_backing(v)) return -ENOMEM;
     struct v86_frame f = {0}; f.tf.eax = 3;
     int e = dosvm_vga_bios(v, &f);
     /* 3BCh..3BEh are the monochrome adapter's printer port, not VGA.

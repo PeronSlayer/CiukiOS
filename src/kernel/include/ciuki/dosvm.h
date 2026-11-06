@@ -47,8 +47,12 @@ struct dosvm_config {
      * shared pool; CIUKI_DOSVM_LIMIT_NONE: no EMS/XMS memory). They only
      * lower what the existing pool and quotas provide. */
     uint32_t conventional_kb, ems_kb, xms_kb, dpmi_kb;
+    uint32_t environment_bytes;
+    bool no_hma;
+    bool slow_video, retain_video;
     void (*record_observer)(struct dosvm *,const char *,unsigned,void *);
     void *record_arg; /* selected controller only, lifetime through destroy */
+    uint32_t port_routes; /* explicit per-program routes, applied after catalogue defaults */
     uint8_t serial[4]; /* trusted launch: 0=null, 1..8=native COM1..8 */
     /* fx-4: true once the creating owner is stopping; polled between the
      * blocks of the cold base identity hash, which then returns EINTR.
