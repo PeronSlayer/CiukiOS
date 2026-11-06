@@ -611,7 +611,7 @@ int main(int argc, char **argv)
         static const char original_cfg[] = "# kept\ntheme=Ciuki Blue\nwallpaper=none\nwallpaper_mode=center\nclock_24h=1\nfuture_key=stays\n";
         write_file(scratch, "desktop-test.cfg", original_cfg, strlen(original_cfg));
         assert(!acc_wallpaper_write(cfg, "/Documents/Pictures/dog.png", ACC_WALL_TILE));
-        FILE *f = fopen(cfg, "rb"); assert(f); char text[2048]; size_t n = fread(text, 1, sizeof(text) - 1, f); text[n] = 0; fclose(f);
+        FILE *f = fopen(cfg, "rb"); assert(f); char text[16384]; size_t n = fread(text, 1, sizeof(text) - 1, f); text[n] = 0; fclose(f);
         assert(strstr(text, "wallpaper=/Documents/Pictures/dog.png") && strstr(text, "wallpaper_mode=tile") && strstr(text, "theme=Ciuki Blue") && strstr(text, "clock_24h=1") && strstr(text, "future_key=stays"));
         assert(!acc_wallpaper_write(cfg, "/x/y.JPG", ACC_WALL_STRETCH));
         f = fopen(cfg, "rb"); n = fread(text, 1, sizeof(text) - 1, f); text[n] = 0; fclose(f);
