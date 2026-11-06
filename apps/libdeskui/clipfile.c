@@ -56,12 +56,17 @@ int du_clip_export(void **out, uint32_t *bytes)
             memcpy(names[count],r.name,r.count);
         }
         e=du_clip_get(f,&items[count],&sizes[count]); if (e) break;
-        /* CLP stores the WMF bits, not our serialized METAFILEPICT wrapper.
-         * Accept old Ciuki files on input, but write interoperable payloads. */
+        /* CLP stores CF_METAFILEPICT as the Win16 METAFILEPICT16 header
+         * (mm, xExt, yExt, hMF) followed by the WMF bits, not our 32-bit
+         * wrapper. Extents that do not fit 16 bits keep the bare WMF bits. */
         if((f==3 || f==0x83) && sizes[count]>=30){
             unsigned char *m=items[count];
             if(desk_get32(m)>=1 && desk_get32(m)<=8 && get16(m+14)==9){
-                memmove(m,m+12,sizes[count]-12);sizes[count]-=12;
+                int32_t xe=(int32_t)desk_get32(m+4),ye=(int32_t)desk_get32(m+8);
+                if(xe>=-32768 && xe<=32767 && ye>=-32768 && ye<=32767){
+                    put16(m+4,desk_get32(m));put16(m+6,(unsigned)xe&0xffffu);put16(m+8,(unsigned)ye&0xffffu);put16(m+10,0);
+                    memmove(m,m+4,sizes[count]-4);sizes[count]-=4;
+                }else{memmove(m,m+12,sizes[count]-12);sizes[count]-=12;}
             }
         }
         if (sizes[count]>DESK_CLIP_BYTES_MAX-total) { e=-ENOMEM; break; }
@@ -147,6 +152,16 @@ int du_clip_import(const void *data,uint32_t bytes)
             e=bitmap_dib(b+offset,n,palette,palette_bytes,&converted[i],&converted_bytes[i]);
             if(e)break;
             formats[i]=8;
+        }else if((formats[i]==3 || formats[i]==0x83) && n>=26 && get16(b+offset)>=1 && get16(b+offset)<=8 &&
+                 (get16(b+offset+8)==1 || get16(b+offset+8)==2) && get16(b+offset+10)==9){
+            /* METAFILEPICT16 header + WMF bits: keep mm and the extents. */
+            if(n>DESK_CLIP_ITEM_MAX-4){e=-ENOMEM;break;}
+            unsigned char *wrapped=calloc(1,n+4);if(!wrapped){e=-ENOMEM;break;}
+            desk_put32(wrapped,get16(b+offset));
+            desk_put32(wrapped+4,(uint32_t)(int32_t)(int16_t)get16(b+offset+2));
+            desk_put32(wrapped+8,(uint32_t)(int32_t)(int16_t)get16(b+offset+4));
+            memcpy(wrapped+12,b+offset+8,n-8);
+            converted[i]=wrapped;converted_bytes[i]=n+4;
         }else if((formats[i]==3 || formats[i]==0x83) && n>=18 &&
                  (get16(b+offset)==1 || get16(b+offset)==2) && get16(b+offset+2)==9){
             if(n>DESK_CLIP_ITEM_MAX-12){e=-ENOMEM;break;}
