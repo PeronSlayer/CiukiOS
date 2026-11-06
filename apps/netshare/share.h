@@ -1,0 +1,133 @@
+/* SPDX-License-Identifier: MIT
+ * Private peer server interface. Never installed in the SDK. */
+#ifndef CIUKI_NETSHARE_H
+#define CIUKI_NETSHARE_H
+#include <stddef.h>
+#include <stdint.h>
+#define NS_SHARES 16
+#define NS_HANDLES 32
+#define NS_TREES 8
+#define NS_SEARCHES 8
+#define NS_PEERS 64
+#define NS_LOCKS 64
+#define NS_PACKET 16384
+#define NS_PATH 512
+#define NS_CONFIG "/system/settings/sharing.cfg"
+#define NS_CACHE "/system/settings/browse.cache"
+enum { NS_READ, NS_FULL, NS_PASSWORD };
+enum { NS_DISK, NS_PRINTER };
+enum { NS_META_CREATED=1,NS_META_ACCESSED=2,NS_META_MODIFIED=4,NS_META_ATTRIBUTES=8 };
+struct ns_metadata { int64_t created,accessed,modified; uint32_t attributes; };
+struct ns_share {
+    char name[13];
+    char path[NS_PATH];
+    char comment[43];
+    uint8_t present, type, access, printer;
+    uint8_t read_set, full_set;
+    uint8_t read_hash[16], full_hash[16];
+};
+struct ns_config {
+    uint32_t magic, version, generation;
+    uint32_t owner;
+    uint32_t wins[2];
+    uint8_t files, printers, browse;
+    char computer[16], workgroup[16], comment[43];
+    struct ns_share shares[NS_SHARES];
+};
+struct ns_tree { uint16_t id; uint8_t share, write; };
+struct ns_handle {
+    uint16_t id, tree;
+    int fd;
+    /* Granted specific rights and printer identity are independent.
+     * Never serialize runtime handles. Pending disposition is mirrored on
+     * every open of the canonical link; delete_on_close is per-open. */
+    uint32_t access, sharing;
+    /* Suppress automatic updates by this open; never cache timestamps here,
+     * since another open may explicitly update the same file. */
+    uint8_t directory, print, printer, delete_pending, delete_on_close, suppress;
+    char path[NS_PATH];
+    char title[96];
+};
+struct ns_search { uint16_t id, tree, level, flags; void *dir; char path[NS_PATH], pattern[256], pending[256]; };
+struct ns_lock { uint64_t offset, length; uint32_t pid; uint16_t fid; uint8_t shared, used; };
+struct ns_transaction {
+    uint8_t *packet, *seen;
+    size_t prefix, pn, dn, got;
+    uint16_t uid, tid, mid;
+    uint32_t pid;
+    unsigned cmd;
+};
+struct ns_session {
+    uint8_t negotiated, logged, unicode, challenge[8];
+    uint16_t uid, serial;
+    uint64_t lock_deadline;
+    struct ns_tree trees[NS_TREES];
+    struct ns_handle handles[NS_HANDLES];
+    struct ns_search searches[NS_SEARCHES];
+    struct ns_lock locks[NS_LOCKS];
+    struct ns_transaction transaction;
+    uint8_t scratch[NS_PACKET];
+    struct ns_session **peers;
+    unsigned peer_count;
+};
+struct ns_peer { char name[16], comment[43]; uint32_t address, types, reserved; char group[16]; uint64_t expires; };
+struct ns_browser { struct ns_peer peers[NS_PEERS]; struct ns_peer groups[NS_PEERS]; char selected[16]; };
+struct ns_election { uint64_t started,next; uint32_t criteria; unsigned rounds; int master; };
+_Static_assert(sizeof(struct ns_share)==606,"private share storage layout");
+_Static_assert(sizeof(struct ns_config)==9800,"private sharing storage layout");
+_Static_assert(offsetof(struct ns_config,owner)==12,"private password-list owner offset");
+_Static_assert(offsetof(struct ns_config,wins)==16,"private WINS offset");
+_Static_assert(sizeof(struct ns_peer)==96,"private browser storage layout");
+_Static_assert(offsetof(struct ns_peer,expires)==88,"private browser expiry offset");
+void ns_defaults(struct ns_config *);
+int ns_config_valid(const struct ns_config *);
+int ns_load(const char *, struct ns_config *);
+int ns_save(const char *, struct ns_config *);
+int ns_secrets(const struct ns_config *, struct ns_config *, int);
+void ns_wipe(void *,size_t);
+int ns_durable(const char *);
+void ns_secrets_prune(const struct ns_config *);
+int ns_name_valid(const char *, size_t);
+int ns_equal(const char *, const char *);
+int ns_share_find(const struct ns_config *, const char *);
+int ns_resolve(const struct ns_share *, const char *, char [NS_PATH], int);
+int ns_metadata_get(const char *,struct ns_metadata *);
+int ns_metadata_set(const char *,unsigned,const struct ns_metadata *);
+int ns_lm_hash(const char *, uint8_t [16]);
+void ns_lm_response(const uint8_t [16], const uint8_t [8], uint8_t [24]);
+int ns_password(const uint8_t [16], const uint8_t [8], const uint8_t *, size_t);
+int ns_lock_conflict(const struct ns_session *,const struct ns_handle *,uint64_t,uint64_t,int);
+uint32_t ns_lock_apply(struct ns_session *,const struct ns_handle *,const struct ns_lock *,unsigned,unsigned);
+void ns_locks_close(struct ns_session *,uint16_t);
+void ns_session_init(struct ns_session *, const uint8_t [8]);
+void ns_session_close(struct ns_session *);
+/* SMB bytes only (transport framing is owned by daemon.c). Returns length,
+ * or -1 for an invalid transport packet; protocol errors are SMB replies. */
+int ns_dispatch(const struct ns_config *, struct ns_browser *, struct ns_session *,
+                const uint8_t *, size_t, uint8_t *, size_t);
+size_t ns_nb_name(uint8_t [34], const char *, unsigned);
+int ns_nb_decode(const uint8_t *, size_t, char [17]);
+size_t ns_nb_register(const struct ns_config *, uint32_t, unsigned, uint16_t, uint8_t [80]);
+int ns_nb_reply(const struct ns_config *, uint32_t, int, const uint8_t *, size_t, uint8_t *, size_t);
+int ns_announcement(struct ns_browser *, const struct ns_config *, const uint8_t *, size_t, uint32_t, uint64_t);
+size_t ns_announce(const struct ns_config *, uint32_t, uint16_t, uint8_t *, size_t, int);
+void ns_browser_expire(struct ns_browser *, uint64_t);
+int ns_browser_data(const struct ns_config *,const uint8_t *,size_t,uint32_t,const uint8_t **,size_t *,char [17]);
+size_t ns_browser_emit(const struct ns_config *,uint32_t,uint16_t,const char *,unsigned,const uint8_t *,size_t,uint8_t *,size_t,int);
+void ns_election_init(struct ns_election *,uint64_t);
+int ns_election_receive(struct ns_election *,const struct ns_config *,const uint8_t *,size_t,uint64_t);
+size_t ns_election_tick(struct ns_election *,const struct ns_config *,uint64_t,uint8_t [80]);
+struct ns_registration {
+    uint32_t address, broadcast, destination;
+    uint64_t next;
+    uint16_t id;
+    uint8_t suffix, attempts, server, registered, conflict, multihomed;
+};
+void ns_registration_init(struct ns_registration *,uint32_t,uint32_t,unsigned,uint64_t);
+size_t ns_registration_tick(struct ns_registration *,const struct ns_config *,uint64_t,uint16_t,uint8_t [80]);
+int ns_registration_reply(struct ns_registration *,const struct ns_config *,const uint8_t *,size_t,uint32_t,uint64_t);
+size_t ns_registration_release(const struct ns_registration *,const struct ns_config *,uint16_t,uint8_t [80]);
+const char *ns_cache_path(void);
+int ns_rap_print(const struct ns_config *,const struct ns_session *,unsigned,const char *,const char *,const uint8_t *,size_t,const uint8_t *,size_t,uint8_t *,size_t,uint8_t [8],size_t *,size_t *);
+int ns_daemon(const char *);
+#endif

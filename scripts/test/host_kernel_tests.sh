@@ -990,6 +990,8 @@ python3 "$root/tests/host/lwip/run.py" --case fx-beta-winsock
 python3 "$root/tests/host/lwip/fd_run.py"
 python3 "$root/tests/host/lwip/run.py" --kernel
 python3 "$root/tests/host/net/test_user_tools.py"
+python3 -B "$root/tests/host/net/test_netshare.py"
+python3 -B "$root/tests/host/net/netshare_target.py"
 
 
 # f4-05: the kernel's integer OPL3 port sample for sample against the pinned

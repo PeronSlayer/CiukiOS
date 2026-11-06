@@ -2133,20 +2133,10 @@ static int start_bin_job(struct files_app *a, int op, char *const *paths, unsign
 static int fold_drive(char c) { return (c >= 'A' && c <= 'Z' ? c - 'A' : c - 'a'); }
 /* G6 property-sheet controller. The toolkit owns pending control values;
  * the job owns the stable source paths until this modal sheet closes. */
-static const struct du_item property_pages[] = {{.text={"General"}}, {.text={"Tools"}}, {.text={"Sharing"}}};
-static const struct du_item folder_property_pages[] = {{.text={"General"}}, {.text={"Sharing"}}};
-#define PROPERTY_SHARING 431
-static int property_shareable(const struct files_app *a)
-{
-    return a->job.count==1 && a->job.sources && a->job.sources[0][0]=='/' &&
-        (a->property_drive>=0 || a->job.property_meta.type==FM_DIR);
-}
-static int sharing_open(struct files_app *a,const char *path)
-{
-    char argument[FM_PATH+8];int n=snprintf(argument,sizeof(argument),"folder:%s",path);
-    if (n<0 || (size_t)n>=sizeof(argument)) return -ENAMETOOLONG;
-    char *argv[]={"netshare",argument,NULL};return spawn(a,"/Programs/netshare",argv);
-}
+static const struct du_item property_pages[] = {{.text={"General"}}, {.text={"Tools"}}};
+static const struct du_item sharing_pages[] = {{.text={"General"}}, {.text={"Sharing"}}};
+static const struct du_item drive_sharing_pages[] = {{.text={"General"}}, {.text={"Tools"}}, {.text={"Sharing"}}};
+#define PROPERTY_SHARING 426
 static const struct du_item version_pages[] = {{.text={"General"}}, {.text={"Version"}}};
 static const struct du_item screen_pages[] = {{.text={"General"}}, {.text={"Screen"}}};
 /* fx-dosfull: the Screen page's Usage group (slot 8) and its choices (slots
@@ -2199,24 +2189,20 @@ static void property_page(struct files_app *a)
 {
     struct du_dialog *d=&a->ui->dialog;
     int tools=a->property_drive>=0 && d->items[3].active==1;
-    int sharing=property_shareable(a) && d->items[3].active==(a->property_drive>=0?2:1);
+    int sharing=a->property_have_sharing && d->items[3].active==(a->property_drive>=0 ? 2u : 1u);
     int screen=a->property_drive<0 && a->property_have_dos && d->items[3].active==1;
-    int version=a->property_drive<0 && !a->property_have_dos && d->items[3].active==1;
+    int version=a->property_have_version && a->property_drive<0 && !a->property_have_dos && d->items[3].active==1;
     /* G14: Check Now lives on a drive sheet's Tools page only; every other control hides there.
      * fx-dosfull: the Usage group lives on a DOS program's Screen page only. */
     for (unsigned i=4;i<d->count;i++) {
         int usage=a->property_have_dos && d->items[i].id>=PROPERTY_USAGE && d->items[i].id<=PROPERTY_DOS_SETTINGS;
-        d->items[i].hidden=(uint8_t)(d->items[i].id==PROPERTY_SHARING ? !sharing : sharing || (usage ? !screen : a->property_drive>=0 && d->items[i].id==PROPERTY_CHECK_NOW ? !tools : tools || version || screen));
+        d->items[i].hidden=(uint8_t)(d->items[i].id==PROPERTY_SHARING ? !sharing : usage ? !screen : a->property_drive>=0 && d->items[i].id==PROPERTY_CHECK_NOW ? !tools : tools || version || screen || sharing);
     }
     if (a->property_drive>=0) {
         struct du_widget *button=du_property_control(a->ui,9,DU_BUTTON,C_DEFRAG,(struct du_rect){24,252,190,25},"&Defragment Now...");
         button->hidden=!tools; button->disabled=!a->media_defrag;
     }
     if (a->property_drive>=0 && a->backup_call && d->count>6) d->items[6].hidden=(uint8_t)!tools;
-    if (property_shareable(a)) {
-        struct du_widget *button=du_property_control(a->ui,10,DU_BUTTON,PROPERTY_SHARING,(struct du_rect){24,210,250,26},"&Sharing Settings...");
-        button->hidden=!sharing;button->disabled=!a->spawn;
-    }
     snprintf(d->text,sizeof(d->text),"%s",sharing ? "File and Printer Sharing for Microsoft Networks\n\nChoose Sharing Settings to share this drive or folder, set its\nshare name, comment, access type and passwords, or stop sharing.\n\nA share name ending in $ is hidden from browse lists." : tools ?
         (a->backup_call ? "Error-checking\nCheck Now checks this drive for errors with ScanDisk.\n\nBackup\n\n\nDefragmentation\nUse Defragment Now below." : "Error-checking\nCheck Now checks this drive for errors with ScanDisk.\n\nBackup\nBackup Now: Backup is not installed.\n\nDefragmentation\nUse Defragment Now below.") : version ? a->property_version :
         screen ? property_screen_text :
@@ -2225,9 +2211,9 @@ static void property_page(struct files_app *a)
 static void property_changed(struct du_ui *u,const struct du_event *e,void *ctx)
 {
     struct files_app *a=ctx;
-    if (e->type==DU_EV_ACTIVATE && e->id==PROPERTY_SHARING && property_shareable(a)) {
-        int r=sharing_open(a,a->job.sources[0]);
-        if (r<0) { snprintf(u->dialog.text,sizeof(u->dialog.text),"Cannot open Sharing Settings: %s",strerror(-r));du_invalidate(u,u->dialog.box); }
+    if (e->type==DU_EV_ACTIVATE && e->id==PROPERTY_SHARING && a->sharing && a->job.count==1) {
+        int error=a->sharing(a,a->job.sources[0]);
+        if (error) snprintf(u->dialog.text,sizeof(u->dialog.text),"Cannot open Sharing: %s",strerror(-error));
         return;
     }
     if (e->type==DU_EV_ACTIVATE && e->id==C_DEFRAG && a->property_drive>=0) {
@@ -2444,13 +2430,17 @@ static void properties_dialog(struct files_app *a)
         (unsigned long long)j->files,(unsigned long long)j->folders,
         have && j->count==1 && (info->mask & CIUKI_FILE_INFO_SHORT_NAME) ? info->short_name : "-",created,modified,accessed);
     int version=a->property_have_version, dos=a->property_have_dos;
-    int sharing=property_shareable(a);
+    /* fx-bc-nw2 route (desktop-authorised netshare launch); drives and folders
+     * with an absolute path, as the fx-bc-fm Sharing page offered. */
+    a->property_have_sharing=a->sharing && j->count==1 && j->sources && j->sources[0][0]=='/' &&
+        (a->property_drive>=0 || e.meta.type==FM_DIR);
     du_property_sheet(a->ui,D_PROPERTIES,title,520,362,dos ? screen_pages : version ? version_pages :
-                      a->property_drive>=0 ? property_pages : sharing ? folder_property_pages : property_pages,
-                      a->property_drive>=0 ? 3 : version || dos || sharing ? 2 : 1);
+                      a->property_have_sharing ? (a->property_drive>=0 ? drive_sharing_pages : sharing_pages) : property_pages,
+                      a->property_have_sharing ? (a->property_drive>=0 ? 3 : 2) : a->property_drive>=0 || version || dos ? 2 : 1);
     struct du_dialog *d=&a->ui->dialog;
     d->accept=property_accept; d->accept_ctx=a; d->changed=property_changed; d->paint=property_paint; d->sheet_ctx=a;
     d->items[2].disabled=1;
+    if (a->property_have_sharing) du_property_control(a->ui,14,DU_BUTTON,PROPERTY_SHARING,(struct du_rect){24,220,170,26},"&Sharing...");
     if (a->property_drive>=0) {
         for (unsigned i=0;i<3;i++) strcpy(a->property_rows[i],"Unavailable");
         struct ciuki_media_space *sp=&a->property_space;
@@ -3227,7 +3217,7 @@ static void command(struct files_app *a, int id)
         char path[FM_PATH];
         if (fm_selected(&a->model,NULL)==1 && a->model.active<a->model.count &&
             a->model.entries[a->model.active].meta.type==FM_DIR && !fm_entry_path(&a->model,a->model.active,path)) {
-            int r=sharing_open(a,path);if (r<0) files_launch_failed(a,r);
+            int r=a->sharing ? a->sharing(a,path) : -ENOSYS;if (r<0) files_launch_failed(a,r);
         }
         break;
     }

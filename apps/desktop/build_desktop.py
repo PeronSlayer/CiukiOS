@@ -56,7 +56,7 @@ ACCESSORIES = {
 # G30 system tools (apps/systools): Start > Programs > Accessories > System Tools.
 SYSTOOLS = ("diskmgmt", "resmeter", "schedtask", "sysinfo", "sysmon")
 # sec-user-06: the runtime security probe of the acceptance and security suites (console only, no toolkit).
-PROGRAMS = ("desktop", "shell-launch", "demo", "gfxdemo", "dosbox", "files", "diskmaint", "tasks", "ciuknote", "ciukide", "control", "terminal", "regedit", "hwreport", "printers", "printspool", *SYSTOOLS, "sectest", *ACCESSORIES)
+PROGRAMS = ("desktop", "shell-launch", "demo", "gfxdemo", "dosbox", "files", "diskmaint", "tasks", "ciuknote", "ciukide", "control", "terminal", "regedit", "hwreport", "printers", "printspool", "netshare", *SYSTOOLS, "sectest", *ACCESSORIES)
 # Desktop shell (shell.c and friends): shell, startup, users, files, scheduler and resource meter.
 SHELL = ["access.c", "access_desktop.c", "users.c", "users_io.c", "../../src/kernel/lib/sha256.c", "startup.c", "firstboot.c", "firstboot_native.c", "firstboot_games.c", "sounds.c", "sound_storage.c", "master_storage.c", "sound_runtime.c", "shell.c", "autoplay.c", "autoplay_content.c", "autoplay_registry.c", "settings.c", "power_policy.c", "settings_io.c", "wallpaper.c", "wallpaper_io.c", "image.c", "keymap.c", "folder.c", "schedsvc.c", "resources.c", "../systools/sched.c", "../systools/service.c", "../systools/resmeter.c", "../files/model.c", "../files/transfer.c", "../files/clipboard.c", "../files/vfs.c"]
 
@@ -76,7 +76,7 @@ def digest(path):
 
 def inputs():
     files = [p for directory in (ROOT / "apps/desktop", ROOT / "apps/demo", ROOT / "apps/gfxdemo", ROOT / "apps/dosbox", ROOT / "apps/libdeskui",
-                                 ROOT / "apps/files", ROOT / "apps/tasks", ROOT / "apps/ciuknote", ROOT / "apps/control",
+                                 ROOT / "apps/files", ROOT / "apps/netshare", ROOT / "apps/tasks", ROOT / "apps/ciuknote", ROOT / "apps/control",
                                  ROOT / "apps/ciukide", ROOT / "apps/wordpad", ROOT / "apps/regedit", ROOT / "apps/hwreport", ROOT / "apps/systools", ROOT / "apps/accessories", ROOT / "apps/paint",
                                  ROOT / "apps/music", ROOT / "apps/mplayer", ROOT / "apps/terminal", ROOT / "apps/printers", ROOT / "apps/libprint", ROOT / "apps/games", ROOT / "apps/serial", ROOT / "apps/sysrecovery", ROOT / "apps/logon", ROOT / "third_party/minimp3", ROOT / "third_party/stb", ROOT / "assets/fonts/native")
              for p in directory.rglob("*") if p.is_file() and "__pycache__" not in p.parts]
@@ -86,6 +86,8 @@ def inputs():
     files.extend(ROOT / name for name in ("src/kernel/ndis/package.c", "src/kernel/ndis/package.h",
                  "src/kernel/lib/sha256.c", "src/kernel/include/ciuki/sha256.h"))
     files.append(ROOT / "assets/brand/ciuki-logo.png")
+    files.extend((ROOT / "third_party/bearssl/inc").glob("*.h"))
+    files.extend(ROOT / "third_party/bearssl" / name for name in ("LICENSE.txt", "src/config.h", "src/inner.h", "src/symcipher/des_ct.c", "src/symcipher/des_ct_cbcenc.c", "src/symcipher/des_support.c"))
     files.append(ROOT / "sdk/win32/gdi32/metafile_records.h")
     files.append(ROOT / "sdk/win32/include/w32/server.h")
     files.append(ROOT / "sdk/win32/include/w32/console.h")
@@ -236,6 +238,8 @@ def build():
     sources["printers"] = ["../printers/main.c", "../files/model.c", "../files/registry_transport.c", "../libprint/print.c", "../libprint/render.c", "../libprint/dialog.c",
                            "../accessories/acc.c", "../accessories/viewer_model.c", "../accessories/viewer_stb.c"]
     sources["printspool"] = ["../printers/spool.c", "../libprint/print.c", "../libprint/render.c", "../libprint/emf.c"]
+    sources["netshare"] = ["../netshare/"+name for name in ("main.c", "config.c", "secrets.c", "locks.c", "print.c", "auth.c", "metadata.c", "server.c", "browser.c", "election.c", "registration.c", "browse_client.c", "daemon.c", "ui.c")]
+    sources["netshare"] += ["../accessories/acc.c", "../libprint/print.c", *["../../third_party/bearssl/src/symcipher/"+name for name in ("des_ct.c", "des_ct_cbcenc.c", "des_support.c")]]
     for name, files in ACCESSORIES.items():
         sources[name] = [f"../accessories/{p}" for p in (*files, "acc.c")]
     for name in ("ciuknote", "paint", "viewer", "wordpad"):
@@ -245,8 +249,9 @@ def build():
                           # G14 sfc.c and G32 users.c include the kernel's ciuki/sha256.h; the SDK headers win.
                           "-idirafter" + str(ROOT / "src/kernel/include"),  # joined: ciuki-cc forwards single "-" arguments
                           *(["-I",str(ROOT / "sdk/win32/lz32/mspack"),"-DHAVE_INTTYPES_H=1","-DSIZEOF_OFF_T=8"] if name=="help" else []),
+                          *(["-I",str(ROOT / "third_party/bearssl/src"),"-I",str(ROOT / "third_party/bearssl/inc")] if name=="netshare" else []),
                           *(str(ROOT / "apps/desktop" / p) for p in files),
-                          *([str(library)] if name in ("desktop", "dosbox", "files", "tasks", "ciuknote", "ciukide", "control", "terminal", "regedit", "gfxdemo", "hwreport", "printers", "printspool", *SYSTOOLS, *ACCESSORIES) else []),
+                          *([str(library)] if name in ("desktop", "dosbox", "files", "tasks", "ciuknote", "ciukide", "control", "terminal", "regedit", "gfxdemo", "hwreport", "printers", "printspool", "netshare", *SYSTOOLS, *ACCESSORIES) else []),
                           *( ["-I", str(ROOT / "build/apps/lua/lua-5.4.8/src"), str(ROOT / "build/apps/lua/liblua.a")] if name == "terminal" else []),
                           *( ["-ldisk"] if name in ("terminal", "diskmgmt") else []), *( ["-lm"] if name in ACCESSORIES else []), *( ["-lgl"] if name == "gfxdemo" else []), *( ["-lfont"] if name in ("control", "charmap", "wordpad", "dosbox", "ciuknote") else []), *( ["-lreg"] if name in ("regedit", "desktop", "control", "terminal", "msconfig", "sectest", "ciuknote") else []), "-o", str(OUT / name)]
         subprocess.run(commands[name], check=True, cwd=ROOT, env=env)

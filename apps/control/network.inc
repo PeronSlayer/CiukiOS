@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: MIT */
 enum { N_LIST=1400, N_TABS, N_AUTO, N_STATIC, N_IP, N_MASK, N_GATEWAY,
        N_DNS1, N_DNS2, N_DNS3, N_HOST, N_DOMAIN, N_ENABLED, N_MEDIA,
-       N_APPLY, N_REFRESH, N_RENEW, N_RELEASE, N_TEST_NAME, N_TEST, N_FRAME };
+       N_APPLY, N_REFRESH, N_RENEW, N_RELEASE, N_TEST_NAME, N_TEST, N_FRAME, N_SHARING };
 static void network_build(struct cp_app *a);
 static void network_ip(char out[16], uint32_t ip)
 { const uint8_t *b=(const void *)&ip; snprintf(out,16,"%u.%u.%u.%u",b[0],b[1],b[2],b[3]); }
@@ -96,7 +96,8 @@ static void network_build(struct cp_app *a)
             w=add(a,DU_CHECKBOX,N_ENABLED,24,246,340,22,"Enable this network interface"); w->value=(int)a->network_edit.enabled;
             snprintf(line,sizeof(line),a->network_edit.speed ? "Media: %u Mb/s, %s duplex" : "Media: Auto negotiation",a->network_edit.speed,a->network_edit.duplex==2 ? "full" : "half");
             add(a,DU_BUTTON,N_MEDIA,24,278,300,24,line)->disabled=(uint8_t)(!(n->media_caps & (CIUKI_NET_MEDIA_10|CIUKI_NET_MEDIA_100)) || a->network_busy);
-            add(a,DU_LABEL,1514,24,310,508,16,"Resource assignments are managed by the system.");
+            add(a,DU_LABEL,1514,24,310,a->host.sharing_open ? 340 : 508,16,"Resource assignments are managed by the system.");
+            if (a->host.sharing_open) add(a,DU_BUTTON,N_SHARING,380,304,148,26,"File and Print Sharing...");
         } else if (a->network_tab==1) {
             w=add(a,DU_RADIO,N_AUTO,24,136,252,22,"Obtain an IP address automatically"); w->value=(int)a->network_edit.dhcp;
             w=add(a,DU_RADIO,N_STATIC,284,136,248,22,"Specify an IP address"); w->value=!a->network_edit.dhcp;
@@ -136,7 +137,7 @@ static void network_build(struct cp_app *a)
     add(a,DU_BUTTON,N_REFRESH,24,336,88,24,"Refresh")->disabled=(uint8_t)a->network_busy;
     if (a->network_busy) for (unsigned i=0;i<a->ui->count;i++) {
         struct du_widget *busy=&a->ui->widgets[i];
-        if (busy->id>=N_LIST && busy->id<=N_FRAME) busy->disabled=1;
+        if (busy->id>=N_LIST && busy->id<=N_SHARING) busy->disabled=1;
     }
     text(a,C_STATUS,a->network_message);
 }
@@ -159,6 +160,10 @@ static int network_event(struct cp_app *a,const struct du_event *e)
         if (!network_read_edits(a)) return 1; a->network_edit.dhcp=e->id==N_AUTO; build(a); return 1;
     }
     if (e->type!=DU_EV_ACTIVATE) return 0;
+    if (e->id==N_SHARING && a->host.sharing_open) {
+        if (a->host.sharing_open(a->host.ctx)) network_note(a,"File and Printer Sharing could not be opened.");
+        return 1;
+    }
     if (e->id==N_AUTO || e->id==N_STATIC) {
         if (!network_read_edits(a)) return 1; a->network_edit.dhcp=e->id==N_AUTO; build(a); return 1;
     }

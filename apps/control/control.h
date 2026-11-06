@@ -209,6 +209,7 @@ struct cp_host {
     int (*codec_begin)(void *,const struct cpc_request *);
     int (*codec_poll)(void *,struct cpc_result *);
     int (*multimedia_open)(void *, unsigned); /* 0 Volume Control, 1 Recorder, 2 Music */
+    int (*sharing_open)(void *);
     int (*autoplay_list)(void *, struct ap_preference *, unsigned);
     int (*autoplay_forget)(void *, const char *);
     /* f5-07A RPC adapter; enumerate HKLM and HKCU Uninstall, never open hives.

@@ -278,7 +278,16 @@ int cp_job_read(const char *r,unsigned id,struct cp_job *j)
 {
     char p[CP_PATH+64];if(id<1 || id>CP_JOBS){errno=EINVAL;return -1;}if(path(p,sizeof(p),r,id,"job"))return -1;
     if(read_saved(p,j,sizeof(*j)))return -1;
-    if(j->magic!=CP_JOB_MAGIC || j->version!=1 || j->id!=id || j->printer>=CP_PRINTERS || j->state>CP_ERROR || j->bytes>CP_MAX_BYTES || j->offset>j->bytes || !cp_page_valid(&j->page) || j->completed>=j->page.copies || !valid_string(j->title,CP_TITLE) || !valid_string(j->target,CP_PATH)) { errno=EINVAL;return -1; }return 0;
+    if(j->magic!=CP_JOB_MAGIC || j->version!=1 || j->id!=id || j->printer>=CP_PRINTERS || j->state>CP_ERROR || j->bytes>CP_MAX_BYTES || j->offset>j->bytes || !cp_page_valid(&j->page) || j->completed>=j->page.copies || !valid_string(j->title,CP_TITLE) || !valid_string(j->target,CP_PATH)) { errno=EINVAL;return -1; }
+    char title[CP_TITLE];if(!path(p,sizeof(p),r,id,"title") && !read_saved(p,title,sizeof(title)) && valid_string(title,sizeof(title)))memcpy(j->title,title,sizeof(title));
+    return 0;
+}
+int cp_job_comment(const char *r,unsigned id,const char *title)
+{
+    struct cp_job j;char p[CP_PATH+64],copy[CP_TITLE]={0};
+    if(!title || strlen(title)>=sizeof(copy)){errno=EINVAL;return -1;}
+    if(cp_job_read(r,id,&j) || path(p,sizeof(p),r,id,"title"))return -1;
+    strcpy(copy,title);return save_record(p,copy,sizeof(copy));
 }
 int cp_job_details(const char *r,unsigned id,struct cp_details *details)
 {
@@ -320,7 +329,7 @@ int cp_purge(const char *r,unsigned printer)
 }
 static void release(const char *r,unsigned id)
 {
-    char p[CP_PATH+64];const char *names[]={"data","job","job.tmp","job.bak","ctl","ctl.tmp","ctl.bak","owner","owner.tmp","owner.bak","type","type.tmp","type.bak","render","render.tmp","network-key","network-key.tmp","network-key.bak","details","details.tmp","details.bak"};
+    char p[CP_PATH+64];const char *names[]={"data","job","job.tmp","job.bak","ctl","ctl.tmp","ctl.bak","owner","owner.tmp","owner.bak","type","type.tmp","type.bak","render","render.tmp","network-key","network-key.tmp","network-key.bak","details","details.tmp","details.bak","title","title.tmp","title.bak"};
     for(unsigned i=0;i<sizeof(names)/sizeof(names[0]);i++){if(!path(p,sizeof(p),r,id,names[i]))unlink(p);}if(!path(p,sizeof(p),r,id,""))rmdir(p);
 }
 /* 1 dead, 0 live/unknown. A legacy four-byte PID remains supported; new

@@ -278,6 +278,8 @@ def desktop_license_payloads():
     sources["/system/licenses/ActiveMovie-PL-MPEG-NOTICE.txt"] = ROOT / "third_party/pl_mpeg/README.ciuki.md"
     sources["/system/licenses/ActiveMovie-FFmpeg-NOTICE.txt"] = ROOT / "third_party/ffmpeg/README.ciuki.md"
     sources["/system/licenses/ActiveMovie-LGPL-2.1.txt"] = ROOT / "sdk/win32/COPYING.LIB"
+    sources["/system/licenses/NETSHARE-BearSSL.txt"] = ROOT / "third_party/bearssl/LICENSE.txt"
+    sources["/system/licenses/NETSHARE-BearSSL-SOURCE.txt"] = ROOT / "third_party/bearssl/README.ciuki"
     sources["/system/licenses/HELP-LIBMSpack-LGPL.txt"] = ROOT / "sdk/win32/lz32/mspack/COPYING.LIB"
     sources["/system/licenses/HELP-LIBMSpack-NOTICE.txt"] = ROOT / "sdk/win32/lz32/NOTICE.md"
     sources["/system/licenses/HELP-LIBMSpack-UPSTREAM.json"] = ROOT / "sdk/win32/lz32/mspack/UPSTREAM.json"
@@ -342,6 +344,7 @@ def desktop_payloads():
                "/Programs/regedit": DESKTOP / "regedit",
                "/Programs/hwreport": DESKTOP / "hwreport",
                "/Programs/printers": DESKTOP / "printers", "/System/printspool": DESKTOP / "printspool",
+               "/Programs/netshare": DESKTOP / "netshare",
                "/Programs/resmeter": DESKTOP / "resmeter", "/Programs/schedtask": DESKTOP / "schedtask",
                "/Programs/diskmgmt": DESKTOP / "diskmgmt",
                "/Programs/sysinfo": DESKTOP / "sysinfo", "/Programs/sysmon": DESKTOP / "sysmon",

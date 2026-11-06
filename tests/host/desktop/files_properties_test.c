@@ -48,6 +48,9 @@ static int set_dos_usage(const char *path,unsigned usage)
 static unsigned dos_settings_calls; static char dos_settings_path[256];
 static int dos_settings(struct files_app *a,const char *path)
 { (void)a; dos_settings_calls++; snprintf(dos_settings_path,sizeof(dos_settings_path),"%s",path); return 0; }
+static unsigned sharing_calls;
+static int sharing(struct files_app *a,const char *path)
+{ (void)a;assert(!strcmp(path,"/Documents/Sub"));sharing_calls++;return 0; }
 static int attributes(const char *path,uint32_t bits)
 {
     sets++; if (refuse) return -EROFS;
@@ -127,6 +130,8 @@ int main(int argc,char **argv)
     sheet("/Documents/Program.exe"); assert(ui.dialog.items[3].count==2);
     ui.dialog.items[3].active=1; ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_SELECT},&app);
     assert(strstr(ui.dialog.text,"1.2.3.4") && ui.dialog.items[4].hidden); dump(argv[1],"g6-version"); cancel();
+    /* fm2 folder/drive Sharing pages through the nw2 Sharing route (fx-bc-fm2/nw2 merge). */
+    app.sharing=sharing;
     sheet("/Documents/Sub"); assert(app.job.files==1 && app.job.bytes==11 && app.job.allocated==4096); dump(argv[1],"g6-folder"); cancel();
     sheet("/"); assert(app.property_drive==2 && app.property_have_space && ui.dialog.items[3].count==3);
     assert(!strcmp(app.property_rows[0],"102,400 bytes 0 MB") && !strcmp(app.property_rows[1],"307,200 bytes 0 MB") && !strcmp(app.property_rows[2],"409,600 bytes 0 MB") && !ui.dialog.text[0]); dump(argv[1],"g6-drive");
@@ -136,7 +141,7 @@ int main(int argc,char **argv)
     same_as_full("drive sheet, Ctrl+Tab to Tools");
     ctrl.value=1; du_input(&ui,&ctrl); press(DU_KEY_TAB); ctrl.value=0; du_input(&ui,&ctrl);
     same_as_full("drive sheet, Ctrl+Tab to Sharing");
-    assert(ui.dialog.items[3].active==2 && strstr(ui.dialog.text,"File and Printer Sharing") && !ui.dialog.items[10].hidden);
+    assert(ui.dialog.items[3].active==2 && strstr(ui.dialog.text,"File and Printer Sharing") && !ui.dialog.items[14].hidden);
     ctrl.value=1; du_input(&ui,&ctrl); press(DU_KEY_TAB); ctrl.value=0; du_input(&ui,&ctrl);
     same_as_full("drive sheet, Ctrl+Tab back to General");
     ctrl.value=1; du_input(&ui,&ctrl); press(DU_KEY_TAB); ctrl.value=0; du_input(&ui,&ctrl);
@@ -211,6 +216,13 @@ int main(int argc,char **argv)
     int settings=fake_lookup("/system/settings/files.view"); assert(settings>=0);
     fake_nodes[settings].data[0]='X'; fresh->show_hidden=0; assert(fm_view_load(fresh,&columns)==-EINVAL && !fresh->show_hidden);
     fm_destroy(fresh); free(fresh);
+    /* fx-bc nw2: native folder Properties has a keyboard-accessible Sharing
+     * page which opens the same editor as Network > Sharing. */
+    app.sharing=sharing;sheet("/Documents/Sub");assert(app.property_have_sharing);
+    assert(ui.dialog.items[3].count==2 && !strcmp(ui.dialog.items[3].items[1].text[0],"Sharing"));
+    assert(ui.dialog.items[14].hidden);ui.dialog.items[3].active=1;ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_SELECT},&app);
+    assert(!ui.dialog.items[14].hidden && ui.dialog.items[4].hidden);same_as_full("Sharing page");dump(argv[1],"g6-sharing");
+    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=ui.dialog.items[14].id},&app);assert(sharing_calls==1);cancel();
     files_destroy(&app); du_dialog_close(&ui); fake_assert_clean();
     puts("PASS G6 Properties: file/folder/drive, allocation, alias/dates, Cancel/Apply/OK, error retry, read-only, labels, Tools, Ctrl+Tab, hidden/system and raw totals");
     return 0;
