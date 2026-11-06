@@ -136,6 +136,17 @@ static void test_wallpaper_boot(const char *directory)
         }
         boot_cache_directory=cache;
         startup_stage("entry"); shell_setup(&d,0); d.realtime_second=12*3600;
+        /* integ26-frames: saved settings bypass desk_shell_reset. Every
+         * default desktop icon must still be warm before cache-only mode
+         * and the first paint, including the approved computer base. */
+        static const char *const icons[]={"computer","user-home","user-trash","audio-x-generic","network-workgroup","dialog-information","user-desktop"};
+        static const unsigned sizes[]={16,22,32,48};
+        struct du_icon_stats icons_before,icons_after;
+        du_icon_snapshot(&icons_before);
+        for (unsigned i=0;i<sizeof(icons)/sizeof(*icons);i++)
+            for (unsigned s=0;s<sizeof(sizes)/sizeof(*sizes);s++) assert(d.icon(icons[i],sizes[s]));
+        du_icon_snapshot(&icons_after);
+        assert(icons_after.read_requests==icons_before.read_requests);
         assert(wallpaper_worker_started && !wallpaper_serial);
         /* f2-90: a seeded frame is in memory before the first frame; a miss shows the solid colour. */
         assert(d.sh.wall_valid && d.sh.wall);

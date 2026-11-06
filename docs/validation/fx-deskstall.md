@@ -47,6 +47,39 @@ stores the button-down point and computes subsequent displacement from it.
 These API descriptions support the interaction semantics; the contemporary
 Resource Kit above supplies the Windows 98 threading evidence.
 
+### integ26-frames startup correction (2026-11-06)
+
+Host-only revision probes bracket the change between `a7795006f` (all nine
+BOOT_GOLDENS match) and its next first-parent commit `f120b37b1` (all nine
+differ), which merges `9129d422b` (fx-deskstall). The fx-acc26 merge changes
+none of the footprint harness's source inputs. Later integration fixes do not
+change this rendering path. Assets and third-party decoders are identical
+across the bracket. Paired PNGs and per-region pixel counts are recorded in
+`build/codex/integ26-frames/` and its integration report.
+
+The changed pixels are icons: My Computer's base beneath the unchanged Ciuki
+portrait, My Documents, Recycle Bin, tune.wav, Network Neighborhood, the tray
+notification indicator and the Show Desktop button. Labels, geometry, cursor,
+bars and wallpaper do not change. Saved settings populate `cfg.theme` before
+`desk_shell_enable`, skipping `desk_shell_reset` and its icon warmup. The new
+cache-only mode then starts with those icons absent. First paint uses fallback
+sprites; the shell's scaled-icon cache can retain them after worker completion.
+
+The Microsoft IExtractIcon source above was rechecked before this correction:
+pending extraction may show a default temporarily, but a ready cached icon
+should be available. The local read-only Resource Kit `wrkc28_4.htm` (Process
+Scheduling and Multitasking) and `wrkc28_8.htm` (Asynchronous Input) confirm the
+separate shell work and input model; they do not authorize a permanent visual
+substitution. No additional primary sources are named by integ26-frames.
+
+Decision: perform the existing bounded icon warmup whenever the shell is
+enabled, including the saved-settings path, before enabling asynchronous
+lookups. Include `user-desktop`, the directly painted Show Desktop icon, in
+that startup set. Keep runtime decoding on the worker, preserve the approved
+portrait and all existing BOOT_GOLDENS. The production boot regression checks
+that default desktop and bar icons at all four supported sizes are already
+available without additional store reads before first paint.
+
 ## Trial evidence interpretation
 
 In the supplied img25 serial log, worker-role records identify task 45 as

@@ -6709,14 +6709,15 @@ int desk_shell_key(struct desktop *d, int code, int value)
 }
 
 /* ---- settings ---------------------------------------------------------- */
-static void icons_prepare(void)
+void desk_shell_prepare_icons(struct desktop *d)
 {
+    bind(d);
     if (!store_icon) return;
     /* The real Tango reader caches and decodes on first use. Reserve all
      * bounded shell/menu/window variants now, including the generic icon
      * used by crash victims whose title differs from the survivor's. */
     static const unsigned sizes[]={16,22,32,48};
-    static const char *const extra[]={"system-search","go-jump","drive-removable-media","media-optical","user-trash-full","system-log-out","system-lock-screen","system-users","dialog-password","emblem-symbolic-link","network-workgroup"};
+    static const char *const extra[]={"system-search","go-jump","drive-removable-media","media-optical","user-trash-full","system-log-out","system-lock-screen","system-users","dialog-password","emblem-symbolic-link","network-workgroup","user-desktop"};
     for (unsigned s=0;s<sizeof(sizes)/sizeof(*sizes);s++) {
         for (unsigned i=0;i<sizeof(icon_table)/sizeof(*icon_table);i++)
             (void)store_icon(icon_table[i].name,sizes[s]);
@@ -6730,7 +6731,6 @@ static void icons_prepare(void)
 void desk_shell_reset(struct desktop *d)
 {
     bind(d);
-    icons_prepare();
     cfg_defaults(&d->sh.cfg);
     pp_defaults(&d->sh.power_cfg);
     d->sh.power_disk_sent = CIUKI_POWER_UNKNOWN;

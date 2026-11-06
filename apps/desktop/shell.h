@@ -334,6 +334,8 @@ int desk_session_password_set(struct desktop *);
 void desk_shortcut_properties(struct desktop *, unsigned link, int repair);
 const char *desk_program_menu_label(const char *);
 void desk_shell_reset(struct desktop *);
+/* Startup warmup before asynchronous icon lookups, also with saved settings. */
+void desk_shell_prepare_icons(struct desktop *);
 void desk_shell_apply(struct desktop *);
 void desk_shell_background(struct desktop *, struct desk_box clip);
 void desk_shell_topbar(struct desktop *, struct desk_box clip);
