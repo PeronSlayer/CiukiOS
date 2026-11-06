@@ -38,6 +38,8 @@ class DOSPropertiesTests(unittest.TestCase):
                             '-DDOSFIT_FONT="' + str(ROOT / "assets/fonts/native/INCONSOL.CFN") + '"',
                             "-I", str(work / "include"), "-I", str(ROOT / "src/kernel/include"),
                             "-I", str(ROOT / "sdk/win32/include"),
+                            # fx-bc-w32b: win32_launch.c includes <unistd.h> after the ABI header.
+                            "-D_POSIX_C_SOURCE=200809L", "-include", str(ROOT / "tests/host/desktop/replay_base.h"),
                             str(ROOT / "tests/host/desktop/dosbox_properties_test.c"),
                             str(ROOT / "apps/desktop/win32_launch.c"),
                             str(ROOT / "apps/libdeskui/widgets.c"), str(ROOT / "apps/desktop/protocol.c"),
