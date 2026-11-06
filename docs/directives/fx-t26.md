@@ -33,6 +33,13 @@
    - Find each blocking wait on the UI thread and move it off it, or bound it. Windows 98 class: no visible stall above one frame.
    - Regressions that reproduce each wait.
 
+5. **`power`** (Codex `gpt-6.1-sol`, `xhigh`). The owner reports that both restart and shut down failed on img26.
+   - **Restart** (BOOT1.LOG lines 1405–1427): end-session is agreed (`win32=committed`) and "Shutting down..." opens three times. Then `[desktop] power cleanup worker unavailable error=-11`, `power forced action=1 reason=second-force`, and `[power] forced reboot ... storage=pending`. The next boot runs ScanDisk because the volume was not shut down properly.
+   - **Shut down** (BOOT.LOG lines 845–870): "Shutting down..." repeats, a `[work] budget exceeded` appears, and the 54 MB DOS image hash verify (`[dosvm] image verify ... ms=24227`) runs during the shutdown. The log ends without power-off.
+   - Find why the cleanup worker cannot be created (-11). Candidates: the worker pools and cached storage workers added by fx-deskstall, or a role/worker limit. Find also why background verification runs during end-session.
+   - Make restart and shut down complete as in Windows 98: background maintenance is cancelled at end-session, the volumes end clean, and soft-off and reset happen.
+   - Regressions that reproduce both sequences.
+
 ## Rules
 
 - Research primary sources first.
