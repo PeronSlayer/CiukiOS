@@ -122,8 +122,8 @@ static void arrange_cases(void)
     int found=0; for (int i=0;i<d.sh.menus[0].count;i++) if (!strcmp(d.sh.menus[0].items[i].label,"My work")) found=1;
     assert(found); key(DU_KEY_ESC);
     k=named("Network Neighborhood"); g19_context(k,"Rename"); strcpy(d.sh.icon_edit,"Our network"); key(DU_KEY_ENTER);
-    assert(!strcmp(d.sh.icons[k].argument,"--panel=network"));
-    g19_context(k,"Open"); assert(!strcmp(program,"control") && !strcmp(launched,"--panel=network"));
+    assert(!strcmp(d.sh.icons[k].argument,"browse:"));   /* fx-bc-nw2: the network browser */
+    g19_context(k,"Open"); assert(!strcmp(program,"netshare") && !strcmp(launched,"browse:"));
     bytes=cfg_format(&d.sh.cfg,text,sizeof(text)); assert(bytes);
     cfg_defaults(&parsed); assert(!cfg_parse(&parsed,text,bytes)); d.sh.cfg=parsed; desk_folder_changed(&d);
     assert(!strcmp(d.sh.icons[0].label,"Workstation") && !strcmp(d.sh.icons[1].label,"My work") && named("Our network")>=3);

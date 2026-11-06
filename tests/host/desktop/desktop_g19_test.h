@@ -44,7 +44,8 @@ static void g19_cases(void)
 {
     close_message(); d.focus=-1;
     strcpy(d.programs[4].name,"control"); strcpy(d.programs[4].path,"/Programs/control");
-    strcpy(d.programs[5].name,"netsurf"); strcpy(d.programs[5].path,"/Programs/netsurf"); d.program_count=6;
+    strcpy(d.programs[5].name,"netsurf"); strcpy(d.programs[5].path,"/Programs/netsurf");
+    strcpy(d.programs[6].name,"netshare"); strcpy(d.programs[6].path,"/Programs/netshare"); d.program_count=7;   /* fx-bc-nw2 */
     command(DF_SHORTCUT,-1); assert(d.sh.folder->wizard==1); capture("g19-shortcut-target");
     du_clipboard_set("/Documents"); key(DU_KEY_LCTRL); /* press/release alone leaves no modifier */
     desk_shell_key(&d,DU_KEY_LCTRL,1); key(0x2f); desk_shell_key(&d,DU_KEY_LCTRL,0);
@@ -143,7 +144,7 @@ static void g19_cases(void)
     g19_context(2,"Properties"); assert(!strcmp(program,"files") && !strcmp(launched,"recycle:properties"));
     int network=named("Network Neighborhood"); assert(network>=3);
     g19_context(network,"Properties"); assert(!strcmp(program,"control") && !strcmp(launched,"--panel=network"));
-    g19_context(network,"Open"); assert(!strcmp(program,"control"));
+    g19_context(network,"Open"); assert(!strcmp(program,"netshare"));   /* fx-bc-nw2 */
     /* Hide and show from the actual background menu, with a persisted flag. */
     for (unsigned visible=0;visible<2;visible++) {
         desk_menu_open(&d,SH_MENU_DESKTOP,500,200); int row=-1;

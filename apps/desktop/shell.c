@@ -482,8 +482,10 @@ static void separator(struct sh_menu *m) { item(m, "", NULL, SH_ACT_NONE, 0, SH_
 /* Only projected Desktop entries may receive filesystem operations. */
 static int network_icon(const struct desktop *d, int index)
 {
-    return index>=0 && index<d->sh.icon_count && !strcmp(d->sh.icons[index].program,"control") &&
-           !strcmp(d->sh.icons[index].argument,"--panel=network");
+    /* fx-bc-nw2: Network Neighborhood opens the browser (netshare browse:);
+     * its Properties still open the Network control panel. */
+    return index>=0 && index<d->sh.icon_count && !strcmp(d->sh.icons[index].program,"netshare") &&
+           !strcmp(d->sh.icons[index].argument,"browse:");
 }
 static int icon_is_entry(const struct desktop *d, int index)
 {
