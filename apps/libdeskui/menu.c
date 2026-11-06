@@ -82,7 +82,7 @@ static void check(struct du_canvas *c, int x, int y, uint32_t ink, int radio)
         if (rows[r] & (1u << (6 - col))) du_fill(c, (struct du_rect){x + col, y + r, 1, 1}, ink);
 }
 
-static void draw_dropdown(struct du_ui *u, const struct du_menu_item *items, unsigned n, struct du_rect box)
+static void draw_dropdown(struct du_ui *u, const struct du_menu_item *items, unsigned n, struct du_rect box, int selected)
 {
     struct du_canvas *c = &u->canvas;
     int labels, accel = accel_width(items, n, &labels), platinum = desk_theme->control_style == DESK_CONTROLS_PLATINUM;
@@ -101,7 +101,7 @@ static void draw_dropdown(struct du_ui *u, const struct du_menu_item *items, uns
             du_hline(c, box.x + 4, y + 3, box.w - 8, DU_SHADOW); du_hline(c, box.x + 4, y + 4, box.w - 8, DU_HILITE);
             y += h; continue;
         }
-        int sel = (int)i == u->menu_item, disabled = (it->flags & DU_ITEM_DISABLED) != 0;
+        int sel = (int)i == selected, disabled = (it->flags & DU_ITEM_DISABLED) != 0;
         uint32_t ink = sel ? DU_SELECT_INK : desk_appearance_active ? desk_appearance.item[AP_MENU].text : DU_INK;
         if (sel) {
             struct du_rect hl = {box.x + (platinum ? 1 : 3), y, box.w - (platinum ? 2 : 6), h};
@@ -125,6 +125,14 @@ static void draw_dropdown(struct du_ui *u, const struct du_menu_item *items, uns
         }
         if (it->flags & (DU_ITEM_CHECKED | DU_ITEM_RADIO) && it->flags & DU_ITEM_CHECKED)
             check(c, box.x + 9, ty + 1, ink, (it->flags & DU_ITEM_RADIO) != 0);
+        if (it->flags & DU_ITEM_SUBMENU) {
+            /* The cascade arrow: a 4x7 right-pointing triangle near the edge. */
+            uint32_t arrow = disabled && !sel ? DU_GRAY : ink;
+            int ax0 = box.x + box.w - 13, ay0 = y + (h - 7) / 2;
+            if (disabled && !sel && !platinum)
+                for (int r = 0; r < 7; r++) du_fill(c, (struct du_rect){ax0 + 1, ay0 + r + 1, r < 4 ? r + 1 : 7 - r, 1}, DU_HILITE);
+            for (int r = 0; r < 7; r++) du_fill(c, (struct du_rect){ax0, ay0 + r, r < 4 ? r + 1 : 7 - r, 1}, arrow);
+        }
         (void)accel;
         y += h;
     }
@@ -140,6 +148,39 @@ static const struct du_menu_item *open_items(const struct du_ui *u, unsigned *n,
     }
     *n = 0; return NULL;
 }
+
+static int item_top(const struct du_menu_item *items, unsigned index, struct du_rect box)
+{
+    int at = box.y + 3;
+    for (unsigned i = 0; i < index; i++) at += item_h(&items[i]);
+    return at;
+}
+
+/* fx-bc-fm1: menu levels. Level 0 is the drop-down or popup, level k the
+ * cascade k-1. Each child opens beside its parent item, or on the left when
+ * it would leave the window (Windows cascades the same way). */
+static const struct du_menu_item *level_items(const struct du_ui *u, unsigned level, unsigned *n, struct du_rect *box)
+{
+    unsigned count; struct du_rect parent;
+    const struct du_menu_item *items = open_items(u, &count, &parent);
+    if (!items) { *n = 0; return NULL; }
+    for (unsigned k = 0; k < level; k++) {
+        if (k >= u->cascades) { *n = 0; return NULL; }
+        const struct du_cascade *c = &u->cascade[k];
+        if (c->parent < 0 || (unsigned)c->parent >= count) { *n = 0; return NULL; }
+        struct du_rect size = du_menu_box(u, c->items, c->count, 0, 0);
+        int x = parent.x + parent.w - 3, y = item_top(items, (unsigned)c->parent, parent) - 3;
+        if (x + size.w > u->canvas.width && parent.x - size.w + 3 >= 0) x = parent.x - size.w + 3;
+        parent = du_menu_box(u, c->items, c->count, x, y);
+        items = c->items; count = c->count;
+    }
+    *n = count; *box = parent; return items;
+}
+struct du_rect du_menu_level_box(const struct du_ui *u, unsigned level)
+{ unsigned n; struct du_rect box = {0, 0, 0, 0}; return level_items(u, level, &n, &box) ? box : (struct du_rect){0, 0, 0, 0}; }
+static int level_item(const struct du_ui *u, unsigned level) { return level ? u->cascade[level - 1].item : u->menu_item; }
+static void set_level_item(struct du_ui *u, unsigned level, int item)
+{ if (level) u->cascade[level - 1].item = item; else u->menu_item = item; }
 
 void du_draw_menus(struct du_ui *u)
 {
@@ -167,7 +208,11 @@ void du_draw_menus(struct du_ui *u)
             int shown=(int)((u->now-u->menu_opened)/20000000ull+1)*box.h/6;
             c->clip=du_intersection(c->clip,(struct du_rect){box.x,box.y,box.w,shown});
         }
-        draw_dropdown(u, items, n, box); c->clip=saved;
+        draw_dropdown(u, items, n, box, u->menu_item); c->clip=saved;
+        for (unsigned k = 1; k <= u->cascades; k++) {
+            const struct du_menu_item *child = level_items(u, k, &n, &box);
+            if (child) draw_dropdown(u, child, n, box, level_item(u, k));
+        }
     }
     desk_theme=saved;
 }
@@ -175,14 +220,78 @@ void du_draw_menus(struct du_ui *u)
 static void menu_damage(struct du_ui *u)
 {
     unsigned count; struct du_rect box;
-    if (open_items(u,&count,&box)) { box.x-=3; box.y-=2; box.w+=8; box.h+=8; du_invalidate(u,box); }
+    for (unsigned k = 0; k <= u->cascades; k++)
+        if (level_items(u, k, &count, &box)) { box.x-=3; box.y-=2; box.w+=8; box.h+=8; du_invalidate(u,box); }
     if (u->menu>=0) du_invalidate(u,du_menu_title(u,(unsigned)u->menu));
+}
+
+/* Closes cascades from level `level` (1 = the first cascade) down. */
+static void cascades_close(struct du_ui *u, unsigned level)
+{
+    if (!level) level = 1;
+    if (u->cascades < level) return;
+    menu_damage(u);
+    for (unsigned k = level - 1; k < u->cascades; k++) u->cascade[k] = (struct du_cascade){NULL, 0, -1, -1};
+    u->cascades = level - 1;
+}
+static void sub_close(struct du_ui *u) { cascades_close(u, 1); }
+
+static int first_item(const struct du_menu_item *items, unsigned n)
+{
+    for (unsigned i = 0; i < n; i++)
+        if (!(items[i].flags & DU_ITEM_SEPARATOR)) return (int)i;
+    return -1;
+}
+
+/* Opens the child of item index of menu level `level`; zero when it is not a
+ * cascade. */
+static int sub_open(struct du_ui *u, unsigned level, const struct du_menu_item *items, int index, int keyboard)
+{
+    if (index < 0) return 0;
+    const struct du_menu_item *it = &items[index];
+    if (!(it->flags & DU_ITEM_SUBMENU) || (it->flags & DU_ITEM_SEPARATOR)) return 0;
+    if (it->flags & DU_ITEM_DISABLED) return 1;
+    if (u->cascades > level && u->cascade[level].parent == index) {
+        struct du_cascade *c = &u->cascade[level];
+        cascades_close(u, level + 2);
+        if (keyboard && c->item < 0) { c->item = first_item(c->items, c->count); menu_damage(u); }
+        return 1;
+    }
+    cascades_close(u, level + 1);
+    if (level >= DU_SUBMENU_DEPTH) return 1;
+    unsigned count = 0;
+    const struct du_menu_item *child = u->submenu ? u->submenu(u, it->id, level, &count, u->submenu_ctx) : NULL;
+    if (!child || !count) return 1;
+    if (u->sound) u->sound(u->sound_ctx,SOUND_MENU_OPEN);
+    u->cascade[level] = (struct du_cascade){child, count, index, keyboard ? first_item(child, count) : -1};
+    u->cascades = level + 1;
+    menu_damage(u);
+    return 1;
+}
+
+void du_submenu_reload(struct du_ui *u, unsigned level)
+{
+    if (level >= u->cascades || !u->submenu) return;
+    unsigned n; struct du_rect box;
+    const struct du_menu_item *parent = level_items(u, level, &n, &box);
+    struct du_cascade *c = &u->cascade[level];
+    if (!parent || c->parent < 0 || (unsigned)c->parent >= n) return;
+    menu_damage(u);
+    cascades_close(u, level + 2);
+    unsigned count = 0;
+    const struct du_menu_item *child = u->submenu(u, parent[c->parent].id, level, &count, u->submenu_ctx);
+    if (!child || !count) { cascades_close(u, level + 1); return; }
+    int item = c->item;
+    if (item >= (int)count || (item >= 0 && (child[item].flags & DU_ITEM_SEPARATOR))) item = u->menu_keyboard ? first_item(child, count) : -1;
+    c->items = child; c->count = count; c->item = item;
+    menu_damage(u);
 }
 
 void du_menu_open(struct du_ui *u, int menu, int keyboard)
 {
     if (menu < 0 || (unsigned)menu >= u->menu_count) return;
     if (u->sound) u->sound(u->sound_ctx,SOUND_MENU_OPEN);
+    sub_close(u);
     menu_damage(u);
     u->menu_opened=desk_appearance_active && (desk_appearance.effects&AP_MENU_ANIMATION) ? u->now : 0;
     u->menu_animation_step=0;
@@ -195,6 +304,7 @@ void du_menu_open(struct du_ui *u, int menu, int keyboard)
 
 void du_menu_close(struct du_ui *u)
 {
+    sub_close(u);
     menu_damage(u);
     u->menu = -1; u->popup = NULL; u->popup_count = 0; u->menu_item = -1; u->menu_track = 0;
 }
@@ -202,6 +312,7 @@ void du_menu_close(struct du_ui *u)
 void du_popup(struct du_ui *u, const struct du_menu_item *items, unsigned n, int x, int y, int owner)
 {
     if (u->sound) u->sound(u->sound_ctx,SOUND_MENU_OPEN);
+    sub_close(u);
     menu_damage(u);
     u->menu_opened=desk_appearance_active && (desk_appearance.effects&AP_MENU_ANIMATION) ? u->now : 0;
     u->menu_animation_step=0;
@@ -209,11 +320,12 @@ void du_popup(struct du_ui *u, const struct du_menu_item *items, unsigned n, int
     u->popup_owner = owner; u->menu_item = -1; u->menu_track = 0; menu_damage(u);
 }
 
-static void activate(struct du_ui *u, const struct du_menu_item *items, int index)
+static void activate(struct du_ui *u, unsigned level, const struct du_menu_item *items, int index)
 {
     if (index < 0) return;
     const struct du_menu_item *it = &items[index];
     if (it->flags & (DU_ITEM_DISABLED | DU_ITEM_SEPARATOR)) return;
+    if (sub_open(u, level, items, index, u->menu_keyboard)) return;
     if (u->sound) u->sound(u->sound_ctx,SOUND_MENU_SELECT);
     int id = it->id, owner = u->popup ? u->popup_owner : -1;
     int text = items == u->text_menu;
@@ -228,13 +340,23 @@ static int title_at(const struct du_ui *u, int x, int y)
     return -1;
 }
 
+/* The deepest open level under (x, y), or -1. */
+static int level_at(const struct du_ui *u, int x, int y, const struct du_menu_item **items, unsigned *n, struct du_rect *box)
+{
+    for (int k = (int)u->cascades; k >= 0; k--) {
+        const struct du_menu_item *it = level_items(u, (unsigned)k, n, box);
+        if (it && du_contains(*box, x, y)) { *items = it; return k; }
+    }
+    return -1;
+}
+
 int du_menu_press(struct du_ui *u, int button)
 {
     unsigned n; struct du_rect box;
-    const struct du_menu_item *items = open_items(u, &n, &box);
+    const struct du_menu_item *items = open_items(u, &n, &box), *hit;
     int title = title_at(u, u->mouse_x, u->mouse_y);
     if (items) {
-        if (du_contains(box, u->mouse_x, u->mouse_y)) { u->menu_track = 1; return 1; }
+        if (level_at(u, u->mouse_x, u->mouse_y, &hit, &n, &box) >= 0) { u->menu_track = 1; return 1; }
         if (!u->popup && title >= 0 && button == 1) {
             if (title == u->menu) du_menu_close(u); else du_menu_open(u, title, 0);
             return 1;
@@ -255,8 +377,8 @@ int du_menu_release(struct du_ui *u, int button)
     unsigned n; struct du_rect box;
     const struct du_menu_item *items = open_items(u, &n, &box);
     if (!items) return 0;
-    if (u->menu_track && du_contains(box, u->mouse_x, u->mouse_y))
-        activate(u, items, du_menu_item_at(items, n, box, u->mouse_y));
+    int level = u->menu_track ? level_at(u, u->mouse_x, u->mouse_y, &items, &n, &box) : -1;
+    if (level >= 0) activate(u, (unsigned)level, items, du_menu_item_at(items, n, box, u->mouse_y));
     return 1;
 }
 
@@ -267,9 +389,23 @@ void du_menu_motion(struct du_ui *u)
     if (!items) return;
     int title = title_at(u, u->mouse_x, u->mouse_y);
     if (!u->popup && title >= 0 && title != u->menu) { du_menu_open(u, title, 0); return; }
-    int item = du_contains(box, u->mouse_x, u->mouse_y) ? du_menu_item_at(items, n, box, u->mouse_y) : -1;
-    if (item >= 0) u->menu_track = 1;
-    if (item != u->menu_item && (item >= 0 || !u->menu_keyboard)) { u->menu_item = item; menu_damage(u); }
+    int level = level_at(u, u->mouse_x, u->mouse_y, &items, &n, &box);
+    if (level < 0) {
+        /* Outside every level: a mouse highlight of the deepest level clears. */
+        unsigned deepest = u->cascades;
+        if (!u->menu_keyboard && level_item(u, deepest) >= 0) { set_level_item(u, deepest, -1); menu_damage(u); }
+        return;
+    }
+    int item = du_menu_item_at(items, n, box, u->mouse_y);
+    u->menu_track = 1;
+    /* The parent chain stays highlighted while the pointer is in a child. */
+    for (unsigned k = 0; k < (unsigned)level; k++)
+        if (level_item(u, k) != u->cascade[k].parent) { set_level_item(u, k, u->cascade[k].parent); menu_damage(u); }
+    if (item != level_item(u, (unsigned)level) && (item >= 0 || !u->menu_keyboard)) {
+        set_level_item(u, (unsigned)level, item); menu_damage(u);
+        if (item >= 0 && u->cascades > (unsigned)level && item != u->cascade[level].parent) cascades_close(u, (unsigned)level + 1);
+        if (item >= 0) sub_open(u, (unsigned)level, items, item, 0);
+    }
 }
 
 int du_menu_key(struct du_ui *u, unsigned code)
@@ -278,36 +414,60 @@ int du_menu_key(struct du_ui *u, unsigned code)
     const struct du_menu_item *items = open_items(u, &n, &box);
     if (!items) return 0;
     u->menu_keyboard = 1;
+    /* Keys act on the deepest open level. */
+    unsigned level = u->cascades;
+    items = level_items(u, level, &n, &box);
+    int current = level_item(u, level);
+    if (level && (code == DU_KEY_ESC || code == DU_KEY_LEFT)) { cascades_close(u, level); return 1; }
     if (code == DU_KEY_ESC || code == DU_KEY_F10) { du_menu_close(u); return 1; }
     if ((code == DU_KEY_UP || code == DU_KEY_DOWN) && n) {
-        int i = u->menu_item;
+        int i = current;
         for (unsigned k = 0; k < n; k++) {
             i = code == DU_KEY_UP ? (i <= 0 ? (int)n - 1 : i - 1) : (i + 1) % (int)n;
             if (!(items[i].flags & DU_ITEM_SEPARATOR)) break;
         }
-        u->menu_item = i; menu_damage(u); return 1;
+        set_level_item(u, level, i); menu_damage(u); return 1;
+    }
+    if (code == DU_KEY_RIGHT && current >= 0 && (unsigned)current < n &&
+        (items[current].flags & DU_ITEM_SUBMENU) && sub_open(u, level, items, current, 1)) return 1;
+    if (code == DU_KEY_RIGHT && level) {
+        if (!u->popup && u->menu_count) du_menu_open(u, (u->menu + 1) % (int)u->menu_count, 1);
+        return 1;
     }
     if ((code == DU_KEY_LEFT || code == DU_KEY_RIGHT) && !u->popup && u->menu_count) {
         int m = (u->menu + (code == DU_KEY_LEFT ? (int)u->menu_count - 1 : 1)) % (int)u->menu_count;
         du_menu_open(u, m, 1); return 1;
     }
-    if (code == DU_KEY_ENTER || code == DU_KEY_SPACE) { activate(u, items, u->menu_item); return 1; }
+    if (code == DU_KEY_ENTER || code == DU_KEY_SPACE) { activate(u, level, items, current); return 1; }
     unsigned saved = u->modifiers; u->modifiers &= ~DU_ALT;
     unsigned ch = fold(du_key_char(u, code)); u->modifiers = saved;
     if (ch) for (unsigned i = 0; i < n; i++)
-        if (!(items[i].flags & DU_ITEM_SEPARATOR) && mnemonic(items[i].label) == ch) { activate(u, items, (int)i); return 1; }
+        if (!(items[i].flags & DU_ITEM_SEPARATOR) && mnemonic(items[i].label) == ch) { activate(u, level, items, (int)i); return 1; }
     return 1;
 }
 
-int du_menu_accelerator(struct du_ui *u, unsigned code)
+static int accelerator_in(struct du_ui *u, const struct du_menu_item *items, unsigned n, unsigned code, unsigned depth)
 {
-    for (unsigned m = 0; m < u->menu_count; m++) for (unsigned i = 0; i < u->menus[m].count; i++) {
-        const struct du_menu_item *it = &u->menus[m].items[i];
+    for (unsigned i = 0; i < n; i++) {
+        const struct du_menu_item *it = &items[i];
+        if ((it->flags & DU_ITEM_SUBMENU) && !(it->flags & (DU_ITEM_DISABLED | DU_ITEM_SEPARATOR))) {
+            /* Probe only: providers answer without I/O or touching a shown list. */
+            unsigned count = 0;
+            const struct du_menu_item *child = depth < DU_SUBMENU_DEPTH && u->submenu ? u->submenu(u, it->id, DU_SUBMENU_PROBE, &count, u->submenu_ctx) : NULL;
+            if (child && accelerator_in(u, child, count, code, depth + 1)) return 1;
+            continue;
+        }
         if (it->key == code && it->modifiers == u->modifiers && !(it->flags & (DU_ITEM_DISABLED | DU_ITEM_SEPARATOR))) {
             du_emit(u, (struct du_event){.type = DU_EV_ACTIVATE, .id = it->id, .index = -1, .keyboard = 1});
             return 1;
         }
     }
+    return 0;
+}
+
+int du_menu_accelerator(struct du_ui *u, unsigned code)
+{
+    for (unsigned m = 0; m < u->menu_count; m++) if (accelerator_in(u, u->menus[m].items, u->menus[m].count, code, 0)) return 1;
     return 0;
 }
 

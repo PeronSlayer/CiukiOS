@@ -13,7 +13,29 @@
 #define FILES_PLACES 12
 #define FILES_TREE 256
 #define FILES_CACHE FILES_TREE
-#define FILES_FAVORITES 24
+#define FILES_FAVORITES 24   /* top-level Favorites menu entries; more: "More Favorites..." */
+#define FILES_BAR_ROWS 256  /* Explorer Bar rows (Favorites or History); more: a "More..." row */
+/* fx-bc-fm1 round 2: Favorites subfolders are listed on demand by the scan
+ * worker (cascades at every depth, the Favorites bar, the Links toolbar). */
+#define FILES_FAVDIRS 24        /* cached subfolder listings */
+#define FILES_FAVDIR_MAX 256    /* entries kept per listing; more: "More..." opens the folder */
+#define FILES_FAV_SLOTS (DU_SUBMENU_DEPTH+1)   /* 0: a Links popup, k+1: cascade level k */
+#define FILES_LINKS 12          /* Links toolbar buttons; the rest go to the >> menu */
+#define FILES_BAR_OPEN 32       /* expanded Favorites bar folders */
+struct files_favent { char *name, *label; uint8_t dir; };
+struct files_favdir {
+    char path[FM_PATH];
+    struct files_favent *v; unsigned count;
+    unsigned used;                 /* LRU clock */
+    int error;
+    uint8_t loaded, truncated, requested;
+};
+struct files_barref { int16_t dir; uint16_t index; uint8_t kind, group; };
+struct files_organize;
+/* fx-bc-fm1: network drive commands for the Map/Disconnect toolbar buttons
+ * and Tools menu. files_app.network_command is NULL until the SMB client
+ * (lane nw1) installs it; the commands are disabled meanwhile. */
+enum { FILES_NET_MAP = 1, FILES_NET_DISCONNECT, FILES_NET_FIND_COMPUTER };
 
 struct files_row { char label[80], size[32], type[40], modified[24], attributes[8], location[FM_PATH]; };
 /* G2: the Recycle Bin view's extra columns. */
@@ -50,7 +72,30 @@ struct files_app {
     char favorite_paths[FILES_FAVORITES][FM_PATH], favorite_labels[FILES_FAVORITES][FM_NAME];
     char pending_favorite[FM_PATH]; /* Stable link identity while a folder loads. */
     unsigned favorite_count;
-    struct du_menu_item favorite_items[FILES_FAVORITES+5];
+    uint8_t favorite_folder[FILES_FAVORITES];
+    uint8_t favorite_more;         /* the root held more than FILES_FAVORITES entries */
+    struct du_menu_item favorite_items[FILES_FAVORITES+6];
+    /* fx-bc-fm1 round 2: on-demand subfolder listings and the lists shown from
+     * them: fav_slot_dir[s] is the favdirs index shown at slot s. */
+    struct files_favdir *favdirs[FILES_FAVDIRS];
+    unsigned favdir_clock, favorites_pending;
+    int favdir_quiet;              /* reloading a cascade: no new request */
+    int fav_slot_dir[FILES_FAV_SLOTS];
+    unsigned fav_slot_first[FILES_FAV_SLOTS];
+    struct du_menu_item *fav_slot_items[FILES_FAV_SLOTS];
+    char favorite_name[FM_NAME];   /* Add Favorite: the name typed in the dialog */
+    char favorite_in[FM_PATH];     /* Add Favorite: "Create in" folder (empty: Favorites) */
+    struct files_organize *organize;
+    /* fx-bc-fm1 menus: View > Toolbars and Explorer Bar, Tools and Tools > Find. */
+    struct du_menu_item toolbars_items[5], bar_menu_items[6], tools_items[7], find_sub_items[3];
+    /* Explorer Bar rows (heap, FILES_BAR_ROWS) and what each row shows. */
+    struct du_item *bar_rows; struct files_barref *bar_refs; unsigned bar_count;
+    char (*bar_open)[FM_PATH]; unsigned bar_open_count;   /* expanded Favorites bar folders */
+    uint32_t history_open, history_sites; int history_init;   /* expanded History day/site groups */
+    /* Links toolbar (View > Toolbars > Links): buttons over Favorites\Links. */
+    unsigned link_count, link_shown;
+    int undo_verb;   /* newest Undo level: FM_COPY, FM_MOVE, FM_DELETE or 3 for Rename */
+    int (*network_command)(struct files_app *, int command);
     struct fm_navigation navigation;
     struct fm_completions completions;
     struct du_item address_items[FM_ADDRESSES];
@@ -85,7 +130,7 @@ struct files_app {
     int width, height, split, test, stage, rename_index, rename_new, job_active, close_pending, context_folder, tree_dirty;
     char note[160], rename_original[FM_NAME];
     char system_labels[2][64], system_menu_labels[2][128];
-    struct du_menu menus[6], find_menus[5];
+    struct du_menu menus[7], find_menus[5];
     struct du_menu_item find_items[2];
     struct fm_search_query find_edit;
     int find_page, find_initial, find_again, find_running;

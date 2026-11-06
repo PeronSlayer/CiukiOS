@@ -123,6 +123,94 @@ static void partial_and_concurrent_undo_tests(void)
     free(a);free(b);free(inverse);fake_assert_clean();
     puts("PASS fx-os-fileops Undo: skipped/partial/kept roots, overlapping writers and inverse execution, conflicting originals");
 }
+/* fx-bc-fm1 FM-17: Explorer's multi-level Undo (Microsoft KB Q171296: the
+ * last 10 operations, newest first), named after the operation it reverses. */
+static void undo_level(struct fm_job *j)
+{ fm_job_destroy(j); int e=fm_undo_start(j,&fake_vfs); if(e)fprintf(stderr,"undo level start=%d\n",e); assert(!e); finish(j); fm_job_destroy(j); }
+static void top(unsigned levels,unsigned kind,unsigned flags)
+{
+    struct fm_undo_log log; int e=fm_undo_load(&fake_vfs,&log);
+    if (!levels) { assert(e==-ENOENT); return; }
+    assert(!e); if (log.levels!=levels || log.kind!=kind || log.flags!=flags) fprintf(stderr,"levels=%u kind=%u flags=%u\n",log.levels,log.kind,log.flags);
+    assert(log.levels==levels && log.kind==kind && log.flags==flags); fm_undo_free(&log);
+}
+static void copy_recorded(struct fm_job *j,char *source,const char *destination)
+{ char *paths[]={source}; assert(!fm_job_start(j,&fake_vfs,FM_COPY,paths,1,destination)); j->record_undo=1; finish(j); fm_job_destroy(j); }
+static void multilevel_undo_tests(void)
+{
+    baseline(); struct fm_model *m=calloc(1,sizeof(*m)); struct fm_job *j=calloc(1,sizeof(*j)); assert(m && j);
+    fm_init(m,&fake_vfs); assert(!fm_navigate(m,"/work")); assert(fm_select_name(m,"a.txt",0)>=0);
+    /* Rename, copy, move and recycled delete, then undone newest first. */
+    assert(!fm_rename_undo(m,m->active,"r.txt")); top(1,FM_MOVE,FM_UNDO_RENAME);
+    copy_recorded(j,"/work/r.txt","/dest"); top(2,FM_COPY,0);
+    char *b[]={"/work/b.txt"}; assert(!fm_job_start(j,&fake_vfs,FM_MOVE,b,1,"/dest")); j->record_undo=1; finish(j); fm_job_destroy(j);
+    top(3,FM_MOVE,0);
+    struct rb_policy policy; rb_policy_default(&policy); char *copied[]={"/dest/r.txt"};
+    assert(!rb_delete_job(j,&fake_vfs,copied,1,&policy,0,0)); j->record_undo=1; finish(j); fm_job_destroy(j);
+    top(4,FM_DELETE,0); assert(fake_lookup("/dest/r.txt")<0);
+    undo_level(j); assert(fake_lookup("/dest/r.txt")>=0); top(3,FM_MOVE,0);
+    undo_level(j); assert(fake_lookup("/work/b.txt")>=0 && fake_lookup("/dest/b.txt")<0); top(2,FM_COPY,0);
+    undo_level(j); assert(fake_lookup("/dest/r.txt")<0 && fake_lookup("/work/r.txt")>=0); top(1,FM_MOVE,FM_UNDO_RENAME);
+    undo_level(j); assert(fake_lookup("/work/a.txt")>=0 && fake_lookup("/work/r.txt")<0);
+    top(0,0,0); assert(fake_lookup(FM_UNDO_FILE)<0 && fm_undo_start(j,&fake_vfs)==-ENOENT);
+    /* Eleven operations keep the newest ten; the first stays done. */
+    char folder[32];
+    for (unsigned i=0;i<11;i++) { snprintf(folder,sizeof(folder),"/d%u",i); fake_create(folder,FM_DIR); copy_recorded(j,"/work/b.txt",folder); }
+    top(10,FM_COPY,0);
+    for (unsigned i=10;i>0;i--) {
+        undo_level(j); snprintf(folder,sizeof(folder),"/d%u/b.txt",i); assert(fake_lookup(folder)<0);
+        snprintf(folder,sizeof(folder),"/d%u/b.txt",i-1); assert(fake_lookup(folder)>=0);
+    }
+    assert(fm_undo_start(j,&fake_vfs)==-ENOENT && fake_lookup("/d0/b.txt")>=0);
+    /* A changed newest level is refused once and dropped; the earlier one still undoes. */
+    fake_create("/s1",FM_DIR); fake_create("/s2",FM_DIR);
+    copy_recorded(j,"/work/b.txt","/s1"); copy_recorded(j,"/work/b.txt","/s2"); top(2,FM_COPY,0);
+    fake_nodes[fake_lookup("/s2/b.txt")].data[0]^=1;
+    assert(fm_undo_start(j,&fake_vfs)==-EBUSY && fake_lookup("/s2/b.txt")>=0); top(1,FM_COPY,0);
+    undo_level(j); assert(fake_lookup("/s1/b.txt")<0 && fake_lookup("/s2/b.txt")>=0); top(0,0,0);
+    /* Copies answered "No" change nothing and keep the history ... */
+    copy_recorded(j,"/work/b.txt","/s1"); top(1,FM_COPY,0);
+    assert(!fm_job_start(j,&fake_vfs,FM_COPY,b,1,"/s1")); j->record_undo=1;
+    for (unsigned i=0;j->state==FM_RUNNING || j->state==FM_REPLACE;i++) { assert(i<30000); if (j->state==FM_REPLACE) fm_job_answer(j,FM_NO); else fm_job_step(j); }
+    assert(j->state==FM_DONE && j->skipped==1); fm_job_destroy(j); top(1,FM_COPY,0);
+    /* fx-bc-fm1 round 2: so does a folder copied or moved onto an existing
+     * folder whose merge prompt is answered "No" (it used to discard them). */
+    fake_create("/tree",FM_DIR); fake_file("/tree/in.txt",9,4); fake_create("/s1/tree",FM_DIR); fake_file("/s1/tree/in.txt",9,5);
+    unsigned char kept_byte=fake_nodes[fake_lookup("/s1/tree/in.txt")].data[0];
+    char *tree[]={"/tree"};
+    for (int kind=FM_COPY;kind<=FM_MOVE;kind++) {
+        assert(!fm_job_start(j,&fake_vfs,kind,tree,1,"/s1")); j->record_undo=1;
+        for (unsigned i=0;j->state==FM_RUNNING || j->state==FM_REPLACE;i++) {
+            assert(i<30000);
+            if (j->state==FM_REPLACE) { assert(j->prompt_dir && j->depth==1); fm_job_answer(j,FM_NO); } else fm_job_step(j);
+        }
+        assert(j->state==FM_DONE && j->skipped==1); fm_job_destroy(j); top(1,FM_COPY,0);
+        assert(fake_lookup("/tree/in.txt")>=0 && fake_nodes[fake_lookup("/s1/tree/in.txt")].data[0]==kept_byte);
+    }
+    /* A merge answered "Yes" with one item inside answered "No" did change the
+     * folder: it has no inverse and still discards the history. */
+    fake_file("/tree/new.txt",3,6); fake_create("/s3",FM_DIR); copy_recorded(j,"/work/a.txt","/s3"); top(2,FM_COPY,0);
+    assert(!fm_job_start(j,&fake_vfs,FM_COPY,tree,1,"/s1")); j->record_undo=1;
+    for (unsigned i=0;j->state==FM_RUNNING || j->state==FM_REPLACE;i++) {
+        assert(i<30000);
+        if (j->state==FM_REPLACE) fm_job_answer(j,j->depth==1?FM_YES:FM_NO); else fm_job_step(j);
+    }
+    assert(j->state==FM_DONE && j->skipped==1 && fake_lookup("/s1/tree/new.txt")>=0); fm_job_destroy(j); top(0,0,0);
+    fake_create("/s4",FM_DIR); copy_recorded(j,"/work/b.txt","/s4"); top(1,FM_COPY,0);
+    /* ... a replacement has no inverse and discards every earlier level. */
+    copy_recorded(j,"/work/a.txt","/s2"); top(2,FM_COPY,0);
+    copy_recorded(j,"/work/b.txt","/s1"); top(0,0,0); assert(fake_lookup("/s1/b.txt")>=0);
+    /* So does a permanent delete. */
+    copy_recorded(j,"/work/a.txt","/dest"); top(1,FM_COPY,0);
+    char *s2[]={"/s2/b.txt"}; assert(!rb_delete_job(j,&fake_vfs,s2,1,&policy,0,RB_PERMANENT)); j->record_undo=1; finish(j); fm_job_destroy(j);
+    top(0,0,0); assert(fake_lookup("/dest/a.txt")>=0);
+    /* A malformed or old-format journal is never replayed; the next operation replaces it. */
+    assert(!fm_write_new(&fake_vfs,FM_UNDO_FILE,"CIUKUNDO\0\0\0\0\0\0\0\0",16));
+    struct fm_undo_log bad; assert(fm_undo_load(&fake_vfs,&bad)==-EINVAL && fm_undo_start(j,&fake_vfs)==-EINVAL);
+    copy_recorded(j,"/work/b.txt","/s2"); top(1,FM_COPY,0); undo_level(j); top(0,0,0);
+    fm_destroy(m); free(m); free(j); fake_assert_clean();
+    puts("PASS fx-bc-fm1 multi-level Undo: rename/copy/move/delete newest first, 10 levels, stale level dropped, skips keep and replacements/permanent deletes discard history");
+}
 static uint32_t owner_self=41;
 static uint64_t owner_start=UINT64_C(0x123456789);
 static int owner_status;
@@ -557,4 +645,4 @@ static __attribute__((noinline)) void launch_tests(void)
 }
 int main(int argc,char **argv)
 {
-    recovery_tests(); setvbuf(stdout,NULL,_IONBF,0); assert(argc==2); undo_tests(); partial_and_concurrent_undo_tests(); abandoned_undo_tests(); link_tests(); association_tests(argv[1]); launch_tests(); run_resolver_tests(); fake_reset(); return 0; }
+    recovery_tests(); setvbuf(stdout,NULL,_IONBF,0); assert(argc==2); undo_tests(); multilevel_undo_tests(); partial_and_concurrent_undo_tests(); abandoned_undo_tests(); link_tests(); association_tests(argv[1]); launch_tests(); run_resolver_tests(); fake_reset(); return 0; }

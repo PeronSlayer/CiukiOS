@@ -58,76 +58,78 @@ HELP_TOOLKIT_FRAMES = {
 # FM-1: Small Icons in the View menu, the background context menu and its own frame.
 # Host frames inspected; the lead reviews these intentional changes at integration.
 # fx-integ18: reviewed band-details and replace-prompt with retained partial-batch Undo.
-FILES_FRAMES = {'files-about.xrgb': '9acdc53c21b9f454609fad85877f111a9bc39b5499b7a2e232dab045acd365ea',
- 'files-band-details.xrgb': '78b5cbdd7e411b1a6341a44c4dd8803c8517f699a653ff6004d776998a4ae01c',
- 'files-band-icons.xrgb': 'c3d37e64eaa293dc552486fbf2fca790c8bd72734d9aa9f547351ec00d9f32b8',
- 'files-band-list.xrgb': 'c9ffd29119724bd1f44aacc85383b27b8889b8b8d06f3117bb62086a0dab829a',
- 'files-c-drive.xrgb': '867b0d7965b0a0905681406e9537b17b42271c1d657add9286064146037ce6c5',
- 'files-computer.xrgb': 'ee7cf2b8621e3849c2f1890aa3569f147176c99cbc6dcebf5c182a9c243b409c',
- 'files-confirm-delete.xrgb': 'cc2fc1d5bfb6ce492e02a89c74d0bce2e7a99f592ea2814a3cc763ca19a107cc',
- 'files-context-background.xrgb': '35a574bfb9683ea6d0949e13c1506ae18f23f1d38c51446309cdca7edc29c8ef',
- 'files-context-item.xrgb': '20ed0a88a8d067645497a2cec735e1f765ed0fcb37abc495ef1524adbad4b02a',
- 'files-copy-progress.xrgb': '3d224286c28e9ffbfb1abe8bfbf1cd995ee978a631450f2390e84efa2f428d21',
- 'files-cp1-system.xrgb': 'c3f802e6234220f2e1147505512919339346452778459116d4a4898f325a5506',
- 'files-cp2-new-folder.xrgb': 'f58570398946778387f332711078d6adeb64e7e75c179811beeac89c69c0e42b',
- 'files-cp3-renamed.xrgb': '6aca02d527b9242c8ef4dd34447f637afbc5d209e2924724059b2cb8db573aaf',
- 'files-cp4-copied.xrgb': '27e65f8de1a72ccd3ce52c4acc4fa20250c0ca7e81f4765453810f660d0b4c4c',
- 'files-cp5-deleted.xrgb': '1f7f641c7754be1869034ce1556d192edf1050f5ed54ed6463c822914fe50112',
- 'files-drop-target.xrgb': '4c416cb879ebc8b7fb9af7afd784bfb6d5ae86b9369b8d88eb66a42341cc1e97',
- 'files-empty-cd-computer.xrgb': '02912499bfff02a64cd434af3d06a392c1be310219ccdc0236f231a751198b14',
- 'files-empty-cd-insert.xrgb': '8652123f977203ded162b19f820d8377a3ea0a17f03e22628f90e92f24c67005',
- 'files-help.xrgb': 'b2c24a6dd791cbe59f56d98f9d10fbdd293bbcfe442581804c1e778e2b71eb62',
- 'files-menu-file.xrgb': 'bbf3d9853bcc2e725e76dc112044b970a876b8c2a84455eb55aff2fd80b20b7d',
- 'files-menu-view.xrgb': '50310fa3c56e2599b0b540ac19af221944a9722bdeebcd1d55da87f285155cbd',
- 'files-multi-select.xrgb': '02a5de74b906a7845767f19cc59773f790bd319133ebfd8cca5a4600ae4d4fa7',
- 'files-programs-icons.xrgb': 'a4b9af66836a281b9481af6825aa5d2093e6a763c9d76ad6d2048911a4e58d49',
- 'files-properties.xrgb': 'a83ad8644d95cfea3ffe5105e1a107defb7e27df770cfb437c035d16d88da5fc',
- 'files-rename-error.xrgb': '2d50aeda6b63c7ba39ea9a4d66e410e254a7bcc544c70432690a512a9635bc50',
- 'files-replace-prompt.xrgb': 'ba88a4185dd17ef441b74f01c0725b1ef827685ab1e52a1151e2b9478f68fe0c',
- 'files-root-details.xrgb': 'b0868e3f5936fbf7a486fe043533c8cd9ebffdb0c55f3eaa2e9eff4d59161c4d',
- 'files-small-icons.xrgb': '0db82778531d5ba88bc710b35818d2ced1e3d33214385f999c04447c856d7d7d',
- 'files-sort-size-desc.xrgb': '10b74345617361dd73de4dfb8115e624ab08a04fe0eb47c43acb02778e9995be',
- 'files-system-details.xrgb': 'c0d9c238c0131070ae7cf05eab4e85674720e4bae21093a9c2e020f244aa71a0',
- 'files-system-icons.xrgb': '13cbbf364c589aaf54dd15872afc65a769bf512dd4cb8a8f160bbfbd0ddccaa5',
- 'files-thumbnails-band.xrgb': '15a49278ff2be0f1e87b5ca0fb8b87be9a1c9b64e0e4376e5ebca43e1cd0d3c9',
- 'files-thumbnails-pending.xrgb': '696730cef928682029f020caca3bab5135346167501af4c16e5d0cb3a1490eed',
- 'files-thumbnails-ready.xrgb': '224a4ba4a1c90d7b5169cdbdcfbd91a0133fd5848abfa974df04c96d95e5d8c0',
- 'files-tree.xrgb': 'ee392d7ba42ec27b1f31ea13515c8b426c8eb8f2427478fc99e05cd15cf12f20'}
+# fx-bc-fm1: every Files frame re-pinned after review for the Tools menu, the Windows 98 View/Edit order and named Undo.
+FILES_FRAMES = {'files-about.xrgb': 'ea5e4a113cc535de849163245cad0287bdf77ccccc6f9236eac0542e02f3d472',
+ 'files-band-details.xrgb': '9b7d65dd4704c1047bd3fefee3fae85af8313a0762efeaac8c5d4c8b98af05f3',
+ 'files-band-icons.xrgb': 'fc48b15dea19a7ab9629302ae5f821502695bc47c98ba90126bffab6ec456282',
+ 'files-band-list.xrgb': 'cca2faa9b2d4f9b909406229206dce40629ecc455504028ecf79fbfe3b9cde3b',
+ 'files-c-drive.xrgb': '5fab357c74170f3555b756d3f2f3f582c57ffc30c133767f4cfbbd12b671a8e6',
+ 'files-computer.xrgb': '45c1e1e8c0ee5cfde7f1dd7b1a7e10b2e032551dc680a53f1ba494bb758e0ecd',
+ 'files-confirm-delete.xrgb': 'c7b78cee347ce2fc291a31d5c41a1b4f4773d9f32fe182860c11a627387774f6',
+ 'files-context-background.xrgb': '8e1472e3be06334b561c77e3c311c1124d38ee794f1de8367266fd72d390fe34',
+ 'files-context-item.xrgb': '4283ad221a217762bccb505d629bc027299857099cb16d2c4fef5c1e573f59ab',
+ 'files-copy-progress.xrgb': '813f02fe89bab3d25c864f7da3ff9224defd97e502debd5fe04d97c196184d44',
+ 'files-cp1-system.xrgb': 'adae3ec3e11f03d0fd5b3496d1a2d77e517a5969ae70866f071151fde67c791e',
+ 'files-cp2-new-folder.xrgb': 'b0ce518d1edfe9d788c8b989660d22974a3c9a52b808f00195c3fdb8f045ea83',
+ 'files-cp3-renamed.xrgb': 'fb9e009e253f937b4e42824f910214f412aca7009ee3e4e8eb951b203f650143',
+ 'files-cp4-copied.xrgb': '3715a33aea31f96a3ed44256903895e5de38029ef84c9b73520e058495304643',
+ 'files-cp5-deleted.xrgb': '25bf3aad537d0b6abe6d4f9e590d82c017c7aa261a2dc733a74056e923e8d0a5',
+ 'files-drop-target.xrgb': '79d266283a52597b133e53a00e59194edc8cec2848a439ab0bc9004974ea9932',
+ 'files-empty-cd-computer.xrgb': '4b077ef62ac04e16b785561e91d7805418652677e920e90d749fa5ef9f33e61f',
+ 'files-empty-cd-insert.xrgb': '2e3a67f903af01e4839a4dac7dadb3f07a10db4fd30b27c67272bd7cd263a121',
+ 'files-help.xrgb': '3095d3fb13608fa285c97ff9479af6e5df2f46cdeb6ddc247203decb6e764607',
+ 'files-menu-file.xrgb': '0b679788c6be21aff494d1b4c9b4b75cfbb0c35d3f65c3a7655f71f6cb195a4b',
+ 'files-menu-view.xrgb': 'd45fdc1c33f3ba70f7aa109b5238553e002a411fdce6843a03659adda7f8d475',
+ 'files-multi-select.xrgb': '60c8f69d451b7615732a7c73463028ebbec023618e09e727e5289ebed5e695dc',
+ 'files-programs-icons.xrgb': '1fb8a8138841c35031f73c5cc287decf363d12a95df969189ae6510102823b59',
+ 'files-properties.xrgb': '635af3697169e05747d44d17e04f0914b8739931408c9f39ee51a8e634fc1c93',
+ 'files-rename-error.xrgb': 'b447d39bed9a6a3b4e97055c645f2409ed15facaa28c90fa0bf2ef20725aa5f0',
+ 'files-replace-prompt.xrgb': '21bf262f6890c98cee9a3ebeec73bc4d9756f81eee90031632f8867f95e0aaf2',
+ 'files-root-details.xrgb': 'ed32fe3f20d4ffcb012e4f19d5da41d6639d43a559bfdc0500bfebd5895c90c3',
+ 'files-small-icons.xrgb': '2ae6f3f49120f5d2a158aa45bfaa1b6146e5ab9c49b23e593867eeabe5f68cad',
+ 'files-sort-size-desc.xrgb': '80ae7328270fd2b0129b0910c82e08ce2209d2d0f67434c5b2d1538da311f071',
+ 'files-system-details.xrgb': '164bd56916a1f9eb866f5a8046220e18098e56c3ea93850e393468b9f1f311c2',
+ 'files-system-icons.xrgb': '228c0892fffbe815abb4119a783b07e12e82eb0964b4cc9c6e6cac1b6fa30c4e',
+ 'files-thumbnails-band.xrgb': 'ba371a11afd0c14454e42bad837776cde3ee6f71ea18b4aa959aeaf6efa7b9ca',
+ 'files-thumbnails-pending.xrgb': 'bd0cd4b730908006eba34d8c999d0ee6430d3b828b5db394e967a5929ff10b72',
+ 'files-thumbnails-ready.xrgb': '6a58370aac51bff58513015e82be025628773a73b2d2174d34592ce6940c3840',
+ 'files-tree.xrgb': '6bf48da333e60845a46e6fe0cc314ac4d7c1fb62c1837ebdda7708768eebf648'}
 
 # Shared marker for frames awaiting visual review.
 PIN = "PIN-FROM-FIRST-RUN"
 
 # fx-os-filesnav: reviewed Files, navigation and property frames include Favorites.
+# fx-bc-fm1: re-pinned after review (Tools menu in the bar; surface-favorites now opens the Favorites menu).
 # G6: reviewed property sheets, drive pie/counting, Version and Attributes;
 # fx-dosfull: a DOS program's Screen page (Usage); fx-pif: its button to the other PIF pages
 # (reviewed 2026-10-29: the button sits below the Usage group, inside the page).
-G6_FRAMES = {'g6-attributes.xrgb': '26ea6f48b1c307fee4edcb065c9d811762d0ad6c3cd4132e7bc55f8a6478c94e',
- 'g6-counting.xrgb': '26bd897cb5cb75cb15a7410f8f82cbfac6c766a78aa0c5c0305f177e715b2428',
- 'g6-dos-screen.xrgb': 'ad95cf6975f9fc86bc818305cb8eb3bc705bdceaf7ce8cb2a8705d8532086c48',
- 'g6-drive.xrgb': '61cfb11700d189b96c67f3d2c27b84465e68ffb2089c62155070deb6a3128475',
- 'g6-file.xrgb': '8754dc6f5c52b1bc284466092938e6bde0650e506b7e3447b0718c6853915e5a',
- 'g6-folder.xrgb': 'd8a9676abee10f8043ed711cf3fbbd3d70f31addc209470babcf054964fa12e7',
- 'g6-tools.xrgb': 'da80973d35bead4784e0e590507a0624d0305caf26c2cacb07f60e65390c2b51',
- 'g6-version.xrgb': '65a70c3a3b5744ccd63adcc7236f06147768e22e47ab02b7972bc4ca0ba54a74'}
+G6_FRAMES = {'g6-attributes.xrgb': '4f07c65d2dff5d3e85159c7207de300012aef8186ebfe3a01069421b9809a459',
+ 'g6-counting.xrgb': 'f84e78039ea64c89921957a1720e4d37052406564ba733e5c353140d25e4b045',
+ 'g6-dos-screen.xrgb': '222408423a1c6e7186ed7fec40e47df329edce03f915144d9ffd2528000a50cc',
+ 'g6-drive.xrgb': '5779258873e37cfbf53455a6dc7326d7737cb0b6b4f3ae574c00689e237dad5d',
+ 'g6-file.xrgb': '7d1c03586ef90acf2ca0c0f056a388907d39a4a1703813ba44cde5b778d343b2',
+ 'g6-folder.xrgb': '8d1b153947798f5beea7121bd3693033bdb73b889dd64ff7ec079f92ed00f440',
+ 'g6-tools.xrgb': '4f581b59cba3f428a08408598547ddbac44bb9f8a640b5861ab6e5d74b127e85',
+ 'g6-version.xrgb': '82146c0b1ca724a52541fd14e611824c4c2ed55006bc74a618908c3d87d0dd54'}
 
 
 # fx-files-nav: keyboard/mouse popup and warning frames, inspected before pinning.
-NAVIGATION_FRAMES = {'navigation-arrange.xrgb': '967b9ef4eea6d854f429d866277874d4ca0b7128b13514297d39686147a42d7e',
- 'navigation-back-history.xrgb': '065f06a3121f81972ce3983bd34eb13ff21205665b964a9899c0db648ecb29d3',
- 'navigation-completion.xrgb': '5df57997e511e435b3e415213b3c4075809f098933253fffb7c44d831bbeadf3',
- 'navigation-extension-warning.xrgb': '7abc3685fcd6324793270e3a0bce411abd298f68a4e1e9fa1e794603f148f6e6',
- 'navigation-manual-icons.xrgb': '2939ee170479dce50d1900706b07a8d5ac49cafd2bb90e872fdef225c8858a16',
- 'surface-cancel-expansion.xrgb': '0cb8a9d922bfb8a67e7901a3a4c47af68b2e463875fc0cb04f5ecb23c29c5816',
- 'surface-computer-icons.xrgb': '01b23f78ab67bc8f00e9de364dcf2dde040067d1aff801db80d63c06a2cf555c',
- 'surface-computer.xrgb': 'cc3a676a10db3435a43e3bb079bc808d40184fadab1a8e7cb9dafcbeee12b8c0',
- 'surface-expand-all.xrgb': '758c54ebc38b4731e08d7aa54fef2d325d20173c7252a09d9195a0650cc447f5',
- 'surface-expansion-pending.xrgb': '0cb8a9d922bfb8a67e7901a3a4c47af68b2e463875fc0cb04f5ecb23c29c5816',
- 'surface-expansion-resize.xrgb': 'addc469ea21031637c1afde0282cef0f8d30280bd9eb36b4c88c2e03739b8c3d',
- 'surface-explore.xrgb': '86e1fd47694813b6ef3a875f4c721f842fadddb8eae8f5e0c3ff6b263cbbb345',
- 'surface-explorer-bar.xrgb': '977e1f9fda89d28f1a4b4d59240ac52188cee103bd8fe018bd1fceb8505e8dd7',
- 'surface-favorites.xrgb': 'c9d3839255c865314193fdddac97796bacb937f457b776f50eafea6e0d74a9c2',
- 'surface-hidden-bars.xrgb': '5305a8da5020c1137a4b5a0f8693f295982535f47ea43cb2a220f70666136ca4',
- 'surface-open.xrgb': '81c80c4f2a3394f74c9b2b31772a606300c529f4f3f00690129640dad0b2267c'}
+NAVIGATION_FRAMES = {'navigation-arrange.xrgb': '6fc3959442fbe706bafb750e2d4fef58d2aa23c030e9e10a98b79b131a905fb0',
+ 'navigation-back-history.xrgb': '5f5f90556cf764cb4d50da095c4a9bd3fabe18e3a2a9d888dcac966fba4e6375',
+ 'navigation-completion.xrgb': '4b8b92289fb614faabe0d45a8b51a74db24aa6b1ae8d5be550ec232b30321fdf',
+ 'navigation-extension-warning.xrgb': '428934a2214dd1f13745148878414a0a5aa893e501bdfadd0d5e6de1466c9a21',
+ 'navigation-manual-icons.xrgb': '1150457b8a986dbfbfa7c2d58da89c8558caabb0d4cd3b9dedd6d6fded267bb6',
+ 'surface-cancel-expansion.xrgb': 'ce7f8aec77ca4ff2066c5ad9dd61fafbb66b4e710288425fbdfa85a295c68f8b',
+ 'surface-computer-icons.xrgb': '0a96f8d3579b1ca0175f3fc7c7adcf87f6cdcab64b0fc048be49bbe100ce0cd4',
+ 'surface-computer.xrgb': 'b98a943690ff3856f9fcf591ad11fde122284096bf1d47dd0edd2f0dd2da6b24',
+ 'surface-expand-all.xrgb': '5038b63427365ad0bd6ddc338ddba38ca5b7a24d82f0a551cd51a5697ab35216',
+ 'surface-expansion-pending.xrgb': 'ce7f8aec77ca4ff2066c5ad9dd61fafbb66b4e710288425fbdfa85a295c68f8b',
+ 'surface-expansion-resize.xrgb': '38bc0f780baf001f0e20ebd89235eb3eae5c2aacca90627a9f3b8df2184e529a',
+ 'surface-explore.xrgb': 'f2636e0e78d31494404c1457514fd037a76f6ef47fb4b676f88acfb4f4e0370c',
+ 'surface-explorer-bar.xrgb': '67d271660df97a015ce44791cd57ec0373d42d4ec48af7a9cd35b3e4fe847ad4',
+ 'surface-favorites.xrgb': '999a54fcfac5edc716b59c30a0a604074e75115f1bc0b9c489186be1f937460e',
+ 'surface-hidden-bars.xrgb': '1216128236414ee2ed2c3cbf96c9c29890fb2603cb96eb5b1497e28421890e3e',
+ 'surface-open.xrgb': '2b9f6303478003afd0108ce3a3aa100bc42b699b34b27d496b826a16e2d29462'}
 
 
 def assert_pins(test, actual, pinned, label):
@@ -314,6 +316,31 @@ class DeskuiTests(unittest.TestCase):
             self.assertIn("PASS surface " + case, stdout)
         self.assertIn("PASS missing start folder", stdout)   # fx-menuhold
         self.check_frames(digests, NAVIGATION_FRAMES, "NAVIGATION")
+
+    def test_files_explorer_fm1(self):
+        """fx-bc-fm1: Windows 98 Explorer menus/cascades, Tools, toolbar options, Explorer Bars, Favorites, multi-level Undo."""
+        stdout, digests = self.run_harness("files-explorer", ["tests/host/desktop/files_explorer_test.c",
+            "tests/host/desktop/fake_vfs.c", "apps/files/app.c", "apps/files/model.c",
+            "apps/files/transfer.c", *TOOLKIT], frames=True)
+        for case in ("menus", "Favorites", "toolbar", "Undo UI"):
+            self.assertIn("PASS fx-bc-fm1 " + case, stdout)
+        expected = json.loads((ROOT / "tests/host/desktop/files-explorer-goldens.json").read_text())
+        self.check_frames(digests, expected, "FILES_EXPLORER")
+
+    def explorer_regression(self, case):
+        stdout, _ = self.run_harness("files-explorer", ["tests/host/desktop/files_explorer_test.c",
+            "tests/host/desktop/fake_vfs.c", "apps/files/app.c", "apps/files/model.c",
+            "apps/files/transfer.c", *TOOLKIT], case)
+        self.assertIn("PASS fx-bc-fm1", stdout)
+
+    def test_files_explorer_reload_favorites(self):
+        self.explorer_regression("--reload-favorites")
+
+    def test_files_explorer_reload_links(self):
+        self.explorer_regression("--reload-links")
+
+    def test_files_explorer_cache_full(self):
+        self.explorer_regression("--cache-full")
 
     def test_partition_tool(self):
         stdout, _ = self.run_harness("partition-tool", ["tests/host/partition_tool_test.c",

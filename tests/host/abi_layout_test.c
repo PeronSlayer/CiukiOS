@@ -364,9 +364,19 @@ _Static_assert(DESK_CLIP_DISPLAY==11 && DESK_CLIP_DISPLAY_REPLY==12 && DESK_CLIP
 _Static_assert(sizeof(((struct du_ui *)0)->key_wait)==4,"fx-os-terminal2 du_ui.key_wait width");
 #if defined(__i386__)
 _Static_assert(__builtin_offsetof(struct du_ui,key_wait)==164112,"fx-os-terminal2 du_ui.key_wait offset");
-_Static_assert(sizeof(struct du_ui)==164116,"fx-os-terminal2 du_ui size");
 _Static_assert(_Alignof(struct du_ui)==4,"fx-os-terminal2 du_ui alignment");
+/* fx-bc-fm1: cascading submenu state appended after key_wait (native toolkit
+ * only); round 2: a stack of DU_SUBMENU_DEPTH cascades of 16-byte records. */
+_Static_assert(__builtin_offsetof(struct du_ui,submenu)==164116,"fx-bc-fm1 du_ui.submenu offset");
+_Static_assert(__builtin_offsetof(struct du_ui,submenu_ctx)==164120,"fx-bc-fm1 du_ui.submenu_ctx offset");
+_Static_assert(__builtin_offsetof(struct du_ui,cascade)==164124,"fx-bc-fm1 du_ui.cascade offset");
+_Static_assert(sizeof(struct du_cascade)==16 && __builtin_offsetof(struct du_cascade,items)==0 && __builtin_offsetof(struct du_cascade,count)==4 &&
+               __builtin_offsetof(struct du_cascade,parent)==8 && __builtin_offsetof(struct du_cascade,item)==12,"fx-bc-fm1 du_cascade layout");
+_Static_assert(__builtin_offsetof(struct du_ui,cascades)==164380,"fx-bc-fm1 du_ui.cascades offset");
+_Static_assert(sizeof(struct du_ui)==164384,"fx-bc-fm1 du_ui size");
 #endif
+_Static_assert(DU_ITEM_SUBMENU==32u && !(DU_ITEM_SUBMENU&(DU_ITEM_DISABLED|DU_ITEM_CHECKED|DU_ITEM_RADIO|DU_ITEM_SEPARATOR|DU_ITEM_DEFAULT)),"fx-bc-fm1 cascade flag distinct");
+_Static_assert(DU_SUBMENU_DEPTH==16 && DU_SUBMENU_PROBE==~0u,"fx-bc-fm1 round 2 cascade depth and probe level");
 #include "../../apps/libdeskui/textarea.h"
 /* fx-os-textaccess: exported caret transport and text-font adapter. */
 _Static_assert(DESK_TEXT_CARET==103u,"text caret wire opcode");
@@ -379,7 +389,7 @@ _Static_assert(__builtin_types_compatible_p(__typeof__(((struct du_ui *)0)->text
 _Static_assert(__builtin_offsetof(struct du_ui,text_caret)==__builtin_offsetof(struct du_ui,undo)+sizeof(((struct du_ui *)0)->undo),"canvas caret callback appended offset");
 _Static_assert(sizeof(((struct du_ui *)0)->text_caret)==sizeof(void *),"canvas caret callback extent");
 #if defined(__i386__)
-_Static_assert(sizeof(struct du_ui)==164116,"UI with canvas caret callback size");
+_Static_assert(sizeof(struct du_ui)==164384,"UI with canvas caret callback size (fx-bc-fm1 cascade stack appended after key_wait)");
 _Static_assert(_Alignof(struct du_ui)==4,"UI with canvas caret callback alignment");
 _Static_assert(__builtin_offsetof(struct du_ui,text_caret)==164108,"canvas caret callback target offset");
 _Static_assert(sizeof(struct du_ta_font)==24,"text font adapter size");

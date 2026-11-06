@@ -732,6 +732,20 @@ static void draw_toolbutton(struct du_canvas *c, const struct du_widget *w)
     int off = down && w->drag != 2;
     int size = w->icon_size ? w->icon_size : DU_ICON_TOOLBAR;
     int has_text = w->text[0] != 0;
+    if (has_text && b.h <= size + 8) {
+        /* fx-bc-fm1 round 2: a button too short for a label under its icon
+         * (the Links toolbar) has the label on the right, as in Internet
+         * Explorer's Links bar. */
+        int tw = du_text_width(w->text), ty = b.y + (b.h - DU_GLYPH_H) / 2 + off;
+        struct du_rect text = {main.x + 4 + off, b.y, main.w - 8, b.h};
+        if (w->icon) {
+            du_icon_blit(c, main.x + 4 + off, b.y + (b.h - size) / 2 + off, w->icon, size, w->disabled ? DU_ICON_DISABLED : DU_ICON_NORMAL);
+            text.x += size + 4; text.w -= size + 4;
+        } else if (tw <= main.w - 2) { text.x = main.x + (main.w - tw) / 2 + off; text.w = tw + 1; }
+        if (w->disabled) du_text_disabled(c, text.x, ty, w->text);
+        else du_text_fit(c, text.x, ty, text.w, w->text, DU_INK);
+        return;
+    }
     int ix = main.x + (main.w - size) / 2 + off, iy = has_text ? b.y + 3 + off : b.y + (b.h - size) / 2 + off;
     du_icon_blit(c, ix, iy, w->icon, size, w->disabled ? DU_ICON_DISABLED : DU_ICON_NORMAL);
     if (has_text) {

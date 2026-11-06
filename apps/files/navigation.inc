@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: MIT. Included by transfer.c: same VFS publication discipline. */
 #include "navigation.h"
 #include "../desktop/profile.h"
+#include "../desktop/tz_env.h"
+#include <time.h>
 
 struct fm_folder_view *fm_folder_view(struct fm_navigation *n, const char *path, int search)
 {
@@ -22,10 +24,44 @@ void fm_address_visit(struct fm_navigation *n, const char *path)
     memmove(n->addresses+1,n->addresses,at*sizeof(*n->addresses));
     snprintf(n->addresses[0],FM_PATH,"%s",path);
 }
+long fm_local_day(int64_t when,int *weekday)
+{
+    time_t t=(time_t)when; struct tm tm;
+    if (!desk_localtime(&t,&tm)) { if (weekday) *weekday=0; return (long)(when/86400); }
+    if (weekday) *weekday=tm.tm_wday;
+    /* Days from civil (proleptic Gregorian): the local calendar date. */
+    long y=tm.tm_year+1900L, m=tm.tm_mon+1L, d=tm.tm_mday;
+    y-=m<=2; long era=(y>=0?y:y-399)/400; long yoe=y-era*400;
+    long doy=(153*(m+(m>2?-3:9))+2)/5+d-1; long doe=yoe*365+yoe/4-yoe/100+doy;
+    return era*146097+doe-719468;
+}
+static void history_expire(struct fm_navigation *n,int64_t now)
+{
+    long today=fm_local_day(now,NULL); unsigned out=0;
+    for (unsigned i=0;i<n->visits;i++) {
+        long day=fm_local_day(n->visit[i].when,NULL);
+        if (day<=today && today-day>=FM_HISTORY_DAYS) continue;
+        if (out!=i) n->visit[out]=n->visit[i];
+        out++;
+    }
+    n->visits=out;
+}
+void fm_history_visit(struct fm_navigation *n,const char *path,int document,int64_t when)
+{
+    if (!path || !path[0] || strlen(path)>=FM_PATH) return;
+    history_expire(n,when);
+    long day=fm_local_day(when,NULL); unsigned at=0;
+    while (at<n->visits && !(fm_same_path(n->visit[at].path,path) && fm_local_day(n->visit[at].when,NULL)==day)) at++;
+    if (at==FM_VISITS) at--;
+    if (at==n->visits && n->visits<FM_VISITS) n->visits++;
+    memmove(n->visit+1,n->visit,at*sizeof(*n->visit));
+    memset(&n->visit[0],0,sizeof(n->visit[0]));   /* no stale bytes in a record */
+    n->visit[0].when=when; n->visit[0].document=!!document; snprintf(n->visit[0].path,FM_PATH,"%s",path);
+}
 
 /* Fixed-width little-endian records; no native padding/pointers enter storage.
  * The whole bounded record is validated before replacing the caller's state. */
-#define NAV_BYTES (20u + FM_ADDRESSES*FM_PATH + FM_FOLDER_VIEWS*(FM_PATH+8+4*FM_VIEW_COLUMNS))
+#define NAV_BYTES (24u + FM_ADDRESSES*FM_PATH + FM_FOLDER_VIEWS*(FM_PATH+8+4*FM_VIEW_COLUMNS) + FM_VISITS*(16u+FM_PATH))
 static void nav_put(unsigned char *p,unsigned v)
 { for (unsigned k=0;k<4;k++) p[k]=(unsigned char)(v>>(8*k)); }
 static unsigned nav_get(const unsigned char *p)
@@ -56,11 +92,24 @@ int fm_navigation_load(const struct fm_vfs *f,struct fm_navigation *n)
         if ((unsigned)got>NAV_BYTES+1-used) { r=-EIO; break; } used+=(unsigned)got;
     }
     int closed=f->close(f->ctx,fd); if (!r) r=closed;
-    unsigned header=used>=8 && !memcmp(p,"CIUKNAV2",8)?20:16;
-    unsigned count=used>=16?nav_get(p+8):0,folders=used>=16?nav_get(p+12):0;
-    if (!r && (used<16 || (memcmp(p,"CIUKNAV1",8) && memcmp(p,"CIUKNAV2",8)) || count>FM_ADDRESSES || folders>FM_FOLDER_VIEWS ||
-        used!=header+count*FM_PATH+folders*(FM_PATH+8+4*FM_VIEW_COLUMNS))) r=-EINVAL;
-    if (!r && header==20 && (nav_get(p+16)&~15u)) r=-EINVAL;
+    /* CIUKNAV1: no flags; CIUKNAV2: flags; CIUKNAV3 (fx-bc-fm1 round 2):
+     * flags and the dated History visits after the folder views. */
+    unsigned version=used>=8 && !memcmp(p,"CIUKNAV3",8)?3:used>=8 && !memcmp(p,"CIUKNAV2",8)?2:1;
+    unsigned header=version==3?24:version==2?20:16;
+    unsigned count=used>=16?nav_get(p+8):0,folders=used>=16?nav_get(p+12):0,visits=version==3 && used>=24?nav_get(p+20):0;
+    unsigned fixed=header+count*FM_PATH+folders*(FM_PATH+8+4*FM_VIEW_COLUMNS);
+    if (!r && (used<header || (memcmp(p,"CIUKNAV1",8) && memcmp(p,"CIUKNAV2",8) && memcmp(p,"CIUKNAV3",8)) || count>FM_ADDRESSES || folders>FM_FOLDER_VIEWS ||
+        visits>FM_VISITS || (version<3 ? used!=fixed : used<fixed))) r=-EINVAL;
+    if (!r && version>1 && !FM_NAVIGATION_FLAGS_VALID(nav_get(p+16))) r=-EINVAL;
+    /* Each visit: when (8), document (4), length (4), the path bytes. */
+    unsigned end=fixed;
+    for (unsigned i=0;!r && i<visits;i++) {
+        if (used-end<16) { r=-EINVAL; break; }
+        unsigned length=nav_get(p+end+12);
+        if (nav_get(p+end+8)>1 || !length || length>=FM_PATH || used-end-16<length || p[end+16]!='/' || memchr(p+end+16,0,length)) { r=-EINVAL; break; }
+        end+=16+length;
+    }
+    if (!r && end!=used) r=-EINVAL;
     unsigned at=header;
     for (unsigned i=0;!r && i<count;i++,at+=FM_PATH) if (!nav_string(p+at)) r=-EINVAL;
     for (unsigned i=0;!r && i<folders;i++) {
@@ -71,33 +120,46 @@ int fm_navigation_load(const struct fm_vfs *f,struct fm_navigation *n)
         }
     }
     if (!r) {
-        memset(n,0,sizeof(*n)); n->count=count; n->folders=folders; n->hidden=header==20?nav_get(p+16):0; at=header;
+        memset(n,0,sizeof(*n)); n->count=count; n->folders=folders; n->hidden=version>1?nav_get(p+16):0; at=header;
         for (unsigned i=0;i<count;i++,at+=FM_PATH) memcpy(n->addresses[i],p+at,FM_PATH);
         for (unsigned i=0;i<folders;i++) {
             struct fm_folder_view *v=&n->folder[i]; memcpy(v->path,p+at,FM_PATH); at+=FM_PATH;
             v->search=nav_get(p+at); v->auto_arrange=nav_get(p+at+4); at+=8;
             for (unsigned k=0;k<FM_VIEW_COLUMNS;k++,at+=4) v->widths[k]=(int)nav_get(p+at);
         }
+        for (unsigned i=0;i<visits;i++) {
+            struct fm_visit *v=&n->visit[i]; unsigned length=nav_get(p+at+12);
+            v->when=(int64_t)((uint64_t)nav_get(p+at)|(uint64_t)nav_get(p+at+4)<<32); v->document=nav_get(p+at+8);
+            memcpy(v->path,p+at+16,length); v->path[length]=0; at+=16+length;
+        }
+        n->visits=visits;
     }
     free(p); return r;
 }
 int fm_navigation_save(const struct fm_vfs *f,const struct fm_navigation *n)
 {
-    if (n->count>FM_ADDRESSES || n->folders>FM_FOLDER_VIEWS || (n->hidden&~15u)) return -EINVAL;
+    if (n->count>FM_ADDRESSES || n->folders>FM_FOLDER_VIEWS || n->visits>FM_VISITS || !FM_NAVIGATION_FLAGS_VALID(n->hidden)) return -EINVAL;
+    for (unsigned i=0;i<n->visits;i++) if (n->visit[i].path[0]!='/' || !memchr(n->visit[i].path,0,FM_PATH)) return -EINVAL;
     if (!f->mkdir || !f->open || !f->write || !f->sync || !f->close || !f->rename || !f->unlink) return -ENOSYS;
     char path[FM_PATH],temp[FM_PATH+24]; int r=nav_path(path,sizeof(path)); if (r) return r;
     char parent[FM_PATH]; strcpy(parent,path);
     for (char *p=parent+1;*p;p++) if (*p=='/') {
         *p=0; r=f->mkdir(f->ctx,parent); *p='/'; if (r && r!=-EEXIST) return r;
     }
-    unsigned size=20+n->count*FM_PATH+n->folders*(FM_PATH+8+4*FM_VIEW_COLUMNS);
+    unsigned size=24+n->count*FM_PATH+n->folders*(FM_PATH+8+4*FM_VIEW_COLUMNS);
+    for (unsigned i=0;i<n->visits;i++) size+=16+(unsigned)strlen(n->visit[i].path);
     unsigned char *p=calloc(1,size); if (!p) return -ENOMEM;
-    memcpy(p,"CIUKNAV2",8); nav_put(p+8,n->count); nav_put(p+12,n->folders); nav_put(p+16,n->hidden); unsigned at=20;
+    memcpy(p,"CIUKNAV3",8); nav_put(p+8,n->count); nav_put(p+12,n->folders); nav_put(p+16,n->hidden); nav_put(p+20,n->visits); unsigned at=24;
     for (unsigned i=0;i<n->count;i++,at+=FM_PATH) memcpy(p+at,n->addresses[i],strlen(n->addresses[i])+1);
     for (unsigned i=0;i<n->folders;i++) {
         const struct fm_folder_view *v=&n->folder[i]; memcpy(p+at,v->path,strlen(v->path)+1); at+=FM_PATH;
         nav_put(p+at,v->search); nav_put(p+at+4,v->auto_arrange); at+=8;
         for (unsigned k=0;k<FM_VIEW_COLUMNS;k++,at+=4) nav_put(p+at,(unsigned)v->widths[k]);
+    }
+    for (unsigned i=0;i<n->visits;i++) {
+        const struct fm_visit *v=&n->visit[i]; unsigned length=(unsigned)strlen(v->path);
+        nav_put(p+at,(unsigned)(uint64_t)v->when); nav_put(p+at+4,(unsigned)((uint64_t)v->when>>32));
+        nav_put(p+at+8,v->document?1:0); nav_put(p+at+12,length); memcpy(p+at+16,v->path,length); at+=16+length;
     }
     int fd=-EEXIST;
     for (unsigned i=0;i<1000 && fd==-EEXIST;i++) {

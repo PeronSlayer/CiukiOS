@@ -969,7 +969,7 @@ static int job_step(struct fm_job *j)
     if (j->counting) return count_step(j);
     if (!j->depth) {
         if (j->next == j->count) { j->state = FM_DONE; return 0; }
-        j->undo_unsafe=0; j->undo_skips=j->skipped; j->undo_kept=j->kept; j->undo_folders=j->kept_folders;
+        j->undo_unsafe=0; j->undo_declined=0; j->undo_skips=j->skipped; j->undo_kept=j->kept; j->undo_folders=j->kept_folders;
         const char *source = j->sources[j->next++];
         char target[FM_PATH] = ""; int r = 0;
         if (j->bin) {
@@ -1135,6 +1135,7 @@ void fm_job_answer(struct fm_job *j, enum fm_replace answer)
         int r = cleanup(j);
         if (r) { fail(j, r); return; }
         j->skip_seen = 1; j->skipped++;
+        if (j->depth == 1) j->undo_declined = 1;   /* the root itself: nothing of it changed */
         j->frames[j->depth - 1].target[0] = 0;
         pop(j);
         return;

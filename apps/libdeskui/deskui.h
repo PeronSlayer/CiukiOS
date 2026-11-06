@@ -332,6 +332,18 @@ struct du_widget {
 #define DU_ITEM_RADIO     4u
 #define DU_ITEM_SEPARATOR 8u
 #define DU_ITEM_DEFAULT   16u
+/* fx-bc-fm1: a cascading item (Windows' right-pointing arrow). Its children
+ * come from du_ui.submenu(ui, item id, level, &count, submenu_ctx) when it
+ * opens and must stay valid while shown. Cascades nest up to DU_SUBMENU_DEPTH
+ * levels below a drop-down or popup; level is the child's index in
+ * du_ui.cascade (0 for the first cascade). A provider called with level
+ * DU_SUBMENU_PROBE only looks for accelerators and must not do I/O or reuse
+ * a buffer that is shown. Hover, Right, Enter or the mnemonic open a child;
+ * Left/Esc close the deepest. */
+#define DU_ITEM_SUBMENU   32u
+#define DU_SUBMENU_DEPTH  16
+#define DU_SUBMENU_PROBE  (~0u)
+struct du_cascade { const struct du_menu_item *items; unsigned count; int parent, item; };
 struct du_menu_item { const char *label; int id; unsigned key, modifiers, flags; };
 struct du_menu { const char *label; struct du_menu_item *items; unsigned count; };
 
@@ -483,6 +495,14 @@ struct du_ui {
      * modifiers before text composition, Help, menus or widget shortcuts.
      * Modifier/lock bookkeeping still runs; ch is zero. Clear after the wait. */
     int key_wait;
+    /* fx-bc-fm1 cascading submenus (menu.c): the child list provider and the
+     * open cascades, outermost first: cascade[k] is the child of item
+     * cascade[k].parent of the level above (the drop-down or popup for k=0),
+     * with its highlighted item. cascades counts the open levels. */
+    const struct du_menu_item *(*submenu)(struct du_ui *, int id, unsigned level, unsigned *count, void *);
+    void *submenu_ctx;
+    struct du_cascade cascade[DU_SUBMENU_DEPTH];
+    unsigned cascades;
 };
 static inline void du_wake(struct du_ui *u)
 { if (u && u->wake) u->wake(u->wake_ctx); }
@@ -580,6 +600,15 @@ void du_popup(struct du_ui *, const struct du_menu_item *, unsigned, int x, int 
 struct du_rect du_menu_title(const struct du_ui *, unsigned index);
 struct du_rect du_menu_box(const struct du_ui *, const struct du_menu_item *, unsigned, int x, int y);
 int du_menu_item_at(const struct du_menu_item *, unsigned, struct du_rect box, int y);
+/* fx-bc-fm1: the box of open menu level (0: drop-down or popup, k: cascade
+ * k-1); zero size when it is not open. */
+struct du_rect du_menu_level_box(const struct du_ui *, unsigned level);
+/* Asks the provider again for open cascade `level` (its children were loaded
+ * asynchronously); deeper cascades close, the highlight is kept in range.
+ * Items and labels are borrowed: retain the previous listing through this
+ * call, which measures it to invalidate the old menu. Close a popup before
+ * replacing its items; closing also measures its previous descendants. */
+void du_submenu_reload(struct du_ui *, unsigned level);
 
 /* Dialogs: modal panels inside the window. DU_EV_DIALOG reports the
  * pressed button index (cancel index for Esc) and the edit text. */
@@ -731,6 +760,12 @@ void du_property_sheet(struct du_ui *, int id, const char *title, int width, int
                        const struct du_item *pages, unsigned count);
 struct du_widget *du_property_control(struct du_ui *, unsigned slot, enum du_kind, int id,
                                      struct du_rect, const char *text);
+/* fx-bc-fm1 round 2: a form dialog: like a property sheet without tabs. The
+ * text is drawn at the top; caller controls use slots 4.. through
+ * du_property_control (their events reach dialog.changed); buttons (1..3)
+ * close it with DU_EV_DIALOG index i after dialog.accept; Esc is `cancel`. */
+void du_form_dialog(struct du_ui *, int id, const char *title, const char *text, int width, int height,
+                    const char *const *buttons, unsigned count, int cancel);
 void du_dialog_icon(struct du_ui *, const uint32_t *argb32);
 void du_dialog_close(struct du_ui *);
 int du_dialog_id(const struct du_ui *);

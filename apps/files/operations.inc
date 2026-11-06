@@ -222,35 +222,108 @@ static void undo_unlock(struct fm_job *j)
 {
     if (j->undo_locked) { j->fs.unlink(j->fs.ctx,FM_UNDO_FILE ".lck"); j->undo_locked=0; }
 }
-static int undo_save(const struct fm_vfs *fs,const struct fm_undo_log *log)
+/* fx-bc-fm1 journal "CIUKUND2": header (magic, level count, 0), then the
+ * levels oldest first. A level is kind, flags, entry count, 0, and its
+ * entries as source/target lengths, stamp and the two paths. All levels
+ * share the bound of the former one-level journal. */
+#define UNDO_LIMIT (16u+FM_ENTRIES*(16u+2u*FM_PATH))
+static unsigned undo_level_size(const struct fm_undo_log *log)
 {
-    int directory=fs->mkdir(fs->ctx,"/system/settings"); if (directory && directory!=-EEXIST) return directory;
-    size_t size=16;
-    for (unsigned i=0;i<log->count;i++) size+=16+strlen(log->entries[i].source)+strlen(log->entries[i].target);
-    uint8_t *p=calloc(1,size); if (!p) return -ENOMEM;
-    memcpy(p,"CIUKUNDO",8); desk_link_put32(p+8,log->kind); desk_link_put32(p+12,log->count); unsigned at=16;
+    unsigned size=16;
+    for (unsigned i=0;i<log->count;i++) size+=16+(unsigned)strlen(log->entries[i].source)+(unsigned)strlen(log->entries[i].target);
+    return size;
+}
+static void undo_level_write(uint8_t *p,const struct fm_undo_log *log)
+{
+    desk_link_put32(p,log->kind); desk_link_put32(p+4,log->flags); desk_link_put32(p+8,log->count); desk_link_put32(p+12,0);
+    unsigned at=16;
     for (unsigned i=0;i<log->count;i++) {
         const struct fm_undo_entry *v=&log->entries[i]; unsigned a=(unsigned)strlen(v->source),b=(unsigned)strlen(v->target);
         desk_link_put32(p+at,a); desk_link_put32(p+at+4,b); desk_link_put32(p+at+8,(uint32_t)v->stamp); desk_link_put32(p+at+12,(uint32_t)(v->stamp>>32)); at+=16;
         memcpy(p+at,v->source,a); at+=a; memcpy(p+at,v->target,b); at+=b;
     }
-    int e=op_publish(fs,FM_UNDO_FILE,p,(unsigned)size); free(p); return e;
+}
+/* offsets[l] is where level l starts; offsets[levels] is the end. */
+static int undo_parse(const uint8_t *p,unsigned n,unsigned *levels,unsigned offsets[FM_UNDO_LEVELS+1])
+{
+    if (n<16 || memcmp(p,"CIUKUND2",8) || desk_link_get32(p+12)) return -EINVAL;
+    unsigned count=desk_link_get32(p+8),at=16;
+    if (!count || count>FM_UNDO_LEVELS) return -EINVAL;
+    for (unsigned l=0;l<count;l++) {
+        offsets[l]=at;
+        if (n-at<16) return -EINVAL;
+        unsigned kind=desk_link_get32(p+at),flags=desk_link_get32(p+at+4),entries=desk_link_get32(p+at+8);
+        if (kind>FM_DELETE || (flags&~(unsigned)FM_UNDO_RENAME) || (flags && kind!=FM_MOVE) ||
+            !entries || entries>FM_ENTRIES || desk_link_get32(p+at+12)) return -EINVAL;
+        at+=16;
+        for (unsigned i=0;i<entries;i++) {
+            if (n-at<16) return -EINVAL;
+            unsigned a=desk_link_get32(p+at),b=desk_link_get32(p+at+4); at+=16;
+            if (!a || !b || a>=FM_PATH || b>=FM_PATH || a>n-at || b>n-at-a || memchr(p+at,0,a+b) || p[at]!='/' || p[at+a]!='/') return -EINVAL;
+            at+=a+b;
+        }
+    }
+    if (at!=n) return -EINVAL;
+    offsets[count]=at; *levels=count; return 0;
+}
+/* Read the journal; a missing journal is an empty stack. */
+static int undo_stack_read(const struct fm_vfs *fs,uint8_t **p,unsigned *n,unsigned *levels,unsigned offsets[FM_UNDO_LEVELS+1])
+{
+    *p=NULL; *n=0; *levels=0;
+    int e=op_read(fs,FM_UNDO_FILE,p,UNDO_LIMIT,n);
+    if (e==-ENOENT) return 0;
+    if (e) return e;
+    e=undo_parse(*p,*n,levels,offsets);
+    if (e) { free(*p); *p=NULL; *n=0; *levels=0; }
+    return e;
+}
+static int undo_stack_write(const struct fm_vfs *fs,const uint8_t *old,unsigned from,unsigned to,unsigned kept,const struct fm_undo_log *add)
+{
+    unsigned extra=add?undo_level_size(add):0,size=16+(to-from)+extra;
+    if (!kept && !add) return undo_remove(fs,FM_UNDO_FILE);
+    uint8_t *p=calloc(1,size); if (!p) return -ENOMEM;
+    memcpy(p,"CIUKUND2",8); desk_link_put32(p+8,kept+(add?1u:0u));
+    if (to>from) memcpy(p+16,old+from,to-from);
+    if (add) undo_level_write(p+16+(to-from),add);
+    int e=op_publish(fs,FM_UNDO_FILE,p,size); free(p); return e;
+}
+/* Push a new newest level, dropping the oldest beyond FM_UNDO_LEVELS or
+ * the size bound; replace discards every earlier level first. */
+static int undo_save_level(const struct fm_vfs *fs,const struct fm_undo_log *log,int replace)
+{
+    int directory=fs->mkdir(fs->ctx,"/system/settings"); if (directory && directory!=-EEXIST) return directory;
+    unsigned add=undo_level_size(log); if (!log->count || add>UNDO_LIMIT-16) return -EINVAL;
+    uint8_t *old=NULL; unsigned n=0,levels=0,offsets[FM_UNDO_LEVELS+1];
+    int e=replace?0:undo_stack_read(fs,&old,&n,&levels,offsets);
+    if (e==-EINVAL) e=0;   /* an unreadable journal is replaced, never replayed */
+    if (e) return e;
+    unsigned drop=0;
+    while (drop<levels && (levels-drop>=FM_UNDO_LEVELS || 16+(offsets[levels]-offsets[drop])+add>UNDO_LIMIT)) drop++;
+    e=undo_stack_write(fs,old,levels?offsets[drop]:16,levels?offsets[levels]:16,levels-drop,log);
+    free(old); return e;
+}
+static int undo_save(const struct fm_vfs *fs,const struct fm_undo_log *log) { return undo_save_level(fs,log,0); }
+/* Remove the newest level after it was undone or found stale. */
+static int undo_pop(const struct fm_vfs *fs)
+{
+    uint8_t *old=NULL; unsigned n=0,levels=0,offsets[FM_UNDO_LEVELS+1];
+    int e=undo_stack_read(fs,&old,&n,&levels,offsets);
+    if (e==-EINVAL) { free(old); return undo_remove(fs,FM_UNDO_FILE); }
+    if (!e) e=levels<=1?undo_remove(fs,FM_UNDO_FILE):undo_stack_write(fs,old,16,offsets[levels-1],levels-1,NULL);
+    free(old); return e;
 }
 int fm_undo_load(const struct fm_vfs *fs,struct fm_undo_log *log)
 {
-    memset(log,0,sizeof(*log)); uint8_t *p; unsigned n;
-    int e=op_read(fs,FM_UNDO_FILE,&p,16+FM_ENTRIES*(16+2*FM_PATH),&n); if (e) return e;
-    if (n<16 || memcmp(p,"CIUKUNDO",8) || desk_link_get32(p+8)>FM_DELETE || desk_link_get32(p+12)>FM_ENTRIES) { free(p); return -EINVAL; }
-    log->kind=desk_link_get32(p+8); log->count=desk_link_get32(p+12); unsigned at=16;
-    log->entries=calloc(log->count?log->count:1,sizeof(*log->entries)); if (!log->entries) e=-ENOMEM;
+    memset(log,0,sizeof(*log)); uint8_t *p; unsigned n,levels,offsets[FM_UNDO_LEVELS+1];
+    int e=undo_stack_read(fs,&p,&n,&levels,offsets); if (e) return e;
+    if (!levels) return -ENOENT;
+    unsigned at=offsets[levels-1];
+    log->kind=desk_link_get32(p+at); log->flags=desk_link_get32(p+at+4); log->count=desk_link_get32(p+at+8); log->levels=levels; at+=16;
+    log->entries=calloc(log->count,sizeof(*log->entries)); if (!log->entries) e=-ENOMEM;
     for (unsigned i=0;!e && i<log->count;i++) {
-        if (n-at<16) { e=-EINVAL; break; }
         unsigned a=desk_link_get32(p+at),b=desk_link_get32(p+at+4); uint64_t stamp=((uint64_t)desk_link_get32(p+at+8)|((uint64_t)desk_link_get32(p+at+12)<<32)); at+=16;
-        if (!a || !b || a>=FM_PATH || b>=FM_PATH || a>n-at || b>n-at-a || memchr(p+at,0,a+b)) { e=-EINVAL; break; }
         struct fm_undo_entry *v=&log->entries[i]; memcpy(v->source,p+at,a); at+=a; memcpy(v->target,p+at,b); at+=b; v->stamp=stamp;
-        if (v->source[0]!='/' || v->target[0]!='/') e=-EINVAL;
     }
-    if (!e && at!=n) e=-EINVAL;
     free(p); if (e) fm_undo_free(log); return e;
 }
 /* Later roots that touch an earlier output are dependent, even if they
@@ -261,21 +334,30 @@ static void undo_forget(struct fm_job *j,const char *path)
     unsigned out=0;
     for (unsigned i=0;i<j->undo->count;i++) {
         struct fm_undo_entry *v=&j->undo->entries[i];
-        if (fm_beneath(path,v->target) || fm_beneath(v->target,path)) continue;
+        if (fm_beneath(path,v->target) || fm_beneath(v->target,path)) { j->undo_lost=1; continue; }
         j->undo->entries[out++]=*v;
     }
     j->undo->count=out;
 }
 static void undo_root(struct fm_job *j,const struct fm_frame *f)
 {
-    if (j->kind==FM_PROPERTIES || j->undoing || j->undo_error || j->undo_unsafe ||
-        j->skipped!=j->undo_skips || j->kept!=j->undo_kept || j->kept_folders!=j->undo_folders) return;
+    if (j->kind==FM_PROPERTIES || j->undoing || j->undo_error) return;
+    if (j->undo_unsafe || j->skipped!=j->undo_skips || j->kept!=j->undo_kept || j->kept_folders!=j->undo_folders) {
+        /* A root (file or folder) answered "No" at its own replace or merge
+         * prompt changed nothing and keeps the history (fx-bc-fm1 round 2:
+         * a declined folder merge used to discard it). A merged folder with
+         * a skipped item inside, a replacement or a kept source did change
+         * something without an inverse. */
+        int declined=j->undo_declined && j->skipped==j->undo_skips+1 && j->kept==j->undo_kept && j->kept_folders==j->undo_folders;
+        if (!declined) j->undo_lost=1;
+        return;
+    }
     const char *target=f->target;
     if (j->kind==FM_DELETE) {
-        if (!j->bin || j->bin->mode!=RB_RECYCLE || !j->bin->target || !j->bin->target[j->next-1]) { j->undo_unsafe=1; return; }
+        if (!j->bin || j->bin->mode!=RB_RECYCLE || !j->bin->target || !j->bin->target[j->next-1]) { j->undo_unsafe=1; j->undo_lost=1; return; }
         target=j->bin->target[j->next-1];
     }
-    if (!*target) return;
+    if (!*target) { j->undo_lost=1; return; }
     if (!j->undo) {
         j->undo=calloc(1,sizeof(*j->undo)); if (!j->undo) { j->undo_error=-ENOMEM; return; }
         j->undo->kind=j->kind; j->undo->entries=calloc(j->count,sizeof(*j->undo->entries));
@@ -290,12 +372,16 @@ static void undo_publish(struct fm_job *j)
     if (j->undo_saved || (!j->record_undo && !j->undoing)) return;
     j->undo_saved=1;
     if (!fm_undo_supported(&j->fs)) { j->undo_error=-ENOSYS; return; }
-    if (j->undoing) { if (j->state==FM_DONE && !j->skipped && !j->kept && !j->kept_folders) j->fs.unlink(j->fs.ctx,FM_UNDO_FILE); return; }
+    /* A completed inverse removes only its own (the newest) level. */
+    if (j->undoing) { if (j->state==FM_DONE && !j->skipped && !j->kept && !j->kept_folders) (void)undo_pop(&j->fs); return; }
     if (!j->completed) return;
-    /* A replacement/merge, partial tree, or kept source has no safe inverse. */
+    /* A replacement/merge, partial tree, kept source or permanent delete has
+     * no safe inverse, and earlier levels may name what it replaced: the
+     * whole history goes. Roots that were only skipped keep it. */
+    if (j->state==FM_FAILED) j->undo_lost=1;
     if (j->undo_error) { j->fs.unlink(j->fs.ctx,FM_UNDO_FILE); return; }
-    if (!j->undo || !j->undo->count) { j->fs.unlink(j->fs.ctx,FM_UNDO_FILE); return; }
-    if (!j->undo_error) j->undo_error=undo_save(&j->fs,j->undo);
+    if (!j->undo || !j->undo->count) { if (j->undo_lost) j->fs.unlink(j->fs.ctx,FM_UNDO_FILE); return; }
+    j->undo_error=undo_save_level(&j->fs,j->undo,j->undo_lost);
     if (j->undo_error) j->fs.unlink(j->fs.ctx,FM_UNDO_FILE);
 }
 static void undo_finish(struct fm_job *j)
@@ -306,7 +392,7 @@ static void undo_finish(struct fm_job *j)
 int fm_rename_undo(struct fm_model *m,unsigned index,const char *name)
 {
     if (!fm_undo_supported(&m->fs)) return fm_rename(m,index,name);
-    struct fm_undo_log log={.kind=FM_MOVE,.count=1}; log.entries=calloc(1,sizeof(*log.entries)); if (!log.entries) return -ENOMEM;
+    struct fm_undo_log log={.kind=FM_MOVE,.count=1,.flags=FM_UNDO_RENAME}; log.entries=calloc(1,sizeof(*log.entries)); if (!log.entries) return -ENOMEM;
     int e=undo_lock(&m->fs);
     if (e) { fm_undo_free(&log); return e==-EEXIST ? -EBUSY : e; }
     e=fm_entry_path(m,index,log.entries[0].source);
@@ -338,6 +424,10 @@ static int undo_start_locked(struct fm_job *j,const struct fm_vfs *fs)
         }
         paths[i]=log.entries[i].target;
     }
+    /* fx-bc-fm1: a level whose objects changed, vanished or whose originals
+     * reappeared can never be undone; drop it (nothing was changed) so the
+     * next Undo reaches the earlier levels, as Explorer does. */
+    if (e==-EBUSY || e==-EEXIST || e==-ENOENT) { (void)undo_pop(fs); free(paths); fm_undo_free(&log); return e; }
     if (!e) e=log.kind==FM_DELETE ? rb_restore_job(j,fs,paths,log.count) :
         fm_job_start(j,fs,log.kind==FM_COPY ? FM_DELETE : FM_MOVE,paths,log.count,"/");
     if (!e && log.kind==FM_MOVE) {
@@ -368,17 +458,30 @@ int fm_bitmap(struct fm_model *m,const char *name)
     char path[FM_PATH]; int e=fm_join(path,m->path,name); if (!e) e=fm_write_new(&m->fs,path,bmp,sizeof(bmp)); return e;
 }
 int fm_shortcut(struct fm_model *m,const struct desk_launch_record *r,char out[FM_PATH])
+{ return fm_shortcut_named(m,r,NULL,out); }
+int fm_shortcut_named(struct fm_model *m,const struct desk_launch_record *r,const char *title,char out[FM_PATH])
 {
     uint8_t *bytes=malloc(DESK_LINK_BYTES); char *name=malloc(FM_NAME); if (!bytes || !name) { free(bytes); free(name); return -ENOMEM; }
     struct desk_launch_record snapshot=*r;fm_link_identity(&m->fs,&snapshot);
     unsigned n=desk_link_encode(&snapshot,bytes,DESK_LINK_BYTES); int e=n ? 0 : -EINVAL;
-    char base[96]; snprintf(base,sizeof(base),"Shortcut to %.63s",r->label);
+    /* fx-bc-fm1 round 2: a title (Add Favorite) is used whole, never cut
+     * before or after its validation; a label-derived name never ends in a
+     * partial UTF-8 character. */
+    char *base=malloc(FM_NAME); if (!base) { free(bytes); free(name); return -ENOMEM; }
+    if (title) { if (strlen(title)+5>=FM_NAME) e=-ENAMETOOLONG; else snprintf(base,FM_NAME,"%s",title); }
+    else snprintf(base,FM_NAME,"Shortcut to %.63s",r->label);
+    if (e) base[0]=0;
+    size_t cut=strlen(base); while (cut && ((unsigned char)base[cut-1]&0xc0)==0x80) cut--;
+    if (cut && (unsigned char)base[cut-1]>=0xc0) {   /* the last sequence must be complete */
+        unsigned char lead=(unsigned char)base[cut-1]; size_t need=lead>=0xf0?4:lead>=0xe0?3:2;
+        if (strlen(base)-(cut-1)<need) base[cut-1]=0;
+    }
     for (char *p=base;*p;p++) if (strchr("\\/:*?\"<>|",*p)) *p='_';
     size_t length=strlen(base); while (length && (base[length-1]==' ' || base[length-1]=='.')) base[--length]=0;
     if (!e) e=fm_unique(m,base,".lnk",name);
     if (!e) e=fm_join(out,m->path,name);
     if (!e) e=fm_write_new(&m->fs,out,bytes,n);
-    free(bytes); free(name); return e;
+    free(bytes); free(name); free(base); return e;
 }
 /* Bounded UTF-16LE strings; ANSI links accept ASCII only rather than guess a
  * Windows code page and launch the wrong path. */

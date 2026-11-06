@@ -4,12 +4,13 @@
 #include <time.h>
 static void files_test_wait(struct files_app *a)
 {
-    for (unsigned i=0; a->reading && i<5000; i++) {
+    /* fx-bc-fm1 round 2: also the Favorites subfolder listings in flight. */
+    for (unsigned i=0; (a->reading || a->favorites_pending) && i<5000; i++) {
         struct du_event tick={.type=DU_EV_TICK,.id=3};
         files_event(a->ui,&tick,a);
-        if (a->reading) { struct timespec pause={.tv_sec=0,.tv_nsec=1000000}; nanosleep(&pause,NULL); }
+        if (a->reading || a->favorites_pending) { struct timespec pause={.tv_sec=0,.tv_nsec=1000000}; nanosleep(&pause,NULL); }
     }
-    assert(!a->reading);
+    assert(!a->reading && !a->favorites_pending);
 }
 static int files_test_setup(struct files_app *a,struct du_ui *u,const struct fm_vfs *fs,const char *path)
 { int r=files_setup(a,u,fs,path); if (!r) files_test_wait(a); return r; }

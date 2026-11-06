@@ -8,8 +8,13 @@
 enum { FILES_UNDO=340, FILES_COPY_TO, FILES_MOVE_TO, FILES_SEND_TO, FILES_SHORTCUT,
        FILES_PASTE_SHORTCUT, FILES_NEW_SHORTCUT, FILES_NEW_BITMAP, FILES_OPEN_WITH,
        FILES_TYPES, FILES_NEW_REGISTERED };
+/* fx-bc-fm1: the shared Undo journal is a stack of the last FM_UNDO_LEVELS
+ * operations (Windows Explorer undoes the last 10, newest first: Microsoft
+ * KB Q171296). fm_undo_load returns the newest level; levels counts them. */
+#define FM_UNDO_LEVELS 10
+enum { FM_UNDO_RENAME = 1 };   /* fm_undo_log.flags: a FM_MOVE level made by Rename */
 struct fm_undo_entry { char source[FM_PATH], target[FM_PATH]; uint64_t stamp; };
-struct fm_undo_log { unsigned kind, count; struct fm_undo_entry *entries; };
+struct fm_undo_log { unsigned kind, count; struct fm_undo_entry *entries; unsigned flags, levels; };
 int fm_undo_supported(const struct fm_vfs *);
 void fm_undo_free(struct fm_undo_log *);
 int fm_undo_load(const struct fm_vfs *, struct fm_undo_log *);
@@ -24,6 +29,9 @@ int fm_rename_undo(struct fm_model *, unsigned, const char *);
 int fm_write_new(const struct fm_vfs *, const char *, const void *, unsigned);
 int fm_bitmap(struct fm_model *, const char *);
 int fm_shortcut(struct fm_model *, const struct desk_launch_record *, char out[FM_PATH]);
+/* fx-bc-fm1: a shortcut named exactly title.lnk (unique "(2)" suffix when
+ * taken), as Add Favorite names it; fm_shortcut uses "Shortcut to <label>". */
+int fm_shortcut_named(struct fm_model *, const struct desk_launch_record *, const char *title, char out[FM_PATH]);
 int fm_link_read(const struct fm_vfs *, const char *, struct desk_launch_record *);
 int fm_link_decode(const uint8_t *, unsigned, const char *source, struct desk_launch_record *);
 int fm_link_selection(struct fm_model *, char *const *, unsigned);

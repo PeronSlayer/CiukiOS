@@ -1,11 +1,11 @@
 {
-  "recycle-bin-confirm-empty.xrgb": "b803c5a3a9e6e19685de73c6b0c43977684e1f4cdcbbf839c08ede0fe3b3b4e2",
-  "recycle-bin-details.xrgb": "deb7842021f7c68812cf2b0b9141b556f70053424e46a2f5629fa90dcb225851",
-  "recycle-bin-empty.xrgb": "a62e0b05b71a6a819a7c607ec3a6783333e30aa6603aae21d456e9be7f11fc95",
-  "recycle-bin-item-properties.xrgb": "0cf8f23da9a11e5560a9625793710309e4d72ca053a5ab54e2064d035f0e0536",
-  "recycle-bin-menu-file.xrgb": "90542769af061486066c67c546bf1ccc593030b345dc3f45c135c546c1c84a49",
-  "recycle-bin-properties-global.xrgb": "480a7735ff1dc183e346f9030e8924707895e1ecdc11bb9fe6e790a0246322b2",
-  "recycle-bin-properties.xrgb": "d11384257672188dac3caca7fc583067d73252d8b9d8a39f79448a436585eadb",
-  "recycle-confirm-permanent.xrgb": "cc48bdfc2e5025fe196442df67927ff66166d7719839a1c34e869b8458fd34b5",
-  "recycle-confirm-recycle.xrgb": "9fa0a9796b29701665daa4cad211b8d9a98cdf6139cc9e6a40731a108c371888"
+  "recycle-bin-confirm-empty.xrgb": "446593ff000b0ab0b5230ad22ed8aef02225cf32a75c6bad8f8f7dbcfd1c9ded",
+  "recycle-bin-details.xrgb": "f076d7143ded083ff8170134256f92ff3dc07cbc76b04952b30f610aaa1b5521",
+  "recycle-bin-empty.xrgb": "d2c221872cfd8979f505c1e915d8107824b2c2e094e30688e087b02404ca2ef0",
+  "recycle-bin-item-properties.xrgb": "4dc3508499a538fca3f3ed8f25afc1d13615b393f6749902b29385e6a328d5c3",
+  "recycle-bin-menu-file.xrgb": "a2743c0f56fc96654cf50f9cf5cb25395d6c296fef707b86f0a1da5ca61967ce",
+  "recycle-bin-properties-global.xrgb": "36303be0930d357484ca086d1cb3f07aa5e85007ef0faef3524d4e8a27d4a481",
+  "recycle-bin-properties.xrgb": "0f9ba323f22373717aa0c22ee0f6871ec51b3dd4236c931bd56e7e55a2ae3cec",
+  "recycle-confirm-permanent.xrgb": "eb9d7aa16c00bfff73f5aff0f5dc8d0da4b4a8221cf0a9d0ee09fe9be227c8b5",
+  "recycle-confirm-recycle.xrgb": "df875238d004dd0d1a8da7fe538e5ff7d1a3ae5231f128562976b9c1b7f2e8c1"
 }

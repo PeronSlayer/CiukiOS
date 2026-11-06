@@ -50,9 +50,9 @@ static unsigned row(const char *path)
 }
 static void check_menus(int searching)
 {
-    static const char *const explorer[]={"&File","&Edit","&View","&Go","F&avorites","&Help"};
+    static const char *const explorer[]={"&File","&Edit","&View","&Go","F&avorites","&Tools","&Help"};   /* fx-bc-fm1 */
     static const char *const find[]={"&File","&Edit","&View","&Options","&Help"};
-    unsigned count=searching?5:6;
+    unsigned count=searching?5:7;
     const char *const *expected=searching?find:explorer;
     assert(ui.menu_count==count);
     for (unsigned i=0;i<count;i++) assert(!strcmp(ui.menus[i].label,expected[i]));

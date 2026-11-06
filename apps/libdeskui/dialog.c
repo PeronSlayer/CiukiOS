@@ -785,6 +785,23 @@ struct du_widget *du_property_control(struct du_ui *u, unsigned slot, enum du_ki
     return w;
 }
 
+/* fx-bc-fm1 round 2: a modal form without tabs (Add Favorite, Organize
+ * Favorites): text at the top, caller-owned controls in slots 4.. placed
+ * with du_property_control, closing buttons at the bottom right. */
+void du_form_dialog(struct du_ui *u, int id, const char *title, const char *text, int width, int height,
+                    const char *const *buttons, unsigned count, int cancel)
+{
+    begin(u, DU_DLG_PROGRESS, id, title, text);
+    struct du_dialog *d = &u->dialog;
+    if (count < 1) count = 1;
+    if (count > 3) count = 3;
+    d->sheet = 2; d->buttons = count; d->cancel = cancel >= 0 && (unsigned)cancel < count ? cancel : (int)count - 1; d->focus = 0;
+    place(u, width, height);
+    for (unsigned i = 0; i < count; i++) item(d, i, DU_BUTTON, ID_BUTTON - (int)i, buttons[i]);
+    button_row(d, count, d->box.y + d->box.h - BTN_H - 12);
+    item(d, 3, DU_LABEL, 0, "")->hidden = 1;
+}
+
 void du_dialog_icon(struct du_ui *u, const uint32_t *argb32)
 { if (u->dialog.kind == DU_DLG_MESSAGE && u->dialog.icon) { u->dialog.icon_pixels = argb32; dialog_damage(u); } }
 
@@ -1593,9 +1610,12 @@ void du_draw_dialog(struct du_ui *u)
         else if (du_message_icon_name(d->icon)) du_icon_draw(c, ix, top + 16, du_icon_for(du_message_icon_name(d->icon), 32), DU_ICON_NORMAL);
         du_text_wrap(c,body,d->text,DU_INK);
     } else if (d->sheet) {
-        /* The tab control draws its page background before the body. */
-        du_draw_widget(u, &d->items[3], d->focus == 3 && u->focused_window);
-        draw_text(c, b.x + 24, top + 42, b.w - 48, d->text);
+        /* The tab control draws its page background before the body; a form
+         * (du_form_dialog) has no tabs and its text starts at the top. */
+        if (d->sheet == 1) {
+            du_draw_widget(u, &d->items[3], d->focus == 3 && u->focused_window);
+            draw_text(c, b.x + 24, top + 42, b.w - 48, d->text);
+        } else draw_text(c, b.x + 14, top + 12, b.w - 28, d->text);
         if (d->paint) d->paint(u, d->sheet_ctx);
     } else if (d->kind == DU_DLG_INPUT || d->kind == DU_DLG_PROGRESS) {
         draw_text(c, b.x + 14, top + 12, b.w - 28, d->text);

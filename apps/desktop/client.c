@@ -1237,7 +1237,9 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         /* Computer's existing system windows need the desktop channel. */
         int files_system=p.opcode==DESK_LAUNCH && c->program==DESK_APP_FILES && !c->taskman &&
             ((!strcmp(p.title,"control") && !strcmp(p.argument,"--panel=home")) ||
-             ((!strcmp(p.title,"printers") || !strcmp(p.title,"schedtask")) && !p.argument[0]));
+             ((!strcmp(p.title,"printers") || !strcmp(p.title,"schedtask")) && !p.argument[0]) ||
+             /* fx-bc-fm1: Tools > Find > People... */
+             (!strcmp(p.title,"files") && !strcmp(p.argument,"people:")));
         int shell_open = p.opcode==DESK_LAUNCH && c->program==DESK_APP_FILES && !c->taskman &&
                          !strcmp(p.title,"shell-open") && p.argument[0]=='/';
         /* fx-pif: Files' Properties of an MS-DOS program opens its PIF pages

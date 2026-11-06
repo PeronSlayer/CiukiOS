@@ -98,15 +98,49 @@ static void model_tests(void)
     assert(!memcmp(n,loaded,sizeof(*n))); fake_short_io=0;
     int record=fake_lookup("/system/settings/files.navigation"); assert(record>=0);
     struct fake_node *stored=&fake_nodes[record]; unsigned bytes=(unsigned)stored->meta.size;
+    /* fx-bc-fm1 round 2: CIUKNAV3 (flags, then the History visits count);
+     * CIUKNAV2 (flags) and CIUKNAV1 records still load. */
+    assert(!memcmp(stored->data,"CIUKNAV3",8) && bytes>=24);
+    memmove(stored->data+20,stored->data+24,bytes-24); memcpy(stored->data,"CIUKNAV2",8); stored->meta.size-=4; bytes-=4;
+    assert(!fm_navigation_load(&fake_vfs,loaded) && !loaded->visits && loaded->count==25 && loaded->folder[0].widths[0]==287);
     memmove(stored->data+16,stored->data+20,bytes-20); memcpy(stored->data,"CIUKNAV1",8); stored->meta.size-=4;
     assert(!fm_navigation_load(&fake_vfs,loaded) && !loaded->hidden && loaded->count==25 && loaded->folder[0].widths[0]==287);
     assert(!fm_navigation_save(&fake_vfs,n));
     record=fake_lookup("/system/settings/files.navigation"); stored=&fake_nodes[record];
-    stored->data[16]=0x80; assert(fm_navigation_load(&fake_vfs,loaded)==-EINVAL);
+    /* fx-bc-fm1: bits 4-7 are Text Labels, Map Drive and the Explorer Bar; the fourth bar value and higher bits are invalid. */
+    stored->data[16]=0xC0; assert(fm_navigation_load(&fake_vfs,loaded)==-EINVAL);
+    stored->data[16]=0; stored->data[17]=2; assert(fm_navigation_load(&fake_vfs,loaded)==-EINVAL);
+    stored->data[17]=1; assert(!fm_navigation_load(&fake_vfs,loaded) && loaded->hidden==FM_SHOW_LINKS);   /* round 2: Links */
+    stored->data[17]=0; stored->data[16]=FM_BAR_HISTORY|FM_SHOW_MAP_DRIVE|FM_HIDE_LABELS;
+    assert(!fm_navigation_load(&fake_vfs,loaded) && loaded->hidden==(FM_BAR_HISTORY|FM_SHOW_MAP_DRIVE|FM_HIDE_LABELS));
+    loaded->hidden=0xC0; assert(fm_navigation_save(&fake_vfs,loaded)==-EINVAL);
+    assert(!fm_navigation_save(&fake_vfs,n) && !fm_navigation_load(&fake_vfs,loaded));
     assert(!fm_navigation_save(&fake_vfs,n));
     record=fake_lookup("/system/settings/files.navigation"); fake_nodes[record].data[0]='x';
     assert(fm_navigation_load(&fake_vfs,loaded)==-EINVAL && !memcmp(n,loaded,sizeof(*n)));
     assert(!fm_navigation_save(&fake_vfs,n));
+    /* fx-bc-fm1 round 2: dated History visits: one per item and local day,
+     * newest first, 20 days kept, saved and validated with the record. */
+    const int64_t day=86400, wednesday=1793793600;
+    fm_history_visit(n,"/Documents",0,wednesday-9*day); fm_history_visit(n,"/Games",0,wednesday-2*day);
+    fm_history_visit(n,"/Documents",0,wednesday); fm_history_visit(n,"/Documents/a.txt",1,wednesday+60);
+    fm_history_visit(n,"/Documents",0,wednesday+120);
+    assert(n->visits==4 && !strcmp(n->visit[0].path,"/Documents") && n->visit[0].when==wednesday+120 && n->visit[1].document &&
+           !strcmp(n->visit[3].path,"/Documents") && n->visit[3].when==wednesday-9*day);
+    int weekday; assert(fm_local_day(wednesday,&weekday)==fm_local_day(wednesday-9*day,NULL)+9 && weekday==3);
+    assert(!fm_navigation_save(&fake_vfs,n) && !fm_navigation_load(&fake_vfs,loaded) && !memcmp(n,loaded,sizeof(*n)));
+    record=fake_lookup("/system/settings/files.navigation"); stored=&fake_nodes[record]; bytes=(unsigned)stored->meta.size;
+    unsigned last=bytes-16-(unsigned)strlen("/Documents");   /* the oldest visit: when, document, length, path */
+    assert(!memcmp(stored->data+last+16,"/Documents",10));
+    stored->data[last+12]++; assert(fm_navigation_load(&fake_vfs,loaded)==-EINVAL); stored->data[last+12]--;
+    stored->data[last+8]=2; assert(fm_navigation_load(&fake_vfs,loaded)==-EINVAL); stored->data[last+8]=0;
+    stored->data[last+16]='x'; assert(fm_navigation_load(&fake_vfs,loaded)==-EINVAL); stored->data[last+16]='/';
+    stored->data[20]=FM_VISITS+1; assert(fm_navigation_load(&fake_vfs,loaded)==-EINVAL); stored->data[20]=4;
+    assert(!fm_navigation_load(&fake_vfs,loaded) && loaded->visits==4);
+    for (unsigned i=0;i<FM_VISITS+5;i++) { char path[32]; snprintf(path,sizeof(path),"/v%u",i); fm_history_visit(n,path,0,wednesday+200+i); }
+    assert(n->visits==FM_VISITS && !strcmp(n->visit[0].path,"/v100"));
+    fm_history_visit(n,"/late",0,wednesday+21*day); assert(n->visits==1 && !strcmp(n->visit[0].path,"/late"));   /* 20 days */
+    n->visits=0; assert(!fm_navigation_save(&fake_vfs,n));
     fake_create("/Windows",FM_DIR); fake_create("/Windows/Profiles",FM_DIR);
     fake_create("/Windows/Profiles/alice",FM_DIR); fake_create("/Windows/Profiles/bob",FM_DIR);
     assert(!setenv("USERPROFILE","/Windows/Profiles/alice",1)); n->hidden=15; assert(!fm_navigation_save(&fake_vfs,n));
@@ -273,6 +307,10 @@ enum { TREE=105,PLACES=103,STATUS=108,TOOLBARS=381,STATUS_BAR=382,
        FAVORITE_ADD=700,FAVORITE_ORGANIZE=701,FAVORITE_FOLDER=702,FAVORITE_REFRESH=703,FAVORITE_BASE=720 };
 static void settle(void) { files_test_wait(&app); }
 static void pick(int id) { activate(id); settle(); }
+/* fx-bc-fm1: Add to Favorites asks for the name first (Windows 98 Add Favorite). */
+enum { D_FAVORITE=230 };
+static void favorite_confirm(void) { assert(du_dialog_id(&ui)==D_FAVORITE); dialog_pick(0); settle(); }
+static void add_favorite(void) { pick(FAVORITE_ADD); favorite_confirm(); }
 static void start_mode(const char *path,const char *mode)
 {
     memset(&app,0,sizeof(app)); app.shell_open=shell_open;
@@ -366,9 +404,9 @@ static void favorites_during_navigation_test(void)
         struct fm_vfs blocked=fake_vfs; blocked.list=blocking_list;
         memset(&app,0,sizeof(app)); du_init(&ui,pixels,760,520);
         assert(!files_setup(&app,&ui,&blocked,"/Documents"));
-        pick(FAVORITE_ADD); assert(app.favorite_count==1);
+        add_favorite(); assert(app.favorite_count==1);
         assert(!files_navigate(&app,"/system"));
-        if (commands[i]==FAVORITE_BASE+1) { pick(FAVORITE_ADD); assert(app.favorite_count==2); }
+        if (commands[i]==FAVORITE_BASE+1) { add_favorite(); assert(app.favorite_count==2); }
         char favorite[FM_PATH],chosen_target[FM_PATH]=""; strcpy(favorite,app.favorite_paths[0]);
         if (commands[i]==FAVORITE_BASE+1) {
             struct desk_launch_record record; char *argv[3];
@@ -382,6 +420,9 @@ static void favorites_during_navigation_test(void)
         if (commands[i]==FAVORITE_REFRESH || commands[i]==FAVORITE_BASE+1)
             assert(!fake_vfs.unlink(fake_vfs.ctx,favorite));
         unblock(); settle();
+        if (commands[i]==FAVORITE_ADD) favorite_confirm();
+        /* fx-bc-fm1 round 2: Organize Favorites is the Windows 98 dialog. */
+        if (commands[i]==FAVORITE_ORGANIZE) { assert(du_dialog_id(&ui)==231 && app.organize); key(DU_KEY_ESC); settle(); assert(!app.organize); }
         if (app.loading || app.reading || du_dialog_id(&ui))
             fprintf(stderr,"blocked Favorites command=%d loading=%d reading=%d dialog=%d path=%s: %s\n",
                 commands[i],app.loading,app.reading,du_dialog_id(&ui),app.model.path,ui.dialog.text);
@@ -395,6 +436,8 @@ static void favorites_during_navigation_test(void)
         } else if (commands[i]==FAVORITE_BASE+1) {
             /* Removing the earlier link changes the menu index at publication. */
             assert(app.favorite_count==1 && !strcmp(app.model.path,chosen_target));
+        } else if (commands[i]==FAVORITE_ORGANIZE) {
+            assert(!strcmp(app.model.path,"/Documents/Deep"));
         } else {
             char root[FM_PATH]; sh_favorites_path(root,sizeof(root)); assert(!strcmp(app.model.path,root));
         }
@@ -485,12 +528,14 @@ static void favorites_tests(void)
     struct sh_folder_snapshot *snapshot=calloc(1,sizeof(*snapshot));
     struct ciuki_settings *settings=calloc(1,sizeof(*settings)); assert(snapshot && settings);
     sh_snapshot_load(snapshot,settings); assert(!strcmp(snapshot->folders[SH_ROOT_FAVORITES],root)); free(snapshot); free(settings);
-    assert(!app.favorite_count); pick(FAVORITE_ADD); assert(app.favorite_count==1);
+    assert(!app.favorite_count); add_favorite(); assert(app.favorite_count==1);
     assert(!strncmp(app.favorite_paths[0],root,strlen(root)));
-    du_menu_open(&ui,6,1); frame("surface-favorites"); du_menu_close(&ui);
+    du_menu_open(&ui,4,1); assert(ui.menu==4); frame("surface-favorites"); du_menu_close(&ui);   /* fx-bc-fm1: index 4 (was out of range) */
     char favorite[FM_PATH]; strcpy(favorite,app.favorite_paths[0]);
     assert(!files_navigate(&app,"/system")); pick(FAVORITE_BASE); assert(!strcmp(app.model.path,"/Documents"));
-    pick(FAVORITE_ORGANIZE); assert(!strcmp(app.model.path,root));
+    /* fx-bc-fm1 round 2: Organize Favorites is a dialog over the profile's folder. */
+    pick(FAVORITE_ORGANIZE); assert(du_dialog_id(&ui)==231 && app.organize && !strcmp(ui.dialog.items[4].text,"Favorites"));
+    key(DU_KEY_ESC); settle(); assert(!du_dialog_id(&ui) && !strcmp(app.model.path,"/Documents"));
     assert(!files_navigate(&app,"/system")); pick(FAVORITE_FOLDER); assert(!strcmp(app.model.path,root));
     struct desk_launch_record record={.target="/Documents/NoSuchFolder",.label="Missing",.show=1}; char broken[FM_PATH];
     assert(!fm_shortcut(&app.model,&record,broken)); pick(FAVORITE_REFRESH);
@@ -498,11 +543,11 @@ static void favorites_tests(void)
     assert(missing<app.favorite_count); pick(FAVORITE_BASE+(int)missing); assert(du_dialog_id(&ui)); du_dialog_close(&ui);
     assert(!fake_vfs.unlink(fake_vfs.ctx,favorite)); pick(FAVORITE_BASE); assert(du_dialog_id(&ui)); du_dialog_close(&ui);
     files_destroy(&app);
-    setenv("USERPROFILE","/Windows/Profiles/bob",1); start("/system"); assert(!app.favorite_count); pick(FAVORITE_ADD); assert(app.favorite_count==1);
+    setenv("USERPROFILE","/Windows/Profiles/bob",1); start("/system"); assert(!app.favorite_count); add_favorite(); assert(app.favorite_count==1);
     assert(!strncmp(app.favorite_paths[0],"/Windows/Profiles/bob/Favorites/",30)); files_destroy(&app);
     setenv("USERPROFILE","/Windows/Profiles/alice",1); start("/Documents"); assert(app.favorite_count==1 && !strcmp(app.favorite_paths[0],broken)); files_destroy(&app);
     unsetenv("USERPROFILE"); start("/Documents"); sh_favorites_path(root,sizeof(root)); assert(!strcmp(root,SH_FAVORITES_FOLDER));
-    strcpy(fake_readonly,"/Windows/Favorites"); pick(FAVORITE_ADD); assert(du_dialog_id(&ui)); du_dialog_close(&ui); fake_readonly[0]=0;
+    strcpy(fake_readonly,"/Windows/Favorites"); add_favorite(); assert(du_dialog_id(&ui)); du_dialog_close(&ui); fake_readonly[0]=0;
     files_destroy(&app); fake_assert_clean();
     puts("PASS surface Favorites: shared/profile-isolated shortcuts, add/organize/open folder, missing targets/links and read-only errors");
 }
