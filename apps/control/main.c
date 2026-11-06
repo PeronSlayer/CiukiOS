@@ -200,9 +200,11 @@ static int self_admin(void *ctx)
 }
 static void accounts_attach(struct cp_host *h)
 { h->accounts_begin=accounts_begin; h->accounts_poll=accounts_poll_io; h->self_admin=self_admin; h->accounts_trace=accounts_trace_io; }
+/* fx-bc-pwst: sleep capabilities through libciuki, like read_power_status;
+ * the host builds of this file install the hook unconditionally. */
+static int power_capabilities(void *ctx) { (void)ctx;return ciuki_power(CIUKI_POWER_QUERY); }
 #ifdef __i386__
 /* sec-k08 (lead decision U4-6): the machine's power buttons, power.cfg. */
-static int power_capabilities(void *ctx) { (void)ctx;return ciuki_power(CIUKI_POWER_QUERY); }
 static int power_machine_load(void *ctx,char *text,size_t cap,size_t *n)
 { (void)ctx; int e=cfg_read_at(PP_MACHINE_FILE,text,cap,n); return e ? -e : 0; }
 static int power_machine_save(void *ctx,const char *text,size_t n)
