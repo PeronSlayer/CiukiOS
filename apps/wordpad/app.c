@@ -2,8 +2,10 @@
  * WordPad application logic. Layout of the file: helpers, editing core,
  * view and painting, find, files, dialogs, commands, events, lifecycle. */
 #include "app.h"
+#include "ole.h"
 #include "../libdeskui/clipboard.h"
 #include "../libdeskui/clipstore.h"
+#include "../libdeskui/mediaobj.h"
 #include <errno.h>
 #include <limits.h>
 #include <stdarg.h>
@@ -554,6 +556,24 @@ static int clip_get_format(unsigned format, void **data, uint32_t *n)
 /* Paste from the system clipboard: Rich Text Format first (formatting survives between programs), then text, then a picture. */
 static int paste_system(struct wp_app *a)
 {
+    int object=du_clip_register("Embedded Object");
+    if(object>0 && du_clip_available((unsigned)object)==1){
+        void *cfb=NULL;uint32_t cn=0;
+        if(!clip_get_format((unsigned)object,&cfb,&cn) && cfb){
+            struct wp_ole storage;uint8_t *media=NULL;size_t mn=0;int err=wp_ole_open(&storage,cfb,cn);
+            if(!err){err=wp_ole_read(&storage,"CiukiMedia",&media,&mn);wp_ole_close(&storage);}
+            if(!err && mn>=256){uint32_t actual=256u+((uint32_t)media[28]|(uint32_t)media[29]<<8|(uint32_t)media[30]<<16|(uint32_t)media[31]<<24);
+                struct du_media_view view;void *ole=NULL;uint32_t on=0;
+                if(actual<=mn && !du_media_parse(media,actual,&view) && !du_media_ole1(media,actual,&ole,&on)){
+                    struct wp_pic *pic=wp_pic_new(WP_PIC_NONE,NULL,0);
+                    if(pic){pic->objkind=WP_OBJ_EMB;strcpy(pic->cls,DU_MEDIA_CLASS);pic->objdata=ole;pic->objlen=on;pic->goalw=2540;pic->goalh=1270;insert_picture(a,pic);free(media);free(cfb);return 1;}
+                    free(ole);
+                }
+            }
+            free(media);
+        }
+        free(cfb);
+    }
     int rtf_id = du_clip_register(RTF_FORMAT_NAME);
     if (rtf_id <= 0) return 0;
     if (du_clip_available((unsigned)rtf_id) == 1) {
@@ -649,6 +669,7 @@ static void draw_picture(struct paint_ctx *p, const struct wp_piece *pc)
         du_fill(c, (struct du_rect){x, y, w, h}, 0xf0f0f0u);
         du_outline(c, (struct du_rect){x, y, w, h}, 0x808080u);
         char label[48]; snprintf(label, sizeof(label), "%s", pic->cls[0] ? pic->cls : kind[pic->kind < 7 ? pic->kind : 0]);
+        if(!strcmp(pic->cls,DU_MEDIA_CLASS))snprintf(label,sizeof(label),"Media Clip: double-click");
         if ((pic->kind == WP_PIC_WMF || pic->kind == WP_PIC_EMF) && pic->px_error == -ENOTSUP)
             snprintf(label, sizeof(label), "Unsupported metafile");
         if (w > 40 && h > 14) du_text(c, x + 4, y + 3, label, 0x606060u);
@@ -2220,6 +2241,15 @@ int wp_print_prepare(void *app, const struct cp_page *page, unsigned driver, str
 
 /* ---- keyboard and pointer ------------------------------------------------------------------------------------------- */
 
+/* Activate only an explicitly selected known media server. RTF loading never launches anything. */
+int wp_activate_media(struct wp_app *a,size_t at)
+{
+    struct wp_pic *p=wp_pic_at(&a->doc,at);if(!p || p->objkind!=WP_OBJ_EMB || strcmp(p->cls,DU_MEDIA_CLASS))return -ENOTSUP;
+    const void *data=NULL;uint32_t n=0;int e=du_media_from_ole1(p->objdata,p->objlen,&data,&n);
+    if(!e)e=a->activate_media?a->activate_media(a->host,data,n):-ENOSYS;
+    if(e)box(a,999,"Media Object",DU_DLG_ICON_ERROR,NULL,0,0,0,"Cannot play this media object (error %d).",e);
+    return e;
+}
 static void handle_key(struct wp_app *a, const struct du_event *e)
 {
     int shift = (e->modifiers & DU_SHIFT) != 0, ctrl = (e->modifiers & DU_CTRL) != 0;
@@ -2275,6 +2305,7 @@ static void handle_key(struct wp_app *a, const struct du_event *e)
         return;
     }
     case DU_KEY_ENTER: {
+        if(wp_pic_at(&a->doc,a->cursor) && wp_activate_media(a,a->cursor)!=-ENOTSUP)return;
         size_t ps, pe; wp_para_at(&a->doc, a->cursor, &ps, &pe);
         if (!has_selection(a) && ps == pe && wp_pattr_at(&a->doc, a->cursor).bullet) { toggle_bullet(a); return; }   /* Enter on an empty bullet ends the list */
         replace_selection(a, "\n", 1, WP_EDIT_OTHER);
@@ -2320,6 +2351,7 @@ static void handle_pointer(struct wp_app *a, const struct du_event *e)
         if (now - a->click_ns < DOUBLE_NS && abs(e->x - a->click_x) < 5 && abs(e->y - a->click_y) < 5 && a->clicks < 3) a->clicks++; else a->clicks = 1;
         a->click_ns = now; a->click_x = e->x; a->click_y = e->y;
         a->dragging = 1;
+        if(a->clicks==2 && wp_pic_at(&a->doc,pos) && wp_activate_media(a,pos)!=-ENOTSUP){a->dragging=0;return;}
         if (a->clicks == 2) { word_bounds(a, pos, &a->drag_lo, &a->drag_hi); a->anchor = a->drag_lo; a->cursor = a->drag_hi; }
         else if (a->clicks == 3) { wp_para_at(&a->doc, pos, &a->drag_lo, &a->drag_hi); if (a->drag_hi < a->doc.len) a->drag_hi++; a->anchor = a->drag_lo; a->cursor = a->drag_hi; }
         else { a->drag_lo = a->drag_hi = pos; if (!extend) a->anchor = pos; a->cursor = pos; }

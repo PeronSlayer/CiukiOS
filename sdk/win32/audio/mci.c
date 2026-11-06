@@ -166,6 +166,7 @@ static const struct mci_type types[] = {
     {"sequencer", 0, MCI_DEVTYPE_SEQUENCER, mci_seq_driver},
     {"avivideo", "mciavi32.dll", MCI_DEVTYPE_DIGITAL_VIDEO, 0},
     {"cdaudio", 0, MCI_DEVTYPE_CD_AUDIO, mci_cd_driver},
+    {"mpegvideo", "mciavi32.dll", MCI_DEVTYPE_DIGITAL_VIDEO, 0},
 };
 #define MCI_TYPES (sizeof(types) / sizeof(types[0]))
 static const struct {
@@ -174,7 +175,7 @@ static const struct {
                   {"mid", "sequencer"},
                   {"rmi", "sequencer"},
                   {"midi", "sequencer"},
-                  {"avi", "avivideo"}};
+                  {"avi", "avivideo"}, {"mpg", "mpegvideo"}, {"mpeg", "mpegvideo"}, {"m1v", "mpegvideo"}, {"mov", "mpegvideo"}, {"qt", "mpegvideo"}, {"mpa", "mpegvideo"}, {"mp1", "mpegvideo"}, {"mp2", "mpegvideo"}, {"mp3", "mpegvideo"}};
 uint32_t mci_installed_count(void) { return MCI_TYPES; }
 const char *mci_installed_name(uint32_t index) {
   return index && index <= MCI_TYPES ? types[index - 1].name : 0;

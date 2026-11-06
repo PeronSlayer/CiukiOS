@@ -63,6 +63,7 @@ struct wp_app {
     struct du_ui *ui; const struct cn_fs *fs; const struct wp_draw_ops *draw;
     const struct wp_image_ops *images;              /* picture decoding and encoding; NULL: pictures show a placeholder */
     size_t (*format_time)(char *, size_t, const char *, const struct tm *);   /* strftime (the user's regional formats); NULL: strftime */
+    int (*activate_media)(void *host,const void *,uint32_t); /* user activation only; owns no object bytes */
     void (*print)(void *host, const struct cp_page *initial);   /* opens the Print dialog for the document (G31); NULL: Print is unavailable */
     time_t (*now)(void *);                          /* UTC seconds */
     void (*quit)(void *);
@@ -127,4 +128,5 @@ uint32_t wp_digest(const struct du_ui *);
 int wp_print_prepare(void *app, const struct cp_page *page, unsigned driver, struct cp_doc *out);
 /* Test hooks. */
 size_t wp_cursor(const struct wp_app *);
+int wp_activate_media(struct wp_app *,size_t);
 #endif

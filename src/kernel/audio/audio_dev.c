@@ -33,7 +33,7 @@ void audio_sound_played(uint32_t pid,uint32_t window,uint32_t kind,uint32_t flag
     if (wake && net_input_changed) net_input_changed();
 }
 static struct vfs *settings_vfs;
-static struct file_description *capture_reserved_owner;
+#define capture_reserved_owner (audio_dma.capture_owner) /* original primary capture fixtures */
 /* fx-26: poll readiness of /dev/mixer (Windows 98 mixer drivers notify a
  * mixerOpen(CALLBACK_WINDOW) client with MM_MIXM_CONTROL_CHANGE when a
  * control changes; here POLLIN tells the tray to read the master now). The
@@ -288,7 +288,7 @@ static unsigned native_source_count(void)
     unsigned count = 0;
     for (unsigned i = 0; i < AUDIO_STREAMS; i++) {
         struct audio_stream *s = audio.streams[i];
-        if (s && s->started && (s->queued || (audio_midi_active && audio_midi_active(s)))) count++;
+        if (s && !s->playback_endpoint && s->started && (s->queued || (audio_midi_active && audio_midi_active(s)))) count++;
     }
     return count;
 }
@@ -704,6 +704,7 @@ void audio_service(void)
     kmutex_lock(&audio_lock.service);
     if (ledger_critical) ledger_critical(true);
     audio_service_locked();
+    if(!power_suspended && audio_playback_service)audio_playback_service();
     if (ledger_critical) ledger_critical(false);
     if (ledger_audio_active) ledger_audio_active(audio.running);
     kmutex_unlock(&audio_lock.service);
@@ -714,6 +715,7 @@ static void audio_write_service(void)
     /* Observe real DMA, including a halt/inhibit which preceded the worker's
      * next turn. The logical RUN flag alone cannot establish hardware RUN. */
     if (audio.ready && !audio.error && (!audio.running || idle_since || audio_backend_progress())) audio_service_locked();
+    if(!power_suspended && audio_playback_service)audio_playback_service();
     kmutex_unlock(&audio_lock.service);
 }
 static bool refill_pending(void *arg) { (void)arg; return audio.pending || audio.error; }
@@ -721,7 +723,8 @@ static void audio_worker_wait(void)
 {
     struct audio_transport b; audio_backend_snapshot(&b);
     bool fullscreen=display_fullscreen_active && display_fullscreen_active();
-    unsigned wait_ms=cursor_retry ? 1 : audio.running ? (fullscreen ? 2 : 4) :
+    bool auxiliary_running=audio_playback_running && audio_playback_running();
+    unsigned wait_ms=cursor_retry ? 1 : audio.running || auxiliary_running ? (fullscreen ? 2 : 4) :
         b.published && b.published<audio.lead_periods ? 1 : 50;
     /* A ready condition returns without sleeping. Retain pending work and
      * force one real block between services. Aggregate device credit remains
@@ -803,7 +806,7 @@ int audio_check_duration(uint32_t seconds, uint32_t *frames)
         if (audio.lead_periods > lead_max) lead_max = audio.lead_periods;
         if (!err && sent < total) task_sleep_ms(1);
     }
-    while (!err && (!s->drain_latched || audio.played_output < s->drain_output)) {
+    while (!err && (!s->drain_latched || audio_stream_played(s) < s->drain_output)) {
         if (audio.error) err = audio.error;
         else if (deadline_passed(limit)) err = -ETIMEDOUT;
         else task_sleep_ms(1);
@@ -873,6 +876,7 @@ void audio_init(struct vfs *v)
     task_start(worker); /* lead fix (QEMU 2026-10-11): a created kernel task runs only after task_start */
     audio.commitment_pages += KSTACK_SIZE / PAGE_SIZE;
     audio.ready = true;
+    if(audio_playback_initialize){kmutex_lock(&audio_lock.service);audio_playback_initialize();kmutex_unlock(&audio_lock.service);}
     kmutex_lock(&audio_lock.control); audio_lines_load(v); thinkpad_ec_start(); kmutex_unlock(&audio_lock.control);
     audio_boot_tone();
 }
@@ -881,7 +885,9 @@ int audio_device_open(struct file_description *d, uint32_t flags)
     if (d->node->kind == PX_AUDIO) {
         if ((flags&O_ACCMODE)==O_RDONLY) {
             kmutex_lock(&audio_lock.control);
-            d->capture_source=audio_default_capture(); d->capture_gain=100;
+            d->capture_device=&audio_dma;unsigned source=audio_default_capture();
+            if(audio_capture_resolve)(void)audio_capture_resolve(0,&d->capture_device,&source);
+            d->capture_source=source;d->capture_gain=100;
             kmutex_unlock(&audio_lock.control); return 0;
         } /* explicit capture START, no DMA on open */
         return audio_stream_open(&d->audio);
@@ -911,13 +917,14 @@ bool audio_refill_reader(struct process *p,uint32_t bytes)
 }
 void audio_device_close(struct file_description *d)
 {
-    if (d->capture_generation || capture_reserved_owner==d) {
+    struct audio_dma_device *capture=d->capture_device?d->capture_device:&audio_dma;
+    if (d->capture_generation || capture->capture_owner==d) {
         kmutex_lock(&audio_lock.control);
         if (d->capture_generation) {
-            (void)audio_capture_close(&audio_dma,d->capture_generation);
+            (void)audio_capture_close(capture,d->capture_generation);
             d->capture_generation=0; /* failed stop retains the driver's quarantine */
         }
-        if (capture_reserved_owner==d) { capture_reserved_owner=NULL; audio_dma.capture_reserved=false; }
+        if (capture->capture_owner==d) { capture->capture_owner=NULL; capture->capture_reserved=false; }
         kmutex_unlock(&audio_lock.control);
     }
     if (d->audio) { audio_stream_close(d->audio); d->audio = 0; }
@@ -949,18 +956,22 @@ static bool interrupted(void)
     struct proc_thread *t = proc_thread_for(g_current);
     return t && (t->process->state == PROC_STOPPING || proc_signal_caught(t));
 }
+static int stream_error(const struct audio_stream *s)
+{ return audio.error ? audio.error : !audio.ready ? -EIO : audio_playback_error ? audio_playback_error(s->playback_endpoint) : 0; }
+static bool stream_running(const struct audio_stream *s)
+{ if(!s->playback_endpoint || !audio_playback_snapshot)return audio.running;struct audio_transport state;audio_playback_snapshot(s->playback_endpoint,&state);return state.running && !state.quarantine; }
 struct stream_wait { struct audio_stream *s; uint32_t generation; bool drain; };
 static bool stream_ready(void *arg)
 {
     struct stream_wait *w = arg;
-    return audio.error || interrupted() || w->s->generation != w->generation ||
-        (w->drain ? w->s->drain_latched && audio.played_output >= w->s->drain_output : w->s->queued < AUDIO_RING);
+    return stream_error(w->s) || interrupted() || w->s->generation != w->generation ||
+        (w->drain ? w->s->drain_latched && audio_stream_played(w->s) >= w->s->drain_output : w->s->queued < AUDIO_RING);
 }
 static int stream_wait(struct audio_stream *s, uint32_t generation, bool drain)
 {
     struct stream_wait w = { s, generation, drain };
     kwait_wait_until(&s->changed, stream_ready, &w, deadline_after_ms(1000));
-    if (audio.error || !audio.ready) return -EIO;
+    if (stream_error(s)) return -EIO;
     return interrupted() || s->generation != generation ? -EINTR : 0;
 }
 static struct audio_operation *operation_begin(struct file_description *d)
@@ -994,7 +1005,7 @@ int audio_write_user(struct file_description *d, uint32_t address, uint32_t byte
     o->pinned = !err;
     unsigned done = 0; uint32_t generation = s->generation;
     while (!err && done < bytes) {
-        if (audio.error || !audio.ready) { err = -EIO; break; }
+        if (stream_error(s)) { err = -EIO; break; }
         if (interrupted() || s->generation != generation) { err = -EINTR; break; }
         if (s->queued == AUDIO_RING) {
             if (d->flags & O_NONBLOCK) { err = -EAGAIN; break; }
@@ -1014,10 +1025,10 @@ int audio_write_user(struct file_description *d, uint32_t address, uint32_t byte
         {
             audio_write_service();
             uint64_t limit = deadline_after_ms(20);
-            while (!audio.running && !audio.error && !deadline_passed(limit)) {
+            while (!stream_running(s) && !stream_error(s) && !deadline_passed(limit)) {
                 task_sleep_ms(1); audio_service();
             }
-            if (!audio.running || audio.error) { err = audio.error ? audio.error : -ETIMEDOUT; done = 0; break; }
+            if (!stream_running(s) || stream_error(s)) { err = stream_error(s) ? stream_error(s) : -ETIMEDOUT; done = 0; break; }
         }
         if (d->flags & O_NONBLOCK) break;
     }
@@ -1038,6 +1049,7 @@ static uint32_t record_size(uint32_t op)
     case AUDIO_NOTIFY_SOUND: case MIXER_GET_SOUND: case MIXER_REPORT_SOUND: return sizeof(struct ciuki_sound_event);
     case MIXER_SET_SENTRY: return sizeof(struct ciuki_sentry_policy);
     case AUDIO_MIDI_WRITE: return sizeof(struct ciuki_midi_data);
+    case AUDIO_CAPTURE_SELECT: case AUDIO_PLAYBACK_SELECT: case AUDIO_MIDI_SELECT: return sizeof(struct ciuki_audio_endpoint);
     case MIXER_GET_LINE: case MIXER_SET_LINE: return sizeof(struct ciuki_mixer_line);
     case AUDIO_CAPTURE_CAPS: case AUDIO_CAPTURE_START: case AUDIO_CAPTURE_STOP:
     case AUDIO_CAPTURE_ACQUIRE: case AUDIO_CAPTURE_RELEASE:
@@ -1082,10 +1094,10 @@ int audio_devctl(struct process *p, int32_t fd, uint32_t op, uint32_t address, u
         !security_device_desktop(p)) err=-EACCES;
     if (!err && interrupted()) err = -EINTR;
     bool capture_op=(op>=AUDIO_CAPTURE_CAPS && op<=AUDIO_CAPTURE_STOP) ||
-        op==AUDIO_CAPTURE_ACQUIRE || op==AUDIO_CAPTURE_RELEASE;
+        op==AUDIO_CAPTURE_ACQUIRE || op==AUDIO_CAPTURE_RELEASE || op==AUDIO_CAPTURE_SELECT;
     if (!err && d->node->kind==PX_AUDIO && !capture_op && !s && op!=AUDIO_GET_CAPS) err=-EACCES;
     if (!err && capture_op && (d->flags&O_ACCMODE)!=O_RDONLY) err=-EACCES;
-    if (!err && s && !observation && (audio.error || !audio.ready)) err = -EIO;
+    if (!err && s && !observation && stream_error(s)) err = -EIO;
     if (!err) switch (op) {
     case MIXER_SET_SENTRY:
         if (record[2]!=CIUKI_SENTRY_NONE && record[2]!=CIUKI_SENTRY_BORDER && record[2]!=CIUKI_SENTRY_DISPLAY) err=-EINVAL;
@@ -1109,6 +1121,35 @@ int audio_devctl(struct process *p, int32_t fd, uint32_t op, uint32_t address, u
         break;
     }
 
+    case AUDIO_CAPTURE_SELECT: {
+        struct ciuki_audio_endpoint *q=(void *)record;kmutex_lock(&audio_lock.control);
+        struct audio_dma_device *capture=d->capture_device?d->capture_device:&audio_dma;
+        if(q->role!=CIUKI_ENDPOINT_CAPTURE || q->index || q->source || q->flags || q->selected)err=-EINVAL;
+        for(unsigned n=0;!err && n<sizeof(q->name);n++)if(q->name[n])err=-EINVAL;
+        if(!err && (d->capture_generation || capture->capture_owner==d))err=-EBUSY;
+        if(!err){unsigned source=d->capture_source;struct audio_dma_device *selected=capture;
+            err=audio_capture_resolve?audio_capture_resolve(q->identity,&selected,&source):q->identity?-ENODEV:0;
+            if(!err){d->capture_device=selected;d->capture_source=source;}}
+        kmutex_unlock(&audio_lock.control);break;
+    }
+    case AUDIO_PLAYBACK_SELECT: {
+        struct ciuki_audio_endpoint *q=(void *)record;kmutex_lock(&audio_lock.service);
+        if(!s || q->role!=CIUKI_ENDPOINT_PLAYBACK || q->index || q->source || q->flags || q->selected)err=-EINVAL;
+        for(unsigned n=0;!err && n<sizeof(q->name);n++)if(q->name[n])err=-EINVAL;
+        if(!err && (s->configured || s->midi))err=-EBUSY;
+        if(!err){int selected=audio_playback_resolve ? audio_playback_resolve(q->identity) : q->identity?-ENODEV:0;
+            if(selected<0)err=selected;else s->playback_endpoint=(unsigned)selected;}
+        kmutex_unlock(&audio_lock.service);break;
+    }
+    case AUDIO_MIDI_SELECT: {
+        struct ciuki_audio_endpoint *q=(void *)record;
+        kmutex_lock(&audio_lock.service);
+        if(!s || q->role!=CIUKI_ENDPOINT_MIDI || q->index || q->source || q->flags || q->selected || q->name[0])err=-EINVAL;
+        else if(s->configured || s->midi)err=-EBUSY;
+        else if(audio_midi_port(q->identity)<0)err=-ENODEV;
+        else s->midi_endpoint=q->identity;
+        kmutex_unlock(&audio_lock.service);break;
+    }
     case AUDIO_MIDI_WRITE:
         if (s) s->sound_pid=p->pid;
         if (!audio_midi_write) { err=-EOPNOTSUPP; break; }
@@ -1119,56 +1160,58 @@ int audio_devctl(struct process *p, int32_t fd, uint32_t op, uint32_t address, u
     case AUDIO_CAPTURE_CAPS: case AUDIO_CAPTURE_START: case AUDIO_CAPTURE_STOP:
     case AUDIO_CAPTURE_ACQUIRE: case AUDIO_CAPTURE_RELEASE: {
         struct ciuki_audio_capture *c=(void *)record;
+        struct audio_dma_device *capture=d->capture_device?d->capture_device:&audio_dma;
         kmutex_lock(&audio_lock.control);
         if (op==AUDIO_CAPTURE_ACQUIRE) {
-            if (!audio_dma.capture_ops || !audio_dma.state.ready || audio_dma.state.quarantine) err=-EOPNOTSUPP;
-            else if (audio_dma.cmi.running || audio_dma.emu.capture_running ||
-                     (capture_reserved_owner && capture_reserved_owner!=d) ||
-                     (audio_dma.capture.generation && audio_dma.capture.generation!=d->capture_generation)) err=-EBUSY;
-            else { capture_reserved_owner=d; audio_dma.capture_reserved=true; }
+            if (!capture->capture_ops || !capture->state.ready || capture->state.quarantine) err=-EOPNOTSUPP;
+            else if (capture->cmi.running || capture->emu.capture_running ||
+                     (capture->capture_owner && capture->capture_owner!=d) ||
+                     (capture->capture.generation && capture->capture.generation!=d->capture_generation)) err=-EBUSY;
+            else { capture->capture_owner=d; capture->capture_reserved=true; }
         } else if (op==AUDIO_CAPTURE_RELEASE) {
-            if (capture_reserved_owner && capture_reserved_owner!=d) err=-EACCES;
+            if (capture->capture_owner && capture->capture_owner!=d) err=-EACCES;
             else if (d->capture_generation) err=-EBUSY;
-            else { capture_reserved_owner=NULL; audio_dma.capture_reserved=false; }
+            else { capture->capture_owner=NULL; capture->capture_reserved=false; }
         } else if (op==AUDIO_CAPTURE_START) {
-            if (capture_reserved_owner && capture_reserved_owner!=d) err=-EBUSY;
+            if (capture->capture_owner && capture->capture_owner!=d) err=-EBUSY;
             else if (c->source>CIUKI_CAPTURE_MIX || c->gain>100 || c->rate!=AUDIO_RATE ||
                 c->channels!=2 || c->format!=CIUKI_AUDIO_S16LE) err=-EINVAL;
             else if (d->capture_generation) err=-EBUSY;
             else {
-                err=audio_capture_open(&audio_dma,&d->capture_generation);
-                if (!err) err=audio_capture_source(&audio_dma,d->capture_generation,c->source);
+                err=audio_capture_open(capture,&d->capture_generation);
+                if (!err) err=audio_capture_source(capture,d->capture_generation,c->source);
                 if (!err) {
                     audio.record_source=c->source;
                     struct ciuki_mixer_line *line=&audio.recording[c->source];
                     audio.record_gain=audio.lines_initialized ? (line->mute ? 0 : (line->left+line->right)/2) : 100;
                 }
                 if (err && d->capture_generation) {
-                    (void)audio_capture_close(&audio_dma,d->capture_generation); d->capture_generation=0;
+                    (void)audio_capture_close(capture,d->capture_generation); d->capture_generation=0;
                 }
                 if (!err) { d->capture_source=c->source; d->capture_gain=c->gain; }
             }
         } else if (op==AUDIO_CAPTURE_STOP && d->capture_generation) {
-            err=audio_capture_close(&audio_dma,d->capture_generation); d->capture_generation=0;
+            err=audio_capture_close(capture,d->capture_generation); d->capture_generation=0;
         }
         *c=(struct ciuki_audio_capture){.version=1,.size=sizeof(*c),
-            .source=d->capture_source,.gain=d->capture_gain,.rate=AUDIO_RATE,
+            .source=d->capture_generation?capture->capture.source:d->capture_source,.gain=d->capture_gain,.rate=AUDIO_RATE,
             .channels=2,.format=CIUKI_AUDIO_S16LE,
-            .available=audio_dma.capture_ops && audio_dma.state.ready && !audio_dma.state.quarantine};
+            .available=capture->capture_ops && capture->state.ready && !capture->state.quarantine};
         kmutex_unlock(&audio_lock.control); break;
     }
     case AUDIO_CAPTURE_READ: {
         struct ciuki_audio_capture_data *c=(void *)record;
+        struct audio_dma_device *capture=d->capture_device?d->capture_device:&audio_dma;
         if (!c->frames || c->frames>CIUKI_CAPTURE_FRAMES) { err=-EINVAL; break; }
         kmutex_lock(&audio_lock.control);
-        int frames=d->capture_generation ? audio_capture_read(&audio_dma,d->capture_generation,
+        int frames=d->capture_generation ? audio_capture_read(capture,d->capture_generation,
             (struct audio_frame *)c->pcm,c->frames) : -EINVAL;
         if (frames<0) err=frames;
         else {
             c->captured=(unsigned)frames;
             for (unsigned i=0;i<(unsigned)frames*2;i++)
                 c->pcm[i]=(int16_t)((int32_t)c->pcm[i]*(int32_t)d->capture_gain/100 *
-                    (int32_t)(audio.lines_initialized ? audio.record_gain : 100)/100);
+                    (int32_t)(audio.lines_initialized ? (audio.recording[capture->capture.source].mute?0:(audio.recording[capture->capture.source].left+audio.recording[capture->capture.source].right)/2) : 100)/100);
             memset(c->pcm+frames*2,0,sizeof(c->pcm)-(unsigned)frames*4);
         }
         kmutex_unlock(&audio_lock.control); break;
@@ -1207,20 +1250,21 @@ int audio_devctl(struct process *p, int32_t fd, uint32_t op, uint32_t address, u
         break;
     case AUDIO_GET_STATUS: {
         struct audio_transport b; audio_backend_snapshot(&b);
+        if(s->playback_endpoint && audio_playback_snapshot)audio_playback_snapshot(s->playback_endpoint,&b);
         struct ciuki_audio_status status = { .version=1, .size=112, .queued_frames=s->queued,
-            .state=audio.error ? 2 : s->started ? 1 : 0, .output_rate=audio_output_rate(),
+            .state=(audio.error || (audio_playback_error && audio_playback_error(s->playback_endpoint))) ? 2 : s->started ? 1 : 0, .output_rate=audio_stream_output_rate(s),
             .generation=audio.caps.generation, .accepted_frames=s->accepted, .consumed_frames=s->consumed,
-            .output_frames=audio.output, .fetched_frames=audio.fetched, .source_starvation=s->starvation,
-            .fifo_errors=audio.fifo, .dma_halts=audio.halts, .deadline_misses=audio.deadlines,
-            .last_error=audio.error, .stream_generation=s->generation,
+            .output_frames=audio_playback_output?audio_playback_output(s->playback_endpoint):audio.output, .fetched_frames=b.fetched, .source_starvation=s->starvation,
+            .fifo_errors=b.fifo_errors, .dma_halts=b.dma_halts, .deadline_misses=b.deadline_misses,
+            .last_error=audio.error ? audio.error : audio_playback_error ? audio_playback_error(s->playback_endpoint) : 0, .stream_generation=s->generation,
             .max_service_us=audio.max_service_us, .max_irq_us=audio.max_irq_us,
             .transport_frames=(uint32_t)(b.published * AUDIO_QUANTUM - b.generation_fetched) };
-        uint64_t queued = ((uint64_t)s->queued * audio_output_rate() + s->rate - 1) / s->rate;
+        uint64_t queued = ((uint64_t)s->queued * audio_stream_output_rate(s) + s->rate - 1) / s->rate;
         /* Once the source queue is empty, later mixed sources/idle silence
          * are not this stream's latency. Retain its own last contribution. */
         uint64_t latency = queued ? queued + status.transport_frames :
-            s->last_output > audio.played_output ? s->last_output - audio.played_output : 0;
-        if (s->accepted) latency += (uint64_t)audio.caps.drain_ms * audio_output_rate() / 1000;
+            s->last_output > audio_stream_played(s) ? s->last_output - audio_stream_played(s) : 0;
+        if (s->accepted) latency += (uint64_t)audio.caps.drain_ms * audio_stream_output_rate(s) / 1000;
         status.latency_frames = latency > UINT32_MAX ? UINT32_MAX : (uint32_t)latency;
         memcpy(record, &status, size); break;
     }
@@ -1244,11 +1288,11 @@ int audio_devctl(struct process *p, int32_t fd, uint32_t op, uint32_t address, u
         s->drain_latched = !s->queued; s->drain_output = s->last_output;
         audio_stream_lead(s); /* f1-101: a draining stream needs no producer */
         audio_wake();
-        while (!err && (!s->drain_latched || audio.played_output < s->drain_output)) err = stream_wait(s, generation, true);
+        while (!err && (!s->drain_latched || audio_stream_played(s) < s->drain_output)) err = stream_wait(s, generation, true);
         uint64_t limit = deadline_after_ms(audio.caps.drain_ms);
         while (!err && !deadline_passed(limit)) {
             if (interrupted() || s->generation != generation) err = -EINTR;
-            else if (audio.error) err = -EIO;
+            else if (stream_error(s)) err = -EIO;
             else task_sleep_ms(1);
         }
         if (s->generation == generation) {

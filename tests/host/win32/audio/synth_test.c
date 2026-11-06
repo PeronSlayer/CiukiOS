@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "../../../../sdk/win32/audio/synth.c"
 #include <assert.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,6 +32,43 @@ static void render(int32_t *p, uint32_t n) {
   memset(p, 0, n * 8);
   wa_synth_render(0, p, n, 44100);
 }
+static void source_control_oracle(void) {
+  /* Exercise the real SoundFont renderer through the same summation path
+   * as waveOut/DirectSound and digital CD, with independent stereo lines. */
+  static struct wa_engine e;
+  struct wa_transport transport={0};
+  struct wa_format format={1,2,44100,176400,4,16,0};
+  struct wa_samples *wave=wa_alloc(sizeof(*wave)+4),*cd=wa_alloc(sizeof(*cd)+4);
+  wave->refs=cd->refs=1;wave->bytes=cd->bytes=4;
+  w32_put16(wave->data,4000);w32_put16(wave->data+2,(uint16_t)-4000);
+  w32_put16(cd->data,2000);w32_put16(cd->data+2,1000);
+  int32_t reference[256];int16_t result[256];
+  wa_synth_reset();phase=0;wa_synth_short(0x7f3c90);render(reference,128);
+  bool sounding=false;for(unsigned i=0;i<256;i++)sounding|=reference[i]!=0;assert(sounding);
+  static const unsigned cases[][6]={{100,100,100,100,100,100},{0,0,100,100,100,100},
+      {100,100,0,0,100,100},{100,100,100,100,0,0},{0,100,100,0,25,75},
+      {100,0,0,100,75,25},{31,63,47,89,29,11},{0,0,0,0,0,0}};
+  for(unsigned test=0;test<sizeof(cases)/sizeof(*cases);test++) {
+    wa_init(&e,&transport);e.synth=wa_synth_render;
+    struct wa_source a,b;wa_source_init(&a,&format);wa_source_init(&b,&format);
+    a.samples=wave;b.samples=cd;a.playing=b.playing=a.looping=b.looping=1;b.route=2;
+    assert(!wa_register(&e,&a) && !wa_register(&e,&b));
+    for(unsigned line=0;line<3;line++)for(unsigned channel=0;channel<2;channel++)
+      e.line_gain[line][channel]=cases[test][line*2+channel];
+    wa_synth_reset();phase=0;wa_synth_short(0x7f3c90);
+    assert(wa_render(&e,result,128)==128);
+    for(unsigned i=0;i<128;i++)for(unsigned channel=0;channel<2;channel++) {
+      int expected=(channel ? -4000 : 4000)*(int)cases[test][channel]/100+
+          reference[i*2+channel]*(int)cases[test][2+channel]/100+
+          (channel ? 1000 : 2000)*(int)cases[test][4+channel]/100;
+      if(expected>32767)expected=32767;else if(expected< -32768)expected= -32768;
+      assert(result[i*2+channel]==expected);
+    }
+    wa_unregister(&e,&a);wa_unregister(&e,&b);
+  }
+  wa_free(wave);wa_free(cd);
+  puts("PASS actual SoundFont/Wave/digital-CD source isolation: mute, balance and independent stereo gains");
+}
 int main(int argc, char **argv) {
   assert(argc == 2);
   FILE *f = fopen(argv[1], "rb");
@@ -46,6 +84,7 @@ int main(int argc, char **argv) {
   assert(synth->fontSamples >= (const short *)data &&
          (const char *)synth->fontSamples < (const char *)data + n);
   assert(tsf_get_presetcount(synth) == 129);
+  source_control_oracle();
   assert(!wa_bank_full(64, 32) && !wa_bank_full(128, 120) &&
          !wa_bank_full(256, 240) && !wa_bank_full(512, 128) &&
          wa_bank_full(512, 300));

@@ -64,6 +64,14 @@ class Media(unittest.TestCase):
     def setUpClass(cls):
         OUT.mkdir(parents=True, exist_ok=True)
         cls.fixtures = F.write_all(OUT / 'fixtures')
+        from tests.host.win32.codecs import active_fixtures as active
+        (cls.fixtures / 'active.mpg').write_bytes(active.mpeg())
+        (cls.fixtures / 'active.mov').write_bytes(active.quicktime())
+        (cls.fixtures / 'active-long-audio.mov').write_bytes(active.quicktime(audio_samples=16000))
+        (cls.fixtures / 'avi-long-audio.avi').write_bytes(F.avi_clip(frames=2,audio_frame_samples=22050)[0])
+        for layer in (1,2,3):
+            (cls.fixtures / ('active.mp'+str(layer))).write_bytes(active.elementary(layer)*(60 if layer==1 else 20))
+        (cls.fixtures / 'active-audio.mov').write_bytes(active.quicktime(video=False,audio_samples=4000))
         CD.write_all(cls.fixtures)
         from scripts.test import cdaudio_fixtures
         cdaudio_fixtures.generate(cls.fixtures / 'acceptance-disc')
@@ -126,7 +134,11 @@ class Media(unittest.TestCase):
         for image in images:
             info = census.inspect(image.read_bytes())
             imports = {row['dll'].lower(): set(row['symbols']) for row in info['imports']}
-            self.assertIn('mciSendCommandA' if image.name=='mplayer.exe' else 'mciSendStringA', imports['winmm.dll'])
+            if image.name=='codecs.exe':
+                for dll,symbol in (('msacm32.dll','acmDriverAddA'),('msvfw32.dll','ICGetInfo'),('advapi32.dll','RegEnumValueA')):
+                    self.assertIn(symbol,imports[dll])
+            else:
+                self.assertIn('mciSendCommandA' if image.name=='mplayer.exe' else 'mciSendStringA', imports['winmm.dll'])
             if image.name == 'cdaccept.exe':
                 for name in ('waveOutOpen', 'waveOutWrite', 'waveOutSetVolume', 'mciSendCommandA'):
                     self.assertIn(name, imports['winmm.dll'])
@@ -190,7 +202,7 @@ class Media(unittest.TestCase):
         # Two groups: the GDI engine with its host test support (GNU libc
         # macros), and the media code over the CiukiOS ABI headers.
         media = [HERE / 'avi_test.c', *MCI_SOURCES, AUDIO / 'mciavi.c',
-                 *[CODECS / n for n in ('avi.c', 'video.c', 'vcm.c', 'drawdib.c', 'mciwnd.c', 'acmenum.c')]]
+                 *[CODECS / n for n in ('avi.c', 'active_movie.c', 'video.c', 'vcm.c', 'drawdib.c', 'mciwnd.c', 'acmenum.c')]]
         if mplayer:
             media.append(ROOT / 'apps/mplayer/session.c')
         engine = [HERE / 'avi_gdi.c', ROOT / 'tests/host/win32/no_environment.c',
@@ -213,6 +225,7 @@ class Media(unittest.TestCase):
         stdout, trace = self.run_harness(self.avi_program(), 'avi')
         self.assertIn('PASS AVI', stdout)
         golden(self, 'avi.txt', trace)
+
         for name in ('clip-pcm.pcm', 'clip-ima.pcm'):
             self.assertRegex(trace, r'ORACLE ' + re.escape(name) + r' samples=\d+ match=1')
         # Independent pixel oracle: authored MS Video 1 fills, grayscale
@@ -238,8 +251,21 @@ class Media(unittest.TestCase):
                 self.assertEqual(raw[8:], expected(frame, width, height, scale))
         self.assertIn('LIVE heap=0 audio=0', trace)
 
+    def test_activemovie_mci_decoder_renderer_transport(self):
+        result = subprocess.run([str(self.avi_program(mplayer=True)), str(self.fixtures),
+                                 'active.trace', '--active'], capture_output=True,
+                                text=True, env=env(), timeout=120)
+        self.assertIn('PASS ActiveMovie MCI MPEG/QuickTime',
+                      (self.fixtures / 'active.trace').read_text())
+        self.assertIn('PASS ActiveMovie audio-only MPEG I/II/III and QuickTime',
+                      (self.fixtures / 'active.trace').read_text())
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS longer audio through final-frame hold',result.stdout)
+        self.assertIn('PASS ActiveMovie MCI MPEG/QuickTime', result.stdout)
+        self.assertIn('PASS ActiveMovie audio-only MPEG I/II/III and QuickTime',result.stdout)
+
     def codec_library(self):
-        sources = [CODECS / n for n in ('adpcm.c', 'pcm.c', 'acm.c', 'acmenum.c', 'video.c', 'vcm.c', 'avi.c')]
+        sources = [CODECS / n for n in ('adpcm.c', 'pcm.c', 'acm.c', 'acmenum.c', 'video.c', 'vcm.c', 'avi.c', 'active_movie.c')]
         sources.append(ROOT / 'tests/host/win32/codecs/host.c')
         lib = OUT / 'codecs-media.so'
         subprocess.run(['clang', *FLAGS, '-shared', '-fPIC', *map(str, sources), '-o', str(lib)], check=True, env=env())
@@ -253,7 +279,7 @@ class Media(unittest.TestCase):
         details = C.create_string_buffer(1800 + 16)
         C.memmove(details, (920 + 4).to_bytes(4, 'little'), 4)
         lib.acmDriverDetailsA.argtypes = [H, P, U]
-        for driver, support, tags in ((1, 2, 1), (2, 1, 2), (17, 1, 2)):
+        for driver, support, tags in ((1, 2, 1), (2, 1, 2), (17, 1, 2), (49, 1, 2)):
             C.memmove(details, (2000).to_bytes(4, 'little'), 4)
             self.assertEqual(lib.acmDriverDetailsA(driver, details, 0), 0)
             raw = details.raw
@@ -287,14 +313,14 @@ class Media(unittest.TestCase):
         cb = TagCB(lambda d, p, u, f: seen.append((d, p.contents.tag, f)) or 1)
         lib.acmFormatTagEnumA.argtypes = [H, C.POINTER(Tag), TagCB, H, U]
         self.assertEqual(lib.acmFormatTagEnumA(0, C.byref(Tag(size=72)), cb, 0, 0), 0)
-        self.assertEqual(seen, [(17, 17, 1), (2, 2, 1), (1, 1, 2)])
+        self.assertEqual(seen, [(49, 49, 1), (17, 17, 1), (2, 2, 1), (1, 1, 2)])
         # Every enumerated IMA/MS ADPCM standard format is decodable by the
         # stream API (query open) and describes itself consistently.
         lib.acmFormatEnumA.argtypes = [H, C.POINTER(Fmt), C.CFUNCTYPE(C.c_int, H, C.POINTER(Fmt), H, U), H, U]
         lib.acmStreamOpen.argtypes = [C.POINTER(H), H, P, P, P, H, H, U]
         lib.acmFormatSuggest.argtypes = [H, P, P, U, U]
         FmtCB = C.CFUNCTYPE(C.c_int, H, C.POINTER(Fmt), H, U)
-        for tag, count in ((17, 8), (2, 8), (1, 16)):
+        for tag, count in ((49, 4), (17, 8), (2, 8), (1, 16)):
             found = []
             wave = C.create_string_buffer(64)
             C.memmove(wave, tag.to_bytes(2, 'little'), 2)
@@ -310,7 +336,7 @@ class Media(unittest.TestCase):
                 dst = C.create_string_buffer(64)
                 self.assertEqual(lib.acmFormatSuggest(0, src, dst, 18, 0), 0, name)
                 self.assertEqual(lib.acmStreamOpen(None, 0, src, dst, None, 0, 0, 1), 0, name)
-                self.assertRegex(name.decode(), r'^\d+\.\d{3} kHz, (4|8|16) Bit, (Mono|Stereo)$')
+                self.assertRegex(name.decode(), r'^\d+\.\d{3} kHz, (0|4|8|16) Bit, (Mono|Stereo)$')
         # CONVERT from IMA 22.05 kHz mono reaches only PCM16 at that layout.
         ima = bytes(F.wav_adpcm(17, 1, 22050, 256, 1)[0][20:40])
         src = C.create_string_buffer(ima, 64)

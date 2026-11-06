@@ -23,6 +23,7 @@ struct mixer_app {
     struct du_ui *ui; const struct mixer_backend *backend;
     struct ciuki_mixer_master master; int available, error;
     int volume, balance, mute, pending, waiting;
+    int boost,boost_available;
     char status[96];
     struct ciuki_mixer_line lines[6];
     int line_volume[6],line_balance[6],recording;
@@ -30,7 +31,7 @@ struct mixer_app {
     struct du_menu menus[2]; struct du_menu_item options_items[1], help_items[1];
 };
 enum { MX_M_REFRESH = 1, MX_M_ABOUT, MX_VOLUME = 100, MX_BALANCE, MX_MUTE, MX_LEVEL, MX_STATUS, MX_GROUP, MX_BGROUP,
-       MX_LEFT, MX_RIGHT, MX_MODE = 140, MX_LINE_BASE = 200, MX_T_APPLY = 1, MX_T_POLL = 2 };
+       MX_LEFT, MX_RIGHT, MX_MODE = 140, MX_BOOST, MX_LINE_BASE = 200, MX_T_APPLY = 1, MX_T_POLL = 2 };
 void mixer_attach(struct mixer_app *, struct du_ui *, const struct mixer_backend *);
 void mixer_refresh(struct mixer_app *);                    /* reads the master record */
 void mixer_result(struct mixer_app *, int result);         /* the desktop's answer to a change */

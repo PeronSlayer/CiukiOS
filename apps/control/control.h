@@ -37,6 +37,7 @@ enum { CP_SETUP_TABS=8100, CP_SETUP_APPLY, CP_SETUP_REFRESH, CP_SETUP_PREV, CP_S
 #include "../desktop/session_prefs.h"   /* sec-user-04: per-user lock preferences */
 #include "internet_options.h"
 #include "job.h"
+#include "codecs.h"
 #include "../systools/systools.h"
 #include <ciuki/system_settings.h>
 #define CP_PACK_INSTALL 1450
@@ -205,6 +206,8 @@ struct cp_host {
     int (*touchpad_query)(void *); /* cached broker query; 1 supported, 0 absent */
     int (*capture_caps)(void *, struct ciuki_audio_capture *);
     int (*audio_line)(void *,struct ciuki_mixer_line *,int set);
+    int (*codec_begin)(void *,const struct cpc_request *);
+    int (*codec_poll)(void *,struct cpc_result *);
     int (*multimedia_open)(void *, unsigned); /* 0 Volume Control, 1 Recorder, 2 Music */
     int (*autoplay_list)(void *, struct ap_preference *, unsigned);
     int (*autoplay_forget)(void *, const char *);
@@ -374,9 +377,14 @@ struct cp_app {
     char appearance_names[AP_BUILTINS+AP_SCHEMES][AP_NAME_MAX];
     unsigned appearance_count;
     int device_refresh_pending;
-    struct ciuki_audio_endpoint endpoints[3][4];
-    struct du_item endpoint_items[3][4];
+    struct ciuki_audio_endpoint endpoints[3][12];
+    struct du_item endpoint_items[3][12];
     unsigned endpoint_count[3], endpoint_selected[3];
+    struct cpc_result codec_catalog,codec_next;
+    struct du_item codec_items[CPC_MAX];
+    char codec_labels[CPC_MAX][96],codec_note[160];
+    unsigned codec_selected,codec_serial,codec_action,codec_install_kind,codec_install_handler;
+    int codec_open,codec_busy,codec_refresh_needed;
     int mouse_tab; unsigned pointer_role, pointer_count;
     struct cp_job pointer_job;
     char pointer_path[CFG_PATH_MAX];

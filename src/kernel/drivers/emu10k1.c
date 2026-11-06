@@ -474,7 +474,7 @@ static int emu_input_halt(struct audio_dma_device *d)
 }
 static void emu_input_attach(struct audio_dma_device *d)
 {
-    static const struct audio_capture_ops input={emu_input_start,emu_input_halt,emu_input_cursor};
+    static const struct audio_capture_ops input={emu_input_start,emu_input_halt,emu_input_cursor,0};
     d->capture_ops=&input;
     d->voice_codec_read=emu_codec_read; d->voice_codec_write=emu10k1_codec_write;
 }

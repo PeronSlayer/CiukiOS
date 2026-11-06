@@ -611,11 +611,25 @@ extern int joystick_hid_query(uint32_t, void *) __attribute__((weak));
 extern int joystick_control(struct ciuki_joystick_control *) __attribute__((weak));
 extern int joystick_settings_calibrate(const struct ciuki_joystick_control *) __attribute__((weak));
 extern int joystick_settings_select(struct process *) __attribute__((weak)); /* sec-user-05 */
+extern int usb_force_control(struct process *, struct ciuki_force_control *) __attribute__((weak));
 int grant_input_devctl(struct process *p, int32_t fd, uint32_t command, uint32_t address, uint32_t bytes)
 {
     int err=grant_check(p,fd,DESKTOP_INPUT,PROT_READ);
     if (err) return err;
     if (!security_process_live(p)) return -EACCES;
+    if (command==INPUT_FORCE_CONTROL) {
+        struct ciuki_force_control force;
+        if (bytes!=sizeof(force)) return -EINVAL;
+        struct ua_pin force_pin;
+        err=ua_pin(p->memory,&force_pin,address,bytes,true);
+        if (err) return err;
+        err=copy_from_user(&force,address,bytes);
+        if (!err) err=grant_check(p,fd,DESKTOP_INPUT,PROT_READ);
+        if (!err && !security_process_live(p)) err=-EACCES;
+        if (!err) err=usb_force_control ? usb_force_control(p,&force) : -ENODEV;
+        if (!err) err=copy_to_user(address,&force,bytes);
+        ua_unpin(p->memory,&force_pin); return err;
+    }
     if (command==INPUT_POINTER_GET || command==INPUT_POINTER_SET) {
         struct ciuki_pointer_position pos;
         if (bytes!=sizeof(pos)) return -EINVAL;

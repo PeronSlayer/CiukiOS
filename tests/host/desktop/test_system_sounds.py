@@ -88,6 +88,9 @@ class SystemSoundsTests(unittest.TestCase):
                     "sdk/libfont/font.c", "apps/libdeskui/text_ttf.c", *desktop.TOOLKIT], frame)
         self.assertEqual(frame.stat().st_size, 560*436*4)
         capture("control-sounds", frame.read_bytes(), 560, 436)
+        for suffix in ('multimedia','codecs'):
+            extra=Path(str(frame)+'.'+suffix)
+            capture('control-'+suffix,extra.read_bytes(),560,436);extra.unlink()
         from PIL import Image
         Image.frombytes("RGB", (560,436), frame.read_bytes(), "raw", "BGRX").save(folder / "f4-12-sounds.png")
         frame.unlink()

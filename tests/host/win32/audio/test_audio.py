@@ -28,7 +28,7 @@ class Audio(unittest.TestCase):
         for optimized in (False,True):
             exe=out/('synth-cost' if optimized else 'synth')
             flags=['-O2'] if optimized else ['-O1','-g','-fsanitize=address,undefined','-fno-sanitize-recover=all']
-            subprocess.run(['clang','-std=c17',*flags,'-Wall','-Wextra','-Werror','-DW32_HOST_MODEL','-I'+str(ROOT/'sdk/win32/include'),str(ROOT/'tests/host/win32/audio/synth_test.c'),str(ROOT/'sdk/win32/services/bytes.c'),'-lm','-o',str(exe)],check=True)
+            subprocess.run(['clang','-std=c17',*flags,'-Wall','-Wextra','-Werror','-DW32_HOST_MODEL','-I'+str(ROOT/'sdk/win32/include'),str(ROOT/'tests/host/win32/audio/synth_test.c'),str(ROOT/'sdk/win32/audio/mix.c'),str(ROOT/'sdk/win32/services/bytes.c'),'-lm','-o',str(exe)],check=True)
             p=subprocess.run([exe,fixture],capture_output=True,text=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
             self.assertEqual(p.returncode,0,p.stdout+p.stderr)
             self.assertIn('PASS synth',p.stdout)

@@ -137,6 +137,7 @@ static void exit_threads(struct proc_thread *t, struct ciuki_w32_system_args *a)
     klog("[win32] exit-threads pid=%u tid=%u terminated=%u running=%u ms=%u",
          t->process->pid, t->tid, terminated, a->extra, (uint32_t)(w32_now() - start));
 }
+extern int usb_force_control(struct process *, struct ciuki_force_control *) __attribute__((weak));
 uint32_t w32_system_call(struct proc_thread *t,
                          struct ciuki_w32_system_args *a) {
   if (a->action == W32_S_JOYSTICK) {
@@ -150,6 +151,16 @@ uint32_t w32_system_call(struct proc_thread *t,
         int e=joystick_identity_query ? joystick_identity_query(&id) : -ENODEV;
         if(e) a->error=e==-EINVAL ? 87 : 1167;
         else if(copy_to_user(a->low,&id,sizeof(id))) a->error=998;
+        else a->result=1;
+      }
+    }
+    else if(a->value==4) {
+      struct ciuki_force_control force;
+      if(a->extra!=sizeof(force) || copy_from_user(&force,a->low,sizeof(force))) a->error=998;
+      else {
+        int e=usb_force_control ? usb_force_control(t->process,&force) : -ENODEV;
+        if(e) a->error=e==-95?50:e==-EINVAL?87:e==-16?170:e==-13?5:e==-ENOSPC?112:1167;
+        else if(copy_to_user(a->low,&force,sizeof(force))) a->error=998;
         else a->result=1;
       }
     }

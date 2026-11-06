@@ -72,3 +72,10 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -DFS_HOST -D_POSIX_C_SOURCE=200809L 
     -fsanitize=address,undefined -I "$root/src/kernel/include" -I "$out" \
     "$root/tests/host/usb/workers_test.c" -o "$out/workers_test"
 ASAN_OPTIONS=detect_leaks=0 "$out/workers_test"
+
+# fx-bc multimedia: actual PID provider with authored descriptor/control peer.
+nice -n 19 clang -std=c17 -O1 -g -Wall -Wextra -Werror -DCIUKI_USB_HOST \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I "$root/src/kernel/include" "$root/tests/host/usb/force_test.c" \
+    "$root/src/kernel/usb/hid_report.c" -o "$out/force_test"
+ASAN_OPTIONS=detect_leaks=0 "$out/force_test"

@@ -10,6 +10,7 @@ typedef struct {
   uint16_t Data2, Data3;
   uint8_t Data4[8];
 } GUID;
+#include <w32/dinput_force.h>
 #define DI_OK ((HRESULT)0)
 #define DI_NOEFFECT ((HRESULT)1)
 #define DI_BUFFEROVERFLOW ((HRESULT)1)

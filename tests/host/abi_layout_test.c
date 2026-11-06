@@ -192,6 +192,140 @@ _Static_assert(W32_DISPLAY_CAPTURE == 6u, "fx-keys2 one-shot capture action");
 #define ABI_LOCAL_HOST_MODEL
 #endif
 #include "../../sdk/win32/include/w32/dinput.h"
+
+/* fx-bc USB PID DirectInput public SDK ABI. */
+_Static_assert(sizeof(((struct ciuki_force_control *)0)->direction)==8,"force direction extent");
+_Static_assert(sizeof(((struct ciuki_force_control *)0)->parameters)==48,"force parameters extent");
+_Static_assert(_Alignof(DIEFFECT)==sizeof(void *),"DIEFFECT alignment");
+_Static_assert(_Alignof(IDirectInputEffect)==sizeof(void *),"IDirectInputEffect alignment");
+_Static_assert(_Alignof(IDirectInputEffectVtbl)==sizeof(void *),"IDirectInputEffectVtbl alignment");
+_Static_assert(DIDFT_FFACTUATOR==0x01000000u,"DIDFT_FFACTUATOR");
+_Static_assert(DIDOI_FFACTUATOR==1u,"DIDOI_FFACTUATOR");
+_Static_assert(__builtin_offsetof(IDirectInputEffect,lpVtbl)==0,"IDirectInputEffect.lpVtbl");
+_Static_assert(DIDC_FORCEFEEDBACK==0x100u,"DIDC_FORCEFEEDBACK");
+_Static_assert(DIEDFL_FORCEFEEDBACK==0x100u,"DIEDFL_FORCEFEEDBACK");
+_Static_assert(DIEFF_OBJECTIDS==1u,"DIEFF_OBJECTIDS");
+_Static_assert(DIEFF_OBJECTOFFSETS==2u,"DIEFF_OBJECTOFFSETS");
+_Static_assert(DIEFF_CARTESIAN==0x10u,"DIEFF_CARTESIAN");
+_Static_assert(DIEFF_POLAR==0x20u,"DIEFF_POLAR");
+_Static_assert(DIEFF_SPHERICAL==0x40u,"DIEFF_SPHERICAL");
+_Static_assert(DIEFT_ALL==0u,"DIEFT_ALL");
+_Static_assert(DIEFT_CONSTANTFORCE==1u,"DIEFT_CONSTANTFORCE");
+_Static_assert(DIEFT_RAMPFORCE==2u,"DIEFT_RAMPFORCE");
+_Static_assert(DIEFT_PERIODIC==3u,"DIEFT_PERIODIC");
+_Static_assert(DIEFT_CONDITION==4u,"DIEFT_CONDITION");
+_Static_assert(DIEP_DURATION==1u,"DIEP_DURATION");
+_Static_assert(DIEP_SAMPLEPERIOD==2u,"DIEP_SAMPLEPERIOD");
+_Static_assert(DIEP_GAIN==4u,"DIEP_GAIN");
+_Static_assert(DIEP_TRIGGERBUTTON==8u,"DIEP_TRIGGERBUTTON");
+_Static_assert(DIEP_TRIGGERREPEATINTERVAL==0x10u,"DIEP_TRIGGERREPEATINTERVAL");
+_Static_assert(DIEP_AXES==0x20u,"DIEP_AXES");
+_Static_assert(DIEP_DIRECTION==0x40u,"DIEP_DIRECTION");
+_Static_assert(DIEP_ENVELOPE==0x80u,"DIEP_ENVELOPE");
+_Static_assert(DIEP_TYPESPECIFICPARAMS==0x100u,"DIEP_TYPESPECIFICPARAMS");
+_Static_assert(DIEP_STARTDELAY==0x200u,"DIEP_STARTDELAY");
+_Static_assert(DIEP_ALLPARAMS==0x3ffu,"DIEP_ALLPARAMS");
+_Static_assert(DIEP_START==0x20000000u,"DIEP_START");
+_Static_assert(DIEP_NORESTART==0x40000000u,"DIEP_NORESTART");
+_Static_assert(DIEP_NODOWNLOAD==0x80000000u,"DIEP_NODOWNLOAD");
+_Static_assert(DIES_SOLO==1u,"DIES_SOLO");
+_Static_assert(DIES_NODOWNLOAD==0x80000000u,"DIES_NODOWNLOAD");
+_Static_assert(DIEGES_PLAYING==1u,"DIEGES_PLAYING");
+_Static_assert(DISFFC_RESET==1u,"DISFFC_RESET");
+_Static_assert(DISFFC_STOPALL==2u,"DISFFC_STOPALL");
+_Static_assert(DISFFC_PAUSE==3u,"DISFFC_PAUSE");
+_Static_assert(DISFFC_CONTINUE==4u,"DISFFC_CONTINUE");
+_Static_assert(DISFFC_SETACTUATORSON==5u,"DISFFC_SETACTUATORSON");
+_Static_assert(DISFFC_SETACTUATORSOFF==6u,"DISFFC_SETACTUATORSOFF");
+_Static_assert(DIGFFS_EMPTY==1u,"DIGFFS_EMPTY");
+_Static_assert(DIGFFS_STOPPED==2u,"DIGFFS_STOPPED");
+_Static_assert(DIGFFS_PAUSED==4u,"DIGFFS_PAUSED");
+_Static_assert(DIGFFS_ACTUATORSON==0x10u,"DIGFFS_ACTUATORSON");
+_Static_assert(DIGFFS_ACTUATORSOFF==0x20u,"DIGFFS_ACTUATORSOFF");
+_Static_assert(DI_DOWNLOADSKIPPED==(HRESULT)3,"DI_DOWNLOADSKIPPED");
+_Static_assert(DIERR_DEVICEFULL==(HRESULT)0x80040201u,"DIERR_DEVICEFULL");
+_Static_assert(DIERR_EFFECTPLAYING==(HRESULT)0x80040208u,"DIERR_EFFECTPLAYING");
+_Static_assert(DIERR_NOTEXCLUSIVEACQUIRED==(HRESULT)0x80040205u,"DIERR_NOTEXCLUSIVEACQUIRED");
+_Static_assert(DIERR_INCOMPLETEEFFECT==(HRESULT)0x80040206u,"DIERR_INCOMPLETEEFFECT");
+_Static_assert(DIERR_NOTDOWNLOADED==(HRESULT)0x80040200u,"DIERR_NOTDOWNLOADED");
+_Static_assert(DIERR_MOREDATA==(HRESULT)0x80040202u,"DIERR_MOREDATA");
+_Static_assert((uintptr_t)DIPROP_FFGAIN==7,"DIPROP_FFGAIN");
+_Static_assert((uintptr_t)DIPROP_AUTOCENTER==9,"DIPROP_AUTOCENTER");
+_Static_assert(sizeof(DIENVELOPE)==20,"DIENVELOPE size");
+_Static_assert(_Alignof(DIENVELOPE)==4,"DIENVELOPE alignment");
+_Static_assert(__builtin_offsetof(DIENVELOPE,dwSize)==0,"DIENVELOPE.dwSize");
+_Static_assert(__builtin_offsetof(DIENVELOPE,dwAttackLevel)==4,"DIENVELOPE.dwAttackLevel");
+_Static_assert(__builtin_offsetof(DIENVELOPE,dwAttackTime)==8,"DIENVELOPE.dwAttackTime");
+_Static_assert(__builtin_offsetof(DIENVELOPE,dwFadeLevel)==12,"DIENVELOPE.dwFadeLevel");
+_Static_assert(__builtin_offsetof(DIENVELOPE,dwFadeTime)==16,"DIENVELOPE.dwFadeTime");
+_Static_assert(sizeof(DICONSTANTFORCE)==4,"DICONSTANTFORCE size");
+_Static_assert(_Alignof(DICONSTANTFORCE)==4,"DICONSTANTFORCE alignment");
+_Static_assert(__builtin_offsetof(DICONSTANTFORCE,lMagnitude)==0,"DICONSTANTFORCE.lMagnitude");
+_Static_assert(sizeof(DIRAMPFORCE)==8,"DIRAMPFORCE size");
+_Static_assert(_Alignof(DIRAMPFORCE)==4,"DIRAMPFORCE alignment");
+_Static_assert(__builtin_offsetof(DIRAMPFORCE,lStart)==0,"DIRAMPFORCE.lStart");
+_Static_assert(__builtin_offsetof(DIRAMPFORCE,lEnd)==4,"DIRAMPFORCE.lEnd");
+_Static_assert(sizeof(DIPERIODIC)==16,"DIPERIODIC size");
+_Static_assert(_Alignof(DIPERIODIC)==4,"DIPERIODIC alignment");
+_Static_assert(__builtin_offsetof(DIPERIODIC,dwMagnitude)==0,"DIPERIODIC.dwMagnitude");
+_Static_assert(__builtin_offsetof(DIPERIODIC,lOffset)==4,"DIPERIODIC.lOffset");
+_Static_assert(__builtin_offsetof(DIPERIODIC,dwPhase)==8,"DIPERIODIC.dwPhase");
+_Static_assert(__builtin_offsetof(DIPERIODIC,dwPeriod)==12,"DIPERIODIC.dwPeriod");
+_Static_assert(sizeof(DICONDITION)==24,"DICONDITION size");
+_Static_assert(_Alignof(DICONDITION)==4,"DICONDITION alignment");
+_Static_assert(__builtin_offsetof(DICONDITION,lOffset)==0,"DICONDITION.lOffset");
+_Static_assert(__builtin_offsetof(DICONDITION,lPositiveCoefficient)==4,"DICONDITION.lPositiveCoefficient");
+_Static_assert(__builtin_offsetof(DICONDITION,lNegativeCoefficient)==8,"DICONDITION.lNegativeCoefficient");
+_Static_assert(__builtin_offsetof(DICONDITION,dwPositiveSaturation)==12,"DICONDITION.dwPositiveSaturation");
+_Static_assert(__builtin_offsetof(DICONDITION,dwNegativeSaturation)==16,"DICONDITION.dwNegativeSaturation");
+_Static_assert(__builtin_offsetof(DICONDITION,lDeadBand)==20,"DICONDITION.lDeadBand");
+_Static_assert(sizeof(DIEFFECTINFOA)==292,"DIEFFECTINFOA size");
+_Static_assert(_Alignof(DIEFFECTINFOA)==4,"DIEFFECTINFOA alignment");
+_Static_assert(__builtin_offsetof(DIEFFECTINFOA,dwSize)==0,"DIEFFECTINFOA.dwSize");
+_Static_assert(__builtin_offsetof(DIEFFECTINFOA,guid)==4,"DIEFFECTINFOA.guid");
+_Static_assert(__builtin_offsetof(DIEFFECTINFOA,dwEffType)==20,"DIEFFECTINFOA.dwEffType");
+_Static_assert(__builtin_offsetof(DIEFFECTINFOA,dwStaticParams)==24,"DIEFFECTINFOA.dwStaticParams");
+_Static_assert(__builtin_offsetof(DIEFFECTINFOA,dwDynamicParams)==28,"DIEFFECTINFOA.dwDynamicParams");
+_Static_assert(__builtin_offsetof(DIEFFECTINFOA,tszName)==32,"DIEFFECTINFOA.tszName");
+_Static_assert(sizeof(DIEFFECTINFOW)==552,"DIEFFECTINFOW size");
+_Static_assert(_Alignof(DIEFFECTINFOW)==4,"DIEFFECTINFOW alignment");
+_Static_assert(__builtin_offsetof(DIEFFECTINFOW,dwSize)==0,"DIEFFECTINFOW.dwSize");
+_Static_assert(__builtin_offsetof(DIEFFECTINFOW,guid)==4,"DIEFFECTINFOW.guid");
+_Static_assert(__builtin_offsetof(DIEFFECTINFOW,dwEffType)==20,"DIEFFECTINFOW.dwEffType");
+_Static_assert(__builtin_offsetof(DIEFFECTINFOW,dwStaticParams)==24,"DIEFFECTINFOW.dwStaticParams");
+_Static_assert(__builtin_offsetof(DIEFFECTINFOW,dwDynamicParams)==28,"DIEFFECTINFOW.dwDynamicParams");
+_Static_assert(__builtin_offsetof(DIEFFECTINFOW,tszName)==32,"DIEFFECTINFOW.tszName");
+_Static_assert(sizeof(DIEFFECT)==(sizeof(void *)==4?56:80),"DIEFFECT size");
+_Static_assert(__builtin_offsetof(DIEFFECT,dwSize)==(sizeof(void *)==4?0:0),"DIEFFECT.dwSize");
+_Static_assert(__builtin_offsetof(DIEFFECT,dwFlags)==(sizeof(void *)==4?4:4),"DIEFFECT.dwFlags");
+_Static_assert(__builtin_offsetof(DIEFFECT,dwDuration)==(sizeof(void *)==4?8:8),"DIEFFECT.dwDuration");
+_Static_assert(__builtin_offsetof(DIEFFECT,dwSamplePeriod)==(sizeof(void *)==4?12:12),"DIEFFECT.dwSamplePeriod");
+_Static_assert(__builtin_offsetof(DIEFFECT,dwGain)==(sizeof(void *)==4?16:16),"DIEFFECT.dwGain");
+_Static_assert(__builtin_offsetof(DIEFFECT,dwTriggerButton)==(sizeof(void *)==4?20:20),"DIEFFECT.dwTriggerButton");
+_Static_assert(__builtin_offsetof(DIEFFECT,dwTriggerRepeatInterval)==(sizeof(void *)==4?24:24),"DIEFFECT.dwTriggerRepeatInterval");
+_Static_assert(__builtin_offsetof(DIEFFECT,cAxes)==(sizeof(void *)==4?28:28),"DIEFFECT.cAxes");
+_Static_assert(__builtin_offsetof(DIEFFECT,rgdwAxes)==(sizeof(void *)==4?32:32),"DIEFFECT.rgdwAxes");
+_Static_assert(__builtin_offsetof(DIEFFECT,rglDirection)==(sizeof(void *)==4?36:40),"DIEFFECT.rglDirection");
+_Static_assert(__builtin_offsetof(DIEFFECT,lpEnvelope)==(sizeof(void *)==4?40:48),"DIEFFECT.lpEnvelope");
+_Static_assert(__builtin_offsetof(DIEFFECT,cbTypeSpecificParams)==(sizeof(void *)==4?44:56),"DIEFFECT.cbTypeSpecificParams");
+_Static_assert(__builtin_offsetof(DIEFFECT,lpvTypeSpecificParams)==(sizeof(void *)==4?48:64),"DIEFFECT.lpvTypeSpecificParams");
+_Static_assert(__builtin_offsetof(DIEFFECT,dwStartDelay)==(sizeof(void *)==4?52:72),"DIEFFECT.dwStartDelay");
+_Static_assert(sizeof(IDirectInputEffect)==sizeof(void *),"IDirectInputEffect interface");
+_Static_assert(sizeof(IDirectInputEffectVtbl)==13*sizeof(void *),"IDirectInputEffectVtbl size");
+_Static_assert(__builtin_offsetof(IDirectInputEffectVtbl,QueryInterface)==0*sizeof(void *),"IDirectInputEffectVtbl.QueryInterface");
+_Static_assert(__builtin_offsetof(IDirectInputEffectVtbl,AddRef)==1*sizeof(void *),"IDirectInputEffectVtbl.AddRef");
+_Static_assert(__builtin_offsetof(IDirectInputEffectVtbl,Release)==2*sizeof(void *),"IDirectInputEffectVtbl.Release");
+_Static_assert(__builtin_offsetof(IDirectInputEffectVtbl,Initialize)==3*sizeof(void *),"IDirectInputEffectVtbl.Initialize");
+_Static_assert(__builtin_offsetof(IDirectInputEffectVtbl,GetEffectGuid)==4*sizeof(void *),"IDirectInputEffectVtbl.GetEffectGuid");
+_Static_assert(__builtin_offsetof(IDirectInputEffectVtbl,GetParameters)==5*sizeof(void *),"IDirectInputEffectVtbl.GetParameters");
+_Static_assert(__builtin_offsetof(IDirectInputEffectVtbl,SetParameters)==6*sizeof(void *),"IDirectInputEffectVtbl.SetParameters");
+_Static_assert(__builtin_offsetof(IDirectInputEffectVtbl,Start)==7*sizeof(void *),"IDirectInputEffectVtbl.Start");
+_Static_assert(__builtin_offsetof(IDirectInputEffectVtbl,Stop)==8*sizeof(void *),"IDirectInputEffectVtbl.Stop");
+_Static_assert(__builtin_offsetof(IDirectInputEffectVtbl,GetEffectStatus)==9*sizeof(void *),"IDirectInputEffectVtbl.GetEffectStatus");
+_Static_assert(__builtin_offsetof(IDirectInputEffectVtbl,Download)==10*sizeof(void *),"IDirectInputEffectVtbl.Download");
+_Static_assert(__builtin_offsetof(IDirectInputEffectVtbl,Unload)==11*sizeof(void *),"IDirectInputEffectVtbl.Unload");
+_Static_assert(__builtin_offsetof(IDirectInputEffectVtbl,Escape)==12*sizeof(void *),"IDirectInputEffectVtbl.Escape");
+
 /* fx-t23noise adds functions only: no records or numeric ABI constants. */
 _Static_assert(__builtin_types_compatible_p(__typeof__(&VerLanguageNameA),
     DWORD (W32API *)(DWORD, char *, DWORD)), "VerLanguageNameA signature");
@@ -1630,6 +1764,50 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_JOY_TWO_STICKS", CIUKI_JOY_TWO_STICKS, 1u},
     {"constant.CIUKI_JOY_DISABLED", CIUKI_JOY_DISABLED, 4294967295u},
     {"offsetof.ciuki_joystick_control.session", __builtin_offsetof(struct ciuki_joystick_control, session), 96u},
+    {"sizeof.ciuki_force_control",sizeof(struct ciuki_force_control),152u},
+    {"alignof.ciuki_force_control",_Alignof(struct ciuki_force_control),4u},
+    {"offsetof.ciuki_force_control.version",__builtin_offsetof(struct ciuki_force_control,version),0u},
+    {"offsetof.ciuki_force_control.size",__builtin_offsetof(struct ciuki_force_control,size),4u},
+    {"offsetof.ciuki_force_control.device",__builtin_offsetof(struct ciuki_force_control,device),8u},
+    {"offsetof.ciuki_force_control.generation",__builtin_offsetof(struct ciuki_force_control,generation),12u},
+    {"offsetof.ciuki_force_control.operation",__builtin_offsetof(struct ciuki_force_control,operation),16u},
+    {"offsetof.ciuki_force_control.effect",__builtin_offsetof(struct ciuki_force_control,effect),20u},
+    {"offsetof.ciuki_force_control.type",__builtin_offsetof(struct ciuki_force_control,type),24u},
+    {"offsetof.ciuki_force_control.flags",__builtin_offsetof(struct ciuki_force_control,flags),28u},
+    {"offsetof.ciuki_force_control.types",__builtin_offsetof(struct ciuki_force_control,types),32u},
+    {"offsetof.ciuki_force_control.axes",__builtin_offsetof(struct ciuki_force_control,axes),36u},
+    {"offsetof.ciuki_force_control.duration",__builtin_offsetof(struct ciuki_force_control,duration),40u},
+    {"offsetof.ciuki_force_control.sample_period",__builtin_offsetof(struct ciuki_force_control,sample_period),44u},
+    {"offsetof.ciuki_force_control.gain",__builtin_offsetof(struct ciuki_force_control,gain),48u},
+    {"offsetof.ciuki_force_control.trigger",__builtin_offsetof(struct ciuki_force_control,trigger),52u},
+    {"offsetof.ciuki_force_control.trigger_repeat",__builtin_offsetof(struct ciuki_force_control,trigger_repeat),56u},
+    {"offsetof.ciuki_force_control.start_delay",__builtin_offsetof(struct ciuki_force_control,start_delay),60u},
+    {"offsetof.ciuki_force_control.direction",__builtin_offsetof(struct ciuki_force_control,direction),64u},
+    {"offsetof.ciuki_force_control.attack_level",__builtin_offsetof(struct ciuki_force_control,attack_level),72u},
+    {"offsetof.ciuki_force_control.attack_time",__builtin_offsetof(struct ciuki_force_control,attack_time),76u},
+    {"offsetof.ciuki_force_control.fade_level",__builtin_offsetof(struct ciuki_force_control,fade_level),80u},
+    {"offsetof.ciuki_force_control.fade_time",__builtin_offsetof(struct ciuki_force_control,fade_time),84u},
+    {"offsetof.ciuki_force_control.parameters",__builtin_offsetof(struct ciuki_force_control,parameters),88u},
+    {"offsetof.ciuki_force_control.iterations",__builtin_offsetof(struct ciuki_force_control,iterations),136u},
+    {"offsetof.ciuki_force_control.state",__builtin_offsetof(struct ciuki_force_control,state),140u},
+    {"offsetof.ciuki_force_control.token",__builtin_offsetof(struct ciuki_force_control,token),144u},
+    {"offsetof.ciuki_force_control.reserved",__builtin_offsetof(struct ciuki_force_control,reserved),148u},
+    {"rows.ciuki_force_control.parameters",2u,2u},
+    {"components.ciuki_force_control.parameters",6u,6u},
+    {"strideof.ciuki_force_control.parameters",sizeof(((struct ciuki_force_control *)0)->parameters[0]),24u},
+    {"constant.CIUKI_FORCE_VERSION",CIUKI_FORCE_VERSION,1u},
+    {"constant.INPUT_FORCE_CONTROL",INPUT_FORCE_CONTROL,18693u},
+    {"constant.CIUKI_FORCE_QUERY",CIUKI_FORCE_QUERY,0u},
+    {"constant.CIUKI_FORCE_ACQUIRE",CIUKI_FORCE_ACQUIRE,1u},
+    {"constant.CIUKI_FORCE_RELEASE",CIUKI_FORCE_RELEASE,2u},
+    {"constant.CIUKI_FORCE_DOWNLOAD",CIUKI_FORCE_DOWNLOAD,3u},
+    {"constant.CIUKI_FORCE_START",CIUKI_FORCE_START,4u},
+    {"constant.CIUKI_FORCE_STOP",CIUKI_FORCE_STOP,5u},
+    {"constant.CIUKI_FORCE_UNLOAD",CIUKI_FORCE_UNLOAD,6u},
+    {"constant.CIUKI_FORCE_STATUS",CIUKI_FORCE_STATUS,7u},
+    {"constant.CIUKI_FORCE_COMMAND",CIUKI_FORCE_COMMAND,8u},
+    {"constant.CIUKI_FORCE_STATE",CIUKI_FORCE_STATE,9u},
+    {"constant.CIUKI_FORCE_GAIN",CIUKI_FORCE_GAIN,10u},
     {"sizeof.ciuki_joystick_control", sizeof(struct ciuki_joystick_control), 100u},
     {"alignof.ciuki_joystick_control", _Alignof(struct ciuki_joystick_control), 4u},
     {"offsetof.ciuki_joystick_control.version", __builtin_offsetof(struct ciuki_joystick_control, version), 0u},
@@ -3664,6 +3842,9 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_audio_status.transport_frames", __builtin_offsetof(struct ciuki_audio_status, transport_frames), 104u},
     {"offsetof.ciuki_audio_status.latency_frames", __builtin_offsetof(struct ciuki_audio_status, latency_frames), 108u},
     {"constant.AUDIO_MIDI_WRITE", AUDIO_MIDI_WRITE, 16656u},
+    {"constant.AUDIO_CAPTURE_SELECT", AUDIO_CAPTURE_SELECT, 16661u},
+    {"constant.AUDIO_PLAYBACK_SELECT", AUDIO_PLAYBACK_SELECT, 16660u},
+    {"constant.AUDIO_MIDI_SELECT", AUDIO_MIDI_SELECT, 16659u},
     {"constant.CIUKI_MIDI_BYTES", CIUKI_MIDI_BYTES, 128u},
     {"sizeof.ciuki_midi_data", sizeof(struct ciuki_midi_data), 152u},
     {"alignof.ciuki_midi_data", _Alignof(struct ciuki_midi_data), 4u},
@@ -3770,6 +3951,7 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_audio_route.size", __builtin_offsetof(struct ciuki_audio_route, size), 4u},
     {"offsetof.ciuki_audio_route.source", __builtin_offsetof(struct ciuki_audio_route, source), 8u},
     {"offsetof.ciuki_audio_route.reserved", __builtin_offsetof(struct ciuki_audio_route, reserved), 12u},
+    {"constant.CIUKI_MIXER_MIC_BOOST", CIUKI_MIXER_MIC_BOOST, 6u},
     {"sizeof.ciuki_mixer_line", sizeof(struct ciuki_mixer_line), 40u},
     {"alignof.ciuki_mixer_line", _Alignof(struct ciuki_mixer_line), 4u},
     {"offsetof.ciuki_mixer_line.version", __builtin_offsetof(struct ciuki_mixer_line, version), 0u},
@@ -4592,6 +4774,13 @@ int main(int argc, char **argv)
 {
     /* Literal GUID oracle, independent of the producer's format tables.
      * Wine 10.0 include/dinput.h, predefined object types. */
+    const GUID *force_guids[]={&GUID_ConstantForce,&GUID_RampForce,&GUID_Square,&GUID_Sine,&GUID_Triangle,&GUID_SawtoothUp,&GUID_SawtoothDown,&GUID_Spring,&GUID_Damper,&GUID_Inertia,&GUID_Friction};
+    const uint8_t force_tail[]={0x9a,0xd0,0,0xa0,0xc9,0xa0,0x6e,0x35};
+    for(unsigned i=0;i<11;i++)
+        if(force_guids[i]->Data1!=0x13541c20u+i || force_guids[i]->Data2!=0x8e33 || force_guids[i]->Data3!=0x11d0 || memcmp(force_guids[i]->Data4,force_tail,sizeof(force_tail)))
+            return fail("DirectInput force GUID","SDK value differs");
+    if(IID_IDirectInputEffect.Data1!=0xe7e1f7c0u || IID_IDirectInputEffect.Data2!=0x88d2 || IID_IDirectInputEffect.Data3!=0x11d0 || memcmp(IID_IDirectInputEffect.Data4,force_tail,sizeof(force_tail)))
+        return fail("DirectInput effect IID","SDK value differs");
     const GUID *joystick_guids[] = {&GUID_RxAxis, &GUID_RyAxis, &GUID_RzAxis,
                                     &GUID_Slider, &GUID_POV};
     const uint32_t joystick_data1[] = {0xa36d02f4, 0xa36d02f5, 0xa36d02e3,

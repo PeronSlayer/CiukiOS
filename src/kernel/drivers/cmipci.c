@@ -249,7 +249,7 @@ static int cmi_prepare(struct audio_dma_device *d)
     if (e) { d->reason="mixer_prepare"; return e; }
     audio_pci_write(&d->io,&d->pci,4,d->command|5,2);
     if ((audio_pci_read(&d->io,&d->pci,4)&0xffff)!=(d->command|5u)) return -EIO;
-    static const struct audio_capture_ops input={cmi_input_start,cmi_input_halt,cmi_input_cursor};
+    static const struct audio_capture_ops input={cmi_input_start,cmi_input_halt,cmi_input_cursor,0};
     d->capture_ops=&input; d->capture_source=cmi_input_source;
     d->capture_sources=(1u<<CIUKI_CAPTURE_MIC)|(1u<<CIUKI_CAPTURE_LINE)|(1u<<CIUKI_CAPTURE_CD);
     d->voice_codec_read=cmi_input_read; d->voice_codec_write=cmi_input_write;

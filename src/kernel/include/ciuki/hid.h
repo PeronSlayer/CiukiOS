@@ -6,7 +6,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <ciuki/input_abi.h>
-#define HID_DESCRIPTOR_MAX 512u
+#define HID_DESCRIPTOR_MAX 2040u
 #define HID_REPORT_MAX 8u
 #define HID_FIELD_MAX 32u
 #define HID_USAGE_MAX 64u

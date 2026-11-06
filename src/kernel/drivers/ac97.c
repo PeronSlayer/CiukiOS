@@ -1032,9 +1032,10 @@ static int ich_input_position(unsigned *frame, bool halted)
         unsigned civ = rd(&ac97, 4, 1), remaining = rd(&ac97, 8, 2);
         unsigned status = rd(&ac97, 6, 2);
         if (civ != rd(&ac97, 4, 1)) continue;
-        if (civ >= AC97_SLOTS || remaining > 512 || status == 0xffff ||
+        unsigned units=ac97_units(&ac97);
+        if (civ >= AC97_SLOTS || remaining > units || status == (ac97.ali ? 0xffu : 0xffffu) ||
             (!halted && (status & (AC97_FIFOE | AC97_DCH)))) return -EIO;
-        *frame = (civ * AUDIO_QUANTUM + (512 - remaining) / 2) %
+        *frame = (civ * AUDIO_QUANTUM + (units - remaining) / (ac97.sis ? 4 : 2)) %
             (AUDIO_HW_SLOTS * AUDIO_QUANTUM);
         return 0;
     }
@@ -1053,6 +1054,7 @@ static int ich_input_cursor(struct audio_dma_device *unused, unsigned *frame)
 }
 static int ich_input_halt(struct audio_dma_device *d)
 {
+    if (ac97.ali) raw_wr(&ac97,8,raw_rd(&ac97,8,4) | (1u<<16),4);
     wr(&ac97, 11, 0, 1);
     uint64_t end = operation_deadline(&ac97);
     do {
@@ -1063,11 +1065,16 @@ static int ich_input_halt(struct audio_dma_device *d)
             if (rd(&ac97, 11, 1) == 0 && (rd(&ac97, 6, 2) & AC97_DCH) &&
                 !ich_input_position(&b, true) && a == b) {
                 wr(&ac97, 6, 0x1c, 2);
-                if (d->voice_saved_count) {
+                if (d->voice_saved_count & 1) {
                     int e = ich_input_codec_write(d, 0x32, (uint16_t)d->voice_saved[0]);
                     if (e) return e;
-                    d->voice_saved_count = 0;
                 }
+                if (d->voice_saved_count & 2) {
+                    raw_wr(&ac97,0x10,d->voice_saved[1],4);
+                    if (raw_rd(&ac97,0x10,4)!=d->voice_saved[1]) return -EIO;
+                }
+                if (ac97.ali) raw_wr(&ac97,0x18,1u<<16,4);
+                d->voice_saved_count=0;
                 return 0;
             }
         }
@@ -1078,15 +1085,17 @@ static int ich_input_halt(struct audio_dma_device *d)
 static void ich_input_inhibit(struct audio_dma_device *unused)
 {
     (void)unused;
+    if (ac97.ali) raw_wr(&ac97,8,raw_rd(&ac97,8,4) | (3u<<16),4);
     wr(&ac97, 11, 0, 1);
     wr(&ac97, 0x1b, 0, 1);
     ac97.quarantine = true; ac97.ready = false;
 }
 static int ich_input_start(struct audio_dma_device *d)
 {
-    if (!ac97.ready || ac97.quarantine || ac97.sis || ac97.ali) return -ENODEV;
+    if (!ac97.ready || ac97.quarantine) return -ENODEV;
     unsigned cr = rd(&ac97, 11, 1), sr = rd(&ac97, 6, 2);
-    if (cr == 255 || sr == 65535 || cr & 1 || !(sr & AC97_DCH)) { d->capture.running=false; return -EBUSY; }
+    if (cr == 255 || sr == (ac97.ali ? 255u : 65535u) || cr & 1 || !(sr & AC97_DCH) ||
+        (ac97.ali && (raw_rd(&ac97,8,4)&0x10001)==1)) { d->capture.running=false; return -EBUSY; }
     wr(&ac97, 11, 2, 1);
     uint64_t end = operation_deadline(&ac97);
     while (rd(&ac97, 11, 1) & 2) {
@@ -1097,7 +1106,7 @@ static int ich_input_start(struct audio_dma_device *d)
         uint16_t rate;
         int e = ich_input_codec_read(d, 0x32, &rate);
         if (e) return e;
-        d->voice_saved[0] = rate; d->voice_saved_count = 1;
+        d->voice_saved[0] = rate; d->voice_saved_count |= 1;
         e = ich_input_codec_write(d, 0x32, AUDIO_RATE);
         if (e) return e;
     }
@@ -1105,20 +1114,31 @@ static int ich_input_start(struct audio_dma_device *d)
     struct ac97_bd *bd = P2V(phys);
     for (unsigned i = 0; i < AC97_SLOTS; i++) {
         bd[i].address = d->capture.phys + i * AUDIO_QUANTUM * sizeof(struct audio_frame);
-        bd[i].length = 512; /* stereo 16-bit samples; no IOC */
+        bd[i].length = ac97_units(&ac97); /* SiS bytes, otherwise S16 samples; no IOC */
     }
     __asm__ volatile("" ::: "memory");
     wr(&ac97, 0, phys, 4);
     if (rd(&ac97, 0, 4) != phys) return -EIO;
     wr(&ac97, 6, 0x1c, 2); wr(&ac97, 5, 31, 1);
-    wr(&ac97, 11, 1, 1);
-    if (rd(&ac97, 11, 1) != 1) return -EIO;
+    if (ac97.ali) {
+        uint32_t interface=raw_rd(&ac97,0x10,4), dma=raw_rd(&ac97,8,4);
+        if (interface==UINT32_MAX || dma==UINT32_MAX) return -EIO;
+        d->voice_saved[1]=interface; d->voice_saved_count |= 2;
+        raw_wr(&ac97,0x10,interface | 1,4);
+        if (raw_rd(&ac97,0x10,4)!=(interface | 1)) return -EIO;
+        wr(&ac97,11,0,1); /* polled input; RUN is in DMACR */
+        raw_wr(&ac97,8,(dma & ~(1u<<16)) | 1,4);
+        if ((raw_rd(&ac97,8,4)&0x10001)!=1) return -EIO;
+    } else {
+        wr(&ac97, 11, 1, 1);
+        if (rd(&ac97, 11, 1) != 1) return -EIO;
+    }
     /* RUN publication precedes the first AC-link transfer. Do not expose a
      * transient startup DCH as an input error on the first copied READ. */
     end=bounded_deadline(&ac97,100);
     for (;;) {
         unsigned status=rd(&ac97,6,2);
-        if (status==0xffff || (status & AC97_FIFOE)) return -EIO;
+        if (status==(ac97.ali ? 0xffu : 0xffffu) || (status & AC97_FIFOE)) return -EIO;
         if (!(status & AC97_DCH)) return 0;
         if (expired(&ac97,end)) return -ETIMEDOUT;
         ac97.io.sleep(ac97.io.cookie,1);
@@ -1126,12 +1146,12 @@ static int ich_input_start(struct audio_dma_device *d)
 }
 void ac97_capture_attach(void)
 {
-    if (!ac97.ready || ac97.sis || ac97.ali) return;
+    if (!ac97.ready) return;
     struct audio_dma_device *d = &audio_dma;
     memset(d, 0, sizeof(*d));
     for (unsigned i = 0; i < 8; i++) d->claims[i] = -1;
     kmutex_init(&d->register_lock);
-    static const struct audio_capture_ops input = {ich_input_start, ich_input_halt, ich_input_cursor};
+    static const struct audio_capture_ops input = {ich_input_start, ich_input_halt, ich_input_cursor,0};
     static const struct audio_dma_ops safety = {.inhibit = ich_input_inhibit};
     d->kind = AUDIO_ICH; d->name = "ac97-input"; d->io = ac97.io; d->pci = ac97.pci;
     d->state.ready = true; d->state.codec_id=ac97.codec_id; d->codec=ac97.codec;

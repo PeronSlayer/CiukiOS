@@ -120,7 +120,7 @@ static int ali5451_capture_start(struct audio_dma_device *d)
     return got != UINT32_MAX && (got & (1u << 31)) ? 0 : -EIO;
 }
 static const struct audio_capture_ops ali5451_capture_ops = {
-    ali5451_capture_start, ali5451_capture_halt, ali5451_capture_cursor
+    ali5451_capture_start, ali5451_capture_halt, ali5451_capture_cursor,0
 };
 static int ali5451_restore(struct audio_dma_device *d)
 {

@@ -688,6 +688,7 @@ static uint8_t mpu_byte(struct dosvm *v,unsigned port,bool write,uint8_t value)
              * must not need a data read to clear a fabricated ACK.
              * Roland/SMSC and DOSBox references: docs/validation/fx-mpuuart.md. */
             bool uart=a->mpu_uart;
+            dosvm_audio_event(v,DOSVM_EVENT_MIDI_BYTE,1,0);
             midi_fm_reset(&a->midi,mpu_register,v);
             a->mpu_uart=false; a->mpu_ack=!uart;
             a->mpu_diag.reset_pending |= uart ? 2u : 1u;
@@ -700,6 +701,7 @@ static uint8_t mpu_byte(struct dosvm *v,unsigned port,bool write,uint8_t value)
          * passes every data byte to MIDI out whether or not 3Fh was sent.
          * Descent II's HMI driver writes its notes without a prior 3Fh that
          * reached us (run 880309cd: 0330h/0331h pairs, every note dropped). */
+        dosvm_audio_event(v,DOSVM_EVENT_MIDI_BYTE,0,value);
         a->sb.midi_bytes++; midi_fm_byte(&a->midi,value,mpu_register,v);
     }
     return 0xff;
@@ -748,6 +750,7 @@ int dosvm_audio_init(struct dosvm *v)
     dosvm_dma_init(v);
     dosvm_opl_init(v);
     /* Initialise parser state without writes into a guest's OPL snapshot. */
+    a->midi.master=16383;
     for (unsigned c=0;c<16;c++) a->midi.channel[c]=(struct midi_fm_channel){8192,0,100,127,64,0};
     struct dosvm_sb16 *s = &a->sb;
     s->base = DOSVM_SB_BASE; s->irq = DOSVM_SB_IRQ; s->dma8 = DOSVM_SB_DMA8; s->dma16 = DOSVM_SB_DMA16;

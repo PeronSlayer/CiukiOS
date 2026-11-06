@@ -65,6 +65,7 @@ int main(int argc, char **argv) {
   /* First track's complete samples: independent authored square-wave oracle. */
   capture = malloc(4); capture_cap = 1; capture_frames = 0;
   command("play c from 2 to 3 notify", 0); cd_tick(); cd_tick();
+    assert(mci_output_last_request==UINT32_MAX && mci_output_last_device==1);
   assert(cd_model.reads == reads + 2 && !cd_model.positions);
   advance(100); command("pause c", 0); status("status c mode", "paused");
   status("status c position", "02:00:00:07");

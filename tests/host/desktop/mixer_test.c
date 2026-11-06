@@ -7,7 +7,7 @@ static struct ciuki_mixer_master device = { .version = 1, .size = 32, .left = 50
 static unsigned sets; static uint32_t last_l, last_r, last_mute; static int fail_get;
 static int get(void *ctx, struct ciuki_mixer_master *m) { (void)ctx; if (fail_get) return -ENOENT; *m = device; return 0; }
 static int set(void *ctx, uint32_t l, uint32_t r, uint32_t mute) { (void)ctx; sets++; last_l = l; last_r = r; last_mute = mute; return 0; }
-static struct ciuki_mixer_line lines[2][6]; static unsigned line_sets;
+static struct ciuki_mixer_line lines[2][7]; static unsigned line_sets;
 static int get_line(void *ctx,struct ciuki_mixer_line *l) {
     (void)ctx; *l=lines[l->recording][l->line]; return 0;
 }
@@ -44,7 +44,13 @@ int main(int argc, char **argv)
     for (unsigned rec=0;rec<2;rec++) for (unsigned i=1;i<=5;i++)
         lines[rec][i]=(struct ciuki_mixer_line){.version=1,.size=sizeof(struct ciuki_mixer_line),.line=i,.recording=rec,
             .left=100,.right=100,.available=!rec || i>=4,.selected=rec && i==5};
+    lines[0][CIUKI_MIXER_MIC_BOOST]=(struct ciuki_mixer_line){.version=1,.size=sizeof(struct ciuki_mixer_line),.line=CIUKI_MIXER_MIC_BOOST,.available=1};
     mixer_attach(&app, &ui, &backend);
+    assert(app.boost_available && !app.boost);
+    struct du_event boost_event={.type=DU_EV_ACTIVATE,.id=MX_BOOST};
+    mixer_event(&ui,&boost_event,&app);assert(app.boost && lines[0][6].left==100);
+    mixer_event(&ui,&boost_event,&app);assert(!app.boost && !lines[0][6].left);
+    line_sets=0;
     assert(app.available && app.volume == 50 && app.balance == 0 && strstr(app.status, "Default"));
     du_render(&ui);
     at_save(folder, "mixer-default", &ui);

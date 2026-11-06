@@ -92,7 +92,7 @@ MCIAVI_IMPORTS={
  'msacm32.dll':{'acmStreamOpen':32,'acmStreamClose':8,'acmStreamPrepareHeader':12,
      'acmStreamUnprepareHeader':12,'acmStreamConvert':12},
  'winmm.dll':{'waveOutOpen':24,'waveOutClose':4,'waveOutPrepareHeader':12,'waveOutUnprepareHeader':12,
-     'waveOutWrite':12,'waveOutReset':4,'waveOutPause':4,'waveOutRestart':4,'waveOutGetPosition':12},
+     'waveOutWrite':12,'waveOutReset':4,'CiukiWaveSetGain':12,'waveOutPause':4,'waveOutRestart':4,'waveOutGetPosition':12},
  'user32.dll':{'RegisterClassA':4,'CreateWindowExA':48,'DestroyWindow':4,'ShowWindow':8,'GetDC':4,
      'ReleaseDC':8,'BeginPaint':8,'EndPaint':8,'DefWindowProcA':16,'GetClientRect':8,'GetWindowRect':8,
      'SetWindowTextA':8,'SetWindowPos':28,'IsWindow':4,'IsWindowVisible':4,'GetSystemMetrics':4,

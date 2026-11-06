@@ -128,6 +128,10 @@ struct ali_model {
     uint8_t cr[11], sr[11], civ, piv, lvi;
     uint16_t remaining;
     uint32_t bdbar;
+    uint32_t input_bdbar;
+    uint8_t input_civ,input_lvi;
+    uint16_t input_remaining;
+    bool input_stop_stuck;
     uint64_t tick, completion_at;
     bool busy, ready_stuck, completion_stuck, stop_stuck, reset_stuck, start_stuck, no_progress;
     unsigned completion, starts, resets, writes, nam_accesses;
@@ -154,6 +158,12 @@ static uint32_t ali_model_read(void *cookie,uint16_t port,unsigned width)
         unsigned i=(off-0x40)/16, reg=off & 15;
         if(reg==11) { CHECK(width==1); return h->cr[i]; }
         if(reg==6) { CHECK(width==1); return h->sr[i]; }
+        if(i==0) {
+            if(reg==0) { CHECK(width==4); return h->input_bdbar; }
+            if(reg==4) { CHECK(width==1); return h->input_civ; }
+            if(reg==5) { CHECK(width==1); return h->input_lvi; }
+            if(reg==8) { CHECK(width==2); return h->input_remaining; }
+        }
         if(i==1) {
             if(reg==0) { CHECK(width==4); return h->bdbar; }
             if(reg==4) { CHECK(width==1); return h->civ; }
@@ -176,7 +186,7 @@ static void ali_model_write(void *cookie,uint16_t port,uint32_t value,unsigned w
     if(off==0xc || off==0x1c || off==0x2c) { CHECK(width==4); h->fifo[off==0xc ? 0 : off==0x1c ? 1 : 2]=value; return; }
     if(off==0x10) { CHECK(width==4); h->interface=value; return; }
     if(off==0x14) { CHECK(width==4 && !value); return; }
-    if(off==0x18) { CHECK(width==4 && value==(1u<<17)); h->interrupts&=~value; return; }
+    if(off==0x18) { CHECK(width==4 && !(value & ~((1u<<16)|(1u<<17)))); h->interrupts&=~value; return; }
     if(off==0x20) { CHECK(width==2); h->command_value=value; return; }
     if(off==0x22) {
         CHECK(width==2 && !(value & ~255u)); unsigned reg=value & 0x7e;
@@ -187,23 +197,30 @@ static void ali_model_write(void *cookie,uint16_t port,uint32_t value,unsigned w
     }
     if(off==8) {
         CHECK(width==4 && !(value & ~0x07ff07ffu));
-        h->dma=value;
-        if((value & 0x20002)==2) {
+        uint32_t previous=h->dma; h->dma=value;
+        if((value & 0x20002)==2 && (previous & 0x20002)!=2) {
             CHECK(h->command & 4); h->starts++;
             if(!h->start_stuck) { h->sr[1]=0; h->remaining=512; h->piv=1; }
         }
         if((value & (1u<<17)) && !h->stop_stuck)h->sr[1]|=1;
+        if((value & 0x10001)==1 && (previous & 0x10001)!=1) {
+            CHECK(h->interface & 1);
+            h->sr[0]=0; h->input_remaining=512;
+        }
+        if((value & (1u<<16)) && !h->input_stop_stuck) h->sr[0]|=1;
         return;
     }
     if(off>=0x40 && off<=0xeb) {
         unsigned i=(off-0x40)/16, reg=off & 15;
         if(reg==11) {
             CHECK(width==1 && !(value & 1)); /* Intel RUN is forbidden */
-            if(value & 2) { CHECK(h->sr[i] & 1); h->cr[i]=h->reset_stuck ? 2 : 0; if(i==1) {h->civ=h->piv=h->lvi=0;h->remaining=0;} }
+            if(value & 2) { CHECK(h->sr[i] & 1); h->cr[i]=h->reset_stuck ? 2 : 0; if(i==1) {h->civ=h->piv=h->lvi=0;h->remaining=0;} if(i==0) { h->input_civ=0;h->input_remaining=0; } }
             else h->cr[i]=value;
             return;
         }
         if(reg==6) { CHECK(width==1 && !(value & ~0x1cu)); h->sr[i]&=~value; return; }
+        if(i==0 && reg==0) { CHECK(width==4); h->input_bdbar=value; return; }
+        if(i==0 && reg==5) { CHECK(width==1); h->input_lvi=value; return; }
         if(i==1 && reg==0) { CHECK(width==4); h->bdbar=value; return; }
         if(i==1 && reg==5) { CHECK(width==1); h->lvi=value; return; }
     }
@@ -214,6 +231,20 @@ static void ali_model_sleep(void *cookie,uint32_t ms)
 {
     struct ali_model *h=cookie; h->tick+=ms;
     if(!h->no_progress && !(h->sr[1] & 1) && (h->dma & 0x20002)==2 && h->remaining>ms*96)h->remaining-=ms*96;
+    if(!(h->sr[0]&1) && (h->dma & 0x10001)==1) {
+        struct ac97_bd *bd=P2V(h->input_bdbar);
+        for(unsigned i=0;i<ms*48;i++) {
+            CHECK(bd[h->input_civ].length==512);
+            unsigned frame=(512-h->input_remaining)/2;
+            struct audio_frame *pcm=P2V(bd[h->input_civ].address);
+            pcm[frame]=(struct audio_frame){(int16_t)(h->input_civ*256+frame),-456};
+            h->input_remaining-=2;
+            if(!h->input_remaining) {
+                if(h->input_civ==h->input_lvi) {h->sr[0]|=1;break;}
+                h->input_civ=(h->input_civ+1)%32;h->input_remaining=512;
+            }
+        }
+    }
 }
 static void ali_setup(void)
 {
@@ -233,6 +264,7 @@ static void ali_setup(void)
 }
 static void test_ali_layout(void)
 {
+    unsigned pages_before=pages_used;
     ali_setup(); CHECK(ac97.ali && !ac97.nam_bytes && ac97.nabm_bytes==256 && controller_idle(&ac97));
     ali_hw.sr[10]=0; CHECK(!controller_idle(&ac97)); ali_hw.sr[10]=1;
     ali_hw.dma=1<<9; CHECK(!controller_idle(&ac97)); ali_hw.dma=0;
@@ -245,6 +277,21 @@ static void test_ali_layout(void)
     ali_hw.interrupts=(1u<<17) | (1u<<18); ali_hw.sr[1]=AC97_BCIS;
     CHECK(ac97_irq(11,"ac97") && ali_hw.interrupts==(1u<<18) && !ali_hw.sr[1]);
     CHECK(!ac97_irq(11,"ac97"));
+    ac97_capture_attach(); second_claim_next=12; second_claim_failure=-1;
+    uint32_t input_generation; unsigned playback_starts=ali_hw.starts;
+    CHECK(audio_dma.capture_ops && !audio_capture_open(&audio_dma,&input_generation));
+    CHECK((ali_hw.dma & 0x30003)==3 && ali_hw.interface==3 && !ali_hw.cr[0]);
+    CHECK(ali_hw.cr[1]==0x10 && ali_hw.starts==playback_starts);
+    CHECK(!audio_capture_source(&audio_dma,input_generation,CIUKI_CAPTURE_MIC));
+    CHECK(ali_hw.codec[0x1a/2]==0);
+    ali_model_sleep(&ali_hw,15);struct audio_frame input[128];
+    CHECK(audio_capture_read(&audio_dma,input_generation,input,128)==128);
+    CHECK(input[127].left==127 && input[127].right==-456);
+    ali_hw.interrupts=(1u<<16)|(1u<<18);
+    CHECK(!audio_capture_close(&audio_dma,input_generation));
+    CHECK(ali_hw.interface==2 && ali_hw.interrupts==(1u<<18));
+    CHECK((ali_hw.dma&0x20002)==2 && ali_hw.cr[1]==0x10 && !(ali_hw.sr[1]&1));
+    CHECK(pages_used==pages_before && !voice_pins);
     CHECK(!ac97_stop(&ac97) && !ac97_codec_restore(&ac97));
     ali_setup(); ali_hw.busy=true; uint16_t value; unsigned writes=ali_hw.writes;
     CHECK(ac97_codec_read(&ac97,2,&value,1000)==-ETIMEDOUT && ali_hw.tick==100 && ali_hw.writes==writes);

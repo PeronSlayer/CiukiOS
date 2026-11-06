@@ -14,6 +14,19 @@
 #include <ciuki/opl3.h>
 #include <ciuki/work.h>
 #pragma weak dosvm_audio_midi_registers /* old renderer-only host fixtures */
+struct audio_dma_device;
+extern struct audio_dma_device audio_dma;
+extern struct audio_dma_device *audio_playback_device(unsigned);
+#pragma weak audio_playback_device
+extern int audio_midi_port(uint32_t);
+extern int es137x_midi_open(struct audio_dma_device *,const void *);
+extern int es137x_midi_write(struct audio_dma_device *,const void *,uint8_t);
+extern void es137x_midi_close(struct audio_dma_device *,const void *);
+#pragma weak audio_dma
+#pragma weak audio_midi_port
+#pragma weak es137x_midi_open
+#pragma weak es137x_midi_write
+#pragma weak es137x_midi_close
 
 #define VM_WINDOW 256u                      /* source frames held for interpolation */
 #define VM_EVENTS 128u
@@ -85,6 +98,8 @@ struct vm_slot {
     struct opl3_chip midi_chip;
     bool midi_used, midi_resync;
     uint64_t midi_resync_clock;
+    struct audio_dma_device *midi_device;
+    unsigned midi_port; /* 0 unresolved, 1 FM, 2 physical UART, 3 failed */
     bool opl_used, resync;
     uint64_t resync_clock;
     struct dosvm_audio_event ev[VM_EVENTS];
@@ -283,6 +298,7 @@ void audio_vm_detach(struct dosvm_key key)
         if (!++s->epoch) s->epoch = 1;
     }
     irq_restore(f);
+    audio_wake(); /* retire a physical MIDI owner even after digital silence */
 }
 void audio_vm_kick(void)
 {
@@ -345,8 +361,16 @@ static void revoke(struct vm_slot *s, uint32_t epoch)
     irq_restore(f);
     s->stream = false; s->busy = false;
 }
+/* Only the refill worker touches the physical owner, including delayed
+ * detach/VM-generation cleanup. V86 port I/O only queues timestamped bytes. */
+static void midi_release(struct vm_slot *s)
+{
+    if(s->midi_port==2 && es137x_midi_close)es137x_midi_close(s->midi_device,s);
+    s->midi_port=0;s->midi_device=NULL;
+}
 static void slot_reset(struct vm_slot *s, uint32_t epoch)
 {
+    midi_release(s);
     s->live_epoch = epoch;
     s->anchored = s->busy = s->stream = s->starving = s->gap_ahead = s->seg_known = false;
     s->block_open = s->block_first_set = s->opl_used = s->resync = s->head_started = false;
@@ -601,6 +625,10 @@ static void chip_snapshot(struct opl3_chip *chip,const uint8_t *r)
 }
 static void opl_resync(struct vm_slot *s)
 {
+    if(s->midi_port==2) { /* Never leave hanging external notes after a gap. */
+        es137x_midi_close(s->midi_device,s);
+        if(es137x_midi_open(s->midi_device,s))s->midi_port=3;
+    }
     uint64_t clock=0;
     if (dosvm_audio_opl_registers(s->key,resync_regs,&clock)) {
         chip_snapshot(&s->chip,resync_regs);
@@ -616,10 +644,11 @@ static void apply_event(struct vm_slot *s, const struct dosvm_audio_event *e)
 {
     if (e->generation != s->key.generation) { s->stats.foreign_events++; return; }
     if (e->kind == DOSVM_EVENT_GAP) { opl_resync(s); return; }
+    if(e->kind==DOSVM_EVENT_MIDI_BYTE)return; /* handled before consuming it */
     if (e->kind==DOSVM_EVENT_MIDI) {
         if (s->midi_resync && e->clock<=s->midi_resync_clock) return;
         if (e->clock+s->stats.delay_frames<s->next_t) s->stats.late_events++;
-        opl3_write(&s->midi_chip,e->reg,e->value); s->midi_used=true;
+        if(s->midi_port<2){opl3_write(&s->midi_chip,e->reg,e->value);s->midi_used=true;}
         return;
     }
     if (s->resync && e->clock <= s->resync_clock) return; /* already in the register snapshot */
@@ -649,6 +678,32 @@ static uint64_t events_due(struct vm_slot *s, uint32_t token)
         const struct dosvm_audio_event *e = &s->ev[s->ev_head];
         uint64_t clock = e->clock + s->stats.delay_frames;
         if (clock > s->next_t) return clock;
+        if(e->kind==DOSVM_EVENT_MIDI_BYTE && e->generation==s->key.generation) {
+            if(!s->midi_port) {
+                /* Resolve once before an exclusive UART can report BUSY.
+                 * The queued byte and its retries retain this source port. */
+                if(!s->midi_device){
+                    int port=audio_midi_port?audio_midi_port(0):0;
+                    if(port>0 && es137x_midi_open && es137x_midi_write){
+                        s->midi_device=audio_playback_device?audio_playback_device((unsigned)port-1):port==1?&audio_dma:NULL;
+                        if(!s->midi_device)s->midi_port=3;
+                    }else s->midi_port=1;
+                }
+                if(!s->midi_port && s->midi_device){
+                    int error=es137x_midi_open(s->midi_device,s);
+                    if(error==-EBUSY || error==-EAGAIN)return UINT64_MAX;
+                    s->midi_port=error ? 3 : 2;
+                }
+            }
+            if(s->midi_port==2) {
+                int error=0;
+                if(e->reg) {
+                    es137x_midi_close(s->midi_device,s);error=es137x_midi_open(s->midi_device,s);
+                }else error=es137x_midi_write(s->midi_device,s,e->value);
+                if(error==-EAGAIN)return UINT64_MAX; /* retain the exact byte */
+                if(error){midi_release(s);s->midi_port=3;}
+            }
+        }
         s->ev_head++; s->ev_count--;
         apply_event(s, e);
     }
@@ -668,7 +723,7 @@ static void skip_to(struct vm_slot *s, uint32_t token, uint64_t t)
 static void fm_render(struct vm_slot *s,int32_t *out,unsigned frames)
 {
     if (s->opl_used) opl3_generate(&s->chip,out,frames);
-    if (s->midi_used) {
+    if (s->midi_used && s->midi_port<2) {
         opl3_generate(&s->midi_chip,midi_buf,frames);
         for (unsigned i=0;i<frames*2;i++) out[i]+=sat16(midi_buf[i]);
     }
@@ -906,7 +961,7 @@ static void vm_mix_48(int64_t (*sums)[2], unsigned frames, uint64_t output, uint
         uint32_t epoch = s->epoch, token = s->token;
         if (state == AUDIO_VM_PENDING) s->state = AUDIO_VM_ACTIVE;
         irq_restore(f);
-        if (state == AUDIO_VM_FREE) { s->live_epoch = 0; s->busy = false; continue; }
+        if (state == AUDIO_VM_FREE) { midi_release(s);s->live_epoch = 0; s->busy = false; continue; }
         if (s->live_epoch != epoch) {
             bool recover = s->recover_anchor;
             slot_reset(s, epoch); s->recover_anchor = recover;

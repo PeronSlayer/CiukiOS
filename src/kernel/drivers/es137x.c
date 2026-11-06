@@ -7,6 +7,7 @@
 #define ES_P2_IRQ (1u << 9)
 #define ES_SRC_DISABLE (1u << 22)
 #define ES_SRC_MASK (15u << 19)
+static void es_midi_pump(struct audio_dma_device *);
 bool es137x_match(const struct pci_func *p, enum audio_backend_kind *kind)
 {
     if (p->class_code != 4 || p->subclass != 1 || p->vendor != 0x1274) return false;
@@ -73,6 +74,8 @@ static int es_ak_write(struct audio_dma_device *d, unsigned reg, unsigned v)
     if (!e) d->ak[reg] = v;
     return e;
 }
+int es1370_mixer_write(struct audio_dma_device *d,unsigned reg,unsigned value)
+{ if(d->kind!=AUDIO_ES1370 || reg>=26 || value>255)return -EINVAL;return es_ak_write(d,reg,value); }
 static int es_mute(struct audio_dma_device *d, bool mute)
 {
     if (d->kind == AUDIO_ES1371) return audio_dma_codec_mute(d,mute,es137x_codec_write);
@@ -125,10 +128,41 @@ static int es_start(struct audio_dma_device *d, bool proof)
 static bool es_ack(struct audio_dma_device *d)
 {
     uint32_t status=audio_hw_read(d,4,4);
-    if (status == UINT32_MAX || !(status & 2)) return false;
-    audio_hw_write(d,0x20,d->serial & ~ES_P2_IRQ,4);
-    audio_hw_write(d,0x20,d->serial | ES_P2_IRQ,4);
+    d->midi_irq_only=false;
+    if (status == UINT32_MAX || !(status & (d->midi_owner ? 10u : 2u))) return false;
+    if((status&8) && d->midi_owner)es_midi_pump(d);
+    if(status&2) {
+        audio_hw_write(d,0x20,d->serial & ~ES_P2_IRQ,4);
+        audio_hw_write(d,0x20,d->serial | ES_P2_IRQ,4);
+    }else d->midi_irq_only=true;
     return true;
+}
+static int es_input_start(struct audio_dma_device *);
+static int es_input_halt(struct audio_dma_device *);
+static int es_input_cursor(struct audio_dma_device *,unsigned *);
+/* Virtual record-select/gain pair saves all four AK4531 input switches;
+ * these are not AC97 registers. Used only by the copied-input owner. */
+static int es_ak_input_read(struct audio_dma_device *d,uint16_t reg,uint16_t *v)
+{
+    if(reg!=0x1a && reg!=0x1c)return -EINVAL;
+    unsigned at=reg==0x1a ? 0x12 : 0x14;
+    *v=d->ak[at]|(uint16_t)d->ak[at+1]<<8;return 0;
+}
+static int es_ak_input_write(struct audio_dma_device *d,uint16_t reg,uint16_t v)
+{
+    if(reg!=0x1a && reg!=0x1c)return -EINVAL;
+    unsigned at=reg==0x1a ? 0x12 : 0x14;
+    int e=es_ak_write(d,at,v&255);
+    return e ? e : es_ak_write(d,at+1,v>>8);
+}
+static int es_ak_input_source(struct audio_dma_device *d,unsigned source)
+{
+    /* SW1: Mic bit0, CD L/R bits2/1, Line L/R bits4/3.
+     * SW2 bit2 selects PCM. Preserve stereo orientation on both ADCs. */
+    unsigned l=source==CIUKI_CAPTURE_MIC ? 1 : source==CIUKI_CAPTURE_LINE ? 16 : source==CIUKI_CAPTURE_CD ? 4 : 21;
+    unsigned r=source==CIUKI_CAPTURE_MIC ? 1 : source==CIUKI_CAPTURE_LINE ? 8 : source==CIUKI_CAPTURE_CD ? 2 : 11;
+    int e=es_ak_input_write(d,0x1a,l|(r<<8));
+    return e ? e : es_ak_input_write(d,0x1c,source==CIUKI_CAPTURE_MIX ? 0x0404 : 0);
 }
 static int es_prepare(struct audio_dma_device *d)
 {
@@ -155,6 +189,7 @@ static int es_prepare(struct audio_dma_device *d)
         }
         d->codec_changed=true; d->state.codec_id=0x414b4531; d->state.rate=44100;
         if (!e) e=es_mute(d,audio.master.mute);
+        if(!e){d->voice_codec_read=es_ak_input_read;d->voice_codec_write=es_ak_input_write;d->capture_source=es_ak_input_source;}
     } else {
         if ((d->pci.device==0x5880 && d->pci.revision>=2 && d->pci.revision<=4) ||
             (d->pci.device==0x1371 && (d->pci.revision==7 || d->pci.revision==8))) {
@@ -177,9 +212,138 @@ static int es_prepare(struct audio_dma_device *d)
         d->io.sleep(d->io.cookie,750);
         if (!e) e=audio_dma_codec_prepare(d,es137x_codec_read,es137x_codec_write);
         d->state.rate=48000;
+        /* Linux ES1371 SRC: rate 48k, n=16, truncm capped at 239. */
+        if(!e)e=es_src_write(d,0x78,0x0100);
+        if(!e)e=es_src_write(d,0x79,0x4000);
+        if(!e)e=es_src_write(d,0x7b,0);
+        if(!e)e=es_src_write(d,0x6c,0x1000);
+        if(!e)e=es_src_write(d,0x6d,0x1000);
+        if(!e){d->voice_codec_read=es137x_codec_read;d->voice_codec_write=es137x_codec_write;}
     }
+    static const struct audio_capture_ops input={es_input_start,es_input_halt,es_input_cursor,0};
+    if(!e)d->capture_ops=&input;
     if (e) { d->reason="codec_prepare"; return e; }
     audio_pci_write(&d->io,&d->pci,4,d->command | 5,2);
     return (audio_pci_read(&d->io,&d->pci,4)&0xffff)==(d->command|5u) ? 0 : -EIO;
 }
 const struct audio_dma_ops es137x_ops={es_prepare,es_start,es_halt,es_cursor,es_mute,es_ack,es_inhibit};
+
+/* Firmware-active UARTs were refused at prepare; the admitted BAR/IRQ lease
+ * owns this native UART. Poll TXRDY once per byte, never sleep in the mixer. */
+int es137x_midi_open(struct audio_dma_device *d,const void *owner)
+{
+    if(!owner || (d->kind!=AUDIO_ES1370 && d->kind!=AUDIO_ES1371))return -EOPNOTSUPP;
+    kmutex_lock(&d->register_lock);
+    int e=!d->state.ready || d->state.quarantine ? -ENODEV : d->midi_owner ? -EBUSY : 0;
+    if(!e) {
+        audio_hw_write(d,9,3,1);audio_hw_write(d,9,0,1); /* UART reset; no RX/TX interrupts */
+        d->control|=8;audio_hw_write(d,0,audio_hw_read(d,0,4)|8,4);
+        unsigned v=audio_hw_read(d,9,1);
+        if(v==255){d->control&=~8u;audio_hw_write(d,0,audio_hw_read(d,0,4)&~8u,4);e=-ENODEV;}
+        else d->midi_owner=owner;
+    }
+    kmutex_unlock(&d->register_lock);return e;
+}
+int es137x_midi_write(struct audio_dma_device *d,const void *owner,uint8_t byte)
+{
+    kmutex_lock(&d->register_lock);
+    int e=d->midi_owner!=owner || !d->state.ready || d->state.quarantine ? -ENODEV : 0;
+    if(!e) {
+        unsigned status=audio_hw_read(d,9,1);
+        if(status==255)e=-ENODEV;
+        else if(d->midi_count==sizeof(d->midi_tx))e=-EAGAIN;
+        else {
+            uint32_t flags=irq_save();
+            d->midi_tx[(d->midi_head+d->midi_count++)%sizeof(d->midi_tx)]=byte;
+            es_midi_pump(d);irq_restore(flags);
+        }
+    }
+    kmutex_unlock(&d->register_lock);return e;
+}
+/* IRQ context owns removal, threads publish with IF excluded. No sleeping,
+ * allocations, codec locks or refill wake per transmitted MIDI byte. */
+static void es_midi_pump(struct audio_dma_device *d)
+{
+    for(unsigned i=0;i<16 && d->midi_count;i++) {
+        unsigned status=audio_hw_read(d,9,1);
+        if(status==255 || !(status&2))break;
+        audio_hw_write(d,8,d->midi_tx[d->midi_head],1);
+        d->midi_head=(d->midi_head+1)%sizeof(d->midi_tx);d->midi_count--;
+    }
+    audio_hw_write(d,9,d->midi_count ? 0x20 : 0,1);
+}
+bool es137x_midi_pending(struct audio_dma_device *d,const void *owner)
+{
+    uint32_t f=irq_save();bool pending=d->midi_owner==owner && d->midi_count;
+    irq_restore(f);return pending;
+}
+void es137x_midi_close(struct audio_dma_device *d,const void *owner)
+{
+    kmutex_lock(&d->register_lock);
+    if(d->midi_owner==owner) {
+        uint32_t f=irq_save();audio_hw_write(d,9,0,1);
+        d->midi_head=d->midi_count=0;irq_restore(f);
+        if(!d->state.quarantine) {
+            /* External notes outlive a process. Cancel sustain and sound on
+             * every channel before relinquishing the shared UART. One
+             * transaction deadline bounds a disconnected transmitter. */
+            uint64_t end=audio_hw_deadline(d,100);bool ready=true;
+            for(unsigned ch=0;ch<16 && ready;ch++)for(unsigned i=0;i<6;i++) {
+                unsigned status;
+                do {
+                    status=audio_hw_read(d,9,1);
+                    if(status==255 || (int64_t)(d->io.now(d->io.cookie)-end)>=0){ready=false;break;}
+                    if(!(status&2))d->io.sleep(d->io.cookie,1);
+                }while(!(status&2));
+                if(!ready)break;
+                const uint8_t stop[]={0xb0|ch,64,0,0xb0|ch,120,0};
+                audio_hw_write(d,8,stop[i],1);
+            }
+        }
+        d->midi_owner=0;d->control&=~8u;
+        if(!d->state.quarantine){audio_hw_write(d,9,0,1);audio_hw_write(d,0,audio_hw_read(d,0,4)&~8u,4);}
+    }
+    kmutex_unlock(&d->register_lock);
+}
+
+/* ES1371 ADC is independent of DAC2. The selected AC97 input and gain use
+ * the common saved-codec path. Capture is polled; no peer IRQ is enabled. */
+static int es_input_cursor(struct audio_dma_device *d,unsigned *frame)
+{
+    uint32_t flags=irq_save();audio_hw_write(d,0xc,0xd,4);
+    uint32_t value=audio_hw_read(d,0x34,4);irq_restore(flags);
+    if(value==UINT32_MAX || (value&65535)!=AUDIO_HW_SLOTS*AUDIO_QUANTUM-1)return -EIO;
+    *frame=value>>16;return *frame<AUDIO_HW_SLOTS*AUDIO_QUANTUM ? 0 : -EIO;
+}
+static int es_input_halt(struct audio_dma_device *d)
+{
+    uint32_t flags=irq_save();d->control&=~0x10u;
+    /* Preserve the DAC2 engine even when capture stops first. */
+    uint32_t current=audio_hw_read(d,0,4);audio_hw_write(d,0,current&~0x10u,4);irq_restore(flags);
+    uint64_t end=audio_hw_deadline(d,100);
+    do {
+        unsigned a,b;
+        if(!(audio_hw_read(d,0,4)&0x10) && !es_input_cursor(d,&a)) {
+            d->io.sleep(d->io.cookie,1);
+            if(!(audio_hw_read(d,0,4)&0x10) && !es_input_cursor(d,&b) && a==b)return 0;
+        }
+        d->io.sleep(d->io.cookie,1);
+    }while((int64_t)(d->io.now(d->io.cookie)-end)<0);
+    return -EIO;
+}
+static int es_input_start(struct audio_dma_device *d)
+{
+    d->capture.rate=d->state.rate;
+    uint32_t current=audio_hw_read(d,0,4);
+    if(current==UINT32_MAX || current&0x10){d->capture.running=false;return -EBUSY;}
+    uint32_t flags=irq_save();audio_hw_write(d,0xc,0xd,4);
+    audio_hw_write(d,0x30,d->capture.phys,4);
+    audio_hw_write(d,0x34,AUDIO_HW_SLOTS*AUDIO_QUANTUM-1,4);
+    audio_hw_write(d,0x2c,AUDIO_QUANTUM-1,4);
+    d->serial=(d->serial&~0x8430u)|0x30; /* looping S16 stereo, polled ADC */
+    uint32_t serial=audio_hw_read(d,0x20,4);
+    audio_hw_write(d,0x20,(serial&~0x8430u)|0x30,4);
+    d->control|=0x10;audio_hw_write(d,0,current|0x10,4);
+    unsigned got=audio_hw_read(d,0,4);irq_restore(flags);
+    return got!=UINT32_MAX && got&0x10 ? 0 : -EIO;
+}

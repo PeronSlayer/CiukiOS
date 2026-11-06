@@ -25,7 +25,7 @@ enum {
     C_TASKBAR_CLOCK=1960, C_QUICK_LAUNCH, C_TASKBAR_TOP, C_TASKBAR_AUTOHIDE, C_START_SMALL,
     C_BACK = 100, C_APPLETS, C_TREE, C_REFRESH, C_PROPERTIES, C_DRIVERS, C_LEASES,
     C_SYSTEM_TABS, C_CPU, C_UPTIME, C_SYSTEM_HARDWARE, C_FLAGS, C_BOOT_OPTIONS, C_SERIAL, C_BOOT_APPLY,
-    C_DETAILS = 130, C_FIRMWARE = 131, D_FIRMWARE = 199, D_PROPERTIES = 200, D_INFO, C_SCHEME, C_UI_VOL, C_UI_VOL_V, C_SOUND_BROWSE, C_SOUND_NONE, C_SCHEME_SAVE, C_SCHEME_DELETE, D_SOUND_BROWSE, D_SCHEME_SAVE, C_MM_VOLUME, C_MM_RECORDER, C_MM_MUSIC, C_MM_CD, C_MM_PLAYBACK, C_MM_CAPTURE, C_MM_MIDI, C_MM_GAIN, C_RGB_R=4000, C_RGB_G, C_RGB_B
+    C_DETAILS = 130, C_FIRMWARE = 131, D_FIRMWARE = 199, D_PROPERTIES = 200, D_INFO, C_SCHEME, C_UI_VOL, C_UI_VOL_V, C_SOUND_BROWSE, C_SOUND_NONE, C_SCHEME_SAVE, C_SCHEME_DELETE, D_SOUND_BROWSE, D_SCHEME_SAVE, C_MM_VOLUME, C_MM_RECORDER, C_MM_MUSIC, C_MM_CD, C_MM_PLAYBACK, C_MM_CAPTURE, C_MM_MIDI, C_MM_GAIN, C_MM_ADVANCED, D_MM_ADVANCED, D_MM_CODECS, C_RGB_R=4000, C_RGB_G, C_RGB_B
 };
 enum { C_REPEAT_DELAY=1500, C_REPEAT_SPEED, C_BLINK, C_SWAP, C_TRAILS,
        C_WHEEL, C_POINTER, C_LAYOUT_SWITCH, C_DOUBLE_TEST, C_TOUCHPAD_TAP=1520, C_TOUCHPAD_SCROLL };
@@ -87,6 +87,7 @@ static struct du_widget *slider(struct cp_app *a, int id, int x, int y, int w, i
 }
 static void text(struct cp_app *a, int id, const char *s)
 { struct du_widget *w = du_get(a->ui, id); if (w && strcmp(w->text,s)) { du_set_text(w,s); du_invalidate(a->ui,w->box); } }
+#include "codecs_ui.inc"
 #include "datetime.inc"   /* G1: Date/Time Properties */
 static void changed(struct cp_app *a);
 static int load(struct cp_app *a, struct ciuki_settings *out);
@@ -715,6 +716,7 @@ void cp_jobs_poll(struct cp_app *a)
     /* Every caller, including cp_tick, must preserve modal/capture ownership. */
     if (a->ui->capture>=0 || a->ui->dialog.kind) return;
     if (a->device_refresh_pending) cp_device_refresh(a);
+    codec_poll(a);
     pointer_browse_poll(a);
     user_poll(a);
     network_poll(a);
@@ -1176,6 +1178,7 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
     if (pw_event(a, e)) return;
     if (hw_event(a, e)) return;
     if (ac_event(a, e)) return;
+    if(codec_event(a,e))return;
     switch (e->id) {
     case C_TABS:
         if (a->page==CP_MOUSE && e->type==DU_EV_SELECT && e->index>=0 && e->index<2) {
@@ -1661,6 +1664,28 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
             int error=a->host.audio_line(a->host.ctx,&line,1);
             text(a,C_STATUS,error ? "CD volume could not be changed." : "CD volume requested.");
         }
+        break;
+    case C_MM_ADVANCED:
+        if(e->type==DU_EV_ACTIVATE) {
+            char text[768];size_t at=0;
+            static const char *const kinds[]={"Playback","Recording","MIDI"};
+            for(unsigned role=0;role<3;role++)for(unsigned i=0;i<a->endpoint_count[role] && at+110<sizeof(text);i++)
+                at+=(size_t)snprintf(text+at,sizeof(text)-at,"%s: %s%s\n",kinds[role],a->endpoints[role][i].name,
+                    i==a->endpoint_selected[role] ? " (preferred)" : "");
+            if(!at)snprintf(text,sizeof(text),"No multimedia devices are available.\n");
+            static const char *const buttons[]={"Device Manager","Codecs","Close"};
+            du_message(u,D_MM_ADVANCED,"Multimedia devices",text,DU_DLG_ICON_INFO,buttons,3,2,2);
+        }
+        break;
+    case D_MM_ADVANCED:
+        if(e->type==DU_EV_DIALOG && e->index==0)cp_open(a,CP_DEVICES);
+        else if(e->type==DU_EV_DIALOG && e->index==1) {
+            a->codec_open=1;codec_submit(a,CPC_LIST);
+        }
+        break;
+    case D_MM_CODECS:
+        if(e->type==DU_EV_DIALOG && e->index==0 && a->host.multimedia_open)
+            (void)a->host.multimedia_open(a->host.ctx,1);
         break;
     case C_MM_VOLUME: case C_MM_RECORDER: case C_MM_MUSIC:
         if (e->type==DU_EV_ACTIVATE) {
@@ -2546,13 +2571,15 @@ static void build(struct cp_app *a)
     add(a,DU_LABEL,1513,24,288,150,14,"Repeat rate:");slider(a,C_REPEAT_SPEED,184,280,320,31,0);
     add(a,DU_LABEL,1514,24,322,150,14,"Cursor blink:");slider(a,C_BLINK,184,310,320,12,1);
     add(a,DU_EDIT,1515,24,344,480,24,"Type here to test the layout");
+    } else if (a->page == CP_MULTIMEDIA && a->codec_open) {
+        codec_build(a);
     } else if (a->page == CP_MULTIMEDIA) {
         static const char *const labels[]={"Preferred playback:","Preferred recording:","Preferred MIDI:"};
         static const unsigned ids[]={C_MM_PLAYBACK,C_MM_CAPTURE,C_MM_MIDI};
         for (unsigned role=0;role<3;role++) {
             a->endpoint_count[role]=0; a->endpoint_selected[role]=0;
             unsigned fallback=0;
-            for (unsigned i=0;i<4;i++) {
+            for (unsigned i=0;i<12;i++) {
                 struct ciuki_audio_endpoint ep={.version=1,.size=sizeof(ep),.role=role,.index=i};
                 if (!a->host.audio_endpoint || a->host.audio_endpoint(a->host.ctx,&ep)) break;
                 a->endpoints[role][i]=ep;
@@ -2590,9 +2617,10 @@ static void build(struct cp_app *a)
         int cd_ok=a->host.audio_line && !a->host.audio_line(a->host.ctx,&cd,0) && cd.available;
         struct du_widget *cd_slider=slider(a,C_MM_CD,150,284,350,100,0);
         du_trackbar_set(cd_slider,0,100,0,1,10,0); cd_slider->value=(int)((cd.left+cd.right)/2); cd_slider->disabled=!cd_ok;
-        add(a,DU_BUTTON,C_MM_VOLUME,24,326,152,26,"Volume Control");
-        add(a,DU_BUTTON,C_MM_RECORDER,190,326,152,26,"Sound Recorder");
-        add(a,DU_BUTTON,C_MM_MUSIC,356,326,152,26,"Music Player");
+        add(a,DU_BUTTON,C_MM_VOLUME,24,326,120,26,"Volume Control");
+        add(a,DU_BUTTON,C_MM_RECORDER,152,326,120,26,"Sound Recorder");
+        add(a,DU_BUTTON,C_MM_MUSIC,280,326,120,26,"Music Player");
+        add(a,DU_BUTTON,C_MM_ADVANCED,408,326,116,26,"Advanced...");
     } else if (a->page == CP_TASKBAR) {
     a->taskbar_tabs[0]=(struct du_item){.text={"Taskbar Options"},.selected=!a->taskbar_tab};
     a->taskbar_tabs[1]=(struct du_item){.text={"Start Menu Programs"},.selected=a->taskbar_tab==1};

@@ -68,6 +68,14 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 
 }
 host_run_group late-unit group_late_unit
+group_vm_midi_port() {
+ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+  -fno-sanitize-recover=all -ffunction-sections -fdata-sections -Wl,--gc-sections \
+  -DCIUKI_HOST_OPL3 -I "$root/src/kernel/include" \
+  "$root/tests/host/audio/vm_midi_port_test.c" "$root/src/kernel/audio/opl3.c" -o "$out/vm_midi_port_test"
+ "$out/vm_midi_port_test"
+}
+host_run_group vm-midi-port group_vm_midi_port
 group_audio_cost() {
 build_test "$out/audio_cost_test" -O2
 CIUKI_AUDIO_COST=1 "$out/audio_cost_test" "$out/fs/fat32.img" "$out/fs/fat16.img"
@@ -99,11 +107,20 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
  "$root/tests/host/audio/midi_test.c" "$root/src/kernel/audio/midi.c" \
  "$root/src/kernel/audio/opl3.c" -o "$out/midi_test"
 "$out/midi_test"
-# Inspect the actual kernel target: x86_64 host division timings alone hide
-# the i686 runtime-helper overhead that caused the double-refill misses.
 
 }
 host_run_group midi group_midi
+# Distinct actual OPL register images, independent from the bank's data layout.
+group_midi_bank() {
+ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+  -fno-sanitize-recover=all -I "$root/src/kernel/include" \
+  "$root/tests/host/audio/midi_bank_test.c" -o "$out/midi_bank_test"
+ "$out/midi_bank_test"
+}
+host_run_group midi-bank group_midi_bank
+# Inspect the actual kernel target: x86_64 host division timings alone hide
+# the i686 runtime-helper overhead that caused the double-refill misses.
+
 group_wide_helpers() {
 for unit in mixer vm_source opl3; do
  clang "${target_flags[@]}" -c "$root/src/kernel/audio/$unit.c" -o "$out/audio_${unit}_i686.o"

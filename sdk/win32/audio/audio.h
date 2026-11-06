@@ -145,6 +145,12 @@ uint32_t wa_db_gain(int32_t);
 void wa_source_gain(struct wa_source *);
 /* Process singleton lives in winmm; dsound imports these, never owns a mixer.
  */
+struct ciuki_audio_endpoint;
+uint32_t wa_output_count(void);
+int wa_output_endpoint(unsigned,struct ciuki_audio_endpoint *);
+int wa_capture_endpoint(unsigned,struct ciuki_audio_endpoint *);
+struct wa_engine *wa_output_acquire(unsigned,uint32_t,uint32_t *);
+void wa_output_notify(struct wa_engine *,uint32_t,uintptr_t);
 struct wa_engine *W32API CiukiAudioAcquire(uint32_t, uint32_t *);
 void W32API CiukiAudioLock(void);
 void W32API CiukiAudioUnlock(void);

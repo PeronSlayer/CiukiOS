@@ -15,6 +15,9 @@ static DWORD model_pointer(const void *p) {
 #include "../../../../sdk/win32/input/directinput.c"
 static unsigned attached = 1, gen = 7, session = 11, allocations, notified,
                 enums, object_enums;
+static unsigned pid_enabled,pid_owner,pid_next,pid_downloads,pid_starts,pid_stops,pid_releases,pid_gain;
+static unsigned pid_playing[256],pid_effect_gain[256],pid_last_iterations,pid_fail_download;
+static unsigned pid_fail_status,pid_statuses,pid_stop_commands;
 static LONG calibrated = -32767;
 static unsigned wheel_only, reordered, ambiguous, identity_unavailable, allocation_failure, subscription_failure;
 static unsigned hat = 2, button_bits = 0x80000001u;
@@ -92,6 +95,26 @@ int32_t w32_ciuki_call(void *p, uint32_t size) {
   if (!attached) {
     a->error = 1167;
     return 0;
+  }
+  if (a->value == 4) {
+    struct ciuki_force_control *q=(void *)pointer_value;
+    assert(a->extra==sizeof(*q)&&q->version==1&&q->size==sizeof(*q));
+    if(!pid_enabled||q->device!=1||q->generation!=gen){a->error=1167;return 0;}
+    q->types=0x7ff;
+    if(q->operation==CIUKI_FORCE_QUERY)q->axes=1;
+    else if(q->operation==CIUKI_FORCE_ACQUIRE){assert(!pid_owner||pid_owner==q->token);pid_owner=q->token;}
+    else {assert(pid_owner==q->token&&pid_owner);
+      if(q->operation==CIUKI_FORCE_RELEASE){pid_releases++;pid_owner=0;memset(pid_playing,0,sizeof(pid_playing));}
+      else if(q->operation==CIUKI_FORCE_GAIN){assert(q->gain<=10000);pid_gain=q->gain;}
+      else if(q->operation==CIUKI_FORCE_DOWNLOAD){if(pid_fail_download){pid_fail_download=0;a->error=112;return 0;}assert(q->axes==1&&q->type<11&&q->duration==123456&&q->gain<=10000&&q->trigger==DI_INFINITE);assert(pid_next+1<sizeof(pid_playing)/sizeof(*pid_playing));q->effect=++pid_next;pid_effect_gain[q->effect]=q->gain;pid_downloads++;}
+      else if(q->operation==CIUKI_FORCE_START){assert(q->effect&&q->effect<=pid_next&&q->iterations);pid_starts++;pid_last_iterations=q->iterations;pid_playing[q->effect]=1;}
+      else if(q->operation==CIUKI_FORCE_STOP||q->operation==CIUKI_FORCE_UNLOAD){assert(q->effect&&q->effect<=pid_next);pid_playing[q->effect]=0;pid_stops++;pid_stop_commands+=q->operation==CIUKI_FORCE_STOP;}
+      else if(q->operation==CIUKI_FORCE_STATUS){pid_statuses++;if(pid_fail_status){pid_fail_status=0;a->error=1167;return 0;}assert(q->effect<=pid_next);q->state=pid_playing[q->effect];}
+      else if(q->operation==CIUKI_FORCE_STATE){q->state=1;for(unsigned i=0;i<sizeof(pid_playing)/sizeof(*pid_playing);i++)if(pid_playing[i])q->state|=4;}
+      else if(q->operation==CIUKI_FORCE_COMMAND){assert(q->state>=1&&q->state<=6);if(q->state<=2)memset(pid_playing,0,sizeof(pid_playing));}
+      else assert(0);
+    }
+    a->result=1;return 0;
   }
   if (a->value == CIUKI_JOY_IDENTITY_QUERY) {
     struct ciuki_joystick_identity *id=(void *)pointer_value;
@@ -292,6 +315,120 @@ static void check_devices(void) {
   assert(!input->lpVtbl->Release(input));
   assert(!allocations && !devices);
 }
+static unsigned effect_infos,created_effects;
+static BOOL W32API enumerate_force(const void *data,void *context){(void)context;const DIEFFECTINFOA *info=data;assert(info->dwSize==sizeof(*info)&&info->dwStaticParams==DIEP_ALLPARAMS&&info->dwDynamicParams==0&&info->tszName[0]);effect_infos++;return 1;}
+static BOOL W32API enumerate_created(const void *data,void *context){(void)context;IDirectInputEffect *effect=(void *)data;GUID g;assert(!effect->lpVtbl->GetEffectGuid(effect,&g));created_effects++;return 1;}
+static void completed_force(IDirectInputEffect *effect){
+ for(unsigned mode=0;mode<5;mode++){
+  assert(!effect->lpVtbl->Start(effect,1,0));
+  /* The device completes a finite effect. Do not call GetEffectStatus first. */
+  pid_playing[pid_next]=0;
+  unsigned starts=pid_starts,downloads=pid_downloads,stops=pid_stop_commands;
+  DIEFFECT update={.dwSize=sizeof(update),.dwGain=9000+mode};
+  if(mode<2){
+   assert(!effect->lpVtbl->SetParameters(effect,&update,DIEP_GAIN|(mode?0:DIEP_NORESTART)));
+  }else{
+   unsigned queries=pid_statuses;
+   assert(effect->lpVtbl->SetParameters(effect,&update,DIEP_GAIN|DIEP_NODOWNLOAD)==DI_DOWNLOADSKIPPED);
+   assert(pid_statuses==queries && pid_downloads==downloads && pid_starts==starts);
+   if(mode==2)assert(!effect->lpVtbl->Download(effect));
+   else if(mode==3){assert(!effect->lpVtbl->Start(effect,2,0));starts++;}
+   else{
+    /* A failed provider query must not unload/download/restart or commit
+     * replacement parameters. Retry after a fresh successful query. */
+    update.dwGain=9500;pid_fail_status=1;
+    assert(effect->lpVtbl->SetParameters(effect,&update,DIEP_GAIN|DIEP_NORESTART)==DIERR_INPUTLOST);
+    DIEFFECT saved={.dwSize=sizeof(saved)};
+    assert(!effect->lpVtbl->GetParameters(effect,&saved,DIEP_GAIN) && saved.dwGain==9004);
+    assert(pid_downloads==downloads && pid_starts==starts && pid_stop_commands==stops);
+    pid_fail_status=1;assert(effect->lpVtbl->Download(effect)==DIERR_INPUTLOST);
+    pid_fail_status=1;assert(effect->lpVtbl->Start(effect,1,0)==DIERR_INPUTLOST);
+    assert(pid_downloads==downloads && pid_starts==starts && pid_stop_commands==stops);
+    assert(!effect->lpVtbl->SetParameters(effect,&update,DIEP_GAIN|DIEP_NORESTART));
+   }
+  }
+  assert(pid_downloads==downloads+1 && pid_effect_gain[pid_next]==update.dwGain);
+  assert(pid_starts==starts && pid_stop_commands==stops);
+  assert(pid_playing[pid_next]==(mode==3));
+ }
+}
+static void check_force(void){
+ pid_enabled=1;attached=1;wheel_only=0;reordered=0;enums=0;
+ IDirectInput *input;assert(!DirectInputCreateA(0,0x700,&input,0));
+ assert(!input->lpVtbl->EnumDevices(input,4,enumerate_device,0,DIEDFL_FORCEFEEDBACK)&&enums==1);
+ IDirectInputDevice *usb;assert(!input->lpVtbl->CreateDevice(input,&found[0],&usb,0));
+ assert(!usb->lpVtbl->SetDataFormat(usb,&c_dfDIJoystick));
+ assert(!usb->lpVtbl->SetCooperativeLevel(usb,(HWND)1,DISCL_FOREGROUND|DISCL_EXCLUSIVE));
+ DIDEVCAPS caps={.dwSize=44};assert(!usb->lpVtbl->GetCapabilities(usb,&caps)&&(caps.dwFlags&DIDC_FORCEFEEDBACK));
+ assert(!usb->lpVtbl->EnumEffects(usb,enumerate_force,0,DIEFT_ALL)&&effect_infos==11);
+ DWORD axis=0;LONG direction=0;DIPERIODIC periodic={5000,-2000,18000,100000};DICONDITION condition={0,5000,-5000,10000,10000,10};
+ DIEFFECT desc={.dwSize=sizeof(desc),.dwFlags=DIEFF_OBJECTOFFSETS|DIEFF_CARTESIAN,.dwDuration=123456,.dwGain=10000,.dwTriggerButton=DI_INFINITE,.cAxes=1,.rgdwAxes=&axis,.rglDirection=&direction};
+ const GUID *guids[]={&GUID_ConstantForce,&GUID_RampForce,&GUID_Square,&GUID_Sine,&GUID_Triangle,&GUID_SawtoothUp,&GUID_SawtoothDown,&GUID_Spring,&GUID_Damper,&GUID_Inertia,&GUID_Friction};
+ for(unsigned type=0;type<11;type++){
+  DICONSTANTFORCE constant={-7500};DIRAMPFORCE ramp={-1000,1000};
+  desc.lpvTypeSpecificParams=type==0?(void *)&constant:type==1?(void *)&ramp:type<7?(void *)&periodic:&condition;
+  desc.cbTypeSpecificParams=type==0?4:type==1?8:type<7?16:24;
+  IDirectInputEffect *effect;assert(!usb->lpVtbl->CreateEffect(usb,guids[type],&desc,(void **)&effect,0));
+  assert(effect->lpVtbl->Download(effect)==DIERR_NOTEXCLUSIVEACQUIRED);
+  assert(!usb->lpVtbl->Acquire(usb)&&pid_owner&&pid_gain==10000);
+  assert(!effect->lpVtbl->Download(effect));
+  unsigned downloaded=pid_downloads;
+  DIEFFECT deferred={.dwSize=sizeof(deferred),.dwGain=6000};
+  assert(effect->lpVtbl->SetParameters(effect,&deferred,DIEP_GAIN|DIEP_NODOWNLOAD)==DI_DOWNLOADSKIPPED);
+  assert(pid_downloads==downloaded);
+  assert(!effect->lpVtbl->Start(effect,1,DIES_NODOWNLOAD));
+  assert(pid_downloads==downloaded && pid_effect_gain[pid_next]==10000);
+  assert(!effect->lpVtbl->Stop(effect));
+  assert(!effect->lpVtbl->Start(effect,2,0));
+  assert(pid_downloads==downloaded+1 && pid_effect_gain[pid_next]==6000);
+  deferred.dwGain=7000;
+  assert(effect->lpVtbl->SetParameters(effect,&deferred,DIEP_GAIN|DIEP_NODOWNLOAD)==DI_DOWNLOADSKIPPED);
+  assert(!effect->lpVtbl->Start(effect,3,DIES_NODOWNLOAD));
+  assert(pid_downloads==downloaded+1 && pid_effect_gain[pid_next]==6000);
+  assert(!effect->lpVtbl->Start(effect,4,0));
+  assert(pid_downloads==downloaded+2 && pid_effect_gain[pid_next]==7000);
+  DWORD state;assert(!effect->lpVtbl->GetEffectStatus(effect,&state)&&state==DIEGES_PLAYING);
+  DIEFFECT changed={.dwSize=sizeof(changed),.dwGain=5000};assert(effect->lpVtbl->SetParameters(effect,&changed,DIEP_GAIN|DIEP_NORESTART)==DIERR_EFFECTPLAYING);
+  LONG rejected_direction=42;DIENVELOPE rejected_envelope={sizeof(DIENVELOPE),100,200,300,400};
+  uint8_t rejected_specific[48];memcpy(rejected_specific,desc.lpvTypeSpecificParams,desc.cbTypeSpecificParams);rejected_specific[0]^=1;
+  DIEFFECT rejected=desc;rejected.dwGain=5000;rejected.dwDuration=234567;rejected.dwSamplePeriod=100;
+  rejected.dwTriggerRepeatInterval=20;rejected.dwStartDelay=30;rejected.rglDirection=&rejected_direction;
+  rejected.lpEnvelope=&rejected_envelope;rejected.lpvTypeSpecificParams=rejected_specific;
+  assert(effect->lpVtbl->SetParameters(effect,&rejected,DIEP_ALLPARAMS|DIEP_NORESTART)==DIERR_EFFECTPLAYING);
+  DWORD saved_axis=99;LONG saved_direction=99;uint8_t specific[48];DIEFFECT saved={.dwSize=sizeof(saved),.cAxes=1,.rgdwAxes=&saved_axis,.rglDirection=&saved_direction,.cbTypeSpecificParams=sizeof(specific),.lpvTypeSpecificParams=specific};
+  assert(!effect->lpVtbl->GetParameters(effect,&saved,DIEP_ALLPARAMS)&&saved.dwGain==7000&&saved_axis==0&&saved_direction==0&&saved.cbTypeSpecificParams==desc.cbTypeSpecificParams);
+  assert(!memcmp(specific,desc.lpvTypeSpecificParams,desc.cbTypeSpecificParams));
+  assert(saved.dwDuration==123456 && !saved.dwSamplePeriod && !saved.dwTriggerRepeatInterval && !saved.dwStartDelay && !saved.lpEnvelope);
+  assert(effect->lpVtbl->Download(effect)==DI_NOEFFECT); /* rejection did not even mark it dirty */
+  deferred.dwGain=8000;
+  assert(effect->lpVtbl->SetParameters(effect,&deferred,DIEP_GAIN|DIEP_START|DIEP_NORESTART)==DIERR_INVALIDPARAM);
+  assert(!effect->lpVtbl->SetParameters(effect,&deferred,DIEP_GAIN|DIEP_START));
+  assert(pid_downloads==downloaded+3 && pid_effect_gain[pid_next]==8000 && pid_last_iterations==1);
+  if(!type) {
+    deferred.dwGain=8500;
+    assert(effect->lpVtbl->SetParameters(effect,&deferred,DIEP_GAIN|DIEP_NODOWNLOAD)==DI_DOWNLOADSKIPPED);
+    pid_fail_download=1;
+    assert(effect->lpVtbl->Start(effect,1,0)==DIERR_DEVICEFULL);
+    assert(effect->lpVtbl->Start(effect,1,DIES_NODOWNLOAD)==DIERR_NOTDOWNLOADED);
+    assert(!effect->lpVtbl->GetParameters(effect,&saved,DIEP_GAIN) && saved.dwGain==8500);
+    assert(!effect->lpVtbl->Start(effect,1,0) && pid_effect_gain[pid_next]==8500);
+  }
+  completed_force(effect);
+  assert(!effect->lpVtbl->Stop(effect));assert(effect->lpVtbl->Download(effect)==DI_NOEFFECT);
+  assert(!usb->lpVtbl->EnumCreatedEffectObjects(usb,enumerate_created,0,0));
+  assert(!usb->lpVtbl->Unacquire(usb));assert(effect->lpVtbl->Start(effect,1,DIES_NODOWNLOAD)==DIERR_NOTEXCLUSIVEACQUIRED);
+  assert(!effect->lpVtbl->Release(effect));
+ }
+ assert(created_effects==11&&pid_downloads==100&&pid_starts==122&&pid_releases==11&&pid_stops>=11);
+ assert(!usb->lpVtbl->Acquire(usb));
+ IDirectInputEffect *empty;assert(!usb->lpVtbl->CreateEffect(usb,&GUID_ConstantForce,0,(void **)&empty,0));assert(empty->lpVtbl->Download(empty)==DIERR_INCOMPLETEEFFECT);assert(!empty->lpVtbl->Release(empty));
+ /* Focus loss must send a real release, unloading device effect handles. */
+ unsigned releases=pid_releases;snapshot.foreground=(HWND)2;receive(0,0,0,3);assert(pid_releases==releases+1&&!pid_owner);snapshot.foreground=(HWND)1;
+ assert(!usb->lpVtbl->Release(usb));assert(!input->lpVtbl->Release(input));assert(!allocations&&!devices);
+ pid_enabled=0;
+ puts("PASS DirectInput PID effects: 11 GUIDs, real provider calls, gain/parameter buffers, no-restart dirty download, exclusive acquisition, unload and focus-loss stop");
+}
+
 static unsigned registry_present, registry_sets, registry_closes, registry_failure;
 static LONG W32API registry_create(DWORD root,const char *path,DWORD reserved,char *cls,
     DWORD options,DWORD access,void *security,DWORD *key,DWORD *disposition) {
@@ -409,6 +546,7 @@ int main(void) {
   check_factories();
   assert(!di_com_probe(probe_create,DllGetClassObject,DllCanUnloadNow,(HINSTANCE)1));
   check_devices();
+  check_force();
   puts("PASS DirectInput USB/game-port enumeration, calibrated axes, buttons, "
        "POV, range/deadzone, buffered polling, stale identity and unsupported "
        "force feedback");

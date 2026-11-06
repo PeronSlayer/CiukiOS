@@ -705,6 +705,7 @@ static void test_audio_clock_lifetime(void)
 static void test_mpu_uart(void)
 {
     struct dosvm *v=audio_vm_create(),*w=create(); uint32_t token;
+    CHECK(v->audio.midi.master==16383); /* before the first MPU reset */
     CHECK(!dosvm_audio_attach(v->info.key,&token));
     uint8_t adlib[512]; memcpy(adlib,v->audio.opl.regs,sizeof(adlib));
     CHECK(a_in(v,0x331)==0xbf);
@@ -714,7 +715,8 @@ static void test_mpu_uart(void)
     CHECK(!v->audio.mpu_uart && !w->audio.mpu_ack);
     /* UART-only: data reaches MIDI out even before 3Fh (HMI, Descent II). */
     a_out(v,0x330,0x91); a_out(v,0x330,64); a_out(v,0x330,90);
-    CHECK(v->audio.sb.midi_bytes==3 && v->audio.midi.age);
+    CHECK(v->audio.sb.midi_bytes==3 && v->audio.midi.age && v->audio.midi.master==16383);
+    CHECK(v->audio.midi_regs[0x43]<63);
     a_out(v,0x330,0x81); a_out(v,0x330,64); a_out(v,0x330,0);
     a_out(v,0x331,0xff); CHECK(a_in(v,0x330)==0xfe);
     a_out(v,0x331,0x3f); CHECK(a_in(v,0x330)==0xfe && v->audio.mpu_uart);
@@ -732,9 +734,10 @@ static void test_mpu_uart(void)
     int n=dosvm_audio_events(v->info.key,token,events,128); CHECK(n>30);
     bool key=false;
     for (int i=0;i<n;i++) {
-        CHECK(events[i].kind==DOSVM_EVENT_MIDI && events[i].generation==v->info.key.generation);
+        CHECK((events[i].kind==DOSVM_EVENT_MIDI || events[i].kind==DOSVM_EVENT_MIDI_BYTE) &&
+              events[i].generation==v->info.key.generation);
         CHECK(events[i].clock<=v->audio.clock+48);
-        if (events[i].reg==0xb0 && (events[i].value&32)) key=true;
+        if (events[i].kind==DOSVM_EVENT_MIDI && events[i].reg==0xb0 && (events[i].value&32)) key=true;
     }
     CHECK(key);
     a_out(v,0x331,0xff); CHECK(!v->audio.mpu_uart && !v->audio.midi.voice[1].key);

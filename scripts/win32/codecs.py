@@ -12,7 +12,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from scripts.win32 import census, stubs, wine_audit
 
-MODULES = ('msacm32', 'imaadp32.acm', 'msadp32.acm', 'msvfw32',
+MODULES = ('msacm32', 'imaadp32.acm', 'msadp32.acm', 'msgsm32.acm', 'msvfw32',
            'avifil32', 'msrle32', 'msvidc32', 'iccvid')
 FLAGS = ['--target=i686-pc-windows-msvc', '-march=pentiumpro', '-ffreestanding',
          '-fno-builtin', '-fno-stack-protector', '-mno-sse', '-mno-sse2', '-mno-mmx',
@@ -20,7 +20,8 @@ FLAGS = ['--target=i686-pc-windows-msvc', '-march=pentiumpro', '-ffreestanding',
 KERNEL = {'GetProcessHeap': 0, 'HeapAlloc': 12, 'HeapFree': 12,
           'CreateFileA': 28, 'WideCharToMultiByte': 32, 'GetFileSize': 8,
           'SetFilePointer': 16, 'ReadFile': 20, 'CloseHandle': 4,
-          'GetModuleHandleA': 4, 'LoadLibraryA': 4, 'GetProcAddress': 8}
+          'GetModuleHandleA': 4, 'LoadLibraryA': 4, 'LoadLibraryW': 4,
+          'GetProcAddress': 8, 'FreeLibrary': 4}
 # f5-12B: msvfw32 DrawDib and MCIWnd bind gdi32/user32/winmm at first use
 # (GetProcAddress); codec images import kernel32, ntdll's diagnostic sink
 # and, for avifil32, msvfw32.
@@ -100,22 +101,27 @@ def build(out, base=0x72000000, flags=None):
     for module in MODULES:
         name = module if module.endswith('.acm') else module+'.dll'
         folder = ROOT/'sdk/win32/codecs'
-        if module in ('msacm32', 'imaadp32.acm', 'msadp32.acm'):
+        if module in ('msacm32', 'imaadp32.acm', 'msadp32.acm', 'msgsm32.acm'):
             # f5-12B: PCM converter (all ACM images: acm.c uses it) and the
             # msacm32 discovery entry points.
             units = ['adpcm.c', 'acm.c', 'pcm.c'] + (['acmenum.c'] if module == 'msacm32' else [])
-            defines = [] if module == 'msacm32' else ['-DCC_AUDIO_DRIVER='+('17' if module.startswith('ima') else '2')]
+            defines = [] if module == 'msacm32' else ['-DCC_AUDIO_DRIVER='+('17' if module.startswith('ima') else '49' if module.startswith('msgsm') else '2')]
         elif module == 'avifil32':
-            units = ['avi.c']; defines = []
+            units = ['avi.c', 'active_movie.c', 'video.c']; defines = []
         else:
             units = ['video.c', 'vcm.c'] + (['drawdib.c', 'mciwnd.c'] if module == 'msvfw32' else []); defines = [] if module == 'msvfw32' else ['-DCC_VIDEO_DRIVER='+str({'msrle32': 0x656c726d, 'msvidc32': 0x6376736d, 'iccvid': 0x64697663}[module])]
         objects = []; symbols = {}
         for unit in units:
             obj = out/(module+'-'+unit+'.obj')
-            run(['clang', *flags, *defines, '-c', folder/unit, '-o', obj]); objects.append(obj)
+            run(['clang', *flags, *defines, *(['-I'+str(folder/'freestanding')] if unit=='active_movie.c' else []), '-c', folder/unit, '-o', obj]); objects.append(obj)
             nm = run(['llvm-nm', '--defined-only', obj]).stdout
             for decoration in re.findall(r'\bT\s+(_[A-Za-z][\w@]*)', nm):
                 symbols[decoration[1:].split('@')[0]] = decoration
+        if module=='avifil32':
+            # The elementary audio decoder has a 17 KiB scratch frame. Keep
+            # the canonical page-by-page compiler stack probe in the PE.
+            obj=out/'avifil32-stack.obj'
+            run(['clang',*flags,'-c',ROOT/'sdk/win32/services/stack.S','-o',obj]);objects.append(obj)
         specs = wine_audit.parse_spec((ROOT/'third_party/wine/codecs'/module/(module+'.spec')).read_text())
         exports = []; fallback = ['#include <stdint.h>',
             '__declspec(dllimport) void w32_diag(const char *, const char *, const char *);']; coverage = {}

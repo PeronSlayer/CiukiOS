@@ -3,6 +3,8 @@
 import io
 import struct
 import wave
+import shutil
+import subprocess
 
 RATES = (8000, 11025, 22050, 44100, 48000)
 
@@ -86,6 +88,51 @@ def generate(folder):
     })
     for name, encoded in bad.items():
         (folder / f"bad-{name}.wav").write_bytes(encoded)
+    # Authored scalar ADPCM oracle, independent of the C decoder/converter.
+    from tests.host.win32.codecs import fixtures as adpcm
+    for tag in (2, 17):
+        for channels in (1, 2):
+            for rate in (8000, 44100, 48000):
+                for tail in (0, 3):
+                    f, block, decoded = adpcm.audio(tag, channels, rate, 256 * channels)
+                    last = block[:-tail] if tail else block
+                    raw = decoded + adpcm.reference(tag, channels, last)
+                    count = len(raw) // (channels * 2) - 3
+                    raw = struct.unpack('<' + 'h' * (len(raw) // 2), raw)
+                    expected = []
+                    for i in range((count * 48000 + rate - 1) // rate):
+                        index = i * rate // 48000
+                        expected.extend(raw[index * channels + (ch if channels == 2 else 0)] for ch in (0, 1))
+                    name = f'adpcm-{tag}-{channels}-{rate}-{tail}'
+                    (folder / (name + '.wav')).write_bytes(riff(chunk(b'data', block + last),
+                        chunk(b'fact', struct.pack('<I', count)), chunk(b'fmt ', f)))
+                    (folder / (name + '.oracle')).write_bytes(struct.pack('<II', count, len(expected) // 2) +
+                        struct.pack('<' + 'h' * len(expected), *expected))
+    f, block, decoded = adpcm.audio(17, 1, 8000, 256)
+    count = len(decoded) // 2
+    def compressed(header=f, payload=block, fact=count):
+        return riff(chunk(b'fmt ', header), chunk(b'data', payload), chunk(b'fact', struct.pack('<I', fact)))
+    bad_compressed = {
+        'no-fact': riff(chunk(b'fmt ', f), chunk(b'data', block)),
+        'fact-short': riff(chunk(b'fmt ', f), chunk(b'data', block), chunk(b'fact', b'xx')),
+        'fact-long': compressed(fact=count+1),
+        'fact-drops-block': compressed(payload=block*2, fact=count),
+        'duplicate-fact': compressed() + chunk(b'fact', struct.pack('<I', count)),
+        'extension-short': compressed(header=f[:-1]),
+        'extension-size': compressed(header=f[:16]+b'\xff\xff'+f[18:]),
+        'samples': compressed(header=f[:18]+b'\0\0'),
+        'index': compressed(payload=block[:2]+b'\x59'+block[3:]),
+        'reserved': compressed(payload=block[:3]+b'\x01'+block[4:]),
+        'header': compressed(payload=block[:3],fact=1),
+    }
+    # Keep the duplicate fact inside the parent RIFF.
+    value = bytearray(bad_compressed['duplicate-fact'])
+    struct.pack_into('<I', value, 4, len(value)-8)
+    bad_compressed['duplicate-fact'] = value
+    for name, encoded in bad_compressed.items():
+        (folder / f'bad-adpcm-{name}.wav').write_bytes(encoded)
+    blocks = 60 * 8000 // count + 1
+    (folder / 'oversize-adpcm.wav').write_bytes(compressed(payload=block*blocks, fact=count*blocks))
 
 
 def _decode(path):
@@ -132,3 +179,42 @@ def verify_exports(folder):
     p, decoded = _decode(folder / "out-chunks.wav")
     assert (p.framerate, p.nchannels, p.sampwidth, p.nframes) == (11025, 1, 1, 11029)
     assert decoded == [sample((i * 48000 // 11025) * 11025 // 48000, 0, 8) for i in range(11029)]
+    from tests.host.win32.codecs import fixtures as adpcm
+    for channels in (1,2):
+        for rate in (8000,44100,48000):
+            name = f'compress-{rate}-{channels}'
+            encoded = (folder / (name + '.wav')).read_bytes()
+            count = 48003 * rate // 48000
+            alignment = 256 * channels
+            assert encoded[:4] == b'RIFF' and struct.unpack_from('<I', encoded, 4)[0] == len(encoded)-8
+            assert encoded[40:48] == b'fact\4\0\0\0' and struct.unpack_from('<I', encoded, 48)[0] == count
+            assert encoded[52:56] == b'data' and struct.unpack_from('<I', encoded, 56)[0] == len(encoded)-60
+            source = []
+            for i in range(count):
+                pair = [sample(i*48000//rate, ch, 16) for ch in (0,1)]
+                if channels == 1:
+                    v = sum(pair)
+                    pair = [v//2 if v >= 0 else -((-v)//2)]
+                source.extend(pair)
+            assert encoded[60:] == adpcm.encode_ima(channels, alignment, source)
+            decoded = b''.join(adpcm.reference(17,channels,encoded[i:i+alignment]) for i in range(60,len(encoded),alignment))
+            if shutil.which('ffmpeg'):
+                # An independent demuxer/decoder validates the actual WAVE
+                # header, channel grouping and compressed samples as well.
+                external = subprocess.run(['ffmpeg','-v','error','-i',str(folder / (name+'.wav')),
+                    '-f','s16le','-acodec','pcm_s16le','-'],capture_output=True,check=True).stdout
+                assert external[:count*channels*2] == decoded[:count*channels*2]
+                assert len(external) >= count*channels*2
+            decoded = struct.unpack('<'+'h'*(len(decoded)//2),decoded)
+            frames = (count*48000+rate-1)//rate
+            expected = [decoded[(i*rate//48000)*channels+(ch if channels==2 else 0)] for i in range(frames) for ch in (0,1)]
+            actual = (folder / (name + '.decoded')).read_bytes()
+            assert actual == struct.pack('<'+'h'*len(expected),*expected)
+    assert len((folder / 'compress-empty.wav').read_bytes()) == 60
+
+    # Round 2 compressed formats go through the actual RIFF demuxer in FFmpeg.
+    for file in folder.glob('round2-*.wav'):
+        raw=file.read_bytes();assert struct.unpack_from('<I',raw,4)[0]==len(raw)-8
+        if shutil.which('ffmpeg'):
+            external=subprocess.run(['ffmpeg','-v','error','-i',str(file),'-f','s16le','-acodec','pcm_s16le','-'],capture_output=True,check=True).stdout
+            assert external, file.name

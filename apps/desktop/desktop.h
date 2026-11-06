@@ -259,6 +259,7 @@ struct desk_launch_request {
     /* DESK_LAUNCH_CLIENT: the TASK_RESULT owed to this requester, which is
      * matched again by slot, channel and PID before the late reply. */
     int client, channel, recent;
+    int embedded_media; /* internal ownership of a validated temporary launch argument */
     uint32_t pid, serial, opcode;
     char argument[DESK_ARG_MAX + 1];
     char run_command[DESK_RUN_MAX]; /* internal async Run completion, never on the wire */

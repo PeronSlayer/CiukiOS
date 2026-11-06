@@ -14,6 +14,9 @@
 #define CC_FOUR(a, b, c, d)                                                    \
   ((uint32_t)(a) | ((uint32_t)(b) << 8) | ((uint32_t)(c) << 16) |              \
    ((uint32_t)(d) << 24))
+int cc_acm_external(uintptr_t);
+uintptr_t cc_acm_external_next(unsigned);
+intptr_t cc_acm_external_message(uintptr_t,uint32_t,uintptr_t,uintptr_t);
 #pragma pack(push, 1)
 struct cc_wave {
   uint16_t tag, channels;
@@ -109,6 +112,35 @@ uint32_t cc_audio(const struct cc_wave *, const uint8_t *, uint32_t, uint8_t *,
 uint32_t cc_suggest_format(const struct cc_wave *, struct cc_wave *, uint32_t,
                            uint32_t);
 uint32_t cc_stream_size(const struct cc_wave *, uint32_t, uint32_t, uint32_t *);
+/* Internal codec helpers, not public SDK records or exports. */
+int cc_ima_supported(const struct cc_wave *, const struct cc_wave *);
+uint32_t cc_ima_encode(const struct cc_wave *, const struct cc_wave *,
+                      const uint8_t *, uint32_t, uint8_t *, uint32_t,
+                      uint32_t *, uint32_t *, uint32_t);
+uint32_t cc_ima_size(const struct cc_wave *, const struct cc_wave *,
+                    uint32_t, uint32_t, uint32_t *);
+/* A caller-owned, aligned, bounded GSM history, no global codec state. */
+void cc_gsm_reset(uint32_t [256]);
+uint32_t cc_gsm_convert(uint32_t [256], const struct cc_wave *,
+                        const uint8_t *, uint32_t, uint8_t *, uint32_t,
+                        uint32_t *, uint32_t *, uint32_t);
+struct cc_compress {
+  uint32_t flags;
+  struct cc_bitmap *out;
+  uint8_t *dst;
+  struct cc_bitmap *in;
+  const uint8_t *src;
+  uint32_t *chunk;
+  uint32_t *index_flags;
+  int32_t frame;
+  uint32_t frame_size;
+  uint32_t quality;
+  struct cc_bitmap *previous;
+  const uint8_t *previous_data;
+};
+int cc_encode_query(uint32_t,const struct cc_bitmap *,const struct cc_bitmap *);
+uint32_t cc_encode_size(uint32_t,const struct cc_bitmap *);
+int cc_encode(uint32_t,const struct cc_bitmap *,const uint8_t *,struct cc_bitmap *,uint8_t *);
 int cc_video_query(uint32_t, const struct cc_bitmap *,
                    const struct cc_bitmap *);
 int cc_video(uint32_t, struct cc_cinepak *, const struct cc_bitmap *,

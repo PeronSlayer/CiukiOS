@@ -9,6 +9,7 @@
 uint32_t W32API midiStreamOpen(uintptr_t *, uint32_t *, uint32_t, uintptr_t,
                                uintptr_t, uint32_t);
 uint32_t W32API midiStreamClose(uintptr_t);
+uint32_t W32API midiOutGetNumDevs(void);
 uint32_t W32API midiStreamProperty(uintptr_t, uint32_t *, uint32_t);
 uint32_t W32API midiStreamOut(uintptr_t, void *, uint32_t);
 uint32_t W32API midiStreamRestart(uintptr_t);
@@ -515,7 +516,7 @@ static uint32_t fill(struct seq *s, unsigned i) {
   return 0;
 }
 static uint32_t start(struct seq *s, uint64_t from_us, uint64_t to_us) {
-  uint32_t r, device = 0;
+  uint32_t r, device = s->port==MCI_SEQ_MAPPER ? UINT32_MAX : s->port;
   /* "port none" disables output; a sequence without a port is not played
    * (no silent clock is provided). */
   if (s->port == MCI_SEQ_NONE)
@@ -818,10 +819,12 @@ static uint32_t seq_command(struct mci_device *d, uint32_t msg, uint32_t flags,
       return MCIERR_UNSUPPORTED_FUNCTION;
     if (flags & MCI_SEQ_SET_PORT) {
       uint32_t port = p->extra[1];
-      if (port != 0 && port != MCI_SEQ_MAPPER && port != MCI_SEQ_NONE)
+      if (port >= midiOutGetNumDevs() && port != MCI_SEQ_MAPPER && port != MCI_SEQ_NONE)
         return MCIERR_SEQ_PORT_NONEXISTENT;
-      if (port == MCI_SEQ_NONE)
+      if (port != s->port)
         halt(d, s, 1);
+      if(port!=MCI_SEQ_NONE && port!=s->port && s->stream)
+        return MCIERR_DEVICE_NOT_READY;
       s->port = port;
     }
     if (flags & MCI_SET_TIME_FORMAT) {
