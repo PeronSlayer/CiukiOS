@@ -938,6 +938,43 @@ static void test_desktop_close(void) {
   CHECK(!IsWindow(h) && !close_acks(before, wire));
   puts("PASS T23 desktop close is SC_CLOSE: an SC_CLOSE-ignoring window survives and declines, grayed Close declines at once, enabled Close destroys");
 }
+/* f5-19b (Win16 contract P2): the wait hooks run at the two blocking sites
+ * only, always with the USER lock released (token before USER lock), in
+ * matched pairs; with no table USER behaves as before. */
+static unsigned hook_before, hook_after, hook_depth;
+static void hook_block_before(void) {
+  CHECK(u32_suspend() == 0);                 /* the USER lock is not held here */
+  CHECK(hook_depth == 0);
+  hook_depth++; hook_before++;
+}
+static void hook_block_after(void) {
+  CHECK(u32_suspend() == 0);                 /* nor here: taken back after the hook */
+  CHECK(hook_depth == 1);
+  hook_depth--; hook_after++;
+}
+static void test_win16_wait_hooks(void) {
+  static const struct u32_wait_hooks hooks = {1, hook_block_before, hook_block_after};
+  static const struct u32_wait_hooks wrong = {2, hook_block_before, hook_block_after};
+  uintptr_t result = 0;
+  CiukiUserSetWaitHooks(&wrong);
+  CHECK(MsgWaitForMultipleObjectsEx(0, 0, 2, QS_POSTMESSAGE, 0) == W32_WAIT_TIMEOUT);
+  CHECK(hook_before == 0);                   /* an unknown table version is ignored */
+  CiukiUserSetWaitHooks(&hooks);
+  CHECK(MsgWaitForMultipleObjectsEx(0, 0, 0, QS_POSTMESSAGE, 0) == W32_WAIT_TIMEOUT);
+  CHECK(hook_before == 0);                   /* a poll does not block: no yield */
+  CHECK(MsgWaitForMultipleObjectsEx(0, 0, 5, QS_POSTMESSAGE, 0) == W32_WAIT_TIMEOUT);
+  CHECK(hook_before >= 1 && hook_after == hook_before && !hook_depth);
+  unsigned waits = hook_before;
+  CHECK(!SendMessageTimeoutA(windows[1], WM_USER + 4, 0, 0, 0, 3, &result) &&
+        GetLastError() == 1460);
+  CHECK(hook_before > waits && hook_after == hook_before && !hook_depth); /* the reply pause */
+  CiukiUserSetWaitHooks(0);
+  unsigned total = hook_before;
+  CHECK(MsgWaitForMultipleObjectsEx(0, 0, 5, QS_POSTMESSAGE, 0) == W32_WAIT_TIMEOUT);
+  CHECK(!SendMessageTimeoutA(windows[1], WM_USER + 4, 0, 0, 0, 3, &result));
+  CHECK(hook_before == total);
+  printf("TRACE f5-19b wait hooks: waits=%u sends=%u lock-order=token-before-USER\n", waits, total - waits);
+}
 static void test_send(void) {
   ui_kernel_schedule(schedule_peer);
   traces = 0;
@@ -962,6 +999,7 @@ static void test_send(void) {
   uintptr_t result = 0;
   CHECK(!SendMessageTimeoutA(windows[1], WM_USER + 4, 0, 0, 0, 3, &result) &&
         GetLastError() == 1460);
+  test_win16_wait_hooks();
   CHECK(SendNotifyMessageA(windows[1], WM_USER + 5, 0, 0));
   ui_kernel_switch(1);
   MSG m;

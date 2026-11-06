@@ -66,6 +66,8 @@ uint32_t w32_record_size(uint32_t operation)
     case W32_SERVICE: return sizeof(struct ciuki_w32_service_args);
     case W32_RENDER3D: return sizeof(struct ciuki_w32_render3d_args);
     case W32_DISPLAY: return sizeof(struct ciuki_w32_display_args);
+    case W32_LDT: return sizeof(struct ciuki_w32_ldt_args);
+    case W32_WIN16: return sizeof(struct ciuki_w32_win16_args);
     default: return 0;
     }
 }
@@ -98,6 +100,17 @@ int w32_record_validate(const void *record, uint32_t bytes, bool win32)
         if(a->action==W32_REPORT_NEXT)return a->code||a->context||a->module||a->base||!a->buffer||a->bytes!=sizeof(struct ciuki_w32_fault)?-EINVAL:0;
         if(a->action==W32_REPORT_CLOSE||a->action==W32_REPORT_REASON)return a->context||a->module||a->base||a->buffer||a->bytes?-EINVAL:0;
         return a->buffer||a->bytes||(a->action==W32_REPORT_CRASH&&!a->context)?-EINVAL:0;}
+    case W32_LDT: { /* f5-19b P1: version 1, one action, outputs zero on input */
+        const struct ciuki_w32_ldt_args *a = record;
+        if (a->error || a->action < W32_LDT_CREATE || a->action > W32_LDT_GET) return -EINVAL;
+        if (a->action == W32_LDT_CREATE) return a->selector || a->low || a->high ? -EINVAL : 0;
+        if (a->action == W32_LDT_ALLOC) return a->selector || a->low || a->high ? -EINVAL : 0;
+        if (a->action == W32_LDT_FREE) return a->low || a->high ? -EINVAL : 0;
+        if (a->action == W32_LDT_GET) return a->count || a->low || a->high ? -EINVAL : 0;
+        return a->count ? -EINVAL : 0; }
+    case W32_WIN16: {
+        const struct ciuki_w32_win16_args *a = record;
+        return a->action != W32_W16_RUN || a->event || a->vector || a->error_code || a->address || a->error ? -EINVAL : 0; }
     case W32_IDENTITY: case W32_COUNTER:
         return zero_bytes((const uint8_t *)record + sizeof(*h), bytes - sizeof(*h)) ? 0 : -EINVAL;
     case W32_VM_ALLOC: case W32_VM_FREE: case W32_VM_PROTECT: {

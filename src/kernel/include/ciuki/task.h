@@ -74,6 +74,15 @@ struct task {
     bool win32;
     int exit_code;
     uint32_t fault_vector, fault_err, fault_eip, fault_cr2;
+    /* f5-19b P1 (proc/win32/win16.c): the Win16 host record whose LDT this
+     * thread runs under (dosvm_task_switch loads it through w32_win16_ldt;
+     * null for every task that is not a Win16 host thread), whether the
+     * thread is inside a RUN call executing 16-bit code, and the flat frame
+     * the kernel restores when that RUN ends (one slot per thread; the
+     * record's address and size are its EBX and ECX). */
+    struct w16_host *w16_host;
+    bool w16_run;
+    struct trap_frame w16_saved;
     uint64_t wake_tick;
     /* Voluntary scheduling and per-window CPU evidence (f0-21). */
     uint32_t preempt_holds;

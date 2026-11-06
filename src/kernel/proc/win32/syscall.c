@@ -63,6 +63,7 @@ static int32_t w32_dispatch_record(struct trap_frame *tf, struct proc_thread *se
         case W32_SYSTEM: *action=((struct ciuki_w32_system_args *)record)->action; break;
         case W32_MESSAGE: *action=((struct ciuki_w32_message_args *)record)->action; break;
         case W32_SERVICE: *action=((struct ciuki_w32_service_args *)record)->action; break;
+        case W32_LDT: *action=((struct ciuki_w32_ldt_args *)record)->action; break;
         }
         switch (h->operation) {
         case W32_COMPAT: status=w32_compat_call(self,(void *)record);break;
@@ -128,6 +129,8 @@ static int32_t w32_dispatch_record(struct trap_frame *tf, struct proc_thread *se
             break;
         }
         case W32_THREAD: status = create_thread(self, (void *)record); break;
+        case W32_LDT: status = w32_ldt_call(self, (void *)record); break;
+        case W32_WIN16: status = w32_win16_call(self, (void *)record, tf, &replaced); break;
         case W32_DIAGNOSTIC: {
             struct ciuki_w32_diagnostic *a = (void *)record;
             a->pid = self->process->pid; a->tid = self->tid;

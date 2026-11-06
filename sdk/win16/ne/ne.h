@@ -154,10 +154,20 @@ int ne_parse(const uint8_t *bytes, uint32_t size, struct ne_image *, struct ne_e
 int ne_load_policy(const struct ne_image *, struct ne_error *);
 int ne_load_segment(const struct ne_image *, uint16_t segment, struct ne_buffer,
                     struct ne_error *);
+/* f5-19b: the same operations under an explicit policy. NE_POLICY_SELFLOAD
+ * admits a validated self-loading module (header in segment 1, version
+ * 3041h) for the runtime's guarded self-load bridge; 0 is the policy above. */
+#define NE_POLICY_SELFLOAD 0x1u
+int ne_load_policy_ex(const struct ne_image *, uint32_t policy, struct ne_error *);
+int ne_load_segment_ex(const struct ne_image *, uint16_t segment, struct ne_buffer, uint32_t policy,
+                       struct ne_error *);
 /* Atomic for one segment. On any failure, no destination byte is changed.
  * Workspace, plan/input and destination stores must not alias. Selectors and
  * resolver results are mock identities, never installed in an LDT by this API. */
 int ne_relocate_segment(const struct ne_image *, uint16_t segment,
                        const struct ne_buffer *store, uint32_t store_count,
                        ne_resolver, void *, struct ne_workspace *, struct ne_error *);
+int ne_relocate_segment_ex(const struct ne_image *, uint16_t segment,
+                          const struct ne_buffer *store, uint32_t store_count,
+                          ne_resolver, void *, struct ne_workspace *, uint32_t policy, struct ne_error *);
 #endif

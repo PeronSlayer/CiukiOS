@@ -194,6 +194,8 @@ void u32_lock(void);
 void u32_unlock(int *);
 UINT u32_suspend(void);
 void u32_resume(UINT);
+const struct u32_wait_hooks *u32_block_begin(void); /* f5-19b P2: around blocking waits only */
+void u32_block_end(const struct u32_wait_hooks *);
 #define U32_GUARD                                                              \
   int u32_guard __attribute__((cleanup(u32_unlock))) = (u32_lock(), 0)
 void u32_gdi_ensure(void);

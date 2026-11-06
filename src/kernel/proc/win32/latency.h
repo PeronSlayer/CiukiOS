@@ -80,6 +80,7 @@ static inline const char *w32_call_name(uint32_t operation, uint32_t action)
     NAME(W32_VM_QUERY,"VirtualQuery"); NAME(W32_DISPATCHER,"Dispatcher");
     NAME(W32_CONTINUE,"Continue"); NAME(W32_RAISE,"RaiseException");
     NAME(W32_THREAD,"CreateThread"); NAME(W32_DIAGNOSTIC,"Diagnostic");
+    NAME(W32_LDT,"Win16Ldt"); NAME(W32_WIN16,"Win16Run");
 #undef NAME
     default: return "Invalid";
     }

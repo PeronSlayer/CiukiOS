@@ -2180,3 +2180,25 @@ and a 16→32→16 callback on the canonical image.
 
 Every lane: `nice -n 19`, host suites one at a time, `rg` rather than
 semble, no QEMU, no commits by workers.
+
+## f5-19b runtime delivery (fx-bc-w16rt) — 2026-11-06
+
+Waves 0 and 1 of P9 and the kernel and launch lanes are implemented on the
+host; wave 2 (`int`) remains. Sources and decisions are recorded in
+`docs/validation/fx-bc-w16rt.md`. Amendments to the text above:
+
+- **D-VER frozen.** `abi16.h` reports GetVersion 0x070A5F03 (Windows 3.95
+  to 16-bit callers, DOS 7.10) and INT 2Fh 1600h AX = 0A04h. The Resource
+  Kit has no 16-bit version table; the 3.95 value follows Wine's
+  GetVersion16 and the article cited in P8.
+- **P6 selector discipline** is implemented by pins: a pinned run freed by
+  the program becomes not present at once and returns to the kernel at the
+  last unpin; aliases of freed backing become not-present placeholders.
+- **§5.1 import cycles.** The back edge of a cyclic DLL import counts no
+  use, so the cycle unloads with its root.
+- **P4 self-load.** `ne_load_policy_ex(…, NE_POLICY_SELFLOAD, …)` is the
+  explicit policy flag; every other caller keeps `self-loading-unsupported`.
+- **P2 hook.** `CiukiUserSetWaitHooks` (user32 export, `w/user_surface.h`);
+  the W32_WAIT site calls the hooks only when the wait may block.
+- **G08.** The global heap commits page-granular blocks and keeps a budget
+  of 0 (unlimited) until the lead's measurement.

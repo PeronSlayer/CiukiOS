@@ -159,6 +159,7 @@ int w32_process_init(struct process *p)
     s->next = w32_processes;
     w32_processes = s;
     p->w32 = s;
+    w32_win16_process_init(p); /* f5-19b P6: membership from the spawner */
     return 0;
 }
 int w32_thread_objects_init(struct proc_thread *t)
@@ -818,6 +819,7 @@ void w32_process_cleanup(struct process *p)
         }
     }
     w32_process_died(p);
+    w32_win16_process_cleanup(p); /* f5-19b P6: ledger, attached members, the LDT */
     w32_diagnostic_cleanup(p);
     for(unsigned d=0;d<26;d++)if(p->w32->drive_cwd[d]&&p->cwd_release)p->cwd_release(p->w32->drive_cwd[d]);
     w32_services_cleanup(p);

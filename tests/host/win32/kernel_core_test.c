@@ -154,6 +154,15 @@ static int counted_section_bind(struct uaddr *u,uint32_t va,uint32_t phys,uint32
 #include "../../../src/kernel/proc/win32/pe.c"
 #include "../../../src/kernel/proc/win32/loader.c"
 #include "../../../src/kernel/proc/win32/personality.c"
+/* f5-19b: NE classification, Win16 hosts and groups (personality.c and
+ * objects.c call into it); its own rules: win16_kernel_test.c. */
+#ifndef W16_HOST_STI
+#define W16_HOST_STI
+static inline void sti(void) { host_flags |= 0x200u; }
+static inline void cli(void) { host_flags &= ~0x200u; }
+#endif
+void arch_ldt_load(const void *base, unsigned entries) { (void)base; (void)entries; } /* no LDTR on the host */
+#include "../../../src/kernel/proc/win32/win16.c"
 /* Display is a device endpoint here; its production implementation is
  * exercised by display_present_test.c. */
 uint32_t w32_display_call(struct proc_thread *t,struct ciuki_w32_display_args *a)
@@ -411,6 +420,9 @@ static int loader_open(void *cwd,const char *path,struct ciuki_file *out){
     }
     if(!strcmp(path,"/fixture.exe")){*out=(struct ciuki_file){pe_data,sizeof(pe_data),pe_read,0};return 0;}
     if(!strcmp(path,"/fixture.dll")){*out=(struct ciuki_file){dll_data,sizeof(dll_data),pe_read,0};return 0;}
+    /* f5-19b: the Win16 host image is not installed in this fixture, so a
+     * Windows NE keeps the named Win16 refusal (win16-host-missing). */
+    if(!strcmp(path,"/System/Win16/win16host.exe"))return -ENOENT;
     CHECK(!strcmp(path,"/System/Win32/ntdll.dll"));if(loader_missing)return -ENOENT;
     *out=(struct ciuki_file){loader_data,sizeof(loader_data),pe_read,0};return 0;
 }
