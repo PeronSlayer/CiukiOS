@@ -318,6 +318,32 @@ device read and at the workspace allocation. `test_ntfs_runner` covers IDE slot
 allocation, QEMU drive arguments, the evidence checker and the f4-media
 predicates without QEMU.
 
+NTFS write engine (fx-bc-ntfsw, `ntfs_rw.h`; decisions in
+`docs/validation/fx-bc-ntfsw.md`):
+
+```bash
+nice -n 19 python3 -B -m unittest tests.host.test_ntfs_rw -v
+NTFSW_CUT_STEP=1 nice -n 19 python3 -B -m unittest tests.host.test_ntfs_rw.NtfsRwTest.test_power_cut_at_every_write_request
+```
+
+It builds `tests/host/fs/ntfs_rw_harness.c` with the library under ASan/UBSan,
+runs it on mkntfs images in `build/host/ntfsw/` and reads every result back
+with ntfs-3g (`ntfscat`, `ntfsls`, `ntfsinfo`, `ntfsresize --check`,
+`ntfsfix -n`, libntfs-3g). The power-cut test cuts every third write request
+by default (`NTFSW_CUT_STEP=1`: every request) in four loss modes. The group
+`ntfs-rw` of `host_fs_tests.sh` runs the suite.
+
+NTFS writes through the VFS, DOS INT 21h and Win32 (round 2):
+
+```bash
+nice -n 19 python3 -B -m unittest tests.host.test_ntfs_write_paths -v
+NTFSW_CUT_STEP=1 nice -n 19 python3 -B -m unittest tests.host.test_ntfs_write_paths.NtfsWritePaths.test_vfs_power_cut_behind_the_write_back_cache
+```
+
+It builds `tests/host/fs/test_ntfs.c` (mode `rw`), `tests/host/dos/ntfs_int21_test.c`
+and `tests/host/win32/kernel32_ntfs.c` under ASan/UBSan into `build/host/ntfs-write/`;
+group `ntfs-write-paths` of `host_fs_tests.sh`.
+
 `python3 scripts/test/run.py f4-media` (the lead, after the canonical build)
 includes twelve `ntfs-*` cases: `clean`, `fragmented`, `names`, `compressed`,
 `dirty` and `hibernated` on `qemu-t23` and `qemu-desktop-2002`. A case declares

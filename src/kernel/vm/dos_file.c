@@ -627,10 +627,16 @@ static __attribute__((noinline)) int handle_service(struct dos_file *d,struct do
         g=ah==0x1b || ah==0x1f || !(f->dx&255) ? d->drive : (f->dx&255)-1;
         if (g>=26 || !d->view[g].table) { f->ax=ah==0x36 ? 65535 : (uint16_t)((f->ax&0xff00)|255); return 0; }
         t=d->view[g].table; struct fat_volume *vol=t->vfs->volumes[d->view[g].drive];
-        if (!vol) return -FS_EOPNOTSUPP;
+        /* fx-bc-ntfsw: an fs_ro volume (NTFS, CD) has geometry and free
+         * space from its driver, and no DOS drive parameter block. */
+        struct fs_ro_volume *ro=vol ? 0 : t->vfs->ro_volumes[d->view[g].drive];
+        if (!vol && !ro) return -FS_EOPNOTSUPP;
+        if (!vol && (ah==0x32 || ah==0x1f)) { f->ax=(uint16_t)((f->ax&0xff00)|255); return 0; }
         t->request=&d->request; t->owner=owner(d,p->psp); d->active_drive=(uint8_t)g;
         uint64_t bytes; uint32_t cb; e=vfs_free_space(t,d->view[g].drive,&bytes,&cb); if (e) return e;
-        uint32_t spc=vol->spc,total=vol->clusters,avail=(uint32_t)(bytes/cb);
+        if (!cb) cb=512;
+        uint32_t spc=vol ? vol->spc : (cb>=512 ? cb/512 : 1),
+                 total=vol ? vol->clusters : (uint32_t)(ro->sectors*ro->dev->sector_size/cb),avail=(uint32_t)(bytes/cb);
         if (ah==0x32 || ah==0x1f) {
             struct dos_file_far pointer=d->dpb[g]; uint8_t b[61]={0};
             if (!pointer.off && !pointer.seg) { f->ax=(uint16_t)((f->ax&0xff00)|255); return 0; }
@@ -641,7 +647,7 @@ static __attribute__((noinline)) int handle_service(struct dos_file *d,struct do
         dos_drive_space(&spc,&total,&avail);
         if (ah==0x36) { f->ax=(uint16_t)spc; f->cx=512; f->bx=(uint16_t)avail; f->dx=(uint16_t)total; }
         else {
-            uint8_t media=vol->media; struct dos_file_far pointer=plus(d->binding.media,g);
+            uint8_t media=vol ? vol->media : 0xf8; struct dos_file_far pointer=plus(d->binding.media,g);
             if (!check(d,pointer,1,true)) return BAD_POINTER;
             write_guest(d,pointer,&media,1); f->ax=(uint16_t)((f->ax&0xff00)|spc);
             f->cx=512; f->dx=(uint16_t)total;

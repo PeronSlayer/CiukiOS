@@ -1,13 +1,15 @@
-/* Independent Ciuki NTFS read parser. No upstream code imported.
- * Layout/behavior references and decisions: docs/design/f4-acceptance.md.
+/* Independent Ciuki NTFS read parser and write engine. No upstream code
+ * imported. Layout/behavior references and decisions:
+ * docs/design/f4-acceptance.md (reads), docs/validation/fx-bc-ntfsw.md (writes).
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/ntfs_ro.h>
+#include <ciuki/ntfs_rw.h>
 #include <stdbool.h>
 
 #define REC_MAX 4096u
 #define INDEX_MAX 16384u
 #define LIST_MAX 16384u
-#define RUN_MAX 256u
+#define RUN_MAX 1024u /* fragments per stream: fragmented Windows XP files exceed 256 (fx-bc-ntfsw) */
 #define ATTR_MAX 256u
 #define EXT_MAX 128u
 #define BLOCK_MAX 4096u
@@ -23,13 +25,35 @@
 #define TRY(x) do { int err_ = (x); if (err_) return err_; } while (0)
 
 struct run { uint64_t vcn, lcn, length; };
+/* Round 3: a stream holds RUN_INLINE runs inline; longer run lists continue
+ * in 4 KiB pages taken on demand from the mount's page source and kept by
+ * this stream slot until unmount, as is the page of a resident value. A
+ * stream is never copied by value (stream_assign copies into the target's
+ * own pages) and never lives on the stack. */
+#define RUN_INLINE 16u
+#define RUN_PAGE_RUNS (4096u/(uint32_t)sizeof(struct run))
+#define RUN_PAGES ((RUN_MAX-RUN_INLINE+RUN_PAGE_RUNS-1)/RUN_PAGE_RUNS)
 struct stream {
     uint64_t size, initialized, coverage, allocated;
     uint32_t count, resident, present;
-    struct run runs[RUN_MAX];
-    uint8_t value[REC_MAX];
+    uint16_t flags; uint8_t cunit;    /* attribute flags and compression unit of the first extent */
+    struct run inl[RUN_INLINE];
+    struct run *page[RUN_PAGES];
+    uint8_t *value;                   /* REC_MAX bytes, resident streams only */
 };
+#define UPCASE_BYTES 131072u
+#define UPCASE_PAGES (UPCASE_BYTES/4096u)
+#define HELD_MAX 256u
 struct frame { uint64_t vcn; uint32_t pos, descended; };
+#define ENTRY_MAX_BYTES 600u /* index entry: 16 + 66 + 255*2 = 592, rounded to 8, + subnode VCN */
+#define SD_MAX 16384u
+#define NEWREF_MAX 8u
+#define IXBITS_MAX 4096u
+#define PENDING_MAX 16u
+#define UNDO_RUNS 64u
+#define UNDO_RECS 32u
+#define GONE_MAX 4u
+struct ixpos { uint64_t vcn; uint32_t pos; };
 struct ntfs_ro {
     ntfs_ro_read_blocks read;
     void *opaque;
@@ -37,11 +61,63 @@ struct ntfs_ro {
     uint32_t sector, cluster, sector_shift, cluster_shift, record_size, index_size;
     bool mounted;
     struct stream mft, data, allocation, bitmap, alist;
-    uint8_t record[REC_MAX], extension[REC_MAX], list[LIST_MAX];
-    uint8_t root[REC_MAX], index[INDEX_MAX], sector_buf[4096];
-    uint8_t upcase[131072], visited[BLOCK_MAX / 8];
+    /* Round 3: buffers come from the page source (ntfs_ro_pages) or, for the
+     * classic entry points, from the arena at the end of the workspace. */
+    struct ntfs_ro_pages pages;
+    uint8_t *arena; size_t arena_left;
+    struct { void *p; uint32_t bytes; } held[HELD_MAX];
+    uint32_t held_count;
+    uint8_t *record, *extension, *list, *root, *index, *sector_buf;
+    uint8_t *upcase[UPCASE_PAGES];
+    uint8_t visited[BLOCK_MAX / 8];
     struct frame frames[DEPTH_MAX];
     struct ntfs_ro_entry entry;
+    /* ---- write engine (fx-bc-ntfsw); zero-sized use when read-only ---- */
+    ntfs_rw_write_blocks write;
+    ntfs_rw_flush flush;
+    bool writable, dirty_set, free_known;
+    uint64_t now, volume_ref, free_clusters, data_hint, mft_zone_end;
+    uint32_t mirror_records, pending_count;
+    uint64_t pending[PENDING_MAX];     /* records whose index copies need sync */
+    /* round 3: the valid data length (initialized size) an append reached
+     * before a barrier made it durable (0: none), and whether clusters were
+     * preallocated past the data; published and trimmed by pending_sync. */
+    uint64_t pending_vdl[PENDING_MAX];
+    uint8_t pending_prealloc[PENDING_MAX];
+    bool exact;                        /* no preallocation (ntfs_rw_preallocate) */
+    struct stream lcnbmp, mftbmp;      /* $Bitmap data, $MFT:$Bitmap */
+    struct stream ix_alloc, scratch;   /* $INDEX_ALLOCATION of the edited directory, temp */
+    struct stream work, work2;         /* operation streams (never on the stack) */
+    uint8_t *dirrec, *filerec, *auxrec, *tmp;
+    uint8_t *block2, *staging, *io, bits[512];
+    uint8_t *sd, *sd2, *rootsave;
+    uint8_t promote[ENTRY_MAX_BYTES+8]; /* median entry of a split (staging is the store buffer) */
+    uint8_t *left;                      /* left half of a split, stored last */
+    /* attribute lists and extension records (fx-bc-ntfsw phase 2) */
+    uint8_t *extrec, *oldrec, *listbuf, *oldlist;
+    uint8_t *mftext[2];                 /* $MFT extension extents being grown (mft_extend may run inside a spill) */
+    struct stream liststream, oldliststream, mftw1, mftw2, freeacc, ix_bmp, movestream;
+    uint64_t newrefs[NEWREF_MAX], extrefs[EXT_MAX], droprefs[EXT_MAX];
+    uint16_t listorder[256]; bool drophad[EXT_MAX];
+    uint32_t newref_count;
+    struct { bool pending, free_list; uint32_t count; uint32_t types[EXT_MAX]; const char *names[EXT_MAX];
+             uint64_t refs[EXT_MAX]; } cleanup;
+    /* the $I30 bitmap of the directory being edited, wherever it lives */
+    uint8_t *ixbits;
+    uint32_t ixbits_len, ixbits_kind; bool ixbits_dirty; uint64_t ixbits_dir;
+    /* Review fixes 2: what a namespace operation allocated before its commit
+     * point (clusters, MFT records), the file record as it was, and the
+     * index entries it removed, so a failure undoes it (undo_rollback,
+     * names_restore). While a journal is open, list cleanups wait. */
+    struct { uint32_t state, runs, recs; bool overflow; uint64_t lcn[UNDO_RUNS], len[UNDO_RUNS], rec[UNDO_RECS]; } undo;
+    uint8_t *undorec;
+    uint32_t gone_count; bool gone_overflow;
+    uint64_t gone_rec[GONE_MAX]; uint16_t gone_id[GONE_MAX]; /* where each removed FILE_NAME was (0: base) */
+    bool keep_dirty;                    /* a failure left work for chkdsk: unmount keeps the dirty flag */
+    uint64_t reserve;                   /* clusters a later step of the operation needs (names_reserve) */
+    uint32_t root_stores;               /* directory records stored by ix_commit_root (ix_grow) */
+    struct ixpos path[DEPTH_MAX];
+    uint32_t depth;
 };
 
 static uint16_t u16(const uint8_t *p) { return p[0] | (uint16_t)p[1] << 8; }
@@ -57,6 +133,76 @@ static uint32_t shift(uint32_t n) { uint32_t s=0; while (n > 1) { n >>= 1; s++; 
 static bool range(uint64_t off, uint64_t len, uint64_t end)
 { return off <= end && len <= end-off; }
 
+/* ---- round 3: memory ------------------------------------------------
+ * Requests are 4 KiB pages, or INDEX_MAX/LIST_MAX/SD_MAX buffers (at most
+ * 16 KiB, four pages). With a page source they come from it and return to it
+ * at unmount; the classic entry points carve them from the workspace arena. */
+static void *mem_take(struct ntfs_ro *v, uint32_t bytes)
+{
+    void *p=0;
+    if (v->pages.alloc) {
+        if (v->held_count==HELD_MAX) return 0;
+        p=v->pages.alloc(v->pages.ctx,bytes);
+        if (p) { v->held[v->held_count].p=p; v->held[v->held_count++].bytes=bytes; }
+    } else {
+        uint32_t need=(bytes+63u)&~63u;
+        if (v->arena_left<need) return 0;
+        p=v->arena; v->arena+=need; v->arena_left-=need;
+    }
+    if (p) { uint8_t *b=p; for (uint32_t i=0;i<bytes;i++) b[i]=0; }
+    return p;
+}
+/* Every page and buffer of the mount goes back to the page source. */
+static void mem_release_all(struct ntfs_ro *v)
+{
+    for (uint32_t i=v->held_count;i>0;i--)
+        if (v->pages.release) v->pages.release(v->pages.ctx,v->held[i-1].p,v->held[i-1].bytes);
+    v->held_count=0;
+}
+static uint16_t upc(const struct ntfs_ro *v, uint16_t c)
+{ const uint8_t *p=v->upcase[c>>11]+((uint32_t)(c&2047u)<<1); return (uint16_t)(p[0]|p[1]<<8); }
+static struct run *run_at(const struct stream *s, uint32_t i)
+{
+    if (i<RUN_INLINE) return (struct run *)&s->inl[i];
+    i-=RUN_INLINE; return &s->page[i/RUN_PAGE_RUNS][i%RUN_PAGE_RUNS];
+}
+/* Room for count runs (pages taken on demand); EOPNOTSUPP past RUN_MAX. */
+static int run_room(struct ntfs_ro *v, struct stream *s, uint32_t count)
+{
+    if (count>RUN_MAX) return -NTFS_RO_EOPNOTSUPP;
+    if (count<=RUN_INLINE) return 0;
+    uint32_t pg=(count-RUN_INLINE-1)/RUN_PAGE_RUNS;
+    for (uint32_t k=0;k<=pg;k++) if (!s->page[k] && !(s->page[k]=mem_take(v,4096))) return -NTFS_RO_ENOMEM;
+    return 0;
+}
+static int run_push(struct ntfs_ro *v, struct stream *s, struct run r)
+{
+    int e=run_room(v,s,s->count+1); if (e) return e;
+    *run_at(s,s->count++)=r; return 0;
+}
+/* Resets a stream, keeping its pages for reuse. */
+static void stream_clear(struct stream *s)
+{
+    struct run *pages[RUN_PAGES]; uint8_t *value=s->value;
+    for (uint32_t k=0;k<RUN_PAGES;k++) pages[k]=s->page[k];
+    uint8_t *b=(uint8_t *)s; for (size_t i=0;i<sizeof(*s);i++) b[i]=0;
+    for (uint32_t k=0;k<RUN_PAGES;k++) s->page[k]=pages[k];
+    s->value=value;
+}
+static int stream_value(struct ntfs_ro *v, struct stream *s)
+{ return s->value || (s->value=mem_take(v,REC_MAX)) ? 0 : -NTFS_RO_ENOMEM; }
+/* dst becomes a copy of src in dst's own pages. */
+static int stream_assign(struct ntfs_ro *v, struct stream *dst, const struct stream *src)
+{
+    if (dst==src) return 0;
+    int e=run_room(v,dst,src->count); if (e) return e;
+    if (src->resident && (e=stream_value(v,dst))) return e;
+    dst->size=src->size; dst->initialized=src->initialized; dst->coverage=src->coverage; dst->allocated=src->allocated;
+    dst->count=src->count; dst->resident=src->resident; dst->present=src->present; dst->flags=src->flags; dst->cunit=src->cunit;
+    for (uint32_t i=0;i<src->count;i++) *run_at(dst,i)=*run_at(src,i);
+    if (src->resident) { for (uint64_t i=0;i<src->size;i++) dst->value[i]=src->value[i]; }
+    return 0;
+}
 static int blocks(struct ntfs_ro *v, uint64_t lba, uint32_t n, void *buf)
 {
     if (!n || !range(lba,n,v->sectors)) return IO;
@@ -114,7 +260,7 @@ static int stream_read(struct ntfs_ro *v, const struct stream *s, uint64_t off,
         uint64_t vcn=off >> v->cluster_shift;
         const struct run *r=0;
         for (uint32_t i=0;i<s->count;i++)
-            if (vcn>=s->runs[i].vcn && vcn-s->runs[i].vcn<s->runs[i].length) { r=&s->runs[i]; break; }
+            if (vcn>=(*run_at(s,i)).vcn && vcn-(*run_at(s,i)).vcn<(*run_at(s,i)).length) { r=run_at(s,i); break; }
         if (!r) return IO;
         uint64_t within=off & (v->cluster-1);
         uint64_t available=((r->length-(vcn-r->vcn)) << v->cluster_shift)-within;
@@ -188,7 +334,8 @@ static int segment(struct ntfs_ro *v, struct stream *s, const uint8_t *a)
     if (!a[8]) {
         if (s->present || flags) return IO;
         s->size=s->initialized=u32(a+16); s->resident=s->present=1;
-        if (s->size > sizeof(s->value)) return UNSUP;
+        if (s->size > REC_MAX) return UNSUP;
+        TRY(stream_value(v,s));
         copy(s->value,a+u16(a+20),(size_t)s->size); return 0;
     }
     /* ntfs-3g records c_unit=4 for ordinary sparse streams too; this is
@@ -198,7 +345,7 @@ static int segment(struct ntfs_ro *v, struct stream *s, const uint8_t *a)
     if (s->resident || first!=s->coverage) return IO;
     if (!s->present) {
         if (first) return IO;
-        s->size=u64(a+48); s->initialized=u64(a+56); s->allocated=u64(a+40);
+        s->size=u64(a+48); s->initialized=u64(a+56); s->allocated=u64(a+40); s->flags=flags; s->cunit=a[34];
         if (s->size>INT64_MAX || s->initialized>s->size || s->allocated & (v->cluster-1)) return IO;
         if (!(flags&0x8000) && s->size>s->allocated) return IO;
         s->present=1;
@@ -212,6 +359,9 @@ static int segment(struct ntfs_ro *v, struct stream *s, const uint8_t *a)
         uint8_t h=a[pos++]; if (!h) { terminated=true; break; }
         uint32_t ln=h&15, dn=h>>4;
         if (!ln || ln>8 || dn>8 || !range(pos,ln+dn,end)) return IO;
+        /* Run lengths are signed (ntfs-3g ntfs_mapping_pairs_decompress,
+         * Windows): a set top bit is a corrupt, negative length. */
+        if (a[pos+ln-1]&0x80) return IO;
         uint64_t len=packed(a+pos,ln); pos+=ln;
         if (!len || !range(vcn,len,last+1)) return IO;
         uint64_t lcn=SPARSE;
@@ -230,8 +380,7 @@ static int segment(struct ntfs_ro *v, struct stream *s, const uint8_t *a)
             prev=lcn;
         } else if (!(flags&0x8000)) return IO;
         pos+=dn;
-        if (s->count==RUN_MAX) return UNSUP;
-        s->runs[s->count++]=(struct run){vcn,lcn,len}; vcn+=len;
+        TRY(run_push(v,s,(struct run){vcn,lcn,len})); vcn+=len;
     }
     if (!terminated || vcn!=last+1) return IO;
     s->coverage=vcn;
@@ -248,7 +397,7 @@ static int finish_stream(struct ntfs_ro *v, const struct stream *s)
 static int build_stream(struct ntfs_ro *v, uint64_t ref, uint32_t type,
                         const char *name, struct stream *s)
 {
-    zero(s,sizeof(*s));
+    stream_clear(s);
     TRY(record_read(v,ref,v->record,true));
     if (u64(v->record+32)) return IO; /* public nodes must be base records */
     const uint8_t *list;
@@ -264,7 +413,7 @@ static int build_stream(struct ntfs_ro *v, uint64_t ref, uint32_t type,
         return UNSUP;
     }
     if (s==&v->alist) return UNSUP;
-    zero(&v->alist,sizeof(v->alist)); TRY(segment(v,&v->alist,list));
+    stream_clear(&v->alist); TRY(segment(v,&v->alist,list));
     TRY(finish_stream(v,&v->alist));
     if (v->alist.size>LIST_MAX || v->alist.initialized!=v->alist.size) return UNSUP;
     TRY(stream_read(v,&v->alist,0,v->list,(size_t)v->alist.size));
@@ -298,20 +447,21 @@ static int build_stream(struct ntfs_ro *v, uint64_t ref, uint32_t type,
             /* $MFT extension records can live in a later extent described
              * by an earlier list entry. Grow the proved bootstrap prefix
              * before reading the next reference, never guessing an LCN. */
-            if (!(ref&REF_MASK) && type==0x80 && !name[0]) copy(&v->mft,s,sizeof(*s));
+            if (!(ref&REF_MASK) && type==0x80 && !name[0]) TRY(stream_assign(v,&v->mft,s));
         }
         off+=len;
     }
     return finish_stream(v,s);
 }
 
+static void vdl_patch(const struct ntfs_ro *, uint64_t, struct stream *);
 static int node_info(struct ntfs_ro *v, uint64_t ref, struct ntfs_ro_node *n)
 {
     TRY(record_read(v,ref,v->record,true));
     if (u64(v->record+32)) return IO;
     uint32_t off=u16(v->record+20), used=u32(v->record+24);
     bool directory=(u16(v->record+22)&2)!=0, ended=false;
-    uint64_t created=0,accessed=0,written=0;
+    uint64_t created=0,accessed=0,written=0; uint32_t attributes=0;
     for (uint32_t i=0;i<ATTR_MAX;i++) {
         const uint8_t *a; TRY(attribute(v->record,used,off,&a));
         if (!a) { ended=true; break; }
@@ -320,15 +470,18 @@ static int node_info(struct ntfs_ro *v, uint64_t ref, struct ntfs_ro_node *n)
             if (a[8] || u32(a+16)<36) return IO;
             const uint8_t *info=a+u16(a+20);
             created=u64(info); written=u64(info+8); accessed=u64(info+24);
-            uint32_t flags=u32(info+32);
+            uint32_t flags=u32(info+32); attributes=flags;
             if (flags&(0x400|0x4000) || (!directory && (flags&0x800))) return UNSUP;
         }
         off+=u32(a+4);
     }
     if (!ended) return UNSUP;
     uint64_t size=0;
-    if (!directory) { TRY(build_stream(v,ref,0x80,"",&v->data)); size=v->data.size; }
-    *n=(struct ntfs_ro_node){.reference=ref,.size=size,.directory=directory,
+    if (!directory) {
+        TRY(build_stream(v,ref,0x80,"",&v->data)); size=v->data.size;
+        if (v->writable) vdl_patch(v,ref,&v->data); /* round 3: appends not yet published */
+    }
+    *n=(struct ntfs_ro_node){.reference=ref,.size=size,.directory=directory,.attributes=attributes,
         .create_time=created,.access_time=accessed,.write_time=written}; return 0;
 }
 
@@ -469,10 +622,17 @@ static int directory_walk(struct ntfs_ro *v, uint64_t ref, ntfs_ro_emit emit, vo
         f->pos+=len; f->descended=0;
     }
     if (!bitmap) {
-        /* Unreachable allocated blocks and padding bits cannot hide entries. */
+        /* Every reachable block is allocated (checked on descent) and padding
+         * bits are clear. An allocated but unreachable block is tolerated: a
+         * power cut between a writer's bitmap update and the parent that
+         * points to the new block leaves exactly that (fx-bc-ntfsw), its
+         * entries are not part of the tree (Windows reads by the tree too)
+         * and chkdsk frees it. */
         for (uint64_t i=0;i<v->bitmap.size;i++) {
             uint8_t b; TRY(stream_read(v,&v->bitmap,i,&b,1));
-            if (b!=v->visited[i]) return IO;
+            uint8_t pad=0;
+            for (uint32_t k=0;k<8;k++) if (i*8+k>=block_count) pad|=(uint8_t)(1u<<k);
+            if ((v->visited[i]&~b) || (b&pad)) return IO;
         }
     }
     return 0;
@@ -486,7 +646,7 @@ static int lookup_emit(void *opaque, const struct ntfs_ro_entry *e)
     TRY(component(e->name,name,&units));
     if (units!=s->units) return 0;
     for (uint32_t i=0;i<units;i++)
-        if (u16(s->v->upcase+(uint32_t)name[i]*2)!=u16(s->v->upcase+(uint32_t)s->name[i]*2)) return 0;
+        if (upc(s->v,name[i])!=upc(s->v,s->name[i])) return 0;
     if (s->ref && s->ref!=e->reference) return IO; /* ambiguous collation */
     s->ref=e->reference; return 0;
 }
@@ -537,8 +697,1963 @@ static int log_clean(struct ntfs_ro *v)
     return 0;
 }
 
-size_t ntfs_ro_workspace_size(void) { return sizeof(struct ntfs_ro); }
-static int mount_impl(void *workspace, size_t bytes, ntfs_ro_read_blocks read, void *opaque,
+/* ======================= write engine (fx-bc-ntfsw) ======================= */
+/* Policy and sources: docs/validation/fx-bc-ntfsw.md. Every write goes to
+ * the callback in volume-relative sectors; flush() marks ordering points.
+ * Ordering invariant: data and bitmap bytes are durable before the record
+ * (runlist/size) that references them; a record is durable before the index
+ * entry that names it; an index entry is removed before its record is freed.
+ * A crash therefore leaves at most leaked clusters/records or an orphan
+ * record, which chkdsk reclaims, never stale or torn existing data. */
+#define ENOSPC_ (-NTFS_RW_ENOSPC)
+#define EEXIST_ (-NTFS_RW_EEXIST)
+#define EROFS_ (-NTFS_RW_EROFS)
+#define ENOTEMPTY_ (-NTFS_RW_ENOTEMPTY)
+#define ROOT_VCN UINT64_MAX
+#define MFT_GROW 16u
+#define MFT_RESERVED 24u
+#define SDS_SCAN_MAX (1024u*1024u)
+#define ATTR_FLAGS_UNWRITABLE 0xc2ffu /* compressed, encrypted, sparse, reserved */
+
+static void put16(uint8_t *p, uint16_t x) { p[0]=(uint8_t)x; p[1]=(uint8_t)(x>>8); }
+static void put32(uint8_t *p, uint32_t x) { put16(p,(uint16_t)x); put16(p+2,(uint16_t)(x>>16)); }
+static void put64(uint8_t *p, uint64_t x) { put32(p,(uint32_t)x); put32(p+4,(uint32_t)(x>>32)); }
+static uint32_t align8(uint32_t n) { return (n+7u)&~7u; }
+
+static int wblocks(struct ntfs_ro *v, uint64_t lba, uint32_t n, const void *buf)
+{
+    if (!v->writable) return EROFS_;
+    if (!n || !range(lba,n,v->sectors)) return IO;
+    return v->write(v->opaque,lba,n,buf) ? IO : 0;
+}
+static int wflush(struct ntfs_ro *v) { return v->flush && v->flush(v->opaque) ? IO : 0; }
+static int disk_write(struct ntfs_ro *v, uint64_t off, const uint8_t *buf, size_t n)
+{
+    if (!range(off,n,v->sectors << v->sector_shift)) return IO;
+    while (n) {
+        uint32_t within=(uint32_t)(off & (v->sector-1)), take=v->sector-within;
+        if (take > n) take=(uint32_t)n;
+        if (!within && take==v->sector) {
+            /* Whole sectors go out in one request: a multi-sector record or
+             * index block is one write for the device (and the power-cut model). */
+            uint64_t whole=n >> v->sector_shift; if (whole>128) whole=128;
+            take=(uint32_t)(whole << v->sector_shift);
+            TRY(wblocks(v,off >> v->sector_shift,(uint32_t)whole,buf));
+        } else {
+            TRY(blocks(v,off >> v->sector_shift,1,v->io));
+            copy(v->io+within,buf,take);
+            TRY(wblocks(v,off >> v->sector_shift,1,v->io));
+        }
+        off+=take; buf+=take; n-=take;
+    }
+    return 0;
+}
+static int stream_locate(struct ntfs_ro *v, const struct stream *s, uint64_t off, uint64_t *phys, uint64_t *avail)
+{
+    uint64_t vcn=off >> v->cluster_shift;
+    for (uint32_t i=0;i<s->count;i++) {
+        const struct run *r=run_at(s,i);
+        if (vcn>=r->vcn && vcn-r->vcn<r->length) {
+            if (r->lcn==SPARSE) return UNSUP;
+            uint64_t within=off & (v->cluster-1);
+            *phys=((r->lcn+vcn-r->vcn) << v->cluster_shift)+within;
+            *avail=((r->length-(vcn-r->vcn)) << v->cluster_shift)-within;
+            return 0;
+        }
+    }
+    return IO;
+}
+/* Writes within the allocated clusters; sizes are the caller's business. */
+static int stream_write(struct ntfs_ro *v, const struct stream *s, uint64_t off, const void *buf, size_t n)
+{
+    const uint8_t *p=buf;
+    if (s->resident || !range(off,n,s->coverage << v->cluster_shift)) return IO;
+    while (n) {
+        uint64_t phys,avail; TRY(stream_locate(v,s,off,&phys,&avail));
+        size_t take=n; if (avail<take) take=(size_t)avail;
+        TRY(disk_write(v,phys,p,take));
+        off+=take; p+=take; n-=take;
+    }
+    return 0;
+}
+/* Zeroes allocated bytes; sparse runs already read as zeros and stay holes. */
+static int stream_zero(struct ntfs_ro *v, const struct stream *s, uint64_t off, uint64_t n)
+{
+    zero(v->block2,(size_t)INDEX_MAX);
+    while (n) {
+        uint64_t vcn=off >> v->cluster_shift, run_end=UINT64_MAX; bool hole=false;
+        for (uint32_t i=0;i<s->count;i++) {
+            const struct run *r=run_at(s,i);
+            if (vcn>=r->vcn && vcn-r->vcn<r->length) { hole=r->lcn==SPARSE; run_end=(r->vcn+r->length) << v->cluster_shift; break; }
+        }
+        if (run_end==UINT64_MAX) return IO;
+        uint64_t span=run_end-off; if (span>n) span=n;
+        if (hole) { off+=span; n-=span; continue; }
+        size_t take=span<(size_t)INDEX_MAX ? (size_t)span : (size_t)INDEX_MAX;
+        TRY(stream_write(v,s,off,v->block2,take)); off+=take; n-=take;
+    }
+    return 0;
+}
+static int stream_of(struct ntfs_ro *v, struct stream *s, const uint8_t *a)
+{ stream_clear(s); TRY(segment(v,s,a)); return finish_stream(v,s); }
+
+/* Protect a FILE/INDX image for writing: new update sequence number, the
+ * trailers of every 512-byte stride saved into the array. The in-memory
+ * image keeps the new USN so consecutive stores differ on the media. */
+static int fixup_apply(uint8_t *p, uint32_t size, uint16_t *usn_out)
+{
+    uint32_t off=u16(p+4), count=u16(p+6);
+    if (count!=size/512+1 || !range(off,count*2,size)) return IO;
+    uint16_t usn=(uint16_t)(u16(p+off)+1); if (!usn || usn==0xffff) usn=1;
+    put16(p+off,usn);
+    for (uint32_t i=1;i<count;i++) { copy(p+off+i*2,p+i*512-2,2); put16(p+i*512-2,usn); }
+    *usn_out=usn; return 0;
+}
+/* Records below mirror_records also go to $MFTMirr. The copy normally
+ * follows the record; mirror_first reverses that for the unmount that clears
+ * the dirty flag, so a cut between the two writes leaves $MFT still dirty
+ * (chkdsk then repairs the copy) instead of a clean $MFT beside a stale copy. */
+static int record_store_ordered(struct ntfs_ro *v, uint64_t number, uint8_t *rec, bool mirror_first, bool barrier)
+{
+    uint16_t usn;
+    copy(v->staging,rec,v->record_size);
+    TRY(fixup_apply(v->staging,v->record_size,&usn));
+    put16(rec+u16(rec+4),usn);
+    if (number>=v->mft.size/v->record_size) return IO;
+    bool mirrored=number<v->mirror_records;
+    uint64_t copy_at=(v->mirror_lcn << v->cluster_shift)+number*v->record_size;
+    if (mirrored && mirror_first) { TRY(disk_write(v,copy_at,v->staging,v->record_size)); if (barrier) TRY(wflush(v)); }
+    TRY(stream_write(v,&v->mft,number*v->record_size,v->staging,v->record_size));
+    if (mirrored && !mirror_first) { if (barrier) TRY(wflush(v)); TRY(disk_write(v,copy_at,v->staging,v->record_size)); }
+    return 0;
+}
+static int record_store(struct ntfs_ro *v, uint64_t number, uint8_t *rec)
+{ return record_store_ordered(v,number,rec,false,false); }
+static void record_format(struct ntfs_ro *v, uint8_t *r, uint64_t number, uint16_t seq, uint16_t flags)
+{
+    uint32_t usa_count=v->record_size/512+1, attrs=align8(48+usa_count*2);
+    zero(r,v->record_size);
+    copy(r,"FILE",4); put16(r+4,48); put16(r+6,(uint16_t)usa_count);
+    put16(r+16,seq); put16(r+18,0); put16(r+20,(uint16_t)attrs); put16(r+22,flags);
+    put32(r+24,attrs+8); put32(r+28,v->record_size); put64(r+32,0);
+    put16(r+40,0); put16(r+42,0); put32(r+44,(uint32_t)number); put16(r+48,1);
+    put32(r+attrs,0xffffffff);
+}
+
+/* ---- attribute editing inside one base record ---- */
+static int rec_make_room(struct ntfs_ro *v, uint8_t *r, uint32_t off, int32_t delta)
+{
+    uint32_t used=u32(r+24);
+    if (off>used) return IO;
+    if (delta>0) {
+        if ((uint32_t)delta > v->record_size-used) return ENOSPC_;
+        for (uint32_t i=used;i>off;i--) r[i-1+(uint32_t)delta]=r[i-1];
+        zero(r+off,(uint32_t)delta);
+    } else if (delta<0) {
+        uint32_t d=(uint32_t)(-delta); if (d>used-off) return IO;
+        copy(r+off,r+off+d,used-off-d); zero(r+used-d,d);
+    }
+    put32(r+24,(uint32_t)((int32_t)used+delta));
+    return 0;
+}
+static int rec_resize_attr(struct ntfs_ro *v, uint8_t *r, uint32_t off, uint32_t new_len)
+{
+    uint32_t old=u32(r+off+4);
+    if (new_len>old) TRY(rec_make_room(v,r,off+old,(int32_t)(new_len-old)));
+    else if (new_len<old) TRY(rec_make_room(v,r,off+new_len,-(int32_t)(old-new_len)));
+    put32(r+off+4,new_len); return 0;
+}
+static int rec_remove_attr(struct ntfs_ro *v, uint8_t *r, uint32_t off)
+{ return rec_make_room(v,r,off,-(int32_t)u32(r+off+4)); }
+static int attr_name_cmp(struct ntfs_ro *v, const uint8_t *a, const char *name)
+{
+    uint32_t an=a[9], bn=0; while (name[bn]) bn++;
+    uint32_t n=an<bn ? an : bn;
+    for (uint32_t i=0;i<n;i++) {
+        uint16_t x=upc(v,u16(a+u16(a+10)+i*2)), y=upc(v,(uint8_t)name[i]);
+        if (x!=y) return x<y ? -1 : 1;
+    }
+    return an<bn ? -1 : an>bn ? 1 : 0;
+}
+/* Insertion offset keeping the record ordered by type, then upcased name. */
+static int attr_slot(struct ntfs_ro *v, const uint8_t *r, uint32_t type, const char *name, uint32_t *slot)
+{
+    uint32_t used=u32(r+24), off=u16(r+20);
+    for (uint32_t i=0;i<ATTR_MAX;i++) {
+        const uint8_t *a; TRY(attribute(r,used,off,&a));
+        if (!a) { *slot=off; return 0; }
+        uint32_t t=u32(a);
+        if (t>type || (t==type && attr_name_cmp(v,a,name)>0)) { *slot=off; return 0; }
+        off+=u32(a+4);
+    }
+    return UNSUP;
+}
+static int attr_add_resident(struct ntfs_ro *v, uint8_t *r, uint32_t type, const char *name,
+                             const void *value, uint32_t vlen, uint8_t resident_flags, uint32_t *out_off)
+{
+    uint32_t nl=0; while (name[nl]) nl++;
+    uint32_t voff=align8(24+nl*2), len=align8(voff+vlen), slot;
+    TRY(attr_slot(v,r,type,name,&slot));
+    TRY(rec_make_room(v,r,slot,(int32_t)len));
+    uint8_t *a=r+slot;
+    put32(a,type); put32(a+4,len); a[8]=0; a[9]=(uint8_t)nl; put16(a+10,24); put16(a+12,0);
+    uint16_t id=u16(r+40); put16(a+14,id); put16(r+40,(uint16_t)(id+1));
+    put32(a+16,vlen); put16(a+20,(uint16_t)voff); a[22]=resident_flags; a[23]=0;
+    for (uint32_t i=0;i<nl;i++) put16(a+24+i*2,(uint8_t)name[i]);
+    if (vlen) copy(a+voff,value,vlen);
+    if (out_off) *out_off=slot;
+    return 0;
+}
+static int attr_set_value(struct ntfs_ro *v, uint8_t *r, uint32_t off, const void *value, uint32_t vlen)
+{
+    uint8_t *a=r+off; uint32_t voff=u16(a+20);
+    if (a[8]) return IO;
+    TRY(rec_resize_attr(v,r,off,align8(voff+vlen)));
+    a=r+off; put32(a+16,vlen); if (vlen) copy(a+voff,value,vlen);
+    zero(a+voff+vlen,align8(voff+vlen)-voff-vlen);
+    return 0;
+}
+/* Mapping pairs of runs [first,last) of s, LCN deltas from 0 (every extent
+ * starts its own array). Lengths and deltas use the minimum signed width.
+ * Returns the bytes used including the terminator, 0 when cap is short. */
+static uint32_t encode_runs(const struct stream *s, uint32_t first, uint32_t last, uint8_t *out, uint32_t cap)
+{
+    uint32_t pos=0; uint64_t prev=0;
+    for (uint32_t i=first;i<last;i++) {
+        const struct run *r=run_at(s,i);
+        /* Lengths are signed like the deltas (ntfs-3g and Windows reject a
+         * length whose top bit is set): 0xcc clusters takes two bytes. */
+        uint64_t len=r->length; int64_t delta=0; uint32_t ln=1, dn=0;
+        while (ln<8 && len>=(UINT64_C(1)<<(ln*8-1))) ln++;
+        if (r->lcn!=SPARSE) {
+            delta=(int64_t)(r->lcn-prev); prev=r->lcn; dn=1;
+            while (dn<8) {
+                int64_t hi=((int64_t)1<<(dn*8-1))-1, lo=-hi-1;
+                if (delta>=lo && delta<=hi) break;
+                dn++;
+            }
+        }
+        if (pos+1+ln+dn+1>cap) return 0;
+        out[pos++]=(uint8_t)(ln|(dn<<4));
+        for (uint32_t k=0;k<ln;k++) out[pos++]=(uint8_t)(len>>(8*k));
+        for (uint32_t k=0;k<dn;k++) out[pos++]=(uint8_t)((uint64_t)delta>>(8*k));
+    }
+    if (pos+1>cap) return 0;
+    out[pos++]=0; return pos;
+}
+/* Header of a non-resident attribute: 64 bytes, 72 for a compressed or
+ * sparse one (the compressed size follows), the name after it (ntfs-3g
+ * layout.h ATTR_RECORD; Linux ntfs3 ntfs.h ATTRIB). */
+#define NR_FLAGS_LONG 0x80ffu
+static uint32_t nr_header(uint16_t flags) { return (flags&NR_FLAGS_LONG) ? 72u : 64u; }
+static uint64_t nr_compressed(struct ntfs_ro *v, const struct stream *s)
+{
+    uint64_t n=0;
+    for (uint32_t i=0;i<s->count;i++) if ((*run_at(s,i)).lcn!=SPARSE) n+=(*run_at(s,i)).length;
+    return n << v->cluster_shift;
+}
+/* Rewrites the attribute at r+off (type, name and instance kept) as the
+ * extent of runs [first,last) of s. Sizes live only in the extent at VCN 0.
+ * Nothing changes when the encoded extent does not fit (ENOSPC). */
+static int attr_put_extent(struct ntfs_ro *v, uint8_t *r, uint32_t off, const struct stream *s,
+                           uint32_t first, uint32_t last, uint16_t flags, uint8_t cunit)
+{
+    uint8_t *a=r+off; uint32_t nl=a[9]; uint16_t name[16];
+    if (nl>16) return UNSUP;
+    for (uint32_t i=0;i<nl;i++) name[i]=u16(a+u16(a+10)+i*2);
+    uint32_t hdr=nr_header(flags), mp=align8(hdr+nl*2);
+    uint32_t room=v->record_size-u32(r+24)+u32(a+4);
+    if (room<mp+1) return ENOSPC_;
+    uint32_t n=encode_runs(s,first,last,v->block2,room-mp);
+    if (!n) return ENOSPC_;
+    uint32_t len=align8(mp+n);
+    TRY(rec_resize_attr(v,r,off,len));
+    a=r+off;
+    uint64_t lo=first<last ? (*run_at(s,first)).vcn : 0;
+    uint64_t hi=first<last ? (*run_at(s,last-1)).vcn+(*run_at(s,last-1)).length-1 : UINT64_MAX;
+    a[8]=1; put16(a+10,(uint16_t)hdr); put16(a+12,flags);
+    put64(a+16,lo); put64(a+24,hi); put16(a+32,(uint16_t)mp); a[34]=cunit; zero(a+35,5);
+    if (!lo) { put64(a+40,s->allocated); put64(a+48,s->size); put64(a+56,s->initialized); }
+    else zero(a+40,24);
+    if (hdr==72) put64(a+64,lo ? 0 : nr_compressed(v,s));
+    for (uint32_t i=0;i<nl;i++) put16(a+hdr+i*2,name[i]);
+    zero(a+hdr+nl*2,mp-hdr-nl*2);
+    copy(a+mp,v->block2,n); zero(a+mp+n,len-mp-n);
+    return 0;
+}
+/* Rewrites the non-resident attribute at off from the whole stream. */
+static int attr_set_nonresident(struct ntfs_ro *v, uint8_t *r, uint32_t off, const struct stream *s, uint16_t flags)
+{ return attr_put_extent(v,r,off,s,0,s->count,flags,r[off+8] ? r[off+34] : 0); }
+/* Adds extent [first,last) of s as a new attribute (record order kept). */
+static int attr_add_extent(struct ntfs_ro *v, uint8_t *r, uint32_t type, const char *name, const struct stream *s,
+                           uint32_t first, uint32_t last, uint16_t flags, uint8_t cunit, uint32_t *out_off)
+{
+    uint32_t nl=0; while (name[nl]) nl++;
+    uint32_t hdr=nr_header(flags), mp=align8(hdr+nl*2), slot;
+    uint32_t free_bytes=v->record_size-u32(r+24);
+    if (free_bytes<mp+8) return ENOSPC_;
+    if (!encode_runs(s,first,last,v->block2,free_bytes-mp)) return ENOSPC_;
+    TRY(attr_slot(v,r,type,name,&slot));
+    TRY(rec_make_room(v,r,slot,(int32_t)mp));
+    uint8_t *a=r+slot;
+    put32(a,type); put32(a+4,mp); a[8]=1; a[9]=(uint8_t)nl; put16(a+10,(uint16_t)hdr);
+    uint16_t id=u16(r+40); put16(a+14,id); put16(r+40,(uint16_t)(id+1));
+    for (uint32_t i=0;i<nl;i++) put16(a+hdr+i*2,(uint8_t)name[i]);
+    put16(a+32,(uint16_t)mp);
+    if (out_off) *out_off=slot;
+    int e=attr_put_extent(v,r,slot,s,first,last,flags,cunit);
+    if (e) rec_remove_attr(v,r,slot);
+    return e;
+}
+static int attr_add_nonresident(struct ntfs_ro *v, uint8_t *r, uint32_t type, const char *name,
+                                const struct stream *s, uint32_t *out_off)
+{ return attr_add_extent(v,r,type,name,s,0,s->count,0,0,out_off); }
+/* Only base records are edited directly; an attribute list is allowed (its
+ * extension records are rewritten through nr_commit and list_build). */
+static int rec_writable(const uint8_t *r)
+{ return u64(r+32) ? UNSUP : 0; }
+static int rec_attr(const uint8_t *r, uint32_t type, const char *name, uint32_t *off)
+{
+    const uint8_t *a; TRY(find_attr(r,type,name,0,false,&a));
+    if (!a) return -NTFS_RO_ENOENT;
+    *off=(uint32_t)(a-r); return 0;
+}
+
+/* ---- bitmaps, cluster and MFT record allocation ---- */
+static int bitmap_rmw(struct ntfs_ro *v, const struct stream *bm, uint64_t first, uint64_t count, bool set)
+{
+    while (count) {
+        uint64_t chunk=(first>>3)&~(uint64_t)511;
+        if (chunk>=bm->initialized) return IO;
+        uint32_t n=512; if (chunk+n>bm->initialized) n=(uint32_t)(bm->initialized-chunk);
+        TRY(stream_read(v,bm,chunk,v->bits,n));
+        while (count && (first>>3)<chunk+n) {
+            uint32_t i=(uint32_t)((first>>3)-chunk); uint8_t m=(uint8_t)(1u<<(first&7));
+            if (set) v->bits[i]|=m; else v->bits[i]&=(uint8_t)~m;
+            first++; count--;
+        }
+        TRY(stream_write(v,bm,chunk,v->bits,n));
+    }
+    return 0;
+}
+/* First free run at or after start and below limit; *got <= want. */
+static int bitmap_scan(struct ntfs_ro *v, uint64_t start, uint64_t limit, uint64_t want, uint64_t *lcn, uint64_t *got)
+{
+    const struct stream *bm=&v->lcnbmp; uint64_t c=start, chunk=UINT64_MAX; uint32_t n=0;
+    *got=0; *lcn=0;
+    if (limit>v->clusters) limit=v->clusters;
+    while (c<limit) {
+        uint64_t byte=c>>3, need=byte&~(uint64_t)511;
+        if (need!=chunk) {
+            chunk=need; if (chunk>=bm->initialized) break;
+            n=512; if (chunk+n>bm->initialized) n=(uint32_t)(bm->initialized-chunk);
+            TRY(stream_read(v,bm,chunk,v->bits,n));
+        }
+        uint32_t i=(uint32_t)(byte-chunk); if (i>=n) break;
+        uint8_t b=v->bits[i];
+        if (!*got) {
+            if (b==0xff) { c=(byte+1)<<3; continue; }
+            if (b&(1u<<(c&7))) { c++; continue; }
+            *lcn=c; *got=1; c++;
+            if (*got>=want) break; /* a one-cluster request takes one cluster */
+            continue;
+        }
+        if (b&(1u<<(c&7))) break;
+        if (++*got>=want) break;
+        c++;
+    }
+    return *got ? 0 : ENOSPC_;
+}
+/* ---- review fixes 2: the undo journal of a namespace operation ----
+ * Between undo_begin and its commit point every cluster run and MFT record
+ * allocated for the operation is noted (not $MFT's own growth, which stays:
+ * the MFT is larger, nothing references the new records). A failure before
+ * the commit frees them and puts the file record back (undo_rollback);
+ * after the commit (UNDO_FROZEN) allocations are the index's own. */
+enum { UNDO_OFF, UNDO_RECORD, UNDO_FROZEN };
+static int undo_note(struct ntfs_ro *v, uint64_t lcn, uint64_t len)
+{
+    if (v->undo.runs && v->undo.lcn[v->undo.runs-1]+v->undo.len[v->undo.runs-1]==lcn) { v->undo.len[v->undo.runs-1]+=len; return 0; }
+    if (v->undo.runs==UNDO_RUNS) return UNSUP; /* refused before anything is allocated */
+    v->undo.lcn[v->undo.runs]=lcn; v->undo.len[v->undo.runs++]=len; return 0;
+}
+/* Clusters freed again within the operation leave the journal. */
+static void undo_forget(struct ntfs_ro *v, uint64_t lcn, uint64_t len)
+{
+    if (v->undo.state==UNDO_OFF) return;
+    for (uint32_t i=0;i<v->undo.runs;) {
+        uint64_t a=v->undo.lcn[i], b=a+v->undo.len[i], lo=lcn>a ? lcn : a, hi=lcn+len<b ? lcn+len : b;
+        if (lo>=hi) { i++; continue; }
+        if (lo>a && hi<b) {
+            if (v->undo.runs==UNDO_RUNS) { v->undo.overflow=true; return; }
+            v->undo.lcn[v->undo.runs]=hi; v->undo.len[v->undo.runs++]=b-hi; v->undo.len[i]=lo-a; i++;
+        } else if (lo>a) { v->undo.len[i]=lo-a; i++; }
+        else if (hi<b) { v->undo.lcn[i]=hi; v->undo.len[i]=b-hi; i++; }
+        else { v->undo.lcn[i]=v->undo.lcn[v->undo.runs-1]; v->undo.len[i]=v->undo.len[v->undo.runs-1]; v->undo.runs--; }
+    }
+}
+static int free_run_bits(struct ntfs_ro *v, uint64_t lcn, uint64_t len)
+{
+    int e=bitmap_rmw(v,&v->lcnbmp,lcn,len,false);
+    if (!e && v->free_known) v->free_clusters+=len;
+    if (!e) undo_forget(v,lcn,len);
+    return e;
+}
+/* The free cluster count (counted once per mount, then kept up to date). */
+static int free_count(struct ntfs_ro *v, uint64_t *out)
+{
+    if (!v->free_known) {
+        uint64_t free=0;
+        for (uint64_t chunk=0;chunk<v->lcnbmp.initialized;chunk+=512) {
+            uint32_t n=512; if (chunk+n>v->lcnbmp.initialized) n=(uint32_t)(v->lcnbmp.initialized-chunk);
+            TRY(stream_read(v,&v->lcnbmp,chunk,v->bits,n));
+            for (uint32_t i=0;i<n;i++) {
+                uint64_t base=(chunk+i)*8; if (base>=v->clusters) break;
+                uint8_t b=v->bits[i];
+                for (uint32_t k=0;k<8 && base+k<v->clusters;k++) if (!(b&(1u<<k))) free++;
+            }
+        }
+        v->free_clusters=free; v->free_known=true;
+    }
+    *out=v->free_clusters; return 0;
+}
+/* Adds count clusters to s (bitmap bits set and written). User data stays
+ * out of the MFT zone until the rest of the volume is full. */
+static int alloc_clusters(struct ntfs_ro *v, struct stream *s, uint64_t count, bool mft_zone)
+{
+    if (v->reserve) {
+        /* Review fixes 2: clusters held for a later step of the operation. */
+        uint64_t free; TRY(free_count(v,&free));
+        if (free<count || free-count<v->reserve) return ENOSPC_;
+    }
+    uint32_t old_count=s->count; uint64_t old_len=s->count ? (*run_at(s,s->count-1)).length : 0;
+    uint64_t old_cov=s->coverage, old_alloc=s->allocated, added=0;
+    uint64_t hint=mft_zone ? (s->count ? (*run_at(s,s->count-1)).lcn+(*run_at(s,s->count-1)).length : v->mft_lcn) : v->data_hint;
+    if (hint>=v->clusters) hint=mft_zone ? v->mft_lcn : v->mft_zone_end;
+    uint64_t zones[3][2]={{hint,v->clusters},{v->mft_zone_end,hint},{0,v->mft_zone_end}};
+    if (mft_zone) { zones[1][0]=0; zones[1][1]=hint; zones[2][0]=zones[2][1]=0; }
+    int e=0;
+    for (uint32_t z=0;z<3 && added<count;z++) {
+        uint64_t c=zones[z][0], lim=zones[z][1];
+        while (added<count && c<lim) {
+            uint64_t lcn,got; e=bitmap_scan(v,c,lim,count-added,&lcn,&got);
+            if (e==ENOSPC_) { e=0; break; }
+            if (e) goto fail;
+            if (v->undo.state==UNDO_RECORD && !mft_zone) { e=undo_note(v,lcn,got); if (e) goto fail; }
+            /* Review fixes 2: the bits first; a failed write clears what it
+             * may have set, and the free count changes only with the bits. */
+            e=bitmap_rmw(v,&v->lcnbmp,lcn,got,true);
+            if (e) { bitmap_rmw(v,&v->lcnbmp,lcn,got,false); undo_forget(v,lcn,got); goto fail; }
+            if (v->free_known) v->free_clusters-=got;
+            struct run *last=s->count ? run_at(s,s->count-1) : 0;
+            if (last && last->lcn!=SPARSE && last->lcn+last->length==lcn) last->length+=got;
+            else {
+                /* More fragments than a stream holds: refused, documented limit. */
+                e=run_push(v,s,(struct run){s->coverage,lcn,got});
+                if (e) { free_run_bits(v,lcn,got); goto fail; }
+            }
+            s->coverage+=got; s->allocated+=got << v->cluster_shift; added+=got; c=lcn+got;
+        }
+    }
+    if (added<count) { e=ENOSPC_; goto fail; }
+    if (!mft_zone) v->data_hint=(*run_at(s,s->count-1)).lcn+(*run_at(s,s->count-1)).length;
+    return 0;
+fail:
+    for (uint32_t i=old_count;i<s->count;i++) free_run_bits(v,(*run_at(s,i)).lcn,(*run_at(s,i)).length);
+    if (old_count && (*run_at(s,old_count-1)).length>old_len) {
+        struct run *r=run_at(s,old_count-1);
+        free_run_bits(v,r->lcn+old_len,r->length-old_len); r->length=old_len;
+    }
+    s->count=old_count; s->coverage=old_cov; s->allocated=old_alloc;
+    return e;
+}
+/* Frees the clusters of s from VCN keep on, shrinking the stream. */
+static int free_clusters(struct ntfs_ro *v, struct stream *s, uint64_t keep)
+{
+    for (uint32_t i=s->count;i>0;i--) {
+        struct run *r=run_at(s,i-1);
+        if (r->vcn+r->length<=keep) break;
+        uint64_t from=r->vcn<keep ? keep-r->vcn : 0;
+        if (r->lcn!=SPARSE) TRY(free_run_bits(v,r->lcn+from,r->length-from));
+        if (from) r->length=from; else s->count=i-1;
+    }
+    s->coverage=keep; s->allocated=keep << v->cluster_shift;
+    return 0;
+}
+
+/* Review fix 1. $MFT's $DATA and $BITMAP may continue in extension records
+ * listed by record 0's $ATTRIBUTE_LIST (Windows keeps the first extent in
+ * record 0). Growth rewrites the last extent with the new runs (its lowest
+ * VCN, so every list entry, is unchanged) and the sizes of the first one.
+ * The images are prepared in memory; nothing is stored here. *ext is the
+ * extension record that holds the last extent (0: record 0). */
+static int list_current(struct ntfs_ro *v, const uint8_t *rec, const uint8_t **list, uint32_t *len, bool *nonres);
+static int list_extent(struct ntfs_ro *v, const uint8_t *base, uint32_t type, bool last, uint64_t *ref, uint16_t *id,
+                       uint64_t *lowest)
+{
+    const uint8_t *list; uint32_t len; bool nonres; TRY(list_current(v,base,&list,&len,&nonres));
+    bool found=false;
+    for (uint32_t off=0;off+26<=len;off+=u16(list+off+4)) {
+        const uint8_t *e=list+off; if (u16(e+4)<26) return IO;
+        if (u32(e)!=type || e[6]) continue;
+        uint64_t lo=u64(e+8);
+        if (!found || (last ? lo>*lowest : lo<*lowest)) { *lowest=lo; *ref=u64(e+16); *id=u16(e+24); found=true; }
+    }
+    return found ? 0 : IO;
+}
+static int mft_extent_prepare(struct ntfs_ro *v, uint8_t *base, uint32_t type, const struct stream *s,
+                              uint8_t *ext, uint64_t *ext_ref)
+{
+    *ext_ref=0;
+    const uint8_t *listattr; TRY(find_attr(base,0x20,"",0,false,&listattr));
+    if (!listattr) { uint32_t off; TRY(rec_attr(base,type,"",&off)); return attr_set_nonresident(v,base,off,s,0); }
+    uint64_t ref, lowest; uint16_t id; TRY(list_extent(v,base,type,true,&ref,&id,&lowest));
+    uint8_t *rec=base;
+    if (ref&REF_MASK) { TRY(record_read(v,ref,ext,true)); rec=ext; *ext_ref=ref; }
+    const uint8_t *a; TRY(find_attr(rec,type,"",id,true,&a)); if (!a || !a[8] || u64(a+16)!=lowest) return IO;
+    uint32_t k=0; while (k<s->count && (*run_at(s,k)).vcn<lowest) k++;
+    if (k==s->count || (*run_at(s,k)).vcn!=lowest) return IO;
+    TRY(attr_put_extent(v,rec,(uint32_t)(a-rec),s,k,s->count,0,0));
+    if (lowest) {
+        /* The first extent, in record 0, carries the sizes. */
+        uint64_t fref, flo; uint16_t fid; TRY(list_extent(v,base,type,false,&fref,&fid,&flo));
+        if (flo || (fref&REF_MASK)) return UNSUP;
+        const uint8_t *f; TRY(find_attr(base,type,"",fid,true,&f)); if (!f || !f[8] || u64(f+16)) return IO;
+        uint8_t *w=base+(f-base);
+        put64(w+40,s->allocated); put64(w+48,s->size); put64(w+56,s->initialized);
+    }
+    return 0;
+}
+static int mft_extend(struct ntfs_ro *v)
+{
+    uint64_t records=v->mft.size/v->record_size;
+    uint32_t per_cluster=v->cluster>v->record_size ? v->cluster/v->record_size : 1;
+    uint32_t grow=MFT_GROW>per_cluster ? MFT_GROW : per_cluster;
+    uint64_t bytes=(uint64_t)grow*v->record_size, clusters=(bytes+v->cluster-1) >> v->cluster_shift;
+    TRY(record_read(v,0,v->auxrec,false)); TRY(rec_writable(v->auxrec));
+    /* $MFT:$Bitmap first: it must cover the new records. */
+    uint64_t need_bits=((records+grow+63)/64)*8;
+    TRY(stream_assign(v,&v->mftw1,&v->mftbmp));
+    uint64_t bmp_cov=v->mftw1.coverage, mft_cov=v->mft.coverage;
+    bool bitmap_grew=false; int e=0;
+    if (need_bits>v->mftw1.initialized) {
+        if (need_bits>v->mftw1.allocated) {
+            uint64_t extra=(need_bits-v->mftw1.allocated+v->cluster-1) >> v->cluster_shift;
+            TRY(alloc_clusters(v,&v->mftw1,extra,true));
+        }
+        e=stream_zero(v,&v->mftw1,v->mftw1.initialized,need_bits-v->mftw1.initialized);
+        v->mftw1.initialized=v->mftw1.size=need_bits; bitmap_grew=true;
+    }
+    if (!e) e=stream_assign(v,&v->mftw2,&v->mft);
+    if (!e) e=alloc_clusters(v,&v->mftw2,clusters,true);
+    if (e) { if (v->mftw1.coverage>bmp_cov) free_clusters(v,&v->mftw1,bmp_cov); return e; }
+    v->mftw2.size=v->mftw2.initialized=(records+grow)*v->record_size;
+    /* Every record image is prepared before anything is written: a layout
+     * that cannot take the new runs refuses with nothing changed. */
+    uint64_t data_ext=0, bmp_ext=0;
+    e=mft_extent_prepare(v,v->auxrec,0x80,&v->mftw2,v->mftext[0],&data_ext);
+    if (!e && bitmap_grew) e=mft_extent_prepare(v,v->auxrec,0xb0,&v->mftw1,v->mftext[1],&bmp_ext);
+    if (!e && data_ext && bmp_ext && (data_ext&REF_MASK)==(bmp_ext&REF_MASK)) e=UNSUP; /* one image per record */
+    for (uint32_t i=0;!e && i<grow;i++) {
+        uint16_t usn; record_format(v,v->block2,records+i,1,0);
+        e=fixup_apply(v->block2,v->record_size,&usn);
+        if (!e) e=stream_write(v,&v->mftw2,(records+i)*v->record_size,v->block2,v->record_size);
+    }
+    if (!e) e=wflush(v); /* the new records and both bitmaps before any mapping */
+    if (e) {
+        if (v->mftw2.coverage>mft_cov) free_clusters(v,&v->mftw2,mft_cov);
+        if (v->mftw1.coverage>bmp_cov) free_clusters(v,&v->mftw1,bmp_cov);
+        return e;
+    }
+    uint32_t used=u32(v->auxrec+24), pos=u16(v->auxrec+20);
+    for (uint32_t i=0;i<ATTR_MAX;i++) {
+        const uint8_t *a; TRY(attribute(v->auxrec,used,pos,&a)); if (!a) break;
+        if (u32(a)==0x30 && !a[8]) {
+            uint8_t *fn=v->auxrec+(a-v->auxrec)+u16(a+20);
+            put64(fn+40,v->mftw2.allocated); put64(fn+48,v->mftw2.size);
+        }
+        pos+=u32(a+4);
+    }
+    /* Extension extents first, then record 0 with the sizes (a cut between
+     * leaves runs past the recorded size: chkdsk trims; the volume is dirty). */
+    if (data_ext) TRY(record_store(v,data_ext&REF_MASK,v->mftext[0]));
+    if (bmp_ext) TRY(record_store(v,bmp_ext&REF_MASK,v->mftext[1]));
+    TRY(record_store(v,0,v->auxrec));
+    TRY(stream_assign(v,&v->mft,&v->mftw2)); TRY(stream_assign(v,&v->mftbmp,&v->mftw1));
+    return 0;
+}
+static int mft_alloc(struct ntfs_ro *v, uint64_t *number, uint16_t *seq)
+{
+    uint64_t records=v->mft.size/v->record_size, bits=v->mftbmp.initialized*8, found=UINT64_MAX;
+    if (bits>records) bits=records;
+    for (uint64_t n=MFT_RESERVED;n<bits && found==UINT64_MAX;) {
+        uint64_t chunk=(n>>3)&~(uint64_t)511; uint32_t len=512;
+        if (chunk+len>v->mftbmp.initialized) len=(uint32_t)(v->mftbmp.initialized-chunk);
+        TRY(stream_read(v,&v->mftbmp,chunk,v->bits,len));
+        for (;n<bits && (n>>3)<chunk+len;n++)
+            if (!(v->bits[(n>>3)-chunk]&(1u<<(n&7)))) { found=n; break; }
+    }
+    if (found==UINT64_MAX) { TRY(mft_extend(v)); found=records; }
+    /* Probed in extrec: the callers' base records (filerec, dirrec) stay intact. */
+    TRY(stream_read(v,&v->mft,found*v->record_size,v->extrec,v->record_size));
+    uint16_t old=0;
+    if (equal(v->extrec,"FILE",4) && !fixup(v->extrec,v->record_size,"FILE")) {
+        if (u16(v->extrec+22)&1) return IO; /* bitmap says free, record says in use */
+        old=u16(v->extrec+16);
+    }
+    *seq=old ? old : 1; *number=found;
+    if (v->undo.state==UNDO_RECORD && v->undo.recs==UNDO_RECS) return UNSUP;
+    int e=bitmap_rmw(v,&v->mftbmp,found,1,true);
+    if (e) { bitmap_rmw(v,&v->mftbmp,found,1,false); return e; }
+    if (v->undo.state==UNDO_RECORD) v->undo.rec[v->undo.recs++]=found|(uint64_t)*seq<<48;
+    return 0;
+}
+/* *gone: the record left use on disk (only its bitmap bit may remain). */
+static int mft_release(struct ntfs_ro *v, uint64_t number, uint8_t *rec, bool *gone)
+{
+    uint16_t seq=(uint16_t)(u16(rec+16)+1); if (seq==0xffff) seq=1;
+    put16(rec+16,seq); put16(rec+22,(uint16_t)(u16(rec+22)&~1u));
+    TRY(record_store(v,number,rec)); *gone=true;
+    TRY(bitmap_rmw(v,&v->mftbmp,number,1,false));
+    for (uint32_t i=0;v->undo.state!=UNDO_OFF && i<v->undo.recs;i++)
+        if ((v->undo.rec[i]&REF_MASK)==number) v->undo.rec[i--]=v->undo.rec[--v->undo.recs];
+    return 0;
+}
+static int mft_free(struct ntfs_ro *v, uint64_t number, uint8_t *rec) { bool gone; return mft_release(v,number,rec,&gone); }
+/* Opens the journal of an operation on the file in v->filerec. */
+static void undo_begin(struct ntfs_ro *v)
+{
+    zero(&v->undo,sizeof(v->undo)); v->undo.state=UNDO_RECORD;
+    copy(v->undorec,v->filerec,v->record_size);
+}
+/* Undoes an operation that failed before its commit point, or whose commit
+ * is being taken back: the file record as it was (restore: its reference,
+ * when a changed image may have been stored), durable first, then the
+ * records and clusters it no longer references are freed. The list
+ * cleanups of the abandoned base are dropped (the old extension records
+ * are the ones the restored base lists). Anything left undone marks the
+ * volume for chkdsk. */
+static int undo_rollback(struct ntfs_ro *v, uint64_t restore)
+{
+    int first=0;
+    uint32_t recs=v->undo.recs, runs=v->undo.runs; bool overflow=v->undo.overflow;
+    v->undo.state=UNDO_OFF;
+    zero(&v->cleanup,sizeof(v->cleanup)); v->newref_count=0;
+    if (restore) {
+        copy(v->filerec,v->undorec,v->record_size);
+        first=record_store(v,restore&REF_MASK,v->filerec);
+        if (!first) first=wflush(v);
+    }
+    for (uint32_t i=recs;!first && i>0;i--) {
+        uint64_t r=v->undo.rec[i-1];
+        /* Stored in use: freed as a record; never stored: only its bit. */
+        first=record_read(v,r,v->oldrec,true) ? bitmap_rmw(v,&v->mftbmp,r&REF_MASK,1,false) : mft_free(v,r&REF_MASK,v->oldrec);
+    }
+    for (uint32_t i=0;!first && i<runs;i++) first=free_run_bits(v,v->undo.lcn[i],v->undo.len[i]);
+    if (!first) first=wflush(v);
+    zero(&v->undo,sizeof(v->undo));
+    if (first || overflow) v->keep_dirty=true;
+    return first;
+}
+
+/* ---- attribute lists and extension records (fx-bc-ntfsw phase 2) ----
+ * Layout written (Windows/ntfs-3g): the base record keeps $STANDARD_
+ * INFORMATION, $ATTRIBUTE_LIST, the names and the resident attributes; a
+ * non-resident attribute that no longer fits, or any one of a file that
+ * already has a list, is written as extents in fresh extension records
+ * (base reference set, one extent per record). The list is derived data:
+ * list_build rebuilds it from the records themselves, sorted by type, name
+ * and lowest VCN (resident in the base when it fits, else non-resident).
+ * Crash order: new extension records (and a new non-resident list) are
+ * durable before the base record that lists them; the stale extents in old
+ * extension records are stripped, and emptied records freed, only after the
+ * base is durable (base_store). Clusters are shared by old and new extents
+ * and are never freed by that cleanup. */
+static uint32_t list_entry_len(uint32_t nl) { return align8(26+nl*2); }
+static int list_entry_add(struct ntfs_ro *v, uint8_t *buf, uint32_t *used, const uint8_t *a, uint64_t ref)
+{
+    uint32_t nl=a[9], len=list_entry_len(nl);
+    if (*used+len>LIST_MAX) return UNSUP;
+    uint8_t *e=buf+*used; zero(e,len);
+    put32(e,u32(a)); put16(e+4,(uint16_t)len); e[6]=(uint8_t)nl; e[7]=26;
+    put64(e+8,a[8] ? u64(a+16) : 0); put64(e+16,ref); put16(e+24,u16(a+14));
+    for (uint32_t i=0;i<nl;i++) put16(e+26+i*2,u16(a+u16(a+10)+i*2));
+    *used+=len; (void)v; return 0;
+}
+/* Adds every attribute of rec (except the list itself and, when skip_type
+ * is set, the attribute skip_type/skip_name) as entries; *had reports
+ * whether the skipped attribute was present. */
+static int list_entries_of(struct ntfs_ro *v, const uint8_t *rec, uint64_t ref, uint32_t skip_type,
+                           const char *skip_name, uint8_t *buf, uint32_t *used, bool *had)
+{
+    uint32_t end=u32(rec+24), pos=u16(rec+20);
+    for (uint32_t i=0;i<ATTR_MAX;i++) {
+        const uint8_t *a; TRY(attribute(rec,end,pos,&a)); if (!a) return 0;
+        if (skip_type && u32(a)==skip_type && named(a,skip_name)) { if (had) *had=true; }
+        else if (u32(a)!=0x20) TRY(list_entry_add(v,buf,used,a,ref));
+        pos+=u32(a+4);
+    }
+    return UNSUP;
+}
+static int entry_cmp(struct ntfs_ro *v, const uint8_t *x, const uint8_t *y)
+{
+    if (u32(x)!=u32(y)) return u32(x)<u32(y) ? -1 : 1;
+    uint32_t n=x[6]<y[6] ? x[6] : y[6];
+    for (uint32_t i=0;i<n;i++) {
+        uint16_t p=upc(v,u16(x+x[7]+i*2)), q=upc(v,u16(y+y[7]+i*2));
+        if (p!=q) return p<q ? -1 : 1;
+    }
+    if (x[6]!=y[6]) return x[6]<y[6] ? -1 : 1;
+    return u64(x+8)<u64(y+8) ? -1 : u64(x+8)>u64(y+8) ? 1 : 0;
+}
+/* The current list of rec (resident value or non-resident stream). */
+static int list_current(struct ntfs_ro *v, const uint8_t *rec, const uint8_t **list, uint32_t *len, bool *nonres)
+{
+    const uint8_t *a; TRY(find_attr(rec,0x20,"",0,false,&a));
+    *list=0; *len=0; *nonres=false;
+    if (!a) return 0;
+    if (!a[8]) { *len=u32(a+16); *list=a+u16(a+20); return 0; }
+    TRY(stream_of(v,&v->oldliststream,a));
+    if (v->oldliststream.size>LIST_MAX || v->oldliststream.initialized<v->oldliststream.size) return UNSUP;
+    TRY(stream_read(v,&v->oldliststream,0,v->oldlist,(size_t)v->oldliststream.size));
+    *list=v->oldlist; *len=(uint32_t)v->oldliststream.size; *nonres=true; return 0;
+}
+/* Distinct extension records named by the list of rec, into v->extrefs. */
+static int list_refs(struct ntfs_ro *v, const uint8_t *rec, uint64_t base, uint32_t *count, bool *nonres)
+{
+    const uint8_t *list; uint32_t len; TRY(list_current(v,rec,&list,&len,nonres));
+    *count=0;
+    for (uint32_t off=0;off<len;) {
+        if (!range(off,26,len)) return IO;
+        const uint8_t *e=list+off; uint32_t el=u16(e+4);
+        if (el<26 || el&7 || !range(off,el,len)) return IO;
+        uint64_t ref=u64(e+16); bool seen=(ref&REF_MASK)==(base&REF_MASK);
+        for (uint32_t i=0;i<*count && !seen;i++) if (v->extrefs[i]==ref) seen=true;
+        if (!seen) { if (*count==EXT_MAX) return UNSUP; v->extrefs[(*count)++]=ref; }
+        off+=el;
+    }
+    return 0;
+}
+/* Rebuilds the list of base record rec from the records themselves: rec,
+ * the old extension records (without skip_type/skip_name, which is then
+ * scheduled for removal there) and v->newrefs. Removes the list when every
+ * attribute is back in the base. */
+static int list_build_once(struct ntfs_ro *v, uint8_t *rec, uint64_t base, uint32_t skip_type, const char *skip_name)
+{
+    uint32_t nold; bool old_nonres; TRY(list_refs(v,rec,base,&nold,&old_nonres));
+    uint32_t used=0; uint8_t *raw=v->sd2;
+    TRY(list_entries_of(v,rec,base,0,"",raw,&used,0));
+    uint32_t base_used=used, ndrop=0; uint64_t *drop=v->droprefs; bool *drop_had=v->drophad;
+    for (uint32_t i=0;i<nold;i++) {
+        TRY(record_read(v,v->extrefs[i],v->oldrec,true));
+        if (u64(v->oldrec+32)!=base) return IO;
+        bool had=false; uint32_t before=used;
+        TRY(list_entries_of(v,v->oldrec,v->extrefs[i],skip_type,skip_name,raw,&used,&had));
+        if (had || used==before) { drop[ndrop]=v->extrefs[i]; drop_had[ndrop++]=had; }
+    }
+    for (uint32_t i=0;i<v->newref_count;i++) {
+        TRY(record_read(v,v->newrefs[i],v->oldrec,true));
+        TRY(list_entries_of(v,v->oldrec,v->newrefs[i],0,"",raw,&used,0));
+    }
+    /* Sort into listbuf: entries are few (one per attribute and extent). */
+    uint16_t *order=v->listorder; uint32_t n=0;
+    for (uint32_t off=0;off<used;off+=u16(raw+off+4)) { if (n==256) return UNSUP; order[n++]=(uint16_t)off; }
+    for (uint32_t i=1;i<n;i++) {
+        uint16_t k=order[i]; uint32_t j=i;
+        while (j && entry_cmp(v,raw+k,raw+order[j-1])<0) { order[j]=order[j-1]; j--; }
+        order[j]=k;
+    }
+    uint32_t len=0;
+    for (uint32_t i=0;i<n;i++) { uint32_t el=u16(raw+order[i]+4); copy(v->listbuf+len,raw+order[i],el); len+=el; }
+    /* Room first (nothing changes on ENOSPC): the old list's space is reused. */
+    const uint8_t *a; TRY(find_attr(rec,0x20,"",0,false,&a));
+    uint32_t avail=v->record_size-u32(rec+24)+(a ? u32(a+4) : 0);
+    if (used!=base_used && align8(24+len)>avail && 88>avail) return ENOSPC_;
+    /* Cleanups of an earlier rebuild in the same operation stay pending: the
+     * base that drops those records is not durable yet. */
+    for (uint32_t i=0;i<ndrop;i++) {
+        if (v->cleanup.count==EXT_MAX) return UNSUP;
+        uint32_t k=v->cleanup.count++;
+        v->cleanup.refs[k]=drop[i]; v->cleanup.types[k]=drop_had[i] ? skip_type : 0; v->cleanup.names[k]=skip_name;
+        v->cleanup.pending=true;
+    }
+    if (a) {
+        if (old_nonres) {
+            /* The durable list is freed after the new base is durable; a list
+             * made earlier in this operation was never referenced on disk. */
+            if (v->cleanup.free_list) TRY(free_clusters(v,&v->oldliststream,0));
+            else { TRY(stream_assign(v,&v->liststream,&v->oldliststream)); v->cleanup.free_list=true; v->cleanup.pending=true; }
+        }
+        TRY(rec_remove_attr(v,rec,(uint32_t)(a-rec)));
+    }
+    if (used==base_used) return 0; /* everything is in the base again: no list */
+    int e=attr_add_resident(v,rec,0x20,"",v->listbuf,len,0,0);
+    if (e!=ENOSPC_) return e;
+    /* Too large for the base: a non-resident list in fresh clusters. */
+    stream_clear(&v->freeacc); v->freeacc.present=1;
+    TRY(alloc_clusters(v,&v->freeacc,(len+v->cluster-1) >> v->cluster_shift,false));
+    e=stream_write(v,&v->freeacc,0,v->listbuf,len);
+    if (!e && (len & (v->cluster-1))) e=stream_zero(v,&v->freeacc,len,v->freeacc.allocated-len);
+    if (!e) { v->freeacc.size=v->freeacc.initialized=len; e=wflush(v); }
+    if (!e) e=attr_add_nonresident(v,rec,0x20,"",&v->freeacc,0);
+    if (e) free_clusters(v,&v->freeacc,0);
+    return e;
+}
+static int ext_write(struct ntfs_ro *v, uint64_t base, uint32_t type, const char *name,
+                     const struct stream *s, uint16_t flags, uint8_t cunit);
+/* A base record with no room for its list moves one complete non-resident
+ * attribute (a descriptor, $DATA, an index allocation) to an extension
+ * record, as Windows does when a base record fills. */
+static int move_one_out(struct ntfs_ro *v, uint8_t *rec, uint64_t base)
+{
+    uint32_t used=u32(rec+24), pos=u16(rec+20);
+    for (uint32_t i=0;i<ATTR_MAX;i++) {
+        const uint8_t *a; TRY(attribute(rec,used,pos,&a)); if (!a) break;
+        uint32_t off=pos; pos+=u32(a+4);
+        if (!a[8] || u32(a)==0x20 || u64(a+16) || a[9]>16) continue;
+        if (stream_of(v,&v->movestream,a)) continue; /* an extent of a longer attribute */
+        char name[17]; bool ascii=true;
+        for (uint32_t k=0;k<a[9];k++) { uint16_t c=u16(a+u16(a+10)+k*2); if (!c || c>=0x80) ascii=false; name[k]=(char)c; }
+        if (!ascii) continue;
+        name[a[9]]=0;
+        uint32_t type=u32(a); uint16_t flags=u16(a+12); uint8_t cunit=a[34];
+        TRY(ext_write(v,base,type,name,&v->movestream,flags,cunit));
+        TRY(wflush(v));
+        return rec_remove_attr(v,rec,off);
+    }
+    /* Then the largest FILE_NAME (names may live in extension records;
+     * ntfs-3g and Windows place them there in full records). */
+    uint32_t best=0, best_len=0; used=u32(rec+24); pos=u16(rec+20);
+    for (uint32_t i=0;i<ATTR_MAX;i++) {
+        const uint8_t *a; TRY(attribute(rec,used,pos,&a)); if (!a) break;
+        if (u32(a)==0x30 && !a[8] && u32(a+4)>best_len) { best=pos; best_len=u32(a+4); }
+        pos+=u32(a+4);
+    }
+    if (!best_len || v->newref_count==NEWREF_MAX) return ENOSPC_;
+    uint64_t number; uint16_t seq; TRY(mft_alloc(v,&number,&seq));
+    record_format(v,v->extrec,number,seq,1); put64(v->extrec+32,base); put16(v->extrec+18,0);
+    uint32_t slot=u16(v->extrec+20);
+    int e=rec_make_room(v,v->extrec,slot,(int32_t)best_len);
+    if (!e) {
+        copy(v->extrec+slot,rec+best,best_len);
+        uint16_t id=u16(v->extrec+40); put16(v->extrec+slot+14,id); put16(v->extrec+40,(uint16_t)(id+1));
+        e=record_store(v,number,v->extrec);
+    }
+    if (e) { bitmap_rmw(v,&v->mftbmp,number,1,false); return e; }
+    v->newrefs[v->newref_count++]=number|(uint64_t)seq<<48;
+    TRY(wflush(v));
+    return rec_remove_attr(v,rec,best);
+}
+static int list_build(struct ntfs_ro *v, uint8_t *rec, uint64_t base, uint32_t skip_type, const char *skip_name)
+{
+    for (uint32_t round=0;;round++) {
+        int e=list_build_once(v,rec,base,skip_type,skip_name);
+        if (e!=ENOSPC_ || round==8) return e;
+        TRY(move_one_out(v,rec,base));
+    }
+}
+/* After the base record is durable: stale extents leave old extension
+ * records (emptied ones are freed) and an old non-resident list's clusters
+ * are released. */
+static int list_cleanup(struct ntfs_ro *v)
+{
+    int first=0;
+    for (uint32_t i=0;i<v->cleanup.count;i++) {
+        int e=record_read(v,v->cleanup.refs[i],v->oldrec,true);
+        for (uint32_t k=0;!e && k<ATTR_MAX;k++) {
+            uint32_t off; if (!v->cleanup.types[i] || rec_attr(v->oldrec,v->cleanup.types[i],v->cleanup.names[i],&off)) break;
+            e=rec_remove_attr(v,v->oldrec,off);
+        }
+        if (!e) e=u32(v->oldrec+u16(v->oldrec+20))==0xffffffffu ? mft_free(v,v->cleanup.refs[i]&REF_MASK,v->oldrec)
+                                                                 : record_store(v,v->cleanup.refs[i]&REF_MASK,v->oldrec);
+        if (e && !first) first=e;
+    }
+    if (v->cleanup.free_list) { int e=free_clusters(v,&v->liststream,0); if (e && !first) first=e; }
+    zero(&v->cleanup,sizeof(v->cleanup));
+    return first;
+}
+/* Stores a base record; a pending list cleanup follows once it is durable. */
+static int base_store(struct ntfs_ro *v, uint64_t number, uint8_t *rec)
+{
+    TRY(record_store(v,number,rec));
+    if (!v->cleanup.pending || v->undo.state!=UNDO_OFF) return 0; /* an open journal may still restore the old base */
+    TRY(wflush(v));
+    return list_cleanup(v);
+}
+/* A base record whose attribute set changed (names added or removed): its
+ * list, if any, follows. */
+static int list_touch(struct ntfs_ro *v, uint8_t *rec, uint64_t base)
+{
+    const uint8_t *a; TRY(find_attr(rec,0x20,"",0,false,&a));
+    if (!a) return 0;
+    v->newref_count=0;
+    return list_build(v,rec,base,0,"");
+}
+/* Writes stream s of attribute type/name as extents in fresh extension
+ * records of base (one extent per record), appended to v->newrefs. */
+static int ext_write(struct ntfs_ro *v, uint64_t base, uint32_t type, const char *name,
+                     const struct stream *s, uint16_t flags, uint8_t cunit)
+{
+    uint32_t i=0;
+    do {
+        if (v->newref_count==NEWREF_MAX) return UNSUP;
+        uint64_t number; uint16_t seq; TRY(mft_alloc(v,&number,&seq));
+        record_format(v,v->extrec,number,seq,1); put64(v->extrec+32,base); put16(v->extrec+18,0);
+        uint32_t j=i;
+        if (i<s->count) {
+            j=i+1;
+            uint32_t nl=0; while (name[nl]) nl++;
+            uint32_t mp=align8(nr_header(flags)+nl*2), cap=v->record_size-u32(v->extrec+24)-mp;
+            if (!encode_runs(s,i,j,v->block2,cap)) return UNSUP;
+            while (j<s->count && encode_runs(s,i,j+1,v->block2,cap)) j++;
+        }
+        int e=attr_add_extent(v,v->extrec,type,name,s,i,j,flags,cunit,0);
+        if (!e) e=record_store(v,number,v->extrec);
+        if (e) { bitmap_rmw(v,&v->mftbmp,number,1,false); return e; }
+        v->newrefs[v->newref_count++]=number|(uint64_t)seq<<48;
+        i=j;
+    } while (i<s->count);
+    return 0;
+}
+static int nr_spill(struct ntfs_ro *v, uint8_t *rec, uint64_t base, uint32_t type, const char *name,
+                    const struct stream *s, uint16_t flags, uint8_t cunit);
+/* Writes the non-resident attribute type/name of the file whose base record
+ * is rec (in memory, stored by the caller with base_store) from stream s. */
+static int nr_commit(struct ntfs_ro *v, uint8_t *rec, uint64_t base, uint32_t type, const char *name,
+                     const struct stream *s, uint16_t flags, uint8_t cunit)
+{
+    const uint8_t *list; TRY(find_attr(rec,0x20,"",0,false,&list));
+    uint32_t off; int missing=rec_attr(rec,type,name,&off);
+    if (missing && missing!=-NTFS_RO_ENOENT) return missing;
+    if (!list) {
+        int e=missing ? attr_add_extent(v,rec,type,name,s,0,s->count,flags,cunit,0)
+                      : attr_put_extent(v,rec,off,s,0,s->count,flags,cunit);
+        if (e!=ENOSPC_) return e;
+    }
+    return nr_spill(v,rec,base,type,name,s,flags,cunit);
+}
+/* Extension records: the attribute leaves the base, its extents go to fresh
+ * records, durable before the base lists them. */
+static int nr_spill(struct ntfs_ro *v, uint8_t *rec, uint64_t base, uint32_t type, const char *name,
+                    const struct stream *s, uint16_t flags, uint8_t cunit)
+{
+    uint32_t off; int missing=rec_attr(rec,type,name,&off);
+    if (missing && missing!=-NTFS_RO_ENOENT) return missing;
+    if (!missing) TRY(rec_remove_attr(v,rec,off));
+    v->newref_count=0;
+    TRY(ext_write(v,base,type,name,s,flags,cunit));
+    TRY(wflush(v));
+    return list_build(v,rec,base,type,name);
+}
+
+/* ---- volume dirty flag and clock ---- */
+static int volume_flag(struct ntfs_ro *v, bool dirty)
+{
+    TRY(record_read(v,v->volume_ref,v->auxrec,true));
+    uint32_t off; TRY(rec_attr(v->auxrec,0x70,"",&off));
+    uint8_t *a=v->auxrec+off; if (a[8] || u32(a+16)<12) return IO;
+    uint8_t *info=a+u16(a+20); uint16_t flags=u16(info+10);
+    if (dirty) flags|=1; else flags&=(uint16_t)~1u;
+    put16(info+10,flags);
+    /* Review fix 5: a barrier between the two copies, in both directions:
+     * setting, the primary goes first; clearing, the copy goes first. Either
+     * cut leaves $MFT dirty beside a different copy, which chkdsk repairs. */
+    TRY(record_store_ordered(v,3,v->auxrec,!dirty,true));
+    return wflush(v);
+}
+/* Empties $LogFile (every byte 0xFF), as ntfs-3g's ntfs_logfile_reset and
+ * the Linux ntfs/ntfs3 drivers do before their first write: Windows then
+ * finds no restart area, starts a new journal and never replays records
+ * that predate these unjournaled changes. The mount already proved the old
+ * journal clean. A log that is already empty (mkntfs, ntfs-3g, an earlier
+ * CiukiOS mount) was verified to be 0xFF throughout and is left alone. */
+static int log_reset(struct ntfs_ro *v)
+{
+    TRY(record_read(v,2,v->auxrec,false));
+    TRY(build_stream(v,2|(uint64_t)u16(v->auxrec+16)<<48,0x80,"",&v->scratch));
+    if (v->scratch.resident || v->scratch.initialized<v->scratch.size || v->scratch.size<8192) return IO;
+    TRY(stream_read(v,&v->scratch,0,v->block2,4096));
+    bool empty=true; for (uint32_t i=0;i<4096;i++) if (v->block2[i]!=0xff) empty=false;
+    if (empty) return 0;
+    for (uint32_t i=0;i<(size_t)INDEX_MAX;i++) v->block2[i]=0xff;
+    for (uint64_t off=0;off<v->scratch.size;) {
+        size_t take=v->scratch.size-off<(size_t)INDEX_MAX ? (size_t)(v->scratch.size-off) : (size_t)INDEX_MAX;
+        TRY(stream_write(v,&v->scratch,off,v->block2,take)); off+=take;
+    }
+    return wflush(v);
+}
+/* First mutation of a mount: the dirty flag is durable first (any later
+ * crash leaves a volume Windows checks with chkdsk), then the journal is
+ * emptied, then the caller's writes follow. */
+static int ensure_dirty(struct ntfs_ro *v)
+{
+    if (v->dirty_set) return 0;
+    /* Review fixes 2: a failed set (primary written, copy not) is taken back:
+     * the mount found the volume clean. */
+    int e=volume_flag(v,true);
+    if (e) { volume_flag(v,false); return e; }
+    v->dirty_set=true;
+    return log_reset(v);
+}
+
+/* ---- $I30 index engine (B+ tree over INDEX_ROOT + INDEX_ALLOCATION) ---- */
+struct ix { struct ntfs_ro *v; uint64_t ref; uint32_t root, alloc, bmap, unit; bool large; };
+static int ix_refresh(struct ix *x)
+{
+    struct ntfs_ro *v=x->v; uint32_t off;
+    TRY(rec_attr(v->dirrec,0x90,"$I30",&x->root));
+    const uint8_t *a=v->dirrec+x->root; if (a[8] || u32(a+16)<32) return IO;
+    const uint8_t *rv=a+u16(a+20);
+    if (u32(rv)!=0x30 || u32(rv+4)!=1 || u32(rv+8)!=v->index_size) return IO;
+    x->alloc=x->bmap=0;
+    if (!rec_attr(v->dirrec,0xa0,"$I30",&off)) x->alloc=off;
+    if (!rec_attr(v->dirrec,0xb0,"$I30",&off)) x->bmap=off;
+    x->large=(rv[16+12]&1)!=0;
+    /* $INDEX_ALLOCATION in the base is re-read from it; one in extension
+     * records stays as ix_open loaded it (or nr_commit last wrote it). */
+    if (x->alloc) {
+        if (v->dirrec[x->alloc+8]!=1) return IO;
+        TRY(stream_of(v,&v->ix_alloc,v->dirrec+x->alloc));
+    }
+    if (v->ix_alloc.present && (v->ix_alloc.resident || v->ix_alloc.size & (v->index_size-1) ||
+                                v->ix_alloc.initialized!=v->ix_alloc.size)) return IO;
+    if (x->large && !v->ix_alloc.present) return IO;
+    return 0;
+}
+enum { BITS_NONE, BITS_BASE, BITS_NONRES, BITS_EXT };
+/* The $I30 bitmap of the directory, wherever it lives (resident in the base,
+ * non-resident, or resident in an extension record), into v->ixbits. */
+static int ix_bits_load(struct ix *x)
+{
+    struct ntfs_ro *v=x->v; uint32_t off;
+    if (v->ixbits_dirty && v->ixbits_dir==x->ref) return 0;
+    v->ixbits_dir=x->ref; v->ixbits_dirty=false; v->ixbits_len=0; v->ixbits_kind=BITS_NONE;
+    if (!rec_attr(v->dirrec,0xb0,"$I30",&off)) {
+        const uint8_t *a=v->dirrec+off;
+        if (!a[8]) {
+            uint32_t len=u32(a+16); if (len>IXBITS_MAX) return UNSUP;
+            copy(v->ixbits,a+u16(a+20),len); v->ixbits_len=len; v->ixbits_kind=BITS_BASE; return 0;
+        }
+        TRY(stream_of(v,&v->ix_bmp,a));
+    } else {
+        int e=build_stream(v,x->ref,0xb0,"$I30",&v->ix_bmp);
+        if (e==-NTFS_RO_ENOENT) return 0;
+        TRY(e);
+        if (v->ix_bmp.resident) {
+            if (v->ix_bmp.size>IXBITS_MAX) return UNSUP;
+            copy(v->ixbits,v->ix_bmp.value,(size_t)v->ix_bmp.size);
+            v->ixbits_len=(uint32_t)v->ix_bmp.size; v->ixbits_kind=BITS_EXT; return 0;
+        }
+    }
+    if (v->ix_bmp.size>IXBITS_MAX) return UNSUP;
+    TRY(stream_read(v,&v->ix_bmp,0,v->ixbits,(size_t)v->ix_bmp.size));
+    v->ixbits_len=(uint32_t)v->ix_bmp.size; v->ixbits_kind=BITS_NONRES; return 0;
+}
+static int ix_open(struct ntfs_ro *v, struct ix *x, uint64_t dir_ref)
+{
+    zero(x,sizeof(*x)); x->v=v; x->ref=dir_ref;
+    if (v->ixbits_dirty && v->ixbits_dir!=dir_ref) return IO; /* never drop another directory's bits */
+    TRY(record_read(v,dir_ref,v->dirrec,true));
+    if (!(u16(v->dirrec+22)&2)) return -NTFS_RO_ENOTDIR;
+    TRY(rec_writable(v->dirrec));
+    x->unit=v->index_size<v->cluster ? 512 : v->cluster;
+    stream_clear(&v->ix_alloc);
+    const uint8_t *list; uint32_t off; TRY(find_attr(v->dirrec,0x20,"",0,false,&list));
+    if (list && rec_attr(v->dirrec,0xa0,"$I30",&off)) {
+        int e=build_stream(v,dir_ref,0xa0,"$I30",&v->ix_alloc);
+        if (e==-NTFS_RO_ENOENT) stream_clear(&v->ix_alloc); else TRY(e);
+    }
+    TRY(ix_refresh(x));
+    return ix_bits_load(x);
+}
+static uint8_t *ix_root_header(struct ix *x)
+{ uint8_t *a=x->v->dirrec+x->root; return a+u16(a+20)+16; }
+/* Loads a node: root header (in dirrec) or an INDX block (into v->index). */
+static int ix_load(struct ix *x, uint64_t vcn, uint8_t **h, uint32_t *start, uint32_t *end)
+{
+    struct ntfs_ro *v=x->v;
+    if (vcn==ROOT_VCN) {
+        *h=ix_root_header(x);
+        uint32_t bytes=u32(v->dirrec+x->root+16)-16;
+        TRY(index_header(*h,bytes,start,end)); return 0;
+    }
+    if (!v->ix_alloc.present || vcn>UINT64_MAX/x->unit) return IO;
+    uint64_t off=vcn*x->unit; if (off & (v->index_size-1)) return IO;
+    TRY(stream_read(v,&v->ix_alloc,off,v->index,v->index_size));
+    TRY(fixup(v->index,v->index_size,"INDX"));
+    if (u64(v->index+16)!=vcn) return IO;
+    *h=v->index+24; TRY(index_header(*h,v->index_size-24,start,end));
+    if (*start+24 < u16(v->index+4)+u16(v->index+6)*2u) return IO;
+    return 0;
+}
+static int ix_store_block(struct ix *x, uint8_t *block)
+{
+    struct ntfs_ro *v=x->v; uint16_t usn;
+    copy(v->staging,block,v->index_size);
+    TRY(fixup_apply(v->staging,v->index_size,&usn));
+    put16(block+u16(block+4),usn);
+    return stream_write(v,&v->ix_alloc,u64(block+16)*x->unit,v->staging,v->index_size);
+}
+/* Root bookkeeping: allocated_size follows index_length, the attribute
+ * value follows the header (16 + allocated_size). */
+static int ix_root_fit(struct ix *x)
+{
+    struct ntfs_ro *v=x->v; uint8_t *h=ix_root_header(x); uint32_t len=u32(h+4);
+    put32(h+8,len);
+    uint8_t *a=v->dirrec+x->root; uint32_t voff=u16(a+20);
+    TRY(rec_resize_attr(v,v->dirrec,x->root,align8(voff+16+len)));
+    a=v->dirrec+x->root; put32(a+16,16+len);
+    zero(a+voff+16+len,align8(voff+16+len)-voff-16-len);
+    return ix_refresh(x);
+}
+static int ix_root_room(struct ix *x, uint32_t *room)
+{
+    struct ntfs_ro *v=x->v; uint8_t *h=ix_root_header(x);
+    uint32_t used=u32(v->dirrec+24), spare=v->record_size-used;
+    *room=(u32(h+8)-u32(h+4))+(spare>8 ? spare-8 : 0); return 0;
+}
+/* Ordering points of structural index changes (docs/validation/fx-bc-ntfsw.md,
+ * "Crash ordering"). The directory record (root, $I30 bitmap, allocation
+ * runs) is stored behind a flush, so every block it references is durable
+ * first; a node is committed with a flush after it. */
+static int ix_bits_store(struct ntfs_ro *v, uint64_t dir);
+static int ix_commit_root(struct ix *x)
+{
+    struct ntfs_ro *v=x->v;
+    TRY(ix_root_fit(x)); TRY(ix_bits_store(v,x->ref)); TRY(ix_refresh(x)); TRY(wflush(v));
+    TRY(base_store(v,x->ref&REF_MASK,v->dirrec)); v->root_stores++; return wflush(v);
+}
+static int ix_commit(struct ix *x, uint64_t vcn)
+{
+    if (vcn==ROOT_VCN) return ix_commit_root(x);
+    TRY(ix_store_block(x,x->v->index)); return wflush(x->v);
+}
+/* Inserts n bytes at pos of the node loaded by ix_load (*h). The root grows
+ * its attribute; a block must already have room. */
+static int ix_insert_bytes(struct ix *x, uint64_t vcn, uint8_t **h, uint32_t pos, const uint8_t *bytes, uint32_t n)
+{
+    struct ntfs_ro *v=x->v; uint32_t end=u32(*h+4);
+    if (pos>end) return IO;
+    uint32_t allocated=u32(*h+8);
+    if (vcn==ROOT_VCN && end+n>allocated) {
+        uint32_t grow=end+n-allocated;
+        uint8_t *a=v->dirrec+x->root; uint32_t voff=u16(a+20), vl=u32(a+16);
+        TRY(rec_resize_attr(v,v->dirrec,x->root,align8(voff+vl+grow)));
+        a=v->dirrec+x->root; put32(a+16,vl+grow);
+        TRY(ix_refresh(x)); *h=ix_root_header(x); put32(*h+8,allocated+grow);
+    } else if (end+n>allocated) return IO;
+    uint8_t *p=*h;
+    for (uint32_t i=end;i>pos;i--) p[i-1+n]=p[i-1];
+    copy(p+pos,bytes,n); put32(p+4,end+n); return 0;
+}
+static int ix_collate(struct ntfs_ro *v, const uint16_t *a, uint32_t an, const uint8_t *b, uint32_t bn)
+{
+    uint32_t n=an<bn ? an : bn;
+    for (uint32_t i=0;i<n;i++) {
+        uint16_t x=upc(v,a[i]), y=upc(v,u16(b+i*2));
+        if (x!=y) return x<y ? -1 : 1;
+    }
+    return an<bn ? -1 : an>bn ? 1 : 0;
+}
+static int ix_entry_check(const uint8_t *h, uint32_t pos, uint32_t end, uint32_t *len, uint32_t *flags)
+{
+    if (!range(pos,16,end)) return IO;
+    const uint8_t *e=h+pos; *len=u16(e+8); *flags=u16(e+12); uint32_t key=u16(e+10);
+    uint32_t vcn=(*flags&1) ? 8u : 0u;
+    if (*len<16 || *len&7 || !range(pos,*len,end) || *flags&~3u || *len<16+vcn || key>*len-16-vcn) return IO;
+    if (!(*flags&2) && (key<66 || 66+2u*e[16+64]!=key)) return IO;
+    return 0;
+}
+/* Descends to the node holding name or its insertion point. path[0..depth]
+ * are (vcn,pos); the node at depth stays loaded. */
+static int ix_find(struct ix *x, const uint16_t *name, uint32_t units, bool *found)
+{
+    struct ntfs_ro *v=x->v; uint64_t vcn=ROOT_VCN; v->depth=0; *found=false;
+    for (;;) {
+        uint8_t *h; uint32_t start,end; TRY(ix_load(x,vcn,&h,&start,&end));
+        uint32_t pos=start; bool descend=false;
+        for (uint32_t i=0;i<ENTRY_MAX;i++) {
+            uint32_t len,flags; TRY(ix_entry_check(h,pos,end,&len,&flags));
+            const uint8_t *e=h+pos;
+            int c=(flags&2) ? -1 : ix_collate(v,name,units,e+16+66,e[16+64]);
+            if (c==0) { v->path[v->depth]=(struct ixpos){vcn,pos}; *found=true; return 0; }
+            if (c<0) {
+                v->path[v->depth]=(struct ixpos){vcn,pos};
+                if (flags&1) { vcn=u64(e+len-8); descend=true; }
+                break;
+            }
+            pos+=len;
+        }
+        if (!descend) return 0;
+        if (++v->depth>=DEPTH_MAX) return UNSUP;
+    }
+}
+/* Allocates an INDX block: a free $I30 bitmap bit, else the allocation grows. */
+static int ix_block_alloc(struct ix *x, uint64_t *vcn)
+{
+    struct ntfs_ro *v=x->v;
+    uint64_t total=v->ix_alloc.present ? v->ix_alloc.size/v->index_size : 0;
+    if (total>v->ixbits_len*8ull) return IO;
+    for (uint64_t i=0;i<total;i++) if (!(v->ixbits[i>>3]&(1u<<(i&7)))) {
+        v->ixbits[i>>3]|=(uint8_t)(1u<<(i&7)); v->ixbits_dirty=true;
+        *vcn=i*(v->index_size/x->unit); return 0;
+    }
+    if (total==v->ixbits_len*8ull) {
+        if (v->ixbits_len+8>IXBITS_MAX) return UNSUP;
+        zero(v->ixbits+v->ixbits_len,8); v->ixbits_len+=8; v->ixbits_dirty=true;
+    }
+    uint64_t clusters=v->index_size>v->cluster ? v->index_size/v->cluster : 1;
+    uint64_t old_cov=v->ix_alloc.coverage;
+    if (!v->ix_alloc.present) { stream_clear(&v->ix_alloc); v->ix_alloc.present=1; }
+    TRY(alloc_clusters(v,&v->ix_alloc,clusters,false));
+    v->ix_alloc.size=v->ix_alloc.initialized=v->ix_alloc.allocated;
+    int e=nr_commit(v,v->dirrec,x->ref,0xa0,"$I30",&v->ix_alloc,0,0);
+    if (e) { free_clusters(v,&v->ix_alloc,old_cov); return e; }
+    TRY(ix_refresh(x));
+    v->ixbits[total>>3]|=(uint8_t)(1u<<(total&7)); v->ixbits_dirty=true;
+    *vcn=total*(v->index_size/x->unit); return 0;
+}
+/* Writes the edited $I30 bitmap back. A resident bitmap that no longer fits
+ * its record becomes non-resident (one cluster, grown in place later), as
+ * Windows does; a bitmap resident in an extension record moves the same way. */
+static int ix_bits_store(struct ntfs_ro *v, uint64_t dir)
+{
+    if (!v->ixbits_dirty || v->ixbits_dir!=dir) return 0;
+    uint32_t len=v->ixbits_len, off; int e;
+    if (v->ixbits_kind==BITS_BASE) {
+        TRY(rec_attr(v->dirrec,0xb0,"$I30",&off));
+        e=attr_set_value(v,v->dirrec,off,v->ixbits,len);
+        if (e!=ENOSPC_) { if (!e) v->ixbits_dirty=false; return e; }
+    }
+    if (v->ixbits_kind==BITS_NONE) {
+        e=attr_add_resident(v,v->dirrec,0xb0,"$I30",v->ixbits,len,0,0);
+        if (!e) { v->ixbits_kind=BITS_BASE; v->ixbits_dirty=false; return list_touch(v,v->dirrec,dir); }
+        if (e!=ENOSPC_) return e;
+    }
+    if (v->ixbits_kind!=BITS_NONRES) {
+        stream_clear(&v->ix_bmp); v->ix_bmp.present=1;
+        TRY(alloc_clusters(v,&v->ix_bmp,(len+v->cluster-1) >> v->cluster_shift,false));
+        TRY(stream_write(v,&v->ix_bmp,0,v->ixbits,len));
+        if (v->ix_bmp.allocated>len) TRY(stream_zero(v,&v->ix_bmp,len,v->ix_bmp.allocated-len));
+        v->ix_bmp.size=v->ix_bmp.initialized=len;
+        TRY(wflush(v));
+        if (v->ixbits_kind==BITS_BASE) { TRY(rec_attr(v->dirrec,0xb0,"$I30",&off)); TRY(rec_remove_attr(v,v->dirrec,off)); }
+        v->ixbits_kind=BITS_NONRES;
+        TRY(nr_commit(v,v->dirrec,dir,0xb0,"$I30",&v->ix_bmp,0,0));
+        v->ixbits_dirty=false; return 0;
+    }
+    uint64_t old_cov=v->ix_bmp.coverage;
+    if (len>v->ix_bmp.allocated) {
+        TRY(alloc_clusters(v,&v->ix_bmp,(len-v->ix_bmp.allocated+v->cluster-1) >> v->cluster_shift,false));
+        e=stream_zero(v,&v->ix_bmp,old_cov << v->cluster_shift,v->ix_bmp.allocated-(old_cov << v->cluster_shift));
+        if (e) { free_clusters(v,&v->ix_bmp,old_cov); return e; }
+    }
+    TRY(stream_write(v,&v->ix_bmp,0,v->ixbits,len));
+    if (len!=v->ix_bmp.size || v->ix_bmp.coverage!=old_cov) {
+        v->ix_bmp.size=v->ix_bmp.initialized=len;
+        TRY(wflush(v));
+        TRY(nr_commit(v,v->dirrec,dir,0xb0,"$I30",&v->ix_bmp,0,0));
+    }
+    v->ixbits_dirty=false; return 0;
+}
+static void ix_block_init(struct ix *x, uint8_t *block, uint64_t vcn, bool node)
+{
+    struct ntfs_ro *v=x->v; uint32_t usa_count=v->index_size/512+1, entries=align8(40+usa_count*2)-24;
+    zero(block,v->index_size);
+    copy(block,"INDX",4); put16(block+4,40); put16(block+6,(uint16_t)usa_count); put64(block+8,0); put64(block+16,vcn);
+    put32(block+24,entries); put32(block+28,entries); put32(block+32,v->index_size-24); block[36]=node ? 1 : 0;
+    put16(block+40,1);
+}
+/* Moves every root entry to a new block; the root becomes END->block. */
+static int ix_reparent_do(struct ix *x)
+{
+    /* Root entries move to a new block. The root shrinks to END first, so
+     * a full record has room for $INDEX_ALLOCATION and $BITMAP (ntfs-3g
+     * ntfs_ir_reparent moves the entries out before growing the index). */
+    struct ntfs_ro *v=x->v;
+    uint8_t *h=ix_root_header(x); uint32_t start,end; TRY(index_header(h,u32(v->dirrec+x->root+16)-16,&start,&end));
+    bool node=(h[12]&1)!=0; uint32_t n=end-start;
+    uint32_t bstart=align8(40+(v->index_size/512+1)*2)-24;
+    if (n>(size_t)REC_MAX || bstart+n>v->index_size-24) return IO;
+    copy(v->rootsave,h+start,n);
+    /* The END entry with its subnode pointer (24 bytes) can be larger than
+     * an empty root's END (16): grow the attribute before writing it. */
+    if (start+24>u32(h+8)) {
+        uint32_t grow=start+24-u32(h+8);
+        uint8_t *a=v->dirrec+x->root; uint32_t voff=u16(a+20), vl=u32(a+16);
+        TRY(rec_resize_attr(v,v->dirrec,x->root,align8(voff+vl+grow)));
+        a=v->dirrec+x->root; put32(a+16,vl+grow);
+        h=ix_root_header(x); put32(h+8,start+24);
+    }
+    /* LARGE_INDEX is set once $INDEX_ALLOCATION exists (ix_refresh checks it). */
+    uint8_t *e=h+start; zero(e,24); put16(e+8,24); put16(e+12,3); put32(h+4,start+24); h[12]=v->ix_alloc.present ? 1 : 0;
+    TRY(ix_root_fit(x));
+    /* A first block: ix_block_alloc creates $INDEX_ALLOCATION (nr_commit)
+     * and the bitmap (written by ix_bits_store at the commit). */
+    uint64_t vcn; TRY(ix_block_alloc(x,&vcn));
+    ix_block_init(x,v->block2,vcn,node);
+    if (u32(v->block2+24)!=bstart) return IO;
+    copy(v->block2+24+bstart,v->rootsave,n); put32(v->block2+28,bstart+n);
+    TRY(ix_store_block(x,v->block2));
+    h=ix_root_header(x); put64(h+start+16,vcn); h[12]=1;
+    return ix_commit_root(x);
+}
+/* Review fixes 2: a split whose parent or left block could not be stored
+ * is taken back (the old block still holds every key): the parent loses
+ * the promoted entry and points to the old block again, the new block's
+ * bit is cleared. Its clusters stay in $INDEX_ALLOCATION (free blocks). */
+static int ix_unsplit(struct ix *x, uint64_t pvcn, uint32_t ppos, uint32_t plen, uint32_t qlen, uint64_t vcn,
+                      uint64_t new_vcn, bool parent)
+{
+    struct ntfs_ro *v=x->v; uint8_t *h; uint32_t s,e;
+    TRY(record_read(v,x->ref,v->dirrec,true)); TRY(ix_refresh(x));
+    if (parent) {
+        TRY(ix_load(x,pvcn,&h,&s,&e));
+        if (ppos+plen+qlen>e || u64(h+ppos+plen+qlen-8)!=new_vcn) return IO;
+        copy(h+ppos,h+ppos+plen,e-ppos-plen); zero(h+e-plen,plen); put32(h+4,e-plen);
+        put64(h+ppos+qlen-8,vcn);
+        TRY(ix_commit(x,pvcn));
+    }
+    uint64_t bit=new_vcn/(v->index_size/x->unit);
+    if (bit>=v->ixbits_len*8ull) return IO;
+    v->ixbits[bit>>3]&=(uint8_t)~(1u<<(bit&7)); v->ixbits_dirty=true;
+    return ix_commit_root(x);
+}
+/* Splits the block at path[depth], promoting its median into the parent,
+ * which has room by construction (ix_prepare). Crash order: the new right
+ * block, then the directory record that allocates it, then the parent that
+ * points to it, and only then the truncated left block. A crash in between
+ * leaves duplicate keys (every name still found by a lookup, chkdsk rebuilds
+ * the index), never a lost name. */
+static int ix_split_do(struct ix *x, uint32_t depth)
+{
+    struct ntfs_ro *v=x->v; if (!depth) return IO;
+    uint64_t vcn=v->path[depth].vcn;
+    uint8_t *h; uint32_t start,end; TRY(ix_load(x,vcn,&h,&start,&end));
+    bool node=(h[12]&1)!=0;
+    uint32_t count=0, pos=start, offs[2]={0,0};
+    for (;;) { uint32_t len,flags; TRY(ix_entry_check(h,pos,end,&len,&flags)); if (flags&2) break; count++; pos+=len; }
+    if (count<2) return UNSUP;
+    uint32_t median=count/2, idx=0; pos=start;
+    for (;;) { uint32_t len,flags; TRY(ix_entry_check(h,pos,end,&len,&flags)); if (idx==median) { offs[0]=pos; offs[1]=pos+len; break; } idx++; pos+=len; }
+    const uint8_t *m=h+offs[0]; uint32_t mlen=u16(m+8), mkey=u16(m+10);
+    uint64_t mchild=node ? u64(m+mlen-8) : 0;
+    /* Promoted entry: the median key, pointing to the left (old) block. */
+    uint32_t plen=align8(16+mkey)+8;
+    if (plen>sizeof(v->promote)) return IO;
+    zero(v->promote,plen); copy(v->promote,m,16+mkey); put16(v->promote+8,(uint16_t)plen); put16(v->promote+12,1); put64(v->promote+plen-8,vcn);
+    /* Left block: entries before the median, then END keeping the median's
+     * child. Kept aside: v->index is reused for the parent. */
+    copy(v->left,v->index,v->index_size);
+    uint8_t *lh=v->left+24, *e=lh+offs[0]; uint32_t elen=node ? 24u : 16u;
+    zero(e,elen); put16(e+8,(uint16_t)elen); put16(e+12,(uint16_t)(node ? 3 : 2)); if (node) put64(e+16,mchild);
+    put32(lh+4,offs[0]+elen); zero(lh+offs[0]+elen,(v->index_size-24)-(offs[0]+elen));
+    uint64_t new_vcn; TRY(ix_block_alloc(x,&new_vcn));
+    /* Right block: entries after the median through END (v->index intact). */
+    ix_block_init(x,v->block2,new_vcn,node);
+    uint32_t bstart=u32(v->block2+24), tail=end-offs[1];
+    if (bstart+tail>v->index_size-24) return IO;
+    copy(v->block2+24+bstart,h+offs[1],tail); put32(v->block2+28,bstart+tail);
+    TRY(ix_store_block(x,v->block2));
+    TRY(ix_commit_root(x));
+    /* Parent: the promoted entry goes before the pointer to the old block,
+     * and that pointer moves to the new block. */
+    uint64_t pvcn=v->path[depth-1].vcn; uint32_t ppos=v->path[depth-1].pos;
+    uint8_t *ph; uint32_t pstart,pend; TRY(ix_load(x,pvcn,&ph,&pstart,&pend));
+    uint32_t qlen,qflags; TRY(ix_entry_check(ph,ppos,pend,&qlen,&qflags));
+    if (!(qflags&1) || u64(ph+ppos+qlen-8)!=vcn) return IO;
+    TRY(ix_insert_bytes(x,pvcn,&ph,ppos,v->promote,plen));
+    put64(ph+ppos+plen+qlen-8,new_vcn);
+    int r=ix_commit(x,pvcn);
+    bool parent=!r;
+    if (!r) r=ix_store_block(x,v->left);
+    if (r) ix_unsplit(x,pvcn,ppos,plen,qlen,vcn,new_vcn,parent);
+    return r;
+}
+/* Review fixes 2: a split or reparent that fails before the directory
+ * record that maps its new block is stored frees the block's clusters
+ * (nothing on disk references them). */
+static int ix_grow(struct ix *x, uint32_t depth)
+{
+    struct ntfs_ro *v=x->v; uint64_t cov=v->ix_alloc.present ? v->ix_alloc.coverage : 0; uint32_t stores=v->root_stores;
+    int e=depth ? ix_split_do(x,depth) : ix_reparent_do(x);
+    if (e && v->root_stores==stores) {
+        if (v->ix_alloc.present && v->ix_alloc.coverage>cov) free_clusters(v,&v->ix_alloc,cov);
+        v->ixbits_dirty=false;
+    }
+    return e;
+}
+/* Makes room for `need` bytes in the node at the end of name's search path.
+ * Bottom-up, the chain of nodes that would overflow is found (a full node
+ * splits and promotes at most ENTRY_MAX_BYTES into its parent); its topmost
+ * member is split first (the root by moving its entries into a new block,
+ * which grows the tree by one level), then the path is searched again.
+ * Every round either finishes or splits, so the loop terminates. */
+static int ix_prepare(struct ix *x, const uint16_t *name, uint32_t units, uint32_t need)
+{
+    struct ntfs_ro *v=x->v;
+    for (uint32_t attempt=0;attempt<4*DEPTH_MAX;attempt++) {
+        bool found; TRY(ix_find(x,name,units,&found));
+        uint32_t depth=v->depth, top=UINT32_MAX, want=need;
+        for (uint32_t d=depth+1;d>0;d--) {
+            uint64_t vcn=v->path[d-1].vcn; uint32_t room;
+            if (vcn==ROOT_VCN) TRY(ix_root_room(x,&room));
+            else { uint8_t *h; uint32_t s,e; TRY(ix_load(x,vcn,&h,&s,&e)); room=u32(h+8)-u32(h+4); }
+            if (room>=want) break;
+            top=d-1; want=ENTRY_MAX_BYTES;
+        }
+        if (top==UINT32_MAX) return 0;
+        TRY(ix_grow(x,top));
+    }
+    return UNSUP;
+}
+/* Inserts a complete leaf entry; EEXIST if the name is present. */
+static int ix_add(struct ix *x, const uint8_t *entry)
+{
+    struct ntfs_ro *v=x->v; const uint8_t *fn=entry+16; uint16_t name[255]; uint32_t units=fn[64];
+    for (uint32_t i=0;i<units;i++) name[i]=u16(fn+66+i*2);
+    uint32_t elen=u16(entry+8);
+    bool found; TRY(ix_find(x,name,units,&found)); if (found) return EEXIST_;
+    TRY(ix_prepare(x,name,units,elen));
+    TRY(ix_find(x,name,units,&found)); if (found) return IO;
+    uint64_t vcn=v->path[v->depth].vcn; uint32_t pos=v->path[v->depth].pos;
+    uint8_t *h; uint32_t start,end; TRY(ix_load(x,vcn,&h,&start,&end));
+    TRY(ix_insert_bytes(x,vcn,&h,pos,entry,elen));
+    if (vcn==ROOT_VCN) return ix_root_fit(x);
+    return ix_store_block(x,v->index);
+}
+static int ix_delete_at(struct ix *x, uint64_t vcn, uint32_t pos, bool *empty)
+{
+    struct ntfs_ro *v=x->v; uint8_t *h; uint32_t start,end; TRY(ix_load(x,vcn,&h,&start,&end));
+    uint32_t len,flags; TRY(ix_entry_check(h,pos,end,&len,&flags)); if (flags&2) return IO;
+    copy(h+pos,h+pos+len,end-pos-len); zero(h+end-len,len); put32(h+4,end-len);
+    *empty=(end-len)==start+16 || (end-len)==start+24;
+    if (vcn==ROOT_VCN) return ix_root_fit(x);
+    return ix_store_block(x,v->index);
+}
+/* Moves the key of entry kpos of node pvcn down to a leaf: the leftmost
+ * leaf under the following entry (right=false; the key's own child is the
+ * emptied leaf), or the rightmost leaf under the key's own child (right=true;
+ * the END entry after it points to the emptied leaf and takes over the key's
+ * child). The leaf copy is durable before the parent changes, so a crash
+ * leaves the key twice, never missing. Without room in that leaf the parent
+ * changes first and the key is re-added through ix_add (ntfs-3g order). */
+static int ix_move_down(struct ix *x, uint64_t pvcn, uint32_t kpos, bool right)
+{
+    struct ntfs_ro *v=x->v; uint8_t *h; uint32_t start,end,klen,kflags;
+    TRY(ix_load(x,pvcn,&h,&start,&end));
+    TRY(ix_entry_check(h,kpos,end,&klen,&kflags)); if ((kflags&3)!=1) return IO;
+    uint32_t key=u16(h+kpos+10), elen=align8(16+key);
+    zero(v->sd2,elen); copy(v->sd2,h+kpos,16+key); put16(v->sd2+8,(uint16_t)elen); put16(v->sd2+12,0);
+    uint32_t nlen,nflags; TRY(ix_entry_check(h,kpos+klen,end,&nlen,&nflags)); if (!(nflags&1)) return IO;
+    uint64_t kchild=u64(h+kpos+klen-8), c=right ? kchild : u64(h+kpos+klen+nlen-8);
+    bool moved=false;
+    for (uint32_t d=0;d<DEPTH_MAX;d++) {
+        uint8_t *th; uint32_t ts,te; TRY(ix_load(x,c,&th,&ts,&te));
+        uint32_t pos=ts, len,flags;
+        if (right) for (;;) { TRY(ix_entry_check(th,pos,te,&len,&flags)); if (flags&2) break; pos+=len; }
+        else TRY(ix_entry_check(th,pos,te,&len,&flags));
+        if (flags&1) { c=u64(th+pos+len-8); continue; }
+        if (u32(th+8)-u32(th+4)>=elen) {
+            TRY(ix_insert_bytes(x,c,&th,pos,v->sd2,elen));
+            TRY(ix_commit(x,c)); moved=true;
+        }
+        break;
+    }
+    TRY(ix_load(x,pvcn,&h,&start,&end));
+    if (right) put64(h+kpos+klen+nlen-8,kchild);
+    copy(h+kpos,h+kpos+klen,end-kpos-klen); zero(h+end-klen,klen); put32(h+4,end-klen);
+    TRY(ix_commit(x,pvcn));
+    return moved ? 0 : ix_add(x,v->sd2);
+}
+/* The block at path[depth] holds only END: unlink it from its parent, then
+ * free it (its $I30 bitmap bit is cleared after the parent no longer points
+ * to it; the directory record that carries the bit is stored after). */
+static int ix_rm_leaf(struct ix *x, uint32_t depth)
+{
+    struct ntfs_ro *v=x->v; if (!depth) return 0;
+    uint64_t vcn=v->path[depth].vcn, pvcn=v->path[depth-1].vcn; uint32_t ppos=v->path[depth-1].pos;
+    uint64_t bit=vcn/(v->index_size/x->unit);
+    uint8_t *h; uint32_t start,end; TRY(ix_load(x,pvcn,&h,&start,&end));
+    uint32_t qlen,qflags; TRY(ix_entry_check(h,ppos,end,&qlen,&qflags));
+    if (!(qflags&1) || u64(h+ppos+qlen-8)!=vcn) return IO;
+    bool parent_emptied=false;
+    if (!(qflags&2)) TRY(ix_move_down(x,pvcn,ppos,false));
+    else if (ppos>start) {
+        uint32_t prev=start, plen,pflags;
+        for (;;) { TRY(ix_entry_check(h,prev,end,&plen,&pflags)); if (prev+plen==ppos) break; prev+=plen; }
+        TRY(ix_move_down(x,pvcn,prev,true));
+    } else {
+        /* Only END remains: the parent becomes an empty leaf. */
+        put16(h+ppos+8,16); put16(h+ppos+12,2); zero(h+ppos+16,8); put32(h+4,ppos+16); h[12]=0;
+        TRY(ix_commit(x,pvcn)); parent_emptied=pvcn!=ROOT_VCN;
+    }
+    if (bit>=v->ixbits_len*8ull) return IO;
+    v->ixbits[bit>>3]&=(uint8_t)~(1u<<(bit&7)); v->ixbits_dirty=true;
+    return parent_emptied ? ix_rm_leaf(x,depth-1) : 0;
+}
+static int ix_remove(struct ix *x, const uint16_t *name, uint32_t units)
+{
+    struct ntfs_ro *v=x->v; bool found;
+    TRY(ix_find(x,name,units,&found)); if (!found) return -NTFS_RO_ENOENT;
+    {
+        /* An internal entry is replaced by its successor, which may be longer. */
+        uint8_t *h; uint32_t start,end,len,flags; TRY(ix_load(x,v->path[v->depth].vcn,&h,&start,&end));
+        TRY(ix_entry_check(h,v->path[v->depth].pos,end,&len,&flags));
+        if (flags&1) TRY(ix_prepare(x,name,units,ENTRY_MAX_BYTES));
+    }
+    TRY(ix_find(x,name,units,&found)); if (!found) return IO;
+    uint32_t depth=v->depth; uint64_t vcn=v->path[depth].vcn; uint32_t pos=v->path[depth].pos;
+    uint8_t *h; uint32_t start,end; TRY(ix_load(x,vcn,&h,&start,&end));
+    uint32_t len,flags; TRY(ix_entry_check(h,pos,end,&len,&flags));
+    if (!(flags&1)) {
+        bool empty; TRY(ix_delete_at(x,vcn,pos,&empty));
+        return empty && vcn!=ROOT_VCN ? ix_rm_leaf(x,depth) : 0;
+    }
+    /* Internal entry: its successor (leftmost leaf entry of the following
+     * entry's subtree) replaces it first, then leaves its leaf; a crash in
+     * between leaves the successor twice, never missing. */
+    uint64_t child=u64(h+pos+len-8); uint32_t npos=pos+len;
+    uint32_t nlen,nflags; TRY(ix_entry_check(h,npos,end,&nlen,&nflags));
+    uint64_t c=u64(h+npos+nlen-8); uint32_t d=depth; v->path[d].pos=npos;
+    for (;;) {
+        if (++d>=DEPTH_MAX) return UNSUP;
+        uint8_t *lh; uint32_t ls,le; TRY(ix_load(x,c,&lh,&ls,&le));
+        uint32_t fl,ff; TRY(ix_entry_check(lh,ls,le,&fl,&ff));
+        v->path[d]=(struct ixpos){c,ls};
+        if ((ff&3)==2) return IO; /* an empty leaf; END with a subnode descends */
+        if (ff&1) { c=u64(lh+ls+fl-8); continue; }
+        uint32_t key=u16(lh+ls+10), slen=align8(16+key)+8;
+        zero(v->sd2,slen); copy(v->sd2,lh+ls,16+key); put16(v->sd2+8,(uint16_t)slen); put16(v->sd2+12,1); put64(v->sd2+slen-8,child);
+        TRY(ix_load(x,vcn,&h,&start,&end));
+        TRY(ix_entry_check(h,pos,end,&len,&flags));
+        if (len>sizeof(v->promote)) return IO;
+        copy(v->promote,h+pos,len); /* review fixes 2: the key, until its successor left the leaf */
+        copy(h+pos,h+pos+len,end-pos-len); zero(h+end-len,len); put32(h+4,end-len);
+        TRY(ix_insert_bytes(x,vcn,&h,pos,v->sd2,slen));
+        v->path[depth].pos=pos+slen; /* the successor's subtree pointer moved */
+        TRY(ix_commit(x,vcn));
+        bool empty; int e=ix_delete_at(x,c,ls,&empty);
+        if (e) {
+            /* The leaf still holds the successor: the key goes back in place
+             * of its copy (same node, room prepared), nothing duplicated. */
+            if (!ix_load(x,vcn,&h,&start,&end) && !ix_entry_check(h,pos,end,&len,&flags) && len==slen) {
+                copy(h+pos,h+pos+len,end-pos-len); zero(h+end-len,len); put32(h+4,end-len);
+                if (!ix_insert_bytes(x,vcn,&h,pos,v->promote,u16(v->promote+8))) ix_commit(x,vcn);
+            }
+            return e;
+        }
+        return empty ? ix_rm_leaf(x,d) : 0;
+    }
+}
+/* Copies the FILE_NAME duplicate (times, sizes, flags) into the index entry. */
+static int ix_update(struct ix *x, const uint8_t *fn)
+{
+    struct ntfs_ro *v=x->v; uint16_t name[255]; uint32_t units=fn[64];
+    for (uint32_t i=0;i<units;i++) name[i]=u16(fn+66+i*2);
+    bool found; TRY(ix_find(x,name,units,&found)); if (!found) return -NTFS_RO_ENOENT;
+    uint64_t vcn=v->path[v->depth].vcn; uint32_t pos=v->path[v->depth].pos;
+    uint8_t *h; uint32_t start,end; TRY(ix_load(x,vcn,&h,&start,&end));
+    copy(h+pos+16+8,fn+8,52);
+    if (vcn==ROOT_VCN) return 0;
+    return ix_store_block(x,v->index);
+}
+static int count_emit(void *o, const struct ntfs_ro_entry *e) { (void)e; (*(uint32_t *)o)++; return 0; }
+/* The read walker validates the whole tree and emits every name. */
+static int ix_empty(struct ntfs_ro *v, uint64_t ref, bool *empty)
+{ uint32_t n=0; TRY(directory_walk(v,ref,count_emit,&n)); *empty=!n; return 0; }
+
+/* ---- names and security descriptors ---- */
+static uint32_t filename_build(uint8_t *fn, uint64_t parent, uint64_t t, uint64_t alloc, uint64_t size,
+                               uint32_t flags, const uint16_t *name, uint32_t units, uint8_t ns)
+{
+    zero(fn,66+units*2); put64(fn,parent);
+    put64(fn+8,t); put64(fn+16,t); put64(fn+24,t); put64(fn+32,t);
+    put64(fn+40,alloc); put64(fn+48,size); put32(fn+56,flags); put32(fn+60,0);
+    fn[64]=(uint8_t)units; fn[65]=ns;
+    for (uint32_t i=0;i<units;i++) put16(fn+66+i*2,name[i]);
+    return 66+units*2;
+}
+static uint32_t entry_build(uint8_t *e, uint64_t ref, const uint8_t *fn, uint32_t fnlen)
+{
+    uint32_t len=align8(16+fnlen); zero(e,len);
+    put64(e,ref); put16(e+8,(uint16_t)len); put16(e+10,(uint16_t)fnlen); copy(e+16,fn,fnlen);
+    return len;
+}
+static bool dos_char(uint16_t c)
+{
+    if (c>=0x80 || c<=' ' || c==127) return false;
+    const char *bad="\"*+,/:;<=>?[\\]|.";
+    for (;*bad;bad++) if (c==(uint8_t)*bad) return false;
+    return true;
+}
+/* A long name whose upper-cased form is a valid DOS 8.3 name is stored once
+ * as WIN32_AND_DOS (3), keeping its case (ntfs-3g dir.c set_dos_name: the
+ * names "collapse" when their upper-cased characters are equal). Any other
+ * name is WIN32 (1) and gets a generated DOS (2) alias (short_generate). */
+static uint8_t name_space(const uint16_t *name, uint32_t units)
+{
+    uint32_t base=0, ext=0; bool dot=false;
+    for (uint32_t i=0;i<units;i++) {
+        uint16_t c=name[i];
+        if (c=='.') { if (dot || !base) return 1; dot=true; continue; }
+        if (!dos_char(c)) return 1;
+        if (dot) { if (++ext>3) return 1; } else if (++base>8) return 1;
+    }
+    return (base && (!dot || ext)) ? 3 : 1;
+}
+/* ---- generated 8.3 aliases (Windows XP default: on) ----
+ * RtlGenerate8dot3Name as Windows NT/XP runs it for NTFS (the ReactOS
+ * implementation, sdk/lib/rtl/dos8dot3.c, reproduces Windows' output; Wine
+ * only stubs it). Extended characters are not allowed (the NTFS default of
+ * NtfsAllowExtendedCharacterIn8dot3Name), so only characters 21h-7Eh other
+ * than '.' are kept; RtlpShortIllegals ones become '_', a-z upper case.
+ * Base: the first 6 kept characters before the last '.'; extension: '.' and
+ * up to 3 kept characters after it. A base of 2 characters or fewer gets the
+ * 4 hex digits of the long name's checksum at once; otherwise candidates are
+ * ~1..~4, then base[2..5] becomes the checksum (least significant digit
+ * first, as Windows writes it) and the index restarts at ~1. The first
+ * candidate no name of the directory collates with (the $I30 index,
+ * $UpCase) wins. Vectors from the ReactOS code: tests/host/test_ntfs_rw.py. */
+static const uint32_t short_illegal[4]={0xFFFFFFFFu,0xFC009C04u,0x38000000u,0x10000000u};
+static bool short_kept(uint16_t c) { return c>' ' && c!='.' && c<127; }
+static uint16_t short_map(uint16_t c)
+{
+    if (c<128 && (short_illegal[c/32]>>(c%32)&1u)) return '_';
+    return c>='a' && c<='z' ? (uint16_t)(c-32) : c;
+}
+/* RtlpGetCheckSum: 16-bit arithmetic over the UTF-16 units of the long name. */
+static uint16_t short_checksum(const uint16_t *name, uint32_t units)
+{
+    if (!units) return 0;
+    if (units==1) return name[0];
+    uint16_t hash=(uint16_t)((name[0]<<8)+name[1]);
+    if (units==2) return hash;
+    uint16_t saved=hash;
+    for (uint32_t done=2;done<units;done+=2) {
+        hash=(uint16_t)((hash<<7)+name[done]);
+        hash=(uint16_t)((saved>>1)+(hash<<8));
+        if (done+1<units) hash=(uint16_t)(hash+name[done+1]);
+        saved=hash;
+    }
+    return hash;
+}
+static void short_hex(uint16_t *out, uint16_t sum)
+{
+    for (uint32_t k=0;k<4;k++) { uint32_t d=sum&15u; out[k]=(uint16_t)(d>9 ? 'A'+d-10 : '0'+d); sum>>=4; }
+}
+static int ix_find(struct ix *x, const uint16_t *name, uint32_t units, bool *found);
+static int short_generate(struct ix *x, const uint16_t *name, uint32_t units, uint16_t out[12], uint32_t *out_units)
+{
+    uint16_t base[8], ext[4]; uint32_t nb=0, ne=0, dot=units;
+    for (uint32_t i=0;i<units;i++) if (name[i]=='.') dot=i;
+    for (uint32_t i=0;i<dot && nb<6;i++) if (short_kept(name[i])) base[nb++]=short_map(name[i]);
+    if (dot<units) {
+        ext[ne++]='.';
+        for (uint32_t i=dot;i<units && ne<4;i++) if (short_kept(name[i])) ext[ne++]=short_map(name[i]);
+        if (ne==1) ne=0; /* a bare '.' would make an invalid DOS name */
+    }
+    bool inserted=false;
+    if (nb<=2) { short_hex(base+nb,short_checksum(name,units)); nb+=4; inserted=true; }
+    for (uint32_t index=1;;index++) {
+        if (index>4 && !inserted) { short_hex(base+2,short_checksum(name,units)); nb=6; inserted=true; index=1; }
+        char digits[8]; uint32_t nd=0;
+        for (uint32_t i=index;i;i/=10) digits[nd++]=(char)('0'+i%10);
+        if (nb+1+nd>8) return EEXIST_; /* no 8.3 base left: Windows fails the create the same way */
+        uint32_t n=0;
+        for (uint32_t k=0;k<nb;k++) out[n++]=base[k];
+        out[n++]='~'; while (nd) out[n++]=(uint16_t)digits[--nd];
+        for (uint32_t k=0;k<ne;k++) out[n++]=ext[k];
+        bool found; TRY(ix_find(x,out,n,&found));
+        if (!found) { *out_units=n; return 0; }
+    }
+}
+static uint32_t sd_hash(const uint8_t *p, uint32_t len)
+{
+    uint32_t h=0;
+    for (uint32_t i=0;i+4<=len;i+=4) h=u32(p+i)+((h<<3)|(h>>29));
+    return h;
+}
+static bool sid_ok(const uint8_t *p, uint32_t off, uint32_t len, uint32_t *size)
+{
+    if (!range(off,8,len)) return false;
+    uint32_t n=p[off+1]; if (p[off]!=1 || n>15 || !range(off,8+4*n,len)) return false;
+    *size=8+4*n; return true;
+}
+static bool sid_is(const uint8_t *s, uint32_t size, uint8_t authority, uint32_t sub)
+{ return size==12 && s[7]==authority && !s[2] && !s[3] && !s[4] && !s[5] && !s[6] && u32(s+8)==sub; }
+static uint32_t map_generic(uint32_t m)
+{
+    uint32_t r=m&0x0fffffffu;
+    if (m&0x80000000u) r|=0x120089u;
+    if (m&0x40000000u) r|=0x120116u;
+    if (m&0x20000000u) r|=0x1200a0u;
+    if (m&0x10000000u) r|=0x1f01ffu;
+    return r;
+}
+static int ace_emit(uint8_t *out, uint32_t cap, uint32_t *used, uint8_t type, uint8_t flags, uint32_t mask,
+                    const uint8_t *sid, uint32_t ssz)
+{
+    if (*used+8+ssz>cap) return UNSUP;
+    uint8_t *a=out+*used; a[0]=type; a[1]=flags; put16(a+2,(uint16_t)(8+ssz)); put32(a+4,mask); copy(a+8,sid,ssz);
+    *used+=8+ssz; return 0;
+}
+/* Microsoft "ACE Inheritance Rules": effective ACEs for files from OI, for
+ * directories from CI (inheritable unless NO_PROPAGATE); OI-only gives a
+ * directory an inherit-only ACE; generic rights and CREATOR SIDs map in
+ * effective ACEs and stay in inherit-only ACEs; INHERITED_ACE marks all. */
+static int acl_inherit(struct ntfs_ro *v, uint32_t sd_len, uint32_t acl, bool is_dir,
+                       const uint8_t *owner, uint32_t osz, const uint8_t *group, uint32_t gsz,
+                       uint8_t *out, uint32_t cap, uint32_t *out_len)
+{
+    const uint8_t *sd=v->sd;
+    if (!range(acl,8,sd_len)) return IO;
+    uint32_t size=u16(sd+acl+2), count=u16(sd+acl+4);
+    if (size<8 || !range(acl,size,sd_len)) return IO;
+    uint32_t pos=acl+8, end=acl+size, used=8, n=0;
+    for (uint32_t i=0;i<count;i++) {
+        if (!range(pos,8,end)) return IO;
+        const uint8_t *ace=sd+pos; uint32_t asz=u16(ace+2);
+        if (asz<8 || !range(pos,asz,end)) return IO;
+        uint8_t type=ace[0], flags=ace[1];
+        if (type<=3) {
+            uint32_t ssz; if (!sid_ok(sd,pos+8,pos+asz,&ssz)) return IO;
+            const uint8_t *sid=ace+8; uint32_t mask=u32(ace+4);
+            bool oi=flags&1, ci=flags&2, np=flags&4, effective=false, inherit_only=false;
+            uint8_t ef=0x10, iof=0;
+            bool generic=(mask&0xf0000000u) || sid_is(sid,ssz,3,0) || sid_is(sid,ssz,3,1);
+            if (!is_dir) effective=oi;
+            else if (ci) {
+                effective=true;
+                if (!np) { if (generic) { inherit_only=true; iof=(uint8_t)(0x18|(flags&3)); } else ef|=(uint8_t)(flags&3); }
+            } else if (oi && !np) { inherit_only=true; iof=0x19; }
+            if (effective) {
+                const uint8_t *s=sid; uint32_t sz=ssz;
+                if (sid_is(sid,ssz,3,0) && owner) { s=owner; sz=osz; }
+                else if (sid_is(sid,ssz,3,1) && group) { s=group; sz=gsz; }
+                TRY(ace_emit(out,cap,&used,type,ef,map_generic(mask),s,sz)); n++;
+            }
+            if (inherit_only) { TRY(ace_emit(out,cap,&used,type,iof,mask,sid,ssz)); n++; }
+        }
+        pos+=asz;
+    }
+    out[0]=sd[acl] ? sd[acl] : 2; out[1]=0; put16(out+2,(uint16_t)used); put16(out+4,(uint16_t)n); put16(out+6,0);
+    *out_len=used; return 0;
+}
+static int sd_inherit(struct ntfs_ro *v, uint32_t sd_len, bool is_dir, uint32_t *out_len)
+{
+    const uint8_t *sd=v->sd; if (sd_len<20 || sd[0]!=1) return IO;
+    uint16_t control=u16(sd+2); uint32_t owner=u32(sd+4), group=u32(sd+8), sacl=u32(sd+12), dacl=u32(sd+16);
+    uint32_t osz=0,gsz=0;
+    if (owner && !sid_ok(sd,owner,sd_len,&osz)) return IO;
+    if (group && !sid_ok(sd,group,sd_len,&gsz)) return IO;
+    uint8_t *o=v->sd2; zero(o,20); o[0]=1; uint32_t pos=20; uint16_t ctl=(uint16_t)(0x8000|(control&0x300));
+    const uint8_t *os=owner ? sd+owner : 0, *gs=group ? sd+group : 0;
+    if ((control&4) && dacl) {
+        uint32_t n; TRY(acl_inherit(v,sd_len,dacl,is_dir,os,osz,gs,gsz,o+pos,SD_MAX-pos,&n));
+        if (n>8) { put32(o+16,pos); pos+=n; ctl|=4; }
+    }
+    if ((control&0x10) && sacl) {
+        uint32_t n; TRY(acl_inherit(v,sd_len,sacl,is_dir,os,osz,gs,gsz,o+pos,SD_MAX-pos,&n));
+        if (n>8) { put32(o+12,pos); pos+=n; ctl|=0x10; }
+    }
+    if (owner) { if (pos+osz>SD_MAX) return UNSUP; copy(o+pos,os,osz); put32(o+4,pos); pos+=osz; }
+    if (group) { if (pos+gsz>SD_MAX) return UNSUP; copy(o+pos,gs,gsz); put32(o+8,pos); pos+=gsz; }
+    put16(o+2,ctl); *out_len=pos; return 0;
+}
+/* Everyone full control, owner/group Administrators: the descriptor
+ * ntfs-3g assigns when no inheritance source exists. */
+static uint32_t sd_default(uint8_t *o)
+{
+    static const uint8_t admins[16]={1,2,0,0,0,0,0,5,0x20,0,0,0,0x20,2,0,0};
+    static const uint8_t world[12]={1,1,0,0,0,0,0,1,0,0,0,0};
+    zero(o,80); o[0]=1; put16(o+2,0x8004); put32(o+4,20); put32(o+8,36); put32(o+16,52);
+    copy(o+20,admins,16); copy(o+36,admins,16);
+    o[52]=2; put16(o+54,28); put16(o+56,1);
+    o[60]=0; o[61]=3; put16(o+62,20); put32(o+64,0x1f01ff); copy(o+68,world,12);
+    return 80;
+}
+/* Scans $Secure:$SDS (bounded) for an entry by id or by exact content. */
+static int sds_scan(struct ntfs_ro *v, uint32_t want_id, const uint8_t *want, uint32_t want_len,
+                    uint32_t *id_out, uint32_t *len_out)
+{
+    TRY(record_read(v,9,v->auxrec,false));
+    uint64_t ref=9|(uint64_t)u16(v->auxrec+16)<<48;
+    int e=build_stream(v,ref,0x80,"$SDS",&v->scratch); if (e) return e;
+    uint64_t off=0, limit=v->scratch.initialized<SDS_SCAN_MAX ? v->scratch.initialized : SDS_SCAN_MAX;
+    uint32_t hash=want ? sd_hash(want,want_len) : 0;
+    for (uint32_t i=0;i<4096 && off+20<=limit;i++) {
+        if (off & 0x40000) { off=(off|0x7ffff)+1; continue; }
+        uint8_t h[20]; TRY(stream_read(v,&v->scratch,off,h,20));
+        uint32_t len=u32(h+16);
+        if (len<20 || len>SD_MAX+20) { off=(off|0x3ffff)+1; continue; }
+        bool hit=want ? (u32(h)==hash && len-20==want_len) : u32(h+4)==want_id;
+        if (hit && off+len<=limit) {
+            TRY(stream_read(v,&v->scratch,off+20,v->sd,len-20));
+            if (!want || equal(v->sd,want,want_len)) { *id_out=u32(h+4); *len_out=len-20; return 0; }
+        }
+        off=(off+len+15)&~(uint64_t)15;
+    }
+    return -NTFS_RO_ENOENT;
+}
+/* The parent's descriptor: its $SECURITY_DESCRIPTOR attribute, else its
+ * security_id in $Secure, else the default. */
+static int sd_parent(struct ntfs_ro *v, const uint8_t *dirrec, uint32_t *len)
+{
+    const uint8_t *a; TRY(find_attr(dirrec,0x50,"",0,false,&a));
+    if (a) {
+        if (!a[8]) { uint32_t n=u32(a+16); if (n>SD_MAX) return UNSUP; copy(v->sd,a+u16(a+20),n); *len=n; return 0; }
+        TRY(stream_of(v,&v->work,a));
+        if (v->work.size>SD_MAX || v->work.initialized<v->work.size) return UNSUP;
+        TRY(stream_read(v,&v->work,0,v->sd,(size_t)v->work.size)); *len=(uint32_t)v->work.size; return 0;
+    }
+    TRY(find_attr(dirrec,0x10,"",0,false,&a));
+    if (a && !a[8] && u32(a+16)>=72) {
+        uint32_t id=u32(a+u16(a+20)+52), got;
+        if (id && !sds_scan(v,id,0,0,&got,len)) return 0;
+    }
+    *len=sd_default(v->sd); return 0;
+}
+
+/* ---- deferred index duplicates ($FILE_NAME copies) ---- */
+static int data_sizes(struct ntfs_ro *v, uint64_t ref, const uint8_t *rec, uint64_t *alloc, uint64_t *size);
+static int name_records(struct ntfs_ro *v, const uint8_t *rec, uint64_t base, uint32_t *count);
+/* Refreshes the duplicated information of every FILE_NAME of rec (times,
+ * sizes, flags) and of its index entries; true when rec changed. */
+static int names_refresh(struct ntfs_ro *v, uint8_t *rec, uint64_t ref, const uint8_t *info,
+                         uint64_t alloc, uint64_t size)
+{
+    uint32_t used=u32(rec+24), pos=u16(rec+20);
+    for (uint32_t i=0;i<ATTR_MAX;i++) {
+        const uint8_t *a; TRY(attribute(rec,used,pos,&a)); if (!a) break;
+        pos+=u32(a+4);
+        if (u32(a)!=0x30 || a[8]) continue;
+        uint8_t *fn=rec+(a-rec)+u16(a+20);
+        copy(fn+8,info,32); put64(fn+40,alloc); put64(fn+48,size);
+        put32(fn+56,(u32(info+32)&0x27u)|(u32(fn+56)&~0x27u));
+        uint64_t parent=u64(fn);
+        if ((parent&REF_MASK)==(ref&REF_MASK)) continue;
+        struct ix x; TRY(ix_open(v,&x,parent));
+        int e=ix_update(&x,fn); if (e && e!=-NTFS_RO_ENOENT) return e;
+        if (!e) TRY(record_store(v,parent&REF_MASK,v->dirrec));
+    }
+    return 0;
+}
+static int names_sync(struct ntfs_ro *v, uint64_t ref)
+{
+    TRY(record_read(v,ref,v->filerec,true)); TRY(rec_writable(v->filerec));
+    uint32_t si; TRY(rec_attr(v->filerec,0x10,"",&si));
+    uint8_t info[36]; copy(info,v->filerec+si+u16(v->filerec+si+20),36);
+    uint64_t alloc=0,size=0;
+    if (!(u16(v->filerec+22)&2)) TRY(data_sizes(v,ref,v->filerec,&alloc,&size));
+    TRY(names_refresh(v,v->filerec,ref,info,alloc,size));
+    uint32_t count; TRY(name_records(v,v->filerec,ref,&count));
+    uint64_t refs[16]; if (count>16) return UNSUP;
+    for (uint32_t i=0;i<count;i++) refs[i]=v->extrefs[i];
+    for (uint32_t i=0;i<count;i++) {
+        TRY(record_read(v,refs[i],v->oldrec,true));
+        TRY(names_refresh(v,v->oldrec,ref,info,alloc,size));
+        TRY(record_store(v,refs[i]&REF_MASK,v->oldrec));
+    }
+    return record_store(v,ref&REF_MASK,v->filerec);
+}
+/* ---- round 3: Windows ValidDataLength semantics for appends ----
+ * An append that needs no new clusters is not a barrier: the record keeps
+ * the durable valid data length (initialized size), the data size grows,
+ * and this mount reads the real length from the pending list. The next
+ * ordering point (pending_sync: sync, unmount, a namespace change, a full
+ * list) issues one barrier for all pending files, then publishes each real
+ * length and trims clusters preallocated past the data. A power cut before
+ * that leaves the new size reading zeros past the durable length, never
+ * stale cluster contents (Windows: ValidDataLength; Linux ntfs3: i_valid). */
+static uint64_t vdl_lookup(const struct ntfs_ro *v, uint64_t ref)
+{
+    for (uint32_t i=0;i<v->pending_count;i++)
+        if ((v->pending[i]&REF_MASK)==(ref&REF_MASK)) return v->pending_vdl[i];
+    return 0;
+}
+static void vdl_patch(const struct ntfs_ro *v, uint64_t ref, struct stream *s)
+{
+    uint64_t vdl=vdl_lookup(v,ref);
+    if (vdl>s->initialized) s->initialized=vdl<s->size ? vdl : s->size;
+}
+static void vdl_clear(struct ntfs_ro *v, uint64_t ref)
+{
+    for (uint32_t i=0;i<v->pending_count;i++)
+        if ((v->pending[i]&REF_MASK)==(ref&REF_MASK)) v->pending_vdl[i]=0;
+}
+/* Publishes a pending valid data length (the caller's barrier made the data
+ * durable) and releases preallocated clusters: the record first, then, after
+ * a barrier, the $Bitmap bits (a crash leaks clusters, never reuses them). */
+static int stream_cut(struct stream *s, uint64_t keep, uint32_t shift);
+static int data_finish(struct ntfs_ro *v, uint64_t ref, uint64_t vdl, bool prealloc)
+{
+    if (!vdl && !prealloc) return 0;
+    TRY(record_read(v,ref,v->filerec,true));
+    if (u16(v->filerec+22)&2) return 0;
+    TRY(build_stream(v,ref,0x80,"",&v->work));
+    if (!v->work.present || v->work.resident) return 0;
+    uint64_t keep=(v->work.size+v->cluster-1) >> v->cluster_shift;
+    bool trim=prealloc && !(v->work.flags&0x8000) && v->work.coverage>keep;
+    bool publish=vdl>v->work.initialized;
+    if (!trim && !publish) return 0;
+    if (publish) v->work.initialized=vdl<v->work.size ? vdl : v->work.size;
+    if (trim) { TRY(stream_assign(v,&v->work2,&v->work)); stream_cut(&v->work,keep,v->cluster_shift); }
+    TRY(nr_commit(v,v->filerec,ref,0x80,"",&v->work,v->work.flags,v->work.cunit));
+    TRY(base_store(v,ref&REF_MASK,v->filerec));
+    if (trim) { TRY(wflush(v)); TRY(free_clusters(v,&v->work2,keep)); }
+    return 0;
+}
+static int pending_sync(struct ntfs_ro *v)
+{
+    int first=0;
+    bool barrier=false;
+    for (uint32_t i=0;i<v->pending_count;i++) if (v->pending_vdl[i]) barrier=true;
+    if (barrier) TRY(wflush(v)); /* one barrier for every pending append */
+    while (v->pending_count) {
+        uint32_t i=--v->pending_count; uint64_t ref=v->pending[i];
+        uint64_t vdl=v->pending_vdl[i]; bool prealloc=v->pending_prealloc[i]!=0;
+        v->pending_vdl[i]=0; v->pending_prealloc[i]=0;
+        int e=data_finish(v,ref,vdl,prealloc);
+        if (!e) e=names_sync(v,ref);
+        if (e && !first) first=e;
+    }
+    return first;
+}
+static int pending_add(struct ntfs_ro *v, uint64_t ref)
+{
+    for (uint32_t i=0;i<v->pending_count;i++) if (v->pending[i]==ref) return 0;
+    if (v->pending_count==PENDING_MAX) TRY(pending_sync(v));
+    v->pending_vdl[v->pending_count]=0; v->pending_prealloc[v->pending_count]=0;
+    v->pending[v->pending_count++]=ref; return 0;
+}
+static int pending_note(struct ntfs_ro *v, uint64_t ref, uint64_t vdl, bool prealloc)
+{
+    TRY(pending_add(v,ref));
+    for (uint32_t i=0;i<v->pending_count;i++) if (v->pending[i]==ref) {
+        if (vdl>v->pending_vdl[i] || !vdl) v->pending_vdl[i]=vdl;
+        if (prealloc) v->pending_prealloc[i]=1;
+    }
+    return 0;
+}
+
+/* Round 3 memory. The workspace itself (ntfs_ro_core_size) holds the state,
+ * stream headers with RUN_INLINE runs, and small tables. Everything else is
+ * requested from the page source: 4 KiB pages ($UpCase in 32 of them, record
+ * buffers, run-list continuations, resident values) and a few 16 KiB buffers
+ * (index blocks, attribute lists, security descriptors). The classic entry
+ * points (no page source) carve the same requests from an arena that follows
+ * the state in the workspace; their sizes are the worst cases below. */
+#define CORE_BYTES ((sizeof(struct ntfs_ro)+63u)&~(size_t)63u)
+#define RO_STREAMS 5u    /* mft, data, allocation, bitmap, alist */
+#define ALL_STREAMS 18u
+#define RO_ARENA ((3u*4096u+LIST_MAX+INDEX_MAX+4096u+UPCASE_BYTES)+RO_STREAMS*(RUN_PAGES+1u)*4096u+16384u)
+#define RW_ARENA (RO_ARENA+11u*4096u+3u*INDEX_MAX+2u*SD_MAX+2u*LIST_MAX+IXBITS_MAX+ \
+                  (ALL_STREAMS-RO_STREAMS)*(RUN_PAGES+1u)*4096u)
+size_t ntfs_ro_core_size(void) { return CORE_BYTES; }
+size_t ntfs_ro_workspace_size(void) { return CORE_BYTES+RO_ARENA; }
+static int mount_impl(void *workspace, size_t bytes, const struct ntfs_ro_pages *pages,
+                      ntfs_ro_read_blocks read, void *opaque,
                       uint32_t sector, uint64_t sectors, struct ntfs_ro **out,
                       enum ntfs_ro_reason *reason)
 {
@@ -547,9 +2662,14 @@ static int mount_impl(void *workspace, size_t bytes, ntfs_ro_read_blocks read, v
     if (!out || !workspace || (uintptr_t)workspace % _Alignof(struct ntfs_ro) || !read ||
         !power(sector) || sector<512 || sector>4096 || !sectors || sectors>INT64_MAX/sector)
         return -NTFS_RO_EINVAL;
-    if (bytes<sizeof(struct ntfs_ro)) return -NTFS_RO_ENOMEM;
+    if (bytes<CORE_BYTES || (pages && (!pages->alloc || !pages->release))) return -NTFS_RO_ENOMEM;
     struct ntfs_ro *v=workspace; zero(v,sizeof(*v));
+    if (pages) v->pages=*pages;
+    else { v->arena=(uint8_t *)workspace+CORE_BYTES; v->arena_left=bytes-CORE_BYTES; }
     v->read=read; v->opaque=opaque; v->sector=sector; v->sector_shift=shift(sector); v->sectors=sectors;
+    if (!(v->record=mem_take(v,REC_MAX)) || !(v->extension=mem_take(v,REC_MAX)) || !(v->root=mem_take(v,REC_MAX)) ||
+        !(v->sector_buf=mem_take(v,4096)) || !(v->list=mem_take(v,LIST_MAX)) || !(v->index=mem_take(v,INDEX_MAX)))
+        return -NTFS_RO_ENOMEM;
     int err=blocks(v,0,1,v->sector_buf); if (err) return err;
     const uint8_t *b=v->sector_buf;
     if (!equal(b+3,"NTFS    ",8) || u16(b+510)!=0xaa55 || u16(b+11)!=sector ||
@@ -578,7 +2698,7 @@ static int mount_impl(void *workspace, size_t bytes, ntfs_ro_read_blocks read, v
     /* Bootstrap extensions using only the already mapped MFT prefix. */
     err=build_stream(v,mft_ref,0x80,"",&v->data);
     if (err) return err;
-    copy(&v->mft,&v->data,sizeof(v->mft));
+    TRY(stream_assign(v,&v->mft,&v->data));
     if (v->mft.resident || v->mft.initialized!=v->mft.size) return IO;
     /* Never repair/fallback to the mirror; verify its first base record. */
     err=disk_bytes(v,v->mirror_lcn << v->cluster_shift,v->extension,v->record_size);
@@ -604,11 +2724,14 @@ static int mount_impl(void *workspace, size_t bytes, ntfs_ro_read_blocks read, v
     err=record_read(v,10,v->record,false); if (err) return err;
     uint64_t up_ref=10 | (uint64_t)u16(v->record+16)<<48;
     err=build_stream(v,up_ref,0x80,"",&v->data);
-    if (err || v->data.size!=sizeof(v->upcase) || v->data.initialized!=v->data.size) return err ? err : IO;
-    err=stream_read(v,&v->data,0,v->upcase,sizeof(v->upcase)); if (err) return err;
+    if (err || v->data.size!=UPCASE_BYTES || v->data.initialized!=v->data.size) return err ? err : IO;
+    for (uint32_t k=0;k<UPCASE_PAGES;k++) {
+        if (!(v->upcase[k]=mem_take(v,4096))) return -NTFS_RO_ENOMEM;
+        err=stream_read(v,&v->data,(uint64_t)k*4096,v->upcase[k],4096); if (err) return err;
+    }
     for (uint32_t i=0;i<65536;i++) {
-        uint16_t upper=u16(v->upcase+i*2);
-        if (u16(v->upcase+(uint32_t)upper*2)!=upper) return IO;
+        uint16_t upper=upc(v,(uint16_t)i);
+        if (upc(v,upper)!=upper) return IO;
     }
     err=record_read(v,5,v->record,false); if (err) return err;
     v->root_ref=5 | (uint64_t)u16(v->record+16)<<48;
@@ -624,15 +2747,25 @@ static int mount_impl(void *workspace, size_t bytes, ntfs_ro_read_blocks read, v
     }
     v->mounted=true; *out=v; if (reason) *reason=(flags&1) ? NTFS_RO_DIRTY : NTFS_RO_OK; return 0;
 }
+static int ro_mount(void *workspace, size_t bytes, const struct ntfs_ro_pages *pages, ntfs_ro_read_blocks read,
+                    void *opaque, uint32_t sector, uint64_t sectors, struct ntfs_ro **out, enum ntfs_ro_reason *reason)
+{
+    int err=mount_impl(workspace,bytes,pages,read,opaque,sector,sectors,out,reason);
+    if (err==UNSUP && reason) *reason=NTFS_RO_UNSUPPORTED;
+    if (err==-NTFS_RO_ENOMEM && reason) *reason=NTFS_RO_INVALID;
+    if (err && workspace && bytes>=CORE_BYTES && (!pages || (pages->alloc && pages->release)))
+        mem_release_all((struct ntfs_ro *)workspace);
+    return err;
+}
 int ntfs_ro_mount(void *workspace, size_t bytes, ntfs_ro_read_blocks read, void *opaque,
                   uint32_t sector, uint64_t sectors, struct ntfs_ro **out,
                   enum ntfs_ro_reason *reason)
-{
-    int err=mount_impl(workspace,bytes,read,opaque,sector,sectors,out,reason);
-    if (err==UNSUP && reason) *reason=NTFS_RO_UNSUPPORTED;
-    return err;
-}
-void ntfs_ro_unmount(struct ntfs_ro *v) { if (v) v->mounted=false; }
+{ return ro_mount(workspace,bytes,0,read,opaque,sector,sectors,out,reason); }
+int ntfs_ro_mount_paged(void *workspace, size_t bytes, const struct ntfs_ro_pages *pages, ntfs_ro_read_blocks read,
+                        void *opaque, uint32_t sector, uint64_t sectors, struct ntfs_ro **out,
+                        enum ntfs_ro_reason *reason)
+{ return pages ? ro_mount(workspace,bytes,pages,read,opaque,sector,sectors,out,reason) : -NTFS_RO_EINVAL; }
+void ntfs_ro_unmount(struct ntfs_ro *v) { if (v) { v->mounted=false; mem_release_all(v); } }
 int ntfs_ro_space(struct ntfs_ro *v, uint32_t *cluster_bytes,
                   uint64_t *total_clusters, uint64_t *free_clusters)
 {
@@ -682,4 +2815,1090 @@ int ntfs_ro_pread(struct ntfs_ro *v, const struct ntfs_ro_node *n, uint64_t off,
     if (off>=actual.size || !size) return 0;
     if (size>actual.size-off) size=(size_t)(actual.size-off);
     TRY(stream_read(v,&v->data,off,buf,size)); *read=size; return 0;
+}
+
+/* ======================= public write API (fx-bc-ntfsw) ======================= */
+#define RW_CHECK(v) do { if (!(v) || !(v)->mounted) return -NTFS_RO_EINVAL; if (!(v)->writable) return EROFS_; } while (0)
+#define DATA_UNWRITABLE 0xc0ffu /* compressed, encrypted or sparse stream */
+
+static int file_open_rw(struct ntfs_ro *v, uint64_t ref)
+{ TRY(record_read(v,ref,v->filerec,true)); return rec_writable(v->filerec); }
+/* Compressed and encrypted streams stay read-only for writing: their bytes
+ * on disk are not the file's data. EROFS (the volume is writable, this
+ * content is not), checked before anything is written. */
+#define DATA_ENCODED 0x40ffu
+static int data_writable(struct ntfs_ro *v)
+{
+    uint32_t off;
+    if (!rec_attr(v->filerec,0x10,"",&off) && (u32(v->filerec+off+u16(v->filerec+off+20)+32)&(0x800|0x4000))) return EROFS_;
+    if (!rec_attr(v->filerec,0x80,"",&off) && (u16(v->filerec+off+12)&DATA_ENCODED)) return EROFS_;
+    return 0;
+}
+/* The size fields a FILE_NAME duplicates, wherever $DATA lives. */
+static int data_sizes(struct ntfs_ro *v, uint64_t ref, const uint8_t *rec, uint64_t *alloc, uint64_t *size)
+{
+    *alloc=*size=0; uint32_t off;
+    if (!rec_attr(rec,0x80,"",&off)) {
+        const uint8_t *a=rec+off;
+        if (!a[8]) { *size=u32(a+16); *alloc=align8((uint32_t)*size); return 0; }
+        if (!u64(a+16)) { *alloc=u64(a+40); *size=u64(a+48); return 0; }
+    }
+    const uint8_t *list; TRY(find_attr(rec,0x20,"",0,false,&list));
+    if (!list) return 0;
+    int e=build_stream(v,ref,0x80,"",&v->scratch);
+    if (e==-NTFS_RO_ENOENT) return 0;
+    TRY(e);
+    *size=v->scratch.size; *alloc=v->scratch.resident ? align8((uint32_t)*size) : v->scratch.allocated;
+    return 0;
+}
+/* Appends a sparse run of count clusters at the end of s. */
+static int stream_hole(struct ntfs_ro *v, struct stream *s, uint64_t count)
+{
+    if (!count) return 0;
+    struct run *last=s->count ? run_at(s,s->count-1) : 0;
+    if (last && last->lcn==SPARSE) last->length+=count;
+    else TRY(run_push(v,s,(struct run){s->coverage,SPARSE,count}));
+    s->coverage+=count; s->allocated+=count << v->cluster_shift; return 0;
+}
+/* Sparse clusters [c0,c1) of s get real clusters (Windows allocates sparse
+ * data on write); the bytes of new clusters outside [wfrom,wto) are zeroed.
+ * Uses v->work2 as scratch. */
+static int stream_fill(struct ntfs_ro *v, struct stream *s, uint64_t c0, uint64_t c1, uint64_t wfrom, uint64_t wto,
+                       bool *filled)
+{
+    for (uint32_t i=0;i<s->count;i++) {
+        struct run r=(*run_at(s,i));
+        if (r.lcn!=SPARSE || r.vcn+r.length<=c0 || r.vcn>=c1) continue;
+        uint64_t a=r.vcn<c0 ? c0 : r.vcn, b=r.vcn+r.length>c1 ? c1 : r.vcn+r.length;
+        struct stream *t=&v->work2; stream_clear(t);
+        TRY(alloc_clusters(v,t,b-a,false));
+        *filled=true; /* a hole became clusters: the runlist changed even if its length did not */
+        uint32_t pieces=(a>r.vcn)+t->count+(b<r.vcn+r.length);
+        if (s->count-1+pieces>RUN_MAX) { free_clusters(v,t,0); return UNSUP; }
+        { int e=run_room(v,s,s->count-1+pieces); if (e) { free_clusters(v,t,0); return e; } }
+        for (uint32_t k=s->count;k>i+1;k--) *run_at(s,k-1+pieces-1)=*run_at(s,k-1);
+        uint32_t at=i;
+        if (a>r.vcn) *run_at(s,at++)=(struct run){r.vcn,SPARSE,a-r.vcn};
+        for (uint32_t k=0;k<t->count;k++) { struct run q=*run_at(t,k); *run_at(s,at++)=(struct run){a+q.vcn,q.lcn,q.length}; }
+        if (b<r.vcn+r.length) *run_at(s,at++)=(struct run){b,SPARSE,r.vcn+r.length-b};
+        s->count+=pieces-1;
+        uint64_t lo=a << v->cluster_shift, hi=b << v->cluster_shift;
+        if (lo<wfrom) TRY(stream_zero(v,s,lo,(wfrom<hi ? wfrom : hi)-lo));
+        if (wto<hi) { uint64_t from=wto>lo ? wto : lo; TRY(stream_zero(v,s,from,hi-from)); }
+        i=at-1;
+    }
+    return 0;
+}
+static void si_touch(struct ntfs_ro *v, uint8_t *rec, bool written)
+{
+    uint32_t off; if (rec_attr(rec,0x10,"",&off)) return;
+    uint8_t *info=rec+off+u16(rec+off+20);
+    if (written) { put64(info+8,v->now); put64(info+24,v->now); }
+    put64(info+16,v->now);
+}
+static int stream_cut(struct stream *s, uint64_t keep, uint32_t shift)
+{
+    for (uint32_t i=s->count;i>0;i--) {
+        struct run *r=run_at(s,i-1);
+        if (r->vcn+r->length<=keep) break;
+        if (r->vcn<keep) r->length=keep-r->vcn; else s->count=i-1;
+    }
+    s->coverage=keep; s->allocated=keep << shift; return 0;
+}
+/* INDX blocks written by the index engine are durable before the record
+ * that references them (bitmap bits, runlist, root entries). */
+static int dir_touch_store(struct ntfs_ro *v, uint64_t dir)
+{
+    si_touch(v,v->dirrec,true); TRY(ix_bits_store(v,dir)); TRY(wflush(v));
+    return base_store(v,dir&REF_MASK,v->dirrec);
+}
+
+size_t ntfs_rw_workspace_size(void) { return CORE_BYTES+RW_ARENA; }
+bool ntfs_rw_writable(const struct ntfs_ro *v) { return v && v->mounted && v->writable; }
+void ntfs_rw_clock(struct ntfs_ro *v, uint64_t now) { if (v) v->now=now; }
+void ntfs_rw_preallocate(struct ntfs_ro *v, bool on) { if (v) v->exact=!on; }
+
+static int rw_mount(void *workspace, size_t bytes, const struct ntfs_ro_pages *pages, ntfs_ro_read_blocks read,
+                    ntfs_rw_write_blocks write, ntfs_rw_flush flush, void *opaque, uint32_t sector,
+                    uint64_t sectors, uint64_t now, struct ntfs_ro **out, enum ntfs_ro_reason *reason);
+int ntfs_rw_mount(void *workspace, size_t bytes, ntfs_ro_read_blocks read, ntfs_rw_write_blocks write,
+                  ntfs_rw_flush flush, void *opaque, uint32_t sector, uint64_t sectors, uint64_t now,
+                  struct ntfs_ro **out, enum ntfs_ro_reason *reason)
+{ return rw_mount(workspace,bytes,0,read,write,flush,opaque,sector,sectors,now,out,reason); }
+int ntfs_rw_mount_paged(void *workspace, size_t bytes, const struct ntfs_ro_pages *pages, ntfs_ro_read_blocks read,
+                        ntfs_rw_write_blocks write, ntfs_rw_flush flush, void *opaque, uint32_t sector,
+                        uint64_t sectors, uint64_t now, struct ntfs_ro **out, enum ntfs_ro_reason *reason)
+{ return pages ? rw_mount(workspace,bytes,pages,read,write,flush,opaque,sector,sectors,now,out,reason) : -NTFS_RO_EINVAL; }
+static int rw_mount(void *workspace, size_t bytes, const struct ntfs_ro_pages *pages, ntfs_ro_read_blocks read,
+                    ntfs_rw_write_blocks write, ntfs_rw_flush flush, void *opaque, uint32_t sector,
+                    uint64_t sectors, uint64_t now, struct ntfs_ro **out, enum ntfs_ro_reason *reason)
+{
+    enum ntfs_ro_reason why=NTFS_RO_INVALID;
+    if (reason) *reason=why;
+    if (!write || !out) return -NTFS_RO_EINVAL;
+    int e=ro_mount(workspace,bytes,pages,read,opaque,sector,sectors,out,&why);
+    if (reason) *reason=why;
+    if (e) return e;
+    struct ntfs_ro *v=*out;
+    if (why==NTFS_RO_DIRTY) { v->mounted=false; mem_release_all(v); *out=0; return IO; } /* chkdsk pending: never write */
+    if (!(v->dirrec=mem_take(v,REC_MAX)) || !(v->filerec=mem_take(v,REC_MAX)) || !(v->auxrec=mem_take(v,REC_MAX)) ||
+        !(v->tmp=mem_take(v,REC_MAX)) || !(v->rootsave=mem_take(v,REC_MAX)) || !(v->extrec=mem_take(v,REC_MAX)) ||
+        !(v->oldrec=mem_take(v,REC_MAX)) || !(v->io=mem_take(v,4096)) || !(v->block2=mem_take(v,INDEX_MAX)) ||
+        !(v->staging=mem_take(v,INDEX_MAX)) || !(v->left=mem_take(v,INDEX_MAX)) || !(v->sd=mem_take(v,SD_MAX)) ||
+        !(v->sd2=mem_take(v,SD_MAX)) || !(v->listbuf=mem_take(v,LIST_MAX)) || !(v->oldlist=mem_take(v,LIST_MAX)) ||
+        !(v->ixbits=mem_take(v,IXBITS_MAX)) || !(v->mftext[0]=mem_take(v,REC_MAX)) || !(v->mftext[1]=mem_take(v,REC_MAX)) ||
+        !(v->undorec=mem_take(v,REC_MAX))) {
+        v->mounted=false; mem_release_all(v); *out=0; if (reason) *reason=NTFS_RO_INVALID; return -NTFS_RO_ENOMEM;
+    }
+    v->write=write; v->flush=flush; v->now=now;
+    e=record_read(v,6,v->record,false);
+    if (!e) e=build_stream(v,6|(uint64_t)u16(v->record+16)<<48,0x80,"",&v->data);
+    if (!e && (v->data.resident || v->data.initialized!=v->data.size || v->data.size*8<v->clusters)) e=IO;
+    if (!e) e=stream_assign(v,&v->lcnbmp,&v->data);
+    if (!e) e=record_read(v,0,v->record,false);
+    if (!e) e=build_stream(v,(uint64_t)u16(v->record+16)<<48,0xb0,"",&v->data);
+    if (!e && (v->data.resident || v->data.initialized>v->data.size)) e=IO;
+    if (!e) e=stream_assign(v,&v->mftbmp,&v->data);
+    if (!e) e=record_read(v,1,v->record,false);
+    if (!e) e=build_stream(v,1|(uint64_t)u16(v->record+16)<<48,0x80,"",&v->data);
+    if (!e && (v->data.resident || !v->data.count || (*run_at(&v->data,0)).lcn!=v->mirror_lcn ||
+               v->data.size<v->record_size || v->data.size>16u*v->record_size)) e=IO;
+    if (!e) {
+        v->mirror_records=(uint32_t)(v->data.size/v->record_size);
+        e=record_read(v,3,v->record,false);
+    }
+    if (!e) {
+        v->volume_ref=3|(uint64_t)u16(v->record+16)<<48;
+        v->mft_zone_end=v->mft_lcn+v->clusters/8; if (v->mft_zone_end>v->clusters) v->mft_zone_end=v->clusters;
+        v->data_hint=v->mft_zone_end; v->writable=true;
+        if (reason) *reason=NTFS_RO_OK;
+        return 0;
+    }
+    v->mounted=false; mem_release_all(v); *out=0;
+    if (reason) *reason=e==UNSUP ? NTFS_RO_UNSUPPORTED : NTFS_RO_INVALID;
+    return e;
+}
+int ntfs_rw_unmount(struct ntfs_ro *v)
+{
+    if (!v || !v->mounted) return -NTFS_RO_EINVAL;
+    int e=0;
+    if (v->writable) {
+        e=pending_sync(v);
+        if (!e) e=wflush(v);
+        if (!e && v->dirty_set && !v->keep_dirty) { e=volume_flag(v,false); if (!e) v->dirty_set=false; }
+    }
+    v->writable=false; v->mounted=false; mem_release_all(v);
+    return e;
+}
+int ntfs_rw_sync(struct ntfs_ro *v)
+{
+    RW_CHECK(v);
+    TRY(pending_sync(v)); return wflush(v);
+}
+int ntfs_rw_free_space(struct ntfs_ro *v, uint64_t *free_bytes, uint32_t *cluster_bytes)
+{
+    if (!v || !v->mounted || !free_bytes || !cluster_bytes) return -NTFS_RO_EINVAL;
+    *cluster_bytes=v->cluster; *free_bytes=0;
+    if (!v->writable) return EROFS_;
+    uint64_t free; TRY(free_count(v,&free));
+    *free_bytes=free << v->cluster_shift; return 0;
+}
+
+/* Stores v->filerec after its names changed: the attribute list follows. */
+static int file_store(struct ntfs_ro *v, uint64_t ref)
+{ TRY(list_touch(v,v->filerec,ref)); return base_store(v,ref&REF_MASK,v->filerec); }
+/* Extension records of the file (base record rec) that hold FILE_NAMEs:
+ * ntfs-3g moves names there when the base is full. Into v->extrefs. */
+static int name_records(struct ntfs_ro *v, const uint8_t *rec, uint64_t base, uint32_t *count)
+{
+    const uint8_t *list; uint32_t len; bool nonres; *count=0;
+    TRY(list_current(v,rec,&list,&len,&nonres));
+    for (uint32_t off=0;off+26<=len;off+=u16(list+off+4)) {
+        const uint8_t *e=list+off; uint64_t ref=u64(e+16);
+        if (u16(e+4)<26) return IO;
+        if (u32(e)!=0x30 || (ref&REF_MASK)==(base&REF_MASK)) continue;
+        bool seen=false; for (uint32_t i=0;i<*count;i++) if (v->extrefs[i]==ref) seen=true;
+        if (!seen) { if (*count==EXT_MAX) return UNSUP; v->extrefs[(*count)++]=ref; }
+    }
+    return 0;
+}
+/* The FILE_NAMEs of one link: the long name and, for a WIN32 name, its
+ * generated DOS alias, as complete index entries (v->sd+1024, v->sd+3072);
+ * each entry's key is the FILE_NAME the record gets. */
+struct link { uint32_t count; uint8_t *entry[2]; };
+static const uint8_t *link_name(const struct link *l, uint32_t i) { return l->entry[i]+16; }
+static bool fn_same(const uint8_t *a, const uint8_t *b)
+{ return (u64(a)&REF_MASK)==(u64(b)&REF_MASK) && a[64]==b[64] && a[65]==b[65] && equal(a+66,b+66,a[64]*2u); }
+static bool link_has(const struct link *l, const uint8_t *fn)
+{
+    for (uint32_t i=0;l && i<l->count;i++) if (fn_same(link_name(l,i),fn)) return true;
+    return false;
+}
+static uint32_t fn_units(const uint8_t *fn, uint16_t name[255])
+{ for (uint32_t k=0;k<fn[64];k++) name[k]=u16(fn+66+k*2); return fn[64]; }
+/* Review fixes 2: the index entries a namespace operation removed stay at
+ * v->sd+5120 until it completes, so a failure can put them back. */
+static void names_gone(struct ntfs_ro *v, uint64_t ref, uint64_t where, uint16_t id, const uint8_t *fn, uint32_t len)
+{
+    if (v->gone_count==GONE_MAX) { v->gone_overflow=true; return; }
+    v->gone_rec[v->gone_count]=where; v->gone_id[v->gone_count]=id;
+    entry_build(v->sd+5120+v->gone_count++*1024u,ref,fn,len);
+}
+/* Removes the index entry of FILE_NAME fn when it names file ref. */
+static int ix_remove_ref(struct ix *x, const uint8_t *fn, uint64_t ref)
+{
+    struct ntfs_ro *v=x->v; uint16_t nm[255]; uint32_t n=fn_units(fn,nm); bool found;
+    TRY(ix_find(x,nm,n,&found)); if (!found) return -NTFS_RO_ENOENT;
+    uint8_t *h; uint32_t s,e; TRY(ix_load(x,v->path[v->depth].vcn,&h,&s,&e));
+    if ((u64(h+v->path[v->depth].pos)&REF_MASK)!=(ref&REF_MASK)) return -NTFS_RO_ENOENT;
+    return ix_remove(x,nm,n);
+}
+/* One record's names of a link in dir: probe (any match, pair) or strip.
+ * only: exactly the names of that link (a link being taken back, which may
+ * not have reached the index); keep: names never touched. */
+static int names_pass(struct ntfs_ro *v, struct ix *x, uint8_t *rec, uint64_t where, uint64_t ref, uint64_t dir, const uint16_t *name,
+                      uint32_t units, const struct link *keep, const struct link *only, bool strip, bool pair, bool *any,
+                      bool *paired, uint32_t *links, bool *changed)
+{
+    for (uint32_t pass=0;pass<ATTR_MAX;pass++) {
+        uint32_t used=u32(rec+24), pos=u16(rec+20); bool again=false;
+        for (uint32_t i=0;i<ATTR_MAX && !again;i++) {
+            const uint8_t *a; TRY(attribute(rec,used,pos,&a)); if (!a) break;
+            if (u32(a)==0x30 && !a[8] && !link_has(keep,a+u16(a+20))) {
+                const uint8_t *fn=a+u16(a+20); bool here=(u64(fn)&REF_MASK)==(dir&REF_MASK);
+                bool same=only ? link_has(only,fn) : here && !ix_collate(v,name,units,fn+66,fn[64]);
+                if (!strip && same) { *any=true; if (fn[65]==1 || fn[65]==2) *paired=true; }
+                if (strip && (same || (!only && pair && here && (fn[65]==1 || fn[65]==2)))) {
+                    /* A FILE_NAME without its index entry is damage: never drop
+                     * it silently. Kept first: a removal that fails halfway may
+                     * already have taken the entry out (names_restore). */
+                    uint32_t mark=v->gone_count;
+                    names_gone(v,ref,where,u16(a+14),fn,u32(a+16));
+                    int e=ix_remove_ref(x,fn,ref);
+                    if (e==-NTFS_RO_ENOENT && !only) return IO;
+                    if (e && e!=-NTFS_RO_ENOENT) return e;
+                    if (e) v->gone_count=mark; /* never indexed: nothing to put back */
+                    (*links)++; /* every $FILE_NAME is counted in the record's link count */
+                    TRY(rec_remove_attr(v,rec,(uint32_t)(a-rec))); *changed=true; again=true; continue;
+                }
+            }
+            pos+=u32(a+4);
+        }
+        if (!again) return 0;
+    }
+    return UNSUP;
+}
+/* The FILE_NAMEs of one link in directory dir, in the base record and in
+ * extension records: every name that collates with name and, when one of
+ * them belongs to a WIN32/DOS pair (namespace 1 or 2), the other half of the
+ * pair, so removing or renaming through either the long name or its 8.3
+ * alias drops both (only: exactly the names of that link instead). Each
+ * leaves the index, then its record (extension records are stored here;
+ * v->filerec by the caller, list rebuilt). *links counts every removed
+ * $FILE_NAME (aliases too: the record's link count counts them, review fix
+ * 2); the removed index entries are kept (names_gone). */
+static int names_unlink(struct ntfs_ro *v, struct ix *x, uint64_t dir, const uint16_t *name,
+                        uint32_t units, const struct link *keep, const struct link *only, uint32_t *links)
+{
+    *links=0; bool any=false, pair=false, changed=false; uint32_t count;
+    uint64_t ref=(uint64_t)u32(v->filerec+44)|(uint64_t)u16(v->filerec+16)<<48;
+    v->gone_count=0; v->gone_overflow=false;
+    TRY(names_pass(v,x,v->filerec,0,ref,dir,name,units,keep,only,false,false,&any,&pair,links,&changed));
+    TRY(name_records(v,v->filerec,ref,&count));
+    uint64_t refs[16]; if (count>16) return UNSUP;
+    for (uint32_t i=0;i<count;i++) refs[i]=v->extrefs[i];
+    for (uint32_t i=0;i<count;i++) {
+        TRY(record_read(v,refs[i],v->oldrec,true));
+        TRY(names_pass(v,x,v->oldrec,refs[i],ref,dir,name,units,keep,only,false,false,&any,&pair,links,&changed));
+    }
+    if (!any) return 0;
+    TRY(names_pass(v,x,v->filerec,0,ref,dir,name,units,keep,only,true,pair,&any,&pair,links,&changed));
+    for (uint32_t i=0;i<count;i++) {
+        changed=false;
+        TRY(record_read(v,refs[i],v->oldrec,true));
+        TRY(names_pass(v,x,v->oldrec,refs[i],ref,dir,name,units,keep,only,true,pair,&any,&pair,links,&changed));
+        if (changed) TRY(record_store(v,refs[i]&REF_MASK,v->oldrec));
+    }
+    return 0;
+}
+/* The FILE_NAMEs of the file (v->filerec and its extension records):
+ * mode 0 copies into out the one in dir that collates with name, mode 1 the
+ * one in dir with namespace ns, mode 2 finds one equal to out and, when
+ * edit is set, rewrites it in place with edit (same length) and stores its
+ * record. */
+static int name_visit(struct ntfs_ro *v, uint8_t *rec, uint64_t dir, const uint16_t *name, uint32_t units, uint8_t ns,
+                      uint32_t mode, uint8_t *out, const uint8_t *edit, bool *found)
+{
+    uint32_t used=u32(rec+24), pos=u16(rec+20);
+    for (uint32_t i=0;i<ATTR_MAX;i++) {
+        const uint8_t *a; TRY(attribute(rec,used,pos,&a)); if (!a) return 0;
+        if (u32(a)==0x30 && !a[8]) {
+            uint8_t *fn=rec+pos+u16(a+20); bool here=(u64(fn)&REF_MASK)==(dir&REF_MASK);
+            if (mode==2 ? fn_same(fn,out) : here && (mode ? fn[65]==ns : !ix_collate(v,name,units,fn+66,fn[64]))) {
+                if (mode<2) copy(out,fn,66+fn[64]*2u);
+                else if (edit) copy(fn,edit,66+edit[64]*2u);
+                *found=true; return 0;
+            }
+        }
+        pos+=u32(a+4);
+    }
+    return UNSUP;
+}
+static int name_find(struct ntfs_ro *v, uint64_t dir, const uint16_t *name, uint32_t units, uint8_t ns, uint32_t mode,
+                     uint8_t *out, const uint8_t *edit, bool *found)
+{
+    uint64_t ref=(uint64_t)u32(v->filerec+44)|(uint64_t)u16(v->filerec+16)<<48; uint32_t count;
+    *found=false;
+    TRY(name_visit(v,v->filerec,dir,name,units,ns,mode,out,edit,found));
+    if (*found) return edit ? base_store(v,ref&REF_MASK,v->filerec) : 0;
+    TRY(name_records(v,v->filerec,ref,&count));
+    for (uint32_t i=0;i<count;i++) {
+        uint64_t r=v->extrefs[i];
+        TRY(record_read(v,r,v->oldrec,true));
+        TRY(name_visit(v,v->oldrec,dir,name,units,ns,mode,out,edit,found));
+        if (*found) return edit ? record_store(v,r&REF_MASK,v->oldrec) : 0;
+    }
+    return 0;
+}
+/* Puts back what names_unlink removed: a FILE_NAME already stripped from
+ * its extension record returns there with its old instance (the base, not
+ * stored, still lists it), then every missing index entry. *lost counts
+ * names that cannot return. */
+static int names_restore(struct ntfs_ro *v, struct ix *x, uint32_t *lost)
+{
+    *lost=v->gone_overflow ? 1 : 0;
+    for (uint32_t i=0;i<v->gone_count;i++) {
+        uint8_t *e=v->sd+5120+i*1024u; bool held, found; uint16_t nm[255];
+        TRY(name_find(v,0,0,0,0,2,e+16,0,&held));
+        if (!held && v->gone_rec[i]) {
+            uint32_t off; uint64_t r=v->gone_rec[i];
+            TRY(record_read(v,r,v->oldrec,true));
+            int k=attr_add_resident(v,v->oldrec,0x30,"",e+16,u16(e+10),1,&off);
+            if (!k) { put16(v->oldrec+off+14,v->gone_id[i]); k=record_store(v,r&REF_MASK,v->oldrec); }
+            if (!k) k=wflush(v);
+            held=!k;
+        }
+        if (!held) { (*lost)++; continue; }
+        uint32_t n=fn_units(e+16,nm);
+        TRY(ix_find(x,nm,n,&found));
+        if (!found) TRY(ix_add(x,e));
+    }
+    return 0;
+}
+/* A failed unlink of names in dir: the removed entries come back. */
+static int names_undo(struct ntfs_ro *v, uint64_t ref, uint64_t dir, int e)
+{
+    struct ix x; uint32_t lost=0; v->ixbits_dirty=false;
+    int r=file_open_rw(v,ref);
+    if (!r) r=ix_open(v,&x,dir);
+    if (!r) r=names_restore(v,&x,&lost);
+    if (!r) r=dir_touch_store(v,dir);
+    if (!r) r=wflush(v);
+    if (r || lost) { v->ixbits_dirty=false; v->keep_dirty=true; }
+    return e;
+}
+/* A full base record (common on volumes ntfs-3g or Windows filled) makes
+ * room for new names by moving its non-resident $DATA to extension records. */
+static int base_room(struct ntfs_ro *v, uint64_t ref, uint32_t need)
+{
+    if (v->record_size-u32(v->filerec+24)>=need) return 0;
+    uint32_t off;
+    if (rec_attr(v->filerec,0x80,"",&off) || !v->filerec[off+8]) return 0; /* nothing to move: ENOSPC follows */
+    TRY(build_stream(v,ref,0x80,"",&v->scratch));
+    return nr_spill(v,v->filerec,ref,0x80,"",&v->scratch,v->scratch.flags,v->scratch.cunit);
+}
+/* Review fix 4: a resident attribute moves to clusters (Windows makes a
+ * stream non-resident when its record fills). The record is changed in
+ * memory; the clusters are in the operation's journal. */
+static int attr_evict(struct ntfs_ro *v, uint64_t ref, uint32_t type)
+{
+    uint32_t doff; if (rec_attr(v->filerec,type,"",&doff) || v->filerec[doff+8]) return 0;
+    uint8_t *a=v->filerec+doff; uint32_t vl=u32(a+16);
+    if (!vl || u32(a+4)<=80) return 0; /* a non-resident header would not be smaller */
+    copy(v->sd2,a+u16(a+20),vl);
+    stream_clear(&v->work); v->work.present=1;
+    TRY(alloc_clusters(v,&v->work,(vl+v->cluster-1) >> v->cluster_shift,false));
+    int e=stream_write(v,&v->work,0,v->sd2,vl);
+    if (!e) { v->work.size=v->work.initialized=vl; e=wflush(v); }  /* data before the record */
+    if (!e) e=rec_remove_attr(v,v->filerec,doff);
+    if (!e) e=nr_commit(v,v->filerec,ref,type,"",&v->work,0,0);
+    if (e) { free_clusters(v,&v->work,0); return e; }
+    return 0;
+}
+/* Builds the entries of a new link of ref named units in dir (nothing
+ * changes). x is open on dir (the alias must not collate with its names). */
+static int names_build(struct ntfs_ro *v, struct ix *x, uint64_t dir, uint64_t ref, const uint16_t *units,
+                       uint32_t count, uint32_t flags, uint64_t alloc, uint64_t size, struct link *l)
+{
+    uint8_t ns=name_space(units,count); uint16_t alias[12]; uint32_t an=0;
+    l->count=0;
+    if (ns==1) TRY(short_generate(x,units,count,alias,&an));
+    uint8_t *fn=v->sd; uint32_t len=filename_build(fn,dir,v->now,alloc,size,flags,units,count,ns);
+    l->entry[0]=v->sd+1024; entry_build(l->entry[0],ref,fn,len); l->count=1;
+    if (!an) return 0;
+    len=filename_build(fn,dir,v->now,alloc,size,flags,alias,an,2);
+    l->entry[1]=v->sd+3072; entry_build(l->entry[1],ref,fn,len); l->count=2;
+    return 0;
+}
+/* Review fixes 2: room in the directory index for every entry of l before
+ * anything else changes; the splits keep the tree valid and stay. */
+static int names_prepare(struct ix *x, const struct link *l, uint64_t reserve)
+{
+    uint32_t need=0; int e=0;
+    for (uint32_t i=0;i<l->count;i++) need+=u16(l->entry[i]+8);
+    x->v->reserve=reserve;
+    for (uint32_t i=0;!e && i<l->count;i++) { uint16_t nm[255]; uint32_t n=fn_units(link_name(l,i),nm); e=ix_prepare(x,nm,n,need); }
+    x->v->reserve=0;
+    return e;
+}
+/* The clusters names_attach may take for l in v->filerec: the resident
+ * $DATA and descriptor moved out, and room for the list when it is (or may
+ * become) non-resident. names_prepare leaves them free. */
+static uint64_t names_reserve(struct ntfs_ro *v, const struct link *l)
+{
+    const uint8_t *list=0; uint32_t need=0, gain=0; uint64_t clusters=0;
+    find_attr(v->filerec,0x20,"",0,false,&list);
+    for (uint32_t i=0;i<l->count;i++) need+=align8(24+u16(l->entry[i]+10))+(list ? list_entry_len(0) : 0);
+    uint32_t room=v->record_size-u32(v->filerec+24);
+    if (room>=need) return 0;
+    static const uint32_t types[2]={0x80,0x50};
+    for (uint32_t i=0;i<2;i++) {
+        uint32_t off; if (rec_attr(v->filerec,types[i],"",&off) || v->filerec[off+8]) continue;
+        uint32_t vl=u32(v->filerec+off+16), len=u32(v->filerec+off+4);
+        if (vl && len>80) { clusters+=(vl+v->cluster-1) >> v->cluster_shift; gain+=len-80; }
+    }
+    if (list && list[8]) clusters+=(u64(list+48)+l->count*list_entry_len(0)+v->cluster-1) >> v->cluster_shift;
+    else if (room+gain<need) clusters+=1; /* a new or grown list that ends up non-resident */
+    return clusters;
+}
+/* Adds the FILE_NAMEs of l to the file in v->filerec (in memory; an
+ * extension record is stored). Without room in the base record: a resident
+ * $DATA, then a resident descriptor, move to clusters (Windows makes a
+ * stream non-resident when its record fills); with an attribute list,
+ * non-resident $DATA moves to extension records (base_room); then the
+ * names go to a fresh extension record under a new or rebuilt list, as
+ * ntfs-3g's ntfs_attr_add places an attribute the base cannot hold. No name
+ * of the file is removed to make room. */
+static int names_attach(struct ntfs_ro *v, uint64_t ref, const struct link *l)
+{
+    uint32_t need=0;
+    for (uint32_t i=0;i<l->count;i++) need+=align8(24+u16(l->entry[i]+10));
+    uint8_t *rec=v->filerec; uint64_t number=0; uint16_t seq=0;
+    for (uint32_t step=0;;step++) {
+        const uint8_t *list; TRY(find_attr(v->filerec,0x20,"",0,false,&list));
+        uint32_t want=need+(list && !list[8] ? l->count*list_entry_len(0) : 0);
+        if (v->record_size-u32(v->filerec+24)>=want) break;
+        if (step==0) TRY(attr_evict(v,ref,0x80));
+        else if (step==1) TRY(attr_evict(v,ref,0x50));
+        else if (step==2) { if (list) TRY(base_room(v,ref,want)); }
+        else {
+            record_format(v,v->extrec,0,1,1);
+            if (v->record_size-u32(v->extrec+24)<need) return ENOSPC_;
+            TRY(mft_alloc(v,&number,&seq));
+            record_format(v,v->extrec,number,seq,1); put64(v->extrec+32,ref); put16(v->extrec+18,0);
+            rec=v->extrec; break;
+        }
+    }
+    for (uint32_t i=0;i<l->count;i++) TRY(attr_add_resident(v,rec,0x30,"",link_name(l,i),u16(l->entry[i]+10),1,0));
+    v->newref_count=0;
+    if (number) {
+        TRY(record_store(v,number,v->extrec)); TRY(wflush(v)); /* durable before the list names it */
+        v->newrefs[v->newref_count++]=number|(uint64_t)seq<<48;
+    }
+    const uint8_t *list; TRY(find_attr(v->filerec,0x20,"",0,false,&list));
+    if (list || number) TRY(list_build(v,v->filerec,ref,0,""));
+    v->newref_count=0;
+    put16(v->filerec+18,(uint16_t)(u16(v->filerec+18)+l->count));
+    return 0;
+}
+static int names_index(struct ix *x, const struct link *l, uint32_t *added)
+{
+    *added=0;
+    for (uint32_t i=0;i<l->count;i++) { TRY(ix_add(x,l->entry[i])); (*added)++; }
+    return 0;
+}
+/* The commit of a new link (link first, ntfs-3g ntfs_link_i): the record
+ * that holds the names is durable (e: how storing it went), then the index
+ * entries go in. A failure takes everything back: the entries added leave
+ * the index, the journal is rolled back (restore: the base whose old image
+ * returns; 0 for a new record, which is freed). */
+static int link_finish(struct ntfs_ro *v, uint64_t ref, uint64_t dir, const struct link *l, uint64_t restore, int e,
+                       bool hold)
+{
+    v->undo.state=UNDO_FROZEN;
+    struct ix x; uint32_t added=0;
+    if (!e) e=ix_open(v,&x,dir);
+    if (!e) e=names_index(&x,l,&added);
+    if (!e) e=dir_touch_store(v,dir);
+    if (!e) e=wflush(v);
+    if (!e && hold) return 0; /* the caller's next step may still take it back (rename) */
+    if (!e) { zero(&v->undo,sizeof(v->undo)); return v->cleanup.pending ? list_cleanup(v) : 0; }
+    v->ixbits_dirty=false;
+    int r=0;
+    if (added) {
+        r=ix_open(v,&x,dir);
+        for (uint32_t i=added;!r && i>0;i--) { r=ix_remove_ref(&x,link_name(l,i-1),ref); if (r==-NTFS_RO_ENOENT) r=0; }
+        if (!r) r=dir_touch_store(v,dir);
+        if (!r) r=wflush(v);
+    }
+    if (r) {
+        /* Entries naming the record may remain: the record stays as stored. */
+        v->ixbits_dirty=false; zero(&v->undo,sizeof(v->undo)); v->keep_dirty=true;
+        if (v->cleanup.pending) list_cleanup(v);
+        return e;
+    }
+    undo_rollback(v,restore);
+    return e;
+}
+/* A new link of the existing file in v->filerec (entries prepared); the
+ * journal stays open (frozen) for the rename that follows. */
+static int link_add(struct ntfs_ro *v, uint64_t ref, uint64_t dir, const struct link *l)
+{
+    undo_begin(v);
+    int e=names_attach(v,ref,l); bool stored=false;
+    if (!e) { si_touch(v,v->filerec,false); stored=true; e=base_store(v,ref&REF_MASK,v->filerec); }
+    if (!e) e=wflush(v);
+    return link_finish(v,ref,dir,l,stored ? ref : 0,e,true);
+}
+/* file_store under the journal: a list it rebuilds is taken back when the
+ * record cannot be stored; once stored, a failed flush leaves it to chkdsk. */
+static int file_store_undo(struct ntfs_ro *v, uint64_t ref, bool *stored)
+{
+    undo_begin(v); *stored=false;
+    int e=file_store(v,ref);
+    if (e) { undo_rollback(v,0); return e; }
+    zero(&v->undo,sizeof(v->undo)); *stored=true;
+    e=wflush(v);
+    if (!e && v->cleanup.pending) e=list_cleanup(v);
+    if (e) v->keep_dirty=true;
+    return e;
+}
+
+int ntfs_rw_create(struct ntfs_ro *v, const struct ntfs_ro_node *dir, const char *name,
+                   uint32_t attributes, bool is_dir, struct ntfs_ro_node *out)
+{
+    RW_CHECK(v); if (!dir || !name) return -NTFS_RO_EINVAL;
+    uint16_t units[255]; uint32_t count; TRY(component(name,units,&count));
+    TRY(pending_sync(v));
+    struct ntfs_ro_node d; TRY(node_info(v,dir->reference,&d));
+    if (!d.directory) return -NTFS_RO_ENOTDIR;
+    struct ix x; TRY(ix_open(v,&x,dir->reference));
+    bool found; TRY(ix_find(&x,units,count,&found)); if (found) return EEXIST_;
+    uint32_t plen,clen,secid=0,got;
+    TRY(sd_parent(v,v->dirrec,&plen)); TRY(sd_inherit(v,plen,is_dir,&clen));
+    int e=sds_scan(v,0,v->sd2,clen,&secid,&got);
+    if (e && e!=-NTFS_RO_ENOENT) return e;
+    if (e) secid=0;
+    TRY(ensure_dirty(v));
+    uint32_t flags=attributes&NTFS_RW_ATTR_MASK;
+    /* Review fixes 2: the names and their index room first (the record
+     * number is filled in below), then the record under the journal. */
+    struct link l; TRY(names_build(v,&x,dir->reference,0,units,count,flags|(is_dir ? 0x10000000u : 0),0,0,&l));
+    uint32_t sdh=sd_hash(v->sd2,clen);
+    TRY(names_prepare(&x,&l,0));
+    if (sd_hash(v->sd2,clen)!=sdh) {
+        /* A split rebuilt the directory's attribute list in v->sd2: the
+         * descriptor again (it reuses v->sd), then the names. */
+        TRY(ix_open(v,&x,dir->reference));
+        TRY(sd_parent(v,v->dirrec,&plen)); TRY(sd_inherit(v,plen,is_dir,&clen));
+        TRY(names_build(v,&x,dir->reference,0,units,count,flags|(is_dir ? 0x10000000u : 0),0,0,&l));
+    }
+    undo_begin(v);
+    uint64_t number; uint16_t seq; e=mft_alloc(v,&number,&seq);
+    uint64_t ref=e ? 0 : number|(uint64_t)seq<<48;
+    for (uint32_t i=0;i<l.count;i++) put64(l.entry[i],ref);
+    if (!e) {
+        record_format(v,v->filerec,number,seq,(uint16_t)(1|(is_dir ? 2 : 0)));
+        put16(v->filerec+18,0); /* set from the names added (names_attach) */
+        uint8_t si[72]; zero(si,sizeof(si));
+        put64(si,v->now); put64(si+8,v->now); put64(si+16,v->now); put64(si+24,v->now); put32(si+32,flags);
+        if (secid) put32(si+52,secid);
+        e=attr_add_resident(v,v->filerec,0x10,"",si,secid ? 72 : 48,0,0);
+    }
+    /* Review fix 2: the record's link count is the number of $FILE_NAME
+     * attributes, the 8.3 alias included, as Windows and ntfs-3g count it
+     * (Linux fs/ntfs3 keeps that count apart from i_nlink). */
+    if (!e) e=names_attach(v,ref,&l);
+    if (!e) {
+        if (is_dir) {
+            uint8_t ir[48]; zero(ir,sizeof(ir));
+            put32(ir,0x30); put32(ir+4,1); put32(ir+8,v->index_size); ir[12]=(uint8_t)(v->index_size/x.unit);
+            put32(ir+16,16); put32(ir+20,32); put32(ir+24,32); put16(ir+32+8,16); put16(ir+32+12,2);
+            e=attr_add_resident(v,v->filerec,0x90,"$I30",ir,48,0,0);
+        } else e=attr_add_resident(v,v->filerec,0x80,"",0,0,0,0);
+    }
+    /* The descriptor last: when the names and the index root leave no room
+     * for it in the record, it goes to clusters (always valid on NTFS 3.x). */
+    if (!e && !secid) {
+        e=attr_add_resident(v,v->filerec,0x50,"",v->sd2,clen,0,0);
+        if (e==ENOSPC_) {
+            stream_clear(&v->work);
+            e=alloc_clusters(v,&v->work,(clen+v->cluster-1) >> v->cluster_shift,false);
+            if (!e) e=stream_write(v,&v->work,0,v->sd2,clen);
+            if (!e) { v->work.size=v->work.initialized=clen; e=wflush(v); }
+            if (!e) e=attr_add_nonresident(v,v->filerec,0x50,"",&v->work,0);
+        }
+    }
+    if (!e) e=record_store(v,number,v->filerec);
+    if (!e) e=wflush(v);
+    /* The index entries, or (failure) the record and its clusters freed. */
+    TRY(link_finish(v,ref,dir->reference,&l,0,e,false));
+    if (out) *out=(struct ntfs_ro_node){.reference=ref,.size=0,.directory=is_dir,.attributes=flags,
+        .create_time=v->now,.access_time=v->now,.write_time=v->now};
+    return 0;
+}
+
+int ntfs_rw_pwrite(struct ntfs_ro *v, const struct ntfs_ro_node *n, uint64_t off,
+                   const void *buf, size_t len, size_t *written)
+{
+    if (written) *written=0;
+    RW_CHECK(v); if (!n || !written || (!buf && len) || len>1048576) return -NTFS_RO_EINVAL;
+    TRY(file_open_rw(v,n->reference));
+    if (u16(v->filerec+22)&2) return -NTFS_RO_EISDIR;
+    TRY(data_writable(v));
+    struct ntfs_ro_node actual; TRY(node_info(v,n->reference,&actual));
+    if (!len) return 0;
+    if (off>(uint64_t)INT64_MAX-len) return -NTFS_RW_EFBIG;
+    uint32_t doff; int missing=rec_attr(v->filerec,0x80,"",&doff);
+    if (missing && missing!=-NTFS_RO_ENOENT) return missing;
+    TRY(ensure_dirty(v));
+    uint64_t end=off+len, vdl_note=0; bool prealloc=false; int e;
+    if (!missing && !v->filerec[doff+8]) {
+        uint8_t *a=v->filerec+doff; uint32_t vl=u32(a+16);
+        if (end<=v->record_size) {
+            copy(v->tmp,a+u16(a+20),vl); if (off>vl) zero(v->tmp+vl,(size_t)(off-vl));
+            copy(v->tmp+off,buf,len);
+            e=attr_set_value(v,v->filerec,doff,v->tmp,end>vl ? (uint32_t)end : vl);
+            if (!e) goto done;
+            if (e!=ENOSPC_) return e;
+        }
+        /* Resident value becomes a non-resident stream: data first, then the record. */
+        copy(v->sd2,a+u16(a+20),vl);
+        stream_clear(&v->work); v->work.present=1;
+        TRY(alloc_clusters(v,&v->work,(end+v->cluster-1) >> v->cluster_shift,false));
+        e=vl ? stream_write(v,&v->work,0,v->sd2,vl) : 0;
+        if (!e && off>vl) e=stream_zero(v,&v->work,vl,off-vl);
+        if (!e) e=stream_write(v,&v->work,off,buf,len);
+        uint64_t tail=end>vl ? end : vl;
+        if (!e) { v->work.size=v->work.initialized=tail; e=wflush(v); }
+        if (!e) e=rec_remove_attr(v,v->filerec,doff);
+        if (!e) e=nr_commit(v,v->filerec,n->reference,0x80,"",&v->work,0,0);
+        if (e) { free_clusters(v,&v->work,0); return e; }
+    } else {
+        TRY(build_stream(v,n->reference,0x80,"",&v->work));
+        if (v->work.resident) return UNSUP; /* resident $DATA in an extension record */
+        uint16_t flags=v->work.flags; uint8_t cunit=v->work.cunit; bool sparse=(flags&0x8000)!=0;
+        uint64_t durable=v->work.initialized;  /* as stored: published only behind a barrier */
+        vdl_patch(v,n->reference,&v->work);    /* the valid data length this mount has written */
+        uint64_t old_cov=v->work.coverage, need=(end+v->cluster-1) >> v->cluster_shift, first=off >> v->cluster_shift;
+        uint32_t runs_before=v->work.count; bool filled=false;
+        e=0;
+        if (need>old_cov) {
+            /* Sparse files keep the gap a hole, as Windows does. */
+            if (sparse && first>old_cov) e=stream_hole(v,&v->work,first-old_cov);
+            if (!e && need>v->work.coverage) {
+                /* Round 3: extend in steps of 1/8 of the file (64 KiB to 1 MiB) so
+                 * that small appends reach a barrier once per step, not once per
+                 * cluster; the excess is trimmed at the next ordering point. */
+                uint64_t want=need;
+                if (!sparse && !v->exact) {
+                    uint64_t extra=end/8; if (extra<65536) extra=65536; if (extra>1048576) extra=1048576;
+                    uint64_t step=(end+extra+v->cluster-1) >> v->cluster_shift; if (step>want) want=step;
+                }
+                e=alloc_clusters(v,&v->work,want-v->work.coverage,false);
+                if (e==ENOSPC_ && want>need) e=alloc_clusters(v,&v->work,need-v->work.coverage,false);
+                if (!e && v->work.coverage>need) prealloc=true;
+            }
+        }
+        if (!e && sparse) e=stream_fill(v,&v->work,first,need,off,end,&filled);
+        /* Review fix 3: a complete hole replaced by one allocated run keeps the
+         * run count; the fill itself marks the change. */
+        bool runs_changed=filled || v->work.count!=runs_before || v->work.coverage!=old_cov;
+        if (!e && off>v->work.initialized) e=stream_zero(v,&v->work,v->work.initialized,off-v->work.initialized);
+        if (!e) e=stream_write(v,&v->work,off,buf,len);
+        uint64_t real=v->work.initialized>end ? v->work.initialized : end;
+        if (!e && (runs_changed || end>v->work.size || real>durable)) {
+            if (end>v->work.size) v->work.size=end;
+            if (runs_changed) {
+                /* New clusters: $Bitmap and the data written so far are durable
+                 * before the record that references them; the real valid data
+                 * length is published with it. */
+                v->work.initialized=real; vdl_note=0;
+                e=wflush(v);
+            } else { v->work.initialized=durable; vdl_note=real; }
+            if (!e) e=nr_commit(v,v->filerec,n->reference,0x80,"",&v->work,flags,cunit);
+        }
+        if (e) { free_clusters(v,&v->work,old_cov); return e; }
+        if (!vdl_note) vdl_clear(v,n->reference);
+    }
+done:
+    si_touch(v,v->filerec,true);
+    TRY(base_store(v,n->reference&REF_MASK,v->filerec));
+    TRY(pending_note(v,n->reference,vdl_note,prealloc));
+    *written=len; return 0;
+}
+
+int ntfs_rw_truncate(struct ntfs_ro *v, const struct ntfs_ro_node *n, uint64_t size)
+{
+    RW_CHECK(v); if (!n || size>(uint64_t)INT64_MAX) return -NTFS_RO_EINVAL;
+    TRY(file_open_rw(v,n->reference));
+    if (u16(v->filerec+22)&2) return -NTFS_RO_EISDIR;
+    TRY(data_writable(v));
+    struct ntfs_ro_node actual; TRY(node_info(v,n->reference,&actual));
+    uint32_t doff; int missing=rec_attr(v->filerec,0x80,"",&doff);
+    if (missing && missing!=-NTFS_RO_ENOENT) return missing;
+    TRY(ensure_dirty(v));
+    int e;
+    if (!missing && !v->filerec[doff+8]) {
+        uint8_t *a=v->filerec+doff; uint32_t vl=u32(a+16);
+        if (size<=v->record_size) {
+            copy(v->tmp,a+u16(a+20),vl); if (size>vl) zero(v->tmp+vl,(size_t)(size-vl));
+            e=attr_set_value(v,v->filerec,doff,v->tmp,(uint32_t)size);
+            if (!e) goto done;
+            if (e!=ENOSPC_) return e;
+        }
+        copy(v->sd2,a+u16(a+20),vl);
+        stream_clear(&v->work); v->work.present=1;
+        TRY(alloc_clusters(v,&v->work,(size+v->cluster-1) >> v->cluster_shift,false));
+        e=vl ? stream_write(v,&v->work,0,v->sd2,vl) : 0;
+        if (!e) { v->work.size=size; v->work.initialized=vl; e=wflush(v); }
+        if (!e) e=rec_remove_attr(v,v->filerec,doff);
+        if (!e) e=nr_commit(v,v->filerec,n->reference,0x80,"",&v->work,0,0);
+        if (e) { free_clusters(v,&v->work,0); return e; }
+    } else {
+        TRY(build_stream(v,n->reference,0x80,"",&v->work));
+        if (v->work.resident) return UNSUP;
+        if (vdl_lookup(v,n->reference)>v->work.initialized) {
+            /* Round 3: appends not yet published are made durable first. */
+            TRY(wflush(v)); vdl_patch(v,n->reference,&v->work); vdl_clear(v,n->reference);
+        }
+        uint16_t flags=v->work.flags; uint8_t cunit=v->work.cunit;
+        uint64_t old_cov=v->work.coverage, need=(size+v->cluster-1) >> v->cluster_shift;
+        if (need>old_cov) {
+            /* Growing a sparse file adds a hole (SetEndOfFile on Windows). */
+            if (flags&0x8000) TRY(stream_hole(v,&v->work,need-old_cov));
+            else TRY(alloc_clusters(v,&v->work,need-old_cov,false));
+            v->work.size=size;
+            e=wflush(v);
+            if (!e) e=nr_commit(v,v->filerec,n->reference,0x80,"",&v->work,flags,cunit);
+            if (e) { free_clusters(v,&v->work,old_cov); return e; }
+        } else {
+            /* Record first (runs cut, sizes), then the bitmap: a crash leaks
+             * clusters, never references freed ones. */
+            TRY(stream_assign(v,&v->work2,&v->work));
+            stream_cut(&v->work,need,v->cluster_shift);
+            v->work.size=size; if (v->work.initialized>size) v->work.initialized=size;
+            TRY(nr_commit(v,v->filerec,n->reference,0x80,"",&v->work,flags,cunit));
+            si_touch(v,v->filerec,true);
+            TRY(base_store(v,n->reference&REF_MASK,v->filerec));
+            TRY(wflush(v));
+            TRY(free_clusters(v,&v->work2,need));
+            TRY(pending_add(v,n->reference));
+            return 0;
+        }
+    }
+done:
+    si_touch(v,v->filerec,true);
+    TRY(base_store(v,n->reference&REF_MASK,v->filerec));
+    return pending_add(v,n->reference);
+}
+
+/* The last name of a file with an attribute list is gone: every
+ * non-resident attribute (each built across its extents) is collected
+ * first, then the extension records and the base are freed, then the
+ * clusters (a crash leaks clusters, never frees used ones). */
+static int remove_listed(struct ntfs_ro *v, uint64_t ref, bool *gone)
+{
+    const uint8_t *list; uint32_t len; bool nonres;
+    TRY(list_current(v,v->filerec,&list,&len,&nonres));
+    stream_clear(&v->freeacc);
+    bool overflow=false;
+    if (nonres) for (uint32_t i=0;i<v->oldliststream.count;i++) {
+        if (v->freeacc.count==RUN_MAX) { overflow=true; break; }
+        TRY(run_push(v,&v->freeacc,*run_at(&v->oldliststream,i)));
+    }
+    for (uint32_t off=0;off<len && !overflow;off+=u16(list+off+4)) {
+        const uint8_t *e=list+off;
+        if (u16(e+4)<26 || u64(e+8)) continue; /* one entry per attribute: its first extent */
+        uint32_t t=u32(e);
+        if (t==0x10 || t==0x30 || t==0x40 || t==0x60 || t==0x70 || t==0x90) continue; /* always resident */
+        char name[17]; uint32_t nl=e[6];
+        if (nl>16) return UNSUP;
+        for (uint32_t k=0;k<nl;k++) { uint16_t c=u16(e+e[7]+k*2); if (!c || c>=0x80) return UNSUP; name[k]=(char)c; }
+        name[nl]=0;
+        int r=build_stream(v,ref,u32(e),name,&v->scratch);
+        if (r) return r;
+        if (v->scratch.resident) continue;
+        for (uint32_t k=0;k<v->scratch.count;k++) {
+            if ((*run_at(&v->scratch,k)).lcn==SPARSE) continue;
+            if (v->freeacc.count==RUN_MAX) { overflow=true; break; }
+            TRY(run_push(v,&v->freeacc,*run_at(&v->scratch,k)));
+        }
+    }
+    if (overflow) return UNSUP;
+    uint32_t count; TRY(list_refs(v,v->filerec,ref,&count,&nonres));
+    TRY(mft_release(v,ref&REF_MASK,v->filerec,gone));
+    int first=0;
+    for (uint32_t i=0;i<count;i++) {
+        int e=record_read(v,v->extrefs[i],v->oldrec,true);
+        if (!e) e=mft_free(v,v->extrefs[i]&REF_MASK,v->oldrec);
+        if (e && !first) first=e;
+    }
+    TRY(wflush(v));
+    for (uint32_t i=0;i<v->freeacc.count;i++) {
+        int e=free_run_bits(v,(*run_at(&v->freeacc,i)).lcn,(*run_at(&v->freeacc,i)).length);
+        if (e && !first) first=e;
+    }
+    return first;
+}
+int ntfs_rw_remove(struct ntfs_ro *v, const struct ntfs_ro_node *dir, const char *name)
+{
+    RW_CHECK(v); if (!dir || !name) return -NTFS_RO_EINVAL;
+    uint16_t units[255]; uint32_t count; TRY(component(name,units,&count));
+    TRY(pending_sync(v));
+    uint64_t ref; TRY(lookup_ref(v,dir->reference,name,&ref));
+    TRY(file_open_rw(v,ref));
+    bool is_dir=(u16(v->filerec+22)&2)!=0;
+    if (is_dir) { bool empty; TRY(ix_empty(v,ref,&empty)); if (!empty) return ENOTEMPTY_; }
+    TRY(ensure_dirty(v));
+    struct ix x; TRY(ix_open(v,&x,dir->reference));
+    /* Review fixes 2: until the record leaves use (or, with links left, is
+     * stored), a failure puts the removed index entries back. */
+    uint32_t removed; int e=names_unlink(v,&x,dir->reference,units,count,0,0,&removed);
+    if (!e && !removed) return -NTFS_RO_ENOENT;
+    if (!e) e=dir_touch_store(v,dir->reference);
+    if (!e) e=wflush(v);
+    uint16_t links=u16(v->filerec+18);
+    if (!e && links>removed) {
+        put16(v->filerec+18,(uint16_t)(links-removed)); si_touch(v,v->filerec,false);
+        bool stored; e=file_store_undo(v,ref,&stored);
+        return e && !stored ? names_undo(v,ref,dir->reference,e) : e;
+    }
+    if (e) return names_undo(v,ref,dir->reference,e);
+    const uint8_t *list; bool gone=false;
+    e=find_attr(v->filerec,0x20,"",0,false,&list);
+    if (!e && list) e=remove_listed(v,ref,&gone);
+    else if (!e) {
+        e=mft_release(v,ref&REF_MASK,v->filerec,&gone);
+        uint32_t used=u32(v->filerec+24), pos=u16(v->filerec+20);
+        for (uint32_t i=0;!e && i<ATTR_MAX;i++) {
+            const uint8_t *a; if (attribute(v->filerec,used,pos,&a) || !a) break;
+            if (a[8]) {
+                int r=stream_of(v,&v->scratch,a);
+                if (!r) r=free_clusters(v,&v->scratch,0);
+                if (r) e=r;
+            }
+            pos+=u32(a+4);
+        }
+    }
+    if (e && !gone) return names_undo(v,ref,dir->reference,e);
+    if (e) v->keep_dirty=true; /* the file is gone; what it held is chkdsk's to reclaim */
+    return e;
+}
+
+static int dir_contains(struct ntfs_ro *v, uint64_t ancestor, uint64_t dir)
+{
+    uint64_t cur=dir;
+    for (uint32_t i=0;i<64;i++) {
+        if ((cur&REF_MASK)==(ancestor&REF_MASK)) return 1;
+        if ((cur&REF_MASK)==5) return 0;
+        TRY(record_read(v,cur,v->auxrec,true));
+        uint32_t used=u32(v->auxrec+24), pos=u16(v->auxrec+20); uint64_t parent=0;
+        for (uint32_t k=0;k<ATTR_MAX;k++) {
+            const uint8_t *a; TRY(attribute(v->auxrec,used,pos,&a)); if (!a) break;
+            if (u32(a)==0x30 && !a[8]) { parent=u64(a+u16(a+20)); break; }
+            pos+=u32(a+4);
+        }
+        if (!parent) {
+            /* The name may live in an extension record. */
+            uint32_t count; TRY(name_records(v,v->auxrec,cur,&count));
+            for (uint32_t k=0;k<count && !parent;k++) {
+                TRY(record_read(v,v->extrefs[k],v->oldrec,true));
+                const uint8_t *a; TRY(find_attr(v->oldrec,0x30,"",0,false,&a));
+                if (a && !a[8]) parent=u64(a+u16(a+20));
+            }
+        }
+        if (!parent || (parent&REF_MASK)==(cur&REF_MASK)) return IO;
+        cur=parent;
+    }
+    return UNSUP;
+}
+/* Review fixes 2: a case change (or a rename to the link's own 8.3 alias):
+ * the new name collates with a name of the same link, so both cannot be in
+ * the index at once. The colliding FILE_NAME is rewritten in place, in its
+ * record and then in its index entry (same length, same collation, so the
+ * entry keeps its place): a cut leaves either case, both found by lookups.
+ * Renamed to its alias, the alias becomes the WIN32_AND_DOS name and the
+ * long name goes afterwards, as an unlink would remove it. A failure puts
+ * every step back. found is the FILE_NAME colliding with to (v->sd), from
+ * the one named by from (v->sd+1024). */
+static int ix_rekey(struct ix *x, const uint8_t *old, const uint8_t *fn, uint64_t ref)
+{
+    struct ntfs_ro *v=x->v; uint16_t nm[255]; uint32_t n=fn_units(old,nm); bool found;
+    TRY(ix_find(x,nm,n,&found)); if (!found) return IO;
+    uint64_t vcn=v->path[v->depth].vcn; uint8_t *h; uint32_t s,e; TRY(ix_load(x,vcn,&h,&s,&e));
+    uint8_t *ent=h+v->path[v->depth].pos;
+    if ((u64(ent)&REF_MASK)!=(ref&REF_MASK) || u16(ent+10)!=66u+old[64]*2u || fn[64]!=old[64]) return IO;
+    copy(ent+16+64,fn+64,2u+fn[64]*2u);
+    return ix_commit(x,vcn);
+}
+static int rename_case(struct ntfs_ro *v, uint64_t ref, uint64_t dir, const uint16_t *fu, uint32_t fc,
+                       const uint16_t *tu, uint32_t tc)
+{
+    uint8_t *found=v->sd, *from=v->sd+1024, *to=v->sd+2048; bool hit;
+    TRY(name_find(v,dir,tu,tc,0,0,found,0,&hit)); if (!hit) return IO;
+    TRY(name_find(v,dir,fu,fc,0,0,from,0,&hit)); if (!hit) return IO;
+    struct link drop={0,{v->sd+3072,0}};
+    bool pair=(found[65]==1 && from[65]==2) || (found[65]==2 && from[65]==1);
+    if (!fn_same(found,from) && !pair) return EEXIST_; /* another link of the same file */
+    if (found[65]==2) {
+        /* The alias is the new name: its WIN32 partner leaves after. */
+        uint8_t *partner=v->sd+4096; TRY(name_find(v,dir,0,0,1,1,partner,0,&hit));
+        if (hit) { entry_build(drop.entry[0],ref,partner,66u+partner[64]*2u); drop.count=1; }
+    }
+    copy(to,found,66u+found[64]*2u); to[65]=found[65]==2 ? 3 : found[65];
+    for (uint32_t i=0;i<tc;i++) put16(to+66+i*2,tu[i]);
+    si_touch(v,v->filerec,false);
+    int e=name_find(v,0,0,0,0,2,found,to,&hit); if (!e && !hit) e=IO;
+    if (!e) e=wflush(v);
+    if (e) { file_open_rw(v,ref); name_find(v,0,0,0,0,2,to,found,&hit); wflush(v); return e; }
+    struct ix x; uint32_t removed=0;
+    e=ix_open(v,&x,dir);
+    if (!e) e=ix_rekey(&x,found,to,ref);
+    if (!e) e=dir_touch_store(v,dir);
+    if (!e) e=wflush(v);
+    if (!e && drop.count) {
+        e=ix_open(v,&x,dir);
+        if (!e) e=names_unlink(v,&x,dir,0,0,0,&drop,&removed);
+        if (!e) e=dir_touch_store(v,dir);
+        bool stored=false;
+        if (!e) { uint16_t c=u16(v->filerec+18); put16(v->filerec+18,(uint16_t)(c>removed ? c-removed : 1)); e=file_store_undo(v,ref,&stored); }
+        if (e && stored) return e; /* done; the cleanup failed (keep_dirty) */
+        if (e) names_undo(v,ref,dir,e);
+    }
+    if (!e) return 0;
+    /* Back to the old name: the index entry (whichever case it has), then the record. */
+    v->ixbits_dirty=false;
+    int r=file_open_rw(v,ref);
+    if (!r) r=ix_open(v,&x,dir);
+    if (!r) { r=ix_rekey(&x,to,found,ref); if (r==IO) r=0; }
+    if (!r) r=wflush(v);
+    if (!r) { r=name_find(v,0,0,0,0,2,to,found,&hit); if (!r && !hit) r=IO; }
+    if (!r) r=wflush(v);
+    if (r) { v->ixbits_dirty=false; v->keep_dirty=true; }
+    return e;
+}
+/* Review fixes 2: the old link of a renamed file could not be removed, so
+ * the whole rename is taken back: the new entries leave the index, the
+ * record image from before the rename returns and the journal frees what
+ * was made for room (link_add kept it open), then the old entries that left
+ * the index come back. An old name already stripped from an extension
+ * record cannot return: the volume is marked for chkdsk and the file stays
+ * reachable under its remaining names. */
+static void rename_undo(struct ntfs_ro *v, uint64_t ref, uint64_t from, uint64_t to, const struct link *l)
+{
+    struct ix x; uint32_t lost=0;
+    v->ixbits_dirty=false; v->undo.state=UNDO_FROZEN;
+    int e=ix_open(v,&x,to);
+    for (uint32_t i=l->count;!e && i>0;i--) { e=ix_remove_ref(&x,link_name(l,i-1),ref); if (e==-NTFS_RO_ENOENT) e=0; }
+    if (!e) e=dir_touch_store(v,to);
+    if (!e) e=wflush(v);
+    if (e) {
+        /* New entries may remain: the stored record keeps its new names. */
+        zero(&v->undo,sizeof(v->undo)); zero(&v->cleanup,sizeof(v->cleanup));
+        v->ixbits_dirty=false; v->keep_dirty=true; return;
+    }
+    uint32_t gone=v->gone_count; bool over=v->gone_overflow;
+    e=undo_rollback(v,ref);
+    v->gone_count=gone; v->gone_overflow=over;
+    if (!e) e=file_open_rw(v,ref);
+    if (!e) e=ix_open(v,&x,from);
+    if (!e) e=names_restore(v,&x,&lost);
+    if (!e) e=dir_touch_store(v,from);
+    if (!e) e=wflush(v);
+    if (e || lost) { v->ixbits_dirty=false; v->keep_dirty=true; }
+}
+int ntfs_rw_rename(struct ntfs_ro *v, const struct ntfs_ro_node *from_dir, const char *from,
+                   const struct ntfs_ro_node *to_dir, const char *to)
+{
+    RW_CHECK(v); if (!from_dir || !from || !to_dir || !to) return -NTFS_RO_EINVAL;
+    uint16_t fu[255], tu[255]; uint32_t fc,tc; TRY(component(from,fu,&fc)); TRY(component(to,tu,&tc));
+    TRY(pending_sync(v));
+    uint64_t ref; TRY(lookup_ref(v,from_dir->reference,from,&ref));
+    TRY(file_open_rw(v,ref));
+    uint64_t fd=from_dir->reference, td=to_dir->reference;
+    bool is_dir=(u16(v->filerec+22)&2)!=0, same_dir=(fd&REF_MASK)==(td&REF_MASK);
+    if (is_dir && !same_dir) { int c=dir_contains(v,ref,td); if (c<0) return c; if (c) return -NTFS_RO_EINVAL; }
+    struct ix x; TRY(ix_open(v,&x,td));
+    bool found; TRY(ix_find(&x,tu,tc,&found));
+    if (found) {
+        uint8_t *h; uint32_t s,e2; TRY(ix_load(&x,v->path[v->depth].vcn,&h,&s,&e2));
+        if (!same_dir || (u64(h+v->path[v->depth].pos)&REF_MASK)!=(ref&REF_MASK)) return EEXIST_;
+        if (tc==fc) { bool same=true; for (uint32_t i=0;i<tc;i++) if (fu[i]!=tu[i]) same=false; if (same) return 0; }
+        TRY(ensure_dirty(v));
+        TRY(file_open_rw(v,ref));
+        return rename_case(v,ref,fd,fu,fc,tu,tc);
+    }
+    TRY(ensure_dirty(v));
+    /* The new name: sizes from the data attribute, flags from $STANDARD_INFORMATION. */
+    uint64_t alloc=0,size=0; uint32_t off, flags=0;
+    if (!rec_attr(v->filerec,0x10,"",&off)) flags=u32(v->filerec+off+u16(v->filerec+off+20)+32)&NTFS_RW_ATTR_MASK;
+    if (!is_dir) TRY(data_sizes(v,ref,v->filerec,&alloc,&size));
+    /* Review fixes 2: link first, then unlink (ntfs-3g ntfs_fuse_rename):
+     * the new names get their index room, then the record and the index
+     * entries (link_add, taken back entirely on failure); only a complete
+     * new link lets the old one go. */
+    struct link l; TRY(names_build(v,&x,td,ref,tu,tc,flags|(is_dir ? 0x10000000u : 0),alloc,size,&l));
+    TRY(names_prepare(&x,&l,names_reserve(v,&l)));
+    TRY(file_open_rw(v,ref));
+    TRY(link_add(v,ref,td,&l));
+    /* The old link goes under the same journal: its record store may
+     * rebuild the list (allocations noted again), and a failure anywhere
+     * takes the rename back to the record image from before it. */
+    uint32_t removed=0;
+    int e=ix_open(v,&x,fd);
+    if (!e) e=names_unlink(v,&x,fd,fu,fc,&l,0,&removed);
+    if (!e && !removed) e=IO;
+    if (!e) e=dir_touch_store(v,fd);
+    if (!e) e=wflush(v);
+    if (!e) {
+        uint16_t c=u16(v->filerec+18); put16(v->filerec+18,(uint16_t)(c>removed ? c-removed : 1));
+        si_touch(v,v->filerec,false);
+        v->undo.state=UNDO_RECORD;
+        e=file_store(v,ref);
+    }
+    if (e) { rename_undo(v,ref,fd,td,&l); return e; }
+    zero(&v->undo,sizeof(v->undo));
+    e=wflush(v);
+    if (!e && v->cleanup.pending) e=list_cleanup(v);
+    if (e) v->keep_dirty=true;
+    return e;
+}
+
+int ntfs_rw_set_attributes(struct ntfs_ro *v, const struct ntfs_ro_node *n, uint32_t attributes)
+{
+    RW_CHECK(v); if (!n) return -NTFS_RO_EINVAL;
+    TRY(file_open_rw(v,n->reference));
+    uint32_t off; TRY(rec_attr(v->filerec,0x10,"",&off));
+    uint8_t *info=v->filerec+off+u16(v->filerec+off+20);
+    put32(info+32,(u32(info+32)&~NTFS_RW_ATTR_MASK)|(attributes&NTFS_RW_ATTR_MASK));
+    TRY(ensure_dirty(v));
+    si_touch(v,v->filerec,false);
+    TRY(record_store(v,n->reference&REF_MASK,v->filerec));
+    return pending_add(v,n->reference);
+}
+int ntfs_rw_set_times(struct ntfs_ro *v, const struct ntfs_ro_node *n, uint64_t create_time,
+                      uint64_t access_time, uint64_t write_time)
+{
+    RW_CHECK(v); if (!n) return -NTFS_RO_EINVAL;
+    TRY(file_open_rw(v,n->reference));
+    uint32_t off; TRY(rec_attr(v->filerec,0x10,"",&off));
+    uint8_t *info=v->filerec+off+u16(v->filerec+off+20);
+    if (create_time) put64(info,create_time);
+    if (write_time) put64(info+8,write_time);
+    if (access_time) put64(info+24,access_time);
+    TRY(ensure_dirty(v));
+    si_touch(v,v->filerec,false);
+    TRY(record_store(v,n->reference&REF_MASK,v->filerec));
+    return pending_add(v,n->reference);
 }

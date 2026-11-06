@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
 #include <ciuki/files.h>
+#include <ciuki/vfs_hooks.h>
 #include <ciuki/security.h>
 #pragma weak channel_fd_closed
 #include <ciuki/desktop.h>
@@ -425,7 +426,8 @@ static int description_io_locked(struct file_description *d, void *buffer, size_
     if (live) return live;
     if (!vfs_identity_live(d->node->space->vfs,d->identity)) return -EIO;
     if (write && win32_protected_file(d)) return -EACCES;
-    if (write && (d->node->ro || px_write_denied(d->node))) return -EROFS;
+    if (write && d->node->ro && VFS_IO(d->node->space->vfs,fs_ro_writable(d->node->ro))) return -EROFS; /* fx-bc-ntfsw */
+    if (write && px_write_denied(d->node)) return -EROFS;
     uint32_t mode = d->flags & O_ACCMODE;
     if (write ? mode == O_RDONLY : mode == O_WRONLY) return -EBADF;
     struct px_node *n = d->node;
@@ -444,7 +446,7 @@ static int description_io_locked(struct file_description *d, void *buffer, size_
         if (err >= 0) { *done = (size_t)err; supervisor_output(g_current, d->stream, buffer, (uint32_t)err); return 0; }
         return err;
     }
-    uint64_t position = positioned ? offset : write && (d->flags & O_APPEND) ? n->entry.size : d->position;
+    uint64_t position = positioned ? offset : write && (d->flags & O_APPEND) ? (n->ro ? n->ro_size : n->entry.size) : d->position;
     if (write && (position > UINT32_MAX || bytes > UINT32_MAX - position)) return -EFBIG;
     if (write) cache_stream_cancel(&d->lock_description.stream);
     /* DOS record locks are mandatory for native clients as well. Namespace
@@ -468,7 +470,8 @@ static int description_io_locked(struct file_description *d, void *buffer, size_
     bool share=!write && n->volume && !n->ro;
     struct fat_points *lent=share && !d->lock_description.io_active ? share_import(n,&d->fat_cursor,position) : 0;
     uint8_t io_phase=write ? COST_OTHER : cost_switch(cost,COST_DATA); /* fx-q3io: a read's FAT work */
-    int err = n->ro ? VFS_IO(d->node->space->vfs,fs_ro_read(n->ro,n->ro_id,position,buffer,bytes,done)) :
+    int err = n->ro ? VFS_IO(d->node->space->vfs,write ? fs_ro_write(n->ro,n->ro_id,position,buffer,bytes,done) :
+                                fs_ro_read(n->ro,n->ro_id,position,buffer,bytes,done)) :
         write ? native_write_transaction(d,&position,positioned,buffer,bytes,done,section) :
                 vfs_read_identity_lent_locked(n->space->vfs,d->identity,n->volume,&n->entry,
                     &d->fat_cursor,lent,&d->lock_description.stream,&d->lock_description.io_active,&position,&d->position,positioned,
@@ -492,6 +495,11 @@ static int description_io_locked(struct file_description *d, void *buffer, size_
      * fails. An in-place overwrite can leave the whole entry unchanged;
      * its confirmed bytes still require a ctime notification. */
     if (!positioned && (!err || *done)) d->position = position + *done;
+    if (write && n->ro && position + *done > n->ro_size) { /* fx-bc-ntfsw */
+        n->ro_size = position + *done; n->entry.size = n->ro_size > UINT32_MAX ? UINT32_MAX : (uint32_t)n->ro_size;
+    }
+    /* fx-bc-ntfsw round 3: one file object; the DOS side sees it at once. */
+    if (write && n->ro && *done) vfs_ro_changed_locked(n->space->vfs, n->ro, n->ro_id);
     if (write && (*done || memcmp(&before, &n->entry, sizeof(before)))) {
         uint8_t phase=cost_switch(cost,COST_POST);
         px_changed_locked(n);
@@ -522,13 +530,23 @@ int file_truncate_locked(struct file_description *d, uint64_t length)
     if (win32_protected_file(d)) return -EACCES;
     int live=px_ro_check_locked(d->node); if (live) return live;
     if (!vfs_identity_live(d->node->space->vfs,d->identity)) return -EIO;
-    if (d->node->ro || px_write_denied(d->node)) return -EROFS;
+    if (d->node->ro && VFS_IO(d->node->space->vfs,fs_ro_writable(d->node->ro))) return -EROFS; /* fx-bc-ntfsw */
+    if (px_write_denied(d->node)) return -EROFS;
     if ((d->flags & O_ACCMODE) == O_RDONLY) return -EBADF;
     if (d->node->kind != PX_FILE) return d->node->kind == PX_NULL || d->node->kind == PX_CONSOLE ? -EINVAL : -EISDIR;
     int allowed = file_description_authorize_locked(d, POLICY_WRITE); /* sec-k03 */
     if (allowed) return allowed;
     if (length > INT64_MAX) return -EINVAL;
     if (length > UINT32_MAX) return -EFBIG;
+    if (d->node->ro) {
+        uint64_t old = d->node->ro_size, start = length < old ? length : old;
+        int locked = px_description_range_locked(d,start,length<old ? old-length : length-old,true);
+        if (locked) return locked;
+        int err = px_error(VFS_IO(d->node->space->vfs,fs_ro_resize(d->node->ro,d->node->ro_id,length)));
+        if (!err) { d->node->ro_size = length; d->node->entry.size = (uint32_t)length; px_changed_locked(d->node); }
+        vfs_ro_changed_locked(d->node->space->vfs, d->node->ro, d->node->ro_id); /* round 3 */
+        return err;
+    }
     cache_stream_cancel(&d->lock_description.stream);
     struct fat_entry before = d->node->entry;
     uint64_t start=length<before.size ? length : before.size;
@@ -546,7 +564,7 @@ int file_sync_locked(struct file_description *d)
     vfs_site_locked(d->node->space->vfs,"native");
     int live=px_ro_check_locked(d->node); if (live) return live;
     if (!vfs_identity_live(d->node->space->vfs,d->identity)) return -EIO;
-    if (d->node->ro) return px_ro_check_locked(d->node);
+    if (d->node->ro) return px_error(VFS_IO(d->node->space->vfs,fs_ro_sync(d->node->ro))); /* fx-bc-ntfsw */
     if (!d->node->volume) return -EINVAL;
     return px_error(px_fat_transaction_locked ? px_fat_transaction_locked(d->node,d->node->parent,0,
         (struct fat_transaction_args){.op=FAT_TX_COMMIT,.entry=&d->node->entry}) : VFS_IO(d->node->space->vfs,fat_commit(d->node->volume)));

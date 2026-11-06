@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
 #include <ciuki/files.h>
+#include <ciuki/vfs_hooks.h>
 #include <ciuki/security.h>
 #include "../fs/owner.h"
 /* Standalone legacy harnesses do not link the new policy engine. Its
@@ -226,6 +227,16 @@ static struct px_node *node_entry(struct px_namespace *s, struct px_node *parent
     clock_fat_utc(n->entry.times.write_date, n->entry.times.write_time, &n->ctime.tv_sec);
     return n;
 }
+/* Provider UTC times as the local FAT fields the Win32 relay reports
+ * (fx-bc-ntfsw: NTFS files written here get real times). */
+static void ro_entry_times(struct px_node *n, const struct fs_ro_node *e)
+{
+    uint8_t tenths, unused; uint16_t time;
+    fs_filetime_dos(e->create_time,&n->entry.times.create_date,&n->entry.times.create_time,&tenths);
+    n->entry.times.create_tenths=tenths;
+    fs_filetime_dos(e->access_time,&n->entry.times.access_date,&time,&unused);
+    fs_filetime_dos(e->write_time,&n->entry.times.write_date,&n->entry.times.write_time,&unused);
+}
 static struct px_node *ro_node_entry(struct px_namespace *s, struct px_node *parent, const struct fs_ro_node *entry)
 {
     for (struct px_node *n=s->nodes; n; n=n->next)
@@ -235,8 +246,48 @@ static struct px_node *ro_node_entry(struct px_namespace *s, struct px_node *par
     n->ro=parent->ro; n->ro_id=entry->id; n->ro_size=entry->size;
     n->drive=parent->drive; n->generation=parent->generation;
     memcpy(n->entry.name,entry->name,sizeof(n->entry.name)); memcpy(n->entry.alias,entry->alias,sizeof(n->entry.alias));
-    n->entry.attr=entry->attr; return n;
+    n->entry.attr=entry->attr; ro_entry_times(n,entry); return n;
 }
+/* ---- fx-bc-ntfsw: writable fs_ro volumes (NTFS) ------------------------ */
+static int ro_mutable(struct px_node *n)
+{ return n && n->ro ? px_error(VFS_IO(n->space->vfs,fs_ro_writable(n->ro))) : -EROFS; }
+static bool ro_legacy_open(struct px_node *n)
+{
+    for (unsigned i = 0; i < VFS_NODES; i++) {
+        struct vfs_node *o = &n->space->vfs->nodes[i];
+        if (o->refs && o->ro == n->ro && o->ro_id == n->ro_id) return true;
+    }
+    return false;
+}
+/* fx-bc-ntfsw round 3: the VFS (DOS) side changed a file; refresh every
+ * native node naming it. Namespace lock held. */
+static void ro_node_update(struct px_node *n);
+void px_ro_changed(struct vfs *v, struct fs_ro_volume *ro, uint64_t id)
+{
+    struct px_namespace *s = space_find(v); if (!s) return;
+    for (struct px_node *n = s->nodes; n; n = n->next)
+        if (n->ro == ro && n->ro_id == id && n->linked) {
+            uint64_t size = n->ro_size; uint32_t attr = n->entry.attr; struct fat_times t = n->entry.times;
+            ro_node_update(n);
+            if (size != n->ro_size || attr != n->entry.attr || memcmp(&t, &n->entry.times, sizeof(t)))
+                file_clock_now(CLOCK_REALTIME, 0, &n->ctime);
+        }
+}
+/* Fresh size, attributes and alias of a node after a change. */
+static void ro_node_update(struct px_node *n)
+{
+    struct fs_ro_node fresh;
+    if (VFS_IO(n->space->vfs,fs_ro_refresh(n->ro,n->ro_id,&fresh))) return;
+    n->ro_size=fresh.size; n->entry.size=fresh.size>UINT32_MAX ? UINT32_MAX : (uint32_t)fresh.size;
+    n->entry.attr=fresh.attr; ro_entry_times(n,&fresh);
+}
+static int64_t ro_unix(uint64_t ft, uint32_t *ms)
+{
+    if (ms) *ms = (uint32_t)(ft / 10000u % 1000u);
+    return (int64_t)(ft / 10000000u) - 11644473600LL;
+}
+static uint64_t ro_filetime(int64_t seconds, uint32_t ms)
+{ return seconds < -11644473600LL ? 0 : (uint64_t)(seconds + 11644473600LL) * 10000000u + (uint64_t)ms * 10000u; }
 static struct px_node *mount_root(struct px_namespace *s, unsigned drive)
 {
     struct fs_ro_volume *ro=s->vfs->ro_volumes[drive];
@@ -247,7 +298,7 @@ static struct px_node *mount_root(struct px_namespace *s, unsigned drive)
         struct fs_ro_node entry; if (VFS_IO(s->vfs,ro->ops->root(ro,&entry))) return 0;
         struct px_node *n=node_new(s,s->mnt,PX_DIRECTORY); if (!n) return 0;
         n->ro=ro; n->ro_id=entry.id; n->ro_size=entry.size; n->drive=drive; n->generation=s->vfs->generation[drive];
-        n->mountpoint=true; n->entry.attr=FS_RO_DIRECTORY|FS_RO_READONLY; n->entry.name[0]=(char)('a'+drive);
+        n->mountpoint=true; n->entry.attr=FS_RO_DIRECTORY|(ro->writable ? 0 : FS_RO_READONLY); n->entry.name[0]=(char)('a'+drive);
         return n;
     }
     struct fat_volume *v = s->vfs->volumes[drive];
@@ -675,7 +726,7 @@ static bool credential_guest(const struct ciuki_credential *c)
 static int unmanaged_check(struct px_node *volume,const struct ciuki_credential *c,unsigned access)
 {
     if(!(access&POLICY_MUTATE) || credential_admin(c)) return 0;
-    if(volume->ro || (volume->volume && volume->volume->readonly)) return -EROFS;
+    if((volume->ro && !volume->ro->writable) || (volume->volume && volume->volume->readonly)) return -EROFS;
     if(credential_guest(c)) return -EACCES;
     unsigned d=volume->drive;
     return d<26 && (volume->space->vfs->drive_flags[d]&VFS_DRIVE_REMOVABLE) ? 0 : -EACCES;
@@ -1193,6 +1244,7 @@ void px_changed_locked(struct px_node *n)
 
 static bool legacy_open(struct px_node *n)
 {
+    if (n->ro) return ro_legacy_open(n); /* fx-bc-ntfsw: by MFT reference */
     if (n->legacy && n->legacy->refs && n->legacy->volume == n->volume) return true;
     if (!n->linked) return false;
     for (unsigned i = 0; i < VFS_NODES; i++) {
@@ -1295,7 +1347,9 @@ static int px_stat_fill(struct px_node *n, struct ciuki_stat *out, uint32_t chai
     if (n->ro) {
         out->st_dev=n->drive+1; out->st_size=n->kind==PX_FILE ? (int64_t)n->ro_size : 0;
         out->st_blksize=n->ro->dev->sector_size; out->st_blocks=(n->ro_size+511)/512;
-        out->st_mode=directory(n) ? S_IFDIR|0555 : S_IFREG|0444; return 0;
+        bool rw=n->ro->writable;
+        out->st_mode=directory(n) ? S_IFDIR|(rw ? 0777 : 0555) : S_IFREG|(rw && !(n->entry.attr&FS_RO_READONLY) ? 0666 : 0444);
+        return 0;
     }
     if (!n->volume) {
         /* Disjoint character-device numbers: fixed nodes 1..6, COM1..8
@@ -1337,6 +1391,22 @@ int px_file_info_get_locked(struct px_node *n, struct ciuki_file_info *out)
     memset(out, 0, sizeof(*out));
     out->version = version; out->size = size; out->operation = CIUKI_FILE_INFO_GET;
     out->file_size = (uint64_t)st.st_size;
+    if (n->ro && n->ro->writable) {
+        /* fx-bc-ntfsw: the node's own attributes and UTC times. */
+        struct fs_ro_node fresh; int e = px_error(VFS_IO(n->space->vfs,fs_ro_refresh(n->ro,n->ro_id,&fresh)));
+        if (e) return e;
+        out->mask = CIUKI_FILE_INFO_ATTRIBUTES | CIUKI_FILE_INFO_ALLOCATED;
+        out->attributes = (fresh.attr & CIUKI_ATTR_SETTABLE) | (directory(n) ? CIUKI_ATTR_DIRECTORY : 0);
+        out->flags = n->mountpoint ? CIUKI_FILE_INFO_VOLUME_ROOT : 0;
+        out->allocated = (uint64_t)st.st_blocks * 512u;
+        if (fresh.create_time) { out->created = ro_unix(fresh.create_time, &out->created_ms); out->mask |= CIUKI_FILE_INFO_CREATED; }
+        if (fresh.access_time) { out->accessed = ro_unix(fresh.access_time, 0); out->mask |= CIUKI_FILE_INFO_ACCESSED; }
+        if (fresh.write_time) { out->modified = ro_unix(fresh.write_time, 0); out->mask |= CIUKI_FILE_INFO_MODIFIED; }
+        if (n->entry.alias[0] && strlen(n->entry.alias) < sizeof(out->short_name)) {
+            memcpy(out->short_name, n->entry.alias, strlen(n->entry.alias) + 1); out->mask |= CIUKI_FILE_INFO_SHORT_NAME;
+        }
+        return 0;
+    }
     if (n->ro) {
         out->mask = CIUKI_FILE_INFO_ATTRIBUTES | CIUKI_FILE_INFO_ALLOCATED;
         out->attributes = CIUKI_ATTR_READONLY | (directory(n) ? CIUKI_ATTR_DIRECTORY : 0);
@@ -1391,9 +1461,27 @@ int px_file_info_check(const struct ciuki_file_info *in)
     return 0;
 }
 
+/* fx-bc-ntfsw: attributes and the three times on a writable NTFS volume. */
+static int ro_info_set(struct px_node *n, const struct ciuki_file_info *in)
+{
+    int err = ro_mutable(n); if (err) return err;
+    if (n->mountpoint) return -EINVAL;
+    bool dir = directory(n);
+    if (in->mask & CIUKI_FILE_INFO_ATTRIBUTES) {
+        if ((in->attributes & CIUKI_ATTR_DIRECTORY) && !dir) return -EINVAL;
+        err = px_error(VFS_IO(n->space->vfs,fs_ro_set_attr(n->ro,n->ro_id,(uint8_t)(in->attributes & CIUKI_ATTR_SETTABLE))));
+        if (err) return err;
+    }
+    uint64_t c = in->mask & CIUKI_FILE_INFO_CREATED ? ro_filetime(in->created, in->created_ms) : 0;
+    uint64_t a = in->mask & CIUKI_FILE_INFO_ACCESSED ? ro_filetime(in->accessed, 0) : 0;
+    uint64_t w = in->mask & CIUKI_FILE_INFO_MODIFIED ? ro_filetime(in->modified, 0) : 0;
+    if (c || a || w) err = px_error(VFS_IO(n->space->vfs,fs_ro_set_times(n->ro,n->ro_id,c,a,w)));
+    vfs_ro_changed_locked(n->space->vfs, n->ro, n->ro_id); if (!err) px_changed_locked(n);
+    return err;
+}
 static int file_info_set_inner(struct px_node *n, const struct ciuki_file_info *in)
 {
-    if (n->ro) return -EROFS;
+    if (n->ro) return ro_info_set(n, in);
     if (!n->volume) return -EOPNOTSUPP;
     int err = px_ro_check_locked(n); if (err) return err;
     if (n->volume->readonly || px_write_denied(n)) return -EROFS;
@@ -1491,10 +1579,17 @@ static int open_inner(struct px_namespace *s, struct px_node *cwd, const char *p
         if ((err = security_subject_get((struct security_subject *)subject))) return err;
         d->subject = (struct security_subject *)subject;
     }
-    if (((r.node && r.node->ro) || (r.parent && r.parent->ro)) &&
-        ((flags&O_ACCMODE)!=O_RDONLY || (flags&(O_CREAT|O_TRUNC)))) return -EROFS;
+    unsigned ro_access = (flags & O_ACCMODE) == O_RDONLY ? VFS_READ :
+                         (flags & O_ACCMODE) == O_WRONLY ? VFS_WRITE : VFS_READ | VFS_WRITE;
+    if (((r.node && r.node->ro) || (!r.node && r.parent && r.parent->ro)) &&
+        ((flags&O_ACCMODE)!=O_RDONLY || (flags&(O_CREAT|O_TRUNC)))) {
+        /* fx-bc-ntfsw: a writable NTFS volume; a read-only file refuses. */
+        if ((err = ro_mutable(r.node ? r.node : r.parent))) return err;
+        if (r.node && !directory(r.node) && (r.node->entry.attr & FS_RO_READONLY) &&
+            ((flags&O_ACCMODE)!=O_RDONLY || (flags&O_TRUNC))) return -EACCES;
+    }
     if (r.node && r.node->delete_pending) return -EACCES;
-    if (r.node && r.node->ro && (err=px_share_locked(r.node,d->win32 ? d->share_access : VFS_READ,d->deny))) return err;
+    if (r.node && r.node->ro && (err=px_share_locked(r.node,d->win32 ? d->share_access : ro_access,d->deny))) return err;
     if (r.node && (r.node->kind == PX_NULL || r.node->kind == PX_CONSOLE || r.node->kind == PX_AUDIO || r.node->kind == PX_MIXER || r.node->kind == PX_NET || r.node->kind == PX_MEDIA || r.node->kind == PX_COM || r.node->kind == PX_LPT || r.node->kind == PX_DISK)) {
         if ((err = device_open(r.node->kind, flags))) return err;
         if (r.node->kind == PX_DISK) {
@@ -1536,7 +1631,19 @@ static int open_inner(struct px_namespace *s, struct px_node *cwd, const char *p
         creating = create_authorize(r.parent, r.name, subject);
         if (creating < 0) return creating;
     }
-    if (!r.node) {
+    if (!r.node && r.parent->ro) {
+        if (creating && (err = creator_reserve(r.parent, r.name, subject, &creator))) {
+            creator_finish(&creator, 0, s->vfs, true); return err;
+        }
+        vfs_tag_locked(s->vfs,"create");
+        struct fs_ro_node entry;
+        /* New files carry the archive bit, as on Windows. */
+        err = px_error(VFS_IO(s->vfs,fs_ro_create(r.parent->ro,r.parent->ro_id,r.name,FAT_ATTR_ARCHIVE,false,&entry)));
+        if (!err && !(r.node = ro_node_entry(s,r.parent,&entry))) err = -ENOMEM;
+        if (err) { creator_finish(&creator, 0, s->vfs, true); return err; }
+        px_changed_locked(r.node); px_changed_locked(r.parent);
+        if ((err = creator_finish(&creator, r.node, s->vfs, false))) return err;
+    } else if (!r.node) {
         /* Reserve metadata BEFORE FAT create; allocation failure is pure. */
         struct px_node *n = node_new(s, r.parent, PX_FILE);
         if (!n) return -ENOMEM;
@@ -1554,7 +1661,13 @@ static int open_inner(struct px_namespace *s, struct px_node *cwd, const char *p
         px_changed_locked(n); px_changed_locked(r.parent);
         if ((err = creator_finish(&creator, n, s->vfs, false))) return err;
     }
-    if (flags & O_TRUNC) {
+    if ((flags & O_TRUNC) && r.node->ro) {
+        if ((err=px_range_locked(r.node,0,r.node->ro_size))) return err;
+        vfs_tag_locked(s->vfs,"truncate");
+        err = px_error(VFS_IO(s->vfs,fs_ro_resize(r.node->ro,r.node->ro_id,0)));
+        vfs_ro_changed_locked(s->vfs, r.node->ro, r.node->ro_id); px_changed_locked(r.node);
+        if (err) return err;
+    } else if (flags & O_TRUNC) {
         if ((err=px_range_locked(r.node,0,r.node->entry.size))) return err;
         vfs_tag_locked(s->vfs,"truncate");
         vfs_site_locked(s->vfs,"native");
@@ -1603,7 +1716,23 @@ static int mkdir_inner(struct px_namespace *s, struct px_node *cwd, const char *
     if (mode & ~0777u) return -EINVAL;
     struct px_path r; int err = px_resolve_as_locked(s, cwd, path, true, subject, &r);
     if (err) return err;
-    if ((r.node && r.node->ro) || (r.parent && r.parent->ro)) return -EROFS;
+    if (r.node && r.node->ro) return r.node->ro->writable ? -EEXIST : -EROFS;
+    if (!r.node && r.parent && r.parent->ro) {
+        /* fx-bc-ntfsw: a directory on a writable NTFS volume. */
+        if ((err = ro_mutable(r.parent))) return err;
+        int creating = create_authorize(r.parent, r.name, subject);
+        if (creating < 0) return creating;
+        struct px_creator creator = { 0 };
+        if (creating && (err = creator_reserve(r.parent, r.name, subject, &creator))) {
+            creator_finish(&creator, 0, s->vfs, true); return err;
+        }
+        struct fs_ro_node entry; struct px_node *n = 0;
+        err = px_error(VFS_IO(s->vfs,fs_ro_create(r.parent->ro,r.parent->ro_id,r.name,0,true,&entry)));
+        if (!err && !(n = ro_node_entry(s,r.parent,&entry))) err = -ENOMEM;
+        if (err) { creator_finish(&creator, 0, s->vfs, true); return err; }
+        px_changed_locked(n); px_changed_locked(r.parent);
+        return creator_finish(&creator, n, s->vfs, false);
+    }
     if (r.node) return -EEXIST;
     if (px_write_denied(r.parent)) return -EROFS;
     int creating = create_authorize(r.parent, r.name, subject); /* sec-k03 */
@@ -1631,6 +1760,14 @@ static int mkdir_inner(struct px_namespace *s, struct px_node *cwd, const char *
  * This is distinct from a root DIRECTORY entry with the same sentinel. */
 static int remove_node(struct px_node *n)
 {
+    if (n->ro) {
+        /* fx-bc-ntfsw: names and clusters go at once (no open file, checked). */
+        vfs_tag_locked(n->space->vfs,"unlink");
+        int err = px_error(VFS_IO(n->space->vfs,fs_ro_remove(n->parent->ro,n->parent->ro_id,n->entry.name)));
+        if (err) return err;
+        n->linked = false; px_changed_locked(n); px_changed_locked(n->parent); node_forget(n);
+        return 0;
+    }
     bool legacy = n->kind == PX_FILE && legacy_open(n);
     /* Detach first. An open admitted before the tombstone owns its chain
      * even when there were no opens at initial planning. */
@@ -1744,6 +1881,20 @@ static int remove_check(struct px_namespace *s, struct px_node *cwd, const char 
 {
     int err = px_resolve_as_locked(s, cwd, path, false, subject, r);
     if (err) return err;
+    if (r->node->ro) {
+        /* fx-bc-ntfsw: writable NTFS; open objects and current directories are busy. */
+        if ((err = ro_mutable(r->node))) return err;
+        if (dir && r->dot) return -EINVAL;
+        if (!dir && directory(r->node)) return -EISDIR;
+        if (dir && !directory(r->node)) return -ENOTDIR;
+        if (r->node->mountpoint) return -EBUSY;
+        if (r->node->entry.attr & FS_RO_READONLY) return -EACCES;
+        if (px_share_locked(r->node,4,0)) return -EACCES;
+        if (r->node->refs || ro_legacy_open(r->node) || r->node->delete_pending) return -EBUSY;
+        err = px_policy_check_locked(r->node, subject, POLICY_REMOVE);
+        if (!err) err = lease_check(r->node, 0, subject);
+        return err;
+    }
     if (r->node->ro || px_write_denied(r->node)) return -EROFS;
     if (dir && r->dot) return -EINVAL;
     if (!dir && directory(r->node)) return -EISDIR;
@@ -1873,6 +2024,51 @@ int px_rename_as_locked(struct px_namespace *s, struct px_node *cwd, const char 
     vfs_turn_drop_locked(s->vfs, turn);
     return err;
 }
+/* fx-bc-ntfsw: rename on a writable NTFS volume. NTFS keeps the MFT
+ * reference, so open descriptions stay valid; a replaced target is removed
+ * first (POSIX rename semantics; not atomic without a journal). */
+static int ro_rename_inner(struct px_namespace *s, struct px_path *pa, struct px_path *pb,
+                           const struct security_subject *subject)
+{
+    struct px_path a = *pa, b = *pb; int err;
+    if (!a.node->ro || !b.parent || b.parent->ro != a.node->ro) return -EXDEV;
+    if ((err = ro_mutable(a.node))) return err;
+    if (a.dot || b.dot) return -EINVAL;
+    if (a.node->delete_pending || (b.node && b.node->delete_pending)) return -EACCES;
+    if (px_share_locked(a.node,4,0) || (b.node && px_share_locked(b.node,4,0))) return -EACCES;
+    if (a.node->mountpoint) return -EBUSY;
+    if (a.node == b.node) {
+        if (!strncmp(a.node->entry.name, b.name, FS_NAME_BYTES)) return 0;
+    } else {
+        if (b.trailing && !b.node) return -ENOENT;
+        if (b.node && b.node->mountpoint) return -EBUSY;
+        if (b.node && directory(b.node) != directory(a.node)) return directory(a.node) ? -ENOTDIR : -EISDIR;
+        if (directory(a.node))
+            for (struct px_node *p = b.parent; p && !p->mountpoint; p = p->parent) if (p == a.node) return -EINVAL;
+        if (b.node && (b.node->refs || ro_legacy_open(b.node))) return -EBUSY;
+        if (b.node && (b.node->entry.attr & FS_RO_READONLY)) return -EACCES;
+    }
+    if (a.node->entry.attr & FS_RO_READONLY) return -EACCES;
+    struct px_creator creator; bool retire;
+    if ((err = rename_authorize(&a, &b, subject, &creator, &retire))) {
+        creator_change_finish(&creator, a.node, retire, true); return err;
+    }
+    vfs_tag_locked(s->vfs,"rename");
+    struct px_node *parent = a.node->parent;
+    if (b.node && b.node != a.node) {
+        err = px_error(VFS_IO(s->vfs,fs_ro_remove(b.parent->ro,b.parent->ro_id,b.node->entry.name)));
+        if (!err) { b.node->linked = false; px_changed_locked(b.node); node_forget(b.node); }
+    }
+    if (!err) err = px_error(VFS_IO(s->vfs,fs_ro_rename(parent->ro,parent->ro_id,a.node->entry.name,b.parent->ro_id,b.name)));
+    if (!err) {
+        a.node->parent = b.parent;
+        size_t k = strlen(b.name); if (k >= sizeof(a.node->entry.name)) k = sizeof(a.node->entry.name) - 1;
+        memcpy(a.node->entry.name, b.name, k); a.node->entry.name[k] = 0; a.node->entry.alias[0] = 0;
+        px_changed_locked(a.node); px_changed_locked(parent); px_changed_locked(b.parent);
+    }
+    int finish = creator_change_finish(&creator, a.node, retire, err != 0);
+    return err ? err : finish;
+}
 static int rename_inner(struct px_namespace *s, struct px_node *cwd, const char *from, const char *to,
                         const struct security_subject *subject)
 {
@@ -1892,7 +2088,8 @@ static int rename_inner(struct px_namespace *s, struct px_node *cwd, const char 
         px_release(a.parent); px_release(a.node);
     }
     if (err) return err;
-    if (a.node->ro || (b.parent && b.parent->ro) || px_write_denied(a.node) || px_write_denied(b.parent)) return -EROFS;
+    if (a.node->ro || (b.parent && b.parent->ro)) return ro_rename_inner(s, &a, &b, subject);
+    if (px_write_denied(a.node) || px_write_denied(b.parent)) return -EROFS;
     if (a.dot || b.dot) return -EINVAL;
     if (a.node->delete_pending || (b.node && b.node->delete_pending)) return -EACCES;
     if (px_share_locked(a.node,4,0) || (b.node && px_share_locked(b.node,4,0))) return -EACCES;

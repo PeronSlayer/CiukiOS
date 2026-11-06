@@ -172,7 +172,7 @@ static int byte_io(struct file_operation *op, const struct trap_frame *tf)
         (d->node->drive<26 && d->node->volume->mounted && !d->node->volume->dev->quarantined &&
          d->node->space->vfs->volumes[d->node->drive]==d->node->volume &&
          d->node->space->vfs->generation[d->node->drive]==d->node->generation ? 0 : -EIO) : px_ro_check_locked(d->node);
-    if (!media_error && write && d->node->ro) media_error=-EROFS;
+    if (!media_error && write && d->node->ro && VFS_IO(d->node->space->vfs,fs_ro_writable(d->node->ro))) media_error=-EROFS; /* fx-bc-ntfsw */
     vfs_unlock(d->node->space->vfs);
     if (media_error) return media_error;
     uint32_t mode = d->flags & O_ACCMODE;

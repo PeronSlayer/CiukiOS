@@ -221,3 +221,110 @@ int fs_ro_read(struct fs_ro_volume *v, uint64_t id, uint64_t pos, void *buf, siz
     if (e) *done = 0;
     return e;
 }
+
+/* ---- fx-bc-ntfsw: mutations ------------------------------------------
+ * Name changes drop every view of the volume (rebuilt on the next lookup,
+ * so generated aliases are recomputed); data changes patch the size and
+ * times of the entries naming the id in place. */
+static void views_drop(struct fs_ro_volume *v)
+{
+    while (v->views) { struct fs_ro_view *p = v->views; v->views = p->next; view_free(p); }
+    v->view_count = 0;
+}
+static void views_patch(struct fs_ro_volume *v, uint64_t id)
+{
+    struct fs_ro_node fresh;
+    if (v->ops->metadata(v, id, &fresh)) { views_drop(v); return; }
+    for (struct fs_ro_view *w = v->views; w; w = w->next)
+        for (unsigned i = 0; i < w->count; i++) {
+            struct fs_ro_node *n = at(w, i);
+            if (n->id != id) continue;
+            n->size = fresh.size; n->write_time = fresh.write_time; n->access_time = fresh.access_time;
+            n->create_time = fresh.create_time;
+            n->attr = (uint8_t)((n->attr & FS_RO_DIRECTORY) | (fresh.attr & ~FS_RO_DIRECTORY));
+        }
+}
+int fs_ro_writable(struct fs_ro_volume *v)
+{
+    int e = fs_ro_check(v); if (e) return e;
+    return v->writable && v->ops->write ? 0 : -FS_EROFS;
+}
+int fs_ro_create(struct fs_ro_volume *v, uint64_t dir, const char *name, uint8_t attr, bool directory, struct fs_ro_node *out)
+{
+    uint16_t units[256]; unsigned length;
+    int e = fs_ro_writable(v); if (e) return e;
+    if (!name || !out) return -FS_EINVAL;
+    if ((e = path_validate_name(name, units, &length))) return e;
+    if (v->ops->flags & FS_RO_STREAM_SYNTAX) for (const char *p = name; *p; p++) if (*p == ':') return -FS_EOPNOTSUPP;
+    views_drop(v);
+    e = v->ops->write->create(v, dir, name, attr, directory, out);
+    if (!e) e = fs_ro_check(v);
+    return e;
+}
+int fs_ro_write(struct fs_ro_volume *v, uint64_t id, uint64_t pos, const void *buf, size_t n, size_t *done)
+{
+    if (!done || (n && !buf)) return -FS_EINVAL;
+    *done = 0; int e = fs_ro_writable(v); if (e) return e;
+    e = v->ops->write->write(v, id, pos, buf, n, done);
+    views_patch(v, id);
+    if (!e) e = fs_ro_check(v);
+    return e;
+}
+int fs_ro_resize(struct fs_ro_volume *v, uint64_t id, uint64_t size)
+{
+    int e = fs_ro_writable(v); if (e) return e;
+    e = v->ops->write->resize(v, id, size);
+    views_patch(v, id);
+    return e ? e : fs_ro_check(v);
+}
+int fs_ro_remove(struct fs_ro_volume *v, uint64_t dir, const char *name)
+{
+    int e = fs_ro_writable(v); if (e) return e;
+    if (!name) return -FS_EINVAL;
+    views_drop(v);
+    e = v->ops->write->remove(v, dir, name);
+    return e ? e : fs_ro_check(v);
+}
+int fs_ro_rename(struct fs_ro_volume *v, uint64_t from_dir, const char *from, uint64_t to_dir, const char *to)
+{
+    uint16_t units[256]; unsigned length;
+    int e = fs_ro_writable(v); if (e) return e;
+    if (!from || !to) return -FS_EINVAL;
+    if ((e = path_validate_name(to, units, &length))) return e;
+    views_drop(v);
+    e = v->ops->write->rename(v, from_dir, from, to_dir, to);
+    return e ? e : fs_ro_check(v);
+}
+int fs_ro_set_attr(struct fs_ro_volume *v, uint64_t id, uint8_t attr)
+{
+    int e = fs_ro_writable(v); if (e) return e;
+    e = v->ops->write->set_attr(v, id, attr);
+    views_patch(v, id);
+    return e ? e : fs_ro_check(v);
+}
+int fs_ro_set_times(struct fs_ro_volume *v, uint64_t id, uint64_t create, uint64_t access, uint64_t write)
+{
+    int e = fs_ro_writable(v); if (e) return e;
+    e = v->ops->write->set_times(v, id, create, access, write);
+    views_patch(v, id);
+    return e ? e : fs_ro_check(v);
+}
+int fs_ro_sync(struct fs_ro_volume *v)
+{
+    int e = fs_ro_check(v); if (e) return e;
+    if (!v->writable || !v->ops->write) return 0;
+    return v->ops->write->sync(v);
+}
+int fs_ro_free_space(struct fs_ro_volume *v, uint64_t *bytes, uint32_t *cluster_bytes)
+{
+    if (!bytes || !cluster_bytes) return -FS_EINVAL;
+    int e = fs_ro_check(v); if (e) return e;
+    *bytes = 0; *cluster_bytes = v->dev->sector_size;
+    if (!v->writable || !v->ops->write) return 0;
+    return v->ops->write->free_space(v, bytes, cluster_bytes);
+}
+int fs_ro_refresh(struct fs_ro_volume *v, uint64_t id, struct fs_ro_node *out)
+{
+    int e = fs_ro_check(v); if (e) return e;
+    return v->ops->metadata(v, id, out);
+}

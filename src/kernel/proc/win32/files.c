@@ -1,6 +1,7 @@
 /* Drive-path file service. Native paths and descriptors retain their F2 ABI.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/files.h>
+#include <ciuki/vfs_hooks.h>
 #include <ciuki/kernel.h>
 #include <ciuki/w32_core.h>
 #include <ciuki/w32_objects.h>
@@ -434,6 +435,12 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
         info.sector_bytes = ro->dev->sector_size;
         info.cluster_bytes = info.sector_bytes;
         total = ro->sectors * info.sector_bytes;
+        if (ro->writable) { /* fx-bc-ntfsw: free space of a writable NTFS volume */
+          uint32_t cluster = 0;
+          int e = VFS_IO(v, fs_ro_free_space(ro, &free, &cluster));
+          if (e) error = dos_error(px_error(e));
+          else if (cluster) info.cluster_bytes = cluster;
+        }
         info.serial = (uint32_t)ro->volume_identity;
         memcpy(info.label, ro->volume_label, 33);
         memcpy(info.filesystem, info.type == 5 ? "CDFS" : "NTFS", 5);
@@ -697,7 +704,17 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
         else if (a->bytes != sizeof(f) ||
                  copy_from_user(&f, a->buffer, sizeof(f)))
           e = -EFAULT;
-        else if (!d->node->volume)
+        else if (d->node->ro) {
+          /* fx-bc-ntfsw: SetFileTime on a writable NTFS volume (UTC). */
+          uint64_t c = a->flags & 1 ? fs_dos_filetime(f.create_date, f.create_time, f.create_tenths) : 0;
+          uint64_t at = a->flags & 2 ? fs_dos_filetime(f.access_date, 0, 0) : 0;
+          uint64_t w = a->flags & 4 ? fs_dos_filetime(f.write_date, f.write_time, 0) : 0;
+          e = px_error(VFS_IO(s->vfs, fs_ro_set_times(d->node->ro, d->node->ro_id, c, at, w)));
+          /* Round 3: both layers' nodes of this file refresh at once. */
+          vfs_ro_changed_locked(s->vfs, d->node->ro, d->node->ro_id);
+          if (!e)
+            px_changed_locked(d->node);
+        } else if (!d->node->volume)
           e = -EROFS;
         else {
           struct fat_times times = d->node->entry.times;
@@ -926,7 +943,15 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
       e = px_turn_take_path_locked(s, cwd, path, &turn);
       if (!e) e = px_resolve_as_locked(s, cwd, path, false, px_process_subject(p), &r);
       if (!e) {
-        if (!r.node->volume)
+        if (r.node->ro) {
+          /* fx-bc-ntfsw: SetFileAttributes on a writable NTFS volume. */
+          if (r.node->mountpoint)
+            e = -EACCES;
+          else if (!(e = px_policy_check_locked(r.node, px_process_subject(p), POLICY_META))) {
+            e = px_error(VFS_IO(s->vfs, fs_ro_set_attr(r.node->ro, r.node->ro_id, (uint8_t)(a->flags & 39))));
+            vfs_ro_changed_locked(s->vfs, r.node->ro, r.node->ro_id);
+          }
+        } else if (!r.node->volume)
           e = -EROFS;
         else if ((e = px_policy_check_locked(r.node, px_process_subject(p), POLICY_META))) { } /* sec-k03 */
         else

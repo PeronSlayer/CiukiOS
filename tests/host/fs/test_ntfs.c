@@ -2,7 +2,10 @@
  * Disk image (MBR, type 07h) -> storage_add_disk -> counted read-only view ->
  * shared block cache -> ntfs_fs adapter -> ntfs_ro library -> fs_ro views ->
  * VFS. Modes: tree, behavior <kind>, refusal, lifecycle, faults.
- * The disk descriptor is read-only and counts every write/flush request.
+ * The disk descriptor is read-only and counts every write/flush request; it
+ * reports no qualified flush, so the volume mounts read-only (fx-bc-ntfsw).
+ * Mode rw (fx-bc-ntfsw) uses a writable, durable disk and drives every VFS
+ * mutation path; the caller verifies the image with ntfs-3g.
  * SPDX-License-Identifier: GPL-2.0-only */
 #define _POSIX_C_SOURCE 200809L
 #include <ciuki/storage.h>
@@ -48,6 +51,10 @@ static unsigned parser_allocations(void)
 {
     return fs_host_contig_live-(storage && storage->cache.writeback_buffer ? 1u : 0u);
 }
+/* fx-bc-ntfsw round 3: a read-only mount holds three contiguous runs (the
+ * adapter header with the ~20 KiB library core, and the 16 KiB attribute
+ * list and index buffers); every other buffer is a single page. */
+#define MOUNT_RUNS 3u
 static struct vfs_table table;
 static const char *image_path;
 static struct storage *start(void)
@@ -56,7 +63,7 @@ static struct storage *start(void)
     disk.fd = open(image_path, O_RDONLY); if (disk.fd < 0) { perror(image_path); exit(2); }
     struct stat st; if (fstat(disk.fd, &st)) exit(2);
     disk.dev = (struct blkdev){ .read = disk_read, .write = disk_write, .flush = disk_flush,
-        .capacity = (uint64_t)st.st_size / 512, .sector_size = 512, .write_cache_state = BLKDEV_CACHE_ENABLED, .ctx = &disk };
+        .capacity = (uint64_t)st.st_size / 512, .sector_size = 512, .write_cache_state = BLKDEV_CACHE_UNKNOWN, .ctx = &disk };
     storage = storage_get();
     OK(storage_setup(storage, 0));
     OK(storage_add_disk(storage, 1, &disk.dev));
@@ -409,7 +416,7 @@ static int mode_lifecycle(void)
 {
     extern unsigned fs_host_contig_live;
     start(); struct storage_ntfs *n = volume(); CHECK(n->present && !n->error && n->ro.mounted);
-    unsigned drive = n->drive; CHECK(drive == 3 && parser_allocations() == 1);
+    unsigned drive = n->drive; CHECK(drive == 3 && parser_allocations() == MOUNT_RUNS);
     tables(); char p[FS_PATH_BYTES + 3];
     uint32_t generation = storage->vfs.generation[drive]; uint64_t before = tree_hash_all();
     /* Open files and a cwd pin refuse unmount; closing releases it. */
@@ -425,7 +432,7 @@ static int mode_lifecycle(void)
     CHECK(!strcmp(table.cwd[drive], "/"));
     /* Remount: the same letter, a new VFS generation, identical content. */
     uint64_t reads = disk.reads; generation = storage->vfs.generation[drive];
-    CHECK(storage_ntfs_mount(storage, 0) == (int)drive && parser_allocations() == 1);
+    CHECK(storage_ntfs_mount(storage, 0) == (int)drive && parser_allocations() == MOUNT_RUNS);
     CHECK(storage->vfs.generation[drive] > generation && disk.reads > reads);   /* cache was invalidated */
     CHECK(tree_hash_all() == before);
     expect_file("/resident.txt", "Ciuki NTFS resident\n", 20);
@@ -464,7 +471,7 @@ static void open_disk(void)
     disk.fd = open(image_path, O_RDONLY); if (disk.fd < 0) { perror(image_path); exit(2); }
     struct stat st; if (fstat(disk.fd, &st)) exit(2);
     disk.dev = (struct blkdev){ .read = disk_read, .write = disk_write, .flush = disk_flush,
-        .capacity = (uint64_t)st.st_size / 512, .sector_size = 512, .write_cache_state = BLKDEV_CACHE_ENABLED, .ctx = &disk };
+        .capacity = (uint64_t)st.st_size / 512, .sector_size = 512, .write_cache_state = BLKDEV_CACHE_UNKNOWN, .ctx = &disk };
 }
 static unsigned list_root(struct fs_ro_node *root, unsigned *statuses, int *error)
 {
@@ -481,7 +488,7 @@ static int mode_faults(void)
     fs_host_contig_fail = 2; start(); struct storage_ntfs *n = volume();
     CHECK(n->present && n->error == -FS_ENOMEM && !n->ro.mounted && !strcmp(n->ro.diagnostic, "ntfs_workspace") && !parser_allocations());
     CHECK(!vfs_drive_present(&storage->vfs, n->drive));
-    CHECK(storage_ntfs_mount(storage, 0) == (int)n->drive && parser_allocations() == 1);
+    CHECK(storage_ntfs_mount(storage, 0) == (int)n->drive && parser_allocations() == MOUNT_RUNS);
     stop(); CHECK(!parser_allocations());
     /* Count the device reads of a good mount, then fail each one in turn. */
     start(); uint64_t mount_reads = disk.reads; CHECK(volume()->ro.mounted); stop();
@@ -496,9 +503,9 @@ static int mode_faults(void)
             CHECK(!parser_allocations() && !n->ro.mounted && (!n->present || !vfs_drive_present(&storage->vfs, n->drive)));
             if (n->present) {
                 CHECK(n->error == -FS_EIO);
-                disk.fail_read_at = 0; CHECK(storage_ntfs_mount(storage, 0) == (int)n->drive && parser_allocations() == 1);
+                disk.fail_read_at = 0; CHECK(storage_ntfs_mount(storage, 0) == (int)n->drive && parser_allocations() == MOUNT_RUNS);
             }
-        } else CHECK(n->present && n->ro.mounted && parser_allocations() == 1);
+        } else CHECK(n->present && n->ro.mounted && parser_allocations() == MOUNT_RUNS);
         CHECK(!disk.writes && !disk.flushes && !n->writes && !n->flushes);
         storage_destroy(storage); close(disk.fd); CHECK(!parser_allocations());
     }
@@ -528,6 +535,138 @@ static int mode_faults(void)
     return failures ? 1 : 0;
 }
 
+/* ---- rw (fx-bc-ntfsw) ----------------------------------------------
+ * A writable disk with a qualified flush (fsync). --cut N: the N-th write
+ * request and every later one fail (power loss); nothing after it reaches
+ * the image. */
+static uint64_t rw_cut, rw_writes;
+static int rw_write(struct blkdev *d, uint64_t lba, uint32_t n, const void *buf)
+{
+    struct disk *x = d->ctx; int e = blkdev_range(d, lba, n); if (e) return e;
+    x->writes += n; rw_writes++;
+    if (rw_cut && rw_writes >= rw_cut) return -FS_EIO;
+    return pwrite(x->fd, buf, (size_t)n * 512, (off_t)(lba * 512)) == (ssize_t)n * 512 ? 0 : -FS_EIO;
+}
+static int rw_flush(struct blkdev *d)
+{
+    struct disk *x = d->ctx; x->flushes++;
+    if (rw_cut && rw_writes >= rw_cut) return -FS_EIO;
+    return fsync(x->fd) ? -FS_EIO : 0;
+}
+static bool rw_noflush;
+static void rw_start(void)
+{
+    memset(&disk, 0, sizeof(disk));
+    disk.fd = open(image_path, O_RDWR); if (disk.fd < 0) { perror(image_path); exit(2); }
+    struct stat st; if (fstat(disk.fd, &st)) exit(2);
+    disk.dev = (struct blkdev){ .read = disk_read, .write = rw_write, .flush = rw_flush,
+        .capacity = (uint64_t)st.st_size / 512, .sector_size = 512,
+        .write_cache_state = rw_noflush ? BLKDEV_CACHE_UNKNOWN : BLKDEV_CACHE_ENABLED, .ctx = &disk };
+    storage = storage_get(); OK(storage_setup(storage, 0)); OK(storage_add_disk(storage, 1, &disk.dev));
+}
+static uint8_t rw_byte(uint64_t off, unsigned seed) { return (uint8_t)((off * 131 + seed) & 0xff); }
+static int rw_put(const char *path, unsigned flags, uint64_t at, uint64_t bytes, unsigned seed, unsigned chunk)
+{
+    char p[FS_PATH_BYTES + 3]; volume_path(p, path);
+    int h = vfs_open(&table, p, flags, VFS_DENY_NONE, 0); if (h < 0) return h;
+    uint64_t pos; int e = vfs_seek(&table, h, (int64_t)at, VFS_SEEK_SET, &pos);
+    uint8_t *buf = malloc(chunk);
+    for (uint64_t done = 0; !e && done < bytes;) {
+        size_t n = bytes - done < chunk ? (size_t)(bytes - done) : chunk, wrote = 0;
+        for (size_t i = 0; i < n; i++) buf[i] = rw_byte(at + done + i, seed);
+        e = vfs_write(&table, h, buf, n, &wrote); if (!e && wrote != n) e = -FS_EIO;
+        done += wrote;
+    }
+    free(buf); int c = vfs_close(&table, h); return e ? e : c;
+}
+static void rw_manifest(const char *path)
+{
+    char p[FS_PATH_BYTES + 3]; volume_path(p, path); uint64_t size; char hex[65];
+    int e = digest(p, &size, hex, 4096);
+    printf("F\t%s\t%d\t%llu\t%s\n", path, e, (unsigned long long)size, hex);
+}
+static int mode_rw(const char *cut)
+{
+    rw_noflush = cut && !strcmp(cut, "noflush");
+    rw_cut = cut && !rw_noflush ? strtoull(cut, 0, 10) : 0;
+    rw_start(); struct storage_ntfs *n = volume();
+    printf("M\t%d\t%s\t%d\t%s\n", n->error, n->ro.diagnostic ? n->ro.diagnostic : "", n->ro.writable,
+           n->ro.ro_reason ? n->ro.ro_reason : "");
+    if (n->error || !n->ro.writable) { stop(); return 3; }
+    OK(vfs_table_init(&storage->vfs, &table, 2));
+    char p[FS_PATH_BYTES + 3], q[FS_PATH_BYTES + 3]; int e;
+    /* Directories, a long name, a chunked write through the shared cache. */
+    e = vfs_mkdir(&table, volume_path(p, "/Program Files"), 0); printf("R\tmkdir\t%d\n", e);
+    e = vfs_mkdir(&table, volume_path(p, "/Program Files/Game"), 0); printf("R\tmkdir2\t%d\n", e);
+    e = rw_put("/Program Files/Game/Saved Game 01.sav", VFS_WRITE | VFS_CREATE, 0, 100000, 1, 517); printf("R\tcreate\t%d\n", e);
+    e = rw_put("/Program Files/Game/Saved Game 01.sav", VFS_WRITE, 4000, 3000, 2, 4096); printf("R\toverwrite\t%d\n", e);
+    /* Extension past the end leaves zeros; truncation by handle. */
+    e = rw_put("/SPARSE.DAT", VFS_WRITE | VFS_CREATE, 50000, 10, 3, 512); printf("R\tgap\t%d\n", e);
+    int h = vfs_open(&table, volume_path(p, "/Program Files/Game/Saved Game 01.sav"), VFS_READ | VFS_WRITE, VFS_DENY_NONE, 0);
+    e = h < 0 ? h : vfs_truncate(&table, h, 70000); printf("R\ttruncate\t%d\n", e);
+    if (h >= 0) { struct fat_entry st; uint64_t pos; CHECK(!vfs_handle_stat(&table, h, &st, &pos) && st.size == 70000); vfs_close(&table, h); }
+    /* Replace by an open with truncation, then a commit. */
+    e = rw_put("/README.TXT", VFS_WRITE | VFS_CREATE, 0, 5000, 4, 1000); printf("R\treadme\t%d\n", e);
+    e = rw_put("/README.TXT", VFS_WRITE | VFS_TRUNCATE, 0, 20, 5, 1000); printf("R\treplace\t%d\n", e);
+    h = vfs_open(&table, volume_path(p, "/README.TXT"), VFS_READ, VFS_DENY_NONE, 0);
+    e = h < 0 ? h : vfs_commit(&table, h); if (h >= 0) vfs_close(&table, h); printf("R\tcommit\t%d\n", e);
+    /* Rename across directories, by its generated or stored alias too. */
+    e = rw_put("/move me.txt", VFS_WRITE | VFS_CREATE, 0, 300, 6, 300); printf("R\tmovesrc\t%d\n", e);
+    e = vfs_rename(&table, volume_path(p, "/move me.txt"), volume_path(q, "/Program Files/moved.txt")); printf("R\trename\t%d\n", e);
+    e = vfs_rename(&table, volume_path(p, "/README.TXT"), volume_path(q, "/SPARSE.DAT")); printf("R\trename_exists\t%d\n", e);
+    /* Attributes and times; a read-only file refuses deletion and writing. */
+    e = vfs_attrib(&table, volume_path(p, "/Program Files/moved.txt"), FAT_ATTR_RO | FAT_ATTR_HIDDEN); printf("R\tattrib\t%d\n", e);
+    e = vfs_delete(&table, p); printf("R\tdelete_ro\t%d\n", e);
+    e = vfs_open(&table, p, VFS_WRITE, VFS_DENY_NONE, 0); printf("R\topen_ro\t%d\n", e < 0 ? e : 0); if (e >= 0) vfs_close(&table, e);
+    struct fat_entry st; e = vfs_stat(&table, p, &st); printf("R\tstat_attr\t%d\t%u\n", e, st.attr & 0x27);
+    struct fat_times times = { .create_date = (uint16_t)((2001 - 1980) << 9 | 8 << 5 | 24), .create_time = (uint16_t)(12 << 11),
+        .access_date = (uint16_t)((2002 - 1980) << 9 | 1 << 5 | 2), .write_date = (uint16_t)((2003 - 1980) << 9 | 3 << 5 | 4),
+        .write_time = (uint16_t)(5 << 11 | 6 << 5 | 7) };
+    e = vfs_times(&table, volume_path(p, "/SPARSE.DAT"), &times); printf("R\ttimes\t%d\n", e);
+    e = vfs_stat(&table, p, &st); printf("R\tstat_times\t%d\t%u\t%u\n", e, st.times.write_date, st.times.write_time);
+    /* Delete, rmdir of a non-empty and of an empty directory. */
+    e = rw_put("/doomed.bin", VFS_WRITE | VFS_CREATE, 0, 40000, 7, 4096); printf("R\tdoomed\t%d\n", e);
+    e = vfs_delete(&table, volume_path(p, "/doomed.bin")); printf("R\tdelete\t%d\n", e);
+    e = vfs_rmdir(&table, volume_path(p, "/Program Files")); printf("R\trmdir_full\t%d\n", e);
+    e = vfs_mkdir(&table, volume_path(p, "/Empty"), 0); printf("R\tmkdir3\t%d\n", e);
+    e = vfs_rmdir(&table, p); printf("R\trmdir\t%d\n", e);
+    /* An open file is busy for delete and rename. */
+    h = vfs_open(&table, volume_path(p, "/SPARSE.DAT"), VFS_READ, VFS_DENY_NONE, 0);
+    e = vfs_delete(&table, p); printf("R\tdelete_open\t%d\n", e); if (h >= 0) vfs_close(&table, h);
+    /* Searches see the new names, sizes and attributes. */
+    struct vfs_find f; struct fat_entry fe; unsigned found = 0;
+    for (e = vfs_find_first(&table, volume_path(p, "/Program Files/Game/*"), 0x37, &f, &fe); !e; e = vfs_find_next(&table, &f, &fe))
+        if (!strcmp(fe.name, "Saved Game 01.sav") && fe.size == 70000) found++;
+    printf("R\tfind\t%u\n", found);
+    uint64_t free_bytes; uint32_t unit; e = vfs_free_space(&table, n->drive, &free_bytes, &unit);
+    printf("R\tfree\t%d\t%d\t%u\n", e, free_bytes > 0, unit);
+    e = vfs_flush_drive(&table, n->drive); printf("R\tflush\t%d\n", e);
+    rw_manifest("/Program Files/Game/Saved Game 01.sav"); rw_manifest("/SPARSE.DAT"); rw_manifest("/README.TXT");
+    rw_manifest("/Program Files/moved.txt");
+    printf("C\twrites=%llu flushes=%llu requests=%llu checks=%u failures=%u\n", (unsigned long long)disk.writes,
+           (unsigned long long)disk.flushes, (unsigned long long)rw_writes, checks, failures);
+    stop(); return failures ? 1 : 0;
+}
+
+/* Round 3: 2048 appends of 512 bytes (1 MiB) through the VFS, as a DOS
+ * program writes a file; device flushes and write requests are counted. */
+static int mode_appends(void)
+{
+    rw_start(); struct storage_ntfs *n = volume();
+    if (n->error || !n->ro.writable) { stop(); return 3; }
+    OK(vfs_table_init(&storage->vfs, &table, 2));
+    char p[FS_PATH_BYTES + 3]; volume_path(p, "/APPEND.LOG");
+    int h = vfs_open(&table, p, VFS_WRITE | VFS_CREATE, VFS_DENY_NONE, 0); CHECK(h >= 0);
+    uint64_t flushes = disk.flushes, writes = disk.writes; uint8_t buf[512];
+    for (unsigned i = 0; i < 2048 && h >= 0; i++) {
+        for (unsigned k = 0; k < sizeof(buf); k++) buf[k] = rw_byte((uint64_t)i * 512 + k, 9);
+        size_t done; CHECK(!vfs_write(&table, h, buf, sizeof(buf), &done) && done == sizeof(buf));
+    }
+    if (h >= 0) CHECK(!vfs_close(&table, h));
+    printf("A\tflushes=%llu sectors=%llu\n", (unsigned long long)(disk.flushes - flushes), (unsigned long long)(disk.writes - writes));
+    stop(); return failures ? 1 : 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 3) { fprintf(stderr, "usage: test_ntfs image tree|behavior kind|refusal|lifecycle|faults\n"); return 2; }
@@ -537,5 +676,7 @@ int main(int argc, char **argv)
     if (!strcmp(argv[2], "refusal")) return mode_refusal();
     if (!strcmp(argv[2], "lifecycle")) return mode_lifecycle();
     if (!strcmp(argv[2], "faults")) return mode_faults();
+    if (!strcmp(argv[2], "rw")) return mode_rw(argc == 4 ? argv[3] : 0);
+    if (!strcmp(argv[2], "appends")) return mode_appends();
     return 2;
 }

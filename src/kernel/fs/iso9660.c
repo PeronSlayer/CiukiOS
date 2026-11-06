@@ -441,4 +441,4 @@ static int iso_space(struct fs_ro_volume *v, struct fs_ro_space *out)
     return 0;
 }
 const struct fs_ro_ops iso9660_ops = { "iso9660", probe, mount_iso, unmount_iso,
-    root_node, lookup, readdir, read_file, metadata, generation, 0, iso_space };
+    root_node, lookup, readdir, read_file, metadata, generation, 0, iso_space, 0 };
