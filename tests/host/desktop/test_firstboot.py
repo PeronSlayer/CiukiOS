@@ -19,7 +19,7 @@ class FirstbootTests(unittest.TestCase):
             binary=d/'native-test'
             sources=['tests/host/desktop/firstboot_native_test.c','apps/desktop/firstboot.c','apps/desktop/firstboot_games.c',
                      'apps/desktop/sounds.c','sdk/libreg/registry.c','sdk/libreg/storage.c','sdk/libreg/hardware.c','sdk/libreg/transport.c',
-                     'apps/libdeskui/screen.c','apps/libdeskui/draw.c','apps/desktop/compositor.c',
+                     'apps/libdeskui/screen.c','apps/libdeskui/draw.c','apps/libdeskui/iconx.c','apps/desktop/compositor.c',
                      'apps/desktop/protocol.c','apps/desktop/theme.c','apps/logon/logon_proto.c']
             subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-D_POSIX_C_SOURCE=200809L',
                             '-fsanitize='+os.environ.get('CIUKI_FIRSTBOOT_SANITIZERS','address,undefined'),
