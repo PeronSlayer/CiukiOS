@@ -13,7 +13,7 @@ import unittest
 ROOT=Path(__file__).resolve().parents[3]
 HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE))  # fx-14: pages.py
-import pages  # noqa: E402
+from tests.host.netsurf import pages  # noqa: E402
 # f6-20 T23 model for the port's layout budget clock: host layout time is
 # charged 32x, a conservative model of a 1.1 GHz Pentium III-M (i686 code,
 # 512 KiB L2, PC133 SDRAM) against this host class (Ryzen 7 7800X3D):
@@ -78,7 +78,7 @@ class LocalTests(unittest.TestCase):
         framebuffer plotters drew no SVG path. The authored page must show
         its linked, @import, element and attribute CSS and every image kind,
         sampled at fixed positions (styled.py)."""
-        import styled
+        from tests.host.netsurf import styled
         with tempfile.TemporaryDirectory(dir=self.out) as directory:
             out=Path(directory) / "styled.xrgb"
             completed=subprocess.run([str(self.base / "stage/Programs/netsurf"),"-w","640","-h","480",
@@ -422,10 +422,15 @@ class ReproducibilityTests(unittest.TestCase):
     def test_two_clean_target_builds(self):
         build=recipe()
         records=[];libraries=[]
+        build.EXTERNAL.mkdir(parents=True,exist_ok=True)
         for suffix in ("a","b"):
-            directory=ROOT / ("build/external/netsurf-repro-"+suffix)
-            records.append(build.build(clean=True,directory=directory))
-            libraries.append({p.name:build.digest(p) for p in sorted((directory / "prefix/lib").glob("*.a"))})
+            # Worktree setup may provide read-only symlinks at the old fixed
+            # names. Disposable local directories also avoid leaving two full
+            # native builds behind after this check.
+            with tempfile.TemporaryDirectory(prefix="netsurf-repro-"+suffix+"-",dir=build.EXTERNAL) as tmp:
+                directory=Path(tmp)
+                records.append(build.build(clean=True,directory=directory))
+                libraries.append({p.name:build.digest(p) for p in sorted((directory / "prefix/lib").glob("*.a"))})
         self.assertEqual(records[0]["files"],records[1]["files"])
         self.assertEqual(libraries[0],libraries[1])
         out=ROOT / "build/codex";out.mkdir(parents=True,exist_ok=True)

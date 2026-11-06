@@ -24,7 +24,7 @@ int ciuki_devctl(int,uint32_t,void *,uint32_t) __attribute__((weak));
 enum { EMPTY,RESOLVING,CONNECTING,TRANSFER,IDLE,TUNNEL,WAITING };
 struct ciuki_connection {
     int fd;unsigned state,port,origin_port;char host[254];bool secure;
-    uint64_t idle_ms;
+    uint64_t idle_ms,response_ms;
     uint32_t address;uint64_t retry_ms;unsigned refusals;
     struct ciuki_job *job;
     char proxy_host[254],proxy_auth[264];
@@ -47,11 +47,17 @@ struct ciuki_connection {
 #define CIUKI_NET_IDLE 4          /* keep-alive connections kept, at most 2 per origin */
 #define CIUKI_NET_RETRY_MS 250
 #define CIUKI_NET_RETRY_MAX_MS 4000
+#define CIUKI_NET_TIMEOUT_MS 30000
 struct ciuki_net { struct ciuki_dns *dns;struct ciuki_connection connections[CIUKI_NET_SLOTS];const br_x509_trust_anchor *anchors;size_t anchor_count;bool polling;unsigned limit;unsigned char input[CIUKI_HTTP_SLICE]; };
 static unsigned connect_retries;
 unsigned ciuki_net_connect_retries(void) { return connect_retries; }
 static uint64_t now_ms(void)
 { struct timespec t;if(clock_gettime(CLOCK_MONOTONIC,&t))return 0;return (uint64_t)t.tv_sec*1000+(unsigned long)t.tv_nsec/1000000; }
+/* Setup has an absolute bound. Once response bytes arrive, bound inactivity
+ * instead: a progressing download can outlive 30 s, including local storage
+ * callbacks. Readiness and failed reads never renew this deadline. */
+static uint64_t request_deadline(const struct ciuki_connection *c)
+{ return (c->response_ms?c->response_ms:c->job->started_ms)+CIUKI_NET_TIMEOUT_MS; }
 static unsigned record_id;
 static const char *const stages[]={"dns","connect","tls","request","response","redirect","done","error"};
 /* fx-11: each failed fetch's error record also goes to C:\SYSTEM\LOGS\
@@ -376,7 +382,7 @@ static void io_error(struct ciuki_job *j,int error)
 {
     j->io_errno=error;
     network_message(j,error==ENETDOWN||error==ENETUNREACH||error==EADDRNOTAVAIL?"Offline: no usable network address or route.":
-        error==ECONNREFUSED?"The server refused the connection.":error==ETIMEDOUT?"The network request timed out (30 second limit).":"The network connection failed.");
+        error==ECONNREFUSED?"The server refused the connection.":error==ETIMEDOUT?"The network request timed out (30 seconds without response progress).":"The network connection failed.");
 }
 static unsigned open_sockets(const struct ciuki_net *n)
 { unsigned count=0;for(unsigned i=0;i<CIUKI_NET_SLOTS;i++)if(n->connections[i].fd>=0)count++;return count; }
@@ -406,7 +412,7 @@ static bool open_connection(struct ciuki_net *n,struct ciuki_connection *c,uint3
     }
     if(r<0){
         int error=errno;
-        if(!refused_for_resources(error) || now_ms()-j->started_ms>=30000){io_error(j,error);return false;}
+        if(!refused_for_resources(error) || now_ms()-j->started_ms>=CIUKI_NET_TIMEOUT_MS){io_error(j,error);return false;}
         /* The system is out of sockets or buffers: give this one back, open
          * no more than are open now and try again later; the retry first
          * closes a kept-alive connection no waiting job can use. */
@@ -469,7 +475,7 @@ bool ciuki_net_start(struct ciuki_net *n,struct ciuki_job *j)
     if(!slot)for(unsigned i=0;i<CIUKI_NET_SLOTS;i++)if(n->connections[i].state==IDLE){slot=&n->connections[i];close_connection(n,slot);break;}
     if(!slot)return false;
     if(!admit(j)){ciuki_net_failure(j,j->error);ciuki_net_record(j,CIUKI_FETCH_DONE);release_pending(j);j->started=j->finished=true;return true;}
-    j->started=true;j->started_ms=now_ms();j->owner=n;j->connection=slot;slot->job=j;
+    j->started=true;j->started_ms=now_ms();j->owner=n;j->connection=slot;slot->job=j;slot->response_ms=0;
     if(!idle)slot->state=RESOLVING;
     if(!j->started_ms){j->error="Monotonic system clock is unavailable.";return true;}
     if(idle){j->pooled=true;slot->state=TRANSFER;return true;}
@@ -491,7 +497,7 @@ static bool reuse_idle(struct ciuki_net *n,struct ciuki_connection *waiting)
         if(c==waiting || c->state!=IDLE || !origin(c,j))continue;
         if(waiting->fd>=0)close(waiting->fd);
         ciuki_tls_free(waiting->tls);memset(waiting,0,sizeof(*waiting));waiting->fd=-1;
-        j->pooled=true;j->connection=c;c->job=j;c->state=TRANSFER;
+        j->pooled=true;j->connection=c;c->job=j;c->state=TRANSFER;c->response_ms=0;
         return true;
     }
     return false;
@@ -552,6 +558,7 @@ static void transfer(struct ciuki_connection *c,unsigned char *buffer)
     if(j->pooled && !j->transmitted && !clean_socket(c,j->sent!=0)){io_error(j,ECONNRESET);return;}
     if(ciuki_http_pending(j->http)){
         ciuki_http_drain(j->http);
+        c->response_ms=now_ms();
         if(j->http->error)j->error=j->http->error;
         if(j->http->cancelled)j->cancelled=true;
         return;
@@ -576,7 +583,7 @@ static void transfer(struct ciuki_connection *c,unsigned char *buffer)
             if(!j->transmitted){io_error(j,ECONNRESET);return;}
             if(bytes>CIUKI_HTTP_SLICE)bytes=CIUKI_HTTP_SLICE;
             j->stage=CIUKI_FETCH_RESPONSE;
-            ciuki_http_feed(j->http,in,bytes);ciuki_tls_read_ack(c->tls,bytes);
+            ciuki_http_feed(j->http,in,bytes);ciuki_tls_read_ack(c->tls,bytes);c->response_ms=now_ms();
         }
     } else {
         if(j->sent<j->request_bytes){
@@ -588,7 +595,7 @@ static void transfer(struct ciuki_connection *c,unsigned char *buffer)
         }
         if(budget){
             ssize_t r=recv(c->fd,buffer,budget,0);
-            if(r>0){if(!j->transmitted){io_error(j,ECONNRESET);return;}j->stage=CIUKI_FETCH_RESPONSE;ciuki_http_feed(j->http,buffer,(size_t)r);}
+            if(r>0){if(!j->transmitted){io_error(j,ECONNRESET);return;}j->stage=CIUKI_FETCH_RESPONSE;ciuki_http_feed(j->http,buffer,(size_t)r);c->response_ms=now_ms();}
             else if(!r)ciuki_http_eof(j->http);
             else if(errno!=EAGAIN && errno!=EWOULDBLOCK && errno!=EINTR){io_error(j,errno);return;}
         }
@@ -600,12 +607,12 @@ void ciuki_net_poll(struct ciuki_net *n)
 {
     if(n->polling)return;n->polling=true;
     ciuki_net_service_idle(n);
-    uint64_t now=now_ms();
     for(unsigned i=0;i<CIUKI_NET_SLOTS;i++){
         struct ciuki_connection *c=&n->connections[i];struct ciuki_job *j=c->job;
         if(c->state==IDLE)continue;
         if(!j)continue;
-        if(!j->error && now-j->started_ms>=30000)io_error(j,ETIMEDOUT);
+        uint64_t now=now_ms();
+        if(!j->error && now>=request_deadline(c))io_error(j,ETIMEDOUT);
         if(!j->error && !j->cancelled && c->state==RESOLVING){
             uint32_t address;int error;
             if(!j->dns_token)j->dns_token=ciuki_dns_submit(n->dns,j->proxy_port?j->proxy_host:j->host);
@@ -667,7 +674,7 @@ int ciuki_net_timeout(struct ciuki_net *n,int timeout)
     for(unsigned i=0;i<CIUKI_NET_SLOTS;i++){
         struct ciuki_connection *c=&n->connections[i];uint64_t end;
         if(c->state==IDLE)end=c->idle_ms+15000;
-        else if(c->job)end=c->job->started_ms+30000;
+        else if(c->job)end=request_deadline(c);
         else continue;
         /* A wait that is due runs as soon as a socket is free; one blocked by
          * the limit wakes with the connection that frees it. */

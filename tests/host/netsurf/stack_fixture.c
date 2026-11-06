@@ -5,7 +5,7 @@
 #include <netinet/in.h>
 #include <netdb.h>
 #include <arpa/inet.h>
-#include <poll.h>
+#include <sys/poll.h> /* The kernel port also has a private poll.h. */
 #include <fcntl.h>
 #include <errno.h>
 #include <stdarg.h>

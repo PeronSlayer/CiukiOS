@@ -154,14 +154,21 @@ class NetworkTests(unittest.TestCase):
             ["-DCIUKI_HOST","-Wl,--wrap=getaddrinfo,--wrap=freeaddrinfo,--wrap=calloc,--wrap=free,--wrap=pthread_create"])
         cls.wraps=["-Wl,"+",".join("--wrap="+n for n in ("socket","connect","send","recv","close","fcntl","getsockopt","poll","getaddrinfo","freeaddrinfo","open"))]
         cls.stack=cls.compile_stack()
-        compile("network",[HERE / "network_test.c",*[ROOT / ("sdk/netsurf/port/"+s+".c") for s in ("http","net","tls","dns")],*cls.stack],
+        # Isolate the transport's virtual timeout clock from the real lwIP
+        # workers' absolute pthread deadlines. Use the same production unit
+        # in the native-engine and browser fixtures.
+        net_clock=OUT / "net-clock.o"
+        subprocess.run([*cls.flags,*cls.port_flags,"-Dclock_gettime=ciuki_network_clock","-c",
+                        str(ROOT / "sdk/netsurf/port/net.c"),"-o",str(net_clock)],check=True)
+        compile("network",[HERE / "network_test.c",net_clock,*[ROOT / ("sdk/netsurf/port/"+s+".c") for s in ("http","tls","dns")],*cls.stack],
             [*cls.wraps,"-Wl,--wrap=clock_gettime,--wrap=getentropy"])
         source=BASE / "source/netsurf"
-        objects=[p for p in sorted((source / "build/Linux-framebuffer").glob("*.o"))]
+        objects=[net_clock if p.name=="frontends_framebuffer_ciuki_net.o" else p
+                 for p in sorted((source / "build/Linux-framebuffer").glob("*.o"))]
         libraries=["-Wl,--start-group",*[str(p) for p in sorted((BASE / "prefix/lib").glob("*.a")) if p.name!="libnsfb.a"],"-Wl,--end-group",
                    "-Wl,--whole-archive","-lnsfb","-Wl,--no-whole-archive","-lm","-pthread"]
         cls.browser_link=[*cls.flags,*cls.port_flags,str(HERE / "browser_network_test.c"),*map(str,objects),*cls.stack,
-            "-L"+str(BASE / "prefix/lib"),*libraries,*cls.wraps,"-Wl,--wrap=main,--wrap=nsfb_event,--wrap=clock_gettime,--wrap=pthread_cond_wait,--wrap=ciuki_tls_create,--wrap=getentropy,--wrap=ciuki_download_begin"]
+            "-L"+str(BASE / "prefix/lib"),*libraries,*cls.wraps,"-Wl,--wrap=main,--wrap=nsfb_event,--wrap=clock_gettime,--wrap=pthread_cond_wait,--wrap=ciuki_tls_create,--wrap=getentropy,--wrap=ciuki_download_begin,--wrap=ciuki_net_poll,--wrap=ciuki_http_feed"]
         subprocess.run([*cls.browser_link,"-o",str(OUT / "browser")],check=True)
 
     @classmethod
@@ -212,6 +219,10 @@ class NetworkTests(unittest.TestCase):
 
     def test_gateway_mtu_and_syn_retry(self):
         for mode in ("web-http","tls-web"):
+            with self.subTest(mode=mode):self.engine(mode,"/wan")
+
+    def test_response_progress_outlives_total_deadline(self):
+        for mode in ("http-response-progress", "tls-response-progress"):
             with self.subTest(mode=mode):self.engine(mode,"/wan")
 
     def test_trial_423b803a_guest_fcntl_connect(self):
@@ -434,7 +445,7 @@ class NetworkTests(unittest.TestCase):
         gzip-encoded, images chunked, media types in Content-Type): linked
         and @import stylesheets, a style element and attribute apply; JPEG,
         PNG, GIF, WebP and SVG images are fetched, decoded and drawn."""
-        import styled
+        from tests.host.netsurf import styled
         site=str(HERE / "fixtures/fx24")
         def inspect(result):
             records=self.fetch_records(result)

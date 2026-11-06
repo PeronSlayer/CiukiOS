@@ -102,7 +102,7 @@ class SanitizerTests(unittest.TestCase):
         binding under the 128 MiB baseline model, their DOM's measured live
         bytes stay within the ledger's charge; with 4 MiB free the same pages
         are refused for memory before allocating."""
-        import pages
+        from tests.host.netsurf import pages
         dom=self.base / "source/libdom"
         with tempfile.TemporaryDirectory(dir=self.out) as directory:
             files=[]

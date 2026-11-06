@@ -32037,7 +32037,6 @@
    "devices": {
     "network": "i82559er"
    },
-   "gate": true,
    "id": "beta-download-small",
    "title": "Browser HTTPS download: small",
    "browser_download": {
@@ -32122,7 +32121,6 @@
    "devices": {
     "network": "i82559er"
    },
-   "gate": true,
    "id": "beta-download-large",
    "title": "Browser HTTPS download: large",
    "browser_download": {
@@ -32188,7 +32186,6 @@
    "devices": {
     "network": "i82559er"
    },
-   "gate": true,
    "id": "beta-download-chunked",
    "title": "Browser HTTPS download: chunked",
    "browser_download": {
@@ -32254,7 +32251,6 @@
    "devices": {
     "network": "i82559er"
    },
-   "gate": true,
    "id": "beta-download-cancel",
    "title": "Browser HTTPS download: cancel",
    "browser_download": {
@@ -32304,7 +32300,6 @@
    "devices": {
     "network": "i82559er"
    },
-   "gate": true,
    "id": "beta-download-truncated",
    "title": "Browser HTTPS download: truncated",
    "browser_download": {
@@ -32344,7 +32339,6 @@
    "devices": {
     "network": "i82559er"
    },
-   "gate": true,
    "id": "beta-download-duplicate",
    "title": "Browser HTTPS download: duplicate",
    "browser_download": {
@@ -32430,7 +32424,6 @@
    "devices": {
     "network": "i82559er"
    },
-   "gate": true,
    "id": "beta-download-denied",
    "title": "Browser HTTPS download: denied",
    "browser_download": {
@@ -32517,7 +32510,6 @@
    "devices": {
     "network": "i82559er"
    },
-   "gate": true,
    "id": "beta-download-full",
    "title": "Browser HTTPS download: full",
    "browser_download": {
@@ -32557,7 +32549,6 @@
    "devices": {
     "network": "i82559er"
    },
-   "gate": true,
    "id": "beta-download-cancel-save",
    "title": "Browser completed download Cancel",
    "browser_download": {

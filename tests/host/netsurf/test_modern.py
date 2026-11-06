@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import unittest
 
-from test_local import recipe
+from tests.host.netsurf.test_local import recipe
 
 ROOT = Path(__file__).resolve().parents[3]
 HERE = Path(__file__).resolve().parent

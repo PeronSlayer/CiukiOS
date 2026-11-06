@@ -19,15 +19,24 @@ static unsigned char payload[64];
 static struct ciuki_tls *last_tls;
 static bool cancel;
 static _Thread_local uint64_t monotonic_offset;
+static _Atomic bool response_stalled;
 int __real_clock_gettime(clockid_t,struct timespec *);
 int __wrap_clock_gettime(clockid_t clock,struct timespec *t)
 {
     int r=__real_clock_gettime(clock,t);
-    if(!r && clock==CLOCK_MONOTONIC && monotonic_offset){t->tv_sec+=(time_t)monotonic_offset;monotonic_offset=0;}
     if(!r && clock==CLOCK_REALTIME && !strcmp(mode,"dated"))t->tv_sec=1735689600;
     if(!r && clock==CLOCK_REALTIME && (!strcmp(mode,"valid")||!strcmp(mode,"expired")||!strcmp(mode,"future")||
         !strcmp(mode,"wrong")||!strcmp(mode,"tls10")||!strncmp(mode,"tls-",4)||!strcmp(mode,"intermediate")||
         !strcmp(mode,"missing-intermediate")||!strcmp(mode,"malformed-chain")||!strncmp(mode,"cert-",5)||!strcmp(mode,"fallback-clock")))t->tv_sec=1790000000;
+    return r;
+}
+/* Only net.c uses the synthetic timeout clock. lwIP/socket worker waits keep
+ * the host clock; changing their absolute pthread deadlines would stall teardown. */
+int ciuki_network_clock(clockid_t clock,struct timespec *t)
+{
+    int r=__wrap_clock_gettime(clock,t);
+    if(!r && clock==CLOCK_MONOTONIC && monotonic_offset){t->tv_sec+=(time_t)monotonic_offset;monotonic_offset=0;}
+    if(!r && clock==CLOCK_MONOTONIC && response_stalled)t->tv_sec+=31;
     return r;
 }
 /* fx-11: chrome.c's NETSURF.LOG hook in the browser; here on stdout. */
@@ -45,6 +54,7 @@ static bool callback(void *ctx,enum ciuki_http_event e,const void *data,size_t n
 static void drive(struct ciuki_net *net,struct ciuki_job *job)
 {
     assert(ciuki_net_start(net,job));
+    bool aged=false;
     struct timespec start,now;__real_clock_gettime(CLOCK_MONOTONIC,&start);
     while(!job->finished){
         size_t sent=job->sent;
@@ -52,7 +62,10 @@ static void drive(struct ciuki_net *net,struct ciuki_job *job)
         /* Initial handshake records must not qualify as request transmission;
          * this poll only submits the first plaintext, for a later pump. */
         if(job->secure && !sent && job->sent)assert(!job->transmitted);
-        if(!strcmp(mode,"timeout") && headers && !job->finished)job->started_ms-=31000;
+        /* Model an already old request while real HTTP/TLS bytes keep arriving.
+         * Do not shift lwIP's clock per callback: that changes its TCP timers. */
+        if(strstr(mode,"response-progress") && received && !aged){job->started_ms-=31000;aged=true;}
+        if(!strcmp(mode,"timeout") && job->http && job->http->header_bytes && !job->finished)response_stalled=true;
         if(!strcmp(mode,"cancel") && headers)ciuki_net_cancel(job);
         struct pollfd fds[8];unsigned n=ciuki_net_fds(net,fds);poll(fds,n,1);
         __real_clock_gettime(CLOCK_MONOTONIC,&now);assert(now.tv_sec-start.tv_sec<15);
@@ -143,7 +156,7 @@ int main(int argc,char **argv)
     if(!strcmp(mode,"post"))request.post="dog=Ciuki&step=M2";
     cancel=!strcmp(mode,"callback-cancel");
     struct ciuki_job *job=ciuki_net_job(&request,callback,NULL);assert(job);drive(net,job);
-    if(!strcmp(mode,"web-http")||!strcmp(mode,"tls-web")){
+    if(!strcmp(mode,"web-http")||!strcmp(mode,"tls-web")||strstr(mode,"response-progress")){
         if(job->error)fprintf(stderr,"unexpected: %s\n",job->error);
         assert(!job->error && job->http->done && received==32768 && payload[0]=='C');
     } else if(!strcmp(mode,"valid")||!strcmp(mode,"ok")||!strcmp(mode,"reuse")||!strcmp(mode,"post")||!strcmp(mode,"stale")||!strcmp(mode,"post-stale")||!strcmp(mode,"intermediate")||!strcmp(mode,"tls-reuse")||!strcmp(mode,"unsolicited")||!strcmp(mode,"tls-unsolicited")||!strcmp(mode,"idle-expiry")||!strcmp(mode,"idle-reuse-expiry")||!strcmp(mode,"tls-buffered")||!strcmp(mode,"unsolicited-recheck")||!strcmp(mode,"tls-recheck")||!strcmp(mode,"tls-submit-recheck")||!strcmp(mode,"tls-send-recheck")||!strcmp(mode,"tls-hello-request")||!strcmp(mode,"tls-before-first-send")||!strncmp(mode,"tls-partial-",12)||!strcmp(mode,"stale-retry")||!strcmp(mode,"post-no-replay")||!strcmp(mode,"tls-stale-retry")||!strcmp(mode,"tls-post-no-replay")){

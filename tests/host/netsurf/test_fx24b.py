@@ -61,7 +61,7 @@ class SecondPartTests(unittest.TestCase):
                                        env=dict(SAN, CIUKI_NETSURF_FREE_BYTES=str(free)))
 
     def test_large_rendered_images(self):
-        from styled import pixel
+        from tests.host.netsurf.styled import pixel
         fixture = HERE / "fixtures/fx24b"
         names = ("large.png", "adam7.png", "large.gif", "large.webp", "lossy.webp")
         with tempfile.TemporaryDirectory(dir=self.out) as directory:

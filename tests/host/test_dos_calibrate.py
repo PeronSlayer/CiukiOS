@@ -1599,9 +1599,14 @@ class GameplayTests(Base):
         self.assertEqual(wolf['idle'], ['f10', {'wait': 2}])
         self.assertEqual(wolf['quit'][len(wolf['idle']):], ['y'])
 
-    def test_other_seventeen_drafts_preserve_catalog_inputs_and_calibration_identity(self):
-        unchanged = [t for t in games.load()[0] if t['id'] not in ('shadowwarrior', 'wacky', 'wolf3d')]
-        self.assertEqual(len(unchanged), 17)
+    def test_other_sixteen_drafts_preserve_catalog_inputs_and_calibration_identity(self):
+        # fx-acc26 adds an unpromoted registration barrier to Raptor's draft.
+        raptor = gameplay.load_steps('raptor')
+        self.assertFalse(raptor['verified'])
+        title, _ = games.title_for('raptor')
+        self.assertNotEqual(gameplay.steps_identity(raptor), title['calibration']['steps_identity'])
+        unchanged = [t for t in games.load()[0] if t['id'] not in ('shadowwarrior', 'wacky', 'wolf3d', 'raptor')]
+        self.assertEqual(len(unchanged), 16)
         for title in unchanged:
             with self.subTest(title=title['id']):
                 value = gameplay.load_steps(title['id'])

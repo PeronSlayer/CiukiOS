@@ -39,6 +39,19 @@ class PlayTests(unittest.TestCase):
     def resolver(self):
         return play.resolver_for(self.record, self.root)
 
+    def test_missing_private_workload_is_explicit_and_never_falls_back(self):
+        spec = {'manifest': play.PRIVATE + '/workloads.json', 'record': 'play-11'}
+        with self.assertRaisesRegex(ValueError, 'workload missing in this checkout: legacy/local/win32-play/workloads.json'):
+            play.load(spec, self.root)
+        # A symlink to another checkout must be rejected before reading it.
+        outside = self.root / 'another-checkout'
+        (outside / play.PRIVATE).mkdir(parents=True)
+        (outside / spec['manifest']).write_text('private data must never be read')
+        (self.root / 'legacy/local').mkdir(parents=True)
+        (self.root / play.PRIVATE).symlink_to(outside / play.PRIVATE, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, 'symlink'):
+            play.load(spec, self.root)
+
     def parser(self, mutate=None, trace=None):
         rows = [r for r in canned() if r.get('segment') not in ('install', 'uninstall') and r.get('case') != 'install']
         at = next(i for i, r in enumerate(rows) if r.get('case') == 'loader')
