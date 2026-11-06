@@ -595,6 +595,11 @@ static void test_worker(void) {
   event_failure=thread_failure=priority_failure=0;
   puts("PASS worker event/thread/priority creation failures roll back");
 }
+static unsigned barrier_calls;
+static void W32API barrier_callback(uintptr_t handle,uint32_t message,uintptr_t user,uintptr_t p1,uintptr_t p2) {
+  (void)handle;(void)message;(void)p1;(void)p2;
+  assert(user==0xcafef00d && !CiukiAudioCallbackDrained(user));barrier_calls++;
+}
 int main(void) {
   struct wa_format f = {1, 1, 44100, 88200, 2, 16, 0};
   uintptr_t wave;
@@ -608,6 +613,11 @@ int main(void) {
   assert(sound_notices==1 && sound_kinds==CIUKI_SOUND_WAVEOUT);
   uintptr_t other;
   assert(!waveOutOpen(&other, 0, &f, 0, 0, 0) && opened == 1);
+  struct wa_event barrier={.due=engine.consumed,.callback={(uintptr_t)barrier_callback,0xcafef00d,WA_CALLBACK_FUNCTION}};
+  CiukiAudioLock();assert(!wa_event(&engine,&barrier));CiukiAudioUnlock();
+  assert(!CiukiAudioCallbackDrained(0xcafef00d) && CiukiAudioCallbackDrained(0xabcdef01));
+  CiukiAudioLock();wa_dispatch(&engine);CiukiAudioUnlock();
+  assert(barrier_calls==1 && CiukiAudioCallbackDrained(0xcafef00d));
   int16_t pcm[20] = {1, 2, 3};
   struct wa_header h = {.data = (void *)pcm, .bytes = sizeof(pcm)};
   assert(!waveOutPrepareHeader(wave, &h, sizeof(h)));

@@ -927,7 +927,30 @@ static void unified_drive_tests(void) {
     puts("fx-dosdrive unified IFS: PASS local C/D queries, resident DPBs/CDS/LoL, read-only D, floppy/unknown chaining, installer mkdir");
 }
 #include "dos_managed_capacity_test.inc"
+static bool protected_readonly;
+static uint32_t protected_address(void *arg,uint16_t selector,uint16_t offset) {
+    (void)arg;return selector==0x87?0x50000u+offset:((uint32_t)selector<<4)+offset;
+}
+static bool protected_check(void *arg,uint16_t selector,uint16_t offset,size_t bytes,bool write) {
+    (void)arg;
+    return selector!=0x87 || (offset<=0x200 && bytes<=0x200u-offset && !(write&&protected_readonly));
+}
+static void protected_file_tests(void) {
+    setup();bridge.protected_address=protected_address;bridge.protected_check=protected_check;
+    strcpy((char *)guest+0x50020,"C:\\W16FILE.DAT");
+    struct dos_file_frame f=frame(0x3c00);f.ds=0x87;f.dx=0x20;f.cx=0;f=call(f);
+    CHECK(!(f.flags&1));unsigned handle=f.ax;
+    memcpy(guest+0x50100,"Win16",5);f=frame(0x4000);f.ds=0x87;f.dx=0x100;f.cx=5;f.bx=(uint16_t)handle;f=call(f);
+    CHECK(!(f.flags&1)&&f.ax==5);f=seek_file(handle,0,0);CHECK(!(f.flags&1));
+    memset(guest+0x50100,0,5);f=frame(0x3f00);f.ds=0x87;f.dx=0x100;f.cx=5;f.bx=(uint16_t)handle;
+    protected_readonly=true;f=call(f);CHECK(f.flags&1);CHECK(!guest[0x50100]);
+    protected_readonly=false;f=frame(0x3f00);f.ds=0x87;f.dx=0x100;f.cx=5;f.bx=(uint16_t)handle;f=call(f);
+    CHECK(!(f.flags&1)&&f.ax==5&&!memcmp(guest+0x50100,"Win16",5));
+    f=frame(0x4000);f.ds=0x87;f.dx=0x1fe;f.cx=5;f.bx=(uint16_t)handle;f=call(f);CHECK(f.flags&1);
+    close_file(handle);teardown();puts("PASS Win16 protected-selector DOS create/write/seek/read, rights and limits");
+}
 int main(int argc,char **argv) {
+    if(argc==2 && !strcmp(argv[1],"--win16")){protected_file_tests();return 0;}
     bool continuation=argc==2 && !strcmp(argv[1],"--continuation");
     setup(); resident_allocations=1; frame_tests(); state_tests(); mutation_tests(); sharing_tests(); search_tests(); device_tests(); error_tests(continuation); wait_tests(); trace_tests(); CHECK(aborts==1); teardown();
     if (!continuation) {

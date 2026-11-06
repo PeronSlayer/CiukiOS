@@ -122,6 +122,9 @@ struct dos_file {
     unsigned trace_head,trace_count; uint32_t dropped;
     struct dos_file_observer observer[DOS_FILE_OBSERVERS];
     uint8_t transfer[4096];
+    /* Win16 frontend; NULL retains V86/0300h paragraph addressing. */
+    uint32_t (*protected_address)(void *,uint16_t,uint16_t);
+    bool (*protected_check)(void *,uint16_t,uint16_t,size_t,bool);
 };
 void dos_file_init(struct dos_file *,uint32_t vm,uint32_t generation,const struct dos_file_ops *);
 int dos_file_bind(struct dos_file *,const struct dos_file_binding *);

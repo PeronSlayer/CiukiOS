@@ -25,7 +25,8 @@ struct ciuki_w32_compat_args {
  * record, never an action: a native (ELF) program was shut down by a
  * processor fault. */
 enum w32_report_action { W32_REPORT_CRASH=1, W32_REPORT_REFUSE,
-    W32_REPORT_NEXT, W32_REPORT_CLOSE, W32_REPORT_REASON, W32_REPORT_NATIVE_FAULT };
+    W32_REPORT_NEXT, W32_REPORT_CLOSE, W32_REPORT_REASON, W32_REPORT_NATIVE_FAULT,
+    W32_REPORT_WIN16_FAULT };
 /* W32_REFUSE_WIN16 (fx-autorun) is queued only by the kernel's spawn
  * admission, for a 16-bit Windows (NE) program other than an InstallShield 5
  * setup stub; user-mode W32_REPORT_REFUSE stays limited to codes 1..7. */

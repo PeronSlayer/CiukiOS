@@ -43,6 +43,19 @@ struct u32_gdi {
 /* Install before USER use; the table and callbacks outlive the process. Host
  * adapters replace transport only; public USER APIs execute the same code. */
 void u32_set_gdi(const struct u32_gdi *);
+/* f5-19b (Win16 contract P2): the Win16 host's token yields where Windows
+ * 3.1 yields. USER calls before_block after it has dropped its own lock and
+ * after_block before it takes it back, at exactly two sites: the W32_WAIT of
+ * MsgWaitForMultipleObjectsEx when it may block (timeout not 0), and the
+ * pause of the inter-thread SendMessage reply loop. The token therefore is
+ * always taken before the USER lock. A NULL table (the default) changes
+ * nothing; the hooks act only when the calling thread owns the token. */
+struct u32_wait_hooks {
+  DWORD version; /* 1 */
+  void (*before_block)(void);
+  void (*after_block)(void);
+};
+void W32API CiukiUserSetWaitHooks(const struct u32_wait_hooks *);
 /* f5-11 USER-owned display seam. Poll/clip only copy cached process state;
  * workers never consume GUI events or send desktop transactions. */
 int32_t W32API w32_user_display_lease(uintptr_t, DWORD, DWORD, DWORD, struct dd_lease *);

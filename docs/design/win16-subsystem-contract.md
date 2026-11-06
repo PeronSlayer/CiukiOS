@@ -2180,3 +2180,249 @@ and a 16→32→16 callback on the canonical image.
 
 Every lane: `nice -n 19`, host suites one at a time, `rg` rather than
 semble, no QEMU, no commits by workers.
+
+## fx-bc-w16ui host implementation — 2026-11-06
+
+The owner's [fx-bc-big directive](../directives/fx-bc-big.md) restores
+f5-19b–e to the beta scope. This subsection records implementation evidence;
+it does not supersede the acceptance obligations above.
+
+`sdk/win16/ui` implements typed Pascal export dispatch, guest record
+conversion and scoped 16→32 and 32→16 messages/callbacks. The manifest
+contains entries in KERNEL, USER, GDI, SHELL, COMMDLG, MMSYSTEM, VER and
+TOOLHELP; the count is an adapter inventory, not application API closure.
+NE dialog/menu/accelerator/string resources use a runtime resource hook.
+`runtime_adapter.c` consumes the actual frozen P9 `abi16.h`, publishes the
+common builtin signature and builds P4 callback push-order frames. No
+runtime/kernel record is duplicated in the UI lane.
+
+P5's procedure-identity requirement uncovered a backend defect: all seven
+predefined controls shared `u32_control_proc`. USER32 now registers one
+stable procedure per family and uses that family's kind at WM_NCCREATE.
+This also makes superclasses initialize as their source control family.
+The bridge still identifies the target procedure, rather than the window
+class. The full production USER fixture exercises this change.
+
+Fourteen packed guest records have independent size/alignment/field-offset
+assertions in the ABI oracle. The message table classifies a numeric SDK
+superset (including explicitly refused modern messages); this is not a
+claim to implement every classified message. Pointer posting returns 1159.
+Each synchronous scope owns its copies; nested calls preserve parent
+buffers and forced shutdown revokes callbacks before further entry.
+
+The runtime's selector, task/token, callback-entry and resource hooks still
+need integration into the executable host. The frozen runtime interface
+remains 16-bit-only. USE32 descriptor/frame semantics, Win386/WINMEM32 and
+binary third-party thunk connectors require the f5-19e extension. Original
+installer execution, advanced module APIs, DDE/global-block ownership,
+retained edit blocks and resource lifetime gates remain unclosed. Details,
+exact host commands and sanitizer limitations:
+[fx-bc-w16ui validation](../validation/fx-bc-w16ui.md).
+
+### Round 2 host additions — 2026-11-06
+
+The UI lane now binds the frozen runtime's actual selector manager, global
+and local heaps, resource loader and task identities through
+`runtime_binding.c`. Every access checks descriptor bounds/rights and an
+actual page-permission probe; huge copies validate the whole allocated run.
+The same binding provides real TOOLHELP module/task/global enumeration and
+retained local edit snapshots. Its independent host test uses the runtime's
+production heap/selector objects and checks 100 temporary-buffer lifecycles.
+This does not establish kernel group termination or original-installer gates.
+
+The typed API surface now includes font/metric/bitmap/DIB conversions,
+Open/Save/Color/Font dialogs with synchronous hook copy-back, indirect
+dialog/menu templates, leased creation data, icon/cursor/bitmap resources,
+popup menu packing, reverse control buffers and ANSI NE VER traversal.
+All additional packed records are checked field by field in the ABI oracle.
+Templates can hold two encodings plus bounded common-dialog buffers;
+ordinary message payloads retain P5's 64 KiB bound. Template native globals
+are unlocked/freed after native callbacks and modal calls unwind.
+
+The remaining requirements include executable callback/RUN/token integration,
+full API/census closure (especially asynchronous multimedia and ownership
+transfer), original-installer/containment qualification and f5-19e's USE32,
+Win386, WINMEM32 and third-party thunk formats. They remain beta requirements;
+no new scope approval is required or requested. No guest execution result is
+claimed by these host additions.
+
+### Round 3 host additions — 2026-11-06
+
+The adapter inventory is now 390 entries: KERNEL 73, USER 134, GDI 85,
+SHELL 10, COMMDLG 9, MMSYSTEM 52, VER 8 and TOOLHELP 19. This count describes
+typed dispatch entries, not complete module or original-import coverage.
+Thirty-three packed guest records have independent field-offset assertions.
+All twenty library units and five runtime-binding units compile as ELF i686
+and PE32 against the actual frozen sibling runtime headers.
+
+KERNEL memory, selector, local-atom and module/resource operations use the
+runtime's existing objects. GDI adds font/object enumeration, abort callbacks,
+palettes, point arrays and core bitmap headers. Print dialog results are
+staged in guest global blocks and rolled back before publication on failure.
+Find/Replace structures and buffers retain their original guest identity
+through modeless notifications and destruction. VER converts PE Unicode
+version trees to bounded ANSI Win16 trees and supports named/numeric NE file
+resources; registration uses the shared native registry. TOOLHELP adds real
+local-heap enumeration.
+
+Wave input/output and MIDI output retain stable native headers and data.
+Native audio callbacks enqueue notifications and wake the owning worker;
+only that worker invokes guest code under the group token. Header access
+uses the existing audio guard. The shared WinMM runtime exposes a nonblocking
+per-instance callback-drain query: recycling waits for queued/fetched native
+callbacks and bridge notifications. Host tests cover 100 reusable device/
+header cycles in one context plus 100 normal and revoked bridge contexts.
+These are bridge lifetime checks, not §11.2's whole-group measurements.
+Callback trampolines embed immutable slot identities, so re-registering an
+identical procedure cannot reactivate revoked code.
+
+The complete directive remains blocked. The w16rt handoff supplies wave-1
+loader/heaps/selectors, but no executable `win16host.exe`, task/token/RUN
+dispatcher or callback/wake executor. KERNEL startup/launch/DOS flow and
+two-task/queue behavior therefore cannot be qualified here. Its NE parser
+rejects `NE_SEG_FLAG_32BIT`; descriptor/code/stack validators reject D/B=1;
+the frozen register image has a 16-bit IP. USE32/Win386/WINMEM32 and binary
+third-party thunk support require coordinated runtime/kernel/ABI work.
+The existing kernel group ledger is preserved, but the Win16 diagnostic
+transport, original installer execution and full group-fault/End Task/100-cycle
+acceptance remain unqualified. The original IS3 engine and extracted installer
+census are also unclosed in §6.1. DDE/clipboard/drop ownership and remaining
+multimedia timer/MMIO/MCI and census-specific schemas remain implementation
+items; these are not successful stubs or waived beta requirements.
+
+Research, exact host commands, limitations and the external handoff details
+are in [the validation record](../validation/fx-bc-w16ui.md) and
+`build/codex/fx-bc-w16ui-report.md`. No guest execution, image or hardware
+result is claimed. No change to frozen runtime or public SDK/kernel records
+was made by this lane.
+
+
+### Executable host and USE32 extension — 2026-11-06 (NEXT ROUND)
+
+This section supersedes earlier statements that this worktree has no host or
+rejects every USE32 descriptor. It does not mark W32-7 or f5-19c–e complete.
+`sdk/win16/host` links a PE32 `/System/Win16/win16host.exe`; the builtins/image
+payload lists install that exact file and its source/hash manifest. The lead
+still runs the canonical image and the real CPU path. Host instruction-oracle
+fixtures exercise the production dispatcher, rather than claiming x86 CPU
+emulation as guest execution.
+
+The frozen sibling `abi16.h` is unchanged. The existing full-width 92-byte RUN
+wire record carries EIP/ESP; a private `w16_address32` sidecar supplies 16:32
+code targets. Descriptor admission and frame checks honor CS.D and SS.B
+independently, retain the owned-address/window checks, and reject L/system/
+conforming descriptors. NE metadata admits SEG_32_BIT (2000h); default parser
+load policy still refuses it unless the executable host requests USE32. A
+second MULTIPLEDATA instance preserves its segment width. This extends the
+16-bit-only D-C01/P3 rows under the owner's f5-19e authority. It does not make
+Win386 bound supervisors or Universal/binary flat thunks executable.
+
+KERNEL startup/task/module/file services enter the host dispatcher. The file
+wrappers, DOS3Call and direct INT 21h share `W32_WIN16_DOS` (111h), a protected
+selector frontend to `vm/dos_file.c`. The new frontend uses a subject-bound VFS
+table, descriptor snapshots and pinned user ranges. It does not create a DOS
+VM or another DOS filesystem implementation. P3's full translated INT 31h
+matrix and protected-mode refusal table still need closure; implemented
+selector/arena/vector/memory/virtual-IF rows are bounded host work.
+
+The eight SDK WINMEM32 operations reserve maximum/commit current storage,
+keep selectors stable, and update code/data aliases transactionally on resize.
+Only documented names are published: original export ordinals have not been
+verified, and ordinal zero cannot resolve. No guessed ordinal is an ABI.
+
+The host revokes callbacks before teardown, stops modeless windows/MMIO/audio
+producers, and requires native callback drain before freeing cookies or thunk
+code. A failed drain retains the host until process termination. Multimedia
+notifications are polled under the owning task token; private queue nudges
+wake native USER waits and are consumed before the guest receives messages.
+USER/GDI handles span the cooperative group while callbacks remain task-owned.
+The native wait hook and full-width native TID sidecar preserve the frozen
+16-bit task record. Catch/Throw never uses C longjmp through native DLL frames.
+
+`closure.py` checks static and captured demands against the actual export
+metadata, ties traces to image hashes, and separates authored fixtures from
+original evidence. The four-role authored format fixture cannot satisfy §6.1's
+original engine gate. The remaining adapters and precise evidence limits are
+recorded in [the validation record](../validation/fx-bc-w16ui.md) and the
+preserved round report `build/codex/fx-bc-w16ui-report.md`.
+
+
+### Fix/completion round: ABI v2 and compiler-fixture closure (2026-11-06)
+
+This section supersedes the previous delivery notes that called the modified
+D/B validator ABI v1 or described the frozen header as unchanged.
+`W16_ABI_VERSION` is **2**. Existing v1 record layouts remain byte-for-byte
+stable; `w16_address32` (offset at 0, selector at 4, reserved at 6; size 8,
+alignment 4) and `W16_SELF_USE32` are declared in `abi16.h`. The shared
+kernel/mock validator accepts owned D/B=1 segments, with CS.D and SS.B
+independent. The 92-byte RUN wire record and common syscall header retain
+their existing version and layout. ABI-version/layout oracles and wave-1
+selector/kernel/differential tests cover the v2 behavior.
+
+P7's NE ambiguity remains resolved conservatively: Appendix K reserves
+F000h for discard priority, whereas Watcom uses 2000h for USE32. The normal
+host launch policy is zero. Only an explicit `host.load_policy` containing
+`W16_LDR_ALLOW_USE32` opts a launch and its module dependencies in; a bare
+2000h bit does not. Refusals identify the actual segment flag field.
+This does not qualify a Win386 bound executable or a third-party thunk format.
+
+P4 levels pin the saved frame's six selectors until unwind, in addition to
+pinning the RUN entry and returned event frame through API dispatch/yields.
+An intra-level Throw clears escape state; an escaping Throw retains its
+stored context until the enclosing dispatcher consumes the escape. Invalid
+DS/ES in Throw has its own refusal. Stub arguments on a stack above 64 KiB
+use a bounded 16:32 window alias, retaining the Win16 API's 16-bit far return
+and argument convention. DLL WEP calls reverse recorded initialization order,
+including dependency order, rather than module-slot order.
+
+P3's unhooked protected vectors have callable INT F1h default stubs, shared by
+INT 21h 35h and INT 31h 0204h. A chained default bypasses the installed hook
+and returns the service flags through the saved interrupt frame. INT 21h
+25h validates its code target before publication. INT 31h 000Ch refuses
+heap-owned selectors and their aliases. BIOS tick lookup is cached; IVT bytes
+change only with vector publication. D-F9 rewrites INT 34h–3Bh to `9B D8`–
+`9B DF` and INT 3Dh to `9B 90`, retrying the same IP. Forms 3Ch/3Eh have the
+named `x87-emulator-form-unsupported` refusal.
+
+InitTask changes the DOS command tail's CR terminator to NUL before publishing
+ES:BX to the Win16 CRT; its length byte and pointer convention remain intact.
+Open Watcom's startup consumes a NUL-terminated tail. KERNEL OpenFile and
+`_l*` exports share the P3 DOS backend; all ten LZEXPAND ordinals use that
+backend, including SZDD decoding, plain copies, read/seek and owned handles.
+The flat version provider installs compressed setup files through LZCopy,
+instead of copying compressed bytes as a DLL.
+
+The compiler-fixture gate now requires all four authored applications to exit
+as specified, their CRT prefix and GDI subsequence, pinned trace/GDI hashes,
+reviewed client-surface CRCs, saved/expanded files, versioned DLL bytes, INI
+entries, a real spool job, and a real PROGMAN-created link. Host transports
+replace kernel file/CPU entry and dialog input; USER/GDI/font selection,
+printing, INI/version and PROGMAN implementations are production code.
+Fixture-only native C callbacks replace emitted i686 glue in the 64-bit test
+process, while guest callback execution still goes through P4/RUN. These are
+not original-media, binary-thunk, canonical-image or hardware acceptance.
+
+### Lifecycle review correction (2026-11-06)
+
+Native NE imports resolve extensionless names as DLLs, search the owning NE
+application directory (including dependencies opened before task publication),
+then current/system/Windows/PATH directories, and cache immutable snapshots
+by resolved pathname. The PE host's directory is not the guest application
+directory. Unreferenced snapshots can be retired when the cache fills.
+
+Every final strong dependency release uses the host lifecycle: WEP before
+segment destruction, removal of initialization-order/state entries and DLL
+local-heap metadata. Shared references and weak import-cycle edges retain
+the loader's existing accounting. Failed LibEntry unwinds initialized
+dependencies. Task exit releases explicit DLL uses, the task's module use
+and MULTIPLEDATA instance, DOS PSP/JFT, environment, thunks and owned memory,
+revokes callbacks, closes/drains its media/MMIO leases and clears task
+admission/queue/scheduler state. Native workers are joined before task-slot
+reuse; the primary exit status is kept independently of reusable slots.
+
+Argument windows cover an entire fixed argument block crossing 64 KiB, and
+cdecl's bounded variadic tail. SS.B still selects full ESP independently
+of CS.D; Win16 far returns and caller/callee cleanup remain unchanged.
+Focused regressions first failed against each of the four reviewed defects.
+See `docs/validation/fx-bc-w16ui.md` and the implementation report for the
+whole-class audit and remaining original-media/native acceptance gates.

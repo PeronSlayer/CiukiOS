@@ -7,7 +7,10 @@ extern int w32_builtin_version(const char *,uint16_t *) __attribute__((weak));
 #else
 extern int w32_builtin_version(const char *,uint16_t *);
 #endif
-extern BOOL W32API CopyFileA(const char *,const char *,BOOL);
+extern int32_t W32API _lopen(const char *,int32_t);
+extern int32_t W32API _lcreat(const char *,int32_t);
+extern int32_t W32API _lclose(int32_t);
+extern int32_t W32API LZCopy(int32_t,int32_t);
 extern DWORD W32API GetModuleFileNameA(HANDLE,char *,DWORD);
 extern DWORD W32API GetFileVersionInfoSizeA(const char *,DWORD *);
 extern BOOL W32API GetFileVersionInfoA(const char *,DWORD,DWORD,void *);
@@ -49,8 +52,20 @@ DWORD W32API VerInstallFileA(DWORD flags,const char *src,const char *dst,const c
     if(fixed(from,&sm,&sl) && fixed(to,&dm,&dl) && (sm<dm || (sm==dm && sl<dl)))return 2|4;
   }
   if(!w32_stricmp(from,to))return 0;
-  if(CopyFileA(from,to,0))return 0;
-  DWORD e=GetLastError();return e==112?0x100u:e==19?0x40u:e==32?0x480u:e==2 || e==3?0x10000u:0x800u;
+  /* Setup media commonly names SZDD/KWAJ files *.DL_. LZCopy also copies
+   * ordinary input, and preserves ownership of the original raw descriptor. */
+  int32_t input=_lopen(from,0);
+  if(input<0)return 0x10000u;
+  int32_t output=_lcreat(to,0);
+  if(output<0){_lclose(input);return 0x800u;}
+  int32_t copied=LZCopy(input,output);
+  DWORD e=copied<0?GetLastError():0;
+  int32_t closed=_lclose(output);
+  if(copied>=0 && closed<0)e=GetLastError();
+  _lclose(input);
+  if(copied>=0 && closed>=0)return 0;
+  DeleteFileA(to);
+  return copied==-5?0x8000u:e==112?0x100u:e==19?0x40u:e==32?0x480u:e==2 || e==3 || copied==-3?0x10000u:0x800u;
 }
 static int narrow(const WCHAR *w,char a[260]){
   BOOL used=0;return w && WideCharToMultiByte(1252,0,w,-1,a,260,0,&used)>0 && !used;

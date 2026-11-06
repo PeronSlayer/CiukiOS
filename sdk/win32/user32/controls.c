@@ -2870,15 +2870,13 @@ void u32_control_cleanup(HWND h) {
   u32_free(c->lines);
   u32_free(c);
 }
-static LRESULT create(HWND h) {
+static LRESULT create(HWND h, UINT kind) {
   struct u32_window *w = u32_window(h);
   struct control *c = u32_alloc(sizeof(*c));
   if (!c)
     return 0;
   w32_fill(c, 0, sizeof(*c));
-  for (UINT i = 0; i < sizeof(class_names) / sizeof(*class_names); i++)
-    if (!u32_stricmp(w->cls->name, class_names[i]))
-      c->kind = i;
+  c->kind = kind;
   c->text = dup_text(w->title, TEXT_MAX);
   if (!c->text) {
     u32_free(c);
@@ -2916,14 +2914,14 @@ static void font_changed(HWND h, struct control *c) {
   if (c->kind == EDIT)
     layout(h, c);
 }
-LRESULT W32API u32_control_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+static LRESULT control_proc_for(HWND h, UINT m, WPARAM wp, LPARAM lp, UINT kind) {
   U32_GUARD;
   struct u32_window *w = u32_window(h);
   if (!w)
     return 0;
   struct control *c = w->control;
   if (m == WM_NCCREATE)
-    return create(h);
+    return create(h, kind);
   if (m == WM_NCDESTROY) {
     u32_control_cleanup(h);
     return 0;
@@ -3041,12 +3039,40 @@ LRESULT W32API u32_control_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     return DefWindowProcA(h, m, wp, lp);
   }
 }
+/* P5: the procedure identifies a control family, including superclass and
+ * subclass forwarding. Sharing one procedure made BM/EM/LB/CB numbers
+ * indistinguishable at the Win16 bridge and initialized superclasses as
+ * buttons. The distinct kind argument also prevents identical-code folding
+ * from merging these procedure identities in PE builds. */
+#define CONTROL_PROC(name, kind) \
+  static LRESULT W32API name(HWND h, UINT m, WPARAM wp, LPARAM lp) { \
+    return control_proc_for(h, m, wp, lp, kind); \
+  }
+CONTROL_PROC(button_proc, BUTTON)
+CONTROL_PROC(edit_proc, EDIT)
+CONTROL_PROC(static_proc, STATIC)
+CONTROL_PROC(listbox_proc, LISTBOX)
+CONTROL_PROC(scrollbar_proc, SCROLLBAR)
+CONTROL_PROC(combobox_proc, COMBOBOX)
+CONTROL_PROC(combolist_proc, COMBOLIST)
+#undef CONTROL_PROC
+LRESULT W32API u32_control_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  U32_GUARD;
+  UINT kind = BUTTON;
+  struct u32_window *w = u32_window(h);
+  if (w)
+    for (UINT i = 0; i < sizeof(class_names) / sizeof(*class_names); i++)
+      if (!u32_stricmp(w->cls->name, class_names[i])) kind = i;
+  return control_proc_for(h, m, wp, lp, kind);
+}
 void u32_controls_register(void) {
+  static const WNDPROC procedures[] = {button_proc, edit_proc, static_proc,
+      listbox_proc, scrollbar_proc, combobox_proc, combolist_proc};
   static const char *const extra[] = {U32_DIALOG_CLASS, U32_MENU_CLASS};
   for (UINT i = 0; i < sizeof(class_names) / sizeof(*class_names); i++)
     if (!u32_class(class_names[i], 0)) {
       WNDCLASSA c = {.style = 8,
-                     .lpfnWndProc = u32_control_proc,
+                     .lpfnWndProc = procedures[i],
                      .lpszClassName = class_names[i]};
       RegisterClassA(&c);
     }

@@ -252,14 +252,19 @@ uint32_t w32_message_call(struct proc_thread *t, struct ciuki_w32_message_args *
         return 0;
     }
     if (a->action == W32_MSG_STATUS) {
-        struct w32_object *q = queue_for(t, true);
+        /* The Win16 host queries its workers' actual posted count before
+         * queue admission. A targeted query observes without consuming QS
+         * changed bits. Other processes' queues remain private. */
+        struct proc_thread *target = a->tid ? thread_id(a->tid) : t;
+        if (!target || target->process != t->process) { a->error = 5; return 0; }
+        struct w32_object *q = queue_for(target, true);
         if (!q)
             a->error = 8;
         else {
-            a->result = w32_queue_bits(t);
+            a->result = w32_queue_bits(target);
             a->token = q->u.queue.count;
             a->message.wparam = q->u.queue.changed;
-            q->u.queue.changed &= ~(a->bits ? a->bits : W32_QS_ALL);
+            if (!a->tid) q->u.queue.changed &= ~(a->bits ? a->bits : W32_QS_ALL);
         }
         return 0;
     }

@@ -246,6 +246,20 @@ uint32_t w32_report_call(struct proc_thread *t,struct ciuki_w32_report_args *a){
         }return 0;
     }
     if(p->personality!=PROC_WIN32)return W32_STATUS_ACCESS_DENIED;
+    if(a->action==W32_REPORT_WIN16_FAULT){
+        if(!p->w32 || !p->w32->w16_host || !p->w32->w16_group)return W32_STATUS_ACCESS_DENIED;
+        struct ciuki_w32_win16_fault f;struct ciuki_w32_context c;
+        if(copy_from_user(&f,a->buffer,sizeof(f)) || copy_from_user(&c,a->context,sizeof(c)))return W32_STATUS_ACCESS_VIOLATION;
+        if(f.version!=1 || f.module[8] || f.thunk_module[8])return W32_STATUS_INVALID_PARAMETER;
+        /* Membership is kernel-owned. The host supplies only diagnostic
+         * module/thunk metadata, never an authority or a continuation. */
+        f.group=p->w32->w16_group->id;f.generation=p->w32->w16_group->generation;
+        w32_log("[win16] fault pid=%u tid=%u cs=%04x ip=%08x ss=%04x sp=%08x ds=%04x es=%04x module=%s segment=%u thunk=%s.%u group=%u gen=%u vector=%u error=%08x address=%08x",
+            p->pid,t->tid,f.cs,c.eip,f.ss,c.esp,f.ds,f.es,f.module,f.segment,f.thunk_module,f.thunk_ordinal,
+            f.group,f.generation,f.vector,f.error_code,f.address);
+        w32_crash_capture(t,&c,a->code,f.module,0);p->raw_exit=(int)a->code;
+        return 0;
+    }
     if(a->action==W32_REPORT_REASON){if(a->code!=W32_EXIT_RESTART)return W32_STATUS_INVALID_PARAMETER;p->w32->exit_reason=a->code;return 0;}
     char module[64]={0};
     if(a->module){for(unsigned i=0;i<sizeof(module)-1;i++){if(a->module>UINT32_MAX-i||copy_from_user(module+i,a->module+i,1))return W32_STATUS_ACCESS_VIOLATION;if(!module[i])break;}}

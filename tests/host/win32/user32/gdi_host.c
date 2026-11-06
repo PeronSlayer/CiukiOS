@@ -4,6 +4,7 @@
  * the fixture reaches gdi32 only through these DWORD helpers.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <w32/gdi32.h>
+#include <w32/printing.h>
 #include <w32/pixelformat.h>
 #include <w32/services.h>
 extern unsigned W32API GetMetaFileBitsEx(DWORD,unsigned,void *);
@@ -13,6 +14,7 @@ extern DWORD W32API SetEnhMetaFileBits(unsigned,const void *);
 extern BOOL W32API DeleteMetaFile(DWORD);
 extern BOOL W32API DeleteEnhMetaFile(DWORD);
 extern DWORD W32API w32_gdi_display_dc(void);
+extern LONG W32API GetBitmapBits(HBITMAP,LONG,void *);
 #include <linux/futex.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -92,7 +94,9 @@ DWORD W32API GetFileSize(void *h, DWORD *high) {
   (void)high;
   return 0xffffffffu;
 }
+extern int host_app_file(unsigned,uintptr_t,uintptr_t,uintptr_t,uintptr_t,uintptr_t *) __attribute__((weak));
 DWORD W32API SetFilePointer(void *h, LONG at, LONG *high, DWORD how) {
+  uintptr_t result;if(host_app_file && host_app_file(4,(uintptr_t)h,(uintptr_t)at,how,(uintptr_t)high,&result))return (DWORD)result;
   (void)h;
   (void)at;
   (void)high;
@@ -110,6 +114,7 @@ BOOL W32API WriteFile(void *h, const void *data, DWORD bytes, DWORD *put,
   return 0;
 }
 BOOL W32API CopyFileA(const char *from, const char *to, BOOL fail_exists) {
+  uintptr_t result;if(host_app_file && host_app_file(9,(uintptr_t)from,(uintptr_t)to,fail_exists,0,&result))return (BOOL)result;
   (void)from;
   (void)to;
   (void)fail_exists;
@@ -132,7 +137,7 @@ static const struct {
 } exports[] = {EXPORT(w32_gdi_surface_dc), EXPORT(w32_gdi_set_visible_region),
                EXPORT(CreateRectRgn),      EXPORT(CombineRgn),
                EXPORT(GetRegionData),      EXPORT(DeleteObject),
-               EXPORT(DeleteDC),           EXPORT(SelectObject),
+               EXPORT(DeleteDC),           EXPORT(SelectObject), EXPORT(Rectangle),
                EXPORT(PatBlt),             EXPORT(CreateSolidBrush),
                /* USER's classic renderer, including the XOR tracking outline. */
                EXPORT(SetTextColor),      EXPORT(SetBkColor), EXPORT(SetBkMode),
@@ -144,18 +149,21 @@ static const struct {
                EXPORT(w32_gdi_display_dc),
                EXPORT(CreateDIBSection),   EXPORT(CreateBitmap),
                EXPORT(GetObjectA),         EXPORT(GetDIBits),
+               EXPORT(GetObjectType), EXPORT(GetCharWidthA), EXPORT(GetBitmapBits), EXPORT(SetBitmapBits),
+               EXPORT(CreatePenIndirect), EXPORT(CreateBrushIndirect),
                EXPORT(w32_gdi_draw_icon),  EXPORT(SetDIBits),
-               EXPORT(CreateCompatibleDC), EXPORT(StretchBlt),
+               EXPORT(CreateCompatibleDC), EXPORT(CreateCompatibleBitmap), EXPORT(Ellipse), EXPORT(GetDeviceCaps), EXPORT(StretchBlt),
                EXPORT(w32_gdi_palette_hook), EXPORT(w32_gdi_gl_window_format),
                EXPORT(w32_gdi_live_objects), EXPORT(GetPaletteEntries), EXPORT(CreatePalette),
                EXPORT(GetMetaFileBitsEx), EXPORT(SetMetaFileBitsEx), EXPORT(GetEnhMetaFileBits),
                EXPORT(SetEnhMetaFileBits), EXPORT(DeleteMetaFile), EXPORT(DeleteEnhMetaFile),
                EXPORT(ExcludeClipRect), EXPORT(GetClipBox) /* fx-hlrun: ExcludeUpdateRgn */};
+extern void *host_app_gdi_proc(const char *) __attribute__((weak));
 void *host_gdi_proc(const char *name) {
   for (unsigned i = 0; i < sizeof(exports) / sizeof(*exports); i++)
     if (!strcmp(exports[i].name, name))
       return exports[i].proc;
-  return 0;
+  return host_app_gdi_proc?host_app_gdi_proc(name):0;
 }
 /* A W x H 32-bpp top-down DIB section selected into a fresh memory DC. */
 DWORD host_canvas(int w, int h, DWORD fill, DWORD *dc, uint32_t **bits) {

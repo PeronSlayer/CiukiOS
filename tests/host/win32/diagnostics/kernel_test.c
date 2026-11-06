@@ -9,13 +9,15 @@ void klog(const char *format,...){
     int n=vsnprintf(diagnostic_log+at,sizeof(diagnostic_log)-at,format,args);va_end(args);
     CHECK(n>=0&&(unsigned)n+at+2<sizeof(diagnostic_log));diagnostic_log[at+(unsigned)n]='\n';diagnostic_log[at+(unsigned)n+1]=0;
 }
-static struct proc_thread *new_win32(struct process **p){
+static struct proc_thread *new_win32_mode(struct process **p,int host){
     CHECK(!proc_prepare(proc_supervisor(),p));(*p)->personality=PROC_WIN32;(*p)->memory->win32=true;
     (*p)->w32_image=0x400000;proc_set_name(*p,"C:\\Games\\fixture.exe");
+    if(host){const char *reason=0;CHECK(!w32_process_init(*p));CHECK(!w32_win16_host_prepare(*p,&reason));}
     struct proc_thread *t;CHECK(!proc_thread_prepare(*p,0x400000,0,0,0,0,0,true,&t));
     struct ciuki_w32_vm a=request(0x400000,4096,W32_MEM_RESERVE|W32_MEM_COMMIT,W32_PAGE_EXECUTE_READWRITE);CHECK(!w32_vm_alloc((*p)->memory,&a));
     (*p)->published=true;(*p)->state=PROC_LIVE;t->task->state=T_RUNNING;t->task->win32=true;g_current=t->task;return t;
 }
+static struct proc_thread *new_win32(struct process **p){return new_win32_mode(p,0);}
 static void destroy_win32(struct process *p){g_current=&controller;proc_stop(p,p->raw_exit,0);proc_collect();}
 static void fault_classes(void){
     const unsigned vectors[]={14,0,13,3,6,14,16,16,16,16,16,16,19};
@@ -137,9 +139,29 @@ static void native_faults(void){
     g_current=&controller;proc_stop(q,0,0);proc_stop(p,0,0);proc_collect();fake_desktop_pid=0;diagnostic_log[0]=0;
     puts("PASS native fault record: registers, stack, address, vector/error packing, one per process, no desktop = log only");
 }
+static void win16_faults(void) {
+    struct process *p;struct proc_thread *t=new_win32(&p);
+    struct ciuki_w32_win16_fault guest={.version=1,.group=0xffffffff,.generation=0xffffffff,
+        .vector=13,.error_code=0x782,.address=0xdead0000,.cs=0x87,.ss=0x8f,.ds=0x97,.es=0x9f,
+        .segment=2,.thunk_ordinal=50};
+    memcpy(guest.module,"FIXTURE",8);memcpy(guest.thunk_module,"KERNEL",7);
+    struct ciuki_w32_context context={.eip=0x12345,.esp=0x18000,.eax=0xdeadbeef};
+    struct ciuki_w32_report_args report={.header={1,sizeof(report),W32_REPORT,0},.action=W32_REPORT_WIN16_FAULT,
+        .buffer=0x400100,.bytes=sizeof(guest),.context=0x400200,.code=0xc0000005};
+    CHECK(!ua_write(p->memory,report.buffer,&guest,sizeof(guest)) && !ua_write(p->memory,report.context,&context,sizeof(context)));
+    CHECK(w32_record_validate(&report,sizeof(report),false)==0);
+    CHECK(w32_report_call(t,&report)==W32_STATUS_ACCESS_DENIED);
+    destroy_win32(p);t=new_win32_mode(&p,1);
+    CHECK(!ua_write(p->memory,report.buffer,&guest,sizeof(guest)) && !ua_write(p->memory,report.context,&context,sizeof(context)));
+    w32_fault_count=w32_fault_head=0;CHECK(!w32_report_call(t,&report));
+    CHECK(w32_fault_count==1 && p->w32->exit_reason==W32_EXIT_CRASH);
+    CHECK(w32_fault_queue[0].eip==0x12345 && w32_fault_queue[0].registers[7]==0x18000 && w32_fault_queue[0].registers[0]==0xdeadbeef);
+    w32_fault_count=w32_fault_head=0;destroy_win32(p);diagnostic_log[0]=0;
+    puts("PASS Win16 fault transport: authority, record validation, full USE32 EIP/ESP and crash cleanup");
+}
 int main(void){
     ram=calloc(HOST_PAGES,PAGE_SIZE);CHECK(ram);g_current=&controller;controller.state=T_RUNNING;proc_init();
-    fault_classes();malformed_and_budgets();io_and_refusals();native_faults();
+    fault_classes();malformed_and_budgets();io_and_refusals();native_faults();win16_faults();
     printf("diagnostic teardown pages=%u mappings=%u heap=%u\n",pages_used,g_user_mappings,heap_blocks);
     CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;
 }

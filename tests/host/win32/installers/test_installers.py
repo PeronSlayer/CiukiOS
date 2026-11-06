@@ -21,14 +21,19 @@ class InstallerShellTests(unittest.TestCase):
         sources += [ROOT/'sdk/win32/services/bytes.c',
             ROOT/'sdk/win32/kernel32/text.c',ROOT/'apps/desktop/protocol.c',ROOT/'apps/libdeskui/iconx.c']
         sources += [ROOT/'sdk/win32/version'/n for n in ('version.c','install.c')]
+        sources += [ROOT/'sdk/win32/lz32'/n for n in ('lz32.c','decode.c')]
+        sources += [ROOT/'sdk/win32/lz32/mspack'/n for n in ('kwajd.c','szddd.c','lzssd.c','mszipd.c')]
         sources += [ROOT/'sdk/win32/advapi32'/n for n in ('registry.c','text.c')]
         sources += [ROOT/'apps/w32srv'/n for n in
             ('registry.c','storage.c','defaults.c','directory.c','posix_io.c')]
         sources += [ROOT/'tests/host/win32/installers'/n for n in ('host.c','shell_test.c')]
         command = ['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
-            '-DW32_HOST_MODEL','-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
+            '-DW32_HOST_MODEL','-DMSPACK_NO_DEFAULT_SYSTEM',
+            '-Wno-unused-parameter','-Wno-sign-compare',
+            '-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
             '-fno-sanitize-recover=all',
             '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
+            '-I'+str(ROOT/'sdk/win32/lz32/mspack'),
             *map(str,sources)]
         subprocess.run([*command,'-fsanitize=undefined','-o',str(cls.program)],check=True)
         subprocess.run([*command,'-fsanitize=address,undefined','-o',str(cls.sanitized)],check=True)

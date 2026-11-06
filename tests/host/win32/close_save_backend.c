@@ -7,6 +7,10 @@
 #include <ciuki/w32_core.h>
 #include "../../../src/kernel/proc/win32/objects.c"
 #include "../../../src/kernel/proc/win32/records.c"
+/* f5-19b: this backend runs no NE launch; the Win16 group ledger has its
+ * own production tests (win16_kernel_test.c), so no process is a member. */
+void w32_win16_process_init(struct process *p) { (void)p; }
+void w32_win16_process_cleanup(struct process *p) { (void)p; }
 void w32_snapshot_destroy(struct w32_object *o) { (void)o; CHECK(false); }
 void w32_section_destroy(struct w32_object *o) { (void)o; CHECK(false); }
 void w32_queue_destroy(struct w32_object *o) { (void)o; CHECK(false); }

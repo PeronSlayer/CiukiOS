@@ -29,11 +29,13 @@ static uint64_t owner(struct dos_file *d,uint16_t psp) {
     return ((uint64_t)d->generation<<32) | ((uint64_t)d->id<<16) | psp;
 }
 static uint32_t address(struct dos_file *d,struct dos_file_far p) {
+    if(d->protected_address)return d->protected_address(d->ops.arg,p.seg,p.off);
     uint32_t linear=((uint32_t)p.seg<<4)+p.off;
     return d->a20 ? linear : linear&0xfffffu;
 }
 static bool check(struct dos_file *d,struct dos_file_far p,size_t n,bool write) {
     if (n>65536u-p.off) return false;
+    if(d->protected_check && !d->protected_check(d->ops.arg,p.seg,p.off,n,write))return false;
     uint32_t linear=address(d,p); size_t first=n;
     if (!d->a20 && first>0x100000u-linear) first=0x100000u-linear;
     return d->ops.check(d->ops.arg,linear,first,write) &&

@@ -1,0 +1,553 @@
+"""f5-19b (fx-bc-w16rt): the Win16 runtime on the mock host.
+
+The selector manager, heaps, atoms, stubs, thunks and backends run as a C
+program under ASan/UBSan (rt16_test.c); the NE loader is driven through a
+ctypes binding (rt16_host.c) with fixtures laid out by scripts/win16/fixtures.py
+and compared with bytes computed here from the NE relocation rules
+(Windows 3.1 DDK Appendix K) and the contract's P4 tables.
+"""
+# SPDX-License-Identifier: MIT
+import ctypes as C
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT))
+from scripts.win16 import fixtures  # noqa: E402
+
+OUT = ROOT / 'build/host/win16/rt16'
+RT = [ROOT / f'sdk/win16/rt/{n}.c' for n in ('sel16', 'ldt16', 'heap16', 'local16', 'thunk16', 'ldr16')]
+NE = ROOT / 'sdk/win16/ne/ne.c'
+U8, U16, U32 = C.c_uint8, C.c_uint16, C.c_uint32
+
+
+class LoadError(C.Structure):
+    _fields_ = [('error', U32), ('rule', U32), ('module_index', U16), ('ordinal', U16), ('segment', U16),
+                ('module', C.c_char * 9), ('name', C.c_char * 64)]
+
+
+class Regs(C.Structure):
+    _fields_ = [(k, U32) for k in ('eax', 'ebx', 'ecx', 'edx', 'esi', 'edi', 'ebp', 'esp')]
+    _fields_ += [(k, U16) for k in ('cs', 'ss', 'ds', 'es', 'fs', 'gs', 'ip', 'flags')]
+
+
+def env():
+    OUT.mkdir(parents=True, exist_ok=True)
+    return dict(os.environ, TMPDIR=str(OUT))
+
+
+def library():
+    lib = OUT / 'rt16-host.so'
+    sources = RT + [NE, ROOT / 'tests/host/win16/rt16_host.c']
+    headers = list((ROOT / 'sdk/win16/rt').glob('*.h')) + [ROOT / 'sdk/win16/ne/ne.h']
+    if not lib.exists() or any(s.stat().st_mtime_ns > lib.stat().st_mtime_ns for s in sources + headers):
+        subprocess.run(['nice', '-n', '19', 'cc', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fPIC',
+                        '-shared', '-I', str(ROOT / 'src/kernel/include'), *map(str, sources), '-o', str(lib)],
+                       check=True, env=env(), timeout=120)
+    h = C.CDLL(str(lib))
+    h.h_new.restype = C.c_void_p
+    h.h_new.argtypes = [U32]
+    for name in ('h_free',):
+        getattr(h, name).argtypes = [C.c_void_p]
+    h.h_rule.restype = C.c_char_p
+    h.h_global_flags.restype = U16
+    if h.h_sizes() != (C.sizeof(LoadError) | (C.sizeof(Regs) << 16)):
+        raise RuntimeError('ctypes layouts differ from rt16.h')
+    for name in [n for n in dir(h) if n.startswith('h_')]:
+        pass
+    return h
+
+
+def u16(b, at):
+    return struct.unpack_from('<H', b, at)[0]
+
+
+class Host:
+    def __init__(self, lib, capacity=1024):
+        self.lib = lib
+        self.h = C.c_void_p(lib.h_new(capacity))
+        assert self.h
+
+    def close(self):
+        self.lib.h_free(self.h)
+
+    def counts(self):
+        out = (U32 * 8)()
+        self.lib.h_counts(self.h, out)
+        return list(out)
+
+    def baseline(self):
+        c = self.counts()
+        return (c[0], c[1], c[2], c[3], c[5], c[7])
+
+    def add(self, name, data):
+        self.lib.h_add_file(self.h, name.encode(), (U8 * len(data)).from_buffer_copy(data), len(data))
+
+    def load(self, data, flags=0):
+        slot, err = U32(), LoadError()
+        r = self.lib.h_load(self.h, (U8 * len(data)).from_buffer_copy(data), len(data), flags, C.byref(slot), C.byref(err))
+        rule = self.lib.h_rule(err.rule).decode() if r else 'ok'
+        return r, slot.value, rule, err
+
+    def module(self, slot):
+        out = (U16 * 7)()
+        assert self.lib.h_module(self.h, slot, out) == 0
+        return dict(zip(('handle', 'usage', 'dgroup', 'instance', 'state', 'segments', 'instances'), out))
+
+    def segment(self, slot, seg):
+        info, buf, n = (U16 * 3)(), (U8 * 65536)(), U32()
+        assert self.lib.h_segment(self.h, slot, seg, info, buf, 65536, C.byref(n)) == 0
+        return info[0], info[1], info[2], bytes(buf[:n.value])
+
+    def block(self, handle):
+        buf, n = (U8 * 65536)(), U32()
+        r = self.lib.h_block(self.h, handle, buf, 65536, C.byref(n))
+        return None if r else bytes(buf[:n.value])
+
+    def descriptor(self, sel):
+        lo, hi = U32(), U32()
+        r = self.lib.h_descriptor(self.h, sel, C.byref(lo), C.byref(hi))
+        return None if r else (lo.value, hi.value)
+
+    def stub(self, module, ordinal):
+        far = U32()
+        r = self.lib.h_stub(self.h, module.encode(), ordinal, C.byref(far))
+        return far.value if r == 0 else -r
+
+    def call(self, name, *args):
+        return getattr(self.lib, name)(self.h, *args)
+
+
+def far(sel, off):
+    return struct.pack('<HH', off, sel)
+
+
+def spec(model, **extra):
+    return dict({'id': 'authored', 'model': model}, **extra)
+
+
+def code(n=64):
+    return '90' * n
+
+
+def present(desc):
+    return desc is not None and (desc[1] >> 15) & 1
+
+
+I686 = ['--target=i686-unknown-elf', '-march=pentiumpro', '-ffreestanding', '-fno-builtin', '-std=c17', '-O2',
+        '-Wall', '-Wextra', '-Werror', '-Wframe-larger-than=4096']
+
+
+class AbiAndBuildTests(unittest.TestCase):
+    def test_abi16_in_kernel_runtime_and_mock_configurations(self):
+        src = str(ROOT / 'tests/host/win16/abi16_test.c')
+        inc = ['-I', str(ROOT / 'src/kernel/include')]
+        for extra in ([], ['-I', str(ROOT / 'sdk/win16/rt')]):
+            subprocess.run(['nice', '-n', '19', 'clang', *I686, *inc, *extra, '-c', src, '-o', os.devnull],
+                           check=True, env=env(), timeout=60)
+        out = OUT / 'abi16_test'
+        subprocess.run(['nice', '-n', '19', 'clang', '-std=c17', '-Wall', '-Wextra', '-Werror', '-DW16_ABI_HOSTED',
+                        '-fsanitize=address,undefined', *inc, src, '-o', str(out)], check=True, env=env(), timeout=60)
+        result = subprocess.run([str(out)], capture_output=True, text=True, env=env(), timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('abi16: static layout checks passed', result.stdout)
+
+    def test_runtime_builds_freestanding_i686(self):
+        for source in RT + [NE]:
+            with self.subTest(source=source.name):
+                subprocess.run(['nice', '-n', '19', 'clang', *I686, '-I', str(ROOT / 'src/kernel/include'), '-c',
+                                str(source), '-o', os.devnull], check=True, env=env(), timeout=60)
+
+
+class RuntimeUnitTests(unittest.TestCase):
+    def test_runtime_units_and_corpus_sweep(self):
+        out = OUT / 'rt16_test'
+        corpus = OUT / 'corpus'
+        shutil.rmtree(corpus, ignore_errors=True)
+        corpus.mkdir(parents=True)
+        for s in fixtures.manifests():
+            (corpus / f"{s['id']}.ne").write_bytes(fixtures.synthetic(s))
+        for name, data in AUTHORED.items():
+            (corpus / f'authored-{name}.ne').write_bytes(fixtures.synthetic(spec(data)))
+        subprocess.run(['nice', '-n', '19', 'clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        '-I', str(ROOT / 'src/kernel/include'), str(ROOT / 'tests/host/win16/rt16_test.c'),
+                        *map(str, RT), str(NE), '-o', str(out)], check=True, env=env(), timeout=180)
+        result = subprocess.run([str(out), str(corpus)], capture_output=True, text=True, env=env(), timeout=600)
+        shutil.rmtree(corpus, ignore_errors=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('rt16 sweep: loaded=', result.stdout)
+        self.assertIn('rt16: checks=', result.stdout)
+        print(result.stdout, end='')
+
+
+APP = {
+    'header': {'flags': 0x0002, 'autodata': 2, 'heap': 0x100, 'stack': 0x200, 'cs': 1, 'ip': 0x30, 'ss': 2, 'sp': 0},
+    'modules': ['KERNEL', 'USER'], 'import_names': ['MessageBox'],
+    'resident': [['APP', 0], ['Main', 1]],
+    'entries': [{'kind': 'fixed', 'segment': 1, 'offset': 0x30, 'flags': 1}],
+    'segments': [
+        {'flags': 0x0050, 'hex': code(), 'allocation': 64, 'relocs': [
+            {'type': 3, 'flags': 1, 'source': 0, 'target1': 1, 'target2': 91},
+            {'type': 5, 'flags': 1, 'source': 4, 'target1': 1, 'target2': 114},
+            {'type': 3, 'flags': 2, 'source': 8, 'target1': 2, 'name': 'MessageBox'},
+            {'type': 2, 'flags': 0, 'source': 12, 'target1': 2, 'target2': 0},
+            {'type': 3, 'flags': 0, 'source': 16, 'target1': 1, 'target2': 0x20},
+        ]},
+        {'flags': 0x0051, 'hex': '0000' + '0500' + '0000' + '00' * 58, 'allocation': 64, 'relocs': [
+            {'type': 2, 'flags': 0, 'source': 0x20, 'target1': 2, 'target2': 0},
+        ]},
+    ],
+}
+DLL = {
+    'header': {'flags': 0x8001, 'autodata': 2, 'heap': 0x40, 'stack': 0, 'cs': 1, 'ip': 0, 'ss': 0, 'sp': 0},
+    'resident': [['CIUKIDLL', 0], ['WEP', 1], ['Bark', 2], ['Answer', 3]],
+    'entries': [{'kind': 'fixed', 'segment': 1, 'offset': 0x8, 'flags': 1},
+                {'kind': 'movable', 'segment': 1, 'offset': 0x10, 'flags': 3},
+                {'kind': 'constant', 'offset': 0x1234, 'flags': 1}],
+    'segments': [{'flags': 0x0050, 'hex': code(32), 'allocation': 32},
+                 {'flags': 0x0041, 'hex': '00' * 32, 'allocation': 32}],
+}
+USES_DLL = {
+    'header': {'flags': 0x0002, 'autodata': 2, 'heap': 0x10, 'stack': 0x100, 'cs': 1, 'ip': 0, 'ss': 2, 'sp': 0},
+    'modules': ['CIUKIDLL'], 'import_names': ['bark'],
+    'resident': [['USER2', 0]],
+    'segments': [{'flags': 0x0050, 'hex': code(32), 'allocation': 32, 'relocs': [
+                    {'type': 3, 'flags': 1, 'source': 0, 'target1': 1, 'target2': 2},
+                    {'type': 3, 'flags': 2, 'source': 4, 'target1': 1, 'name': 'bark'},
+                    {'type': 5, 'flags': 1, 'source': 8, 'target1': 1, 'target2': 3}]},
+                 {'flags': 0x0041, 'hex': '00' * 32, 'allocation': 32}],
+}
+
+
+def prolog_module(data_model):
+    """Entries over each prolog form and flag combination (P4)."""
+    raw = bytearray(b'\x90' * 96)
+    entries = []
+    forms = [b'\x1e\x58\x90', b'\x8c\xd8\x90', b'\x55\x8b\xec']
+    for i, (form, flags) in enumerate([(f, fl) for f in forms for fl in (0, 1, 2, 3)]):
+        raw[i * 8:i * 8 + 3] = form
+        entries.append({'kind': 'fixed', 'segment': 1, 'offset': i * 8, 'flags': flags})
+    return {'header': {'flags': data_model, 'autodata': 2, 'heap': 0x10, 'stack': 0x100, 'cs': 1, 'ip': 0x58,
+                       'ss': 2, 'sp': 0},
+            'resident': [['PROLOG', 0]], 'entries': entries,
+            'segments': [{'flags': 0x0050, 'hex': raw.hex(), 'allocation': 96},
+                         {'flags': 0x0041, 'hex': '00' * 32, 'allocation': 32}]}
+
+
+AUTHORED = {
+    'app': APP, 'dll': DLL, 'uses-dll': USES_DLL,
+    'prolog-single': prolog_module(1), 'prolog-multiple': prolog_module(2),
+}
+
+
+class LoaderTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.lib = library()
+
+    def setUp(self):
+        self.host = Host(self.lib)
+        self.base = self.host.baseline()
+
+    def tearDown(self):
+        self.host.close()
+
+    def assertBaseline(self):
+        self.assertEqual(self.host.baseline(), self.base, 'selectors, blocks, commitment or metadata leaked')
+
+    def test_use32_requires_explicit_policy(self):
+        model={**APP,'segments':[dict(s) for s in APP['segments']]}
+        model['segments'][0]['flags'] |= 0x2000
+        data=fixtures.synthetic(spec(model))
+        result,slot,rule,error=self.host.load(data)
+        self.assertEqual((result,rule),(11,'segment-32bit-unsupported'))
+        self.assertBaseline()
+        result,slot,rule,error=self.host.load(data,flags=2)
+        self.assertEqual((result,rule),(0,'ok'))
+        sel,_,_,_=self.host.segment(slot,1)
+        self.assertTrue(self.host.descriptor(sel)[1]&0x400000)
+        self.assertEqual(self.host.call('h_release',slot),0)
+        self.assertBaseline()
+
+    def test_corpus_rules_preserved(self):
+        """f5-19a's 118 fixtures: the same parse, policy and relocation rule names, no leak."""
+        seen = set()
+        for s in fixtures.manifests():
+            with self.subTest(fixture=s['id']):
+                data = fixtures.synthetic(s)
+                e = s['expect']
+                want = e['parse'] if e['parse'] != 'ok' else e['load'] if e['load'] != 'ok' else e.get('relocate', 'ok')
+                r, slot, rule, err = self.host.load(data)
+                if want == 'ok':
+                    self.assertEqual((r, rule), (0, 'ok'), err.module)
+                    self.assertEqual(self.host.call('h_release', slot), 0)
+                else:
+                    self.assertNotEqual(r, 0)
+                    self.assertEqual(rule, want)
+                seen.add(want)
+                self.assertBaseline()
+        self.assertGreater(len(seen), 40)
+
+    def test_relocation_binding_against_hand_computed_bytes(self):
+        r, slot, rule, err = self.host.load(fixtures.synthetic(spec(APP)))
+        self.assertEqual((r, rule), (0, 'ok'))
+        stub_sel = self.host.counts()[6]
+        s1, h1, st1, b1 = self.host.segment(slot, 1)
+        s2, h2, st2, b2 = self.host.segment(slot, 2)
+        # Builtin stubs bound in relocation order: KERNEL.91 is stub 1, USER.MessageBox stub 2.
+        self.assertEqual(self.host.stub('KERNEL', 91), (stub_sel << 16) | 4)
+        self.assertEqual(self.host.stub('USER', 1), (stub_sel << 16) | 8)
+        self.assertEqual(b1[0:4], far(stub_sel, 4))
+        self.assertEqual(b1[4:6], b'\x08\x00')                 # __AHINCR equate
+        self.assertEqual(b1[8:12], far(stub_sel, 8))
+        self.assertEqual(b1[12:14], struct.pack('<H', s2))     # DGROUP selector
+        self.assertEqual(b1[16:20], far(s1, 0x20))
+        self.assertEqual(b1[20:64], b'\x90' * 44)
+        self.assertEqual(b2[0x20:0x22], struct.pack('<H', s2))
+        # Code: execute/read; DGROUP: writable data of DGROUP + heap + stack bytes.
+        self.assertEqual((self.host.descriptor(s1)[1] >> 8) & 0xf, 0xb)
+        self.assertEqual((self.host.descriptor(s2)[1] >> 8) & 0xf, 0x3)
+        self.assertEqual(len(b2), 0x340)                       # 40h + 100h heap + 200h stack, 32-byte granule
+        self.assertEqual(b2[:16], bytes.fromhex('00000500000000000000000000000000'))  # INSTANCEDATA as linked
+        self.assertEqual(st1, 1)
+        mod = self.host.module(slot)
+        self.assertEqual(h2, mod['instance'])
+        self.assertEqual((h1, h2), (s1 - 1, s2 - 1))           # movable segments: handle = selector - 1
+        # Module database: the NE header copied at hModule:0.
+        db = self.host.block(mod['handle'])
+        self.assertEqual(db[:2], b'NE')
+        # Program entry registers (P4 table).
+        regs = Regs()
+        self.assertEqual(self.host.call('h_regs', slot, 1, mod['instance'], 0, 0x1ff, C.byref(regs)), 0)
+        self.assertEqual((regs.eax, regs.ebx, regs.ecx, regs.edx, regs.esi, regs.edi, regs.ebp),
+                         (0, 0x200, 0x100, 0, 0, mod['instance'], 0))
+        self.assertEqual((regs.cs, regs.ip, regs.ds, regs.es, regs.ss, regs.esp), (s1, 0x30, s2, 0x1ff, s2, 0x240))
+        self.assertEqual(self.host.call('h_regs', slot, 3, mod['instance'], 0, 0, C.byref(regs)), 127)  # no WEP
+        self.assertEqual(self.host.call('h_release', slot), 0)
+        self.assertBaseline()
+
+    def test_dll_dependency_use_counts_and_constant_entries(self):
+        self.host.add('CIUKIDLL', fixtures.synthetic(spec(DLL)))
+        user = fixtures.synthetic(spec(USES_DLL))
+        r, slot, rule, err = self.host.load(user)
+        self.assertEqual((r, rule), (0, 'ok'))
+        dll = U32()
+        self.assertEqual(self.host.call('h_find', b'ciukidll', C.byref(dll)), 0)
+        d1, _, _, _ = self.host.segment(dll.value, 1)
+        d2, _, _, _ = self.host.segment(dll.value, 2)
+        _, _, _, b1 = self.host.segment(slot, 1)
+        self.assertEqual(b1[0:4], far(d1, 0x10))               # ordinal 2, movable entry
+        self.assertEqual(b1[4:8], far(d1, 0x10))               # by name, any case
+        self.assertEqual(b1[8:10], b'\x34\x12')                # constant entry: the value
+        self.assertEqual(self.host.module(dll.value)['usage'], 1)
+        r2, slot2, _, _ = self.host.load(user)
+        self.assertEqual((r2, slot2), (0, slot))
+        self.assertEqual(self.host.module(slot)['usage'], 2)
+        self.assertEqual(self.host.module(dll.value)['usage'], 1)
+        # Library entry registers and WEP (P4 table).
+        regs, mod = Regs(), self.host.module(dll.value)
+        self.assertEqual(self.host.call('h_regs', dll.value, 2, mod['instance'], 0, 0, C.byref(regs)), 0)
+        self.assertEqual((regs.cs, regs.ip, regs.ecx, regs.edi, regs.ds, regs.es, regs.esi), (d1, 0, 0x40, mod['instance'], d2, 0, 0))
+        self.assertEqual(self.host.call('h_regs', dll.value, 3, mod['instance'], 0, 0, C.byref(regs)), 0)
+        self.assertEqual((regs.cs, regs.ip), (d1, 8))
+        # The single-data entry's prolog would be patched; this DLL's bytes are NOPs, so unchanged.
+        f = U32()
+        self.assertEqual(self.host.call('h_proc', dll.value, b'#3', C.byref(f)), 0)
+        self.assertEqual(f.value, 0xffff1234)
+        self.assertEqual(self.host.call('h_proc', dll.value, b'BARK', C.byref(f)), 0)
+        self.assertEqual(f.value, (d1 << 16) | 0x10)
+        self.assertEqual(self.host.call('h_proc', dll.value, b'Missing', C.byref(f)), 127)
+        self.assertEqual(self.host.call('h_release', slot), 1)
+        self.assertEqual(self.host.call('h_release', slot), 0)
+        self.assertNotEqual(self.host.call('h_find', b'CIUKIDLL', C.byref(dll)), 0)
+        self.assertBaseline()
+
+    def test_missing_imports_roll_back(self):
+        model = dict(USES_DLL, modules=['NOPE'])
+        r, _, rule, err = self.host.load(fixtures.synthetic(spec(model)))
+        self.assertEqual((r, err.module, err.module_index), (126, b'NOPE', 1))
+        self.assertBaseline()
+        # The DLL loaded by this transaction is released with it.
+        self.host.add('CIUKIDLL', fixtures.synthetic(spec(DLL)))
+        bad = dict(USES_DLL, segments=[dict(USES_DLL['segments'][0], relocs=[
+            {'type': 3, 'flags': 1, 'source': 0, 'target1': 1, 'target2': 9}]), USES_DLL['segments'][1]])
+        r, _, rule, err = self.host.load(fixtures.synthetic(spec(bad)))
+        self.assertEqual((r, rule, err.module, err.ordinal), (127, 'import-unresolved', b'CIUKIDLL', 9))
+        dll = U32()
+        self.assertNotEqual(self.host.call('h_find', b'CIUKIDLL', C.byref(dll)), 0)
+        self.assertBaseline()
+        # A builtin ordinal outside the table.
+        bad = dict(APP, segments=[dict(APP['segments'][0], relocs=[
+            {'type': 3, 'flags': 1, 'source': 0, 'target1': 1, 'target2': 999}]), APP['segments'][1]])
+        r, _, rule, err = self.host.load(fixtures.synthetic(spec(bad)))
+        self.assertEqual((r, rule, err.module, err.ordinal), (127, 'import-unresolved', b'KERNEL', 999))
+        self.assertBaseline()
+        # A refused builtin binds to a stub (named refusal at call time).
+        ok = dict(APP, segments=[dict(APP['segments'][0], relocs=[
+            {'type': 3, 'flags': 1, 'source': 0, 'target1': 1, 'target2': 500}]), APP['segments'][1]])
+        r, slot, rule, _ = self.host.load(fixtures.synthetic(spec(ok)))
+        self.assertEqual(r, 0)
+        self.assertGreater(self.host.stub('KERNEL', 500), 0)
+        self.host.call('h_release', slot)
+        # Exhaustion at the selector manager: a host with a tiny LDT refuses with nothing left.
+        small = Host(self.lib, 18)
+        try:
+            base = small.baseline()
+            r, _, _, _ = small.load(fixtures.synthetic(spec(APP)))
+            self.assertEqual(r, 8)
+            self.assertEqual(small.baseline(), base)
+        finally:
+            small.close()
+
+    def test_cyclic_dll_imports(self):
+        a = {'header': {'flags': 0x8001, 'autodata': 2, 'heap': 0, 'stack': 0, 'cs': 0, 'ip': 0, 'ss': 0, 'sp': 0},
+             'modules': ['DLLB'], 'resident': [['DLLA', 0], ['A1', 1]],
+             'entries': [{'kind': 'fixed', 'segment': 1, 'offset': 4, 'flags': 1}],
+             'segments': [{'flags': 0x0050, 'hex': code(16), 'allocation': 16, 'relocs': [
+                 {'type': 3, 'flags': 1, 'source': 8, 'target1': 1, 'target2': 1}]},
+                 {'flags': 0x0041, 'hex': '00' * 16, 'allocation': 16}]}
+        b = dict(a, modules=['DLLA'], resident=[['DLLB', 0], ['B1', 1]],
+                 entries=[{'kind': 'fixed', 'segment': 1, 'offset': 6, 'flags': 1}])
+        self.host.add('DLLB', fixtures.synthetic(spec(b)))
+        r, slot, rule, _ = self.host.load(fixtures.synthetic(spec(a)))
+        self.assertEqual((r, rule), (0, 'ok'))
+        sb = U32()
+        self.assertEqual(self.host.call('h_find', b'DLLB', C.byref(sb)), 0)
+        a1, _, _, ab = self.host.segment(slot, 1)
+        b1, _, _, bb = self.host.segment(sb.value, 1)
+        self.assertEqual(ab[8:12], far(b1, 6))
+        self.assertEqual(bb[8:12], far(a1, 4))
+        self.assertEqual(self.host.call('h_release', slot), 0)
+        self.assertNotEqual(self.host.call('h_find', b'DLLB', C.byref(sb)), 0)
+        self.assertBaseline()
+
+    def test_prolog_patterns_by_flags_and_data_model(self):
+        forms = [b'\x1e\x58\x90', b'\x8c\xd8\x90', b'\x55\x8b\xec']
+        for model in (1, 2):
+            with self.subTest(data_model=model):
+                r, slot, rule, _ = self.host.load(fixtures.synthetic(spec(prolog_module(model))))
+                self.assertEqual((r, rule), (0, 'ok'))
+                _, _, _, b = self.host.segment(slot, 1)
+                dgroup = self.host.segment(slot, 2)[0]
+                i = 0
+                for form in forms:
+                    for flags in (0, 1, 2, 3):
+                        got = b[i * 8:i * 8 + 3]
+                        if form[2] != 0x90:
+                            want = form                                     # other prologs untouched
+                        elif flags & 2:
+                            want = b'\xb8' + struct.pack('<H', dgroup)      # mov ax, DGROUP
+                        elif model == 2 and flags & 1:
+                            want = b'\x90\x90\x90'                          # keep the thunk's AX
+                        else:
+                            want = form
+                        self.assertEqual(got, want, (form, flags))
+                        i += 1
+                self.host.call('h_release', slot)
+        self.assertBaseline()
+
+    def test_instances_discard_and_reload(self):
+        app = dict(APP, segments=[dict(APP['segments'][0], flags=0x1050), APP['segments'][1]])  # discardable code
+        r, slot, rule, _ = self.host.load(fixtures.synthetic(spec(app)))
+        self.assertEqual((r, rule), (0, 'ok'))
+        s1, h1, _, before = self.host.segment(slot, 1)
+        s2 = self.host.segment(slot, 2)[0]
+        # A second instance of a MULTIPLEDATA program: its own DGROUP, relocated to itself.
+        inst = U16()
+        self.assertEqual(self.host.call('h_new_instance', slot, C.byref(inst)), 0)
+        self.assertNotEqual(inst.value, self.host.module(slot)['instance'])
+        data = self.host.block(inst.value)
+        self.assertEqual(data[0x20:0x22], struct.pack('<H', inst.value | 1))
+        self.assertEqual(self.host.segment(slot, 2)[3][0x20:0x22], struct.pack('<H', s2))
+        self.assertEqual(self.host.call('h_free_instance', slot, inst.value), 0)
+        self.assertEqual(self.host.call('h_free_instance', slot, self.host.module(slot)['instance']), 6)
+        # Discard and reload: same handle and selector, identical relocated bytes.
+        self.assertEqual(self.host.call('h_discard', slot, 2), 50)       # data is never discarded
+        self.assertEqual(self.host.call('h_discard', slot, 1), 0)
+        self.assertFalse(present(self.host.descriptor(s1)))
+        self.assertEqual(self.host.segment(slot, 1)[2], 2)
+        self.assertEqual(self.host.call('h_reload', slot, 1), 0)
+        s1b, h1b, st, after = self.host.segment(slot, 1)
+        self.assertEqual((s1b, h1b, st), (s1, h1, 1))
+        self.assertTrue(present(self.host.descriptor(s1)))
+        self.assertEqual(after, before)
+        self.host.call('h_release', slot)
+        self.assertBaseline()
+
+    def test_resources(self):
+        model = dict(APP, resources=[{'type': 2, 'name': 1, 'hex': '424d0102030405', 'flags': 0x1030},
+                                     {'type': 'CUSTOM', 'name': 'LOGO', 'hex': '4369756b69', 'flags': 0x0030}])
+        r, slot, rule, _ = self.host.load(fixtures.synthetic(spec(model)))
+        self.assertEqual((r, rule), (0, 'ok'))
+        h = U16()
+        self.assertEqual(self.host.call('h_res_find', slot, 2, None, 1, None, C.byref(h)), 0)
+        self.assertEqual(h.value, 1)
+        self.assertEqual(self.host.call('h_res_find', slot, 0, b'#2', 0, b'#1', C.byref(h)), 0)
+        self.assertEqual(self.host.call('h_res_find', slot, 0, b'custom', 0, b'Logo', C.byref(h)), 0)
+        self.assertEqual(h.value, 2)
+        self.assertEqual(self.host.call('h_res_find', slot, 0, b'CUSTOM', 0, b'NONE', C.byref(h)), 1814)
+        self.assertEqual(self.host.call('h_res_find', slot, 3, None, 1, None, C.byref(h)), 1814)
+        self.assertEqual(self.host.call('h_res_size', slot, 2), 5)       # resource shift 0: byte units
+        g, g2, farp = U16(), U16(), U32()
+        self.assertEqual(self.host.call('h_res_load', slot, 1, C.byref(g)), 0)
+        self.assertEqual(self.host.call('h_res_load', slot, 1, C.byref(g2)), 0)
+        self.assertEqual(g.value, g2.value)                               # one block, a use count
+        self.assertEqual(self.host.block(g.value)[:7], bytes.fromhex('424d0102030405'))
+        self.assertEqual(self.host.lib.h_global_flags(self.host.h, g.value) & 0x0100, 0x0100)  # discardable
+        self.assertEqual(self.host.call('h_global_discard', g.value), 0)
+        self.assertEqual(self.host.call('h_res_lock', slot, g.value, C.byref(farp)), 0)        # reloads
+        self.assertEqual(farp.value, (g.value + 1) << 16)
+        self.assertEqual(self.host.block(g.value)[:7], bytes.fromhex('424d0102030405'))
+        self.assertEqual(self.host.call('h_res_free', slot, g.value), 0)
+        self.assertIsNotNone(self.host.block(g.value))
+        self.assertEqual(self.host.call('h_res_free', slot, g.value), 0)
+        self.assertIsNone(self.host.block(g.value))
+        self.assertEqual(self.host.call('h_res_free', slot, g.value), 6)
+        self.host.call('h_release', slot)
+        self.assertBaseline()
+
+    def test_self_loading_module(self):
+        seg1 = bytearray(64)
+        seg1[0:2] = b'A0'
+        model = {'header': {'flags': 0x0802, 'autodata': 3, 'heap': 0x10, 'stack': 0x100, 'cs': 2, 'ip': 0,
+                            'ss': 3, 'sp': 0},
+                 'resident': [['SELFLD', 0]],
+                 'entries': [{'kind': 'fixed', 'segment': 2, 'offset': 0, 'flags': 1}],
+                 'segments': [{'flags': 0x0050, 'hex': seg1.hex(), 'allocation': 64, 'relocs': [
+                                 {'type': 3, 'flags': 0, 'source': 4, 'target1': 1, 'target2': 0x30},
+                                 {'type': 3, 'flags': 0, 'source': 8, 'target1': 1, 'target2': 0x38}]},
+                              {'flags': 0x0050, 'hex': '1e5890' + '90' * 13, 'allocation': 16},
+                              {'flags': 0x0041, 'hex': '00' * 16, 'allocation': 16}]}
+        data = fixtures.synthetic(spec(model))
+        r, _, rule, _ = self.host.load(data)
+        self.assertEqual(rule, 'self-loading-unsupported')
+        self.assertBaseline()
+        r, slot, rule, _ = self.host.load(data, 1)
+        self.assertEqual((r, rule), (0, 'ok'))
+        self.assertEqual(self.host.module(slot)['state'], 3)
+        s1, _, _, b1 = self.host.segment(slot, 1)
+        stub_sel = self.host.counts()[6]
+        self.assertEqual(b1[0x10:0x14], far(stub_sel, self.host.stub('KERNEL', 668) & 0xffff))
+        self.assertEqual(b1[0x14:0x18], far(stub_sel, self.host.stub('KERNEL', 667) & 0xffff))
+        self.assertEqual(b1[0x24:0x28], far(stub_sel, self.host.stub('KERNEL', 403) & 0xffff))
+        out = (U32 * 3)()
+        self.assertEqual(self.host.call('h_selfload', slot, out), 0)
+        self.assertEqual((out[0], out[1]), ((s1 << 16) | 0x30, (s1 << 16) | 0x38))
+        s2, h2, st2, b2 = self.host.segment(slot, 2)
+        self.assertEqual((st2, b2[:3]), (0, b'\x00\x00\x00'))           # not loaded by the kernel
+        self.assertEqual(self.host.call('h_selfload_accept', slot, 2, self.host.segment(slot, 3)[1]), 5)
+        self.assertEqual(self.host.call('h_selfload_accept', slot, 2, h2), 0)
+        self.assertEqual(self.host.call('h_selfload_accept', slot, 3, self.host.segment(slot, 3)[1]), 0)
+        self.assertEqual(self.host.module(slot)['state'], 2)
+        self.host.call('h_release', slot)
+        self.assertBaseline()
+
+
+if __name__ == '__main__':
+    unittest.main()

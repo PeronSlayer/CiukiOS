@@ -1,0 +1,877 @@
+/* P1/P4 RUN dispatcher. No guest instruction executes in the flat host.
+ * The real backend enters protected mode through W32_WIN16; host fixtures
+ * supply an instruction/event oracle through the same interface.
+ * SPDX-License-Identifier: MIT */
+#include "host.h"
+static uint32_t kernel(struct w16_host *,unsigned,const struct w16_export *);
+static uint32_t winmem(struct w16_host *,unsigned,const struct w16_export *);
+#define K(o,n,c,b,r) {"KERNEL",n,o,W16_EXPORT_STUB,c,b,r,0,0,(void *)kernel}
+#define M(n,b) {"WINMEM32",n,0,W16_EXPORT_STUB,W16_CC_PASCAL,b,W16_RET_WORD,0,0,(void *)winmem}
+const struct w16_export w16_host_kernel_exports[]={
+    K(4,"LocalInit",W16_CC_PASCAL,6,W16_RET_WORD),
+    K(29,"Yield",W16_CC_PASCAL,0,W16_RET_WORD),
+    K(30,"WaitEvent",W16_CC_PASCAL,2,W16_RET_WORD),
+    K(31,"PostEvent",W16_CC_PASCAL,2,W16_RET_WORD),
+    K(33,"LockCurrentTask",W16_CC_PASCAL,2,W16_RET_WORD),
+    K(45,"LoadModule",W16_CC_PASCAL,8,W16_RET_WORD),
+    K(47,"GetModuleHandle",W16_CC_PASCAL,4,W16_RET_WORD),
+    K(50,"GetProcAddress",W16_CC_PASCAL,6,W16_RET_LONG),
+    K(51,"MakeProcInstance",W16_CC_PASCAL,6,W16_RET_LONG),
+    K(52,"FreeProcInstance",W16_CC_PASCAL,4,W16_RET_VOID),
+    K(55,"Catch",W16_CC_REGISTER,0,W16_RET_WORD),
+    K(56,"Throw",W16_CC_REGISTER,0,W16_RET_WORD),
+    K(74,"OpenFile",W16_CC_PASCAL,10,W16_RET_WORD),
+    K(81,"_lclose",W16_CC_PASCAL,2,W16_RET_WORD),
+    K(82,"_lread",W16_CC_PASCAL,8,W16_RET_WORD),
+    K(83,"_lcreat",W16_CC_PASCAL,6,W16_RET_WORD),
+    K(84,"_llseek",W16_CC_PASCAL,8,W16_RET_LONG),
+    K(85,"_lopen",W16_CC_PASCAL,6,W16_RET_WORD),
+    K(86,"_lwrite",W16_CC_PASCAL,8,W16_RET_WORD),
+    K(91,"InitTask",W16_CC_REGISTER,0,W16_RET_WORD),
+    K(95,"LoadLibrary",W16_CC_PASCAL,4,W16_RET_WORD),
+    K(96,"FreeLibrary",W16_CC_PASCAL,2,W16_RET_VOID),
+    K(102,"DOS3Call",W16_CC_REGISTER,0,W16_RET_WORD),
+    K(117,"OldYield",W16_CC_PASCAL,0,W16_RET_WORD),
+    K(122,"IsTaskLocked",W16_CC_PASCAL,0,W16_RET_WORD),
+    K(150,"DirectedYield",W16_CC_PASCAL,2,W16_RET_WORD),
+    K(166,"WinExec",W16_CC_PASCAL,6,W16_RET_WORD),
+    K(199,"SetHandleCount",W16_CC_PASCAL,2,W16_RET_WORD),
+    {"USER","InitApp",5,W16_EXPORT_STUB,W16_CC_PASCAL,2,W16_RET_WORD,0,0,(void *)kernel},
+    {"USER","UserYield",332,W16_EXPORT_STUB,W16_CC_PASCAL,0,W16_RET_VOID,0,0,(void *)kernel},
+    {"LZEXPAND","LZCopy",1,W16_EXPORT_STUB,W16_CC_PASCAL,4,W16_RET_LONG,0,0,(void *)kernel},
+    {"LZEXPAND","LZOpenFile",2,W16_EXPORT_STUB,W16_CC_PASCAL,10,W16_RET_WORD,0,0,(void *)kernel},
+    {"LZEXPAND","LZInit",3,W16_EXPORT_STUB,W16_CC_PASCAL,2,W16_RET_WORD,0,0,(void *)kernel},
+    {"LZEXPAND","LZSeek",4,W16_EXPORT_STUB,W16_CC_PASCAL,8,W16_RET_LONG,0,0,(void *)kernel},
+    {"LZEXPAND","LZRead",5,W16_EXPORT_STUB,W16_CC_PASCAL,8,W16_RET_WORD,0,0,(void *)kernel},
+    {"LZEXPAND","LZClose",6,W16_EXPORT_STUB,W16_CC_PASCAL,2,W16_RET_WORD,0,0,(void *)kernel},
+    {"LZEXPAND","LZStart",7,W16_EXPORT_STUB,W16_CC_PASCAL,0,W16_RET_WORD,0,0,(void *)kernel},
+    {"LZEXPAND","CopyLZFile",8,W16_EXPORT_STUB,W16_CC_PASCAL,4,W16_RET_LONG,0,0,(void *)kernel},
+    {"LZEXPAND","LZDone",9,W16_EXPORT_STUB,W16_CC_PASCAL,0,W16_RET_WORD,0,0,(void *)kernel},
+    {"LZEXPAND","GetExpandedName",10,W16_EXPORT_STUB,W16_CC_PASCAL,8,W16_RET_WORD,0,0,(void *)kernel},
+    M("GetWinMem32Version",0),M("Global32Alloc",14),M("Global32Realloc",8),M("Global32Free",4),
+    M("Global16PointerAlloc",16),M("Global16PointerFree",8),M("Global32CodeAlias",8),M("Global32CodeAliasFree",6)
+};
+const uint32_t w16_host_kernel_count=sizeof(w16_host_kernel_exports)/sizeof(w16_host_kernel_exports[0]);
+static void view(struct w16_task *t,const struct ciuki_w32_win16_args *f) {
+    t->regs=(struct w16_regs){f->eax,f->ebx,f->ecx,f->edx,f->esi,f->edi,f->ebp,f->esp,
+        f->cs,f->ss,f->ds,f->es,f->fs,f->gs,(uint16_t)f->eip,(uint16_t)f->eflags};
+    t->stack_ss=f->ss;t->stack_sp=(uint16_t)f->esp;
+}
+static void full(struct ciuki_w32_win16_args *f,const struct w16_regs *r) {
+    w16_zero(f,sizeof(*f));f->eax=r->eax;f->ebx=r->ebx;f->ecx=r->ecx;f->edx=r->edx;
+    f->esi=r->esi;f->edi=r->edi;f->ebp=r->ebp;f->esp=r->esp;f->eip=r->ip;f->eflags=r->flags;
+    f->cs=r->cs;f->ss=r->ss;f->ds=r->ds;f->es=r->es;f->fs=r->fs;f->gs=r->gs;
+}
+static bool lookup(void *p,uint16_t sel,uint32_t *lo,uint32_t *hi) {
+    return w16_sel_descriptor(p,sel,lo,hi)==0;
+}
+static uint32_t fail(struct w16_host *h,unsigned i,const char *name,uint32_t error) {
+    h->failure=name;__atomic_store_n(&h->dying,1,__ATOMIC_RELEASE);
+    w16ui_shutdown(&h->ui);
+    if(h->ops.fault)h->ops.fault(h->cookie,&h->state[i].frame,name);
+    __atomic_add_fetch(&h->epoch,1,__ATOMIC_RELEASE);h->ops.wake(h->cookie,&h->epoch);
+    return error;
+}
+static uint32_t stack_offset(struct w16_host *h,const struct ciuki_w32_win16_args *f) {
+    uint32_t lo,hi;
+    if(w16_sel_descriptor(&h->selectors,f->ss,&lo,&hi))return f->esp;
+    return w16_desc_big(hi)?f->esp:(uint16_t)f->esp;
+}
+static void set_sp(struct w16_host *h,struct ciuki_w32_win16_args *f,uint32_t sp) {
+    uint32_t lo,hi;
+    if(!w16_sel_descriptor(&h->selectors,f->ss,&lo,&hi) && !w16_desc_big(hi))
+        f->esp=(f->esp&0xffff0000u)|(sp&0xffffu);
+    else f->esp=sp;
+}
+static int escapes_current(struct w16_host *h,unsigned i) {
+    struct w16_task *t=&h->tasks[i];struct w16_host_state *s=&h->state[i];
+    if(!t->depth)return 0;
+    unsigned depth=t->depth-1;
+    return s->frame.ss!=s->boundary[depth].ss || stack_offset(h,&s->frame)>s->boundary[depth].sp;
+}
+/* A callback's saved flat frame remains a selector owner until unwind. */
+static void unpin_frame(struct w16_host *h,uint16_t pins[6]) {
+    for(unsigned n=0;n<6;n++)if(pins[n]){w16_sel_unpin(&h->selectors,pins[n]);pins[n]=0;}
+}
+static uint32_t pin_frame(struct w16_host *h,const struct ciuki_w32_win16_args *f,uint16_t pins[6]) {
+    uint16_t sels[6]={f->cs,f->ss,f->ds,f->es,f->fs,f->gs};
+    w16_zero(pins,12);
+    for(unsigned n=0;n<6;n++)if(sels[n]) {
+        uint32_t e=w16_sel_pin(&h->selectors,sels[n]);
+        if(e){unpin_frame(h,pins);return e;}pins[n]=sels[n];
+    }
+    return 0;
+}
+static uint32_t memory(struct w16_host *h,uint16_t sel,uint32_t off,void *p,uint32_t bytes,int write) {
+    uint32_t linear,e=w16_linear32(&h->selectors,(struct w16_address32){off,sel,0},bytes,write!=0,&linear);
+    if(e)return e;
+    if(!h->ops.probe(h->cookie,linear,bytes,write))return 487;
+    uint8_t *at=h->memory->pointer(h->memory_cookie,linear,bytes);
+    if(!at)return 487;
+    if(write)w16_copy(at,p,bytes);else w16_copy(p,at,bytes);
+    return 0;
+}
+static uint32_t push(struct w16_host *h,struct ciuki_w32_win16_args *f,uint32_t value,unsigned bytes) {
+    uint32_t sp=stack_offset(h,f);
+    if(sp<bytes)return 487;
+    uint32_t e=memory(h,f->ss,sp-bytes,&value,bytes,1);
+    if(!e)set_sp(h,f,sp-bytes);
+    return e;
+}
+static uint32_t return16(struct w16_host *h,struct ciuki_w32_win16_args *f,unsigned arguments) {
+    uint16_t ret[2];uint32_t sp=stack_offset(h,f),e=memory(h,f->ss,sp,ret,4,0);
+    if(e)return e;
+    uint32_t end=sp+4+arguments;
+    if(end<sp || !w16_frame_stack_ok(f->ss,end,lookup,&h->selectors) ||
+        !w16_frame_code_ok(ret[1],ret[0],lookup,&h->selectors))return 487;
+    f->cs=ret[1];f->eip=ret[0];set_sp(h,f,end);return 0;
+}
+static uint32_t args(struct w16_host *h,const struct ciuki_w32_win16_args *f,unsigned offset,void *p,unsigned bytes) {
+    uint32_t sp=stack_offset(h,f);if(sp>UINT32_MAX-4-offset)return 487;
+    return memory(h,f->ss,sp+4+offset,p,bytes,0);
+}
+static uint32_t drive(struct w16_host *,unsigned,int);
+static int same_text(const char *a,const char *b) {
+    while(*a && *a==*b){a++;b++;}return !*a && !*b;
+}
+static int builtin_name(struct w16_host *h,const char *path) {
+    const char *base=path;for(const char *p=path;*p;p++)if(*p=='/' || *p=='\\')base=p+1;
+    char name[W16_MODULE_NAME];unsigned length=0;
+    while(base[length] && base[length]!='.' && length+1<sizeof(name)){name[length]=(char)w16_upper(base[length]);length++;}
+    if(base[length] && base[length]!='.')return -1;
+    name[length]=0;
+    if(!w16_upper(name[0]))return -1;
+    if(same_text(name,"KRNL386") || same_text(name,"KRNL286"))w16_copy(name,"KERNEL",7);
+    for(unsigned b=0;b<h->builtin_count;b++)if(same_text(name,h->builtins[b].name))return (int)b;
+    return -1;
+}
+static uint32_t module_call(struct w16_host *h,unsigned i,unsigned slot,int wep,unsigned reason) {
+    struct w16_module *m=&h->loader.modules[slot];
+    if(!m->library || !m->image->cs)return 0;
+    struct w16_regs regs;uint32_t error=w16_entry_regs(&h->loader,slot,wep?W16_ENTRY_WEP:W16_ENTRY_LIBRARY,
+        m->dgroup?m->instance[0]:m->handle,0,h->tasks[i].psp,&regs);
+    if(wep && error==127)return 0;
+    if(error)return error;
+    struct w16_host_state *s=&h->state[i];struct ciuki_w32_win16_args saved=s->frame;
+    uint16_t pins[6];if((error=pin_frame(h,&saved,pins)))return error;
+    s->escaped=0;full(&s->frame,&regs);s->frame.ss=saved.ss;s->frame.esp=saved.esp;
+    if(wep)error=push(h,&s->frame,reason,2);
+    unsigned depth=h->tasks[i].depth++;
+    if(depth==W16_CALLBACK_DEPTH){h->tasks[i].depth--;s->frame=saved;unpin_frame(h,pins);return 8;}
+    s->boundary[depth].ss=saved.ss;s->boundary[depth].sp=stack_offset(h,&saved);
+    if(!error)error=push(h,&s->frame,h->stubs.selector,2);
+    if(!error)error=push(h,&s->frame,0,2);
+    if(!error)error=drive(h,i,1);
+    if(!wep && !(s->frame.eax&65535) && !error)error=11;
+    h->tasks[i].depth--;if(!s->escaped)s->frame=saved;view(&h->tasks[i],&s->frame);unpin_frame(h,pins);
+    return error;
+}
+static uint32_t initialize_module(struct w16_host *h,unsigned task,unsigned slot) {
+    if(h->initialized[slot])return 0;h->initialized[slot]=1;
+    struct w16_module *m=&h->loader.modules[slot];
+    for(unsigned j=0;j<m->image->module_count;j++)if(m->bindings[j] && !(m->bindings[j]&0x8000)) {
+        unsigned dep=(m->bindings[j]&0x3fff)-1;
+        if(dep>=W16_MODULES_MAX)return 11;
+        uint32_t error=initialize_module(h,task,dep);if(error){h->initialized[slot]=0;return error;}
+    }
+    uint32_t error=module_call(h,task,slot,0,0);h->initialized[slot]=error?0:2;
+    if(!error && m->library) {
+        for(unsigned n=0;n<h->init_count;n++)if(h->init_order[n]==slot) {
+            for(unsigned j=n+1;j<h->init_count;j++)h->init_order[j-1]=h->init_order[j];h->init_count--;break;
+        }
+        h->init_order[h->init_count++]=(uint16_t)slot;
+    }return error;
+}
+static void retire_callbacks(struct w16_host *h,uint16_t owner,const struct w16_module *module) {
+    for(unsigned i=0;i<W16UI_CALLBACKS;i++) {
+        struct w16ui_callback *callback=&h->ui.callbacks[i];if(!callback->used)continue;
+        int retiring=owner && callback->owner==owner;
+        if(module)for(unsigned j=0;j<module->image->segment_count;j++)
+            if((callback->farproc>>16)==module->seg_selector[j])retiring=1;
+        if(!retiring)continue;
+        if(callback->used==1)h->ui.ops.revoke(h->ui.opaque,callback->native);
+        else h->ui.ops.free_stub16(h->ui.opaque,callback->farproc);
+        callback->used=0;
+    }
+}
+/* Keep every zero-use dependency on the same lifecycle path as its caller.
+ * Clear strong edges as they are consumed, so the portable loader's final
+ * release cannot bypass WEP or decrement a dependency for a second time. */
+uint32_t w16_host_release_module(struct w16_host *h,unsigned task,unsigned slot) {
+    if(slot>=W16_MODULES_MAX)return 6;
+    struct w16_module *m=&h->loader.modules[slot];
+    if(!m->state || !m->usage || h->initialized[slot]==3)return 0;
+    if(m->usage>1){w16_ldr_release(&h->loader,slot);return 0;}
+    uint8_t initialized=h->initialized[slot];h->initialized[slot]=3;
+    uint32_t error=initialized==2?module_call(h,task,slot,1,W16_WEP_FREE_DLL):0;
+    if(error){h->initialized[slot]=initialized;return error;}
+    /* A WEP may acquire a fresh reference. The current release then only
+     * drops its own reference and leaves the module initialized. */
+    if(m->usage>1){h->initialized[slot]=initialized;w16_ldr_release(&h->loader,slot);return 0;}
+    retire_callbacks(h,0,m);
+    for(unsigned j=0;j<m->image->module_count;j++) {
+        uint16_t binding=m->bindings[j];
+        if(!binding || (binding&0xc000u))continue; /* builtin or weak cycle */
+        unsigned dependency=(binding&0x3fffu)-1;
+        if(dependency==slot)continue;
+        m->bindings[j]=0;
+        if((error=w16_host_release_module(h,task,dependency)))return error;
+    }
+    if(h->library_local[slot]) {
+        if(h->binding.local==h->library_local[slot])h->binding.local=0;
+        h->memory->meta_free(h->memory_cookie,h->library_local[slot]);h->library_local[slot]=0;
+    }
+    for(unsigned n=0;n<h->init_count;n++)if(h->init_order[n]==slot) {
+        for(unsigned j=n+1;j<h->init_count;j++)h->init_order[j-1]=h->init_order[j];h->init_count--;break;
+    }
+    h->initialized[slot]=0;w16_ldr_release(&h->loader,slot);return 0;
+}
+static struct w16_local_heap *local_for(struct w16_host *h,unsigned i,uint16_t ds) {
+    if(ds==h->state[i].local.selector || ds==h->tasks[i].dgroup)return &h->state[i].local;
+    for(unsigned j=0;j<W16_MODULES_MAX;j++) {
+        struct w16_module *m=&h->loader.modules[j];
+        if(!m->state || !m->dgroup || m->seg_selector[m->dgroup-1]!=ds)continue;
+        if(!h->library_local[j]) {
+            struct w16_local_heap *heap=h->memory->meta_alloc(h->memory_cookie,sizeof(*heap));if(!heap)return 0;
+            uint32_t bytes;uint8_t *segment=w16_global_pointer(&h->globals,m->instance[0],&bytes);
+            if(!segment || w16_local_init(heap,segment,bytes,ds,0,m->image->heap)) {
+                h->memory->meta_free(h->memory_cookie,heap);return 0;
+            }
+            h->library_local[j]=heap;
+        }
+        return h->library_local[j];
+    }
+    return 0;
+}
+static uint32_t initialize(struct w16_host *h,unsigned i) {
+    struct w16_host_state *s=&h->state[i];struct w16_task *t=&h->tasks[i];
+    struct w16_module *m=&h->loader.modules[s->slot];
+    uint32_t bytes;uint8_t *segment=w16_global_pointer(&h->globals,t->instance,&bytes);
+    if(!segment)return 487;
+    uint32_t top=stack_offset(h,&s->frame),stack=m->image->stack;
+    if(top<stack || top>65535u)return 87;
+    w16_put16(segment+10,(uint16_t)(top-stack));w16_put16(segment+12,(uint16_t)top);w16_put16(segment+14,(uint16_t)top);
+    if(m->image->heap) {
+        uint32_t e=w16_local_init(&s->local,segment,bytes,t->dgroup,0,m->image->heap);
+        if(e)return e;
+    }
+    uint32_t n;uint8_t *psp=w16_global_pointer(&h->globals,s->psp_block,&n);unsigned tail=0x81;
+    psp[0x81u+psp[0x80]]=0; /* Win16 CRTs consume a NUL-terminated command tail. */
+    while(tail<0x81u+psp[0x80] && (psp[tail]==' ' || psp[tail]=='\t'))tail++;
+    s->frame.eax=1;s->frame.ebx=psp[0x80]?tail:0x80;s->frame.ecx=top-stack;s->frame.edx=t->show;s->frame.es=t->psp;
+    uint32_t error=initialize_module(h,i,s->slot);
+    if(error)return error;
+    return push(h,&s->frame,0,2);
+}
+static uint32_t guest_string(struct w16_host *h,uint32_t p,char *out,unsigned capacity) {
+    unsigned available=65536u-(p&65535);if(available>capacity)available=capacity;
+    for(unsigned j=0;j<available;j++) {
+        uint32_t error=memory(h,(uint16_t)(p>>16),(p&65535)+j,out+j,1,0);if(error)return error;
+        if(!out[j])return 0;
+    }
+    return 87;
+}
+static uint32_t winmem(struct w16_host *h,unsigned i,const struct w16_export *entry) {
+    static const char *const names[]={"GetWinMem32Version","Global32Alloc","Global32Realloc","Global32Free",
+        "Global16PointerAlloc","Global16PointerFree","Global32CodeAlias","Global32CodeAliasFree"};
+    static const uint8_t sizes[][5]={{0},{4,4,4,2},{2,4,2},{2,2},{2,4,4,4,2},{2,4,2},{2,4,2},{2,2,2}};
+    unsigned op;for(op=0;op<8;op++){const char *a=entry->name,*b=names[op];while(*a && *a==*b){a++;b++;}if(!*a && !*b)break;}
+    if(op==8)return 127;
+    struct ciuki_w32_win16_args *f=&h->state[i].frame;uint32_t a[5]={0},n=entry->arg_bytes,error;
+    for(unsigned j=0;j<5 && sizes[op][j];j++) {
+        n-=sizes[op][j];if((error=args(h,f,n,&a[j],sizes[op][j])))return error;
+    }
+    uint32_t parameters[5]={0},pointer=0,result=0;unsigned output_bytes=0;
+    for(unsigned j=0;j<5;j++)parameters[j]=a[j];
+    if(op==W16_MEM_ALLOC){pointer=a[1];parameters[1]=a[2];parameters[2]=a[3];output_bytes=2;}
+    if(op==W16_MEM_CODE){pointer=a[1];parameters[1]=a[2];output_bytes=2;}
+    if(op==W16_MEM_POINTER){pointer=a[2];parameters[2]=a[3];parameters[3]=a[4];output_bytes=4;}
+    uint32_t value=0;
+    if(output_bytes && memory(h,pointer>>16,pointer&65535,&value,output_bytes,1))result=3;
+    else result=w16_winmem_call(&h->winmem,op,parameters,&value);
+    if(!result && output_bytes && memory(h,pointer>>16,pointer&65535,&value,output_bytes,1)) {
+        uint32_t undo[3]={op==W16_MEM_ALLOC?value:parameters[0],value,0},ignored;
+        if(op==W16_MEM_ALLOC)undo[1]=0;
+        w16_winmem_call(&h->winmem,op==W16_MEM_ALLOC?W16_MEM_FREE:op==W16_MEM_CODE?W16_MEM_CODE_FREE:W16_MEM_POINTER_FREE,undo,&ignored);result=3;
+    }
+    if(op==W16_MEM_VERSION)result=value;
+    if((error=return16(h,f,entry->arg_bytes)))return error;
+    f->eax=(f->eax&0xffff0000u)|(result&65535u);return 0;
+}
+static uint32_t load(struct w16_host *h,unsigned i,uint32_t name,uint32_t parameters,int execute,int dos_exec,uint16_t show,uint32_t *result) {
+    char command[512],path[W16_MODULE_PATH],resolved[W16_MODULE_PATH],tail[128]={0};
+    uint32_t error=guest_string(h,name,command,sizeof(command));if(error)return error;
+    unsigned n=0,start=command[0]=='"',at=start;
+    while(command[at] && (start?command[at]!='"':command[at]!=' ' && command[at]!='\t')) {
+        if(n+1==sizeof(path))return 87;path[n++]=command[at++];
+    }
+    path[n]=0;if(start && command[at]=='"')at++;while(command[at]==' ' || command[at]=='\t')at++;
+    unsigned len=0;while(command[at] && len+1<sizeof(tail))tail[len++]=command[at++];
+    if(command[at])return 87;
+    if(parameters) {
+        uint8_t block[14];if((error=memory(h,parameters>>16,parameters&65535,block,14,0)))return error;
+        uint32_t cmd=(uint32_t)w16_get16(block+2)|((uint32_t)w16_get16(block+4)<<16);
+        if(cmd) {
+            uint8_t size;if((error=memory(h,cmd>>16,cmd&65535,&size,1,0)))return error;
+            if(size>=sizeof(tail))return 87;
+            if((error=memory(h,cmd>>16,(cmd&65535)+1,tail,size,0)))return error;tail[size]=0;
+        }
+        uint32_t pshow=(uint32_t)w16_get16(block+6)|((uint32_t)w16_get16(block+8)<<16);
+        if(pshow && !dos_exec){uint16_t words[2];if((error=memory(h,pshow>>16,pshow&65535,words,4,0)))return error;show=words[1];}
+    }
+    int builtin=builtin_name(h,path);
+    if(!execute && builtin>=0){*result=0xff00u+(unsigned)builtin;return 0;}
+    if(execute) {
+        int extension=0;
+        for(unsigned j=0;j<n;j++) {
+            if(path[j]=='/' || path[j]=='\\' || path[j]==':')extension=0;
+            else if(path[j]=='.')extension=1;
+        }
+        if(!extension){if(n+4>=sizeof(path))return 87;w16_copy(path+n,".EXE",5);}
+    }
+    const uint8_t *bytes;uint32_t size;
+    if(!h->loader.open)return 126;
+    error=h->loader.open(h->loader.open_cookie,path,&bytes,&size,resolved,sizeof(resolved));if(error){*result=error<32?error:2;return 0;}
+    uint32_t pe=size>=64?((uint32_t)bytes[60]|((uint32_t)bytes[61]<<8)|((uint32_t)bytes[62]<<16)|((uint32_t)bytes[63]<<24)):size;
+    if(pe<=size && size-pe>=4 && bytes[pe]=='P' && bytes[pe+1]=='E') {
+        unsigned pos=0;command[pos++]='"';
+        for(unsigned j=0;path[j];j++)command[pos++]=path[j];command[pos++]='"';
+        if(tail[0]){command[pos++]=' ';for(unsigned j=0;tail[j];j++)command[pos++]=tail[j];}
+        command[pos]=0;*result=h->ops.launch_pe?h->ops.launch_pe(h->cookie,command,show):2;return 0;
+    }
+    if(execute) {
+        uint32_t env_bytes;const char *environment=(const char *)w16_global_pointer(&h->globals,h->state[i].env_block,&env_bytes);
+        unsigned task;error=w16_host_task(h,bytes,size,resolved,tail,environment,show,&task);
+        *result=error?(error<32?error:11):h->tasks[task].instance;
+    } else {
+        struct w16_load_error load_error;uint32_t slot;
+        error=w16_ldr_load(&h->loader,bytes,size,resolved,h->load_policy,&slot,&load_error);
+        if(!error){error=initialize_module(h,i,slot);if(error && !h->dying)(void)w16_host_release_module(h,i,slot);}
+        if(!error)h->state[i].library_uses[slot]++;
+        *result=error?(error<32?error:11):h->loader.modules[slot].handle;
+    }
+    return 0;
+}
+static uint32_t kernel(struct w16_host *h,unsigned i,const struct w16_export *e) {
+    struct w16_host_state *s=&h->state[i];struct w16_task *t=&h->tasks[i];struct ciuki_w32_win16_args *f=&s->frame;
+    uint16_t word=0,words[9];uint32_t pointer=0,value=0,error=0;
+    if((e->arg_bytes>=2 || e->ordinal==56) && (error=args(h,f,0,&word,2)))return error;
+    if(e->ordinal==55 || e->ordinal==56 || e->ordinal==51) {
+        if((error=args(h,f,e->ordinal==56 || e->ordinal==51?2:0,&pointer,4)))return error;
+    }
+    if(e->module[0]=='L') {
+        static const uint8_t widths[][3]={{0},{2,2},{4,4,2},{2},{2,4,2},{2,4,2},{2},{0},{2,2},{0},{4,4}};
+        uint32_t a[3]={0},offset=e->arg_bytes;
+        for(unsigned n=0;n<3 && widths[e->ordinal][n];n++) {
+            offset-=widths[e->ordinal][n];if((error=args(h,f,offset,&a[n],widths[e->ordinal][n])))return error;
+        }
+        value=w16_host_lz(h,i,e->ordinal,a);
+    } else if(e->module[0]=='U') {
+        if(e->ordinal==332)w16_host_yield(h,0);
+        else {h->binding.queue_capacity[i]=8;value=1;}
+    } else switch(e->ordinal) {
+    case 4: {
+        uint16_t end=word,start=0,sel=0;
+        if((error=args(h,f,2,&start,2)) || (error=args(h,f,4,&sel,2)))return error;
+        if(!sel)sel=f->ds;
+        uint32_t base,bytes;if((error=w16_sel_get_base(&h->selectors,sel,&base)) ||
+            (error=w16_sel_get_limit(&h->selectors,sel,&bytes)))return error;
+        uint8_t *segment=h->memory->pointer(h->memory_cookie,base,bytes+1);
+        if(!segment)return 487;
+        struct w16_local_heap *heap=local_for(h,i,sel);if(!heap)return 8;
+        error=w16_local_init(heap,segment,bytes+1,sel,start,end);value=!error;break;
+    }
+    case 29:case 117:w16_host_yield(h,0);break;
+    case 45:case 95:case 166: {
+        uint32_t name,parameters=0;
+        if((error=args(h,f,e->ordinal==45?4:e->ordinal==166?2:0,&name,4)))return error;
+        if(e->ordinal==45 && (error=args(h,f,0,&parameters,4)))return error;
+        error=load(h,i,name,parameters,e->ordinal!=95,0,e->ordinal==166?word:1,&value);break;
+    }
+    case 96:
+        for(unsigned slot=0;slot<W16_MODULES_MAX;slot++)if(h->loader.modules[slot].state && h->loader.modules[slot].handle==word) {
+            error=w16_host_release_module(h,i,slot);
+            if(!error && s->library_uses[slot])s->library_uses[slot]--;
+            break;
+        }
+        break;
+    case 47: {
+        if((error=args(h,f,0,&pointer,4)))return error;
+        if(!(pointer>>16)){value=pointer?pointer:t->module;break;}
+        char name[W16_MODULE_PATH];if((error=guest_string(h,pointer,name,sizeof(name))))return error;
+        int b=builtin_name(h,name);
+        if(b>=0)value=0xff00u+(unsigned)b;
+        else {uint32_t slot;if(!w16_ldr_find(&h->loader,name,&slot))value=h->loader.modules[slot].handle;}
+        break;
+    }
+    case 50: {
+        uint16_t module;
+        if((error=args(h,f,0,&pointer,4)) || (error=args(h,f,4,&module,2)))return error;
+        char name[256]={0};unsigned ordinal=pointer>>16?0:(uint16_t)pointer;
+        if(pointer>>16 && (error=guest_string(h,pointer,name,sizeof(name))))return error;
+        if(module>=0xff00u && module-0xff00u<h->builtin_count) {
+            const struct w16_builtin *b=&h->builtins[module-0xff00u];
+            unsigned length=0;while(name[length])length++;
+            const struct w16_export *entry=w16_exports_find(b->exports,b->count,(uint16_t)ordinal,name,length);
+            if(entry)error=w16_stubs_bind(&h->stubs,(uint16_t)(module-0xff00u),entry,&value);
+            if(h->ops.demand)h->ops.demand(h->cookie,b->name,ordinal,name,entry && !error);
+        } else for(unsigned slot=0;slot<W16_MODULES_MAX;slot++)if(h->loader.modules[slot].state &&
+            (h->loader.modules[slot].handle==module || h->loader.modules[slot].instance[0]==module)) {
+            error=name[0]?w16_ldr_proc(&h->loader,slot,name,&value):w16_ldr_entry(&h->loader,slot,(uint16_t)ordinal,&value);
+            if(h->ops.demand)h->ops.demand(h->cookie,h->loader.modules[slot].name,ordinal,name,!error);
+            if(error==127){error=0;value=0;}break;
+        }
+        break;
+    }
+    case 74: {
+        uint32_t name,of;if((error=args(h,f,6,&name,4)) || (error=args(h,f,2,&of,4)))return error;
+        value=(uint32_t)w16_host_openfile(h,i,name,of,word);break;
+    }
+    case 81:case 82:case 83:case 84:case 85:case 86:case 199: {
+        if(!h->ops.dos)return 50;
+        struct ciuki_w32_win16_args dos=*f;
+        if(e->ordinal==81){dos.eax=0x3e00;dos.ebx=word;}
+        else if(e->ordinal==199){dos.eax=0x6700;dos.ebx=word;}
+        else if(e->ordinal==83 || e->ordinal==85) {
+            if((error=args(h,f,2,&pointer,4)))return error;
+            dos.ds=(uint16_t)(pointer>>16);dos.edx=(uint16_t)pointer;
+            dos.eax=e->ordinal==83?0x3c00:0x3d00|(word&255);dos.ecx=word;
+        } else {
+            uint16_t handle;if((error=args(h,f,6,&handle,2)) || (error=args(h,f,2,&pointer,4)))return error;
+            dos.ebx=handle;
+            if(e->ordinal==84){dos.eax=0x4200|(word&255);dos.ecx=pointer>>16;dos.edx=pointer&65535;}
+            else {dos.eax=e->ordinal==82?0x3f00:0x4000;dos.ds=(uint16_t)(pointer>>16);dos.edx=(uint16_t)pointer;dos.ecx=word;}
+        }
+        error=h->ops.dos(h->cookie,t,&dos);
+        value=error || (dos.eflags&1)?UINT32_MAX:e->ordinal==84?(dos.edx&65535)<<16|(dos.eax&65535):
+            e->ordinal==81?0:e->ordinal==199?word:dos.eax&65535;
+        error=0;break;
+    }
+    case 102: {
+        if(!h->ops.dos)return 50;
+        error=h->ops.dos(h->cookie,t,f);if(error){f->eax=(f->eax&0xffff0000u)|(error&65535);f->eflags|=1;}
+        return return16(h,f,0);
+    }
+    case 150:w16_host_yield(h,word);break;
+    case 30: {
+        for(;;) {
+            uint32_t count=__atomic_load_n(&s->events,__ATOMIC_ACQUIRE);
+            if(count && __atomic_compare_exchange_n(&s->events,&count,count-1,0,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED))break;
+            uint32_t depth;w16_host_before_wait(h,&depth);
+            if(!count)h->ops.wait(h->cookie,&s->events,0);
+            w16_host_after_wait(h,depth);if(h->dying)return 6;
+        }break;
+    }
+    case 31: {
+        for(unsigned j=0;j<W16_TASKS_MAX;j++) {
+            if((h->tasks[j].flags&W16_TASK_LIVE) && (h->tasks[j].handle==word || (!word && j==i))) {
+                __atomic_add_fetch(&h->state[j].events,1,__ATOMIC_RELEASE);
+                h->ops.wake(h->cookie,&h->state[j].events);break;
+            }
+        }
+        break;
+    }
+    case 33:value=h->locked;__atomic_store_n(&h->locked,word?t->handle:0,__ATOMIC_RELEASE);
+        __atomic_add_fetch(&h->epoch,1,__ATOMIC_RELEASE);h->ops.wake(h->cookie,&h->epoch);break;
+    case 122:value=h->locked;break;
+    case 51:error=w16_thunk_make(&s->thunks,pointer,f->ds,false,&value);break;
+    case 52:if((error=args(h,f,0,&pointer,4)))return error;error=w16_thunk_free(&s->thunks,pointer);break;
+    case 55: {
+        struct ciuki_w32_win16_args after=*f;if((error=return16(h,&after,4)))return error;
+        words[0]=(uint16_t)after.eip;words[1]=after.cs;words[2]=(uint16_t)after.esp;words[3]=(uint16_t)after.ebp;
+        words[4]=(uint16_t)after.esi;words[5]=(uint16_t)after.edi;words[6]=after.ds;words[7]=0;words[8]=after.ss;
+        if((error=memory(h,(uint16_t)(pointer>>16),(uint16_t)pointer,words,sizeof(words),1)))return error;
+        break;
+    }
+    case 56:
+        if((error=memory(h,(uint16_t)(pointer>>16),(uint16_t)pointer,words,sizeof(words),0)))return error;
+        if(!w16_frame_code_ok(words[1],words[0],lookup,&h->selectors) ||
+           !w16_frame_stack_ok(words[8],words[2],lookup,&h->selectors) ||
+           !w16_frame_data_ok(words[6],lookup,&h->selectors) ||
+           !w16_frame_data_ok(f->es,lookup,&h->selectors))
+            return fail(h,i,"win16-throw-invalid-frame",487);
+        f->eip=words[0];f->cs=words[1];f->esp=words[2];f->ebp=words[3];f->esi=words[4];f->edi=words[5];f->ds=words[6];f->ss=words[8];
+        f->eax=word;s->escaped=(uint8_t)escapes_current(h,i);view(t,f);return 0;
+    case 91:
+        if((error=return16(h,f,0)))return error;
+        error=initialize(h,i);view(t,f);return error;
+    default:return 50;
+    }
+    if(error)return error;
+    if((error=return16(h,f,e->ordinal==55?4:e->arg_bytes)))return error;
+    if(e->returns!=W16_RET_VOID)f->eax=(f->eax&0xffff0000u)|(value&0xffffu);
+    if(e->returns==W16_RET_LONG)f->edx=(f->edx&0xffff0000u)|(value>>16);
+    view(t,f);return 0;
+}
+static void low(uint32_t *r,uint16_t value){*r=(*r&0xffff0000u)|value;}
+static uint32_t pair(uint32_t high,uint32_t lo){return ((high&65535u)<<16)|(lo&65535u);}
+/* P3: DPMI 0.9 over this host's LDT and reservations. A 32-bit helper is
+ * still part of the same client; it does not create a second DPMI VM. */
+static void dpmi(struct w16_host *h,unsigned i) {
+    struct ciuki_w32_win16_args *f=&h->state[i].frame;struct w16_task *t=&h->tasks[i];
+    uint16_t function=(uint16_t)f->eax,sel=0,rights=0;uint32_t error=0,value=0;
+    f->eflags&=~1u;
+    switch(function) {
+    case 0:error=w16_sel_alloc_array(&h->selectors,(uint16_t)f->ecx,t->handle,&sel);low(&f->eax,sel);break;
+    case 1:error=w16_sel_free(&h->selectors,(uint16_t)f->ebx);break;
+    case 2:
+        switch((uint16_t)f->ebx) {
+        case 0:sel=h->bios_ivt;break;case 0x40:sel=h->bios_bda;break;case 0xf000:sel=h->bios_rom;break;
+        case 0xa000:case 0xb000:case 0xb800:case 0xc000:case 0xd000:case 0xe000:sel=h->bios_zero;break;
+        default:error=87;break;
+        }
+        low(&f->eax,sel);break;
+    case 3:low(&f->eax,8);break;
+    case 4:case 5:break;
+    case 6:error=w16_sel_get_base(&h->selectors,(uint16_t)f->ebx,&value);low(&f->ecx,(uint16_t)(value>>16));low(&f->edx,(uint16_t)value);break;
+    case 7:error=w16_sel_set_base(&h->selectors,(uint16_t)f->ebx,pair(f->ecx,f->edx));break;
+    case 8:error=w16_sel_set_limit(&h->selectors,(uint16_t)f->ebx,pair(f->ecx,f->edx));break;
+    case 9:error=w16_sel_access_rights(&h->selectors,(uint16_t)f->ebx,1,(uint16_t)f->ecx,&rights);break;
+    case 10:error=w16_sel_alias(&h->selectors,(uint16_t)f->ebx,false,&sel);low(&f->eax,sel);break;
+    case 11: {
+        uint32_t descriptor[2];error=w16_sel_descriptor(&h->selectors,(uint16_t)f->ebx,descriptor,descriptor+1);
+        if(!error)error=memory(h,f->es,(uint16_t)f->edi,descriptor,8,1);break;
+    }
+    case 12: {
+        uint32_t descriptor[2];
+        const struct w16_selector *sel=w16_sel_entry(&h->selectors,(uint16_t)f->ebx);
+        uint16_t root=(uint16_t)f->ebx;unsigned links=0;
+        while(sel && sel->kind==W16_SEL_ALIAS && sel->alias_of && links++<W16_LDT_CAPACITY) {
+            root=sel->alias_of;sel=w16_sel_entry(&h->selectors,root);
+        }
+        if(links>=W16_LDT_CAPACITY || w16_global_block_of(&h->globals,root)){error=5;break;}
+        error=memory(h,f->es,(uint16_t)f->edi,descriptor,8,0);
+        if(!error)error=w16_sel_descriptor_set(&h->selectors,(uint16_t)f->ebx,descriptor[0],descriptor[1]);break;
+    }
+    case 13:error=w16_sel_specific(&h->selectors,(uint16_t)f->ebx,true);low(&f->eax,(uint16_t)f->ebx);break;
+    case 0x100:
+        error=w16_global_dos_alloc(&h->globals,(f->ebx&65535u)*16,t->handle,&value);
+        low(&f->eax,(uint16_t)(value>>16));low(&f->edx,(uint16_t)value);break;
+    case 0x101:error=w16_global_dos_free(&h->globals,(uint16_t)f->edx);break;
+    case 0x102: {
+        struct w16_global_block *block=w16_global_block_of(&h->globals,(uint16_t)f->edx);
+        if(!block || !(block->kind&W16_GBLOCK_ARENA)){error=9;break;}
+        error=w16_global_realloc(&h->globals,block->handle,(f->ebx&65535u)*16,0,&sel);break;
+    }
+    case 0x200:case 0x204:
+        value=(function==0x200?h->real_vectors:h->protected_vectors)[f->ebx&255];
+        if(!value && function==0x204)value=w16_far(h->interrupt_stubs,(uint16_t)((f->ebx&255)*4));
+        low(&f->ecx,(uint16_t)(value>>16));low(&f->edx,(uint16_t)value);break;
+    case 0x201:case 0x205:
+        value=pair(f->ecx,f->edx);
+        if(function==0x205 && !w16_frame_code_ok((uint16_t)(value>>16),(uint16_t)value,lookup,&h->selectors))error=87;
+        else {
+            (function==0x201?h->real_vectors:h->protected_vectors)[f->ebx&255]=value;
+            if(function==0x201 && h->bios_ivt) {uint32_t bytes;uint8_t *ivt=w16_global_pointer(&h->globals,h->bios_ivt,&bytes);
+                for(unsigned b=0;b<4;b++)ivt[(f->ebx&255)*4+b]=(uint8_t)(value>>(8*b));}
+        }
+        break;
+    case 0x303: {
+        uint32_t linear;
+        if(w16_linear32(&h->selectors,(struct w16_address32){(uint16_t)f->esi,f->ds,0},1,false,&linear) ||
+           w16_linear32(&h->selectors,(struct w16_address32){(uint16_t)f->edi,f->es,0},50,true,&linear)) {error=87;break;}
+        unsigned n;for(n=0;n<W16_RM_CALLBACKS_MAX;n++)if(!h->real_callbacks[n].used)break;
+        if(n==W16_RM_CALLBACKS_MAX){error=8;break;}
+        h->real_callbacks[n].used=1;h->real_callbacks[n].procedure=w16_far(f->ds,(uint16_t)f->esi);
+        h->real_callbacks[n].registers=w16_far(f->es,(uint16_t)f->edi);
+        low(&f->ecx,0xf000);low(&f->edx,(uint16_t)(0xe000+n*16));break;
+    }
+    case 0x304: {
+        unsigned slot=((f->edx&65535)-0xe000)/16;
+        if((uint16_t)f->ecx!=0xf000 || (f->edx&15) || slot>=W16_RM_CALLBACKS_MAX || !h->real_callbacks[slot].used)error=87;
+        else h->real_callbacks[slot].used=0;break;
+    }
+    case 0x400:low(&f->eax,0x005a);low(&f->ebx,1);low(&f->ecx,6);low(&f->edx,0x0870);break;
+    case 0x500: {
+        uint32_t info[12];for(unsigned n=0;n<12;n++)info[n]=UINT32_MAX;
+        uintptr_t address=h->ops.resolve(h->cookie,"kernel32.dll","GlobalMemoryStatus");
+        if(address) {
+            uint32_t status[8]={sizeof(status)};
+            ((void (W32API *)(uint32_t *))address)(status);
+            info[0]=status[7];info[3]=status[7]/4096;info[4]=status[7]/4096;
+            info[5]=status[3]/4096;info[6]=status[2]/4096;info[7]=status[7]/4096;
+        }
+        error=memory(h,f->es,(uint16_t)f->edi,info,sizeof(info),1);break;
+    }
+    case 0x501:case 0x502:case 0x503: {
+        uint32_t token=pair(f->esi,f->edi),slot=W16_GLOBAL_BLOCKS_MAX;
+        for(unsigned n=0;n<W16_GLOBAL_BLOCKS_MAX;n++)if(function==0x501?!h->linear[n].bytes:h->linear[n].token==token && h->linear[n].bytes){slot=n;break;}
+        if(slot==W16_GLOBAL_BLOCKS_MAX){error=function==0x501?8:6;break;}
+        if(function==0x502) {
+            error=h->memory->release(h->memory_cookie,h->linear[slot].base,h->linear[slot].bytes);
+            if(!error)h->linear[slot].bytes=0;break;
+        }
+        uint32_t size=pair(f->ebx,f->ecx),base;
+        if(!size || size>CIUKI_W32_APP_LIMIT-CIUKI_W32_LOW-4095){error=87;break;}
+        error=h->memory->commit(h->memory_cookie,w16_pages(size),&base);if(error)break;
+        if(function==0x503) {
+            uint32_t count=size<h->linear[slot].bytes?size:h->linear[slot].bytes;
+            uint8_t *old=h->memory->pointer(h->memory_cookie,h->linear[slot].base,count),*to=h->memory->pointer(h->memory_cookie,base,count);
+            if(!old || !to){h->memory->release(h->memory_cookie,base,w16_pages(size));error=487;break;}
+            w16_copy(to,old,count);h->memory->release(h->memory_cookie,h->linear[slot].base,h->linear[slot].bytes);
+        }
+        if(!++h->linear_sequence)++h->linear_sequence;
+        h->linear[slot].base=base;h->linear[slot].bytes=w16_pages(size);h->linear[slot].token=h->linear_sequence;
+        low(&f->ebx,(uint16_t)(base>>16));low(&f->ecx,(uint16_t)base);
+        low(&f->esi,(uint16_t)(h->linear_sequence>>16));low(&f->edi,(uint16_t)h->linear_sequence);break;
+    }
+    case 0x600:case 0x601:case 0x602:case 0x603:case 0x700:case 0x701:case 0x702:case 0x703:break;
+    case 0x604:low(&f->ebx,0);low(&f->ecx,4096);break;
+    case 0x900:case 0x901:case 0x902:
+        low(&f->eax,(uint16_t)t->virtual_if);if(function!=0x902)t->virtual_if=function==0x901;break;
+    default:error=50;break;
+    }
+    if(error){
+        f->eflags|=1;
+        if(function>=0x100 && function<=0x102) {
+            low(&f->eax,(uint16_t)(error==8?8:9));
+            uint32_t largest=0,run=0;
+            for(unsigned p=0;p<W16_ARENA_PARAGRAPH_END-W16_ARENA_PARAGRAPH_FIRST;p++) {
+                run=(h->globals.arena_used[p/8]&(1u<<(p%8)))?0:run+1;if(run>largest)largest=run;
+            }
+            low(&f->ebx,(uint16_t)largest);
+        } else if(function!=0xa00 && function<0xb00)low(&f->eax,(uint16_t)(error==8?0x8012:0x8021));
+    }
+}
+uint32_t w16_host_event(struct w16_host *h,unsigned i,int *done) {
+    struct w16_host_state *s=&h->state[i];struct ciuki_w32_win16_args *f=&s->frame;
+    struct w16_task *t=&h->tasks[i];*done=0;view(t,f);
+    if(f->event==W32_W16_SYSCALL_GATE)return fail(h,i,"int80-from-16bit",50);
+    if(f->event==W32_W16_STALE_FRAME)return fail(h,i,"win16-stale-frame",487);
+    if(f->event!=W32_W16_EXCEPTION)return fail(h,i,"win16-invalid-event",87);
+    if(f->vector==13 && f->error_code==W16_GP_ERROR_CODE(0xf0)) {
+        if(h->return32 && f->cs==h->return32 && f->eip==0){*done=1;return 0;}
+        int32_t stub=f->eip<=65535u?w16_stubs_lookup(&h->stubs,f->cs,(uint16_t)f->eip):-1;
+        if(stub==0){*done=1;return 0;}
+        if(stub<0)return fail(h,i,"win16-unknown-stub",127);
+        const struct w16_export *e=h->stubs.entries[stub].export_entry;
+        if(!e || e->kind!=W16_EXPORT_STUB)return fail(h,i,"win16-refused-export",127);
+        if(h->ops.trace)h->ops.trace(h->cookie,e->module,e->ordinal,e->name);
+        if(e->implementation==(void *)kernel || e->implementation==(void *)winmem) {
+            uint32_t error=e->implementation==(void *)kernel?kernel(h,i,e):winmem(h,i,e);
+            return error?(h->dying?error:fail(h,i,"win16-kernel-service",error)):0;
+        }
+        uint32_t sp=stack_offset(h,f),result=0,arguments=0;uint16_t alias=0;
+        if(sp>UINT32_MAX-4)return fail(h,i,"win16-thunk-stack",487);
+        if(sp>65531u || e->arg_bytes>65536u-(sp+4) || e->convention==W16_CC_CDECL) {
+            uint32_t lo=0,hi=0,base,error=w16_sel_descriptor(&h->selectors,f->ss,&lo,&hi);
+            uint32_t offset=sp+4,limit=w16_desc_limit_bytes(lo,hi);
+            if(error || offset>limit || (error=w16_linear32(&h->selectors,
+                (struct w16_address32){offset,f->ss,0},e->arg_bytes,false,&base)))
+                return fail(h,i,"win16-thunk-stack",487);
+            uint32_t bytes=limit-offset>=65535?65536:limit-offset+1;
+            error=w16_sel_alloc(&h->selectors,base,bytes,false,false,t->handle,&alias);
+            if(error)return fail(h,i,"win16-thunk-stack-alias",error);
+            arguments=w16_far(alias,0);
+        } else arguments=w16_far(f->ss,(uint16_t)(sp+4));
+        h->binding.local=local_for(h,i,f->ds);
+        typedef uint32_t (*thunk_fn)(struct w16ui *,const struct w16_export *,uint32_t,uint32_t *);
+        uint32_t error=((thunk_fn)e->implementation)(&h->ui,e,arguments,&result);
+        if(alias)w16_sel_free(&h->selectors,alias);
+        if(s->escaped){s->escaped=(uint8_t)escapes_current(h,i);return 0;}
+        if(error)return fail(h,i,"win16-api-service",error);
+        if((error=return16(h,f,e->convention==W16_CC_CDECL?0:e->arg_bytes)))return fail(h,i,"win16-api-return",error);
+        f->eax=(f->eax&0xffff0000u)|(result&0xffffu);
+        if(e->returns==W16_RET_LONG)f->edx=(f->edx&0xffff0000u)|(result>>16);
+        return 0;
+    }
+    uint8_t instruction[2];int chained=0;unsigned vector=0;
+    if(f->vector==13 && f->error_code==W16_GP_ERROR_CODE(0xf1) && f->cs==h->interrupt_stubs &&
+       f->eip<1024 && !(f->eip&3)) {
+        vector=f->eip/4;uint16_t ret[3];uint32_t sp=stack_offset(h,f);
+        if(memory(h,f->ss,sp,ret,6,0) || !w16_frame_code_ok(ret[1],ret[0],lookup,&h->selectors) ||
+           !w16_frame_stack_ok(f->ss,sp+6,lookup,&h->selectors))return fail(h,i,"win16-interrupt-return",487);
+        f->cs=ret[1];f->eip=ret[0];set_sp(h,f,sp+6);f->eflags=(f->eflags&0xffff0000u)|ret[2];
+        chained=1;goto interrupt;
+    }
+    if(f->vector!=13 || memory(h,f->cs,f->eip,instruction,2,0))return fail(h,i,"win16-cpu-fault",11);
+    if(instruction[0]==0xfa || instruction[0]==0xfb) {
+        t->virtual_if=instruction[0]==0xfb;f->eip++;return 0;
+    }
+    if(instruction[0]!=0xcd)return fail(h,i,"win16-protection-fault",11);
+    vector=instruction[1];
+    if(vector>=0x34 && vector<=0x3e) {
+        if(vector==0x3c || vector==0x3e)return fail(h,i,"x87-emulator-form-unsupported",50);
+        uint32_t linear;
+        if(w16_linear32(&h->selectors,(struct w16_address32){f->eip,f->cs,0},2,false,&linear) ||
+           !h->ops.probe(h->cookie,linear,2,1))return fail(h,i,"x87-emulator-patch-range",487);
+        uint8_t *patch=h->memory->pointer(h->memory_cookie,linear,2);
+        if(!patch)return fail(h,i,"x87-emulator-patch-range",487);
+        patch[0]=0x9b;patch[1]=vector==0x3d?0x90:(uint8_t)(0xd8+vector-0x34);
+        return 0; /* retry the patched instruction at the same CS:EIP */
+    }
+interrupt:
+    if(vector==0x31){dpmi(h,i);if(!chained)f->eip+=2;return 0;}
+    if(!chained && h->protected_vectors[vector]) {
+        uint32_t target=h->protected_vectors[vector],error=push(h,f,f->eflags,2);
+        if(!error)error=push(h,f,f->cs,2);
+        if(!error)error=push(h,f,f->eip+2,2);
+        if(error)return fail(h,i,"win16-interrupt-stack",error);
+        f->cs=(uint16_t)(target>>16);f->eip=(uint16_t)target;return 0;
+    }
+    if(vector==0x21 && ((f->eax>>8)&255)==0x25) {
+        uint32_t target=w16_far(f->ds,(uint16_t)f->edx);
+        if(!w16_frame_code_ok(target>>16,(uint16_t)target,lookup,&h->selectors))return fail(h,i,"win16-interrupt-vector",487);
+        h->protected_vectors[f->eax&255]=target;if(!chained)f->eip+=2;return 0;
+    }
+    if(vector==0x21 && ((f->eax>>8)&255)==0x35) {
+        uint32_t target=h->protected_vectors[f->eax&255];
+        if(!target)target=w16_far(h->interrupt_stubs,(uint16_t)((f->eax&255)*4));f->es=(uint16_t)(target>>16);low(&f->ebx,(uint16_t)target);if(!chained)f->eip+=2;return 0;
+    }
+    if(vector==0x21 && ((f->eax>>8)&255)==0x4c){s->exit_code=f->eax&255;s->exiting=1;*done=1;return 0;}
+    if(vector==0x21 && ((f->eax>>8)&255)==0x4b) {
+        uint32_t result=0,error=(f->eax&255)?1:load(h,i,w16_far(f->ds,(uint16_t)f->edx),
+            w16_far(f->es,(uint16_t)f->ebx),1,1,1,&result);
+        if(!error && result<32)error=result;
+        f->eflags=(f->eflags&~1u)|(error?1u:0u);low(&f->eax,(uint16_t)error);if(!chained)f->eip+=2;return 0;
+    }
+    if(vector==0x21 && (((f->eax>>8)&255)==0x48 || ((f->eax>>8)&255)==0x49)) {
+        uint32_t value=0,error=((f->eax>>8)&255)==0x48?
+            w16_global_dos_alloc(&h->globals,(f->ebx&65535u)*16,t->handle,&value):w16_global_dos_free(&h->globals,f->es);
+        f->eflags=(f->eflags&~1u)|(error?1u:0u);low(&f->eax,(uint16_t)(error?error:value));if(!chained)f->eip+=2;return 0;
+    }
+    if(vector==0x2f && (f->eax&65535)==0x1600)f->eax=(f->eax&0xffff0000u)|W16_VERSION_INT2F_1600;
+    else if(vector==0x2f && (f->eax&65535)==0x160a){low(&f->eax,0);low(&f->ebx,(uint16_t)((W16_VERSION_INT2F_1600<<8)|(W16_VERSION_INT2F_1600>>8)));low(&f->ecx,3);}
+    else if(vector==0x2f && (f->eax&65535)==0x1680){w16_host_yield(h,0);low(&f->eax,0);}
+    else if(vector==0x21 && ((f->eax>>8)&255)==0x30)f->eax=(f->eax&0xffff0000u)|0x0a07u;
+    else if(vector==0x21 && h->ops.dos) {
+        uint32_t error=h->ops.dos(h->cookie,t,f);
+        if(error){f->eflags|=1;f->eax=(f->eax&0xffff0000u)|(error&65535);}/* The shared DOS backend owns CF on an ordinary DOS result. */
+    } else return fail(h,i,"unsupported-interrupt",50);
+    if(!chained)f->eip+=2;return 0;
+}
+static uint32_t drive(struct w16_host *h,unsigned i,int callback) {
+    struct w16_host_state *s=&h->state[i];struct w16_task *t=&h->tasks[i];
+    for(;;) {
+        if(h->dying)return 6;
+        if(!w16_host_poll(h)) {
+            if(s->escaped)return 0;
+            return fail(h,i,h->ui.reason?h->ui.reason:"win16-event-delivery",h->ui.error?h->ui.error:50);
+        }
+        if(h->bios_ivt) {
+            uint32_t bytes;uint8_t *bios=w16_global_pointer(&h->globals,h->bios_ivt,&bytes);
+            uintptr_t clock=h->clock;
+            uint32_t tick=clock?((uint32_t (W32API *)(void))clock)()/55u:0;
+            for(unsigned n=0;n<4;n++)bios[0x46c+n]=(uint8_t)(tick>>(8*n));
+        }
+        uint16_t selectors[6]={s->frame.cs,s->frame.ss,s->frame.ds,s->frame.es,s->frame.fs,s->frame.gs};
+        uint16_t event_pins[6]={0};
+        unsigned pinned=0;uint32_t error=0;
+        for(;pinned<6;pinned++)if(selectors[pinned] && (error=w16_sel_pin(&h->selectors,selectors[pinned])))break;
+        if(!error) {
+            t->flags|=W16_TASK_IN_RUN;error=h->run->run(h->run_cookie,&s->frame);t->flags&=~W16_TASK_IN_RUN;
+            if(error)error=fail(h,i,"win16-run-refused",error);
+            else {int done=0;error=pin_frame(h,&s->frame,event_pins);
+                if(!error)error=w16_host_event(h,i,&done);
+                if(!error && callback && t->depth) {
+                    uint32_t sp=stack_offset(h,&s->frame);unsigned depth=t->depth-1;
+                    if(escapes_current(h,i)) {
+                        s->escaped=1;done=1;
+                    }
+                    if(done && !s->escaped && (s->frame.ss!=s->boundary[depth].ss || sp!=s->boundary[depth].sp))
+                        error=fail(h,i,W16_REFUSAL_STACK_IMBALANCE,87);
+                }
+                if(done && !error)error=UINT32_MAX;
+            }
+        }
+        unpin_frame(h,event_pins);
+        while(pinned){pinned--;if(selectors[pinned])w16_sel_unpin(&h->selectors,selectors[pinned]);}
+        if(error==UINT32_MAX)return 0;
+        if(error)return error;
+    }
+}
+int w16_host_callback(void *p,struct w16_task *t,const struct w16_callback_frame *call,uint32_t *result) {
+    struct w16_host *h=p;unsigned i=(unsigned)(t-h->tasks);
+    if(i>=W16_TASKS_MAX || !call || call->count>16 || t->depth==W16_CALLBACK_DEPTH ||
+       h->state[i].tid!=h->ops.tid(h->cookie) || h->token!=h->state[i].tid)return 0;
+    struct w16_host_state *s=&h->state[i];struct ciuki_w32_win16_args saved=s->frame;
+    uint16_t pins[6];if(pin_frame(h,&saved,pins))return 0;
+    s->escaped=0;s->frame.eax=t->regs.eax; /* P4: AX carries MakeProcInstance identity. */
+    unsigned depth=t->depth++;s->boundary[depth].ss=s->frame.ss;s->boundary[depth].sp=stack_offset(h,&s->frame);
+    uint32_t error=0;
+    for(unsigned n=0;n<call->count && !error;n++)error=push(h,&s->frame,call->words[n],2);
+    if(!error)error=push(h,&s->frame,h->stubs.selector,2);
+    if(!error)error=push(h,&s->frame,0,2);
+    if(!error){s->frame.cs=(uint16_t)(call->target>>16);s->frame.eip=(uint16_t)call->target;error=drive(h,i,1);}
+    if(result)*result=call->returns==W16_RET_LONG?((s->frame.edx&65535)<<16)|(s->frame.eax&65535):s->frame.eax&65535;
+    t->depth--;if(!s->escaped)s->frame=saved;view(t,&s->frame);unpin_frame(h,pins);
+    return !error && !s->escaped;
+}
+uint32_t w16_host_call32(struct w16_host *h,unsigned i,struct w16_address32 target,
+                        const uint32_t *arguments,unsigned count,uint32_t *result) {
+    if(i>=W16_TASKS_MAX || count>16 || (count && !arguments) || target.reserved)return 87;
+    struct w16_task *t=&h->tasks[i];struct w16_host_state *s=&h->state[i];
+    uint32_t lo,hi,error=w16_sel_descriptor(&h->selectors,target.selector,&lo,&hi);
+    if(error || !w16_desc_big(hi) || !w16_frame_code_ok(target.selector,target.offset,lookup,&h->selectors))return 87;
+    if(t->depth==W16_CALLBACK_DEPTH || h->token!=s->tid || s->tid!=h->ops.tid(h->cookie))return 5;
+    if(!h->return32) {
+        uint16_t handle;
+        if((error=w16_global_alloc_code(&h->globals,0,4,0,&handle)))return error;
+        if((error=w16_sel_width(&h->selectors,handle,true))){w16_global_free(&h->globals,handle);return error;}
+        uint32_t bytes;uint8_t *code=w16_global_pointer(&h->globals,handle,&bytes);
+        code[0]=0xcd;code[1]=0xf0;code[2]=code[3]=0xcc;h->return32=handle;
+    }
+    struct ciuki_w32_win16_args saved=s->frame;
+    uint16_t pins[6];if((error=pin_frame(h,&saved,pins)))return error;s->escaped=0;
+    unsigned depth=t->depth++;s->boundary[depth].ss=s->frame.ss;s->boundary[depth].sp=stack_offset(h,&s->frame);
+    for(unsigned n=count;n && !error;n--)error=push(h,&s->frame,arguments[n-1],4);
+    if(!error)error=push(h,&s->frame,h->return32,4);
+    if(!error)error=push(h,&s->frame,0,4);
+    if(!error){s->frame.cs=target.selector;s->frame.eip=target.offset;error=drive(h,i,1);}
+    if(result)*result=s->frame.eax;
+    t->depth--;if(!s->escaped)s->frame=saved;view(t,&s->frame);unpin_frame(h,pins);
+    return error;
+}
+uint32_t w16_host_execute(struct w16_host *h,unsigned i) {
+    if(!w16_host_enter(h,i))return 5;
+    struct w16_host_state *s=&h->state[i];
+    if(!s->ready) {
+        full(&s->frame,&h->tasks[i].regs);
+        uint32_t error=push(h,&s->frame,h->stubs.selector,2);
+        if(!error)error=push(h,&s->frame,0,2);
+        if(error){w16_host_leave(h);return error;}s->ready=1;
+    }
+    uint32_t error=drive(h,i,0);s->running=0;s->exiting=1;
+    int last=1;
+    for(unsigned j=0;j<W16_TASKS_MAX;j++)if(j!=i && (h->tasks[j].flags&W16_TASK_LIVE) && !h->state[j].exiting)last=0;
+    if(!error && last)while(h->init_count) {
+        unsigned j=h->init_order[--h->init_count];
+        if(h->initialized[j]!=2 || !h->loader.modules[j].state)continue;
+        error=module_call(h,i,j,1,W16_WEP_SYSTEM_EXIT);if(error)break;h->initialized[j]=0;
+    }
+    if(!error) {
+        retire_callbacks(h,h->tasks[i].handle,0);
+        unsigned attempt=0;
+        while(!w16ui_multimedia_retire_task(&h->ui,h->tasks[i].handle)) {
+            if(++attempt==1024){error=fail(h,i,"win16-task-media-drain",50);break;}
+            h->ops.pause(h->cookie);
+        }
+        if(!error && !w16ui_mmio_retire_task(&h->ui,h->tasks[i].handle))error=fail(h,i,"win16-task-mmio-close",50);
+        for(unsigned slot=0;!error && slot<W16_MODULES_MAX;slot++)while(s->library_uses[slot]) {
+            s->library_uses[slot]--;error=w16_host_release_module(h,i,slot);if(error)break;
+        }
+        if(!error)error=w16_host_release_module(h,i,s->slot);
+    }
+    if(!error) {
+        struct w16_task *t=&h->tasks[i];
+        /* The EXE release may already have freed all its instances. A
+         * still-shared MULTIPLEDATA module needs only this task's DGROUP. */
+        if(h->loader.modules[s->slot].state && t->instance)
+            (void)w16_ldr_free_instance(&h->loader,s->slot,t->instance);
+        w16_host_lz_close_task(h,i);
+        if(h->ops.dos)error=h->ops.dos(h->cookie,t,0);
+        w16_thunks_destroy(&s->thunks);
+        if(s->env_block){w16_global_dos_free(&h->globals,s->env_block);s->env_block=0;}
+        if(s->psp_block){w16_global_dos_free(&h->globals,s->psp_block);s->psp_block=0;}
+        w16_global_free_owner(&h->globals,t->handle);
+        if(s->tdb){w16_global_free(&h->globals,s->tdb);s->tdb=0;}
+        for(unsigned j=W16_LDT_RESERVED;j<h->selectors.capacity;j++)
+            if(h->selectors.entries[j].owner==t->handle && h->selectors.entries[j].kind!=W16_SEL_FREE)
+                w16_sel_free(&h->selectors,W16_SEL_OF(j));
+        if(h->locked==t->handle)h->locked=0;
+        if(h->directed==t->handle)h->directed=0;
+        h->binding.native_threads[i]=0;h->binding.queue_capacity[i]=0;s->tid=0;
+        h->binding.current=0;h->binding.local=0;t->flags=0;
+    }
+    w16_host_leave(h);return error;
+}

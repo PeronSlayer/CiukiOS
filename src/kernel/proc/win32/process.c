@@ -117,7 +117,7 @@ uint32_t w32_process_call(struct proc_thread *t,
   /* advpack's waited child uses DEFAULT_ERROR_MODE and NEW_PROCESS_GROUP.
    * Core DLL state already starts with the default error mode per child. */
   if ((a->flags & ~(4u | 0x10u | 0x20u | 0x40u | 0x80u | 0x100u |
-                    0x200u | 0x04000000u)) ||
+                    0x200u | 0x04000000u | W32_SPAWN_WIN16_ATTACH)) ||
       (priority && (priority & (priority - 1)))) {
     a->error = 87;
     return 0;
@@ -257,6 +257,8 @@ uint32_t w32_process_call(struct proc_thread *t,
     err = -EINTR;
   if (!err && w32_process_init(child))
     err = -ENOMEM;
+  /* f5-19b P6: attachment is honoured only for the group's host. */
+  if (!err && (a->flags & W32_SPAWN_WIN16_ATTACH)) w32_win16_attach(child, t->process);
   if (!err) {
     a->error = w32_handle_install(t->process, child->w32->identity, ~0u,
                                   !!(a->handle_flags & 1), &ph);
@@ -302,6 +304,7 @@ uint32_t w32_process_call(struct proc_thread *t,
                  : err == -EACCES || err == -EPERM || err == -EROFS ? 5
                  : err == -ENOMEM                                   ? 8
                  : err == -ENOEXEC                                  ? 193
+                 : err == -ENOTSUP                                  ? 50 /* f5-19b: win16-member-launch */
                  : err == -EFAULT                                   ? 998
                  : err == -EINTR                                    ? 995
                  : err == -EIO                                      ? 1117

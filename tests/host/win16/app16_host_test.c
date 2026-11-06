@@ -1,0 +1,229 @@
+/* f5-19b wave 2 (fx-bc-w16rt): the fixture harness for the production
+ * Win16 host (sdk/win16/host, lane w16ui). Each Open Watcom fixture of
+ * tests/host/win16/apps runs on the production host with the executing RUN
+ * backend (x86run.c, libx86emu) over the mock LDT and memory; the host's
+ * trace hook records every builtin call ("MODULE.ordinal name"), and the
+ * run is compared with tests/host/win16/apps/fixtures.json: exit code, the
+ * required call-sequence prefix, and FNV-1a checksums of the full call
+ * trace and of the GDI calls (the screen checksum is pinned by the first
+ * green run on production USER/GDI, see fixtures.json).
+ *
+ * Written against w16ui's host.h of 2026-11-06 (read-only); adapt at merge.
+ * test_rt16.py builds it only when sdk/win16/host/host.h exists.
+ * SPDX-License-Identifier: GPL-2.0-only */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "../../../sdk/win16/host/host.h"
+#include "x86run.h"
+#include "../../../sdk/win32/user32/internal.h"
+#include <assert.h>
+
+static struct w16_host *active;
+static HWND primary;
+static unsigned script_step;
+static uint32_t screen_crc;
+void app16_lz_checks(struct w16_host *,unsigned);
+void app16_files_init(void),app16_files_done(void),app16_gdi_init(void);
+uint32_t app16_printer_dc(void);
+uint32_t ui_kernel_tid(void);
+int ui_kernel_queue_count(uint32_t,uint32_t *);
+static int queue_count(void *p,uint32_t tid,uint32_t *count){(void)p;return ui_kernel_queue_count(tid,count);}
+int host_app_file(unsigned,uintptr_t,uintptr_t,uintptr_t,uintptr_t,uintptr_t *);
+struct app16 {
+    struct w16_mock mock;
+    struct x86run cpu;
+    uint32_t tid, faults;
+    uint32_t trace_hash, gdi_hash, calls, gdi_calls;
+    char trace[8192];
+};
+static uint32_t fnv(uint32_t h, const char *s) { while (*s) { h ^= (uint8_t)*s++; h *= 16777619u; } return h; }
+static void *alloc(uint32_t n) { return calloc(1, n); }
+static uint32_t tid(void *p) { return ((struct app16 *)p)->tid; }
+static void wait_word(void *p, volatile uint32_t *v, uint32_t expected) { (void)p; (void)v; (void)expected; }
+static void wake_word(void *p, volatile uint32_t *v) { (void)p; (void)v; }
+static void pause_cpu(void *p) { (void)p; }
+HANDLE W32API GlobalAlloc(DWORD,DWORD);
+void *W32API GlobalLock(HANDLE);
+BOOL W32API GlobalUnlock(HANDLE);
+HANDLE W32API GlobalFree(HANDLE);
+DWORD W32API GlobalSize(HANDLE);
+extern void *host_gdi_proc(const char *);
+static uintptr_t resolve(void *,const char *,const char *);
+static int probe(void *p, uint32_t address, uint32_t bytes, int write)
+{
+    struct app16 *a = p;
+    for (uint32_t i = 0; i < bytes; i++) {
+        uint32_t at = address + i;
+        if (at < W16_MOCK_LINEAR_BASE || at - W16_MOCK_LINEAR_BASE >= W16_MOCK_LINEAR_BYTES) return 0;
+        uint8_t s = a->mock.committed[(at - W16_MOCK_LINEAR_BASE) / W16_PAGE];
+        if (!s || (write && s != 1)) return 0;
+    }
+    return 1;
+}
+static void fault(void *p, const struct ciuki_w32_win16_args *r, const char *name)
+{
+    struct app16 *a = p;
+    a->faults++;
+    fprintf(stderr,"adapter reason %u %s\n",active?active->ui.error:0,active && active->ui.reason?active->ui.reason:"");
+    fprintf(stderr, "app16 fault %s at %04x:%04x vector %u error %x\n", name, r->cs, r->eip, r->vector, r->error_code);
+}
+static void capture(void) {
+    if(!primary || !IsWindow(primary))return;
+    struct u32_window *w=u32_window(primary);assert(w && w->surface.pixels);
+    uint32_t crc=~0u;const uint8_t *bytes=w->surface.pixels;
+    for(uint32_t n=0;n<w->surface.height*w->surface.pitch;n++){crc^=bytes[n];for(unsigned b=0;b<8;b++)crc=(crc>>1)^((0u-(crc&1))&0xedb88320u);}
+    screen_crc=~crc;
+    const char *path=getenv("CIUKI_APP16_FRAME");
+    if(path) {
+        FILE *f=fopen(path,"wb");assert(f);fprintf(f,"P6\n%u %u\n255\n",w->surface.width,w->surface.height);
+        for(unsigned y=0;y<w->surface.height;y++)for(unsigned x=0;x<w->surface.width;x++) {
+            const uint8_t *p=bytes+y*w->surface.pitch+x*4;uint8_t rgb[3]={p[2],p[1],p[0]};assert(fwrite(rgb,1,3,f)==3);
+        }assert(!fclose(f));
+    }
+}
+static void trace(void *p, const char *module, unsigned ordinal, const char *name)
+{
+    struct app16 *a = p;
+    if(!strcmp(module,"USER") && ordinal==108 && primary) {
+        const char *image=getenv("CIUKI_APP16_IMAGE");
+        if(strstr(image,"notepad")) {
+            if(!script_step)PostMessageA(primary,WM_COMMAND,102,0);
+            else if(script_step==1){UpdateWindow(primary);capture();PostMessageA(primary,WM_CLOSE,0,0);}
+            script_step++;
+        } else if(strstr(image,"write") && script_step++==1){capture();PostMessageA(primary,WM_CLOSE,0,0);}
+    }
+    if(!strcmp(module,"USER") && ordinal==53)capture();
+    char key[32], line[96];
+    snprintf(key, sizeof key, "%s.%u;", module, ordinal);          /* names differ by table: hash ordinals */
+    snprintf(line, sizeof line, "%s.%u %s", module, ordinal, name ? name : "");
+    a->trace_hash = fnv(a->trace_hash, key); a->calls++;
+    if (!strcmp(module, "GDI")) { a->gdi_hash = fnv(a->gdi_hash, key); a->gdi_calls++; }
+    if (strlen(a->trace) + strlen(line) + 2 < sizeof a->trace) { strcat(a->trace, line); strcat(a->trace, "\n"); }
+}
+
+static struct {uint32_t proc;uint16_t instance;unsigned kind;} callbacks[16];
+static unsigned callback_count;
+static LRESULT callback_invoke(unsigned slot,HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
+    if(msg==WM_CREATE && !GetParent(hwnd))primary=hwnd;
+    struct w16ui_call call={hwnd,msg,wp,lp};intptr_t result=0;
+    if(callbacks[slot].kind==W16UI_PROC_ABORT) {
+        uint16_t dc;assert(w16ui_handle16(&active->ui,W16UI_DC,(uintptr_t)hwnd,&dc));
+        uint16_t args[]={dc,(uint16_t)msg};uint32_t value=0;
+        active->ui.ops.invoke_words(&active->binding,callbacks[slot].proc,callbacks[slot].instance,args,2,W16_RET_WORD,&value);return value;
+    }
+    if(!w16ui_call16_as(&active->ui,callbacks[slot].proc,callbacks[slot].instance,callbacks[slot].kind,&call,&result))
+        fprintf(stderr,"callback %x failed %u %s\n",msg,active->ui.error,active->ui.reason);
+    return result;
+}
+#define CALLBACK(n) static LRESULT W32API cb##n(HWND h,UINT m,WPARAM w,LPARAM l){return callback_invoke(n,h,m,w,l);}
+CALLBACK(0) CALLBACK(1) CALLBACK(2) CALLBACK(3) CALLBACK(4) CALLBACK(5) CALLBACK(6) CALLBACK(7)
+CALLBACK(8) CALLBACK(9) CALLBACK(10) CALLBACK(11) CALLBACK(12) CALLBACK(13) CALLBACK(14) CALLBACK(15)
+static const WNDPROC entries[]={cb0,cb1,cb2,cb3,cb4,cb5,cb6,cb7,cb8,cb9,cb10,cb11,cb12,cb13,cb14,cb15};
+static int callback_typed(void *p,uint32_t proc,uint16_t inst,unsigned kind,uintptr_t *out) {
+    (void)p;assert(callback_count<16);unsigned slot=callback_count++;
+    callbacks[slot].proc=proc;callbacks[slot].instance=inst;callbacks[slot].kind=kind;*out=(uintptr_t)entries[slot];return 1;
+}
+static int callback(void *p,uint32_t proc,uint16_t inst,uintptr_t *out){return callback_typed(p,proc,inst,W16UI_PROC_WINDOW,out);}
+static void revoke_callback(void *p,uintptr_t entry){(void)p;(void)entry;}
+unsigned W32API GetWindowsDirectoryA(char *,unsigned),GetSystemDirectoryA(char *,unsigned);
+unsigned W32API GetProfileIntA(const char *,const char *,int);
+BOOL W32API WriteProfileStringA(const char *,const char *,const char *);
+BOOL W32API WritePrivateProfileStringA(const char *,const char *,const char *,const char *);
+unsigned W32API GetFileVersionInfoSizeA(const char *,uint32_t *);
+int W32API GetFileVersionInfoA(const char *,uint32_t,uint32_t,void *);
+unsigned W32API VerFindFileA(unsigned,const char *,const char *,const char *,char *,uint32_t *,char *,uint32_t *);
+unsigned W32API VerInstallFileA(unsigned,const char *,const char *,const char *,const char *,const char *,char *,uint32_t *);
+uint16_t W32API GlobalAddAtomA(const char *),GlobalDeleteAtom(uint16_t);
+int W32API lstrcmpiA(const char *,const char *);
+intptr_t W32API PackDDElParam(unsigned,uintptr_t,uintptr_t);
+int W32API UnpackDDElParam(unsigned,intptr_t,uintptr_t *,uintptr_t *);
+int W32API FreeDDElParam(unsigned,intptr_t);
+struct open_dialog {uint32_t size;HWND owner;HINSTANCE instance;const char *filter;char *custom;uint32_t max_custom,index;char *file;uint32_t max_file;char *title;uint32_t max_title;const char *directory,*caption;uint32_t flags;uint16_t offset,extension;const char *defext;intptr_t data;uintptr_t hook;const char *template_name;};
+static int W32API save_dialog(struct open_dialog *d) {assert(d->max_file>13);strcpy(d->file,"C:\\CIUKI.TXT");return 1;}
+struct print_dialog {uint32_t size;HWND owner;HANDLE mode,names;HDC dc;uint32_t flags;uint16_t from,to,min,max,copies;HINSTANCE instance;intptr_t data;uintptr_t hook,setup;const char *print_name,*setup_name;HANDLE print_template,setup_template;};
+static int W32API print_dialog(struct print_dialog *d) {d->dc=(HDC)(uintptr_t)app16_printer_dc();assert(d->dc);return 1;}
+static uint32_t dos(void *opaque,struct w16_task *task,struct ciuki_w32_win16_args *r) {
+    struct app16 *a=opaque;(void)task;if(!r)return 0;
+    unsigned op=r->eax>>8&255;uintptr_t result=0;DWORD count=0;
+    uint32_t address=0;void *data=0;
+    if(op==0x3c || op==0x3d || op==0x3f || op==0x40) {
+        uint32_t n=op==0x3c || op==0x3d?128:r->ecx&65535;
+        if(w16_linear32(&active->selectors,(struct w16_address32){r->edx&65535,r->ds,0},n,op==0x3f,&address))return 487;
+        data=w16_mock_memory_ops.pointer(&a->mock,address,n);if(!data)return 487;
+    }
+    r->eflags&=~1u;
+    if(op==0x3c || op==0x3d) {
+        assert(host_app_file(1,(uintptr_t)data,op==0x3c?0x40000000:0x80000000,op==0x3c?2:3,0,&result));
+        if(result==(uintptr_t)-1){r->eflags|=1;r->eax=2;}else r->eax=(uint32_t)result-0x6000+5;
+    } else if(op==0x3f || op==0x40) {
+        if(!host_app_file(op==0x3f?2:5,(r->ebx&65535)-5+0x6000,(uintptr_t)data,r->ecx&65535,(uintptr_t)&count,&result) || !result){r->eflags|=1;r->eax=6;}else r->eax=count;
+    } else if(op==0x3e) {
+        if(!host_app_file(6,(r->ebx&65535)-5+0x6000,0,0,0,&result) || !result){r->eflags|=1;r->eax=6;}else r->eax=0;
+    } else if(op==0x42) {
+        if(!host_app_file(4,(r->ebx&65535)-5+0x6000,((r->ecx&65535)<<16)|(r->edx&65535),r->eax&255,0,&result) || result==UINT32_MAX){r->eflags|=1;r->eax=6;}
+        else {r->eax=result&65535;r->edx=result>>16;}
+    } else {fprintf(stderr,"fixture DOS %x\n",op);r->eflags|=1;r->eax=1;}
+    return 0;
+}
+#define EXPORT(n) {#n,(uintptr_t)n}
+static uintptr_t resolve(void *p,const char *module,const char *name) {
+    (void)p;
+    if(!strcmp(name,"lstrlenA"))return (uintptr_t)w32_strlen;
+    if(!strcmp(module,"gdi32.dll"))return (uintptr_t)host_gdi_proc(name);
+    static const struct {const char *name;uintptr_t address;} functions[]={
+        {"GetSaveFileNameA",(uintptr_t)save_dialog},{"PrintDlgA",(uintptr_t)print_dialog},
+        EXPORT(GetWindowsDirectoryA),EXPORT(GetSystemDirectoryA),EXPORT(GetTickCount),
+        EXPORT(GetProfileIntA),EXPORT(WriteProfileStringA),EXPORT(WritePrivateProfileStringA),
+        EXPORT(GetFileVersionInfoSizeA),EXPORT(GetFileVersionInfoA),EXPORT(VerFindFileA),EXPORT(VerInstallFileA),EXPORT(GlobalAddAtomA),EXPORT(GlobalDeleteAtom),EXPORT(lstrcmpiA),EXPORT(PackDDElParam),EXPORT(UnpackDDElParam),EXPORT(FreeDDElParam),
+        EXPORT(LoadMenuIndirectA),EXPORT(DestroyMenu),EXPORT(GetWindowThreadProcessId),EXPORT(FillRect),EXPORT(RegisterClassA),EXPORT(CreateWindowExA),EXPORT(DefWindowProcA),
+        EXPORT(LoadIconA),EXPORT(LoadCursorA),EXPORT(ShowWindow),EXPORT(UpdateWindow),
+        EXPORT(InvalidateRect),EXPORT(GetClientRect),EXPORT(MoveWindow),EXPORT(SetWindowTextA),EXPORT(GetWindowTextA),
+        EXPORT(BeginPaint),EXPORT(EndPaint),EXPORT(GetDC),EXPORT(ReleaseDC),EXPORT(DestroyWindow),
+        EXPORT(TranslateMessage),EXPORT(TranslateAcceleratorA),EXPORT(CreateAcceleratorTableA),
+        EXPORT(GetWindowWord),EXPORT(SetFocus),EXPORT(PostQuitMessage),EXPORT(SendMessageA),EXPORT(GetClassNameA),
+        EXPORT(GlobalAlloc),EXPORT(GlobalLock),EXPORT(GlobalUnlock),EXPORT(GlobalFree),EXPORT(GlobalSize)
+    };
+    for(unsigned i=0;i<sizeof(functions)/sizeof(functions[0]);i++)if(!strcmp(name,functions[i].name))return functions[i].address;
+    fprintf(stderr,"unbound fixture native %s!%s\n",module,name);return 0;
+}
+int app16_main(int,char **);
+void test_w16apps(void) {
+    const char *image=getenv("CIUKI_APP16_IMAGE");assert(image);char *args[]={"app16",(char *)image,getenv("CIUKI_APP16_COMMAND")};
+    callback_count=0;assert(!app16_main(3,args));
+}
+int app16_main(int argc, char **argv)
+{
+    if (argc < 3) { fprintf(stderr, "usage: app16_host_test image.exe command-line\n"); return 2; }
+    FILE *f = fopen(argv[1], "rb");
+    if (!f) return 2;
+    static uint8_t image[1 << 20];
+    size_t n = fread(image, 1, sizeof image, f);
+    fclose(f);
+    struct app16 *a = calloc(1, sizeof *a);
+    struct w16_host *h = calloc(1, sizeof *h);
+    uint8_t *space = calloc(1, W16_MOCK_LINEAR_BYTES);
+    app16_files_init();app16_gdi_init();primary=0;script_step=0;screen_crc=0;
+    a->tid = ui_kernel_tid(); a->trace_hash = a->gdi_hash = 2166136261u;
+    w16_mock_init(&a->mock, space, alloc, free);
+    x86run_init(&a->cpu, &a->mock);
+    struct w16_host_ops ops = { .tid = tid, .wait = wait_word, .wake = wake_word, .pause = pause_cpu,
+                                .resolve = resolve, .probe = probe, .fault = fault, .trace = trace, .dos = dos, .queue_count=queue_count };
+    uint32_t e = w16_host_init(h, &ops, a, &w16_mock_memory_ops, &a->mock, &w16_ldt_mock_ops, &a->mock,
+                               &x86run_ops, &a->cpu, 0, 0);
+    unsigned task = 0;
+    active=h;
+    if (!e) {h->ui.ops.callback=callback;h->ui.ops.callback_typed=callback_typed;h->ui.ops.revoke=revoke_callback;}
+    if (!e) e = w16_host_task(h, image, (uint32_t)n, argv[1], argv[2], "PATH=C:\\WINDOWS\0\0", 1, &task);
+    if (!e) app16_lz_checks(h,task);
+    if (!e) e = w16_host_execute(h, task);
+    printf("app16 %s: status=%u exit=%u faults=%u calls=%u trace=%08x gdi=%u/%08x instructions=%llu\n",
+           argv[1], e, e ? 0 : h->state[task].exit_code, a->faults, a->calls, a->trace_hash, a->gdi_calls,
+           a->gdi_hash, a->cpu.executed);
+    printf("%s", a->trace);printf("APP16_SCREEN %08x\n",screen_crc);
+    assert(!e && !a->faults);
+    assert(w16_host_destroy(h, 0));
+    x86run_done();
+    free(h); free(space); free(a);app16_files_done();
+    return 0;
+}

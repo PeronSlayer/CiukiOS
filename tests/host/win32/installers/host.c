@@ -130,6 +130,27 @@ BOOL W32API CloseHandle(HANDLE h){
 }
 BOOL W32API ReadFile(HANDLE h,void *p,DWORD n,DWORD *done,OVERLAPPED *ov){(void)ov;ssize_t r=read((int)(intptr_t)h-16,p,n);*done=r<0?0:(DWORD)r;return r>=0?1:fail();}
 BOOL W32API WriteFile(HANDLE h,const void *p,DWORD n,DWORD *done,OVERLAPPED *ov){host_file_model_us+=500+(n+511)/512;(void)ov;if(host_full){*done=0;error=112;return 0;}ssize_t r=write((int)(intptr_t)h-16,p,n);*done=r<0?0:(DWORD)r;return r>=0?1:fail();}
+/* File transport for the production LZ32 provider used by VerInstallFile. */
+int32_t W32API _lopen(const char *name,int32_t flags){
+  HANDLE h=CreateFileA(name,flags&3?0xc0000000u:0x80000000u,3,0,3,0,0);
+  return h==K32_INVALID?-1:(int32_t)(intptr_t)h;
+}
+int32_t W32API _lcreat(const char *name,int32_t flags){
+  (void)flags;HANDLE h=CreateFileA(name,0x40000000u,3,0,2,0,0);
+  return h==K32_INVALID?-1:(int32_t)(intptr_t)h;
+}
+int32_t W32API _lclose(int32_t fd){return CloseHandle((HANDLE)(intptr_t)fd)?0:-1;}
+int32_t W32API _llseek(int32_t fd,int32_t offset,int32_t origin){
+  off_t at=lseek(fd-16,offset,origin);return at<0 || at>INT32_MAX?-1:(int32_t)at;
+}
+int32_t W32API _lread(int32_t fd,void *bytes,uint32_t n){
+  DWORD got;return ReadFile((HANDLE)(intptr_t)fd,bytes,n,&got,0)?(int32_t)got:-1;
+}
+int32_t W32API _lwrite(int32_t fd,const void *bytes,uint32_t n){
+  DWORD wrote;return WriteFile((HANDLE)(intptr_t)fd,bytes,n,&wrote,0)?(int32_t)wrote:-1;
+}
+void *w32lz_alloc(uint32_t n){return malloc(n?n:1);}
+void w32lz_free(void *p){free(p);}
 BOOL W32API FlushFileBuffers(HANDLE h){
   if(host_info_failure==2 && h==info_handle){host_info_failure=0;error=1117;return 0;}
   host_file_model_us+=100000;host_file_barriers++;return !fsync((int)(intptr_t)h-16);}

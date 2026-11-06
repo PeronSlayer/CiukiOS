@@ -276,6 +276,8 @@ NO_INPUT_ONE(midiInStop)
 NO_INPUT_HEADER(midiInPrepareHeader)
 NO_INPUT_HEADER(midiInUnprepareHeader)
 NO_INPUT_HEADER(midiInAddBuffer)
+uint32_t API midiInGetID(uintptr_t h, uint32_t *id)
+{ (void)h; (void)id; return 5; }
 
 #include <ciuki/abi.h>
 struct wave_input {

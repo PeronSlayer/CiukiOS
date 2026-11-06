@@ -361,6 +361,13 @@ static void versions(void){
   assert(!VerInstallFileA(1,"gdi32.dll","gdi32.dll","C:\\Source DLLs","C:\\System\\Win32",0,tmp,&cap));
   assert(!tmp[0] && cap==1);
   cap=sizeof(tmp);assert(VerInstallFileA(0,"missing.dll","missing.dll","C:\\Source DLLs","C:\\Source DLLs",0,tmp,&cap)==0x10000u);
+  host_full=1;cap=sizeof(tmp);
+  assert(VerInstallFileA(1,"gdi32.dll","failed.dll","C:\\Source DLLs","C:\\Source DLLs",0,tmp,&cap)==0x100u);
+  host_full=0;assert(GetFileAttributesA("C:\\Source DLLs\\failed.dll")==~0u);
+  extern BOOL host_close_failure;
+  host_close_failure=1;cap=sizeof(tmp);
+  assert(VerInstallFileA(1,"gdi32.dll","failed.dll","C:\\Source DLLs","C:\\Source DLLs",0,tmp,&cap)==0x800u);
+  assert(!host_close_failure && GetFileAttributesA("C:\\Source DLLs\\failed.dll")==~0u);
   assert(GetFileAttributesA("C:\\Program Files\\Ciuki Fixture\\gdi32.dll")!=~0u);
   assert(GetFileAttributesA("C:\\System\\Win32\\gdi32.dll")==~0u);
   DWORD ignored,n=GetFileVersionInfoSizeA("C:\\WINDOWS\\SYSTEM\\gdi32.dll",&ignored);assert(n==192);

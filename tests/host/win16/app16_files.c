@@ -1,0 +1,151 @@
+/* Host file transport only. All guest APIs, USER/GDI, INI/version and
+ * printing engines above this seam are production implementations.
+ * SPDX-License-Identifier: MIT */
+#define _GNU_SOURCE
+#include <w32/kernel32.h>
+#include <w32/server.h>
+#undef _SC_PAGESIZE
+#undef _SC_OPEN_MAX
+#undef _SC_ARG_MAX
+#undef _SC_THREAD_KEYS_MAX
+#undef _SC_THREAD_STACK_MIN
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <assert.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <errno.h>
+#include "../../../apps/libprint/print.h"
+static char root[512];
+extern _Thread_local struct w32_teb *w32_model_teb;
+static struct w32_teb teb;static struct w32_peb peb;static RTL_CRITICAL_SECTION ini_lock;
+extern DWORD w32r_exchange(const void *,DWORD,void *,DWORD,DWORD *);
+uint32_t w32_server_exchange(const void *r,uint32_t n,void *out,uint32_t cap,uint32_t *used) {return w32r_exchange(r,n,out,cap,used);}
+int w32_copy_string(char *out,uint32_t cap,const char *in){size_t n=strlen(in);if(n>=cap)return 0;memcpy(out,in,n+1);return 1;}
+
+static FILE *files[128];
+static void path(char out[1024],const char *in) {
+    if(!strncmp(in,"C:\\WINDOWS\\FONTS\\",17)) {snprintf(out,1024,"assets/fonts/liberation/%s",in+17);return;}
+    size_t n=(size_t)snprintf(out,1024,"%s/",root);
+    if(!strchr(in,':') && in[0]!='/' && in[0]!='\\') {memcpy(out+n,"C/",2);n+=2;}
+    for(;*in && n<1023;in++)if(*in!=':')out[n++]=*in=='\\'?'/':*in;
+    out[n]=0;
+}
+static void parents(char *name) {for(char *p=name+1;*p;p++)if(*p=='/'){*p=0;mkdir(name,0700);*p='/';}}
+int host_app_file(unsigned op,uintptr_t a,uintptr_t b,uintptr_t c,uintptr_t d,uintptr_t *out) {
+    if(!root[0])return 0;*out=0;
+    if(op==1) {
+        char name[1024];path(name,(const char *)a);
+        const char *mode=(c==1 || c==2 || c==4 || c==5)?"w+b":(b&0x40000000u)?"r+b":"rb";
+        if(c==1 && !access(name,F_OK)){SetLastError(80);*out=(uintptr_t)-1;return 1;}
+        if(mode[0]=='w')parents(name);
+        FILE *f=fopen(name,mode);if(!f){SetLastError(2);*out=(uintptr_t)-1;return 1;}
+        unsigned i;for(i=0;i<128;i++)if(!files[i])break;assert(i<128);files[i]=f;*out=0x6000+i;return 1;
+    }
+    if(op==8 || op==9) {
+        char from[1024],to[1024];path(from,(const char *)a);
+        if(op==8){*out=!unlink(from);if(!*out)SetLastError(2);return 1;}
+        path(to,(const char *)b);parents(to);FILE *in=fopen(from,"rb"),*dest=in?fopen(to,"wb"):0;
+        if(!in || !dest){if(in)fclose(in);SetLastError(2);return 1;}
+        char data[4096];size_t n;int ok=1;while((n=fread(data,1,sizeof(data),in)))if(fwrite(data,1,n,dest)!=n){ok=0;break;}
+        *out=ok && !ferror(in);fclose(in);fclose(dest);return 1;
+    }
+    if(a<0x6000 || a>=0x6080 || !files[a-0x6000])return 0;
+    FILE *f=files[a-0x6000];
+    switch(op) {
+    case 2:*(DWORD *)d=(DWORD)fread((void *)b,1,c,f);*out=!ferror(f);break;
+    case 3:{long at=ftell(f);fseek(f,0,SEEK_END);*out=(uintptr_t)ftell(f);fseek(f,at,SEEK_SET);if(b)*(DWORD *)b=0;break;}
+    case 4:if(d)*(LONG *)d=0;if(fseek(f,(int32_t)b,(int)c))*out=~0u;else *out=(uintptr_t)ftell(f);break;
+    case 5:*(DWORD *)d=(DWORD)fwrite((void *)b,1,c,f);*out=*(DWORD *)d==c;break;
+    case 6:*out=!fclose(f);files[a-0x6000]=0;break;
+    case 7:*out=!fflush(f);break;
+    default:assert(0);
+    }return 1;
+}
+DWORD W32API GetFullPathNameA(const char *name,DWORD cap,char *out,char **last) {
+    const char *prefix=strchr(name,':')?"":"C:\\";size_t n=strlen(prefix)+strlen(name);
+    if(cap>n){strcpy(out,prefix);strcat(out,name);if(last){*last=strrchr(out,'\\');if(*last)(*last)++;}}
+    return (DWORD)n;
+}
+BOOL W32API CreateDirectoryA(const char *name,SECURITY_ATTRIBUTES *security) {(void)security;char p[1024];path(p,name);parents(p);return !mkdir(p,0700) || errno==EEXIST;}
+BOOL W32API MoveFileA(const char *from,const char *to) {char a[1024],b[1024];path(a,from);path(b,to);parents(b);return !rename(a,b);}
+DWORD W32API GetFileAttributesA(const char *name) {char p[1024];path(p,name);struct stat s;if(stat(p,&s)){SetLastError(2);return ~0u;}return S_ISDIR(s.st_mode)?16:32;}
+DWORD W32API GetModuleFileNameA(HANDLE h,char *out,DWORD cap){(void)h;const char *name="C:\\CIUKI\\INSTALL16.EXE";if(cap<=strlen(name))return 0;strcpy(out,name);return (DWORD)strlen(name);}
+unsigned W32API GetWindowsDirectoryA(char *out,unsigned cap){if(cap<11)return 11;strcpy(out,"C:\\WINDOWS");return 10;}
+unsigned W32API GetSystemDirectoryA(char *out,unsigned cap){if(cap<18)return 18;strcpy(out,"C:\\WINDOWS\\SYSTEM");return 17;}
+void *k32_alloc(DWORD bytes){return HeapAlloc(GetProcessHeap(),0,bytes);}
+void k32_free(void *p,DWORD bytes){(void)bytes;HeapFree(GetProcessHeap(),0,p);}
+int k32_profile_begin(void){return 1;}
+void k32_profile_end(void){}
+/* System atom transport used by real PROGMAN, shared with Win16 USER. */
+static uint16_t atom(unsigned op,const char *name,uint16_t id) {
+    char packet[sizeof(struct w32r_request)+256+2]={0};struct w32r_request *r=(void *)packet;
+    *r=(struct w32r_request){.version=1,.op=op,.path_bytes=1,.name_bytes=1,.key=id};
+    if(name){r->name_bytes=(uint32_t)strlen(name)+1;strcpy(packet+sizeof(*r)+1,name);}
+    uint8_t *out=calloc(1,W32R_MAX);assert(out);DWORD used;
+    DWORD e=w32_server_exchange(packet,sizeof(*r)+r->path_bytes+r->name_bytes,out,W32R_MAX,&used);
+    struct w32r_reply reply;memcpy(&reply,out,sizeof(reply));free(out);
+    return !e && !reply.error?(uint16_t)reply.key:0;
+}
+uint16_t W32API GlobalAddAtomA(const char *name){if((uintptr_t)name<=65535)return (uint16_t)(uintptr_t)name;return atom(W32R_ATOM_ADD,name,0);}
+uint16_t W32API GlobalDeleteAtom(uint16_t id){atom(W32R_ATOM_DELETE,0,id);return 0;}
+int W32API lstrcmpiA(const char *a,const char *b){return w32_stricmp(a,b);}
+/* Test transport for version.dll; handles and file bytes use the same seam. */
+#include "../../../sdk/win32/services/files.h"
+int w32v_open(const void *name,int wide,struct w32v_file *f){assert(!wide);HANDLE h=CreateFileA(name,0x80000000,3,0,3,0,0);if(h==K32_INVALID)return 0;f->handle=(uintptr_t)h;f->size=GetFileSize(h,0);return 1;}
+int w32v_read(struct w32v_file *f,uint32_t at,void *out,uint32_t bytes){DWORD got;if(SetFilePointer((HANDLE)f->handle,(LONG)at,0,0)!=at)return 0;return ReadFile((HANDLE)f->handle,out,bytes,&got,0) && got==bytes;}
+void w32v_close(struct w32v_file *f){CloseHandle((HANDLE)f->handle);}
+void w32r_last_error(uint32_t e){SetLastError(e);}
+static void put_file(const char *name,const void *bytes,size_t size){char p[1024];path(p,name);parents(p);FILE *f=fopen(p,"wb");assert(f);assert(fwrite(bytes,1,size,f)==size);assert(!fclose(f));}
+void host_app_shell_init(const char *),host_app_shell_done(void);
+void app16_files_init(void) {
+    peb.FastPebLock=&ini_lock;teb.ProcessEnvironmentBlock=&peb;w32_model_teb=&teb;RtlInitializeCriticalSection(&ini_lock);
+    strcpy(root,"build/host/win16/app-production/fs-XXXXXX");assert(mkdtemp(root));
+    put_file("CIUKI.TXT","woof",4);put_file("A:\\README.TXT","Classic computing, one woof at a time.\r\n",sizeof("Classic computing, one woof at a time.\r\n")-1);
+    const uint8_t szdd[]={0x53,0x5a,0x44,0x44,0x88,0xf0,0x27,0x33,'A','E',4,0,0,0,15,'w','o','o','f'};
+    put_file("A:\\NOTEPAD.EX_",szdd,sizeof(szdd));const char *dll=getenv("CIUKI_APP16_DLL");assert(dll);FILE *input=fopen(dll,"rb");assert(input);
+    uint8_t compressed[65536];size_t dll_bytes=fread(compressed,1,sizeof(compressed),input);assert(feof(input));fclose(input);
+    put_file("A:\\CIUKIDLL.DL_",compressed,dll_bytes);
+    struct cp_config config={.magic=CP_CONFIG_MAGIC,.version=1};struct cp_printer *p=&config.printers[0];
+    p->present=1;p->driver=CP_POSTSCRIPT;strcpy(p->name,"Fixture printer");strcpy(p->port,"C:\\PRINT.PS");
+    p->page=(struct cp_page){.width=612,.height=792,.left=18,.top=18,.right=18,.bottom=18,.copies=1};
+    put_file("/WINDOWS/SPOOL/printers",&config,sizeof(config));
+    CreateDirectoryA("C:\\WINDOWS\\Start Menu\\Programs",0);host_app_shell_init(root);
+}
+void app16_files_done(void) {
+    for(unsigned i=0;i<128;i++)if(files[i]){fclose(files[i]);files[i]=0;}
+    /* The Python owner removes this bounded temporary directory after assertions. */
+    host_app_shell_done();printf("APP16_FILES %s\n",root);root[0]=0;
+}
+/* Root the production shell's native absolute paths in the fixture disk. */
+#include "../../../apps/w32srv/shell.h"
+static struct ws_fs shell_fs;
+static const char *shell_path(const char *in,char out[1024]) {
+    if(in[0]!='/')return in;
+    snprintf(out,1024,"%s/C%s",root,in);return out;
+}
+static int shell_stat(void *o,const char *p,int *d,uint64_t *n){(void)o;char x[1024];return shell_fs.stat(shell_fs.opaque,shell_path(p,x),d,n);}
+static int shell_mkdir(void *o,const char *p){(void)o;char x[1024];return shell_fs.mkdir(shell_fs.opaque,shell_path(p,x));}
+static int shell_rmdir(void *o,const char *p){(void)o;char x[1024];return shell_fs.rmdir(shell_fs.opaque,shell_path(p,x));}
+static int shell_unlink(void *o,const char *p){(void)o;char x[1024];return shell_fs.unlink(shell_fs.opaque,shell_path(p,x));}
+static int shell_rename(void *o,const char *p,const char *q){(void)o;char x[1024],y[1024];return shell_fs.rename(shell_fs.opaque,shell_path(p,x),shell_path(q,y));}
+static int shell_read(void *o,const char *p,uint8_t **d,size_t *n,size_t cap){(void)o;char x[1024];return shell_fs.read(shell_fs.opaque,shell_path(p,x),d,n,cap);}
+static int shell_write(void *o,const char *p,const void *d,size_t n){(void)o;char x[1024];return shell_fs.write(shell_fs.opaque,shell_path(p,x),d,n);}
+static int shell_list(void *o,const char *p,int(*cb)(void *,const char *,int),void *arg){(void)o;char x[1024];return shell_fs.list(shell_fs.opaque,shell_path(p,x),cb,arg);}
+void app16_shell_fs(struct ws_fs *fs) {
+    ws_posix_fs(&shell_fs);*fs=shell_fs;
+    fs->stat=shell_stat;fs->mkdir=shell_mkdir;fs->rmdir=shell_rmdir;fs->unlink=shell_unlink;
+    fs->rename=shell_rename;fs->read=shell_read;fs->write=shell_write;fs->list=shell_list;
+}
+
+/* The flat LZ32 provider uses the same file transport as native INI/version. */
+int32_t W32API _lopen(const char *name,int32_t flags) {uintptr_t out;host_app_file(1,(uintptr_t)name,flags?0xc0000000u:0x80000000u,3,0,&out);return (int32_t)out;}
+int32_t W32API _lcreat(const char *name,int32_t flags) {(void)flags;uintptr_t out;host_app_file(1,(uintptr_t)name,0x40000000,2,0,&out);return (int32_t)out;}
+int32_t W32API _lclose(int32_t fd){uintptr_t out;return host_app_file(6,(uint32_t)fd,0,0,0,&out) && out?0:-1;}
+int32_t W32API _llseek(int32_t fd,int32_t offset,int32_t origin){uintptr_t out;return host_app_file(4,(uint32_t)fd,(uint32_t)offset,(uint32_t)origin,0,&out)?(int32_t)out:-1;}
+int32_t W32API _lread(int32_t fd,void *bytes,uint32_t n){uintptr_t out;DWORD got;return host_app_file(2,(uint32_t)fd,(uintptr_t)bytes,n,(uintptr_t)&got,&out) && out?(int32_t)got:-1;}
+int32_t W32API _lwrite(int32_t fd,const void *bytes,uint32_t n){uintptr_t out;DWORD got;return host_app_file(5,(uint32_t)fd,(uintptr_t)bytes,n,(uintptr_t)&got,&out) && out?(int32_t)got:-1;}
+int32_t W32API OpenFile(const char *name,void *of,uint32_t flags){(void)of;return flags&0x1000?_lcreat(name,0):_lopen(name,flags&3);}
+void *w32lz_alloc(uint32_t n){return malloc(n?n:1);}
+void w32lz_free(void *p){free(p);}

@@ -8,6 +8,10 @@
 
 extern int w32_thread_init(struct proc_thread *, bool) __attribute__((weak));
 extern void w32_thread_cleanup(struct proc_thread *) __attribute__((weak));
+/* f5-19b P1: Win16 host thread limit and the task's host record (proc/win32/win16.c). */
+extern bool w32_win16_host(const struct process *) __attribute__((weak));
+extern bool w32_win16_thread_limit(const struct process *) __attribute__((weak));
+extern void w32_win16_thread_created(struct proc_thread *) __attribute__((weak));
 
 static struct proc_thread *threads[CIUKI_THREAD_MAX];
 static uint32_t next_tid = 1;
@@ -105,7 +109,11 @@ int proc_thread_prepare(struct process *p, uint32_t entry, uint32_t argument,
     unsigned slot = 0;
     while (slot < CIUKI_THREAD_MAX && threads[slot])
         slot++;
-    if (slot == CIUKI_THREAD_MAX || p->threads == CIUKI_PROCESS_THREAD_MAX || next_tid > CIUKI_ID_MAX)
+    /* f5-19b P1: a Win16 host may hold W32_WIN16_THREADS_MAX threads (one per
+     * task plus its own); every other process keeps CIUKI_PROCESS_THREAD_MAX. */
+    bool win16_host = w32_win16_host && w32_win16_host(p);
+    if (slot == CIUKI_THREAD_MAX || next_tid > CIUKI_ID_MAX ||
+        (win16_host ? w32_win16_thread_limit(p) : p->threads == CIUKI_PROCESS_THREAD_MAX))
         return -EAGAIN;
     struct proc_thread *t = kzalloc(sizeof(*t));
     if (!t)
@@ -133,6 +141,7 @@ int proc_thread_prepare(struct process *p, uint32_t entry, uint32_t argument,
     }
     if (!err && !(t->task = task_create_native(p, entry, esp)))
         err = -ENOMEM;
+    if (!err && win16_host) w32_win16_thread_created(t);
     if (err) {
         proc_thread_discard(t);
         return err;
