@@ -1222,6 +1222,17 @@
     "status": "retained"
   },
   {
+    "icon": "folder",
+    "object": "apps/desktop/catalog.h:folder",
+    "previous": "folder",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/catalog.h",
+    "status": "retained"
+  },
+  {
     "icon": "haiku-clock",
     "object": "apps/desktop/catalog.h:haiku-clock",
     "previous": "haiku-clock",
@@ -1330,6 +1341,17 @@
     "icon": "internet-web-browser",
     "object": "apps/desktop/catalog.h:internet-web-browser",
     "previous": "internet-web-browser",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "network-workgroup",
+    "object": "apps/desktop/catalog.h:network-workgroup",
+    "previous": "network-workgroup",
     "previous_derived_sizes": [
       48
     ],
@@ -2643,6 +2665,17 @@
     "status": "retained"
   },
   {
+    "icon": "network-wired",
+    "object": "apps/files/app.c:network-wired",
+    "previous": "network-wired",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/files/app.c",
+    "status": "retained"
+  },
+  {
     "icon": "printer",
     "object": "apps/files/app.c:printer",
     "previous": "printer",
@@ -3845,6 +3878,17 @@
     "status": "generic fallback"
   },
   {
+    "icon": "folder",
+    "object": "program:briefcase",
+    "previous": "folder",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "retained"
+  },
+  {
     "icon": "accessories-calculator",
     "object": "program:calc",
     "previous": "accessories-calculator",
@@ -3947,6 +3991,17 @@
     "icon": "user-desktop",
     "object": "program:desktop",
     "previous": "user-desktop",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "retained"
+  },
+  {
+    "icon": "drive-harddisk",
+    "object": "program:diskmaint",
+    "previous": "drive-harddisk",
     "previous_derived_sizes": [
       48
     ],
@@ -4134,6 +4189,17 @@
     "icon": "audio-x-generic",
     "object": "program:music",
     "previous": "audio-x-generic",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "retained"
+  },
+  {
+    "icon": "network-workgroup",
+    "object": "program:netshare",
+    "previous": "network-workgroup",
     "previous_derived_sizes": [
       48
     ],
@@ -5517,6 +5583,17 @@
     "status": "retained"
   },
   {
+    "icon": "text-x-script",
+    "object": "type:.js",
+    "previous": "text-x-script",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "retained"
+  },
+  {
     "icon": "emblem-system",
     "object": "type:.json",
     "previous": "emblem-system",
@@ -6158,6 +6235,17 @@
     "icon": "text-x-generic",
     "object": "type:.txt",
     "previous": "text-x-generic",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "retained"
+  },
+  {
+    "icon": "text-x-script",
+    "object": "type:.vbs",
+    "previous": "text-x-script",
     "previous_derived_sizes": [
       48
     ],

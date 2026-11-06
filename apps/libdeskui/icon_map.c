@@ -46,6 +46,7 @@ const struct du_icon_map du_icon_map[] = {
     {"program:desktop", "user-desktop"},
     {"program:setup", "system-installer"},
     {"program:netsurf", "internet-web-browser"},       /* NetSurf, the browser application (apps/desktop/catalog.h) */
+    {"program:netshare", "network-workgroup"},        /* fx-bc-nw1/nw2: Network Neighborhood and Sharing (catalog.h) */
     /* Accessories (apps/desktop/catalog.h: the launcher's Tango names). */
     {"program:cdplayer", "media-optical"},
     {"program:clipbrd", "edit-paste"},                  /* same catalogue icon in Files and the desktop */
