@@ -1310,8 +1310,13 @@ int main(int argc, char **argv)
 }
 
 int ciuki_display_query(struct ciuki_display_info *i) { (void)i; return -ENOSYS; }
-int ciuki_display_set_refresh(uint16_t id,uint32_t rate) { (void)rate;return ciuki_display_set(id); }
+/* fx-bc-nw1: the SMB redirector lives in apps/files/vfs.c, which this replay
+ * replaces with fake_vfs.c; Files sees no network provider here. */
+struct files_network_request;
+int fm_network_action(struct files_network_request *q) { (void)q; return -ENOSYS; }
+void fm_network_shutdown(void) {}
 int ciuki_display_set(uint16_t id) { (void)id; return -EPERM; }
+int ciuki_display_set_refresh(uint16_t id,uint32_t rate) { (void)rate;return ciuki_display_set(id); }
 int ciuki_display_accel(int fd,const struct ciuki_accel_request *q) { (void)fd;(void)q;return -ENOSYS; }
 int ciuki_display_accel_info(int fd,uint32_t generation,struct ciuki_accel_info *out) { (void)fd;(void)generation;(void)out;return -ENOSYS; }
 int ciuki_display_engine_info(int fd,uint32_t generation,struct ciuki_display_engine_info *out) { (void)fd;(void)generation;(void)out;return -ENOSYS; }
