@@ -150,6 +150,7 @@ static void format_progress_tests(const char *frames)
         disk_test_app=NULL; disk_test_ui=NULL;
     }
     puts("PASS fx-bc fm2 Format UI: sector progress, Cancel and close wait for cooperative worker completion, cancelled summary");
+}
 static int internet_cache(void *ctx,char path[FM_PATH])
 { (void)ctx;return snprintf(path,FM_PATH,"/InternetCache")>=FM_PATH ? -ENAMETOOLONG : 0; }
 static void tool_entries(void (*present)(struct du_ui *,const char *,void *),void *ctx)
