@@ -8,6 +8,7 @@
 #define CIUKI_WORDPAD_APP_H
 #include "rich.h"
 #include "layout.h"
+#include "objects.h"
 #include "../ciuknote/doc.h"
 #include "../libdeskui/deskui.h"
 #include "../libprint/print.h"
@@ -35,10 +36,10 @@ enum { M_NEW = 1, M_OPEN, M_SAVE, M_SAVEAS, M_PRINT, M_PREVIEW, M_PAGESETUP, M_E
        M_FONT, M_BULLET, M_PARAGRAPH, M_TABS, M_BOLD, M_ITALIC, M_UNDERLINE, M_STRIKE, M_LEFT, M_CENTER, M_RIGHT,
        M_HELP, M_ABOUT, M_COLORMENU, M_FONTMENU, M_SIZEMENU,
        M_PV_NEXT, M_PV_PREV, M_PV_ZOOMIN, M_PV_ZOOMOUT, M_PV_CLOSE,
-       M_INSERTOBJ, M_INSERTPIC, M_OPTIONS, M_JUSTIFY, M_PV_PRINT, M_CONTEXTHELP };
+       M_INSERTOBJ, M_INSERTPIC, M_OPTIONS, M_JUSTIFY, M_PV_PRINT, M_CONTEXTHELP, M_OBJECT_EDIT, M_OBJECT_UPDATE };
 enum { W_DOC = 100, W_SCROLL, W_STATUS, W_TOOLBAR, W_FORMATBAR, W_FLABEL, W_FIND, W_FNEXT, W_FDIR, W_FCASE, W_FCLOSE,
        W_RLABEL, W_REPL, W_RONE, W_RALL, W_FONTBTN, W_SIZEBTN, W_COLORBTN, W_SEP1, W_SEP2, W_SEP3, W_SEP4,
-       W_PVBAR, W_RULER, W_HSCROLL };
+       W_PVBAR, W_RULER, W_HSCROLL, W_TBGRIP, W_FBGRIP };
 enum { D_CHANGES = 200, D_REPLACE, D_INFO, D_FONT, D_PARAGRAPH, D_TABS, D_PAGESETUP, D_DATETIME, D_OPEN, D_SAVE,
        D_TEXTWARN, D_NOTICE, D_INSERTOBJ, D_PICFILE, D_OPTIONS, D_SAVEIMPORT };
 /* Popup commands: the font, size and colour menus. */
@@ -68,6 +69,12 @@ struct wp_app {
     void (*quit)(void *);
     void (*declined)(void *);
     void (*recent)(const char *path);
+    int (*object_from_file)(void *, const char *, struct wp_pic **);
+    int (*object_operation)(void *, enum wp_object_op, const char *, const struct wp_pic *, struct wp_pic **);
+    int (*object_catalog)(void *, struct wp_object_class *, unsigned);
+    struct wp_object_class object_classes[31];
+    unsigned object_class_count;
+    int object_busy, object_cancel;
     void *host;
     int a4;                                         /* the default paper */
     /* document */
@@ -79,9 +86,12 @@ struct wp_app {
     struct wp_cattr pending; int pending_valid;     /* the format of the next typed character at a bare caret */
     enum wp_edit last_edit; size_t last_edit_end;
     char path[CN_PATH]; int named, modified, format, crlf;
+    int legacy_save_selected; /* explicit legacy export also governs subsequent Save */
     /* view */
     struct wp_layout lay; unsigned dirty_para; int top, left, want_x, want_valid;
     int show_toolbar, show_format, show_ruler, show_status;
+    int band_edge[2]; /* top, bottom, left, right */
+    int band_drag, band_original;
     int wrap[WP_FORMATS], units;                    /* word wrap per document type, measurement units */
     int caret_on, doc_w, doc_h, hs_visible;
     struct { int kind, index, pos, active; struct wp_pattr orig; } rdrag;  /* ruler drag: marker, tab index, position in twips, the paragraph at its start */
@@ -102,13 +112,13 @@ struct wp_app {
     int preview, preview_page, preview_zoom;
     struct wp_layout plo; struct wp_pages pages; int preview_valid;
     /* dialogs */
-    struct du_item font_items[WP_FONTS], size_items[16], style_items[4], color_items[WP_COLORS], date_items[8], object_items[2];
+    struct du_item font_items[WP_FONTS], size_items[16], style_items[4], color_items[WP_COLORS], date_items[8], object_items[32];
     char color_names[WP_COLORS][20], date_text[8][64], dlg_edit[4][24];
     struct tm tm;
     struct du_item sheet_page;
     /* menus */
     struct du_menu menus[6];
-    struct du_menu_item file_items[9], edit_items[13], view_items[6], insert_items[3], format_items[5], help_items[4];
+    struct du_menu_item file_items[9], edit_items[15], view_items[6], insert_items[3], format_items[5], help_items[4];
     struct du_menu_item popup[8], list_popup[WP_COLORS + 1];
 };
 

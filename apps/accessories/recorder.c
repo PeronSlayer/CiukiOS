@@ -10,6 +10,17 @@ static const unsigned save_rates[]={8000,11025,16000,22050,32000,44100,48000};
 static const char *const rate_names[]={"8000 Hz","11025 Hz","16000 Hz","22050 Hz","32000 Hz","44100 Hz","48000 Hz"};
 static const struct du_item channel_items[]={{.text={"Mono"}},{.text={"Stereo"}}};
 static const struct du_item bit_items[]={{.text={"8-bit PCM"}},{.text={"16-bit PCM"}}};
+void recorder_sources(struct recorder_app *a,unsigned mask,unsigned preferred)
+{
+    static const char *const names[]={"Source: Microphone","Source: Line In","Source: CD Input","Source: Stereo Mix"};
+    a->source_mask=mask&15u;
+    if(preferred>=4||!(a->source_mask&(1u<<preferred))) {
+        preferred=0;while(preferred<4&&!(a->source_mask&(1u<<preferred)))preferred++;
+    }
+    a->source=preferred<4?preferred:0;
+    struct du_widget *button=du_get(a->ui,REC_SOURCE);
+    if(button){du_set_text(button,a->source_mask?names[a->source]:"Source: No recording device");du_invalidate(a->ui,button->box);}
+}
 static void select_format(struct recorder_app *a)
 {
     unsigned selected=7;
@@ -36,7 +47,7 @@ static void show(struct recorder_app *a)
         if (w->id==REC_RECORD) disabled=a->recording || a->playing || a->frames==REC_FRAMES;
         if (w->id==REC_PLAY) disabled=a->recording || a->playing || !a->frames;
         if (w->id==REC_SOURCE || w->id==REC_GAIN || (w->id>=REC_SAVE && w->id<=REC_POSITION))
-            disabled=a->recording || a->playing;
+            disabled=a->recording || a->playing || (w->id==REC_SOURCE&&!a->source_mask);
         if (w->id>=REC_RATE_CHOICE && w->id<=REC_BITS) disabled=a->recording || a->playing;
         if (w->disabled!=disabled) { w->disabled=(uint8_t)disabled; du_invalidate(a->ui,w->box); }
         if (w->id==REC_POSITION && a->ui->capture<0) {
@@ -179,7 +190,9 @@ void recorder_event(struct du_ui *u,const struct du_event *e,void *ctx)
             if (a->frames) { if (a->position==a->frames) a->position=0; a->playing=1; strcpy(a->status,"Playing"); }
             break;
         case REC_SOURCE:
-            a->source^=1; du_set_text(du_get(u,REC_SOURCE),a->source ? "Source: Line In" : "Source: Microphone");
+            if(!a->source_mask)break;
+            {unsigned next=(a->source+1)%4;while(!(a->source_mask&(1u<<next)))next=(next+1)%4;
+             recorder_sources(a,a->source_mask,next);}
             du_invalidate(u,du_get(u,REC_SOURCE)->box); break;
         case REC_SAVE: du_file_dialog(u,REC_D_SAVE,1,"Save PCM WAV",profile_home(),"Recording.wav",NULL,NULL); break;
         case REC_OPEN:
@@ -236,7 +249,7 @@ void recorder_attach(struct recorder_app *a,struct du_ui *u,struct du_window *w,
     for (unsigned i=0;i<11;i++) du_add(u,DU_BUTTON,REC_RECORD+(int)i,
         (struct du_rect){12+(int)(i%4)*116,12+(int)(i/4)*32,110,26},labels[i]);
     du_add(u,DU_BUTTON,REC_PROPERTIES,(struct du_rect){360,76,110,26},"Properties");
-    du_add(u,DU_BUTTON,REC_SOURCE,(struct du_rect){12,116,210,26},"Source: Microphone");
+    du_add(u,DU_BUTTON,REC_SOURCE,(struct du_rect){12,116,210,26},"Source: Microphone");a->source_mask=3;
     du_add(u,DU_LABEL,1699,(struct du_rect){244,116,112,20},"Input level:");
     struct du_widget *v=du_add(u,DU_TRACKBAR,REC_GAIN,(struct du_rect){350,114,110,24},"");
     du_trackbar_set(v,0,100,100,5,20,0);

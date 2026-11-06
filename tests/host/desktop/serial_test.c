@@ -3,6 +3,7 @@
 #include "serial.h"
 #include "acc_test.h"
 #include <errno.h>
+#include <sys/stat.h>
 /* Avoid host headers redefining the freestanding ABI's fcntl constants. */
 int fcntl(int, int, ...);
 
@@ -573,11 +574,100 @@ static void keyboard_bell_tests(const char *scratch)
     ui.sound = test_sound; serial_tick(&app, 20); assert(sound_calls == 2);
     serial_disconnect(&app.term); serial_close_files(&app.term);
 }
+static void modem_tests(const char *root,const char *frames)
+{
+    static struct fake f; static struct serial_app app; static struct du_ui u;
+    memset(&f,0,sizeof(f)); memset(&app,0,sizeof(app));
+    struct serial_ops ops=ops_for(&f); serial_init(&app.term,&ops);
+    struct serial_term *t=&app.term;
+    assert(!serial_phone_valid("12\rATH0") && !serial_phone_valid("12;ATZ") && !serial_phone_valid("W"));
+    assert(serial_dial(t,"12\rATH0")==-EINVAL && !t->connected);
+    assert(!serial_dial(t,"+3902,123W4")); assert(t->call==SERIAL_CALL_INIT && t->connected);
+    assert(serial_dial(t,"123")==-EBUSY);
+    assert(!serial_send(t,(const uint8_t *)"injected",8));
+    assert(serial_xmodem_receive(t,"unused.bin",1)==-EBUSY);
+    assert(serial_transfer_start(t,"unused.bin",1,0)==-EBUSY);
+    assert(serial_send_text_file(t,"unused.bin")==-EBUSY);
+    f.accept_limit=1; serial_pump(t,20);
+    assert(f.tx_len==strlen("ATQ0V1E0&D2&C1S0=0\r") && !memcmp(f.tx,"ATQ0V1E0&D2&C1S0=0\r",f.tx_len));
+    push(&f,"ATQ0V1E0&D2&C1S0=0\r\nO"); serial_pump(t,20); assert(t->call==SERIAL_CALL_INIT);
+    push(&f,"K\r\n"); serial_pump(t,20); assert(t->call==SERIAL_CALL_DIAL);
+    assert(f.tx_len>=17 && !memcmp(f.tx+f.tx_len-strlen("ATDT+3902,123W4\r"),"ATDT+3902,123W4\r",strlen("ATDT+3902,123W4\r")));
+    uint32_t *px=calloc(SERIAL_W*SERIAL_H,4); assert(px);
+    du_init(&u,px,SERIAL_W,SERIAL_H); serial_attach(&app,&u);
+    serial_tick(&app,20); du_render(&u); at_save(frames,"serial-modem-dialling",&u);
+    push(&f,"CONNECT 57600\r\nHello"); serial_tick(&app,20); assert(t->call==SERIAL_CALL_ONLINE);
+    assert(serial_send(t,(const uint8_t *)"data",4)==4); serial_pump(t,20);
+    f.modem_inputs=0x80; serial_pump(t,20); assert(t->carrier_seen);
+    f.modem_inputs=0; serial_pump(t,20); assert(!t->connected && !t->call && !(f.outputs & SERIAL_DTR) && strstr(t->message,"NO CARRIER"));
+    /* Busy and no-answer responses are terminal; direct data must not be
+     * interpreted as modem result lines once online. */
+    assert(!serial_dial(t,"5551234")); serial_pump(t,0); push(&f,"OK\r\n"); serial_pump(t,0);
+    push(&f,"BUSY\r\n"); serial_pump(t,0); assert(!t->connected && strstr(t->message,"BUSY"));
+    assert(!serial_answer(t)); serial_pump(t,0); push(&f,"OK\r\n"); serial_pump(t,0);
+    assert(f.tx_len>=4 && !memcmp(f.tx+f.tx_len-4,"ATA\r",4));
+    push(&f,"CONNECT\r\nNO CARRIER\r\n"); serial_pump(t,0); assert(t->connected && t->call==SERIAL_CALL_ONLINE);
+    serial_disconnect(t); assert(!(f.outputs & SERIAL_DTR));
+    assert(!serial_dial(t,"123")); serial_pump(t,5000); assert(!t->connected && strstr(t->message,"timed out"));
+    assert(!serial_dial(t,"123")); serial_pump(t,0); push(&f,"OK\r\n"); serial_pump(t,0);
+    serial_pump(t,60000); assert(!t->connected && strstr(t->message,"timed out"));
+    assert(!serial_dial(t,"123")); serial_pump(t,0); char longline[100]; memset(longline,'X',sizeof(longline)); longline[sizeof(longline)-1]=0; push(&f,longline); serial_pump(t,0);
+    assert(!t->connected && strstr(t->message,"too long"));
+    char path[512]; snprintf(path,sizeof(path),"%s/modem.cserial",root);
+    assert(!serial_dial(t,"+39123,4")); serial_disconnect(t); assert(!serial_profile_save(t,path));
+    uint8_t profile[256]; size_t profile_n=read_file(path,profile,sizeof(profile)-1); assert(profile_n<sizeof(profile)-1); profile[profile_n]=0;
+    assert(!memcmp(profile,"CiukiOS Serial 2\n",17));
+    char *number=strstr((char *)profile,"phone="); assert(number); number[6]=';';
+    write_file(path,profile,profile_n); assert(serial_profile_load(t,path)==-EINVAL && !strcmp(t->phone,"+39123,4"));
+    number[6]='+'; write_file(path,profile,profile_n);
+    t->phone[0]=0; assert(!serial_profile_load(t,path) && !strcmp(t->phone,"+39123,4"));
+    assert(!serial_profile_open(t,path) && t->call==SERIAL_CALL_INIT); serial_disconnect(t);
+    serial_event(&u,&(struct du_event){.type=DU_EV_ACTIVATE,.id=SV_DIAL},&app); assert(u.dialog.id==SV_D_PHONE);
+    du_render(&u); at_save(frames,"serial-modem-phone",&u); du_dialog_close(&u);
+    serial_close_files(t); free(px);
+    puts("serial modem: PASS command/fragmentation, injection rejection, DTR/carrier, busy/timeout, answer, profile and toolkit");
+}
+
+static void native_batch(const char *root)
+{
+    static struct fake a,b;static struct serial_term sender,receiver;
+    char first[512],second[512],folder[512],dest[512];uint8_t bytes[512];
+    snprintf(first,sizeof(first),"%s/batch-first.bin",root);snprintf(second,sizeof(second),"%s/batch-second.bin",root);
+    write_file(first,"",0);for (unsigned i=0;i<sizeof(bytes);i++)bytes[i]=(uint8_t)i;write_file(second,bytes,sizeof(bytes));
+    const char *paths[]={first,second};
+    for (int protocol=1;protocol<=3;protocol++) {
+        snprintf(folder,sizeof(folder),"%s/batch-received-%d",root,protocol);assert(!mkdir(folder,0700));
+        memset(&a,0,sizeof(a));memset(&b,0,sizeof(b));a.peer=&b;b.peer=&a;a.accept_limit=7;b.accept_limit=3;
+        struct serial_ops ao=ops_for(&a),bo=ops_for(&b);serial_init(&sender,&ao);serial_init(&receiver,&bo);
+        assert(!serial_connect(&sender) && !serial_connect(&receiver));
+        if (protocol!=TRANSFER_ZMODEM)assert(!serial_receive_files(&receiver,folder,protocol));
+        else { strcpy(receiver.receive_folder,folder);receiver.auto_zmodem=1; }
+        assert(!serial_send_files(&sender,paths,2,protocol));
+        for (unsigned loop=0;loop<200000 && (sender.xm_active || receiver.xm_active || !b.rx_len);loop++) { serial_pump(&sender,20);serial_pump(&receiver,20); }
+        assert(!sender.xm_active && !receiver.xm_active);
+        snprintf(dest,sizeof(dest),"%s/batch-received-%d/batch-first.bin",root,protocol);assert(read_file(dest,bytes,sizeof(bytes))==0);
+        snprintf(dest,sizeof(dest),"%s/batch-received-%d/batch-second.bin",root,protocol);assert(read_file(dest,bytes,sizeof(bytes))==sizeof(bytes));
+        for (unsigned i=0;i<sizeof(bytes);i++)assert(bytes[i]==(uint8_t)i);
+        /* Duplicate remote names never overwrite previously received data. */
+        assert(!serial_receive_files(&receiver,folder,protocol));assert(!serial_send_files(&sender,paths,1,protocol));
+        for (unsigned loop=0;loop<200000 && (sender.xm_active || receiver.xm_active);loop++) { serial_pump(&sender,20);serial_pump(&receiver,20); }
+        assert(!sender.xm_active && !receiver.xm_active);
+        snprintf(dest,sizeof(dest),"%s/batch-received-%d/batch-second.bin",root,protocol);assert(read_file(dest,bytes,sizeof(bytes))==sizeof(bytes));
+        serial_disconnect(&sender);serial_disconnect(&receiver);serial_close_files(&sender);serial_close_files(&receiver);
+    }
+    char profile[512];snprintf(profile,sizeof(profile),"%s/batch.cserial",root);
+    receiver.auto_zmodem=1;strcpy(receiver.receive_folder,folder);assert(!serial_profile_save(&receiver,profile));
+    serial_profile_new(&receiver);assert(!serial_profile_load(&receiver,profile));
+    assert(receiver.auto_zmodem && !strcmp(receiver.receive_folder,folder));serial_close_files(&receiver);
+    puts("serial batch: PASS native files, empty files, duplicate-name refusal, automatic ZMODEM, v3 persistence");
+}
 int main(int argc, char **argv)
 {
     assert(argc >= 2);
     screen_tests(); format_tests(); xmodem_tests(); model_tests(argv[1]); profile_tests(argv[1]); cable_tests(argv[1]); status_cancel_tests(argv[1]); window_tests(argv[1], argc > 2 ? argv[2] : NULL);
     keyboard_bell_tests(argv[1]);
+    modem_tests(argv[1],argc > 2 ? argv[2] : NULL);
+    native_batch(argv[1]);
     puts("serial: PASS");
     return 0;
 }

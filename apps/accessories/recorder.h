@@ -20,7 +20,7 @@ struct recorder_app {
     struct du_ui *ui; struct du_window *window;
     struct recorder_backend backend;
     int16_t *pcm;
-    unsigned frames, position, source, gain;
+    unsigned frames, position, source, gain, source_mask;
     struct rec_wav_format file_format, save_format;
     unsigned file_frames;
     struct du_item rate_items[8];
@@ -29,6 +29,7 @@ struct recorder_app {
     char status[160], path[256];
 };
 void recorder_attach(struct recorder_app *, struct du_ui *, struct du_window *, const struct recorder_backend *);
+void recorder_sources(struct recorder_app *,unsigned mask,unsigned preferred);
 void recorder_destroy(struct recorder_app *);
 void recorder_pump(struct recorder_app *);
 void recorder_event(struct du_ui *, const struct du_event *, void *);

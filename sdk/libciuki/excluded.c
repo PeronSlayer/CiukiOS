@@ -22,7 +22,6 @@ int _fork_r(struct _reent *r) { r->_errno=ENOSYS;return -1; }
 int system(const char *command) { return command?excluded():0; }
 FILE *popen(const char *command,const char *type) { (void)command;(void)type;excluded();return NULL; }
 int pclose(FILE *p) { (void)p;return excluded(); }
-int pipe(int fds[2]) { (void)fds;return excluded(); }
 int chmod(const char *p,mode_t m) { (void)p;(void)m;return excluded(); }
 int fchmod(int f,mode_t m) { (void)f;(void)m;return excluded(); }
 mode_t umask(mode_t m) { (void)m;excluded();return (mode_t)-1; }

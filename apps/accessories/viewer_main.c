@@ -4,16 +4,58 @@
 #include "viewer.h"
 #include "../libprint/dialog.h"
 #include "wallpaper.h"
+#include "com_bridge.h"
+#include <sys/stat.h>
+#include <unistd.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-struct viewer_main { struct du_window window; struct du_ui ui; struct viewer_app app; struct cp_ui printing; const char *path; };
+#include <time.h>
+struct viewer_main { struct du_window window; struct du_ui ui; struct viewer_app app; struct cp_ui printing; const char *path; struct scan_socket scanner; };
+static int scan_checkpoint(void *ctx)
+{
+    struct viewer_main *m=ctx;struct timespec t;
+    if(!clock_gettime(CLOCK_MONOTONIC,&t)&&du_window_turn(&m->window,(uint64_t)t.tv_sec*1000+(unsigned long)t.tv_nsec/1000000)<0)m->app.scan_cancel=1;
+    if(m->window.closed)m->app.scan_cancel=1;
+    return m->app.scan_cancel?-ECANCELED:0;
+}
+static int twain_worker(struct viewer_main *m,int selecting,uint8_t **data,size_t *bytes)
+{
+    const char *source="/system/settings/imaging-twain-source";char folder[128],temporary[160];int e=-EEXIST;
+    for(unsigned i=0;i<100;i++) {
+        snprintf(folder,sizeof(folder),"/WINDOWS/TEMP/imaging-twain-%u-%u",(unsigned)getpid(),i);
+        if(!mkdir(folder,0700)){e=0;break;}if(errno!=EEXIST)return -errno;
+    }
+    if(e)return e;snprintf(temporary,sizeof(temporary),"%s/result",folder);
+    const char *args[]={selecting?"select":"acquire",selecting?temporary:source,temporary};
+    e=acc_com_run("/System/Win32/twainscan.exe",args,3,6|ACC_COM_INTERACTIVE,scan_checkpoint,m);
+    if(!e&&selecting){if(rename(temporary,source))e=-errno;}
+    else if(!e) {
+        FILE *f=fopen(temporary,"rb");if(!f)e=-errno;
+        else {
+            if(fseek(f,0,SEEK_END))e=-EIO;long length=e?-1:ftell(f);
+            if(!e&&(length<=0||(unsigned long)length>VIEWER_MAX_FILE))e=-EFBIG;
+            if(!e&&fseek(f,0,SEEK_SET))e=-EIO;
+            if(!e){*data=malloc((size_t)length);if(!*data)e=-ENOMEM;}
+            if(!e&&fread(*data,1,(size_t)length,f)!=(size_t)length)e=-EIO;
+            if(!e)*bytes=(size_t)length;if(fclose(f)&&!e)e=-EIO;
+            if(e){free(*data);*data=NULL;*bytes=0;}
+        }
+    }
+    (void)unlink(temporary);(void)rmdir(folder);return e;
+}
+static int twain_select(void *ctx){return twain_worker(ctx,1,NULL,NULL);}
+static int twain_acquire(void *ctx,uint8_t **data,size_t *bytes){*data=NULL;*bytes=0;return twain_worker(ctx,0,data,bytes);}
 static void print_request(void *arg,int setup)
 {
     struct viewer_main *m=arg;
     if (setup) cp_ui_setup(&m->printing,&m->ui);
-    else cp_ui_image(&m->printing,&m->ui,acc_basename(m->app.path),m->app.image.pixels,(unsigned)m->app.image.width,(unsigned)m->app.image.height);
+    else {
+        void *snapshot=viewer_print_snapshot(&m->app);
+        if(!snapshot)du_message(&m->ui,V_D_INFO,"Printing",strerror(errno),DU_DLG_ICON_WARNING,NULL,0,0,0);
+        else cp_ui_document(&m->printing,&m->ui,acc_basename(m->app.path),snapshot,viewer_print_render,viewer_print_release);
+    }
 }
 static void print_event(struct du_ui *u,const struct du_event *e,void *arg)
 {
@@ -21,6 +63,9 @@ static void print_event(struct du_ui *u,const struct du_event *e,void *arg)
     if (!cp_ui_event(&m->printing,u,e)) viewer_event(u,e,a);
 }
 static void quit(void *host) { du_window_close(&((struct viewer_main *)host)->window); }
+static int closing(struct du_window *w,void *ctx) { (void)w;struct viewer_main *m=ctx;if(m->app.scanning)return viewer_close(&m->app);m->app.pending_exit=1;return viewer_close(&m->app); }
+static int session(struct du_window *w,uint32_t flags,void *ctx)
+{ (void)flags;return closing(w,ctx)?DU_SESSION_AGREE:DU_SESSION_VETO; }
 static int wallpaper(void *host, const char *path, int mode)
 { return acc_wallpaper_apply(&((struct viewer_main *)host)->window, path, mode == 1 ? ACC_WALL_TILE : mode == 2 ? ACC_WALL_STRETCH : ACC_WALL_CENTER); }
 static void idle(void *arg)
@@ -47,7 +92,12 @@ int main(int argc, char **argv)
     }
     du_help_topic(&m->ui, "viewer");   /* G15: F1 opens this program's Help topic */
     viewer_attach(&m->app, &m->ui, viewer_native_fs());
+    m->scanner.checkpoint=scan_checkpoint;m->scanner.ctx=m;scan_socket_io(&m->scanner,&m->app.scan_io);
+    m->window.close_request=closing;m->window.query_end_session=session;m->window.user=m;
     m->app.quit = quit; m->app.host = m;
+    m->app.twain_select=twain_select;m->app.twain_acquire=twain_acquire;
+    struct stat selected_source;
+    if(!stat("/system/settings/imaging-twain-source",&selected_source)&&S_ISREG(selected_source.st_mode))strcpy(m->app.source_url,"twain:");
     m->app.printing=print_request;m->ui.event=print_event;
     m->app.quit = quit; m->app.host = m; m->app.wallpaper = wallpaper;
     m->app.asynchronous=1; m->path=path;

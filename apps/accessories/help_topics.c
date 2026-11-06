@@ -430,11 +430,51 @@ const struct help_topic help_topics[] = {
 "\n"
 "Programs are shown as a summary of their header. Very large text\n"
 "files are shown in part, with a notice in the status bar.\n"},
+{"serial", "Serial Terminal", "Programs",
+ "serial;COM;modem;dial;answer;phone;transfer;XMODEM;YMODEM;ZMODEM;Kermit",
+"Serial Terminal\n\n"
+"Use Call > Properties to choose a COM port, speed and framing.\n"
+"Connect opens a direct serial session. Call > Dial sends a phone\n"
+"number to a Hayes-compatible modem on that port; Answer Call\n"
+"answers an incoming call. Disconnect drops DTR to hang up.\n\n"
+"Phone numbers accept digits, +, *, #, comma for a pause and W\n"
+"to wait for a dial tone. Initialization times out after five\n"
+"seconds; a call after sixty. Busy, no carrier and other failures\n"
+"appear in the status bar.\n\n"
+"File > Save As keeps the connection in a .cserial file. Open\n"
+"or double-click that file to reconnect; a saved phone number\n"
+"dials the modem. File > New restores a direct COM connection.\n"
+"Use Transfer for text/capture or XMODEM. YMODEM, ZMODEM and\n"
+"Kermit can send several selected files or receive into a folder.\n"
+"Existing receive files are kept. View also has flow control and\n"
+"Automatic ZMODEM Receive, with a saved destination folder.\n"
+"The native connection format is not a HyperTerminal .ht file.\n"},
+
+{"briefcase", "Briefcase", "Programs",
+ "Briefcase;synchronize;portable;conflict;original;split",
+"Briefcase\n\n"
+"Use File > New Briefcase to select or create a folder, then Add\n"
+"File to keep a portable copy of an original file. Open Briefcase\n"
+"opens an existing folder of relationships. Dragging files into\n"
+"the window also adds them.\n\n"
+"Refresh checks the contents of both files. Update Selection or\n"
+"Update All copies the changed version over its unchanged partner.\n"
+"If both files changed, select the file and choose which version\n"
+"to keep. Update All leaves conflicts for you to resolve.\n\n"
+"An unavailable original never deletes the portable copy. A missing\n"
+"portable copy can be restored from the original. Split from\n"
+"Original keeps both files and stops tracking their relationship.\n"
+"Find Original shows the original file's location.\n\n"
+"Add Folder tracks a directory tree, including empty folders.\n"
+"Up to 256 file or folder relationships are tracked. Conflicting\n"
+"trees require choosing a whole version. Document-specific merging\n"
+"and the Windows Briefcase database format are not supported.\n"},
+
 {"viewer", "Image Viewer", "Programs",
- "Image Viewer;pictures;PNG;JPEG;BMP;GIF;zoom;slideshow;best fit",
+ "Image Viewer;pictures;PNG;JPEG;BMP;GIF;TIFF;annotations;thumbnails;zoom;best fit",
 "Image Viewer\n"
 "\n"
-"Image Viewer shows PNG, JPEG, BMP and GIF pictures. Open a\n"
+"Image Viewer shows PNG, JPEG, BMP, GIF and TIFF pictures. Open a\n"
 "picture from File > Open or from Files; the other pictures in\n"
 "the same folder follow.\n"
 "\n"
@@ -442,7 +482,15 @@ const struct help_topic help_topics[] = {
 "  + and -         Zoom in and out.\n"
 "  F               Fit the picture to the window.\n"
 "  1               Actual size.\n"
-"  Arrow keys      Scroll a picture larger than the window.\n"},
+"  Arrow keys      Scroll a picture larger than the window.\n"
+"  Ctrl+PgUp/PgDn  Previous and next TIFF page.\n"
+"\n"
+"View > Page Thumbnails shows the document pages. Annotation\n"
+"offers Line, Rectangle, Highlight, Text, Color and Undo. Draw\n"
+"on the picture after selecting a tool. Save As exports the\n"
+"current page; Save All Pages as TIFF exports the document.\n"
+"Annotations are flattened into saved pictures. Scanner\n"
+"acquisition is not available.\n"},
 {"mixer", "Volume Control", "Programs",
  "Volume Control;volume;balance;mute;speakers",
 "Volume Control\n"

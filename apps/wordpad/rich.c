@@ -19,7 +19,7 @@ int wp_pattr_eq(const struct wp_pattr *a, const struct wp_pattr *b)
 {
     if (a->align != b->align || a->bullet != b->bullet || a->ntabs != b->ntabs || a->left != b->left ||
         a->first != b->first || a->right != b->right) return 0;
-    for (unsigned i = 0; i < a->ntabs; i++) if (a->tabs[i] != b->tabs[i]) return 0;
+    for (unsigned i = 0; i < a->ntabs; i++) if (a->tabs[i] != b->tabs[i] || a->tab_align[i] != b->tab_align[i]) return 0;
     return 1;
 }
 
@@ -480,7 +480,8 @@ int wp_style_paras(struct wp_doc *d, size_t from, size_t to, const struct wp_pst
             for (unsigned k = 0; k < v->ntabs && k < WP_TABS; k++) {
                 int32_t t = v->tabs[k];
                 if (t <= 0 || t > WP_INDENT_MAX || (a->ntabs && t <= a->tabs[a->ntabs - 1])) continue;
-                a->tabs[a->ntabs++] = t;
+                a->tabs[a->ntabs] = t;
+                a->tab_align[a->ntabs++] = v->tab_align[k] <= WP_TAB_DECIMAL ? v->tab_align[k] : WP_TAB_LEFT;
             }
         }
         /* The left margin always keeps the text of a hanging first line on the page. */

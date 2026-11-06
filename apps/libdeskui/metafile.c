@@ -25,6 +25,7 @@ struct state {
     unsigned pen,brush,font,align,fill,bkmode;
     uint32_t text,bk;
     int extra;
+    unsigned rop2;
     struct box clip,holes[HOLES]; unsigned nholes;
 };
 struct player {
@@ -91,11 +92,31 @@ static void pixel(struct player *p,int x,int y,uint32_t color)
     for (unsigned k=0;k<p->s.nholes;k++) if (inside(p->s.holes[k],x,y)) return;
     p->px[(size_t)y*p->w+(unsigned)x]=color;
 }
+static uint32_t raster(unsigned table,uint32_t pattern,uint32_t source,uint32_t destination)
+{
+    uint32_t out=0;
+    for(unsigned i=0;i<8;i++)if(table&(1u<<i))
+        out|=(i&4?pattern:~pattern)&(i&2?source:~source)&(i&1?destination:~destination);
+    return out&0xffffffu;
+}
+static void pen_pixel(struct player *p,int x,int y,uint32_t color)
+{
+    if(x<0||y<0||x>=(int)p->w||y>=(int)p->h)return;
+    /* ROP2 indexes the two-variable pen/destination truth table. */
+    unsigned table=(p->s.rop2?p->s.rop2:13)-1;
+    pixel(p,x,y,raster(table|(table<<4),0,color,p->px[(size_t)y*p->w+(unsigned)x]));
+}
 static void fill(struct player *p,struct box b,uint32_t color)
 {
     b=intersect(b,p->s.clip); b=intersect(b,(struct box){0,0,(int)p->w,(int)p->h});
     if (b.r<=b.l || b.b<=b.t || !spend(p,(unsigned)(b.r-b.l)*(unsigned)(b.b-b.t))) return;
     for (int y=b.t;y<b.b;y++) for (int x=b.l;x<b.r;x++) pixel(p,x,y,color);
+}
+static void paint_fill(struct player *p,struct box b,uint32_t color)
+{
+    b=intersect(b,p->s.clip);b=intersect(b,(struct box){0,0,(int)p->w,(int)p->h});
+    if(b.r<=b.l||b.b<=b.t||!spend(p,(unsigned)(b.r-b.l)*(unsigned)(b.b-b.t)))return;
+    for(int y=b.t;y<b.b;y++)for(int x=b.l;x<b.r;x++)pen_pixel(p,x,y,color);
 }
 static int length(struct player *p,int v,int vertical)
 {
@@ -109,24 +130,38 @@ static void segment(struct player *p,struct point a,struct point b,int include_l
     if (!spend(p,(unsigned)max(dx,dy)+1)) return;
     int thick=max(1,length(p,pen.size,0));
     if (thick>64) { p->error=-EFBIG; return; }
+    if(thick>1 && p->s.rop2 && p->s.rop2!=13){p->error=-ENOTSUP;return;}
+    unsigned step=0;
     for (;;) {
         if (!include_last && a.x==b.x && a.y==b.y) break;
-        if (thick==1) pixel(p,a.x,a.y,pen.color);
-        else fill(p,(struct box){a.x-thick/2,a.y-thick/2,a.x+(thick+1)/2,a.y+(thick+1)/2},pen.color);
+        int draw=pen.style==0 || (pen.style==1 && step%8<5) || (pen.style==2 && step%3==0) ||
+                 (pen.style==3 && (step%11<5 || step%11==8)) ||
+                 (pen.style==4 && (step%14<5 || step%14==8 || step%14==11));
+        if (thick==1) {
+            if(draw)pen_pixel(p,a.x,a.y,pen.color);
+            else if(p->s.bkmode==2)pixel(p,a.x,a.y,p->s.bk);
+        } else paint_fill(p,(struct box){a.x-thick/2,a.y-thick/2,a.x+(thick+1)/2,a.y+(thick+1)/2},pen.color);
+        step++;
         if (p->error || (a.x==b.x && a.y==b.y)) break;
         int e=2*err; if (e>-dy) { err-=dy; a.x+=sx; } if (e<dx) { err+=dx; a.y+=sy; }
     }
 }
-static void line(struct player *p,struct point a,struct point b) { segment(p,a,b,1); }
 static void shape(struct player *p,struct box b,int ellipse)
 {
     struct object brush=p->objects[p->s.brush];
     if (b.r<=b.l || b.b<=b.t) return;
     if (!ellipse) {
-        if (brush.style!=1) fill(p,b,brush.color);
+        if(p->s.rop2 && p->s.rop2!=13 && p->objects[p->s.pen].style>0 && p->objects[p->s.pen].style<5){p->error=-ENOTSUP;return;}
+        if (brush.style!=1) {
+            struct box interior=b;
+            if(p->s.rop2 && p->s.rop2!=13 && p->objects[p->s.pen].style!=5)
+                interior=(struct box){b.l+1,b.t+1,b.r-1,b.b-1};
+            paint_fill(p,interior,brush.color);
+        }
         struct point a={b.l,b.t},c={b.r-1,b.b-1};
-        line(p,a,(struct point){c.x,a.y}); line(p,(struct point){c.x,a.y},c);
-        line(p,c,(struct point){a.x,c.y}); line(p,(struct point){a.x,c.y},a); return;
+        if(a.x==c.x||a.y==c.y){segment(p,a,c,1);return;}
+        segment(p,a,(struct point){c.x,a.y},0);segment(p,(struct point){c.x,a.y},c,0);
+        segment(p,c,(struct point){a.x,c.y},0);segment(p,(struct point){a.x,c.y},a,0);return;
     }
     int w=b.r-b.l,h=b.b-b.t;
     if (w<=0 || h<=0) return;
@@ -136,19 +171,20 @@ static void shape(struct player *p,struct box b,int ellipse)
     struct box c=intersect(b,(struct box){0,0,(int)p->w,(int)p->h});
     int64_t ww=(int64_t)w*w,hh=(int64_t)h*h;
     struct object pen=p->objects[p->s.pen];
-    if (pen.style!=5 && length(p,pen.size,0)>1) { p->error=-ENOTSUP; return; }
+    if (pen.style!=5 && (pen.style || length(p,pen.size,0)>1)) { p->error=-ENOTSUP; return; }
     if (!spend(p,(unsigned)max(0,c.r-c.l)*(unsigned)max(0,c.b-c.t))) return;
     for (int y=c.t;y<c.b;y++) for (int x=c.l;x<c.r;x++) {
         int64_t dx=2*(x-b.l)+1-w,dy=2*(y-b.t)+1-h;
         if (dx*dx*hh+dy*dy*ww>ww*hh) continue;
         int edge=(dx+2)*(dx+2)*hh+dy*dy*ww>ww*hh || (dx-2)*(dx-2)*hh+dy*dy*ww>ww*hh ||
                  dx*dx*hh+(dy+2)*(dy+2)*ww>ww*hh || dx*dx*hh+(dy-2)*(dy-2)*ww>ww*hh;
-        if (edge && pen.style!=5) pixel(p,x,y,pen.color);
-        else if (brush.style!=1) pixel(p,x,y,brush.color);
+        if (edge && pen.style!=5) pen_pixel(p,x,y,pen.color);
+        else if (brush.style!=1) pen_pixel(p,x,y,brush.color);
     }
 }
 static void polygon(struct player *p,const struct point *v,unsigned n,int closed)
 {
+    if(closed && p->objects[p->s.brush].style!=1 && p->s.rop2 && p->s.rop2!=13) {p->error=-ENOTSUP;return;}
     if (closed && p->objects[p->s.brush].style!=1) {
         /* Independent crossings/winding scan, bounded by output size * vertices. */
         int lo=(int)p->h,hi=0;
@@ -176,13 +212,41 @@ static void polygon(struct player *p,const struct point *v,unsigned n,int closed
             for (unsigned k=0;k<count && !p->error;k++) {
                 int before=winding; winding=p->s.fill==2?winding+directions[k]:!winding;
                 if (!before && winding) start=crossings[k];
-                if (before && !winding) fill(p,(struct box){start,y,crossings[k],y+1},p->objects[p->s.brush].color);
+                if (before && !winding) paint_fill(p,(struct box){start,y,crossings[k],y+1},p->objects[p->s.brush].color);
             }
         }
         free(crossings);
     }
-    for (unsigned k=1;k<n && !p->error;k++) line(p,v[k-1],v[k]);
-    if (closed && n>1) line(p,v[n-1],v[0]);
+    for (unsigned k=1;k<n && !p->error;k++) segment(p,v[k-1],v[k],!closed && k==n-1);
+    if (closed && n>1) segment(p,v[n-1],v[0],0);
+}
+static int round_inside(struct box b,int rw,int rh,int x,int y)
+{
+    if(!inside(b,x,y))return 0;
+    if(x>=b.l+rw/2 && x<b.r-rw/2)return 1;
+    if(y>=b.t+rh/2 && y<b.b-rh/2)return 1;
+    int64_t dx=2*(x<(b.l+b.r)/2?x-b.l:x-(b.r-rw))+1-rw;
+    int64_t dy=2*(y<(b.t+b.b)/2?y-b.t:y-(b.b-rh))+1-rh;
+    int64_t ww=(int64_t)rw*rw,hh=(int64_t)rh*rh;
+    return dx*dx*hh+dy*dy*ww<=ww*hh;
+}
+static int rounded(struct player *p,struct box b,int rw,int rh)
+{
+    rw=min(absval(rw),b.r-b.l);rh=min(absval(rh),b.b-b.t);
+    if(b.r<=b.l||b.b<=b.t)return 0;
+    if(!rw||!rh){shape(p,b,0);return p->error;}
+    if(rw>8192||rh>8192)return -EFBIG;
+    struct object pen=p->objects[p->s.pen],brush=p->objects[p->s.brush];
+    if(pen.style!=5 && (pen.style || length(p,pen.size,0)>1))return -ENOTSUP;
+    struct box visible=intersect(b,(struct box){0,0,(int)p->w,(int)p->h});
+    if(!spend(p,(unsigned)max(0,visible.r-visible.l)*(unsigned)max(0,visible.b-visible.t)))return p->error;
+    for(int y=visible.t;y<visible.b;y++)for(int x=visible.l;x<visible.r;x++)if(round_inside(b,rw,rh,x,y)) {
+        int edge=!round_inside(b,rw,rh,x-1,y)||!round_inside(b,rw,rh,x+1,y)||
+                 !round_inside(b,rw,rh,x,y-1)||!round_inside(b,rw,rh,x,y+1);
+        if(edge && pen.style!=5)pen_pixel(p,x,y,pen.color);
+        else if(brush.style!=1)pen_pixel(p,x,y,brush.color);
+    }
+    return p->error;
 }
 static int save(struct player *p,int restore)
 {
@@ -207,7 +271,8 @@ static int select_object(struct player *p,unsigned slot,int stock)
 static int new_object(struct player *p,unsigned slot,unsigned type,unsigned style,uint32_t color,int size,int bold)
 {
     if (slot<18 || slot>=OBJECTS || p->objects[slot].type) return -EINVAL;
-    if ((type==1 && style!=0 && style!=5) || (type==2 && style>1)) return -ENOTSUP;
+    if ((type==1 && style>5) || (type==2 && style>1)) return -ENOTSUP;
+    if(type==1 && style && style!=5 && size>1)return -ENOTSUP;
     p->objects[slot]=(struct object){type,style,color,bounded(p,size),bold}; return p->error;
 }
 static int delete_object(struct player *p,unsigned slot)
@@ -274,9 +339,9 @@ static int text(struct player *p,int x,int y,const uint8_t *str,unsigned n,int w
 static int dib(struct player *p,const uint8_t *info,unsigned ni,const uint8_t *bits,unsigned nb,
                int x,int y,int w,int h,int sx,int sy,int sw,int sh,unsigned usage,uint32_t rop)
 {
-    if (usage || rop!=0xcc0020u) return -ENOTSUP;
+    if (usage) return -ENOTSUP;
     if (ni<40 || u32(info)<40 || u32(info)>ni) return -EINVAL;
-    if (u32(info+16)!=0 && u32(info+16)!=3) return -ENOTSUP;
+    if (u32(info+16)>3) return -ENOTSUP;
     int iw=i32(info+4),ih=i32(info+8);
     if (iw<=0 || iw>(int)DU_META_SIDE || ih==0 || ih<-(int)DU_META_SIDE || ih>(int)DU_META_SIDE ||
         (uint64_t)iw*(unsigned)absval(ih)>DU_META_PIXELS) return -EFBIG;
@@ -298,7 +363,8 @@ static int dib(struct player *p,const uint8_t *info,unsigned ni,const uint8_t *b
             unsigned iy=(unsigned)((int64_t)(a.y<b.y?yy-a.y:a.y-1-yy)*sh/absval(b.y-a.y));
             /* DIB source origin is bottom-left for positive heights. */
             unsigned source_y=ih>0?dh-(unsigned)sy-(unsigned)sh+iy:(unsigned)sy+iy;
-            pixel(p,xx,yy,pixels[(size_t)source_y*dw+(unsigned)sx+ix]);
+            uint32_t source=pixels[(size_t)source_y*dw+(unsigned)sx+ix];
+            pixel(p,xx,yy,raster((rop>>16)&255,p->objects[p->s.brush].color,source,p->px[(size_t)yy*p->w+(unsigned)xx]));
         }
     }
     free(pixels); return p->error;
@@ -313,7 +379,7 @@ static int wmf_record(struct player *p,unsigned f,const uint8_t *r,unsigned n)
     case M_RESTOREDC:NEED(2);if (!S(0)) return -EINVAL;return save(p,S(0));
     case M_SETMAPMODE:NEED(2);if (S(0)<1 || S(0)>8) return -EINVAL;s->mode=S(0);break;
     case M_SETBKMODE:NEED(2);if (S(0)!=1 && S(0)!=2) return -EINVAL;s->bkmode=(unsigned)S(0);break;
-    case M_SETROP2:NEED(2);if (S(0)!=13) return -ENOTSUP;break;
+    case M_SETROP2:NEED(2);if (S(0)<1 || S(0)>16) return -EINVAL;s->rop2=(unsigned)S(0);break;
     case M_SETPOLYFILLMODE:NEED(2);if (S(0)!=1 && S(0)!=2) return -EINVAL;s->fill=(unsigned)S(0);break;
     case M_SETSTRETCHBLTMODE:NEED(2);if (S(0)!=3) return -ENOTSUP;break;
     case M_SETTEXTCHAREXTRA:NEED(2);s->extra=S(0);break;
@@ -334,6 +400,16 @@ static int wmf_record(struct player *p,unsigned f,const uint8_t *r,unsigned n)
         shape(p,b,f==M_ELLIPSE);break;
     }
     case M_SETPIXEL:NEED(8);if (r[3]) return -ENOTSUP;{ struct point a=point(p,S(3),S(2));pixel(p,a.x,a.y,rgb(r)); }break;
+    case M_ROUNDRECT:NEED(12);return rounded(p,box(point(p,S(5),S(4)),point(p,S(3),S(2))),length(p,S(1),0),length(p,S(0),1));
+    case M_PATBLT: {
+        NEED(12);unsigned table=(u32(r)>>16)&255;
+        /* PatBlt cannot read a source bitmap. Refuse source-dependent ROPs. */
+        if((table&0x33u)!=((table>>2)&0x33u))return -EINVAL;
+        struct box b=intersect(box(point(p,S(5),S(4)),point(p,S(5)+S(3),S(4)+S(2))),(struct box){0,0,(int)p->w,(int)p->h});
+        if(!spend(p,(unsigned)max(0,b.r-b.l)*(unsigned)max(0,b.b-b.t)))return p->error;
+        for(int y=b.t;y<b.b;y++)for(int x=b.l;x<b.r;x++)pixel(p,x,y,raster(table,p->objects[p->s.brush].color,0,p->px[(size_t)y*p->w+(unsigned)x]));
+        break;
+    }
     case M_POLYGON:case M_POLYLINE: {
         NEED(2);unsigned k=u16(r);if (!k || k>POINTS) return -EFBIG;if (k>(n-2)/4) return -EINVAL;
         struct point *v=malloc(k*sizeof(*v));if (!v) return -ENOMEM;
@@ -385,7 +461,7 @@ static int emf_record(struct player *p,unsigned f,const uint8_t *r,unsigned n)
                  else { s->vx=bounded(p,L(8));s->vy=bounded(p,L(12)); }break;
     case E_SETBKMODE:NEED(12);if (L(8)!=1 && L(8)!=2) return -EINVAL;s->bkmode=u32(r+8);break;
     case E_SETPOLYFILLMODE:NEED(12);if (L(8)!=1 && L(8)!=2) return -EINVAL;s->fill=u32(r+8);break;
-    case E_SETROP2:NEED(12);if (L(8)!=13) return -ENOTSUP;break;
+    case E_SETROP2:NEED(12);if (L(8)<1 || L(8)>16) return -EINVAL;s->rop2=(unsigned)L(8);break;
     case E_SETSTRETCHBLTMODE:NEED(12);if (L(8)!=3) return -ENOTSUP;break;
     case E_SETTEXTALIGN:NEED(12);s->align=u32(r+8);break;
     case E_SETTEXTCOLOR:NEED(12);if (r[11]) return -ENOTSUP;s->text=rgb(r+8);break;
@@ -395,6 +471,7 @@ static int emf_record(struct player *p,unsigned f,const uint8_t *r,unsigned n)
     case E_MOVETOEX:NEED(16);s->x=bounded(p,L(8));s->y=bounded(p,L(12));break;
     case E_LINETO:NEED(16);segment(p,point(p,s->x,s->y),point(p,L(8),L(12)),0);s->x=bounded(p,L(8));s->y=bounded(p,L(12));break;
     case E_SETPIXELV:NEED(20);if (r[19]) return -ENOTSUP;{ struct point a=point(p,L(8),L(12));pixel(p,a.x,a.y,rgb(r+16)); }break;
+    case E_ROUNDRECT:NEED(32);return rounded(p,box(point(p,L(8),L(12)),point(p,L(16),L(20))),length(p,bounded(p,L(24)),0),length(p,bounded(p,L(28)),1));
     case E_RECTANGLE:case E_ELLIPSE:case E_INTERSECTCLIPRECT:case E_EXCLUDECLIPRECT: {
         NEED(24);struct box b=box(point(p,L(8),L(12)),point(p,L(16),L(20)));
         if (f==E_INTERSECTCLIPRECT || f==E_EXCLUDECLIPRECT) return clip(p,b,f==E_EXCLUDECLIPRECT);

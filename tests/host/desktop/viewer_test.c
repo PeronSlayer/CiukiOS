@@ -5,12 +5,14 @@
 #include "../../../apps/libdeskui/recent.h"
 #include "acc_test.h"
 #include "wallpaper.h"
+#include "../../../apps/libprint/print.h"
 #include <time.h>
 #include <errno.h>
 #include <sys/stat.h>
 int setenv(const char *, const char *, int);
 int link(const char *, const char *);
 static void write_file(const char *, const char *, const void *, size_t);
+void imaging_source_test(struct viewer_app *,const uint8_t *,size_t);
 
 /* Link wrappers inject only while an export is in progress. No production
  * test hooks, guest variants, or real host disk exhaustion are involved. */
@@ -352,6 +354,89 @@ static void write_file(const char *folder, const char *name, const void *data, s
 }
 static int calls, last_mode; static char last_path[1100];
 static int record(void *host, const char *file, int mode) { (void)host; calls++; last_mode = mode; snprintf(last_path, sizeof(last_path), "%s", file); return 0; }
+static void imaging_tests(const char *scratch,const char *frames,struct viewer_app *app,struct du_ui *ui)
+{
+    const char *names[]={"raw","packbits","tiff_lzw","orientation-1","orientation-2","orientation-3","orientation-4","orientation-5","orientation-6","orientation-7","orientation-8","large-lzw","bilevel","palette","fax-group3-pattern","fax-group3-white","fax-group3-black","fax-group4-pattern","fax-group4-white","fax-group4-black","fax-tiff_ccitt-pattern","fax-tiff_ccitt-white","fax-tiff_ccitt-black","fax-mixed","fax-mixed-padded","fax-reverse","fax-strips","fax-makeup"};
+    for(unsigned i=0;i<sizeof(names)/sizeof(*names);i++) {
+        char path[1024];snprintf(path,sizeof(path),"%s/tiffs/%s.tif",scratch,names[i]);
+        FILE *f=fopen(path,"rb");assert(f);assert(!fseek(f,0,SEEK_END));long len=ftell(f);assert(len>8 && !fseek(f,0,SEEK_SET));
+        uint8_t *data=malloc((size_t)len);assert(data && fread(data,1,(size_t)len,f)==(size_t)len);assert(!fclose(f));
+        int pages=viewer_tiff_pages(data,(size_t)len);assert(pages==(i<3 ? 2 : 1));
+        for(int page=0;page<pages;page++) {
+            struct viewer_image im;int e=viewer_tiff_page(data,(size_t)len,(unsigned)page,&im);
+            if(e)fprintf(stderr,"TIFF %s page %d error %d\n",names[i],page,e);
+            assert(!e);snprintf(path,sizeof(path),"%s/tiffs/%s-%d.png",scratch,names[i],page);
+            assert(!viewer_export(&im,path,VIEWER_PNG,90));viewer_free(&im);
+        }
+        /* Every truncated directory/header is refused without allocations
+         * escaping; no parser follows an IFD cycle indefinitely. */
+        for(size_t cut=0;cut<8;cut++)assert(viewer_tiff_pages(data,cut)<0);
+        assert(viewer_tiff_page(data,(size_t)len,(unsigned)pages,&(struct viewer_image){0})==-EINVAL);
+        free(data);
+    }
+    char path[1024];snprintf(path,sizeof(path),"%s/tiffs/raw.tif",scratch);
+    assert(!viewer_open(app,path) && app->pages==2 && !app->page);
+    uint32_t old=app->image.pixels[0];
+    struct viewer_annotation mark={.kind=VIEWER_NOTE_LINE,.x=0,.y=0,.x2=10,.y2=0,.color=0xff0000};
+    assert(!viewer_add_annotation(app,&mark) && app->image.pixels[0]==0xff0000);
+    assert(!viewer_page(app,1) && app->image.width==11 && app->image.pixels[0]==0x1450a0);
+    assert(!viewer_page(app,0) && app->image.pixels[0]==0xff0000);
+    assert(!viewer_undo_annotation(app) && app->image.pixels[0]==old);
+    assert(!viewer_add_annotation(app,&mark));
+    viewer_event(ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=V_M_RIGHT},app);
+    assert(app->rotation==1 && !viewer_page(app,1) && !viewer_page(app,0) && app->rotation==1);
+    assert(!viewer_undo_annotation(app));
+    viewer_event(ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=V_M_THUMBS},app);
+    du_render(ui);at_save(frames,"viewer-tiff-thumbnails",ui);
+    viewer_event(ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=V_M_LINE},app);
+    struct du_rect area=viewer_area(app);
+    viewer_event(ui,&(struct du_event){.type=DU_EV_POINTER,.id=V_IMAGE,.index=DU_POINTER_DOWN,.key=1,.x=area.x+area.w/2,.y=area.y+area.h/2},app);
+    viewer_event(ui,&(struct du_event){.type=DU_EV_POINTER,.id=V_IMAGE,.index=DU_POINTER_UP,.key=1,.x=area.x+area.w/2+4,.y=area.y+area.h/2+4},app);
+    assert(app->note_count==1);
+    struct viewer_annotation box={.kind=VIEWER_NOTE_RECT,.x=4,.y=4,.x2=90,.y2=35,.color=0xff0000};assert(!viewer_add_annotation(app,&box));
+    app->mark_x=10;app->mark_y=12;
+    viewer_event(ui,&(struct du_event){.type=DU_EV_DIALOG,.id=V_D_TEXT,.index=0,.text="Reviewed"},app);
+    assert(app->note_count==3);du_render(ui);at_save(frames,"viewer-tiff-annotation",ui);
+    snprintf(path,sizeof(path),"%s/tiffs/protected.tif",scratch);
+    const int faults[]={IO_SYNC,IO_CLOSE,IO_RENAME,IO_PUBLISH};
+    for(unsigned i=0;i<sizeof(faults)/sizeof(*faults);i++) {
+        write_file(scratch,"tiffs/protected.tif","old document",12);
+        io_writes=io_syncs=io_closes=io_renames=io_creates=io_removes=0;io_fault=faults[i];io_active=1;
+        int result=viewer_save_document(app,path);io_active=0;io_fault=IO_OK;
+        assert(result<0);expect_file(path,(const uint8_t *)"old document",12);
+        assert(app->note_count==3 && app->page==0 && app->rotation==1);
+    }
+    snprintf(path,sizeof(path),"%s/tiffs/annotated.tif",scratch);assert(!viewer_save_document(app,path));
+    /* Print an immutable snapshot through the real streaming callback. The
+     * foreground document can change or close while the Print box is open. */
+    void *snapshot=viewer_print_snapshot(app);assert(snapshot);
+    struct cp_page paper={.width=612,.height=792,.left=36,.top=36,.right=36,.bottom=36,.copies=1};
+    uint8_t signature=app->document[0];app->document[0]^=1;
+    char print_path[1024];snprintf(print_path,sizeof(print_path),"%s/tiffs/printed-all.ps",scratch);
+    FILE *printed=fopen(print_path,"w+b");assert(printed && !viewer_print_render(snapshot,printed,CP_POSTSCRIPT,&paper));
+    assert(!fseek(printed,0,SEEK_END));long printed_size=ftell(printed);assert(printed_size>0 && !fseek(printed,0,SEEK_SET));
+    char *output=calloc((size_t)printed_size+1,1);assert(output && fread(output,1,(size_t)printed_size,printed)==(size_t)printed_size);
+    assert(strstr(output,"%%Page: 1 1") && strstr(output,"%%Page: 2 2"));free(output);assert(!fclose(printed));
+    paper.first=paper.last=2;snprintf(print_path,sizeof(print_path),"%s/tiffs/printed-range.ps",scratch);
+    printed=fopen(print_path,"w+b");assert(printed && !viewer_print_render(snapshot,printed,CP_POSTSCRIPT,&paper));
+    assert(!fseek(printed,0,SEEK_END));printed_size=ftell(printed);assert(printed_size>0 && !fseek(printed,0,SEEK_SET));
+    output=calloc((size_t)printed_size+1,1);assert(output && fread(output,1,(size_t)printed_size,printed)==(size_t)printed_size);
+    assert(!strstr(output,"%%Page: 1 1") && strstr(output,"%%Page: 2 2"));free(output);assert(!fclose(printed));
+    printed=tmpfile();assert(printed && !viewer_print_render(snapshot,printed,CP_PCL,&paper));
+    assert(ftell(printed)>100 && !fclose(printed));
+    printed=tmpfile();assert(printed && viewer_print_render(snapshot,printed,CP_TEXT,&paper)==-1 && errno==EINVAL);
+    paper.first=3;paper.last=0;assert(viewer_print_render(snapshot,printed,CP_POSTSCRIPT,&paper)==-1 && errno==EINVAL);
+    assert(!fclose(printed));viewer_print_release(snapshot);
+    app->document[0]=signature;
+    assert(app->page==0 && app->note_count==3 && app->rotation==1);
+    assert(!viewer_close(app) && ui->dialog.id==V_D_CHANGES);du_dialog_close(ui);
+    memset(app->edited,0,sizeof(app->edited));assert(viewer_close(app));
+    unsigned notes=app->note_count;assert(notes==3);
+    struct viewer_image original;assert(!viewer_tiff_page(app->document,app->document_size,1,&original));
+    assert(!viewer_open(app,path) && app->pages==2 && !app->note_count);
+    assert(!viewer_page(app,1) && original.width==app->image.width && original.height==app->image.height && !memcmp(original.pixels,app->image.pixels,(size_t)original.width*original.height*4));viewer_free(&original);
+    puts("TIFF imaging: PASS multipage, compression, orientation, annotations, undo, page isolation, toolkit");
+}
 int main(int argc, char **argv)
 {
     assert(argc >= 5);   /* scratch, PNG wallpaper, render folder, independent export fixture */
@@ -541,6 +626,11 @@ int main(int argc, char **argv)
         snprintf(missing, sizeof(missing), "%s/no-such-folder/x.cfg", scratch); assert(acc_wallpaper_write(missing, "/a/b.bmp", ACC_WALL_CENTER) < 0);
     }
     export_tests(scratch, argv[4], &ui, &app);
+    imaging_tests(scratch,folder,&app,&ui);
+    memset(app.edited,0,sizeof(app.edited));
+    imaging_source_test(&app,jpeg16x8,sizeof(jpeg16x8));
+    viewer_event(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=V_M_SOURCE},&app);
+    du_render(&ui);at_save(folder,"viewer-source",&ui);du_dialog_close(&ui);
     viewer_detach(&app); du_dialog_close(&ui);
     puts("viewer: PASS");
     return 0;

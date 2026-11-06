@@ -659,6 +659,10 @@ def generate(folder):
     w("w97-unicode.doc", word97_unicode(fonts))
     # a fast-saved document: the pieces are out of order and one carries a grpprl (bold)
     w("w97-complex.doc", word97_complex(fonts))
+    w("w97-simple-prm.doc", word97([Para(["bold"])], fonts=fonts,
+        pieces=[(0,4,0x800,True,(1<<8)|(0x55<<1)),(4,5,0x804,True,(1<<8)|(5<<1))]))
+    w("w6-simple-prm.doc", word6([Para(["bold"])], fonts=fonts,
+        complex_pieces=([],[(0,4,0x200,(1<<8)|(0x55<<1)),(4,5,0x204,(1<<8)|(5<<1))]))[0])
     # a picture through the Data stream
     pic = picf97(blip_record("png", PNG))
     pp = [Para(["before ", ("\x01", sp(0x6A03, u32(0)) + sp(0x0855, b"\x01")), " after"])]
@@ -699,6 +703,16 @@ def generate(folder):
             struct.pack("<IH", 3, 0))
     meta = struct.pack("<HHHIHIH", 1, 9, 0x300, (18+len(recs))//2, 1, 7, 0) + recs
     w("header-only.wmf", meta)
+    import zlib
+    compressed = zlib.compress(meta)
+    metafile_header = struct.pack("<I4i2iIBB", len(meta), 0, 0, 100, 50, 952500, 476250, len(compressed), 0, 0xFE)
+    blip = bytes(16) + metafile_header + compressed
+    record = struct.pack("<HHI", 0x2160, 0xF01B, len(blip)) + blip
+    pp = [Para([("\x01", sp(0x6A03, u32(0)) + sp(0x0855, b"\x01"))])]
+    w("w97-meta-compressed.doc", word97(pp, fonts=fonts, data=picf97(record)))
+    bad_blip = blip[:-1] + bytes([blip[-1] ^ 1])
+    record = struct.pack("<HHI", 0x2160, 0xF01B, len(bad_blip)) + bad_blip
+    w("w97-meta-bad-checksum.doc", word97(pp, fonts=fonts, data=picf97(record)))
     pic = pic6(meta, mm=1)
     d6, base = word6([Para([("\x01", s1(68, u32(0)) + s1(117, b"\x01"))])], fonts=fonts, pictures=pic)
     d6, base2 = word6([Para([("\x01", s1(68, u32(base)) + s1(117, b"\x01"))])], fonts=fonts, pictures=pic)

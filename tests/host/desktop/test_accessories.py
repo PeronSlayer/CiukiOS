@@ -41,10 +41,59 @@ def viewer_fixture(path):
     return path.read_bytes()
 
 
+def imaging_fixtures(folder):
+    from PIL import Image, TiffImagePlugin
+    folder.mkdir()
+    first = Image.new("RGB", (139, 97))
+    first.putdata([((x * 13) % 256, (y * 19) % 256, (x * 7 + y * 11) % 256) for y in range(97) for x in range(139)])
+    second = Image.new("RGB", (11, 17), (20, 80, 160))
+    expected = {}
+    for compression in ("raw", "packbits", "tiff_lzw"):
+        first.save(folder / f"{compression}.tif", save_all=True, append_images=[second], compression=compression)
+        expected[f"{compression}-0.png"] = first.copy()
+        expected[f"{compression}-1.png"] = second.copy()
+    transpose = (None, Image.Transpose.FLIP_LEFT_RIGHT, Image.Transpose.ROTATE_180, Image.Transpose.FLIP_TOP_BOTTOM,
+                 Image.Transpose.TRANSPOSE, Image.Transpose.ROTATE_270, Image.Transpose.TRANSVERSE, Image.Transpose.ROTATE_90)
+    for orientation in range(1, 9):
+        tags = TiffImagePlugin.ImageFileDirectory_v2()
+        tags[274] = orientation
+        first.save(folder / f"orientation-{orientation}.tif", tiffinfo=tags)
+        expected[f"orientation-{orientation}-0.png"] = first.copy() if orientation == 1 else first.transpose(transpose[orientation - 1])
+    large = Image.new("RGB", (223, 127))
+    large.putdata([((x * 37 + y * 71) % 256, (x * y + y * 17) % 256, (x * 71 + y * 97) % 256) for y in range(127) for x in range(223)])
+    large.save(folder / "large-lzw.tif", compression="tiff_lzw")
+    expected["large-lzw-0.png"] = large
+    for name, mode, compression in (("bilevel", "1", "packbits"), ("palette", "P", "tiff_lzw")):
+        converted = first.convert(mode)
+        converted.save(folder / f"{name}.tif", compression=compression)
+        expected[f"{name}-0.png"] = converted.convert("RGB")
+    for compression in ("group3", "group4", "tiff_ccitt"):
+        for variant in ("pattern", "white", "black"):
+            fax = first.convert("1") if variant == "pattern" else Image.new("1", (139, 97), 255 if variant == "white" else 0)
+            name = f"fax-{compression}-{variant}"
+            fax.save(folder / f"{name}.tif", compression=compression)
+            expected[f"{name}-0.png"] = fax.convert("RGB")
+    for name, compression, tags in (
+        ("fax-mixed", "group3", {292: 1}),
+        ("fax-mixed-padded", "group3", {292: 5}),
+        ("fax-reverse", "group4", {266: 2}),
+        ("fax-strips", "group4", {278: 13}),
+    ):
+        fax = first.convert("1")
+        fax.save(folder / f"{name}.tif", compression=compression, tiffinfo=tags)
+        # Read back independently: libtiff may select a different strip size.
+        with Image.open(folder / f"{name}.tif") as check:
+            expected[f"{name}-0.png"] = check.convert("RGB")
+    fax = Image.new("1", (5301, 11), 255)
+    fax.save(folder / "fax-makeup.tif", compression="group4")
+    expected["fax-makeup-0.png"] = fax.convert("RGB")
+    return expected
+
+
 TESTS = {
     "calc": [ACC + "calc_model.c", ACC + "calc_view.c"],
     "clock": [ACC + "clock_model.c", ACC + "clock_view.c"],
-    "viewer": [ACC + "viewer_model.c", ACC + "viewer_view.c", ACC + "viewer_stb.c", ACC + "wallpaper.c", "apps/desktop/settings.c", "apps/desktop/protocol.c"],
+    "viewer": [ACC + "viewer_model.c", ACC + "viewer_view.c", ACC + "viewer_stb.c", ACC + "scan.c", ACC + "wallpaper.c", "apps/desktop/settings.c", "apps/desktop/protocol.c"],
     "help": [ACC+n for n in ("help_topics.c","help_view.c","help_navigation.c","help_wizard.c","helpfile.c","help_hlp.c","help_chm.c","help_markup.c","help_render.c","viewer_stb.c")]
             + ["sdk/win32/lz32/mspack/chmd.c","sdk/win32/lz32/mspack/lzxd.c"],
     "logview": [ACC + "logview_model.c", ACC + "logview_view.c"],
@@ -83,10 +132,13 @@ RENDERS = {
     "mixer-default.xrgb": "PIN-FROM-FIRST-RUN",
     "mixer-muted.xrgb": "PIN-FROM-FIRST-RUN",
     "recorder-recording.xrgb": "PIN-FROM-FIRST-RUN",
-    "viewer-empty.xrgb": "PIN-FROM-FIRST-RUN",
-    "viewer-rotated.xrgb": "PIN-FROM-FIRST-RUN",
-    "viewer-jpeg-300.xrgb": "PIN-FROM-FIRST-RUN",
-    "viewer-wallpaper-fit.xrgb": "PIN-FROM-FIRST-RUN",
+    "viewer-empty.xrgb": "63ff19716c9bcab2e9755073c7586503102ac34d4dd31dda60ec05ccc7e61b9f",
+    "viewer-rotated.xrgb": "76d4a6c78204c37d33571fe5efb83f5c655100453db36eacd7c6be125d93b607",
+    "viewer-jpeg-300.xrgb": "ff70b42b23b933d5f2bcca00db88fbf23154883abdcd490a0dd1dd17b883197f",
+    "viewer-wallpaper-fit.xrgb": "75c3fb4460e451545dfc89d8339cd08012b4e16ea217cd15ec49668dfd9efbdd",
+    "viewer-tiff-thumbnails.xrgb": "a9bb93a0cd3d7974e07647d8b7f6ded28c55c87d6d5ea885c22b6288e01ea045",
+    "viewer-tiff-annotation.xrgb": "7d91d22d49b4ad8eca3e40d3511b178230ee426e5285e831e7cf67cad806cd6f",
+    "viewer-source.xrgb": "feab3381e4ad756811d84d94a498db0fadc4598a986749c25565cd406ff87609",
 }
 
 
@@ -112,6 +164,7 @@ class AccessoriesTests(unittest.TestCase):
             fixture = folder / "export-input.bmp"
             if name == "viewer":
                 original = viewer_fixture(fixture)
+                imaging = imaging_fixtures(scratch / "tiffs")
             sources = [*TESTS[name], *TOOLKIT, f"tests/host/desktop/{name}_test.c"]
             help_flags = ["-I", str(ROOT / "sdk/win32/lz32/mspack"), "-DHAVE_INTTYPES_H=1", "-DSIZEOF_OFF_T=8"] if name == "help" else []
             if name != "keymap":
@@ -129,6 +182,7 @@ class AccessoriesTests(unittest.TestCase):
                 tail = [str(ft.host()), "-pthread"]
             if name == "viewer":
                 tail += VIEWER_WRAP_FLAGS
+                sources += ["tests/host/desktop/scan_fixture.c"]
             subprocess.run([*FLAGS, *icons.defines(), *INCLUDES, *extra, *(str(ROOT / s) for s in sources), *tail, "-lm", "-o", str(binary)],
                            check=True, env=env)
             args = {"viewer": [str(scratch), str(ROOT / "misc/CiukiOS_SplashScreen.png"), str(renders), str(fixture)],
@@ -147,6 +201,32 @@ class AccessoriesTests(unittest.TestCase):
                 self.assertIn("PASS fx-os-viewexport", result.stdout)
                 self.assertEqual(fixture.read_bytes(), original)
                 self.check_viewer_exports(scratch, fixture)
+                from PIL import Image
+                for name, expected in imaging.items():
+                    with Image.open(scratch / "tiffs" / name) as actual:
+                        self.assertEqual(actual.size, expected.size, name)
+                        self.assertEqual(actual.convert("RGB").tobytes(), expected.tobytes(), name)
+                with Image.open(scratch / "tiffs" / "annotated.tif") as annotated:
+                    self.assertEqual(annotated.n_frames, 2)
+                    self.assertEqual(annotated.size, (97, 139))
+                    annotated.seek(1)
+                    self.assertEqual(annotated.size, (11, 17))
+                    self.assertEqual(annotated.convert("RGB").getpixel((0, 0)), (20, 80, 160))
+                import shutil
+                if shutil.which("gs"):
+                    for kind, pages in (("all", 2), ("range", 1)):
+                        output = scratch / f"print-{kind}-%d.png"
+                        subprocess.run(["gs", "-q", "-dSAFER", "-dBATCH", "-dNOPAUSE", "-sDEVICE=png16m", "-r36",
+                                        f"-sOutputFile={output}", str(scratch / "tiffs" / f"printed-{kind}.ps")],
+                                       check=True, capture_output=True, timeout=30)
+                        images = sorted(scratch.glob(f"print-{kind}-*.png"))
+                        self.assertEqual(len(images), pages)
+                        with Image.open(images[-1]) as printed:
+                            self.assertEqual(printed.size, (306, 396))
+                            self.assertEqual(printed.getpixel((153, 198)), (20, 80, 160))
+                    print("PASS independent Ghostscript: 2-page print, page range, paper geometry and RGB pixels")
+                else:
+                    print("SKIP independent PostScript interpreter: Ghostscript unavailable")
             # The tests write the recent list only under the scratch HOME.
             self.assertFalse((Path.home() / "recent.lst").exists() and name in ("viewer", "help") and
                              (Path.home() / "recent.lst").stat().st_mtime > binary.stat().st_mtime)
@@ -236,7 +316,7 @@ class AccessoriesTests(unittest.TestCase):
         entries = re.findall(r'\{"([a-z]+)", "([^"]+)", "([a-z-]+)", ([01]),', catalog)
         names = [e[0] for e in entries]
         # Catalogue order selects defaults: Viewer precedes its Paint alternative.
-        self.assertEqual(sorted(names), ["calc", "charmap", "clipbrd", "clock", "diskmgmt", "freecell", "gfxdemo", "hearts", "help", "hwreport", "logview", "mines", "mixer", "mplayer", "msconfig", "music", "paint", "printers", "quickview", "recorder", "regedit", "resmeter", "scandisk", "schedtask", "serial", "solitaire", "sysinfo", "sysmon", "viewer", "wordpad"])
+        self.assertEqual(sorted(names), ["briefcase", "calc", "charmap", "clipbrd", "clock", "diskmgmt", "freecell", "gfxdemo", "hearts", "help", "hwreport", "logview", "mines", "mixer", "mplayer", "msconfig", "music", "paint", "printers", "quickview", "recorder", "regedit", "resmeter", "scandisk", "schedtask", "serial", "solitaire", "sysinfo", "sysmon", "viewer", "wordpad"])
         build = load("acc_build", ROOT / "apps/desktop/build_desktop.py")
         self.assertEqual(set(build.ACCESSORIES) | set(build.SYSTOOLS) | {"regedit", "gfxdemo", "hwreport", "printers"}, set(names))
         self.assertIn("regedit", build.PROGRAMS)
@@ -258,7 +338,7 @@ class AccessoriesTests(unittest.TestCase):
                 self.assertRegex(listing, rf"/32x32/[a-z]+/{re.escape(icon)}\.png")
         # File-taking accessories are exactly the ones the desktop passes LAUNCH arguments to.
         # G14: ScanDisk takes a drive root (Check Now on the drive's Tools tab). FM-32: Quick View takes the file it previews.
-        self.assertEqual({e[0] for e in entries if e[3] == "1"}, {"clipbrd", "help", "mplayer", "music", "paint", "quickview", "scandisk", "viewer", "wordpad"})
+        self.assertEqual({e[0] for e in entries if e[3] == "1"}, {"briefcase", "clipbrd", "help", "mplayer", "music", "paint", "quickview", "scandisk", "serial", "viewer", "wordpad"})
 
     def test_stb_provenance(self):
         data = (ROOT / "third_party/stb/stb_image.h").read_bytes()

@@ -64,11 +64,93 @@ static void vectors(void)
     assert(!transfer_init(&receiver,TRANSFER_YMODEM,0,&io,"a",0));
     uint8_t cancel[]={24,24};transfer_input(&receiver,cancel,2);assert(receiver.state==-2);
 }
+struct batch { struct file files[3];unsigned at,finished;int incoming; };
+static int batch_get(void *ctx,uint8_t *p,size_t n) { struct batch *b=ctx;return get(&b->files[b->at],p,n); }
+static int batch_put(void *ctx,const uint8_t *p,size_t n) { struct batch *b=ctx;return put(&b->files[b->at],p,n); }
+static int batch_seek(void *ctx,uint32_t at) { struct batch *b=ctx;return seek(&b->files[b->at],at); }
+static int next(void *ctx,char *name,size_t cap,uint32_t *size)
+{
+    struct batch *b=ctx;if (++b->at==3)return 0;
+    snprintf(name,cap,"file%u.bin",b->at);*size=(uint32_t)b->files[b->at].n;return 1;
+}
+static int begin(void *ctx,const char *name,uint32_t size,int known)
+{
+    struct batch *b=ctx;char expected[32];snprintf(expected,sizeof(expected),"file%u.bin",b->finished);
+    assert(!strcmp(name,expected));assert(b->finished<3);b->at=b->finished;
+    if (known)assert(size==(b->at==0 ? 0u : b->at==1 ? 17u : 320u));return 0;
+}
+static int finish(void *ctx) { struct batch *b=ctx;b->finished++;return 0; }
+static void batches(int protocol)
+{
+    struct batch *a=calloc(1,sizeof(*a)),*b=calloc(1,sizeof(*b));assert(a && b);
+    a->files[1].n=17;a->files[2].n=320;
+    for (unsigned i=0;i<3;i++)for (size_t j=0;j<a->files[i].n;j++)a->files[i].data[j]=(uint8_t)(i+j*71);
+    struct transfer_io ai={batch_get,batch_put,batch_seek,a},bi={batch_get,batch_put,batch_seek,b};
+    struct transfer_batch_io ab={.next=next,.ctx=a},bb={.begin=begin,.finish=finish,.ctx=b};
+    assert(!transfer_init(&sender,protocol,1,&ai,"file0.bin",0));transfer_set_batch(&sender,&ab);
+    assert(!transfer_init(&receiver,protocol,0,&bi,"local",0));transfer_set_batch(&receiver,&bb);
+    for (unsigned loop=0;loop<100000 && (!sender.state || !receiver.state);loop++) {
+        uint8_t bytes[23];size_t n=transfer_take(&sender,bytes,sizeof(bytes));if (n)assert(transfer_input(&receiver,bytes,n)==n);
+        n=transfer_take(&receiver,bytes,loop%17+1);if (n)assert(transfer_input(&sender,bytes,n)==n);
+        if (sender.state<0 || receiver.state<0)break;
+        transfer_tick(&sender,20);transfer_tick(&receiver,20);
+    }
+    if(sender.state!=1 || receiver.state!=1)fprintf(stderr,"batch %d: sender %d/%d %s receiver %d/%d %s\n",protocol,sender.state,sender.phase,sender.message,receiver.state,receiver.phase,receiver.message);
+    assert(sender.state==1 && receiver.state==1 && b->finished==3 && sender.files==3 && receiver.files==3);
+    for (unsigned i=0;i<3;i++)assert(a->files[i].n==b->files[i].n && !memcmp(a->files[i].data,b->files[i].data,a->files[i].n));
+    free(a);free(b);
+}
+static void kermit_packet(unsigned seq,unsigned type,const uint8_t *data,size_t n)
+{
+    uint8_t p[128]={1,(uint8_t)(n+35),(uint8_t)(seq+32),(uint8_t)type};
+    memcpy(p+4,data,n);unsigned sum=0;for(size_t i=1;i<n+4;i++)sum+=p[i];
+    p[n+4]=(uint8_t)(32+((sum+((sum&0xc0)>>6))&63));p[n+5]=13;
+    assert(transfer_input(&receiver,p,n+6)==n+6);
+    uint8_t reply[128];assert(transfer_take(&receiver,reply,sizeof(reply))>0);
+}
+static void kermit_prefix_vector(void)
+{
+    struct file f={0};struct transfer_io io={get,put,seek,&f};
+    assert(!transfer_init(&receiver,TRANSFER_KERMIT,0,&io,"local",0));
+    static const uint8_t parameters[]={126,37,32,64,45,'#','&','1','~'};
+    kermit_packet(0,'S',parameters,sizeof(parameters));
+    kermit_packet(1,'F',(const uint8_t *)"vector.bin",10);
+    /* Kermit Protocol Manual section 6.1: repeat count, eighth-bit prefix,
+     * control prefix and literal prefix quoting, checked without our sender. */
+    kermit_packet(2,'D',(const uint8_t *)"~(&#A###&#~",11);
+    assert(f.n==11);for(unsigned i=0;i<8;i++)assert(f.data[i]==0x81);
+    assert(f.data[8]=='#' && f.data[9]=='&' && f.data[10]=='~');
+}
+static void kermit_block_checks(void)
+{
+    /* Independent vectors: type 2 sum and CRC-16/KERMIT (reflected 0x1021,
+     * check value 0x2189 for "123456789"). They include LEN, SEQ and TYPE. */
+    static const uint8_t sum[]={1,45,34,68,49,50,51,52,53,54,55,56,57,41,80,13};
+    static const uint8_t crc[]={1,46,34,68,49,50,51,52,53,54,55,56,57,42,93,55,13};
+    for(unsigned check=2;check<=3;check++) {
+        struct file f={0};struct transfer_io io={get,put,seek,&f};
+        assert(!transfer_init(&receiver,TRANSFER_KERMIT,0,&io,"local",0));
+        uint8_t parameters[]={126,37,32,64,45,'#','&',(uint8_t)('0'+check),'~'};
+        kermit_packet(0,'S',parameters,sizeof(parameters));
+        /* A zero-length name packet is not needed for this independent
+         * data vector: establish the already-tested open-file state. */
+        receiver.phase='F';receiver.seq=2;
+        const uint8_t *packet=check==2 ? sum : crc;size_t bytes=check==2 ? sizeof(sum) : sizeof(crc);
+        uint8_t corrupt[32];memcpy(corrupt,packet,bytes);corrupt[4]^=1;
+        assert(transfer_input(&receiver,corrupt,bytes)==bytes && !f.n && !receiver.state);
+        uint8_t reply[128];assert(transfer_take(&receiver,reply,sizeof(reply))>0);
+        assert(transfer_input(&receiver,packet,bytes)==bytes && f.n==9 && !memcmp(f.data,"123456789",9));
+        assert(receiver.seq==3 && receiver.kcheck_type==check);
+    }
+}
 int main(void)
 {
     setvbuf(stdout,NULL,_IONBF,0);
     vectors();
+    kermit_prefix_vector();
+    kermit_block_checks();
     for(int protocol=1;protocol<=3;protocol++) {
+        batches(protocol);
         run(protocol,0,0);run(protocol,1,0);run(protocol,128,0);run(protocol,1024,0);
         for(int damage=0;damage<=2;damage++)run(protocol,11011,damage);
     }

@@ -490,6 +490,8 @@ typedef uint64_t ciuki_sigset_t;
 #define CIUKI_MESSAGE_PAYLOAD_MAX 256
 #define CIUKI_MESSAGE_FD_MAX 4
 #define CIUKI_CHANNEL_QUEUE_MAX 64
+/* CHANNEL_PAIR ecx: a one-way byte pipe; zero retains message channels. */
+#define CIUKI_CHANNEL_PIPE 1u
 #define CIUKI_INPUT_QUEUE_MAX 256
 #define CIUKI_INPUT_READ_MAX 64
 #define CIUKI_ARGV_MAX 256

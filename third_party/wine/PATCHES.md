@@ -174,3 +174,26 @@ This source modification is covered by LGPL-2.1-or-later and the source
 offer. The three DirectPlay PEs still require exact-hash H1 execution and
 image readback before deployment, and independent Windows captures before
 claiming Windows IPX interoperability. See `docs/design/directplay.md`.
+
+The separate `scripts/win32/wsh.py` recipe adapts the same pinned source for
+the ActiveScript engines, FSO, WSH Automation and both hosts. It selects the
+single MSVCRT, replaces JScript's CRT spelling, fills Automation collection,
+environment, shortcut and network-provider paths, connects script events,
+implements object binding/standard streams and propagates script errors.
+All original notices remain in the extracted source. The authored helpers
+are `sdk/win32/wsh_*.inc`; exact before/after and helper hashes are in the
+build record. The registration generator reads embedded Wine registration
+resources and refuses unknown grammar. `reconcile.c` and `ole_object.c` are
+authored COM clients using the existing OLE runtime; they replace two program
+module slots only inside this separate build. Their source is MIT licensed.
+See `SOURCE-OFFER.txt` for the complete corresponding-source set.
+
+The same recipe now builds the pinned TWAIN DSM and an authored Imaging
+worker (`sdk/win32/twain_scan.c`, `twain_pixels.inc`). Its private discovery
+helper enumerates installed `.ds` files, initializes the origin identity,
+bounds enumeration and closes modules when DS_Entry is absent. All upstream
+TWAIN/Wine notices remain. The OLE operation and edit-loop helpers and WSH
+options helper are also part of the corresponding-source set and recorded
+by hash. The environment enumerator retains one snapshot for sizing and
+copying; TWAIN cleanup advances states only after successful acknowledgments;
+the OLE edit loop rejects a busy DoVerb status before waiting for OnClose.

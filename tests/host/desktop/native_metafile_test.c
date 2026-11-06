@@ -37,6 +37,50 @@ static void failure(unsigned format,const void *b,size_t n,int expected)
     uint32_t *px=(void *)1;unsigned w=9,h=9;
     assert(du_metafile_render(format,b,n,8,0,0,&px,&w,&h)==expected && !px && !w && !h);
 }
+static void raster_ops(void)
+{
+    const uint32_t pen=0xff0000,dest=0xffffff;
+    const uint32_t expected[]={0,~(pen|dest),~pen&dest,~pen,pen&~dest,~dest,pen^dest,~(pen&dest),
+                               pen&dest,~(pen^dest),dest,~pen|dest,pen,pen|~dest,pen|dest,0xffffff};
+    for(unsigned mode=1;mode<=16;mode++) {
+        struct mf_fixture f=mf_wmf();f.n=18;
+        MF_W(&f,0x0103,8);MF_W(&f,0x020c,24,32);MF_W(&f,0x02fa,0,1,0,255,0);MF_W(&f,0x012d,0);
+        MF_W(&f,0x0104,mode);MF_W(&f,0x0214,0,0);MF_W(&f,0x0213,0,31);
+        mf_w(&f,0,NULL,0);mf32(f.b+6,f.n/2);
+        uint32_t *px;unsigned w,h;assert(!du_metafile_render(0,f.b,f.n,8,0,0,&px,&w,&h));
+        assert(w==32&&h==24&&px[0]==(expected[mode-1]&0xffffffu));free(px);
+    }
+    struct mf_fixture f=mf_wmf();f.n=18;
+    MF_W(&f,0x0103,8);MF_W(&f,0x020c,24,32);MF_W(&f,0x02fa,1,1,0,255,0);MF_W(&f,0x012d,0);
+    MF_W(&f,0x0102,1);MF_W(&f,0x0214,0,0);MF_W(&f,0x0213,0,31);
+    mf_w(&f,0,NULL,0);mf32(f.b+6,f.n/2);
+    uint32_t *px;unsigned w,h;assert(!du_metafile_render(0,f.b,f.n,8,0,0,&px,&w,&h));
+    for(unsigned x=0;x<31;x++)assert(px[x]==(x%8<5?pen:dest));free(px);
+    f=mf_wmf();f.n=18;MF_W(&f,0x0103,8);MF_W(&f,0x020c,24,32);
+    MF_W(&f,0x02fa,1,1,0,255,0);MF_W(&f,0x012d,0);MF_W(&f,0x0418,20,28,4,4);
+    mf_w(&f,0,NULL,0);mf32(f.b+6,f.n/2);failure(0,f.b,f.n,-ENOTSUP);
+    f=mf_wmf();f.n=18;MF_W(&f,0x0103,8);MF_W(&f,0x020c,24,32);
+    MF_W(&f,0x02fc,0,255,0,0);MF_W(&f,0x012d,0);MF_W(&f,0x012d,0x8008);
+    MF_W(&f,0x061c,8,8,20,28,4,4);mf_w(&f,0,NULL,0);mf32(f.b+6,f.n/2);
+    assert(!du_metafile_render(0,f.b,f.n,8,0,0,&px,&w,&h));
+    assert(px[4*w+4]==dest&&px[4*w+16]==pen&&px[12*w+16]==pen&&px[20*w+16]==dest);free(px);
+    f=mf_wmf();f.n=18;MF_W(&f,0x0103,8);MF_W(&f,0x020c,24,32);
+    MF_W(&f,0x02fc,0,255,0,0);MF_W(&f,0x012d,0);
+    MF_W(&f,0x061d,0x21,0xf0,4,8,3,2);mf_w(&f,0,NULL,0);mf32(f.b+6,f.n/2);
+    assert(!du_metafile_render(0,f.b,f.n,8,0,0,&px,&w,&h));
+    assert(px[3*w+2]==pen&&px[6*w+9]==pen&&px[7*w+9]==dest);free(px);
+    f=mf_wmf();f.n=18;MF_W(&f,0x0103,8);MF_W(&f,0x020c,24,32);
+    MF_W(&f,0x02fc,0,255,0,0);MF_W(&f,0x012d,0);MF_W(&f,0x0104,7);
+    MF_W(&f,0x041b,20,28,4,4);mf_w(&f,0,NULL,0);mf32(f.b+6,f.n/2);
+    assert(!du_metafile_render(0,f.b,f.n,8,0,0,&px,&w,&h));
+    assert(px[4*w+4]==dest&&px[4*w+16]==dest&&px[12*w+4]==dest&&px[12*w+16]==0x00ffff);free(px);
+    f=mf_wmf();f.n=18;MF_W(&f,0x0103,8);MF_W(&f,0x020c,24,32);
+    MF_W(&f,0x02fa,0,1,0,255,0);MF_W(&f,0x012d,0);MF_W(&f,0x0104,7);
+    MF_W(&f,0x0325,3,0,0,5,0,5,5);mf_w(&f,0,NULL,0);mf32(f.b+6,f.n/2);
+    assert(!du_metafile_render(0,f.b,f.n,8,0,0,&px,&w,&h));
+    assert(px[5]==0x00ffff&&px[4]==0x00ffff&&px[5*w+5]==0x00ffff);free(px);
+    assert(!live);
+}
 static void smalltextout(void)
 {
     struct mf_fixture f=mf_emf();f.n=88;f.records=1;
@@ -66,7 +110,7 @@ int main(int argc,char **argv)
         else { assert(!strcmp(argv[1],"final-clip"));final_clip_bounds(); }
         puts("PASS native metafile review regression");return 0;
     }
-    smalltextout();final_clip_bounds();
+    raster_ops();smalltextout();final_clip_bounds();
     struct mf_fixture wmf=mf_wmf(),emf=mf_emf();uint32_t *px;unsigned w,h;
     assert(!du_metafile_render(0,wmf.b,wmf.n,8,0,0,&px,&w,&h));mf_check(px,w,h);free(px);
     assert(!du_metafile_render(14,emf.b,emf.n,0,0,0,&px,&w,&h));mf_check(px,w,h);free(px);

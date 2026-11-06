@@ -52,6 +52,19 @@ static int stop(void *ctx)
     if (m->output>=0) { close(m->output); m->output=-1; }
     return error;
 }
+static void sources(struct recorder_main *m)
+{
+    int fd=open("/dev/mixer",O_RDONLY|O_CLOEXEC);unsigned mask=0,preferred=0;
+    if(fd>=0) {
+        for(unsigned index=0;index<4;index++) {
+            struct ciuki_audio_endpoint e={.version=1,.size=sizeof(e),.role=CIUKI_ENDPOINT_CAPTURE,.index=index};
+            if(ciuki_devctl(fd,MIXER_ENUM_ENDPOINT,&e,sizeof(e)))break;
+            if(e.source<=CIUKI_CAPTURE_MIX){mask|=1u<<e.source;if(e.selected)preferred=e.source;}
+        }
+        close(fd);
+    }
+    recorder_sources(&m->app,mask,preferred);
+}
 static int closing(struct du_window *w,void *ctx)
 { (void)w; return recorder_close(&((struct recorder_main *)ctx)->app); }
 int main(int argc,char **argv)
@@ -62,7 +75,7 @@ int main(int argc,char **argv)
     m->input=m->output=-1;
     if (du_window_open(&m->window,&m->ui,channel,REC_W,REC_H,"Sound Recorder")) { free(m); return 1; }
     struct recorder_backend backend={start,capture,playback,stop,m};
-    recorder_attach(&m->app,&m->ui,&m->window,&backend);
+    recorder_attach(&m->app,&m->ui,&m->window,&backend);sources(m);
     m->window.close_request=closing; m->window.user=m;
     int error=path ? recorder_open(&m->app,path) : 0;
     if (error) {

@@ -13,6 +13,13 @@ int fsync(int);
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+
+static void batch_clear(struct serial_term *t)
+{
+    for (unsigned i=0;i<t->batch_count;i++) free(t->batch_paths[i]);
+    free(t->batch_paths);t->batch_paths=NULL;t->batch_count=t->batch_at=0;
+}
 
 static const unsigned bauds[] = {110, 300, 600, 1200, 2400, 4800, 9600, 14400, 19200, 38400, 57600, 115200};
 int serial_baud_valid(unsigned baud)
@@ -45,6 +52,7 @@ void serial_close_files(struct serial_term *t)
 {
     if (t->transfer_temp[0]) { remove(t->transfer_temp);t->transfer_temp[0]=0; }
     free(t->transfer);t->transfer=NULL;
+    batch_clear(t);
     serial_capture_stop(t);
     if (t->xm_file) { fclose(t->xm_file); t->xm_file = NULL; }
     free(t->text); t->text = NULL; t->text_length = t->text_at = 0;
@@ -64,6 +72,9 @@ int serial_connect(struct serial_term *t)
 void serial_disconnect(struct serial_term *t)
 {
     if (!t->connected) return;
+    if (t->call!=SERIAL_CALL_NONE && t->ops.modem && t->ops.modem(t->ops.ctx,t->outputs & ~SERIAL_DTR))
+        snprintf(t->message,sizeof(t->message),"The modem did not accept the DTR hang-up");
+    t->call=SERIAL_CALL_NONE; t->call_ms=t->response_length=0; t->carrier_seen=0;
     if (t->xm_active) {      /* a transfer cannot outlive the connection */
         serial_xmodem_cancel(t); xmodem_cancel(&t->xm);
         if (t->xm_file) { fclose(t->xm_file); t->xm_file = NULL; }
@@ -72,6 +83,7 @@ void serial_disconnect(struct serial_term *t)
         t->xm_active = 0;
         if (t->transfer_temp[0]) { remove(t->transfer_temp);t->transfer_temp[0]=0; }
         free(t->transfer);t->transfer=NULL;
+        batch_clear(t);
     }
     free(t->text); t->text = NULL; t->text_length = t->text_at = 0;
     t->ops.close(t->ops.ctx); t->connected = 0; t->tx_count = 0;
@@ -108,10 +120,78 @@ static size_t queue_bytes(struct serial_term *t, const uint8_t *bytes, size_t le
 }
 size_t serial_send(struct serial_term *t, const uint8_t *bytes, size_t length)
 {
-    if (!t->connected || t->xm_active) return 0;
+    if (!t->connected || t->xm_active || (t->call!=SERIAL_CALL_NONE && t->call!=SERIAL_CALL_ONLINE)) return 0;
     size_t n = queue_bytes(t, bytes, length);
     if (t->local_echo) screen_feed(&t->screen, bytes, n);
     return n;
+}
+/* Hayes/V.250 command state is distinct from an open direct-COM session.
+ * Bound command lines below the 40-character limit in Microsoft's Init
+ * guidance. Never accept CR, semicolon, ampersand or arbitrary AT commands. */
+int serial_phone_valid(const char *s)
+{
+    if (!s || !*s || strlen(s)>32) return 0;
+    int digit=0;
+    for (;*s;s++) {
+        if (*s>='0' && *s<='9') digit=1;
+        else if (!strchr("+*#,Ww",*s)) return 0;
+    }
+    return digit;
+}
+static int call_begin(struct serial_term *t,int answering)
+{
+    if (!t->ops.modem) return -ENOSYS;
+    if (t->call || t->xm_active || t->text || t->tx_count) return -EBUSY;
+    int e=serial_connect(t); if (e) return e;
+    e=serial_set_modem(t,t->outputs|SERIAL_DTR);
+    if (e) { serial_disconnect(t); return e; }
+    static const uint8_t init[]="ATQ0V1E0&D2&C1S0=0\r";
+    queue_bytes(t,init,sizeof(init)-1);
+    t->call=SERIAL_CALL_INIT; t->answering=answering; t->call_ms=t->response_length=0; t->carrier_seen=0;
+    snprintf(t->message,sizeof(t->message),"Initializing modem"); return 0;
+}
+int serial_dial(struct serial_term *t,const char *phone)
+{
+    if (!serial_phone_valid(phone)) return -EINVAL;
+    char number[64]; strcpy(number,phone);
+    int e=call_begin(t,0); if (!e) strcpy(t->phone,number);
+    return e;
+}
+int serial_answer(struct serial_term *t) { return call_begin(t,1); }
+static void call_fail(struct serial_term *t,const char *why)
+{
+    serial_disconnect(t); snprintf(t->message,sizeof(t->message),"%s",why);
+}
+static void call_line(struct serial_term *t)
+{
+    t->response[t->response_length]=0;
+    const char *s=t->response;
+    if (t->call==SERIAL_CALL_INIT && !strcmp(s,"OK")) {
+        char command[40]; int n=t->answering ? snprintf(command,sizeof(command),"ATA\r") : snprintf(command,sizeof(command),"ATDT%s\r",t->phone);
+        if (n<0 || (size_t)n>=sizeof(command) || queue_bytes(t,(const uint8_t *)command,(size_t)n)!=(size_t)n) { call_fail(t,"The modem command queue is full"); return; }
+        t->call=SERIAL_CALL_DIAL; t->call_ms=0;
+        snprintf(t->message,sizeof(t->message),"%s",t->answering ? "Answering call" : "Dialling");
+    } else if (t->call==SERIAL_CALL_DIAL && !strncmp(s,"CONNECT",7) && (!s[7] || s[7]==' ')) {
+        t->call=SERIAL_CALL_ONLINE; t->call_ms=0;
+        snprintf(t->message,sizeof(t->message),"Modem %s",s);
+    } else if (!strcmp(s,"BUSY") || !strcmp(s,"NO CARRIER") || !strcmp(s,"NO DIALTONE") ||
+               !strcmp(s,"NO DIAL TONE") || !strcmp(s,"NO ANSWER") || !strcmp(s,"ERROR")) {
+        char why[96]; snprintf(why,sizeof(why),"Modem: %s",s); call_fail(t,why);
+    }
+    t->response_length=0;
+}
+static size_t call_input(struct serial_term *t,const uint8_t *p,size_t n)
+{
+    size_t i=0;
+    while (i<n && t->connected && t->call!=SERIAL_CALL_ONLINE) {
+        uint8_t ch=p[i++];
+        if (ch=='\r' || ch=='\n') { if (t->response_length) call_line(t); }
+        else if (ch>=32 && ch<127) {
+            if (t->response_length==sizeof(t->response)-1) { call_fail(t,"The modem response is too long"); break; }
+            t->response[t->response_length++]=(char)ch;
+        }
+    }
+    return i;
 }
 size_t serial_key(struct serial_term *t, unsigned key, unsigned ch, unsigned modifiers)
 {
@@ -155,7 +235,7 @@ void serial_capture_stop(struct serial_term *t)
 int serial_send_text_file(struct serial_term *t, const char *path)
 {
     if (!t->connected) return -ENOTCONN;
-    if (t->xm_active || t->text) return -EBUSY;
+    if (t->xm_active || t->text || (t->call && t->call!=SERIAL_CALL_ONLINE)) return -EBUSY;
     FILE *f = fopen(path, "rb");
     if (!f) return -errno;
     fseek(f, 0, SEEK_END); long size = ftell(f); rewind(f);
@@ -180,7 +260,7 @@ static int xm_write(void *ctx, const uint8_t *buffer, size_t size)
 static int xm_begin(struct serial_term *t, const char *path, int sending, int one_k_or_crc)
 {
     if (!t->connected) return -ENOTCONN;
-    if (t->xm_active || t->text) return -EBUSY;
+    if (t->xm_active || t->text || (t->call && t->call!=SERIAL_CALL_ONLINE)) return -EBUSY;
     if (strlen(path) >= sizeof(t->xm_path)) return -ENAMETOOLONG;
     t->xm_file = fopen(path, sending ? "rb" : "wb");
     if (!t->xm_file) return -errno;
@@ -197,7 +277,7 @@ static int transfer_seek(void *ctx, uint32_t offset)
 int serial_transfer_start(struct serial_term *t,const char *path,int protocol,int sending)
 {
     if (!t->connected) return -ENOTCONN;
-    if (t->xm_active || t->text) return -EBUSY;
+    if (t->xm_active || t->text || (t->call && t->call!=SERIAL_CALL_ONLINE)) return -EBUSY;
     if (!path || strlen(path)+8>=sizeof(t->xm_path)) return -ENAMETOOLONG;
     struct transfer *engine=calloc(1,sizeof(*engine));if(!engine)return -ENOMEM;
     FILE *f=NULL;int e=0;long size=0;
@@ -223,6 +303,67 @@ int serial_transfer_start(struct serial_term *t,const char *path,int protocol,in
     t->xm_file=f;t->transfer=engine;t->xm_active=1;t->xm_sending=sending;t->xm_linger_ms=0;
     snprintf(t->xm_path,sizeof(t->xm_path),"%s",path);return 0;
 }
+static int batch_next(void *ctx,char *name,size_t cap,uint32_t *size)
+{
+    struct serial_term *t=ctx;
+    if (t->xm_file) { int e=fclose(t->xm_file);t->xm_file=NULL;if (e)return -EIO; }
+    if (++t->batch_at==t->batch_count)return 0;
+    const char *path=t->batch_paths[t->batch_at],*base=strrchr(path,'/');base=base ? base+1 : path;
+    if (strlen(base)>=cap)return -ENAMETOOLONG;
+    FILE *f=fopen(path,"rb");if (!f)return -errno;
+    long bytes;int e=fseek(f,0,SEEK_END) || (bytes=ftell(f))<0 || fseek(f,0,SEEK_SET) ? -EIO : 0;
+    if (e) { fclose(f);return e; }
+    t->xm_file=f;*size=(uint32_t)bytes;strcpy(name,base);snprintf(t->xm_path,sizeof(t->xm_path),"%s",path);return 1;
+}
+static int batch_begin(void *ctx,const char *name,uint32_t size,int known)
+{
+    (void)size;(void)known;struct serial_term *t=ctx;
+    if (t->xm_file || !*name || name[0]=='.' || strpbrk(name,"/\\:"))return -EINVAL;
+    if (snprintf(t->xm_path,sizeof(t->xm_path),"%s/%s",t->receive_folder,name)>=(int)sizeof(t->xm_path))return -ENAMETOOLONG;
+    struct stat st;if (!stat(t->xm_path,&st))return -EEXIST;if (errno!=ENOENT)return -errno;
+    if (snprintf(t->transfer_temp,sizeof(t->transfer_temp),"%s.XXXXXX",t->xm_path)>=(int)sizeof(t->transfer_temp))return -ENAMETOOLONG;
+    int fd=mkstemp(t->transfer_temp);if (fd<0) { t->transfer_temp[0]=0;return -errno; }
+    t->xm_file=fdopen(fd,"wb");if (!t->xm_file) { close(fd);remove(t->transfer_temp);t->transfer_temp[0]=0;return -EIO; }
+    return 0;
+}
+static int batch_finish(void *ctx)
+{
+    struct serial_term *t=ctx;if (!t->xm_file)return -EINVAL;
+    int e=fflush(t->xm_file) || fsync(fileno(t->xm_file)) ? -EIO : 0;
+    if (fclose(t->xm_file))e=-EIO;t->xm_file=NULL;
+    struct stat st;if (!e && !stat(t->xm_path,&st))e=-EEXIST;
+    if (!e && errno!=ENOENT)e=-errno;
+    if (!e && rename(t->transfer_temp,t->xm_path))e=-errno;
+    if (e)remove(t->transfer_temp);t->transfer_temp[0]=0;
+    return e;
+}
+int serial_send_files(struct serial_term *t,const char *const *paths,unsigned count,int protocol)
+{
+    if (!paths || !count || count>256)return -EINVAL;
+    char **copy=calloc(count,sizeof(*copy));if (!copy)return -ENOMEM;
+    int e=0;
+    for (unsigned i=0;i<count;i++) {
+        if (!paths[i] || strlen(paths[i])>=sizeof(t->xm_path)) { e=-ENAMETOOLONG;break; }
+        copy[i]=malloc(strlen(paths[i])+1);if (!copy[i]) { e=-ENOMEM;break; }strcpy(copy[i],paths[i]);
+    }
+    if (!e)e=serial_transfer_start(t,paths[0],protocol,1);
+    if (e) { for (unsigned i=0;i<count;i++)free(copy[i]);free(copy);return e; }
+    batch_clear(t);t->batch_paths=copy;t->batch_count=count;t->batch_at=0;
+    struct transfer_batch_io io={.next=batch_next,.ctx=t};transfer_set_batch(t->transfer,&io);return 0;
+}
+int serial_receive_files(struct serial_term *t,const char *folder,int protocol)
+{
+    if (!t->connected)return -ENOTCONN;
+    if (t->xm_active || t->text || (t->call && t->call!=SERIAL_CALL_ONLINE))return -EBUSY;
+    if (!folder || !*folder || strlen(folder)>=sizeof(t->receive_folder))return -EINVAL;
+    struct stat st;if (stat(folder,&st))return -errno;if (!S_ISDIR(st.st_mode))return -ENOTDIR;
+    struct transfer *engine=calloc(1,sizeof(*engine));if (!engine)return -ENOMEM;
+    struct transfer_io fio={xm_read,xm_write,transfer_seek,t};
+    int e=transfer_init(engine,protocol,0,&fio,"batch",0);if (e) { free(engine);return e; }
+    struct transfer_batch_io bio={.begin=batch_begin,.finish=batch_finish,.ctx=t};transfer_set_batch(engine,&bio);
+    if (folder!=t->receive_folder)strcpy(t->receive_folder,folder);
+    t->transfer=engine;t->xm_active=1;t->xm_sending=0;t->xm_linger_ms=0;return 0;
+}
 static void transfer_drain(struct serial_term *t)
 {
     uint8_t out[256];size_t n;
@@ -243,7 +384,30 @@ static void transfer_finish(struct serial_term *t,unsigned elapsed_ms)
         snprintf(t->message,sizeof(t->message),"Transfer %s: %u bytes",x->state==1 ? "complete" : x->state==-2 ? "cancelled" : "failed",x->position);
     }
     if(!t->xm_sending && x->state==1 && (t->xm_linger_ms+=elapsed_ms)<3000)return;
-    free(t->transfer);t->transfer=NULL;t->xm_active=0;
+    snprintf(t->message,sizeof(t->message),"Transfer %s: %u file(s)",x->state==1 ? "complete" : x->state==-2 ? "cancelled" : "failed",x->files);
+    free(t->transfer);t->transfer=NULL;t->xm_active=0;batch_clear(t);
+}
+static void deliver(struct serial_term *,const uint8_t *,size_t);
+static void automatic_input(struct serial_term *t,const uint8_t *data,size_t n)
+{
+    static const uint8_t init[]={'*','*',24,'B','0','0'};
+    if (!t->auto_zmodem || !t->receive_folder[0] || t->text) { deliver(t,data,n);return; }
+    for (size_t i=0;i<n;i++) {
+        uint8_t c=data[i];
+        if (c!=init[t->zdetect_used]) {
+            if (t->zdetect_used)deliver(t,t->zdetect,t->zdetect_used);
+            t->zdetect_used=0;
+        }
+        if (c==init[t->zdetect_used]) {
+            t->zdetect[t->zdetect_used++]=c;
+            if (t->zdetect_used==sizeof(init)) {
+                int e=serial_receive_files(t,t->receive_folder,TRANSFER_ZMODEM);
+                if (e) { deliver(t,t->zdetect,t->zdetect_used);t->zdetect_used=0;snprintf(t->message,sizeof(t->message),"Automatic receive: %s",strerror(-e));continue; }
+                (void)transfer_input(t->transfer,t->zdetect,t->zdetect_used);t->zdetect_used=0;
+                (void)transfer_input(t->transfer,data+i+1,n-i-1);transfer_drain(t);return;
+            }
+        } else deliver(t,&c,1);
+    }
 }
 void serial_xmodem_cancel(struct serial_term *t)
 {
@@ -298,6 +462,11 @@ static void deliver(struct serial_term *t, const uint8_t *data, size_t length)
 void serial_pump(struct serial_term *t, unsigned elapsed_ms)
 {
     if (!t->connected) return;
+    if (t->call==SERIAL_CALL_INIT || t->call==SERIAL_CALL_DIAL) {
+        unsigned limit=t->call==SERIAL_CALL_INIT ? 5000u : 60000u;
+        if (elapsed_ms>=limit-t->call_ms) { call_fail(t,"Modem call timed out"); return; }
+        t->call_ms+=elapsed_ms;
+    }
     if (t->ops.status && t->ops.status(t->ops.ctx, &t->status)) {
         snprintf(t->message, sizeof(t->message), "The port status is unavailable");
         if (t->outputs & SERIAL_RTS_CTS) {
@@ -306,6 +475,10 @@ void serial_pump(struct serial_term *t, unsigned elapsed_ms)
             else xm_finish_if_done(t, 0);
             return;
         }
+    }
+    if (t->call==SERIAL_CALL_ONLINE && t->ops.status) {
+        if (t->status.modem & 0x80) t->carrier_seen=1;
+        else if (t->carrier_seen) { call_fail(t,"Modem: NO CARRIER"); return; }
     }
     /* Hardware backpressure is not a lost packet. Keep protocol timers still
      * while bytes wait for CTS, including bytes already queued in the driver. */
@@ -329,7 +502,11 @@ void serial_pump(struct serial_term *t, unsigned elapsed_ms)
                 if (!took) break;
                 used += took;
             }
-        } else deliver(t, buffer, (size_t)n);
+        } else if (t->call==SERIAL_CALL_INIT || t->call==SERIAL_CALL_DIAL) {
+            size_t used=call_input(t,buffer,(size_t)n);
+            if (!t->connected) return;
+            if (used<(size_t)n && t->call==SERIAL_CALL_ONLINE) deliver(t,buffer+used,(size_t)n-used);
+        } else automatic_input(t, buffer, (size_t)n);
         if (n < (int)sizeof(buffer)) break;
     }
     if (n < 0) { snprintf(t->message, sizeof(t->message), "The port reported a read error"); }
@@ -365,7 +542,8 @@ void serial_status_line(const struct serial_term *t, char *out, size_t size)
 {
     char fmt[8]; serial_format_text(&t->line, fmt, sizeof(fmt));
     if (!t->connected) { snprintf(out, size, "Disconnected   COM%u %u %s%s%s", t->port, t->line.baud, fmt, t->message[0] ? "   " : "", t->message); return; }
-    snprintf(out, size, "Connected   COM%u %u %s   %s %s %s %s   RX %llu  TX %llu%s%s%s", t->port, t->line.baud, fmt,
+    const char *state=t->call==SERIAL_CALL_INIT ? "Initializing" : t->call==SERIAL_CALL_DIAL ? "Calling" : "Connected";
+    snprintf(out, size, "%s   COM%u %u %s   %s %s %s %s   RX %llu  TX %llu%s%s%s", state,t->port, t->line.baud, fmt,
              t->outputs & SERIAL_DTR ? "DTR" : "dtr", t->outputs & SERIAL_RTS ? "RTS" : "rts", t->status.modem & 0x10 ? "CTS" : "cts", t->status.modem & 0x20 ? "DSR" : "dsr",
              (unsigned long long)t->received, (unsigned long long)t->transmitted, t->capture ? "   CAPTURE" : "",
              t->xm_active ? "   " : t->message[0] ? "   " : "", t->xm_active ? (t->transfer ? t->transfer->message : t->xm.message) : t->message);

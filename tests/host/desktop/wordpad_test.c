@@ -401,6 +401,11 @@ static void test_paragraph_formatting(void)
     du_set_text(&ui.dialog.items[4], "2, 0.5 1"); answer(0);
     assert(app.doc.paras[1].a.ntabs == 3 && app.doc.paras[1].a.tabs[0] == 720 && app.doc.paras[1].a.tabs[1] == 1440 && app.doc.paras[1].a.tabs[2] == 2880);
     cmd(M_TABS); assert(!strcmp(ui.dialog.items[4].text, "0.5\" 1\" 2\"")); du_set_text(&ui.dialog.items[4], ""); answer(0); assert(!app.doc.paras[1].a.ntabs);
+    cmd(M_TABS); du_set_text(&ui.dialog.items[4],"2:D 0.5:C 1:R"); answer(0);
+    assert(app.doc.paras[1].a.tab_align[0]==WP_TAB_CENTER && app.doc.paras[1].a.tab_align[1]==WP_TAB_RIGHT && app.doc.paras[1].a.tab_align[2]==WP_TAB_DECIMAL);
+    cmd(M_TABS); assert(!strcmp(ui.dialog.items[4].text,"0.5\":C 1\":R 2\":D")); screen("tabs-alignment");
+    du_set_text(&ui.dialog.items[4],"1:unknown"); answer(0); assert(dialog_is(D_TABS)); answer(1);
+    cmd(M_TABS); du_set_text(&ui.dialog.items[4],""); answer(0);
     check_doc(); screen("paragraphs");
 }
 
@@ -526,6 +531,16 @@ static void test_files(void)
     type("/Documents/memo.rtf"); ENTER; assert(dialog_is(D_REPLACE)); answer(1); assert(dialog_is(D_SAVE)); ESC;
     cmd(M_SAVEAS); type("/Documents/memo.txt"); ENTER; assert(dialog_is(D_TEXTWARN)); answer(0);
     assert(file_is("/Documents/memo.txt", "new document") && app.format == WP_FMT_TEXT && !strcmp(app.path, "/Documents/memo.txt"));
+    /* The real Save As dialog chooses actual legacy writers by extension. */
+    cmd(M_SAVEAS);type("/Documents/memo.doc");ENTER;
+    struct node *legacy=find("/Documents/memo.doc");assert(legacy && wp_is_word(legacy->data,legacy->size) && app.format==WP_FMT_WORD && !app.modified);
+    struct wp_doc reread;assert(!wp_init(&reread) && !wp_word_read(&reread,(const uint8_t *)legacy->data,legacy->size,NULL));
+    assert(reread.len==app.doc.len && !memcmp(reread.text,app.doc.text,app.doc.len));wp_free(&reread);
+    int legacy_saves=saves;CTRL(0x1f);assert(!ui.dialog.kind && saves==legacy_saves+1 && app.format==WP_FMT_WORD);
+    cmd(M_SAVEAS);type("/Documents/memo.wri");ENTER;
+    legacy=find("/Documents/memo.wri");assert(legacy && wp_is_write(legacy->data,legacy->size) && app.format==WP_FMT_WRITE && !app.modified);
+    assert(!wp_init(&reread) && !wp_write_read(&reread,(const uint8_t *)legacy->data,legacy->size,NULL));
+    assert(reread.len==app.doc.len && !memcmp(reread.text,app.doc.text,app.doc.len));wp_free(&reread);
     /* errors: a missing file, damaged Word and Write documents, a folder */
     assert(wp_open_path(&app, "/system/missing.rtf") == -ENOENT && dialog_is(D_INFO)); ENTER;
     add_file("/system/tests/old.doc", "\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1....", 12);
@@ -760,6 +775,26 @@ static void test_options_units_wrap(void)
     assert(!wp_open_path(&app, "/system/tests/long.txt") && app.format == WP_FMT_TEXT && !app.lay.nowrap);
 }
 
+static void test_toolbar_docking(void)
+{
+    reset();type("Document survives moving both bars.");unsigned levels=app.nundo;
+    struct du_rect grip=W(W_TBGRIP)->box;
+    drag(grip.x+2,grip.y+2,200,NH-24);
+    assert(app.band_edge[0]==1&&W(W_TOOLBAR)->box.y==NH-20-30&&app.doc_box.y==69);
+    grip=W(W_TBGRIP)->box;drag(grip.x+2,grip.y+2,2,150);
+    assert(app.band_edge[0]==2&&app.doc_box.x==30&&app.doc_box.w==NW-30-16);
+    grip=W(W_FBGRIP)->box;drag(grip.x+2,grip.y+2,NW-2,150);
+    assert(app.band_edge[1]==3&&app.doc_box.w==NW-30-156-16);
+    assert(app.nundo==levels&&has_text("Document survives moving both bars."));screen("docked-bars");
+    reattach();assert(app.band_edge[0]==2&&app.band_edge[1]==3&&app.doc_box.x==30);
+    cmd(M_TOOLBAR);assert(app.doc_box.x==0&&W(W_TBGRIP)->hidden);
+    cmd(M_TOOLBAR);assert(app.doc_box.x==30&&!W(W_TBGRIP)->hidden);
+    cmd(M_PREVIEW);assert(W(W_TBGRIP)->hidden&&W(W_FBGRIP)->hidden&&app.doc_box.x==0);cmd(M_PV_CLOSE);
+    grip=W(W_TBGRIP)->box;drag(grip.x+2,grip.y+2,200,22);
+    assert(app.band_edge[0]==0&&app.doc_box.x==0);
+    struct du_event e={.type=DU_EV_POINTER,.id=W_FBGRIP,.index=DU_POINTER_DOWN,.key=1};wp_event(&ui,&e,&app);
+    e.index=DU_POINTER_CANCEL;wp_event(&ui,&e,&app);assert(app.band_edge[1]==3&&!app.band_drag);
+}
 static void test_ruler_drag(void)
 {
     reset(); type("one\ntwo"); select_range(0, 0);
@@ -851,6 +886,73 @@ static void test_pictures(void)
 static struct clip_store cstore; static uint32_t cclient = 1;
 static int ctransport(void *ctx, struct desk_clip_wire *w, const void *data, struct desk_clip_wire *r, void **out) { return clip_request(ctx, cclient, w, data, r, out); }
 #include "metafile_fixture.h"
+#include "../../../apps/wordpad/objects.h"
+static int object_failure;
+static int fake_object(void *ctx,const char *path,struct wp_pic **out)
+{
+    (void)ctx;assert(app.object_busy);assert(!strcmp(path,"/Documents/object.doc"));
+    struct mf_fixture emf=mf_emf();uint8_t data[32]={0};mf32(data,0x501);mf32(data+4,2);mf32(data+8,8);memcpy(data+12,"Package",8);
+    if(object_failure==1)return -EIO;
+    if(object_failure==2)assert(!wp_close_request(&app));
+    return wp_object_result(data,sizeof(data),emf.b,emf.n,out);
+}
+static int fake_catalog(void *ctx,struct wp_object_class *classes,unsigned cap)
+{
+    (void)ctx;assert(cap>=1);assert(app.object_busy);
+    strcpy(classes[0].clsid,"{0003000a-0000-0000-c000-000000000046}");strcpy(classes[0].name,"Test Document");return 1;
+}
+static int object_calls;static enum wp_object_op object_op;
+static int fake_object_operation(void *ctx,enum wp_object_op op,const char *input,const struct wp_pic *old,struct wp_pic **out)
+{
+    (void)ctx;assert(app.object_busy);object_calls++;object_op=op;
+    if(op==WP_OBJECT_NEW)assert(input && !strcmp(input,"{0003000a-0000-0000-c000-000000000046}")&&!old);
+    else if(op==WP_OBJECT_LINK)assert(input&&!strcmp(input,"/Documents/object.doc")&&!old);
+    else assert(!input&&old&&old->objdata&&old->objlen);
+    if(object_failure==1)return -EIO;
+    if(object_failure==2)assert(!wp_close_request(&app));
+    struct mf_fixture emf=mf_emf();uint8_t data[32]={0};mf32(data,0x501);
+    mf32(data+4,2); /* The real Wine OLE2 conversion always uses format 2. */mf32(data+8,8);memcpy(data+12,"Package",8);
+    data[31]=(uint8_t)object_calls;
+    return wp_object_result_kind(data,sizeof(data),emf.b,emf.n,
+        old?old->objkind:op==WP_OBJECT_LINK?WP_OBJ_LINK:WP_OBJ_EMB,out);
+}
+static void test_registered_objects(void)
+{
+    reset();app.object_operation=fake_object_operation;app.object_catalog=fake_catalog;object_calls=0;object_failure=0;
+    cmd(M_INSERTOBJ);assert(ui.dialog.items[5].count==2);ui.dialog.items[5].active=1;app.object_items[0].selected=0;app.object_items[1].selected=1;du_invalidate(&ui,(struct du_rect){0,0,NW,NH});screen("registered-object");answer(0);
+    assert(object_op==WP_OBJECT_NEW&&app.doc.len==3&&wp_pic_at(&app.doc,0)->objkind==WP_OBJ_EMB);
+    select_range(0,3);cmd(M_OBJECT_EDIT);assert(object_op==WP_OBJECT_EDIT&&object_calls==2);
+    struct wp_pic *p=wp_pic_at(&app.doc,0);assert(p&&p->objdata[31]==2);
+    CTRL(0x2c);p=wp_pic_at(&app.doc,0);assert(p&&p->objdata[31]==1);
+    object_failure=1;cmd(M_OBJECT_EDIT);assert(wp_pic_at(&app.doc,0)==p);if(ui.dialog.kind)answer(0);
+    object_failure=2;cmd(M_OBJECT_EDIT);assert(wp_pic_at(&app.doc,0)==p);object_failure=0;
+    select_range(0,app.doc.len);cmd(M_CLEAR);
+    cmd(M_INSERTOBJ);ui.dialog.items[4].value=0;ui.dialog.items[6].value=1;
+    du_set_text(&ui.dialog.items[7],"/Documents/object.doc");ui.dialog.items[8].value=1;answer(0);
+    assert(object_op==WP_OBJECT_LINK);p=wp_pic_at(&app.doc,0);assert(p&&p->objkind==WP_OBJ_LINK);
+    char *rtf;size_t n;assert(!wp_rtf_write(&app.doc,&rtf,&n)&&strstr(rtf,"\\objlink"));
+    struct wp_doc read;assert(!wp_init(&read)&&!wp_rtf_read(&read,rtf,n,NULL));free(rtf);
+    assert(wp_pic_at(&read,0)->objkind==WP_OBJ_LINK);wp_free(&read);
+    select_range(0,3);unsigned level=app.nundo;cmd(M_OBJECT_UPDATE);
+    assert(object_op==WP_OBJECT_UPDATE&&app.nundo==level+1&&wp_pic_at(&app.doc,0)->objkind==WP_OBJ_LINK);
+}
+static void test_object_bridge(void)
+{
+    reset();app.object_from_file=fake_object;add_file("/Documents/object.doc","OLE source",10);
+    cmd(M_INSERTOBJ);screen("insert-ole-object");du_set_text(&ui.dialog.items[7],"/Documents/object.doc");
+    object_failure=1;answer(0);assert(dialog_is(D_INSERTOBJ)&&!app.doc.len);
+    object_failure=2;answer(0);assert(dialog_is(D_INSERTOBJ)&&!app.doc.len);
+    object_failure=0;answer(0);assert(!ui.dialog.kind);
+    struct wp_pic *p=wp_pic_at(&app.doc,0);assert(p&&p->objkind==WP_OBJ_EMB&&!strcmp(p->cls,"Package")&&p->objlen==32);
+    char *rtf;size_t n;assert(!wp_rtf_write(&app.doc,&rtf,&n));struct wp_doc read;struct wp_report report;
+    assert(!wp_init(&read));assert(!wp_rtf_read(&read,rtf,n,&report));
+    struct wp_pic *q=wp_pic_at(&read,0);assert(q&&q->objlen==p->objlen&&!memcmp(q->objdata,p->objdata,p->objlen));
+    free(rtf);wp_free(&read);CTRL(0x2c);assert(!app.doc.len); /* Undo owns/reclaims the object. */
+    struct mf_fixture emf=mf_emf();uint8_t bad[32]={0};p=(void*)1;
+    assert(wp_object_result(bad,sizeof(bad),emf.b,emf.n,&p)==-EINVAL&&!p);
+    mf32(bad,0x501);mf32(bad+4,2);mf32(bad+8,UINT32_MAX);
+    assert(wp_object_result(bad,sizeof(bad),emf.b,emf.n,&p)==-EINVAL&&!p);
+}
 static void test_rich_clipboard(void)
 {
     clip_init(&cstore); du_clip_bind(ctransport, &cstore);
@@ -1074,7 +1176,7 @@ int main(int argc, char **argv)
     test_paragraph_formatting(); test_font_dialog(); test_clipboard(); test_find_replace(); test_files(); test_large_files();
     test_changes_prompts(); test_dialogs_insert_page_menu(); test_preview(); test_ruler_and_layout_ui();
     test_undo_levels(); test_justify_ui(); test_options_units_wrap(); test_ruler_drag(); test_pictures(); test_rich_clipboard(); test_print();
-    test_open_word_write(); test_locale_help_tips();
+    test_open_word_write(); test_locale_help_tips();test_object_bridge();test_registered_objects();test_toolbar_docking();
     wp_detach(&app);
     puts("PASS wordpad");
     return 0;

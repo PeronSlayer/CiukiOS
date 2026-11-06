@@ -611,3 +611,13 @@ BOOL W32API GetComputerNameA(char *out, DWORD *n) {
   *n = 7;
   return 1;
 }
+BOOL W32API GetComputerNameW(WCHAR *out, DWORD *n) {
+  char name[16];
+  DWORD bytes = sizeof(name);
+  if (!n || !out) { SetLastError(87); return 0; }
+  if (!GetComputerNameA(name, &bytes)) return 0;
+  if (*n <= bytes) { *n = bytes + 1; SetLastError(111); return 0; }
+  for (DWORD i = 0; i <= bytes; i++) out[i] = (uint8_t)name[i];
+  *n = bytes;
+  return 1;
+}

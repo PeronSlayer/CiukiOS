@@ -65,6 +65,9 @@ void *desktop_buffer_alloc(uint32_t bytes, enum mm_owner);
 void desktop_buffer_free(void *, uint32_t bytes, enum mm_owner);
 
 int channel_pair(struct process *p, int32_t fds[2]);
+int channel_pipe_pair(struct process *p, int32_t fds[2]);
+bool channel_is_pipe(const struct desktop_description *);
+int channel_pipe_rw(struct process *,struct desktop_description *,uint32_t,uint32_t,bool);
 int channel_poll_events(struct desktop_description *d);
 bool channel_service_pending(struct process *, uint32_t service);
 bool channel_connected(const struct process *a, const struct process *b);

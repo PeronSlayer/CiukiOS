@@ -464,6 +464,12 @@ static __attribute__((noinline)) void association_tests(const char *directory)
     struct wr_io io; wr_posix_io(&io,directory); assert(wr_init(&registry,&io,0)); fm_registry_exchange=exchange;
     baseline(); assert(!fm_associate("/work/a.txt","/Programs/ciuknote"));
     struct desk_launch_record builtin;
+    fake_file("/work/space script.js",23,11);fake_file("/work/a.vbs",23,11);
+    assert(!fm_launch_resolve(&fake_vfs,"/work/space script.js",NULL,&builtin));
+    assert(!strcmp(builtin.target,"/WINDOWS/WSCRIPT.EXE")&&strstr(builtin.arguments,"\"/work/space script.js\"")==builtin.arguments);
+    assert(!fm_launch_resolve(&fake_vfs,"/work/a.vbs","Open2",&builtin)&&!strcmp(builtin.target,"/WINDOWS/COMMAND/CSCRIPT.EXE"));
+    assert(!fm_launch_resolve(&fake_vfs,"/work/a.vbs","Edit",&builtin)&&!strcmp(builtin.target,"/Programs/ciuknote"));
+    puts("PASS AX-14 native script associations: WScript, CScript, Edit and quoted paths");fflush(stdout);
     assert(!fm_association("/work/picture.bmp",NULL,&builtin) && !strcmp(builtin.target,"/Programs/viewer"));
     assert(!fm_association("/work/sound.wav",NULL,&builtin) && !strcmp(builtin.target,"/Programs/music"));
     assert(!fm_registry_set(".only","","OnlyEdit"));

@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""Translate the pinned DLLs' embedded ATL registration into broker defaults.
+
+The supported subset is deliberately closed: a changed Wine registration
+grammar fails regeneration. No downloaded registry file is executed.
+"""
+# SPDX-License-Identifier: LGPL-2.1-or-later
+import json
+from pathlib import Path
+import re
+import struct
+from scripts.win32 import census
+
+DLLS = ('jscript.dll', 'vbscript.dll', 'scrrun.dll', 'wshom.ocx')
+
+
+def resources(pe):
+    base, size = pe.dirs[2]
+    def read(offset, count):
+        if not 0 <= offset <= size - count:
+            raise ValueError('registration resource outside directory')
+        return pe.read(base + offset, count)
+    def walk(offset, path):
+        if len(path) >= 3:
+            raise ValueError('registration resource depth')
+        head = read(offset, 16)
+        names, ids = struct.unpack_from('<HH', head, 12)
+        for i in range(names + ids):
+            name, ptr = struct.unpack('<II', read(offset + 16 + 8*i, 8))
+            if name & 0x80000000:
+                at = name & 0x7fffffff
+                length, = struct.unpack('<H', read(at, 2))
+                name = read(at + 2, length*2).decode('utf-16le')
+            if ptr & 0x80000000:
+                yield from walk(ptr & 0x7fffffff, (*path, name))
+            elif len(path) == 2 and str(path[0]).upper() == 'WINE_REGISTRY':
+                rva, count, _, _ = struct.unpack('<4I', read(ptr, 16))
+                if count > 128*1024:
+                    raise ValueError('registration size')
+                yield pe.read(rva, count).rstrip(b'\0').decode('utf-8')
+    yield from walk(0, ())
+
+
+def parse(text, module):
+    tokens = re.findall(r"'(?:[^']|'')*'|[{}=]|[^\s{}=]+", text)
+    at, rows = 0, []
+    def take():
+        nonlocal at
+        if at >= len(tokens):
+            raise ValueError('truncated registration')
+        v = tokens[at]; at += 1
+        if v.startswith("'"):
+            if len(v)<2 or not v.endswith("'"):
+                raise ValueError('unterminated registration string')
+            v = v[1:-1].replace("''", "'")
+        elif "'" in v:
+            raise ValueError('invalid registration token')
+        return v.replace('%MODULE%', 'C:\\WINDOWS\\SYSTEM\\' + module).replace('%%', '%')
+    def block(parent):
+        nonlocal at
+        while at < len(tokens) and tokens[at] != '}':
+            name = take()
+            if name in ('NoRemove', 'ForceRemove'): name = take()
+            value_name = None
+            if name == 'val': value_name, name = take(), ''
+            key = parent + ('\\' if parent and name else '') + name
+            value = None
+            if at < len(tokens) and tokens[at] == '=':
+                take()
+                if take() != 's': raise ValueError('non-string registration value')
+                value = take()
+            if not key or len(key) > 480 or '%' in key or (value is not None and '%' in value and '%1' not in value and '%*' not in value):
+                # SystemRoot is deliberately resolved to the Windows 98 directory.
+                if value is None or '%SystemRoot%' not in value: raise ValueError('unresolved registration substitution')
+                value = value.replace('%SystemRoot%', 'C:\\WINDOWS')
+            rows.append((key, value_name or '', value))
+            if at < len(tokens) and tokens[at] == '{':
+                take(); block(key)
+                if take() != '}': raise ValueError('registration braces')
+    while at < len(tokens):
+        if take() != 'HKCR' or take() != '{': raise ValueError('unexpected registry root')
+        block('')
+        if take() != '}': raise ValueError('registration braces')
+    return rows
+
+
+def rows(folder):
+    merged = {}
+    for dll in DLLS:
+        scripts = list(resources(census.PE((Path(folder)/dll).read_bytes())))
+        if not scripts: raise ValueError('missing registration: ' + dll)
+        for script in scripts:
+            for key, name, value in parse(script, dll):
+                identity = (key.casefold(), name.casefold())
+                if value is not None or identity not in merged:
+                    merged[identity] = (key, name, value)
+    # Both shell and command line hosts use the same engine registration.
+    for ext, cls, engine in (('.js', 'JSFile', 'JScript'), ('.vbs', 'VBSFile', 'VBScript')):
+        for key, value in ((ext, cls), (cls+'\\ScriptEngine', engine),
+            (cls+'\\shell', 'Open'),
+            (cls+'\\shell\\Open\\command', '"C:\\WINDOWS\\WSCRIPT.EXE" "%1" %*'),
+            (cls+'\\shell\\Open2\\command', '"C:\\WINDOWS\\COMMAND\\CSCRIPT.EXE" "%1" %*'),
+            (cls+'\\shell\\Edit\\command', '"/Programs/ciuknote" "%1"')):
+            merged[(key.casefold(), '')] = (key, '', value)
+    return sorted(merged.values(), key=lambda v: (v[0].casefold(), v[1].casefold()))
+
+
+def render(folder):
+    table = rows(folder)
+    lines = ['/* Generated from Wine 10.0 embedded WINE_REGISTRY resources.',
+             ' * LGPL-2.1-or-later; notices in third_party/wine. Do not edit.',
+             ' * scripts.win32.wsh_registration.render reproduces this table. */',
+             'static const struct { const char *key, *name, *value; } wsh_defaults[] = {']
+    for key, name, value in table:
+        fields = ', '.join('NULL' if v is None else json.dumps(v) for v in (key, name, value))
+        lines.append('    {' + fields + '},')
+    lines.append('};')
+    return '\n'.join(lines) + '\n'

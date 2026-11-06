@@ -87,6 +87,19 @@ static LONG set(uint32_t key,const void *name,uint32_t reserved,uint32_t type,co
 }
 LONG W32API RegSetValueExA(uint32_t k,const char *n,uint32_t r,uint32_t t,const uint8_t *d,uint32_t b){return set(k,n,r,t,d,b,0);}
 LONG W32API RegSetValueExW(uint32_t k,const WCHAR *n,uint32_t r,uint32_t t,const uint8_t *d,uint32_t b){return set(k,n,r,t,d,b,1);}
+static LONG set_key_value(uint32_t key,const void *path,const void *name,uint32_t type,const void *data,uint32_t bytes,int wide)
+{
+    if(!data&&bytes)return 87;
+    int sub=path&&(wide?*(const WCHAR *)path:*(const char *)path);
+    uint32_t opened=key;
+    LONG e=sub?open_key(key,path,0,2,&opened,1,wide,NULL):0;
+    if(e)return e;
+    e=set(opened,name,0,type,data,bytes,wide);
+    if(sub){LONG closed=RegCloseKey(opened);if(!e)e=closed;}
+    return e;
+}
+LONG W32API RegSetKeyValueA(uint32_t k,const char *p,const char *n,uint32_t t,const void *d,uint32_t b){return set_key_value(k,p,n,t,d,b,0);}
+LONG W32API RegSetKeyValueW(uint32_t k,const WCHAR *p,const WCHAR *n,uint32_t t,const void *d,uint32_t b){return set_key_value(k,p,n,t,d,b,1);}
 static uint32_t query_data(void *out,uint32_t *size,uint32_t *type,const uint8_t *data,int wide)
 {
     if(type)*type=reply->type;uint32_t n=reply->data_bytes;

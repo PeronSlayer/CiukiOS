@@ -193,6 +193,10 @@ int main(int argc,char **argv)
     assert(du_get(&ui,REC_PLAY)->disabled);
     click(&a,REC_TRIM_BEFORE); /* empty editor is safe */
     input_error=-19; click(&a,REC_RECORD); assert(!a.recording && !a.frames && strstr(a.status,"failed"));
+    recorder_sources(&a,12,3);assert(a.source==3&&!strcmp(du_get(&ui,REC_SOURCE)->text,"Source: Stereo Mix"));
+    click(&a,REC_SOURCE);assert(a.source==2);click(&a,REC_SOURCE);assert(a.source==3);
+    recorder_sources(&a,4,0);assert(a.source==2);click(&a,REC_SOURCE);assert(a.source==2);
+    recorder_sources(&a,3,0);
     input_error=0; click(&a,REC_SOURCE); event(&a,DU_EV_CHANGE,REC_GAIN,50,NULL);
     click(&a,REC_RECORD); assert(a.recording && source==1 && gain==50 && starts==2);
     recorder_pump(&a); assert(a.frames==128 && a.dirty && a.position==128 && reads==2);

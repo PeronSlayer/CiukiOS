@@ -51,3 +51,27 @@ and the documented failure for unavailable TLS). They are LGPL-2.1-or-later.
 Their qualification status is recorded in config/wine-upper.json; a build
 alone does not authorize distribution as a qualified system DLL. The exact
 patch, archive, recipe and notices are part of their corresponding source.
+
+The fx-bc scripting recipe additionally builds jscript.dll, vbscript.dll,
+scrrun.dll, wshom.ocx, wscript.exe and cscript.exe from that exact archive.
+Its corresponding source also includes scripts/win32/wsh.py,
+scripts/win32/wsh_registration.py, sdk/win32/wsh_*.inc, and the generated
+apps/w32srv/wsh_defaults.inc. The recipe records every source adaptation and
+helper hash in build/win32/wsh/build.json and every linked import and binary
+hash in imports.json. Source and objects remain in that build directory.
+The authored COM workers use sdk/win32/reconcile.c and ole_object.c (MIT),
+with the Wine startup support and toolchain from the same archive/recipe.
+These source files, the exact archive, pin, recipes and original notices
+must accompany distribution under the same source-supply terms above.
+Build/import/deployment checks do not establish guest runtime qualification;
+the scripting build record reports that status explicitly.
+
+The fx-bc recipe additionally builds Wine 10.0 twain_32.dll and the authored
+twainscan.exe worker. Its corresponding source includes the same archive
+and pin, scripts/win32/wsh.py, sdk/win32/twain_scan.c, twain_pixels.inc and
+twain_discovery.inc, together with their retained notices. OLE operations
+add sdk/win32/ole_object_ops.inc and ole_object_edit.inc; WSH host options add
+wsh_options.inc.
+The authored TWAIN client/pixel conversion and OLE client code are MIT;
+the DSM adaptation and WSH options are LGPL-2.1-or-later. These files must
+accompany any distribution under the source-supply terms above.

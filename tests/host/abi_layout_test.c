@@ -2420,6 +2420,7 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_w32_word_args.wake", __builtin_offsetof(struct ciuki_w32_word_args, wake), 24u},
     {"offsetof.ciuki_w32_word_args.reserved", __builtin_offsetof(struct ciuki_w32_word_args, reserved), 28u},
     /* f5-03a literal wire schema. */
+    {"constant.CIUKI_CHANNEL_PIPE", CIUKI_CHANNEL_PIPE, 1u},
     {"constant.CIUKI_CHANNEL_FOCUS", CIUKI_CHANNEL_FOCUS, 2u},
     {"constant.CIUKI_CHANNEL_UNFOCUS", CIUKI_CHANNEL_UNFOCUS, 4u},
     {"constant.CIUKI_CHANNEL_INPUT", CIUKI_CHANNEL_INPUT, 8u},

@@ -32,26 +32,30 @@ PIN = "PIN-FROM-FIRST-RUN"
 # button, to the Haiku clock (reviewed as a zoomed old/new comparison 2026-10-27; no other pixel changed).
 # A change here is a visible change of WordPad or libdeskui; none of these is guest evidence.
 APP_SCREENS = {
-    'wp-context.xrgb': '3f284a2051d0395ece8222185dd5c81fcbdee83089a50ed7bd48d1e5112a4b09',
-    'wp-empty.xrgb': 'b9d9701b0ce3b658898916c4e6f5781cd9ea5b4e39ebd701ba169c63c95e4cc1',
-    'wp-find.xrgb': '0ca3e0075f64155684b32c113e85c407813e19fd8ed9d7966b486c9b7b8d4faf',
-    'wp-font-dialog.xrgb': '272abef4bd72faeab2e8c3e54671497acd3a0f684424ac265458934b8735ee42',
-    'wp-formatted.xrgb': '2158c55796be56483c422213643ec2ca193142321a793189a3f134000ee48f49',
-    'wp-insert-object.xrgb': 'bce9b06b8f817bfa18878b6b52e71255c72b3af1c92b945f6892ea317e48d381',
-    'wp-justified.xrgb': 'bbeafdb2ea6d4020a4d7602ed73a3d60370202a93ebbbdc6f4f85544158c5885',
-    'wp-nowrap-hscroll.xrgb': '158483991ed8ca49ba48142ab2675df8b55c4d92ff265ff6c431ebcdab292b6b',
-    'wp-opened.xrgb': '925c2c56e7270c543e0f6e09a9cca0573ff8761ae922cf6bb71dc0181f662f43',
-    'wp-options-dialog.xrgb': '0fb79f7834b898a976c7169370974130b4cac94d162c0c6259a139e1640282ba',
-    'wp-paragraphs.xrgb': 'cb88677f795d8f3c6ac7447b4144e6a541e6c67676ab7cfd88c8cc171b3375c9',
-    'wp-pictures-frame.xrgb': 'dc23a0b61b354c65ff031ac932114a5e257e9ec23a2dd66bc1733186361aa0fd',
-    'wp-pictures.xrgb': 'b49640ab3f64a1bd76f2c41d2eaf254bc571eb466533f61691a8f995bf6ec4c2',
+    'wp-registered-object.xrgb': 'e580d6e9952180f732530ac60cb8942868abcaf6d2cbf1624958e8447920a39d',
+    'wp-docked-bars.xrgb': 'd43ca1806d3b8b9eb95542ac63c133ab85347132d0a2d0bf3d53b34c9c6f74c8',
+    'wp-insert-ole-object.xrgb': '8d3b12909d9e10ea449f8bb6a95c1aec4562eac1fa05313961f7247903d78e81',
+    'wp-tabs-alignment.xrgb': 'b72ae5823d1d1e7262595bc7b97e510389701f1d6384069f8ab309e8cbd783d4',
+    'wp-context.xrgb': '8d679355113dd1c83cb1ced49026a6f4ef54ca2fc729844717116970af359d51',
+    'wp-empty.xrgb': 'fdce3bee93d4f53fbab66c84826e5b97a8ae2a7b3af5cc6e7acdd9ef90daf486',
+    'wp-find.xrgb': '96fd9454d69e7ba05876145d2e8e00825fef2c8142ff2c47a51b217725113b46',
+    'wp-font-dialog.xrgb': '49f9faf655e120840704822c2adf4c585c71d4984bc44794632e4ca635e0dbde',
+    'wp-formatted.xrgb': 'e33ff25ce1281954a6abb55dfa261fc88ece39b4f0855736652d2f71867c8e1f',
+    'wp-insert-object.xrgb': '1b626c2e20faa76757e9c90c6fb24191fc5a189caecb1ce6c121e79ab2d62afb',
+    'wp-justified.xrgb': 'e2687a09b93d702efa9ca6316fcd4ff70ff1fd49c2ef11cfb1cd7b10c9f13647',
+    'wp-nowrap-hscroll.xrgb': '1cc1efb16fa91e23eae9f3f04be99f3cd2f0596666646c0fca24ee4f4c552d6a',
+    'wp-opened.xrgb': '9fb4e1acaf42647b6adb8d56f6c397393c285c60c87fed06ac7ae138e0654bbc',
+    'wp-options-dialog.xrgb': '89fc5367b6809f5e1fd8bfcc1d99c584a1898e1ef1d6cf5309b730be2d7cc353',
+    'wp-paragraphs.xrgb': '5b91037b3b711edb4ef8544f373af34f9f9e1c445d7e4364b11806889580816c',
+    'wp-pictures-frame.xrgb': 'efa00753eaa370624faa8dc3a2de7688531cb7fd4bd011b969e502f10e48890d',
+    'wp-pictures.xrgb': '0d81ec29be7abfc8eef2637076ab91f3dece54b7d7f3feaabd5920163cf4ae1d',
     'wp-preview-1.xrgb': '8f7b08096501d7feb445019f4357a6be24ff8dafb3579b44dbcf4000c87dc184',
-    'wp-replace-bar.xrgb': 'fb42b76b438665529f8e961e778254061bd9becf5f0451d6ddf0b7155ea93ecc',
-    'wp-ruler-bullet.xrgb': '4bce0c7a82aa10e6817c4f96c119ef26d63c204eb54a2441e2513b0cdfc5e24c',
-    'wp-ruler-drag.xrgb': '7d0d2c5b39d5c32afc4b4007d414de5d76f258e71fb2647bbf13e0e8bc173918',
-    'wp-ruler-units.xrgb': 'a4fa5d8a2ed190f0618d613780673d767bdea3a8dc4cba592cb571cef4d4f687',
-    'wp-word-opened.xrgb': '85d0da24da0c78fdde79c539d0a956a2bc62eb9b0a3d3e45144f05f52db37d01',
-    'wp-word-picture.xrgb': 'fb6a86c6e0a962cac13ec02f2ae1cf8956e052e3a8773764dee1a8612b21bfb3',
+    'wp-replace-bar.xrgb': '71621ebbbbb3d71cedbc28bedb9dd33c3823673dea1843ebbd3ffbfc491c0402',
+    'wp-ruler-bullet.xrgb': '179484ec54f9fae48c9417b93360c9c2badbc1a91d114227cfec2b773e9a1cb8',
+    'wp-ruler-drag.xrgb': 'c37b34c1e74d99b140587ed299e9a5a6068f9a989eb197be7aede9a2cf33f554',
+    'wp-ruler-units.xrgb': 'd9dd785536c5a30d284ce6dc1bbe76eec237a99fb11b0af5d6bd6d0c11bd6ae5',
+    'wp-word-opened.xrgb': '3863ebec5fb4dbb701775ba16be88aba20a136ee51d471a2f17741a3811c9f21',
+    'wp-word-picture.xrgb': '69d253c9f95a2f1472bf9c9463b3a7e2d05ae0c132f2dc078a9fc5148dd47db6',
 }
 FLAGS = ["-std=c17", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Wno-macro-redefined",
          "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"]
@@ -60,8 +64,8 @@ INCLUDES = ["-I", str(ROOT / "apps/wordpad"), "-I", str(ROOT / "apps/libdeskui")
 TOOLKIT = ["apps/libdeskui/draw.c", "apps/libdeskui/widgets.c", "apps/libdeskui/list.c", "apps/libdeskui/menu.c",
            "apps/libdeskui/dialog.c", "apps/libdeskui/controls.c", "apps/libdeskui/commdlg.c", "apps/libdeskui/textarea.c", "apps/libdeskui/recent.c", "apps/libdeskui/keymap.c",
            "apps/desktop/compositor.c", "apps/desktop/theme.c", "apps/libdeskui/icons.c", "apps/libdeskui/icon_map.c", "apps/libdeskui/iconx.c", "apps/libdeskui/fileicon.c"]
-CORE = ["apps/wordpad/rich.c", "apps/wordpad/rtf.c", "apps/wordpad/layout.c"]
-IMPORT = ["apps/wordpad/ole.c", "apps/wordpad/msword.c", "apps/wordpad/write.c"]
+CORE = ["apps/wordpad/rich.c", "apps/wordpad/rtf.c", "apps/wordpad/layout.c", "apps/wordpad/objects.c"]
+IMPORT = ["apps/wordpad/ole.c", "apps/wordpad/msword.c", "apps/wordpad/write.c", "apps/wordpad/export.c"]
 CLIPBOARD = ["apps/libdeskui/clipboard.c", "apps/libdeskui/clipstore.c", "apps/desktop/protocol.c"]
 
 
@@ -145,7 +149,7 @@ class WordpadTests(unittest.TestCase):
                 actual[p.name] = hashlib.sha256(p.read_bytes()).hexdigest()
             self.assertEqual(sorted(actual), sorted(f"wp-{n}.xrgb" for n in (
                 "empty", "formatted", "paragraphs", "font-dialog", "find", "opened", "context", "preview-1", "ruler-bullet", "replace-bar",
-                "justified", "options-dialog", "ruler-units", "nowrap-hscroll", "ruler-drag", "pictures", "pictures-frame", "insert-object", "word-opened", "word-picture")))
+                "justified", "options-dialog", "ruler-units", "nowrap-hscroll", "ruler-drag", "pictures", "pictures-frame", "insert-object", "insert-ole-object", "registered-object", "docked-bars", "word-opened", "word-picture", "tabs-alignment")))
             fresh = {k: v for k, v in actual.items() if APP_SCREENS[k] == PIN}
             if fresh:
                 print("APP_SCREENS", PIN, json.dumps(fresh, indent=1, sort_keys=True))

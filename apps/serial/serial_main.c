@@ -70,6 +70,7 @@ int main(int argc, char **argv)
     serial_init(&m->app.term, serial_native_ops());
     m->app.quit = quit; m->app.host = m;
     serial_attach(&m->app, &m->ui);
+    du_help_topic(&m->ui,"serial");
     if (path) {
         char native_path[512];
         int error = acc_native_path(path, native_path, sizeof(native_path));

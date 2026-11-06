@@ -48,6 +48,8 @@ RENDERS = {
     "serial-scrollback.xrgb": "PIN-FROM-FIRST-RUN",
     "serial-properties.xrgb": "PIN-FROM-FIRST-RUN",
     "serial-transfer.xrgb": "PIN-FROM-FIRST-RUN",
+    "serial-modem-dialling.xrgb": "01d603b2ec946872a43f4d3bca32b299c334e983bc5e06d4c2757c00bdd6fc71",
+    "serial-modem-phone.xrgb": "4703235f34d605d3f44f70bcf837abaa8e138d8b896722f14d5693c059613a8f",
     "hearts-pass.xrgb": "PIN-FROM-FIRST-RUN",
     "hearts-marked.xrgb": "PIN-FROM-FIRST-RUN",
     "hearts-playing.xrgb": "PIN-FROM-FIRST-RUN",

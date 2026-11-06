@@ -206,6 +206,16 @@ void W32API GetStartupInfoA(struct startup_a *out) {
                         .error = p->StandardError};
   *out = s;
 }
+/* The pointer and scalar layout is the same in STARTUPINFOA/W. Only the
+ * string pointers below are Unicode in the wide form. */
+void W32API GetStartupInfoW(struct startup_a *out) {
+  if (!out) return;
+  GetStartupInfoA(out);
+  struct w32_process_parameters *p =
+      NtCurrentTeb()->ProcessEnvironmentBlock->ProcessParameters;
+  out->desktop = (char *)p->DesktopInfo.Buffer;
+  out->title = (char *)p->WindowTitle.Buffer;
+}
 
 DWORD W32API WinExec(const char *command, unsigned show) {
   struct startup_a startup = {

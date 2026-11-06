@@ -278,6 +278,7 @@ static const struct { const char *ext, *type; enum fm_kind kind; } types[] = {
     {"bat", "MS-DOS Batch File", FM_KIND_SCRIPT}, {"sh", "Shell Script", FM_KIND_SCRIPT},
     {"htm", "HTML Document", FM_KIND_TEXT}, {"html", "HTML Document", FM_KIND_TEXT},
     {"bmp", "Bitmap Image", FM_KIND_IMAGE}, {"png", "PNG Image", FM_KIND_IMAGE},
+    {"tif", "TIFF Image", FM_KIND_IMAGE}, {"tiff", "TIFF Image", FM_KIND_IMAGE},
     {"xrgb", "XRGB Image", FM_KIND_IMAGE}, {"pcx", "PCX Image", FM_KIND_IMAGE},
     {"mp3", "MP3 Audio", FM_KIND_AUDIO}, {"ogg", "Ogg Vorbis Audio", FM_KIND_AUDIO},
     {"m3u", "Music Playlist", FM_KIND_AUDIO},

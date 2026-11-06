@@ -109,6 +109,8 @@ DECL(LONG,RegCloseKey,(uint32_t));DECL(LONG,RegFlushKey,(uint32_t));
 DECL(LONG,RegDeleteKeyA,(uint32_t,const char *));DECL(LONG,RegDeleteValueA,(uint32_t,const char *));
 DECL(LONG,RegSetValueExA,(uint32_t,const char *,uint32_t,uint32_t,const uint8_t *,uint32_t));
 DECL(LONG,RegSetValueExW,(uint32_t,const WCHAR *,uint32_t,uint32_t,const uint8_t *,uint32_t));
+DECL(LONG,RegSetKeyValueW,(uint32_t,const WCHAR *,const WCHAR *,uint32_t,const void *,uint32_t));
+DECL(LONG,RegSetKeyValueA,(uint32_t,const char *,const char *,uint32_t,const void *,uint32_t));
 DECL(LONG,RegQueryValueExA,(uint32_t,const char *,void *,uint32_t *,uint8_t *,uint32_t *));
 DECL(LONG,RegQueryValueExW,(uint32_t,const WCHAR *,void *,uint32_t *,uint8_t *,uint32_t *));
 DECL(LONG,RegEnumKeyExA,(uint32_t,uint32_t,char *,uint32_t *,void *,char *,uint32_t *,void *));
@@ -121,6 +123,23 @@ static uint32_t get(struct wr_server *s,uint32_t key,const char *name){return rp
 static void basics(void)
 {
     struct disk d={0};struct wr_server s;start(&s,&d);uint32_t k=0,disposition=0;
+    {
+        static const char *const registration[][3]={
+            {".js","","JSFile"},{".vbs","","VBSFile"},
+            {"JSFile\\ScriptEngine","","JScript"},{"VBSFile\\ScriptEngine","","VBScript"},
+            {"WScript.Shell\\CLSID","","{72C24DD5-D70A-438B-8A42-98424B88AFB8}"},
+            {"CLSID\\{F935DC22-1CF0-11D0-ADB9-00C04FD58A0B}\\InprocServer32","ThreadingModel","Apartment"},
+            {"TypeLib\\{F935DC20-1CF0-11D0-ADB9-00C04FD58A0B}\\1.0\\0\\win32","","C:\\WINDOWS\\SYSTEM\\wshom.ocx"},
+            {"JSFile\\shell\\Open\\command","","\"C:\\WINDOWS\\WSCRIPT.EXE\" \"%1\" %*"},
+            {"VBSFile\\shell\\Open2\\command","","\"C:\\WINDOWS\\COMMAND\\CSCRIPT.EXE\" \"%1\" %*"}};
+        for(unsigned i=0;i<sizeof(registration)/sizeof(*registration);i++) {
+            uint32_t handle,type,bytes=512;uint8_t actual[512];
+            CHECK(!RegOpenKeyExA(W32R_HKCR,registration[i][0],0,1,&handle));
+            CHECK(!RegQueryValueExA(handle,registration[i][1],NULL,&type,actual,&bytes));
+            CHECK(type==1 && bytes==strlen(registration[i][2])+1 && !strcmp((char*)actual,registration[i][2]));
+            CHECK(!RegCloseKey(handle));
+        }
+    }
     CHECK(!RegCreateKeyExA(W32R_HKLM,"Software\\Example\\Child",0,NULL,0,0xf003f,NULL,&k,&disposition));CHECK(disposition==1);
     CHECK(!RegCloseKey(k));CHECK(!RegCreateKeyExA(W32R_HKLM,"Software\\Example\\Child",0,NULL,0,0xf003f,NULL,&k,&disposition));CHECK(disposition==2);
     CHECK(!RegSetValueExA(k,NULL,0,1,(const uint8_t *)"hello",5));uint8_t out[32];memset(out,0xcc,sizeof(out));uint32_t size=0,type=99;
@@ -158,6 +177,17 @@ static void basics(void)
     const uint8_t multi[]={0x61,0,0,0,0x62,0,0,0,0,0};CHECK(!RegSetValueExW(cu,value_name,0,7,multi,sizeof(multi)));
     size=sizeof(out);CHECK(!RegQueryValueExA(cu,"n",NULL,&type,out,&size));CHECK(size==5&&!memcmp(out,"a\0b\0\0",5));CHECK(!RegCloseKey(cu));
     WCHAR unicode[]={0x53,0x74,0x72,0x61,0xdf,0x65,0};CHECK(!RegCreateKeyA(W32R_HKLM,"STRASSE",&alias));CHECK(!RegOpenKeyW(W32R_HKLM,unicode,&cu));CHECK(!RegCloseKey(cu));CHECK(!RegCloseKey(alias));
+    const WCHAR script_key[]={'S','c','r','i','p','t',0}, script_name[]={'x',0}, script_data[]={0xe9,0};
+    CHECK(!RegSetKeyValueW(W32R_HKCU,script_key,script_name,1,script_data,sizeof(script_data)));
+    CHECK(!RegOpenKeyExA(W32R_HKCU,"Script",0,0xf003f,&cu));size=sizeof(out);
+    CHECK(!RegQueryValueExA(cu,"x",NULL,&type,out,&size)&&size==2&&out[0]==0xe9&&!out[1]);
+    CHECK(!RegSetKeyValueA(cu,NULL,"y",4,&size,sizeof(size)));
+    CHECK(!RegSetKeyValueW(cu,NULL,NULL,1,script_data,sizeof(script_data)));
+    CHECK(RegSetKeyValueW(cu,NULL,NULL,1,NULL,2)==87);
+    CHECK(!RegOpenKeyExA(W32R_HKCU,"Script",0,1,&alias));
+    CHECK(RegSetKeyValueW(alias,NULL,script_name,1,script_data,sizeof(script_data))==5);
+    CHECK(!RegCloseKey(alias));CHECK(!RegCloseKey(cu));
+    CHECK(RegSetKeyValueA(123456,"Script","x",3,NULL,0)==6);
     CHECK(!RegFlushKey(W32R_HKLM));current=NULL;CHECK(RegFlushKey(W32R_HKLM)==1062);current=&s;
     for(unsigned i=1;i<=6;i++){corrupt_reply=i;CHECK(RegFlushKey(W32R_HKLM)==13);}corrupt_reply=0;
     wr_destroy(&s);clear(&d);
@@ -228,6 +258,22 @@ static void transfer(int fd,void *data,size_t n,int sending)
     uint8_t *p=data;while(n){ssize_t r=sending?write(fd,p,n):read(fd,p,n);CHECK(r>0);p+=r;n-=(size_t)r;}
 }
 static int only_twenty(void *unused,uint32_t pid){(void)unused;return pid==20;}
+static void component_upgrade(void)
+{
+    struct disk d={0};struct wr_server s;start(&s,&d);CHECK(!wr_flush(&s));
+    struct wr_key *marker=wr_walk(&s,0,"Software\\CiukiOS\\Components\\WSH");CHECK(marker);
+    CHECK(!wr_remove_value(&s,marker,"Installed"));
+    struct wr_key *js=wr_walk(&s,0,"Software\\Classes\\.js"),*vbs=wr_walk(&s,0,"Software\\Classes\\.vbs");CHECK(js&&vbs);
+    static const uint8_t custom[]={'U',0,'s',0,'e',0,'r',0,0,0};
+    CHECK(!wr_put(&s,js,"",1,custom,sizeof(custom)));CHECK(!wr_remove_value(&s,vbs,""));
+    CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKCR,".js","",0,NULL,0,0));CHECK(!get(&s,r.key,"")&&r.data_bytes==sizeof(custom)&&!memcmp(result+40,custom,sizeof(custom)));
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKCR,".vbs","",0,NULL,0,0));uint32_t key=r.key;
+    CHECK(!get(&s,key,"")&&result[40]=='V');
+    CHECK(!rpc(&s,10,W32R_DELETE_VALUE,key,"","",0,NULL,0,0));CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKCR,".vbs","",0,NULL,0,0));CHECK(get(&s,r.key,"")==2);
+    wr_destroy(&s);clear(&d);puts("PASS WSH component upgrade: old hive registration, preserved override and durable deletion");
+}
 static void default_deletions(void)
 {
     struct disk d={0};struct wr_server s;start(&s,&d);
@@ -297,6 +343,9 @@ static void default_deletions(void)
     CHECK(!rpc(&s,10,W32R_OPEN,provider_root,"IPX Connection For DirectPlay","",0,NULL,0,0));
     CHECK(!get(&s,r.key,"dwReserved1") && r.type==4 && result[40]==50);
     CHECK(!rpc(&s,10,W32R_DELETE_KEY,provider_root,"Internet TCP/IP Connection For DirectPlay","",0,NULL,0,0));
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKCR,".js","",0,NULL,0,0));uint32_t script_key=r.key;
+    CHECK(!rpc(&s,10,W32R_DELETE_VALUE,script_key,"","",0,NULL,0,0));
+    CHECK(!rpc(&s,10,W32R_CLOSE,script_key,"","",0,NULL,0,0));
     uint32_t key=create(&s,"Software\\Microsoft\\Windows\\CurrentVersion");
     CHECK(!rpc(&s,10,W32R_DELETE_VALUE,key,"","RegisteredOwner",0,NULL,0,0));
     CHECK(!rpc(&s,10,W32R_DELETE_KEY,key,"Run","",0,NULL,0,0));CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
@@ -304,6 +353,8 @@ static void default_deletions(void)
     CHECK(get(&s,key,"RegisteredOwner")==2);
     CHECK(rpc(&s,10,W32R_OPEN,key,"Run","",0,NULL,0,0)==2);
     CHECK(wr_defaults(&s,800,600,32));CHECK(!s.hive[0].dirty&&!s.hive[1].dirty);
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKCR,".js","",0,NULL,0,0));script_key=r.key;
+    CHECK(get(&s,script_key,"")==2);CHECK(!rpc(&s,10,W32R_CLOSE,script_key,"","",0,NULL,0,0));
     CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKCU,"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders","",0,NULL,0,0));
     uint32_t folders=r.key;CHECK(get(&s,folders,"Cache")==2);
     CHECK(!rpc(&s,10,W32R_CLOSE,folders,"","",0,NULL,0,0));
@@ -1050,7 +1101,7 @@ int main(int argc,char **argv)
 {
     CHECK(argc>=2);
     if(!strcmp(argv[1],"users"))user_profiles();else if(!strcmp(argv[1],"compat"))compatibility();else if(!strcmp(argv[1],"basics"))basics();else if(!strcmp(argv[1],"limits"))limits();else if(!strcmp(argv[1],"faults"))faults();
-    else if(!strcmp(argv[1],"lifecycle")){lifecycle();reconciliation();batch_reconciliation();default_deletions();}else if(!strcmp(argv[1],"concurrent"))concurrent();else if(!strcmp(argv[1],"malformed"))malformed();
+    else if(!strcmp(argv[1],"lifecycle")){lifecycle();reconciliation();batch_reconciliation();component_upgrade();default_deletions();}else if(!strcmp(argv[1],"concurrent"))concurrent();else if(!strcmp(argv[1],"malformed"))malformed();
     else if(!strcmp(argv[1],"version")){CHECK(argc==3);version_tests(argv[2]);}else if(!strcmp(argv[1],"lz")){CHECK(argc==3);lz_tests(argv[2]);}else if(!strcmp(argv[1],"upper")){upper_registry();upper_security();}else if(!strcmp(argv[1],"handle-delete"))handle_deletion();else if(!strcmp(argv[1],"xp-access"))xp_access();else if(!strcmp(argv[1],"lazy-directory"))lazy_directory();else if(!strcmp(argv[1],"atom-journal"))atom_journal();else if(!strcmp(argv[1],"atom-crash")){CHECK(argc==3);atom_process_crash(argv[2]);}else CHECK(0);
     printf("w32srv %s checks=%u PASS\n",argv[1],checks);return 0;
 }
