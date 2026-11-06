@@ -33,6 +33,24 @@ DWORD W32API GetFileSize(HANDLE h,DWORD *high) { (void)h;(void)high;assert(0);re
 DWORD W32API GetFileAttributesA(const char *p) { (void)p;assert(0);return 0; }
 HANDLE W32API GetModuleHandleA(const char *p) { (void)p;assert(0);return 0; }
 void *W32API GetProcAddress(HANDLE h,const char *p) { (void)h;(void)p;assert(0);return 0; }
+/* fx-bc-w32b: Save records the target identity when the target opens; the
+ * fixture target is absent (a CIUKLNK3 record). The link repair search and
+ * Browse dialog below are never reached by Save. */
+HANDLE W32API CreateFileW(const WCHAR *p,DWORD a,DWORD s,SECURITY_ATTRIBUTES *sa,DWORD d,DWORD f,HANDLE t)
+{
+    static const WCHAR target[]={'C',':','\\','f','i','x','t','u','r','e','.','e','x','e',0};
+    (void)a;(void)s;(void)sa;(void)d;(void)f;(void)t;
+    assert(!memcmp(p,target,sizeof(target)));SetLastError(2);return K32_INVALID;
+}
+DWORD W32API GetFileAttributesW(const WCHAR *p) { (void)p;assert(0);return 0; }
+HANDLE W32API FindFirstFileW(const WCHAR *p,WIN32_FIND_DATAW *f) { (void)p;(void)f;assert(0);return 0; }
+BOOL W32API FindNextFileW(HANDLE h,WIN32_FIND_DATAW *f) { (void)h;(void)f;assert(0);return 0; }
+BOOL W32API FindClose(HANDLE h) { (void)h;assert(0);return 0; }
+DWORD W32API GetDriveTypeA(const char *p) { (void)p;assert(0);return 0; }
+DWORD W32API GetTickCount(void) { assert(0);return 0; }
+BOOL W32API GetFileInformationByHandle(HANDLE h,BY_HANDLE_FILE_INFORMATION *f) { (void)h;(void)f;assert(0);return 0; }
+HANDLE W32API LoadLibraryExA(const char *p,HANDLE f,DWORD x) { (void)p;(void)f;(void)x;assert(0);return 0; }
+BOOL W32API FreeLibrary(HANDLE h) { (void)h;assert(0);return 0; }
 struct link;
 struct interface { const void *const *vt;struct link *owner; };
 struct factory { const void *const *vt;ULONG refs; };
