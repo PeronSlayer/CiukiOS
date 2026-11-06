@@ -160,6 +160,8 @@ class DeskuiTests(unittest.TestCase):
         cls.parent.mkdir(parents=True, exist_ok=True)
 
     def run_harness(self, name, sources, *args, frames=False, cflags=()):
+        if "apps/files/vfs.c" in sources:
+            sources = [*sources, "apps/files/smb_client.c"]
         with tempfile.TemporaryDirectory(prefix=name + "-", dir=self.parent) as temp:
             folder = Path(temp)
             env = dict(os.environ, TMPDIR=temp, ASAN_OPTIONS="detect_leaks=0")

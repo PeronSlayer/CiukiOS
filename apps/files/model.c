@@ -56,14 +56,22 @@ static int mnt_letter(const char *path)
     unsigned c = fold((unsigned char)path[5]);
     return c >= 'a' && c <= 'z' && c != 'c' && (!path[6] || path[6] == '/') ? (int)c : 0;
 }
+static size_t unc_root(const char *path)
+{
+    if(path[0]!='/'||path[1]!='/')return 0;
+    const char *share=strchr(path+2,'/');if(!share||share==path+2||!share[1]||share[1]=='/')return 0;
+    const char *end=strchr(share+1,'/');return end?(size_t)(end-path):strlen(path);
+}
 int fm_drive_root(const char *path)
 {
-    return !strcmp(path, "/") || (mnt_letter(path) && !path[6]);
+    size_t root=unc_root(path);
+    return !strcmp(path, "/") || (mnt_letter(path) && !path[6]) || (root&&!path[root]);
 }
 
 int fm_volume(const char *path)
 {
     if (!path || path[0] != '/') return 0;
+    if(unc_root(path))return 0;
     int c = mnt_letter(path);
     return c ? c - 'a' + 'A' : 'C';
 }
@@ -139,13 +147,18 @@ int fm_posix_path(char *out, const char *in)
     const char *p = in;
     if (!*in || !compare(in, "Computer")) { out[0] = 0; return 0; }
     if (!compare(in, "Recycle Bin") || !compare(in, FM_RECYCLE)) { strcpy(out, FM_RECYCLE); return 0; }
-    if (in[0] != '/' && in[1] == ':') {
+    int unc=(in[0]=='/'||in[0]=='\\')&&(in[1]=='/'||in[1]=='\\');
+    if(unc) {
+        path[used++]='/';path[used++]='/';p+=2;
+        if(!*p||*p=='/'||*p=='\\')return -EINVAL;
+    }
+    else if (in[0] != '/' && in[1] == ':') {
         unsigned drive = fold((unsigned char)in[0]);
         if (drive < 'a' || drive > 'z' || (in[2] && in[2] != '/' && in[2] != '\\')) return -EINVAL;
         if (drive != 'c') { memcpy(path, "/mnt/", 5); path[5] = (char)drive; used = 6; }
         p += 2;
     } else if (in[0] != '/') return -EINVAL;
-    path[used++] = '/';
+    if(!unc)path[used++] = '/';
     for (; *p; p++) {
         char c = *p == '\\' ? '/' : *p;
         if (c == '/' && path[used - 1] == '/') continue;
@@ -154,6 +167,7 @@ int fm_posix_path(char *out, const char *in)
     }
     while (used > 1 && path[used - 1] == '/') used--;
     path[used] = 0;
+    if(unc&&!unc_root(path))return -EINVAL;
     memcpy(out, path, used + 1);
     return 0;
 }
@@ -165,6 +179,7 @@ int fm_display_path(char *out, const char *in)
     if (r) return r;
     if (!path[0]) { strcpy(out, "Computer"); return 0; }
     if (!compare(path, FM_RECYCLE)) { strcpy(out, "Recycle Bin"); return 0; }
+    if(unc_root(path)) { for(size_t i=0;i<=strlen(path);i++)out[i]=path[i]=='/'?'\\':path[i];return 0; }
     const char *p = path + 1; char drive = 'C';
     if (mnt_letter(path)) {
         drive = (char)(fold((unsigned char)path[5]) - 'a' + 'A');
@@ -276,6 +291,7 @@ int fm_parent(char *out, const char *path)
     size_t n = strlen(path);
     if (n >= FM_PATH) return -ENAMETOOLONG;
     memmove(out, path, n + 1);
+    size_t root=unc_root(out);if(root&&n==root)return 0;
     char *slash = strrchr(out, '/');
     if (!slash) return -EINVAL;
     if (slash == out) out[1] = 0; else *slash = 0;
@@ -412,8 +428,10 @@ int fm_canonical(const struct fm_vfs *fs, const char *in, char *out)
 {
     if (in && fm_is_recycle(in)) { strcpy(out, FM_RECYCLE); return 0; }
     if (!in || in[0] != '/' || strlen(in) >= FM_PATH) return in && in[0] && in[0] != '/' ? -ENOENT : -EINVAL;
-    char result[FM_PATH] = "/";
-    for (const char *p = in; *p;) {
+    char result[FM_PATH] = "/";size_t root=unc_root(in);
+    if(in[1]=='/'&&!root)return -EINVAL;
+    if(root) { memcpy(result,in,root);result[root]=0; }
+    for (const char *p = in+(root?root:0); *p;) {
         while (*p == '/') p++;
         size_t n = strcspn(p, "/");
         if (!n) break;
@@ -421,7 +439,7 @@ int fm_canonical(const struct fm_vfs *fs, const char *in, char *out)
         if (n >= sizeof(part)) return -ENAMETOOLONG;
         memcpy(part, p, n); part[n] = 0; p += n;
         if (!strcmp(part, ".")) continue;
-        if (!strcmp(part, "..")) { fm_parent(result, result); continue; }
+        if (!strcmp(part, "..")) { if(root&&strlen(result)==root)return -EACCES;fm_parent(result, result); continue; }
         char found[FM_NAME] = ""; struct resolve r = {part, found};
         int e = fs->list(fs->ctx, result, FM_LIST_NAMES_ONLY, match, &r);
         if (e) return e;

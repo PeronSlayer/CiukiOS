@@ -75,6 +75,7 @@ struct terminal {
     enum term_foreground foreground;
     char child_input[TERM_INPUT_QUEUE]; size_t child_length;
     int child_eof, child_eof_pending, pause_key;
+    int input_secret; /* foreground passwords and remote-echo sessions */
     char saved_input[DU_TEXT_MAX]; size_t saved_cursor, saved_anchor;
     int saved_busy;
     char *env[TERM_ENV]; unsigned env_count;

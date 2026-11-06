@@ -13,15 +13,19 @@
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <stdlib.h>
 #if defined(__ciuki__) || defined(__i386__)
 #include <ciuki/fileinfo.h>
 #include <ciuki/runtime.h>
 #endif
 
+#include "network_vfs.inc"
+
 static int metadata_stat(void *ctx, const char *path, struct fm_meta *m)
 {
     (void)ctx;
+    int handled=0,network=net_stat(path,m,&handled);if(handled)return network;
     struct stat s;
     if (stat(path, &s)) return -errno;
     *m = (struct fm_meta){.type=S_ISDIR(s.st_mode) ? FM_DIR : S_ISREG(s.st_mode) ? FM_FILE : FM_OTHER,
@@ -57,6 +61,7 @@ static int sniff(const char *path)
 
 static int list(void *ctx, const char *path, unsigned flags, fm_emit emit, void *arg)
 {
+    int handled=0,network=net_list(path,emit,arg,&handled);if(handled)return network;
     DIR *dir = opendir(path);
     if (!dir) return -errno;
     int r = 0; unsigned sniffed = 0;
@@ -91,19 +96,20 @@ static int list(void *ctx, const char *path, unsigned flags, fm_emit emit, void 
         if (r) break;
     }
     if (closedir(dir) && !r) r = -errno;
+    if(!r&&!strcmp(path,"/mnt"))r=net_volumes(emit,arg);
     return r;
 }
 
-static int make_dir(void *ctx, const char *p) { (void)ctx; return mkdir(p, 0777) ? -errno : 0; }
-static int move(void *ctx, const char *a, const char *b) { (void)ctx; return rename(a, b) ? -errno : 0; }
-static int remove_file(void *ctx, const char *p) { (void)ctx; return unlink(p) ? -errno : 0; }
-static int remove_dir(void *ctx, const char *p) { (void)ctx; return rmdir(p) ? -errno : 0; }
+static int make_dir(void *ctx, const char *p) { (void)ctx;int h,r=net_mutate(p,NULL,0,&h);return h?r:mkdir(p,0777)?-errno:0; }
+static int move(void *ctx, const char *a, const char *b) { (void)ctx;int h,r=net_mutate(a,b,3,&h);return h?r:rename(a,b)?-errno:0; }
+static int remove_file(void *ctx, const char *p) { (void)ctx;int h,r=net_mutate(p,NULL,1,&h);return h?r:unlink(p)?-errno:0; }
+static int remove_dir(void *ctx, const char *p) { (void)ctx;int h,r=net_mutate(p,NULL,2,&h);return h?r:rmdir(p)?-errno:0; }
 static int open_file(void *ctx, const char *p, int create)
-{ (void)ctx; int fd = open(p, create ? O_WRONLY | O_CREAT | O_EXCL : O_RDONLY, 0666); return fd < 0 ? -errno : fd; }
-static int read_file(void *ctx, int fd, void *p, unsigned n) { (void)ctx; int r = (int)read(fd, p, n); return r < 0 ? -errno : r; }
-static int write_file(void *ctx, int fd, const void *p, unsigned n) { (void)ctx; int r = (int)write(fd, p, n); return r < 0 ? -errno : r; }
-static int sync_file(void *ctx, int fd) { (void)ctx; return fsync(fd) ? -errno : 0; }
-static int close_file(void *ctx, int fd) { (void)ctx; return close(fd) ? -errno : 0; }
+{ (void)ctx;int h,r=net_open(p,create,&h);if(h)return r;int fd = open(p, create ? O_WRONLY | O_CREAT | O_EXCL : O_RDONLY, 0666); return fd < 0 ? -errno : fd; }
+static int read_file(void *ctx, int fd, void *p, unsigned n) { (void)ctx;int h,r=net_io(fd,p,n,0,&h);if(h)return r;r=(int)read(fd,p,n);return r<0?-errno:r; }
+static int write_file(void *ctx, int fd, const void *p, unsigned n) { (void)ctx;int h,r=net_io(fd,(void *)p,n,1,&h);if(h)return r;r=(int)write(fd,p,n);return r<0?-errno:r; }
+static int sync_file(void *ctx, int fd) { (void)ctx;int h,r=net_io(fd,NULL,0,2,&h);return h?r:fsync(fd)?-errno:0; }
+static int close_file(void *ctx, int fd) { (void)ctx;int h,r=net_io(fd,NULL,0,3,&h);return h?r:close(fd)?-errno:0; }
 
 const struct fm_vfs *fm_native_vfs(void)
 {

@@ -1004,6 +1004,8 @@ python3 "$root/tests/host/lwip/run.py" --kernel
 python3 "$root/tests/host/net/test_user_tools.py"
 python3 -B "$root/tests/host/net/test_netshare.py"
 python3 -B "$root/tests/host/net/netshare_target.py"
+nice -n 19 python3 -B "$root/tests/host/net/test_smb.py"
+nice -n 19 python3 -B "$root/tests/host/net/test_network_integration.py"
 
 
 # f4-05: the kernel's integer OPL3 port sample for sample against the pinned

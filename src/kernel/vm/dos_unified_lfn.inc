@@ -87,6 +87,10 @@ static int lfn_drive(struct dfv2_ifs *s,unsigned logical,unsigned *g) {
  * the mapped drive; guest drive is kept separately for returned names. */
 static int lfn_path(struct dfv2_ifs *s,struct dos_file_far p,char *out,unsigned *g) {
     int e=lfn_string(s,p,out,1); if (e) return e;
+    if((out[0]=='\\'||out[0]=='/')&&(out[1]=='\\'||out[1]=='/')) {
+        s->lfn.absolute=true;s->lfn.drive_only=false;s->lfn.subst=false;
+        e=network_unc(s,out,g);if(!e)s->lfn.drive=*g;return e;
+    }
     s->lfn.absolute=out[0]=='\\' || out[0]=='/' || (out[0] && out[1]==':' && (out[2]=='\\' || out[2]=='/'));
     s->lfn.drive_only=out[0] && out[1]==':' && !out[2];
     uint8_t current; if (!grd(s,layout(s)->field[DFV2_DRIVE],&current,1)) return IFS_BAD_POINTER;
@@ -140,9 +144,18 @@ static int lfn_gate(struct dfv2_ifs *s,unsigned g,struct vfs_table *t,const char
 static int lfn_resolve(struct dfv2_ifs *s,unsigned g,const char *name,bool short_form) {
     char *walk=s->lfn.walk,*out=s->lfn.resolved;
     struct vfs_table *t=use(s,s->view[g].table,lfn_psp(s));
-    walk[0]=name[0]; walk[1]=':'; walk[2]='\\'; walk[3]=0;
-    out[0]=(char)('A'+g); out[1]=':'; out[2]='\\'; out[3]=0;
-    const char *p=name+3; unsigned used=3,walked=3;
+    unsigned root=3;
+    if(g==26) {
+        const char *end=name+2;while(*end&&*end!='\\')end++;
+        if(!*end)return IFS_BAD_PARENT;end++;while(*end&&*end!='\\')end++;
+        root=(unsigned)(end-name);memcpy(walk,name,root);memcpy(out,name,root);
+        if(*end) { walk[root]='\\';out[root]='\\';root++; }
+        walk[root]=out[root]=0;
+    } else {
+        walk[0]=name[0]; walk[1]=':'; walk[2]='\\'; walk[3]=0;
+        out[0]=(char)('A'+g); out[1]=':'; out[2]='\\'; out[3]=0;
+    }
+    const char *p=name+root; unsigned used=root,walked=root;
     while (*p=='\\') p++;
     while (*p) {
         const char *end=p; while (*end && *end!='\\') end++;
@@ -150,7 +163,11 @@ static int lfn_resolve(struct dfv2_ifs *s,unsigned g,const char *name,bool short
         if (walked+n+1>=FS_PATH_BYTES) return -FS_ENAMETOOLONG;
         memcpy(walk+walked,p,n); walk[walked+n]=0;
         int e=lfn_gate(s,g,t,walk); if (e) return e;
-        e=vfs_stat(t,walk,&s->lfn.entry); if (e) return *end && (e==-FS_ENOENT || e==-FS_ENOTDIR) ? IFS_BAD_PARENT : path_error(t,walk,e);
+        if(s->view[g].network) {
+            struct vfs_find find;
+            e=vfs_find_first(t,walk,0x37,&find,&s->lfn.entry);
+        } else e=vfs_stat(t,walk,&s->lfn.entry);
+        if (e) return *end && (e==-FS_ENOENT || e==-FS_ENOTDIR) ? IFS_BAD_PARENT : path_error(t,walk,e);
         const char *component=short_form ? short_name(&s->lfn.entry) : s->lfn.entry.name;
         n=(unsigned)strlen(component); if (used+n+2>FS_PATH_BYTES) return -FS_ENAMETOOLONG;
         memcpy(out+used,component,n); used+=n; out[used]=0;
@@ -268,6 +285,7 @@ static int lfn_device_open(struct dfv2_ifs *s,struct dfv2_call *k) {
     struct dos_file_far dev=layout(s)->nul;
     if (!dev.seg && !dev.off) return IFS_CHAIN;
     int e=lfn_string(s,at(k->ds,k->si),s->lfn.path[0],1); if (e) return e;
+    if(s->lfn.path[0][0]=='\\'&&s->lfn.path[0][1]=='\\')return IFS_CHAIN;
     uint8_t wanted[11]; fcb_name(leaf(s->lfn.path[0]),wanted);
     for (unsigned guard=0;guard<128;guard++) {
         if (dev.seg==0xffff && dev.off==0xffff) return IFS_CHAIN;
@@ -583,7 +601,7 @@ static int lfn_service(struct dfv2_ifs *s,struct dfv2_call *k) {
             unsigned n; e=path_to_ucs2(name,s->lfn.unicode,260,&n); if (e) return e;
             for (unsigned i=0;i<n;i++) s->lfn.unicode[i]=path_upper(s->lfn.unicode[i]);
             e=path_from_ucs2(s->lfn.unicode,n,s->lfn.resolved,FS_PATH_BYTES); if (e) return e;
-            s->lfn.resolved[0]=(char)('A'+g);
+            if(g<26)s->lfn.resolved[0]=(char)('A'+g);
         }
         else if ((e=lfn_resolve(s,g,name,form==1))) return e;
         if ((k->cx&0x8000) && !form && s->lfn.subst) {
@@ -598,6 +616,7 @@ static int lfn_service(struct dfv2_ifs *s,struct dfv2_call *k) {
         return gwr(s,at(k->es,k->di),s->lfn.raw,(unsigned)e+1) ? 0 : IFS_BAD_POINTER;
     }
     if (sub==0x3b) {
+        if(g==26)return IFS_BAD_PARENT; /* DOS has no UNC current drive/CDS. */
         if ((e=lfn_resolve(s,g,name,true))) return e==-FS_ENOENT || e==-FS_ENOTDIR ? IFS_BAD_PARENT : e;
         if (name[3] && !(s->lfn.entry.attr&FAT_ATTR_DIR)) return IFS_BAD_PARENT;
         e=lfn_oem(s->lfn.resolved,s->lfn.raw,67,0,0); if (e<0) return e;

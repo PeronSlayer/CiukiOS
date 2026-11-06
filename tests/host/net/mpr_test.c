@@ -1,0 +1,115 @@
+/* Real MPR entry points over the production router. Device syscall alone is
+ * substituted; both sides of the control record execute. SPDX-License-Identifier: MIT */
+#define main earlier_provider_fixture
+#include "network_provider_test.c"
+#undef main
+#undef CLOCKS_PER_SEC
+#undef WIFEXITED
+#undef WEXITSTATUS
+#undef WIFSIGNALED
+#undef WTERMSIG
+#include "../../../sdk/win32/mpr/internal.h"
+extern DWORD mpr_test_error(int);
+static struct np_router *router;
+static struct np_identity identity={1000,5};
+static unsigned heaps,dialogs;
+static DWORD last;
+HANDLE W32API GetProcessHeap(void) { return (HANDLE)(uintptr_t)1; }
+void *W32API HeapAlloc(HANDLE h,DWORD flags,DWORD n) { (void)h;assert(flags==8);void *p=calloc(1,n);if(p)heaps++;return p; }
+BOOL W32API HeapFree(HANDLE h,DWORD flags,void *p) { (void)h;(void)flags;if(p)heaps--;free(p);return 1; }
+void W32API Sleep(DWORD n) { (void)n; }
+void W32API SetLastError(DWORD e) { last=e; }
+DWORD W32API GetLastError(void) { return last; }
+void w32_diag(const char *a,const char *b,const char *c) { (void)a;(void)b;(void)c; }
+DWORD mpr_dialog(HWND h,BOOL disconnect,const NETRESOURCEA *r,DWORD flags)
+{ (void)disconnect;(void)r;(void)flags;assert(h==(HWND)(uintptr_t)7||!h);dialogs++;return ~0u; }
+DWORD mpr_restore_dialog(HWND h,const NETRESOURCEA *r,DWORD flags,const char *user)
+{ assert(!strcmp(user,"WORKGROUP\\owner"));return mpr_dialog(h,0,r,flags); }
+DWORD mpr_control(struct ciuki_network_mapping *q)
+{
+    struct np_mapping m={.letter=q->letter,.flags=q->flags};bool connected=false;
+    memcpy(m.target,q->target,sizeof(m.target));memcpy(m.user,q->user,sizeof(m.user));memcpy(m.domain,q->domain,sizeof(m.domain));
+    int e;
+    switch(q->operation) {
+    case CIUKI_NETWORK_MAP:e=np_map(router,identity,&m,q->password);break;
+    case CIUKI_NETWORK_RECONNECT:e=np_reconnect(router,identity,q->letter,q->password);break;
+    case CIUKI_NETWORK_DISCONNECT:e=q->letter?np_disconnect(router,identity,q->letter,q->flags):np_cancel_name(router,identity,q->target,q->flags);break;
+    case CIUKI_NETWORK_ENUM:e=np_query_resource(router,identity,q->index,&m,&connected);break;
+    case CIUKI_NETWORK_BROWSE:
+        assert(!strcmp(q->target,"\\\\server"));
+        if(q->index>=40) { e=-ENOENT;break; }
+        snprintf(q->target,sizeof(q->target),"\\\\server\\Share%u",q->index);q->flags=q->index==39?CIUKI_NETWORK_PRINT:0;return 0;
+    default:abort();
+    }
+    if(!e&&q->operation==CIUKI_NETWORK_ENUM) {
+        q->letter=m.letter;q->flags=m.flags;q->connected=connected;strcpy(q->target,m.target);strcpy(q->user,m.user);strcpy(q->domain,m.domain);
+    }memset(q->password,0,sizeof(q->password));return mpr_test_error(e);
+}
+static void wide(const char *s,WCHAR *out) { while(*s)*out++=(uint8_t)*s++;*out=0; }
+int main(void)
+{
+    struct backend b={.occupied=7};struct np_router core;np_init(&core,(struct np_host){&b,occupied,save_provider});router=&core;
+    assert(!np_register(router,&ops,&b));
+    NETRESOURCEA r={.dwType=1,.lpLocalName="Z:",.lpRemoteName="\\\\server\\share"};
+    assert(!WNetAddConnection2A(&r,"secret","WORKGROUP\\owner",CONNECT_UPDATE_PROFILE));assert(b.count==1);
+    char remote[1040];DWORD count=1;assert(WNetGetConnectionA("z:",remote,&count)==234&&count==15);
+    count=sizeof(remote);assert(!WNetGetConnectionA("Z:",remote,&count)&&!strcmp(remote,r.lpRemoteName));
+    assert(!WNetAddConnection2A(&r,"secret","WORKGROUP\\owner",1));
+    NETRESOURCEA default_user={.dwType=1,.lpLocalName="Y:",.lpRemoteName="\\\\server\\share"};
+    assert(!WNetAddConnection2A(&default_user,0,0,0));assert(!WNetCancelConnection2A("Y:",0,0));
+    HANDLE enum_;assert(!WNetOpenEnumA(RESOURCE_CONNECTED,1,0,0,&enum_));
+    unsigned char buffer[4096];DWORD bytes=1;count=~0u;
+    assert(WNetEnumResourceA(enum_,&count,buffer,&bytes)==234&&!count&&bytes>sizeof(NETRESOURCEA));
+    bytes=sizeof(buffer);count=~0u;assert(!WNetEnumResourceA(enum_,&count,buffer,&bytes)&&count==1);
+    NETRESOURCEA *row=(void *)buffer;assert(!strcmp(row->lpLocalName,"Z:")&&!strcmp(row->lpRemoteName,r.lpRemoteName));
+    assert(row->lpRemoteName>=(char *)buffer&&row->lpRemoteName<(char *)buffer+bytes);
+    count=1;bytes=sizeof(buffer);assert(WNetEnumResourceA(enum_,&count,buffer,&bytes)==259&&!count);
+    HANDLE stale=enum_;assert(!WNetCloseEnum(enum_)&&WNetCloseEnum(stale)==6);
+    struct np_info info;int fd=np_open(router,identity,"Z:\\file",0,&info);assert(fd>0);
+    assert(WNetCancelConnection2A("Z:",0,0)==2401);
+    assert(!WNetCancelConnection2A("Z:",0,1));assert(np_handle_check(router,identity,fd)==-ENOTCONN);assert(!np_close(router,identity,fd));
+    count=sizeof(remote);assert(WNetGetConnectionA("Z:",remote,&count)==1201);
+    assert(!WNetOpenEnumA(RESOURCE_REMEMBERED,1,0,0,&enum_));count=1;bytes=sizeof(buffer);
+    assert(!WNetEnumResourceA(enum_,&count,buffer,&bytes)&&count==1);assert(!WNetCloseEnum(enum_));
+    WCHAR restore_drive[4];wide("Z:",restore_drive);
+    b.require_password=1;
+    assert(WNetRestoreConnectionW(0,restore_drive)==1223&&dialogs==1);dialogs=0;b.require_password=0;
+    assert(WNetRestoreConnectionA(0,"Q:")==2250);
+    assert(WNetRestoreConnectionA(0,"Z")==1200);
+    assert(!WNetAddConnection2A(&r,"secret","WORKGROUP\\owner",1));
+    assert(!WNetRestoreConnectionW(0,restore_drive));
+    DWORD extended=9;WCHAR error_text[1]={7},provider_text[1]={8};
+    assert(!WNetGetLastErrorW(&extended,error_text,1,provider_text,1)&&!extended&&!error_text[0]&&!provider_text[0]);
+    assert(WNetGetLastErrorW(0,error_text,1,provider_text,1)==487);
+    assert(WNetGetLastErrorA(&extended,0,1,0,0)==487);
+    r.lpLocalName=0;assert(!WNetAddConnection2A(&r,"secret","WORKGROUP\\owner",1));assert(b.count==1);
+    assert(!WNetOpenEnumA(RESOURCE_CONNECTED,1,0,0,&enum_));count=~0u;bytes=sizeof(buffer);
+    assert(!WNetEnumResourceA(enum_,&count,buffer,&bytes)&&count==2);assert(!WNetCloseEnum(enum_));
+    assert(!WNetCancelConnection2A(r.lpRemoteName,1,0));count=sizeof(remote);assert(!WNetGetConnectionA("Z:",remote,&count));
+    /* Old enumeration tokens cannot be resurrected after slot reuse. */
+    assert(!WNetOpenEnumA(1,1,0,0,&enum_)&&enum_!=stale);count=1;bytes=sizeof(buffer);
+    assert(WNetEnumResourceA(stale,&count,buffer,&bytes)==6);assert(!WNetCloseEnum(enum_));
+    WCHAR local[4],target[40];wide("Z:",local);count=40;
+    assert(!WNetGetConnectionW(local,target,&count)&&target[0]=='\\'&&count==15);
+    assert(!WNetOpenEnumW(1,1,0,0,&enum_));bytes=sizeof(buffer);count=1;
+    assert(!WNetEnumResourceW(enum_,&count,buffer,&bytes)&&count==1);NETRESOURCEW *w=(void *)buffer;
+    assert(w->lpLocalName[0]=='Z'&&w->lpRemoteName[0]=='\\');assert(!WNetCloseEnum(enum_));
+    assert(!WNetOpenEnumA(2,0,0,0,&enum_));bytes=sizeof(buffer);count=1;
+    assert(!WNetEnumResourceA(enum_,&count,buffer,&bytes)&&count==1&&row->dwDisplayType==6);assert(!WNetCloseEnum(enum_));
+    NETRESOURCEA server_resource={.lpRemoteName="\\\\server"};
+    assert(!WNetOpenEnumA(2,1,0,&server_resource,&enum_));unsigned resources=0;
+    for(;;) { count=~0u;bytes=sizeof(buffer);DWORD e=WNetEnumResourceA(enum_,&count,buffer,&bytes);
+        if(e==259)break;assert(!e&&count);resources+=count; }
+    assert(resources==39);assert(!WNetCloseEnum(enum_));
+    assert(WNetConnectionDialog((HWND)(uintptr_t)7,1)==~0u&&dialogs==1);
+    assert(WNetConnectionDialog(0,2)==87&&dialogs==1);
+    NETRESOURCEW interactive={.dwType=1,.lpLocalName=local,.lpRemoteName=target};
+    assert(WNetAddConnection3W((HWND)(uintptr_t)7,&interactive,0,0,CONNECT_INTERACTIVE)==~0u&&dialogs==2);
+    assert(!WNetCancelConnection2W(local,1,0)&&!b.count);
+    assert(!WNetAddConnection2A(&r,"secret","WORKGROUP\\owner",CONNECT_REDIRECT));
+    count=sizeof(remote);assert(!WNetGetConnectionA("D:",remote,&count));assert(!WNetCancelConnection2A("D:",1,0));
+    assert(WNetGetConnectionA("C:",remote,&count)==2250);
+    assert(WNetGetConnectionA("Q",remote,&count)==1200);
+    np_destroy(router);assert(!allocations&&!heaps&&b.connects==b.disconnects);
+    puts("PASS MPR A/W: shared maps, credentials, short buffers, snapshots, stale tokens, remembered/offline, forced busy disconnect, device-less cancellation preserves mapped drives, and dialog dispatch");
+}

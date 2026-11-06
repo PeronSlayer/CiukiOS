@@ -291,6 +291,7 @@ void *W32API GetProcAddress(HANDLE h, const char *s) {
 static UINT pacing_starts;
 /* The dialogs build links this file without DirectDraw or gdi_host.c. */
 extern uint32_t host_exit_tid __attribute__((weak));
+extern BOOL u32_host_thread_start(DWORD(W32API *)(void *),void *) __attribute__((weak));
 HANDLE W32API CreateThread(SECURITY_ATTRIBUTES *security, DWORD stack,
                           DWORD(W32API *entry)(void *), void *argument,
                           DWORD flags, DWORD *id) {
@@ -301,6 +302,7 @@ HANDLE W32API CreateThread(SECURITY_ATTRIBUTES *security, DWORD stack,
   (void)flags;
   (void)id;
   pacing_starts++;
+  if(u32_host_thread_start)(void)u32_host_thread_start(entry,argument);
   return PACING_WORKER;
 }
 DWORD W32API WaitForSingleObject(HANDLE h, DWORD ms) {

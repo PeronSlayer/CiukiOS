@@ -51,7 +51,7 @@ void dfv2_ifs_init(struct dfv2_ifs *s,struct dos_unified *u,const struct dos_fil
 }
 int dfv2_ifs_map(struct dfv2_ifs *s,unsigned guest,struct vfs_table *t,unsigned native,bool readonly) {
     if (s->active || guest>=26 || native>=26 || !t || !t->vfs || !vfs_drive_present(t->vfs,native)) return IFS_BAD_DRIVE;
-    s->view[guest]=(struct dfv2_ifs_view){t,(uint8_t)native,readonly,t->vfs->generation[native],0}; return 0;
+    s->view[guest]=(struct dfv2_ifs_view){t,(uint8_t)native,readonly,t->vfs->generation[native],0,false}; return 0;
 }
 int dfv2_ifs_map_host(struct dfv2_ifs *s,unsigned guest,struct vfs_table *t,unsigned native,const struct dos_host_gate *gate) {
     if (!gate || !gate->check || !gate->retain || !gate->child || !gate->recheck || !gate->release) return -FS_EACCES;
@@ -79,8 +79,15 @@ static void begin(struct dfv2_ifs *s,uint64_t start) {
 static struct vfs_table *use(struct dfv2_ifs *s,struct vfs_table *t,uint16_t psp) {
     t->request=&s->request; t->owner=owner(s,psp); s->request.owner=t->owner; return t;
 }
+#include "dos_unified_network.inc"
 static int view_live(struct dfv2_ifs *s,unsigned g) {
     struct dfv2_ifs_view *v=&s->view[g];
+    if(g==26)return v->table&&v->table->vfs->network?0:-FS_ENXIO;
+    if(v->network) {
+        char root[4]={(char)('A'+v->drive),':','\\',0};char *canonical=s->lfn.resolved;
+        int e=vfs_network_resolve?vfs_network_resolve(v->table,root,canonical):0;
+        return e>0?0:e?e:-FS_ENXIO;
+    }
     return v->generation==v->table->vfs->generation[v->drive] && vfs_drive_present(v->table->vfs,v->drive) ? 0 : -FS_EAGAIN;
 }
 
@@ -90,6 +97,11 @@ static int view_live(struct dfv2_ifs *s,unsigned g) {
 static int path(struct dfv2_ifs *s,unsigned off,char native[FS_PATH_BYTES],unsigned *guest) {
     uint8_t b[128]; if (!grd(s,sda(s,off),b,sizeof(b))) return IFS_BAD_POINTER;
     size_t n=0; while (n<sizeof(b) && b[n]) n++;
+    if(n<sizeof(b) && n>=5 && b[0]=='\\' && b[1]=='\\') {
+        uint16_t units[128];for(unsigned i=0;i<n;i++)units[i]=path_from_cp437(b[i]);
+        int e=path_from_ucs2(units,(unsigned)n,native,FS_PATH_BYTES);
+        return e?e:network_unc(s,native,guest);
+    }
     if (n==sizeof(b) || n<3 || b[1]!=':' || b[0]<'A' || b[0]>'Z' || b[2]!='\\') return IFS_CHAIN;
     unsigned g=(unsigned)(b[0]-'A');
     if (!(s->owned&(1u<<g)) || !s->view[g].table) return IFS_CHAIN;
@@ -137,10 +149,10 @@ static int file_of(struct dfv2_ifs *s,const struct dfv2_call *k,struct sft *f,st
     int i=slot(s,k->es,k->di); if (i<0) return IFS_CHAIN;
     if (!sft_read(s,(unsigned)i,f)) return IFS_BAD_POINTER;
     uint16_t flags=u16(f->b+5); unsigned g=flags&0x3f;
-    if (!(flags&SFT_FSHARED) || (flags&0x80) || g>=26 || !(s->owned&(1u<<g))) return IFS_CHAIN;
+    if (!(flags&SFT_FSHARED) || (flags&0x80) || g>=27 || !(s->owned&(1u<<g))) return IFS_CHAIN;
     struct dfv2_ifs_file *r=&s->file[i];
     if (!r->used || r->guest!=g || u32(f->b+0x1b)!=r->nonce) { s->stats.forged++; return -FS_EBADF; }
-    if (r->generation!=r->table->vfs->generation[s->view[g].drive]) return -FS_EAGAIN;
+    if (!s->view[g].network && r->generation!=r->table->vfs->generation[s->view[g].drive]) return -FS_EAGAIN;
     use(s,r->table,u16(f->b+0x31)); *x=r; *index=(unsigned)i; return 0;
 }
 /* sec-k05: the gate of the view an owned record belongs to (NULL: C:). */
@@ -247,7 +259,7 @@ out:
     dos_storage_leave(&scope); return e;
 }
 static bool retry_write(struct dfv2_ifs *s,struct dfv2_ifs_file *r,int *error,uint32_t pos) {
-    if (*error!=-FS_EAGAIN || !s->write_ready) return false;
+    if (*error!=-FS_EAGAIN || !s->write_ready || s->view[r->guest].network) return false;
     /* A native transient is not DOS "drive not ready". vfs_write/truncate
      * has unwound its description, volume and provider ownership here, so
      * the lazy worker can repair/freeze a full journal while admission waits.
@@ -404,7 +416,7 @@ static int drive_query(struct dfv2_ifs *s,struct dfv2_call *k) {
     }
     if (ah==0x44) {
         if (al==8) k->ax=(s->view[g].table->vfs->drive_flags[s->view[g].drive]&VFS_DRIVE_REMOVABLE) ? 0 : 1;
-        else if (al==9) { k->ax=0x300; k->dx=0x200; } /* local; direct sector I/O prohibited */
+        else if (al==9) { k->ax=0x300; k->dx=s->view[g].network?0x1200:0x200; } /* direct sector I/O prohibited */
         else k->ax&=0xff00;
         return 0;
     }
@@ -723,6 +735,7 @@ static enum dos_file_result request(void *arg,unsigned role,struct dfv2_call *k,
     s->stats.requests++;
     unsigned sub=k->ax&255;
     bool lfn=direct && (k->ax>>8)==0x71;
+    if(direct)network_sync(s);
     bool lfn_write=lfn && (sub==0x39 || sub==0x3a || sub==0x41 || sub==0x56 ||
         (sub==0x6c && ((k->bx&3) || (k->dx&0x10) || (k->dx&15)==2)) ||
         (sub==0x43 && ((k->bx&255)==1 || (k->bx&255)==3 || (k->bx&255)==5 || (k->bx&255)==7)));
@@ -751,7 +764,7 @@ static enum dos_file_result request(void *arg,unsigned role,struct dfv2_call *k,
          * a nonmutating open-or-create. The LFN open routine owns that decision. */
         if (!e && !device && lfn_write && sub!=0x6c) e=lfn_mutation_drive(s,k);
         if (!e && !device && mutation && !(lfn && sub==0x6c) && s->write_ready) e=s->write_ready(s->host.arg);
-        if (!e && !device) e=lfn ? lfn_service(s,k) : direct ? drive_query(s,k) : dispatch(s,k,sub);
+        if (!e && !device)e=lfn?lfn_service(s,k):direct?(k->ax>>8)==0x5f?network_direct(s,k):drive_query(s,k):dispatch(s,k,sub);
         fs_request_leave(&scope);
         /* fx-dosvm-beta1: -VFS_ETIMEOUT here is an internal bounded wait
          * (journal capacity without progress, a command's queue age, a
@@ -936,8 +949,13 @@ static void destroy(void *arg) {
 }
 void dfv2_ifs_backend(struct dfv2_ifs *s,struct dfv2_backend *b) {
     static const uint8_t claims[32]={
-        [0x1b>>3]=(1u<<(0x1b&7))|(1u<<(0x1c&7))|(1u<<(0x1f&7)),
+        [0x0e>>3]=1u<<(0x0e&7),
+        [0x1b>>3]=(1u<<(0x19&7))|(1u<<(0x1b&7))|(1u<<(0x1c&7))|(1u<<(0x1f&7)),
         [0x32>>3]=(1u<<(0x32&7))|(1u<<(0x36&7)),
-        [0x44>>3]=1u<<(0x44&7),[0x69>>3]=1u<<(0x69&7),[0x73>>3]=(1u<<(0x73&7))|(1u<<(0x71&7))};
+        [0x39>>3]=(1u<<(0x39&7))|(1u<<(0x3a&7))|(1u<<(0x3b&7))|(1u<<(0x3c&7))|(1u<<(0x3d&7)),
+        [0x41>>3]=(1u<<(0x41&7))|(1u<<(0x43&7))|(1u<<(0x44&7))|(1u<<(0x47&7)),
+        [0x4e>>3]=(1u<<(0x4e&7))|(1u<<(0x4f&7)),
+        [0x56>>3]=1u<<(0x56&7),[0x5b>>3]=(1u<<(0x5b&7))|(1u<<(0x5f&7)),
+        [0x69>>3]=1u<<(0x69&7)|(1u<<(0x6c&7)),[0x73>>3]=(1u<<(0x73&7))|(1u<<(0x71&7))};
     *b=(struct dfv2_backend){prepare,commit,request,complete,destroy,claims,s};
 }

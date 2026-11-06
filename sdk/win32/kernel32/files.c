@@ -535,7 +535,7 @@ static int disk_present(const char *root, struct ciuki_w32_disk_info *info) {
   *info = (struct ciuki_w32_disk_info){0};
   if (disk_info(root, info))
     return 1;
-  if (GetLastError() != 21 || !info->type)
+  if ((GetLastError() != 21 && !(GetLastError() == 50 && info->type == 4)) || !info->type)
     return 0;
   SetLastError(saved);
   return 1;

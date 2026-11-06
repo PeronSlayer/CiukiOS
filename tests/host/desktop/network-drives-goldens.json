@@ -1,0 +1,9 @@
+{
+  "network-busy": "9542a9a36ea26ba130a4f45cbaaae5aa2d778ba42e4f097bd63a8a3a5af46119",
+  "network-disconnect": "0701a980cef1739326995bd7bebfaffbe29b4995be2e57d10b55eb98ed72c845",
+  "network-invalid-drive": "4f8b0407f759d676096137a30a9b8da89ef4da39f6de55b8316deee9f84ea844",
+  "network-map": "e53c204d7a167c5201899626eb5795986767fbcb7b8c56f60f0e7579e93e05f0",
+  "network-mask-equivalent": "e53c204d7a167c5201899626eb5795986767fbcb7b8c56f60f0e7579e93e05f0",
+  "network-password-rejected": "6aa82ea04ed9d1a57558e91c6a6c41b720e01d8ccae48548f30cb409dfeec4ff",
+  "network-reconnect": "506c7564d47700bdda7598476f0f03addaa499b53f3125ce0d0a1abd58c86f39"
+}

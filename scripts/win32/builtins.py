@@ -111,6 +111,9 @@ def build(out=None):
     from scripts.win32 import shell
     shell_base=max(d['base']+((d['size']+65535)&~65535) for d in store['dlls'])
     store['dlls'].append(shell.build(out,shell_base,flags))
+    from scripts.win32 import mpr
+    mpr_base=max(d['base']+((d['size']+65535)&~65535) for d in store['dlls'])
+    store['dlls']=[d for d in store['dlls'] if d['name']!='mpr.dll']+[mpr.build(out,mpr_base,flags)]
     from scripts.win32 import opengl32
     gl_base=max(d['base']+((d['size']+65535)&~65535) for d in store['dlls'])
     store['dlls']=[d for d in store['dlls'] if d['name']!='opengl32.dll']+[opengl32.build(out,gl_base,flags)]

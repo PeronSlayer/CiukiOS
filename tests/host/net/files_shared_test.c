@@ -1,0 +1,70 @@
+/* Native Files' actual MPR adapter; device transport boundary only.
+ * SPDX-License-Identifier: MIT */
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+#include <assert.h>
+#include <errno.h>
+#undef WIFEXITED
+#undef WEXITSTATUS
+#undef WIFSIGNALED
+#undef WTERMSIG
+#undef CLOCKS_PER_SEC
+#include <ciuki/abi.h>
+#include "../../../apps/files/model.h"
+/* Select the SDK device API; the kernel driver header shares its filename. */
+#define CIUKI_NET_H 1
+#include "../../../sdk/sysroot-overlay/include/ciuki/net.h"
+static unsigned opened,closed,called,mode,busy,offline,exists;
+static int fake_open(const char *name,int flags)
+{ assert(!strcmp(name,"/dev/net") && flags==O_RDONLY);opened++;return 71; }
+static int fake_close(int fd) { assert(fd==71);closed++;return 0; }
+static int fake_control(int fd,uint32_t op,void *record,uint32_t size)
+{
+    struct ciuki_network_mapping *q=record;
+    assert(fd==71 && op==NET_PROVIDER_CONTROL && size==1452 && q->size==1452 && q->version==1);called++;
+    if(q->operation==CIUKI_NETWORK_QUERY) {
+        if(q->index) { errno=ENOENT;return -1; }
+        q->letter='Z';q->connected=!offline;q->flags=CIUKI_NETWORK_REMEMBER;
+        strcpy(q->target,"\\\\server\\share");strcpy(q->user,"User");strcpy(q->domain,"Domain");return 0;
+    }
+    assert(q->letter=='Z' && q->flags==CIUKI_NETWORK_REMEMBER);
+    if(q->operation==CIUKI_NETWORK_MAP) {
+        assert(!strcmp(q->target,"\\\\server\\share") && !strcmp(q->user,"User") &&
+               !strcmp(q->password,"Secret") && !strcmp(q->domain,"Domain"));mode=1;
+        if(exists) { errno=EEXIST;return -1; }return 0;
+    }
+    if(q->operation==CIUKI_NETWORK_RECONNECT) {
+        assert(!strcmp(q->password,"Secret")&&!q->connected);mode=3;return 0;
+    }
+    assert(q->operation==CIUKI_NETWORK_DISCONNECT);mode=2;
+    if(busy) { errno=EBUSY;return -1; }return 0;
+}
+#define open fake_open
+#define close fake_close
+#define ciuki_devctl fake_control
+#include "../../../apps/files/network_shared.inc"
+static int volume(void *unused,const char *name,const struct fm_meta *m)
+{ (void)unused;assert(!strcmp(name,"z") && m->type==FM_DIR);return 0; }
+/* fm_emit's public order is (name, metadata, context). */
+static int emit_volume(const char *name,const struct fm_meta *m,void *ctx) { return volume(ctx,name,m); }
+int main(void)
+{
+    struct files_network_request q={.remember=1,.drive="Z:",.unc="\\\\server\\share",.user="User",.password="Secret",.domain="Domain"};
+    assert(!fm_network_action(&q) && mode==1 && !q.password[0]);
+    unsigned previous=called;fm_network_shutdown();assert(called==previous);
+    assert(!net_volumes(emit_volume,0));
+    q.query=1;strcpy(q.unc,"/mnt/z/folder");offline=1;
+    assert(!fm_network_action(&q)&&q.reconnect&&!strcmp(q.retry,"/mnt/z/folder")&&
+           !strcmp(q.unc,"\\\\server\\share")&&!strcmp(q.user,"User")&&!strcmp(q.domain,"Domain")&&q.remember);
+    q.query=0;strcpy(q.password,"Secret");assert(!fm_network_action(&q)&&mode==3&&!q.password[0]);
+    q.reconnect=0;exists=1;strcpy(q.password,"Secret");assert(!fm_network_action(&q)&&mode==3);exists=0;
+    q.query=1;strcpy(q.unc,"/mnt/z/folder");offline=0;assert(fm_network_action(&q)==-EACCES);q.query=0;
+    q.disconnect=1;busy=1;assert(fm_network_action(&q)==-EBUSY && mode==2);busy=0;assert(!fm_network_action(&q));
+    int handled=1;assert(!net_stat(q.unc,0,&handled) && !handled);handled=1;
+    assert(!net_list(q.unc,0,0,&handled) && !handled);handled=1;
+    assert(!net_mutate(q.unc,0,0,&handled) && !handled);handled=1;
+    assert(!net_open(q.unc,0,&handled) && !handled);handled=1;
+    assert(!net_io(3,0,0,0,&handled) && !handled);assert(opened==closed);
+    puts("PASS native Files Map/Disconnect/drive enumeration/reconnect query use shared MPR; file I/O delegates to ordinary descriptors, ACL refusals do not request credentials, and closing Files preserves session maps");return 0;
+}

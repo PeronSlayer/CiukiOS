@@ -1059,6 +1059,7 @@ static void system_name_tests(void)
 
 #include "files_thumbnails_test.inc"
 
+static int ui_sharing(struct files_app *a, const char *path) { (void)a; (void)path; return 0; }
 int main(int argc, char **argv)
 {
     out_dir = argc > 1 ? argv[1] : NULL;
@@ -1068,6 +1069,7 @@ int main(int argc, char **argv)
     fake_image_tree();
     du_init(&ui, pixels, WIDTH, HEIGHT);
     app.test = 1; app.checkpoint = on_checkpoint; app.close = on_close; app.spawn = on_spawn; app.portrait = portrait;
+    app.sharing = ui_sharing;   /* production Files always has the nw2 Sharing route */
     assert(!files_setup(&app, &ui, &fake_vfs, "/"));
     assert(!strcmp(app.model.path, "/") && app.model.count == 4);
     /* The integrated navigation surface must be present in the pinned frames. */

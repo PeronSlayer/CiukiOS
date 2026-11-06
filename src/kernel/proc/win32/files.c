@@ -2,6 +2,11 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/files.h>
 #include <ciuki/vfs_hooks.h>
+#include "../../fs/network_native.h"
+#pragma weak px_network_metadata_locked
+#pragma weak px_network_lock_locked
+#pragma weak np_stat
+#pragma weak np_drive_mask
 #include <ciuki/kernel.h>
 #include <ciuki/w32_core.h>
 #include <ciuki/w32_objects.h>
@@ -32,6 +37,7 @@ static uint32_t dos_error(int e) {
   case -EPERM:
   case -EROFS:
     return 5;
+  case -EAGAIN:
   case -VFS_ELOCK:
     return 33;
   case -VFS_ELOCKFULL:
@@ -42,6 +48,15 @@ static uint32_t dos_error(int e) {
     return 170;
   case -ENODEV:
     return 55;
+  case -ENETUNREACH:
+  case -EHOSTUNREACH:
+  case -ECONNREFUSED:
+    return 53;
+  case -ENOTCONN:
+  case -ECONNRESET:
+    return 64;
+  case -ETIMEDOUT:
+    return 121;
   case -ENXIO:
     return 21; /* fx-emptydrive: ERROR_NOT_READY, an empty CD-ROM/floppy drive */
   case -EINTR:
@@ -67,6 +82,8 @@ static uint32_t dos_error(int e) {
     return 223;
   case -ENOSYS:
     return 120;
+  case -EOPNOTSUPP:
+    return 50;
   default:
     return 87;
   }
@@ -104,7 +121,13 @@ uint32_t w32_native_path(struct process *p, const char *name,
   }
   if ((name[0] == '\\' || name[0] == '/') &&
       (name[1] == '\\' || name[1] == '/'))
-    return name[2] == '?' || name[2] == '.' ? 2 : 53;
+  {
+    if(name[2]=='?' || name[2]=='.') return 2;
+    size_t n=strlen(name); if(n>=CIUKI_PATH_MAX || n>=FS_PATH_BYTES) return 206;
+    memcpy(full,name,n+1); memcpy(out,name,n+1);
+    for(size_t i=0;i<n;i++) if(out[i]=='\\') out[i]='/';
+    return 0;
+  }
   char clean[FS_PATH_BYTES], cwd[CIUKI_PATH_MAX], normal[FS_PATH_BYTES];
   unsigned at = 0;
   for (const char *q = name; *q;) {
@@ -149,6 +172,16 @@ uint32_t w32_native_path(struct process *p, const char *name,
     vfs_unlock(saved->space->vfs);
     if (e)
       return dos_error(e);
+  }
+  if(saved && saved->network && cwd[0]=='/' && cwd[1]=='/' && !(clean[0] && clean[1]==':')) {
+    if(clean[0]=='/') {
+      unsigned at=2; while(cwd[at] && cwd[at]!='/') at++; if(cwd[at]) at++;
+      while(cwd[at] && cwd[at]!='/') at++; cwd[at]=0;
+    }
+    int count=ksnprintf(out,CIUKI_PATH_MAX,"%s/%s",cwd,clean);
+    if(count<0 || (unsigned)count>=CIUKI_PATH_MAX || (unsigned)count>=FS_PATH_BYTES) return 206;
+    for(unsigned i=0;i<=(unsigned)count;i++) full[i]=out[i]=='/' ? '\\' : out[i];
+    return 0;
   }
   const char *relative = desired == 2                ? cwd
                          : !strncmp(cwd, "/mnt/", 5) ? cwd + 6
@@ -202,6 +235,7 @@ static bool system_managed(const struct px_node *n) {
   return n && n->drive < 26 && n->space->vfs->policy[n->drive];
 }
 static bool system_node(const struct px_node *n) {
+  if(n && n->network) return false;
   if(n && windows_fonts(n->parent) && w32_system_font_name(n->entry.name))return true;
   bool managed = system_managed(n);
   const struct px_node *child = 0;
@@ -285,7 +319,7 @@ void w32_file_handle_close(struct process *p,struct w32_object *o) {
     if (l->description==&d->lock_description && l->owner_type==VFS_OWNER_WIN32 && l->owner==p->pid)
       memset(l,0,sizeof(*l));
   }
-  if (d->delete_on_close && !system_node(d->node)) d->node->delete_pending=true;
+  if (d->delete_on_close && !d->node->network && !system_node(d->node)) d->node->delete_pending=true;
   fs_event_wake(&v->volume_changed);
   vfs_unlock(v);
 }
@@ -402,9 +436,24 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
     for (unsigned i = 0; i < 26; i++)
       if (v->volumes[i] || v->ro_volumes[i] || vfs_drive_slot(v, i))
         info.drives |= 1u << i;
-    if (d >= 26 || !(info.drives & (1u << d)))
+    struct np_identity identity={0};
+    const struct ciuki_credential *credential=security_subject_credential(p->subject);
+    if(credential) identity=(struct np_identity){credential->uid,credential->session_id};
+    uint32_t remote=v->network && np_drive_mask ? VFS_PROVIDER_IO(v,np_drive_mask(v->network,identity)) : 0;
+    /* A physical slot wins a later collision; session maps are private. */
+    remote&=~info.drives;info.drives|=remote;
+    bool unc=(full[0]=='\\' || full[0]=='/') && (full[1]=='\\' || full[1]=='/');
+    if(unc && v->network) {
+      struct np_info remote_info;
+      int e=VFS_PROVIDER_IO(v,np_stat(v->network,identity,full,&remote_info));
+      if(e)error=dos_error(e);
+      else if(!(remote_info.attributes&16))error=3;
+      else { info.type=4;memcpy(info.filesystem,"CIFS",5);error=50; }
+    } else if (d >= 26 || !(info.drives & (1u << d)))
       error = 15;
-    else if (!v->volumes[d] && !v->ro_volumes[d]) {
+    else if(remote&(1u<<d)) {
+      info.type=4;memcpy(info.filesystem,"CIFS",5);error=50;
+    } else if (!v->volumes[d] && !v->ro_volumes[d]) {
       /* Empty drive: GetDriveType still answers from the copied record;
        * volume and space queries fail with ERROR_NOT_READY. */
       info.type = vfs_drive_slot(v, d) == VFS_SLOT_OPTICAL ? 5 : 2;
@@ -451,7 +500,7 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
       info.total_high = (uint32_t)(total >> 32);
     }
     vfs_unlock(v);
-    if ((!error || error == 21) && (a->bytes != sizeof(info) ||
+    if ((!error || error == 21 || (error == 50 && info.type == 4)) && (a->bytes != sizeof(info) ||
                                      copy_to_user(a->buffer, &info, sizeof(info))))
       error = 998;
     goto done;
@@ -591,18 +640,21 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
         int e;
         do {
           vfs_lock(v,0);
+          if(d->node->network) e=px_network_lock_locked(d,offset,length,!!(a->flags&2),a->action==W32_F_UNLOCK);
+          else {
           d->lock_node=(struct vfs_node){.volume=d->node->volume,.entry=d->node->entry,
             .generation=d->node->generation,.drive=d->node->drive,.identity=d->identity,
             .ro=d->node->ro,.ro_id=d->node->ro_id};
           d->lock_description.node=&d->lock_node;
           e=vfs_description_lock_locked(v,&d->lock_description,owner,offset,length,
               !!(a->flags&2),a->action==W32_F_UNLOCK);
+          }
           vfs_unlock(v);
-          if (e!=-VFS_ELOCK || a->action==W32_F_UNLOCK || (a->flags&1)) break;
+          if ((e!=-VFS_ELOCK && !(d->node->network && (e==-EBUSY || e==-EAGAIN))) || a->action==W32_F_UNLOCK || (a->flags&1)) break;
           if (p->state!=PROC_LIVE || (t->w32 && t->w32->terminate_requested)) { e=-EINTR; break; }
           task_sleep_ms(1);
         } while (true);
-        error=dos_error(e);
+        error=d->node->network && e==-EBUSY ? 33 : dos_error(e);
       }
     } else if (a->action == W32_F_READ || a->action == W32_F_WRITE) {
       bool write = a->action == W32_F_WRITE;
@@ -741,7 +793,7 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
       } else {
         struct ciuki_w32_file_info f;
         file_info(&f, &d->node->entry,
-                  d->node->ro ? d->node->ro_size : d->node->entry.size);
+                  d->node->network ? d->node->network->info.size : d->node->ro ? d->node->ro_size : d->node->entry.size);
         /* Snapshot validity, mount/media generation and owning location under
          * the identity lock. Expired and non-FAT identities stay zero. */
         uint32_t volume_serial;
@@ -826,12 +878,13 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
         d->share_access=(a->access&0x80000000u ? 1u : 0) |
             (a->access&0x40000000u ? 2u : 0) | ((a->access&0x10000u) || (a->flags&0x04000000u) ? 4u : 0);
         d->deny = d->share_access ? (~a->share) & 7u : 0;
+        d->network_open_flags=a->flags&0x04000000u ? NP_OPEN_DELETE_ON_CLOSE : 0;
         if (exists && px_share_locked(r.node,
                                       d->share_access,
                                       d->deny))
           error = 32;
         if (!error && exists && (r.node->delete_pending ||
-            (d->share_access&4 && ((r.node->entry.attr&1) || !r.node->volume || r.node->volume->readonly)))) error=5;
+            (d->share_access&4 && ((r.node->entry.attr&1) || (!r.node->network && (!r.node->volume || r.node->volume->readonly)))))) error=5;
         if (!error && exists && a->disposition == 2 &&
             (r.node->entry.attr & 6) &&
             ((a->flags & 6) != (r.node->entry.attr & 6)))
@@ -883,7 +936,7 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
       if (!e) {
         struct ciuki_w32_file_info f;
         file_info(&f, &r.node->entry,
-                  r.node->ro ? r.node->ro_size : r.node->entry.size);
+                  r.node->network ? r.node->network->info.size : r.node->ro ? r.node->ro_size : r.node->entry.size);
         if (a->bytes != sizeof(f) || copy_to_user(a->buffer, &f, sizeof(f)))
           e = -EFAULT;
       }
@@ -943,7 +996,10 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
       e = px_turn_take_path_locked(s, cwd, path, &turn);
       if (!e) e = px_resolve_as_locked(s, cwd, path, false, px_process_subject(p), &r);
       if (!e) {
-        if (r.node->ro) {
+        if(r.node->network) {
+          struct np_info info=r.node->network->info; info.attributes=(info.attributes&16)|(a->flags&39u);
+          e=px_network_metadata_locked(r.node,&info);
+        } else if (r.node->ro) {
           /* fx-bc-ntfsw: SetFileAttributes on a writable NTFS volume. */
           if (r.node->mountpoint)
             e = -EACCES;

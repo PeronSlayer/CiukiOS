@@ -453,6 +453,7 @@ int main(int argc, char **argv)
     du_help_topic(&m->ui, "files");   /* G15: F1 opens this program's Help topic */
     struct files_app *a = &m->app;
     a->presentation=presentation;
+    a->network_action=fm_network_action;
     fm_registry_exchange=files_registry_exchange;
     du_file_icon_registry=fm_registry_get;
     a->shell_open=shell_open; a->shell_record=shell_record; a->folder_open=open_folder; a->dos_settings=dos_settings;a->sharing=sharing;
@@ -483,6 +484,7 @@ int main(int argc, char **argv)
     if (test) du_window_move(&m->window, 4, 36);
     int r = du_run(&m->window, idle, a);
     files_destroy(a);
+    fm_network_shutdown();
     du_file_icons_stop();
     du_window_destroy(&m->window);
     free(m);

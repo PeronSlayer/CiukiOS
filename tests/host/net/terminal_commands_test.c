@@ -11,9 +11,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <stdarg.h>
 #include <errno.h>
 #include <assert.h>
+#include <fcntl.h>
 /* Linux's self-referential socket enum macros have the same numeric values
  * as CiukiOS; include them first, then use the guest constants in the model. */
 #pragma clang diagnostic push
@@ -31,6 +33,8 @@ void term_write(struct terminal *t,const char *text)
 { (void)t;size_t n=strlen(text);assert(n<sizeof(output)-used);memcpy(output+used,text,n+1);used+=n; }
 void term_printf(struct terminal *t,const char *format,...)
 { char text[1024];va_list args;va_start(args,format);vsnprintf(text,sizeof(text),format,args);va_end(args);term_write(t,text); }
+int term_internet_command(struct terminal *t,int n,char **a)
+{ (void)t;(void)n;assert(!strcasecmp(a[0],"FTP")||!strcasecmp(a[0],"TELNET")||!strcasecmp(a[0],"POP3")||!strcasecmp(a[0],"SMTP")||!strcasecmp(a[0],"NEWS"));return 47; }
 static uint64_t clock_ms;static int dropped,force_error,ttl,sequence,pumps,closed,unrelated;
 static uint8_t request[40];static struct sockaddr_in destination;
 static int fake_clock(clockid_t c,struct timespec *out)
@@ -44,7 +48,31 @@ static ssize_t fake_sendto(int fd,const void *data,size_t bytes,int flags,const 
 static int fake_poll(struct pollfd *fds,nfds_t n,int timeout)
 { assert(n==1 && timeout==10 && fds[0].fd==21);clock_ms+=10;fds[0].revents=dropped?0:POLLIN;return !dropped; }
 static ssize_t fake_recvfrom(int fd,void *data,size_t bytes,int flags,struct sockaddr *address,socklen_t *length);
-static int fake_close(int fd) { assert(fd==21);closed++;return 0; }
+static int fake_close(int fd) { if(fd==61)return 0;assert(fd==21);closed++;return 0; }
+static int use_mapped,use_busy;
+static int fake_open(const char *name,int flags,...)
+{ assert(!strcmp(name,"/dev/net")&&flags==O_RDONLY);return 61; }
+int ciuki_devctl(int fd,uint32_t op,void *record,uint32_t size)
+{
+    if(op==NET_GET_COUNTERS) {
+        struct ciuki_net_counters *q=record;assert(fd==61&&size==sizeof(*q));q->rx_bytes=1234;q->tx_bytes=5678;
+        q->rx_unicast=40;q->rx_nonunicast=2;q->tx_unicast=17;q->rx_discards=3;return 0;
+    }
+    struct ciuki_network_mapping *q=record;
+    assert(fd==61&&op==NET_PROVIDER_CONTROL&&size==sizeof(*q)&&q->size==size&&q->version==1);
+    if(q->operation==CIUKI_NETWORK_ENUM) {
+        if(q->index||!use_mapped) { errno=ENOENT;return -1; }
+        q->letter='Z';q->connected=1;q->flags=CIUKI_NETWORK_REMEMBER;strcpy(q->target,"\\\\server\\share");return 0;
+    }
+    assert(q->letter=='Z');
+    if(q->operation==CIUKI_NETWORK_MAP) {
+        assert(!strcmp(q->target,"\\\\server\\share")&&!strcmp(q->user,"owner")&&!strcmp(q->domain,"WORKGROUP")&&!strcmp(q->password,"secret"));
+        use_mapped=1;memset(q->password,0,sizeof(q->password));return 0;
+    }
+    assert(q->operation==CIUKI_NETWORK_DISCONNECT);
+    if(use_busy&&!(q->flags&CIUKI_NETWORK_FORCE)) { errno=EBUSY;return -1; }
+    use_mapped=0;return 0;
+}
 static int fake_getpid(void) { return 0x5326; }
 int ciuki_hosts_reverse4(uint32_t ip,char *name,size_t cap) { (void)ip;(void)name;(void)cap;return -1; }
 static int dns_pending,dns_cancels;
@@ -87,6 +115,7 @@ int ciuki_net_control(unsigned operation,struct ciuki_net_control *record)
 #define poll fake_poll
 #define recvfrom fake_recvfrom
 #define close fake_close
+#define open fake_open
 #define getpid fake_getpid
 #define nanosleep fake_nanosleep
 #include "../../../apps/terminal/network.c"
@@ -112,8 +141,18 @@ static int command(struct terminal *t,int argc,char **argv)
 int main(void)
 {
     setvbuf(stdout,NULL,_IOLBF,0);struct terminal t={.host={.pump=pump}};t.host.ctx=&t;
+    char *ftp_dispatch[]={"FTP"},*telnet_dispatch[]={"TELNET"};
+    assert(command(&t,1,ftp_dispatch)==47&&command(&t,1,telnet_dispatch)==47);
+    char *pop_dispatch[]={"POP3"},*smtp_dispatch[]={"SMTP"},*news_dispatch[]={"NEWS"};
+    assert(command(&t,1,pop_dispatch)==47&&command(&t,1,smtp_dispatch)==47&&command(&t,1,news_dispatch)==47);
     char *ipconfig[]={"ipconfig","/all"};assert(!command(&t,2,ipconfig));assert(strstr(output,"192.0.2.100") && strstr(output,"192.0.2.53"));
-    char *netstat[]={"netstat"};assert(!command(&t,1,netstat) && strstr(output,"ESTABLISHED") && strstr(output,"127.0.0.2:443"));
+    char *netstat[]={"netstat"};assert(!command(&t,1,netstat) && strstr(output,"ESTABLISHED") && strstr(output,"127.0.0.2:https"));
+    char *numeric[]={"netstat","-n"};assert(!command(&t,2,numeric)&&strstr(output,"127.0.0.2:443")&&strstr(output,"127.0.0.1:80"));
+    char *use[]={"net","use","Z:","\\\\server\\share","secret","/USER:WORKGROUP\\owner","/PERSISTENT:YES"};
+    assert(!command(&t,7,use)&&use_mapped&&strstr(output,"Drive Z:"));
+    char *list[]={"net","use"};assert(!command(&t,2,list)&&strstr(output,"\\\\server\\share")&&strstr(output,"persistent"));
+    char *remove[]={"net","use","Z:","/DELETE","/YES"};use_busy=1;
+    assert(command(&t,4,remove)==-EBUSY&&use_mapped);assert(!command(&t,5,remove)&&!use_mapped);
     char *stats[]={"netstat","-s"};assert(!command(&t,2,stats) && strstr(output,"TCP Statistics") && strstr(output,"Received = 42"));
     char *renew[]={"ipconfig","/renew"};assert(command(&t,2,renew)==-EPERM);
     char *ping[]={"ping","-n","2","-w","50","localhost"};assert(!command(&t,6,ping) && strstr(output,"Received = 2") && closed==1 && pumps);
@@ -124,7 +163,7 @@ int main(void)
     char *unknown[]={"ping","unknown"};assert(command(&t,2,unknown)==-EINVAL && strstr(output,"Cannot resolve"));
     dns_pending=1;t.quit=1;assert(command(&t,6,ping)==-EINTR && dns_cancels==1 && closed==4);t.quit=t.interrupted=dns_pending=0;
     char *filtered[]={"netstat","-sp","udp"};assert(!command(&t,3,filtered) && strstr(output,"UDP Statistics") && !strstr(output,"TCP Statistics"));
-    char *ether[]={"netstat","-e"};assert(!command(&t,2,ether) && strstr(output,"RX 42"));
+    char *ether[]={"netstat","-e"};assert(!command(&t,2,ether) && strstr(output,"RX 42")&&strstr(output,"1234  5678")&&strstr(output,"Non-unicast packets")&&strstr(output,"Unknown protocols"));
     char *routes[]={"netstat","-r"};assert(!command(&t,2,routes) && strstr(output,"192.0.2.1"));
     char *invalid[]={"netstat","-p","other"};assert(command(&t,3,invalid)==-EINVAL);
     char *bad[]={"ping","-n","0","localhost"};assert(command(&t,4,bad)==-EINVAL);

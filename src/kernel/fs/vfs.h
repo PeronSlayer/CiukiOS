@@ -109,6 +109,7 @@ struct vfs_node { struct fat_volume *volume; struct fat_entry entry; unsigned re
  * description's own serialized I/O (io_active or the handle reservation)
  * reads or writes it; fat.c validates it against the node entry. */
 struct vfs_description { struct vfs_node *node; uint64_t position; unsigned refs, access, deny;
+    struct vfs_network_file *network;
     uint64_t owner; unsigned dos_mode; enum vfs_owner_type owner_type; bool io_active; struct cache_stream stream;
     struct fat_cursor cursor;
     uint32_t startup_order[VFS_STARTUP_READS],startup_begin;
@@ -163,6 +164,7 @@ struct vfs_contention_budget {
 void vfs_wait_observer(char,uint32_t,char,const char *,const struct fs_task_identity *,const struct vfs_hold_info *) __attribute__((weak));
 void vfs_hold_observer(char,uint32_t,const struct vfs_hold_info *,uint32_t) __attribute__((weak));
 struct vfs {
+    struct np_router *network; /* kernel-owned IFS/MPR network providers; optional until registered */
     struct policy_volume *policy[26]; /* explicit managed mount binding */
     /* Order: namespace (1) -> volumes (2, ascending letter) -> cache (3)
      * -> device (4). Never wait for a reserved volume with namespace held.
@@ -284,7 +286,7 @@ struct vfs_table {
 struct vfs_find {
     unsigned drive; uint32_t generation, directory, cursor;
     uint8_t attr_mask; char pattern[FS_NAME_BYTES];
-    bool ro; uint64_t ro_directory;
+    bool ro, network; uint64_t ro_directory;
 };
 /* Caller owns tables, mounted volumes and cache. Cold FAT metadata reads
  * may use a temporary <=64 KiB run buffer, with demand-sector fallback on
@@ -398,6 +400,12 @@ int vfs_chain_clusters_locked(struct vfs *, struct fat_volume *, uint32_t first,
 /* f3-51c write generation of a file location (identity lock taken). */
 uint64_t vfs_change_generation(struct vfs *, struct fat_volume *, uint32_t parent, uint32_t index);
 /* Filesystem expressions must not call namespace/observer helpers. */
+/* Redirectors have no physical-volume reservation. Borrowed descriptions
+ * pin lifetime while this window releases namespace and any volume mutex. */
+#define VFS_PROVIDER_IO(v, expression) __extension__ ({ \
+    struct vfs *io_v_ = (v); \
+    struct vfs_io_state io_mask_ = vfs_io_begin_locked(io_v_); \
+    int io_result_ = (expression); vfs_io_end_locked(io_v_, io_mask_); io_result_; })
 #define VFS_IO(v, expression) __extension__ ({ \
     struct vfs *io_v_ = (v); \
     if (!io_v_->active) fs_panic("filesystem without volume reservation"); \

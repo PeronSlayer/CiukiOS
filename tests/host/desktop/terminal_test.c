@@ -40,7 +40,8 @@ static int native_run(struct terminal *t,int n,char **a)
 static int native_registry(struct terminal *t,int n,char **a)
 { assert(n==6 && !strcmp(a[1],"ADD") && !strcmp(a[4],"STRING") && !strcmp(a[5],"hello world"));term_write(t,"registry request\n");return 0; }
 static int network_command(struct terminal *t,int n,char **a)
-{ assert(n==2 && !strcmp(a[0],"PING") && !strcmp(a[1],"127.0.0.1"));term_write(t,"raw ICMP provider\n");return 0; }
+{ assert(n==2);if(!strcmp(a[0],"PING")) { assert(!strcmp(a[1],"127.0.0.1"));term_write(t,"raw ICMP provider\n"); }
+  else { assert((!strcmp(a[0],"POP3")||!strcmp(a[0],"SMTP")||!strcmp(a[0],"NEWS"))&&!strcmp(a[1],"peer"));term_write(t,"mail/news provider\n"); }return 0; }
 static int kill(void *ctx,uint32_t pid) { (void)ctx; kills++; killed=pid; return pid==1 ? -EPERM : 0; }
 static int power(void *ctx,unsigned action) { (void)ctx; powers++; powered=action; return 0; }
 static time_t now(void *ctx) { (void)ctx; return 1791892800; }
@@ -374,6 +375,16 @@ int main(int argc,char **argv)
         pause_function_key(argv[1]); term_detach(&app); fake_assert_clean(); du_release(&ui); return 0;
     }
     assert(argc==1);
+    assert(!term_foreground_begin(&app,TERM_FOREGROUND_CHILD));app.input_secret=1;
+    strcpy(app.input,"first-secret");app.anchor=app.cursor=strlen(app.input);du_render(&ui);
+    uint32_t *masked=malloc(sizeof(pixels));assert(masked);memcpy(masked,pixels,sizeof(pixels));
+    const char *secret_frame=getenv("CIUKI_TERMINAL_SECRET_FRAME");
+    if(secret_frame) { FILE *f=fopen(secret_frame,"wb");assert(f&&fwrite(pixels,4,TERM_WIDTH*TERM_HEIGHT,f)==TERM_WIDTH*TERM_HEIGHT&&!fclose(f)); }
+    strcpy(app.input,"other-secret");du_render(&ui);assert(!memcmp(masked,pixels,sizeof(pixels)));free(masked);
+    term_event(&ui,&(struct du_event){.type=DU_EV_KEY,.key=DU_KEY_ENTER},&app);
+    assert(!strcmp(app.child_input,"other-secret\n")&&!app.input[0]);
+    for(unsigned i=0;i<app.count;i++)assert(!strstr(app.lines[(app.first+i)%TERM_SCROLLBACK],"secret"));
+    term_foreground_end(&app);assert(!app.child_length&&!app.child_input[0]&&!app.input_secret);
     app.host.disktool=disktool;
     command("BACKUP FULL set.cbk one.txt",0,NULL); command("RESTORE set.cbk ORIGINAL OLDER",0,NULL); command("FDISK 1",0,NULL);
     assert(disktool_calls==3);
@@ -382,6 +393,7 @@ int main(int argc,char **argv)
     command("RUN sample \"two words\"",7,"native child output");assert(app.errorlevel==7);
     command("REG ADD System\\Tools Message STRING \"hello world\"",0,"registry request");
     command("PING 127.0.0.1",0,"raw ICMP provider");
+    command("POP3 peer",0,"mail/news provider");command("SMTP peer",0,"mail/news provider");command("NEWS peer",0,"mail/news provider");
     /* Deterministic review scene: the production fixed-cell painter, accents,
      * descenders, cursor and selection. Independent of previous command output. */
     term_execute(&app,"CLS"); term_write(&app,"CiukiOS Terminal\nClassic computing, one woof at a time.\nAVATAR To Wa 0123456789 gjpqy\n");

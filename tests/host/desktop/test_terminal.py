@@ -33,11 +33,13 @@ class TerminalTests(unittest.TestCase):
             binary, env = self.build_fixture(temp, 'terminal_test')
             frame = temp / "terminal.xrgb"
             env["CIUKI_TERMINAL_FRAME"] = str(frame)
+            env["CIUKI_TERMINAL_SECRET_FRAME"] = str(temp / "secret.xrgb")
             env["CIUKI_TERMINAL_SELECTION"] = str(temp / "selection")
             result = subprocess.run([str(binary)], env=env, capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn('terminal: PASS', result.stdout)
             print(result.stdout.strip())
+            capture("terminal-password", (temp / "secret.xrgb").read_bytes(), 80 * 7 + 24, 25 * 16 + 8)
             capture("terminal", frame.read_bytes(), 80 * 7 + 24, 25 * 16 + 8)
             selections = {}
             for selected in sorted(temp.glob("selection-*.xrgb")):
