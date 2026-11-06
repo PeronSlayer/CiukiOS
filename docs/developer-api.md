@@ -9876,6 +9876,14 @@ enum w32_report_action { W32_REPORT_CRASH=1, W32_REPORT_REFUSE,
     W32_REPORT_WIN16_FAULT };
 ```
 
+W32_REPORT_WIN16_FAULT (f5-19b P6/f5-16), like NATIVE_FAULT only a `kind`:
+a Win16 host ended by a named 16-bit fault. code = vector | error code << 8,
+eip = IP, offset = fault address (CR2 or IP), registers = AX BX CX DX SI DI
+BP SP FLAGS (16-bit values), stack = dwords at SS:SP, exe = program name,
+and `module` carries the 64-byte struct ciuki_w32_win16_fault of
+<ciuki/w32_win16.h> (CS, IP, SS, SP, DS, ES, NE module, segment, last
+thunk, group id and generation) byte for byte.
+
 W32_REFUSE_WIN16 (fx-autorun) is queued only by the kernel's spawn
 admission, for a 16-bit Windows (NE) program other than an InstallShield 5
 setup stub; user-mode W32_REPORT_REFUSE stays limited to codes 1..7.

@@ -219,6 +219,10 @@ const void *w32_win16_ldt(const struct task *, unsigned *entries); /* scheduler 
 bool w32_win16_thread_limit(const struct process *); /* true: no more threads for this host */
 void w32_win16_process_init(struct process *);    /* membership from the spawner (P6) */
 void w32_win16_process_cleanup(struct process *); /* ledger and LDT teardown */
+/* Eight dwords at SS:SP of a Win16 host's 16-bit stack (LDT translated). */
+void w32_win16_stack_words(struct process *p, uint16_t ss, uint32_t sp, uint32_t stack[8], uint32_t *valid);
+void w32_win16_crash_report(struct proc_thread *t, const void *record, uint32_t bytes, uint32_t code, uint32_t ip,
+                            uint32_t address, const uint32_t registers[9], const uint32_t stack[8], uint32_t valid);
 bool w32_win16_attach(struct process *child, struct process *parent); /* host-private spawn flag */
 enum w32_win16_class { W32_W16_CLASS_PE = 1, W32_W16_CLASS_NE_WINDOWS, W32_W16_CLASS_REFUSED };
 int w32_win16_classify(const struct ciuki_file *, const char **rule);

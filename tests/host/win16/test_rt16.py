@@ -10,6 +10,7 @@ and compared with bytes computed here from the NE relocation rules
 import ctypes as C
 import os
 from pathlib import Path
+import json
 import shutil
 import struct
 import subprocess
@@ -18,7 +19,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
-from scripts.win16 import fixtures  # noqa: E402
+from scripts.win16 import census, fixtures  # noqa: E402
 
 OUT = ROOT / 'build/host/win16/rt16'
 RT = [ROOT / f'sdk/win16/rt/{n}.c' for n in ('sel16', 'ldt16', 'heap16', 'local16', 'thunk16', 'ldr16')]
@@ -162,6 +163,132 @@ class AbiAndBuildTests(unittest.TestCase):
             with self.subTest(source=source.name):
                 subprocess.run(['nice', '-n', '19', 'clang', *I686, '-I', str(ROOT / 'src/kernel/include'), '-c',
                                 str(source), '-o', os.devnull], check=True, env=env(), timeout=60)
+
+
+def watcom():
+    """Open Watcom 1.9 Win16 compiler pieces, extracted once from the pinned
+    installer (build/downloads/openwatcom, or the main checkout's) into
+    build/tools/ow19-win16. Returns None when the installer is absent."""
+    tools = ROOT / 'build/tools/ow19-win16'
+    if (tools / 'binl/wcl').exists() and (tools / 'lib286/win/clibs.lib').exists():
+        return tools
+    for base in (ROOT, ROOT.parent / 'CiukiOS'):
+        installer = base / 'build/downloads/openwatcom/open-watcom-c-linux-1.9'
+        if installer.exists():
+            break
+    else:
+        return None
+    tools.mkdir(parents=True, exist_ok=True)
+    subprocess.run(['nice', '-n', '19', 'unzip', '-q', '-o', str(installer), 'binl/wcc', 'binl/wcl', 'binl/wlink',
+                    'binl/wrc', 'binl/*.lnk', 'h/*', 'lib286/*', '-x', 'h/os2/*', 'h/nt/*', 'h/os21x/*',
+                    'lib286/os2/*'], cwd=tools, check=True, timeout=300)
+    for tool in (tools / 'binl').iterdir():
+        tool.chmod(0o755)
+    return tools
+
+
+APPS = ROOT / 'tests/host/win16/apps'
+
+
+def build_app(tools, name, libs=(), rc=None):
+    """Builds tests/host/win16/apps/<name>.c as a small-model Windows 3.x NE
+    (exported procedures with Windows prologs, -zW) and binds its .rc."""
+    out = OUT / 'apps'
+    out.mkdir(parents=True, exist_ok=True)
+    exe = out / f'{name}.exe'
+    environment = dict(env(), WATCOM=str(tools), INCLUDE=f"{tools / 'h'}:{tools / 'h/win'}",
+                       PATH=f"{tools / 'binl'}:{os.environ['PATH']}")
+    subprocess.run(['nice', '-n', '19', str(tools / 'binl/wcl'), '-q', '-bt=windows', '-l=windows', '-ms', '-0', '-zW',
+                    f'-i={APPS}', f'-fe={exe}', str(APPS / f'{name}.c'), *libs], cwd=out, env=environment,
+                   check=True, timeout=120)
+    if rc:
+        subprocess.run(['nice', '-n', '19', str(tools / 'binl/wrc'), '-q', '-bt=windows', f'-i={APPS}',
+                        f"-i={tools / 'h/win'}", str(APPS / rc), str(exe)], cwd=out, env=environment,
+                       check=True, timeout=120)
+    return exe
+
+
+def import_names(tools):
+    """(module, ordinal) <-> name from the IMPDEF records of Watcom's Win16
+    import libraries: an independent source for the fixtures' API names."""
+    by_ordinal, by_name = {}, {}
+    for lib in sorted((tools / 'lib286/win').glob('*.lib')):
+        data, at = lib.read_bytes(), 0
+        while (at := data.find(b'\xa0\x01', at)) >= 0:
+            if at >= 4 and data[at-4] == 0x88 and data[at+2]:
+                j = at + 3
+                name = data[j+1:j+1+data[j]].decode('latin-1'); j += 1 + data[j]
+                module = data[j+1:j+1+data[j]].decode('latin-1').upper(); j += 1 + data[j]
+                ordinal = struct.unpack_from('<H', data, j)[0]
+                by_ordinal[(module, ordinal)] = name.upper()
+                by_name[f'{module}.{name.upper()}'] = f'{module}.{ordinal}'
+            at += 2
+    return by_ordinal, by_name
+
+
+def manifest():
+    return json.loads((APPS / 'fixtures.json').read_text())
+
+
+def build_all(tools):
+    spec = manifest()['fixtures']
+    return {name: build_app(tools, name, f.get('libs', ()), f.get('rc')) for name, f in spec.items()}
+
+
+def crt_runner():
+    program = OUT / 'crt16_test'
+    subprocess.run(['nice', '-n', '19', 'clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                    '-Wno-unused-parameter', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                    '-I', str(ROOT / 'src/kernel/include'), str(ROOT / 'tests/host/win16/crt16_test.c'),
+                    str(ROOT / 'tests/host/win16/x86run.c'), str(ROOT / 'tests/host/dosvm_guest_cpu.c'),
+                    *map(str, RT), str(NE), '-lx86emu', '-o', str(program)], check=True, env=env(), timeout=180)
+    return program
+
+
+class ExecutionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tools = watcom()
+        if cls.tools is None:
+            raise unittest.SkipTest('Open Watcom 1.9 installer not present under build/downloads/openwatcom')
+        cls.apps = build_all(cls.tools)
+        cls.runner = crt_runner()
+        cls.ordinals, cls.names = import_names(cls.tools)
+
+    def test_real_watcom_program_runs_through_the_run_contract(self):
+        """A real Open Watcom Win16 CRT program: loader, stubs and RUN events on libx86emu."""
+        # GetVersion's low byte is 3 (Windows 3.95 to 16-bit callers); WinMain returns it + 4.
+        result = subprocess.run([str(self.runner), str(self.apps['hello16']), '7'], capture_output=True, text=True,
+                                env=env(), timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for step in ('InitTask', 'WaitEvent', 'InitApp', 'int21:30', 'GetModuleFileName', 'GetVersion', 'int21:4c'):
+            self.assertIn(step, result.stdout)
+        print(result.stdout, end='')
+
+    def test_fixture_manifest_resolves_and_survey_frontiers(self):
+        """Every fixture builds, its CRT runs on real code to the first API the
+        test dispatcher does not serve, and that API is the manifest's."""
+        spec = manifest()
+        needs = {}
+        for name, f in spec['fixtures'].items():
+            with self.subTest(fixture=name):
+                for call in spec['crt_prefix'] + f['after_crt'] + f['gdi_sequence']:
+                    self.assertIn(call, self.names, f'manifest call {call} has no import-library ordinal')
+                result = subprocess.run([str(self.runner), str(self.apps[name]), 'survey'], capture_output=True,
+                                        text=True, env=env(), timeout=120)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                for step in ('InitTask', 'WaitEvent', 'InitApp', 'GetModuleFileName'):
+                    self.assertIn(step, result.stdout)
+                if f['survey_frontier']:
+                    self.assertIn(f"frontier {self.names[f['survey_frontier']]} ", result.stdout)
+                image = census.inspect(self.apps[name].read_bytes())
+                needs[name] = sorted(f"{i['dll'].upper()}.{s[1:]} {self.ordinals.get((i['dll'].upper(), int(s[1:])), '?')}"
+                                     for i in image['imports'] for s in i['symbols'])
+                print(result.stdout.splitlines()[0])
+        (OUT / 'api-needs.json').write_text(json.dumps(needs, indent=1) + '\n')
+
+    # The fixtures on the production host, with pinned exits, traces, GDI and
+    # surface checksums, are tests/host/win16/test_apps.py (lane w16ui).
 
 
 class RuntimeUnitTests(unittest.TestCase):
@@ -427,6 +554,173 @@ class LoaderTests(unittest.TestCase):
         self.assertNotEqual(self.host.call('h_find', b'DLLB', C.byref(sb)), 0)
         self.assertBaseline()
 
+    def test_review_1025_cycle_retained_from_outside(self):
+        """#4: A imports B, B imports A (back edge weak); B retained by another
+        root survives A's release with A kept alive, then both go."""
+        a = {'header': {'flags': 0x8001, 'autodata': 2, 'heap': 0, 'stack': 0, 'cs': 0, 'ip': 0, 'ss': 0, 'sp': 0},
+             'modules': ['DLLB'], 'resident': [['DLLA', 0], ['A1', 1]],
+             'entries': [{'kind': 'fixed', 'segment': 1, 'offset': 4, 'flags': 1}],
+             'segments': [{'flags': 0x0050, 'hex': code(16), 'allocation': 16, 'relocs': [
+                 {'type': 3, 'flags': 1, 'source': 8, 'target1': 1, 'target2': 1}]},
+                 {'flags': 0x0041, 'hex': '00' * 16, 'allocation': 16}]}
+        b = dict(a, modules=['DLLA'], resident=[['DLLB', 0], ['B1', 1]],
+                 entries=[{'kind': 'fixed', 'segment': 1, 'offset': 6, 'flags': 1}])
+        b_image = fixtures.synthetic(spec(b))
+        self.host.add('DLLB', b_image)
+        r, slot_a, _, _ = self.host.load(fixtures.synthetic(spec(a)))
+        self.assertEqual(r, 0)
+        r, slot_b, _, _ = self.host.load(b_image)               # a second root retains B
+        self.assertEqual(r, 0)
+        self.assertEqual(self.host.call('h_release', slot_a), 1)  # A stays: B's call into A is live
+        found = U32()
+        self.assertEqual(self.host.call('h_find', b'DLLA', C.byref(found)), 0)
+        a1 = self.host.segment(slot_a, 1)[0]
+        self.assertTrue(present(self.host.descriptor(a1)))
+        self.assertEqual(self.host.segment(slot_b, 1)[3][8:12], far(a1, 4))
+        self.assertEqual(self.host.call('h_release', slot_b), 0)
+        self.assertNotEqual(self.host.call('h_find', b'DLLA', C.byref(found)), 0)
+        self.assertNotEqual(self.host.call('h_find', b'DLLB', C.byref(found)), 0)
+        self.assertBaseline()
+
+    def test_review_1442_retained_cycle_keeps_other_imports(self):
+        """A imports B and C, B imports A; B retained by a second root.
+        Releasing A keeps A and C: A's relocated call into C stays valid."""
+        lib = {'header': {'flags': 0x8001, 'autodata': 2, 'heap': 0, 'stack': 0, 'cs': 0, 'ip': 0, 'ss': 0, 'sp': 0},
+               'entries': [{'kind': 'fixed', 'segment': 1, 'offset': 4, 'flags': 1}],
+               'segments': [{'flags': 0x0050, 'hex': code(16), 'allocation': 16},
+                            {'flags': 0x0041, 'hex': '00' * 16, 'allocation': 16}]}
+        def relocs(*targets):
+            return [{'type': 3, 'flags': 1, 'source': 8 + 4 * n, 'target1': n + 1, 'target2': 1} for n in range(len(targets))]
+        a = dict(lib, modules=['DLLB', 'DLLC'], resident=[['DLLA', 0], ['A1', 1]],
+                 segments=[dict(lib['segments'][0], relocs=relocs('B', 'C')), lib['segments'][1]])
+        b = dict(lib, modules=['DLLA'], resident=[['DLLB', 0], ['B1', 1]],
+                 segments=[dict(lib['segments'][0], relocs=relocs('A')), lib['segments'][1]])
+        c = dict(lib, resident=[['DLLC', 0], ['C1', 1]])
+        b_image = fixtures.synthetic(spec(b))
+        self.host.add('DLLB', b_image)
+        self.host.add('DLLC', fixtures.synthetic(spec(c)))
+        r, slot_a, _, _ = self.host.load(fixtures.synthetic(spec(a)))
+        self.assertEqual(r, 0)
+        r, slot_b, _, _ = self.host.load(b_image)
+        self.assertEqual(r, 0)
+        self.assertEqual(self.host.call('h_release', slot_a), 1)
+        slot_c = U32()
+        self.assertEqual(self.host.call('h_find', b'DLLC', C.byref(slot_c)), 0)
+        c1 = self.host.segment(slot_c.value, 1)[0]
+        self.assertTrue(present(self.host.descriptor(c1)))
+        self.assertEqual(self.host.segment(slot_a, 1)[3][12:16], far(c1, 4))
+        self.assertEqual(self.host.call('h_release', slot_b), 0)
+        for name in (b'DLLA', b'DLLB', b'DLLC'):
+            self.assertNotEqual(self.host.call('h_find', name, C.byref(slot_c)), 0)
+        self.assertBaseline()
+
+    def test_review_1514_cycles_of_any_length(self):
+        """Cycles of 2, 3 and 4 DLLs (M0 -> M1 -> ... -> M0), each member also
+        importing an outside DLL X: released from their only root they unload
+        completely; held from outside (the last member loaded again) every
+        member and X stay with valid imports until that hold goes."""
+        lib = {'header': {'flags': 0x8001, 'autodata': 2, 'heap': 0, 'stack': 0, 'cs': 0, 'ip': 0, 'ss': 0, 'sp': 0},
+               'entries': [{'kind': 'fixed', 'segment': 1, 'offset': 4, 'flags': 1}],
+               'segments': [{'flags': 0x0050, 'hex': code(16), 'allocation': 16},
+                            {'flags': 0x0041, 'hex': '00' * 16, 'allocation': 16}]}
+        def module(name, imports):
+            relocs = [{'type': 3, 'flags': 1, 'source': 8 + 4 * k, 'target1': k + 1, 'target2': 1} for k in range(len(imports))]
+            return fixtures.synthetic(spec(dict(lib, modules=imports, resident=[[name, 0], ['E1', 1]],
+                                                segments=[dict(lib['segments'][0], relocs=relocs), lib['segments'][1]])))
+        for size in (2, 3, 4):
+            for held in (False, True):
+                with self.subTest(size=size, held=held):
+                    host = Host(self.lib)
+                    try:
+                        base = host.baseline()
+                        names = [f'CYC{size}M{k}' for k in range(size)]
+                        images = {n: module(n, [names[(k + 1) % size], 'OUTX']) for k, n in enumerate(names)}
+                        for n in names[1:]:
+                            host.add(n, images[n])
+                        host.add('OUTX', module('OUTX', []))
+                        r, root, _, _ = host.load(images[names[0]])
+                        self.assertEqual(r, 0)
+                        found = U32()
+                        if held:
+                            r, extra, _, _ = host.load(images[names[-1]])
+                            self.assertEqual(r, 0)
+                            self.assertGreater(host.call('h_release', root), 0)
+                            x = U32()
+                            self.assertEqual(host.call('h_find', b'OUTX', C.byref(x)), 0)
+                            x1 = host.segment(x.value, 1)[0]
+                            for k, n in enumerate(names):          # every member alive, imports valid
+                                self.assertEqual(host.call('h_find', n.encode(), C.byref(found)), 0)
+                                nxt = U32()
+                                self.assertEqual(host.call('h_find', names[(k + 1) % size].encode(), C.byref(nxt)), 0)
+                                seg = host.segment(found.value, 1)[3]
+                                self.assertEqual(seg[8:12], far(host.segment(nxt.value, 1)[0], 4))
+                                self.assertEqual(seg[12:16], far(x1, 4))
+                            self.assertEqual(host.call('h_release', extra), 0)
+                        else:
+                            self.assertEqual(host.call('h_release', root), 0)
+                        for n in names + ['OUTX']:
+                            self.assertNotEqual(host.call('h_find', n.encode(), C.byref(found)), 0, n)
+                        self.assertEqual(host.baseline(), base)
+                    finally:
+                        host.close()
+
+    def test_review_1522_failed_load_rolls_back_its_cycles(self):
+        """A -> B, B -> A and C, C -> B; the load of A fails (a missing
+        builtin ordinal at relocation, a missing DLL after B, or B itself
+        failing). Every module the failed load created goes, nothing points
+        into a freed module, and the host returns to its baseline."""
+        lib = {'header': {'flags': 0x8001, 'autodata': 2, 'heap': 0, 'stack': 0, 'cs': 0, 'ip': 0, 'ss': 0, 'sp': 0},
+               'entries': [{'kind': 'fixed', 'segment': 1, 'offset': 4, 'flags': 1}],
+               'segments': [{'flags': 0x0050, 'hex': code(32), 'allocation': 32},
+                            {'flags': 0x0041, 'hex': '00' * 16, 'allocation': 16}]}
+        def module(name, imports, ordinals=None):
+            ordinals = ordinals or [1] * len(imports)
+            relocs = [{'type': 3, 'flags': 1, 'source': 8 + 4 * k, 'target1': k + 1, 'target2': o}
+                      for k, o in enumerate(ordinals)]
+            return fixtures.synthetic(spec(dict(lib, modules=imports, resident=[[name, 0], ['E1', 1]],
+                                                segments=[dict(lib['segments'][0], relocs=relocs), lib['segments'][1]])))
+        cases = {
+            'relocation': (module('RBA', ['RBB', 'KERNEL'], [1, 999]), module('RBB', ['RBA', 'RBC']), 127),
+            'missing-dll': (module('RBA', ['RBB', 'NOPE']), module('RBB', ['RBA', 'RBC']), 126),
+            'nested-failure': (module('RBA', ['RBB']), module('RBB', ['RBA', 'RBC', 'KERNEL'], [1, 1, 999]), 127),
+        }
+        for name, (a, b, error) in cases.items():
+            with self.subTest(case=name):
+                host = Host(self.lib)
+                try:
+                    base = host.baseline()
+                    host.add('RBB', b)
+                    host.add('RBC', module('RBC', ['RBB']))
+                    r, _, _, _ = host.load(a)
+                    self.assertEqual(r, error)
+                    found = U32()
+                    for n in (b'RBA', b'RBB', b'RBC'):
+                        self.assertNotEqual(host.call('h_find', n, C.byref(found)), 0, n)
+                    self.assertEqual(host.baseline(), base)
+                    # A successful load afterwards reuses the slots cleanly.
+                    host.add('RBD', module('RBD', []))
+                    r, slot, _, _ = host.load(module('RBE', ['RBD']))
+                    self.assertEqual(r, 0)
+                    self.assertEqual(host.call('h_release', slot), 0)
+                    self.assertEqual(host.baseline(), base)
+                finally:
+                    host.close()
+
+    def test_review_1025_program_without_stack_segment(self):
+        """#7: a program with SS 0 loads (structure as f5-19a) but has no
+        task entry registers; never an index of segment -1."""
+        app = dict(APP, header=dict(APP['header'], ss=0, sp=0))
+        r, slot, rule, _ = self.host.load(fixtures.synthetic(spec(app)))
+        self.assertEqual((r, rule), (0, 'ok'))
+        regs = Regs()
+        inst = self.host.module(slot)['instance']
+        self.assertEqual(self.host.call('h_regs', slot, 1, inst, 0, 0x1ff, C.byref(regs)), 11)
+        code_ss = dict(APP, header=dict(APP['header'], ss=1, sp=0x20))       # SS on a code segment
+        r, slot2, _, _ = self.host.load(fixtures.synthetic(spec(dict(code_ss, resident=[['APP2', 0], ['Main', 1]]))))
+        self.assertEqual(self.host.call('h_regs', slot2, 1, self.host.module(slot2)['instance'], 0, 0x1ff, C.byref(regs)), 11)
+        self.host.call('h_release', slot); self.host.call('h_release', slot2)
+        self.assertBaseline()
+
     def test_prolog_patterns_by_flags_and_data_model(self):
         forms = [b'\x1e\x58\x90', b'\x8c\xd8\x90', b'\x55\x8b\xec']
         for model in (1, 2):
@@ -477,6 +771,7 @@ class LoaderTests(unittest.TestCase):
         self.assertEqual((s1b, h1b, st), (s1, h1, 1))
         self.assertTrue(present(self.host.descriptor(s1)))
         self.assertEqual(after, before)
+        self.assertEqual((self.host.descriptor(s1)[1] >> 8) & 0xf, 0xb)   # review 1025 #2: still code
         self.host.call('h_release', slot)
         self.assertBaseline()
 

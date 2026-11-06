@@ -2426,3 +2426,36 @@ of CS.D; Win16 far returns and caller/callee cleanup remain unchanged.
 Focused regressions first failed against each of the four reviewed defects.
 See `docs/validation/fx-bc-w16ui.md` and the implementation report for the
 whole-class audit and remaining original-media/native acceptance gates.
+
+## f5-19b runtime delivery (fx-bc-w16rt) — 2026-11-06
+
+Waves 0 and 1 of P9 and the kernel and launch lanes are implemented on the
+host; wave 2 (`int`) remains. Sources and decisions are recorded in
+`docs/validation/fx-bc-w16rt.md`. Amendments to the text above:
+
+- **D-VER frozen.** `abi16.h` reports GetVersion 0x070A5F03 (Windows 3.95
+  to 16-bit callers, DOS 7.10) and INT 2Fh 1600h AX = 0A04h. The Resource
+  Kit has no 16-bit version table; the 3.95 value follows Wine's
+  GetVersion16 and the article cited in P8.
+- **P6 selector discipline** is implemented by pins: a pinned run freed by
+  the program becomes not present at once and returns to the kernel at the
+  last unpin; aliases of freed backing become not-present placeholders.
+- **§5.1 import cycles** (amended after review 1025). The back edge of a
+  cyclic DLL import counts no use while the cycle loads. When a module's
+  last use goes while another live module still imports it through such an
+  edge, the edge becomes a counted use and the module stays (no relocated
+  call ever points at freed selectors); the cycle unloads when its last
+  outside use goes.
+- **Win16 crash record delivered** (review 1025). A named 16-bit fault of
+  the host reaches the desktop as `W32_REPORT_WIN16_FAULT` (a `kind` of
+  `W32_REPORT_NEXT`), carrying the 64-byte `ciuki_w32_win16_fault` in the
+  fault record's `module` field; the desktop shows Windows' "illegal
+  operation" dialog with the 16-bit state and writes a WCRASH file.
+- **Selector 40h** stays null for a Win16 host (`arch_ldt_load_plain`);
+  only DPMI clients get the bimodal BIOS selector.
+- **P4 self-load.** `ne_load_policy_ex(…, NE_POLICY_SELFLOAD, …)` is the
+  explicit policy flag; every other caller keeps `self-loading-unsupported`.
+- **P2 hook.** `CiukiUserSetWaitHooks` (user32 export, `w/user_surface.h`);
+  the W32_WAIT site calls the hooks only when the wait may block.
+- **G08.** The global heap commits page-granular blocks and keeps a budget
+  of 0 (unlimited) until the lead's measurement.

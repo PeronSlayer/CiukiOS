@@ -138,7 +138,7 @@ static void test_ldt_state_machine(struct proc_thread *host, struct proc_thread 
     unsigned loads = ldt_loads;
     g_current = host->task;
     CHECK(ldt(host, W32_LDT_CREATE, 0, 64, 0, 0, 0) == 0);
-    CHECK(ldt_loads == loads + 1 && ldt_loaded == host->process->w32->w16_host->ldt && ldt_loaded_entries == 64);
+    CHECK(ldt_loads == loads && ldt_plain_loads == 1 && ldt_loaded == host->process->w32->w16_host->ldt && ldt_loaded_entries == 64);
     CHECK(strstr(last_log, "win16 ldt create pid=1 capacity=64"));
     CHECK(ldt(host, W32_LDT_CREATE, 0, 64, 0, 0, 0) == 183);
     unsigned entries = 0;
@@ -291,18 +291,24 @@ static void test_run(struct proc_thread *host, struct proc_thread *other)
     tf = flat; tf.cs = cs16; tf.vector = 13; tf.err = 0; host->task->w16_run = false; crashes = 0;
     if (!setjmp(exit_jump)) { w32_win16_trap(&tf, 0); CHECK(0); }
     CHECK(last_exit_code() == (int)W32_STATUS_ACCESS_VIOLATION);
-    CHECK(crashes == 1 && !strcmp(crash_name, "win16-outside-run") && strstr(all_logs, "win16 fault pid=1 tid=10 name=win16-outside-run"));
+    CHECK(crashes == 1 && strstr(all_logs, "win16 fault pid=1 tid=10 name=win16-outside-run"));
+    /* review 1025 #10: the 64-byte Win16 record, not only the Win32 one */
+    CHECK(win16_record.version == 1 && win16_record.cs == cs16 && win16_record.vector == 13 &&
+          win16_record.group == (host->process->w32->w16_group ? host->process->w32->w16_group->id : 0) &&
+          win16_record.generation == (host->process->w32->w16_group ? host->process->w32->w16_group->generation : 0) &&
+          win16_code == 13 && strstr(all_logs, "win16 crash record pid=1 name=win16-outside-run"));
     host->process->state = PROC_LIVE; stops = 0;
     tf = flat; in = good; CHECK(run(host, &in, &tf, &replaced) == 0);
     struct trap_frame transfer = tf; transfer.cs = 0x1b; transfer.vector = 13; transfer.err = 0;
     if (!setjmp(exit_jump)) { w32_win16_trap(&transfer, 0); CHECK(0); }
-    CHECK(crashes == 2 && !strcmp(crash_name, "win16-flat-transfer") && !host->task->w16_run);
+    CHECK(crashes == 2 && strstr(all_logs, "name=win16-flat-transfer") && win16_record.cs == 0x1b && !host->task->w16_run);
     host->process->state = PROC_LIVE; stops = 0;
     tf = flat; in = good; CHECK(run(host, &in, &tf, &replaced) == 0);
     tf.vector = 13; tf.err = 0x782; write_fails = true;
     if (!setjmp(exit_jump)) { w32_win16_trap(&tf, 0); CHECK(0); }
     write_fails = false;
-    CHECK(crashes == 3 && !strcmp(crash_name, "win16-run-copy-out") && captured.cs == cs16 && !host->task->w16_run);
+    CHECK(crashes == 3 && strstr(all_logs, "name=win16-run-copy-out") && win16_record.cs == cs16 &&
+          win16_record.error_code == 0x782 && win16_regs[7] == tf.user_esp && !host->task->w16_run);
     host->process->state = PROC_LIVE; stops = 0;
     /* a trap of a non-Win32 thread is not ours */
     g_current = other->task; other->process->w32 = 0;

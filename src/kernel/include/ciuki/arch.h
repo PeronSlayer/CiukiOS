@@ -89,6 +89,8 @@ static inline void arch_w32_fs_encode(uint8_t out[8], uint32_t base)
     out[6] = 0x40; out[7] = (uint8_t)(base >> 24);
 }
 void arch_ldt_load(const void *base, unsigned entries);
+/* f5-19b: an LDT without the GDT BIOS selector 40h (Win16 hosts). */
+void arch_ldt_load_plain(const void *base, unsigned entries);
 void arch_debug_load(const uint32_t address[4], uint32_t dr7);
 uint32_t arch_debug_take(void);          /* DR6, then cleared */
 bool arch_debug_kernel_trap(struct trap_frame *tf);

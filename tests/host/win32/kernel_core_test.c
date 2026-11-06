@@ -169,6 +169,7 @@ uint32_t w32_win16_dos_call(struct proc_thread *t,struct ciuki_w32_win16_dos_arg
     CHECK(!t->process->w32 || !t->process->w32->w16_host);
     a->error=5;return W32_STATUS_ACCESS_DENIED;
 }
+void arch_ldt_load_plain(const void *base, unsigned entries) { (void)base; (void)entries; }
 #include "../../../src/kernel/proc/win32/win16.c"
 /* Display is a device endpoint here; its production implementation is
  * exercised by display_present_test.c. */

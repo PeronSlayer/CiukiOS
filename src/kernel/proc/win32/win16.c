@@ -92,7 +92,7 @@ static uint32_t w16k_ldt_create(struct process *p, struct w16_host *h, uint32_t 
     /* Every thread of the host already points at the record; the running one
      * loads the LDT now, the others at their next switch (dosvm_task_switch). */
     uint32_t flags = irq_save();
-    if (g_current && g_current->w16_host == h) arch_ldt_load(ldt, capacity);
+    if (g_current && g_current->w16_host == h) arch_ldt_load_plain(ldt, capacity); /* no selector 40h */
     irq_restore(flags);
     klog("[win32] win16 ldt create pid=%u capacity=%u", p->pid, capacity);
     return 0;
@@ -162,6 +162,17 @@ uint32_t w32_ldt_call(struct proc_thread *t, struct ciuki_w32_ldt_args *a)
     return 0;
 }
 
+void w32_win16_stack_words(struct process *p, uint16_t ss, uint32_t sp, uint32_t stack[8], uint32_t *valid)
+{
+    uint32_t low, high;
+    const struct w16_host *h = p->w32 ? p->w32->w16_host : 0;
+    *valid = 0;
+    if (!h || !h->ldt || !(ss & 4u) || !w16k_lookup((void *)h, ss, &low, &high) || !w16_desc_present(high)) return;
+    uint32_t at = w16_desc_base(low, high) + (w16_desc_big(high) ? sp : (sp & 0xffffu));
+    for (unsigned i = 0; i < 8; i++)
+        if (at <= UINT32_MAX - 4u * i - 3u && ua_range(p->memory, at + 4u * i, 4, PROT_READ) &&
+            !ua_read(p->memory, &stack[i], at + 4u * i, 4)) *valid |= 1u << i;
+}
 /* ---- RUN ---- */
 static __attribute__((noreturn)) void w16k_terminate(struct proc_thread *t, struct trap_frame *tf, const char *name)
 {
@@ -175,9 +186,25 @@ static __attribute__((noreturn)) void w16k_terminate(struct proc_thread *t, stru
     t->task->fault_vector = tf->vector; t->task->fault_err = tf->err; t->task->fault_eip = tf->eip;
     p->fault_vector = tf->vector; p->fault_error = tf->err; p->fault_eip = tf->eip;
     p->fault_address = t->task->fault_cr2;
-    struct ciuki_w32_context context;
-    w32_context_capture(&context, tf);
-    w32_crash_capture(t, &context, W32_STATUS_ACCESS_VIOLATION, name, 0);
+    /* The Win16 crash record (P6/f5-16): selectors, group and generation;
+     * the NE module is the program's base name (the segment and the last
+     * thunk are runtime knowledge, 0 here). */
+    struct ciuki_w32_win16_fault r = { .version = 1, .vector = tf->vector, .error_code = tf->err,
+        .address = tf->vector == 14 ? t->task->fault_cr2 : (tf->eip & 0xffffu),
+        .cs = (uint16_t)tf->cs, .ip = (uint16_t)tf->eip, .ss = (uint16_t)tf->user_ss, .sp = (uint16_t)tf->user_esp,
+        .ds = (uint16_t)tf->ds, .es = (uint16_t)tf->es, .group = g ? g->id : 0, .generation = g ? g->generation : 0 };
+    {
+        const char *base = p->name;
+        for (const char *c = p->name; *c; c++) if (*c == '/' || *c == '\\' || *c == ':') base = c + 1;
+        for (unsigned i = 0; i < 8 && base[i] && base[i] != '.'; i++)
+            r.module[i] = base[i] >= 'a' && base[i] <= 'z' ? (char)(base[i] - 32) : base[i];
+    }
+    uint32_t regs[9] = { tf->eax, tf->ebx, tf->ecx, tf->edx, tf->esi, tf->edi, tf->ebp, tf->user_esp, tf->eflags };
+    uint32_t stack[8] = { 0 }, valid = 0;
+    w32_win16_stack_words(p, (uint16_t)tf->user_ss, tf->user_esp, stack, &valid);
+    w32_win16_crash_report(t, &r, sizeof r, (tf->vector & 0xffu) | (tf->err & 0xffffffu) << 8, tf->eip,
+                           r.address, regs, stack, valid);
+    klog("[win32] win16 crash record pid=%u name=%s module=%s group=%u gen=%u", p->pid, name, r.module, r.group, r.generation);
     proc_stop(p, (int)W32_STATUS_ACCESS_VIOLATION, 0);
     task_exit((int)W32_STATUS_ACCESS_VIOLATION);
 }

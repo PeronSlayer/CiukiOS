@@ -9,6 +9,7 @@
  * directory of NE images loaded and released with leak checks. */
 #include "../../../sdk/win16/rt/rt16.h"
 #include <dirent.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -166,7 +167,8 @@ static void test_selectors(bool real)
     EQ(w16_sel_free(m, s), 0);
     CHECK(!present(&w, a));                              /* the alias of freed backing */
     EQ(m->entries[W16_SEL_INDEX(a)].kind, W16_SEL_PLACEHOLDER);
-    CHECK(present(&w, t));                               /* alias of the alias stays until its target goes */
+    CHECK(!present(&w, t));                              /* review 1025 #3: aliases of aliases go too */
+    EQ(m->entries[W16_SEL_INDEX(t)].kind, W16_SEL_PLACEHOLDER);
     EQ(w16_sel_free(m, a), 0); CHECK(!present(&w, t));
     EQ(w16_sel_free(m, t), 0);
     /* PrestoChangoSelector toggles code/data into an existing selector. */
@@ -731,6 +733,96 @@ static void test_stubs(void)
     EQ(w.heap.live, 0); EQ(w.mock.commit_bytes, 0);
 }
 
+/* ---- review 1025 regressions (runtime classes) ---- */
+static void test_review_1025_part(int part)
+{
+    static struct world w;
+    world_init(&w, W16_LDT_CAPACITY, false);
+    struct w16_global_heap *g = &w.heap;
+    uint16_t h, r, a1, a2, a3;
+    uint32_t bytes, far;
+    if (part == 2 || !part) {
+    /* #2: a discarded code block refills as execute/read code, read-only
+     * data as read-only data (the descriptor type survives the discard). */
+    EQ(w16_global_alloc_code(g, W16_GMEM_MOVEABLE | W16_GMEM_DISCARDABLE, 0x100, 1, &h), 0);
+    EQ(type_of(&w, (uint16_t)(h + 1)), 0xb);
+    EQ(w16_global_discard(g, h), 0);
+    EQ(w16_global_realloc(g, h, 0x100, W16_GMEM_MOVEABLE, &r), 0); EQ(r, h);
+    EQ(type_of(&w, (uint16_t)(h + 1)), 0xb);
+    EQ(w16_global_alloc_ex(g, W16_GMEM_MOVEABLE | W16_GMEM_DISCARDABLE, 0x100, 1, W16_GBLOCK_READONLY, &h), 0);
+    EQ(type_of(&w, (uint16_t)(h + 1)), 0x1);
+    EQ(w16_global_discard(g, h), 0);
+    EQ(w16_global_realloc(g, h, 0x100, W16_GMEM_MOVEABLE, &r), 0);
+    EQ(type_of(&w, (uint16_t)(h + 1)), 0x1);
+    }
+    if (part == 3 || !part) {
+    /* #3: block -> alias A -> alias B -> alias C: freeing the block hides all,
+     * discarding hides all, a move carries all. */
+    EQ(w16_global_alloc(g, W16_GMEM_MOVEABLE | W16_GMEM_DISCARDABLE, 0x200, 1, &h), 0);
+    EQ(w16_sel_alias(&w.sel, (uint16_t)(h + 1), false, &a1), 0);
+    EQ(w16_sel_alias(&w.sel, a1, true, &a2), 0);
+    EQ(w16_sel_alias(&w.sel, a2, false, &a3), 0);
+    EQ(w16_global_realloc(g, h, 0x3000, 0, &r), 0);
+    uint32_t moved = w16_global_block_of(g, h)->base;
+    EQ(base_of(&w, a1), moved); EQ(base_of(&w, a2), moved); EQ(base_of(&w, a3), moved); EQ(type_of(&w, a2), 0xb);
+    EQ(w16_global_discard(g, h), 0);
+    CHECK(!present(&w, a1) && !present(&w, a2) && !present(&w, a3));
+    EQ(w16_global_realloc(g, h, 0x200, W16_GMEM_MOVEABLE, &r), 0);
+    CHECK(present(&w, a1) && present(&w, a3)); EQ(type_of(&w, a2), 0xb);
+    EQ(w16_global_free(g, h), 0);
+    CHECK(!present(&w, a1) && !present(&w, a2) && !present(&w, a3));
+    EQ(w16_sel_free(&w.sel, a3), 0); EQ(w16_sel_free(&w.sel, a2), 0); EQ(w16_sel_free(&w.sel, a1), 0);
+    }
+    if (part == 5 || !part) {
+    /* #5: growing an unlocked discardable block under a budget never
+     * discards its own source: it fails and keeps the bytes. */
+    w16_global_free_owner(g, 1);                         /* nothing else to discard */
+    g->budget = g->committed + 0x2000;
+    EQ(w16_global_alloc(g, W16_GMEM_MOVEABLE | W16_GMEM_DISCARDABLE, 0x1000, 2, &h), 0);
+    uint8_t *p = w16_global_pointer(g, h, &bytes); p[0] = 0x5a;
+    EQ(w16_global_realloc(g, h, 0x2000, 0, &r), 8);
+    p = w16_global_pointer(g, h, &bytes); CHECK(p); EQ(p[0], 0x5a); EQ(bytes, 0x1000);
+    EQ(w16_global_flags(g, h) & W16_GMEM_DISCARDED, 0);
+    EQ(w16_global_free(g, h), 0);
+    g->budget = 0;
+    }
+    if (part == 6 || !part) {
+    /* #6: a DOS block whose next LDT entry is taken cannot grow past its
+     * selector run; it keeps its selector and stays usable. */
+    uint32_t dx_ax; uint16_t blocker;
+    EQ(w16_global_dos_alloc(g, 0x10000, 3, &dx_ax), 0);
+    uint16_t dos = (uint16_t)dx_ax;
+    EQ(w16_sel_alloc(&w.sel, 0x10000, 16, false, true, 3, &blocker), 0);
+    EQ(blocker, dos + 8);
+    EQ(w16_global_realloc(g, dos, 0x20000, 0, &r), 8);
+    EQ(w16_global_size(g, dos), 0x10000);
+    EQ(w16_global_lock(g, dos, &far), 0); EQ(far >> 16, dos); CHECK(present(&w, dos));
+    EQ(w16_sel_free(&w.sel, blocker), 0);
+    EQ(w16_global_realloc(g, dos, 0x20000, 0, &r), 0); EQ(r, dos);   /* now in place */
+    EQ(w.sel.entries[W16_SEL_INDEX(dos)].run, 2);
+    EQ(w16_global_dos_free(g, dos), 0);
+    }
+    if (part == 7 || !part) {
+    /* review 1442 #1: data block -> code alias A -> data alias B; growing the
+     * block past 64 KiB drops A (code is one tile) and B must still follow
+     * the block (targets fixed before any alias changes), then go with it. */
+    uint16_t blk, ca, da;
+    EQ(w16_global_alloc(g, W16_GMEM_MOVEABLE, 0x100, 4, &blk), 0);
+    EQ(w16_sel_alias(&w.sel, (uint16_t)(blk + 1), true, &ca), 0);
+    EQ(w16_sel_alias(&w.sel, ca, false, &da), 0);
+    EQ(w16_global_realloc(g, blk, 0x20000, 0, &r), 0);
+    uint16_t head = w16_global_block_of(g, r)->selector;
+    CHECK(!present(&w, ca)); EQ(w.sel.entries[W16_SEL_INDEX(ca)].kind, W16_SEL_PLACEHOLDER);
+    CHECK(present(&w, da)); EQ(base_of(&w, da), w16_global_block_of(g, r)->base); EQ(type_of(&w, da), 3);
+    EQ(w.sel.entries[W16_SEL_INDEX(da)].alias_of, head);           /* flattened to its tile */
+    EQ(w16_global_free(g, r), 0);
+    CHECK(!present(&w, da)); EQ(w.sel.entries[W16_SEL_INDEX(da)].kind, W16_SEL_PLACEHOLDER);
+    EQ(w16_sel_free(&w.sel, da), 0); EQ(w16_sel_free(&w.sel, ca), 0);
+    }
+    w16_global_free_owner(g, 1);
+    EQ(g->live, 0); EQ(w.mock.commit_bytes, 0); EQ(w.sel.used, 16);
+}
+
 /* ---- RUN backends ---- */
 static void test_run(void)
 {
@@ -811,6 +903,8 @@ int main(int argc, char **argv)
 {
     space = calloc(1, W16_MOCK_LINEAR_BYTES);
     CHECK(space);
+    const char *only = getenv("RT16_ONLY");      /* one review regression at a time, for old-code checks */
+    if (only) { test_review_1025_part(atoi(only)); printf("rt16: part %s checks=%u\n", only, checks); return 0; }
     test_mock_ldt();
     test_selectors(false);
     test_selectors(true);
@@ -823,6 +917,7 @@ int main(int argc, char **argv)
     test_local();
     test_stubs();
     test_run();
+    test_review_1025_part(0);
     if (argc > 1) sweep(argv[1]);
     free(space);
     printf("rt16: checks=%u\n", checks);

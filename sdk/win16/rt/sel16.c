@@ -170,18 +170,53 @@ static bool run_pinned(const struct w16_selector_manager *m, uint32_t head)
     for (uint32_t t = 0, n = run_of(m, head); t < n; t++) if (m->pins[head + t]) return true;
     return false;
 }
-/* Every alias of [index, index + count) outside that range becomes a
- * not-present placeholder; its index stays allocated for its owner. */
+/* The entry of [index, index + count) that j's alias chain reaches (an
+ * alias of an alias of a tile, at any depth), or UINT32_MAX. */
+static uint32_t chain_target(const struct w16_selector_manager *m, uint32_t j, uint32_t index, uint32_t count)
+{
+    for (uint32_t steps = 0; steps < m->capacity && m->entries[j].alias_of; steps++) {
+        j = W16_SEL_INDEX(m->entries[j].alias_of);
+        if (j >= m->capacity || m->entries[j].kind == W16_SEL_FREE) return UINT32_MAX;
+        if (j >= index && j < index + count) return j;
+    }
+    return UINT32_MAX;
+}
+/* The alias family of [index, index + count): for every selector outside
+ * the run whose alias chain reaches it, the tile it reaches (offset + 1;
+ * 0 = not a member). Computed completely before any member changes: a
+ * dropped intermediate alias breaks the chains above it (review 1442).
+ * One table per process: the runtime mutates selectors only under the
+ * group token, and nothing below re-enters family(). */
+static uint16_t family_target[W32_LDT_CAPACITY_MAX]; /* run offset + 1, up to 256 */
+static uint32_t family(const struct w16_selector_manager *m, uint32_t index, uint32_t count)
+{
+    uint32_t n = 0;
+    w16_zero(family_target, sizeof family_target);
+    for (uint32_t j = W16_LDT_RESERVED; j < m->capacity; j++) {
+        if (m->entries[j].kind == W16_SEL_FREE || (j >= index && j < index + count)) continue;
+        uint32_t t = chain_target(m, j, index, count);
+        if (t != UINT32_MAX) { family_target[j] = (uint16_t)(t - index + 1u); n++; }
+    }
+    return n;
+}
+static inline bool member(uint32_t j) { return family_target[j] != 0; }
+static inline uint32_t member_target(uint32_t index, uint32_t j) { return index + family_target[j] - 1u; }
+/* Not present, keeping the descriptor's code/data type and rights so a
+ * refill (discarded segment reload, realloc) rebuilds the same kind. */
+static uint32_t hide(struct w16_selector_manager *m, uint32_t j)
+{
+    const struct w16_selector *s = &m->entries[j];
+    return put(m, j, 0, 0, (s->flags & W16_SELF_CODE) != 0, (s->flags & W16_SELF_WRITABLE) != 0, false);
+}
+/* Every alias of [index, index + count), direct or transitive, becomes a
+ * not-present placeholder; its index stays allocated to its owner (§7, P6). */
 static void drop_aliases(struct w16_selector_manager *m, uint32_t index, uint32_t count)
 {
+    if (!family(m, index, count)) return;
     for (uint32_t j = W16_LDT_RESERVED; j < m->capacity; j++) {
-        struct w16_selector *s = &m->entries[j];
-        uint32_t target;
-        if (s->kind == W16_SEL_FREE || !s->alias_of || (j >= index && j < index + count)) continue;
-        target = W16_SEL_INDEX(s->alias_of);
-        if (target < index || target >= index + count) continue;
-        put(m, j, 0, 0, false, true, false);
-        s->kind = W16_SEL_PLACEHOLDER; s->alias_of = 0;
+        if (!member(j)) continue;
+        hide(m, j);
+        m->entries[j].kind = W16_SEL_PLACEHOLDER; m->entries[j].alias_of = 0;
     }
 }
 uint32_t w16_sel_free(struct w16_selector_manager *m, uint16_t sel)
@@ -195,7 +230,7 @@ uint32_t w16_sel_free(struct w16_selector_manager *m, uint16_t sel)
     if (run_pinned(m, i)) {
         /* Not present now (a later RUN entry or resume sees a stale frame),
          * the indices released at the last unpin. */
-        for (uint32_t t = 0; t < n; t++) put(m, i + t, 0, 0, false, true, false);
+        for (uint32_t t = 0; t < n; t++) hide(m, i + t);
         m->entries[i].flags |= W16_SELF_DEFERRED_FREE;
         return 0;
     }
@@ -291,7 +326,7 @@ static uint32_t rewrite(struct w16_selector_manager *m, uint16_t sel, uint32_t b
     if (!valid_index(m, sel, &i) || m->entries[i].kind == W16_SEL_RESERVED_ENTRY) return W16_ERROR_INVALID_HANDLE;
     const struct w16_selector *s = &m->entries[i];
     bool code = (s->flags & W16_SELF_CODE) != 0;
-    uint32_t e = put(m, i, base, bytes, code, (s->flags & W16_SELF_WRITABLE) != 0 || !(s->flags & W16_SELF_PRESENT), true);
+    uint32_t e = put(m, i, base, bytes, code, (s->flags & W16_SELF_WRITABLE) != 0, true);
     if (!e && m->entries[i].kind == W16_SEL_PLACEHOLDER) m->entries[i].kind = code ? W16_SEL_CODE : W16_SEL_DATA;
     return e;
 }
@@ -341,21 +376,26 @@ uint32_t w16_sel_access_rights(struct w16_selector_manager *m, uint16_t sel, uns
     return 0;
 }
 
-/* Aliases follow their target tile after a move or resize. */
+/* Aliases follow their target tile after a move or resize, transitively. */
 static void follow_aliases(struct w16_selector_manager *m, uint32_t index, uint32_t count)
 {
+    if (!family(m, index, count)) return;
     for (uint32_t j = W16_LDT_RESERVED; j < m->capacity; j++) {
+        if (!member(j)) continue;
         struct w16_selector *s = &m->entries[j];
-        uint32_t t;
-        if (s->kind != W16_SEL_ALIAS || !s->alias_of || (j >= index && j < index + count)) continue;
-        t = W16_SEL_INDEX(s->alias_of);
-        if (t < index || t >= index + count) continue;
+        uint32_t t = member_target(index, j);         /* fixed before any member changed */
         const struct w16_selector *target = &m->entries[t];
         bool code = (s->flags & W16_SELF_CODE) != 0;
-        if (!(target->flags & W16_SELF_PRESENT) || (code && target->bytes > W16_TILE) ||
+        if (s->kind != W16_SEL_ALIAS) continue;
+        if (!(target->flags & W16_SELF_PRESENT) || (code && target->bytes > W16_TILE && !(s->flags & W16_SELF_USE32)) ||
             put(m, j, target->base, target->bytes, code, (s->flags & W16_SELF_WRITABLE) != 0, true)) {
-            put(m, j, 0, 0, false, true, false);
+            hide(m, j);
             s->kind = W16_SEL_PLACEHOLDER; s->alias_of = 0;
+        } else {
+            /* Flattened to its tile: an alias of an alias maps the same bytes,
+             * and a later free or move still finds it if an intermediate
+             * alias was dropped here. */
+            s->alias_of = W16_SEL_OF(t);
         }
     }
 }
@@ -369,6 +409,13 @@ static bool next_run_is(const struct w16_selector_manager *m, uint32_t at, uint3
     }
     return false;
 }
+bool w16_sel_fits_in_place(const struct w16_selector_manager *m, uint16_t head_sel, uint32_t bytes)
+{
+    uint32_t i;
+    if (!m || !valid_index(m, head_sel, &i) || bytes > W16_HUGE_MAX) return false;
+    uint32_t old = run_of(m, i), want = tiles_for(bytes);
+    return want <= old || next_run_is(m, i + old, want - old);
+}
 uint32_t w16_sel_rebase(struct w16_selector_manager *m, uint16_t head_sel, uint32_t base, uint32_t bytes,
                         uint16_t *selector)
 {
@@ -377,10 +424,11 @@ uint32_t w16_sel_rebase(struct w16_selector_manager *m, uint16_t head_sel, uint3
     if (!valid_index(m, head_sel, &i) || (m->entries[i].flags & W16_SELF_HUGE_TILE) ||
         m->entries[i].kind == W16_SEL_RESERVED_ENTRY || m->entries[i].kind == W16_SEL_ALIAS) return W16_ERROR_INVALID_HANDLE;
     bool code = (m->entries[i].flags & W16_SELF_CODE) != 0;
-    bool writable = (m->entries[i].flags & W16_SELF_WRITABLE) != 0 || !(m->entries[i].flags & W16_SELF_PRESENT);
+    bool writable = (m->entries[i].flags & W16_SELF_WRITABLE) != 0; /* kept across discard (hide) */
     uint8_t kind = bytes ? (code ? W16_SEL_CODE : W16_SEL_DATA) : W16_SEL_PLACEHOLDER;
     uint16_t owner = m->entries[i].owner;
-    if (code && bytes > W16_TILE) return W16_ERROR_INVALID_PARAMETER;
+    uint8_t width = m->entries[i].flags & W16_SELF_USE32;                       /* f5-19e */
+    if (code && bytes > W16_TILE && !width) return W16_ERROR_INVALID_PARAMETER;
     old = run_of(m, i); want = tiles_for(bytes);
     if (want < old && run_pinned(m, i)) {
         for (uint32_t t = want; t < old; t++) if (m->pins[i + t]) return W16_ERROR_BUSY;
@@ -394,6 +442,7 @@ uint32_t w16_sel_rebase(struct w16_selector_manager *m, uint16_t head_sel, uint3
             if (e) return e;
             if (extra != i + old) { unreserve(m, extra, want - old); return W16_ERROR_INVALID_PARAMETER; }
         }
+        for (uint32_t t = old; t < want; t++) m->entries[i + t].flags |= width;   /* new tiles keep D/B */
         e = fill(m, i, want, base, bytes, code, writable);
         if (e) {
             /* A failed move or resize keeps the old live object (contract §7). */
@@ -412,6 +461,7 @@ uint32_t w16_sel_rebase(struct w16_selector_manager *m, uint16_t head_sel, uint3
     if (run_pinned(m, i)) return W16_ERROR_BUSY;
     e = reserve(m, want, &index);
     if (e) return e;
+    for (uint32_t t = 0; t < want; t++) m->entries[index + t].flags |= width;
     e = fill(m, index, want, base, bytes, code, writable);
     if (e) { unreserve(m, index, want); return e; }
     for (uint32_t t = 0; t < want; t++) { m->entries[index + t].kind = kind; m->entries[index + t].owner = owner; }
@@ -433,17 +483,11 @@ uint32_t w16_sel_invalidate(struct w16_selector_manager *m, uint16_t head_sel)
     uint32_t i, n, e;
     if (!m || !valid_index(m, head_sel, &i) || (m->entries[i].flags & W16_SELF_HUGE_TILE)) return W16_ERROR_INVALID_HANDLE;
     n = run_of(m, i);
-    for (uint32_t t = 0; t < n; t++) {
-        e = put(m, i + t, 0, 0, false, true, false);
-        if (e) return e;
-    }
-    for (uint32_t j = W16_LDT_RESERVED; j < m->capacity; j++) {
-        struct w16_selector *s = &m->entries[j];
-        uint32_t t;
-        if (s->kind != W16_SEL_ALIAS || !s->alias_of) continue;
-        t = W16_SEL_INDEX(s->alias_of);
-        if (t >= i && t < i + n) put(m, j, 0, 0, false, true, false);
-    }
+    family(m, i, n);                             /* before the tiles change */
+    for (uint32_t t = 0; t < n; t++)
+        if ((e = hide(m, i + t))) return e;
+    for (uint32_t j = W16_LDT_RESERVED; j < m->capacity; j++)
+        if (member(j) && m->entries[j].kind == W16_SEL_ALIAS) hide(m, j);
     return 0;
 }
 

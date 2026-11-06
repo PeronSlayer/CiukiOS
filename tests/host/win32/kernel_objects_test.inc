@@ -127,6 +127,21 @@ static void suspend_interleave(void)
     a.action = W32_CTX_RESUME;
     CHECK(!w32_context_call(interleave_thread, &a) && a.result == 1);
 }
+/* f5-19b (review 1025 #8): suspended inside RUN, the thread's context is
+ * the flat frame saved at RUN entry and SetThreadContext is refused (5). */
+static void suspend_run_interleave(void)
+{
+    struct ciuki_w32_context_args a = { .action = W32_CTX_GET, .thread = W32_CURRENT_THREAD,
+        .flags = 0x10017, .context = interleave_thread->teb + 1024 };
+    CHECK(!w32_context_call(interleave_thread, &a) && !a.error);
+    struct ciuki_w32_context c;
+    CHECK(!ua_read(interleave_thread->process->memory, &c, a.context, sizeof(c)));
+    CHECK(c.eip == 0x401234 && c.cs == 0x1b && c.eax == 96);
+    a.action = W32_CTX_SET;
+    CHECK(!w32_context_call(interleave_thread, &a) && a.error == 5);
+    a.action = W32_CTX_RESUME; a.error = 0;
+    CHECK(!w32_context_call(interleave_thread, &a) && a.result == 1);
+}
 static struct proc_thread *relay_peer;
 static uint32_t relay_bytes = 6, relay_buffer;
 static void relay_interleave(void)
@@ -686,6 +701,18 @@ static void test_objects_sections(void)
     w32_user_return(t, &tf);
     CHECK(tf.eax == 77 && !t->w32->suspend);
     on_schedule = 0;
+    {
+        struct trap_frame run16 = tf;
+        t->task->w16_saved = tf; t->task->w16_saved.eip = 0x401234; t->task->w16_saved.eax = 96;
+        run16.cs = 0x8f; run16.eip = 0x10; run16.eax = 5; run16.user_ss = 0x97; run16.user_esp = 0xffe;
+        t->task->w16_run = true;
+        interleave_thread = t; on_schedule = suspend_run_interleave;
+        cx = (struct ciuki_w32_context_args) { .action = W32_CTX_SUSPEND, .thread = W32_CURRENT_THREAD };
+        CHECK(!w32_context_call(t, &cx) && !cx.error);
+        w32_user_return(t, &run16);
+        CHECK(run16.cs == 0x8f && run16.eip == 0x10 && run16.eax == 5 && !t->w32->suspend);
+        t->task->w16_run = false; on_schedule = 0;
+    }
     for (unsigned i = 160; i < 288; i++)
         CHECK(t->task->fpu_area[i] == 0x51);
     /* q3crash 2026-10-25: SuspendThread of a running thread takes effect on

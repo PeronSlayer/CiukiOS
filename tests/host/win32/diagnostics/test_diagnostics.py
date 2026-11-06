@@ -21,9 +21,19 @@ class DiagnosticTests(unittest.TestCase):
             '-include',str(ROOT/'tests/host/desktop/replay_base.h'),
             '-fsanitize=address,undefined','-I'+str(ROOT/'src/kernel/include'),
             str(ROOT/'tests/host/win32/diagnostics/crash_file_test.c'),str(ROOT/'apps/desktop/win32_crash.c'),'-o',str(program)],check=True)
-        with tempfile.TemporaryDirectory(dir=out) as temp, tempfile.TemporaryDirectory(dir=out) as native:
-            result=subprocess.run([program,temp,native],capture_output=True,text=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
+        with tempfile.TemporaryDirectory(dir=out) as temp, tempfile.TemporaryDirectory(dir=out) as native, \
+                tempfile.TemporaryDirectory(dir=out) as win16:
+            result=subprocess.run([program,temp,native,win16],capture_output=True,text=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            # f5-19b: the Win16 crash record reaches the crash file with its selectors and group.
+            self.assertIn('PASS win16 crash text',result.stdout)
+            text=next(Path(win16).iterdir()).read_text()
+            for line in ('Win16 fault','16-bit module: NOTEPAD, segment 1','General protection fault (selector 0782)',
+                         'CS:IP 008F:1234  SS:SP 0097:FFFE  DS 009F  ES 0000','AX 5F03','Last call: USER.107','Group 3, generation 2'):
+                self.assertIn(line,text)
+            # review 1442: the captured SS:SP dwords, unreadable ones as ????????.
+            self.assertEqual(text.split('Stack (SS:SP):')[1].split()[:8],
+                             ['DEADBEEF','????????','0BADF00D']+['????????']*5)
             self.assertIn('PASS native crash text rotation',result.stdout)
             files=sorted(Path(native).iterdir());self.assertEqual(len(files),8)
             texts=[f.read_text() for f in files]
