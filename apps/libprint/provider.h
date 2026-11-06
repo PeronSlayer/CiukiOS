@@ -19,6 +19,8 @@ struct cp_network_job {
     uint32_t token[4]; /* persisted random reservation identity; survives restart */
 };
 /* Return accepted bytes (0 is backpressure), or -1/errno. */
+/* A provider defines cp_network_provider=1 with the calls below. */
+extern const int cp_network_provider;
 int cp_network_write(const struct cp_network_job *, uint32_t offset, const void *, size_t);
 /* Return 0 only after the server has accepted the entire job. */
 int cp_network_finish(const struct cp_network_job *);

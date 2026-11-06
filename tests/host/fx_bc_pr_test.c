@@ -21,6 +21,7 @@ static char network_data[4096];
 static const char *expected_network;
 static const char *reconfigure_port;
 static unsigned reconfigure_printer;
+const int cp_network_provider=1; /* this fixture is the network provider */
 int cp_network_write(const struct cp_network_job *job,uint32_t offset,const void *data,size_t n){
     assert(cp_port_network(job->target) && job->id && job->queue && n<=1024 && offset+n<=sizeof(network_data));
     if(expected_network)assert(!strcmp(job->target,expected_network));
