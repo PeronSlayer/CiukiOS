@@ -315,7 +315,9 @@ struct w16_loader {
     struct w16_module modules[W16_MODULES_MAX];
     struct ne_workspace *work;                  /* metadata memory, one per loader */
     uint32_t depth;
-    uint8_t releasing[W16_MODULES_MAX];         /* appended: a module dropping its own deps */
+    uint8_t releasing[W16_MODULES_MAX];         /* appended: members being collected or rolled back */
+    uint32_t born[W16_MODULES_MAX];             /* appended: creation sequence of each slot */
+    uint32_t births;                            /* appended: next creation sequence (from 1) */
 };
 uint32_t w16_ldr_init(struct w16_loader *l, struct w16_global_heap *heap, struct w16_stub_table *stubs,
                       const struct w16_builtin *builtins, uint32_t builtin_count, w16_open_fn open, void *cookie);

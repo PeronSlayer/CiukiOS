@@ -219,14 +219,6 @@ static void destroy(struct w16_loader *l, uint32_t slot)
     meta_free(l, m->image);
     w16_zero(m, sizeof *m);
 }
-static void release_deps(struct w16_loader *l, uint32_t slot, uint32_t upto)
-{
-    struct w16_module *m = &l->modules[slot];
-    for (uint32_t i = 0; i < upto; i++) {
-        uint16_t b = m->bindings[i];
-        if (b && !(b & BIND_BUILTIN) && BIND_SLOT(b) != slot) w16_ldr_release(l, BIND_SLOT(b));
-    }
-}
 /* Module lifetimes (review 1514). Every import of an NE module is a
  * counted use, cycle back edges included, so a module's usage is its
  * outside uses (tasks, LoadLibrary, LoadModule) plus its incoming import
@@ -388,6 +380,32 @@ static uint32_t bind_modules(struct w16_loader *l, uint32_t slot, struct w16_loa
     return 0;
 }
 
+/* A failed load (at any depth) undoes its whole transaction before any
+ * module is freed (review 1522): every module created since it started
+ * (itself, the dependencies it loaded, their cycles) leaves the live set
+ * first, then their imports of modules older than the transaction are
+ * released through the ordinary path (an ancestor still loading keeps its
+ * own pending use; an older module may be collected), then all of them are
+ * destroyed. No module older than the transaction can import one created
+ * in it, so nothing outside keeps a reference into a freed module. */
+static void rollback(struct w16_loader *l, uint32_t since)
+{
+    bool in_t[W16_MODULES_MAX];
+    for (uint32_t k = 0; k < W16_MODULES_MAX; k++) {
+        in_t[k] = l->modules[k].state != W16_MOD_FREE && l->born[k] >= since;
+        if (in_t[k]) l->releasing[k] = 1;
+    }
+    for (uint32_t k = 0; k < W16_MODULES_MAX; k++) {
+        const struct w16_module *m = &l->modules[k];
+        if (!in_t[k] || !m->bindings) continue;
+        for (uint32_t i = 0; i < m->image->module_count; i++) {
+            uint32_t t = edge_target(m, i);
+            if (t != UINT32_MAX && !in_t[t]) w16_ldr_release(l, t);
+        }
+    }
+    for (uint32_t k = 0; k < W16_MODULES_MAX; k++)
+        if (in_t[k]) { destroy(l, k); l->releasing[k] = 0; l->born[k] = 0; }
+}
 uint32_t w16_ldr_load(struct w16_loader *l, const uint8_t *bytes, uint32_t size, const char *path,
                       uint32_t flags, uint32_t *slot_out, struct w16_load_error *error)
 {
@@ -418,9 +436,11 @@ uint32_t w16_ldr_load(struct w16_loader *l, const uint8_t *bytes, uint32_t size,
         return 0;
     }
     for (slot = 0; slot < W16_MODULES_MAX && l->modules[slot].state != W16_MOD_FREE; slot++) {}
+    uint32_t since = ++l->births;                /* this transaction's first creation */
     if (slot == W16_MODULES_MAX) { meta_free(l, image); set_error(error, W16_ERROR_NOT_ENOUGH_MEMORY, NE_LIMIT); return W16_ERROR_NOT_ENOUGH_MEMORY; }
     m = &l->modules[slot];
     w16_zero(m, sizeof *m);
+    l->born[slot] = since;
     m->state = W16_MOD_LOADING; m->usage = 1; m->image = image; m->bytes = bytes; m->size = size;
     m->data_model = (uint8_t)(image->flags & NE_MODULE_DATA_MASK);
     m->library = (image->flags & NE_MODULE_LIBRARY) != 0;
@@ -474,8 +494,7 @@ uint32_t w16_ldr_load(struct w16_loader *l, const uint8_t *bytes, uint32_t size,
     return 0;
 fail:
     set_error(error, e, NE_OK);
-    if (m->bindings) release_deps(l, slot, bound);
-    destroy(l, slot);
+    rollback(l, since);
     return e;
 }
 

@@ -679,6 +679,48 @@ class LoaderTests(unittest.TestCase):
                     finally:
                         host.close()
 
+    def test_review_1522_failed_load_rolls_back_its_cycles(self):
+        """A -> B, B -> A and C, C -> B; the load of A fails (a missing
+        builtin ordinal at relocation, a missing DLL after B, or B itself
+        failing). Every module the failed load created goes, nothing points
+        into a freed module, and the host returns to its baseline."""
+        lib = {'header': {'flags': 0x8001, 'autodata': 2, 'heap': 0, 'stack': 0, 'cs': 0, 'ip': 0, 'ss': 0, 'sp': 0},
+               'entries': [{'kind': 'fixed', 'segment': 1, 'offset': 4, 'flags': 1}],
+               'segments': [{'flags': 0x0050, 'hex': code(32), 'allocation': 32},
+                            {'flags': 0x0041, 'hex': '00' * 16, 'allocation': 16}]}
+        def module(name, imports, ordinals=None):
+            ordinals = ordinals or [1] * len(imports)
+            relocs = [{'type': 3, 'flags': 1, 'source': 8 + 4 * k, 'target1': k + 1, 'target2': o}
+                      for k, o in enumerate(ordinals)]
+            return fixtures.synthetic(spec(dict(lib, modules=imports, resident=[[name, 0], ['E1', 1]],
+                                                segments=[dict(lib['segments'][0], relocs=relocs), lib['segments'][1]])))
+        cases = {
+            'relocation': (module('RBA', ['RBB', 'KERNEL'], [1, 999]), module('RBB', ['RBA', 'RBC']), 127),
+            'missing-dll': (module('RBA', ['RBB', 'NOPE']), module('RBB', ['RBA', 'RBC']), 126),
+            'nested-failure': (module('RBA', ['RBB']), module('RBB', ['RBA', 'RBC', 'KERNEL'], [1, 1, 999]), 127),
+        }
+        for name, (a, b, error) in cases.items():
+            with self.subTest(case=name):
+                host = Host(self.lib)
+                try:
+                    base = host.baseline()
+                    host.add('RBB', b)
+                    host.add('RBC', module('RBC', ['RBB']))
+                    r, _, _, _ = host.load(a)
+                    self.assertEqual(r, error)
+                    found = U32()
+                    for n in (b'RBA', b'RBB', b'RBC'):
+                        self.assertNotEqual(host.call('h_find', n, C.byref(found)), 0, n)
+                    self.assertEqual(host.baseline(), base)
+                    # A successful load afterwards reuses the slots cleanly.
+                    host.add('RBD', module('RBD', []))
+                    r, slot, _, _ = host.load(module('RBE', ['RBD']))
+                    self.assertEqual(r, 0)
+                    self.assertEqual(host.call('h_release', slot), 0)
+                    self.assertEqual(host.baseline(), base)
+                finally:
+                    host.close()
+
     def test_review_1025_program_without_stack_segment(self):
         """#7: a program with SS 0 loads (structure as f5-19a) but has no
         task entry registers; never an index of segment -1."""
