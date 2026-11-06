@@ -50,10 +50,9 @@ static int defrag_redo_apply(struct fat_volume *v)
     if(!e)defrag_redo_forget(v);
     return e;
 }
-static int defrag_compact_recover(struct fat_volume *v,bool write)
+static int defrag_compact_entry(struct fat_volume *v,const struct fat_entry *found,bool write)
 {
-    if(v->defrag_redo_count)return write ? defrag_redo_apply(v) : 0;
-    struct fat_entry log;int e=fat_lookup(v,0,DF_LOG,&log);if(e==-FS_ENOENT)return 0;if(e)return e;
+    struct fat_entry log=*found;int e;
     if((log.attr&(FAT_ATTR_DIR|FAT_ATTR_HIDDEN|FAT_ATTR_SYSTEM))!=(FAT_ATTR_HIDDEN|FAT_ATTR_SYSTEM))return -FS_EIO;
     if(log.size<DF_LOG_BYTES) {
         if(!log.size)return 0;
@@ -92,6 +91,43 @@ static int defrag_compact_recover(struct fat_volume *v,bool write)
     v->defrag_redo=redo;v->defrag_redo_count=records;v->defrag_log_sector=hs;
     if(v->prepare_cache)memset(v->prepare_cache->count,0,sizeof(v->prepare_cache->count));
     return write ? defrag_redo_apply(v) : 0;
+}
+static int defrag_compact_recover(struct fat_volume *v,bool write)
+{
+    if(v->defrag_redo_count)return write ? defrag_redo_apply(v) : 0;
+    struct fat_entry log;int e=fat_lookup(v,0,DF_LOG,&log);if(e==-FS_ENOENT)return 0;if(e)return e;
+    return defrag_compact_entry(v,&log,write);
+}
+/* Lazy fixed mounts: the same root-directory search as fat_lookup, resumed
+ * across census turns. A turn reads at most `budget` directory sectors in at
+ * most three contiguous runs inside root clusters (plus their FAT links), in
+ * the census window buffer. 0: searching, 1: done. Loading a found redo log
+ * reads its header and at most four records once, only after an interrupted
+ * compaction. */
+static int census_read(struct fat_volume *,uint64_t,unsigned,void *);
+static int defrag_find_step(struct fat_volume *v,unsigned budget)
+{
+    static const char alias[11]={'C','I','U','K','I','D','F',' ','L','O','G'};
+    uint8_t *b=v->census->runs;
+    for(unsigned used=0,runs=0;used<budget && runs<3;runs++) {
+        if(v->defrag_find_sector>=v->spc) {
+            uint32_t next;int e=get_copy(v,v->active_fat,v->defrag_find_cluster,&next);if(e)return e;
+            if(eoc(v,next)){v->defrag_find=false;return 1;}
+            if(!valid(v,next) || ++v->defrag_find_clusters>v->clusters)return corrupt(v,"directory_chain",next);
+            v->defrag_find_cluster=next;v->defrag_find_sector=0;
+        }
+        unsigned count=v->spc-v->defrag_find_sector;if(count>budget-used)count=budget-used;
+        int e=census_read(v,cluster_sector(v,v->defrag_find_cluster)+v->defrag_find_sector,count,b);if(e)return e;
+        v->defrag_find_sector+=count;used+=count;
+        for(unsigned i=0;i<count*16u;i++) {
+            const uint8_t *raw=b+i*32u;
+            if(!raw[0]){v->defrag_find=false;return 1;}
+            if(raw[0]==0xe5 || raw[11]==15 || (raw[11]&FAT_ATTR_VOLUME) || memcmp(raw,alias,11))continue;
+            struct fat_entry log;memset(&log,0,sizeof(log));decode_entry(v,raw,&log);
+            v->defrag_find=false;e=defrag_compact_entry(v,&log,false);return e ? e : 1;
+        }
+    }
+    return 0;
 }
 static int df_link(struct fat_volume *v,const struct fat_entry *log,uint32_t pred,uint32_t source,uint32_t dest,uint32_t next)
 {

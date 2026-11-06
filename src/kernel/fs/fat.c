@@ -117,6 +117,7 @@ static struct fat_transaction *transaction_alloc(bool mutation) {
 }
 static int transaction_publish(struct fat_volume *, bool durable);
 static void defrag_redo_forget(struct fat_volume *);
+static int defrag_compact_recover(struct fat_volume *,bool);
 static bool transaction_suspend(struct fat_transaction *);
 static void transaction_resume(struct fat_transaction *);
 static int transaction_enter(struct fat_transaction *t) {
@@ -2677,7 +2678,9 @@ int fat_scan(struct fat_volume *v) {
     if (!v->prepare_cache) {
         p=alloc_windows(v);if (!p) return -FS_ENOMEM;v->prepare_cache=p;
     }
-    int e=scan_volume(v,false,true);
+    int e=0;
+    if (v->defrag_find) { v->defrag_find=false;e=defrag_compact_recover(v,false); }
+    if (!e) e=scan_volume(v,false,true);
     v->scan_ms=fs_now_ms()-began;
     if (!e) v->scan_deferred=false;
     if (p) { v->prepare_cache=0;fs_contig_free(p,sizeof(*p)); }
@@ -2781,13 +2784,21 @@ static int mount_volume(struct fat_volume *v, struct block_cache *cache, struct 
     if (!dev->write) v->ro_reasons|=FAT_RO_WRITE_PROTECTED;
     if (!blkdev_durable(dev)) v->ro_reasons|=FAT_RO_DURABILITY;
     v->readonly=v->ro_reasons!=0; v->mounted=true;
-    e=defrag_compact_recover(v,false);
-    if(e){v->mounted=false;return e;}
     /* Only the removable header path has no windows. No full FAT read or
      * ownership proof is needed to publish a deliberately read-only drive. */
     v->mount_pending=lazy && !preparing && v->type==32 &&
         ((uint64_t)(v->clusters+2)*4>FAT_MOUNT_CENSUS_BYTES || v->sectors>1048576u);
     v->scan_deferred=(preparing && !private) || v->mount_pending;
+    /* A compaction redo log is replayed before any ownership proof. Header
+     * mounts whose proof is deferred (lazy fixed, removable) read no
+     * directory here: the census finds the log in bounded turns, and
+     * fat_scan looks it up before a deferred full scan (fx-diskmgmt2 mount
+     * budget). Until then readers see the pre-compaction chain, whose source
+     * payload compaction never overwrites. */
+    v->defrag_find=v->scan_deferred;
+    v->defrag_find_cluster=v->root;v->defrag_find_sector=0;v->defrag_find_clusters=0;
+    e=v->defrag_find ? 0 : defrag_compact_recover(v,false);
+    if(e){v->mounted=false;return e;}
     if (v->scan_deferred && v->type!=32) v->free_unknown=true; /* FAT12/16 keep no free-count hint */
     uint32_t scan_begin=fs_now_ms();
     e=v->scan_deferred ? 0 : scan_volume(v,false,false);
@@ -2960,6 +2971,11 @@ int fat_census_step(struct fat_volume *v, unsigned budget) {
     if (!budget) return 0;
     context(v,0);
     if (budget>64) budget=64;
+    if (v->defrag_find) {
+        int e=defrag_find_step(v,budget);
+        if (e<0) { v->mount_pending=v->scan_deferred=false;fat_census_end(v); }
+        return e<0 ? e : 0;
+    }
     if (c->background) {
         int e=background_step(v,budget);
         if (e<0) { v->mount_pending=v->scan_deferred=false;fat_census_end(v); }
@@ -3062,6 +3078,11 @@ int fat_enable_write_removable(struct fat_volume *v) {
         v->ro_reasons|=FAT_RO_DURABILITY; fat_revoke_write(v,"durability",0); return -FS_EROFS;
     }
     if (v->ro_reasons&~(FAT_RO_REQUEST|FAT_RO_DIRTY|FAT_RO_IO_FLAG)) return -FS_EROFS;
+    /* The header mount deferred the compaction redo-log lookup. Resolve it
+     * and replay a committed redo before the first write of this session:
+     * writing on the pre-compaction chain would leave a stale redo log. */
+    if (v->defrag_find) { v->defrag_find=false; if ((e=defrag_compact_recover(v,false))) return e; }
+    if (v->defrag_redo_count && (e=defrag_redo_apply(v))) return e;
     /* Without a trusted free count, count the active FAT now when that is
      * cheap (FAT12/16 and small FAT32: at most FAT_REMOVABLE_CENSUS_BYTES).
      * A large FAT32 whose FSInfo says "unknown" (not written by Windows or

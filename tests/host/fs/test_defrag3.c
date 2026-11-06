@@ -89,22 +89,35 @@ int main(int argc,char **argv)
         unsigned begin=disk.events;bool moved=false;OK(step(&moved));CHECK(moved);verify();
         struct fat_entry f=lookup();if(!directories)CHECK(f.first==100);
         unsigned events=disk.events-begin;abandon();fake_reset(&disk);
-        for(unsigned cut=1;cut<=events;cut++) {
+        for(unsigned cut=1;cut<=events;cut++) for(unsigned path=0;path<3;path++) {
             mount_volume();disk.cut_at=disk.events+cut;(void)step(&moved);abandon();
             /* Production storage attaches read-only first. No journal or
-             * repair write precedes the full ownership proof. */
+             * repair write precedes the full ownership proof. Paths: fixed
+             * mount; removable header mount (redo-log lookup deferred) with
+             * the full upgrade; and with the cheap removable write gate. */
             OK(cache_init(&cache,2*1024*1024));unsigned before=disk.writes;
-            OK(fat_mount(&v,&cache,&disk.dev,0,disk.dev.capacity,false));
+            if(path==0)OK(fat_mount(&v,&cache,&disk.dev,0,disk.dev.capacity,false));
+            else OK(fat_prepare_removable(&v,&cache,&disk.dev,0,disk.dev.capacity));
             CHECK(disk.writes==before && v.readonly);
             struct fat_entry readable=lookup();uint8_t bytes[1536];size_t got;
             OK(fat_read(&v,&readable,0,bytes,sizeof(bytes),&got));
             CHECK(got==sizeof(bytes) && !memcmp(bytes,payload,sizeof(bytes)));
-            OK(fat_enable_write(&v));verify();OK(fat_unmount(&v));
-            struct scan_result scan=independent_scan(disk.fd,0);CHECK(!scan.crosslinks && !scan.corrupt && !scan.lost && !scan.divergent);
+            OK(path==2 ? fat_enable_write_removable(&v) : fat_enable_write(&v));verify();
+            if(path==2) { /* the cheap gate leaves orphan reclamation to a later full check */
+                size_t done;struct fat_entry probe;OK(fat_create(&v,0,"Probe.bin",0,&probe));
+                OK(fat_write(&v,&probe,0,payload,512,&done));CHECK(done==512);OK(fat_remove(&v,&probe,false));verify();
+            }
+            OK(fat_unmount(&v));
+            if(path==2) { /* the next fixed mount's full proof repairs what the cheap gate left */
+                cache_destroy(&cache);OK(cache_init(&cache,2*1024*1024));
+                OK(fat_mount(&v,&cache,&disk.dev,0,disk.dev.capacity,false));OK(fat_enable_write(&v));verify();OK(fat_unmount(&v));
+            }
+            struct scan_result scan=independent_scan(disk.fd,0);
+            CHECK(!scan.crosslinks && !scan.corrupt && !scan.divergent && !scan.lost);
             abandon();fake_reset(&disk);trials++;
         }
     }
     mount_volume();bool moved=false;OK(step(&moved));CHECK(moved);verify();OK(fat_unmount(&v));cache_destroy(&cache);
-    printf("PASS FAT%u %s: %u power-cut boundaries, payload/dot references intact, independent FAT oracle clean\n",type,argv[2],trials);
+    printf("PASS FAT%u %s: %u power-cut recoveries (fixed mount, removable full upgrade, removable cheap gate), payload/dot references intact, independent FAT oracle clean\n",type,argv[2],trials);
     fake_close(&disk);return 0;
 }

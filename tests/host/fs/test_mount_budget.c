@@ -13,7 +13,7 @@ struct media {
     bool command_seen;
     bool dirty, diff, cross, cycle, orphan, bad, fail_read, cross_high, live_diff, short_chain;
     bool excess, eof_diff, eof_reverse, empty_file, tail_diff, far_tail, tail_owner;
-    bool invalid_hints, logs, broken_log, large_directory;
+    bool invalid_hints, logs, broken_log, large_directory, defrag_log;
     unsigned directory_clusters;
     bool directory_lfn;
     struct { uint64_t lba;uint8_t bytes[512]; } changes[64];
@@ -93,6 +93,10 @@ static int read_blocks(struct blkdev *d,uint64_t lba,uint32_t n,void *out) {
             }
             if(sec==m->data+(97+clusters)*m->spc-1) {
                 b[14*32]=0xe5;
+                if(m->defrag_log) {   /* a compaction redo log the mount must not trust: wrong attributes */
+                    uint8_t *log=b+13*32;memset(log,0,32);memcpy(log,"CIUKIDF LOG",11);
+                    log[11]=FAT_ATTR_ARCHIVE;fs_wr16(log+26,5);fs_wr32(log+28,2560);
+                }
                 b+=15*32;memset(b,0,32);memcpy(b,"FIRST   BIN",11);b[11]=FAT_ATTR_ARCHIVE;fs_wr16(b+26,3);fs_wr32(b+28,512);
             }
         }
@@ -389,6 +393,27 @@ static void lazy_fixed(void) {
     }
     puts("PASS lazy fixed FAT32: bounded header/worker windows, valid FSInfo retained, unknown census, dirty recovery, long chains/directories, EOF/log repair, late-pass cross-link refusal, one-sector budgets and I/O failure; foreground reads/unrelated writeback between ALL turns; no writes before proof");
 }
+/* fx-bc-pwst's compaction redo log lives in the root directory. A lazy fixed
+ * mount must not search a 517-sector root at mount time (fx-diskmgmt2 budget):
+ * the census finds it in bounded turns before counting or proving anything,
+ * and an untrustworthy log fails the census closed with no write. */
+static void lazy_defrag_log(void) {
+    struct media m;struct block_cache cache;struct fat_volume v;
+    init(&m,4,8);m.dirty=m.large_directory=m.defrag_log=true;
+    assert(!cache_init(&cache,128*1024));
+    assert(!fat_mount_lazy(&v,&cache,&m.dev,0,m.dev.capacity));
+    assert(v.mount_pending && v.census && v.readonly && m.reads<=7 && !m.writes);
+    int e=0;unsigned turns=0;
+    while (!e && turns<1000) {
+        unsigned before=m.read_sectors;uint64_t latency=m.command_ms;
+        e=fat_census_step(&v,64);turns++;
+        assert(m.read_sectors-before<=128 && m.command_ms-latency<=8u*120u && v.readonly && !m.writes);
+    }
+    assert(e==-FS_EIO && turns>8 && !v.mount_pending && !v.census && v.readonly && !m.writes);
+    assert(fat_enable_write(&v)==-FS_EROFS && !m.writes);
+    fat_unmount(&v);cache_destroy(&cache);assert(!fs_host_contig_live);
+    printf("PASS lazy compaction-log search: 517-sector root searched in %u bounded census turns after a 7-read mount; untrusted log fails closed, no writes\n",turns);
+}
 static void census_transport_and_memory(void) {
     for(unsigned failure=1;failure<=5;failure++) {
         struct media m;struct block_cache cache;struct fat_volume v;
@@ -402,6 +427,9 @@ static void census_transport_and_memory(void) {
     struct media m;struct block_cache cache;struct fat_volume v;
     init(&m,32,1);assert(!cache_init(&cache,128*1024));
     assert(!fat_mount_lazy(&v,&cache,&m.dev,0,m.dev.capacity));
+    /* The first turn searches the root directory for a compaction redo log
+     * (one sector here) before any FAT window is counted. */
+    { unsigned commands=m.reads;assert(!fat_census_step(&v,64) && m.reads-commands<=2 && v.census && !v.defrag_find); }
     m.max_read=0;
     for(unsigned turn=0;turn<16;turn++) {
         unsigned commands=m.reads;uint64_t latency=m.command_ms;
@@ -421,7 +449,7 @@ static void census_transport_and_memory(void) {
     puts("PASS census transport/memory: <=2 contiguous commands per cold mirrored turn, <=240 ms at 111 ms/command + 9 ms/seek; dirty cached FAT data overrides disk; five large-geometry mount/census allocation failures cleanly release all memory");
 }
 int main(void) {
-    census_transport_and_memory();lazy_fixed();
+    census_transport_and_memory();lazy_fixed();lazy_defrag_log();
     removable();
     layout(4,64,false);layout(4,8,true);layout(32,8,true);layout(32,1,true);
     fallback();integrity();tail_recovery();assert(!fs_host_memory_live());return 0;

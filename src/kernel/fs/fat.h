@@ -123,6 +123,10 @@ struct fat_volume {
     uint8_t *defrag_redo;
     uint32_t defrag_redo_sector[4], defrag_log_sector;
     unsigned defrag_redo_count;
+    /* A lazy fixed mount finds CIUKIDF.LOG in bounded census turns instead
+     * of a mount-time root-directory lookup (fx-diskmgmt2 mount budget). */
+    bool defrag_find;
+    uint32_t defrag_find_cluster, defrag_find_sector, defrag_find_clusters;
     const char *diagnostic;
     /* First write-revocation cause, retained through later failed calls. */
     const char *readonly_reason;
