@@ -68,6 +68,26 @@ static void test_dpmichain(void)
         CHECK(!dosvm_read(v, (DPMI_RSTACK_SEG << 4) + DPMI_RSTACK_BYTES - 12, slow_stack, sizeof(slow_stack)));
         CHECK(!memcmp(fast_stack, slow_stack, sizeof(fast_stack)));
         CHECK(!as_map(&v->as, 0xf0000, v->frames[0xf0], PTE_U));
+        /* PUSH AX aliases INT 1Ch's segment after the initial vector
+         * check. Resume the changed guest target rather than emulating
+         * its NOP as though it were the immutable host tick stub. */
+        const uint8_t guest_tick[] = {0x90, 0xcf};
+        CHECK(!dosvm_write(v, 0x501c0, guest_tick, sizeof(guest_tick)));
+        rmcs_set(v, 0x5000, 0, 0x0203, 0, 0xf000, 0x80, 0, 0x7a);
+        unsigned bios_chains = v->dpmi.chain.bios;
+        cur.tf.ecx = 0; int31(v, 0x0302);
+        CHECK(v->info.state == DOSVM_RUNNABLE && !in_pm());
+        CHECK(v->dpmi.depth == 1 && cur.tf.cs == 0x5000 && cur.tf.eip == 0x1c0);
+        CHECK(cur.tf.user_ss == 0 && cur.tf.user_esp == 0x6e && cur.tf.eax == 0x5000);
+        CHECK(v->dpmi.chain.bios == bios_chains);
+        cur.tf.eip++; /* Play the guest's native NOP. */
+        step(v, 13, 0); /* Guest IRET returns to the BIOS's final IRET. */
+        CHECK(!in_pm() && cur.tf.cs == 0xf000 && cur.tf.eip == 0x8a);
+        chain_drain_iret(v);
+        CHECK(v->info.state == DOSVM_RUNNABLE && rmcs32(v, 0x1c) == 0x5000);
+        CHECK(rmcs16(v, 0x20) == 0x0203 && rmcs16(v, 0x2e) == 0x7a && !rmcs16(v, 0x30));
+        const uint16_t host_tick[2] = {0x1c0, 0xf000};
+        CHECK(!dosvm_write(v, 0x1c * 4, host_tick, sizeof(host_tick)));
         /* A guest INT 1Ch hook must execute, and a PM hook must retain its
          * locked-stack callback. Neither may be replaced by the host tick. */
         uint16_t ivt[2] = {0, IRET_SEG};

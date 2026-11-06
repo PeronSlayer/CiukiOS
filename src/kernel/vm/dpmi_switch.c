@@ -330,8 +330,13 @@ static int real_timer_chain(struct dosvm *v, struct v86_frame *f, uint16_t image
     uint16_t ax;
     if (!dpmi_rm_pop(v, f, &ax)) return -EFAULT;
     dpmi_low(&f->tf.eax, ax); f->tf.eip = 0x88;
-    for (unsigned i = 0; i < 4; i++)
+    static const uint16_t ip[] = {0x88, 0x1c0, 0x1c2, 0x8a};
+    for (unsigned i = 0; i < 4; i++) {
+        /* Stack writes can alias the IVT checked above. Leave any changed
+         * target to ordinary execution, keeping the suspended REALCALL. */
+        if (v->frame_pm || f->tf.cs != 0xf000 || f->tf.eip != ip[i]) return 1;
         if ((e = v86_emulate(&v->monitor, f))) return e; /* INT 1Ch, FEh, IRET, IRET */
+    }
     d->chain.bios++;
     e = dpmi_chain_return(v, f);
     return e ? e : 1;

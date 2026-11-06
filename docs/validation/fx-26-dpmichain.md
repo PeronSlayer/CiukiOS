@@ -37,6 +37,25 @@ Cache selector translation metadata, never a borrowed physical pointer, and
 recheck descriptor identity and current page permissions at each use. Keep
 the call structure's reserved dword and CS:IP/SS:SP fields unchanged.
 
+### Review fix: stack writes can change the chain target
+
+The review's `0302h` call uses RM AX=`5000h`, SS:SP=`0000:007Ah`
+and the default INT 1Ch vector. After the IRET frame is pushed, BIOS
+`PUSH AX` writes `5000h` to the vector's segment at `0072h`. The initial
+vector check therefore cannot authorize later emulation of the target.
+[DPMI 0.9 section 11.3](https://www.phatcode.net/res/262/files/dpmi09.html)
+requires honoring the supplied stack and the procedure's IRET result.
+The [Microsoft nested execution services, chapter 22](https://www.pcjs.org/documents/books/mspl13/win/w3ddkvxd/)
+likewise preserve a VM continuation through V86 execution. The local
+Windows 98 Resource Kit chapter 28 was rechecked; it gives no exception
+allowing guest code to be replaced by a fixed host continuation.
+
+Decision: check the expected CS:IP before each instruction in the fixed
+loop. If execution leaves the immutable BIOS sequence, retain the partially
+executed call and resume ordinary guest execution at its actual target.
+Do not roll back stack writes or report a completed BIOS chain. Cover the
+review's `NOP; IRET` target at `5000:01C0` in PM16/PM32, VME on/off.
+
 ## Cost evidence and validation
 
 The benchmark `tests/host/dosvm_exit_bench.c` exercises complete 0302h calls
@@ -106,7 +125,7 @@ ordinary completion paths. Public ABI and SDK headers are unchanged.
   default VME policy and its per-program opt-out. No hardware speedup or
   Windows 98 latency equivalence is established by the host benchmark.
 
-## Final host evidence
+## Original implementation host evidence
 
 `nice -n 19 bash scripts/test/host_kernel_tests.sh --dosvm`: all
 183,351,204 main-suite assertions pass (maximum record 237 bytes). The runner
@@ -140,3 +159,32 @@ points in a 5 s window. The much larger whole-BIOS-chain gain depends on
 target eligibility; the old log does not establish its fraction. Native VME
 IRETs already avoid the IRET exit. The next trial must measure coverage and
 CPU time; host ring transitions and TLB invalidation latency are not measured.
+
+## Review-fix host evidence
+
+The regression for AX=`5000h`, SS:SP=`0000:007Ah` and the changed
+`5000:01C0` target fails at line 79 against pre-fix HEAD
+`102009b09d1d31fcad6665e0cfad31c7663c8222`. It passes with the guarded loop
+in PM16/PM32, VME on/off. The guest NOP executes normally, its IRET returns
+to the BIOS IRET, and 0302h completes with the expected registers, flags and
+caller stack fields. A partially retired chain does not count as a completed
+BIOS body.
+
+The official `nice -n 19 bash scripts/test/host_kernel_tests.sh --dosvm`
+main harness passes 183,351,292 assertions. The runner exits 1 (24 groups /
+11 failures) because LeakSanitizer cannot finish under the sandbox's ptrace
+restriction. No ASan/UBSan memory or undefined-behavior error is reported;
+leak detection stays enabled. The focused sanitized regression also prints
+PASS before that shutdown failure. The full plain harness exits 0 with
+183,351,291 assertions. All six production units compile with canonical
+i686 CFLAGS and `git diff --check` passes.
+
+Three sequential focused benchmark runs per source, 20,000 calls per case,
+show identical instruction counts across repetitions. The checks add exactly
+24 host instructions to each eligible BIOS chain: low RMCS 16,795 → 16,819;
+pool RMCS 17,418 → 17,442. The one-exit BIOS path remains. Guest IRET and
+isolated 1046h instruction counts and exits are unchanged, so the isolated
+img25 window model above still applies. Whole-chain models must include the
+extra checks and still require measured target coverage. Exact commands,
+results and lead-only remaining work are in
+`build/codex/fx-26-dpmichain-report.md`.
