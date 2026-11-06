@@ -238,6 +238,7 @@ seek gaps, barrier, publish a detached allocation chain to every FAT copy,
 barrier, extend the previous EOF link, barrier, publish directory size and
 timestamps once, barrier, then update FSInfo hints. Select new clusters under
 the volume lock without publishing allocation before their data is durable.
+The fx-acc26 round 3 amendment below batches these ordinary-write boundaries.
 Only explicit truncation retains the existing full-file COW ownership switch;
 ordinary overwrites and appends MUST NOT copy the existing prefix. Overwrite
 contents may be partially updated after a cut; published length remains old or
@@ -961,9 +962,10 @@ blocks, held/dirty blocks and memory-manager cooperation. None establishes
 a complete asynchronous power-loss publication protocol for Windows 98.
 The P29/P30 closure in `win98-class-resource-management.md` confirms commit
 semantics and an optional removable write-behind setting, without a universal
-installed default. Decision: preserve synchronous FAT barriers and the owner's
-conservative removable write-through policy. No asynchronous default switch,
-on-disk format change or journal is justified by these sources.
+installed default. The initial decision retained synchronous barriers. The
+fx-acc26 round 3 lead decision now authorizes write-behind for ordinary physical
+files, with the batched C2 ordering in `win98-class-resource-management.md`,
+section C2. No on-disk format change or journal is introduced.
 
 Groups carry increasing numbers within a mounted volume and device generation.
 Ordinary growth initializes data, constructs a detached chain, publishes its
@@ -978,15 +980,16 @@ admission and captures the accepted version. It drains a finite set of dirty
 versions and issued writes, then requires a qualified flush or verified disabled
 hardware cache. New writes wait without namespace/cache locks and cannot extend
 this capture. Reads and other devices continue. This conservative admission
-protocol deliberately retains the synchronous throughput limitation.
+protocol also protects each finite asynchronous C2 batch.
 
 `cache_write` acknowledges buffered bytes; `cache_barrier_record` acknowledges
 stable bytes and returns accepted/durable versions, group, media generation,
 cache epoch, counts and incomplete/error state. A background write is not a
 successful durable barrier record. `fat_commit` (and native fsync), explicit
 sync, durable removal and shutdown use these barriers. Errors remain sticky
-per device. Current ordinary FAT writes already include the durable publication
-barriers, including on removable media. Surprise removal records incomplete
+per device. Ordinary FAT writes now complete buffered; C2 DATA and FAT barriers
+apply per batch, followed by directory publication and explicit completion sync.
+This shared FAT path also applies to removable media. Surprise removal records incomplete
 durability, cancels physical queued work and expires aliases; it cannot flush
 absent media or retire DMA pins. f1-83/f0-43 retain issued transport/pin ownership
 until stop/completion proof. Replacement media require a new cache epoch.

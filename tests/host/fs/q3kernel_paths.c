@@ -179,7 +179,7 @@ static void bounds(void) {
     static const enum kind clean[] = {K_MKDIR, K_PROBE, K_SEEK, K_READ, K_READ_SMALL, K_CLOSE};
     for (unsigned i = 0; i < sizeof(clean) / sizeof(clean[0]); i++) CHECK(!costs[clean[i]].max_barriers);
     CHECK(costs[K_FLUSH].max_barriers <= 1);                                   /* the commit request, nothing dirty */
-    CHECK(costs[K_WRITE].max_barriers <= 5 && costs[K_WRITE].barriers >= costs[K_WRITE].calls);
+    CHECK(costs[K_WRITE].max_barriers <= 5); /* ordinary writes may complete buffered */
     CHECK(costs[K_TIMES].max_barriers >= 1 && costs[K_ATTR].max_barriers >= 1 && costs[K_OPEN].max_barriers >= 1);
     /* A 2.6 KB read touches at most 7 sectors (two lookups each) and one FAT sector pair. */
     CHECK(costs[K_READ].max_lookups <= 2 * 7 + 2);

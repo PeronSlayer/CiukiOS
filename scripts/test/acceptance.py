@@ -1398,10 +1398,10 @@ class Session:
 
     def _timeout(self, step, now, qmp):
         ctx = self.ctx
-        if self.case.get('browser_download') and step['name'] in ('download-complete', 'save'):
+        if self.case.get('browser_download') and step['name'] in ('download-complete', 'failure-cleanup', 'save'):
             import browser_download
             budget = ctx.setdefault('download_progress', browser_download.ProgressBudget(ctx['fail_from']))
-            phase = 'receive' if step['name'] == 'download-complete' else 'save'
+            phase = 'save' if step['name'] == 'save' else 'receive'
             ctx['deadline'] = budget.observe(self.parser.lines, now, ctx['deadline'],
                                              step.get('timeout', DEFAULT_TIMEOUT), phase)
         if now < ctx['deadline']:

@@ -436,6 +436,10 @@ static int writable(struct fat_volume *v) {
     e=finish_mirrors(v); return e ? e : finish_delete(v);
 }
 static int barrier(struct fat_volume *v);
+static enum cache_ordered_stage write_stage(const struct fat_volume *v) {
+    return v->publication_stage==FAT_P_DATA ? CACHE_DATA :
+        v->publication_stage==FAT_P_CHAIN || v->publication_stage==FAT_P_LINK ? CACHE_CHAIN : CACHE_DIRECTORY;
+}
 static int publication_stage(struct fat_volume *v, enum fat_publication_stage stage) {
     if (v->publication_pending && v->publication_stage!=stage) {
         int e=barrier(v); if (e) return e;
@@ -519,6 +523,7 @@ static int writesec(struct fat_volume *v, uint64_t s, const void *b) {
     v->write_credit=v->credit;
     e=v->preparing ? blkdev_request(v->dev,BLK_WRITE,v->start+s,1,(void *)b,BLK_BACKGROUND,v->publication_frontier) :
         v->dev->logical ? logical_device(v,BLK_WRITE,v->start+s,1,(void *)b) :
+        v->write_behind ? cache_write_ordered(v->cache,v->dev,v->start+s,b,write_stage(v)) :
         cache_write(v->cache,v->dev,v->start+s,b);
     if (v->dev->logical || v->preparing) blkdev_fat_changed(v->dev); /* even a failed write may have landed */
     v->write_credit=0;
@@ -529,7 +534,8 @@ static int writesec(struct fat_volume *v, uint64_t s, const void *b) {
 static int barrier(struct fat_volume *v) {
     int pending=finish_mirrors(v);
     if (pending) { v->completion.error=pending; v->completion.incomplete=true; return pending; }
-    if (v->transaction) return transaction_publish(v,true);
+    if (v->transaction) return transaction_publish(v,!v->write_behind);
+    if (v->write_behind) { v->publication_pending=false; return 0; }
     int e=fs_request_check();
     if (e) { v->completion.error=e; v->completion.incomplete=true; }
     else if (!v->preparing && !v->dev->logical) e=cache_barrier_record(v->cache,v->dev,&v->completion);
@@ -1898,7 +1904,17 @@ static int write_span_phases(struct fat_volume *v, struct fat_entry *file, struc
 static int write_span(struct fat_volume *v, struct fat_entry *file, struct fat_cursor *cursor,
                       uint64_t pos, const void *data, size_t size, uint32_t end, size_t *done, bool initialize) {
     struct cost_probe *cost=fs_cost(); uint8_t phase=cost_switch(cost,COST_META);
+    bool saved=v->write_behind;
+    v->write_behind=initialize && !v->dev->logical && !v->preparing;
     int e=write_span_phases(v,file,cursor,pos,data,size,end,done,initialize,cost);
+    if (v->write_behind) {
+        if (!e && v->transaction) e=transaction_publish(v,false);
+        bool suspended=v->transaction && transaction_suspend(v->transaction);
+        if (!e) e=cache_ordered_tick(v->cache,v->dev);
+        if (suspended) transaction_resume(v->transaction);
+        if (!e) e=cache_completion(v->cache,v->dev,&v->completion);
+    }
+    v->write_behind=saved;
     cost_switch(cost,phase); return e;
 }
 int fat_truncate(struct fat_volume *v, struct fat_entry *file, uint64_t size) {
@@ -2348,9 +2364,17 @@ static int scan_pair(struct fat_volume *v, uint32_t c, uint32_t *a, uint32_t *b)
 static bool eof_detach(struct fat_volume *v, uint32_t c, uint32_t a, uint32_t b) {
     return !split12(v,c) && ((eoc(v,a) && (eoc(v,b)||valid(v,b))) || (eoc(v,b) && valid(v,a)));
 }
-static int scan_chain(struct fat_volume *v, struct fat_scan_state *s, uint32_t first, uint32_t size, bool dir) {
+static int scan_chain(struct fat_volume *v, struct fat_scan_state *s, uint32_t first, uint32_t size, bool dir, bool reserved_log) {
     if (!first) return size || dir ? corrupt(v,"missing_chain",first) : 0;
     uint32_t cb=(uint32_t)v->spc*512, needed=size/cb+(size%cb!=0);
+    /* Ordinary write-behind can leave an incomplete allocation beyond the
+     * published EOF. It is not file data or an ownership claim. Prove every
+     * visible prefix first; recovery detaches EOF before bitmap reclamation.
+     * Reserved boot logs still prove their whole text-recovery chain. */
+    if (!dir && !reserved_log && !needed) {
+        if (!valid(v,first)) return corrupt(v,"chain_owner",first);
+        v->ro_reasons|=FAT_RO_DIRTY; return 0;
+    }
     uint32_t c=first, anchor=first, power=1, distance=0;
     for (uint32_t length=0;length<v->clusters;length++) {
         if (!(length&127)) fs_service();
@@ -2362,7 +2386,7 @@ static int scan_chain(struct fat_volume *v, struct fat_scan_state *s, uint32_t f
             if (n!=other) {
                 /* The file length identifies EOF during this traversal;
                  * no second per-cluster bitmap is needed. Every other
-                 * owned disagreement, including excess-tail links, gates writes. */
+                 * owned disagreement within the proven prefix gates writes. */
                 if (!dir && length+1==needed && eof_detach(v,c,n,other)) v->ro_reasons|=FAT_RO_DIRTY;
                 else { v->ro_reasons|=FAT_RO_COPIES;fat_revoke_write(v,"fat_copies",c); }
             }
@@ -2373,6 +2397,9 @@ static int scan_chain(struct fat_volume *v, struct fat_scan_state *s, uint32_t f
             return 0;
         }
         if (!valid(v,n)) return corrupt(v,"chain_link",n);
+        if (!dir && !reserved_log && length+1==needed && !split12(v,c)) {
+            v->ro_reasons|=FAT_RO_DIRTY; return 0;
+        }
         /* Brent cycle detection also bounds a cycle outside this pass. */
         if (n==anchor) return corrupt(v,"chain_cycle",n);
         if (++distance==power) { anchor=n;distance=0;power*=2; }
@@ -2444,6 +2471,22 @@ static int repair_file_tail(struct fat_volume *v, uint32_t dir, struct fat_entry
             excess=false;
         }
     } else if (!tail) return 0;
+    if (!log) {
+        /* The preceding ownership proof covers all published file prefixes.
+         * Never follow/free an unflushed tail: it may be incomplete in one
+         * FAT copy or reach a cluster owned by another file. Detach only the
+         * proven EOF, then let scan_reclaim free unowned bitmap entries. */
+        if (!file->size) {
+            file->first=0; file->chain_generation=chain_stamp(v);
+            file->write_cursor=(struct fat_write_cursor){0};
+            return update(v,file);
+        }
+        if (eoc(v,a) && a==b) return 0;
+        file->chain_generation=chain_stamp(v); file->write_cursor=(struct fat_write_cursor){0};
+        if ((e=publication_stage(v,FAT_P_LINK)) || (e=set_cluster(v,last,mask(v))) || (e=barrier(v))) return e;
+        if (a!=b) v->repaired_copies++;
+        return 0;
+    }
     uint32_t published=file->size;
     if (log) {
         if ((e=recover_log_size(v,file))) return e;
@@ -2472,7 +2515,7 @@ static int scan_tree(struct fat_volume *v, struct fat_scan_state *s, bool repair
     struct { uint32_t dir, cursor; } stack[SCAN_DEPTH];
     unsigned depth=1; int e;
     stack[0].dir=v->type==32 ? v->root : 0;stack[0].cursor=0;
-    if (!repair && v->type==32 && (e=scan_chain(v,s,v->root,0,true))) return e;
+    if (!repair && v->type==32 && (e=scan_chain(v,s,v->root,0,true,false))) return e;
     while (depth) {
         fs_service();
         struct fat_entry file;
@@ -2483,7 +2526,7 @@ static int scan_tree(struct fat_volume *v, struct fat_scan_state *s, bool repair
         if (path_equal(file.alias,".") || path_equal(file.alias,"..")) continue;
         context(v,file.name);
         if (file.attr&0xc0) return corrupt(v,"directory_attributes",file.first);
-        if (!repair && (e=scan_chain(v,s,file.first,file.size,(file.attr&FAT_ATTR_DIR)!=0))) return e;
+        if (!repair && (e=scan_chain(v,s,file.first,file.size,(file.attr&FAT_ATTR_DIR)!=0,boot_log(v,dir,&file)))) return e;
         if (file.attr&FAT_ATTR_DIR) {
             if (depth==SCAN_DEPTH) return corrupt(v,"directory_depth_limit",file.first);
             stack[depth].dir=file.first;stack[depth++].cursor=0;
@@ -3220,6 +3263,7 @@ retry:
     if (e) return e;
     if (merging) transaction_merge(v);
     reservation.group_hint=t->open_group;
+    reservation.ordered_stage=v->write_behind ? write_stage(v) : 0;
     for (;;) {
         e=transaction_enter(t);
         if (e==-FS_EBUSY) {
@@ -3528,21 +3572,32 @@ static int transaction_run(struct fat_volume *source, const struct fat_transacti
         break;
     default: e=-FS_EINVAL; break;
     }
-    if (!e) e=transaction_publish(v,!t->buffered);
+    if (!e) e=transaction_publish(v,!t->buffered && a->op!=FAT_TX_WRITE && a->op!=FAT_TX_EXTEND);
     /* Retirement cannot be cancelled: keep the list/node pins until a
      * namespace turn is available, but retain no cache pins while waiting. */
     phase=cost_switch(cost,COST_GUARD);
     guard->retire(guard->ctx);
     cost_switch(cost,phase);
     {
+        /* Buffered growth already published its owning entry under the
+         * guard. An unrelated legacy publisher may finish while the lazy
+         * checkpoint waits. It cannot invalidate these accepted bytes.
+         * Preserve any later same-slot rename/attribute update; a removed
+         * or replaced target still fails the identity/chain comparison. */
+        bool accepted_write=!e && (a->op==FAT_TX_WRITE || a->op==FAT_TX_EXTEND) &&
+            t->target_initialized && t->target && !t->count &&
+            t->target->parent==t->entry.parent && t->target->index==t->entry.index &&
+            t->target->first==t->entry.first && t->target->size==t->entry.size &&
+            t->target->chain_generation==t->entry.chain_generation;
         bool current=source->dev->media_generation==t->generation &&
-            (source->mutation_sequence==t->sequence || data_only || (lookup && source->dev->media_generation==t->generation &&
+            (source->mutation_sequence==t->sequence || accepted_write || data_only || (lookup && source->dev->media_generation==t->generation &&
              !source->dev->quarantined && source->mounted && reads_current(t)));
         if (!current && a->op!=FAT_TX_COMMIT && !(v->ro_reasons&FAT_RO_WRITE_ERROR)) e=-FS_EAGAIN;
         if (source->dev->media_generation!=t->generation) e=-FS_EIO;
         if (source->dev->media_generation==t->generation && t->durable_group>source->publication_durable)
             source->publication_durable=t->durable_group;
         if (!e) {
+            if (accepted_write) t->entry=*t->target;
             if (a->entry && a->op!=FAT_TX_COMMIT && a->op!=FAT_TX_REMOVE) *a->entry=t->entry;
             if (a->replacement && t->meta) *a->replacement=t->meta->replacement;
             if (a->cursor && t->meta) *a->cursor=t->meta->cursor;

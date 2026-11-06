@@ -247,4 +247,112 @@ and the shared browser probe is bounded at 120 guest seconds
 (`src/kernel/probes/f2_probes_desktop.c:probe_browser`). Removing the total
 30-second transport limit does not by itself establish that those bounds can
 be met. Throughput qualification and any download-specific test budget change
-remain lead decisions; neither bound is silently increased here.
+were resolved by round 2's progress-based inactivity budgets. Their durations
+are unchanged. Round 3 extends the same receive policy to `failure-cleanup`.
+
+## Round 3: failure waits and batched FAT durability
+
+The lead's round 3 decision supersedes the round 2 C2 decision request and
+internal-flush measurements above. The normative rule is now in
+[`win98-class-resource-management.md`, C2](../design/win98-class-resource-management.md#c2-ordering-errors-and-removable-media-s05s07s08),
+with its VFS counterpart in `vfs-storage-contract.md`.
+
+Research checked the owner's Windows 98 Resource Kit `wrkc10_6.htm` (dynamic
+VCACHE) and `wrkc10_7.htm` (VFAT lazy-write acceptance), and
+[Microsoft FAT 1.03](https://www.pcjs.org/documents/papers/microsoft/MS_FAT_OVERVIEW_103-2000-12-06.pdf).
+The book supports cached acceptance, not a particular crash-ordering algorithm
+or MiB limit. Those bounds are the lead's explicit policy. The current
+[Microsoft File Caching documentation](https://learn.microsoft.com/en-us/windows/win32/fileio/file-caching)
+is supporting documentation for write-behind and explicit flush, not evidence
+of Windows 98's internal implementation. [RFC 9112 sections 8 and 9.5](https://www.rfc-editor.org/rfc/rfc9112.html#section-8)
+support retaining truncation failure while allowing a progressing response to
+outlive the inactivity interval.
+
+Ordinary physical FAT writes, including direct FAT callers and native/Win32
+VFS writes, now tag DATA, FAT-chain/link and directory/FSInfo cache sectors.
+Metadata cannot be evicted or written by the background writer before its
+preceding stage's flush. A finite device batch drains DATA, flushes, drains
+FAT, flushes, then submits the directory. MiB/one-second boundaries share the
+same cache state across files. Explicit completion sync adds the final device
+flush. Idle directory debt is flushed on the following writer turn. Buffered
+acceptance remains distinguishable from durable completion; transient
+interruptions retain retryable debt, while media failures remain sticky.
+
+Timed checkpoints also test transaction retirement: a concurrent unrelated
+metadata publisher cannot turn an already accepted write into `EAGAIN`.
+Retirement validates the target's slot, first cluster, size and chain generation
+and retains later same-slot name/attribute changes. Removal/replacement still
+fails validation. Existing reader/turn, teardown, interruption and write-protect
+tests now exercise checkpoints or explicit sync instead of assuming every
+small write reaches the device immediately. CPU cost bounds remain amortized;
+one call may drain the accumulated MiB, with service points inside the drain.
+
+The settings cut replay also exposed a recovery assumption: a partial FAT
+batch can leave divergent/incomplete links beyond an ordinary file's published
+EOF. Recovery now proves the visible ownership prefixes, detaches their excess
+tails without following them, then reclaims only bitmap-proved unowned
+clusters. Directories, reserved boot logs and imported FAT12 split EOF links
+retain their full-chain rules. This follows the file-size/excess-allocation
+distinction in [dosfstools 4.2 `check_file`](https://raw.githubusercontent.com/dosfstools/dosfstools/v4.2/src/check.c);
+CiukiOS adds its existing full-volume proof before any repair write. The new
+cut regression places the old EOF and extension links in different FAT
+sectors, reads the exact visible bytes before repair, then requires clean,
+unshared chains in both independent FAT scans after repair. Restoring the
+original recovery functions while keeping the batched writer makes it fail
+on the excess-tail mirror divergence.
+
+Host device-request measurements, replaying baseline `a0300b710` with its
+matching FAT/cache headers and sources (one application completion sync):
+
+| Payload/path | Requests before → after | Requests/MiB before → after | Flushes before → after | Flushes/MiB before → after |
+| --- | ---: | ---: | ---: | ---: |
+| 1 MiB + 7 B, receive | 227 → 55 | 227.00 → 55.00 | 89 → 9 | 89.00 → 9.00 |
+| 1 MiB + 7 B, Save | 235 → 71 | 235.00 → 71.00 | 89 → 9 | 89.00 → 9.00 |
+| 32 MiB, MSS receive | 6929 → 1286 | 216.53 → 40.19 | 2563 → 68 | 80.09 → 2.125 |
+| 32 MiB, MSS Save | 7269 → 2115 | 227.16 → 66.09 | 2563 → 68 | 80.09 → 2.125 |
+| 32 MiB, chunked receive | 6924 → 1316 | 216.38 → 41.12 | 2563 → 68 | 80.09 → 2.125 |
+| 32 MiB, chunked Save | 7278 → 2112 | 227.44 → 66.00 | 2563 → 68 | 80.09 → 2.125 |
+
+Counts include fixed create/publication overhead. The regression bounds
+flushes by two per rounded-up MiB plus five fixed calls (including completion).
+The direct/VFS regression separately requires zero ordinary-write flushes
+before the first MiB, exactly two at that boundary and one completion flush.
+Its two-file timer and idle-debt checks exercise the time bound independently.
+
+### Round 3b: background recovery and interrupted pressure batches
+
+The same Microsoft FAT 1.03 file-size rule and dosfstools `check_file`
+excess-allocation distinction cited above apply to the synchronous and lazy
+ownership scanners. The FAT32 background scanner now stops ordinary-file
+ownership at published EOF and claims no clusters for a zero-byte file.
+Directories and reserved boot logs still prove their complete recovery chains.
+All ownership passes precede detach and bitmap reclamation; another file's
+visible prefix cannot be reclaimed through an excess tail. Prefix mirror
+disagreements, crosslinks, cycles and short chains retain write refusal.
+
+`test_ordered_write` replays every cut in four persistence modes through
+`fat_mount_lazy` using a fresh sparse 80 MiB host fixture, above the production
+lazy-mount threshold. It checks exact visible bytes before recovery and both
+FAT copies independently afterwards. The canonical capacity test now requires
+safe far-tail detach/reclamation, including 4 KiB multipass recovery, zero-byte
+reservations and tails pointing at another visible owner. Its cycle fixture
+publishes enough bytes to put the cycle inside the visible prefix.
+
+The Resource Kit's `wrkc10_7.htm` lazy-write description and Microsoft's
+File Caching documentation cited above support eventual writeback after cache
+acceptance. The implementation must retain timed ordered-batch flush debt even
+when pressure has emptied the dirty list before metadata admission. Device
+eligibility and rescheduling now both include that debt. The regression stops
+after DATA submission, verifies the device's volatile cache is still pending,
+then requires the timed flush, stable bytes and eventual durable completion;
+an injected flush failure must remain sticky. No cache limit or batching policy
+changes in this round.
+The baseline fails the new flush bound (89 versus at most 9 on the first
+payload); fixed code passes with exact-byte readback and `fsck.fat -n`.
+These are host device-call counts, not measured T23/QEMU throughput.
+
+The real `beta-download-truncated` recipe now survives 107 seconds of receive
+progress before matching `transport-error`; repeated counts still time out.
+Substituting the baseline timeout method fails that regression at 90 seconds.
+Full commands, sanitizer policies, crash matrices and lead qualification items
+are in `build/codex/fx-acc26-report.md`.

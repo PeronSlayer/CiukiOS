@@ -5,6 +5,9 @@
 #define CACHE_DEFAULT_BYTES (8u*1024u*1024u)
 #define CACHE_DEVICES 32u
 #define CACHE_DIRTY_AGE_MS 1000u
+#define CACHE_ORDERED_BYTES (1024u*1024u)
+/* Physical FAT write-behind stages. Ordinary cache users keep stage zero. */
+enum cache_ordered_stage { CACHE_DATA=1, CACHE_CHAIN=2, CACHE_DIRECTORY=3 };
 #define CACHE_WRITEBACK_BLOCKS 64u
 #define CACHE_CLEAN_WAIT_MS 20u
 #define CACHE_FLOOR_BYTES (2u*1024u*1024u)
@@ -51,6 +54,7 @@ struct cache_block {
     uint16_t sector_size, capacity;
     bool dirty:1, busy:1, invalid:1, speculative:1;
     uint8_t waiters;
+    uint8_t ordered_stage;
     uint16_t pins; /* exclusive publication reservation; readers may pass */
     uint64_t order; /* group of these bytes, never the device's latest group */
 };
@@ -70,6 +74,10 @@ struct cache_device {
     bool barrier_active, durability_lost, barrier_pending;
     bool requested;
     uint32_t diagnostic_start, diagnostic_count;
+    uint32_t ordered_bytes, ordered_since;
+    uint64_t ordered_group;
+    bool ordered_pending, ordered_tail;
+    uint8_t ordered_drain;
 };
 /* Stack-owned transport reservation; owner waits for joined readers before
  * returning. Covers uncached sectors when a run exceeds the cache capacity. */
@@ -206,6 +214,7 @@ struct cache_reservation {
      * reused only while it is still the device's latest group, so sectors of
      * one group merge in write-back and no later group is overtaken. */
     uint64_t group_hint;
+    uint8_t ordered_stage;
     uint32_t filled; /* slots filled from a fill image: dropped if unpublished */
 };
 struct cache_image { unsigned slot; const void *data; };
@@ -233,6 +242,9 @@ int cache_barrier_record(struct block_cache *, struct blkdev *, struct cache_com
 int cache_completion(struct block_cache *, struct blkdev *, struct cache_completion *);
 int cache_group_begin(struct block_cache *, struct blkdev *, uint64_t *group);
 int cache_barrier(struct block_cache *, struct blkdev *);
+int cache_write_ordered(struct block_cache *, struct blkdev *, uint64_t, const void *, enum cache_ordered_stage);
+/* Check the 1 MiB/1 second lazy boundary; no completion flush. */
+int cache_ordered_tick(struct block_cache *, struct blkdev *);
 /* No transport, no DMA-pin retirement. Cancel queues at the physical owner. */
 void cache_media_lost(struct block_cache *, struct blkdev *);
 int cache_writeback_tick(struct block_cache *, uint32_t now_ms);

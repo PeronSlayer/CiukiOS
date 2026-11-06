@@ -100,6 +100,7 @@ struct fat_volume {
     bool mounted, readonly, writable_session, dirty_recovered;
     bool strict_names; /* managed policy: malformed LFN must not alias-fallback */
     bool preparing; /* unpublished mount: complete direct I/O, no cache mutex */
+    bool write_behind; /* ordinary physical file writes, C2 cache stages */
     bool scan_complete, scan_fast, scan_deferred;
     bool mount_pending; /* fixed-volume read gate being proved by the worker */
     /* fx-17: removable media made writable without an ownership scan

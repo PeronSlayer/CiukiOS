@@ -70,6 +70,29 @@ if [[ ${1:-} == --host-memory ]]; then
     run_memory_model_test
     exit 0
 fi
+run_ordered_write_tests() {
+    python3 tests/host/fs/fixtures.py
+    clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
+        -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
+        -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c \
+        src/kernel/fs/cache.c src/kernel/fs/partition.c src/kernel/fs/path.c src/kernel/fs/fat.c \
+        src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c src/kernel/fs/iso9660.c \
+        tests/host/fs/fake.c tests/host/fs/scan.c tests/host/fs/test_ordered_write.c \
+        -o build/host/fs/test_ordered_write
+    build/host/fs/test_ordered_write build/host/fs/fat12.img build/host/fs/fat16.img build/host/fs/fat32.img
+    # A fresh sparse host fixture exceeds the production lazy-mount threshold.
+    # No copied OS image and no test-only change to that threshold.
+    truncate -s 80M build/host/fs/ordered-lazy32.img
+    mkfs.fat --invariant -F 32 -S 512 -s 1 -f 2 -i 00C1A026 build/host/fs/ordered-lazy32.img
+    build/host/fs/test_ordered_write --lazy-cuts build/host/fs/ordered-lazy32.img
+    rm build/host/fs/ordered-lazy32.img
+    rm build/host/fs/test_ordered_write
+    python3 tests/host/fs/fixtures.py
+}
+if [[ ${1:-} == --ordered-write ]]; then
+    run_ordered_write_tests
+    exit 0
+fi
 host_run_group runner-groups python3 -B tests/host/test_runner_groups.py
 host_run_group host-memory run_memory_model_test
 run_startup_image_tests() {
@@ -393,7 +416,7 @@ clang -DFS_HOST -DF182_AFTER -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -W
     -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
     -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c src/kernel/fs/partition.c \
     src/kernel/fs/path.c src/kernel/fs/fat.c src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c src/kernel/fs/iso9660.c \
-    tests/host/fs/test_writeback.c -Wl,--wrap=cache_read_ahead,--wrap=cache_write -o build/host/fs/test_writeback
+    tests/host/fs/test_writeback.c -Wl,--wrap=cache_read_ahead,--wrap=cache_write,--wrap=cache_write_ordered -o build/host/fs/test_writeback
 build/host/fs/test_writeback
 
 }
@@ -409,6 +432,7 @@ python3 tests/host/fs/fixtures.py
 
 }
 host_run_group fixtures group_fixtures
+host_run_group ordered-write run_ordered_write_tests
 group_files_holds() {
 # Native desktop path/fd adapters must meet the same cold-device hold bound;
 # f1-93 adds stat, executable image read, readdir and open at 106 ms.

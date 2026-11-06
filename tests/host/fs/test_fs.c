@@ -50,13 +50,10 @@ static void read_tests(struct fake *f) {
     printf("PASS FAT%u read/names/aliases/UTF-8/cwd/masks zero_writes\n",vol.type);
 }
 static int create(const char *name) { int h=vfs_open(&table,name,VFS_READ|VFS_WRITE|VFS_CREATE|VFS_EXCLUSIVE,VFS_DENY_NONE,0); CHECK(h>=0); return h; }
-/* C2 order data -> FAT (detached chain, link) -> directory -> FSInfo, each
- * transition fenced. f1-89: a long write is several transactions of one
- * budget slice (lead design, f1-87 Amendment 1). Every slice is checked
- * with the same rules and must be complete (directory/FSInfo published,
- * both FAT copies written) and fenced before the next slice's data. */
+/* C2 batch order: DATA -> flush -> FAT -> flush -> directory/advisory
+ * FSInfo. A submitted directory tail can share the next DATA flush. */
 static void ordering(struct fake *f, unsigned begin) {
-    unsigned phase=0,copies=0,slices=1,last=vol.type==32 ? 4u : 3u; bool fence=true;
+    unsigned phase=0,copies=0,slices=1,last=3; bool fence=true;
     uint32_t rootsec=vol.type==32 ? vol.data_sector+(vol.root-2)*vol.spc : vol.root_sector;
     unsigned rootsectors=vol.type==32 ? vol.spc : vol.root_entries/16;
     for (unsigned i=begin;i<f->events;i++) {
@@ -66,22 +63,22 @@ static void ordering(struct fake *f, unsigned begin) {
         if (lba>=vol.reserved && lba<vol.reserved+vol.fats*vol.fat_sectors) {
             nextphase=2; copy=1u<<((lba-vol.reserved)/vol.fat_sectors);
         } else if (lba>=rootsec && lba<rootsec+rootsectors) nextphase=3;
-        else if (vol.type==32 && lba==vol.fsinfo) nextphase=4;
+        else if (vol.type==32 && lba==vol.fsinfo) nextphase=3;
         else nextphase=1;
         if (nextphase<phase) {
-            CHECK(phase==last && copies==3 && fence && nextphase==1);
+            CHECK(phase==last && copies==3 && nextphase==1);
             phase=0; copies=0; slices++;
         }
         copies|=copy;
         CHECK(nextphase>=phase);
-        if (nextphase!=phase) CHECK(fence);
+        if (nextphase!=phase && nextphase!=1) CHECK(fence);
         phase=nextphase; fence=false;
     }
     CHECK(phase==last && copies==3);
     if (slices>1) printf("ORDER FAT%u write slices=%u each data->FAT->directory%s fenced\n",vol.type,slices,vol.type==32 ? "->FSInfo" : "");
 }
 static void write_file(struct fake *f, const char *name, unsigned bytes) {
-    int h=create(name); size_t n; unsigned begin=f->events; OK(vfs_write(&table,h,big,bytes,&n)); CHECK(n==bytes); if (bytes) ordering(f,begin); OK(vfs_commit(&table,h));
+    int h=create(name); size_t n; unsigned begin=f->events; OK(vfs_write(&table,h,big,bytes,&n)); CHECK(n==bytes); OK(vfs_commit(&table,h)); if (bytes) ordering(f,begin);
     uint64_t pos; OK(vfs_seek(&table,h,0,VFS_SEEK_SET,&pos)); OK(vfs_read(&table,h,readback,sizeof(readback),&n)); CHECK(n==bytes && !memcmp(big,readback,bytes)); OK(vfs_close(&table,h));
 }
 struct reader { int h,error; size_t bytes; uint64_t sum; };
@@ -357,8 +354,8 @@ static void fault_tests(struct fake *f) {
     struct fat_entry shortfile; OK(vfs_stat(&table,"C:/SHORT.BIN",&shortfile)); f->fail_read=geometry.data_sector+(shortfile.first-2)*geometry.spc;
     size_t n; CHECK(vfs_read(&table,h,readback,10,&n)==-FS_EIO); CHECK(!n); OK(vfs_close(&table,h)); f->fail_read=UINT64_MAX; unmounted(); fake_reset(f);
     mounted(f,true); f->fail_write=geometry.reserved+(bits==12 ? vol.next_free+vol.next_free/2 : vol.next_free*(bits/8))/512;
-    h=create("C:/Will fail.bin"); CHECK(vfs_write(&table,h,big,1024,&n)==-FS_EIO); CHECK(vol.readonly);
-    CHECK(vfs_commit(&table,h)==-FS_EIO); CHECK(fat_unmount(&vol)==-FS_EIO); abandon(); fake_power_loss(f); fake_reset(f);
+    h=create("C:/Will fail.bin"); OK(vfs_write(&table,h,big,1024,&n)); CHECK(n==1024);
+    CHECK(vfs_commit(&table,h)==-FS_EIO && vol.readonly); CHECK(fat_unmount(&vol)==-FS_EIO); abandon(); fake_power_loss(f); fake_reset(f);
     mounted(f,true); f->fail_flush=true; h=vfs_open(&table,"C:/Flush fails",VFS_WRITE|VFS_CREATE,0,0); CHECK(h<0); CHECK(vol.readonly); CHECK(fat_unmount(&vol)==-FS_EIO); abandon(); fake_power_loss(f); fake_reset(f);
     /* ENOSPC must not publish a partially allocated file. */
     mounted(f,true); h=create("C:/Full.bin"); uint64_t too_large=(uint64_t)(vol.free_clusters+1)*vol.spc*512;

@@ -40,16 +40,20 @@ static void small_writes(struct fake *f)
     struct fat_entry file;size_t done;uint32_t root=vol.type==32 ? vol.root : 0;
     OK(fat_create(&vol,root,"settings.cfg",0,&file));
     OK(fat_write(&vol,&file,0,big,8192,&done));CHECK(done==8192);
+    OK(fat_commit(&vol));
     uint32_t first=file.first,free=vol.free_clusters;
     unsigned begin=f->events;
     OK(fat_write(&vol,&file,509,"settings",8,&done));CHECK(done==8);
+    OK(fat_commit(&vol));
     memcpy(big+509,"settings",8);
     CHECK(file.first==first && vol.free_clusters==free && file.size==8192);
     CHECK(data_writes(f,begin,vol.data_sector+(vol.type==32 ? vol.spc : 0),vol.sectors-vol.data_sector)==2);
     /* Registry update within one sector and an aligned DOS overlay sector. */
     begin=f->events;OK(fat_write(&vol,&file,2053,"registry",8,&done));memcpy(big+2053,"registry",8);
+    OK(fat_commit(&vol));
     CHECK(data_writes(f,begin,vol.data_sector+(vol.type==32 ? vol.spc : 0),vol.sectors-vol.data_sector)==1);
     begin=f->events;OK(fat_write(&vol,&file,4096,big+9000,512,&done));memcpy(big+4096,big+9000,512);
+    OK(fat_commit(&vol));
     CHECK(data_writes(f,begin,vol.data_sector+(vol.type==32 ? vol.spc : 0),vol.sectors-vol.data_sector)==1);
     /* Full-volume overwrite requires no replacement allocation. */
     vol.free_clusters=0;OK(fat_write(&vol,&file,1,"X",1,&done));big[1]='X';vol.free_clusters=free;
