@@ -40,5 +40,6 @@ int test_closedir(DIR *);
                             "-fsanitize=address,undefined", "-I", str(folder),
                             "-I", str(ROOT / "src/kernel/include"),
                             str(ROOT / "tests/host/desktop/vfs_listing_test.c"),
-                            str(ROOT / "apps/files/model.c"), "-o", str(binary)], check=True, env=env)
+                            str(ROOT / "apps/files/model.c"), str(ROOT / "apps/files/smb_client.c"),  # fx-bc-nw1 network VFS
+                            "-o", str(binary)], check=True, env=env)
             subprocess.run([str(binary)], check=True, env=env)
