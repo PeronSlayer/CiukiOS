@@ -1784,7 +1784,7 @@ Unused slots return ENOENT. Input: version, size, slot; other fields zero.
 Copied live pager state; does no file I/O. No pagefile contents exposed.
 
 ```c
-#define MEDIA_GET_PAGER 0x4d23u
+#define MEDIA_GET_PAGER 0x4d25u
 #define CIUKI_PAGER_STATUS_VERSION 1u
 #define CIUKI_PAGER_OFF 0u
 #define CIUKI_PAGER_ACTIVE 1u
@@ -3296,6 +3296,15 @@ an orderly REBOOT/OFF is still running.
 #define CIUKI_POWER_FORCE_OFF 10u
 #define CIUKI_POWER_HIBERNATE 11u
 #define CIUKI_POWER_CAN_HIBERNATE 32u
+```
+
+Nonblocking optional-maintenance fence after end-session commits. The
+desktop cancels it only before an irreversible power stage. No I/O here;
+the ordinary storage preflight still waits for readers and flushes.
+
+```c
+#define CIUKI_POWER_END_SESSION 12u
+#define CIUKI_POWER_CANCEL_END_SESSION 13u
 #define CIUKI_POWER_CAN_STANDBY 16u
 #define CIUKI_POWER_POLICY_VERSION 1u
 #define CIUKI_POWER_EVENTS_VERSION 1u
