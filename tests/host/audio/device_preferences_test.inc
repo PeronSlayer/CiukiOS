@@ -22,14 +22,40 @@ static int preference_devctl(int fd,uint32_t op,void *record,uint32_t bytes)
 #define ciuki_devctl preference_devctl
 #include "../../../apps/desktop/mixer_job.h"
 #include "../../../apps/desktop/mixer_worker.h"
+/* desktop.c state consumed by the production input replay. */
+static int settings_writer_started;
+static uint64_t input_settings_retry_ns;
 /* Only these fields are consumed by the production input replay. */
 struct desktop {
     int input,mixer_fd,mixer_observer_fd;
     struct { struct ciuki_settings cfg; } sh;
+    struct { int state; } power;
+    uint64_t now_ns;
     char notice[256];
 };
 #include "../../../apps/desktop/input_settings.inc"
 #undef ciuki_devctl
+/* Synchronous model of the settings worker's auxiliary branch (worker() in
+ * settings_io.c): take the queued snapshot, run run_aux on the copy, then
+ * publish record and error unless a newer snapshot replaced it meanwhile. */
+static int preference_aux_drain(void)
+{
+    unsigned char record[sizeof(settings_writer.aux)];
+    CHECK(!pthread_mutex_lock(&settings_writer.lock));
+    if (!settings_writer.aux_pending) { pthread_mutex_unlock(&settings_writer.lock); return 0; }
+    size_t n=settings_writer.aux_length;
+    memcpy(record,settings_writer.aux,n); settings_writer.aux_pending=0;
+    settings_writer.busy=1; settings_writer.activity=5;
+    pthread_mutex_unlock(&settings_writer.lock);
+    int error=settings_writer.run_aux(record,n);
+    CHECK(!pthread_mutex_lock(&settings_writer.lock));
+    settings_writer.busy=0; settings_writer.activity=0;
+    if (!settings_writer.aux_pending) {
+        memcpy(settings_writer.aux,record,n); settings_writer.aux_length=n;
+        settings_writer.aux_error=error; settings_writer.aux_ready=1;
+    }
+    pthread_mutex_unlock(&settings_writer.lock); return 1;
+}
 static void preference_job_drain(void)
 {
     struct mixer_job job;
@@ -57,6 +83,8 @@ static void test_device_preferences(void)
     CHECK(!pthread_mutex_init(&settings_writer.lock,NULL));
     CHECK(!pthread_cond_init(&settings_writer.changed,NULL));
     settings_writer.live=1; settings_writer.run_job=mixer_job_run;
+    settings_writer.run_aux=input_settings_job_run; settings_writer_started=1;
+    struct ciuki_audio_defaults saved_defaults=audio.defaults;
     for (unsigned guest=0;guest<2;guest++) {
         client->subject->credential=(struct ciuki_credential){.version=1,.size=64,.uid=guest ? 501 : 1001,
             .session_id=1,.flags=CIUKI_CRED_INTERACTIVE,.primary_gid=guest ? 546 : 545,
@@ -104,14 +132,42 @@ static void test_device_preferences(void)
         audio.lines_initialized=false;
         struct desktop session={.input=-1,.mixer_fd=-1,.mixer_observer_fd=observer};
         session.sh.cfg.touchpad_tapping=session.sh.cfg.touchpad_scrolling=1;
+        session.sh.cfg.repeat_delay=1; session.sh.cfg.repeat_speed=31;
+        for (unsigned i=0;i<3;i++) session.sh.cfg.audio_preferred[i]=(int)(7+i+3*guest);
+        /* Each role starts after the previous role's retry deadline. */
+        session.now_ns=1000000000ull+guest*4000000000ull;
         CHECK(mixer_session_restore(session.mixer_fd,session.mixer_observer_fd)==2);
         input_settings_apply(&session);
+        /* The UI thread only queued the complete latest snapshot. */
+        struct input_settings_job queued;
+        CHECK(settings_writer.aux_pending && settings_writer.aux_length==sizeof(queued));
+        memcpy(&queued,settings_writer.aux,sizeof(queued));
+        CHECK(queued.input==-1 && queued.mixer==observer && queued.tap==1 && queued.scroll==1);
+        CHECK(queued.delay==1 && queued.speed==31 && queued.preferred[0]==(int)(7+3*guest));
+        CHECK(preference_aux_drain());
+        /* The worker published the record the controller commands filled in. */
+        struct input_settings_job done;
+        CHECK(settings_writer.aux_ready && !settings_writer.aux_error && settings_writer.aux_length==sizeof(done));
+        memcpy(&done,settings_writer.aux,sizeof(done));
+        CHECK(done.touch_error && done.keyboard_error && !done.audio_error);
+        input_settings_result(&session); CHECK(!settings_writer.aux_ready);
+        /* Endpoint defaults reached the kernel through the observer; the
+         * absent input device is reported and stays eligible for retry. */
+        struct ciuki_audio_defaults defaults={.version=1,.size=sizeof(defaults)};
+        CHECK(!ctl(observer,MIXER_GET_DEFAULTS,&defaults,sizeof(defaults)));
+        CHECK(defaults.playback==7+3*guest && defaults.capture==8+3*guest && defaults.midi==9+3*guest);
+        char expected[64]; snprintf(expected,sizeof(expected),"Input settings: error %d",done.keyboard_error);
+        CHECK(!strcmp(session.notice,expected));
+        CHECK(input_settings_retry_ns==session.now_ns+2000000000ull);
+        /* The same snapshot is not requeued before its retry deadline. */
+        input_settings_apply(&session); CHECK(!settings_writer.aux_pending);
         got=preference_line(observer,CIUKI_MIXER_MIC); CHECK(got.left==40 && got.selected);
         got=preference_line(observer,CIUKI_MIXER_LINE); CHECK(got.left==60 && !got.selected);
         CHECK(!file_close(client,observer));
         /* Start the other role with an empty personal root. */
         char path[650]; snprintf(path,sizeof(path),"%s/Desktop.reg",absolute); CHECK(!unlink(path));
     }
+    audio.defaults=saved_defaults; settings_writer_started=0;
     CHECK(!pthread_cond_destroy(&settings_writer.changed));
     CHECK(!pthread_mutex_destroy(&settings_writer.lock));
     if (old_profile) { CHECK(!setenv("CIUKI_PROFILE_SETTINGS",old_profile,1)); free(old_profile); }
@@ -119,5 +175,5 @@ static void test_device_preferences(void)
     CHECK(!rmdir(profile));
     client->subject->credential=saved_credential; fake_desktop_pid=saved_desktop;
     audio.lines_initialized=false;
-    puts("device preferences: Standard/Guest real observers attenuate PCM to 27%, production queue retains Mic=75/Line=60 and mux, Volume Control 40% survives both startup restore paths PASS");
+    puts("device preferences: Standard/Guest real observers attenuate PCM to 27%, production queue retains Mic=75/Line=60 and mux, Volume Control 40% survives both startup restore paths, input/endpoint policy runs as the settings worker's auxiliary job PASS");
 }
