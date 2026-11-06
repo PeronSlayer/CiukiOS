@@ -208,7 +208,8 @@ int app16_main(int argc, char **argv)
     w16_mock_init(&a->mock, space, alloc, free);
     x86run_init(&a->cpu, &a->mock);
     struct w16_host_ops ops = { .tid = tid, .wait = wait_word, .wake = wake_word, .pause = pause_cpu,
-                                .resolve = resolve, .probe = probe, .fault = fault, .trace = trace, .dos = dos, .queue_count=queue_count };
+                                .resolve = resolve, .probe = probe, .fault = fault, .trace = trace };
+    ops.dos = dos; ops.queue_count = queue_count;
     uint32_t e = w16_host_init(h, &ops, a, &w16_mock_memory_ops, &a->mock, &w16_ldt_mock_ops, &a->mock,
                                &x86run_ops, &a->cpu, 0, 0);
     unsigned task = 0;
@@ -220,10 +221,12 @@ int app16_main(int argc, char **argv)
     printf("app16 %s: status=%u exit=%u faults=%u calls=%u trace=%08x gdi=%u/%08x instructions=%llu\n",
            argv[1], e, e ? 0 : h->state[task].exit_code, a->faults, a->calls, a->trace_hash, a->gdi_calls,
            a->gdi_hash, a->cpu.executed);
-    printf("%s", a->trace);printf("APP16_SCREEN %08x\n",screen_crc);
+    printf("%s", a->trace);
+    printf("APP16_SCREEN %08x\n",screen_crc);
     assert(!e && !a->faults);
     assert(w16_host_destroy(h, 0));
     x86run_done();
-    free(h); free(space); free(a);app16_files_done();
+    free(h); free(space); free(a);
+    app16_files_done();
     return 0;
 }
