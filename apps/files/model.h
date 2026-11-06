@@ -127,6 +127,13 @@ struct fm_job {
     char **targets;
     int record_undo, undoing, undo_saved, undo_unsafe, undo_error, undo_locked;
     unsigned undo_skips, undo_kept, undo_folders;
+    /* fx-bc-fm1: a completed root changed something without an inverse
+     * (replacement, merge, kept source, permanent delete, dependent root):
+     * the earlier Undo levels are discarded when this job publishes. */
+    int undo_lost;
+    /* fx-bc-fm1 round 2: the current root itself was answered "No" at its
+     * replace/merge prompt (depth 1): nothing of it changed, keep history. */
+    int undo_declined;
 };
 int fm_join(char *, const char *, const char *);
 int fm_beneath(const char *, const char *);

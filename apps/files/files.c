@@ -105,6 +105,8 @@ static int launch(struct files_app *a, const char *program, char *const argv[])
     const struct desk_catalog_entry *entry = name ? desk_catalog_find(name) : NULL;
     if (name && (!strcmp(name,"printers") || !strcmp(name,"schedtask")) && argv[0] && !argv[1])
         return launch_window(a->user,name,"");
+    if (name && !strcmp(name,"files") && argv[0] && argv[1] && !strcmp(argv[1],"people:") && !argv[2])
+        return launch_window(a->user,"files","people:");   /* fx-bc-fm1 Tools > Find > People */
     if ((!strcmp(program, "/Programs/ciuknote") || !strcmp(program, "/Programs/control") || (entry && entry->takes_file)) && argv[0] && argv[1] && !argv[2])
         return launch_window(a->user, program + sizeof("/Programs/") - 1, argv[1]);
     char tz[DESK_TZ_ENV_BYTES];

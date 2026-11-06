@@ -647,7 +647,7 @@ static void script_coordinates(void)
     struct du_widget *places = du_get(&ui, 103);
     struct du_rect system = du_list_label(places, 3);
     printf("SCRIPT view_title=%d,%d list_item=%d,%d places_system=%d,%d file_title=%d,%d new_folder=%d,%d\n",
-           view.x + view.w / 2, view.y + view.h / 2, vbox.x + 40, vbox.y + 3 + 2 * DU_MENU_ITEM_H + DU_MENU_ITEM_H / 2,   /* List, after Large and Small Icons (FM-1) */
+           view.x + view.w / 2, view.y + view.h / 2, vbox.x + 40, vbox.y + 3 + 5 * DU_MENU_ITEM_H + DU_MENU_SEP_H + DU_MENU_ITEM_H / 2,   /* List: after Toolbars, Status Bar, Explorer Bar (fx-bc-fm1), Large and Small Icons */
            system.x + system.w / 2, system.y + system.h / 2, file.x + file.w / 2, file.y + file.h / 2,
            fbox.x + 40, fbox.y + 3 + 2 * DU_MENU_ITEM_H + DU_MENU_SEP_H + DU_MENU_ITEM_H / 2);
 }
@@ -1071,7 +1071,8 @@ int main(int argc, char **argv)
     assert(!files_setup(&app, &ui, &fake_vfs, "/"));
     assert(!strcmp(app.model.path, "/") && app.model.count == 4);
     /* The integrated navigation surface must be present in the pinned frames. */
-    assert(app.menus[0].count == 17 && ui.menu_count == 6);
+    assert(app.menus[0].count == 17 && ui.menu_count == 7);   /* fx-bc-fm1: Tools */
+    assert(!strcmp(app.menus[5].label, "&Tools") && !strcmp(app.menus[6].label, "&Help"));
     assert(!strcmp(app.menus[4].label, "F&avorites"));
     assert(!du_get(&ui, 103)->hidden && !du_get(&ui, 105)->hidden);
     dump("root-details");
@@ -1083,7 +1084,8 @@ int main(int argc, char **argv)
     assert(ui.menu == 2);
     dump("menu-view");
     struct du_rect vbox = du_menu_box(&ui, app.view_items, 10, view.x, view.y + view.h);
-    click(vbox.x + 40, vbox.y + 3 + 2 * 17 + 8);   /* List, the third row since FM-1 Small Icons */
+    assert(app.view_items[6].id == 19);   /* fx-bc-fm1: Windows 98 order, the bars first */
+    click(vbox.x + 40, vbox.y + 3 + 5 * DU_MENU_ITEM_H + DU_MENU_SEP_H + DU_MENU_ITEM_H / 2);   /* List */
     assert(ui.menu < 0 && du_get(&ui, 107)->view == DU_LIST);
 
     /* Places > System: checkpoint 1. */
