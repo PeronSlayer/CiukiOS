@@ -988,7 +988,12 @@ static void test_consistency(void)
         { "fat-divergence", 0, CIUKI_FAT_RO_DIRTY },
         { "fat0-divergence", DISK_ECONSISTENCY, CIUKI_FAT_RO_COPIES },
         { "lost-cluster", DISK_ECONSISTENCY, CIUKI_FAT_RO_LOST },
-        { "chain-corruption", DISK_ECONSISTENCY, CIUKI_FAT_RO_CORRUPT },
+        /* The f1-22 cycle runs from the last published cluster back to the
+         * first: an excess tail beyond EOF that aliases visible data. Under
+         * fx-acc26's accepted visible-prefix rule that is repairable DIRTY
+         * (EOF detach, as fsck.fat truncates it); cycles inside the published
+         * length still refuse writes (capacity group, test_mount_budget). */
+        { "chain-corruption", 0, CIUKI_FAT_RO_DIRTY },
         { "torn-sector", DISK_ECONSISTENCY, CIUKI_FAT_RO_CORRUPT },
         { "bad-bpb", DISK_ECONSISTENCY, 0 } };
     for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
