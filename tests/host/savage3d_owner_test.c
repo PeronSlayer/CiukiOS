@@ -38,13 +38,21 @@ static unsigned enumeration_queries;
 static ucontext_t mode_caller, mode_worker;
 static unsigned char mode_stack[128*1024];
 static bool mode_probe_paused, mode_probe_done;
+static enum task_prio probe_priority3;
+static unsigned cancelled_slices3, cost_parts3;
+static bool mode_bridge_active3;
+static bool mode_variant3(void) { return variant3==47 || variant3==52 || (variant3>=54 && variant3<=56); }
+bool owner_mode_interrupted(void);
 void owner_mode_setup(struct savage2d *);
 int owner_mode_prepare(uint32_t);
 void owner_mode_prepared(void);
+int owner_mode_prepare_cancel(uint32_t,void (*)(void));
 void owner_mode_fullscreen(void);
 void owner_mode_resume(void)
 {
     assert(mode_probe_paused && !mode_probe_done && prepared3 && !locked3);
+    /* A continuously runnable normal task wins over an idle worker. */
+    if (variant3==54 && probe_priority3==P_IDLE) return;
     worker_running3=true;
     assert(!swapcontext(&mode_caller,&mode_worker));
     worker_running3=false;
@@ -78,6 +86,7 @@ static bool jumped28;
  * under first-boot disk contention); it is retried after the pin. */
 static unsigned retries29, retry_sleeps29, registers10;
 static bool injected29;
+static bool delayed_begin, marker_begin_phase;
 /* fx-savage3d2: variant 30 is a minimum that runs every command on a
  * readable register file and draws nothing (wrong pixels): a contained
  * failure, refused without charging the 2D engine or keeping the marker. */
@@ -94,7 +103,7 @@ static unsigned sweep_lines3,sweep_states3,sweep_pixels3,sweep_summaries3;
 void task_reap(struct task *t)
 {
     assert(t==&worker_task3 && t!=g_current && t->state==T_ZOMBIE &&
-        reaped3<(variant3==44 ? 2u : 1u));
+        reaped3<((variant3==44 || variant3>=54) ? 2u : 1u));
     reaped3++; t->state=T_DEAD; worker3=0;
 }
 void kwait_init(struct kwait *q) { memset(q,0,sizeof(*q)); }
@@ -103,19 +112,29 @@ bool kwait_wait_until(struct kwait *q,kwait_cond_fn cond,void *arg,uint64_t dead
 void kwait_wake_all(struct kwait *q) { (void)q; assert(frame3); }
 struct task *task_create_kernel(const char *name,void (*fn)(void *),void *arg,enum task_prio prio)
 {
-    assert(!worker3 && !locked3 && !arg && prio==P_NORMAL && !strcmp(name,"savage-3d-probe"));
-    worker3=fn; worker_task3=(struct task){.state=T_READY}; return &worker_task3;
+    assert(!worker3 && !locked3 && !arg && prio==P_IDLE && !strcmp(name,"savage-3d-probe"));
+    probe_priority3=prio;
+    worker3=fn; worker_task3=(struct task){.state=T_READY,.prio=prio}; return &worker_task3;
 }
+void task_set_class(struct task *t,enum task_prio prio)
+{ assert(t==&worker_task3 && (prio==P_NORMAL || prio==P_IDLE)); probe_priority3=t->prio=prio; }
 void task_start(struct task *t) { assert(t==&worker_task3 && (!frame3 || variant3==18)); }
 void task_yield(void)
 {
     assert(worker_running3 && !locked3);
-    if (variant3==47 && prepared3 && size_of(THREE_KEY)==14 && !mode_probe_paused) {
+    bool transfer=false;
+    if (observed3 && observed3->probing && observed3->consumer) {
+        struct render3d_resource *r=observed3->consumer->contexts[0].resources;
+        transfer=(variant3==55 && r[1].resident && !r[2].resident) ||
+            (variant3==56 && observed3->failed_phase==8 && observed3->probe_work.row>0);
+    }
+    if ((variant3==47 || transfer || ((variant3==52 || variant3==54) && observed3 && observed3->probe_work.kind && now3>22000000)) && prepared3 && size_of(THREE_KEY)==14 && !mode_probe_paused) {
         mode_probe_paused=true;
         assert(!swapcontext(&mode_worker,&mode_caller));
     }
     if (variant3==41) { now3+=2000; paced_yields3++; }
-    if ((variant3==15 || variant3==16) && size_of(THREE_KEY)) now3+=variant3==15 ? 600000 : 5000000;
+    if ((variant3==15 || variant3==16) && size_of(THREE_KEY)) now3+=variant3==15 ? 600000 : SAVAGE3D_PROBE_TOTAL_US;
+    if (variant3>=49 && observed3 && observed3->probe_work.kind) now3+=2000;
     if (variant3==28 && !jumped28) { jumped28=true; now3+=SAVAGE3D_PROBE_PHASE_US+1000; } /* boot contention */
     if (variant3>=31 && variant3<=36 && observed3 && observed3->diagnosing && !diagnostic_expired) {
         bool expire=(variant3==31 || variant3==35) && packets3==24;
@@ -152,7 +171,16 @@ static void marker_deadline3(void)
     if (!r) { assert(!worker_running3); return; } /* fixture-side retry setup */
     assert(!locked3 && worker_running3 && r->background && !strcmp(r->operation,"3d-probe-marker"));
     uint32_t left=blk_request_remaining_ms();
-    assert(left>=SAVAGE3D_PROBE_MARKER_US/2000 && left<=SAVAGE3D_PROBE_MARKER_US/1000 && !blk_request_interrupted());
+    assert(left>=SAVAGE3D_PROBE_MARKER_US/2000 &&
+        left<=(marker_begin_phase ? SAVAGE3D_PROBE_BEGIN_US : SAVAGE3D_PROBE_MARKER_US)/1000 &&
+        !blk_request_interrupted());
+    if (variant3==48 && !delayed_begin) {
+        /* img25: the VFS waiter resumes after 3.244347 s. The old 1 s
+         * request is already expired at this point, before any GPU work. */
+        assert(marker_begin_phase && !minimum_started3 && !packets3);
+        now3+=3244347; delayed_begin=true;
+        assert(!blk_request_interrupted() && blk_request_remaining_ms()>500);
+    }
     marker_checks3++;
     if (variant3==29 && !injected29 && size_of(THREE_KEY)==14 && !opened && !table_open) {
         assert(prepared3); /* the first CLEAR, still under the display pin */
@@ -163,6 +191,16 @@ void klog(const char *fmt,...)
 {
     assert(!locked3); logs3++;
     char line[512]; va_list ap; va_start(ap,fmt); vsnprintf(line,sizeof(line),fmt,ap); va_end(ap);
+    if (strstr(line,"phase=marker_begin") && strstr(line,"state=begin")) marker_begin_phase=true;
+    if (strstr(line,"phase=marker_clear") && strstr(line,"state=begin")) marker_begin_phase=false;
+    if (strstr(line," cost=") || strstr(line," cost_io=") || strstr(line," cost_work=") || strstr(line," cost_slices=")) {
+        assert(strlen(line)<=254);
+        if (variant3==53 && strstr(line,"cost" ) && strstr(line,"index=1")) cost_parts3++;
+        if (strstr(line," cost_slices=")) {
+            assert(strstr(line," slices=") && strstr(line," max_slice_us="));
+            if (variant3==53) assert(strstr(line,"max_slice_us=10000:0:10000") || strstr(line,"max_slice_us=0:0:0"));
+        }
+    }
     if (strstr(line,"phase=sweep")) {
         assert(strlen(line)<254 && !prepared3 && claimed3==released3);
         if (strstr(line,"phase=sweep_summary")) {
@@ -265,7 +303,7 @@ void klog(const char *fmt,...)
     if (strstr(line,"phase=prepare index=0 state=end") && strstr(line,"error=0")) prepare_ok3++;
     if (strstr(line,"phase=minimum index=0 state=begin")) minimum_started3++;
     if ((variant3==5 || variant3==11) && strstr(line,"[3d] probe result=")) assert(strstr(line,"marker=unknown"));
-    if (!strstr(line," cost=") && (strstr(line,"d24s8") || strstr(line,"D24S8"))) d24_logs3++;
+    if (!strstr(line," cost=") && !strstr(line," cost_") && (strstr(line,"d24s8") || strstr(line,"D24S8"))) d24_logs3++;
     if (variant3==42 && strstr(line," cost=")) {
         /* Extra diagnostics cannot expire a gate or delay same-generation
          * admission after marker/ownership cleanup has completed. */
@@ -275,8 +313,9 @@ void klog(const char *fmt,...)
         cost_queries3++;
     }
     if (variant3==22 && strstr(line,"[3d] probe result=")) assert(strstr(line,"result=qualified") && strstr(line,"marker=clear"));
-    if ((variant3==22 || variant3==26) && strstr(line,"phase=optional_refused")) {
-        assert(strstr(line,variant3==22 ? "gate=rgb565 reason=budget_phase" : "gate=d24s8 reason=budget_total"));
+    if ((variant3==22 || variant3==26 || variant3==50 || variant3==51) && strstr(line,"phase=optional_refused")) {
+        assert(strstr(line,variant3==22 ? "gate=rgb565 reason=budget_phase" :
+            variant3==50 ? "gate=d24s8 reason=budget_phase" : "gate=d24s8 reason=budget_total"));
         optional_refusals3++;
     }
     if (variant3==26 && strstr(line,"[3d] probe result=")) assert(strstr(line,"result=qualified") && strstr(line,"marker=clear"));
@@ -385,16 +424,23 @@ int fbdev_render3d_cache(uint32_t generation,int (*fn)(void *,bool),void *ctx,bo
     if (take && take_busy3 && worker_running3==false) { take_busy3--; return -EBUSY; }
     return fn(ctx,take);
 }
-int fbdev_render3d_prepare(uint32_t generation)
+bool fbdev_render3d_interrupted(void)
+{ return mode_bridge_active3 && owner_mode_interrupted(); }
+int fbdev_render3d_prepare_cancel(uint32_t generation,void (*cancel)(void))
 {
     assert(!locked3 && !prepared3 && generation==fb3.generation);
-    if (variant3==47) { int e=owner_mode_prepare(generation); if (e) return e; }
+    if (mode_bridge_active3) { int e=owner_mode_prepare_cancel(generation,cancel); if (e) return e; }
     if (variant3==19 && prepares3++<3) return -EBUSY;
     prepared3=true; return 0;
 }
+int fbdev_render3d_prepare(uint32_t generation)
+{ return fbdev_render3d_prepare_cancel(generation,0); }
 void fbdev_render3d_prepared(void) {
     assert(!locked3 && prepared3); prepared3=false;
-    if (variant3==47) owner_mode_prepared();
+    if (mode_bridge_active3) owner_mode_prepared();
+    /* Once the pin drops, a mode switch may stop the restored engine
+     * before the cancelled worker publishes its result. */
+    if (variant3==56 && mode_bridge_active3 && mode_probe_paused) engine3.active=false;
 }
 int fbdev_render3d_enter(uint32_t generation)
 {
@@ -424,7 +470,7 @@ static void write_engine3(void *ctx,uint32_t reg,uint32_t value)
     else regs30[reg/4]=value;
 }
 static void drain_engine3(void *ctx) { (void)ctx; }
-static uint64_t clock_engine3(void *ctx) { (void)ctx; if (variant3==41) now3++; return now3; }
+static uint64_t clock_engine3(void *ctx) { (void)ctx; if (variant3==41) now3++; if ((variant3==55 || variant3==56) && !mode_probe_done) now3+=locked3 ? 1 : 100; return now3; }
 static void fault_engine3(void *ctx) { (void)ctx; engine3.cpu_safe=false; }
 int savage2d_render3d_batch(struct savage2d *s,const uint32_t *words,unsigned n)
 { (void)s; (void)words; (void)n; assert(0); return -EIO; }
@@ -433,7 +479,7 @@ int savage2d_render3d_batch(struct savage2d *s,const uint32_t *words,unsigned n)
 int savage2d_render3d_packet(struct savage2d *s,const uint32_t *words,unsigned n)
 {
     assert(s==&engine3 && words && n && locked3 && size_of(THREE_KEY)==14 && !opened && !table_open); packets3++;
-    if (variant3>=30 && variant3<=36) {
+    if ((variant3>=30 && variant3<=36) || variant3==56) {
         if (variant3==34 && observed3 && observed3->diagnosing) {
             engine3.cpu_safe=false; diagnostic_expired=true;
             now3+=SAVAGE3D_PROBE_PHASE_US;
@@ -452,7 +498,7 @@ int __real_savage3d_color565_probe(struct savage3d_device *,struct render3d_serv
 int __real_savage3d_depth24_probe(struct savage3d_device *,struct render3d_service *);
 int __wrap_savage3d_probe(struct savage3d_device *d)
 {
-    if (variant3<21 || (variant3>=30 && variant3<=36)) { observed3=d; return __real_savage3d_probe(d); }
+    if (variant3<21 || (variant3>=30 && variant3<=36) || ((variant3==55 || variant3==56) && !mode_probe_done)) { observed3=d; return __real_savage3d_probe(d); }
     if (variant3==28) assert(deferred28==1 && retry_sleeps28==1); /* only the retry reaches hardware */
     assert(!locked3 && prepared3 && d->consumer && d->probe_checkpoint && d->job_yield && size_of(THREE_KEY)==14);
     observed3=d;
@@ -480,22 +526,56 @@ int __wrap_savage3d_fullsize_probe(struct savage3d_device *d,struct render3d_ser
         for (unsigned i=0;i<12000;i++) assert(!d->probe_checkpoint(d->probe_ctx));
         d->probe_phase(d->probe_ctx,"fullsize",1,false,0);
     }
+    if (variant3>=49 && variant3<=54 && !mode_probe_done) {
+        /* Real owner deadlines, deliberately more CPU time than the entire
+         * non-CPU attempt allowance. Every slice and scheduler return is
+         * finite; no marker, mode pin, or presenter ownership leaks. */
+        d->probe_phase(d->probe_ctx,"fullsize",1,true,0);
+        for (unsigned kind=SAVAGE3D_PROBE_REFERENCE;kind<=SAVAGE3D_PROBE_COMPARE;kind+=2) {
+            d->probe_work.kind=kind;
+            for (unsigned i=0;i<1200;i++) {
+                assert(!d->probe_slice(d->probe_ctx,kind,true));
+                now3+=10000;
+                assert(!d->probe_slice(d->probe_ctx,kind,false));
+                int e=d->probe_checkpoint(d->probe_ctx);
+                if ((variant3==52 || variant3==54) && mode_probe_paused) {
+                    assert(e==-EINTR && !locked3);
+                    cancelled_slices3++;
+                    d->probe_work.kind=SAVAGE3D_PROBE_NONE;
+                    d->probe_phase(d->probe_ctx,"fullsize",1,false,e);
+                    return e;
+                }
+                assert(!e);
+            }
+        }
+        if (variant3==53) {
+            for (unsigned i=0;i<5;i++) d->probe_cost[i]=UINT64_MAX;
+            for (unsigned i=0;i<4;i++) d->probe_reference[i]=UINT32_MAX;
+        }
+        d->probe_work.kind=SAVAGE3D_PROBE_NONE;
+        assert(!d->probe_checkpoint(d->probe_ctx));
+        d->probe_phase(d->probe_ctx,"fullsize",1,false,0);
+    }
     fullsize_calls3++; d->fullsize_qualified=d->perspective_qualified=true; return 0;
 }
 static int optional3(struct savage3d_device *d,bool depth24)
 {
     assert(d->consumer && (depth24 ? d->depth24_testing : d->color565_testing) && !locked3);
     optional_calls3[depth24]++;
-    if (variant3==22 && !depth24) {
+    if ((variant3==22 && !depth24) || (variant3==50 && depth24)) {
         /* A phase overrun inside the optional gate with a restored, idle
          * engine refuses only that format (amendment 1, f7-1213 P2-1). */
-        d->probe_phase(d->probe_ctx,"rgb565",1,true,0);
+        d->probe_phase(d->probe_ctx,depth24 ? "d24s8" : "rgb565",1,true,0);
         now3+=SAVAGE3D_PROBE_PHASE_US;
-        int e=d->probe_checkpoint(d->probe_ctx); assert(e==-ETIMEDOUT);
-        d->probe_phase(d->probe_ctx,"rgb565",1,false,e);
+        /* Starting readback must not erase an upload/execute overrun. */
+        int e=variant3==50 ? d->probe_slice(d->probe_ctx,SAVAGE3D_PROBE_READ,true) :
+            d->probe_checkpoint(d->probe_ctx);
+        assert(e==-ETIMEDOUT);
+        if (variant3==50) assert(d->probe_slice(d->probe_ctx,SAVAGE3D_PROBE_READ,false)==-ETIMEDOUT);
+        d->probe_phase(d->probe_ctx,depth24 ? "d24s8" : "rgb565",1,false,e);
         return e;
     }
-    if ((variant3==26 || variant3==27) && depth24) {
+    if ((variant3==26 || variant3==27 || variant3==51) && depth24) {
         /* The optional gates must stop before the marker CLEAR reserve. */
         d->probe_phase(d->probe_ctx,"d24s8",1,true,0);
         assert(!d->probe_checkpoint(d->probe_ctx));
@@ -541,7 +621,8 @@ int main(int argc,char **argv)
     savage3d_boot_diagnostic(&engine3,&fb3);
     unsigned previous_logs=logs3; savage3d_boot_diagnostic(&engine3,&fb3); assert(logs3==previous_logs);
     assert(!claimed3 && !commits && !stores3 && !prepared3 && !engine3.render3d_qualified);
-    if (variant3==47) {
+    if (mode_variant3()) {
+        mode_bridge_active3=true;
         owner_mode_setup(&engine3);
         assert(!getcontext(&mode_worker));
         mode_worker.uc_stack.ss_sp=mode_stack; mode_worker.uc_stack.ss_size=sizeof(mode_stack);
@@ -551,15 +632,44 @@ int main(int argc,char **argv)
         owner_mode_fullscreen();
         assert(mode_probe_done && !prepared3 && !locked3 && !page_live3 && !quarantined3 &&
             !size_of(THREE_KEY) && claimed3==released3 && !engine3.quarantined);
-        worker_task3.state=T_ZOMBIE; savage3d_desktop_presented(42); assert(reaped3==1);
+        if (variant3>=54) {
+            struct render3d_qualification_report report;
+            render3d_qualification_report(&report);
+            assert(!observed3->refused && !observed3->lost && !engine3.render3d_qualified && probe_priority3==P_IDLE);
+            assert(report.error==-EINTR && !strcmp(report.reason,"mode_change") && !report.qualified);
+        }
+        if (variant3==52 || variant3==54) {
+            struct render3d_qualification_report report;
+            render3d_qualification_report(&report);
+            assert(cancelled_slices3==1 && probe_priority3==P_IDLE && !engine3.render3d_qualified);
+            assert(report.error==-EINTR && !strcmp(report.reason,"mode_change") && !report.qualified);
+            puts("slow CPU >22 s + real CDS: idle worker cancelled at next checkpoint, no admission, clean resources PASS");
+        }
+        mode_bridge_active3=false;
+        if (variant3>=54) {
+            /* Mode activation can happen before the old worker is reaped.
+             * Its next desktop notification must recover the missed queue. */
+            engine3.active=true;
+            fb3.generation=43;
+            savage3d_boot_diagnostic(&engine3,&fb3);
+            worker_task3.state=T_ZOMBIE;
+            savage3d_desktop_presented(43);
+            assert(reaped3==1 && worker3 && worker_task3.state==T_READY && probe_priority3==P_IDLE);
+            worker_running3=true; worker3(0); worker_running3=false;
+            assert(engine3.render3d_qualified && observed3->fullsize_qualified && observed3->depth24_qualified);
+            assert(!observed3->refused && !prepared3 && !locked3 && !page_live3 && !size_of(THREE_KEY) && claimed3==released3);
+            worker_task3.state=T_ZOMBIE; savage3d_desktop_presented(43); assert(reaped3==2 && !worker3);
+            printf("cancelled %s: next desktop generation requeued and qualified, clean marker/resources PASS\n",
+                variant3==54 ? "CPU under normal-priority competition" : variant3==55 ? "production upload" : "production readback");
+        } else { worker_task3.state=T_ZOMBIE; savage3d_desktop_presented(42); assert(reaped3==1); }
         goto teardown;
     }
     if (variant3==45 || variant3==46) {
         owner_enumerate_formats();
         assert(enumeration_queries==73);
-        assert(client_sleeps3==SAVAGE3D_PROBE_TOTAL_US/1000);
+        assert(client_sleeps3==SAVAGE3D_PROBE_CLIENT_US/1000);
         assert(savage3d_owner_prepare(42)==-ETIMEDOUT);
-        assert(client_sleeps3==SAVAGE3D_PROBE_TOTAL_US/1000);
+        assert(client_sleeps3==SAVAGE3D_PROBE_CLIENT_US/1000);
         puts("actual GDI descriptor/ten-format enumeration/choose: one shared wait, including frozen clock PASS");
     }
     if (variant3==44) {
@@ -577,7 +687,7 @@ int main(int argc,char **argv)
     if (variant3==39 || variant3==40 || variant3==43) {
         int e=savage3d_owner_prepare(42);
         assert(e==(variant3==39 ? 0 : -ETIMEDOUT));
-        assert(client_sleeps3==(variant3==39 ? 1u : SAVAGE3D_PROBE_TOTAL_US/1000));
+        assert(client_sleeps3==(variant3==39 ? 1u : SAVAGE3D_PROBE_CLIENT_US/1000));
         assert(!frame3);
     }
     if (variant3==20) fb3.generation=41;
@@ -602,6 +712,9 @@ int main(int argc,char **argv)
             paced_yields3,(unsigned long long)now3);
     }
     if (variant3==42) assert(cost_queries3);
+    if (variant3==48) assert(delayed_begin);
+    if (variant3==53) assert(cost_parts3==12);
+    if (variant3>=49) assert(now3>SAVAGE3D_PROBE_TOTAL_US);
     if (variant3==45 || variant3==46) assert(!savage3d_owner_prepare(42));
     if (argc==3) {
         assert(page_failures3==1 && !page_live3 && !page_bytes3 &&
@@ -635,7 +748,7 @@ int main(int argc,char **argv)
          * 23: a clean optional refusal does not stop the other gate. */
         assert(claimed3==2 && released3==2 && !quarantined3 && !stores3 && !size_of(THREE_KEY) &&
             commits==2 && truncates==1 && engine3.active && !engine3.quarantined);
-        if (variant3==26) {
+        if (variant3==26 || variant3==51) {
             /* Total overrun in the first D24/S8 gate: only that gate is
              * refused, no further gate starts, the 640x480 full-size target
              * is kept and the marker CLEAR still had its 1 s reserve. */
@@ -643,8 +756,8 @@ int main(int argc,char **argv)
         } else {
             assert(fullsize_calls3==3);
             assert(optional_calls3[0]==3 && optional_calls3[1]==3);
-            assert(d24_logs3==9 || variant3==22); /* prepare begin/end, result */
-            if (variant3==22) assert(optional_refusals3==3);
+            assert(d24_logs3==9 || variant3==22 || variant3==50); /* prepare begin/end, result */
+            if (variant3==22 || variant3==50) assert(optional_refusals3==3);
         }
     }
     else if (variant3==27) {

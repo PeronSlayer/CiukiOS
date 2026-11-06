@@ -40,7 +40,8 @@ static int failures;
 static void test_div(void)
 {
     uint64_t vals[] = { 0, 1, 7, 10, 0xFFFFFFFFull, 0x100000000ull, 0x123456789ABCDEFull, ~0ull };
-    uint64_t divs[] = { 1, 3, 10, 0xFFFFFFFFull, 0x100000001ull, ~0ull };
+    uint64_t divs[] = { 1, 2, 3, 10, 65536, 0xFFFFFFFFull, 0x100000000ull,
+        0x100000001ull, 0x300000000ull, 0x4000000080000000ull, 0x8000000000000000ull, ~0ull };
     for (unsigned i = 0; i < sizeof(vals) / 8; i++)
         for (unsigned j = 0; j < sizeof(divs) / 8; j++) {
             CHECK(t_udivdi3(vals[i], divs[j]) == vals[i] / divs[j]);
@@ -49,6 +50,23 @@ static void test_div(void)
     CHECK(t_divdi3(-7, 2) == -3);
     CHECK(t_moddi3(-7, 2) == -1);
     CHECK(t_divdi3(7, -2) == -3);
+    CHECK(t_divdi3(INT64_MIN, -1) == INT64_MIN);
+    CHECK(t_moddi3(INT64_MIN, -1) == 0);
+    uint64_t state=0x7e321b6a84f91209ull;
+    for (unsigned i=0;i<100000;i++) {
+        state^=state<<13; state^=state>>7; state^=state<<17;
+        uint64_t n=state;
+        state^=state<<13; state^=state>>7; state^=state<<17;
+        uint64_t d=state|1;
+        /* Exercise every factor-of-two shift and narrow/normalized path. */
+        d<<=i%64;
+        CHECK(t_udivdi3(n,d)==n/d);
+        CHECK(t_umoddi3(n,d)==n%d);
+        int64_t sn=(int64_t)n,sd=(int64_t)d;
+        if (sn==INT64_MIN && sd==-1) continue;
+        CHECK(t_divdi3(sn,sd)==sn/sd);
+        CHECK(t_moddi3(sn,sd)==sn%sd);
+    }
 }
 
 static void test_fmt(void)

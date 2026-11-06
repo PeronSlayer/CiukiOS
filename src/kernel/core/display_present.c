@@ -266,13 +266,9 @@ static int grant(struct process *d, struct ciuki_w32_display_args *a)
     const struct fb_device *f=fbdev_get();
     unsigned chosen=cvp_surface_scale(&a->surface,f->width,f->height,a->scale);
     if (!e && (!chosen || (f->bpp!=16 && f->bpp!=32))) e=-EOPNOTSUPP;
-    /* Retained target evidence is rebound before publishing the new lease.
-     * This may wait for 2D activation/marker I/O outside all display locks;
-     * it does not consume a later GL QUERY's unchanged 2 s wire deadline.
-     * A clean 3D refusal retains the ordinary software-capable lease. */
-    uint32_t prepared_generation=f->generation;
-    if (!e && render3d_native_prepare) (void)render3d_native_prepare();
-    if (!e && (!f->present || f->generation!=prepared_generation)) e=-EAGAIN;
+    /* Qualification belongs to its background worker. GL QUERY/OPEN can
+     * wait for admission and rebind retained evidence after this lease is
+     * published; the desktop must not wait for CPU probes while suspended. */
     /* Transactions can yield; re-prove both process identities on publication. */
     if (!e && (!owner_live(a->pid) || !owner_live(d->pid))) e=-ESRCH;
     if (!e && !present_client(d,a->pid)) e=-EPERM;

@@ -51,6 +51,7 @@ void display_present_returned(void){returns++;}
 int display_set_for_present(struct process *p,uint16_t mode,bool delegated){
     assert(p==&desktop&&delegated);mode_calls++;
     if(mode_fail){mode_fail=false;return -EIO;}
+    if(prepare_kill){prepare_kill=false;game.state=PROC_STOPPING;}
     if(device.mode_id!=mode){device.mode_id=mode;device.generation++;}
     return 0;
 }
@@ -290,7 +291,7 @@ int main(void)
     struct ciuki_w32_display_args a=grant_args();connected=false;w32_display_call(&dt,&a);assert(a.error==EPERM&&!mode_calls);connected=true;
     a=grant_args();w32_display_call(&gt,&a);assert(a.error==EPERM&&!mode_calls);
     a=grant_args();mode_fail=true;w32_display_call(&dt,&a);assert(a.error==EIO&&!active&&!suspended);
-    a=grant_args();prepare_kill=true;w32_display_call(&dt,&a);assert(a.error==ESRCH&&!active&&!suspended&&mode_prepares);game.state=PROC_LIVE;
+    a=grant_args();prepare_kill=true;w32_display_call(&dt,&a);assert(a.error==ESRCH&&!active&&!suspended&&!mode_prepares);game.state=PROC_LIVE;
     strcpy(g_boot.test_request,"f5:q3-lease-eio run=1234abcd");
     g_boot.test_request_len=sizeof("f5:q3-lease-eio run=1234abcd")-1;
     g_boot.flags=CBI_F_SMBIOS_QEMU|CBI_F_TEST_REQUEST;

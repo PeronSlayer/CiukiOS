@@ -84,6 +84,8 @@ static void fullsize3d(unsigned w,unsigned h,unsigned fault)
     if (!fault) FULL_CHECK(gpu3d.perspective_qualified && gpu3d.precision_samples && qualification_yields3d);
     if (success) FULL_CHECK(gpu3d.sample_count==4*w*((h-1)/16+1+!!((h-1)%16)) &&
         gpu3d.max_channel_error<=3 && gpu3d.max_depth_error<=1);
+    if (success) FULL_CHECK(gpu3d.probe_reference[0]==3 && gpu3d.probe_reference[1]==256 &&
+        gpu3d.probe_reference[2]==h && !gpu3d.probe_reference[3]);
     else if (fault==2 || fault==4 || fault==6 || fault>=15) FULL_CHECK(!gpu3d.lost && gpu3d.qualified); /* safe refusal retains minimum */
     else FULL_CHECK(gpu3d.lost && test_engine.quarantined);
     if (fault==14) FULL_CHECK(gpu3d.max_channel_error==3);

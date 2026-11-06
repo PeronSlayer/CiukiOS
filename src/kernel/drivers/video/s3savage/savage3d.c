@@ -579,6 +579,35 @@ static void probe_phase(struct savage3d_device *d,const char *name,unsigned inde
 { if (d->probe_phase) d->probe_phase(d->probe_ctx,name,index,begin,error); }
 static uint64_t probe_clock(struct savage3d_device *d)
 { return d->engine->io.now_us(d->engine->io.ctx); }
+static int probe_work_begin(struct savage3d_device *d,enum savage3d_probe_work_kind kind)
+{
+    d->probe_work.kind=kind; d->probe_work.active=true;
+    return d->probe_slice ? d->probe_slice(d->probe_ctx,kind,true) : 0;
+}
+static int probe_work_stop(struct savage3d_device *d)
+{
+    if (!d->probe_work.active) return 0;
+    d->probe_work.active=false;
+    return d->probe_slice ? d->probe_slice(d->probe_ctx,d->probe_work.kind,false) : 0;
+}
+/* Only after progressing a finite CPU/bus window, NEVER from probe_enter
+ * or a hardware wait. The worker stack and device cursors survive the yield. */
+static int probe_work_pause(struct savage3d_device *d)
+{
+    if (!d->probe_work.kind) return probe_checkpoint(d);
+    int e=probe_work_stop(d);
+    if (!e) e=probe_checkpoint(d);
+    if (!e) e=probe_work_begin(d,d->probe_work.kind);
+    return e;
+}
+static int probe_work_end(struct savage3d_device *d,int error)
+{
+    int e=probe_work_stop(d);
+    d->probe_work.kind=SAVAGE3D_PROBE_NONE;
+    return error ? error : e;
+}
+static int probe_cpu_checkpoint(void *ctx)
+{ return probe_work_pause(ctx); }
 static uint32_t memory_read(struct savage3d_device *d,bool alias,uint32_t off,unsigned bytes)
 { return d->memory.read(d->memory.ctx,alias,off,bytes); }
 static void memory_write(struct savage3d_device *d,bool alias,uint32_t off,uint32_t value,unsigned bytes)
@@ -595,7 +624,8 @@ static int guards(struct savage3d_device *d,struct render3d_resource *r,bool ini
     uint64_t start=0;
     for (unsigned side=0;side<2;side++) for (unsigned i=0;i<4096;i+=4) {
         if (!(i%512) && d->probe_checkpoint && !d->locked) {
-            int e=probe_checkpoint(d); if (e) return e;
+            int e=d->probe_work.kind==SAVAGE3D_PROBE_READ ? probe_work_pause(d) : probe_checkpoint(d);
+            if (e) return e;
         }
         if (!(i%512)) start=d->engine->io.now_us(d->engine->io.ctx);
         uint32_t off=r->offset+(side ? r->reserved-4096 : 0)+i;
@@ -1162,6 +1192,10 @@ static bool contained(const struct savage3d_device *d)
 }
 static bool qualifying(const struct savage3d_device *d)
 { return d->probing || d->fullsize_testing || d->depth24_testing || d->color565_testing; }
+/* Cancellation at a restored checkpoint is not evidence of broken 3D.
+ * Never exempt a dirty register, damaged guard or unproven writer. */
+static bool cancelled_safe(const struct savage3d_device *d,int error)
+{ return error==-EINTR && contained(d); }
 static void quarantine(void *device)
 {
     struct savage3d_device *d=device;
@@ -1210,9 +1244,12 @@ static int probe_read(struct savage3d_device *d,struct render3d_resource *r)
 {
     if (r->kind==R3D_TEXTURE) return probe_guards(d,r);
     bool alias=aliased(r),lock=alias || !d->probe_checkpoint;
-    for (unsigned y=0;y<r->height;y++) {
+    struct savage3d_probe_work *work=&d->probe_work;
+    for (work->row=0;work->row<r->height;work->row++) {
+        unsigned y=work->row;
         if (d->fullsize_testing && y%16 && y!=r->height-1) continue;
-        for (unsigned first=0;first<r->width;first+=128) {
+        for (work->column=0;work->column<r->width;work->column+=128) {
+            unsigned first=work->column;
             int e=probe_checkpoint(d); if (e) return e;
             uint32_t saved_tile=0;
             if (lock) { e=probe_enter(d); if (e) return e; }
@@ -1227,6 +1264,7 @@ static int probe_read(struct savage3d_device *d,struct render3d_resource *r)
             if (alias && (d->dirty&SAVAGE3D_DIRTY_TILE) && tile_restore(d,saved_tile)) { quarantine(d); e=-EIO; }
             if (lock) leave(d);
             if (e) return e;
+            e=probe_work_pause(d); if (e) return e;
         }
     }
     return probe_guards(d,r);
@@ -1259,7 +1297,7 @@ static int probe_draw(struct savage3d_device *d,const struct render3d_request *q
                 e=guards(d,r[i],true);
                 if (!e) r[i]->resident=true;
             }
-            if (e) { d->probe_cost[1]+=probe_clock(d)-cost; if (e!=-ETIMEDOUT) quarantine(d); return e; }
+            if (e) { d->probe_cost[1]+=probe_clock(d)-cost; if (e!=-ETIMEDOUT && !cancelled_safe(d,e)) quarantine(d); return e; }
         }
         d->engine->io.drain(d->engine->io.ctx);
 
@@ -1274,7 +1312,7 @@ static int probe_draw(struct savage3d_device *d,const struct render3d_request *q
     if (d->fullsize_testing) d->fullsize_us+=d->engine->io.now_us(d->engine->io.ctx)-start;
     d->probe_transfers=false;
     /* -ENXIO: unreadable state before any write (Mach64 policy as well). */
-    if (e && e!=-ENXIO && (e!=-ETIMEDOUT || idle(d))) quarantine(d);
+    if (e && e!=-ENXIO && !cancelled_safe(d,e) && (e!=-ETIMEDOUT || idle(d))) quarantine(d);
     leave(d);
     d->probe_cost[2]+=probe_clock(d)-cost;
     cost=probe_clock(d);
@@ -1286,9 +1324,13 @@ static int probe_draw(struct savage3d_device *d,const struct render3d_request *q
          * the completion proof. Keep complete guards, but avoid 40 KiB of
          * pixel reads per job and hundreds of extra owner yields.
          * Admission still downloads and compares its ordinary shadows. */
-        for (unsigned i=0;i<R3D_REFS && !e;i++) if (r[i])
+        if (d->fullsize_testing) e=probe_work_begin(d,SAVAGE3D_PROBE_READ);
+        for (unsigned i=0;i<R3D_REFS && !e;i++) if (r[i]) {
+            d->probe_work.resource=i;
             e=sweeping(d) ? probe_guards(d,r[i]) : probe_read(d,r[i]);
-        if (e && e!=-ETIMEDOUT && e!=-EBUSY) quarantine(d);
+        }
+        if (d->fullsize_testing) e=probe_work_end(d,e);
+        if (e && e!=-ETIMEDOUT && e!=-EBUSY && !cancelled_safe(d,e)) quarantine(d);
     }
     d->probe_cost[3]+=probe_clock(d)-cost;
     if (!e) e=probe_checkpoint(d);
@@ -1638,7 +1680,7 @@ int savage3d_probe(struct savage3d_device *d)
     if (!e) e=idle(d);
     /* A clean -ENXIO refusal keeps its phase and register for the record.
      * Still probing: a contained failure is a refusal (fx-savage3d2). */
-    if (e && e!=-EBUSY && e!=-ENXIO && (e!=-ETIMEDOUT || idle(d))) quarantine(d);
+    if (e && e!=-EBUSY && e!=-ENXIO && !cancelled_safe(d,e) && (e!=-ETIMEDOUT || idle(d))) quarantine(d);
     else if (!e) { d->qualified=true; d->failed_phase=0; }
     d->minimum_round=0;
     d->probing=false;
@@ -1691,13 +1733,16 @@ static int fullsize_compare(struct savage3d_device *d,struct render3d_resource *
     bool d24=hw[1]->kind==R3D_D24S8;
     const uint16_t *az=hw[1]->shadow,*bz=ref[1]->shadow;
     const uint32_t *az24=hw[1]->shadow,*bz24=ref[1]->shadow;
-    uint32_t ah=2166136261u,bh=2166136261u;
+    struct savage3d_probe_work *work=&d->probe_work;
+    work->hardware_hash=work->reference_hash=2166136261u;
     uint32_t clear=hw[0]->kind==R3D_COLOR565 ? render3d_expand565(render3d_pack565(0xff102030u)) : 0xff102030u;
-    for (unsigned row=0;row<hw[0]->height;row++) {
+    for (work->row=0;work->row<hw[0]->height;work->row++) {
+        unsigned row=work->row;
         if (row%16 && row!=hw[0]->height-1) continue;
-        for (unsigned x=0;x<hw[0]->width;x++) {
+        for (work->column=0;work->column<hw[0]->width;work->column++) {
+            unsigned x=work->column;
             unsigned i=row*hw[0]->width+x;
-            if (!(x%128)) { int e=probe_checkpoint(d); if (e) return e; }
+            if (!(x%128)) { int e=probe_work_pause(d); if (e) return e; }
             if (a[i]!=copy[i] || (a[i]==clear)!=(b[i]==clear)) return -EILSEQ;
             for (unsigned shift=0;shift<32;shift+=8) {
                 unsigned ac=a[i]>>shift&255,bc=b[i]>>shift&255,delta=ac>bc ? ac-bc : bc-ac;
@@ -1711,12 +1756,29 @@ static int fullsize_compare(struct savage3d_device *d,struct render3d_resource *
             if (delta>1) { d->expected=zb; d->actual=za; return -EILSEQ; }
             /* Sampled rows cover every column, tile boundaries and corners.
              * Raw hashes are evidence; tolerance comparisons above are normative. */
-            ah=(ah^a[i])*16777619u; ah=(ah^(d24 ? az24[i] : az[i]))*16777619u;
-            bh=(bh^b[i])*16777619u; bh=(bh^(d24 ? bz24[i] : bz[i]))*16777619u;
+            work->hardware_hash=(work->hardware_hash^a[i])*16777619u;
+            work->hardware_hash=(work->hardware_hash^(d24 ? az24[i] : az[i]))*16777619u;
+            work->reference_hash=(work->reference_hash^b[i])*16777619u;
+            work->reference_hash=(work->reference_hash^(d24 ? bz24[i] : bz[i]))*16777619u;
             d->sample_count++;
         }
     }
-    d->hardware_checksum=ah; d->reference_checksum=bh; return 0;
+    d->hardware_checksum=work->hardware_hash; d->reference_checksum=work->reference_hash; return 0;
+}
+static int fullsize_reference(struct savage3d_device *d,const struct render3d_request *q,
+    struct render3d_resource *const ref[R3D_REFS],const struct render3d_host *host)
+{
+    struct render3d_job *job=&d->probe_work.scalar;
+    memset(job,0,sizeof(*job));
+    int e=probe_work_begin(d,SAVAGE3D_PROBE_REFERENCE);
+    while (!e) {
+        int done=render3d_scalar_sample_slice(q,ref,job,host);
+        d->probe_reference[0]=job->phase; d->probe_reference[1]=job->triangle;
+        d->probe_reference[2]=job->row; d->probe_reference[3]=job->column;
+        if (done) break;
+        e=probe_work_pause(d);
+    }
+    return probe_work_end(d,e);
 }
 #include "savage3d_precision.h"
 static int precision_scene(struct savage3d_device *d,struct render3d_request *q,struct render3d_resource *const r[R3D_REFS],unsigned phase)
@@ -1730,7 +1792,7 @@ static int precision_scene(struct savage3d_device *d,struct render3d_request *q,
             if (!height) height=1;
             uint32_t *pixels=(void *)((uint8_t *)t->shadow+t->level_offset[level]);
             for (unsigned y=0;y<height;y++) for (unsigned x=0;x<width;x++) {
-                if (!((y*width+x)%128)) { int e=probe_checkpoint(d); if (e) return e; }
+                if (!((y*width+x)%128)) { int e=probe_work_pause(d); if (e) return e; }
                 unsigned ramp=phase&1 ? ((x+y+level)&1)*255 : width>1 ? x*255/(width-1) : level*37;
                 unsigned cross=phase&1 ? ((x/2+y/3+level)&1)*255 : height>1 ? y*255/(height-1) : level*29;
                 unsigned alpha=phase>=9 ? ((x*17+y*29+level*37)&255) : 255;
@@ -1803,21 +1865,26 @@ static int precision_probe(struct savage3d_device *d,struct render3d_request *q,
         if (phase==8 || phase==10 || phase>=16) {
             hw[2]=hardware[4]; hw[4]=hardware[2];
         }
-        uint32_t levels[2][8]={{0}};
-        struct precision_work work={.ctx=d->probe_ctx,.checkpoint=d->probe_checkpoint};
+        memset(d->probe_work.levels,0,sizeof(d->probe_work.levels));
+        struct precision_work work={.ctx=d,.checkpoint=probe_cpu_checkpoint};
         d->precision_phase=phase+1;
         uint64_t cost=probe_clock(d);
-        e=precision_scene(d,q,hw,phase);
+        e=probe_work_begin(d,SAVAGE3D_PROBE_REFERENCE);
+        if (!e) e=precision_scene(d,q,hw,phase);
+        e=probe_work_end(d,e);
         d->probe_cost[0]+=probe_clock(d)-cost;
         if (!e) e=validate(d,q,hw);
         if (!e) e=probe_draw(d,q,hw);
         cost=probe_clock(d);
         const uint32_t *a=hw[0]->shadow,*copy=hw[3]->shadow;
         const uint16_t *az=hw[1]->shadow;
-        for (unsigned y=0;y<hw[0]->height && !e;y++) {
+        if (!e) e=probe_work_begin(d,SAVAGE3D_PROBE_COMPARE);
+        for (d->probe_work.row=0;d->probe_work.row<hw[0]->height && !e;d->probe_work.row++) {
+            unsigned y=d->probe_work.row;
             if (y%16 && y!=hw[0]->height-1) continue;
-            for (unsigned x=0;x<hw[0]->width;x++) {
-                if (!(x%16)) { e=probe_checkpoint(d); if (e) break; }
+            for (d->probe_work.column=0;d->probe_work.column<hw[0]->width;d->probe_work.column++) {
+                unsigned x=d->probe_work.column;
+                if (!(x%16)) { e=probe_work_pause(d); if (e) break; }
                 unsigned at=y*hw[0]->width+x;
                 /* Full rectangle has no holes; D16/coverage/copy are separate
                  * from colour envelopes and never inherit their tolerance. */
@@ -1829,19 +1896,20 @@ static int precision_probe(struct savage3d_device *d,struct render3d_request *q,
                 if (phase==6) { /* One-dimensional white/black transitions
                                 * isolate the two units' filter fractions. */
                     unsigned r=a[at]>>16&255,g=a[at]>>8&255;
-                    levels[0][r/32]|=1u<<(r%32); levels[1][g/32]|=1u<<(g%32);
+                    d->probe_work.levels[0][r/32]|=1u<<(r%32);
+                    d->probe_work.levels[1][g/32]|=1u<<(g%32);
                 }
             }
         }
         if (phase==6 && !e) for (unsigned stage=0;stage<2;stage++) {
             unsigned count=0;
-            for (unsigned i=0;i<8;i++) for (unsigned bit=0;bit<32;bit++) count+=(levels[stage][i]>>bit)&1;
+            for (unsigned i=0;i<8;i++) for (unsigned bit=0;bit<32;bit++) count+=(d->probe_work.levels[stage][i]>>bit)&1;
             d->measured_filter_levels[stage]=count;
             /* Seven fractional bits produce at most 129 colours on a
              * one-dimensional black/white edge; eight produce >=255. */
             if (count<192) e=-EILSEQ;
         }
-        if (!e) e=probe_checkpoint(d);
+        e=probe_work_end(d,e);
         d->probe_cost[4]+=probe_clock(d)-cost;
         probe_phase(d,"precision",phase+1,false,e);
     }
@@ -1867,12 +1935,15 @@ int savage3d_fullsize_probe(struct savage3d_device *d,struct render3d_service *r
         fullsize_scene(q,d->mode_width,d->mode_height,phase);
         e=validate(d,q,hw);
         uint64_t cost=probe_clock(d);
-        struct render3d_job job={0};
-        while (!e && !render3d_scalar_sample_slice(q,ref,&job,&reference->host)) e=probe_checkpoint(d);
+        if (!e) e=fullsize_reference(d,q,ref,&reference->host);
         d->probe_cost[0]+=probe_clock(d)-cost;
         if (!e) e=probe_draw(d,q,hw);
         cost=probe_clock(d);
-        if (!e) { d->failed_phase=9; e=fullsize_compare(d,hw,ref); }
+        if (!e) {
+            d->failed_phase=9; e=probe_work_begin(d,SAVAGE3D_PROBE_COMPARE);
+            if (!e) e=fullsize_compare(d,hw,ref);
+            e=probe_work_end(d,e);
+        }
         d->probe_cost[4]+=probe_clock(d)-cost;
         if (!e) e=probe_checkpoint(d);
         probe_phase(d,"fullsize",phase+1,false,e);
@@ -1900,7 +1971,8 @@ int savage3d_fullsize_probe(struct savage3d_device *d,struct render3d_service *r
  * scratch before entering here. Every phase uses the paced helpers of the
  * full-size gate: phase records, sampled reference slices separated by
  * checkpoints, uploads and partial clears outside the engine window, and
- * windowed readback. A checkpoint's budget timeout ends the gate at once. */
+ * windowed readback. Only hardware/preparation deadlines refuse a gate;
+ * progressing CPU reference/compare work can resume for as long as needed. */
 static int attachment_probe(struct savage3d_device *d,struct render3d_service *reference,bool depth24)
 {
     if (!d || !d->qualified || !d->fullsize_qualified || d->lost || (depth24 ? d->depth24_qualified : d->color565_qualified) ||
@@ -1968,12 +2040,15 @@ static int attachment_probe(struct savage3d_device *d,struct render3d_service *r
         if (!(q->flags&R3D_TEXTURE1)) selected[4]=0;
         e=validate(d,q,selected);
         uint64_t cost=probe_clock(d);
-        struct render3d_job job={0};
-        while (!e && !render3d_scalar_sample_slice(q,ref,&job,&reference->host)) e=probe_checkpoint(d);
+        if (!e) e=fullsize_reference(d,q,ref,&reference->host);
         d->probe_cost[0]+=probe_clock(d)-cost;
         if (!e) e=probe_draw(d,q,selected);
         cost=probe_clock(d);
-        if (!e) { d->failed_phase=9; e=fullsize_compare(d,hw,ref); }
+        if (!e) {
+            d->failed_phase=9; e=probe_work_begin(d,SAVAGE3D_PROBE_COMPARE);
+            if (!e) e=fullsize_compare(d,hw,ref);
+            e=probe_work_end(d,e);
+        }
         d->probe_cost[4]+=probe_clock(d)-cost;
         if (!e) e=probe_checkpoint(d);
         probe_phase(d,name,phase+1,false,e);

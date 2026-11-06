@@ -21,30 +21,25 @@ class RenderTests(unittest.TestCase):
         self.build_run('qualification-deadlines', ['tests/host/render3d_qualify_test.c'])
 
     def test_probe_cost_model(self):
-        # The repository's PIII-933 coefficients, rounded into conservative
-        # per-fragment scalar classes: 1400 cycles dual bilinear, 4500 with
-        # finite-difference mip/tri-linear sampling, 420 on early depth reject.
-        # These are analytic estimates, never measured T23 read bandwidth.
-        for w,h in ((640,480),(800,600),(1024,768)):
-            pixels=w*h
-            sampled=w*((h-1)//16+1+bool((h-1)%16))
-            bus=(sampled*10+5*8192*2)/(100*1024*1024)*1000
-            print(f'PROBE MODEL {w}x{h} samples={sampled} readback_bytes={sampled*10} '
-                  f'guard_read_bound=81920 assumed_read_ms={bus:.3f}')
-            total=0
-            for name,cycles,work,count in (
-                ('fullsize-1',1400,pixels,1),('fullsize-2',420,pixels,1),
-                ('fullsize-3',4500,pixels,1),('fullsize-4',1400,32768,1),
-                ('precision-bilinear',1400,pixels,10),('precision-mip',4500,pixels,13)):
-                old_ms=work*cycles/933000
-                new_ms=0 if name.startswith('precision') else old_ms*sampled/pixels
-                total+=count*old_ms
-                print(f'PROBE PHASE {w}x{h} phase={name} count={count} '
-                      f'old_reference_ms={old_ms:.3f} sampled_reference_ms={new_ms:.3f} '
-                      f'old_reference_plus_reads_ms={old_ms+bus:.3f}')
-            self.assertLess(sampled,pixels/14)
-            print(f'PROBE TOTAL {w}x{h} old_reference_ms={total:.3f} '
-                  'excludes precision envelope search, GPU raster, uploads, allocation, storage, scheduling')
+        # Actual compiler-helper traffic replaces the former 1400-cycle
+        # estimate, which never accounted for the i386 64-step divide loop.
+        subprocess.run(['python3', '-B', str(ROOT/'tests/host/test_savage_cost.py')], check=True)
+
+    def test_probe_cost_record_bounds(self):
+        # Exercise the production format strings with the widest counters,
+        # independent of the clock/work fixture's ordinary zero fields.
+        source=(VIDEO/'s3savage/savage3d_owner.c').read_text()
+        formats=re.findall(r'klog\("(\[3d\] probe cost[^"\n]+)"',source)
+        self.assertEqual(len(formats),4)
+        for fmt in formats:
+            expanded=fmt.replace('%s','fullsize_prepare').replace('%llu',str(2**64-1)).replace('%u',str(2**32-1))
+            self.assertNotIn('%',expanded)
+            self.assertLessEqual(len(expanded),254,expanded)
+            print(f'{fmt.split("=")[0]} maximum payload={len(expanded)} PASS')
+        fields=' '.join(formats)
+        for key in ('elapsed_us','scalar_us','upload_us','engine_us','read_us','compare_us',
+                    'yields','yield_us','ref','slices','max_slice_us'):
+            self.assertEqual(fields.count(' '+key+'='),1,key)
 
     def test_submission_cost_model(self):
         # Explicit assumptions, not a host timing extrapolation to silicon.
@@ -207,7 +202,12 @@ class RenderTests(unittest.TestCase):
         # perfgl expiries (31–36), slow UART (37–38,42), early qualification,
         # client waits, pacing, frozen clock and obsolete boot mode (39–44),
         # actual format enumeration (45–46) and CDS during a pinned probe (47).
-        for variant in range(1,48):
+        # Slow CPU/reference/compare >20 s, with hardware phase/total faults
+        # after CPU credit (49–51), real CDS cancellation (52), and populated
+        # wide cost counters (53) exercise the production callbacks. Variants
+        # 54-56 cover a continuously runnable normal competitor and actual
+        # upload/readback cancellation, followed by desktop requalification.
+        for variant in range(1,57):
             subprocess.run([str(OUT/'owner'),str(variant)],check=True)
         # Initial service/resources, both full-size services, texture staging,
         # and texture copies all fail once, with bounded heap fidelity active.

@@ -585,6 +585,7 @@ static void backend3d(unsigned fault,bool variants)
     if (background_minimum3d) {
         gpu3d.probe_checkpoint=background_checkpoint3d;
         background_start3d=background_phase_start3d=m.us;
+        background_reset3d();
         background_cpu3d=0; background_frames3d=0; m.exact_clock=true;
     }
     CHECK(!fbdev_render3d_prepare(42));

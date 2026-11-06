@@ -86,6 +86,22 @@ static bool state_unreadable, refused_boot;
 static uint64_t probe_started, phase_started, phase_deadline=UINT64_MAX, revalidate_deadline;
 static uint64_t next_yield, phase_yield_us;
 static unsigned phase_yields;
+static uint64_t cpu_credit, cpu_started, slice_started;
+static bool cpu_active, probe_cancelled;
+static bool probe_promoted, retry_cancelled;
+static void cancel_prepare(void)
+{
+    probe_cancelled=true;
+    /* Full-screen cleanup must run despite continuously runnable normal
+     * work. Ordinary qualification remains idle; task_set_class moves a
+     * ready worker to the proper run queue and updates inherited priority. */
+    if (background_run && probe_task && !probe_promoted) {
+        probe_promoted=true;
+        task_set_class(probe_task,P_NORMAL);
+    }
+}
+static unsigned phase_slices[3];
+static uint64_t phase_slice_max[3];
 /* Three modes, each with 4 raster + 23 precision + 34 D24/S8 + 4 RGB565
  * phases and preparation, plus mandatory phases/retries. No UART waits
  * from these extra records are charged to qualification. */
@@ -93,6 +109,9 @@ static struct probe_cost_record {
     const char *name;
     unsigned index, width, height, yields;
     uint64_t elapsed, work[5], yield_us;
+    uint32_t reference[4];
+    unsigned slices[3];
+    uint64_t slice_max[3];
 } probe_costs[224];
 static unsigned probe_cost_count;
 /* fx-selftest: the last qualification's outcome and phases, read-only. */
@@ -110,8 +129,17 @@ static const char *optional_reason;
 static unsigned checkpoint_count;
 static uint64_t probe_now(void)
 { return pending_engine->io.now_us(pending_engine->io.ctx); }
+static bool cpu_work(void)
+{ return device.probe_work.kind==SAVAGE3D_PROBE_REFERENCE || device.probe_work.kind==SAVAGE3D_PROBE_COMPARE; }
+static uint64_t probe_credit(uint64_t now)
+{ return cpu_credit+(cpu_active ? now-cpu_started : 0); }
 static int probe_check(void)
 {
+    /* A full-screen request wins at the next safe checkpoint. Do not
+     * interrupt an entered engine window: restoration still owns its pin.
+     * Cancellation is not a hardware timeout and must permit marker CLEAR. */
+    if (!device.locked && fbdev_render3d_interrupted()) probe_cancelled=true;
+    if (probe_cancelled) return -EINTR;
     if (!budget_reason && !optional_reason) {
         uint64_t now=probe_now();
         bool auxiliary=optional_gate || device.diagnosing;
@@ -119,8 +147,8 @@ static int probe_check(void)
         const char *reason=0;
         bool phase=false;
         if (revalidate_deadline && now>=revalidate_deadline) reason="budget_revalidate";
-        else if (now-probe_started>=total) reason="budget_total";
-        else if (now>=phase_deadline) { reason="budget_phase"; phase=true; }
+        else if (now-probe_started-probe_credit(now)>=total) reason="budget_total";
+        else if (!cpu_active && now>=phase_deadline) { reason="budget_phase"; phase=true; }
         if (reason && (auxiliary || revalidate_deadline)) { optional_reason=reason; optional_phase=phase; }
         else if (reason) budget_reason=reason;
     }
@@ -136,6 +164,7 @@ static bool engine_restored(void)
 }
 static bool optional_contained(const char *gate)
 {
+    if (probe_cancelled) { optional_stop=true; return false; }
     if (!optional_reason) return !budget_reason && !device.lost && !device.refused && !optional_stop;
     if (!engine_restored()) { budget_reason=optional_reason; optional_reason=0; return false; }
     bool phase=optional_phase;
@@ -148,11 +177,11 @@ static bool optional_contained(const char *gate)
 static int probe_checkpoint(void *ctx)
 {
     (void)ctx;
-    if (++checkpoint_count>1000000) { /* frozen-clock bound */
+    if (!cpu_work() && ++checkpoint_count>1000000) { /* frozen-clock hardware-wait bound */
         if (device.diagnosing) { optional_reason="budget_work"; optional_phase=false; }
         else budget_reason="budget_work";
     }
-    if (probe_check()) return -ETIMEDOUT;
+    int e=probe_check(); if (e) return e;
     /* Check frequently, schedule once per CPU slice. Yielding every pixel
      * window from P_IDLE made unrelated runnable work exhaust the gate. */
     uint64_t now=probe_now();
@@ -160,9 +189,42 @@ static int probe_checkpoint(void *ctx)
         task_yield();
         uint64_t resumed=probe_now();
         phase_yield_us+=resumed-now; phase_yields++;
+        /* A paused CPU slice is finite work, not a hardware wait. Its
+         * scheduler latency must not spend the next hardware deadline. */
+        if (cpu_work() && !cpu_active) {
+            cpu_credit+=resumed-now;
+            phase_deadline=resumed+SAVAGE3D_PROBE_PHASE_US;
+        }
         next_yield=resumed+1000;
     }
     return probe_check();
+}
+static int probe_slice(void *ctx,enum savage3d_probe_work_kind kind,bool begin)
+{
+    (void)ctx;
+    uint64_t now=probe_now();
+    if (begin) {
+        /* A stage transition cannot hide an overrun in upload/execute or
+         * preparation. The previous hardware allowance is checked first. */
+        int e=probe_check();
+        slice_started=now;
+        cpu_active=!e && kind!=SAVAGE3D_PROBE_READ;
+        cpu_started=now;
+        if (!e) phase_deadline=now+SAVAGE3D_PROBE_PHASE_US;
+        return e;
+    }
+    unsigned at=(unsigned)kind-1;
+    uint64_t elapsed=now-slice_started;
+    phase_slices[at]++;
+    if (elapsed>phase_slice_max[at]) phase_slice_max[at]=elapsed;
+    /* Check the completed hardware window BEFORE renewing its allowance.
+     * A CPU slice already has finite raster/witness work and a 1 ms target;
+     * slow arithmetic or preemption cannot turn it into a GPU refusal. */
+    int e=probe_check();
+    if (cpu_active) cpu_credit+=now-cpu_started;
+    cpu_active=false;
+    phase_deadline=now+SAVAGE3D_PROBE_PHASE_US;
+    return e;
 }
 static void probe_phase(void *ctx,const char *name,unsigned index,bool begin,int error)
 {
@@ -172,7 +234,12 @@ static void probe_phase(void *ctx,const char *name,unsigned index,bool begin,int
         next_yield=phase_started;
         phase_yield_us=0; phase_yields=0;
         memset(device.probe_cost,0,sizeof(device.probe_cost));
-        phase_deadline=phase_started+(!strncmp(name,"marker",6) ? SAVAGE3D_PROBE_MARKER_US : SAVAGE3D_PROBE_PHASE_US);
+        memset(device.probe_reference,0,sizeof(device.probe_reference));
+        memset(phase_slices,0,sizeof(phase_slices));
+        memset(phase_slice_max,0,sizeof(phase_slice_max));
+        uint64_t allowance=!strncmp(name,"marker_begin",13) ? SAVAGE3D_PROBE_BEGIN_US :
+            !strncmp(name,"marker_clear",13) ? SAVAGE3D_PROBE_MARKER_US : SAVAGE3D_PROBE_PHASE_US;
+        phase_deadline=phase_started+allowance;
     } else {
         phase_deadline=UINT64_MAX; /* cleanup/logging after a phase is not budget_phase (P3-4) */
         if (probe_cost_count<sizeof(probe_costs)/sizeof(probe_costs[0])) {
@@ -181,6 +248,9 @@ static void probe_phase(void *ctx,const char *name,unsigned index,bool begin,int
                 .width=device.mode_width,.height=device.mode_height,.yields=phase_yields,
                 .elapsed=probe_now()-phase_started,.yield_us=phase_yield_us};
             memcpy(r->work,device.probe_cost,sizeof(r->work));
+            memcpy(r->reference,device.probe_reference,sizeof(r->reference));
+            memcpy(r->slices,phase_slices,sizeof(r->slices));
+            memcpy(r->slice_max,phase_slice_max,sizeof(r->slice_max));
         }
         if (last_report.phase_count<RENDER3D_QUALIFICATION_PHASES) {
             uint64_t us=probe_now()-phase_started;
@@ -196,10 +266,21 @@ static void log_costs(void)
 {
     for (unsigned i=0;i<probe_cost_count;i++) {
         const struct probe_cost_record *r=&probe_costs[i];
-        klog("[3d] probe cost=%s index=%u width=%u height=%u elapsed_us=%llu scalar_us=%llu upload_us=%llu engine_us=%llu read_us=%llu compare_us=%llu yields=%u yield_us=%llu",
-            r->name,r->index,r->width,r->height,r->elapsed,r->work[0],r->work[1],r->work[2],
-            r->work[3],r->work[4],r->yields,r->yield_us);
+        /* klog retains 254 payload characters. Repeat the join key on
+         * bounded records; even full-width counters must survive intact. */
+        klog("[3d] probe cost=%s index=%u width=%u height=%u elapsed_us=%llu scalar_us=%llu upload_us=%llu",
+            r->name,r->index,r->width,r->height,r->elapsed,r->work[0],r->work[1]);
+        klog("[3d] probe cost_io=%s index=%u width=%u height=%u engine_us=%llu read_us=%llu compare_us=%llu",
+            r->name,r->index,r->width,r->height,r->work[2],r->work[3],r->work[4]);
+        klog("[3d] probe cost_work=%s index=%u width=%u height=%u yields=%u yield_us=%llu ref=%u:%u:%u:%u",
+            r->name,r->index,r->width,r->height,r->yields,r->yield_us,
+            r->reference[0],r->reference[1],r->reference[2],r->reference[3]);
+        klog("[3d] probe cost_slices=%s index=%u width=%u height=%u slices=%u:%u:%u max_slice_us=%llu:%llu:%llu",
+            r->name,r->index,r->width,r->height,
+            r->slices[0],r->slices[1],r->slices[2],r->slice_max[0],r->slice_max[1],r->slice_max[2]);
     }
+    klog("[3d] probe budget noncpu_us=%u cpu_us=%llu elapsed_us=%llu",SAVAGE3D_PROBE_TOTAL_US,
+        cpu_credit,last_report.elapsed_us);
 }
 /* The VFS request clock and deadline are microseconds; the block layer
  * converts the remainder to milliseconds itself (blkreq.c). */
@@ -211,7 +292,8 @@ static int probe_marker(const struct pci_func *pci,bool clear,bool *previous,uns
     probe_phase(0,name,attempt,true,0);
     /* The first CLEAR keeps its reserve inside the total budget; a retry
      * runs after all hardware work and has only its own marker budget. */
-    uint64_t until=attempt ? phase_deadline : probe_started+SAVAGE3D_PROBE_TOTAL_US;
+    uint64_t until=attempt ? phase_deadline : probe_started+SAVAGE3D_PROBE_TOTAL_US+cpu_credit;
+    if (!clear) until-=SAVAGE3D_PROBE_MARKER_US;
     if (until>phase_deadline) until=phase_deadline;
     struct vfs_request request={.deadline=until,.now=marker_now,.pause=marker_pause,
         .operation="3d-probe-marker",.site="native",.background=true};
@@ -589,9 +671,9 @@ int savage3d_owner_prepare(uint32_t generation)
         unsigned tries=0;
         bool done=false;
         if (!client_wait_started) { client_wait_start=started; client_wait_started=true; }
-        while (tries<SAVAGE3D_PROBE_TOTAL_US/1000 && probe_now()-started<SAVAGE3D_PROBE_TOTAL_US &&
-            client_wait_sleeps<SAVAGE3D_PROBE_TOTAL_US/1000 &&
-            probe_now()-client_wait_start<SAVAGE3D_PROBE_TOTAL_US) {
+        while (tries<SAVAGE3D_PROBE_CLIENT_US/1000 && probe_now()-started<SAVAGE3D_PROBE_CLIENT_US &&
+            client_wait_sleeps<SAVAGE3D_PROBE_CLIENT_US/1000 &&
+            probe_now()-client_wait_start<SAVAGE3D_PROBE_CLIENT_US) {
             bool finished=__atomic_load_n(&probe_finished,__ATOMIC_ACQUIRE);
             const struct fb_device *fb=fbdev_get();
             /* A client can switch modes before the boot worker first runs.
@@ -617,7 +699,7 @@ int savage3d_owner_prepare(uint32_t generation)
             (__atomic_load_n(&probe_ready,__ATOMIC_ACQUIRE) && generation==pending_fb.generation);
         if (done || !client_wait_timeout)
             klog("[3d] probe phase=client_wait generation=%u waited_us=%llu bound_us=%u result=%s",
-                generation,probe_now()-started,SAVAGE3D_PROBE_TOTAL_US,done ? "finished" : "timeout");
+                generation,probe_now()-started,SAVAGE3D_PROBE_CLIENT_US,done ? "finished" : "timeout");
         if (!done) client_wait_timeout=true;
         if (!done) return -ETIMEDOUT;
     }
@@ -836,6 +918,7 @@ static void qualification(void)
         return;
     }
     probe_active=true; budget_reason=0; checkpoint_count=0; revalidate_deadline=0;
+    cpu_credit=0; cpu_active=false; probe_cancelled=false;
     probe_cost_count=0;
     last_report=(struct render3d_qualification_report){.scheduled=true};
     optional_gate=optional_stop=false; optional_reason=0; phase_deadline=UINT64_MAX;
@@ -853,7 +936,7 @@ static void qualification(void)
      * never in .record, within the preparation budget. */
     do {
         e=probe_checkpoint(0); if (e) break;
-        e=fbdev_render3d_prepare(fb->generation);
+        e=fbdev_render3d_prepare_cancel(fb->generation,cancel_prepare);
         if (e==-EBUSY) task_sleep_ms(1);
     } while (e==-EBUSY);
     bool pinned=!e;
@@ -892,7 +975,7 @@ static void qualification(void)
             .mode_width=fb->width,.mode_height=fb->height,
             .texture_bytes=SAVAGE3D_TEXTURE_MIN,
             .memory={0,memory_read,memory_write,enter,leave},.job_yield=job_yield,.lost_notify=lost_notify,
-            .probe_checkpoint=probe_checkpoint,.probe_phase=probe_phase,
+            .probe_checkpoint=probe_checkpoint,.probe_phase=probe_phase,.probe_slice=probe_slice,
             .reserve=reserve_heap,.unreserve=return_heap,.detach_owner=return_heap};
         /* Budget optional D24/S8 from this same claimed heap before fixing
          * the texture pool. Keep its existing minimum and the scratch/guards;
@@ -978,7 +1061,7 @@ static void qualification(void)
                     save_target(i);
                 }
                 optional_gate=false;
-                if (!budget_reason && !device.lost && !device.refused) {
+                if (!probe_cancelled && !budget_reason && !device.lost && !device.refused) {
                     layout_key.vendor=pci->vendor; layout_key.id=pci->device; layout_key.revision=pci->revision;
                     layout_key.lfb=fb->phys; layout_key.alias=alias; layout_key.vram=g_boot.display.vram_bytes;
                     layout_key.cursor=engine->cursor_offset; layout_key.generation++;
@@ -991,6 +1074,7 @@ static void qualification(void)
         }
     }
     if (!e) e=probe_check();
+    if (probe_cancelled) { e=-EINTR; reason="mode_change"; layout_key.valid=false; }
     if (budget_reason) { e=-ETIMEDOUT; reason=budget_reason; }
     if (e) device.qualified=device.fullsize_qualified=device.perspective_qualified=
         device.depth24_qualified=device.color565_qualified=false;
@@ -1030,9 +1114,12 @@ static void qualification(void)
             if (returned) klog("[3d] probe phase=cache_return error=%d",returned);
         }
     }
+    /* Once the pin drops the mode waiter can deactivate this engine.
+     * Preserve our restoration proof while it still belongs to this mode. */
+    bool cancelled_restored=probe_cancelled && engine_restored();
     if (pinned) fbdev_render3d_prepared();
     probe_active=false;
-    device.probe_checkpoint=0; device.probe_phase=0;
+    device.probe_checkpoint=0; device.probe_phase=0; device.probe_slice=0;
     if (clear_pending) {
         int clear=retry_clear(pci,clear_pending);
         if (!clear) marker_fresh=false;
@@ -1042,6 +1129,12 @@ static void qualification(void)
         /* A mode stop during the retries already cleared device.qualified. */
         engine->render3d_qualified=device.qualified && !e && !device.lost;
     }
+    if (probe_promoted) {
+        task_set_class(probe_task,P_IDLE);
+        probe_promoted=false;
+    }
+    retry_cancelled=cancelled_restored && e==-EINTR && !device.refused && !device.lost &&
+        !marker_fresh && !marker_retained && !marker_unknown;
     /* fx-accellost: a budget overrun before any marker or hardware command
      * is boot contention (T23: 500 ms preflight), not a result. The
      * background worker retries it once (probe_main). */
@@ -1113,8 +1206,14 @@ static void reap_probe(void)
 }
 void savage3d_desktop_presented(uint32_t generation)
 {
-    (void)generation;
     reap_probe();
+    /* Activation can have skipped scheduling while the cancelled worker
+     * was still dumping its buffered evidence. Retry after it is reaped. */
+    if (retry_cancelled && !probe_task && pending_engine) {
+        const struct fb_device *fb=fbdev_get();
+        if (fb && fb->generation==generation && generation!=scheduled_generation)
+            savage3d_boot_diagnostic(pending_engine,fb);
+    }
 }
 void savage3d_boot_diagnostic(struct savage2d *engine,const struct fb_device *fb)
 {
@@ -1124,6 +1223,7 @@ void savage3d_boot_diagnostic(struct savage2d *engine,const struct fb_device *fb
         (reported && scheduled_generation==fb->generation) || probe_task ||
         marker_fresh || marker_retained || marker_unknown || device.lost || state_unreadable || refused_boot) return;
     reported=true; scheduled_generation=fb->generation;
+    retry_cancelled=false;
     pending_engine=engine; pending_fb=*fb;
     const struct pci_func *pci=display_driver_owner();
     bool same=layout_key.valid && pci && layout_key.vendor==pci->vendor && layout_key.id==pci->device &&
@@ -1134,8 +1234,8 @@ void savage3d_boot_diagnostic(struct savage2d *engine,const struct fb_device *fb
     probe_finished=false;
     probe_ready=false;
     client_wait_started=client_wait_timeout=false; client_wait_sleeps=0;
-    probe_task=task_create_kernel("savage-3d-probe",probe_main,0,P_NORMAL);
+    probe_task=task_create_kernel("savage-3d-probe",probe_main,0,P_IDLE);
     if (!probe_task) { klog("[3d] probe result=blocked reason=worker_memory error=%d",-ENOMEM); return; }
-    klog("[3d] probe phase=queued elapsed_us=0 budget_us=%u after=display_active priority=normal",SAVAGE3D_PROBE_TOTAL_US);
+    klog("[3d] probe phase=queued elapsed_us=0 budget_us=%u after=display_active priority=idle",SAVAGE3D_PROBE_TOTAL_US);
     task_start(probe_task);
 }

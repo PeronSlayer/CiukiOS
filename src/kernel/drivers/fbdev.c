@@ -56,6 +56,7 @@ static unsigned drawing;
 static bool accel_inflight;
 static bool render3d_preparing;
 static bool render3d_mode_waiting;
+static void (*render3d_cancel_prepare)(void);
 static uint32_t video_cache_epoch;
 static struct display_batch *batch_owner;
 static bool batch_cursor_shape;
@@ -1125,6 +1126,7 @@ int fbdev_change_begin(void)
         uint64_t started=g_ticks;
         unsigned sleeps=0;
         render3d_mode_waiting=true;
+        if (render3d_cancel_prepare) render3d_cancel_prepare();
         while (render3d_preparing && sleeps<bound_ms && g_ticks-started<bound_ms) {
             sleeps++;
             task_sleep_ms(1);
@@ -1307,20 +1309,32 @@ void fbdev_change_end(void)
 
 /* F7 private worker exclusion. Persistence/preparation is outside the lock;
  * its pin prevents mode revocation across those yielding operations. */
-int fbdev_render3d_prepare(uint32_t generation)
+int fbdev_render3d_prepare_cancel(uint32_t generation,void (*cancel)(void))
 {
     if (!initialized || !live()) return -EBUSY;
     kmutex_lock(&presenter);
     int e=-EBUSY;
     if (!changing && !render3d_mode_waiting && !accel_initializing && !render3d_preparing &&
         acceleration && device.generation==generation) {
+        render3d_cancel_prepare=cancel;
         render3d_preparing=true; e=0;
     }
     presenter_unlock(); return e;
 }
+int fbdev_render3d_prepare(uint32_t generation)
+{
+    return fbdev_render3d_prepare_cancel(generation,0);
+}
+bool fbdev_render3d_interrupted(void)
+{
+    return render3d_mode_waiting;
+}
 void fbdev_render3d_prepared(void)
 {
-    kmutex_lock(&presenter); render3d_preparing=false; presenter_unlock();
+    kmutex_lock(&presenter);
+    render3d_cancel_prepare=0;
+    render3d_preparing=false;
+    presenter_unlock();
 }
 int fbdev_render3d_enter(uint32_t);
 void fbdev_render3d_leave(void);
