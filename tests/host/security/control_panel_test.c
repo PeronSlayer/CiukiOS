@@ -215,6 +215,10 @@ int ciuki_display_query(struct ciuki_display_info *record)
 { (void)record; errno=ENOSYS; return -1; }
 int ciuki_display_refresh(struct ciuki_display_refresh *record)
 { (void)record; errno=ENOSYS; return -1; }
+int ciuki_display_refresh_request(struct ciuki_display_refresh *record)   /* fx-bc-pwst refresh programming */
+{ (void)record; errno=ENOSYS; return -1; }
+int ciuki_power(uint32_t action)   /* fx-bc-pwst sleep capabilities */
+{ (void)action; errno=ENOSYS; return -1; }
 int ciuki_driver_pack(struct ciuki_driver_pack_job *record)
 { (void)record; errno=ENOSYS; return -1; }
 int ciuki_firmware_inventory(struct ciuki_firmware_page *record)
