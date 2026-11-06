@@ -56,6 +56,7 @@ static int disk_room(const char *path,size_t bytes)
 }
 void ciuki_download_discard(struct ciuki_download_store *s)
 {
+    free(s->buffer);s->buffer=NULL;s->buffered=0;
     if(s->fd>=0)close(s->fd);
     if(s->temporary[0])unlink(s->temporary);
     s->fd=-1;s->temporary[0]=0;s->complete=0;
@@ -89,6 +90,8 @@ int ciuki_download_begin(struct ciuki_download_store *s,const char *directory,co
     s->fd=mkstemp(s->temporary);
     if(s->fd<0) { s->temporary[0]=0;return -1; }
     if(fcntl(s->fd,F_SETFD,FD_CLOEXEC)<0) { int e=errno;ciuki_download_discard(s);errno=e;return -1; }
+    s->buffer=malloc(CIUKI_DOWNLOAD_BUFFER);
+    if(!s->buffer) { int e=ENOMEM;ciuki_download_discard(s);errno=e;return -1; }
     return 0;
 }
 static int write_all(int fd,const void *data,size_t bytes,struct ciuki_download_task *t,size_t offset)
@@ -106,14 +109,31 @@ int ciuki_download_write(struct ciuki_download_store *s,const void *data,size_t 
     if(s->fd<0 || s->complete) { errno=EINVAL;return -1; }
     int error=0;
     if(s->bytes>s->quota || bytes>s->quota-s->bytes)error=EFBIG;
-    else if(disk_room(s->temporary,bytes) || write_all(s->fd,data,bytes,NULL,0))error=errno;
+    const unsigned char *p=data;
+    size_t remaining=bytes;
+    while(!error && remaining) {
+        size_t n=CIUKI_DOWNLOAD_BUFFER-s->buffered;
+        if(n>remaining)n=remaining;
+        memcpy(s->buffer+s->buffered,p,n);s->buffered+=n;p+=n;remaining-=n;
+        if(s->buffered==CIUKI_DOWNLOAD_BUFFER) {
+            /* Free-space queries and writes follow disk batches, not TCP
+             * packets or HTTP callbacks. Include all bytes still in RAM. */
+            if(disk_room(s->temporary,s->buffered) ||
+               write_all(s->fd,s->buffer,s->buffered,NULL,0))error=errno;
+            else s->buffered=0;
+        }
+    }
     if(error) { ciuki_download_discard(s);errno=error;return -1; }
     s->bytes+=bytes;return 0;
 }
 int ciuki_download_complete(struct ciuki_download_store *s)
 {
     if(s->fd<0 || s->complete) { errno=EINVAL;return -1; }
-    if(fsync(s->fd)) { int error=errno;ciuki_download_discard(s);errno=error;return -1; }
+    if((s->buffered && (disk_room(s->temporary,s->buffered) ||
+        write_all(s->fd,s->buffer,s->buffered,NULL,0))) || fsync(s->fd)) {
+        int error=errno;ciuki_download_discard(s);errno=error;return -1;
+    }
+    s->buffered=0;
     s->complete=1;return 0;
 }
 static int save_store(struct ciuki_download_store *s,const char *destination,struct ciuki_download_task *t)
@@ -123,15 +143,20 @@ static int save_store(struct ciuki_download_store *s,const char *destination,str
     int error=0;
     if(disk_room(destination,s->bytes))error=errno;
     if(!error && lseek(s->fd,0,SEEK_SET)<0)error=errno;
-    char buffer[1024];size_t remaining=s->bytes;
+    unsigned char *buffer=s->buffer;size_t remaining=s->bytes;
     while(!error && remaining) {
         if(task_progress(t,s->bytes-remaining)) { error=errno;break; }
-        size_t count=remaining<sizeof(buffer)?remaining:sizeof(buffer);
-        ssize_t n=read(s->fd,buffer,count);
-        if(n<0 && errno==EINTR)continue;
-        if(n<=0) { error=n<0?errno:EIO;break; }
-        if(write_all(out,buffer,(size_t)n,t,s->bytes-remaining))error=errno;
-        remaining-=(size_t)n;
+        size_t count=remaining<CIUKI_DOWNLOAD_BUFFER?remaining:CIUKI_DOWNLOAD_BUFFER,got=0;
+        /* A short source read must not turn into a small destination write. */
+        while(got<count && !error) {
+            if(task_progress(t,s->bytes-remaining)) { error=errno;break; }
+            ssize_t n=read(s->fd,buffer+got,count-got);
+            if(n<0 && errno==EINTR)continue;
+            if(n<=0)error=n<0?errno:EIO;
+            else got+=(size_t)n;
+        }
+        if(!error && write_all(out,buffer,count,t,s->bytes-remaining))error=errno;
+        remaining-=got;
     }
     if(!error && task_progress(t,s->bytes))error=errno;
     if(!error && fsync(out))error=errno;
@@ -183,7 +208,7 @@ struct ciuki_download_task *ciuki_download_task_start(struct ciuki_download_stor
         pthread_attr_destroy(&attr);
     }
     if(error) { task_free(t);errno=error;return NULL; }
-    s->fd=-1;s->temporary[0]=0;s->complete=0;
+    s->fd=-1;s->temporary[0]=0;s->complete=0;s->buffer=NULL;s->buffered=0;
     return t;
 }
 int ciuki_download_task_take(struct ciuki_download_task *t,struct ciuki_download_store *s,size_t *progress,int *error)

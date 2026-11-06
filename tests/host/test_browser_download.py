@@ -20,6 +20,52 @@ import run as runner
 
 
 class DownloadAcceptance(unittest.TestCase):
+    def test_progress_budgets_outlive_img25_rate_and_expire_when_idle(self):
+        # The real recipe needs ~213 s at img25's measured 154 KiB/s.
+        # Replay beyond its former 90 s step and 180 s outer deadlines.
+        from tests.host.test_acceptance import FakeQMP, drive
+        prefix = '[console] [netsurf] download event='
+        case = copy.deepcopy(next(c for c in self.cases() if c['id'] == 'beta-download-large'))
+        case['steps'] = [case['steps'][1]]
+        rows = [(t, prefix + 'progress phase=receive bytes=' + str(t * 154 * 1024))
+                for t in range(1, 213)]
+        rows.append((213, prefix + 'complete bytes=33554432'))
+        with tempfile.TemporaryDirectory() as folder:
+            session = acceptance.Session(case, '12345678', Path(folder), ROOT)
+            drive(session, FakeQMP(parser=session.parser), until=215, step=.5, lines=rows)
+            self.assertTrue(session.done and not session.failed, session.state)
+        budget, history, deadline = dl.ProgressBudget(), [], 180
+        for t, line in rows[:-1]:
+            history.append({'text': line})
+            deadline = budget.observe(history, t, deadline, 180)
+            self.assertLess(t, deadline)
+        self.assertEqual(deadline, 212 + 180)
+        # Duplicates, backwards counts, readiness, unrelated phases/garbage,
+        # and counts above the actual download quota do not renew the timer.
+        for text in (rows[-2][1], prefix + 'progress phase=receive bytes=1',
+                     prefix + 'progress phase=receive bytes=268435457',
+                     prefix + 'progress phase=receive bytes=' + '9' * 5000,
+                     prefix + 'progress phase=unknown bytes=33554432', 'POLLIN'):
+            history.append({'text': text})
+            self.assertEqual(budget.observe(history, 390, deadline, 180), deadline)
+        stalled = [(1, prefix + 'progress phase=receive bytes=1024'),
+                   *[(t, prefix + 'progress phase=receive bytes=1024') for t in range(2, 95)]]
+        with tempfile.TemporaryDirectory() as folder:
+            session = acceptance.Session(case, '12345678', Path(folder), ROOT)
+            drive(session, FakeQMP(parser=session.parser), until=100, step=.5, lines=stalled)
+            self.assertTrue(session.failed)
+            self.assertEqual(session.state[0]['failure_kind'], 'timeout')
+
+    def test_receive_cannot_renew_save_and_each_phase_starts_at_zero(self):
+        rows = [{'text': '[netsurf] download event=progress phase=receive bytes=33554432'}]
+        budget = dl.ProgressBudget()
+        self.assertEqual(budget.observe(rows, 80, 90, 90, 'save'), 90)
+        rows.append({'text': '[console] [netsurf] download event=progress phase=save bytes=65536'})
+        self.assertEqual(budget.observe(rows, 89, 90, 30, 'save'), 119)
+        # Historical progress before this step's cursor cannot extend it.
+        budget = dl.ProgressBudget(start=len(rows))
+        self.assertEqual(budget.observe(rows, 100, 110, 30), 110)
+
     def cases(self):
         return json.loads((ROOT / 'tests/suites/beta-download.json').read_text())['cases']
 
