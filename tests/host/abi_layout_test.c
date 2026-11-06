@@ -1389,7 +1389,7 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_media_format.reserved", __builtin_offsetof(struct ciuki_media_format, reserved), 48u},
     {"constant.CIUKI_MEDIA_LABEL_READ_ONLY", CIUKI_MEDIA_LABEL_READ_ONLY, 1u},
     {"constant.CIUKI_MEDIA_LABEL_MAX", CIUKI_MEDIA_LABEL_MAX, 11u},
-    {"constant.MEDIA_GET_PAGER", MEDIA_GET_PAGER, 0x4d23u},
+    {"constant.MEDIA_GET_PAGER", MEDIA_GET_PAGER, 0x4d25u},
     {"constant.CIUKI_PAGER_STATUS_VERSION", CIUKI_PAGER_STATUS_VERSION, 1u},
     {"constant.CIUKI_PAGER_OFF", CIUKI_PAGER_OFF, 0u},
     {"constant.CIUKI_PAGER_ACTIVE", CIUKI_PAGER_ACTIVE, 1u},

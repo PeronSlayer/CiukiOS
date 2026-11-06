@@ -1537,7 +1537,7 @@ struct ciuki_media_remove {
 /* Read-only mount diagnostics; slot enumeration also includes refused volumes.
  * Unused slots return ENOENT. Input: version, size, slot; other fields zero. */
 /* Copied live pager state; does no file I/O. No pagefile contents exposed. */
-#define MEDIA_GET_PAGER 0x4d23u
+#define MEDIA_GET_PAGER 0x4d25u
 #define CIUKI_PAGER_STATUS_VERSION 1u
 #define CIUKI_PAGER_OFF 0u
 #define CIUKI_PAGER_ACTIVE 1u
