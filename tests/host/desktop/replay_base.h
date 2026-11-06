@@ -23,6 +23,8 @@
 #undef _SC_THREAD_STACK_MIN
 #undef SOCK_STREAM
 #undef SOCK_DGRAM
+#undef SOCK_RAW
+#undef SOCK_SEQPACKET
 #undef SOCK_NONBLOCK
 #undef SOCK_CLOEXEC
 #undef SHUT_RD
@@ -31,9 +33,13 @@
 #undef MSG_PEEK
 #undef MSG_DONTWAIT
 #undef MSG_NOSIGNAL
+#undef MSG_TRUNC
 #undef IPPROTO_IP
 #undef IPPROTO_TCP
 #undef IPPROTO_UDP
+#undef IPPROTO_ICMP
+#include <arpa/inet.h>
+#include <sys/socket.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>

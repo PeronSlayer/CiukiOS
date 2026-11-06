@@ -73,7 +73,7 @@ static void dp_worker(void *v)
     struct ciuki_ppp_config config={.version=CIUKI_PPP_VERSION,.size=sizeof(config),.flags=c->connection.ppp_flags,.authentication=c->connection.authentication,.address=c->connection.address,.dns={c->connection.dns[0],c->connection.dns[1]}};
     if(c->connection.domain[0])snprintf(config.username,sizeof(config.username),"%s\\%s",c->connection.domain,c->connection.username);else snprintf(config.username,sizeof(config.username),"%s",c->connection.username);
     snprintf(config.password,sizeof(config.password),"%s",c->connection.password);
-    dp_progress(c,"Opening the modem...",0,NULL);fd=o->open(o->context,c->connection.port);if(fd<0) { error=-errno;goto done; }
+    dp_progress(c,"Opening the modem...",0,NULL);fd=(o->open)(o->context,c->connection.port);if(fd<0) { error=-errno;goto done; }
     struct ciuki_com_line line={.version=CIUKI_COM_VERSION,.size=sizeof(line),.baud=c->connection.baud,.data_bits=8,.stop_bits=1,.parity=CIUKI_COM_PARITY_NONE,.rx_trigger=1};
     struct ciuki_com_modem modem={.version=CIUKI_COM_VERSION,.size=sizeof(modem)};
     if(o->control(o->context,fd,COM_SET_LINE,&line,sizeof(line)) || o->control(o->context,fd,COM_SET_MODEM,&modem,sizeof(modem))) { error=-errno;goto done; }
@@ -117,7 +117,7 @@ static void dp_worker(void *v)
 done:
     if(fd>=0) {
         /* DTR drop and final close also detach the kernel PPP owner on error. */
-        struct ciuki_com_modem hangup={.version=CIUKI_COM_VERSION,.size=sizeof(hangup)};(void)o->control(o->context,fd,COM_SET_MODEM,&hangup,sizeof(hangup));o->close(o->context,fd);
+        struct ciuki_com_modem hangup={.version=CIUKI_COM_VERSION,.size=sizeof(hangup)};(void)o->control(o->context,fd,COM_SET_MODEM,&hangup,sizeof(hangup));(o->close)(o->context,fd);
     }
     (void)started;dp_wipe(&config,sizeof(config));dp_wipe(c->connection.password,sizeof(c->connection.password));
     char message[128];if(error && error!=-ECANCELED)snprintf(message,sizeof(message),"Connection failed: %s",strerror(-error));else snprintf(message,sizeof(message),"Disconnected");dp_progress(c,message,error== -ECANCELED?0:error,NULL);

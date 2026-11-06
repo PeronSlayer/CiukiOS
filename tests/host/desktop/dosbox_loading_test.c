@@ -43,6 +43,8 @@ void dos_clip_init(int channel,uint32_t *pixels) { assert(channel==3 && pixels==
 void dos_clip_vm(uint32_t id,uint32_t generation,uint32_t server) { (void)id; (void)generation; (void)server; }
 int dos_clip_recv(struct ciuki_message *m) { return ciuki_channel_recv(3,m,DONTWAIT); }
 int dos_clip_action(unsigned action) { assert(!action); return 0; }
+int dos_clip_drop(const char *source)
+{ (void)source; assert(!"loading replay must not dispatch a file drop"); return -EOPNOTSUPP; }
 int dos_clip_input(const struct desk_packet *p) { (void)p; return 0; }
 void dos_clip_tick(int focused) { (void)focused; }
 void dos_clip_policy(int fast) { assert(fast==0 || fast==1); }

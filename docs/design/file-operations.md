@@ -300,9 +300,12 @@ ANSI-link code pages remain outside G8.
 ## fx-bc fm2 round 2 object contracts
 
 Recycle Restore and drag-out now retain each root's complete 280-byte INFO2
-record in the private CIUKUND2 Undo journal. Their inverse moves the item back
+record in the private CIUKUND3 ten-level Undo journal. Their inverse moves the item back
 and restores its original path, index, drive, deletion FILETIME and recorded
-size. Legacy CIUKUNDO remains readable. The inverse worker retains its journal
+size. Both former CIUKUND2 layouts (fm1 stack and fm2 metadata-bearing single
+level) and legacy CIUKUNDO remain readable. Partial inverses replace only the
+newest level with unfinished entries; earlier levels remain available.
+The inverse worker retains its journal
 while it runs; failed, skipped and replacement transfers preserve existing
 data and do not claim a successful inverse.
 

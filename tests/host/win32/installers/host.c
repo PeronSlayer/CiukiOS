@@ -197,8 +197,6 @@ HANDLE W32API FindFirstFileW(const WCHAR *w,WIN32_FIND_DATAW *out)
 { char p[260];WIN32_FIND_DATAA a;if(!wide_path(w,p))return K32_INVALID;HANDLE h=FindFirstFileA(p,&a);if(h!=K32_INVALID)wide_find(&a,out);return h; }
 BOOL W32API FindNextFileW(HANDLE h,WIN32_FIND_DATAW *out)
 { WIN32_FIND_DATAA a;if(!next(h,&a))return 0;wide_find(&a,out);return 1; }
-DWORD W32API GetTickCount(void)
-{ struct timespec t;assert(!clock_gettime(CLOCK_MONOTONIC,&t));return (DWORD)((uint64_t)t.tv_sec*1000+t.tv_nsec/1000000); }
 BOOL W32API FindNextFileA(HANDLE h,WIN32_FIND_DATAA *d){return next(h,d);}
 BOOL W32API FindClose(HANDLE h){struct find *f=h;closedir(f->dir);free(f);return 1;}
 int W32API MessageBoxA(HANDLE w,const char *text,const char *title,DWORD flags){(void)w;(void)text;(void)title;(void)flags;return host_cancel?2:1;}

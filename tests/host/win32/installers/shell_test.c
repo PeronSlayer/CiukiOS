@@ -120,8 +120,9 @@ static void cross_consumer_links(struct interface *link,struct interface *persis
   assert(DeleteFileA(path));
   puts("PASS CIUKLNK3/v4 desktop -> Win32 Load/Save -> desktop/iconx round trips: custom/target icons, full identity, edits and malformed records");
 }
+extern void W32API Sleep(DWORD);
 static void slow_link_search(const char *pattern)
-{ (void)pattern;struct timespec delay={0,5000000};assert(!nanosleep(&delay,NULL)); }
+{ (void)pattern;Sleep(5); } /* Same modeled clock as DDE discovery. */
 static void open_test_link(const WCHAR *name,struct interface **link,struct interface **persist)
 {
   SHELL_GUID cls=guid(0x21401),fid=guid(1),iid=guid(0x214ee),pid=guid(0x10b);

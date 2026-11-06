@@ -581,6 +581,9 @@ static uint32_t proc_records(void *buffer, uint32_t bytes)
 /* Desktop shell services: the gate scenarios never use the mixer or the power interface. */
 int ciuki_devctl(int fd, uint32_t op, void *record, uint32_t size)
 { (void)fd; (void)op; (void)record; (void)size; errno = ENODEV; return -1; }
+/* Network interface discovery belongs to the separate network replay. */
+int ciuki_net_info(unsigned operation,void *record,uint32_t size)
+{ (void)operation; (void)record; (void)size; errno=ENOSYS; return -1; }
 int ciuki_power(uint32_t action) { (void)action; errno = ENOSYS; return -1; }
 /* G6 file information (call 98): not modelled; Files' Properties falls back. */
 int ciuki_file_info_set(const char *path, uint32_t mask, const struct ciuki_file_info *in) { (void)path; (void)mask; (void)in; errno = ENOSYS; return -1; }
