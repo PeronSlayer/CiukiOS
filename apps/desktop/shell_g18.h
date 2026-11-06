@@ -64,6 +64,12 @@ void desk_shortcut_properties(struct desktop *d,unsigned link,int repair)
 {
     if (link>=d->v3_link_count) return;
     d->sh.shortcut_record=d->v3_links[link].launch;
+    d->sh.shortcut_item=d->v3_links[link].source_item;
+    if (!d->sh.shortcut_item.path[0]) (void)desk_folder_capture_path(d,d->v3_links[link].source,&d->sh.shortcut_item);
+    /* An initial scan can precede the first published media snapshot. Bind
+     * its previously unknown generation when the user accepts this source. */
+    if (!d->sh.shortcut_item.generation && d->sh.shortcut_item.volume>='A' && d->sh.shortcut_item.volume<='Z')
+        d->sh.shortcut_item.generation=d->sh.media.generation[d->sh.shortcut_item.volume-'A'];
     snprintf(d->sh.shortcut_source,sizeof(d->sh.shortcut_source),"%s",d->v3_links[link].source);
     snprintf(d->sh.shortcut_number,sizeof(d->sh.shortcut_number),"%d",d->sh.shortcut_record.icon_index);
     snprintf(d->sh.shortcut_status,sizeof(d->sh.shortcut_status),"%s",repair ?
@@ -239,7 +245,7 @@ static int shortcut_save(struct desktop *d,int index,int close)
         damage(d,desk_outer(&d->clients[index])); return 0;
     }
     d->sh.shortcut_record.icon_index=(int32_t)n;
-    int error=d->v3_link_save ? d->v3_link_save(d,d->sh.shortcut_source,&d->sh.shortcut_record) : -EOPNOTSUPP;
+    int error=d->v3_link_save ? d->v3_link_save(d,&d->sh.shortcut_item,&d->sh.shortcut_record) : -EOPNOTSUPP;
     snprintf(d->sh.shortcut_status,sizeof(d->sh.shortcut_status),"%s",error ?
         "The shortcut could not be saved. Try again after the current operation." : "Changes queued for saving.");
     if (!error && close) desk_request_close(d,index);

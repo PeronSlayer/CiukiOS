@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Production shell input replay with an injectable FAT-like tree. */
 #include "fake.h"
+#include "../../../apps/files/link_recovery.h"
 #define fake_reset fake_tree_reset
 #include "fake_vfs.h"
 #undef fake_reset

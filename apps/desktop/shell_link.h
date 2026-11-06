@@ -6,6 +6,7 @@
 #ifndef CIUKI_SHELL_LINK_H
 #define CIUKI_SHELL_LINK_H
 #include "protocol.h"
+#include "file_item.h"
 #include <string.h>
 #include <strings.h>
 /* Self-contained codec: model-only users do not need the desktop wire parser. */
@@ -58,6 +59,7 @@ struct desk_link_entry {
     struct desk_launch_record launch;
     char source[260]; /* re-read at activation; never launch stale cached bytes */
     unsigned desktop;
+    struct desk_file_item source_item;
     uint64_t source_size;
     int64_t source_modified;
 };

@@ -248,7 +248,8 @@ static int footprint_master_save(const char *directory,unsigned left,unsigned ri
 #undef pthread_create
 #ifndef DESK_FOOTPRINT_TEST
 /* The new startup regression stops before the scan thread can touch a VFS. */
-const struct fm_vfs *fm_native_vfs(void) { assert(startup_recovery_active);return NULL; }
+static const struct fm_vfs *shortcut_edit_fs;
+const struct fm_vfs *fm_native_vfs(void) { if (shortcut_edit_fs) return shortcut_edit_fs; assert(startup_recovery_active);return NULL; }
 #endif
 static int startup_thread_create(pthread_t *thread,const pthread_attr_t *attr,
                                  void *(*entry)(void *),void *arg)
@@ -2048,6 +2049,73 @@ static void test_browser_saved_file_services(void)
 #endif
     puts("PASS fx-dlreopen: browser fixture starts saved-file services, refuses worker failure, Files queues the saved path, busy/unrelated requests fail closed, native editor window created");
 }
+#ifndef DESK_FOOTPRINT_TEST
+static struct fm_meta shortcut_edit_meta;
+static int shortcut_edit_missing,shortcut_edit_change_after_stat;
+static unsigned shortcut_edit_stats;
+static int shortcut_edit_stat(void *ctx,const char *path,struct fm_meta *out)
+{
+    (void)ctx; (void)path;
+    if (shortcut_edit_missing) return -ENOENT;
+    *out=shortcut_edit_meta;
+    if (++shortcut_edit_stats==1 && shortcut_edit_change_after_stat) shortcut_edit_meta.dev++;
+    return 0;
+}
+static void test_captured_shortcut_properties(void)
+{
+    static const unsigned actions[]={12,10,9}; /* Apply, OK, Repair Target */
+    char dir[]="build/host/shortcut-edit-XXXXXX",absolute[FM_PATH]; assert(mkdtemp(dir));
+    char cwd[FM_PATH]; assert(getcwd(cwd,sizeof(cwd)));
+    assert(snprintf(absolute,sizeof(absolute),"%s/%s",cwd,dir)<(int)sizeof(absolute));
+    static const struct fm_vfs fs={.stat_path=shortcut_edit_stat}; shortcut_edit_fs=&fs;
+    for (unsigned action=0;action<3;action++) for (unsigned changed=0;changed<6;changed++) for (unsigned queued=0;queued<2;queued++) {
+        struct desktop *d=calloc(1,sizeof(*d)); struct links_worker *w=calloc(1,sizeof(*w)); assert(d && w);
+        struct links_worker *previous=links_worker; links_worker=w; w->desktop=d;
+        fake_reset(); desk_init(d,&fake_ops,640,480); desk_shell_enable(d);
+        d->sh.folder=calloc(1,sizeof(*d->sh.folder)); assert(d->sh.folder);
+        struct desk_folder *f=d->sh.folder; f->model.fs=fs;
+        shortcut_edit_meta=(struct fm_meta){.type=FM_FILE,.dev=17}; shortcut_edit_missing=0;
+        shortcut_edit_stats=0; shortcut_edit_change_after_stat=0;
+        d->v3_links=calloc(1,sizeof(*d->v3_links)); assert(d->v3_links); d->v3_link_count=1;
+        struct desk_link_entry *entry=&d->v3_links[0];
+        assert(snprintf(entry->source,sizeof(entry->source),"%s/Test.lnk",absolute)<(int)sizeof(entry->source));
+        entry->launch=(struct desk_launch_record){.show=1}; strcpy(entry->launch.label,"Original"); strcpy(entry->launch.target,"https://ciuki.example/");
+        assert(!desk_shortcut_write(entry->source,&entry->launch));
+        d->sh.media.generation[2]=41; desk_folder_media_update(d);
+        /* Exercise scan publication, with no Desktop/custom row for this path. */
+        struct link_stamp stamp;
+        struct links_scan scan={.out=entry,.stamps=&stamp,.cap=1,.budget=8,.folder=f};
+        links_directory(&scan,absolute,0,1,1);
+        assert(scan.count==1 && entry->source_item.known && entry->source_item.meta.dev==17 && entry->source_item.generation==41);
+        assert(!pthread_mutex_init(&w->mutex,NULL) && !pthread_cond_init(&w->changed,NULL));
+        d->v3_link_save=link_save_async;
+        desk_shortcut_properties(d,0,action==2); int index=d->focus; assert(index>=0);
+        strcpy(d->sh.shortcut_record.arguments,"accepted edit");
+        d->sh.shortcut_field=actions[action];
+        if (queued) { assert(desk_shell_key(d,DU_KEY_ENTER,1)); assert(w->edit_requested); }
+        /* Change either while the dialog is open, or after queue acceptance. */
+        if (changed==1) shortcut_edit_meta.dev++;
+        if (changed==2) shortcut_edit_meta.type=FM_OTHER;
+        if (changed==3) { d->sh.media.generation[2]=42; desk_folder_media_update(d); }
+        if (changed==4) shortcut_edit_missing=1;
+        /* A newer inventory or dialog record must not replace the accepted guard. */
+        (void)link_source_capture(f,entry->source,&entry->source_item);
+        if (!queued) { assert(desk_shell_key(d,DU_KEY_ENTER,1)); assert(w->edit_requested); }
+        else d->sh.shortcut_item=entry->source_item;
+        shortcut_edit_stats=0; shortcut_edit_change_after_stat=changed==5;
+        int result=links_edit_once(w);
+        assert(result==(changed==4 ? -ENOENT : changed ? -ESTALE : 0));
+        struct desk_launch_record saved; assert(!link_read(NULL,entry->source,&saved));
+        assert(!strcmp(saved.arguments,changed ? "" : "accepted edit"));
+        assert(!unlink(entry->source));
+        drop_all(d); free(f); d->sh.folder=NULL;
+        free(d->v3_links); free(d); links_worker=previous;
+        assert(!pthread_cond_destroy(&w->changed) && !pthread_mutex_destroy(&w->mutex)); free(w);
+    }
+    shortcut_edit_fs=NULL; assert(!rmdir(dir)); fake_reset();
+    puts("PASS captured shortcut Properties: 36 Apply/OK/Repair cases retain outside-list source device/type/media generation through dialog, queue and pre-write revalidation; missing refuses, unchanged saves");
+}
+#endif
 static void test_g26c_path_queue(void)
 {
     struct desktop *d=calloc(1,sizeof(*d));struct links_worker *w=calloc(1,sizeof(*w));assert(d && w);
@@ -2300,6 +2368,7 @@ int main(int argc,char **argv)
     if (argc==2 && !strcmp(argv[1],"--files-computer")) { test_files_computer_launchers(); return 0; }
     test_firstboot_activation();
     #ifndef DESK_FOOTPRINT_TEST
+    test_captured_shortcut_properties();
     test_custom_launch_result();
     test_session_recovery_worker();
     #endif

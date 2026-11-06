@@ -261,11 +261,10 @@ static int folder_async_delete(struct desktop *d,int empty)
     }
     return action_start(d,a);
 }
-static int folder_async_picker(struct desktop *d,const char *path)
+static int folder_async_picker(struct desktop *d,const struct desk_file_item *item)
 {
     struct folder_action *a=action_new(d,FA_PICKER); if (!a) return -EBUSY;
-    snprintf(a->path,sizeof(a->path),"%s",path);
-    if (path[0]) (void)desk_folder_capture_path(d,path,&a->target_item);
+    strcpy(a->path,item->path); a->target_item=*item;
     return action_start(d,a);
 }
 static int folder_async_check(struct desktop *d)

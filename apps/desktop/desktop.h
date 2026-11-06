@@ -663,7 +663,7 @@ struct desktop {
     /* Enumerate a fresh bounded snapshot; read source again before launch. */
     int (*v3_links_list)(struct desktop *, struct desk_link_entry *, unsigned);
     int (*v3_link_read)(struct desktop *, const char *, struct desk_launch_record *);
-    int (*v3_link_save)(struct desktop *, const char *, const struct desk_launch_record *);
+    int (*v3_link_save)(struct desktop *, const struct desk_file_item *, const struct desk_launch_record *);
     const uint32_t *(*v3_link_icon)(struct desktop *, const char *, unsigned);
     int (*v3_launch)(struct desktop *, const struct desk_launch_record *);
     struct desk_program programs[DESK_MENU_MAX];

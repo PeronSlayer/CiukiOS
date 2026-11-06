@@ -280,7 +280,7 @@ identity/geometry outcomes require UI/filesystem observations; worker and
 latency serial records alone do not prove them.
 
 - `[desktop] worker role=input-compositor-shell`, `system-icons`, `file-icons`,
-  `folder-action`, `shell-metadata`, `media-remove`, `observer-open`,
+  `folder-action`, `links`, `shell-metadata`, `media-remove`, `observer-open`,
   `power-cleanup`, `registry-backup` and `win32-storage` map task IDs to roles.
 - `[desktop] storage-result kind=folder command=... ms=... error=...`,
   `kind=shell mask=...`, and `kind=win32 operation=... action=...` show slow
@@ -299,3 +299,40 @@ latency serial records alone do not prove them.
 Tick=6, Idle-result=7, Server-spawn=8. Folder action values follow `folder.h`;
 negative values describe policy, wizard, drag and handoff worker requests in
 `folder_async.inc`. These are private diagnostics, not ABI constants.
+
+## Round 4 captured producer closure
+
+Rechecked the Microsoft Shell namespace, asynchronous icon extraction,
+WM_ENDSESSION and dragging sources linked above, and the read-only Windows 98
+Resource Kit chapter 28 (wrkc28_4.htm, wrkc28_5.htm, wrkc28_8.htm).
+The namespace describes object identity independently of displayed positions;
+the Resource Kit establishes independent shell work and input queues. The
+resulting implementation decision is to retain each accepted private
+`desk_file_item` across the remaining queues, with all physical validation
+on workers. These are implementation guards, not Windows PIDLs or persistent
+filesystem capabilities.
+
+Shortcut Properties captures its source at dialog opening. Apply, OK and
+Repair pass that same record to the links mailbox. Source snapshots include
+worker-read device/type metadata and published media generation, including
+shortcuts outside the Desktop and custom-menu listing. The worker validates
+before reading and again immediately before replacement; inventory refreshes
+cannot silently substitute a source or renew its generation.
+
+Shortcut-folder hover captures the resolved target metadata (including the
+cached target device) and generation with its resolved path. Subsequent hover
+turns reuse that record. Browse Enter navigation passes its accepted picker
+row record directly into the action, rather than recapturing an unknown path.
+Typed paths and Up retain path capture, as they have no accepted row record.
+No new synchronous UI storage operation, kernel ABI or SDK record is needed.
+The prior same-path/same-device recreation and post-validation race limits
+still apply. See the worktree report for exact regression commands/results.
+
+On the next trial, include Apply, OK and Repair on an open shortcut Properties
+sheet while media changes or the source disappears. Also navigate Browse and
+drop onto a folder shortcut whose target is outside Desktop/custom listings.
+The accepted source/target must be the only possible write destination;
+stale operations must leave the replacement untouched. The existing worker,
+VFS-hold and display records above establish execution roles and timing;
+the saved shortcut bytes and physical target contents establish identity.
+Host timing does not establish the T23 input-to-present bound.

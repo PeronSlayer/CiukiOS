@@ -3502,6 +3502,7 @@ static void dnd_evaluate(struct desktop *d)
                     allowed=kind==SH_DROP_PROGRAM ? FM_EFFECT_COPY : kind==SH_DROP_ICON ? g->source_allowed : 0;
                     snprintf(destination,sizeof(destination),"%s",g->resolved_destination);
                 } else {
+                memset(&g->resolved_item,0,sizeof(g->resolved_item));
                 const char *linkpath=ic->action==SH_ACT_WIN32_LINK ? icon_position_name(d,k) : ic->argument;
                 const char *ext=strrchr(linkpath,'.');
                 if (ic->action==SH_ACT_WIN32_LINK || (ext && !strcasecmp(ext,".lnk"))) {
@@ -3510,7 +3511,7 @@ static void dnd_evaluate(struct desktop *d)
                         char path[FM_PATH]; struct fm_meta meta;
                         if (!fm_posix_path(path,record->target) &&
                             !(d->wake ? desk_folder_cached_stat(d,path,&meta) : desk_folder_storage(d)->stat_path(desk_folder_storage(d)->ctx,path,&meta))) {
-                            if (meta.type==FM_DIR) { kind=SH_DROP_ICON; target=k; allowed=g->source_allowed; snprintf(destination,sizeof(destination),"%s",path); }
+                            if (meta.type==FM_DIR) { kind=SH_DROP_ICON; target=k; allowed=g->source_allowed; snprintf(destination,sizeof(destination),"%s",path); (void)desk_folder_capture_meta(d,path,&meta,&g->resolved_item); }
                             else if (desktop_program_target(d,path,&meta)) { kind=SH_DROP_PROGRAM; target=k; allowed=FM_EFFECT_COPY; }
                         }
                     }
@@ -3557,7 +3558,10 @@ static void dnd_evaluate(struct desktop *d)
     g->kind = kind; g->target = target;
     snprintf(g->destination, sizeof(g->destination), "%s", destination);
     memset(&g->destination_item,0,sizeof(g->destination_item));
-    if (*destination) (void)desk_folder_capture_path(d,destination,&g->destination_item);
+    if (*destination) {
+        if (target==g->resolved_icon && g->resolved_item.path[0] && fm_same_path(destination,g->resolved_item.path)) g->destination_item=g->resolved_item;
+        else (void)desk_folder_capture_path(d,destination,&g->destination_item);
+    }
     g->effect = effect; g->allowed = allowed;
     if (kind == SH_DROP_FILES) dnd_over(d, 0);
     if (task != g->hover_task) { g->hover_task = task; g->hover_ns = d->now_ns ? d->now_ns : 1; }

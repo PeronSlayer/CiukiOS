@@ -21,7 +21,7 @@ static int folder_execute(struct desktop *,const struct folder_command *);
 static int delete_request_bound(struct desktop *,const struct desk_file_item *,unsigned,unsigned);
 static int folder_async_service(struct desktop *);
 static int folder_async_delete(struct desktop *,int);
-static int folder_async_picker(struct desktop *,const char *);
+static int folder_async_picker(struct desktop *,const struct desk_file_item *);
 static int folder_async_check(struct desktop *);
 static int folder_async_transfer(struct desktop *,const struct desk_file_item *,unsigned,const struct desk_file_item *,int,int32_t,int32_t);
 static int folder_async_legacy_drop(struct desktop *,int);
@@ -52,7 +52,7 @@ void desk_folder_media_update(struct desktop *d)
     for (unsigned i=0;i<26;i++)
         __atomic_store_n(&d->sh.folder->media_generation[i],d->sh.media.generation[i],__ATOMIC_RELEASE);
 }
-static int item_capture(struct desktop *d,const char *path,const struct fm_meta *meta,struct desk_file_item *item)
+int desk_folder_capture_meta(struct desktop *d,const char *path,const struct fm_meta *meta,struct desk_file_item *item)
 {
     if (!path || !*path || strlen(path)>=sizeof(item->path)) return -EINVAL;
     memset(item,0,sizeof(*item)); strcpy(item->path,path); item->volume=fm_volume(path);
@@ -64,22 +64,22 @@ int desk_folder_capture_entry(struct desktop *d,unsigned row,struct desk_file_it
 {
     struct desk_folder *f=d->sh.folder;
     if (!f || row>=f->model.count || row+3>=(unsigned)d->sh.icon_count || !d->sh.icons[row+3].argument[0]) return -ENOENT;
-    return item_capture(d,d->sh.icons[row+3].argument,&f->model.entries[row].meta,item);
+    return desk_folder_capture_meta(d,d->sh.icons[row+3].argument,&f->model.entries[row].meta,item);
 }
 int desk_folder_capture_path(struct desktop *d,const char *path,struct desk_file_item *item)
 {
     struct desk_folder *f=d->sh.folder;
-    if (f && f->container.path[0] && fm_same_path(path,f->container.path)) return item_capture(d,path,f->container.known ? &f->container.meta : NULL,item);
+    if (f && f->container.path[0] && fm_same_path(path,f->container.path)) return desk_folder_capture_meta(d,path,f->container.known ? &f->container.meta : NULL,item);
     for (unsigned i=0;f && i<f->model.count && i+3<(unsigned)d->sh.icon_count;i++)
         if (fm_same_path(path,d->sh.icons[i+3].argument)) return desk_folder_capture_entry(d,i,item);
     if (d->sh.custom) {
         const struct sh_folder_snapshot *s=d->sh.custom;
         for (unsigned i=0;i<s->count;i++) if (fm_same_path(path,s->entries[i].path))
-            return item_capture(d,path,s->entries[i].meta_known ? &s->entries[i].meta : NULL,item);
+            return desk_folder_capture_meta(d,path,s->entries[i].meta_known ? &s->entries[i].meta : NULL,item);
         for (unsigned i=0;i<s->folders_count;i++) if (fm_same_path(path,s->folders[i]))
-            return item_capture(d,path,s->folder_meta_known[i] ? &s->folder_meta[i] : NULL,item);
+            return desk_folder_capture_meta(d,path,s->folder_meta_known[i] ? &s->folder_meta[i] : NULL,item);
     }
-    return item_capture(d,path,NULL,item);
+    return desk_folder_capture_meta(d,path,NULL,item);
 }
 static int item_validate(const struct desk_folder *f,const struct fm_vfs *fs,const struct desk_file_item *item)
 {
@@ -131,7 +131,7 @@ static int model_item(struct desktop *d,const struct fm_model *m,unsigned row,st
         strcpy(path,m->result_paths[e->result-1]);
     } else if (m->fs.physical) return -ESTALE;
     else r=m->path[0] ? fm_join(path,m->path,e->name) : fm_posix_path(path,e->name);
-    return r ? r : item_capture(d,path,&e->meta,item);
+    return r ? r : desk_folder_capture_meta(d,path,&e->meta,item);
 }
 /* Each merged enumeration gets a private name map. Freeze physical paths
  * beside its entries before publishing; another poll cannot change that map
@@ -338,7 +338,7 @@ int desk_folder_cached_stat(struct desktop *d,const char *path,struct fm_meta *m
     for (unsigned k=0;k<d->v3_link_count;k++) {
         const struct desk_launch_record *r=&d->v3_links[k].launch; char target[FM_PATH];
         if (r->target_type && !fm_posix_path(target,r->target) && fm_same_path(target,path)) {
-            *meta=(struct fm_meta){.type=(enum fm_type)(r->target_type-1),.size=r->target_size,.modified=r->target_modified}; return 0;
+            *meta=(struct fm_meta){.type=(enum fm_type)(r->target_type-1),.size=r->target_size,.modified=r->target_modified,.dev=r->target_dev,.ino=r->target_ino}; return 0;
         }
     }
     return -EAGAIN;
@@ -978,15 +978,22 @@ void desk_folder_shortcut_begin(struct desktop *d)
     f->wizard_window=desk_internal_open(d,DESK_INTERNAL_SHORTCUT_WIZARD);
     if (f->wizard_window<0) f->wizard=0;
 }
-static int shortcut_picker(struct desktop *d, const char *path)
+static int shortcut_picker_item(struct desktop *d,const struct desk_file_item *item)
 {
+    const char *path=item->path;
     struct desk_folder *f=d->sh.folder;
     ++f->wizard_serial;
-    if (d->wake) return folder_async_picker(d,path);
+    if (d->wake) return folder_async_picker(d,item);
     if (!f->picker) { f->picker=calloc(1,sizeof(*f->picker)); if (!f->picker) return -ENOMEM; fm_init(f->picker,folder_physical_fs(f)); }
-    int r=fm_navigate(f->picker,path);
+    int r=item->path[0] ? item_validate(f,folder_physical_fs(f),item) : 0;
+    if (!r) r=fm_navigate(f->picker,path);
     if (!r) { f->wizard=3; f->wizard_focus=1; f->picker_scroll=0; f->picker_click=-1; snprintf(f->picker_path,sizeof(f->picker_path),"%s",path); }
     return r;
+}
+static int shortcut_picker(struct desktop *d,const char *path)
+{
+    struct desk_file_item item={0}; int r=path[0] ? desk_folder_capture_path(d,path,&item) : 0;
+    return r ? r : shortcut_picker_item(d,&item);
 }
 static int shortcut_command(struct desk_folder *f)
 {
@@ -1065,8 +1072,7 @@ void desk_folder_shortcut_key(struct desktop *d, int code, unsigned ch)
         m->active=(unsigned)next;
     } else if (code==DU_KEY_ENTER && f->wizard==3 && f->wizard_focus==1 && f->picker->count && f->picker->entries[f->picker->active].meta.type==FM_DIR) {
         struct desk_file_item item; int r=model_item(d,f->picker,f->picker->active,&item);
-        const char *path=item.path;
-        if (!r) r=shortcut_picker(d,path);
+        if (!r) r=shortcut_picker_item(d,&item);
         if (r) snprintf(f->wizard_error,sizeof(f->wizard_error),"%s",strerror(-r));
     } else if (code==DU_KEY_ENTER || (code==DU_KEY_SPACE && f->wizard_focus>0 && (f->wizard!=3 || f->wizard_focus>1))) {
         desk_folder_shortcut_action(d,f->wizard_focus>=1 ? (unsigned)f->wizard_focus : 3); return;
