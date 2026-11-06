@@ -10,22 +10,29 @@ uint32_t video_read(struct video_native *s, unsigned width, uint32_t reg)
 { return s->io.read(s->io.ctx,width,reg); }
 void video_write(struct video_native *s, unsigned width, uint32_t reg, uint32_t value)
 { s->io.write(s->io.ctx,width,reg,value); }
+/* fx-t26 (the class of the SuperSavage img26 timeout): the 20 ms deadline
+ * governs while the clock advances. The poll bound counts only consecutive
+ * observations without clock progress, so a stopped clock still ends the
+ * wait; a total count of 4096 unpaced register reads (about 1-4 ms on a
+ * PCI/AGP or integrated bus) used to expire long before the deadline. */
 int video_wait(struct video_native *s, int (*poll)(struct video_native *))
 {
-    uint64_t start=s->io.now(s->io.ctx), slice=start;
+    uint64_t start=s->io.now(s->io.ctx), slice=start, last=start;
+    unsigned stalled=0;
     s->waits++;
-    for (unsigned i=0;i<VIDEO_WAIT_POLLS;i++) {
+    for (unsigned i=0;;i++) {
         int e=poll(s);
         if (e!=-EAGAIN) return e;
         uint64_t now=s->io.now(s->io.ctx);
         if (now-start>=VIDEO_WAIT_US) return -ETIMEDOUT;
+        if (now<=last) { if (++stalled>=VIDEO_WAIT_POLLS) return -ETIMEDOUT; }
+        else { last=now; stalled=0; }
         if (s->pause && (now-slice>=1000 || (i && !(i%512)))) {
             e=s->pause(s->pause_arg);
             if (e) return e;
             slice=s->io.now(s->io.ctx);
         }
     }
-    return -ETIMEDOUT; /* also bounded with a stopped clock */
 }
 int video_fault(struct video_native *s, const char *why, int e)
 {

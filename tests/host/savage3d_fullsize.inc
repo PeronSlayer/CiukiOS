@@ -14,6 +14,12 @@ static int qualification_checkpoint3d(void *ctx)
 }
 static uint32_t read_pressure3d(void *ctx,uint32_t reg)
 {
+    if (clear_busy_until3d && reg==SAVAGE_STATUS) {
+        if (m.us<clear_busy_until3d) { m.status_reads++; return 0x07400000; }
+        m.reg[SAVAGE_EVENT_STATUS/4]=clear_event3d;
+        clear_event3d=0; clear_busy_until3d=0;
+    }
+    if (m.stuck && reg==SAVAGE_STATUS) { m.status_reads++; return 0x07400000; }
     if (reg==SAVAGE_STATUS && m.fifo_used==32) m.fifo_drain=(++pressure_reads3d&1) ? 0 : 8;
     return model_read(ctx,reg);
 }
@@ -65,31 +71,61 @@ static void fullsize3d(unsigned w,unsigned h,unsigned fault)
     if (fault==11) probe_lod_bias3d=1;
     if (fault==12) probe_filter_bits3d=7;
     if (fault==13) probe_address_bits3d=7;
+    if (fault==18) tile_dead3d=true; /* failed alias setup, original tile restored */
+    clear_busy_us3d=fault==19 ? 1702 : fault==20 ? 8000 : 0; /* 20: two clears stay inside one 20 ms job window */
+    clear_hang3d=fault==21 || fault==22; m.clear_on_reset=fault==21;
+    clear_busy_count3d=0; clear_busy_until3d=0; clear_event3d=0;
     if (fault==4) gpu3d.heap.bytes-=4*1024*1024; /* preflight, before entry/writes */
     read_delay3d=fault==5 ? 2 : fault==6 ? 9 : 0;
     qualification_yields3d=0;
-    if (!fault) gpu3d.probe_checkpoint=qualification_checkpoint3d;
+    if (!fault || fault>=18) gpu3d.probe_checkpoint=qualification_checkpoint3d;
     uint64_t gate_start=m.us;
-    fullsize_color_fault3d=fault>=14 ? fault : 0;
+    fullsize_color_fault3d=fault>=14 && fault<=17 ? fault : 0;
     int e=savage3d_fullsize_probe(&gpu3d,&reference3d);
     fullsize_color_fault3d=0;
+    tile_dead3d=false; clear_busy_us3d=0; clear_hang3d=false;
     gpu3d.probe_checkpoint=0;
     read_delay3d=0; slow_guard3d=false; sampling3d.affine=false; sampling3d.bias=0; probe_filter_bits3d=0; probe_lod_bias3d=0; probe_address_bits3d=0;
     if (e && !fault) fprintf(stderr,"fullsize %ux%u error=%d phase=%u expected=%08x actual=%08x channel=%u depth=%u\n",
         w,h,e,gpu3d.failed_phase,gpu3d.expected,gpu3d.actual,gpu3d.max_channel_error,gpu3d.max_depth_error);
-    bool success=!fault || fault==5 || (fault>=8 && fault<=14);
+    bool success=!fault || fault==5 || (fault>=8 && fault<=14) || fault==19 || fault==20;
     FULL_CHECK((e==0)==success && gpu3d.fullsize_qualified==success);
     if (fault==7) FULL_CHECK(e==-EIO && gpu3d.lost && test_engine.quarantined && gpu3d.guard_offset==gpu3d.heap.first+508);
     if (fault>=8 && fault<=13) FULL_CHECK(!gpu3d.perspective_qualified && gpu3d.precision_error==-EILSEQ && !gpu3d.lost && gpu3d.fullsize_qualified);
-    if (!fault) FULL_CHECK(gpu3d.perspective_qualified && gpu3d.precision_samples && qualification_yields3d);
+    if (!fault || fault==19 || fault==20) FULL_CHECK(gpu3d.perspective_qualified && gpu3d.precision_samples && qualification_yields3d);
+    if (fault==19 || fault==20) FULL_CHECK(clear_busy_count3d && !clear_busy_until3d && !clear_event3d && !test_engine.quarantined &&
+        !test_engine.render3d_hang && !gpu3d.hang_gate);
+    /* fx-t26 lead decision: a genuine hang in an optional gate. The CR66
+     * reset ends it: the minimum stays qualified (re-validated after the
+     * 2D recovery), the borrowed MM48C24 is given back before the MMIO
+     * enable goes, nothing is left dirty and 2D owes one recovery. */
+    if (fault==21) FULL_CHECK(e==-EIO && gpu3d.optional_hang && gpu3d.contained && gpu3d.qualified &&
+        !gpu3d.lost && !gpu3d.refused && !gpu3d.fullsize_qualified && !gpu3d.dirty && !gpu3d.guard_offset &&
+        gpu3d.hang_gate && !strcmp(gpu3d.hang_gate,"fullsize") && gpu3d.hang_width==w && gpu3d.hang_height==h &&
+        clear_busy_count3d==1 && !m.stuck && test_engine.quarantined && test_engine.render3d_hang &&
+        test_engine.render3d_reset && !test_engine.hang_reset_error && test_engine.render3d_fault &&
+        test_engine.cpu_safe && !test_engine.event_pending && test_engine.hang_status==0x07400000 &&
+        !test_engine.render3d_restore && !gpu3d.job_saved && !m.reg[0x48c24/4]);
+    /* The reset cannot end it: 3D is lost for this boot (resources kept),
+     * the 2D fault is still the 3D owner's and so recoverable. */
+    if (fault==22) FULL_CHECK(e==-EIO && gpu3d.lost && !gpu3d.qualified && !gpu3d.optional_hang &&
+        gpu3d.hang_gate && !strcmp(gpu3d.hang_gate,"fullsize") && m.stuck && test_engine.quarantined &&
+        test_engine.render3d_hang && !test_engine.render3d_reset && test_engine.hang_reset_error &&
+        test_engine.render3d_fault && !test_engine.cpu_safe && !test_engine.render3d_restore &&
+        /* The job published its 3D-heap target range (offscreen, proven)
+         * for the lockup fallback, and withdrew it when it returned. */
+        test_engine.hang_offscreen && !test_engine.render3d_first && !test_engine.render3d_end);
+    if (fault==18) FULL_CHECK(e==-EIO && gpu3d.failed_phase==8 && !gpu3d.lost && !gpu3d.refused &&
+        gpu3d.qualified && test_engine.render3d_qualified && !gpu3d.dirty && !gpu3d.guard_offset &&
+        test_engine.cpu_safe && !test_engine.event_pending && !test_engine.quarantined);
     if (success) FULL_CHECK(gpu3d.sample_count==4*w*((h-1)/16+1+!!((h-1)%16)) &&
         gpu3d.max_channel_error<=3 && gpu3d.max_depth_error<=1);
     if (success) FULL_CHECK(gpu3d.probe_reference[0]==3 && gpu3d.probe_reference[1]==256 &&
         gpu3d.probe_reference[2]==h && !gpu3d.probe_reference[3]);
-    else if (fault==2 || fault==4 || fault==6 || fault>=15) FULL_CHECK(!gpu3d.lost && gpu3d.qualified); /* safe refusal retains minimum */
+    else if (fault==2 || fault==4 || fault==6 || (fault>=15 && fault!=22)) FULL_CHECK(!gpu3d.lost && gpu3d.qualified); /* safe refusal retains minimum */
     else FULL_CHECK(gpu3d.lost && test_engine.quarantined);
     if (fault==14) FULL_CHECK(gpu3d.max_channel_error==3);
-    if (fault>=15) FULL_CHECK(e==-EILSEQ && gpu3d.failed_phase==9);
+    if (fault>=15 && fault<=17) FULL_CHECK(e==-EILSEQ && gpu3d.failed_phase==9);
     if (fault==3) FULL_CHECK(m.fault_count==1); /* execute + caller report one loss */
     if (fault==5 || fault==6) {
         FULL_CHECK(test_engine.cpu_safe && !test_engine.event_pending && !test_engine.quarantined);

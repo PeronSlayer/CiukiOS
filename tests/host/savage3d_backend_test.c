@@ -25,6 +25,13 @@ static bool sweep_bit7_works3d,sweep_bit7_expire3d;
 static bool sweep_reset_fail3d,probe_img23_colors3d;
 static int probe_color_bias3d;
 static unsigned fullsize_color_fault3d;
+static unsigned clear_busy_us3d, clear_busy_count3d;
+static uint64_t clear_busy_until3d;
+static uint32_t clear_event3d;
+/* fx-t26 lead decision: the first clear never completes (MM48C60 stays
+ * 07400000, the img26 value) until a CR66 reset, which may or may not end
+ * it (m.clear_on_reset). */
+static bool clear_hang3d;
 static unsigned sweep_alias_reads3d;
 static bool probe_capture3d;
 static uint32_t probe_stream3d[25][30];
@@ -362,7 +369,10 @@ static void write_engine3d(void *ctx,uint32_t off,uint32_t value)
     writes3d++;
     if (!count3d && value==0xc0030000u) return;
     if (!count3d && (value&0xffff0000u)==0x98000000u) {
-        CHECK(value&65535); m.reg[SAVAGE_EVENT_STATUS/4]=value&65535; return;
+        CHECK(value&65535);
+        if (clear_busy_until3d) clear_event3d=value&65535;
+        else m.reg[SAVAGE_EVENT_STATUS/4]=value&65535;
+        return;
     }
     if (!count3d) {
         need3d=(value&0xff000000)==0x96000000 ? ((value>>16)&255)+1 :
@@ -371,7 +381,13 @@ static void write_engine3d(void *ctx,uint32_t off,uint32_t value)
         CHECK(need3d && need3d<=30);
     }
     CHECK(count3d<32); batch3d[count3d++]=value;
-    if (count3d==need3d) { interpret3d(); count3d=0; }
+    if (count3d==need3d) {
+        interpret3d(); count3d=0;
+        if (clear_busy_us3d && batch3d[0]==0x4bcc8c00) {
+            clear_busy_until3d=m.us+clear_busy_us3d; clear_busy_count3d++;
+        }
+        if (clear_hang3d && batch3d[0]==0x4bcc8c00) { m.stuck=true; clear_hang3d=false; clear_busy_count3d++; }
+    }
 
 }
 static uint32_t memory_read3d(void *ctx,bool alias,uint32_t offset,unsigned bytes)
@@ -988,6 +1004,12 @@ int main(int argc,char **argv)
     else if (argc==2 && !strcmp(argv[1],"power")) { t23_power3d(); t23_img13_3d(); t23_phase2_3d(); }
     else if (argc==2 && !strcmp(argv[1],"probe2")) { probe2_destination3d(); probe2_golden3d(); probe2_decisions3d(); probe2_subtiles3d(); }
     else if (argc==2 && !strcmp(argv[1],"color-boundary")) { for (unsigned f=14;f<=17;f++) fullsize3d(64,64,f); }
+    else if (argc==2 && !strcmp(argv[1],"img26")) {
+        fullsize3d(640,480,18); fullsize3d(640,480,19);
+        /* fx-t26 review: a clear completing near the 20 ms deadline, then a
+         * genuine hang ended by the CR66 reset and one the reset cannot end. */
+        fullsize3d(640,480,20); fullsize3d(640,480,21); fullsize3d(640,480,22);
+    }
     else if (argc==2 && !strcmp(argv[1],"probe2-format")) backend3d(0,false);
     else if (argc==2 && !strcmp(argv[1],"probe2-decisions")) probe2_decisions3d();
     else if (argc==2 && !strcmp(argv[1],"t23")) {

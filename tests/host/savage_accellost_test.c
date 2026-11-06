@@ -81,6 +81,76 @@ static void software_frame(void)
     CHECK(!fbdev_fill(&r,0x123456)); /* desktop draws; unlock refresh and record run */
 }
 #ifndef FX_ACCELLOST_BEFORE
+/* fx-t26 (T23 img26 BOOT1 lines 333-335, 423-424, 896, 1349): a SuperSavage
+ * 3D command that never completes. The plain 2D fault used to quarantine
+ * 2D for the whole boot ("recover ... refused reason=engine_fault" at every
+ * mode change). Lead decision 2026-11-06: reset at once; a reset that proves
+ * idle earns the bounded re-initialisation, one that cannot keeps the
+ * desktop on the DIB path with a recorded refusal. The 3D words go to a
+ * stand-in parser that never publishes the event (the 3D WAIT word is not
+ * a 2D model command). */
+static void hang_write3d(void *ctx,uint32_t offset,uint32_t value)
+{
+    if (offset<SAVAGE_BCI || offset>=SAVAGE_BCI+4*BCI_FIFO_WORDS) model_write(ctx,offset,value);
+}
+/* target: 0 unknown (no job hook), 1 proven offscreen 3D heap, 2 overlapping
+ * the scanout. Lead decision 2026-11-06 for a lockup (both resets fail):
+ * only a proven-offscreen job lets the CPU desktop draw again (X.Org savage
+ * falls back to software after a lockup); 2D acceleration stays off. */
+static void img26_hang(bool reset_ends_it,unsigned target)
+{
+    start();
+    engine.render3d_qualified=true;
+    m.clear_on_reset=reset_ends_it;
+    uint32_t scanout=engine.fb->pitch*engine.fb->height;
+    if (target==1) { engine.render3d_first=0x200000; engine.render3d_end=0x240000; }
+    if (target==2) { engine.render3d_first=scanout-4096; engine.render3d_end=scanout+0x40000; }
+    CHECK(engine.cursor_offset+4096<=0x200000 || engine.cursor_offset>=0x240000);
+    engine.io.write32=hang_write3d; m.stuck=true;
+    const uint32_t clear[]={0x4bcc8c00,0x00301000,0x11200280,0xff102030,0,0x01e00280};
+    int e=savage2d_render3d_packet(&engine,clear,ARRAY_SIZE(clear));
+    engine.io.write32=model_write;
+    CHECK(e==-EIO && engine.quarantined && !engine.active && engine.render3d_hang && engine.render3d_fault);
+    CHECK(engine.render3d_reset==reset_ends_it && engine.cpu_safe==reset_ends_it && !engine.event_pending);
+    CHECK(!caps());
+    unsigned tests=log_matches("bci_test result=ok");
+    struct fb_rect r={16,16,4,4};
+    /* The desktop's next draw runs the record, which schedules the recovery.
+     * A reset that ended the hang proved idle: the CPU path draws at once.
+     * One that did not leaves the unchanged rule (no CPU access beside an
+     * engine write that may still be outstanding) until the stop's second
+     * reset or a firmware mode set (review P1, lead decision pending). */
+    /* This draw's record already runs the recovery; when the stop's second
+     * reset fails too, the lockup is confirmed before the CPU path decides. */
+    CHECK((fbdev_fill(&r,0x123456)==0)==(reset_ends_it || target==1));
+    CHECK(engine.hang_offscreen==(target==1));
+    if (reset_ends_it) {
+        CHECK(log_matches("[accel] recover trigger=render3d_fault driver=s3savage result=scheduled")==1);
+        run_reinit();
+        CHECK(caps()==1 && engine.active && !engine.quarantined && !engine.render3d_hang &&
+              log_matches("bci_test result=ok")==tests+1);
+    } else {
+        CHECK(log_matches("[accel] recover trigger=render3d_fault driver=s3savage result=refused reason=stop_refused")==1);
+        CHECK(!caps() && !accel_queued && log_matches("stop_reset error=")>=1 && engine.lockup_confirmed);
+        /* Both resets failed: one record; the CPU desktop draws only when the
+         * hung job is proven offscreen, and nothing re-arms 2D this boot. */
+        CHECK(log_matches("[accel] savage lockup cpu=")==1);
+        CHECK(log_matches(target==1 ? "[accel] savage lockup cpu=software target=00200000-00240000" :
+            "[accel] savage lockup cpu=blocked")==1);
+        CHECK((fbdev_fill(&r,0x123456)==0)==(target==1));
+        CHECK((fbdev_fill(&r,0x654321)==0)==(target==1) && !caps());
+        CHECK(recover("refused_stop")!=0 && !caps() && !accel_queued);
+        CHECK(log_matches("[accel] recover trigger=refused_stop driver=s3savage result=refused reason=lockup")==1);
+        CHECK(log_matches("savage lockup cpu=")==1); /* still one record */
+    }
+    CHECK(!log_matches("reason=engine_fault"));
+    finish();
+    printf("img26 3D hang: CR66 reset %s, target %s, %s %s\n",reset_ends_it ? "proves idle" : "cannot end it",
+        target==1 ? "offscreen" : target==2 ? "over the scanout" : "unknown",
+        reset_ends_it ? "2D re-initialised with its self-test" : target==1 ?
+        "CPU desktop drawing resumes, 2D off for the boot" : "CPU-safety rule kept, 2D off for the boot",
+        failures ? "FAIL" : "PASS");
+}
 /* fx-selftest2: the self-test's view (fbdev_selftest, display_driver.evidence). */
 static struct fbdev_selftest view(bool read_cursor)
 {
@@ -263,6 +333,10 @@ int main(void)
         failures ? "FAIL" : "PASS");
 #ifndef FX_ACCELLOST_BEFORE
     selftest_view();
+    img26_hang(true,1);
+    img26_hang(false,0);
+    img26_hang(false,1);
+    img26_hang(false,2);
 #endif
     return failures ? 1 : 0;
 }

@@ -165,6 +165,8 @@ static bool engine_restored(void)
 static bool optional_contained(const char *gate)
 {
     if (probe_cancelled) { optional_stop=true; return false; }
+    /* fx-t26: no further optional gate on an engine that hung this boot. */
+    if (device.optional_hang) { optional_stop=true; return false; }
     if (!optional_reason) return !budget_reason && !device.lost && !device.refused && !optional_stop;
     if (!engine_restored()) { budget_reason=optional_reason; optional_reason=0; return false; }
     bool phase=optional_phase;
@@ -542,7 +544,11 @@ int savage3d_owner_stop(struct savage2d *engine)
             -EIO,device.generation,engine->cpu_safe,engine->event_pending,engine->quarantined);
         layout_key.valid=false; return -EIO;
     }
-    if (engine->quarantined) layout_key.valid=false;
+    /* fx-t26: a quarantine taken by the reset after an optional gate's hang
+     * (idle proven, nothing left changed) keeps the raster evidence: the
+     * re-initialised engine re-validates the minimum before any admission. */
+    if (engine->quarantined && !(engine->render3d_hang && engine->render3d_reset && engine->cpu_safe))
+        layout_key.valid=false;
     int e=release_claims();
     if (!e) cache_borrowed=cache_return_pending=false; /* 2D stop retires this cache. */
     else layout_key.valid=false;
@@ -918,6 +924,7 @@ static void qualification(void)
         return;
     }
     probe_active=true; budget_reason=0; checkpoint_count=0; revalidate_deadline=0;
+    device.hang_gate=0; device.optional_hang=false; /* fx-t26: this attempt's only */
     cpu_credit=0; cpu_active=false; probe_cancelled=false;
     probe_cost_count=0;
     last_report=(struct render3d_qualification_report){.scheduled=true};
@@ -1074,13 +1081,25 @@ static void qualification(void)
         }
     }
     if (!e) e=probe_check();
+    /* fx-t26 (lead decision 2026-11-06): an optional gate hung and the
+     * reset proved the engine idle with nothing left changed. The minimum
+     * and the gates admitted before stay cached (layout_key); 3D is admitted
+     * again only after the 2D recovery re-initialised the engine and the
+     * cached short check re-validated the minimum on it. */
+    bool requalify=!e && device.optional_hang && !device.lost && !device.refused;
+    if (requalify) { e=-EAGAIN; reason="engine_hang_reset"; }
     if (probe_cancelled) { e=-EINTR; reason="mode_change"; layout_key.valid=false; }
     if (budget_reason) { e=-ETIMEDOUT; reason=budget_reason; }
     if (e) device.qualified=device.fullsize_qualified=device.perspective_qualified=
         device.depth24_qualified=device.color565_qualified=false;
     revalidate_deadline=0;
     int clear_pending=0;
-    if (marker_fresh && !device.lost && !budget_reason) {
+    /* fx-t26: a detected hang is not a machine freeze (this code runs):
+     * whatever the reset achieved, 3D is off for this boot only and the next
+     * boot qualifies again. An overrun outside the attachments (guard)
+     * still keeps the durable marker. */
+    bool hang_boot_only=device.hang_gate && !device.guard_offset;
+    if (marker_fresh && (!device.lost || hang_boot_only) && !budget_reason) {
         /* Every hardware write is over here: the total budget was checked
          * above and is not charged for a slow CLEAR (fx-savage3d). */
         int clear=probe_marker(pci,true,0,0);
@@ -1142,7 +1161,11 @@ static void qualification(void)
         !marker_fresh && !marker_retained && !marker_unknown && !device.packets;
     /* fx-savage3d2: refused = a contained engine failure; the marker is
      * cleared like any clean refusal and the next boot probes again. */
-    const char *result=render3d_probe_result(e,device.lost,device.refused,probe_deferred ? "deferred" : "blocked");
+    const char *result=requalify && e==-EAGAIN ? "requalify" :
+        render3d_probe_result(e,device.lost,device.refused,probe_deferred ? "deferred" : "blocked");
+    /* The re-initialised 2D engine's activation schedules the cached check
+     * for this same mode generation (savage3d_boot_diagnostic). */
+    if (requalify && e==-EAGAIN) reported=false;
     if (e==-ENXIO) state_unreadable=true;
     if (device.refused) refused_boot=true;
     {
@@ -1166,6 +1189,12 @@ static void qualification(void)
         engine->status,device.packets,device.triangles,device.copies,
         marker_fresh || marker_retained ? "retained" : marker_unknown ? "unknown" : "clear",
         device.contained,engine->active && !engine->quarantined,probe_now()-probe_started);
+    if (device.hang_gate)
+        klog("[3d] engine_hang gate=%s width=%u height=%u phase=%u status=%08x reset=%s reset_error=%d minimum=%s scope=boot marker=%s recovery=render3d_fault",
+            device.hang_gate,device.hang_width,device.hang_height,device.failed_phase,engine->hang_status,
+            engine->render3d_reset ? "ok" : "failed",engine->hang_reset_error,
+            requalify ? "kept" : device.refused ? "refused" : "disabled",
+            marker_fresh || marker_retained ? "retained" : marker_unknown ? "unknown" : "clear");
     /* Probe2 P2: this buffered dump can wait for UART capacity. Finish all
      * deadline checks, marker decisions and cleanup first, including the
      * cached minimum's 50 ms gate. Output latency is not an engine failure. */

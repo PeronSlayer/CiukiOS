@@ -385,6 +385,48 @@ static int restore_state(struct savage3d_device *d,const struct saved_state *sav
     } else trace(d,"restore_mmio",0x48c40,saved->tile,before,started,e);
     return e;
 }
+/* fx-t26 (lead decision 2026-11-06): the 2D owner's reset hook. A command
+ * of this job never completed; the CR66 reset has just proved the engine
+ * idle and the MMIO enable is still ours (presenter held, before fault()).
+ * Give back the MMIO registers the job borrowed (MM48C40, MM48C24) with
+ * readback. The BCI part needs no packet: the bounded 2D recovery rewrites
+ * the write mask (MM8128 = ~0) and GBD in its activation, and PBD/SBD
+ * (MM8170-MM817C) are used only by 3D jobs, each of which saves and
+ * restores them itself. A diagnostic register stays dirty: never contained. */
+static int hang_restore(void *ctx)
+{
+    struct savage3d_device *d=ctx;
+    const struct saved_state *saved=d->job_saved;
+    if (!saved) return -EIO;
+    d->dirty&=~SAVAGE3D_DIRTY_BCI;
+    int e=0;
+    if (d->dirty&SAVAGE3D_DIRTY_TILE) e=tile_restore(d,saved->tile);
+    if (!e && (d->dirty&SAVAGE3D_DIRTY_POWER)) {
+        struct savage_io *io=&d->engine->io;
+        io->write32(io->ctx,SAVAGE3D_BCI_POWER,saved->power);
+        io->drain(io->ctx);
+        if (power_matches(mmio_read(d,SAVAGE3D_BCI_POWER),saved->power)) d->dirty&=~SAVAGE3D_DIRTY_POWER;
+        else e=-EIO;
+    }
+    return e ? e : d->dirty ? -EIO : 0;
+}
+/* fx-t26 lead decision: publish the VRAM range every target of this job
+ * lies in (attachments with their guard pages, textures included), so a
+ * lockup can be proven offscreen; 0/0 when unknown or unhooked. */
+static void hook_job(struct savage3d_device *d,const struct saved_state *saved,
+                     struct render3d_resource *const r[R3D_REFS])
+{
+    d->job_saved=saved;
+    d->engine->render3d_restore=saved ? hang_restore : 0;
+    d->engine->render3d_restore_ctx=saved ? d : 0;
+    uint32_t first=UINT32_MAX,end=0;
+    for (unsigned i=0;saved && r && i<R3D_REFS;i++) if (r[i]) {
+        if (!r[i]->reserved || r[i]->offset>UINT32_MAX-r[i]->reserved) { first=UINT32_MAX; end=0; break; }
+        if (r[i]->offset<first) first=r[i]->offset;
+        if (r[i]->offset+r[i]->reserved>end) end=r[i]->offset+r[i]->reserved;
+    }
+    d->engine->render3d_first=end ? first : 0; d->engine->render3d_end=end;
+}
 /* fx-savage3d trial evidence: the firmware register values before the first
  * write of the first qualification job. Reads only; the MM485xx reads are
  * the ones the T23 already answered with FFFFFFFFh without side effects, and
@@ -642,6 +684,17 @@ static int guards(struct savage3d_device *d,struct render3d_resource *r,bool ini
     return 0;
 }
 static bool initialized_by(const struct render3d_request *,const struct render3d_resource *);
+/* fx-t26: both guard pages in full, without checkpoints (a budget expiry is
+ * not evidence about an overrun). Engine idle is already proven. */
+static int guards_verify(struct savage3d_device *d,const struct render3d_resource *r)
+{
+    for (unsigned side=0;side<2;side++) for (unsigned i=0;i<4096;i+=4) {
+        uint32_t off=r->offset+(side ? r->reserved-4096 : 0)+i;
+        uint32_t value=memory_read(d,false,off,4);
+        if (value!=0xa55ac33cu) { d->expected=0xa55ac33cu; d->actual=value; d->guard_offset=off; return -EIO; }
+    }
+    return 0;
+}
 /* Runtime CPU transfers (a job's uploads, an on-demand download) keep the
  * job's drawing claim and accel_inflight and yield only the presenter mutex
  * between 128-access windows (fbdev_render3d_yield, the f2-92 slice rule),
@@ -988,6 +1041,7 @@ static int execute(void *device,const struct render3d_request *q,struct render3d
     struct saved_state saved;
     uint64_t job_start=d->slice_started,started;
     d->failed_phase=1; e=save_state(d,&saved); if (e) return e;
+    hook_job(d,&saved,r);
     evidence_before(d,&saved);
     trace(d,"save",SAVAGE3D_BCI_POWER,saved.power,d->engine->status,job_start,0);
     /* Only triangles need the 3D engine; clears and copies are 2D. */
@@ -1087,6 +1141,7 @@ static int execute(void *device,const struct render3d_request *q,struct render3d
         d->evidence.power_left=d->dirty&SAVAGE3D_DIRTY_POWER;
         d->evidence.power_restored=mmio_read(d,SAVAGE3D_BCI_POWER);
     }
+    hook_job(d,0,0);
     if (restored) { quarantine(d); return restored; }
     if (!e) d->failed_phase=0;
     return e;
@@ -1190,6 +1245,17 @@ static bool contained(const struct savage3d_device *d)
     return render3d_contained(d->dirty,d->guard_offset!=0,
         s->active && !s->quarantined && s->cpu_safe && !s->event_pending);
 }
+/* fx-t26: the 2D owner reset the engine after this owner's command never
+ * completed and proved it idle again (render3d_hang), and the job gave back
+ * every register it borrowed with no guard damage: nothing of it can still
+ * write and nothing it changed is left. The 2D engine stays quarantined
+ * until its bounded recovery re-initialises it. */
+static bool reset_contained(const struct savage3d_device *d)
+{
+    const struct savage2d *s=d->engine;
+    return s->render3d_hang && s->render3d_reset && s->cpu_safe && !s->event_pending &&
+        !d->dirty && !d->guard_offset;
+}
 static bool qualifying(const struct savage3d_device *d)
 { return d->probing || d->fullsize_testing || d->depth24_testing || d->color565_testing; }
 /* Cancellation at a restored checkpoint is not evidence of broken 3D.
@@ -1200,10 +1266,31 @@ static void quarantine(void *device)
 {
     struct savage3d_device *d=device;
     if (!d || d->lost || d->refused) return;
+    bool optional=d->fullsize_testing || d->depth24_testing || d->color565_testing;
+    /* Optional admission cannot revoke an already qualified minimum for
+     * a local failure after verified restoration. The caller still returns
+     * the gate's error and withholds its new capability. A live writer,
+     * dirty shared register or damaged guard fails contained() and keeps
+     * the ordinary loss path; runtime and minimum failures are unchanged. */
+    if (d->qualified && !d->probing && optional && contained(d)) return;
+    /* fx-t26 (lead decision 2026-11-06): a command that never completed.
+     * Name the gate once for the owner's single engine_hang record. */
+    if (d->engine->render3d_hang && !d->hang_gate) {
+        d->hang_gate=d->probing ? "minimum" : d->depth24_testing ? "d24s8" :
+            d->color565_testing ? "rgb565" : d->fullsize_testing ? "fullsize" : "runtime";
+        d->hang_width=d->mode_width; d->hang_height=d->mode_height;
+    }
+    /* The reset proved idle and the job gave back what it borrowed: an
+     * optional gate's hang never takes the qualified minimum away; it stops
+     * the optional gates for this boot and the minimum is re-validated on
+     * the re-initialised engine (owner). A qualifying hang is a contained
+     * refusal for this boot; a runtime one loses 3D, never charges 2D. */
+    bool reset=reset_contained(d);
+    if (reset && d->qualified && !d->probing && optional) { d->optional_hang=true; d->contained=true; return; }
     d->qualified=d->fullsize_qualified=d->perspective_qualified=false;
     d->depth24_qualified=d->color565_qualified=false;
     d->engine->render3d_qualified=false;
-    d->contained=contained(d);
+    d->contained=contained(d) || reset;
     enum render3d_fault fault=render3d_fault_decide(d->contained,qualifying(d));
     if (fault==R3D_FAULT_REFUSED) { d->refused=true; return; }
     d->lost=true;
@@ -1314,6 +1401,15 @@ static int probe_draw(struct savage3d_device *d,const struct render3d_request *q
     /* -ENXIO: unreadable state before any write (Mach64 policy as well). */
     if (e && e!=-ENXIO && !cancelled_safe(d,e) && (e!=-ETIMEDOUT || idle(d))) quarantine(d);
     leave(d);
+    /* fx-t26: a reset-contained hang is kept only if no engine write left
+     * the job's attachments: every guard page is read back now, outside
+     * engine ownership and before the owner releases anything. */
+    if (e && d->hang_gate && d->contained && (d->optional_hang || d->refused))
+        for (unsigned i=0;i<R3D_REFS;i++) if (r[i] && r[i]->resident && guards_verify(d,r[i])) {
+            d->optional_hang=d->refused=d->contained=false;
+            quarantine(d);
+            break;
+        }
     d->probe_cost[2]+=probe_clock(d)-cost;
     cost=probe_clock(d);
     /* execute leaves attachments in VRAM; every qualification compares the

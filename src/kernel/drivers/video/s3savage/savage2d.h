@@ -77,6 +77,25 @@ struct savage2d {
     /* fx-accellost: quarantine imposed by the shared 3D owner, and its
      * cursor hide/resource release still owed to a presenter-held entry. */
     bool render3d_fault, fault_owed;
+    /* fx-t26 (lead decision 2026-11-06): a 3D command whose completion was
+     * never proven (render3d_hang), whether the CR66 reset that followed
+     * proved the engine idle again (render3d_reset), the busy status that
+     * timed out and the reset's error. Cleared by the next activation. */
+    bool render3d_hang, render3d_reset;
+    uint32_t hang_status;
+    int hang_reset_error;
+    /* Set by the 3D owner around one job: gives back the MMIO registers the
+     * job borrowed once the reset proved idle, before fault() hands the
+     * MMIO enable (CR40) back to the firmware value. Presenter held. */
+    int (*render3d_restore)(void *);
+    void *render3d_restore_ctx;
+    /* fx-t26 lead decision: the VRAM byte range [first, end) every target
+     * of the running 3D job lies in (0/0: unknown), and whether a hang whose
+     * resets both failed is proven to have targeted only offscreen 3D
+     * memory, never the scanout or the cursor page; lockup_confirmed: the
+     * stop's second reset failed too (lockup fallback, 2D off for the boot). */
+    uint32_t render3d_first, render3d_end;
+    bool hang_offscreen, lockup_confirmed;
     enum savage_chip chip;
     uint32_t status_reg, fifo_mask, cob_offset, saved_cob;
     /* fx-q3vbe: what the video BIOS left in the VGA enable, I/O address
