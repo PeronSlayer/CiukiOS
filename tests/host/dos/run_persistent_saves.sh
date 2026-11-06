@@ -8,7 +8,8 @@ from pathlib import Path
 source=Path('src/kernel/vm/dosvm.c').read_text()
 stop=source[source.index('int dosvm_stop('):source.index('\nstatic bool wake_condition(')]
 destroy=source[source.index('int dosvm_destroy('):source.index('\n/* A game creation keeps its reservation')]
-Path('build/host/dos/durability_destroy.inc').write_text(stop+destroy)
+owner_publish='static void owner_publish(struct dosvm *v, struct task *t) { v->task = t; }\n'  # production keeps an owner cache beside v->task
+Path('build/host/dos/durability_destroy.inc').write_text(owner_publish+stop+destroy)
 PY
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined \
