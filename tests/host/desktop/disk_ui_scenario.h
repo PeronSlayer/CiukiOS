@@ -2,6 +2,7 @@
  * The production G29 controller, shared with the five-presenter fx-15 row. */
 #include "fake_vfs.h"
 #include "../../../apps/files/app.h"
+#include "../../../apps/files/disk_tools.h"
 #include <assert.h>
 #include <errno.h>
 #include <pthread.h>
@@ -189,6 +190,7 @@ static void maintenance_ui_scenario(void (*present)(struct du_ui *,const char *,
     assert(du_dialog_id(u)==227 && strstr(u->dialog.text,"stopped")); disk_test_frame(present,"defrag stopped",ctx); disk_test_press(DU_KEY_ESC);
     maint_steps=0; maint_stale=1; __atomic_store_n(&maint_restart_seen,0,__ATOMIC_RELEASE);
     assert(!files_maintenance_open(a,4,0)); disk_test_settle();
+    assert(u->dialog.items[5].value && u->dialog.items[6].value); /* previous run's Settings */
     disk_test_accept(0);
     for (unsigned k=0;k<10000;k++) {
         u->service(u,a);
@@ -200,6 +202,12 @@ static void maintenance_ui_scenario(void (*present)(struct du_ui *,const char *,
     __atomic_store_n(&maint_release,1,__ATOMIC_RELEASE); disk_test_settle();
     assert(du_dialog_id(u)==227 && strstr(u->dialog.text,"finished") && maint_steps==2);
     disk_test_frame(present,"defrag complete after write restart",ctx); disk_test_press(DU_KEY_ESC);
+    /* Session-only settings affect this run without replacing the saved
+     * Check/Startup choice used by a later window or scheduled task. */
+    assert(!files_maintenance_open(a,4,0)); disk_test_settle();
+    u->dialog.items[6].value=0; u->dialog.items[9].value=0;
+    disk_test_accept(0); disk_test_settle(); disk_test_press(DU_KEY_ESC);
+    unsigned saved=0; assert(!fm_defrag_settings_load(&fake_vfs,&saved) && saved==3);
     maint_error=-EBUSY; assert(!files_maintenance_open(a,4,0)); disk_test_settle();
     assert(du_dialog_id(u)==202); disk_test_frame(present,"defrag busy error",ctx); disk_test_press(DU_KEY_ESC); maint_error=0;
     a->media.type[4]=CIUKI_MEDIA_USB; assert(files_maintenance_open(a,4,1)==-EROFS); a->media.type[4]=0;
@@ -282,6 +290,7 @@ static int backup_ui_call(int mode,const char *archive,const char *source,const 
     assert(!pthread_equal(pthread_self(),disk_test_main));
     assert(!strcmp(archive,"/Documents/Backup.cbk") && !strcmp(source,"/Documents"));
     assert(mode==backup_ui_mode && policy==BK_OLDER);
+    assert(cb->options==(mode==0 ? BK_QIC_RAW : 0));
     if(mode==1)assert(!strcmp(base,"/Documents/Full.cbk"));
     if(mode==3)assert(!strcmp(root,"/Documents/Restored"));
     backup_ui_calls++; *result=(struct bk_result){.files=3,.folders=1,.bytes=456};
@@ -297,6 +306,8 @@ static void backup_ui_scenario(void (*present)(struct du_ui *,const char *,void 
     for(int mode=0;mode<4;mode++) {
         backup_ui_mode=mode;
         assert(!files_backup_open(a,"/Documents",NULL,mode));
+        assert(u->dialog.items[10].value==1);
+        if(mode==0)u->dialog.items[10].value=0;
         if(mode==1) { disk_test_accept(0); assert(du_dialog_id(u)==223 && backup_ui_calls==1); u->dialog.items[3].active=1; u->dialog.changed(u,&(struct du_event){.type=DU_EV_SELECT},a); du_set_text(&u->dialog.items[7],"/Documents/Full.cbk"); }
         if(mode==3) { u->dialog.items[3].active=2; u->dialog.changed(u,&(struct du_event){.type=DU_EV_SELECT},a); du_set_text(&u->dialog.items[5],"/Documents/Restored"); }
         disk_test_frame(present,mode==1 ? "backup differential options" : mode==3 ? "backup restore policies" : "backup full or verify options",ctx);
@@ -310,7 +321,7 @@ static void backup_ui_scenario(void (*present)(struct du_ui *,const char *,void 
     u->dialog.changed(u,&(struct du_event){.type=DU_EV_ACTIVATE,.id=315},a);
     assert(du_dialog_id(u)==223); disk_test_press(DU_KEY_ESC);
     backup_ui_error=-EIO; backup_ui_mode=0;
-    assert(!files_backup_open(a,"/Documents",NULL,0)); disk_test_accept(0); disk_test_accept(0); disk_test_settle();
+    assert(!files_backup_open(a,"/Documents",NULL,0));u->dialog.items[10].value=0; disk_test_accept(0); disk_test_accept(0); disk_test_settle();
     assert(du_dialog_id(u)==202); disk_test_frame(present,"backup checksum or IO error",ctx); disk_test_press(DU_KEY_ESC);
     files_destroy(a); du_dialog_close(u); fake_assert_clean(); free(a); free(u); free(pixels); disk_test_app=NULL; disk_test_ui=NULL;
 }

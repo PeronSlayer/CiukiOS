@@ -214,6 +214,8 @@ static void changed(struct cp_app *a)
  * entry snapshot until OK; rollback merges only this applet's owned keys. */
 static void display_copy(struct ciuki_settings *to, const struct ciuki_settings *from)
 {
+    to->web_enabled=from->web_enabled;to->web_revision=from->web_revision;
+    memcpy(to->web,from->web,sizeof(to->web));
     strcpy(to->desktop_theme_name,from->desktop_theme_name);
     to->pointer_scheme=from->pointer_scheme; to->document_icon=from->document_icon; to->recycle_icon=from->recycle_icon;
     strcpy(to->pointer_name,from->pointer_name); memcpy(to->pointer_file,from->pointer_file,sizeof(to->pointer_file));
@@ -226,12 +228,16 @@ static void display_copy(struct ciuki_settings *to, const struct ciuki_settings 
     to->wallpaper_mode = from->wallpaper_mode; to->wallpaper_pattern=from->wallpaper_pattern; to->desktop_color = from->desktop_color;
     to->saver_enabled=from->saver_enabled; to->saver_seconds=from->saver_seconds;
     to->saver_kind=from->saver_kind;
-    to->desktop_icons = from->desktop_icons; to->display_mode = from->display_mode;
+    to->desktop_icons = from->desktop_icons; to->display_mode = from->display_mode;to->display_refresh=from->display_refresh;
     to->icon_spacing_x=from->icon_spacing_x; to->icon_spacing_y=from->icon_spacing_y;
     to->icon_font=from->icon_font;
 }
 int cp_display_store(struct cp_app *a)
 {
+    if (a->web_invalid) { snprintf(a->status,sizeof(a->status),"Correct the Web item URL or rectangle before applying."); return -EINVAL; }
+    for(unsigned i=0;i<CFG_WEB_ITEMS;i++) if(!cfg_web_url_valid(a->cfg.web[i].url)) {
+        snprintf(a->status,sizeof(a->status),"A desktop Web item has an invalid URL.");return -EINVAL;
+    }
     static struct ciuki_settings current; static char out[CFG_TEXT_MAX];
     if (load(a,&current)) return -1;
     display_copy(&current, &a->cfg);
@@ -285,8 +291,9 @@ int cp_display_leave(struct cp_app *a)
     if (a->display_leaving && a->display_original_mode && a->display_ok) {
         uint16_t current = 0;
         for (unsigned i=0;i<a->display.mode_count;i++) if (a->display.modes[i].current) current=a->display.modes[i].id;
-        if (current != a->display_original_mode) {
+        if (current != a->display_original_mode || a->host.active_refresh_request!=a->display_original_refresh) {
             a->previous_mode = a->display_original_mode;
+            a->previous_refresh=a->display_original_refresh;
             a->mode_state = CP_MODE_WAIT; cp_display_cancel(a);
             if (!a->display_leaving) return 0;
             du_timer_start(a->ui, CP_MODE_TIMER, 1000000000ull, 1);
@@ -997,14 +1004,56 @@ static int appearance_event(struct cp_app *a,const struct du_event *e)
     if(changed) du_invalidate(a->ui,(struct du_rect){0,0,a->ui->canvas.width,a->ui->canvas.height});
     return 1;
 }
+static void web_build(struct cp_app *a)
+{
+    struct cfg_web_item *item=&a->cfg.web[a->web_selected];
+    a->web_invalid=0;
+    add(a,DU_CHECKBOX,CP_WEB_ENABLE,24,48,510,24,"View Web content on the desktop")->value=a->cfg.web_enabled;
+    for (unsigned i=0;i<CFG_WEB_ITEMS;i++) a->web_items[i]=(struct du_item){.text={a->cfg.web[i].url[0] ? a->cfg.web[i].url : "(empty desktop item)"}};
+    struct du_widget *list=add(a,DU_LISTVIEW,CP_WEB_LIST,24,80,510,96,"");
+    list->items=a->web_items;list->count=CFG_WEB_ITEMS;list->active=a->web_selected;
+    add(a,DU_LABEL,6210,24,184,510,18,"Web page (http://, https:// or file:///):");
+    add(a,DU_EDIT,CP_WEB_URL,24,206,510,24,item->url);
+    add(a,DU_LABEL,6211,24,238,510,18,"Left                 Top                  Width                Height");
+    int values[]={item->x,item->y,item->width,item->height};
+    for(unsigned i=0;i<4;i++) { char value[16];snprintf(value,sizeof(value),"%d",values[i]);add(a,DU_EDIT,CP_WEB_X+(int)i,24+(int)i*130,260,112,24,value); }
+    add(a,DU_BUTTON,CP_WEB_REMOVE,24,300,160,24,"Remove item");
+    add(a,DU_BUTTON,CP_WEB_REFRESH,200,300,160,24,"Refresh Web items");
+    snprintf(a->status,sizeof(a->status),"Select an empty row to add a page. Apply saves the desktop items.");
+}
+static int web_event(struct cp_app *a,const struct du_event *e)
+{
+    if(a->page!=CP_DISPLAY || a->display_tab!=CP_WEB) return 0;
+    struct cfg_web_item *item=&a->cfg.web[a->web_selected]; int changed=0;
+    if(e->id==CP_WEB_ENABLE && e->type==DU_EV_ACTIVATE) { a->cfg.web_enabled=!a->cfg.web_enabled;changed=1; }
+    else if(e->id==CP_WEB_LIST && e->type==DU_EV_SELECT && e->index>=0 && e->index<CFG_WEB_ITEMS) { a->web_selected=(unsigned)e->index;build(a);return 1; }
+    else if(e->id==CP_WEB_URL && e->type==DU_EV_CHANGE) {
+        const char *value=du_get(a->ui,CP_WEB_URL)->text;
+        if(strlen(value)<sizeof(item->url)) { strcpy(item->url,value);changed=1; }
+        a->web_invalid=(a->web_invalid & ~1u) | (!cfg_web_url_valid(value) ? 1u : 0u);
+    } else if(e->id>=CP_WEB_X && e->id<=CP_WEB_HEIGHT && e->type==DU_EV_CHANGE) {
+        unsigned field=(unsigned)(e->id-CP_WEB_X);uint32_t value;const char *text=du_get(a->ui,e->id)->text;
+        int valid=system_uint(text,strlen(text),10,&value) && value<=(field<2 ? 4096u : field==2 ? 1024u : 768u) && (field<2 || value>=(field==2 ? 300u : 200u));
+        a->web_invalid=(a->web_invalid & ~(2u<<field)) | (valid ? 0u : 2u<<field);
+        if(valid) { int *fields[]={&item->x,&item->y,&item->width,&item->height};*fields[field]=(int)value;changed=1; }
+    } else if((e->id==CP_WEB_REMOVE || e->id==CP_WEB_REFRESH) && e->type==DU_EV_ACTIVATE) {
+        if(e->id==CP_WEB_REMOVE) item->url[0]=0;
+        a->cfg.web_revision=(a->cfg.web_revision+1)&0x7fffffffu;changed=1;build(a);
+    } else return 0;
+    if(changed) a->display_dirty=1;
+    if(a->web_invalid) text(a,C_STATUS,"Enter a valid page URL and rectangle (width 300..1024, height 200..768).");
+    return 1;
+}
 static void advanced_snapshot(struct cp_app *a)
 {
     a->advanced_original=a->cfg.appearance; a->advanced_original_set=a->cfg.appearance_set;
+    a->advanced_refresh=a->cfg.display_refresh;
     a->advanced_dirty=a->display_dirty; a->advanced_colour=a->cfg.desktop_color;
 }
 static void advanced_change(struct du_ui *u,const struct du_event *e,void *ctx)
 {
     struct cp_app *a=ctx; struct du_event changed=*e;
+    if(e->id==4155 && e->type==DU_EV_ACTIVATE) { du_dialog_close(u);cp_open(a,CP_DEVICES);return; }
     if((e->id==A_SMALL || e->id==A_LARGE) && e->type==DU_EV_ACTIVATE) {
         changed=(struct du_event){.type=DU_EV_CHANGE,.id=A_DPI,.index=(e->id==A_SMALL ? 96 : 120)-48};
     }
@@ -1020,20 +1069,46 @@ static int advanced_accept(struct du_ui *u,int button,void *ctx)
     if(a->display_write) { du_set_text(&u->dialog.items[9],"Waiting for settings to finish saving..."); return 1; }
     if(button==1) {
         a->cfg.appearance=a->advanced_original; a->cfg.appearance_set=a->advanced_original_set;
+        a->cfg.display_refresh=a->advanced_refresh;
         a->display_dirty=a->advanced_dirty; a->cfg.desktop_color=a->advanced_colour;
         build(a);
-    } else if(button==2) {
-        if(cp_display_store(a)) du_set_text(&u->dialog.items[9],"The font settings could not be saved.");
-        else advanced_snapshot(a);
-        return 1;
-    } else build(a);
+    } else {
+        unsigned choice=(unsigned)u->dialog.items[14].value;
+        uint32_t rate=choice<a->rate_count ? a->rate_values[choice] : 0;
+        if(rate!=a->cfg.display_refresh) {a->cfg.display_refresh=rate;a->display_dirty=1;}
+        unsigned graphics=system_graphics_value((unsigned)u->dialog.items[11].value);
+        if (graphics!=a->perf_settings.graphics) {
+            struct system_perf p=a->perf_settings; p.graphics=graphics;
+            int e=a->host.perf_save ? a->host.perf_save(a->host.ctx,&p) : -ENOSYS;
+            if (e) {
+                du_set_text(&u->dialog.items[9],e==-EPERM ? "Only administrators can change hardware acceleration." : "The acceleration setting could not be saved.");
+                return 1;
+            }
+            a->perf_settings=p;
+        }
+        if(rate!=a->advanced_refresh) {
+            du_dialog_close(u);build(a);
+            struct du_event apply={.type=DU_EV_ACTIVATE,.id=CP_APPLY};
+            cp_display_event(a,&apply);return 1;
+        }
+        if(button==2) {
+            if(cp_display_store(a)) du_set_text(&u->dialog.items[9],"The font settings could not be saved.");
+            else advanced_snapshot(a);
+            return 1;
+        }
+        build(a);
+    }
     return 1;
 }
 static void advanced_open(struct cp_app *a)
 {
     static const struct du_item pages[]={{.text={"General"}}};
     advanced_snapshot(a);
-    du_property_sheet(a->ui,4134,"Advanced Display Properties",500,280,pages,1);
+    if (!a->perf_ready) {
+        a->perf_settings=system_perf_default(); a->perf_ready=1;
+        if (a->host.perf_load) (void)a->host.perf_load(a->host.ctx,&a->perf_settings);
+    }
+    du_property_sheet(a->ui,4134,"Advanced Display Properties",500,420,pages,1);
     a->ui->dialog.changed=advanced_change; a->ui->dialog.accept=advanced_accept;
     a->ui->dialog.accept_ctx=a; a->ui->dialog.sheet_ctx=a;
     du_property_control(a->ui,4,DU_LABEL,4150,(struct du_rect){24,42,440,20},"Font size:");
@@ -1044,10 +1119,26 @@ static void advanced_open(struct cp_app *a)
     char label[64]; snprintf(label,sizeof(label),"Custom font size: %u dpi",a->cfg.appearance.dpi);
     du_property_control(a->ui,8,DU_LABEL,4151,(struct du_rect){24,142,444,20},label);
     du_property_control(a->ui,9,DU_LABEL,4152,(struct du_rect){24,170,444,20},"Reopen windows after applying the new font size.");
+    du_property_control(a->ui,10,DU_LABEL,4153,(struct du_rect){24,202,444,20},"Acceleration: None / Basic / Most / Full (restart)");
+    w=du_property_control(a->ui,11,DU_TRACKBAR,4154,(struct du_rect){24,232,444,30},"Hardware acceleration");
+    du_trackbar_set(w,0,3,(int)system_graphics_position(a->perf_settings.graphics),1,1,1); w->disabled=!a->host.perf_save;
+    du_property_control(a->ui,12,DU_BUTTON,4155,(struct du_rect){24,274,240,24},"Change adapter driver...");
+    a->rate_count=1;a->rate_values[0]=0;strcpy(a->rate_labels[0],"Adapter default");
+    struct ciuki_display_refresh rates={.version=CIUKI_MONITOR_VERSION,.size=sizeof(rates),.mode_id=a->host.refresh_info.mode_id};
+    if(a->host.refresh_rates && !a->host.refresh_rates(a->host.ctx,&rates))
+        for(unsigned i=0;i<rates.supported_count && i<16;i++) {
+            unsigned n=a->rate_count++;a->rate_values[n]=rates.rates_millihz[i];
+            snprintf(a->rate_labels[n],32,"%u.%03u Hz",a->rate_values[n]/1000,a->rate_values[n]%1000);
+        }
+    du_property_control(a->ui,13,DU_LABEL,4156,(struct du_rect){24,310,200,20},"Refresh rate:");
+    w=du_property_control(a->ui,14,DU_COMBO,4157,(struct du_rect){224,306,244,26},"");
+    for(unsigned i=0;i<a->rate_count;i++) {a->rate_items[i]=(struct du_item){0};a->rate_items[i].text[0]=a->rate_labels[i];if(a->rate_values[i]==a->cfg.display_refresh)w->value=(int)i;}
+    w->items=a->rate_items;w->count=a->rate_count;w->disabled=a->rate_count<2;
 }
 static void event(struct du_ui *u, const struct du_event *e, void *user)
 {
     struct cp_app *a = user;
+    if (web_event(a,e)) return;
     if (setup_event(a,e)) return;
     if (user_event(a,e)) return;
     if (regional_event(a,e)) return;
@@ -2280,7 +2371,7 @@ static void build(struct cp_app *a)
     if (user_page(a)) {
         user_build(a);
     } else if (a->page == CP_DISPLAY) {
-        static const char *const tabs[]={"Background","Appearance","Settings","Screen Saver","Effects","Themes"};
+        static const char *const tabs[]={"Background","Appearance","Settings","Screen Saver","Effects","Themes","Web"};
         for (int k=0;k<CP_DISPLAY_TABS;k++) a->display_tabs[k].text[0]=tabs[k];
         w=du_get(u,C_TABS); w->id=CP_DISPLAY_TABS_ID; w->items=a->display_tabs;
         w->count=CP_DISPLAY_TABS; w->active=(unsigned)a->display_tab; w->disabled=a->mode_state!=0;
@@ -2311,6 +2402,8 @@ static void build(struct cp_app *a)
                 w=slider(a,rgb_ids[k],292,256+(int)k*26,CP_WIDTH-316,255,0);
                 w->value=(int)((colour>>(16-k*8))&255u);
             }
+        } else if (a->display_tab==CP_WEB) {
+            web_build(a);
         } else if (a->display_tab==CP_APPEARANCE) {
             appearance_build(a);
         } else if(a->display_tab==CP_THEMES) {
@@ -2701,6 +2794,7 @@ void cp_open(struct cp_app *a, int page)
     if (page==CP_DISPLAY && !a->display_session) {
         load(a,&a->cfg); a->display_original=a->cfg; a->display_original_sounds=a->sounds; a->display_sounds_dirty=0; a->display_session=1; a->display_original_mode=0;
         cp_display_refresh(a);
+        a->display_original_refresh=a->host.active_refresh_request;
         for (unsigned i=0;i<a->display.mode_count;i++) if (a->display.modes[i].current) a->display_original_mode=a->display.modes[i].id;
     }
     if(page==CP_INTERNET) { a->internet_loaded=0;a->internet_tab=0; }

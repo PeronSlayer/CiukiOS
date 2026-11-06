@@ -10,17 +10,22 @@
 struct system_perf {
     unsigned role;          /* 0 desktop, 1 mobile, 2 server */
     unsigned read_ahead;    /* 0 none, 1 16 KiB, 2 32 KiB, 3 64 KiB */
-    unsigned graphics;      /* 0 software, 1 full */
+    unsigned graphics;      /* 0 none, 1 full (legacy), 2 most, 3 basic */
     unsigned vm;            /* 0 automatic, 1 manual, 2 disabled */
-    unsigned min_mb, max_mb;
+    unsigned min_kib, max_kib;
+    unsigned swap_drive;    /* manual mode only: C: = 2, through Z: = 25 */
 };
 static inline struct system_perf system_perf_default(void)
-{ return (struct system_perf){0, 3, 1, 0, 16, 1024}; }
+{ return (struct system_perf){0, 3, 1, 0, 16384, 1048576, 2}; }
+static inline unsigned system_graphics_position(unsigned value)
+{ return value == 1 ? 3 : value == 2 ? 2 : value == 3 ? 1 : 0; }
+static inline unsigned system_graphics_value(unsigned position)
+{ return position == 3 ? 1 : position == 2 ? 2 : position == 1 ? 3 : 0; }
 static inline bool system_perf_valid(const struct system_perf *p)
 {
-    return p->role <= 2 && p->read_ahead <= 3 && p->graphics <= 1 && p->vm <= 2 &&
-        p->min_mb >= 16 && p->max_mb <= 1024 && p->min_mb <= p->max_mb &&
-        !(p->min_mb % 16) && !(p->max_mb % 16);
+    return p->role <= 2 && p->read_ahead <= 3 && p->graphics <= 3 && p->vm <= 2 &&
+        p->max_kib >= 4 && p->max_kib <= 1048576 && p->min_kib <= p->max_kib &&
+        (p->min_kib + 3) / 4 <= p->max_kib / 4 && p->swap_drive>=2 && p->swap_drive<26;
 }
 static inline bool system_key(const char *s, size_t n, const char *key)
 {
@@ -49,9 +54,9 @@ static inline bool system_perf_parse(struct system_perf *out, const char *text, 
         if (end == first || text[first] == '#') continue;
         size_t eq = first; while (eq < end && text[eq] != '=') eq++;
         if (eq == end) return false;
-        static const char *const keys[] = {"version", "role", "read_ahead", "graphics", "vm", "min_mb", "max_mb"};
-        unsigned k = 0; while (k < 7 && !system_key(text + first, eq - first, keys[k])) k++;
-        if (k == 7) continue;
+        static const char *const keys[] = {"version", "role", "read_ahead", "graphics", "vm", "min_kib", "max_kib", "swap_drive", "min_mb", "max_mb"};
+        unsigned k = 0; while (k < 10 && !system_key(text + first, eq - first, keys[k])) k++;
+        if (k == 10) continue;
         uint32_t value;
         if ((seen & (1u << k)) || !system_uint(text + eq + 1, end - eq - 1, 10, &value)) return false;
         seen |= 1u << k;
@@ -61,10 +66,17 @@ static inline bool system_perf_parse(struct system_perf *out, const char *text, 
         case 2: p.read_ahead = value; break;
         case 3: p.graphics = value; break;
         case 4: p.vm = value; break;
-        case 5: p.min_mb = value; break;
-        case 6: p.max_mb = value; break;
+        case 5: p.min_kib = value; break;
+        case 6: p.max_kib = value; break;
+        case 7: p.swap_drive = value; break;
+        case 8: case 9:
+            if (value < 16 || value > 1024 || value % 16) return false;
+            if (k == 8) p.min_kib = value * 1024; else p.max_kib = value * 1024;
+            break;
         }
     }
+    if (((seen & (1u << 5)) && (seen & (1u << 8))) ||
+        ((seen & (1u << 6)) && (seen & (1u << 9)))) return false;
     if (!(seen & 1) || !system_perf_valid(&p)) return false;
     *out = p; return true;
 }

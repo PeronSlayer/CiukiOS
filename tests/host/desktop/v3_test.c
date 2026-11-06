@@ -113,6 +113,9 @@ static void protocol(void)
     msg(&m,DESK_CREATE_WINDOW,36,1,1); m.fd_count=1; m.fds[0]=9;
     desk_put32(m.data+16,DESK_V3_CONTEXTHELP); desk_put32(m.data+36,32); desk_put32(m.data+40,32); desk_put32(m.data+44,1); desk_put32(m.data+48,0);
     assert(desk_parse(&m,1,&s,&p) && p.style==DESK_V3_CONTEXTHELP);
+    desk_put32(m.data+16,DESK_V3_POPUP|DESK_V3_DESKTOP);check_packet(&m,1,&s);
+    desk_put32(m.data+16,DESK_V3_DESKTOP);assert(!desk_parse(&m,1,&s,&p));
+    desk_put32(m.data+16,DESK_V3_POPUP|DESK_V3_DESKTOP|DESK_V3_TOPMOST);assert(!desk_parse(&m,1,&s,&p));
     desk_put32(m.data+16,DESK_V3_STYLES+1); assert(!desk_parse(&m,1,&s,&p));   /* hidden-at-create is the versioned state tail, not a style bit */
     msg(&m,DESK_V3_PLACE,28,1,1); desk_put32(m.data+24,32); desk_put32(m.data+28,32); desk_put32(m.data+32,1); desk_put32(m.data+40,DESK_V3_CONTEXTHELP|DESK_V3_TOPMOST);
     assert(desk_parse(&m,1,&s,&p) && p.style==(DESK_V3_CONTEXTHELP|DESK_V3_TOPMOST));

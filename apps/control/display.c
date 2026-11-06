@@ -21,11 +21,13 @@ void cp_settings_message(struct ciuki_message *m, uint32_t serial, unsigned requ
     desk_message(m, DESK_SETTINGS, 24);
     m->data[0] = DESK_SHELL_VERSION;
     desk_put32(m->data + 4, serial); desk_put32(m->data + 8, request);
-    if (request == DESK_SETTINGS_MASTER) {
-        desk_put32(m->data + 12, (uint32_t)value); desk_put32(m->data + 16, (uint32_t)value);
-        desk_put32(m->data + 20, (uint32_t)(flag != 0));
-    } else if (request == DESK_SETTINGS_DISPLAY || request == DESK_SETTINGS_DISPLAY_PREVIEW || request == DESK_SETTINGS_SOUND_TEST || request == DESK_SETTINGS_SAVER_PREVIEW)
-        desk_put32(m->data + 12, (uint32_t)value);
+    if(request==DESK_SETTINGS_MASTER) {
+        desk_put32(m->data+12,(uint32_t)value);desk_put32(m->data+16,(uint32_t)value);
+        desk_put32(m->data+20,(uint32_t)(flag!=0));
+    } else if(request==DESK_SETTINGS_DISPLAY || request==DESK_SETTINGS_DISPLAY_PREVIEW || request==DESK_SETTINGS_SOUND_TEST || request==DESK_SETTINGS_SAVER_PREVIEW) {
+        desk_put32(m->data+12,(uint32_t)value);
+        if(request==DESK_SETTINGS_DISPLAY || request==DESK_SETTINGS_DISPLAY_PREVIEW)desk_put32(m->data+16,(uint32_t)flag);
+    }
 }
 
 /* Reuse the existing launch protocol; OPEN_POWER means Shut Down, not the
@@ -175,11 +177,17 @@ int cp_display_refresh(struct cp_app *a)
     a->host.refresh_info=(struct ciuki_display_refresh){.version=CIUKI_MONITOR_VERSION,.size=sizeof(a->host.refresh_info)};
     for(unsigned i=0;i<d.mode_count && i<32;i++) if(d.modes[i].current) a->host.refresh_info.mode_id=d.modes[i].id;
     if(a->host.refresh_rates) (void)a->host.refresh_rates(a->host.ctx,&a->host.refresh_info);
+    a->host.active_refresh_request=a->host.refresh_info.current_millihz;
+    if(a->host.refresh_request) {
+        struct ciuki_display_refresh request=a->host.refresh_info;
+        if(a->host.refresh_request(a->host.ctx,&request))a->display_ok=0;
+        else a->host.active_refresh_request=request.current_millihz;
+    }
     const struct ciuki_monitor_info *m=&a->host.monitor_info;
     if(m->flags&CIUKI_MONITOR_EDID_VALID) {
         if(a->host.refresh_info.supported_count) {
-            uint32_t hz=a->host.refresh_info.rates_millihz[0];
-            snprintf(a->monitor_line,sizeof(a->monitor_line),"Monitor: %.24s; EDID %u.%03u Hz; refresh: default",m->name[0] ? m->name : m->manufacturer,hz/1000,hz%1000);
+            uint32_t hz=a->host.refresh_info.current_millihz ? a->host.refresh_info.current_millihz : a->host.refresh_info.rates_millihz[0];
+            snprintf(a->monitor_line,sizeof(a->monitor_line),"Monitor: %.24s; EDID / active %u.%03u Hz",m->name[0] ? m->name : m->manufacturer,hz/1000,hz%1000);
         } else snprintf(a->monitor_line,sizeof(a->monitor_line),"Monitor: %.31s; refresh: firmware default",m->name[0] ? m->name : m->manufacturer);
     } else snprintf(a->monitor_line,sizeof(a->monitor_line),"Monitor: not detected; refresh: firmware default");
     cp_engine_refresh(a);
@@ -212,8 +220,10 @@ void cp_adapter_paint(struct cp_app *a, struct du_canvas *c)
 {
     for (unsigned i = 0; i < 10; i++) du_text_fit(c, 24, 48 + (int)i * 26, c->width - 48, a->adapter_lines[i], DU_INK);
 }
-static int request(struct cp_app *a, uint16_t id)
-{ return a->host.apply ? a->host.apply(a->host.ctx, DESK_SETTINGS_DISPLAY_PREVIEW, id, 0) : -1; }
+static int request(struct cp_app *a,uint16_t id,uint32_t rate)
+{ return a->host.apply ? a->host.apply(a->host.ctx,DESK_SETTINGS_DISPLAY_PREVIEW,id,(int)rate) : -1; }
+static int rate_matches(uint32_t actual,uint32_t wanted)
+{ return !wanted ? !actual : actual && (actual>wanted ? actual-wanted : wanted-actual)<=wanted/100; }
 static void finish(struct cp_app *a, const char *status)
 {
     a->mode_state = CP_MODE_IDLE;
@@ -225,6 +235,7 @@ static void finish(struct cp_app *a, const char *status)
 static void restore_failed(struct cp_app *a, const char *status)
 {
     a->display_accept=0;
+    a->cfg.display_refresh=a->previous_refresh;
     if (a->display_leaving) {
         a->display_preview=1; a->display_leaving=0;
         a->close_pending=a->navigation_pending=0;
@@ -238,7 +249,8 @@ void cp_display_cancel(struct cp_app *a)
     a->mode_state = CP_MODE_REVERT; a->mode_deadline = a->ui->now + CONFIRM_TIME;
     a->mode_retry=0;
     a->display_accept=0;
-    if (request(a, a->previous_mode)) { restore_failed(a, "The previous mode could not be requested. Try Cancel again."); return; }
+    a->cfg.display_refresh=a->previous_refresh;
+    if (request(a,a->previous_mode,a->previous_refresh)) { restore_failed(a, "The previous mode could not be requested. Try Cancel again."); return; }
     label(a, 3, "Restoring the previous display mode..."); cp_display_sync(a);
 }
 static void countdown(struct cp_app *a)
@@ -254,14 +266,14 @@ void cp_display_result(struct cp_app *a, int result)
         label(a,3,"Display is finishing a frame; waiting to retry..."); return;
     }
     if (a->mode_state == CP_MODE_REVERT) {
-        if (result || cp_display_refresh(a) || active_mode(a) != a->previous_mode)
+        if (result || cp_display_refresh(a) || active_mode(a) != a->previous_mode || a->host.active_refresh_request!=a->previous_refresh || !rate_matches(a->host.refresh_info.current_millihz,a->previous_refresh))
             restore_failed(a, "The previous display mode could not be restored. Try Cancel again.");
         else finish(a, "The previous display mode was restored.");
         return;
     }
     if (a->mode_state != CP_MODE_WAIT) return;
-    if (result) { a->display_accept=0; finish(a, "The desktop refused the display mode."); return; }
-    if (cp_display_refresh(a) || active_mode(a) != a->pending_mode) { cp_display_cancel(a); return; }
+    if (result) { a->display_accept=0; a->cfg.display_refresh=a->previous_refresh; finish(a, "The desktop refused the display mode."); return; }
+    if (cp_display_refresh(a) || active_mode(a) != a->pending_mode || a->host.active_refresh_request!=a->pending_refresh || !rate_matches(a->host.refresh_info.current_millihz,a->pending_refresh)) { cp_display_cancel(a); return; }
     a->mode_state = CP_MODE_CONFIRM; a->mode_deadline = a->ui->now + CONFIRM_TIME;
     static const char *const buttons[] = {"Keep", "Revert"};
     du_message(a->ui, CP_CONFIRM, "Display Settings", "Keep these settings?\nReverting in 15 seconds.", DU_DLG_ICON_QUESTION, buttons, 2, 1, 1);
@@ -285,7 +297,7 @@ void cp_display_saved(struct cp_app *a, int error)
 }
 static int persist(struct cp_app *a)
 {
-    a->cfg.display_mode = a->pending_mode;
+    a->cfg.display_mode = a->pending_mode;a->cfg.display_refresh=a->pending_refresh;
     return cp_display_store(a);
 }
 int cp_display_event(struct cp_app *a, const struct du_event *e)
@@ -294,7 +306,7 @@ int cp_display_event(struct cp_app *a, const struct du_event *e)
         if (a->mode_state==CP_MODE_SAVE) return 1; /* Keep was confirmed; durable completion owns the reply. */
         if (a->mode_retry && a->ui->now>=a->mode_retry_ns && a->ui->now<a->mode_deadline) {
             a->mode_retry=0;
-            if (request(a,a->mode_state==CP_MODE_REVERT ? a->previous_mode : a->pending_mode))
+            if (request(a,a->mode_state==CP_MODE_REVERT ? a->previous_mode : a->pending_mode,a->mode_state==CP_MODE_REVERT ? a->previous_refresh : a->pending_refresh))
                 restore_failed(a,"The display retry could not be requested.");
             return 1;
         }
@@ -307,7 +319,7 @@ int cp_display_event(struct cp_app *a, const struct du_event *e)
     if (e->id == CP_CONFIRM && e->type == DU_EV_DIALOG) {
         if (a->mode_state != CP_MODE_CONFIRM) return 1;
         if (e->index || a->ui->now >= a->mode_deadline) { a->display_accept=0; cp_display_cancel(a); }
-        else if (cp_display_refresh(a) || active_mode(a) != a->pending_mode || persist(a)) {
+        else if (cp_display_refresh(a) || active_mode(a) != a->pending_mode || a->host.active_refresh_request!=a->pending_refresh || !rate_matches(a->host.refresh_info.current_millihz,a->pending_refresh) || persist(a)) {
             a->display_accept=0; cp_display_cancel(a); label(a, 3, "Settings could not be saved; restoring the previous mode.");
         } else if (a->host.save_async) {
             a->mode_state=CP_MODE_SAVE;
@@ -332,20 +344,20 @@ int cp_display_event(struct cp_app *a, const struct du_event *e)
     }
     if (e->id == CP_APPLY && e->type == DU_EV_ACTIVATE) {
         if (a->display_write) return 1;
-        a->pending_mode = selected_mode(a);
-        if (!active_mode(a) || !a->pending_mode || a->pending_mode==active_mode(a)) {
+        a->pending_mode = selected_mode(a);a->pending_refresh=a->cfg.display_refresh;
+        if (!active_mode(a) || !a->pending_mode || (a->pending_mode==active_mode(a) && a->host.active_refresh_request==a->pending_refresh)) {
             if (a->display_dirty && cp_display_store(a)) a->display_accept=0;
             cp_display_sync(a); return 1;
         }
         cp_display_refresh(a); /* capture the actual previous mode at Apply, not at panel creation */
-        a->previous_mode = active_mode(a);
+        a->previous_mode = active_mode(a);a->previous_refresh=a->host.active_refresh_request;
         int listed = 0;
         for (unsigned i = 0; i < a->display.mode_count; i++)
             if (eligible(&a->display.modes[i]) && a->display.modes[i].id == a->pending_mode) listed = 1;
         if (!listed) { a->display_accept=0; label(a, 3, "The selected display mode is no longer available."); return 1; }
-        if (!a->pending_mode || !a->previous_mode || a->pending_mode == a->previous_mode) return 1;
+        if (!a->pending_mode || !a->previous_mode || (a->pending_mode == a->previous_mode && a->previous_refresh==a->pending_refresh)) return 1;
         a->mode_state = CP_MODE_WAIT; a->mode_deadline = a->ui->now + CONFIRM_TIME;
-        if (du_timer_start(a->ui, CP_MODE_TIMER, SECOND, 1) || request(a, a->pending_mode)) {
+        if (du_timer_start(a->ui, CP_MODE_TIMER, SECOND, 1) || request(a,a->pending_mode,a->pending_refresh)) {
             a->display_accept=0; finish(a, "The display mode could not be requested."); return 1;
         }
         label(a, 3, "Applying the display mode..."); cp_display_sync(a); return 1;

@@ -8,6 +8,8 @@
 #include <string.h>
 struct scandisk_main { struct du_window window; struct du_ui ui; struct scandisk_app app; };
 static void quit(void *host) { du_window_close(&((struct scandisk_main *)host)->window); }
+static int close_request(struct du_window *w,void *ctx)
+{ (void)w; return scandisk_close_request(&((struct scandisk_main *)ctx)->app); }
 int main(int argc, char **argv)
 {
     int channel, test; const char *path;
@@ -21,8 +23,9 @@ int main(int argc, char **argv)
     }
     m->app.test = test; m->app.quit = quit; m->app.host = m;
     scandisk_attach(&m->app, &m->ui, drive);
+    m->window.close_request=close_request; m->window.user=m;
     if (test) du_window_move(&m->window, 24, 48);
     int r = du_run(&m->window, NULL, NULL);
-    du_window_destroy(&m->window); free(m);
+    scandisk_destroy(&m->app); du_window_destroy(&m->window); free(m);
     return r < 0 ? 1 : 0;
 }

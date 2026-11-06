@@ -116,6 +116,12 @@ struct fat_volume {
     uint32_t mount_ms, repair_ms, scan_ms;
     uint32_t repaired_lost, repaired_logs, repaired_copies, log_directory;
     struct fat_prepare_cache *prepare_cache; /* private, freed before publication */
+    /* Validated compaction redo: a read-only mount sees the committed FAT
+     * image without modifying media. Applied after ownership proof at the
+     * writable gate. One owned page, borrowed by reader views. */
+    uint8_t *defrag_redo;
+    uint32_t defrag_redo_sector[4], defrag_log_sector;
+    unsigned defrag_redo_count;
     const char *diagnostic;
     /* First write-revocation cause, retained through later failed calls. */
     const char *readonly_reason;
@@ -358,6 +364,7 @@ int fat_convert_recover(struct blkdev *parent, uint64_t start, uint64_t sectors)
 int fat_convert_boot(struct fat_volume *, struct blkdev *, uint64_t);
 int fat_convert_boot_loader(struct blkdev *, uint64_t, uint64_t);
 int fat_convert_boot_schedule(struct fat_volume *, struct blkdev *, uint64_t);
+int fat_convert_boot_prepare(struct fat_volume *,struct blkdev *,uint64_t,uint64_t,bool);
 int fat_convert_boot_pending(struct blkdev *, uint64_t, uint64_t, bool *);
 int fat_convert_boot_cancel(struct blkdev *, uint64_t);
 int fat_next(struct fat_volume *, uint32_t directory, uint32_t *cursor, struct fat_entry *);

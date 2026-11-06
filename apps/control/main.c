@@ -199,6 +199,7 @@ static void accounts_attach(struct cp_host *h)
 { h->accounts_begin=accounts_begin; h->accounts_poll=accounts_poll_io; h->self_admin=self_admin; h->accounts_trace=accounts_trace_io; }
 #ifdef __i386__
 /* sec-k08 (lead decision U4-6): the machine's power buttons, power.cfg. */
+static int power_capabilities(void *ctx) { (void)ctx;return ciuki_power(CIUKI_POWER_QUERY); }
 static int power_machine_load(void *ctx,char *text,size_t cap,size_t *n)
 { (void)ctx; int e=cfg_read_at(PP_MACHINE_FILE,text,cap,n); return e ? -e : 0; }
 static int power_machine_save(void *ctx,const char *text,size_t n)
@@ -395,6 +396,14 @@ static uint32_t boot_serial(void *ctx)
     (void)ctx; struct ciuki_recovery_status status;
     return ciuki_recovery_status(&status) ? 0 : status.boots;
 }
+static int pager_status(void *ctx, struct ciuki_pager_status *out)
+{
+    (void)ctx;
+    int fd=open("/dev/media",O_RDONLY); if (fd<0) return -errno;
+    *out=(struct ciuki_pager_status){.version=CIUKI_PAGER_STATUS_VERSION,.size=sizeof(*out)};
+    int e=ciuki_devctl(fd,MEDIA_GET_PAGER,out,sizeof(*out)) ? -errno : 0;
+    close(fd); return e;
+}
 static int perf_load(void *ctx, struct system_perf *out)
 {
     (void)ctx;
@@ -411,8 +420,8 @@ static int perf_save(void *ctx, const struct system_perf *p)
     (void)ctx;
     if (!system_perf_valid(p)) return -EINVAL;
     char text[256];
-    int n = snprintf(text, sizeof(text), "version=1\nrole=%u\nread_ahead=%u\ngraphics=%u\nvm=%u\nmin_mb=%u\nmax_mb=%u\n",
-        p->role, p->read_ahead, p->graphics, p->vm, p->min_mb, p->max_mb);
+    int n = snprintf(text, sizeof(text), "version=1\nrole=%u\nread_ahead=%u\ngraphics=%u\nvm=%u\nmin_kib=%u\nmax_kib=%u\nswap_drive=%u\n",
+        p->role, p->read_ahead, p->graphics, p->vm, p->min_kib, p->max_kib,p->swap_drive);
     int e;
     if (!setting_service(CIUKI_SYSTEM_SETTING_PERFORMANCE, text, (size_t)n, &e)) return e; /* sec-sysvc2 */
     e = cfg_write_at(SYSTEM_PERF_PATH, CFG_DIR "/performance.tmp", text, (size_t)n);
@@ -707,6 +716,7 @@ static int autoplay_forget(void *ctx,const char *id)
 { (void)ctx; return ap_preference_forget(NULL,id); }
 static int monitor_query(void *ctx,struct ciuki_monitor_info *q) { (void)ctx; return ciuki_display_monitor(q); }
 static int refresh_query(void *ctx,struct ciuki_display_refresh *q) { (void)ctx; return ciuki_display_refresh(q); }
+static int refresh_request_query(void *ctx,struct ciuki_display_refresh *q) { (void)ctx; return ciuki_display_refresh_request(q); }
 static int display_query(void *ctx, struct ciuki_display_info *info)
 { (void)ctx; return ciuki_display_query(info); }
 static int generic_engine_query(void *ctx,struct ciuki_display_engine_info *info)
@@ -1477,17 +1487,17 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
     h->display = display_query;
     h->internet_clear_history=internet_clear;h->internet_load=internet_read;h->internet_save=internet_write;
     h->internet_default=internet_default;h->internet_programs=internet_programs;
-    h->display = display_query; h->monitor=monitor_query; h->refresh_rates=refresh_query;
+    h->display = display_query; h->monitor=monitor_query; h->refresh_rates=refresh_query;h->refresh_request=refresh_request_query;
     h->network_begin=network_begin; h->network_poll=network_poll;
     h->engine=engine_query; h->engine_info=generic_engine_query; h->accel_retry=accel_retry;
-    h->network=network_query; h->power=open_power; h->power_status=read_power_status; h->power_events=read_power_events; h->log_read=log_read;
+    h->network=network_query; h->power=open_power; h->power_status=read_power_status; h->power_events=read_power_events; h->power_capabilities=power_capabilities; h->log_read=log_read;
     h->open_applet=open_applet; h->disk_management=disk_management; h->network=network_query; h->power=open_power; h->power_status=read_power_status; h->log_read=log_read;
     h->autoplay_list=autoplay_list; h->autoplay_forget=autoplay_forget;
     h->save_async=1; h->fonts_async=1; h->job_notify=notify_completion;
     h->audio_diagnostics = audio_query; h->capture_caps=capture_caps; h->audio_endpoint=audio_endpoint; h->touchpad_query=touchpad_query; h->audio_line=audio_line; h->multimedia_open=multimedia_open;
     h->game_begin=game_begin;h->game_poll=game_poll_result;
     h->joystick = joystick_request; h->joystick_save_game = joystick_save_game; h->devices = devices; h->firmware = firmware; h->hwid_name = hwid_name; h->usb_hwid_name = usb_hwid_name; h->monotonic = monotonic; h->boot_load = boot_load; h->boot_save = boot_save;
-    h->hw_load = hw_load; h->hw_save = hw_save; h->boot_serial = boot_serial; h->perf_load = perf_load; h->perf_save = perf_save; h->memory = memory_query; h->driver_catalog = driver_catalog;
+    h->hw_load = hw_load; h->hw_save = hw_save; h->boot_serial = boot_serial; h->pager_status = pager_status; h->perf_load = perf_load; h->perf_save = perf_save; h->memory = memory_query; h->driver_catalog = driver_catalog;
 
     const char *display = getenv("CIUKI_DISPLAY");
     h->screen_w = 1024; h->screen_h = 768;

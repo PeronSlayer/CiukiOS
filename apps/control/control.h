@@ -54,7 +54,7 @@ enum { CP_SETUP_TABS=8100, CP_SETUP_APPLY, CP_SETUP_REFRESH, CP_SETUP_PREV, CP_S
 #define CP_WIDTH 560
 #define CP_HEIGHT 436   /* tab body 356 high, a 10 px hint strip, then the 24 px button row with a 10 px margin */
 #define CP_WALLPAPERS 40
-enum { CP_BACKGROUND, CP_APPEARANCE, CP_SCREEN_SETTINGS, CP_SCREEN_SAVER, CP_EFFECTS, CP_THEMES, CP_DISPLAY_TABS };
+enum { CP_BACKGROUND, CP_APPEARANCE, CP_SCREEN_SETTINGS, CP_SCREEN_SAVER, CP_EFFECTS, CP_THEMES, CP_WEB, CP_DISPLAY_TABS };
 enum { CP_DISPLAY_TABS_ID = 960, CP_OK, CP_CANCEL, CP_CATEGORY, CP_POWER_ACTION, CP_OPEN_LOG, CP_LOG_PREV, CP_LOG_NEXT, CP_LOG_VIEW, CP_LOG_STATUS };
 enum { CP_WALL_PATTERN=2001 };
 enum { CP_ICON_APPEARANCE=1990, CP_ICON_APPEARANCE_BACK, CP_ICON_SPACE_X, CP_ICON_SPACE_Y, CP_ICON_FONT, CP_ICON_SPACE_X_VALUE, CP_ICON_SPACE_Y_VALUE };
@@ -184,8 +184,10 @@ struct cp_host {
     int (*sound_scheme)(void *, unsigned, const char *, struct sound_scheme *);
     int (*monitor)(void *,struct ciuki_monitor_info *);
     int (*refresh_rates)(void *,struct ciuki_display_refresh *);
+    int (*refresh_request)(void *,struct ciuki_display_refresh *);
     struct ciuki_monitor_info monitor_info;
     struct ciuki_display_refresh refresh_info;
+    uint32_t active_refresh_request;
     int (*display)(void *, struct ciuki_display_info *);              /* ciuki_display_query: 0 or -errno */
     int (*engine)(void *, struct ciuki_accel_info *);
     int (*engine_info)(void *, struct ciuki_display_engine_info *);
@@ -194,6 +196,7 @@ struct cp_host {
     int (*network_begin)(void *, unsigned, const struct ciuki_net_control *, const char *);
     int (*network_poll)(void *, struct cp_network_result *);
     int (*log_read)(void *, uint32_t offset, char *, size_t cap, size_t *length, uint32_t *total);
+    int (*power_capabilities)(void *);
     int (*power)(void *); /* opens the shell's safe shutdown dialog */
     int (*power_status)(void *, struct ciuki_power_status *);
     int (*power_events)(void *, struct ciuki_power_events *);   /* G11: call-73 EVENTS; NULL: unavailable */
@@ -230,6 +233,7 @@ struct cp_host {
     int (*hw_save)(void *, const char *text, size_t length);
     uint32_t (*boot_serial)(void *); /* existing recovery-status boots counter */
     int (*perf_load)(void *, struct system_perf *);
+    int (*pager_status)(void *, struct ciuki_pager_status *);
     int (*perf_save)(void *, const struct system_perf *);
     /* Installed driver-pack entries as Add New Hardware models (class NETWORK); count or -errno. NULL: none. */
     /* Current memory totals (call 70), KiB; NULL: the startup values mem_total_k and mem_free_k. */
@@ -247,7 +251,10 @@ struct cp_host {
     int (*font_install)(void *, const char *, int copy);
     int (*font_remove)(void *, const struct cp_font_entry *);
 };
+enum { CP_WEB_ENABLE=6200, CP_WEB_LIST, CP_WEB_URL, CP_WEB_X, CP_WEB_Y, CP_WEB_WIDTH, CP_WEB_HEIGHT, CP_WEB_REMOVE, CP_WEB_REFRESH };
 struct cp_app {
+    unsigned web_selected, web_invalid;
+    struct du_item web_items[CFG_WEB_ITEMS];
     int settings_directory_reported; /* same unresolved file collision: one dialog */
     struct users_view users;
     struct users_request user_request;
@@ -320,8 +327,8 @@ struct cp_app {
     struct pp_config pw_cfg;
     struct pp_summary pw_summary;
     struct ciuki_power_events pw_events;
-    int pw_events_ok, pw_lid_known, pw_tab, pw_details, pw_popup_owner, pw_tab_count, pw_tabs_map[4];
-    struct du_item pw_tabs[4];
+    int pw_hibernate, pw_events_ok, pw_lid_known, pw_tab, pw_details, pw_popup_owner, pw_tab_count, pw_tabs_map[5];
+    struct du_item pw_tabs[5];
     struct du_menu_item pw_menu[16];
     char pw_menu_labels[16][PP_NAME_MAX];
     int pw_menu_value[16];
@@ -336,6 +343,7 @@ struct cp_app {
     int display_accept, display_leaving, close_pending;
     int navigation_pending, next_page;
     uint16_t display_original_mode;
+    uint32_t display_original_refresh;
     int category, applet_pages[CP_PAGES];
     struct du_item category_items[CP_CATEGORIES], display_tabs[CP_DISPLAY_TABS];
     char engine_line[160];
@@ -418,6 +426,11 @@ struct cp_app {
     unsigned area_count, depth_count, area, depth;
     int display_ok, mode_state;
     uint16_t previous_mode, pending_mode;
+    uint32_t previous_refresh,pending_refresh,advanced_refresh;
+    struct du_item rate_items[17];
+    char rate_labels[17][32];
+    uint32_t rate_values[17];
+    unsigned rate_count;
     uint64_t mode_deadline;
     uint64_t mode_retry_ns; int mode_retry;
     char adapter_lines[10][160];

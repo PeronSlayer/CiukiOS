@@ -66,9 +66,10 @@ static uint64_t system_sweep_writes;
 static struct storage_volume *cursor_volume;
 static int volume_flush(struct blkdev *);
 static int volume_write(struct blkdev *, uint64_t, uint32_t, const void *);
-/* f0-49: one pagefile per boot, on the system volume (host fixtures may
- * bind another storage instance). It is an active volume dependency. */
+/* One pagefile per boot, on the configured fixed FAT volume. It remains
+ * an active volume dependency through shutdown and standby. */
 static struct pagefile system_pagefile;
+static char system_pagefile_path[32];
 struct pagefile *storage_pagefile(void) { return system_pagefile.vfs ? &system_pagefile : 0; }
 static bool pagefile_on(const struct storage *s, const struct fat_volume *fat)
 { return system_pagefile.vfs==&s->vfs && (!fat || system_pagefile.volume==fat); }
@@ -1402,14 +1403,23 @@ void storage_boot_services_service(struct storage *s)
     if (!s || !s->ready || s->stopped || s->setup_mode) return;
     if (!__atomic_load_n(&s->bootlog_pending,__ATOMIC_RELAXED) &&
         !__atomic_load_n(&s->pagefile_pending,__ATOMIC_RELAXED)) return;
+    const struct system_perf *perf=system_performance ? system_performance() : 0;
+    unsigned paging_drive=perf && perf->vm==1 ? perf->swap_drive : 2;
+    if (paging_drive<2 || paging_drive>=26) paging_drive=2;
     vfs_lock(&s->vfs,0);
     struct storage_volume *v=&s->volumes[2];
     bool ready=(s->bootlog_pending || s->pagefile_pending) && !s->writer_error &&
         v->present && !v->error && s->vfs.volumes[2]==&v->fat && !v->fat.readonly;
     bool logging=ready && s->bootlog_pending,paging=ready && s->pagefile_pending;
-    if (ready) {
+    struct storage_volume *target=&s->volumes[paging_drive];
+    /* A large data volume may still be proving integrity. Keep the request
+     * pending until its existing write gate has finished. */
+    if (paging && target->present && !target->error && target->fat.mounted &&
+        target->fat.readonly && target->fat.mount_pending && target->write_requested) paging=false;
+    if (paging) s->pagefile_pending=false;
+    if (logging) {
         vfs_reserve_locked(&s->vfs,vfs_drive_mask(2));
-        s->bootlog_pending=s->pagefile_pending=false;
+        s->bootlog_pending=false;
         int e=VFS_IO(&s->vfs,log_directory(&v->fat));
         if (e) klog("[storage] log_directory result=%d",e);
     }
@@ -1418,9 +1428,11 @@ void storage_boot_services_service(struct storage *s)
         int e=bootlog_activate(&s->vfs,true,s->sequence);
         klog("[storage] disk_log=%s error=%d",e ? "unavailable" : "available",e);
     }
-    if (paging && (!system_performance || system_performance()->vm!=2)) {
-        int e=storage_pagefile_bind(s,2,"C:/SYSTEM/PAGEFILE.SWP");
-        klog("[storage] pagefile drive=C result=%d",e);
+    if (paging && (!perf || perf->vm!=2)) {
+        if (paging_drive==2) memcpy(system_pagefile_path,"C:/SYSTEM/PAGEFILE.SWP",sizeof("C:/SYSTEM/PAGEFILE.SWP"));
+        else { memcpy(system_pagefile_path,"D:/PAGEFILE.SWP",sizeof("D:/PAGEFILE.SWP")); system_pagefile_path[0]=(char)('A'+paging_drive); }
+        int e=storage_pagefile_bind(s,paging_drive,system_pagefile_path);
+        klog("[storage] pagefile drive=%c result=%d",'A'+paging_drive,e);
     }
 }
 void storage_boot_services_start(struct storage *s,bool disk_log,bool paging)
@@ -2305,7 +2317,7 @@ int storage_convert(struct storage *s, struct ciuki_media_convert *r, bool execu
     if (!e) e=fat_convert_plan(&v->fat,&bytes);
     if (!e && d==2) {
         if (v->fat.spc>64) e=-FS_EOPNOTSUPP;
-        if (!e) e=VFS_IO(&s->vfs,fat_convert_boot_loader(dev,v->part.start,v->part.block.capacity));
+        if (!e) e=VFS_IO(&s->vfs,fat_convert_boot_prepare(&v->fat,dev,v->part.start,v->part.block.capacity,execute));
         if (!e && execute) {
             e=VFS_IO(&s->vfs,fat_convert_boot_schedule(&v->fat,dev,v->part.start));
             cache_invalidate(&s->cache,&v->io,true);

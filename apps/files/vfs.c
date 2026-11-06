@@ -5,6 +5,7 @@
 #include "model.h"
 #include "cleanup.h"
 #include "backup.h"
+#include "../desktop/profile.h"
 #include <sys/stat.h>
 #include <dirent.h>
 #include <fcntl.h>
@@ -15,6 +16,7 @@
 #include <stdlib.h>
 #if defined(__ciuki__) || defined(__i386__)
 #include <ciuki/fileinfo.h>
+#include <ciuki/runtime.h>
 #endif
 
 static int metadata_stat(void *ctx, const char *path, struct fm_meta *m)
@@ -100,7 +102,7 @@ static int close_file(void *ctx, int fd) { (void)ctx; return close(fd) ? -errno 
 const struct fm_vfs *fm_native_vfs(void)
 {
     static const struct fm_vfs fs = {NULL, list, metadata_stat, make_dir, move, remove_file, remove_dir,
-                                     open_file, read_file, write_file, sync_file, close_file, NULL, NULL};
+                                     open_file, read_file, write_file, sync_file, close_file, NULL, NULL, NULL, NULL};
     return &fs;
 }
 
@@ -121,10 +123,36 @@ static int cleanup_metadata_stat(void *ctx, const char *path, struct fm_meta *m)
     return 0;
 #endif
 }
+static int cleanup_remove_if(void *ctx, const char *path, const struct fm_meta *m)
+{
+#if defined(__ciuki__) || defined(__i386__)
+    (void)ctx;
+    struct ciuki_file_remove r = {.version=CIUKI_FILE_INFO_VERSION,.size=sizeof(r),
+        .operation=CIUKI_FILE_INFO_REMOVE_MATCH,.attributes=m->attributes,.device=m->dev,
+        .mode=m->mode,.inode=m->ino,.file_size=m->size,.modified=m->modified};
+    int e=ciuki_error(ciuki_syscall(CIUKI_SYS_FILE_INFO,CU_PTR(path),CU_PTR(&r),sizeof(r),0,0,0));
+    return -e;
+#else
+    /* Linux has no corresponding atomic unlink-by-stat operation. This is
+     * the portable host adapter only; the native path above is the gate. */
+    struct fm_meta now;
+    int e=cleanup_metadata_stat(ctx,path,&now);
+    if (!e && (now.ino!=m->ino || now.dev!=m->dev || now.mode!=m->mode ||
+        now.attributes!=m->attributes || now.size!=m->size || now.modified!=m->modified)) e=-EAGAIN;
+    return e ? e : m->type==FM_DIR ? remove_dir(ctx,path) : remove_file(ctx,path);
+#endif
+}
+static int cleanup_internet_cache(void *ctx,char out[FM_PATH])
+{
+    (void)ctx;
+    const char *home=profile_home();
+    int n=snprintf(out,FM_PATH,"%s/%s/Cache",home,!strcmp(home,"/Documents") ? "NetSurf" : "Application Data/NetSurf");
+    return n<0 || n>=FM_PATH ? -ENAMETOOLONG : 0;
+}
 const struct fm_vfs *fm_native_cleanup_vfs(void)
 {
     static const struct fm_vfs fs = {NULL, list, cleanup_metadata_stat, make_dir, move, remove_file, remove_dir,
-                                     open_file, read_file, write_file, sync_file, close_file, NULL, NULL};
+                                     open_file, read_file, write_file, sync_file, close_file, NULL, NULL, cleanup_remove_if, cleanup_internet_cache};
     return &fs;
 }
 
@@ -142,7 +170,7 @@ static int backup_metadata(void *ctx,const char *path,const struct fm_meta *m)
 const struct fm_vfs *fm_native_backup_vfs(void)
 {
     static const struct fm_vfs fs={NULL,list,cleanup_metadata_stat,make_dir,move,remove_file,remove_dir,
-        open_file,read_file,write_file,sync_file,close_file,backup_metadata,NULL};
+        open_file,read_file,write_file,sync_file,close_file,backup_metadata,NULL,NULL,NULL};
     return &fs;
 }
 

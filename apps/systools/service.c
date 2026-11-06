@@ -8,6 +8,17 @@ int ss_split(const char *command, char *program, size_t pcap, char *argument, si
 {
     static const char prefix[] = "/Programs/";
     while (*command == ' ') command++;
+    /* Exact old Maintenance Wizard commands are upgraded at dispatch. User
+     * commands and their arguments retain their ordinary parsing. */
+    static const struct { const char *old, *argument; } legacy[] = {
+        {"/bin/defrag /all /silent","--defrag"},
+        {"/bin/scandisk /all /autofix /silent","--scandisk"},
+        {"/bin/cleanmgr /autoclean","--cleanup"},
+    };
+    for (unsigned i=0;i<sizeof(legacy)/sizeof(*legacy);i++) if (!strcmp(command,legacy[i].old)) {
+        if (pcap<sizeof("diskmaint") || acap<=strlen(legacy[i].argument)) return -EINVAL;
+        strcpy(program,"diskmaint"); strcpy(argument,legacy[i].argument); return 0;
+    }
     if (!strncmp(command, prefix, sizeof(prefix) - 1)) command += sizeof(prefix) - 1;
     size_t n = 0;
     while (command[n] && command[n] != ' ') n++;

@@ -425,17 +425,22 @@ static int perf_accept(struct du_ui *u, int button, void *ctx)
     if (a->perf_dialog == H_PF_BTN_FILE) {
         for (unsigned i = 0; i < 3; i++) if (d->items[4 + i].value) p.role = i;
         p.read_ahead = (unsigned)d->items[7].value;
-    } else if (a->perf_dialog == H_PF_GFX) p.graphics = !!d->items[4].value;
+    } else if (a->perf_dialog == H_PF_GFX) p.graphics = system_graphics_value((unsigned)d->items[4].value);
     else {
         for (unsigned i = 0; i < 3; i++) if (d->items[4 + i].value) p.vm = i;
         uint32_t min, max;
         if (!system_uint(d->items[7].text, strlen(d->items[7].text), 10, &min) ||
             !system_uint(d->items[8].text, strlen(d->items[8].text), 10, &max)) {
-            snprintf(d->text, sizeof(d->text), "Enter minimum and maximum sizes in MiB (multiples of 16)."); return 1;
+            snprintf(d->text, sizeof(d->text), "Enter minimum and maximum sizes in KiB."); return 1;
         }
-        p.min_mb = min; p.max_mb = max;
+        p.min_kib = min; p.max_kib = max;
+        const char *drive=d->items[11].text;
+        if (drive[0]<'C' || drive[0]>'Z' || drive[1]) {
+            snprintf(d->text,sizeof(d->text),"Enter one drive letter, C through Z. The drive must be a writable fixed FAT volume."); return 1;
+        }
+        p.swap_drive=(unsigned)(drive[0]-'A');
     }
-    if (!system_perf_valid(&p)) { snprintf(d->text, sizeof(d->text), "Sizes must be multiples of 16 MiB, from 16 to 1024, minimum <= maximum."); return 1; }
+    if (!system_perf_valid(&p)) { snprintf(d->text, sizeof(d->text), "Use 0 <= minimum <= maximum <= 1048576 KiB; maximum must be at least 4 KiB."); return 1; }
     int e = a->host.perf_save ? a->host.perf_save(a->host.ctx, &p) : -ENOSYS;
     if (e == -EPERM) { snprintf(d->text, sizeof(d->text), "Only administrators can change performance settings."); return 1; } /* sec-sysvc2 */
     if (e) { snprintf(d->text, sizeof(d->text), "Cannot save performance settings (error %d).", e < 0 ? -e : e); return 1; }
@@ -448,7 +453,7 @@ static void perf_open(struct cp_app *a, int kind)
 {
     a->perf_dialog = kind;
     const char *title = kind == H_PF_BTN_FILE ? "File System Properties" : kind == H_PF_GFX ? "Graphics" : "Virtual Memory";
-    du_property_sheet(a->ui, kind, title, 450, 300, perf_pages, 1);
+    du_property_sheet(a->ui, kind, title, 450, kind==H_PF_BTN_FILE || kind==H_PF_GFX ? 300 : 370, perf_pages, 1);
     struct du_dialog *d = &a->ui->dialog;
     d->accept = perf_accept; d->accept_ctx = a;
     const struct system_perf *p = &a->perf_settings;
@@ -462,20 +467,26 @@ static void perf_open(struct cp_app *a, int kind)
         struct du_widget *w = du_property_control(a->ui, 7, DU_TRACKBAR, 1783, (struct du_rect){24, 180, 360, 26}, "Read-ahead");
         if (w) { w->lo = 0; w->hi = 3; w->value = (int)p->read_ahead; }
     } else if (kind == H_PF_GFX) {
-        snprintf(d->text, sizeof(d->text), "Full enables the qualified driver. None uses software drawing.\nIntermediate Windows driver levels are not supported.");
-        struct du_widget *w = du_property_control(a->ui, 4, DU_CHECKBOX, 1784, (struct du_rect){24, 110, 380, 24}, "Full hardware acceleration (unchecked: None)");
-        if (w) w->value = (int)p->graphics;
+        snprintf(d->text, sizeof(d->text), "Full; Most: software cursor; Basic: safe software blits; None: DIB.\nRestart the computer to apply the setting.");
+        struct du_widget *w = du_property_control(a->ui, 4, DU_TRACKBAR, 1784, (struct du_rect){24, 110, 380, 30}, "Hardware acceleration");
+        if (w) du_trackbar_set(w,0,3,(int)system_graphics_position(p->graphics),1,1,1);
+        du_property_control(a->ui,5,DU_LABEL,1794,(struct du_rect){24,150,80,22},"None");
+        du_property_control(a->ui,6,DU_LABEL,1795,(struct du_rect){372,150,50,22},"Full");
     } else {
-        snprintf(d->text, sizeof(d->text), "Backing file: C:/SYSTEM/PAGEFILE.SWP. Restart required.\nDisabling virtual memory reduces available program memory.");
+        snprintf(d->text, sizeof(d->text), "Restart required. Manual settings use the selected fixed FAT drive.\nDisabling virtual memory reduces available program memory.");
         const char *names[] = {"Let the system manage virtual memory", "Let me specify my own settings", "Disable virtual memory"};
         for (unsigned i = 0; i < 3; i++) {
             struct du_widget *w = du_property_control(a->ui, 4 + i, DU_RADIO, 1785 + (int)i, (struct du_rect){24, 84 + (int)i * 28, 390, 22}, names[i]);
             if (w) { w->total = 1785; w->value = p->vm == i; }
         }
-        char min[16], max[16]; snprintf(min, sizeof(min), "%u", p->min_mb); snprintf(max, sizeof(max), "%u", p->max_mb);
+        char min[16], max[16]; snprintf(min, sizeof(min), "%u", p->min_kib); snprintf(max, sizeof(max), "%u", p->max_kib);
         du_property_control(a->ui, 7, DU_EDIT, 1788, (struct du_rect){24, 200, 90, 23}, min);
         du_property_control(a->ui, 8, DU_EDIT, 1789, (struct du_rect){180, 200, 90, 23}, max);
-        du_property_control(a->ui, 9, DU_LABEL, 1790, (struct du_rect){24, 176, 390, 18}, "Minimum (MiB)          Maximum (MiB)");
+        du_property_control(a->ui, 9, DU_LABEL, 1790, (struct du_rect){24, 176, 390, 18}, "Minimum (KiB)          Maximum (KiB)");
+        char drive[2]={(char)('A'+p->swap_drive),0};
+        du_property_control(a->ui,10,DU_LABEL,1791,(struct du_rect){24,240,160,23},"Hard disk (C..Z):");
+        du_property_control(a->ui,11,DU_EDIT,1792,(struct du_rect){186,240,60,23},drive);
+        du_property_control(a->ui,12,DU_LABEL,1793,(struct du_rect){24,272,390,18},"An unavailable drive leaves virtual memory disabled.");
     }
 }
 
@@ -510,8 +521,14 @@ static void perf_build(struct cp_app *a)
     }
     pf_summarize(&a->perf, &in);
     if (a->perf_settings.vm == 2) snprintf(a->perf.virtual_memory, sizeof(a->perf.virtual_memory), "Configured: virtual memory disabled");
-    else if (a->perf_settings.vm == 1) snprintf(a->perf.virtual_memory, sizeof(a->perf.virtual_memory), "Configured: %u..%u MiB", a->perf_settings.min_mb, a->perf_settings.max_mb);
+    else if (a->perf_settings.vm == 1) snprintf(a->perf.virtual_memory, sizeof(a->perf.virtual_memory), "Configured: %u..%u KiB", a->perf_settings.min_kib, a->perf_settings.max_kib);
     else snprintf(a->perf.virtual_memory, sizeof(a->perf.virtual_memory), "Managed automatically by the system");
+    struct ciuki_pager_status live;
+    if (a->host.pager_status && !a->host.pager_status(a->host.ctx,&live)) {
+        if (live.state==CIUKI_PAGER_ACTIVE && live.drive<26)
+            snprintf(a->perf.virtual_memory,sizeof(a->perf.virtual_memory),"Active on %c: %u KiB, %u KiB used",'A'+live.drive,live.capacity_pages*4,live.used_pages*4);
+        else snprintf(a->perf.virtual_memory,sizeof(a->perf.virtual_memory),"%s (RAM-only commit)",live.state==CIUKI_PAGER_FAILED ? "Pagefile unavailable" : "Pagefile inactive");
+    }
     if (!total) snprintf(a->perf.resources, sizeof(a->perf.resources), "Unavailable");
     static const char *const names[7] = {"Memory:", "System Resources:", "File System:", "Virtual Memory:", "Disk Compression:", "PC Cards (PCMCIA):", "Graphics:"};
     const char *values[7] = {a->perf.memory, a->perf.resources, a->perf.file_system, a->perf.virtual_memory, a->perf.disk_compression, a->perf.pc_cards, a->perf.graphics};

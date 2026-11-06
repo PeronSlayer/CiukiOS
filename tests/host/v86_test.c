@@ -63,6 +63,8 @@ int display_fullscreen_checkpoint(const char *step,int result)
     return video_checkpoint_error;
 }
 static uint16_t video_saved_mode;
+static uint32_t video_normalized_clock;
+static uint8_t video_crtc[59];
 static bool worker_until_idle;
 static jmp_buf worker_idle_env;
 static unsigned worker_waits, worker_sleeps, reflection_ticks;
@@ -354,8 +356,16 @@ void v86_enter(const struct v86_frame *initial, uint32_t *saved)
                 if (dpms_set_failure) live.tf.eax=0x014f;
             }
         }
+        else if (ax == 0x4F0B) {
+            CHECK(!initial->tf.ebx && initial->tf.edx==0x118);
+            live.tf.ecx=video_normalized_clock ? video_normalized_clock : initial->tf.ecx;
+        }
         else if (ax == 0x4F02) {
-            CHECK((initial->tf.ebx & 0x7E00) == 0x4000);
+            CHECK((initial->tf.ebx & 0x7600) == 0x4000);
+            if(initial->tf.ebx&0x800) {
+                CHECK(initial->es==BIOSVM_SCRATCH>>4 && initial->tf.edi==0x900);
+                memcpy(video_crtc,ram+BIOSVM_SCRATCH+0x900,59);
+            }
             video_set_bx = (uint16_t)initial->tf.ebx;
             video_current_mode = initial->tf.ebx & 0x1FF;
         } else if (ax == 0x4F01) {
@@ -1748,6 +1758,87 @@ static void video_fixture(void)
     video_rom=true; ivt(0x10,0xF000,0x700); ram[0xF0700]=0xCF;
     video_current_mode=0x118;
 }
+/* Exercise the production BIOS transaction, including the 4F0B result,
+ * rather than only the EDID encoder or an imitation of its range checks. */
+static void test_video_timing_limits(void)
+{
+    video_fixture();g_boot.display.vbe_version=0x300;
+    uint8_t *e=g_boot.edid;
+    memset(e,0,128);for(unsigned i=1;i<7;i++)e[i]=255;
+    e[8]=0x4c;e[9]=0x2d;e[18]=1;e[19]=3;
+    uint8_t *d=e+54;
+    putword(d,2,6480);d[3]=0x46;d[4]=0x41;d[6]=32;d[7]=0x30;
+    d[8]=24;d[9]=136;d[10]=0x36;d[17]=0x18; /* 1350 x 800 totals, 60 Hz/48 kHz */
+    uint8_t *range=e+72;range[3]=0xfd;range[5]=50;range[6]=75;range[7]=30;range[8]=48;range[9]=7;
+    unsigned sum=0;for(unsigned i=0;i<127;i++)sum+=e[i];e[127]=(uint8_t)-sum;
+    uint8_t crtc[59],info[256];uint32_t rate=60000;
+    CHECK(vbe_timing_edid(e,1024,768,rate,crtc));
+    video_normalized_clock=65000000;
+    CHECK(biosvm_video_switch_timing(0x118,crtc,info,&rate)==-EOPNOTSUPP);
+    CHECK(video_call_count==1 && video_calls[0]==0x4F0B && video_current_mode==0x118);
+    CHECK(!video_active && !video_claimed && !firmware.io && !firmware.max_call_ms);
+    CHECK(!vm_memory(0,0xA0000,1,false));
+    uint8_t base[128];memcpy(base,e,128);
+    const struct {uint32_t requested,normalized;uint8_t hmin,hmax,vmin,vmax,maxclock,cvt,offsets;bool allowed;} cases[]={
+        {64800000,64800000,48,48,60,60,7,0,0,true},
+        {64800000,64799999,48,49,50,75,7,0,0,false},
+        {64800000,64800001,30,48,50,75,7,0,0,false},
+        {64800000,64800001,30,49,50,60,7,0,0,false},
+        {64800000,64799999,30,49,60,75,7,0,0,false},
+        {69900000,70100000,30,70,50,75,7,0,0,false},
+        {64800000,65100000,30,70,50,75,7,20,0,false}, /* CVT max 65 MHz */
+        {64800000,65000000,30,70,50,75,7,20,0,true},
+        {64800000,65000000,30,1,50,75,7,0,8,true}, /* EDID 1.4 hmax +255 */
+    };
+    for(unsigned i=0;i<ARRAY_SIZE(cases);i++) {
+        video_fixture();g_boot.display.vbe_version=0x300;e=g_boot.edid;memcpy(e,base,128);
+        d=e+54;range=e+72;
+        putword(d,2,cases[i].requested/10000);e[19]=cases[i].cvt || cases[i].offsets ? 4 : 3;
+        range[4]=cases[i].offsets;range[5]=cases[i].vmin;range[6]=cases[i].vmax;
+        range[7]=cases[i].hmin;range[8]=cases[i].hmax;range[9]=cases[i].maxclock;
+        range[10]=cases[i].cvt ? 4 : 0;range[12]=cases[i].cvt<<2;
+        sum=0;for(unsigned j=0;j<127;j++)sum+=e[j];e[127]=(uint8_t)-sum;
+        uint32_t request=(uint32_t)(((uint64_t)cases[i].requested*1000+540000)/1080000);
+        CHECK(vbe_timing_edid(e,1024,768,request,crtc));rate=request;
+        video_normalized_clock=cases[i].normalized;
+        int result=biosvm_video_switch_timing(0x118,crtc,info,&rate);
+        CHECK(result==(cases[i].allowed ? 0 : -EOPNOTSUPP));
+        CHECK(video_call_count==(cases[i].allowed ? 4u : 1u));
+        if(cases[i].allowed) {
+            CHECK(vbe_timing_u32(video_crtc+13)==cases[i].normalized && video_set_bx==0xc918);
+            CHECK(rate==(uint32_t)(((uint64_t)cases[i].normalized*1000+540000)/1080000));
+        } else CHECK(rate==request);
+        CHECK(!video_active && !video_claimed && !firmware.io && !firmware.max_call_ms);
+        CHECK(!vm_memory(0,0xA0000,1,false));
+    }
+    video_normalized_clock=0;
+    puts("PASS VBE timing: normalized H/V/clock bounds, one-Hz edges, CVT precision, EDID 1.4 offsets; rejected before 4F02, leases/aperture released");
+}
+static void test_video_power_transactions(void)
+{
+    for(unsigned failure=0;failure<6;failure++) {
+        video_fixture();
+        if(failure==1)video_state_blocks=BIOSVM_VIDEO_STATE_SIZE/64+1;
+        if(failure==2)video_fail_ax=0x4f03;
+        int saved=biosvm_video_power_state(false);
+        CHECK(saved==(failure==1 ? -EOPNOTSUPP : failure==2 ? -V86_EIO : 0));
+        if(!saved) {
+            if(failure==3)video_fail_ax=0x4f04;
+            if(failure==4)video_saved_mode=0x111; /* wrong restored mode */
+            if(failure==5)video_fault_ax=0x4f04;
+            int result=biosvm_video_power_state(true);
+            CHECK(result==(failure==5 ? -V86_ETIMEDOUT : failure>=3 ? -V86_EIO : 0));
+            if(failure==5) {
+                CHECK(video_recovering && video_claimed);
+                execution_fault=0;video_fault_ax=0;uint8_t info[256];
+                CHECK(!biosvm_video_switch(0x118,info)); /* bounded display fallback */
+            }
+        }
+        CHECK(!power_video_bytes && !video_active && !video_claimed && !request_mutex.owner);
+        CHECK(!firmware.io && !firmware.max_call_ms && !vm_memory(0,0xA0000,1,false));
+    }
+    puts("PASS video sleep transactions: save/restore, oversized/failed save, failed/wrong/timeout restore and bounded recovery clean all mappings and leases");
+}
 static void test_video_timeout_recovery(void)
 {
     uint8_t m[256];
@@ -2280,8 +2371,13 @@ static void test_port61_refresh(void)
     puts("fx-port61: refresh toggle at 15.085 us, us PIT/PM counters, virtual channel 2, 40:6C PASS");
 }
 
-int main(void)
+int main(int argc,char **argv)
 {
+    if(argc==2) {
+        CHECK(!strcmp(argv[1],"refresh"));test_video_timing_limits();
+        fflush(stdout);
+        return failures ? 1 : 0;
+    }
     test_flags_interrupts();
     test_io_decoder();
     test_dos_private_decode();
@@ -2299,6 +2395,8 @@ int main(void)
     test_port61_refresh();
     test_dpms();
     test_video_calls();
+    test_video_timing_limits();
+    test_video_power_transactions();
     test_fullscreen_calls();
     test_fullscreen_large_state();
     test_fullscreen_fault_apm();
@@ -2312,5 +2410,6 @@ int main(void)
     test_apm_t23_retf();
     printf("firmware diagnostics: max=%u bytes (strictly below 240)\n", diagnostic_max);
     printf("v86/firmware host tests: %s (%u checks, %u failures)\n", failures ? "FAIL" : "PASS", checks, failures);
+    fflush(stdout);
     return failures ? 1 : 0;
 }

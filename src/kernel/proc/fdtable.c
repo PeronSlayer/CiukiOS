@@ -139,6 +139,7 @@ int file_description_close(struct file_description *d)
         struct file_description **at = &s->descriptions;
         while (*at && *at != d) at = &(*at)->next;
         if (*at) *at = d->next;
+        if(d->node->volume && !d->node->ro)vfs_startup_finish_locked(s->vfs,&d->lock_description,d->node->volume,&d->node->entry);
         vfs_description_unlock_locked(s->vfs,&d->lock_description);
         if (d->delete_on_close && !win32_protected_file(d)) d->node->delete_pending=true;
         if (d->node->generation==s->vfs->generation[d->node->drive] && d->node->volume==s->vfs->volumes[d->node->drive])
@@ -483,7 +484,10 @@ static int description_io_locked(struct file_description *d, void *buffer, size_
         w32_file_changed(n,position,buffer,(uint32_t)*done);
         cost_switch(cost,phase);
     }
-    if (!write) proc_launch_volume_read((uint32_t)bytes, *done);
+    if (!write) {
+        proc_launch_volume_read((uint32_t)bytes,*done);
+        if(!err && n->volume && !n->ro)vfs_startup_observe_locked(&d->lock_description,n->volume,&n->entry,position,*done);
+    } else if(*done){d->lock_description.startup_written=true;d->lock_description.startup_count=0;}
     /* fat_write reports the committed count even if the later FSInfo hint
      * fails. An in-place overwrite can leave the whole entry unchanged;
      * its confirmed bytes still require a ctime notification. */

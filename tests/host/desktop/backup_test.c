@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "../../../apps/files/backup.h"
 #include "../../../apps/files/cleanup.h"
+#include "../../../apps/files/qic_codec.h"
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -62,6 +63,35 @@ int main(int argc,char **argv)
     CHECK(bk_verify(fs,full,NULL,&result)<0); CHECK(bk_restore(fs,full,NULL,BK_ALWAYS,NULL,&result)<0); expect(file,"changed bytes");
     CHECK(!bk_create(fs,full,sources,2,NULL,NULL,&result));
     CHECK(!unlink(file)); CHECK(!bk_restore(fs,full,NULL,BK_NEVER,NULL,&result)); expect(file,"changed bytes");
+    const uint8_t example[]={0x20,0x90,0x88,0x38,0x1c,0x21,0xe2,0x5c,0x15,0x80};
+    uint8_t decoded[64],bad[]={255,255};size_t decoded_bytes=0;
+    CHECK(!qic_expand(decoded,sizeof(decoded),(uint8_t *)example,sizeof(example),&decoded_bytes));
+    CHECK(decoded_bytes==16 && !memcmp(decoded,"ABAAAAAACABABABA",16));
+    CHECK(qic_expand(decoded,2,(uint8_t *)example,sizeof(example),&decoded_bytes)==-EOVERFLOW);
+    CHECK(qic_expand(decoded,sizeof(decoded),bad,sizeof(bad),&decoded_bytes)==-EILSEQ);
+    uint8_t packed[64];int32_t previous[64],*heads=malloc(65536*sizeof(*heads));CHECK(heads);
+    size_t used;size_t bytes=qic_pack((const uint8_t *)"AAAAAAAAAAAAAAAA",16,packed,sizeof(packed),&used,previous,heads);CHECK(used==16);
+    CHECK(!qic_expand(decoded,sizeof(decoded),packed,bytes,&decoded_bytes) && decoded_bytes==16);free(heads);
+    static char large[FM_PATH];path(large,"source/Repeat.bin");FILE *big=fopen(large,"wb");CHECK(big);
+    for(unsigned i=0;i<200000;i++)CHECK(fputc('A',big)!=EOF);CHECK(!fclose(big));
+    static char qic[FM_PATH];path(qic,"roundtrip.qic");
+    CHECK(!bk_create(fs,qic,sources,2,NULL,NULL,&result));
+    CHECK(!bk_verify(fs,qic,NULL,&result));
+    put(file,"after QIC backup");int qe=bk_restore(fs,qic,NULL,BK_ALWAYS,NULL,&result);if(qe)fprintf(stderr,"QIC restore %d\n",qe);CHECK(!qe);expect(file,"changed bytes");
+    struct stat compressed,raw;CHECK(!stat(qic,&compressed));
+    path(qic,"raw.QIC");struct bk_callbacks raw_options={.options=BK_QIC_RAW};
+    CHECK(!bk_create(fs,qic,sources,2,NULL,&raw_options,&result));CHECK(!stat(qic,&raw));CHECK(compressed.st_size<raw.st_size);
+    CHECK(!bk_verify(fs,qic,NULL,&result) && result.files==3);
+    static const char *const variants[]={"95-raw","95-packed","98-raw","98-packed"};
+    for(unsigned i=0;i<4;i++) {
+        char name[80];snprintf(name,sizeof(name),"reference-%s.qic",variants[i]);path(qic,name);
+        CHECK(!bk_verify(fs,qic,NULL,&result) && result.files==7);
+        snprintf(name,sizeof(name),"recovered-%s",variants[i]);path(dest,name);CHECK(!mkdir(dest,0700));
+        CHECK(!bk_restore(fs,qic,dest,BK_ALWAYS,NULL,&result));
+        snprintf(name,sizeof(name),"recovered-%s/README.TXT",variants[i]);path(target,name);expect(target,"recovered from a synthetic archive\r\n");
+        snprintf(name,sizeof(name),"recovered-%s/SRC/BIG.BIN",variants[i]);path(target,name);struct stat st;CHECK(!stat(target,&st) && st.st_size==96000);
+    }
+    puts("PASS QIC: independent Windows 95/98 raw/compressed archives, multisegment data, empty files, deep directories and native compressed roundtrip");
     printf("PASS Backup: full/differential fixed selection, catalogue/checksums, verify, original/alternate restore, overwrite policies, cancellation and corruption/path/symlink refusals (%u checks)\n",checks);
     return 0;
 }

@@ -116,6 +116,7 @@ static struct fat_transaction *transaction_alloc(bool mutation) {
     return t;
 }
 static int transaction_publish(struct fat_volume *, bool durable);
+static void defrag_redo_forget(struct fat_volume *);
 static bool transaction_suspend(struct fat_transaction *);
 static void transaction_resume(struct fat_transaction *);
 static int transaction_enter(struct fat_transaction *t) {
@@ -257,6 +258,9 @@ static struct fat_prepare_cache *alloc_windows(struct fat_volume *v) {
 }
 static int window_sector(struct fat_volume *v, uint64_t s, const uint8_t **out)
 {
+    for(unsigned i=0;i<v->defrag_redo_count;i++)if(v->defrag_redo_sector[i]==s) {
+        *out=v->defrag_redo+i*512u;return 0;
+    }
     struct fat_prepare_cache *p=v->prepare_cache;
     unsigned slot=2, count=1;
     uint64_t base=s;
@@ -312,6 +316,9 @@ static unsigned readahead_count(const struct fat_volume *v, uint64_t s) {
 static int readsec_device(struct fat_volume *, uint64_t, void *);
 static int readsec(struct fat_volume *v, uint64_t s, void *b) {
     int interrupted=fs_request_check(); if (interrupted) return interrupted;
+    for(unsigned i=0;i<v->defrag_redo_count;i++)if(v->defrag_redo_sector[i]==s) {
+        memcpy(b,v->defrag_redo+i*512u,512);return 0;
+    }
     struct fat_transaction *t=v->transaction;
     if (t && t->read_only) {
         for (unsigned i=0;i<t->read_count;i++)
@@ -604,7 +611,7 @@ static int get_copy(struct fat_volume *v, unsigned copy, uint32_t c, uint32_t *o
     if (v->prepare_cache && (v->type!=12 || off%512!=511)) {
         const uint8_t *p;struct fat_prepare_cache *w=v->prepare_cache;
         uint64_t sector=v->reserved+(uint64_t)copy*v->fat_sectors+off/512;
-        if (sector>=w->start[copy] && sector-w->start[copy]<w->count[copy])
+        if (!v->defrag_redo_count && sector>=w->start[copy] && sector-w->start[copy]<w->count[copy])
             p=w->data[copy]+(size_t)(sector-w->start[copy])*512;
         else { int e=window_sector(v,sector,&p);if (e) return e; }
         x=v->type==32 ? fs_rd32(p+off%512) : fs_rd16(p+off%512);
@@ -2098,6 +2105,7 @@ out:
     return e;
 }
 void fat_discard_pending(struct fat_volume *v) {
+    defrag_redo_forget(v);
     if (v->deletion) { (void)logical_hold(v,&v->deletion->reclaim.credit,0); fs_page_free(v->deletion); v->deletion=0; }
     v->reclaim_shrink=v->link_shrink=0; v->mirror_owner=0;
     (void)logical_hold(v,&v->mirror_credit,0);
@@ -2632,6 +2640,8 @@ int fat_scan(struct fat_volume *v) {
     if (p) { v->prepare_cache=0;fs_contig_free(p,sizeof(*p)); }
     return e;
 }
+#include "fat_defrag_compact.inc"
+
 static int reject(struct fat_volume *v, const char *why) { v->diagnostic=why; v->mounted=false; return -FS_EINVAL; }
 static void mount_notice(struct fat_volume *v, const char *field, unsigned value) {
     if (klog) klog("[storage] fat mount field=%s value=%u action=ignore start=%llu",
@@ -2728,6 +2738,8 @@ static int mount_volume(struct fat_volume *v, struct block_cache *cache, struct 
     if (!dev->write) v->ro_reasons|=FAT_RO_WRITE_PROTECTED;
     if (!blkdev_durable(dev)) v->ro_reasons|=FAT_RO_DURABILITY;
     v->readonly=v->ro_reasons!=0; v->mounted=true;
+    e=defrag_compact_recover(v,false);
+    if(e){v->mounted=false;return e;}
     /* Only the removable header path has no windows. No full FAT read or
      * ownership proof is needed to publish a deliberately read-only drive. */
     v->mount_pending=lazy && !preparing && v->type==32 &&
@@ -2765,6 +2777,7 @@ static int mount_with_windows(struct fat_volume *v, struct block_cache *cache, s
     struct fat_prepare_cache *private=alloc_windows(v);
     if (!private) return -FS_ENOMEM;
     int e=mount_volume(v,cache,dev,start,sectors,wr,preparing,lazy,private);
+    if(e)defrag_redo_forget(v);
     v->prepare_cache=0;
     fs_contig_free(private,sizeof(*private));
     v->mount_ms=fs_now_ms()-began;
@@ -2782,6 +2795,7 @@ int fat_prepare(struct fat_volume *v, struct block_cache *cache, struct blkdev *
 int fat_prepare_removable(struct fat_volume *v, struct block_cache *cache, struct blkdev *dev, uint64_t start, uint64_t sectors) {
     uint32_t began=fs_now_ms();
     int e=mount_volume(v,cache,dev,start,sectors,false,true,false,0);
+    if(e)defrag_redo_forget(v);
     v->mount_ms=fs_now_ms()-began;
     return e;
 }
@@ -2803,6 +2817,7 @@ static int enable_write(struct fat_volume *v) {
         if ((e=fat_scan(v))) return e;
     }
     if (!v->scan_complete || v->ro_reasons&~(FAT_RO_REQUEST|FAT_RO_DURABILITY|FAT_RO_DIRTY|FAT_RO_LOST|FAT_RO_IO_FLAG)) return -FS_EROFS;
+    if(v->defrag_redo_count && (e=defrag_redo_apply(v)))return e;
     bool recover=(v->ro_reasons&(FAT_RO_DIRTY|FAT_RO_LOST|FAT_RO_IO_FLAG))!=0;
     if (recover) {
         /* Mark the session dirty before any repair. A second power cut
@@ -2885,7 +2900,7 @@ static bool census_take(struct fat_census *c, uint32_t i) {
  * speculative read-ahead and no per-sector mirror seeks. */
 static int census_read(struct fat_volume *v,uint64_t sector,unsigned count,void *b) {
     int e=fs_request_check();
-    if (v->prepare_cache || v->preparing || v->dev->logical) {
+    if (v->prepare_cache || v->preparing || v->dev->logical || v->defrag_redo_count) {
         for (unsigned i=0;!e && i<count;i++) e=readsec(v,sector+i,(uint8_t *)b+i*512u);
     } else if (!e) e=cache_read_run(v->cache,v->dev,v->start+sector,count,b);
     if (e==-FS_EQUARANTINED || v->dev->quarantined) {
@@ -3069,7 +3084,7 @@ int fat_unmount(struct fat_volume *v) {
             v->unmount_phase++;
         }
     }
-    v->mounted=false; return 0;
+    defrag_redo_forget(v);v->mounted=false; return 0;
 }
 
 /* Reserved publication is the only transaction path into the shared cache.
@@ -3599,7 +3614,7 @@ static int defrag_chain(struct fat_volume *v, uint32_t first, uint32_t *count,
 /* Ordinal traversal never accepts a directory slot or cluster from userspace.
  * Rewalking is deliberate: other callers cannot forge a target directory. */
 static int defrag_walk(struct fat_volume *v, struct fat_defrag_info *info,
-                        uint32_t ordinal, struct fat_entry *target)
+                        uint32_t ordinal, struct fat_entry *target,uint32_t *total)
 {
     struct { uint32_t dir, cursor; } stack[SCAN_DEPTH];
     unsigned depth=1; uint32_t index=0;
@@ -3611,7 +3626,7 @@ static int defrag_walk(struct fat_volume *v, struct fat_defrag_info *info,
         if (e==-FS_ENOENT) { depth--; continue; }
         if (e) return e;
         if (path_equal(file.alias,".") || path_equal(file.alias,"..")) continue;
-        if (!(file.attr&FAT_ATTR_DIR) && target && index++==ordinal) { *target=file; return 0; }
+        if (!(file.attr&FAT_ATTR_DIR)) {if(target && index==ordinal){*target=file;return 0;}index++;}
         if (info) {
             uint32_t count; bool fragmented;
             e=defrag_chain(v,file.first,&count,&fragmented,info,
@@ -3631,6 +3646,7 @@ static int defrag_walk(struct fat_volume *v, struct fat_defrag_info *info,
             stack[depth].dir=file.first; stack[depth++].cursor=0;
         }
     }
+    if(total)*total=index;
     return target ? 1 : 0;
 }
 int fat_defrag_analyze(struct fat_volume *v, struct fat_defrag_info *info)
@@ -3647,7 +3663,53 @@ int fat_defrag_analyze(struct fat_volume *v, struct fat_defrag_info *info)
         uint32_t count; bool fragmented;
         int e=defrag_chain(v,v->root,&count,&fragmented,info,FAT_MAP_DIRECTORY); if (e) return e;
     }
-    return defrag_walk(v,info,0,0);
+    return defrag_walk(v,info,0,0,NULL);
+}
+#define DEFRAG_RUNS 64u
+struct defrag_run { uint32_t first, count; };
+static uint32_t defrag_cluster(const struct defrag_run *runs,unsigned count,uint32_t offset)
+{
+    for(unsigned i=0;i<count;i++) {
+        if(offset<runs[i].count) return runs[i].first+offset;
+        offset-=runs[i].count;
+    }
+    return 0;
+}
+/* Largest free runs first, without publishing any allocation until all
+ * target bytes have been copied and flushed. The volume reservation pins
+ * this plan throughout the ordinary COW publication. */
+static int defrag_targets(struct fat_volume *v,uint32_t first,uint32_t count,
+                           struct defrag_run runs[DEFRAG_RUNS],unsigned *used)
+{
+    unsigned old_runs=1;uint32_t c=first;
+    for(uint32_t i=0;i<count;i++) {
+        uint32_t next;int e=fat_get_cluster(v,c,&next);if(e)return e;
+        if(i+1<count && next!=c+1)old_runs++;
+        c=next;
+    }
+    unsigned n=0;uint32_t start=0,length=0;
+    for(c=2;c<=v->clusters+2;c++) {
+        uint32_t value=1;
+        if(c<v->clusters+2) { int e=fat_get_cluster(v,c,&value);if(e)return e; }
+        if(!(c&127))fs_service();
+        if(!value) { if(!length)start=c;length++;continue; }
+        if(!length)continue;
+        unsigned at=0;while(at<n && (runs[at].count>length || (runs[at].count==length && runs[at].first<start)))at++;
+        if(at<DEFRAG_RUNS) {
+            if(n<DEFRAG_RUNS)n++;
+            memmove(runs+at+1,runs+at,(n-at-1)*sizeof(*runs));runs[at]=(struct defrag_run){start,length};
+        }
+        length=0;
+    }
+    uint32_t remaining=count;
+    *used=0;
+    while(*used<n && remaining) {
+        struct defrag_run *r=&runs[(*used)++];
+        if(r->count>remaining)r->count=remaining;
+        remaining-=r->count;
+    }
+    if(remaining || *used>=old_runs) *used=0;
+    return 0;
 }
 static int defrag_move(struct fat_volume *v, uint32_t ordinal, uint64_t expected, bool *moved,
                        struct startup_record *profile, uint32_t *placement, struct fat_entry *selected)
@@ -3666,12 +3728,11 @@ static int defrag_move(struct fat_volume *v, uint32_t ordinal, uint64_t expected
     }
     struct fat_entry file;
     if (selected) file=*selected;
-    else { e=defrag_walk(v,0,ordinal,&file); if (e) return e; }
+    else { e=defrag_walk(v,0,ordinal,&file,NULL); if (e) return e; }
     if (!file.size || !file.first) return 0;
     uint32_t count; bool fragmented;
     if ((e=defrag_chain(v,file.first,&count,&fragmented,0,0))) return e;
-    if (!fragmented && !profile) return 0;
-    if (path_equal(file.alias,START_LOG)) return 0;
+    if (path_equal(file.alias,START_LOG) || path_equal(file.alias,DF_LOG)) return 0;
     uint32_t bytes=(uint32_t)v->spc*512;
     /* Preallocated/excess-tail files belong to the checker, not this tool. */
     if (count!=file.size/bytes+(file.size%bytes!=0)) return -FS_EIO;
@@ -3682,22 +3743,28 @@ static int defrag_move(struct fat_volume *v, uint32_t ordinal, uint64_t expected
         run=n ? 0 : run+1;
         if (run==count) { first=c-count+1; break; }
     }
-    if (!first) return 0; /* Fragmentation is still reported after the pass. */
+    struct defrag_run targets[DEFRAG_RUNS];unsigned target_count=0;
+    if(first) { targets[0]=(struct defrag_run){first,count};target_count=1; }
+    else if(fragmented && !profile) {
+        if((e=defrag_targets(v,file.first,count,targets,&target_count)))return e;
+    }
+    if(!target_count || (!fragmented && !profile && targets[0].first>=file.first))
+        return defrag_compact_file(v,&file,count,moved);
     uint8_t data[512]; uint32_t old=file.first;
     if ((e=publication_stage(v,FAT_P_DATA))) return e;
     for (uint32_t i=0,c=old;i<count;i++) {
         for (unsigned s=0;s<v->spc;s++) {
             if ((e=readsec(v,cluster_sector(v,c)+s,data)) ||
-                (e=writesec(v,cluster_sector(v,first+startup_offset(profile,i))+s,data))) return e;
+                (e=writesec(v,cluster_sector(v,defrag_cluster(targets,target_count,startup_offset(profile,i)))+s,data))) return e;
         }
         uint32_t n; if ((e=fat_get_cluster(v,c,&n))) return e; c=n;
     }
     if ((e=barrier(v)) || (e=publication_stage(v,FAT_P_CHAIN))) return e;
     for (uint32_t i=0;i<count;i++)
-        if ((e=set_cluster(v,first+startup_offset(profile,i),i+1==count ? mask(v) : first+startup_offset(profile,i+1)))) return e;
+        if ((e=set_cluster(v,defrag_cluster(targets,target_count,startup_offset(profile,i)),i+1==count ? mask(v) : defrag_cluster(targets,target_count,startup_offset(profile,i+1))))) return e;
     if ((e=barrier(v))) return e;
     v->free_clusters-=count;
-    file.first=first+startup_offset(profile,0);
+    file.first=defrag_cluster(targets,target_count,startup_offset(profile,0));
     if ((e=update(v,&file))) return e;
     /* Directory publication has completed. Reclaim cannot damage its data. */
     if ((e=release_chain(v,old)) || (e=hints(v))) return e;
@@ -3706,8 +3773,14 @@ static int defrag_move(struct fat_volume *v, uint32_t ordinal, uint64_t expected
     *moved=true;
     return 0;
 }
+#include "fat_defrag_dirs.inc"
 int fat_defrag_step(struct fat_volume *v,uint32_t ordinal,uint64_t expected,bool *moved)
-{ return defrag_move(v,ordinal,expected,moved,0,0,0); }
+{
+    int e=defrag_move(v,ordinal,expected,moved,0,0,0);
+    if(e!=1)return e;
+    uint32_t files=0;e=defrag_walk(v,NULL,0,NULL,&files);if(e)return e;
+    return defrag_directory_step(v,ordinal-files,expected,moved);
+}
 
 int fat_defrag_startup_step(struct fat_volume *v,uint32_t ordinal,uint64_t expected,uint32_t *placement,bool *moved)
 {
@@ -3738,7 +3811,7 @@ int fat_defrag_startup_step(struct fat_volume *v,uint32_t ordinal,uint64_t expec
     } else if (!e) {
         uint32_t rest=ordinal-valid;
         for (uint32_t i=0;;i++) {
-            e=defrag_walk(v,0,i,&target); if (e) break;
+            e=defrag_walk(v,0,i,&target,NULL); if (e) break;
             bool recorded=false;
             for (unsigned j=0;j<valid;j++) if (startup_match(v,&log->files[sorted[j]],&target)) recorded=true;
             if (!recorded && !rest--) break;
@@ -3746,7 +3819,12 @@ int fat_defrag_startup_step(struct fat_volume *v,uint32_t ordinal,uint64_t expec
     }
     if (!e) e=defrag_move(v,0,expected,moved,profile,profile ? placement : 0,&target);
     if (!e && *moved && profile) e=startup_save(v,log,&saved);
-    fs_page_free(log); return e;
+    fs_page_free(log);
+    if(e==1) {
+        uint32_t files=0;e=defrag_walk(v,NULL,0,NULL,&files);
+        if(!e)e=defrag_directory_step(v,ordinal-files,expected,moved);
+    }
+    return e;
 }
 
 #include "fat_convert.inc"

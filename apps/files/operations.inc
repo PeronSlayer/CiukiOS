@@ -665,9 +665,9 @@ int fm_registry_get(const char *key,const char *name,char *out,unsigned cap)
 { return fm_registry_root_get(W32R_HKCR,key,name,out,cap); }
 int fm_registry_set(const char *key,const char *name,const char *value)
 { return fm_registry_root_set(W32R_HKCR,key,name,value); }
-int fm_registry_enum(const char *key,unsigned index,char *out,unsigned cap)
+static int op_registry_root_enum(uint32_t root,const char *key,unsigned index,char *out,unsigned cap)
 {
-    struct w32r_reply *r=NULL; int e=op_reg(W32R_OPEN,W32R_HKCR,key,"",0,NULL,0,&r); if (e) return e;
+    struct w32r_reply *r=NULL; int e=op_reg(W32R_OPEN,root,key,"",0,NULL,0,&r); if (e) return e;
     uint32_t handle=r->key; free(r); r=NULL;
     e=op_reg(W32R_ENUM_KEY,handle,"","",index,NULL,0,&r);
     if (!e) {
@@ -676,6 +676,87 @@ int fm_registry_enum(const char *key,unsigned index,char *out,unsigned cap)
         else memcpy(out,p,r->name_bytes+1);
     }
     free(r); op_reg_close(handle); return e;
+}
+int fm_registry_enum(const char *key,unsigned index,char *out,unsigned cap)
+{return op_registry_root_enum(W32R_HKCR,key,index,out,cap);}
+static int op_compat_contains(const char *name,const char *part)
+{
+    for(;*name;name++){unsigned i=0;while(part[i] && name[i] && fold((uint8_t)part[i])==fold((uint8_t)name[i]))i++;if(!part[i])return 1;}return 0;
+}
+static int op_compat_version(const char *text,unsigned major,unsigned minor)
+{
+    unsigned a=0,b=0;if(!text || *text<'0' || *text>'9')return 0;
+    for(;*text>='0' && *text<='9';text++){if(a>10000)return 0;a=a*10+(unsigned)(*text-'0');}
+    if(*text=='.')for(text++;*text>='0' && *text<='9';text++){if(b>10000)return 0;b=b*10+(unsigned)(*text-'0');}
+    return a>major || (a==major && b>=minor);
+}
+static void op_compat_warning(struct fm_convert_compat *out,const char *name,const char *version,const char *reason)
+{
+    size_t at=strlen(out->text);out->found++;
+    int n=snprintf(out->text+at,sizeof(out->text)-at,"%s%s%s: %s\n",name,version && *version ? " " : "",version ? version : "",reason);
+    if(n<0 || (size_t)n>=sizeof(out->text)-at)out->incomplete++;
+}
+/* Catalogue v1: RK 10.2's six firmware files, plus Microsoft's Windows 98
+ * SE General.txt (KB234856). Unknown versions warn; no app is uninstalled
+ * and no firmware image is deleted behind the confirmation dialog. */
+int fm_convert_compatibility(const struct fm_vfs *fs,unsigned drive,struct fm_convert_compat *out)
+{
+    if(!fs || !out || drive>=26)return -EINVAL;
+    memset(out,0,sizeof(*out));out->version=1;
+    char dos[4]={(char)('A'+drive),':','\\',0},root[FM_PATH];
+    int e=fm_posix_path(root,dos);if(e)return e;
+    static const char *const hibernate[]={"Amizvsus.pmf","Save2dsk.bin","PM_hiber.bin","Hibrn8.dat","Saveto.dsk","Toshiber.dat"};
+    for(unsigned i=0;i<sizeof(hibernate)/sizeof(hibernate[0]);i++) {
+        char path[FM_PATH];struct fm_meta m;e=fm_join(path,root,hibernate[i]);if(e)return e;
+        e=fs->stat_path(fs->ctx,path,&m);
+        if(!e)op_compat_warning(out,hibernate[i],NULL,"disable firmware hibernation before conversion");
+        else if(e!=-ENOENT)out->incomplete++;
+    }
+    static const struct {const char *file,*reason;} drivers[]={
+        {"SQUATDVR.SYS","SyQuest driver requires a FAT32-compatible update"},
+        {"SQDRIVER.SYS","SyQuest driver requires a FAT32-compatible update"},
+        {"SQATDRV.SYS","SyQuest driver requires a FAT32-compatible update"},
+        {"ASPIDISK.SYS","Adaptec ASPIDISK requires version 4.01 or later"}};
+    static const char *const directories[]={"","DOS","WINDOWS","WINDOWS/SYSTEM","SCSI"};
+    for(unsigned d=0;d<sizeof(directories)/sizeof(directories[0]);d++)for(unsigned i=0;i<sizeof(drivers)/sizeof(drivers[0]);i++) {
+        char directory[FM_PATH],path[FM_PATH];struct fm_meta m;
+        int n=snprintf(directory,sizeof(directory),"%s%s%s",root,strcmp(root,"/") && *directories[d] ? "/" : "",directories[d]);
+        e=n<0 || (size_t)n>=sizeof(directory) ? -ENAMETOOLONG : 0;
+        if(!e)e=fm_join(path,directory,drivers[i].file);
+        if(e)return e;
+        e=fs->stat_path(fs->ctx,path,&m);
+        if(!e)op_compat_warning(out,path,NULL,drivers[i].reason);
+        else if(e!=-ENOENT && e!=-ENOTDIR)out->incomplete++;
+    }
+    static const struct {const char *name,*reason;unsigned major,minor;int block;} catalogue[]={
+        {"System Commander","requires version 3 or later",3,0,1},
+        {"PhDISK","requires version 5 and a compatible BIOS",5,0,0},
+        {"Disk Manager","requires 7.04 or later and /L=0",7,4,0},
+        {"Jaz Tools","check with Iomega for a FAT32-compatible update",0,0,0},
+        {"JazTools","check with Iomega for a FAT32-compatible update",0,0,0},
+        {"SyQuest","requires a FAT32-compatible driver update",0,0,0},
+        {"ASPIDISK","requires version 4.01 or later",4,1,0}};
+    static const uint32_t roots[]={W32R_HKLM,W32R_HKCU};
+    static const char key[]="Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall";
+    if(!fm_registry_exchange)return 0; /* no installed Windows personality */
+    for(unsigned h=0;h<2;h++)for(unsigned i=0;i<4096;i++) {
+        char child[260],path[512],name[128],version[64]={0};
+        e=op_registry_root_enum(roots[h],key,i,child,sizeof(child));
+        if(e==-ENOENT)break;
+        if(e){out->incomplete++;break;}
+        int n=snprintf(path,sizeof(path),"%s\\%s",key,child);if(n<0 || (size_t)n>=sizeof(path)){out->incomplete++;continue;}
+        e=fm_registry_root_get(roots[h],path,"DisplayName",name,sizeof(name));
+        if(e){if(e!=-ENOENT)out->incomplete++;continue;}
+        (void)fm_registry_root_get(roots[h],path,"DisplayVersion",version,sizeof(version));
+        for(unsigned c=0;c<sizeof(catalogue)/sizeof(catalogue[0]);c++)if(op_compat_contains(name,catalogue[c].name)) {
+            if(!catalogue[c].major || !op_compat_version(version,catalogue[c].major,catalogue[c].minor)) {
+                op_compat_warning(out,name,version,catalogue[c].reason);
+                if(catalogue[c].block)out->blocked=1;
+            }
+        }
+        if(i==4095)out->incomplete++;
+    }
+    return 0;
 }
 static int op_extension(const char *path,char out[64])
 {

@@ -33,6 +33,7 @@ extern void desk_access_magnifier_set(struct desktop *, int on) __attribute__((w
 extern int desk_access_magnifier_on(const struct desktop *) __attribute__((weak));
 #include <strings.h>
 #include "diag_record.h"
+#include "../files/disk_tools.h"
 
 /* fx-accept: one diagnostic line per notification balloon and message box
  * the user is shown, also in quiet boots, so the acceptance suite and the
@@ -398,6 +399,7 @@ static const struct program_info programs[] = {
     {"libc_smoke", "libc smoke test", "package-x-generic", "developer", NULL},
     /* U6-4: keep the probe launchable by Run while hiding menu entries. */
     {"sectest", "Security Test", "emblem-readonly", "hidden", NULL},
+    {"diskmaint", "Disk Maintenance", "drive-harddisk", "hidden", NULL},
     /* FM-32: opened from a file's Quick View command only, as in Windows 98. */
     {"quickview", "Quick View", "document-print-preview", "hidden", NULL},
 };
@@ -727,6 +729,9 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
             if (at >= 0 && !strcmp(programs[k].category, "system-tools"))
                 item(m, programs[k].label, programs[k].icon, SH_ACT_LAUNCH, at, 0);
         }
+        if (program_index(d,"files")>=0)
+            for (unsigned k=0;k<FM_DISK_TOOL_COUNT;k++)
+                item(m,fm_disk_tools[k].label,"drive-harddisk",SH_ACT_DISK_TOOL,(int)k,0);
         shortcut_programs_menu(d,m,kind);
         break;
     case SH_MENU_ENTERTAINMENT:
@@ -1293,6 +1298,9 @@ static void act(struct desktop *d, const struct sh_item *it)
     case SH_ACT_LAUNCH: d->action = it->arg; break;
     case SH_ACT_ABOUT: desk_about(d); break;
     case SH_ACT_HELP: launch_named(d, "help", NULL); break;
+    case SH_ACT_DISK_TOOL:
+        if (it->arg>=0 && (unsigned)it->arg<FM_DISK_TOOL_COUNT) launch_named(d,"files",fm_disk_tools[it->arg].argument);
+        break;
     case SH_ACT_EMPTY_RECYCLE: desk_folder_empty_request(d); break;
     case SH_ACT_RUN: desk_internal_open(d, DESK_INTERNAL_RUN); break;
     case SH_ACT_LOGOFF: d->sh.want_power=3; break;
@@ -2023,6 +2031,10 @@ void desk_shell_power_scheme(struct desktop *d, int scheme)
 static void power_choice(struct desktop *d, int action, int force)
 {
     action = pp_action_effective(action, d->sh.power_can_standby);
+    if(action==PP_ACTION_HIBERNATE) {
+        if(d->sh.power_can_hibernate && d->sh.power_cfg.hibernate) { if(!d->sh.want_standby)d->sh.want_standby=force ? 4 : 3;return; }
+        action=PP_ACTION_SHUTDOWN;
+    }
     if (action == PP_ACTION_NONE || d->sh.gate || desk_session_busy(d)) return;
     if (action == PP_ACTION_STANDBY) { if (!d->sh.want_standby) d->sh.want_standby = 2; return; }
     d->sh.want_power = 2; d->sh.want_power_force = force;
@@ -2042,10 +2054,10 @@ int desk_shell_power_update(struct desktop *d, const struct ciuki_power_status *
     if (p->shutdown_requests != d->sh.power_seen) {
         d->sh.power_seen = p->shutdown_requests;
         if (!d->sh.gate && !d->power.state)
-            power_choice(d,d->sh.power_cfg.power_button == PP_BUTTON_STANDBY ? PP_ACTION_STANDBY : PP_ACTION_SHUTDOWN,0);
+            power_choice(d,d->sh.power_cfg.power_button == PP_BUTTON_HIBERNATE ? PP_ACTION_HIBERNATE : d->sh.power_cfg.power_button == PP_BUTTON_STANDBY ? PP_ACTION_STANDBY : PP_ACTION_SHUTDOWN,0);
     }
     if (lid == 1 && p->lid_open == 0 && d->sh.power_cfg.lid != PP_LID_NONE)
-        power_choice(d,d->sh.power_cfg.lid == PP_LID_STANDBY ? PP_ACTION_STANDBY : PP_ACTION_SHUTDOWN,0);
+        power_choice(d,d->sh.power_cfg.lid == PP_LID_HIBERNATE ? PP_ACTION_HIBERNATE : d->sh.power_cfg.lid == PP_LID_STANDBY ? PP_ACTION_STANDBY : PP_ACTION_SHUTDOWN,0);
     return 0;
 }
 #include "shell_tray.h"
@@ -2079,7 +2091,9 @@ void desk_shell_power_events(struct desktop *d, const struct ciuki_power_events 
     int could = sh->power_can_standby;
     sh->power_can_standby = query >= 0 && (query & CIUKI_POWER_CAN_STANDBY) &&
                             !(query & (CIUKI_POWER_STOPPED | CIUKI_POWER_UNCERTAIN));
-    if (could != sh->power_can_standby) {
+    int hibernated=sh->power_can_hibernate;
+    sh->power_can_hibernate=query>=0 && (query&CIUKI_POWER_CAN_HIBERNATE) && !(query&(CIUKI_POWER_STOPPED|CIUKI_POWER_UNCERTAIN));
+    if (could != sh->power_can_standby || hibernated!=sh->power_can_hibernate) {
         int i = internal_find(d, DESK_INTERNAL_SHUTDOWN);
         if (i >= 0) damage(d, desk_outer(&d->clients[i]));   /* the Stand by button */
     }
@@ -2194,9 +2208,10 @@ static void standby_service(struct desktop *d)
     switch (b->standby) {
     case DESK_STANDBY_IDLE:
         if (!d->sh.want_standby) return;
-        b->standby_lparam = d->sh.want_standby == 1;
+        b->hibernate=d->sh.want_standby>=3;
+        b->standby_lparam = d->sh.want_standby != 2 && d->sh.want_standby!=4;
         d->sh.want_standby = 0;
-        if (!d->sh.power_can_standby || desk_session_busy(d) || d->sh.gate) return;
+        if (!(b->hibernate ? d->sh.power_can_hibernate && d->sh.power_cfg.hibernate : d->sh.power_can_standby) || desk_session_busy(d) || d->sh.gate) return;
         fprintf(stderr,"[desktop] standby begin user=%d\n",b->standby_lparam);
         for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].dosbox && d->clients[i].channel>=0) {
             desk_shell_notify(d,"Stand by","DOS sessions will pause while the computer is in Stand by.",DU_DLG_ICON_INFO,SH_NOTIFY_DETAILS);
@@ -2242,6 +2257,7 @@ static void standby_service(struct desktop *d)
         if (arm<0) { errno=-arm; r=-1; }   /* sec-user-04: the trusted gate could not be raised */
         else if (paint_error) { errno=EAGAIN; r=-1; }
         else if (desk_session_busy(d) || d->sh.gate) { errno=EBUSY; r=-1; }
+        else if(b->hibernate) { if(!d->power_hibernate) {errno=ENOSYS;r=-1;}else {attempted=1;r=d->power_hibernate();} }
         else if (!d->power_standby) { errno=ENOSYS; r=-1; }
         else { attempted=1; r=d->power_standby(); }
         /* The native error may come from recovery after actual firmware
@@ -3929,9 +3945,20 @@ static uint32_t desktop_colour(const struct desktop *d)
 {
     return d->sh.cfg.desktop_color == CFG_DESKTOP_COLOR ? desk_theme->desktop : d->sh.cfg.desktop_color;
 }
+int desk_web_icon_hit(const struct desktop *d,int x,int y)
+{ return d->sh.cfg.desktop_icons && icon_hit(d,x,y)>=0; }
 void desk_shell_background(struct desktop *d, struct desk_box clip)
 {
     bind(d);
+    if(desk_web_paint(d,(struct desk_box){0})) {
+        /* Changing HTML invalidates the cached icon background. Rebuild only
+         * the damaged rectangle, then paint icons over those live pixels. */
+        d->sh.background_valid=0;
+        if(d->sh.wall && d->sh.wall_valid && d->sh.wall_w==d->width && d->sh.wall_h==d->height) {
+            for(int y=clip.y;y<clip.y+clip.h;y++) memcpy(d->pixels+(size_t)y*d->width+clip.x,d->sh.wall+(size_t)y*d->width+clip.x,(size_t)clip.w*4);
+        } else { struct du_canvas c=canvas(d,clip);du_fill(&c,R(clip),desktop_colour(d)); }
+        desk_web_paint(d,clip);draw_icons(d,clip);draw_band(d,clip);return;
+    }
     if (d->sh.wall && d->sh.wall_valid && d->sh.wall_w == d->width && d->sh.wall_h == d->height) {
         struct desk_shell *s=&d->sh;
         int outline=d->focus<0 && !s->levels;
@@ -4243,7 +4270,7 @@ static const char *end_task_text(const struct desktop *d)
 /* fx-dosmode: the Shut Down choices shown (Windows 98 lists Stand by only
  * where it works and Restart in MS-DOS mode unless a policy removes it). */
 static int shutdown_shown(const struct desktop *d, int k)
-{ return k == SD_STANDBY ? d->sh.power_can_standby : k == SD_DOSMODE ? desk_dosmode_available(d) : 1; }
+{ return k == SD_HIBERNATE ? d->sh.power_can_hibernate && d->sh.power_cfg.hibernate : k == SD_STANDBY ? d->sh.power_can_standby : k == SD_DOSMODE ? desk_dosmode_available(d) : 1; }
 static int shutdown_rows(const struct desktop *d)
 { int n = 0; for (int k = 0; k < SD_CHOICES; k++) n += shutdown_shown(d, k); return n; }
 static void internal_size(const struct desktop *d, int kind, uint32_t *w, uint32_t *h)
@@ -4265,7 +4292,7 @@ static void internal_size(const struct desktop *d, int kind, uint32_t *w, uint32
     case DESK_INTERNAL_ABOUT: *w = 540; *h = 420; break;
     case DESK_INTERNAL_AUTOPLAY: *w = 430; *h = 252; break;
     case DESK_INTERNAL_RUN: *w = 372; *h = 128; break;
-    case DESK_INTERNAL_SHUTDOWN: *w = 392; *h = 176 + (shutdown_rows(d) > 3 ? SD_RADIO_STEP : 0); break;
+    case DESK_INTERNAL_SHUTDOWN: {int extra=shutdown_rows(d)-3;*w=392;*h=176+(extra>0 ? extra*SD_RADIO_STEP : 0);break;}
     case DESK_INTERNAL_POWER: {
         unsigned lines=1;
         for (const char *s=d->power.text; *s; s++) lines+=*s=='\n';
@@ -4938,7 +4965,7 @@ void desk_internal_paint(struct desktop *d, int index, struct desk_box content, 
         du_icon_blit(&c, content.x + 14, content.y + 16, desk_shell_icon("system-shutdown", 32), 32, DU_ICON_NORMAL);
         du_icon_blit(&c, content.x + 30, content.y + 32, desk_shell_icon("ciuki", 20), 20, DU_ICON_NORMAL);
         bold(&c, content.x + 64, content.y + 18, "What do you want CiukiOS to do?", SH_INK);
-        static const char *const names[] = {"Stand &by", "&Shut down", "&Restart", "Restart in &CiukiDOS mode"};
+        static const char *const names[] = {"Stand &by", "&Shut down", "&Restart", "Restart in &CiukiDOS mode", "&Hibernate"};
         int row = 0;
         for (int k = 0; k < SD_CHOICES; k++) {
             if (!shutdown_shown(d, k)) continue;
@@ -5035,6 +5062,7 @@ static void shutdown_commit(struct desktop *d, int index)
     int sel = d->sh.shutdown_sel;
     fprintf(stderr,"[desktop] shutdown choice=%d mode=%u geometry=%ux%u\n",sel,d->display_mode,d->width,d->height);
     if (sel == SD_STANDBY && d->sh.power_can_standby) d->sh.want_standby = 1;
+    else if(sel==SD_HIBERNATE && shutdown_shown(d,SD_HIBERNATE))d->sh.want_standby=3;
     else if (sel == SD_DOSMODE) { if (desk_dosmode_available(d)) (void)desk_dosmode_request(d, "", 0); }
     else d->sh.want_power = sel == SD_RESTART ? 1 : 2;
     desk_request_close(d, index);
@@ -5550,9 +5578,48 @@ void desk_shell_motion(struct desktop *d)
         d->sh.hover_since=target ? (d->now_ns ? d->now_ns : 1) : 0;
     } else if (target && !d->sh.hover_since) d->sh.hover_since=d->now_ns ? d->now_ns : 1;
 }
+static uint32_t web_hash(const struct cfg_web_item *item,unsigned revision,int enabled)
+{
+    uint32_t h=2166136261u;
+    for(const unsigned char *p=(const unsigned char *)item->url;*p;p++) h=(h^*p)*16777619u;
+    unsigned values[]={(unsigned)item->x,(unsigned)item->y,(unsigned)item->width,(unsigned)item->height,revision,(unsigned)enabled};
+    for(unsigned i=0;i<sizeof(values)/sizeof(*values);i++) h=(h^values[i])*16777619u;
+    return h ? h : 1;
+}
+static void web_sync(struct desktop *d)
+{
+    if(d->sh.user_gate || d->sh.gate || d->power.state || d->saver_active || d->v3_lease_state) return;
+    for(unsigned slot=0;slot<CFG_WEB_ITEMS;slot++) {
+        struct cfg_web_item *item=&d->sh.cfg.web[slot];
+        uint32_t hash=web_hash(item,d->sh.cfg.web_revision,d->sh.cfg.web_enabled);
+        int changed=d->sh.web_hash[slot]!=hash,existing=0;
+        if(changed) { d->sh.web_hash[slot]=hash;d->sh.web_started&=~(1u<<slot);d->sh.web_tries[slot]=0;d->sh.web_retry[slot]=0; }
+        for(int i=0;i<DESK_CLIENTS;i++) if(d->clients[i].window && d->clients[i].web_slot==slot+1) {
+            existing=1;if(changed) desk_request_close(d,i);
+        }
+        if(existing || !d->sh.cfg.web_enabled || !*item->url || !cfg_web_url_valid(item->url) ||
+            d->now_ns<d->sh.web_retry[slot] || d->sh.web_tries[slot]>=3) continue;
+        /* The asynchronous launcher may not yet have created its window. */
+        if(d->sh.web_started&(1u<<slot)) d->sh.web_started&=~(1u<<slot);
+        int width=item->width<(int)d->width ? item->width : (int)d->width;
+        int height=item->height<(int)d->height-2*DESK_BAR ? item->height : (int)d->height-2*DESK_BAR;
+        if(width<300 || height<200) continue;
+        int x=item->x,y=item->y;if(x+width>(int)d->width)x=(int)d->width-width;
+        if(y<DESK_BAR)y=DESK_BAR;
+        if(y+height>(int)d->height-DESK_BAR)y=(int)d->height-DESK_BAR-height;
+        char geometry[80];snprintf(geometry,sizeof(geometry),"--desktop-web=%u,%d,%d,%d,%d",slot+1,x,y,width,height);
+        const char *args[]={geometry,item->url};
+        int e=desk_task_launch_args(d,"netsurf",args,2);
+        d->sh.web_tries[slot]++;d->sh.web_retry[slot]=d->now_ns+30000000000ull;
+        if(e>=0) d->sh.web_started|=1u<<slot;
+        /* One queued launch per shell turn keeps ordinary startup responsive. */
+        return;
+    }
+}
 void desk_shell_tick(struct desktop *d)
 {
     if (!d->shell) return;
+    web_sync(d);
     service_notice_next(d);
     for (int i=0;i<DESK_CLIENTS;i++) {
         struct desk_client *c=&d->clients[i];
@@ -6015,17 +6082,17 @@ static int internal_key(struct desktop *d, int index, int code, int value)
         return 1;
     case DESK_INTERNAL_SHUTDOWN: {
         int standby = d->sh.power_can_standby, sel = d->sh.shutdown_sel;
-        int last = shutdown_shown(d, SD_DOSMODE) ? SD_DOSMODE : SD_RESTART;
-        if ((sel == SD_STANDBY && !standby) || sel > last) sel = SD_SHUTDOWN;
+        int last=SD_CHOICES-1;while(last>0 && !shutdown_shown(d,last))last--;
+        if (!shutdown_shown(d,sel) || sel > last) sel = SD_SHUTDOWN;
         if (code == DU_KEY_ESC) desk_request_close(d, index);
         else if (code == DU_KEY_ENTER) shutdown_commit(d, index);
-        else if (code == DU_KEY_UP || code == DU_KEY_LEFT) { if (sel > (standby ? SD_STANDBY : SD_SHUTDOWN)) sel--; }
-        else if (code == DU_KEY_DOWN || code == DU_KEY_RIGHT) { if (sel < last) sel++; }
+        else if (code == DU_KEY_UP || code == DU_KEY_LEFT) { do { if(!sel)break;sel--; }while(!shutdown_shown(d,sel)); }
+        else if (code == DU_KEY_DOWN || code == DU_KEY_RIGHT) { do { if(sel>=last)break;sel++; }while(!shutdown_shown(d,sel)); }
         else if (code == 0x1f) sel = SD_SHUTDOWN;      /* S */
         else if (code == 0x13) sel = SD_RESTART;       /* R */
         else if (code == 0x30 && standby) sel = SD_STANDBY;   /* B */
-        else if (code == 0x2e && last == SD_DOSMODE) sel = SD_DOSMODE;   /* C: Restart in CiukiDOS mode (owner 2026-10-29: never "MS-DOS") */
-        else if (code == 0x23) launch_named(d, "help", NULL); /* H */
+        else if (code == 0x2e && shutdown_shown(d,SD_DOSMODE)) sel = SD_DOSMODE;   /* C: Restart in CiukiDOS mode (owner 2026-10-29: never "MS-DOS") */
+        else if (code == 0x23 && shutdown_shown(d,SD_HIBERNATE))sel=SD_HIBERNATE; /* H */
         if (sel != d->sh.shutdown_sel) { d->sh.shutdown_sel = sel; damage(d, desk_outer(&d->clients[index])); }
         return 1;
     }

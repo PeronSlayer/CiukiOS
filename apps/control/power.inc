@@ -12,7 +12,7 @@ enum { PW_TABS = 1850, PW_SCHEME_L, PW_SCHEME, PW_SAVE_AS, PW_DELETE, PW_GROUP, 
        PW_CRIT_GROUP = 1890, PW_CRIT, PW_CRIT_LEVEL, PW_CRIT_VALUE, PW_CRIT_SOUND, PW_CRIT_MESSAGE, PW_CRIT_ACTION_L, PW_CRIT_ACTION, PW_CRIT_FORCE,
        PW_METER_SOURCE = 1900, PW_METER_TOTAL, PW_DETAILS,
        PW_SHOW_METER = 1905, PW_PASSWORD, PW_PASSWORD_NOTE, PW_BUTTONS_GROUP, PW_BUTTON_L, PW_BUTTON, PW_LID_L, PW_LID, PW_ADV_NOTE,
-       PW_SAVE_NAME = 1915, PW_DELETE_CONFIRM, PW_ITEM = 1920 /* popup item k: PW_ITEM + k */ };
+       PW_HIBERNATE = 1914, PW_SAVE_NAME = 1915, PW_DELETE_CONFIRM, PW_ITEM = 1920 /* popup item k: PW_ITEM + k */ };
 #define PW_LINES 16
 static int pw_standby(const struct cp_app *a)
 { return a->pw_events_ok && a->pw_events.standby_reason == CIUKI_POWER_STANDBY_AVAILABLE; }
@@ -29,14 +29,16 @@ static const char *pw_standby_text(const struct cp_app *a)
 /* Read the record and the events; 1 when what the page shows changed shape. */
 static int pw_refresh(struct cp_app *a)
 {
-    struct pp_summary before = a->pw_summary; int standby = pw_standby(a);
+    struct pp_summary before = a->pw_summary; int standby = pw_standby(a),old_hibernate=a->pw_hibernate;
+    int caps=a->host.power_capabilities ? a->host.power_capabilities(a->host.ctx) : 0;
+    a->pw_hibernate=caps>0 && (caps&CIUKI_POWER_CAN_HIBERNATE);
     struct ciuki_power_status p;
     if (!a->host.power_status || a->host.power_status(a->host.ctx, &p)) memset(&p, 0, sizeof(p));
     pp_summarize(&p, &a->pw_summary);
     a->pw_lid_known = a->pw_summary.valid && p.lid_open <= 1;
     a->pw_events_ok = a->host.power_events && !a->host.power_events(a->host.ctx, &a->pw_events) &&
                       a->pw_events.version == CIUKI_POWER_EVENTS_VERSION;
-    return (before.bays != 0) != (a->pw_summary.bays != 0) || standby != pw_standby(a);
+    return (before.bays != 0) != (a->pw_summary.bays != 0) || standby != pw_standby(a) || old_hibernate!=a->pw_hibernate;
 }
 /* --- sec-k08 (lead decision U4-6): in a LOGON session the power-button
  * and lid actions are the machine's, read from power.cfg and saved through
@@ -92,7 +94,7 @@ static void pw_save(struct cp_app *a)
 static int pw_active(const struct cp_app *a) { return pp_active(&a->pw_cfg, &a->pw_summary); }
 static void pw_choice_text(char *out, size_t size, uint32_t seconds) { pp_choice_label(seconds, out, size); }
 static const char *pw_action_name(int action)
-{ return action == PP_ACTION_STANDBY ? "Stand by" : action == PP_ACTION_SHUTDOWN ? "Shut down" : "No action"; }
+{ return action == PP_ACTION_STANDBY ? "Stand by" : action == PP_ACTION_SHUTDOWN ? "Shut down" : action == PP_ACTION_HIBERNATE ? "Hibernate" : "No action"; }
 static void pw_lines(struct cp_app *a)
 {
     const struct pp_summary *s = &a->pw_summary;
@@ -126,21 +128,25 @@ static void pw_alarm_widgets(struct cp_app *a, const struct pp_alarm *m, int bas
 static void pw_build(struct cp_app *a)
 {
     struct du_ui *u = a->ui; struct du_widget *w;
-    static const char *const names[] = {"Power Schemes", "Alarms", "Power Meter", "Advanced"};
+    static const char *const names[] = {"Power Schemes", "Alarms", "Power Meter", "Advanced", "Hibernate"};
     a->pw_tab_count = 0;
-    for (int k = 0; k < 4; k++) if (k != 1 || a->pw_summary.bays) {
+    for (int k = 0; k < 5; k++) if ((k != 1 || a->pw_summary.bays) && (k!=4 || a->pw_hibernate)) {
         a->pw_tabs_map[a->pw_tab_count] = k;
         a->pw_tabs[a->pw_tab_count] = (struct du_item){.text = {names[k]}};
         a->pw_tab_count++;
     }
-    if (a->pw_tab == 1 && !a->pw_summary.bays) a->pw_tab = 0;
+    if ((a->pw_tab == 1 && !a->pw_summary.bays) || (a->pw_tab==4 && !a->pw_hibernate)) a->pw_tab = 0;
     unsigned active = 0;
     for (int k = 0; k < a->pw_tab_count; k++) if (a->pw_tabs_map[k] == a->pw_tab) active = (unsigned)k;
     w = du_get(u, C_TABS); w->id = PW_TABS; w->items = a->pw_tabs; w->count = (unsigned)a->pw_tab_count; w->active = active;
     pw_lines(a);
     const struct pp_config *c = &a->pw_cfg;
     int scheme = pw_active(a), battery = a->pw_summary.bays != 0, standby = pw_standby(a);
-    if (a->pw_tab == 0) {
+    if(a->pw_tab==4) {
+        w=add(a,DU_CHECKBOX,PW_HIBERNATE,24,54,480,24,"Enable hibernation");w->value=c->hibernate;
+        add(a,DU_LABEL,PW_NOTE,24,96,500,24,"Firmware saves memory to disk and restores it on power-on.");
+        add(a,DU_LABEL,PW_ADV_NOTE,24,128,500,24,"Choose Hibernate in Shut Down or in the power button options.");
+    } else if (a->pw_tab == 0) {
         add(a, DU_LABEL, PW_SCHEME_L, 24, 44, 200, 16, "Power &schemes:");
         add(a, DU_BUTTON, PW_SCHEME, 24, 64, 300, 24, c->schemes[scheme].name);
         add(a, DU_BUTTON, PW_SAVE_AS, 336, 64, 96, 24, "Sa&ve As...");
@@ -179,11 +185,11 @@ static void pw_build(struct cp_app *a)
         w = add(a, DU_GROUP, PW_BUTTONS_GROUP, 16, 116, CP_WIDTH - 32, 124, "Power buttons"); w->anchors = DU_ANCHOR_GROW_X;
         add(a, DU_LABEL, PW_BUTTON_L, 32, 136, 480, 16, "When I press the power &button on my computer:");
         add(a, DU_BUTTON, PW_BUTTON, 32, 156, 200, 24,
-            c->power_button == PP_BUTTON_STANDBY && standby ? "Stand by" : "Shut down")->disabled = a->machine_locked;   /* sec-user-04 */
+            c->power_button==PP_BUTTON_HIBERNATE && a->pw_hibernate && c->hibernate ? "Hibernate" : c->power_button == PP_BUTTON_STANDBY && standby ? "Stand by" : "Shut down")->disabled = a->machine_locked;   /* sec-user-04 */
         if (battery || a->pw_lid_known) {
             add(a, DU_LABEL, PW_LID_L, 32, 188, 480, 16, "When I close the &lid of my portable computer:");
             int lid = c->lid == PP_LID_STANDBY && !standby ? PP_LID_SHUTDOWN : c->lid;
-            add(a, DU_BUTTON, PW_LID, 32, 208, 200, 24, lid == PP_LID_STANDBY ? "Stand by" : lid == PP_LID_SHUTDOWN ? "Shut down" : "None")->disabled = a->machine_locked;
+            add(a, DU_BUTTON, PW_LID, 32, 208, 200, 24, lid==PP_LID_HIBERNATE && a->pw_hibernate && c->hibernate ? "Hibernate" : lid == PP_LID_STANDBY ? "Stand by" : lid == PP_LID_SHUTDOWN ? "Shut down" : "None")->disabled = a->machine_locked;
         }
         add(a, DU_LABEL, PW_ADV_NOTE, 24, 250, CP_WIDTH - 48, 16, a->machine_locked ? "You must be an administrator to change the power buttons." :
                                                                    pw_standby_text(a));   /* sec-user-04 */
@@ -221,11 +227,14 @@ static void pw_open_menu(struct cp_app *a, int owner)
         int now = pp_action_effective((owner == PW_LOW_ACTION ? &c->low : &c->critical)->action, standby);
         n = pw_menu_item(a, n, "No action", PP_ACTION_NONE, now == PP_ACTION_NONE);
         if (standby) n = pw_menu_item(a, n, "Stand by", PP_ACTION_STANDBY, now == PP_ACTION_STANDBY);
+        if(a->pw_hibernate && c->hibernate)n=pw_menu_item(a,n,"Hibernate",PP_ACTION_HIBERNATE,now==PP_ACTION_HIBERNATE);
         n = pw_menu_item(a, n, "Shut down", PP_ACTION_SHUTDOWN, now == PP_ACTION_SHUTDOWN);
     } else if (owner == PW_BUTTON) {
         n = pw_menu_item(a, n, "Shut down", PP_BUTTON_SHUTDOWN, c->power_button != PP_BUTTON_STANDBY || !standby);
         if (standby) n = pw_menu_item(a, n, "Stand by", PP_BUTTON_STANDBY, c->power_button == PP_BUTTON_STANDBY);
+        if(a->pw_hibernate && c->hibernate)n=pw_menu_item(a,n,"Hibernate",PP_BUTTON_HIBERNATE,c->power_button==PP_BUTTON_HIBERNATE);
     } else if (owner == PW_LID) {
+        if(a->pw_hibernate && c->hibernate)n=pw_menu_item(a,n,"Hibernate",PP_LID_HIBERNATE,c->lid==PP_LID_HIBERNATE);
         n = pw_menu_item(a, n, "None", PP_LID_NONE, c->lid == PP_LID_NONE);
         if (standby) n = pw_menu_item(a, n, "Stand by", PP_LID_STANDBY, c->lid == PP_LID_STANDBY);
         n = pw_menu_item(a, n, "Shut down", PP_LID_SHUTDOWN, c->lid == PP_LID_SHUTDOWN || (c->lid == PP_LID_STANDBY && !standby));
@@ -262,6 +271,8 @@ static int pw_event(struct cp_app *a, const struct du_event *e)
                              e->id > PW_CRIT_GROUP && e->id <= PW_CRIT_FORCE ? &c->critical : NULL;
     int field = alarm ? e->id - (alarm == &c->low ? PW_LOW_GROUP : PW_CRIT_GROUP) : 0;
     switch (e->id) {
+    case PW_HIBERNATE:
+        if(e->type==DU_EV_CHANGE) {c->hibernate=e->index!=0;pw_save(a);build(a);}return 1;
     case PW_TABS:
         if (e->type == DU_EV_SELECT && e->index >= 0 && e->index < a->pw_tab_count && a->pw_tabs_map[e->index] != a->pw_tab) {
             a->pw_tab = a->pw_tabs_map[e->index]; build(a); du_focus(u, PW_TABS);

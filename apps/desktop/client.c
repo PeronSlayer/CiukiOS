@@ -1037,7 +1037,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         configure(d, i, 1);
         if (c->awaiting_frame) c->window_ns=client_clock(d);
         if (c->awaiting_frame && d->launch_mark) d->launch_mark(CIUKI_LAUNCH_CONFIGURE,c->pid,0);
-        if (desk_autoplay_present_blocked(d,c)) desk_background(d,i);
+        if (desk_web_client(c) || desk_autoplay_present_blocked(d,c)) desk_background(d,i);
         else if (d->shell && d->menu_open) {
             c->order=++d->order; desk_v3_restack(d); d->menu_focus=i;
             desk_message(&reply,DESK_FOCUS,8); desk_queue(d,i,&reply);
@@ -1361,7 +1361,11 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         if (!result && p.request == DESK_SETTINGS_PROGRAMS) {d->sh.want_reload |= 3;d->sh.want_programs=1;d->v3_links_next=0;d->v3_links_force|=DESK_LINKS_SCAN|DESK_LINKS_GAMES;}
         if (!result && (p.request == DESK_SETTINGS_DISPLAY || p.request == DESK_SETTINGS_DISPLAY_PREVIEW)) {
             if (d->display_reply_mode) result=-EBUSY;
-            else result = d->display_set ? d->display_set(d, (uint16_t)p.values[0]) : -ENOSYS;
+            else {
+                d->display_requested_rate=p.values[1];
+                result=d->display_set ? d->display_set(d,(uint16_t)p.values[0]) : -ENOSYS;
+                d->display_requested_rate=0;
+            }
             if (!result && d->display_pending) {
                 d->display_reply_client=i; d->display_reply_pid=c->pid;
                 d->display_reply_serial=p.serial; d->display_reply_mode=(uint16_t)p.values[0];
@@ -3581,11 +3585,11 @@ static void v3_place(struct desktop *d, int i, const struct desk_packet *p)
 {
     struct desk_client *c=&d->clients[i];
     desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
-    c->v3_style=p->style; c->v3_scale=p->scale;
-    c->resizable=(p->style&3)==DESK_V3_OVERLAPPED;
+    c->v3_style=desk_web_client(c) ? DESK_V3_POPUP|DESK_V3_DESKTOP : p->style&~DESK_V3_DESKTOP; c->v3_scale=p->scale;
+    c->resizable=(c->v3_style&3)==DESK_V3_OVERLAPPED;
     v3_apply_limits(c);
     unsigned w=p->width*p->scale, h=p->height*p->scale;
-    struct desk_box frame=(p->style&3)==DESK_V3_POPUP ? (struct desk_box){p->x,p->y,(int)w,(int)h} : desk_frame(w,h,p->x,p->y);
+    struct desk_box frame=(c->v3_style&3)==DESK_V3_POPUP ? (struct desk_box){p->x,p->y,(int)w,(int)h} : desk_frame(w,h,p->x,p->y);
     /* Windows keeps the maximised state through minimising and hiding; only
      * the normal state (0) restores the window to its previous place. */
     if (c->zoomed && p->flags==0) { c->zoomed=0; frame=c->restore; }
@@ -3918,6 +3922,13 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
     int error=0;
     if (!p.request && p.opcode!=DESK_PONG) error=-EINVAL;
     if (p.opcode==DESK_CREATE_WINDOW && !error) {
+        unsigned web_slot=0;
+        if(p.style&DESK_V3_DESKTOP) {
+            size_t n=strlen(p.title);
+            if(n!=13 || strncmp(p.title,"Desktop Web ",12) || p.title[12]<'1' || p.title[12]>='1'+CFG_WEB_ITEMS) error=-EINVAL;
+            else web_slot=(unsigned)(p.title[12]-'0');
+            for(int k=0;k<DESK_CLIENTS;k++) if(web_slot && d->clients[k].window && d->clients[k].web_slot==web_slot) error=-EEXIST;
+        }
         int owner=p.owner ? v3_find(d,peer,p.owner,p.owner_generation) : -1;
         if (!id || id>DESK_CLIENTS || generation<=anchor->v3_last[id-1]) error=-ENOENT;
         else if (p.owner && owner<0) error=-ENOENT;
@@ -3945,6 +3956,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
                     c->hello=1; c->version=DESK_V3_VERSION; c->window=1; c->pid=anchor->pid;
                     c->launch_origin=anchor->launch_origin;
                     c->v3_peer=(unsigned)peer+1; c->v3_id=id; c->v3_generation=generation; c->v3_scale=p.scale;
+                    c->web_slot=web_slot;
                     c->v3_style=p.style; c->next_ping_ns=d->now_ns+1000000000ull;
                     if (!++d->next_window_id) ++d->next_window_id;
                     c->window_id=d->next_window_id; c->order=++d->order;

@@ -1,10 +1,11 @@
-/* CiukiOS backup stream v1. No QIC interoperability is claimed.
+/* CiukiOS backup stream v1 and Windows 95/98 QIC interchange.
  * SPDX-License-Identifier: MIT */
 #include "backup.h"
 #include <errno.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include "../desktop/profile.h"
 #define BK_HEADER 32u
 #define BK_RECORD 32u
 #define BK_CHUNK 32768u
@@ -17,6 +18,9 @@ struct bk_work {
     const char *archive, *base;
     struct bk_result *result;
 };
+static int qic_scan(struct bk_work *,const char *,struct bk_set *,int);
+static int qic_write(struct bk_work *,int);
+static int qic_probe(struct bk_work *,const char *);
 static uint32_t rd32(const uint8_t *p) { return p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24; }
 static uint64_t rd64(const uint8_t *p) { return rd32(p)|(uint64_t)rd32(p+4)<<32; }
 static void wr32(uint8_t *p,uint32_t n) { for(unsigned i=0;i<4;i++)p[i]=(uint8_t)(n>>(8*i)); }
@@ -133,6 +137,8 @@ static int add(struct bk_work *w,const char *path,unsigned depth)
  * catalogue itself has a CRC, including record order and differential base. */
 static int load(struct bk_work *w,const char *path,struct bk_set *set)
 {
+    int probe=qic_probe(w,path);if(probe<0)return probe;
+    if(probe)return qic_scan(w,path,set,-1);
     int fd=open_read(w,path); if(fd<0)return fd;
     uint8_t h[BK_HEADER]; int e=io(w,fd,h,sizeof(h),0);
     if(!e && (memcmp(h,"CIUKIBK1",8) || rd32(h+8)!=1 || rd32(h+12)>BK_MAX_FILES || rd32(h+24)>1 || rd32(h+28)))e=-EINVAL;
@@ -185,6 +191,7 @@ static int temporary(struct bk_work *w,const char *target,char path[FM_PATH])
     }
     return -EEXIST;
 }
+#include "backup_qic.inc"
 int bk_create(const struct fm_vfs *fs,const char *archive,const char *const *sources,unsigned count,
               const char *base,const struct bk_callbacks *cb,struct bk_result *result)
 {
@@ -218,8 +225,10 @@ int bk_create(const struct fm_vfs *fs,const char *archive,const char *const *sou
     uint32_t catalogue=crc32(~0u,h+20,8);
     for(unsigned i=0;!e && i<w.set.count;i++) { uint8_t r[BK_RECORD]; record(r,&w.set.entry[i]); catalogue=crc32(catalogue,r,sizeof(r)); catalogue=crc32(catalogue,w.set.entry[i].path,strlen(w.set.entry[i].path)); }
     wr32(h+16,~catalogue);
-    if(!e)e=io(&w,fd,h,sizeof(h),1);
-    for(unsigned i=0;!e && i<w.set.count;i++) {
+    int qic=strlen(archive)>=4 && fm_same_path(archive+strlen(archive)-4,".qic");
+    if(!e && qic)e=qic_write(&w,fd);
+    if(!e && !qic)e=io(&w,fd,h,sizeof(h),1);
+    for(unsigned i=0;!e && !qic && i<w.set.count;i++) {
         struct bk_entry *b=&w.set.entry[i]; uint8_t r[BK_RECORD]; record(r,b);
         e=io(&w,fd,r,sizeof(r),1); if(!e)e=io(&w,fd,b->path,(unsigned)strlen(b->path),1);
         if(!e && b->type==FM_FILE)e=checksum(&w,b,fd);
@@ -237,6 +246,29 @@ int bk_restore(const struct fm_vfs *fs,const char *archive,const char *root,enum
 {
     if((root && !safe_path(root)) || policy>BK_ASK)return -EINVAL;
     struct bk_work w; int e=init(&w,fs,cb,result); if(e)return e;
+    int qic=qic_probe(&w,archive);
+    if(qic<0){destroy(&w);return qic;}
+    if(qic) {
+        e=qic_scan(&w,archive,&w.set,-1);
+        char temp[FM_PATH]={0};int staged=-1;
+        if(!e){
+            char staging[FM_PATH];
+            int n=snprintf(staging,sizeof(staging),"%s/.qic-import",root ? root : profile_home());
+#if defined(__linux__)
+            if(!root)n=snprintf(staging,sizeof(staging),"%s",archive); /* disk-backed host fixture */
+#endif
+            if(n<0 || n>=FM_PATH)e=-ENAMETOOLONG;
+            if(!e)e=parents(&w,staging,1);
+            if(!e){staged=temporary(&w,staging,temp);if(staged<0)e=staged;}
+        }
+        if(!e)e=qic_scan(&w,archive,&w.set,staged);
+        if(!e)e=fs->sync(fs->ctx,staged);
+        if(staged>=0){int r=fs->close(fs->ctx,staged);if(!e)e=r;}
+        destroy(&w);
+        if(!e)e=bk_restore(fs,temp,root,policy,cb,result);
+        if(staged>=0)fs->unlink(fs->ctx,temp);
+        return e;
+    }
     e=load(&w,archive,&w.set); /* no destination changes until complete verification */
     int fd=e ? -1 : open_read(&w,archive); if(!e && fd<0)e=fd;
     uint8_t h[BK_HEADER]; if(!e)e=io(&w,fd,h,sizeof(h),0);

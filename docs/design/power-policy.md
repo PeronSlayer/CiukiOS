@@ -224,8 +224,9 @@
     G11B supplies reversible paths for the loaded network (including NDIS
     PnP OIDs), audio and USB drivers and the ATA layer. Failed or unqualified
     controllers refuse qualification. APM now probes 5310h; its contained
-    broker admits that function. ACPI S1/S3 remains unavailable without a
-    wake trampoline. Host models exercise the software contract; the lead
+    broker admits that function. fx-bc adds ACPI S1 when `_S1` and a fixed power-button wake are available:
+    S1 preserves CPU/chipset context and uses the reversible device barrier.
+    S3 remains unavailable without a wake trampoline. Host models exercise the software contract; the lead
     must qualify each hardware configuration before claiming hardware
     evidence. Add-in ATA controllers remain unqualified.
 22. When available, the Shut Down dialog lists "Stand by" first, like
@@ -321,8 +322,19 @@ wake, USB, audio, network on return. A failure unwinds completed stages
 in reverse order. A failed resume retains uncertain allocations and
 disables subsequent standby. No panic is part of this path. The device
 gate examines every inventoried controller, including failed/quarantined
-ones; absent classes succeed vacuously. APM is the implemented sleep
-provider; ACPI S1/S3 remains unavailable until it has a wake trampoline.
+ones; absent classes succeed vacuously. APM and qualified ACPI S1/S3 are implemented sleep providers. ACPI S1 uses
+`_PTS`, bounded register entry/wake and runtime GPE/`_WAK` restoration; it
+retains CPU/chipset context. S3 uses a validated reserved low-memory waking
+vector and restores the protected-mode CPU/PCI context. S4 is exposed only
+as firmware-owned S4BIOS, with both FACS S4_BIOS_PRESENT and a nonzero FADT
+request byte: firmware owns the RAM image and its boot-time restoration.
+The same x86 wake context returns to the suspended kernel. ACPI returns a
+DOS physical-display owner before saving VBE state and retains the power
+inhibition until input, native devices and the desktop scanout are restored.
+The Hibernate preference, shutdown choice, button/lid/alarm actions and
+trusted resume gate use that provider capability. ABI action 11 requests
+hibernate; capability bit 32 reports it. Unsupported firmware hides it. See
+[fx-bc pwst validation](../validation/fx-bc-pwst.md).
 Both ACPI sleep-button forms publish the existing sleep-request counter.
 
 Native toolkit windows receive the same power query/event sequence over

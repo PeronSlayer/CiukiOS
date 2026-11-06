@@ -197,7 +197,7 @@ loader_segment_end:
 %if loader_segment_end-mode_scores > 40960
 %error Converter buffers must fit the loader segment
 %endif
-; A separate 32 KiB GS segment holds the journal target index. The boot-info
+; A separate 32 KiB GS segment holds 10,922 validated 24-bit targets. The boot-info
 ; loader extent covers both segments until the protected-mode kernel reclaims it.
 cv_targets equ 0
 ; Hardware-profile bytes occupy GS:8000..DFFF, after the converter index.

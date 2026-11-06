@@ -1682,6 +1682,37 @@ static void test_file_info_volume(const char *root, unsigned index)
     printf("files file_info FAT%u: %u attribute combinations, times 10 ms/2 s/day, alias, size on disk, dirent, refusals, read-only volume PASS\n",
            volumes[index].type, CIUKI_ATTR_SETTABLE + 1 - 0x18);
 }
+static void test_cleanup_remove_match(void)
+{
+    const char *path="/cleanup-match.tmp";
+    int fd=file_open(client,path,O_CREAT|O_RDWR,0600); CHECK(fd>=0);
+    CHECK(io(fd,"safe",4,true,false,0)==4);
+    struct ciuki_stat st; CHECK(!locked_stat(file_fd(client,fd)->node,&st));
+    struct ciuki_file_info info; CHECK(!info_get(path,&info));
+    struct ciuki_file_remove match={.version=1,.size=sizeof(match),.operation=CIUKI_FILE_INFO_REMOVE_MATCH,
+        .attributes=info.attributes,.device=st.st_dev,.mode=st.st_mode,.inode=st.st_ino,
+        .file_size=(uint64_t)st.st_size,.modified=st.st_mtim.tv_sec};
+    struct trap_frame tf={.eax=CIUKI_SYS_FILE_INFO,.ebx=USER,.ecx=USER2,.edx=sizeof(match)};
+    CHECK(!ua_write(client->memory,USER,path,strlen(path)+1));
+    CHECK(!ua_write(client->memory,USER2,&match,sizeof(match)));
+    int opened=call(tf.eax,tf.ebx,tf.ecx,tf.edx,0,0);
+    if (opened!=-EBUSY) fprintf(stderr,"cleanup open result=%d\n",opened);
+    CHECK(opened==-EBUSY);
+    CHECK(!file_close(client,fd));
+    fd=file_open(client,path,O_RDONLY,0); CHECK(fd>=0);
+    CHECK(call(tf.eax,tf.ebx,tf.ecx,tf.edx,0,0)==-EBUSY);
+    CHECK(!file_close(client,fd));
+    match.file_size++; CHECK(!ua_write(client->memory,USER2,&match,sizeof(match)));
+    CHECK(call(tf.eax,tf.ebx,tf.ecx,tf.edx,0,0)==-EAGAIN);
+    match.file_size--; match.inode++; CHECK(!ua_write(client->memory,USER2,&match,sizeof(match)));
+    CHECK(call(tf.eax,tf.ebx,tf.ecx,tf.edx,0,0)==-EAGAIN);
+    match.inode--; CHECK(!ua_write(client->memory,USER2,&match,sizeof(match)));
+    tf.edx--; CHECK(call(tf.eax,tf.ebx,tf.ecx,tf.edx,0,0)==-EINVAL); tf.edx++;
+    CHECK(!call(tf.eax,tf.ebx,tf.ecx,tf.edx,0,0));
+    struct px_path r; CHECK(resolve_path(path,&r)==-ENOENT);
+    CHECK(call(tf.eax,tf.ebx,tf.ecx,tf.edx,0,0)==-ENOENT);
+    puts("PASS cleanup atomic deletion: changed/replaced/open refusal, exact match, syscall validation");
+}
 static void test_file_info(void)
 {
     test_file_info_volume("", 0);
@@ -1772,7 +1803,7 @@ int main(int argc, char **argv)
     test_paths(); test_fds(); test_io(); test_namespace(); test_syscalls(); test_read_interruption(); test_peer_walk_copy(); test_lifetime_and_legacy(); test_overwrite_ctime(); test_concurrent_append(); test_clocks(); test_net_node(); test_media_node();
     test_com_nodes(); test_lpt_nodes(); test_uname(); test_optical_native();
     test_launch_reads(); test_launch_throughput(); test_launch_sparse(); test_launch_pe_view();
-    test_registry_commit(); test_setup_metadata(); test_file_info();
+    test_registry_commit(); test_setup_metadata(); test_file_info(); test_cleanup_remove_match();
     unsigned prior_pages = pages_used, prior_heap = heap_blocks;
     CHECK(f2_files_post_commit_fault());
     CHECK(pages_used == prior_pages && heap_blocks == prior_heap);

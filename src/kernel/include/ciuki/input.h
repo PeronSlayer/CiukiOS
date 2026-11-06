@@ -21,6 +21,9 @@ enum input_source { INPUT_NATIVE = 1, INPUT_FIRMWARE, INPUT_USB };
 struct input_devices { unsigned ps2, firmware, usb; };
 void input_devices_snapshot(struct input_devices *out);
 void input_devices_changed(enum input_source source, bool attached);
+bool input_power_resume_ready(void);
+int input_power_suspend(void);
+int input_power_resume(void);
 #define INPUT_F_RESYNC 1u
 /* Public set-1 positions: ordinary scan byte, E0 positions = 0x100 |
  * scan byte. Pause = 0x200 (a synthetic down/up, no hardware break code).

@@ -273,6 +273,7 @@ def desktop_license_payloads():
     sources["/system/licenses/Yamaha-DS1-NOTICE.txt"] = ROOT / "third_party/yamaha/NOTICE.txt"
     sources["/system/licenses/Yamaha-DS1-UPSTREAM.json"] = ROOT / "third_party/yamaha/UPSTREAM.json"
     sources["/system/licenses/minimp3.txt"] = ROOT / "third_party/minimp3/LICENSE"
+    sources["/system/licenses/QIC-NOTICE.txt"] = ROOT / "apps/files/qic.NOTICE"
     sources["/system/licenses/HELP-LIBMSpack-LGPL.txt"] = ROOT / "sdk/win32/lz32/mspack/COPYING.LIB"
     sources["/system/licenses/HELP-LIBMSpack-NOTICE.txt"] = ROOT / "sdk/win32/lz32/NOTICE.md"
     sources["/system/licenses/HELP-LIBMSpack-UPSTREAM.json"] = ROOT / "sdk/win32/lz32/mspack/UPSTREAM.json"
@@ -346,6 +347,7 @@ def desktop_payloads():
                "/Programs/wordpad": DESKTOP / "wordpad", "/Programs/help": DESKTOP / "help", "/Programs/logview": DESKTOP / "logview", "/Programs/quickview": DESKTOP / "quickview", "/Programs/mixer": DESKTOP / "mixer", "/Programs/recorder": DESKTOP / "recorder", "/Programs/viewer": DESKTOP / "viewer",
                "/Programs/mines": DESKTOP / "mines", "/Programs/solitaire": DESKTOP / "solitaire", "/Programs/freecell": DESKTOP / "freecell", "/Programs/hearts": DESKTOP / "hearts", "/Programs/serial": DESKTOP / "serial",
                "/Programs/terminal": DESKTOP / "terminal",
+               "/Programs/diskmaint": DESKTOP / "diskmaint",
                "/Programs/scandisk": DESKTOP / "scandisk", "/Programs/msconfig": DESKTOP / "msconfig",
                "/Programs/paint": DESKTOP / "paint", "/Programs/music": DESKTOP / "music", "/Programs/mplayer": DESKTOP / "mplayer",
                "/system/assets/ciuki-portrait.xrgb": DESKTOP / "ciuki-portrait.xrgb"}
@@ -1120,6 +1122,8 @@ def build_with_stage(kernel, out, boot_cfg, stage):
             ROOT / "src/boot/ciukldr.asm", "-o", loader_path)
         loader = prepare_loader(loader_path.read_bytes())
         loader_path.write_bytes(loader)
+        sources.update({"/system/boot/MBR.BIN": mbr_path,"/system/boot/CIUKILDR.BIN":loader_path})
+        directories.add("/system/boot")
         mbr = bytearray(mbr_path.read_bytes())
         require(len(mbr) == 512 and mbr[510:] == b"\x55\xaa", "MBR signature")
         struct.pack_into("<I", mbr, 440, 0x4B554943)  # Stable "CIUK" disk signature.

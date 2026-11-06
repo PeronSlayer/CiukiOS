@@ -103,12 +103,44 @@ static void review_frame(struct du_ui *u,const char *label,void *ctx)
     snprintf(path,sizeof(path),"%s/g29-%s.size",(const char *)ctx,name);
     f=fopen(path,"w"); assert(f); fprintf(f,"%d %d",u->canvas.width,u->canvas.height); fclose(f);
 }
+static int internet_cache(void *ctx,char path[FM_PATH])
+{ (void)ctx;return snprintf(path,FM_PATH,"/InternetCache")>=FM_PATH ? -ENAMETOOLONG : 0; }
+static void tool_entries(void (*present)(struct du_ui *,const char *,void *),void *ctx)
+{
+    fake_image_tree(); fake_create("/mnt/e",FM_DIR);
+    fake_create("/InternetCache",FM_DIR);fake_file("/InternetCache/object",123,1);
+    disk_test_app=calloc(1,sizeof(*disk_test_app)); disk_test_ui=calloc(1,sizeof(*disk_test_ui));
+    uint32_t *pixels=calloc(560*400,4); assert(disk_test_app && disk_test_ui && pixels);
+    struct files_app *a=disk_test_app; struct du_ui *u=disk_test_ui;
+    struct fm_vfs cleanup_fs=fake_vfs;cleanup_fs.internet_cache=internet_cache;a->cleanup_fs=&cleanup_fs;
+    du_init(u,pixels,560,400); a->media_defrag=maint_defrag; a->media_convert=maint_convert;
+    a->media.generation[4]=17;
+    assert(!files_setup(a,u,&fake_vfs,FM_COMPUTER)); disk_test_settle();
+    a->disk_tool_request=FM_TOOL_DEFRAG; a->disk_tool_drive=-1; disk_test_settle();
+    assert(du_dialog_id(u)==5300 && a->disk_tool_count==2);
+    disk_test_frame(present,"System Tools drive selection",ctx);
+    unsigned at=0; while (at<a->disk_tool_count && a->disk_tool_drives[at]!=4) at++;
+    assert(at<a->disk_tool_count); u->dialog.items[4].active=at;
+    disk_test_accept(0); disk_test_settle(); assert(du_dialog_id(u)==225);
+    disk_test_press(DU_KEY_ESC);
+    a->disk_tool_request=FM_TOOL_CLEANUP; a->disk_tool_drive=2; disk_test_settle();
+    assert(du_dialog_id(u)==213 && !u->dialog.items[6].disabled);
+    assert(strstr(u->dialog.items[6].text,"Temporary Internet files: 123") && !strstr(u->dialog.items[6].text,"unavailable"));
+    disk_test_frame(present,"Disk Cleanup Internet cache",ctx);
+    disk_test_press(DU_KEY_ESC);assert(fake_lookup("/InternetCache/object")>=0);
+    a->disk_tool_request=FM_TOOL_CONVERT; a->disk_tool_drive=4;
+    a->media.type[4]=CIUKI_MEDIA_USB; disk_test_settle();
+    assert(du_dialog_id(u)==202); disk_test_press(DU_KEY_ESC);
+    files_destroy(a); du_dialog_close(u); fake_assert_clean(); free(a); free(u); free(pixels);
+    disk_test_app=NULL; disk_test_ui=NULL;
+}
 int main(int argc,char **argv)
 {
     assert(argc<=2);
     disk_ui_scenario(argc==2 ? review_frame : NULL,argc==2 ? argv[1] : NULL);
     maintenance_ui_scenario(argc==2 ? review_frame : NULL,argc==2 ? argv[1] : NULL);
     lifetimes();
+    tool_entries(argc==2 ? review_frame : NULL,argc==2 ? argv[1] : NULL);
     copy_disk_scenario(argc==2 ? review_frame : NULL,argc==2 ? argv[1] : NULL);
     backup_ui_scenario(argc==2 ? review_frame : NULL,argc==2 ? argv[1] : NULL);
     blank_ui_scenario(argc==2 ? review_frame : NULL,argc==2 ? argv[1] : NULL);

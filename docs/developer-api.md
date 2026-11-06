@@ -1603,7 +1603,33 @@ background (FAT32 FSInfo unknown) and free_clusters is its upper bound.
 Read-only mount diagnostics; slot enumeration also includes refused volumes.
 Unused slots return ENOENT. Input: version, size, slot; other fields zero.
 
+Copied live pager state; does no file I/O. No pagefile contents exposed.
+
 ```c
+#define MEDIA_GET_PAGER 0x4d23u
+#define CIUKI_PAGER_STATUS_VERSION 1u
+#define CIUKI_PAGER_OFF 0u
+#define CIUKI_PAGER_ACTIVE 1u
+#define CIUKI_PAGER_QUIESCED 2u
+#define CIUKI_PAGER_FAILED 3u
+struct ciuki_pager_status {
+    uint32_t version;
+    uint32_t size;
+    uint32_t state;
+    uint32_t drive;
+```
+
+0..25 or 26 when no backing file is bound
+
+```c
+uint32_t capacity_pages;
+    uint32_t used_pages;
+    uint32_t free_pages;
+    uint32_t reserved_pages;
+    uint32_t min_kib;
+    uint32_t max_kib;
+    int32_t error;
+};
 #define MEDIA_GET_NTFS_STATUS 0x4d22u
 #define CIUKI_MEDIA_NTFS_SLOTS 8u
 struct ciuki_ntfs_status {
@@ -3028,6 +3054,8 @@ an orderly REBOOT/OFF is still running.
 ```c
 #define CIUKI_POWER_FORCE_REBOOT 9u
 #define CIUKI_POWER_FORCE_OFF 10u
+#define CIUKI_POWER_HIBERNATE 11u
+#define CIUKI_POWER_CAN_HIBERNATE 32u
 #define CIUKI_POWER_CAN_STANDBY 16u
 #define CIUKI_POWER_POLICY_VERSION 1u
 #define CIUKI_POWER_EVENTS_VERSION 1u
@@ -3401,6 +3429,25 @@ file restrictions as unlink. No reservation; unlink checks again.
 
 ```c
 #define CIUKI_FILE_INFO_CHECK_REMOVE 2u
+```
+
+Atomic cleanup deletion, call 98 with ciuki_file_remove. Compare the
+snapshot and refuse all open/mapped/legacy identities under the same
+writer reservation as removal. EAGAIN = changed; EBUSY = in use.
+
+```c
+#define CIUKI_FILE_INFO_REMOVE_MATCH 3u
+struct ciuki_file_remove {
+    uint32_t version;
+    uint32_t size;
+    uint32_t operation;
+    uint32_t attributes;
+    uint32_t device;
+    uint32_t mode;
+    uint64_t inode;
+    uint64_t file_size;
+    int64_t modified;
+};
 #define CIUKI_ATTR_READONLY 0x01u
 #define CIUKI_ATTR_HIDDEN 0x02u
 #define CIUKI_ATTR_SYSTEM 0x04u
@@ -4941,6 +4988,21 @@ Display authority may query via syscall 74 operations 4/5 as well.
 ```c
 #define CIUKI_DISPLAY_MONITOR 4u
 #define CIUKI_DISPLAY_REFRESH 5u
+```
+
+Same copied record; mode_id/current_millihz are inputs. Zero selects the
+firmware default. Only the current desktop display owner may set it.
+
+```c
+#define CIUKI_DISPLAY_SET_REFRESH 6u
+```
+
+Read-only query using ciuki_display_refresh: current_millihz returns the
+validated EDID request (0: adapter default), suitable for restoration.
+Operation 5 continues to report the actual BIOS-normalized rate.
+
+```c
+#define CIUKI_DISPLAY_REFRESH_REQUEST 7u
 #define DISPLAY_GET_MONITOR 0x53540005u
 #define DISPLAY_GET_REFRESH 0x53540006u
 #define CIUKI_MONITOR_VERSION 1u
@@ -7662,7 +7724,13 @@ v2.1: header byte 2; v1/v2.0 remain unchanged
 G15 WS_EX_CONTEXTHELP: the "?" caption button (it replaces minimise and zoom)
 
 ```c
-#define DESK_V3_STYLES 31u
+#define DESK_V3_DESKTOP 32u
+```
+
+frameless Web component, beneath icons; POPUP only
+
+```c
+#define DESK_V3_STYLES 63u
 ```
 
 CREATE_WINDOW: legacy payload = 36 + title bytes, initially shown.
@@ -8533,8 +8601,10 @@ Query requires version=CIUKI_DISPLAY_VERSION and size=sizeof(*info).
 ```c
 int ciuki_display_query(struct ciuki_display_info *);
 int ciuki_display_set(uint16_t mode_id);
+int ciuki_display_set_refresh(uint16_t mode_id,uint32_t millihz);
 int ciuki_display_monitor(struct ciuki_monitor_info *);
 int ciuki_display_refresh(struct ciuki_display_refresh *);
+int ciuki_display_refresh_request(struct ciuki_display_refresh *);
 #endif
 ```
 
@@ -8614,6 +8684,12 @@ Read-only preflight of native unlink, 0 or -1/errno; does not reserve it.
 
 ```c
 int ciuki_file_check_remove(const char *path);
+```
+
+Snapshot-conditional removal; unlike POSIX unlink it refuses open files.
+
+```c
+int ciuki_file_remove_if(const char *path, const struct ciuki_file_remove *snapshot);
 ```
 
 G6: FAT attributes, created/accessed/modified times, size on disk and the

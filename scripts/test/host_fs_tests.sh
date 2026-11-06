@@ -22,6 +22,11 @@ if [[ ${1:-} == --owner-policy ]]; then
     python3 -B -m unittest discover -s tests/host/security -p test_owner_policy.py
     exit 0
 fi
+if [[ ${1:-} == --pwst ]]; then
+    ((missing == 0)) || exit 1
+    python3 -B tests/host/fs/pwst.py
+    exit 0
+fi
 if [[ ${1:-} == --diskmgmt ]]; then
     ((missing == 0)) || exit 1
     bash scripts/test/host_diskmgmt_tests.sh "${@:2}"
@@ -205,7 +210,20 @@ run_defrag_tests() {
         tests/host/fs/fake.c tests/host/fs/scan.c tests/host/fs/test_defrag.c -o "$out/test_defrag"
     "$out/test_defrag" "$out/fat12.img" "$out/fat16.img" "$out/fat32.img"
     for type in 12 16 32; do fsck.fat -n "$out/fat$type.img"; done
-    rm "$out/test_defrag" "$out/fat12.img" "$out/fat16.img" "$out/fat32.img"
+    clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
+        -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
+        -ffunction-sections -fdata-sections -Wl,--gc-sections \
+        -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c \
+        src/kernel/fs/cache.c src/kernel/fs/path.c src/kernel/fs/fat.c \
+        tests/host/fs/fake.c tests/host/fs/scan.c tests/host/fs/test_defrag3.c -o "$out/test_defrag3"
+    for type in 12 16 32; do
+        for scenario in directories compact; do
+            mkfs.fat -F "$type" -s 1 "$out/fat$type.img"
+            "$out/test_defrag3" "$out/fat$type.img" "$scenario"
+            fsck.fat -n "$out/fat$type.img"
+        done
+    done
+    rm "$out/test_defrag" "$out/test_defrag3" "$out/fat12.img" "$out/fat16.img" "$out/fat32.img"
 }
 run_startup_tests() {
     ((missing == 0)) || exit 1
@@ -472,6 +490,11 @@ rm -f build/host/fs/pagefile32.img build/host/fs/pagefile-small.img build/host/f
 
 }
 host_run_group pagefile group_pagefile
+
+group_pwst() {
+python3 -B tests/host/fs/pwst.py
+}
+host_run_group pwst group_pwst
 group_cluster_cursor() {
 # f3-51c: per-open-file FAT cluster cursor (linear sequential read of a
 # 27,336,704-byte games disk on FAT32 with 4 KiB clusters, as C:, plus the

@@ -1139,6 +1139,8 @@ static int release_description(struct vfs *v,struct vfs_description *d) {
     if (!d) return 0;
     int e=0;
     if (d->refs==1) {
+        if(d->owner_type==VFS_OWNER_DOS && d->node && !d->node->ro)
+            vfs_startup_finish_locked(v,d,d->node->volume,&d->node->entry);
         if (d->stream.cache) {
             /* Retain the closing slots/volume guard through retirement, but
              * never hold namespace across an issued speculative command.
@@ -2543,6 +2545,7 @@ static int read_impl(struct vfs_table *t, int h, void *buf, size_t n, size_t *do
         vfs_unlock(v);
         int e=fat_read_stream(&view,&entry,position,buf,n,done,&d->stream,&d->cursor);
         (void)fs_lock_retake(&v->lock,VFS_WAIT_NAMESPACE);
+        if(!e && d->owner_type==VFS_OWNER_DOS)vfs_startup_observe_locked(d,vol,&entry,position,*done);
         reader_end(v,&reader); d->position+=*done; d->io_active=false; v->readers[drive]--;
         chain_merge(v,d,view.points,!e);
         if (view.readonly_reason) {
@@ -2583,6 +2586,7 @@ int vfs_write(struct vfs_table *t, int h, const void *buf, size_t n, size_t *don
     else if (d->node->log_capacity) e=-FS_EBUSY;
     else if ((e=finish_shrink_locked(t,d))) { }
     else {
+        d->startup_written=true;d->startup_count=0;
         cache_stream_cancel(&d->stream);
         struct fat_entry before=d->node->entry;
         e=0;
@@ -3374,6 +3378,26 @@ int vfs_free_space(struct vfs_table *t, unsigned d, uint64_t *bytes, uint32_t *c
  * inside exec and so waited on C: publication (QEMU 56e58374). The record is
  * advisory: the queue is bounded, an overflow drops the oldest start, and a
  * stale identity is ignored at use (fat_startup.inc). */
+void vfs_startup_observe_locked(struct vfs_description *d,struct fat_volume *vol,const struct fat_entry *file,uint64_t position,size_t bytes)
+{
+    if(!bytes || !vol || !vol->spc || vol->readonly || !file->size || d->startup_written ||
+        (file->attr&FAT_ATTR_DIR) || path_equal(file->alias,"CIUKIST.LOG") || path_equal(file->alias,"CIUKIDF.LOG"))return;
+    uint32_t now=fs_now_ms();
+    if(!d->startup_started){d->startup_started=true;d->startup_begin=now;}
+    if(now-d->startup_begin>30000 || position>=file->size)return;
+    if(bytes>file->size-position)bytes=(size_t)(file->size-position);
+    uint32_t unit=(uint32_t)vol->spc*512;
+    uint32_t last=(uint32_t)((position+bytes-1)/unit);
+    for(uint32_t c=(uint32_t)(position/unit);c<=last && d->startup_count<VFS_STARTUP_READS;c++) {
+        bool seen=false;for(unsigned i=0;i<d->startup_count;i++)if(d->startup_order[i]==c)seen=true;
+        if(!seen)d->startup_order[d->startup_count++]=c;
+    }
+}
+void vfs_startup_finish_locked(struct vfs *v,struct vfs_description *d,struct fat_volume *vol,const struct fat_entry *file)
+{
+    if(!d->startup_written && d->startup_count)vfs_startup_record_locked(v,vol,file,d->startup_order,d->startup_count);
+    d->startup_count=0;
+}
 void vfs_startup_record_locked(struct vfs *v,struct fat_volume *vol,const struct fat_entry *file,
                               const uint32_t *order,unsigned count)
 {

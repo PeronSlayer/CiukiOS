@@ -6,8 +6,12 @@
 #include <libnsfb.h>
 #include <libnsfb_event.h>
 #include "apps/libdeskui/v3.h"
-#define CIUKI_BROWSER_TOP 36
-#define CIUKI_BROWSER_STATUS 22
+struct ciuki_web_geometry { unsigned slot, x, y, width, height; };
+extern struct ciuki_web_geometry ciuki_web_component __attribute__((weak));
+static inline bool ciuki_browser_web(void) { return &ciuki_web_component && ciuki_web_component.slot; }
+int ciuki_browser_web_argument(const char *) __attribute__((weak));
+#define CIUKI_BROWSER_TOP (ciuki_browser_web() ? 0 : 36)
+#define CIUKI_BROWSER_STATUS (ciuki_browser_web() ? 0 : 22)
 #define CIUKI_BROWSER_EVENTS 544
 /* f6-20: packets read from the desktop channel while the UI thread is busy
  * (long layout or first paint), kept unprocessed until the next UI turn.

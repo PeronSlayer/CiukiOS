@@ -2467,6 +2467,7 @@ int ciuki_display_query(struct ciuki_display_info *i)
     if (!startup_display_enabled) return -ENOSYS;
     *i=startup_display_info; return 0;
 }
+int ciuki_display_set_refresh(uint16_t id,uint32_t rate) { (void)rate;return ciuki_display_set(id); }
 int ciuki_display_set(uint16_t id)
 {
     if (!startup_display_enabled) return -EPERM;

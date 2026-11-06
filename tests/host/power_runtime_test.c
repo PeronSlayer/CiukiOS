@@ -362,6 +362,34 @@ static void test_g11(void)
     power_source_win32_status(&w); assert(w.ac == 1 && w.battery_flag == 128 && w.percent == 255);
     puts("PASS power runtime G11: ATA standby count encoding, standby reasons (provider, firmware, device resume), CAN_STANDBY, STANDBY authority and stop latch, APM event counters, EVENTS record, POLICY validation and refusals, SYSTEM_POWER_STATUS");
 }
+static unsigned hibernate_calls;
+static int hibernate_error;
+static bool hibernate_capable;
+static bool can_hibernate(void *ctx){(void)ctx;return hibernate_capable;}
+static int hibernate(void *ctx)
+{
+    (void)ctx;hibernate_calls++;
+    assert(power_syscall(CIUKI_POWER_HIBERNATE)==-EBUSY);
+    assert(power_syscall(CIUKI_POWER_STANDBY)==-EBUSY);
+    assert(power_syscall(CIUKI_POWER_OFF)==-EBUSY);
+    assert(!(power_syscall(CIUKI_POWER_QUERY)&CIUKI_POWER_CAN_HIBERNATE));
+    return hibernate_error;
+}
+static void test_hibernate(void)
+{
+    reset();power_source_release(source.provider,false,0);
+    const struct power_source_ops ops={.soft_off=provider_off,.can_hibernate=can_hibernate,.hibernate=hibernate};
+    assert(!power_source_reserve(POWER_SOURCE_ACPI,&ops) && !power_source_activate(POWER_SOURCE_ACPI));
+    hibernate_capable=false;g11_resume=true;
+    assert(!power_source_can_hibernate() && power_syscall(CIUKI_POWER_HIBERNATE)==-ENOTSUP && !hibernate_calls);
+    hibernate_capable=true;g11_resume=false;assert(!power_source_can_hibernate());
+    g11_resume=true;assert(power_syscall(CIUKI_POWER_QUERY)&CIUKI_POWER_CAN_HIBERNATE);
+    desktop.pid=7;assert(power_syscall(CIUKI_POWER_HIBERNATE)==-EPERM);desktop.pid=42;
+    assert(!power_syscall(CIUKI_POWER_HIBERNATE) && hibernate_calls==1 && !stages);
+    hibernate_error=-EIO;assert(power_syscall(CIUKI_POWER_HIBERNATE)==-EIO && hibernate_calls==2);
+    power_source_release(POWER_SOURCE_ACPI,false,0);assert(power_syscall(CIUKI_POWER_HIBERNATE)==-ENOTSUP);
+    puts("PASS Hibernate syscall/provider: firmware/device capability, desktop authority, serialized nested refusal, return/error and no shutdown stages");
+}
 /* T23 trial c42f556e: a REBOOT/OFF that cannot finish (a disk operation or
  * a program that does not end) must not leave the machine without a way to
  * stop: the forced actions run beside the blocked call, flush for at most
@@ -577,6 +605,7 @@ int main(void)
     test_setup_authority();
     test_repeated_requests();
     test_g11();
+    test_hibernate();
     test_s5_fallback();
     return 0;
 }

@@ -49,6 +49,7 @@ void cfg_defaults(struct ciuki_settings *s)
     strcpy(s->scheme,"Ciuki Blue"); strcpy(s->desktop_theme_name,"Ciuki Blue");
     strcpy(s->theme, DESK_THEME_DEFAULT);
     strcpy(s->wallpaper, "/system/wallpapers/Ciuk2.png");   /* owner's Ciuk2 scene (assets/wallpapers/ciuki) */
+    for (unsigned i=0;i<CFG_WEB_ITEMS;i++) s->web[i]=(struct cfg_web_item){.x=140+(int)i*24,.y=70+(int)i*24,.width=480,.height=320};
     s->wallpaper_mode = CFG_WALL_FILL;     /* the adaptive scenes are made for a centred, aspect-preserving fill */
     s->desktop_color = CFG_DESKTOP_COLOR;          /* DESK_BACKGROUND */
     s->clock_24h = 1;
@@ -295,6 +296,20 @@ static int assign(struct ciuki_settings *s, const char *key, const char *v, int 
         if (!name) return 0;
         snprintf(s->theme, sizeof(s->theme), "%s", name); return 1;
     }
+    if (!strcmp(key,"web_enabled")) return number(v,0,1,&s->web_enabled);
+    if (!strcmp(key,"web_revision")) { int n; if (!number(v,0,2147483647,&n)) return 0; s->web_revision=(unsigned)n; return 1; }
+    if (!strncmp(key,"web",3) && key[3]>='0' && key[3]<'0'+CFG_WEB_ITEMS && key[4]=='_') {
+        struct cfg_web_item *item=&s->web[key[3]-'0']; const char *field=key+5;
+        if (!strcmp(field,"url")) {
+            if (strlen(v)>=sizeof(item->url) || !cfg_web_url_valid(v)) return 0;
+            strcpy(item->url,v); return 1;
+        }
+        if (!strcmp(field,"x")) return number(v,0,4096,&item->x);
+        if (!strcmp(field,"y")) return number(v,0,4096,&item->y);
+        if (!strcmp(field,"width")) return number(v,300,1024,&item->width);
+        if (!strcmp(field,"height")) return number(v,200,768,&item->height);
+        return 0;
+    }
     if (!strcmp(key, "wallpaper")) {
         if (strlen(v) >= sizeof(s->wallpaper) || !wallpaper_value(v)) return 0;
         snprintf(s->wallpaper, sizeof(s->wallpaper), "%s", v); return 1;
@@ -379,6 +394,7 @@ static int assign(struct ciuki_settings *s, const char *key, const char *v, int 
         for (int i = 0; i < CFG_KEYS_COUNT; i++) if (!strcmp(v, cfg_keyboard_names[i])) { s->keyboard = i; return 1; }
         return 0;
     }
+    if(!strcmp(key,"display_refresh")) {if(!number(v,0,300000,&n))return 0;s->display_refresh=(uint32_t)n;return 1;}
     if (!strcmp(key, "display_mode")) {
         if (!number(v, 0, 65535, &n)) return 0;
         s->display_mode = (uint16_t)n; return 1;
@@ -440,7 +456,7 @@ size_t cfg_format(const struct ciuki_settings *s, char *out, size_t size)
         "clock_24h=%d\nclock_seconds=%d\ndesktop_icons=%d\nicon_auto_arrange=%d\nicon_sort=%d\n"
         "taskbar_clock=%d\nquick_launch=%d\ntaskbar_top=%d\ntaskbar_autohide=%d\nstart_small=%d\n"
         "taskbar_edge=%d\ntaskbar_size=%d\ntoolbar_address=%d\ntoolbar_links=%d\ntoolbar_desktop=%d\n"
-        "mouse_speed=%d\ndouble_click_ms=%d\nkeyboard=%s\ndisplay_mode=%u\n",
+        "mouse_speed=%d\ndouble_click_ms=%d\nkeyboard=%s\ndisplay_mode=%u\ndisplay_refresh=%u\n",
         CFG_VERSION, s->theme, (unsigned)(s->access.contrast & 0x7fu),
         access_scheme_valid(s->access.scheme) ? s->access.scheme : acc_high_contrast_names[0], s->wallpaper,
         cfg_mode_names[s->wallpaper_mode >= 0 && s->wallpaper_mode < CFG_WALL_MODES ? s->wallpaper_mode : 0],
@@ -449,7 +465,7 @@ size_t cfg_format(const struct ciuki_settings *s, char *out, size_t size)
         !!s->taskbar_clock, !!s->quick_launch, !!s->taskbar_top, !!s->taskbar_autohide, !!s->start_small,
         s->taskbar_edge, s->taskbar_size, !!s->toolbar_address, !!s->toolbar_links, !!s->toolbar_desktop,
         s->mouse_speed, s->double_click_ms,
-        cfg_keyboard_names[s->keyboard >= 0 && s->keyboard < CFG_KEYS_COUNT ? s->keyboard : 0], (unsigned)s->display_mode);
+        cfg_keyboard_names[s->keyboard >= 0 && s->keyboard < CFG_KEYS_COUNT ? s->keyboard : 0], (unsigned)s->display_mode,(unsigned)s->display_refresh);
     if (n <= 0 || (size_t)n >= size) return 0;
     size_t used = (size_t)n;
     n = snprintf(out + used, size - used,
@@ -565,6 +581,17 @@ size_t cfg_format(const struct ciuki_settings *s, char *out, size_t size)
         n = snprintf(out + used, size - used, "recent=%s\n", s->recent[i]);
         if (n <= 0 || (size_t)n >= size - used) return 0;
         used += (size_t)n;
+    }
+    n=snprintf(out+used,size-used,"web_enabled=%d\nweb_revision=%u\n",!!s->web_enabled,s->web_revision & 0x7fffffffu);
+    if(n<0 || (size_t)n>=size-used) return 0;
+    used+=(size_t)n;
+    for (unsigned i=0;i<CFG_WEB_ITEMS;i++) {
+        const struct cfg_web_item *item=&s->web[i];
+        if (!cfg_web_url_valid(item->url)) return 0;
+        n=snprintf(out+used,size-used,"web%u_url=%s\nweb%u_x=%d\nweb%u_y=%d\nweb%u_width=%d\nweb%u_height=%d\n",
+            i,item->url,i,item->x,i,item->y,i,item->width,i,item->height);
+        if(n<0 || (size_t)n>=size-used) return 0;
+        used+=(size_t)n;
     }
     n = snprintf(out + used, size - used, "%s", s->extra);
     if (n < 0 || (size_t)n >= size - used) return 0;

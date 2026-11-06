@@ -17,12 +17,20 @@
 static unsigned pager_min_extents(void)
 {
     const struct system_perf *p = system_performance ? system_performance() : 0;
-    return p && p->vm == 1 ? p->min_mb / 16 : PAGER_MIN_EXTENTS;
+    return p && p->vm == 1 ? (p->min_kib + 16383) / 16384 : PAGER_MIN_EXTENTS;
 }
 static unsigned pager_max_extents(void)
 {
     const struct system_perf *p = system_performance ? system_performance() : 0;
-    return p && p->vm == 1 ? p->max_mb / 16 : PAGER_MAX_EXTENTS;
+    return p && p->vm == 1 ? (p->max_kib + 16383) / 16384 : PAGER_MAX_EXTENTS;
+}
+
+static uint32_t pager_extent_bytes(unsigned index)
+{
+    const struct system_perf *p = system_performance ? system_performance() : 0;
+    uint32_t maximum = p && p->vm == 1 ? (p->max_kib / 4) * PAGER_PAGE : PAGER_MAX_EXTENTS * PAGER_EXTENT_BYTES;
+    uint32_t first = index * PAGER_EXTENT_BYTES;
+    return maximum <= first ? 0 : maximum - first < PAGER_EXTENT_BYTES ? maximum - first : PAGER_EXTENT_BYTES;
 }
 
 #include <ciuki/sync.h>
@@ -462,7 +470,7 @@ static int publish_extent(uint32_t index, const struct pager_map *map)
     x->counts[ST_BAD] = PAGER_EXTENT_SLOTS;
     pager.counts[ST_BAD] += PAGER_EXTENT_SLOTS;
     for (uint32_t r = 0; r < map->runs; r++)
-        for (uint32_t i = map->run[r].first; i < map->run[r].first + map->run[r].count; i++) {
+        for (uint32_t i = map->run[r].first; i < map->run[r].first + map->run[r].count && i < pager_extent_bytes(index) / PAGER_PAGE; i++) {
             x->state[i / 16] &= ~(3u << (i % 16 * 2));
             x->free_map[i / 32] |= 1u << (i % 32);
             x->counts[ST_BAD]--; x->counts[ST_FREE]++;
@@ -490,7 +498,11 @@ static int grow_one(void)
     if (pager.extents >= pager_max_extents()) return -PAGER_ENOSPC;
     uint64_t free = 0, capacity = 0;
     int e = pager.backend->space ? pager.backend->space(pager.ctx, &free, &capacity) : -PAGER_EIO;
-    if (!e && free < disk_reserve(capacity) + PAGER_EXTENT_BYTES) e = -PAGER_ENOSPC;
+    uint32_t unit=pager.backend->allocation_unit ? pager.backend->allocation_unit(pager.ctx) : PAGER_PAGE;
+    if (!unit || unit>PAGER_EXTENT_BYTES) return -PAGER_EIO;
+    uint32_t needed=pager_extent_bytes(pager.extents);
+    needed=(needed+unit-1)/unit*unit;
+    if (!e && free < disk_reserve(capacity) + needed) e = -PAGER_ENOSPC;
     struct pager_map map;
     if (!e) e = pager.backend->grow(pager.ctx, pager.extents, &map);
     if (!e) e = publish_extent(pager.extents, &map);
@@ -502,7 +514,7 @@ static int grow_one(void)
     }
     pager.stats.grows++;
     klog("[pager] grow extents=%u capacity=%u runs=%u free_mib=%u",
-         pager.extents, pager.capacity, map.runs, (unsigned)((free - PAGER_EXTENT_BYTES) >> 20));
+         pager.extents, pager.capacity, map.runs, (unsigned)((free - pager_extent_bytes(pager.extents - 1)) >> 20));
     return 0;
 }
 static bool open_store(void)
@@ -537,7 +549,7 @@ static bool open_store(void)
     pager.opened = true;
     pager.state = PAGER_ACTIVE;
     while (!e && pager.extents < pager_min_extents()) e = grow_one();
-    if (!pager.extents) {
+    if (!pager.extents && pager_min_extents()) {
         pager.state = PAGER_FAILED; publish();
         klog("[pager] attach result=%d swap=none commit=ram", e ? e : -PAGER_ENOSPC);
         return false;

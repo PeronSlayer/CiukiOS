@@ -176,9 +176,9 @@ int st_load(struct st_store *s, const char *text)
 }
 
 static const struct { const char *name, *command; } tool[MW_TOOLS] = {
-    [MW_DEFRAG] = { "Disk Defragmenter", "/bin/defrag /all /silent" },        /* G29 supplies these tools */
-    [MW_SCANDISK] = { "ScanDisk", "/bin/scandisk /all /autofix /silent" },
-    [MW_CLEANUP] = { "Disk Cleanup", "/bin/cleanmgr /autoclean" },
+    [MW_DEFRAG] = { "Disk Defragmenter", "/Programs/diskmaint --defrag" },
+    [MW_SCANDISK] = { "ScanDisk", "/Programs/diskmaint --scandisk" },
+    [MW_CLEANUP] = { "Disk Cleanup", "/Programs/diskmaint --cleanup" },
 };
 const char *mw_tool_name(int t) { return t >= 0 && t < MW_TOOLS ? tool[t].name : ""; }
 int mw_apply(struct st_store *s, const struct mw_choice *c, struct st_date start, int64_t now)

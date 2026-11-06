@@ -17,7 +17,7 @@ static int number(const char *s,uint32_t *out)
 static int backup(struct terminal *t,int n,char **a)
 {
     struct bk_callbacks cb={.ctx=t,.cancel=cancel,.progress=progress}; struct bk_result result;
-    if(n<3) { term_write(t,"BACKUP FULL archive file-or-folder [...]\nBACKUP DIFF full-archive archive\nBACKUP VERIFY archive\nRESTORE archive ORIGINAL|folder NEVER|OLDER|ALWAYS\n"); return 0; }
+    if(n<3) { term_write(t,"BACKUP FULL archive file-or-folder [...]\nBACKUP FULLRAW archive.qic file-or-folder [...]\nUse .qic for compressed Windows Backup interchange, .cbk for native CRC archives.\nBACKUP DIFF full-archive archive\nBACKUP VERIFY archive\nRESTORE archive ORIGINAL|folder NEVER|OLDER|ALWAYS\n"); return 0; }
     char archive[FM_PATH],base[FM_PATH]; int e=0;
     if(!strcmp(a[0],"RESTORE") || fm_same_path(a[0],"restore")) {
         if(n!=4)return -EINVAL;
@@ -34,7 +34,8 @@ static int backup(struct terminal *t,int n,char **a)
         if(n!=4)return -EINVAL;
         if((e=term_path(t,a[2],base)) || (e=term_path(t,a[3],archive)))return e;
         e=bk_create(fm_native_backup_vfs(),archive,NULL,0,base,&cb,&result);
-    } else if(fm_same_path(a[1],"FULL")) {
+    } else if(fm_same_path(a[1],"FULL") || fm_same_path(a[1],"FULLRAW")) {
+        if(fm_same_path(a[1],"FULLRAW"))cb.options=BK_QIC_RAW;
         if(n<4)return -EINVAL; if((e=term_path(t,a[2],archive)))return e;
         char (*paths)[FM_PATH]=calloc((unsigned)n-3,FM_PATH); const char **sources=calloc((unsigned)n-3,sizeof(*sources));
         if(!paths || !sources) { free(paths); free(sources); return -ENOMEM; }

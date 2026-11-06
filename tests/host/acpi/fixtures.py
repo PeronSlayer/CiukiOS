@@ -104,7 +104,7 @@ def generate(out):
                      'ec-events', 'ec-timeout', 'route', 'enable-timeout', 'rollback',
                      'init-failure', 'pts-failure', 'storm', 'thermal-change', 'global-lock',
                      'gpe-loop', 'shared-power', 'critical-battery', 'lid-open', 'battery-limit', 'eisa-button', 'cid-button', 'already-enabled',
-                     'provider-busy', 't23-legacy', 'tzp-poll', 'tzp-zero', 'tzp-ec', 'sleep-button')
+                     'provider-busy', 't23-legacy', 'tzp-poll', 'tzp-zero', 'tzp-ec', 'sleep-button', 's1', 's1-timeout', 's1-pts-failure', 's3', 's3-timeout', 's3-vector-failure', 's4', 's4-timeout', 's4-no-bios', 's4-legacy', 's4-enable-timeout')
     for case in runtime_cases:
         battery_info = [integer(2 if case == 'unit' else 0), integer(6000), integer(5000), integer(1), integer(11000),
                         integer(500), integer(100), integer(1), integer(1)] + [string('fixture')] * 4
@@ -153,7 +153,17 @@ def generate(out):
             thermal = region + field + method('_TMP', b'\xa4REG0') + name('_CRT',integer(3700))
         aml = scope(b'\\_SB_',sb) + scope(b'\\_TZ_',pkg(b'\x5b\x85',b'THRM'+thermal))
         aml += name('\\_S5_',package([integer(5),integer(5),integer(0),integer(0)]))
-        pts = pkg(b'\xa2',b'\x01\xa3') if case == 'pts-failure' else b'\x70\x68\\PTSV'
+        if case.startswith(('s1','s3','s4')):
+            aml += name('\\_S1_',package([integer(1),integer(1)]))
+            if case.startswith('s3'): aml += name('\\_S3_',package([integer(3),integer(3)]))
+            if case.startswith('s4'): aml += name('\\_S4_',package([integer(4),integer(4)]))
+            aml += name('\\_S0_',package([integer(0),integer(0)]))
+            for event in ('GTS','BFS','WAK'):
+                aml += name('\\'+event+'V',integer(0))
+                body=b'\x70\x68'+('\\'+event+'V').encode()
+                if event=='WAK': body+=b'\xa4'+package([integer(0),integer(0)])
+                aml += pkg(b'\x14',('_'+event).encode()+b'\x01'+body)
+        pts = pkg(b'\xa2',b'\x01\xa3') if case in ('pts-failure','s1-pts-failure') else b'\x70\x68\\PTSV'
         aml += name('\\PTSV',integer(0)) + pkg(b'\x14',b'_PTS\x01'+pts)
         aml += scope(b'\\_GPE',method('_L00',pkg(b'\xa2',b'\x01\xa3') if case == 'gpe-loop' else b'\x86\\\x2e_SB_PWRB\x0a\x80'))
         image = bytearray(0x100000)
@@ -165,6 +175,13 @@ def generate(out):
         struct.pack_into('<I',fadt,56,0x600); struct.pack_into('<I',fadt,64,0x604)
         struct.pack_into('<I',fadt,80,0x620); fadt[88]=4; fadt[89]=2; fadt[92]=4
         if case == 'sleep-button': struct.pack_into('<I',fadt,112,1<<5)
+        if case.startswith(('s3','s4')):
+            facs=bytearray(64); facs[:4]=b'FACS'
+            struct.pack_into('<I',facs,4,64)
+            struct.pack_into('<I',facs,20,0 if case=='s4-no-bios' else 1)
+            image[0x17000:0x17040]=facs
+            struct.pack_into('<I',fadt,36,0x17000)
+            fadt[54]=0xf2
         fadt[9]=0; fadt[9]=-sum(fadt)&255
         image[0x14000:0x14000+len(fadt)] = fadt
         root=sdt('XSDT',struct.pack('<Q',0x14000)); image[0x16000:0x16000+len(root)] = root

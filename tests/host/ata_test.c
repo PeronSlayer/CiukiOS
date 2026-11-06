@@ -1026,6 +1026,9 @@ static void test_standby_timer(void)
     CHECK(d->power_mgmt);
     CHECK(!ata_power_command(d,0xe0) && f.command==0xe0);
     CHECK(!ata_power_command(d,0xe1) && f.command==0xe1);
+    d->udma_mode=2;CHECK(!ata_power_command(d,0xef) && f.command==0xef);
+    d->multiple_sectors=8;f.identify[0][47]=0x100|8;
+    CHECK(!ata_power_command(d,0xc6) && f.multiple[0]==8);
     CHECK(!d->block.read(&d->block,0,1,buf));
     unsigned commands = f.commands;
     CHECK(ata_standby_timer(d, 241) == 0 && f.command == 0xe3 && f.idle_count == 241 && f.commands == commands + 1);
@@ -1503,7 +1506,8 @@ static void test_profile_optical_binding(void)
 int main(int argc, char **argv)
 {
     if (argc == 2) {
-        if(!strncmp(argv[1],"addin-",6)) test_ata_addin(argv[1]+6);
+        if(!strcmp(argv[1],"power-device"))test_standby_timer();
+        else if(!strncmp(argv[1],"addin-",6)) test_ata_addin(argv[1]+6);
         else test_ata_chipset(argv[1]);
         return failures ? 1 : 0;
     }

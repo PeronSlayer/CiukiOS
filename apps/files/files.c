@@ -3,6 +3,7 @@
 #include "app.h"
 #include "folder_window.h"
 #include "cleanup.h"
+#include "disk_tools.h"
 #include "../desktop/autoplay.h"
 #include <ciuki/media.h>
 #include <ciuki/fileinfo.h>
@@ -348,6 +349,7 @@ int main(int argc, char **argv)
 {
     (void)setlocale(LC_ALL, ""); /* G24: opt into the user's regional formats. */
     int channel = 3, test = 0, bin_properties = 0, find = 0, people=0, shell_action=0, folder_options=0, cleanup_drive=-1, presentation=0;
+    int disk_tool=FM_TOOL_NONE, disk_tool_drive=-1;
     const char *shell_path=NULL,*open_document=NULL,*select_target=NULL; char shell_parent[FM_PATH];
     char **shell_paths=NULL; unsigned shell_count=0;
     const char *path = FM_COMPUTER, *property=NULL;
@@ -361,6 +363,9 @@ int main(int argc, char **argv)
         else if (!strncmp(argv[i],"--cleanup=",10)) {
             if (argv[i][10]<'C' || argv[i][10]>'Z' || argv[i][11]) return 2;
             cleanup_drive=argv[i][10]-'A';
+        }
+        else if (!strncmp(argv[i],"--disk-tool=",12)) {
+            if (fm_disk_tool_parse(argv[i],&disk_tool,&disk_tool_drive)) return 2;
         }
         else if (!strcmp(argv[i],"--explore") || !strcmp(argv[i],"--open")) {
             presentation=files_presentation_argument(argv[i]);
@@ -397,6 +402,7 @@ int main(int argc, char **argv)
         else return 2;
     }
     if(people)return find_people(channel);
+    if (disk_tool) path=FM_COMPUTER;
     if (property) { if (property[0]!='/' || fm_parent(property_parent,property)) return 2; path=property_parent; }
     struct files_main *m = calloc(1, sizeof(*m));
     if (!m) return 1;
@@ -437,6 +443,7 @@ int main(int argc, char **argv)
      * up never stalls the window); scripted gate runs extract in line. */
     if (!test && du_file_icons_start(m->ui.wake, m->ui.wake_ctx)) fprintf(stderr, "Files: icon worker unavailable\n");
     if (cleanup_drive>=2) { a->disk_drive=cleanup_drive; a->disk_pending=1; }
+    a->disk_tool_request=disk_tool; a->disk_tool_drive=disk_tool_drive;
     if (shell_action) files_shell_action(a,shell_action,shell_path);
     if (open_document) files_open_document(a,open_document);
     if (select_target) (void)files_select_target(a,select_target);

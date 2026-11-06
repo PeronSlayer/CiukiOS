@@ -82,6 +82,8 @@ struct ata_device {
     bool raid_checked, raid_member;
     const char *raid_reason;
     uint8_t udma_mode;
+    struct ata_timing_plan power_timing;
+    bool power_timing_valid;
     int8_t firmware_udma;            /* measured before the discovery SRST */
     uint64_t dma_requests, dma_bytes, dma_bounces, dma_errors;
     /* f1-92: interrupt edges that were not this command's completion, issued
@@ -148,6 +150,13 @@ struct ata_channel {
     const char *fault_cause;        /* f1-92: cause carried from DMA to channel fault */
     bool native, stopped, discovered, quiescing;
     bool sleeping;
+    struct {
+        uint32_t bars[6];
+        uint16_t command;
+        uint8_t config[32];
+        uint32_t native[10];
+        bool saved;
+    } power_context;
     struct task *sleep_owner;
 };
 

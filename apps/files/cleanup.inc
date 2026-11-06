@@ -133,6 +133,14 @@ int fm_cleanup_scan_cancelable(const struct fm_vfs *fs, char drive, int64_t now,
     if (!r && p->drive == 'C') r = clean_root(p, "/tmp", FM_CLEAN_TEMP);
     if (!r) { r = fm_join(path, root, "TEMP"); if (!r) r = clean_root(p, path, FM_CLEAN_TEMP); }
     if (!r) { r = rb_join(path, root, "system/TEMP"); if (!r) r = clean_root(p, path, FM_CLEAN_TEMP); }
+    if (!r && fs->internet_cache) {
+        char cache[FM_PATH];
+        int found=fs->internet_cache(fs->ctx,cache);
+        if (!found && fm_volume(cache)==p->drive) {
+            p->categories[FM_CLEAN_INTERNET].available=1;
+            r=clean_root(p,cache,FM_CLEAN_INTERNET);
+        } else if (found && found!=-ENOENT) clean_error(p,found);
+    }
     if (!r && p->categories[FM_CLEAN_RECYCLE].available) {
         char bin[RB_DIRLEN]; r = rb_dir(p->drive, bin);
         if (!r) r = clean_root(p, bin, FM_CLEAN_RECYCLE);
@@ -180,7 +188,7 @@ static int clean_remove(struct fm_cleanup *p, struct clean_entry *e)
         locked = 1;
     }
     r = clean_check(p, (unsigned)(e - p->entries));
-    if (!r) r = e->meta.type == FM_DIR ? p->fs.rmdir(p->fs.ctx, e->path) : p->fs.unlink(p->fs.ctx, e->path);
+    if (!r) r = p->fs.remove_if ? p->fs.remove_if(p->fs.ctx,e->path,&e->meta) : e->meta.type == FM_DIR ? p->fs.rmdir(p->fs.ctx,e->path) : p->fs.unlink(p->fs.ctx,e->path);
     if (!r) {
         if (e->meta.type == FM_FILE) { p->progress.items++; p->progress.bytes += e->meta.size; }
         if (locked && e->bin_top) {
@@ -201,7 +209,7 @@ int fm_cleanup_step(struct fm_cleanup *p)
     if ((p->selected & (1u << e->category)) && !e->anchor &&
         (e->meta.type == FM_FILE || e->category == FM_CLEAN_RECYCLE)) {
         int r = clean_remove(p, e);
-        if (r == -EAGAIN || r == -ENOENT) p->progress.skipped++;
+        if (r == -EAGAIN || r == -ENOENT || r == -EBUSY) p->progress.skipped++;
         else if (r) clean_error(p, r);
     }
     return 1;

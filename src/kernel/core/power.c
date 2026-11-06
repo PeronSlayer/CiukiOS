@@ -771,16 +771,19 @@ int32_t power_syscall(uint32_t action)
     if (action == CIUKI_POWER_QUERY)
         return power_progress | power_refused_bits | CIUKI_POWER_CAN_REBOOT | (power_can_off() ? CIUKI_POWER_CAN_OFF : 0) |
                (!(power_progress & (CIUKI_POWER_STOPPED | CIUKI_POWER_UNCERTAIN)) &&
-                power_source_standby_reason() == CIUKI_POWER_STANDBY_AVAILABLE ? CIUKI_POWER_CAN_STANDBY : 0);
+                power_source_standby_reason() == CIUKI_POWER_STANDBY_AVAILABLE ? CIUKI_POWER_CAN_STANDBY : 0) |
+               (!(power_progress & (CIUKI_POWER_STOPPED | CIUKI_POWER_UNCERTAIN)) &&
+                power_source_can_hibernate() ? CIUKI_POWER_CAN_HIBERNATE : 0);
     if (!power_authorized(caller)) return -EPERM;
     if (security_device_system(caller) && !security_device_setup(caller) &&
         action != CIUKI_POWER_REBOOT && action != CIUKI_POWER_OFF) return -EPERM;
-    if (action == CIUKI_POWER_STANDBY || action == CIUKI_POWER_CANCEL_STANDBY) {
+    if (action == CIUKI_POWER_STANDBY || action == CIUKI_POWER_CANCEL_STANDBY || action == CIUKI_POWER_HIBERNATE) {
         uint32_t f=irq_save(); bool busy=power_running || power_progress;
         if (!busy) power_running=true;
         irq_restore(f);
         if (busy) return -EBUSY;
-        int e=action==CIUKI_POWER_CANCEL_STANDBY ? power_source_cancel_standby() : power_standby();
+        int e=action==CIUKI_POWER_CANCEL_STANDBY ? power_source_cancel_standby() :
+            action==CIUKI_POWER_HIBERNATE ? power_source_hibernate() : power_standby();
         f=irq_save(); power_running=false; irq_restore(f);
         return e;
     }

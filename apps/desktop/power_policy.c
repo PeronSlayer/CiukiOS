@@ -21,8 +21,8 @@ static const struct pp_scheme builtin[PP_BUILTIN] = {
     {"Portable/Laptop", {{20 * MIN, 15 * MIN, 0}, {5 * MIN, 2 * MIN, 0}}},
     {"Always On", {{0, 15 * MIN, 0}, {0, 15 * MIN, 0}}},
 };
-static const char *const button_names[] = {"shutdown", "standby"};
-static const char *const lid_names[] = {"none", "standby", "shutdown"};
+static const char *const button_names[] = {"shutdown", "standby", "hibernate"};
+static const char *const lid_names[] = {"none", "standby", "shutdown", "hibernate"};
 
 void pp_defaults(struct pp_config *c)
 {
@@ -31,7 +31,7 @@ void pp_defaults(struct pp_config *c)
     c->count = PP_BUILTIN; c->active = -1;
     c->low = (struct pp_alarm){1, 10, 0, 1, PP_ACTION_NONE, 0};
     c->critical = (struct pp_alarm){1, 3, 1, 1, PP_ACTION_STANDBY, 0};
-    c->show_meter = 1; c->power_button = PP_BUTTON_SHUTDOWN; c->lid = PP_LID_NONE;
+    c->hibernate=1; c->show_meter = 1; c->power_button = PP_BUTTON_SHUTDOWN; c->lid = PP_LID_NONE;
 }
 static int number(const char *s, unsigned long max, unsigned long *out)
 {
@@ -87,7 +87,7 @@ static int scheme_line(struct pp_config *c, unsigned index, const char *v)
 static int alarm_line(struct pp_alarm *a, const char *v)
 {
     unsigned long f[6];
-    if (!numbers(v, f, 6, 100) || f[0] > 1 || f[2] > 1 || f[3] > 1 || f[4] > PP_ACTION_SHUTDOWN || f[5] > 1) return 0;
+    if (!numbers(v, f, 6, 100) || f[0] > 1 || f[2] > 1 || f[3] > 1 || f[4] > PP_ACTION_HIBERNATE || f[5] > 1) return 0;
     *a = (struct pp_alarm){(int)f[0], (int)f[1], (int)f[2], (int)f[3], (int)f[4], (int)f[5]};
     return 1;
 }
@@ -111,8 +111,9 @@ static int assign(struct pp_config *c, const char *key, const char *v)
         if (!number(v, 1, &n)) return 0;
         *(key[6] == 'm' ? &c->show_meter : &c->password) = (int)n; return 1;
     }
-    if (!strcmp(key, "power_button")) return named(v, button_names, 2, &c->power_button);
-    if (!strcmp(key, "power_lid")) return named(v, lid_names, 3, &c->lid);
+    if (!strcmp(key,"power_hibernate")) { unsigned long n; if(!number(v,1,&n))return 0;c->hibernate=(int)n;return 1; }
+    if (!strcmp(key, "power_button")) return named(v, button_names, 3, &c->power_button);
+    if (!strcmp(key, "power_lid")) return named(v, lid_names, 4, &c->lid);
     return 0;
 }
 int pp_load(struct pp_config *c, const char *extra)
@@ -165,8 +166,9 @@ int pp_store(const struct pp_config *c, char *extra, size_t size)
     for (unsigned i = 0; i < 2; i++)
         APPEND("power_alarm_%s=%d,%d,%d,%d,%d,%d\n", i ? "critical" : "low", a[i]->enabled, a[i]->level,
                a[i]->sound, a[i]->message, a[i]->action, a[i]->force);
+    APPEND("power_hibernate=%d\n",!!c->hibernate);
     APPEND("power_meter=%d\npower_password=%d\npower_button=%s\npower_lid=%s\n", !!c->show_meter, !!c->password,
-           button_names[c->power_button == PP_BUTTON_STANDBY], lid_names[c->lid >= 0 && c->lid <= PP_LID_SHUTDOWN ? c->lid : 0]);
+           button_names[c->power_button>=0 && c->power_button<=PP_BUTTON_HIBERNATE ? c->power_button : 0], lid_names[c->lid >= 0 && c->lid <= PP_LID_HIBERNATE ? c->lid : 0]);
 #undef APPEND
     kept[used] = 0;   /* settings.c ends every extra line with a newline */
     memcpy(extra, kept, used + 1);
@@ -188,8 +190,8 @@ int pp_machine_parse(struct pp_machine *m, const char *text, size_t n)
             memcpy(line, text + at, len); line[len] = 0;
             char *eq = strchr(line, '=');
             if (eq) *eq++ = 0;
-            if (eq && !seen_button && !strcmp(line, "power_button") && named(eq, button_names, 2, &m->power_button)) seen_button = 1;
-            else if (eq && !seen_lid && !strcmp(line, "power_lid") && named(eq, lid_names, 3, &m->lid)) seen_lid = 1;
+            if (eq && !seen_button && !strcmp(line, "power_button") && named(eq, button_names, 3, &m->power_button)) seen_button = 1;
+            else if (eq && !seen_lid && !strcmp(line, "power_lid") && named(eq, lid_names, 4, &m->lid)) seen_lid = 1;
             else rejected++;
         }
         at += len + (end ? 1 : 0);
@@ -198,8 +200,8 @@ int pp_machine_parse(struct pp_machine *m, const char *text, size_t n)
 }
 size_t pp_machine_format(const struct pp_machine *m, char *out, size_t cap)
 {
-    int n = snprintf(out, cap, "power_button=%s\npower_lid=%s\n", button_names[m->power_button == PP_BUTTON_STANDBY],
-                     lid_names[m->lid >= 0 && m->lid <= PP_LID_SHUTDOWN ? m->lid : 0]);
+    int n = snprintf(out, cap, "power_button=%s\npower_lid=%s\n", button_names[m->power_button>=0 && m->power_button<=PP_BUTTON_HIBERNATE ? m->power_button : 0],
+                     lid_names[m->lid >= 0 && m->lid <= PP_LID_HIBERNATE ? m->lid : 0]);
     return n < 0 || (size_t)n >= cap ? 0 : (size_t)n;
 }
 void pp_machine_apply(struct pp_config *c, const struct pp_machine *m) { c->power_button = m->power_button; c->lid = m->lid; }
@@ -267,7 +269,7 @@ void pp_alarm_fix(struct pp_config *c)
 int pp_action_effective(int action, int standby_available)
 {
     if (action == PP_ACTION_STANDBY && !standby_available) return PP_ACTION_SHUTDOWN;
-    return action >= PP_ACTION_NONE && action <= PP_ACTION_SHUTDOWN ? action : PP_ACTION_NONE;
+    return action >= PP_ACTION_NONE && action <= PP_ACTION_HIBERNATE ? action : PP_ACTION_NONE;
 }
 
 void pp_summarize(const struct ciuki_power_status *p, struct pp_summary *s)

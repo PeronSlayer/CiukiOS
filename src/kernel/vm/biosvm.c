@@ -18,6 +18,7 @@
 #include <ciuki/init.h>
 #include <ciuki/apm_ports.h>
 #include <ciuki/dos_video_modes.h>
+#include <ciuki/vbe_timing.h>
 #include <ciuki/sync.h>
 #include <ciuki/timing.h>
 #include "../fs/fs_port.h"
@@ -35,6 +36,19 @@ static struct kmutex request_mutex;
 static struct kwait wake, completion;
 static volatile uint16_t pending_irqs;
 static bool initialized, quarantined, synthetic, input_enabled, video_active, video_claimed;
+static bool input_power_paused, input_power_running;
+int biosvm_input_power_pause(bool pause)
+{
+    if(!initialized || !input_enabled)return 0;
+    uint32_t flags=irq_save();input_power_paused=pause;irq_restore(flags);
+    uint64_t end=deadline_after_ms(200);
+    while(__atomic_load_n(&input_power_running,__ATOMIC_ACQUIRE)) {
+        if(deadline_passed(end)){input_power_paused=false;return -V86_ETIMEDOUT;}
+        task_sleep_ms(1);
+    }
+    if(!pause)kwait_wake_all(&wake);
+    return 0;
+}
 /* Execution faults are terminal for their service, not the shared broker.
  * quarantined above is reserved for invalid shared initialization/ownership. */
 enum bios_family { BIOS_INPUT, BIOS_APM, BIOS_VIDEO, BIOS_FAMILIES };
@@ -778,7 +792,7 @@ static bool input_irq_pending(void)
 static bool worker_ready(void *arg)
 {
     (void)arg;
-    return request_pending || (input_enabled && !family_disabled(BIOS_INPUT) && !synthetic && input_irq_pending());
+    return request_pending || (input_enabled && !input_power_paused && !family_disabled(BIOS_INPUT) && !synthetic && input_irq_pending());
 }
 
 static void worker_main(void *arg)
@@ -794,23 +808,27 @@ static void worker_main(void *arg)
             request_done = true;
             kwait_wake_all(&completion);
         }
-        if (input_enabled && !family_disabled(BIOS_INPUT) && !synthetic && input_irq_pending()) {
+        uint32_t input_flags=irq_save();
+        bool input_turn=input_enabled && !input_power_paused && !family_disabled(BIOS_INPUT) && !synthetic;
+        input_power_running=input_turn;irq_restore(input_flags);
+        if (input_turn && input_irq_pending()) {
             struct biosvm_regs r = {0};
             run_vm(&r, 100, 0);
             input_irq = true;
         }
         input_irq |= firmware.stats.reflected_irqs != reflected;
-        if (input_enabled && !family_disabled(BIOS_INPUT) && !synthetic && input_service && (input_irq || deadline_passed(poll))) {
+        if (input_turn && input_service && (input_irq || deadline_passed(poll))) {
             input_service();
             notify_input();
             poll = deadline_after_ms(10);
         }
+        __atomic_store_n(&input_power_running,false,__ATOMIC_RELEASE);
         if (deadline_passed(poll))
             poll = deadline_after_ms(10);
         /* Bound each batch to one standalone reflection. Even a stream of
          * individually short ISRs must let lower priorities run. Firmware
          * calls retain their own deadline; backlog blocks for one tick. */
-        if (input_enabled && !family_disabled(BIOS_INPUT) && !synthetic && input_irq_pending()) {
+        if (input_enabled && !input_power_paused && !family_disabled(BIOS_INPUT) && !synthetic && input_irq_pending()) {
             delivery.budget_yields++;
             task_sleep_ms(1);
         }
@@ -818,7 +836,7 @@ static void worker_main(void *arg)
          * only. A worker without it (native PS/2/USB input; trial 6c3b7800:
          * "[input] ... firmware=0") waits for a request, whose submit wakes
          * it, instead of 100 empty P_DEVICE turns a second. */
-        bool polling = !family_disabled(BIOS_INPUT) && (input_enabled || synthetic);
+        bool polling = !family_disabled(BIOS_INPUT) && ((input_enabled && !input_power_paused) || synthetic);
         kwait_wait_until(&wake, worker_ready, 0, polling ? poll : deadline_after_ms(1000));
     }
 }
@@ -1376,7 +1394,7 @@ static int video_io_policy(void *arg, uint16_t port, unsigned width, bool write,
     return -ENOSYS; /* PIC/PIT remain virtual; unknown dependencies fault */
 }
 
-int biosvm_video_switch(uint16_t mode, uint8_t info[256])
+int biosvm_video_switch_timing(uint16_t mode,const uint8_t crtc[59],uint8_t info[256],uint32_t *rate)
 {
     if (!info || mode < 0x100 || mode >= 0x200 || !g_current || g_current == vm_thread ||
         !(read_eflags() & V86_IF)) return -EINVAL;
@@ -1399,6 +1417,25 @@ int biosvm_video_switch(uint16_t mode, uint8_t info[256])
      * miniport s3ssavm.sys (4F02 BX |= 8000h) set modes; the display service
      * clears the new mode itself (fbdev_change_clear). 4F03 masks D15. */
     struct biosvm_regs r = {.interrupt = 0x10, .eax = 0x4F02, .ebx = mode | 0xC000};
+    uint8_t timing[59];
+    uint32_t actual_rate=0;
+    if(crtc) {
+        if(!rate || g_boot.display.vbe_version<0x300) {e=-EOPNOTSUPP;goto revoke;}
+        memcpy(timing,crtc,59);
+        uint32_t requested=vbe_timing_u32(timing+13);
+        r=(struct biosvm_regs){.interrupt=0x10,.eax=0x4f0b,.ebx=0,.ecx=requested,.edx=mode};
+        e=submit(&r,2000,0);
+        if(e || (uint16_t)r.eax!=0x004f || !r.ecx ||
+            r.ecx<requested-requested/100 || r.ecx>requested+requested/100) {e=-V86_EIO;goto revoke;}
+        unsigned ht=timing[0]|(unsigned)timing[1]<<8,vt=timing[6]|(unsigned)timing[7]<<8;
+        if(!ht || !vt) {e=-EINVAL;goto revoke;}
+        if(!vbe_timing_limits(g_boot.edid,r.ecx,ht,vt)){e=-EOPNOTSUPP;goto revoke;}
+        uint32_t actual=(uint32_t)(((uint64_t)r.ecx*1000+(uint64_t)ht*vt/2)/((uint64_t)ht*vt));
+        vbe_timing_put32(timing+13,r.ecx);vbe_timing_u16(timing+17,(actual+5)/10);
+        memcpy(P2V(BIOSVM_SCRATCH+0x900),timing,59);
+        actual_rate=actual;
+        r=(struct biosvm_regs){.interrupt=0x10,.eax=0x4f02,.ebx=mode|0xc800,.es=BIOSVM_SCRATCH>>4,.edi=0x900};
+    }
     e = submit(&r, 2000, 0);
     if (e || (uint16_t)r.eax != 0x004F) { e = -V86_EIO; goto revoke; }
     memset(P2V(BIOSVM_SCRATCH + 0x800), 0, 256);
@@ -1411,17 +1448,21 @@ int biosvm_video_switch(uint16_t mode, uint8_t info[256])
     r = (struct biosvm_regs){.interrupt = 0x10, .eax = 0x4F03};
     if (deadline_passed(deadline)) { e = -V86_EIO; goto revoke; }
     e = submit(&r, (uint32_t)(deadline - deadline_after_ms(0)), 0);
-    if (e || (uint16_t)r.eax != 0x004F || (r.ebx & 0x7FFF) != (mode | 0x4000)) e = -V86_EIO;
+    if (e || (uint16_t)r.eax != 0x004F || (r.ebx & 0x77FF) != (mode | 0x4000)) e = -V86_EIO;
 revoke:
     video_active = false;
     firmware.io = 0;
     firmware.max_call_ms = 0;
     for (uint32_t p = 0xA0000; p < 0xC0000; p += PAGE_SIZE) pt[p >> 12] = 0;
     e = video_finish(e, recovery);
+    if(!e && crtc)*rate=actual_rate;
 done:
     kmutex_unlock(&request_mutex);
     return e;
 }
+
+int biosvm_video_switch(uint16_t mode,uint8_t info[256])
+{ return biosvm_video_switch_timing(mode,NULL,info,NULL); }
 
 /* G10: caller has stopped acceleration and suspended scanout ownership.
  * Query and set are bounded by the existing firmware VM call budget. */
@@ -1464,6 +1505,42 @@ static unsigned fullscreen_bytes;
 /* fx-selftest: what the last 4F04 query/save/restore reported. bytes keeps
  * the BIOS's requested size even when it exceeds the state area. */
 static struct biosvm_video_state video_state;
+static unsigned power_video_bytes;
+static uint16_t power_video_mode;
+static uint8_t power_video_saved[BIOSVM_VIDEO_STATE_SIZE];
+int biosvm_video_power_state(bool restore)
+{
+    int e=biosvm_video_prepare();if(e)return e;
+    kmutex_lock(&request_mutex);
+    if(fullscreen_video || video_claimed || family_disabled(BIOS_VIDEO)){e=-EBUSY;goto out_power;}
+    if((e=video_owner("power-state")) || (e=claim_video()))goto out_power;
+    video_active=true;firmware.io=video_io;firmware.max_call_ms=2000;
+    uint32_t *pt=P2V(low_pt);
+    for(uint32_t p=0xa0000;p<0xc0000;p+=PAGE_SIZE)pt[p>>12]=p|PTE_P|PTE_U|PTE_W|PTE_PCD|PTE_PWT;
+    struct biosvm_regs r={.interrupt=0x10,.eax=0x4f04,.ecx=15};
+    if(!restore){
+        power_video_bytes=0;e=submit(&r,2000,0);
+        unsigned bytes=(uint16_t)r.ebx*64u;
+        if(!e && ((uint16_t)r.eax!=0x4f || !bytes || bytes>sizeof(power_video_saved)))e=-EOPNOTSUPP;
+        if(!e){r=(struct biosvm_regs){.interrupt=0x10,.eax=0x4f04,.ecx=15,.edx=1,.es=BIOSVM_VIDEO_STATE>>4};
+            e=submit(&r,2000,0);if(!e && (uint16_t)r.eax!=0x4f)e=-V86_EIO;
+            if(!e){memcpy(power_video_saved,P2V(BIOSVM_VIDEO_STATE),bytes);power_video_bytes=bytes;
+                r=(struct biosvm_regs){.interrupt=0x10,.eax=0x4f03};e=submit(&r,2000,0);
+                if(!e && (uint16_t)r.eax!=0x4f)e=-V86_EIO;
+                if(!e)power_video_mode=(uint16_t)r.ebx&0x77ff;else power_video_bytes=0;}}
+    }else if(!power_video_bytes)e=-EOPNOTSUPP;
+    else {memcpy(P2V(BIOSVM_VIDEO_STATE),power_video_saved,power_video_bytes);
+        r=(struct biosvm_regs){.interrupt=0x10,.eax=0x4f04,.ecx=15,.edx=2,.es=BIOSVM_VIDEO_STATE>>4};
+        e=submit(&r,2000,0);if(!e && (uint16_t)r.eax!=0x4f)e=-V86_EIO;
+        if(!e){r=(struct biosvm_regs){.interrupt=0x10,.eax=0x4f03};e=submit(&r,2000,0);
+            if(!e && ((uint16_t)r.eax!=0x4f || ((uint16_t)r.ebx&0x77ff)!=power_video_mode))e=-V86_EIO;}
+        power_video_bytes=0;}
+    for(uint32_t p=0xa0000;p<0xc0000;p+=PAGE_SIZE)pt[p>>12]=0;
+    video_active=false;firmware.io=0;firmware.max_call_ms=0;
+    e=video_finish(e,false);
+out_power:
+    kmutex_unlock(&request_mutex);return e;
+}
 void biosvm_video_state_snapshot(struct biosvm_video_state *out)
 {
     /* Small diagnostic copy; the mutex may never have been initialized. */

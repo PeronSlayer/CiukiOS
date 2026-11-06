@@ -4,6 +4,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ciuki/abi.h>
+#include "../../apps/desktop/protocol.h"
+_Static_assert(DESK_V3_DESKTOP==32u,"Web desktop style ABI");
+_Static_assert(DESK_V3_STYLES==63u,"Web desktop style mask ABI");
 #include "../../sdk/libdisk/include/libdisk.h"
 _Static_assert(sizeof(struct disk_volume)==20,"libdisk disk_volume ABI");
 _Static_assert(__builtin_offsetof(struct disk_volume,unmounted)==3,"libdisk unmounted offset");
@@ -336,6 +339,8 @@ _Static_assert(CTRL_C_EVENT==0u,"fx-w32console CTRL_C_EVENT");
 _Static_assert(CTRL_BREAK_EVENT==1u,"fx-w32console CTRL_BREAK_EVENT");
 _Static_assert(CTRL_CLOSE_EVENT==2u,"fx-w32console CTRL_CLOSE_EVENT");
 #include "../../apps/desktop/protocol.h"
+_Static_assert(DESK_V3_DESKTOP==32u,"Web desktop style ABI");
+_Static_assert(DESK_V3_STYLES==63u,"Web desktop style mask ABI");
 _Static_assert(DESK_FOLDER_PATH == 97, "fx-shell-gaps1 folder identity wire ID");
 _Static_assert(DESK_FOLDER_OPEN == 98, "fx-shell-gaps1 folder open wire ID");
 _Static_assert(DESK_V3_CURSOR_FILE == 102u, "fx-cursors bounded cursor file transport");
@@ -1017,6 +1022,7 @@ static const struct expectation expectations[] = {
     /* G23: literal additive monitor/refresh contract. */
     {"constant.CIUKI_DISPLAY_MONITOR",CIUKI_DISPLAY_MONITOR,4u},
     {"constant.CIUKI_DISPLAY_REFRESH",CIUKI_DISPLAY_REFRESH,5u},
+    {"constant.CIUKI_DISPLAY_SET_REFRESH",CIUKI_DISPLAY_SET_REFRESH,6u},
     {"constant.DISPLAY_GET_MONITOR",DISPLAY_GET_MONITOR,1398013957u},
     {"constant.DISPLAY_GET_REFRESH",DISPLAY_GET_REFRESH,1398013958u},
     {"constant.CIUKI_MONITOR_VERSION",CIUKI_MONITOR_VERSION,1u},
@@ -1050,6 +1056,7 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_monitor_info.timings",__builtin_offsetof(struct ciuki_monitor_info,timings),76u},
     {"offsetof.ciuki_monitor_info.edid",__builtin_offsetof(struct ciuki_monitor_info,edid),188u},
     {"sizeof.ciuki_display_refresh",sizeof(struct ciuki_display_refresh),92u},
+    {"constant.CIUKI_DISPLAY_REFRESH_REQUEST",CIUKI_DISPLAY_REFRESH_REQUEST,7u},
     {"alignof.ciuki_display_refresh",_Alignof(struct ciuki_display_refresh),4u},
     {"offsetof.ciuki_display_refresh.version",__builtin_offsetof(struct ciuki_display_refresh,version),0u},
     {"offsetof.ciuki_display_refresh.size",__builtin_offsetof(struct ciuki_display_refresh,size),4u},
@@ -1176,6 +1183,37 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_media_format.reserved", __builtin_offsetof(struct ciuki_media_format, reserved), 48u},
     {"constant.CIUKI_MEDIA_LABEL_READ_ONLY", CIUKI_MEDIA_LABEL_READ_ONLY, 1u},
     {"constant.CIUKI_MEDIA_LABEL_MAX", CIUKI_MEDIA_LABEL_MAX, 11u},
+    {"constant.MEDIA_GET_PAGER", MEDIA_GET_PAGER, 0x4d23u},
+    {"constant.CIUKI_PAGER_STATUS_VERSION", CIUKI_PAGER_STATUS_VERSION, 1u},
+    {"constant.CIUKI_PAGER_OFF", CIUKI_PAGER_OFF, 0u},
+    {"constant.CIUKI_PAGER_ACTIVE", CIUKI_PAGER_ACTIVE, 1u},
+    {"constant.CIUKI_PAGER_QUIESCED", CIUKI_PAGER_QUIESCED, 2u},
+    {"constant.CIUKI_PAGER_FAILED", CIUKI_PAGER_FAILED, 3u},
+    {"sizeof.ciuki_pager_status", sizeof(struct ciuki_pager_status), 44u},
+    {"alignof.ciuki_pager_status", _Alignof(struct ciuki_pager_status), 4u},
+    {"offsetof.ciuki_pager_status.version", __builtin_offsetof(struct ciuki_pager_status, version), 0u},
+    {"offsetof.ciuki_pager_status.size", __builtin_offsetof(struct ciuki_pager_status, size), 4u},
+    {"offsetof.ciuki_pager_status.state", __builtin_offsetof(struct ciuki_pager_status, state), 8u},
+    {"offsetof.ciuki_pager_status.drive", __builtin_offsetof(struct ciuki_pager_status, drive), 12u},
+    {"offsetof.ciuki_pager_status.capacity_pages", __builtin_offsetof(struct ciuki_pager_status, capacity_pages), 16u},
+    {"offsetof.ciuki_pager_status.used_pages", __builtin_offsetof(struct ciuki_pager_status, used_pages), 20u},
+    {"offsetof.ciuki_pager_status.free_pages", __builtin_offsetof(struct ciuki_pager_status, free_pages), 24u},
+    {"offsetof.ciuki_pager_status.reserved_pages", __builtin_offsetof(struct ciuki_pager_status, reserved_pages), 28u},
+    {"offsetof.ciuki_pager_status.min_kib", __builtin_offsetof(struct ciuki_pager_status, min_kib), 32u},
+    {"offsetof.ciuki_pager_status.max_kib", __builtin_offsetof(struct ciuki_pager_status, max_kib), 36u},
+    {"offsetof.ciuki_pager_status.error", __builtin_offsetof(struct ciuki_pager_status, error), 40u},
+    {"constant.CIUKI_FILE_INFO_REMOVE_MATCH", CIUKI_FILE_INFO_REMOVE_MATCH, 3u},
+    {"sizeof.ciuki_file_remove", sizeof(struct ciuki_file_remove), 48u},
+    {"alignof.ciuki_file_remove", _Alignof(struct ciuki_file_remove), 4u},
+    {"offsetof.ciuki_file_remove.version", __builtin_offsetof(struct ciuki_file_remove, version), 0u},
+    {"offsetof.ciuki_file_remove.size", __builtin_offsetof(struct ciuki_file_remove, size), 4u},
+    {"offsetof.ciuki_file_remove.operation", __builtin_offsetof(struct ciuki_file_remove, operation), 8u},
+    {"offsetof.ciuki_file_remove.attributes", __builtin_offsetof(struct ciuki_file_remove, attributes), 12u},
+    {"offsetof.ciuki_file_remove.device", __builtin_offsetof(struct ciuki_file_remove, device), 16u},
+    {"offsetof.ciuki_file_remove.mode", __builtin_offsetof(struct ciuki_file_remove, mode), 20u},
+    {"offsetof.ciuki_file_remove.inode", __builtin_offsetof(struct ciuki_file_remove, inode), 24u},
+    {"offsetof.ciuki_file_remove.file_size", __builtin_offsetof(struct ciuki_file_remove, file_size), 32u},
+    {"offsetof.ciuki_file_remove.modified", __builtin_offsetof(struct ciuki_file_remove, modified), 40u},
     {"constant.CIUKI_FILE_INFO_VERSION", CIUKI_FILE_INFO_VERSION, 1u},
     {"constant.CIUKI_FILE_INFO_GET", CIUKI_FILE_INFO_GET, 0u},
     {"constant.CIUKI_FILE_INFO_SET", CIUKI_FILE_INFO_SET, 1u},
@@ -1653,6 +1691,8 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_power_status.zones", __builtin_offsetof(struct ciuki_power_status, zones), 212u},
     /* G11 power policy (call 73 actions 5-7). */
     {"constant.CIUKI_POWER_STANDBY", CIUKI_POWER_STANDBY, 5u},
+    {"constant.CIUKI_POWER_HIBERNATE", CIUKI_POWER_HIBERNATE, 11u},
+    {"constant.CIUKI_POWER_CAN_HIBERNATE", CIUKI_POWER_CAN_HIBERNATE, 32u},
     {"constant.CIUKI_POWER_POLICY", CIUKI_POWER_POLICY, 6u},
     {"constant.CIUKI_POWER_EVENTS", CIUKI_POWER_EVENTS, 7u},
     {"constant.CIUKI_POWER_CANCEL_STANDBY", CIUKI_POWER_CANCEL_STANDBY, 8u},

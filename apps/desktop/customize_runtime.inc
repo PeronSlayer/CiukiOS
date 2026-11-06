@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT — G20 file operations on a bounded worker. */
 #include "customize_io.h"
+#include "disk_tools_io.h"
 struct custom_worker {
     pthread_mutex_t lock; pthread_cond_t changed; pthread_t thread;
     int started,stop,pending,busy,ready,error,operation,seeded;
@@ -20,7 +21,16 @@ static int custom_seed(struct custom_worker *w)
 {
     /* Once only: deleted default shortcuts must stay deleted after a restart. */
     char marker[CFG_PATH_MAX]; sh_join(marker,sizeof(marker),SH_START_FOLDER,".g20-seeded");
-    struct stat st; if (!stat(marker,&st)) return 0;
+    struct stat st; int previously_seeded=!stat(marker,&st);
+    /* Add the disk-tool links once to existing profiles as well. Keep a
+     * separate marker so deleting a link continues to be respected. */
+    int installed=0;
+    for (unsigned k=0;k<w->seed_count;k++) if (!strcmp(w->seed_programs[k].name,"files")) installed=1;
+    if (installed) {
+        int r=sh_disk_tools_seed(w->user_programs[0] ? w->user_programs : SH_PROGRAMS_FOLDER);
+        if (r) return r;
+    }
+    if (previously_seeded) return 0;
     int error=sh_mkdirs(SH_PROGRAMS_FOLDER);
     for (unsigned k=0;k<w->seed_count && !error;k++) {
         const char *category=desk_program_category(w->seed_programs[k].name);

@@ -16,7 +16,9 @@ struct scandisk_app {
     struct ciuki_scandisk last;
     char report[DU_DIALOG_TEXT];
     struct du_menu_item file_items[1], help_items[1]; struct du_menu menus[2];
-    int checking, test;
+    int checking, test, stopping, close_pending;
+    unsigned completed, selected_count;
+    struct scandisk_worker *worker;
     void (*quit)(void *); void *host;      /* closes the window (main) */
 };
 /* drive: the drive to select first (0 = A:), or -1 for C:. */
@@ -24,4 +26,7 @@ void scandisk_attach(struct scandisk_app *, struct du_ui *, int drive);
 void scandisk_event(struct du_ui *, const struct du_event *, void *);
 /* Drive letter index of an absolute path ("/" C:, "/mnt/d/..." D:), or -1. */
 int scandisk_drive_of(const char *path);
+/* Safe stop/close boundary is a completed drive, not an interrupted repair. */
+int scandisk_close_request(struct scandisk_app *);
+void scandisk_destroy(struct scandisk_app *);
 #endif

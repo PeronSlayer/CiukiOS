@@ -57,7 +57,21 @@ struct cfg_desktop_theme {
     struct appearance appearance;
     struct sound_scheme sounds;
 };
+#include <string.h>
+#define CFG_WEB_ITEMS 4
+#define CFG_WEB_URL 192
+struct cfg_web_item { char url[CFG_WEB_URL]; int x, y, width, height; };
+static inline int cfg_web_url_valid(const char *url)
+{
+    if (!*url) return 1;
+    if (strncmp(url,"http://",7) && strncmp(url,"https://",8) && strncmp(url,"file:///",8)) return 0;
+    for (const unsigned char *p=(const unsigned char *)url;*p;p++) if (*p<=32 || *p==127) return 0;
+    return 1;
+}
 struct ciuki_settings {
+    int web_enabled;
+    unsigned web_revision;
+    struct cfg_web_item web[CFG_WEB_ITEMS];
     struct regional regional;
     char desktop_theme_name[AP_NAME_MAX];
     int document_icon, recycle_icon;
@@ -82,6 +96,7 @@ struct ciuki_settings {
     int icon_font;                  /* DESK_FONT_* caption font */
     int mouse_speed;                /* 1..10, 5 = one screen pixel per mouse count */
     int double_click_ms;            /* 1..5000; Control Panel slider 200..900 */
+    uint32_t display_refresh;      /* millihertz; 0 firmware default */
     uint16_t display_mode;         /* confirmed VBE mode id; 0 keeps loader default */
     int saver_enabled, saver_seconds, saver_kind, monitor_seconds; /* G10: 0..INT32_MAX seconds; kinds 0..2 */
     int keyboard;                   /* CFG_KEYS_* */

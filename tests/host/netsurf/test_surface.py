@@ -49,6 +49,14 @@ class SurfaceTests(unittest.TestCase):
         overlay=out / "surface-include";overlay.mkdir(exist_ok=True)
         if not (overlay / "ciuki_port").exists():
             (overlay / "ciuki_port").symlink_to(ROOT / "sdk/netsurf/port",target_is_directory=True)
+        # Public records must match the current source, not the cached browser's
+        # generated SDK headers. Leave unrelated generated headers in the cache.
+        (overlay / "ciuki").mkdir(exist_ok=True)
+        for name, target in (("abi.h", ROOT / "src/kernel/include/ciuki/abi.h"),
+                             ("desktop.h", ROOT / "apps/desktop/protocol.h")):
+            link=overlay / "ciuki" / name
+            if link.is_symlink() or link.exists(): link.unlink()
+            link.symlink_to(target)
         common=["clang","-std=c17","-D_POSIX_C_SOURCE=200809L","-O1","-g","-Wall","-Wextra","-Werror",
                 "-include",str(ROOT / "tests/host/desktop/replay_base.h"),"-fsanitize=address,undefined","-fno-sanitize-recover=undefined",
                 "-I"+str(overlay),"-I"+str(ROOT),"-I"+str(host / "native-headers"),"-I"+str(host / "prefix/include"),
@@ -69,7 +77,10 @@ class SurfaceTests(unittest.TestCase):
         shutil.copyfile(host / "prefix/lib/libnsfb.a",archive)
         subprocess.run(["llvm-ar","d",str(archive),"src_surface_ciuki_port_surface.o"],check=True)
         subprocess.run([*common,"-c",str(ROOT / "sdk/netsurf/port/surface.c"),"-o",str(out / "nsfb-port.o")],check=True)
+        current=["apps/libdeskui/v3.c","apps/libdeskui/clipboard.c","apps/libdeskui/clipstore.c",
+                 "apps/libdeskui/keymap.c","apps/libdeskui/widgets.c","apps/desktop/protocol.c"]
         subprocess.run([*common,str(ROOT / "tests/host/netsurf/nsfb_test.c"),str(out / "nsfb-glue.o"),str(out / "nsfb-port.o"),
+             *(str(ROOT / unit) for unit in current),
              "-L"+str(host / "prefix/lib"),"-Wl,--whole-archive",str(archive),"-Wl,--no-whole-archive","-ldeskui","-lm","-o",str(out / "nsfb")],check=True)
         subprocess.run([str(out / "nsfb")],check=True,env=dict(os.environ,ASAN_OPTIONS="detect_leaks=1",UBSAN_OPTIONS="halt_on_error=1"),timeout=30)
 

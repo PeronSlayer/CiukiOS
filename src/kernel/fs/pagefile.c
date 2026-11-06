@@ -11,8 +11,20 @@
 #include "pagefile.h"
 #include "fat.h"
 #include "cache.h"
+#include <ciuki/system_settings.h>
 
 #define MAP_TEMP 16u
+/* Metadata extents stay bounded; their final data extent may be partial. */
+static uint32_t pagefile_limit(void)
+{
+    const struct system_perf *p = system_performance ? system_performance() : 0;
+    return p && p->vm == 1 ? (p->max_kib / 4) * PAGER_PAGE : PAGER_MAX_EXTENTS * PAGER_EXTENT_BYTES;
+}
+static uint32_t pagefile_target(unsigned extents)
+{
+    uint32_t bytes = extents * PAGER_EXTENT_BYTES, maximum = pagefile_limit();
+    return bytes < maximum ? bytes : maximum;
+}
 
 int pagefile_init(struct pagefile *pf, struct vfs *vfs, unsigned drive, const char *path, struct blkdev *target)
 {
@@ -67,17 +79,18 @@ static int pf_open(void *ctx, uint32_t *existing)
     if (!e && (!pf->cluster_bytes || pf->cluster_bytes > PAGER_EXTENT_BYTES ||
                PAGER_EXTENT_BYTES % pf->cluster_bytes)) e = -FS_EINVAL;
     if (!e) e = file_size(pf, &size);
-    /* A partial tail (cut growth or foreign size) is released in place;
-     * owned excess past the length is reused by the next extension. */
-    if (!e && size % PAGER_EXTENT_BYTES) {
-        uint32_t whole = size - size % PAGER_EXTENT_BYTES;
+    /* A short extent is valid at the configured page-aligned maximum. Other
+     * incomplete tails may come from interrupted growth: trim them back to a
+     * complete extent. Never map or commit the last cluster's allocation slack. */
+    uint32_t whole = size >= pagefile_limit() ? pagefile_limit() : size - size % PAGER_EXTENT_BYTES;
+    if (!e && whole != size) {
         e = vfs_pagefile_trim(&pf->table, pf->handle, whole);
         if (!e) size = whole;
     }
     if (!e) e = blk_request_reserve(&pf->in, PAGER_IN_REQUESTS);
     if (!e) e = blk_request_reserve(&pf->out, PAGER_OUT_REQUESTS);
     if (e) { release(pf, true); return e; }
-    *existing = size / PAGER_EXTENT_BYTES;
+    *existing = (size + PAGER_EXTENT_BYTES - 1) / PAGER_EXTENT_BYTES;
 #ifndef FS_HOST
     klog("[pager] open created=%u bytes=%u existing=%u cluster_bytes=%u", pf->created, size, *existing, pf->cluster_bytes);
 #endif
@@ -103,7 +116,9 @@ static int pf_grow(void *ctx, uint32_t extent, struct pager_map *map)
 {
     struct pagefile *pf = ctx;
     if (!pf->open || extent >= PAGER_MAX_EXTENTS) return -FS_EINVAL;
-    uint32_t target = (extent + 1) * PAGER_EXTENT_BYTES, size;
+    uint32_t target = pagefile_target(extent + 1), size;
+    uint32_t first_byte = extent * PAGER_EXTENT_BYTES;
+    if (target <= first_byte) return -FS_ENOSPC;
     int e = file_size(pf, &size);
     /* Allocate and flush before any slot is published: each step is one
      * durable publication group under one volume reservation. */
@@ -115,7 +130,9 @@ static int pf_grow(void *ctx, uint32_t extent, struct pager_map *map)
     }
     if (e) return e;
     memset(map, 0, sizeof(*map));
-    uint32_t per = PAGER_EXTENT_BYTES / pf->cluster_bytes, index = extent * per, done = 0;
+    uint32_t bytes = target - first_byte;
+    uint32_t per = (bytes + pf->cluster_bytes - 1) / pf->cluster_bytes;
+    uint32_t index = first_byte / pf->cluster_bytes, done = 0;
     while (!e && done < per) {
         struct vfs_pagefile_run runs[MAP_TEMP];
         unsigned used = 0; uint32_t mapped = 0;
@@ -129,13 +146,20 @@ static int pf_grow(void *ctx, uint32_t extent, struct pager_map *map)
         done += mapped;
         fs_service();
     }
+    /* vfs maps whole clusters; no slot may reach the allocation slack. */
+    uint32_t slots = bytes / PAGER_PAGE;
+    for (uint32_t r = 0; r < map->runs; r++) {
+        struct pager_run *run = &map->run[r];
+        if (run->first >= slots) { map->runs = r; break; }
+        if (run->count > slots - run->first) run->count = slots - run->first;
+    }
     return e;
 }
 static int pf_shrink(void *ctx, uint32_t extents)
 {
     struct pagefile *pf = ctx;
     if (!pf->open) return -FS_EBADF;
-    uint32_t target = extents * PAGER_EXTENT_BYTES, size;
+    uint32_t target = pagefile_target(extents), size;
     int e = file_size(pf, &size);
     /* Each step publishes a shorter length, then releases that tail: one
      * bounded volume reservation; a cut leaves a sub-extent tail, released
@@ -157,6 +181,8 @@ static int pf_space(void *ctx, uint64_t *free, uint64_t *capacity)
     if (!e) *capacity = (uint64_t)pf->volume->clusters * cb;
     return e;
 }
+static uint32_t pf_allocation_unit(void *ctx)
+{ return ((struct pagefile *)ctx)->cluster_bytes; }
 static struct blkdev *physical(struct pagefile *pf, uint64_t *lba)
 {
     struct blkdev *d = pf->target;
@@ -246,7 +272,7 @@ int pagefile_reattach(void *ctx)
     return e;
 }
 const struct pager_backend pagefile_backend = {
-    .open = pf_open, .grow = pf_grow, .shrink = pf_shrink, .space = pf_space,
+    .open = pf_open, .grow = pf_grow, .shrink = pf_shrink, .space = pf_space, .allocation_unit = pf_allocation_unit,
     .submit = pf_submit, .wait = pf_wait, .cancel = pf_cancel, .idle = pf_idle,
     .writable = pf_writable, .close = pagefile_close, .detach = pagefile_detach,
     .reattach = pagefile_reattach,

@@ -4,6 +4,8 @@
 #include <ciuki/abi.h>
 /* Read-only preflight of native unlink, 0 or -1/errno; does not reserve it. */
 int ciuki_file_check_remove(const char *path);
+/* Snapshot-conditional removal; unlike POSIX unlink it refuses open files. */
+int ciuki_file_remove_if(const char *path, const struct ciuki_file_remove *snapshot);
 /* G6: FAT attributes, created/accessed/modified times, size on disk and the
  * MS-DOS (8.3) name of a path; call 98, record in ciuki/abi.h. Both return
  * 0, or -1 with errno (EROFS on read-only media, EOPNOTSUPP for devices).

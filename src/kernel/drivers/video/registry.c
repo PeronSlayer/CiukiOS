@@ -101,7 +101,7 @@ bool display_attempt_file(const char *leaf)
 /* ---- end sec-sysvc2 ---- */
 bool display_accel_disabled(const char **reason)
 {
-    if (system_performance && !system_performance()->graphics) { if (reason) *reason = "performance_setting"; return true; }
+    if (system_performance && (!system_performance()->graphics || system_performance()->graphics == 3)) { if (reason) *reason = "performance_setting"; return true; }
     if (!system_admit(CIUKI_DEVICE_ACCELERATOR_ID, NULL)) { if (reason) *reason = "hardware_profile"; return true; }
     if (g_boot.flags & CBI_F_SAFE_MODE) { if (reason) *reason = "safe_mode"; return true; }
     /* G14: selective startup, Step-by-step or the ASD agent (bootstat.h

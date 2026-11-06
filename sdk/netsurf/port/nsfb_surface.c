@@ -140,7 +140,7 @@ static void pump(void)
         if(!ciuki_browser_hold(s,&p))break;
 }
 static int defaults(nsfb_t *fb)
-{ fb->width=800;fb->height=542;fb->format=NSFB_FMT_XRGB8888;select_plotters(fb);return 0; }
+{ fb->width=ciuki_browser_web() ? (int)ciuki_web_component.width : 800;fb->height=ciuki_browser_web() ? (int)ciuki_web_component.height : 542;fb->format=NSFB_FMT_XRGB8888;select_plotters(fb);return 0; }
 static void bind(nsfb_t *fb,struct ciuki_browser_surface *s)
 {
     fb->width=s->current.info.width;
@@ -152,6 +152,7 @@ static void bind(nsfb_t *fb,struct ciuki_browser_surface *s)
 static int initialise(nsfb_t *fb)
 {
     if(ciuki_browser_active)return -1;
+    if(ciuki_browser_web()) { fb->width=(int)ciuki_web_component.width;fb->height=(int)ciuki_web_component.height; }
     /* f6-19: a launch without --channel-fd (Programs menu, desktop icon, Run,
      * ShellExecute before the program record granted it) still owns the
      * desktop channel the launcher mapped at fd 3; a non-channel fd fails HELLO. */

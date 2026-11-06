@@ -163,6 +163,16 @@ does not create a foreign DOS/Windows boot sector.
 
 ## References and required behaviour
 
+The fx-bc Round 3 implementation extends the native boot-loader qualifier to
+partition starts at LBA49 or later, within FAT16's 2 GiB source ceiling. An
+`LP` MBR stores the canonical 48-sector, entry-offset-16 loader's LBA at
+offset 432; zero in an older MBR retains LBA1. Protected `/System/Boot`
+templates permit foreign-loader replacement only after ownership proof,
+CRC/capability validation and finding 48 zero pre-partition sectors. Stage,
+flush and verify the loader before publishing MBR code; preserve disk ID and
+the complete partition table. An interrupted matching staged loader is
+reusable. No existing nonzero boot-stage sector is overwritten.
+
 Microsoft's [FAT specification 1.03](https://www.pcjs.org/documents/papers/microsoft/MS_FAT_OVERVIEW_103-2000-12-06.pdf),
 sections “FAT Type Determination”, “FAT Data Structure”, “FAT Directory
 Structure”, “FAT Volume Initialization”, and “FAT32 FSInfo Sector”, defines
@@ -183,6 +193,24 @@ There is no FAT32-to-FAT16 converter. Older DOS/Windows boot environments
 and dual-boot installations may lose access after conversion.
 
 ## Defragmentation publication
+
+Round 3 directory relocation clones a complete subtree, translates its
+directory links and dot entries, flushes it, and publishes the selected
+parent entry before reclaiming old directory chains. The FAT root remains
+pinned. For a regular file without useful larger free runs, one-cluster
+low-hole compaction uses a checksummed hidden `CIUKIDF.LOG` FAT-sector redo.
+Mount validates it and exposes a read-only FAT overlay without writing;
+only after the ordinary ownership proof does write enable replay it and
+clear the durable redo header. Reclamation then follows the existing rules.
+The maintenance reservation refuses open descriptions, retained chains,
+working directories and the active pagefile before moving any chain.
+
+Native descriptors and DOS descriptions also collect the first 16 distinct
+clusters actually read during their first 30 seconds. A write invalidates
+the hint. Final close queues it through the existing identity-checked,
+bounded startup-log worker; the ELF and PE loader profiles remain. Hints are
+advisory and stale identities are discarded. Guest launch-time speed is a
+measurement for the lead, separate from verified placement/read ordering.
 
 Move an entire regular file to a free contiguous run. Do not modify its old
 chain in place. Copy data and flush before allocating the replacement chain
@@ -264,18 +292,24 @@ Settings, Show Details/legend, Start/Pause/Resume/Stop, competing-write
 restart, busy errors, conversion warnings/cancel/completion and removable/
 system refusals. Fx-15 row 37 appends those states to the existing model.
 
-The defragmenter requires a free run large enough for the entire file;
-it does not compact free space or relocate directories. An unscanned/fast-mounted volume always gets an ownership proof before
+fx-bc adds packing of contiguous files into lower free runs and COW moves
+into up to 64 free runs when no single run holds the file, provided the new
+plan strictly reduces its run count. The whole-file COW plan needs temporary
+space for that file; Round 3 additionally supplies single-cluster compaction
+and subtree directory relocation as specified above. An unscanned/fast-mounted volume always gets an ownership proof before
 source-chain reclamation, even when the optional early check is off. The error check
 uses the existing checker and refuses corruption rather than inventing a
-successful repair. Settings apply to the current invocation. The Start/System Tools launcher
-remains open. G29D adds bounded persistent startup image profiles and their
+successful repair. Settings can apply to the current invocation or persist per user. The
+Start/System Tools launcher and unattended Maintenance Wizard adapter are
+implemented; see [pwst validation](../validation/fx-bc-pwst.md). G29D adds bounded persistent startup image profiles and their
 placement, plus deferred boot conversion under the recognised native MBR
 and recovery-aware loader. The existing FAT32 system image needs no
 conversion; FAT32 input is refused as already converted. It requires a free contiguous
 journal extent plus destination space for the root and displaced clusters.
 Failure leaves the volume detached; reboot resumes a committed locator.
-Neither ST-10 nor ST-12 is fully complete.
+Round 3's geometry, foreign-loader and compatibility-catalogue tests extend
+ST-12; ST-10's directory, compaction and native/DOS data profiling are also
+host-qualified. Guest and physical qualification remain with the lead.
 
 
 ## G29D bounds and qualification
