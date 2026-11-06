@@ -583,6 +583,8 @@ BOOL u32_destroy(struct u32_window *w, UINT mode) {
       w32_fill(&u32_timers[i], 0, sizeof(u32_timers[i]));
   if (callbacks) u32_invoke(h, WM_NCDESTROY, 0, 0);
   u32_destroy_dependents(w, mode, 2);
+  u32_rich_cleanup(h, !callbacks);
+  u32_property_sheet_cleanup(h, !callbacks);
   u32_classic_destroy(h); /* USER-owned control/dialog/menu/caret records, also at thread exit */
   u32_window_region_free(w);
   w32_user_display_release((uintptr_t)h);

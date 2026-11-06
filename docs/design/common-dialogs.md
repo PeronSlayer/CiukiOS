@@ -1,5 +1,72 @@
 # Common dialogs and controls (G16)
 
+## fx-bc w32a native control path
+
+USER now has an explicit `CiukiRichEditRegister` entry point for native
+USER clients. It supplies RICHEDIT, RichEdit20A and RichEdit20W classes over
+the existing WordPad model and RTF codec, compiled in USER's private
+namespace against its existing allocation quota. It preserves classes
+already registered by a loaded Wine DLL. Ordinary Win32 applications
+continue to receive the full pinned Wine RICHED20/RICHED32 providers.
+
+The native path supplies RTF/ANSI/UTF-16 streaming, document/selection ranges,
+character and paragraph formatting, rich clipboard transfer, undo/redo,
+line/position queries, keyboard/mouse editing, scrolling, notifications,
+links, protected-range vetoes and the printing format-range path. Geometry
+uses the production GDI font extents; paragraph alignment, indents and tab
+stops participate in both rendering and queries. Stream input callbacks may
+split any RTF token or UTF-16 unit. Stream output follows the Windows byte
+credit and short-acknowledgement behavior pinned by upstream editor tests.
+The document codec's existing font/color/picture repertoire is retained;
+it is not substituted for Wine's OLE and text-services implementation.
+
+The native PropertySheetA/W manager creates real USER page dialogs, with
+modal/modeless ownership, ordinary tabs or PSH_WIZARD navigation, both
+Wizard97 flag values, header/subtitle text, header/watermark bitmaps,
+dynamic pages, dirty/apply/reset, Help, page callbacks and reference-parent
+ownership. Notifications use the page's DWL_MSGRESULT for vetoes and
+navigation redirects. A modeless sheet remains owned by its caller after
+Finish/Cancel, with a NULL current page and a queryable result.
+
+Normal teardown releases page callbacks in reverse order. Abandoned-thread
+teardown frees USER-owned state without invoking application callbacks or
+touching caller-owned reference-counter pointers, which can be on reclaimed
+stacks. Rich Edit similarly releases its document and history on teardown
+even when no WM_NCDESTROY procedure can run. FreeLibrary also releases
+unattached property-page records. Process-termination DllMain still leaves
+address-space reclamation to the kernel, as before.
+
+Public records/constants/signatures are checked by the ABI oracle against
+independent i686 Wine header values (Win98 property pages use V2). The host
+fixture renders both native frameworks through production USER/GDI at
+640x480 and 800x600. Research, final results and the separate Wine/original
+application execution blockers are recorded in
+[fx-bc w32a validation](../validation/fx-bc-w32a.md).
+
+## fx-bc w32a continuation
+
+The native printer bridge now supplies the Win98 interfaces Wine COMDLG32
+uses: PRINTER_INFO_2 includes aligned DEVMODE A/W buffers;
+GetPrinterDriverA/W levels 1/2/3; DocumentPropertiesA/W size queries,
+validated merges, a production USER Properties dialog, cancellation and
+DM_UPDATE; DeviceCapabilitiesA/W paper/bin/resolution/copy queries. Native
+limits remain 96 dpi, 99 copies, Letter/Legal/A4/custom paper and monochrome
+simplex output. Unsupported device capabilities are reported accordingly.
+
+The shared driver Properties dialog is host exercised through production
+USER/GDI, with visually reviewed frames at 640x480 and 800x600. Tests cover
+validation, selected paper/orientation/copies, cancellation without output
+changes and owner re-enabling. No GDI lock spans its modal message loop.
+
+The upper cache reproduces all 22 qualified PE hashes. Upstream test PEs
+now compile locally, and the strict w32a host gate selects 24 Win98 common
+control units (including property sheets), the four COMDLG32 units and
+three rich-edit units. Each completed unit must execute assertions and
+report zero unexpected failures. The sandbox kills i386 H1 startup with
+SIGSYS, so these runtime gates remain unavailable here. Native dialog frames
+and a compiled PE do not qualify original applications. Full evidence and
+remaining requirements: [fx-bc w32a validation](../validation/fx-bc-w32a.md).
+
 Written 2026-10-23 23:50 CEST for directive G16
 (`docs/directives/g13-g16-os-gaps-batch-3.md`). Rows of
 `os-feature-inventory.md` it works on: CD-1, CD-2, CD-4, CD-5, CD-6, CD-7,
@@ -719,3 +786,32 @@ checks the retained prefix, focus, selected label and deadline after each rebuil
 The Resource Kit is available for this follow-up in the main checkout's read-only `build/rskt/`; Appendix H
 (`wrkapph_3.htm`) was consulted for High Contrast configuration. The API pages above supply the detailed
 cursor and incremental-search semantics; no NTVDM behavior is used as a Windows 98 model.
+
+## fx-bc w32a: installer UI contract fixtures
+
+`tests/host/win32/dialogs/installer_ui.inc` composes native property pages,
+read-only Rich Edit license text, acceptance gating, destination validation,
+Back/Finish/Cancel and repeated teardown through production USER/GDI. ASCII
+RTF is recognized before Unicode interpretation for `WM_SETTEXT` and the
+existing `EM_SETTEXTEX` extension; plain replacement text remains literal.
+Programmatic setters and `SF_TEXT` input do not inherit the typing limit.
+Pages post wizard-button updates during `PSN_SETACTIVE`, and an explicit
+zero button mask set during initialization remains meaningful.
+
+`tests/win32/fixtures/ui_contract.c` is a separate i686 application using
+the pinned full Wine providers. Its common-control operations include tree
+state/selection notifications, list-view callbacks and owner data, tabs,
+progress, trackbar, up-down/buddy text, tooltips, status, toolbar, header,
+rebar, date/calendar, IP, pager, animate failure, ComboBoxEx, hotkey and
+image-list ownership. It also exercises A/W default printing, modal
+Print/Page Setup/Font/Color hooks, cancellation/error distinction, modeless
+Find/Replace notifications and a Rich Edit license wizard.
+
+`tests/host/win32/wine/test_installer_ui.py` extracts only headers/notices
+from the SHA-256-pinned Wine archive, asserts Windows 98 record versions,
+compiles without a CRT and verifies every import against production DLLs.
+Its H1 execution gate remains distinct from native fixture evidence. The
+existing eighteen file-dialog cases and thirty-one upstream UI units remain
+required. These authored fixtures need no commercial installer media;
+actual InstallShield/Wise/NSIS/IExpress qualification remains a separate
+lead check. Sources, decisions and results: `docs/validation/fx-bc-w32a.md`.

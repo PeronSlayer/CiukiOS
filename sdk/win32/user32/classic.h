@@ -56,6 +56,11 @@ struct u32_graphics {
                             const void *, UINT);
   int(W32API *clip_box)(DWORD, RECT *); /* fx-hlrun: ScrollDC */
   DWORD(W32API *display_dc)(void); /* fx-hlrun: the screen DC */
+  BOOL(W32API *extent_w)(DWORD,const WCHAR *,int,U32SIZE *);
+  int(W32API *device_caps)(DWORD,int);
+  int(W32API *save_dc)(DWORD);
+  BOOL(W32API *restore_dc)(DWORD,int);
+  int(W32API *intersect_clip_rect)(DWORD,int,int,int,int);
 };
 const struct u32_graphics *u32_graphics(void);
 int u32_stricmp(const char *, const char *);

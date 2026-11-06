@@ -459,11 +459,41 @@ static DWORD record_size(DWORD level) {
          : level == 5 ? sizeof(PRINTER_INFO_5A)
                       : 0;
 }
+static DWORD printer_mode_size(int wide) { return wide ? 220u : 156u; }
+static void printer_mode(void *out, const struct cp_printer *p, int wide) {
+  uint8_t *m = out;
+  unsigned base = wide ? 68 : 36;
+  w32_fill(m, 0, printer_mode_size(wide));
+  for (unsigned i = 0; i < 31 && p->name[i]; i++) {
+    if (wide) w32_put16(m + 2*i, gdi_cp1252_unicode((uint8_t)p->name[i]));
+    else m[i] = p->name[i];
+  }
+  w32_put16(m + base - 4, 0x401);
+  w32_put16(m + base - 2, 0x100);
+  w32_put16(m + base, printer_mode_size(wide));
+  w32_put32(m + base + 4, 0xef1f);
+  w32_put16(m + base + 8, p->page.landscape ? 2 : 1);
+  unsigned paper = p->page.width == 612 && p->page.height == 792 ? 1 :
+                   p->page.width == 612 && p->page.height == 1008 ? 5 :
+                   p->page.width == 595 && p->page.height == 842 ? 9 : 256;
+  w32_put16(m + base + 10, paper);
+  w32_put16(m + base + 12, (p->page.height * 254u + 36) / 72);
+  w32_put16(m + base + 14, (p->page.width * 254u + 36) / 72);
+  w32_put16(m + base + 16, 100);
+  w32_put16(m + base + 18, p->page.copies ? p->page.copies : 1);
+  w32_put16(m + base + 20, 7); /* DMBIN_AUTO */
+  w32_put16(m + base + 22, 96); /* scalar printer DC resolution */
+  w32_put16(m + base + 24, 1); /* monochrome device */
+  w32_put16(m + base + 26, 1); /* simplex */
+  w32_put16(m + base + 28, 96);
+  w32_put16(m + base + 30, 2); /* rasterize TrueType */
+}
 static DWORD printer_bytes(const struct cp_printer *p, DWORD level, int wide) {
   return record_size(level) +
          (level == 2 ? (str_bytes("", wide) * 5 + str_bytes(p->port, wide) +
                         str_bytes("CiukiOS native", wide) +
-                        str_bytes("winprint", wide) + str_bytes("RAW", wide))
+                        str_bytes("winprint", wide) + str_bytes("RAW", wide) +
+                        printer_mode_size(wide) + 3u)
                      : 0) +
          str_bytes(p->name, wide) + str_bytes(level == 5 ? p->port : "", wide) +
          (level == 1 ? str_bytes("CiukiOS native printer", wide) : 0);
@@ -499,6 +529,10 @@ static void pack_printer(void *out, uint8_t **next, const struct cp_printer *p,
     r->pPrintProcessor = pack_string(next, "winprint", wide);
     r->pDatatype = pack_string(next, "RAW", wide);
     r->pParameters = pack_string(next, "", wide);
+    *next = (uint8_t *)(((uintptr_t)*next + 3u) & ~(uintptr_t)3u);
+    r->pDevMode = *next;
+    printer_mode(*next, p, wide);
+    *next += printer_mode_size(wide);
     r->Attributes = attrs;
     r->Priority = r->DefaultPriority = 1;
     r->Status = p->paused ? 1 : 0;
@@ -805,6 +839,8 @@ BOOL W32API SetPrinterA(void *handle, DWORD level, void *data, DWORD command) {
 BOOL W32API SetPrinterW(void *h, DWORD l, void *d, DWORD c) {
   return SetPrinterA(h, l, d, c);
 }
+static int device_mode(struct cp_page *,const void *,int);
+#include "printer_driver.inc"
 static int device_mode(struct cp_page *page, const void *input, int wide) {
   if (!input)
     return 1;
@@ -834,6 +870,9 @@ static int device_mode(struct cp_page *page, const void *input, int wide) {
       page->width = 595;
       page->height = 842;
       break;
+    case 256: /* DMPAPER_USER requires both explicit dimensions. */
+      if ((fields&12u)!=12u) return fail(87);
+      break;
     default:
       return fail(50);
     }
@@ -853,11 +892,7 @@ static int device_mode(struct cp_page *page, const void *input, int wide) {
 }
 HDC gdi_printer_create(const char *driver, const char *device,
                        const char *output, const void *mode, int wide) {
-  if (driver && w32_stricmp(driver, "WINSPOOL") &&
-      w32_stricmp(driver, "CiukiOS")) {
-    fail(50);
-    return 0;
-  }
+  (void)driver; /* The installed printer selects its native driver. */
   void *handle = 0;
   if (!OpenPrinterA((char *)device, &handle, 0))
     return 0;
@@ -871,7 +906,7 @@ HDC gdi_printer_create(const char *driver, const char *device,
     ClosePrinter(handle);
     return 0;
   }
-  if (!copy_name(p->output, sizeof(p->output), output)) {
+  if (!copy_name(p->output, sizeof(p->output), output && !w32_stricmp(output,"FILE:") ? "FILE:" : "")) {
     gdi_free(p, sizeof(*p));
     ClosePrinter(handle);
     return 0;
@@ -1001,7 +1036,7 @@ static int print_number(struct printer_dc *p, unsigned n) {
   } while (n);
   return print_write(p, digits + i, sizeof(digits) - i);
 }
-int W32API StartDocA(HDC dc, const void *info) {
+static int start_doc(HDC dc, const void *info) {
   GDI_GUARD;
   struct dc *d = gdi_dc(dc);
   const DOCINFOA *doc = info;
@@ -1034,6 +1069,28 @@ int W32API StartDocA(HDC dc, const void *info) {
     return -1;
   }
   return (int)id;
+}
+#include "printer_file.inc"
+int W32API StartDocA(HDC dc, const void *info) {
+  DOCINFOA copy;
+  BOOL prompt=0;
+  {
+    GDI_GUARD;
+    struct dc *d=gdi_dc(dc); const DOCINFOA *doc=info;
+    if (!d || !d->printer) { fail(6);return -1; }
+    struct printer_dc *printer=d->printer;
+    if (!doc || doc->cbSize<(int)sizeof(*doc) || doc->fwType || printer->document ||
+        (doc->lpszDatatype && w32_stricmp(doc->lpszDatatype,"RAW"))) { fail(87);return -1; }
+    copy=*doc;
+    const char *out=copy.lpszOutput ? copy.lpszOutput : printer->output;
+    prompt=out && !w32_stricmp(out,"FILE:");
+  }
+  char filename[260]={0};
+  if (prompt) {
+    if (!printer_output_file(filename)) return -1;
+    copy.lpszOutput=filename;
+  }
+  return start_doc(dc,&copy);
 }
 int W32API StartDocW(HDC dc, const void *info) {
   const DOCINFOW *w = info;

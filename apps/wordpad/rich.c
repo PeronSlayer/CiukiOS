@@ -1,9 +1,13 @@
 /* SPDX-License-Identifier: MIT
  * WordPad document model: see rich.h. */
-#include "rich.h"
+#ifdef CIUKI_USER_RICH
+#include "../../sdk/win32/user32/rich_port.h"
+#else
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#endif
+#include "rich.h"
 
 static const uint32_t standard_colors[] = {
     0x000000, 0x000000, 0x800000, 0x008000, 0x808000, 0x000080, 0x800080, 0x008080, 0x808080,

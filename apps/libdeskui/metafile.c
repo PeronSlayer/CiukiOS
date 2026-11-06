@@ -363,6 +363,11 @@ static int wmf_record(struct player *p,unsigned f,const uint8_t *r,unsigned n)
     case M_STRETCHDIB:NEED(22);return dib(p,r+22,n-22,NULL,0,S(10),S(9),S(8),S(7),S(6),S(5),S(4),S(3),u16(r+4),u32(r));
     case M_DIBSTRETCHBLT:NEED(20);return dib(p,r+20,n-20,NULL,0,S(9),S(8),S(7),S(6),S(5),S(4),S(3),S(2),0,u32(r));
     case M_DIBBITBLT:NEED(16);return dib(p,r+16,n-16,NULL,0,S(7),S(6),S(5),S(4),S(3),S(2),S(5),S(4),0,u32(r));
+    case M_ESCAPE:
+        /* [MS-WMF] META_ESCAPE_ENHANCED_METAFILE stores an EMF copy for
+         * lossless round trips; the following WMF records draw the picture. */
+        NEED(8);if (u16(r)!=15 || u16(r+2)<34 || u16(r+2)>n-4 || u32(r+4)!=0x43464d57u) return -ENOTSUP;
+        break;
     default:return -ENOTSUP;
     }
     return p->error;

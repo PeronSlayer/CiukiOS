@@ -1142,6 +1142,7 @@ BOOL W32API IsDialogMessageA(HWND dlg, MSG *msg) {
     return 0;
   if (msg->hwnd != dlg && !IsChild(dlg, msg->hwnd))
     return 0;
+  if(u32_property_sheet_key(dlg,msg)) return 1;
   UINT m = msg->message;
   if (m == WM_KEYDOWN || m == WM_CHAR || m == WM_SYSCHAR) {
     HWND target = msg->hwnd;

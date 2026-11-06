@@ -17,6 +17,8 @@ static struct {
   DWORD(W32API *meta_create)(UINT,const void *);
   UINT(W32API *emf_bits)(DWORD,UINT,void *);
   DWORD(W32API *emf_create)(UINT,const void *);
+  DWORD(W32API *wmf_to_emf)(UINT,const void *,DWORD,const void *);
+  UINT(W32API *emf_to_wmf)(DWORD,UINT,void *,int,DWORD);
   BOOL(W32API *delete_object)(DWORD);
   BOOL(W32API *delete_meta)(DWORD);
   BOOL(W32API *delete_emf)(DWORD);
@@ -30,6 +32,7 @@ static BOOL clip_gdi(void)
   LOAD(palette_entries,"GetPaletteEntries"); LOAD(palette_create,"CreatePalette");
   LOAD(meta_bits,"GetMetaFileBitsEx"); LOAD(meta_create,"SetMetaFileBitsEx");
   LOAD(emf_bits,"GetEnhMetaFileBits"); LOAD(emf_create,"SetEnhMetaFileBits");
+  LOAD(wmf_to_emf,"SetWinMetaFileBits"); LOAD(emf_to_wmf,"GetWinMetaFileBits");
   LOAD(delete_object,"DeleteObject"); LOAD(delete_meta,"DeleteMetaFile"); LOAD(delete_emf,"DeleteEnhMetaFile");
 #undef LOAD
   return 1;
@@ -87,5 +90,33 @@ HANDLE u32_clip_handle_unpack(UINT f,const uint8_t *data,DWORD n)
   struct clip_mfp *p=h ? GlobalLock(h) : 0;
   if (!p) { if (h) GlobalFree(h); cg.delete_meta(meta); return 0; }
   *p=(struct clip_mfp){(LONG)w32_u32(data),(LONG)w32_u32(data+4),(LONG)w32_u32(data+8),(HANDLE)(uintptr_t)meta};
+  GlobalUnlock(h); return h;
+}
+HANDLE u32_clip_handle_synth(UINT target,UINT source,const uint8_t *data,DWORD n)
+{
+  if (!clip_gdi()) return 0;
+  if (source==CF_METAFILEPICT && target==CF_ENHMETAFILE) {
+    if (n<=12) return 0;
+    /* GDI's METAFILEPICT has a fixed DWORD handle even in the host model. */
+    struct { LONG mode,x,y; DWORD handle; } picture={
+      (LONG)w32_u32(data),(LONG)w32_u32(data+4),(LONG)w32_u32(data+8),0};
+    return (HANDLE)(uintptr_t)cg.wmf_to_emf(n-12,data+12,0,&picture);
+  }
+  if (source!=CF_ENHMETAFILE || target!=CF_METAFILEPICT || n<88) return 0;
+  DWORD emf=cg.emf_create(n,data); if (!emf) return 0;
+  DWORD bytes=cg.emf_to_wmf(emf,0,0,8,0);
+  uint8_t *bits=bytes && bytes<=DESK_CLIP_ITEM_MAX-12 ? HeapAlloc(GetProcessHeap(),0,bytes) : 0;
+  if (!bits) { cg.delete_emf(emf); return 0; }
+  DWORD meta=0;
+  if (cg.emf_to_wmf(emf,bytes,bits,8,0)==bytes) meta=cg.meta_create(bytes,bits);
+  HeapFree(GetProcessHeap(),0,bits); cg.delete_emf(emf);
+  if (!meta) return 0;
+  HANDLE h=GlobalAlloc(2|0x40,sizeof(struct clip_mfp));
+  struct clip_mfp *p=h ? GlobalLock(h) : 0;
+  if (!p) { if (h) GlobalFree(h); cg.delete_meta(meta); return 0; }
+  int64_t x=(int64_t)(LONG)w32_u32(data+32)-(LONG)w32_u32(data+24);
+  int64_t y=(int64_t)(LONG)w32_u32(data+36)-(LONG)w32_u32(data+28);
+  *p=(struct clip_mfp){8,x>0 && x<=INT32_MAX ? (LONG)x : 0,
+                         y>0 && y<=INT32_MAX ? (LONG)y : 0,(HANDLE)(uintptr_t)meta};
   GlobalUnlock(h); return h;
 }

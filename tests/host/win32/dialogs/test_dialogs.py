@@ -124,7 +124,7 @@ class DialogTests(unittest.TestCase):
         bridge = OUT/'kernel.o'
         subprocess.run([*flags, '-c', str(ROOT/'tests/host/win32/user32/kernel_bridge.c'), '-o', str(bridge)], check=True)
         objects.append(bridge)
-        user_sources = sorted((ROOT/'sdk/win32/user32').glob('*.c')) + [
+        user_sources = sorted((ROOT/'sdk/win32/user32').glob('*.c')) + user32.RICH_SOURCES + [
             ROOT/'apps/libdeskui/v3.c', ROOT/'apps/libdeskui/iconx.c', ROOT/'apps/libdeskui/clipstore.c',
             ROOT/'apps/desktop/protocol.c', ROOT/'apps/desktop/keymap.c',
             ROOT/'sdk/win32/services/bytes.c', HERE/'harness.c', EXERCISE/'exercise.c',
@@ -138,7 +138,8 @@ class DialogTests(unittest.TestCase):
                             '-DVirtualAlloc=dialogs_entry_alloc', '-DSleep=dialogs_entry_sleep',
                             '-DExitProcess=dialogs_entry_exit', '-DGetModuleHandleA=dialogs_entry_module']
                            if source == EXERCISE/'exercise.c' else [])
-            subprocess.run([*flags, '-DW32_HOST_MODEL', '-DW32_DIALOGS_HOST', '-I'+str(ROOT/'sdk/win32/include'), '-I'+str(OUT),
+            rich_flags = ['-DCIUKI_USER_RICH'] if source in user32.RICH_SOURCES else []
+            subprocess.run([*flags, *rich_flags, '-DW32_HOST_MODEL', '-DW32_DIALOGS_HOST', '-I'+str(ROOT/'sdk/win32/include'), '-I'+str(OUT),
                             '-I'+str(ROOT/'tests/host/win32/user32'), *entry_flags,
                             '-c', str(source), '-o', str(obj)], check=True)
             objects.append(obj)
@@ -178,6 +179,12 @@ class DialogTests(unittest.TestCase):
         subprocess.run(['clang', '-std=c17', '-O1', '-w', '-c', str(table), '-o', str(obj)], check=True)
         objects.append(obj)
         cls.program = OUT/'dialogs'
+        # Independent application-side RTF decoder also detects a private
+        # USER model accidentally exporting the application's wp_* symbols.
+        for source in user32.RICH_SOURCES:
+            obj = OUT/('independent-'+source.stem+'.o')
+            subprocess.run([*flags, '-c', str(source), '-o', str(obj)], check=True)
+            objects.append(obj)
         subprocess.run([*flags, '-no-pie', *map(str, objects), str(ROOT/'src/kernel/fs/path.c'),
                         str(ROOT/'tests/host/proc/signal_legacy.c'), str(ROOT/'tests/host/proc/desktop_legacy.c'),
                         str(cls.fontlib), '-pthread', '-o', str(cls.program)], check=True)
@@ -244,6 +251,47 @@ class DialogTests(unittest.TestCase):
     def test_edit_caret_selection_and_undo(self):
         self.execute('edit')
 
+    def test_native_rich_edit_stream_format_input_and_lifetime(self):
+        self.execute('rich-edit')
+
+    def test_rich_plain_insertion_preserves_font_and_color(self):
+        self.execute('rich-plain-format')
+
+    def test_rich_printing_fits_and_clips_to_format_rectangle(self):
+        text = self.execute('rich-print-bounds')
+        review = ROOT/'build/codex/fx-bc-w32a-frames'
+        review.mkdir(parents=True, exist_ok=True)
+        manifest = {}
+        for name, width, height in re.findall(r'^FRAME (rich-print-page-\d+) (\d+) (\d+)$', text, re.M):
+            raw = (OUT/'frames'/(name+'.bin')).read_bytes()
+            width, height = int(width), int(height)
+            self.assertEqual(len(raw), width*height*4)
+            encoded = png(width, height, raw)
+            (review/(name+'.png')).write_bytes(encoded)
+            manifest[name] = {'width': width, 'height': height,
+                              'sha256': hashlib.sha256(encoded).hexdigest()}
+        self.assertEqual(set(manifest), {'rich-print-page-0', 'rich-print-page-1'})
+        (review/'rich-print-manifest.json').write_text(json.dumps(manifest, indent=2)+'\n')
+
+    def test_native_property_sheet_wizard97_notifications_and_lifetime(self):
+        self.execute('property-sheet')
+
+    def test_installer_license_destination_cancel_and_finish_contract(self):
+        text = self.execute('installer-contract')
+        review = ROOT/'build/codex/fx-bc-w32a-frames'
+        review.mkdir(parents=True, exist_ok=True)
+        manifest = {}
+        for name, width, height in re.findall(r'^FRAME (installer-contract-\S+) (\d+) (\d+)$', text, re.M):
+            raw = (OUT/'frames'/(name+'.bin')).read_bytes()
+            width, height = int(width), int(height)
+            self.assertEqual(len(raw), width*height*4)
+            encoded = png(width, height, raw)
+            (review/(name+'.png')).write_bytes(encoded)
+            manifest[name] = {'width': width, 'height': height,
+                              'sha256': hashlib.sha256(encoded).hexdigest()}
+        self.assertEqual(set(manifest), {'installer-contract-640x480', 'installer-contract-800x600'})
+        (review/'installer-manifest.json').write_text(json.dumps(manifest, indent=2)+'\n')
+
     def test_list_combo_and_scroll_bars(self):
         self.execute('lists')
 
@@ -258,6 +306,9 @@ class DialogTests(unittest.TestCase):
 
     def test_installer_style_pages(self):
         self.execute('installer')
+
+    def test_native_printer_properties_with_production_user_and_gdi(self):
+        self.execute('printer')
 
     def test_vise_wizard_pages(self):
         """q3exec2: Installer VISE pages and the desktop wire after DestroyWindow."""

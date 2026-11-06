@@ -20,6 +20,7 @@ BOOL u32_clip_handle_format(UINT);
 void u32_clip_handle_free(UINT,HANDLE);
 void *u32_clip_handle_pack(UINT,HANDLE,DWORD *);
 HANDLE u32_clip_handle_unpack(UINT,const uint8_t *,DWORD);
+HANDLE u32_clip_handle_synth(UINT,UINT,const uint8_t *,DWORD);
 void u32_clip_abandon(DWORD);
 void u32_clip_render_all(HWND, BOOL);
 #define U32_WINDOWS 128
@@ -95,6 +96,7 @@ struct u32_window {
   BOOL focus_pending, focus_requested;
   /* f5-10C classic state: control/dialog records, menus, scroll bars. */
   void *control, *dialog;
+  void *rich; /* native Rich Edit state; Wine classes keep their own state */
   HANDLE menu, system_menu;
   BOOL unicode; /* f5-20B: the window procedure takes Unicode messages */
   HANDLE rgn;   /* f5-20B: SetWindowRgn region, owned by USER (window coordinates) */
@@ -315,6 +317,10 @@ unsigned u32_scalar(uint8_t);
 void u32_controls_register(void);
 int u32_dialog_long(HWND, int, LONG *, BOOL);
 void u32_classic_destroy(HWND);
+void u32_rich_cleanup(HWND,BOOL);
+void u32_property_sheet_cleanup(HWND,BOOL);
+void u32_property_sheet_process_cleanup(void);
+BOOL u32_property_sheet_key(HWND,MSG *);
 LRESULT u32_classic_default(HWND, UINT, WPARAM, LPARAM, BOOL *);
 /* G15 help (classic.c): WM_HELP for F1, the Help button and What's This? */
 BOOL u32_help_mode(void);              /* SC_CONTEXTHELP mode is on */

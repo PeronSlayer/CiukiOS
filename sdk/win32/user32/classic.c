@@ -48,6 +48,11 @@ const struct u32_graphics *u32_graphics(void) {
   B(dib_bitmap, "CreateDIBitmap");
   B(clip_box, "GetClipBox");
   B(display_dc, "w32_gdi_display_dc");
+  B(extent_w, "GetTextExtentPoint32W");
+  B(device_caps, "GetDeviceCaps");
+  B(save_dc, "SaveDC");
+  B(restore_dc, "RestoreDC");
+  B(intersect_clip_rect, "IntersectClipRect");
 #undef B
   if (!t.brush || !t.delete_object || !t.select || !t.patblt ||
       !t.text_color || !t.bk_mode || !t.bk_color || !t.draw_text)

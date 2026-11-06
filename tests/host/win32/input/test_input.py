@@ -33,13 +33,14 @@ class InputTests(unittest.TestCase):
         objects=[]
         bridge=out/'kernel.o'
         subprocess.run([*flags,'-c',str(ROOT/'tests/host/win32/user32/kernel_bridge.c'),'-o',str(bridge)],check=True);objects.append(bridge)
-        sources=sorted((ROOT/'sdk/win32/user32').glob('*.c'))+sorted((ROOT/'sdk/win32/input').glob('*.c'))+[
+        sources=sorted((ROOT/'sdk/win32/user32').glob('*.c'))+user32.RICH_SOURCES+sorted((ROOT/'sdk/win32/input').glob('*.c'))+[
             ROOT/'tests/host/play_observer_bridge.c',
             ROOT/'apps/libdeskui/v3.c',ROOT/'apps/libdeskui/iconx.c',ROOT/'apps/libdeskui/clipstore.c',ROOT/'apps/desktop/protocol.c',ROOT/'apps/desktop/keymap.c',ROOT/'sdk/win32/services/bytes.c',HERE/'session_test.c',
             *[ROOT/'apps/w32srv'/n for n in ('registry.c','storage.c','directory.c','defaults.c','protocol.c','posix_io.c','progman.c','restart.c','shell_fs.c')]]
         for i,source in enumerate(sources):
             obj=out/f'{i}.o';objects.append(obj)
-            subprocess.run([*flags,'-DW32_HOST_MODEL','-I'+str(ROOT/'sdk/win32/include'),'-I'+str(out),'-c',str(source),'-o',str(obj)],check=True)
+            extra=['-DCIUKI_USER_RICH'] if source in user32.RICH_SOURCES else []
+            subprocess.run([*flags,*extra,'-DW32_HOST_MODEL','-I'+str(ROOT/'sdk/win32/include'),'-I'+str(out),'-c',str(source),'-o',str(obj)],check=True)
         binary=out/'input'
         subprocess.run([*flags,'-no-pie','-Wl,--gc-sections',*map(str,objects),str(ROOT/'src/kernel/fs/path.c'),
             str(ROOT/'tests/host/proc/signal_legacy.c'),str(ROOT/'tests/host/proc/desktop_legacy.c'),'-pthread','-o',str(binary)],check=True)

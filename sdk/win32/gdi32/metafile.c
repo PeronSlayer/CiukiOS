@@ -385,10 +385,14 @@ int gdi_record_dib(struct dc *d, int x, int y, int w, int h, int sx, int sy,
   DWORD table = colors * (usage == 1 ? 2 : 4);
   DWORD rows = (DWORD)(bi->biHeight < 0 ? -bi->biHeight : bi->biHeight);
   DWORD pitch = (((DWORD)bi->biWidth * bi->biBitCount + 31) / 32) * 4;
-  DWORD image = pitch * rows, packed = 40 + table + image;
+  DWORD image = pitch * rows;
+  if (bi->biCompression==1 || bi->biCompression==2) {
+    image=bi->biSizeImage;
+    if (!image || image>WMF_LIMIT-40-table) { r->data.failed=1;return 1; }
+  }
+  DWORD packed = 40 + table + image;
   uint8_t *dib = gdi_alloc(packed);
-  if (!dib)
-    return 1;
+  if (!dib) { r->data.failed=1;return 1; }
   w32_copy(dib, bi, 40);
   w32_put32(dib, 40);
   w32_copy(dib + 40, (const uint8_t *)info + bi->biSize, table);
@@ -579,19 +583,25 @@ static HFONT font16(const uint8_t *p, DWORD n) {
 static void play_dib(HDC dc, const uint8_t *dib, DWORD n, int x, int y, int w,
                      int h, int sx, int sy, int sw, int sh, DWORD rop,
                      unsigned usage) {
-  if (n < 40 || w32_u32(dib) < 40 || w32_u32(dib) > n)
+  if (n < 40 || n>WMF_LIMIT || w32_u32(dib) < 40 || w32_u32(dib) > n)
     return;
-  const BITMAPINFOHEADER *bi = (const BITMAPINFOHEADER *)dib;
+  /* A WMF record is word aligned. GDI's BITMAPINFO requires DWORD
+   * alignment, including when the recording path reads its header. */
+  uint8_t *aligned=gdi_alloc(n);if (!aligned) return;
+  w32_copy(aligned,dib,n);
+  const BITMAPINFOHEADER *bi = (const BITMAPINFOHEADER *)aligned;
   DWORD colors = bi->biBitCount <= 8
                      ? (bi->biClrUsed ? bi->biClrUsed : 1u << bi->biBitCount)
                      : bi->biCompression == 3 ? 3 : 0;
-  DWORD offset = bi->biSize + colors * (usage == 1 ? 2 : 4);
-  DWORD rows = (DWORD)(bi->biHeight < 0 ? -bi->biHeight : bi->biHeight);
-  DWORD pitch = (((DWORD)bi->biWidth * bi->biBitCount + 31) / 32) * 4;
-  if (offset > n || (uint64_t)pitch * rows > n - offset)
-    return;
-  StretchDIBits(dc, x, y, w, h, sx, sy, sw, sh, dib + offset,
-                (const BITMAPINFO *)dib, usage, rop);
+  uint64_t offset=(uint64_t)bi->biSize+(uint64_t)colors*(usage==1 ? 2 : 4);
+  uint64_t rows=bi->biHeight<0 ? -(int64_t)bi->biHeight : bi->biHeight;
+  uint64_t pitch=(((uint64_t)(DWORD)bi->biWidth*bi->biBitCount+31)/32)*4;
+  uint64_t image=(bi->biCompression==1 || bi->biCompression==2) ? bi->biSizeImage : pitch*rows;
+  if (bi->biWidth>0 && bi->biWidth<=4096 && rows && rows<=4096 &&
+      colors<=256 && offset<=n && image<=n-offset)
+    StretchDIBits(dc, x, y, w, h, sx, sy, sw, sh, aligned+(DWORD)offset,
+                  (const BITMAPINFO *)aligned, usage, rop);
+  gdi_free(aligned,n);
 }
 /* One WMF record on dc (logical coordinates of dc). */
 static void play_wmf_record(HDC dc, struct objects *o, unsigned f,
@@ -976,10 +986,48 @@ static void emf_reset(struct emf_map *m) {
 }
 
 /* ---- EMF playback ------------------------------------------------------- */
+/* LOGPEN/LOGFONT dimensions are logical units. Mapping records can change
+ * after object creation (the normal WMF recording order), so materialize a
+ * scaled selection for the drawing operation, never at creation time. */
+struct emf_scaled_objects { HDC dc; HGDIOBJ pen,font,scaled_pen,scaled_font; };
+static void emf_scaled_release(struct emf_scaled_objects *s) {
+  if (s->scaled_font) { SelectObject(s->dc,s->font);DeleteObject(s->scaled_font); }
+  if (s->scaled_pen) { SelectObject(s->dc,s->pen);DeleteObject(s->scaled_pen); }
+}
+static void emf_scale_drawing(HDC dc,const struct emf_map *m,DWORD type,struct emf_scaled_objects *s) {
+  *s=(struct emf_scaled_objects){.dc=dc};
+  if (type==E_EXTTEXTOUTA || type==E_EXTTEXTOUTW) {
+    LOGFONTW f;
+    s->font=GetCurrentObject(dc,GDI_FONT);
+    if (GetObjectW(s->font,sizeof(f),&f)==sizeof(f)) {
+      LONG height=f.lfHeight<0 ? -emf_length(m,-f.lfHeight,1) : emf_length(m,f.lfHeight,1);
+      LONG width=emf_length(m,f.lfWidth,0);
+      if (height!=f.lfHeight || width!=f.lfWidth) {
+        f.lfHeight=height;f.lfWidth=width;
+        s->scaled_font=CreateFontIndirectW(&f);
+        if (s->scaled_font) SelectObject(dc,s->scaled_font);
+      }
+    }
+  }
+  if (type==E_LINETO || type==E_RECTANGLE || type==E_ELLIPSE || type==E_ROUNDRECT ||
+      type==E_POLYGON || type==E_POLYLINE || type==E_POLYGON16 || type==E_POLYLINE16 ||
+      type==E_POLYPOLYGON || type==E_POLYPOLYGON16) {
+    LOGPEN p;s->pen=GetCurrentObject(dc,GDI_PEN);
+    if (GetObjectA(s->pen,sizeof(p),&p)==sizeof(p) && p.lopnWidth.x) {
+      LONG width=emf_length(m,p.lopnWidth.x,0);
+      if (width!=p.lopnWidth.x) {
+        p.lopnWidth.x=width;s->scaled_pen=CreatePenIndirect(&p);
+        if (s->scaled_pen) SelectObject(dc,s->scaled_pen);
+      }
+    }
+  }
+}
 static void play_emf_record(HDC dc, struct emf_map *m, struct objects *o,
                             const uint8_t *r, DWORD n, struct emf_map *saved,
                             unsigned *depth) {
   DWORD type = w32_u32(r);
+  struct emf_scaled_objects scaled __attribute__((cleanup(emf_scaled_release)));
+  emf_scale_drawing(dc,m,type,&scaled);
   const uint8_t *p = r + 8;
   DWORD c = n - 8;
 #define NEED(k)                                                                \
@@ -1126,7 +1174,7 @@ static void play_emf_record(HDC dc, struct emf_map *m, struct objects *o,
   }
   case E_CREATEPEN: { /* ihPen, LOGPEN (style, width.x, width.y, colour) */
     NEED(20) DWORD i = (DWORD)I32(0);
-    HGDIOBJ pen = CreatePen(I32(1), I32(2) ? emf_length(m, I32(2), 0) : 0,
+    HGDIOBJ pen = CreatePen(I32(1), I32(2),
                             (COLORREF)I32(4));
     if (i < 256) {
       while (o->count <= i)
@@ -1158,9 +1206,6 @@ static void play_emf_record(HDC dc, struct emf_map *m, struct objects *o,
     NEED(96) DWORD i = (DWORD)I32(0);
     LOGFONTW lf;
     w32_copy(&lf, p + 4, sizeof(lf));
-    lf.lfHeight = lf.lfHeight < 0 ? -emf_length(m, -lf.lfHeight, 1)
-                                  : emf_length(m, lf.lfHeight, 1);
-    lf.lfWidth = emf_length(m, lf.lfWidth, 0);
     HGDIOBJ font = CreateFontIndirectW(&lf);
     if (i < 256) {
       while (o->count <= i)
@@ -1283,8 +1328,8 @@ static void emf_frame(const uint8_t *h, struct emf_map *m) {
        r = (LONG)w32_u32(h + 32), b = (LONG)w32_u32(h + 36);
   m->fx = div_round((int64_t)l * dx, mx * 100);
   m->fy = div_round((int64_t)t * dy, my * 100);
-  m->fw = div_round((int64_t)(r - l) * dx, mx * 100);
-  m->fh = div_round((int64_t)(b - t) * dy, my * 100);
+  m->fw = div_round(((int64_t)r - l) * dx, mx * 100);
+  m->fh = div_round(((int64_t)b - t) * dy, my * 100);
   if (!m->fw || !m->fh) { /* an empty frame: use the bounds (pixels) */
     m->fx = (LONG)w32_u32(h + 8);
     m->fy = (LONG)w32_u32(h + 12);
@@ -1358,150 +1403,6 @@ static void wmf_record(struct buffer *b, DWORD *largest, unsigned f,
   if (words > *largest)
     *largest = words;
 }
-struct convert {
-  struct buffer *b;
-  DWORD *largest;
-  struct emf_map m;
-};
-static void p16(const struct convert *k, LONG x, LONG y, int16_t *ox,
-                int16_t *oy) {
-  int64_t rx, ry;
-  emf_ref(&k->m, x, y, &rx, &ry);
-  *ox = clamp16((LONG)rx);
-  *oy = clamp16((LONG)ry);
-}
-static void convert_emf_record(struct convert *k, const uint8_t *r, DWORD n) {
-  DWORD type = w32_u32(r);
-  const uint8_t *p = r + 8;
-  DWORD c = n - 8;
-  int16_t v[16];
-#define I32(i) ((LONG)w32_u32(p + (i) * 4))
-  switch (type) {
-  case E_SETMAPMODE:
-    if (c >= 4)
-      k->m.mode = I32(0) >= 1 && I32(0) <= 8 ? I32(0) : 1;
-    break;
-  case E_SETWINDOWEXTEX:
-    if (c >= 8 && k->m.mode >= 7 && I32(0) && I32(1))
-      k->m.wext = (SIZE){I32(0), I32(1)};
-    break;
-  case E_SETWINDOWORGEX:
-    if (c >= 8)
-      k->m.worg = (POINT){I32(0), I32(1)};
-    break;
-  case E_SETVIEWPORTEXTEX:
-    if (c >= 8 && k->m.mode >= 7 && I32(0) && I32(1))
-      k->m.vext = (SIZE){I32(0), I32(1)};
-    break;
-  case E_SETVIEWPORTORGEX:
-    if (c >= 8)
-      k->m.vorg = (POINT){I32(0), I32(1)};
-    break;
-  case E_SETBKMODE:
-  case E_SETPOLYFILLMODE:
-  case E_SETROP2:
-  case E_SETSTRETCHBLTMODE:
-  case E_SETTEXTALIGN:
-    if (c >= 4) {
-      v[0] = (int16_t)I32(0);
-      wmf_record(k->b, k->largest,
-                 type == E_SETBKMODE          ? M_SETBKMODE
-                 : type == E_SETPOLYFILLMODE  ? M_SETPOLYFILLMODE
-                 : type == E_SETROP2          ? M_SETROP2
-                 : type == E_SETSTRETCHBLTMODE ? M_SETSTRETCHBLTMODE
-                                               : M_SETTEXTALIGN,
-                 v, 1, 0, 0);
-    }
-    break;
-  case E_SETTEXTCOLOR:
-  case E_SETBKCOLOR:
-    if (c >= 4) {
-      v[0] = (int16_t)(I32(0) & 0xffff);
-      v[1] = (int16_t)((DWORD)I32(0) >> 16);
-      wmf_record(k->b, k->largest,
-                 type == E_SETTEXTCOLOR ? M_SETTEXTCOLOR : M_SETBKCOLOR, v, 2,
-                 0, 0);
-    }
-    break;
-  case E_SAVEDC:
-    wmf_record(k->b, k->largest, M_SAVEDC, 0, 0, 0, 0);
-    break;
-  case E_RESTOREDC:
-    if (c >= 4) {
-      v[0] = (int16_t)I32(0);
-      wmf_record(k->b, k->largest, M_RESTOREDC, v, 1, 0, 0);
-    }
-    break;
-  case E_MOVETOEX:
-  case E_LINETO:
-    if (c >= 8) {
-      p16(k, I32(0), I32(1), &v[1], &v[0]);
-      wmf_record(k->b, k->largest, type == E_MOVETOEX ? M_MOVETO : M_LINETO,
-                 v, 2, 0, 0);
-    }
-    break;
-  case E_RECTANGLE:
-  case E_ELLIPSE:
-  case E_ROUNDRECT:
-    if (c >= 16) {
-      unsigned base = type == E_ROUNDRECT ? 2 : 0;
-      p16(k, I32(0), I32(1), &v[base + 3], &v[base + 2]);
-      p16(k, I32(2), I32(3), &v[base + 1], &v[base + 0]);
-      if (type == E_ROUNDRECT && c >= 24) {
-        int16_t x0, y0, x1, y1;
-        p16(k, 0, 0, &x0, &y0);
-        p16(k, I32(4), I32(5), &x1, &y1);
-        v[1] = (int16_t)(x1 - x0 < 0 ? x0 - x1 : x1 - x0);
-        v[0] = (int16_t)(y1 - y0 < 0 ? y0 - y1 : y1 - y0);
-      }
-      wmf_record(k->b, k->largest,
-                 type == E_RECTANGLE ? M_RECTANGLE
-                 : type == E_ELLIPSE ? M_ELLIPSE
-                                     : M_ROUNDRECT,
-                 v, type == E_ROUNDRECT ? 6 : 4, 0, 0);
-    }
-    break;
-  case E_POLYGON:
-  case E_POLYLINE:
-  case E_POLYGON16:
-  case E_POLYLINE16: {
-    BOOL small = type == E_POLYGON16 || type == E_POLYLINE16;
-    DWORD each = small ? 4 : 8;
-    if (c < 20)
-      break;
-    DWORD count = (DWORD)I32(4);
-    if (!count || count > 16000 || 20 + (uint64_t)count * each > c)
-      break;
-    int16_t *w = gdi_alloc((1 + count * 2) * 2);
-    if (!w)
-      break;
-    w[0] = (int16_t)count;
-    for (DWORD i = 0; i < count; i++) {
-      const uint8_t *q = p + 20 + i * each;
-      LONG x = small ? (int16_t)w32_u16(q) : (LONG)w32_u32(q),
-           y = small ? (int16_t)w32_u16(q + 2) : (LONG)w32_u32(q + 4);
-      p16(k, x, y, &w[1 + i * 2], &w[2 + i * 2]);
-    }
-    wmf_record(k->b, k->largest,
-               type == E_POLYGON || type == E_POLYGON16 ? M_POLYGON
-                                                        : M_POLYLINE,
-               w, 1 + count * 2, 0, 0);
-    gdi_free(w, (1 + count * 2) * 2);
-    break;
-  }
-  case E_SETPIXELV:
-    if (c >= 12) {
-      v[0] = (int16_t)(I32(2) & 0xffff);
-      v[1] = (int16_t)((DWORD)I32(2) >> 16);
-      p16(k, I32(0), I32(1), &v[3], &v[2]);
-      wmf_record(k->b, k->largest, M_SETPIXEL, v, 4, 0, 0);
-    }
-    break;
-  default: /* objects, text and bitmaps stay in the embedded EMF */
-    break;
-  }
-#undef I32
-}
 static DWORD checksum_emf(const uint8_t *p, DWORD n) {
   DWORD sum = 0;
   for (DWORD i = 0; i + 4 <= n; i += 4)
@@ -1555,28 +1456,27 @@ DWORD W32API GetWinMetaFileBits(HGDIOBJ h, DWORD cap, uint8_t *out, int mode,
     wmf_record(&b, &largest, M_ESCAPE, v, 2, data, 34 + part);
     gdi_free(data, 34 + part);
   }
-  /* Converted records in reference pixels. */
-  struct convert k = {&b, &largest, {0}};
-  emf_reset(&k.m);
-  emf_frame(emf, &k.m);
-  int16_t v[2] = {(int16_t)mode};
-  wmf_record(&b, &largest, M_SETMAPMODE, v, 1, 0, 0);
-  if (mode >= 7) {
-    v[0] = clamp16((LONG)k.m.fy);
-    v[1] = clamp16((LONG)k.m.fx);
-    wmf_record(&b, &largest, M_SETWINDOWORG, v, 2, 0, 0);
-    v[0] = clamp16((LONG)k.m.fh);
-    v[1] = clamp16((LONG)k.m.fw);
-    wmf_record(&b, &largest, M_SETWINDOWEXT, v, 2, 0, 0);
+  /* Replay through the production recorder so object, text, clipping and
+   * bitmap records use the same conversion as ordinary GDI recording. */
+  struct emf_map mapping={0}; emf_reset(&mapping); emf_frame(emf,&mapping);
+  HDC recording=CreateMetaFileA(0);
+  if (!recording) b.failed=1;
+  else {
+    SetMapMode(recording,mode);
+    if (mode>=7) SetWindowExtEx(recording,(int)mapping.fw,(int)mapping.fh,0);
+    RECT frame={0,0,(LONG)mapping.fw,(LONG)mapping.fh};
+    BOOL played=play_emf(recording,emf,size,&frame);
+    HGDIOBJ converted=CloseMetaFile(recording);
+    struct object *meta=converted ? meta_of(converted,GDI_METAFILE) : 0;
+    if (b.failed || !played || !meta) b.failed=1;
+    else {
+      DWORD largest_converted=w32_u32(meta->u.meta.bits+12);
+      if (largest_converted>largest) largest=largest_converted;
+      w32_put16(b.p+10,w32_u16(meta->u.meta.bits+10));
+      put_bytes(&b,meta->u.meta.bits+18,meta->u.meta.size-18);
+    }
+    if (converted) DeleteMetaFile(converted);
   }
-  for (DWORD at = 0; at + 8 <= w32_u32(emf + 48);) {
-    DWORD n = w32_u32(emf + at + 4);
-    if (w32_u32(emf + at) == E_EOF)
-      break;
-    convert_emf_record(&k, emf + at, n);
-    at += n;
-  }
-  wmf_record(&b, &largest, M_EOF, 0, 0, 0, 0);
   DWORD total = 0;
   if (!b.failed) {
     w32_put32(b.p + 6, b.n / 2);
@@ -1685,142 +1585,20 @@ HGDIOBJ W32API SetWinMetaFileBits(DWORD size, const uint8_t *wmf, HDC ref,
     fw = 2540;
   if (fh <= 0)
     fh = 2540;
-  LONG pw = fw * 96 / 2540, ph = fh * 96 / 2540;
-  struct buffer b = {0, 0, 0, 0};
-  DWORD records = 0;
-  /* Header (88 bytes): type, size, bounds, frame, signature, version,
-   * bytes, records, handles/reserved, description, palette, device px/mm. */
-  DWORD header[22] = {E_HEADER, 88, 0, 0, (DWORD)(pw - 1), (DWORD)(ph - 1),
-                      0, 0, (DWORD)fw, (DWORD)fh, EMF_SIGNATURE, 0x10000,
-                      0, 0, 256, 0, 0, 0, 1024, 768, 270, 203};
-  for (unsigned i = 0; i < 22; i++)
-    put32(&b, header[i]);
-  records = 1;
-  /* The picture fills the frame: MM_ANISOTROPIC with a viewport of the
-   * frame in reference pixels; the WMF supplies the window. */
-  DWORD v[8];
-  v[0] = 8;
-  emf_record(&b, &records, E_SETMAPMODE, v, 1);
-  v[0] = (DWORD)pw;
-  v[1] = (DWORD)ph;
-  emf_record(&b, &records, E_SETVIEWPORTEXTEX, v, 2);
-  at = 18;
-  while (at + 6 <= end) {
-    DWORD n = w32_u32(wmf + at) * 2, words = (n - 6) / 2;
-    unsigned f = w32_u16(wmf + at + 4);
-    const uint8_t *p = wmf + at + 6;
-    if (!f)
-      break;
-#define S(i) ((DWORD)(LONG)s16(p, i))
-    switch (f) {
-    case M_SETWINDOWORG:
-    case M_SETWINDOWEXT:
-      if (words >= 2) {
-        v[0] = S(1);
-        v[1] = S(0);
-        emf_record(&b, &records,
-                   f == M_SETWINDOWORG ? E_SETWINDOWORGEX : E_SETWINDOWEXTEX,
-                   v, 2);
-      }
-      break;
-    case M_SETBKMODE:
-    case M_SETPOLYFILLMODE:
-    case M_SETROP2:
-    case M_SETSTRETCHBLTMODE:
-    case M_SETTEXTALIGN:
-      if (words >= 1) {
-        v[0] = (DWORD)(uint16_t)s16(p, 0);
-        emf_record(&b, &records,
-                   f == M_SETBKMODE          ? E_SETBKMODE
-                   : f == M_SETPOLYFILLMODE  ? E_SETPOLYFILLMODE
-                   : f == M_SETROP2          ? E_SETROP2
-                   : f == M_SETSTRETCHBLTMODE ? E_SETSTRETCHBLTMODE
-                                              : E_SETTEXTALIGN,
-                   v, 1);
-      }
-      break;
-    case M_SETTEXTCOLOR:
-    case M_SETBKCOLOR:
-      if (words >= 2) {
-        v[0] = color_at(p, 0);
-        emf_record(&b, &records,
-                   f == M_SETTEXTCOLOR ? E_SETTEXTCOLOR : E_SETBKCOLOR, v, 1);
-      }
-      break;
-    case M_SAVEDC:
-      emf_record(&b, &records, E_SAVEDC, v, 0);
-      break;
-    case M_RESTOREDC:
-      if (words >= 1) {
-        v[0] = S(0);
-        emf_record(&b, &records, E_RESTOREDC, v, 1);
-      }
-      break;
-    case M_MOVETO:
-    case M_LINETO:
-      if (words >= 2) {
-        v[0] = S(1);
-        v[1] = S(0);
-        emf_record(&b, &records, f == M_MOVETO ? E_MOVETOEX : E_LINETO, v, 2);
-      }
-      break;
-    case M_RECTANGLE:
-    case M_ELLIPSE:
-      if (words >= 4) {
-        v[0] = S(3);
-        v[1] = S(2);
-        v[2] = S(1);
-        v[3] = S(0);
-        emf_record(&b, &records, f == M_RECTANGLE ? E_RECTANGLE : E_ELLIPSE,
-                   v, 4);
-      }
-      break;
-    case M_ROUNDRECT:
-      if (words >= 6) {
-        v[0] = S(5);
-        v[1] = S(4);
-        v[2] = S(3);
-        v[3] = S(2);
-        v[4] = S(1);
-        v[5] = S(0);
-        emf_record(&b, &records, E_ROUNDRECT, v, 6);
-      }
-      break;
-    case M_POLYGON:
-    case M_POLYLINE:
-      if (words >= 1 && s16(p, 0) > 0 &&
-          words >= 1 + (unsigned)s16(p, 0) * 2) {
-        DWORD k = (DWORD)s16(p, 0);
-        put32(&b, f == M_POLYGON ? E_POLYGON16 : E_POLYLINE16);
-        put32(&b, 28 + k * 4);
-        for (unsigned i = 0; i < 4; i++)
-          put32(&b, 0); /* bounds */
-        put32(&b, k);
-        for (DWORD i = 0; i < k; i++) {
-          put16(&b, (uint16_t)s16(p, 1 + i * 2));
-          put16(&b, (uint16_t)s16(p, 2 + i * 2));
-        }
-        records++;
-      }
-      break;
-    default: /* objects, text, bitmaps: limited conversion */
-      break;
-    }
-#undef S
-    at += n;
+  LONG pw=div_round((int64_t)fw*96,2540),ph=div_round((int64_t)fh*96,2540);
+  RECT frame={0,0,fw,fh};
+  HDC recording=CreateEnhMetaFileW(ref,0,&frame,0);
+  if (!recording) return 0;
+  SetMapMode(recording,8);
+  SetViewportExtEx(recording,pw,ph,0);
+  BOOL played=play_wmf(recording,wmf,size);
+  HGDIOBJ h=CloseEnhMetaFile(recording);
+  if (!played) { if (h) DeleteEnhMetaFile(h); return 0; }
+  struct object *result=h ? meta_of(h,GDI_ENHMETAFILE) : 0;
+  if (result) {
+    w32_put32(result->u.meta.bits+16,(DWORD)(pw-1));
+    w32_put32(result->u.meta.bits+20,(DWORD)(ph-1));
   }
-  v[0] = 0;
-  v[1] = 0x10;
-  v[2] = 20;
-  emf_record(&b, &records, E_EOF, v, 3);
-  HGDIOBJ h = 0;
-  if (!b.failed) {
-    w32_put32(b.p + 48, b.n);
-    w32_put32(b.p + 52, records);
-    h = meta_new(GDI_ENHMETAFILE, b.p, b.n);
-  } else
-    SetLastError(8);
-  release(&b);
   return h;
 }
 

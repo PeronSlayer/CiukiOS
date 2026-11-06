@@ -12,6 +12,7 @@
 #include <fcntl.h>
 #include <glob.h>
 #include <sys/stat.h>
+#include "../../../../apps/libprint/print.h"
 extern void *gdi_symbol(const char *);
 extern int gdi_host_fonts(const char *, const char *);
 #define GDI(type, name) ((type)gdi_symbol(#name))
@@ -31,9 +32,11 @@ static int host_path(const char *w32, char *out, size_t cap, int writing) {
       snprintf(out, cap, "%s/%s", fonts_dir, w32 + n);
     return 1;
   }
-  if (strncasecmp(w32, "C:\\", 3))
+  int native=!strncmp(w32,CP_ROOT,sizeof(CP_ROOT)-1) &&
+             (w32[sizeof(CP_ROOT)-1]=='/' || !w32[sizeof(CP_ROOT)-1]);
+  if (!native && strncasecmp(w32, "C:\\", 3))
     return 0;
-  snprintf(out, cap, "%s/%s", drive_dir, w32 + 3);
+  snprintf(out, cap, "%s/%s", drive_dir, native ? w32+1 : w32+3);
   for (char *p = out + strlen(drive_dir); *p; p++)
     if (*p == '\\')
       *p = '/';
@@ -467,6 +470,7 @@ static struct {
   uint8_t *data;
 } pe_resources[2];
 static BOOL refuse_dialog_resource;
+intptr_t W32API DialogBoxIndirectParamW(HINSTANCE,const void *,HWND,DLGPROC,LPARAM);
 HANDLE W32API LoadLibraryA(const char *s) {
   if (!s)
     return 0;
@@ -476,6 +480,7 @@ HANDLE W32API LoadLibraryA(const char *s) {
     return (HANDLE)(uintptr_t)0x6002;
   if (!strcasecmp(s, "kernel32.dll"))
     return (HANDLE)(uintptr_t)0x6003;
+  if (!strcasecmp(s, "user32.dll")) return (HANDLE)(uintptr_t)0x6004;
   return 0;
 }
 HANDLE W32API GetModuleHandleA(const char *s) { return LoadLibraryA(s); }
@@ -483,6 +488,15 @@ void *W32API GetProcAddress(HANDLE h, const char *s) {
   uintptr_t m = (uintptr_t)h;
   if (m == 0x6001)
     return gdi_symbol(s);
+  if (m == 0x6004) {
+    static const struct {const char *name;void *fn;} user[]={
+      {"DialogBoxIndirectParamW",(void *)DialogBoxIndirectParamW},
+      {"GetPropA",(void *)GetPropA},{"SetPropA",(void *)SetPropA},
+      {"EndDialog",(void *)EndDialog},{"SendDlgItemMessageA",(void *)SendDlgItemMessageA},
+      {"SetDlgItemInt",(void *)SetDlgItemInt},{"GetDlgItemInt",(void *)GetDlgItemInt},
+      {"SetDlgItemTextA",(void *)SetDlgItemTextA}};
+    for(unsigned i=0;i<sizeof(user)/sizeof(*user);i++) if (!strcmp(user[i].name,s)) return user[i].fn;
+  }
   if (m == 0x6002) {
     static const struct {
       const char *name;
@@ -563,6 +577,10 @@ HANDLE W32API FindResourceA(HANDLE module, const void *name,
   }
   SetLastError(1813);
   return 0;
+}
+HANDLE W32API FindResourceW(HANDLE module,const WCHAR *name,const WCHAR *type) {
+  char *a=u32_narrow(name),*b=u32_narrow(type);
+  HANDLE h=FindResourceA(module,a,b);u32_text_free(a);u32_text_free(b);return h;
 }
 HANDLE W32API LoadResource(HANDLE module, HANDLE r) {
   (void)module;
@@ -852,6 +870,10 @@ static void menus_frames(HWND, const char *);
 #include "menus.inc"
 #include "upper.inc"
 #include "bridge.inc"
+#include "printer.inc"
+#include "rich_test.inc"
+#include "propsheet_test.inc"
+#include "installer_ui.inc"
 
 static const char *mode;
 static void harness_run(void) {
@@ -891,6 +913,18 @@ static void harness_run(void) {
     test_help();
   else if (!strcmp(mode, "installer"))
     test_installer();
+  else if (!strcmp(mode, "printer"))
+    test_printer_properties();
+  else if (!strcmp(mode, "rich-edit"))
+    test_native_rich_edit();
+  else if (!strcmp(mode, "rich-plain-format"))
+    test_rich_plain_format();
+  else if (!strcmp(mode, "rich-print-bounds"))
+    test_rich_print_bounds();
+  else if (!strcmp(mode, "property-sheet"))
+    test_native_property_sheet();
+  else if (!strcmp(mode, "installer-contract"))
+    test_installer_contract();
   else if (!strcmp(mode, "vise"))
     test_vise();
 

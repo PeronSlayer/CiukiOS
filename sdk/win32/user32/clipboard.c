@@ -131,6 +131,8 @@ BOOL W32API IsClipboardFormatAvailable(UINT f) {
            available(CF_UNICODETEXT);
   if (f == CF_BITMAP)
     return available(CF_DIB);
+  if (f==CF_METAFILEPICT) return available(CF_ENHMETAFILE);
+  if (f==CF_ENHMETAFILE) return available(CF_METAFILEPICT);
   return 0;
 }
 HANDLE W32API SetClipboardData(UINT f, HANDLE block) {
@@ -232,6 +234,8 @@ HANDLE W32API GetClipboardData(UINT f) {
                                          : CF_OEMTEXT;
     else if (f == CF_BITMAP)
       source = CF_DIB;
+    else if (f==CF_METAFILEPICT) source=CF_ENHMETAFILE;
+    else if (f==CF_ENHMETAFILE) source=CF_METAFILEPICT;
   }
   extern void *u32_clip_fetch(UINT, DWORD *);
   DWORD bytes=0;
@@ -240,7 +244,8 @@ HANDLE W32API GetClipboardData(UINT f) {
   returned_sequence=GetClipboardSequenceNumber();
   HANDLE h = 0;
   if (u32_clip_handle_format(f)) {
-    h=u32_clip_handle_unpack(f,data,bytes); HeapFree(GetProcessHeap(),0,data);
+    h=f==source ? u32_clip_handle_unpack(f,data,bytes) : u32_clip_handle_synth(f,source,data,bytes);
+    HeapFree(GetProcessHeap(),0,data);
     UINT i=slot(f); if (returned[i]) u32_clip_handle_free(f,returned[i]); returned[i]=h;
     if (!h) u32_fail(87); return h;
   }
