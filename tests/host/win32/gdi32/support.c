@@ -189,6 +189,12 @@ __attribute__((weak)) DWORD W32API GetLastError(void) { return 2; }
 
 __attribute__((weak)) DWORD W32API GetCurrentProcessId(void) { return 1; }
 
+/* fx-bc-pr: the spooler asks the session server for the boot epoch and wakes
+ * the print worker; the host engine has no server (ERROR_NOT_SUPPORTED). */
+__attribute__((weak)) uint32_t w32_server_exchange(const void *in, uint32_t n, void *out, uint32_t cap, uint32_t *used) {
+  (void)in; (void)n; (void)out; (void)cap; if (used) *used = 0; return 50;
+}
+
 __attribute__((weak)) DWORD W32API GetFullPathNameA(const char *s, DWORD n, char *p, char **f) { (void)s; (void)n; (void)p; (void)f; return 0; }
 
 __attribute__((weak)) BOOL W32API FlushFileBuffers(void *h) { (void)h; return 1; }
