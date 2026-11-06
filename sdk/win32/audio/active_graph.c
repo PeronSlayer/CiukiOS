@@ -161,14 +161,16 @@ static int32_t W32API render(void *p,const WCHAR *file,const WCHAR *playlist){
   uint32_t length=0;hr=status(g,MCI_STATUS_LENGTH,&length);g->end=length;return hr;
 }
 static int32_t W32API render_control(void *p,const WCHAR *file){return render(p,file,0);}
-static int32_t W32API run_graph(void *p){
-  struct graph *g=owner(p);if(!g->device)return HR_NOTREADY;
-  if(g->state==1)return send(g,MCI_RESUME,0,0);
+static int32_t play_graph(struct graph *g){
   uint32_t length=0;int32_t hr=status(g,MCI_STATUS_LENGTH,&length);if(hr)return hr;
   /* MCI defaults to media end. A selected exclusive stop uses the preceding
    * millisecond; the video renderer maps that inclusive endpoint down. */
   struct mci_play play={.to=g->end?g->end-1:0};
   return send(g,MCI_PLAY,g->end<length?MCI_TO:0,&play);
+}
+static int32_t W32API run_graph(void *p){
+  struct graph *g=owner(p);if(!g->device)return HR_NOTREADY;
+  return g->state==1?send(g,MCI_RESUME,0,0):play_graph(g);
 }
 static int32_t W32API pause_graph(void *p){struct graph *g=owner(p);if(!g->device)return HR_NOTREADY;if(g->state==0){int32_t hr=run_graph(p);if(hr)return hr;}return send(g,MCI_PAUSE,0,0);}
 static int32_t W32API stop_graph(void *p){struct graph *g=owner(p);return g->device?send(g,MCI_STOP,0,0):0;}
@@ -191,7 +193,11 @@ static int32_t W32API positions(void *p,int64_t *cur,uint32_t cf,int64_t *end,ui
   if(target<0 || target>length || stop<target || stop>length)return HR_BAD;
   uint32_t state=g->state;int32_t hr=0;
   if(cf&3){struct mci_seek s={.to=time_ms(target)};hr=send(g,MCI_SEEK,MCI_TO,&s);}
-  if(!hr){g->end=time_ms(stop);if(state==2)hr=run_graph(p);else if(state==1)hr=pause_graph(p);}
+  if(!hr){g->end=time_ms(stop);if(state==2)hr=run_graph(p);else if(state==1){
+    /* RESUME retains MCI's old TO bound. Reprogram it even when only the
+     * stop changed, then restore pause at the existing current position. */
+    hr=play_graph(g);if(!hr)hr=send(g,MCI_PAUSE,0,0);
+  }}
   if(!hr && (cf&8))*cur=target;if(!hr && (ef&8))*end=stop;return hr;
 }
 static int32_t W32API get_positions(void *p,int64_t *a,int64_t *b){int32_t hr=current(p,a);return hr?hr:stop_position(p,b);}

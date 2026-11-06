@@ -19,6 +19,7 @@ static const struct guid builder=G(0x56a868a9,0xad4,0x11ce,0xb0,0x3a,0,0x20,0xaf
 static const struct guid control=G(0x56a868b1,0xad4,0x11ce,0xb0,0x3a,0,0x20,0xaf,0xb,0xa7,0x70);
 static const struct guid seeking=G(0x36b73880,0xc2c8,0x11cf,0x8b,0x46,0,0x80,0x5f,0x6c,0xef,0x60);
 static const struct guid events=G(0x56a868c0,0xad4,0x11ce,0xb0,0x3a,0,0x20,0xaf,0xb,0xa7,0x70);
+static const struct guid media_position=G(0x56a868b2,0xad4,0x11ce,0xb0,0x3a,0,0x20,0xaf,0xb,0xa7,0x70);
 static const struct guid basic_audio=G(0x56a868b3,0xad4,0x11ce,0xb0,0x3a,0,0x20,0xaf,0xb,0xa7,0x70);
 static const struct guid video=G(0x56a868b4,0xad4,0x11ce,0xb0,0x3a,0,0x20,0xaf,0xb,0xa7,0x70);
 extern int32_t DllGetClassObject(const void *,const void *,void **);
@@ -85,6 +86,44 @@ uint32_t mciSendCommandW(uint32_t device,uint32_t message,uintptr_t flags,void *
  assert(0);return 1;
 }
 #define METHOD(obj,slot,type) ((type)((struct object *)(obj))->v[slot])
+static void paused_bounds(void *g,void *c,void *s,void *e){
+ typedef int32_t (*simple_fn)(void *);
+ typedef int32_t (*seek_fn)(void *,int64_t *,uint32_t,int64_t *,uint32_t);
+ typedef int32_t (*time_fn)(void *,int64_t *);
+ typedef int32_t (*state_fn)(void *,int32_t,int32_t *);
+ typedef int32_t (*wait_fn)(void *,int32_t,int32_t *);
+ typedef int32_t (*put_fn)(void *,double);
+ void *p=0;assert(!METHOD(g,0,query_fn)(g,&media_position,&p));
+ /* Shrink and extend without seeking, then change both bounds while paused.
+  * The public getters, renderer endpoint and completion must agree. */
+ const uint32_t stops[]={40,80,60};
+ for(unsigned i=0;i<3;i++){
+  int64_t from=0,stop=800000,actual=0;
+  assert(!METHOD(s,14,seek_fn)(s,&from,1,&stop,1));
+  assert(!METHOD(c,8,simple_fn)(c));
+  if(i==1){stop=400000;assert(!METHOD(s,14,seek_fn)(s,0,0,&stop,1));}
+  from=i==2?200000:0;stop=(int64_t)stops[i]*10000;
+  assert(!METHOD(s,14,seek_fn)(s,i==2?&from:0,i==2?1:0,&stop,1));
+  int32_t state=-1;assert(!METHOD(c,10,state_fn)(c,0,&state) && state==1);
+  assert(!METHOD(s,11,time_fn)(s,&actual) && actual==stop);
+  assert(!METHOD(s,12,time_fn)(s,&actual) && actual==from);
+  assert(!METHOD(c,7,simple_fn)(c));
+  int32_t code=0;assert(!METHOD(e,9,wait_fn)(e,1000,&code) && code==1);
+  assert(!METHOD(s,12,time_fn)(s,&actual));
+  assert(actual==(int64_t)(stops[i]<80?stops[i]-1:80)*10000);
+ }
+ /* IMediaPosition's automation-era stop setter shares the same transport. */
+ int64_t from=0,stop=800000,actual=0;
+ assert(!METHOD(s,14,seek_fn)(s,&from,1,&stop,1));
+ assert(!METHOD(c,8,simple_fn)(c));
+ assert(!METHOD(p,11,put_fn)(p,0.04));
+ int32_t state=-1;assert(!METHOD(c,10,state_fn)(c,0,&state) && state==1);
+ assert(!METHOD(c,7,simple_fn)(c));
+ int32_t code=0;assert(!METHOD(e,9,wait_fn)(e,1000,&code) && code==1);
+ assert(!METHOD(s,12,time_fn)(s,&actual) && actual==390000);
+ METHOD(p,2,ref_fn)(p);
+ puts("PASS graph paused stop shrink/extend/seek and IMediaPosition completion");
+}
 void graph_mci_boundaries(void);
 int main(void){
  graph_mci_boundaries();
@@ -124,6 +163,9 @@ int main(void){
  assert(!METHOD(s,10,time_fn)(s,&length) && length==800000);
  assert(!METHOD(c,7,simple_fn)(c));assert(!METHOD(e,9,wait_fn)(e,1000,&code));assert(code==1);
  assert(parents==1 && visible==1 && positions==1 && plays==3);
+ paused_bounds(g,c,s,e);
+ assert(!METHOD(g,13,render_fn)(g,name,0));
+ paused_bounds(g,c,s,e);
  METHOD(a,2,ref_fn)(a);METHOD(w,2,ref_fn)(w);METHOD(e,2,ref_fn)(e);METHOD(s,2,ref_fn)(s);METHOD(c,2,ref_fn)(c);METHOD(g,2,ref_fn)(g);METHOD(f,2,ref_fn)(f);
- assert(!DllCanUnloadNow());assert(allocated==0 && close_calls==2);puts("PASS ActiveMovie COM graph render/seek/run/event/window/lifecycle");return 0;
+ assert(!DllCanUnloadNow());assert(allocated==0 && close_calls==3);puts("PASS ActiveMovie COM graph render/seek/run/event/window/lifecycle");return 0;
 }

@@ -92,6 +92,10 @@ static HRESULT force_native(struct force_effect *e,struct ciuki_force_control *q
   return DI_OK;
 }
 static struct force_effect *fv(IDirectInputEffect *p){return (struct force_effect *)p;}
+static HRESULT force_refresh(struct force_effect *e) {
+  struct ciuki_force_control q={.operation=CIUKI_FORCE_STATUS,.effect=e->handle};
+  HRESULT hr=force_call(e->device,&q);if(!hr)e->playing=q.state!=0;return hr;
+}
 static HRESULT W32API force_unload(IDirectInputEffect *p) {
   GUARD;struct force_effect *e=fv(p);if(!e->handle)return DI_NOEFFECT;
   HRESULT hr=force_ready(e->device);if(hr)return hr;
@@ -100,7 +104,7 @@ static HRESULT W32API force_unload(IDirectInputEffect *p) {
 static HRESULT W32API force_download(IDirectInputEffect *p) {
   GUARD;struct force_effect *e=fv(p);HRESULT hr=force_ready(e->device);if(hr)return hr;
   if(e->handle&&!e->dirty)return DI_NOEFFECT;
-  if(e->handle){if(e->playing)return DIERR_EFFECTPLAYING;hr=force_unload(p);if(hr<0)return hr;}
+  if(e->handle){hr=force_refresh(e);if(hr)return hr;if(e->playing)return DIERR_EFFECTPLAYING;hr=force_unload(p);if(hr<0)return hr;}
   struct ciuki_force_control q={.operation=CIUKI_FORCE_DOWNLOAD};hr=force_native(e,&q);if(!hr)hr=force_call(e->device,&q);if(!hr){e->handle=q.effect;e->dirty=0;}return hr;
 }
 static HRESULT W32API force_stop(IDirectInputEffect *p);
@@ -109,7 +113,7 @@ static HRESULT W32API force_start(IDirectInputEffect *p,DWORD iterations,DWORD f
   if(!iterations||flags&~(DIES_SOLO|DIES_NODOWNLOAD))return DIERR_INVALIDPARAM;
   if(flags&DIES_NODOWNLOAD){if(!e->handle)return DIERR_NOTDOWNLOADED;}
   else if(!e->handle || e->dirty){
-    if(e->handle && e->playing){hr=force_stop(p);if(hr<0)return hr;}
+    if(e->handle){hr=force_refresh(e);if(hr)return hr;if(e->playing){hr=force_stop(p);if(hr<0)return hr;}}
     hr=force_download(p);if(hr<0)return hr;
   }
   struct ciuki_force_control q={.operation=CIUKI_FORCE_START,.effect=e->handle,.iterations=iterations,.flags=flags&DIES_SOLO};
@@ -122,7 +126,7 @@ static HRESULT W32API force_stop(IDirectInputEffect *p) {
 static HRESULT W32API force_status(IDirectInputEffect *p,DWORD *state) {
   GUARD;if(!state)return DIERR_INVALIDPARAM;*state=0;struct force_effect *e=fv(p);HRESULT hr=force_ready(e->device);if(hr)return hr;
   if(!e->handle)return DIERR_NOTDOWNLOADED;
-  struct ciuki_force_control q={.operation=CIUKI_FORCE_STATUS,.effect=e->handle};hr=force_call(e->device,&q);if(!hr){e->playing=q.state!=0;*state=e->playing?DIEGES_PLAYING:0;}return hr;
+  hr=force_refresh(e);if(!hr)*state=e->playing?DIEGES_PLAYING:0;return hr;
 }
 static void force_fix_pointers(struct force_effect *e) {
   e->params.rgdwAxes=e->axes;e->params.rglDirection=e->directions;e->params.lpvTypeSpecificParams=e->specific;
@@ -149,6 +153,9 @@ static HRESULT W32API force_set(IDirectInputEffect *p,const DIEFFECT *params,DWO
   copy.dirty=1;
   copy.defined|=flags&DIEP_ALLPARAMS;force_fix_pointers(&copy);
   struct ciuki_force_control native={0};HRESULT hr=force_native(&copy,&native);if(hr<0&&hr!=DIERR_INCOMPLETEEFFECT)return hr;
+  if(!(flags&DIEP_NODOWNLOAD) && e->handle && !force_ready(e->device)){
+    hr=force_refresh(e);if(hr)return hr;copy.playing=e->playing;
+  }
   BOOL playing=e->playing;DWORD iterations=e->iterations;
   /* Reject an unsupported live update before modifying either cached or
    * downloaded parameters. NODOWNLOAD never changes the motor's state. */

@@ -700,6 +700,58 @@ No implementable lane item remains pending within the declared capabilities;
 the media/i386 sandbox restrictions, separate Direct3D integration and lead
 runtime/physical/original-media qualification remain explicit.
 
+## P2 review: paused bounds and completed effect state
+
+The two findings in `fx-bc-mm-review-1435.md` were reproduced against
+committed production code before implementation: the graph reports a 40-ms
+stop but completes at the old 80-ms renderer bound; a completed finite effect
+rejects a NORESTART update. Exact commands/results are in the P2 report.
+
+Primary sources rechecked before implementation:
+
+- [Setting and retrieving the position](https://learn.microsoft.com/en-us/windows/win32/directshow/setting-and-retrieving-the-position)
+  defines the paused current position as the next run's start, and the stop
+  as the streaming endpoint. `positions()` only re-pauses an already paused
+  renderer after a stop-only update. Reapply its playback bounds at the
+  current position and then restore pause; subsequent Run resumes those bounds.
+  Preserve full-media MCI_TO omission and selected-stop conversion.
+- [MCI_PLAY](https://learn.microsoft.com/en-us/windows/win32/multimedia/mci-play)
+  supplies current-position start and media-end defaults when FROM/TO are absent.
+- [SetParameters](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/ee417952(v=vs.85))
+  distinguishes updates to playing and stopped effects. The cached playing
+  bit outlives provider completion. Refresh provider state before deciding
+  rejection/restart; validate the replacement first and keep NODOWNLOAD local.
+- [Download](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/ee417938(v=vs.85))
+  also updates previously downloaded effects, and
+  [provider GetEffectStatus](https://learn.microsoft.com/en-us/windows/win32/api/dinputd/nf-dinputd-idirectinputeffectdriver-geteffectstatus)
+  reports whether an effect remains playing. Audit Download and dirty Start
+  against the same authoritative status; propagate query failures before any
+  replacement, stop or restart operation.
+
+The read-only Resource Kit `wrkc12_1.htm`, DirectInput/DirectShow and MCI
+sections, corroborates the Windows 98 services involved. This round changes
+no public ABI, device capability, memory limit, vendored code or UI layout.
+
+P2 final host evidence (2026-11-06; `date` checked before this record):
+
+| Check | Result |
+| --- | --- |
+| Before implementation | Both new fixtures fail against committed production code: paused stop completion retains 80 ms; completed NORESTART returns an error. |
+| Independent effect negative controls | Final fixture rejects HEAD separately for NORESTART, unintended default restart, dirty Download rejection and redundant dirty-Start Stop. |
+| Graph audit | Audio-only and video graphs pass paused shrink/extend, combined seek/stop, IMediaPosition stop setter, public position/state queries and completion; production endpoint conversion remains linked. |
+| Effect audit | All eleven GUIDs pass completed stopped updates, NORESTART, NODOWNLOAD/Download, dirty Start, query-failure preservation and retry. Real USB PID completion reports clear provider status for all eleven types without a client Stop. |
+| Codec / WinMM / DirectInput | 49 checks: 46 pass, three i386 seccomp SIGSYS skips. Full USB suite passes. |
+| ABI / target / API | 3,724 ABI checks pass with the repository's unavailable-m32 fallback. Nine i686 COFF units compile; inherited GSM symbols do not collide with 11 SDK libraries. API generation/freshness pass. No header changes or new ABI entries are needed. |
+| UI | Five real-toolkit checks pass; Recorder, Mixer, Media Player and Multimedia/codec/Sounds frames reviewed. |
+| Canonical media | Still blocked: eight passes, 16 forced LeakSanitizer/ptrace shutdown failures. Log audit finds no C assertion/ASan/UBSan failure; actual transport completion markers are present. No sanitizer requirement was weakened. |
+
+Exact commands and logs are in the P2 section of
+`build/codex/fx-bc-mm-report.md`. No policy decision is needed. Lead runtime
+checks must include pause/change-stop/resume through both position interfaces
+and natural PID completion followed by updates/Download/Start without an
+intermediate status call. Earlier media, physical-device, original-application
+and separate Direct3D qualification remains with the lead.
+
 ## Review fix round: transport boundaries and effect transactions
 
 The five findings in `fx-bc-mm-review-1220.md` were compared with production

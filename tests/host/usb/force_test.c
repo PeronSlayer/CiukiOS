@@ -97,6 +97,14 @@ int main(void){
   assert(!usb_force_control(owner,&q)&&q.effect);handles[type]=q.effect;
   struct ciuki_force_control start=query(CIUKI_FORCE_START);start.effect=q.effect;start.iterations=3;assert(!usb_force_control(owner,&start));
   start.operation=CIUKI_FORCE_STATUS;assert(!usb_force_control(owner,&start)&&start.state==1);
+  /* A device's finite-effect completion report is authoritative even when
+   * the client has issued no Stop or intermediate status request. */
+  uint8_t complete[64]={0};complete[0]=p->report[STATE].id;
+  unsigned block=0;for(unsigned i=0;i<EFFECTS;i++)if(p->slot[i].handle==q.effect)block=p->slot[i].block;
+  assert(block);raw(p,STATE,0x22,complete,block);raw(p,STATE,0xa0,complete,1);
+  unsigned before=transfers;
+  assert(usb_force_input(h,complete,1+(p->report[STATE].bits+7)/8)==1);
+  assert(!usb_force_control(owner,&start)&&!start.state&&transfers==before);
   start.operation=CIUKI_FORCE_STOP;assert(!usb_force_control(owner,&start));start.operation=CIUKI_FORCE_UNLOAD;assert(!usb_force_control(owner,&start));
   assert(usb_force_control(owner,&start)==-2);
  }
