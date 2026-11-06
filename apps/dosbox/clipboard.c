@@ -2,6 +2,7 @@
 #include "clipboard.h"
 #include "autorun.h"
 #include "clipboard_settings.h"
+#include "../desktop/win32_adapter.h"
 #include "../libdeskui/clipboard.h"
 #include "../libdeskui/clipstore.h"
 #include <ciuki/channel.h>
@@ -9,6 +10,7 @@
 #include <ciuki/surface.h>
 #include <errno.h>
 #include <poll.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -197,6 +199,40 @@ int dos_clip_action(unsigned action)
     unsigned char *paste=NULL;uint32_t bytes=0;
     if(!e)e=db_oem_encode(page,wide,n,&paste,&bytes,1);
     free(wide);if(e){free(paste);return e;}
+    state.paste=paste;state.page=page;state.paste_bytes=bytes;
+    state.paste_at=state.key_at=state.key_count=0;state.next_key=0;state.error=0;return 0;
+}
+int dos_clip_drop(const char *source)
+{
+    if(state.paste || state.marking)return -EBUSY;
+    unsigned page;int e=guest_page(&page);if(e)return e;
+    FILE *f=fopen(source,"rb");if(!f)return -errno;
+    char *text=malloc(16384),line[1042];size_t used=0;unsigned count=0;
+    if(!text){fclose(f);return -ENOMEM;}
+    if(!fgets(line,sizeof(line),f) || strcmp(line,"X\n"))e=-EINVAL;
+    while(!e && fgets(line,sizeof(line),f)){
+        size_t n=strlen(line);
+        if(n<3 || line[n-1]!='\n' || (line[0]!='F' && line[0]!='D') || line[1]!='/'){e=-EINVAL;break;}
+        line[--n]=0;char *path=line+1;
+        if((path[1]=='/') || (!strncmp(path,"/Network",8) && (!path[8] || path[8]=='/'))){e=-EOPNOTSUPP;break;}
+        for(const char *p=path;*p;p++)if((unsigned char)*p<32 || *p==127 || *p=='"' || *p=='\\'){e=-EINVAL;break;}
+        if(e)break;
+        char guest[260];e=desk_w32_dos_path(path,guest,sizeof(guest),line[0]=='D');if(e)break;
+        if(++count>128 || used+strlen(guest)+4>=16384){e=-E2BIG;break;}
+        if(used)text[used++]=' ';
+        text[used++]='"';size_t len=strlen(guest);memcpy(text+used,guest,len);used+=len;
+        text[used++]='"';
+    }
+    if(!e && ferror(f))e=-EIO;
+    if(fclose(f) && !e)e=-EIO;
+    if(!e && !count)e=-EINVAL;
+    void *wide=NULL;uint32_t n=0,bytes=0;unsigned char *paste=NULL;
+    if(!e)e=clip_text_encode(text,used,&wide,&n);
+    if(!e)e=db_oem_encode(page,wide,n,&paste,&bytes,1);
+    free(text);free(wide);
+    if(e){free(paste);return e;}
+    /* Reuse the clipboard typist, including focus, OEM checks and queue
+     * backpressure. No clipboard mutation and no Enter/command execution. */
     state.paste=paste;state.page=page;state.paste_bytes=bytes;
     state.paste_at=state.key_at=state.key_count=0;state.next_key=0;state.error=0;return 0;
 }

@@ -410,17 +410,6 @@ int desk_w32_launch_wait(enum desk_w32_kind kind,const struct desk_launch_record
 }
 /* Preserve the existing launcher's program identity, task authority, child
  * ledger and native-client permissions. Arguments and cwd are snapshotted by the same launcher. */
-extern int ciuki_devctl(int,uint32_t,void *,uint32_t) __attribute__((weak));
-__attribute__((weak)) int desk_w32_dos_media(void)
-{
-    if(!ciuki_devctl)return -ENOSYS;
-    int fd=open("/dev/media",O_RDONLY);if(fd<0)return -errno;
-    struct ciuki_media_state media={.version=CIUKI_MEDIA_VERSION,.size=sizeof(media)};
-    int e=ciuki_devctl(fd,MEDIA_GET_STATE,&media,sizeof(media)) ? -errno : 0;
-    close(fd);if(e)return e;
-    for(unsigned i=3;i<26;i++)if(media.removable_mask&(1u<<i))return (int)i;
-    return -ENODEV;
-}
 int desk_w32_native_shortcut(struct desktop *d,const struct desk_launch_record *r)
 {
     if(!d->launch || !desk_launch_valid(r))return -EINVAL;

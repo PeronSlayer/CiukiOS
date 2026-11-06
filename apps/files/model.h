@@ -198,6 +198,10 @@ int fm_volume(const char *path);
  * same drive moves and another drive copies. An explicit request the
  * target cannot perform is NONE; a default falls back to copy, then move. */
 unsigned fm_drop_effect(int source_volume, int target_volume, unsigned keys, unsigned allowed);
+/* Program-only selections default to shortcuts (Windows 98). Explicit keys
+ * still select copy/move/link. Directory and mixed selections use drive rules. */
+unsigned fm_drop_items_effect(char *const *paths, const char *types, unsigned count,
+                              int target_volume, unsigned keys, unsigned allowed);
 /* Whether dropping these sources into the destination folder can do
  * anything with this effect: -EINVAL for a folder into itself or a
  * descendant, -EEXIST for a move into the folder that already holds every

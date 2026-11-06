@@ -493,8 +493,9 @@ int fm_link_read(const struct fm_vfs *fs,const char *path,struct desk_launch_rec
     uint8_t *p; unsigned n; int e=op_read(fs,path,&p,DESK_LINK_BYTES,&n); if (e) return e;
     e=fm_link_decode(p,n,path,r); free(p); return e;
 }
-/* Resolve into a private candidate. Only user acceptance permits publication;
- * the same synced temporary-file/rename path serves other model writes. */
+/* Resolve into a private candidate. A unique saved inode/metadata match is
+ * automatic; weaker name/time matches require confirmation. Both use the
+ * same synced temporary-file/rename and stale-edit checks. */
 int fm_link_repair(const struct fm_vfs *fs,const char *source,struct desk_launch_record *record,struct fm_link_resolution *resolution)
 {
     struct desk_launch_record *candidate=malloc(sizeof(*candidate));
@@ -502,8 +503,8 @@ int fm_link_repair(const struct fm_vfs *fs,const char *source,struct desk_launch
     *candidate=*record;
     int e=fm_link_recover(fs,candidate,resolution);
     if(!e && resolution->result==FM_LINK_REPAIRED) {
-        if(!resolution->accept)e=-EAGAIN;
-        else {
+        if(!resolution->automatic && !resolution->accept)e=-EAGAIN;
+        else if(!resolution->automatic) {
             int accepted=resolution->accept(resolution->ctx,source,candidate->target);
             if(accepted<=0){e=accepted<0 ? accepted : -ECANCELED;resolution->result=FM_LINK_CANCELLED;}
         }
@@ -517,6 +518,14 @@ int fm_link_repair(const struct fm_vfs *fs,const char *source,struct desk_launch
         if(!e)e=fm_link_read(fs,source,current);
         if(!e && memcmp(current,record,sizeof(*record)))e=-EBUSY;
         free(current);
+        if(!e && resolution->automatic){
+            struct fm_meta actual;char path[FM_PATH];
+            e=fm_posix_path(path,candidate->target);
+            if(!e)e=fs->stat_path(fs->ctx,path,&actual);
+            if(!e && (actual.dev!=record->target_dev || actual.ino!=record->target_ino ||
+                (uint32_t)actual.type+1!=record->target_type || actual.size!=record->target_size ||
+                actual.modified!=record->target_modified))e=-EBUSY;
+        }
         if(!e) {
             uint8_t *bytes=malloc(DESK_LINK_BYTES);
             if(!bytes)e=-ENOMEM;
@@ -719,7 +728,7 @@ int fm_associate(const char *path,const char *program)
     if (!e) e=fm_registry_set(ext,"",cls);
     return e;
 }
-int fm_command_record(const char *command,const char *file,struct desk_launch_record *r)
+static int op_command_record(const char *command,const char *file,const char *const *extra,struct desk_launch_record *r)
 {
     memset(r,0,sizeof(*r)); r->show=1;
     snprintf(r->label,sizeof(r->label),"%.63s",!strncasecmp(file,"http://",7) || !strncasecmp(file,"https://",8)?"Web page":fm_basename(file));
@@ -738,6 +747,7 @@ int fm_command_record(const char *command,const char *file,struct desk_launch_re
         const char *s=p; unsigned n=1;
         if (*p=='%') {
             p++; if (*p=='1' || *p=='l' || *p=='L') { s=file; n=(unsigned)strlen(file); }
+            else if (*p>='2' && *p<='4' && extra) { s=extra[*p-'2']; n=(unsigned)strlen(s); }
             else if (*p=='%') s="%";
             else if (*p=='*') { s=""; n=0; }
             else return -EINVAL;
@@ -746,6 +756,30 @@ int fm_command_record(const char *command,const char *file,struct desk_launch_re
         memcpy(r->arguments+at,s,n); at+=n; p++;
     }
     return desk_launch_valid(r) ? 0 : -EINVAL;
+}
+int fm_command_record(const char *command,const char *file,struct desk_launch_record *r)
+{ return op_command_record(command,file,NULL,r); }
+/* Windows 98 printto: document, printer, driver, port. Never interpret a
+ * command through a host shell. Windows names cannot contain a quote/control. */
+int fm_printto(const char *path,const char *printer,const char *driver,const char *port,struct desk_launch_record *r)
+{
+    const char *extra[]={printer,driver,port};
+    for(unsigned i=0;i<3;i++) {
+        if(!extra[i] || !*extra[i])return -EINVAL;
+        for(const unsigned char *p=(const unsigned char *)extra[i];*p;p++)if(*p<32 || *p==127 || *p=='"')return -EINVAL;
+    }
+    if(strchr(path,'"'))return -EINVAL;
+    char ext[64],cls[260],key[400],command[1536];int e=op_extension(path,ext);if(e)return e;
+    e=fm_registry_get(ext,"",cls,sizeof(cls));if(e)return e;
+    if(!cls[0] || strchr(cls,'\\') || strchr(cls,'/'))return -EINVAL;
+    snprintf(key,sizeof(key),"%s\\shell\\printto\\command",cls);
+    e=op_command_get(key,command,sizeof(command));if(e)return e;
+    e=op_command_record(command,path,extra,r);
+    if(!e && r->target[1]==':') {
+        char display[FM_PATH];e=fm_display_path(display,path);
+        if(!e)e=op_command_record(command,display,extra,r);
+    }
+    return e;
 }
 int fm_browser_default(void)
 {

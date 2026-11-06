@@ -77,6 +77,7 @@ int dos_clip_service(void);
 void dos_clip_vm(uint32_t id, uint32_t generation, uint32_t server);
 int dos_clip_recv(struct ciuki_message *);
 int dos_clip_action(unsigned action); /* 1 Mark, 2 Copy, 3 Paste */
+int dos_clip_drop(const char *source); /* quoted drive paths, no Enter */
 int dos_clip_input(const struct desk_packet *);
 void dos_clip_tick(int focused);
 void dos_clip_policy(int fast);

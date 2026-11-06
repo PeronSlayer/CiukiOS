@@ -457,6 +457,15 @@ int main(void)
     assert(fm_drop_effect('C','C',0,FM_EFFECT_COPY)==FM_EFFECT_COPY && fm_drop_effect('E','C',0,FM_EFFECT_MOVE)==FM_EFFECT_MOVE);
     assert(fm_drop_effect('C','C',FM_KEY_SHIFT,FM_EFFECT_COPY)==FM_EFFECT_NONE && fm_drop_effect('C',0,0,cm)==FM_EFFECT_NONE && fm_drop_effect('C','C',0,0)==FM_EFFECT_NONE);
     char *drop_items[]={"/Documents/a.txt","/Documents/Sub"};
+    char *programs[]={"/Games/Run.EXE","/Programs/ciuknote"};
+    assert(fm_drop_items_effect(programs,"FF",2,'C',0,FM_EFFECTS)==FM_EFFECT_LINK);
+    assert(fm_drop_items_effect(programs,"FF",2,'D',0,FM_EFFECTS)==FM_EFFECT_LINK);
+    assert(fm_drop_items_effect(programs,"FF",2,'C',FM_KEY_SHIFT,FM_EFFECTS)==FM_EFFECT_MOVE);
+    assert(fm_drop_items_effect(programs,"FF",2,'C',FM_KEY_CTRL,FM_EFFECTS)==FM_EFFECT_COPY);
+    assert(fm_drop_items_effect(programs,"FD",2,'C',0,FM_EFFECTS)==FM_EFFECT_MOVE);
+    assert(fm_drop_items_effect(programs,"FF",2,'C',0,FM_EFFECT_COPY)==FM_EFFECT_COPY);
+    assert(fm_drop_items_effect(drop_items,"FD",2,'C',0,FM_EFFECTS)==FM_EFFECT_MOVE);
+    assert(fm_drop_items_effect(drop_items,"FD",2,'D',0,FM_EFFECTS)==FM_EFFECT_COPY);
     assert(!fm_drop_check(drop_items,2,"/Documents/Other",FM_EFFECT_MOVE) && fm_drop_check(drop_items,2,"/Documents/Sub/In",FM_EFFECT_COPY)==-EINVAL);
     assert(fm_drop_check(drop_items,2,"/Documents",FM_EFFECT_MOVE)==-EEXIST && !fm_drop_check(drop_items,2,"/Documents",FM_EFFECT_COPY));
     puts("PASS fx-19 drop effect rule: volumes, same/other drive default, Shift/Ctrl/Ctrl+Shift/Alt, allowed-set fallback, folder into itself, same-folder move");

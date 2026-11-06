@@ -3313,7 +3313,7 @@ static unsigned drag_evaluate(struct files_app *a, int x, int y, unsigned keys, 
     /* A CD source permits copy and shortcuts; a CD target accepts nothing. */
     *allowed = read_only_volume(a, target) ? 0 : read_only_volume(a, source) ? FM_EFFECT_COPY | FM_EFFECT_LINK : FM_EFFECTS;
     for (unsigned i = 0; i < a->drag_count && *allowed; i++) if (a->drag_types[i] == 'D' && fm_beneath(destination, a->drag_paths[i])) *allowed = 0;
-    unsigned effect = fm_drop_effect(source, target, keys, *allowed);
+    unsigned effect = fm_drop_items_effect(a->drag_paths,a->drag_types,a->drag_count,target,keys,*allowed);
     if (effect && fm_drop_check(a->drag_paths, a->drag_count, destination, effect)) {
         int reposition=effect==FM_EFFECT_MOVE && widget==W_LIST && index<0 &&
             W(a,W_LIST)->view==DU_ICONS && !folder_view(a)->auto_arrange;

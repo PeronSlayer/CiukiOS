@@ -8,8 +8,21 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
 extern int desk_w32_dos_media(void) __attribute__((weak));
 extern int ciuki_file_info_get(const char *,struct ciuki_file_info *) __attribute__((weak));
+extern int ciuki_devctl(int,uint32_t,void *,uint32_t) __attribute__((weak));
+__attribute__((weak)) int desk_w32_dos_media(void)
+{
+    if(!ciuki_devctl)return -ENOSYS;
+    int fd=open("/dev/media",O_RDONLY);if(fd<0)return -errno;
+    struct ciuki_media_state media={.version=CIUKI_MEDIA_VERSION,.size=sizeof(media)};
+    int e=ciuki_devctl(fd,MEDIA_GET_STATE,&media,sizeof(media)) ? -errno : 0;
+    close(fd);if(e)return e;
+    for(unsigned i=3;i<26;i++)if(media.removable_mask&(1u<<i))return (int)i;
+    return -ENODEV;
+}
 int desk_w32_native_path(const char *path, char *out, size_t cap)
 {
     if (!path || !out || !cap) return -EINVAL;
@@ -125,6 +138,10 @@ static int dos_guest_drive(char *path)
     if(removable<0)return removable;
     if(path[0]!='A'+removable)return -ENODEV;
     path[0]='E';return 0;
+}
+int desk_w32_dos_path(const char *native,char *out,size_t cap,int directory)
+{
+    int e=dos_alias(native,out,cap,directory);return e ? e : dos_guest_drive(out);
 }
 int desk_w32_dos_prepare(const struct desk_launch_record *r,struct desk_dos_startup *out)
 {

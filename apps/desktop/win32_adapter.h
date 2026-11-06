@@ -9,6 +9,8 @@
 uint32_t desk_w32_exchange(const void *, uint32_t, void *, uint32_t, uint32_t *);
 struct desk_dos_startup { char executable[260], arguments[128], directory[68], profile[97]; };
 int desk_w32_dos_prepare(const struct desk_launch_record *,struct desk_dos_startup *);
+/* FAT aliases and the actual DFV2 drive mapping, shared by launch and drops. */
+int desk_w32_dos_path(const char *,char *,size_t,int directory);
 int desk_w32_dos_command(const struct desk_launch_record *,char *,size_t);
 int ciuki_win32_uninstall_list(struct desk_uninstall_entry *, unsigned);
 int ciuki_win32_uninstall_page(struct desk_uninstall_entry *, unsigned,const struct desk_uninstall_entry *after);

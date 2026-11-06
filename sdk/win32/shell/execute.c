@@ -49,6 +49,25 @@ static DWORD refused(const char *file){
 static int append(char *out,DWORD cap,DWORD *at,const char *s){
   while(*s){if(*at+1>=cap)return 0;out[(*at)++]=*s++;}out[*at]=0;return 1;
 }
+/* printto's extra operands are printer, driver and port, as individually
+ * quoted Windows arguments. Reject malformed input before starting a task. */
+static int print_operands(const char *parameters,char values[3][1024]){
+  const char *p=parameters?parameters:"";
+  for(unsigned k=0;k<3;k++){
+    while(*p==' ' || *p=='\t')p++;
+    if(k && !*p){values[k][0]=0;continue;}
+    int quoted=*p=='"';if(quoted)p++;unsigned n=0;
+    while(*p && (quoted?*p!='"':*p!=' ' && *p!='\t')){
+      if((uint8_t)*p<32 || *p=='"' || n==1023)return 0;
+      values[k][n++]=*p++;
+    }
+    values[k][n]=0;
+    if(quoted){if(*p!='"')return 0;p++;if(*p && *p!=' ' && *p!='\t')return 0;}
+    if(!n)return 0;
+  }
+  while(*p==' ' || *p=='\t')p++;
+  return !*p;
+}
 static DWORD command_for(const char *file,const char *verb,const char *parameters,char *exe,char *command){
   const char *ext=extension(file);char templ[2048];
   if(!w32_stricmp(ext,".exe") || !w32_stricmp(ext,".com") || !w32_stricmp(ext,".bat")){
@@ -63,18 +82,27 @@ static DWORD command_for(const char *file,const char *verb,const char *parameter
   if(!*ext || !read_default(ext,cls,sizeof(cls),0))return 1155;
   DWORD at=0;key[0]=0;
   if(!append(key,sizeof(key),&at,cls) || !append(key,sizeof(key),&at,"\\shell\\") || !append(key,sizeof(key),&at,verb) || !append(key,sizeof(key),&at,"\\command") || !read_default(key,templ,sizeof(templ),1))return 1155;
-  at=0;command[0]=0;
+  char (*operands)[1024]=0;
+  if(!w32_stricmp(verb,"printto")){
+    operands=shell_alloc(3*1024);if(!operands)return 8;
+    if(!print_operands(parameters,operands)){shell_free(operands);return 87;}
+  }
+  at=0;command[0]=0;DWORD result=0;
   for(unsigned i=0;templ[i];i++){
     const char *sub=0;char c[2]={templ[i],0};
     if(templ[i]=='%' && templ[i+1]){
       if(templ[i+1]=='1' || templ[i+1]=='l' || templ[i+1]=='L')sub=file;
+      else if(templ[i+1]>='2' && templ[i+1]<='4' && operands){
+        sub=operands[templ[i+1]-'2'];if(!*sub){result=87;break;}
+      }
       else if(templ[i+1]=='*')sub=parameters?parameters:"";
       else if(templ[i+1]=='%')sub="%";
-      else return 1155;
+      else {result=1155;break;}
       i++;
     }
-    if(!append(command,32768,&at,sub?sub:c))return 206;
+    if(!append(command,32768,&at,sub?sub:c)){result=206;break;}
   }
+  shell_free(operands);if(result)return result;
   const char *p=command;while(*p==' ' || *p=='\t')p++;
   int quote=*p=='"';if(quote)p++;unsigned n=0;
   while(*p && (quote?*p!='"':*p!=' ' && *p!='\t')){if(n==259)return 206;exe[n++]=*p++;}
@@ -151,8 +179,8 @@ BOOL W32API ShellExecuteExA(SHELL_EXECUTE *a){
   a->process=0;a->instance=0;
   const char *verb=a->verb && *a->verb?a->verb:"open";
   DWORD e=refused(a->file);
-  if(!e && w32_stricmp(verb,"open") && w32_stricmp(verb,"explore") && w32_stricmp(verb,"print"))e=1155;
-  if(!e && w32_stricmp(verb,"print")){
+  if(!e && w32_stricmp(verb,"open") && w32_stricmp(verb,"explore") && w32_stricmp(verb,"print") && w32_stricmp(verb,"printto"))e=1155;
+  if(!e && w32_stricmp(verb,"print") && w32_stricmp(verb,"printto")){
     DWORD attributes=GetFileAttributesA(a->file);
     if(attributes!=0xffffffffu && (attributes&0x10)){
       e=open_folder(a->file,!w32_stricmp(verb,"explore"));

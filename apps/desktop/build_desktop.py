@@ -194,7 +194,7 @@ def build():
                            # sec-user-03: LOGON session binding and the private LOGON client
                            "logon_session.c", "../logon/logon_proto.c", "../logon/client_ciuki.c"],
                "demo": ["../demo/demo.c", "protocol.c", "compositor.c", "theme.c"],
-               "dosbox": ["../dosbox/dosbox.c", "../dosbox/clipboard.c", "protocol.c"]}
+               "dosbox": ["../dosbox/dosbox.c", "../dosbox/clipboard.c", "win32_launch.c", "protocol.c"]}
     evidence, commands = {}, {}
     sdk = json.loads((SDK / "manifest.json").read_text())
     objects = []
@@ -231,7 +231,8 @@ def build():
     sources["control"] = ["../files/model.c", "users.c", "users_io.c", "startup.c", "win32_syscall.c", "win32_native.c", "win32_registry.c", "win32_service.c", "win32_restart.c", "win32_launch.c", "autoplay_registry.c", "../control/main.c", "../control/decoder.c", "../control/programs.c", "../control/components.c", "../control/app.c", "../control/accounts_client.c", "../logon/logon_proto.c", "../logon/client_ciuki.c", "../systools/devctl.c", "../systools/profiles.c", "../control/driver_pack_ui.c", "../control/driver_pack.c", "../control/driver_pack_io.c", "../../src/kernel/ndis/package.c", "../../src/kernel/lib/sha256.c", "../control/display.c", "../control/fonts.c", "../control/fonts_service.c", "sounds.c", "sound_storage.c", "settings.c", "power_policy.c", "settings_io.c", "wallpaper.c", "image.c"]
     sources["regedit"] = ["../regedit/main.c", "../regedit/app.c", "../accessories/acc.c"]
     sources["gfxdemo"] = ["../gfxdemo/main.c", "../gfxdemo/app.c", "../gfxdemo/scene.c", "../accessories/acc.c"]
-    sources["printers"] = ["../printers/main.c", "../libprint/print.c", "../accessories/acc.c"]
+    sources["printers"] = ["../printers/main.c", "../files/model.c", "../files/registry_transport.c", "../libprint/print.c", "../libprint/render.c",
+                           "../accessories/acc.c", "../accessories/viewer_model.c", "../accessories/viewer_stb.c"]
     sources["printspool"] = ["../printers/spool.c", "../libprint/print.c"]
     for name, files in ACCESSORIES.items():
         sources[name] = [f"../accessories/{p}" for p in (*files, "acc.c")]

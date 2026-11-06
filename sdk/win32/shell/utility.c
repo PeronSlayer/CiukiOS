@@ -16,30 +16,55 @@ void W32API DragAcceptFiles(HWND window,BOOL accept){
   LONG style=GetWindowLongA(window,-20);
   SetWindowLongA(window,-20,accept?style|0x10:style&~0x10);
 }
-UINT W32API DragQueryFileA(HANDLE drop,UINT index,char *out,UINT cap){
+static UINT drag_query(HANDLE drop,UINT index,void *out,UINT cap,int want_wide){
   DWORD n=GlobalSize(drop);const uint8_t *p=GlobalLock(drop);UINT result=0;
   if(!p || n<20)goto done;
-  DWORD at=w32_u32(p),wide=w32_u32(p+16);if(at<20 || at>=n || (wide && at%2))goto done;
-  UINT count=0;
-  while(at<n){
-    DWORD begin=at,chars=0,step=wide?2:1;
-    while(at+step<=n && (wide?w32_u16(p+at):p[at])){chars++;at+=step;}
-    if(at+step>n)goto done;
-    if(!chars){if(index==~0u)result=count;goto done;}
-    if(count++==index){
-      if(wide){
-        WCHAR *temp=shell_alloc((chars+1)*2);if(!temp)goto done;
-        w32_copy(temp,p+begin,chars*2);temp[chars]=0;
-        int needed=WideCharToMultiByte(1252,0,temp,-1,0,0,0,0);
-        result=needed>0?(UINT)needed-1:0;
-        if(out && cap){char a[260];if(result>=sizeof(a) || !shell_ansi(temp,a,sizeof(a))){result=0;}else{UINT take=result<cap?result:cap-1;w32_copy(out,a,take);out[take]=0;}}
-        shell_free(temp);
-      }else {result=chars;if(out && cap){UINT take=chars<cap?chars:cap-1;w32_copy(out,p+begin,take);out[take]=0;}}
-      goto done;
+  DWORD at=w32_u32(p),wide=w32_u32(p+16),step=wide?2:1;
+  if(at<20 || at>n || n-at<step*2 || (wide && at%2))goto done;
+  UINT count=0;DWORD selected=0,chars=0;
+  /* Validate the entire MULTI_SZ before exposing any item. A malformed tail
+   * must not make item zero appear to be a valid drop. */
+  for(;;){
+    DWORD begin=at,length=0;
+    while(n-at>=step && (wide?w32_u16(p+at):p[at])){length++;at+=step;}
+    if(n-at<step)goto done;
+    if(!length){
+      if(!count && (n-at<step*2 || (wide?w32_u16(p+at+step):p[at+step])))goto done;
+      break;
     }
-    at+=step;
+    if(count==index){selected=begin;chars=length;}
+    count++;at+=step;
   }
+  if(index==~0u){result=count;goto done;}
+  if(index>=count)goto done;
+  const void *text=p+selected;void *converted=0;
+  if(!!wide!=want_wide){
+    if(chars>0x3fffffffu)goto done;
+    int units=want_wide?MultiByteToWideChar(1252,0,text,(int)chars,0,0):
+      WideCharToMultiByte(1252,0,text,(int)chars,0,0,0,0);
+    if(units<=0 || (unsigned)units>0x3fffffffu)goto done;
+    converted=shell_alloc((DWORD)units*(want_wide?2u:1u));if(!converted)goto done;
+    int got=want_wide?MultiByteToWideChar(1252,0,text,(int)chars,converted,units):
+      WideCharToMultiByte(1252,0,text,(int)chars,converted,units,0,0);
+    if(got!=units){shell_free(converted);goto done;}
+    text=converted;chars=(DWORD)units;
+  }
+  result=chars;
+  if(out && !cap)result=0;
+  if(out && cap){
+    result=chars<cap?chars:cap-1;
+    w32_copy(out,text,result*(want_wide?2u:1u));
+    if(want_wide)((WCHAR *)out)[result]=0;else ((char *)out)[result]=0;
+  }
+  shell_free(converted);
 done:if(p)GlobalUnlock(drop);return result;
+}
+UINT W32API DragQueryFileA(HANDLE drop,UINT index,char *out,UINT cap){return drag_query(drop,index,out,cap,0);}
+UINT W32API DragQueryFileW(HANDLE drop,UINT index,WCHAR *out,UINT cap){return drag_query(drop,index,out,cap,1);}
+BOOL W32API DragQueryPoint(HANDLE drop,POINT *out){
+  DWORD n=GlobalSize(drop);const uint8_t *p=GlobalLock(drop);BOOL client=0;
+  if(p && n>=20 && out){out->x=(LONG)w32_u32(p+4);out->y=(LONG)w32_u32(p+8);client=!w32_u32(p+12);}
+  if(p)GlobalUnlock(drop);return client;
 }
 void W32API DragFinish(HANDLE drop){GlobalFree(drop);}
 

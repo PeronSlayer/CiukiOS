@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 struct link;
 struct interface {const void *const *vt;struct link *owner;};
 struct factory {const void *const *vt;ULONG refs;};
@@ -119,6 +120,136 @@ static void cross_consumer_links(struct interface *link,struct interface *persis
   assert(DeleteFileA(path));
   puts("PASS CIUKLNK3/v4 desktop -> Win32 Load/Save -> desktop/iconx round trips: custom/target icons, full identity, edits and malformed records");
 }
+static void slow_link_search(const char *pattern)
+{ (void)pattern;struct timespec delay={0,5000000};assert(!nanosleep(&delay,NULL)); }
+static void open_test_link(const WCHAR *name,struct interface **link,struct interface **persist)
+{
+  SHELL_GUID cls=guid(0x21401),fid=guid(1),iid=guid(0x214ee),pid=guid(0x10b);
+  struct factory *factory=0;
+  assert(!DllGetClassObject(&cls,&fid,(void **)&factory));
+  assert(!METHOD(factory,3,HRESULT(*)(struct factory *,void *,const SHELL_GUID *,void **))(factory,0,&iid,(void **)link));
+  METHOD(factory,2,ULONG(*)(struct factory *))(factory);
+  assert(!METHOD(*link,0,HRESULT(*)(struct interface *,const SHELL_GUID *,void **))(*link,&pid,(void **)persist));
+  assert(!METHOD(*persist,5,HRESULT(*)(struct interface *,const WCHAR *,DWORD))(*persist,name,0));
+}
+static void close_test_link(struct interface *link,struct interface *persist)
+{
+  assert(METHOD(persist,2,ULONG(*)(struct interface *))(persist)==1);
+  assert(!METHOD(link,2,ULONG(*)(struct interface *))(link));
+}
+static void automatic_link_persistence(void)
+{
+  assert(shell_mkdirs("C:\\AutoResolve"));
+  host_put("C:\\AutoResolve\\old.exe","track this target");
+  struct desk_launch_record original={.label="Persistent link",.target="C:\\AutoResolve\\old.exe",
+    .arguments="--keep \"two words\"",.directory="C:\\AutoResolve",.icon="C:\\custom.ico",
+    .show=7,.icon_index=-3,.hotkey=0x0646};
+  uint8_t bytes[4096];unsigned size=desk_link_encode(&original,bytes,sizeof(bytes));assert(size);
+  WCHAR name[260];assert(shell_wide("C:\\AutoResolve\\saved.lnk",name,260));
+  const DWORD flags[]={1,9,13,5}; /* ordinary, NOUPDATE, UPDATE|NOUPDATE, UPDATE */
+  for(unsigned k=0;k<4;k++){
+    if(k)assert(MoveFileA("C:\\AutoResolve\\renamed.exe",original.target));
+    HANDLE h=CreateFileA("C:\\AutoResolve\\saved.lnk",0x40000000u,0,0,2,128,0);DWORD n;
+    assert(h!=K32_INVALID && WriteFile(h,bytes,size,&n,0) && n==size && CloseHandle(h));
+    struct interface *link,*persist;open_test_link(name,&link,&persist);
+    /* Establish identity, then test resolution of a genuinely loaded object. */
+    assert(!METHOD(link,19,HRESULT(*)(struct interface *,HANDLE,DWORD))(link,0,1));
+    assert(MoveFileA(original.target,"C:\\AutoResolve\\renamed.exe"));
+    assert(!METHOD(link,19,HRESULT(*)(struct interface *,HANDLE,DWORD))(link,0,flags[k]));
+    char target[260];
+    assert(!METHOD(link,3,HRESULT(*)(struct interface *,char *,int,void *,DWORD))(link,target,260,0,0));
+    assert(!strcmp(target,flags[k]&8?original.target:"C:\\AutoResolve\\renamed.exe"));
+    if(k==0)assert(!METHOD(persist,4,HRESULT(*)(struct interface *))(persist));
+    if(k==3)assert(METHOD(persist,4,HRESULT(*)(struct interface *))(persist)==1);
+    close_test_link(link,persist); /* no explicit Save, including on release */
+    open_test_link(name,&link,&persist);
+    assert(!METHOD(link,3,HRESULT(*)(struct interface *,char *,int,void *,DWORD))(link,target,260,0,0));
+    assert(!strcmp(target,k==3?"C:\\AutoResolve\\renamed.exe":original.target));
+    close_test_link(link,persist);
+    h=CreateFileA("C:\\AutoResolve\\saved.lnk",0x80000000u,1,0,3,0,0);
+    assert(h!=K32_INVALID && ReadFile(h,bytes,sizeof(bytes),&n,0) && CloseHandle(h));
+    struct desk_launch_record actual,expected=original;
+    assert(desk_link_decode(bytes,n,&actual));
+    if(k==3){
+      strcpy(expected.target,"C:\\AutoResolve\\renamed.exe");
+      expected.target_type=actual.target_type;expected.target_ino=actual.target_ino;
+      expected.target_dev=actual.target_dev;expected.target_size=actual.target_size;
+      expected.target_modified=actual.target_modified;assert(expected.target_type && expected.target_ino);
+    }
+    assert(!memcmp(&actual,&expected,sizeof(actual)));
+    /* Start each variant from the identical v3 shortcut. */
+    size=desk_link_encode(&original,bytes,sizeof(bytes));assert(size);
+  }
+  /* A missing link directory makes automatic persistence fail. Do not
+   * report a successful durable repair or clear IsDirty on that error. */
+  assert(shell_mkdirs("C:\\AutoResolve\\Links"));
+  assert(MoveFileA("C:\\AutoResolve\\renamed.exe",original.target));
+  HANDLE h=CreateFileA("C:\\AutoResolve\\Links\\saved.lnk",0x40000000u,0,0,2,128,0);DWORD n;
+  assert(h!=K32_INVALID && WriteFile(h,bytes,size,&n,0) && n==size && CloseHandle(h));
+  assert(shell_wide("C:\\AutoResolve\\Links\\saved.lnk",name,260));
+  struct interface *link,*persist;open_test_link(name,&link,&persist);
+  assert(!METHOD(link,19,HRESULT(*)(struct interface *,HANDLE,DWORD))(link,0,1));
+  assert(MoveFileA(original.target,"C:\\AutoResolve\\renamed.exe"));
+  assert(MoveFileA("C:\\AutoResolve\\Links","C:\\AutoResolve\\Hidden"));
+  /* The POSIX adapter maps ENOENT (including missing parents) to 2. */
+  assert(METHOD(link,19,HRESULT(*)(struct interface *,HANDLE,DWORD))(link,0,5)==(HRESULT)0x80070002u);
+  assert(!METHOD(persist,4,HRESULT(*)(struct interface *))(persist));
+  close_test_link(link,persist);
+  assert(MoveFileA("C:\\AutoResolve\\Hidden","C:\\AutoResolve\\Links"));
+  open_test_link(name,&link,&persist);char target[260];
+  assert(!METHOD(link,3,HRESULT(*)(struct interface *,char *,int,void *,DWORD))(link,target,260,0,0));
+  assert(!strcmp(target,original.target));close_test_link(link,persist);
+  assert(DeleteFileA("C:\\AutoResolve\\Links\\saved.lnk") && RemoveDirectoryA("C:\\AutoResolve\\Links"));
+  assert(DeleteFileA("C:\\AutoResolve\\saved.lnk") && DeleteFileA("C:\\AutoResolve\\renamed.exe"));
+  assert(RemoveDirectoryA("C:\\AutoResolve"));
+  puts("PASS fx-bc SLR_UPDATE persists across release/fresh Load without Save; ordinary Resolve/NOUPDATE preserve disk and all launch fields");
+}
+static void moved_links(struct interface *link,struct interface *persist)
+{
+  assert(shell_mkdirs("C:\\Tracking") && shell_mkdirs("E:\\Tracking"));
+  host_put("C:\\Tracking\\Move.exe","track me");
+  assert(!METHOD(link,20,HRESULT(*)(struct interface *,const char *))(link,"C:\\Tracking\\Move.exe"));
+  WCHAR name[260];assert(shell_wide("C:\\Tracking\\Move.lnk",name,260));
+  /* This is an existing object: Resolve establishes metadata before a move. */
+  assert(!METHOD(link,19,HRESULT(*)(struct interface *,HANDLE,DWORD))(link,0,1));
+  assert(!METHOD(persist,6,HRESULT(*)(struct interface *,const WCHAR *,BOOL))(persist,name,1));
+  assert(!METHOD(persist,5,HRESULT(*)(struct interface *,const WCHAR *,DWORD))(persist,name,0));
+  assert(MoveFileA("C:\\Tracking\\Move.exe","C:\\Tracking\\Renamed.exe"));
+  char path[260];
+  assert(METHOD(link,19,HRESULT(*)(struct interface *,HANDLE,DWORD))(link,0,0x11)<0);
+  assert(!METHOD(link,19,HRESULT(*)(struct interface *,HANDLE,DWORD))(link,0,9));
+  assert(!METHOD(link,3,HRESULT(*)(struct interface *,char *,int,void *,DWORD))(link,path,260,0,0));
+  assert(!strcmp(path,"C:\\Tracking\\Move.exe")); /* NOUPDATE */
+  assert(!METHOD(link,19,HRESULT(*)(struct interface *,HANDLE,DWORD))(link,0,5));
+  assert(!METHOD(link,3,HRESULT(*)(struct interface *,char *,int,void *,DWORD))(link,path,260,0,0));
+  assert(!strcmp(path,"C:\\Tracking\\Renamed.exe"));
+  /* UPDATE must persist a loaded link itself. Reload without a client Save. */
+  assert(!METHOD(persist,5,HRESULT(*)(struct interface *,const WCHAR *,DWORD))(persist,name,0));
+  assert(!METHOD(link,3,HRESULT(*)(struct interface *,char *,int,void *,DWORD))(link,path,260,0,0));
+  assert(!strcmp(path,"C:\\Tracking\\Renamed.exe"));
+  assert(CopyFileA(path,"E:\\Tracking\\Renamed.exe",1) && DeleteFileA(path));
+  assert(!METHOD(link,19,HRESULT(*)(struct interface *,HANDLE,DWORD))(link,0,5));
+  assert(!METHOD(link,3,HRESULT(*)(struct interface *,char *,int,void *,DWORD))(link,path,260,0,0));
+  assert(!strcmp(path,"E:\\Tracking\\Renamed.exe"));
+  assert(CopyFileA(path,"C:\\Tracking\\Renamed.exe",1));
+  assert(shell_mkdirs("C:\\Tracking\\Other") && CopyFileA(path,"C:\\Tracking\\Other\\Renamed.exe",1));
+  assert(DeleteFileA(path));
+  assert(METHOD(link,19,HRESULT(*)(struct interface *,HANDLE,DWORD))(link,0,1)<0 && GetLastError()==183);
+  host_scan_hook=slow_link_search;
+  assert(METHOD(link,19,HRESULT(*)(struct interface *,HANDLE,DWORD))(link,0,(1u<<16)|1)<0 && GetLastError()==1460);
+  host_scan_hook=NULL;
+  extern char host_link_selection[260];extern unsigned host_link_dialogs;
+  unsigned dialogs=host_link_dialogs;host_cancel=1;
+  assert(METHOD(link,19,HRESULT(*)(struct interface *,HANDLE,DWORD))(link,0,0x10)<0 && GetLastError()==1223 && host_link_dialogs==dialogs+1);
+  host_cancel=0;strcpy(host_link_selection,"C:\\Tracking\\Renamed.exe");
+  assert(!METHOD(link,19,HRESULT(*)(struct interface *,HANDLE,DWORD))(link,0,0x10));
+  assert(!METHOD(link,3,HRESULT(*)(struct interface *,char *,int,void *,DWORD))(link,path,260,0,0) && !strcmp(path,host_link_selection));
+  host_link_selection[0]=0;
+  assert(DeleteFileA("C:\\Tracking\\Renamed.exe") && DeleteFileA("C:\\Tracking\\Other\\Renamed.exe") && RemoveDirectoryA("C:\\Tracking\\Other"));
+  assert(DeleteFileA("C:\\Tracking\\Move.lnk"));
+  assert(RemoveDirectoryA("C:\\Tracking") && RemoveDirectoryA("E:\\Tracking"));
+  puts("PASS fx-bc IShellLink moved-target search: rename, cross-volume copy/delete, NOSEARCH, NOUPDATE, update, ambiguity and timeout");
+}
 static void links(void){
   SHELL_GUID cls=guid(0x21401),factory_id=guid(1),link_id=guid(0x214ee),persist_id=guid(0x10b);
   struct factory *factory=0;struct interface *link=0,*persist=0;
@@ -147,12 +278,17 @@ static void links(void){
   HANDLE h=CreateFileA("C:\\WINDOWS\\Desktop\\Fixture.lnk",0x80000000,1,0,3,0,0);assert(h!=K32_INVALID);
   uint8_t bytes[4096];DWORD got;assert(ReadFile(h,bytes,sizeof(bytes),&got,0));CloseHandle(h);
   struct desk_launch_record expected={.label="Fixture \xe2\x82\xac",.target="C:\\Program Files\\Ciuki Fixture\\fixture.exe",.arguments="--title \"two words\"",.directory="C:\\Program Files\\Ciuki Fixture",.icon="C:\\Program Files\\Ciuki Fixture\\fixture.exe",.show=3,.icon_index=-3,.hotkey=0x0646},decoded;
-  assert(desk_link_decode(bytes,got,&decoded));assert(!memcmp(&expected,&decoded,sizeof(expected)));
+  assert(desk_link_decode(bytes,got,&decoded));
+  expected.target_type=decoded.target_type;expected.target_ino=decoded.target_ino;expected.target_dev=decoded.target_dev;
+  expected.target_size=decoded.target_size;expected.target_modified=decoded.target_modified;
+  assert(!memcmp(&expected,&decoded,sizeof(expected)));
   for(DWORD n=0;n<got;n++)assert(!desk_link_decode(bytes,n,&decoded));
   assert(!METHOD(persist,5,HRESULT(*)(struct interface *,const WCHAR *,DWORD))(persist,filename,0));
   assert(!METHOD(link,12,HRESULT(*)(struct interface *,uint16_t *))(link,&hotkey) && hotkey==0x0646);
   uint8_t encoded[4096];assert(desk_link_encode(&expected,encoded,sizeof(encoded))==got && !memcmp(bytes,encoded,got));
-  cross_consumer_links(link,persist,&expected);
+  struct desk_launch_record legacy=expected;legacy.target_type=0;legacy.target_ino=legacy.target_dev=legacy.target_size=legacy.target_modified=0;
+  cross_consumer_links(link,persist,&legacy);
+  moved_links(link,persist);
   assert(!METHOD(persist,5,HRESULT(*)(struct interface *,const WCHAR *,DWORD))(persist,filename,0));
   const DWORD keys[]={0,0x0846,0x10046,0x1046,0x0600};
   for(unsigned k=0;k<sizeof(keys)/sizeof(*keys);k++){
@@ -314,6 +450,14 @@ static void execute(void){
   assert(ShellExecuteExA(&a) && a.process && (uintptr_t)a.instance>32);assert(CloseHandle(a.process));
   assert((uintptr_t)ShellExecuteA(0,"print",a.file,0,0,1)>32);
   assert((uintptr_t)ShellExecuteA(0,"explore",a.file,0,0,1)<=32);
+  host_registry("Software\\Classes\\CiukiFixture\\shell\\printto\\command","","\"C:\\Program Files\\Ciuki Fixture\\fixture.exe\" /pt \"%1\" \"%2\" \"%3\" \"%4\"");
+  a.verb="printto";a.parameters="\"Office Laser\" \"PostScript\" \"LPT1:\"";
+  assert(ShellExecuteExA(&a));if(a.process)assert(CloseHandle(a.process));
+  assert(!strcmp(host_last_command,"\"C:\\Program Files\\Ciuki Fixture\\fixture.exe\" /pt \"C:\\Document.ciuki\" \"Office Laser\" \"PostScript\" \"LPT1:\""));
+  unsigned spawned=host_spawned;a.parameters="\"Office Laser\" missing";
+  assert(!ShellExecuteExA(&a) && GetLastError()==87 && host_spawned==spawned);
+  a.verb=NULL;
+  puts("PASS fx-bc Win32 printto expands all four operands and refuses malformed printer parameters before spawn");
   a.file="C:\\setup.msi";assert(!ShellExecuteExA(&a) && host_refusals==1);
   a.file="https://example.com/";assert(!ShellExecuteExA(&a));
   a.file="C:\\msiexec.exe";assert(!ShellExecuteExA(&a) && host_refusals==2);
@@ -402,5 +546,5 @@ int main(int argc,char **argv){
   for(unsigned i=0;i<sizeof(ids)/sizeof(*ids);i++)assert(SHGetSpecialFolderPathA(0,path,(int)ids[i],1));
   assert(!SHGetSpecialFolderPathA(0,path,3,0) && !path[0]);
   assert(!SHGetSpecialFolderPathA(0,path,31,0) && !path[0]);
-  recent_sendto();folder_identifiers();links();operations();recycle();quota_and_info_failures();execute();expanded_commands();versions();profile_folders();host_finish();puts("PASS installer shell host adapter");return 0;
+  recent_sendto();folder_identifiers();links();automatic_link_persistence();operations();recycle();quota_and_info_failures();execute();expanded_commands();versions();profile_folders();host_finish();puts("PASS installer shell host adapter");return 0;
 }
