@@ -425,6 +425,11 @@ static void device_tests(void) {
     f=frame(0x6800); f.bx=(uint16_t)h; f=call(f); CHECK(!(f.flags&1)); close_file(h);
     puts("H49-07 devices: PASS NUL, redirected handle zero, unsupported IOCTL, read-only view");
 }
+/* fx-bc-cp (RK 26.4 Table 26.3) keeps resolved paths and names in the VFS
+ * lookup cache; a hit legitimately completes an open without device I/O.
+ * Injected read failures below exercise the cold-lookup path, so they first
+ * retire every cached row the way a raw rewrite or remount does. */
+static void cold_lookup(void) { vfs_lock(&space,0); vfs_lookup_changed_locked(&space); vfs_unlock(&space); }
 static void error_tests(bool continuation) {
     static const struct {int fs;unsigned code;} cases[]={
         {FS_EOPNOTSUPP,1},{FS_EINVAL,87},{FS_ENAMETOOLONG,87},{FS_EILSEQ,87},{FS_ELOOP,87},
@@ -436,7 +441,13 @@ static void error_tests(bool continuation) {
     /* fx-emptydrive: an empty CD-ROM/floppy letter is "drive not ready" (15h,
      * media class 0Bh, retry after user intervention 07h, block device 02h). */
     { struct dos_file_error e; dos_file_error_from_fs(&e,-FS_ENXIO,false); CHECK(e.code==21 && e.class_==11 && e.action==7 && e.locus==2); }
+    /* Warm lookup: an armed read failure is not reached and no INT 24h is raised. */
     path_set("C:/EXTENDED.DAT"); struct dos_file_frame f=frame(0x3d40); f.dx=0x100;
+    unsigned warm_reads=reads, warm_hits=space.name_cache_hits+space.path_cache_hits, warm_callbacks=callbacks;
+    fail_read=1; CHECK(dos_file_dispatch(&bridge,&f,DOS_FILE_V86,0x21)==DOS_FILE_DONE && !(f.flags&1));
+    CHECK(fail_read==1 && reads==warm_reads && callbacks==warm_callbacks && space.name_cache_hits+space.path_cache_hits>warm_hits);
+    fail_read=0; close_file(f.ax);
+    path_set("C:/EXTENDED.DAT"); f=frame(0x3d40); f.dx=0x100; cold_lookup();
     fail_read=1; CHECK(dos_file_dispatch(&bridge,&f,DOS_FILE_V86,0x21)==DOS_FILE_PENDING); CHECK(callbacks && callback_token);
     CHECK(bridge.callback.cs==0x7000 && bridge.callback.ip==0x1234 && bridge.callback.sp==0x7fe2);
     CHECK(fs_rd16(guest+0x67fe2)==0x1050 && fs_rd16(guest+0x67fe4)==0xf000);
@@ -445,19 +456,19 @@ static void error_tests(bool continuation) {
     query=frame(0x3c00); query=call(query); CHECK(query.ax==5 && (query.flags&1) && bridge.critical);
     CHECK(guest[0x80000]==1 && guest[0x80001]==0 && guest[0x83000]==0);
     CHECK(dos_file_complete(&bridge,callback_token,1,&f)==DOS_FILE_DONE); CHECK(!(f.flags&1)); close_file(f.ax);
-    path_set("C:/EXTENDED.DAT"); f=frame(0x3d40); f.dx=0x100; fail_read=1;
+    path_set("C:/EXTENDED.DAT"); f=frame(0x3d40); f.dx=0x100; cold_lookup(); fail_read=1;
     CHECK(dos_file_dispatch(&bridge,&f,DOS_FILE_V86,0x21)==DOS_FILE_PENDING);
     CHECK(dos_file_complete(&bridge,callback_token,3,&f)==DOS_FILE_DONE && f.ax==83 && (f.flags&1));
     query=frame(0x5900); query.bx=0; query=call(query); CHECK(query.ax==30);
     /* A nonreturning handler consumes the original budget and yields a
      * completion without invoking a second callback or extending its time. */
-    path_set("C:/EXTENDED.DAT"); f=frame(0x3d40); f.dx=0x100; fail_read=1;
+    path_set("C:/EXTENDED.DAT"); f=frame(0x3d40); f.dx=0x100; cold_lookup(); fail_read=1;
     CHECK(dos_file_dispatch(&bridge,&f,DOS_FILE_V86,0x21)==DOS_FILE_PENDING);
     wall_time=bridge.deadline; CHECK(dos_file_poll(&bridge,&f) && f.ax==83 && !bridge.critical);
     OK(dos_file_lifecycle(&bridge,DOS_FILE_EXEC_BEGIN,0x3000,0x2000,expanded(0x3000)));
     OK(dos_file_lifecycle(&bridge,DOS_FILE_EXEC_COMMIT,0x3000,0,expanded(0x3000)));
     OK(dos_file_lifecycle(&bridge,DOS_FILE_PSP_SELECT,0x2000,0,expanded(0x2000)));
-    path_set("C:/EXTENDED.DAT"); f=frame(0x3d40); f.dx=0x100; fail_read=1;
+    path_set("C:/EXTENDED.DAT"); f=frame(0x3d40); f.dx=0x100; cold_lookup(); fail_read=1;
     CHECK(dos_file_dispatch(&bridge,&f,DOS_FILE_V86,0x21)==DOS_FILE_PENDING);
     CHECK(dos_file_complete(&bridge,callback_token,2,&f)==DOS_FILE_PENDING && aborts==1);
     CHECK(bridge.process[0].used && !bridge.process[1].used && bridge.owning==0x2000 && bridge.selected==0x2000);
