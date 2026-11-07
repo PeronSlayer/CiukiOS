@@ -111,13 +111,14 @@ static struct dfv2_backend BACK;
 static struct dos_identity VMID;
 static struct dos_host_gate GATE;
 static bool e_present;
+static unsigned e_native=3;              /* fx-acc28: E: may be the CD */
 static int h_mount(void *a,struct dfv2_ifs *s)
 {
     (void)a;
     int e=dos_file_volume_open(&cvol,&cache,&CPROV,true);
     if (!e) e=dfv2_ifs_map(s,2,&cvol.table,2,false);            /* VM-private C: */
     if (!e) e=dfv2_ifs_map_host(s,3,host,2,&GATE);               /* D: system view */
-    if (!e && e_present) e=dfv2_ifs_map_host(s,4,host,3,&GATE);  /* E: removable */
+    if (!e && e_present) e=dfv2_ifs_map_host(s,4,host,e_native,&GATE);  /* E: removable or CD */
     if (e) (void)dos_file_volume_close(&cvol);
     return e;
 }
@@ -147,7 +148,7 @@ static void vm_start(struct actor *owner)
     guest[lin(SDA_SEG,0x16)]=2;
     /* fx-dosdrive: query the actual FAT16 private C:, FAT32 system D:
      * and optional removable E: through the live backend. */
-    for (unsigned g=2;g<5;g++) if (IFS.view[g].table) {
+    for (unsigned g=2;g<5;g++) if (IFS.view[g].table && IFS.view[g].table->vfs->volumes[IFS.view[g].drive]) {
         struct dfv2_call k={.ax=0x3200,.dx=(uint16_t)(g+1)};
         struct dfv2_critical crit={0};
         CHECK(BACK.request(BACK.arg,DFV2_ROLE_DIRECT,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && !(k.ax&255));
@@ -481,6 +482,38 @@ static void test_removable_view(void)
     puts("H06 E: view: PASS (unbound removable readable by the live session, bound removable read for Standard/Guest, read-only provider never widened)");
 }
 
+/* fx-acc28: a CD as the DOS session's E: (dos_file_vm.c dos_e_drive): the
+ * ISO 9660 fs_ro volume opens through the identity gate and lists per directory through the live
+ * IFS; every mutation is DOS error 5, including the rename an Apogee/3D
+ * Realms zip-sfx INSTALL.EXE performs on its own archive (so the recipe
+ * copies the media to C: first). */
+static FILE *optical_file;
+static int optical_read(struct blkdev *b,uint64_t lba,uint32_t count,void *out)
+{
+    int e=blkdev_range(b,lba,count); if (e) return e;
+    return fseek(optical_file,(long)(lba*2048),SEEK_SET) || fread(out,2048,count,optical_file)!=count ? -FS_EIO : 0;
+}
+static void test_optical_view(const char *iso)
+{
+    optical_file=fopen(iso,"rb"); CHECK(optical_file);
+    CHECK(!fseek(optical_file,0,SEEK_END)); long size=ftell(optical_file);
+    struct blkdev b={.read=optical_read,.capacity=(uint64_t)size/2048,.sector_size=2048,.media_generation=1};
+    struct fs_ro_volume *ro=calloc(1,sizeof(*ro)); CHECK(ro);
+    CHECK(!fs_ro_mount(ro,&iso9660_ops,&cache,&b,0,b.capacity)); CHECK(!vfs_attach_ro(&vfs,4,ro));
+    char text[64],names[256];
+    e_native=4; e_present=true; logon(&bob,&BOB,2); c_format(); vm_start(&bob);
+    CHECK(!dos_open("E:\\SW\\README.TXT",1) && !dos_read(1,13,text) && !strncmp(text,"Ciuki CD seed",13) && !ifs(0x1106,0,0,1));
+    /* The root search stays live in its slot: a second search with the same
+     * pattern in another CD directory must not resume the root's. */
+    CHECK(!dos_list("E:\\*.*",names,sizeof(names)) && !strcmp(names,"SW"));
+    CHECK(!dos_list("E:\\SW\\*.*",names,sizeof(names)) && strstr(names,"SWSW12.SHR") && strstr(names,"README.TXT"));
+    CHECK(dos_create("E:\\SW\\NEW.TXT",2)==5 && dos_path(0x1103,"E:\\DIR")==5 && dos_path(0x1113,"E:\\SW\\SWSW12.SHR")==5);
+    vm_stop(); logoff(&bob);
+    e_present=false; e_native=3;
+    CHECK(!vfs_detach(&vfs,4)); free(ro); fclose(optical_file); optical_file=0;
+    puts("H06 E: CD view: PASS (ISO 9660 opened through the identity gate, read and listed per directory by the live session; create, mkdir and delete refused with DOS 5)");
+}
+
 static void test_gate_swap(void)
 {
     logon(&alice,&ALICE,1);
@@ -686,7 +719,7 @@ static void h13_dos(void)
 #endif
 int main(int argc,char **argv)
 {
-    CHECK(argc==3); setvbuf(stdout,0,_IONBF,0);
+    CHECK(argc==3 || argc==4); setvbuf(stdout,0,_IONBF,0);
     ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram); controller.state=T_RUNNING; g_current=&controller; proc_init();
     CHECK(!fake_open(&disk[0],argv[1]) && !fake_open(&disk[1],argv[2])); disk[0].undo_enabled=disk[1].undo_enabled=true;
     CHECK(!cache_init(&cache,0)); vfs_init(&vfs);
@@ -714,6 +747,7 @@ int main(int argc,char **argv)
     test_identity_capture();
     test_host_views();
     test_removable_view();
+    if (argc==4) test_optical_view(argv[3]);
     test_gate_swap();
     test_private_stores();
     test_desktop_reopen();

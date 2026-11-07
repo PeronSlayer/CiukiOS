@@ -599,7 +599,10 @@ static int do_find(struct dfv2_ifs *s,bool first) {
         struct dfv2_ifs_search *c=0; unsigned index=0;
         for (unsigned i=0;i<DFV2_IFS_SEARCHES;i++) {
             struct dfv2_ifs_search *o=&s->search[i];
+            /* fx-acc28: an fs_ro directory (the CD as E:) is named by
+             * ro_directory; its FAT directory field is always 0. */
             if (o->used && !o->lfn && o->psp==psp && o->table==t && o->guest==g && o->find.directory==find.directory &&
+                o->find.ro==find.ro && o->find.ro_directory==find.ro_directory &&
                 o->find.attr_mask==find.attr_mask && !strncmp(o->find.pattern,find.pattern,sizeof(find.pattern))) { c=o; index=i; break; }
             if (!o->used && !c) { c=o; index=i; }
         }

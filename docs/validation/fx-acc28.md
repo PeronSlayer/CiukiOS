@@ -86,6 +86,58 @@ The only saving the installer allows is the staged media on the host volume:
 already attaches xorriso optical fixtures as `ciuki-optical`. The `C:` copy
 stays.
 
+### Decision: installer media on a generated CD (lead, 2026-11-07)
+
+The lead chose the CD route for every title whose playbook installer renames
+its archive in the source directory and whose recipe copied from
+`D:\SYSTEM\MEDIA`: Shadow Warrior, Raptor, Duke Nukem II, Hocus Pocus and
+Wacky Wheels. The journal format is unchanged.
+
+Runner:
+- `install20.json` sets `media` to `E:\<DIR>` for those five titles.
+- All four phases return to `needs-lead-calibration`, with no calibration
+  block, because `dos_calibrate.py promote` promotes a title's phases from a
+  single run (`test_dos_game_extract.py`). The step files change one action, to
+  `COPY E:\<DIR>\*.* C:\MEDIA\<DIR>`, with `"verified": false`.
+- `acc-t23.json` was regenerated with `dos_games.py write-cases`. Only those
+  five cases change, and they become pending until the lead recalibrates.
+- `dos_games.stage_install_media` builds `install-media.iso` in the run
+  directory from the pinned members and `OWNREG.BAT`. It is level-1 ISO 9660
+  (8.3 names, no Rock Ridge or Joliet) and is read back with
+  `xorriso -extract`. Nothing is written to `/SYSTEM/MEDIA`.
+- Installer cases and explorations whose plan stages on the CD carry
+  `devices.optical: "install-media"`.
+  `acceptance.qemu_args` attaches that file as `ciuki-optical` on the
+  secondary master.
+
+Kernel:
+- E: was only the first removable drive. `fx-calstage.md` recorded that a
+  native ISO volume is an fs_ro volume without `VFS_DRIVE_REMOVABLE`, so a
+  DOS session could not see the CD at all. Windows 98 DOS sessions read
+  CD-ROMs through IFSMgr and protected-mode CDFS (Resource Kit ch. 28, as
+  cited there). `dos_file_vm.c` `dos_e_drive` now maps the first mounted CD
+  as E: when no removable medium is present. The view is read-only like every
+  host view.
+- The first host run of an ISO E: found two defects:
+  - `dos_identity.c` `gate_retain` accepted an opened handle only on a FAT
+    volume, so every open on E: returned DOS error 5. It now also accepts the
+    drive's current fs_ro mount.
+  - `dos_unified_ifs.c` reused a live DTA search when directory, pattern and
+    PSP matched. An fs_ro directory always has FAT directory 0, so a second
+    `*.*` search in another CD directory resumed the first one (only
+    `README.TXT` listed). The search identity now includes `ro` and
+    `ro_directory`, as the legacy `dos_file.c` already did.
+- Regression: `tests/host/security/dos_identity_test.c` attaches a level-1
+  ISO as E:. It opens and reads a file, lists the root and then a
+  subdirectory, and checks that create, mkdir and delete are refused with
+  DOS error 5. Its `CD view` record is required by `test_dos_identity.py`.
+  `tests/host/test_install_media_cd.py` covers the plans, the drafts, the ISO
+  stager, the QEMU drive and the kernel wiring.
+
+Expected need for Shadow Warrior with the copy kept and no
+`/System/MEDIA`: about 108 MB of the 119.7 MB free on img27, about 12 MB of
+margin. The other four titles are smaller.
+
 A related product gap is recorded here but not changed. INT 21h free space
 on the managed C: reports the inner FAT (36.7 MB free at the end of this
 run), not the outer space the journal can still take. An installer that
@@ -206,5 +258,8 @@ Rerun on the integrated image:
 
   For each, check `[supervisor] system volume provisioning … result=0` and
   that the probe ledgers still balance.
-- `acc-install-shadowwarrior` stays red until the lead decides on capacity
-  (item 1).
+- Shadow Warrior, Raptor, Duke Nukem II, Hocus Pocus and Wacky Wheels need
+  recalibration: `dos_calibrate.py explore <title>`, then mark the copy step
+  verified, then promote. The exploration must show
+  `[storage] optical slot=2 drive=D mode=ro … result=0` (a medium), and `COPY E:\<DIR>\*.*`
+  completing without "File not found".

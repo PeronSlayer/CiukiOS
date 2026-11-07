@@ -495,7 +495,12 @@ def validate_case(case, root=ROOT):
     refuse(case.get('gate') is None or type(case['gate']) is bool or isinstance(case['gate'], str), 'gate: true or a check name')
     devices = case.get('devices', {})
     refuse(isinstance(devices, dict) and set(devices) <= {'optical', 'network'}, 'devices: optical, network')
-    refuse(devices.get('optical') in (None, 'empty'), 'devices.optical is "empty" (media come from steps)')
+    refuse(devices.get('optical') in (None, 'empty', 'install-media'),
+           'devices.optical is "empty" (media come from steps) or "install-media" (staged installer CD)')
+    # fx-acc28: "install-media" is generated only by dos_calibrate.bootstrap for
+    # a plan staged on the CD (dos_games.media_optical); installer cases and
+    # explorations must equal that generated recipe (checked below and in
+    # dos_calibrate.validate_case), and the stager writes the file.
     refuse(devices.get('network') in NICS, 'devices.network: ' + ', '.join(n for n in NICS if n))
     if 'dos_extenders' in case:
         refuse({k:v for k,v in case.items() if k not in ('_run_id','_prune_keep')} == dos_extender_matrix.cases()[0],
@@ -772,6 +777,13 @@ def qemu_args(case):
         # ide-cd also suppresses QEMU's default CD-ROM, and QMP media actions
         # address the backend by its id.
         args += ['-drive', 'if=none,id=ciuki-optical,readonly=on',
+                 '-device', 'ide-cd,drive=ciuki-optical,bus=ide.1,unit=0']
+    elif devices.get('optical') == 'install-media':
+        # fx-acc28: the same drive with the installer CD that
+        # dos_games.stage_install_media writes into the run directory (the
+        # QEMU working directory) before the launch.
+        import dos_games
+        args += ['-drive', 'file=' + dos_games.INSTALL_MEDIA_ISO + ',format=raw,if=none,readonly=on,id=ciuki-optical',
                  '-device', 'ide-cd,drive=ciuki-optical,bus=ide.1,unit=0']
     return args
 

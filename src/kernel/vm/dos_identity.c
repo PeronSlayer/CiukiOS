@@ -268,10 +268,13 @@ static int gate_retain(const struct dos_host_gate *g, struct vfs_table *t, const
         e = vfs_resolve_subject_locked(t, id->subject, native, false, false, &r);
         if (!e && (access & ~(unsigned)POLICY_READ)) e = px_policy_check_locked(r.node, id->subject, access);
         /* After an open the handle must be the object the path names for
-         * this subject now: same mounted volume and directory slot. */
-        if (!e && handle >= 0 && (!r.node->volume || r.node->entry.parent != opened.parent ||
+         * this subject now: same mounted volume and directory slot. fx-acc28:
+         * a read-only fs_ro volume (the CD as DOS E:) is the same mounted
+         * volume when the drive still holds that fs_ro mount. */
+        if (!e && handle >= 0 && (r.node->entry.parent != opened.parent ||
             r.node->entry.index != opened.index || r.node->drive >= 26 ||
-            t->vfs->volumes[r.node->drive] != r.node->volume)) e = -FS_EACCES;
+            (r.node->volume ? t->vfs->volumes[r.node->drive] != r.node->volume :
+             !r.node->ro || t->vfs->ro_volumes[r.node->drive] != r.node->ro))) e = -FS_EACCES;
         if (!e) { px_retain(r.node); *object = r.node; }
         vfs_unlock(t->vfs);
     }

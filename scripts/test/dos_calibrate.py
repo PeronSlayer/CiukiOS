@@ -532,11 +532,12 @@ class Settle:
 
 # ---- the runner session -----------------------------------------------------------------
 
-def bootstrap(identity, text_records=False):
+def bootstrap(identity, text_records=False, optical=False):
     """The acceptance part of an exploration: a normal boot, then a plain
-    desktop DOS Box through Run (Win+R) and its VM identity."""
+    desktop DOS Box through Run (Win+R) and its VM identity. optical: the
+    plan stages its installer media on a CD (fx-acc28, dos_games.media_optical)."""
     command = 'dosbox --name=' + WINDOW + (' --calibrate-text' if text_records else '')
-    return {'id': 'explore-' + identity, 'kind': 'acceptance', 'probe': 'acceptance', 'profile': PROFILE, 'item': 3,
+    return {'id': 'explore-' + identity, **({'devices': {'optical': 'install-media'}} if optical else {}), 'kind': 'acceptance', 'probe': 'acceptance', 'profile': PROFILE, 'item': 3,
             'title': 'Installer exploration ' + identity, 'timeout': CASE_TIMEOUT, 'blocking': False,
             'expected': {'evidence_kind': 'acceptance'},
             'forbid': [r'^\[dosvm\] create refused ', r'^\[launch\] name=dosbox pid=\d+ error='],
@@ -567,7 +568,8 @@ def validate_case(case, root=ROOT):
     require(spec['title'] in plans, 'unknown title')
     validate(spec['steps'], plans[spec['title']])
     base = {k: v for k, v in case.items() if k not in ('_dos_calibrate', '_run_id', '_prune_keep')}
-    require(base == bootstrap(spec['title'], spec['text_records']), 'an exploration uses exactly the generated bootstrap')
+    require(base == bootstrap(spec['title'], spec['text_records'], games.media_optical(plans[spec['title']])),
+            'an exploration uses exactly the generated bootstrap')
     return acceptance.validate_case({k: v for k, v in case.items() if k != '_dos_calibrate'}, root)
 
 
@@ -1165,7 +1167,7 @@ def promote(identity, reviewer, root=ROOT):
 def explore(identity, root=ROOT, archive_dir=None, text_records=False, replace=False, image=None):
     root = Path(root).resolve()
     value = load_steps(identity, root)
-    case = bootstrap(identity, text_records)
+    case = bootstrap(identity, text_records, games.media_optical(games.installation_plans(root)[identity]))
     case['_dos_calibrate'] = {'title': identity, 'steps': value, 'archive_dir': str(Path(archive_dir).resolve()) if archive_dir else None,
                               'text_records': bool(text_records), 'replace': bool(replace)}
     validate_case(case, root)

@@ -155,6 +155,21 @@ static int file_finish(struct dosvm *v,struct v86_frame *f,const struct dos_file
  * every path, listing and transfer is authorized as the VM's retained
  * subject (dos_identity.c gate) for a user VM. */
 #include "dos_file_failure.inc"
+/* E: of a DOS session: the first removable medium; without one, the first
+ * mounted CD (fx-acc28). Windows 98 DOS sessions read CD-ROMs through IFSMgr
+ * and protected-mode CDFS, without MSCDEX (Resource Kit ch. 28, File System
+ * Architecture; docs/validation/fx-calstage.md). The native ISO 9660 volume
+ * is an fs_ro volume (no VFS_DRIVE_REMOVABLE); the view is read-only like
+ * every host view, and the IFS already serves fs_ro geometry (fx-bc-ntfsw). */
+static int dos_e_drive(struct storage *storage)
+{
+    for (unsigned i=3;i<26;i++)
+        if (vfs_drive_present(&storage->vfs,i) && (storage->vfs.drive_flags[i]&VFS_DRIVE_REMOVABLE)) return (int)i;
+    for (unsigned i=3;i<26;i++)
+        for (unsigned k=0;k<STORAGE_DISKS && storage->vfs.ro_volumes[i];k++)
+            if (storage->vfs.ro_volumes[i]==&storage->optical[k] && storage->optical[k].mounted) return (int)i;
+    return -1;
+}
 struct unified_runtime {
     struct dos_unified unified;
     struct dfv2_ifs ifs;
@@ -240,11 +255,9 @@ static int unified_mount_view(void *arg,struct dfv2_ifs *s) {
         e=dos_file_volume_open(&r->removable,&storage->cache,&r->removable_provider,false);
         if (!e) { r->removable_open=true; e=dfv2_ifs_map(s,4,&r->removable.table,2,true); }
     } else if (!e && r->native_ready) {
-        for (unsigned i=3;i<26;i++)
-            if (vfs_drive_present(&storage->vfs,i) && (storage->vfs.drive_flags[i]&VFS_DRIVE_REMOVABLE)) {
-                /* policy: not writable; security never widens it (8.4) */
-                e=gate ? dfv2_ifs_map_host(s,4,&r->native,i,gate) : dfv2_ifs_map(s,4,&r->native,i,true); break;
-            }
+        int drive=dos_e_drive(storage);
+        /* policy: not writable; security never widens it (8.4) */
+        if (drive>=0) e=gate ? dfv2_ifs_map_host(s,4,&r->native,(unsigned)drive,gate) : dfv2_ifs_map(s,4,&r->native,(unsigned)drive,true);
     }
     if (e) { v->save_discarding=true; unified_unmount(v,s); return e; }
     v->file_volume=&r->volume;
