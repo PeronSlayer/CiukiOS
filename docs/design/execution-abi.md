@@ -240,7 +240,8 @@ allowance, while retaining public priority encodings and R3 audio policy.
   level. The stable class encodings remain device=0, interactive=1,
   normal=2, idle=3; privileged high=4 is kernel-only. Their default levels
   are 24, 9, 7, 0 and 13. Native foreground promotion adds two to ordinary
-  configured base (default 7 → 9). Effective priority is the maximum of
+  configured base (default 7 → 9); since fx-fgproc (below) it covers every
+  thread of the focused thread's process. Effective priority is the maximum of
   base, input boost, I/O boost, starvation promotion and inherited priority.
   Every change explicitly reinserts READY tasks without resetting ready age.
   Ordinary quantum stays 10 ms; existing DOS/audio-sensitive quanta stay
@@ -317,6 +318,58 @@ allowance, while retaining public priority encodings and R3 audio policy.
   except to mark a thread runnable.
 - Interrupt-disabled sections are bounded; the budget is set in
   `device-firmware-ownership.md` and measured by an F0 probe.
+
+### fx-fgproc amendment — the foreground boost belongs to the process (2026-11-07)
+
+Supersedes the per-thread reading of "native foreground promotion" above.
+Sources: Microsoft's
+[Priority Boosts](https://learn.microsoft.com/en-us/windows/win32/procthread/priority-boosts)
+says that when a `NORMAL_PRIORITY_CLASS` process is brought to the
+foreground "the scheduler boosts the priority class of the process
+associated with the foreground window", returning it when the process
+leaves the foreground; the input boost, by contrast, goes to "the thread
+that owns the window". [Scheduling Priorities](https://learn.microsoft.com/en-us/windows/win32/procthread/scheduling-priorities)
+makes the priority class a process property from which every thread's
+base priority is derived, and Pietrek (cited above) gives the Windows 95
+normal-class bases as 9 foreground / 7 background — class bases, hence
+per process. The Windows 98 Resource Kit (`build/rskt`, chapter 25
+"Application Support") describes preemptive scheduling of Win32 threads
+but gives no scheduler constants; it does not contradict this.
+
+Evidence: on img27c (`docs/validation/fx-acc26.md`, img27c section) the
+focused NetSurf UI thread ran at 9 while its own save worker stayed at 7;
+the worker ran only on the 100 ms anti-starvation step and its disk
+requests donated 7 to `storage-io`, so each request waited for that step
+too (404 ms barriers).
+
+Decision (**CiukiOS policy** for the levels, Win32 semantics for the
+scope):
+
+- Every live thread of the process that owns the focused thread
+  (`task_focus`) gets the foreground base: a normal-class thread's base or
+  configured level plus two (7 → 9), as the focused thread did before.
+  Threads created while their process is in the foreground start there.
+- Focus changes move the boost for the whole old and new process inside one
+  interrupt-disabled section, requeueing ready threads at their new level.
+  Focus moving between threads of one process changes no base.
+- Unchanged: the input boost (+2/20 ms) still goes only to the focused
+  thread, and forwarded input still only to the bound VM; the I/O boost;
+  starvation promotion; inheritance/donation (a foreground worker's I/O
+  request now donates 9 to `storage-io` through the existing
+  `KSYNC_DEPEND_IO` dependency); device, audio and producer classes;
+  idle-class and interactive-class threads; the DOS VM foreground policy
+  (the VM worker is a kernel task with no process, so it keeps its base 7
+  in a window and the fx-dossched/fullscreen levels); background processes.
+- Kernel tasks have no process and never receive the foreground base.
+
+Host evidence (`tests/host/scheduler_priorities_test.c`,
+`foreground_process_test`, production scheduler and sync.c): with the
+focused UI thread spinning, the worker's first dispatch moves from 100 ms
+(19 starvation dispatches, 20 ms of work not finished in 2 s) to 10 ms (work
+done in 40 ms, no starvation dispatch); a 4 ms `storage-io` request from
+the worker moves from 404 ms (inherits 7) to 14 ms (inherits 9,
+`[sched] inherit ... level=9 reason=io`); a background process's thread
+still waits the 100 ms step.
 
 ### F0-46 interrupt and timer implementation
 

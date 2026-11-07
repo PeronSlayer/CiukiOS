@@ -334,11 +334,21 @@ static void rq_remove(struct task *t)
     if (share_member(t)) share_ready--;
 }
 
+/* fx-fgproc (Win32 "Priority Boosts": the priority class of the process
+ * associated with the foreground window is raised): every thread of the
+ * process that owns the focused thread runs at the foreground base, so a
+ * busy UI thread no longer starves its own workers to the 100 ms step.
+ * Kernel tasks and DOS VM workers have no process and keep their base. */
+static bool task_foreground(const struct task *t)
+{
+    return t->focused || (t->process && ui_focus && ui_focus->process == t->process);
+}
+
 static unsigned priority_base(struct task *t)
 {
     static const uint8_t bases[P_COUNT] = { SCHED_DEVICE, SCHED_FOREGROUND, CIUKI_SCHED_NORMAL, 0, SCHED_HIGH };
     unsigned base = t->configured_priority ? t->configured_priority : bases[t->prio];
-    if (t->focused && t->prio == P_NORMAL) base += 2;
+    if (task_foreground(t) && t->prio == P_NORMAL) base += 2;
     return base > SCHED_BOOST_CAP && t->prio != P_DEVICE ? SCHED_BOOST_CAP : base;
 }
 
@@ -691,12 +701,23 @@ static void task_timer_event(void *owner, uint32_t generation, unsigned kind)
     }
     irq_restore(f);
 }
+/* fx-fgproc: recompute the base of every live thread of p (the process
+ * that just gained or lost the foreground), except the focus endpoints
+ * task_focus updates itself. */
+static void process_foreground_update(const struct process *p, const struct task *a, const struct task *b)
+{
+    if (!p) return;
+    for (struct task *t = all_tasks; t; t = t->all_next)
+        if (t->process == p && t != a && t != b && t->state < T_ZOMBIE) priority_update(t);
+}
 void task_focus(struct task *t)
 {
     uint32_t f = irq_save();
     if (ui_focus != t) {
         if (input_proxy) task_input_withdraw(input_proxy);
         struct task *old = ui_focus;
+        const struct process *old_process = old ? old->process : 0;
+        const struct process *new_process = t ? t->process : 0;
         ui_focus = t;
         if (old) {
             old->focused = false;
@@ -706,6 +727,12 @@ void task_focus(struct task *t)
             priority_update(old);
         }
         if (t) { t->focused = true; priority_update(t); }
+        /* The boost moves for the whole process in this one IRQ-off
+         * section; a focus change inside one process changes no base. */
+        if (old_process != new_process) {
+            process_foreground_update(old_process, old, t);
+            process_foreground_update(new_process, old, t);
+        }
     }
     irq_restore(f);
 }
@@ -1028,6 +1055,11 @@ struct task *task_create_native(struct process *p, uint32_t entry, uint32_t esp)
         (unsigned)proc_priority_win32(0x20, 0, false) : (unsigned)proc_priority_posix(0, 0, 0));
     t->as = p->memory->as;           /* borrowed directory, never destroyed by task */
     t->share_group = p->share_group; /* f1-98: before the thread is ever queued */
+    /* fx-fgproc: a thread created in the foreground process starts with
+     * the foreground base; task_focus keeps it in step afterwards. */
+    uint32_t f = irq_save();
+    t->process = p; priority_update(t);
+    irq_restore(f);
     struct trap_frame tf;
     memset(&tf, 0, sizeof(tf));
     t->win32 = p->personality == PROC_WIN32;

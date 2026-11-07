@@ -448,6 +448,93 @@ static void device_donation_recovery(void)
     }
     puts("fx-dossched blocked device recovery: real kwait/reservation donation raises the runnable owner before waiter wake PASS");
 }
+/* fx-fgproc: the foreground boost belongs to the process that owns the
+ * focused thread (Win32 "Priority Boosts"). img27c replay: a focused UI
+ * thread spinning at 9 (NetSurf main loop), its own save worker and the
+ * storage-io executor that serves the worker's disk requests. Before the
+ * change the worker sat at 7 and only ran on the 100 ms anti-starvation
+ * step, and its request donated 7 to storage-io, so each request also
+ * waited for the step (404 ms barriers on the T23 log). */
+static struct process fg_process_a, fg_process_b;
+static struct task storage_io, background;
+static char io_queue;
+static void foreground_reset(void)
+{
+    priority_reset();
+    storage_io=(struct task){.id=6,.generation=1,.prio=P_NORMAL,.state=T_BLOCKED};strcpy(storage_io.name,"storage-io");
+    background=(struct task){.id=7,.generation=1,.prio=P_NORMAL,.state=T_BLOCKED,.user=true};strcpy(background.name,"bgapp");
+    middle.all_next=&storage_io; storage_io.all_next=&background;
+    strcpy(middle.name,"netsurf"); strcpy(normal.name,"saver");
+    middle.process=normal.process=&fg_process_a; background.process=&fg_process_b;
+    priority_init(&storage_io); priority_init(&background);
+}
+/* Ticks until target has run `work` ticks beside the spinning focused
+ * thread (first: ticks before its first dispatch); UINT32_MAX if never. */
+static unsigned fg_run(struct task *target, unsigned work, unsigned limit, unsigned *first)
+{
+    uint64_t start=g_ticks; *first=UINT32_MAX;
+    while (work && g_ticks-start<limit) {
+        if (g_current==target) { if (*first==UINT32_MAX) *first=(unsigned)(g_ticks-start); work--; }
+        run_tick(0); kpreempt_point();
+    }
+    return work ? UINT32_MAX : (unsigned)(g_ticks-start);
+}
+static void foreground_process_test(void)
+{
+    /* Whole process at the foreground base; kernel/background unchanged. */
+    foreground_reset(); task_focus(&middle);
+    unsigned worker_base=normal.base_priority, background_base=background.base_priority, io_base=storage_io.base_priority;
+    printf("fx-fgproc bases with netsurf focused: ui=%u worker=%u storage-io=%u background=%u\n",
+           middle.base_priority,worker_base,io_base,background_base);
+    CHECK(middle.base_priority==9 && worker_base==9 && io_base==7 && background_base==7);
+    struct task fresh={.id=8,.generation=1,.prio=P_NORMAL,.state=T_BLOCKED,.process=&fg_process_a};
+    priority_init(&fresh); CHECK(fresh.base_priority==9); /* a thread created in the foreground */
+
+    /* The worker's own CPU work beside the spinning UI thread. */
+    running(&middle); task_start(&normal);
+    unsigned first, elapsed=fg_run(&normal,20,2000,&first);
+    printf("fx-fgproc worker beside spinning focused UI: first dispatch %u ms, 20 ms of work done in %u ms, starvation boosts %u\n",
+           first,elapsed,g_starvation_boosts);
+    CHECK(first<=10 && elapsed<=60 && !g_starvation_boosts);
+
+    /* The worker's disk request: storage-io inherits the worker's level. */
+    foreground_reset(); task_focus(&middle);
+    task_start(&middle); running(&normal);
+    ksync_depend(&storage_io,&io_queue,KSYNC_DEPEND_IO); normal.state=T_BLOCKED;
+    CHECK(storage_io.inherited_priority==9 && storage_io.effective_priority==9);
+    task_start(&storage_io); schedule();
+    unsigned io_first, io_elapsed=fg_run(&storage_io,4,2000,&io_first);
+    printf("fx-fgproc storage-io serving the worker: inherits %u, first dispatch %u ms, 4 ms request done in %u ms, starvation boosts %u\n",
+           storage_io.inherited_priority,io_first,io_elapsed,g_starvation_boosts);
+    CHECK(io_first<=10 && io_elapsed<=40 && !g_starvation_boosts);
+    cycles+=1000; record_bytes=0; records[0]=0; g_boot.flags=CBI_F_VERBOSE; cpu_emit(); g_boot.flags=0;
+    CHECK(strstr(records,"[sched] inherit from=saver#2 to=storage-io#6 level=9 reason=io count=1\n"));
+    running(&storage_io); ksync_depend_release(&io_queue);
+    CHECK(!storage_io.inherited_priority && storage_io.effective_priority==7);
+
+    /* Input boost stays on the focused thread; focus moves the whole boost. */
+    foreground_reset(); task_start(&normal); task_start(&background); task_focus(&middle);
+    task_input_delivered(&middle);
+    CHECK(middle.effective_priority==11 && normal.effective_priority==9 && !normal.input_priority);
+    task_focus(&normal); /* same process: bases unchanged, input boost withdrawn */
+    CHECK(!middle.focused && middle.base_priority==9 && normal.base_priority==9 && middle.effective_priority==9);
+    task_focus(&background);
+    CHECK(middle.base_priority==7 && normal.base_priority==7 && normal.effective_priority==7);
+    CHECK(background.base_priority==9 && background.effective_priority==9 && storage_io.base_priority==7);
+    CHECK(rq_head[7]==&normal && rq_head[9]==&background); /* ready tasks requeued at once */
+    task_focus(&ui); /* the compositor (no process) */
+    CHECK(background.base_priority==7 && normal.base_priority==7 && ui.base_priority==9);
+    task_focus(&middle); task_focus(0);
+    CHECK(middle.base_priority==7 && normal.base_priority==7 && background.base_priority==7);
+
+    /* Background process unchanged: its worker still waits for the step. */
+    foreground_reset(); task_focus(&middle); running(&middle); task_start(&background);
+    unsigned bg_first; (void)fg_run(&background,1,400,&bg_first);
+    printf("fx-fgproc background process beside the focused process: first dispatch %u ms (anti-starvation step)\n",bg_first);
+    CHECK(bg_first>=100 && g_starvation_boosts==1);
+    task_focus(0);
+    puts("fx-fgproc foreground process: all its threads at 9, kernel/background at 7, worker and storage-io run within one quantum, focus moves the boost atomically PASS");
+}
 int main(int argc,char **argv)
 {
     if(argc==2 && !strcmp(argv[1],"--benchmark"))return benchmark();
@@ -455,6 +542,6 @@ int main(int argc,char **argv)
     device_donation_recovery();
     input_and_io();completion_test();inversion_test();withdrawal_tests();cycle_test();fifo_test();fifo_cancellation();combined_load();saturation_test();
     input_forwarding();dosvm_wait_dependency_test();dosvm_wait_combined_load();
-    reservation_inheritance_test();holder_dispatch_test();
+    reservation_inheritance_test();holder_dispatch_test();foreground_process_test();
     return 0;
 }

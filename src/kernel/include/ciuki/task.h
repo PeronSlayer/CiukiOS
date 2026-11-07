@@ -29,6 +29,7 @@ enum task_prio { P_DEVICE, P_INTERACTIVE, P_NORMAL, P_IDLE, P_HIGH, P_COUNT };
 #define KSTACK_FILL     0xA5u
 struct task;
 struct kwait;
+struct process;
 struct sched_stats {
     uint32_t input_granted, input_expired, io_granted, io_expired;
     uint32_t starvation_granted, starvation_expired, budget_exhausted, audio_urgent;
@@ -56,6 +57,11 @@ struct task {
     uint8_t base_priority, effective_priority, inherited_priority, configured_priority;
     uint8_t input_priority, io_priority, io_ticks;
     bool priority_valid, focused, input_forwarded;
+    /* fx-fgproc: the native process this thread belongs to (null for
+     * kernel tasks and DOS VM workers). Every thread of the process that
+     * owns the focused thread receives the foreground base (+2, task.c
+     * priority_base), as the whole Win32 process's priority class does. */
+    const struct process *process;
     uint32_t device_worker_site; /* active deferred callback; zero outside it */
     uint64_t input_expiry, service_deadline;
     uint64_t audio_refill_expiry;
