@@ -151,6 +151,7 @@ static int probe_w32_installer_nsis(void)
        storage_enable_write(storage,2) || vfs_table_init(&storage->vfs,&installer_files,2)){
         rec_emit(name,"END","status=FAIL reason=installer_setup");return 1;
     }
+    (void)supervisor_probe_system_volume(); /* fx-acc28: before the ledgers and the credential */
     struct desktop_ledger initial,final;struct proc_ledger before,after;
     desktop_snapshot(&initial);proc_snapshot(&before);
     struct process *owner=0,*server=0;uint32_t generation=0;bool pass=false;

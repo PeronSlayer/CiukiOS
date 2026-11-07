@@ -413,6 +413,7 @@ static void test_first_boot(void)
     /* Boot 1: the image's ready seed, no SID, no store: unmanaged, gated. */
     CHECK(!owner_system_attach(volume_vfs,2,volume_id,false));
     CHECK(owner_system_state()==OWNER_SYSTEM_UNPROVISIONED && !volume_vfs->policy[2] && owner_system_volume()==volume_id);
+    CHECK(owner_system_provisioning()); /* fx-acc28: no credential before the first batch */
     struct ciuki_security_profile profile; CHECK(owner_system_profile(1000,&profile)==-ENOENT);
     struct acct_store tables=service_tables();
     /* The gate: a RESERVE without the installation's SID evidence never
@@ -452,7 +453,7 @@ static void test_first_boot(void)
     /* A slow first boot waits under the same unpublished service lease. */
     entropy_unready=1;
     CHECK(!acct_server_open(&service_server,0) && service_server.firstboot_result==-EAGAIN && !entropy_unready);
-    CHECK(!service_server.opened && owner_system_state()==OWNER_SYSTEM_UNPROVISIONED);
+    CHECK(!service_server.opened && owner_system_state()==OWNER_SYSTEM_UNPROVISIONED && owner_system_provisioning());
     CHECK(service_server.service.leased && service_server.kernel.leased);
     CHECK(!acct_server_open(&service_server,ACCT_SERVER_FIRSTBOOT_RETRY_MS-1));
     CHECK(acct_server_open(&service_server,ACCT_SERVER_FIRSTBOOT_RETRY_MS)==1 && service_server.service.available);
@@ -468,6 +469,12 @@ static void test_first_boot(void)
     CHECK(acct_verify(&d->records[2],"") && !acct_verify(&d->records[2],"x"));
     CHECK(!t_read(0,"/System/Security/machine.sid",0,sid_after,64,&sid_bytes) && sid_bytes==64 && !memcmp(sid_before,sid_after,64));
     struct acct_bootstrap b; CHECK(!acct_boot_read(&service_server.service.store,&b) && b.state==ACCT_CONSUMED && b.volume==volume_id);
+    /* fx-acc28: the seed is consumed, so a probe may issue its credential;
+     * this boot's fresh store without a CONSUMED record still waits. */
+    CHECK(!owner_system_provisioning());
+    CHECK(!t_rename(0,"/System/Security/bootstrap.state","/System/Security/bootstrap.hold") && owner_system_provisioning());
+    CHECK(!t_rename(0,"/System/Security/bootstrap.hold","/System/Security/bootstrap.state") && !owner_system_provisioning());
+    puts("H15 fx-acc28 first boot: provisioning until bootstrap.state CONSUMED (UNPROVISIONED, entropy wait, fresh store without the record) PASS");
     CHECK(!exists_at("/System/Security/provision.seed") && exists_at("/System/Security/accounts.db") && exists_at("/System/Security/machine.sid"));
     /* OWNER: three committed private roots, published from staging. */
     struct owner_store *s=volume_vfs->policy[2]->owners;
@@ -555,6 +562,7 @@ static void test_reboot(void)
     /* Boot 2: machine.sid opens the same store; policy and lease bound at boot. */
     CHECK(!owner_system_attach(volume_vfs,2,volume_id,false));
     CHECK(owner_system_state()==OWNER_SYSTEM_OPEN && volume_vfs->policy[2] && volume_vfs->policy[2]->owners->profile_count==4);
+    CHECK(!owner_system_provisioning()); /* fx-acc28: a provisioned volume never waits */
     struct ciuki_security_profile profile; CHECK(!owner_system_profile(1000,&profile) && !security_owner_verify(&profile));
     struct acct_store tables=service_tables();
     CHECK(!acct_server_init(&service_server,&tables,0)); service_server.tree=&service_tree;

@@ -404,6 +404,7 @@ int probe_f2_app_gate(void)
     int err = storage_enable_write(storage_get(),2);
     rec_emit(GATE_NAME,"DATA","case=write-gate expected=0 observed=%d",err);
     if (err) { rec_emit(GATE_NAME,"END","status=FAIL reason=write_gate"); return 1; }
+    (void)supervisor_probe_system_volume(); /* fx-acc28: before the desktop credential */
     struct process *owner = 0, *desktop = 0;
     if (proc_prepare(proc_supervisor(),&owner)) { rec_emit(GATE_NAME,"END","status=FAIL reason=controller_memory"); return 1; }
     proc_publish(owner,0);

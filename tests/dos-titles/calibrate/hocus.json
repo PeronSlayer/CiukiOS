@@ -50,7 +50,7 @@
       "name": "original-installer-1",
       "group": "original-installer",
       "screen": "MD C:\\MEDIA",
-      "instruction": "The installer script renames $sourcedir$\\*.SHR to *.EXE before the self-extraction; a read-only D: source fails (\"File not found on the install disk\"), so the archive is copied to C: first",
+      "instruction": "The installer script renames $sourcedir$\\*.SHR to *.EXE before the self-extraction; a read-only source fails (\"File not found on the install disk\"), so the archive on the installer CD (E:) is copied to C: first (fx-acc28: the media no longer occupy the host system volume)",
       "source_line": 450,
       "actions": [
         {
@@ -75,7 +75,7 @@
       "name": "original-installer-2",
       "group": "original-installer",
       "screen": "MD C:\\MEDIA\\HOCUS",
-      "instruction": "The installer script renames $sourcedir$\\*.SHR to *.EXE before the self-extraction; a read-only D: source fails (\"File not found on the install disk\"), so the archive is copied to C: first",
+      "instruction": "The installer script renames $sourcedir$\\*.SHR to *.EXE before the self-extraction; a read-only source fails (\"File not found on the install disk\"), so the archive on the installer CD (E:) is copied to C: first (fx-acc28: the media no longer occupy the host system volume)",
       "source_line": 450,
       "actions": [
         {
@@ -99,12 +99,12 @@
     {
       "name": "original-installer-3",
       "group": "original-installer",
-      "screen": "COPY D:\\SYSTEM\\MEDIA\\HOCUS\\*.* C:\\MEDIA\\HOCUS",
-      "instruction": "The installer script renames $sourcedir$\\*.SHR to *.EXE before the self-extraction; a read-only D: source fails (\"File not found on the install disk\"), so the archive is copied to C: first",
+      "screen": "COPY E:\\HOCUS\\*.* C:\\MEDIA\\HOCUS",
+      "instruction": "The installer script renames $sourcedir$\\*.SHR to *.EXE before the self-extraction; a read-only source fails (\"File not found on the install disk\"), so the archive on the installer CD (E:) is copied to C: first (fx-acc28: the media no longer occupy the host system volume)",
       "source_line": 450,
       "actions": [
         {
-          "text": "COPY D:\\SYSTEM\\MEDIA\\HOCUS\\*.* C:\\MEDIA\\HOCUS"
+          "text": "COPY E:\\HOCUS\\*.* C:\\MEDIA\\HOCUS"
         },
         {
           "keys": [
@@ -119,7 +119,7 @@
         "changed": true
       },
       "expectation": null,
-      "verified": true
+      "verified": false
     },
     {
       "name": "original-installer-4",

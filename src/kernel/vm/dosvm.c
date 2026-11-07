@@ -242,6 +242,21 @@ static bool lean_before(struct dosvm *v, const struct v86_frame *f)
     if (v->monitor.shadow || (f->tf.eflags & V86_TF)) return lean_refuse(v, DOSVM_LEAN_SHADOW);
     return true;
 }
+/* fx-acc28: an INT 21h/4B00h EXEC completes when the IRET that pops the
+ * caller's INT 21h frame returns to the caller's SS:SP. DOS returns from a
+ * terminated child through the INT 22h terminate address held in the child's
+ * PSP at offset 0Ah (RBIL INT 22h; FreeDOS task.c return_user: irp->CS:IP =
+ * ps_isv22, FLAGS = 200h, on the parent's saved stack). EXEC stores the
+ * caller's return address there, but a child may install its own handler:
+ * PMODE/W 1.33 (pmodewe.asm) stores pmcode16:_termhandler at PSP:0Ah, and
+ * after its cleanup far-jumps to the saved address, so the parent resumes
+ * without a second IRET. CS:IP is therefore not part of the completion; the
+ * parent's stack is idle while its child runs, and only the completing IRET
+ * restores exactly the recorded SS:SP. */
+static bool exec_frame_popped(const struct dosvm *v, const struct v86_frame *f, unsigned top)
+{
+    return f->tf.user_ss == v->exec_frame[top].ss && (uint16_t)f->tf.user_esp == v->exec_frame[top].sp;
+}
 /* lean_after's conditions without its phase mark (fx-oplpoll checks them
  * at each boundary of a retired status-read run). */
 static bool lean_quiet(struct dosvm *v, const struct v86_frame *f)
@@ -262,12 +277,8 @@ static bool lean_quiet(struct dosvm *v, const struct v86_frame *f)
     if (v->launch_exec && f->tf.cs == v->launch_cs && f->tf.eip == v->launch_ip &&
         f->tf.user_ss == v->launch_ss && (uint16_t)f->tf.user_esp == v->launch_sp)
         return lean_refuse(v, DOSVM_LEAN_FRAME);
-    if (v->exec_pending) {
-        unsigned top = v->exec_pending - 1u;
-        if (f->tf.cs == v->exec_frame[top].cs && f->tf.eip == v->exec_frame[top].ip &&
-            f->tf.user_ss == v->exec_frame[top].ss && (uint16_t)f->tf.user_esp == v->exec_frame[top].sp)
-            return lean_refuse(v, DOSVM_LEAN_FRAME);
-    }
+    if (v->exec_pending && exec_frame_popped(v, f, v->exec_pending - 1u))
+        return lean_refuse(v, DOSVM_LEAN_FRAME);
     return true;
 }
 /* IF clear: nothing may become pending between this check and IRET. */
@@ -1909,12 +1920,15 @@ bool dosvm_trap(struct trap_frame *tf)
     }
     if (!v->frame_pm && v->exec_pending) {
         const uint8_t top = v->exec_pending - 1;
-        if (f->tf.cs == v->exec_frame[top].cs && f->tf.eip == v->exec_frame[top].ip &&
-            f->tf.user_ss == v->exec_frame[top].ss && (uint16_t)f->tf.user_esp == v->exec_frame[top].sp) {
+        if (exec_frame_popped(v, f, top)) {
             v->exec_pending = top;
             observe_retire_seq(v, v->exec_frame[top].seq); /* the child's frames are gone with it */
-            if (v->launch_exec && !(f->tf.eflags & V86_CF) && f->tf.cs == v->launch_cs && f->tf.eip == v->launch_ip &&
-                f->tf.user_ss == v->launch_ss && (uint16_t)f->tf.user_esp == v->launch_sp) {
+            /* The armed command's own EXEC record (the same call site and
+             * stack: a batch runs each line from one FreeCOM site), returned
+             * without CF wherever the terminate address pointed. */
+            if (v->launch_exec && !(f->tf.eflags & V86_CF) && v->exec_frame[top].cs == v->launch_cs &&
+                v->exec_frame[top].ip == v->launch_ip && v->exec_frame[top].ss == v->launch_ss &&
+                v->exec_frame[top].sp == v->launch_sp) {
                 v->launch_returned = true; v->launch_returned_tick = g_ticks;
                 dosvm_present_notify(v);
             }

@@ -75,6 +75,8 @@ static int probe_w32_restart(void)
     }
     int gate=storage_enable_write(storage_get(),2);rec_emit(name,"DATA","case=write-gate expected=0 observed=%d",gate);
     if(gate){rec_emit(name,"END","status=FAIL reason=write_gate");return 1;}
+    /* fx-acc28: the first account batch before the ledgers and the desktop credential. */
+    (void)supervisor_probe_system_volume();
     struct desktop_ledger initial,final;struct proc_ledger before,after;
     desktop_snapshot(&initial);proc_snapshot(&before);
     struct process *owner=0,*server=0;uint32_t generation=0;

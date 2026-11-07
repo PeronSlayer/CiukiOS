@@ -8,8 +8,10 @@ import argparse
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import re
+import shutil
 import struct
 import sys
 import urllib.request
@@ -191,6 +193,19 @@ def verify_extender(title, pin, files):
                 and b'Borland DPMI (286) version $' in runtime_bytes.get('DPMI.000', b''), 'Borland runtime version')
 
 
+# fx-acc28: installer media on a generated CD, the DOS session's E: (the
+# first CD when no removable medium is present, src/kernel/vm/dos_file_vm.c).
+# Installers that rename their own archive in the source directory (the
+# Apogee/3D Realms zip-sfx INSTALL.EXE) still copy it to C:\\MEDIA first, but
+# the media no longer occupy the host system volume (/SYSTEM/MEDIA).
+OPTICAL_MEDIA = 'E:\\'
+INSTALL_MEDIA_ISO = 'install-media.iso'
+
+
+def media_optical(plan):
+    return plan['media'].startswith(OPTICAL_MEDIA)
+
+
 def installation_plans(root=ROOT, titles=None):
     """Cited proposals; unresolved screens cannot silently become runnable keys."""
     data = json.loads((Path(root) / INSTALL_PLANS).read_text())
@@ -209,7 +224,9 @@ def check_installation_plans(data, titles):
         require(isinstance(plan, dict) and set(plan) == {'id', 'target', 'media', 'extract', 'sources', 'steps', 'comparison'}, 'install plan fields')
         require(plan['id'] not in plans, 'duplicate install plan')
         title = next((t for t in titles if t['id'] == plan['id']), None)
-        require(title is not None and plan['target'] == 'C:\\GAME\\' + title['target'] and plan['media'] == 'D:\\SYSTEM\\MEDIA\\' + title['target'], 'install destination/media')
+        require(title is not None and plan['target'] == 'C:\\GAME\\' + title['target'] and
+                plan['media'] in ('D:\\SYSTEM\\MEDIA\\' + title['target'], OPTICAL_MEDIA + title['target']), 'install destination/media')
+        require(not media_optical(plan) or (plan['extract'] or {}).get('format') != 'zip', 'a direct ZIP edition stays on D:')
         recipe = plan['extract']
         if recipe is None:
             require(plan['id'] in ('descent', 'descent2'), 'only SOW titles lack extraction')
@@ -795,6 +812,7 @@ def stage_install_media(host, title, pin, plan, members, image, overlay, directo
     directory = dos_fixtures.check_output(directory, root)
     require(Path(overlay).resolve().is_relative_to(directory) and Path(overlay).suffix == '.qcow2',
             'stage into the run overlay only')
+    optical = media_optical(plan)
     direct = plan['steps'][1]['name'] == 'direct-zip'
     require(not direct or plan['extract'] == {'format': 'zip'}, 'direct ZIP exception only for direct ZIP editions')
     folder = '/SYSTEM/MEDIA/' + title['target']
@@ -829,15 +847,59 @@ def stage_install_media(host, title, pin, plan, members, image, overlay, directo
         with open(volume, 'rb') as stream:
             existing = FatVolume(stream).walk()
         require(('C:' + folder.replace('/', '\\')).upper() not in existing,
-                plan['media'] + ' already exists in the system volume of the canonical image')
+                'D:\\SYSTEM\\MEDIA\\' + title['target'] + ' already exists in the system volume of the canonical image')
         base_sha = dos_fixtures.stream_sha(['mtype', '-i', volume, '::/SYSTEM/DOS/UNIFIED.IMG'])
         require(dos_fixtures.run(['mtype', '-i', volume, '::/SYSTEM/DOS/UNIFIED.SHA']).stdout ==
                 (base_sha + '\n').encode(), 'UNIFIED.SHA does not match base bytes')
-        records = copy_files(volume, files, directory)
+        if not optical:
+            records = copy_files(volume, files, directory)
         dos_fixtures.run(['fsck.fat', '-n', volume])
-    return {'title': title['id'], 'archive': pin['archive'], 'archive_sha256': pin['sha256'], 'members': len(members),
-            'media': plan['media'], 'direct_zip': direct, 'base_sha256': base_sha,
-            'redistribution': 'private-test-only', 'files': records}
+    record = {'title': title['id'], 'archive': pin['archive'], 'archive_sha256': pin['sha256'], 'members': len(members),
+              'media': plan['media'], 'direct_zip': direct, 'base_sha256': base_sha,
+              'redistribution': 'private-test-only'}
+    if optical:
+        cd = {'/' + title['target'] + path[len(folder):]: data for path, data in files.items()}
+        record['optical'] = install_media_iso(directory, title['target'], cd)
+        records = record['optical']['files']
+    record['files'] = records
+    return record
+
+
+def install_media_iso(directory, label, files):
+    """fx-acc28: the installer media as a level-1 ISO 9660 CD (8.3 names, no
+    Rock Ridge or Joliet) in the run directory, attached by acceptance.qemu_args
+    as ciuki-optical. Independently extracted again by xorriso and compared."""
+    import iso_fixtures
+    directory = Path(directory)
+    image = directory / INSTALL_MEDIA_ISO
+    source, extracted = directory / 'install-media-source', directory / 'install-media-extracted'
+    require(not image.exists() and not source.exists() and not extracted.exists(), 'install media already staged')
+    try:
+        records = []
+        for path, data in sorted(files.items()):
+            name = path.lstrip('/')
+            dos_titles.dos_path(name)
+            target = source / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            records.append({'path': 'E:/' + name, 'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()})
+        for p in [*source.rglob('*'), source]:
+            os.utime(p, (iso_fixtures.EPOCH, iso_fixtures.EPOCH))
+        dos_fixtures.run(['xorriso', '-as', 'mkisofs', '-iso-level', '1', '--norock', '-V', label[:32],
+                          '--modification-date=' + iso_fixtures.DATE, '--set_all_file_dates', iso_fixtures.DATE,
+                          '-uid', '0', '-gid', '0', '-o', str(image), str(source)])
+        extracted.mkdir()
+        dos_fixtures.run(['xorriso', '-osirrox', 'on', '-indev', str(image), '-extract', '/', str(extracted)])
+        for path, data in files.items():
+            require((extracted / path.lstrip('/')).read_bytes() == data, 'install media readback: ' + path)
+    finally:
+        shutil.rmtree(source, ignore_errors=True)
+        # xorriso extracts with the CD's read-only modes.
+        for p in [extracted, *extracted.rglob('*')] if extracted.exists() else []:
+            os.chmod(p, 0o700 if p.is_dir() else 0o600)
+        shutil.rmtree(extracted, ignore_errors=True)
+    return {'image': INSTALL_MEDIA_ISO, 'size': image.stat().st_size, 'sha256': hashlib.sha256(image.read_bytes()).hexdigest(),
+            'files': records}
 
 
 def stage(host, spec, image, overlay, directory, root=ROOT, identity=None, cancel_event=None, *, calibrating=False, calibration_steps=None):
@@ -1076,7 +1138,7 @@ def installation_case(title, plan):
         require(all(all(p[k] == phases[0][k] for k in identity) for p in phases), 'install promotions must belong to one run')
         reviewed = [{**{k: row[k] for k in ('name', 'actions', 'settle', 'expectation')}, 'group': phase['name']}
                     for phase in plan['steps'] for row in phase['calibration']['steps']]
-        case = cal.bootstrap(title['id'], any(s['expectation'] is not None for s in reviewed))
+        case = cal.bootstrap(title['id'], any(s['expectation'] is not None for s in reviewed), media_optical(plan))
         # The replay's bound follows its promoted run (lead 2026-10-30): one and a half times the
         # measured session, at least the 2,400 s of the other acceptance cases, at most 7,200 s.
         case.update(id='acc-install-' + title['id'], title=title['name'] + ' original installation and sound setup', blocking=True,

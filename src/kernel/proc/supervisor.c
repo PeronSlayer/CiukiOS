@@ -32,6 +32,9 @@ static struct { uint32_t pid, generation; uint64_t retry_at; bool enabled; } tru
  * Windows 9x restarts a crashed Explorer shell. At most three restarts in a
  * minute; after that (or when the restart cannot start) the console takes
  * over as before. Probe and stand-in desktops are never restarted. */
+/* fx-acc28: bound on the first account batch in a probe boot (entropy for
+ * the installation SID included; the f6 browser probe waits up to 90 s). */
+#define SUPERVISOR_PROVISION_MS 90000u
 #define DESKTOP_RESTART_MAX 3u
 #define DESKTOP_RESTART_WINDOW_MS 60000u
 #define DESKTOP_RESTART_WAIT_MS 5000u
@@ -121,6 +124,10 @@ static int spawn_process(const char *path, const char *const argv[], const char 
     if (desktop) {
         extern void owner_system_boot(void) __attribute__((weak));
         if (owner_system_boot) owner_system_boot();
+        /* fx-acc28: attach alone left a ready image UNPROVISIONED in probe
+         * boots; complete its first account batch first. Probes call this
+         * before their ledgers, so here it is normally already a no-op. */
+        if (g_boot.flags & CBI_F_TEST_REQUEST) (void)supervisor_probe_system_volume();
     }
     const struct ciuki_file_ops *files = proc_get_file_ops();
     if (!files || !files->open) return -ENOENT;
@@ -236,6 +243,66 @@ int supervisor_spawn_security_role(uint32_t role, struct process **out)
 }
 int supervisor_spawn_account_service(struct process **out)
 { return supervisor_spawn_security_role(CIUKI_SECURITY_ROLE_ACCOUNT,out); }
+
+/* fx-acc28: every user thread of p is blocked (ACCOUNT waits in its server
+ * loop after the batch; a running or ready thread is still publishing). */
+static bool process_waiting(const struct process *p)
+{
+    unsigned seen=0;
+    for (unsigned i=0;i<CIUKI_THREAD_MAX;i++) {
+        struct proc_thread *t=proc_thread_slot(i);
+        if (!t || t->process!=p || !t->task) continue;
+        if (t->task->state!=T_BLOCKED) return false;
+        seen++;
+    }
+    return seen!=0;
+}
+/* fx-acc28: a probe boot issues the interim uid-1000 desktop credential
+ * (security_bootstrap_desktop) without supervisor_bootstrap, so no ACCOUNT
+ * service ran: the system volume of a ready image stayed UNPROVISIONED,
+ * which the contract leaves unmanaged and administrator-writable (img27c
+ * beta-download-denied: NetSurf saved /System/Services/BETA-D~1.TXT after
+ * "[owner] system volume C: unprovisioned"). A normal boot starts ACCOUNT
+ * before LOGON, and LOGON starts no session before the seed is consumed.
+ * Probes follow the same order: the sealed ACCOUNT service performs the
+ * installation's first account batch (OWNER RESERVE binds the volume policy
+ * and OWNER lease), then the probe takes its ledgers and spawns the desktop.
+ * Called after the probe's write gate; a no-op once the seed is consumed,
+ * on a provisioned volume and without the sealed image (k01 interim rule). */
+int supervisor_probe_system_volume(void)
+{
+    extern void owner_system_boot(void) __attribute__((weak));
+    extern bool owner_system_provisioning(void) __attribute__((weak));
+    extern int owner_system_state(void) __attribute__((weak));
+    if (!owner_system_boot || !owner_system_provisioning || !owner_system_state) return 0;
+    owner_system_boot();
+    if (!owner_system_provisioning()) return 0;
+    uint64_t start=g_ticks;
+    uint32_t pid=trusted_roles[CIUKI_SECURITY_ROLE_ACCOUNT].pid;
+    struct process *account=pid ? proc_find(pid) : 0;
+    int result=0;
+    if (!account || account->state!=PROC_LIVE) {
+        result=supervisor_spawn_account_service(&account);
+        if (result<0) {
+            klog("[supervisor] system volume provisioning unavailable: account service %d",result);
+            return result==-ENOENT ? 0 : result;
+        }
+        pid=account->pid;
+    }
+    unsigned quiet=0;
+    while (g_ticks-start<SUPERVISOR_PROVISION_MS) {
+        account=proc_find(pid);
+        if (!account || account->state!=PROC_LIVE) { result=-ESRCH; break; }
+        /* Consumed, then three consecutive blocked samples: the service has
+         * finished the batch's trailing writes before the probe's ledgers. */
+        if (!owner_system_provisioning() && (quiet=process_waiting(account) ? quiet+1 : 0)>=3) break;
+        task_sleep_ms(50);
+    }
+    if (!result && owner_system_provisioning()) result=-ETIMEDOUT;
+    klog("[supervisor] system volume provisioning state=%d result=%d ms=%llu",owner_system_state(),result,
+         (unsigned long long)(g_ticks-start));
+    return result;
+}
 
 /* f3-02: the DOS window authority (syscall 70) follows only an exact
  * "/Programs/dosbox" spawned by the supervisor or by a process that owns both a

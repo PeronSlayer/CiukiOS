@@ -19,6 +19,7 @@ SPDX-License-Identifier: GPL-2.0-only
 """
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import unittest
 
@@ -59,10 +60,21 @@ class DosIdentityTests(unittest.TestCase):
                        'src/kernel/fs/owner_vfs.c', 'src/kernel/fs/security_path.c', *OWNER, *DOS)),
                    '-o', str(program)]
         subprocess.run(command, check=True, cwd=ROOT, env=env)
-        result = run([str(program), str(ROOT / 'build/host/fs/fat32.img'), str(ROOT / 'build/host/fs/fat16.img')],
+        # fx-acc28: a level-1 ISO 9660 CD as DOS E: (installer media).
+        source = OUT / 'dos-identity-cd'
+        iso = OUT / 'dos-identity-cd.iso'
+        shutil.rmtree(source, ignore_errors=True)
+        (source / 'SW').mkdir(parents=True)
+        (source / 'SW' / 'README.TXT').write_bytes(b'Ciuki CD seed\r\n')
+        (source / 'SW' / 'SWSW12.SHR').write_bytes(bytes(range(256)) * 9)
+        iso.unlink(missing_ok=True)
+        subprocess.run(['xorriso', '-as', 'mkisofs', '-iso-level', '1', '--norock', '-V', 'SW', '-o', str(iso), str(source)],
+                       check=True, capture_output=True)
+        shutil.rmtree(source)
+        result = run([str(program), str(ROOT / 'build/host/fs/fat32.img'), str(ROOT / 'build/host/fs/fat16.img'), str(iso)],
                      env=env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        for line in ('H06 identity: PASS', 'H06 D: view: PASS', 'H06 E: view: PASS', 'H06 gate: PASS',
+        for line in ('H06 identity: PASS', 'H06 D: view: PASS', 'H06 E: view: PASS', 'H06 E: CD view: PASS', 'H06 gate: PASS',
                      'H06 stores: PASS', 'fx-acc12 desktop reopen: PASS', 'H06 final:'):
             self.assertIn(line, result.stdout)
 

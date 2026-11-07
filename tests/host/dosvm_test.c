@@ -1422,6 +1422,7 @@ static void test_t23dosperf(void) {}
 #include "dosvm_adpcm_test.inc"
 #include "dosvm_dossched_test.inc"
 #include "dosvm_vme_test.inc"
+#include "dosvm_acc28_test.inc"    /* fx-acc28: EXEC completion through a child's INT 22h handler */
 #include "dosvm_exitcost2_test.inc" /* fx-claude-exitcost: route ledger, bitmap cache, per-tick services, owner map */
 #include "dosvm_t26_test.inc"
 #include "dosvm_dospm_test.inc"
@@ -1528,6 +1529,7 @@ int main(void)
     if (getenv("CIUKI_VM_DOSPIC")) { test_dospic(); printf("fx-dospic checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
     if (getenv("CIUKI_VM_FX22")) { test_fx22(); printf("fx-22 checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
     if (getenv("CIUKI_VM_ACC27")) { test_acc27_cr0(); printf("fx-acc27 checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
+    if (getenv("CIUKI_VM_ACC28")) { test_acc28_exec_terminate_address(); printf("fx-acc28 checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
     if (getenv("CIUKI_VM_FX27")) { test_fx27(); printf("fx-27 checks=%u\n", checks); fflush(stdout); free(ram); return 0; }
     if (getenv("CIUKI_VM_OPL_FIX")) { test_opl_timer_consistency(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_OPL_WAITS")) { test_opl_waits(); free(ram); fflush(stdout); return 0; }
@@ -1603,6 +1605,7 @@ int main(void)
     test_cost_bursts();
     test_fx27();
     test_acc27_cr0();
+    test_acc28_exec_terminate_address();
     test_gameport();
     test_irq0poll();
     test_irq0int();

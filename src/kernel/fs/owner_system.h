@@ -46,6 +46,10 @@ int owner_system_attach(struct vfs *, unsigned drive, uint64_t volume, bool read
 /* Kernel boot glue: storage_get()'s C:, normal boots only (not Setup). */
 void owner_system_boot(void);
 int owner_system_state(void);
+/* fx-acc28: true while the first account batch of an UNPROVISIONED
+ * installation has not completed in this boot (bootstrap.state CONSUMED);
+ * an interactive credential must wait for it (supervisor desktop probes). */
+bool owner_system_provisioning(void);
 uint64_t owner_system_volume(void);
 /* Committed live profile descriptor of uid (interim bootstrap session). */
 int owner_system_profile(uint32_t uid, struct ciuki_security_profile *);
