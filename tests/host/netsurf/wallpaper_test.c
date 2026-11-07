@@ -9,6 +9,9 @@ void du_dialog_close(struct du_ui *u) { (void)u;abort(); }
 const char *download_context_get_filename(const download_context *c) { (void)c;abort(); }
 unsigned long long int download_context_get_total_length(const download_context *c) { (void)c;abort(); }
 void download_context_destroy(download_context *c) { (void)c;abort(); }
+struct nsurl *download_context_get_url(const download_context *c) { (void)c;abort(); }
+lwc_string *nsurl_get_component(const nsurl *url,nsurl_component part) { (void)url;(void)part;abort(); }
+void lwc_string_destroy(lwc_string *string) { (void)string;abort(); }
 int ciuki_download_begin(struct ciuki_download_store *s,const char *d,const char *n) { (void)s;(void)d;(void)n;abort(); }
 int ciuki_download_write(struct ciuki_download_store *s,const void *b,size_t n) { (void)s;(void)b;(void)n;abort(); }
 int ciuki_download_complete(struct ciuki_download_store *s) { (void)s;abort(); }
