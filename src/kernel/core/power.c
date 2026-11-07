@@ -591,8 +591,8 @@ static int power_force(bool off, uint32_t pid)
         uint64_t end = deadline_after_ms(POWER_FORCE_QUIESCE_MS);
         while ((fence = power_source_quiesce_dma(end)) == -EAGAIN && !deadline_passed(end)) task_sleep_ms(10);
         if (fence == -EAGAIN) fence = -ETIMEDOUT;
-        /* Review 4, finding 5: the platform step is the suspend-capable stop
-         * (network, audio, USB); the ATA storage fence is terminal and runs
+        /* The platform step is the terminal stop (network, audio, USB),
+         * separate from APM critical suspend. The ATA fence runs
          * here, on the forced path only, whatever the platform step said. */
         int devices = fence;
         int disks = ata_power_quiesce ? ata_power_quiesce() : 0;

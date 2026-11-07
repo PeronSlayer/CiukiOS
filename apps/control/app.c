@@ -1077,6 +1077,9 @@ static int advanced_accept(struct du_ui *u,int button,void *ctx)
     } else {
         unsigned choice=(unsigned)u->dialog.items[14].value;
         uint32_t rate=choice<a->rate_count ? a->rate_values[choice] : 0;
+        if (!cp_display_rate_valid(a,cp_display_selected_mode(a),rate)) {
+            du_set_text(&u->dialog.items[9],"The refresh rate is no longer available. Reopen Advanced.");return 1;
+        }
         if(rate!=a->cfg.display_refresh) {a->cfg.display_refresh=rate;a->display_dirty=1;}
         unsigned graphics=system_graphics_value((unsigned)u->dialog.items[11].value);
         if (graphics!=a->perf_settings.graphics) {
@@ -1126,8 +1129,10 @@ static void advanced_open(struct cp_app *a)
     du_trackbar_set(w,0,3,(int)system_graphics_position(a->perf_settings.graphics),1,1,1); w->disabled=!a->host.perf_save;
     du_property_control(a->ui,12,DU_BUTTON,4155,(struct du_rect){24,274,240,24},"Change adapter driver...");
     a->rate_count=1;a->rate_values[0]=0;strcpy(a->rate_labels[0],"Adapter default");
-    struct ciuki_display_refresh rates={.version=CIUKI_MONITOR_VERSION,.size=sizeof(rates),.mode_id=a->host.refresh_info.mode_id};
-    if(a->host.refresh_rates && !a->host.refresh_rates(a->host.ctx,&rates))
+    struct ciuki_display_refresh rates={.version=CIUKI_MONITOR_VERSION,.size=sizeof(rates),.mode_id=cp_display_selected_mode(a)};
+    if(rates.mode_id && a->host.refresh_rates && !a->host.refresh_rates(a->host.ctx,&rates) &&
+       rates.version==CIUKI_MONITOR_VERSION && rates.size==sizeof(rates) &&
+       rates.mode_id==cp_display_selected_mode(a) && rates.supported_count<=16)
         for(unsigned i=0;i<rates.supported_count && i<16;i++) {
             unsigned n=a->rate_count++;a->rate_values[n]=rates.rates_millihz[i];
             snprintf(a->rate_labels[n],32,"%u.%03u Hz",a->rate_values[n]/1000,a->rate_values[n]%1000);

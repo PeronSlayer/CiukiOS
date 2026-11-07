@@ -124,3 +124,19 @@ int rb_checker_exchange(struct rb_checker *k, const struct rb_identity *c, unsig
     default: return -EOPNOTSUPP;
     }
 }
+
+int rb_checker_snapshot(struct rb_checker *k,const struct rb_identity *c,uint8_t **out,size_t *bytes)
+{
+    if(!k || !c || !out || !bytes)return -EINVAL;
+    *out=NULL;*bytes=0;
+    if(!administrator(c))return -EPERM;
+    int offset=0;
+    int64_t now=k->now ? k->now(k->context,&offset) : 0;
+    /* In-memory image: an export must not rotate the ScanReg backups. */
+    uint8_t *data=NULL;size_t size=0;
+    int e=rc_snapshot(k->root,"System Backup registry snapshot",now,
+                      k->started && k->started(k->context)==1,&data,&size);
+    if(e)return e;
+    if(!data || size<68) {if(data){memset(data,0,size);free(data);}return -EIO;}
+    *out=data;*bytes=size;return 0;
+}

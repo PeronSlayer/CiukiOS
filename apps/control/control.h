@@ -518,6 +518,8 @@ void cp_preview_ready(struct cp_app *);
 void cp_preview_cancel(struct cp_app *);
 int cp_display_wait_ms(uint64_t now, uint64_t deadline);
 int cp_display_refresh(struct cp_app *);
+uint16_t cp_display_selected_mode(const struct cp_app *);
+int cp_display_rate_valid(struct cp_app *, uint16_t mode, uint32_t rate);
 void cp_display_sync(struct cp_app *);
 int cp_display_event(struct cp_app *, const struct du_event *);
 void cp_display_result(struct cp_app *, int result);

@@ -268,6 +268,52 @@ static void test_wire(void)
     puts("H07 sec-sysvc2 checker: wire header/tail validation, reply capacity, revoked peer, broker without Registry Checker PASS");
 }
 
+static void test_immutable_snapshot(void)
+{
+    uint8_t in[32]={0},out[RB_BODY_MAX];size_t used=0;
+    /* The export never rotates ScanReg's recovery points: the same backup
+     * set (names and times) exists before and after every BEGIN. */
+    struct rc_backup before[8],after[8];int listed=rc_list(root,before,8);CHECK(listed>=1);
+    rb_put32(in,1);
+    CHECK(rb_exchange(&broker,slot[STANDARD],RB_SNAPSHOT_BEGIN,in,32,out,sizeof(out),&used)==-EPERM);
+    CHECK(!rb_exchange(&broker,slot[ADMIN],RB_SNAPSHOT_BEGIN,in,32,out,sizeof(out),&used));
+    CHECK(used==RB_SNAPSHOT_HEADER && rb_get32(out)==1 && rb_get64(out+24)==42);
+    uint64_t token=rb_get64(out+16);uint32_t bytes=rb_get32(out+4);
+    CHECK(token && bytes>68 && broker.links[slot[ADMIN]].snapshot);
+    uint8_t *expected=malloc(bytes);CHECK(expected);memcpy(expected,broker.links[slot[ADMIN]].snapshot,bytes);
+    /* Mutating the live hive after capture cannot alter exported bytes. */
+    put(RC_MACHINE "/System.reg","; ciuki-registry generation=100\n[System]\n");
+    rb_put64(in+16,token);rb_put32(in+8,1);
+    CHECK(rb_exchange(&broker,slot[SYSTEM],RB_SNAPSHOT_READ,in,32,out,sizeof(out),&used)==-EAGAIN);
+    rb_put32(in+4,1);
+    CHECK(rb_exchange(&broker,slot[ADMIN],RB_SNAPSHOT_READ,in,32,out,sizeof(out),&used)==-EINVAL);
+    uint32_t at=0;
+    while(at<bytes) {
+        uint32_t take=bytes-at;if(take>97)take=97;
+        rb_put32(in+4,at);rb_put32(in+8,take);
+        CHECK(!rb_exchange(&broker,slot[ADMIN],RB_SNAPSHOT_READ,in,32,out,sizeof(out),&used));
+        CHECK(used==RB_SNAPSHOT_HEADER+take && !memcmp(out+RB_SNAPSHOT_HEADER,expected+at,take));
+        at+=take;
+    }
+    rb_put32(in+4,0);rb_put32(in+8,0);
+    CHECK(!rb_exchange(&broker,slot[ADMIN],RB_SNAPSHOT_END,in,32,out,sizeof(out),&used));
+    CHECK(!broker.links[slot[ADMIN]].snapshot);
+    rb_put64(in+16,0);
+    CHECK(!rb_exchange(&broker,slot[ADMIN],RB_SNAPSHOT_BEGIN,in,32,out,sizeof(out),&used));
+    rb_put64(in+16,rb_get64(out+16));rb_put32(in+8,1);
+    peers[ADMIN].account_generation++;
+    CHECK(rb_exchange(&broker,slot[ADMIN],RB_SNAPSHOT_READ,in,32,out,sizeof(out),&used)==-EAGAIN);
+    CHECK(!broker.links[slot[ADMIN]].snapshot);peers[ADMIN].account_generation--;
+    memset(in,0,32);rb_put32(in,1);
+    CHECK(!rb_exchange(&broker,slot[ADMIN],RB_SNAPSHOT_BEGIN,in,32,out,sizeof(out),&used));
+    rb_put64(in+16,rb_get64(out+16));rb_put32(in+8,1);live[ADMIN]=0;
+    CHECK(rb_exchange(&broker,slot[ADMIN],RB_SNAPSHOT_READ,in,32,out,sizeof(out),&used)==-ESRCH);
+    CHECK(!broker.links[slot[ADMIN]].snapshot);live[ADMIN]=1;
+    CHECK(rc_list(root,after,8)==listed);
+    for(int i=0;i<listed && i<8;i++)CHECK(!strcmp(before[i].name,after[i].name) && before[i].created==after[i].created);
+    free(expected);
+    puts("ST-14 registry export: retained administrator, immutable pages, link-bound token, generation/revocation wipe PASS");
+}
 int main(int argc, char **argv)
 {
     setvbuf(stdout,NULL,_IONBF,0);
@@ -297,6 +343,7 @@ int main(int argc, char **argv)
     test_backup_and_restore();
     test_damaged_roots();
     test_wire();
+    test_immutable_snapshot();
     CHECK(checker_connections==checker_closes);
     for (int i = 0; i < PEERS; i++) rb_disconnect(&broker, slot[i]);
     rb_destroy(&broker);

@@ -1,0 +1,162 @@
+# ST-14 Backup and System Recovery service boundary
+
+This implements the interface work requested by the owner in the pwst P2
+round. It does **not** close ST-14. The production bindings listed below
+must be implemented and reviewed before System Recovery can be advertised.
+
+The Windows 98 behavior is Resource Kit chapter 27, wrkc27_2.htm:
+Backup supports tape, removable media and network destinations; System
+Recovery installs a minimal protected-mode environment through Setup and
+then restores system/application files through Backup. It is not ordinary
+Files running with a SYSTEM credential. Format references remain
+[QIC-113G](https://www.qic.org/html/standards/11x.x/qic113g.pdf) and
+[QIC-122B](https://www.qic.org/html/standards/12x.x/qic122b.pdf).
+
+## Registry component implemented in the production broker
+
+sdk/private/registry_protocol.h reserves operations 40–42 for BEGIN,
+READ and END. No public SDK record, syscall or authority is added.
+apps/registry/broker.c revalidates the retained administrator on every
+operation. BEGIN flushes lazy Win32 hives, then Registry Checker builds
+a CRB image from its fixed SYSTEM-owned paths directly in bounded broker
+memory (`rc_snapshot`): later changes cannot change its pages. The export
+writes nothing to the ScanReg backup directory and never deletes the
+oldest backup, so exporting cannot displace a known-good ScanReg recovery
+point (Windows 98 keeps five, Scanreg.ini MaxBackupCopies).
+A fresh link-bound token identifies the copy; it conveys no authority.
+The 64-byte explicit little-endian header carries total/offset/length,
+token, source volume, account generation and machine SID. READ is
+contiguous and bounded by the existing 8192-byte logical RPC limit.
+
+A changed account generation, machine or volume invalidates the copy.
+Revocation, END and disconnect wipe it; pending-stream timeout also closes
+the link. Limits reuse Registry Checker's 4 MiB archive cap and the
+broker's eight-link cap. It is a **machine-registry component**, not a
+coherent account/ownership or all-profile snapshot. Existing Checker
+backup/restore policy and CRB format remain unchanged.
+
+## Coherent capture interface and coordinator
+
+apps/sysrecovery/recovery_set.h is a private, in-process service boundary.
+It is not an RPC schema or a public SDK header. An untrusted request must
+never provide a callback table. sr_capture_begin requires every real
+binding; missing callbacks refuse initialization.
+
+The privileged capture broker authenticates a retained service subject,
+freezes ACCOUNT/OWNER at a coherent generation pair, and allocates a
+nonreused transaction identity. While this barrier is held it captures
+immutable REGISTRY, ACCOUNT, OWNER and FILES streams. REGISTRY/FILES include
+every relevant profile. ACCOUNT verifiers never pass through the ordinary
+Backup/Files client. Failed partial capture closes every acquired stream
+in reverse order, including a partially failed snapshot. Failed thaw
+retains the barrier for explicit cleanup retry.
+
+After all snapshots exist, the barrier is released. The coordinator
+calculates SHA-256 on the immutable streams, revalidating authority and
+all leases at each read. A source descriptor is available only after
+successful capture and thaw. Capture close works after caller revocation;
+it releases owned resources and cannot grant new access.
+
+Bindings must retain immutable stream versions rather than keep metadata
+frozen while files are written to removable media. A FILES stream may be a
+broker-owned spool produced by the existing archive engine, whose checksums
+and final metadata checks reject files changed during capture. Its recorded
+ownership generation must still match the short ACCOUNT/OWNER barrier.
+A mismatch requires retry rather than accepting mismatched metadata. This
+does not require a VSS-style filesystem snapshot provider or guarantee that
+all live file contents represent one instant; Windows 98 Backup does not
+supply that guarantee. All-profile registry writers and ownership mutations
+still require coordinated service admission.
+
+## Offline restore transaction
+
+sr_restore_start verifies every manifest stream before requesting any
+destination write lease. ACCOUNT and OWNER stream generations must match
+the manifest's source identity. A real Setup binding admits only an
+authenticated offline recovery entry after confirmation of the source
+and destination disk identity. It excludes live mounts, pagefiles, disk
+logs and other owners before issuing the exclusive lease.
+
+Source generations describe archive provenance; they are never installed
+as target allocation watermarks. The native ACCOUNT/OWNER binding must use
+[user-security-contract.md §3.5](user-security-contract.md#35-accountowner-batch-transaction-a1-4):
+reserve a new G above the target high watermark, retain next_uid above all
+reserved/imported ids, map every profile to the destination volume and new
+file locators, and retain the complete SID/volume/G batch digest. Neither
+abort nor backup restoration lowers either watermark. Retried keys must
+carry the same full binding vector. SHA-256 is integrity checking, not
+offline authentication; admission still requires the trusted retained
+Setup role and explicit identified-destination repair confirmation.
+
+Every stage and mutation revalidates the retained subject and destination
+lease. Source data is verified again while staging, catching substitution
+between the initial verification and staging. All writes remain
+unpublished. A failed prepare is included in reverse-order abort; an
+abort failure retains the lease and remaining cleanup work.
+
+The binding persists a commit intent containing the manifest digest,
+transaction and destination identity, then flushes it **before** any
+participant is applied. An error writing this decision is uncertain:
+the coordinator neither applies nor aborts until decision_status
+establishes whether the intent exists. A proved absence permits abort;
+a proved commit permits idempotent application. Every apply and final
+publication can retry without repeating completed participant work.
+The volume stays inaccessible to ordinary logon throughout.
+
+Publication checks the ACCOUNT/OWNER generation correspondence, validates
+the restored files/registry, flushes data and ownership metadata, and
+publishes the boot/volume marker last. Release occurs only after proved
+abort or successful publication. Process death must retain the unpublished
+volume and durable intent; the recovery bootstrap reconstructs the
+coordinator using stable transaction identities, not persisted pointers.
+The callback implementation owns this persistent journal and its encoding;
+the in-memory C records must never be written as raw disk structures.
+
+## Sequential-media boundary
+
+sr_media_ops specifies complete record I/O, filemarks, rewind, position,
+authenticated medium exchange and retained device/medium-generation leases.
+The coordinator distinguishes a record, filemark and end-of-media; a
+short/zero successful write or invalid transport status fails. Generation
+is checked before and after each record.
+
+Exchange must open a new authenticated lease for the requested backup-set
+identity and next cartridge number, while retaining the old lease until
+the new identity validates. Cancel/error retains the old lease; a wrong
+set, cartridge or generation fails and drops only the new lease. Device
+numbers and drive letters alone never authorize an exchange. Lease release
+must wait for the transport's own DMA/firmware work to finish.
+
+These operations are a private transport contract; no tape or SCSI device
+is fabricated when the runtime lacks that transport. A native binding must
+implement supported sequential devices and the QIC continuation path,
+including filemarks, media prompts, positioning and transport timeouts.
+
+## Acceptance and unbound production work
+
+Host evidence: tests/host/recovery_set_test.c,
+tests/host/test_recovery_set.py and the production-broker
+tests/host/security/registry_checker_test.c. Fault matrices cover every
+snapshot/staging boundary, source mutation, authority revocation, failed
+thaw/abort, uncertain commit, each partial application, publication retry,
+record/filemark/EOM and wrong/cancelled media exchange. Native i686
+compilation uses canonical kernel flags for changed APM units.
+
+The following remain required, with no passing runtime claim:
+
+- ACCOUNT/kernel ownership snapshot and offline generation import bindings,
+  plus all-profile REGISTRY/FILES immutable capture and its persistent manifest.
+- Setup offline recovery admission/write lease, durable commit-intent store,
+  participant stage/apply/publish bindings and restart reconstruction.
+- Sequential-media kernel/driver transport and RPC, QIC continuation,
+  media prompts and integration with Backup.
+- Trusted capture/restore broker startup, request framing, UI/Setup workflow
+  and image installation. The interface coordinator is not installed as
+  a privileged service by this change.
+- LeakSanitizer evidence outside the current ptrace-restricted sandbox,
+  followed by lead integration/acceptance and physical-media checks.
+
+The lead must cross-review this private interface contract against
+user-security-contract.md and cd-setup-plan.md before freezing public
+records or enabling a recovery entry. Current rescue raw-disk restrictions
+and ordinary Files permissions have not been weakened.

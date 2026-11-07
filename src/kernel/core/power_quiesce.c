@@ -1,6 +1,7 @@
 /* Native shutdown barrier, after application closure and storage_sync.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include <ciuki/cpu.h>
 #include <ciuki/abi.h>
 #include <ciuki/power_source.h>
 #include <ciuki/power_sleep.h>
@@ -12,7 +13,16 @@ extern bool input_power_resume_ready(void) __attribute__((weak));
  * the DOS owner: return/capture it before touching device or firmware state. */
 extern int dosvm_fullscreen_prepare_power(void) __attribute__((weak));
 extern void dosvm_fullscreen_finish_power(void) __attribute__((weak));
-static bool display_terminal,display_held;
+static bool display_terminal,display_held,display_preparing;
+static unsigned sleep_stage;
+static bool sleep_failed, sleep_preparing;
+/* Atomic admission on the uniprocessor. No lock is held over owner I/O. */
+static int terminal_begin(void)
+{
+    uint32_t f=irq_save();
+    if(display_held || display_preparing || sleep_stage || sleep_preparing) {irq_restore(f);return -EBUSY;}
+    display_terminal=true;irq_restore(f);return 0;
+}
 static int display_prepare(void)
 { return dosvm_fullscreen_prepare_power ? dosvm_fullscreen_prepare_power() : 0; }
 static void display_resume(void)
@@ -23,20 +33,25 @@ static void display_resume(void)
  * state, and retain inhibition until the restored desktop is published. */
 int power_devices_display_prepare(void)
 {
-    if(display_held)return -EBUSY;
-    display_terminal=false;int e=display_prepare();
-    if(e)display_resume();else display_held=true;return e;
+    uint32_t f=irq_save();
+    if(display_held || display_terminal || display_preparing || sleep_stage || sleep_preparing) {
+        irq_restore(f);return -EBUSY;
+    }
+    display_preparing=true;irq_restore(f);
+    int e=display_prepare();
+    f=irq_save();display_preparing=false;if(!e)display_held=true;irq_restore(f);
+    if(e)display_resume();
+    return e;
 }
 void power_devices_display_finish(void)
 {if(display_held){display_held=false;display_resume();}}
-/* The platform's quiesce step (APM critical suspend, the forced fence's
- * first part): network, audio and USB. Never storage: a critical suspend
- * resumes, and ATA has its own reversible transition (ata_power_suspend /
- * ata_power_resume below). Review 4, finding 5. */
+/* Terminal forced-Off fence's first part: network, audio and USB.
+ * Critical APM suspend uses power_devices_suspend/resume instead. Storage
+ * is fenced separately by call 73 after this step. */
 int power_devices_quiesce(void)
 {
-    display_terminal = true;
-    int e = display_prepare();
+    int e=terminal_begin();if(e)return e;
+    e = display_prepare();
     if (!e) e = net_power_quiesce();
     if (!e) e = audio_power_quiesce();
     if (!e) e = usb_power_quiesce();
@@ -58,8 +73,8 @@ int power_devices_quiesce_terminal(void)
      * so the first one that refuses is named (call 73 QUERY, [power] record
      * and the logon screen's message). */
     last_refusal = (struct power_refusal){0};
-    display_terminal = true;
-    int e = refuse(CIUKI_POWER_COMPONENT_PROVIDER, 0, display_prepare());
+    int e=refuse(CIUKI_POWER_COMPONENT_PROVIDER,0,terminal_begin());if(e)return e;
+    e = refuse(CIUKI_POWER_COMPONENT_PROVIDER, 0, display_prepare());
     if (!e) e = refuse(CIUKI_POWER_COMPONENT_NETWORK, 0, net_power_quiesce());
     if (!e) e = refuse(CIUKI_POWER_COMPONENT_AUDIO, 0, audio_power_quiesce());
     if (!e) e = refuse(CIUKI_POWER_COMPONENT_USB, 0, usb_power_quiesce());
@@ -94,12 +109,10 @@ int power_devices_quiesce_preflight(struct power_refusal *out)
 }
 /* Unlike S5, these owners keep all allocations and claims. A failed owner
  * rolls back its own partial work; this coordinator reverses earlier ones. */
-static unsigned sleep_stage;
-static bool sleep_failed, sleep_preparing;
 void power_devices_resume_failed(void){sleep_failed=true;}
 bool power_devices_resume_ready(void)
 {
-    return !sleep_failed && (!input_power_resume_ready || input_power_resume_ready()) && net_power_resume_ready() && audio_power_resume_ready() &&
+    return !display_terminal && !sleep_failed && (!input_power_resume_ready || input_power_resume_ready()) && net_power_resume_ready() && audio_power_resume_ready() &&
         usb_power_resume_ready() && ata_power_resume_ready();
 }
 int power_devices_resume(void)
@@ -116,9 +129,11 @@ int power_devices_resume(void)
 }
 int power_devices_suspend(void)
 {
-    if (sleep_stage || sleep_preparing) return -EBUSY;
-    if (!power_devices_resume_ready()) return -ENOTSUP;
-    sleep_preparing = true;
+    uint32_t f=irq_save();
+    if (sleep_stage || sleep_preparing || display_preparing) {irq_restore(f);return -EBUSY;}
+    if(display_terminal) {irq_restore(f);return -ENOTSUP;}
+    sleep_preparing=true;irq_restore(f);
+    if (!power_devices_resume_ready()) {sleep_preparing=false;return -ENOTSUP;}
     int e = display_held ? 0 : display_prepare();
     if (e) { display_resume(); sleep_preparing = false; return e; }
     e = net_power_suspend();

@@ -1,4 +1,64 @@
+## P2 and remaining-contract round
+
+The owner authorizes completing emergency APM resume and the ST-14 interfaces
+in this round. Windows 98 remains the behavior rule. Resource Kit
+`wrkc24_4.htm` (Display Settings) requires refresh choices to follow monitor
+capabilities and restoration on an unsupported selection. VBE 3.0 refresh
+control is per mode, so Advanced must query the pending resolution/depth,
+clear an incompatible pending rate when either changes, and requery before
+Apply. Query failure refuses an explicit rate; adapter default remains valid.
+
+Resource Kit `wrkc30_4.htm` (APM) describes firmware-controlled sleep and
+preparation before acknowledging it. [Intel/Microsoft APM 1.2 §4.3.9 and
+§4.6.8](https://intel-vintage-developer.eu5.org/IAL/POWERMGM/APMV12.PDF)
+requires critical suspend acknowledgement within five seconds; it does not
+make native device shutdown terminal. [Microsoft critical resume](https://learn.microsoft.com/en-us/windows/win32/power/pbt-apmresumecritical)
+requires restoration after an unannounced suspension (network connections may
+be lost). Current documentation's minimum-client table is not a replacement
+for Windows 98 behavior. Separate reversible emergency preparation from the
+forced-Off fence; keep the fence terminal and restore completed sleep stages
+on the device worker, including work that finishes after the deadline.
+
+Resource Kit `wrkc27_2.htm` (Backup and System Recovery) requires tape and
+removable/network media, registry backup, and a minimal protected-mode Setup
+environment followed by Backup restoration. The published
+[QIC-113G](https://www.qic.org/html/standards/11x.x/qic113g.pdf) and
+[QIC-122B](https://www.qic.org/html/standards/12x.x/qic122b.pdf) remain the
+format references. Full system recovery must coordinate sealed registry,
+ACCOUNT and ownership state; ordinary file copies cannot grant restore
+permission. Interface and implementation evidence follows below.
+
 # fx-bc pwst: power, storage and display
+
+### P2 outcome and limits
+
+The real-toolkit regression failed against the incoming implementation on
+the explicit selected-mode assertion (800×600 queries 0x114, not the active
+0x118). It now passes. Different depth/resolution invalidates a retained
+incompatible rate; capability loss before or during the Apply inventory
+refresh refuses an explicit timing before issuing a mode request.
+
+Critical APM preparation now uses the DOS-display hold, VBE save, input and
+reversible device coordinator on the owned worker. A distinct terminal fence
+serves forced Off. The APM RESUME phase retries pending restoration without
+reacknowledging firmware; native stages unwind in reverse, with ATA context
+loss and resume-readiness failure handling. A provider fault requests owned
+late cleanup. The original emergency fixture failed before the fix because
+devices stayed terminally stopped. See the amendment in
+[ACPI/APM design](../design/acpi-events-power.md#pwst-p2-amendment-reversible-critical-apm-suspend).
+The historical terminal limitation below is superseded.
+
+ST-14 now has a production broker machine-registry export and private,
+host-tested capture/restore/media coordinators. The complete
+[interface contract](../design/backup-recovery-contract.md) lists actual
+production bindings still needed. No public ABI, kernel authority, Setup
+rescue write permission, ACCOUNT credential exposure or tape device is
+invented. These interfaces do **not** constitute complete System Recovery.
+The existing QIC format work is unchanged.
+
+Exact commands, results, default LeakSanitizer inspection blocks,
+supplemental UBSan results, i686 compilation and frame review are recorded
+in build/codex/fx-bc-pwst-report.md. No image, guest or hardware claim is made.
 
 ## Fix-round research decisions
 
@@ -62,7 +122,7 @@ The audit adds no panic path, ownership bypass, hardware-specific image or
 sanitizer suppression. Unrestorable hardware state is reported as unavailable;
 recommitting an unverified scanout is never used as proof of a successful wake.
 
-**Existing APM emergency limitation found during the audit:**
+**Historical APM emergency limitation, superseded by the P2 amendment above:**
 `core/power_platform.c` explicitly specifies a terminal `quiesce_dma` service
 shared with forced Off. Critical APM suspend uses it; `platform_resume` restores
 PIC/PIT/RTC but deliberately reports native devices `stopped_until_reboot`.
@@ -499,3 +559,33 @@ implementations and exact commands/results are recorded in
 `build/codex/fx-bc-pwst-report.md`. Reviewed real-toolkit frames cover the
 refresh combo, Hibernate tab and QIC compression control. LeakSanitizer gates
 that require ptrace remain blocked; no passing LSan result is claimed.
+
+## Claude review and completion (2026-11-07)
+
+Codex ran out of credit; Claude reviewed the uncommitted P2 round and fixed
+three defects, each with a regression that fails on the P2 code.
+
+1. **Apply refused unrelated display settings when the refresh query
+   failed.** The first refresh check ran before the store-only path, so a
+   failed capability query (or no known mode) with a stored rate blocked
+   saving wallpaper, saver and appearance; reselecting the active
+   resolution also dropped the active rate. The check now runs only for a
+   changed mode/rate pair; the active pair is valid without a new query.
+   Windows 98 validates refresh against the target mode (Resource Kit
+   wrkc24_4.htm; VBE 3.0 refresh belongs to the requested mode) and never
+   ties the other Display settings to it. Regression:
+   `control_modes_test.c` `unchanged_refresh_store`.
+2. **A refused reversible critical-APM preparation left devices running
+   through the power transition and retired the provider.** APM 1.2 §4.3.9:
+   critical suspend cannot be rejected, firmware suspends anyway. The worker
+   now falls back to the terminal fence (the pre-P2 behaviour) after a
+   proved unwind, reports the refusal as the emergency error, keeps the
+   provider connected and reuses the fence for later cycles and forced Off.
+   Only a failed unwind/restoration (`restore_error`) retires it.
+   Regression: `power_platform_test.c` (fallback, reuse, failed-unwind
+   retirement).
+3. **The ST-14 registry export rotated ScanReg's backups.** It used
+   `rc_backup`, which writes a new CRB and deletes the oldest of five
+   recovery points per export. `rc_snapshot` builds the same CRB image in
+   memory only (shared `crb_build` with `rc_backup`). Regression:
+   `registry_checker_test.c` compares the backup list before/after BEGIN.

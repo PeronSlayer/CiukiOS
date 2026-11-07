@@ -289,6 +289,45 @@ static int local_list(const char *root, struct rc_backup *out, unsigned max)
     return (int)n;
 }
 
+/* One CRB image of the registry and system files in memory: the files are
+ * read once, so the image is immutable whatever changes afterwards. */
+static int crb_build(const char *root, char (*paths)[PATH], unsigned count, const char *comment,
+                     int64_t now, bool started, uint8_t **out, size_t *bytes, size_t *payload_bytes)
+{
+    *out = NULL; *bytes = 0; *payload_bytes = 0;
+    size_t size = HEADER + (size_t)count * ENTRY + 4, used = 0;
+    uint8_t **data = calloc(count ? count : 1, sizeof(*data)), *blob = NULL;
+    size_t *sizes = calloc(count ? count : 1, sizeof(*sizes));
+    int e = !data || !sizes ? -ENOMEM : 0;
+    for (unsigned i = 0; !e && i < count; i++) {
+        char p[512];
+        if ((e = full(p, sizeof(p), root, paths[i]))) break;
+        if ((e = read_all(p, &data[i], &sizes[i], RC_MAX_BYTES))) break;
+        used += sizes[i];
+        if (used > RC_MAX_BYTES) e = -E2BIG;
+    }
+    if (!e && !(blob = malloc(size + used))) e = -ENOMEM;
+    if (!e) {
+        memset(blob, 0, HEADER + (size_t)count * ENTRY);
+        memcpy(blob, "CRB1", 4); wr32(blob + 4, 1); memcpy(blob + 8, &now, 8);
+        wr32(blob + 16, count); wr32(blob + 20, started ? 1 : 0);
+        if (comment) strncpy((char *)blob + 24, comment, RC_COMMENT - 1);
+        uint8_t *payload = blob + HEADER + count * ENTRY;
+        for (unsigned i = 0; i < count; i++) {
+            uint8_t *en = blob + HEADER + i * ENTRY;
+            memcpy(en, paths[i], strlen(paths[i]) + 1);
+            wr32(en + PATH, (uint32_t)sizes[i]); wr32(en + PATH + 4, crc32(0, data[i], sizes[i]));
+            memcpy(payload, data[i], sizes[i]); payload += sizes[i];
+        }
+        size += used;
+        wr32(blob + size - 4, crc32(0, blob, size - 4));
+        *out = blob; *bytes = size; *payload_bytes = used;
+    }
+    for (unsigned i = 0; data && i < count; i++) free(data[i]);
+    free(data); free(sizes);
+    return e;
+}
+
 static int local_backup(const char *root, const char *comment, int64_t now, bool started, struct rc_backup *made)
 {
     char (*paths)[PATH] = calloc(RC_MAX_FILES, PATH);
@@ -315,32 +354,9 @@ static int local_backup(const char *root, const char *comment, int64_t now, bool
         if (!used) break;
     }
     if (!e && number >= 100) e = -ENOSPC;
-    size_t size = HEADER + (size_t)count * ENTRY + 4, used = 0;
-    uint8_t **data = calloc(count ? count : 1, sizeof(*data));
-    size_t *sizes = calloc(count ? count : 1, sizeof(*sizes));
-    if (!e && (!data || !sizes)) e = -ENOMEM;
-    for (unsigned i = 0; !e && i < count; i++) {
-        char p[512];
-        if ((e = full(p, sizeof(p), root, paths[i]))) break;
-        if ((e = read_all(p, &data[i], &sizes[i], RC_MAX_BYTES))) break;
-        used += sizes[i];
-        if (used > RC_MAX_BYTES) e = -E2BIG;
-    }
-    if (!e && !(blob = malloc(size + used))) e = -ENOMEM;
+    size_t size = 0, used = 0;
+    if (!e) e = crb_build(root, paths, count, comment, now, started, &blob, &size, &used);
     if (!e) {
-        memset(blob, 0, HEADER + (size_t)count * ENTRY);
-        memcpy(blob, "CRB1", 4); wr32(blob + 4, 1); memcpy(blob + 8, &now, 8);
-        wr32(blob + 16, count); wr32(blob + 20, started ? 1 : 0);
-        if (comment) strncpy((char *)blob + 24, comment, RC_COMMENT - 1);
-        uint8_t *payload = blob + HEADER + count * ENTRY;
-        for (unsigned i = 0; i < count; i++) {
-            uint8_t *en = blob + HEADER + i * ENTRY;
-            memcpy(en, paths[i], strlen(paths[i]) + 1);
-            wr32(en + PATH, (uint32_t)sizes[i]); wr32(en + PATH + 4, crc32(0, data[i], sizes[i]));
-            memcpy(payload, data[i], sizes[i]); payload += sizes[i];
-        }
-        size += used;
-        wr32(blob + size - 4, crc32(0, blob, size - 4));
         snprintf(path, sizeof(path), "%s/RB%03u.CRB", dir, number);
         e = write_new(path, blob, size);
         if (e) unlink(path);
@@ -351,8 +367,24 @@ static int local_backup(const char *root, const char *comment, int64_t now, bool
         made->created = now; made->files = count; made->bytes = (uint32_t)used; made->started = started; made->valid = true;
         if (comment) strncpy(made->comment, comment, RC_COMMENT - 1);
     }
-    for (unsigned i = 0; data && i < count; i++) free(data[i]);
-    free(data); free(sizes); free(blob); free(list); free(paths);
+    free(blob); free(list); free(paths);
+    return e;
+}
+/* ST-14: an export image for System Backup. Unlike rc_backup it neither
+ * writes into the ScanReg backup directory nor deletes the oldest backup,
+ * so exporting never displaces a known-good ScanReg recovery point. */
+int rc_snapshot(const char *root, const char *comment, int64_t now, bool started, uint8_t **out, size_t *bytes)
+{
+    if (!out || !bytes) return -EINVAL;
+    *out = NULL; *bytes = 0;
+#if RC_REMOTE
+    if (!root || !*root) return -EOPNOTSUPP;
+#endif
+    char (*paths)[PATH] = calloc(RC_MAX_FILES, PATH);
+    unsigned count = 0; size_t used = 0;
+    int e = !paths ? -ENOMEM : collect(root, paths, &count);
+    if (!e) e = crb_build(root, paths, count, comment, now, started, out, bytes, &used);
+    free(paths);
     return e;
 }
 

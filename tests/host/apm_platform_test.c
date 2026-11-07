@@ -120,7 +120,7 @@ int main(void)
     CHECK(tasks == 2 && strstr(log_line, "reason=worker")); fail_task = false;
 
     CHECK(power_source_set_platform(NULL) == -EINVAL);
-    const struct power_source_platform platform = {.quiesce_dma=quiesce, .resume=recover};
+    const struct power_source_platform platform = {.suspend_dma=quiesce, .quiesce_dma=quiesce, .resume=recover};
     CHECK(!power_source_set_platform(&platform));
     CHECK(power_source_set_platform(&platform) == -EBUSY);
     g_current = &fake_tasks[0]; apm_worker = &fake_tasks[1];

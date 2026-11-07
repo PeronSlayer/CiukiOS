@@ -96,6 +96,10 @@ int rc_list(const char *root, struct rc_backup *out, unsigned max);
 /* A new backup; the oldest beyond RC_MAX_BACKUPS is deleted first. On
  * CiukiOS the broker takes the time and the started flag itself. */
 int rc_backup(const char *root, const char *comment, int64_t now, bool started, struct rc_backup *made);
+/* ST-14 export: the same CRB image in malloc-owned memory (caller wipes and
+ * frees it). Writes nothing and never rotates the ScanReg backups. Local
+ * engine only (the broker); remote clients get -EOPNOTSUPP. */
+int rc_snapshot(const char *root, const char *comment, int64_t now, bool started, uint8_t **out, size_t *bytes);
 /* Once a day (local calendar day of `now`, utc_offset_minutes east).
  * *made: 1 when a backup was written. On CiukiOS: the broker's clock. */
 int rc_daily(const char *root, int64_t now, int utc_offset_minutes, int *made);

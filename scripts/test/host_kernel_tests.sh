@@ -800,6 +800,7 @@ python3 -B -m unittest discover -s "$root/tests/host/security" -p test_system_se
 # sealed boot settings; H07 Registry Checker in the SYSTEM registry broker
 # (administrator-only tools, the daily SYSTEM job, the next-start restore).
 python3 -B -m unittest discover -s "$root/tests/host/security" -p test_registry_checker.py
+python3 -B -m unittest discover -s "$root/tests/host" -p test_recovery_set.py
 # ---- end sec-sysvc2 ----
 # --- sec-user-04 block: H12, User Accounts (Control Panel client against the
 # production account service), saver/resume locks, an administrator's log-off

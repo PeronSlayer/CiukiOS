@@ -4,10 +4,18 @@
 #include <string.h>
 #include <ciuki/kernel.h>
 #include <ciuki/abi.h>
+#define CIUKI_CPU_H
+static uint32_t irq_save(void) { return 0; }
+static void irq_restore(uint32_t f) { (void)f; }
 static char order[32];
 static unsigned used, missing;
 static int fail, resume_fail;
-static int step(char c, int stage) { order[used++]=c; order[used]=0; return fail==stage ? -EIO : 0; }
+static bool probe_terminal;
+int power_devices_quiesce(void);
+int power_devices_quiesce_terminal(void);
+static int step(char c, int stage) {
+    if(probe_terminal) {assert(power_devices_quiesce()==-EBUSY);assert(power_devices_quiesce_terminal()==-EBUSY);}
+    order[used++]=c; order[used]=0; return fail==stage ? -EIO : 0; }
 bool net_power_resume_ready(void) { return missing!=1; }
 bool audio_power_resume_ready(void) { return missing!=2; }
 bool usb_power_resume_ready(void) { return missing!=3; }
@@ -38,24 +46,29 @@ int audio_power_quiesce_blocked(void) { predictions++; return predict==2 ? -5 : 
 int usb_power_quiesce_blocked(void) { predictions++; return predict==3 ? -5 : 0; }
 int ata_power_quiesce_blocked(uint32_t *channel) { predictions++; if (predict==4) { *channel=1; return -16; } return 0; }
 #include "../../src/kernel/core/power_quiesce.c"
-int dosvm_fullscreen_prepare_power(void) { display_returns++; return display_error; }
+int dosvm_fullscreen_prepare_power(void) {
+    display_returns++;
+    if(probe_terminal) {assert(power_devices_quiesce()==-EBUSY);assert(power_devices_quiesce_terminal()==-EBUSY);}
+    return display_error;
+}
 void dosvm_fullscreen_finish_power(void) { display_finishes++; }
 int main(void)
 {
     display_error=-EBUSY;
     assert(power_devices_quiesce()==-EBUSY && !ata_fences);
     assert(power_devices_quiesce_terminal()==-EBUSY && !ata_fences);
-    assert(power_devices_suspend()==-EBUSY && !used);
-    assert(display_returns==3);
-    display_error=0;
-    /* The platform's quiesce step (APM critical suspend) leaves the disks
-     * reversible: suspend/resume still goes through ata_power_suspend /
-     * ata_power_resume; only call 73's terminal barrier fences ATA. */
-    assert(!power_devices_quiesce() && !ata_fences);
+    assert(power_devices_suspend()==-ENOTSUP && !used);
+    assert(display_returns==2);
+    /* A fresh boot for the independent reversible transaction. */
+    display_terminal=false;display_error=0;
     used=0; assert(!power_devices_suspend() && !strcmp(order,"NAUD") && !ata_fences);
     used=0; assert(!power_devices_resume() && !strcmp(order,"duan") && !ata_fences);
+    assert(!power_devices_quiesce() && !ata_fences);
+    assert(power_devices_display_prepare()==-EBUSY && display_terminal && !power_devices_resume_ready());
     assert(!power_devices_quiesce_terminal() && ata_fences==1);
-    puts("PASS power sleep: the suspend stop and the suspend/resume transaction never fence storage; the terminal barrier does");
+    puts("PASS power sleep: reversible sleep never fences storage; terminal preparation cannot be reused as sleep");
+    /* Another independent boot for device fault matrices. */
+    display_terminal=false;
     used=0; order[0]=0;
     for (missing=1;missing<=4;missing++) {
         assert(!power_devices_resume_ready());
@@ -63,11 +76,13 @@ int main(void)
     }
     missing=0;
     unsigned returned=display_returns,finished=display_finishes;
+    probe_terminal=true;
     assert(!power_devices_display_prepare() && display_returns==returned+1);
     assert(power_devices_display_prepare()==-EBUSY);
     used=0;assert(!power_devices_suspend() && display_returns==returned+1);
     assert(!power_devices_resume() && display_finishes==finished);
     power_devices_display_finish();assert(display_finishes==finished+1);
+    probe_terminal=false;
     power_devices_resume_failed();assert(!power_devices_resume_ready());sleep_failed=false;
     const char *failed[]={"", "N", "NAn", "NAUan", "NAUDuan"};
     for (fail=1;fail<=4;fail++) {
@@ -103,5 +118,7 @@ int main(void)
     }
     predict=0;
     puts("PASS fx-hlautorun refusal: terminal quiesce names network/audio/USB/ATA (with channel), clears on success; preflight predicts each owner read-only");
+    assert(power_devices_display_prepare()==-EBUSY && display_terminal && !power_devices_resume_ready());
+    puts("PASS terminal sleep refusal: critical preparation cannot clear the shutdown display latch");
     return 0;
 }
