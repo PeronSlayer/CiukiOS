@@ -34,10 +34,11 @@ void arch_pvi_install(bool enabled); /* IF=0; PM only, clears VME and its bitmap
 struct arch_io_range;
 void arch_io_install(const struct arch_io_range *, unsigned count); /* IF=0 */
 void arch_vga_io(bool enabled); /* current task only; IOPL remains zero */
-void arch_vga_status_trap(void); /* fx-war2ret: after arch_vga_io(true), 3BAh/3DAh exit again */
-/* fx-claude-dosperf: after arch_vga_io(true), 3C5h/3CFh exit again while
- * the owner's shadow index selects an S3 extension register. */
-void arch_vga_extension_trap(bool seq_extension, bool gc_extension);
+/* fx-t30-dosvga: the full-screen owner's VGA port profile (arch/vga_io.h:
+ * direct ownership as Windows 98's VDD, or the filtered shadow policy, with
+ * 3BAh/3DAh trapped when the adapter's retrace bit is not a scanout). */
+struct arch_vga_grant;
+void arch_vga_grant(const struct arch_vga_grant *);
 void df_tss_init(uint32_t cr3);
 
 /* f3-04: the LDT descriptor of the running DOS VM's DPMI clients

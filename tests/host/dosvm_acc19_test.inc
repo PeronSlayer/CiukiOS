@@ -80,7 +80,11 @@ static void test_acc19_rep_source_stop(void);
 static void test_acc19_rep_forms(void);
 static void test_acc19_vga(void)
 {
-    window_fixtures();
+    /* fx-t30-dosvga: the "physical transport's shadow" these cases check
+     * mid-session is the filtered profile's (a native provider's lease);
+     * a direct owner's palette cycles never trap and its model is the
+     * adapter's only after the capture (dosvm_t30dosvga_test.inc). */
+    window_fixtures(); fs_native = true;
     /* These real-mode and PM loops contain only register arithmetic,
      * resident source reads and sequential DAC writes. The scalar replay
      * is the state oracle, including the physical transport's shadow. */
@@ -136,6 +140,7 @@ static void test_acc19_vga(void)
     test_acc19_vga_stop();
     test_acc19_rep_source_stop();
     test_acc19_rep_forms();
+    fs_native = false;
 }
 
 enum acc19_stop {

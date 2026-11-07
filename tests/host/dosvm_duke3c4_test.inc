@@ -29,6 +29,9 @@ static struct dosvm *duke3c4_vm(unsigned mode)
     cur.tf.eip = 0; cur.tf.eflags &= ~V86_TF;
     v->owner_pid = 10; fs_expected_owner = v;
     CHECK(dosvm_input_focus(dosvm_key(v), true));
+    /* fx-t30-dosvga: the trapped word route exists only in the filtered
+     * profile (a native provider's lease); a direct owner never exits. */
+    fs_native = true;
     dosvga_bus_reset(6); v->fullscreen_parked = true;
     CHECK(!dosvm_fullscreen_enter(dosvm_key(v)));
     v->fullscreen_parked = false; /* the guest resumed after the entry worker */
@@ -44,7 +47,7 @@ static void duke3c4_done(struct dosvm *v)
 {
     hardware.out = fs_out;
     CHECK(!dosvm_fullscreen_leave(dosvm_key(v), false));
-    fs_port_in = 0; fs_port_out = 0;
+    fs_port_in = 0; fs_port_out = 0; fs_native = false;
     destroy(v, true); empty(); fs_expected_owner = 0;
 }
 static void duke3c4_word(unsigned mode, uint16_t port, uint32_t value)

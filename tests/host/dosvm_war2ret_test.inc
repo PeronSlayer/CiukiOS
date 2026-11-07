@@ -122,13 +122,14 @@ static void test_war2ret_status(void)
     }
     w2r_close(v);
     /* A VGA whose VR follows its scanout keeps the plain Windows 98 path:
-     * the status register passes like the others, no record. */
+     * the status register passes like the others, no record (fx-t30-dosvga:
+     * the direct owner holds it with the attribute controller). */
     v = w2r_vm(false, &key);
     records = status_logs;
     w2r_enter(v);
-    CHECK(!w2r_passed(0x3DA) && !w2r_passed(0x3BA) && status_logs == records);
+    CHECK(w2r_passed(0x3DA) && w2r_passed(0x3BA) && w2r_passed(0x3C0) && status_logs == records);
     w2r_close(v);
-    puts("PASS fx-war2ret status: QEMU's toggling Input Status 1 follows the VM's retrace clock (35 retraces >= 33 frames, flip-flop reset, V86/PM); scanout-timed status stays trapped to shadow AC phase");
+    puts("PASS fx-war2ret status: QEMU's toggling Input Status 1 follows the VM's retrace clock (35 retraces >= 33 frames, flip-flop reset, V86/PM); scanout-timed status passes to the direct owner");
 }
 
 /* 2. What the evidence showed: the game's text-mode error in full screen,

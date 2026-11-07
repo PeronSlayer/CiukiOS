@@ -28,6 +28,10 @@ uint16_t vga_hardware_capture_pages(cvga_state *, const struct vga_hardware_bus 
  * clear), so it is read only with `palette`; otherwise the model keeps its
  * own values for those sixteen registers. */
 uint16_t vga_hardware_capture_service(cvga_state *, const struct vga_hardware_bus *, uint16_t pages, bool palette);
+/* fx-t30-dosvga: capture_service for a direct VGA owner (nothing shadowed:
+ * indexes, attribute address/flip-flop and DAC cursor from the adapter),
+ * reading the 256 DAC entries only when `dac` (the service returns them). */
+uint16_t vga_hardware_capture_owner(cvga_state *, const struct vga_hardware_bus *, uint16_t pages, bool palette, bool dac);
 /* The DOS owner traps AC/status and DAC transactions: its model holds the
  * exact unreadable flip-flop and component cursor. Never infer them from
  * destructive hardware reads. Native providers use the unshadowed API. */
