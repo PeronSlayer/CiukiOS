@@ -193,12 +193,32 @@ static bool idle_status(struct savage2d *s, uint32_t value)
 /* fx-t29: last/max_gap measure the CPU time between two consecutive status
  * reads of one stream window (diagnostic only, never a deadline). */
 /* untimed (fx-t29, 3D stream commands and fence): only the read cap; each
- * wait keeps its own 20 ms window and, once that has passed, still takes
- * one final observation, so a CPU stall (SMI, long interrupt) between two
- * reads cannot end a wait the engine has already satisfied. */
+ * wait keeps its own window and, once that has passed, still takes one
+ * final observation, so a CPU stall (SMI, long interrupt) between two
+ * reads cannot end a wait the engine has already satisfied.
+ * fx-t30 (T23 img30 BOOT.LOG 357-360, 373-374): the 20 ms 2D deadline also
+ * bounded every 3D stream wait. The two full-screen 1024x768 trilinear,
+ * blended, two-texture triangles of the full-size gate need about 25 ms of
+ * drawing (640x480 measured 9.6 ms, 2.56x the pixels), so the fence wait
+ * ended at 20 ms with MM48C60=07800000 (3D unit busy, 2D idle), the CR66
+ * pulse killed a working engine and the record said engine_hang. Upstream
+ * bounds a 3D wait by seconds, never by the cost of one 2D fill: Linux
+ * v6.1 savage_bci.c SAVAGE_DEFAULT_USEC_TIMEOUT 1000000 for every FIFO
+ * wait (savage_bci_wait_fifo_s4) and SAVAGE_EVENT_USEC_TIMEOUT 5000000 for
+ * the event wait (savage_bci_wait_event_reg); X.Org WaitIdleEmpty4 loops
+ * 500000 reads. A 3D stream wait here is bounded by RENDER3D_WAIT_US, the
+ * qualification's own hardware window allowance (SAVAGE3D_PROBE_PHASE_US):
+ * twenty times the measured worst case and still inside upstream's bound.
+ * A real hang is contained after it as before (render3d_hang). */
+#define RENDER3D_WAIT_US 500000u
+#define RENDER3D_POLLS (RENDER3D_WAIT_US / POLL_US + 1u)
 struct bci_budget { uint64_t start, last, max_gap; unsigned reads; bool untimed; };
 static bool final_observation(const struct bci_budget *budget)
 { return budget && budget->untimed; }
+static uint32_t wait_bound_us(const struct bci_budget *budget)
+{ return budget && budget->untimed ? RENDER3D_WAIT_US : WAIT_US; }
+static unsigned wait_bound_polls(const struct bci_budget *budget)
+{ return budget && budget->untimed ? RENDER3D_POLLS : SLICED_POLLS; }
 static bool budget_expired(struct savage2d *s,const struct bci_budget *budget)
 {
     if (budget && !budget->untimed && s->io.now_us(s->io.ctx)-budget->start>=WAIT_US) {
@@ -209,7 +229,7 @@ static bool budget_expired(struct savage2d *s,const struct bci_budget *budget)
 static bool budget_read(struct savage2d *s,struct bci_budget *budget)
 {
     if (budget_expired(s,budget)) return false;
-    if (budget && budget->reads++>=SLICED_POLLS) {
+    if (budget && budget->reads++>=wait_bound_polls(budget)) {
         s->reason="render3d_poll_limit"; return false;
     }
     if (budget) {
@@ -250,8 +270,9 @@ static int wait_idle_budget(struct savage2d *s,struct bci_budget *budget)
     /* f2-92: a display-service wait polls in 1 ms slices and releases the
      * presenter lock between them (never during setup or the self-test). */
     bool sliced = s->pause && !initializing && !probing;
-    unsigned polls = first ? INITIAL_POLLS : sliced ? SLICED_POLLS : WAIT_POLLS;
+    unsigned polls = first ? INITIAL_POLLS : final_observation(budget) ? RENDER3D_POLLS : sliced ? SLICED_POLLS : WAIT_POLLS;
     uint32_t interval = first ? INITIAL_POLL_US : POLL_US;
+    const uint32_t bound = wait_bound_us(budget);
     /* Buffer status diagnostics until after the polling budget. At 38400
      * baud a single log can exceed the entire wait. */
     uint64_t start = s->io.now_us(s->io.ctx), slice = start;
@@ -263,8 +284,8 @@ static int wait_idle_budget(struct savage2d *s,struct bci_budget *budget)
          * already settled; only consecutive busy reads need the interval. */
         if (i) {
             uint64_t now = s->io.now_us(s->io.ctx), elapsed = now - start;
-            if (elapsed >= WAIT_US && !final_observation(budget)) break;
-            final = elapsed >= WAIT_US; /* paced, then one last read */
+            if (elapsed >= bound && !final_observation(budget)) break;
+            final = elapsed >= bound; /* paced, then one last read */
             if (sliced && now - slice >= SLICE_US) {
                 /* The engine runs on; the next read follows the usual pacing. */
                 s->pauses++;
@@ -272,7 +293,7 @@ static int wait_idle_budget(struct savage2d *s,struct bci_budget *budget)
                 slice = s->io.now_us(s->io.ctx);
             }
             uint32_t delay = interval;
-            if (!final && delay > WAIT_US - elapsed) delay = (uint32_t)(WAIT_US - elapsed);
+            if (!final && delay > bound - elapsed) delay = (uint32_t)(bound - elapsed);
             if (s->io.delay_us(s->io.ctx, delay)) { s->reason = "delay_failed"; break; }
         }
         if (!budget_read(s,budget)) break;
@@ -302,7 +323,7 @@ static int wait_idle_budget(struct savage2d *s,struct bci_budget *budget)
             result = 0; break;
         }
         if (status == UINT32_MAX || (s->reason && !strncmp(s->reason, "status_contradiction", sizeof("status_contradiction"))) ||
-            elapsed >= WAIT_US || final) break;
+            elapsed >= bound || final) break;
     }
     s->poll_us += s->io.now_us(s->io.ctx) - start;
     if (first && count) {
@@ -566,12 +587,14 @@ static int fifo_space(struct savage2d *s, unsigned need,struct bci_budget *budge
     if (fifo_free >= need) return 0;
     uint64_t start = s->io.now_us(s->io.ctx), slice = start;
     bool sliced = s->pause && !initializing && !probing;
-    for (unsigned i = 0; i < SLICED_POLLS; i++) {
+    const uint32_t bound = wait_bound_us(budget);
+    const unsigned polls = wait_bound_polls(budget);
+    for (unsigned i = 0; i < polls; i++) {
         bool final = false;
         if (i) {
             uint64_t now = s->io.now_us(s->io.ctx);
-            if (now - start >= WAIT_US && !final_observation(budget)) break;
-            final = now - start >= WAIT_US;
+            if (now - start >= bound && !final_observation(budget)) break;
+            final = now - start >= bound;
             if (sliced && now - slice >= SLICE_US) {
                 s->pauses++;
                 (void)s->pause(s->pause_arg);
@@ -1852,7 +1875,7 @@ extern void console_splash_accel(bool, bool, const char *) __attribute__((weak))
 /* f2-92: `used` turns true at the first drawing request the engine executes
  * for a presenter (self-test, setup and cursor excluded); until then the
  * engine is "OK (drawing: software)", never "acceleration: YES". */
-static struct { bool decided, accelerated, used, used_pending, fault_pending; char reason[40]; } summary_state;
+static struct { bool decided, accelerated, used, used_pending, fault_pending; char reason[40]; uint64_t fault_us; } summary_state;
 static void summary_record(void)
 {
     klog("[accel] summary accelerated=%u driver=savage reason=%s used=%u",
@@ -1880,8 +1903,8 @@ static void note_used(void)
 }
 static void runtime_fault(struct savage2d *s)
 {
-    (void)s;
     summary_state.fault_pending = true;
+    summary_state.fault_us = s->io.now_us ? s->io.now_us(s->io.ctx) : 0;
 }
 static void fault_record(void)
 {
@@ -1892,9 +1915,16 @@ static void fault_record(void)
      * call (the desktop's first frames after a boot probe); owner= names
      * whose command faulted, the probe's or a runtime 3D job's (render3d)
      * or a 2D drawing request's (2d). */
-    klog("[accel] savage quarantined reason=%s phase=draw ops=%llu writes=%llu status=%08x status_valid=%u owner=%s raw=%08x",
+    /* fx-t30 (T23 img30 BOOT.LOG 487, read as new work at the first desktop
+     * frame): age_us says how long ago the fault happened (the 1024x768
+     * gate's hang, 2.5 s before the desktop), hang_status the failing
+     * wait's own last read (07800000), ops the 2D operations done by then. */
+    uint64_t now = engine.io.now_us ? engine.io.now_us(engine.io.ctx) : 0;
+    klog("[accel] savage quarantined reason=%s phase=draw ops=%llu writes=%llu status=%08x status_valid=%u owner=%s raw=%08x deferred=1 age_us=%llu hang=%u hang_status=%08x",
         reason, engine.operations, engine.writes, engine.status, engine.status_logged,
-        engine.render3d_fault ? "render3d" : "2d", engine.last_raw);
+        engine.render3d_fault ? "render3d" : "2d", engine.last_raw,
+        now >= summary_state.fault_us ? now - summary_state.fault_us : 0,
+        engine.render3d_hang ? 1u : 0u, engine.hang_status);
     summary(false, reason);
 }
 /* Desktop and device list: false until a decision exists. */

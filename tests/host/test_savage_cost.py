@@ -54,7 +54,9 @@ class SavageCostTests(unittest.TestCase):
                             '-Wl,--gc-sections', '-o', str(exe)], check=True)
             outputs.append(subprocess.check_output([str(exe)], text=True))
         self.assertEqual(outputs[0].splitlines()[-1], outputs[1].splitlines()[-1])
-        self.assertEqual(outputs[0].splitlines()[-1], 'REFERENCE hash=14a38a61')
+        # fx-t30: the 256-triangle scene's hypotenuse corners moved half a
+        # pixel out (no sampled centre on an edge); the reference changed.
+        self.assertEqual(outputs[0].splitlines()[-1], 'REFERENCE hash=496e8df9')
         resumed = [dict((k, int(v)) for k,v in re.findall(r'(\w+)=(\d+)', line))
                    for line in outputs[1].splitlines() if line.startswith('RESUME')]
         self.assertEqual(len(resumed), 36)

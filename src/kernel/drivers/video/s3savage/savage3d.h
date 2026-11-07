@@ -215,6 +215,9 @@ struct savage3d_device {
     uint64_t downloads, download_pixels, uploads, upload_pixels, upload_skips;
     uint64_t slice_started, readback_until;
     uint32_t failed_phase, expected, actual, guard_offset;
+    /* fx-t30: the sampled pixel a full-size/attachment comparison refused
+     * (T23 img30: 15:0, a centre exactly on the hypotenuse of triangle 0). */
+    uint32_t fail_x, fail_y;
     /* fx-savage3d: a clean pre-command refusal names its reason (with
      * expected/actual). */
     const char *refusal;
@@ -248,6 +251,7 @@ struct savage3d_device {
      * window count of the last list. */
     struct savage_stream_record stream_evidence;
     const char *stream_gate;
+    bool stream_final; /* fx-t30: the kept record is a failed stream */
     uint32_t stream_width, stream_height, stream_noted_windows;
     unsigned stream_windows;
     struct savage3d_evidence evidence;

@@ -32,6 +32,12 @@ static uint32_t clear_event3d;
  * 07400000, the img26 value) until a CR66 reset, which may or may not end
  * it (m.clear_on_reset). */
 static bool clear_hang3d;
+/* fx-t30 (img30): the engine draws a fenced triangle list for fence_busy_us3d
+ * after its EVENT word (MM48C60 07800000 meanwhile: 3D busy, 2D idle). */
+static uint64_t fence_busy_us3d,fence_busy_until3d;
+static uint32_t fence_event3d;
+static unsigned fence_busy_count3d;
+static bool triangles_pending3d;
 /* fx-t29 (img29): a CPU stall of stall_us3d after triangle stall_triangle3d
  * of the gate (6 in the three two-triangle phases, then the 256-list). */
 static unsigned stall_triangle3d,triangles3d;
@@ -63,8 +69,14 @@ static unsigned read_delay3d,attachment_fault3d,scanout_copies3d,memory_writes3d
 static uint64_t fragments3d;
 static bool slow_guard3d;
 static bool background_minimum3d;
-struct sampling_model3d { unsigned interpolant_bits, address_bits, filter_bits; bool round_weights, affine; long double bias; unsigned address_integer_bits; };
-static struct sampling_model3d sampling3d={24,12,8,false,false,0,14};
+/* fx-t30 (T23 img30): integer_center samples each pixel where Mesa 7.7's
+ * savage SUBPIXEL_X -0.5 / SUBPIXEL_Y -0.375 (savagecontext.h) put the
+ * hardware's point in window coordinates, (x+0.5, y+0.375): an eighth of
+ * a pixel above the centre the scalar reference uses, so a centre exactly
+ * on a hypotenuse x+y=c is inside for the hardware and a top-left-rule
+ * tie for the reference. Raster gates only (precision_phase==0). */
+struct sampling_model3d { unsigned interpolant_bits, address_bits, filter_bits; bool round_weights, affine, integer_center; long double bias; unsigned address_integer_bits; };
+static struct sampling_model3d sampling3d={24,12,8,false,false,false,0,14};
 static unsigned probe_filter_bits3d;
 static unsigned probe_address_bits3d;
 static long double probe_lod_bias3d;
@@ -172,7 +184,7 @@ static void raster3d(void)
     unsigned top=(unsigned)fmaxl(0,floorl(fminl(y[0],fminl(y[1],y[2]))));
     unsigned bottom=(unsigned)fminl(height,ceill(fmaxl(y[0],fmaxl(y[1],y[2]))));
     for (unsigned yy=top;yy<bottom;yy++) for (unsigned xx=left;xx<right;xx++) {
-        long double px=xx+0.5L,py=yy+0.5L;
+        long double px=xx+0.5L,py=yy+(sampling3d.integer_center && !gpu3d.precision_phase ? 0.375L : 0.5L);
         /* Keep exact edge numerators until the last division. Normalizing
          * each weight first can move an exact nearest-sampling boundary. */
         long double a=(x[1]-px)*(y[2]-py)-(y[1]-py)*(x[2]-px);
@@ -380,7 +392,11 @@ static void write_engine3d(void *ctx,uint32_t off,uint32_t value)
     if (!count3d && (value&0xffff0000u)==0x98000000u) {
         CHECK(value&65535);
         if (clear_busy_until3d) clear_event3d=value&65535;
+        else if (fence_busy_us3d && triangles_pending3d) {
+            fence_busy_until3d=m.us+fence_busy_us3d; fence_event3d=value&65535; fence_busy_count3d++;
+        }
         else if (!ge_hung3d) m.reg[SAVAGE_EVENT_STATUS/4]=value&65535;
+        triangles_pending3d=false;
         return;
     }
     if (!count3d) {
@@ -396,6 +412,7 @@ static void write_engine3d(void *ctx,uint32_t off,uint32_t value)
             clear_busy_until3d=m.us+clear_busy_us3d; clear_busy_count3d++;
         }
         if (clear_hang3d && batch3d[0]==0x4bcc8c00) { m.stuck=true; clear_hang3d=false; clear_busy_count3d++; }
+        if (batch3d[0]==0x80030008u || batch3d[0]==0x800300c8u) triangles_pending3d=true;
         if ((batch3d[0]==0x80030008u || batch3d[0]==0x800300c8u) && (stall_triangle3d || ge_triangle3d)) {
             ++triangles3d;
             if (stall_triangle3d && triangles3d==stall_triangle3d) m.us+=stall_us3d;
@@ -1026,6 +1043,9 @@ int main(int argc,char **argv)
     }
     /* fx-t29 (img29): the 256-triangle phase meets a 25 ms CPU stall. */
     else if (argc==2 && !strcmp(argv[1],"img29")) { fullsize3d(640,480,23); fullsize3d(640,480,24); }
+    /* fx-t30 (img30): the hardware's sample point on the 256-triangle
+     * hypotenuses (25), and a 1024x768 full-screen list drawn in 24 ms (26). */
+    else if (argc==2 && !strcmp(argv[1],"img30")) { fullsize3d(640,480,25); fullsize3d(1024,768,25); fullsize3d(1024,768,26); }
     else if (argc==2 && !strcmp(argv[1],"probe2-format")) backend3d(0,false);
     else if (argc==2 && !strcmp(argv[1],"probe2-decisions")) probe2_decisions3d();
     else if (argc==2 && !strcmp(argv[1],"t23")) {

@@ -8,6 +8,15 @@
 #else
 #define T29(x) (x)
 #endif
+/* FX_T30_BEFORE: the fx-t30 checks against the fx-t29 sources (every 3D
+ * stream wait still bounded by the 2D 20 ms deadline). */
+#ifdef FX_T30_BEFORE
+#define T30(x) 1
+#define T30_POLLS SLICED_POLLS
+#else
+#define T30(x) (x)
+#define T30_POLLS RENDER3D_POLLS
+#endif
 static uint32_t stream[32];
 static unsigned stream_words;
 static bool drop_event;
@@ -211,7 +220,8 @@ static void batch_transport(unsigned variant)
 #endif
     } else {
         CHECK(e==-EIO);
-        CHECK(test_engine.quarantined && !test_engine.active && test_engine.fifo_waits<5000);
+        /* fx-t30: a frozen clock's 3D FIFO wait ends at the 3D read cap. */
+        CHECK(test_engine.quarantined && !test_engine.active && test_engine.fifo_waits<=T30_POLLS+2);
         /* fx-t26: submitted words without a completion proof are reset. */
         CHECK(test_engine.render3d_hang && test_engine.render3d_fault);
         unsigned before=batch_words;
@@ -268,6 +278,84 @@ static void img29_reset_status(uint32_t after,bool ge)
     finish();
     printf("img29 post-reset status %08x: whole engine unproven, SavageGEReset test %s PASS\n",after,ge ? "met" : "not met");
 }
+/* fx-t30 (T23 img30 BOOT.LOG 357-360, 373-374): the two full-screen
+ * 1024x768 trilinear, blended, two-texture triangles of full-size index 3
+ * need about 25 ms of drawing (640x480: 9.6 ms measured, 2.56x the pixels).
+ * The fence wait ended at the 2D 20 ms deadline with MM48C60=07800000 (3D
+ * unit busy, graphics engine idle), the CR66 pulse reset a working engine
+ * and the record said engine_hang. A 3D stream wait is now bounded like
+ * upstream bounds it (Linux savage_bci.c: 1 s per FIFO wait, 5 s per
+ * event; X.Org WaitIdleEmpty4: 500000 reads), by RENDER3D_WAIT_US; a real
+ * hang is still contained after that bound. */
+static uint64_t fence_started,fence_done_us;
+static uint32_t fence_tag;
+static bool fence_pending,fence_never;
+static unsigned fence_resets,fence_index;
+static void fence_outb(void *ctx,uint16_t port,uint8_t value)
+{
+    if (port==0x3d4) fence_index=value;
+    else if (port==0x3d5 && fence_index==0x66 && (value&2u)) fence_resets++;
+    model_port_write(ctx,port,value);
+}
+static void fence_write(void *ctx,uint32_t reg,uint32_t value)
+{
+    (void)ctx;
+    CHECK(reg>=SAVAGE_BCI && reg<SAVAGE_BCI+128 && !(reg&3));
+    batch_words++;
+    if (command_left) { command_left--; return; }
+    if (value==0x80030008u || value==0x800300c8u) { command_left=value==0x80030008u ? 27 : 21; return; }
+    if (value==0xc0030000u) { CHECK(!fence_wait); fence_wait=true; return; }
+    CHECK(fence_wait && (value&0xffff0000u)==0x98000000u && (value&65535));
+    fence_wait=false; fence_tag=value&65535; fence_started=m.us; fence_pending=true;
+}
+static uint32_t fence_read(void *ctx,uint32_t reg)
+{
+    if (fence_pending && !fence_never && m.us-fence_started>=fence_done_us) {
+        fence_pending=false; m.reg[SAVAGE_EVENT_STATUS/4]=fence_tag;
+    }
+    /* The CR66 pulse ends a hung 3D unit (the img30 reset=ok outcome). */
+    if (fence_pending && fence_never && fence_resets) { fence_pending=false; fence_never=false; }
+    if (reg==SAVAGE_STATUS) {
+        m.status_reads++;
+        return fence_pending ? 0x07800000u : 0x07e00000u;
+    }
+    return model_read(ctx,reg);
+}
+static void img30_fence(uint64_t done_us,bool never)
+{
+    prepare(32); struct savage2d *s=&test_engine;
+    batch_words=command_left=0; fence_wait=fence_ok=false;
+    fence_pending=false; fence_never=never; fence_done_us=done_us; fence_tag=0; fence_resets=0;
+    m.exact_clock=true; m.reg[SAVAGE_EVENT_STATUS/4]=0x12a;
+    s->io.write32=fence_write; s->io.read32=fence_read; s->io.write_port=fence_outb; s->render3d_qualified=true;
+    static uint32_t words[56]; memset(words,0,sizeof(words));
+    words[0]=words[28]=0x80030008u;
+    uint64_t started=m.us; unsigned delays=m.delays;
+    int e=savage2d_render3d_batch(s,words,56);
+    CHECK(!command_left && !fence_wait && batch_words==58);
+    if (!never) {
+        /* Drawn in done_us: completed, no reset, no quarantine, the stream
+         * record carries the real duration and the last status. */
+        /* Behavioural checks, unguarded: they must fail on the fx-t29
+         * sources (a hang at 20 ms, a CR66 pulse, -EIO). */
+        CHECK(!e && !s->quarantined && s->active && s->cpu_safe && !s->render3d_hang && !s->event_pending);
+        CHECK(!strcmp(s->stream.stage,"done") && s->stream.us>=done_us && s->stream.last_status==0x07e00000u);
+        CHECK(s->event_status==0x12b && !fence_pending && !fence_resets);
+        CHECK(m.us-started<done_us+2*POLL_US+WAIT_US);
+        printf("img30 1024x768 fence drawn in %llu us: completed, no engine_hang %s\n",
+            (unsigned long long)done_us,failures ? "FAIL" : "PASS");
+    } else {
+        /* Never completed: contained after the 3D bound, not before it. */
+        CHECK(e==-EIO && s->quarantined && s->render3d_hang && s->render3d_fault && s->render3d_reset && fence_resets==1);
+        CHECK(s->hang_status==0x07800000u && !s->event_pending && s->cpu_safe);
+        CHECK(s->stream.us>=500000 && s->stream.us<500000+20*POLL_US);
+        CHECK(m.us-started<=500000+20000+2*20000+20*POLL_US); /* bound, pulse, idle */
+        CHECK(m.delays-delays<=100001+2+WAIT_POLLS+8);
+        printf("img30 fence never completes: engine_hang after the 3D bound (%llu us), reset proves idle %s\n",
+            (unsigned long long)s->stream.us,failures ? "FAIL" : "PASS");
+    }
+    finish();
+}
 int main(void)
 {
     for (unsigned i=0;i<7;i++) transport(i);
@@ -276,6 +364,10 @@ int main(void)
     img29_reset_status(0x07c00000u,true);
     img29_reset_status(0x07400000u,false);
     img29_reset_status(0x07c00001u,false);
+    img30_fence(24000,false);
+    img30_fence(19995,false);
+    img30_fence(60000,false);
+    img30_fence(0,true);
     clear_completion(0,1702); clear_completion(0,4000);
     clear_completion(0,19995); clear_completion(0,20000); clear_completion(0,20005);
     for (unsigned i=1;i<=3;i++) clear_completion(i,1702);
