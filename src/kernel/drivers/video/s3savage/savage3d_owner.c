@@ -66,6 +66,8 @@ static void select_target(const struct fb_device *fb)
     }
 }
 static struct savage2d *pending_engine;
+/* fx-t29: what a ge_pending hang's job borrowed, given back by the re-run. */
+static struct { bool valid; uint32_t tile, power, dirty; } pending_regs;
 static struct fb_device pending_fb;
 static struct task *probe_task;
 static bool probe_finished;
@@ -513,13 +515,27 @@ int savage3d_owner_stop(struct savage2d *engine)
     /* Mode revokes all old resources/grants. Only raster evidence survives. */
     stopping=true;
     device.qualified=false; engine->render3d_qualified=false;
+    /* fx-t29 (review item 6): a full-size hang kept pending the 2D recovery.
+     * While the 2D owner's 3D-only containment holds, nothing of this owner
+     * can reach a 2D or visible byte: its claims, cache and raster evidence
+     * stay until the re-initialised engine proves idle (ge_cleanup). Once
+     * the containment is gone it is a loss, as before. */
+    if (device.ge_pending) {
+        if (savage2d_render3d_contained(engine)) { stopping=false; return 0; }
+        device.ge_pending=false; device.lost=true; layout_key.valid=false; lost_notify(0);
+    }
     /* fx-accellost: a lost device keeps its claims quarantined and its
      * service retained for the boot (render3d_device_lost). Once 2D idle is
      * proven nothing of it can still write, so it never blocks the 2D stop;
      * refusing here left the T23 desktop unaccelerated for the session. */
     if (device.lost) {
         stopping=false; layout_key.valid=false;
-        if (!engine->cpu_safe || engine->event_pending) {
+        /* fx-t29: after a 3D hang whose vendor reset left the graphics engine
+         * idle with an empty FIFO (SavageGEReset's test) and whose job was
+         * proven to target offscreen 3D memory only, nothing of this owner
+         * can reach a 2D or visible byte: its claims stay quarantined in the
+         * registry and the 2D stop proceeds to its own re-initialisation. */
+        if ((!engine->cpu_safe && !savage2d_render3d_contained(engine)) || engine->event_pending) {
             klog("[3d] stop_failed reason=device-lost error=%d generation=%u cpu_safe=%u event_pending=%u lost=1 quarantined=%u",
                 -EIO,device.generation,engine->cpu_safe,engine->event_pending,engine->quarantined);
             return -EIO;
@@ -1018,6 +1034,20 @@ static void qualification(void)
         klog("[3d] probe phase=armed heap_first=%u heap_bytes=%u bar2_mapped=%u marker=durable elapsed_us=%llu",
             heap.first,heap.bytes,SAVAGE3D_ALIAS_BYTES,probe_now()-probe_started);
         device.consumer=scratch;
+        /* fx-t29: give back what a ge_pending hang's job borrowed, under the
+         * durable marker, on the re-initialised (strictly idle) engine. */
+        if (pending_regs.valid) {
+            device.dirty=pending_regs.dirty; device.pending_tile=pending_regs.tile;
+            device.pending_power=pending_regs.power; device.pending_valid=device.ge_pending=true;
+            int r=savage3d_backend()->enter(&device);
+            if (!r) { r=savage3d_pending_restore(&device); savage3d_backend()->leave(&device); }
+            klog("[3d] probe phase=pending_restore tile=%08x power=%08x dirty=%u error=%d",
+                pending_regs.tile,pending_regs.power,device.dirty,r);
+            pending_regs.valid=false; device.ge_pending=device.pending_valid=false;
+            if (r) { e=-EIO; reason="pending_restore"; device.lost=true; }
+        }
+    }
+    if (!e) {
         if (layout_key.valid) revalidate_deadline=probe_now()+SAVAGE3D_REVALIDATE_US;
         probe_phase(0,"minimum",0,true,0);
         e=savage3d_probe(&device);
@@ -1087,7 +1117,7 @@ static void qualification(void)
      * again only after the 2D recovery re-initialised the engine and the
      * cached short check re-validated the minimum on it. */
     bool requalify=!e && device.optional_hang && !device.lost && !device.refused;
-    if (requalify) { e=-EAGAIN; reason="engine_hang_reset"; }
+    if (requalify) { e=-EAGAIN; reason=device.ge_pending ? "engine_hang_ge" : "engine_hang_reset"; }
     if (probe_cancelled) { e=-EINTR; reason="mode_change"; layout_key.valid=false; }
     if (budget_reason) { e=-ETIMEDOUT; reason=budget_reason; }
     if (e) device.qualified=device.fullsize_qualified=device.perspective_qualified=
@@ -1118,7 +1148,9 @@ static void qualification(void)
         } else { (void)render3d_close(scratch); host_free(0,scratch); }
     }
     engine->render3d_qualified=device.qualified && !e && !clear_pending;
-    if (!device.lost && device.engine) {
+    /* fx-t29: a ge_pending hang keeps its claims and the borrowed cache
+     * until the re-initialised engine proves idle (ge_cleanup). */
+    if (!device.lost && device.engine && !device.ge_pending) {
         int released=release_claims();
         if (released) {
             /* fx-savage3d2: the claims stay quarantined in the registry
@@ -1192,9 +1224,21 @@ static void qualification(void)
     if (device.hang_gate)
         klog("[3d] engine_hang gate=%s width=%u height=%u phase=%u status=%08x reset=%s reset_error=%d minimum=%s scope=boot marker=%s recovery=render3d_fault",
             device.hang_gate,device.hang_width,device.hang_height,device.failed_phase,engine->hang_status,
-            engine->render3d_reset ? "ok" : "failed",engine->hang_reset_error,
+            engine->render3d_reset ? "ok" : engine->ge_idle ? "ge" : "failed",engine->hang_reset_error,
             requalify ? "kept" : device.refused ? "refused" : "disabled",
             marker_fresh || marker_retained ? "retained" : marker_unknown ? "unknown" : "clear");
+    /* fx-t29 trial evidence: how the first multi-window, refused or hung
+     * triangle stream of this attempt ended. words/total: submitted whole
+     * commands; reads and max_gap_us separate an engine that stopped
+     * draining (thousands of paced reads) from a CPU stall (a long gap);
+     * raw: the last MM48C60 read; event: expected/observed MM48C64 tag. */
+    if (device.stream_gate) {
+        const struct savage_stream_record *t=&device.stream_evidence;
+        klog("[3d] stream gate=%s width=%u height=%u stage=%s words=%u/%u commands=%u windows=%u closed=%u reads=%u max_gap_us=%llu us=%llu raw=%08x event=%04x/%08x error=%d",
+            device.stream_gate,device.stream_width,device.stream_height,t->stage ? t->stage : "none",t->words,t->total,
+            t->commands,device.stream_noted_windows,t->closed,t->reads,t->max_gap_us,t->us,t->last_status,
+            t->event_expected,t->event_actual,t->error);
+    }
     /* Probe2 P2: this buffered dump can wait for UART capacity. Finish all
      * deadline checks, marker decisions and cleanup first, including the
      * cached minimum's 50 ms gate. Output latency is not an engine failure. */
@@ -1244,9 +1288,37 @@ void savage3d_desktop_presented(uint32_t generation)
             savage3d_boot_diagnostic(pending_engine,fb);
     }
 }
+/* fx-t29 (lead decision on review item 6): the 2D recovery re-initialised
+ * the engine after a ge_pending full-size hang: strict idle and BCI
+ * self-test passed (active, not quarantined, CPU-safe). Release the claims
+ * and the borrowed cache (no hardware write), keep the registers the hung
+ * job borrowed for the re-run qualification, which gives them back under
+ * its durable marker before the cached minimum probe runs again (the
+ * revalidation, as after fx-t26's requalify). Busy: retried at the next
+ * record. A failure: 3D lost for the boot. */
+static void ge_cleanup(struct savage2d *engine,const struct fb_device *fb)
+{
+    if (!device.ge_pending || engine!=device.engine || !fb || !engine->active || engine->quarantined ||
+        !engine->cpu_safe || engine->event_pending) return;
+    int e=fbdev_render3d_prepare(device.generation);
+    if (e==-EBUSY) return;
+    if (!e) {
+        e=release_claims();
+        if (!e && cache_borrowed) e=cache_transfer(false);
+        fbdev_render3d_prepared();
+    }
+    pending_regs.valid=!e && device.dirty;
+    pending_regs.tile=device.pending_tile; pending_regs.power=device.pending_power; pending_regs.dirty=device.dirty;
+    klog("[3d] engine_hang_cleanup result=%d dirty=%u claims=%d/%d minimum=%s",
+        e,device.dirty,claims[0],claims[1],e ? "disabled" : "revalidate");
+    device.ge_pending=false;
+    if (e) { device.lost=true; layout_key.valid=false; lost_notify(0); }
+}
 void savage3d_boot_diagnostic(struct savage2d *engine,const struct fb_device *fb)
 {
     reap_probe();
+    ge_cleanup(engine,fb);
+    if (device.ge_pending) return;
     if (cache_return_pending) return_heap(0);
     if (!token() || !engine || !engine->active || !fb ||
         (reported && scheduled_generation==fb->generation) || probe_task ||

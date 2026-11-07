@@ -77,7 +77,8 @@ static unsigned minimum_calls3;
 static struct task worker_task3;
 struct task *g_current;
 static unsigned reaped3, marker_checks3, optional_calls3[2], fullsize_calls3, d24_logs3, optional_refusals3;
-static char stop_record3[512], lost_record3[512], hang_record3[512];
+static char stop_record3[512], lost_record3[512], hang_record3[512], stream_record3[512], cleanup_record3[512];
+static unsigned rerun_calls3;
 /* fx-accellost: variant 7 is the T23 all-ones state read, variant 28 a
  * prepare-phase budget overrun deferred and retried once. */
 static unsigned refusals7, deferred28, retry_sleeps28, results28;
@@ -213,7 +214,9 @@ void klog(const char *fmt,...)
     assert(strstr(line,"[3d] probe") || strstr(line,"[3d] fullsize") || strstr(line,"[3d] precision") ||
         strstr(line,"[3d] runtime") || strstr(line,"[3d] attachment") || strstr(line,"[accel] retry ") ||
         strstr(line,"[3d] stop_failed") || strstr(line,"[3d] release_failed") || strstr(line,"[3d] stop state=") ||
-        strstr(line,"[3d] engine_hang "));
+        strstr(line,"[3d] engine_hang ") || strstr(line,"[3d] stream ") || strstr(line,"[3d] engine_hang_cleanup "));
+    if (strstr(line,"[3d] engine_hang_cleanup ")) memcpy(cleanup_record3,line,strlen(line)+1);
+    if (strstr(line,"[3d] stream ")) { assert(!stream_record3[0]); memcpy(stream_record3,line,strlen(line)+1); }
     if (strstr(line,"[3d] stop_failed")) memcpy(stop_record3,line,strlen(line)+1);
     if (strstr(line,"[3d] stop state=")) memcpy(lost_record3,line,strlen(line)+1);
     if (strstr(line,"[3d] engine_hang ")) { assert(!hang_record3[0]); memcpy(hang_record3,line,strlen(line)+1); }
@@ -476,6 +479,8 @@ static uint64_t clock_engine3(void *ctx) { (void)ctx; if (variant3==41) now3++; 
 static void fault_engine3(void *ctx) { (void)ctx; engine3.cpu_safe=false; }
 int savage2d_render3d_batch(struct savage2d *s,const uint32_t *words,unsigned n)
 { (void)s; (void)words; (void)n; assert(0); return -EIO; }
+int savage2d_render3d_stream(struct savage2d *s,const uint32_t *words,unsigned n,unsigned *consumed)
+{ (void)s; (void)words; (void)n; (void)consumed; assert(0); return -EIO; }
 /* Like the 2D owner: a command whose completion wait fails leaves the
  * engine without an idle proof (wait_idle_budget: cpu_safe=false). */
 int savage2d_render3d_packet(struct savage2d *s,const uint32_t *words,unsigned n)
@@ -504,6 +509,9 @@ int __wrap_savage3d_probe(struct savage3d_device *d)
     if (variant3==28) assert(deferred28==1 && retry_sleeps28==1); /* only the retry reaches hardware */
     assert(!locked3 && prepared3 && d->consumer && d->probe_checkpoint && d->job_yield && size_of(THREE_KEY)==14);
     observed3=d;
+    /* fx-t29 variant 60: the re-run minimum after the 2D recovery fails
+     * (a contained refusal): only then is 3D off for the boot. */
+    if (variant3==60 && rerun_calls3++) { d->qualified=false; d->refused=true; d->contained=true; return -EIO; }
     if (variant3==37 || variant3==38) {
         minimum_calls3++;
         d->evidence.valid=true;
@@ -536,6 +544,39 @@ int __wrap_savage3d_fullsize_probe(struct savage3d_device *d,struct render3d_ser
         savage3d_backend()->quarantine(d);
         assert(variant3==57 ? d->optional_hang && d->qualified && !d->lost && !d->refused : d->lost && !d->qualified);
         d->probe_phase(d->probe_ctx,"fullsize",1,false,-EIO);
+        d->fullsize_testing=false;
+        return -EIO;
+    }
+    if ((variant3==59 || variant3==60) && !fullsize_calls3++) {
+        /* fx-t29 (T23 img29 BOOT.LOG 342-350): the 256-triangle phase (index
+         * 4, execute phase 4) never completes; the last completion wait had
+         * seen 07e00000; the CR66 reset leaves 07c00000, which X.Org
+         * SavageGEReset accepts (ge_idle) though the whole engine is not
+         * idle. The job targeted the 3D heap only. The stream record carries
+         * the words submitted before the end of the old budget. */
+        assert(d->qualified && d->mode_width==640 && d->mode_height==480);
+        d->fullsize_testing=true;
+        for (unsigned i=1;i<=4;i++) d->probe_phase(d->probe_ctx,"fullsize",i,true,0),
+            d->probe_phase(d->probe_ctx,"fullsize",i,false,i==4 ? -EIO : 0);
+        struct savage2d *e=d->engine;
+        e->quarantined=true; e->active=false; e->event_pending=false; e->render3d_fault=true;
+        e->render3d_hang=true; e->hang_status=0x07e00000; e->render3d_reset=false; e->ge_idle=true;
+        e->hang_offscreen=true; e->last_raw=0x07c00000; e->cpu_safe=false; e->hang_reset_error=-EIO;
+        /* The job left the vendor 3D clock configuration and a tile value:
+         * nothing may be written back without a whole-engine idle proof. */
+        power3=0x00003f17; regs30[0x48c40/4]=0x00000c41;
+        d->dirty=SAVAGE3D_DIRTY_TILE|SAVAGE3D_DIRTY_POWER|SAVAGE3D_DIRTY_BCI;
+        d->pending_tile=0; d->pending_power=0x00003f00; d->pending_valid=true;
+        e->stream=(struct savage_stream_record){.stage="feed",.words=2828,.total=7168,.commands=101,
+            .reads=3312,.last_status=0x07c00000,.event_expected=0x12b,.event_actual=0x12a,.us=20004,
+            .max_gap_us=21,.error=-EIO};
+        d->stream_evidence=e->stream; d->stream_gate="fullsize"; d->stream_windows=1;
+        d->stream_width=640; d->stream_height=480; d->stream_noted_windows=1;
+        d->failed_phase=4;
+        savage3d_backend()->quarantine(d);
+        /* Lead decision (review item 6): the qualified minimum is kept,
+         * pending the 2D recovery and a re-run minimum probe. */
+        assert(!d->lost && d->qualified && d->optional_hang && d->ge_pending && d->contained);
         d->fullsize_testing=false;
         return -EIO;
     }
@@ -832,6 +873,53 @@ int main(int argc,char **argv)
             fb3.generation++; savage3d_boot_diagnostic(&engine3,&fb3); fb3.generation--;
             assert(logs3==logs && !worker3);
             puts("img26 optional hang, reset failed: 3D disabled for this boot only (marker cleared), resources retained PASS");
+        }
+    }
+    else if (variant3==59 || variant3==60) {
+        /* fx-t29 (T23 img29) with the lead decision on review item 6. */
+        struct render3d_qualification_report report; render3d_qualification_report(&report);
+        assert(fullsize_calls3==1 && !optional_calls3[0] && !optional_calls3[1]);
+        assert(!size_of(THREE_KEY) && !strcmp(report.marker,"clear") && !strcmp(report.result,"requalify") &&
+            !strcmp(report.reason,"engine_hang_ge") && !report.lost && report.error==-EAGAIN);
+        assert(strstr(hang_record3,"[3d] engine_hang gate=fullsize width=640 height=480 phase=4 status=07e00000 reset=ge reset_error=-5 minimum=kept scope=boot marker=clear"));
+        assert(strstr(stream_record3,"[3d] stream gate=fullsize width=640 height=480 stage=feed words=2828/7168 commands=101 windows=1 closed=0 reads=3312 max_gap_us=21 us=20004 raw=07c00000 event=012b/0000012a error=-5"));
+        /* Claims, cache and evidence kept; nothing written back yet. */
+        assert(claimed3==2 && !released3 && !quarantined3 && observed3->ge_pending && power3==0x3f17);
+        /* Audit (directive item 1, second point): after this refusal no
+         * client reaches the engine. No packet left the owner after the
+         * hang; a GL query/attach is refused; no attempt is scheduled while
+         * the 2D engine is still contained. */
+        unsigned packets=packets3,logs=logs3;
+        assert(savage3d_owner_prepare(42)==-ENODEV && !engine3.render3d_qualified && packets3==packets);
+        savage3d_boot_diagnostic(&engine3,&fb3);
+        assert(logs3==logs && !worker3 && observed3->ge_pending);
+        /* The 2D stop of the 3D-only containment is not refused; the claims
+         * stay with this owner until the engine proves idle. */
+        assert(!savage3d_owner_stop(&engine3) && !lost_record3[0] && !stop_record3[0] && !released3);
+        /* The 2D recovery: strict idle and BCI self-test passed. */
+        engine3.quarantined=false; engine3.active=true; engine3.cpu_safe=true;
+        engine3.render3d_hang=engine3.render3d_fault=engine3.ge_idle=false;
+        savage3d_boot_diagnostic(&engine3,&fb3);
+        assert(strstr(cleanup_record3,"[3d] engine_hang_cleanup result=0 dirty=7 claims=-1/-1 minimum=revalidate"));
+        /* Claims and cache released; no 3D register written without the
+         * re-run's durable marker. */
+        assert(power3==0x3f17 && released3==2 && !quarantined3 && !observed3->ge_pending && !worker3);
+        /* The minimum probe runs again on the re-initialised engine. */
+        worker_running3=true;
+        int prepared=savage3d_owner_prepare(42);
+        worker_running3=false;
+        render3d_qualification_report(&report);
+        /* Given back first, under the marker, on the re-initialised engine. */
+        assert(power3==0x3f00 && !regs30[0x48c40/4] && !quarantined3);
+        if (variant3==59) {
+            assert(!prepared && engine3.render3d_qualified && observed3->qualified && !strcmp(report.result,"qualified") &&
+                claimed3==released3 && !quarantined3 && !size_of(THREE_KEY));
+            puts("img29 full-size hang, reset leaves 07c00000: minimum kept, registers given back after the 2D recovery, minimum re-run and admitted PASS");
+        } else {
+            assert(prepared && !engine3.render3d_qualified && !strcmp(report.result,"refused"));
+            logs=logs3; fb3.generation++; savage3d_boot_diagnostic(&engine3,&fb3); fb3.generation--;
+            assert(logs3==logs && !worker3);
+            puts("img29 full-size hang, re-run minimum fails: 3D off for this boot only PASS");
         }
     }
     else if (variant3==27) {

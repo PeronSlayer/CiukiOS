@@ -26,6 +26,8 @@ void klog(const char *fmt,...)
 }
 int savage2d_render3d_batch(struct savage2d *s,const uint32_t *words,unsigned n)
 { (void)s; (void)words; (void)n; assert(!"unqualified service emitted a batch"); return -EIO; }
+int savage2d_render3d_stream(struct savage2d *s,const uint32_t *words,unsigned n,unsigned *consumed)
+{ (void)s; (void)words; (void)n; (void)consumed; assert(!"unqualified service emitted a stream"); return -EIO; }
 int savage2d_render3d_packet(struct savage2d *s,const uint32_t *words,unsigned n)
 { (void)s; (void)words; (void)n; assert(!"unqualified service emitted a packet"); return -EIO; }
 static void *alloc_mem(void *ctx,size_t bytes)

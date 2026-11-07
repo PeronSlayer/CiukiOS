@@ -1,6 +1,13 @@
 /* Extend, without editing, the frozen 2D model with a small 3D FIFO parser.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "savage2d_fixture.inc"
+/* FX_T29_BEFORE compiles the behavioural fx-t29 checks against the previous
+ * sources (no stream API or new evidence fields): they must fail there. */
+#ifdef FX_T29_BEFORE
+#define T29(x) 1
+#else
+#define T29(x) (x)
+#endif
 static uint32_t stream[32];
 static unsigned stream_words;
 static bool drop_event;
@@ -118,10 +125,14 @@ static void clear_completion(unsigned variant,unsigned done_us)
     finish();
     printf("img26 clear status=07400000 completion=%u us variant=%u admitted=%u bounded=20000 us\n",done_us,variant,e==0);
 }
-static unsigned batch_words,batch_variant,pressure_reads;
+static unsigned batch_words,batch_variant,pressure_reads,command_left,partial_reads;
+static bool fence_wait,fence_ok;
+static uint64_t stall_at_us;
+static unsigned stall_after_words;
 static uint32_t batch_read(void *ctx,uint32_t reg)
 {
-    if (reg==SAVAGE_STATUS && batch_variant>=4) {
+    if (reg==SAVAGE_STATUS && command_left) partial_reads++;
+    if (reg==SAVAGE_STATUS && batch_variant>=4 && batch_variant<=5) {
         m.fifo_drain=(++pressure_reads%8)==0 ? 1 : 0;
         return model_read(ctx,reg);
     }
@@ -131,25 +142,37 @@ static uint32_t batch_read(void *ctx,uint32_t reg)
     }
     return model_read(ctx,reg);
 }
+/* A stand-in 3D command parser: every header starts a 22/28-word command,
+ * the WAIT and EVENT words are only legal at a command boundary (a parser
+ * fed a WAIT inside a triangle would take it as vertex data). */
 static void batch_write(void *ctx,uint32_t reg,uint32_t value)
 {
     (void)ctx;
     CHECK(reg>=SAVAGE_BCI && reg<SAVAGE_BCI+128 && !(reg&3));
     m.fifo_used++; if (m.fifo_used>m.fifo_peak) m.fifo_peak=m.fifo_used;
     CHECK(m.fifo_used<=32); batch_words++;
-    if (batch_words==7169) CHECK(value==0xc0030000u);
-    if (batch_words==7170) {
-        CHECK((value&0xffff0000u)==0x98000000u && (value&65535));
-        if (batch_variant!=3) m.reg[SAVAGE_EVENT_STATUS/4]=value&65535;
-    }
+    /* img29 model of a CPU stall (an SMI or a long interrupt) after some
+     * whole-command words: the clock jumps past the old 20 ms budget. */
+    if (stall_after_words && batch_words==stall_after_words) m.us+=stall_at_us;
+    if (command_left) { command_left--; return; }
+    if (value==0x80030008u || value==0x800300c8u) { command_left=value==0x80030008u ? 27 : 21; return; }
+    if (value==0xc0030000u) { CHECK(!fence_wait); fence_wait=true; return; }
+    CHECK(fence_wait && (value&0xffff0000u)==0x98000000u && (value&65535));
+    fence_wait=false; fence_ok=true;
+    if (batch_variant!=3) m.reg[SAVAGE_EVENT_STATUS/4]=value&65535;
 }
-static void batch_transport(unsigned variant)
+static void batch_reset(unsigned variant)
 {
-    prepare(32); batch_words=pressure_reads=0; batch_variant=variant;
+    prepare(32); batch_words=pressure_reads=command_left=partial_reads=0; batch_variant=variant;
+    fence_wait=fence_ok=false; stall_after_words=0; stall_at_us=0;
     m.exact_clock=m.fifo_model=true; m.fifo_used=m.fifo_peak=0; m.fifo_drain=8;
     m.frozen=variant==1 || variant==3 || variant==4;
     test_engine.io.read32=batch_read; test_engine.io.write32=batch_write;
     test_engine.render3d_qualified=true;
+}
+static void batch_transport(unsigned variant)
+{
+    batch_reset(variant);
     static uint32_t words[7168]; memset(words,0,sizeof(words));
     for (unsigned at=0;at<7168;at+=28) words[at]=0x80030008u;
     CHECK(savage2d_render3d_batch(&test_engine,words,7167)==-EINVAL && !batch_words);
@@ -159,27 +182,100 @@ static void batch_transport(unsigned variant)
     CHECK(savage2d_render3d_batch(&test_engine,too_many,ARRAY_SIZE(too_many))==-EINVAL && !batch_words);
     uint64_t started=m.us;
     int e=savage2d_render3d_batch(&test_engine,words,7168);
-    CHECK((e==0)==(variant==0) && m.fifo_peak<=32);
-    if (!variant) CHECK(batch_words==7170 && test_engine.cpu_safe && !test_engine.event_pending && test_engine.fifo_waits>0);
-    else {
+    CHECK(m.fifo_peak<=32);
+    if (!variant) CHECK(!e && batch_words==7170 && test_engine.cpu_safe && !test_engine.event_pending && test_engine.fifo_waits>0);
+    else if (variant>=4) {
+        /* fx-t29: a list that outlasts its window (a frozen clock's read
+         * count, 4; a slowly draining queue, 5) is cut only between whole
+         * commands, fenced and proven complete: a contained refusal with
+         * the engine idle, never a half-written triangle and a reset. */
+        CHECK(e==-ETIMEDOUT && !command_left && fence_ok && !fence_wait);
+        CHECK(batch_words>32 && batch_words<7170 && (batch_words-2)%28==0);
+        CHECK(test_engine.active && !test_engine.quarantined && test_engine.cpu_safe && !test_engine.event_pending);
+        CHECK(!test_engine.render3d_hang && !test_engine.render3d_fault && T29(test_engine.stream.closed));
+        CHECK(T29(!strcmp(test_engine.stream.stage,"done") && test_engine.stream.words==batch_words-2));
+        if (variant==5) CHECK(m.us-started<=3*WAIT_US+2*POLL_US);
+#ifndef FX_T29_BEFORE
+        /* The rest of the list continues in further windows (savage3d.c). */
+        unsigned done=test_engine.stream.words,windows=1;
+        while (done<7168 && windows<64) {
+            unsigned consumed=0;
+            int w=savage2d_render3d_stream(&test_engine,words+done,7168-done,&consumed);
+            CHECK(!w && consumed>0 && consumed%28==0 && !command_left && fence_ok);
+            if (w || !consumed) break;
+            done+=consumed; windows++;
+        }
+        CHECK(done==7168 && batch_words==7168+2*windows && windows>1);
+        printf("fx-t29 %s: %u windows of whole triangles, each fenced and complete PASS\n",
+            variant==4 ? "frozen clock" : "slow queue",windows);
+#endif
+    } else {
+        CHECK(e==-EIO);
         CHECK(test_engine.quarantined && !test_engine.active && test_engine.fifo_waits<5000);
         /* fx-t26: submitted words without a completion proof are reset. */
         CHECK(test_engine.render3d_hang && test_engine.render3d_fault);
-        if (variant>=4) {
-            /* The stream's own budget, then at most one post-reset idle check. */
-            CHECK(batch_words>32 && batch_words<7168 && pressure_reads<=SLICED_POLLS+WAIT_POLLS);
-            CHECK(!strcmp(test_engine.reason,variant==4 ? "render3d_poll_limit" : "render3d_deadline"));
-            if (variant==5) CHECK(m.us-started<=2*WAIT_US+20000+2*POLL_US);
-        }
         unsigned before=batch_words;
         CHECK(savage2d_render3d_batch(&test_engine,words,7168)==-EIO && batch_words==before);
     }
     finish();
 }
+/* fx-t29 (T23 img29 BOOT.LOG 342-350): the 256-triangle full-size scene, 7168
+ * words, with a CPU stall of 25 ms after 100 whole triangles (any stall, an
+ * SMI or a long interrupt, past the old stream budget). The old transport
+ * checked its one 20 ms budget between FIFO chunks, stopped inside the next
+ * triangle without a fence and reset an engine left mid-primitive. Now the
+ * triangle in flight and the fence are completed: no reset, no quarantine. */
+static void img29_stall(void)
+{
+    batch_reset(0);
+    static uint32_t words[7168]; memset(words,0,sizeof(words));
+    for (unsigned at=0;at<7168;at+=28) words[at]=0x80030008u;
+    stall_after_words=100*28+5; stall_at_us=25000;
+    int e=savage2d_render3d_batch(&test_engine,words,7168);
+    CHECK(!command_left && !fence_wait);
+    CHECK(e==-ETIMEDOUT && fence_ok && test_engine.active && !test_engine.quarantined && test_engine.cpu_safe);
+    CHECK(!test_engine.render3d_hang && !test_engine.event_pending && T29(test_engine.stream.words==101*28));
+    CHECK(T29(test_engine.stream.max_gap_us>=25000 && test_engine.stream.closed));
+#ifndef FX_T29_BEFORE
+    /* The same list split in windows completes (savage3d.c draw_stream). */
+    unsigned done=test_engine.stream.words;
+    for (unsigned windows=0;done<7168 && windows<64;windows++) {
+        unsigned consumed=0;
+        int w=savage2d_render3d_stream(&test_engine,words+done,7168-done,&consumed);
+        CHECK(!w && consumed);
+        if (w || !consumed) break;
+        done+=consumed;
+    }
+    CHECK(done==7168 && test_engine.active && !test_engine.quarantined);
+#endif
+    finish();
+    printf("img29 256-triangle stream with a 25 ms CPU stall: whole triangles, fenced, completed, no reset %s\n",
+        failures ? "FAIL" : "PASS");
+}
+/* fx-t29: X.Org SavageGEReset's test after the CR66 pulse, with the img29
+ * post-reset MM48C60 07c00000 (bit 21 clear, graphics engine idle, FIFO
+ * empty). The whole-engine proof still fails; only the 3D unit is unproven. */
+static void img29_reset_status(uint32_t after,bool ge)
+{
+    prepare(32); struct savage2d *s=&test_engine;
+    s->io.write32=write3d; stream_words=0; drop_event=true;
+    s->render3d_qualified=true;
+    m.status_value=after; m.reg[SAVAGE_EVENT_STATUS/4]=0x12a;
+    uint32_t words[22]={0x800300c8};
+    CHECK(savage2d_render3d_packet(s,words,22)==-EIO);
+    CHECK(s->quarantined && s->render3d_hang && !s->render3d_reset && !s->cpu_safe);
+    CHECK(T29(s->last_raw==after && s->ge_idle==ge) && s->hang_reset_error==-EIO);
+    finish();
+    printf("img29 post-reset status %08x: whole engine unproven, SavageGEReset test %s PASS\n",after,ge ? "met" : "not met");
+}
 int main(void)
 {
     for (unsigned i=0;i<7;i++) transport(i);
     for (unsigned i=0;i<6;i++) batch_transport(i);
+    img29_stall();
+    img29_reset_status(0x07c00000u,true);
+    img29_reset_status(0x07400000u,false);
+    img29_reset_status(0x07c00001u,false);
     clear_completion(0,1702); clear_completion(0,4000);
     clear_completion(0,19995); clear_completion(0,20000); clear_completion(0,20005);
     for (unsigned i=1;i<=3;i++) clear_completion(i,1702);

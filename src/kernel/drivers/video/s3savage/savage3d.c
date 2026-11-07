@@ -393,22 +393,41 @@ static int restore_state(struct savage3d_device *d,const struct saved_state *sav
  * the write mask (MM8128 = ~0) and GBD in its activation, and PBD/SBD
  * (MM8170-MM817C) are used only by 3D jobs, each of which saves and
  * restores them itself. A diagnostic register stays dirty: never contained. */
+static int restore_borrowed(struct savage3d_device *d,uint32_t tile,uint32_t power)
+{
+    d->dirty&=~SAVAGE3D_DIRTY_BCI;
+    int e=0;
+    if (d->dirty&SAVAGE3D_DIRTY_TILE) e=tile_restore(d,tile);
+    if (!e && (d->dirty&SAVAGE3D_DIRTY_POWER)) {
+        struct savage_io *io=&d->engine->io;
+        io->write32(io->ctx,SAVAGE3D_BCI_POWER,power);
+        io->drain(io->ctx);
+        if (power_matches(mmio_read(d,SAVAGE3D_BCI_POWER),power)) d->dirty&=~SAVAGE3D_DIRTY_POWER;
+        else e=-EIO;
+    }
+    return e ? e : d->dirty ? -EIO : 0;
+}
 static int hang_restore(void *ctx)
 {
     struct savage3d_device *d=ctx;
     const struct saved_state *saved=d->job_saved;
     if (!saved) return -EIO;
-    d->dirty&=~SAVAGE3D_DIRTY_BCI;
-    int e=0;
-    if (d->dirty&SAVAGE3D_DIRTY_TILE) e=tile_restore(d,saved->tile);
-    if (!e && (d->dirty&SAVAGE3D_DIRTY_POWER)) {
-        struct savage_io *io=&d->engine->io;
-        io->write32(io->ctx,SAVAGE3D_BCI_POWER,saved->power);
-        io->drain(io->ctx);
-        if (power_matches(mmio_read(d,SAVAGE3D_BCI_POWER),saved->power)) d->dirty&=~SAVAGE3D_DIRTY_POWER;
-        else e=-EIO;
-    }
-    return e ? e : d->dirty ? -EIO : 0;
+    return restore_borrowed(d,saved->tile,saved->power);
+}
+/* fx-t29: the same give-back, deferred: the job ended under savage2d's
+ * 3D-only containment (no whole-engine proof, so nothing was written then);
+ * the re-initialised engine has now proven strict idle and passed its BCI
+ * self-test (the 2D owner is active and CPU-safe again). */
+int savage3d_pending_restore(struct savage3d_device *d)
+{
+    if (!d || !d->ge_pending) return 0;
+    const struct savage2d *s=d->engine;
+    if (!d->locked || !s->active || s->quarantined || !s->cpu_safe || s->event_pending ||
+        (d->dirty&SAVAGE3D_DIRTY_DIAGNOSTIC) || (!d->pending_valid && (d->dirty&(SAVAGE3D_DIRTY_TILE|SAVAGE3D_DIRTY_POWER))))
+        return -EIO;
+    int e=restore_borrowed(d,d->pending_tile,d->pending_power);
+    if (!e) { d->ge_pending=false; d->pending_valid=false; }
+    return e;
 }
 /* fx-t26 lead decision: publish the VRAM range every target of this job
  * lies in (attachments with their guard pages, textures included), so a
@@ -1032,6 +1051,48 @@ static int probe_sample(struct savage3d_device *d,struct render3d_resource *cons
     s->error=e;
     return e;
 }
+/* fx-t29 (T23 img29: the 256-triangle full-size scene ended in the old
+ * single 20 ms budget, cut inside a triangle). The list goes in fenced,
+ * completed windows of whole commands; between windows the runtime job
+ * yields only the presenter mutex (fbdev_render3d_yield keeps its drawing
+ * claim), qualification keeps it like its other engine windows. A window
+ * that completes nothing is impossible (its first command always goes); a
+ * list needing more than SAVAGE3D_STREAM_WINDOWS is refused, engine idle. */
+static void stream_note(struct savage3d_device *d,const struct savage_stream_record *t,bool always)
+{
+    if (d->stream_gate || (!always && d->stream_windows<=1)) return;
+    if (!d->probing && !d->fullsize_testing && !d->depth24_testing && !d->color565_testing) return;
+    d->stream_evidence=*t;
+    d->stream_gate=d->probing ? "minimum" : d->depth24_testing ? "d24s8" :
+        d->color565_testing ? "rgb565" : "fullsize";
+    d->stream_width=d->mode_width; d->stream_height=d->mode_height; d->stream_noted_windows=d->stream_windows;
+}
+static int draw_stream(struct savage3d_device *d,unsigned total)
+{
+    unsigned done=0;
+    int e=0;
+    struct savage_stream_record closed={0};
+    d->stream_windows=0;
+    d->dirty|=SAVAGE3D_DIRTY_BCI;
+    while (!e && done<total) {
+        if (now_us(d)-d->slice_started>=20000) { e=-ETIMEDOUT; break; }
+        if (d->stream_windows>=SAVAGE3D_STREAM_WINDOWS) { e=-ETIMEDOUT; break; }
+        unsigned consumed=0;
+        d->stream_windows++;
+        e=savage2d_render3d_stream(d->engine,d->commands+done,total-done,&consumed);
+        if (!e && !consumed) e=-EIO; /* never: the first command always goes */
+        done+=consumed;
+        if (!e && done<total && !closed.stage) closed=d->engine->stream;
+        if (!e && done<total) {
+            if (d->locked && d->job_yield && !d->probe_checkpoint) d->job_yield(d->memory.ctx);
+            d->slice_started=now_us(d);
+        }
+    }
+    /* The failing window, else the first one that closed early. */
+    stream_note(d,e || !closed.stage ? &d->engine->stream : &closed,e!=0);
+    if (!e) d->packets++;
+    return e;
+}
 static int execute(void *device,const struct render3d_request *q,struct render3d_resource *const r[R3D_REFS])
 {
     struct savage3d_device *d=device;
@@ -1100,11 +1161,7 @@ static int execute(void *device,const struct render3d_request *q,struct render3d
         }
         before=d->engine->status; started=now_us(d);
         if (!e && q->count<=3) e=packet(d,d->commands,total);
-        else if (!e) {
-            if (now_us(d)-d->slice_started>=20000) e=-ETIMEDOUT;
-            else { d->dirty|=SAVAGE3D_DIRTY_BCI; e=savage2d_render3d_batch(d->engine,d->commands,total); }
-            if (!e) d->packets++;
-        }
+        else if (!e) e=draw_stream(d,total);
         trace(d,"draw",d->commands[0],total,before,started,e);
         if (!e) d->triangles+=q->count/3;
     }
@@ -1140,6 +1197,11 @@ static int execute(void *device,const struct render3d_request *q,struct render3d
         d->evidence.job_us=now_us(d)-job_start;
         d->evidence.power_left=d->dirty&SAVAGE3D_DIRTY_POWER;
         d->evidence.power_restored=mmio_read(d,SAVAGE3D_BCI_POWER);
+    }
+    /* fx-t29: keep what this job borrowed when it ended under the 3D-only
+     * containment; savage3d_pending_restore gives it back later. */
+    if (d->dirty && savage2d_render3d_contained(d->engine)) {
+        d->pending_tile=saved.tile; d->pending_power=saved.power; d->pending_valid=true;
     }
     hook_job(d,0,0);
     if (restored) { quarantine(d); return restored; }
@@ -1287,6 +1349,16 @@ static void quarantine(void *device)
      * refusal for this boot; a runtime one loses 3D, never charges 2D. */
     bool reset=reset_contained(d);
     if (reset && d->qualified && !d->probing && optional) { d->optional_hang=true; d->contained=true; return; }
+    /* fx-t29 (lead decision, review item 6): the reset met only X.Org
+     * SavageGEReset's test with the job proven offscreen (savage2d 3D-only
+     * containment). An optional failure never removes the qualified
+     * minimum: keep it pending the 2D recovery and a re-run minimum. */
+    bool ge=savage2d_render3d_contained(d->engine) && !d->guard_offset &&
+        !(d->dirty&SAVAGE3D_DIRTY_DIAGNOSTIC) &&
+        (d->pending_valid || !(d->dirty&(SAVAGE3D_DIRTY_TILE|SAVAGE3D_DIRTY_POWER)));
+    if (ge && d->qualified && !d->probing && optional) {
+        d->optional_hang=d->ge_pending=true; d->contained=true; return;
+    }
     d->qualified=d->fullsize_qualified=d->perspective_qualified=false;
     d->depth24_qualified=d->color565_qualified=false;
     d->engine->render3d_qualified=false;
@@ -1406,7 +1478,7 @@ static int probe_draw(struct savage3d_device *d,const struct render3d_request *q
      * engine ownership and before the owner releases anything. */
     if (e && d->hang_gate && d->contained && (d->optional_hang || d->refused))
         for (unsigned i=0;i<R3D_REFS;i++) if (r[i] && r[i]->resident && guards_verify(d,r[i])) {
-            d->optional_hang=d->refused=d->contained=false;
+            d->optional_hang=d->refused=d->contained=false; d->ge_pending=false;
             quarantine(d);
             break;
         }
