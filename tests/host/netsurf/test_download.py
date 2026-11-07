@@ -46,6 +46,74 @@ class Downloads(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             subprocess.run(['fsck.fat', '-n', str(image)], check=True)
 
+    def test_modal_save_ui_loop(self):
+        self.modal_save('address,undefined')
+
+    def test_modal_save_ui_loop_ubsan(self):
+        self.modal_save('undefined')
+
+    @staticmethod
+    def framebuffer_run(folder):
+        """framebuffer_run from the pinned gui.c after every patch's gui.c hunks."""
+        import re
+        import tarfile
+        pin = json.loads((ROOT / 'config/netsurf.json').read_text())['archive']
+        archive = ROOT / pin['file']
+        if archive.stat().st_size != pin['size'] or hashlib.sha256(archive.read_bytes()).hexdigest() != pin['sha256']:
+            raise ValueError('changed pinned NetSurf archive')
+        name = 'netsurf/frontends/framebuffer/gui.c'
+        tree = folder / 'source'
+        (tree / name).parent.mkdir(parents=True)
+        with tarfile.open(archive) as stream:
+            (tree / name).write_bytes(stream.extractfile('netsurf-all-3.11/' + name).read())
+        for patch_file in sorted((ROOT / 'sdk/netsurf/patches').glob('*.patch')):
+            lines = patch_file.read_text().splitlines(keepends=True)
+            starts = [i for i in range(len(lines) - 1)
+                      if lines[i].startswith('--- a/') and lines[i + 1].startswith('+++ b/')]
+            picked = ''.join(''.join(lines[s:(starts + [len(lines)])[k + 1]])
+                             for k, s in enumerate(starts) if lines[s].strip() == '--- a/' + name)
+            if picked:
+                subprocess.run(['patch', '--batch', '--fuzz=0', '-p1'], input=picked, text=True,
+                               cwd=tree, check=True, capture_output=True)
+        source = (tree / name).read_text()
+        match = re.search(r'^static void framebuffer_run\(void\)\n\{', source, re.M)
+        if not match:
+            raise ValueError('framebuffer_run not found')
+        end, depth = match.end(), 1
+        while depth:
+            depth += (source[end] == '{') - (source[end] == '}')
+            end += 1
+        (folder / 'framebuffer_run.inc').write_text(source[match.start():end] + '\n')
+
+    def modal_save(self, sanitizer):
+        OUT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='modal-save-', dir=OUT) as folder:
+            folder = Path(folder)
+            self.framebuffer_run(folder)
+            image, binary, files = folder / 'fat32.img', folder / 'modal-save', folder / 'files'
+            files.mkdir()
+            with image.open('wb') as stream:
+                stream.truncate(288 * 1024 * 1024)
+            subprocess.run(['mkfs.fat', '--invariant', '-F', '32', '-s', '8', str(image)], check=True,
+                           capture_output=True)
+            sources = ['tests/host/netsurf/modal_save_test.c', 'sdk/netsurf/port/download_store.c',
+                       *['src/kernel/fs/' + p + '.c' for p in
+                         ('fs_port', 'blkreq', 'cache', 'path', 'fat', 'vfs', 'fs_ro')]]
+            subprocess.run(['clang', '-std=c17', '-D_POSIX_C_SOURCE=200809L', '-D_DEFAULT_SOURCE',
+                            '-DFS_HOST', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                            '-fsanitize=' + sanitizer, '-fno-sanitize-recover=all',
+                            '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+                            '-I' + str(folder), '-I' + str(ROOT), '-I' + str(ROOT / 'src/kernel/include'),
+                            *[str(ROOT / p) for p in sources], '-pthread',
+                            '-Wl,--wrap=write,--wrap=read,--wrap=lseek,--wrap=fsync,--wrap=close',
+                            '-o', str(binary)], check=True)
+            result = subprocess.run([binary, image, files], capture_output=True, text=True,
+                                    env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'), timeout=300)
+            print(result.stdout, end='')
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(list(files.iterdir()), [])
+            subprocess.run(['fsck.fat', '-n', str(image)], check=True, capture_output=True)
+
     def test_native_space_query(self):
         OUT.mkdir(parents=True, exist_ok=True)
         binary = OUT / 'native-space'

@@ -1,0 +1,29 @@
+CiukiOS: the framebuffer main loop no longer forces a zero wait timeout for
+a pending fbtk redraw while a modal chrome dialog or popup is open. The loop
+skips fbtk_redraw for modals, so the pending flag stayed set and every turn
+returned immediately: the focused UI thread spun at its foreground level for
+as long as the dialog was open. In the img27c acceptance the Save of a
+32 MiB download ran at about 8 KB/s because the spinning UI thread (88 % CPU,
+level 9) left the level-7 save worker and its storage executor only the
+100 ms starvation dispatches. The pending redraw runs on the first turn after
+the dialog closes.
+
+--- a/netsurf/frontends/framebuffer/gui.c
++++ b/netsurf/frontends/framebuffer/gui.c
+@@ -654,7 +654,15 @@
+ 		/* if redraws are pending do not wait for event,
+ 		 * return immediately
+ 		 */
+-		if (fbtk_get_redraw_pending(fbtk))
++		/* CiukiOS: a modal chrome dialog or popup defers fbtk_redraw
++		 * (below), so a pending widget redraw cannot be serviced until
++		 * it closes. Wait on input, fetch completions and the scheduler
++		 * deadline instead: a zero timeout here made the focused UI
++		 * thread spin at level 9 for as long as the dialog stayed open
++		 * (img27c acceptance: 88 % CPU for the whole download Save, its
++		 * level-7 save worker and storage executor dispatched only by
++		 * the 100 ms starvation promotion, about 8 KB/s). */
++		if (fbtk_get_redraw_pending(fbtk) && !ciuki_chrome_modal())
+ 			timeout = 0;
+ 
+ 		if (fbtk_event(fbtk, &event, timeout)) {

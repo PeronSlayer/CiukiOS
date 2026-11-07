@@ -356,3 +356,62 @@ progress before matching `transport-error`; repeated counts still time out.
 Substituting the baseline timeout method fails that regression at 90 seconds.
 Full commands, sanitizer policies, crash matrices and lead qualification items
 are in `build/codex/fx-acc26-report.md`.
+
+### img27c: download Save at about 8 KB/s (2026-11-07)
+
+Acceptance serial `acc-t23/2cf8b1a7` (img27c, read-only): the 32 MiB receive
+completes, then the Save advances 64 KiB every ~8.5 s (10.88 MB in 654
+two-second CPU windows, ~8.3 KB/s). The storage request *count* is not the
+cause: 1173 ata0 requests for ~10.4 MiB (~113/MiB) against 67.3/MiB and 2.87
+flushes/MiB in the host production-path model of an 8 MiB Save. Every
+request's *service* changed instead:
+
+| Record | Receive (writer netsurf#34, level 9) | Save (worker netsurf#40, level 7) |
+| --- | --- | --- |
+| `[storage] barrier` | 4–8 ms per 512–4096 B | 404/505 ms per 512–1024 B |
+| ata0 service ≥32 ms | 1 of 2311 | 1135 of 1173, `svc_max_ms=3204` |
+| `vfs_hold op=read` of 64 KiB, all FAT reads cache hits | — | 3433/3434 ms in 88 of 168 records |
+| `[cpu]` | idle 1–3 %, netsurf#34 ~65 % | idle 0 %, netsurf#34 882 ‰ (k ~190), netsurf#40 2–5 ‰, ~114 starvation dispatches per window |
+
+404 ms is four 101 ms starvation dispatches (`task_ready_timer`: a ready
+ordinary task is promoted once after 100 ms, for one tick). The worker and
+the `storage-io` executor (donation follows the waiter's level, 7; write-behind
+requests have no waiter) ran only on those dispatches, because the focused UI
+thread netsurf#34 (foreground base 9) never blocked. Its loop
+(`framebuffer_run`, NetSurf 3.11 `frontends/framebuffer/gui.c`,
+<https://source.netsurf-browser.org/netsurf.git/tree/frontends/framebuffer/gui.c?h=release/3.11>)
+sets a zero wait timeout while an fbtk redraw is pending; CiukiOS skips
+`fbtk_redraw` while a chrome dialog or popup is modal, so a redraw requested
+before the dialog opened (`download_done` closes the progress dialog and
+requests one; the Save dialog then the Save progress dialog open) stayed
+pending and every turn returned at once for as long as the dialog was open.
+The spin also explains netsurf#34 at 888 ‰ while the Save file dialog was
+being filled, before the copy started.
+
+Fix: `sdk/netsurf/patches/0027-modal-dialog-pending-redraw-wait.patch` forces
+the zero timeout only when no modal is open. A modal turn waits on input,
+fetch completions and the scheduler deadline (the 10 ms download tick); the
+pending redraw runs on the first turn after the dialog closes. Storage code,
+C2 ordering and write-behind are unchanged.
+
+Regression `tests/host/netsurf/test_download.py`
+`Downloads.test_modal_save_ui_loop{,_ubsan}` (`modal_save_test.c`): the
+`framebuffer_run` text from the pinned gui.c after every patch's gui.c hunks
+runs with the progress dialog modal and a redraw pending while the production
+save worker copies 8 MiB + 4093 B through the production VFS/FAT/cache. It
+requires no zero-timeout modal turn, at most one turn per 10 ms tick, the
+existing request/flush bounds, one application sync, exact readback and
+`fsck.fat -n`, and a single-CPU model rate above 256 KiB/s (a non-blocking UI
+turn charges each device request the measured 404 ms dispatch cost). Without
+the patch: 1 599 043 zero-timeout turns in a 30 ms host save, model
+37.6 KiB/s, failure. With it: 4–6 turns, 0 zero-timeout turns, model
+20 280 KiB/s.
+
+Open item for the lead (not changed here): the +2 foreground promotion is
+applied only to the focused thread (`priority_base`, `t->focused`), not to the
+other threads of the foreground process. Pietrek's 7 background / 9
+foreground figures (`execution-abi.md`) and Microsoft's
+[Priority Boosts](https://learn.microsoft.com/en-us/windows/win32/procthread/priority-boosts)
+describe a foreground *process* priority class. Any CPU-bound foreground UI
+thread therefore still starves its own level-7 workers and their storage
+executor to 100 ms dispatches.
