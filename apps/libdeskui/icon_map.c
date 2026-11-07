@@ -50,6 +50,7 @@ const struct du_icon_map du_icon_map[] = {
     /* Accessories (apps/desktop/catalog.h: the launcher's Tango names). */
     {"program:cdplayer", "media-optical"},
     {"program:dialer", "x-office-address-book"},   /* fx-tapi Phone Dialer */
+    {"program:dcc", "network-wired"},                 /* fx-net-scope Direct Cable Connection */
     {"program:clipbrd", "edit-paste"},                  /* same catalogue icon in Files and the desktop */
     {"program:briefcase", "folder"},
     {"program:recorder", "audio-input-microphone"},
