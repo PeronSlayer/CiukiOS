@@ -44,13 +44,13 @@ static void describe(struct dcc_app *a)
     a->detail[0] = 0;
     switch (a->live.state) {
     case CIUKI_DUN_DIALING:
-        snprintf(a->status, sizeof(a->status), host ? "Waiting for the guest computer to connect via %s..." : "Connecting to the host computer via %s...", port); break;
+        snprintf(a->status, sizeof(a->status), host ? "Waiting for the guest computer to connect over %s..." : "Connecting to the host computer over %s...", port); break;
     case CIUKI_DUN_NEGOTIATING:
         snprintf(a->status, sizeof(a->status), host ? "Checking the guest computer's password..." : "Verifying user name and password..."); break;
     case CIUKI_DUN_CONNECTED:
-        if (host) snprintf(a->status, sizeof(a->status), "Connected to the guest computer (%s) via %s.", peer, port);
-        else if (a->host_name[0]) snprintf(a->status, sizeof(a->status), "Connected to host %s (%s) via %s.", a->host_name, peer, port);
-        else snprintf(a->status, sizeof(a->status), "Connected to the host computer (%s) via %s.", peer, port);
+        if (host) snprintf(a->status, sizeof(a->status), "Connected to the guest computer (%s) over %s.", peer, port);
+        else if (a->host_name[0]) snprintf(a->status, sizeof(a->status), "Connected to host %s (%s) over %s.", a->host_name, peer, port);
+        else snprintf(a->status, sizeof(a->status), "Connected to the host computer (%s) over %s.", peer, port);
         snprintf(a->detail, sizeof(a->detail), host ? "The guest can use the folders and printers this computer shares." :
                  "Click View Host to browse the host computer's shared folders.");
         break;

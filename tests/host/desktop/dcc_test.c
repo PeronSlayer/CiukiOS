@@ -95,7 +95,7 @@ int main(int argc, char **argv)
     at_click_widget(&ui, DCC_FINISH);
     assert(connects == 1 && last_connect.flags == CIUKI_DUN_CABLE_GUEST && last_connect.port == 1 && last_connect.baud == 115200 && !strcmp(last_connect.password, "cable"));
     assert(!strcmp(saved, "role=guest\nport=1\nbaud=115200\npassword=0\n") && !strstr(saved, "cable"));
-    assert(app.page == DCC_PAGE_STATUS && strstr(du_get(&ui, DCC_STATUS)->text, "Connecting to the host computer via Serial cable on COM2"));
+    assert(app.page == DCC_PAGE_STATUS && strstr(du_get(&ui, DCC_STATUS)->text, "Connecting to the host computer over Serial cable on COM2"));
     assert(du_get(&ui, DCC_VIEW)->disabled && !strcmp(du_get(&ui, DCC_START)->text, "&Disconnect"));
     /* PPP up: the guest names the host with a node-status query. */
     kernel.state = CIUKI_DUN_CONNECTED; kernel.address = PP_HTONL_TEST(0xa9fe3702u); kernel.peer = PP_HTONL_TEST(0xa9fe3701u);
@@ -103,7 +103,7 @@ int main(int argc, char **argv)
     uint16_t id = (uint16_t)(sent_query[0] << 8 | sent_query[1]);
     pending_bytes = ns_nb_reply(config, 0, 0, sent_query, 50, pending_reply, sizeof(pending_reply)); assert(pending_bytes > 0 && id);
     tick(&ui, &app); assert(!strcmp(app.host_name, "CIUKIHOST"));
-    assert(strstr(du_get(&ui, DCC_STATUS)->text, "Connected to host CIUKIHOST (169.254.55.1) via Serial cable on COM2"));
+    assert(strstr(du_get(&ui, DCC_STATUS)->text, "Connected to host CIUKIHOST (169.254.55.1) over Serial cable on COM2"));
     du_render(&ui); at_save(folder, "dcc-guest-connected", &ui);
     at_click_widget(&ui, DCC_VIEW); assert(opens == 1 && !strcmp(opened, "\\\\169.254.55.1"));
     tick(&ui, &app); assert(queries == 1);   /* the name is known: no more queries */
