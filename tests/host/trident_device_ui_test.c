@@ -2,6 +2,10 @@
  * SPDX-License-Identifier: MIT */
 #include <assert.h>
 #include <stdlib.h>
+#include <sys/types.h>
+/* Strict -std=c17 hides fchmod and mkstemp; the content advisor's rating storage (fx-bc-cp) uses them. */
+int fchmod(int fd, mode_t mode);
+int mkstemp(char *template_path);
 #include "../../apps/control/app.c"
 static char message[DU_DIALOG_TEXT];
 static struct cp_app app;
