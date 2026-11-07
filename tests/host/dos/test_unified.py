@@ -473,8 +473,32 @@ class DistributionTests(unittest.TestCase):
                              "ciukios/third_party/freedos/unified/ciuki/patches/0002-ciukidos-dfv2-binding.patch",
                              "ciukios/third_party/freedos/unified/ciuki/fork/drivers/ciukidf.asm",
                              "ciukios/scripts/unified_fork.py",
+                             "ciukios/scripts/rescue_fsck.py",
+                             "ciukios/third_party/dosfsck/COPYING",
+                             "ciukios/third_party/dosfsck/UPSTREAM.json",
+                             "ciukios/third_party/dosfsck/port/0001-watcom-host.patch",
+                             "ciukios/third_party/dosfsck/port/volume.c",
                              "ciukios/docs/licenses/CiukiDOS-unified-kernel-GRANT.md"):
                     self.assertIn(path, archive.namelist())
+                for path in (ROOT / "third_party/dosfsck").rglob("*"):
+                    if path.is_file():
+                        self.assertEqual(archive.read("ciukios/" + str(path.relative_to(ROOT))), path.read_bytes())
+                # The embedded extender needs its recipes and definition files,
+                # as well as C/assembly source, in the matching source offer.
+                import tarfile
+                ow = json.loads((ROOT / "config/openwatcom.json").read_text())["source"]
+                source_prefix = "OW19/contrib/extender/causeway/"
+                included = 0
+                with tarfile.open(ROOT / ow["path"]) as original:
+                    for member in original:
+                        if not member.isfile() or not member.name.startswith(source_prefix):
+                            continue
+                        if Path(member.name).suffix.lower() in (".exe", ".com", ".obj", ".lib", ".ovl", ".trp", ".zip", ".map"):
+                            continue
+                        self.assertEqual(archive.read("upstream/causeway/" + member.name[len(source_prefix):]),
+                                         original.extractfile(member).read())
+                        included += 1
+                self.assertGreater(included, 100)
                 manifest, raw, date_patch = unified.reproducible_inputs()
                 prefix = "ciukios/third_party/freedos/unified/"
                 self.assertEqual(archive.read(prefix + "ciuki/build.json"), raw)

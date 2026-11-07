@@ -222,6 +222,9 @@ int net_stack_transmit(unsigned index,const void *data,unsigned bytes)
         } else if (!lease_dns_count) {
             memmove(b+261,b+267,n-267);n-=6;
         }
+        /* RFC 2132 options 44/47, independently encoded before END. */
+        const unsigned char nb[]={44,8,192,0,2,44,192,0,2,45,47,7,'E','X','A','M','P','L','E',255};
+        memcpy(b+n-1,nb,sizeof(nb));n+=sizeof(nb)-1;
         /* Truncated option length: rejected without installing an offer. */
         unsigned char bad[320];memcpy(bad,b,n);bad[241]=250;udp_reply(f,67,68,bad,243,true);
         udp_reply(f,67,68,b,n,true);
@@ -552,6 +555,9 @@ static void dns_dhcp_tests(void)
     int checking=find_record(first,"[net] dhcp state=checking iface=en0 ip=192.0.2.100 gw=192.0.2.1 dns=192.0.2.1 server=192.0.2.1",NULL);
     int bound=find_record(first,"[net] dhcp state=bound iface=en0 ip=192.0.2.100 gw=192.0.2.1 dns=192.0.2.1,192.0.2.2 mask=255.255.255.0 lease=240 ",NULL);
     CHECK(start>=0 && discover>start && offer>discover && checking>offer && bound>checking);
+    extern unsigned net_stack_wins(uint32_t *,char *);
+    uint32_t wins[12]={0};char scope[64]={0};CHECK(net_stack_wins(wins,scope)==2);
+    CHECK(wins[0]==PP_HTONL(0xc000022c) && wins[1]==PP_HTONL(0xc000022d) && !strcmp(scope,"EXAMPLE"));
     unsigned bound_records=count_records(first,"[net] dhcp state=bound ");
     watch_pass();
     CHECK(find_record(first,"[net] stack ifaces=1 en0 link=up ip=192.0.2.100 gw=192.0.2.1 dns=192.0.2.1 dhcp=bound rx=41 tx=42 errors=3 dropped=1 in=",NULL)>=0);

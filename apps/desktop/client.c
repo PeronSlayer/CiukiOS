@@ -4005,8 +4005,10 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         unsigned web_slot=0;
         if(p.style&DESK_V3_DESKTOP) {
             size_t n=strlen(p.title);
-            if(n!=13 || strncmp(p.title,"Desktop Web ",12) || p.title[12]<'1' || p.title[12]>='1'+CFG_WEB_ITEMS) error=-EINVAL;
+            if(strcmp(anchor->application,"netsurf") || !d->shell || !d->sh.cfg.web_enabled) error=-EPERM;
+            else if(n!=13 || strncmp(p.title,"Desktop Web ",12) || p.title[12]<'1' || p.title[12]>='1'+CFG_WEB_ITEMS) error=-EINVAL;
             else web_slot=(unsigned)(p.title[12]-'0');
+            if(web_slot && !d->sh.cfg.web[web_slot-1].url[0])error=-EPERM;
             for(int k=0;k<DESK_CLIENTS;k++) if(web_slot && d->clients[k].window && d->clients[k].web_slot==web_slot) error=-EEXIST;
         }
         int owner=p.owner ? v3_find(d,peer,p.owner,p.owner_generation) : -1;
@@ -4045,7 +4047,9 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
                     memcpy(c->title,p.title,sizeof(c->title)); anchor->v3_last[id-1]=generation;
                     if (anchor->awaiting_frame && !anchor->window_ns) anchor->window_ns=client_clock(d);
                     v3_place(d,i,&p); v3_reply(d,peer,&p,0); desk_window_record(d,i,desk_window_state(d,i));
-                    if (!c->minimized) {
+                    /* Desktop content starts below icons without taking
+                     * keyboard focus from the user's current task. */
+                    if (!c->minimized && !desk_web_client(c)) {
                         if (desk_autoplay_present_blocked(d,c)) desk_background(d,i);
                         else desk_focus(d,i);
                     }

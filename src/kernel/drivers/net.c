@@ -751,6 +751,8 @@ int net_power_quiesce(void)
  * stop_locked refuse (-NET_EIO). No lock, no state change. */
 int net_power_quiesce_blocked(void)
 {
+    extern int net_dialup_busy(void) __attribute__((weak));
+    if(net_dialup_busy && net_dialup_busy()) return -EBUSY;
     for (unsigned i = 0; i < device_count; i++) if (devices[i].quarantined) return -NET_EIO;
     return 0;
 }

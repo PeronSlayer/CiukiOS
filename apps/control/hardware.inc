@@ -16,7 +16,114 @@ enum { H_DM_DISABLE = 1700, H_DM_ENABLE, H_DM_REMOVE, H_DM_UPDATE, H_DM_CONFIRM,
        H_LINE0 = 1740, H_PF_BASE = 1760, H_LAST = 1779 };
 #define HW_TEXT 24576u
 #define H_AW_TICKS 5u
+enum { H_DM_PRINT = 1780, H_DM_PRINT_SHEET, H_DM_REPORT0, H_DM_REPORT1, H_DM_REPORT2 };
+#include <stdarg.h>
 static char hw_text[HW_TEXT];
+
+static int dm_report_add(char *out, size_t cap, size_t *used, const char *format, ...) __attribute__((format(printf, 4, 5)));
+static int dm_report_add(char *out, size_t cap, size_t *used, const char *format, ...)
+{
+    va_list args; va_start(args, format);
+    int n = vsnprintf(out + *used, cap - *used, format, args);
+    va_end(args);
+    if (n < 0 || (size_t)n >= cap - *used) return -ENOSPC;
+    *used += (size_t)n; return 0;
+}
+static int dm_report_text(struct cp_app *a, char *out, size_t cap, size_t *bytes)
+{
+    size_t used = 0;
+    int result = 0;
+#define REPORT(...) do { if (!result) result = dm_report_add(out, cap, &used, __VA_ARGS__); } while (0)
+    REPORT("CiukiOS Device Manager\nInventory generation: %u%s\n\n", a->devices.generation,
+           a->devices.flags & CIUKI_DEVICES_TRUNCATED ? " (truncated inventory)" : "");
+    if (a->dm_report_kind != 1) {
+        REPORT("System summary\nVersion: %.64s   Build: %.64s\nCPU: %.64s (%.16s)\n"
+               "Family %u, model %u, stepping %u\nRAM: %llu KiB   Available at applet start: %llu KiB\n"
+               "Devices: %u   Drivers: %u   Retained resource leases: %u\n\n",
+               a->host.version, a->host.build, a->devices.cpu_brand, a->devices.cpu_vendor,
+               a->devices.cpu_family, a->devices.cpu_model, a->devices.cpu_stepping,
+               (unsigned long long)a->host.mem_total_k, (unsigned long long)a->host.mem_free_k,
+               a->devices.count, a->devices.driver_count, a->devices.lease_count);
+    }
+    if (a->dm_report_kind) {
+        unsigned found = 0;
+        int selection = a->dm_report_selection;
+        if (a->dm_report_kind == 1 && selection < -1)
+            REPORT("Selected class: %s\n\n", cp_device_class((unsigned)(-selection - 2)));
+        for (unsigned i = 0; i < a->devices.count; i++) {
+            const struct ciuki_device_record *d = &a->devices.devices[i];
+            if (a->dm_report_kind == 1 && (selection >= 0 ? i != (unsigned)selection :
+                selection == -1 || d->class_id != (unsigned)(-selection - 2))) continue;
+            found++;
+            char resolved[65];
+            enum dc_status status = dc_status_of(&a->hp.p[a->hp.active < a->hp.count ? a->hp.active : 0].devices, d->id);
+            REPORT("%s: %.64s\nID: %08X   Status: %s\nDriver: %.32s (%.48s)\n"
+                   "Next boot: %s   Reason: %.80s\nBus %u, %02X:%02X.%u   Hardware ID %04X:%04X\n",
+                   cp_device_class(d->class_id), product(a, d, resolved, sizeof(resolved)), d->id,
+                   cp_device_state(d->state), d->driver, d->driver_display_name,
+                   status == DC_DISABLED ? "disabled" : status == DC_REMOVED ? "redetect" : "enabled", d->reason,
+                   d->bus_type, d->bus, d->slot, d->function, d->vendor, d->device);
+            for (unsigned k = 0; k < d->resource_count && k < CIUKI_DEVICE_RESOURCES; k++) {
+                const struct ciuki_device_resource *r = &d->resources[k];
+                static const char *const types[] = {"I/O", "IRQ", "DMA", "Memory"};
+                const char *type = r->type < sizeof(types) / sizeof(types[0]) ? types[r->type] : "Unknown";
+                if ((r->flags & CIUKI_RESOURCE_UNKNOWN_SIZE) || r->end <= r->start)
+                    REPORT("  %s: base 0x%llX (extent unknown)\n", type, (unsigned long long)r->start);
+                else REPORT("  %s: 0x%llX-0x%llX (inclusive)\n", type,
+                            (unsigned long long)r->start, (unsigned long long)(r->end - 1));
+            }
+            REPORT("\n");
+        }
+        if (!found) REPORT("No devices in the selected class.\n");
+    }
+    REPORT("Report uses the retained inventory; no hardware detection was performed.\n");
+#undef REPORT
+    *bytes = used; return result;
+}
+static void dm_report_change(struct du_ui *u, const struct du_event *e, void *ctx)
+{
+    struct cp_app *a = ctx;
+    if ((e->type != DU_EV_ACTIVATE && e->type != DU_EV_CHANGE) || e->id < H_DM_REPORT0 || e->id > H_DM_REPORT2) return;
+    if (e->id == H_DM_REPORT1 && a->dm_report_selection == -1) return;
+    a->dm_report_kind = e->id - H_DM_REPORT0;
+    for (int i = 0; i < 3; i++) u->dialog.items[4 + i].value = i == a->dm_report_kind;
+    du_invalidate(u, u->dialog.box);
+}
+static void dm_report_print(struct cp_app *a)
+{
+    if (!a->devices_ok || !a->host.print_text) return;
+    char *report = malloc(128u * 1024u);
+    size_t bytes = 0;
+    int result = report ? dm_report_text(a, report, 128u * 1024u, &bytes) : -ENOMEM;
+    if (!result) {
+        /* The selector has closed before this event. The Print controller
+         * takes its own snapshot; it never reads the live inventory. */
+        result = a->host.print_text(a->host.ctx, "Device Manager report", report, bytes);
+    }
+    free(report);
+    if (result) text(a, C_STATUS, result == -ENOMEM ? "Not enough memory to prepare the report." : "The report could not be opened for printing.");
+}
+static void dm_report_open(struct cp_app *a)
+{
+    if (!a->devices_ok || !a->host.print_text) return;
+    const struct du_widget *tree = du_get(a->ui, C_TREE);
+    a->dm_report_selection = tree && tree->active < a->tree_count ? a->tree_device[tree->active] : -1;
+    a->dm_report_kind = 0;
+    static const struct du_item pages[] = {{.text = {"Report"}}};
+    du_property_sheet(a->ui, H_DM_PRINT_SHEET, "Print Device Manager report", 480, 230, pages, 1);
+    struct du_dialog *d = &a->ui->dialog;
+    d->buttons = 2;
+    d->items[0].box = d->items[1].box; d->items[1].box = d->items[2].box;
+    d->items[2].hidden = d->items[2].disabled = 1;
+    du_set_text(&d->items[0], "&Print...");
+    d->changed = dm_report_change; d->sheet_ctx = a;
+    static const char *const labels[] = {"System summary", "Selected class or device", "All devices and system summary"};
+    for (int i = 0; i < 3; i++) {
+        struct du_widget *w = du_property_control(a->ui, (unsigned)(4 + i), DU_RADIO, H_DM_REPORT0 + i,
+                                                (struct du_rect){24, 48 + i * 32, 420, 24}, labels[i]);
+        w->value = i == 0; w->disabled = i == 1 && a->dm_report_selection == -1;
+    }
+}
 
 /* ---- state file ---- */
 static void hw_ready(struct cp_app *a)
@@ -717,6 +824,8 @@ static int hp_event(struct cp_app *a, const struct du_event *e)
 /* 1 when the event belongs to this file. */
 static int hw_event(struct cp_app *a, const struct du_event *e)
 {
+    if (a->page == CP_DEVICES && e->id == H_DM_PRINT && e->type == DU_EV_ACTIVATE) { dm_report_open(a); return 1; }
+    if (e->id == H_DM_PRINT_SHEET && e->type == DU_EV_DIALOG) { if (e->index == 0) dm_report_print(a); return 1; }
     if (e->type == DU_EV_TICK && e->id == H_AW_TIMER) {
         if (a->page == CP_ADDHW && a->aw_searching) {
             if (++a->aw_progress >= H_AW_TICKS) aw_search_done(a);

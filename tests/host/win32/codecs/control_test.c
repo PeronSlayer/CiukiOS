@@ -134,6 +134,7 @@ static int present(const struct cpc_result *r,const char *alias){for(unsigned i=
 static struct cpc_row find(const struct cpc_result *r,const char *alias){for(unsigned i=0;i<r->count;i++)if(!strcmp(r->rows[i].alias,alias))return r->rows[i];assert(!"codec missing");return (struct cpc_row){0};}
 static struct cpc_request request(unsigned operation,struct cpc_row row){return (struct cpc_request){.operation=operation,.kind=row.kind,.handler=row.handler,.identity=row.identity,.flags=row.flags};}
 int main(void){
+    setvbuf(stdout,NULL,_IONBF,0);
     f=mmap(0,sizeof(*f),PROT_READ|PROT_WRITE,MAP_ANONYMOUS|MAP_SHARED,-1,0);assert(f!=MAP_FAILED);
     key_make("Software\\Microsoft\\Windows\\CurrentVersion\\Drivers32");key_make("Software\\Microsoft\\Windows NT\\CurrentVersion\\Drivers32");
     RegSetValueExA(11,"msacm.peer",0,1,"peer.acm",9);RegSetValueExA(12,"msacm.peer",0,1,"peer.acm",9);
@@ -259,4 +260,5 @@ int main(void){
     assert(f->control_opens && f->control_opens==f->control_closes);
     assert(f->installs>=3 && f->removes>=4 && f->flushes>=6);munmap(f,sizeof(*f));
     puts("PASS Control Panel codecs: actual ACM/ICM registry discovery, driver metadata/dialogs, audio/video install/remove, restart/cancel, durable rollback, quoted/MAX_PATH profiles, invalid-primary suppression, punctuation aliases, borrowed DLL safety, long-name identity, fresh owner processes");
+    return 0;
 }

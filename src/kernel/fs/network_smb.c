@@ -92,15 +92,29 @@ static int mutate(void *ctx,unsigned op,const char *a,const char *b,const struct
 }
 static int lock_range(void *ctx,uint32_t fid,uint64_t off,uint64_t n,bool exclusive,bool unlock)
 { struct np_smb_connection *c=ctx; begin(c); if(c->client.printer) return -EOPNOTSUPP; return smb_lock_ex(&c->client,(uint16_t)fid,off,n,exclusive,unlock); }
+static int change_password(void *ctx,const char *server,const char *user,const char *old,const char *replacement)
+{
+    struct np_smb_transport *t=ctx;struct np_mapping *m=fs_contig_alloc(sizeof(*m));
+    if(!m)return -ENOMEM;memset(m,0,sizeof(*m));
+    unsigned n=(unsigned)strlen(server);int e=0;
+    if(!n || n>255 || strlen(user)>=sizeof(m->user))e=-EINVAL;
+    for(unsigned i=0;!e && i<n;i++)if(server[i]=='\\' || server[i]=='/' || (uint8_t)server[i]<33)e=-EINVAL;
+    void *connection=0;
+    if(!e) {memcpy(m->target,"\\\\",2);memcpy(m->target+2,server,n);memcpy(m->target+2+n,"\\IPC$",6);memcpy(m->user,user,strlen(user)+1);e=connect(t,m,old,&connection);}
+    if(!e) {struct np_smb_connection *c=connection;begin(c);e=smb_change_password(&c->client,user,old,replacement);disconnect(c);}
+    fs_contig_free(m,sizeof(*m));return e;
+}
 static const struct np_ops smb_ops={"Microsoft Windows Network",accepts,connect,disconnect,stat,list,open_file,
     close_file,io,flush,truncate_file,mutate,lock_range};
 int np_smb_register(struct np_router *r,struct np_smb_transport *t)
 {
     if(!t || !t->open || !t->close) return -EINVAL;
-    return np_register(r,&smb_ops,t);
+    int e=np_register(r,&smb_ops,t);
+    return e ? e : np_password_register(r,smb_ops.name,change_password);
 }
 int vfs_network_smb_register(struct vfs *v,struct np_smb_transport *t,struct np_host host)
 {
     if(!t || !t->open || !t->close) return -EINVAL;
-    return vfs_network_register(v,&smb_ops,t,host);
+    int e=vfs_network_register(v,&smb_ops,t,host);
+    return e ? e : np_password_register(v->network,smb_ops.name,change_password);
 }

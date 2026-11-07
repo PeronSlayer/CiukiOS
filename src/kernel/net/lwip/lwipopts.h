@@ -13,18 +13,24 @@
 #define LWIP_NETCONN_SEM_PER_THREAD 0
 #define LWIP_IPV4 1
 #define LWIP_IPV6 0
+/* Dial-Up Networking: upstream PPP FSM/framing, one serial connection
+ * (Explorer Dial-Up folder link and Control Panel Dial-Up share the PCB). */
 #define PPP_SUPPORT 1
 #define PPPOS_SUPPORT 1
-#define LWIP_PPP_API 0
+#define LWIP_PPP_API 1
 #define PPP_NOTIFY_PHASE 1
 #define PAP_SUPPORT 1
 #define CHAP_SUPPORT 1
 #define MSCHAP_SUPPORT 1
+#define CCP_SUPPORT 1
+#define MPPE_SUPPORT 1
 #define VJ_SUPPORT 1
 #define PPP_IPV6_SUPPORT 0
 #define MEMP_NUM_PPP_PCB 1
 #define MEMP_NUM_PPPOS_INTERFACES 1
 #define PPP_INPROC_IRQ_SAFE 0
+/* Every frame starts with FLAG, including after a refused serial TX chunk. */
+#define PPP_MAXIDLEFLAG 0
 #define PPP_DEBUG LWIP_DBG_OFF
 #define LWIP_ETHERNET 1
 #define LWIP_ARP 1
@@ -118,9 +124,11 @@
 #define LWIP_TCPIP_THREAD_ALIVE() ciuki_lwip_alive()
 #define LWIP_RAND() ciuki_lwip_rand()
 #define LWIP_HOOK_TCP_PCB_EXHAUSTED() 1
+#define LWIP_HOOK_DHCP_PARSE_OPTION(n,d,s,m,t,o,l,p,a) do {(void)(m);ciuki_stack_dhcp_option(ip_current_input_netif(),t,o,l,p,a);}while(0)
 #define LWIP_HOOK_DHCP_DNS_SERVER(n, i, a) ciuki_stack_dhcp_dns(n, i, a)
 #define LWIP_HOOK_DNS_SERVER_CHANGED() ciuki_dns_servers_changed()
 #define LWIP_ERRNO_INCLUDE <ciuki/abi.h>
+#define LWIP_HOOK_IP4_INPUT(p,n) (ciuki_dun_input ? ciuki_dun_input(n) : 0)
 #define LWIP_HOOK_TCP_ISN(local, lp, remote, rp) ciuki_lwip_rand()
 #define LWIP_NETIF_HOSTNAME 1
 #endif

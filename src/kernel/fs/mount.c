@@ -1954,6 +1954,7 @@ int storage_boot_cfg(struct storage *s, const char *request)
     if (!v || v->error || !v->read_gate || s->writer_error ||
         !blkdev_durable(blkpart_device(&v->part))) return -FS_EROFS;
     vfs_lock(&s->vfs,vfs_drive_mask(2)); vfs_tag_locked(&s->vfs,"write"); vfs_site_locked(&s->vfs,"mount");
+    vfs_lookup_changed_locked(&s->vfs); /* raw rewrite/remount can reset FAT sequences */
     bool mounted = v->fat.mounted, readonly = v->fat.readonly;
     int e = 0;
     if (!mounted) e = VFS_IO(&s->vfs,fat_mount(&v->fat, &s->cache, &v->io, 0, v->io.capacity, false));

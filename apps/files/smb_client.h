@@ -35,6 +35,7 @@ typedef int (*smb_emit)(void *, const char *, const struct smb_info *);
 int smb_parse_unc(const char *, struct smb_path *);
 /* Normalize only a relative path within a share; .. cannot escape its root. */
 int smb_normalize(const char *, char [SMB_PATH]);
+int smb_change_password(struct smb_client *,const char *,const char *,const char *);
 int smb_session(struct smb_client *, struct smb_io, const struct smb_path *, const char *, const char *, const char *);
 /* random fills the requested bytes or returns negative errno. With a callback,
  * encrypted user authentication uses NTLMv2; there is no downgrade on failure. */

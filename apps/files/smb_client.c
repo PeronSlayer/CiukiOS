@@ -550,3 +550,33 @@ int smb_list(struct smb_client *c,const char *path,smb_emit emit,void *ctx)
     if(opened&&!ended&&!c->dead) { int close_error=find_close(c,sid);if(!r)r=close_error; }
     free(buffer);return r;
 }
+
+/* MS-RAP 2.5.8.1.1/3.2.5.14, SMB_COM_TRANSACTION to LANMAN on IPC$.
+ * This is the historical RAP password operation, not a reconnect request.
+ * Bounds and every response offset are checked before consuming a result.
+ * A mutating request is sent exactly once, including after a lost reply. */
+int smb_change_password(struct smb_client *c,const char *user,const char *old,const char *replacement)
+{
+    if(!c || !user || !old || !replacement || !*user || strlen(user)>127 || strlen(old)>14 || strlen(replacement)>14 || !*replacement)return -EINVAL;
+    for(const unsigned char *s=(const void *)user;*s;s++)if(*s<32 || *s>=127)return -EILSEQ;
+    for(unsigned field=0;field<2;field++)for(const unsigned char *s=(const void *)(field ? replacement : old);*s;s++)if(*s<32 || *s>=127)return -EILSEQ;
+    uint8_t params[180]={0};put16(params,0x73);memcpy(params+2,"zb16b16WW",10);
+    unsigned n=13;size_t u=strlen(user)+1;memcpy(params+n,user,u);n+=(unsigned)u;
+    memcpy(params+n,old,strlen(old));n+=16;memcpy(params+n,replacement,strlen(replacement));n+=16;
+    put16(params+n,0);put16(params+n+2,(uint16_t)strlen(replacement));n+=4;
+    begin(c,0x25,14);uint8_t *p=c->wire+33;
+    put16(p,(uint16_t)n);put16(p+4,4);put16(p+6,0);put32(p+12,10000);
+    int e=append(c,"\\PIPE\\LANMAN",13);
+    while(!e && c->length&3)e=append(c,"",1);
+    put16(p+18,(uint16_t)n);put16(p+20,(uint16_t)c->length);
+    if(!e)e=append(c,params,n);smb_wipe(params,sizeof(params));
+    if(!e)e=request(c);
+    if(!e)e=words(c,10);
+    if(!e) {
+        p=c->wire+33;unsigned total=get16(p),count=get16(p+6),offset=get16(p+8);
+        if(total!=4 || count!=4 || get16(p+10) || get16(p+2) || get16(p+12) || offset<c->data || offset>c->length || 4>c->length-offset)e=poison(c,-EPROTO);
+        else {unsigned result=get16(c->wire+offset);e=result==0 ? 0 : result==5 || result==86 ? -EACCES : result==2221 ? -ENOENT : result==2245 ? -EINVAL : -EIO;}
+    }
+    /* Requests and response buffers may contain clear RAP secrets. */
+    smb_wipe(c->wire,sizeof(c->wire));return e;
+}

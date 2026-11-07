@@ -1,0 +1,28 @@
+fx-bc-cp: enforce source/destination zone policy for GET and POST forms.
+--- a/netsurf/content/handlers/html/form.c
++++ b/netsurf/content/handlers/html/form.c
+@@ -2052,6 +2052,24 @@
+ 		return res;
+ 	}
+ 
++#ifdef CIUKI_NETSURF
++	/* Both source and destination policy apply before encoding GET/POST data. */
++	{
++		extern bool ciuki_chrome_forms(const char *);
++		lwc_string *from = nsurl_get_component(page_url, NSURL_HOST);
++		lwc_string *to = nsurl_get_component(action_url, NSURL_HOST);
++		bool allowed = (!from || ciuki_chrome_forms(lwc_string_data(from))) &&
++			(!to || ciuki_chrome_forms(lwc_string_data(to)));
++		if (from) lwc_string_unref(from);
++		if (to) lwc_string_unref(to);
++		if (!allowed) {
++			nsurl_unref(action_url);
++			fetch_multipart_data_destroy(success);
++			return NSERROR_PERMISSION;
++		}
++	}
++#endif
++
+ 	switch (form->method) {
+ 	case method_GET:
+ 		res = form_url_encode(form, success, &data);

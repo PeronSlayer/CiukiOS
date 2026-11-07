@@ -499,6 +499,7 @@ static void avivideo(void) {
   expect("seek v to 1", 0, "");
   dump(app, "app-2x-frame1");
   expect("play v from 0 to 3 notify", 0, "");
+  assert(mci_output_last_request==UINT32_MAX && mci_output_last_device==1);
   run(150);
   expect("status v mode", 0, "playing");
   expect("pause v", 0, "");

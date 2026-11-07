@@ -1,6 +1,8 @@
 /* BearSSL's generic engine on the native nonblocking sockets. SPDX-License-Identifier: MIT */
 #include "tls.h"
 #include "anchors.h"
+#include "trust_store.h"
+#include "client_identity.h"
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <errno.h>
@@ -25,6 +27,12 @@ int ciuki_test_getentropy(void *,size_t) __attribute__((weak));
 void ciuki_test_tls_time(uint32_t *,uint32_t *) __attribute__((weak));
 struct cert_proxy { const br_x509_class *vtable;struct ciuki_tls *owner; };
 struct ciuki_tls {
+    struct ciuki_identity *identity;
+    struct ciuki_trust_cert *roots[CIUKI_TRUST_MAX];
+    br_x509_trust_anchor *anchors;
+    unsigned root_count;
+    struct ciuki_trust_cert *intermediates[CIUKI_TRUST_MAX];
+    unsigned intermediate_count;
     br_ssl_client_context client;
     br_x509_minimal_context x509;
     struct cert_proxy proxy;
@@ -60,7 +68,29 @@ static void cert_append(const br_x509_class **v,const unsigned char *s,size_t n)
 static void cert_end(const br_x509_class **v)
 { struct ciuki_tls *t=owner(v);if(t->expected)t->cert_overflow=true;if(!t->cert_overflow)t->depth++;t->x509.vtable->end_cert(&t->x509.vtable); }
 static unsigned chain_end(const br_x509_class **v)
-{ struct ciuki_tls *t=owner(v);unsigned r=t->x509.vtable->end_chain(&t->x509.vtable);return t->cert_overflow?BR_ERR_X509_LIMIT_EXCEEDED:r; }
+{
+    struct ciuki_tls *t=owner(v);unsigned used=0;
+    if(!t->cert_overflow && t->depth) {
+        const struct ciuki_tls_cert *last=&t->certs[t->depth-1];
+        const unsigned char *der=t->der+last->offset;size_t bytes=last->bytes;
+        for(unsigned depth=0;depth<CIUKI_TRUST_MAX;depth++) {
+            const unsigned char *issuer;size_t issuer_bytes;
+            if(!ciuki_trust_issuer(der,bytes,&issuer,&issuer_bytes))break;
+            unsigned i;for(i=0;i<t->intermediate_count;i++) {
+                struct ciuki_trust_cert *c=t->intermediates[i];
+                if(!(used&(1u<<i)) && c->dn_bytes==issuer_bytes && !memcmp(c->dn,issuer,issuer_bytes) &&
+                    !(bytes==c->bytes && !memcmp(der,c->der,bytes)) &&
+                    ciuki_trust_signed_by(der,bytes,c,t->x509.days,t->x509.seconds))break;
+            }
+            if(i==t->intermediate_count)break;
+            struct ciuki_trust_cert *c=t->intermediates[i];used|=1u<<i;
+            t->x509.vtable->start_cert(&t->x509.vtable,(uint32_t)c->bytes);
+            t->x509.vtable->append(&t->x509.vtable,c->der,c->bytes);t->x509.vtable->end_cert(&t->x509.vtable);
+            der=c->der;bytes=c->bytes;
+        }
+    }
+    unsigned r=t->x509.vtable->end_chain(&t->x509.vtable);return t->cert_overflow?BR_ERR_X509_LIMIT_EXCEEDED:r;
+}
 static const br_x509_pkey *chain_key(const br_x509_class *const *v,unsigned *uses)
 { struct ciuki_tls *t=((const struct cert_proxy *)v)->owner;return t->x509.vtable->get_pkey((const br_x509_class *const *)&t->x509.vtable,uses); }
 static const br_x509_class proxy_class={sizeof(struct cert_proxy),chain_start,cert_start,cert_append,cert_end,chain_end,chain_key};
@@ -108,9 +138,42 @@ struct ciuki_tls *ciuki_tls_create(const char *host,const br_x509_trust_anchor *
     }
     struct ciuki_tls *t=calloc(1,sizeof(*t));
     if(t){
+        if(!anchors) {
+            char root[256];int e=0;
+            if(!ciuki_trust_path(root,0))e=ciuki_trust_load(root,t->roots,&t->root_count);
+            /* A missing profile has no personal trust. A malformed existing
+             * store refuses the handshake instead of accepting a partial set. */
+            if(e) { ciuki_tls_free(t);erase(seed,sizeof(seed));*error=CIUKI_TLS_CERT;return NULL; }
+            if(t->root_count) {
+                t->anchors=malloc((CIUKI_ANCHOR_COUNT+t->root_count)*sizeof(*t->anchors));
+                if(!t->anchors) { ciuki_tls_free(t);erase(seed,sizeof(seed));*error=CIUKI_TLS_MEMORY;return NULL; }
+                memcpy(t->anchors,ciuki_anchors,sizeof(ciuki_anchors));
+                for(unsigned i=0;i<t->root_count;i++)t->anchors[CIUKI_ANCHOR_COUNT+i]=t->roots[i]->anchor;
+                anchors=t->anchors;count=CIUKI_ANCHOR_COUNT+t->root_count;
+            }
+        }
+        char chain_root[256],chain_directory[512];int chain_error=0;
+        if(!ciuki_trust_path(chain_root,0)) {
+            if(snprintf(chain_directory,sizeof(chain_directory),"%s/Intermediate",chain_root)>=(int)sizeof(chain_directory))chain_error=-ENAMETOOLONG;
+            else chain_error=ciuki_trust_load_kind(chain_directory,t->intermediates,&t->intermediate_count,1);
+        }
+        if(chain_error) {ciuki_tls_free(t);erase(seed,sizeof(seed));*error=CIUKI_TLS_CERT;return NULL;}
         static const uint16_t suites[]={BR_TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,BR_TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
             BR_TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,BR_TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256};
         br_ssl_client_init_full(&t->client,&t->x509,anchors?anchors:ciuki_anchors,anchors?count:CIUKI_ANCHOR_COUNT);
+        char identity_root[256];
+        int identity_error=ciuki_trust_path(identity_root,0) ? 0 : ciuki_identity_load(identity_root,host,&t->identity);
+        if(identity_error) {ciuki_tls_free(t);erase(seed,sizeof(seed));*error=CIUKI_TLS_CERT;return NULL;}
+        if(t->identity) {
+            struct ciuki_identity *id=t->identity;
+            if(ciuki_identity_complete(id,t->intermediates,t->intermediate_count,days,seconds)) {ciuki_tls_free(t);erase(seed,sizeof(seed));*error=CIUKI_TLS_CERT;return NULL;}
+            if(id->key_type==BR_KEYTYPE_RSA)br_ssl_client_set_single_rsa(&t->client,id->chain,id->count,
+                br_skey_decoder_get_rsa(&id->key),br_rsa_pkcs1_sign_get_default());
+            else br_ssl_client_set_single_ec(&t->client,id->chain,id->count,br_skey_decoder_get_ec(&id->key),
+                BR_KEYTYPE_SIGN,BR_KEYTYPE_EC,br_ec_get_default(),br_ecdsa_sign_asn1_get_default());
+            /* Only the parsed key/chain must survive the handshake. */
+            ciuki_identity_erase(id->pem,sizeof(id->pem));
+        }
         br_ssl_engine_set_all_flags(&t->client.eng,BR_OPT_NO_RENEGOTIATION);
         br_ssl_engine_set_versions(&t->client.eng,BR_TLS12,BR_TLS12);
         br_ssl_engine_set_suites(&t->client.eng,suites,sizeof(suites)/sizeof(*suites));
@@ -120,14 +183,14 @@ struct ciuki_tls *ciuki_tls_create(const char *host,const br_x509_trust_anchor *
         t->proxy.vtable=&proxy_class;t->proxy.owner=t;
         br_ssl_engine_set_x509(&t->client.eng,&t->proxy.vtable);
         *error=CIUKI_TLS_PROTOCOL;
-        if(!br_ssl_client_reset(&t->client,host,0)){free(t);t=NULL;}
+        if(!br_ssl_client_reset(&t->client,host,0)){ciuki_tls_free(t);t=NULL;}
         else *error=CIUKI_TLS_OK;
     } else *error=CIUKI_TLS_MEMORY;
     erase(seed,sizeof(seed));
     return t;
 }
 void ciuki_tls_free(struct ciuki_tls *t)
-{ if(t){volatile unsigned char *p=(void *)t;for(size_t i=0;i<sizeof(*t);i++)p[i]=0;free(t);} }
+{ if(t){ciuki_identity_free(t->identity);for(unsigned i=0;i<t->root_count;i++)free(t->roots[i]);for(unsigned i=0;i<t->intermediate_count;i++)free(t->intermediates[i]);free(t->anchors);volatile unsigned char *p=(void *)t;for(size_t i=0;i<sizeof(*t);i++)p[i]=0;free(t);} }
 unsigned ciuki_tls_state(struct ciuki_tls *t) { return br_ssl_engine_current_state(&t->client.eng); }
 int ciuki_tls_engine_error(struct ciuki_tls *t) { return br_ssl_engine_last_error(&t->client.eng); }
 /* Track only TLS record boundaries (RFC 5246 section 6.2.3). BearSSL owns

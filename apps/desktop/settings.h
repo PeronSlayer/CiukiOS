@@ -65,7 +65,10 @@ static inline int cfg_web_url_valid(const char *url)
 {
     if (!*url) return 1;
     if (strncmp(url,"http://",7) && strncmp(url,"https://",8) && strncmp(url,"file:///",8)) return 0;
-    for (const unsigned char *p=(const unsigned char *)url;*p;p++) if (*p<=32 || *p==127) return 0;
+    unsigned prefix=!strncmp(url,"https://",8) ? 8 : !strncmp(url,"http://",7) ? 7 : 0;
+    if(prefix && (!url[prefix] || strchr("/?#:",url[prefix])))return 0;
+    if(prefix)for(const char *p=url+prefix;*p && *p!='/';p++)if(*p=='@')return 0;
+    for (const unsigned char *p=(const unsigned char *)url;*p;p++) if (*p<=32 || *p==127 || *p=='\\') return 0;
     return 1;
 }
 struct ciuki_settings {

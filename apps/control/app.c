@@ -25,12 +25,12 @@ enum {
     C_TASKBAR_CLOCK=1960, C_QUICK_LAUNCH, C_TASKBAR_TOP, C_TASKBAR_AUTOHIDE, C_START_SMALL,
     C_BACK = 100, C_APPLETS, C_TREE, C_REFRESH, C_PROPERTIES, C_DRIVERS, C_LEASES,
     C_SYSTEM_TABS, C_CPU, C_UPTIME, C_SYSTEM_HARDWARE, C_FLAGS, C_BOOT_OPTIONS, C_SERIAL, C_BOOT_APPLY,
-    C_DETAILS = 130, C_FIRMWARE = 131, D_FIRMWARE = 199, D_PROPERTIES = 200, D_INFO, C_SCHEME, C_UI_VOL, C_UI_VOL_V, C_SOUND_BROWSE, C_SOUND_NONE, C_SCHEME_SAVE, C_SCHEME_DELETE, D_SOUND_BROWSE, D_SCHEME_SAVE, C_MM_VOLUME, C_MM_RECORDER, C_MM_MUSIC, C_MM_CD, C_MM_PLAYBACK, C_MM_CAPTURE, C_MM_MIDI, C_MM_GAIN, C_MM_ADVANCED, D_MM_ADVANCED, D_MM_CODECS, C_RGB_R=4000, C_RGB_G, C_RGB_B
+    C_DETAILS = 130, C_FIRMWARE = 131, D_FIRMWARE = 199, D_PROPERTIES = 200, D_INFO, C_SCHEME, C_UI_VOL, C_UI_VOL_V, C_SOUND_BROWSE, C_SOUND_NONE, C_SCHEME_SAVE, C_SCHEME_DELETE, D_SOUND_BROWSE, D_SCHEME_SAVE, C_MM_VOLUME, C_MM_RECORDER, C_MM_MUSIC, C_MM_CD, C_MM_PLAYBACK, C_MM_CAPTURE, C_MM_MIDI, C_MM_GAIN, C_MM_ADVANCED, D_MM_ADVANCED, D_MM_CODECS, C_MM_HARDWARE, C_RGB_R=4000, C_RGB_G, C_RGB_B
 };
 enum { C_REPEAT_DELAY=1500, C_REPEAT_SPEED, C_BLINK, C_SWAP, C_TRAILS,
        C_WHEEL, C_POINTER, C_LAYOUT_SWITCH, C_DOUBLE_TEST, C_TOUCHPAD_TAP=1520, C_TOUCHPAD_SCROLL };
 enum { C_POINTER_SCHEMES=4300, C_POINTER_ROLES, C_POINTER_BROWSE, C_POINTER_SAVE, C_POINTER_DELETE, C_POINTER_NAME, C_POINTER_FILE, C_POINTER_DEFAULT };
-enum { C_KEY_CHOICE=1540, C_KEY_ADD, C_KEY_REMOVE, C_KEY_PROPERTIES, C_KEY_DEFAULT, C_KEY_INDICATOR };
+enum { C_KEY_CHOICE=1540, C_KEY_ADD, C_KEY_REMOVE, C_KEY_PROPERTIES, C_KEY_DEFAULT, C_KEY_INDICATOR, C_KEY_HARDWARE };
 static const char *const page_names[CP_PAGES] = {"display", "mouse", "keyboard", "sounds", "datetime", "system", "devices", "drivers", "network", "power", "adapter", "fonts", "autoplay", "programs", "joystick", "multimedia", "users", "passwords", "regional", "internet", "addhw", "access", "taskbar"};
 static const char *const page_labels[CP_PAGES] = {"Display Properties", "Mouse", "Keyboard", "Sounds and Audio", "Date and Time", "System", "System", "System", "Network", "Power", "Display Properties", "Display Properties", "Storage and removable devices", "Add/Remove Programs", "Game controllers", "Multimedia", "User Accounts", "User Accounts", "Regional Settings", "Internet Properties", "Add New Hardware", "Accessibility Options", "Taskbar & Start Menu"};
 static int wallpaper_path(const char *path)
@@ -95,6 +95,12 @@ static void list_style(struct du_widget *w, const char *title);
 #include "access.inc"     /* G25: Accessibility Options */
 
 #include "network.inc"
+#include "provider.inc"
+#include "network_admin.inc"
+#include "multimedia.inc"
+#include "certificates.inc"
+#include "dialup.inc"
+#include "ratings_ui.inc"
 #include "internet.inc"
 #include "game_properties.inc"
 #include "setup_ui.inc"
@@ -310,6 +316,10 @@ int cp_display_leave(struct cp_app *a)
 }
 int cp_close(struct cp_app *a)
 {
+    np_clear(a);a->np_active=0;a->mm_active=0;a->codec_open=0;
+    provider_secrets_clear(a);
+    memset(a->dun_password,0,sizeof(a->dun_password));
+    if(a->dun_busy || a->np_busy || a->mm_busy || (a->codec_busy && (a->codec_action==CPC_INSTALL || a->codec_action==CPC_REMOVE)) || a->provider_busy || a->cert_busy) {a->close_pending=1;text(a,C_STATUS,"Waiting for Control Panel operations to finish...");return 0;}
     if (a->remove_busy) { a->close_pending=1; text(a,C_STATUS,"Waiting for the program removal to finish..."); return 0; }   /* fx-accuninst G9 */
     if (a->setup_busy) { a->close_pending=1; text(a,C_STATUS,"Waiting for component changes to finish..."); return 0; }
     if (a->regional_saving) { text(a,C_STATUS,"Waiting for regional settings to finish saving..."); return 0; }
@@ -492,6 +502,10 @@ static void paint(struct du_ui *u, void *user)
     struct cp_app *a = user;
     struct du_canvas *c = &u->canvas;
     user_paint(a);
+    provider_paint(a);
+    certificates_paint(a);
+    dun_paint(a);
+    np_paint(a);
     if (a->page==CP_DISPLAY && a->display_tab==CP_SCREEN_SAVER) saver_monitor(a,c);
     else if (a->page == CP_DISPLAY && a->display_tab == CP_BACKGROUND) {
         if (!a->preview_valid) {
@@ -720,6 +734,13 @@ void cp_jobs_poll(struct cp_app *a)
     pointer_browse_poll(a);
     user_poll(a);
     network_poll(a);
+    provider_poll(a);
+    certificates_poll(a);
+    dun_poll(a);
+    np_poll(a);
+    mm_poll(a);
+    codec_poll(a);
+    dun_tick(a);
     game_poll(a);
     setup_poll(a);
 }
@@ -1009,11 +1030,11 @@ static int appearance_event(struct cp_app *a,const struct du_event *e)
 static void web_build(struct cp_app *a)
 {
     struct cfg_web_item *item=&a->cfg.web[a->web_selected];
-    a->web_invalid=0;
     add(a,DU_CHECKBOX,CP_WEB_ENABLE,24,48,510,24,"View Web content on the desktop")->value=a->cfg.web_enabled;
     for (unsigned i=0;i<CFG_WEB_ITEMS;i++) a->web_items[i]=(struct du_item){.text={a->cfg.web[i].url[0] ? a->cfg.web[i].url : "(empty desktop item)"}};
     struct du_widget *list=add(a,DU_LISTVIEW,CP_WEB_LIST,24,80,510,96,"");
     list->items=a->web_items;list->count=CFG_WEB_ITEMS;list->active=a->web_selected;
+    list_style(list,"Web page");
     add(a,DU_LABEL,6210,24,184,510,18,"Web page (http://, https:// or file:///):");
     add(a,DU_EDIT,CP_WEB_URL,24,206,510,24,item->url);
     add(a,DU_LABEL,6211,24,238,510,18,"Left                 Top                  Width                Height");
@@ -1027,22 +1048,26 @@ static int web_event(struct cp_app *a,const struct du_event *e)
 {
     if(a->page!=CP_DISPLAY || a->display_tab!=CP_WEB) return 0;
     struct cfg_web_item *item=&a->cfg.web[a->web_selected]; int changed=0;
-    if(e->id==CP_WEB_ENABLE && e->type==DU_EV_ACTIVATE) { a->cfg.web_enabled=!a->cfg.web_enabled;changed=1; }
-    else if(e->id==CP_WEB_LIST && e->type==DU_EV_SELECT && e->index>=0 && e->index<CFG_WEB_ITEMS) { a->web_selected=(unsigned)e->index;build(a);return 1; }
+    if(e->id==CP_WEB_ENABLE && e->type==DU_EV_ACTIVATE) { a->cfg.web_enabled=!a->cfg.web_enabled;du_get(a->ui,CP_WEB_ENABLE)->value=a->cfg.web_enabled;changed=1; }
+    else if(e->id==CP_WEB_LIST && e->type==DU_EV_SELECT && e->index>=0 && e->index<CFG_WEB_ITEMS) {
+        if(a->web_invalid) { text(a,C_STATUS,"Correct the Web item before selecting another row.");return 1; }
+        a->web_selected=(unsigned)e->index;build(a);return 1;
+    }
     else if(e->id==CP_WEB_URL && e->type==DU_EV_CHANGE) {
         const char *value=du_get(a->ui,CP_WEB_URL)->text;
         if(strlen(value)<sizeof(item->url)) { strcpy(item->url,value);changed=1; }
-        a->web_invalid=(a->web_invalid & ~1u) | (!cfg_web_url_valid(value) ? 1u : 0u);
+        a->web_invalid=(a->web_invalid & ~1u) | (!cfg_web_url_valid(value) || strlen(value)>=sizeof(item->url) ? 1u : 0u);
     } else if(e->id>=CP_WEB_X && e->id<=CP_WEB_HEIGHT && e->type==DU_EV_CHANGE) {
         unsigned field=(unsigned)(e->id-CP_WEB_X);uint32_t value;const char *text=du_get(a->ui,e->id)->text;
         int valid=system_uint(text,strlen(text),10,&value) && value<=(field<2 ? 4096u : field==2 ? 1024u : 768u) && (field<2 || value>=(field==2 ? 300u : 200u));
         a->web_invalid=(a->web_invalid & ~(2u<<field)) | (valid ? 0u : 2u<<field);
         if(valid) { int *fields[]={&item->x,&item->y,&item->width,&item->height};*fields[field]=(int)value;changed=1; }
     } else if((e->id==CP_WEB_REMOVE || e->id==CP_WEB_REFRESH) && e->type==DU_EV_ACTIVATE) {
-        if(e->id==CP_WEB_REMOVE) item->url[0]=0;
+        if(e->id==CP_WEB_REFRESH && a->web_invalid) { text(a,C_STATUS,"Correct the Web item before refreshing.");return 1; }
+        if(e->id==CP_WEB_REMOVE) { item->url[0]=0;a->web_invalid=0; }
         a->cfg.web_revision=(a->cfg.web_revision+1)&0x7fffffffu;changed=1;build(a);
     } else return 0;
-    if(changed) a->display_dirty=1;
+    if(changed) { a->display_dirty=1;du_invalidate_widget(a->ui,CP_WEB_LIST); }
     if(a->web_invalid) text(a,C_STATUS,"Enter a valid page URL and rectangle (width 300..1024, height 200..768).");
     return 1;
 }
@@ -1055,7 +1080,12 @@ static void advanced_snapshot(struct cp_app *a)
 static void advanced_change(struct du_ui *u,const struct du_event *e,void *ctx)
 {
     struct cp_app *a=ctx; struct du_event changed=*e;
-    if(e->id==4155 && e->type==DU_EV_ACTIVATE) { du_dialog_close(u);cp_open(a,CP_DEVICES);return; }
+    if(e->id==4155 && e->type==DU_EV_ACTIVATE) {
+        du_dialog_close(u);cp_open(a,CP_DEVICES);
+        a->collapsed &= ~(1u | (2u << CIUKI_DEVICE_DISPLAY));a->selected_device_id=0;
+        for(unsigned i=0;a->devices_ok && i<a->devices.count;i++)if(a->devices.devices[i].class_id==CIUKI_DEVICE_DISPLAY) { a->selected_device_id=a->devices.devices[i].id;break; }
+        cp_tree_build(a);return;
+    }
     if((e->id==A_SMALL || e->id==A_LARGE) && e->type==DU_EV_ACTIVATE) {
         changed=(struct du_event){.type=DU_EV_CHANGE,.id=A_DPI,.index=(e->id==A_SMALL ? 96 : 120)-48};
     }
@@ -1146,7 +1176,14 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
 {
     struct cp_app *a = user;
     if (web_event(a,e)) return;
+    if (dun_event(a,e)) return;
+    if (np_event(a,e)) return;
+    if(codec_event(a,e))return;
+    if(e->id==CP_MM_OPEN && a->host.codec_begin && e->type==DU_EV_ACTIVATE && a->page==CP_MULTIMEDIA) {a->codec_open=1;codec_submit(a,CPC_LIST);build(a);return;}
+    if (mm_event(a,e)) return;
     if (setup_event(a,e)) return;
+    if (provider_event(a,e)) return;
+    if (certificates_event(a,e)) return;
     if (user_event(a,e)) return;
     if (regional_event(a,e)) return;
     if (cp_pack_event(a, e)) return;
@@ -1164,6 +1201,7 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
     if ((e->id==CP_CANCEL || e->id==C_CLOSE) && e->type==DU_EV_ACTIVATE) { cp_close(a); return; }
     if (a->display_write && e->id==C_BACK && e->type==DU_EV_ACTIVATE) { a->navigation_pending=1; a->next_page=CP_HOME; return; }
     if (a->display_write && e->type != DU_EV_TICK) return;
+    if(ratings_event(a,e))return;
     if (internet_event(a,e)) return;
     if (network_event(a, e)) return;
     if (game_event(a,e)) return;
@@ -1349,6 +1387,7 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
         break;
     case CP_DISPLAY_TABS_ID:
         if (e->type == DU_EV_SELECT && e->index >= 0 && e->index < CP_DISPLAY_TABS && !a->mode_state) {
+            if(a->web_invalid) { text(a,C_STATUS,"Correct the Web item before changing pages.");return; }
             if (a->display_tab != e->index) cp_preview_cancel(a);
             a->display_tab=e->index; build(a); du_focus(u,CP_DISPLAY_TABS_ID);
         }
@@ -1629,6 +1668,17 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
     } break;
     case C_KEY_DEFAULT: if(e->type==DU_EV_ACTIVATE) {
         a->cfg.keyboard_default=a->cfg.keyboard=a->key_selected;save=1;
+    } break;
+    case C_MM_HARDWARE:
+    case C_KEY_HARDWARE: if(e->type==DU_EV_ACTIVATE) {
+        unsigned hardware_class=e->id==C_KEY_HARDWARE ? CIUKI_DEVICE_KEYBOARD : CIUKI_DEVICE_SOUND;
+        cp_open(a,CP_DEVICES);
+        a->collapsed &= ~(1u | (2u << hardware_class));
+        a->selected_device_id=0;
+        for(unsigned i=0;a->devices_ok && i<a->devices.count;i++)
+            if(a->devices.devices[i].class_id==hardware_class) { a->selected_device_id=a->devices.devices[i].id;break; }
+        cp_tree_build(a);
+        if(!a->selected_device_id)text(a,C_STATUS,hardware_class==CIUKI_DEVICE_KEYBOARD ? "No keyboard hardware is present in the retained inventory." : "No sound hardware is present in the retained inventory.");
     } break;
     case C_POINTER: if(e->type==DU_EV_ACTIVATE) {a->mouse_tab=1;build(a);} break;
     case C_DOUBLE_TEST: if(e->type==DU_EV_ACTIVATE) {
@@ -2107,6 +2157,7 @@ static void system_pages(struct cp_app *a)
         add(a, DU_BUTTON, H_DM_REMOVE, 360, 256, 116, 24, "Remove")->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
         add(a, DU_BUTTON, C_FIRMWARE, 24, 288, 104, 24, "Firmware...")->anchors = DU_ANCHOR_BOTTOM;
         add(a, DU_BUTTON, H_DM_UPDATE, 136, 288, 140, 24, "Update Driver...")->anchors = DU_ANCHOR_BOTTOM;
+        add(a, DU_BUTTON, H_DM_PRINT, 282, 288, 76, 24, "Print...")->disabled = !a->devices_ok || !a->host.print_text;
         cp_tree_build(a);
         add(a, DU_BUTTON, C_REFRESH, 366, 288, 110, 24, "Refresh")->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
         add(a, DU_BUTTON, CP_PACK_INSTALL, 24, 320, 250, 24, "Install driver from pack...")->anchors = DU_ANCHOR_BOTTOM;
@@ -2218,7 +2269,8 @@ static void system_pages(struct cp_app *a)
     } else if (a->page == CP_ADAPTER) {
         add(a, DU_BUTTON, CP_REFRESH, 24, 324, 84, 24, "Refresh");
     } else if (a->page == CP_NETWORK) {
-        network_build(a);
+        if(a->provider_active)provider_build(a);
+        else network_build(a);
     }
 }
 
@@ -2398,7 +2450,10 @@ static void build(struct cp_app *a)
     } else if (a->page != CP_HOME) add(a, DU_BUTTON, C_CLOSE, CP_WIDTH - 88, CP_HEIGHT - 34, 80, 24, "Close")->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
     if (a->page == CP_HOME) add(a, DU_STATUS, C_STATUS, 0, CP_HEIGHT - 20, CP_WIDTH, 20, a->status)->anchors = DU_ANCHOR_GROW_X | DU_ANCHOR_BOTTOM;
     else add(a, DU_LABEL, C_STATUS, 12, CP_HEIGHT - 62, 476, 16, a->status)->anchors = DU_ANCHOR_GROW_X | DU_ANCHOR_BOTTOM;
-    if (user_page(a)) {
+    if(a->codec_open && a->page==CP_MULTIMEDIA)codec_build(a);
+    else if(a->mm_active && a->page==CP_MULTIMEDIA)mm_build(a);
+    else if(a->np_active)np_build(a);
+    else if (user_page(a)) {
         user_build(a);
     } else if (a->page == CP_DISPLAY) {
         static const char *const tabs[]={"Background","Appearance","Settings","Screen Saver","Effects","Themes","Web"};
@@ -2575,7 +2630,8 @@ static void build(struct cp_app *a)
     add(a,DU_LABEL,1512,24,258,150,14,"Repeat delay:");slider(a,C_REPEAT_DELAY,184,246,320,3,1);
     add(a,DU_LABEL,1513,24,288,150,14,"Repeat rate:");slider(a,C_REPEAT_SPEED,184,280,320,31,0);
     add(a,DU_LABEL,1514,24,322,150,14,"Cursor blink:");slider(a,C_BLINK,184,310,320,12,1);
-    add(a,DU_EDIT,1515,24,344,480,24,"Type here to test the layout");
+    add(a,DU_EDIT,1515,24,344,346,24,"Type here to test the layout");
+    add(a,DU_BUTTON,C_KEY_HARDWARE,382,344,140,24,"Hardware...")->disabled=!a->host.devices;
     } else if (a->page == CP_MULTIMEDIA && a->codec_open) {
         codec_build(a);
     } else if (a->page == CP_MULTIMEDIA) {
@@ -2626,6 +2682,9 @@ static void build(struct cp_app *a)
         add(a,DU_BUTTON,C_MM_RECORDER,152,326,120,26,"Sound Recorder");
         add(a,DU_BUTTON,C_MM_MUSIC,280,326,120,26,"Music Player");
         add(a,DU_BUTTON,C_MM_ADVANCED,408,326,116,26,"Advanced...");
+        add(a,DU_BUTTON,C_MM_HARDWARE,152,358,120,24,"Hardware...");
+        add(a,DU_BUTTON,CP_MM_CONTROLLERS,280,358,120,24,"Controllers...");
+        add(a,DU_BUTTON,CP_MM_OPEN,408,358,116,24,"Codecs...")->disabled=!a->host.mm_begin && !a->host.codec_begin;
     } else if (a->page == CP_TASKBAR) {
     a->taskbar_tabs[0]=(struct du_item){.text={"Taskbar Options"},.selected=!a->taskbar_tab};
     a->taskbar_tabs[1]=(struct du_item){.text={"Start Menu Programs"},.selected=a->taskbar_tab==1};
@@ -2806,9 +2865,13 @@ void cp_open(struct cp_app *a, int page)
         reg_sanitize(&a->regional_edit); a->regional_tab=0;
     }
     user_wipe(a);
+    certificates_secret_clear(a);
     if (page==CP_USERS || page==CP_PASSWORDS) a->user_loaded=0;
     /* sec-user-04: secrets never survive a page change; Passwords opens the own-password task. */
     accounts_wipe(a);
+    np_clear(a);a->np_active=0;a->mm_active=0;a->codec_open=0;
+    provider_secrets_clear(a);
+    memset(a->dun_password,0,sizeof(a->dun_password));a->provider_active=0;
     if (page==CP_USERS || page==CP_PASSWORDS) { a->account_loaded=0; a->account_task=0; a->account_note[0]=0; a->account_password_page=page==CP_PASSWORDS; }
     a->machine_locked=a->host.self_admin && !a->host.self_admin(a->host.ctx);
     if (a->game_save) { game_note(a,"Waiting for game properties to finish saving...");return; }
@@ -2825,6 +2888,7 @@ void cp_open(struct cp_app *a, int page)
     if (page==CP_SYSTEM && a->system_tab!=2 && a->system_tab!=4 && a->system_tab!=5 && a->system_tab!=6) a->system_tab=0;
     aw_stop(a);
     if (page==CP_DISPLAY && !a->display_session) {
+        a->web_invalid=0;
         load(a,&a->cfg); a->display_original=a->cfg; a->display_original_sounds=a->sounds; a->display_sounds_dirty=0; a->display_session=1; a->display_original_mode=0;
         cp_display_refresh(a);
         a->display_original_refresh=a->host.active_refresh_request;
@@ -2889,7 +2953,7 @@ int cp_attach(struct cp_app *a, struct du_ui *u, int page)
     cp_open(a, page);
     return 0;
 }
-void cp_detach(struct cp_app *a) { cp_job_finish(&a->pointer_job); du_timer_stop(a->ui,CP_T_SAVER); free(a->startup); a->startup=NULL; cp_preview_cancel(a); free(a->pack); a->pack=NULL; du_ta_free(&a->log); cp_fonts_close(a); if (a->display_session) cp_display_leave(a); cp_display_cancel(a); du_timer_stop(a->ui, CP_MODE_TIMER); desk_image_free(&a->image); }
+void cp_detach(struct cp_app *a) { certificates_secret_clear(a); ratings_close(a); cp_job_finish(&a->pointer_job); du_timer_stop(a->ui,CP_T_SAVER); free(a->startup); a->startup=NULL; cp_preview_cancel(a); free(a->pack); a->pack=NULL; du_ta_free(&a->log); cp_fonts_close(a); if (a->display_session) cp_display_leave(a); cp_display_cancel(a); du_timer_stop(a->ui, CP_MODE_TIMER); desk_image_free(&a->image); }
 
 void cp_device_refresh(struct cp_app *a)
 {

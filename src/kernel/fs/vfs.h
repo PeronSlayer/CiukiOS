@@ -128,6 +128,7 @@ struct vfs_chain { struct fat_volume *volume; uint64_t mount, write_generation;
 struct vfs_range_lock { struct vfs_description *description; struct vfs_node *node;
     uint64_t owner, start, end, length; enum vfs_owner_type owner_type; bool shared; };
 #define VFS_RANGE_LOCKS 128u
+struct vfs_lookup_cache;
 struct vfs_waiter;
 struct vfs_reader;
 struct vfs_table;
@@ -249,6 +250,9 @@ struct vfs {
     struct vfs_range_lock range_locks[VFS_RANGE_LOCKS];
     struct vfs_chain *chains[VFS_CHAINS]; /* fx-chainwalk round 2, namespace lock */
     uint64_t chain_clock;
+    struct vfs_lookup_cache *lookup_cache; /* optional role-sized, namespace lock */
+    uint32_t name_cache_hits, path_cache_hits;
+    uint64_t lookup_epoch;
     struct vfs_waiter *waiters;
     fs_lock identity_lock; /* short table updates; no I/O or namespace acquisition */
     uint64_t next_identity, next_unlinked_id;
@@ -529,6 +533,7 @@ void vfs_raw_changed(struct vfs *, struct fat_volume *);
 /* fx-chainwalk round 2: forget the legacy chain records of a volume (null:
  * all), namespace lock held: raw sector writes, defragmentation, remount. */
 void vfs_chain_forget(struct vfs *, struct fat_volume *);
+void vfs_lookup_changed_locked(struct vfs *);
 /* fx-chainwalk round 3, namespace lock held, around a chain move made outside
  * the px and legacy paths (defragmentation, a checker's remount): pinned
  * refuses it while a named file of the volume is referenced; moved forgets

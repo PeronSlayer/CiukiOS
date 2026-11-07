@@ -172,6 +172,7 @@ static void init_panel(struct cp_main *m,int page)
     m->saved_w=CP_WIDTH; m->saved_h=CP_HEIGHT;
     m->app.host=(struct cp_host){.load=load_config,.now=epoch,.ctx=m,.job_notify=notify_completion};
     assert(!cp_attach(&m->app,&m->ui,page));
+    panel_toolkit_attach(m);
     stopped=waits=event_mode=0;
 }
 static void finish_panel(struct cp_main *m)
@@ -192,6 +193,15 @@ static void await_completion(struct cp_main *m)
     struct pollfd fd={.fd=m->completion[0],.events=POLLIN};
     assert(poll(&fd,1,3000)==1 && fd.revents&POLLIN);
     drain(m);
+}
+static void toolkit_completion(void)
+{
+    static struct cp_main m;
+    init_panel(&m,CP_HOME);
+    assert(m.ui.wake && m.ui.wake_ctx==&m);
+    du_wake(&m.ui); await_completion(&m);
+    finish_panel(&m);
+    puts("PASS toolkit Print/icon completion uses Control Panel's actual wait channel");
 }
 static void idle_pages(void)
 {
@@ -661,6 +671,7 @@ int main(int argc,char **argv)
     setvbuf(stdout,NULL,_IONBF,0);
     setvbuf(stdout,NULL,_IONBF,0);
     assert(argc==2); recording_broker(); touchpad_broker(); input_properties();pointer_browse_jobs();idle_pages(); jobs(argv[1]);removal_workers(); regional_removal_overlap(1,0);regional_removal_overlap(0,0);
+    toolkit_completion();
     regional_removal_overlap(0,1);regional_removal_overlap(0,2);worker_pages(); component_worker(); independent_jobs(); guarded_adoption();
     puts("PASS Control Panel event-driven jobs"); fflush(stdout); return 0;
 }

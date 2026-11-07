@@ -59,6 +59,7 @@ static void user_poll(struct cp_app *a)
 }
 static void user_build(struct cp_app *a)
 {
+    if(a->provider_active) { provider_build(a);return; }
     if (accounts_mode(a)) { accounts_build(a); return; }   /* sec-user-04 */
     int passwords=a->page==CP_PASSWORDS;
     if (!passwords) {

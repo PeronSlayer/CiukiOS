@@ -62,10 +62,20 @@ struct np_router {
     struct np_handle *handles[NP_HANDLES];
     uint32_t serial;
     uint32_t epoch;
+    uint32_t installed,bindings,configuration_generation,wins_mode,wins[2];
+    char scope[64];
+    int (*password_callbacks[NP_PROVIDERS])(void *,const char *,const char *,const char *,const char *);
+
 };
 void np_init(struct np_router *,struct np_host);
 void np_destroy(struct np_router *);
 int np_register(struct np_router *,const struct np_ops *,void *);
+int np_password_register(struct np_router *,const char *,int (*)(void *,const char *,const char *,const char *,const char *));
+int np_password_change(struct np_router *,struct np_identity,const char *,const char *,const char *,const char *);
+/* Serialized native callback; save is durable and runs before publication.
+ * Refuse a binding/component change while any connection owns resources. */
+int np_configure(struct np_router *,uint32_t,uint32_t,uint32_t,int (*)(void *,uint32_t,uint32_t,uint32_t),void *);
+void np_configuration(struct np_router *,uint32_t *,uint32_t *,uint32_t *);
 int np_map(struct np_router *,struct np_identity,const struct np_mapping *,const char *password);
 int np_disconnect(struct np_router *,struct np_identity,unsigned letter,unsigned flags);
 int np_cancel_name(struct np_router *,struct np_identity,const char *unc,unsigned flags);

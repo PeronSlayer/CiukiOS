@@ -18,6 +18,7 @@ detection throughout.
 # SPDX-License-Identifier: MIT
 import importlib.util
 import os
+import runpy
 from pathlib import Path
 import subprocess
 import unittest
@@ -34,6 +35,7 @@ USER = ('sdk/private/accounts_link.c', 'tests/host/security/fake.c', 'apps/deskt
         'apps/logon/logon_proto.c', 'apps/logon/links.c', 'apps/logon/coordinator.c', 'apps/control/accounts_client.c')
 # The Control Panel process, as tests/host/desktop/test_control_jobs.py builds it.
 PANEL = ['tests/host/security/control_panel_test.c', 'apps/control/app.c', 'apps/desktop/power_policy.c',
+         'apps/control/printing.c', 'apps/control/provider.c','apps/control/dialup.c', 'apps/libprint/print.c', 'apps/libprint/render.c', 'apps/libprint/dialog.c',
          'apps/systools/devctl.c', 'apps/systools/profiles.c', 'apps/control/driver_pack_ui.c', 'apps/control/display.c',
          'apps/control/fonts.c', 'apps/libdeskui/client.c', 'apps/libdeskui/clipboard.c', 'apps/libdeskui/clipstore.c',
          'apps/desktop/client.c', 'apps/desktop/shell.c', 'apps/desktop/input.c', 'apps/desktop/keymap.c',
@@ -45,11 +47,14 @@ PANEL = ['tests/host/security/control_panel_test.c', 'apps/control/app.c', 'apps
 PANEL += ['apps/control/fonts_service.c', 'apps/desktop/win32_launch.c',
           'tests/host/security/control_desktop_test.c', 'apps/control/decoder.c', 'apps/control/programs.c', 'apps/control/components.c', 'apps/control/driver_pack.c',
           'apps/control/driver_pack_io.c', 'src/kernel/ndis/package.c', 'apps/desktop/users_io.c',
-          'apps/desktop/sound_storage.c', 'apps/desktop/autoplay_registry.c', 'apps/desktop/win32_native.c',
+          'apps/desktop/sound_storage.c', 'apps/desktop/autoplay_registry.c', 'apps/desktop/win32_native.c','apps/desktop/win32_registry.c',
           'apps/files/model.c', 'apps/files/vfs.c', 'apps/files/smb_client.c', 'apps/files/clipboard.c', 'apps/files/registry_transport.c',
           'apps/desktop/win32_restart.c',
           'apps/desktop/win32_service.c', 'apps/desktop/win32_syscall.c', 'sdk/libreg/hardware.c',
           'sdk/libreg/registry.c', 'sdk/libreg/storage.c', 'sdk/libreg/transport.c']
+
+PANEL += ['apps/control/certificates.c', *runpy.run_path(str(ROOT/'apps/control/certificate_sources.py'))['CRYPTO']]
+INCLUDE += ["-I"+str(ROOT/"third_party/bearssl/inc"),"-I"+str(ROOT/"third_party/bearssl/src")]
 
 
 def _module(name, path):
@@ -95,6 +100,7 @@ class ControlPanelAccountsTests(unittest.TestCase):
                             f'-DDOSBOX_SETTINGS_DIR="{OUT / "settings"}"', *icons.defines(),
                             '-I', str(include), '-I', str(ROOT / 'src/kernel/include'), '-I', str(ROOT / 'sdk/win32/include'),
                             '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include'), *ft.includes(),
+                            '-I'+str(ROOT/'third_party/bearssl/inc'),'-I'+str(ROOT/'third_party/bearssl/src'),
                             '-c', str(ROOT / source), '-o', str(obj)], check=True, env=cls.env)
             objects.append(str(obj))
         cls.program = OUT / 'control_panel_accounts'

@@ -225,6 +225,7 @@ static void reentrant_opens(uintptr_t id,unsigned video) {
   else {assert(!acmDriverClose(outer,0));assert(!acmDriverClose(nested_handle,0));}
 }
 int main(void) {
+  setvbuf(stdout,NULL,_IONBF,0);
   uintptr_t id=0,h=0,s=0;uint32_t size;
   fail_load=true;assert(acmDriverAddA(&id,0,(uintptr_t)peer,0,3)==3 && !id);
   fail_load=false;assert(!acmDriverAddA(&id,0,(uintptr_t)peer,0,3) && id);

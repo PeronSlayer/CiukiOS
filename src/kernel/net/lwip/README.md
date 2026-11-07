@@ -15,7 +15,7 @@ also under `docs/licenses/`; the image recipe installs them under
 `/system/licenses`. CiukiOS port code is GPL-2.0-only; SDK headers/wrappers and
 the shared native ABI remain MIT as required by F2.
 
-The seven upstream patches have narrow purposes:
+The ten upstream patches have narrow purposes:
 
 1. Return allocation failure when the TCP PCB pool is exhausted, preserving
    live/TIME_WAIT PCBs instead of using upstream's eviction fallback.
@@ -38,6 +38,26 @@ The seven upstream patches have narrow purposes:
 7. Enabled zero linger always aborts non-listening TCP PCBs, including idle
    and fully acknowledged established connections, so their peers receive
    reset instead of EOF. Keep patch 6's listener allocation guard.
+
+8. Make the MS-CHAP helper signatures and hex formatting compile under the
+   existing freestanding warnings, without adding printf or disabling checks,
+   and replace `strlcpy`'s `strcpy`/`strncpy` pair with one bounded copy.
+9. Request DHCP NetBIOS name servers/scope and commit them only on a valid ACK.
+   Broadcast replies use the receiving interface rather than the destination
+   interface, which can be loopback for a global broadcast.
+10. Seed upstream PPP's challenge pool with 32 bytes of kernel entropy for
+    every dial. Entropy failure fails before acquiring a COM lease. Network
+    sequence-number pseudo-randomness is not the authentication seed.
+
+`dialup.c` owns one session's exclusive COM lease, a copied transmit ring and
+an event-driven serial worker. Upstream PPP supplies HDLC, LCP, PAP, CHAP,
+MS-CHAP and MPPE/IPCP. PPPAPI calls synchronize with tcpip_thread; that thread
+never blocks on a UART. DNS/default route publication and restoration run on
+it. Closing during negotiation retains the PCB through the upstream two
+6-second termination timers before releasing the lease. Session revocation
+cancels and wipes credentials; another session cannot read the retained last
+connection details. The phonebook never saves passwords. See
+`docs/validation/fx-bc-cp.md` for the ABI and protocol fixtures.
 
 F2-100 adds privileged syscall 90 and the settings/apply boundary described in
 `docs/design/network-settings.md`. Core-thread callbacks own lwIP changes;

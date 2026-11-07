@@ -40,7 +40,7 @@ static void codec_work(void *ctx){
         int status;pthread_mutex_lock(&m->completion_lock);
         int ended=waitpid(pid,&status,WNOHANG);
         if(ended==pid || (ended<0 && errno!=EINTR)){m->codec_pid=0;pthread_mutex_unlock(&m->completion_lock);break;}
-        if(elapsed==500){kill(pid,SIGTERM);if(!e)e=EPIPE;}
+        if(elapsed==500){kill(pid,SIGKILL);if(!e)e=EPIPE;}
         pthread_mutex_unlock(&m->completion_lock);poll(NULL,0,10);
     }
     if(e){out->error=(unsigned)e;out->count=0;}

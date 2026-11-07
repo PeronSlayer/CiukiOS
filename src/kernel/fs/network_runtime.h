@@ -12,4 +12,9 @@ void network_session_end(uint32_t);
 int network_mapping_control(struct vfs *,const struct security_subject *,struct ciuki_network_mapping *);
 int network_mapping_user(struct process *,struct vfs *,uint32_t,uint32_t);
 int network_identity(const struct security_subject *,struct np_identity *);
+struct ciuki_network_admin;
+int network_admin_user(struct process *,struct vfs *,uint32_t,uint32_t);
+int network_admin_control(struct vfs *,const struct security_subject *,struct ciuki_network_admin *);
+uint32_t network_binding_mask(void);
+unsigned network_name_policy(uint32_t [12],char [64]);
 #endif

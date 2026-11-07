@@ -14,6 +14,7 @@
 #include "decoder.h"
 #include "job.h"
 #include "fonts_service.h"
+#include "printing.h"
 #include <ciuki/runtime.h>
 #include "../desktop/users_worker.h"
 #include "../desktop/profile.h"
@@ -44,11 +45,31 @@
 #include <time.h>
 #include <unistd.h>
 
+#ifndef __i386__
+#pragma weak ciuki_dialup_control
+#pragma weak ciuki_win32_shell_launch_wait
+#pragma weak cp_mm_catalog
+#endif
 #include "network_io.inc"
 #include "../dosbox/port_settings.h"
 
 enum { CP_SETTINGS_NONE, CP_SETTINGS_APPLET, CP_SETTINGS_REMOVAL };
 struct cp_main { unsigned icon_generation; /* fx-exeicons: du_file_icons_generation() shown */ struct users_worker users_worker; char settings_temp[160]; struct cp_network_worker network_worker; struct cp_app app; struct du_ui ui; struct du_window window; struct cfg_writer writer;
+    struct cp_job mm_job;
+    char mm_path[260];
+    struct cp_mm_view mm_result;
+    struct cp_job np_job;
+    struct ciuki_network_admin np_request;
+    struct cp_np_result np_result;
+    struct cp_job dun_job;
+    struct cp_dun_request dun_request;
+    struct cp_dun_view dun_result;
+    struct cp_job provider_job;
+    struct cp_provider_request provider_request;
+    struct cp_provider_view provider_result;
+    struct cp_job cert_job;
+    struct cp_cert_request cert_request;
+    struct cp_cert_view cert_result;
     int writer_started, reload_pending, hwid_loaded, usb_hwid_loaded; char *hwid_pci, *hwid_usb; uint32_t portrait[256 * 256]; uint32_t install_serial, serial, display_serial, audio_serial, engine_serial;
     unsigned settings_owner;
     char *settings_next; size_t settings_next_length;
@@ -59,6 +80,8 @@ struct cp_main { unsigned icon_generation; /* fx-exeicons: du_file_icons_generat
     int touchpad_supported; uint64_t touchpad_next;
     struct cp_job codec_job;struct cpc_request codec_request;struct cpc_result codec_result;
     int codec_pid,codec_closing;
+    struct cp_panel_print *printing;
+    void (*panel_event)(struct du_ui *, const struct du_event *, void *);
     struct cp_job menu_job;
     struct cp_menu_result menu_result;
     struct sh_edit_request menu_edit;
@@ -424,9 +447,19 @@ static int perf_save(void *ctx, const struct system_perf *p)
 {
     (void)ctx;
     if (!system_perf_valid(p)) return -EINVAL;
+    if (p->vm==1) {
+        int fd=open("/dev/media",O_RDONLY|O_CLOEXEC);if(fd<0)return -errno;
+        struct ciuki_media_state state={.version=CIUKI_MEDIA_VERSION,.size=sizeof(state)};
+        int error=ciuki_devctl(fd,MEDIA_GET_STATE,&state,sizeof(state)) ? -errno : 0;
+        if(!error && (state.type[p->swap_drive]!=CIUKI_MEDIA_NONE || (state.removable_mask&(1u<<p->swap_drive))))error=-EINVAL;
+        struct ciuki_media_space space={.version=CIUKI_MEDIA_VERSION,.size=sizeof(space),.drive=p->swap_drive};
+        if(!error && ciuki_devctl(fd,MEDIA_GET_SPACE,&space,sizeof(space)))error=-errno;
+        close(fd);if(error)return error;
+        if((uint64_t)space.total_clusters*space.cluster_bytes<((uint64_t)p->min_kib<<10))return -ENOSPC;
+    }
     char text[256];
     int n = snprintf(text, sizeof(text), "version=1\nrole=%u\nread_ahead=%u\ngraphics=%u\nvm=%u\nmin_kib=%u\nmax_kib=%u\nswap_drive=%u\n",
-        p->role, p->read_ahead, p->graphics, p->vm, p->min_kib, p->max_kib,p->swap_drive);
+        p->role, p->read_ahead, p->graphics, p->vm, p->min_kib, p->max_kib, p->swap_drive);
     int e;
     if (!setting_service(CIUKI_SYSTEM_SETTING_PERFORMANCE, text, (size_t)n, &e)) return e; /* sec-sysvc2 */
     e = cfg_write_at(SYSTEM_PERF_PATH, CFG_DIR "/performance.tmp", text, (size_t)n);
@@ -759,6 +792,119 @@ static int network_begin(void *ctx,unsigned op,const struct ciuki_net_control *r
 { return network_worker_begin(&((struct cp_main *)ctx)->network_worker,op,record,name); }
 static int network_poll(void *ctx,struct cp_network_result *result)
 { return network_worker_poll(&((struct cp_main *)ctx)->network_worker,result); }
+static void multimedia_work(void *ctx)
+{
+    struct cp_main *m=ctx;int e=0;
+    if(m->mm_path[0]) {
+        struct desk_launch_record *r=calloc(1,sizeof(*r));if(!r)e=-ENOMEM;
+        else {
+            char path[260];e=desk_w32_windows_path(m->mm_path,path,sizeof(path));
+            if(!e) {strcpy(r->label,"Multimedia Properties");strcpy(r->target,"C:\\System\\Win32\\cpcodec.exe");snprintf(r->arguments,sizeof(r->arguments),"\"%s\"",path);r->show=1;e=ciuki_win32_shell_launch_wait(r);}
+            free(r);
+        }
+    }
+    int read=cp_mm_catalog("",&m->mm_result);m->mm_result.error=e ? e : read;
+}
+static int multimedia_start(void *ctx,const char *path)
+{
+    struct cp_main *m=ctx;if(m->mm_job.started)return -EBUSY;
+    if(path) {
+        int found=0;for(unsigned i=0;i<m->app.mm.count;i++)if(!strcmp(m->app.mm.codecs[i].path,path))found=1;
+        if(!found || strlen(path)>=sizeof(m->mm_path) || strchr(path,'\"'))return -EINVAL;
+    }
+    snprintf(m->mm_path,sizeof(m->mm_path),"%s",path ? path : "");
+    return cp_job_start(&m->mm_job,multimedia_work,m,notify_completion,m);
+}
+static int multimedia_result(void *ctx,struct cp_mm_view *v)
+{
+    struct cp_main *m=ctx;if(!cp_job_ready(&m->mm_job))return 0;cp_job_finish(&m->mm_job);*v=m->mm_result;return 1;
+}
+static void network_admin_work(void *ctx)
+{
+    struct cp_main *m=ctx;m->np_result.record=m->np_request;
+    int fd=open("/dev/net",O_RDONLY|O_CLOEXEC);
+    int e=fd<0 ? -errno : ciuki_devctl(fd,NET_PROVIDER_ADMIN,&m->np_result.record,sizeof(m->np_result.record)) ? -errno : 0;
+    if(fd>=0)close(fd);m->np_result.error=e;
+    cp_provider_wipe(m->np_request.old_password,sizeof(m->np_request.old_password));
+    cp_provider_wipe(m->np_request.password,sizeof(m->np_request.password));
+    cp_provider_wipe(m->np_result.record.old_password,sizeof(m->np_result.record.old_password));
+    cp_provider_wipe(m->np_result.record.password,sizeof(m->np_result.record.password));
+}
+static int network_admin_start(void *ctx,const struct ciuki_network_admin *q)
+{
+    struct cp_main *m=ctx;if(m->np_job.started)return -EBUSY;m->np_request=*q;
+    int e=cp_job_start(&m->np_job,network_admin_work,m,notify_completion,m);
+    if(e)cp_provider_wipe(&m->np_request,sizeof(m->np_request));return e;
+}
+static int network_admin_result(void *ctx,struct cp_np_result *v)
+{
+    struct cp_main *m=ctx;if(!cp_job_ready(&m->np_job))return 0;
+    cp_job_finish(&m->np_job);*v=m->np_result;return 1;
+}
+static int dialup_call(unsigned op,struct ciuki_dialup *r)
+{
+    extern int ciuki_dialup_control(unsigned,struct ciuki_dialup *);
+    return ciuki_dialup_control(op,r) ? -errno : 0;
+}
+static void dialup_work(void *ctx)
+{
+    struct cp_main *m=ctx;char path[200];const char *profile=profile_data(path,sizeof(path),"DialUp",1);
+    cp_dun_run(profile,&m->dun_request,&m->dun_result,dialup_call);
+}
+static int dialup_start(void *ctx,const struct cp_dun_request *q)
+{
+    struct cp_main *m=ctx;if(m->dun_job.started)return -EBUSY;m->dun_request=*q;
+    int e=cp_job_start(&m->dun_job,dialup_work,m,notify_completion,m);
+    if(e)cp_provider_wipe(&m->dun_request,sizeof(m->dun_request));return e;
+}
+static int dialup_result(void *ctx,struct cp_dun_view *v)
+{
+    struct cp_main *m=ctx;if(!cp_job_ready(&m->dun_job))return 0;
+    cp_job_finish(&m->dun_job);*v=m->dun_result;return 1;
+}
+static void provider_work(void *ctx)
+{
+    struct cp_main *m=ctx;
+    cp_provider_run("/system/settings/sharing.cfg",&m->provider_request,&m->provider_result);
+}
+static int provider_start(void *ctx,const struct cp_provider_request *q)
+{
+    struct cp_main *m=ctx;if(m->provider_job.started)return -EBUSY;
+    m->provider_request=*q;
+    int e=cp_job_start(&m->provider_job,provider_work,m,notify_completion,m);
+    if(e)cp_provider_wipe(&m->provider_request,sizeof(m->provider_request));return e;
+}
+static int provider_result(void *ctx,struct cp_provider_view *out)
+{
+    struct cp_main *m=ctx;if(!cp_job_ready(&m->provider_job))return 0;
+    cp_job_finish(&m->provider_job);*out=m->provider_result;
+    cp_provider_wipe(&m->provider_request,sizeof(m->provider_request));return 1;
+}
+static void certificate_work(void *ctx)
+{
+    struct cp_main *m=ctx;char root[256];
+    int e=cp_cert_root(root,m->cert_request.operation==CP_CERT_IMPORT);
+    if(!e && (m->cert_request.operation==CP_CERT_PREVIEW || m->cert_request.operation==CP_CERT_IMPORT || m->cert_request.operation==CP_CERT_EXPORT)) {
+        char native[260];e=desk_w32_native_path(m->cert_request.path,native,sizeof(native));
+        if(!e)snprintf(m->cert_request.path,sizeof(m->cert_request.path),"%s",native);
+    }
+    if(e) { memset(&m->cert_result,0,sizeof(m->cert_result));m->cert_result.error=e; }
+    else cp_cert_run(root,&m->cert_request,&m->cert_result);
+    volatile unsigned char *secret=(void *)m->cert_request.password;
+    for(size_t i=0;i<sizeof(m->cert_request.password);i++)secret[i]=0;
+}
+static int certificate_start(void *ctx,const struct cp_cert_request *q)
+{
+    struct cp_main *m=ctx;if(m->cert_job.started)return -EBUSY;m->cert_request=*q;
+    int error=cp_job_start(&m->cert_job,certificate_work,m,notify_completion,m);
+    if(error) { volatile char *secret=m->cert_request.password;for(size_t i=0;i<sizeof(m->cert_request.password);i++)secret[i]=0; }
+    return error;
+}
+static int certificate_result(void *ctx,struct cp_cert_view *out)
+{
+    struct cp_main *m=ctx;if(!cp_job_ready(&m->cert_job))return 0;
+    cp_job_finish(&m->cert_job);*out=m->cert_result;return 1;
+}
 static int log_read(void *ctx,uint32_t offset,char *text,size_t cap,size_t *length,uint32_t *total)
 {
     /* sec-sysvc: the boot log is a system log; administrators read it
@@ -984,6 +1130,7 @@ static void display_log(struct cp_main *m, const char *wait)
 static void idle(void *arg)
 {
     struct cp_main *m=arg;
+    cp_panel_print_poll(m->printing, &m->ui);
     settings_poll(m);
     if (m->app.page==CP_DISPLAY || m->app.page==CP_SYSTEM || m->app.page==CP_DEVICES || m->app.page==CP_DRIVERS) m->assets_requested=1;
     if (m->window.configured && m->ui.frame_count) { registration_poll(m); removal_poll(m); programs_poll(m); }
@@ -1457,7 +1604,14 @@ static int internet_clear(void *ctx)
 static int internet_read(void *ctx,struct cp_internet_options *o)
 { (void)ctx;return internet_load(INTERNET_OPTIONS_PATH,o); }
 static int internet_write(void *ctx,const struct cp_internet_options *o)
-{ (void)ctx;return internet_save(INTERNET_OPTIONS_PATH,o); }
+{
+    struct cp_internet_options *previous=malloc(sizeof(*previous));if(!previous) { errno=ENOMEM;return -1; }
+    if(internet_load(INTERNET_OPTIONS_PATH,previous)) { free(previous);return -1; }
+    int denied=!self_admin(ctx) && (previous->advisor!=o->advisor || previous->unrated!=o->unrated ||
+       memcmp(previous->ratings,o->ratings,sizeof(o->ratings)) || strcmp(previous->approved,o->approved));
+    free(previous);if(denied) { errno=EPERM;return -1; }
+    return internet_save(INTERNET_OPTIONS_PATH,o);
+}
 static int internet_default(void *ctx)
 { (void)ctx;fm_registry_exchange=desk_w32_exchange;return fm_browser_default(); }
 static int internet_programs(void *ctx)
@@ -1471,6 +1625,24 @@ static int internet_programs(void *ctx)
     return du_window_queue(&m->window,&request);
 }
 /* Shared production lifecycle: the host integration test uses these same paths. */
+static int panel_print_text(void *ctx, const char *title, const char *text, size_t bytes)
+{
+    struct cp_main *m = ctx;
+    return cp_panel_print_text(&m->printing, &m->ui, title, text, bytes);
+}
+static void panel_print_event(struct du_ui *u, const struct du_event *e, void *ctx)
+{
+    struct cp_app *a = ctx;
+    struct cp_main *m = a->host.ctx;
+    if (!cp_panel_print_event(m->printing, u, e)) m->panel_event(u, e, ctx);
+}
+static void panel_toolkit_attach(struct cp_main *m)
+{
+    m->panel_event = m->ui.event; m->ui.event = panel_print_event;
+    /* control_run waits on this applet's completion channel. Toolkit jobs
+     * (Print and icon workers) must ring the same channel. */
+    m->ui.wake = notify_completion; m->ui.wake_ctx = m;
+}
 static int control_init(struct cp_main *m,int channel,int page,unsigned game,const char *set_wallpaper)
 {
     if (completion_start(m)) { return 1; }
@@ -1479,6 +1651,7 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
     m->writer.notify=notify_completion; m->writer.notify_ctx=m;
     m->writer_started=!cfg_writer_start(&m->writer,profile_settings(),m->settings_temp);
     struct cp_host *h = &m->app.host;
+    h->print_text = panel_print_text;
     h->font_catalog=font_catalog;h->font_install=font_install;h->font_remove=font_remove;
     h->user_begin=user_begin; h->user_poll=user_poll;
     if (profile_root_path() && accounts_sys) accounts_attach(h); /* sec-user-04 */
@@ -1500,6 +1673,11 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
     h->internet_default=internet_default;h->internet_programs=internet_programs;
     h->display = display_query; h->monitor=monitor_query; h->refresh_rates=refresh_query;h->refresh_request=refresh_request_query;
     h->network_begin=network_begin; h->network_poll=network_poll;
+    if(cp_provider_available()) { h->provider_begin=provider_start;h->provider_poll=provider_result; }
+    h->mm_begin=multimedia_start;h->mm_poll=multimedia_result;
+    h->np_begin=network_admin_start;h->np_poll=network_admin_result;
+    h->dun_begin=dialup_start;h->dun_poll=dialup_result;
+    h->cert_begin=certificate_start;h->cert_poll=certificate_result;
     h->engine=engine_query; h->engine_info=generic_engine_query; h->accel_retry=accel_retry;
     h->network=network_query; h->power=open_power; h->power_status=read_power_status; h->power_events=read_power_events; h->power_capabilities=power_capabilities; h->log_read=log_read;
     h->open_applet=open_applet; h->disk_management=disk_management; h->network=network_query; h->power=open_power; h->power_status=read_power_status; h->log_read=log_read;
@@ -1536,6 +1714,7 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
     if (cp_attach(&m->app, &m->ui, game ? CP_HOME : page)) {
         du_window_destroy(&m->window); if (m->writer_started) cfg_writer_stop(&m->writer); completion_stop(m); free(m->hwid_pci); free(m->hwid_usb); return 1;
     }
+    panel_toolkit_attach(m);
     if (game) cp_game_open(&m->app,game);
     if (set_wallpaper) {
         int error=cp_wallpaper_set(&m->app,set_wallpaper);
@@ -1555,6 +1734,12 @@ static void control_destroy(struct cp_main *m)
     cp_job_finish(&m->menu_job);
     cp_job_finish(&m->game_job);
     cp_job_finish(&m->setup_job);
+    codec_stop(m);
+    cp_job_finish(&m->mm_job);
+    cp_job_finish(&m->np_job);cp_provider_wipe(&m->np_request,sizeof(m->np_request));
+    cp_job_finish(&m->dun_job);cp_provider_wipe(&m->dun_request,sizeof(m->dun_request));
+    cp_job_finish(&m->provider_job);cp_provider_wipe(&m->provider_request,sizeof(m->provider_request));
+    cp_job_finish(&m->cert_job);
     free(m->setup_cfg);
     cp_job_finish(&m->registration_job);cp_job_finish(&m->remove_job);free(m->remove_cleanup);m->remove_cleanup=NULL;
     cp_job_finish(&m->program_scan); free(m->program_next);

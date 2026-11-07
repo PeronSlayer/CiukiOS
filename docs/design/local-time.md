@@ -82,8 +82,21 @@ POSIX footer line of the IANA tz database, release 2026e
 * A DOS VM that is running across a daylight-saving change keeps its old
   wall time until it is restarted (its tick count is virtual); the Windows 98
   VM model is the same for DOS sessions that do not reread the RTC.
-* No map on the Time Zone tab and no network time synchronisation (TM-3).
+* No network time synchronisation (TM-3).
 * Running native programs keep the `TZ` they were started with; programs
   that leave `TZ` unset follow the system zone at once.
 * The bundled list is the IANA rule in force today: historical rule changes
   (before 1996 in the EU) are not represented.
+
+## fx-bc Control Panel geographic selector
+
+The Time Zone tab now has a 240 by 120 equirectangular map generated from
+Natural Earth 5.1.2 land data and IANA tzdb 2026e representative coordinates
+(sources, notices and deterministic generator in `assets/maps/`). Selecting a
+location chooses the nearest representative point, with longitude wrapping
+at the date line. The exact zone remains selectable from the keyboard-driven
+list; its marker and selection stay synchronized. Fixed-offset zones use
+their standard meridians. This is a geographic selector rather than a map
+of legal zone boundaries. Selection remains a pending edit until Apply;
+the existing authority, UTC/local conversion and DST rules are preserved.
+Host regression and frame evidence: `docs/validation/fx-bc-cp.md`.

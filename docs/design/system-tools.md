@@ -216,6 +216,27 @@ stored; `hp_store.active` is whatever the file says (first profile by default) a
 not read the stored disable/remove/driver state yet; the General tab of System Properties still reports memory read at
 start-up; the pager has no user-mode query.
 
+## fx-bc Device Manager reports
+
+Device Manager's Print action implements the three report choices described
+in the Windows 98 Resource Kit, `wrkc24_3.htm`: System summary, Selected class
+or device, and All devices and system summary. The selected report is disabled
+at the Computer root. A report includes the retained inventory generation,
+an explicit truncation marker when needed, device status/driver/profile
+policy and assigned resources. Unknown resource extents remain bases;
+known half-open kernel ranges are printed with their inclusive last address.
+No report causes hardware discovery or raw device access.
+
+After report selection the standard native Print dialog supplies printer,
+copies, page range and Print to File. Its worker owns an immutable text copy
+and publishes through the existing spooler. The applet routes toolkit worker
+notifications to the completion channel its custom event loop actually waits
+on; Close joins the producer before releasing UI/notification resources.
+Keyboard's Hardware button opens this same Device Manager at the first
+retained keyboard record without changing the language layout.
+Host integration tests cover report scopes, cancellation, queue production,
+printer-output readback and failures (`docs/validation/fx-bc-cp.md`).
+
 ## G30B runtime settings (2026-10-24)
 
 Research before implementation: the owner's Windows 98 Resource Kit, `wrkc24_3.htm`
@@ -268,8 +289,11 @@ Implementation decisions:
   settings migrate; manual limits stay inside the existing 1 GiB metadata limit and keep the disk
   free-space reserve. File-system read-ahead can be disabled; Mobile uses a shorter
   dirty-age interval; Server a longer one (500/1000/2000 ms are CiukiOS
-  scheduling choices, not Windows registry constants). Name/path cache sizing
-  remains a gap: this filesystem has no corresponding VFAT name-cache model. No unmeasured physical-memory/cache ceiling is increased.
+  scheduling choices, not Windows registry constants). Since fx-bc-cp,
+  Desktop/Mobile/Server select the Resource Kit's 677/337/2729 name and
+  32/16/64 path lookup-cache capacities, allocated lazily and invalidated by
+  FAT publication/media generations and raw-rewrite epochs (see
+  `docs/validation/fx-bc-cp.md`). No unmeasured physical-memory/cache ceiling is increased.
 
 G30B host evidence and limits: assembled loader replay covers default/timeout,
 manual choice and exact retained configuration; production runtime models cover

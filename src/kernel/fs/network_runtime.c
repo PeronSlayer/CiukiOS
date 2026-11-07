@@ -9,6 +9,7 @@ extern struct np_smb_transport network_tcp_transport;
 /* WNetAddConnection2(RESOURCETYPE_PRINT): a device-less printer connection. */
 _Static_assert(NP_PRINT==CIUKI_NETWORK_PRINT,"printer connection flag");
 static struct vfs *system_vfs;
+static int policy_load(struct vfs *);
 static fs_lock sessions_lock;
 struct restored_session { struct np_identity id; char profile[64]; };
 static struct restored_session restored[CIUKI_SECURITY_SESSION_MAX];
@@ -84,7 +85,8 @@ int network_runtime_init(struct vfs *v)
     if(system_vfs) return system_vfs==v ? 0 : -EBUSY;
     fs_lock_init(&sessions_lock);
     int e=vfs_network_smb_register(v,&network_tcp_transport,(struct np_host){v,occupied,save});
-    if(!e) system_vfs=v;
+    if(!e) {system_vfs=v;e=policy_load(v);if(e) {v->network->installed=0;v->network->bindings=0;}}
+    else fs_lock_destroy(&sessions_lock);
     return e;
 }
 void network_runtime_detach(struct vfs *v)
@@ -211,4 +213,102 @@ int network_mapping_user(struct process *p,struct vfs *v,uint32_t address,uint32
     if(!e) e=network_mapping_control(v,p->subject,q);
     if(!e) e=copy_to_user(address,q,sizeof(*q));
     erase(q,sizeof(*q)); kfree(q); return e;
+}
+
+/* Machine provider policy shares the native local FAT transaction, while
+ * remote password operations use the verified caller's router identity. */
+static bool scope_valid(const char scope[64])
+{
+    if(!terminated(scope,64))return false;unsigned label=0;
+    for(unsigned i=0;scope[i];i++) {
+        unsigned c=(uint8_t)scope[i];if(c=='.') {if(!label || !scope[i+1])return false;label=0;}
+        else if(!((c>='a' && c<='z') || (c>='A' && c<='Z') || (c>='0' && c<='9') || c=='-') || ++label>63)return false;
+    }
+    return true;
+}
+struct network_policy_file {uint32_t magic,installed,bindings,generation,wins_mode,wins[2];char scope[64];};
+struct policy_context {struct vfs *v;const struct ciuki_network_admin *q;const struct security_subject *subject;};
+static int policy_store(void *ctx,uint32_t installed,uint32_t bindings,uint32_t generation)
+{
+    struct policy_context *c=ctx;struct vfs *v=c->v;struct vfs_table *t=fs_contig_alloc(sizeof(*t));if(!t)return -ENOMEM;
+    int e=security_subject_live(c->subject) ? px_error(vfs_table_init(v,t,2)) : -EACCES;bool initialized=!e;
+    struct network_policy_file f={.magic=0x4e504331,.installed=installed,.bindings=bindings,.generation=generation,.wins_mode=c->q->wins_mode};
+    memcpy(f.wins,c->q->wins,sizeof(f.wins));memcpy(f.scope,c->q->scope,sizeof(f.scope));
+    int h=e ? -1 : vfs_open(t,"C:/system/settings/NETWORK.NEW",VFS_WRITE|VFS_CREATE|VFS_TRUNCATE,VFS_DENY_ALL,0);
+    if(!e && h<0)e=px_error(h);
+    if(h>=0) {size_t n=0;e=px_error(vfs_write(t,h,&f,sizeof(f),&n));if(!e && n!=sizeof(f))e=-EIO;
+        if(!e)e=px_error(vfs_commit(t,h));int close=px_error(vfs_close(t,h));if(!e)e=close;}
+    if(!e && !security_subject_live(c->subject))e=-EACCES;
+    if(!e) {struct px_namespace *space=0;e=files_attach(v,&space);
+        if(!e) {vfs_lock(v,0);e=security_subject_live(c->subject) ? px_rename_locked(space,space->root,"C:/system/settings/NETWORK.NEW","C:/system/settings/NETWORK.CFG") : -EACCES;vfs_unlock(v);}}
+    if(initialized) {if(e)(void)vfs_delete(t,"C:/system/settings/NETWORK.NEW");vfs_table_destroy(t);}
+    if(!e) {v->network->wins_mode=f.wins_mode;memcpy(v->network->wins,f.wins,sizeof(f.wins));memcpy(v->network->scope,f.scope,sizeof(f.scope));}
+    fs_contig_free(t,sizeof(*t));return e;
+}
+static int policy_load(struct vfs *v)
+{
+    struct vfs_table *t=fs_contig_alloc(sizeof(*t));if(!t)return -ENOMEM;
+    int e=px_error(vfs_table_init(v,t,2));bool initialized=!e;
+    int h=e ? -1 : vfs_open(t,"C:/system/settings/NETWORK.CFG",VFS_READ,VFS_DENY_NONE,0);
+    if(!e && h<0) {e=px_error(h);if(e==-ENOENT)e=0;}
+    if(h>=0) {
+        struct network_policy_file f;size_t n=0;e=px_error(vfs_read(t,h,&f,sizeof(f),&n));
+        if(!e && (n!=sizeof(f) || f.magic!=0x4e504331 || f.installed&~3u || f.bindings&~3u || !f.generation || f.wins_mode>2 || !scope_valid(f.scope)))e=-EINVAL;
+        if(!e) {v->network->installed=f.installed;v->network->bindings=f.bindings;v->network->configuration_generation=f.generation;v->network->wins_mode=f.wins_mode;memcpy(v->network->wins,f.wins,sizeof(f.wins));memcpy(v->network->scope,f.scope,sizeof(f.scope));}
+        vfs_close(t,h);
+    }
+    if(initialized)vfs_table_destroy(t);fs_contig_free(t,sizeof(*t));return e;
+}
+int network_admin_control(struct vfs *v,const struct security_subject *s,struct ciuki_network_admin *q)
+{
+    struct np_identity id={0};const struct ciuki_credential *credential=s ? security_subject_credential(s) : NULL;
+    int e=!s || !credential || !security_subject_live(s) ? -EACCES : 0;
+    if(!e && q->operation==CIUKI_NETWORK_ADMIN_PASSWORD)e=network_identity(s,&id);
+    if(!e && (!v || !v->network))e=-ENODEV;
+    if(!e && (q->version!=1 || q->size!=sizeof(*q) || q->operation>CIUKI_NETWORK_ADMIN_PASSWORD))e=-EINVAL;
+    if(!e && q->operation==CIUKI_NETWORK_ADMIN_SET) {
+        const struct ciuki_credential *c=security_subject_credential(s);
+        bool admin=false;
+        if(c) {admin=c->uid==CIUKI_UID_SYSTEM;for(unsigned i=0;i<c->group_count && i<8;i++)if(c->groups[i]==CIUKI_GID_ADMINISTRATORS)admin=true;}
+        if(!admin)e=-EPERM;
+        else if(q->wins_mode>2 || !scope_valid(q->scope))e=-EINVAL;
+        else {
+            for(unsigned i=0;q->scope[i];i++)if(!((q->scope[i]>='A' && q->scope[i]<='Z') || (q->scope[i]>='a' && q->scope[i]<='z') || (q->scope[i]>='0' && q->scope[i]<='9') || q->scope[i]=='-' || q->scope[i]=='.'))e=-EINVAL;
+            if(!e) {struct policy_context context={v,q,s};e=np_configure(v->network,q->installed,q->bindings,q->generation,policy_store,&context);}
+        }
+    } else if(!e && q->operation==CIUKI_NETWORK_ADMIN_PASSWORD) {
+        if(!terminated(q->server,sizeof(q->server)) || !terminated(q->user,sizeof(q->user)) ||
+           !terminated(q->old_password,sizeof(q->old_password)) || !terminated(q->password,sizeof(q->password)))e=-EINVAL;
+        else e=np_password_change(v->network,id,q->server,q->user,q->old_password,q->password);
+    }
+    if(!e) {
+        fs_lock_take(&v->network->lock);q->installed=v->network->installed;q->bindings=v->network->bindings;q->generation=v->network->configuration_generation;
+        q->wins_mode=v->network->wins_mode;memcpy(q->wins,v->network->wins,sizeof(q->wins));memcpy(q->scope,v->network->scope,sizeof(q->scope));fs_lock_drop(&v->network->lock);
+    }
+    erase(q->old_password,sizeof(q->old_password));erase(q->password,sizeof(q->password));return e;
+}
+int network_admin_user(struct process *p,struct vfs *v,uint32_t address,uint32_t bytes)
+{
+    if(bytes!=sizeof(struct ciuki_network_admin))return -EINVAL;
+    struct ciuki_network_admin *q=kzalloc(sizeof(*q));if(!q)return -ENOMEM;
+    int e=copy_from_user(q,address,sizeof(*q));struct ua_pin pin;bool pinned=false;
+    if(!e) {e=ua_pin(p->memory,&pin,address,bytes,true);pinned=!e;}
+    if(!e && !security_process_live(p))e=-EACCES;
+    if(!e)e=network_admin_control(v,p->subject,q);
+    if(!e)e=copy_to_user(address,q,sizeof(*q));
+    if(pinned)ua_unpin(p->memory,&pin);erase(q,sizeof(*q));kfree(q);return e;
+}
+
+uint32_t network_binding_mask(void)
+{struct vfs *v=system_vfs;return v && v->network && v->network->installed==3 ? v->network->bindings : 0;}
+
+unsigned network_name_policy(uint32_t wins[12],char scope[64])
+{
+    struct vfs *v=system_vfs;if(!v || !v->network)return 0;
+    struct np_router *r=v->network;memcpy(scope,r->scope,64);
+    if(r->wins_mode==2)return 0;
+    if(r->wins_mode==1) {unsigned n=0;for(unsigned i=0;i<2;i++)if(r->wins[i])wins[n++]=r->wins[i];return n;}
+    extern unsigned net_stack_wins(uint32_t *,char *) __attribute__((weak));
+    char acquired[64]={0};unsigned count=net_stack_wins ? net_stack_wins(wins,acquired) : 0;
+    if(!scope[0])memcpy(scope,acquired,64);return count;
 }

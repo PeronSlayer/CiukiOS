@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "vfs.h"
+#include <ciuki/system_settings.h>
 #include "network_legacy.h"
 #pragma weak np_close
 #pragma weak np_handle_check
@@ -166,6 +167,57 @@ static void namespace_take(struct vfs *v,uint32_t mask) {
 /* dep_*: the entry naming `parent` (f1-89 walk dependency); dep_index
  * UINT32_MAX for the root, which nothing names. */
 struct resolved { unsigned drive; uint32_t parent, dep_parent, dep_index; char name[FS_NAME_BYTES]; };
+/* RK 26.4: role templates retain locations for 677/337/2729 names and
+ * 32/16/64 paths. Allocate each row only on use; allocation failure is a
+ * cache miss. Every volume publication and media replacement invalidates it.
+ * Permission checks still run in the caller before the legacy path lookup. */
+struct vfs_cached_path {
+    struct vfs_cached_path *next;
+    struct fat_volume *volume;
+    uint64_t sequence, epoch;
+    uint32_t generation, media;
+    char path[FS_PATH_BYTES];
+    struct resolved resolved;
+};
+struct vfs_cached_name {
+    struct vfs_cached_name *next;
+    struct fat_volume *volume;
+    uint64_t sequence, epoch;
+    uint32_t generation, media, parent;
+    char *name; /* exact query, including alias spelling; allocated to length */
+    struct fat_entry entry;
+};
+struct vfs_lookup_cache {
+    struct vfs_cached_name *names;
+    struct vfs_cached_path *paths;
+    unsigned names_used, paths_used;
+};
+static unsigned lookup_role(void)
+{
+    const struct system_perf *p=system_performance ? system_performance() : 0;
+    return p && p->role<=2 ? p->role : 0;
+}
+static struct vfs_lookup_cache *lookup_cache(struct vfs *v)
+{
+    if (!v->lookup_cache) {
+        v->lookup_cache=fs_alloc(sizeof(*v->lookup_cache));
+        if (v->lookup_cache) memset(v->lookup_cache,0,sizeof(*v->lookup_cache));
+    }
+    return v->lookup_cache;
+}
+static void lookup_cache_free(struct vfs *v)
+{
+    struct vfs_lookup_cache *c=v->lookup_cache;
+    if (!c) return;
+    while (c->names) { struct vfs_cached_name *p=c->names; c->names=p->next; fs_free(p->name); fs_free(p); }
+    while (c->paths) { struct vfs_cached_path *p=c->paths; c->paths=p->next; fs_free(p); }
+    fs_free(c); v->lookup_cache=0;
+}
+static bool cached_volume(struct vfs *v,unsigned drive,struct fat_volume *vol,uint64_t sequence,uint32_t generation,uint32_t media,uint64_t epoch)
+{
+    return epoch==v->lookup_epoch && vol && vol==v->volumes[drive] && vol->mutation_sequence==sequence &&
+        v->generation[drive]==generation && vol->dev->media_generation==media;
+}
 void vfs_init(struct vfs *v) {
     memset(v,0,sizeof(*v)); fs_lock_init(&v->lock); fs_lock_classify(&v->lock,1,'-');
     fs_lock_init(&v->identity_lock);
@@ -178,6 +230,7 @@ void vfs_destroy(struct vfs *v) {
     if (files_detach) files_detach(v);
     if (vfs_network_destroy) vfs_network_destroy(v);
     vfs_chain_forget(v,0);
+    lookup_cache_free(v);
     for (unsigned d=0;d<26;d++) fs_lock_destroy(&v->volume_lock[d]);
     fs_event_destroy(&v->startup_event);
     fs_event_destroy(&v->volume_changed); fs_lock_destroy(&v->identity_lock); fs_lock_destroy(&v->lock);
@@ -747,7 +800,16 @@ static void chain_free(struct vfs *v, unsigned i) {
     struct vfs_chain *c=v->chains[i];
     if (c) { fs_free(c->share.points); fs_free(c); v->chains[i]=0; }
 }
+void vfs_lookup_changed_locked(struct vfs *v) {
+    if (++v->lookup_epoch) return;
+    /* Wrap is not a new identity for a retained cache row. */
+    if (v->lookup_cache) {
+        for (struct vfs_cached_path *p=v->lookup_cache->paths;p;p=p->next) p->volume=0;
+        for (struct vfs_cached_name *p=v->lookup_cache->names;p;p=p->next) p->volume=0;
+    }
+}
 void vfs_chain_forget(struct vfs *v, struct fat_volume *vol) {
+    vfs_lookup_changed_locked(v);
     for (unsigned i=0;i<VFS_CHAINS;i++) if (v->chains[i] && (!vol || v->chains[i]->volume==vol)) chain_free(v,i);
 }
 bool vfs_chains_pinned_locked(struct vfs *v, struct fat_volume *vol) {
@@ -1913,7 +1975,7 @@ static uint32_t root(struct fat_volume *v) { return v->type==32 ? v->root : 0; }
 /* Guarded attempts restart after warming one missing sector each; a path
  * reaches only a few dozen sectors, so this bound is never the limit. */
 #define RESOLVE_GUARDED 64u
-static int resolve_once(struct vfs_table *t, const char *path, struct resolved *r, bool guarded) {
+static int resolve_uncached(struct vfs_table *t, const char *path, struct resolved *r, bool guarded) {
     char full[FS_PATH_BYTES]; int e=normalize(t,path,&r->drive,full); if (e) return e;
     struct fat_volume *v=t->vfs->volumes[r->drive]; r->parent=root(v); const char *s=full+1;
     r->dep_parent=0; r->dep_index=UINT32_MAX;
@@ -1928,12 +1990,84 @@ static int resolve_once(struct vfs_table *t, const char *path, struct resolved *
     }
     return -FS_EINVAL;
 }
+static int resolve_once(struct vfs_table *t, const char *path, struct resolved *r, bool guarded)
+{
+    char full[FS_PATH_BYTES]; unsigned drive;
+    int e=normalize(t,path,&drive,full); if (e) return e;
+    struct vfs_lookup_cache *c=lookup_cache(t->vfs);
+    if (c) {
+        struct vfs_cached_path **link=&c->paths;
+        while (*link) {
+            struct vfs_cached_path *p=*link;
+            if (p->resolved.drive==drive && cached_volume(t->vfs,drive,p->volume,p->sequence,p->generation,p->media,p->epoch) && path_equal(p->path,full)) {
+                *r=p->resolved; *link=p->next; p->next=c->paths; c->paths=p;
+                t->vfs->path_cache_hits++; return 0;
+            }
+            link=&p->next;
+        }
+    }
+    /* resolve may yield; never retain a cache-row pointer across this call. */
+    struct fat_volume *volume=t->vfs->volumes[drive];
+    uint64_t sequence=volume->mutation_sequence, epoch=t->vfs->lookup_epoch;
+    uint32_t generation=t->vfs->generation[drive], media=volume->dev->media_generation;
+    e=resolve_uncached(t,path,r,guarded); if (e || !c) return e;
+    if (!cached_volume(t->vfs,drive,volume,sequence,generation,media,epoch)) return -FS_EAGAIN;
+    static const unsigned limits[]={32,16,64};
+    struct vfs_cached_path *p=0;
+    if (c->paths_used<limits[lookup_role()]) {
+        p=fs_alloc(sizeof(*p)); if (p) c->paths_used++;
+    } else {
+        struct vfs_cached_path **last=&c->paths;
+        while (*last && (*last)->next) last=&(*last)->next;
+        p=*last; if (p) *last=0;
+    }
+    if (p) {
+        p->volume=volume; p->sequence=sequence; p->epoch=epoch;
+        p->generation=generation; p->media=media;
+        memcpy(p->path,full,strlen(full)+1); p->resolved=*r; p->next=c->paths; c->paths=p;
+    }
+    return 0;
+}
 static int lookup_once(struct vfs_table *t, const char *path, struct resolved *r, struct fat_entry *ent, bool guarded) {
     int e=resolve_once(t,path,r,guarded); if (e) return e;
     struct fat_volume *v=t->vfs->volumes[r->drive];
     if (!r->name[0]) { memset(ent,0,sizeof(*ent)); ent->first=root(v); ent->attr=FAT_ATTR_DIR; ent->index=UINT32_MAX; ent->name[0]='/'; return 0; }
-    return vfs_fat_transaction_locked(t->vfs,v,(struct fat_transaction_args){.op=FAT_TX_LOOKUP,.directory=r->parent,.name=r->name,.entry=ent,.guarded=guarded,
+    struct vfs_lookup_cache *c=lookup_cache(t->vfs);
+    if (c) {
+        struct vfs_cached_name **link=&c->names;
+        while (*link) {
+            struct vfs_cached_name *p=*link;
+            if (p->parent==r->parent && cached_volume(t->vfs,r->drive,p->volume,p->sequence,p->generation,p->media,p->epoch) && path_equal(p->name,r->name)) {
+                *ent=p->entry; *link=p->next; p->next=c->names; c->names=p;
+                t->vfs->name_cache_hits++; return 0;
+            }
+            link=&p->next;
+        }
+    }
+    uint64_t sequence=v->mutation_sequence, epoch=t->vfs->lookup_epoch;
+    uint32_t generation=t->vfs->generation[r->drive], media=v->dev->media_generation;
+    e=vfs_fat_transaction_locked(t->vfs,v,(struct fat_transaction_args){.op=FAT_TX_LOOKUP,.directory=r->parent,.name=r->name,.entry=ent,.guarded=guarded,
         .depend=true,.depend_parent=r->dep_parent,.depend_index=r->dep_index});
+    if (e || !c) return e;
+    if (!cached_volume(t->vfs,r->drive,v,sequence,generation,media,epoch)) return -FS_EAGAIN;
+    static const unsigned limits[]={677,337,2729};
+    size_t name_bytes=strlen(r->name)+1;
+    char *query=fs_alloc(name_bytes);if (!query) return 0;
+    memcpy(query,r->name,name_bytes);
+    struct vfs_cached_name *p=0;
+    if (c->names_used<limits[lookup_role()]) { p=fs_alloc(sizeof(*p)); if (p) c->names_used++; }
+    else {
+        struct vfs_cached_name **last=&c->names;
+        while (*last && (*last)->next) last=&(*last)->next;
+        p=*last; if (p) { *last=0;fs_free(p->name); }
+    }
+    if (p) {
+        p->name=query;
+        p->volume=v; p->sequence=sequence; p->epoch=epoch; p->generation=generation;
+        p->media=media; p->parent=r->parent;
+        p->entry=*ent; p->next=c->names; c->names=p;
+    } else fs_free(query);
+    return 0;
 }
 static void resolve_restart(struct vfs *v,unsigned attempt) {
     v->lookup_restarts++; if (attempt>=RESOLVE_UNGUARDED) v->lookup_guarded++;
@@ -3167,7 +3301,10 @@ int vfs_pagefile_map(struct vfs_table *t, int h, struct vfs_pagefile_cursor *c, 
     if (!e) {
         struct fat_volume *v=d->node->volume;
         if (cluster_bytes) *cluster_bytes=(uint32_t)v->spc*512;
-        uint32_t clusters=d->node->entry.size/((uint32_t)v->spc*512);
+        uint32_t cb=(uint32_t)v->spc*512;
+        /* The last owned FAT cluster can contain a partial pagefile tail.
+         * The caller clips returned physical runs to the logical byte limit. */
+        uint32_t clusters=d->node->entry.size/cb+(d->node->entry.size%cb!=0);
         if (!d->node->entry.first || index>clusters || count>clusters-index) e=-FS_EINVAL;
         else e=VFS_IO(t->vfs,pagefile_walk(v,&d->node->entry,c,index,count,runs,max,used,mapped));
     }

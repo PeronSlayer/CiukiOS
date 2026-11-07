@@ -17,6 +17,7 @@ struct peer {
     unsigned char tx[SMB_WIRE+4],rx[SMB_WIRE+16];size_t sent,size,used,received;
     unsigned commands[256],security,caps,error,corrupt,page,fail,short_write,directory,fragment,v2;
     unsigned char pending[SMB_WIRE+16];size_t pending_size;
+    unsigned rap_status,rap_changes,rap_bad_offset;
     unsigned applied_writes;unsigned char written[5];
     unsigned long_names;
     int saw_password;
@@ -70,6 +71,15 @@ static void reply(struct peer *s)
         assert(q[32]==14||q[32]==12);unsigned offset=q[32]==14?64:60;assert(le16(q+55)==offset);unsigned bytes=le16(q+53);assert(bytes==5);assert(!memcmp(q+offset,"world",5));
         w16(p+37,s->short_write?2:5);
         if(!s->error) { s->applied_writes++;memcpy(s->written,q+offset,5); }
+    } else if(cmd==0x25 && le16(q+53)+2<=s->sent-4 && le16(q+le16(q+53))==0x73) {
+        /* MS-RAP NetUserPasswordSet2 (fx-bc-cp provider passwords). */
+        assert(q[32]==14 && !memcmp(q+63,"\\PIPE\\LANMAN",13));
+        unsigned count=le16(q+51),offset=le16(q+53);assert(count==54 && offset>=76 && offset+count<=s->sent-4);
+        const unsigned char *rap=q+offset;assert(le16(rap)==0x73 && !memcmp(rap+2,"zb16b16WW\0\0",11));
+        assert(!strcmp((const char *)rap+13,"User"));assert(!strcmp((const char *)rap+18,"Password"));assert(!strcmp((const char *)rap+34,"Next"));
+        for(unsigned i=26;i<34;i++)assert(!rap[i]);for(unsigned i=38;i<50;i++)assert(!rap[i]);assert(le16(rap+50)==0 && le16(rap+52)==4);
+        if(!s->rap_status)s->rap_changes++;
+        w16(p+33,4);w16(p+39,4);w16(p+41,s->rap_bad_offset ? 65535 : (unsigned)at);w16(p+at,s->rap_status);data=4;
     } else if(cmd==0x25) {
         assert(q[32]==14&&q[59]==0);unsigned po=le16(q+53);assert(po+19<=s->sent-4);
         assert(!memcmp(q+po,"\0\0WrLeh\0B13BWz\0\1\0",17));assert(le16(q+po+17)>8192);

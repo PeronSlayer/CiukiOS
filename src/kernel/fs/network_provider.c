@@ -37,7 +37,7 @@ static void release(struct np_connection *c)
     wipe(c,sizeof(*c)); fs_contig_free(c,sizeof(*c));
 }
 void np_init(struct np_router *r,struct np_host host)
-{ memset(r,0,sizeof(*r)); fs_lock_init(&r->lock); r->host=host; }
+{ memset(r,0,sizeof(*r)); fs_lock_init(&r->lock); r->host=host;r->installed=3;r->bindings=3;r->configuration_generation=1; }
 void np_destroy(struct np_router *r)
 {
     for(unsigned i=0;i<NP_HANDLES;i++) if(r->handles[i]) {
@@ -138,6 +138,7 @@ int np_resolve(struct np_router *r,struct np_identity who,const char *p,char out
 { fs_lock_take(&r->lock); int e=resolve(r,who,p,out); fs_lock_drop(&r->lock); return e; }
 static int ready(struct np_router *r,struct np_connection *c)
 {
+    if(r->installed!=3 || !r->bindings)return -ENETDOWN;
     if(c->detached||c->inactive)return -ENOTCONN;
     if(c->context)return 0;
     if(!c->password[0]) for(unsigned i=0;i<NP_CONNECTIONS;i++) {
@@ -501,4 +502,47 @@ int np_search_list(struct np_router *r,struct np_identity who,uint32_t epoch,con
     if(!e) { unsigned root=root_length(path);memmove(path,path+root,strlen(path+root)+1);
         if(!*path)memcpy(path,"\\",2);e=result(r,c,c->ops->list(c->context,path,emit,arg)); }
     fs_lock_drop(&r->lock);fs_contig_free(path,NP_PATH);return e;
+}
+int np_password_register(struct np_router *r,const char *name,int (*callback)(void *,const char *,const char *,const char *,const char *))
+{
+    fs_lock_take(&r->lock);int e=-ENOENT;
+    for(unsigned i=0;i<NP_PROVIDERS;i++)if(r->providers[i] && !strcmp(r->providers[i]->name,name)) {r->password_callbacks[i]=callback;e=0;break;}
+    fs_lock_drop(&r->lock);return e;
+}
+int np_password_change(struct np_router *r,struct np_identity id,const char *server,const char *user,const char *old,const char *replacement)
+{
+    if(!id.session || !server || !user || !old || !replacement)return -EINVAL;
+    fs_lock_take(&r->lock);int e=-ENODEV;
+    if(r->installed!=3 || !r->bindings)e=-ENETDOWN;
+    else for(unsigned i=0;i<NP_PROVIDERS;i++)if(r->providers[i] && r->password_callbacks[i]) {
+        e=r->password_callbacks[i](r->provider_context[i],server,user,old,replacement);break;
+    }
+    /* Retire cached authentication after a completed remote change. Server
+     * handles are not replayed. Other UID/session credentials are untouched. */
+    if(!e)for(unsigned i=0;i<NP_CONNECTIONS;i++) {
+        struct np_connection *c=r->connections[i];if(!c || !same(c->identity,id) || strcmp(c->mapping.user,user))continue;
+        const char *p=c->mapping.target+2;unsigned n=0;while(p[n] && p[n]!='\\')n++;
+        if(strlen(server)!=n || !equal_prefix(server,p,n))continue;
+        if(c->context) {c->ops->disconnect(c->context);c->context=0;}
+        wipe(c->password,sizeof(c->password));c->inactive=true;
+        for(unsigned h=0;h<NP_HANDLES;h++)if(r->handles[h] && r->handles[h]->connection==c)r->handles[h]->dead=true;
+    }
+    fs_lock_drop(&r->lock);return e;
+}
+void np_configuration(struct np_router *r,uint32_t *installed,uint32_t *bindings,uint32_t *generation)
+{
+    fs_lock_take(&r->lock);*installed=r->installed;*bindings=r->bindings;*generation=r->configuration_generation;fs_lock_drop(&r->lock);
+}
+int np_configure(struct np_router *r,uint32_t installed,uint32_t bindings,uint32_t generation,int (*save_policy)(void *,uint32_t,uint32_t,uint32_t),void *ctx)
+{
+    if(installed&~3u || bindings&~3u || !save_policy)return -EINVAL;
+    fs_lock_take(&r->lock);int e=generation!=r->configuration_generation ? -EAGAIN : 0;
+    for(unsigned i=0;!e && i<NP_CONNECTIONS;i++)if(r->connections[i] && (r->connections[i]->context || r->connections[i]->refs))e=-EBUSY;
+    /* Forced disconnect may detach a connection while descriptors still
+     * reference it. Those resources also prevent a binding change. */
+    for(unsigned i=0;!e && i<NP_HANDLES;i++)if(r->handles[i])e=-EBUSY;
+    uint32_t next=generation+1;if(!next)next=1;
+    if(!e)e=save_policy(ctx,installed,bindings,next);
+    if(!e) {r->installed=installed;r->bindings=bindings;r->configuration_generation=next;}
+    fs_lock_drop(&r->lock);return e;
 }

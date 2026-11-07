@@ -1,4 +1,5 @@
 #include "apps/control/internet_storage.h"
+#include "frontends/framebuffer/ciuki/advisor.h"
 #include "frontends/framebuffer/ciuki/proxy.h"
 #include "frontends/framebuffer/ciuki/multipart.h"
 /* NetSurf 3.11 fetcher binding. SPDX-License-Identifier: GPL-2.0-only */
@@ -19,6 +20,7 @@
 #include "framebuffer/ciuki/net.h"
 #include "framebuffer/ciuki/testmode.h"
 struct ciuki_fetch {
+    struct ciuki_advisor advisor;
     struct ciuki_fetch *next;
     struct fetch *parent;
     nsurl *url;
@@ -111,6 +113,9 @@ static bool http_event(void *context,enum ciuki_http_event e,const void *bytes,s
     if(f->aborted)return false;
     struct ciuki_http *p=f->job->http;
     fetch_set_http_code(f->parent,p->status);
+    if(e==CIUKI_HTTP_HEADER && !ciuki_advisor_header(&f->advisor,bytes,count,nsurl_access(f->url))) {
+        ciuki_net_failure(f->job,"Content Advisor refused this page's rating.");f->error=f->job->error;return false;
+    }
     if(e==CIUKI_HTTP_HEAD){
         /* Also restore admission after an idempotent pooled-socket retry. */
         if(f->download_stream)p->body_limit=CIUKI_HTTP_DOWNLOAD;
@@ -125,7 +130,10 @@ static bool http_event(void *context,enum ciuki_http_event e,const void *bytes,s
             fetch_msg message={.type=FETCH_CERTS,.data.chain=&chain};
             if(!notify(f,&message))return false;
         }
-        if(p->status==304 && !f->job->post){f->terminal=FETCH_NOTMODIFIED;return false;}
+        if(p->status==304 && !f->job->post){
+            if(f->advisor.enabled) { ciuki_net_failure(f->job,"Content Advisor requires a fresh rated response.");f->error=f->job->error; }
+            else f->terminal=FETCH_NOTMODIFIED;return false;
+        }
         if((p->status==301||p->status==302||p->status==303||p->status==307||p->status==308) && p->location[0]){
             nsurl *to=NULL;
             if(nsurl_join(f->url,p->location,&to)!=NSERROR_OK)f->error="Invalid HTTP redirect URL.";
@@ -141,15 +149,26 @@ static bool http_event(void *context,enum ciuki_http_event e,const void *bytes,s
         }
         if(p->status==401 || p->status==407){ciuki_net_failure(f->job,p->status==407?"Proxy authentication required. Enter credentials and retry.":"Origin authentication is unsupported.");f->error=f->job->error;return false;}
         if(f->only_2xx && (p->status<200 || p->status>299)){ciuki_net_failure(f->job,"The server returned an unsuccessful HTTP status.");f->error=f->job->error;return false;}
+        if(f->advisor.enabled && !f->advisor.html && !ciuki_advisor_finish(&f->advisor,nsurl_access(f->url))) {
+            ciuki_net_failure(f->job,"Content Advisor refused this unrated resource.");f->error=f->job->error;return false;
+        }
         return true;
     }
     if(e==CIUKI_HTTP_HEADER && count>11 && !strncasecmp(bytes,"Set-Cookie:",11)){
         /* NetSurf owns domain/path/Secure/HttpOnly/PSL/context policy. */
         const char *s=bytes;size_t n=count-13;char *cookie=malloc(n+1);
         if(!cookie){ciuki_net_failure(f->job,"Unable to allocate HTTP cookie.");f->error=f->job->error;return false;}
-        memcpy(cookie,s+11,n);cookie[n]=0;fetch_set_cookie(f->parent,cookie);free(cookie);
+        memcpy(cookie,s+11,n);cookie[n]=0;
+        extern const struct cp_internet_options *ciuki_chrome_internet(void);
+        lwc_string *host=nsurl_get_component(f->url,NSURL_HOST);
+        if(internet_allowed(ciuki_chrome_internet(),host?lwc_string_data(host):"",INTERNET_COOKIE))fetch_set_cookie(f->parent,cookie);
+        if(host)lwc_string_unref(host);free(cookie);
         if(!trim_cookies()){ciuki_net_failure(f->job,"Stored cookie exceeds the browser limit.");f->error=f->job->error;return false;}
         if(f->aborted)return false;
+    }
+    if(e==CIUKI_HTTP_DATA && f->advisor.enabled && f->advisor.html) {
+        if(!ciuki_advisor_buffer(&f->advisor,bytes,count)) { ciuki_net_failure(f->job,"Content Advisor could not inspect this page within the document limit.");f->error=f->job->error;return false; }
+        return true;
     }
     fetch_msg msg={.type=e==CIUKI_HTTP_DATA?FETCH_DATA:FETCH_HEADER};
     msg.data.header_or_data.buf=bytes;msg.data.header_or_data.len=count;
@@ -183,6 +202,24 @@ static void *setup(struct fetch *parent,nsurl *url,bool only_2xx,bool downgrade,
     struct ciuki_request r={.tls=nsurl_get_scheme_type(url)==NSURL_SCHEME_HTTPS,.post=post,.headers=headers};
     extern const struct cp_internet_options *ciuki_chrome_internet(void);
     const struct cp_internet_options *options=ciuki_chrome_internet();char proxy_auth[264];
+    f->advisor=(struct ciuki_advisor){.enabled=options->advisor && !internet_site_match(options->approved,host ? lwc_string_data(host) : ""),.unrated=options->unrated,.html=1,.rating=-1};
+    memcpy(f->advisor.limits,options->ratings,sizeof(f->advisor.limits));
+    if(f->advisor.enabled)for(unsigned i=0;i<PICS_SERVICES;i++)if(options->rating_paths[i][0]) {
+        if(!pics_service_path_valid(options->rating_paths[i]) || pics_custom_load(&f->advisor.custom[f->advisor.custom_count],options->rating_paths[i],options->rating_settings[i])) {
+            f->error="An installed Content Advisor rating service is unavailable or changed.";break;
+        }
+        f->advisor.custom_count++;
+    }
+    const char *fresh_headers[CIUKI_HTTP_FIELDS+1];
+    if(f->advisor.enabled) {
+        unsigned used=0;
+        if(headers)for(unsigned i=0;headers[i];i++) {
+            if(i==CIUKI_HTTP_FIELDS) { f->error="Too many HTTP request headers.";break; }
+            if(!strncasecmp(headers[i],"If-Modified-Since:",18) || !strncasecmp(headers[i],"If-None-Match:",14))continue;
+            fresh_headers[used++]=headers[i];
+        }
+        fresh_headers[used]=NULL;r.headers=fresh_headers;
+    }
     if(nsoption_bool(http_proxy) && !(options->bypass_local && internet_zone(options,host?lwc_string_data(host):"")==1)) {
         r.proxy_host=nsoption_charp(http_proxy_host);r.proxy_port=nsoption_int(http_proxy_port);
         if(!ciuki_proxy_basic(proxy_auth,sizeof(proxy_auth),options->proxy_user,options->proxy_password))r.proxy_auth=proxy_auth;
@@ -193,7 +230,9 @@ static void *setup(struct fetch *parent,nsurl *url,bool only_2xx,bool downgrade,
             if(*s<'0'||*s>'9'||r.port>6553){r.port=0;break;}r.port=r.port*10+(unsigned)(*s-'0');
         }
     }
-    if(multipart) {
+    if(!internet_allowed(options,r.host,INTERNET_CONTENT))f->error="This site is blocked by Internet Content settings.";
+    else if((post || multipart) && !internet_allowed(options,r.host,INTERNET_FORM))f->error="Form submission is disabled for this security zone.";
+    if(multipart && !f->error) {
         if(ciuki_multipart(multipart,&form,&r.post_bytes,form_type))f->error="Unable to prepare form data within the upload limit.";
         else { r.post=form;r.post_type=form_type; }
     }
@@ -201,10 +240,10 @@ static void *setup(struct fetch *parent,nsurl *url,bool only_2xx,bool downgrade,
     else if(strlen(nsurl_access(url))>CIUKI_HTTP_URL)f->error="HTTP URL exceeds 4 KiB.";
     else if(nsurl_get(url,NSURL_PATH|NSURL_QUERY,&target,&length)!=NSERROR_OK)f->error="Unable to allocate HTTP request URL.";
     {
-        if(!f->error)cookie=urldb_get_cookie(url,true);
+        if(!f->error && internet_allowed(options,r.host,INTERNET_COOKIE))cookie=urldb_get_cookie(url,true);
         r.cookie=cookie;r.target=target?target:"/";
         f->job=ciuki_net_job(&r,http_event,f);
-        if(!f->job){free(form);free(target);free(cookie);if(host)lwc_string_unref(host);if(port)lwc_string_unref(port);nsurl_unref(f->url);free(f);return NULL;}
+        if(!f->job){free(form);free(target);free(cookie);if(host)lwc_string_unref(host);if(port)lwc_string_unref(port);ciuki_advisor_destroy(&f->advisor);nsurl_unref(f->url);free(f);return NULL;}
         if(f->error){f->job->error=f->error;f->error=NULL;}
     }
     free(form);free(target);free(cookie);if(host)lwc_string_unref(host);if(port)lwc_string_unref(port);
@@ -230,7 +269,7 @@ static void free_fetch(void *context)
     struct ciuki_fetch *f=context,**link=&jobs;
     while(*link && *link!=f)link=&(*link)->next;
     if(*link)*link=f->next;
-    ciuki_net_job_free(f->job);nsurl_unref(f->url);free(f);
+    ciuki_net_job_free(f->job);ciuki_advisor_destroy(&f->advisor);nsurl_unref(f->url);free(f);
 }
 static void poll_fetch(lwc_string *scheme)
 {
@@ -246,6 +285,14 @@ static void poll_fetch(lwc_string *scheme)
         if(f->job && f->job->proxy_auth_required && !f->aborted) {
             extern void ciuki_chrome_proxy_prompt(const char *,unsigned);
             ciuki_chrome_proxy_prompt(f->job->proxy_host,f->job->proxy_port);
+        }
+        if(!f->aborted && !f->error && f->job && !f->job->error && f->terminal==FETCH_FINISHED && f->advisor.enabled && f->advisor.html) {
+            if(!ciuki_advisor_finish(&f->advisor,nsurl_access(f->url))) {
+                ciuki_net_failure(f->job,"Content Advisor refused this page's rating or missing rating.");f->error=f->job->error;
+            } else if(f->advisor.bytes) {
+                fetch_msg body={.type=FETCH_DATA};body.data.header_or_data.buf=f->advisor.body;body.data.header_or_data.len=f->advisor.bytes;
+                f->delivered+=f->advisor.bytes;notify(f,&body);
+            }
         }
         fetch_msg msg={.type=f->terminal};
         if(f->error || (f->job && f->job->error)){

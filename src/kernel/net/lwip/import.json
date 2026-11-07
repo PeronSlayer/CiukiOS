@@ -37,6 +37,7 @@
     "api/netbuf.c",
     "api/err.c",
     "netif/ppp/auth.c",
+    "netif/ppp/ccp.c",
     "netif/ppp/chap-md5.c",
     "netif/ppp/chap-new.c",
     "netif/ppp/chap_ms.c",
@@ -44,12 +45,15 @@
     "netif/ppp/ipcp.c",
     "netif/ppp/lcp.c",
     "netif/ppp/magic.c",
+    "netif/ppp/mppe.c",
     "netif/ppp/ppp.c",
+    "netif/ppp/pppapi.c",
     "netif/ppp/pppcrypt.c",
     "netif/ppp/pppos.c",
     "netif/ppp/upap.c",
     "netif/ppp/utils.c",
     "netif/ppp/vj.c",
+    "netif/ppp/polarssl/arc4.c",
     "netif/ppp/polarssl/md4.c",
     "netif/ppp/polarssl/md5.c",
     "netif/ppp/polarssl/sha1.c",
@@ -63,6 +67,8 @@
     "0005-dhcp-interface-dns.patch": "1e60f2f28bda95d0cf4c1f92756ce7d98e8ebc193fc38259bc2cb4a179495890",
     "0006-linger-listener-safety.patch": "26fc03a2b51a43d4b69ed494a495fb6f3a433ca1b90f52dfa312f437f46866b0",
     "0007-abort-idle-linger.patch": "5b97566c25da1607a280333f71972eeab9cded6883287a8e832fc7272813d2ca",
-    "0008-ppp-freestanding.patch": "50ea8720a4204cb50458996f7dace6734202fe3ee17dc6a34cd01d138186d80a"
+    "0008-ppp-freestanding.patch": "50ea8720a4204cb50458996f7dace6734202fe3ee17dc6a34cd01d138186d80a",
+    "0009-dhcp-netbios-options.patch": "3e142a4c0a360a4b018309204aece9f4722152aaab8f429d3065ac0010904edc",
+    "0010-ppp-entropy-seed.patch": "c4a323e70e99d6d04581cd5c819075c4eb0e051382ef74736856e8fddbaaecae"
   }
 }

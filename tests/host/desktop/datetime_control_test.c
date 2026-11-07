@@ -75,6 +75,7 @@ static void type_time(const char *s)
 
 int main(int argc, char **argv)
 {
+    setvbuf(stdout,NULL,_IONBF,0);
     assert(argc == 3);
     FILE *f = fopen(argv[1], "rb"); assert(f && fread(portrait, 4, 256 * 256, f) == 256 * 256); fclose(f);
     const char *renders = argv[2];
@@ -125,6 +126,18 @@ int main(int argc, char **argv)
     assert(!strcmp(label(C_TIME_NOTE1), "Daylight time: Last Sunday of March 02:00 to Last Sunday of October 03:00"));
     assert(kind(DU_LISTVIEW)->scroll <= rome && kind(DU_LISTVIEW)->scroll + 8 > rome);   /* the current zone is in view */
     render(renders, "control-datetime-zone");
+    /* Geographic selector chooses a representative location without applying
+     * the zone or changing the UTC clock. Map navigation and list agree. */
+    assert(du_get(&ui,1611) && !du_get(&ui,1611)->disabled);
+    int tokyo=ciuki_tz_find("Asia/Tokyo");
+    int64_t before_map=utc;
+    at_click(&ui,20+213,40+36); /* IANA Tokyo: 139 E, 35 N on 240x120 */
+    assert(app.dt_zone==tokyo && kind(DU_LISTVIEW)->active==(unsigned)tokyo);
+    assert(utc==before_map && !set_zone && app.dt_zone_dirty);
+    assert(strstr(label(C_STATUS),"Choose Apply"));
+    assert(strstr(label(1614),"Asia/Tokyo") && du_get(&ui,1609)->disabled);
+    render(renders,"control-datetime-map-tokyo");
+    du_post(&ui,DU_EV_SELECT,1608,rome);
     du_post(&ui, DU_EV_SELECT, 1608, phoenix);
     assert(du_get(&ui, 1609)->disabled && !du_get(&ui, 1609)->value && !strcmp(label(C_TIME_NOTE1), "This time zone does not observe daylight saving time."));
     du_post(&ui, DU_EV_SELECT, 1608, ny);

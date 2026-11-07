@@ -26,7 +26,11 @@ struct ethernet_port {
     bool attached, desired_link, applied_link;
     bool dhcp_started, primary;
     struct ciuki_net_config config;
-    uint32_t acquired_dns[3];
+    uint32_t acquired_dns[3],acquired_wins[12];
+    unsigned acquired_wins_count,pending_wins_count;
+    uint32_t pending_wins[12];
+    char pending_scope[64];
+    char acquired_scope[64];
     bool released;
     int dhcp_error;
     uint64_t dhcp_retry;
@@ -74,22 +78,71 @@ static sys_sem_t initialized;
 extern int entropy_get(void *, size_t) __attribute__((weak));
 static bool crypto_seeded;
 int cu_sockets_init(void);
+extern int net_dialup_init(void) __attribute__((weak));
 void ciuki_resolver_counts(unsigned *, unsigned *);
 void ciuki_sockets_address_lost(uint32_t);
 void ciuki_tcp_records(void);
 static void link_dispatch(void *);
+extern int net_dialup_dns_owned(void) __attribute__((weak));
+static bool dun_dns(void) {return net_dialup_dns_owned && net_dialup_dns_owned();}
+int net_stack_restore_dns(void)
+{
+    for(unsigned i=0;i<2;i++) {
+        struct ethernet_port *p=&ports[i];if(!p->attached || !p->primary)continue;
+        for(unsigned n=0;n<DNS_MAX_SERVERS;n++) {
+            uint32_t address=p->address && !p->released ? p->config.dns[0] ? p->config.dns[n] : p->acquired_dns[n] : 0;
+            ip_addr_t a;ip_addr_set_ip4_u32_val(a,address);dns_setserver((u8_t)n,&a);
+        }
+        return 1;
+    }
+    return 0;
+}
+void ciuki_stack_dhcp_begin(struct netif *n)
+{
+    if(!n || n->name[0]!='e' || n->name[1]!='n' || !n->state)return;
+    struct ethernet_port *p=n->state;p->pending_wins_count=0;memset(p->pending_wins,0,sizeof(p->pending_wins));memset(p->pending_scope,0,64);
+}
+void ciuki_stack_dhcp_commit(struct netif *n)
+{
+    if(!n || n->name[0]!='e' || n->name[1]!='n' || !n->state)return;
+    struct ethernet_port *p=n->state;
+    sys_prot_t f=sys_arch_protect();
+    memcpy(p->acquired_wins,p->pending_wins,sizeof(p->pending_wins));p->acquired_wins_count=p->pending_wins_count;
+    memcpy(p->acquired_scope,p->pending_scope,64);sys_arch_unprotect(f);
+}
+void ciuki_stack_dhcp_option(struct netif *n,unsigned type,unsigned option,unsigned bytes,const struct pbuf *packet,unsigned offset)
+{
+        (void)type;if(n->name[0]!='e' || n->name[1]!='n')return;
+    struct ethernet_port *p=n->state;if(!p)return;
+    if(option==44 && bytes>=4 && bytes%4==0 && bytes<=48) {
+        uint32_t wins[12]={0};if(pbuf_copy_partial(packet,wins,(u16_t)bytes,(u16_t)offset)!=bytes)return;
+        sys_prot_t f=sys_arch_protect();memcpy(p->pending_wins,wins,sizeof(wins));p->pending_wins_count=bytes/4;sys_arch_unprotect(f);
+    } else if(option==47 && bytes>0 && bytes<64) {
+        char scope[64]={0};if(pbuf_copy_partial(packet,scope,(u16_t)bytes,(u16_t)offset)!=bytes)return;
+        for(unsigned i=0;i<bytes;i++)if(!((scope[i]>='A' && scope[i]<='Z') || (scope[i]>='a' && scope[i]<='z') || (scope[i]>='0' && scope[i]<='9') || scope[i]=='-' || scope[i]=='.'))return;
+        sys_prot_t f=sys_arch_protect();memcpy(p->pending_scope,scope,64);sys_arch_unprotect(f);
+    }
+}
+unsigned net_stack_wins(uint32_t *wins,char *scope)
+{
+    unsigned count=0;sys_prot_t f=sys_arch_protect();
+    for(unsigned i=0;i<2;i++)if(ports[i].attached && ports[i].address && ports[i].config.dhcp && !ports[i].released) {
+        count=ports[i].acquired_wins_count;memcpy(wins,ports[i].acquired_wins,48);memcpy(scope,ports[i].acquired_scope,64);break;
+    }
+    sys_arch_unprotect(f);return count;
+}
 void ciuki_stack_dhcp_dns(struct netif *n, unsigned index, uint32_t address)
 {
     struct ethernet_port *p = n->state;
     if (!p || index >= 3) return;
     p->acquired_dns[index] = address;
-    if (netif_default==&p->interface && !p->config.dns[0]) {
+    if (!dun_dns() && netif_default==&p->interface && !p->config.dns[0]) {
         ip_addr_t a; ip_addr_set_ip4_u32_val(a, address); dns_setserver((u8_t)index, &a);
     }
 }
 static void configured_dns(struct ethernet_port *p)
 {
-    if (netif_default==&p->interface && p->config.enabled && p->address && !p->released && p->config.dns[0] && netif_is_link_up(&p->interface))
+    if (!dun_dns() && netif_default==&p->interface && p->config.enabled && p->address && !p->released && p->config.dns[0] && netif_is_link_up(&p->interface))
         for (unsigned i = 0; i < DNS_MAX_SERVERS; i++) {
             ip_addr_t a; ip_addr_set_ip4_u32_val(a, p->config.dns[i]); dns_setserver((u8_t)i, &a);
         }
@@ -305,7 +358,7 @@ static void link_update(void *arg)
             netif_set_link_down(&p->interface);
             netif_set_addr(&p->interface, IP4_ADDR_ANY4, IP4_ADDR_ANY4, IP4_ADDR_ANY4);
             /* DNS TTL/source/question validation remains upstream; no fallback. */
-            if (netif_default==&p->interface)
+            if (!dun_dns() && netif_default==&p->interface)
                 for (unsigned i = 0; i < DNS_MAX_SERVERS; i++) dns_setserver(i, IP_ADDR_ANY);
             f = sys_arch_protect(); p->dhcp_started = false; p->dhcp_error = 0; p->dhcp_retry = 0; sys_arch_unprotect(f);
         }
@@ -333,7 +386,7 @@ static void link_update(void *arg)
     if (up && p->config.enabled && !p->config.dhcp) {
         ip4_addr_t a = {p->config.address}, m = {p->config.mask}, g = {p->config.gateway};
         netif_set_addr(&p->interface, &a, &m, &g);
-        if (netif_default==&p->interface) for (unsigned i = 0; i < DNS_MAX_SERVERS; i++) {
+        if (!dun_dns() && netif_default==&p->interface) for (unsigned i = 0; i < DNS_MAX_SERVERS; i++) {
             ip_addr_t dns; ip_addr_set_ip4_u32_val(dns, p->config.dns[i]); dns_setserver((u8_t)i, &dns);
         }
     }
@@ -546,6 +599,7 @@ int net_stack_init(void)
     if (sys_arch_sem_wait(&initialized, 2000) == SYS_ARCH_TIMEOUT) return -ENOMEM;
     sys_sem_free(&initialized);
     if (cu_sockets_init()) return -ENOMEM;
+    if (net_dialup_init && net_dialup_init()) return -ENOMEM;
     extern int net_control_init(void);
     if (net_control_init()) return -ENOMEM;
     if (net_ppp_init()) return -ENOMEM;

@@ -1,0 +1,13 @@
+--- a/src/netif/ppp/magic.c
++++ b/src/netif/ppp/magic.c
+@@ -130,6 +130,10 @@
+ /*
+  * Initialize the random number generator.
+  */
++void ciuki_ppp_seed(const unsigned char *bytes, u32_t count) {
++  magic_churnrand((char *)bytes, count);
++}
++
+ void magic_init(void) {
+   magic_churnrand(NULL, 0);
+ }

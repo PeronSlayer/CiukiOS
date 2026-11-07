@@ -88,6 +88,20 @@ def audit_imports(out, records):
     return result
 
 
+def properties_helper(out):
+    """Foreign DriverProc runs in its own ordinary Win32 process."""
+    out=Path(out);out.mkdir(parents=True,exist_ok=True)
+    obj=out/'cpcodec.obj'
+    run(['clang',*FLAGS,'-c',ROOT/'sdk/win32/codecs/properties.c','-o',obj])
+    kernel=import_library(out,'kernel32',{'GetCommandLineA':0,'ExitProcess':4})
+    user=import_library(out,'user32',{'MessageBoxA':16})
+    drivers=import_library(out,'winmm',{'OpenDriver':12,'SendDriverMessage':16,'CloseDriver':12})
+    image=out/'cpcodec.exe'
+    run(['lld-link','/machine:x86','/entry:entry@0','/nodefaultlib','/safeseh:no','/timestamp:0','/incremental:no',
+         '/base:0x00400000','/subsystem:windows,4.0','/osversion:4.0','/out:'+str(image),obj,kernel,user,drivers])
+    return image
+
+
 def build(out, base=0x72000000, flags=None):
     verify_sources()
     out = Path(out); out.mkdir(parents=True, exist_ok=True)
@@ -182,7 +196,8 @@ def build(out, base=0x72000000, flags=None):
                   'reserved_image_pages':(pe.size+4095)//4096,
                   'coverage':coverage}
         result.append(record);base+=(pe.size+65535)&~65535
-    evidence = {'schema':1,'dlls':result,'imports':audit_imports(out,result),
+    helper=properties_helper(out)
+    evidence = {'codec_properties_helper':{'path':helper.name,'sha256':sha(helper)},'schema':1,'dlls':result,'imports':audit_imports(out,result),
                 'wine_commit':'b073859675060c9211fcbccfd90e4e87520dc2c2',
                 'model':'Cold sections.c image_seed header/raw page union plus map_view writable COW credits; excludes metadata/page tables; not guest RSS'}
     (out/'codecs-inventory.json').write_text(json.dumps(evidence,sort_keys=True,indent=2)+'\n')

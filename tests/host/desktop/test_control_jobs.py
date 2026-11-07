@@ -26,8 +26,10 @@ class ControlJobsTests(unittest.TestCase):
                    "sdk/libfont/font.c", "apps/libdeskui/text_ttf.c", "apps/desktop/protocol.c",
                    # fx-uaccounts: main.c's User Accounts glue is compiled on the host too.
                    "apps/control/accounts_client.c", "apps/control/components.c", "apps/logon/logon_proto.c", "src/kernel/lib/sha256.c",
+                   "apps/control/printing.c", "apps/control/provider.c", "apps/libprint/print.c", "apps/libprint/render.c", "apps/libprint/dialog.c",
                    *(f"apps/desktop/{n}.c" for n in ("settings", "settings_io", "sounds", "wallpaper", "image", "compositor", "theme")),
                    *(f"apps/libdeskui/{n}.c" for n in ("draw", "widgets", "list", "menu", "dialog", "controls", "commdlg", "textarea", "icons", "icon_map", "iconx", "fileicon"))]
+        sources += ['apps/control/certificates.c', 'third_party/bearssl/src/x509/x509_decoder.c', 'third_party/bearssl/src/codec/pemdec.c', 'third_party/bearssl/src/codec/dec32be.c', 'third_party/bearssl/src/codec/enc32be.c', 'third_party/bearssl/src/hash/sha2small.c']
         with tempfile.TemporaryDirectory(prefix="control-jobs-", dir=parent) as tmp:
             work = Path(tmp)
             include = work / "include/ciuki"
@@ -44,10 +46,12 @@ class ControlJobsTests(unittest.TestCase):
             binary = work / "control-jobs"
             subprocess.run(["clang", "-std=c17", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
                             "-ffunction-sections", "-fdata-sections", "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
+                            "-include", str(ROOT / "tests/host/desktop/replay_base.h"),
                             f'-DDOSBOX_SETTINGS_DIR="{work / "settings"}"',
                             *icons.defines(), "-I", str(work / "include"), "-I", str(ROOT / "src/kernel/include"),
                             "-I", str(ROOT / "sdk/win32/include"),
                             "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"),
+                            "-I"+str(ROOT / "third_party/bearssl/inc"), "-I"+str(ROOT / "third_party/bearssl/src"),
                             *ft.includes(), *(str(ROOT / s) for s in sources), str(library),
                             "-Wl,--gc-sections", "-pthread", "-lm", "-o", str(binary)], check=True)
             # Keep leak detection and all caller sanitizer settings unchanged.

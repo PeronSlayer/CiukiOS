@@ -845,8 +845,14 @@ def corresponding_source(output):
              "scripts/ciukidos_image.py", "src/boot/full_boot.asm", "src/boot/full_stage1_loader.asm",
              "config/openwatcom.json", "docs/design/unified-dos-licenses.tsv",
              "third_party/freedos/1.3/UPSTREAM.json", "third_party/freedos/1.3/boot16.bin",
+             "third_party/freedos/1.3/boot12.bin", "apps/control/startup_disk.h",
+             "third_party/freedos/1.3/RESCUE.json", "third_party/freedos/1.3/RESCUE-TOOLS.json",
+             "third_party/freedos/1.3/rescue/fdisk.zip", "third_party/freedos/1.3/rescue/format.zip", "third_party/freedos/1.3/rescue/chkdsk.zip", "third_party/freedos/1.3/rescue/sys.com", "third_party/drivers/xcdrom.zip", "third_party/drivers/shsucdx.zip",
+             "apps/control/setup_io.inc", "apps/control/setup_ui.inc", "scripts/build_image.py",
              "third_party/freedos/1.3/COPYING", "tests/host/dos/reference_mbr.asm",
              "tests/host/dos/check_unmodified_build.py", "tests/host/dos/unified_boot_test.c"]
+    paths.append("scripts/rescue_fsck.py")
+    paths.extend(str(p.relative_to(ROOT)) for p in (ROOT / "third_party/dosfsck").rglob("*") if p.is_file())
     # The canonical guest also carries Ciuki probe/wrapper binaries. Include
     # their full narrowly scoped source trees and build configuration.
     paths.extend(("src/com/shell.asm", "src/com/dosvm_shell.asm", "src/com/dossh.asm", "src/com/dosemm.asm"))
@@ -873,6 +879,24 @@ def corresponding_source(output):
             paths.append(str(resolved.relative_to(ROOT)))
     for path in sorted(seen):
         files["ciukios/" + path] = (ROOT / path).read_bytes()
+    # The runtime rescue checker embeds the CauseWay extender. Retain its
+    # complete corresponding source and original notices from the same pinned
+    # compiler source release rather than relying on a web source offer.
+    import tarfile
+    ow = json.loads((ROOT / "config/openwatcom.json").read_text())["source"]
+    ow_path = ROOT / ow["path"]
+    if digest(ow_path) != ow["sha256"]:
+        raise ValueError("Open Watcom source identity for CauseWay")
+    with tarfile.open(ow_path) as archive:
+        for member in archive:
+            prefix = "OW19/contrib/extender/causeway/"
+            if member.isfile() and member.name.startswith(prefix) and Path(member.name).suffix.lower() not in (".exe", ".com", ".obj", ".lib", ".ovl", ".trp", ".zip", ".map"):
+                rel = member.name[len(prefix):]
+                if ".." in Path(rel).parts or Path(rel).is_absolute():
+                    raise ValueError("unsafe CauseWay source path")
+                if member.size>4*1024*1024:
+                    raise ValueError("CauseWay source size")
+                files["upstream/causeway/"+rel] = archive.extractfile(member).read()
     # Release URL/hash are separate metadata: including an archive's own hash
     # in an archived config would create a circular hash dependency.
     toolchain = json.loads(files["ciukios/config/openwatcom.json"])

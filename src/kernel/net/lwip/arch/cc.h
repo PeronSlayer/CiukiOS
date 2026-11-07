@@ -11,7 +11,9 @@
 #define LWIP_MEM_ALIGN_BUFFER(n) ((n) + 7u)
 #define LWIP_MEM_ALIGN(p) ((void *)(((uintptr_t)(p) + 7u) & ~(uintptr_t)7u))
 #endif
+#ifndef BYTE_ORDER
 #define BYTE_ORDER LITTLE_ENDIAN
+#endif
 /* Existing physical-driver seam owns netif_poll. */
 #define netif_poll ciuki_lwip_netif_poll
 #define atoi ciuki_lwip_atoi
@@ -37,8 +39,14 @@ void ciuki_lwip_assert_core(void);
 void ciuki_lwip_mark_core(void);
 void ciuki_lwip_alive(void);
 uint32_t ciuki_lwip_rand(void);
+void ciuki_ppp_seed(const unsigned char *,unsigned);
 void ciuki_lwip_seed(uint64_t);
 typedef uintptr_t sys_prot_t;
 struct netif;
+int ciuki_dun_input(struct netif *) __attribute__((weak));
+struct pbuf;
+void ciuki_stack_dhcp_begin(struct netif *);
+void ciuki_stack_dhcp_commit(struct netif *);
+void ciuki_stack_dhcp_option(struct netif *,unsigned,unsigned,unsigned,const struct pbuf *,unsigned);
 void ciuki_stack_dhcp_dns(struct netif *, unsigned, uint32_t);
 #endif

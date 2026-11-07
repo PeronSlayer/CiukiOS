@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import zlib
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SECTOR = 512
@@ -28,7 +29,7 @@ BOOTSTAT_SECTOR = 9
 # G14 System File Checker baseline (docs/design/startup-recovery.md 2.6):
 # system payloads only; mutable and regenerated data stays out.
 SFC_INCLUDE = ("/programs/", "/system/vmm.elf", "/system/fonts/", "/system/icons/", "/system/assets/",
-               "/system/hwids/", "/system/cursors/", "/system/sounds/", "/system/win32/", "/system/netsurf/",
+               "/system/hwids/", "/system/rescue/", "/system/cursors/", "/system/sounds/", "/system/win32/", "/system/netsurf/",
                "/system/wallpapers/", "/system/firmware/", "/windows/system/", "/windows/fonts/", "/windows/cdplayer.exe")
 IMAGE_BYTES = 512 * 1024 * 1024
 HEADER = struct.Struct("<4sHHIHH")
@@ -330,6 +331,9 @@ def desktop_license_payloads():
     sources["/system/licenses/chipshiqv-NOTICES.txt"] = ROOT / "docs/licenses/chipshiqv-NOTICES.txt"
     sources["/system/licenses/chipshiqv-import.json"] = ROOT / "src/kernel/drivers/video/chipshiqv/import.json"
     sources["/system/licenses/linux-v6.12-touchpad-NOTICES.txt"] = ROOT / "docs/licenses/linux-v6.12-touchpad-NOTICES.txt"
+    sources["/system/licenses/Natural-Earth-LICENSE.md"] = ROOT / "assets/maps/NATURAL-EARTH-LICENSE.md"
+    sources["/system/licenses/timezone-map-NOTICE.md"] = ROOT / "assets/maps/README.md"
+    sources["/system/licenses/IANA-zone-tab.txt"] = ROOT / "assets/maps/zone.tab"
     return sources
 
 
@@ -585,6 +589,75 @@ def application_provenance(sources, manifest, sdk):
     return "".join(lines)
 
 
+def startup_disk_tools(rescue):
+    """Pinned FreeDOS repair programs, original source archives retained."""
+    result={}; notices=[]
+    for row in json.loads((ROOT/"third_party/freedos/1.3/RESCUE-TOOLS.json").read_text()):
+        if "binary" in row:
+            path=ROOT/row["binary"];require(sha256(path)==row["sha256"],"rescue SYS identity")
+            result["SYS.COM"]=path.read_bytes()
+            notices.append(b"SYS: FreeDOS kernel 2043; GPL-2.0; corresponding kernel sources in distribution.")
+            continue
+        path=ROOT/row["archive"];require(sha256(path)==row["sha256"],"rescue tool archive identity")
+        with zipfile.ZipFile(path) as z:
+            for name,digest in row["members"].items():
+                data=z.read(name);require(hashlib.sha256(data).hexdigest()==digest,"rescue tool member identity")
+                if name.startswith("BIN/"):result[name[4:]]=data
+                else:notices.append(data)
+            require(row["source"] in z.namelist(),"rescue corresponding source missing")
+            if path.name=="chkdsk.zip":
+                import io
+                with zipfile.ZipFile(io.BytesIO(z.read(row["source"]))) as src:
+                    notices.append(src.read("COPYING"))
+    fsck_spec=importlib.util.spec_from_file_location("ciuki_rescue_fsck",ROOT/"scripts/rescue_fsck.py")
+    fsck=importlib.util.module_from_spec(fsck_spec);fsck_spec.loader.exec_module(fsck)
+    result["DOSFSCK.EXE"]=fsck.build().read_bytes()
+    notices.extend([(ROOT/"third_party/dosfsck/NOTICE.txt").read_bytes(), (ROOT/"third_party/dosfsck/COPYING").read_bytes(), (ROOT/"third_party/dosfsck/OPENWATCOM-LICENSE.txt").read_bytes(), (ROOT/"third_party/dosfsck/CAUSEWAY-README.txt").read_bytes()])
+    result["TOOLS.TXT"]=b"FreeDOS repair tools. Original packages and corresponding sources: ciukidos-unified-source.zip.\r\n"+b"\r\n\r\n".join(notices)
+    for name,data in result.items():(rescue/name).write_bytes(data)
+    return {"/system/rescue/"+name:rescue/name for name in result}
+
+
+def startup_disk_payloads(dos_image, identity, license_dir, rescue):
+    """Extract runtime diskette inputs from a qualified DOS file, no rebuild."""
+    sources={}
+    conformance_spec=importlib.util.spec_from_file_location("rescue_readback",ROOT/"scripts/dos_conformance.py")
+    conformance=importlib.util.module_from_spec(conformance_spec);conformance_spec.loader.exec_module(conformance)
+    # Runtime Startup Disk inputs, extracted from this build's qualified fork.
+    # No second kernel build, boot profile or host rescue image is produced.
+    rescue.mkdir(exist_ok=True)
+    with dos_image.open("rb") as stream:
+        mbr=stream.read(512)
+    require(mbr[510:]==b"\x55\xaa" and mbr[450] in (6,14),"rescue source partition")
+    start=struct.unpack_from("<I",mbr,454)[0]*512
+    for name,key in (("KERNEL.SYS","kernel"),("COMMAND.COM","shell")):
+        data=conformance.read_file(dos_image,"/"+name,start)
+        require(hashlib.sha256(data).hexdigest()==identity[key]["sha256"],"rescue source identity: "+name)
+        (rescue/name).write_bytes(data)
+        sources["/system/rescue/"+name]=rescue/name
+    sources["/system/rescue/BOOT12.BIN"]=ROOT/"third_party/freedos/1.3/boot12.bin"
+    notice=b"\n\n".join((license_dir/name).read_bytes() for name in ("CIUKIDOS.TXT","FDK-GPL2.TXT","FREECOM.TXT","SUPPL.TXT"))
+    (rescue/"COPYING.TXT").write_bytes(notice)
+    sources["/system/rescue/COPYING.TXT"]=rescue/"COPYING.TXT"
+    cd_notice=[]
+    pins=json.loads((ROOT/"third_party/freedos/1.3/RESCUE.json").read_text())
+    for row in pins:
+        archive=ROOT/"third_party/drivers"/row["archive"]
+        require(sha256(archive)==row["sha256"],"rescue CD archive identity")
+        with zipfile.ZipFile(archive) as z:
+            for name,digest in row["members"].items():
+                data=z.read(name)
+                require(hashlib.sha256(data).hexdigest()==digest,"rescue CD member identity")
+                if name.lower().endswith((".sys",".com")):
+                    name=name.upper();(rescue/name).write_bytes(data)
+                    sources["/system/rescue/"+name]=rescue/name
+                else:cd_notice.append(data)
+    (rescue/"CDNOTICE.TXT").write_bytes(b"\r\n\r\n".join(cd_notice))
+    sources["/system/rescue/CDNOTICE.TXT"]=rescue/"CDNOTICE.TXT"
+    sources.update(startup_disk_tools(rescue))
+    return sources
+
+
 def dos_payloads(out):
     """One required unified base, its probes and licenses; no fallback image."""
     sources, directories, metadata = {}, set(), {}
@@ -612,6 +685,8 @@ def dos_payloads(out):
     sources.update(dos_realmode_payloads(dos_image, Path(out).parent, conformance))
     identity=dos_manifest["identity"]
     license_dir=Path(dos_manifest["licenses"])
+    sources.update(startup_disk_payloads(dos_image,identity,license_dir,dos_image.parent/"rescue"))
+    directories.add("/system/rescue")
     for name in ("CIUKIDOS.TXT","FDK-GPL2.TXT","FREECOM.TXT","SUPPL.TXT","SHARE.TXT","CIUKIDOS.JSN"):
         sources["/system/licenses/"+name]=license_dir/name
     games=conformance.module("build_games_disk",ROOT/"scripts/build_games_disk.py")
@@ -920,7 +995,10 @@ def win32_payloads(folder=None):
              "/system/licenses/GLU-UPSTREAM.json": ROOT / "sdk/win32/glu32/UPSTREAM.json",
              "/system/licenses/GLU-PATCHES.txt": ROOT / "sdk/win32/glu32/PATCHES.md",
              "/system/licenses/TinySoundFont.txt":ROOT / "sdk/win32/audio/tsf/LICENSE"}
+    for name in ("COPYRIGHT","README.md","UPSTREAM.json"):
+        sources["/system/licenses/GSM-"+name]=ROOT / "third_party/audio/gsm" / name
     if any(d.get("origin")=="CiukiOS bounded P5 implementation" for d in store["dlls"]):
+        sources["/System/Win32/cpcodec.exe"]=folder / "cpcodec.exe"
         sources["/System/Win32/codecs-inventory.json"]=folder / "codecs-inventory.json"
         for name in ("LICENSE","COPYING.LIB","AUTHORS","SOURCE-OFFER.txt","PATCHES.md","README.md","codecs-sources.json"):
             sources["/system/licenses/WINE-"+name]=ROOT / "third_party/wine" / name

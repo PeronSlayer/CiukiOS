@@ -97,7 +97,7 @@ def tool(name):
 
 def inputs(host=False):
     return {"pins": json.loads((ROOT / "config/netsurf.json").read_text()), "features": FEATURES, "ciuki_image_handlers": ["PNG", "JPEG"],
-            "internet_options": {name:digest(ROOT / "apps/control" / name) for name in ("internet_options.h","internet_storage.h","profile_lock.h")},
+            "internet_options": {name:digest(ROOT / "apps/control" / name) for name in ("internet_options.h","internet_storage.h","content_advisor.h","profile_lock.h")},
             "metafile_records": digest(ROOT / "sdk/win32/gdi32/metafile_records.h"),
             "metafile_font": digest(ROOT / "apps/paint/default_font.h"),
             "stb_image": digest(ROOT / "third_party/stb/stb_image.h"),
@@ -497,7 +497,7 @@ def build(host=False, clean=False, directory=None):
         stream.write("\nS_FRONTEND += ciuki/js_memory.c ciuki/printing.c ciuki/print_layout.c ciuki/navigation.c ciuki/multipart.c ciuki/framebench.c\n")
     # Build only the desktop toolkit, without its v1/v2 client transport.
     desk_objects=[]
-    for source in [p for p in sorted((ROOT / "apps/libdeskui").glob("*.c")) if p.name!="client.c"] + sorted((ROOT / "apps/libprint").glob("*.c")) + [ROOT / "apps/desktop" / n for n in ("protocol.c", "compositor.c", "theme.c")] + ([] if host else [ROOT / "apps/files/registry_transport.c"]):
+    for source in [p for p in sorted((ROOT / "apps/libdeskui").glob("*.c")) if p.name!="client.c"] + [ROOT / "src/kernel/lib/sha256.c"] + sorted((ROOT / "apps/libprint").glob("*.c")) + [ROOT / "apps/desktop" / n for n in ("protocol.c", "compositor.c", "theme.c")] + ([] if host else [ROOT / "apps/files/registry_transport.c"]):
         # The folder is part of the name: libdeskui/dialog.c and libprint/dialog.c (G31)
         # must not replace each other in the archive.
         obj=folder / ("desk-" + source.parent.name + "-" + source.stem + ".o")

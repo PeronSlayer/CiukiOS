@@ -5,6 +5,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import runpy
 from pathlib import Path
 import subprocess
 import sys
@@ -86,6 +87,13 @@ def inputs():
                  "assets/sounds/kenney-interface/upstream.zip"))
     files.extend(ROOT / name for name in ("src/kernel/ndis/package.c", "src/kernel/ndis/package.h",
                  "src/kernel/lib/sha256.c", "src/kernel/include/ciuki/sha256.h"))
+    files.extend(ROOT / n for n in ("sdk/netsurf/port/trust_store.h", "sdk/netsurf/port/client_identity.h", "apps/control/certificate_sources.py"))
+    files.extend(ROOT / n for n in runpy.run_path(str(ROOT / "apps/control/certificate_sources.py"))["CRYPTO"])
+    files.extend((ROOT / "third_party/bearssl/inc").glob("*.h"))
+    files.extend(ROOT / "third_party/bearssl" / name for name in ("LICENSE.txt", "src/config.h", "src/inner.h",
+        "src/x509/x509_decoder.c", "src/codec/pemdec.c", "src/codec/dec32be.c", "src/codec/enc32be.c", "src/hash/sha2small.c",
+        "src/symcipher/des_ct.c", "src/symcipher/des_ct_cbcenc.c", "src/symcipher/des_support.c"))
+    if (ROOT / "apps/netshare").is_dir():files.extend((ROOT / "apps/netshare").glob("*.[ch]"))
     files.append(ROOT / "assets/brand/ciuki-logo.png")
     files.extend((ROOT / "third_party/bearssl/inc").glob("*.h"))
     files.extend(ROOT / "third_party/bearssl" / name for name in ("LICENSE.txt", "src/config.h", "src/inner.h", "src/symcipher/des_ct.c", "src/symcipher/des_ct_cbcenc.c", "src/symcipher/des_support.c"))
@@ -235,6 +243,16 @@ def build():
     sources["ciuknote"] += ["../ciuknote/fonts.c", "../control/fonts_service.c"]
     sources["control"] = ["../files/model.c", "users.c", "users_io.c", "startup.c", "win32_syscall.c", "win32_native.c", "win32_registry.c", "win32_service.c", "win32_restart.c", "win32_launch.c", "autoplay_registry.c", "../control/main.c", "../control/decoder.c", "../control/programs.c", "../control/components.c", "../control/app.c", "../control/accounts_client.c", "../logon/logon_proto.c", "../logon/client_ciuki.c", "../systools/devctl.c", "../systools/profiles.c", "../control/driver_pack_ui.c", "../control/driver_pack.c", "../control/driver_pack_io.c", "../../src/kernel/ndis/package.c", "../../src/kernel/lib/sha256.c", "../control/display.c", "../control/fonts.c", "../control/fonts_service.c", "sounds.c", "sound_storage.c", "settings.c", "power_policy.c", "settings_io.c", "wallpaper.c", "image.c"]
     sources["regedit"] = ["../regedit/main.c", "../regedit/app.c", "../accessories/acc.c"]
+    sources["control"].append("../control/provider.c")
+    sources["control"].append("../control/dialup.c")
+    sources["control"] += ["../control/multimedia.c", "../../sdk/pe/pe.c"]
+    sources["control"].append("../control/certificates.c")
+    sources["control"] += ["../../"+n for n in runpy.run_path(str(ROOT / "apps/control/certificate_sources.py"))["CRYPTO"]]
+    # nw2 owns these interfaces. Link its protected store when the service
+    # lane is integrated; an isolated cp build advertises no fake provider.
+    if (ROOT / "apps/netshare/share.h").is_file():
+        sources["control"] += ["../netshare/config.c", "../netshare/secrets.c", "../netshare/auth.c"]
+        sources["control"] += ["../../third_party/bearssl/src/symcipher/"+n for n in ("des_ct.c", "des_ct_cbcenc.c", "des_support.c")]
     sources["gfxdemo"] = ["../gfxdemo/main.c", "../gfxdemo/app.c", "../gfxdemo/scene.c", "../accessories/acc.c"]
     sources["printers"] = ["../printers/main.c", "../files/model.c", "../files/registry_transport.c", "../libprint/print.c", "../libprint/render.c", "../libprint/dialog.c",
                            "../accessories/acc.c", "../accessories/viewer_model.c", "../accessories/viewer_stb.c"]
@@ -243,12 +261,14 @@ def build():
     sources["netshare"] += ["../accessories/acc.c", "../libprint/print.c", *["../../third_party/bearssl/src/symcipher/"+name for name in ("des_ct.c", "des_ct_cbcenc.c", "des_support.c")]]
     for name, files in ACCESSORIES.items():
         sources[name] = [f"../accessories/{p}" for p in (*files, "acc.c")]
-    for name in ("ciuknote", "paint", "viewer", "wordpad"):
+    sources["control"] += ["../control/printing.c"]
+    for name in ("ciuknote", "paint", "viewer", "wordpad", "control"):
         sources[name] += ["../libprint/print.c", "../libprint/render.c", "../libprint/dialog.c"]
     for name, files in sources.items():
         commands[name] = [str(SDK / "bin/ciuki-cc"), *CFLAGS, *(["-DDP_NATIVE_VFS"] if name == "control" else []), "-I", str(ROOT / "apps/desktop"), "-I", str(ROOT / "sdk/win32/include"),
                           # G14 sfc.c and G32 users.c include the kernel's ciuki/sha256.h; the SDK headers win.
                           "-idirafter" + str(ROOT / "src/kernel/include"),  # joined: ciuki-cc forwards single "-" arguments
+                          *(["-I",str(ROOT / "third_party/bearssl/src"),"-I",str(ROOT / "third_party/bearssl/inc")] if name=="control" else []),
                           *(["-I",str(ROOT / "sdk/win32/lz32/mspack"),"-DHAVE_INTTYPES_H=1","-DSIZEOF_OFF_T=8"] if name=="help" else []),
                           *(["-I",str(ROOT / "third_party/bearssl/src"),"-I",str(ROOT / "third_party/bearssl/inc")] if name=="netshare" else []),
                           *(str(ROOT / "apps/desktop" / p) for p in files),

@@ -42,6 +42,40 @@ class ImagePayloadTests(unittest.TestCase):
         self.assertEqual((vendor / "LICENSE").read_text().strip(),
                          table.decode().split("\n#ifndef", 1)[0].strip())
 
+    def test_startup_disk_qualified_inputs(self):
+        parent=ROOT/'build/host';parent.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='rescue-inputs-',dir=parent) as temporary:
+            folder=Path(temporary);source=folder/'source.img'
+            # Small independent FAT16 fixture. No loader/kernel/image build.
+            start,sectors,fats,roots,data=1,4192,17,35,37
+            mbr=bytearray(512);mbr[450]=6;mbr[510:]=b'\x55\xaa';struct.pack_into('<II',mbr,454,start,sectors)
+            boot=bytearray(512);struct.pack_into('<HBHBHHBHHHII',boot,11,512,1,1,2,32,sectors,0xf8,fats,32,2,0,0);boot[510:]=b'\x55\xaa'
+            fat=bytearray(fats*512);struct.pack_into('<HH',fat,0,0xfff8,0xffff)
+            directory=bytearray(1024);contents={'KERNEL.SYS':b'qualified kernel'*110,'COMMAND.COM':b'pinned shell'*75}
+            identity={};cluster=2
+            with source.open('wb') as stream:
+                stream.truncate((sectors+1)*512);stream.seek(0);stream.write(mbr);stream.write(boot)
+                for index,(name,blob) in enumerate(contents.items()):
+                    count=(len(blob)+511)//512;stem,ext=name.split('.')
+                    entry=bytearray(32);entry[:11]=(stem.ljust(8)+ext).encode();entry[11]=0x20
+                    struct.pack_into('<H',entry,26,cluster);struct.pack_into('<I',entry,28,len(blob));directory[index*32:(index+1)*32]=entry
+                    for i in range(count):struct.pack_into('<H',fat,(cluster+i)*2,0xffff if i==count-1 else cluster+i+1)
+                    stream.seek((start+data+cluster-2)*512);stream.write(blob)
+                    identity['kernel' if index==0 else 'shell']={'sha256':hashlib.sha256(blob).hexdigest()};cluster+=count
+                for lba in (1,1+fats):stream.seek((start+lba)*512);stream.write(fat)
+                stream.seek((start+roots)*512);stream.write(directory)
+            notices=folder/'notices';notices.mkdir()
+            for name in ('CIUKIDOS.TXT','FDK-GPL2.TXT','FREECOM.TXT','SUPPL.TXT'):(notices/name).write_text(name+' preserved')
+            paths=image.startup_disk_payloads(source,identity,notices,folder/'rescue')
+            self.assertEqual(set(paths),{'/system/rescue/'+n for n in ('KERNEL.SYS','COMMAND.COM','BOOT12.BIN','COPYING.TXT','XCDROM.SYS','SHSUCDX.COM','CDNOTICE.TXT','FDISK.EXE','FDISK.INI','FDISKPT.INI','FORMAT.EXE','CHKDSK.EXE','SYS.COM','TOOLS.TXT','DOSFSCK.EXE')})
+            for name,blob in contents.items():self.assertEqual(paths['/system/rescue/'+name].read_bytes(),blob)
+            notice=paths['/system/rescue/COPYING.TXT'].read_text()
+            for name in ('CIUKIDOS.TXT','FDK-GPL2.TXT','FREECOM.TXT','SUPPL.TXT'):self.assertIn(name+' preserved',notice)
+            self.assertEqual(paths['/system/rescue/BOOT12.BIN'].read_bytes(),(ROOT/'third_party/freedos/1.3/boot12.bin').read_bytes())
+            identity['kernel']['sha256']='0'*64
+            with self.assertRaisesRegex(ValueError,'rescue source identity'):image.startup_disk_payloads(source,identity,notices,folder/'wrong')
+        print('PASS Startup Disk inputs: qualified kernel/shell identity, pinned FAT12 sector, all notices and stale-kernel refusal')
+
     def test_firmware_delivery_and_sfc(self):
         sources, directories, record = image.firmware_payloads()
         self.assertIn("/System/firmware", directories)
@@ -92,6 +126,13 @@ class ImagePayloadTests(unittest.TestCase):
         for name in ("linux-cmipci-v6.12-NOTICES.txt", "linux-cmipci-v6.12-GPL-2.0.txt"):
             self.assertEqual(sources[f"/system/licenses/{name}"], ROOT / "docs/licenses" / name)
             self.assertTrue(sources[f"/system/licenses/{name}"].is_file())
+
+    def test_timezone_map_notices_are_in_the_payload(self):
+        sources = image.desktop_license_payloads()
+        for destination, source in (("Natural-Earth-LICENSE.md", "NATURAL-EARTH-LICENSE.md"),
+                                    ("timezone-map-NOTICE.md", "README.md"), ("IANA-zone-tab.txt", "zone.tab")):
+            self.assertEqual(sources[f"/system/licenses/{destination}"], ROOT / "assets/maps" / source)
+            self.assertTrue(sources[f"/system/licenses/{destination}"].is_file())
 
     def setUp(self):
         parent = ROOT / "build/host"

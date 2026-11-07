@@ -184,11 +184,11 @@ static struct cp_setup_result setup_reply;
 static int setup_test_admin(void *ctx) { (void)ctx; return setup_is_admin; }
 static int setup_test_begin(void *ctx,int action,const char *id)
 {
-    (void)ctx; assert(action<0 || !strcmp(id,"games-native")); setup_calls++;
+    (void)ctx; assert(action<0 || action==2 || !strcmp(id,"games-native")); setup_calls++;
     setup_reply=(struct cp_setup_result){.count=1,.action=action};
     if (action>=0 && !setup_is_admin) setup_reply.error=-EPERM;
     else if (action==1 && !setup_cd_present) setup_reply.error=CP_COMPONENT_NO_CD;
-    else if (action>=0) setup_present=action ? 2 : 0;
+    else if (action>=0 && action!=2) setup_present=action ? 2 : 0;
     setup_reply.rows[0]=(struct cp_component){.id="games-native",.title="Games",.description="Two installed games.",.bytes=8192,.files=2,.present=(unsigned)setup_present};
     return 0;
 }
@@ -242,7 +242,13 @@ static void setup_page(void)
     assert(a.setup_wanted==6); du_dialog_close(&u); u.event(&u,&confirm,u.user); assert(!a.setup_wanted);
     at_click_widget(&u,CP_SETUP_CHECK+2); assert(du_dialog_id(&u)==CP_SETUP_CONFIRM && strstr(u.dialog.text,"Windows application support"));
     du_dialog_close(&u); u.event(&u,&confirm,u.user); assert(a.setup_wanted==6);
-    setup_select_tab(2); assert(du_get(&u,CP_SETUP_CREATE)->disabled);
+    setup_select_tab(2); assert(!du_get(&u,CP_SETUP_CREATE)->disabled);
+    int calls=setup_calls;
+    at_click_widget(&u,CP_SETUP_CREATE);assert(du_dialog_id(&u)==CP_SETUP_CREATE);
+    struct du_event disk={.id=CP_SETUP_CREATE,.type=DU_EV_DIALOG,.index=1};du_dialog_close(&u);u.event(&u,&disk,u.user);
+    assert(setup_calls==calls);
+    disk.index=0;u.event(&u,&disk,u.user);assert(a.setup_busy && setup_reply.action==2);cp_jobs_poll(&a);
+    assert(!a.setup_busy && a.setup.action==2);
     cp_detach(&a); du_release(&u);
     setup_is_admin=0; attach(CP_HOME); a.host.self_admin=setup_test_admin; a.host.setup_begin=setup_test_begin; a.host.setup_poll=setup_test_poll;
     cp_open(&a,CP_UNINSTALL); setup_select_tab(1); cp_jobs_poll(&a);
@@ -250,8 +256,10 @@ static void setup_page(void)
     int before=setup_calls;
     struct du_event forged={.type=DU_EV_ACTIVATE,.id=CP_SETUP_APPLY}; u.event(&u,&forged,u.user); assert(before==setup_calls);
     setup_select_tab(2); assert(du_get(&u,CP_SETUP_CREATE)->disabled);
+    forged.id=CP_SETUP_CREATE;u.event(&u,&forged,u.user);assert(before==setup_calls && !a.setup_busy);
+    forged.type=DU_EV_DIALOG;forged.index=0;u.event(&u,&forged,u.user);assert(before==setup_calls && !a.setup_busy);
     cp_detach(&a); du_release(&u); setup_is_admin=1;
-    puts("PASS CiukiOS Setup UI: three tabs, group checkboxes/sizes/Details, async progress, removal, CD Retry, re-add and Standard-user refusal; DOS support warning and dependency confirmations; Startup Disk deferred after beta");
+    puts("PASS CiukiOS Setup UI: three tabs, group checkboxes/sizes/Details, async progress, removal, CD Retry, re-add and Standard-user refusal; DOS support warning and dependency confirmations; Startup Disk confirmation/cancel/worker completion and forged Standard-user refusal");
 }
 static void programs_page(void)
 {
@@ -789,6 +797,15 @@ static void internet_page(void)
     at_click_widget(&u,1704);assert(internet_saves==4 && !strcmp(internet_saved.proxy_password,"password"));
     at_click_widget(&u,1724);assert(a.internet_tab==4 && !du_get(&u,1716)->disabled && !du_get(&u,1717)->disabled);
     at_click_widget(&u,1716);at_click_widget(&u,1717);assert(internet_defaulted==1 && internet_programs_opened==1);
+    at_click_widget(&u,1722);at_click_widget(&u,1750);assert(u.dialog.sheet);
+    u.dialog.items[4].value=0;u.dialog.items[5].value=0;u.dialog.items[6].value=0;
+    assert(!u.dialog.accept(&u,0,u.dialog.accept_ctx));du_dialog_close(&u);
+    at_click_widget(&u,1704);assert(!internet_saved.cookies[0] && !internet_saved.forms[0] && !internet_saved.downloads[0]);
+    at_click_widget(&u,1725);assert(a.internet_tab==5);
+    du_set_text(du_get(&u,1751),"deny.example");at_click_widget(&u,1704);
+    assert(!internet_allowed(&internet_saved,"deny.example",INTERNET_CONTENT));
+    assert(!internet_allowed(&internet_saved,"elsewhere.example",INTERNET_FORM));
+    assert(internet_allowed(&internet_saved,"workstation",INTERNET_FORM));
     cp_detach(&a);puts("PASS G26 Internet Properties: page/catalog, home/proxy/cache Apply, invalid values preserve saved settings");
 }
 static void failed_snapshot_reads(void)

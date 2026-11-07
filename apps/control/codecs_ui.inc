@@ -1,6 +1,6 @@
 /* Native Multimedia Advanced codec inventory and operations.
  * SPDX-License-Identifier: MIT */
-enum { C_CODEC_LIST=8700,C_CODEC_PROPERTIES,C_CODEC_CONFIGURE,C_CODEC_INSTALL,
+enum { C_CODEC_LIST=9400,C_CODEC_PROPERTIES,C_CODEC_CONFIGURE,C_CODEC_INSTALL,
        C_CODEC_REMOVE,C_CODEC_REFRESH,C_CODEC_BACK,D_CODEC_KIND,D_CODEC_HANDLER,
        D_CODEC_FILE,D_CODEC_REMOVE,D_CODEC_PROPERTIES };
 static const char *codec_error(unsigned e){
@@ -73,7 +73,7 @@ static void codec_build(struct cp_app *a){
     add(a,DU_BUTTON,C_CODEC_REMOVE,330,290,96,26,"Remove...")->disabled=a->codec_busy || !selected || (flags&CPC_BUILTIN);
     add(a,DU_BUTTON,C_CODEC_REFRESH,432,290,92,26,"Refresh")->disabled=a->codec_busy;
     add(a,DU_LABEL,1810,24,326,500,32,a->codec_note);
-    add(a,DU_BUTTON,C_CODEC_BACK,412,362,112,26,"Back");
+    add(a,DU_BUTTON,C_CODEC_BACK,412,42,112,26,"Back");
 }
 static void codec_properties(struct cp_app *a){
     if(a->codec_selected>=a->codec_catalog.count)return;

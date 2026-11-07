@@ -214,3 +214,43 @@ The MPR control and public connection/query/enumeration/restore/error APIs are
 bound. This does not provide the entire Windows MPR export surface. Host fixtures do not imply an independent
 peer, hardware result or complete NW client-row gate. See the validation and
 lane report for the remaining rows and exact commands.
+
+
+## fx-bc cp administration extension
+
+`NET_PROVIDER_ADMIN` is **0x4305**. nw1's independently added
+`NET_GET_COUNTERS` owns 0x4304; they must remain distinct at integration.
+The version-1 `ciuki_network_admin` record is 516 bytes, all fields copied
+and the writable response pinned before a mutation. GET returns the current
+machine generation, installed client/transport bits, adapter bindings and
+WINS policy. SET requires the retained SYSTEM/Administrator credential,
+checks the generation and refuses active connections/open network handles.
+The native transaction publishes NETWORK.CFG before publishing the new
+router policy. Failed/stale/busy saves leave the old policy in force. Recheck subject
+liveness after blocking persistence and immediately before namespace publication.
+
+The private `np_configure` and `np_configuration` interface preserves the
+positional `np_ops` layout. `np_password_register` attaches a password callback
+to an already registered provider; `np_password_change` selects it with the
+verified UID/session identity. The old/new password is transient. Successful
+change retires only that session's matching server/user credentials and marks
+old handles dead. The router never retries a lost password-change reply.
+The SMB provider uses MS-RAP NetUserPasswordSet2 (opcode 0x73), the exact
+LANMAN parameter descriptors and IPC$ transport. Its legacy remote-password
+format accepts 1..14 ASCII characters; rejected/malformed replies are errors.
+This operation is separate from map/reconnect authentication and from the
+native account service and local sharing-resource password store.
+
+WINS policy selects DHCP option 44 (up to twelve servers), two explicit
+servers, or no WINS; an explicit scope overrides DHCP option 47. DNS-encoded
+scope labels are bounded. Transport queries WINS before broadcast and checks
+transaction, owner name, source port and unicast server. A single adapter
+binding is also applied to the actual lwIP connection; no bound live adapter
+returns ENETDOWN. The bindings are client policy; they do not uninstall the
+machine's shared IP stack. The transport's policy reads occur while its
+router operation holds the router lock; DHCP's acquired values use the core
+port protection.
+
+Protocol and failure evidence: `tests/host/net/control_admin_run.py` and
+`tests/host/lwip/run.py`; the CP pages use completion workers and masked
+secret canvases. Independent Windows 98/Samba acceptance remains a lead run.

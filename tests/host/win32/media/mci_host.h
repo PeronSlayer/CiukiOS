@@ -52,3 +52,5 @@ extern size_t capture_frames, capture_cap;
 void out(const char *format, ...);
 void advance(uint32_t ms);
 #endif
+
+extern unsigned mci_output_last_request,mci_output_last_device;

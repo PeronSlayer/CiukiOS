@@ -135,6 +135,8 @@ static void network_build(struct cp_app *a)
         add(a,DU_BUTTON,N_RELEASE,224,336,88,24,"Release")->disabled=(uint8_t)(a->network_busy || !n->config.dhcp || !n->config.enabled);
     }
     add(a,DU_BUTTON,N_REFRESH,24,336,88,24,"Refresh")->disabled=(uint8_t)a->network_busy;
+    if(a->host.np_begin)add(a,DU_BUTTON,CP_NP_OPEN,120,336,196,24,"Clients and bindings...")->disabled=a->network_busy;
+    if(a->host.provider_begin)add(a,DU_BUTTON,CP_PROVIDER_OPEN,324,336,108,24,"Services...")->disabled=a->network_busy;
     if (a->network_busy) for (unsigned i=0;i<a->ui->count;i++) {
         struct du_widget *busy=&a->ui->widgets[i];
         if (busy->id>=N_LIST && busy->id<=N_SHARING) busy->disabled=1;

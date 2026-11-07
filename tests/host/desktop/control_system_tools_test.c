@@ -365,8 +365,16 @@ static void web_properties(void)
     assert(cfg.web_enabled && cfg.web[0].width==400 && !strcmp(cfg.web[0].url,"file:///Documents/Desktop.html"));
     du_set_text(du_get(&ui,CP_WEB_URL),"javascript:invalid");du_post(&ui,DU_EV_CHANGE,CP_WEB_URL,0);
     assert(cp_display_store(&app)<0 && !strstr(file,"javascript:"));
+    tab(CP_SCREEN_SETTINGS);assert(app.display_tab==CP_WEB);
+    du_post(&ui,DU_EV_SELECT,CP_WEB_LIST,1);assert(app.web_selected==0);
     du_set_text(du_get(&ui,CP_WEB_URL),"https://example.org/");du_post(&ui,DU_EV_CHANGE,CP_WEB_URL,0);
     assert(!cp_display_store(&app));
+    du_set_text(du_get(&ui,CP_WEB_WIDTH),"0");du_post(&ui,DU_EV_CHANGE,CP_WEB_WIDTH,0);
+    assert(cp_display_store(&app)<0);tab(CP_BACKGROUND);assert(app.display_tab==CP_WEB);
+    du_set_text(du_get(&ui,CP_WEB_WIDTH),"400");du_post(&ui,DU_EV_CHANGE,CP_WEB_WIDTH,0);
+    char long_url[220];memset(long_url,'a',sizeof(long_url)-1);memcpy(long_url,"https://",8);long_url[sizeof(long_url)-1]=0;
+    du_set_text(du_get(&ui,CP_WEB_URL),long_url);du_post(&ui,DU_EV_CHANGE,CP_WEB_URL,0);assert(cp_display_store(&app)<0);
+    du_set_text(du_get(&ui,CP_WEB_URL),"https://example.org/");du_post(&ui,DU_EV_CHANGE,CP_WEB_URL,0);assert(!cp_display_store(&app));
     unsigned revision=app.cfg.web_revision;click("Refresh Web items");assert(app.cfg.web_revision==revision+1);
     click("Remove item");assert(!app.cfg.web[0].url[0]);assert(!cp_display_store(&app));
     puts("PASS Web Display: add/edit, per-user serialization, invalid URL refusal, refresh, remove");

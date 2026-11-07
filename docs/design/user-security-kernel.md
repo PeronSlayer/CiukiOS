@@ -1761,9 +1761,12 @@ rights on every destination. The catalogue is public inventory, never a grant.
 `tests/host/desktop/components_test.c` bypasses the UI and checks Standard-user
 refusal for both operations. `tests/host/desktop/control_test.c` also sends a
 forged Apply event to the disabled Standard-user controls. Startup Disk's
-Create Disk control remains disabled until the rescue payload prerequisite is
-resolved; it introduces no new raw-write authorization. Existing
-`MEDIA_FORMAT`/`MEDIA_FLOPPY_WRITE` administrator checks remain in force.
+Create Disk action checks administrator status before confirmation and again
+before starting the worker. The worker rechecks authority before opening the
+media device. The existing `MEDIA_FLOPPY_WRITE` kernel administrator check,
+exact generation/capacity, boot-sector-last publication and readback remain
+in force. The payload is the qualified unified kernel; no new raw-write grant
+or account-repair bypass is introduced.
 
 All rows currently require the owned writable display grant, including
 queries (proc/syscalls_desktop.c:13–67). All proposed rows are own-session
@@ -1981,3 +1984,22 @@ The applet receives no SYSTEM descriptor or baseline-editing API. Census rows
 cover the call, both service actions and both private applet actions. H16 tests
 run the production adapter/VFS/policy and SFC scanner together for removal,
 re-addition, Standard/Guest refusal, sealed direct routes and invalid state.
+
+
+### fx-bc cp provider and Dial-Up census
+
+These additive operations keep the existing mandatory logon model; a network
+password is not a local account credential or a new elevation path.
+
+| Boundary | Authority and retained data | Verification |
+| --- | --- | --- |
+| Call 90 DUN GET/CONNECT/DISCONNECT (16..18) | Verified live interactive session; retain the subject through worker cleanup. Generation check; writable result pinned before connect/hangup. Other sessions cannot inspect active or retained previous connection details. Exclusive existing COM lease; no logger/mouse/VM takeover. | `tests/host/lwip/dialup_run.py`; syscall/i686 checks |
+| NET_PROVIDER_ADMIN (0x4305), GET | Live credential; nonsecret machine client/binding/WINS snapshot. | `tests/host/net/control_admin_run.py` |
+| NET_PROVIDER_ADMIN SET | Live SYSTEM or Administrator group. No interactive profile required for SYSTEM machine policy. Check generation and refuse active network resources; persist before publication. Standard/Guest controls are disabled with a reason, and forged events/kernel requests are refused. | native policy write/flush/rename cut fixture and real toolkit |
+| NET_PROVIDER_ADMIN PASSWORD | Verified live UID/session; remote provider proves the supplied old secret. Never saved locally; invalidate only matching session/server/user cached credentials after success; no uncertain replay. | real SMB/RAP peer and router fixture |
+| Phonebook save/remove and codec properties/install | Own profile for phonebook; no password persisted. Codec helper/installer executes with the existing caller's rights, with no native DLL load or SYSTEM descriptor handed to the panel. | `test_control_extensions.py`, independent authored PE fixture |
+
+Kernel and applet secret copies are erased on completion/page change. Native
+machine policy uses the protected C:/system/settings tree and existing FAT
+commit/rename transaction. No new account bypass, impersonation interface,
+policy opcode or privileged descriptor is created.

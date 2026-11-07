@@ -8,8 +8,10 @@
 #include <ciuki/files.h>
 #include <ciuki/entropy.h>
 #include "../fs/network_smb.h"
+#include "../fs/network_runtime.h"
+#include "lwip/ip4.h"
 #include "../../../sdk/libciuki/hosts.h"
-#include "../../../sdk/libciuki/name_wire.h"
+#include "network_name.h"
 struct tcp_owner { struct netconn *conn; struct netbuf *rx; uint32_t offset; uint64_t deadline; };
 static int error(err_t e)
 {
@@ -110,10 +112,22 @@ static void allow_broadcast(void *arg)
     if(o->conn->pcb.udp) ip_set_option(o->conn->pcb.udp,SOF_BROADCAST);
     sys_sem_signal(&o->done);
 }
+struct binding_request {uint32_t mask;ip_addr_t address;unsigned index;};
+static void select_binding(void *arg)
+{
+    struct binding_request *q=arg;struct netif *preferred=ip4_route(ip_2_ip4(&q->address));
+    struct netif *n;
+    NETIF_FOREACH(n) {
+        if(n->name[0]!='e' || n->name[1]!='n' || n->num>=2 || !(q->mask&(1u<<n->num)) || !netif_is_up(n) || !netif_is_link_up(n))continue;
+        if(!q->index || n==preferred)q->index=netif_get_index(n);
+        if(n==preferred)break;
+    }
+}
 static int netbios_name(const char *name,ip_addr_t *ip)
 {
-    uint8_t query[50]; uint16_t id=(uint16_t)(cu_now()^(uintptr_t)name);
-    if(!cu_nbns_query(query,id,name,0x20)) return -ENOENT;
+    uint8_t query[128];uint32_t wins[12]={0};char scope[64]={0};unsigned servers=network_name_policy(wins,scope);
+    uint16_t id=(uint16_t)(cu_now()^(uintptr_t)name);
+    unsigned query_bytes=network_name_query(query,id,name,scope);if(!query_bytes)return -EINVAL;
     struct netconn *conn=netconn_new(NETCONN_UDP); if(!conn) return -ENOMEM;
     struct broadcast_option option={.conn=conn};
     int e=error(sys_sem_new(&option.done,0));
@@ -124,10 +138,15 @@ static int netbios_name(const char *name,ip_addr_t *ip)
     netconn_set_nonblocking(conn,1);
     ip_addr_t broadcast; ip_addr_set_ip4_u32(&broadcast,0xffffffffu);
     uint8_t *reply=fs_contig_alloc(1536); if(!reply && !e) e=-ENOMEM;
-    for(unsigned attempt=0;!e && attempt<3;attempt++) {
+    for(unsigned attempt=0;!e && attempt<3*(servers+1);attempt++) {
+        unsigned which=attempt/3;ip_addr_t target=broadcast;
+        if(which<servers) {ip_addr_set_ip4_u32(&target,wins[which]);query[3]&=(uint8_t)~0x10u;}else query[3]|=0x10u;
+        struct binding_request binding={.mask=network_binding_mask(),.address=target};
+        e=error(tcpip_callback_wait(select_binding,&binding));if(!e && binding.mask!=3 && !binding.index)e=-ENETDOWN;
+        if(!e && binding.index)e=error(netconn_bind_if(conn,(u8_t)binding.index));if(e)break;
         struct netbuf *packet=netbuf_new(); if(!packet) { e=-ENOMEM; break; }
-        e=error(netbuf_ref(packet,query,sizeof(query)));
-        if(!e) e=error(netconn_sendto(conn,packet,&broadcast,137)); netbuf_delete(packet);
+        e=error(netbuf_ref(packet,query,(u16_t)query_bytes));
+        if(!e) e=error(netconn_sendto(conn,packet,&target,137)); netbuf_delete(packet);
         if(e) break;
         uint64_t end=cu_now()+500;
         while(cu_now()<end) {
@@ -136,9 +155,9 @@ static int netbios_name(const char *name,ip_addr_t *ip)
             if(r==ERR_WOULDBLOCK) { task_sleep_ms(1); continue; }
             if(r) { e=error(r); break; }
             unsigned bytes=netbuf_len(response); uint32_t address=0;
-            bool valid=netbuf_fromport(response)==137 && bytes<=1536;
+            bool valid=netbuf_fromport(response)==137 && bytes<=1536 && (which==servers || ip_addr_cmp(netbuf_fromaddr(response),&target));
             if(valid) { netbuf_copy(response,reply,(uint16_t)bytes);
-                valid=cu_name_answer(reply,bytes,query,sizeof(query),&address,0,0)!=0; }
+                valid=cu_name_answer(reply,bytes,query,query_bytes,&address,0,0)!=0; }
             netbuf_delete(response);
             if(valid) { ip_addr_set_ip4_u32(ip,address); fs_contig_free(reply,1536); netconn_delete(conn); return 0; }
         }
@@ -154,6 +173,7 @@ static int exact(struct tcp_owner *t,uint8_t *p,unsigned n,bool send)
 static int open_tcp(void *ctx,const struct smb_path *path,struct smb_io *io,void **owner)
 {
     (void)ctx; ip_addr_t ip; int e=0;
+    uint32_t bindings=network_binding_mask();if(!bindings)return -ENETDOWN;
     if(!ipaddr_aton(path->server,&ip) && !local_name(path->server,&ip)) {
         e=netbios_name(path->server,&ip);
         if(e==-ENOENT) e=error(netconn_gethostbyname(path->server,&ip));
@@ -164,6 +184,11 @@ static int open_tcp(void *ctx,const struct smb_path *path,struct smb_io *io,void
     for(unsigned attempt=0;attempt<2;attempt++) {
         e=deadline(t); if(e) break;
         t->conn=netconn_new(NETCONN_TCP); if(!t->conn) { e=-ENOMEM; break; }
+        struct binding_request binding={.mask=bindings,.address=ip};
+        e=error(tcpip_callback_wait(select_binding,&binding));
+        if(!e && bindings!=3 && !binding.index)e=-ENETDOWN;
+        if(!e && binding.index)e=error(netconn_bind_if(t->conn,(u8_t)binding.index));
+        if(e)break;
         netconn_set_nonblocking(t->conn,1);
         e=error(netconn_connect(t->conn,&ip,(uint16_t)(attempt ? 139 : 445)));
         while(e==-EAGAIN) {

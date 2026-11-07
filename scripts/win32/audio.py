@@ -22,7 +22,7 @@ def build(out,base,flags):
     imports={'GetProcessHeap':0,'HeapAlloc':12,'HeapFree':12,'CreateThread':24,
              'CreateEventA':16,'ResetEvent':4,'WaitForSingleObject':8,
              'SetThreadPriority':8,'ResumeThread':4,'TerminateThread':8,'CloseHandle':4,
-             'LoadLibraryA':4,'GetTickCount':0,'Sleep':4,'GetModuleHandleA':4,'GetProcAddress':8,'SetEvent':4,'PulseEvent':4,
+             'LoadLibraryA':4,'FreeLibrary':4,'GetTickCount':0,'Sleep':4,'GetModuleHandleA':4,'GetProcAddress':8,'SetEvent':4,'PulseEvent':4,
              'InitializeCriticalSection':4,'EnterCriticalSection':4,'LeaveCriticalSection':4,'GetCurrentThreadId':0,
              'CreateFileA':28,'GetFileSize':8,'ReadFile':20,'SetFilePointer':16,
              'GlobalMemoryStatus':4,'CreateFileMappingA':24,'MapViewOfFile':20,
@@ -37,7 +37,7 @@ def build(out,base,flags):
     result=[]
     # f5-12B: MCI core, string parser and the waveaudio/sequencer devices
     # live in winmm; avivideo is mciavi32.dll (build_mci_avi), loaded on use.
-    for dll,units in [('winmm.dll',['files','mix','runtime','wave','dscapture','timers','misc','joystick','mmio','playsound','midi','synth','mediaidle','mci','mcistr','mcitime','mciwave','mciseq','mcicd']),('dsound.dll',['dsound','mix'])]:
+    for dll,units in [('winmm.dll',['drivers','files','mix','runtime','wave','dscapture','timers','misc','joystick','mmio','playsound','midi','synth','mediaidle','mci','mcistr','mcitime','mciwave','mciseq','mcicd']),('dsound.dll',['dsound','mix'])]:
         objects=[];exports={};public=set()
         for unit in units:
             obj=out/f'audio-{unit}.obj'
