@@ -253,6 +253,9 @@ def build():
     if (ROOT / "apps/netshare/share.h").is_file():
         sources["control"] += ["../netshare/config.c", "../netshare/secrets.c", "../netshare/auth.c"]
         sources["control"] += ["../../third_party/bearssl/src/symcipher/"+n for n in ("des_ct.c", "des_ct_cbcenc.c", "des_support.c")]
+    # The certificate CRYPTO list (fx-bc-cp) and the share store (nw2) both
+    # bring BearSSL DES; link each source once.
+    sources["control"] = list(dict.fromkeys(sources["control"]))
     sources["gfxdemo"] = ["../gfxdemo/main.c", "../gfxdemo/app.c", "../gfxdemo/scene.c", "../accessories/acc.c"]
     sources["printers"] = ["../printers/main.c", "../files/model.c", "../files/registry_transport.c", "../libprint/print.c", "../libprint/render.c", "../libprint/dialog.c",
                            "../accessories/acc.c", "../accessories/viewer_model.c", "../accessories/viewer_stb.c"]
