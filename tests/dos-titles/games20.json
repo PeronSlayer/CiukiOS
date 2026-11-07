@@ -79,16 +79,16 @@
         "join_executable": null
       },
       "calibration": {
-        "image_sha256": "78cbff590c9c559f5c85cb7042ceb5a9eb341d0a2ff688b3e98b2e2f03ebf468",
+        "image_sha256": "92e88c33817e6e5e396e6abfca27ede3d120f06d1f21beb5679f785afbe4bb2e",
         "profile": "qemu-t23",
         "reviewer": "Lead",
-        "when": "2026-11-06T12:36:43Z",
-        "run_id": "93a55dd0",
+        "when": "2026-11-07T01:39:12Z",
+        "run_id": "75090338",
         "steps_identity": "caa780d10dc2c0705a028c827a902579111a97c6f9c32f2261f876ed4bdcf64c",
         "captures": {
-          "checkpoint.log": "65500cb59814cf4d14854bc55c176c3927b003c07ce2b0d46a2c053396a8d91e",
-          "checkpoint.png": "e744dc0439ebed021500273f0fad14f7a0560ad6c8b5779199181bd7ac642215",
-          "checkpoint.ppm": "560722b65740184dadba9e96530fbf3113175e0b7ba282971cf92f7e4ee7dcb7"
+          "checkpoint.log": "acbe39c4e56d77f4dd0fc6bdabcf551778a55d5e71799103074985f5339e3819",
+          "checkpoint.png": "b56b752b276ec40213b0f7d15416adc92106b484d0b9b4ed3550d54e86d01c76",
+          "checkpoint.ppm": "b6c4d6d689e8dfa45bdce8030449aae93147a2f3c60b3c574905b968934c526c"
         },
         "single": {
           "region": [
@@ -304,16 +304,16 @@
         "join_executable": null
       },
       "calibration": {
-        "image_sha256": "78cbff590c9c559f5c85cb7042ceb5a9eb341d0a2ff688b3e98b2e2f03ebf468",
+        "image_sha256": "92e88c33817e6e5e396e6abfca27ede3d120f06d1f21beb5679f785afbe4bb2e",
         "profile": "qemu-t23",
         "reviewer": "Lead",
-        "when": "2026-11-06T12:36:43Z",
-        "run_id": "27405411",
+        "when": "2026-11-07T01:39:12Z",
+        "run_id": "34e37e7d",
         "steps_identity": "a141f424f587fa1c8de0ffb9c6c013f9b80c0ee774cbc63f49ca95476259f67e",
         "captures": {
-          "checkpoint.log": "9c0d3a0f350a11eda3da0f0874c12627d424d900e419868d4ecb5fec2f3237aa",
-          "checkpoint.png": "f3cf70a7ae444e36fe0a5bb8bf017be11494d8251465142320801b1446d610b5",
-          "checkpoint.ppm": "92ed84a49170efb96f4ee9541f8327c13ce1ff8ac4eabdffb88c320109e57a9e"
+          "checkpoint.log": "092115969ccde692c6dfcf376b652288b90313335f9ab77822f48770a4bf3cb5",
+          "checkpoint.png": "79869009306111344c74661adfdbe8168814ef0f16bf89c6833339ab0c0cc51f",
+          "checkpoint.ppm": "b917b02d64c93db95e5d457fe5a5c9f1b2539700c2e193acb8c0025c3da62597"
         },
         "single": {
           "region": [
@@ -687,16 +687,16 @@
         "join_executable": null
       },
       "calibration": {
-        "image_sha256": "78cbff590c9c559f5c85cb7042ceb5a9eb341d0a2ff688b3e98b2e2f03ebf468",
+        "image_sha256": "92e88c33817e6e5e396e6abfca27ede3d120f06d1f21beb5679f785afbe4bb2e",
         "profile": "qemu-t23",
         "reviewer": "Lead",
-        "when": "2026-11-06T12:36:43Z",
-        "run_id": "5e67b899",
+        "when": "2026-11-07T01:39:12Z",
+        "run_id": "350d1f54",
         "steps_identity": "a1765f36e470cfab38a2d73d934a0b6bf3f0b23754d74fe576305567caefe7f1",
         "captures": {
-          "checkpoint.log": "3b1b740776b63c1d6c13cee9aec0bdcc5eb7ec865da6499f2e217fe57ffe6056",
-          "checkpoint.png": "25bb72a4bfe3a285fd834fd26777c0c3cf85306f75f064f5f5335473b8599e04",
-          "checkpoint.ppm": "4476219899b5ba4fe5c93df735f61c4c3c1572332a49ce7cc6b0dc470093784c"
+          "checkpoint.log": "081b4e8fde05afc6f5d3af6c0bdab8690cc7bd8a2edf0f161787fc5836fbc423",
+          "checkpoint.png": "c669f0fe8b4732a59abd27e6afc20dd7383ba23851853b785dbd1d16c77d30b9",
+          "checkpoint.ppm": "9f0125df986cdc32f580e21dbc89e83aa42201eb05ee7f6bfd07f66c6ec9d718"
         },
         "single": {
           "region": [
@@ -897,16 +897,16 @@
       ],
       "lan": null,
       "calibration": {
-        "image_sha256": "78cbff590c9c559f5c85cb7042ceb5a9eb341d0a2ff688b3e98b2e2f03ebf468",
+        "image_sha256": "92e88c33817e6e5e396e6abfca27ede3d120f06d1f21beb5679f785afbe4bb2e",
         "profile": "qemu-t23",
         "reviewer": "Lead",
-        "when": "2026-11-06T12:36:43Z",
-        "run_id": "498a248a",
+        "when": "2026-11-07T01:39:12Z",
+        "run_id": "a506fa47",
         "steps_identity": "43fc2d91d62902828ba6cfd85ed61170ea23858f27d1be0804872500168a3895",
         "captures": {
-          "checkpoint.log": "7cbfe86423650074a1472a2b20fd32948992252925b68ddb12cc7cb7ed8ca04d",
-          "checkpoint.png": "ab6e5602e3dad9887c080108623e4a8b338c9fd4c21c03c52974b981305f280c",
-          "checkpoint.ppm": "401fbc890b2e139e0c7eda2d104efd0d4c7e4220a447cbaee07afa45a58e347e"
+          "checkpoint.log": "2aa7f18410f33186ef404468fd50a0a785d1113a443feae380dc4ec1342fb921",
+          "checkpoint.png": "d36cb0ff69a9da30e417072a4d9e3ea2ba3f77421a171ecc2ede143a5487f5cc",
+          "checkpoint.ppm": "9d6ad1077a4c13f476bbb8c92648d86fa52e13de3630af2fac70f956f4e5a9c3"
         },
         "single": {
           "region": [
@@ -1083,14 +1083,14 @@
         "join_executable": null
       },
       "calibration": {
-        "image_sha256": "78cbff590c9c559f5c85cb7042ceb5a9eb341d0a2ff688b3e98b2e2f03ebf468",
+        "image_sha256": "92e88c33817e6e5e396e6abfca27ede3d120f06d1f21beb5679f785afbe4bb2e",
         "profile": "qemu-t23",
         "reviewer": "Lead",
-        "when": "2026-11-06T12:36:43Z",
-        "run_id": "71f52938",
+        "when": "2026-11-07T01:39:12Z",
+        "run_id": "5e6c5b0b",
         "steps_identity": "a850d7240690d7667a452c61bdf612274a2d7bf135fc1247a07138f939734479",
         "captures": {
-          "checkpoint.log": "c68328244e0f853d495d495cb242bcb8f5927a8dfd2654b33b53cd874bfa5324",
+          "checkpoint.log": "35c0df2ecb41c3121dd4e7fac486bc082622eeef9295f48a72021865a6919e51",
           "checkpoint.png": "899791735d8ffc2914f1f65badb9feaf764f8b6180f2d5e0fef21ac0633c7631",
           "checkpoint.ppm": "2e85a72d3fb9a0d70a94c9846ed1e65fb3adf35d602937ae531a831db6cfeea2"
         },
@@ -1282,16 +1282,16 @@
         "join_executable": null
       },
       "calibration": {
-        "image_sha256": "78cbff590c9c559f5c85cb7042ceb5a9eb341d0a2ff688b3e98b2e2f03ebf468",
+        "image_sha256": "92e88c33817e6e5e396e6abfca27ede3d120f06d1f21beb5679f785afbe4bb2e",
         "profile": "qemu-t23",
         "reviewer": "Lead",
-        "when": "2026-11-06T12:36:43Z",
-        "run_id": "c72d7fb7",
+        "when": "2026-11-07T01:39:12Z",
+        "run_id": "bbac2916",
         "steps_identity": "7b339ec3504cf7bdd45638776434e8738619096931b4162cab5df3be8e21bb2b",
         "captures": {
-          "checkpoint.log": "fbd7d0b02b874a1327a4cd548dd0ec5942b46bccc4c98bb37770109655b96283",
-          "checkpoint.png": "1c2734b41ea6dbc449c25aca764912b8a143bef1d4f0424bc600a864397dd004",
-          "checkpoint.ppm": "ca0f4dadc846af334122e70fcacd2ba7d3a38f694abb854506ffffaebb40162c"
+          "checkpoint.log": "d6856c3cb7a19f1c1980fa8ed55e79656c3f31efe902511fe14beaafb28c5cf4",
+          "checkpoint.png": "c986ac7f02218a201875666201c4edcf8a876b0cf52847c3092369a6010e1d64",
+          "checkpoint.ppm": "14b3342304d8f60bbe86075b8ca64ceac3fab36b4d0eb6db0ebda203c0367811"
         },
         "single": {
           "region": [
@@ -1506,14 +1506,14 @@
         "join_executable": null
       },
       "calibration": {
-        "image_sha256": "78cbff590c9c559f5c85cb7042ceb5a9eb341d0a2ff688b3e98b2e2f03ebf468",
+        "image_sha256": "92e88c33817e6e5e396e6abfca27ede3d120f06d1f21beb5679f785afbe4bb2e",
         "profile": "qemu-t23",
         "reviewer": "Lead",
-        "when": "2026-11-06T12:36:43Z",
-        "run_id": "5b7eb96f",
+        "when": "2026-11-07T01:39:12Z",
+        "run_id": "4b32d192",
         "steps_identity": "15461fbcfddde788333707d40274d4bcf8cb5c7d95b43191c0832a15e4223f26",
         "captures": {
-          "checkpoint.log": "a646f48f1f61b75027f45c514fb59797fea8a30ce805c43940e8124194799082",
+          "checkpoint.log": "cdcbd5c670abb28baaf50e690f497850723a2220998b0d4ab83ed793e819ff7d",
           "checkpoint.png": "8e64a5672cb48b2e95c48df18cf9df9e2df9383be669458dedd6707cd45f16cd",
           "checkpoint.ppm": "a8249eaf180bbf7c8837f58c3ac233fc9a66129553cd088299529eee408f64d9"
         },
@@ -1706,16 +1706,16 @@
         "join_executable": null
       },
       "calibration": {
-        "image_sha256": "78cbff590c9c559f5c85cb7042ceb5a9eb341d0a2ff688b3e98b2e2f03ebf468",
+        "image_sha256": "92e88c33817e6e5e396e6abfca27ede3d120f06d1f21beb5679f785afbe4bb2e",
         "profile": "qemu-t23",
         "reviewer": "Lead",
-        "when": "2026-11-06T12:36:43Z",
-        "run_id": "44e9be43",
+        "when": "2026-11-07T01:39:12Z",
+        "run_id": "f76181be",
         "steps_identity": "3146c6d59764352e1b0fc67bd20d77638bff312b480b6579ae4ff3498625cbce",
         "captures": {
-          "checkpoint.log": "7fa6c235ce6600be57145cb8c76dd0de8b32bd15c5594a34829cd1f1088d648e",
-          "checkpoint.png": "a817d6b9334a8fc5395314987dc27a3187c85a60959999beaa33f5722db9feac",
-          "checkpoint.ppm": "6a638c8c43c4b354cde1db9c35149ab5d408d0d01f22b9e7c176ebb61f546ef4"
+          "checkpoint.log": "ae748a14a39dca0ebd1fbf706d96342242f35e8c90e79129635bfa224168d46c",
+          "checkpoint.png": "90eb655f4caa31fc8cc6b6cca5ef55c82cc7bb6ea1550dcc76f397223a2057de",
+          "checkpoint.ppm": "3a880683b2f33c31f26275556457cb3af794574a49b8d051ce973063b9229742"
         },
         "single": {
           "region": [
@@ -3267,16 +3267,16 @@
       ],
       "lan": null,
       "calibration": {
-        "image_sha256": "78cbff590c9c559f5c85cb7042ceb5a9eb341d0a2ff688b3e98b2e2f03ebf468",
+        "image_sha256": "92e88c33817e6e5e396e6abfca27ede3d120f06d1f21beb5679f785afbe4bb2e",
         "profile": "qemu-t23",
         "reviewer": "Lead",
-        "when": "2026-11-06T12:36:43Z",
-        "run_id": "ef01392e",
+        "when": "2026-11-07T01:39:12Z",
+        "run_id": "e318dea0",
         "steps_identity": "ffb72585137ea2f6dcec009a27090157d408d5b91fb5da723f4051c4518efd1f",
         "captures": {
-          "checkpoint.log": "07c335619e883a3ba1fa174c8b565e76ced24669434667cc0c2e75f88b667abd",
-          "checkpoint.png": "97fdd39ceeeb829ed88fbf40c7fe124d37bcb911aca2e0c6ac2c2efb1e5ea082",
-          "checkpoint.ppm": "76b315ed0d74c5af388bf29caed955747e51bc4ba9986d639579d2eb035f7d85"
+          "checkpoint.log": "d4031ddec8900281eb670d7a36e8757985663aeb5bb9f3ec26fa52b965e0b4d4",
+          "checkpoint.png": "dd7c58c1edfef508a25ce3b411d2379379ea949e88beb25243c3a459d701449f",
+          "checkpoint.ppm": "5cba3b29a66f01d61083770ca5bdeacb748c87c47698b4e455443a164c0b295f"
         },
         "single": {
           "region": [
@@ -4175,16 +4175,16 @@
       ],
       "lan": null,
       "calibration": {
-        "image_sha256": "78cbff590c9c559f5c85cb7042ceb5a9eb341d0a2ff688b3e98b2e2f03ebf468",
+        "image_sha256": "92e88c33817e6e5e396e6abfca27ede3d120f06d1f21beb5679f785afbe4bb2e",
         "profile": "qemu-t23",
         "reviewer": "Lead",
-        "when": "2026-11-06T12:36:43Z",
-        "run_id": "278dfbf9",
+        "when": "2026-11-07T01:39:12Z",
+        "run_id": "d4c26314",
         "steps_identity": "f9fa1b9c90b8f4a12f0120202192969f76c06eacf5be60bc295e6a6caab85cff",
         "captures": {
-          "checkpoint.log": "ab89a89509dcf364a94ca39dbdbb96b215ef31573b68d2fd9c5d93c1ff6a3189",
-          "checkpoint.png": "0c910f4c0ef104c563f59685cd2c3ea865f51d245a32e56bf30db3d4acb887a9",
-          "checkpoint.ppm": "f77dabee987355a8ab412ad19285ba3377843aff239935eda6c3b2f25462cc13"
+          "checkpoint.log": "260a94bb99603cbe334b432b0a493f9651be7521a6ce3c12a0b1e76bfb9411ce",
+          "checkpoint.png": "7859f5922d3037c7c7f3e8035eada2bd792d057285cf14705d122fcdc0bc0c30",
+          "checkpoint.ppm": "7980b5fb64579a7eb0e6a71e90859512642dffb8b0c94653e376aca7c7de64c7"
         },
         "single": {
           "region": [
