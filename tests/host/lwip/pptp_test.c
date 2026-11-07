@@ -54,11 +54,11 @@ static void w32(uint8_t *p,uint32_t v) {w16(p,v>>16);w16(p+2,v);}
 #define REMOTE 0x0a140009u   /* 10.20.0.9 on the private network */
 static struct netif lan;
 static unsigned scenario;
-enum { NORMAL,BAD_PASSWORD,BUSY,NO_ECHO,REFUSE };
+enum { NORMAL,BAD_PASSWORD,BUSY,NO_ECHO,REFUSE,PEER_IS_SERVER,QUIRKS };
 static bool mppe_on;
 
 /* ---- statistics observed by the assertions */
-static unsigned stopccrp,sccrq,ocrq,ccrq,stopccrq,echo_requests,echo_replies,lcp_terms,chap_ok,dns_queries,lan_udp,ip_echo,bad_gre,gre_seq_errors,acks_seen,lcp_echo;
+static unsigned split_answers,stopccrp,sccrq,ocrq,ccrq,stopccrq,echo_requests,echo_replies,lcp_terms,chap_ok,dns_queries,lan_udp,ip_echo,bad_gre,gre_seq_errors,acks_seen,lcp_echo;
 static uint16_t client_call;static uint32_t next_client_seq;
 static uint8_t ocrq_window[2];
 
@@ -203,6 +203,7 @@ static void peer(const uint8_t *frame,unsigned n)
             if(!lcp_sent) {const uint8_t options[]={3,5,0xc2,0x23,0x81};reply(proto,1,77,options,sizeof(options));lcp_sent=1;}
         } else if(p[0]==2 && p[1]==77 && !challenge_sent) {uint8_t c[23]={16};memcpy(c+1,challenge,16);memcpy(c+17,"SERVER",6);reply(0xc223,1,31,c,23);challenge_sent=1;}
         else if(p[0]==5) {if(getenv("PPTP_DEBUG"))fprintf(stderr,"term id %u at %llu\n",p[1],(unsigned long long)cu_now());lcp_terms++;reply(proto,6,p[1],NULL,0);}
+        else if(p[0]==10 && p[1]==200)split_answers++;
         else if(p[0]==9) {lcp_echo++;uint8_t e[64];memcpy(e,p+4,n-4);memset(e,0,4);reply(proto,10,p[1],e,n-4);}
     } else if(proto==0xc223 && n>=4)verify_chap(p,n);
     else if(proto==0x8021 && n>=4 && p[0]==1) {
@@ -216,7 +217,8 @@ static void peer(const uint8_t *frame,unsigned n)
             }
         }
         if(needs)reply(proto,3,p[1],desired,used);else reply(proto,2,p[1],p+4,n-4);
-        if(!ipcp_sent) {const uint8_t addr[]={3,6,10,8,0,1};reply(proto,1,78,addr,sizeof(addr));ipcp_sent=1;}
+        /* PEER_IS_SERVER: the tunnel peer has the server's own address. */
+        if(!ipcp_sent) {const uint8_t inner[]={3,6,10,8,0,1},outer[]={3,6,203,0,113,5};reply(proto,1,78,scenario==PEER_IS_SERVER ? outer : inner,6);ipcp_sent=1;}
     } else if(proto==0x80fd && n>=4 && p[0]==1) {
         if(mppe_on) {
             assert(n==10 && p[4]==18 && p[5]==6 && (p[9]&64) && (p[6]&1));reply(proto,2,p[1],p+4,n-4);
@@ -286,9 +288,13 @@ static void dns_input(const uint8_t *u,unsigned n)
     w16(r+at,0xc00c);w16(r+at+2,1);w16(r+at+4,1);w32(r+at+6,60);w16(r+at+10,4);w32(r+at+12,SERVER);at+=16;
     uint8_t d[600];w16(d,53);memcpy(d+2,u,2);w16(d+4,at+8);w16(d+6,0);memcpy(d+8,r,at);inject(LAN_DNS,17,d,at+8);
 }
+static unsigned link_down_sends;
 static err_t lan_output(struct netif *n,struct pbuf *p,const ip4_addr_t *next)
 {
-    (void)n;(void)next;uint8_t b[2048];unsigned len=p->tot_len;assert(len<=sizeof(b) && pbuf_copy_partial(p,b,(u16_t)len,0)==len);
+    (void)next;
+    if(!netif_is_link_up(n)) {   /* cable pulled: count GRE still pushed at it */
+        uint8_t proto=0;if(pbuf_copy_partial(p,&proto,1,9)==1 && proto==47)link_down_sends++;return ERR_OK;
+    }uint8_t b[2048];unsigned len=p->tot_len;assert(len<=sizeof(b) && pbuf_copy_partial(p,b,(u16_t)len,0)==len);
     unsigned hl=(b[0]&15)*4;uint32_t to=be32(b+16);
     assert(be32(b+12)==CLIENT);
     if(b[9]==6 && to==SERVER)tcp_input(b+hl,len-hl);
@@ -319,6 +325,27 @@ static struct probe probe(void) {struct probe r;assert(tcpip_callback_wait(probe
 static void server_cdn(void *unused) {(void)unused;uint8_t r[148]={0};w16(r+12,0x4242);r[14]=3;control_send(13,r,148);}
 static void server_stop(void *unused) {(void)unused;uint8_t r[16]={0};r[12]=1;control_send(3,r,16);}
 static void server_echo(void *unused) {(void)unused;uint8_t r[16]={0};w32(r+12,0x77777777u);control_send(5,r,16);}
+static void server_quirks(void *unused)
+{
+    (void)unused;uint8_t r[168]={0};
+    w16(r+12,0x7777);control_send(15,r,24);          /* SLI, foreign Call ID */
+    control_send(14,r,40);                            /* WEN */
+    control_send(99,r,16);                            /* unknown type */
+    w16(r+12,0x0100);r[14]=1;control_send(2,r,156);   /* SCCRP out of phase */
+}
+/* A data packet whose GRE header is split across two pbufs. */
+static void server_split(void *unused)
+{
+    (void)unused;uint8_t r[32],g[64];
+    /* An LCP Echo-Request (id 200): the client answers it through the tunnel. */
+    uint8_t lcp[]={0xff,0x03,0xc0,0x21,9,200,0,8,0,0,0,0};unsigned n=sizeof(lcp);
+    g[0]=0x30;g[1]=0x81;w16(g+2,0x880b);w16(g+4,n);w16(g+6,client_call);w32(g+8,server_seq++);w32(g+12,last_client_seq);memcpy(g+16,lcp,n);
+    (void)r;uint8_t b[128];memset(b,0,20);b[0]=0x45;w16(b+2,20+16+n);b[8]=64;b[9]=47;w32(b+12,SERVER);w32(b+16,CLIENT);w16(b+10,(uint16_t)~sum16(b,20,0));memcpy(b+20,g,16+n);
+    struct pbuf *head=pbuf_alloc(PBUF_RAW,26,PBUF_RAM),*rest=pbuf_alloc(PBUF_RAW,(u16_t)(20+16+n-26),PBUF_RAM);
+    assert(head && rest && pbuf_take(head,b,26)==ERR_OK && pbuf_take(rest,b+26,(u16_t)(20+16+n-26))==ERR_OK);
+    pbuf_cat(head,rest);assert(lan.input(head,&lan)==ERR_OK);
+}
+static void lan_link(void *up) {if(up)netif_set_link_up(&lan);else netif_set_link_down(&lan);}
 static void server_duplicate(void *unused) {(void)unused;assert(last_frame_n);gre_send(last_frame,last_frame_n,true);}
 static void server_ack(void *unused) {(void)unused;if(ack_owed) {uint8_t g[12]={0x20,0x81,0x88,0x0b,0,0};w16(g+6,client_call);w32(g+8,last_client_seq);inject(SERVER,47,g,12);ack_owed=false;}}
 static void reset_peer(void *unused)
@@ -437,6 +464,28 @@ int main(void)
     scenario=NORMAL;assert(!connect_vpn("203.0.113.5",CIUKI_DUN_DEFAULT_ROUTE));wait_state(CIUKI_DUN_CONNECTED,8000);
     owner.live=false;end=cu_now()+10000;while(net_dialup_busy() && cu_now()<end)cu_sleep(5);owner.live=true;
     assert(!net_dialup_busy() && !owner.refs);offline_checks();
-    puts("PASS actual lwIP PPTP: SCCRQ/OCRQ/SLI/Echo/CCRQ-CDN/StopCCRQ, enhanced GRE seq/ack/duplicate drop, MS-CHAPv2 + stateless MPPE-128 both directions, IPCP/DNS, default gateway, host route to the server, class route, DNS host name, server clear/stop, bad password, busy/refused, keep-alive timeout, ownership and logoff cleanup");
+    /* 7. review HIGH 1b: the tunnel peer is the server's own address, so the
+     * interface loop routes the server into the tunnel; GRE and the control
+     * connection stay on the LAN, data and keep-alives still flow. */
+    /* PPTP_ONLY_LOWER=1 skips to scenario 8 (failing-before evidence). */
+    if(!getenv("PPTP_ONLY_LOWER")) {
+    scenario=PEER_IS_SERVER;unsigned replies=echo_replies,cleared7=ccrq;
+    assert(!connect_vpn("203.0.113.5",CIUKI_DUN_DEFAULT_ROUTE));r=wait_state(CIUKI_DUN_CONNECTED,8000);assert(r.peer==PP_HTONL(SERVER));
+    payload();assert(tcpip_callback_wait(server_echo,NULL)==ERR_OK);end=cu_now()+2000;while(echo_replies==replies && cu_now()<end)cu_sleep(5);assert(echo_replies==replies+1);
+    /* review LOW 4 and 6: tolerated control messages and a split GRE header. */
+    assert(tcpip_callback_wait(server_quirks,NULL)==ERR_OK);assert(tcpip_callback_wait(server_split,NULL)==ERR_OK);
+    end=cu_now()+2000;while(!split_answers && cu_now()<end)cu_sleep(5);assert(split_answers==1 && get(&owner).state==CIUKI_DUN_CONNECTED);
+    payload();disconnect();r=wait_state(CIUKI_DUN_OFFLINE,8000);assert(!r.error && ccrq==cleared7+1);offline_checks();
+    }
+
+    /* 8. review HIGH 1a: the interface that reached the server goes down
+     * under a default-route tunnel: the tunnel closes at once with
+     * -ENETDOWN instead of routing GRE into itself. */
+    scenario=NORMAL;assert(!connect_vpn("203.0.113.5",CIUKI_DUN_DEFAULT_ROUTE));wait_state(CIUKI_DUN_CONNECTED,8000);
+    uint64_t dropped_at=cu_now();assert(tcpip_callback_wait(lan_link,NULL)==ERR_OK);
+    r=wait_state(CIUKI_DUN_FAILED,3000);assert(r.error==-ENETDOWN && cu_now()-dropped_at<3000 && !link_down_sends);
+    struct probe down=probe();assert(down.fallback==&lan);
+    assert(tcpip_callback_wait(lan_link,(void *)1)==ERR_OK);offline_checks();
+    puts("PASS actual lwIP PPTP: SCCRQ/OCRQ/SLI/Echo/CCRQ-CDN/StopCCRQ, enhanced GRE seq/ack/duplicate drop, MS-CHAPv2 + stateless MPPE-128 both directions, IPCP/DNS, default gateway, host route to the server, class route, DNS host name, server clear/stop, bad password, busy/refused, keep-alive timeout, ownership and logoff cleanup, server-as-peer and lower-link loss without tunnel recursion, tolerated SLI/WEN/unknown/out-of-phase messages, split GRE header");
     cu_host_shutdown();OSSL_PROVIDER_unload(legacy);OSSL_PROVIDER_unload(normal);return 0;
 }

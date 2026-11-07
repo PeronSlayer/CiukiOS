@@ -49,6 +49,19 @@ struct link {
     char master_name[16];
     int backup;
 };
+/* fx-net-scope (review MEDIUM 2): a Direct Cable Connection is a sharing
+ * link of its own, as the Windows 98 DCC host shares over its cable. It is
+ * added only while a cable session (not an ISP dial-up or a VPN tunnel,
+ * whose Dial-Up adapter Windows 98 leaves unbound from File and Printer
+ * Sharing) is connected and both ends are in 169.254.55.0/30. Its "subnet"
+ * is that /30 and its broadcast target is the peer itself. Addresses are in
+ * network byte order. */
+static int cable_address(uint32_t address) { return (ntohl(address)&0xfffffffcu)==0xa9fe3700u; }
+static __attribute__((unused)) int cable_link(int connected_cable,uint32_t address,uint32_t peer,struct link *out)
+{
+    if (!connected_cable || !cable_address(address) || !cable_address(peer) || address==peer) return 0;
+    *out=(struct link){.address=address,.mask=htonl(0xfffffffcu),.broadcast=peer};return 1;
+}
 static unsigned local_addresses(struct link *out)
 {
 #ifdef __CIUKIOS__
@@ -59,6 +72,10 @@ static unsigned local_addresses(struct link *out)
         c=(struct ciuki_net_control){.version=1,.size=sizeof(c),.index=i};
         if (!ciuki_net_info(CIUKI_NET_INFO_CONFIG,&c,sizeof(c)) && c.address && c.mask && c.config.enabled && c.link) out[n++]=(struct link){.address=c.address,.mask=c.mask,.broadcast=c.address|~c.mask};
     }
+    /* The serial slot only (never the tunnel slot): a connected DCC session. */
+    struct ciuki_dialup d={.version=CIUKI_DUN_VERSION,.size=sizeof(d)};
+    if (n<INTERFACES && !ciuki_dialup_control(CIUKI_DUN_GET,&d) && !(d.flags&CIUKI_DUN_VPN) &&
+        cable_link(d.state==CIUKI_DUN_CONNECTED && (d.flags&(CIUKI_DUN_CABLE_HOST|CIUKI_DUN_CABLE_GUEST)),d.address,d.peer,&out[n])) n++;
     return n;
 #else
     out[0]=(struct link){.address=inet_addr("127.0.0.1"),.mask=inet_addr("255.0.0.0"),.broadcast=inet_addr("127.255.255.255")};return 1;
@@ -69,15 +86,6 @@ static struct link *link_for(struct link *links,unsigned n,uint32_t address)
     for (unsigned i=0;i<n;i++) if ((address&links[i].mask)==(links[i].address&links[i].mask)) return &links[i];
     return n ? &links[0] : NULL;
 }
-/* fx-net-scope: a computer reached only through point-to-point links
- * (Direct Cable Connection host, Dial-Up) has no broadcast adapter to
- * register its names on. No name can conflict there, so its shares are
- * served on every connected transport and node-status queries (RFC 1002
- * 4.2.17, the guest's "View Host" lookup) are answered. */
-static int link_free_service(unsigned count,const struct ns_config *config)
-{ return !count && (config->files || config->printers); }
-static int status_query(const uint8_t *p,size_t n)
-{ return n>=50 && p[46]==0 && p[47]==0x21; }
 static void datagram(int fd,unsigned port,uint32_t address,const uint8_t *p,size_t n)
 {
     if (fd<0 || !n) return;
@@ -169,9 +177,8 @@ int ns_daemon(const char *path)
             if (!ns_equal(selected,requested)) { strcpy(selected,requested);for (unsigned i=0;i<INTERFACES;i++) { ns_sync_close(&syncs[i]);syncs[i].next=0; } }
             strcpy(browser->selected,selected);ns_browser_expire(browser,now);cache(browser);
             if (count && (config->files || config->printers || config->browse)) { if (fd[0]<0) fd[0]=endpoint(137,1);if (fd[1]<0) fd[1]=endpoint(138,1); }
-            else if (link_free_service(count,config)) { if (fd[0]<0) fd[0]=endpoint(137,1); }
         }
-        int available=link_free_service(count,config);
+        int available=0;
         for (unsigned i=0;i<count;i++) {
             struct link *l=&links[i];uint8_t packet[2048],payload[80];
             if (ns_sync_step(&syncs[i],browser,now)>0) cache(browser);
@@ -233,11 +240,7 @@ int ns_daemon(const char *path)
         for (unsigned i=0;i<2;i++) if (fd[i]>=0 && fds[i].revents&POLLIN) {
             uint8_t *in=datagrams,*out=datagrams+2048;struct sockaddr_in from;socklen_t size=sizeof(from);ssize_t n=recvfrom(fd[i],in,2048,0,(void *)&from,&size);
             if (n<=0 || size!=sizeof(from) || from.sin_family!=AF_INET) continue;
-            struct link *l=link_for(links,count,from.sin_addr.s_addr);
-            if (!l) {
-                if (i==0 && status_query(in,(size_t)n)) { int bytes=ns_nb_reply(config,0,0,in,(size_t)n,out,2048);if (bytes>0) datagram(fd[0],ntohs(from.sin_port),from.sin_addr.s_addr,out,(size_t)bytes); }
-                continue;
-            }
+            struct link *l=link_for(links,count,from.sin_addr.s_addr);if (!l) continue;
             if (i==0) {
                 /* Resolvers can query from ephemeral ports. Registration
                  * replies still come from the name-service port. */

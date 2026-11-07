@@ -143,6 +143,9 @@ int main(int argc, char **argv)
     at_click_widget(&ui2, DCC_START); assert(connects == 4 && strstr(ui2.dialog.text, "Passwords are not saved")); at_tap(&ui2, DU_KEY_ENTER);
     type(&ui2, DCC_PASSWORD, "s3cret");
     fail_next = -EBUSY; at_click_widget(&ui2, DCC_START); assert(connects == 4 && strstr(ui2.dialog.text, "COM2 is in use"));
+    /* A standard user cannot be the host (the kernel refuses with -EPERM). */
+    at_tap(&ui2, DU_KEY_ENTER); fail_next = -EPERM; at_click_widget(&ui2, DCC_START);
+    assert(connects == 4 && strstr(ui2.dialog.text, "Only an administrator") && strstr(ui2.dialog.text, "guest"));
     free(config);
     puts("PASS dcc: settings, record, RFC 1002 node status with the netshare responder, parallel refusal, guest connect/name/View Host, host listen/password/re-listen, sharing notice, serial slot conflicts");
     return 0;

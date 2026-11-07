@@ -128,20 +128,52 @@ NTVDM are not used.
     then RFC 1002 sessions on 139 with `*SMBSERVER`). The address form is
     used because NetBIOS broadcast name resolution does not cross a /32
     point-to-point link; the host name is shown in the window.
-11. **Peer server on point-to-point only computers.** The netshare daemon
-    served shares only after registering names on a broadcast adapter, so a
-    DCC host without a LAN adapter (the usual laptop case) served nothing.
-    With no adapter it now serves on every connected transport (TCP 139/445
-    on any address) and answers node-status queries; with adapters, name
-    registration keeps governing as before.
-12. **Session lifetime.** Both slots belong to the verified interactive
+11. **Sharing over the cable only (review MEDIUM 2).** The netshare daemon
+    serves only on its known links, so a DCC host without a LAN adapter
+    (the usual laptop case) served nothing. A connected cable session
+    (serial slot, `CABLE_HOST`/`CABLE_GUEST`, both ends in 169.254.55.0/30)
+    is now a sharing link of its own: names, node status and TCP 139/445
+    accepted on its local address, broadcasts sent to the peer. An ISP
+    dial-up link or a VPN tunnel never becomes a sharing link, as Windows 98
+    leaves File and Printer Sharing unbound from the Dial-Up Adapter. (The
+    first round served on any address whenever no adapter existed, which
+    would have exposed shares and the node-status table on an ISP or VPN
+    link; it is withdrawn.)
+12. **DCC host needs an administrator (review MEDIUM 3).** Host mode
+    accepts incoming connections, unauthenticated when no password is set;
+    syscall 90 refuses a CONNECT with `CIUKI_DUN_CABLE_HOST` unless
+    `security_device_admin`, like the other network changes (Windows XP also
+    requires an administrator to create incoming connections). The guest
+    role and the other Dial-Up operations keep the interactive-session
+    rule. The DCC window explains the refusal.
+13. **Session lifetime.** Both slots belong to the verified interactive
     UID/session, cleared secrets in every returned record, generations for
     mutations, and logoff of the owning session closes the tunnel without
     an error (same contract as the serial slot).
-13. **Memory.** Three PPP PCBs (Explorer folder link, serial/DCC session,
+14. **Memory.** Three PPP PCBs (Explorer folder link, serial/DCC session,
     tunnel), two PPPoS interfaces and one more raw PCB. The i686 network
     budget proof still passes (PPP PCB pool 17,619 bytes; fixed pools
     236,457 bytes of the 508 KiB bucket; ceiling 3,481,600 of 4 MiB).
+15. **Tunnel pinned to its lower interface (review HIGH 1).** lwIP 2.2.1
+    consults `LWIP_HOOK_IP4_ROUTE` only after its interface loop found
+    nothing, then falls back to the default interface. If the interface
+    that reached the server goes away under a default-route tunnel, or the
+    tunnel's IPCP peer address equals the server's address (the loop's
+    point-to-point gateway rule), GRE and TCP 1723 would be routed into the
+    tunnel itself (recursion up to the GRE window, keep-alive failure only
+    after 60-120 s). GRE is now sent with `raw_sendto_if_src` on the lower
+    interface, the control connection is bound to it (`tcp_bind_netif`), and
+    a netif extended-status callback (`LWIP_NETIF_EXT_STATUS_CALLBACK`) plus
+    a per-tick check close the tunnel with -ENETDOWN as soon as that
+    interface goes down or is removed, skipping the control exchange that
+    can no longer be delivered. The previous default interface is restored
+    while it still exists, even if its link is down at that moment.
+16. **Control robustness (review LOW 4-6).** As RFC 2637 section 2 allows,
+    SLI and WEN are accepted whatever their Call ID, and unknown or
+    out-of-phase control messages are ignored instead of closing the tunnel
+    (framing errors, a bad length field or magic cookie, still close it). A
+    `tcp_abort` fallback inside the receive callback returns `ERR_ABRT`. A GRE
+    header split across pbufs is coalesced before it is removed.
 
 ## User interface
 
@@ -170,13 +202,14 @@ NTVDM are not used.
 
 | Command | Result |
 | --- | --- |
-| `python3 -B tests/host/lwip/pptp_run.py` | PASS: independent RFC 2637 server stub (minimal TCP responder, control protocol, enhanced GRE, PPP peer with MS-CHAPv2, stateless MPPE-128 decrypted/encrypted with RFC 3079 keys, IPCP, DNS responder). Default gateway, host route, class route, host name resolution, duplicate drop, Echo both ways, server CDN and StopCCRQ, wrong password, OCRP busy, SCCRP not authorized, keep-alive timeout, ownership, generations, logoff. |
+| `python3 -B tests/host/lwip/pptp_run.py` | PASS (review round adds: tunnel peer = server address, lower link down under a default-route tunnel, SLI/WEN/unknown/out-of-phase messages, split GRE header): independent RFC 2637 server stub (minimal TCP responder, control protocol, enhanced GRE, PPP peer with MS-CHAPv2, stateless MPPE-128 decrypted/encrypted with RFC 3079 keys, IPCP, DNS responder). Default gateway, host route, class route, host name resolution, duplicate drop, Echo both ways, server CDN and StopCCRQ, wrong password, OCRP busy, SCCRP not authorized, keep-alive timeout, ownership, generations, logoff. |
 | `python3 -B tests/host/lwip/dcc_run.py` | PASS: two processes, production serial slot on both ends of a socketpair null-modem with fragmented UART transfers; CLIENT/CLIENTSERVER, password with any guest name, addresses, no default route/DNS change, node status answered by the netshare responder and parsed by the DCC model, RFC 1002 session on TCP 139 across the cable, normal hang-up; wrong password refused on both ends. |
 | `python3 -B tests/host/lwip/dialup_run.py` | PASS (existing modem DUN regression on the changed slot). |
 | `python3 -B -m unittest tests.host.desktop.test_accessories.AccessoriesTests.test_dcc` | PASS: settings, record, node status against `ns_nb_reply`, parallel refusal, guest connect/name/View Host, host listen/password/re-listen, sharing notice, serial slot conflicts; four frames. |
 | `python3 -B -m unittest tests.host.desktop.test_deskui.DeskuiTests.test_network_objects` | PASS: folder VPN device switch keeping typed text, host-name validation, save/readback of the adapter entry, tunnel worker CONNECT record (flags, `DOMAIN\user`, host), state mirroring, Disconnect and a refused password; frames re-pinned after review. |
 | `python3 -B -m unittest tests.host.desktop.test_control_extensions` | PASS: phonebook VPN entries on the tunnel slot; toolkit VPN type switch, save, connect, disconnect; goldens re-recorded for the deliberately changed sheet. |
-| `python3 -B -m unittest tests.host.net.test_netshare` | PASS including the point-to-point serving policy. |
+| `python3 -B -m unittest tests.host.net.test_netshare` | PASS including the cable-only sharing link (ISP dial-up and VPN addresses refused). |
+| `python3 -B tests/host/lwip/run.py` | PASS including DCC host refused to a standard user (-EPERM), guest and GET admitted, administrator admitted. |
 | `python3 -B tests/host/lwip/run.py --kernel` | PASS: production i686 flags with `-Wframe-larger-than=4096`, 90 translation units, budget proof. |
 | `python3 -B tests/host/lwip/run.py` | PASS (focused real-stack harness). |
 | `bash scripts/test/host_abi_tests.sh` | PASS (3,978 checks, native -m32). |
@@ -188,6 +221,13 @@ rejects the VPN entry (`dialup_storage_test.c:40`); the HEAD Files folder has
 no adapter device or tunnel worker (the folder test does not compile against
 it); the HEAD netshare daemon has no point-to-point policy
 (the transport regression does not compile against it).
+
+Review round: the new PPTP scenarios built against the first-round
+`pptp.c` (commit `e7e0eaead`) fail (server-as-peer: no pong through the
+tunnel; lower link down: no -ENETDOWN within 3 s); `stack_test.c` fails at
+the new DCC-host admission check with the first-round `syscalls.c`
+(-ENODEV instead of -EPERM); the cable-link regression does not build
+against the first-round daemon (`cable_link` missing).
 
 ## Remaining and qualification
 

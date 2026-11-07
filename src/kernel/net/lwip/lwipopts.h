@@ -107,6 +107,8 @@
 #define LWIP_LOOPBACK_MAX_PBUFS 16
 #define LWIP_NETIF_STATUS_CALLBACK 1
 #define LWIP_NETIF_LINK_CALLBACK 1
+/* pptp.c closes the tunnel when its lower interface goes down or away. */
+#define LWIP_NETIF_EXT_STATUS_CALLBACK 1
 #define LWIP_STATS 1
 #define LWIP_STATS_DISPLAY 0
 #define LWIP_STATS_LARGE 1

@@ -103,6 +103,7 @@ const char *dcc_error_text(int error, char *out, size_t cap, unsigned port)
     unsigned com = port + 1;
     switch (-error) {
     case EACCES: snprintf(out, cap, "The password was not accepted by the host computer."); break;
+    case EPERM: snprintf(out, cap, "Only an administrator can let another computer connect to this one. Log on as an administrator to be the host, or use this computer as the guest."); break;
     case ETIMEDOUT: snprintf(out, cap, "The other computer did not answer. Check the cable and that the host is listening."); break;
     case EBUSY: snprintf(out, cap, "COM%u is in use by another program or connection. Close it and try again.", com); break;
     case ENODEV: case ENOENT: case ENXIO: snprintf(out, cap, "This computer has no COM%u port.", com); break;
