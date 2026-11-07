@@ -175,20 +175,37 @@ static void img26_hang(bool reset_ends_it,unsigned target)
  * 2D acceleration returns exactly when the strict idle after the BCI
  * re-enable and the BCI self-test pass (clears); otherwise 2D stays off
  * with the CPU desktop and no lockup. */
-static void img29_hang(bool clears)
+/* mode 0: the BCI re-initialisation ends it (07e00000); 1: it stays at
+ * 07c00000 (strict idle fails, containment kept); 2: the graphics engine is
+ * busy again after the BCI re-enable (07400000: the fx-t26 lockup); 3: a
+ * mode in which the hung job's range is visible before the re-activation
+ * (fx-t29 review item 3: lockup, CPU blocked). The production fault path
+ * runs throughout: io.fault is hw_fault (lease release) and register reads
+ * go through the production window (fx-t29 review item 1). */
+static void img29_hang(unsigned mode)
 {
     start();
+    m.production_fault=m.production_reads=true;
     engine.render3d_qualified=true;
     engine.render3d_first=0x200000; engine.render3d_end=0x240000; /* the 3D heap */
-    m.clear_on_reset=true; m.status_value=0x07c00000u; m.bci_off_clears_3d=clears;
+    m.clear_on_reset=true; m.status_value=0x07c00000u;
+    m.bci_off_status=mode==0 ? 0x07e00000u : mode==2 ? 0x07400000u : 0;
     engine.io.write32=hang_write3d; m.stuck=true;
     const uint32_t draw[]={0x800300c8,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0};
     int e=savage2d_render3d_packet(&engine,draw,ARRAY_SIZE(draw));
     engine.io.write32=model_write;
+    engine.render3d_first=engine.render3d_end=0; /* the 3D job withdrew its range */
     CHECK(e==-EIO && engine.quarantined && engine.render3d_hang && !engine.render3d_reset);
     CHECK(T29(engine.ge_idle && engine.last_raw==0x07c00000u) && engine.hang_offscreen && !engine.cpu_safe && !engine.event_pending);
+    /* The failing wait's own read (this stuck model answers 0), not a
+     * retained earlier completion's 07e00000 (fx-t29 review item 5). */
+    CHECK(engine.hang_status==0);
+    /* hw_fault ran: the port lease went back, the MMIO leases and the
+     * register window stay with the driver while bit 21 is unproven. */
+    CHECK(m.fault_count && port_claim<0 && registers && reg_claim>=0 &&
+          binding_resources[reg_claim].state==RS_ACTIVE);
     CHECK(!caps());
-    unsigned tests=log_matches("bci_test result=ok");
+    unsigned tests=log_matches("bci_test result=ok"), ready=log_matches("[accel] savage ready");
     struct fb_rect r={16,16,4,4};
     /* The CPU desktop draws (nothing queued can reach a visible pixel); the
      * record schedules the recovery instead of a refused stop and a lockup. */
@@ -196,7 +213,12 @@ static void img29_hang(bool clears)
     CHECK(log_matches("[accel] savage quarantined reason=")==1 && log_matches("owner=render3d")==1);
     CHECK(log_matches("[accel] recover trigger=render3d_fault driver=s3savage result=scheduled")==1);
     CHECK(!log_matches("savage lockup") && !engine.lockup_confirmed);
-    if (clears) run_reinit();
+    /* The stop released the leases (registry release, no takeover). */
+    CHECK(reg_claim<0 && !registers);
+#ifndef FX_T29_FIRST /* the first fx-t29 commit had no saved hang range */
+    if (mode==3) engine.hang_first=0; /* now inside this mode's scanout */
+#endif
+    if (!mode) run_reinit();
     else {
         /* The production marker sequence of a failed activation (STATUS:
          * the attempt is annotated, as for any activation that fails). */
@@ -206,20 +228,29 @@ static void img29_hang(bool clears)
         marker_thread_step(); CHECK(accel_marker_request==ACCEL_MARKER_STATUS);
         marker_thread_step(); CHECK(!accel_queued);
     }
-    if (clears) {
+    if (!mode) {
         CHECK(caps()==1 && engine.active && !engine.quarantined && !engine.render3d_hang && T29(!engine.ge_idle));
-        CHECK(log_matches("bci_test result=ok")==tests+1);
-    } else {
+        CHECK(log_matches("bci_test result=ok")==tests+1 && log_matches("[accel] savage ready")==ready+1);
+        CHECK(log_matches("[accel] summary accelerated=1 driver=savage reason=none")>=1);
+    } else if (mode==1) {
         /* The 2D engine's own strict idle after the BCI re-enable fails:
          * 2D stays off, the CPU desktop keeps drawing, still no lockup. */
         CHECK(!caps() && engine.quarantined && engine.render3d_hang && T29(engine.ge_idle));
         CHECK(log_matches("bci_test result=ok")==tests && !log_matches("savage lockup"));
         CHECK(!fbdev_fill(&r,0x654321));
+    } else {
+        /* The re-check fails: the fx-t26 lockup, one record, 2D off. */
+        CHECK(!caps() && engine.lockup_confirmed && T29(!engine.ge_idle) && log_matches("savage lockup cpu=")==1);
+        CHECK(log_matches(mode==2 ? "savage lockup cpu=software" : "savage lockup cpu=blocked")==1);
+        CHECK((fbdev_fill(&r,0x654321)==0)==(mode==2));
     }
     CHECK(!log_matches("reason=engine_fault"));
     finish();
-    printf("img29 3D hang, reset leaves 07c00000 (SavageGEReset test met): CPU desktop, recovery %s %s\n",
-        clears ? "re-initialised 2D with its self-test" : "refused by the strict idle, 2D off, no lockup",
+    static const char *const what[]={"re-initialised 2D with its self-test (ready, accelerated=1)",
+        "refused by the strict idle, 2D off, CPU desktop, no lockup",
+        "graphics engine busy after the BCI re-enable: fx-t26 lockup, CPU desktop",
+        "target visible in the new mode: fx-t26 lockup, CPU blocked"};
+    printf("img29 3D hang through hw_fault, reset leaves 07c00000: recovery %s %s\n",what[mode],
         failures ? "FAIL" : "PASS");
 }
 /* fx-selftest2: the self-test's view (fbdev_selftest, display_driver.evidence). */
@@ -408,8 +439,7 @@ int main(void)
     img26_hang(false,0);
     img26_hang(false,1);
     img26_hang(false,2);
-    img29_hang(true);
-    img29_hang(false);
+    for (unsigned mode=0;mode<4;mode++) img29_hang(mode);
 #endif
     return failures ? 1 : 0;
 }

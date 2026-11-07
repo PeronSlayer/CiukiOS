@@ -105,6 +105,9 @@ struct savage2d {
      * re-initialised and must pass its own idle check and BCI self-test. */
     uint32_t last_raw;
     bool ge_idle;
+    /* fx-t29 review: the hung job's target range, kept after the job has
+     * withdrawn render3d_first/end, so a later mode can re-check it. */
+    uint32_t hang_first, hang_end;
     /* fx-t29: the last 3D command stream (savage2d_render3d_stream), for the
      * 3D owner's evidence records. Words/commands actually submitted, status
      * reads, the longest gap between two consecutive status reads (a CPU
@@ -198,4 +201,13 @@ int savage2d_sweep_model(struct savage2d *, const struct savage_io *, const stru
     bool supersavage, uint8_t *scratch, uint32_t offset, uint64_t deadline_us,
     savage_sweep_line, savage_sweep_checkpoint, void *, struct savage_sweep_result *);
 int savage2d_hardware_sweep(uint64_t deadline_ms, savage_sweep_line, void *, struct savage_sweep_result *);
+/* fx-t29: the 3D-only containment after a 3D hang. The CR66 reset met X.Org
+ * SavageGEReset's loop-exit test (graphics engine idle, FIFO empty) but not
+ * the whole-engine idle; the hung job was proven to target offscreen 3D
+ * memory only. Shared by the 2D driver and the 3D owner (one predicate). */
+static inline bool savage2d_render3d_contained(const struct savage2d *s)
+{
+    return s->quarantined && s->render3d_hang && !s->render3d_reset && s->ge_idle &&
+        s->hang_offscreen && !s->event_pending && !s->cpu_safe;
+}
 #endif

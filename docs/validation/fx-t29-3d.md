@@ -64,12 +64,18 @@ command parser fed part of a primitive and never fenced:
   idle) was set, the FIFO count (bits 20:0) was zero, and bit 21 was clear.
   CiukiOS required the full X.Org `WaitIdleEmpty4` signature
   `(s & 00e1ffff) == 00e00000`, so the "reset" returned -5.
-- X.Org's own vendor-reset routine `SavageGEReset` uses a different test.
-  For the Savage4 family, SuperSavage included, a reset succeeds when
+- X.Org's `SavageGEReset` ends its pulse loop on a narrower test. For the
+  Savage4 family, SuperSavage included, the loop stops when
   `(ALT_STATUS_WORD0 & 0x0081ffff) == 0x00800000`: graphics engine idle and
-  FIFO empty. `07c00000` passes that test. Only the unit behind bit 21 was
-  still busy. Bit 21 is reserved in RE046-B. It is clear while any command
-  runs (img26 showed `07400000` during a 2D clear) and set at idle.
+  FIFO empty. `07c00000` meets it.
+  - That test is not X.Org's idle proof. X.Org calls `SavageGEReset` only
+    with `from_timeout=0`, with `WaitIdleEmpty4` before and after each
+    pulse.
+  - Every later X.Org or Linux wait still requires bit 21:
+    `WaitIdleEmpty4` and `WaitIdle4` in X.Org, `savage4_waitidle` in Linux.
+  - Only the unit behind bit 21 was still busy. Bit 21 is reserved in
+    RE046-B. It is clear while any command runs (img26 showed `07400000`
+    during a 2D clear) and set at idle.
 - The CR66 pulse is the graphics-engine reset. Nothing in X.Org, Linux or
   Mesa resets the 3D setup unit separately. A part-written triangle left
   in it is the most direct reading of a bit 21 that stays clear after the
@@ -129,13 +135,19 @@ The record now says `owner=render3d|2d` and gives the last raw status.
   ([archive](https://www.x.org/releases/individual/driver/xf86-video-savage-2.3.9.tar.bz2),
   [NetBSD mirror](https://raw.githubusercontent.com/NetBSD/xsrc/trunk/external/mit/xf86-video-savage/dist/src/savage_driver.c)),
   read in the lead's read-only copy `build/downloads/savage/`:
-  - `savage_driver.c` 4393–4480 `SavageGEReset`: the CR66 bit-1 pulse,
-    up to nine tries, success
-    `(ALT_STATUS_WORD0 & 0x0081ffff) == 0x00800000` for
-    S4/ProSavage/Twister/SuperSavage, then the 2D state is reprogrammed;
-  - 559–571 `WaitIdleEmpty4`: `00e1ffff/00e00000`, the S3 variant, with
-    the commented `00a1ffff` alternative;
-  - 608–620 `WaitIdle4`;
+  - `savage_driver.c` 4393–4480 `SavageGEReset`, in the local copy
+    (md5 `a1254489…`; the review cited another copy's numbering,
+    2681/2876/4409/4424):
+    - X.Org calls it only with `from_timeout=0` (2694, 2889);
+    - it runs `WaitIdleEmpty` first (4415), then up to nine CR66 bit-1
+      pulses;
+    - each pulse is followed by `WaitIdleEmpty` (4435);
+    - the loop ends on `(ALT_STATUS_WORD0 & 0x0081ffff) == 0x00800000`
+      (4446–4449, S4/ProSavage/Twister/SuperSavage);
+    - then the 2D state is reprogrammed;
+  - 559–571 `WaitIdleEmpty4`: `00e1ffff/00e00000` (570), the S3 variant,
+    with the commented `00a1ffff` alternative;
+  - 608–620 `WaitIdle4`: `00e00000` (619), including bit 21;
   - 501–516 `WaitQueue4`;
   - 407–425 `ResetBCI2K`;
   - `savage_accel.c` `SavageInitialize2DEngine`: BCI disable
@@ -195,12 +207,22 @@ The record now says `owner=render3d|2d` and gives the last raw status.
      (`-ETIMEDOUT`, contained). The full-size gate then refuses only itself
      and the minimum stays (decision 2026-11-07-01).
 3. **Reset test.** After a 3D hang the CR66 pulse is also judged by X.Org
-   `SavageGEReset`'s own test (`ge_idle`). With the whole-engine proof
+   `SavageGEReset`'s loop-exit test (`ge_idle`). Upstream that test only
+   ends the pulse loop; it is not an idle proof. With the whole-engine proof
    missing but `ge_idle` met, and the hung job proven to target offscreen
    3D memory only (fx-t26 proof), this is a 3D-only containment:
-   - the CPU desktop draws, as in the fx-t26 lockup fallback;
-   - the lost 3D owner no longer refuses the 2D stop; its claims stay
-     quarantined in the registry;
+   - the CPU desktop draws. **This is a CiukiOS decision, not upstream
+     behaviour.** The lead accepted it in the fx-t29 review: CPU writes to
+     the scanout do not use the engine, and the strict gate stays required
+     before any new BCI command;
+   - the MMIO leases stay **active** with the driver, so the register
+     window stays mapped while bit 21 is unproven (review item 1). A fault
+     hands only the VGA port lease back;
+   - `runtime_stop` releases the MMIO leases (a registry release, no
+     takeover), and only after its own final observation still shows the
+     containment;
+   - an all-ones read through an unmapped window is no observation;
+   - the 3D owner's stop is not refused;
    - the bounded `render3d_fault` recovery runs instead of `lockup`;
    - the re-activation accepts `SavageGEReset`'s test after its own CR66
      pulse, and runs `SavageInitialize2DEngine`'s BCI
@@ -209,19 +231,38 @@ The record now says `owner=render3d|2d` and gives the last raw status.
      command, and the BCI self-test decides 2D acceleration.
 
    This is directive point 3: 2D stays on whenever its own idle check and
-   self-test pass. If they fail, 2D stays off, the CPU desktop keeps
-   drawing and no lockup is recorded. A true lockup (the test is not met)
-   keeps the fx-t26 rule.
-4. **3D after a containment hang.** 3D stays off for the boot after a
-   `ge_idle` hang, and the next boot qualifies again (the marker is
-   cleared, as in fx-t26 decision 5). The registers the job borrowed
-   (MM48C24, MM48C40) cannot be given back without a whole-engine idle
-   proof, and the 3D unit itself is unproven. That is a real engine block
-   charged to 3D, not a full-size failure. With decision 1 the img29
-   sequence itself no longer reaches it: a stall or a slow list ends in a
-   fenced, completed window. *For the lead:* re-admitting the cached
-   minimum after a successful 2D re-initialisation would need the job's
-   saved registers to outlive the job. It is not done here.
+   self-test pass. If the strict idle fails, 2D stays off, the CPU desktop
+   keeps drawing and no lockup is recorded.
+
+   The re-activation re-checks the loop-exit test at each failure (review
+   item 2). If it is no longer met, that is the fx-t26 lockup. It is also a
+   lockup when the hung job's saved range (`hang_first/hang_end`) lies in
+   the current mode's scanout (review item 3: a mode change before the
+   recovery).
+
+   `hang_status` is the failing wait's own last read (review item 5). One
+   inline predicate, `savage2d_render3d_contained`, serves both drivers.
+4. **3D after a containment hang** (lead decision on review item 6;
+   binding decision 2026-11-07-01: an optional failure never removes the
+   qualified minimum). The minimum is kept (`ge_pending`, result
+   `requalify`, reason `engine_hang_ge`, `engine_hang ... reset=ge
+   minimum=kept`):
+   - the job's borrowed MM48C24/MM48C40 are saved, not written;
+   - the claims and the borrowed cache stay with the owner;
+   - the 2D stop is not refused.
+
+   After the 2D recovery passes its strict idle and BCI self-test, the
+   next record releases the claims and the cache (`[3d] engine_hang_cleanup
+   ... minimum=revalidate`; no hardware write). The re-run qualification
+   then:
+   - gives the registers back with readback, under its durable marker
+     (`[3d] probe phase=pending_restore`);
+   - runs the cached minimum probe again.
+
+   Only a failing minimum (or a failed give-back) turns 3D off for the
+   boot. If the containment is lost before the recovery, it is a loss as
+   before. With decision 1 the img29 sequence itself should not reach this:
+   a stall or a slow list ends in a fenced, completed window.
 5. **Evidence for the next trial.**
    - `[3d] stream gate= width= height= stage= words=/total commands=
      windows= closed= reads= max_gap_us= us= raw= event=exp/act error=`:
@@ -245,13 +286,32 @@ old-code runs are in `build/codex/fx-t29-3d.md`.
   - `img29_stall`: 7168 words with a 25 ms CPU stall;
   - `img29_reset_status`: the post-reset statuses 07c00000, 07400000 and
     07c00001.
-- **`savage_accellost_test`:** `img29_hang(true/false)`, the production
-  fbdev recovery after a hang that leaves 07c00000.
-- **`savage3d_backend_test img29`:** fault 23, the full-size gate with a
-  25 ms stall in the 256-triangle list. It qualifies in two windows.
-- **`savage3d_owner_test` variant 59:**
+- **`savage_accellost_test`:** `img29_hang(0..3)`, the production fbdev
+  recovery after a hang that leaves 07c00000.
+  - It runs the production fault path: `io.fault` is `hw_fault` at runtime,
+    and reads go through the production window (`production_fault`,
+    `production_reads`).
+  - The four modes:
+    - 0: `result=scheduled`, a new `savage ready`, `bci_test ok`,
+      `accelerated=1`;
+    - 1: strict idle refused, no lockup;
+    - 2: graphics engine busy after the BCI re-enable, so a lockup;
+    - 3: range visible in the new mode, so `lockup cpu=blocked`.
+  - Built against `249aad738`, mode 0 fails exactly as the review found:
+    the register window is revoked, the claim is lost, a lockup is
+    recorded and nothing is re-initialised.
+- **`savage3d_backend_test img29`:**
+  - fault 23: the full-size gate with a 25 ms stall in the 256-triangle
+    list. It qualifies in two windows.
+  - fault 24: the engine hangs at triangle 100 and stays at 07c00000. The
+    minimum is kept with `ge_pending`. The registers are left alone until
+    a strict-idle engine, then given back with readback.
+- **`savage3d_owner_test` variants 59 and 60:**
   - the img29 values (`phase=4`, `status=07e00000`, raw 07c00000,
     event 012b/012a);
-  - the `engine_hang reset=ge` and `[3d] stream` records;
-  - no further submission after the refusal;
-  - a 2D stop that is not refused.
+  - the `engine_hang reset=ge minimum=kept` and `[3d] stream` records;
+  - no submission while the engine is contained;
+  - a 2D stop that is not refused;
+  - after the recovery: the cleanup, the register give-back under the
+    marker, and the minimum re-run, which is admitted in 59 and refused
+    in 60 (3D then stays off for the boot).

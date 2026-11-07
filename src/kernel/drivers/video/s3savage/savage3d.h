@@ -231,6 +231,15 @@ struct savage3d_device {
      * kept, the optional gates stop for this boot). job_saved points at the
      * running job's saved registers for the 2D owner's reset hook. */
     bool optional_hang;
+    /* fx-t29 (lead decision on review item 6): an optional gate hung and
+     * the reset met only X.Org SavageGEReset's test (savage2d's 3D-only
+     * containment). The minimum is kept pending the 2D recovery: once
+     * the re-initialised engine proves strict idle and passes its BCI
+     * self-test, the registers the job borrowed (pending_tile/power) are
+     * given back, the claims released and the minimum probe re-run; only
+     * a failing minimum turns 3D off for the boot. */
+    bool ge_pending, pending_valid;
+    uint32_t pending_tile, pending_power;
     const char *hang_gate;
     uint32_t hang_width, hang_height;
     const void *job_saved;
@@ -272,4 +281,7 @@ void savage3d_desktop_presented(uint32_t);
 int savage3d_owner_stop(struct savage2d *);
 int savage3d_owner_prepare(uint32_t);
 int savage3d_owner_attach(struct render3d_service *, const struct render3d_host *, uint32_t);
+/* fx-t29: give back a ge_pending job's borrowed MM48C40/MM48C24 once the
+ * 2D owner proved the whole engine idle again; caller entered (locked). */
+int savage3d_pending_restore(struct savage3d_device *);
 #endif

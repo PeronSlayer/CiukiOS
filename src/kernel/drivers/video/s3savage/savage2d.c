@@ -86,6 +86,7 @@ static void init_failure_readback(struct savage2d *);
 static void relinquish_access(void);
 static void runtime_fault(struct savage2d *);
 static bool lockup_fallback(const struct savage2d *);
+static bool raw_observed(const struct savage2d *);
 static void note_used(void);
 static int verify_write(void *);
 static uint8_t port_cr_read(struct savage2d *s, uint8_t index)
@@ -220,11 +221,19 @@ static bool budget_read(struct savage2d *s,struct bci_budget *budget)
     }
     return true;
 }
-/* X.Org xf86-video-savage 2.3.9 SavageGEReset (savage_driver.c:4446-4453):
- * after the CR66 bit-1 pulse the Savage4/ProSavage/Twister/SuperSavage reset
- * succeeded when (ALT_STATUS_WORD0 & 0x0081ffff) == 0x00800000: graphics
- * engine idle (bit 23) and no command FIFO entry (bits 16:0). Savage3D/MX:
+/* X.Org xf86-video-savage 2.3.9 SavageGEReset (local copy savage_driver.c
+ * 4393-4480; 4446-4449 for this chip family): the loop of up to nine CR66
+ * bit-1 pulses ends when (ALT_STATUS_WORD0 & 0x0081ffff) == 0x00800000,
+ * graphics engine idle (bit 23) and no FIFO entry (bits 16:0). X.Org calls
+ * it only with from_timeout=0 (2694, 2889), after WaitIdleEmpty4 (4415,
+ * 4435: 00e1ffff/00e00000), and its later waits (WaitIdleEmpty4 570,
+ * WaitIdle4 619, Linux savagefb savage4_waitidle 291) still require bit 21.
+ * So this test only proves that no 2D command or FIFO entry is pending.
+ * Letting the CPU desktop draw meanwhile after an offscreen-only 3D hang is
+ * a CiukiOS decision (fx-t29 lead decision), not upstream behaviour; the
+ * strict idle stays required before any new BCI command. Savage3D/MX:
  * (STATUS_WORD0 & 0x0008ffff) == 0x00080000, the same as their full idle. */
+static volatile uint8_t *registers; /* the production MMIO window (below) */
 static bool ge_reset_idle(const struct savage2d *s, uint32_t raw)
 {
     if (raw == UINT32_MAX) return false;
@@ -377,7 +386,7 @@ static int sync_engine(void *ctx)
                 s->io.drain(s->io.ctx);
                 /* fx-t29: a fresh look must still show the graphics engine
                  * idle and empty to keep the 3D-only containment. */
-                if (wait_idle(s) && s->render3d_hang && !s->render3d_reset && s->ge_idle)
+                if (wait_idle(s) && s->render3d_hang && !s->render3d_reset && s->ge_idle && raw_observed(s))
                     s->ge_idle = ge_reset_idle(s, s->last_raw);
             }
         }
@@ -405,12 +414,14 @@ static int sync_engine(void *ctx)
  * must be known and disjoint from the scanout and the cursor page. */
 static bool span_disjoint(uint32_t first, uint32_t end, uint32_t base, uint32_t bytes)
 { return end <= base || first >= base + bytes; }
+/* fx-t29 review: judged on the hung job's saved range (hang_first/end), so
+ * a later mode (larger scanout) re-checks the same job. */
 static bool hang_target_offscreen(const struct savage2d *s)
 {
-    if (!s->fb || s->render3d_end <= s->render3d_first || !s->fb->pitch) return false;
+    if (!s->fb || s->hang_end <= s->hang_first || !s->fb->pitch) return false;
     uint32_t scanout = s->fb->pitch * s->fb->height;
-    if (!span_disjoint(s->render3d_first, s->render3d_end, s->offset, scanout)) return false;
-    return !s->cursor_offset || span_disjoint(s->render3d_first, s->render3d_end, s->cursor_offset, 4096u);
+    if (!span_disjoint(s->hang_first, s->hang_end, s->offset, scanout)) return false;
+    return !s->cursor_offset || span_disjoint(s->hang_first, s->hang_end, s->cursor_offset, 4096u);
 }
 /* X.Org savage falls back to software drawing after an engine lockup. Here
  * only when no outstanding engine write can reach a visible pixel: the hung
@@ -425,25 +436,39 @@ static bool hang_target_offscreen(const struct savage2d *s)
  * visible pixel, so the CPU desktop draws and the bounded 2D recovery may
  * re-initialise the engine; its activation still requires the strict idle
  * and the BCI self-test before 2D acceleration returns. */
-static bool ge_contained(const struct savage2d *s)
+static bool ge_contained(const struct savage2d *s) { return savage2d_render3d_contained(s); }
+/* An all-ones read through an unmapped production window observed nothing:
+ * never a reason to drop the containment (fx-t29 review). */
+static bool raw_observed(const struct savage2d *s)
+{ return s->last_raw != UINT32_MAX || s != &engine || registers; }
+/* fx-t29 review: the fx-t26 lockup record, once. */
+static void confirm_lockup(struct savage2d *s)
 {
-    return s->quarantined && s->render3d_hang && !s->render3d_reset && s->ge_idle &&
-        s->hang_offscreen && !s->event_pending && !s->cpu_safe;
+    if (s->lockup_confirmed || !s->render3d_hang || s->render3d_reset) return;
+    s->lockup_confirmed = true; s->ge_idle = false;
+    uint32_t scanout = s->fb ? s->fb->pitch * s->fb->height : 0;
+    klog("[accel] savage lockup cpu=%s target=%08x-%08x scanout=%08x-%08x cursor=%08x status=%08x accel2d=off scope=boot",
+        s->hang_offscreen ? "software" : "blocked", s->hang_first, s->hang_end,
+        s->offset, s->offset + scanout, s->cursor_offset, s->hang_status);
 }
 static bool lockup_fallback(const struct savage2d *s)
 {
     return (s->quarantined && s->render3d_hang && !s->render3d_reset && s->lockup_confirmed &&
         s->hang_offscreen && !s->cpu_safe) || ge_contained(s);
 }
-/* No engine write can still be outstanding beside a CPU access or a lease
- * release: proven idle, or the 3D-only containment above. */
-static bool engine_quiet(const struct savage2d *s)
-{ return !(s->submitted && !s->cpu_safe) || ge_contained(s); }
+/* fx-t29 review: a lease proof accepts the 3D-only containment only inside
+ * runtime_stop's own release, after its final observation; a fault keeps
+ * the MMIO leases (and the register window) with this driver. */
+static bool stop_releasing;
+static bool lease_quiet(void)
+{ return !(engine.submitted && !engine.cpu_safe) || (stop_releasing && ge_contained(&engine)); }
 static int render3d_hang(struct savage2d *s)
 {
     if (s->quarantined) return -EIO;
     s->render3d_hang = true; s->render3d_reset = false; s->ge_idle = false;
-    s->hang_status = s->status;
+    /* The failing wait's own last read, not the retained completed status. */
+    s->hang_status = s->last_raw ? s->last_raw : s->status;
+    s->hang_first = s->render3d_first; s->hang_end = s->render3d_end;
     s->hang_offscreen = hang_target_offscreen(s);
     const char *why = s->reason ? s->reason : "idle_timeout";
     int e = -ENODEV;
@@ -1018,14 +1043,18 @@ static int start_chip_config(struct savage2d *s, const struct savage_io *io, con
         s->render3d_fault = false;
         s->render3d_hang = s->render3d_reset = false; s->hang_status = 0; s->hang_reset_error = 0;
         s->hang_offscreen = s->lockup_confirmed = false;
-        s->ge_idle = false;
+        s->ge_idle = false; s->hang_first = s->hang_end = 0;
     }
     s->last_raw = 0;
     s->stream = (struct savage_stream_record){0};
     s->rows = d->height; s->offscreen_first = d->height; s->pause = 0; s->pause_arg = 0;
     s->fb = d; s->write_state = 0; s->offscreen_ok = false;
+    /* fx-t29 review: a mode change may have come first; the hung job must
+     * still lie outside this mode's scanout and cursor page. */
+    if (ge_reinit) s->hang_offscreen = s->hang_offscreen && hang_target_offscreen(s);
     s->reason = 0; s->idle_mask = s->idle_value = s->status = 0; s->status_logged = false;
-    s->status_ready = false; s->submitted = false; s->final_idle_checked = false;
+    /* The 3D unit's work stays outstanding until the strict proof. */
+    s->status_ready = false; s->submitted = ge_reinit; s->final_idle_checked = false;
     s->event_before = s->event_status = s->event_tag = 0; s->event_pending = false;
     s->render3d_qualified=false;
     s->cpu_safe = false; s->ports_saved = false;
@@ -1095,7 +1124,10 @@ static int start_chip_config(struct savage2d *s, const struct savage_io *io, con
          * strict empty-and-idle proof is required after that re-enable,
          * before any command; the BCI self-test decides 2D acceleration. */
         if (wait_idle(s)) {
-            if (!ge_reset_idle(s, s->last_raw)) return fault(s);
+            /* Re-check the containment on this pulse (fx-t29 review); a
+             * failed one, or a target now visible, is the fx-t26 lockup. */
+            s->ge_idle = raw_observed(s) && ge_reset_idle(s, s->last_raw);
+            if (!s->ge_idle || !s->hang_offscreen) { confirm_lockup(s); return fault(s); }
             s->reason = 0; strict_after_enable = true;
         }
     } else if (sync_engine(s)) return -EIO;
@@ -1132,7 +1164,11 @@ static int start_chip_config(struct savage2d *s, const struct savage_io *io, con
     uint32_t enabled = (s->saved_bci & 0x3ff0u) | enable_bits;
     uint32_t control = init_write(s, BCI_CONTROL, enabled, false);
     if (control == UINT32_MAX || (control & 0x0fu) != enable_bits) return fail(s, "bci_enable_failed");
-    if (strict_after_enable && wait_idle(s)) return fault(s);
+    if (strict_after_enable && wait_idle(s)) {
+        s->ge_idle = raw_observed(s) && ge_reset_idle(s, s->last_raw);
+        if (!s->ge_idle) confirm_lockup(s);
+        return fault(s);
+    }
     /* Establish mode depth BEFORE the PM descriptor preamble, as X.Org's
      * mode setup and savagefb_set_par do before their 2D initializers.
      * A final GBD mirror of 32 bpp did not prevent the T23's byte-lane
@@ -1176,7 +1212,7 @@ static int start_chip_config(struct savage2d *s, const struct savage_io *io, con
         s->render3d_fault = false;
         s->render3d_hang = s->render3d_reset = false; s->hang_status = 0; s->hang_reset_error = 0;
         s->hang_offscreen = s->lockup_confirmed = false;
-        s->ge_idle = false;
+        s->ge_idle = false; s->hang_first = s->hang_end = 0;
     }
     s->active = true;
     return 0;
@@ -1538,7 +1574,7 @@ static bool safe_extent(uint32_t base, uint32_t size)
 static bool cursor_idle(int handle, gen_t generation)
 {
     (void)handle; (void)generation;
-    if (!engine_quiet(&engine)) return false;
+    if (!lease_quiet()) return false;
     if (cursor_mapping) vmm_revoke_mmio(cursor_mapping, PAGE_SIZE);
     cursor_mapping = 0;
     return true;
@@ -1546,7 +1582,7 @@ static bool cursor_idle(int handle, gen_t generation)
 static bool register_idle(int handle, gen_t generation)
 {
     (void)handle; (void)generation;
-    if (!engine_quiet(&engine)) return false;
+    if (!lease_quiet()) return false;
     if (registers) vmm_revoke_mmio((void *)registers,SAVAGE_MMIO_BYTES);
     registers=0;
     return true;
@@ -1554,7 +1590,7 @@ static bool register_idle(int handle, gen_t generation)
 static bool offscreen_idle(int handle, gen_t generation)
 {
     (void)handle; (void)generation;
-    return engine_quiet(&engine);
+    return lease_quiet();
 }
 /* Revocable cache, not permanent 2D storage. The caller owns the presenter
  * and idle drawing domain; existing batch snapshots are rechecked there. */
@@ -1614,6 +1650,11 @@ static void release_access(int *handle, gen_t generation, registry_idle_proof_fn
 static void relinquish_access(void)
 {
     release_access(&port_claim, port_generation, port_idle);
+    /* fx-t29 review: under the 3D-only containment the MMIO leases stay
+     * active with this driver (window mapped, nothing handed over while
+     * MM48C60 bit 21 is unproven): its final observations and stop reset
+     * still read the engine. runtime_stop releases them (stop_releasing). */
+    if (ge_contained(&engine) && !stop_releasing) { engine.rows = engine.height; return; }
     release_access(&offscreen_claim, offscreen_generation, offscreen_idle);
     release_access(&cob_claim, cob_generation, offscreen_idle);
     engine.rows = engine.height;
@@ -1655,19 +1696,16 @@ static int stop_reset(struct savage2d *s)
     if (!e) { e = reset_engine(s); pulsed = !e; }
     if (!e) { s->event_pending = false; s->final_idle_checked = true; e = wait_idle(s); }
     /* fx-t29: X.Org SavageGEReset's own success test after this pulse. */
-    if (e && s->render3d_hang && !s->render3d_reset) s->ge_idle = pulsed && ge_reset_idle(s, s->last_raw);
+    if (e && s->render3d_hang && !s->render3d_reset) {
+        if (!pulsed) s->ge_idle = false;
+        else if (raw_observed(s)) s->ge_idle = ge_reset_idle(s, s->last_raw);
+    }
     klog("[accel] savage stop_reset error=%d reason=%s status=%08x cpu_safe=%u ports=%s raw=%08x ge_idle=%u",
         e, s->reason ? s->reason : "none", s->status, s->cpu_safe, claimed ? "reclaimed" : "held",
         s->last_raw, s->ge_idle);
-    if (e && s->render3d_hang && !s->render3d_reset && !s->lockup_confirmed && !s->ge_idle) {
-        /* fx-t26 lead decision: both resets failed after a 3D hang. One
-         * record; CPU drawing resumes only for a proven-offscreen job. */
-        s->lockup_confirmed = true;
-        uint32_t scanout = s->fb ? s->fb->pitch * s->fb->height : 0;
-        klog("[accel] savage lockup cpu=%s target=%08x-%08x scanout=%08x-%08x cursor=%08x status=%08x accel2d=off scope=boot",
-            s->hang_offscreen ? "software" : "blocked", s->render3d_first, s->render3d_end,
-            s->offset, s->offset + scanout, s->cursor_offset, s->hang_status);
-    }
+    /* fx-t26 lead decision: both resets failed after a 3D hang. One
+     * record; CPU drawing resumes only for a proven-offscreen job. */
+    if (e && !s->ge_idle) confirm_lockup(s);
     if (claimed && port_claim >= 0) release_access(&port_claim, port_generation, port_idle);
     stop_resets++; stop_reset_error = e;
     return e;
@@ -1720,7 +1758,12 @@ static int runtime_stop(void *ctx)
     err = stop_engine(ctx);
     if (err || engine.quarantined) {
         if (err) stop_failure("engine-restore",err,reg_claim,reg_generation);
-        hw_fault(0); return err;
+        /* fx-t29 review: the stop's final observation kept the 3D-only
+         * containment: release the leases now (registry release, no
+         * takeover); the next activation claims and maps them again. */
+        stop_releasing = !err && ge_contained(&engine);
+        hw_fault(0); stop_releasing = false;
+        return err;
     }
     if (cob_claim >= 0) {
         err = registry_quiesce(cob_claim, cob_generation, offscreen_idle);

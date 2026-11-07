@@ -20,6 +20,7 @@ static uint32_t read_pressure3d(void *ctx,uint32_t reg)
         clear_event3d=0; clear_busy_until3d=0;
     }
     if (m.stuck && reg==SAVAGE_STATUS) { m.status_reads++; return 0x07400000; }
+    if (ge_hung3d && reg==SAVAGE_STATUS) return (model_read(ctx,reg)&0x001fffffu)|0x07c00000u;
     if (reg==SAVAGE_STATUS && m.fifo_used==32) m.fifo_drain=(++pressure_reads3d&1) ? 0 : 8;
     return model_read(ctx,reg);
 }
@@ -75,6 +76,7 @@ static void fullsize3d(unsigned w,unsigned h,unsigned fault)
     clear_busy_us3d=fault==19 ? 1702 : fault==20 ? 8000 : 0; /* 20: two clears stay inside one 20 ms job window */
     clear_hang3d=fault==21 || fault==22; m.clear_on_reset=fault==21;
     triangles3d=0; stall_triangle3d=fault==23 ? 6+100 : 0; stall_us3d=25000;
+    ge_triangle3d=fault==24 ? 6+100 : 0; ge_hung3d=false;
     clear_busy_count3d=0; clear_busy_until3d=0; clear_event3d=0;
     if (fault==4) gpu3d.heap.bytes-=4*1024*1024; /* preflight, before entry/writes */
     read_delay3d=fault==5 ? 2 : fault==6 ? 9 : 0;
@@ -89,7 +91,7 @@ static void fullsize3d(unsigned w,unsigned h,unsigned fault)
     read_delay3d=0; slow_guard3d=false; sampling3d.affine=false; sampling3d.bias=0; probe_filter_bits3d=0; probe_lod_bias3d=0; probe_address_bits3d=0;
     if (e && !fault) fprintf(stderr,"fullsize %ux%u error=%d phase=%u expected=%08x actual=%08x channel=%u depth=%u\n",
         w,h,e,gpu3d.failed_phase,gpu3d.expected,gpu3d.actual,gpu3d.max_channel_error,gpu3d.max_depth_error);
-    stall_triangle3d=0;
+    stall_triangle3d=0; ge_triangle3d=0;
     bool success=!fault || fault==5 || (fault>=8 && fault<=14) || fault==19 || fault==20 || fault==23;
     FULL_CHECK((e==0)==success && gpu3d.fullsize_qualified==success);
     if (fault==7) FULL_CHECK(e==-EIO && gpu3d.lost && test_engine.quarantined && gpu3d.guard_offset==gpu3d.heap.first+508);
@@ -126,6 +128,28 @@ static void fullsize3d(unsigned w,unsigned h,unsigned fault)
         !gpu3d.hang_gate && gpu3d.stream_gate && !strcmp(gpu3d.stream_gate,"fullsize") &&
         gpu3d.stream_evidence.closed && gpu3d.stream_noted_windows==2 && gpu3d.stream_evidence.max_gap_us>=25000 &&
         gpu3d.stream_evidence.words%28==0 && gpu3d.stream_evidence.words>=100*28 && triangles3d>=6+256);
+    /* fx-t29 review item 6: the reset leaves 07c00000 (SavageGEReset test
+     * met, whole engine unproven): the qualified minimum is kept pending
+     * the 2D recovery; the borrowed MM48C24/MM48C40 were not written back
+     * (no idle proof) but saved for it. After a strict-idle recovery they
+     * are given back with readback. */
+    if (fault==24) {
+        FULL_CHECK(e==-EIO && gpu3d.qualified && gpu3d.optional_hang && gpu3d.ge_pending && gpu3d.contained &&
+            !gpu3d.lost && !gpu3d.fullsize_qualified && gpu3d.hang_gate && !strcmp(gpu3d.hang_gate,"fullsize") &&
+            test_engine.quarantined && test_engine.render3d_hang && !test_engine.render3d_reset &&
+            test_engine.ge_idle && test_engine.hang_offscreen && test_engine.last_raw==0x07c00000u &&
+            gpu3d.pending_valid && (gpu3d.dirty&(SAVAGE3D_DIRTY_POWER)) && m.reg[0x48c24/4] &&
+            gpu3d.pending_power==0 && gpu3d.stream_gate && !strcmp(gpu3d.stream_evidence.stage,"complete"));
+        FULL_CHECK(savage3d_pending_restore(&gpu3d)==-EIO); /* not entered, engine unproven */
+        ge_hung3d=false; m.stuck=false; m.reg[SAVAGE_EVENT_STATUS/4]=test_engine.event_tag;
+        test_engine.quarantined=false; test_engine.active=true; test_engine.cpu_safe=true;
+        test_engine.render3d_hang=test_engine.ge_idle=test_engine.render3d_fault=false;
+        test_engine.io.read32=model_read;
+        FULL_CHECK(!savage3d_backend()->enter(&gpu3d));
+        FULL_CHECK(!savage3d_pending_restore(&gpu3d) && !gpu3d.dirty && !gpu3d.ge_pending && !m.reg[0x48c24/4]);
+        savage3d_backend()->leave(&gpu3d);
+        test_engine.io.read32=read_pressure3d;
+    }
     if (fault==18) FULL_CHECK(e==-EIO && gpu3d.failed_phase==8 && !gpu3d.lost && !gpu3d.refused &&
         gpu3d.qualified && test_engine.render3d_qualified && !gpu3d.dirty && !gpu3d.guard_offset &&
         test_engine.cpu_safe && !test_engine.event_pending && !test_engine.quarantined);

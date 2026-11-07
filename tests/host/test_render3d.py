@@ -210,8 +210,9 @@ class RenderTests(unittest.TestCase):
         # fx-t26: 57-58 a genuine hang in the first optional gate, the CR66
         # reset proving idle (minimum kept, re-validated after the 2D
         # recovery) or not (3D off for this boot only).
-        # fx-t29: 59 the img29 full-size hang whose reset leaves 07c00000.
-        for variant in range(1,60):
+        # fx-t29: 59-60 the img29 full-size hang whose reset leaves 07c00000:
+        # minimum kept, re-run after the 2D recovery (passing / failing).
+        for variant in range(1,61):
             subprocess.run([str(OUT/'owner'),str(variant)],check=True)
         # Initial service/resources, both full-size services, texture staging,
         # and texture copies all fail once, with bounded heap fidelity active.

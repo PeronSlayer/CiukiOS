@@ -231,9 +231,13 @@ struct model {
     bool strict_window, window_locked, postreset_enable, gbd_reserved, ignore_fill, depth_locked, corrupt_high, recover_on_final;
     bool clear_on_reset; /* fx-accellost: a CR66 engine reset ends a stuck engine */
     /* fx-t29 hypothesis under test, not a documented erratum: the BCI
-     * disable of SavageInitialize2DEngine ends a 3D unit that a CR66 reset
-     * left busy (MM48C60 bit 21 clear): status_value becomes 07e00000. */
-    bool bci_off_clears_3d;
+     * disable of SavageInitialize2DEngine changes what a CR66 reset left
+     * (MM48C60 07c00000): status_value becomes bci_off_status (nonzero).
+     * production_fault/production_reads (fx-t29 review): io.fault runs
+     * the production hw_fault at runtime too, and register reads go
+     * through the production window (all ones once it is revoked). */
+    uint32_t bci_off_status;
+    bool production_fault, production_reads;
     unsigned half_reads, half_writes, dead_window_writes, dword_2d_reads;
     struct { uint32_t reg, value; } setup[64];
     unsigned setup_count;
@@ -386,6 +390,7 @@ static void model_progress(struct model *p)
 static uint32_t model_read(void *ctx,uint32_t offset)
 {
     struct model *p=ctx;
+    if (p->production_reads && !registers) return UINT32_MAX;
     CHECK(offset<SAVAGE_MMIO_BYTES && !(offset&3u));
     marker_before_register();
     model_progress(p);
@@ -520,7 +525,7 @@ static void model_write(void *ctx,uint32_t offset,uint32_t value)
         setup_write(p,offset,value);
         if (offset>=0x8100 && offset<0x8180 && !window_live(p)) { p->dead_window_writes++; return; }
         if (offset==BCI_CONTROL && p->bci_locked) return;
-        if (offset==BCI_CONTROL && p->bci_off_clears_3d && !(value&8u)) p->status_value=0x07e00000u;
+        if (offset==BCI_CONTROL && p->bci_off_status && !(value&8u)) p->status_value=p->bci_off_status;
         if (offset==0x816c && p->depth_preamble_model &&
             !p->depth_preamble_seen && !(value&0xff0000u) && (value&1u)) {
             unsigned depth=p->cr[0x50]&0x30u;
@@ -679,7 +684,7 @@ static void model_drain(void *ctx)
 static void model_fault(void *ctx)
 {
     ((struct model *)ctx)->fault_count++;
-    if (initializing) hw_fault(NULL);
+    if (initializing || ((struct model *)ctx)->production_fault) hw_fault(NULL);
 }
 static struct savage_io model_io(void)
 {
