@@ -58,6 +58,8 @@ static void *host_page(uint32_t page)
 #define V2P(ptr) ((void)(ptr), PAGE_SIZE)
 bool clock_fat_utc(uint16_t date, uint16_t time, int64_t *seconds)
 { (void)date; (void)time; *seconds = 0; return false; }
+bool clock_utc_fat(int64_t seconds, uint16_t *date, uint16_t *time)
+{ (void)seconds; *date = 0; *time = 0; return false; }
 int file_clock_now(uint32_t clock, const struct process *p, struct ciuki_timespec *out)
 { (void)clock; (void)p; memset(out, 0, sizeof(*out)); return 0; }
 #include "../../../src/kernel/proc/posixpath.c"
