@@ -145,6 +145,7 @@ static int status_error(struct smb_client *c)
         unsigned cls=p[5],code=get16(p+7);
         if(cls==1) { switch(code) { case 2:case 3:return -ENOENT;case 5:case 12:return -EACCES;case 32:return -EBUSY;case 33:return -EAGAIN;case 80:case 183:return -EEXIST;case 145:return -ENOTEMPTY;case 18:return -ENODATA;case 112:return -ENOSPC; } }
         if(cls==2 && (code==2||code==4))return -EACCES;
+        if(cls==2 && code==7)return -ENODEV; /* ERRSRV/ERRinvdevice */
         return -EIO;
     }
     switch(status) {
@@ -160,6 +161,7 @@ static int status_error(struct smb_client *c)
     case 0x80000006:return -ENODATA;
     case 0xc00000bb:return -ENOTSUP;
     case 0xc0000008:return -EBADF;
+    case 0xc00000cb:case 0xc0000010:return -ENODEV; /* BAD_DEVICE_TYPE, INVALID_DEVICE_REQUEST */
     default:return -EIO;
     }
 }
@@ -233,12 +235,21 @@ static int64_t unix_time(uint64_t t) { return t>=116444736000000000ull?(int64_t)
 static void basic_info(struct smb_info *i,const unsigned char *p)
 { i->modified=unix_time(get64(p+16));i->attributes=get32(p+32); }
 
+static int session(struct smb_client *,struct smb_io,const struct smb_path *,const char *,const char *,const char *,
+                   int (*)(void *,void *,size_t),void *,int);
 int smb_session(struct smb_client *c,struct smb_io io,const struct smb_path *path,const char *user,const char *password,const char *domain)
-{ return smb_session_random(c,io,path,user,password,domain,0,0); }
+{ return session(c,io,path,user,password,domain,0,0,0); }
 int smb_session_random(struct smb_client *c,struct smb_io io,const struct smb_path *path,const char *user,const char *password,const char *domain,
                        int (*random)(void *,void *,size_t),void *random_ctx)
+{ return session(c,io,path,user,password,domain,random,random_ctx,0); }
+int smb_session_printer(struct smb_client *c,struct smb_io io,const struct smb_path *path,const char *user,const char *password,const char *domain,
+                        int (*random)(void *,void *,size_t),void *random_ctx)
+{ return session(c,io,path,user,password,domain,random,random_ctx,1); }
+static int session(struct smb_client *c,struct smb_io io,const struct smb_path *path,const char *user,const char *password,const char *domain,
+                   int (*random)(void *,void *,size_t),void *random_ctx,int printer)
 {
     if(!c||!path||!user||!password||!domain||!io.send||!io.recv)return -EINVAL;
+    if(printer && (!strcmp(path->share,"IPC$")||!strcmp(path->share,"ipc$")))return -EINVAL;
     *c=(struct smb_client){.io=io,.max_buffer=SMB_WIRE,.flags2=0x4005};
     begin(c,0x72,0);int r=append(c,"\2NT LM 0.12",12);if(!r)r=request(c);
     c->flags2&=~4u; /* Signing is activated only after selecting a user key. */
@@ -302,8 +313,8 @@ int smb_session_random(struct smb_client *c,struct smb_io io,const struct smb_pa
     put16(p+6,(uint16_t)password_size);r=append(c,password_size==24?lm:(const unsigned char *)"",password_size);
     char tree[520];int n=snprintf(tree,sizeof(tree),"\\\\%s\\%s",path->server,path->share);
     if(n<0||(size_t)n>=sizeof(tree))r=-ENAMETOOLONG;
-    c->ipc=!strcmp(path->share,"IPC$")||!strcmp(path->share,"ipc$");
-    if(!r)r=string(c,tree,0);if(!r)r=string(c,c->ipc?"IPC":"A:",1);if(!r)r=request(c);
+    c->ipc=!strcmp(path->share,"IPC$")||!strcmp(path->share,"ipc$");c->printer=printer;
+    if(!r)r=string(c,tree,0);if(!r)r=string(c,c->ipc?"IPC":printer?"LPT1:":"A:",1);if(!r)r=request(c);
     if(!r)r=words(c,3);
     if(!r) { c->tid=get16(c->wire+24);c->connected=1; }
 done:
@@ -319,6 +330,14 @@ int smb_disconnect(struct smb_client *c)
 }
 int smb_close(struct smb_client *c,uint16_t fid)
 { begin(c,4,3);put16(c->wire+33,fid);put32(c->wire+35,0xffffffff);return request(c); }
+int smb_print_open(struct smb_client *c,const char *identifier,uint16_t *fid)
+{
+    if(!c->printer||!identifier||!fid)return -EINVAL;
+    /* SetupLength 0; Mode 1 = binary: the server MUST NOT modify the data. */
+    begin(c,0xc0,2);put16(c->wire+33,0);put16(c->wire+35,1);
+    int r=append(c,"\4",1);if(!r)r=string(c,identifier,0);if(!r)r=request(c);if(r)return r;
+    if((r=words(c,1)))return r;*fid=get16(c->wire+33);return 0;
+}
 int smb_flush(struct smb_client *c,uint16_t fid)
 { begin(c,5,1);put16(c->wire+33,fid);return request(c); }
 int smb_open(struct smb_client *c,const char *path,int flags,uint16_t *fid,struct smb_info *info)

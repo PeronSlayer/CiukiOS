@@ -82,7 +82,10 @@ static DWORD query(unsigned index,struct ciuki_network_mapping *q)
 static DWORD add(const NETRESOURCEA *r,const char *password,const char *user,DWORD flags)
 {
     if(!r||!r->lpRemoteName)return 487;
-    if(r->dwType!=RESOURCETYPE_ANY&&r->dwType!=RESOURCETYPE_DISK)return 66;
+    if(r->dwType!=RESOURCETYPE_ANY&&r->dwType!=RESOURCETYPE_DISK&&r->dwType!=RESOURCETYPE_PRINT)return 66;
+    /* fx-netprint: a device-less printer connection (\\server\printer).
+     * Redirecting an LPT device is Capture Printer Port in Printers. */
+    if(r->dwType==RESOURCETYPE_PRINT&&((r->lpLocalName&&*r->lpLocalName)||(flags&CONNECT_REDIRECT)))return 1200;
     if(r->lpProvider&&*r->lpProvider&&!equal(r->lpProvider,provider))return 1204;
     if(flags&~(CONNECT_UPDATE_PROFILE|CONNECT_TEMPORARY|CONNECT_INTERACTIVE|CONNECT_PROMPT|CONNECT_REDIRECT|CONNECT_CURRENT_MEDIA))return 1004;
     if(flags&CONNECT_INTERACTIVE)return mpr_dialog(0,0,r,flags);
@@ -106,6 +109,7 @@ static DWORD add(const NETRESOURCEA *r,const char *password,const char *user,DWO
             }
         } else {
             q->flags=drive&&(flags&CONNECT_UPDATE_PROFILE)&&!(flags&CONNECT_TEMPORARY)?CIUKI_NETWORK_REMEMBER:0;
+            if(r->dwType==RESOURCETYPE_PRINT)q->flags=CIUKI_NETWORK_PRINT;
             e=mpr_control(q);
         }
         if(e==85) {

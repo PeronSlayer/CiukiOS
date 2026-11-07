@@ -14,6 +14,13 @@
 #include "../../../apps/w32srv/registry.h"
 #include <unistd.h>
 static struct wr_server registry;
+/* fx-netprint: the redirector connection made by Add Printer and Connect. */
+static int connect_result;static char connected_target[256],connected_password[128];
+static int fake_connect(const char *target,const char *password)
+{
+    snprintf(connected_target,sizeof(connected_target),"%s",target);snprintf(connected_password,sizeof(connected_password),"%s",password);
+    if(connect_result){errno=connect_result;return -1;}return 0;
+}
 static uint32_t registry_exchange(const void *in,uint32_t n,void *out,uint32_t cap,uint32_t *used)
 { size_t size=0;uint32_t e=wr_dispatch(&registry,42,in,n,out,cap,&size);*used=(uint32_t)size;return e; }
 static struct ciuki_message launched;
@@ -30,7 +37,7 @@ static void frame(struct printers *a,const char *name)
 }
 static void publish(struct printers *a)
 {
-    a->config=a->loaded_config;a->count=a->loaded_count;a->offline_mask=a->loaded_offline_mask;
+    a->config=a->loaded_config;a->count=a->loaded_count;a->offline_mask=a->loaded_offline_mask;memcpy(a->capture,a->loaded_capture,sizeof(a->capture));
     memcpy(a->jobs,a->loaded_jobs,a->count*sizeof(a->jobs[0]));memcpy(a->details,a->loaded_details,a->count*sizeof(a->details[0]));
     a->ui.dirty=0;refresh(a);assert(a->ui.dirty);
 }
@@ -150,5 +157,32 @@ int main(void)
     du_dialog_key(&a->ui,DU_KEY_ESC);assert(!a->property.active && !a->property.snapshot && !a->work.started);
     cp_ui_setup(&a->property,&a->ui);frame(a,"native-page-setup");du_dialog_key(&a->ui,DU_KEY_ESC);
     cp_ui_destroy(&a->property);
-    char path[256];snprintf(path,sizeof(path),"%s/printers",tmp);unlink(path);snprintf(path,sizeof(path),"%s/SERVICE.CRD",tmp);assert(!unlink(path));assert(!rmdir(tmp));free(pixels);free(a);puts("printers UI: PASS (wizard validation, drivers, default, printer pause, job controls, purge, repaint)");return 0;
+    /* fx-netprint: Add Printer for a network printer, Connect and Capture Printer Port. */
+    connect_printer=fake_connect;e.type=DU_EV_ACTIVATE;e.id=ADD;event(&a->ui,&e,a);
+    assert(a->wizard && !a->network && !du_get(&a->ui,KIND)->hidden && du_get(&a->ui,PASSWORD)->hidden && du_get(&a->ui,CAPTURE_NEW)->hidden);
+    e.id=KIND;event(&a->ui,&e,a);
+    assert(a->network && !du_get(&a->ui,PASSWORD)->hidden && du_get(&a->ui,PASSWORD)->secret && !du_get(&a->ui,CAPTURE_NEW)->hidden && !strcmp(du_get(&a->ui,PORT)->text,"\\\\"));
+    du_set_text(du_get(&a->ui,NAME),"Laser on SERVER");du_set_text(du_get(&a->ui,PORT),"/dev/lpt0");e.id=FINISH;event(&a->ui,&e,a);
+    assert(a->wizard && !a->work.started && strstr(du_get(&a->ui,STATUS)->text,"network path"));
+    du_set_text(du_get(&a->ui,PORT),"\\\\SERVER\\LASER");du_set_text(du_get(&a->ui,PASSWORD),"secret");du_get(&a->ui,CAPTURE_NEW)->value=1;frame(a,"printers-add-network");
+    connect_result=EHOSTUNREACH;click(a,FINISH);
+    assert(!a->wizard && !a->error && a->printers==3 && a->notice==EHOSTUNREACH && !strcmp(connected_target,"\\\\SERVER\\LASER") && !strcmp(connected_password,"secret") && !a->password[0]);
+    unsigned network=CP_PRINTERS;for(unsigned i=0;i<CP_PRINTERS;i++)if(a->config.printers[i].present && !strcmp(a->config.printers[i].name,"Laser on SERVER"))network=i;
+    assert(network<CP_PRINTERS && cp_printer_is_offline(tmp,network)==1 && (a->offline_mask&(1u<<network)));
+    unsigned captured=CP_PRINTERS;assert(!cp_capture_get(tmp,0,&captured) && captured==network);
+    unsigned row=0;while(a->printer_ids[row]!=network)row++;assert(!strcmp(a->port_labels[row],"LPT1: (\\\\SERVER\\LASER)"));
+    idle(a);
+    du_get(&a->ui,LIST)->active=row;e.type=DU_EV_SELECT;e.id=LIST;event(&a->ui,&e,a);du_job_finish(&a->work);publish(a);assert(a->selected==network);
+    e.type=DU_EV_ACTIVATE;e.id=CONNECT;event(&a->ui,&e,a);assert(a->ui.dialog.kind==DU_DLG_INPUT && a->ui.dialog.items[2].secret);
+    a->ui.dialog.kind=DU_DLG_NONE;connect_result=0;
+    struct du_event answer={.type=DU_EV_DIALOG,.id=CONNECT_DIALOG,.index=0,.text="secret2"};event(&a->ui,&answer,a);assert(a->work.started);du_job_finish(&a->work);publish(a);
+    assert(!a->notice && !strcmp(connected_password,"secret2") && !a->password[0] && cp_printer_is_offline(tmp,network)==0);
+    e.id=CAPTURE;event(&a->ui,&e,a);assert(a->ui.dialog.kind==DU_DLG_INPUT);a->ui.dialog.kind=DU_DLG_NONE;
+    answer=(struct du_event){.type=DU_EV_DIALOG,.id=CAPTURE_DIALOG,.index=0,.text="LPT4"};event(&a->ui,&answer,a);assert(!a->work.started && strstr(du_get(&a->ui,STATUS)->text,"LPT3"));
+    answer.text="lpt2:";event(&a->ui,&answer,a);du_job_finish(&a->work);publish(a);assert(!cp_capture_get(tmp,1,&captured) && captured==network);
+    answer.text="";event(&a->ui,&answer,a);du_job_finish(&a->work);publish(a);
+    assert(!cp_capture_get(tmp,0,&captured) && captured==CP_PRINTERS && !cp_capture_get(tmp,1,&captured) && captured==CP_PRINTERS && !strcmp(a->port_labels[row],"\\\\SERVER\\LASER"));
+    puts("PASS fx-netprint Add Printer network path, masked password, unavailable printer added offline, Connect, Capture Printer Port LPT1/LPT2 and end capture");
+    char path[256];snprintf(path,sizeof(path),"%s/capture",tmp);assert(!unlink(path));
+    snprintf(path,sizeof(path),"%s/printers",tmp);unlink(path);snprintf(path,sizeof(path),"%s/SERVICE.CRD",tmp);assert(!unlink(path));assert(!rmdir(tmp));free(pixels);free(a);puts("printers UI: PASS (wizard validation, drivers, default, printer pause, job controls, purge, repaint)");return 0;
 }

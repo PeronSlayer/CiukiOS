@@ -54,6 +54,15 @@ int cp_printer_pause(const char *root, unsigned printer, int pause);
 /* Offline is a durable user choice, independent of printer/job pause. */
 int cp_printer_offline(const char *root, unsigned printer, int offline);
 int cp_printer_is_offline(const char *root, unsigned printer);
+/* Capture Printer Port (Windows 98, fx-netprint): CiukiDOS-mode output to
+ * LPT1..LPT3 (port 0..2) of this queue's VMs goes to `printer`, normally a
+ * network printer; CP_PRINTERS ends the capture. The record is
+ * <queue>/capture (struct cp_capture), read by the DOS VM print capture
+ * (src/kernel/vm/dosvm_print.c) before its port-to-printer routing. */
+#define CP_CAPTURE_MAGIC 0x31504143u
+struct cp_capture { uint32_t magic, printer[3]; };
+int cp_capture_set(const char *root, unsigned port, unsigned printer);
+int cp_capture_get(const char *root, unsigned port, unsigned *printer);
 /* Change one printer without replacing unrelated concurrent settings. */
 int cp_printer_update(const char *root, unsigned printer, const struct cp_printer *);
 /* Reclaim only reservations whose producer owner PID is known to be dead.

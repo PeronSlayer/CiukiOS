@@ -6,6 +6,7 @@
 #pragma weak px_network_metadata_locked
 #pragma weak px_network_lock_locked
 #pragma weak np_stat
+#pragma weak np_print_request
 #pragma weak np_drive_mask
 #include <ciuki/kernel.h>
 #include <ciuki/w32_core.h>
@@ -858,7 +859,10 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
       if (a->disposition == 5)
         flags |= O_TRUNC;
       struct px_path r;
-      bool exists = !px_resolve_as_locked(s, cwd, path, true, px_process_subject(p), &r) && r.node;
+      /* fx-netprint: CreateFile("\\\\server\\printer", GENERIC_WRITE) is a
+       * print job; a printer root has nothing to resolve first. */
+      bool print = np_print_request && np_print_request(path, flags);
+      bool exists = !print && !px_resolve_as_locked(s, cwd, path, true, px_process_subject(p), &r) && r.node;
       if(exists && r.node->kind==PX_COM && (a->share || a->disposition!=3)) error=87;
       if(exists && r.node->kind==PX_COM && (a->flags&0x40000000u)) error=50;
       if (exists && (r.node->kind == PX_DIRECTORY)) {

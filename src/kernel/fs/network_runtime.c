@@ -6,6 +6,8 @@
 #include "network_runtime.h"
 #include "network_smb.h"
 extern struct np_smb_transport network_tcp_transport;
+/* WNetAddConnection2(RESOURCETYPE_PRINT): a device-less printer connection. */
+_Static_assert(NP_PRINT==CIUKI_NETWORK_PRINT,"printer connection flag");
 static struct vfs *system_vfs;
 static fs_lock sessions_lock;
 struct restored_session { struct np_identity id; char profile[64]; };
@@ -161,7 +163,8 @@ int network_mapping_control(struct vfs *v,const struct security_subject *s,struc
 {
     struct np_identity id; int e=network_identity(s,&id);
     if(!e && (q->version!=CIUKI_NETWORK_VERSION || q->size!=sizeof(*q) || q->connected ||
-       (q->flags&~(NP_REMEMBER|NP_FORCE)))) e=-EINVAL;
+       (q->flags&~(NP_REMEMBER|NP_FORCE|CIUKI_NETWORK_PRINT)) ||
+       ((q->flags&CIUKI_NETWORK_PRINT) && q->operation!=CIUKI_NETWORK_MAP))) e=-EINVAL;
     if(!e) e=network_session_restore(v,s);
     struct np_mapping *m=fs_contig_alloc(sizeof(*m)); if(!m && !e) e=-ENOMEM;
     if(!e) {

@@ -8,6 +8,7 @@
 #pragma weak np_handle_check
 #pragma weak np_lock_ex
 #pragma weak np_open
+#pragma weak np_print_request
 #pragma weak np_close
 #pragma weak np_io
 #pragma weak np_list
@@ -111,8 +112,11 @@ static int pn_open(struct px_namespace *s,struct px_node *cwd,const char *path,u
         if(!security_subject_get || (e=security_subject_get((struct security_subject *)subject))) { fs_contig_free(names,2*NP_PATH); return -EACCES; }
         d->subject=(struct security_subject *)subject;
         struct np_info info;
-        e=VFS_PROVIDER_IO(s->vfs,np_stat(s->vfs->network,id,names+NP_PATH,&info));
-        if(!e && (info.attributes&16)) {
+        /* \\server\printer opened for writing is a print job: the
+         * printer root has no directory to stat (Windows 98 redirector). */
+        bool print=np_print_request && np_print_request(names+NP_PATH,flags);
+        e=print ? 0 : VFS_PROVIDER_IO(s->vfs,np_stat(s->vfs->network,id,names+NP_PATH,&info));
+        if(!print && !e && (info.attributes&16)) {
             if((flags&O_ACCMODE)!=O_RDONLY || (flags&(O_CREAT|O_TRUNC))) e=-EISDIR;
             else { e=VFS_PROVIDER_IO(s->vfs,np_open_directory(s->vfs->network,id,names+NP_PATH,&info));
                 if(e>0) { d->network_token=e; e=0; } }

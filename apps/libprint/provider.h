@@ -18,7 +18,11 @@ struct cp_network_job {
     uint32_t bytes;
     uint32_t token[4]; /* persisted random reservation identity; survives restart */
 };
-/* Return accepted bytes (0 is backpressure), or -1/errno. */
+/* Return accepted bytes (0 is backpressure), or -1/errno.
+ * CP_NETWORK_RESTART (write or finish): no remote spool file can continue
+ * this copy at that offset (the session or worker was lost and the server
+ * discarded the unfinished file). The spooler restarts this copy at 0. */
+#define CP_NETWORK_RESTART (-2)
 /* A provider defines cp_network_provider=1 with the calls below. */
 extern const int cp_network_provider;
 int cp_network_write(const struct cp_network_job *, uint32_t offset, const void *, size_t);

@@ -20,6 +20,7 @@
 static int print_default_printer(struct dosvm *,unsigned,uint32_t *);
 
 _Static_assert(sizeof(struct cp_job)==424,"native spool record");
+_Static_assert(sizeof(struct cp_capture)==16,"native capture record");
 /* sec-user-05: a VM with a committed profile (dos_identity.h) captures into
  * its creator's own queue, <profile>\SETTINGS\SPOOL, which that session's
  * print worker services (apps/libprint/print.c); the machine queue
@@ -84,12 +85,13 @@ static int print_open(struct dosvm *v,struct dosvm_print_capture *p,unsigned por
 }
 /* Require a complete fixed record before using its header; an in-progress
  * temporary file may already have a valid header while its body is short. */
-static int print_config_header(struct dosvm *v,const char *path,uint32_t header[3],unsigned port,uint32_t *route)
+static int print_config_header(struct dosvm *v,const char *path,uint32_t header[3],unsigned port,uint32_t *route,uint32_t captured)
 {
     int fd=vfs_open(&v->disk_table,path,VFS_READ,VFS_DENY_NONE,0);
     if (fd<0) return px_error(fd);
     uint8_t buffer[64]; size_t at=0; int e=0;
     struct cp_printer printer;char target[]="/dev/lpt0";target[8]=(char)('0'+port);*route=CP_PRINTERS;
+    bool capture=false;
     while (at<sizeof(struct cp_config)) {
         size_t want=sizeof(struct cp_config)-at,n=0;
         if (want>sizeof(buffer)) want=sizeof(buffer);
@@ -111,24 +113,46 @@ static int print_config_header(struct dosvm *v,const char *path,uint32_t header[
             memcpy((uint8_t *)&printer+(lo-start),buffer+(lo-at),hi-lo);
             if(hi==end && *route==CP_PRINTERS && printer.present &&
                !strncmp(printer.port,target,sizeof(target)))*route=i;
+            if(hi==end && i==captured && printer.present)capture=true;
         }
         at+=n;
     }
     int closed=vfs_close(&v->disk_table,fd);
+    /* A captured port (Capture Printer Port) wins while its printer exists. */
+    if(capture)*route=captured;
     return px_error(e ? e : closed);
+}
+/* fx-netprint: Windows 98 Capture Printer Port sends a DOS LPT port to a
+ * (network) printer. <queue>\CAPTURE is libprint's struct cp_capture,
+ * written with its .BAK replacement protocol; CP_PRINTERS when absent. */
+static uint32_t print_captured(struct dosvm *v,unsigned port)
+{
+    static const char *const leaf[]={"\\CAPTURE","\\CAPTURE.BAK"};
+    for (unsigned k=0;k<2;k++) {
+        char path[PRINT_PATH]; print_queue(v,path,sizeof(path));
+        size_t used=strlen(path); ksnprintf(path+used,sizeof(path)-used,"%s",leaf[k]);
+        int fd=vfs_open(&v->disk_table,path,VFS_READ,VFS_DENY_NONE,0);
+        if (fd<0) continue;
+        struct cp_capture c; size_t n=0;
+        int e=vfs_read(&v->disk_table,fd,&c,sizeof(c),&n);
+        (void)vfs_close(&v->disk_table,fd);
+        if (e || n!=sizeof(c) || c.magic!=CP_CAPTURE_MAGIC || port>=3) return CP_PRINTERS;
+        return c.printer[port]<CP_PRINTERS ? c.printer[port] : CP_PRINTERS;
+    }
+    return CP_PRINTERS;
 }
 static int print_default_printer(struct dosvm *v,unsigned port,uint32_t *printer)
 {
-    uint32_t header[3],route;
-    int e=print_config_header(v,"C:\\WINDOWS\\SPOOL\\printers",header,port,&route);
+    uint32_t header[3],route,captured=print_captured(v,port);
+    int e=print_config_header(v,"C:\\WINDOWS\\SPOOL\\printers",header,port,&route,captured);
     if (e==-FS_ENOENT) {
-        e=print_config_header(v,"C:\\WINDOWS\\SPOOL\\printers.bak",header,port,&route);
+        e=print_config_header(v,"C:\\WINDOWS\\SPOOL\\printers.bak",header,port,&route,captured);
         if (e==-FS_ENOENT) { *printer=0; return 0; }
         if (e) return e;
         /* A complete backup proves replacement of an existing config.
          * Only then may a complete temporary config supersede it. */
         uint32_t replacement[3],replacement_route;
-        if (!print_config_header(v,"C:\\WINDOWS\\SPOOL\\printers.tmp",replacement,port,&replacement_route)){
+        if (!print_config_header(v,"C:\\WINDOWS\\SPOOL\\printers.tmp",replacement,port,&replacement_route,captured)){
             memcpy(header,replacement,sizeof(header));route=replacement_route;
         }
     } else if (e) return e;

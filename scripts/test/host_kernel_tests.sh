@@ -1007,6 +1007,8 @@ python3 -B "$root/tests/host/net/test_netshare.py"
 python3 -B "$root/tests/host/net/netshare_target.py"
 nice -n 19 python3 -B "$root/tests/host/net/test_smb.py"
 nice -n 19 python3 -B "$root/tests/host/net/test_network_integration.py"
+# fx-netprint: spooler -> provider -> kernel router/SMB client -> nw2 server.
+nice -n 19 python3 -B "$root/tests/host/net/test_netprint.py"
 
 
 # f4-05: the kernel's integer OPL3 port sample for sample against the pinned

@@ -67,8 +67,9 @@ Cancel restores the parent Print dialog or leaves stored defaults unchanged.
 UNC printers use the [private provider seam](printing-network-provider.md).
 Missing/disconnected transports keep jobs Offline. Network requests have a
 persisted random identity, bounded writes, offsets and a completion barrier;
-credentials remain in nw1's session provider. The nw1 adapter is integrated
-against its own network-provider contract when the lanes merge.
+credentials remain in nw1's session provider. fx-netprint links the SMB
+provider into the worker (redirector open/write/close of `\\server\printer`)
+and adds Add Printer network paths, Connect and Capture Printer Port.
 
 All listed host workloads use the session's explicit `detect_leaks=0` override;
 this provides ASan/UBSan evidence, not LeakSanitizer evidence. Physical printing,
@@ -155,7 +156,7 @@ filesystem/device cache contract. Power loss between physical output and
 progress persistence can repeat the last chunk: physical printing cannot be
 transactional. Unpublished slots after a producer crash are deliberately
 retained for diagnosis rather than silently treating partial data as a job.
-No network printers, PPD/minidriver import, binary Windows printer drivers,
+No Point and Print driver download, PPD/minidriver import, binary Windows printer drivers,
 EMF replay or bidirectional printer-language status decoding is implied.
 
 ## Amendment 2026-10-24: event-driven worker
