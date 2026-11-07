@@ -170,9 +170,13 @@ static void outcome(const char *phase,int e)
         saved_mode.expected,saved_mode.actual,saved_mode.mask,saved_mode.restore_us,
         saved_mode.refusal ? saved_mode.refusal : "none");
 }
+/* fx-t29 (img29 de346273): the claim that conflicted, or NCLAIMS. */
+#define CLAIM_REGISTERS 1u /* the mode MMIO window inside the register BAR */
+static unsigned conflict_claim=NCLAIMS;
 static int claim_registers(void)
 {
     int e;
+    conflict_claim=NCLAIMS;
     /* VGA I/O as two ranges (Windows assignment): 3BCh-3BFh is a parallel port.
      * The mode code reaches the monochrome CRTC aliases when MISC bit 0 is 0. */
     const enum res_type types[]={RES_PORT,RES_MMIO,RES_MMIO,RES_PORT};
@@ -183,7 +187,9 @@ static int claim_registers(void)
         /* The registry can consume an exact-range offer from a stopped
          * accelerator. Unoffered/unsafe quarantines still conflict. */
         claims[i]=registry_claim(types[i],starts[i],starts[i]+lengths[i],"supersavage-mode",false);
-        if (claims[i]<0) { e=claims[i]; claims[i]=-1; goto failed; }
+        /* The registry answers an overlap with -EINVAL (the ranges are
+         * validated by supported()); -EBUSY/-ENOMEM stay transient. */
+        if (claims[i]<0) { e=claims[i]; claims[i]=-1; if (e==-EINVAL) conflict_claim=i; goto failed; }
         generations[i]=registry_get(claims[i])->generation;
         if ((e=registry_activate(claims[i],generations[i]))) goto failed;
     }
@@ -204,6 +210,11 @@ int supersavage_display_begin(uint16_t mode)
     if (native_strikes>=NATIVE_STRIKE_LIMIT) return -EOPNOTSUPP;
     if (!adapter || !register_window || !aperture_window || claims_retained() || saved_mode.saved) return -EBUSY;
     session_struck=restore_failed=recovery_confirmed=false;
+    /* Nothing is saved (checked above): the claim record must not repeat an
+     * earlier session's stage, register or refusal. */
+    saved_mode.stage=saved_mode.bad_stage=saved_mode.refusal=0;
+    saved_mode.bad_reg=saved_mode.expected=saved_mode.actual=saved_mode.mask=0;
+    saved_mode.restore_us=0;
     int e=display_fullscreen_checkpoint("native-claim",0);
     if (e) return e;
     e=claim_registers();
@@ -236,6 +247,17 @@ int supersavage_display_begin(uint16_t mode)
     /* display_fullscreen_end owns rollback, including a partial save. */
     return e;
 failed:
+    /* fx-t29 (img29 de346273, every DOS full screen after the 3D lockup):
+     * a failed accelerator whose stop was abandoned keeps its register BAR
+     * lease quarantined (no takeover offer without an idle proof). The
+     * native path cannot program the CRTC beside it, but the video BIOS
+     * never claims that BAR: like Windows 98 falling back to the standard
+     * VGA/VESA path, select the firmware before any register access instead
+     * of refusing the mode change. A conflict on the VGA ports or the A000h
+     * aperture names an owner the firmware path needs too: still refused. */
+    if (e==-EINVAL && conflict_claim==CLAIM_REGISTERS) {
+        e=-EOPNOTSUPP; saved_mode.refusal="accelerator-lease";
+    }
     outcome("claim",e);
     int released=release_claims();
     return released ? released : e;

@@ -1030,9 +1030,51 @@ static void test_desktop_present(void)
         CHECK(wide_target[y*pitch+8192] == 0x55 && wide_target[y*pitch+8194] == 0x55);
     }
     free(wide_target);
+    /* fx-t29 (img29 de346273 line 1041): an unobscured 320x200 DOS window
+     * presented straight from its surface (direct_px) at 1024x768x32. One
+     * presenter hold, write drain and preemption point per 1280-byte row
+     * cost 200 of each per frame; narrow rows now share the 4 KiB staging
+     * page (3 rows of 320 pixels), the bytes per hold of one full row. */
+    int dos_fd = surface_create(p, 320, 200, 1); CHECK(dos_fd >= 0);
+    struct surface *dos = desktop_fd(p, dos_fd)->u.surface;
+    for (unsigned i = 0; i < 320u*200u; i++) {
+        uint32_t value = 0xff000000u | (i*2654435761u >> 8);
+        memcpy((uint8_t *)P2V(surface_page(dos, i*4/PAGE_SIZE)) + i*4%PAGE_SIZE, &value, 4);
+    }
+    pitch = 1024*4; size = pitch*768;
+    uint8_t *screen = malloc(size); CHECK(screen); memset(screen, 0x55, size);
+    device = (struct fb_device){ .present = true, .width = 1024, .height = 768, .pitch = pitch,
+        .size = size, .mapped = screen, .bpp = 32, .red_size = 8, .red_pos = 16,
+        .green_size = 8, .green_pos = 8, .blue_size = 8, .blue_pos = 0, .handle = 0, .generation = 1 };
+    struct ciuki_rect window = { 0, 0, 352, 284, 320, 200 };
+    points = preempt_points; uploaded = display_uploads;
+    CHECK(!grant_present(p, grants[0], dos_fd, &window));
+    CHECK(preempt_points - points == 67); /* ceil(200/3); 200 before */
+    CHECK(display_uploads == uploaded + 1 && !display_full_frame && !presenting && !t->cleanup);
+    for (unsigned y = 0; y < 768; y++) for (unsigned x = 0; x < 1024; x++) {
+        uint32_t value; memcpy(&value, screen + y*pitch + x*4, 4);
+        bool inside = x >= 352 && x < 672 && y >= 284 && y < 484;
+        uint32_t want = inside ? (((y-284)*320+(x-352))*2654435761u >> 8) & 0xffffffu : 0x55555555u;
+        CHECK(value == want);
+    }
+    /* Bottom clip inside a band, and a narrow box with an odd source origin. */
+    struct ciuki_rect tail = { 7, 190, 900, 762, 120, 10 };
+    points = preempt_points;
+    CHECK(!grant_present(p, grants[0], dos_fd, &tail));
+    CHECK(preempt_points - points == 1); /* six visible rows of 120 pixels: one band */
+    for (unsigned y = 762; y < 768; y++) for (unsigned x = 900; x < 1020; x++) {
+        uint32_t value; memcpy(&value, screen + y*pitch + x*4, 4);
+        CHECK(value == ((((y-762+190)*320)+(x-900+7))*2654435761u >> 8 & 0xffffffu));
+    }
+    /* A mapping change between bands stops at the band boundary. */
+    points = preempt_points; on_preempt_point = present_mapping_change;
+    CHECK(grant_present(p, grants[0], dos_fd, &window) == -EIO);
+    CHECK(!on_preempt_point && preempt_points == points + 1 && !presenting && !t->cleanup && !t->operation);
+    free(screen);
     device = (struct fb_device){ 0 };
     desktop_clean(p);
     puts("desktop present: source/destination clipping, masks, padded pitch, bounds and quarantine PASS");
+    puts("fx-t29 DOS window direct present: 320-pixel rows in 4 KiB bands (67 presenter holds per 200-row frame, was 200), exact pixels, bottom clip and generation change PASS");
 }
 static unsigned setup_opens;
 static int setup_open_error;
