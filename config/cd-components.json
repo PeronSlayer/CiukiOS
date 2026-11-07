@@ -41,7 +41,7 @@
   "components": [
     {"id": "system", "title": "CiukiOS system (kernel, loader, native programs, desktop, libdeskui, SDK runtime)", "class": "copyleft",
      "licence": "GPL-2.0-only (kernel SPDX identifiers); MIT (SDK runtime, apps/build tooling); bundled permissive notices in \\system\\licenses",
-     "paths": ["/system/VMM.ELF", "/system/BOOT.CFG", "/system/RELEASE.JSON", "/System/BUILD.TXT", "/system/SETUP.LST", "/System/SFC.LST", "/System/printspool", "/Programs/", "/Documents/", "/System/Registry/", "/System/Security/Registry/Machine/", "/System/hwids/", "/System/Services/",
+     "paths": ["/system/VMM.ELF", "/system/boot/", "/system/BOOT.CFG", "/system/RELEASE.JSON", "/System/BUILD.TXT", "/system/SETUP.LST", "/System/SFC.LST", "/System/printspool", "/Programs/", "/Documents/", "/System/Registry/", "/System/Security/Registry/Machine/", "/System/hwids/", "/System/Services/",
                "/System/cache/", "/System/fonts/", "/system/assets/", "/system/icons/", "/system/fonts/", "/system/sounds/", "/system/cursors/", "/system/wallpapers/",
                "/system/licenses/", "/system/tests/", "/WINDOWS/FONTS/", "/WINDOWS/USER.CRG.0", "/WINDOWS/SYSTEM.CRG.0"],
      "archives": ["CIUKIOS.ZIP"], "licence_files": ["LICENSE", "sdk/LICENSE"], "decision": "plan 10, row System"},
@@ -52,7 +52,7 @@
      "decision": "plan 10, row System; the TCC source snapshot also ships in \\System\\sdk\\tcc-source"},
     {"id": "windows", "title": "Windows personality (Wine-derived DLLs, CiukiOS DLLs, w32srv)", "class": "copyleft",
      "licence": "LGPL-2.1-or-later (Wine-derived libraries); CiukiOS DLLs under the system licence",
-     "paths": ["/System/Win32/", "/System/Win16/", "/WINDOWS/CDPLAYER.EXE", "/system/licenses/WINE-*", "/system/licenses/WIN32-*"],
+     "paths": ["/System/Win32/", "/System/Win16/", "/WINDOWS/CDPLAYER.EXE", "/WINDOWS/WSCRIPT.EXE", "/WINDOWS/COMMAND/CSCRIPT.EXE", "/WINDOWS/TWAIN_32.DLL", "/system/licenses/WINE-*", "/system/licenses/WIN32-*"],
      "archives": ["WINE100.TXZ", "CIUKIOS.ZIP"],
      "licence_files": ["third_party/wine/COPYING.LIB", "third_party/wine/LICENSE", "third_party/wine/SOURCE-OFFER.txt", "third_party/wine/AUTHORS"],
      "decision": "plan 10, row Windows personality; lead decision O3 (Wine source on the ISO)"},
@@ -73,7 +73,7 @@
      "decision": "not in plan 10 (the reference is installed when provisioned, build_image.py dos_conformance); ships with the pinned FreeDOS packages, which carry their sources"},
     {"id": "dos-unified", "title": "Unified DOS kernel (FreeDOS fork with the CiukiDOS identity)", "class": "copyleft",
      "licence": "GPL-2.0-or-later (kernel fork), GPL-2.0 (FreeCOM), LGPL-2.0-or-later (SUPPL)",
-     "paths": ["/system/dos/UNIFIED.IMG", "/system/dos/UNIFIED.SHA", "/system/licenses/CIUKIDOS.TXT", "/system/licenses/CIUKIDOS.JSN",
+     "paths": ["/system/dos/UNIFIED.IMG", "/system/dos/UNIFIED.SHA", "/system/dos/KERNEL.SYS", "/system/dos/COMMAND.COM", "/system/dos/REALDOS.COM", "/system/dos/WIN.COM", "/system/dos/sys/", "/system/licenses/CIUKIDOS.TXT", "/system/licenses/CIUKIDOS.JSN",
                "/system/licenses/FDK-GPL2.TXT", "/system/licenses/FREECOM.TXT", "/system/licenses/SUPPL.TXT", "/system/licenses/SHARE.TXT"],
      "archives": ["UNIDOS.ZIP"], "licence_files": [],
      "decision": "plan 10, row DOS personality; the paths are those f3-55's build_image.py installs when the unified guest is qualified (unified-dos-contract.md distribution notices)"},
@@ -188,7 +188,10 @@
       "paths": [
         "/System/Win32/",
         "/System/Win16/",
-        "/WINDOWS/CDPLAYER.EXE"
+        "/WINDOWS/CDPLAYER.EXE",
+        "/WINDOWS/WSCRIPT.EXE",
+        "/WINDOWS/COMMAND/CSCRIPT.EXE",
+        "/WINDOWS/TWAIN_32.DLL"
       ]
     },
     {
@@ -201,7 +204,12 @@
         "/system/dos/UNIFIED.IMG",
         "/system/dos/UNIFIED.SHA",
         "/system/dos/DOSBOOT.IMG",
-        "/system/dos/D48PLAN.TXT"
+        "/system/dos/D48PLAN.TXT",
+        "/system/dos/KERNEL.SYS",
+        "/system/dos/COMMAND.COM",
+        "/system/dos/REALDOS.COM",
+        "/system/dos/WIN.COM",
+        "/system/dos/sys/"
       ]
     },
     {
