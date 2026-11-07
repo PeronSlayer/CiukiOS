@@ -294,7 +294,7 @@ static int store_test(void) {
     struct w32_file manifest;
     CHECK(w32_ciuki_store(&loader,&manifest));
     /* Includes ciukishell, OpenGL, G26 Winsock 2 and G15B HTML Help. */
-    CHECK(loader.builtin_count==53); /* fx-beta-glu GLU; fx-bc-mm mediaobj/quartz; fx-bc-nw1 mpr */
+    CHECK(loader.builtin_count==54); /* fx-beta-glu GLU; fx-bc-mm mediaobj/quartz; fx-bc-nw1 mpr; fx-tapi tapi32 */
     struct w32_module *main;
     CHECK(!w32_ciuki_start(&loader,&host.peb,"/builtin-import.exe","","C:\\","\0\0",&main));
     struct w32_module *core=w32_ldr_module(&loader,"ntdll.dll");
