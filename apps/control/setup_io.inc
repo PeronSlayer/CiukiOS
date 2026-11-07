@@ -47,7 +47,8 @@ static int component_persist(void *ctx)
 }
 static int component_cleanup(void *ctx,const char *path)
 {
-    if (strncmp(path,"/Programs/",10) && strcasecmp(path,"/WINDOWS/CDPLAYER.EXE")) return 0;
+    /* Win32 accessories with Start menu entries: CD Player, Phone Dialer (fx-tapi) */
+    if (strncmp(path,"/Programs/",10) && strcasecmp(path,"/WINDOWS/CDPLAYER.EXE") && strcasecmp(path,"/WINDOWS/DIALER.EXE")) return 0;
     struct cp_program_store store=programs;
     store.ctx=ctx; store.profile=profile_root_path(); store.root=((struct cp_main *)ctx)->setup_root;
     store.forget_icon=component_forget; store.persist=component_persist;

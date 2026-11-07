@@ -538,22 +538,27 @@ int tc_modem_remove(const struct tc_registry *r, const char *key)
  * Answer, Monitor and the Reset, Properties, Default and DCB values. */
 struct inf { const char *text; unsigned length; };
 struct cursor { const char *p, *end; };
+/* One logical INF line: comments removed, trailing "\" joins the next
+ * physical line. Iterative, so a crafted file cannot exhaust the stack;
+ * an over-long logical line is truncated to CAP. */
 static int line_next(struct cursor *c, char *out, unsigned cap)
 {
     while (c->p < c->end) {
-        unsigned n = 0; int quoted = 0, comment = 0;
-        while (c->p < c->end && *c->p != '\n') {
-            char ch = *c->p++;
-            if (ch == '\r') continue;
-            if (ch == '"') quoted = !quoted;
-            if (ch == ';' && !quoted) comment = 1;
-            if (!comment && n + 1 < cap) out[n++] = ch;
-        }
-        if (c->p < c->end) c->p++;
-        while (n && (out[n - 1] == ' ' || out[n - 1] == '\t')) n--;
-        if (n && out[n - 1] == '\\' && n + 1 < cap) {   /* continuation */
-            n--; char more[512]; unsigned k = 0;
-            if (line_next(c, more, sizeof(more)) > 0) while (more[k] && n + 1 < cap) out[n++] = more[k++];
+        unsigned n = 0; int more = 1;
+        while (more && c->p < c->end) {
+            int quoted = 0, comment = 0;
+            unsigned start = n;
+            while (c->p < c->end && *c->p != '\n') {
+                char ch = *c->p++;
+                if (ch == '\r') continue;
+                if (ch == '"') quoted = !quoted;
+                if (ch == ';' && !quoted) comment = 1;
+                if (!comment && n + 1 < cap) out[n++] = ch;
+            }
+            if (c->p < c->end) c->p++;
+            while (n > start && (out[n - 1] == ' ' || out[n - 1] == '\t')) n--;
+            more = n > start && out[n - 1] == '\\';   /* continuation */
+            if (more) n--;
         }
         out[n] = 0;
         unsigned s = 0; while (out[s] == ' ' || out[s] == '\t') s++;

@@ -145,7 +145,7 @@ LONG W32API lineGetTranslateCaps(HLINEAPP h, DWORD version, LINETRANSLATECAPS *c
 LONG W32API lineGetTranslateCapsW(HLINEAPP h, DWORD version, LINETRANSLATECAPS *caps)
 {
     LONG e = lineGetTranslateCapsA(h, version, caps);
-    if (e || caps->dwUsedSize < caps->dwNeededSize) return e;
+    if (e) return e;   /* not fitting: the widening reports the Unicode upper bound */
     /* convert every string of the entries; the arrays stay in place */
     int v2 = version >= 0x00020000u;
     DWORD loc_size = v2 ? sizeof(LINELOCATIONENTRY) : offsetof(LINELOCATIONENTRY, dwCountryID);
@@ -266,7 +266,7 @@ LONG W32API lineGetCountry(DWORD id, DWORD version, LINECOUNTRYLIST *list) { ret
 LONG W32API lineGetCountryW(DWORD id, DWORD version, LINECOUNTRYLIST *list)
 {
     LONG e = lineGetCountryA(id, version, list);
-    if (e || list->dwUsedSize < list->dwNeededSize) return e;
+    if (e) return e;   /* not fitting: the widening reports the Unicode upper bound */
     static const DWORD f[] = {offsetof(LINECOUNTRYENTRY, dwCountryNameSize), offsetof(LINECOUNTRYENTRY, dwSameAreaRuleSize),
         offsetof(LINECOUNTRYENTRY, dwLongDistanceRuleSize), offsetof(LINECOUNTRYENTRY, dwInternationalRuleSize)};
     return tapi_widen_entries(list, list->dwCountryListOffset, list->dwNumCountries, sizeof(LINECOUNTRYENTRY), f, 4, 0, 0, 0, 0, 0);

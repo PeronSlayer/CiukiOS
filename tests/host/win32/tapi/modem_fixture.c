@@ -17,7 +17,7 @@ struct fake_modem {
     char line[256]; size_t length;
     char transcript[16384]; size_t used;
     char dialed[128]; char connect[64]; char reject[32];
-    int echo, verbose, quiet, online, offhook, outcome, plus, dtr; unsigned drops;
+    int echo, verbose, quiet, online, offhook, outcome, plus, dtr, mute; unsigned drops;
 };
 struct fake_modem *fm_new(void)
 {
@@ -32,8 +32,10 @@ void fm_outcome(struct fake_modem *m, int outcome, const char *text)
 { pthread_mutex_lock(&m->lock); m->outcome = outcome; if (text) snprintf(m->connect, sizeof(m->connect), "%s", text); pthread_mutex_unlock(&m->lock); }
 void fm_numeric(struct fake_modem *m, int numeric) { pthread_mutex_lock(&m->lock); m->verbose = !numeric; pthread_mutex_unlock(&m->lock); }
 void fm_reject(struct fake_modem *m, const char *p) { pthread_mutex_lock(&m->lock); snprintf(m->reject, sizeof(m->reject), "%s", p ? p : ""); pthread_mutex_unlock(&m->lock); }
+void fm_mute(struct fake_modem *m, int mute) { pthread_mutex_lock(&m->lock); m->mute = mute; pthread_mutex_unlock(&m->lock); }
 static void emit(struct fake_modem *m, const char *s, size_t n)
 {
+    if (m->mute) return;
     for (size_t i = 0; i < n && m->tail - m->head < sizeof(m->out); i++) m->out[m->tail++ % sizeof(m->out)] = s[i];
     pthread_cond_broadcast(&m->ready);
 }

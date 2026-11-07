@@ -44,8 +44,9 @@ static LONG decode(const uint8_t *b, DWORD size, struct tc_modem *m)
     if (!b) return LINEERR_INVALPOINTER;
     if (size < CFG_SIZE || w32_u32(b) < CFG_SIZE || w32_u32(b) > size || w32_u32(b + 4) != CFG_VERSION) return LINEERR_INVALPARAM;
     const uint8_t *cc = b + HDR, *dcb = cc + 8;
-    if (w32_u32(dcb) != 28 || w32_u32(cc + 36) != PST_MODEM || w32_u32(cc + 40) < COMMCONFIG_FIXED ||
-        w32_u32(cc + 44) < SETTINGS || HDR + w32_u32(cc + 40) + SETTINGS > size) return LINEERR_INVALPARAM;
+    DWORD offset = w32_u32(cc + 40);
+    if (w32_u32(dcb) != 28 || w32_u32(cc + 36) != PST_MODEM || offset < COMMCONFIG_FIXED ||
+        w32_u32(cc + 44) < SETTINGS || offset > size - HDR - SETTINGS) return LINEERR_INVALPARAM;   /* no 32-bit wrap */
     const uint8_t *ms = cc + w32_u32(cc + 40);
     struct tc_modem t = *m;
     t.cfg_options = w32_u16(b + 8) & 0xfu; t.wait_bong = w32_u16(b + 10);
@@ -183,7 +184,7 @@ LONG W32API lineGetProviderList(DWORD version, LINEPROVIDERLIST *list) { return 
 LONG W32API lineGetProviderListW(DWORD version, LINEPROVIDERLIST *list)
 {
     LONG e = lineGetProviderListA(version, list);
-    if (e || list->dwUsedSize < list->dwNeededSize) return e;
+    if (e) return e;   /* not fitting: the widening reports the Unicode upper bound */
     static const DWORD f[] = {4};   /* offsetof(LINEPROVIDERENTRY, dwProviderFilenameSize) */
     return tapi_widen_entries(list, list->dwProviderListOffset, 1, sizeof(LINEPROVIDERENTRY), f, 1, 0, 0, 0, 0, 0);
 }

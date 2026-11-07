@@ -323,7 +323,9 @@ static void calling_card(HWND owner, struct dialing *d)
     begin(&t, DIALOG_STYLE, 270, 172, "Calling Card");
     label(&t, 8, 8, 254, "Select the calling card you use:");
     combo(&t, C_CARD, 8, 20, 150, 0); button(&t, C_NEW, 164, 19, 46, "&New..."); button(&t, C_REMOVE, 216, 19, 46, "&Remove");
-    label(&t, 8, 42, 120, "Calling card &number (PIN):"); edit(&t, C_PIN, 130, 40, 132);
+    label(&t, 8, 42, 120, "Calling card &number (PIN):");
+    /* the number is never shown in clear (Windows 98 masks the PIN) */
+    item(&t, C_PIN, EDIT, WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL | ES_PASSWORD, 130, 40, 132, 13, "");
     item(&t, 0xffff, BUTTON, BS_GROUPBOX, 6, 58, 258, 84, "Dialing rules (E country, F area code, G number, H card number)");
     label(&t, 12, 72, 112, "Calls within the same area:"); edit(&t, C_LOCAL, 128, 70, 130);
     label(&t, 12, 92, 112, "Long distance calls:"); edit(&t, C_LD, 128, 90, 130);

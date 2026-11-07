@@ -114,16 +114,18 @@ def build(out=None):
     from scripts.win32 import mpr
     mpr_base=max(d['base']+((d['size']+65535)&~65535) for d in store['dlls'])
     store['dlls']=[d for d in store['dlls'] if d['name']!='mpr.dll']+[mpr.build(out,mpr_base,flags)]
-    # fx-tapi: TAPI 2.1 over the Unimodem modems; no census placeholder.
-    from scripts.win32 import tapi32 as telephony
-    tapi_base=max(d['base']+((d['size']+65535)&~65535) for d in store['dlls'])
-    store['dlls']=[d for d in store['dlls'] if d['name']!='tapi32.dll']+[telephony.build(out,tapi_base,flags)]
     from scripts.win32 import opengl32
     gl_base=max(d['base']+((d['size']+65535)&~65535) for d in store['dlls'])
     store['dlls']=[d for d in store['dlls'] if d['name']!='opengl32.dll']+[opengl32.build(out,gl_base,flags)]
     from scripts.win32 import glu32
     glu_base=max(d['base']+((d['size']+65535)&~65535) for d in store['dlls'])
     store['dlls']=[d for d in store['dlls'] if d['name']!='glu32.dll']+[glu32.build(out,glu_base,flags)]
+    # fx-tapi: TAPI 2.1 over the Unimodem modems; no census placeholder.
+    # Appended last so that no earlier builtin base (and no hash pinned in
+    # config/wine-upper.json or config/wine-d3d.json) moves.
+    from scripts.win32 import tapi32 as telephony
+    tapi_base=max(d['base']+((d['size']+65535)&~65535) for d in store['dlls'])
+    store['dlls']=[d for d in store['dlls'] if d['name']!='tapi32.dll']+[telephony.build(out,tapi_base,flags)]
     store['dlls'].insert(0,record)
     store['msvcrt_policy']='msvcrt.dll: Wine 10.0 PE selected by measurement (config/wine-upper.json, f5-14B); not staged until qualified'
     manifest=out/'builtin-store.json';manifest.write_text(json.dumps(store,sort_keys=True,indent=2)+'\n')

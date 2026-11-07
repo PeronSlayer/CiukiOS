@@ -219,7 +219,8 @@ static LONG dial_check(const struct tc_modem *m, const char *address)
 }
 static const char *param_string(const LINECALLPARAMS *p, DWORD size, DWORD offset)
 {
-    if (!p || !size || offset < sizeof(*p) - 2 * sizeof(DWORD) || offset + size > p->dwTotalSize) return 0;
+    /* no 32-bit wrap: size and offset each checked against the total */
+    if (!p || !size || offset < sizeof(*p) || size > p->dwTotalSize || offset > p->dwTotalSize - size) return 0;
     const char *s = (const char *)p + offset;
     return s[size - 1] ? 0 : s;
 }
@@ -234,7 +235,8 @@ LONG W32API lineMakeCallA(HLINE h, HCALL *out, const char *address, DWORD countr
     LONG e = l ? 0 : (LONG)LINEERR_INVALLINEHANDLE;
     DWORD media = LINEMEDIAMODE_INTERACTIVEVOICE, bearer = LINEBEARERMODE_VOICE;
     if (!e && params) {
-        if (params->dwTotalSize < offsetof(LINECALLPARAMS, dwOrigAddressSize)) e = LINEERR_STRUCTURETOOSMALL;
+        /* every field read below (to the called party and comment) must be inside dwTotalSize */
+        if (params->dwTotalSize < sizeof(LINECALLPARAMS)) e = LINEERR_STRUCTURETOOSMALL;
         else {
             if (params->dwMediaMode) media = params->dwMediaMode;
             if (params->dwBearerMode) bearer = params->dwBearerMode;
@@ -249,7 +251,6 @@ LONG W32API lineMakeCallA(HLINE h, HCALL *out, const char *address, DWORD countr
     struct tapi_call *c = 0;
     for (unsigned i = 0; !e && i < TAPI_CALLS && !c; i++) if (!tapi_calls[i].used) c = &tapi_calls[i];
     if (!e && !c) e = LINEERR_NOMEM;
-    if (!e) e = tapi_open_port(d);   /* the COM lease decides at once whether the port is free */
     if (e) { LeaveCriticalSection(&tapi_lock); return e; }
     if (d->active && d->active->used && d->active->state == LINECALLSTATE_IDLE) d->active = 0;
     w32_fill(c, 0, sizeof(*c));
@@ -269,7 +270,8 @@ LONG W32API lineMakeCallA(HLINE h, HCALL *out, const char *address, DWORD countr
     tc_copy(d->command_digits, sizeof(d->command_digits), c->dialable);
     d->command = CMD_DIAL;
     *out = (HCALL)(uintptr_t)c->handle;
-    tapi_reply(l, request, 0);
+    /* the worker opens the port (the COM lease decides) and then replies:
+     * LINE_REPLY 0 before the call states, or LINEERR_RESOURCEUNAVAIL */
     tapi_device_wake(d);
     LeaveCriticalSection(&tapi_lock);
     return (LONG)request;
@@ -662,5 +664,12 @@ LONG W32API lineGetIDW(HLINE hl, DWORD address, HCALL hc, DWORD select, VARSTRIN
 {
     char k[64];
     if (!klass || !tapi_wide_to_ansi(klass, k, sizeof(k))) return LINEERR_INVALDEVICECLASS;
-    return lineGetIDA(hl, address, hc, select, out, k);
+    LONG e = lineGetIDA(hl, address, hc, select, out, k);
+    if (!e && out->dwStringFormat == STRINGFORMAT_ASCII) {
+        /* text identifiers (the port name) are UTF-16 for the W caller */
+        static const DWORD field[] = {offsetof(VARSTRING, dwStringSize)};
+        e = tapi_widen(out, sizeof(*out), field, 1);
+        out->dwStringFormat = STRINGFORMAT_UNICODE;
+    }
+    return e;
 }

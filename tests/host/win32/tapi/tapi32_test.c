@@ -11,6 +11,8 @@
 #include "modem_fixture.h"
 #include "win32_fake.h"
 #include <assert.h>
+#include <pthread.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -132,7 +134,11 @@ static void test_failures_and_partial(void)
     for (unsigned t = 0; t < 100 && fake_port_open(2); t++) fake_pump(20);
     HANDLE other = CreateFileA("\\\\.\\COM2", 0xc0000000u, 0, 0, 3, 0, 0);
     assert(other != (HANDLE)(intptr_t)-1);
-    assert(lineMakeCallA(line, &call, "T5551212", 0, &cp) == (LONG)LINEERR_RESOURCEUNAVAIL);
+    /* the worker opens the port, so the refusal arrives as the LINE_REPLY */
+    LONG busy = lineMakeCallA(line, &call, "T5551212", 0, &cp);
+    assert(busy > 0 && wait_event(app, &m, LINE_REPLY, (DWORD)busy) && m.dwParam2 == LINEERR_RESOURCEUNAVAIL);
+    LINECALLSTATUS gone = {.dwTotalSize = sizeof(gone)};
+    assert(lineGetCallStatus(call, &gone) == (LONG)LINEERR_INVALCALLHANDLE);
     CloseHandle(other);
     /* partial dialing: dial tone first, then lineDial in two steps */
     LONG req = lineMakeCallA(line, &call, 0, 0, &cp);
@@ -329,6 +335,119 @@ static void test_assisted(void)
     puts("PASS assisted telephony: request queue, Phone Dialer launch, LINE_REQUEST, lineGetRequest, queue limit, handoff priorities, no phone devices");
 }
 
+static void read_log(char *out, size_t cap)
+{
+    char path[600]; snprintf(path, sizeof(path), "%s/Standard 56000 bps Modem.txt", dir);
+    FILE *f = fopen(path, "r"); assert(f);
+    size_t n = fread(out, 1, cap - 1, f); out[n] = 0; fclose(f);
+}
+/* Review fixes of a53386863 (fx-tapi second commit). */
+static void test_review_fixes(void)
+{
+    DWORD v; HLINEAPP app = event_app(&v); HLINE line; HCALL call; LINEMESSAGE m;
+    /* 2: a calling-card number never reaches the modem log, not even split
+     * over two 40-digit dial commands or echoed back by the modem */
+    struct tc_settings *s = calloc(1, sizeof(*s));
+    assert(!tc_load(&r, s, 1));
+    uint32_t card; assert(!tc_card_add(s, "Travel", &card));
+    struct tc_card *k = tc_card_by_id(s, card);
+    strcpy(k->number, "44556677889900112233"); strcpy(k->ld, "18005550000W1FG,,H");   /* the standard modem has no "$" billing-tone wait */
+    struct tc_location *l = (struct tc_location *)tc_current(s); l->card_id = card; l->flags |= TC_LOC_USE_CARD;
+    assert(!tc_save(&r, s));
+    uint8_t buf[2048]; LINETRANSLATEOUTPUT *t = (LINETRANSLATEOUTPUT *)buf; t->dwTotalSize = sizeof(buf);
+    assert(!lineTranslateAddressA(app, 0, v, "+1 (206) 555-1212", 0, 0, t));
+    const char *dialable = (const char *)buf + t->dwDialableStringOffset;
+    assert(strstr(dialable, "44556677889900112233") && strlen(dialable) > 41);
+    LINECALLPARAMS cp = {.dwTotalSize = sizeof(cp), .dwMediaMode = LINEMEDIAMODE_DATAMODEM};
+    assert(!lineOpenA(app, 0, &line, v, 0, 0, LINECALLPRIVILEGE_NONE, 0, 0));
+    assert(lineMakeCallA(line, &call, dialable, 0, &cp) > 0 && wait_event(app, &m, LINE_CALLSTATE, LINECALLSTATE_CONNECTED));
+    assert(lineDrop(call, 0, 0) > 0 && wait_event(app, &m, LINE_CALLSTATE, LINECALLSTATE_IDLE) && !lineDeallocateCall(call));
+    char log[8192]; read_log(log, sizeof(log));
+    assert(strstr(log, "Send: ATD<number withheld: calling card>;<cr>") && strstr(log, "Send: ATD<number withheld: calling card><cr>"));
+    assert(!strstr(log, "4455667788") && !strstr(log, "9900112233") && !strstr(log, "778899"));
+    tc_card_remove(s, card); assert(!tc_save(&r, s)); free(s);
+    /* 6: offsets that wrap 32 bits or point past dwTotalSize are refused */
+    static uint8_t raw[sizeof(LINECALLPARAMS) + 32];
+    LINECALLPARAMS *wrap = (LINECALLPARAMS *)raw;
+    memset(raw, 0, sizeof(raw));
+    wrap->dwTotalSize = sizeof(raw); wrap->dwMediaMode = LINEMEDIAMODE_DATAMODEM;
+    wrap->dwCalledPartySize = 0x20; wrap->dwCalledPartyOffset = 0xfffffff0u;
+    wrap->dwCommentSize = 0xfffffff0u; wrap->dwCommentOffset = sizeof(LINECALLPARAMS);
+    assert(lineMakeCallA(line, &call, "T5551212", 0, wrap) > 0 && wait_event(app, &m, LINE_CALLSTATE, LINECALLSTATE_CONNECTED));
+    LINECALLINFO info = {.dwTotalSize = sizeof(info)};
+    assert(!lineGetCallInfoA(call, &info) && !info.dwCalledPartySize && !info.dwCommentSize);
+    assert(lineDrop(call, 0, 0) > 0 && wait_event(app, &m, LINE_CALLSTATE, LINECALLSTATE_IDLE) && !lineDeallocateCall(call));
+    LINECALLPARAMS short_params = {.dwTotalSize = offsetof(LINECALLPARAMS, dwOrigAddressSize), .dwMediaMode = LINEMEDIAMODE_DATAMODEM};
+    assert(lineMakeCallA(line, &call, "T5551212", 0, &short_params) == (LONG)LINEERR_STRUCTURETOOSMALL);
+    VARSTRING *vs = (VARSTRING *)buf; vs->dwTotalSize = sizeof(buf);
+    assert(!lineGetDevConfigA(0, vs, "comm/datamodem"));
+    uint8_t cfg[104]; memcpy(cfg, buf + vs->dwStringOffset, 104);
+    w32_put32(cfg + 12 + 40, 0xfffffff0u);
+    assert(lineSetDevConfigA(0, cfg, sizeof(cfg), "comm/datamodem") == (LONG)LINEERR_INVALPARAM);
+    /* lineGetIDW: the port name in UTF-16 */
+    vs->dwTotalSize = sizeof(buf);
+    assert(!lineGetIDW(line, 0, 0, LINECALLSELECT_LINE, vs, (const WCHAR[]){'c','o','m','m','/','d','a','t','a','m','o','d','e','m','/','p','o','r','t','n','a','m','e',0}));
+    WCHAR *port = (WCHAR *)(buf + vs->dwStringOffset);
+    assert(vs->dwStringFormat == STRINGFORMAT_UNICODE && vs->dwStringSize == 10 && port[0] == 'C' && port[3] == '2' && !port[4]);
+    /* 5: the W needed size covers the UTF-16 strings */
+    static uint8_t caps_buf[8192];
+    LINETRANSLATECAPS *c = (LINETRANSLATECAPS *)caps_buf; c->dwTotalSize = sizeof(*c);
+    assert(!lineGetTranslateCapsW(app, v, c) && c->dwNeededSize > sizeof(*c));
+    DWORD need = c->dwNeededSize;
+    memset(caps_buf, 0, sizeof(caps_buf)); c->dwTotalSize = need;
+    assert(!lineGetTranslateCapsW(app, v, c) && c->dwUsedSize <= need && c->dwLocationListOffset);
+    LINELOCATIONENTRY *le = (LINELOCATIONENTRY *)(caps_buf + c->dwLocationListOffset);
+    assert(le->dwLocationNameOffset && ((WCHAR *)(caps_buf + le->dwLocationNameOffset))[0] == 'O');
+    LINECOUNTRYLIST *cl = (LINECOUNTRYLIST *)caps_buf; memset(caps_buf, 0, sizeof(caps_buf)); cl->dwTotalSize = sizeof(*cl);
+    assert(!lineGetCountryW(39, v, cl)); need = cl->dwNeededSize;
+    memset(caps_buf, 0, sizeof(caps_buf)); cl->dwTotalSize = need;
+    assert(!lineGetCountryW(39, v, cl));
+    LINECOUNTRYENTRY *ce = (LINECOUNTRYENTRY *)(caps_buf + cl->dwCountryListOffset);
+    assert(ce->dwCountryNameOffset && ((WCHAR *)(caps_buf + ce->dwCountryNameOffset))[0] == 'I');
+    LINEPROVIDERLIST *pl = (LINEPROVIDERLIST *)caps_buf; memset(caps_buf, 0, sizeof(caps_buf)); pl->dwTotalSize = sizeof(*pl);
+    assert(!lineGetProviderListW(v, pl)); need = pl->dwNeededSize;
+    memset(caps_buf, 0, sizeof(caps_buf)); pl->dwTotalSize = need;
+    assert(!lineGetProviderListW(v, pl));
+    LINEPROVIDERENTRY *pe = (LINEPROVIDERENTRY *)(caps_buf + pl->dwProviderListOffset);
+    assert(pe->dwProviderFilenameOffset && ((WCHAR *)(caps_buf + pe->dwProviderFilenameOffset))[0] == 'U');
+    /* 7: a worker still hanging up after the stop timeout keeps the device
+     * stopping: no second worker, and it releases the device itself */
+    assert(lineMakeCallA(line, &call, "T5551212", 0, &cp) > 0 && wait_event(app, &m, LINE_CALLSTATE, LINECALLSTATE_CONNECTED));
+    fm_mute(modem, 1);
+    tapi_stop_timeout = 50;
+    assert(!lineShutdown(app));
+    app = event_app(&v);
+    assert(lineOpenA(app, 0, &line, v, 0, 0, LINECALLPRIVILEGE_NONE, 0, 0) == (LONG)LINEERR_RESOURCEUNAVAIL);
+    fm_mute(modem, 0);
+    LONG e = -1;
+    for (unsigned i = 0; i < 400 && e; i++) { Sleep(50); e = lineOpenA(app, 0, &line, v, 0, 0, LINECALLPRIVILEGE_NONE, 0, 0); }
+    assert(!e);
+    tapi_stop_timeout = 15000;
+    assert(!lineClose(line) && !lineShutdown(app));
+    puts("PASS review fixes: card number withheld from the modem log, wrapped offsets refused, W sizes and port name, stop timeout keeps one worker");
+}
+
+/* 4: concurrent lineInitializeEx never shares an application slot */
+static HLINEAPP raced[8];
+static void *init_thread(void *arg)
+{
+    DWORD v = 0x00020001, devices;
+    LINEINITIALIZEEXPARAMS p = {.dwTotalSize = sizeof(p), .dwOptions = LINEINITIALIZEEXOPTION_USEEVENT};
+    assert(!lineInitializeExA(&raced[(uintptr_t)arg], 0, 0, "Race", &devices, &v, &p));
+    return 0;
+}
+static void test_initialize_race(void)
+{
+    fake_slow_events(30);
+    pthread_t t[8];
+    for (uintptr_t i = 0; i < 8; i++) pthread_create(&t[i], 0, init_thread, (void *)i);
+    for (unsigned i = 0; i < 8; i++) pthread_join(t[i], 0);
+    fake_slow_events(0);
+    for (unsigned i = 0; i < 8; i++) for (unsigned k = 0; k < i; k++) assert(raced[i] != raced[k]);
+    for (unsigned i = 0; i < 8; i++) assert(!lineShutdown(raced[i]));
+    puts("PASS lineInitializeEx race: eight concurrent applications get eight slots");
+}
+
 int main(void)
 {
     const char *base = getenv("TAPI_TEST_DIR");
@@ -338,6 +457,10 @@ int main(void)
     fake_setup(reg, dir);
     fake_attach_modem(2, modem);
     install();
+    /* TAPI_ONLY=review|race runs one regression (baseline checks against old sources) */
+    const char *only = getenv("TAPI_ONLY");
+    if (only && !strcmp(only, "review")) { test_review_fixes(); return 0; }
+    if (only && !strcmp(only, "race")) { test_initialize_race(); return 0; }
     test_client();
     test_hidden_window_voice();
     test_failures_and_partial();
@@ -345,6 +468,8 @@ int main(void)
     test_devconfig_and_caps();
     test_translation_api();
     test_assisted();
+    test_review_fixes();
+    test_initialize_race();
     fm_free(modem);
     memreg_free(reg);
     puts("PASS tapi32");

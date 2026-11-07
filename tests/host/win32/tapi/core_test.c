@@ -248,6 +248,15 @@ static void test_modems(void)
     assert(tc_classify(&list[0], "CONNECT 26400/LAPM/V42BIS", &c) == TC_MSS_CONNECT && c.dce == 26400 && c.options == (TC_MDM_ERROR_CONTROL | TC_MDM_COMPRESSION));
     assert(tc_classify(&list[0], "CARRIER 26400", &c) < 0 && tc_classify(&list[0], "NO DIAL TONE", 0) == TC_MSS_NODIALTONE);
     assert(!tc_modem_remove(&r, "0001") && tc_modem_list(&r, list, TC_MODEMS) == 1);
+    /* continuation lines join ("\\" at the end); a crafted Have Disk INF
+     * with 200000 of them must not exhaust the stack (review fix 8) */
+    static const char joined[] = "[Version]\r\nClass=\\\r\n  Modem\r\n[Manufacturer]\r\nMaker = \\\r\nModels\r\n[Models]\r\n\"Joined \\\r\nModem\" = Install\r\n";
+    assert(tc_inf_models(joined, sizeof(joined) - 1, names, 8) == 1 && !strcmp(names[0], "Joined Modem"));
+    size_t big = 200000 * 3 + 64; char *crafted = malloc(big); size_t at = 0;
+    at += (size_t)sprintf(crafted, "[Version]\nClass=Modem\n[Manufacturer]\nM = ");
+    for (unsigned i = 0; i < 200000; i++) { crafted[at++] = 'x'; crafted[at++] = '\\'; crafted[at++] = '\n'; }
+    assert(tc_inf_models(crafted, (unsigned)at, names, 8) == TC_ENOENT);
+    free(crafted);
     puts("PASS modems: Unimodem class keys, Standard Modem Types, Have Disk INF install, response table");
 }
 

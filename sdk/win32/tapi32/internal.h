@@ -84,6 +84,11 @@ struct tapi_device {
     DWORD last_ring, rings;
     HANDLE log;
     DWORD statusflags, port_timeout;
+    /* worker-owned: the configuration snapshot of the running command (taken
+     * under the lock), calling-card numbers masked in the modem log */
+    struct tc_modem snap;
+    char secrets[TC_CARDS][TC_SHORT * 2]; unsigned secret_count; int withhold;
+    int exited, abandoned;   /* tapi_device_stop timed out: the worker cleans up itself */
 };
 struct tapi_line {
     int used; DWORD handle, device, version, privileges, media_modes;
@@ -132,10 +137,9 @@ int tapi_settings_save(const struct tc_settings *);
 LONG tapi_device_start(struct tapi_device *);
 void tapi_device_wake(struct tapi_device *);
 void tapi_device_stop(struct tapi_device *);
+extern DWORD tapi_stop_timeout;   /* milliseconds; host tests shorten it */
 void tapi_device_monitor(struct tapi_device *, int on);
 const struct tc_modem *tapi_device_modem(struct tapi_device *);
-LONG tapi_open_port(struct tapi_device *);
-void tapi_close_port(struct tapi_device *);
 int tapi_log_path(const char *name, char *path, unsigned cap);
 int tapi_port_identify(const char *port, char *out, unsigned cap);
 /* ui.c */

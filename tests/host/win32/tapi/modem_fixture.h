@@ -13,6 +13,7 @@ void fm_free(struct fake_modem *);
 void fm_outcome(struct fake_modem *, int outcome, const char *connect_text);
 void fm_numeric(struct fake_modem *, int numeric);    /* start in V0 */
 void fm_reject(struct fake_modem *, const char *command_prefix); /* answer ERROR */
+void fm_mute(struct fake_modem *, int mute);   /* a hung modem: no output at all */
 void fm_write(struct fake_modem *, const void *, size_t);
 /* Bytes waiting for the host; waits up to timeout_ms (real time). */
 size_t fm_read(struct fake_modem *, void *, size_t, unsigned timeout_ms);

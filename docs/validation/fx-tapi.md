@@ -127,7 +127,7 @@ Claude while Codex is out of credit; branch `wt/fx-tapi` from `wt/beta-img28`.
   their own rules (the dialog documents the E/F/G/H letters).
 - CiukiOS has no TAPISRV process: TAPI state is per process. COM port
   ownership is arbitrated by the kernel COM lease (a busy port gives
-  LINEERR_RESOURCEUNAVAIL at once), the request queue is per user in the
+  LINEERR_RESOURCEUNAVAIL in the LINE_REPLY of lineMakeCall), the request queue is per user in the
   registry (named mutex and event), and lineHandoff reports
   LINEERR_TARGETNOTFOUND because no other process can receive the call.
 - Unimodem behaviour is kept where Windows 98 refuses: PBX features return
@@ -155,6 +155,39 @@ Claude while Codex is out of credit; branch `wt/fx-tapi` from `wt/beta-img28`.
   `control-goldens.json` re-recorded for exactly three frames
   (`control-category-4` with Modems and Telephony, new `control-modems` and
   `control-telephony`); `assets/icons/inventory.json` regenerated.
+
+## Review fixes (second commit)
+
+The lead's review of the first commit found eight defects; all are fixed:
+
+1. `/WINDOWS/DIALER.EXE` belongs to the "windows" licence and Setup
+   components in `config/cd-components.json` (the CD builder refuses a
+   payload without a component), and removing that component also removes
+   Phone Dialer's Start menu shortcuts (`apps/control/setup_io.inc`).
+2. The modem log never contains a calling-card number: a dial command of a
+   call that dials a card is logged as `ATD<number withheld: calling card>`
+   (also its echo and every 40-digit part), and any card number elsewhere
+   is starred out.
+3. The Calling Card dialog's number field is a password edit.
+4. lineInitialize reserves its application slot before releasing the lock.
+5. The W functions report the UTF-16 upper bound as dwNeededSize also when
+   the ANSI result did not fit (lineGetTranslateCapsW, lineGetCountryW,
+   lineGetProviderListW); lineGetIDW returns the port name in UTF-16.
+6. Caller structures are checked without 32-bit wrap (`size > total ||
+   offset > total - size`); LINECALLPARAMS must cover every field read;
+   DEVCFG provider offsets cannot wrap.
+7. The device worker is the only opener and closer of the COM port and
+   publishes the handle under the lock; lineMakeCall therefore reports a
+   leased port asynchronously (LINE_REPLY LINEERR_RESOURCEUNAVAIL, as
+   TSPI_lineMakeCall completes). Each command runs on a configuration
+   snapshot taken under the lock. When tapi_device_stop times out the
+   device stays "stopping" (lineOpen gets LINEERR_RESOURCEUNAVAIL, never a
+   second worker) and the worker releases it when it ends.
+8. INF continuation lines are joined iteratively.
+
+tapi32.dll is now appended last to the builtin store: every other builtin,
+including the opengl32/glu32 hashes pinned in `config/wine-upper.json`, is
+byte-identical to the parent commit's build.
 
 ## Qualification left to the lead
 

@@ -122,6 +122,23 @@ class TelephonyTests(unittest.TestCase):
         self.assertIn('SH_MENU_COMMUNICATIONS', shell)
         notice = (ROOT / 'sdk/win32/NOTICE.md').read_text()
         self.assertIn('include/tapi.h', notice)
+        # review fix 1: every staged TAPI payload belongs to a CD licence
+        # component (build_cd.py aborts otherwise) and to the removable
+        # "windows" Setup component, whose cleanup drops its shortcuts
+        import importlib.util, json
+        spec = importlib.util.spec_from_file_location('fx_tapi_build_cd', ROOT / 'scripts/build_cd.py')
+        build_cd = importlib.util.module_from_spec(spec); spec.loader.exec_module(build_cd)
+        config = json.loads((ROOT / 'config/cd-components.json').read_text())
+        for path in ('/WINDOWS/DIALER.EXE', '/System/Win32/telephon.exe', '/System/Win32/tapi32.dll'):
+            self.assertEqual(build_cd.assign(path, config['components'])['id'], 'windows', path)
+            self.assertEqual(build_cd.assign(path, config['optional_components'])['id'], 'windows', path)
+        self.assertIn('strcasecmp(path,"/WINDOWS/DIALER.EXE")', (ROOT / 'apps/control/setup_io.inc').read_text())
+        # review fix 3: the Calling Card dialog never shows the number in clear
+        self.assertRegex((ROOT / 'sdk/win32/tapi32/ui.c').read_text(), r'item\(&t, C_PIN, EDIT, [^;]*ES_PASSWORD')
+        # tapi32 is appended after every builtin whose hash is pinned
+        order = [m.start() for m in re.finditer(r"glu32\.build\(|telephony\.build\(out", builtins)]
+        self.assertEqual(len(order), 2)
+        self.assertLess(order[0], order[1])
 
 
 if __name__ == '__main__':

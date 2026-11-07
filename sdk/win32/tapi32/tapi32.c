@@ -164,6 +164,9 @@ static LONG initialize(HLINEAPP *out, HANDLE instance, LINECALLBACK callback, co
     for (unsigned i = 0; i < TAPI_APPS && !a; i++) if (!tapi_apps[i].used) a = &tapi_apps[i];
     if (!a) { LeaveCriticalSection(&tapi_lock); return LINEERR_NOMEM; }
     w32_fill(a, 0, sizeof(*a));
+    /* reserved (used 2, handle 0: not found by tapi_app_get) while the lock
+     * is released to create the window or event, so no other thread takes it */
+    a->used = 2;
     a->options = options; a->callback = callback; a->instance = instance;
     a->version = api > TAPI_HIGH_VERSION ? TAPI_HIGH_VERSION : api;
     tc_copy(a->name, sizeof(a->name), name && name[0] ? name : "TAPI application");

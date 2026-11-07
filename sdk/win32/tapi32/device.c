@@ -3,6 +3,10 @@
  * carrier supervision). Application threads only queue commands and read
  * state, so no TAPI call blocks on the modem.
  *
+ * The worker is the only thread that opens or closes the port; it publishes
+ * the handle under tapi_lock, so lineGetID can duplicate it safely. Each
+ * command runs on a configuration snapshot taken under the lock.
+ *
  * The port is opened through kernel32 (VCOMM's role in Windows 98, RK
  * ch. 29 "Communications Architecture"), so the CiukiOS COM lease decides
  * which process owns it. The modem log follows RK ch. 21: "<modem name>.txt"
@@ -16,28 +20,38 @@
 
 const struct tc_modem *tapi_device_modem(struct tapi_device *d) { return d->has_config ? &d->config : &d->modem; }
 
-LONG tapi_open_port(struct tapi_device *d)
+/* Open the snapshot's port; the handle is published under the lock. */
+static LONG port_open(struct tapi_device *d)
 {
     if (d->port) return 0;
+    const struct tc_modem *m = &d->snap;
     char name[16] = "\\\\.\\";
-    tc_append(name, sizeof(name), d->modem.port);
+    tc_append(name, sizeof(name), m->port);
     HANDLE h = CreateFileA(name, 0xc0000000u, 0, 0, 3, 0, 0);
     if (!h || h == (HANDLE)(intptr_t)-1) return LINEERR_RESOURCEUNAVAIL;
-    const struct tc_modem *m = tapi_device_modem(d);
     uint8_t dcb[28] = {0};
     w32_put32(dcb, 28); w32_put32(dcb + 4, m->baud ? m->baud : 57600);
     w32_put32(dcb + 8, 1u | 0x10u | 0x1000u | (m->parity ? 2u : 0));   /* binary, DTR on, RTS on */
     dcb[18] = m->data_bits ? m->data_bits : 8; dcb[19] = m->parity; dcb[20] = m->stop_bits; dcb[21] = 17; dcb[22] = 19;
-    if (!SetCommState(h, dcb)) {
-        /* the port refuses the modem's rate: keep its own line settings */
-    }
+    (void)SetCommState(h, dcb);   /* a port refusing the modem's rate keeps its own settings */
+    EnterCriticalSection(&tapi_lock);
     d->port = h; d->pending_used = 0; d->port_timeout = 0;
+    LeaveCriticalSection(&tapi_lock);
     return 0;
 }
-void tapi_close_port(struct tapi_device *d)
+static void port_close(struct tapi_device *d)
 {
-    if (d->port) { EscapeCommFunction(d->port, CLRDTR); CloseHandle(d->port); d->port = 0; }
+    EnterCriticalSection(&tapi_lock);
+    HANDLE h = d->port; d->port = 0;
+    LeaveCriticalSection(&tapi_lock);
+    if (h) { EscapeCommFunction(h, CLRDTR); CloseHandle(h); }
     if (d->log) { CloseHandle(d->log); d->log = 0; }
+}
+static void snapshot(struct tapi_device *d)
+{
+    EnterCriticalSection(&tapi_lock);
+    d->snap = *tapi_device_modem(d);
+    LeaveCriticalSection(&tapi_lock);
 }
 /* ---- tc_io over the COM handle ---- */
 static void port_timeout(struct tapi_device *d, DWORD ms)
@@ -88,10 +102,34 @@ static void log_line(struct tapi_device *d, const char *text)
     DWORD done;
     WriteFile(d->log, text, w32_strlen(text), &done, 0);
 }
-static void io_log(void *ctx, int outgoing, const char *text)
+/* A calling-card number never reaches the log: a dial command of a call
+ * that uses a card is logged without its digits (the number may be split
+ * over several 40-digit commands), and any card number is starred out. */
+static void mask(struct tapi_device *d, const char *in, char *out, unsigned cap)
+{
+    unsigned s = 0; while (in[s] == ' ') s++;
+    if (d->withhold && (in[s] | 32) == 'a' && (in[s + 1] | 32) == 't' && (in[s + 2] | 32) == 'd') {
+        tc_copy(out, cap, "ATD<number withheld: calling card>");
+        for (const char *p = in; *p; p++) if (*p == ';') { tc_append(out, cap, ";"); break; }
+        for (const char *p = in; *p; p++) if (*p == '\r') { tc_append(out, cap, "\r"); break; }
+        return;
+    }
+    tc_copy(out, cap, in);
+    for (unsigned k = 0; k < d->secret_count; k++) {
+        unsigned n = tc_len(d->secrets[k]);
+        if (n < 4) continue;
+        for (char *p = out; *p; p++) {
+            unsigned i = 0; while (i < n && p[i] == d->secrets[k][i]) i++;
+            if (i == n) { for (unsigned j = 0; j < n; j++) p[j] = '*'; p += n - 1; }
+        }
+    }
+}
+static void io_log(void *ctx, int outgoing, const char *raw)
 {
     struct tapi_device *d = ctx;
     if (!d->log) return;
+    char text[TC_ADDRESS];
+    mask(d, raw, text, sizeof(text));
     SYSTEMTIME t; GetLocalTime(&t);
     char line[160], n[8];
     line[0] = 0;
@@ -131,8 +169,8 @@ static void open_log(struct tapi_device *d)
 {
     if (d->log) { CloseHandle(d->log); d->log = 0; }
     char path[300];
-    if (!tapi_log_path(d->modem.name, path, sizeof(path))) return;
-    int append = tapi_device_modem(d)->append_log;
+    if (!tapi_log_path(d->snap.name, path, sizeof(path))) return;
+    int append = d->snap.append_log;
     HANDLE h = CreateFileA(path, 0x40000000u, 1, 0, append ? 4 : 2, 0x80, 0);   /* OPEN_ALWAYS : CREATE_ALWAYS */
     if (!h || h == (HANDLE)(intptr_t)-1) return;
     if (append) SetFilePointer(h, 0, 0, 2);
@@ -141,7 +179,7 @@ static void open_log(struct tapi_device *d)
     char head[120], v[8]; head[0] = 0;
     const unsigned date[3] = {t.month, t.day, t.year};
     for (unsigned i = 0; i < 3; i++) { tc_utoa(v, sizeof(v), date[i]); if (date[i] < 10) tc_append(head, sizeof(head), "0"); tc_append(head, sizeof(head), v); if (i < 2) tc_append(head, sizeof(head), "-"); }
-    tc_append(head, sizeof(head), " - "); tc_append(head, sizeof(head), d->modem.name); tc_append(head, sizeof(head), " in use.\r\n");
+    tc_append(head, sizeof(head), " - "); tc_append(head, sizeof(head), d->snap.name); tc_append(head, sizeof(head), " in use.\r\n");
     log_line(d, head);
 }
 static void io_progress(void *ctx, unsigned stage)
@@ -191,14 +229,58 @@ static void finish(struct tapi_device *d, struct tapi_call *c, int e, const stru
     d->state = e == TC_CALL_IO ? DEV_OFFHOOK : DEV_IDLE;
     tapi_call_state(c, LINECALLSTATE_DISCONNECTED, disconnect_mode(e));
 }
+/* The user's calling-card numbers, and whether this call dials one. */
+static void load_secrets(struct tapi_device *d, const char *dialable)
+{
+    d->secret_count = 0; d->withhold = 0;
+    struct tc_settings *s = tapi_alloc(sizeof(*s));
+    if (!s) return;
+    char digits[TC_ADDRESS];
+    if (tc_dial_digits(dialable, digits, sizeof(digits))) digits[0] = 0;
+    if (!tapi_settings_load(s)) for (unsigned i = 0; i < s->cards && d->secret_count < TC_CARDS; i++) {
+        const char *number = s->card[i].number;
+        if (tc_len(number) < 4) continue;
+        tc_copy(d->secrets[d->secret_count++], sizeof(d->secrets[0]), number);
+        unsigned n = tc_len(number);
+        for (const char *p = digits; *p && !d->withhold; p++) {
+            unsigned k = 0; while (k < n && p[k] == number[k]) k++;
+            d->withhold = k == n;
+        }
+    }
+    tapi_fill_secret(s, sizeof(*s)); tapi_free(s);
+}
 static void run_call(struct tapi_device *d, unsigned command, struct tapi_call *c, const char *digits)
 {
     struct tc_io io = make_io(d);
-    const struct tc_modem *m = tapi_device_modem(d);
+    const struct tc_modem *m = &d->snap;
     struct tc_connect conn = {0};
+    char full[TC_ADDRESS];
+    EnterCriticalSection(&tapi_lock);
     int e, voice = c->voice, partial = 0;
-    if (tapi_open_port(d)) e = TC_CALL_IO;
-    else {
+    DWORD request = command == CMD_DIAL ? c->dial_request : 0;
+    tc_copy(full, sizeof(full), c->dialable);
+    LeaveCriticalSection(&tapi_lock);
+    if (command == CMD_ANSWER) { d->secret_count = 0; d->withhold = 0; }
+    else load_secrets(d, full);
+    if (port_open(d)) {
+        /* lineMakeCall completes asynchronously: the COM lease refused the port */
+        EnterCriticalSection(&tapi_lock);
+        if (request) {
+            struct tapi_line *l = c->line;
+            tapi_reply(l, request, LINEERR_RESOURCEUNAVAIL);
+            if (d->active == c) d->active = 0;
+            d->state = DEV_IDLE;
+            w32_fill(c, 0, sizeof(*c));
+        } else finish(d, c, TC_CALL_IO, &conn, voice, 0);
+        LeaveCriticalSection(&tapi_lock);
+        return;
+    }
+    if (request) {
+        EnterCriticalSection(&tapi_lock);
+        if (c->used) tapi_reply(c->line, request, 0);
+        LeaveCriticalSection(&tapi_lock);
+    }
+    {
         if (command != CMD_DIALMORE) open_log(d);
         if (command == CMD_ANSWER) e = tc_modem_answer(m, &io, &conn);
         else if (command == CMD_DIALMORE) {
@@ -234,7 +316,7 @@ static void run_drop(struct tapi_device *d, struct tapi_call *c)
     LeaveCriticalSection(&tapi_lock);
     if (offhook && d->port) {
         d->hanging_up = 1;   /* the hang-up is not cancelled by the drop itself */
-        tc_modem_hangup(tapi_device_modem(d), &io);
+        tc_modem_hangup(&d->snap, &io);
         d->hanging_up = 0;
     }
     EnterCriticalSection(&tapi_lock);
@@ -298,6 +380,7 @@ static DWORD W32API worker(void *arg)
         if (command == CMD_DROP) { run_drop(d, c); carrier_seen = 0; continue; }
         if ((command == CMD_DIAL || command == CMD_DIALMORE || command == CMD_ANSWER) && c) {
             carrier_seen = 0;
+            if (command != CMD_DIALMORE) snapshot(d);
             run_call(d, command, c, digits);
             continue;
         }
@@ -317,44 +400,59 @@ static DWORD W32API worker(void *arg)
         }
         if (monitor && state == DEV_IDLE) {
             if (!d->monitoring) {
-                int e = tapi_open_port(d) ? TC_CALL_IO : tc_modem_monitor(tapi_device_modem(d), &io);
-                if (e) { if (++monitor_failures > 3) { tapi_close_port(d); WaitForSingleObject(d->wake, 5000); } continue; }
+                snapshot(d);
+                int e = port_open(d) ? TC_CALL_IO : tc_modem_monitor(&d->snap, &io);
+                if (e) { if (++monitor_failures > 3) { port_close(d); WaitForSingleObject(d->wake, 5000); } continue; }
                 monitor_failures = 0; d->monitoring = 1;
             }
             char line[96];
             int r = io_read_line(d, line, sizeof(line), 250);
             EnterCriticalSection(&tapi_lock);
-            if (r > 0 && tc_classify(tapi_device_modem(d), line, 0) == TC_MSS_RING) ring(d);
+            if (r > 0 && tc_classify(&d->snap, line, 0) == TC_MSS_RING) ring(d);
             else if (r < 0) { d->monitoring = 0; }
             if (d->active && d->active->inbound && d->active->state == LINECALLSTATE_OFFERING && GetTickCount() - d->last_ring > 8000)
                 tapi_call_state(d->active, LINECALLSTATE_DISCONNECTED, LINEDISCONNECTMODE_NORMAL);   /* the caller gave up */
             LeaveCriticalSection(&tapi_lock);
-            if (r < 0) { tapi_close_port(d); WaitForSingleObject(d->wake, 1000); }
+            if (r < 0) { port_close(d); WaitForSingleObject(d->wake, 1000); }
             continue;
         }
         /* idle: release the COM port to other programs (under the lock, so
          * lineMakeCall never sees a handle being closed) */
         EnterCriticalSection(&tapi_lock);
-        if (!d->active && d->state == DEV_IDLE && !d->command && !d->monitors && d->port) { tapi_close_port(d); d->monitoring = 0; }
+        int idle = !d->active && d->state == DEV_IDLE && !d->command && !d->monitors && d->port;
         LeaveCriticalSection(&tapi_lock);
+        if (idle) { port_close(d); d->monitoring = 0; }
         WaitForSingleObject(d->wake, 0xffffffffu);
     }
-    if (d->port && d->state != DEV_IDLE) { d->hanging_up = 1; tc_modem_hangup(tapi_device_modem(d), &io); d->hanging_up = 0; }
-    tapi_close_port(d);
+    if (d->port && d->state != DEV_IDLE) { d->hanging_up = 1; tc_modem_hangup(&d->snap, &io); d->hanging_up = 0; }
+    port_close(d);
+    /* tapi_device_stop gave up waiting: release the device here */
+    EnterCriticalSection(&tapi_lock);
+    d->exited = 1;
+    HANDLE self = 0;
+    if (d->abandoned) {
+        self = d->worker;
+        if (d->wake) CloseHandle(d->wake);
+        d->worker = 0; d->wake = 0; d->stopping = 0; d->abandoned = 0; d->exited = 0;
+        d->monitoring = 0; d->state = DEV_IDLE; d->active = 0;
+    }
+    LeaveCriticalSection(&tapi_lock);
+    if (self) CloseHandle(self);
     return 0;
 }
 LONG tapi_device_start(struct tapi_device *d)
 {
     /* caller holds the lock */
-    if (d->worker) return 0;
+    if (d->worker) return d->stopping ? (LONG)LINEERR_RESOURCEUNAVAIL : 0;   /* still shutting down */
     d->wake = CreateEventA(0, 0, 0, 0);
     if (!d->wake) return LINEERR_NOMEM;
-    d->stopping = 0;
+    d->stopping = 0; d->exited = 0; d->abandoned = 0;
     d->worker = CreateThread(0, 0, worker, d, 0, 0);
     if (!d->worker) { CloseHandle(d->wake); d->wake = 0; return LINEERR_NOMEM; }
     return 0;
 }
 void tapi_device_wake(struct tapi_device *d) { if (d->wake) SetEvent(d->wake); }
+DWORD tapi_stop_timeout = 15000;
 void tapi_device_stop(struct tapi_device *d)
 {
     /* caller does not hold the lock */
@@ -363,13 +461,20 @@ void tapi_device_stop(struct tapi_device *d)
     d->stopping = 1;
     if (wake) SetEvent(wake);
     LeaveCriticalSection(&tapi_lock);
-    if (!w) return;
-    WaitForSingleObject(w, 15000);
-    CloseHandle(w);
+    if (!w || d->abandoned) return;
+    DWORD r = WaitForSingleObject(w, tapi_stop_timeout);
     EnterCriticalSection(&tapi_lock);
+    if (r != 0 && !d->exited) {
+        /* a modem conversation outlived the timeout: the device stays
+         * stopping (no second worker) and the worker releases it */
+        d->abandoned = 1;
+        LeaveCriticalSection(&tapi_lock);
+        return;
+    }
     if (d->wake) CloseHandle(d->wake);
-    d->worker = 0; d->wake = 0; d->stopping = 0; d->monitoring = 0; d->state = DEV_IDLE; d->active = 0;
+    d->worker = 0; d->wake = 0; d->stopping = 0; d->exited = 0; d->monitoring = 0; d->state = DEV_IDLE; d->active = 0;
     LeaveCriticalSection(&tapi_lock);
+    CloseHandle(w);
 }
 void tapi_device_monitor(struct tapi_device *d, int on)
 {
@@ -385,16 +490,16 @@ int tapi_port_identify(const char *port, char *out, unsigned cap)
     struct tapi_device *d = tapi_alloc(sizeof(*d));
     if (!d) return TC_CALL_IO;
     w32_fill(d, 0, sizeof(*d));
-    tc_copy(d->modem.port, sizeof(d->modem.port), port);
-    d->modem.baud = 9600; d->modem.data_bits = 8;
-    tc_copy(d->modem.name, sizeof(d->modem.name), port);
+    tc_copy(d->snap.port, sizeof(d->snap.port), port);
+    d->snap.baud = 9600; d->snap.data_bits = 8;
+    tc_copy(d->snap.name, sizeof(d->snap.name), port);
     int e = TC_CALL_IO;
-    if (!tapi_open_port(d)) {
+    if (!port_open(d)) {
         struct tc_io io = make_io(d);
         io.log = 0; io.progress = 0;
         EscapeCommFunction(d->port, SETDTR);
         e = tc_modem_identify(&io, out, cap);
-        tapi_close_port(d);
+        port_close(d);
     }
     tapi_free(d);
     return e;

@@ -37,6 +37,8 @@ static DWORD last_error;
 static char launched[512];
 static unsigned launches;
 static DWORD alive_pid;
+static unsigned slow_events;
+void fake_slow_events(unsigned ms) { slow_events = ms; }
 
 void fake_setup(struct memreg *r, const char *dir) { registry = r; snprintf(directory, sizeof(directory), "%s", dir); }
 void fake_attach_modem(unsigned port, struct fake_modem *m) { if (port >= 1 && port <= 4) ports[port] = m; }
@@ -99,7 +101,7 @@ static HANDLE named(int type, BOOL manual, BOOL initial, const char *name)
     pthread_mutex_unlock(&big);
     return to_handle(i);
 }
-HANDLE W32API CreateEventA(SECURITY_ATTRIBUTES *s, BOOL manual, BOOL initial, const char *name) { (void)s; return named(O_EVENT, manual, initial, name); }
+HANDLE W32API CreateEventA(SECURITY_ATTRIBUTES *s, BOOL manual, BOOL initial, const char *name) { (void)s; if (slow_events) Sleep(slow_events); return named(O_EVENT, manual, initial, name); }
 HANDLE W32API CreateMutexA(SECURITY_ATTRIBUTES *s, BOOL owner, const char *name) { (void)s; return named(O_MUTEX, 0, !owner, name); }
 BOOL W32API ReleaseMutex(HANDLE h) { pthread_mutex_lock(&big); struct object *o = from(h); if (o) { o->signaled = 1; pthread_cond_broadcast(&changed_cond); } pthread_mutex_unlock(&big); return o != 0; }
 BOOL W32API SetEvent(HANDLE h) { pthread_mutex_lock(&big); struct object *o = from(h); if (o) { o->signaled = 1; pthread_cond_broadcast(&changed_cond); } pthread_mutex_unlock(&big); return o != 0; }
@@ -137,7 +139,7 @@ BOOL W32API CloseHandle(HANDLE h)
     if (type == O_FILE && o->fp && o->primary) fclose(o->fp);
     o->type = 0;
     pthread_mutex_unlock(&big);
-    if (type == O_THREAD) pthread_join(t, 0);
+    if (type == O_THREAD) { if (pthread_equal(t, pthread_self())) pthread_detach(t); else pthread_join(t, 0); }
     return 1;
 }
 static void host_path(const char *in, char *out, size_t cap)
