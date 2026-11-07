@@ -321,7 +321,11 @@ static uint64_t hreq_now(void *a) { (void)a; return 0; }
 static void hreq_pause(void *a) { (void)a; }
 /* Guest control port EBh: 00 disarm, 1n arm n failing C: provider reads,
  * 1F persistent faults, 20 sample the native ledger. Arming first commits
- * and drops the clean cache so the next data read reaches the provider. */
+ * and drops the clean cache so the next data read reaches the provider.
+ * fx-bc-cp (RK 26.4 Table 26.3) also keeps resolved names and paths in the
+ * VFS lookup cache, where a hit legitimately opens a file without device
+ * I/O; arming retires those rows too, as a remount does, so the armed
+ * fault lands on the cold lookup the probes exercise (img27 behaviour). */
 static unsigned sector_delta(void) {
     unsigned d=provider_sectors+int13_after-sector_snapshot; return d>255 ? 255 : d;
 }
@@ -341,6 +345,7 @@ static void ifs_control(unsigned v) {
     static struct vfs_request hreq={.deadline=UINT64_MAX,.now=hreq_now,.cancelled=hreq_cancelled,.pause=hreq_pause};
     CVOL.table.request=&hreq; (void)vfs_flush_drive(&CVOL.table,2);
     cache_invalidate(&CACHE,&CPROV,false);
+    vfs_lock(&CVOL.space,0); vfs_lookup_changed_locked(&CVOL.space); vfs_unlock(&CVOL.space);
     if (v==0x1f) fault_sticky=true; else fault_reads=v-0x10;
 }
 #endif
