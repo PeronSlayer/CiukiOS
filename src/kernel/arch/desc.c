@@ -100,14 +100,19 @@ bool arch_espfix_prepare(struct trap_frame *tf)
 
 void arch_vga_io(bool enabled)
 {
-    /* Byte-aligned allowlist. Every other bit and the sentinel stay set.
-     * Called with interrupts disabled on each task switch/ownership change. */
+    /* The table's ports only (arch/vga_io.h, direct profile). Every other
+     * bit and the sentinel stay set. Called with interrupts disabled on
+     * each task switch/ownership change. */
     arch_vga_bitmap(g_tss.io_bitmap,enabled);
     if (enabled) io_denied=false;
 }
-void arch_vga_status_trap(void) { arch_vga_status_bitmap(g_tss.io_bitmap); }
-void arch_vga_extension_trap(bool seq_extension, bool gc_extension)
-{ arch_vga_extension_bitmap(g_tss.io_bitmap,seq_extension,gc_extension); }
+/* fx-t30-dosvga: the profile of the live full-screen owner (direct or
+ * filtered, status virtual); owner=false is arch_vga_io(false). */
+void arch_vga_grant(const struct arch_vga_grant *g)
+{
+    arch_vga_bitmap_grant(g_tss.io_bitmap,g);
+    if (g->owner) io_denied=false;
+}
 
 /* f3-04 per-VM LDT. Intel SDM Vol. 3A 3.5.1 and LLDT: the descriptor is a
  * system segment of type 2 in the GDT; LLDT with a null selector marks the

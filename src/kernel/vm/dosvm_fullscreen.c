@@ -11,8 +11,18 @@
 #include "dosvm_internal.h"
 #include "vga_hardware.h"
 #include "vga_sentry.h"
+#include "../arch/vga_io.h"
 #include <ciuki/audio.h>
 static struct dosvm *fullscreen_owner;
+/* fx-t30-dosvga (T23 img30 18cc885e, Duke Nukem 3D: 125096 vga_io exits
+ * and 971 ms per 5 s window in a VGA full screen, 3C4h 117176 of them):
+ * the owner of a VGA full screen behind the firmware provider holds every
+ * VGA port and the aperture directly, as Windows 98's VDD does not trap
+ * the ports of the VM that owns the display (Q75008). Nothing is shadowed
+ * while it runs; the switch away reads the adapter back (registers, DAC,
+ * written planes: vga_hardware_capture_pages). A native provider keeps
+ * the filtered shadow policy (arch/vga_io.h). */
+static bool fullscreen_direct;
 static bool fullscreen_busy, fullscreen_return;
 /* Power owns this inhibition until reversible rollback/resume completes;
  * a terminal quiesce retains it for the rest of the boot. */
@@ -144,7 +154,9 @@ static uint64_t sentry_next;
  * shadow, since generic hardware cannot reveal the old flip-flop phase. */
 static void sentry_cursor(void)
 {
-    if (!fullscreen_owner || fullscreen_linear) return;
+    /* A direct owner's flip-flop is not shadowed: vga_sentry_begin/restore
+     * read it from the adapter themselves (vga_attr_address). */
+    if (!fullscreen_owner || fullscreen_linear || fullscreen_direct) return;
     const cvga_state *g=&fullscreen_owner->vga;
     uint16_t status=g->misc&1 ? 0x3DA : 0x3BA;
     hardware.in(hardware.arg,status); hardware.out(hardware.arg,0x3C0,g->attr_index);
@@ -200,8 +212,11 @@ int dosvm_fullscreen_port(uint16_t port, unsigned width, bool write, uint32_t *v
         unsigned p=(unsigned)port+i; uint8_t byte=0xFF;
         if (v && ciuki_vga_port(p) && fs_access()) {
             cvga_state *g=&v->vga;
-            bool inactive=((p==0x3B4 || p==0x3B5 || p==0x3BA) && (g->misc&1)) ||
-                ((p==0x3D4 || p==0x3D5 || p==0x3DA) && !(g->misc&1));
+            /* A direct owner may have written Miscellaneous Output itself:
+             * the adapter's copy decides which status address decodes. */
+            uint8_t misc=fullscreen_direct ? hardware.in(hardware.arg,0x3CC) : g->misc;
+            bool inactive=((p==0x3B4 || p==0x3B5 || p==0x3BA) && (misc&1)) ||
+                ((p==0x3D4 || p==0x3D5 || p==0x3DA) && !(misc&1));
             if (inactive) { result|=0xFFu<<(8*i); continue; }
             uint8_t *index=p==0x3C4 ? &g->seq_index : p==0x3CE ? &g->gc_index :
                 (p==0x3B4 || p==0x3D4) ? &g->crtc_index : 0;
@@ -312,7 +327,10 @@ void dosvm_fullscreen_model_begin(struct dosvm *v)
     /* fx-22: the adapter differs from the model only where the guest wrote. */
     uint32_t flags=irq_save(); uint32_t pages=collect_dirty(v,false); irq_restore(flags);
     bool palette=v->fullscreen_transfer_ax==0x1007 || v->fullscreen_transfer_ax==0x1009;
-    (void)vga_hardware_capture_shadow(&v->vga,&hardware,dirty_planes(pages),0,0,palette);
+    /* fx-t30-dosvga: a direct owner's registers, indexes, flip-flop and DAC
+     * are the adapter's, not the shadow's: read them all back. */
+    if (fullscreen_direct) (void)vga_hardware_capture_service(&v->vga,&hardware,dirty_planes(pages),palette);
+    else (void)vga_hardware_capture_shadow(&v->vga,&hardware,dirty_planes(pages),0,0,palette);
     for (unsigned i=0;i<16;i++) {
         transfer_palette[i]=v->vga.attr[i];
         if (!palette) v->vga.attr[i]=PALETTE_UNKNOWN;
@@ -396,11 +414,13 @@ void dosvm_fullscreen_switch(const struct task *t)
         !fullscreen_linear && !fullscreen_revoked && !fullscreen_return && !fullscreen_power &&
         !fullscreen_owner->fullscreen_hold && fullscreen_owner->info.state<DOSVM_STOPPING &&
         fullscreen_owner->task==t;
-    arch_vga_io(owner);
-    if (owner && fullscreen_status_virtual) arch_vga_status_trap(); /* fx-war2ret */
-    /* fx-claude-dosperf: the data ports follow the owner's shadow index. */
-    if (owner) arch_vga_extension_trap(fullscreen_owner->vga.seq_index>=ARCH_VGA_SEQ_STANDARD,
-                                       fullscreen_owner->vga.gc_index>=ARCH_VGA_GC_STANDARD);
+    /* fx-t30-dosvga: the owner's profile (arch/vga_io.h); fx-war2ret keeps
+     * 3BAh/3DAh trapped on an adapter without a scanout retrace bit;
+     * fx-claude-dosperf's filtered data ports follow the shadow index. */
+    struct arch_vga_grant g={.owner=owner,.direct=fullscreen_direct,.status_virtual=fullscreen_status_virtual,
+        .seq_extension=owner && fullscreen_owner->vga.seq_index>=ARCH_VGA_SEQ_STANDARD,
+        .gc_extension=owner && fullscreen_owner->vga.gc_index>=ARCH_VGA_GC_STANDARD};
+    arch_vga_grant(&g);
 }
 static void unhold(struct dosvm *v)
 {
@@ -608,6 +628,7 @@ int dosvm_fullscreen_enter(struct dosvm_key key)
     fullscreen_service_task=g_current;
     boost=boost_begin();
     fullscreen_linear=v->vbe_mode!=0; fullscreen_model_changed=false; fullscreen_status_virtual=false;
+    fullscreen_direct=false; /* decided once the provider is known, before any grant */
     fullscreen_park_timeout=false;
     v->fullscreen_error=0; v->fullscreen_retry=false;
     v->fullscreen_cause=DOSVM_FS_NONE; fullscreen_cause_next=0;
@@ -635,6 +656,10 @@ int dosvm_fullscreen_enter(struct dosvm_key key)
         goto resume;
     }
     if ((e=display_fullscreen_checkpoint("vga-load",0))) goto rollback;
+    /* fx-t30-dosvga: behind the firmware provider the return is a BIOS mode
+     * set, which reprograms whatever the guest wrote: the VGA owner gets
+     * every port. A native provider's restore list keeps the filter. */
+    fullscreen_direct=!fullscreen_linear && !display_fullscreen_native();
     unsigned bad=0;
     if (fullscreen_linear) {
         const struct dos_video_mode *m=dos_video_mode(mode);
@@ -693,6 +718,12 @@ int dosvm_fullscreen_enter(struct dosvm_key key)
     if (fullscreen_status_virtual)
         klog("[dosvm] fullscreen_status vm=%u generation=%u adapter=toggling reads=%u source=vm-clock",
             key.id,key.generation,FS_STATUS_READS);
+    /* fx-t30-dosvga: the port profile of this lease (arch/vga_io.h). */
+    if (!fullscreen_linear)
+        klog("[dosvm] fullscreen_ports vm=%u generation=%u policy=%s provider=%s status=%s capture=%s",
+            key.id,key.generation,fullscreen_direct ? "direct" : "filtered",
+            display_fullscreen_native() ? "native-driver" : "firmware-video",
+            fullscreen_status_virtual ? "vm-clock" : "adapter",fullscreen_direct ? "hardware" : "shadow");
     goto resume;
 rollback:
     {
@@ -771,7 +802,14 @@ int dosvm_fullscreen_leave(struct dosvm_key key, bool background)
          * page by page, within FS_CAPTURE_MS. */
         uint64_t until=deadline_after_ms(FS_CAPTURE_MS);
         wanted=dirty_planes(dirty);
-        captured=vga_hardware_capture_shadow(&v->vga,&hardware,wanted,capture_expired,&until,true);
+        /* fx-t30-dosvga: a direct owner's registers, indexes, flip-flop,
+         * DAC and mask come from the adapter (Q75008: the VDD reads the
+         * state back when the owner loses control); a partial DAC triplet
+         * at the switch cannot be read and starts over at its index, as on
+         * Windows 98. The filtered owner keeps its exact shadow cursors. */
+        captured=fullscreen_direct ?
+            vga_hardware_capture_pages(&v->vga,&hardware,wanted,capture_expired,&until) :
+            vga_hardware_capture_shadow(&v->vga,&hardware,wanted,capture_expired,&until,true);
         capture=captured==wanted ? "complete" : "partial";
     }
     bool capture_lost=captured!=wanted;
@@ -809,10 +847,10 @@ int dosvm_fullscreen_leave(struct dosvm_key key, bool background)
     }
     fullscreen_park_timeout=false;
     unhold(v);
-    klog("[dosvm] fullscreen_return vm=%u generation=%u park_ms=%llu park=%s transfer=%u transfer_ax=%04x capture=%s capture_pages=%u/%u capture_ms=%llu restore_ms=%llu total_ms=%llu result=%d",
+    klog("[dosvm] fullscreen_return vm=%u generation=%u park_ms=%llu park=%s transfer=%u transfer_ax=%04x capture=%s capture_pages=%u/%u capture_ms=%llu restore_ms=%llu total_ms=%llu result=%d registers=%s",
         key.id,key.generation,park_ms,parked ? "timeout" : "parked",(unsigned)transfer,(unsigned)transfer_ax,capture,
         page_count(captured),page_count(wanted),capture_ms,restore_ms,
-        g_ticks-began,e);
+        g_ticks-began,e,fullscreen_linear ? "linear" : fullscreen_direct ? "hardware" : "shadow");
     klog("[dosvm] fullscreen=0 vm=%u generation=%u result=%d suspended=%u revoke_result=%d restore_result=%d cause=%s",
         key.id,key.generation,e,v->fullscreen_suspended,revoke_result,restored,
         fullscreen_causes[v->fullscreen_cause<DOSVM_FS_CAUSES ? v->fullscreen_cause : 0]);

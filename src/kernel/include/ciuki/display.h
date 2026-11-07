@@ -39,6 +39,9 @@ struct display_lfb;
 int display_fullscreen_lfb(struct display_lfb *);
 /* Active indexed packed scanout's DAC precision; zero without a lease. */
 unsigned display_fullscreen_dac_bits(void);
+/* fx-t30-dosvga: the active lease is a native provider's (its own register
+ * restore list) rather than the firmware's BIOS mode set. */
+bool display_fullscreen_native(void);
 bool display_fullscreen_active(void);
 /* IRQ safe, records the hotkey/fault time without doing any I/O. */
 void display_fullscreen_return_request(void);

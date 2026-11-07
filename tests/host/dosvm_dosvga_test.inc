@@ -23,12 +23,11 @@ static void test_dosvga(void)
     int10(v,0x13,0,0,0);
     CHECK(!dosvm_fullscreen_enter(key)); hardware=card_bus;
     dosvm_fullscreen_switch(v->task); CHECK(fs_ports);
-    /* fx-claude-dosperf: the sequencer and graphics controller DATA ports
-     * are the owner's while the shadow index is standard (DOOM's OUT
-     * DX,AL to 3C5h); the index ports stay trapped. */
-    for (unsigned p=0;p<65536;p++) CHECK(!!(fs_bitmap[p/8]&(1u<<(p%8)))==!arch_vga_direct_port(p));
-    for (unsigned p=0x3B0;p<0x3E0;p++) CHECK(arch_vga_direct_port(p)==
-        (p==0x3C5 || p==0x3CA || p==0x3CC || p==0x3CF));
+    /* fx-t30-dosvga: behind the firmware provider the owner holds every
+     * decoded VGA register (the Windows 98 VDD ownership); the parallel
+     * port, the undecoded addresses, 3C3h and the sentinel stay denied. */
+    CHECK(fs_grant.direct && !fs_grant.status_virtual);
+    for (unsigned p=0;p<65536;p++) CHECK(!!(fs_bitmap[p/8]&(1u<<(p%8)))==t30_direct_denied(p));
     dosvm_fullscreen_switch(&caller); dosvga_denied();
     /* A stop/mode transaction can revoke the lease before the worker has
      * cleared fullscreen or set hold. A scheduler hook must not reopen it. */
@@ -129,7 +128,8 @@ static void dosvga_pair_out(void *arg,uint16_t port,uint8_t byte)
 }
 static void test_dosvga_indexed(void)
 {
-    window_fixtures();
+    /* fx-t30-dosvga: the filtered profile of a native provider's lease. */
+    window_fixtures(); fs_native=true;
     struct ciuki_dosvm_command w; CHECK(!create_window(0,"VGA cursor",&w));
     struct dosvm *v=dosvm_lookup((struct dosvm_key){w.id,w.generation});
     struct dosvm_key key=dosvm_key(v); CHECK(dosvm_input_focus(key,true));
@@ -174,6 +174,7 @@ static void test_dosvga_indexed(void)
     CHECK(!dosvm_fullscreen_prepare_power());
     dosvm_fullscreen_finish_power();
     w=command_for(key.id,key.generation); CHECK(!finish_test_vm(&w,sizeof(w))); empty();
+    fs_native=false;
     puts("PASS fx-dosvga: extension/unlock filtering, shadowed trapped writes and hotkey return between index and data/components");
 }
 static struct dosvm *dosvga_native_vm(bool pm)
@@ -363,6 +364,7 @@ static void test_dosvga_counted(void)
 #include "dosvm_dosvga_power_test.inc"
 #include "dosvm_dosvga_bus_test.inc"
 #include "dosvm_duke3c4_test.inc"
+#include "dosvm_t30dosvga_test.inc" /* fx-t30-dosvga: direct VGA ownership of the full-screen owner */
 static void test_dosvga_all(void)
 {
     test_dosvga(); test_dosvga_cursors(); test_dosvga_indexed();
@@ -370,5 +372,6 @@ static void test_dosvga_all(void)
     test_dosvga_power();
     test_dosvga_bus(); test_dosvga_direct();
     test_duke3c4();
+    test_t30dosvga();
     printf("fx-dosvga checks=%u PASS\n",checks);
 }

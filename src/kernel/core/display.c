@@ -866,6 +866,10 @@ int display_fullscreen_lfb(struct display_lfb *out)
     *out=fullscreen_lfb;
     return 0;
 }
+/* fx-t30-dosvga: a native provider restores the desktop from its own
+ * register list; the firmware provider with a BIOS mode set. The DOS VM
+ * monitor grants the VGA ports directly only behind the latter. */
+bool display_fullscreen_native(void) { return fullscreen_display && fullscreen_native; }
 unsigned display_fullscreen_dac_bits(void)
 {
     if (!fullscreen_display || switching) return 0;

@@ -97,7 +97,10 @@ static void dosvga_bus_cursor(const cvga_state *v)
 }
 static void test_dosvga_bus(void)
 {
-    window_fixtures();
+    /* fx-t30-dosvga: the exact shadow cursors belong to the filtered
+     * profile (a native provider's lease); the direct profile's round trip
+     * is dosvm_t30dosvga_test.inc. */
+    window_fixtures(); fs_native=true;
     struct ciuki_dosvm_command w; CHECK(!create_window(0,"VGA independent bus",&w));
     struct dosvm_key key={w.id,w.generation}; struct dosvm *v=dosvm_lookup(key);
     CHECK(dosvm_input_focus(key,true)); int10(v,0x13,0,0,0);
@@ -138,7 +141,7 @@ static void test_dosvga_bus(void)
         dosvga_bus_cursor(&v->vga); dosvga_bus_palette(&v->vga,false);
         CHECK(!dosvm_fullscreen_leave(key,false));
     }
-    fs_port_in=0; fs_port_out=0;
+    fs_port_in=0; fs_port_out=0; fs_native=false;
     w=command_for(key.id,key.generation); CHECK(!finish_test_vm(&w,sizeof(w))); empty();
     bool available=fs_vbe_available; fs_vbe_available=true;
     for (unsigned bits=6;bits<=8;bits+=2) for (unsigned component=0;component<3;component++) {
@@ -188,7 +191,8 @@ static uint8_t dosvga_slow_read(void *arg,unsigned a) /* fx-22 deadline fixture:
 { if (!(++dosvga_slow_bytes%100)) g_ticks++; return card_read(arg,a); }
 static void test_dosvga_direct(void)
 {
-    window_fixtures();
+    /* fx-t30-dosvga: the filtered profile of a native provider's lease. */
+    window_fixtures(); fs_native=true;
     struct ciuki_dosvm_command w; CHECK(!create_window(0,"VGA direct data ports",&w));
     struct dosvm_key key={w.id,w.generation}; struct dosvm *v=dosvm_lookup(key);
     CHECK(dosvm_input_focus(key,true)); int10(v,0x13,0,0,0);
@@ -271,5 +275,6 @@ static void test_dosvga_direct(void)
     CHECK(v->vga.seq[2]==0x05 && v->vga.seq_index==2);
     v->fullscreen_suspended=false; v->fullscreen_error=0;
     w=command_for(key.id,key.generation); CHECK(!finish_test_vm(&w,sizeof(w))); empty();
+    fs_native=false;
     puts("PASS fx-claude-dosperf: direct sequencer/GC data ports, extension index re-traps and filters, shadow index and direct data kept across service transfer, return, stop, power and partial capture");
 }

@@ -1451,6 +1451,7 @@ int main(void)
         printf("DOS VM keyboard return checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0;
     }
     if (getenv("CIUKI_VM_DOSVGA")) { test_dosvga_all(); test_acc19_vga(); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_T30DOSVGA")) { test_t30dosvga(); printf("fx-t30-dosvga checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DOSPROOF")) { test_dosproof_output(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_RTE200") || getenv("CIUKI_VM_EXCEPTIONS")) {
         test_rte200();

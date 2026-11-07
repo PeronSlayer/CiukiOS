@@ -143,11 +143,13 @@ int main(void) {
     struct arch_io_range grant={0x300,0x310}, invalid={65535,65537};
     arch_io_install(&grant,1); assert(g_tss.io_bitmap[0x300/8]==0);
     arch_io_install(NULL,0); assert(g_tss.io_bitmap[0x300/8]==0xff);
-    /* fx-dosvga permits the misc read alias, while indexed AC stays trapped. */
+    /* fx-t30-dosvga: the VGA owner's grant opens every decoded VGA register
+     * (misc read alias, attribute controller, sequencer index) and keeps the
+     * parallel port 3BCh-3BFh, the undecoded 3B0h-3B3h and 3C3h denied. */
     arch_vga_io(true); assert(!(g_tss.io_bitmap[0x3cc/8] & (1u<<(0x3cc%8))));
-    /* Attribute controller index/data stay trapped; fx-claude-dosperf lets the
-     * sequencer data port 3C5h in the same bitmap byte pass directly. */
-    assert(g_tss.io_bitmap[0x3c0/8] & (1u<<(0x3c0%8)) && g_tss.io_bitmap[0x3c1/8] & (1u<<(0x3c1%8)));
+    assert(!(g_tss.io_bitmap[0x3c0/8] & (1u<<(0x3c0%8))) && !(g_tss.io_bitmap[0x3c4/8] & (1u<<(0x3c4%8))));
+    assert((g_tss.io_bitmap[0x3bc/8] & 0xf0)==0xf0 && (g_tss.io_bitmap[0x3b0/8] & 0x0f)==0x0f);
+    assert(g_tss.io_bitmap[0x3c3/8] & (1u<<(0x3c3%8)));
     arch_io_install(NULL,0);
     for (unsigned i=0;i<ARCH_IO_BYTES;i++) assert(g_tss.io_bitmap[i]==0xff);
     arch_io_install(&grant,1); arch_io_install(&invalid,1);

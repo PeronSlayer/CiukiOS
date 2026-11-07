@@ -126,9 +126,25 @@ static void outb(uint16_t p,uint8_t b) {
     if (p==0x3C9 && fs_dac_hook) fs_dac_hook();
 }
 void arch_vga_io(bool on) { fs_ports=on; arch_vga_bitmap(fs_bitmap,on); }
-void arch_vga_status_trap(void) { arch_vga_status_bitmap(fs_bitmap); }
-void arch_vga_extension_trap(bool seq_extension, bool gc_extension)
-{ arch_vga_extension_bitmap(fs_bitmap,seq_extension,gc_extension); }
+/* fx-t30-dosvga: the owner's profile; fs_native selects the filtered one
+ * (a native provider's lease), the default is the firmware provider's
+ * direct ownership. fs_grant keeps the last grant for the tests. */
+static bool fs_native;
+static struct arch_vga_grant fs_grant;
+/* The audited expectation of the direct profile, written out port by port
+ * (IBM VGA Technical Reference register addresses), independent of the
+ * production table: the owner holds 3B4h/3B5h, 3BAh, 3C0h-3C2h, 3C4h-3CAh,
+ * 3CCh, 3CEh/3CFh, 3D4h/3D5h and 3DAh; 3C3h (subsystem enable), the
+ * undecoded addresses, the parallel port 3BCh-3BFh and every other port
+ * stay denied. */
+static bool t30_direct_denied(unsigned p)
+{
+    if (p==0x3B4 || p==0x3B5 || p==0x3BA || p==0x3D4 || p==0x3D5 || p==0x3DA) return false;
+    if (p>=0x3C0 && p<=0x3CF) return p==0x3C3 || p==0x3CB || p==0x3CD;
+    return true;
+}
+bool display_fullscreen_native(void) { return fs_display && fs_native; }
+void arch_vga_grant(const struct arch_vga_grant *g) { fs_grant=*g; fs_ports=g->owner; arch_vga_bitmap_grant(fs_bitmap,g); }
 void *vmm_map_mmio(uint32_t p,uint32_t bytes,bool uncached)
 { CHECK(p==0xA0000 && bytes==0x20000 && uncached); return P2V(p); }
 int display_fullscreen_begin(uint16_t mode)
