@@ -51,6 +51,6 @@ CIUKI_TEST v=1 run=54f1990f seq=000050 probe=fd-table event=DATA operation=durab
 CIUKI_TEST v=1 run=54f1990f seq=000051 probe=fd-table event=DATA operation=durable-reopen expected=19 observed=19
 CIUKI_TEST v=1 run=54f1990f seq=000052 probe=fd-table event=DATA case=durable-file name_hex=2f746d702f66322d64757261626c652e62696e size=19 sha256=47d9886dde2a044526d1fa3420a8a0c096692a88db38fe0764bbd3f522ef67ab
 CIUKI_TEST v=1 run=54f1990f seq=000053 probe=fd-table event=DATA case=ledger descriptions_before=3 descriptions_after=3 pins_before=4 pins_after=4
-CIUKI_TEST v=1 run=54f1990f seq=000054 probe=fd-table event=DATA case=post-commit-fault owner=synthetic_block issued_errors=1 count=3 error=-5 fsync=-5 sticky=-5 committed=1 quarantined=1
+CIUKI_TEST v=1 run=54f1990f seq=000054 probe=fd-table event=DATA case=post-commit-fault owner=synthetic_block issued_errors=1 count=3 error=0 fsync=-5 sticky=-5 committed=1 quarantined=1
 CIUKI_TEST v=1 run=54f1990f seq=000055 probe=fd-table event=DATA case=durable-checker flush_result=0 checker=host_required
 CIUKI_TEST v=1 run=54f1990f seq=000056 probe=fd-table event=END status=FAIL reason=files_contract

@@ -3,6 +3,20 @@
  * compiler discard unrelated file syscalls; no filesystem is mocked here. */
 #include <assert.h>
 #include <stdio.h>
+#include <stdbool.h>
+#include <stdint.h>
+/* fx-bc-ax: file_syscall first offers pipe descriptors to the desktop
+ * channel layer through weak hooks, which the compiler cannot fold. Bind
+ * them to internal models of the production answer for a caller without a
+ * descriptor table: desktop_fd() is NULL when p->fds is NULL
+ * (proc/surface.c) and channel_is_pipe(NULL) is false (proc/channel.c). */
+struct process; struct desktop_description; struct trap_frame;
+#define desktop_fd pd_desktop_fd
+#define channel_is_pipe pd_channel_is_pipe
+#define desktop_fd_syscall pd_desktop_fd_syscall
+static struct desktop_description *pd_desktop_fd(const struct process *p,int32_t fd) { (void)p; (void)fd; return 0; }
+static bool pd_channel_is_pipe(const struct desktop_description *d) { return d!=0; }
+static bool pd_desktop_fd_syscall(struct trap_frame *tf) { (void)tf; assert(!"no pipe descriptor exists"); return false; }
 #define file_syscall static file_syscall
 #include "../../../src/kernel/proc/syscalls_file.c"
 #undef file_syscall

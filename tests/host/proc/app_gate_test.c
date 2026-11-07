@@ -269,6 +269,11 @@ int supervisor_spawn_standin(struct process *owner, struct process **out)
     const char *argv[]={"desktop",0};
     int result=supervisor_spawn("/Programs/desktop",argv,0,true,out); (*out)->ppid=owner->pid; return result;
 }
+/* fx-acc28: the probe provisions the system volume through the sealed
+ * ACCOUNT service after its write gate. This controller model links no
+ * owner_system, for which the production helper (proc/supervisor.c) is a
+ * no-op that returns 0 before touching any process or clock. */
+int supervisor_probe_system_volume(void) { return 0; }
 static void output(unsigned stream, const char *text)
 {
     /* Exercise tokens split across writes; the real observer binds the task. */

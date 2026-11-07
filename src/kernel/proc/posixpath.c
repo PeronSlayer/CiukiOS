@@ -31,6 +31,14 @@ extern int32_t timezone_offset_at(int64_t) __attribute__((weak));
 #pragma weak vfs_chain_clusters_locked
 
 static struct px_namespace *spaces;
+/* A UNC name (network provider) starts with exactly two separators; POSIX
+ * leaves exactly two leading slashes implementation-defined but requires
+ * three or more to resolve as a single slash (XBD 4.13 Pathname
+ * Resolution), so "///" and "///dir" stay local paths. */
+static bool px_unc_prefix(const char *p)
+{
+    return p && (p[0]=='/' || p[0]=='\\') && (p[1]=='/' || p[1]=='\\') && p[2]!='/' && p[2]!='\\';
+}
 static void policy_namespace_changed(struct vfs *v,unsigned drive)
 {
     if(drive>=26 || !v->policy[drive]) return;
@@ -464,7 +472,7 @@ int px_validate(const char *path)
     while (bytes < CIUKI_PATH_MAX && path[bytes]) bytes++;
     if (bytes == CIUKI_PATH_MAX) return -ENAMETOOLONG;
     if (!bytes) return -ENOENT;
-    if((path[0]=='/' || path[0]=='\\') && (path[1]=='/' || path[1]=='\\'))
+    if(px_unc_prefix(path))
         return bytes>2 && path[2]!='?' && path[2]!='.' ? 0 : -EINVAL;
     const char *s = path;
     while (*s) {
@@ -577,7 +585,7 @@ int px_resolve_subject_locked(struct px_namespace *s,struct px_node *cwd,const c
 static int resolve_subject_common(struct px_namespace *s,struct px_node *cwd,const char *path,
                               bool missing_leaf,const struct security_subject *subject,struct px_path *out,struct px_node *root)
 {
-    if(path && !s->vfs->network && (path[0]=='/' || path[0]=='\\') && (path[1]=='/' || path[1]=='\\')) return -ENETUNREACH;
+    if(!s->vfs->network && px_unc_prefix(path)) return -ENETUNREACH;
     if(!root) { int handled=0; int net=pn_resolve(s,cwd,path,missing_leaf,subject ? subject : PX_KERNEL,out,&handled); if(handled) return net; }
     int err = px_validate(path);
     if (err) return err;
@@ -1569,7 +1577,7 @@ int px_turn_take_path_locked(struct px_namespace *s, struct px_node *cwd, const 
 {
     *turn = 0;
     int err = px_validate(path); if (err) return err;
-    if(((path[0]=='/' || path[0]=='\\') && (path[1]=='/' || path[1]=='\\')) ||
+    if(px_unc_prefix(path) ||
        (cwd && cwd->network && path[0]!='/' && path[0]!='\\' && path[1]!=':')) return 0;
     return px_error(vfs_turn_take_locked(s->vfs, path_drives(s, cwd, path), turn));
 }

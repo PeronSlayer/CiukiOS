@@ -108,7 +108,8 @@ def main():
                            check=True, env=ENV)
             vm_audio.append(obj)
         vm_source=(HOST / 'dosvm_test.c').read_text()
-        vm_source=vm_source[:vm_source.index('int main(void)')] + 'int main(void) { ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram); test_audio(); test_timer(); test_game_audio(); printf("VM clock coverage checks=%u guest_enters=%u deletes=%u\\n",checks,guest_enters,deletes); free(ram); return 0; }\n'
+        # fx-lowmem: page-aligned RAM and VM slot storage allocated at init, as dosvm_test.c's main does.
+        vm_source=vm_source[:vm_source.index('int main(void)')] + 'int main(void) { ram=aligned_alloc(PAGE_SIZE,HOST_PAGES*PAGE_SIZE); CHECK(ram); memset(ram,0,HOST_PAGES*PAGE_SIZE); init_slot_storage(); test_audio(); test_timer(); test_game_audio(); printf("VM clock coverage checks=%u guest_enters=%u deletes=%u\\n",checks,guest_enters,deletes); free(ram); return 0; }\n'
         vm_source=re.sub(r'(#include ")([^"]+)(")', lambda m:m[1]+str(((HOST / m[2]) if (HOST / m[2]).is_file() else (folder / m[2])).resolve())+m[3],vm_source)
         replay(folder, 'vm-clock', None,
                # fx-9: the PIT top half samples and signals only (R1 100 us);
@@ -128,9 +129,11 @@ def main():
                 '-pthread', '-Wl,-u,pool_fixture_start'], text=vm_source)
         # f1-121's APM cases time with clock_gettime; the model header is
         # included before v86_test.c's own feature macro.
+        # fx-bc-pwst: v86_test.c's main takes argc/argv ("refresh" selects
+        # the refresh-rate cases); no argument runs every case.
         replay(folder, 'firmware-input', 'v86_test.c', [('irq_input', 'BIOS-input-capture', 100)], [],
                ['src/kernel/core/apm.c'],
-               flags=['-D_POSIX_C_SOURCE=200809L'])
+               flags=['-D_POSIX_C_SOURCE=200809L'], argc=True)
         source = (HOST / 'i8042_test.c').read_text()
         source = source.replace('!arg && prio == P_DEVICE', '!arg && prio == P_INTERACTIVE')
         source = re.sub(r'(#include ")([^"]+)(")',

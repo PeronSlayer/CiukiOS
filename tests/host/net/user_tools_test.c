@@ -62,7 +62,15 @@ static void storage(const char *directory)
      * and discard only the staging file, never the /dev/full device. */
     assert(!ciuki_download_begin(&s,directory,"disk-full"));strcpy(temporary,s.temporary);
     assert(!close(s.fd));s.fd=open("/dev/full",O_WRONLY);assert(s.fd>=0);
-    assert(ciuki_download_write(&s,"x",1)<0 && errno==ENOSPC && s.fd<0);ciuki_download_discard(&s);assert(access(temporary,F_OK)<0);
+    /* fx-acc26: small writes are accepted into the bounded 64 KiB batch;
+     * the device error surfaces when the batch drains (at completion here,
+     * at the batch boundary below), and the staging file is discarded. */
+    assert(!ciuki_download_write(&s,"x",1));
+    assert(ciuki_download_complete(&s)<0 && errno==ENOSPC && s.fd<0);ciuki_download_discard(&s);assert(access(temporary,F_OK)<0);
+    assert(!ciuki_download_begin(&s,directory,"disk-full"));strcpy(temporary,s.temporary);
+    assert(!close(s.fd));s.fd=open("/dev/full",O_WRONLY);assert(s.fd>=0);
+    static char batch[CIUKI_DOWNLOAD_BUFFER];
+    assert(ciuki_download_write(&s,batch,sizeof(batch))<0 && errno==ENOSPC && s.fd<0);ciuki_download_discard(&s);assert(access(temporary,F_OK)<0);
     puts("PASS G26 download: streamed bytes/safe names/no overwrite/save/cancel/size/disk errors/cleanup");
 }
 static void options(const char *directory)

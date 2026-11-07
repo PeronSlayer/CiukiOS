@@ -151,6 +151,16 @@ static int locked_truncate(struct file_description *d,uint64_t length)
 { struct vfs *v=d->node->space->vfs; vfs_lock(v,0); int e=file_truncate_locked(d,length); vfs_unlock(v); return e; }
 static int locked_sync(struct file_description *d)
 { struct vfs *v=d->node->space->vfs; vfs_lock(v,0); int e=file_sync_locked(d); vfs_unlock(v); return e; }
+/* fx-acc26 round 3: ordinary FAT writes complete into the write-behind
+ * cache (C2 batches, VCACHE-style lazy writer). A cold-cache measurement
+ * first makes the written bytes durable with the completion sync, then
+ * empties the cache; invalidation alone discards dirty blocks, as a media
+ * change does. */
+static void cold_cache_after_write(int fd)
+{
+    CHECK(!locked_sync(file_fd(client,fd)));
+    cache_invalidate(&cache,&disk[0].dev,false);
+}
 static int locked_stat(struct px_node *n,struct ciuki_stat *out)
 { struct vfs *v=n->space->vfs; vfs_lock(v,0); int e=px_stat_locked(n,out); vfs_unlock(v); return e; }
 static int locked_dents(struct file_description *d,struct ciuki_dirent *out)
@@ -212,7 +222,13 @@ static void test_paths(void)
     CHECK(resolve_path("/dev/console/", &r) == -ENOTDIR);
     CHECK(resolve_path("missing/../SHORT.BIN", &r) == -ENOENT);
     CHECK(resolve_path("/SHORT.BIN/../x", &r) == -ENOTDIR);
-    CHECK(!resolve_path("//Fixture dir///Nested.bin", &r) && r.node->entry.size == 12345);
+    /* nw1: exactly two leading separators name a UNC share (POSIX leaves
+     * them implementation-defined); without a network provider that is
+     * ENETUNREACH, never the identically spelled local directory. Three or
+     * more leading slashes are one slash (XBD 4.13). */
+    CHECK(!resolve_path("///Fixture dir///Nested.bin", &r) && r.node->entry.size == 12345);
+    CHECK(!resolve_path("////", &r) && r.node == space->root);
+    CHECK(resolve_path("//Fixture dir/Nested.bin", &r) == -ENETUNREACH);
     CHECK(!px_chdir(client, "/fixture DIR"));
     CHECK(!resolve_path("./Nested.bin", &r));
     char cwd[CIUKI_PATH_MAX]; CHECK(!locked_cwd(client->cwd, cwd) && !strcmp(cwd, "/Fixture dir"));
@@ -714,12 +730,18 @@ static void test_write_failures(const char *path)
         CHECK(io(fd,"old",3,true,false,0)==3);
         if (which==0) {
             disk[0].fail_flush=true;
-            CHECK(io(fd,"new",3,true,true,0)==-EIO);
+            /* fx-acc26 round 3: the write completes into the write-behind
+             * cache; the failed device flush surfaces at the completion
+             * sync, makes the volume read-only and stays sticky. */
+            CHECK(io(fd,"new",3,true,true,0)==3);
+            CHECK(locked_sync(file_fd(client,fd))==-EIO && locked_sync(file_fd(client,fd))==-EIO);
             CHECK(file_fd(client,fd)->position==3 && volumes[0].readonly);
         } else if (which==1) {
             disk[0].fail_write=volumes[0].fsinfo;
             CHECK(io(fd,"new",3,true,true,volumes[0].spc*512)==3); /* allocation/owning entry committed */
-            CHECK(volumes[0].readonly && locked_sync(file_fd(client,fd))==-EIO);
+            /* fx-acc26 round 3: the FSInfo hint is written by the completion
+             * sync of the write-behind batch, which reports the fault. */
+            CHECK(locked_sync(file_fd(client,fd))==-EIO && volumes[0].readonly && locked_sync(file_fd(client,fd))==-EIO);
         } else {
             CHECK(!remove_path_native("/fault.bin",false)); disk[0].fail_flush=true;
             CHECK(file_close(client,fd)==-EIO && file_close(client,fd)==-EBADF);
@@ -728,7 +750,7 @@ static void test_write_failures(const char *path)
         vfs_destroy(&vfs); cache_destroy(&cache); fake_reset(&disk[0]); fake_close(&disk[0]);
         CHECK(!pages_used && heap_blocks==1);
     }
-    puts("files write faults: precommit EIO, postcommit positive count, sticky fsync error, teardown ledger PASS");
+    puts("files write faults: precommit flush EIO at the completion sync, postcommit positive count, sticky fsync error, teardown ledger PASS");
     if (fat_native_ready && fat_native_ready()) puts("files close fault: orphan release EIO removes fd exactly once PASS");
 }
 
@@ -886,7 +908,7 @@ static void test_launch_sparse(void)
         uint32_t n=bytes-at<BLKDEV_READ_BYTES ? bytes-at : BLKDEV_READ_BYTES;
         CHECK(io(fd,file+at,n,true,true,at)==(int)n);
     }
-    cache_invalidate(&cache,&disk[0].dev,false);
+    cold_cache_after_write(fd);
     files_launch_verbose=true; client->launch=(struct proc_launch){.active=true};
     unsigned pages=pages_used;
     struct ciuki_file snapshot; CHECK(!image_open(client->cwd,"/launch-sparse.elf",&snapshot));
@@ -912,7 +934,7 @@ static void test_launch_sparse(void)
     struct elf_phdr far=ph[2]; far.offset=debug_off+64*PAGE_SIZE; far.filesz=PAGE_SIZE; far.memsz=PAGE_SIZE;
     memcpy(file+sizeof(h)+2*sizeof(struct elf_phdr),&far,sizeof(far));
     CHECK(io(fd,file,PAGE_SIZE,true,true,0)==PAGE_SIZE);
-    cache_invalidate(&cache,&disk[0].dev,false); client->launch=(struct proc_launch){.active=true};
+    cold_cache_after_write(fd); client->launch=(struct proc_launch){.active=true};
     CHECK(!image_open(client->cwd,"/launch-sparse.elf",&snapshot));
     CHECK(client->launch.volume_bytes==BLKDEV_READ_BYTES+PAGE_SIZE+(bytes-shoff) && client->launch.volume_reads==3);
     CHECK(!elf_validate(&snapshot,&im) && !ua_init(&u,&u) && !elf_load(&snapshot,&im,&u));
@@ -1021,7 +1043,7 @@ static void test_launch_pe_view(void)
         uint32_t n = bytes - at < BLKDEV_READ_BYTES ? bytes - at : BLKDEV_READ_BYTES;
         CHECK(io(fd, file + at, n, true, true, at) == (int)n);
     }
-    cache_invalidate(&cache, &disk[0].dev, false);
+    cold_cache_after_write(fd);
     files_launch_verbose = true; client->launch = (struct proc_launch){ .active = true };
     unsigned pages = pages_used;
     struct ciuki_file snapshot; CHECK(!image_open(client->cwd, "/launch-q3.exe", &snapshot));
@@ -1038,7 +1060,7 @@ static void test_launch_pe_view(void)
     const uint32_t certificate = (bytes - 16) & ~7u;
     q3_put32(file + 0xf0 + 24 + 96 + 32, certificate); q3_put32(file + 0xf0 + 24 + 100 + 32, 8);
     CHECK(io(fd, file, PAGE_SIZE, true, true, 0) == PAGE_SIZE);
-    cache_invalidate(&cache, &disk[0].dev, false); client->launch = (struct proc_launch){ .active = true };
+    cold_cache_after_write(fd); client->launch = (struct proc_launch){ .active = true };
     CHECK(!image_open(client->cwd, "/launch-q3.exe", &snapshot));
     CHECK(snapshot.bytes == certificate + 8 && client->launch.volume_bytes == certificate + 8);
     CHECK(!snapshot.read(snapshot.cookie, 0, readback, certificate + 8) && !memcmp(readback, file, certificate + 8));
@@ -1089,7 +1111,7 @@ static void test_launch_throughput(void)
     for (unsigned i=0;i<bytes;i++) payload[i]=(uint8_t)(i*31+(i>>8));
     int fd=file_open(client,"/launch-throughput.bin",O_CREAT|O_RDWR,0666); CHECK(fd>=0);
     CHECK(io(fd,payload,bytes,true,false,0)==(int)bytes);
-    cache_invalidate(&cache,&disk[0].dev,false);
+    cold_cache_after_write(fd);
     files_launch_verbose=true; client->launch=(struct proc_launch){.active=true};
     struct ciuki_file snapshot; CHECK(!image_open(client->cwd,"/launch-throughput.bin",&snapshot));
     CHECK(client->launch.volume_bytes==bytes && client->launch.volume_reads==16 && client->launch.volume_max==65536);

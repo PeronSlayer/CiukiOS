@@ -22,7 +22,7 @@ static unsigned open_rights(uint32_t,const struct file_description *);
 static bool pn_candidate(struct px_node *cwd,const char *p)
 {
     if(!p || !*p) return false;
-    return ((p[0]=='/' || p[0]=='\\') && (p[1]=='/' || p[1]=='\\')) ||
+    return px_unc_prefix(p) ||
         !strncmp(p,"/mnt/",5) || p[1]==':' ||
         (cwd && cwd->network && p[0]!='/' && p[0]!='\\');
 }
@@ -38,7 +38,7 @@ static int pn_path(struct px_namespace *s,struct px_node *cwd,const char *path,
                    const struct security_subject *subject,char *out,char *display,struct np_identity *id)
 {
     if(!s->vfs->network || !np_resolve || !path || !*path) return 0;
-    bool unc=(path[0]=='/' || path[0]=='\\') && (path[1]=='/' || path[1]=='\\');
+    bool unc=px_unc_prefix(path);
     bool mapped=!strncmp(path,"/mnt/",5) || (path[0] && path[1]==':');
     bool relative=cwd && cwd->network && path[0]!='/' && path[0]!='\\' && !(path[0] && path[1]==':');
     if(!unc && !mapped && !relative) return 0;
