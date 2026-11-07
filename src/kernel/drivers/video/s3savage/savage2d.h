@@ -96,6 +96,28 @@ struct savage2d {
      * stop's second reset failed too (lockup fallback, 2D off for the boot). */
     uint32_t render3d_first, render3d_end;
     bool hang_offscreen, lockup_confirmed;
+    /* fx-t29: the last raw MM48C60 read, kept even while quarantined (the
+     * retained status above is the fault's value), and whether a CR66 reset
+     * after a 3D hang that could not prove the whole engine idle still met
+     * X.Org SavageGEReset's success test for the Savage4 family:
+     * (MM48C60 & 0081ffff) == 00800000, graphics engine idle and command
+     * FIFO empty. Only the 3D unit is then unproven; the 2D engine may be
+     * re-initialised and must pass its own idle check and BCI self-test. */
+    uint32_t last_raw;
+    bool ge_idle;
+    /* fx-t29: the last 3D command stream (savage2d_render3d_stream), for the
+     * 3D owner's evidence records. Words/commands actually submitted, status
+     * reads, the longest gap between two consecutive status reads (a CPU
+     * stall shows up here, an engine that stops draining does not), the last
+     * raw status and the stage that ended it (feed, fence, complete, done). */
+    struct savage_stream_record {
+        const char *stage;
+        unsigned words, total, commands, reads;
+        uint32_t last_status, event_expected, event_actual;
+        uint64_t us, max_gap_us, last_read_us;
+        bool closed; /* the window closed at a command boundary */
+        int error;
+    } stream;
     enum savage_chip chip;
     uint32_t status_reg, fifo_mask, cob_offset, saved_cob;
     /* fx-q3vbe: what the video BIOS left in the VGA enable, I/O address
@@ -147,6 +169,15 @@ int savage2d_start(struct savage2d *, const struct savage_io *, const struct fb_
  * Uses this exact 2D owner/status/quarantine; creates no mapping or reset. */
 int savage2d_render3d_packet(struct savage2d *, const uint32_t *, unsigned);
 int savage2d_render3d_batch(struct savage2d *, const uint32_t *, unsigned);
+/* fx-t29: one bounded window of a validated triangle stream. Whole commands
+ * only: the 20 ms window is checked at command boundaries, a started command
+ * and the closing WAIT+EVENT fence are always written completely (each with
+ * its own bounded FIFO wait, as Linux savage_bci_wait_fifo_s4 bounds every
+ * wait), then completion is proven. Returns 0 with *consumed words completed
+ * (< n when the window closed at a boundary: the engine is idle, the caller
+ * may continue in a new window); an error only for an unproven completion
+ * (render3d_hang) or a refused/invalid request. */
+int savage2d_render3d_stream(struct savage2d *, const uint32_t *, unsigned, unsigned *consumed);
 /* Early chips require a disjoint driver-owned 128 KiB VRAM COB. Zero means
  * unavailable. No register access on invalid family/geometry/reservation. */
 int savage2d_start_chip(struct savage2d *, const struct savage_io *, const struct fb_device *,

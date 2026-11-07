@@ -519,7 +519,14 @@ int savage3d_owner_stop(struct savage2d *engine)
      * refusing here left the T23 desktop unaccelerated for the session. */
     if (device.lost) {
         stopping=false; layout_key.valid=false;
-        if (!engine->cpu_safe || engine->event_pending) {
+        /* fx-t29: after a 3D hang whose vendor reset left the graphics engine
+         * idle with an empty FIFO (SavageGEReset's test) and whose job was
+         * proven to target offscreen 3D memory only, nothing of this owner
+         * can reach a 2D or visible byte: its claims stay quarantined in the
+         * registry and the 2D stop proceeds to its own re-initialisation. */
+        bool contained3d=engine->quarantined && engine->render3d_hang && !engine->render3d_reset &&
+            engine->ge_idle && engine->hang_offscreen && !engine->event_pending;
+        if ((!engine->cpu_safe && !contained3d) || engine->event_pending) {
             klog("[3d] stop_failed reason=device-lost error=%d generation=%u cpu_safe=%u event_pending=%u lost=1 quarantined=%u",
                 -EIO,device.generation,engine->cpu_safe,engine->event_pending,engine->quarantined);
             return -EIO;
@@ -1192,9 +1199,21 @@ static void qualification(void)
     if (device.hang_gate)
         klog("[3d] engine_hang gate=%s width=%u height=%u phase=%u status=%08x reset=%s reset_error=%d minimum=%s scope=boot marker=%s recovery=render3d_fault",
             device.hang_gate,device.hang_width,device.hang_height,device.failed_phase,engine->hang_status,
-            engine->render3d_reset ? "ok" : "failed",engine->hang_reset_error,
+            engine->render3d_reset ? "ok" : engine->ge_idle ? "ge" : "failed",engine->hang_reset_error,
             requalify ? "kept" : device.refused ? "refused" : "disabled",
             marker_fresh || marker_retained ? "retained" : marker_unknown ? "unknown" : "clear");
+    /* fx-t29 trial evidence: how the first multi-window, refused or hung
+     * triangle stream of this attempt ended. words/total: submitted whole
+     * commands; reads and max_gap_us separate an engine that stopped
+     * draining (thousands of paced reads) from a CPU stall (a long gap);
+     * raw: the last MM48C60 read; event: expected/observed MM48C64 tag. */
+    if (device.stream_gate) {
+        const struct savage_stream_record *t=&device.stream_evidence;
+        klog("[3d] stream gate=%s width=%u height=%u stage=%s words=%u/%u commands=%u windows=%u closed=%u reads=%u max_gap_us=%llu us=%llu raw=%08x event=%04x/%08x error=%d",
+            device.stream_gate,device.stream_width,device.stream_height,t->stage ? t->stage : "none",t->words,t->total,
+            t->commands,device.stream_noted_windows,t->closed,t->reads,t->max_gap_us,t->us,t->last_status,
+            t->event_expected,t->event_actual,t->error);
+    }
     /* Probe2 P2: this buffered dump can wait for UART capacity. Finish all
      * deadline checks, marker decisions and cleanup first, including the
      * cached minimum's 50 ms gate. Output latency is not an engine failure. */

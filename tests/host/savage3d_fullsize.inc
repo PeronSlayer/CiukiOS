@@ -74,6 +74,7 @@ static void fullsize3d(unsigned w,unsigned h,unsigned fault)
     if (fault==18) tile_dead3d=true; /* failed alias setup, original tile restored */
     clear_busy_us3d=fault==19 ? 1702 : fault==20 ? 8000 : 0; /* 20: two clears stay inside one 20 ms job window */
     clear_hang3d=fault==21 || fault==22; m.clear_on_reset=fault==21;
+    triangles3d=0; stall_triangle3d=fault==23 ? 6+100 : 0; stall_us3d=25000;
     clear_busy_count3d=0; clear_busy_until3d=0; clear_event3d=0;
     if (fault==4) gpu3d.heap.bytes-=4*1024*1024; /* preflight, before entry/writes */
     read_delay3d=fault==5 ? 2 : fault==6 ? 9 : 0;
@@ -88,7 +89,8 @@ static void fullsize3d(unsigned w,unsigned h,unsigned fault)
     read_delay3d=0; slow_guard3d=false; sampling3d.affine=false; sampling3d.bias=0; probe_filter_bits3d=0; probe_lod_bias3d=0; probe_address_bits3d=0;
     if (e && !fault) fprintf(stderr,"fullsize %ux%u error=%d phase=%u expected=%08x actual=%08x channel=%u depth=%u\n",
         w,h,e,gpu3d.failed_phase,gpu3d.expected,gpu3d.actual,gpu3d.max_channel_error,gpu3d.max_depth_error);
-    bool success=!fault || fault==5 || (fault>=8 && fault<=14) || fault==19 || fault==20;
+    stall_triangle3d=0;
+    bool success=!fault || fault==5 || (fault>=8 && fault<=14) || fault==19 || fault==20 || fault==23;
     FULL_CHECK((e==0)==success && gpu3d.fullsize_qualified==success);
     if (fault==7) FULL_CHECK(e==-EIO && gpu3d.lost && test_engine.quarantined && gpu3d.guard_offset==gpu3d.heap.first+508);
     if (fault>=8 && fault<=13) FULL_CHECK(!gpu3d.perspective_qualified && gpu3d.precision_error==-EILSEQ && !gpu3d.lost && gpu3d.fullsize_qualified);
@@ -115,6 +117,15 @@ static void fullsize3d(unsigned w,unsigned h,unsigned fault)
         /* The job published its 3D-heap target range (offscreen, proven)
          * for the lockup fallback, and withdrew it when it returned. */
         test_engine.hang_offscreen && !test_engine.render3d_first && !test_engine.render3d_end);
+    /* fx-t29 (T23 img29 BOOT.LOG 342-350): the old single 20 ms stream
+     * budget ended the 256-triangle list in the stall without a fence and
+     * reset the engine. Now the list continues in a second fenced window:
+     * the gate qualifies, nothing is reset or quarantined, and the stream
+     * record shows the stall (max_gap_us) and the closed first window. */
+    if (fault==23) FULL_CHECK(!e && gpu3d.fullsize_qualified && !test_engine.render3d_hang && !test_engine.quarantined &&
+        !gpu3d.hang_gate && gpu3d.stream_gate && !strcmp(gpu3d.stream_gate,"fullsize") &&
+        gpu3d.stream_evidence.closed && gpu3d.stream_noted_windows==2 && gpu3d.stream_evidence.max_gap_us>=25000 &&
+        gpu3d.stream_evidence.words%28==0 && gpu3d.stream_evidence.words>=100*28 && triangles3d>=6+256);
     if (fault==18) FULL_CHECK(e==-EIO && gpu3d.failed_phase==8 && !gpu3d.lost && !gpu3d.refused &&
         gpu3d.qualified && test_engine.render3d_qualified && !gpu3d.dirty && !gpu3d.guard_offset &&
         test_engine.cpu_safe && !test_engine.event_pending && !test_engine.quarantined);

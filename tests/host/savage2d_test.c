@@ -230,6 +230,10 @@ struct model {
     bool exact_clock, last_status_busy;
     bool strict_window, window_locked, postreset_enable, gbd_reserved, ignore_fill, depth_locked, corrupt_high, recover_on_final;
     bool clear_on_reset; /* fx-accellost: a CR66 engine reset ends a stuck engine */
+    /* fx-t29 hypothesis under test, not a documented erratum: the BCI
+     * disable of SavageInitialize2DEngine ends a 3D unit that a CR66 reset
+     * left busy (MM48C60 bit 21 clear): status_value becomes 07e00000. */
+    bool bci_off_clears_3d;
     unsigned half_reads, half_writes, dead_window_writes, dword_2d_reads;
     struct { uint32_t reg, value; } setup[64];
     unsigned setup_count;
@@ -516,6 +520,7 @@ static void model_write(void *ctx,uint32_t offset,uint32_t value)
         setup_write(p,offset,value);
         if (offset>=0x8100 && offset<0x8180 && !window_live(p)) { p->dead_window_writes++; return; }
         if (offset==BCI_CONTROL && p->bci_locked) return;
+        if (offset==BCI_CONTROL && p->bci_off_clears_3d && !(value&8u)) p->status_value=0x07e00000u;
         if (offset==0x816c && p->depth_preamble_model &&
             !p->depth_preamble_seen && !(value&0xff0000u) && (value&1u)) {
             unsigned depth=p->cr[0x50]&0x30u;

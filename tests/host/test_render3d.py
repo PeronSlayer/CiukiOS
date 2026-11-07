@@ -210,7 +210,8 @@ class RenderTests(unittest.TestCase):
         # fx-t26: 57-58 a genuine hang in the first optional gate, the CR66
         # reset proving idle (minimum kept, re-validated after the 2D
         # recovery) or not (3D off for this boot only).
-        for variant in range(1,59):
+        # fx-t29: 59 the img29 full-size hang whose reset leaves 07c00000.
+        for variant in range(1,60):
             subprocess.run([str(OUT/'owner'),str(variant)],check=True)
         # Initial service/resources, both full-size services, texture staging,
         # and texture copies all fail once, with bounded heap fidelity active.
@@ -254,6 +255,10 @@ class RenderTests(unittest.TestCase):
 
     def test_t23_img26_admission(self):
         self.run_shader_case("img26")
+
+    def test_t23_img29_stream_windows(self):
+        # fx-t29: the 256-triangle full-size list across a 25 ms CPU stall.
+        self.run_shader_case("img29")
 
     def test_cache_epoch(self):
         self.run_shader_case("cache")

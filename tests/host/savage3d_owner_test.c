@@ -77,7 +77,7 @@ static unsigned minimum_calls3;
 static struct task worker_task3;
 struct task *g_current;
 static unsigned reaped3, marker_checks3, optional_calls3[2], fullsize_calls3, d24_logs3, optional_refusals3;
-static char stop_record3[512], lost_record3[512], hang_record3[512];
+static char stop_record3[512], lost_record3[512], hang_record3[512], stream_record3[512];
 /* fx-accellost: variant 7 is the T23 all-ones state read, variant 28 a
  * prepare-phase budget overrun deferred and retried once. */
 static unsigned refusals7, deferred28, retry_sleeps28, results28;
@@ -213,7 +213,8 @@ void klog(const char *fmt,...)
     assert(strstr(line,"[3d] probe") || strstr(line,"[3d] fullsize") || strstr(line,"[3d] precision") ||
         strstr(line,"[3d] runtime") || strstr(line,"[3d] attachment") || strstr(line,"[accel] retry ") ||
         strstr(line,"[3d] stop_failed") || strstr(line,"[3d] release_failed") || strstr(line,"[3d] stop state=") ||
-        strstr(line,"[3d] engine_hang "));
+        strstr(line,"[3d] engine_hang ") || strstr(line,"[3d] stream "));
+    if (strstr(line,"[3d] stream ")) { assert(!stream_record3[0]); memcpy(stream_record3,line,strlen(line)+1); }
     if (strstr(line,"[3d] stop_failed")) memcpy(stop_record3,line,strlen(line)+1);
     if (strstr(line,"[3d] stop state=")) memcpy(lost_record3,line,strlen(line)+1);
     if (strstr(line,"[3d] engine_hang ")) { assert(!hang_record3[0]); memcpy(hang_record3,line,strlen(line)+1); }
@@ -476,6 +477,8 @@ static uint64_t clock_engine3(void *ctx) { (void)ctx; if (variant3==41) now3++; 
 static void fault_engine3(void *ctx) { (void)ctx; engine3.cpu_safe=false; }
 int savage2d_render3d_batch(struct savage2d *s,const uint32_t *words,unsigned n)
 { (void)s; (void)words; (void)n; assert(0); return -EIO; }
+int savage2d_render3d_stream(struct savage2d *s,const uint32_t *words,unsigned n,unsigned *consumed)
+{ (void)s; (void)words; (void)n; (void)consumed; assert(0); return -EIO; }
 /* Like the 2D owner: a command whose completion wait fails leaves the
  * engine without an idle proof (wait_idle_budget: cpu_safe=false). */
 int savage2d_render3d_packet(struct savage2d *s,const uint32_t *words,unsigned n)
@@ -536,6 +539,32 @@ int __wrap_savage3d_fullsize_probe(struct savage3d_device *d,struct render3d_ser
         savage3d_backend()->quarantine(d);
         assert(variant3==57 ? d->optional_hang && d->qualified && !d->lost && !d->refused : d->lost && !d->qualified);
         d->probe_phase(d->probe_ctx,"fullsize",1,false,-EIO);
+        d->fullsize_testing=false;
+        return -EIO;
+    }
+    if (variant3==59 && !fullsize_calls3++) {
+        /* fx-t29 (T23 img29 BOOT.LOG 342-350): the 256-triangle phase (index
+         * 4, execute phase 4) never completes; the last completion wait had
+         * seen 07e00000; the CR66 reset leaves 07c00000, which X.Org
+         * SavageGEReset accepts (ge_idle) though the whole engine is not
+         * idle. The job targeted the 3D heap only. The stream record carries
+         * the words submitted before the end of the old budget. */
+        assert(d->qualified && d->mode_width==640 && d->mode_height==480);
+        d->fullsize_testing=true;
+        for (unsigned i=1;i<=4;i++) d->probe_phase(d->probe_ctx,"fullsize",i,true,0),
+            d->probe_phase(d->probe_ctx,"fullsize",i,false,i==4 ? -EIO : 0);
+        struct savage2d *e=d->engine;
+        e->quarantined=true; e->active=false; e->event_pending=false; e->render3d_fault=true;
+        e->render3d_hang=true; e->hang_status=0x07e00000; e->render3d_reset=false; e->ge_idle=true;
+        e->hang_offscreen=true; e->last_raw=0x07c00000; e->cpu_safe=false; e->hang_reset_error=-EIO;
+        e->stream=(struct savage_stream_record){.stage="feed",.words=2828,.total=7168,.commands=101,
+            .reads=3312,.last_status=0x07c00000,.event_expected=0x12b,.event_actual=0x12a,.us=20004,
+            .max_gap_us=21,.error=-EIO};
+        d->stream_evidence=e->stream; d->stream_gate="fullsize"; d->stream_windows=1;
+        d->stream_width=640; d->stream_height=480; d->stream_noted_windows=1;
+        d->failed_phase=4;
+        savage3d_backend()->quarantine(d);
+        assert(d->lost && !d->qualified && !d->optional_hang);
         d->fullsize_testing=false;
         return -EIO;
     }
@@ -833,6 +862,32 @@ int main(int argc,char **argv)
             assert(logs3==logs && !worker3);
             puts("img26 optional hang, reset failed: 3D disabled for this boot only (marker cleared), resources retained PASS");
         }
+    }
+    else if (variant3==59) {
+        struct render3d_qualification_report report; render3d_qualification_report(&report);
+        assert(fullsize_calls3==1 && !optional_calls3[0] && !optional_calls3[1]);
+        assert(!size_of(THREE_KEY) && !strcmp(report.marker,"clear") && !strcmp(report.result,"failed") && report.lost);
+        assert(strstr(hang_record3,"[3d] engine_hang gate=fullsize width=640 height=480 phase=4 status=07e00000 reset=ge reset_error=-5 minimum=disabled scope=boot marker=clear"));
+        assert(strstr(stream_record3,"[3d] stream gate=fullsize width=640 height=480 stage=feed words=2828/7168 commands=101 windows=1 closed=0 reads=3312 max_gap_us=21 us=20004 raw=07c00000 event=012b/0000012a error=-5"));
+        assert(quarantined3==2 && !released3);
+        /* Audit (directive item 1, second point): after this refusal no
+         * client reaches the engine. No packet left the owner after the
+         * hang; a GL query/attach is refused; a new display generation
+         * schedules no further attempt this boot. */
+        unsigned packets=packets3;
+        assert(savage3d_owner_prepare(42)==-ENODEV && !engine3.render3d_qualified && packets3==packets);
+        engine3.quarantined=false; engine3.active=true;
+        unsigned logs=logs3; savage3d_boot_diagnostic(&engine3,&fb3);
+        fb3.generation++; savage3d_boot_diagnostic(&engine3,&fb3); fb3.generation--;
+        assert(logs3==logs && !worker3);
+        engine3.quarantined=true; engine3.active=false;
+        /* The lost owner no longer refuses the 2D stop of a 3D-only hang:
+         * its claims stay quarantined and the 2D recovery may proceed. */
+        assert(!savage3d_owner_stop(&engine3) && strstr(lost_record3,"[3d] stop state=lost-retained") && !stop_record3[0]);
+        engine3.ge_idle=false;
+        lost_record3[0]=0;
+        assert(savage3d_owner_stop(&engine3)==-EIO && strstr(stop_record3,"[3d] stop_failed reason=device-lost"));
+        puts("img29 full-size hang, reset leaves 07c00000: engine_hang reset=ge, stream record, 3D off for the boot, 2D stop not refused PASS");
     }
     else if (variant3==27) {
         /* An overrun without a restored, idle engine is not contained: no

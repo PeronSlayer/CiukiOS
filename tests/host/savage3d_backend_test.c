@@ -32,6 +32,10 @@ static uint32_t clear_event3d;
  * 07400000, the img26 value) until a CR66 reset, which may or may not end
  * it (m.clear_on_reset). */
 static bool clear_hang3d;
+/* fx-t29 (img29): a CPU stall of stall_us3d after triangle stall_triangle3d
+ * of the gate (6 in the three two-triangle phases, then the 256-list). */
+static unsigned stall_triangle3d,triangles3d;
+static uint64_t stall_us3d;
 static unsigned sweep_alias_reads3d;
 static bool probe_capture3d;
 static uint32_t probe_stream3d[25][30];
@@ -387,6 +391,8 @@ static void write_engine3d(void *ctx,uint32_t off,uint32_t value)
             clear_busy_until3d=m.us+clear_busy_us3d; clear_busy_count3d++;
         }
         if (clear_hang3d && batch3d[0]==0x4bcc8c00) { m.stuck=true; clear_hang3d=false; clear_busy_count3d++; }
+        if ((batch3d[0]==0x80030008u || batch3d[0]==0x800300c8u) && stall_triangle3d &&
+            ++triangles3d==stall_triangle3d) m.us+=stall_us3d;
     }
 
 }
@@ -1010,6 +1016,8 @@ int main(int argc,char **argv)
          * genuine hang ended by the CR66 reset and one the reset cannot end. */
         fullsize3d(640,480,20); fullsize3d(640,480,21); fullsize3d(640,480,22);
     }
+    /* fx-t29 (img29): the 256-triangle phase meets a 25 ms CPU stall. */
+    else if (argc==2 && !strcmp(argv[1],"img29")) fullsize3d(640,480,23);
     else if (argc==2 && !strcmp(argv[1],"probe2-format")) backend3d(0,false);
     else if (argc==2 && !strcmp(argv[1],"probe2-decisions")) probe2_decisions3d();
     else if (argc==2 && !strcmp(argv[1],"t23")) {

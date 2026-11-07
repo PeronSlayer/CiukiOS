@@ -11,6 +11,13 @@
 #ifdef FX_ACCELLOST_BEFORE
 static const bool quarantine_block=false; /* no such latch before */
 #endif
+/* FX_T29_BEFORE: the img29 replay against the previous sources (no ge_idle
+ * or last_raw fields); its behavioural checks must fail there. */
+#ifdef FX_T29_BEFORE
+#define T29(x) 1
+#else
+#define T29(x) (x)
+#endif
 static unsigned owner_calls;
 static int owner_error;
 int savage3d_owner_stop(struct savage2d *s)
@@ -18,7 +25,14 @@ int savage3d_owner_stop(struct savage2d *s)
     CHECK(s==&engine);
     owner_calls++;
     if (owner_error) return owner_error; /* the lost-device owner before fx-accellost */
-    return !s->cpu_safe || s->event_pending ? -EIO : 0;
+    /* savage3d_owner.c, lost device: fx-t29 accepts the 3D-only containment
+     * (vendor reset test met, job proven offscreen), claims kept quarantined. */
+    bool contained3d=T29(s->quarantined && s->render3d_hang && !s->render3d_reset &&
+        s->ge_idle && s->hang_offscreen && !s->event_pending);
+#ifdef FX_T29_BEFORE
+    contained3d=false;
+#endif
+    return (!s->cpu_safe && !contained3d) || s->event_pending ? -EIO : 0;
 }
 /* savage3d.c quarantine(), engine half. Before fx-accellost the 3D owner set
  * the flags itself and released the leases; the fallback is that code. */
@@ -149,6 +163,63 @@ static void img26_hang(bool reset_ends_it,unsigned target)
         target==1 ? "offscreen" : target==2 ? "over the scanout" : "unknown",
         reset_ends_it ? "2D re-initialised with its self-test" : target==1 ?
         "CPU desktop drawing resumes, 2D off for the boot" : "CPU-safety rule kept, 2D off for the boot",
+        failures ? "FAIL" : "PASS");
+}
+/* fx-t29 (T23 img29 BOOT.LOG 344-350, 459-466; directive fx-t29 item 1): a
+ * 3D command whose completion is never proven; the CR66 reset leaves
+ * MM48C60 at 07c00000 (bit 21 clear: graphics engine idle, FIFO empty, the
+ * whole engine not idle). The old code charged it as a lockup: both resets
+ * "failed", 2D acceleration off for the boot, every recovery refused. X.Org
+ * SavageGEReset accepts that reset; the job was proven offscreen. Now the
+ * CPU desktop draws, the bounded recovery re-initialises the engine, and
+ * 2D acceleration returns exactly when the strict idle after the BCI
+ * re-enable and the BCI self-test pass (clears); otherwise 2D stays off
+ * with the CPU desktop and no lockup. */
+static void img29_hang(bool clears)
+{
+    start();
+    engine.render3d_qualified=true;
+    engine.render3d_first=0x200000; engine.render3d_end=0x240000; /* the 3D heap */
+    m.clear_on_reset=true; m.status_value=0x07c00000u; m.bci_off_clears_3d=clears;
+    engine.io.write32=hang_write3d; m.stuck=true;
+    const uint32_t draw[]={0x800300c8,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0};
+    int e=savage2d_render3d_packet(&engine,draw,ARRAY_SIZE(draw));
+    engine.io.write32=model_write;
+    CHECK(e==-EIO && engine.quarantined && engine.render3d_hang && !engine.render3d_reset);
+    CHECK(T29(engine.ge_idle && engine.last_raw==0x07c00000u) && engine.hang_offscreen && !engine.cpu_safe && !engine.event_pending);
+    CHECK(!caps());
+    unsigned tests=log_matches("bci_test result=ok");
+    struct fb_rect r={16,16,4,4};
+    /* The CPU desktop draws (nothing queued can reach a visible pixel); the
+     * record schedules the recovery instead of a refused stop and a lockup. */
+    CHECK(!fbdev_fill(&r,0x123456));
+    CHECK(log_matches("[accel] savage quarantined reason=")==1 && log_matches("owner=render3d")==1);
+    CHECK(log_matches("[accel] recover trigger=render3d_fault driver=s3savage result=scheduled")==1);
+    CHECK(!log_matches("savage lockup") && !engine.lockup_confirmed);
+    if (clears) run_reinit();
+    else {
+        /* The production marker sequence of a failed activation (STATUS:
+         * the attempt is annotated, as for any activation that fails). */
+        CHECK(accel_marker_request==ACCEL_MARKER_BEGIN && accel_queued);
+        marker_commits=0;
+        marker_thread_step(); CHECK(accel_marker_request==ACCEL_MARKER_INIT);
+        marker_thread_step(); CHECK(accel_marker_request==ACCEL_MARKER_STATUS);
+        marker_thread_step(); CHECK(!accel_queued);
+    }
+    if (clears) {
+        CHECK(caps()==1 && engine.active && !engine.quarantined && !engine.render3d_hang && T29(!engine.ge_idle));
+        CHECK(log_matches("bci_test result=ok")==tests+1);
+    } else {
+        /* The 2D engine's own strict idle after the BCI re-enable fails:
+         * 2D stays off, the CPU desktop keeps drawing, still no lockup. */
+        CHECK(!caps() && engine.quarantined && engine.render3d_hang && T29(engine.ge_idle));
+        CHECK(log_matches("bci_test result=ok")==tests && !log_matches("savage lockup"));
+        CHECK(!fbdev_fill(&r,0x654321));
+    }
+    CHECK(!log_matches("reason=engine_fault"));
+    finish();
+    printf("img29 3D hang, reset leaves 07c00000 (SavageGEReset test met): CPU desktop, recovery %s %s\n",
+        clears ? "re-initialised 2D with its self-test" : "refused by the strict idle, 2D off, no lockup",
         failures ? "FAIL" : "PASS");
 }
 /* fx-selftest2: the self-test's view (fbdev_selftest, display_driver.evidence). */
@@ -337,6 +408,8 @@ int main(void)
     img26_hang(false,0);
     img26_hang(false,1);
     img26_hang(false,2);
+    img29_hang(true);
+    img29_hang(false);
 #endif
     return failures ? 1 : 0;
 }

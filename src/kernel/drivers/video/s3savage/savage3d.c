@@ -1032,6 +1032,48 @@ static int probe_sample(struct savage3d_device *d,struct render3d_resource *cons
     s->error=e;
     return e;
 }
+/* fx-t29 (T23 img29: the 256-triangle full-size scene ended in the old
+ * single 20 ms budget, cut inside a triangle). The list goes in fenced,
+ * completed windows of whole commands; between windows the runtime job
+ * yields only the presenter mutex (fbdev_render3d_yield keeps its drawing
+ * claim), qualification keeps it like its other engine windows. A window
+ * that completes nothing is impossible (its first command always goes); a
+ * list needing more than SAVAGE3D_STREAM_WINDOWS is refused, engine idle. */
+static void stream_note(struct savage3d_device *d,const struct savage_stream_record *t,bool always)
+{
+    if (d->stream_gate || (!always && d->stream_windows<=1)) return;
+    if (!d->probing && !d->fullsize_testing && !d->depth24_testing && !d->color565_testing) return;
+    d->stream_evidence=*t;
+    d->stream_gate=d->probing ? "minimum" : d->depth24_testing ? "d24s8" :
+        d->color565_testing ? "rgb565" : "fullsize";
+    d->stream_width=d->mode_width; d->stream_height=d->mode_height; d->stream_noted_windows=d->stream_windows;
+}
+static int draw_stream(struct savage3d_device *d,unsigned total)
+{
+    unsigned done=0;
+    int e=0;
+    struct savage_stream_record closed={0};
+    d->stream_windows=0;
+    d->dirty|=SAVAGE3D_DIRTY_BCI;
+    while (!e && done<total) {
+        if (now_us(d)-d->slice_started>=20000) { e=-ETIMEDOUT; break; }
+        if (d->stream_windows>=SAVAGE3D_STREAM_WINDOWS) { e=-ETIMEDOUT; break; }
+        unsigned consumed=0;
+        d->stream_windows++;
+        e=savage2d_render3d_stream(d->engine,d->commands+done,total-done,&consumed);
+        if (!e && !consumed) e=-EIO; /* never: the first command always goes */
+        done+=consumed;
+        if (!e && done<total && !closed.stage) closed=d->engine->stream;
+        if (!e && done<total) {
+            if (d->locked && d->job_yield && !d->probe_checkpoint) d->job_yield(d->memory.ctx);
+            d->slice_started=now_us(d);
+        }
+    }
+    /* The failing window, else the first one that closed early. */
+    stream_note(d,e || !closed.stage ? &d->engine->stream : &closed,e!=0);
+    if (!e) d->packets++;
+    return e;
+}
 static int execute(void *device,const struct render3d_request *q,struct render3d_resource *const r[R3D_REFS])
 {
     struct savage3d_device *d=device;
@@ -1100,11 +1142,7 @@ static int execute(void *device,const struct render3d_request *q,struct render3d
         }
         before=d->engine->status; started=now_us(d);
         if (!e && q->count<=3) e=packet(d,d->commands,total);
-        else if (!e) {
-            if (now_us(d)-d->slice_started>=20000) e=-ETIMEDOUT;
-            else { d->dirty|=SAVAGE3D_DIRTY_BCI; e=savage2d_render3d_batch(d->engine,d->commands,total); }
-            if (!e) d->packets++;
-        }
+        else if (!e) e=draw_stream(d,total);
         trace(d,"draw",d->commands[0],total,before,started,e);
         if (!e) d->triangles+=q->count/3;
     }

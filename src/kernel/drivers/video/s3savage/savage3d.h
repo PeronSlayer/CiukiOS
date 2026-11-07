@@ -24,6 +24,11 @@ int savage3d_plan_vram(uint32_t, const struct render3d_extent *, unsigned,
 const struct render3d_backend *savage3d_backend(void);
 #define SAVAGE3D_ALIAS_BYTES (1024u * 8192u)
 #define SAVAGE3D_BATCH_WORDS (256u * 28u)
+/* fx-t29: windows of one triangle list. Each 20 ms window is fenced and
+ * proven complete before the next (savage2d_render3d_stream); a list that
+ * needs more windows than this is refused with the engine idle. 8 windows
+ * admit 256 triangles at up to 625 us of feeding each. */
+#define SAVAGE3D_STREAM_WINDOWS 8u
 #define SAVAGE3D_TEXTURE_MIN (256u * 1024u)
 #define SAVAGE3D_PROBE_TOTAL_US 20000000u
 #define SAVAGE3D_PROBE_CLIENT_US 5000000u
@@ -229,6 +234,13 @@ struct savage3d_device {
     const char *hang_gate;
     uint32_t hang_width, hang_height;
     const void *job_saved;
+    /* fx-t29 trial evidence: the first 3D stream of this qualification that
+     * needed more than one window, timed out or hung (gate named), and the
+     * window count of the last list. */
+    struct savage_stream_record stream_evidence;
+    const char *stream_gate;
+    uint32_t stream_width, stream_height, stream_noted_windows;
+    unsigned stream_windows;
     struct savage3d_evidence evidence;
     unsigned minimum_round;
     /* Nonzero only inside the contained, bounded boot diagnostic. */
