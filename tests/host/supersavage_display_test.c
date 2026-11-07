@@ -34,7 +34,7 @@ int registry_claim(enum res_type t,uint32_t start,uint32_t end,const char *owner
         if (leases[i].state==RS_RELEASED || leases[i].end<=start || leases[i].start>=end || leases[i].type!=t) continue;
         if (offered[i] && leases[i].state==RS_QUARANTINED && start==leases[i].start && end==leases[i].end &&
             !strcmp(owner,"supersavage-mode")) h=i;
-        else return -EBUSY;
+        else return -EINVAL; /* registry.c answers an overlap with -EINVAL */
     }
     assert(h<ARRAY_SIZE(leases));if (h==nleases) nleases++;
     gen_t next=leases[h].generation+1;
@@ -153,7 +153,8 @@ static void accelerator_quarantine(void)
         assert(!supersavage_display_prepare(&desktop,0x13));
         int e=supersavage_display_begin(0x13);
         if (!offer) {
-            assert(e==-EBUSY && !card.reads && leases[0].generation==71 && leases[1].generation==72);
+            /* The VGA ports conflict first: the firmware needs them too. */
+            assert(e==-EINVAL && !card.reads && leases[0].generation==71 && leases[1].generation==72);
         } else {
             assert(!e && leases[0].state==RS_ACTIVE && leases[1].state==RS_ACTIVE);
             assert(leases[0].generation!=71 && leases[1].generation!=72);
@@ -161,6 +162,52 @@ static void accelerator_quarantine(void)
         assert(!supersavage_display_end());
     }
     puts("PASS f3-43 SuperSavage: accelerator quarantine with proven access handoff enters native mode; unoffered quarantine refuses without VGA access");
+}
+/* fx-t29, img29 hardware log de346273 (lines 459-462, 680-698 and every
+ * later request): the 3D lockup quarantined the 2D engine, its stop was
+ * abandoned (continuation=abandon) and its register BAR lease stayed
+ * quarantined without a takeover offer (no idle proof). Every DOS full
+ * screen then logged "native_supersavage phase=claim result=-22
+ * stage=claims ... refusal=none" and stayed windowed. The provider must hand
+ * the request to the video BIOS (the path img25/img26 used on this panel and
+ * img29 itself used for the 112h/118h modes after the lockup) without any
+ * register access, and must never touch the accelerator's lease. */
+static void img29_quarantined_accelerator(void)
+{
+    const unsigned modes[]={0x13,0x13,0x13,0x101,0x111};
+    runtime_fixture();
+    leases[0]=(struct resource){RES_MMIO,0xF0000000,0xF0080000,"savage2d",524,RS_QUARANTINED,false};
+    nleases=1;
+    for (unsigned i=0;i<ARRAY_SIZE(modes);i++) {
+        unsigned before=nleases;
+        assert(!supersavage_display_prepare(&desktop,modes[i]));
+        int e=supersavage_display_begin(modes[i]);
+        assert(e==-EOPNOTSUPP && !card.reads && !card.memcycles && !saved_mode.saved && !saved_mode.touched);
+        assert(strstr(enter_record,"phase=claim result=-95 stage=claims") &&
+               strstr(enter_record,"refusal=accelerator-lease"));
+        assert(!register_mapping && !aperture_mapping && !linear_mapping && !claims_retained());
+        assert(leases[0].state==RS_QUARANTINED && leases[0].generation==524 &&
+               !strcmp(leases[0].owner,"savage2d")); /* never released or reused */
+        for (unsigned j=1;j<nleases;j++) assert(leases[j].state==RS_RELEASED);
+        assert(nleases<=before+1); /* the colour VGA claim only, released */
+        /* display.c's -EOPNOTSUPP route: end, complete, firmware video. */
+        assert(!supersavage_display_end());
+        supersavage_display_complete(true);
+        assert(!native_strikes && !strike_count && !published);
+    }
+    /* A conflict on a range the video BIOS needs is not a firmware choice. */
+    runtime_fixture();
+    leases[0]=(struct resource){RES_PORT,0x3C0,0x3E0,"savage-vga",71,RS_QUARANTINED,false};
+    nleases=1;
+    assert(!supersavage_display_prepare(&desktop,0x13));
+    assert(supersavage_display_begin(0x13)==-EINVAL && !card.reads);
+    assert(strstr(enter_record,"phase=claim result=-22 stage=claims") && strstr(enter_record,"refusal=none"));
+    assert(!supersavage_display_end() && leases[0].state==RS_QUARANTINED && leases[0].generation==71);
+    /* A transient claim failure stays a refusal too (retry, no fallback). */
+    runtime_fixture();fail_claim=2;
+    assert(!supersavage_display_prepare(&desktop,0x13) && supersavage_display_begin(0x13)==-EBUSY);
+    assert(!supersavage_display_end());
+    puts("PASS fx-t29 img29 replay: quarantined accelerator register lease selects the video BIOS (claim result=-95 refusal=accelerator-lease, no register access, accelerator lease untouched, no strike); VGA port conflict and transient claim failure still refuse");
 }
 static void packed_ownership(void)
 {
@@ -352,7 +399,7 @@ static void t23_admission_sequence(void)
 }
 int main(void)
 {
-    t23_admission_sequence();present_handoff();ownership();accelerator_quarantine();packed_ownership();refusal_and_recovery();strikes_and_retry();
+    t23_admission_sequence();present_handoff();ownership();accelerator_quarantine();img29_quarantined_accelerator();packed_ownership();refusal_and_recovery();strikes_and_retry();
     runtime_fixture(); card.cr[0x6B]=2;
     for (unsigned n=0;n<4;n++) {
         assert(!supersavage_display_prepare(&desktop,0x101));

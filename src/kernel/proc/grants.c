@@ -536,14 +536,22 @@ int grant_present(struct process *p, int32_t display, int32_t fd, const struct c
     presenting++; op.presenting = true;
     bool trusted_grant = op.grant->grant_trusted; /* sec-user-06: timing_frame after cleanup */
     if (op.grant->grant_trusted) trusted_presenting++; /* sec-k07 */
-    for (unsigned y = 0; y < clipped.height && !err; y++) {
+    /* fx-t29 (img29 de346273 line 1041: a 320-pixel DOS window presented
+     * straight from its surface cost 290 ms of 2 s, one presenter hold,
+     * write drain and preemption point per 1280-byte row): narrow rows share
+     * the staging page, so one hold carries up to 4 KiB, as one full-width
+     * row already did. Rows wider than the page keep one row per tile. */
+    uint32_t band = clipped.width < PAGE_SIZE / 4 ? (PAGE_SIZE / 4) / clipped.width : 1;
+    for (unsigned y = 0; y < clipped.height && !err; y += band) {
+        uint32_t rows = clipped.height - y < band ? clipped.height - y : band;
         for (unsigned x = 0; x < clipped.width; x += PAGE_SIZE / 4) {
             uint32_t width = clipped.width - x;
             if (width > PAGE_SIZE / 4) width = PAGE_SIZE / 4;
-            struct fb_surface src = { P2V(op.row_page), width, 1, width * 4, width * 4 };
-            struct fb_rect dst = { clipped.dst_x + (int32_t)x, clipped.dst_y + (int32_t)y, (int32_t)width, 1 };
-            err=surface_read(op.surface, ((uint32_t)clipped.src_y + y) * s->stride + ((uint32_t)clipped.src_x + x) * 4,
-                         P2V(op.row_page), width * 4);
+            struct fb_surface src = { P2V(op.row_page), width, rows, width * 4, width * 4 * rows };
+            struct fb_rect dst = { clipped.dst_x + (int32_t)x, clipped.dst_y + (int32_t)y, (int32_t)width, (int32_t)rows };
+            for (uint32_t r = 0; r < rows && !err; r++)
+                err=surface_read(op.surface, ((uint32_t)clipped.src_y + y + r) * s->stride + ((uint32_t)clipped.src_x + x) * 4,
+                             (uint8_t *)P2V(op.row_page) + r * width * 4, width * 4);
             if (err) break;
             err = fbdev_present(&src, &dst);
             if (err) { if (err == -ENODEV) err = -EIO; break; }

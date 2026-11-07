@@ -176,7 +176,9 @@ static void ready_child(const struct ciuki_security_launch *l, int status)
 static void pid1(void) { g_current = &controller; security_poll(); secure_console_poll(); proc_collect(); }
 
 /* ---- display and input observation ------------------------------------ */
-#define FB_W 16u
+/* fx-t29: grant_present stages narrow rows together in 4 KiB bands; one
+ * 1024-pixel row is one band, so a concealment still stops after a row. */
+#define FB_W 1024u
 #define FB_H 4u
 static uint32_t framebuffer[FB_W * FB_H];
 static void display_fixture(void)
@@ -186,12 +188,15 @@ static void display_fixture(void)
         .green_size = 8, .green_pos = 8, .blue_size = 8, .blue_pos = 0, .handle = 0, .generation = 1 };
     initialized = true; kmutex_init(&presenter);
 }
+static void surface_fill(struct surface *s, uint32_t colour)
+{
+    for (unsigned i = 0; i < FB_W * FB_H; i++)
+        ((uint32_t *)P2V(surface_page(s, i / (PAGE_SIZE / 4))))[i % (PAGE_SIZE / 4)] = colour;
+}
 static int surface_of(struct process *p, uint32_t colour)
 {
     int fd = surface_create(p, FB_W, FB_H, 1); CHECK(fd >= 0);
-    struct surface *s = desktop_fd(p, fd)->u.surface;
-    uint32_t *pixels = P2V(surface_page(s, 0));
-    for (unsigned i = 0; i < FB_W * FB_H; i++) pixels[i] = colour;
+    surface_fill(desktop_fd(p, fd)->u.surface, colour);
     return fd;
 }
 static int present(struct process *p, int32_t display, int32_t surface)
@@ -451,8 +456,7 @@ static void test_activation_and_attention(struct gate *g, struct session *s)
     CHECK(m.length == 16 && !m.sender_pid && words[0] == 1 && words[1] == 1 && words[2] == s->id);
     CHECK(channel_recv(s->sp, 4, BUFFER, DONTWAIT) == -EAGAIN);
     /* Admitted user present concealed at a tile boundary: no later row. */
-    uint32_t *pixels = P2V(surface_page(desktop_fd(s->dp, s->surface)->u.surface, 0));
-    for (unsigned i = 0; i < FB_W * FB_H; i++) pixels[i] = 0x0000ff00;
+    surface_fill(desktop_fd(s->dp, s->surface)->u.surface, 0x0000ff00);
     paint_count = 0; on_preempt_point = conceal_mid_present;
     CHECK(present(s->dp, 4, s->surface) == -EBUSY);
     CHECK(on_preempt_point == 0);
@@ -621,8 +625,7 @@ static void test_service_restarts(struct gate *g, struct session *s)
 static void test_fences(struct gate *g, struct session *s)
 {
     /* DOS full screen and the Win32/3D present lease fence the trusted UI. */
-    uint32_t *pixels = P2V(surface_page(desktop_fd(s->dp, s->surface)->u.surface, 0));
-    for (unsigned i = 0; i < FB_W * FB_H; i++) pixels[i] = 0x00ff0000;
+    surface_fill(desktop_fd(s->dp, s->surface)->u.surface, 0x00ff0000);
     CHECK(!present(s->dp, 4, s->surface) && screen_is(0xff0000));
     fake_fullscreen = true; unsigned wakes = worker_wakes;
     struct ciuki_security_console lock;
