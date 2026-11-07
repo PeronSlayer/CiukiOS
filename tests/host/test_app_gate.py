@@ -261,6 +261,10 @@ const struct ciuki_file_ops *proc_get_file_ops(void) {
     static const struct ciuki_file_ops ops = { .open = lookup }; return &ops;
 }
 struct proc_strings *proc_strings_new(void) { return &strings; }
+/* fx-acc28: desktop spawns of a test boot provision the system volume
+ * first; the gate spawns Lua (desktop=false) and must never reach it. */
+struct ciuki_boot_info g_boot;
+int supervisor_probe_system_volume(void) { abort(); }
 int proc_strings_add(struct proc_strings *s, const char *text, uint32_t bytes, bool env) {
     if (s != &strings || bytes != strlen(text)+1) abort();
     printf("%s %s\\n", env ? "env" : "argv", text); return 0;

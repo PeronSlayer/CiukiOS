@@ -3015,6 +3015,10 @@ int fat_census_step(struct fat_volume *v, unsigned budget) {
     c->cursor=(first+count)%c->sectors;
     if (__atomic_load_n(&c->pending,__ATOMIC_ACQUIRE)) return 0;
     v->free_clusters=c->total;v->free_unknown=false;
+    /* vfs-storage-contract.md (fx-17b) completion record; fx-diskmgmt2's
+     * resumable census rewrite had dropped it. */
+    if (klog) klog("[storage] free_count clusters=%u free=%u elapsed_ms=%u source=background",
+                   v->clusters,c->total,fs_now_ms()-c->started_ms);
     if (c->integrity) {
         if (!c->agree || v->ro_reasons&(FAT_RO_DIRTY|FAT_RO_IO_FLAG|FAT_RO_CORRUPT|FAT_RO_ACTIVE_ONLY))
             return background_begin(v);

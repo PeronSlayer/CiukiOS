@@ -77,7 +77,10 @@ static void facade_options(void)
     const int opts[]={0x1001,0x1002,8};
     for(unsigned i=0;i<3;i++) {
         int value=i==2?7:8192,n=4;CHECK(!ws_setsockopt(s,0xffff,opts[i],(char *)&value,4));value=0;
-        CHECK(!ws_getsockopt(s,0xffff,opts[i],(char *)&value,&n) && n==4 && value==(i==2?1:11680));
+        /* SO_SNDBUF reports the fixed TCP_SND_BUF and SO_RCVBUF the fixed
+         * receive window TCP_WND (sockets.c); fx-acc26 split the two when it
+         * raised TCP_WND to 65535 (network-contract.md, TCP row). */
+        CHECK(!ws_getsockopt(s,0xffff,opts[i],(char *)&value,&n) && n==4 && value==(i==2?1:i==0?TCP_SND_BUF:TCP_WND));
         n=3;CHECK(ws_getsockopt(s,0xffff,opts[i],(char *)&value,&n)==-1 && WSAGetLastError()==10014);
     }
     int value=4096,n=4;CHECK(!ws_setsockopt(u,0xffff,0x1002,(char *)&value,4));value=0;

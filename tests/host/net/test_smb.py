@@ -6,10 +6,14 @@ import os
 import hashlib
 import json
 import subprocess
+import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
+# The suite runs this file as a script: scripts.win32 needs the tree root
+# on the import path (sys.path[0] is tests/host/net).
+sys.path.insert(0, str(ROOT))
 OUT = ROOT / "build/host/fx-bc-nw1"
 
 

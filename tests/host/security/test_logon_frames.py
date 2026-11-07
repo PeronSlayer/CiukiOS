@@ -8,7 +8,9 @@ import unittest
 ROOT = Path(__file__).resolve().parents[3]
 SOURCES = ('tests/host/security/logon_frame_test.c', 'apps/logon/frame.c', 'apps/logon/ui.c',
            'apps/logon/logon_proto.c', 'apps/logon/render_hooks.c', 'apps/libdeskui/screen.c', 'apps/libdeskui/draw.c',
-           'apps/libdeskui/keymap.c', 'apps/desktop/compositor.c', 'apps/desktop/protocol.c',
+           # fx-cursors: the compositor decodes .cur/.ani pointers (pointer_image.h)
+           # with the libdeskui ICO/CUR decoder, as libdeskui.a links it.
+           'apps/libdeskui/keymap.c', 'apps/libdeskui/iconx.c', 'apps/desktop/compositor.c', 'apps/desktop/protocol.c',
            'apps/desktop/theme.c', 'apps/desktop/firstboot.c')
 
 

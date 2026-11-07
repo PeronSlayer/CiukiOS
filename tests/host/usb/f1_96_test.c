@@ -281,8 +281,14 @@ static void write_chunks(const char *path)
                (unsigned long long)ms[big],(unsigned long long)(COPY_BYTES*1000ull/1024/ms[big]),commands[big],flushes[big]);
         vfs_table_destroy(t);free(t);free(pattern);end();
     }
-    assert(flushes[1]*4<=flushes[0] && ms[1]<ms[0]);
-    puts("PASS fx-17 1 MiB application writes cut the stick barrier count fourfold on 512-byte clusters (sixteenfold with the T23 stick 8 KiB clusters: one 256-cluster group per MiB) and finish sooner than 64 KiB writes");
+    /* fx-acc26 round 3: ordinary writes complete into the write-behind
+     * cache and C2 barriers close whole batches (Windows 98 VCACHE lazy
+     * writer), so the application chunk no longer sets the barrier count.
+     * Before it, 64 KiB chunks cost 336 SYNCHRONIZE CACHE and 1 MiB chunks
+     * 84 (16 per MiB); both must now stay within 4 per MiB, identical. */
+    assert(flushes[0]==flushes[1] && commands[0]==commands[1] && ms[0]==ms[1]);
+    assert((uint64_t)flushes[0]*1024u*1024u<=4ull*COPY_BYTES);
+    puts("PASS fx-17 5 MB to the stick: 64 KiB and 1 MiB application writes issue the same batched write-behind barriers, at most 4 SYNCHRONIZE CACHE per MiB");
 }
 /* fx-17: T23 e831e685 read 7 MB from the stick at 192 KB/s overall with
  * 64 KiB READ(10)s (about 5 packets per frame). A stick that NAKs while it

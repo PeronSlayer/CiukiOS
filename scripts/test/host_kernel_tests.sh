@@ -793,6 +793,10 @@ python3 -B -m unittest discover -s "$root/tests/host/security" -p test_secure_ga
 # lock/unlock, secure attention menu, Log Off/shutdown collection, Safe Mode
 # recovery account, service restarts) and the LOGON_UI model/view goldens. ---
 python3 -B -m unittest discover -s "$root/tests/host/security" -p test_logon.py
+# fx-logoncursor: system scenes on the production desktop renderer, the
+# native presenter loop, pointer DEVCTL dispatch and the i686 LOGON_UI link
+# (never wired into a suite before fx-t29-suite, so it rotted unnoticed).
+python3 -B -m unittest discover -s "$root/tests/host/security" -p test_logon_frames.py
 # --- sec-user-03 block (end) ---
 # ---- sec-sysvc H16 (one block): SYSTEM services of call 99 (boot
 # configuration, system/user logs, driver packs) for administrator, standard

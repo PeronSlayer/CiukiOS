@@ -115,7 +115,10 @@ bool f2_files_post_commit_fault(void)
         err = file_io_locked(&d, "new", 3, true, true, 512, &done);
     }
     int sync = file_sync_locked(&d), again = file_sync_locked(&d);
-    bool pass = err == -EIO && done == 3 && fault_disk.failures == 1 &&
+    /* fx-acc26 round 3: an extending write completes into the write-behind
+     * cache (C2 batch, Windows 98 VCACHE lazy writer), so the post-commit
+     * device fault surfaces at the completion sync, and stays sticky. */
+    bool pass = err == 0 && done == 3 && fault_disk.failures == 1 &&
         fault_node.entry.first == old_first && fault_node.entry.size == 515 && d.position == 3 && fault_volume.readonly &&
         sync == -EIO && again == -EIO && fault_disk.dev.quarantined;
     rec_emit("fd-table", "DATA", "case=post-commit-fault owner=synthetic_block issued_errors=%u count=%u error=%d fsync=%d sticky=%d committed=%u quarantined=%u",

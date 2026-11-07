@@ -237,7 +237,10 @@ static void repair_cuts(void) {
     int h=vfs_open(&table,"C:/SYSTEM/TAIL.CFG",VFS_WRITE|VFS_CREATE,0,0);CHECK(h>=0);
     size_t done;OK(vfs_write(&table,h,"old settings\n",13,&done));
     char appended[1537];memset(appended,'A',sizeof(appended));
-    OK(vfs_write(&table,h,appended,sizeof(appended),&done));OK(vfs_close(&table,h));
+    /* fx-acc26 round 3: ordinary writes complete buffered (VCACHE-style
+     * write-behind); the explicit completion sync makes the allocation and
+     * the new directory length durable, as seed() does. */
+    OK(vfs_write(&table,h,appended,sizeof(appended),&done));OK(vfs_commit(&table,h));OK(vfs_close(&table,h));
     struct fat_entry tail;OK(vfs_stat(&table,"C:/SYSTEM/TAIL.CFG",&tail));
     geometry.next_free=s->volumes[2].fat.next_free;
     discard(s);
