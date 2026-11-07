@@ -1257,8 +1257,9 @@ _Static_assert(__builtin_offsetof(struct setup_erased_partition,label)==20,"eras
 _Static_assert(CP_MULTIMEDIA==15 && CP_USERS==16 && CP_PASSWORDS==17 && CP_REGIONAL==18,
                "integration Control Panel page IDs");
 _Static_assert(CP_INTERNET==19,"G26 appended Internet page");
-_Static_assert(CP_ADDHW==20 && CP_ACCESS==21 && CP_TASKBAR==22 && CP_PAGES==23,
+_Static_assert(CP_ADDHW==20 && CP_ACCESS==21 && CP_TASKBAR==22,
                "G30 Add New Hardware, G25 Accessibility and G20 Taskbar pages appended after Internet");
+_Static_assert(CP_MODEMS==23 && CP_TELEPHONY==24 && CP_PAGES==25,"fx-tapi Modems and Telephony pages appended after Taskbar");
 
 _Static_assert(DESK_INPUT_SETTINGS==83 && DESK_INPUT_STATE==84 && DESK_INPUT_VALUES==14,"G12 input protocol");
 _Static_assert(DESK_INPUT_LAYOUT==1 && DESK_INPUT_DELAY==2 && DESK_INPUT_SPEED==3 &&
