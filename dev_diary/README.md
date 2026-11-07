@@ -203,3 +203,4 @@ Documenti di design, validazione, fonti esterne.
 | [img25: prova, acceptance, ambito completo della beta, decisione su PVI](2026-11-06-01-img25-acceptance-ambito-beta-pvi.md) | 6 novembre 2026 | prova hardware, verifica, decisione |
 | [Prova di img26, integrazione delle lane della beta in img27](2026-11-07-01-prova-img26-integrazione-img27.md) | 7 novembre 2026 | prova hardware, integrazione, verifica, decisione |
 | [Immagini da img27b a img28b, decisioni di integrazione](2026-11-07-02-immagini-img27b-img28b.md) | 7 novembre 2026 | integrazione, verifica, decisione |
+| [Prove di img29 e img30, accesso diretto alla VGA per il DOS a schermo intero, qualificazione 3D](2026-11-07-03-prove-img29-img30-vga-dos-3d.md) | 7 novembre 2026 | prova hardware, integrazione, verifica, decisione |
