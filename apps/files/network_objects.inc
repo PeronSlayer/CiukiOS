@@ -19,7 +19,13 @@
 struct fn_interface { uint32_t address,mask; };
 enum { FN_QUERY=2100,FN_SEARCH,FN_STOP,FN_LIST,FN_OPEN,FN_NEW,FN_EDIT,FN_DELETE,
        FN_NAME,FN_PHONE,FN_PORT,FN_BAUD,FN_SAVE,FN_BACK,FN_STATUS,FN_CONFIRM,
-       FN_CONFIG_TABS,FN_USER,FN_DOMAIN,FN_PASSWORD,FN_REMEMBER,FN_AUTH,FN_FLOW,FN_IP,FN_DNS1,FN_DNS2,FN_PEER_DNS,FN_GATEWAY,FN_VJ,FN_DISCONNECT,FN_CONNECT_SAVE };
+       FN_CONFIG_TABS,FN_USER,FN_DOMAIN,FN_PASSWORD,FN_REMEMBER,FN_AUTH,FN_FLOW,FN_IP,FN_DNS1,FN_DNS2,FN_PEER_DNS,FN_GATEWAY,FN_VJ,FN_DISCONNECT,FN_CONNECT_SAVE,
+       /* fx-net-scope: Microsoft VPN Adapter device and data encryption. */
+       FN_VPN,FN_ENCRYPT };
+/* COM port 0 selects the Microsoft VPN Adapter (PPTP, the kernel tunnel
+ * slot): the telephone number is the server's host name or IP address. */
+#define FN_VPN_PORT 0u
+#define FN_PPP_ENCRYPT 8u   /* private: Require data encryption (MPPE) */
 enum { FN_LOAD, FN_FIND, FN_STORE, FN_REMOVE };
 struct fn_peer { char name[16],comment[43],address[16]; };
 struct fn_connection {
@@ -248,6 +254,12 @@ static int fn_phone_valid(const char *s)
     for (const char *p=s;*p;p++) if (!strchr("0123456789+*#,Ww",*p)) return 0;
     return 1;
 }
+static int fn_host_valid(const char *s)
+{
+    size_t n=strlen(s);if (!n || n>32 || *s=='.' || *s=='-') return 0;
+    for (const char *p=s;*p;p++) if (!strchr("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-",*p)) return 0;
+    return 1;
+}
 static int fn_baud_valid(unsigned value)
 {
     static const unsigned speeds[]={110,300,600,1200,2400,4800,9600,19200,38400,57600,115200};
@@ -263,13 +275,14 @@ static int fn_credential_valid(const char *s,size_t limit)
 }
 static int fn_connection_valid(const struct fn_connection *c)
 {
-    return fn_name_valid(c->name) && fn_phone_valid(c->phone) && c->port>=1 && c->port<=8 && fn_baud_valid(c->baud) &&
+    int tunnel=c->port==FN_VPN_PORT && !c->legacy;
+    return fn_name_valid(c->name) && (tunnel ? fn_host_valid(c->phone) : fn_phone_valid(c->phone) && c->port>=1 && c->port<=8) && fn_baud_valid(c->baud) &&
         c->data>=5 && c->data<=8 && c->parity<=4 && c->stop>=1 && c->stop<=2 && !(c->outputs&~11u) &&
         c->echo<=1 && c->send_lf<=1 && c->receive_lf<=1 && c->ansi<=1 &&
         fn_credential_valid(c->username,sizeof(c->username)) && fn_credential_valid(c->domain,sizeof(c->domain)) &&
         fn_credential_valid(c->password,sizeof(c->password)) &&
         (!c->domain[0] || strlen(c->domain)+strlen(c->username)+1<64) &&
-        !(c->authentication&~15u) && !(c->ppp_flags&~7u) && c->remember<=1 && c->legacy<=1;
+        !(c->authentication&~15u) && !(c->ppp_flags&~15u) && c->remember<=1 && c->legacy<=1;
 }
 static int fn_serial_format(const struct fn_connection *c,char *out,size_t cap)
 {
@@ -309,7 +322,7 @@ static __attribute__((noinline)) int fn_connection_read(const char *directory,co
     data[n]=0;memset(c,0,sizeof(*c));snprintf(c->name,sizeof(c->name),"%s",name);c->legacy=(unsigned)legacy;
     const char *header=legacy?"CiukiOS Serial 2\n":"CiukiOS Dial-Up 1\n";size_t h=strlen(header);if (strncmp(data,header,h)) return -EINVAL;
     int used=0;
-    int fields=sscanf(data+h,"port=%3u\nbaud=%6u\ndata=%2u\nparity=%2u\nstop=%2u\noutputs=%3u\necho=%2u\nsend_lf=%2u\nreceive_lf=%2u\nansi=%2u\nphone=%32[0-9+*#,Ww]\n%n",
+    int fields=sscanf(data+h,"port=%3u\nbaud=%6u\ndata=%2u\nparity=%2u\nstop=%2u\noutputs=%3u\necho=%2u\nsend_lf=%2u\nreceive_lf=%2u\nansi=%2u\nphone=%32[0-9+*#,WwA-Za-z.-]\n%n",
         &c->port,&c->baud,&c->data,&c->parity,&c->stop,&c->outputs,&c->echo,&c->send_lf,&c->receive_lf,&c->ansi,c->phone,&used);
     if (fields!=11 || used<=0) return -EINVAL;
     char *tail=data+h+used;
@@ -426,10 +439,16 @@ static void fn_build(struct fn_objects *a)
         struct du_widget *t=fn_add(a,DU_TABS,FN_CONFIG_TABS,16,12,568,310,"");t->items=a->config_tabs;t->count=3;t->active=(unsigned)a->config_page;
         char port[16],baud[16];snprintf(port,sizeof(port),"%u",a->desired.port);snprintf(baud,sizeof(baud),"%u",a->desired.baud);
         if(!a->config_page) {
+            int tunnel=a->desired.port==FN_VPN_PORT;
             static const char *const labels[]={"&Name:","&Telephone number:","&COM port (1-8):","&Speed (bits per second):"};
-            const char *values[]={a->desired.name,a->desired.phone,port,baud};
-            for(unsigned i=0;i<4;i++) { fn_add(a,DU_LABEL,2191+(int)i,30,58+(int)i*46,220,20,labels[i]);fn_add(a,DU_EDIT,FN_NAME+(int)i,260,54+(int)i*46,300,25,values[i]); }
-            fn_add(a,DU_CHECKBOX,FN_FLOW,30,251,520,24,"&Hardware flow control (RTS/CTS)")->value=!!(a->desired.outputs&CIUKI_COM_RTS_CTS);
+            const char *values[]={a->desired.name,a->desired.phone,tunnel?"":port,tunnel?"":baud};
+            for(unsigned i=0;i<4;i++) {
+                fn_add(a,DU_LABEL,2191+(int)i,30,58+(int)i*46,220,20,i==1 && tunnel?"&Host name or IP address:":labels[i]);
+                fn_add(a,DU_EDIT,FN_NAME+(int)i,260,54+(int)i*46,300,25,values[i])->disabled=(uint8_t)(i>=2 && tunnel);
+            }
+            fn_add(a,DU_CHECKBOX,FN_FLOW,30,251,520,24,"&Hardware flow control (RTS/CTS)")->value=!tunnel && (a->desired.outputs&CIUKI_COM_RTS_CTS);
+            du_get(a->ui,FN_FLOW)->disabled=(uint8_t)tunnel;
+            fn_add(a,DU_CHECKBOX,FN_VPN,30,281,520,24,"Connect through the Microsoft &VPN Adapter")->value=tunnel;
         } else if(a->config_page==1) {
             fn_add(a,DU_LABEL,2191,30,56,150,20,"&User name:");fn_add(a,DU_EDIT,FN_USER,190,52,370,25,a->desired.username);
             fn_add(a,DU_LABEL,2192,30,94,150,20,"&Domain:");fn_add(a,DU_EDIT,FN_DOMAIN,190,90,370,25,a->desired.domain);
@@ -440,6 +459,9 @@ static void fn_build(struct fn_objects *a)
             for(unsigned i=0;i<5;i++)a->auth_items[i]=(struct du_item){.text={names[i]}};
             struct du_widget *authbox=fn_add(a,DU_COMBO,FN_AUTH,190,197,370,25,"");authbox->items=a->auth_items;authbox->count=5;for(unsigned i=0;i<5;i++)if(a->desired.authentication==auth[i])authbox->active=i;
             fn_add(a,DU_CHECKBOX,FN_VJ,30,250,530,24,"&Use IP header compression")->value=!!(a->desired.ppp_flags&CIUKI_PPP_VJ);
+            /* MPPE is negotiated by the tunnel; the modem relay does not offer it. */
+            struct du_widget *encrypt=fn_add(a,DU_CHECKBOX,FN_ENCRYPT,30,280,530,24,"Require data &encryption (VPN)");
+            encrypt->value=a->desired.port==FN_VPN_PORT && (a->desired.ppp_flags&FN_PPP_ENCRYPT);encrypt->disabled=a->desired.port!=FN_VPN_PORT;
         } else {
             unsigned addresses[]={a->desired.address,a->desired.dns[0],a->desired.dns[1]};static const char *const labels[]={"IP address (blank: server):","Primary DNS:","Secondary DNS:"};static const int ids[]={FN_IP,FN_DNS1,FN_DNS2};
             for(unsigned i=0;i<3;i++) { char ip[16]="";if(addresses[i]) { const unsigned char *b=(const void *)&addresses[i];snprintf(ip,sizeof(ip),"%u.%u.%u.%u",b[0],b[1],b[2],b[3]); }fn_add(a,DU_LABEL,2191+(int)i,30,58+(int)i*44,260,20,labels[i]);fn_add(a,DU_EDIT,ids[i],310,54+(int)i*44,250,25,ip); }
@@ -490,13 +512,16 @@ static int fn_capture(struct fn_objects *a)
     struct du_ui *u=a->ui;struct fn_connection *c=&a->desired;
     if(!a->config_page) {
         const char *name=du_get(u,FN_NAME)->text,*phone=du_get(u,FN_PHONE)->text;
-        if(strlen(name)>=sizeof(c->name) || strlen(phone)>=sizeof(c->phone) || !fn_number(du_get(u,FN_PORT)->text,&c->port) || !fn_number(du_get(u,FN_BAUD)->text,&c->baud))return 0;
-        strcpy(c->name,name);strcpy(c->phone,phone);c->outputs=CIUKI_COM_DTR|CIUKI_COM_RTS|(du_get(u,FN_FLOW)->value?CIUKI_COM_RTS_CTS:0);
+        int tunnel=du_get(u,FN_VPN) && du_get(u,FN_VPN)->value;
+        if(strlen(name)>=sizeof(c->name) || strlen(phone)>=sizeof(c->phone))return 0;
+        if(tunnel) { c->port=FN_VPN_PORT;if(!fn_baud_valid(c->baud))c->baud=57600; }
+        else if(!fn_number(du_get(u,FN_PORT)->text,&c->port) || !fn_number(du_get(u,FN_BAUD)->text,&c->baud))return 0;
+        strcpy(c->name,name);strcpy(c->phone,phone);c->outputs=CIUKI_COM_DTR|CIUKI_COM_RTS|(!tunnel && du_get(u,FN_FLOW)->value?CIUKI_COM_RTS_CTS:0);
     } else if(a->config_page==1) {
         const char *user=du_get(u,FN_USER)->text,*domain=du_get(u,FN_DOMAIN)->text;if(strlen(user)>=sizeof(c->username) || strlen(domain)>=sizeof(c->domain))return 0;
         strcpy(c->username,user);strcpy(c->domain,domain);c->remember=!!du_get(u,FN_REMEMBER)->value;
         static const unsigned auth[]={15,1,2,4,8};unsigned selected=du_get(u,FN_AUTH)->active;if(selected>=5)return 0;c->authentication=auth[selected];
-        c->ppp_flags=(c->ppp_flags&~CIUKI_PPP_VJ)|(du_get(u,FN_VJ)->value?CIUKI_PPP_VJ:0);
+        c->ppp_flags=(c->ppp_flags&~(CIUKI_PPP_VJ|FN_PPP_ENCRYPT))|(du_get(u,FN_VJ)->value?CIUKI_PPP_VJ:0)|(c->port==FN_VPN_PORT && du_get(u,FN_ENCRYPT)->value?FN_PPP_ENCRYPT:0);
     } else {
         static const int ids[]={FN_IP,FN_DNS1,FN_DNS2};unsigned *out[]={&c->address,&c->dns[0],&c->dns[1]};
         for(unsigned i=0;i<3;i++) { const char *text=du_get(u,ids[i])->text;uint32_t ip=0;if(*text && (inet_pton(AF_INET,text,&ip)!=1 || !fn_unicast(ip)))return 0;*out[i]=ip; }
@@ -518,7 +543,7 @@ static void fn_connect(struct fn_objects *a,const struct fn_connection *c)
     if(!ops)ops=&dp_native_ops;
 #endif
     if(!ops) { snprintf(a->status,sizeof(a->status),"No modem transport is available.");fn_build(a);return; }
-    a->call=dp_start(c,a->ui,ops);if(!a->call)snprintf(a->status,sizeof(a->status),"Cannot start the connection: %s",strerror(errno));else snprintf(a->status,sizeof(a->status),"Opening the modem...");fn_build(a);
+    a->call=dp_start(c,a->ui,ops);if(!a->call)snprintf(a->status,sizeof(a->status),"Cannot start the connection: %s",strerror(errno));else snprintf(a->status,sizeof(a->status),c->port==FN_VPN_PORT?"Connecting to the VPN server...":"Opening the modem...");fn_build(a);
 }
 static void fn_event(struct du_ui *u,const struct du_event *e,void *v)
 {
@@ -527,6 +552,15 @@ static void fn_event(struct du_ui *u,const struct du_event *e,void *v)
     if (e->type==DU_EV_DIALOG && e->id==FN_CONFIRM) { if (e->index==0) fn_schedule(a,FN_REMOVE);return; }
     if(e->id==FN_PASSWORD && e->type==DU_EV_KEY && a->editing) {
         size_t n=strlen(a->desired.password);if(e->key==DU_KEY_BACKSPACE && n)a->desired.password[n-1]=0;else if(e->ch>=32 && e->ch<127 && n+1<sizeof(a->desired.password)) { a->desired.password[n]=(char)e->ch;a->desired.password[n+1]=0; }u->dirty=1;return;
+    }
+    if(e->id==FN_VPN && e->type==DU_EV_CHANGE && a->editing && !a->config_page) {
+        /* Switch the device; keep what was typed. */
+        struct fn_connection *c=&a->desired;const char *name=du_get(u,FN_NAME)->text,*phone=du_get(u,FN_PHONE)->text;
+        if(strlen(name)<sizeof(c->name))strcpy(c->name,name);
+        if(strlen(phone)<sizeof(c->phone))strcpy(c->phone,phone);
+        if(e->index) c->port=FN_VPN_PORT;
+        else { unsigned port=0;c->port=fn_number(du_get(u,FN_PORT)->text,&port) && port>=1 && port<=8 ? port : 1;if(!fn_baud_valid(c->baud))c->baud=57600; }
+        fn_build(a);return;
     }
     if(e->id==FN_CONFIG_TABS && e->type==DU_EV_SELECT && a->editing) { if(fn_capture(a) && e->index>=0 && e->index<3) { a->config_page=e->index;fn_build(a); }return; }
     if (e->type!=DU_EV_ACTIVATE && e->type!=DU_EV_OPEN) return;
@@ -540,7 +574,7 @@ static void fn_event(struct du_ui *u,const struct du_event *e,void *v)
     }
     if (e->id==FN_BACK) { a->editing=0;fn_build(a);return; }
     if ((e->id==FN_SAVE || e->id==FN_CONNECT_SAVE) && a->editing) {
-        if(!fn_capture(a) || !fn_connection_valid(&a->desired)) { du_set_text(du_get(u,FN_STATUS),"Check the name, telephone number, COM port, speed and credentials.");return; }
+        if(!fn_capture(a) || !fn_connection_valid(&a->desired)) { du_set_text(du_get(u,FN_STATUS),a->desired.port==FN_VPN_PORT?"Check the name, the VPN server's host name or IP address and the credentials.":"Check the name, telephone number, COM port, speed and credentials.");return; }
         a->connect_after_save=e->id==FN_CONNECT_SAVE;fn_schedule(a,FN_STORE);return;
     }
     if (e->id==FN_NEW && a->dialup) {

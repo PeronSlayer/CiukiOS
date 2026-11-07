@@ -52,6 +52,8 @@ ACCESSORIES = {
     "solitaire": ["../games/solitaire_main.c", "../games/solitaire_view.c", "../games/solitaire_model.c", "../games/cards.c"],
     "freecell": ["../games/freecell_main.c", "../games/freecell_view.c", "../games/freecell_model.c", "../games/cards.c"],
     # G27 Serial Terminal (HyperTerminal equivalent) on the native COM ports.
+    # fx-net-scope: Direct Cable Connection (Accessories, Communications in Windows 98).
+    "dcc": ["dcc_main.c", "dcc_view.c", "dcc_model.c"],
     "serial": ["../serial/serial_main.c", "../serial/serial_view.c", "../serial/serial_model.c", "../serial/serial_profile.c", "../serial/screen.c", "../serial/xmodem.c", "../serial/transfer.c"],
     "hearts": ["../games/hearts_main.c", "../games/hearts_view.c", "../games/hearts_model.c", "../games/cards.c"],
 }

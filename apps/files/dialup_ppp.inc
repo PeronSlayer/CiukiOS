@@ -10,6 +10,9 @@ struct dp_ops {
     uint64_t (*now)(void *);
     void (*sleep)(void *,unsigned);
     void *context;
+    /* fx-net-scope: syscall 90 Dial-Up operations for the Microsoft VPN
+     * Adapter (tunnel slot); NULL where no tunnel exists. */
+    int (*tunnel)(void *,unsigned,struct ciuki_dialup *);
 };
 struct dp_call {
     struct du_job job;
@@ -67,10 +70,52 @@ static int dp_command(struct dp_call *c,int fd,const char *command,int carrier,u
         } else if(ch>=32 && ch<127) { if(used+1>=sizeof(line))return -EOVERFLOW;line[used++]=(char)ch; }
     }
 }
+/* Microsoft VPN Adapter: the kernel PPTP client does the work; this worker
+ * starts it, mirrors its state into the folder's status and disconnects. */
+static void dp_tunnel(struct dp_call *c)
+{
+    struct dp_ops *o=&c->ops;int error=0,sent_stop=0,was_up=0;
+    struct ciuki_dialup r={.version=CIUKI_DUN_VERSION,.size=sizeof(r),.flags=CIUKI_DUN_VPN};
+    dp_progress(c,"Connecting to the VPN server...",0,NULL);
+    if(!o->tunnel)error=-ENOSYS;
+    if(!error)error=o->tunnel(o->context,CIUKI_DUN_GET,&r);
+    if(!error) {
+        uint32_t generation=r.generation;const struct fn_connection *n=&c->connection;
+        unsigned auth=n->authentication;
+        r=(struct ciuki_dialup){.version=CIUKI_DUN_VERSION,.size=sizeof(r),.generation=generation,.flags=CIUKI_DUN_VPN|
+            (n->ppp_flags&CIUKI_PPP_DEFAULT_ROUTE?CIUKI_DUN_DEFAULT_ROUTE:0u)|(auth && !(auth&CIUKI_PPP_AUTH_PAP)?CIUKI_DUN_ENCRYPTED_PASSWORD:0u)|
+            (n->ppp_flags&FN_PPP_ENCRYPT?CIUKI_DUN_ENCRYPT_DATA:0u)};
+        snprintf(r.phone,sizeof(r.phone),"%s",n->phone);
+        if(n->domain[0])snprintf(r.user,sizeof(r.user),"%s\\%s",n->domain,n->username);else snprintf(r.user,sizeof(r.user),"%s",n->username);
+        snprintf(r.password,sizeof(r.password),"%s",n->password);
+        error=o->tunnel(o->context,CIUKI_DUN_CONNECT,&r);
+        dp_wipe(r.password,sizeof(r.password));dp_wipe(c->connection.password,sizeof(c->connection.password));
+    }
+    while(!error) {
+        if(dp_stopping(c) && !sent_stop) {
+            struct ciuki_dialup d=r;error=o->tunnel(o->context,CIUKI_DUN_DISCONNECT,&d);if(error)break;r=d;sent_stop=1;dp_progress(c,"Disconnecting...",0,NULL);
+        }
+        struct ciuki_dialup g={.version=CIUKI_DUN_VERSION,.size=sizeof(g),.flags=CIUKI_DUN_VPN};
+        error=o->tunnel(o->context,CIUKI_DUN_GET,&g);if(error)break;
+        if(g.generation!=r.generation) { error=-ECONNRESET;break; }
+        r=g;
+        struct ciuki_ppp_status s={.version=CIUKI_PPP_VERSION,.size=sizeof(s),.state=g.state==CIUKI_DUN_CONNECTED?CIUKI_PPP_CONNECTED:g.state==CIUKI_DUN_FAILED?CIUKI_PPP_FAILED:g.state==CIUKI_DUN_OFFLINE?CIUKI_PPP_IDLE:CIUKI_PPP_CONNECTING,
+            .error=g.error,.address=g.address,.peer=g.peer,.dns={g.dns[0],g.dns[1]},.received=g.received,.transmitted=g.transmitted};
+        if(g.state==CIUKI_DUN_FAILED) { error=g.error?g.error:-EIO;break; }
+        if(g.state==CIUKI_DUN_OFFLINE) { if(!sent_stop && !was_up)error=-ECONNRESET;break; }
+        was_up|=g.state==CIUKI_DUN_CONNECTED;
+        dp_progress(c,sent_stop?"Disconnecting...":g.state==CIUKI_DUN_CONNECTED?"Connected":g.state==CIUKI_DUN_NEGOTIATING?"Verifying the user name and password...":"Connecting to the VPN server...",0,&s);
+        o->sleep(o->context,100);
+    }
+    dp_wipe(&r,sizeof(r));
+    char message[128];if(error && error!=-ECANCELED)snprintf(message,sizeof(message),"Connection failed: %s",strerror(-error));else snprintf(message,sizeof(message),"Disconnected");
+    dp_progress(c,message,error==-ECANCELED?0:error,NULL);
+}
 static void dp_worker(void *v)
 {
     struct dp_call *c=v;struct dp_ops *o=&c->ops;int fd=-1,error=0,started=0,stopping=0;uint64_t stop_at=0;
-    struct ciuki_ppp_config config={.version=CIUKI_PPP_VERSION,.size=sizeof(config),.flags=c->connection.ppp_flags,.authentication=c->connection.authentication,.address=c->connection.address,.dns={c->connection.dns[0],c->connection.dns[1]}};
+    if(c->connection.port==FN_VPN_PORT) { dp_tunnel(c);return; }
+    struct ciuki_ppp_config config={.version=CIUKI_PPP_VERSION,.size=sizeof(config),.flags=c->connection.ppp_flags&7u,.authentication=c->connection.authentication,.address=c->connection.address,.dns={c->connection.dns[0],c->connection.dns[1]}};
     if(c->connection.domain[0])snprintf(config.username,sizeof(config.username),"%s\\%s",c->connection.domain,c->connection.username);else snprintf(config.username,sizeof(config.username),"%s",c->connection.username);
     snprintf(config.password,sizeof(config.password),"%s",c->connection.password);
     dp_progress(c,"Opening the modem...",0,NULL);fd=(o->open)(o->context,c->connection.port);if(fd<0) { error=-errno;goto done; }
@@ -133,7 +178,9 @@ static ssize_t dp_native_write(void *v,int fd,const void *p,size_t n) { (void)v;
 static void dp_native_close(void *v,int fd) { (void)v;(void)close(fd); }
 static uint64_t dp_native_now(void *v) { (void)v;return fn_now(); }
 static void dp_native_sleep(void *v,unsigned ms) { (void)v;struct timespec t={.tv_sec=(time_t)(ms/1000),.tv_nsec=(long)(ms%1000)*1000000};while(nanosleep(&t,&t) && errno==EINTR) {} }
-static const struct dp_ops dp_native_ops={dp_native_open,dp_native_control,dp_native_read,dp_native_write,dp_native_close,dp_native_now,dp_native_sleep,NULL};
+static int dp_native_tunnel(void *v,unsigned op,struct ciuki_dialup *r)
+{ (void)v;extern int ciuki_dialup_control(unsigned,struct ciuki_dialup *);return ciuki_dialup_control(op,r)?-errno:0; }
+static const struct dp_ops dp_native_ops={dp_native_open,dp_native_control,dp_native_read,dp_native_write,dp_native_close,dp_native_now,dp_native_sleep,NULL,dp_native_tunnel};
 #endif
 static struct dp_call *dp_start(const struct fn_connection *connection,struct du_ui *ui,const struct dp_ops *ops)
 {

@@ -380,9 +380,10 @@ class DeskuiTests(unittest.TestCase):
         self.assertEqual(digests, {
             "dialup-connected.xrgb": "72ef235b30f5ee951e40676a5648d517b42e7bef03a0161d432398870ce1fcdd",
             "dialup-folder.xrgb": "4fead959887a764b1bea2ee458ca9f3d60912778ab2c78ac003ce2116ab21a17",
-            "dialup-properties.xrgb": "d3f18dd94662c13632c8f366355d4dcf81d80a589720fcc5e5ea2bf10dc43c45",
-            "dialup-server-types.xrgb": "3582fa5fc57bbf19074d890cb0adcba4ee0ea533d2f37b3fbb9681b5f5760e40",
+            "dialup-properties.xrgb": "cd560076e59c0f4701a0cd74e7d256054a6a806d45c38bc692e3d99961c512da",
+            "dialup-server-types.xrgb": "a5d79820a84182c8d36f42f40abfec2528cdd5cb54e9ca09550618a1b476e4f0",
             "dialup-tcpip.xrgb": "a8c335c2f62ccb688c47116438d6b7d3b44f8d8d4f479868445b58f2dfede4e0",
+            "dialup-vpn.xrgb": "ed094932cd809c38e595e11949d5ad99412a150542d6de47530336a7f5c54a33",   # fx-net-scope: Microsoft VPN Adapter
             "find-computer.xrgb": "3189a0ac0d78761a673b356594511f5607b61092ea0d6eb5d96d0cd18fae6999",
         })
         print("NETWORK_OBJECTS", json.dumps(digests, sort_keys=True))

@@ -1396,7 +1396,15 @@ _Static_assert(sizeof(struct ciuki_net_state) == 96, "network state ABI");
 #define CIUKI_NETCTL_RELEASE 3u
 /* Call 90, distinct copied record. CONNECT queues work; GET never dials.
  * A link belongs to its verified interactive UID/session, not its caller PID.
- * Secrets are input-only and cleared in every returned record. */
+ * Secrets are input-only and cleared in every returned record.
+ * Two independent slots: the serial slot (modem, null-modem cable, Direct
+ * Cable Connection) and the tunnel slot, selected on every operation by
+ * CIUKI_DUN_VPN (Microsoft VPN Adapter, PPTP; phone holds the server host
+ * name or dotted IPv4 address, port/baud are ignored). CABLE_GUEST and
+ * CABLE_HOST are the Direct Cable Connection roles on a null-modem COM
+ * cable: the Windows "CLIENT"/"CLIENTSERVER" exchange, then PPP with the
+ * host assigning 169.254.55.2 to the guest (host 169.254.55.1); the host
+ * password is optional (password field), no default route or DNS change. */
 #define CIUKI_DUN_VERSION 1u
 #define CIUKI_DUN_GET 16u
 #define CIUKI_DUN_CONNECT 17u
@@ -1410,6 +1418,9 @@ _Static_assert(sizeof(struct ciuki_net_state) == 96, "network state ABI");
 #define CIUKI_DUN_ENCRYPT_DATA 2u
 #define CIUKI_DUN_DEFAULT_ROUTE 4u
 #define CIUKI_DUN_DIRECT 8u
+#define CIUKI_DUN_VPN 16u
+#define CIUKI_DUN_CABLE_GUEST 32u
+#define CIUKI_DUN_CABLE_HOST 64u
 struct ciuki_dialup {
     uint32_t version;
     uint32_t size;

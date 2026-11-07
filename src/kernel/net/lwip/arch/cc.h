@@ -44,6 +44,8 @@ void ciuki_lwip_seed(uint64_t);
 typedef uintptr_t sys_prot_t;
 struct netif;
 int ciuki_dun_input(struct netif *) __attribute__((weak));
+struct ip4_addr;
+struct netif *ciuki_ip4_route(const struct ip4_addr *) __attribute__((weak));
 struct pbuf;
 void ciuki_stack_dhcp_begin(struct netif *);
 void ciuki_stack_dhcp_commit(struct netif *);

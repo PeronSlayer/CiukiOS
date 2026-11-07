@@ -378,6 +378,7 @@ static const struct program_info programs[] = {
     {"help", "CiukiOS Help", "help-browser", "accessories", NULL},
     {"mixer", "Volume Control", "audio-volume-high", "accessories", NULL},
     {"serial", "Serial Terminal", "haiku-serial", "accessories", NULL},
+    {"dcc", "Direct Cable Connection", "network-wired", "accessories", NULL},
     {"mines", "Minesweeper", "haiku-mines", "games", NULL},
     {"solitaire", "Solitaire", "applications-games", "games", NULL},
     {"freecell", "FreeCell", "applications-games", "games", NULL},

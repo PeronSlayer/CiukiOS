@@ -13,9 +13,12 @@
 #define LWIP_NETCONN_SEM_PER_THREAD 0
 #define LWIP_IPV4 1
 #define LWIP_IPV6 0
-/* Dial-Up Networking: upstream PPP FSM/framing, one serial connection
- * (Explorer Dial-Up folder link and Control Panel Dial-Up share the PCB). */
+/* Dial-Up Networking: upstream PPP FSM/framing. One PCB each for the
+ * Explorer Dial-Up folder link, the Control Panel/Direct Cable Connection
+ * serial session and the PPTP tunnel (Microsoft VPN Adapter, pptp.c).
+ * PPP_SERVER: the Direct Cable Connection host is the PPP server. */
 #define PPP_SUPPORT 1
+#define PPP_SERVER 1
 #define PPPOS_SUPPORT 1
 #define LWIP_PPP_API 1
 #define PPP_NOTIFY_PHASE 1
@@ -26,8 +29,8 @@
 #define MPPE_SUPPORT 1
 #define VJ_SUPPORT 1
 #define PPP_IPV6_SUPPORT 0
-#define MEMP_NUM_PPP_PCB 1
-#define MEMP_NUM_PPPOS_INTERFACES 1
+#define MEMP_NUM_PPP_PCB 3
+#define MEMP_NUM_PPPOS_INTERFACES 2
 #define PPP_INPROC_IRQ_SAFE 0
 /* Every frame starts with FLAG, including after a refused serial TX chunk. */
 #define PPP_MAXIDLEFLAG 0
@@ -40,7 +43,7 @@
 #define LWIP_DHCP 1
 #define LWIP_DNS 1
 #define LWIP_RAW 1
-#define MEMP_NUM_RAW_PCB 4
+#define MEMP_NUM_RAW_PCB 5   /* four ICMP sockets + the PPTP GRE endpoint */
 #define DEFAULT_RAW_RECVMBOX_SIZE 8
 #define LWIP_IGMP 0
 #define LWIP_AUTOIP 0
@@ -129,6 +132,8 @@
 #define LWIP_HOOK_DNS_SERVER_CHANGED() ciuki_dns_servers_changed()
 #define LWIP_ERRNO_INCLUDE <ciuki/abi.h>
 #define LWIP_HOOK_IP4_INPUT(p,n) (ciuki_dun_input ? ciuki_dun_input(n) : 0)
+/* PPTP host route to the tunnel server and class route (pptp.c). */
+#define LWIP_HOOK_IP4_ROUTE(dest) (ciuki_ip4_route ? ciuki_ip4_route(dest) : NULL)
 #define LWIP_HOOK_TCP_ISN(local, lp, remote, rp) ciuki_lwip_rand()
 #define LWIP_NETIF_HOSTNAME 1
 #endif
