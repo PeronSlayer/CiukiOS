@@ -56,6 +56,11 @@ int supervisor_spawn(const char *path, const char *const argv[], const char *cwd
 int supervisor_spawn_gate(bool supplement, struct process **out);
 int supervisor_spawn_security_role(uint32_t role, struct process **out);
 int supervisor_spawn_account_service(struct process **out);
+/* fx-acc28: test boots only. Completes a ready image's first account batch
+ * (sealed ACCOUNT service, bootstrap.state CONSUMED) before a probe issues the
+ * interim desktop credential; probes call it after their write gate and
+ * before their ledgers. 0 when consumed, provisioned or without the image. */
+int supervisor_probe_system_volume(void);
 int supervisor_spawn_standin(struct process *parent, struct process **out);
 /* The selected controller owns the observer. Capture associates every byte
  * with the emitting PID, including writes through duplicated console fds. */

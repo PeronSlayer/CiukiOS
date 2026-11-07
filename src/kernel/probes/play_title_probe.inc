@@ -56,6 +56,7 @@ static int probe_play_title(const char *name, const char *identity)
     }
     failure="write_gate";
     if (storage_enable_write(storage_get(),2)) goto finished;
+    (void)supervisor_probe_system_volume(); /* fx-acc28: before the desktop credential */
     failure="desktop_launch";
     memset(&native_reports,0,sizeof(native_reports));
     native_reports.play=true; /* suppress the generic gate's foreign-probe rows */

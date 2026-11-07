@@ -449,6 +449,11 @@ static int probe_title(const char *name)
     if (!display->present || (g_boot.flags & CBI_F_SAFE_MODE) || !native_payload_present()) goto finished;
     failure = "write_gate";
     if (storage_enable_write(storage_get(),2)) goto finished;
+    /* fx-acc28: the first account batch before the desktop credential; its
+     * service and records belong to the baseline, not to the install. */
+    (void)supervisor_probe_system_volume();
+    desktop_snapshot(&initial);
+    proc_snapshot(&before);
     failure = "optical";
     cd_drive = title_optical(storage);
     if (cd_drive < 3) goto finished;

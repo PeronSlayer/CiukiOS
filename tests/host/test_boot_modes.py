@@ -599,6 +599,55 @@ int main(void)
         policy = (ROOT / 'src/kernel/fs/security_policy.c').read_text()
         self.assertIn('{"/System/Services",POLICY_SEALED}', policy)
 
+    def test_probe_desktops_wait_for_first_account_batch(self):
+        """fx-acc28: img27c beta-download-denied still saved
+        /System/Services/BETA-D~1.TXT. fx-acc27's attach found the ready
+        image UNPROVISIONED ("unmanaged until the first account batch"): no
+        ACCOUNT service runs in a probe boot, and the contract leaves such a
+        volume administrator-writable. Every probe that issues the interim
+        desktop credential first completes the batch through the sealed
+        ACCOUNT service (bootstrap.state CONSUMED), after its write gate and
+        before the ledgers it compares; spawn_process keeps the same wait."""
+        supervisor = (ROOT / 'src/kernel/proc/supervisor.c').read_text()
+        body = supervisor.split('static int spawn_process(const char *path, const char *const argv[], const char *cwd,\n'
+                                '                         bool desktop, bool setup, uint32_t role, struct process **out)\n{', 1)[1]
+        body = body.split('\n}\n', 1)[0]
+        self.assertLess(body.index('owner_system_boot();'), body.index('supervisor_probe_system_volume();'))
+        self.assertLess(body.index('supervisor_probe_system_volume();'), body.index('security_bootstrap_desktop(p)'))
+        helper = supervisor.split('int supervisor_probe_system_volume(void)\n{', 1)[1].split('\n}\n', 1)[0]
+        self.assertIn('owner_system_provisioning()', helper)
+        self.assertIn('supervisor_spawn_account_service(&account)', helper)
+        self.assertIn('SUPERVISOR_PROVISION_MS', helper)
+        owner = (ROOT / 'src/kernel/fs/owner_system.c').read_text()
+        consumed = owner.split('static bool boot_consumed(void)\n{', 1)[1].split('\n}\n', 1)[0]
+        self.assertIn('fs_rd32(s+16)==5', consumed)          # CONSUMED
+        self.assertIn('(fs_rd32(s+108)&1u)', consumed)       # seed_consumed
+        provisioning = owner.split('bool owner_system_provisioning(void)\n{', 1)[1].split('\n}\n', 1)[0]
+        self.assertIn('OWNER_SYSTEM_UNPROVISIONED', provisioning)
+        self.assertIn('sys.fresh && !boot_consumed()', provisioning)
+        spawns = ('supervisor_spawn_desktop_probe(&', 'supervisor_spawn("/Programs/desktop"')
+        sites = 0
+        for path in sorted((ROOT / 'src/kernel/probes').glob('*.[ci]*')):
+            text = path.read_text()
+            for spawn in spawns:
+                at = text.find(spawn)
+                while at >= 0:
+                    start = text.rfind('\n}\n', 0, at)
+                    prefix = text[start if start >= 0 else 0:at]
+                    if 'supervisor_spawn_desktop_probe(struct process' not in prefix:
+                        sites += 1
+                        where = f'{path.name}:{text.count(chr(10), 0, at) + 1}'
+                        self.assertIn('supervisor_probe_system_volume();', prefix, where)
+                        call = prefix.rindex('supervisor_probe_system_volume();')
+                        gate = prefix.rfind('storage_enable_write(')
+                        self.assertLess(gate, call, where)
+                        for snapshot in ('proc_snapshot(', 'desktop_snapshot('):
+                            last = prefix.rfind(snapshot)
+                            if last >= 0:
+                                self.assertLess(call, last, f'{where}: {snapshot} before the batch')
+                    at = text.find(spawn, at + 1)
+        self.assertGreaterEqual(sites, 12)
+
     def test_wake_points_and_quiet_decision(self):
         main = (ROOT / 'src/kernel/core/main.c').read_text()
         self.assertLess(main.index('console_set_quiet(!text && cbi_quiet_console(g_boot.flags));'),

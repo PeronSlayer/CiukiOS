@@ -60,6 +60,7 @@ def module(name, path):
 memory = module("dosx_memory", ROOT / "tests/host/dos/dos_memory.py")
 h56, unified, games = memory.h56, memory.unified, memory.games
 dos = module("dosx_dos_build", ROOT / "scripts/build_dos_image.py")
+matrix = module("dosx_extender_matrix", ROOT / "scripts/test/dos_extender_matrix.py")
 failures = []
 EMS_LINE = unified.EMS_DEVICE_LINE
 
@@ -227,6 +228,22 @@ def polling_games(cpu, image):
         print(f"DOSX {name} mouse: exit={code} reset={bool(reset)} motion={bool(moved)} press={bool(pressed)}", flush=True)
 
 
+def proof_batch(cpu, image):
+    """fx-acc28: acc-dos-extenders' G20RUN.BAT shape in one armed DOS Box
+    launch: GWPROOF.EXE (wstub EXECs DOS4GW.EXE) then PMWPROOF.EXE, whose
+    PMODE/W 1.33 installs its own INT 22h handler at PSP:0Ah (pmodewe.asm
+    _termhandler). img27c ended at the prompt with the shell's EXEC record
+    pending, so "dosbox: program returned" never came."""
+    code, log = run(cpu, image, "dproof", ["shell:CD \\DPROOF", "-", "shell:G20RUN.BAT", "launch"])
+    launch = re.search(r"^H61 LAUNCH G20RUN\.BAT (.*)$", log, re.M)
+    print(f"DOSX DOS extender proof batch: exit={code} [{launch.group(1) if launch else 'no launch record'}]", flush=True)
+    check(code == 0 and "guest runner: PASS" in log, f"proof batch: runner verdict (exit {code})")
+    check("guest: GWPROOF PASS" in log and "guest: PMWPROOF PASS" in log, "proof batch: both fixtures pass")
+    check(launch is not None and launch.group(1) ==
+          "exec=1 returned=1 failed=0 exec_pending=0 shell_idle=1 dpmi=0 clients=0",
+          "proof batch: the armed launch returned with no EXEC record or DPMI client left")
+
+
 def main():
     if not Path("/usr/include/x86emu.h").exists():
         print("DOSX: unavailable (libx86emu development headers missing)")
@@ -245,6 +262,11 @@ def main():
     programs = {"/DOSREADY.COM": h56.assemble(ROOT / "src/probes/doscompat/dosready.asm", OUT / "DOSREADY.COM"),
                 "/DOSMOUSE.COM": h56.assemble(ROOT / "tests/host/dos/dosmouse.asm", OUT / "DOSMOUSE.COM"),
                 "/DPMI4GW.EXE": client, "/DOS4GW.EXE": extender}
+    # fx-acc28: the acceptance fixtures (scripts/test/dos_extender_matrix.py)
+    # and the batch tail of its G20RUN.BAT.
+    proofs = matrix.build(OUT / "dproof-fixtures")
+    programs.update({"/DPROOF/" + name: data for name, data in proofs.items() if name != "CWSDPMI.EXE"})
+    programs["/DPROOF/G20RUN.BAT"] = b"@ECHO OFF\r\nC:\r\nCD \\DPROOF\r\nGWPROOF.EXE\r\nPMWPROOF.EXE\r\n"
     _, members, _ = games.package_files("war2-demo")
     demo = {path: data for path, data, _ in members}
     _, duke, _ = games.package_files("duke3d-shareware")
@@ -260,8 +282,9 @@ def main():
                      key=lambda d: (d.count("/"), d))
     image = OUT / "img/UNIFIED.IMG"
     image.parent.mkdir(parents=True)
-    ref.build_reference(image, programs | demo, ("D48", *folders), None, folder, guest=(files, identity))
+    ref.build_reference(image, programs | demo, ("D48", "DPROOF", *folders), None, folder, guest=(files, identity))
 
+    proof_batch(cpu, image)
     code, log = run(cpu, image, "dpmi4gw", ["\\DPMI4GW.EXE", "DPMI4GW"])
     verdict = re.search(r"^  -> (DPMI4GW \S+.*)$", log, re.M)
     print(f"DOSX DOS/4GW 1.97 client: {verdict.group(1) if verdict else 'no verdict'}", flush=True)

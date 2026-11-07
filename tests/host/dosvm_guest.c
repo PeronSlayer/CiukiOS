@@ -6,7 +6,9 @@
  * guest instructions. Not QEMU or hardware evidence: a pre-QEMU check of
  * the payloads against the real kernel host paths.
  * Usage: dosvm_guest DOSBOOT.IMG [COMMAND NAME | fault:COMMAND NAME | gate:COMMAND NAME |
- *        keys:\VMVIDEO.COM VMVIDEO]...
+ *        keys:\VMVIDEO.COM VMVIDEO | shell:COMMAND - | shell:COMMAND launch]...
+ * (shell:COMMAND launch: arms the DOS Box launch first and reports H61 LAUNCH,
+ * the state behind "dosbox: program returned", after the prompt returns.)
  * (gate: the VM's DPMI flag cleared; the client must report FAIL 01 01.
  * keys: f3-02 window typing: set-1 make/break codes into the focused VM's
  * 8042 (dosvm_input_event), IRQ1 and the guest INT 9 to the shell blocked in
@@ -2262,6 +2264,12 @@ int main(int argc, char **argv)
 #ifdef CIUKI_DOSVM_FILE_CPU
         if (!strncmp(argv[i],"shell:",6)) {
             printf("H50 SHELL %s\n",argv[i]+6);
+            /* fx-acc28 "launch": the DOS Box's CIUKI_DOSVM_LAUNCH before the
+             * command's Enter (apps/dosbox autorun): the first INT 21h/4B00h
+             * after it is the armed program; G20RUN.BAT runs each line from
+             * the same FreeCOM call site. */
+            bool armed=!strcmp(argv[i+1],"launch");
+            if (armed) { gv->launch_armed=true; gv->launch_exec=gv->launch_failed=gv->launch_returned=false; }
             type(argv[i]+6);
             CHECK(run(30000000ull,0)==2 && prompt());
             if (guest_kernel) {
@@ -2269,6 +2277,10 @@ int main(int argc, char **argv)
                 printf("H61 SHELL after %s exec_pending=%u overflow=%u shell_idle=%u\n",argv[i]+6,
                        gv->exec_pending,gv->exec_overflow,dosvm_shell_idle(gv));
             }
+            if (armed)
+                printf("H61 LAUNCH %s exec=%u returned=%u failed=%u exec_pending=%u shell_idle=%u dpmi=%u clients=%u\n",
+                       argv[i]+6,gv->launch_exec,gv->launch_returned,gv->launch_failed,gv->exec_pending,
+                       dosvm_shell_idle(gv),gv->dpmi.active,gv->dpmi.clients);
             if (gv->files && argv[i+1][0]=='?') {
                 struct fat_entry entry;
                 int found=vfs_stat(gv->files->view[2].table,argv[i+1]+2,&entry);

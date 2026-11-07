@@ -525,6 +525,8 @@ static int native_crash_isolation(void)
     int gate=storage_enable_write(storage_get(),2);
     rec_emit(name,"DATA","case=write-gate expected=0 observed=%d",gate);
     if (gate) { rec_emit(name,"END","status=FAIL reason=write_gate"); return 1; }
+    /* fx-acc28: the first account batch before the ledgers and the desktop credential. */
+    (void)supervisor_probe_system_volume();
     struct desktop_ledger initial,final;
     struct proc_ledger before,after;
     desktop_snapshot(&initial); proc_snapshot(&before);
@@ -753,6 +755,8 @@ static int probe_w32_fixture(unsigned kind)
     int gate=storage_enable_write(storage_get(),2);
     rec_emit(name,"DATA","case=write-gate expected=0 observed=%d",gate);
     if (gate) { rec_emit(name,"END","status=FAIL reason=write_gate"); return 1; }
+    /* fx-acc28: the first account batch before the ledgers and the desktop credential. */
+    (void)supervisor_probe_system_volume();
     struct desktop_ledger initial,final;
     struct proc_ledger before,after;
     desktop_snapshot(&initial); proc_snapshot(&before);
@@ -875,6 +879,8 @@ static int probe_browser(void)
     int gate=storage_enable_write(storage_get(),2);
     rec_emit(name,"DATA","case=write-gate expected=0 observed=%d",gate);
     if (gate) { rec_emit(name,"END","status=FAIL reason=write_gate"); return 1; }
+    /* fx-acc28: the first account batch before the ledgers and the desktop credential. */
+    (void)supervisor_probe_system_volume();
     /* The user network's DHCP (slirp) answers within seconds; 30 s bound. */
     uint64_t start=g_ticks; uint32_t ip=0; int port=net_stack_primary();
     while (port>=0 && g_ticks-start<30000) { net_stack_address((unsigned)port,&ip); if (ip) break; task_sleep_ms(50); }
@@ -1032,6 +1038,8 @@ int probes_w32_core_fixture(unsigned id)
     int gate=storage_enable_write(storage_get(),2);
     rec_emit(name,"DATA","case=write-gate expected=0 observed=%d",gate);
     if(gate){rec_emit(name,"END","status=FAIL reason=write_gate");return 1;}
+    /* fx-acc28: the first account batch before the ledgers and the desktop credential. */
+    (void)supervisor_probe_system_volume();
     struct desktop_ledger initial,final;
     struct proc_ledger before,after;
     desktop_snapshot(&initial);proc_snapshot(&before);
@@ -1138,6 +1146,8 @@ static int probe_w32_upper_dlls(void)
     int gate=storage_enable_write(storage_get(),2);
     rec_emit(name,"DATA","case=write-gate expected=0 observed=%d",gate);
     if (gate) { rec_emit(name,"END","status=FAIL reason=write_gate"); return 1; }
+    /* fx-acc28: the first account batch before the ledgers and the desktop credential. */
+    (void)supervisor_probe_system_volume();
     struct desktop_ledger initial,final;
     struct proc_ledger before,after;
     desktop_snapshot(&initial); proc_snapshot(&before);

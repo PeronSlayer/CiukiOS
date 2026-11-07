@@ -53,6 +53,7 @@ static struct owner_system {
     struct policy_volume policy;
     int state, error;
     bool table_ready, readonly, bound;
+    bool fresh; /* fx-acc28: this boot's first RESERVE created the store */
 } sys;
 
 int owner_system_state(void) { return sys.state; }
@@ -253,6 +254,42 @@ static int fresh_gate(const struct owner_request *q)
         if(e) return e==-ENOENT?-EIO:e;
     }
     return 0;
+}
+
+/* fx-acc28: the first account batch of this boot is complete when ACCOUNT's
+ * bootstrap.state reads CONSUMED with seed_consumed (contract 3.6: "CONSUMED
+ * sets seed_consumed before any session starts"). Read through a private
+ * kernel table: ACCOUNT may be replacing the record (.new/.txn/.bak); an
+ * absent or partial record reads as not consumed. */
+static bool boot_consumed(void)
+{
+    char path[FS_PATH_BYTES]; uint8_t s[161]; size_t got=0;
+    if(!sys.vfs || sec_path("bootstrap.state",path)) return false;
+    struct vfs_table *t=oalloc(sizeof(*t)); /* a table is too large for a kernel frame */
+    if(!t) return false;
+    if(vfs_table_init(sys.vfs,t,sys.drive)) { ofree(t,sizeof(*t)); return false; }
+    int e=0, fd=vfs_open(t,path,VFS_READ,VFS_DENY_NONE,0);
+    if(fd<0) e=fd;
+    while(!e && got<sizeof(s)) {
+        size_t n=0; e=vfs_read(t,fd,s+got,sizeof(s)-got,&n);
+        if(!n) break;
+        got+=n;
+    }
+    if(fd>=0) (void)vfs_close(t,fd);
+    vfs_table_destroy(t); ofree(t,sizeof(*t));
+    if(e || got!=160) return false;
+    uint8_t saved[32], sum[32];
+    memcpy(saved,s+120,32); memset(s+120,0,32); sha256(s,160,sum);
+    return !memcmp(s,"CIUKIBST",8) && fs_rd32(s+8)==1 && fs_rd32(s+12)==160 && !memcmp(sum,saved,32) &&
+           fs_rd32(s+16)==5 && (fs_rd32(s+108)&1u) && ow64(s+24)==sys.volume;
+}
+/* A credential issued now would precede the installation's first account
+ * batch: the volume is UNPROVISIONED (unmanaged, k03 interim rule), or this
+ * boot's RESERVE opened the store and ACCOUNT has not consumed the seed. */
+bool owner_system_provisioning(void)
+{
+    if(sys.state==OWNER_SYSTEM_UNPROVISIONED) return true;
+    return sys.state==OWNER_SYSTEM_OPEN && sys.fresh && !boot_consumed();
 }
 
 /* ---- store, service and policy binding ---- */
@@ -501,7 +538,7 @@ int owner_system_dispatch(const struct security_subject *subject,const void *wir
         if(op==OWNER_RESERVE) {
             e=fresh_gate(q);
             if(e) owner_log("[owner] first account batch refused volume=%016llx error=%d",(unsigned long long)sys.volume,e);
-            else if(!(e=open_store(true,q->sid))) call=true;
+            else if(!(e=open_store(true,q->sid))) { sys.fresh=true; call=true; }
         } else if(op==OWNER_STATUS || op==OWNER_ABORT) e=owner_reply(q,0,OWNER_UNKNOWN,reply,cap,bytes);
         else e=-EIO;
     }
