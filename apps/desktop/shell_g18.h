@@ -399,6 +399,7 @@ static void shortcut_programs_menu(struct desktop *d,struct sh_menu *m,int kind)
         if (!at) return;
         prefix=(unsigned)(at-parent);
     } else if (kind==SH_MENU_ACCESSORIES) parent="Accessories/";
+    else if (kind==SH_MENU_COMMUNICATIONS) parent="Accessories/Communications/";
     else if (kind==SH_MENU_SYSTEM_TOOLS) parent="System Tools/";
     else if (kind==SH_MENU_GAMES) parent="Games/";
     else if (kind==SH_MENU_CLASSIC_GAMES) parent="Games/Classic Games/";

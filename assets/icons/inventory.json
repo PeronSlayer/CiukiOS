@@ -786,6 +786,18 @@
     "status": "retained"
   },
   {
+    "icon": "network-transmit-receive",
+    "label": "Modems",
+    "object": "applet:modems",
+    "previous": "network-transmit-receive",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
     "icon": "input-mouse",
     "label": "Mouse",
     "object": "applet:mouse",
@@ -896,6 +908,18 @@
     "label": "Taskbar & Start Menu",
     "object": "applet:taskbar",
     "previous": "preferences-system-windows",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "x-office-address-book",
+    "label": "Telephony",
+    "object": "applet:telephony",
+    "previous": "x-office-address-book",
     "previous_derived_sizes": [
       48
     ],
@@ -1530,6 +1554,17 @@
     "status": "retained"
   },
   {
+    "icon": "network-transmit-receive",
+    "object": "apps/desktop/settings_catalog.h:network-transmit-receive",
+    "previous": "network-transmit-receive",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
     "icon": "network-wired",
     "object": "apps/desktop/settings_catalog.h:network-wired",
     "previous": "network-wired",
@@ -1654,6 +1689,17 @@
     "icon": "system-users",
     "object": "apps/desktop/settings_catalog.h:system-users",
     "previous": "system-users",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "x-office-address-book",
+    "object": "apps/desktop/settings_catalog.h:x-office-address-book",
+    "previous": "x-office-address-book",
     "previous_derived_sizes": [
       48
     ],
@@ -2613,6 +2659,17 @@
     "icon": "weather-clear-night",
     "object": "apps/desktop/shell.c:weather-clear-night",
     "previous": "weather-clear-night",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "x-office-address-book",
+    "object": "apps/desktop/shell.c:x-office-address-book",
+    "previous": "x-office-address-book",
     "previous_derived_sizes": [
       48
     ],
@@ -3991,6 +4048,17 @@
     "icon": "user-desktop",
     "object": "program:desktop",
     "previous": "user-desktop",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "retained"
+  },
+  {
+    "icon": "x-office-address-book",
+    "object": "program:dialer",
+    "previous": "x-office-address-book",
     "previous_derived_sizes": [
       48
     ],

@@ -1,7 +1,8 @@
 #include <ciuki/recovery.h>
 /* SPDX-License-Identifier: MIT
  * /Programs/control: CiukiOS Control Panel. Usage: control [--channel-fd=N] [--panel=NAME]
- * NAME: home, display, mouse, keyboard, sounds, datetime, system, devices, drivers, network, power, adapter, access. */
+ * NAME: home, display, mouse, keyboard, sounds, datetime, system, devices, drivers, network, power, adapter, access,
+ * modems, telephony (fx-tapi: these two start /System/Win32/telephon.exe instead of a page). */
 #include <netdb.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -133,6 +134,31 @@ static void registration_poll(struct cp_main *);
 static void removal_poll(struct cp_main *); /* fx-accuninst G9 */
 static void notify_completion(void *);
 #include "codecs_io.inc"
+/* fx-tapi: Control Panel > Modems and Telephony are tapi32's own property
+ * sheets (Windows 98 modem.cpl/telephon.cpl), run by the Win32 helper
+ * /System/Win32/telephon.exe; a detached waiter reaps it. */
+static void *telephony_wait(void *arg)
+{
+    int status; ciuki_pid_t pid=(ciuki_pid_t)(intptr_t)arg;
+    while(waitpid(pid,&status,0)<0 && errno==EINTR) {}
+    return NULL;
+}
+static int telephony_spawn(int modems,ciuki_pid_t *out)
+{
+    char *argv[]={"C:\\System\\Win32\\telephon.exe",modems ? "modems" : "telephony",NULL};extern char **environ;
+    ciuki_pid_t pid=ciuki_spawn("/System/Win32/telephon.exe",argv,environ,NULL,0,0);
+    if(pid<0)return -errno;
+    *out=pid;return 0;
+}
+static int open_telephony(void *ctx,int modems)
+{
+    (void)ctx;ciuki_pid_t pid;int e=telephony_spawn(modems,&pid);
+    if(e)return e;
+    pthread_t thread;
+    if(!pthread_create(&thread,NULL,telephony_wait,(void *)(intptr_t)pid))pthread_detach(thread);
+    else telephony_wait((void *)(intptr_t)pid);
+    return 0;
+}
 static void settings_poll(struct cp_main *);
 static int settings_removal_snapshot(struct cp_main *,const char *,size_t,char *);
 static int user_begin(void *ctx,const struct users_request *q)
@@ -1680,7 +1706,7 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
     h->cert_begin=certificate_start;h->cert_poll=certificate_result;
     h->engine=engine_query; h->engine_info=generic_engine_query; h->accel_retry=accel_retry;
     h->network=network_query; h->power=open_power; h->power_status=read_power_status; h->power_events=read_power_events; h->power_capabilities=power_capabilities; h->log_read=log_read;
-    h->open_applet=open_applet; h->disk_management=disk_management; h->network=network_query; h->power=open_power; h->power_status=read_power_status; h->log_read=log_read;
+    h->open_applet=open_applet; h->open_telephony=open_telephony; h->disk_management=disk_management; h->network=network_query; h->power=open_power; h->power_status=read_power_status; h->log_read=log_read;
     h->autoplay_list=autoplay_list; h->autoplay_forget=autoplay_forget;
     h->save_async=1; h->fonts_async=1; h->job_notify=notify_completion;
     h->audio_diagnostics = audio_query; h->capture_caps=capture_caps; h->audio_endpoint=audio_endpoint; h->touchpad_query=touchpad_query; h->audio_line=audio_line; h->multimedia_open=multimedia_open;h->sharing_open=sharing_open;
@@ -1767,6 +1793,13 @@ int main(int argc, char **argv)
             if (!argv[i][7] || *end || !n || n>DESK_GAME_COUNT) return 2;
             game=(unsigned)n;page=CP_JOYSTICK;
         } else return 2;
+    }
+    if (page==CP_MODEMS || page==CP_TELEPHONY) {
+        /* Start > Settings > Modems/Telephony opens only the sheet */
+        ciuki_pid_t pid;
+        if (telephony_spawn(page==CP_MODEMS,&pid)) return 1;
+        telephony_wait((void *)(intptr_t)pid);
+        return 0;
     }
     struct cp_main *m = calloc(1, sizeof(*m));
     if (!m) return 1;

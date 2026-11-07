@@ -219,9 +219,9 @@ class IconStoreTests(unittest.TestCase):
         table = {l.split()[0]: l.split()[1] for l in self.harness("map", env={"ICONS_STORE": str(self.assets.store())}).splitlines()}
         shell = (ROOT / "apps/desktop/shell.c").read_text()
         catalog = (ROOT / "apps/desktop/catalog.h").read_text()
-        programs = re.findall(r'\{"(\w+)", "[^"]+", "([a-z-]+)", "(?:programs|accessories|developer|system-tools|games)", (?:NULL|"[^"]*")\}', shell)
+        programs = re.findall(r'\{"(\w+)", "[^"]+", "([a-z-]+)", "(?:programs|accessories|communications|developer|system-tools|games)", (?:NULL|"[^"]*")\}', shell)
         accessories = re.findall(r'\{"(\w+)", "[^"]+", "([a-z-]+)", [01], "[^"]*"\}', catalog)
-        self.assertEqual(len(set(programs)), 42)  # integration Programs, G27/G30 tools, Disk Management and Briefcase
+        self.assertEqual(len(set(programs)), 43)  # integration Programs, G27/G30 tools, Disk Management, Briefcase and Phone Dialer (fx-tapi)
         self.assertEqual(len(accessories), 32)  # integration accessories, G27/G30 tools, Media Player, Quick View, Disk Management, Briefcase and Network Neighborhood
         for name, tango in programs + accessories:
             self.assertEqual(tango, table[f"program:{name}"], name)
@@ -242,7 +242,7 @@ class IconStoreTests(unittest.TestCase):
         settings=(ROOT / "apps/desktop/settings_catalog.h").read_text()
         applets=re.findall(r'\{CP_\w+, CP_CAT_\w+, "[^"]+", "([^"]+)", "([a-z-]+)"\}',settings)
         # sec-user-04: Users and Passwords merged into User Accounts (contract 7.1; "passwords" is a launch alias).
-        self.assertEqual(len(applets),18)  # Display, Taskbar, Sounds, Multimedia, Keyboard, Mouse, Game controllers, Accessibility, Date/Time, Regional, Internet, Network, Power, Storage, Add Hardware, Add/Remove Programs, User Accounts, System
+        self.assertEqual(len(applets),20)  # Display, Taskbar, Sounds, Multimedia, Keyboard, Mouse, Game controllers, Accessibility, Date/Time, Regional, Internet, Network, Modems, Telephony (fx-tapi), Power, Storage, Add Hardware, Add/Remove Programs, User Accounts, System
         rows.update(applets)
         objects = {"Programs": "menu:programs", "Documents": "menu:documents", "Settings": "menu:settings", "Help": "menu:help",
                    "Run...": "menu:run", "Shut Down...": "menu:shutdown", "Control Panel": "menu:control-panel", "My Documents": "place:home",

@@ -49,6 +49,7 @@ const struct du_icon_map du_icon_map[] = {
     {"program:netshare", "network-workgroup"},        /* fx-bc-nw1/nw2: Network Neighborhood and Sharing (catalog.h) */
     /* Accessories (apps/desktop/catalog.h: the launcher's Tango names). */
     {"program:cdplayer", "media-optical"},
+    {"program:dialer", "x-office-address-book"},   /* fx-tapi Phone Dialer */
     {"program:clipbrd", "edit-paste"},                  /* same catalogue icon in Files and the desktop */
     {"program:briefcase", "folder"},
     {"program:recorder", "audio-input-microphone"},

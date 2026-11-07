@@ -44,3 +44,14 @@ canonical decoding follow that implementation; error handling and output
 storage are different. Retain `is5boot/blast-LICENSE.txt` in source releases
 and `/system/licenses/IS5-blast.txt` in images. No installer or game payload
 is redistributed with the helper.
+
+The TAPI header `include/w32/tapi.h` (fx-tapi) adapts the constants and
+structure layouts of Wine 10.0 `include/tapi.h`, Copyright (c) 1999 Andreas
+Mohr, LGPL-2.1-or-later (the same licence as this directory). Modifications:
+Wine/windows.h dependencies replaced by the CiukiOS w32 types, the
+`WINELIB_NAME_AW` mapping and Wine's function prototypes removed, TAPI 2.0
+members added to LINEDEVCAPS, LINEDEVSTATUS, LINECALLINFO, LINECALLSTATUS and
+LINEADDRESSCAPS, and the Microsoft TAPI 2.1 constants Wine omits added. No Wine
+`dlls/tapi32` code is used: `tapi32/` (tapi32.dll, the Unimodem conversation,
+dialing rules and the configuration dialogs) is original CiukiOS code; Wine's
+`tapi32.spec` is used only as the export-set oracle in the host tests.
