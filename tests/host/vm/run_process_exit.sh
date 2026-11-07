@@ -10,6 +10,7 @@ clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -Wl,--wrap=malloc,--wrap=calloc,--wrap=aligned_alloc,--wrap=free \
     src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c src/kernel/fs/path.c \
     src/kernel/fs/fat.c src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c \
-    src/kernel/vm/dos_file.c src/kernel/vm/dos_file_volume.c src/kernel/vm/dosvm_ipx.c \
+    src/kernel/vm/dos_file.c src/kernel/vm/dos_file_volume.c src/kernel/vm/dos_unified.c \
+    src/kernel/vm/dos_unified_ifs.c src/kernel/vm/dosvm_ipx.c \
     tests/host/vm/process_exit_test.c -o build/host/vm/process_exit_test
 build/host/vm/process_exit_test
