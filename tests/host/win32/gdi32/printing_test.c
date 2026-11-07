@@ -14,6 +14,8 @@
 #define FlushFileBuffers unused_FlushFileBuffers
 #define LoadLibraryA unused_LoadLibraryA
 #define GetProcAddress unused_GetProcAddress
+/* The test answers the spooler's session-server RPCs itself. */
+#define w32_server_exchange unused_w32_server_exchange
 #include "support.c"
 #undef CreateFileA
 #undef ReadFile
@@ -29,6 +31,7 @@
 #undef FlushFileBuffers
 #undef LoadLibraryA
 #undef GetProcAddress
+#undef w32_server_exchange
 #include "../../../../apps/libprint/print.h"
 #include "../../../../apps/libprint/internal.h"
 #include "../../../../apps/libprint/details.h"

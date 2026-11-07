@@ -32,7 +32,7 @@ class BrowserIntegration(unittest.TestCase):
         sources=['tests/host/desktop/control_test.c','apps/control/app.c','apps/desktop/power_policy.c',
                  'apps/systools/devctl.c','apps/systools/profiles.c','apps/control/driver_pack_ui.c',
                  'apps/control/display.c','apps/control/fonts.c','sdk/libfont/font.c','apps/libdeskui/text_ttf.c',
-                 'apps/desktop/protocol.c']
+                 'apps/desktop/protocol.c','src/kernel/lib/sha256.c']
         sources += ['apps/desktop/'+name+'.c' for name in ('settings','sounds','wallpaper','image','compositor','theme')]
         sources += ['apps/libdeskui/'+name+'.c' for name in ('draw','widgets','list','menu','dialog','controls','commdlg','textarea','icons','icon_map','iconx','fileicon')]
         subprocess.run(['clang','-std=c17','-D_POSIX_C_SOURCE=200809L','-O1','-g','-Wall','-Wextra','-Werror',

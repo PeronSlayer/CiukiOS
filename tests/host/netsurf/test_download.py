@@ -157,7 +157,7 @@ class BrowserDownloads(unittest.TestCase):
                         '-L' + str(base / 'prefix/lib'), '-Wl,--start-group',
                         *[str(p) for p in sorted((base / 'prefix/lib').glob('*.a')) if p.name != 'libnsfb.a'],
                         '-Wl,--end-group', '-Wl,--whole-archive', '-lnsfb', '-Wl,--no-whole-archive', '-ldeskui', '-lm', '-pthread',
-                        '-Wl,--wrap=main,--wrap=ciuki_net_start,--wrap=ciuki_net_poll,--wrap=browser_window_navigate,--wrap=open,--wrap=read,--wrap=fsync,--wrap=nsfb_event,--wrap=ciuki_browser_present,--wrap=getaddrinfo,--wrap=realloc,--wrap=fetch_send_callback,--wrap=download_context_get_filename,--wrap=download_context_get_total_length,--wrap=download_context_abort,--wrap=download_context_destroy', '-o', str(binary)]
+                        '-Wl,--wrap=main,--wrap=ciuki_net_start,--wrap=ciuki_net_poll,--wrap=browser_window_navigate,--wrap=open,--wrap=read,--wrap=fsync,--wrap=nsfb_event,--wrap=ciuki_browser_present,--wrap=getaddrinfo,--wrap=realloc,--wrap=fetch_send_callback,--wrap=download_context_get_filename,--wrap=download_context_get_url,--wrap=download_context_get_total_length,--wrap=download_context_abort,--wrap=download_context_destroy', '-o', str(binary)]
         subprocess.run(link_command, check=True)
         if os.environ.get('CIUKI_DOWNLOAD_REPLAY') == '1':
             native_store = OUT / 'native-store.o'

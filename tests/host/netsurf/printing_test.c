@@ -8,6 +8,12 @@ const char *download_context_get_filename(const download_context *context)
 { (void)context;abort(); }
 void download_context_destroy(download_context *context)
 { (void)context;abort(); }
+struct nsurl *download_context_get_url(const download_context *context)
+{ (void)context;abort(); }
+lwc_string *nsurl_get_component(const nsurl *url,nsurl_component part)
+{ (void)url;(void)part;abort(); }
+void lwc_string_destroy(lwc_string *string)
+{ (void)string;abort(); }
 fbtk_widget_t *fbtk;
 void fbtk_request_redraw(fbtk_widget_t *w) { (void)w; }
 void du_dialog_close(struct du_ui *u) { (void)u; }

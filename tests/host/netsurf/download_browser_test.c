@@ -86,6 +86,16 @@ unsigned long long __wrap_download_context_get_total_length(const struct downloa
 void __real_download_context_destroy(struct download_context *);
 void __wrap_download_context_destroy(struct download_context *c)
 { if(c==fake)destroyed++;else __real_download_context_destroy(c); }
+/* download_create asks the context URL for the security-zone check (cp
+ * INTERNET_DOWNLOAD); the fake context answers with a real fixture URL. */
+struct nsurl *__real_download_context_get_url(const struct download_context *);
+struct nsurl *__wrap_download_context_get_url(const struct download_context *c)
+{
+    static nsurl *url;
+    if(c!=fake)return __real_download_context_get_url(c);
+    if(!url)assert(nsurl_create("http://fixture.test/dl/callbacks",&url)==NSERROR_OK);
+    return url;
+}
 void __real_download_context_abort(struct download_context *);
 void __wrap_download_context_abort(struct download_context *c)
 { if(c==fake)aborted++;else __real_download_context_abort(c); }
