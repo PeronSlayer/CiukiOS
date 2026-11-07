@@ -212,7 +212,9 @@ class RenderTests(unittest.TestCase):
         # recovery) or not (3D off for this boot only).
         # fx-t29: 59-60 the img29 full-size hang whose reset leaves 07c00000:
         # minimum kept, re-run after the 2D recovery (passing / failing).
-        for variant in range(1,61):
+        # fx-t30: 61 the img30 cached minimum whose first checkpoint yields
+        # 86 ms to a loading game (qualified; the 50 ms bound is engine time).
+        for variant in range(1,62):
             subprocess.run([str(OUT/'owner'),str(variant)],check=True)
         # Initial service/resources, both full-size services, texture staging,
         # and texture copies all fail once, with bounded heap fidelity active.
@@ -260,6 +262,11 @@ class RenderTests(unittest.TestCase):
     def test_t23_img29_stream_windows(self):
         # fx-t29: the 256-triangle full-size list across a 25 ms CPU stall.
         self.run_shader_case("img29")
+
+    def test_t23_img30_edge_and_fence(self):
+        # fx-t30: the hardware's sample point on the 256-triangle hypotenuses
+        # and a 1024x768 full-screen list drawn for 24 ms after its fence.
+        self.run_shader_case("img30")
 
     def test_cache_epoch(self):
         self.run_shader_case("cache")

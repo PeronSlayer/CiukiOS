@@ -1060,9 +1060,13 @@ static int probe_sample(struct savage3d_device *d,struct render3d_resource *cons
  * list needing more than SAVAGE3D_STREAM_WINDOWS is refused, engine idle. */
 static void stream_note(struct savage3d_device *d,const struct savage_stream_record *t,bool always)
 {
-    if (d->stream_gate || (!always && d->stream_windows<=1)) return;
+    /* fx-t30 (T23 img30 BOOT.LOG 352): the 640x480 two-window record hid
+     * the 1024x768 hang's own stream. A failed stream replaces a kept
+     * successful one; the first failure is then final. */
+    if (d->stream_gate && (d->stream_final || !always)) return;
+    if (!d->stream_gate && !always && d->stream_windows<=1) return;
     if (!d->probing && !d->fullsize_testing && !d->depth24_testing && !d->color565_testing) return;
-    d->stream_evidence=*t;
+    d->stream_evidence=*t; d->stream_final=always;
     d->stream_gate=d->probing ? "minimum" : d->depth24_testing ? "d24s8" :
         d->color565_testing ? "rgb565" : "fullsize";
     d->stream_width=d->mode_width; d->stream_height=d->mode_height; d->stream_noted_windows=d->stream_windows;
@@ -1091,6 +1095,12 @@ static int draw_stream(struct savage3d_device *d,unsigned total)
     /* The failing window, else the first one that closed early. */
     stream_note(d,e || !closed.stage ? &d->engine->stream : &closed,e!=0);
     if (!e) d->packets++;
+    /* fx-t30: the last window is fenced and proven complete like the ones
+     * before it (fx-t29 decision 2), so the job's 2D packets that follow
+     * (the copy, the restore) start a new 20 ms engine window; a fence that
+     * legitimately drew for 25 ms (1024x768 index 3) must not make packet()
+     * refuse the copy with -ETIMEDOUT. */
+    if (!e) d->slice_started=now_us(d);
     return e;
 }
 static int execute(void *device,const struct render3d_request *q,struct render3d_resource *const r[R3D_REFS])
@@ -1886,9 +1896,22 @@ static void fullsize_scene(struct render3d_request *q,unsigned w,unsigned h,unsi
         q->count=R3D_VERTICES;
         for (unsigned triangle=0;triangle<256;triangle++) for (unsigned v=0;v<3;v++) {
             unsigned i=triangle*3+v;
-            unsigned x=(triangle%16)*(w-16)/15+(v==1 ? 16 : 0);
-            unsigned y=(triangle/16)*(h-16)/15+(v==2 ? 16 : 0);
-            q->vertices[i]=(struct render3d_vertex){x<<16,y<<16,4096,65536,0xffc0e0a0u,
+            unsigned x=(triangle%16)*(w-17)/15,y=(triangle/16)*(h-17)/15; /* corners within [0,w]x[0,h] */
+            /* fx-t30 (T23 img30 BOOT.LOG 343-345: refused at sample 15:0,
+             * reference bf1e2935 untouched, hardware ff23372a drawn). With
+             * integer corners the hypotenuse x+y=16 ran exactly through the
+             * centre of one pixel per row (15.5+0.5). The scalar reference
+             * applies the top-left rule to that tie; the SuperSavage samples
+             * where Mesa 7.7 savagecontext.h puts its window coordinates,
+             * SUBPIXEL_X -0.5 and SUBPIXEL_Y -0.375 (savageCalcViewport),
+             * an eighth of a pixel above the centre, and drew it. No
+             * document fixes the chip's tie rule, so a gate must not sample
+             * on an edge: the hypotenuse corners lie half a pixel further
+             * out (x+y=16.5), every sampled centre at least 0.375 px away
+             * in the sum from either convention; the grid pitch keeps the
+             * last corners inside the validated [0,w]x[0,h] extent. */
+            uint32_t xq=(x<<16)+(v==1 ? 16u*65536u+32768u : 0),yq=(y<<16)+(v==2 ? 16u*65536u+32768u : 0);
+            q->vertices[i]=(struct render3d_vertex){(int32_t)xq,(int32_t)yq,4096,65536,0xffc0e0a0u,
                 v==1 ? 49152 : 16384,v==2 ? 49152 : 16384};
             q->uv1[i][0]=q->vertices[i].v; q->uv1[i][1]=q->vertices[i].u;
         }
@@ -1911,17 +1934,20 @@ static int fullsize_compare(struct savage3d_device *d,struct render3d_resource *
             unsigned x=work->column;
             unsigned i=row*hw[0]->width+x;
             if (!(x%128)) { int e=probe_work_pause(d); if (e) return e; }
-            if (a[i]!=copy[i] || (a[i]==clear)!=(b[i]==clear)) return -EILSEQ;
+            /* fx-t30: a refused sample names its position (fail_x/fail_y). */
+#define FULLSIZE_REFUSE(E,A) do { d->expected=(E); d->actual=(A); d->fail_x=x; d->fail_y=row; return -EILSEQ; } while (0)
+            if (a[i]!=copy[i] || (a[i]==clear)!=(b[i]==clear)) FULLSIZE_REFUSE(b[i],a[i]);
             for (unsigned shift=0;shift<32;shift+=8) {
                 unsigned ac=a[i]>>shift&255,bc=b[i]>>shift&255,delta=ac>bc ? ac-bc : bc-ac;
                 if (delta>d->max_channel_error) d->max_channel_error=delta;
-                if (delta>SAVAGE3D_COLOR_ERROR) { d->expected=b[i]; d->actual=a[i]; return -EILSEQ; }
+                if (delta>SAVAGE3D_COLOR_ERROR) FULLSIZE_REFUSE(b[i],a[i]);
             }
             unsigned za=d24 ? az24[i]&0xffffffu : az[i],zb=d24 ? bz24[i]&0xffffffu : bz[i];
-            if (d24 && (az24[i]>>24)!=(bz24[i]>>24)) { d->expected=bz24[i]; d->actual=az24[i]; return -EILSEQ; }
+            if (d24 && (az24[i]>>24)!=(bz24[i]>>24)) FULLSIZE_REFUSE(bz24[i],az24[i]);
             unsigned delta=za>zb ? za-zb : zb-za;
             if (delta>d->max_depth_error) d->max_depth_error=delta;
-            if (delta>1) { d->expected=zb; d->actual=za; return -EILSEQ; }
+            if (delta>1) FULLSIZE_REFUSE(zb,za);
+#undef FULLSIZE_REFUSE
             /* Sampled rows cover every column, tile boundaries and corners.
              * Raw hashes are evidence; tolerance comparisons above are normative. */
             work->hardware_hash=(work->hardware_hash^a[i])*16777619u;
@@ -2058,7 +2084,8 @@ static int precision_probe(struct savage3d_device *d,struct render3d_request *q,
                  * from colour envelopes and never inherit their tolerance. */
                 if (a[at]!=copy[at] ||
                     !precision_pixel_controlled(q,hw,x,y,a[at],az[at],d->sample_delta_q16,d->filter_fraction_bits,&work)) {
-                    d->expected=0; d->actual=a[at]; e=work.error ? work.error : -EILSEQ; break;
+                    d->expected=0; d->actual=a[at]; d->fail_x=x; d->fail_y=y;
+                    e=work.error ? work.error : -EILSEQ; break;
                 }
                 d->precision_samples++;
                 if (phase==6) { /* One-dimensional white/black transitions

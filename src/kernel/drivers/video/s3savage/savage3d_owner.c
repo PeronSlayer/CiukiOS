@@ -85,7 +85,16 @@ static bool background_run, probe_deferred, probe_retried;
 /* A read-only refusal is deterministic for the device: once per boot.
  * fx-savage3d2: so is a contained engine failure (3D refused, 2D kept). */
 static bool state_unreadable, refused_boot;
-static uint64_t probe_started, phase_started, phase_deadline=UINT64_MAX, revalidate_deadline;
+static uint64_t probe_started, phase_started, phase_deadline=UINT64_MAX;
+/* fx-t30 (T23 img30 BOOT.LOG 18893-18901): the cached minimum's 50 ms bound
+ * was an absolute wall-clock deadline armed before the phase; its first
+ * checkpoint yielded 86 ms to Quake III's loading threads, the engine was
+ * never touched (engine_us=0) and the probe refused with budget_revalidate.
+ * The bound is the "cached minimum engine check" (savage-modes-vram.md):
+ * it charges the engine windows of the minimum (device.probe_cost[2], 802
+ * us on the boot minimum), never scheduler latency, CPU transfers or the
+ * marker I/O, which keep their own allowances (phase, BEGIN, CLEAR). */
+static bool revalidating;
 static uint64_t next_yield, phase_yield_us;
 static unsigned phase_yields;
 static uint64_t cpu_credit, cpu_started, slice_started;
@@ -148,10 +157,14 @@ static int probe_check(void)
         uint64_t total=auxiliary ? SAVAGE3D_PROBE_TOTAL_US-SAVAGE3D_PROBE_MARKER_US : SAVAGE3D_PROBE_TOTAL_US;
         const char *reason=0;
         bool phase=false;
-        if (revalidate_deadline && now>=revalidate_deadline) reason="budget_revalidate";
+        /* fx-t30: a slice that ended in a detected 3D hang (hang_gate) was
+         * bounded by the stream's own watchdog and the CR66 reset; that
+         * event, not a second budget failure, decides the gate. Otherwise a
+         * mandatory-gate hang would retain the marker (budget_phase). */
+        if (revalidating && device.probe_cost[2]>=SAVAGE3D_REVALIDATE_US) reason="budget_revalidate";
         else if (now-probe_started-probe_credit(now)>=total) reason="budget_total";
-        else if (!cpu_active && now>=phase_deadline) { reason="budget_phase"; phase=true; }
-        if (reason && (auxiliary || revalidate_deadline)) { optional_reason=reason; optional_phase=phase; }
+        else if (!cpu_active && now>=phase_deadline && !device.hang_gate) { reason="budget_phase"; phase=true; }
+        if (reason && (auxiliary || revalidating)) { optional_reason=reason; optional_phase=phase; }
         else if (reason) budget_reason=reason;
     }
     return budget_reason || optional_reason ? -ETIMEDOUT : 0;
@@ -167,8 +180,10 @@ static bool engine_restored(void)
 static bool optional_contained(const char *gate)
 {
     if (probe_cancelled) { optional_stop=true; return false; }
-    /* fx-t26: no further optional gate on an engine that hung this boot. */
-    if (device.optional_hang) { optional_stop=true; return false; }
+    /* fx-t26: no further optional gate on an engine that hung this boot.
+     * fx-t30: the hang's containment decided this gate; an allowance the
+     * hang detection itself overran is not a second refusal. */
+    if (device.optional_hang) { optional_stop=true; optional_reason=0; return false; }
     if (!optional_reason) return !budget_reason && !device.lost && !device.refused && !optional_stop;
     if (!engine_restored()) { budget_reason=optional_reason; optional_reason=0; return false; }
     bool phase=optional_phase;
@@ -864,14 +879,17 @@ static int fullsize_diagnostic(struct render3d_service **scratch)
         device.consumer=0;
     }
     if (reference) { (void)render3d_close(reference); host_free(0,reference); }
-    klog("[3d] fullsize result=%s error=%d width=%u height=%u samples=%u reference=%08x hardware=%08x channel_error=%u depth_error=%u elapsed_us=%llu phase=%u guard=%u quarantined=%u",
+    /* fx-t30: x/y name the sampled pixel of a phase-9 refusal (img30: 15:0,
+     * on the hypotenuse); expected/actual are its reference/hardware words. */
+    klog("[3d] fullsize result=%s error=%d width=%u height=%u samples=%u reference=%08x hardware=%08x channel_error=%u depth_error=%u elapsed_us=%llu phase=%u guard=%u quarantined=%u x=%u y=%u",
         !e ? "qualified" : "refused",e,device.mode_width,device.mode_height,device.sample_count,
         device.reference_checksum,device.hardware_checksum,device.max_channel_error,device.max_depth_error,
-        device.fullsize_us,device.failed_phase,device.guard_offset,device.lost);
-    klog("[3d] precision result=%s error=%d delta_q16=%u filter_bits=%u lod_delta_q8=16 phase=%u samples=%u levels0=%u levels1=%u expected=%08x actual=%08x",
+        device.fullsize_us,device.failed_phase,device.guard_offset,device.lost,device.fail_x,device.fail_y);
+    klog("[3d] precision result=%s error=%d delta_q16=%u filter_bits=%u lod_delta_q8=16 phase=%u samples=%u levels0=%u levels1=%u expected=%08x actual=%08x x=%u y=%u",
         device.perspective_qualified ? "qualified" : "refused",device.precision_error,
         device.sample_delta_q16,device.filter_fraction_bits,device.precision_phase,device.precision_samples,
-        device.measured_filter_levels[0],device.measured_filter_levels[1],device.expected,device.actual);
+        device.measured_filter_levels[0],device.measured_filter_levels[1],device.expected,device.actual,
+        device.fail_x,device.fail_y);
     return e;
 }
 static int attachment_diagnostic(struct render3d_service **scratch,bool depth24)
@@ -939,7 +957,7 @@ static void qualification(void)
             .result="blocked",.reason="mode_changed",.marker="clear"};
         return;
     }
-    probe_active=true; budget_reason=0; checkpoint_count=0; revalidate_deadline=0;
+    probe_active=true; budget_reason=0; checkpoint_count=0; revalidating=false;
     device.hang_gate=0; device.optional_hang=false; /* fx-t26: this attempt's only */
     cpu_credit=0; cpu_active=false; probe_cancelled=false;
     probe_cost_count=0;
@@ -1048,7 +1066,7 @@ static void qualification(void)
         }
     }
     if (!e) {
-        if (layout_key.valid) revalidate_deadline=probe_now()+SAVAGE3D_REVALIDATE_US;
+        revalidating=layout_key.valid;
         probe_phase(0,"minimum",0,true,0);
         e=savage3d_probe(&device);
         minimum_ran=true;
@@ -1056,15 +1074,16 @@ static void qualification(void)
         if (!e) e=probe_checkpoint(0);
         probe_phase(0,"minimum",0,false,e);
         device.consumer=0;
-        revalidate_deadline=0;
+        revalidating=false;
         if (optional_reason) {
             if (e==-EIO && device.contained && device.evidence.diagnostic_count) {
                 /* Auxiliary evidence expired with the engine restored. The
                  * mandatory pixel mismatch remains a contained refusal. */
                 (void)optional_contained("minimum_diagnostic");
             } else {
-                /* The cached revalidation missed its 50 ms deadline. A restored,
-                 * idle engine refuses this mode cleanly; the marker is cleared. */
+                /* The cached revalidation's engine windows exceeded 50 ms. A
+                 * restored, idle engine refuses this mode cleanly; the marker
+                 * is cleared. */
                 reason=optional_reason;
                 if (engine_restored()) { optional_reason=0; e=-ETIMEDOUT; }
                 else { budget_reason=optional_reason; optional_reason=0; }
@@ -1087,6 +1106,7 @@ static void qualification(void)
                     device.sample_count=device.reference_checksum=device.hardware_checksum=0;
                     device.max_channel_error=device.max_depth_error=device.failed_phase=0;
                     device.expected=device.actual=device.guard_offset=0; device.fullsize_us=0;
+                    device.fail_x=device.fail_y=0;
                     device.precision_error=0; device.precision_phase=device.precision_samples=0;
                     device.fullsize_qualified=device.perspective_qualified=device.depth24_qualified=device.color565_qualified=false;
                     (void)fullsize_diagnostic(&scratch);
@@ -1104,8 +1124,9 @@ static void qualification(void)
                     layout_key.cursor=engine->cursor_offset; layout_key.generation++;
                     layout_key.valid=true;
                 }
-            } else klog("[3d] probe phase=revalidate layout=%u generation=%u pitch=%u width=%u height=%u bound_us=%u elapsed_us=%llu",
-                layout_key.generation,fb->generation,fb->pitch,fb->width,fb->height,SAVAGE3D_REVALIDATE_US,probe_now()-probe_started);
+            } else klog("[3d] probe phase=revalidate layout=%u generation=%u pitch=%u width=%u height=%u bound_us=%u engine_us=%llu elapsed_us=%llu",
+                layout_key.generation,fb->generation,fb->pitch,fb->width,fb->height,SAVAGE3D_REVALIDATE_US,
+                device.probe_cost[2],probe_now()-probe_started);
             select_target(fb);
             if (device.lost || device.refused) { layout_key.valid=false; e=-EIO; reason="engine_probe"; }
         }
@@ -1122,7 +1143,7 @@ static void qualification(void)
     if (budget_reason) { e=-ETIMEDOUT; reason=budget_reason; }
     if (e) device.qualified=device.fullsize_qualified=device.perspective_qualified=
         device.depth24_qualified=device.color565_qualified=false;
-    revalidate_deadline=0;
+    revalidating=false;
     int clear_pending=0;
     /* fx-t26: a detected hang is not a machine freeze (this code runs):
      * whatever the reset achieved, 3D is off for this boot only and the next

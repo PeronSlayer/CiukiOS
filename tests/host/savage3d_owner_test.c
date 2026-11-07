@@ -74,6 +74,8 @@ int owner_enumeration_exchange(struct ciuki_w32_render3d_args *a,void *payload)
 static uint32_t heap_first3=0x300000;
 static struct savage3d_device *observed3;
 static unsigned minimum_calls3;
+static unsigned yields61,revalidate_records61;
+static uint64_t yield_started61;
 static struct task worker_task3;
 struct task *g_current;
 static unsigned reaped3, marker_checks3, optional_calls3[2], fullsize_calls3, d24_logs3, optional_refusals3;
@@ -134,6 +136,7 @@ void task_yield(void)
         assert(!swapcontext(&mode_worker,&mode_caller));
     }
     if (variant3==41) { now3+=2000; paced_yields3++; }
+    if (variant3==61 && minimum_calls3>=2) { yield_started61=now3; now3+=86474; yields61++; }
     if ((variant3==15 || variant3==16) && size_of(THREE_KEY)) now3+=variant3==15 ? 600000 : SAVAGE3D_PROBE_TOTAL_US;
     if (variant3>=49 && variant3<=56 && observed3 && observed3->probe_work.kind) now3+=2000;
     if (variant3==28 && !jumped28) { jumped28=true; now3+=SAVAGE3D_PROBE_PHASE_US+1000; } /* boot contention */
@@ -326,6 +329,10 @@ void klog(const char *fmt,...)
     if (variant3==26 && strstr(line,"[3d] probe result=")) assert(strstr(line,"result=qualified") && strstr(line,"marker=clear"));
     if (variant3==27 && strstr(line,"[3d] probe result=")) assert(strstr(line,"reason=budget_total") && strstr(line,"marker=retained"));
     if (variant3==25 && strstr(line,"[3d] probe result=") && strstr(line,"budget_revalidate")) assert(strstr(line,"marker=clear"));
+    if (variant3==61 && strstr(line,"[3d] probe phase=revalidate ")) {
+        assert(strstr(line,"bound_us=50000 engine_us=802 ")); revalidate_records61++;
+    }
+    if (variant3==61 && strstr(line,"[3d] probe result=")) assert(!strstr(line,"budget_revalidate") && strstr(line,"result=qualified"));
 }
 static void *backing_alloc3(size_t bytes)
 {
@@ -519,8 +526,23 @@ int __wrap_savage3d_probe(struct savage3d_device *d)
         d->evidence.samples[0].stage="slow_log";
     }
     if (variant3==25 && minimum_calls3++) {
-        now3+=SAVAGE3D_REVALIDATE_US;
+        /* fx-t30: the cached bound is engine time (the minimum's engine
+         * windows), never the wall clock of the attempt. */
+        d->probe_cost[2]+=SAVAGE3D_REVALIDATE_US;
         return d->probe_checkpoint(d->probe_ctx);
+    }
+    /* fx-t30 (T23 img30 BOOT.LOG 18893-18901): the cached minimum before
+     * Quake III yielded 86 ms at its first checkpoint (yields=1
+     * yield_us=86474, engine_us=0) and the old absolute 50 ms deadline
+     * refused it with budget_revalidate. Scheduler latency is not engine
+     * time: the minimum runs and qualifies. */
+    if (variant3==61 && minimum_calls3++) {
+        int e=d->probe_checkpoint(d->probe_ctx);
+        assert(now3-yield_started61>=86474);
+        if (e) return e;
+        d->probe_cost[2]+=802; /* the boot minimum's engine_us */
+        e=d->probe_checkpoint(d->probe_ctx);
+        if (e) return e;
     }
     d->qualified=true; d->engine->render3d_qualified=true; return 0;
 }
@@ -685,7 +707,7 @@ int main(int argc,char **argv)
     /* Variants 22-23, 26-27: fewer 2D rows leave room for full-size and D24 scratch. */
     if (variant3==22 || variant3==23 || variant3==26 || variant3==27) { engine3.rows=768; heap_first3=0x300000; }
     storage_observer=marker_deadline3;
-    if (variant3==17 || variant3==24 || variant3==25 || variant3==38) { g_boot.display.vram_bytes=15532032; engine3.cursor_offset=15532032-4096; }
+    if (variant3==17 || variant3==24 || variant3==25 || variant3==38 || variant3==61) { g_boot.display.vram_bytes=15532032; engine3.cursor_offset=15532032-4096; }
     if (variant3==2) put(THREE_KEY,"accel=attempt\n");
     if (variant3==5) fail_step=5; /* commit cut */
     if (variant3==11) fail_step=6; /* committed BEGIN, failed close */
@@ -800,7 +822,7 @@ int main(int argc,char **argv)
         goto teardown;
     }
     bool admitted=variant3==21 || variant3==22 || variant3==23 || variant3==24 || variant3==25 || variant3==26 ||
-        variant3==28 || variant3==29 || variant3==37 || variant3==38 || (variant3>=39 && variant3<=56);
+        variant3==28 || variant3==29 || variant3==37 || variant3==38 || (variant3>=39 && variant3<=56) || variant3==61;
     assert(!locked3 && !prepared3 && engine3.render3d_qualified==admitted);
     if (variant3==21) {
         assert(prepare_ok3 && minimum_started3 && !page_live3);
@@ -1035,7 +1057,7 @@ int main(int argc,char **argv)
         assert(!savage3d_owner_stop(&engine3) && !engine3.render3d_qualified);
         puts("Savage fullscreen shared owner: consumer busy, cached idle/event, idle quarantine/loss accepted, clean stop diagnostics PASS");
     }
-    if (variant3==24 || variant3==25 || variant3==38) {
+    if (variant3==24 || variant3==25 || variant3==38 || variant3==61) {
         struct render3d_service *client=calloc(1,sizeof(*client)); assert(client);
         struct render3d_host h={.alloc=owner_alloc3,.free=owner_free3,.now_us=clock_engine3};
         for (unsigned mode=0;mode<4;mode++) {
@@ -1095,6 +1117,11 @@ int main(int argc,char **argv)
             assert(!render3d_close(client));
         }
         free(client);
+    }
+    if (variant3==61) {
+        assert(minimum_calls3==4 && yields61>=3 && revalidate_records61==3 && !size_of(THREE_KEY) &&
+            claimed3==released3 && !quarantined3 && engine3.render3d_qualified);
+        puts("img30 cached minimum: an 86 ms scheduler yield at its first checkpoint is not engine time, qualified in every mode PASS");
     }
     if (variant3==37 || variant3==38) {
         assert(slow_dump_closed3 && slow_logs3==(variant3==37 ? 1u : 3u) &&
