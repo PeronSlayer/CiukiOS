@@ -129,6 +129,6 @@
     100,
     40
   ],
-  "verified": false,
+  "verified": true,
   "gameplay_note": "img28b acceptance (27a7f6b6): the old region [204,6,140,44] reached the sky behind the slanted HUD edge and failed on live gameplay; the region now covers only the static weapon/ammo labels. Re-explore and review before promotion."
 }
