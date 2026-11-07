@@ -22,8 +22,13 @@ Review findings are referenced as F1…F15; lead decisions as D1…D14.
 
 - One bootable CD image (`build/f0/ciukios-setup.iso`) built by the canonical
   build beside the disk image, from the same payload set and pins, within the
-  capacity of a 74-minute CD-R: **333,000 sectors of 2,048 bytes =
-  681,984,000 bytes** ("650 MB"). The check runs on the completed ISO (F5).
+  capacity of an 80-minute CD-R: **360,000 sectors of 2,048 bytes =
+  737,280,000 bytes** ("700 MB"). The check runs on the completed ISO (F5).
+  Amendment 2026-11-07 (lead): the 1.0 beta payload (Win16, Direct3D,
+  NTFS write, SMB, WSH and the real-mode CiukiDOS restart) exceeded the
+  74-minute limit (333,000 sectors) by about 1.7 MB; 80-minute CD-R media
+  were the common blank since 1999 and every ATAPI drive of the hardware
+  baseline reads them.
 - Booting the CD on a machine of the hardware baseline
   (`hardware-baseline.md`: i686 with CMOV, BIOS with E820 and INT 13h
   extensions, ≥ 128 MiB, PATA disk, ATAPI CD-ROM, VBE 2.0+, PS/2) runs

@@ -622,8 +622,8 @@ class MediaTests(unittest.TestCase):
         iso = self.manifest["iso"]
         self.assertEqual(iso["sha256"], sha(self.iso.read_bytes()))
         self.assertEqual(iso["sectors"], -(-self.iso.stat().st_size // 2048))
-        self.assertEqual(iso["limit_sectors"], 333000)
-        self.assertEqual(iso["headroom_sectors"], 333000 - iso["sectors"])
+        self.assertEqual(iso["limit_sectors"], 360000)
+        self.assertEqual(iso["headroom_sectors"], 360000 - iso["sectors"])
         self.assertEqual(self.manifest["boot_image"]["sha256"], sha(self.boot.read_bytes()))
         self.assertTrue(self.manifest["boot_image"]["files"])
         self.assertIn("system", self.manifest["components"]["present"])

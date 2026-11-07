@@ -43,7 +43,7 @@ HEADS, SPT = 255, 63
 CYLINDER = HEADS * SPT               # 16,065 sectors
 IMAGE_GRANULE = 4 * CYLINDER         # whole 255x63 cylinders and whole CD blocks
 HEADROOM_PERCENT = 5                 # directive f9-01 item 1 [O1-A]
-CD_LIMIT_SECTORS = 333000            # 74-minute CD-R: 681,984,000 bytes (plan 1)
+CD_LIMIT_SECTORS = 360000            # 80-minute CD-R: 737,280,000 bytes (plan 1, amendment 2026-11-07)
 SETUP_SIGNATURE = 0x4B554943         # reserved Setup CD disk signature (lead decision O4)
 SETUP_TOKEN = b"setup=1"
 # Programs of the Setup runtime. /Programs/hwreport is the rescue page's
