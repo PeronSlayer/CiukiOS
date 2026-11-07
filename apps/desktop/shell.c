@@ -377,8 +377,10 @@ static const struct program_info programs[] = {
     {"clock", "Clock", "haiku-clock", "accessories", NULL},
     {"help", "CiukiOS Help", "help-browser", "accessories", NULL},
     {"mixer", "Volume Control", "audio-volume-high", "accessories", NULL},
-    {"serial", "Serial Terminal", "haiku-serial", "accessories", NULL},
-    {"dcc", "Direct Cable Connection", "network-wired", "accessories", NULL},
+    /* fx-tapi: Accessories > Communications, as Windows 98 (HyperTerminal, Phone Dialer, Direct Cable Connection). */
+    {"dialer", "Phone Dialer", "x-office-address-book", "communications", "C:\\WINDOWS\\DIALER.EXE"},
+    {"serial", "Serial Terminal", "haiku-serial", "communications", NULL},
+    {"dcc", "Direct Cable Connection", "network-wired", "communications", NULL},
     {"mines", "Minesweeper", "haiku-mines", "games", NULL},
     {"solitaire", "Solitaire", "applications-games", "games", NULL},
     {"freecell", "FreeCell", "applications-games", "games", NULL},
@@ -719,7 +721,7 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
             int at = program_index(d, programs[k].name);
             if (at < 0 && !(programs[k].target && d->v3_launch)) continue;
             if (!strcmp(programs[k].category, "hidden")) continue;
-            if (!strcmp(programs[k].category, "entertainment")) { accessories=1; continue; }
+            if (!strcmp(programs[k].category, "entertainment") || !strcmp(programs[k].category, "communications")) { accessories=1; continue; }
             if (!strcmp(programs[k].category, "system-tools")) { system_tools = 1; continue; }
             if (!strcmp(programs[k].category, "accessories")) { accessories = 1; continue; }
             if (!strcmp(programs[k].category, "games")) { games = 1; continue; }
@@ -754,7 +756,23 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
                 item(m,programs[k].label,programs[k].icon,SH_ACT_LAUNCH,at,0);
         }
         break;
-    case SH_MENU_ACCESSORIES:
+    case SH_MENU_COMMUNICATIONS:
+        for (size_t k = 0; k < sizeof(programs) / sizeof(programs[0]); k++) {
+            int at = program_index(d, programs[k].name);
+            if (strcmp(programs[k].category, "communications")) continue;
+            if (programs[k].target && d->v3_launch)
+                item(m, programs[k].label, programs[k].icon, SH_ACT_WIN32_PROGRAM, (int)k, 0);
+            else if (at >= 0 && !programs[k].target)
+                item(m, programs[k].label, programs[k].icon, SH_ACT_LAUNCH, at, 0);
+        }
+        shortcut_programs_menu(d,m,kind);
+        break;
+    case SH_MENU_ACCESSORIES: {
+        int communications = 0;
+        for (size_t k = 0; k < sizeof(programs) / sizeof(programs[0]) && !communications; k++)
+            communications = !strcmp(programs[k].category, "communications") &&
+                ((programs[k].target && d->v3_launch) || (!programs[k].target && program_index(d, programs[k].name) >= 0));
+        if (communications) item(m, "Communications", "folder", SH_ACT_SUBMENU, SH_MENU_COMMUNICATIONS, 0);
         if(program_index(d,"mplayer")>=0)item(m,"Entertainment","folder",SH_ACT_SUBMENU,SH_MENU_ENTERTAINMENT,0);
         for (size_t k = 0; k < sizeof(programs) / sizeof(programs[0]); k++) {
             int at = program_index(d, programs[k].name);
@@ -770,6 +788,7 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
             item(m, desk_access_magnifier_on(d) ? "Magnifier (on)" : "Magnifier", "preferences-desktop-accessibility", SH_ACT_MAGNIFIER, 0, 0);
         }
         break;
+    }
     case SH_MENU_GAMES: {
         /* Owner 2026-10-25: the CiukiOS versions of the classic Windows games (Minesweeper, Solitaire, FreeCell,
          * Hearts) live in the Classic Games submenu; Games lists that submenu, the bundled DOS games, then the

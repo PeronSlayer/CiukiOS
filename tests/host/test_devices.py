@@ -86,7 +86,7 @@ class DeviceTests(unittest.TestCase):
             image = load('devices_png', ROOT / 'tests/host/desktop/test_desktop.py')
             target = ROOT / 'build/host/f2-75'; target.mkdir(parents=True, exist_ok=True)
             captures = sorted(frames.glob('*.xrgb'))
-            self.assertEqual(len(captures), 45)  # integrated applets, firmware dialog, game controllers and driver-pack frames; the Passwords page is an alias of User Accounts since sec-user-04 and no longer an applet row
+            self.assertEqual(len(captures), 47)  # integrated applets (Modems and Telephony since fx-tapi), firmware dialog, game controllers and driver-pack frames; the Passwords page is an alias of User Accounts since sec-user-04 and no longer an applet row
             for path in captures:
                 width, height = map(int, path.with_suffix('.size').read_text().split())
                 image.control_frame(self,path.stem,path.read_bytes(),width,height)

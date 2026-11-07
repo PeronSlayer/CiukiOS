@@ -9,7 +9,8 @@
 #define DESK_SETTINGS_OPEN_POWER 7u /* values zero; open the shell confirmation */
 enum { CP_HOME = -1, CP_DISPLAY, CP_MOUSE, CP_KEYBOARD, CP_SOUNDS, CP_DATETIME, CP_SYSTEM,
        CP_DEVICES, CP_DRIVERS, CP_NETWORK, CP_POWER, CP_ADAPTER, CP_FONTS, CP_AUTOPLAY, CP_UNINSTALL,
-       CP_JOYSTICK, CP_MULTIMEDIA, CP_USERS, CP_PASSWORDS, CP_REGIONAL, CP_INTERNET, CP_ADDHW, CP_ACCESS, CP_TASKBAR, CP_PAGES };
+       CP_JOYSTICK, CP_MULTIMEDIA, CP_USERS, CP_PASSWORDS, CP_REGIONAL, CP_INTERNET, CP_ADDHW, CP_ACCESS, CP_TASKBAR,
+       CP_MODEMS, CP_TELEPHONY, CP_PAGES };   /* fx-tapi: Win32 Modems/Telephony sheets */
 enum { CP_CAT_APPEARANCE, CP_CAT_SOUND, CP_CAT_INPUT, CP_CAT_TIME,
        CP_CAT_CONNECTIONS, CP_CAT_DEVICES, CP_CAT_SYSTEM, CP_CATEGORIES };
 struct cp_category { const char *label, *icon; };
@@ -33,6 +34,10 @@ static const struct cp_applet cp_applets[] = {
     {CP_REGIONAL, CP_CAT_TIME, "regional", "Regional Settings", "preferences-desktop-locale"},
     {CP_INTERNET, CP_CAT_CONNECTIONS, "internet", "Internet", "internet-web-browser"},
     {CP_NETWORK, CP_CAT_CONNECTIONS, "network", "Network", "network-wired"},
+    /* fx-tapi: tapi32's Modems Properties and Dialing Properties (Windows 98
+     * modem.cpl and telephon.cpl), started as /System/Win32/telephon.exe. */
+    {CP_MODEMS, CP_CAT_CONNECTIONS, "modems", "Modems", "network-transmit-receive"},
+    {CP_TELEPHONY, CP_CAT_CONNECTIONS, "telephony", "Telephony", "x-office-address-book"},
     {CP_POWER, CP_CAT_DEVICES, "power", "Power", "system-shutdown"},
     {CP_AUTOPLAY, CP_CAT_DEVICES, "storage", "Storage and removable devices", "drive-removable-media"},
     {CP_ADDHW, CP_CAT_DEVICES, "addhw", "Add New Hardware", "preferences-desktop-peripherals"},

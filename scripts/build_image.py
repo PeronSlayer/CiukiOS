@@ -30,7 +30,7 @@ BOOTSTAT_SECTOR = 9
 # system payloads only; mutable and regenerated data stays out.
 SFC_INCLUDE = ("/programs/", "/system/vmm.elf", "/system/fonts/", "/system/icons/", "/system/assets/",
                "/system/hwids/", "/system/rescue/", "/system/cursors/", "/system/sounds/", "/system/win32/", "/system/netsurf/",
-               "/system/wallpapers/", "/system/firmware/", "/windows/system/", "/windows/fonts/", "/windows/cdplayer.exe")
+               "/system/wallpapers/", "/system/firmware/", "/windows/system/", "/windows/fonts/", "/windows/cdplayer.exe", "/windows/dialer.exe")
 IMAGE_BYTES = 512 * 1024 * 1024
 HEADER = struct.Struct("<4sHHIHH")
 DEFAULT_CONFIG = b"safe=0 serial=1\n"
@@ -1053,6 +1053,10 @@ def win32_payloads(folder=None):
             sources["/System/Win32/mplayer.exe"]=folder / "fixtures" / name
         if name == "cdplayer.exe":
             sources["/WINDOWS/CDPLAYER.EXE"]=folder / "fixtures" / name
+        if name == "dialer.exe":   # fx-tapi: Phone Dialer, the RequestMakeCall recipient
+            sources["/WINDOWS/DIALER.EXE"]=folder / "fixtures" / name
+        if name == "telephon.exe":   # Control Panel > Telephony and Modems
+            sources["/System/Win32/telephon.exe"]=folder / "fixtures" / name
     # Same pinned source bytes as the native store, visible to file pickers,
     # installers and GetFontData; installed faces share this writable folder.
     native_fonts,_=font_payloads()

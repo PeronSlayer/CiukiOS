@@ -271,6 +271,12 @@ class KernelLoaderTests(unittest.TestCase):
             images+=[staged_dir/n for n in ('wscript.exe','cscript.exe','reconcile.exe','oleobject.exe',
                                             'twainscan.exe','twain_32.dll')]
         self.assertIn(folder/'fixtures/cdplayer.exe',images)
+        # fx-tapi: Phone Dialer, the Telephony/Modems helper and the TAPI
+        # client fixture bind tapi32.dll, a builtin with no census placeholder.
+        for name in ('dialer.exe','telephon.exe','tapiclient.exe'):
+            self.assertIn(folder/'fixtures'/name,images)
+        self.assertIn('tapi32.dll',exports)
+        self.assertIn('lineMakeCallA',exports['tapi32.dll'])
         missing=[]
         for image in images:
             for row in census.inspect(image.read_bytes())['imports']:

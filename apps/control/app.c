@@ -31,8 +31,8 @@ enum { C_REPEAT_DELAY=1500, C_REPEAT_SPEED, C_BLINK, C_SWAP, C_TRAILS,
        C_WHEEL, C_POINTER, C_LAYOUT_SWITCH, C_DOUBLE_TEST, C_TOUCHPAD_TAP=1520, C_TOUCHPAD_SCROLL };
 enum { C_POINTER_SCHEMES=4300, C_POINTER_ROLES, C_POINTER_BROWSE, C_POINTER_SAVE, C_POINTER_DELETE, C_POINTER_NAME, C_POINTER_FILE, C_POINTER_DEFAULT };
 enum { C_KEY_CHOICE=1540, C_KEY_ADD, C_KEY_REMOVE, C_KEY_PROPERTIES, C_KEY_DEFAULT, C_KEY_INDICATOR, C_KEY_HARDWARE };
-static const char *const page_names[CP_PAGES] = {"display", "mouse", "keyboard", "sounds", "datetime", "system", "devices", "drivers", "network", "power", "adapter", "fonts", "autoplay", "programs", "joystick", "multimedia", "users", "passwords", "regional", "internet", "addhw", "access", "taskbar"};
-static const char *const page_labels[CP_PAGES] = {"Display Properties", "Mouse", "Keyboard", "Sounds and Audio", "Date and Time", "System", "System", "System", "Network", "Power", "Display Properties", "Display Properties", "Storage and removable devices", "Add/Remove Programs", "Game controllers", "Multimedia", "User Accounts", "User Accounts", "Regional Settings", "Internet Properties", "Add New Hardware", "Accessibility Options", "Taskbar & Start Menu"};
+static const char *const page_names[CP_PAGES] = {"display", "mouse", "keyboard", "sounds", "datetime", "system", "devices", "drivers", "network", "power", "adapter", "fonts", "autoplay", "programs", "joystick", "multimedia", "users", "passwords", "regional", "internet", "addhw", "access", "taskbar", "modems", "telephony"};
+static const char *const page_labels[CP_PAGES] = {"Display Properties", "Mouse", "Keyboard", "Sounds and Audio", "Date and Time", "System", "System", "System", "Network", "Power", "Display Properties", "Display Properties", "Storage and removable devices", "Add/Remove Programs", "Game controllers", "Multimedia", "User Accounts", "User Accounts", "Regional Settings", "Internet Properties", "Add New Hardware", "Accessibility Options", "Taskbar & Start Menu", "Modems Properties", "Dialing Properties"};
 static int wallpaper_path(const char *path)
 {
     if (!path || path[0]!='/' || strstr(path,"/../") || strstr(path,"/./")) return 0;
@@ -1356,6 +1356,10 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
         }
         break;
     case C_BACK: if (e->type == DU_EV_ACTIVATE) cp_open(a, CP_HOME); break;
+    case CP_TAPI_OPEN:
+        if (e->type==DU_EV_ACTIVATE && a->host.open_telephony)
+            text(a,CP_TAPI_STATUS,a->host.open_telephony(a->host.ctx,a->page==CP_MODEMS) ? "The settings window could not be opened." : "Opening...");
+        break;
     case J_PROPERTIES: case J_NEXT: case J_CALIBRATE: case J_CAPTURE: case J_ROUTE: case J_OFF: case J_MODE: case J_GAME: case J_SAVE_GAME: case J_DEFAULT_GAME: case J_SECOND: case J_GAME_OFF:
         if (e->type==DU_EV_ACTIVATE) joystick_event(a,e->id);
         break;
@@ -1369,6 +1373,10 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
             int page=a->applet_pages[e->index];
             if (page==CP_DISPLAY && a->host.open_applet) {
                 if (a->host.open_applet(a->host.ctx,page)) text(a,C_STATUS,"Display Properties could not be opened.");
+            } else if ((page==CP_MODEMS || page==CP_TELEPHONY) && a->host.open_telephony) {
+                /* fx-tapi: as in Windows 98 the applet is its own property sheet */
+                text(a,C_STATUS,a->host.open_telephony(a->host.ctx,page==CP_MODEMS) ? (page==CP_MODEMS ? "Modems Properties could not be opened." : "Dialing Properties could not be opened.") :
+                     page==CP_MODEMS ? "Opening Modems Properties..." : "Opening Dialing Properties...");
             } else cp_open(a,page);
         }
         break;
@@ -2823,6 +2831,14 @@ static void build(struct cp_app *a)
         add(a,DU_LABEL,953,24,350,508,16,"Select an action in AutoPlay to remember a new choice.");
     } else if (a->page==CP_ADDHW) {
         aw_build(a);
+    } else if (a->page==CP_MODEMS || a->page==CP_TELEPHONY) {
+        int modems=a->page==CP_MODEMS;
+        add(a,DU_LABEL,CP_TAPI_TEXT,24,76,508,16,modems ? "Modems Properties lists the modems set up on this computer." :
+            "Dialing Properties sets how calls are dialed from each location:");
+        add(a,DU_LABEL,CP_TAPI_TEXT2,24,96,508,16,modems ? "Add installs a modem; Properties and Diagnostics change and test it." :
+            "area code, outside line, call waiting, tone or pulse, calling cards.");
+        add(a,DU_BUTTON,CP_TAPI_OPEN,24,124,220,24,modems ? "Open Modems Properties" : "Open Dialing Properties")->disabled=!a->host.open_telephony;
+        add(a,DU_LABEL,CP_TAPI_STATUS,24,160,508,16,a->host.open_telephony ? "" : "Modems and dialing settings are not available in this session.");
     } else {
         system_pages(a);
     }

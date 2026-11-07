@@ -120,6 +120,12 @@ def build(out=None):
     from scripts.win32 import glu32
     glu_base=max(d['base']+((d['size']+65535)&~65535) for d in store['dlls'])
     store['dlls']=[d for d in store['dlls'] if d['name']!='glu32.dll']+[glu32.build(out,glu_base,flags)]
+    # fx-tapi: TAPI 2.1 over the Unimodem modems; no census placeholder.
+    # Appended last so that no earlier builtin base (and no hash pinned in
+    # config/wine-upper.json or config/wine-d3d.json) moves.
+    from scripts.win32 import tapi32 as telephony
+    tapi_base=max(d['base']+((d['size']+65535)&~65535) for d in store['dlls'])
+    store['dlls']=[d for d in store['dlls'] if d['name']!='tapi32.dll']+[telephony.build(out,tapi_base,flags)]
     store['dlls'].insert(0,record)
     store['msvcrt_policy']='msvcrt.dll: Wine 10.0 PE selected by measurement (config/wine-upper.json, f5-14B); not staged until qualified'
     manifest=out/'builtin-store.json';manifest.write_text(json.dumps(store,sort_keys=True,indent=2)+'\n')
@@ -171,6 +177,9 @@ def build(out=None):
         hashes[image.name]=hashlib.sha256(image.read_bytes()).hexdigest()
     from scripts.win32 import cd_media
     for image in cd_media.build(fixture_source,out):
+        hashes[image.name]=hashlib.sha256(image.read_bytes()).hexdigest()
+    # fx-tapi: Phone Dialer, the Telephony/Modems helper and the TAPI client.
+    for image in telephony.build_programs(fixture_source,out):
         hashes[image.name]=hashlib.sha256(image.read_bytes()).hexdigest()
     # f5-15A2: offline pinned NSIS and authored CAB/INF/self-extractor inputs.
     from scripts.win32 import installer_fixture

@@ -75,6 +75,7 @@ enum { CP_SAVER_KIND=1980, CP_SAVER_ENABLE, CP_SAVER_WAIT, CP_SAVER_PREVIEW, CP_
 #define CP_FONT_SIMILARITY 903
 #define CP_FONT_REFERENCE 904
 #define CP_FONT_REFERENCE_LABEL 905
+enum { CP_TAPI_TEXT=8970, CP_TAPI_OPEN, CP_TAPI_STATUS, CP_TAPI_TEXT2 };   /* fx-tapi */
 enum { CP_FONT_INSTALL=906, CP_FONT_DELETE, CP_FONT_PICK, CP_FONT_CONFIRM };
 struct cp_font_entry {
     char family[CIUKI_FONT_NAME_MAX], style[CIUKI_FONT_NAME_MAX], file[128];
@@ -169,6 +170,7 @@ struct cp_host {
     void (*log)(void *, const char *line);                            /* serial record, optional */
     int (*mixer)(void *, int *volume, int *muted);                    /* read-only master; -1 absent */
     int (*open_applet)(void *, int page); /* separate Display or Power Management window */
+    int (*open_telephony)(void *, int modems); /* fx-tapi: Win32 Modems/Dialing Properties (telephon.exe) */
     int (*disk_management)(void *);
     int (*apply)(void *, unsigned request, int value, int flag);      /* DESK_SETTINGS */
     uint64_t (*monotonic)(void *);                                    /* nanoseconds */

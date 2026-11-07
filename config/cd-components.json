@@ -52,7 +52,7 @@
      "decision": "plan 10, row System; the TCC source snapshot also ships in \\System\\sdk\\tcc-source"},
     {"id": "windows", "title": "Windows personality (Wine-derived DLLs, CiukiOS DLLs, w32srv)", "class": "copyleft",
      "licence": "LGPL-2.1-or-later (Wine-derived libraries); CiukiOS DLLs under the system licence",
-     "paths": ["/System/Win32/", "/System/Win16/", "/WINDOWS/CDPLAYER.EXE", "/WINDOWS/WSCRIPT.EXE", "/WINDOWS/COMMAND/CSCRIPT.EXE", "/WINDOWS/TWAIN_32.DLL", "/system/licenses/WINE-*", "/system/licenses/WIN32-*"],
+     "paths": ["/System/Win32/", "/System/Win16/", "/WINDOWS/CDPLAYER.EXE", "/WINDOWS/DIALER.EXE", "/WINDOWS/WSCRIPT.EXE", "/WINDOWS/COMMAND/CSCRIPT.EXE", "/WINDOWS/TWAIN_32.DLL", "/system/licenses/WINE-*", "/system/licenses/WIN32-*"],
      "archives": ["WINE100.TXZ", "CIUKIOS.ZIP"],
      "licence_files": ["third_party/wine/COPYING.LIB", "third_party/wine/LICENSE", "third_party/wine/SOURCE-OFFER.txt", "third_party/wine/AUTHORS"],
      "decision": "plan 10, row Windows personality; lead decision O3 (Wine source on the ISO)"},
@@ -183,12 +183,13 @@
     {
       "id": "windows",
       "title": "Windows application support",
-      "description": "Wine-derived Windows libraries, the Windows server and CD Player. Windows applications require this component.",
+      "description": "Wine-derived Windows libraries, the Windows server, CD Player and Phone Dialer. Windows applications require this component.",
       "warning": "Windows applications will be unavailable. Remove Windows application support?",
       "paths": [
         "/System/Win32/",
         "/System/Win16/",
         "/WINDOWS/CDPLAYER.EXE",
+        "/WINDOWS/DIALER.EXE",
         "/WINDOWS/WSCRIPT.EXE",
         "/WINDOWS/COMMAND/CSCRIPT.EXE",
         "/WINDOWS/TWAIN_32.DLL"
