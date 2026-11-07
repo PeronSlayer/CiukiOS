@@ -29,7 +29,7 @@ includes = recipe['includes'](source) + ['-I', str(ROOT / 'src/kernel/include')]
 if args.kernel:
     includes += ['-I', str(PORT / 'libc')]
 files = [source / 'src' / n for n in recipe['SOURCES']] + [PORT / n for n in (
-    'sys_arch.c', 'stack.c', 'sockets.c', 'syscalls.c', 'control.c', 'ppp_port.c')]
+    'sys_arch.c', 'stack.c', 'sockets.c', 'syscalls.c', 'control.c', 'ppp_port.c', 'ppp_libc.c')]
 if not args.kernel:
     files += [ROOT / 'tests/host/lwip/ipx_port_fixture.c']
     files += [ROOT / 'tests/host/lwip/winsock_facade.c']

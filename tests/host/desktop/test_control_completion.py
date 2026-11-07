@@ -49,9 +49,18 @@ class ControlCompletionTests(unittest.TestCase):
             if BASELINE:
                 original = work / 'original'
                 original.mkdir()
+                # The baseline is the panel before fx-bc-cp. Integration
+                # branches that already carry it name an older revision in
+                # CIUKI_CP_BASELINE; an identical revision has no baseline.
+                revision = os.environ.get('CIUKI_CP_BASELINE', 'HEAD')
+                same = True
                 for source in ('app.c', 'datetime.inc', 'hardware.inc', *baseline_files):
-                    content = subprocess.check_output(['git', 'show', f'HEAD:apps/control/{source}'], cwd=ROOT)
+                    content = subprocess.check_output(['git', 'show', f'{revision}:apps/control/{source}'], cwd=ROOT)
                     (original / source).write_bytes(content)
+                    same = same and content == (ROOT / 'apps/control' / source).read_bytes()
+                if same:
+                    print(f'NOTE baseline {name}: {revision} already carries this panel; set CIUKI_CP_BASELINE to a pre-fx-bc-cp revision')
+                    return
                 paths[1] = original / 'app.c'
             binary = work / name
             subprocess.run(['clang', '-std=c17', '-D_POSIX_C_SOURCE=200809L', '-O1', '-g',

@@ -28,20 +28,29 @@ static inline void cc_yield(void) { sched_yield(); }
 #else
 /* The first lookup precedes guard acquisition. Recursive acquisition must
  * never revisit the loader while owning the manager guard. */
-static uintptr_t cc_thread_proc,cc_sleep_proc;
+static uintptr_t cc_thread_proc,cc_sleep_proc; /* 0: not looked up, 1: unavailable */
+/* A loader that cannot resolve kernel32 (GetModuleHandleA or GetProcAddress
+ * returning NULL, as in the H1 host loader) must not make the guard call
+ * address 0. The failed lookup is cached so the guard never revisits it. */
+static inline uintptr_t cc_kernel_export(uintptr_t *slot,const char *name) {
+  uintptr_t address=__atomic_load_n(slot,__ATOMIC_ACQUIRE);
+  if(!address){void *kernel=GetModuleHandleA("kernel32.dll");
+    address=kernel ? (uintptr_t)GetProcAddress(kernel,name) : 0;
+    if(!address)address=1;
+    __atomic_store_n(slot,address,__ATOMIC_RELEASE);}
+  return address==1 ? 0 : address;
+}
 static inline uintptr_t cc_thread(void) {
   typedef uint32_t (W32API *fn)(void);
-  uintptr_t address=__atomic_load_n(&cc_thread_proc,__ATOMIC_ACQUIRE);
-  if(!address){address=(uintptr_t)GetProcAddress(GetModuleHandleA("kernel32.dll"),"GetCurrentThreadId");
-    __atomic_store_n(&cc_thread_proc,address,__ATOMIC_RELEASE);}
-  return ((fn)address)();
+  uintptr_t address=cc_kernel_export(&cc_thread_proc,"GetCurrentThreadId");
+  /* Without the export the process has one identifiable thread: Win32
+   * thread IDs are never 0, so 1 stays distinct from the unowned guard. */
+  return address ? ((fn)address)() : 1u;
 }
 static inline void cc_yield(void) {
   typedef void (W32API *fn)(uint32_t);
-  uintptr_t address=__atomic_load_n(&cc_sleep_proc,__ATOMIC_ACQUIRE);
-  if(!address){address=(uintptr_t)GetProcAddress(GetModuleHandleA("kernel32.dll"),"Sleep");
-    __atomic_store_n(&cc_sleep_proc,address,__ATOMIC_RELEASE);}
-  ((fn)address)(1); /* Block briefly so a preempted lower-priority owner can run. */
+  uintptr_t address=cc_kernel_export(&cc_sleep_proc,"Sleep");
+  if(address)((fn)address)(1); /* Block briefly so a preempted lower-priority owner can run. */
 }
 #endif
 static struct { uintptr_t owner; unsigned depth; } cc_manager;

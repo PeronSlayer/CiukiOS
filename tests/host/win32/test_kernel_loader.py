@@ -366,7 +366,12 @@ class KernelLoaderTests(unittest.TestCase):
             self.assertEqual(sources['/System/Win32/is5boot.exe'],folder/'is5boot.exe')
             self.assertIn('/system/licenses/IS5-blast.txt',sources)
             self.assertEqual((folder/'is5boot.exe').read_bytes()[:2],b'MZ')
-            self.assertFalse(any(p.startswith('/WINDOWS/SYSTEM/') for p in sources))
+            # fx-bc-ax: Windows Script Host and TWAIN place their components in
+            # C:\WINDOWS\SYSTEM as Windows 98 does; nothing else of the Win32
+            # store goes there (the store itself stays under /System/Win32).
+            system={p for p in sources if p.startswith('/WINDOWS/SYSTEM/')}
+            wsh_twain={'/WINDOWS/SYSTEM/'+n for n in ('jscript.dll','vbscript.dll','scrrun.dll','wshom.ocx','twain_32.dll')}
+            self.assertIn(system,(set(),wsh_twain))
             combined=directories|{'/System','/system/licenses'}
             self.assertEqual(len(combined),len({d.casefold() for d in combined}))
             # f5-20C: 32 + nine absent-DLL W21 stubs (+ mciavi32.dll, f5-12B);

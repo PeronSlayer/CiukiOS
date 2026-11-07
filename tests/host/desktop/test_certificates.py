@@ -220,7 +220,12 @@ class CertificateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='cp-certs-',dir=parent) as directory:
             work=Path(directory);fixtures(work);binary=work/'test'
             original=work/'tls-original.c'
-            original.write_bytes(subprocess.check_output(['git','show','HEAD:sdk/netsurf/port/tls.c'],cwd=ROOT))
+            # The regression baseline is TLS without personal roots. HEAD stops
+            # being that baseline once fx-bc-cp is committed (integration
+            # branches): name an older revision in CIUKI_CP_TLS_BASELINE then.
+            revision=os.environ.get('CIUKI_CP_TLS_BASELINE','HEAD')
+            original.write_bytes(subprocess.check_output(['git','show',revision+':sdk/netsurf/port/tls.c'],cwd=ROOT))
+            baseline=original.read_bytes()!=(ROOT/'sdk/netsurf/port/tls.c').read_bytes()
             flags=['clang','-std=c17','-D_DEFAULT_SOURCE','-D_POSIX_C_SOURCE=200809L','-DCIUKI_HOST',
                 '-O1','-g','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all',
                 '-I'+str(ROOT/'apps/control'),'-I'+str(ROOT/'third_party/bearssl/inc'),
@@ -228,12 +233,15 @@ class CertificateTests(unittest.TestCase):
                 '-I'+str(BASE/'source/netsurf/frontends/framebuffer/ciuki'),
                 str(ROOT/'tests/host/desktop/certificates_test.c'),str(ROOT/'apps/control/certificates.c'),
                 str(BASE/'prefix/lib/libbearssl.a'),'-o',str(binary)]
-            subprocess.run([*flags,'-DCP_TLS_SOURCE="'+str(original)+'"'],check=True)
-            result=subprocess.run([binary,work],capture_output=True,text=True,env=os.environ)
-            self.assertNotEqual(result.returncode,0)
-            self.assertIn('validate(tls,leaf,"fixture.example")==0',result.stderr)
-            print('PASS baseline: original TLS ignores an imported personal root and fails the real verifier assertion')
-            shutil.rmtree(work/'roots')
+            if baseline:
+                subprocess.run([*flags,'-DCP_TLS_SOURCE="'+str(original)+'"'],check=True)
+                result=subprocess.run([binary,work],capture_output=True,text=True,env=os.environ)
+                self.assertNotEqual(result.returncode,0)
+                self.assertIn('validate(tls,leaf,"fixture.example")==0',result.stderr)
+                print('PASS baseline: original TLS ignores an imported personal root and fails the real verifier assertion')
+            else:
+                print('NOTE baseline: '+revision+' already carries this tls.c; set CIUKI_CP_TLS_BASELINE to a pre-fx-bc-cp revision')
+            shutil.rmtree(work/'roots',ignore_errors=True)
             subprocess.run(flags,check=True)
             subprocess.run([binary,work],check=True,env=os.environ)
 

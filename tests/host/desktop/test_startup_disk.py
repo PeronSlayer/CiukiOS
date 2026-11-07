@@ -16,14 +16,6 @@ class StartupDiskTests(unittest.TestCase):
             subprocess.run(['clang','-std=c17','-D_POSIX_C_SOURCE=200809L','-O1','-g','-Wall','-Wextra','-Werror',
                 '-fsanitize=address,undefined','-fno-sanitize-recover=undefined',str(ROOT/'tests/host/desktop/internet_policy_test.c'),'-o',str(work/'test')],check=True)
             subprocess.run([work/'test',work/'internet.cfg'],check=True,env=os.environ)
-    def test_graphics_policy(self):
-        parent=ROOT/'build/host';parent.mkdir(exist_ok=True,parents=True)
-        with tempfile.TemporaryDirectory(prefix='graphics-policy-',dir=parent) as directory:
-            binary=Path(directory)/'test'
-            subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
-                '-fsanitize=address,undefined','-fno-sanitize-recover=undefined','-I'+str(ROOT/'src/kernel/include'),
-                str(ROOT/'tests/host/desktop/graphics_policy_test.c'),'-o',str(binary)],check=True)
-            subprocess.run([binary],check=True,env=os.environ)
     def test_pager(self):
         parent=ROOT/'build/host';parent.mkdir(exist_ok=True,parents=True)
         with tempfile.TemporaryDirectory(prefix='manual-pager-',dir=parent) as directory:

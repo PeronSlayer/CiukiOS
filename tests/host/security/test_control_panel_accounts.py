@@ -54,6 +54,9 @@ PANEL += ['apps/control/fonts_service.c', 'apps/desktop/win32_launch.c',
           'sdk/libreg/registry.c', 'sdk/libreg/storage.c', 'sdk/libreg/transport.c']
 
 PANEL += ['apps/control/certificates.c', *runpy.run_path(str(ROOT/'apps/control/certificate_sources.py'))['CRYPTO']]
+# fx-bc-cp provider.c links the integrated nw2 share store (apps/netshare).
+PANEL += [f'apps/netshare/{n}.c' for n in ('config', 'secrets', 'auth')]
+PANEL += ['third_party/bearssl/src/symcipher/des_ct_cbcenc.c']  # des_ct/des_support come with CRYPTO
 INCLUDE += ["-I"+str(ROOT/"third_party/bearssl/inc"),"-I"+str(ROOT/"third_party/bearssl/src")]
 
 

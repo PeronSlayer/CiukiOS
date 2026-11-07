@@ -77,7 +77,7 @@ int ciuki_dun_input(struct netif *interface)
 }
 static err_t observed_ip_output(struct netif *n,struct pbuf *p,const ip4_addr_t *target)
 {
-    err_t e=dun.ip_output(n,p,target);if(!e) {sys_prot_t f=sys_arch_protect();dun.activity=cu_now();sys_arch_unprotect(f);}return e;
+    err_t e=(dun.ip_output)(n,p,target); /* VJ pulls in lwip/ip.h: not the ip_output() macro */if(!e) {sys_prot_t f=sys_arch_protect();dun.activity=cu_now();sys_arch_unprotect(f);}return e;
 }
 static void configure(void *unused)
 {

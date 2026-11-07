@@ -511,6 +511,7 @@ Contract constants use their published names. No host headers required.
 #define ENOSYS 38
 #define ENOTEMPTY 39
 #define EPROTO 71
+#define CIUKI_EPROTO EPROTO
 #define EOVERFLOW 75
 #define EILSEQ 84
 #define ENOTSOCK 88
@@ -595,7 +596,6 @@ Contract constants use their published names. No host headers required.
 #define CIUKI_ENAMETOOLONG ENAMETOOLONG
 #define CIUKI_ENOSYS ENOSYS
 #define CIUKI_ENOTEMPTY ENOTEMPTY
-#define CIUKI_EPROTO EPROTO
 #define CIUKI_EOVERFLOW EOVERFLOW
 #define CIUKI_EILSEQ EILSEQ
 #define CIUKI_EMSGSIZE EMSGSIZE
@@ -1417,6 +1417,39 @@ struct ciuki_net_counters {
     uint64_t tx_errors;
     uint64_t rx_unknown;
 };
+```
+
+Native MPR management: GET/SET bindings and provider password callbacks.
+GET/SET is machine policy, password is a session operation. All strings
+are bounded copied records. Old/new password fields are always erased.
+
+```c
+#define NET_PROVIDER_ADMIN 0x4305u
+#define CIUKI_NETWORK_ADMIN_GET 0u
+#define CIUKI_NETWORK_ADMIN_SET 1u
+#define CIUKI_NETWORK_ADMIN_PASSWORD 2u
+#define CIUKI_NETWORK_CLIENT 1u
+#define CIUKI_NETWORK_TCPIP 2u
+struct ciuki_network_admin {
+    uint32_t version;
+    uint32_t size;
+    uint32_t operation;
+    uint32_t generation;
+    uint32_t installed;
+    uint32_t bindings;
+    char server[256];
+    char user[128];
+    char old_password[16];
+    char password[16];
+    uint32_t wins_mode;
+```
+
+0 DHCP, 1 explicit, 2 disabled
+
+```c
+uint32_t wins[2];
+    char scope[64];
+};
 #define CIUKI_NETWORK_VERSION 1u
 #define CIUKI_NETWORK_MAP 1u
 #define CIUKI_NETWORK_DISCONNECT 2u
@@ -1511,6 +1544,45 @@ DHCP renew/release are transient. No user pointers occur in these records.
 #define CIUKI_NETCTL_SET 1u
 #define CIUKI_NETCTL_RENEW 2u
 #define CIUKI_NETCTL_RELEASE 3u
+```
+
+Call 90, distinct copied record. CONNECT queues work; GET never dials.
+A link belongs to its verified interactive UID/session, not its caller PID.
+Secrets are input-only and cleared in every returned record.
+
+```c
+#define CIUKI_DUN_VERSION 1u
+#define CIUKI_DUN_GET 16u
+#define CIUKI_DUN_CONNECT 17u
+#define CIUKI_DUN_DISCONNECT 18u
+#define CIUKI_DUN_OFFLINE 0u
+#define CIUKI_DUN_DIALING 1u
+#define CIUKI_DUN_NEGOTIATING 2u
+#define CIUKI_DUN_CONNECTED 3u
+#define CIUKI_DUN_FAILED 4u
+#define CIUKI_DUN_ENCRYPTED_PASSWORD 1u
+#define CIUKI_DUN_ENCRYPT_DATA 2u
+#define CIUKI_DUN_DEFAULT_ROUTE 4u
+#define CIUKI_DUN_DIRECT 8u
+struct ciuki_dialup {
+    uint32_t version;
+    uint32_t size;
+    uint32_t generation;
+    uint32_t state;
+    uint32_t port;
+    uint32_t baud;
+    uint32_t flags;
+    uint32_t idle_seconds;
+    uint32_t address;
+    uint32_t peer;
+    uint32_t dns[2];
+    int32_t error;
+    uint32_t received;
+    uint32_t transmitted;
+    char phone[64];
+    char user[128];
+    char password[128];
+};
 #define CIUKI_NET_MEDIA_AUTO 1u
 #define CIUKI_NET_MEDIA_10 2u
 #define CIUKI_NET_MEDIA_100 4u
@@ -9426,6 +9498,7 @@ operation is CIUKI_NET_INFO_*; bytes must match the corresponding record.
 
 ```c
 int ciuki_net_info(unsigned operation, void *record, uint32_t bytes);
+int ciuki_dialup_control(unsigned operation, struct ciuki_dialup *);
 #endif
 ```
 

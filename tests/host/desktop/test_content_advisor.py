@@ -79,7 +79,10 @@ class AdvisorTests(unittest.TestCase):
     def test_production_fetch_regression(self):
         parent=ROOT/'build/host';parent.mkdir(parents=True,exist_ok=True)
         source=(ROOT/'sdk/netsurf/port/fetch_ciuki.c').read_text()
-        original=subprocess.check_output(['git','show','HEAD:sdk/netsurf/port/fetch_ciuki.c'],cwd=ROOT,text=True)
+        # Baseline: fetch without rating admission. Integration branches that
+        # already carry fx-bc-cp name an older revision in CIUKI_CP_FETCH_BASELINE.
+        revision=os.environ.get('CIUKI_CP_FETCH_BASELINE','HEAD')
+        original=subprocess.check_output(['git','show',revision+':sdk/netsurf/port/fetch_ciuki.c'],cwd=ROOT,text=True)
         def function(text,start):
             at=text.index(start);brace=text.index('{',at);depth=1;i=brace+1
             # These bodies have no brace characters in string literals.
@@ -91,7 +94,9 @@ class AdvisorTests(unittest.TestCase):
             at=source.index('struct ciuki_fetch {');end=source.index('\n};',at)+3
             (work/'fetch_record.inc').write_text(source[at:end]+'\n')
             (work/'fetch_notify.inc').write_text(function(source,'static bool notify('))
-            for name,text in (('old',original),('current',source)):
+            runs=(('old',original),('current',source)) if original!=source else (('current',source),)
+            if original==source:print('NOTE baseline: '+revision+' already carries this fetch_ciuki.c; set CIUKI_CP_FETCH_BASELINE to a pre-fx-bc-cp revision')
+            for name,text in runs:
                 (work/'fetch_event.inc').write_text(function(text,'static bool http_event('))
                 (work/'fetch_poll.inc').write_text(function(text,'static void poll_fetch('))
                 binary=work/name

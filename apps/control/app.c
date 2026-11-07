@@ -739,7 +739,6 @@ void cp_jobs_poll(struct cp_app *a)
     dun_poll(a);
     np_poll(a);
     mm_poll(a);
-    codec_poll(a);
     dun_tick(a);
     game_poll(a);
     setup_poll(a);
@@ -1178,7 +1177,6 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
     if (web_event(a,e)) return;
     if (dun_event(a,e)) return;
     if (np_event(a,e)) return;
-    if(codec_event(a,e))return;
     if(e->id==CP_MM_OPEN && a->host.codec_begin && e->type==DU_EV_ACTIVATE && a->page==CP_MULTIMEDIA) {a->codec_open=1;codec_submit(a,CPC_LIST);build(a);return;}
     if (mm_event(a,e)) return;
     if (setup_event(a,e)) return;

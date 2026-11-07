@@ -389,6 +389,8 @@ MIDI frame=121622 reset
 > sysinfo all name 4
 = 0 'cdaudio'
 > sysinfo all name 5
+= 0 'mpegvideo'
+> sysinfo all name 6
 = 282 ''
 > sysinfo waveaudio quantity
 = 0 '1'

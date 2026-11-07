@@ -179,7 +179,7 @@ class NetworkTests(unittest.TestCase):
             "-ffunction-sections","-fdata-sections",*build["includes"](source),"-I"+str(ROOT / "src/kernel/include")]
         # The host file list of tests/host/lwip/run.py (f2-100 added control.c
         # and the settings/bridge units the stack links against).
-        files=[source / "src" / name for name in build["SOURCES"]]+[port / name for name in ("sys_arch.c","stack.c","sockets.c","syscalls.c","control.c","ppp_port.c")]
+        files=[source / "src" / name for name in build["SOURCES"]]+[port / name for name in ("sys_arch.c","stack.c","sockets.c","syscalls.c","control.c","ppp_port.c","ppp_libc.c")]
         files += [ROOT / "src/kernel/net" / name for name in ("bridge.c","packet_pool.c","config.c")]+[ROOT / "src/kernel/lib/fmt.c"]
         # Keep this host stack's production dependencies in sync with
         # tests/host/lwip/run.py: sockets.c includes IPX code even though the

@@ -81,6 +81,13 @@ err_t netbuf_ref(struct netbuf *b,const void *p,u16_t n) { (void)b;(void)p;(void
 err_t netconn_sendto(struct netconn *c,struct netbuf *b,const ip_addr_t *ip,u16_t port)
 { (void)c;(void)b;(void)ip;(void)port;assert(0);return ERR_MEM; }
 err_t netconn_gethostbyname(const char *name,ip_addr_t *ip) { (void)name;(void)ip;assert(0);return ERR_MEM; }
+/* fx-bc-cp adapter bindings: both adapters bound, no interface attached,
+ * so the transport never pins a connection to an interface here. */
+struct netif *netif_list;
+uint32_t network_binding_mask(void) { return 3; }
+err_t tcpip_callback_wait(tcpip_callback_fn fn,void *ctx) { fn(ctx);return ERR_OK; }
+struct netif *ip4_route(const ip4_addr_t *dest) { (void)dest;return 0; }
+err_t netconn_bind_if(struct netconn *conn,u8_t index) { (void)conn;(void)index;assert(0);return ERR_ARG; }
 static void run(unsigned delay0,err_t result0,unsigned delay1,err_t result1,int cancel,int expected,unsigned count)
 {
     clock_ms=attempts=deleted=session_bytes=0;cancelled_at=cancel;

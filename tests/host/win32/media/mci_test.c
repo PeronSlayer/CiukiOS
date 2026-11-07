@@ -311,7 +311,10 @@ static void shortcuts_and_commands(void) {
   expect("sysinfo all name 1", 0, "waveaudio");
   expect("sysinfo all name 3", 0, "avivideo");
   expect("sysinfo all name 4", 0, "cdaudio");
-  expect("sysinfo all name 5", MCIERR_OUTOFRANGE, 0);
+  /* ActiveMovie appends MPEGVideo after the original Windows 9x [mci]
+   * entries (SYSTEM.INI order), so it is the fifth and last name. */
+  expect("sysinfo all name 5", 0, "mpegvideo");
+  expect("sysinfo all name 6", MCIERR_OUTOFRANGE, 0);
   expect("sysinfo waveaudio quantity", 0, "1");
   expect("sysinfo cdaudio quantity", 0, "1");
   expect("sysinfo waveaudio installname", 0, "waveaudio");

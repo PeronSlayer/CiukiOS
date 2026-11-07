@@ -223,14 +223,14 @@ int main(int argc,char **argv)
     assert(a.codec_open && a.codec_busy && codec_pending && !u.dialog.kind);
     cp_jobs_poll(&a);assert(a.codec_busy && !a.codec_catalog.count);
     codec_ready=1;cp_jobs_poll(&a);
-    struct du_widget *codecs=du_get(&u,8700);
+    struct du_widget *codecs=du_get(&u,9400);
     assert(!a.codec_busy && codecs && codecs->kind==DU_LISTVIEW && codecs->count==3);
     assert(!strcmp(codecs->items[0].text[0],"GSM 6.10") && !strcmp(codecs->items[1].text[0],"Cinepak"));
-    assert(du_get(&u,8702)->disabled && du_get(&u,8704)->disabled); /* retained system codecs */
-    ev=(struct du_event){.type=DU_EV_SELECT,.id=8700,.index=2};u.event(&u,&ev,u.user);
-    assert(a.codec_selected==2 && !du_get(&u,8702)->disabled && !du_get(&u,8704)->disabled);
+    assert(du_get(&u,9402)->disabled && du_get(&u,9404)->disabled); /* retained system codecs */
+    ev=(struct du_event){.type=DU_EV_SELECT,.id=9400,.index=2};u.event(&u,&ev,u.user);
+    assert(a.codec_selected==2 && !du_get(&u,9402)->disabled && !du_get(&u,9404)->disabled);
     mm_frame(&u,pixels,argv[1],"codecs");
-    ev=(struct du_event){.type=DU_EV_ACTIVATE,.id=8701};u.event(&u,&ev,u.user);
+    ev=(struct du_event){.type=DU_EV_ACTIVATE,.id=9401};u.event(&u,&ev,u.user);
     assert(strstr(u.dialog.text,"Authored external codec") && strstr(u.dialog.text,"msacm.fixture") && strstr(u.dialog.text,"fixture.acm"));du_dialog_close(&u);
     cp_open(&a,CP_MOUSE);
     ev=(struct du_event){.type=DU_EV_CHANGE,.id=find(&u,"Touchpad tapping")->id,.index=0};u.event(&u,&ev,u.user);
