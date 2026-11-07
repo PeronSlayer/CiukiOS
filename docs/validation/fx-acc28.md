@@ -54,6 +54,38 @@ owner:
 3. Stage the media on the optical drive instead of `/System/MEDIA`.
 4. A free-space budget for the canonical image.
 
+### Follow-up: running `INSTALL.EXE` from `D:` (lead request, 2026-11-07)
+
+The lead asked for a draft recipe that runs `INSTALL.EXE` from the media
+drive without the `C:\MEDIA` copy, as a Windows 98 user would install from a
+CD. The draft was not written, because the installer cannot run from a
+read-only source:
+
+- Shadow Warrior's installer renames `$sourcedir$\SWSW12.SHR` to `.EXE`, runs
+  the self-extractor, and renames it back (`fx-games20-playbook-B.md`, lines
+  46 and 64).
+- Calibration on image `bfb587cd` recorded the failure from `D:`: "File not
+  found on the install disk" (`tests/dos-titles/calibrate/shadowwarrior.json`,
+  steps `original-installer-1..3`).
+- In the DOS session, `D:` is a read-only view of the host system volume and
+  `E:` is a read-only view of the CD. A rename there returns DOS error 5
+  (`dos_file_vm.c`, `dos_unified_ifs.c`). Neither view has a copy-on-write
+  layer. The same source rename appears in the playbook for Raptor, Duke
+  Nukem II, Hocus Pocus and Wacky Wheels.
+
+Space accounting against the 119.7 MB free on img27:
+
+| Route | DOS writes | C: journal | Staged on host C: | Need with pagefile and logs |
+| --- | ---: | ---: | ---: | ---: |
+| Current: copy to `C:\MEDIA`, media in `/System/MEDIA` | 13.4 + 29.7 MB | ~86.5 MB | 13.4 MB | ~121 MB (fails) |
+| No copy, install from `D:` (requested) | 29.7 MB | ~59.6 MB | 13.4 MB | ~94 MB, but the installer fails |
+| Copy kept, media staged on the CD (`E:`) | 13.4 + 29.7 MB | ~86.5 MB | 0 | ~108 MB (about 12 MB margin) |
+
+The only saving the installer allows is the staged media on the host volume:
+13.4 MB, if the runner stages the archive on a generated CD. The runner
+already attaches xorriso optical fixtures as `ciuki-optical`. The `C:` copy
+stays.
+
 A related product gap is recorded here but not changed. INT 21h free space
 on the managed C: reports the inner FAT (36.7 MB free at the end of this
 run), not the outer space the journal can still take. An installer that
