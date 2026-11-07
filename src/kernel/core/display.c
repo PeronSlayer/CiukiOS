@@ -870,6 +870,14 @@ int display_fullscreen_lfb(struct display_lfb *out)
  * register list; the firmware provider with a BIOS mode set. The DOS VM
  * monitor grants the VGA ports directly only behind the latter. */
 bool display_fullscreen_native(void) { return fullscreen_display && fullscreen_native; }
+/* fx-t30-dosvga review 2: the bound display driver's id ("s3savage", ...),
+ * so that the DOS VM monitor guards a chipset's extension registers only
+ * where it knows them. Null without a bound driver. */
+const char *display_fullscreen_driver_id(void)
+{
+    const struct display_driver *d=display_driver_bound();
+    return d ? d->id : 0;
+}
 unsigned display_fullscreen_dac_bits(void)
 {
     if (!fullscreen_display || switching) return 0;

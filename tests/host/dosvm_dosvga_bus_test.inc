@@ -8,6 +8,7 @@ static struct {
     uint8_t ri,wi,rc,wc,pending[3],bits;
     bool ac_data,reading;
 } dosvga_bus;
+static unsigned dosvga_bus_dac_reads; /* fx-t30-dosvga: 3C9h reads (768 per full DAC capture) */
 static uint8_t dosvga_bus_in(uint16_t p)
 {
     switch (p) {
@@ -20,7 +21,7 @@ static uint8_t dosvga_bus_in(uint16_t p)
     case 0x3C7: return dosvga_bus.reading ? 3 : 0;
     case 0x3C8: return dosvga_bus.wi;
     case 0x3C9: {
-        CHECK(dosvga_bus.reading);
+        CHECK(dosvga_bus.reading); dosvga_bus_dac_reads++;
         uint8_t v=dosvga_bus.clut[dosvga_bus.ri][dosvga_bus.rc];
         if (++dosvga_bus.rc==3) { dosvga_bus.rc=0; dosvga_bus.ri++; }
         return dosvga_bus.bits==8 ? v : v>>2;

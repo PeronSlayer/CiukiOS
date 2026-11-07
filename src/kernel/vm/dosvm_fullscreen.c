@@ -16,13 +16,35 @@
 static struct dosvm *fullscreen_owner;
 /* fx-t30-dosvga (T23 img30 18cc885e, Duke Nukem 3D: 125096 vga_io exits
  * and 971 ms per 5 s window in a VGA full screen, 3C4h 117176 of them):
- * the owner of a VGA full screen behind the firmware provider holds every
- * VGA port and the aperture directly, as Windows 98's VDD does not trap
- * the ports of the VM that owns the display (Q75008). Nothing is shadowed
- * while it runs; the switch away reads the adapter back (registers, DAC,
- * written planes: vga_hardware_capture_pages). A native provider keeps
- * the filtered shadow policy (arch/vga_io.h). */
+ * the owner of a VGA full screen behind the firmware provider holds the
+ * hot VGA ports and the aperture directly, as Windows 98's VDD does not
+ * trap the ports of the VM that owns the display (Q75008). Nothing is
+ * shadowed while it runs; the switch away reads the adapter back
+ * (registers, DAC, written planes: vga_hardware_capture_pages). The CRTC
+ * pair keeps the shadow in every profile (S3 CR38h/CR39h never reach the
+ * adapter); the S3 sequencer extensions a direct owner can unlock are
+ * snapshotted at the grant and restored at the revocation (sr_guard),
+ * since the return is VBE 4F04h DL=02h + 4F02h + the 2D driver's
+ * re-initialisation, not a full reprogramming. A native provider keeps the
+ * filtered shadow policy (arch/vga_io.h). */
 static bool fullscreen_direct;
+/* fx-t30-dosvga review 2: the S3 sequencer extension registers that hold
+ * mode state, from X.Org xf86-video-savage SavageSave/SavageWriteMode
+ * ("save seq extended regs for DCLK PLL programming": SR0Eh, SR0Fh,
+ * SR12h, SR13h, SR29h; MCLK SR10h/SR11h; SR15h, SR18h, SR1Bh, SR30h;
+ * "flat panel expansion registers" SR54h-SR5Bh on the mobile series) and
+ * the native provider's own list (supersavage_mode.c sr_regs: SR58h-SR5Ah
+ * are computed status, SR5Bh bit 0 the one control). SR08h=06h unlocks
+ * the space (RE046-B; X.Org "unlock extended seq regs"); the lock value
+ * itself is restored last. Only with the s3savage driver bound: unlocking
+ * SR08h is S3 programming, another chipset's sequencer is not touched. */
+struct fs_sr_row { uint8_t index, mask; };
+static const struct fs_sr_row fs_sr_guard[]={
+    {0x0E,0xFF},{0x0F,0xFF},{0x10,0xFF},{0x11,0xFF},{0x12,0xFF},{0x13,0xFF},{0x15,0xFF},{0x18,0xFF},
+    {0x1B,0xFF},{0x29,0xFF},{0x30,0xFF},{0x54,0xFF},{0x55,0xFF},{0x56,0xFF},{0x57,0xFF},{0x5B,0x01}};
+#define FS_SR_ROWS (sizeof(fs_sr_guard)/sizeof(fs_sr_guard[0]))
+static uint8_t fs_sr_saved[FS_SR_ROWS], fs_sr08;
+static bool fs_sr_armed;
 static bool fullscreen_busy, fullscreen_return;
 /* Power owns this inhibition until reversible rollback/resume completes;
  * a terminal quiesce retains it for the rest of the boot. */
@@ -102,6 +124,53 @@ static void fs_out(void *arg, uint16_t p, uint8_t v) { (void)arg; if (fs_access(
 static uint8_t fs_read(void *arg, unsigned a) { return fs_access() ? ((volatile uint8_t *)arg)[a] : 0xFF; }
 static void fs_write(void *arg, unsigned a, uint8_t v) { if (fs_access()) ((volatile uint8_t *)arg)[a]=v; }
 static struct vga_hardware_bus hardware;
+static bool sr_guard_adapter(void)
+{
+    const char *id=display_fullscreen_driver_id();
+    return id && !strncmp(id,"s3savage",9);
+}
+static uint8_t sr_read(uint8_t index) { hardware.out(hardware.arg,0x3C4,index); return hardware.in(hardware.arg,0x3C5); }
+static void sr_write(uint8_t index, uint8_t value) { hardware.out(hardware.arg,0x3C4,index); hardware.out(hardware.arg,0x3C5,value); }
+/* At the grant, after the guest's mode is loaded: the adapter's values. */
+static void sr_guard_save(void)
+{
+    fs_sr_armed=false;
+    if (!fullscreen_direct || !sr_guard_adapter()) return;
+    uint32_t flags=irq_save();
+    uint8_t index=hardware.in(hardware.arg,0x3C4);
+    fs_sr08=sr_read(0x08);
+    sr_write(0x08,0x06);
+    for (unsigned i=0;i<FS_SR_ROWS;i++) fs_sr_saved[i]=sr_read(fs_sr_guard[i].index);
+    sr_write(0x08,fs_sr08);
+    hardware.out(hardware.arg,0x3C4,index);
+    irq_restore(flags);
+    fs_sr_armed=true;
+}
+/* At the revocation, before the provider's 4F04h restore: what the guest
+ * changed goes back, the lock last; the record names the rows (bit n:
+ * fs_sr_guard[n]) and the lock values. */
+static void sr_guard_restore(struct dosvm_key key)
+{
+    if (!fs_sr_armed) return;
+    fs_sr_armed=false;
+    uint32_t flags=irq_save();
+    uint8_t index=hardware.in(hardware.arg,0x3C4);
+    uint8_t lock=sr_read(0x08);
+    sr_write(0x08,0x06);
+    unsigned diff=0, rows=0;
+    for (unsigned i=0;i<FS_SR_ROWS;i++) {
+        uint8_t now=sr_read(fs_sr_guard[i].index), mask=fs_sr_guard[i].mask;
+        if (!((now^fs_sr_saved[i])&mask)) continue;
+        sr_write(fs_sr_guard[i].index,(uint8_t)((now&~mask)|(fs_sr_saved[i]&mask)));
+        diff++; rows|=1u<<i;
+    }
+    sr_write(0x08,fs_sr08);
+    hardware.out(hardware.arg,0x3C4,index);
+    irq_restore(flags);
+    if (lock!=fs_sr08) diff++;
+    klog("[dosvm] fullscreen_sr_restore vm=%u generation=%u guard=s3 diff=%u rows=%04x lock=%02x->%02x",
+        key.id,key.generation,diff,rows,lock,fs_sr08);
+}
 /* fx-war2ret (acc-dos-games war2, Beta ee36794b, run 07899f25): a VGA full
  * screen passes Input Status 1 to the adapter with the other VGA ports, as
  * Windows 98 gives a full-screen VM the display. An adapter whose VR bit
@@ -218,6 +287,22 @@ int dosvm_fullscreen_port(uint16_t port, unsigned width, bool write, uint32_t *v
             bool inactive=((p==0x3B4 || p==0x3B5 || p==0x3BA) && (misc&1)) ||
                 ((p==0x3D4 || p==0x3D5 || p==0x3DA) && !(misc&1));
             if (inactive) { result|=0xFFu<<(8*i); continue; }
+            /* fx-t30-dosvga (review 1): between a hotkey or a return request
+             * and the worker's capture the direct owner runs trapped for up
+             * to FS_PARK_MS, and its shadow (indexes, attribute flip-flop,
+             * DAC cursor) was not maintained while it ran direct. A port
+             * the direct profile grants goes straight to the adapter, byte
+             * for byte, in the owner's order; the CRTC pair, 3C3h and the
+             * undecoded addresses keep the shadow path below; a status
+             * read's VR/DE bits are still replaced by dosvm_fullscreen_status
+             * when the adapter's are not a scanout. */
+            static const struct arch_vga_grant direct_grant={.owner=true,.direct=true};
+            if (fullscreen_direct && !arch_vga_port_denied(p,&direct_grant)) {
+                if (write) hardware.out(hardware.arg,(uint16_t)p,(uint8_t)(*value>>(8*i)));
+                else byte=hardware.in(hardware.arg,(uint16_t)p);
+                result|=(uint32_t)byte<<(8*i);
+                continue;
+            }
             uint8_t *index=p==0x3C4 ? &g->seq_index : p==0x3CE ? &g->gc_index :
                 (p==0x3B4 || p==0x3D4) ? &g->crtc_index : 0;
             /* Keep the full index: masking an S3 extension into a standard
@@ -328,8 +413,14 @@ void dosvm_fullscreen_model_begin(struct dosvm *v)
     uint32_t flags=irq_save(); uint32_t pages=collect_dirty(v,false); irq_restore(flags);
     bool palette=v->fullscreen_transfer_ax==0x1007 || v->fullscreen_transfer_ax==0x1009;
     /* fx-t30-dosvga: a direct owner's registers, indexes, flip-flop and DAC
-     * are the adapter's, not the shadow's: read them all back. */
-    if (fullscreen_direct) (void)vga_hardware_capture_service(&v->vga,&hardware,dirty_planes(pages),palette);
+     * cursor are the adapter's, not the shadow's: read them back. The 256
+     * DAC entries (768 reads) only for the services that return them or
+     * derive from them (AX=1015h read register, 1017h read block, 101Bh
+     * sum to gray scale); a setting service writes only what it changed
+     * (vga_hardware_update compares with the model it started from), so a
+     * model DAC the guest bypassed costs nothing there (review 3). */
+    bool dac=v->fullscreen_transfer_ax==0x1015 || v->fullscreen_transfer_ax==0x1017 || v->fullscreen_transfer_ax==0x101B;
+    if (fullscreen_direct) (void)vga_hardware_capture_owner(&v->vga,&hardware,dirty_planes(pages),palette,dac);
     else (void)vga_hardware_capture_shadow(&v->vga,&hardware,dirty_planes(pages),0,0,palette);
     for (unsigned i=0;i<16;i++) {
         transfer_palette[i]=v->vga.attr[i];
@@ -656,9 +747,11 @@ int dosvm_fullscreen_enter(struct dosvm_key key)
         goto resume;
     }
     if ((e=display_fullscreen_checkpoint("vga-load",0))) goto rollback;
-    /* fx-t30-dosvga: behind the firmware provider the return is a BIOS mode
-     * set, which reprograms whatever the guest wrote: the VGA owner gets
-     * every port. A native provider's restore list keeps the filter. */
+    /* fx-t30-dosvga: behind the firmware provider the VGA owner gets the hot
+     * ports (arch/vga_io.h direct profile); the return is the provider's
+     * VBE 4F04h state restore and 4F02h mode set, with the CRTC pair kept
+     * trapped and the S3 sequencer extensions guarded below. A native
+     * provider's restore list keeps the filter. */
     fullscreen_direct=!fullscreen_linear && !display_fullscreen_native();
     unsigned bad=0;
     if (fullscreen_linear) {
@@ -685,6 +778,7 @@ int dosvm_fullscreen_enter(struct dosvm_key key)
         e=-EIO; goto rollback;
     }
     if (!dosvm_valid(key) || !same_key(key,dosvm_focused_key())) { e=-EINTR; goto rollback; }
+    sr_guard_save(); /* the adapter's S3 sequencer extensions, after the guest's mode load */
     if ((e=display_fullscreen_checkpoint("guest-grant",0))) goto rollback;
     if (fullscreen_power) { e=-EBUSY; goto rollback; }
     if ((e=map_aperture(v,true))) { map_aperture(v,false); goto rollback; }
@@ -720,10 +814,11 @@ int dosvm_fullscreen_enter(struct dosvm_key key)
             key.id,key.generation,FS_STATUS_READS);
     /* fx-t30-dosvga: the port profile of this lease (arch/vga_io.h). */
     if (!fullscreen_linear)
-        klog("[dosvm] fullscreen_ports vm=%u generation=%u policy=%s provider=%s status=%s capture=%s",
+        klog("[dosvm] fullscreen_ports vm=%u generation=%u policy=%s provider=%s status=%s capture=%s crtc=shadow sr_guard=%s",
             key.id,key.generation,fullscreen_direct ? "direct" : "filtered",
             display_fullscreen_native() ? "native-driver" : "firmware-video",
-            fullscreen_status_virtual ? "vm-clock" : "adapter",fullscreen_direct ? "hardware" : "shadow");
+            fullscreen_status_virtual ? "vm-clock" : "adapter",fullscreen_direct ? "hardware" : "shadow",
+            fs_sr_armed ? "s3" : "none");
     goto resume;
 rollback:
     {
@@ -811,10 +906,19 @@ int dosvm_fullscreen_leave(struct dosvm_key key, bool background)
             vga_hardware_capture_pages(&v->vga,&hardware,wanted,capture_expired,&until) :
             vga_hardware_capture_shadow(&v->vga,&hardware,wanted,capture_expired,&until,true);
         capture=captured==wanted ? "complete" : "partial";
+    } else if (parked && fullscreen_direct && !fullscreen_linear && !fullscreen_model_changed) {
+        /* Review 4: a park timeout leaves the VM suspended in its window,
+         * but the ports and the aperture are revoked already, so the
+         * registers and the DAC the direct owner wrote are read back
+         * (not the planes: their bound is the park's). */
+        vga_hardware_read_registers(&v->vga,&hardware,false);
+        v->vga.changes++; v->vga.display_changes++;
+        capture="registers";
     }
     bool capture_lost=captured!=wanted;
     uint64_t capture_ms=g_ticks-capture_began;
     display_fullscreen_checkpoint("vga-captured",capture_lost ? -ETIMEDOUT : 0);
+    sr_guard_restore(key); /* before the provider's 4F04h/4F02h restore */
     if (transfer_vm==v) transfer_vm=0;
     fullscreen_dirty=0;
     v->fullscreen_model=false; transfer_restore(v);

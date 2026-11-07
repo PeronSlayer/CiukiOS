@@ -43,6 +43,7 @@ static void t30_denied_all(void)
 }
 static struct dosvm *t30_vm(const char *name, struct dosvm_key *key)
 {
+    memset(fs_bitmap,0xFF,sizeof(fs_bitmap)); /* the TSS map starts all denied (gdt_init) */
     struct ciuki_dosvm_command w;
     CHECK(!create_window(0,name,&w));
     *key=(struct dosvm_key){w.id,w.generation};
@@ -85,8 +86,10 @@ static void test_t30_audit(void)
     CHECK((map[0x3BC/8]&0xF0)==0xF0 && map[8192]==0xFF);
     CHECK(!t30_direct_denied(0x3C4) && !t30_direct_denied(0x3C5) && !t30_direct_denied(0x3CE) &&
           !t30_direct_denied(0x3CF) && !t30_direct_denied(0x3C0) && !t30_direct_denied(0x3C8) &&
-          !t30_direct_denied(0x3C9) && !t30_direct_denied(0x3D4) && !t30_direct_denied(0x3D5) &&
-          !t30_direct_denied(0x3DA) && t30_direct_denied(0x3C3) && t30_direct_denied(0x3BC));
+          !t30_direct_denied(0x3C9) && !t30_direct_denied(0x3DA) && t30_direct_denied(0x3C3) &&
+          t30_direct_denied(0x3BC));
+    /* Review 2: the CRTC pair stays trapped in the direct profile too. */
+    CHECK(t30_direct_denied(0x3D4) && t30_direct_denied(0x3D5) && t30_direct_denied(0x3B4) && t30_direct_denied(0x3B5));
     /* Direct without a scanout retrace bit (fx-war2ret): only the status
      * addresses exit. */
     struct arch_vga_grant toggling={.owner=true,.direct=true,.status_virtual=true};
@@ -119,10 +122,9 @@ static void test_t30_replay(void)
     dosvga_bus_reset(6);
     t30_enter(v,key);
     CHECK(fs_grant.direct && !fs_grant.status_virtual);
-    CHECK(strstr(last_dosvm_log,"fullscreen_ports") && strstr(last_dosvm_log,"policy=direct") &&
-          strstr(last_dosvm_log,"provider=firmware-video") && strstr(last_dosvm_log,"status=adapter") &&
-          strstr(last_dosvm_log,"capture=hardware"));
-    unsigned port_exits_before=v->perf.io_dispatches;
+    CHECK(strstr(last_ports_log,"policy=direct") && strstr(last_ports_log,"provider=firmware-video") &&
+          strstr(last_ports_log,"status=adapter") && strstr(last_ports_log,"capture=hardware") &&
+          strstr(last_ports_log,"crtc=shadow") && strstr(last_ports_log,"sr_guard=none"));
     t30_exits=0;
     /* n=176: 117176 OUT DX,AX 3C4h (SR02 map mask, one plane column after
      * another), 7128 OUT DX,AX 3CEh (GR08 bit mask / GR04 read map). */
@@ -142,7 +144,7 @@ static void test_t30_replay(void)
     unsigned total=mix_3c4+mix_3ce+500+140+5+1+768+1+3;
     printf("fx-t30-dosvga replay: cycles=%u exits=%u (img30 window n=176: 125096 exits, 971009 us)\n",total,t30_exits);
     CHECK(t30_exits*100u<125096u); /* the directive's bound: under 1 % of the img30 figure */
-    CHECK(t30_exits==0 && v->perf.io_dispatches==port_exits_before);
+    CHECK(t30_exits==140); /* only the 70 page flips' CRTC words (review 2), forwarded by the shadow */
     /* The adapter has the guest's last values: nothing was swallowed. */
     CHECK(dosvga_bus.si==2 && dosvga_bus.seq[2]==(1u<<((mix_3c4-1)&3)));
     CHECK(dosvga_bus.gi==8 && dosvga_bus.gc[8]==0xA5 && dosvga_bus.gc[4]==(((mix_3ce-2)>>1)&3));
@@ -189,7 +191,7 @@ static void test_t30_roundtrip(void)
     t30_out(v,0x3C9,1,0x2A); t30_out(v,0x3C9,1,0x35); t30_out(v,0x3C9,1,0x3F);
     t30_out(v,0x3C8,1,38); t30_out(v,0x3C9,1,0x11); t30_out(v,0x3C9,1,0x22); /* partial triplet */
     t30_out(v,0x3C6,1,0xFE);
-    CHECK(!t30_exits);
+    CHECK(t30_exits==2); /* the two CRTC words, forwarded by the shadow */
     CHECK(dosvga_bus.ac_data && dosvga_bus.ai==0x31 && dosvga_bus.wc==2);
     /* Return to the desktop by the API (the desktop's own request). */
     CHECK(!dosvm_fullscreen_leave(key,false)); t30_denied_all();
@@ -218,6 +220,7 @@ static void test_t30_roundtrip(void)
     /* The guest continues: a fresh AC transaction (every real sequence
      * resets the flip-flop with a status read first) and entry 38 from its
      * red component. */
+    t30_exits=0;
     (void)t30_in(v,0x3DA); t30_out(v,0x3C0,1,0x31); t30_out(v,0x3C0,1,0x05);
     t30_out(v,0x3C9,1,0x11); t30_out(v,0x3C9,1,0x22); t30_out(v,0x3C9,1,0x33);
     CHECK(!t30_exits && dosvga_bus.attr[0x11]==0x05 && !dosvga_bus.ac_data);
@@ -405,6 +408,158 @@ static void test_t30_exceptions(void)
     fs_port_in=0; fs_port_out=0;
     puts("PASS fx-t30-dosvga exceptions: a toggling retrace bit keeps 3BAh/3DAh trapped under direct ownership; a native provider keeps the filtered shadow policy");
 }
+/* 8. Review 1: the hold window. Between the key and the worker's capture
+ * the owner runs trapped; its cycles reach the adapter byte for byte, in
+ * its own order, with no stale shadow in between. */
+static void test_t30_hold(void)
+{
+    window_fixtures();
+    struct dosvm_key key; struct dosvm *v=t30_vm("VGA hold window",&key);
+    dosvga_bus_reset(6);
+    t30_enter(v,key);
+    t30_exits=0;
+    (void)t30_in(v,0x3DA); t30_out(v,0x3C0,1,0x31);   /* AC index written, data pending */
+    t30_out(v,0x3C8,1,38);                            /* DAC write index */
+    t30_out(v,0x3C4,1,4);                             /* sequencer index SR04 */
+    CHECK(!t30_exits && dosvga_bus.ac_data && dosvga_bus.wi==38 && dosvga_bus.si==4);
+    (void)dosvm_fullscreen_input(INPUT_KEY,0x38,1);
+    CHECK(dosvm_fullscreen_input(INPUT_KEY,0x0F,1)); t30_denied_all();
+    /* The pending AC data byte: through the monitor, straight to 3C0h,
+     * without a status read in between. */
+    t30_out(v,0x3C0,1,0x05);
+    CHECK(t30_exits==1 && dosvga_bus.attr[0x11]==0x05 && !dosvga_bus.ac_data && dosvga_bus.ai==0x31);
+    CHECK(t30_in(v,0x3C8)==38);                       /* the adapter's cursor, not a shadow's */
+    t30_out(v,0x3C9,1,0x11); t30_out(v,0x3C9,1,0x22); t30_out(v,0x3C9,1,0x33);
+    CHECK(dosvga_bus.clut[38][0]==0x11<<2 && dosvga_bus.clut[38][2]==0x33<<2 && dosvga_bus.wi==39);
+    t30_out(v,0x3C5,1,0x0E);                          /* data for the index the guest selected directly */
+    CHECK(dosvga_bus.seq[4]==0x0E && dosvga_bus.si==4);
+    t30_out(v,0x3C4,2,0x0702u); CHECK(dosvga_bus.seq[2]==7);
+    (void)t30_in(v,0x3DA); t30_out(v,0x3C0,1,0x20);   /* display on again, index state */
+    unsigned exits=t30_exits;
+    dosvm_fullscreen_poll(); CHECK(!v->fullscreen && !fullscreen_owner);
+    (void)dosvm_fullscreen_input(INPUT_KEY,0x0F,0); (void)dosvm_fullscreen_input(INPUT_KEY,0x38,0);
+    CHECK(t30_exits==exits && v->vga.attr[0x11]==0x05 && v->vga.dac[38][1]==0x22 && v->vga.seq[4]==0x0E && v->vga.seq[2]==7);
+    CHECK(v->vga.attr_index==0x20 && !v->vga.attr_data_phase && v->vga.dac_index==39 && v->vga.seq_index==2);
+    struct ciuki_input_event out;
+    while (dosvm_fullscreen_desktop_event(&out)) {}
+    CHECK(dosvm_input_focus(key,true));
+    t30_finish(key);
+    fs_port_in=0; fs_port_out=0;
+    puts("PASS fx-t30-dosvga hold window: trapped AC data, DAC cursor read, DAC triplet and sequencer data after a direct index reach the adapter exactly; captured after the poll");
+}
+/* 9. Review 2: the CRTC pair stays trapped in the direct profile; S3's
+ * CR38h/CR39h unlocks and the CR extension space never reach the adapter,
+ * the standard registers do. */
+static void test_t30_crtc_lock(void)
+{
+    window_fixtures();
+    struct dosvm_key key; struct dosvm *v=t30_vm("VGA CRTC lock",&key);
+    dosvga_bus_reset(6);
+    t30_enter(v,key);
+    CHECK(!t30_passed(0x3D4,1) && !t30_passed(0x3D5,1) && !t30_passed(0x3B4,1) && !t30_passed(0x3B5,1));
+    uint8_t ci=dosvga_bus.ci;
+    t30_exits=0;
+    t30_out(v,0x3D4,2,0x4838u); t30_out(v,0x3D4,2,0xA039u);   /* the X.Org unlock words */
+    t30_out(v,0x3D4,1,0x40); t30_out(v,0x3D5,1,0x01);         /* CR40 bit 0: engine enable */
+    t30_out(v,0x3D4,1,0x31); t30_out(v,0x3D5,1,0x08);         /* CR31 bit 3: planar override */
+    CHECK(t30_exits==6);
+    CHECK(!dosvga_bus.crtc[0x38] && !dosvga_bus.crtc[0x39] && !dosvga_bus.crtc[0x40] && !dosvga_bus.crtc[0x31]);
+    CHECK(dosvga_bus.ci==ci && v->vga.crtc_index==0x31);
+    t30_out(v,0x3D4,2,0x120Cu); t30_out(v,0x3D4,1,0x0D); t30_out(v,0x3D5,1,0x34);
+    CHECK(dosvga_bus.crtc[0x0C]==0x12 && dosvga_bus.crtc[0x0D]==0x34 && dosvga_bus.ci==0x0D);
+    CHECK(!dosvm_fullscreen_leave(key,false));
+    CHECK(v->vga.crtc[0x0C]==0x12 && v->vga.crtc[0x0D]==0x34 && v->vga.crtc_index==0x0D);
+    t30_finish(key);
+    fs_port_in=0; fs_port_out=0;
+    puts("PASS fx-t30-dosvga CRTC lock: 3B4h/3B5h/3D4h/3D5h trapped under direct ownership, CR38h/CR39h/CR40h/CR31h never written, standard CRTC forwarded and captured");
+}
+/* 10. Review 2: the S3 sequencer extensions a direct owner can unlock are
+ * snapshotted at the grant and restored at the revocation, the lock last;
+ * another chipset's sequencer is never touched. */
+static void test_t30_sr_guard(void)
+{
+    window_fixtures();
+    struct dosvm_key key; struct dosvm *v=t30_vm("VGA SR guard",&key);
+    dosvga_bus_reset(6);
+    dosvga_bus.seq[0x08]=0x00; dosvga_bus.seq[0x12]=0x3A; dosvga_bus.seq[0x13]=0x51;
+    dosvga_bus.seq[0x54]=0x11; dosvga_bus.seq[0x5B]=0x10; dosvga_bus.seq[0x15]=0x22;
+    fs_driver_id="s3savage";
+    t30_enter(v,key);
+    CHECK(strstr(last_ports_log,"sr_guard=s3") && fs_sr_armed && fs_sr08==0x00);
+    CHECK(dosvga_bus.seq[0x08]==0x00 && dosvga_bus.si==v->vga.seq_index); /* the snapshot left the lock and the index */
+    t30_exits=0;
+    t30_out(v,0x3C4,2,0x0608u);                                /* SR08h unlock */
+    t30_out(v,0x3C4,2,0x5512u); t30_out(v,0x3C4,2,0x6613u);    /* DCLK PLL */
+    t30_out(v,0x3C4,2,0x3354u); t30_out(v,0x3C4,2,0xFF5Bu);    /* panel expansion, status/control */
+    t30_out(v,0x3C4,2,0x0F02u);                                /* a standard write, kept */
+    CHECK(!t30_exits && dosvga_bus.seq[0x12]==0x55 && dosvga_bus.seq[0x54]==0x33 && dosvga_bus.seq[0x08]==0x06);
+    unsigned logs=sr_logs;
+    CHECK(!dosvm_fullscreen_leave(key,false));
+    CHECK(sr_logs==logs+1 && strstr(last_sr_log,"guard=s3 diff=5 rows=") && strstr(last_sr_log,"lock=06->00"));
+    CHECK(strstr(last_sr_log,"rows=8830")); /* SR12h (4), SR13h (5), SR54h (11), SR5Bh (15) */
+    CHECK(dosvga_bus.seq[0x12]==0x3A && dosvga_bus.seq[0x13]==0x51 && dosvga_bus.seq[0x54]==0x11);
+    CHECK(dosvga_bus.seq[0x5B]==0xFE && dosvga_bus.seq[0x15]==0x22 && dosvga_bus.seq[0x08]==0x00);
+    CHECK(dosvga_bus.seq[2]==0x0F && v->vga.seq[2]==0x0F);
+    /* Nothing changed: diff=0, the lock untouched. */
+    t30_enter(v,key); logs=sr_logs;
+    CHECK(!dosvm_fullscreen_leave(key,false));
+    CHECK(sr_logs==logs+1 && strstr(last_sr_log,"diff=0 rows=0000 lock=00->00"));
+    /* Not S3: no guard, no sequencer extension cycle, the record says so. */
+    fs_driver_id="trident"; dosvga_bus_reset(6); dosvga_bus.seq[0x12]=0x3A;
+    t30_enter(v,key);
+    CHECK(strstr(last_ports_log,"sr_guard=none") && !fs_sr_armed);
+    t30_out(v,0x3C4,2,0x0608u); t30_out(v,0x3C4,2,0x5512u);
+    logs=sr_logs;
+    CHECK(!dosvm_fullscreen_leave(key,false));
+    CHECK(sr_logs==logs && dosvga_bus.seq[0x12]==0x55);
+    fs_driver_id=0;
+    t30_finish(key);
+    fs_port_in=0; fs_port_out=0;
+    puts("PASS fx-t30-dosvga SR guard: S3 clock/panel sequencer extensions and the SR08h lock restored at the revocation with a record; no-change and non-S3 cases");
+}
+/* 11. Review 3: a full-screen INT 10h reads the DAC back only for the
+ * services that return it. */
+static void test_t30_service_dac(void)
+{
+    window_fixtures();
+    struct dosvm_key key; struct dosvm *v=t30_vm("VGA service DAC",&key);
+    dosvga_bus_reset(6);
+    t30_enter(v,key);
+    dosvga_bus_dac_reads=0;
+    int10(v,0x0F00,0,0,0);                 /* get mode */
+    CHECK(dosvga_bus_dac_reads==0);
+    int10(v,0x1000,0x0107,0,0);            /* set palette register 07h */
+    CHECK(dosvga_bus_dac_reads==0);
+    int10(v,0x1010,0x0005,0x1122,0x3300);  /* set DAC register 5 (DH red, CH green, CL blue): writes, no read-back */
+    CHECK(dosvga_bus_dac_reads==0 && dosvga_bus.clut[5][0]==0x33<<2 && dosvga_bus.clut[5][1]==0x11<<2 && dosvga_bus.clut[5][2]==0x22<<2);
+    int10(v,0x1015,0x0005,0,0);            /* read DAC register: the model needs the adapter's */
+    CHECK(dosvga_bus_dac_reads==768);
+    CHECK(!dosvm_fullscreen_leave(key,false));
+    CHECK(dosvga_bus_dac_reads==768*2);    /* the leave-time capture */
+    t30_finish(key);
+    fs_port_in=0; fs_port_out=0;
+    puts("PASS fx-t30-dosvga service DAC: no 768-read DAC capture on AH=0Fh/10h setting services, one on AX=1015h and one at the switch away");
+}
+/* 12. Review 4: a park timeout still reads the registers and the DAC
+ * back (the ports and the aperture are revoked), not the planes. */
+static void test_t30_park_timeout(void)
+{
+    window_fixtures();
+    struct dosvm_key key; struct dosvm *v=t30_vm("VGA park timeout",&key);
+    dosvga_bus_reset(6);
+    t30_enter(v,key);
+    t30_out(v,0x3C4,2,0x0902u); t30_out(v,0x3C8,1,9); t30_out(v,0x3C9,1,1); t30_out(v,0x3C9,1,2); t30_out(v,0x3C9,1,3);
+    v->fullscreen_parked=false; /* the guest never reaches its checkpoint */
+    uint64_t began=g_ticks;
+    CHECK(!dosvm_fullscreen_leave(key,false));
+    CHECK(g_ticks-began>=FS_PARK_MS && v->fullscreen_suspended && v->fullscreen_error==-ETIMEDOUT);
+    CHECK(strstr(last_return_log,"park=timeout") && strstr(last_return_log,"capture=registers"));
+    CHECK(v->vga.seq[2]==9 && v->vga.dac[9][0]==1 && v->vga.dac[9][2]==3);
+    v->fullscreen_suspended=false; v->fullscreen_error=0;
+    t30_finish(key);
+    fs_port_in=0; fs_port_out=0;
+    puts("PASS fx-t30-dosvga park timeout: registers and DAC read back after the park's bound");
+}
 static void test_t30dosvga(void)
 {
     test_t30_audit();
@@ -414,4 +569,9 @@ static void test_t30dosvga(void)
     test_t30_paths();
     test_t30_background();
     test_t30_exceptions();
+    test_t30_hold();
+    test_t30_crtc_lock();
+    test_t30_sr_guard();
+    test_t30_service_dac();
+    test_t30_park_timeout();
 }

@@ -82,6 +82,27 @@ different in kind: the VM that owns the display is not trapped at all.
   status read, the DAC's write index readback. Shared-register reference
   for the audit table; the mobile SuperSavage's extension restore is the
   native provider's concern, which keeps the filtered profile.
+- [Windows 95 DDK, ENABLE_TRAPS (Function 13) / DISABLE_TRAPS](https://techshelps.github.io/MSDN/WIN95DDK/HTML/S28AF.HTM)
+  and [PRE_HIRES_SAVE_RESTORE (Function 39)](https://techshelps.github.io/MSDN/WIN95DDK/HTML/S28BD.HTM):
+  "The Main VDD only traps these ports when a 4 plane VGA application is
+  running" (the chipset's BLTer and extended ports, during a mode change
+  too); the S3 example mini-VDD dispatches the save/restore hook "to the
+  exact same routine as PRE_HIRES_TO_VGA"; "Save everything that you
+  use." The mini-VDD, not the Main VDD, owns the chipset's extension
+  state across a switch: the SR guard above is that role.
+- [X.Org xf86-video-savage `savage_driver.c`](https://ftp.kaist.ac.kr/NetBSD/NetBSD-release-10/xsrc/external/mit/xf86-video-savage/dist/src/savage_driver.c)
+  (NetBSD mirror; the freedesktop host refuses automated fetches):
+  `SavageSave` unlocks with `VGAOUT8(0x3c4, 0x08); ... VGAOUT8(0x3c5, 0x06)`
+  and saves SR08h, SR0Eh, SR0Fh, SR10h, SR11h, SR12h, SR13h, SR15h, SR18h,
+  SR1Bh, SR29h, SR30h and SR54h-SR5Bh (mobile); `SavageWriteMode` restores
+  them and the CRTC keys `CR38h=48h`, `CR39h=A0h`. The guard's row list.
+- `src/kernel/drivers/video/s3savage/savage2d.c` (init: `saved38`,
+  `saved39`, `saved_sr08`, `saved40` read back from the adapter) and
+  `supersavage_mode.c` (`sr_regs`: SR58h-SR5Ah status, SR5Bh bit 0): the
+  real return path adopts the keys it finds.
+- VBE 2.0 function 04h (save/restore state, CX bits 0-3: hardware, BIOS
+  data, DAC, register state): img30's entry calls `4F04h DL=00h/01h`
+  (lines 765-779) and the return `4F04h DL=02h` (line 1445).
 - IBM VGA Technical Reference (register addresses 3B4h-3DAh), as the
   repository's `vga_hardware.c` already applies it: the internal palette
   reads back only with the Palette Address Source clear; 3C0h returns the
@@ -116,13 +137,21 @@ different in kind: the VM that owns the display is not trapped at all.
 Two profiles, chosen per lease and recorded (`[dosvm] fullscreen_ports`):
 
 - **direct** (the firmware-video provider, the T23 panel's only path): the
-  owner holds every decoded VGA register and the aperture; nothing is
-  shadowed while it runs; the switch away reads the adapter back with
+  owner holds the hot VGA registers and the aperture; nothing is shadowed
+  while it runs; the switch away reads the adapter back with
   `vga_hardware_capture_pages` (registers, DAC, the written planes);
   `dosvm_fullscreen_model_begin` (a guest INT 10h served by the synthetic
   VGA BIOS) reads the registers back the same way before the service
-  runs. The return to the desktop is the provider's BIOS mode set, which
-  reprograms every register the guest can reach, S3 extensions included.
+  runs (`vga_hardware_capture_owner`, the 256 DAC entries only for
+  AX=1015h/1017h/101Bh, which return or derive from them; a setting
+  service writes only what it changed). The CRTC pair 3B4h/3B5h/3D4h/3D5h
+  stays trapped through the shadow in this profile too (review 2, lead
+  decision): the img30 per-port totals (3C4h 214499, 3CEh 7128, 3DAh 103,
+  3C9h 48, the CRTC never ranked) make that free, and it keeps S3's
+  CR38h/CR39h unlocks and the CR extension space (CR31h, CR3Ah, CR40h,
+  CR58h, CR66h-CR6Bh) out of the guest's reach. The sequencer space is
+  direct because 3C4h is the hot port; the S3 extensions a guest could
+  unlock there (SR08h=06h) are guarded: see "Return path" below.
 - **filtered** (a native provider's lease): the policy before this change,
   unchanged, including the exact shadow cursors and
   `vga_hardware_capture_shadow`. The native provider's restore list covers
@@ -138,8 +167,9 @@ The port table (`arch/vga_io.h`, `arch_vga_port_table`, 48 rows,
 | --- | --- | --- | --- | --- |
 | 3B0h-3B3h, 3B6h-3B9h, 3BBh, 3CBh, 3CDh, 3D0h-3D3h, 3D6h-3D9h, 3DBh-3DFh | none | denied (the model answers FFh / ignores, as before) | denied | - |
 | 3BCh-3BFh | parallel port | denied, never granted | denied | - |
-| 3B4h/3D4h, 3C4h, 3CEh | index | direct | trapped (shadow index) | read back (3C4h, 3CEh, CRTC index read) |
-| 3B5h/3D5h | CRTC data | direct | trapped (CR38h/CR39h filter) | 25 registers read back |
+| 3C4h, 3CEh | index | direct | trapped (shadow index) | read back (3C4h, 3CEh) |
+| 3B4h/3D4h | CRTC index | trapped (shadow index; S3 CR38h/CR39h never written) | trapped | index read back |
+| 3B5h/3D5h | CRTC data | trapped (standard CR00h-CR18h forwarded, extensions dropped) | trapped | 25 registers read back |
 | 3C5h, 3CFh | data | direct | direct while the shadow index is standard | 5 + 9 registers read back |
 | 3C0h, 3C1h | attribute controller | direct | trapped (shadow flip-flop) | address from 3C0h; palette 00h-0Fh with the source clear; the flip-flop phase only where the adapter shows it (QEMU: 3C0h reads 00h in the data state); IBM-class VGA hides it and the capture takes the index state |
 | 3C2h | misc output write / status 0 read | direct | trapped | 3CCh |
@@ -154,10 +184,62 @@ return, the stop, power preparation and the watchdog (first-frame /
 progress / owner-lost) through `dosvm_fullscreen_leave`, whose first act
 is `arch_vga_io(false)`; `dosvm_fullscreen_switch` re-evaluates the grant
 at every task switch and denies the whole table for any task but the live
-owner's. A trapped cycle between a hotkey and the capture is still
-forwarded to the adapter through the monitor (the guest holds the display
-until the capture), then read back. A windowed or background VM never
-holds a port: its cycles go to its own model.
+owner's. A windowed or background VM never holds a port: its cycles go to
+its own model.
+
+**The hold window (review 1).** Between the key (or the return request)
+and the worker's capture the owner runs trapped for up to `FS_PARK_MS`,
+and its shadow (indexes, attribute flip-flop, DAC cursor) was not
+maintained while it ran direct. `dosvm_fullscreen_port` therefore passes
+a direct owner's trapped cycle on a port the direct profile grants
+straight to the adapter, byte for byte in the owner's order (no status
+read, no shadow resync, no index assumption); the CRTC pair, 3C3h and the
+undecoded addresses keep the shadow path, and a status read's VR/DE bits
+are still replaced by `dosvm_fullscreen_status` on a toggling adapter.
+The capture that follows reads the adapter. (The earlier text here said
+such cycles were "forwarded through the monitor" as if the shadow were
+current: it was not.)
+
+**Return path and the S3 sequencer guard (review 2).** The firmware
+provider's return is not a full reprogramming of the adapter: img30
+BOOT.LOG lines 1444-1466 show VBE `4F04h DL=02h` (restore the state saved
+by `4F04h DL=01h` before entry, CX=000Fh), `4F02h` for the desktop mode
+(4118h), `4F01h`, then the 2D driver's re-initialisation, which reads
+CR38h/CR39h/SR08h/CR40h back from the adapter and adopts them as the
+firmware's keys (`savage2d.c` init). The CR space is closed by the trapped
+CRTC pair; the SR space is open, so `dosvm_fullscreen.c` snapshots at the
+grant (after the guest's mode load) and restores at the revocation
+(before the provider's 4F04h) the registers X.Org's
+xf86-video-savage `SavageSave`/`SavageWriteMode` treat as mode state:
+SR0Eh, SR0Fh, SR12h, SR13h, SR29h ("save seq extended regs for DCLK PLL
+programming"), SR10h/SR11h (MCLK), SR15h, SR18h, SR1Bh, SR30h, and
+SR54h-SR57h plus SR5Bh bit 0 ("flat panel expansion registers", mobile
+series; SR58h-SR5Ah are computed status in the native provider's own
+list), with SR08h=06h as the unlock ("unlock extended seq regs") and the
+lock value itself restored last. The record is
+`[dosvm] fullscreen_sr_restore vm= generation= guard=s3 diff=N rows=XXXX
+lock=AA->BB` (bit n of `rows` = row n of `fs_sr_guard`). The guard runs
+only with the `s3savage` driver bound (`display_fullscreen_driver_id`):
+unlocking SR08h is S3 programming and another chipset's sequencer is not
+touched; `fullscreen_ports ... sr_guard=none` says so. The Windows 95 DDK
+describes the same division of labour: the Main VDD traps the chipset's
+"BLTer and extended ports" only while "a 4 plane VGA application is
+running" or during a mode change, and the mini-VDD's
+ENABLE_TRAPS/DISABLE_TRAPS (Function 13) and PRE_HIRES_SAVE_RESTORE
+(Function 39, "Save everything that you use") hook the switches; the
+page for SAVE_REGISTERS/RESTORE_REGISTERS itself was not found on the
+mirror, so no claim is made about its contents.
+
+**Park timeout (review 4).** When the park times out, the ports and the
+aperture are already revoked, so a direct owner's registers and DAC are
+read back (`vga_hardware_read_registers`, `capture=registers` in
+`fullscreen_return`); the planes keep the park's bound as before.
+
+**Attribute flip-flop (review 5).** Neither RE046-B's register list nor
+X.Org's savage driver (which uses the generic `vgaHW` attribute handling)
+exposes the attribute controller's index/data flip-flop state on S3; the
+documented acceptance stands (the address survives, the capture takes the
+index state on an adapter that hides the phase).
 
 Accepted differences from the shadow (Windows 98 has the same): a DAC
 triplet or an attribute data byte pending at the exact switch instant is
@@ -166,7 +248,9 @@ adapter's own readback (`vga_sentry_begin/restore`) instead of the shadow.
 
 Records for the next T23 trial: `[dosvm] fullscreen_ports vm=1
 generation=G policy=direct provider=firmware-video status=adapter
-capture=hardware` right after `fullscreen=1`; `vm_perf_vga ...
+capture=hardware crtc=shadow sr_guard=s3` right after `fullscreen=1`;
+`[dosvm] fullscreen_sr_restore ... diff=` at every switch away (diff=0 for
+a game that touched no extension); `vm_perf_vga ...
 fullscreen=1 ... exits=` and `vm_perf_cost ... cause=vga_io` near zero and
 no `vm_perf_port ... port=03c4` row in a full-screen window;
 `fullscreen_return ... capture=complete ... registers=hardware` at the
@@ -213,6 +297,21 @@ made here; the figure is recorded for a separate directive.
 7. `exceptions`: a toggling retrace bit keeps 3BAh/3DAh trapped under
    direct ownership; a native provider keeps the filtered policy, the
    trapped word route and the S3 unlock filter.
+8. `hold window` (review 1): after Alt+Tab a pending attribute data byte,
+   a DAC cursor read, a DAC triplet and sequencer data after a directly
+   selected index reach the adapter exactly; the model has them after the
+   poll.
+9. `CRTC lock` (review 2): 3B4h/3B5h/3D4h/3D5h trapped under direct
+   ownership; the X.Org unlock words and CR40h/CR31h never written;
+   standard CRTC forwarded and captured.
+10. `SR guard` (review 2): an unlocked guest's SR12h/SR13h/SR54h/SR5Bh
+    writes restored at the revocation with `diff=5 rows=8830
+    lock=06->00`; `diff=0` when untouched; no cycle and `sr_guard=none`
+    with another driver bound.
+11. `service DAC` (review 3): no 768-read capture on AH=0Fh and the
+    AH=10h setting services, one on AX=1015h, one at the switch away.
+12. `park timeout` (review 4): registers and DAC read back after the
+    park's bound (`capture=registers`).
 
 The older ownership tests that encode the filtered policy
 (`test_dosvga_indexed`, `test_dosvga_bus`, `test_dosvga_direct`,

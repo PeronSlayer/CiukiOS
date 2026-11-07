@@ -131,15 +131,17 @@ void arch_vga_io(bool on) { fs_ports=on; arch_vga_bitmap(fs_bitmap,on); }
  * direct ownership. fs_grant keeps the last grant for the tests. */
 static bool fs_native;
 static struct arch_vga_grant fs_grant;
+static const char *fs_driver_id; /* "s3savage" arms the sequencer guard */
+const char *display_fullscreen_driver_id(void) { return fs_driver_id; }
 /* The audited expectation of the direct profile, written out port by port
  * (IBM VGA Technical Reference register addresses), independent of the
- * production table: the owner holds 3B4h/3B5h, 3BAh, 3C0h-3C2h, 3C4h-3CAh,
- * 3CCh, 3CEh/3CFh, 3D4h/3D5h and 3DAh; 3C3h (subsystem enable), the
- * undecoded addresses, the parallel port 3BCh-3BFh and every other port
- * stay denied. */
+ * production table: the owner holds 3BAh, 3C0h-3C2h, 3C4h-3CAh, 3CCh,
+ * 3CEh/3CFh and 3DAh; the CRTC pair 3B4h/3B5h, 3D4h/3D5h (review 2: S3
+ * CR38h/CR39h), 3C3h (subsystem enable), the undecoded addresses, the
+ * parallel port 3BCh-3BFh and every other port stay denied. */
 static bool t30_direct_denied(unsigned p)
 {
-    if (p==0x3B4 || p==0x3B5 || p==0x3BA || p==0x3D4 || p==0x3D5 || p==0x3DA) return false;
+    if (p==0x3BA || p==0x3DA) return false;
     if (p>=0x3C0 && p<=0x3CF) return p==0x3C3 || p==0x3CB || p==0x3CD;
     return true;
 }

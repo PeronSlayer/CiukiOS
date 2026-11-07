@@ -27,15 +27,25 @@
  * Two profiles, both table-driven below (dosvm_fullscreen.c chooses one
  * per lease and records it as fullscreen_ports policy=...):
  *
- * - direct: every decoded VGA register (3B4h/3B5h, 3BAh, 3C0h-3C2h,
- *   3C4h-3CFh, 3D4h/3D5h, 3DAh) is the owner's while it holds the
- *   display; the planar aperture A0000h-BFFFFh is mapped to the adapter
- *   (map_aperture). Nothing is modeled: at the switch away the registers,
- *   the DAC and the written planes are read back from the adapter into the
- *   VM's model (vga_hardware_capture_pages, non-shadow). The desktop's
- *   firmware-video provider restores the desktop with a BIOS mode set,
- *   which reprograms every register the guest can reach, S3 extensions
- *   included. Used for that provider.
+ * - direct: the hot VGA registers (3BAh, 3C0h-3C2h, 3C4h-3CAh, 3CCh,
+ *   3CEh/3CFh, 3DAh) are the owner's while it holds the display; the
+ *   planar aperture A0000h-BFFFFh is mapped to the adapter (map_aperture).
+ *   Nothing is modeled: at the switch away the registers, the DAC and the
+ *   written planes are read back from the adapter into the VM's model
+ *   (vga_hardware_capture_pages, non-shadow). The CRTC pair 3B4h/3B5h,
+ *   3D4h/3D5h stays trapped through the shadow in this profile too (img30
+ *   per-port totals: 3C4h 214499, 3CEh 7128, 3DAh 103, 3C9h 48, the CRTC
+ *   never ranked): S3's CR38h/CR39h unlocks and the whole CR extension
+ *   space (CR31h, CR3Ah, CR40h, CR58h, CR66h-CR6Bh) stay out of reach.
+ *   The sequencer space is direct because 3C4h is the hot port, so an S3
+ *   guest could unlock SR08h and reach SR10h-SR15h (clocks) and SR54h-
+ *   SR5Bh (panel): dosvm_fullscreen.c snapshots those registers at the
+ *   grant and restores them at the revocation (fullscreen_sr_restore),
+ *   because the firmware provider's return is not a full reprogramming:
+ *   it is VBE 4F04h DL=02h (the state saved before entry), 4F02h for the
+ *   desktop mode, then the 2D driver's re-initialisation, which adopts
+ *   CR38h/CR39h/SR08h/CR40h as it reads them back (savage2d.c). Used for
+ *   that provider.
  * - filtered: the policy before this change, kept for the native display
  *   provider whose restore list covers a specific register set: the
  *   sequencer and graphics controller DATA ports are direct while the
@@ -57,9 +67,12 @@ enum arch_vga_port_class {
                               * shadow forwards it (no game register; a 0 kills the display) */
     ARCH_VGA_PORT_READONLY,  /* 3CAh/3CCh feature/misc read aliases: direct in both profiles */
     ARCH_VGA_PORT_OWNED,     /* AC 3C0h/3C1h, misc 3C2h, DAC 3C6h-3C9h: direct profile only */
-    ARCH_VGA_PORT_INDEX,     /* 3B4h/3C4h/3CEh/3D4h: direct; filtered keeps them trapped */
+    ARCH_VGA_PORT_INDEX,     /* 3C4h/3CEh: direct; filtered keeps them trapped */
     ARCH_VGA_PORT_DATA,      /* 3C5h/3CFh: direct; filtered while the shadow index is standard */
-    ARCH_VGA_PORT_CRTC_DATA, /* 3B5h/3D5h: direct; filtered keeps them trapped (CR38h/CR39h) */
+    ARCH_VGA_PORT_CRTC_INDEX,/* 3B4h/3D4h: trapped in both profiles (the shadow keeps the
+                              * index; S3 CR38h/CR39h unlocks never reach the adapter) */
+    ARCH_VGA_PORT_CRTC_DATA, /* 3B5h/3D5h: trapped in both profiles (standard CR00h-CR18h
+                              * forwarded by the shadow, extensions dropped) */
     ARCH_VGA_PORT_STATUS,    /* 3BAh/3DAh: direct unless status_virtual */
 };
 struct arch_vga_port_row { uint16_t port; uint8_t class; const char *note; };
@@ -68,7 +81,7 @@ struct arch_vga_port_row { uint16_t port; uint8_t class; const char *note; };
 static const struct arch_vga_port_row arch_vga_port_table[]={
     {0x3B0,ARCH_VGA_PORT_NONE,"no register"},{0x3B1,ARCH_VGA_PORT_NONE,"no register"},
     {0x3B2,ARCH_VGA_PORT_NONE,"no register"},{0x3B3,ARCH_VGA_PORT_NONE,"no register"},
-    {0x3B4,ARCH_VGA_PORT_INDEX,"CRTC index, monochrome address"},
+    {0x3B4,ARCH_VGA_PORT_CRTC_INDEX,"CRTC index, monochrome address"},
     {0x3B5,ARCH_VGA_PORT_CRTC_DATA,"CRTC data, monochrome address"},
     {0x3B6,ARCH_VGA_PORT_NONE,"no register"},{0x3B7,ARCH_VGA_PORT_NONE,"no register"},
     {0x3B8,ARCH_VGA_PORT_NONE,"no register"},{0x3B9,ARCH_VGA_PORT_NONE,"no register"},
@@ -94,7 +107,7 @@ static const struct arch_vga_port_row arch_vga_port_table[]={
     {0x3CF,ARCH_VGA_PORT_DATA,"graphics controller data"},
     {0x3D0,ARCH_VGA_PORT_NONE,"no register"},{0x3D1,ARCH_VGA_PORT_NONE,"no register"},
     {0x3D2,ARCH_VGA_PORT_NONE,"no register"},{0x3D3,ARCH_VGA_PORT_NONE,"no register"},
-    {0x3D4,ARCH_VGA_PORT_INDEX,"CRTC index, colour address"},
+    {0x3D4,ARCH_VGA_PORT_CRTC_INDEX,"CRTC index, colour address"},
     {0x3D5,ARCH_VGA_PORT_CRTC_DATA,"CRTC data, colour address"},
     {0x3D6,ARCH_VGA_PORT_NONE,"no register"},{0x3D7,ARCH_VGA_PORT_NONE,"no register"},
     {0x3D8,ARCH_VGA_PORT_NONE,"no register"},{0x3D9,ARCH_VGA_PORT_NONE,"no register"},
@@ -121,12 +134,12 @@ static inline bool arch_vga_port_denied(unsigned port, const struct arch_vga_gra
     if (!g->owner) return true;
     switch (arch_vga_port_class_of(port)) {
     case ARCH_VGA_PORT_READONLY: return false;
-    case ARCH_VGA_PORT_OWNED: case ARCH_VGA_PORT_INDEX: case ARCH_VGA_PORT_CRTC_DATA: return !g->direct;
+    case ARCH_VGA_PORT_OWNED: case ARCH_VGA_PORT_INDEX: return !g->direct;
     case ARCH_VGA_PORT_DATA:
         if (g->direct) return false;
         return port==0x3C5 ? g->seq_extension : g->gc_extension;
     case ARCH_VGA_PORT_STATUS: return !g->direct || g->status_virtual;
-    default: return true; /* NONE, LPT, MODEL */
+    default: return true; /* NONE, LPT, MODEL, CRTC_INDEX, CRTC_DATA */
     }
 }
 /* Applies the policy to the table's ports only; every other bit and the
