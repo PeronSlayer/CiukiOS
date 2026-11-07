@@ -145,6 +145,10 @@ class Media(unittest.TestCase):
                 self.assertIn('OutputDebugStringA', imports['kernel32.dll'])
                 self.assertIn('PeekMessageA', imports['user32.dll'])
             self.assertIn('ExitProcess', imports['kernel32.dll'])
+            # img27: the Reg* registry route caught RegisterClassA (user32).
+            if image.name != 'media-cdaudio.exe':
+                self.assertIn('RegisterClassA', imports['user32.dll'])
+            self.assertFalse({s for s in imports.get('advapi32.dll', ()) if not s.startswith('Reg') or s.startswith('Register')})
             if image.name == 'cdplayer.exe':
                 for name in ('CreateThread', 'WaitForSingleObject', 'CloseHandle'):
                     self.assertIn(name, imports['kernel32.dll'])

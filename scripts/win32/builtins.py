@@ -170,7 +170,7 @@ def build(out=None):
     for image in core_observer_fixtures.build(fixture_source,out):
         hashes[image.name]=hashlib.sha256(image.read_bytes()).hexdigest()
     from scripts.win32 import cd_media
-    for image in cd_media.build(fixture_source):
+    for image in cd_media.build(fixture_source,out):
         hashes[image.name]=hashlib.sha256(image.read_bytes()).hexdigest()
     # f5-15A2: offline pinned NSIS and authored CAB/INF/self-extractor inputs.
     from scripts.win32 import installer_fixture

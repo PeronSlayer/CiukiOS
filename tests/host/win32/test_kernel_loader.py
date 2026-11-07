@@ -222,6 +222,63 @@ class KernelLoaderTests(unittest.TestCase):
         self.assertIn('PASS kernel attach failure start status rollback',out)
         self.assertIn('[win32] load check=dllmain-attach-failed',out)
 
+    def test_shipped_programs_and_builtins_import_closure(self):
+        """Every static import of every shipped builtin and authored program
+        (the image copies fixtures.json to /System/Win32 and /WINDOWS) names
+        an export of that builtin DLL. The loader corpus, which resolves
+        against its own provider DLLs or is malformed on purpose, keeps its
+        oracle in the corpus tests. img27: CDPLAYER.EXE, MPLAYER.EXE and
+        CODECS.EXE bound RegisterClassA to advapi32.dll and refused to start."""
+        from scripts.win32 import census,upper_dlls,wsh
+        folder=self.images/'System/Win32'
+        builtins.build(folder)
+        store=json.loads((folder/'builtin-store.json').read_text())
+        # The image's store: qualified reused Wine PEs and WSH staged exactly
+        # as the image builder's win32_payloads does, when their caches exist.
+        record=json.loads(upper_dlls.UPPER_RECORD.read_text())
+        qualified={n for n,r in record['dlls'].items() if r['qualified'] is True}
+        staged_dir=None
+        if all((upper_dlls.UPPER_PE/n).is_file() for n in qualified) and (wsh.CACHE/'build.json').is_file():
+            store,staged_dir=upper_dlls.stage_reused(folder,store)
+            if staged_dir:
+                store=wsh.stage(staged_dir,store)
+        def path(dll):
+            if staged_dir and (dll.get('wine_reused') is True or dll.get('wine_wsh') is True):
+                return staged_dir/dll['path']
+            return folder/dll['path']
+        exports={}
+        for dll in store['dlls']:
+            table={}
+            for e in census.inspect(path(dll).read_bytes())['exports']:
+                for name in [*e['names'],'#'+str(e['ordinal'])]:
+                    table[name]=e
+            exports[dll['name'].lower()]=table
+        def unresolved(dll,symbol,depth=0):
+            dll=dll.lower()
+            if dll in qualified and not staged_dir:
+                return None  # census placeholder until the Wine PE is staged
+            entry=exports.get(dll,{}).get(symbol)
+            if entry is None or depth>=16:
+                return 'absent'
+            target,_,name=(entry.get('forwarder') or '').partition('.')
+            return unresolved(target+'.dll',name,depth+1) if target else None
+        corpus={spec['id'] for spec in fixtures.manifests()}
+        shipped=json.loads((folder/'fixtures.json').read_text())['files']
+        images=[path(d) for d in store['dlls']]
+        images+=[folder/'fixtures'/n for n in sorted(shipped)
+                 if Path(n).stem not in corpus and Path(n).suffix.lower() in ('.exe','.dll')]
+        if staged_dir:
+            images+=[staged_dir/n for n in ('wscript.exe','cscript.exe','reconcile.exe','oleobject.exe',
+                                            'twainscan.exe','twain_32.dll')]
+        self.assertIn(folder/'fixtures/cdplayer.exe',images)
+        missing=[]
+        for image in images:
+            for row in census.inspect(image.read_bytes())['imports']:
+                if row['kind']!='static':
+                    continue
+                missing+=[f"{image.name}: {row['dll']}!{s}" for s in row['symbols'] if unresolved(row['dll'],s)]
+        self.assertEqual(missing,[])
+
     def test_production_builtin_store_through_kernel_loader(self):
         builtins.build(self.images/'System/Win32')
         from scripts.win32 import census
