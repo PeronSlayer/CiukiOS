@@ -298,7 +298,7 @@ static void emergency_begin(struct apm_backend *b, uint64_t now, enum apm_emerge
 static int emergency_step(struct apm_backend *b)
 {
     uint64_t now = b->ops.now_ms(b->ops.ctx);
-    if (b->stage != APM_ACK) {
+    if (b->stage < APM_ACK) {
         uint64_t end = b->emergency_start +
             (b->stage == APM_FLUSH ? APM_FLUSH_MS : APM_QUIESCE_MS);
         /* The callback must observe an expired deadline too: STOP_DMA's
@@ -318,16 +318,22 @@ static int emergency_step(struct apm_backend *b)
         b->stage++;
         if (b->stage != APM_ACK) return 0;
     }
-    struct biosvm_regs r;
-    /* Critical suspend is never answered with Processing or Rejected.
-     * Failed/expired flush is diagnostic, not permission to reject it. */
-    if (b->ops.emergency_record) b->ops.emergency_record(b->ops.ctx, b->emergency_error);
-    int e = call(b, 0x5307, 1, 2, APM_POWER_MS, &r);
-    if (e == -EAGAIN) return 0; /* EC hold busy: acknowledge next turn */
-    b->emergency = false; b->sleep_request=0;
-    if (e) return failed(b, e);
-    e = b->ops.resume(b->ops.ctx, 4, 0);
-    if (e) return failed(b, e);
+    if (b->stage == APM_ACK) {
+        struct biosvm_regs r;
+        /* Critical suspend is never answered with Processing or Rejected.
+         * Failed/expired flush is diagnostic, not permission to reject it. */
+        if (b->ops.emergency_record) b->ops.emergency_record(b->ops.ctx, b->emergency_error);
+        int e = call(b, 0x5307, 1, 2, APM_POWER_MS, &r);
+        if (e == -EAGAIN) return 0;
+        b->emergency_firmware_error=e;b->stage=APM_RESUME;b->sleep_request=0;
+    }
+    /* Restore even after firmware refusal/fault; the worker retains late
+     * preparation. Poll firmware normally while native restoration runs. */
+    int e = b->ops.resume(b->ops.ctx, 4, 0);
+    if (e == -EAGAIN) return 0;
+    b->emergency=false;
+    if (b->emergency_firmware_error) return failed(b,b->emergency_firmware_error);
+    if (e) return failed(b,e);
     b->next_poll = b->ops.now_ms(b->ops.ctx);
     b->status_due = true;
     return b->emergency_error;
@@ -394,6 +400,9 @@ int apm_backend_service(struct apm_backend *b)
                 break;
             case 3: case 4: case 7: case 11:
                 if (event != 7) b->status_due = true;
+                /* The critical transaction owns device restoration; echo
+                 * notifications cannot consume its completion early. */
+                if (b->emergency && b->emergency_kind==APM_EMERGENCY_CRITICAL && event!=7) break;
                 e = b->ops.resume(b->ops.ctx, event, info);
                 if (e) return failed(b, e);
                 break;

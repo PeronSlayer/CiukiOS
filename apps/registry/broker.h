@@ -38,6 +38,10 @@ struct rb_link {
     uint8_t *stage, *reply;
     uint32_t reply_bytes;
     int win32;
+    uint8_t *snapshot;
+    uint32_t snapshot_bytes, snapshot_offset;
+    uint64_t snapshot_token;
+    struct rb_identity snapshot_identity;
     struct rb_identity identity;
 };
 struct rb_checker;
@@ -49,6 +53,7 @@ struct rb_broker {
     int active_link;
     struct rb_link links[RB_LINK_MAX];
     uint32_t high_id;
+    uint64_t high_snapshot;
     int busy, faulted;
     int maintenance; /* fx-acc4: rb_tick/rb_flush/rb_disconnect commit scope */
     /* sec-sysvc2: Registry Checker (checker.h); NULL refuses RB_CHECKER_*. */

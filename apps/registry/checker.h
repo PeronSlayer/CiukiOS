@@ -24,5 +24,7 @@ void rb_checker_boot(struct rb_checker *);
 /* One RB_CHECKER_* request of a live peer (identity already revalidated by
  * rb_exchange): 0 or -errno; administrators only except DAILY and STATUS. */
 int rb_checker_exchange(struct rb_checker *, const struct rb_identity *, unsigned op,
-                        const uint8_t *in, size_t n, uint8_t *out, size_t cap, size_t *used);
+                        const uint8_t *in, size_t n, uint8_t *out, size_t cap, size_t *used);/* Broker-only immutable CRB capture. No client path or filename is used.
+ * malloc-owned output, <= RC_MAX_BYTES; caller wipes it before free. */
+int rb_checker_snapshot(struct rb_checker *, const struct rb_identity *, uint8_t **, size_t *);
 #endif

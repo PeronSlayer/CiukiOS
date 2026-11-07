@@ -307,6 +307,15 @@ static void test_emergency_off(void)
     connected(&m, &b); m.events[0] = 8; m.event_tail = 1; m.resume_error = -EIO;
     CHECK(!apm_backend_service(&b)); m.now = 10;
     CHECK(apm_backend_service(&b) == -EIO && b.state == APM_FAILED && m.disconnects == 1 && m.releases == 1);
+    /* Even a refused/faulted firmware acknowledgement must unwind native
+     * preparation before the failed provider releases its reservation. */
+    for(unsigned fault_kind=0;fault_kind<2;fault_kind++) {
+        connected(&m,&b);m.events[0]=8;m.event_tail=1;
+        m.fault_function=0x5307;m.bios_error=fault_kind ? 0x60 : 0;
+        m.transport_error=fault_kind ? 0 : -EIO;
+        CHECK(!apm_backend_service(&b));m.now=10;
+        CHECK(apm_backend_service(&b)==-EIO && b.state==APM_FAILED && m.resumes==1 && m.stops==1);
+    }
     connected(&m, &b); m.flush_until = 99999;
     CHECK(apm_backend_off(&b) == -EAGAIN && b.off_deadline == 2500);
     m.now = 2500;

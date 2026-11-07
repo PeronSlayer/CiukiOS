@@ -60,7 +60,7 @@ static uint16_t active_mode(const struct cp_app *a)
     }
     return 0;
 }
-static uint16_t selected_mode(const struct cp_app *a)
+uint16_t cp_display_selected_mode(const struct cp_app *a)
 {
     if (!a->display_ok || a->area >= a->area_count || a->depth >= a->depth_count) return 0;
     uint16_t id = 0;
@@ -72,6 +72,26 @@ static uint16_t selected_mode(const struct cp_app *a)
         }
     }
     return id;
+}
+int cp_display_rate_valid(struct cp_app *a, uint16_t mode, uint32_t rate)
+{
+    if (!rate) return 1; /* Firmware default needs no explicit timing. */
+    struct ciuki_display_refresh r={.version=CIUKI_MONITOR_VERSION,.size=sizeof(r),.mode_id=mode};
+    if (!mode || !a->host.refresh_rates || a->host.refresh_rates(a->host.ctx,&r) ||
+        r.version!=CIUKI_MONITOR_VERSION || r.size!=sizeof(r) || r.mode_id!=mode || r.supported_count>16) return 0;
+    for (unsigned i=0;i<r.supported_count;i++) if (r.rates_millihz[i]==rate) return 1;
+    return 0;
+}
+static void selection_changed(struct cp_app *a)
+{
+    uint16_t mode=cp_display_selected_mode(a);
+    /* The active mode/request pair stays valid without a new query, so a
+     * transient capability-query failure cannot drop the current rate. */
+    if (!(mode && mode==active_mode(a) && a->cfg.display_refresh==a->host.active_refresh_request) &&
+        !cp_display_rate_valid(a,mode,a->cfg.display_refresh)) {
+        a->cfg.display_refresh=0;a->display_dirty=1;
+    }
+    cp_display_sync(a);
 }
 static void depths_build(struct cp_app *a, unsigned preferred)
 {
@@ -209,7 +229,7 @@ void cp_display_sync(struct cp_app *a)
     for (unsigned i = 0; i < a->depth_count; i++) a->depth_items[i].selected = i == a->depth;
     w = du_get(a->ui, CP_APPLY);
     if (w) w->disabled = a->mode_state || a->display_write ||
-        (!a->display_dirty && (!active_mode(a) || !selected_mode(a) || selected_mode(a)==active_mode(a)));
+        (!a->display_dirty && (!active_mode(a) || !cp_display_selected_mode(a) || cp_display_selected_mode(a)==active_mode(a)));
     w=du_get(a->ui,CP_OK); if (w) w->disabled=a->mode_state || a->display_write;
     w=du_get(a->ui,CP_DISPLAY_TABS_ID); if (w) w->disabled=a->mode_state || a->display_write;
     w = du_get(a->ui, CP_REFRESH); if (w) w->disabled = a->mode_state != CP_MODE_IDLE;
@@ -337,15 +357,23 @@ int cp_display_event(struct cp_app *a, const struct du_event *e)
     if (a->mode_state) return e->id >= CP_AREA_LABEL && e->id <= CP_REFRESH;
     if (e->id == CP_AREA && e->type == DU_EV_SELECT && e->index >= 0 && (unsigned)e->index < a->area_count) {
         unsigned bits = a->depth < a->depth_count ? a->depths[a->depth] : a->display.bpp;
-        a->area = (unsigned)e->index; depths_build(a, bits); cp_display_sync(a); return 1;
+        a->area = (unsigned)e->index; depths_build(a, bits); selection_changed(a); return 1;
     }
     if (e->id == CP_DEPTH && e->type == DU_EV_SELECT && e->index >= 0 && (unsigned)e->index < a->depth_count) {
-        a->depth = (unsigned)e->index; cp_display_sync(a); return 1;
+        a->depth = (unsigned)e->index; selection_changed(a); return 1;
     }
     if (e->id == CP_APPLY && e->type == DU_EV_ACTIVATE) {
         if (a->display_write) return 1;
-        a->pending_mode = selected_mode(a);a->pending_refresh=a->cfg.display_refresh;
-        if (!active_mode(a) || !a->pending_mode || (a->pending_mode==active_mode(a) && a->host.active_refresh_request==a->pending_refresh)) {
+        a->pending_mode = cp_display_selected_mode(a);a->pending_refresh=a->cfg.display_refresh;
+        /* Only a changed mode/rate pair needs the target mode's capability
+         * list.  An unchanged active pair, or no known mode, must not stop
+         * the rest of the display settings (wallpaper, saver, appearance)
+         * from being stored when the refresh query is unavailable. */
+        int unchanged=a->pending_mode==active_mode(a) && a->host.active_refresh_request==a->pending_refresh;
+        if (a->pending_mode && !unchanged && !cp_display_rate_valid(a,a->pending_mode,a->pending_refresh)) {
+            a->display_accept=0;label(a,3,"The selected refresh rate is no longer available. Open Advanced to select a rate.");return 1;
+        }
+        if (!active_mode(a) || !a->pending_mode || unchanged) {
             if (a->display_dirty && cp_display_store(a)) a->display_accept=0;
             cp_display_sync(a); return 1;
         }
@@ -355,6 +383,9 @@ int cp_display_event(struct cp_app *a, const struct du_event *e)
         for (unsigned i = 0; i < a->display.mode_count; i++)
             if (eligible(&a->display.modes[i]) && a->display.modes[i].id == a->pending_mode) listed = 1;
         if (!listed) { a->display_accept=0; label(a, 3, "The selected display mode is no longer available."); return 1; }
+        if (!cp_display_rate_valid(a,a->pending_mode,a->pending_refresh)) {
+            a->display_accept=0;label(a,3,"The selected refresh rate is no longer available. Open Advanced to select a rate.");return 1;
+        }
         if (!a->pending_mode || !a->previous_mode || (a->pending_mode == a->previous_mode && a->previous_refresh==a->pending_refresh)) return 1;
         a->mode_state = CP_MODE_WAIT; a->mode_deadline = a->ui->now + CONFIRM_TIME;
         if (du_timer_start(a->ui, CP_MODE_TIMER, SECOND, 1) || request(a,a->pending_mode,a->pending_refresh)) {

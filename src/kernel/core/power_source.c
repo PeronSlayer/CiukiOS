@@ -35,6 +35,10 @@ int power_source_quiesce_dma(uint64_t end)
 {
     return platform_ready ? platform_ops.quiesce_dma(platform_ops.ctx, end) : -ENOTSUP;
 }
+int power_source_suspend_dma(uint64_t end)
+{
+    return platform_ready && platform_ops.suspend_dma ? platform_ops.suspend_dma(platform_ops.ctx,end) : -ENOTSUP;
+}
 int power_source_resume(uint16_t event, uint16_t info)
 {
     return platform_ready ? platform_ops.resume(platform_ops.ctx, event, info) : -ENOTSUP;

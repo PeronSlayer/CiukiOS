@@ -153,6 +153,41 @@ suspend services (`quiesce_dma`, `resume`). QUERY's CAN_OFF is
 ACPI, an evaluated `\_S5`) allows Off. The Control Panel Power page reads the
 cached record once per second while it is open (no firmware call).
 
+## pwst P2 amendment: reversible critical APM suspend
+
+The owner's P2 round authorizes completing emergency resume. This supersedes
+the terminal critical-suspend limitation in the historical section below.
+The private platform table now has separate suspend_dma and quiesce_dma
+callbacks. Only forced Off uses the latter; its terminal fence is unchanged.
+Critical suspend runs the existing DOS-display hold, VBE state, input and
+reversible device stages on the native device worker.
+
+The APM worker retains its firmware polling and five-second acknowledgement
+budget. Preparation that outlives the deadline is still owned: after firmware
+returns, the same worker unwinds it. APM's RESUME stage retries EAGAIN without
+reissuing Set Power State. PIC/PIT/RTC restore once before native restoration;
+all completed stages resume even if another one fails. ATA context is marked
+lost before restoring its saved settings. An unproved restoration fails the
+provider and removes further sleep readiness. A refused reversible
+preparation (a device owner that cannot suspend, a DOS display that cannot
+be held) is not restoration: once its unwind is proved, the worker falls
+back to the terminal fence, as before this amendment, because firmware
+powers down after a critical notification whatever the OS answers (APM 1.2
+§4.3.9), and no network, audio or USB DMA may cross that transition. The
+refusal stays diagnostic (the emergency error), the provider stays
+connected, and later critical suspends and forced Off reuse the terminal
+result. Only a failed unwind or restoration retires the provider. Provider faults during pending
+preparation request owned cleanup rather than abandon the worker. A proved
+cleanup releases its sleep slot; failed cleanup retains the unavailable state.
+
+Primary sources: [Intel/Microsoft APM 1.2 §4.3.9 and §4.6.8](https://intel-vintage-developer.eu5.org/IAL/POWERMGM/APMV12.PDF),
+Windows 98 Resource Kit wrkc30_4.htm, and
+[Microsoft critical resume](https://learn.microsoft.com/en-us/windows/win32/power/pbt-apmresumecritical).
+The production owner/provider host fixture covers repeated cycles, late
+preparation, active polling during restore, terminal-fence separation,
+device failure and provider failure with cleanup still pending.
+Actual firmware suspend/resume remains lead qualification.
+
 ## APM suspend-service owner (lead decision, 2026-10-23)
 
 `core/power_platform.c` installs `power_source_set_platform` during boot,

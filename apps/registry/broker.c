@@ -17,6 +17,59 @@ static int current(struct rb_broker *,struct rb_link *,struct rb_identity *);
 /* sec-sysvc2 (checker.c; weak: broker fixtures without Registry Checker). */
 extern int rb_checker_exchange(struct rb_checker *,const struct rb_identity *,unsigned,const uint8_t *,size_t,
                                uint8_t *,size_t,size_t *) __attribute__((weak));
+extern int rb_checker_snapshot(struct rb_checker *,const struct rb_identity *,uint8_t **,size_t *) __attribute__((weak));
+static void snapshot_drop(struct rb_link *l)
+{
+    if(l->snapshot){memset(l->snapshot,0,l->snapshot_bytes);free(l->snapshot);}
+    l->snapshot=NULL;l->snapshot_bytes=l->snapshot_offset=0;l->snapshot_token=0;
+    memset(&l->snapshot_identity,0,sizeof(l->snapshot_identity));
+}
+static int current(struct rb_broker *,struct rb_link *,struct rb_identity *);
+static int snapshot_exchange(struct rb_broker *b,struct rb_link *l,const struct rb_identity *c,
+                             unsigned op,const uint8_t *p,size_t n,uint8_t *out,size_t cap,size_t *used)
+{
+    if(!admin(c)){snapshot_drop(l);return -EPERM;}
+    if(n!=32 || rb_get32(p)!=1 || rb_get32(p+12) || rb_get64(p+24))return -EINVAL;
+    uint32_t offset=rb_get32(p+4),length=rb_get32(p+8);uint64_t token=rb_get64(p+16);
+    if(cap<RB_SNAPSHOT_HEADER)return -EINVAL;
+    if(op==RB_SNAPSHOT_BEGIN) {
+        if(offset || length || token)return -EINVAL;
+        if(l->snapshot || l->stage || l->reply)return -EBUSY;
+        if(!b->checker || !rb_checker_snapshot)return -EOPNOTSUPP;
+        if(b->high_snapshot==UINT64_MAX)return -EOVERFLOW;
+        if(b->win32 && wr_flush(b->win32))return -EIO;
+        uint8_t *data=NULL;size_t size=0;
+        int e=rb_checker_snapshot(b->checker,c,&data,&size);if(e)return e;
+        if(!data || !size || size>4u*1024u*1024u) {
+            if(data){memset(data,0,size);free(data);}return -EIO;
+        }
+        struct rb_identity fresh={0};e=current(b,l,&fresh);
+        if(!e && (!admin(&fresh) || fresh.account_generation!=c->account_generation ||
+           fresh.volume!=c->volume || memcmp(fresh.machine_sid,c->machine_sid,sizeof(c->machine_sid))))e=-EAGAIN;
+        if(e){memset(data,0,size);free(data);return e;}
+        l->snapshot=data;l->snapshot_bytes=(uint32_t)size;
+        l->snapshot_token=++b->high_snapshot;l->snapshot_identity=*c;
+    } else {
+        if(!l->snapshot || !token || token!=l->snapshot_token)return -EAGAIN;
+        const struct rb_identity *saved=&l->snapshot_identity;
+        if(c->account_generation!=saved->account_generation || c->volume!=saved->volume ||
+           memcmp(c->machine_sid,saved->machine_sid,sizeof(c->machine_sid))) {
+            snapshot_drop(l);return -EAGAIN;
+        }
+        if(op==RB_SNAPSHOT_END) {
+            if(offset || length)return -EINVAL;
+            snapshot_drop(l);memset(out,0,RB_SNAPSHOT_HEADER);rb_put32(out,1);*used=RB_SNAPSHOT_HEADER;return 0;
+        }
+        if(!length || length>RB_BODY_MAX-RB_SNAPSHOT_HEADER || offset!=l->snapshot_offset ||
+           offset>l->snapshot_bytes || length>l->snapshot_bytes-offset || cap<RB_SNAPSHOT_HEADER+length)return -EINVAL;
+    }
+    memset(out,0,RB_SNAPSHOT_HEADER);rb_put32(out,1);rb_put32(out+4,l->snapshot_bytes);
+    rb_put32(out+8,offset);rb_put32(out+12,length);rb_put64(out+16,l->snapshot_token);
+    rb_put64(out+24,c->volume);rb_put64(out+32,c->account_generation);
+    for(unsigned i=0;i<3;i++)rb_put32(out+40+i*4,c->machine_sid[i]);
+    if(length){memcpy(out+RB_SNAPSHOT_HEADER,l->snapshot+offset,length);l->snapshot_offset+=length;}
+    *used=RB_SNAPSHOT_HEADER+length;return 0;
+}
 static int io_live(struct rb_broker *b)
 {
     if(b->faulted)return -ESRCH;
@@ -54,7 +107,7 @@ void rb_disconnect(struct rb_broker *b,unsigned slot)
         if(b->win32&&!b->faulted){int m=b->maintenance;b->maintenance=1;wr_exit(b->win32,l->id);b->maintenance=m;}
         b->authority.release(b->authority.context,l->retained);
     }
-    discard(l);free(l->reply);memset(l,0,sizeof(*l));
+    discard(l);snapshot_drop(l);free(l->reply);memset(l,0,sizeof(*l));
 }
 /* fx-acc4: the hives commit lazily, the w32srv-era rule (apps/w32srv/registry.c
  * wr_tick: dirty for 2000 ms), plus RegFlushKey, a client's exit, a profile
@@ -278,7 +331,10 @@ int rb_exchange(struct rb_broker *b,unsigned slot,unsigned op,const void *p,size
          * commit first (in this live request's scope). */
         if((op==RB_CHECKER_BACKUP||op==RB_CHECKER_DAILY)&&b->win32&&wr_flush(b->win32))e=-EIO;
         if(!e)e=b->checker&&rb_checker_exchange?rb_checker_exchange(b->checker,&c,op,p,n,out,cap,used):-EOPNOTSUPP;
-    }else if(!e)e=op>=RB_WIN32?win32_stream(b,l,&c,op,p,n,out,cap,used):native(b,l,&c,op,p,n,out,cap,used);
-    if(e){*used=0;if(e==-ESRCH||e==-EACCES){discard(l);free(l->reply);l->reply=NULL;l->reply_bytes=0;}}
+    }else if(!e&&op>=RB_SNAPSHOT_BEGIN&&op<=RB_SNAPSHOT_END) {
+        e=snapshot_exchange(b,l,&c,op,p,n,out,cap,used);
+    }else if(!e&&l->snapshot)e=-EBUSY;
+    else if(!e)e=op>=RB_WIN32?win32_stream(b,l,&c,op,p,n,out,cap,used):native(b,l,&c,op,p,n,out,cap,used);
+    if(e){*used=0;if(e==-ESRCH||e==-EACCES){snapshot_drop(l);discard(l);free(l->reply);l->reply=NULL;l->reply_bytes=0;}}
     b->active_link=-1;b->busy=0;return e;
 }

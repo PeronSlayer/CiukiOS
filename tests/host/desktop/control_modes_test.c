@@ -19,10 +19,14 @@ static int query_error, save_error, queue_error, requests, saves;
 static uint16_t requested;
 static uint32_t requested_rate,current_rate;
 static uint32_t current_request;
-static int rates_enabled;
+static int rates_enabled, target_rates, rates_error, query_invalidates_rates;
+static uint16_t rate_query_mode;
 static int rates(void *ctx,struct ciuki_display_refresh *r)
 {
-    (void)ctx;assert(rates_enabled);r->current_millihz=current_rate;
+    (void)ctx;assert(rates_enabled);rate_query_mode=r->mode_id;
+    if(rates_error)return -EIO;
+    r->current_millihz=current_rate;
+    if(target_rates && r->mode_id!=0x118) {r->supported_count=1;r->rates_millihz[0]=59940;return 0;}
     r->supported_count=2;r->rates_millihz[0]=60004;r->rates_millihz[1]=75000;return 0;
 }
 static int rate_request(void *ctx,struct ciuki_display_refresh *r)
@@ -35,7 +39,9 @@ int ciuki_display_query(struct ciuki_display_info *d)
     if (query_error) return -ENOSYS;
     *d = info; return 0;
 }
-static int query(void *ctx, struct ciuki_display_info *d) { (void)ctx; return ciuki_display_query(d); }
+static int query(void *ctx, struct ciuki_display_info *d) {
+    (void)ctx;if(query_invalidates_rates)rates_error=1;return ciuki_display_query(d);
+}
 static int load(void *ctx, char *out, size_t cap, size_t *n)
 { (void)ctx; assert(saved_n < cap); memcpy(out, saved, saved_n); *n = saved_n; return 0; }
 static int save(void *ctx, const char *s, size_t n)
@@ -80,7 +86,7 @@ static void attach(int page)
 }
 static void init(void)
 {
-    rates_enabled=0;current_rate=requested_rate=0;
+    rates_enabled=target_rates=rates_error=query_invalidates_rates=0;current_rate=requested_rate=0;
     display_fixture(&info); query_error = save_error = queue_error = requests = saves = 0; requested = 0;
     strcpy(saved, "wallpaper=none\ndisplay_mode=280\nfuture_key=kept\nrecent=/Documents/note.txt\n"); saved_n = strlen(saved);
     attach(CP_ADAPTER);
@@ -195,6 +201,55 @@ static void rounded_refresh_transactions(void)
     cp_detach(&a);rates_enabled=0;
     puts("PASS rounded refresh properties: Revert sends the validated EDID request while checking the normalized actual rate");
 }
+static void selected_refresh_transactions(void)
+{
+    init();rates_enabled=target_rates=1;a.host.refresh_rates=rates;
+    cp_open(&a,CP_DISPLAY);select(CP_DISPLAY_TABS_ID,CP_SCREEN_SETTINGS);
+    select(CP_AREA,1); /* 800x600, while 1024x768 remains active. */
+    at_click_widget(&u,4133);assert(du_dialog_id(&u)==4134);
+    assert(rate_query_mode==0x114 && a.rate_count==2 && a.rate_values[1]==59940);
+    u.dialog.focus=14;at_tap(&u,DU_KEY_DOWN);
+    assert(u.dialog.accept(&u,0,u.dialog.accept_ctx)==1);
+    assert(a.mode_state==CP_MODE_WAIT && requested==0x114 && requested_rate==59940);
+    cp_display_result(&a,-EOPNOTSUPP);
+    select(CP_AREA,1);at_click_widget(&u,4133);assert(du_dialog_id(&u)==4134);
+    u.dialog.focus=14;at_tap(&u,DU_KEY_DOWN);rates_error=1;
+    unsigned stale_before=requests;uint32_t old_rate=a.cfg.display_refresh;
+    assert(u.dialog.accept(&u,0,u.dialog.accept_ctx)==1 && du_dialog_id(&u)==4134);
+    assert(requests==(int)stale_before && a.cfg.display_refresh==old_rate && a.mode_state==CP_MODE_IDLE);
+    rates_error=0;du_dialog_close(&u);
+    /* A rate retained from another resolution or colour depth is invalid. */
+    a.cfg.display_refresh=60004;select(CP_AREA,1);assert(!a.cfg.display_refresh);
+    select(CP_AREA,2);a.cfg.display_refresh=60004;
+    select(CP_DEPTH,0);assert(rate_query_mode==0x117 && !a.cfg.display_refresh);
+    /* Capability loss after selection must be caught before any request. */
+    a.cfg.display_refresh=59940;a.display_dirty=1;rates_error=1;
+    unsigned before=requests;at_click_widget(&u,CP_APPLY);
+    assert(a.mode_state==CP_MODE_IDLE && requests==(int)before && !saves);
+    assert(strstr(du_get(&u,3)->text,"refresh rate"));
+    rates_error=0;query_invalidates_rates=1;at_click_widget(&u,CP_APPLY);
+    assert(a.mode_state==CP_MODE_IDLE && requests==(int)before && !saves);
+    assert(strstr(du_get(&u,3)->text,"refresh rate"));
+    query_invalidates_rates=rates_error=0;cp_detach(&a);rates_enabled=0;
+    puts("PASS selected refresh: target mode enumeration, resolution/depth revalidation and stale Apply refusal");
+}
+static void unchanged_refresh_store(void)
+{
+    /* An unchanged active mode/request pair needs no capability query:
+     * a failed query must neither block storing the other display settings
+     * nor drop the active rate when the active resolution is reselected. */
+    init();rates_enabled=1;current_rate=60013;current_request=60004;
+    a.host.refresh_rates=rates;a.host.refresh_request=rate_request;cp_open(&a,CP_DISPLAY);
+    select(CP_DISPLAY_TABS_ID,CP_SCREEN_SETTINGS);assert(!cp_display_refresh(&a) && a.host.active_refresh_request==60004);
+    a.cfg.display_refresh=60004;rates_error=1;
+    select(CP_AREA,2);assert(cp_display_selected_mode(&a)==0x118 && a.cfg.display_refresh==60004);
+    a.cfg.saver_seconds=600;a.display_dirty=1;cp_display_sync(&a);
+    at_click_widget(&u,CP_APPLY);
+    assert(a.mode_state==CP_MODE_IDLE && !requested && !requested_rate && saves==1);
+    assert(strstr(saved,"display_refresh=60004\n"));
+    rates_error=0;cp_detach(&a);rates_enabled=0;
+    puts("PASS unchanged refresh: settings stored and active rate kept while the capability query fails");
+}
 int main(int argc, char **argv)
 {
     taskbar_settings();
@@ -202,6 +257,8 @@ int main(int argc, char **argv)
     FILE *f = fopen(argv[2], "rb"); assert(f && fread(portrait, 4, 256 * 256, f) == 256 * 256); fclose(f);
     refresh_transactions(argv[1]);
     rounded_refresh_transactions();
+    selected_refresh_transactions();
+    unchanged_refresh_store();
     init(); cp_open(&a,CP_DISPLAY); select(CP_DISPLAY_TABS_ID,CP_SCREEN_SAVER);
     assert(du_get(&u,CP_SAVER_KIND) && du_get(&u,CP_SAVER_WAIT)); check_layout();
     assert(!strcmp(du_get(&u,CP_SAVER_KIND)->text,"(None)"));

@@ -197,7 +197,7 @@ int main(void)
 {
     g_boot.acpi_rsdp_phys = 0xf6f10; /* the T23 has ACPI tables */
     g_current = &fake_tasks[1]; apm_worker = &fake_tasks[0];
-    const struct power_source_platform platform = {.quiesce_dma = quiesce, .resume = recover};
+    const struct power_source_platform platform = {.suspend_dma = quiesce, .quiesce_dma = quiesce, .resume = recover};
     CHECK(!power_source_set_platform(&platform));
     /* The ACPI inventory settled firmware-owned (T23: passive cooling). */
     power_source_acpi_settled(CIUKI_POWER_FIRMWARE);

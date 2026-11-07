@@ -29,6 +29,18 @@ enum { RB_SYSTEM=1, RB_PROGRAMS, RB_USERS };
  * from[16], applied[16], pending[16]): every session. */
 enum { RB_CHECKER_LIST=32, RB_CHECKER_BACKUP, RB_CHECKER_RESTORE, RB_CHECKER_FIX,
        RB_CHECKER_DAILY, RB_CHECKER_STATUS };
+/* ST-14 immutable Registry Checker export. BEGIN: 32 bytes, version=1,
+ * remainder zero. READ/END: version, offset, length, reserved=0, token u64,
+ * reserved u64=0. READ length <= RB_BODY_MAX-64, contiguous offsets only.
+ * Reply: version, total, offset, length; token u64; source volume u64;
+ * account generation u64; machine SID[3]; reserved[3]=0; then data.
+ * BEGIN commits lazy hives and captures one CRB in broker-owned memory.
+ * Every page revalidates the retained administrator, account generation,
+ * machine and volume. A token is bound to one live link, never authority.
+ * END/disconnect wipes it. This is the machine-registry component only;
+ * it does not snapshot ACCOUNT credentials or kernel ownership records. */
+enum { RB_SNAPSHOT_BEGIN=40, RB_SNAPSHOT_READ, RB_SNAPSHOT_END };
+#define RB_SNAPSHOT_HEADER 64u
 /* Native bodies: 32-byte LE header (version=1, root, offset, length,
  * expected generation u64, reserved u64=0), then <=8128 bytes. Replies
  * have the same header, generation/total length and optional page bytes.

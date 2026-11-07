@@ -164,16 +164,18 @@ static int reserve(void *ctx)
     if (e) power_source_release(POWER_SOURCE_APM, false, e);
     return e;
 }
+void power_platform_abort_suspend(void) __attribute__((weak));
 static void release(void *ctx, bool uncertain)
 {
     (void)ctx;
+    if(power_platform_abort_suspend)power_platform_abort_suspend();
     power_source_release(POWER_SOURCE_APM, uncertain, backend.error ? backend.error : -EIO);
 }
 static uint64_t now(void *ctx) { (void)ctx; return deadline_after_ms(0); }
 static int step(void *ctx, enum apm_stage stage, uint64_t end)
 {
     (void)ctx;
-    return stage == APM_FLUSH ? storage_sync_bounded(end) : power_source_quiesce_dma(end);
+    return stage == APM_FLUSH ? storage_sync_bounded(end) : power_source_suspend_dma(end);
 }
 static int resume(void *ctx, uint16_t event, uint16_t info)
 {

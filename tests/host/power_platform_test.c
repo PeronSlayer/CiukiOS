@@ -18,7 +18,19 @@ static void irq_restore(uint32_t f) { (void)f; }
 #include "../../src/kernel/core/apm.h"
 static unsigned failures, checks, connects, disconnects, acks, offs, rejects, stops, timers, clocks, wakes;
 static unsigned apm_tasks, platform_tasks, started;
-static int stop_error;
+static int stop_error, sleep_error_code, resume_error_code, firmware_failure;
+static unsigned device_sleeps, device_resumes, video_sleeps, video_resumes, input_sleeps, input_resumes;
+static unsigned display_holds, display_finishes, context_lost, resume_failures;
+static unsigned fail_critical_entry, fail_critical_restore;
+int power_devices_display_prepare(void) {display_holds++;return fail_critical_entry==1 ? -EIO : 0;}
+void power_devices_display_finish(void) {display_finishes++;}
+int display_power_suspend(void) {video_sleeps++;return fail_critical_entry==2 ? -EIO : 0;}
+int display_power_resume(void) {video_resumes++;return fail_critical_restore==3 ? -EIO : 0;}
+int input_power_suspend(void) {input_sleeps++;return fail_critical_entry==3 ? -EIO : 0;}
+int input_power_resume(void) {input_resumes++;return fail_critical_restore==2 ? -EIO : 0;}
+void ata_power_context_lost(void) {context_lost++;}
+void power_devices_resume_failed(void) {resume_failures++;}
+
 static bool fail_platform_task, clock_ok = true;
 static uint16_t next_event;
 static uint64_t ticks;
@@ -30,6 +42,7 @@ struct ciuki_boot_info g_boot;
 int biosvm_apm_call(struct biosvm_regs *r, uint32_t ms)
 {
     CHECK(r->interrupt == 0x15 && ms && ms <= 2000);
+    if(firmware_failure)return firmware_failure;
     r->flags = 0;
     switch (r->eax) {
     case 0x5300: r->eax = 0x0102; r->ebx = 0x504d; r->ecx = 0; break;
@@ -60,8 +73,8 @@ void task_start(struct task *t) { CHECK(t == &fake_tasks[0] || t == &fake_tasks[
 void kwait_init(struct kwait *q) { memset(q, 0, sizeof(*q)); }
 void kwait_wake_all(struct kwait *q) { (void)q; wakes++; }
 bool kwait_wait_until(struct kwait *q, kwait_cond_fn cond, void *arg, uint64_t d) { (void)q; (void)d; return cond(arg); }
-int power_devices_suspend(void) { return -ENOTSUP; }
-int power_devices_resume(void) { return 0; }
+int power_devices_suspend(void) { device_sleeps++; return fail_critical_entry==4 ? -EIO : sleep_error_code; }
+int power_devices_resume(void) { device_resumes++; return fail_critical_restore==1 ? -EIO : resume_error_code; }
 int storage_power_init(void) { return 0; }
 int storage_sync_bounded(uint64_t end) { (void)end; return 0; }
 uint64_t deadline_after_ms(uint32_t ms) { return ticks + ms; }
@@ -88,7 +101,10 @@ bool power_devices_resume_ready(void) { return false; }
 void task_sleep_ms(uint32_t ms) { ticks += ms; service_once(); }
 /* A fresh boot's stop state under the same installed services (the arbiter
  * refuses a second installation once APM holds the reservation). */
-static void reset_owner(void) { quiesce_stage = PLATFORM_IDLE; quiesce_result = 0; }
+static void reset_owner(void) {
+    quiesce_stage=PLATFORM_IDLE;quiesce_result=0;suspend_stage=SLEEP_IDLE;
+    resume_requested=time_restored=suspend_abandoned=false;critical_stage=0;suspend_result=restore_error=0;
+}
 /* One critical suspend: flush, DMA stop, firmware acknowledgement. */
 static void critical_event(void) { next_event = 8; ticks += 1000; service_once(); }
 int main(void)
@@ -122,44 +138,98 @@ int main(void)
     CHECK(record.provider == CIUKI_POWER_PROVIDER_APM && record.ownership == CIUKI_POWER_OWNED &&
           record.batteries[0].remaining == 40 && record.batteries[0].seconds == 600);
 
-    /* Critical suspend: the stop runs on the owner's worker while the APM
-     * worker keeps servicing; firmware is acknowledged only after it. */
-    critical_event(); CHECK(backend.emergency && backend.stage == APM_STOP_DMA && !acks);
-    service_once(); CHECK(quiesce_stage == PLATFORM_REQUESTED && wakes == 1 && !stops && !acks);
-    ticks += 10; service_once(); CHECK(!acks && backend.emergency && wakes == 1);
-    quiesce_step(); CHECK(stops == 1 && quiesce_stage == PLATFORM_DONE && strstr(log_line, "result=0"));
-    service_once();
-    CHECK(acks == 1 && !backend.emergency && !backend.emergency_error && backend.state == APM_CONNECTED);
-    CHECK(timers == 1 && clocks == 1 && strstr(resume_line, "event=4 timers=1 clock=rtc devices=stopped_until_reboot"));
-    /* Terminal for this boot: a second critical suspend reuses the result. */
-    critical_event(); service_once();
-    CHECK(acks == 2 && stops == 1 && !backend.emergency_error && timers == 2);
-
-    /* Expiry: still acknowledged, recorded as a timeout, never as success;
-     * the stop continues and its failure is kept (quarantined claims). */
-    reset_owner(); CHECK(power_source_platform_ready() && owner_installed);
-    critical_event(); service_once(); CHECK(quiesce_stage == PLATFORM_REQUESTED && acks == 2);
-    ticks = backend.emergency_start + APM_QUIESCE_MS + 1; service_once();
-    CHECK(acks == 3 && backend.emergency_error == -V86_ETIMEDOUT && stops == 1);
-    CHECK(strstr(resume_line, "event=4 timers=1 clock=rtc devices=stopping"));
-    stop_error = -EIO; quiesce_step(); CHECK(stops == 2 && quiesce_stage == PLATFORM_DONE && quiesce_result == -EIO);
-    CHECK(platform_quiesce_dma(NULL, ticks + 100) == -EIO);
-
-    /* Firmware-initiated resume and time notifications: timers only after
-     * a suspend, the RTC clock for every notification. */
-    unsigned t = timers, c = clocks;
-    next_event = 3; ticks += 1000; service_once(); CHECK(timers == t + 1 && clocks == c + 1);
-    next_event = 7; ticks += 1000; service_once(); CHECK(timers == t + 1 && clocks == c + 2);
-    clock_ok = false; next_event = 11; ticks += 1000; service_once();
-    CHECK(timers == t + 2 && clocks == c + 3 && strstr(resume_line, "event=11 timers=1 clock=unchanged devices=quarantined"));
-    CHECK(backend.state == APM_CONNECTED);
-    /* Ordinary suspend requests stay rejected. */
-    next_event = 2; ticks += 1000; service_once(); CHECK(rejects == 1 && stops == 2);
-
+    /* Critical suspend prepares and restores on the native worker. Firmware
+     * continues polling and is acknowledged once, before completion. */
+    critical_event();CHECK(backend.emergency && backend.stage==APM_STOP_DMA && !acks);
+    service_once();CHECK(suspend_stage==SLEEP_REQUESTED && wakes && !device_sleeps && !acks);
+    quiesce_step();CHECK(device_sleeps==1 && suspend_stage==SLEEP_PREPARED && !stops);
+    service_once();CHECK(acks==1 && backend.emergency && backend.stage==APM_RESUME);
+    CHECK(timers==1 && clocks==1 && !device_resumes);
+    unsigned polled=backend.events;
+    next_event=6;ticks+=1000;service_once();CHECK(backend.events==polled+1 && acks==1 && timers==1);
+    quiesce_step();service_once();
+    CHECK(!backend.emergency && backend.state==APM_CONNECTED && device_resumes==1 && suspend_stage==SLEEP_IDLE);
+    /* A second cycle runs the owners again, rather than reusing S5 proof. */
+    critical_event();service_once();quiesce_step();service_once();quiesce_step();service_once();
+    CHECK(acks==2 && device_sleeps==2 && device_resumes==2 && !stops && timers==2);
+    /* Timed-out preparation is still owned. It finishes after firmware
+     * returns and must then restore before the provider completes. */
+    critical_event();service_once();CHECK(suspend_stage==SLEEP_REQUESTED);
+    ticks=backend.emergency_start+APM_QUIESCE_MS+1;service_once();
+    CHECK(acks==3 && backend.emergency && backend.emergency_error==-V86_ETIMEDOUT && !stops);
+    CHECK(platform_quiesce_dma(NULL,ticks+100)==-EBUSY);
+    quiesce_step();service_once();
+    CHECK(!backend.emergency && device_sleeps==3 && device_resumes==3 && suspend_stage==SLEEP_IDLE);
+    /* Forced Off remains terminal and idempotent. Its resume notification
+     * restores clocks, never restarts native devices. */
+    CHECK(platform_quiesce_dma(NULL,ticks+100)==-EAGAIN);quiesce_step();
+    CHECK(stops==1 && platform_quiesce_dma(NULL,ticks+100)==0);
+    CHECK(platform_suspend_dma(NULL,ticks+100)==-EBUSY);
+    unsigned r=device_resumes,t=timers,c=clocks;
+    next_event=3;ticks+=1000;service_once();CHECK(timers==t+1 && clocks==c+1 && device_resumes==r);
+    next_event=7;ticks+=1000;service_once();CHECK(timers==t+1 && clocks==c+2 && device_resumes==r);
+    clock_ok=false;next_event=11;ticks+=1000;service_once();
+    CHECK(timers==t+2 && clocks==c+3 && strstr(resume_line,"devices=terminal"));
+    CHECK(backend.state==APM_CONNECTED);
+    next_event=2;ticks+=1000;service_once();CHECK(rejects==1 && stops==1);
+    /* Failed entry still acknowledges firmware and invokes rollback. A
+     * refused reversible preparation falls back to the terminal fence (no
+     * DMA crosses the transition); its proved rollback keeps the provider,
+     * and the refusal stays diagnostic. A later cycle reuses the fence. */
+    reset_owner();sleep_error_code=-ENOTSUP;
+    critical_event();service_once();quiesce_step();
+    CHECK(stops==2 && quiesce_stage==PLATFORM_DONE && suspend_stage==SLEEP_PREPARED);
+    CHECK(strstr(log_line,"fallback=terminal result=0") != NULL);
+    service_once();quiesce_step();service_once();
+    CHECK(acks==4 && device_resumes==r && backend.state==APM_CONNECTED && !backend.emergency);
+    CHECK(backend.emergency_error==-ENOTSUP && suspend_stage==SLEEP_IDLE && !restore_error);
+    CHECK(platform_suspend_dma(NULL,ticks+100)==-EBUSY && platform_quiesce_dma(NULL,ticks+100)==0);
+    critical_event();service_once();service_once();
+    CHECK(acks==5 && stops==2 && device_sleeps==4 && backend.state==APM_CONNECTED && backend.emergency_error==-EBUSY);
+    /* A failed unwind of a refused preparation is unprovable: retire. */
+    reset_owner();sleep_error_code=-ENOTSUP;fail_critical_restore=2;
+    critical_event();service_once();quiesce_step();service_once();quiesce_step();service_once();
+    CHECK(acks==6 && stops==3 && backend.state==APM_FAILED && suspend_stage==SLEEP_IDLE);
+    fail_critical_restore=0;
+    /* Reconnect only the host fixture to probe a restoration failure. */
+    reset_owner();backend.state=APM_CONNECTED;backend.connected=true;backend.reserved=true;
+    sleep_error_code=0;resume_error_code=-EIO;
+    critical_event();service_once();quiesce_step();service_once();quiesce_step();service_once();
+    CHECK(acks==7 && backend.state==APM_FAILED && suspend_stage==SLEEP_IDLE);
+    CHECK(video_sleeps==6 && video_resumes==6 && input_sleeps==6 && input_resumes==6);
+    CHECK(display_holds==6 && display_finishes==6 && context_lost==4 && resume_failures==2);
+    reset_owner();backend.state=APM_CONNECTED;backend.connected=true;backend.reserved=true;
+    resume_error_code=0;source.active=true;source.error=0;source.provider=POWER_SOURCE_APM;
+    provider_ops=(struct power_source_ops){.soft_off=request_off,.soft_off_forced=request_off_forced};
+    critical_event();service_once();CHECK(suspend_stage==SLEEP_REQUESTED);
+    firmware_failure=-EIO;ticks+=1000;service_once();
+    CHECK(backend.state==APM_FAILED && suspend_abandoned && resume_requested);
+    firmware_failure=0;quiesce_step();
+    CHECK(suspend_stage==SLEEP_IDLE && device_sleeps==7 && device_resumes==5 && !critical_stage);
+    reset_owner();backend.state=APM_CONNECTED;backend.connected=true;backend.reserved=true;
+    source.active=true;source.error=0;source.provider=POWER_SOURCE_APM;
+    provider_ops=(struct power_source_ops){.soft_off=request_off,.soft_off_forced=request_off_forced};
+    backend.emergency=false;
     /* Soft-off is still call 73's: no Off before its stopped latch. */
     CHECK(power_source_soft_off() == -EBUSY && !offs);
     power_source_mark_stopped();
-    CHECK(power_source_soft_off() == -EIO && offs == 1 && disconnects == 1 && !apm_tasks);
+    int off_test=power_source_soft_off();
+    CHECK(off_test == -EIO);CHECK(offs == 1);CHECK(disconnects == 3);CHECK(!apm_tasks);
+    /* Every local preparation refusal unwinds completed earlier stages.
+     * A failed restore still attempts all later reverse stages. */
+    for(fail_critical_entry=1;fail_critical_entry<=4;fail_critical_entry++) {
+        unsigned before_finish=display_finishes;
+        CHECK(critical_prepare()==-EIO && !critical_stage);
+        CHECK(display_finishes==before_finish+(fail_critical_entry>1));
+    }
+    fail_critical_entry=0;
+    for(fail_critical_restore=1;fail_critical_restore<=3;fail_critical_restore++) {
+        unsigned v=video_resumes,i=input_resumes,d=device_resumes,finished=display_finishes;
+        CHECK(!critical_prepare() && critical_stage==4);
+        CHECK(critical_restore(true)==-EIO && !critical_stage);
+        CHECK(video_resumes==v+1 && input_resumes==i+1 && device_resumes==d+1 && display_finishes==finished+1);
+    }
+    fail_critical_restore=0;
     printf("APM platform owner: %u checks, %u failures\n", checks, failures);
     return failures != 0;
 }

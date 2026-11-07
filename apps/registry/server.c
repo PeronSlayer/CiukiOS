@@ -70,7 +70,7 @@ static int frame(struct rb_server *s,struct rb_client *c,const struct ciuki_mess
     if(e&&c->op>=RB_CHECKER_LIST&&c->op<=RB_CHECKER_STATUS)
         fprintf(stderr,"[registry] checker refused op=%u endpoint=%u error=%d\n",c->op,c->endpoint,e);
     int sent=answer(s,c,e,reply,n);memset(reply,0,RB_BODY_MAX);free(reply);c->last=c->request;clear(c);
-    if(s->broker.links[c->slot].stage||s->broker.links[c->slot].reply)c->deadline=acct_sys_monotonic_ms()+5000;
+    if(s->broker.links[c->slot].stage||s->broker.links[c->slot].reply||s->broker.links[c->slot].snapshot)c->deadline=acct_sys_monotonic_ms()+5000;
     return sent;
 }
 void rb_server_step(struct rb_server *s,unsigned idle_ms)
