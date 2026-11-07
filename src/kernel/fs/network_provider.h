@@ -9,6 +9,10 @@
 #define NP_REMEMBER 1u
 #define NP_RESTORE 2u
 #define NP_FORCE 4u
+/* A device-less printer connection (Windows 98 RESOURCETYPE_PRINT): its
+ * tree uses the printer service and its root is one print-file object.
+ * Same value as the public CIUKI_NETWORK_PRINT flag. */
+#define NP_PRINT 8u
 #define NP_OPEN_SHARE_VALID 0x10000000u
 #define NP_OPEN_SHARE_SHIFT 24u
 #define NP_OPEN_DELETE_ON_CLOSE 0x20000000u
@@ -77,6 +81,10 @@ int np_search_start(struct np_router *,struct np_identity,const char *,uint32_t 
 int np_search_list(struct np_router *,struct np_identity,uint32_t,const char *,np_emit,void *);
 int np_list(struct np_router *,struct np_identity,const char *,np_emit,void *);
 int np_open(struct np_router *,struct np_identity,const char *,unsigned flags,struct np_info *);
+/* True when an open is a print request: a literal UNC share root
+ * (\\server\printer) opened write-only. np_open then uses a printer
+ * connection, and frontends must not stat the root first. */
+bool np_print_request(const char *path,unsigned flags);
 int np_open_directory(struct np_router *,struct np_identity,const char *,struct np_info *);
 int np_handle_list(struct np_router *,struct np_identity,int,np_emit,void *);
 uint32_t np_drive_mask(struct np_router *,struct np_identity);

@@ -22,6 +22,7 @@
 #pragma weak security_subject_credential
 #pragma weak np_resolve
 #pragma weak np_open
+#pragma weak np_print_request
 #pragma weak np_close
 #pragma weak np_io
 #pragma weak np_stat
@@ -86,7 +87,10 @@ static int vn_open(struct vfs_table *t,const char *p,unsigned flags,unsigned den
         else {
             memset(f,0,sizeof(*f)); f->id=id;
             e=0;
-            if(dos_mode==0) {
+            /* COPY FILE \\server\printer: a write-only open of a printer
+             * root is a print job and has nothing to stat. */
+            bool print=np_print_request && (flags&3)==VFS_WRITE && np_print_request(name,O_WRONLY);
+            if(dos_mode==0 && !print) {
                 e=np_stat(t->vfs->network,id,name,&f->info);
                 if(e==-FS_ENOENT && (flags&VFS_CREATE)) e=0;
                 deny=!e && (f->info.attributes&1) && (flags&3)==VFS_READ ? VFS_DENY_WRITE : VFS_DENY_ALL;

@@ -35,7 +35,7 @@ static void dos_time(uint8_t *out,time_t t)
 }
 enum { OK=0, BAD=0xc000000d, DENIED=0xc0000022, NOFILE=0xc0000034, BADTREE=0xc00000cc,
        BADFID=0xc0000008, NOSPACE=0xc000007f, EXISTS=0xc0000035, NOTSUP=0xc00000bb,
-       SHARING=0xc0000043, NOSESSION=0xc0000203, NOFILES=0x80000006 };
+       SHARING=0xc0000043, NOSESSION=0xc0000203, NOFILES=0x80000006, BAD_DEVICE=0xc00000cb };
 static uint32_t error_status(void)
 {
     switch (errno) { case ENOENT:return NOFILE;case ENOSPC:return NOSPACE;case EEXIST:return EXISTS;
@@ -595,10 +595,15 @@ static uint32_t command(struct command *q,unsigned cmd,int *length)
     if (cmd==0x75) {
         if (q->words!=4 || r16(p+6)>q->bytes) return BAD;
         size_t password=r16(p+6);pos+=password;char unc[NS_PATH];if (string(q,&pos,unc,sizeof(unc),q->s->unicode)) return BAD;
+        /* MS-CIFS 2.2.4.55.1: Service is OEM even in a Unicode request. */
+        char requested[8];if (string(q,&pos,requested,sizeof(requested),0)) return BAD;
         if (unc[0]!='\\' || unc[1]!='\\') return BADTREE;char *name=strchr(unc+2,'\\');if (!name || !name[1]) return BADTREE;*name++=0;
         if (!ns_equal(unc+2,q->c->computer) && !strchr(unc+2,'.')) return BADTREE;
         int share=ns_equal(name,"IPC$") ? NS_SHARES : ns_share_find(q->c,name),write=0;
         if (share<0) return BADTREE;
+        /* MS-CIFS 3.3.5.45: "A:" disk, "LPT1:" printer, "IPC" named pipe and
+         * "?????" any; a mismatch fails with STATUS_BAD_DEVICE_TYPE. */
+        if (!ns_equal(requested,"?????") && !ns_equal(requested,share==NS_SHARES ? "IPC" : q->c->shares[share].type ? "LPT1:" : "A:")) return BAD_DEVICE;
         if (share<NS_SHARES) {
             const struct ns_share *s=&q->c->shares[share];if (!(s->type ? q->c->printers : q->c->files)) return DENIED;
             if (s->access==NS_READ) {
@@ -831,6 +836,7 @@ static int dispatch_full(const struct ns_config *c,struct ns_browser *browser,st
             if (s->negotiated==2) {
                 unsigned code=e==NOFILE ? 2 : e==DENIED || e==0xc0000061u || e==0xc0000121u ? 5 : e==BADFID ? 6 : e==NOFILES ? 18 : e==SHARING ? 32 : e==0xc0000054u || e==0xc0000055u ? 33 : e==NOSPACE ? 39 : e==EXISTS ? 80 : e==NOTSUP ? 50 : e==0xc000007eu ? 158 : 87;
                 w16(out+10,0);out[5]=1;out[6]=0;w16(out+7,(uint16_t)code);
+                if (e==BAD_DEVICE) { out[5]=2;w16(out+7,7); } /* ERRSRV/ERRinvdevice */
             }
             out[32]=0;w16(out+33,0);return 35; }
         if (previous>=0) { out[previous]=(uint8_t)code;w16(out+previous+2,(uint16_t)written); }

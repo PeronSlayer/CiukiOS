@@ -274,6 +274,39 @@ int cp_printer_offline(const char *r,unsigned i,int offline)
     }
     config_unlock(r);if(!e)cp_service_notify(r);return e;
 }
+static int capture_load(const char *r,struct cp_capture *c)
+{
+    char p[CP_PATH+64];if(path(p,sizeof(p),r,0,"capture"))return -1;
+    if(read_saved(p,c,sizeof(*c))){
+        if(errno!=ENOENT)return -1;
+        *c=(struct cp_capture){CP_CAPTURE_MAGIC,{CP_PRINTERS,CP_PRINTERS,CP_PRINTERS}};return 0;
+    }
+    if(c->magic!=CP_CAPTURE_MAGIC){errno=EINVAL;return -1;}
+    for(unsigned i=0;i<3;i++)if(c->printer[i]>CP_PRINTERS)c->printer[i]=CP_PRINTERS;
+    return 0;
+}
+int cp_capture_get(const char *r,unsigned port,unsigned *printer)
+{
+    struct cp_capture c;if(port>=3 || !printer){errno=EINVAL;return -1;}
+    if(capture_load(r,&c))return -1;*printer=c.printer[port];return 0;
+}
+int cp_capture_set(const char *r,unsigned port,unsigned printer)
+{
+    if(port>=3 || printer>CP_PRINTERS){errno=EINVAL;return -1;}
+    if(printer<CP_PRINTERS){
+        struct cp_config *config=malloc(sizeof(*config));if(!config)return -1;
+        int e=cp_config_load(r,config);if(!e && !config->printers[printer].present){errno=EINVAL;e=-1;}
+        free(config);if(e)return -1;
+    }
+    if(cp_init(r))return -1;
+    struct cp_capture c;char p[CP_PATH+64];
+    if(capture_load(r,&c)){
+        if(errno!=EINVAL)return -1;
+        c=(struct cp_capture){CP_CAPTURE_MAGIC,{CP_PRINTERS,CP_PRINTERS,CP_PRINTERS}}; /* replace a damaged record */
+    }
+    if(path(p,sizeof(p),r,0,"capture"))return -1;
+    c.printer[port]=printer;return save_record(p,&c,sizeof(c));
+}
 int cp_job_read(const char *r,unsigned id,struct cp_job *j)
 {
     char p[CP_PATH+64];if(id<1 || id>CP_JOBS){errno=EINVAL;return -1;}if(path(p,sizeof(p),r,id,"job"))return -1;
@@ -329,7 +362,7 @@ int cp_purge(const char *r,unsigned printer)
 }
 static void release(const char *r,unsigned id)
 {
-    char p[CP_PATH+64];const char *names[]={"data","job","job.tmp","job.bak","ctl","ctl.tmp","ctl.bak","owner","owner.tmp","owner.bak","type","type.tmp","type.bak","render","render.tmp","network-key","network-key.tmp","network-key.bak","details","details.tmp","details.bak","title","title.tmp","title.bak"};
+    char p[CP_PATH+64];const char *names[]={"data","job","job.tmp","job.bak","ctl","ctl.tmp","ctl.bak","owner","owner.tmp","owner.bak","type","type.tmp","type.bak","render","render.tmp","network-key","network-key.tmp","network-key.bak","network-done","network-done.tmp","details","details.tmp","details.bak","title","title.tmp","title.bak"};
     for(unsigned i=0;i<sizeof(names)/sizeof(names[0]);i++){if(!path(p,sizeof(p),r,id,names[i]))unlink(p);}if(!path(p,sizeof(p),r,id,""))rmdir(p);
 }
 /* 1 dead, 0 live/unknown. A legacy four-byte PID remains supported; new
@@ -520,6 +553,7 @@ int cp_service_next(const char *r,unsigned *offline)
                        (cp_network_cancel(&remote) && errno!=ENOENT)){if(offline)(*offline)++;continue;}
                 }
                 char key[CP_PATH+64];if(!path(key,sizeof(key),r,id,"network-key"))unlink(key);
+                if(!path(key,sizeof(key),r,id,"network-done"))unlink(key);
                 j.offset=j.completed=0;j.state=CP_QUEUED;
             }
             unlink(p);
@@ -577,17 +611,24 @@ int cp_service_next(const char *r,unsigned *offline)
         if(path(p,sizeof(p),r,id,source)){free(c);return -1;}
         int in=open(p,O_RDONLY),out=-1;int e=0;unsigned char buf[1024];ssize_t n=-1;
         if(in>=0 && lseek(in,j.offset,SEEK_SET)>=0)n=read(in,buf,j.bytes-j.offset<sizeof(buf)?j.bytes-j.offset:sizeof(buf));
-        int network=cp_port_network(target);
+        int network=cp_port_network(target),restart=0;
         if(n>=0 && network){
             struct cp_network_job remote;
             if(!cp_network_provider){errno=ENETDOWN;e=-1;}
             else if(remote_job(r,target,&j,&remote))e=-1;
             else if(n>0){
                 int wrote=cp_network_write(&remote,j.offset,buf,(size_t)n);
-                if(wrote>0 && wrote<=n)j.offset+=(uint32_t)wrote;
+                if(wrote==CP_NETWORK_RESTART)restart=1;
+                else if(wrote>0 && wrote<=n)j.offset+=(uint32_t)wrote;
                 else e=-1;
             }
-            if(!e && j.offset==j.bytes && cp_network_finish(&remote))e=-1;
+            if(!e && !restart && j.offset==j.bytes){
+                int finished=cp_network_finish(&remote);
+                if(finished==CP_NETWORK_RESTART)restart=1;else if(finished)e=-1;
+            }
+            /* The server discarded the unfinished remote copy (session or
+             * worker lost): send this copy again from its first byte. */
+            if(restart)j.offset=0;
         }
         if(n>=0 && !network){int flags=O_WRONLY;
             if(!strncmp(target,"/dev/",5))flags|=O_NONBLOCK;
@@ -595,7 +636,7 @@ int cp_service_next(const char *r,unsigned *offline)
             out=open(target,flags,0600);
             if(out>=0 && strncmp(target,"/dev/",5) && lseek(out,(off_t)j.completed*j.bytes+j.offset,SEEK_SET)<0){close(out);out=-1;}
         }
-        if((!network && out<0) || n<0 || (n==0 && j.offset<j.bytes))e=-1;
+        if((!network && out<0) || n<0 || (n==0 && j.offset<j.bytes && !restart))e=-1;
         if(!network && !e && n>0){ssize_t wrote=write(out,buf,(size_t)n);if(wrote>0)j.offset+=(uint32_t)wrote;else e=-1;}
         if(in>=0)close(in);if(out>=0){if(strncmp(target,"/dev/",5) && fsync(out))e=-1;if(close(out))e=-1;}
         if(!e && j.offset==j.bytes){j.completed++;j.offset=0;if(j.completed>=j.page.copies){release(r,id);free(c);return 1;}}

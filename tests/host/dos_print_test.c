@@ -19,6 +19,7 @@ static uint32_t config[3]={CP_CONFIG_MAGIC,1,2};
 static uint32_t backup_config[3]={CP_CONFIG_MAGIC,1,3},temp_config[3]={CP_CONFIG_MAGIC,1,4};
 static size_t temp_bytes;
 static int config_port=-1;
+static bool capture_present;static struct cp_capture capture_record; /* fx-netprint */
 /* The spool worker's doorbell: worker.lock\owner names its PID. */
 static uint32_t owner_pid;
 static struct process worker;
@@ -52,6 +53,12 @@ int vfs_open(struct vfs_table *t,const char *path,unsigned flags,enum vfs_share 
         }
         return -FS_ENOSPC;
     }
+    if (!strcmp(path,"C:\\WINDOWS\\SPOOL\\CAPTURE") || !strcmp(path,"C:\\WINDOWS\\SPOOL\\CAPTURE.BAK")) {
+        assert(flags==VFS_READ);
+        if (!capture_present || strstr(path,".BAK")) return -FS_ENOENT;
+        for (unsigned fd=1;fd<16;fd++) if (!opened_fd[fd]) { opened_fd[fd]=true; file_at[fd]=0; file_slot[fd]=0; file_kind[fd]=7; active++; return (int)fd; }
+        return -FS_ENOSPC;
+    }
     unsigned cfg=!strcmp(path,"C:\\WINDOWS\\SPOOL\\printers") ? 2 :
         !strcmp(path,"C:\\WINDOWS\\SPOOL\\printers.bak") ? 3 :
         !strcmp(path,"C:\\WINDOWS\\SPOOL\\printers.tmp") ? 4 : 0;
@@ -69,6 +76,10 @@ int vfs_seek(struct vfs_table *t,int fd,int64_t at,enum vfs_whence whence,uint64
 int vfs_read(struct vfs_table *t,int fd,void *p,size_t n,size_t *done)
 {
     assert(t==&vm.disk_table && opened_fd[fd] && file_kind[fd]>=2);
+    if (file_kind[fd]==7) {
+        if (n>sizeof(capture_record)-file_at[fd]) n=sizeof(capture_record)-file_at[fd];
+        memcpy(p,(const uint8_t *)&capture_record+file_at[fd],n); file_at[fd]+=(unsigned)n; *done=n; return 0;
+    }
     if (file_kind[fd]==5) {
         assert(!file_at[fd] && n==sizeof(owner_pid));
         memcpy(p,&owner_pid,n); file_at[fd]+=(unsigned)n; *done=n; return 0;
@@ -141,7 +152,7 @@ static void reset(void)
     vm.info.key=(struct dosvm_key){1,10}; vm.info.state=DOSVM_RUNNABLE; vm.table_ready=true;
     g_ticks=position=fail_write=short_write=fail_commit=fail_rename=rings=ring_signal=owner_pid=0;
     worker=(struct process){0}; worker.pid=43; worker.state=PROC_LIVE;
-    config_port=-1;spool_dir=config_present=backup_present=temp_present=false; temp_bytes=sizeof(struct cp_config);
+    config_port=-1;spool_dir=config_present=backup_present=temp_present=capture_present=false; temp_bytes=sizeof(struct cp_config);
     assert(!dosvm_lpt_init(&vm));dosvm_dma_init(&vm);dma_irq=0;memset(irq_edges,0,sizeof(irq_edges));
 }
 static unsigned bios(unsigned fn,unsigned byte)
@@ -314,6 +325,18 @@ int main(void)
     reset();config_present=true;config_port=1;
     assert(!dosvm_print_byte_port(&vm,1,'P') && !dosvm_print_byte_port(&vm,1,12));dosvm_print_service(&vm);
     assert(slots[1].published && slots[1].job.printer==5 && strstr(slots[1].job.title,"LPT2"));
+    /* fx-netprint Capture Printer Port: a captured LPT1 goes to its (network)
+     * printer instead of the default; a capture naming a removed printer
+     * falls back to the ordinary route. */
+    reset();config_present=true;config_port=7;capture_present=true;
+    capture_record=(struct cp_capture){CP_CAPTURE_MAGIC,{5,CP_PRINTERS,CP_PRINTERS}};
+    assert(!dosvm_print_byte_port(&vm,0,'C') && !dosvm_print_byte_port(&vm,0,12));dosvm_print_service(&vm);
+    assert(slots[1].published && slots[1].job.printer==5 && slots[1].owner.printer==5 && strstr(slots[1].job.title,"LPT1"));
+    reset();config_present=true;capture_present=true;
+    capture_record=(struct cp_capture){CP_CAPTURE_MAGIC,{6,CP_PRINTERS,CP_PRINTERS}};
+    assert(!dosvm_print_byte_port(&vm,0,'D') && !dosvm_print_byte_port(&vm,0,12));dosvm_print_service(&vm);
+    assert(slots[1].published && slots[1].job.printer==2);
+    puts("PASS Capture Printer Port: captured LPT1 routes to its printer; a stale capture uses the default");
     puts("PASS LPT1/2/3 independent BIOS/EPP/ECP PIO streams and isolated FIFO test mode");
     reset();memcpy(memory+0x700,"DMA\f",4);
     vm.audio.dma.ch[3]=(struct dosvm_dma_channel){.address=0x700,.count=3,.mode=0x4b,.masked=true};

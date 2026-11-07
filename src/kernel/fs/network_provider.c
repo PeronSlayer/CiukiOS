@@ -5,6 +5,7 @@
 #include "network_provider.h"
 #ifdef FS_HOST
 #include <errno.h>
+#include <fcntl.h>
 #else
 static int strcmp(const char *a,const char *b) { return strncmp(a,b,(size_t)-1); }
 static const void *memchr(const void *v,int c,size_t n)
@@ -160,7 +161,11 @@ static int result(struct np_router *r,struct np_connection *c,int e)
         for(unsigned i=0;i<NP_HANDLES;i++)
             if(r->handles[i]&&r->handles[i]->connection==c)r->handles[i]->dead=true;
         c->ops->disconnect(c->context);c->context=0;c->inactive=true;
-        wipe(c->password,sizeof(c->password));
+        /* A mapped letter waits for an explicit reconnect (Files prompts).
+         * A device-less UNC connection has no letter to reconnect: like the
+         * Windows 98 redirector it reconnects on its next use, with this
+         * session's credentials; they are still wiped at disconnect/logoff. */
+        if(c->mapping.letter) wipe(c->password,sizeof(c->password));
     }
     return e;
 }
@@ -189,10 +194,11 @@ static int save(struct np_router *r,struct np_identity who,int replace,struct np
 int np_map(struct np_router *r,struct np_identity who,const struct np_mapping *m,const char *password)
 {
     if(!who.session || !m || !memchr(m->target,0,sizeof(m->target)) || !memchr(m->user,0,sizeof(m->user)) ||
-       !memchr(m->domain,0,sizeof(m->domain)) || (m->flags&~(NP_REMEMBER|NP_RESTORE)) || (m->letter&&!letter(m->letter))) return -EINVAL;
+       !memchr(m->domain,0,sizeof(m->domain)) || (m->flags&~(NP_REMEMBER|NP_RESTORE|NP_PRINT)) || (m->letter&&!letter(m->letter)) ||
+       ((m->flags&NP_PRINT) && (m->letter || (m->flags&(NP_REMEMBER|NP_RESTORE))))) return -EINVAL;
     struct np_mapping *copy=fs_contig_alloc(sizeof(*copy)); if(!copy) return -ENOMEM;
     *copy=*m; copy->letter=(unsigned)letter(copy->letter); int e=canonical(m->target,copy->target);
-    if(!copy->letter)copy->flags=0; /* WNet device-less connections are temporary. */
+    if(!copy->letter)copy->flags&=NP_PRINT; /* WNet device-less connections are temporary. */
     if(e) { fs_contig_free(copy,sizeof(*copy)); return e; }
     fs_lock_take(&r->lock);
     unsigned slot=NP_CONNECTIONS;
@@ -221,7 +227,12 @@ int np_map(struct np_router *r,struct np_identity who,const struct np_mapping *m
     if(!e && slot==NP_CONNECTIONS) e=-ENFILE;
     struct np_connection *c=0;
     if(!e) e=create(r,who,copy,password,&c);
-    if(!e && !(copy->flags&NP_RESTORE)) {
+    if(!e && (copy->flags&NP_PRINT)) {
+        /* A printer is verified by its printer-service tree connect; the
+         * share root must be exactly \\server\printer. */
+        unsigned root=root_length(copy->target);
+        e=copy->target[root] ? -EINVAL : ready(r,c);
+    } else if(!e && !(copy->flags&NP_RESTORE)) {
         e=ready(r,c); struct np_info info;
         unsigned root=root_length(copy->target); const char *path=copy->target[root]?copy->target+root:"\\";
         if(!e) e=c->ops->stat(c->context,path,&info);
@@ -310,7 +321,20 @@ int np_query_resource(struct np_router *r,struct np_identity who,unsigned index,
 { return query(r,who,index,m,connected,true); }
 /* Device-less connections are shared by UNC access within one logon session.
  * A mapped subdirectory never changes how direct UNC paths are resolved. */
-static int lookup(struct np_router *r,struct np_identity who,const char *p,struct np_connection **out,char path[NP_PATH])
+bool np_print_request(const char *p,unsigned flags)
+{
+    if(!p || (flags&O_ACCMODE)!=O_WRONLY || !sep(p[0]) || !sep(p[1]) || sep(p[2])) return false;
+    p+=2; unsigned parts=0;
+    while(*p) {
+        const char *start=p; while(*p && !sep(*p)) p++;
+        size_t k=(size_t)(p-start);
+        if(k) { if(++parts>2 || (k==1 && *start=='.') || (k==2 && start[0]=='.' && start[1]=='.')) return false; }
+        else if(parts<2) return false;
+        while(sep(*p)) { p++; if(parts<2) break; }
+    }
+    return parts==2;
+}
+static int lookup(struct np_router *r,struct np_identity who,const char *p,struct np_connection **out,char path[NP_PATH],bool print)
 {
     if(!who.session) return -EACCES;
     int e=resolve(r,who,p,path); if(e<=0) return e?e:-ENOENT;
@@ -319,7 +343,11 @@ static int lookup(struct np_router *r,struct np_identity who,const char *p,struc
     else if(!strncmp(p,"/mnt/",5) && p[5] && (!p[6] || sep(p[6]))) drive=(unsigned)letter((unsigned char)p[5]);
     for(unsigned i=0;i<NP_CONNECTIONS;i++) {
         struct np_connection *c=r->connections[i];
-        if(c && same(c->identity,who) && (drive ? c->mapping.letter==drive : !c->mapping.letter) && equal_root(path,c->mapping.target)) {
+        if(c && same(c->identity,who) && (drive ? c->mapping.letter==drive :
+           !c->mapping.letter && !!(c->mapping.flags&NP_PRINT)==print) && equal_root(path,c->mapping.target)) {
+            /* Implicit reconnect of a device-less connection after a lost
+             * transport; its old handle tokens stay dead. */
+            if(!drive && c->inactive && !c->detached && !c->context) c->inactive=false;
             *out=c; unsigned root=root_length(path); memmove(path,path+root,strlen(path+root)+1); if(!*path) memcpy(path,"\\",2); return ready(r,c);
         }
     }
@@ -327,6 +355,7 @@ static int lookup(struct np_router *r,struct np_identity who,const char *p,struc
     if(slot==NP_CONNECTIONS) return -ENFILE;
     struct np_mapping *m=fs_contig_alloc(sizeof(*m)); if(!m) return -ENOMEM;
     memset(m,0,sizeof(*m)); unsigned root=root_length(path); memcpy(m->target,path,root); m->target[root]=0;
+    if(print) m->flags=NP_PRINT;
     const char *password="";
     /* UNC access to another share uses this session's server credentials;
      * never borrow a different user's connection or a logged-off secret. */
@@ -361,7 +390,7 @@ static int open_token(struct np_router *r,struct np_identity who,const char *p,u
     struct np_handle *h=!e?fs_contig_alloc(sizeof(*h)):0;
     char *path=!e?fs_contig_alloc(NP_PATH):0; if(!e && (!h || !path)) e=-ENOMEM;
     struct np_connection *c=0;
-    if(!e) e=lookup(r,who,p,&c,path);
+    if(!e) e=lookup(r,who,p,&c,path,!directory && np_print_request(p,flags));
     if(h) memset(h,0,sizeof(*h));
     if(!e) e=result(r,c,directory ? c->ops->stat(c->context,path,info) : c->ops->open(c->context,path,flags,&h->remote,info));
     if(!e && directory && !(info->attributes&16)) e=-ENOTDIR;
@@ -428,7 +457,7 @@ int np_lock_ex(struct np_router *r,struct np_identity who,int h,uint64_t off,uin
 static int path_op(struct np_router *r,struct np_identity who,const char *p,struct np_info *info,np_emit emit,void *arg)
 {
     char *path=fs_contig_alloc(NP_PATH); if(!path) return -ENOMEM;
-    fs_lock_take(&r->lock); struct np_connection *c=0; int e=lookup(r,who,p,&c,path);
+    fs_lock_take(&r->lock); struct np_connection *c=0; int e=lookup(r,who,p,&c,path,false);
     if(!e)e=result(r,c,emit ? c->ops->list(c->context,path,emit,arg) : c->ops->stat(c->context,path,info));
     fs_lock_drop(&r->lock); fs_contig_free(path,NP_PATH); return e;
 }
@@ -440,9 +469,9 @@ int np_mutate(struct np_router *r,struct np_identity who,unsigned op,const char 
 {
     if(op>4 || (op==3 && !b) || (op==4 && !info)) return -EINVAL;
     char *paths=fs_contig_alloc(NP_PATH*2); if(!paths) return -ENOMEM;
-    fs_lock_take(&r->lock); struct np_connection *c=0,*other=0; int e=lookup(r,who,a,&c,paths);
+    fs_lock_take(&r->lock); struct np_connection *c=0,*other=0; int e=lookup(r,who,a,&c,paths,false);
     if(!e && b) {
-        e=lookup(r,who,b,&other,paths+NP_PATH);
+        e=lookup(r,who,b,&other,paths+NP_PATH,false);
         if(!e && other!=c && (other->ops!=c->ops || !equal_root(other->mapping.target,c->mapping.target) ||
            strcmp(other->mapping.user,c->mapping.user) || strcmp(other->mapping.domain,c->mapping.domain)))e=-EXDEV;
     }
@@ -455,7 +484,7 @@ int np_mutate(struct np_router *r,struct np_identity who,unsigned op,const char 
 int np_search_start(struct np_router *r,struct np_identity who,const char *p,uint32_t *epoch)
 {
     if(!epoch)return -EINVAL;char *path=fs_contig_alloc(NP_PATH);if(!path)return -ENOMEM;
-    fs_lock_take(&r->lock);struct np_connection *c=0;int e=lookup(r,who,p,&c,path);
+    fs_lock_take(&r->lock);struct np_connection *c=0;int e=lookup(r,who,p,&c,path,false);
     if(!e)*epoch=c->epoch;fs_lock_drop(&r->lock);fs_contig_free(path,NP_PATH);return e;
 }
 int np_search_list(struct np_router *r,struct np_identity who,uint32_t epoch,const char *p,np_emit emit,void *arg)

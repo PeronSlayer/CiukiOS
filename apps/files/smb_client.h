@@ -26,7 +26,7 @@ struct smb_client {
     unsigned char signing_key[576];
     unsigned signing_bytes;
     uint32_t signing_next, signing_reply;
-    int dead, connected, ipc;
+    int dead, connected, ipc, printer;
     size_t length, data, bytes;
     unsigned char wire[SMB_WIRE];
 };
@@ -40,6 +40,15 @@ int smb_session(struct smb_client *, struct smb_io, const struct smb_path *, con
  * encrypted user authentication uses NTLMv2; there is no downgrade on failure. */
 int smb_session_random(struct smb_client *, struct smb_io, const struct smb_path *, const char *, const char *, const char *,
                        int (*random)(void *,void *,size_t),void *);
+/* Printer tree connect: service "LPT1:" (MS-CIFS 2.2.4.55.1). Disk trees use
+ * "A:" and IPC$ uses "IPC"; a server rejects a mismatch with
+ * STATUS_BAD_DEVICE_TYPE, reported as -ENODEV. */
+int smb_session_printer(struct smb_client *, struct smb_io, const struct smb_path *, const char *, const char *, const char *,
+                        int (*random)(void *,void *,size_t),void *);
+/* SMB_COM_OPEN_PRINT_FILE (MS-CIFS 2.2.4.67), binary mode, no setup bytes.
+ * Data goes through smb_write (WRITE_ANDX); smb_close queues the job
+ * (MS-CIFS 2.2.4.69: clients SHOULD close a spool file with SMB_COM_CLOSE). */
+int smb_print_open(struct smb_client *, const char *identifier, uint16_t *);
 int smb_disconnect(struct smb_client *);
 int smb_open(struct smb_client *, const char *, int flags, uint16_t *, struct smb_info *);
 int smb_close(struct smb_client *, uint16_t);

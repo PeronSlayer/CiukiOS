@@ -110,6 +110,15 @@ int main(void)
     count=sizeof(remote);assert(!WNetGetConnectionA("D:",remote,&count));assert(!WNetCancelConnection2A("D:",1,0));
     assert(WNetGetConnectionA("C:",remote,&count)==2250);
     assert(WNetGetConnectionA("Q",remote,&count)==1200);
+    /* fx-netprint: WNetAddConnection2 RESOURCETYPE_PRINT makes a device-less
+     * printer connection; LPT redirection belongs to Capture Printer Port. */
+    NETRESOURCEA printer={.dwType=RESOURCETYPE_PRINT,.lpRemoteName="\\\\server\\share-laser"};
+    assert(!WNetAddConnection2A(&printer,"secret",0,0));
+    bool printer_found=false;for(unsigned i=0;!printer_found;i++) { struct np_mapping m;bool live;assert(!np_query_resource(router,identity,i,&m,&live));
+        printer_found=!strcmp(m.target,"\\\\server\\share-laser")&&m.flags==NP_PRINT&&!m.letter&&live; }
+    assert(!WNetCancelConnection2A("\\\\server\\share-laser",0,1));
+    printer.lpLocalName="LPT1";assert(WNetAddConnection2A(&printer,"secret",0,0)==1200);
+    printer.lpLocalName=0;assert(WNetAddConnection2A(&printer,"secret",0,CONNECT_REDIRECT)==1200);
     np_destroy(router);assert(!allocations&&!heaps&&b.connects==b.disconnects);
     puts("PASS MPR A/W: shared maps, credentials, short buffers, snapshots, stale tokens, remembered/offline, forced busy disconnect, device-less cancellation preserves mapped drives, and dialog dispatch");
 }

@@ -18,7 +18,45 @@
 #include <strings.h>
 #include <sys/stat.h>
 
-enum { LIST=1,JOBS,ADD,DEFAULT,PRINTER_PAUSE,PURGE,PAUSE,RESUME,CANCEL,STATUS,NAME,PORT,DRIVER,FINISH,BACK,INTRO,OFFLINE,NAME_LABEL,PORT_LABEL,PROPERTIES,SAVE_PROPERTIES,RESTART,REFRESH,ABOUT,PRINT_DROP,SHORTCUT };
+enum { LIST=1,JOBS,ADD,DEFAULT,PRINTER_PAUSE,PURGE,PAUSE,RESUME,CANCEL,STATUS,NAME,PORT,DRIVER,FINISH,BACK,INTRO,OFFLINE,NAME_LABEL,PORT_LABEL,PROPERTIES,SAVE_PROPERTIES,RESTART,REFRESH,ABOUT,PRINT_DROP,SHORTCUT,
+       KIND,PASSWORD,PASSWORD_LABEL,CAPTURE_NEW,CAPTURE,CONNECT };
+/* Modal dialogs of this window (libprint/dialog.c uses 31000..31002). */
+enum { CONNECT_DIALOG=33100,CAPTURE_DIALOG };
+/* fx-netprint. Windows 98 connects a network printer when it is added
+ * (WNetAddConnection2, RESOURCETYPE_PRINT) and asks for its password;
+ * the kernel redirector keeps that connection and its password for this
+ * logon session, so the spooler prints without seeing the password. */
+#if defined(__i386__)
+#include <ciuki/abi.h>
+extern int ciuki_devctl(int,uint32_t,void *,uint32_t);
+static int net_control(struct ciuki_network_mapping *q)
+{
+    int fd=open("/dev/net",O_RDONLY);if(fd<0)return -1;
+    q->version=CIUKI_NETWORK_VERSION;q->size=sizeof(*q);
+    int r=ciuki_devctl(fd,NET_PROVIDER_CONTROL,q,sizeof(*q));int saved=errno;close(fd);errno=saved;return r<0?-1:0;
+}
+static int network_connect(const char *target,const char *password)
+{
+    struct ciuki_network_mapping *q=calloc(1,sizeof(*q));if(!q)return -1;
+    snprintf(q->target,sizeof(q->target),"%s",target);
+    q->operation=CIUKI_NETWORK_MAP;q->flags=CIUKI_NETWORK_PRINT;snprintf(q->password,sizeof(q->password),"%s",password);
+    int e=net_control(q);
+    if(e && errno==EEXIST && *password){
+        /* Connect again with the password just entered. */
+        memset(q,0,sizeof(*q));snprintf(q->target,sizeof(q->target),"%s",target);
+        q->operation=CIUKI_NETWORK_DISCONNECT;q->flags=CIUKI_NETWORK_FORCE;(void)net_control(q);
+        memset(q,0,sizeof(*q));snprintf(q->target,sizeof(q->target),"%s",target);
+        q->operation=CIUKI_NETWORK_MAP;q->flags=CIUKI_NETWORK_PRINT;snprintf(q->password,sizeof(q->password),"%s",password);
+        e=net_control(q);
+    }else if(e && errno==EEXIST)e=0;
+    int saved=errno;volatile unsigned char *w=(volatile unsigned char *)q;for(size_t i=0;i<sizeof(*q);i++)w[i]=0;
+    free(q);errno=saved;return e;
+}
+#else
+static int network_connect(const char *target,const char *password){(void)target;(void)password;errno=ENETDOWN;return -1;}
+#endif
+static int (*connect_printer)(const char *,const char *)=network_connect;
+static void wipe(char *p,size_t n){volatile char *v=p;while(n--)*v++=0;}
 struct printers {
     struct du_window window;
     struct du_ui ui;
@@ -26,7 +64,7 @@ struct printers {
     struct cp_ui property;
     struct cp_printer edited;
     struct du_menu menus[4];
-    struct du_menu_item printer_menu[6],document_menu[4],view_menu[1],help_menu[1];
+    struct du_menu_item printer_menu[8],document_menu[4],view_menu[1],help_menu[1];
     const char *root;
     struct cp_config config,loaded_config;
     struct cp_job jobs[CP_JOBS],loaded_jobs[CP_JOBS];
@@ -36,7 +74,10 @@ struct printers {
     struct du_item printer_items[CP_PRINTERS],job_items[CP_JOBS];
     char labels[CP_PRINTERS][96],job_labels[CP_JOBS][32],states[CP_JOBS][48];
     char pages[CP_JOBS][24],sizes[CP_JOBS][24],submitted[CP_JOBS][32];
-    int command,error,wizard;
+    int command,error,wizard,network,notice,capture_port,capture_new;
+    char password[128];
+    unsigned capture[3],loaded_capture[3];
+    char port_labels[CP_PRINTERS][CP_PATH+24];
     int offline,loaded_offline;
     unsigned offline_mask,loaded_offline_mask;
     unsigned selected,id,driver;
@@ -159,7 +200,25 @@ static void background(void *v)
     case OFFLINE:e=cp_printer_offline(a->root,a->selected,!a->offline);break;
     case RESTART:e=cp_job_control(a->root,a->id,CP_RESTART);break;
     case SAVE_PROPERTIES:e=cp_printer_update(a->root,a->selected,&a->edited);break;
-    case FINISH:e=cp_add_printer(a->root,a->name,a->port,a->driver,NULL);break;
+    case FINISH:{
+        unsigned index=0;a->notice=0;e=cp_add_printer(a->root,a->name,a->port,a->driver,&index);
+        if(!e && a->network){
+            /* An unavailable network printer is added for deferred
+             * printing: it works offline and keeps documents here. */
+            if(connect_printer(a->port,a->password)){a->notice=errno?errno:EIO;(void)cp_printer_offline(a->root,index,1);}
+            if(a->capture_new)e=cp_capture_set(a->root,0,index);
+        }
+        wipe(a->password,sizeof(a->password));break;
+    }
+    case CONNECT:
+        a->notice=0;
+        if(connect_printer(a->config.printers[a->selected].port,a->password))a->notice=errno?errno:EIO;
+        else e=cp_printer_offline(a->root,a->selected,0);
+        wipe(a->password,sizeof(a->password));break;
+    case CAPTURE:
+        if(a->capture_port<3)e=cp_capture_set(a->root,(unsigned)a->capture_port,a->selected);
+        else for(unsigned port=0;port<3 && !e;port++){unsigned owner;if(!cp_capture_get(a->root,port,&owner) && owner==a->selected)e=cp_capture_set(a->root,port,CP_PRINTERS);}
+        break;
     case SHORTCUT:e=create_shortcut(a);if(e)errno=-e;break;
     case PRINT_DROP:
         a->drop_submitted=0;
@@ -183,6 +242,7 @@ static void background(void *v)
         else if(deferred)a->loaded_offline_mask|=1u<<i;
     }
     a->loaded_offline=(a->loaded_offline_mask>>a->selected)&1;
+    for(unsigned port=0;port<3;port++)if(cp_capture_get(a->root,port,&a->loaded_capture[port]))a->loaded_capture[port]=CP_PRINTERS;
     a->loaded_count=0;
     unsigned ids[CP_JOBS];int n=cp_job_ids(a->root,ids);
     for(int i=0;i<n;i++)if(!cp_job_read(a->root,ids[i],&a->loaded_jobs[a->loaded_count])){
@@ -203,7 +263,11 @@ static void refresh(struct printers *a)
     for(unsigned i=0;i<CP_PRINTERS;i++)if(a->config.printers[i].present){
         unsigned k=a->printers++;a->printer_ids[k]=i;
         snprintf(a->labels[k],sizeof(a->labels[k]),"%s%s%s%s",a->config.printers[i].name,i==a->config.default_printer?" (Default)":"",a->config.printers[i].paused?" [Paused]":"",a->offline_mask&(1u<<i)?" [Offline]":"");
-        a->printer_items[k].text[0]=a->labels[k];a->printer_items[k].text[1]=a->config.printers[i].port;
+        /* Windows 98 shows a captured port as "LPT1: (\\server\printer)". */
+        char captured[16]="";for(unsigned port=0;port<3;port++)if(a->capture[port]==i){size_t n=strlen(captured);snprintf(captured+n,sizeof(captured)-n,"%sLPT%u:",n?", ":"",port+1);}
+        if(captured[0])snprintf(a->port_labels[k],sizeof(a->port_labels[k]),"%s (%s)",captured,a->config.printers[i].port);
+        else snprintf(a->port_labels[k],sizeof(a->port_labels[k]),"%s",a->config.printers[i].port);
+        a->printer_items[k].text[0]=a->labels[k];a->printer_items[k].text[1]=a->port_labels[k];
     }
     struct du_widget *w=du_get(&a->ui,LIST);w->items=a->printer_items;w->count=a->printers;if(w->active>=w->count)w->active=0;
     if(a->requested)for(unsigned i=0;i<a->printers;i++)if(a->printer_ids[i]==a->selected)w->active=i;
@@ -232,6 +296,18 @@ static void refresh(struct printers *a)
     a->printer_menu[3].flags=a->offline?DU_ITEM_CHECKED:0;
     du_invalidate(&a->ui,(struct du_rect){0,0,660,430});
 }
+/* Add Printer: "How is this printer attached to your computer?" A network
+ * printer takes its network path (\\server\printer), an optional password
+ * and whether CiukiDOS-mode programs print to it through LPT1. */
+static void wizard_kind(struct printers *a)
+{
+    int network=a->wizard && a->network;
+    du_set_text(du_get(&a->ui,KIND),a->network?"Attached: Network printer":"Attached: Local printer");
+    du_set_text(du_get(&a->ui,PORT_LABEL),a->network?"Network path or queue name, for example \\\\server\\printer:":"Port or output file:");
+    du_set_text(du_get(&a->ui,PORT),a->network?"\\\\":"/dev/lpt0");
+    du_get(&a->ui,PASSWORD)->hidden=!network;du_get(&a->ui,PASSWORD_LABEL)->hidden=!network;du_get(&a->ui,CAPTURE_NEW)->hidden=!network;
+    du_set_text(du_get(&a->ui,PASSWORD),"");du_get(&a->ui,CAPTURE_NEW)->value=0;
+}
 static void wizard(struct printers *a,int show)
 {
     a->wizard=show;
@@ -242,12 +318,26 @@ static void wizard(struct printers *a,int show)
     du_get(&a->ui,NAME_LABEL)->hidden=!show;du_get(&a->ui,PORT_LABEL)->hidden=!show;
     for(int id=LIST;id<=CANCEL;id++){struct du_widget *w=du_get(&a->ui,id);if(w)w->hidden=show;}
     for(int id=NAME;id<=INTRO;id++){struct du_widget *w=du_get(&a->ui,id);if(w)w->hidden=!show;}
-    if(show){du_set_text(du_get(&a->ui,NAME),"My Printer");du_set_text(du_get(&a->ui,PORT),"/dev/lpt0");a->driver=CP_TEXT;du_set_text(du_get(&a->ui,DRIVER),"Driver: Generic Text");}
+    du_get(&a->ui,KIND)->hidden=!show;
+    if(show){du_set_text(du_get(&a->ui,NAME),"My Printer");a->driver=CP_TEXT;du_set_text(du_get(&a->ui,DRIVER),"Driver: Generic Text");}
+    a->network=0;wizard_kind(a);
     du_invalidate(&a->ui,(struct du_rect){0,0,660,430});
 }
 static void event(struct du_ui *u,const struct du_event *e,void *v)
 {
     struct printers *a=v;
+    if(e->type==DU_EV_DIALOG && (e->id==CONNECT_DIALOG || e->id==CAPTURE_DIALOG)){
+        if(e->index!=0){if(e->id==CONNECT_DIALOG)wipe(a->password,sizeof(a->password));return;}
+        const char *text=e->text?e->text:"";
+        if(e->id==CONNECT_DIALOG){
+            if(strlen(text)>=sizeof(a->password)){du_set_text(du_get(u,STATUS),"The password is too long.");return;}
+            snprintf(a->password,sizeof(a->password),"%s",text);schedule(a,CONNECT);return;
+        }
+        if(!*text)a->capture_port=3;
+        else if(!strncasecmp(text,"LPT",3) && text[3]>='1' && text[3]<='3' && (!text[4] || (text[4]==':' && !text[5])))a->capture_port=text[3]-'1';
+        else {du_set_text(du_get(u,STATUS),"Type LPT1, LPT2 or LPT3, or leave the port empty to end the capture.");return;}
+        schedule(a,CAPTURE);return;
+    }
     if(e->type==DU_EV_DIALOG && cp_ui_event(&a->property,u,e)){
         if(a->property.result && a->property.config){a->edited=a->property.config->printers[a->selected];a->property.result=0;schedule(a,SAVE_PROPERTIES);}
         return;
@@ -276,13 +366,31 @@ static void event(struct du_ui *u,const struct du_event *e,void *v)
     if(e->type!=DU_EV_ACTIVATE || a->work.started || a->handlers)return;
     if(e->id==ADD){wizard(a,1);return;}
     if(e->id==BACK){wizard(a,0);return;}
+    if(e->id==KIND){a->network=!a->network;wizard_kind(a);du_invalidate(u,(struct du_rect){0,0,660,430});return;}
+    if(e->id==CAPTURE_NEW || e->id==PASSWORD)return;
+    if(e->id==CONNECT || e->id==CAPTURE){
+        if(!a->printers || a->selected>=CP_PRINTERS || !a->config.printers[a->selected].present)return;
+        const char *port=a->config.printers[a->selected].port;
+        if(e->id==CONNECT){
+            if(!cp_port_network(port)){du_set_text(du_get(u,STATUS),"Connect applies to network printers (\\\\server\\printer).");return;}
+            char prompt[CP_PATH+48];snprintf(prompt,sizeof(prompt),"Password for %s:",port);
+            du_input_box(u,CONNECT_DIALOG,"Enter Network Password",prompt,"");u->dialog.items[2].secret=1;return;
+        }
+        du_input_box(u,CAPTURE_DIALOG,"Capture Printer Port","Send this CiukiDOS-mode port to the selected printer (LPT1, LPT2 or LPT3). Leave it empty to end the capture.","LPT1");
+        return;
+    }
     if(e->id==PROPERTIES){a->property.root=a->root;cp_ui_properties(&a->property,u,a->selected);return;}
     if(e->id==ABOUT){du_message(u,33000,"Printers","Documents print in the background. Use Printer Offline keeps jobs on this computer. Resume or Restart a document from the Document menu.",DU_DLG_ICON_INFO,NULL,0,0,0);return;}
     if(e->id==DRIVER){static const char *const names[]={"Driver: Generic Text","Driver: PostScript","Driver: PCL 5"};a->driver=(a->driver+1)%3;du_set_text(du_get(u,DRIVER),names[a->driver]);return;}
     if(e->id==FINISH){
         const char *name=du_get(u,NAME)->text,*port=du_get(u,PORT)->text;
         if(!*name || strlen(name)>=sizeof(a->name) || !cp_port_valid(port)){du_set_text(du_get(u,STATUS),"Enter a printer name and an absolute port/file path or a UNC printer name.");return;}
-        strcpy(a->name,name);strcpy(a->port,port);wizard(a,0);schedule(a,FINISH);return;
+        if(a->network && !cp_port_network(port)){du_set_text(du_get(u,STATUS),"Enter the network path of the printer, for example \\\\server\\printer.");return;}
+        const char *password=du_get(u,PASSWORD)->text;
+        if(strlen(password)>=sizeof(a->password)){du_set_text(du_get(u,STATUS),"The password is too long.");return;}
+        int network=a->network,capture=du_get(u,CAPTURE_NEW)->value;
+        strcpy(a->name,name);strcpy(a->port,port);snprintf(a->password,sizeof(a->password),"%s",network?password:"");
+        wizard(a,0);a->network=network;a->capture_new=network && capture;schedule(a,FINISH);return;
     }
     struct du_widget *j=du_get(u,JOBS);a->id=j->active<j->count?(unsigned)strtoul(a->job_labels[j->active],NULL,10):0;
     if(((e->id>=PAUSE && e->id<=CANCEL) || e->id==RESTART) && !a->id)return;
@@ -292,12 +400,19 @@ static void idle(void *v)
 {
     struct printers *a=v;
     if(du_job_ready(&a->work)){
-        du_job_finish(&a->work);a->config=a->loaded_config;a->offline_mask=a->loaded_offline_mask;a->count=a->loaded_count;memcpy(a->jobs,a->loaded_jobs,a->count*sizeof(a->jobs[0]));memcpy(a->details,a->loaded_details,a->count*sizeof(a->details[0]));refresh(a);
+        du_job_finish(&a->work);memcpy(a->capture,a->loaded_capture,sizeof(a->capture));a->config=a->loaded_config;a->offline_mask=a->loaded_offline_mask;a->count=a->loaded_count;memcpy(a->jobs,a->loaded_jobs,a->count*sizeof(a->jobs[0]));memcpy(a->details,a->loaded_details,a->count*sizeof(a->details[0]));refresh(a);
         if(a->command==PRINT_DROP){
             char status[256];snprintf(status,sizeof(status),"%u of %u document(s) queued%s%s",a->drop_submitted,a->drop_count,a->error?": ":".",a->error?strerror(a->error):"");
             du_set_text(du_get(&a->ui,STATUS),status);
             if(!a->handler_count)drop_free(a);
         }
+        if((a->command==FINISH || a->command==CONNECT) && a->notice){
+            char status[256];
+            snprintf(status,sizeof(status),"The network printer is not available (%s). %s",strerror(a->notice),
+                     a->command==FINISH?"It was added offline: documents wait on this computer until you choose Use Printer Online.":"It stays offline.");
+            du_set_text(du_get(&a->ui,STATUS),status);
+        }
+        if(a->command==FINISH)a->network=0;
     }
     if(!a->work.started && a->handlers && !a->pending_serial){
         if(a->handler_next<a->handler_count){
@@ -337,11 +452,13 @@ static void setup(struct printers *a)
     a->printer_menu[2]=(struct du_menu_item){"&Pause Printing",PRINTER_PAUSE,0,0,0};
     a->printer_menu[3]=(struct du_menu_item){"Use Printer &Offline",OFFLINE,0,0,0};
     a->printer_menu[4]=(struct du_menu_item){"Cancel All &Documents",PURGE,0,0,0};
-    a->printer_menu[5]=(struct du_menu_item){"P&roperties",PROPERTIES,0,0,0};
+    a->printer_menu[5]=(struct du_menu_item){"Co&nnect...",CONNECT,0,0,0};
+    a->printer_menu[6]=(struct du_menu_item){"Capture Printer Por&t...",CAPTURE,0,0,0};
+    a->printer_menu[7]=(struct du_menu_item){"P&roperties",PROPERTIES,0,0,0};
     a->document_menu[0]=(struct du_menu_item){"&Pause",PAUSE,0,0,0};a->document_menu[1]=(struct du_menu_item){"&Resume",RESUME,0,0,0};
     a->document_menu[2]=(struct du_menu_item){"R&estart",RESTART,0,0,0};a->document_menu[3]=(struct du_menu_item){"&Cancel",CANCEL,0,0,0};
     a->view_menu[0]=(struct du_menu_item){"&Refresh",REFRESH,DU_KEY_F5,0,0};a->help_menu[0]=(struct du_menu_item){"&About Printing",ABOUT,0,0,0};
-    a->menus[0]=(struct du_menu){"&Printer",a->printer_menu,6};a->menus[1]=(struct du_menu){"&Document",a->document_menu,4};
+    a->menus[0]=(struct du_menu){"&Printer",a->printer_menu,8};a->menus[1]=(struct du_menu){"&Document",a->document_menu,4};
     a->menus[2]=(struct du_menu){"&View",a->view_menu,1};a->menus[3]=(struct du_menu){"&Help",a->help_menu,1};u->menus=a->menus;u->menu_count=4;
     struct du_widget *w=du_add(u,DU_LISTVIEW,LIST,(struct du_rect){12,32,636,80},"");w->view=DU_DETAILS;w->column_count=2;w->columns[0]=(struct du_column){"Printer",280,0};w->columns[1]=(struct du_column){"Port / output file",330,0};
     du_add(u,DU_BUTTON,ADD,(struct du_rect){12,120,116,26},"Add Printer...");
@@ -362,6 +479,10 @@ static void setup(struct printers *a)
     du_add(u,DU_LABEL,INTRO,(struct du_rect){12,16,626,24},"Add Printer: choose a local port, file or UNC network printer.");
     du_add(u,DU_LABEL,NAME_LABEL,(struct du_rect){12,54,450,16},"Printer name:");
     du_add(u,DU_LABEL,PORT_LABEL,(struct du_rect){12,112,610,16},"Port or output file:");
+    du_add(u,DU_BUTTON,KIND,(struct du_rect){472,74,176,26},"");
+    du_add(u,DU_LABEL,PASSWORD_LABEL,(struct du_rect){244,170,404,16},"Password, if the printer asks for one:");
+    du_add(u,DU_EDIT,PASSWORD,(struct du_rect){244,190,404,26},"")->secret=1;
+    du_add(u,DU_CHECKBOX,CAPTURE_NEW,(struct du_rect){12,226,636,18},"I print from CiukiDOS-mode programs: capture LPT1 to this printer");
     wizard(a,0);
 }
 int main(int argc,char **argv)

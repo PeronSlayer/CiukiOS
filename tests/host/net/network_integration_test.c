@@ -148,8 +148,13 @@ static void unlocked(void)
 { if(admission_held) return; /* the test thread holds it on purpose */
   CHECK(!pthread_mutex_trylock(&vfs.lock)); CHECK(!pthread_mutex_unlock(&vfs.lock)); }
 static int remote_accepts(const char *p) { return p[0]=='\\' && p[1]=='\\'; }
+/* fx-netprint: a printer connection's root opened for writing is a spool file. */
+#ifndef NP_PRINT /* baseline builds (regression evidence) */
+#define NP_PRINT 8u
+#endif
+static unsigned print_connects,print_opens,print_closes;static uint32_t print_fids;
 static int remote_connect(void *ctx,const struct np_mapping *m,const char *password,void **out)
-{ unlocked(); CHECK(strstr(m->target,"server") && !strcmp(password,"")); *out=ctx; return 0; }
+{ unlocked(); CHECK(strstr(m->target,"server") && !strcmp(password,"")); if(m->flags&NP_PRINT) { CHECK(!m->letter && strstr(m->target,"laser"));print_connects++; } *out=ctx; return 0; }
 static void remote_disconnect(void *p) { (void)p; unlocked(); }
 static int remote_stat(void *p,const char *name,struct np_info *i)
 { (void)p; unlocked(); *i=(struct np_info){.size=remote_size,.allocated=512,.modified=1000,.attributes=strstr(name,"file") ? 32 : 16}; return 0; }
@@ -157,9 +162,13 @@ static int remote_list(void *p,const char *name,np_emit emit,void *arg)
 { (void)p;snprintf(listed_path,sizeof(listed_path),"%s",name);unlocked();struct np_info i={.size=remote_size,.attributes=32};
   if(remote_long_names)strcpy(i.alias,"LONGFI~1.TXT");return emit(arg,remote_long_names?"Long File.txt":"file",&i); }
 static int remote_open(void *p,const char *name,unsigned flags,uint32_t *fid,struct np_info *i)
-{ unlocked(); remote_opened++; *fid=remote_opened; shares_seen|=1u<<((flags>>NP_OPEN_SHARE_SHIFT)&7u); return remote_stat(p,name,i); }
+{
+    unlocked(); remote_opened++; *fid=remote_opened;
+    if(!strcmp(name,"\\") && (flags&O_ACCMODE)==O_WRONLY) { CHECK(remote_opened<32);print_opens++;print_fids|=1u<<remote_opened;remote_size=0;*i=(struct np_info){0};return 0; }
+    shares_seen|=1u<<((flags>>NP_OPEN_SHARE_SHIFT)&7u); return remote_stat(p,name,i);
+}
 static int remote_close(void *p,uint32_t fid)
-{ (void)p;CHECK(fid);unlocked();remote_closed++;return 0; }
+{ (void)p;CHECK(fid);unlocked();remote_closed++;if(fid<32 && (print_fids&(1u<<fid)))print_closes++;return 0; }
 static int remote_io(void *p,uint32_t fid,uint64_t offset,void *data,unsigned n,bool write)
 {
     (void)p;CHECK(fid);unlocked(); if(offset>sizeof(remote_bytes) || n>sizeof(remote_bytes)-offset) return -EFBIG;
@@ -279,6 +288,25 @@ int main(int argc,char **argv)
             strcpy(map.target,"\\\\server\\replacement");CHECK(!np_map(vfs.network,who,&map,""));
             CHECK(vfs_find_next(table,&find,&entry)==-ENOTCONN);
             vfs_table_destroy(table);free(table);
+        } else if(!strcmp(argv[1],"printer")) {
+            /* \\server\laser opened for writing prints (Windows 98
+             * redirector): native descriptor, Win32 CreateFile and the
+             * DOS/Win32 legacy table, without a stat of the printer root. */
+            int fd=file_open(client,"\\\\server\\laser",O_WRONLY,0);CHECK(fd>=0);
+            struct file_description *pd=file_fd(client,fd);size_t done=0;
+            vfs_lock(&vfs,0);CHECK(!file_io_locked(pd,"NAT",3,true,false,0,&done));vfs_unlock(&vfs);CHECK(done==3);
+            CHECK(!file_close(client,fd));CHECK(print_connects==1 && print_opens==1 && print_closes==1 && !memcmp(remote_bytes,"NAT",3));
+            struct ciuki_w32_file_args w=open_request("\\\\server\\laser",0x40000000u,1,3);CHECK(!w.error && w.result);
+            uint32_t printer=w.result;CHECK(!ua_write(client->memory,USER2,"W32",3));
+            w=(struct ciuki_w32_file_args){.action=W32_F_WRITE,.handle=printer,.buffer=USER2,.bytes=3};
+            CHECK(!w32_file_call(client_thread,&w) && !w.error && w.result==3);close_handle(printer);
+            CHECK(print_connects==1 && print_opens==2 && print_closes==2 && !memcmp(remote_bytes,"W32",3));
+            struct vfs_table *table=calloc(1,sizeof(*table));CHECK(table);CHECK(!vfs_table_init_subject(&vfs,table,2,client->subject));
+            int legacy=vfs_open(table,"\\\\server\\laser",VFS_WRITE|VFS_CREATE|VFS_TRUNCATE,VFS_DENY_WRITE,0);CHECK(legacy>=0);
+            CHECK(!vfs_write(table,legacy,"DOS",3,&done) && done==3);CHECK(!vfs_close(table,legacy));
+            CHECK(print_connects==1 && print_opens==3 && print_closes==3 && !memcmp(remote_bytes,"DOS",3));
+            vfs_table_destroy(table);free(table);
+            CHECK(!np_cancel_name(vfs.network,who,"\\\\server\\laser",0));
         } else if(!strcmp(argv[1],"drives")) {
             struct ciuki_w32_disk_info disk;
             CHECK(disk_request("Z:\\",&disk)==50);CHECK(disk.type==4&&(disk.drives&(1u<<25)));

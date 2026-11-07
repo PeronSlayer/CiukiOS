@@ -1431,6 +1431,9 @@ struct ciuki_net_counters {
 
 Session is derived from the retained caller, never supplied by userspace.
 Query returns target/user/domain and clears password. No password is saved.
+MAP with CIUKI_NETWORK_PRINT and letter 0 connects \\server\printer as a
+device-less printer (Windows 98 RESOURCETYPE_PRINT); writing to that UNC
+root then prints, and QUERY/ENUM report the flag.
 
 ```c
 struct ciuki_network_mapping {

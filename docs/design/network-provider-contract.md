@@ -84,6 +84,30 @@ for old SFTs, so force disconnect cannot chain a stale network handle into FAT.
 Canonical short/LFN UNC requests use the internal device-less view/SFT identity
 described above; the older dispatcher has separate host coverage.
 
+## Printer connections (fx-netprint)
+
+Windows 98 prints to `\\server\printer` through the same redirector: a
+printer connection (`WNetAddConnection2` with `RESOURCETYPE_PRINT`, or the
+first print job) tree-connects with service `LPT1:` (MS-CIFS 2.2.4.55.1),
+and a file opened for writing on it is a spool file that the server queues
+when it is closed. The router marks such a device-less connection
+`NP_PRINT` (`CIUKI_NETWORK_PRINT` in `CIUKI_NETWORK_MAP` and in query
+results). `np_print_request` defines a print request: a literal UNC share
+root opened write-only. Native `open`, Win32 `CreateFile` and the legacy
+DOS/Win32 table open it without a stat of the root; the SMB provider then
+sends `SMB_COM_OPEN_PRINT_FILE` (binary mode), `WRITE_ANDX` and `SMB_COM_CLOSE`.
+A printer connection refuses reads, listings, metadata, truncation and locks.
+Disk and printer connections to one root are distinct; a server rejects a
+mismatched service with `STATUS_BAD_DEVICE_TYPE` (reported as ENODEV), which
+the nw2 server now enforces as MS-CIFS 3.3.5.45 requires.
+
+Device-less connections (disk or printer) now reconnect implicitly: after a
+transport loss they keep their in-memory password, and the next lookup that
+reaches them reconnects; old handle tokens stay dead. Mapped letters keep the
+explicit-reconnect rule. The password is still wiped at disconnect and
+logoff. This is what lets deferred network print jobs resume when the server
+returns. See `docs/validation/fx-netprint.md`.
+
 ## Ownership and resolution
 
 Every connection is identified by both UID and logon session ID, obtained by
@@ -162,7 +186,8 @@ No panic is introduced. A device-less UNC connection may share an existing
 server/share connection in its session; a mapped subfolder changes only the
 letter's path prefix. Provider handles remain pinned through callbacks.
 Timeout, lost connection and invalid framing invalidate every token for that
-connection. The mapping becomes offline and explicit reconnect is required;
+connection. A mapped letter becomes offline and explicit reconnect is required
+(a device-less connection reconnects on its next use, see Printer connections);
 close still retires the invalid tokens. The interrupted request is never
 replayed. Server file errors such as access denied and disk full leave the
 connection live.
