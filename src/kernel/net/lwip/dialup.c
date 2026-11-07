@@ -1,8 +1,13 @@
 /* Windows 98 DUN: one session-owned COM lease, modem then upstream lwIP PPP.
  * No serial I/O, blocking or user pointers on tcpip_thread. The copied TX ring
  * copies whole escaped chunks; congestion drops a frame and resynchronizes.
- * Research: docs/validation/fx-bc-cp.md. SPDX-License-Identifier: GPL-2.0-only */
+ * Direct Cable Connection (fx-net-scope): guest and host roles on a null-modem
+ * cable with the Windows "CLIENT"/"CLIENTSERVER" exchange, the host being the
+ * PPP server that assigns the guest's address. The tunnel slot (CIUKI_DUN_VPN)
+ * is pptp.c. Research: docs/validation/fx-bc-cp.md, fx-net-scope.md.
+ * SPDX-License-Identifier: GPL-2.0-only */
 #include "dialup.h"
+#include "pptp.h"
 #include <string.h>
 #include <ciuki/com.h>
 #include <ciuki/security.h>
@@ -12,6 +17,15 @@
 #include "netif/ppp/pppapi.h"
 #include "netif/ppp/pppos.h"
 #define TX_BYTES 8192u
+#define CABLE (CIUKI_DUN_CABLE_GUEST|CIUKI_DUN_CABLE_HOST)
+/* Direct Cable Connection point-to-point addresses (169.254.0.0/16, the
+ * Windows automatic private range used for directly cabled computers). */
+#define CABLE_HOST_ADDRESS PP_HTONL(0xa9fe3701u)
+#define CABLE_GUEST_ADDRESS PP_HTONL(0xa9fe3702u)
+#pragma weak net_pptp_init
+#pragma weak net_pptp_control
+#pragma weak net_pptp_dns_owned
+#pragma weak net_pptp_busy
 static struct {
     sys_mutex_t control;
     sys_sem_t wake;
@@ -26,7 +40,8 @@ static struct {
     uint32_t lease,owner_uid,owner_session;
     uint8_t entropy[32];
     uint8_t tx[TX_BYTES];
-    unsigned head,used;
+    uint8_t early[64];
+    unsigned head,used,early_used;
     bool ready,active,cancel,terminal,route,dns_active;
     uint64_t activity;
 } dun;
@@ -42,6 +57,7 @@ static u32_t output(ppp_pcb *pcb,const void *bytes,u32_t n,void *context)
     for(unsigned i=0;i<n;i++)dun.tx[(dun.head+dun.used+i)%TX_BYTES]=data[i];
     dun.used+=n;sys_arch_unprotect(f);sys_sem_signal(&dun.wake);return n;
 }
+static bool tunnel_dns(void) {return net_pptp_dns_owned && net_pptp_dns_owned();}
 static void status_changed(ppp_pcb *pcb,int error,void *context)
 {
     (void)context;
@@ -49,7 +65,6 @@ static void status_changed(ppp_pcb *pcb,int error,void *context)
         if(dun.status.flags&CIUKI_DUN_DEFAULT_ROUTE) {
             dun.previous_route=netif_default;ppp_set_default(pcb);dun.route=true;
         }
-        dun.dns_active=true;
         sys_prot_t f=sys_arch_protect();
         dun.status.address=ip4_addr_get_u32(netif_ip4_addr(pcb->netif));
         dun.status.peer=ip4_addr_get_u32(netif_ip4_gw(pcb->netif));
@@ -59,13 +74,18 @@ static void status_changed(ppp_pcb *pcb,int error,void *context)
     } else {
         if(dun.route && netif_default==pcb->netif)netif_set_default(dun.previous_route);
         dun.route=false;
-        dun.dns_active=false;
+        bool owned=dun.dns_active;dun.dns_active=false;
+        /* A live tunnel owns the resolver: it restores the adapter servers
+         * when it closes. A cable link never took the resolver. */
         extern int net_stack_restore_dns(void) __attribute__((weak));
-        if(!net_stack_restore_dns || !net_stack_restore_dns())for(unsigned i=0;i<DNS_MAX_SERVERS;i++)dns_setserver((u8_t)i,&dun.previous_dns[i]);
+        if(owned && !tunnel_dns() && (!net_stack_restore_dns || !net_stack_restore_dns()))
+            for(unsigned i=0;i<DNS_MAX_SERVERS;i++)dns_setserver((u8_t)i,&dun.previous_dns[i]);
         extern void ciuki_sockets_address_lost(uint32_t) __attribute__((weak));
         if(dun.status.address && ciuki_sockets_address_lost)ciuki_sockets_address_lost(dun.status.address);
         sys_prot_t f=sys_arch_protect();
-        if(error!=PPPERR_USER)dun.status.error=error==PPPERR_AUTHFAIL ? -EACCES : -ENETDOWN;
+        /* A guest hanging up ends a host session normally (OFFLINE). */
+        bool normal=error==PPPERR_USER || ((dun.status.flags&CIUKI_DUN_CABLE_HOST) && error==PPPERR_CONNECT);
+        if(!normal)dun.status.error=error==PPPERR_AUTHFAIL ? -EACCES : -ENETDOWN;
         dun.status.address=dun.status.peer=0;dun.status.dns[0]=dun.status.dns[1]=0;
         dun.terminal=true;sys_arch_unprotect(f);
     }
@@ -83,11 +103,27 @@ static void configure(void *unused)
 {
     (void)unused;
     ciuki_ppp_seed(dun.entropy,sizeof(dun.entropy));erase(dun.entropy,sizeof(dun.entropy));
+    dun.ip_output=dun.interface.output;dun.interface.output=observed_ip_output;
+    if(dun.status.flags&CIUKI_DUN_CABLE_HOST) {
+        /* DCC host: PPP server. Any guest user name; the optional host
+         * password is the CHAP/MS-CHAP secret (patch 0011). */
+        ppp_set_auth(dun.pcb,PPPAUTHTYPE_CHAP|PPPAUTHTYPE_MSCHAP|PPPAUTHTYPE_MSCHAP_V2,"",dun.status.password);
+        ppp_set_auth_required(dun.pcb,dun.status.password[0] ? 1 : 0);
+        ip4_addr_t ours,his;ip4_addr_set_u32(&ours,CABLE_HOST_ADDRESS);ip4_addr_set_u32(&his,CABLE_GUEST_ADDRESS);
+        ppp_set_ipcp_ouraddr(dun.pcb,&ours);ppp_set_ipcp_hisaddr(dun.pcb,&his);
+        ppp_set_passive(dun.pcb,1);
+        return;
+    }
+    if(dun.status.flags&CIUKI_DUN_CABLE_GUEST) {
+        /* DCC guest: the host assigns the address; resolver and default
+         * route stay with the adapters. */
+        ppp_set_auth(dun.pcb,PPPAUTHTYPE_CHAP|PPPAUTHTYPE_MSCHAP|PPPAUTHTYPE_MSCHAP_V2,dun.status.user[0] ? dun.status.user : "guest",dun.status.password);
+        return;
+    }
     for(unsigned i=0;i<DNS_MAX_SERVERS;i++)dun.previous_dns[i]=*dns_getserver((u8_t)i);
     dun.dns_active=true; /* IPCP owns DNS while Ethernet lease state still updates. */
     ppp_set_auth(dun.pcb,(dun.status.flags&CIUKI_DUN_ENCRYPT_DATA) ? PPPAUTHTYPE_MSCHAP | PPPAUTHTYPE_MSCHAP_V2 : (dun.status.flags&CIUKI_DUN_ENCRYPTED_PASSWORD) ? PPPAUTHTYPE_CHAP | PPPAUTHTYPE_MSCHAP | PPPAUTHTYPE_MSCHAP_V2 : PPPAUTHTYPE_ANY,dun.status.user,dun.status.password);
     ppp_set_usepeerdns(dun.pcb,1);
-    dun.ip_output=dun.interface.output;dun.interface.output=observed_ip_output;
     if(dun.status.flags&CIUKI_DUN_ENCRYPT_DATA)ppp_set_mppe(dun.pcb,PPP_MPPE_ENABLE | PPP_MPPE_ALLOW_STATEFUL);
 }
 static int serial_write(const uint8_t *bytes,unsigned n,uint64_t deadline)
@@ -121,6 +157,43 @@ static int command(const char *text,bool connect)
     }
     return live() ? -ETIMEDOUT : -ECANCELED;
 }
+/* Windows direct serial connection exchange (Serial-Laplink HOWTO; Digi
+ * "Windows Direct Cable Connection Primer"): the guest sends CLIENT, the
+ * host answers CLIENTSERVER, then PPP starts. */
+static bool seen(char *window,unsigned size,uint8_t byte,const char *word)
+{
+    memmove(window,window+1,size-1);window[size-1]=(char)byte;
+    unsigned n=(unsigned)strlen(word);return !memcmp(window+size-n,word,n);
+}
+static int cable_guest(void)
+{
+    char window[12];memset(window,0,sizeof(window));
+    uint64_t end=cu_now()+60000,again=0;
+    while(live() && cu_now()<end) {
+        if(cu_now()>=again) {int e=serial_write((const void *)"CLIENT",6,cu_now()+2000);if(e)return e;again=cu_now()+3000;}
+        uint8_t byte;int n=com_transfer(dun.status.port,dun.lease,&byte,1,false);
+        if(n<0 && n!=-EAGAIN)return n;
+        if(n<=0) {cu_sleep(5);continue;}
+        if(seen(window,sizeof(window),byte,"CLIENTSERVER"))return 0;
+    }
+    return live() ? -ETIMEDOUT : -ECANCELED;
+}
+static int cable_host(void)
+{
+    char window[6];memset(window,0,sizeof(window));
+    /* The host waits for its guest until Disconnect, like the Windows host. */
+    while(live()) {
+        uint8_t byte;int n=com_transfer(dun.status.port,dun.lease,&byte,1,false);
+        if(n<0 && n!=-EAGAIN)return n;
+        if(n<=0) {cu_sleep(5);continue;}
+        if(byte==0x7e) {
+            /* A guest without the exchange starts PPP directly. */
+            dun.early[0]=byte;dun.early_used=1;return 0;
+        }
+        if(seen(window,sizeof(window),byte,"CLIENT"))return serial_write((const void *)"CLIENTSERVER",12,cu_now()+2000);
+    }
+    return -ECANCELED;
+}
 static int start(void)
 {
     int e=entropy_get(dun.entropy,sizeof(dun.entropy));if(e)return e;
@@ -129,7 +202,10 @@ static int start(void)
     e=com_control(dun.status.port,dun.lease,COM_SET_LINE,&line,sizeof(line),true);
     struct ciuki_com_modem modem={.version=1,.size=sizeof(modem),.outputs=CIUKI_COM_DTR|CIUKI_COM_RTS|CIUKI_COM_RTS_CTS};
     if(!e)e=com_control(dun.status.port,dun.lease,COM_SET_MODEM,&modem,sizeof(modem),true);
-    if(!e && !(dun.status.flags&CIUKI_DUN_DIRECT)) {
+    dun.early_used=0;
+    if(!e && (dun.status.flags&CIUKI_DUN_CABLE_GUEST))e=cable_guest();
+    else if(!e && (dun.status.flags&CIUKI_DUN_CABLE_HOST))e=cable_host();
+    else if(!e && !(dun.status.flags&CIUKI_DUN_DIRECT)) {
         e=command("ATE0V1\r",false);
         char dial[72];unsigned at=0;memcpy(dial,"ATDT",4);at=4;
         for(const char *p=dun.status.phone;*p;p++)dial[at++]=*p;
@@ -140,6 +216,11 @@ static int start(void)
     if(!dun.pcb)return -ENOMEM;
     e=tcpip_callback_wait(configure,NULL);if(e)return -ENOMEM;
     sys_prot_t f=sys_arch_protect();dun.status.state=CIUKI_DUN_NEGOTIATING;sys_arch_unprotect(f);
+    if(dun.status.flags&CIUKI_DUN_CABLE_HOST) {
+        if(pppapi_listen(dun.pcb)!=ERR_OK)return -EIO;
+        if(dun.early_used && pppos_input_tcpip(dun.pcb,dun.early,(int)dun.early_used)!=ERR_OK)return -ENOBUFS;
+        dun.early_used=0;return 0;
+    }
     return pppapi_connect(dun.pcb,0)==ERR_OK ? 0 : -EIO;
 }
 static void run(void *unused)
@@ -170,7 +251,7 @@ static void run(void *unused)
             }
             struct ciuki_com_status s={.version=1,.size=sizeof(s)};
             error=com_control(dun.status.port,dun.lease,COM_GET_STATUS,&s,sizeof(s),false);
-            if(!error && (s.errors || (!(dun.status.flags&CIUKI_DUN_DIRECT) && !(s.modem&0x80))))error=-EIO;
+            if(!error && (s.errors || (!(dun.status.flags&(CIUKI_DUN_DIRECT|CABLE)) && !(s.modem&0x80))))error=-EIO;
             if(!error)sys_arch_sem_wait(&dun.wake,5);
         }
         if(dun.pcb) {
@@ -211,14 +292,17 @@ int net_dialup_init(void)
     if(sys_mutex_new(&dun.control)!=ERR_OK)return -ENOMEM;
     if(sys_sem_new(&dun.wake,0)!=ERR_OK) {sys_mutex_free(&dun.control);return -ENOMEM;}
     dun.status=(struct ciuki_dialup){.version=1,.size=sizeof(dun.status),.generation=1};
+    if(net_pptp_init && net_pptp_init())return -ENOMEM;
     dun.ready=true;return 0;
 }
-int net_dialup_dns_owned(void) {return dun.dns_active;}
-int net_dialup_busy(void) {return __atomic_load_n(&dun.active,__ATOMIC_ACQUIRE) ? -EBUSY : 0;}
+int net_dialup_dns_owned(void) {return dun.dns_active || tunnel_dns();}
+int net_dialup_serial_dns(void) {return dun.dns_active;}
+int net_dialup_busy(void) {return __atomic_load_n(&dun.active,__ATOMIC_ACQUIRE) || (net_pptp_busy && net_pptp_busy()) ? -EBUSY : 0;}
 int net_dialup_control(unsigned op,struct ciuki_dialup *r,struct security_subject *subject)
 {
     if(!dun.ready)return -ENETDOWN;
     if(op<CIUKI_DUN_GET || op>CIUKI_DUN_DISCONNECT || r->version!=1 || r->size!=sizeof(*r))return -EINVAL;
+    if(r->flags&CIUKI_DUN_VPN)return net_pptp_control ? net_pptp_control(op,r,subject) : -ENODEV;
     const struct ciuki_credential *c=security_subject_credential(subject);
     if(!c || !c->session_id || !security_subject_live(subject))return -EACCES;
     sys_mutex_lock(&dun.control);int e=0;
@@ -227,11 +311,12 @@ int net_dialup_control(unsigned op,struct ciuki_dialup *r,struct security_subjec
     else if(op!=CIUKI_DUN_GET && r->generation!=dun.status.generation)e=-EAGAIN;
     else if(op==CIUKI_DUN_CONNECT) {
         if(dun.active)e=-EBUSY;
-        else if(r->port>=CIUKI_COM_MAX || !r->baud || r->baud>115200 || r->flags&~15u || r->idle_seconds>86400 ||
+        else if(r->port>=CIUKI_COM_MAX || !r->baud || r->baud>115200 || r->flags&~(15u|CABLE) || r->idle_seconds>86400 ||
+            (r->flags&CABLE)==CABLE || ((r->flags&CABLE) && (r->flags&(CIUKI_DUN_DIRECT|CIUKI_DUN_DEFAULT_ROUTE|CIUKI_DUN_ENCRYPT_DATA))) ||
             !memchr(r->phone,0,sizeof(r->phone)) || !memchr(r->user,0,sizeof(r->user)) || !memchr(r->password,0,sizeof(r->password)))e=-EINVAL;
         else {
             for(const char *p=r->phone;*p;p++)if(!strchr("0123456789*#,+WwTtPp()- ",*p))e=-EINVAL;
-            if(!(r->flags&CIUKI_DUN_DIRECT) && !r->phone[0])e=-EINVAL;
+            if(!(r->flags&(CIUKI_DUN_DIRECT|CABLE)) && !r->phone[0])e=-EINVAL;
             if(!e)e=security_subject_get(subject);
             if(!e) {
                 if(!dun.worker)dun.worker=sys_thread_new("dialup",run,NULL,32768,0);

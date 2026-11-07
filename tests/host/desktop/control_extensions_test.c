@@ -9,8 +9,16 @@ static int admin=1;
 static int administrator(void *ctx) {(void)ctx;return admin;}
 static int dp,np,mp;static unsigned np_sets,np_passwords,configured,installed;
 static struct ciuki_dialup live={.version=1,.size=sizeof(live),.generation=12};
+static struct ciuki_dialup tunnel={.version=1,.size=sizeof(tunnel),.generation=30,.flags=CIUKI_DUN_VPN};static unsigned tunnel_connects;
 static int dialup(unsigned op,struct ciuki_dialup *r)
-{if(op==CIUKI_DUN_CONNECT) {assert(!strcmp(r->password,"secret"));live.state=1;}else if(op==CIUKI_DUN_DISCONNECT)live.state=0;else assert(op==CIUKI_DUN_GET);*r=live;return 0;}
+{
+    if(r->flags&CIUKI_DUN_VPN) {   /* fx-net-scope: Microsoft VPN Adapter slot */
+        if(op==CIUKI_DUN_CONNECT) {assert(!strcmp(r->password,"vpnpass") && !strcmp(r->phone,"vpn.example.test") && !strcmp(r->user,"alice") && r->generation==30);tunnel_connects++;tunnel.state=3;}
+        else if(op==CIUKI_DUN_DISCONNECT)tunnel.state=0;
+        *r=tunnel;return 0;
+    }
+    if(op==CIUKI_DUN_CONNECT) {assert(!strcmp(r->password,"secret"));live.state=1;}else if(op==CIUKI_DUN_DISCONNECT)live.state=0;else assert(op==CIUKI_DUN_GET);*r=live;return 0;
+}
 static int dun_begin_io(void *ctx,const struct cp_dun_request *in)
 {(void)ctx;struct cp_dun_request q=*in;assert(!dp);cp_dun_run(profile,&q,&dv,dialup);assert(!q.entry.connection.password[0]);dp=1;return 0;}
 static int dun_result(void *ctx,struct cp_dun_view *v) {(void)ctx;if(!dp)return 0;*v=dv;dp=0;return 1;}
@@ -51,6 +59,17 @@ int main(int argc,char **argv)
     at_click_widget(&ui,CP_DUN_STORE);ready();assert(!dv.error && !app.dun_password[0] && !strcmp(dv.entries[0].name,"Fixture ISP"));
     secret(CP_DUN_PASSWORD,"secret");at_click_widget(&ui,CP_DUN_DIAL);ready();assert(!dv.error && app.dun.live.state==1 && !app.dun_password[0]);frame(argv[1],"cp-dialup-dialing");
     at_click_widget(&ui,CP_DUN_HANGUP);ready();assert(app.dun.live.state==0);
+    /* A second phonebook entry on the Microsoft VPN Adapter. */
+    {struct du_event e={.type=DU_EV_SELECT,.id=CP_DUN_LIST,.index=1};ui.event(&ui,&e,ui.user);ready();}
+    text(CP_DUN_NAME,"Office VPN");
+    {struct du_widget *w=du_get(&ui,CP_DUN_VPN);assert(w && w->value==0);w->value=1;struct du_event e={.type=DU_EV_SELECT,.id=CP_DUN_VPN,.index=1};ui.event(&ui,&e,ui.user);ready();}
+    assert(!strcmp(du_get(&ui,CP_DUN_NAME)->text,"Office VPN") && !strcmp(du_get(&ui,8951)->text,"VPN server:") && du_get(&ui,CP_DUN_PORT)->disabled && du_get(&ui,CP_DUN_DIRECT)->disabled);
+    text(CP_DUN_PHONE,"vpn.example.test");text(CP_DUN_USER,"alice");frame(argv[1],"cp-dialup-vpn");
+    at_click_widget(&ui,CP_DUN_STORE);ready();assert(!dv.error && (dv.entries[1].connection.flags&CIUKI_DUN_VPN) && !strcmp(dv.entries[1].connection.phone,"vpn.example.test"));
+    secret(CP_DUN_PASSWORD,"vpnpass");at_click_widget(&ui,CP_DUN_DIAL);ready();
+    assert(!dv.error && tunnel_connects==1 && (app.dun.live.flags&CIUKI_DUN_VPN) && app.dun.live.state==3 && live.state==0 && !app.dun_password[0]);
+    assert(strstr(du_get(&ui,3 /* app.c C_STATUS */)->text,"Connected through the VPN"));
+    at_click_widget(&ui,CP_DUN_HANGUP);ready();assert(tunnel.state==0 && app.dun.live.state==0);
     cp_open(&app,CP_MULTIMEDIA);at_click_widget(&ui,CP_MM_CONTROLLERS);assert(app.mm_active==2 && du_get(&ui,CP_MM_LIST)->count==3);frame(argv[1],"cp-multimedia-controllers");at_click_widget(&ui,CP_MM_PROPERTIES);assert(ui.dialog.kind);du_dialog_close(&ui);at_click_widget(&ui,CP_MM_BACK);assert(du_get(&ui,CP_MM_OPEN));at_click_widget(&ui,CP_MM_OPEN);ready();assert(app.mm.count==1);frame(argv[1],"cp-multimedia-codecs");
     at_click_widget(&ui,CP_MM_PROPERTIES);assert(ui.dialog.kind);frame(argv[1],"cp-multimedia-codec-properties");du_dialog_close(&ui);
     at_click_widget(&ui,CP_MM_CONFIGURE);ready();assert(configured==1);

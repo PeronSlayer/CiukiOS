@@ -290,7 +290,7 @@ struct cp_app {
     unsigned dun_selected,dun_busy,dun_operation;
     uint64_t dun_next;
     char dun_password[128];
-    struct du_item dun_items[CP_DUN_ENTRIES];
+    struct du_item dun_items[CP_DUN_ENTRIES],dun_types[2];
     struct cp_provider_view provider;
     struct cp_provider_request provider_request;
     struct du_item provider_items[CP_PROVIDER_ROWS];

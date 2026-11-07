@@ -37,7 +37,7 @@ if not args.kernel:
     includes += ['-I', str(ROOT / 'sdk/win32/include')]
     files += [ROOT / 'src/kernel/net/bridge.c', ROOT / 'src/kernel/net/packet_pool.c']
 if args.kernel:
-    files += [PORT / 'dialup.c']
+    files += [PORT / 'dialup.c', PORT / 'pptp.c']
     files += [ROOT / 'src/kernel/net/bridge.c', ROOT / 'src/kernel/net/bridge_runtime.c', ROOT / 'src/kernel/vm/dosvm_ipx.c', ROOT / 'src/kernel/vm/dosvm_network.c']
     files += [ROOT / n for n in ('src/kernel/net/settings.c', 'src/kernel/net/bridge_port.c', 'src/kernel/net/lwip_handoff.c', 'src/kernel/core/syscall.c',
         'src/kernel/proc/fdtable.c', 'src/kernel/proc/channel.c', 'src/kernel/proc/grants.c',

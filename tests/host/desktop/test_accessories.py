@@ -105,6 +105,8 @@ TESTS = {
     "cdplayer": [],
     "charmap": [ACC + "charmap_view.c", ACC + "charmap_model.c", "sdk/libfont/font.c", "apps/libdeskui/text_ttf.c"],
     "keymap": [],
+    # fx-net-scope: Direct Cable Connection; node status is checked against the production netshare responder.
+    "dcc": [ACC + "dcc_model.c", ACC + "dcc_view.c", "apps/netshare/browser.c", "apps/netshare/config.c", "apps/netshare/secrets.c", "apps/netshare/auth.c"],
 }
 # Renders of the current libdeskui look (f2-31 toolkit plus the paint hook), from
 # fixed data in the *_test.c programs. The toolkit restyle (wt/ui-look) changes
@@ -129,6 +131,10 @@ RENDERS = {
     "quickview-page.xrgb": "PIN-FROM-FIRST-RUN",
     "quickview-picture.xrgb": "PIN-FROM-FIRST-RUN",
     "quickview-program.xrgb": "PIN-FROM-FIRST-RUN",
+    "dcc-setup.xrgb": "PIN-FROM-FIRST-RUN",
+    "dcc-parallel.xrgb": "PIN-FROM-FIRST-RUN",
+    "dcc-guest-connected.xrgb": "PIN-FROM-FIRST-RUN",
+    "dcc-host-waiting.xrgb": "PIN-FROM-FIRST-RUN",
     "mixer-default.xrgb": "6ba728654f04da22a56ee6e47e359f187b0e8bce42b5db9b1e3b76c8bcdba843",
     "mixer-muted.xrgb": "63ebffa34e274405a359a7b03ebd46c41f319498c78ee888eba61b32518717b5",
     "recorder-recording.xrgb": "24e42234e9e69c4663a791363e3df821688202c61c16dee85a0d69c5b8ee2cbe",
@@ -307,6 +313,7 @@ class AccessoriesTests(unittest.TestCase):
     def test_cdplayer(self): self.run_native("cdplayer")
     def test_charmap(self): self.check_renders(self.run_native("charmap"))
     def test_keymap_and_recent(self): self.run_native("keymap")
+    def test_dcc(self): self.check_renders(self.run_native("dcc"))
 
     def test_renders_are_deterministic(self):
         self.assertEqual(self.run_native("calc"), self.run_native("calc"))
@@ -318,7 +325,7 @@ class AccessoriesTests(unittest.TestCase):
         entries = re.findall(r'\{"([a-z]+)", "([^"]+)", "([a-z-]+)", ([01]),', catalog)
         names = [e[0] for e in entries]
         # Catalogue order selects defaults: Viewer precedes its Paint alternative.
-        self.assertEqual(sorted(names), ["briefcase", "calc", "charmap", "clipbrd", "clock", "diskmgmt", "freecell", "gfxdemo", "hearts", "help", "hwreport", "logview", "mines", "mixer", "mplayer", "msconfig", "music", "netshare", "paint", "printers", "quickview", "recorder", "regedit", "resmeter", "scandisk", "schedtask", "serial", "solitaire", "sysinfo", "sysmon", "viewer", "wordpad"])
+        self.assertEqual(sorted(names), ["briefcase", "calc", "charmap", "clipbrd", "clock", "dcc", "diskmgmt", "freecell", "gfxdemo", "hearts", "help", "hwreport", "logview", "mines", "mixer", "mplayer", "msconfig", "music", "netshare", "paint", "printers", "quickview", "recorder", "regedit", "resmeter", "scandisk", "schedtask", "serial", "solitaire", "sysinfo", "sysmon", "viewer", "wordpad"])
         build = load("acc_build", ROOT / "apps/desktop/build_desktop.py")
         self.assertEqual(set(build.ACCESSORIES) | set(build.SYSTOOLS) | {"regedit", "gfxdemo", "hwreport", "printers", "netshare"}, set(names))
         self.assertIn("regedit", build.PROGRAMS)

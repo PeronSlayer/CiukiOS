@@ -194,10 +194,48 @@ static void modem_close(void *v,int fd) { struct modem_fixture *m=v;assert(fd==9
 static uint64_t modem_now(void *v) { return ((struct modem_fixture *)v)->time; }
 static void modem_sleep(void *v,unsigned ms) { ((struct modem_fixture *)v)->time+=ms; }
 static struct dp_ops modem_ops(struct modem_fixture *m)
-{ return (struct dp_ops){modem_open,modem_control,modem_read,modem_write,modem_close,modem_now,modem_sleep,m}; }
+{ return (struct dp_ops){modem_open,modem_control,modem_read,modem_write,modem_close,modem_now,modem_sleep,m,NULL}; }
 static struct fn_connection modem_connection(void)
 { return (struct fn_connection){.name="Modem",.phone="5551234",.port=3,.baud=57600,.data=8,.stop=1,.outputs=11,.authentication=15,.ppp_flags=7,.username="tester",.domain="OFFICE",.password="secret"}; }
 static void modem_wake(void *v) { (*(unsigned *)v)++; }
+/* fx-net-scope: model of the kernel tunnel slot (syscall 90 with CIUKI_DUN_VPN). */
+struct tunnel_fixture { struct ciuki_dialup slot,connect;unsigned gets,connects,disconnects,refuse,connected;uint64_t time;struct dp_call *call; };
+static int tunnel_call(void *v,unsigned op,struct ciuki_dialup *r)
+{
+    struct tunnel_fixture *t=v;assert(r->flags&CIUKI_DUN_VPN);
+    if(op==CIUKI_DUN_CONNECT) {
+        assert(r->generation==t->slot.generation && !strcmp(r->password,"vpnpass"));t->connect=*r;t->connects++;t->slot.generation++;
+        if(t->refuse) { t->slot.state=CIUKI_DUN_FAILED;t->slot.error=-EACCES; } else t->slot.state=CIUKI_DUN_DIALING;
+    } else if(op==CIUKI_DUN_DISCONNECT) { assert(r->generation==t->slot.generation);t->disconnects++;t->slot.state=CIUKI_DUN_OFFLINE;t->slot.address=0; }
+    else {
+        assert(op==CIUKI_DUN_GET);t->gets++;
+        if(t->slot.state==CIUKI_DUN_DIALING)t->slot.state=CIUKI_DUN_NEGOTIATING;
+        else if(t->slot.state==CIUKI_DUN_NEGOTIATING) { t->slot.state=CIUKI_DUN_CONNECTED;t->slot.address=htonl(0x0a080002);t->slot.peer=htonl(0x0a080001); }
+        else if(t->slot.state==CIUKI_DUN_CONNECTED && !t->connected++)__atomic_store_n(&t->call->stop,1,__ATOMIC_RELEASE);   /* the folder's Disconnect */
+    }
+    *r=t->slot;memset(r->password,0,sizeof(r->password));return 0;
+}
+static uint64_t tunnel_now(void *v) { return ((struct tunnel_fixture *)v)->time; }
+static void tunnel_sleep(void *v,unsigned ms) { ((struct tunnel_fixture *)v)->time+=ms; }
+static void tunnel_tests(void)
+{
+    for(unsigned refuse=0;refuse<2;refuse++) {
+        struct tunnel_fixture t={.slot={.version=1,.size=sizeof(struct ciuki_dialup),.generation=21,.flags=CIUKI_DUN_VPN},.refuse=refuse};
+        struct fn_connection vpn={.name="Office VPN",.phone="vpn.example.test",.port=FN_VPN_PORT,.baud=57600,.data=8,.stop=1,.outputs=3,.authentication=8,
+            .ppp_flags=CIUKI_PPP_DEFAULT_ROUTE|CIUKI_PPP_PEER_DNS|FN_PPP_ENCRYPT,.username="alice",.domain="OFFICE",.password="vpnpass"};
+        assert(fn_connection_valid(&vpn));
+        struct dp_call call={.connection=vpn};call.ops=(struct dp_ops){.now=tunnel_now,.sleep=tunnel_sleep,.context=&t,.tunnel=tunnel_call};t.call=&call;assert(!pthread_mutex_init(&call.lock,NULL));
+        dp_worker(&call);
+        assert(t.connects==1 && !strcmp(t.connect.phone,"vpn.example.test") && !strcmp(t.connect.user,"OFFICE\\alice"));
+        assert(t.connect.flags==(CIUKI_DUN_VPN|CIUKI_DUN_DEFAULT_ROUTE|CIUKI_DUN_ENCRYPTED_PASSWORD|CIUKI_DUN_ENCRYPT_DATA) && !call.connection.password[0]);
+        if(refuse) assert(call.error==-EACCES && strstr(call.progress,"failed") && !t.disconnects);
+        else assert(!call.error && t.connected && t.disconnects==1 && !strcmp(call.progress,"Disconnected"));
+        pthread_mutex_destroy(&call.lock);
+    }
+    struct fn_connection bad={.name="Bad",.phone="vpn example",.port=FN_VPN_PORT,.baud=57600,.data=8,.stop=1,.outputs=3,.authentication=15,.ppp_flags=7};
+    assert(!fn_connection_valid(&bad));strcpy(bad.phone,"vpn.example.test");bad.legacy=1;assert(!fn_connection_valid(&bad));
+    bad.legacy=0;assert(fn_connection_valid(&bad));strcpy(bad.phone,"5551234");bad.port=9;assert(!fn_connection_valid(&bad));
+}
 static void modem_tests(void)
 {
     unsigned publications=0;struct du_ui notifier={.wake=modem_wake,.wake_ctx=&publications};struct dp_call idle={.ui=&notifier};assert(!pthread_mutex_init(&idle.lock,NULL));
@@ -249,10 +287,20 @@ static void connection_tests(const char *frames,const char *directory)
     app.config_page=1;fn_build(&app);click(FN_SAVE);wait_job();assert(!app.editing && app.count==1 && !app.connections[0].password[0]);
     struct dp_call live={.connection=modem_connection(),.job={.started=1},.status={.state=CIUKI_PPP_CONNECTED,.address=htonl(0xac100102)}};assert(!pthread_mutex_init(&live.lock,NULL));strcpy(live.progress,"Connected");app.call=&live;fn_build(&app);fn_idle(&app);assert(du_get(&ui,FN_OPEN)->disabled && !du_get(&ui,FN_DISCONNECT)->disabled);frame(frames,"dialup-connected");click(FN_DISCONNECT);assert(dp_stopping(&live));fn_idle(&app);live.job.started=0;live.stop=0;live.error=-EIO;strcpy(live.progress,"Connection failed: I/O error");fn_idle(&app);assert(strstr(app.status,"failed") && !strstr(app.status,"Connected:"));app.call=NULL;pthread_mutex_destroy(&live.lock);fn_build(&app);
     click(FN_EDIT);du_set_text(du_get(&ui,FN_NAME),"Home Modem");click(FN_SAVE);wait_job();assert(app.count==1 && !strcmp(app.connections[0].name,"Home Modem"));
+    /* Make New Connection on the Microsoft VPN Adapter: the device switch
+     * keeps the typed name, relabels the number, disables the serial fields. */
+    click(FN_NEW);du_set_text(du_get(&ui,FN_NAME),"Office VPN");click(FN_VPN);
+    assert(app.desired.port==FN_VPN_PORT && !strcmp(du_get(&ui,FN_NAME)->text,"Office VPN") && du_get(&ui,FN_PORT)->disabled && du_get(&ui,FN_BAUD)->disabled && !strcmp(du_get(&ui,2192)->text,"&Host name or IP address:"));
+    du_set_text(du_get(&ui,FN_PHONE),"vpn example");click(FN_SAVE);assert(app.editing && strstr(du_get(&ui,FN_STATUS)->text,"VPN server"));
+    du_set_text(du_get(&ui,FN_PHONE),"vpn.example.test");frame(frames,"dialup-vpn");click(FN_SAVE);wait_job();
+    assert(app.count==2 && !app.editing);unsigned vpn_at=strcmp(app.connections[0].name,"Office VPN") ? 1 : 0;
+    assert(app.connections[vpn_at].port==FN_VPN_PORT && !strcmp(app.connections[vpn_at].phone,"vpn.example.test"));
+    struct fn_connection stored_vpn;assert(!fn_connection_read(directory,"Office VPN",&stored_vpn) && stored_vpn.port==FN_VPN_PORT);
+    assert(!fn_connection_change(directory,&app.connections[vpn_at],NULL));
     assert(fn_connection_read(directory,"Modem",&readback)==-ENOENT);assert(!fn_connection_change(directory,&app.connections[0],NULL));fn_destroy(&app);
 }
 int main(int argc,char **argv)
 {
-    assert(argc==3);snprintf(cache_path,sizeof(cache_path),"%s/browse.cache",argv[2]);snprintf(lmhosts_path,sizeof(lmhosts_path),"%s/LMHOSTS",argv[2]);packet_tests();cache_tests();lmhosts_tests();find_tests(argv[1]);transport_rejection_tests();modem_tests();connection_tests(argv[1],argv[2]);
-    puts("PASS Files network objects: NBNS discovery, cache, UNC open, modem connection CRUD, masked credentials, async modem/PPP relay and real controls");return 0;
+    assert(argc==3);snprintf(cache_path,sizeof(cache_path),"%s/browse.cache",argv[2]);snprintf(lmhosts_path,sizeof(lmhosts_path),"%s/LMHOSTS",argv[2]);packet_tests();cache_tests();lmhosts_tests();find_tests(argv[1]);transport_rejection_tests();modem_tests();tunnel_tests();connection_tests(argv[1],argv[2]);
+    puts("PASS Files network objects: NBNS discovery, cache, UNC open, modem and Microsoft VPN Adapter connection CRUD, masked credentials, async modem/PPP relay, tunnel worker and real controls");return 0;
 }

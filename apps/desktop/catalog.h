@@ -41,6 +41,7 @@ static const struct desk_catalog_entry desk_catalog[] = {
     {"freecell", "FreeCell", "applications-games", 0, ""},
     {"hearts", "Hearts", "emblem-favorite", 0, ""},
     {"serial", "Serial Terminal", "haiku-serial", 1, "cserial"},   /* Native direct-COM/modem connection files. */
+    {"dcc", "Direct Cable Connection", "network-wired", 0, ""},   /* fx-net-scope: null-modem host/guest link */
     /* Viewer is the default; keep Paint available in the shell's Open With. */
     {"paint", "CiukPaint", "applications-graphics", 1, "bmp|png"},
     /* G28: WordPad opens Rich Text Format, and since G28b Word 6/95/97 (.doc) and Write (.wri) documents (text files stay with CiukNote). */

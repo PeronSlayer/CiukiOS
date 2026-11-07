@@ -584,6 +584,9 @@ int ciuki_devctl(int fd, uint32_t op, void *record, uint32_t size)
 /* Network interface discovery belongs to the separate network replay. */
 int ciuki_net_info(unsigned operation,void *record,uint32_t size)
 { (void)operation; (void)record; (void)size; errno=ENOSYS; return -1; }
+/* fx-net-scope: the Dial-Up folder's Microsoft VPN Adapter (call 90); no tunnel here. */
+int ciuki_dialup_control(unsigned operation,struct ciuki_dialup *record)
+{ (void)operation; (void)record; errno=ENOSYS; return -1; }
 int ciuki_power(uint32_t action) { (void)action; errno = ENOSYS; return -1; }
 /* G6 file information (call 98): not modelled; Files' Properties falls back. */
 int ciuki_file_info_set(const char *path, uint32_t mask, const struct ciuki_file_info *in) { (void)path; (void)mask; (void)in; errno = ENOSYS; return -1; }

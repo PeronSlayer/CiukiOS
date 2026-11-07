@@ -14,6 +14,11 @@ int ciuki_devctl(int fd,uint32_t op,void *record,uint32_t size)
     (void)fd;(void)op;(void)record;(void)size;
     assert(!"launch transport must not enter the modem backend");return -1;
 }
+int ciuki_dialup_control(unsigned operation,struct ciuki_dialup *record)
+{
+    (void)operation;(void)record;
+    assert(!"launch transport must not enter the VPN tunnel backend");return -1;
+}
 int du_window_queue(struct du_window *w,struct ciuki_message *message)
 {
     (void)w; if (queue_error) { errno=queue_error; return -1; }

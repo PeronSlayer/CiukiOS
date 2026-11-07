@@ -36,6 +36,17 @@ int main(void)
     assert(write(pair[1],request,72)==72);while (!c->pending) assert(!receive(c,config,b));assert(c->session_ready && c->output[0]==0x82 && c->pending==4);
     assert(!transmit(c));uint8_t positive[4];assert(read(pair[1],positive,4)==4 && positive[0]==0x82);
     uint8_t bad[4]={0,1,255,255};assert(write(pair[1],bad,4)==4);assert(receive(c,config,b)==-1);
+    /* fx-net-scope review MEDIUM 2: only a connected cable session in
+     * 169.254.55.0/30 becomes a sharing link; an ISP dial-up or VPN address
+     * never does, and nothing is served with no link at all. */
+    struct link cable;memset(&cable,0,sizeof(cable));
+    uint32_t host=htonl(0xa9fe3701u),guest=htonl(0xa9fe3702u),isp=htonl(0xc6336409u),tunnel=htonl(0x0a080002u),server=htonl(0x0a080001u);
+    assert(!cable_link(0,host,guest,&cable));                 /* cable not connected, ISP dial-up, VPN */
+    assert(!cable_link(1,isp,htonl(0xc6336401u),&cable) && !cable_link(1,tunnel,server,&cable));
+    assert(!cable_link(1,host,isp,&cable) && !cable_link(1,host,host,&cable) && !cable_link(1,htonl(0xa9fe3705u),guest,&cable));
+    assert(cable_link(1,host,guest,&cable) && cable.address==host && cable.broadcast==guest && cable.mask==htonl(0xfffffffcu));
+    struct link set[1]={cable};
+    assert(link_for(set,1,guest)==&set[0] && !link_for(set,0,guest));
     disconnect(c);close(pair[1]);free(c);free(b);free(config);
     puts("PASS SMB transport: one-byte fragments, coalesced records, output ownership, RFC 1002 session handshake and oversized-frame refusal");return 0;
 }

@@ -258,6 +258,13 @@ int32_t net_socket_call(struct trap_frame *tf)
             if(tf->esi || tf->edi || tf->ebp || tf->edx!=sizeof(struct ciuki_dialup))return -EINVAL;
             if(!security_device_session(p))return -EPERM;
             struct ciuki_dialup r;int e=copy_from_user(&r,tf->ecx,sizeof(r));if(e)return e;
+            /* fx-net-scope review MEDIUM 3: a Direct Cable Connection host
+             * accepts incoming connections (unauthenticated without a host
+             * password): administrators only, as for other network changes
+             * (Windows XP also requires one to create incoming connections). */
+            if(tf->ebx==CIUKI_DUN_CONNECT && (r.flags&CIUKI_DUN_CABLE_HOST) && !security_device_admin(p)) {
+                volatile uint8_t *secret=(void *)&r;for(unsigned i=0;i<sizeof(r);i++)secret[i]=0;return -EPERM;
+            }
             struct user_operation output={.process=p};
             struct proc_thread *t=proc_thread_for(g_current);
             if(t) {t->cleanup=user_free;t->operation=&output;}
