@@ -127,14 +127,19 @@ static int startup_launch(const struct desk_launch_record *record)
     }
     return result;
 }
+/* The snapshot's locations; constant strings that outlive the worker. */
+struct startup_paths { const char *folder, *registry; };
+static struct startup_paths startup_paths={DESK_STARTUP_FOLDER,REG_DIRECTORY};
+static unsigned startup_completed;
+unsigned desk_startup_completed(void) { return __atomic_load_n(&startup_completed,__ATOMIC_ACQUIRE); }
 static void *startup_thread(void *arg)
 {
-    (void)arg;
+    const struct startup_paths *paths=arg;
     struct desk_startup_entry *entries=calloc(DESK_STARTUP_MAX,sizeof(*entries));
-    if (!entries) { fprintf(stderr,"startup: out of memory\n"); return NULL; }
+    if (!entries) { fprintf(stderr,"startup: out of memory\n"); __atomic_add_fetch(&startup_completed,1,__ATOMIC_RELEASE); return NULL; }
     int n=-EPIPE;
     for (unsigned retry=0;retry<50;retry++) {
-        if (!desk_w32_ready()) { n=desk_startup_list_at(DESK_STARTUP_FOLDER,REG_DIRECTORY,entries,DESK_STARTUP_MAX); break; }
+        if (!desk_w32_ready()) { n=desk_startup_list_at(paths->folder,paths->registry,entries,DESK_STARTUP_MAX); break; }
         struct timespec pause={.tv_sec=0,.tv_nsec=200000000}; nanosleep(&pause,NULL);
     }
     if (n>=0) {
@@ -142,13 +147,22 @@ static void *startup_thread(void *arg)
         (void)desk_startup_execute(entries,(unsigned)n,0,ciuki_win32_startup_consume,startup_launch);
     }
     else fprintf(stderr,"startup: snapshot failed: %d\n",-n);
-    free(entries); return NULL;
+    free(entries); __atomic_add_fetch(&startup_completed,1,__ATOMIC_RELEASE); return NULL;
 }
-int desk_startup_begin(int skip)
+/* fx-desk-threads: -EAGAIN when no thread is available; the caller's gate
+ * retries (desk_startup_refused) instead of reporting it. */
+int desk_startup_begin_at(int skip, const char *folder, const char *registry)
 {
     if (skip) return 0;
+    if (!folder || !registry) return -EINVAL;
+    static struct startup_paths custom;
+    const struct startup_paths *paths=&startup_paths;
+    if (strcmp(folder,startup_paths.folder) || strcmp(registry,startup_paths.registry)) {
+        custom.folder=folder; custom.registry=registry; paths=&custom;
+    }
     pthread_attr_t attr; int error=pthread_attr_init(&attr); if (error) return -error;
     error=pthread_attr_setdetachstate(&attr,PTHREAD_CREATE_DETACHED);
-    pthread_t thread; if (!error) error=pthread_create(&thread,&attr,startup_thread,NULL);
+    pthread_t thread; if (!error) error=pthread_create(&thread,&attr,startup_thread,(void *)paths);
     pthread_attr_destroy(&attr); return -error;
 }
+int desk_startup_begin(int skip) { return desk_startup_begin_at(skip,DESK_STARTUP_FOLDER,REG_DIRECTORY); }

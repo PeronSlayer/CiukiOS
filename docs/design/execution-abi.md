@@ -1096,6 +1096,21 @@ reservations of all corresponding physical memory. A process MUST own its
 address space, fd table, cwd, signal dispositions and process group; threads
 MUST share these and own masks, registers, TLS, stacks and x87 state.
 
+**[F2] Per-process thread bound amendment (2026-11-07, fx-desk-threads).**
+The per-process bound is 64 threads (`CIUKI_PROCESS_THREAD_MAX`), replacing
+16; the system-wide 256 and every other limit above are unchanged. Win32
+has no fixed per-process thread count: "The number of threads a process can
+create is limited by the available virtual memory"
+([CreateThread](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createthread));
+see also [Raymond Chen, "Does Windows have a limit of 2000 threads per
+process?"](https://devblogs.microsoft.com/oldnewthing/20050729-14/?p=34773).
+CiukiOS keeps a bound so that one process cannot take the whole system table;
+64 is a quarter of it. Nothing is sized by the bound: each thread still costs
+what it allocates (measured in `docs/validation/fx-desk-threads.md`: about
+35 KiB of kernel memory and 1 MiB of user commit charge at the default stack)
+and creation still fails with EAGAIN when the system table, kernel stack
+frames or commit charge run out. A Win16 host keeps `W32_WIN16_THREADS_MAX`.
+
 **[F2]** Spawn MUST resolve the copied POSIX path through the production VFS,
 without PATH search, script interpreter or PE fallback. It MUST copy the caller's
 cwd reference, snapshot fd sources and signal state, validate/load everything,

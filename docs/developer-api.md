@@ -689,7 +689,7 @@ Contract constants use their published names. No host headers required.
 #define CIUKI_OPEN_MAX 128
 #define CIUKI_PROCESS_MAX 64
 #define CIUKI_THREAD_MAX 256
-#define CIUKI_PROCESS_THREAD_MAX 16
+#define CIUKI_PROCESS_THREAD_MAX 64
 #define CIUKI_OPEN_DESCRIPTION_MAX 1024
 #define CIUKI_MAPPING_MAX 256
 #define CIUKI_IO_MAX 1048576

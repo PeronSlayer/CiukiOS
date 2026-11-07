@@ -5,6 +5,8 @@
 #include <assert.h>
 #include <ciuki/devices.h>
 #include <errno.h>
+#include <pthread.h>
+#include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,6 +14,16 @@
 #include <unistd.h>
 static struct wr_server server;
 static int launches, consumed, fail_launch, unavailable;
+/* fx-desk-threads: linked with -Wl,--wrap=pthread_create. refuse_threads
+ * plays the desktop's full process thread budget (img27: sixteen threads,
+ * pthread_create EAGAIN for the startup worker). */
+static int refuse_threads, refused_threads;
+int __real_pthread_create(pthread_t *,const pthread_attr_t *,void *(*)(void *),void *);
+int __wrap_pthread_create(pthread_t *t,const pthread_attr_t *a,void *(*f)(void *),void *arg)
+{
+    if (refuse_threads) { refuse_threads--; refused_threads++; return EAGAIN; }
+    return __real_pthread_create(t,a,f,arg);
+}
 int ciuki_devices(struct ciuki_devices_info *s) { (void)s; errno=ENOSYS; return -1; }
 uint32_t desk_w32_exchange(const void *in,uint32_t n,void *out,uint32_t cap,uint32_t *used)
 {
@@ -145,6 +157,34 @@ int main(int argc,char **argv)
     assert(!setenv("USERPROFILE","/Windows/Profiles/u00000003",1));   /* a session whose StartUp is absent */
     assert(desk_startup_list_at(folder,registry,entries,DESK_STARTUP_MAX)==common); assert(!unsetenv("USERPROFILE"));
     assert(!desk_startup_begin(1));
+    /* fx-desk-threads: a login whose desktop has no free thread slot. The
+     * img27 desktop reported "Startup programs unavailable - No more
+     * processes (11)" and never ran the snapshot. The gate now re-arms on
+     * EAGAIN, the event loop retries, and the programs start once a slot
+     * frees; another error, or the last refusal, is still reported. */
+    {
+        struct desk_startup_gate login={0}; uint64_t now=10;
+        assert(!desk_startup_due(&login,1,1,now));
+        now=login.deadline; int before=__atomic_load_n(&launches,__ATOMIC_ACQUIRE);
+        unsigned completed=desk_startup_completed(); int begun=0;
+        refuse_threads=3;
+        for (unsigned tick=0;tick<100 && !begun;tick++,now+=100000000ull) {
+            if (!desk_startup_due(&login,1,1,now)) continue;
+            int error=desk_startup_refused(&login,desk_startup_begin_at(0,folder,registry),now);
+            assert(!error);                         /* never a notice for EAGAIN */
+            begun=!refuse_threads && login.done;
+        }
+        assert(begun && refused_threads==3 && login.retries==3 && login.done);
+        for (unsigned w=0;w<3000 && desk_startup_completed()==completed;w++) { struct timespec t={0,1000000}; nanosleep(&t,NULL); }
+        assert(desk_startup_completed()==completed+1);
+        assert(__atomic_load_n(&launches,__ATOMIC_ACQUIRE)>before);   /* the startup programs ran */
+        /* Bounded: the last refusal and any other error are reported. */
+        struct desk_startup_gate full={.retries=DESK_STARTUP_RETRIES};
+        assert(desk_startup_refused(&full,-EAGAIN,now)==-EAGAIN);
+        struct desk_startup_gate other={0};
+        assert(desk_startup_refused(&other,-EIO,now)==-EIO && !other.retries);
+        assert(!desk_startup_refused(&other,0,now));
+    }
     free(entries); wr_destroy(&server);
-    puts("PASS G21 startup: sources, persistence, Shift, once, malformed, failure, bounds, All Users and personal StartUp"); return 0;
+    puts("PASS G21 startup: sources, persistence, Shift, once, malformed, failure, bounds, All Users and personal StartUp; fx-desk-threads: refused startup worker retries and the programs start"); return 0;
 }

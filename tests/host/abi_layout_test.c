@@ -4741,7 +4741,7 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_OPEN_MAX", (uint32_t)(CIUKI_OPEN_MAX), 128u},
     {"constant.CIUKI_PROCESS_MAX", (uint32_t)(CIUKI_PROCESS_MAX), 64u},
     {"constant.CIUKI_THREAD_MAX", (uint32_t)(CIUKI_THREAD_MAX), 256u},
-    {"constant.CIUKI_PROCESS_THREAD_MAX", (uint32_t)(CIUKI_PROCESS_THREAD_MAX), 16u},
+    {"constant.CIUKI_PROCESS_THREAD_MAX", (uint32_t)(CIUKI_PROCESS_THREAD_MAX), 64u},
     {"constant.CIUKI_OPEN_DESCRIPTION_MAX", (uint32_t)(CIUKI_OPEN_DESCRIPTION_MAX), 1024u},
     {"constant.CIUKI_MAPPING_MAX", (uint32_t)(CIUKI_MAPPING_MAX), 256u},
     {"constant.CIUKI_IO_MAX", (uint32_t)(CIUKI_IO_MAX), 1048576u},

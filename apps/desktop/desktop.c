@@ -530,7 +530,10 @@ static struct launch_job launch_sync_job;
  * runs in FIFO order on the launcher worker, which already exists for the
  * desktop's lifetime and otherwise sleeps between launches (Windows 98
  * SHELL32 likewise queues deferred shell work on existing threads). Guarded
- * by launcher.lock; the input thread only enqueues. */
+ * by launcher.lock; the input thread only enqueues.
+ * fx-desk-threads (img27): CIUKI_PROCESS_THREAD_MAX is now 64, so a normal
+ * login (UI + fifteen persistent workers + startup) no longer fills it; the
+ * spill remains the path for a budget filled by other means. */
 #define LAUNCH_SPILL 32
 static struct {
     struct { void (*run)(void *); void *arg; } items[LAUNCH_SPILL];
@@ -1909,12 +1912,16 @@ static int media_read(struct desktop *d)
 {
     if (power_cleanup_busy()) return 0;
     if (d->power.state) return 0;
-    if (!media_worker.started && !media_worker.failed) {
+    /* fx-desk-threads: EAGAIN (no thread slot yet) is retried a second
+     * later without a notice; only another error disables it. */
+    static uint64_t media_retry_ns;
+    if (!media_worker.started && !media_worker.failed && monotonic()>=media_retry_ns) {
         media_worker.stopping=media_worker.pending=media_worker.busy=media_worker.ready=0;
         media_worker.commit=0; media_worker.confirm_pending=0;
         media_worker.initial_fd=d->wake ? d->media_fd : -1;
         int error=pthread_create(&media_worker.thread,NULL,media_run,d);
-        if (error) { media_worker.failed=1; desk_shell_notify_error(d,"Media worker unavailable",error); }
+        if (error==EAGAIN) media_retry_ns=monotonic()+1000000000ull;   /* d->media_fd stays the desktop's */
+        else if (error) { media_worker.failed=1; desk_shell_notify_error(d,"Media worker unavailable",error); }
         else {
             media_worker.started=1;
             if (d->wake) d->media_fd=-1;
@@ -2572,7 +2579,9 @@ static void *power_call_worker(void *arg)
 static void logon_end(struct desktop *d, unsigned notice);
 /* Staging uses a worker, then the existing orderly power worker (or LOGON).
  * It never runs a DOS VM, changes storage ownership, or blocks the UI. */
-static struct du_job dosmode_boot_job;
+/* fx-desk-threads: a cp_job, so a full thread budget runs it on the launcher
+ * worker (desk_worker_spill) instead of failing the restart with EAGAIN. */
+static struct cp_job dosmode_boot_job;
 static char dosmode_boot_command[97],dosmode_boot_key[97],dosmode_boot_directory[97];
 static int dosmode_boot_result, dosmode_boot_errno;
 static void dosmode_boot_work(void *arg)
@@ -2588,11 +2597,11 @@ static int dosmode_boot_prepare(struct desktop *d)
         snprintf(dosmode_boot_command,sizeof(dosmode_boot_command),"%s",d->dosmode.command);
         snprintf(dosmode_boot_key,sizeof(dosmode_boot_key),"%s",d->dosmode.profile_key);
         snprintf(dosmode_boot_directory,sizeof(dosmode_boot_directory),"%s",d->dosmode.directory);
-        int e=du_job_start(&dosmode_boot_job,dosmode_boot_work,NULL);
+        int e=cp_job_start(&dosmode_boot_job,dosmode_boot_work,NULL,d->wake,d->wake_ctx);
         if(e){errno=-e;return -1;}
     }
-    if(!du_job_ready(&dosmode_boot_job)){errno=EINPROGRESS;return -1;}
-    du_job_finish(&dosmode_boot_job);
+    if(!cp_job_ready(&dosmode_boot_job)){errno=EINPROGRESS;return -1;}
+    cp_job_finish(&dosmode_boot_job);
     if(dosmode_boot_result){errno=dosmode_boot_errno;return -1;}
     d->dosmode.prepared=1;return 0;
 }
@@ -4332,7 +4341,8 @@ int main(int argc, char **argv)
         if (d->sh.want_power && !d->sh.gate) d->action=-1;
         desktop_watchdog_work(d); desktop_stage(STALL_LAUNCH);
         if (desk_startup_due(&d->startup,d->presents!=0,!fifo_count,now)) {
-            int error=desk_startup_begin(d->startup.skip);
+            /* fx-desk-threads: a refused worker thread retries, never a notice. */
+            int error=desk_startup_refused(&d->startup,desk_startup_begin(d->startup.skip),now);
             if (error) desk_shell_notify_error(d,"Startup programs unavailable",-error);
         }
         launch_pending(d);

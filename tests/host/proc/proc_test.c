@@ -743,6 +743,21 @@ static void test_limits(void)
         CIUKI_THREAD_STACK_MIN, 0, 0, false, &t) == -EAGAIN); proc_discard(extra);
     for (unsigned i = 0; i < CIUKI_THREAD_MAX / CIUKI_PROCESS_THREAD_MAX; i++) proc_discard(ps[i]);
     CHECK(pages_used == base_pages && heap_blocks == base_heap);
+    /* fx-desk-threads (img27 "Startup programs unavailable - No more
+     * processes (11)"): the desktop's login census is its UI thread, fifteen
+     * persistent workers and the startup worker (17). The per-process bound
+     * leaves room for that set plus on-demand jobs: a desktop-sized process
+     * holds 17 threads and sixteen on-demand jobs without EAGAIN. */
+    {
+        struct process *desk = 0; struct proc_thread *dt[33];
+        CHECK(proc_prepare(proc_supervisor(), &desk) == 0);
+        for (unsigned j = 0; j < 33; j++)
+            CHECK(proc_thread_prepare(desk, CIUKI_IMAGE_BASE, 0, CIUKI_IMAGE_BASE,
+                CIUKI_THREAD_STACK_MIN, 0, 0, false, &dt[j]) == 0);
+        CHECK(desk->threads == 33);
+        proc_discard(desk);
+        CHECK(pages_used == base_pages && heap_blocks == base_heap);
+    }
     /* Exhaustion injection is host-local; production has no ID reset hook. */
     uint32_t saved_pid = next_pid, saved_tid = next_tid;
     next_pid = CIUKI_ID_MAX;
@@ -755,7 +770,7 @@ static void test_limits(void)
         0, 0, false, &t) == -EAGAIN);
     proc_discard(extra); next_pid = saved_pid; next_tid = saved_tid;
     CHECK(pages_used == base_pages && heap_blocks == base_heap);
-    puts("proc limits: 64 processes, 256 retained/live threads, 16 per process, INT32_MAX exhaustion PASS");
+    puts("proc limits: 64 processes, 256 retained/live threads, 64 per process, desktop login census 33 in one process, INT32_MAX exhaustion PASS");
 }
 /* f2-33: record layout, ordering/accounting over a fake process set,
  * validation, truncation, and the termination authority (EPERM paths). */
