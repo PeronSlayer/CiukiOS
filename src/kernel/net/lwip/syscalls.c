@@ -9,6 +9,8 @@
 #include <ciuki/signal.h>
 #include "lwip/sys.h"
 #include "poll.h"
+#include "dialup.h"
+#pragma weak net_dialup_control
 #include "../../probes/play_observer.h"
 #pragma weak play_runtime_network
 struct user_operation {
@@ -252,6 +254,22 @@ int32_t net_socket_call(struct trap_frame *tf)
     if (tf->eax == CIUKI_SYS_NETCTL) {
         struct process *p = proc_current();
         if (!security_process_live(p)) return -EPERM;
+        if(tf->ebx>=CIUKI_DUN_GET && tf->ebx<=CIUKI_DUN_DISCONNECT) {
+            if(tf->esi || tf->edi || tf->ebp || tf->edx!=sizeof(struct ciuki_dialup))return -EINVAL;
+            if(!security_device_session(p))return -EPERM;
+            struct ciuki_dialup r;int e=copy_from_user(&r,tf->ecx,sizeof(r));if(e)return e;
+            struct user_operation output={.process=p};
+            struct proc_thread *t=proc_thread_for(g_current);
+            if(t) {t->cleanup=user_free;t->operation=&output;}
+            e=pin(&output,tf->ecx,sizeof(r));
+            if(!e && !security_device_session(p))e=-EPERM;
+            if(!e)e=net_dialup_control ? net_dialup_control(tf->ebx,&r,p->subject) : -ENODEV;
+            memset(r.password,0,sizeof(r.password));
+            if(!e)e=copy_to_user(tf->ecx,&r,sizeof(r));
+            volatile uint8_t *secret=(void *)&r;for(unsigned i=0;i<sizeof(r);i++)secret[i]=0;
+            if(t) {t->cleanup=NULL;t->operation=NULL;}
+            user_free(&output);return e;
+        }
         if (tf->ebx > CIUKI_NETCTL_RELEASE) return -EINVAL;
         if (tf->ebx != CIUKI_NETCTL_GET && !security_device_admin(p)) return -EPERM;
         if (tf->esi || tf->edi || tf->ebp || tf->edx != sizeof(struct ciuki_net_control)) return -EINVAL;

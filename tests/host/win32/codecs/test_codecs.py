@@ -60,7 +60,7 @@ class Codecs(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         OUT.mkdir(parents=True,exist_ok=True)
-        sources=[ROOT/'sdk/win32/codecs'/u for u in ('adpcm.c','pcm.c','video.c','acm.c','vcm.c','avi.c')]+[Path(__file__).with_name('host.c')]
+        sources=[ROOT/'sdk/win32/codecs'/u for u in ('adpcm.c','pcm.c','video.c','acm.c','acmenum.c','vcm.c','avi.c')]+[Path(__file__).with_name('host.c')]
         flags=['-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-DW32_HOST_MODEL','-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'sdk/win32/codecs')]
         subprocess.run(['clang',*flags,'-shared','-fPIC',*map(str,sources),'-o',str(OUT/'native.so')],check=True)
         cls.lib=C.CDLL(str(OUT/'native.so'))
@@ -140,6 +140,25 @@ class Codecs(unittest.TestCase):
                 oracle = bytearray(raw); oracle[:channels] = bytes(channels)
                 self.audio(bytes(appended), bytes(raw), F.reference(2, channels, oracle))
 
+    def test_native_control_codec_manager(self):
+        exe=OUT/'control-codecs'
+        subprocess.run(['clang',*self.flags,'-fsanitize=address,undefined',
+                        '-fno-sanitize-recover=all',*map(str,self.sources),
+                        str(ROOT/'apps/control/codec_manager.c'),
+                        str(Path(__file__).with_name('control_test.c')),'-o',str(exe)],check=True)
+        p=subprocess.run([exe],capture_output=True,text=True)
+        self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+        self.assertIn('PASS Control Panel codecs',p.stdout)
+
+    def test_foreign_installable_codecs(self):
+        exe=OUT/'foreign'
+        subprocess.run(['clang',*self.flags,'-pthread','-fsanitize=address,undefined',
+                        '-fno-sanitize-recover=all',*map(str,self.sources),
+                        str(Path(__file__).with_name('foreign_test.c')),'-o',str(exe)],check=True)
+        p=subprocess.run([exe],capture_output=True,text=True)
+        self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+        self.assertIn('PASS foreign ACM/VfW',p.stdout)
+
     def test_acm_format_constraints_and_size_rounding(self):
         lib=self.lib
         for tag in (17,2):
@@ -160,7 +179,7 @@ class Codecs(unittest.TestCase):
         lib=self.lib;h=lib.ICOpen(four('vidc'),four(kind),2);self.assertTrue(h)
         info=(C.c_uint8*568)()
         self.assertEqual(lib.ICSendMessage(h,0x5002,C.addressof(info),568),568)
-        self.assertEqual(struct.unpack_from('<I',bytes(info),12)[0],0)
+        self.assertEqual(struct.unpack_from('<I',bytes(info),12)[0],0 if kind=='mrle' else 1)
         src=Bitmap(40,4,4,1,bits,compression if compression is not None else four(kind),len(key))
         obits=24 if kind=='cvid' else (8 if kind=='mrle' else bits)
         dest=Bitmap(40,4,height,1,obits,0,4*4*(obits//8));pixels=C.create_string_buffer(dest.bytes)
@@ -395,7 +414,7 @@ unsigned trace_calls(void){return calls;}
         def collect(driver,user,flags):
             seen.append((driver,flags));return 1
         self.assertEqual(lib.acmDriverEnum(callback(collect),H(0),U(0)),0)
-        self.assertEqual(seen,[(17,1),(2,1),(1,2)])
+        self.assertEqual(seen,[(49,1),(17,1),(2,1),(1,2)])
         for driver,_ in seen:
             opened=H();self.assertEqual(lib.acmDriverOpen(C.byref(opened),H(driver),U(0)),0)
             self.assertEqual(opened.value,driver);self.assertEqual(lib.acmDriverClose(H(driver),U(0)),0)

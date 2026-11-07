@@ -1,0 +1,526 @@
+/* Bounded SMB1/CIFS client. MS-CIFS 2.2, RFC 1002 4.3.
+ * Original implementation. SPDX-License-Identifier: MIT */
+#include "smb_client.h"
+#ifdef CIUKI_SMB_KERNEL
+#include <ciuki/abi.h>
+#include "../../src/kernel/fs/fs_port.h"
+static const char *strchr(const char *s,int c)
+{ do { if((unsigned char)*s==(unsigned char)c) return s; } while(*s++); return 0; }
+static int strcmp(const char *a,const char *b) { return strncmp(a,b,(size_t)-1); }
+#define snprintf ksnprintf
+static void *smb_allocate(size_t n)
+{
+    size_t *p=fs_contig_alloc(n+sizeof(uint64_t)); if(!p) return 0;
+    *p=n+sizeof(uint64_t); return (unsigned char *)p+sizeof(uint64_t);
+}
+static void smb_free(void *v)
+{
+    if(v) { size_t *p=(void *)((unsigned char *)v-sizeof(uint64_t)); fs_contig_free(p,*p); }
+}
+#define malloc smb_allocate
+#define free smb_free
+#else
+#include <errno.h>
+#include <fcntl.h>
+#include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
+#endif
+/* The native SDK exports a smaller errno set than the host. */
+#ifndef EPROTO
+#define EPROTO EIO
+#endif
+#ifndef ENODATA
+#define ENODATA ENOENT
+#endif
+
+static uint16_t get16(const unsigned char *p) { return p[0]|(uint16_t)p[1]<<8; }
+static uint32_t get32(const unsigned char *p) { return get16(p)|(uint32_t)get16(p+2)<<16; }
+static uint64_t get64(const unsigned char *p) { return get32(p)|(uint64_t)get32(p+4)<<32; }
+static void put16(unsigned char *p,uint16_t v) { p[0]=v;p[1]=v>>8; }
+static void put32(unsigned char *p,uint32_t v) { put16(p,v);put16(p+2,v>>16); }
+static void put64(unsigned char *p,uint64_t v) { put32(p,v);put32(p+4,v>>32); }
+static int separator(char c) { return c=='/'||c=='\\'; }
+static int utf16(const char *s,unsigned char *out,size_t cap,size_t *bytes,int terminate)
+{
+    size_t n=0;
+    while(*s) {
+        uint32_t c=(unsigned char)*s++;unsigned continuation=0;
+        if(c>=0xc2 && c<=0xdf) { c&=31;continuation=1; }
+        else if(c>=0xe0 && c<=0xef) { c&=15;continuation=2; }
+        else if(c>=0xf0 && c<=0xf4) { c&=7;continuation=3; }
+        else if(c>=128)return -EILSEQ;
+        for(unsigned j=0;j<continuation;j++) { unsigned b=(unsigned char)*s++;if((b&0xc0)!=0x80)return -EILSEQ;c=(c<<6)|(b&63); }
+        if((continuation==1&&c<128)||(continuation==2&&c<2048)||(continuation==3&&c<65536)||c>0x10ffff||(c>=0xd800&&c<=0xdfff))return -EILSEQ;
+        if(n+(c>65535?4u:2u)>cap)return -ENAMETOOLONG;
+        if(c>65535) { c-=65536;put16(out+n,0xd800|(c>>10));n+=2;c=0xdc00|(c&1023); }
+        put16(out+n,(uint16_t)c);n+=2;
+    }
+    if(terminate) { if(n+2>cap)return -ENAMETOOLONG;put16(out+n,0);n+=2; }
+    *bytes=n;return 0;
+}
+static int utf8_name(const unsigned char *s,size_t bytes,int unicode,char *out,size_t cap)
+{
+    size_t n=0;
+    if(unicode && (bytes&1))return -EPROTO;
+    for(size_t i=0;i<bytes;) {
+        uint32_t c=unicode?get16(s+i):s[i];i+=unicode?2:1;
+        if(c>=0xd800&&c<=0xdbff) {
+            if(!unicode||i+2>bytes)return -EPROTO;
+            unsigned low=get16(s+i);if(low<0xdc00||low>0xdfff)return -EPROTO;
+            i+=2;c=65536+((c-0xd800)<<10)+low-0xdc00;
+        } else if(c>=0xdc00&&c<=0xdfff)return -EPROTO;
+        if(!c || c=='/' || c=='\\' || c<32 || (!unicode&&c>=128))return -EILSEQ;
+        unsigned need=c<128?1:c<2048?2:c<65536?3:4;
+        if(n+need>=cap)return -ENAMETOOLONG;
+        if(need==1)out[n++]=(char)c;
+        else { out[n++]=(char)((need==2?0xc0:need==3?0xe0:0xf0)|(c>>(6*(need-1))));for(unsigned j=need-1;j;j--)out[n++]=(char)(0x80|((c>>(6*(j-1)))&63)); }
+    }
+    out[n]=0;return n?0:-EPROTO;
+}
+#include "smb_auth.inc"
+
+int smb_normalize(const char *in,char out[SMB_PATH])
+{
+    if(!in || strlen(in)>=SMB_PATH)return -ENAMETOOLONG;
+    char tmp[SMB_PATH];size_t n=1;tmp[0]='\\';
+    while(*in) {
+        while(separator(*in))in++;
+        size_t k=0;while(in[k]&&!separator(in[k]))k++;
+        if(!k)break;
+        if(k==1&&in[0]=='.') { in+=k;continue; }
+        if(k==2&&in[0]=='.'&&in[1]=='.') {
+            if(n==1)return -EACCES;
+            while(n>1&&tmp[n-1]!='\\')n--;if(n>1)n--;
+            in+=k;continue;
+        }
+        for(size_t i=0;i<k;i++)if((unsigned char)in[i]<32||strchr(":*?\"<>|",in[i]))return -EINVAL;
+        if(n+(n>1)+k>=sizeof(tmp))return -ENAMETOOLONG;
+        if(n>1)tmp[n++]='\\';memcpy(tmp+n,in,k);n+=k;in+=k;
+    }
+    tmp[n]=0;memcpy(out,tmp,n+1);return 0;
+}
+int smb_parse_unc(const char *in,struct smb_path *out)
+{
+    if(!in || !out || !separator(in[0]) || !separator(in[1]) || separator(in[2]))return -EINVAL;
+    struct smb_path p={0};const char *s=in+2;size_t n=0;
+    while(s[n]&&!separator(s[n]))n++;
+    if(!n||n>=sizeof(p.server)||!s[n])return -EINVAL;
+    for(size_t i=0;i<n;i++)if((unsigned char)s[i]<=32||strchr(":*?\"<>|",s[i]))return -EINVAL;
+    if((n==1&&*s=='.')||(n==2&&!memcmp(s,"..",2)))return -EINVAL;
+    memcpy(p.server,s,n);s+=n+1;n=0;
+    while(s[n]&&!separator(s[n]))n++;
+    if(!n||n>=sizeof(p.share))return -EINVAL;
+    for(size_t i=0;i<n;i++)if((unsigned char)s[i]<32||strchr(":*?\"<>|",s[i]))return -EINVAL;
+    if((n==1&&*s=='.')||(n==2&&!memcmp(s,"..",2)))return -EINVAL;
+    memcpy(p.share,s,n);int r=smb_normalize(s+n,p.path);if(!r)*out=p;return r;
+}
+static int poison(struct smb_client *c,int error)
+{ c->dead=1;smb_wipe(c->signing_key,sizeof(c->signing_key));c->signing_bytes=0;return error; }
+/* MS-CIFS 3.1.5.1: the transport header is excluded, the signature is
+ * replaced by sequence || zero, and only the first eight MD5 bytes travel. */
+static void signature(struct smb_client *c,size_t n,uint32_t seq,unsigned char out[16])
+{
+    struct smb_md5_state md5;unsigned char sequence[8]={0};put32(sequence,seq);
+    smb_md5_init(&md5);smb_md5_update(&md5,c->signing_key,c->signing_bytes);
+    smb_md5_update(&md5,c->wire,14);smb_md5_update(&md5,sequence,8);
+    smb_md5_update(&md5,c->wire+22,n-22);smb_md5_final(&md5,out);
+}
+static int transfer(struct smb_client *c,void *buf,size_t n,int writing)
+{
+    unsigned char *p=buf;
+    while(n) {
+        int r=writing?c->io.send(c->io.ctx,p,n):c->io.recv(c->io.ctx,p,n);
+        if(r<=0)return poison(c,r?r:-ECONNRESET);
+        if((size_t)r>n)return poison(c,-EPROTO);
+        p+=r;n-=(unsigned)r;
+    }
+    return 0;
+}
+static int status_error(struct smb_client *c)
+{
+    const unsigned char *p=c->wire;uint32_t status=get32(p+5);
+    if(!status)return 0;
+    if(!(get16(p+10)&0x4000)) {
+        unsigned cls=p[5],code=get16(p+7);
+        if(cls==1) { switch(code) { case 2:case 3:return -ENOENT;case 5:case 12:return -EACCES;case 32:case 33:return -EBUSY;case 80:case 183:return -EEXIST;case 145:return -ENOTEMPTY;case 18:return -ENODATA;case 112:return -ENOSPC; } }
+        if(cls==2 && (code==2||code==4))return -EACCES;
+        return -EIO;
+    }
+    switch(status) {
+    case 0xc000000f:case 0xc0000034:case 0xc000003a:case 0xc00000cc:return -ENOENT;
+    case 0xc0000022:case 0xc000006d:case 0xc000006a:case 0xc0000072:return -EACCES;
+    case 0xc0000035:return -EEXIST;
+    case 0xc0000043:case 0xc0000054:case 0xc0000055:return -EBUSY;
+    case 0xc000007f:return -ENOSPC;
+    case 0xc0000101:return -ENOTEMPTY;
+    case 0xc00000ba:return -EISDIR;
+    case 0xc0000103:return -ENOTDIR;
+    case 0x80000006:return -ENODATA;
+    case 0xc00000bb:return -ENOTSUP;
+    case 0xc0000008:return -EBADF;
+    default:return -EIO;
+    }
+}
+static void begin(struct smb_client *c,unsigned command,unsigned wc)
+{
+    memset(c->wire,0,SMB_WIRE);memcpy(c->wire,"\xffSMB",4);c->wire[4]=(unsigned char)command;
+    c->wire[9]=0x18;put16(c->wire+10,c->flags2);put16(c->wire+24,c->tid);put16(c->wire+26,1);
+    put16(c->wire+28,c->uid);put16(c->wire+30,++c->mid);c->wire[32]=(unsigned char)wc;
+    c->data=35+wc*2;c->length=c->data;
+}
+static int append(struct smb_client *c,const void *p,size_t n)
+{
+    if(n>SMB_WIRE-c->length)return -EMSGSIZE;
+    memcpy(c->wire+c->length,p,n);c->length+=n;return 0;
+}
+static int string(struct smb_client *c,const char *p,int oem)
+{
+    if(!oem && (c->flags2&0x8000)) {
+        if(c->length&1) { int r=append(c,"",1);if(r)return r; }
+        size_t n;int r=utf16(p,c->wire+c->length,SMB_WIRE-c->length,&n,1);if(r)return r;c->length+=n;return 0;
+    }
+    for(const unsigned char *s=(const void *)p;*s;s++)if(*s>=128)return -EILSEQ;
+    return append(c,p,strlen(p)+1);
+}
+static int receive(struct smb_client *c,unsigned cmd)
+{
+    unsigned char hdr[4];size_t n=0;int r;
+    for(unsigned keepalive=0;keepalive<32;keepalive++) {
+        if((r=transfer(c,hdr,4,0)))return r;
+        n=(size_t)hdr[1]<<16|(size_t)hdr[2]<<8|hdr[3];
+        if(hdr[0]==0x85&&!n)continue;
+        if(hdr[0]||n<35||n>SMB_WIRE)return poison(c,-EPROTO);
+        break;
+    }
+    if(!n)return poison(c,-EPROTO);
+    if((r=transfer(c,c->wire,n,0)))return r;
+    const unsigned char *p=c->wire;
+    if(c->signing_bytes) {
+        unsigned char expected[16];signature(c,n,c->signing_reply,expected);
+        unsigned difference=0;for(unsigned i=0;i<8;i++)difference|=expected[i]^p[14+i];
+        smb_wipe(expected,sizeof(expected));
+        if(difference)return poison(c,-EPROTO);
+    }
+    if(memcmp(p,"\xffSMB",4)||p[4]!=cmd||!(p[9]&0x80)||get16(p+30)!=c->mid||get16(p+26)!=1 ||
+       (cmd!=0x73 && cmd!=0x72 && get16(p+28)!=c->uid) ||
+       (c->connected && cmd!=0x75 && get16(p+24)!=c->tid))return poison(c,-EPROTO);
+    c->length=n;c->data=35+(size_t)p[32]*2;
+    if(c->data>n)return poison(c,-EPROTO);
+    c->bytes=get16(p+c->data-2);
+    if(c->bytes!=n-c->data)return poison(c,-EPROTO);
+    return status_error(c);
+}
+static int request(struct smb_client *c)
+{
+    if(c->dead)return -ENOTCONN;
+    unsigned cmd=c->wire[4];size_t n=c->length;
+    if(n>c->max_buffer && cmd!=0x72)return -EMSGSIZE;
+    put16(c->wire+c->data-2,(uint16_t)(n-c->data));
+    if(c->signing_bytes) {
+        unsigned char digest[16];c->signing_reply=c->signing_next+1;
+        c->signing_next+=2;
+        if(cmd==0x73)memcpy(c->wire+14,"BSRSPYL ",8);
+        else { signature(c,n,c->signing_reply-1,digest);memcpy(c->wire+14,digest,8); }
+        smb_wipe(digest,sizeof(digest));
+    }
+    unsigned char hdr[4]={0,(unsigned char)(n>>16),(unsigned char)(n>>8),(unsigned char)n};
+    int r=transfer(c,hdr,4,1);if(!r)r=transfer(c,c->wire,n,1);if(!r)r=receive(c,cmd);return r;
+}
+static int words(struct smb_client *c,unsigned n) { return c->wire[32]>=n?0:poison(c,-EPROTO); }
+static int64_t unix_time(uint64_t t) { return t>=116444736000000000ull?(int64_t)((t-116444736000000000ull)/10000000):0; }
+static void basic_info(struct smb_info *i,const unsigned char *p)
+{ i->modified=unix_time(get64(p+16));i->attributes=get32(p+32); }
+
+int smb_session(struct smb_client *c,struct smb_io io,const struct smb_path *path,const char *user,const char *password,const char *domain)
+{ return smb_session_random(c,io,path,user,password,domain,0,0); }
+int smb_session_random(struct smb_client *c,struct smb_io io,const struct smb_path *path,const char *user,const char *password,const char *domain,
+                       int (*random)(void *,void *,size_t),void *random_ctx)
+{
+    if(!c||!path||!user||!password||!domain||!io.send||!io.recv)return -EINVAL;
+    *c=(struct smb_client){.io=io,.max_buffer=SMB_WIRE,.flags2=0x4001};
+    begin(c,0x72,0);int r=append(c,"\2NT LM 0.12",12);if(!r)r=request(c);
+    if(r)return r;if((r=words(c,17)))return r;
+    unsigned char *p=c->wire+33;
+    if(get16(p)!=0)return poison(c,-EPROTONOSUPPORT);
+    c->security=p[2];c->max_buffer=get32(p+7);c->session_key=get32(p+15);c->caps=get32(p+19);
+    if(c->max_buffer<1024)return poison(c,-EPROTO);
+    if(c->max_buffer>SMB_WIRE)c->max_buffer=SMB_WIRE;
+    if(c->security&2) { if(p[33]!=8||c->bytes<8)return poison(c,-EPROTO);memcpy(c->challenge,c->wire+c->data,8); }
+    else if(*password)return poison(c,-EACCES); /* never leak a plaintext password */
+    if(c->caps&4)c->flags2|=0x8000;
+    uint64_t server_time=get64(p+23);
+    unsigned char lm[24]={0},nt[560]={0},nonce[8]={0},key[16]={0},target[512]={0};
+    if((r=smb_password_responses(password,c->challenge,lm,nt)))return r;
+    if(!(c->security&1)&&*password) {
+        int oem=strlen(password)<=14;
+        for(const unsigned char *s=(const void *)password;*s;s++)if(*s>=128)oem=0;
+        if(!oem) { smb_wipe(lm,sizeof(lm));smb_wipe(nt,sizeof(nt));return -ENOTSUP; }
+    }
+    int authenticated=(*user && (c->security&1)),encrypted=!!(c->security&2);
+    if((c->security&8) && (!authenticated||!encrypted)) { r=-EACCES;goto done; }
+    unsigned lm_size=authenticated&&encrypted?24:1,nt_size=authenticated&&encrypted?24:0;
+    if(authenticated&&encrypted&&random) {
+        size_t domain_bytes=0,nt_bytes=0;
+        r=random(random_ctx,nonce,sizeof(nonce));
+        if(r>0)r=-EIO;
+        if(!r)r=utf16(domain,target+4,sizeof(target)-8,&domain_bytes,0);
+        if(!r) {
+            put16(target,2);put16(target+2,(uint16_t)domain_bytes);
+            r=smb_ntlmv2(password,user,domain,c->challenge,nonce,server_time,target,domain_bytes+8,
+                          lm,nt,sizeof(nt),&nt_bytes,key);
+            nt_size=(unsigned)nt_bytes;
+        }
+        if(r)goto done;
+    }
+    if(authenticated && encrypted && (c->security&12)) {
+        if(!random) {
+            unsigned char unicode[512],hash[16];size_t count;
+            r=utf16(password,unicode,sizeof(unicode),&count,0);
+            if(!r) { smb_md4(unicode,count,hash);smb_md4(hash,16,key); }
+            smb_wipe(unicode,sizeof(unicode));smb_wipe(hash,sizeof(hash));
+            if(r)goto done;
+        }
+        memcpy(c->signing_key,key,16);memcpy(c->signing_key+16,nt,nt_size);
+        c->signing_bytes=16+nt_size;c->flags2|=4;
+    }
+    begin(c,0x73,13);p=c->wire+33;p[0]=0xff;put16(p+4,(uint16_t)c->max_buffer);put16(p+6,1);put16(p+8,1);
+    put32(p+10,c->session_key);put16(p+14,(uint16_t)lm_size);put16(p+16,(uint16_t)nt_size);
+    put32(p+22,c->caps&(4|8|16|64|512));
+    r=append(c,authenticated?lm:(const unsigned char *)"",lm_size);
+    if(!r&&nt_size)r=append(c,nt,nt_size);
+    if(!r)r=string(c,(c->security&1)?user:"",0);if(!r)r=string(c,domain,0);if(!r)r=string(c,"CiukiOS",0);if(!r)r=string(c,"CiukiOS",0);
+    if(!r)r=request(c);
+    if(!r)r=words(c,3);
+    if(!r && *user && (c->security&1) && (get16(c->wire+37)&1))r=-EACCES; /* guest downgrade */
+    if(r)goto done;
+    c->uid=get16(c->wire+28);
+    begin(c,0x75,4);p=c->wire+33;p[0]=0xff;
+    unsigned password_size=!(c->security&1)&&encrypted&&*password?24:1;
+    put16(p+6,(uint16_t)password_size);r=append(c,password_size==24?lm:(const unsigned char *)"",password_size);
+    char tree[520];int n=snprintf(tree,sizeof(tree),"\\\\%s\\%s",path->server,path->share);
+    if(n<0||(size_t)n>=sizeof(tree))r=-ENAMETOOLONG;
+    if(!r)r=string(c,tree,0);if(!r)r=string(c,"A:",1);if(!r)r=request(c);
+    if(!r)r=words(c,3);
+    if(!r) { c->tid=get16(c->wire+24);c->connected=1; }
+done:
+    if(r) { smb_wipe(c->signing_key,sizeof(c->signing_key));c->signing_bytes=0; }
+    smb_wipe(lm,sizeof(lm));smb_wipe(nt,sizeof(nt));smb_wipe(nonce,sizeof(nonce));
+    smb_wipe(key,sizeof(key));smb_wipe(target,sizeof(target));smb_wipe(c->wire,sizeof(c->wire));return r;
+}
+int smb_disconnect(struct smb_client *c)
+{
+    if(!c->connected)return 0;
+    begin(c,0x71,0);int r=request(c);c->connected=0;
+    smb_wipe(c->signing_key,sizeof(c->signing_key));c->signing_bytes=0;return r;
+}
+int smb_close(struct smb_client *c,uint16_t fid)
+{ begin(c,4,3);put16(c->wire+33,fid);put32(c->wire+35,0xffffffff);return request(c); }
+int smb_flush(struct smb_client *c,uint16_t fid)
+{ begin(c,5,1);put16(c->wire+33,fid);return request(c); }
+int smb_open(struct smb_client *c,const char *path,int flags,uint16_t *fid,struct smb_info *info)
+{
+    char normalized[SMB_PATH];int r=smb_normalize(path,normalized);if(r)return r;
+    if(!fid||!info)return -EINVAL;
+    if(c->caps&16) {
+        begin(c,0xa2,24);unsigned char *p=c->wire+33;p[0]=0xff;
+        unsigned mode=flags&O_ACCMODE;uint32_t access=mode==O_RDONLY?0x80000000:mode==O_WRONLY?0x40000000:0xc0000000;
+        if(flags&SMB_OPEN_DELETE_ON_CLOSE) access|=0x10000;
+        put32(p+15,access);
+        put32(p+27,0x80);put32(p+31,(flags&SMB_OPEN_SHARE_VALID) ? ((unsigned)flags>>SMB_OPEN_SHARE_SHIFT)&7u : 3u);
+        unsigned disposition=(flags&O_CREAT)?(flags&O_EXCL)?2:(flags&O_TRUNC)?5:3:(flags&O_TRUNC)?4:1;
+        put32(p+35,disposition);put32(p+39,0x40|((flags&SMB_OPEN_DELETE_ON_CLOSE)?0x1000u:0));put32(p+43,2);
+        size_t start=c->length+(!!(c->flags2&0x8000)&&(c->length&1));r=string(c,normalized,0);
+        if(r)return r;put16(p+5,(uint16_t)(c->length-start-((c->flags2&0x8000)?2:1)));
+        if((r=request(c))||(r=words(c,34)))return r;
+        p=c->wire+33;*fid=get16(p+5);*info=(struct smb_info){.size=get64(p+55),.allocated=get64(p+47),.modified=unix_time(get64(p+27)),.attributes=get32(p+43)};
+        return 0;
+    }
+    if(flags&SMB_OPEN_DELETE_ON_CLOSE) return -EOPNOTSUPP;
+    begin(c,0x2d,15);unsigned char *p=c->wire+33;p[0]=0xff;
+    unsigned share=4;
+    if(flags&SMB_OPEN_SHARE_VALID) { unsigned allowed=((unsigned)flags>>SMB_OPEN_SHARE_SHIFT)&3u;
+        share=allowed==3 ? 4 : allowed==1 ? 2 : allowed==2 ? 3 : 1; }
+    put16(p+6,(uint16_t)((share<<4)|(flags&O_ACCMODE)));put16(p+8,0x16);put16(p+10,0x20);
+    unsigned function=flags&O_CREAT?0x10:0;function|=(flags&O_EXCL)?0:(flags&O_TRUNC)?2:1;put16(p+16,(uint16_t)function);
+    if((r=string(c,normalized,0))||(r=request(c))||(r=words(c,15)))return r;
+    p=c->wire+33;*fid=get16(p+4);*info=(struct smb_info){.size=get32(p+12),.modified=get32(p+8),.attributes=get16(p+6)};return 0;
+}
+int smb_read(struct smb_client *c,uint16_t fid,uint64_t offset,void *out,unsigned n)
+{
+    if(!n)return 0;if((offset>UINT32_MAX && !(c->caps&8))||n>UINT64_MAX-offset)return -EFBIG;
+    unsigned max=c->max_buffer>128?c->max_buffer-128:0;if(n>SMB_CHUNK)n=SMB_CHUNK;if(n>max)n=max;if(!n)return -EMSGSIZE;
+    int large=!!(c->caps&8);
+    begin(c,0x2e,large?12:10);unsigned char *p=c->wire+33;p[0]=0xff;put16(p+4,fid);put32(p+6,(uint32_t)offset);put16(p+10,(uint16_t)n);if(large)put32(p+20,(uint32_t)(offset>>32));
+    int r=request(c);if(r)return r;if((r=words(c,12)))return r;p=c->wire+33;
+    unsigned size=get16(p+10),at=get16(p+12);
+    if(get16(p+14)||size>n||(size&&(at<c->data||at>c->length||size>c->length-at)))return poison(c,-EPROTO);
+    if(size)memcpy(out,c->wire+at,size);return (int)size;
+}
+int smb_write(struct smb_client *c,uint16_t fid,uint64_t offset,const void *in,unsigned n)
+{
+    if(!n)return 0;if((offset>UINT32_MAX && !(c->caps&8))||n>UINT64_MAX-offset)return -EFBIG;
+    unsigned max=c->max_buffer>128?c->max_buffer-128:0;if(n>SMB_CHUNK)n=SMB_CHUNK;if(n>max)n=max;if(!n)return -EMSGSIZE;
+    int large=!!(c->caps&8);
+    begin(c,0x2f,large?14:12);unsigned char *p=c->wire+33;p[0]=0xff;put16(p+4,fid);put32(p+6,(uint32_t)offset);
+    put16(p+20,(uint16_t)n);put16(p+22,large?64:60);if(large)put32(p+24,(uint32_t)(offset>>32));
+    int r=append(c,"",1);if(!r)r=append(c,in,n);if(!r)r=request(c);if(r)return r;if((r=words(c,6)))return r;
+    p=c->wire+33;unsigned written=get16(p+4)|(unsigned)get16(p+8)<<16;
+    if(!written||written>n)return poison(c,-EPROTO);return (int)written;
+}
+/* Transaction2 fragments are assembled monotonically and bounded by the
+ * requested maxima; no holes, overlap, displacement wrap or unbounded loop. */
+static int trans2(struct smb_client *c,unsigned sub,const void *params,unsigned pn,const void *data,unsigned dn,
+                  unsigned char *po,unsigned *pl,unsigned char *out,unsigned *ol)
+{
+    unsigned pc=*pl,dc=*ol;*pl=*ol=0;
+    begin(c,0x32,15);unsigned char *p=c->wire+33;
+    put16(p,(uint16_t)pn);put16(p+2,(uint16_t)dn);put16(p+4,(uint16_t)pc);put16(p+6,(uint16_t)dc);
+    put16(p+18,(uint16_t)pn);put16(p+20,68);p[26]=1;put16(p+28,(uint16_t)sub);
+    int r=append(c,"\0\0",3);if(!r)r=append(c,params,pn);
+    while(!r&&(c->length&3))r=append(c,"",1);
+    put16(p+22,(uint16_t)dn);put16(p+24,dn?(uint16_t)c->length:0);if(!r&&dn)r=append(c,data,dn);
+    if(!r)r=request(c);if(r)return r;
+    unsigned tp=0,td=0;
+    for(unsigned fragment=0;fragment<128;fragment++) {
+        if((r=words(c,10)))return r;p=c->wire+33;
+        unsigned totalp=get16(p),totald=get16(p+2),np=get16(p+6),ap=get16(p+8),dp=get16(p+10),nd=get16(p+12),ad=get16(p+14),dd=get16(p+16);
+        if(!fragment) { tp=totalp;td=totald; }
+        if(totalp!=tp||totald!=td||tp>pc||td>dc ||
+           (np&&(dp!=*pl||dp>tp||np>tp-dp||ap<c->data||ap>c->length||np>c->length-ap)) ||
+           (nd&&(dd!=*ol||dd>td||nd>td-dd||ad<c->data||ad>c->length||nd>c->length-ad)) ||
+           (np&&nd&&ap<ad+nd&&ad<ap+np) || (!np&&!nd&&(tp||td)))return poison(c,-EPROTO);
+        if(np)memcpy(po+dp,c->wire+ap,np);if(nd)memcpy(out+dd,c->wire+ad,nd);*pl+=np;*ol+=nd;
+        if(*pl==tp&&*ol==td)return 0;
+        if((r=receive(c,0x32)))return r;
+    }
+    return poison(c,-EPROTO);
+}
+static int path_params(struct smb_client *c,const char *path,unsigned level,unsigned char *p,unsigned *n)
+{
+    char norm[SMB_PATH];int r=smb_normalize(path,norm);if(r)return r;
+    memset(p,0,6);put16(p,(uint16_t)level);
+    if(c->flags2&0x8000) { size_t bytes;r=utf16(norm,p+6,SMB_PATH*2,&bytes,1);*n=6+(unsigned)bytes; }
+    else { size_t bytes=strlen(norm)+1;for(size_t i=0;i<bytes;i++)if((unsigned char)norm[i]>=128)return -EILSEQ;memcpy(p+6,norm,bytes);*n=6+(unsigned)bytes; }
+    return r;
+}
+int smb_stat(struct smb_client *c,const char *path,struct smb_info *info)
+{
+    if(!info)return -EINVAL;
+    if(c->caps&16) {
+        unsigned char params[SMB_PATH*2+8],reply[4],data[1024];unsigned pn,pl=sizeof(reply),dl=sizeof(data);
+        int r=path_params(c,path,0x107,params,&pn);if(r)return r;
+        r=trans2(c,5,params,pn,NULL,0,reply,&pl,data,&dl);if(r)return r;
+        if(dl<64)return poison(c,-EPROTO);
+        *info=(struct smb_info){.size=get64(data+48),.allocated=get64(data+40)};basic_info(info,data);return 0;
+    }
+    char norm[SMB_PATH];int r=smb_normalize(path,norm);if(r)return r;
+    begin(c,8,0);r=append(c,"\4",1);if(!r)r=string(c,norm,0);if(!r)r=request(c);if(r)return r;if((r=words(c,10)))return r;
+    *info=(struct smb_info){.attributes=get16(c->wire+33),.modified=get32(c->wire+35),.size=get32(c->wire+39)};return 0;
+}
+static int path_command(struct smb_client *c,unsigned cmd,const char *path)
+{
+    char norm[SMB_PATH];int r=smb_normalize(path,norm);if(r)return r;
+    begin(c,cmd,cmd==6?1:0);if(cmd==6)put16(c->wire+33,0x37);
+    r=append(c,"\4",1);if(!r)r=string(c,norm,0);if(!r)r=request(c);return r;
+}
+int smb_mkdir(struct smb_client *c,const char *p) { return path_command(c,0,p); }
+int smb_rmdir(struct smb_client *c,const char *p) { return path_command(c,1,p); }
+int smb_unlink(struct smb_client *c,const char *p) { return path_command(c,6,p); }
+int smb_rename(struct smb_client *c,const char *a,const char *b)
+{
+    char from[SMB_PATH],to[SMB_PATH];int r=smb_normalize(a,from);if(!r)r=smb_normalize(b,to);if(r)return r;
+    begin(c,7,1);put16(c->wire+33,0x37);r=append(c,"\4",1);if(!r)r=string(c,from,0);if(!r)r=append(c,"\4",1);if(!r)r=string(c,to,0);if(!r)r=request(c);return r;
+}
+int smb_truncate(struct smb_client *c,uint16_t fid,uint64_t size)
+{
+    unsigned char params[6]={0},data[8],reply[4],out[4];unsigned pl=sizeof(reply),ol=sizeof(out);
+    put16(params,fid);put16(params+2,0x104);put64(data,size);
+    return trans2(c,8,params,6,data,8,reply,&pl,out,&ol);
+}
+int smb_set_info(struct smb_client *c,const char *path,const struct smb_info *info)
+{
+    unsigned char params[SMB_PATH*2+8],data[40]={0},reply[4],out[4];unsigned pn,pl=sizeof(reply),ol=sizeof(out);
+    if(!info || info->modified<0 || (uint64_t)info->modified>(UINT64_MAX-116444736000000000ull)/10000000)return -EINVAL;
+    int r=path_params(c,path,0x101,params,&pn);if(r)return r;
+    put64(data+16,(uint64_t)info->modified*10000000+116444736000000000ull);put32(data+32,info->attributes);
+    return trans2(c,6,params,pn,data,40,reply,&pl,out,&ol);
+}
+int smb_lock(struct smb_client *c,uint16_t fid,uint64_t start,uint64_t length,int unlock)
+{
+    if(!length||start>UINT64_MAX-length)return -EINVAL;
+    begin(c,0x24,8);unsigned char *p=c->wire+33;p[0]=0xff;put16(p+4,fid);p[6]=0x10;
+    put16(p+(unlock?12:14),1);unsigned char range[20]={0};put16(range,1);put32(range+4,(uint32_t)(start>>32));put32(range+8,(uint32_t)start);put32(range+12,(uint32_t)(length>>32));put32(range+16,(uint32_t)length);
+    int r=append(c,range,sizeof(range));if(!r)r=request(c);return r;
+}
+static int find_close(struct smb_client *c,uint16_t sid)
+{ begin(c,0x34,1);put16(c->wire+33,sid);return request(c); }
+int smb_list(struct smb_client *c,const char *path,smb_emit emit,void *ctx)
+{
+    char norm[SMB_PATH],pattern[SMB_PATH];int r=smb_normalize(path,norm);if(r)return r;
+    size_t length=strlen(norm);if(length+3>=sizeof(pattern))return -ENAMETOOLONG;
+    memcpy(pattern,norm,length);if(length>1)pattern[length++]='\\';memcpy(pattern+length,"*",2);
+    struct find_buffer { unsigned char params[SMB_PATH*2+16],reply[16],data[SMB_CHUNK];char name[SMB_PATH]; };
+    struct find_buffer *buffer=malloc(sizeof(*buffer));if(!buffer)return -ENOMEM;
+    unsigned char *params=buffer->params,*reply=buffer->reply,*data=buffer->data;unsigned pn=12;memset(params,0,12);
+    put16(params,0x37);put16(params+2,128);put16(params+4,2);put16(params+6,0x104);
+    if(c->flags2&0x8000) { size_t bytes;r=utf16(pattern,params+12,sizeof(buffer->params)-12,&bytes,1);if(!r)pn+=(unsigned)bytes; }
+    else { for(const unsigned char *p=(const void *)pattern;*p;p++)if(*p>=128)r=-EILSEQ;size_t bytes=strlen(pattern)+1;memcpy(params+12,pattern,bytes);pn+=(unsigned)bytes; }
+    if(r) { free(buffer);return r; }
+    uint16_t sid=0;int opened=0,ended=0;
+    for(unsigned page=0;page<65536;page++) {
+        unsigned pl=sizeof(buffer->reply),dl=sizeof(buffer->data);r=trans2(c,page?2:1,params,pn,NULL,0,reply,&pl,data,&dl);
+        if(r==-ENOENT||r==-ENODATA) { r=0;ended=1;break; }if(r)break;
+        if(pl<(page?8u:10u)) { r=poison(c,-EPROTO);break; }
+        if(!page) { sid=get16(reply);opened=1; }
+        unsigned count=get16(reply+(page?0:2));ended=!!get16(reply+(page?2:4));size_t at=0;
+        if(!count&&!ended) { r=poison(c,-EPROTO);break; }
+        for(unsigned i=0;i<count;i++) {
+            if(at>dl||dl-at<94) { r=poison(c,-EPROTO);break; }
+            const unsigned char *e=data+at;unsigned next=get32(e),bytes=get32(e+60);
+            if(bytes>dl-at-94 || (i+1<count && (next<94+bytes||next>dl-at)) || (i+1==count && next)) { r=poison(c,-EPROTO);break; }
+            char *name=buffer->name;r=utf8_name(e+94,bytes,!!(c->flags2&0x8000),name,sizeof(buffer->name));if(r)break;
+            struct smb_info info={.size=get64(e+40),.allocated=get64(e+48),.modified=unix_time(get64(e+24)),.attributes=get32(e+56)};
+            unsigned short_bytes=e[68];
+            if(short_bytes>24 || (short_bytes&1)) { r=poison(c,-EPROTO);break; }
+            if(short_bytes) { r=utf8_name(e+70,short_bytes,1,info.alias,sizeof(info.alias));if(r)break; }
+            if(strcmp(name,".")&&strcmp(name,".."))r=emit(ctx,name,&info);
+            if(r)break;at+=next;
+        }
+        if(r||ended)break;
+        memset(params,0,14);put16(params,sid);put16(params+2,128);put16(params+4,0x104);put16(params+10,10);pn=(c->flags2&0x8000)?14:13;
+    }
+    if(!r&&!ended)r=-EOVERFLOW;
+    if(opened&&!ended&&!c->dead) { int close_error=find_close(c,sid);if(!r)r=close_error; }
+    free(buffer);return r;
+}
+
+/* MS-RAP 2.5.8.1.1/3.2.5.14, SMB_COM_TRANSACTION to LANMAN on IPC$.
+ * This is the historical RAP password operation, not a reconnect request.
+ * Bounds and every response offset are checked before consuming a result.
+ * A mutating request is sent exactly once, including after a lost reply. */
+int smb_change_password(struct smb_client *c,const char *user,const char *old,const char *replacement)
+{
+    if(!c || !user || !old || !replacement || !*user || strlen(user)>127 || strlen(old)>14 || strlen(replacement)>14 || !*replacement)return -EINVAL;
+    for(const unsigned char *s=(const void *)user;*s;s++)if(*s<32 || *s>=127)return -EILSEQ;
+    for(unsigned field=0;field<2;field++)for(const unsigned char *s=(const void *)(field ? replacement : old);*s;s++)if(*s<32 || *s>=127)return -EILSEQ;
+    uint8_t params[180]={0};put16(params,0x73);memcpy(params+2,"zb16b16WW",10);
+    unsigned n=13;size_t u=strlen(user)+1;memcpy(params+n,user,u);n+=(unsigned)u;
+    memcpy(params+n,old,strlen(old));n+=16;memcpy(params+n,replacement,strlen(replacement));n+=16;
+    put16(params+n,0);put16(params+n+2,(uint16_t)strlen(replacement));n+=4;
+    begin(c,0x25,14);uint8_t *p=c->wire+33;
+    put16(p,(uint16_t)n);put16(p+4,4);put16(p+6,0);put32(p+12,10000);
+    int e=append(c,"\\PIPE\\LANMAN",13);
+    while(!e && c->length&3)e=append(c,"",1);
+    put16(p+18,(uint16_t)n);put16(p+20,(uint16_t)c->length);
+    if(!e)e=append(c,params,n);smb_wipe(params,sizeof(params));
+    if(!e)e=request(c);
+    if(!e)e=words(c,10);
+    if(!e) {
+        p=c->wire+33;unsigned total=get16(p),count=get16(p+6),offset=get16(p+8);
+        if(total!=4 || count!=4 || get16(p+10) || get16(p+2) || get16(p+12) || offset<c->data || offset>c->length || 4>c->length-offset)e=poison(c,-EPROTO);
+        else {unsigned result=get16(c->wire+offset);e=result==0 ? 0 : result==5 || result==86 ? -EACCES : result==2221 ? -ENOENT : result==2245 ? -EINVAL : -EIO;}
+    }
+    /* Requests and response buffers may contain clear RAP secrets. */
+    smb_wipe(c->wire,sizeof(c->wire));return e;
+}

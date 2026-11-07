@@ -1,0 +1,20 @@
+/* Shared kernel network frontend. SPDX-License-Identifier: MIT */
+#ifndef CIUKI_NETWORK_RUNTIME_H
+#define CIUKI_NETWORK_RUNTIME_H
+#include "vfs_network.h"
+struct security_subject;
+struct process;
+struct ciuki_network_mapping;
+int network_runtime_init(struct vfs *);
+void network_runtime_detach(struct vfs *);
+int network_session_restore(struct vfs *,const struct security_subject *);
+void network_session_end(uint32_t);
+int network_mapping_control(struct vfs *,const struct security_subject *,struct ciuki_network_mapping *);
+int network_mapping_user(struct process *,struct vfs *,uint32_t,uint32_t);
+int network_identity(const struct security_subject *,struct np_identity *);
+struct ciuki_network_admin;
+int network_admin_user(struct process *,struct vfs *,uint32_t,uint32_t);
+int network_admin_control(struct vfs *,const struct security_subject *,struct ciuki_network_admin *);
+uint32_t network_binding_mask(void);
+unsigned network_name_policy(uint32_t [12],char [64]);
+#endif

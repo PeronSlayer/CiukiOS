@@ -6,6 +6,8 @@ int32_t display_syscall(struct trap_frame *);
 int display_monitor_query(struct ciuki_monitor_info *);
 int display_refresh_query(struct ciuki_display_refresh *);
 int display_query(struct ciuki_display_info *);
+int display_power_suspend(void);
+int display_power_resume(void);
 int display_set(struct process *, uint16_t mode);
 /* Same desktop authority and rollback as call 74; a delegated mode does
  * not wait for a desktop frame until its lease is returned. */

@@ -60,10 +60,27 @@ static void boot_settings(void)
     struct system_perf p = system_perf_default(), old = p;
     const char valid[] = "version=1\nrole=1\nread_ahead=0\ngraphics=0\nvm=1\nmin_mb=32\nmax_mb=128\n";
     assert(system_perf_parse(&p, valid, sizeof(valid) - 1));
-    assert(p.role == 1 && !p.read_ahead && !p.graphics && p.vm == 1 && p.min_mb == 32 && p.max_mb == 128);
-    const char *bad[] = {"version=1\nmin_mb=33\n", "version=1\nvm=1\nmin_mb=128\nmax_mb=32\n", "version=1\nmax_mb=42949672960\n",
-        "version=1\nvm=-1\n", "version=1\nversion=1\n", "version=2\n", "role=1\n", "version=1\ngraphics=2\n"};
+    assert(p.role == 1 && !p.read_ahead && !p.graphics && p.vm == 1 && p.min_kib == 32768 && p.max_kib == 131072);
+    const char *bad[] = {"version=1\nmin_mb=1025\n", "version=1\nvm=1\nmin_mb=128\nmax_mb=32\n", "version=1\nmax_mb=42949672960\n",
+        "version=1\nvm=-1\n", "version=1\nversion=1\n", "version=2\n", "role=1\n", "version=1\ngraphics=4\n"};
     for (unsigned i = 0; i < sizeof(bad) / sizeof(*bad); i++) { p = old; assert(!system_perf_parse(&p, bad[i], strlen(bad[i])) && !memcmp(&p, &old, sizeof(p))); }
+    const char kib[]="version=1\nvm=1\nmin_kib=5\nmax_kib=21\nswap_drive=4\n";
+    assert(system_perf_parse(&p,kib,sizeof(kib)-1) && p.min_kib==5 && p.max_kib==21 && p.swap_drive==4);
+    const char *ambiguous[]={"version=1\nmin_kib=4\nmin_mb=16\n","version=1\nmin_kib=5\nmax_kib=7\n","version=1\nmax_kib=3\n"};
+    for(unsigned i=0;i<sizeof(ambiguous)/sizeof(*ambiguous);i++)assert(!system_perf_parse(&p,ambiguous[i],strlen(ambiguous[i])));
+    for(unsigned scale=1;scale<=1024;scale*=1024)for(unsigned min=0;min<=1024;min++)for(unsigned max=min?min:4;max<=1024;max+=17) {
+        p=old;p.vm=1;p.min_kib=min*scale;p.max_kib=max*scale;
+        if((p.min_kib+3)/4>p.max_kib/4 || p.max_kib<4) { assert(!system_perf_valid(&p));continue; }
+        assert(system_perf_valid(&p));
+        unsigned lower=system_swap_count(&p,p.min_kib),upper=system_swap_count(&p,p.max_kib);
+        assert(system_swap_end_kib(&p,lower)==(p.min_kib+3)/4*4 && system_swap_end_kib(&p,upper)==p.max_kib/4*4 && upper<=65);
+        for(unsigned i=0;i<upper;i++)assert(system_swap_end_kib(&p,i+1)>system_swap_end_kib(&p,i));
+    }
+    for(unsigned level=0;level<4;level++) {
+        p=old;p.graphics=level;assert(system_perf_valid(&p));
+        assert(system_graphics_2d(&p)==(level==1 || level==3));
+        assert(system_graphics_cursor(&p)==(level==1));
+    }
     puts("PASS G30B boot profile selection, disable/driver/remove and performance validation");
 }
 static void settings_io(void)

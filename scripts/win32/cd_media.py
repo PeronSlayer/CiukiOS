@@ -27,9 +27,9 @@ def build_one(out, source, name, extra_sources=()):
         extra_objects.append(extra_obj)
     symbols = subprocess.check_output(['llvm-nm', '-u', str(obj), *map(str, extra_objects)], text=True)
     groups = {}
-    kernel = {'CloseHandle', 'GetModuleHandleA', 'ExitProcess', 'GetCommandLineA', 'Sleep', 'VirtualAlloc', 'CreateThread', 'CreateEventA', 'WaitForSingleObject', 'SetEvent', 'GetPrivateProfileStringA', 'WritePrivateProfileSectionA', 'OutputDebugStringA'}
+    kernel = {'CloseHandle', 'GetModuleHandleA', 'ExitProcess', 'GetCommandLineA', 'Sleep', 'VirtualAlloc', 'CreateThread', 'CreateEventA', 'WaitForSingleObject', 'SetEvent', 'MultiByteToWideChar', 'LoadLibraryA', 'FreeLibrary', 'GetProcAddress', 'GetPrivateProfileStringA', 'WritePrivateProfileSectionA', 'OutputDebugStringA'}
     for symbol, arity in re.findall(r'\bU _([A-Za-z][A-Za-z0-9_]*)@(\d+)\s*$', symbols, re.M):
-        dll = 'kernel32' if symbol in kernel else 'winmm' if symbol.startswith(('mci', 'waveOut')) or symbol == 'CiukiMediaActive' else 'user32'
+        dll = 'kernel32' if symbol in kernel else 'winmm' if symbol.startswith(('mci', 'waveOut')) or symbol == 'CiukiMediaActive' else 'msacm32' if symbol.startswith('acm') else 'msvfw32' if symbol.startswith('IC') else 'advapi32' if symbol.startswith('Reg') else 'user32'
         groups.setdefault(dll, []).append(f'{symbol}@{arity}')
     libs = []
     for dll, names in groups.items():
@@ -46,7 +46,8 @@ def build_one(out, source, name, extra_sources=()):
 
 
 def build(out):
-    return [build_one(out, 'apps/mplayer/broker.c', 'mplayer', ['apps/mplayer/session.c']),
+    return [build_one(out, 'apps/control/codec_broker.c', 'codecs', ['apps/control/codec_manager.c']),
+            build_one(out, 'apps/mplayer/broker.c', 'mplayer', ['apps/mplayer/session.c']),
             build_one(out, 'apps/desktop/cdplayer.c', 'cdplayer'),
             build_one(out, 'src/probes/win32_media/cdaudio.c', 'media-cdaudio'),
             build_one(out, 'src/probes/win32_media/cdaccept.c', 'cdaccept')]

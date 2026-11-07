@@ -1402,14 +1402,23 @@ void storage_boot_services_service(struct storage *s)
     if (!s || !s->ready || s->stopped || s->setup_mode) return;
     if (!__atomic_load_n(&s->bootlog_pending,__ATOMIC_RELAXED) &&
         !__atomic_load_n(&s->pagefile_pending,__ATOMIC_RELAXED)) return;
+    const struct system_perf *p=system_performance ? system_performance() : 0;
+    unsigned drive=p && p->vm==1 ? p->swap_drive : 2;
     vfs_lock(&s->vfs,0);
     struct storage_volume *v=&s->volumes[2];
     bool ready=(s->bootlog_pending || s->pagefile_pending) && !s->writer_error &&
         v->present && !v->error && s->vfs.volumes[2]==&v->fat && !v->fat.readonly;
     bool logging=ready && s->bootlog_pending,paging=ready && s->pagefile_pending;
-    if (ready) {
+    struct storage_volume *target=drive<26 ? &s->volumes[drive] : 0;
+    bool waiting=paging && (!p || p->vm!=2) && target && target->present &&
+        !target->error && !target->removable && !target->optical &&
+        target->fat.mounted && target->fat.mount_pending;
+    bool request=waiting && !target->write_requested;
+    if(waiting)paging=false;
+    if(paging)s->pagefile_pending=false;
+    if (logging) {
         vfs_reserve_locked(&s->vfs,vfs_drive_mask(2));
-        s->bootlog_pending=s->pagefile_pending=false;
+        s->bootlog_pending=false;
         int e=VFS_IO(&s->vfs,log_directory(&v->fat));
         if (e) klog("[storage] log_directory result=%d",e);
     }
@@ -1418,9 +1427,15 @@ void storage_boot_services_service(struct storage *s)
         int e=bootlog_activate(&s->vfs,true,s->sequence);
         klog("[storage] disk_log=%s error=%d",e ? "unavailable" : "available",e);
     }
-    if (paging && (!system_performance || system_performance()->vm!=2)) {
-        int e=storage_pagefile_bind(s,2,"C:/SYSTEM/PAGEFILE.SWP");
-        klog("[storage] pagefile drive=C result=%d",e);
+    if(request)(void)storage_enable_write(s,drive);
+    if (paging && (!p || p->vm!=2)) {
+        static char path[]="C:/PAGEFILE.SWP";
+        path[0]=(char)('A'+drive);
+        struct storage_volume *backing=storage_volume(s,drive);
+        int e=!backing || backing->removable || backing->optical ? -FS_EROFS : 0;
+        if(!e && drive!=2)e=storage_enable_write(s,drive);
+        if(!e)e=storage_pagefile_bind(s,drive,drive==2 ? "C:/SYSTEM/PAGEFILE.SWP" : path);
+        klog("[storage] pagefile drive=%c result=%d",'A'+drive,e);
     }
 }
 void storage_boot_services_start(struct storage *s,bool disk_log,bool paging)
@@ -1804,6 +1819,7 @@ int storage_boot_cfg(struct storage *s, const char *request)
     if (!v || v->error || !v->read_gate || s->writer_error ||
         !blkdev_durable(blkpart_device(&v->part))) return -FS_EROFS;
     vfs_lock(&s->vfs,vfs_drive_mask(2)); vfs_tag_locked(&s->vfs,"write"); vfs_site_locked(&s->vfs,"mount");
+    vfs_lookup_changed_locked(&s->vfs); /* raw rewrite/remount can reset FAT sequences */
     bool mounted = v->fat.mounted, readonly = v->fat.readonly;
     int e = 0;
     if (!mounted) e = VFS_IO(&s->vfs,fat_mount(&v->fat, &s->cache, &v->io, 0, v->io.capacity, false));

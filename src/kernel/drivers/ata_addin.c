@@ -148,6 +148,73 @@ static void addin_native_write(void *ctx, unsigned reg, unsigned bytes, uint32_t
     }
 }
 const struct ata_addin_ops ata_addin_native_ops={addin_native_read,addin_native_write};
+bool ata_addin_power_ready(const struct ata_channel *c)
+{
+    return !ata_addin_match(c->pci) || (c->chipset.prepared && c->chipset.maximum>=0 &&
+        c->chipset.ops && c->chipset.ops->read && c->chipset.ops->write && c->addin_ops);
+}
+int ata_addin_power_save(struct ata_channel *c)
+{
+    if(!ata_addin_match(c->pci))return 0;
+    if(!ata_addin_power_ready(c))return -FS_EOPNOTSUPP;
+    struct ata_chipset *s=&c->chipset;
+    c->power_context.command=(uint16_t)ata_chip_read(s,4,2);
+    for(unsigned i=0;i<6;i++)c->power_context.bars[i]=ata_chip_read(s,0x10+4*i,4);
+    /* Only documented timing/control registers, never PCI Status, IRQ
+     * status or a live DMA engine's command/PRD registers. */
+    unsigned base=s->family==ATA_CHIP_PDC_OLD ? 0x60 : 0x40;
+    for(unsigned i=0;s->family!=ATA_CHIP_PDC_NEW && i<16;i++)c->power_context.config[i]=(uint8_t)ata_chip_read(s,base+i,1);
+    if(s->family>=ATA_CHIP_HPT36)for(unsigned i=0;i<16;i++)c->power_context.config[16+i]=(uint8_t)ata_chip_read(s,0x50+i,1);
+    if(s->family==ATA_CHIP_PDC_OLD) {
+        c->power_context.native[0]=ata_addin_read(c,0x11,1);c->power_context.native[1]=ata_addin_read(c,0x1f,1);
+    } else if(s->family==ATA_CHIP_PDC_NEW) {
+        c->power_context.native[0]=ata_addin_read(c,0x1202,2);
+        for(unsigned i=0;i<8;i++)c->power_context.native[1+i]=ata_addin_read(c,0x110c+0x100*(i/4)+4*(i%4),4);
+    }
+    c->power_context.saved=true;return 0;
+}
+int ata_addin_power_restore(struct ata_channel *c)
+{
+    if(!ata_addin_match(c->pci))return 0;
+    if(!c->power_context.saved)return -FS_EIO;
+    struct ata_chipset *s=&c->chipset;
+    if(ata_chip_read(s,0,2)!=s->pci->vendor || ata_chip_read(s,2,2)!=s->pci->device)return -FS_EIO;
+    int e=ata_addin_cfg(s,4,2,c->power_context.command&~7u);
+    for(unsigned i=0;!e && i<6;i++)e=ata_addin_cfg(s,0x10+4*i,4,c->power_context.bars[i]);
+    if(!e)e=ata_addin_cfg(s,4,2,c->power_context.command&~4u);
+    if(s->family>=ATA_CHIP_HPT36) {
+        /* Restore PLL configuration before timing. The lock indication is
+         * read-only; require it to settle, bounded, on clocked variants. */
+        if(!e && s->family!=ATA_CHIP_HPT36)e=ata_addin_cfg(s,0x5c,4,
+            c->power_context.config[28]|(uint32_t)c->power_context.config[29]<<8|
+            (uint32_t)c->power_context.config[30]<<16|(uint32_t)c->power_context.config[31]<<24);
+        if(!e)e=ata_addin_cfg(s,0x5b,1,c->power_context.config[27]&0x7f);
+        if(!e && (c->power_context.config[27]&0x80)) {
+            bool locked=false;
+            for(unsigned poll=0;poll<1000;poll++) {
+                if(ata_chip_read(s,0x5b,1)&0x80){locked=true;break;}
+                if(c->ops->delay_us(c->port_ctx,50)){e=-FS_EIO;break;}
+            }
+            if(!locked)e=-FS_EIO;
+        }
+        /* 50h/54h port controls, 51h/55h FIFO policy, 5Ah cable gate. */
+        static const unsigned regs[]={0x50,0x51,0x54,0x55,0x5a};
+        for(unsigned i=0;!e && i<sizeof(regs)/sizeof(regs[0]);i++)e=ata_addin_cfg(s,regs[i],1,c->power_context.config[16+regs[i]-0x50]);
+    }
+    unsigned base=s->family==ATA_CHIP_PDC_OLD ? 0x60 : 0x40;
+    for(unsigned i=0;!e && s->family!=ATA_CHIP_PDC_NEW && i<16;i++)e=ata_addin_cfg(s,base+i,1,c->power_context.config[i]);
+    if(s->family==ATA_CHIP_PDC_OLD) {
+        if(!e)e=ata_addin_write(c,0x11,1,c->power_context.native[0]);
+        if(!e)e=ata_addin_write(c,0x1f,1,c->power_context.native[1]);
+    } else if(s->family==ATA_CHIP_PDC_NEW) {
+        if(!e)e=ata_addin_write(c,0x1202,2,c->power_context.native[0]);
+        if(!e)e=ata_addin_wait(c,30);
+        for(unsigned i=0;!e && i<8;i++)e=ata_addin_write(c,0x110c+0x100*(i/4)+4*(i%4),4,c->power_context.native[1+i]);
+    }
+    if(!e)e=ata_addin_cfg(s,4,2,c->power_context.command);
+    if(!e)c->power_context.saved=false;
+    return e;
+}
 uint32_t ata_addin_read(struct ata_channel *c, unsigned reg, unsigned bytes)
 {
     return c->addin_ops->read(c->addin_ctx,reg,bytes);

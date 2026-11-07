@@ -225,7 +225,7 @@ static void test_emu10k1(void)
         CHECK(!(emodel.hcfg&1) && (emodel.codec[1]&0x8000));
         emodel_advance(8); emodel.tick++;
         CHECK(!emodel.last_left && !emodel.last_right);
-        CHECK(!audio_backend_master(&(struct ciuki_mixer_master){0})); CHECK(emodel.hcfg&1);
+        CHECK(!audio_backend_master(&(struct ciuki_mixer_master){.left=100,.right=100})); CHECK(emodel.hcfg&1);
         /* An unrelated MIDI cause is never acknowledged by this PCM owner. */
         emodel.ipr=0x80; CHECK(!backend_irq(11,"emu10k1") && emodel.ipr==0x80);
         emodel.ipr=0;

@@ -25,7 +25,7 @@ void cache_reclaim_step(struct block_cache *c, bool speculative, struct reclaim_
 { (void)c; (void)speculative; *r = (struct reclaim_result){ .scanned = 1, .done = true }; }
 #include "../../src/kernel/core/reclaim.c"
 #include <ciuki/system_settings.h>
-static struct system_perf g30_performance = {0,3,1,0,16,1024};
+static struct system_perf g30_performance = {0,3,1,0,16384,1048576,2};
 const struct system_perf *system_performance(void) { return &g30_performance; }
 #define PAGER_HOST_MODEL 1
 #include "../../src/kernel/core/pager.c"
@@ -54,12 +54,14 @@ static int d_grow(void *ctx, uint32_t extent, struct pager_map *map)
 {
     (void)ctx;
     if (disk.grow_error) return disk.grow_error;
+    unsigned bytes=(system_swap_end_kib(&g30_performance,extent+1)-system_swap_end_kib(&g30_performance,extent))<<10;
+    CHECK(bytes);
     if (extent >= disk.extents) {
-        CHECK(extent == disk.extents && disk.free_bytes >= PAGER_EXTENT_BYTES);
-        disk.free_bytes -= PAGER_EXTENT_BYTES; disk.extents++;
+        CHECK(extent == disk.extents && disk.free_bytes >= bytes);
+        disk.free_bytes -= bytes; disk.extents++;
     }
     memset(map, 0, sizeof(*map));
-    if (!disk.fragment) { map->runs = 1; map->run[0] = (struct pager_run){ 0, PAGER_EXTENT_SLOTS, disk_lba(extent, 0) }; }
+    if (!disk.fragment) { map->runs = 1; map->run[0] = (struct pager_run){ 0, bytes/PAGER_PAGE, disk_lba(extent, 0) }; }
     else for (uint32_t r = 0; r < 4; r++)
         map->run[map->runs++] = (struct pager_run){ r * 1024, r == 3 ? 1024 - 96 : 1024, disk_lba(extent, r * 1024) };
     return 0;
@@ -69,7 +71,7 @@ static int d_shrink(void *ctx, uint32_t extents)
     (void)ctx;
     if (disk.shrink_error) return disk.shrink_error;
     CHECK(extents < disk.extents);
-    disk.free_bytes += (uint64_t)(disk.extents - extents) * PAGER_EXTENT_BYTES; disk.extents = extents;
+    disk.free_bytes += (uint64_t)(system_swap_end_kib(&g30_performance,disk.extents)-system_swap_end_kib(&g30_performance,extents))<<10; disk.extents = extents;
     return 0;
 }
 static int d_space(void *ctx, uint64_t *free, uint64_t *capacity)
@@ -753,7 +755,7 @@ static void bounds(void)
 
 static void manual_limits(void)
 {
-    g30_performance.vm = 1; g30_performance.min_mb = 32; g30_performance.max_mb = 64;
+    g30_performance.vm = 1; g30_performance.min_kib = 32768; g30_performance.max_kib = 65536;
     start(128, 4096, 2048, false);
     CHECK(pager.extents == 2 && disk.extents == 2);
     pager.want = 10;
@@ -764,6 +766,17 @@ static void manual_limits(void)
     CHECK(pager.extents == 2 && disk.extents == 2);
     disk.extents = 6; /* a previous boot used a larger maximum */
     start(128, 4096, 2048, true); CHECK(pager.extents == 4 && disk.extents == 4);
+    g30_performance.min_kib=7168;g30_performance.max_kib=39936;
+    start(128,4096,2048,false);CHECK(pager.extents==1 && pager.capacity==7*256);
+    pager.want=10;
+    for(unsigned i=0;i<5;i++) { g_ticks+=1000;manager(); }
+    CHECK(pager.extents==3 && pager.capacity==39*256 && pager_online());
+    g30_performance.min_kib=0;g30_performance.max_kib=3072;
+    start(128,4096,2048,false);CHECK(!pager.extents && pager_online());
+    pager.want=1;g_ticks+=1000;manager();CHECK(pager.extents==1 && pager.capacity==3*256);
+    g30_performance.min_kib=5;g30_performance.max_kib=21;
+    start(128,4096,2048,false);CHECK(pager.extents==1 && pager.capacity==2);
+    pager.want=2;g_ticks+=1000;manager();CHECK(pager.extents==2 && pager.capacity==5);
     g30_performance = system_perf_default();
     puts("PASS G30B manual backing file minimum/maximum and shrink floor on production pager");
 }

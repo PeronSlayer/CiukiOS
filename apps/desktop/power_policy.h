@@ -18,9 +18,9 @@
 enum { PP_HOME, PP_PORTABLE, PP_ALWAYS_ON };
 enum { PP_AC, PP_BATTERY, PP_SOURCES };
 enum { PP_STANDBY, PP_MONITOR, PP_DISKS, PP_TIMERS };
-enum { PP_ACTION_NONE, PP_ACTION_STANDBY, PP_ACTION_SHUTDOWN };
-enum { PP_BUTTON_SHUTDOWN, PP_BUTTON_STANDBY };
-enum { PP_LID_NONE, PP_LID_STANDBY, PP_LID_SHUTDOWN };
+enum { PP_ACTION_NONE, PP_ACTION_STANDBY, PP_ACTION_SHUTDOWN, PP_ACTION_HIBERNATE };
+enum { PP_BUTTON_SHUTDOWN, PP_BUTTON_STANDBY, PP_BUTTON_HIBERNATE };
+enum { PP_LID_NONE, PP_LID_STANDBY, PP_LID_SHUTDOWN, PP_LID_HIBERNATE };
 enum { PP_ALARM_NONE, PP_ALARM_LOW, PP_ALARM_CRITICAL };
 /* Windows 98 WM_POWERBROADCAST (winuser.h) event values. */
 #define PP_WM_POWERBROADCAST 0x0218u
@@ -48,7 +48,7 @@ struct pp_config {
     unsigned count;
     int active;                               /* scheme index; -1 until the user chose */
     struct pp_alarm low, critical;
-    int show_meter, password, power_button, lid;
+    int show_meter, password, power_button, lid, hibernate;
 };
 /* One reading of the call-73 record, as Windows 98's power meter shows it. */
 struct pp_summary {

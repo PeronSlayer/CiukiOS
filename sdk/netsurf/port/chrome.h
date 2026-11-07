@@ -18,6 +18,7 @@ void ciuki_chrome_complete(struct gui_window *);
 void ciuki_chrome_title(struct gui_window *,const char *);
 void ciuki_chrome_file(struct gui_window *,struct hlcache_handle *,struct form_control *);
 bool ciuki_chrome_modal(void);
+bool ciuki_chrome_forms(const char *host);
 /* Private framebuffer adapter: coordinates already include scroll. */
 bool ciuki_chrome_context(struct gui_window *,int x,int y);
 int ciuki_chrome_start(void);

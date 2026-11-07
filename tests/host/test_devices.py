@@ -70,7 +70,7 @@ class DeviceTests(unittest.TestCase):
             env = dict(os.environ, TMPDIR=temp, ASAN_OPTIONS='detect_leaks=0')
             binary = folder / 'control'
             icons = load('devices_icons', ROOT / 'tests/host/desktop/icon_assets.py')
-            sources = ['tests/host/desktop/device_manager_test.c', 'apps/control/app.c', 'apps/desktop/power_policy.c', 'apps/systools/devctl.c', 'apps/systools/profiles.c', 'apps/control/driver_pack_ui.c', 'apps/control/display.c', 'apps/control/fonts.c', 'sdk/libfont/font.c', 'apps/libdeskui/text_ttf.c', 'apps/desktop/protocol.c',
+            sources = ['tests/host/desktop/device_manager_test.c', 'apps/control/app.c', 'src/kernel/lib/sha256.c', 'apps/desktop/power_policy.c', 'apps/systools/devctl.c', 'apps/systools/profiles.c', 'apps/control/driver_pack_ui.c', 'apps/control/display.c', 'apps/control/fonts.c', 'sdk/libfont/font.c', 'apps/libdeskui/text_ttf.c', 'apps/desktop/protocol.c',
                        *(f'apps/desktop/{n}.c' for n in ('settings', 'sounds', 'wallpaper', 'image', 'compositor', 'theme')),
                        *(f'apps/libdeskui/{n}.c' for n in ('draw', 'widgets', 'list', 'menu', 'dialog', 'controls', 'commdlg', 'textarea', 'icons', 'icon_map', 'iconx', 'fileicon'))]
             ft = load('devices_freetype', ROOT / 'sdk/freetype/build.py'); library = ft.host()  # f2-63: libfont needs FreeType
@@ -100,7 +100,7 @@ class DeviceTests(unittest.TestCase):
             env = dict(os.environ, TMPDIR=temp, ASAN_OPTIONS='detect_leaks=0')
             binary = folder / 'datetime'
             icons = load('datetime_icons', ROOT / 'tests/host/desktop/icon_assets.py')
-            sources = ['tests/host/desktop/datetime_control_test.c', 'src/kernel/lib/tzrule.c', 'apps/control/app.c', 'apps/desktop/power_policy.c', 'apps/systools/devctl.c', 'apps/systools/profiles.c', 'apps/control/driver_pack_ui.c', 'apps/control/display.c', 'apps/control/fonts.c', 'sdk/libfont/font.c', 'apps/libdeskui/text_ttf.c', 'apps/desktop/protocol.c',
+            sources = ['tests/host/desktop/datetime_control_test.c', 'src/kernel/lib/tzrule.c', 'apps/control/app.c', 'src/kernel/lib/sha256.c', 'apps/desktop/power_policy.c', 'apps/systools/devctl.c', 'apps/systools/profiles.c', 'apps/control/driver_pack_ui.c', 'apps/control/display.c', 'apps/control/fonts.c', 'sdk/libfont/font.c', 'apps/libdeskui/text_ttf.c', 'apps/desktop/protocol.c',
                        *(f'apps/desktop/{n}.c' for n in ('settings', 'sounds', 'wallpaper', 'image', 'compositor', 'theme')),
                        *(f'apps/libdeskui/{n}.c' for n in ('draw', 'widgets', 'list', 'menu', 'dialog', 'controls', 'commdlg', 'textarea', 'icons', 'icon_map', 'iconx', 'fileicon'))]
             ft = load('datetime_freetype', ROOT / 'sdk/freetype/build.py'); library = ft.host()
@@ -116,7 +116,7 @@ class DeviceTests(unittest.TestCase):
             image = load('datetime_png', ROOT / 'tests/host/desktop/test_desktop.py')
             target = ROOT / 'build/host/g1'; target.mkdir(parents=True, exist_ok=True)
             captures = sorted(frames.glob('*.xrgb'))
-            self.assertEqual([p.stem for p in captures], ['control-datetime-date', 'control-datetime-edited', 'control-datetime-zone'])
+            self.assertEqual([p.stem for p in captures], ['control-datetime-date', 'control-datetime-edited', 'control-datetime-map-tokyo', 'control-datetime-zone'])
             for path in captures:
                 width, height = map(int, path.with_suffix('.size').read_text().split())
                 image.control_frame(self, path.stem, path.read_bytes(), width, height)
@@ -142,7 +142,7 @@ class DeviceTests(unittest.TestCase):
             env=dict(os.environ, TMPDIR=temp, ASAN_OPTIONS='detect_leaks=0')
             binary=folder / 'network-settings'
             icons=load('network_settings_icons', ROOT / 'tests/host/desktop/icon_assets.py')
-            sources=['tests/host/desktop/network_settings_test.c', 'apps/control/app.c', 'apps/desktop/power_policy.c', 'apps/systools/devctl.c', 'apps/systools/profiles.c', 'apps/control/driver_pack_ui.c', 'apps/control/display.c', 'apps/control/fonts.c', 'sdk/libfont/font.c', 'apps/libdeskui/text_ttf.c', 'apps/desktop/protocol.c',
+            sources=['tests/host/desktop/network_settings_test.c', 'apps/control/app.c', 'src/kernel/lib/sha256.c', 'apps/desktop/power_policy.c', 'apps/systools/devctl.c', 'apps/systools/profiles.c', 'apps/control/driver_pack_ui.c', 'apps/control/display.c', 'apps/control/fonts.c', 'sdk/libfont/font.c', 'apps/libdeskui/text_ttf.c', 'apps/desktop/protocol.c',
                 *(f'apps/desktop/{n}.c' for n in ('settings','sounds','wallpaper','image','compositor','theme')),
                 *(f'apps/libdeskui/{n}.c' for n in ('draw','widgets','list','menu','dialog', 'controls', 'commdlg','textarea','icons','icon_map','iconx','fileicon'))]
             ft=load('network_settings_freetype', ROOT / 'sdk/freetype/build.py'); library=ft.host()

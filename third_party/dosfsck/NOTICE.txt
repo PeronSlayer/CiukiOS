@@ -1,0 +1,23 @@
+DOSFSCK 2.11.DOS3 (8 August 2007), with CiukiOS portability changes.
+
+Original consistency engine: Werner Almesberger (1993), Roman Hodek
+(FAT32/VFAT/Atari support, 1998), Eric Auer and Imre Leber (DOS port).
+GNU GPL version 2 or later; full licence is retained as COPYING and on
+the Startup Disk in TOOLS.TXT. See the original source comments/notices.
+
+Transport source: greycookie/86Duino_DuinOS, immutable commit
+40932c86b9404b40b7b60e39829b58bb8da5f3aa, FDOS/source/dosfschk.
+UPSTREAM.json pins the recovered original files. This is not the official
+FreeDOS 1.3 DOSFSCK 2.11d package or its prebuilt executable.
+
+CiukiOS changes: Open Watcom/CauseWay build, DPMI FAT32 disk adapter,
+portable packed structures, bounded geometry and write-error handling.
+The exact original sources, patch and complete build recipe are included
+in ciukidos-unified-source.zip. Build with scripts/rescue_fsck.py.
+No CiukiDOS boot kernel, shell or system-image variant is created here.
+
+The self-contained DOS executable includes the CauseWay extender and
+Open Watcom runtime from the pinned Open Watcom 1.9 distribution. Its
+original licence/notice accompanies this file in the distribution.
+Use DOSFSCK -n C: to inspect without writing. DOSFSCK -avV C: repairs
+and verifies; retain a backup of readable files before changing a volume.

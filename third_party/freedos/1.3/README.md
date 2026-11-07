@@ -41,3 +41,36 @@ The canonical builder changes only its OEM/BPB/volume-label fields, and wraps
 it in a deterministic MBR with one partition at LBA 63. The kernel, shell and
 SHARE binaries retain the original pinned hashes. Actual boot qualification
 remains lead-owned.
+
+
+The runtime-created CiukiOS Startup Disk also uses `boot12.bin`: the exact
+512-byte FAT12 sector identified by `UPSTREAM.json::boot` (SHA-256
+`f8c60bba305fb128a51dd56ed33ab214bf0afabbee0b12e5cbfb98d3c4f6267d`).
+This is the release sector, extracted without code changes. The applet changes
+only OEM/BPB/volume metadata for the detected diskette geometry. Its kernel and
+shell are extracted from the same qualified unified CiukiDOS payload as the
+canonical image. GPL, FreeCOM and SUPPL notices are copied onto the disk.
+This does not build or revive the historical CiukiOS floppy profile.
+
+
+The `rescue/` packages are unmodified FreeDOS 1.3 FDISK, FORMAT and CHKDSK
+packages extracted from the official FD13-LiteUSB distribution. Each keeps
+its embedded corresponding sources and license notices. `rescue/sys.com`
+is BIN/SYS.COM from the same pinned kernel-2043 package; its corresponding
+source is `third_party/freedos/unified/kernel-2043-sources.zip`.
+`RESCUE-TOOLS.json` pins the full archives and installed members.
+The canonical payload recipe extracts only the required runtime files and
+assembles TOOLS.TXT from the original GPL notices; the unified DOS source
+bundle retains every original package/source. These utilities are separate
+from the approved unified CiukiDOS boot kernel and do not replace it.
+
+CHKDSK supports FAT12/16 and explicitly refuses FAT32. FDISK/FORMAT/SYS and
+shell/CD access are not represented as a standalone FAT32 consistency checker.
+The runtime disk's help states that limitation. The complete payload needs
+at least 720 KiB; a 360 KiB medium returns ENOSPC before any target write.
+Primary command documentation:
+[FDISK](https://help.fdos.org/en/hhstndrd/base/fdisk.htm),
+[FORMAT](https://help.fdos.org/en/hhstndrd/base/format.htm),
+[SYS](https://help.fdos.org/en/hhstndrd/base/sys.htm),
+[CHKDSK](https://help.fdos.org/en/hhstndrd/base/chkdsk.htm),
+[DOSFSCK](https://help.fdos.org/en/hhstndrd/base/dosfsck.htm).

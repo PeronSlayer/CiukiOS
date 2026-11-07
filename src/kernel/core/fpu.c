@@ -91,6 +91,16 @@ void fpu_task_switch(struct task *next)
         write_cr0(read_cr0() | CR0_TS);
 }
 
+void fpu_power_save(void)
+{
+    /* UP, IF clear. A reset destroys the lazy hardware owner even when the
+     * firmware worker itself has never used floating point. */
+    if (owner) {
+        clts(); save_to(owner->fpu_area); owner->fpu_valid=true; owner=NULL;
+    }
+    write_cr0(read_cr0()|CR0_TS);
+}
+
 void fpu_handle_nm(void)
 {
     struct task *cur = g_current;

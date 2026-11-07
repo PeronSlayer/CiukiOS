@@ -389,7 +389,7 @@ static uint32_t start(struct cd *c, uint32_t from, uint32_t to) {
       if (!c->buffers[i]) return MCIERR_OUT_OF_MEMORY;
     }
     const struct wa_format pcm = {1, 2, 44100, 176400, 4, 16, 0};
-    if (waveOutOpen(&c->output, 0, &pcm, 0, 0, 0)) {
+    if (waveOutOpen(&c->output, UINT32_MAX, &pcm, 0, 0, 0)) {
       (void)release_output(c); return MCIERR_WAVE_OUTPUTSUNSUITABLE;
     }
     wa_wave_route(c->output,2);

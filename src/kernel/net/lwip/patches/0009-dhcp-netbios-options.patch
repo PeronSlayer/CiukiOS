@@ -1,0 +1,26 @@
+--- a/src/core/ipv4/dhcp.c
++++ b/src/core/ipv4/dhcp.c
+@@ -207,6 +207,7 @@
+ static u8_t  dhcp_rx_options_given[DHCP_OPTION_IDX_MAX];
+ 
+ static u8_t dhcp_discover_request_options[] = {
++  44, 47, /* RFC 2132: NetBIOS name servers and scope */
+   DHCP_OPTION_SUBNET_MASK,
+   DHCP_OPTION_ROUTER,
+   DHCP_OPTION_BROADCAST
+@@ -665,6 +666,7 @@
+ static void
+ dhcp_handle_ack(struct netif *netif, struct dhcp_msg *msg_in)
+ {
++  ciuki_stack_dhcp_commit(netif);
+   struct dhcp *dhcp = netif_dhcp_data(netif);
+ 
+ #if LWIP_DHCP_PROVIDE_DNS_SERVERS || LWIP_DHCP_GET_NTP_SRV
+@@ -1524,6 +1526,7 @@
+ static err_t
+ dhcp_parse_reply(struct pbuf *p, struct dhcp *dhcp)
+ {
++  ciuki_stack_dhcp_begin(ip_current_input_netif());
+   u8_t *options;
+   u16_t offset;
+   u16_t offset_max;

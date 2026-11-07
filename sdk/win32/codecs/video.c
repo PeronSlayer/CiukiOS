@@ -340,3 +340,92 @@ int cc_video(uint32_t kind, struct cc_cinepak *ctx, const struct cc_bitmap *in,
     return video1(in, src, out, dst);
   return cinepak(ctx, in, src, out, dst);
 }
+
+int cc_encode_query(uint32_t kind,const struct cc_bitmap *in,const struct cc_bitmap *out)
+{
+  if(!in || in->size<40 || in->planes!=1 || in->compression || in->width<=0 ||
+      in->width>2048 || !in->height || in->height<-2048 || in->height>2048)return CC_BADFORMAT;
+  if(kind==RLE ? (in->bits!=4 && in->bits!=8) : kind==MSVC ?
+      ((in->bits!=8 && in->bits!=16) || (in->width&3) || (height(in)&3)) :
+      kind!=CVID || in->bits!=24 || (in->width&3) || (height(in)&3))return CC_BADFORMAT;
+  if(in->bytes && in->bytes<stride(in)*height(in))return CC_BADSIZE;
+  if(out && (out->size<40 || out->planes!=1 || out->width!=in->width || out->height!=(int32_t)height(in) ||
+      out->bits!=in->bits || out->compression!=(kind==RLE ? in->bits==4 ? 2u : 1u : kind)))return CC_BADFORMAT;
+  return 0;
+}
+uint32_t cc_encode_size(uint32_t kind,const struct cc_bitmap *in)
+{
+  if(cc_encode_query(kind,in,0))return 0;
+  unsigned w=(unsigned)in->width,h=height(in);
+  if(kind==RLE)return 2*(w+1)*h+2;
+  if(kind==MSVC)return w*h/16*(in->bits==8 ? 4 : 6)+2;
+  unsigned columns=w/4,rows=h/4,per=(65535-1556)/columns,strips=(rows+per-1)/per;
+  return 10+strips*1556+columns*rows;
+}
+static unsigned enc_index(const struct cc_bitmap *in,const uint8_t *src,unsigned x,unsigned y,int top)
+{
+  unsigned row=top ? (in->height<0 ? y : height(in)-1-y) : (in->height>0 ? y : height(in)-1-y);
+  const uint8_t *p=src+row*stride(in);
+  return in->bits==4 ? (p[x/2]>>((x&1) ? 0 : 4))&15 : in->bits==8 ? p[x] : cc_le16(p+x*2)&0x7fff;
+}
+static void enc_be16(uint8_t *p,unsigned v){p[0]=(uint8_t)(v>>8);p[1]=(uint8_t)v;}
+int cc_encode(uint32_t kind,const struct cc_bitmap *in,const uint8_t *src,struct cc_bitmap *out,uint8_t *dst)
+{
+  int e=cc_encode_query(kind,in,out);if(e)return e;
+  unsigned maximum=cc_encode_size(kind,in),w=in->width,h=height(in),at=0;
+  if(!src || !dst)return CC_BADPARAM;
+  if(out->bytes && out->bytes<maximum)return CC_BADSIZE;
+  if(kind==RLE) {
+    for(unsigned y=0;y<h;y++) {
+      for(unsigned x=0;x<w;) {
+        unsigned color=enc_index(in,src,x,y,0),n=1;
+        while(n<255 && x+n<w && enc_index(in,src,x+n,y,0)==color)n++;
+        dst[at++]=(uint8_t)n;dst[at++]=(uint8_t)(in->bits==4 ? color*17 : color);x+=n;
+      }
+      dst[at++]=0;dst[at++]=0;
+    }
+    dst[at++]=0;dst[at++]=1;
+  } else if(kind==MSVC) {
+    for(unsigned by=0;by<h;by+=4)for(unsigned bx=0;bx<w;bx+=4) {
+      unsigned pixels[16],colors[2],mask=0;
+      for(unsigned y=0;y<4;y++)for(unsigned x=0;x<4;x++)pixels[y*4+x]=enc_index(in,src,bx+x,by+y,0);
+      colors[1]=pixels[15];colors[0]=pixels[0];
+      if(colors[0]==colors[1])for(unsigned i=0;i<15;i++)if(pixels[i]!=colors[1]){colors[0]=pixels[i];break;}
+      for(unsigned i=0;i<15;i++) {
+        int a=(int)pixels[i]-(int)colors[0],b=(int)pixels[i]-(int)colors[1];
+        if(a<0)a=-a;if(b<0)b=-b;if(a<b)mask|=1u<<i;
+      }
+      dst[at++]=(uint8_t)mask;dst[at++]=(uint8_t)(mask>>8);
+      for(unsigned i=0;i<2;i++){dst[at++]=(uint8_t)colors[i];if(in->bits==16)dst[at++]=(uint8_t)(colors[i]>>8);}
+    }
+    dst[at++]=0;dst[at++]=0;
+  } else {
+    unsigned columns=w/4,rows=h/4,per=(65535-1556)/columns,strips=(rows+per-1)/per;
+    dst[0]=0;enc_be16(dst+4,w);enc_be16(dst+6,h);enc_be16(dst+8,strips);at=10;
+    for(unsigned row=0;row<rows;) {
+      unsigned take=rows-row;if(take>per)take=per;
+      unsigned blocks=columns*take,strip=1556+blocks;
+      enc_be16(dst+at,0x1000);enc_be16(dst+at+2,strip);enc_be16(dst+at+4,0);enc_be16(dst+at+6,0);
+      enc_be16(dst+at+8,take*4);enc_be16(dst+at+10,w);at+=12;
+      enc_be16(dst+at,0x2200);enc_be16(dst+at+2,1540);at+=4;
+      for(unsigned i=0;i<256;i++) {
+        int r=(int)(i>>5)*255/7,g=(int)((i>>2)&7)*255/7,b=(int)(i&3)*85;
+        int y=(r+2*g+b)/4,u=(b-y)/2,v=(r-y)/2;
+        for(unsigned k=0;k<4;k++)dst[at++]=(uint8_t)y;
+        dst[at++]=(uint8_t)u;dst[at++]=(uint8_t)v;
+      }
+      enc_be16(dst+at,0x3200);enc_be16(dst+at+2,4+blocks);at+=4;
+      for(unsigned by=row*4;by<(row+take)*4;by+=4)for(unsigned bx=0;bx<w;bx+=4) {
+        unsigned r=0,g=0,b=0;
+        for(unsigned y=0;y<4;y++)for(unsigned x=0;x<4;x++) {
+          unsigned sy=in->height<0 ? by+y : h-1-by-y;const uint8_t *p=src+sy*stride(in)+(bx+x)*3;
+          b+=p[0];g+=p[1];r+=p[2];
+        }
+        dst[at++]=(uint8_t)(((r/16)>>5)<<5|((g/16)>>5)<<2|((b/16)>>6));
+      }
+      row+=take;
+    }
+    dst[1]=(uint8_t)(at>>16);dst[2]=(uint8_t)(at>>8);dst[3]=(uint8_t)at;
+  }
+  out->bytes=at;return 0;
+}

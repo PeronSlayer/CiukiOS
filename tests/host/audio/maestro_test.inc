@@ -131,6 +131,24 @@ static void test_maestro(void)
 {
     unsigned baseline=pages_used;
     struct audio_dma_device *d=&audio_dma;
+    /* Public capture starts while output is idle, borrows the pinned arena,
+     * converts planar 47999-Hz samples and survives independent output stop. */
+    maestro_setup(AUDIO_MAESTRO2E);CHECK(!backend_dma_init(d));
+    uint32_t public_token;unsigned owned=pages_used;
+    CHECK(d->capture_ops && !audio_capture_open(d,&public_token));
+    CHECK(pages_used==owned && d->capture.rate>=47997 && d->capture.rate<=47999);
+    CHECK(maestro_capture_start(d,22050,4,&owned)==-EBUSY);
+    maestro_model_sleep(0,12);struct audio_frame public_pcm[128];
+    CHECK(audio_capture_read(d,public_token,public_pcm,128)==128);
+    CHECK(public_pcm[0].left==1000 && public_pcm[0].right==-1000);
+    CHECK(!audio_capture_source(d,public_token,CIUKI_CAPTURE_CD));
+    CHECK(!audio_backend_suspend() && !audio_backend_resume() && d->capture.running);
+    CHECK(maestro_hw.codec[0x1a/2]==0x0101 && !d->capture.phase);
+    maestro_model_sleep(0,10);
+    maestro_publish_lead();CHECK(!audio_backend_stop() && d->capture.running);
+    maestro_model_sleep(0,4);CHECK(audio_capture_read(d,public_token,public_pcm,128)==128);
+    CHECK(!audio_capture_close(d,public_token));
+    audio_backend_shutdown();CHECK(pages_used==baseline);
     /* E500 uses the firmware PIIX link; no vendor-name route guessing. */
     maestro_setup(AUDIO_MAESTRO2E);
     uint8_t pir[48]={0}; memcpy(pir,"$PIR",4); pir[5]=1; pir[6]=48; pir[9]=8;
@@ -173,7 +191,7 @@ static void test_maestro(void)
         maestro_hw.ports[0x1a/2]=0x46; CHECK(backend_irq(11,d->name) && maestro_hw.ports[0x1a/2]==0x42);
         maestro_hw.ports[0x1a/2]=0;
         CHECK(!audio_backend_master(&(struct ciuki_mixer_master){.mute=1}) && maestro_hw.codec[1]&0x8000);
-        CHECK(!audio_backend_master(&(struct ciuki_mixer_master){0}) && !(maestro_hw.codec[1]&0x8000));
+        CHECK(!audio_backend_master(&(struct ciuki_mixer_master){.left=100,.right=100}) && !(maestro_hw.codec[1]&0x8000));
         /* Continuous refill across several wraps, without fabricating an LVI. */
         struct audio_frame data[AUDIO_QUANTUM]; memset(data,0,sizeof(data));
         for (unsigned i=0;i<90;i++) {

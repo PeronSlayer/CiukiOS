@@ -26,6 +26,7 @@ static int quiesce_fail, predict;
 static unsigned predictions;
 static int display_error;
 static unsigned display_returns;
+static unsigned display_finishes;
 int net_power_quiesce(void) { return quiesce_fail==1 ? -16 : 0; }
 int audio_power_quiesce(void) { return quiesce_fail==2 ? -EIO : 0; }
 int usb_power_quiesce(void) { return quiesce_fail==3 ? -EIO : 0; }
@@ -38,6 +39,7 @@ int usb_power_quiesce_blocked(void) { predictions++; return predict==3 ? -5 : 0;
 int ata_power_quiesce_blocked(uint32_t *channel) { predictions++; if (predict==4) { *channel=1; return -16; } return 0; }
 #include "../../src/kernel/core/power_quiesce.c"
 int dosvm_fullscreen_prepare_power(void) { display_returns++; return display_error; }
+void dosvm_fullscreen_finish_power(void) { display_finishes++; }
 int main(void)
 {
     display_error=-EBUSY;
@@ -60,6 +62,13 @@ int main(void)
         assert(power_devices_suspend()==-ENOTSUP && !used);
     }
     missing=0;
+    unsigned returned=display_returns,finished=display_finishes;
+    assert(!power_devices_display_prepare() && display_returns==returned+1);
+    assert(power_devices_display_prepare()==-EBUSY);
+    used=0;assert(!power_devices_suspend() && display_returns==returned+1);
+    assert(!power_devices_resume() && display_finishes==finished);
+    power_devices_display_finish();assert(display_finishes==finished+1);
+    power_devices_resume_failed();assert(!power_devices_resume_ready());sleep_failed=false;
     const char *failed[]={"", "N", "NAn", "NAUan", "NAUDuan"};
     for (fail=1;fail<=4;fail++) {
         used=0; assert(power_devices_suspend()==-EIO && !strcmp(order,failed[fail]));

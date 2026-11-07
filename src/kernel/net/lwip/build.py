@@ -18,6 +18,10 @@ SOURCES = tuple("core/" + n + ".c" for n in (
     "netif/ethernet.c", "api/tcpip.c", "api/api_lib.c", "api/api_msg.c",
     "api/netbuf.c", "api/err.c")
 
+SOURCES += tuple("netif/ppp/" + n + ".c" for n in (
+    "auth", "ccp", "chap-md5", "chap_ms", "chap-new", "fsm", "ipcp", "lcp",
+    "magic", "mppe", "ppp", "pppapi", "pppcrypt", "pppos", "upap", "utils"))
+SOURCES += tuple("netif/ppp/polarssl/" + n + ".c" for n in ("arc4", "des", "md4", "md5", "sha1"))
 
 def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()

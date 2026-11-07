@@ -7,6 +7,7 @@ struct task;
 struct kwait;
 
 #define BIOSVM_SCRATCH 0x10000u
+int biosvm_video_switch_timing(uint16_t mode,const uint8_t crtc[59],uint8_t info[256],uint32_t *rate);
 #define BIOSVM_STACK 0x11000u
 /* Dedicated to VBE 4F04, inside boot-memory.md's fixed BIOS reservation.
  * Separate from the interrupt stub, mouse ring, mode-info scratch and stack. */
@@ -78,6 +79,8 @@ int biosvm_video_dpms(unsigned state); /* VBE states 0, 1, 4 */
  * info for validated LFB transport; this remains a kernel-only service. */
 int biosvm_video_fullscreen_begin(uint16_t mode, uint8_t info[256]);
 int biosvm_video_fullscreen_end(uint16_t desktop_mode, uint8_t info[256]);
+int biosvm_video_power_state(bool restore);
+int biosvm_input_power_pause(bool pause);
 enum biosvm_backend biosvm_backend_state(void);
 void biosvm_stats(struct v86_stats *out);
 /* Input/video RTC service requires a validated cache, never fabricated time.

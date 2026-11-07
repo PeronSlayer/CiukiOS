@@ -79,6 +79,8 @@ static inline bool audio_producer_behind(bool behind, unsigned lead, unsigned ma
 }
 struct audio_stream {
     struct audio_midi *midi;
+    uint32_t midi_endpoint;
+    uint32_t playback_endpoint; /* resolved output slot, frozen for the open stream */
     struct audio_frame *ring[2];
     uint32_t pages[2], head, queued, phase, rate, format, channels;
     uint32_t gain[2], generation, source;
@@ -136,6 +138,22 @@ struct task;
 void audio_stream_producer(struct audio_stream *, struct task *, unsigned role);
 /* One quantum, no blocking/allocation/codec/file I/O. */
 void audio_mix(struct audio_frame *out, unsigned frames);
+void audio_mix_endpoint(struct audio_frame *,unsigned,unsigned,unsigned,uint64_t,bool);
+int audio_playback_resolve(uint32_t) __attribute__((weak));
+unsigned audio_playback_rate(unsigned) __attribute__((weak));
+uint64_t audio_playback_played(unsigned) __attribute__((weak));
+uint64_t audio_playback_output(unsigned) __attribute__((weak));
+int audio_playback_error(unsigned) __attribute__((weak));
+struct audio_transport;
+void audio_playback_snapshot(unsigned,struct audio_transport *) __attribute__((weak));
+int audio_playback_enumerate(struct ciuki_audio_endpoint *) __attribute__((weak));
+void audio_playback_initialize(void) __attribute__((weak));
+void audio_playback_service(void) __attribute__((weak));
+bool audio_playback_running(void) __attribute__((weak));
+static inline unsigned audio_stream_output_rate(const struct audio_stream *s)
+{ return audio_playback_rate ? audio_playback_rate(s->playback_endpoint) : audio_output_rate(); }
+static inline uint64_t audio_stream_played(const struct audio_stream *s)
+{ return audio_playback_played ? audio_playback_played(s->playback_endpoint) : audio.played_output; }
 void audio_service(void);
 void audio_fail(int error);
 void audio_wake(void);

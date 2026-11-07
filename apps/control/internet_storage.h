@@ -8,54 +8,75 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include "internet_options.h"
-static inline int internet_load_file(const char *path,struct cp_internet_options *out)
+static __attribute__((unused,noinline)) int internet_load_file(const char *path,struct cp_internet_options *out)
 {
     internet_defaults(out);FILE *f=fopen(path,"r");if(!f)return errno==ENOENT?0:-1;
-    struct cp_internet_options parsed;internet_defaults(&parsed);
-    char line[600];unsigned count=0;int bad=0;
+    struct cp_internet_options *parsed=calloc(1,sizeof(*parsed));if(!parsed) { fclose(f);return -1; }internet_defaults(parsed);
+    char line[1024];unsigned count=0;int bad=0;
     while(fgets(line,sizeof(line),f)) {
-        size_t n=strlen(line);if(++count>32 || !n || (line[n-1]!='\n' && !feof(f))) { bad=1;break; }
+        size_t n=strlen(line);if(++count>64 || !n || (line[n-1]!='\n' && !feof(f))) { bad=1;break; }
         while(n && (line[n-1]=='\n' || line[n-1]=='\r'))line[--n]=0;
         if(!n || line[0]=='#')continue;
         char *value=strchr(line,'=');if(!value) { bad=1;break; }*value++=0;
-        if(!strcmp(line,"home")) { if(strlen(value)>=sizeof(parsed.home)) { bad=1;break; }strcpy(parsed.home,value); }
-        else if(!strcmp(line,"search")) { if(strlen(value)>=sizeof(parsed.search)) { bad=1;break; }strcpy(parsed.search,value); }
-        else if(!strcmp(line,"proxy")) { if(strlen(value)>=sizeof(parsed.proxy)) { bad=1;break; }strcpy(parsed.proxy,value); }
-        else if(!strcmp(line,"proxy_user") || !strcmp(line,"proxy_password") || !strcmp(line,"trusted") || !strcmp(line,"restricted")) {
-            char *dest=!strcmp(line,"proxy_user")?parsed.proxy_user:!strcmp(line,"proxy_password")?parsed.proxy_password:!strcmp(line,"trusted")?parsed.trusted:parsed.restricted;
-            size_t cap=!strncmp(line,"proxy_",6)?sizeof(parsed.proxy_user):sizeof(parsed.trusted);
+        if(!strcmp(line,"home")) { if(strlen(value)>=sizeof(parsed->home)) { bad=1;break; }strcpy(parsed->home,value); }
+        else if(!strcmp(line,"search")) { if(strlen(value)>=sizeof(parsed->search)) { bad=1;break; }strcpy(parsed->search,value); }
+        else if(!strcmp(line,"proxy")) { if(strlen(value)>=sizeof(parsed->proxy)) { bad=1;break; }strcpy(parsed->proxy,value); }
+        else if(!strcmp(line,"proxy_user") || !strcmp(line,"proxy_password") || !strcmp(line,"trusted") || !strcmp(line,"restricted") || !strcmp(line,"blocked") || !strcmp(line,"approved")) {
+            char *dest=!strcmp(line,"proxy_user")?parsed->proxy_user:!strcmp(line,"proxy_password")?parsed->proxy_password:!strcmp(line,"trusted")?parsed->trusted:!strcmp(line,"blocked")?parsed->blocked:!strcmp(line,"approved")?parsed->approved:parsed->restricted;
+            size_t cap=!strncmp(line,"proxy_",6)?sizeof(parsed->proxy_user):sizeof(parsed->trusted);
             if(strlen(value)>=cap) { bad=1;break; }strcpy(dest,value);
         }
-        else if(!strcmp(line,"scripts")) {
+        else if(!strcmp(line,"scripts") || !strcmp(line,"cookies") || !strcmp(line,"forms") || !strcmp(line,"downloads")) {
+            unsigned *bits=!strcmp(line,"scripts")?parsed->scripts:!strcmp(line,"cookies")?parsed->cookies:!strcmp(line,"forms")?parsed->forms:parsed->downloads;
             if(strlen(value)!=4) { bad=1;break; }
-            for(unsigned i=0;i<4;i++)if(value[i]!='0' && value[i]!='1')bad=1;else parsed.scripts[i]=(unsigned)(value[i]-'0');
+            for(unsigned i=0;i<4;i++)if(value[i]!='0' && value[i]!='1')bad=1;else bits[i]=(unsigned)(value[i]-'0');
         }
-        else if(!strcmp(line,"port") || !strcmp(line,"cache_mb") || !strcmp(line,"history_days") || !strcmp(line,"bypass_local")) {
+        else if((!strncmp(line,"rating_path",11) && strlen(line)==12 && line[11]>='0' && (unsigned char)line[11]<'0'+PICS_SERVICES) ||
+                (!strncmp(line,"rating_settings",15) && strlen(line)==16 && line[15]>='0' && (unsigned char)line[15]<'0'+PICS_SERVICES)) {
+            unsigned index=(unsigned)(line[strlen(line)-1]-'0');int settings=!strncmp(line,"rating_settings",15);
+            char *dest=settings?parsed->rating_settings[index]:parsed->rating_paths[index];
+            size_t cap=settings?sizeof(parsed->rating_settings[index]):sizeof(parsed->rating_paths[index]);
+            if(strlen(value)>=cap) { bad=1;break; }strcpy(dest,value);
+        }
+        else if(!strcmp(line,"ratings")) {
+            if(strlen(value)!=4) { bad=1;break; }
+            for(unsigned i=0;i<4;i++)if(value[i]<'0' || value[i]>'4')bad=1;else parsed->ratings[i]=(unsigned)(value[i]-'0');
+        }
+        else if(!strcmp(line,"port") || !strcmp(line,"cache_mb") || !strcmp(line,"history_days") || !strcmp(line,"bypass_local") || !strcmp(line,"advisor") || !strcmp(line,"unrated")) {
             char *end;unsigned long number=strtoul(value,&end,10);
             if(!*value || *end || number>65535) { bad=1;break; }
-            if(!strcmp(line,"port"))parsed.port=(unsigned)number;else if(!strcmp(line,"cache_mb"))parsed.cache_mb=(unsigned)number;
-            else if(!strcmp(line,"history_days"))parsed.history_days=(unsigned)number;else parsed.bypass_local=(unsigned)number;
+            if(!strcmp(line,"port"))parsed->port=(unsigned)number;else if(!strcmp(line,"cache_mb"))parsed->cache_mb=(unsigned)number;
+            else if(!strcmp(line,"history_days"))parsed->history_days=(unsigned)number;else if(!strcmp(line,"bypass_local"))parsed->bypass_local=(unsigned)number;
+            else if(!strcmp(line,"advisor"))parsed->advisor=(unsigned)number;else parsed->unrated=(unsigned)number;
         } else { bad=1;break; }
     }
     if(ferror(f))bad=1;
     if(fclose(f))bad=1;
-    if(bad || !internet_valid(&parsed)) { errno=EINVAL;return -1; }
-    *out=parsed;return 0;
+    if(bad || !internet_valid(parsed)) { free(parsed);errno=EINVAL;return -1; }
+    *out=*parsed;free(parsed);return 0;
 }
 static inline int internet_save_file(const char *path,const struct cp_internet_options *o)
 {
     if(!internet_valid(o)) { errno=EINVAL;return -1; }
-    char temporary[560],data[3072];
+    char temporary[560];
+    char *data=calloc(1,16384);if(!data)return -1;
     int n=snprintf(temporary,sizeof(temporary),"%s.XXXXXX",path);
-    if(n<0 || (size_t)n>=sizeof(temporary)) { errno=ENAMETOOLONG;return -1; }
-    n=snprintf(data,sizeof(data),"home=%s\nsearch=%s\nproxy=%s\nport=%u\ncache_mb=%u\nhistory_days=%u\nproxy_user=%s\nproxy_password=%s\ntrusted=%s\nrestricted=%s\nbypass_local=%u\nscripts=%u%u%u%u\n",o->home,o->search,o->proxy,o->port,o->cache_mb,o->history_days,o->proxy_user,o->proxy_password,o->trusted,o->restricted,o->bypass_local,o->scripts[0],o->scripts[1],o->scripts[2],o->scripts[3]);
-    if(n<0 || (size_t)n>=sizeof(data)) { errno=EFBIG;return -1; }
-    int fd=mkstemp(temporary);if(fd<0)return -1;
+    if(n<0 || (size_t)n>=sizeof(temporary)) { free(data);errno=ENAMETOOLONG;return -1; }
+    n=snprintf(data,16384,"home=%s\nsearch=%s\nproxy=%s\nport=%u\ncache_mb=%u\nhistory_days=%u\nproxy_user=%s\nproxy_password=%s\ntrusted=%s\nrestricted=%s\nbypass_local=%u\nscripts=%u%u%u%u\ncookies=%u%u%u%u\nforms=%u%u%u%u\ndownloads=%u%u%u%u\nblocked=%s\n",o->home,o->search,o->proxy,o->port,o->cache_mb,o->history_days,o->proxy_user,o->proxy_password,o->trusted,o->restricted,o->bypass_local,o->scripts[0],o->scripts[1],o->scripts[2],o->scripts[3],o->cookies[0],o->cookies[1],o->cookies[2],o->cookies[3],o->forms[0],o->forms[1],o->forms[2],o->forms[3],o->downloads[0],o->downloads[1],o->downloads[2],o->downloads[3],o->blocked);
+    if(n<0 || (size_t)n>=16384) { free(data);errno=EFBIG;return -1; }
+    int added=snprintf(data+n,16384-(size_t)n,"approved=%s\nadvisor=%u\nunrated=%u\nratings=%u%u%u%u\n",o->approved,o->advisor,o->unrated,o->ratings[0],o->ratings[1],o->ratings[2],o->ratings[3]);
+    if(added<0 || (size_t)added>=16384-(size_t)n) { free(data);errno=EFBIG;return -1; }n+=added;
+    for(unsigned i=0;i<PICS_SERVICES;i++) {
+        added=snprintf(data+n,16384-(size_t)n,"rating_path%u=%s\nrating_settings%u=%s\n",i,o->rating_paths[i],i,o->rating_settings[i]);
+        if(added<0 || (size_t)added>=16384-(size_t)n) { free(data);errno=EFBIG;return -1; }n+=added;
+    }
+    int fd=mkstemp(temporary);if(fd<0) { free(data);return -1; }
     int error=0;size_t used=0;
     while(used<(size_t)n) { ssize_t wrote=write(fd,data+used,(size_t)n-used);if(wrote<0 && errno==EINTR)continue;if(wrote<=0) { error=wrote<0?errno:EIO;break; }used+=(size_t)wrote; }
     if(!error && fsync(fd))error=errno;
     if(close(fd) && !error)error=errno;
     if(!error && rename(temporary,path))error=errno;
+    free(data);
     if(error) { unlink(temporary);errno=error;return -1; }
     return 0;
 }
@@ -74,17 +95,18 @@ static inline int internet_proxy_path(char path[600],int create)
     }
     strcat(path,"/Proxy.cfg");return 0;
 }
-static inline int internet_load(const char *path,struct cp_internet_options *out)
+static __attribute__((unused,noinline)) int internet_load(const char *path,struct cp_internet_options *out)
 {
     int result=internet_load_file(path,out);
-    if(result || strcmp(path,INTERNET_OPTIONS_PATH))return result;
+    if(result) { out->policy_error=1;return result; }
+    if(strcmp(path,INTERNET_OPTIONS_PATH))return 0;
     out->proxy_user[0]=out->proxy_password[0]=0;
-    char private_path[600];struct cp_internet_options credentials;
-    if(!internet_proxy_path(private_path,0) && !internet_load_file(private_path,&credentials) &&
-       !strcmp(credentials.proxy,out->proxy) && credentials.port==out->port) {
-        strcpy(out->proxy_user,credentials.proxy_user);strcpy(out->proxy_password,credentials.proxy_password);
+    char private_path[600];struct cp_internet_options *credentials=calloc(1,sizeof(*credentials));if(!credentials)return -1;
+    if(!internet_proxy_path(private_path,0) && !internet_load_file(private_path,credentials) &&
+       !strcmp(credentials->proxy,out->proxy) && credentials->port==out->port) {
+        strcpy(out->proxy_user,credentials->proxy_user);strcpy(out->proxy_password,credentials->proxy_password);
     }
-    memset(&credentials,0,sizeof(credentials));return 0;
+    memset(credentials,0,sizeof(*credentials));free(credentials);return 0;
 }
 static inline int internet_save(const char *path,const struct cp_internet_options *o)
 {
@@ -94,7 +116,7 @@ static inline int internet_save(const char *path,const struct cp_internet_option
     if(internet_proxy_path(private_path,1)) {
         if(o->proxy_user[0] || o->proxy_password[0])return -1;
     } else if(internet_save_file(private_path,o))return -1;
-    struct cp_internet_options policy=*o;policy.proxy_user[0]=policy.proxy_password[0]=0;
-    return internet_save_file(path,&policy);
+    struct cp_internet_options *policy=malloc(sizeof(*policy));if(!policy)return -1;*policy=*o;policy->proxy_user[0]=policy->proxy_password[0]=0;
+    int result=internet_save_file(path,policy);memset(policy,0,sizeof(*policy));free(policy);return result;
 }
 #endif

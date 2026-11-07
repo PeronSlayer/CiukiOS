@@ -1,6 +1,7 @@
 /* F1 LFB presenter and f1-23 quiesced runtime remapping.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include <ciuki/system_settings.h>
 /* Batch slice timing reads the TSC directly instead of including cpu.h, whose
  * P2V/irq_save macros collide with host harness stubs that include this file
  * (test_boot_modes); same unserialized P6 RDTSC as cpu.h. Lead fix 2026-10-23. */
@@ -99,8 +100,24 @@ void fbdev_console_region(unsigned rows)
     __atomic_store_n(&console_rows, rows, __ATOMIC_RELEASE);
 }
 
+static unsigned policy_capabilities(void)
+{
+    const struct system_perf *p=system_performance ? system_performance() : 0;
+    unsigned caps=acceleration ? acceleration->capabilities(acceleration->ctx) : 0;
+    if (!system_graphics_2d(p)) return 0;
+    return system_graphics_cursor(p) ? caps : caps & ~2u;
+}
+static unsigned policy_commands(void)
+{
+    const struct system_perf *p=system_performance ? system_performance() : 0;
+    unsigned bits=acceleration && acceleration->command_bits ? acceleration->command_bits(acceleration->ctx) : 0;
+    if (!system_graphics_2d(p)) return 0;
+    if (!system_graphics_cursor(p)) bits &= ~((1u<<CIUKI_CMD_CURSOR_MONO_SET) | (1u<<CIUKI_CMD_CURSOR_ARGB_SET) |
+        (1u<<CIUKI_CMD_CURSOR_MOVE) | (1u<<CIUKI_CMD_CURSOR_SHOW));
+    return bits;
+}
 unsigned fbdev_native_capabilities(void)
-{ return acceleration && !accel_initializing ? acceleration->capabilities(acceleration->ctx) : 0; }
+{ return !accel_initializing ? policy_capabilities() : 0; }
 
 bool fbdev_cpu_ready(void)
 { return !acceleration || acceleration->cpu_ready(acceleration->ctx); }
@@ -479,7 +496,7 @@ int fbdev_fill_to(const struct fb_device *d, const struct fb_rect *r, uint32_t c
         return -EBUSY;
     colour = swdib_pack(d, colour);
     if (d == &device) framebuffer_write_drain();
-    if (d == &device && acceleration && !accel_initializing && (acceleration->capabilities(acceleration->ctx)&1u)) {
+    if (d == &device && acceleration && !accel_initializing && (policy_capabilities()&1u)) {
         int err = acceleration->fill_rect(acceleration->ctx, &c, colour);
         if (!err) { display_driver_count(CIUKI_ENGINE_FILL, true); (void)present_end(d, &c, false); return 0; }
     }
@@ -608,7 +625,7 @@ int fbdev_copy_to(const struct fb_device *d, const struct fb_rect *r, int32_t x,
     struct fb_rect busy = dst;
     if (r->y < busy.y) busy.y = r->y;
     if (!present_begin(d, &busy)) return -EBUSY;
-    if (d == &device && acceleration && (acceleration->capabilities(acceleration->ctx) & 1u)) {
+    if (d == &device && acceleration && (policy_capabilities() & 1u)) {
         framebuffer_write_drain();
         int e = acceleration->copy_rect(acceleration->ctx,r,x,y);
         if (!e) display_driver_count(CIUKI_ENGINE_COPY, true);
@@ -697,7 +714,7 @@ static void service_end(void)
 /* The first write or offscreen use proves both through verify_write; caller holds the presenter lock and a drawing claim. */
 static void verify_writes(void)
 {
-    if (!acceleration || !acceleration->verify_write || !(acceleration->capabilities(acceleration->ctx) & 1u)) return;
+    if (!acceleration || !acceleration->verify_write || !(policy_capabilities() & 1u)) return;
     service_begin();
     (void)acceleration->verify_write(acceleration->ctx);
     service_end();
@@ -705,7 +722,7 @@ static void verify_writes(void)
 /* Engine-only rows: [*first, end), 0 without an active offscreen lease. */
 static uint32_t offscreen_end(uint32_t *first)
 {
-    if (!acceleration || !acceleration->offscreen || !(acceleration->capabilities(acceleration->ctx) & 1u))
+    if (!acceleration || !acceleration->offscreen || !(policy_capabilities() & 1u))
         return 0;
     return acceleration->offscreen(acceleration->ctx, first);
 }
@@ -788,7 +805,7 @@ int fbdev_accel_request(const struct ciuki_accel_request *q)
         if (!clip(&device,&r,&c)) { err=0; goto done; }
         if (!present_begin(&device,&c)) { err=-EBUSY; goto done; }
         service_begin();
-        err=acceleration && (acceleration->capabilities(acceleration->ctx)&1u) && acceleration->pattern_rect ? acceleration->pattern_rect(acceleration->ctx,&c,q->pattern,swdib_pack(&device,q->colour),swdib_pack(&device,q->background)) : -EOPNOTSUPP;
+        err=acceleration && (policy_capabilities()&1u) && acceleration->pattern_rect ? acceleration->pattern_rect(acceleration->ctx,&c,q->pattern,swdib_pack(&device,q->colour),swdib_pack(&device,q->background)) : -EOPNOTSUPP;
         if (!err) display_driver_count(CIUKI_ENGINE_PATTERN, true);
         service_end();
         if (err && (!acceleration || (!acceleration->sync(acceleration->ctx) && acceleration->cpu_ready(acceleration->ctx)))) {
@@ -799,7 +816,7 @@ int fbdev_accel_request(const struct ciuki_accel_request *q)
         (void)present_end(&device,&c,false); goto done;
     }
     struct fb_rect busy = {0,0,(int32_t)device.width,(int32_t)device.height};
-    if (!acceleration || !(acceleration->capabilities(acceleration->ctx)&2u)) {
+    if (!acceleration || !(policy_capabilities()&2u)) {
         /* fx-accellost: the desktop hides a pointer it abandons before it
          * draws the software one; a quarantine may still owe that hide. */
         err=-EOPNOTSUPP;
@@ -866,7 +883,7 @@ int fbdev_accel_write_epoch(uint32_t generation, const struct fb_rect *dst, cons
         c.width = (int32_t)(x1 - c.x); c.height = (int32_t)(y1 - c.y);
     }
     swdib_convert(&device, dst, rows, stride);
-    if (acceleration && acceleration->write_rect && (acceleration->capabilities(acceleration->ctx) & 1u) &&
+    if (acceleration && acceleration->write_rect && (policy_capabilities() & 1u) &&
         (!acceleration->verify_write || !acceleration->verify_write(acceleration->ctx))) {
         service_begin();
         err = acceleration->write_rect(acceleration->ctx, dst, &c, rows, stride);
@@ -905,7 +922,7 @@ int fbdev_accel_validate(uint64_t deadline, bool (*cancel)(void *), void *ctx, u
     kmutex_lock(&presenter);
     int e=-EOPNOTSUPP;
     if (!live() || accel_initializing || accel_inflight || !acceleration ||
-        !(acceleration->capabilities(acceleration->ctx)&1u) || device.width<16 || device.height<16) goto unlock;
+        !(policy_capabilities()&1u) || device.width<16 || device.height<16) goto unlock;
     struct fb_rect block={0,0,16,16};
     if (!present_begin(&device,&block)) { e=-EBUSY; goto unlock; }
     validate_deadline=deadline; validate_cancel=cancel; validate_context=ctx;
@@ -1004,7 +1021,7 @@ int fbdev_accel_diagnostic(struct vfs *vfs, uint64_t deadline, bool (*cancel)(vo
     }
     int e=fbdev_accel_validate(deadline,cancel,ctx,tested);
     kmutex_lock(&presenter);
-    if (!e && acceleration && (acceleration->capabilities(acceleration->ctx)&2u)) {
+    if (!e && acceleration && (policy_capabilities()&2u)) {
         struct fb_rect busy={0,0,(int32_t)device.width,(int32_t)device.height};
         if (!present_begin(&device,&busy)) e=-EBUSY;
         else {
@@ -1048,7 +1065,7 @@ int fbdev_selftest(struct fbdev_selftest *out, bool read_cursor)
     out->initializing = accel_initializing; out->queued = accel_queued;
     out->blocked = accel_blocked; out->quarantine_block = quarantine_block;
     out->accelerated = acceleration && !accel_initializing;
-    out->capabilities = out->accelerated ? acceleration->capabilities(acceleration->ctx) : 0;
+    out->capabilities = out->accelerated ? policy_capabilities() : 0;
     uint32_t first = 0, end = out->accelerated ? offscreen_end(&first) : 0;
     out->offscreen_rows = end > first ? end - first : 0;
     out->blocks = evidence.blocks; out->quarantine_latches = evidence.quarantine_latches;
@@ -1245,7 +1262,7 @@ int fbdev_accel_recover(const char *trigger)
     kmutex_lock(&presenter);
     const char *why = 0;
     int e = !live() || accel_initializing || accel_inflight || render3d_preparing || batch_owner || accel_queued ? -EBUSY :
-        !acceleration ? -ENODEV : acceleration->capabilities(acceleration->ctx) ? -EALREADY : recover_check(trigger, &why);
+        !acceleration ? -ENODEV : policy_capabilities() ? -EALREADY : recover_check(trigger, &why);
     if (!e) {
         /* The driver's stop resolves an owed cursor hide and proves idle. As
          * in fbdev_change_begin, nothing may enter render3d or submit while
@@ -1436,7 +1453,7 @@ static int batch_native(void *arg, const struct swdib_command *c)
     (void)arg;
     bool stretch=c->record->opcode==CIUKI_CMD_SCALED && c->record->filter==CIUKI_FILTER_NEAREST_EDGE;
     if (!acceleration || accel_blocked || !acceleration->command_bits ||
-        !(acceleration->command_bits(acceleration->ctx)&(1u<<c->record->opcode)) ||
+        !(policy_commands()&(1u<<c->record->opcode)) ||
         (c->dst && c->dst->kind==CIUKI_TARGET_SYSTEM) || (c->src && c->src->kind==CIUKI_TARGET_SYSTEM)) return -EOPNOTSUPP;
     if (stretch ? (!acceleration->stretch_rect || !acceleration->command_features ||
         !(acceleration->command_features(acceleration->ctx)&CIUKI_CAP_STRETCH)) : !acceleration->command)
@@ -1561,7 +1578,7 @@ int fbdev_command_info(uint32_t generation, struct ciuki_command_info *out)
     kmutex_lock(&presenter);
     int e=!live() ? -ENODEV : generation!=device.generation ? -EAGAIN : 0;
     if (!e) {
-        uint32_t native=acceleration && !accel_initializing && !accel_blocked && acceleration->command_bits ? acceleration->command_bits(acceleration->ctx) : 0;
+        uint32_t native=acceleration && !accel_initializing && !accel_blocked && acceleration->command_bits ? policy_commands() : 0;
         *out=(struct ciuki_command_info){.size=sizeof(*out),.version=1,.software_commands=0x7fe,.native_commands=native,.capabilities=CIUKI_CAP_BATCH};
         display_driver_command_counters(out);
         if (native&(1u<<CIUKI_CMD_MONO)) out->capabilities|=CIUKI_CAP_MONO;

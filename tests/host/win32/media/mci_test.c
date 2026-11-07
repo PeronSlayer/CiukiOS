@@ -162,6 +162,7 @@ static void waveaudio(void) {
   expect("status w time format", 0, "milliseconds");
   /* play with notify, superseded by a later notify request */
   expect("play w from 100 to 300 notify", 0, "");
+  assert(mci_output_last_request==UINT32_MAX && mci_output_last_device==1);
   wait_ms(50);
   expect("status w mode", 0, "playing");
   cmd("status w position");

@@ -8,7 +8,11 @@
  * The kernel record comes from host.time_zone (syscall 97).
  * SPDX-License-Identifier: MIT */
 enum { C_DT_TABS = 1600, C_DT_DATE_GROUP, C_DT_TIME_GROUP, C_DT_PREV, C_DT_NEXT, C_DT_GRID, C_DT_TIME_L,
-       C_DT_TIME, C_DT_ZONES, C_DT_AUTO, C_DT_APPLY };
+       C_DT_TIME, C_DT_ZONES, C_DT_AUTO, C_DT_APPLY, C_DT_MAP };
+#include "timezone_map.h"
+#define DT_MAP_X 20
+#define DT_MAP_Y 40
+_Static_assert(sizeof(cp_map_zones) / sizeof(cp_map_zones[0]) == CIUKI_TZ_ZONE_COUNT, "map locations cover bundled zones");
 #define DT_GRID_X 36
 #define DT_GRID_Y 106
 #define DT_CELL_W 32
@@ -177,12 +181,18 @@ static void dt_build(struct cp_app *a)
     } else {
         for (unsigned k = 0; k < CIUKI_TZ_ZONE_COUNT; k++)
             a->dt_zone_items[k] = (struct du_item){.text = {ciuki_tz_zones[k].label}, .selected = (int)k == a->dt_zone};
-        w = add(a, DU_LISTVIEW, C_DT_ZONES, 20, 40, 520, 206, "");
+        w = add(a, DU_TOOLBUTTON, C_DT_MAP, DT_MAP_X, DT_MAP_Y, CP_MAP_WIDTH, CP_MAP_HEIGHT, "");
+        w->disabled = !can;
+        snprintf(w->tip, sizeof(w->tip), "Choose the nearest representative location; use the list for exact zone selection.");
+        add(a, DU_LABEL, 1612, 276, 52, 256, 18, "Time zone map");
+        add(a, DU_LABEL, 1613, 276, 80, 256, 18, "Click a location or use the list below.");
+        add(a, DU_LABEL, 1614, 276, 112, 256, 18, a->dt_zone >= 0 ? cp_map_zones[a->dt_zone].id : "");
+        add(a, DU_LABEL, 1615, 276, 138, 256, 18, "Locations, not time zone boundaries.");
+        w = add(a, DU_LISTVIEW, C_DT_ZONES, 20, 172, 520, 76, "");
         w->items = a->dt_zone_items; w->count = CIUKI_TZ_ZONE_COUNT; w->view = DU_DETAILS;
         w->column_count = 1; w->columns[0] = (struct du_column){"Time zone", 496, 0};
         w->active = a->dt_zone >= 0 ? (unsigned)a->dt_zone : 0; w->disabled = !can; w->inactive_selection = 1;
         du_list_ensure(w, w->active);
-        if (w->scroll < (int)w->active - 4) { w->scroll = (int)w->active - 4; du_list_ensure(w, w->active); }
         w = add(a, DU_CHECKBOX, C_DT_AUTO, 20, 254, 520, 24, "&Automatically adjust clock for daylight saving changes");
         w->value = a->dt_auto; w->disabled = !can || !dt_has_dst(a->dt_zone);
         add(a, DU_LABEL, C_TIME_NOTE2, 20, 300, 520, 14, (a->time.flags & CIUKI_TIME_RTC_LOCAL) ?
@@ -199,7 +209,28 @@ static void dt_build(struct cp_app *a)
 
 static void dt_paint(struct cp_app *a, struct du_canvas *c)
 {
-    if (a->dt_tab) return;
+    if (a->dt_tab) {
+        const uint32_t ocean = DU_SELECT, land = DU_FACE;
+        du_fill(c, (struct du_rect){DT_MAP_X, DT_MAP_Y, CP_MAP_WIDTH, CP_MAP_HEIGHT}, ocean);
+        for (int y = 0; y < CP_MAP_HEIGHT; y++) for (int x = 0; x < CP_MAP_WIDTH;) {
+            unsigned bit = (unsigned)(y * CP_MAP_WIDTH + x);
+            if (!(cp_map_land[bit / 8] & (1u << (bit % 8)))) { x++; continue; }
+            int start = x;
+            do { x++; bit++; } while (x < CP_MAP_WIDTH && (cp_map_land[bit / 8] & (1u << (bit % 8))));
+            du_fill(c, (struct du_rect){DT_MAP_X + start, DT_MAP_Y + y, x - start, 1}, land);
+        }
+        for (unsigned i = 0; i < CIUKI_TZ_ZONE_COUNT; i++) {
+            int x = DT_MAP_X + cp_map_zones[i].x, y = DT_MAP_Y + cp_map_zones[i].y;
+            du_fill(c, (struct du_rect){x, y, 2, 2}, DU_INK);
+        }
+        if (a->dt_zone >= 0 && (unsigned)a->dt_zone < CIUKI_TZ_ZONE_COUNT) {
+            int x = DT_MAP_X + cp_map_zones[a->dt_zone].x, y = DT_MAP_Y + cp_map_zones[a->dt_zone].y;
+            du_outline(c, (struct du_rect){x - 3, y - 3, 8, 8}, DU_WINDOW);
+            du_outline(c, (struct du_rect){x - 2, y - 2, 6, 6}, DU_INK);
+        }
+        du_edge(c, (struct du_rect){DT_MAP_X - 1, DT_MAP_Y - 1, CP_MAP_WIDTH + 2, CP_MAP_HEIGHT + 2}, DU_SUNKEN);
+        return;
+    }
     char text[48];
     du_well(c, (struct du_rect){300, 62, 228, 54}, DU_WINDOW);
     int font = desk_theme->font_large;
@@ -322,6 +353,22 @@ static int dt_event(struct cp_app *a, const struct du_event *e)
     case C_DT_TIME:
         if (e->type == DU_EV_CHANGE) a->dt_time_dirty = 1;
         return 1;
+    case C_DT_MAP:
+        if (e->type == DU_EV_ACTIVATE && (a->time.flags & CIUKI_TIME_AUTHORITY)) {
+            int x = u->mouse_x - DT_MAP_X, y = u->mouse_y - DT_MAP_Y;
+            if (x < 0 || x >= CP_MAP_WIDTH || y < 0 || y >= CP_MAP_HEIGHT) return 1;
+            unsigned best = a->dt_zone >= 0 ? (unsigned)a->dt_zone : 0;
+            int distance = CP_MAP_WIDTH * CP_MAP_WIDTH + CP_MAP_HEIGHT * CP_MAP_HEIGHT;
+            for (unsigned k = 0; k < CIUKI_TZ_ZONE_COUNT; k++) {
+                int dx = abs(x - cp_map_zones[k].x), dy = y - cp_map_zones[k].y;
+                if (dx > CP_MAP_WIDTH / 2) dx = CP_MAP_WIDTH - dx;
+                int d = dx * dx + dy * dy;
+                if (d < distance || (d == distance && (int)k == a->dt_zone)) { best = k; distance = d; }
+            }
+            struct du_event select = {.type = DU_EV_SELECT, .id = C_DT_ZONES, .index = (int)best};
+            return dt_event(a, &select);
+        }
+        return 1;
     case C_DT_ZONES:
         if (e->type == DU_EV_SELECT && e->index >= 0 && (unsigned)e->index < CIUKI_TZ_ZONE_COUNT) {
             int had = dt_has_dst(a->dt_zone);
@@ -331,10 +378,20 @@ static int dt_event(struct cp_app *a, const struct du_event *e)
             w->disabled = !dt_has_dst(a->dt_zone) || !(a->time.flags & CIUKI_TIME_AUTHORITY); w->value = a->dt_auto;
             du_invalidate_widget(u, C_DT_AUTO);
             dt_texts(a); text(a, C_TIME_NOTE1, a->dt_dst_line);
+            struct du_widget *list = du_get(u, C_DT_ZONES);
+            list->active = (unsigned)a->dt_zone;
+            for (unsigned k = 0; k < CIUKI_TZ_ZONE_COUNT; k++) a->dt_zone_items[k].selected = (int)k == a->dt_zone;
+            du_list_ensure(list, list->active); du_invalidate_widget(u, C_DT_ZONES);
+            text(a, 1614, cp_map_zones[a->dt_zone].id);
+            du_invalidate_widget(u, C_DT_MAP);
+            text(a, C_STATUS, "Choose Apply to use this time zone.");
         }
         return 1;
     case C_DT_AUTO:
-        if (e->type == DU_EV_CHANGE || e->type == DU_EV_ACTIVATE) { a->dt_auto = du_get(u, C_DT_AUTO)->value != 0; a->dt_zone_dirty = 1; }
+        if (e->type == DU_EV_CHANGE || e->type == DU_EV_ACTIVATE) {
+            a->dt_auto = du_get(u, C_DT_AUTO)->value != 0; a->dt_zone_dirty = 1;
+            text(a, C_STATUS, "Choose Apply to use this time zone.");
+        }
         return 1;
     case C_DT_APPLY:
         if (e->type == DU_EV_ACTIVATE) dt_apply(a);

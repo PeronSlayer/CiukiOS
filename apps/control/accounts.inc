@@ -198,6 +198,8 @@ static void accounts_build(struct cp_app *a)
         add(a,DU_BUTTON,UA_CANCEL,394,y,142,24,"Cancel");
     }
     static char first[96], second[96]; accounts_note_lines(a,first,second);
+    if(a->host.np_begin)add(a,DU_BUTTON,CP_NP_PASSWORDS,24,324,200,24,"Network Password...");
+    if(a->host.provider_begin)add(a,DU_BUTTON,CP_PROVIDER_OPEN,24,294,200,26,"Other Passwords...")->disabled=busy;
     add(a,DU_LABEL,UA_NOTE,24,336,512,18,first);
     add(a,DU_LABEL,UA_NOTE2,24,354,512,18,second);
 }

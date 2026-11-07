@@ -1393,8 +1393,8 @@ static void performance_sample(struct desktop *d, uint64_t now)
 static int display_apply(struct desktop *d, uint16_t id)
 {
     if (d->safe_mode) return -EOPNOTSUPP;
-    int e = ciuki_display_set(id);
-    if (!e && id != d->display_mode) d->display_pending = id;
+    int e = ciuki_display_set_refresh(id,d->display_requested_rate);
+    if (!e) { d->display_pending=id;desk_damage_add(&d->damage,(struct desk_box){0,0,(int32_t)d->width,(int32_t)d->height},d->width,d->height); }
     return e;
 }
 /* Read the cheap notification counter on service turns; copy the inventory
@@ -1447,13 +1447,14 @@ static void display_start(struct desktop *d)
     uint32_t counter;
     if (read(d->display, &counter, sizeof(counter)) == sizeof(counter)) d->display_counter = counter;
     uint16_t wanted = d->sh.cfg.display_mode;
-    if (d->safe_mode || d->sh.gate || !wanted || wanted == d->display_mode) return;
+    if (d->safe_mode || d->sh.gate || !wanted || (wanted == d->display_mode && !d->sh.cfg.display_refresh)) return;
     for (unsigned i = 0; i < info.mode_count && i < 32; i++) if (info.modes[i].id == wanted) {
         const struct ciuki_display_mode *m=&info.modes[i];
         /* The kernel skips identical layouts even when firmware IDs alias.
          * Such a request has no change counter or pending frame to wait for. */
-        if (m->width==info.width && m->height==info.height && m->bpp==info.bpp && m->pitch==info.pitch) return;
-        int e = display_apply(d, wanted);
+        if (m->width==info.width && m->height==info.height && m->bpp==info.bpp && m->pitch==info.pitch && !d->sh.cfg.display_refresh) return;
+        d->display_requested_rate=d->sh.cfg.display_refresh;
+        int e = display_apply(d, wanted);d->display_requested_rate=0;
         if (e) desk_display_start_recover(d);
         else d->display_start_mode=wanted;
         return;
@@ -2331,6 +2332,7 @@ static int power_force_request(int action)
 { return ciuki_power(action==1 ? CIUKI_POWER_FORCE_REBOOT : CIUKI_POWER_FORCE_OFF); }
 static int power_state(void) { return ciuki_power(CIUKI_POWER_QUERY); }
 static int power_cancel_standby(void) { return ciuki_power(CIUKI_POWER_CANCEL_STANDBY); }
+static int power_hibernate(void) { return ciuki_power(CIUKI_POWER_HIBERNATE); }
 static int power_standby(void) { return ciuki_power(CIUKI_POWER_STANDBY); }   /* G11 */
 static int power_alive(struct desktop *d, uint32_t pid)
 {
@@ -3515,7 +3517,7 @@ static void shell_setup(struct desktop *d, int gate)
     terminate_authority=d->authority_fd;
     d->power_request=power_request; d->power_state=power_state; d->power_prepare=power_prepare; d->power_alive=power_alive;
     d->power_force_request=power_force_request;
-    d->power_standby=power_standby;
+    d->power_standby=power_standby;d->power_hibernate=power_hibernate;
     d->power_cancel_standby=power_cancel_standby;
     const char *mixer=getenv("CIUKI_MIXER_FD");
     fd=mixer ? number(mixer,CIUKI_OPEN_MAX-1) : -1;

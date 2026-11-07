@@ -362,7 +362,7 @@ static uint32_t audio_start(struct avi *a, uint32_t from_frame) {
   if (!a->afixed)
     while (chunk + 1 < a->achunks && a->acum[chunk + 1] <= sample)
       chunk++;
-  if (waveOutOpen(&a->wave, 0, &a->pcm, 0, 0, 0)) {
+  if (waveOutOpen(&a->wave, UINT32_MAX, &a->pcm, 0, 0, 0)) {
     return MCIERR_WAVE_OUTPUTSUNSUITABLE;
   }
   if (a->atag != 1 &&

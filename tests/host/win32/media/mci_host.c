@@ -2,6 +2,7 @@
  * Production code under test is linked unchanged; see mci_test.c.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "mci_host.h"
+#include <ciuki/abi.h>
 FILE *trace;
 static uint64_t now_frames; /* consumed device frames, simulated */
 uint32_t now_ms;
@@ -111,6 +112,12 @@ void W32API CiukiAudioNotify(uint32_t kind, uintptr_t hwnd) {
   __atomic_fetch_add(&audio_sound_notifications, 1, __ATOMIC_RELAXED);
 }
 struct wa_engine *wa_process_engine(void) { return &engine; }
+unsigned mci_output_last_request,mci_output_last_device;
+uint32_t wa_output_count(void){return 2;}
+int wa_output_endpoint(unsigned id,struct ciuki_audio_endpoint *out){if(id>=2)return -2;*out=(struct ciuki_audio_endpoint){.selected=id==1};return 0;}
+int wa_capture_endpoint(unsigned id,struct ciuki_audio_endpoint *out){(void)id;(void)out;return -19;}
+struct wa_engine *wa_output_acquire(unsigned id,uint32_t rate,uint32_t *error){if(id>=2 && id!=UINT32_MAX){if(error)*error=2;return NULL;}mci_output_last_request=id;mci_output_last_device=id==UINT32_MAX?1:id;return CiukiAudioAcquire(rate,error);}
+void wa_output_notify(struct wa_engine *e,uint32_t kind,uintptr_t hwnd){assert(e==&engine);CiukiAudioNotify(kind,hwnd);}
 /* Advance simulated time: the device consumes what the mixer accepted. */
 void advance(uint32_t ms) {
   uint32_t rate = engine.opened ? engine.rate : 44100;

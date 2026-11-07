@@ -54,6 +54,8 @@ struct power_source_ops {
     bool (*can_standby)(void *);
     int (*standby)(void *);
     int (*cancel_standby)(void *);
+    bool (*can_hibernate)(void *);
+    int (*hibernate)(void *);
 };
 /* Installed once by the global device/time owner before APM connects.
  * quiesce_dma is a nonblocking step with an absolute PIT-millisecond
@@ -67,6 +69,8 @@ struct power_source_platform {
     int (*resume)(void *, uint16_t event, uint16_t info);
 };
 int power_source_set_platform(const struct power_source_platform *);
+bool power_source_can_hibernate(void);
+int power_source_hibernate(void);
 /* core/power_platform.c: the owner of these services on pre-ACPI machines. */
 int power_platform_start(void);
 bool power_source_platform_ready(void);

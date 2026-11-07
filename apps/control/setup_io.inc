@@ -1,3 +1,24 @@
+#include "startup_disk.h"
+static int startup_disk_work(struct cp_main *m)
+{
+    if(!self_admin(m))return -EPERM;
+    int fd=open("/dev/media",O_RDWR|O_CLOEXEC);if(fd<0)return -errno;
+    struct ciuki_media_remove load={.version=CIUKI_MEDIA_VERSION,.size=sizeof(load),.drive=0};
+    int error=ciuki_devctl(fd,MEDIA_FLOPPY_LOAD,&load,sizeof(load)) ? -errno : 0;
+    struct ciuki_media_format format={.version=CIUKI_MEDIA_VERSION,.size=sizeof(format),.drive=0};
+    if(!error && ciuki_devctl(fd,MEDIA_GET_FORMAT,&format,sizeof(format)))error=-errno;
+    uint8_t *image=NULL;
+    if(!error)error=cp_startup_disk("/system/rescue",format.sectors,&image);
+    __atomic_store_n(&m->setup_progress,30,__ATOMIC_RELEASE);notify_completion(m);
+    if(!error) {
+        struct ciuki_floppy_image request={.version=CIUKI_MEDIA_VERSION,.size=sizeof(request),.drive=0,
+            .generation=format.generation,.sectors=format.sectors,.buffer=(uint32_t)(uintptr_t)image};
+        error=ciuki_devctl(fd,MEDIA_FLOPPY_WRITE,&request,sizeof(request)) ? -errno : 0;
+    }
+    free(image);close(fd);
+    __atomic_store_n(&m->setup_progress,error ? 0 : 100,__ATOMIC_RELEASE);
+    return error;
+}
 #if defined(__CIUKIOS__) && !defined(__linux__)
 /* SYSTEM owns both the mutation and verification update. */
 static int component_service(void *ctx,const char *id,const char *path,const char *source,int install)
@@ -47,6 +68,11 @@ static void component_progress(void *ctx,unsigned done,unsigned count)
 static void setup_work(void *ctx)
 {
     struct cp_main *m=ctx;
+    if(m->setup_action==2) {
+        memset(&m->setup_next,0,sizeof(m->setup_next));m->setup_next.action=2;
+        m->setup_next.error=startup_disk_work(m);
+        m->setup_next.progress=__atomic_load_n(&m->setup_progress,__ATOMIC_ACQUIRE);return;
+    }
     char retry_path[512];
     int length=snprintf(retry_path,sizeof(retry_path),"%s.components",profile_settings());
     struct cp_component_store store={.root=m->setup_root,.ctx=m,.admin=self_admin,
@@ -82,9 +108,9 @@ static int setup_begin_io(void *ctx,int action,const char *id)
 {
     struct cp_main *m=ctx;
     if (m->setup_job.started || (action>=0 && (m->program_scan.started || settings_busy(m)))) return -EBUSY;
-    if (action<-1 || action>1 || !id || strlen(id)>=sizeof(m->setup_id)) return -EINVAL;
+    if (action<-1 || action>2 || !id || strlen(id)>=sizeof(m->setup_id)) return -EINVAL;
     if (action>=0 && !self_admin(ctx)) return -EPERM;
-    if (action>=0) {
+    if (action>=0 && action!=2) {
         m->setup_cfg=malloc(sizeof(*m->setup_cfg)); if (!m->setup_cfg) return -ENOMEM;
         *m->setup_cfg=m->app.cfg;
     }

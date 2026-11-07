@@ -76,8 +76,9 @@ static void native_output(void)
     d.bytes=1; d.accepted=1; CHECK(audio_midi_write(&a,&d)==-EINVAL);
     audio_midi_close(&a); CHECK(!allocations && !a.midi && !audio_midi_active(&a));
     a=(struct audio_stream){.gain={100,100}};
-    audio.caps.output_rate=44100; d.accepted=0; CHECK(audio_midi_write(&a,&d)==-EOPNOTSUPP && !allocations);
-    CHECK(wakes==6);
+    audio.caps.output_rate=44100; d.accepted=0; CHECK(!audio_midi_write(&a,&d) && allocations==1);
+    audio_midi_close(&a); CHECK(!allocations);
+    CHECK(wakes==7);
 }
 int main(void)
 {

@@ -1,0 +1,220 @@
+{
+  "schema": 1,
+  "version": "2.11.DOS3",
+  "origin": "FreeDOS DOSFSCK source mirror in 86Duino DuinOS",
+  "repository": "https://github.com/greycookie/86Duino_DuinOS",
+  "commit": "40932c86b9404b40b7b60e39829b58bb8da5f3aa",
+  "license": "GPL-2.0-or-later",
+  "files": [
+    {
+      "path": "appinfo/dosfsck.lsm",
+      "url": "https://raw.githubusercontent.com/greycookie/86Duino_DuinOS/40932c86b9404b40b7b60e39829b58bb8da5f3aa/FDOS/appinfo/dosfsck.lsm",
+      "blob": "798ad7c505a228940279fa07bf7807a4a4f966c2",
+      "sha256": "07781919ec421656fc7c1e5b7e0b46e746f073a29b902fbf508142f87f9f2d66"
+    },
+    {
+      "path": "doc/dosfsck/CHANGES",
+      "url": "https://raw.githubusercontent.com/greycookie/86Duino_DuinOS/40932c86b9404b40b7b60e39829b58bb8da5f3aa/FDOS/doc/dosfsck/CHANGES",
+      "blob": "a850055ee545009e6728fceeea87d4bf47ae85d1",
+      "sha256": "964ef6a10746c5ea474a0a0719b129dd51bf9a4ba4c1a37421538b5f24d07266"
+    },
+    {
+      "path": "doc/dosfsck/README.Ata",
+      "url": "https://raw.githubusercontent.com/greycookie/86Duino_DuinOS/40932c86b9404b40b7b60e39829b58bb8da5f3aa/FDOS/doc/dosfsck/README.Ata",
+      "blob": "5fb00ed07de59e2a3fdefde3c4b1f272cd0cc131",
+      "sha256": "ec1c01b08399cd322171237acd1f1ee998f6c60bd28601d4a76b030bcb63513a"
+    },
+    {
+      "path": "doc/dosfsck/README.v1",
+      "url": "https://raw.githubusercontent.com/greycookie/86Duino_DuinOS/40932c86b9404b40b7b60e39829b58bb8da5f3aa/FDOS/doc/dosfsck/README.v1",
+      "blob": "b2e23124a9b638e01d713d0963f50d339a598fa2",
+      "sha256": "fc42f77dde1844abcf9ce718aaf8dc5ad0032f11150442879edf68b5ab4fb8c6"
+    },
+    {
+      "path": "doc/dosfsck/TODO",
+      "url": "https://raw.githubusercontent.com/greycookie/86Duino_DuinOS/40932c86b9404b40b7b60e39829b58bb8da5f3aa/FDOS/doc/dosfsck/TODO",
+      "blob": "82da6261597c831f1f37ed2a10126095f731ab54",
+      "sha256": "c6bde741b3458caabb97e559cca5538d1af9b3cd90ca9044d9a36e92c8532477"
+    },
+    {
+      "path": "doc/dosfsck/dosfsck.8",
+      "url": "https://raw.githubusercontent.com/greycookie/86Duino_DuinOS/40932c86b9404b40b7b60e39829b58bb8da5f3aa/FDOS/doc/dosfsck/dosfsck.8",
+      "blob": "51eb78813244894172c72219196640d8181917d2",
+      "sha256": "ede7e3ce8c68b6121a67dbe6c7b6ccd6464ec24026f0f080ac10add6e0ab462f"
+    },
+    {
+      "path": "doc/dosfsck/help.txt",
+      "url": "https://raw.githubusercontent.com/greycookie/86Duino_DuinOS/40932c86b9404b40b7b60e39829b58bb8da5f3aa/FDOS/doc/dosfsck/help.txt",
+      "blob": "36539b0cfdc8af6acef340cb597f91c23335f0e9",
+      "sha256": "02038f8cb0ea47a21be647ef165f98710d6329e40c86befaea1c387186f59407"
+    },
+    {
+      "path": "Makefile",
+      "url": "https://raw.githubusercontent.com/greycookie/86Duino_DuinOS/40932c86b9404b40b7b60e39829b58bb8da5f3aa/FDOS/source/dosfschk/Makefile",
+      "blob": "f7d3747992f23a2ca6e4ae225444a219a5a4455a",
+      "sha256": "7096f067d9a5e2f58c62bae3e64bf4cac074a9629a157de55c9a84fedcca07b0"
+    },
+    {
+      "path": "Makefile.dos",
+      "url": "https://raw.githubusercontent.com/greycookie/86Duino_DuinOS/40932c86b9404b40b7b60e39829b58bb8da5f3aa/FDOS/source/dosfschk/Makefile.dos",
+      "blob": "f665aea51f776337b2eacb28ce7d4b9b95a374e7",
+      "sha256": "26dcd0dfcec2e718d586f58a4d2cd55ace7cae48c51ff4f39f230cc4f12f27d0"
+    },
+    {
+      "path": "boot.c",
+      "url": "https://raw.githubusercontent.com/greycookie/86Duino_DuinOS/40932c86b9404b40b7b60e39829b58bb8da5f3aa/FDOS/source/dosfschk/boot.c",
+      "blob": "e894559084543c04dd6004a48930695f5131b9a3",
+      "sha256": "651c4919f819ef8bc23905eaf0a36c60278d43a3c0eea6515ffe592f2870266d"
+    },
+    {
+      "path": "boot.h",
+      "url": "https://raw.githubusercontent.com/greycookie/86Duino_DuinOS/40932c86b9404b40b7b60e39829b58bb8da5f3aa/FDOS/source/dosfschk/boot.h",
+      "blob": "0540c701662135d17e2747753fb0a8350ced12d9",
+      "sha256": "2f821587e1016149df601123bcfaeeda57106bd8d6f357fdc91f3669c2468dac"
+    },
+    {
+      "path": "check.c",
+      "url": "https://raw.githubusercontent.com/greycookie/86Duino_DuinOS/40932c86b9404b40b7b60e39829b58bb8da5f3aa/FDOS/source/dosfschk/check.c",
+      "blob": "03f8701560d5fe95ed4593fd169abce4bc695d39",
+      "sha256": "606bc3d51248061039ee928b95aef357a6b073756c1d6afb31fceb31f43292d4"
+    },
+    {
+      "path": "check.h",
+      "url": "https://raw.githubusercontent.com/greycookie/86Duino_DuinOS/40932c86b9404b40b7b60e39829b58bb8da5f3aa/FDOS/source/dosfschk/check.h",
+      "blob": "38f1c686b5c2f2636271566d2bbd0694a573bed3",
+      "sha256": "23120182b21b1c613bf13c3fe6072b5e24b2e97959002f697058b27627756e9e"
+    },
+    {
+      "path": "common.c",
+      "url": "https://raw.githubusercontent.com/greycookie/86Duino_DuinOS/40932c86b9404b40b7b60e39829b58bb8da5f3aa/FDOS/source/dosfschk/common.c",
+      "blob": "5ab76dda307fcd64dedf7fdcdda52c5738e42975",
+      "sha256": "13371dc8c040e5a8736a43b33e2184612ef0c186f161201ecffdded01daea8ae"
+    },
+    {
+      "path": "common.h",
+      "url": "https://raw.githubusercontent.com/greycookie/86Duino_DuinOS/40932c86b9404b40b7b60e39829b58bb8da5f3aa/FDOS/source/dosfschk/common.h",
+      "blob": "09b371bd3a71e1ad5ba988d034671a80eeb06f44",
+      "sha256": "5556f0c46ba2101cd695cf02a8e3283faf4b7a810323eebf8ce46798cad918a5"
+    },
+    {
+      "path": "dosfsck.c",
+      "url": "https://raw.githubusercontent.com/greycookie/86Duino_DuinOS/40932c86b9404b40b7b60e39829b58bb8da5f3aa/FDOS/source/dosfschk/dosfsck.c",
+      "blob": "fd1197127b896c0ffeba516e8ce3f0fbbce04f75",
+      "sha256": "751ae3f77f12cf2049d7dc5242e5b62be98c2e799470d11df81a28a1ab8598da"
+    },
+    {
+      "path": "dosfsck.h",
+      "url": "https://raw.githubusercontent.com/greycookie/86Duino_DuinOS/40932c86b9404b40b7b60e39829b58bb8da5f3aa/FDOS/source/dosfschk/dosfsck.h",
+      "blob": "06fdf6e7f6be334113a33dcb9b723d9a74ab8289",
+      "sha256": "ee4e97b9a7f27fefc075998c215bdc7c4931f3e9c64eab60cb75f1000d78f3b6"
+    },
+    {
+      "path": "fat.c",
+      "url": "https://raw.githubusercontent.com/greycookie/86Duino_DuinOS/40932c86b9404b40b7b60e39829b58bb8da5f3aa/FDOS/source/dosfschk/fat.c",
+      "blob": "694bedc61f1594f7d49222f79ae03f60a5ef1904",
+      "sha256": "b59dd40484ab9d77a5f308ed7e6dd342c2fafbed4cc49c7badc199e44dab3ba6"
+    },
+    {
+      "path": "fat.h",
+      "url": "https://raw.githubusercontent.com/greycookie/86Duino_DuinOS/40932c86b9404b40b7b60e39829b58bb8da5f3aa/FDOS/source/dosfschk/fat.h",
+      "blob": "8c2312d9e64867baf8db60746929b597ba29849f",
+      "sha256": "9ce8f11ddfc6c6de042ecd2029ba8061208fcf8a66da559853cef2e6351c71a8"
+    },
+    {
+      "path": "file.c",
+      "url": "https://raw.githubusercontent.com/greycookie/86Duino_DuinOS/40932c86b9404b40b7b60e39829b58bb8da5f3aa/FDOS/source/dosfschk/file.c",
+      "blob": "14a9fff6ec66aa32302d8bda72ca6f7177ce9c79",
+      "sha256": "d5ac6de7362825c0d64493e76933a9af6857ffbdd6064dcc6311f0325ce5941c"
+    },
+    {
+      "path": "file.h",
+      "url": "https://raw.githubusercontent.com/greycookie/86Duino_DuinOS/40932c86b9404b40b7b60e39829b58bb8da5f3aa/FDOS/source/dosfschk/file.h",
+      "blob": "d7f1386801db6630031abad677f97be10ed9b2ab",
+      "sha256": "ac0e66da8e8a3e5cf82d58772a235c6a52252f57fe713c95bfd6b9649bd0946d"
+    },
+    {
+      "path": "inc/msdos_fs.h",
+      "url": "https://raw.githubusercontent.com/greycookie/86Duino_DuinOS/40932c86b9404b40b7b60e39829b58bb8da5f3aa/FDOS/source/dosfschk/inc/msdos_fs.h",
+      "blob": "212279317373eadcf7e5545db572839401d5ef5e",
+      "sha256": "484b6e05a598fd2f64321f8c8b9054c199bbe71d3ae460fadc90c9545e96af5e"
+    },
+    {
+      "path": "inc/types.h",
+      "url": "https://raw.githubusercontent.com/greycookie/86Duino_DuinOS/40932c86b9404b40b7b60e39829b58bb8da5f3aa/FDOS/source/dosfschk/inc/types.h",
+      "blob": "844868266aceea29ba9f6c924bf358c071990116",
+      "sha256": "905529e160ab8e55e70a8fb3bae16fb8945738858e75db4d9d4299a6eede62c2"
+    },
+    {
+      "path": "io.c",
+      "url": "https://raw.githubusercontent.com/greycookie/86Duino_DuinOS/40932c86b9404b40b7b60e39829b58bb8da5f3aa/FDOS/source/dosfschk/io.c",
+      "blob": "9ccb2463aa041370cf14243f18fa5f478c2ea3fc",
+      "sha256": "8d9159e98aa1eab7a0e04420d43d67123904b2d9f7afba21e509b5b555f179d2"
+    },
+    {
+      "path": "io.h",
+      "url": "https://raw.githubusercontent.com/greycookie/86Duino_DuinOS/40932c86b9404b40b7b60e39829b58bb8da5f3aa/FDOS/source/dosfschk/io.h",
+      "blob": "a17c7bac126be8bc47a1b6465d4db0cb95464a49",
+      "sha256": "8e474a0b9750902b073107334db09ef21d6f0ed74ffa10b613737c8b8da93bc0"
+    },
+    {
+      "path": "lfn.c",
+      "url": "https://raw.githubusercontent.com/greycookie/86Duino_DuinOS/40932c86b9404b40b7b60e39829b58bb8da5f3aa/FDOS/source/dosfschk/lfn.c",
+      "blob": "5f247262bfa43e082382953c98a194b1e0228d67",
+      "sha256": "b543fd640ca1f710004f22f107702c0840a85a1511ed906977d61dd4c86d6f40"
+    },
+    {
+      "path": "lfn.h",
+      "url": "https://raw.githubusercontent.com/greycookie/86Duino_DuinOS/40932c86b9404b40b7b60e39829b58bb8da5f3aa/FDOS/source/dosfschk/lfn.h",
+      "blob": "9be87122413d8612aa2aeb7ebb1715d543e51d13",
+      "sha256": "dcd817352aa169e28c3afa6d731ba8f3726b4ebf2adb4344e3593b453775c8ab"
+    },
+    {
+      "path": "lock.c",
+      "url": "https://raw.githubusercontent.com/greycookie/86Duino_DuinOS/40932c86b9404b40b7b60e39829b58bb8da5f3aa/FDOS/source/dosfschk/lock.c",
+      "blob": "8dd0faea09e9694c76cf55ab84c25d9584ab8821",
+      "sha256": "396d17325b7a903127996dceb982a1176418a37a7dc35f8beb544b1aa46fbdc6"
+    },
+    {
+      "path": "lowfat1x.c",
+      "url": "https://raw.githubusercontent.com/greycookie/86Duino_DuinOS/40932c86b9404b40b7b60e39829b58bb8da5f3aa/FDOS/source/dosfschk/lowfat1x.c",
+      "blob": "affd9fb8dd5142f58353439879f60966ed146895",
+      "sha256": "0f843f2c2e66df4c6039724ea24ec0dbecb7f2b95388178963906cdc869b0547"
+    },
+    {
+      "path": "lowfat1x.h",
+      "url": "https://raw.githubusercontent.com/greycookie/86Duino_DuinOS/40932c86b9404b40b7b60e39829b58bb8da5f3aa/FDOS/source/dosfschk/lowfat1x.h",
+      "blob": "3640636de660226497fb9aa36ee9e3da98527f76",
+      "sha256": "9673906e63ef4f91da01d2dd538491a5cfbc93029b4f48fefdfc24d8042a513a"
+    },
+    {
+      "path": "lowfat32.c",
+      "url": "https://raw.githubusercontent.com/greycookie/86Duino_DuinOS/40932c86b9404b40b7b60e39829b58bb8da5f3aa/FDOS/source/dosfschk/lowfat32.c",
+      "blob": "6da4f55424c3bafdcbed1a5ebfbf78920b9f1be2",
+      "sha256": "c82092f8341d34712598a562c9bd7ea4ab77d40beac4178547a755693d0ffcb8"
+    },
+    {
+      "path": "lowfat32.h",
+      "url": "https://raw.githubusercontent.com/greycookie/86Duino_DuinOS/40932c86b9404b40b7b60e39829b58bb8da5f3aa/FDOS/source/dosfschk/lowfat32.h",
+      "blob": "226ce28699d35ab06f707ddee6d44957b5b2834a",
+      "sha256": "245200003fc6293247b92965b5313185003a159c9b4eff0bb29f46d22eea6dab"
+    },
+    {
+      "path": "version.h",
+      "url": "https://raw.githubusercontent.com/greycookie/86Duino_DuinOS/40932c86b9404b40b7b60e39829b58bb8da5f3aa/FDOS/source/dosfschk/version.h",
+      "blob": "8f68fb5875ee46cd77c5033f4052338f4c94b0db",
+      "sha256": "3a23cdb210bc284b90372807d225f6ea0b5b0d4e4fed42639221bee633e6b0a5"
+    },
+    {
+      "path": "volume.c",
+      "url": "https://raw.githubusercontent.com/greycookie/86Duino_DuinOS/40932c86b9404b40b7b60e39829b58bb8da5f3aa/FDOS/source/dosfschk/volume.c",
+      "blob": "1e29dbbd8f233682b78b787b4ffaad9ef598f012",
+      "sha256": "eb819abe9fd6d71f728dfc07ffe6c68c7a16d45b8b591476ecf14274d9fcdd79"
+    },
+    {
+      "path": "volume.h",
+      "url": "https://raw.githubusercontent.com/greycookie/86Duino_DuinOS/40932c86b9404b40b7b60e39829b58bb8da5f3aa/FDOS/source/dosfschk/volume.h",
+      "blob": "0a872a96e62daf71b61dfb19074cbe6ca85f7c2d",
+      "sha256": "d9d14493cdf979cd09cd99c5268492b2e610844b8f75ab705450c8503d160fcf"
+    }
+  ]
+}

@@ -466,14 +466,16 @@ static void event(struct du_ui *u,const struct du_event *e,void *unused)
             du_input_box(u,PROXY_PASSWORD,"Proxy authentication","Proxy password:","");
         } else {
             if(accepted && e->id==PROXY_PASSWORD) {
-                struct cp_internet_options next=browser_internet;
-                strcpy(next.proxy_user,proxy_user);strcpy(next.proxy_password,value);
+                struct cp_internet_options *next=malloc(sizeof(*next));
+                if(!next) {ciuki_chrome_status("Insufficient memory for proxy credentials.");proxy_prompt=0;memset(proxy_user,0,sizeof(proxy_user));memset(value,0,sizeof(value));return;}
+                *next=browser_internet;
+                strcpy(next->proxy_user,proxy_user);strcpy(next->proxy_password,value);
                 char path[600];snprintf(path,sizeof(path),"%s/Proxy.cfg",profile_path);
-                if(internet_valid(&next) && !internet_save(path,&next)) {
-                    browser_internet=next;
+                if(internet_valid(next) && !internet_save(path,next)) {
+                    browser_internet=*next;
                     ciuki_chrome_status("Proxy credentials saved. Retry the page to continue.");
                 } else ciuki_chrome_status("Unable to save proxy credentials.");
-                memset(&next,0,sizeof(next));
+                volatile unsigned char *secret=(void *)next;for(size_t i=0;i<sizeof(*next);i++)secret[i]=0;free(next);
             }
             proxy_prompt=0;memset(proxy_user,0,sizeof(proxy_user));
         }
@@ -612,6 +614,7 @@ static void profile_tick(void *unused)
 void ciuki_chrome_render(void)
 {
     profile_poll();
+    if(ciuki_browser_web()) { if(surface) (void)ciuki_browser_cursor(surface,content_cursor);return; }
     if(active)cp_ui_poll(&printing,&ui);
     proxy_dialog();
     downloads_poll();
@@ -730,7 +733,7 @@ static bool print_key(int code)
 }
 bool ciuki_chrome_input(const struct ciuki_input_event *input)
 {
-    if(!active)return false;
+    if(!active || ciuki_browser_web())return false;
     struct ciuki_input_event e=*input;
     if(e.type==CIUKI_INPUT_RESYNC) { wallpaper_menu_end();du_menu_close(&ui);wallpaper_release();ciuki_chrome_release();return false; }
     if(ui.popup) {
@@ -869,6 +872,11 @@ static const char *download_directory(void)
 }
 static struct gui_download_window *download_create(struct download_context *context,struct gui_window *window)
 {
+    nsurl *url=download_context_get_url(context);
+    lwc_string *host=nsurl_get_component(url,NSURL_HOST);
+    int allowed=internet_allowed(&browser_internet,host?lwc_string_data(host):"",INTERNET_DOWNLOAD);
+    if(host)lwc_string_unref(host);
+    if(!allowed) { ciuki_chrome_status("File downloads are disabled for this security zone."); return NULL; }
     (void)window;
     unsigned slot=0;while(slot<4 && downloads[slot])slot++;
     if(slot==4 || !active) { ciuki_chrome_status("Finish a download before starting another.");return NULL; }
@@ -986,17 +994,18 @@ static void downloads_finish(void)
 struct gui_download_table ciuki_download_table={.create=download_create,.data=download_data,.error=download_error,.done=download_done};
 void ciuki_chrome_defaults(void)
 {
-    struct cp_internet_options internet;
+    struct cp_internet_options *internet=malloc(sizeof(*internet));
     internet_defaults(&browser_internet);
-    if(!internet_load(INTERNET_OPTIONS_PATH,&internet)) {
-        browser_internet=internet;
-        ciuki_profile_history_days(internet.history_days);
-        nsoption_set_charp(homepage_url,strdup(internet.home));
-        nsoption_set_int(memory_cache_size,internet.cache_mb*1024*1024);
-        nsoption_set_bool(http_proxy,internet.proxy[0]!=0);
-        nsoption_set_charp(http_proxy_host,internet.proxy[0]?strdup(internet.proxy):NULL);
-        nsoption_set_int(http_proxy_port,internet.port);
-    } else nsoption_set_int(memory_cache_size,2*1024*1024);
+    if(internet && !internet_load(INTERNET_OPTIONS_PATH,internet)) {
+        browser_internet=*internet;
+        ciuki_profile_history_days(internet->history_days);
+        nsoption_set_charp(homepage_url,strdup(internet->home));
+        nsoption_set_int(memory_cache_size,internet->cache_mb*1024*1024);
+        nsoption_set_bool(http_proxy,internet->proxy[0]!=0);
+        nsoption_set_charp(http_proxy_host,internet->proxy[0]?strdup(internet->proxy):NULL);
+        nsoption_set_int(http_proxy_port,internet->port);
+    } else {browser_internet.policy_error=1;nsoption_set_int(memory_cache_size,2*1024*1024);}
+    free(internet);
     /* On again since 2026-10-25: the fault of the first remote page with a
      * script (QEMU, duk_hobject_find_entry_tval_ptr_stridx at 0x200) was
      * Duktape's packed values copied through x87 registers (patch 0014,
@@ -1022,7 +1031,11 @@ int ciuki_chrome_arguments(int *argc,char **argv)
     atexit(exit_fallback);
     for(int i=1;i<*argc;) {
         const char *a=argv[i];bool consumed=false;
-        if(!strncmp(a,"--channel-fd=",13)) {
+        if(!strncmp(a,"--desktop-web=",14)) {
+            if(!ciuki_browser_web_argument || ciuki_browser_web_argument(a+14)) { exit_reason="bad-arguments";return -1; }
+            consumed=true;
+        }
+        else if(!strncmp(a,"--channel-fd=",13)) {
             char *end;long n=strtol(a+13,&end,10);if(*end || n<3 || n>63) { exit_reason="bad-arguments";return -1; }
             ciuki_browser_channel=n;consumed=true;
         }
@@ -1063,14 +1076,15 @@ int ciuki_chrome_start(void)
     profile_ready=ciuki_profile_init(profile_path)==0;
     if(!profile_ready)return -1;
     char proxy_path[600];snprintf(proxy_path,sizeof(proxy_path),"%s/Proxy.cfg",profile_path);
-    struct cp_internet_options credentials;
+    struct cp_internet_options *credentials=malloc(sizeof(*credentials));
+    if(!credentials)return -1;
     /* Credentials from a global configuration are never used by the browser. */
     browser_internet.proxy_user[0]=browser_internet.proxy_password[0]=0;
-    if(!internet_load(proxy_path,&credentials) && !strcmp(credentials.proxy,browser_internet.proxy) && credentials.port==browser_internet.port) {
-        strcpy(browser_internet.proxy_user,credentials.proxy_user);
-        strcpy(browser_internet.proxy_password,credentials.proxy_password);
+    if(!internet_load(proxy_path,credentials) && !strcmp(credentials->proxy,browser_internet.proxy) && credentials->port==browser_internet.port) {
+        strcpy(browser_internet.proxy_user,credentials->proxy_user);
+        strcpy(browser_internet.proxy_password,credentials->proxy_password);
     }
-    memset(&credentials,0,sizeof(credentials));
+    volatile unsigned char *secret=(void *)credentials;for(size_t i=0;i<sizeof(*credentials);i++)secret[i]=0;free(credentials);
     const char *bookmarks_path=ciuki_profile_path("Bookmarks.html");
     if(ciuki_profile_admit(bookmarks_path,512*1024,500) && errno!=ENOENT)return -1;
     hotlist_ready=hotlist_init(bookmarks_path,NULL)==NSERROR_OK;
@@ -1217,6 +1231,13 @@ void ciuki_chrome_capture(void *context)
 
 /* Called before a document enables its script engine, including frames. */
 bool ciuki_chrome_scripts(const char *host)
-{ return browser_internet.scripts[internet_zone(&browser_internet,host?host:"")]!=0; }
+{ return internet_allowed(&browser_internet,host?host:"",INTERNET_SCRIPT); }
+
+bool ciuki_chrome_forms(const char *host)
+{
+    bool allowed=internet_allowed(&browser_internet,host?host:"",INTERNET_FORM);
+    if(!allowed)ciuki_chrome_status("Form submission is disabled for this security zone.");
+    return allowed;
+}
 
 const struct cp_internet_options *ciuki_chrome_internet(void) { return &browser_internet; }

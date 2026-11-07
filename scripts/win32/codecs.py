@@ -12,7 +12,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from scripts.win32 import census, stubs, wine_audit
 
-MODULES = ('msacm32', 'imaadp32.acm', 'msadp32.acm', 'msvfw32',
+MODULES = ('msacm32', 'imaadp32.acm', 'msadp32.acm', 'msgsm32.acm', 'msvfw32',
            'avifil32', 'msrle32', 'msvidc32', 'iccvid')
 FLAGS = ['--target=i686-pc-windows-msvc', '-march=pentiumpro', '-ffreestanding',
          '-fno-builtin', '-fno-stack-protector', '-mno-sse', '-mno-sse2', '-mno-mmx',
@@ -20,7 +20,7 @@ FLAGS = ['--target=i686-pc-windows-msvc', '-march=pentiumpro', '-ffreestanding',
 KERNEL = {'GetProcessHeap': 0, 'HeapAlloc': 12, 'HeapFree': 12,
           'CreateFileA': 28, 'WideCharToMultiByte': 32, 'GetFileSize': 8,
           'SetFilePointer': 16, 'ReadFile': 20, 'CloseHandle': 4,
-          'GetModuleHandleA': 4, 'LoadLibraryA': 4, 'GetProcAddress': 8}
+          'GetModuleHandleA': 4, 'LoadLibraryA': 4, 'LoadLibraryW': 4, 'GetProcAddress': 8, 'FreeLibrary': 4}
 # f5-12B: msvfw32 DrawDib and MCIWnd bind gdi32/user32/winmm at first use
 # (GetProcAddress); codec images import kernel32, ntdll's diagnostic sink
 # and, for avifil32, msvfw32.
@@ -87,6 +87,20 @@ def audit_imports(out, records):
     return result
 
 
+def properties_helper(out):
+    """Foreign DriverProc runs in its own ordinary Win32 process."""
+    out=Path(out);out.mkdir(parents=True,exist_ok=True)
+    obj=out/'cpcodec.obj'
+    run(['clang',*FLAGS,'-c',ROOT/'sdk/win32/codecs/properties.c','-o',obj])
+    kernel=import_library(out,'kernel32',{'GetCommandLineA':0,'ExitProcess':4})
+    user=import_library(out,'user32',{'MessageBoxA':16})
+    drivers=import_library(out,'winmm',{'OpenDriver':12,'SendDriverMessage':16,'CloseDriver':12})
+    image=out/'cpcodec.exe'
+    run(['lld-link','/machine:x86','/entry:entry@0','/nodefaultlib','/safeseh:no','/timestamp:0','/incremental:no',
+         '/base:0x00400000','/subsystem:windows,4.0','/osversion:4.0','/out:'+str(image),obj,kernel,user,drivers])
+    return image
+
+
 def build(out, base=0x72000000, flags=None):
     verify_sources()
     out = Path(out); out.mkdir(parents=True, exist_ok=True)
@@ -100,11 +114,11 @@ def build(out, base=0x72000000, flags=None):
     for module in MODULES:
         name = module if module.endswith('.acm') else module+'.dll'
         folder = ROOT/'sdk/win32/codecs'
-        if module in ('msacm32', 'imaadp32.acm', 'msadp32.acm'):
+        if module in ('msacm32', 'imaadp32.acm', 'msadp32.acm', 'msgsm32.acm'):
             # f5-12B: PCM converter (all ACM images: acm.c uses it) and the
             # msacm32 discovery entry points.
             units = ['adpcm.c', 'acm.c', 'pcm.c'] + (['acmenum.c'] if module == 'msacm32' else [])
-            defines = [] if module == 'msacm32' else ['-DCC_AUDIO_DRIVER='+('17' if module.startswith('ima') else '2')]
+            defines = [] if module == 'msacm32' else ['-DCC_AUDIO_DRIVER='+('17' if module.startswith('ima') else '49' if module.startswith('msgsm') else '2')]
         elif module == 'avifil32':
             units = ['avi.c']; defines = []
         else:
@@ -176,7 +190,8 @@ def build(out, base=0x72000000, flags=None):
                   'reserved_image_pages':(pe.size+4095)//4096,
                   'coverage':coverage}
         result.append(record);base+=(pe.size+65535)&~65535
-    evidence = {'schema':1,'dlls':result,'imports':audit_imports(out,result),
+    helper=properties_helper(out)
+    evidence = {'codec_properties_helper':{'path':helper.name,'sha256':sha(helper)},'schema':1,'dlls':result,'imports':audit_imports(out,result),
                 'wine_commit':'b073859675060c9211fcbccfd90e4e87520dc2c2',
                 'model':'Cold sections.c image_seed header/raw page union plus map_view writable COW credits; excludes metadata/page tables; not guest RSS'}
     (out/'codecs-inventory.json').write_text(json.dumps(evidence,sort_keys=True,indent=2)+'\n')

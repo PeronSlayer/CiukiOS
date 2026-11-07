@@ -9,13 +9,13 @@ static void setup_issue(struct cp_app *a,int action,const char *id)
     a->setup_busy=1; a->setup.progress=0;
     for (unsigned i=0;i<a->ui->count;i++) {
         struct du_widget *w=&a->ui->widgets[i];
-        if (w->id==CP_SETUP_TABS || w->id==CP_SETUP_APPLY || w->id==CP_SETUP_REFRESH || w->id==CP_SETUP_PREV || w->id==CP_SETUP_NEXT ||
+        if (w->id==CP_SETUP_TABS || w->id==CP_SETUP_CREATE || w->id==CP_SETUP_APPLY || w->id==CP_SETUP_REFRESH || w->id==CP_SETUP_PREV || w->id==CP_SETUP_NEXT ||
             (w->id>=CP_SETUP_CHECK && w->id<CP_SETUP_CHECK+(int)CP_COMPONENT_MAX) ||
             (w->id>=CP_SETUP_DETAILS && w->id<CP_SETUP_DETAILS+(int)CP_COMPONENT_MAX)) {
             w->disabled=1; du_invalidate(a->ui,w->box);
         }
     }
-    text(a,C_STATUS,action<0 ? "Reading installed components..." : "Updating components...");
+    text(a,C_STATUS,action<0 ? "Reading installed components..." : action==2 ? "Creating startup disk..." : "Updating components...");
 }
 static void setup_next(struct cp_app *a)
 {
@@ -48,6 +48,16 @@ static void setup_poll(struct cp_app *a)
             struct cp_component *r=&a->setup.rows[i];
             if (r->retry_action ? r->retry_action==2 : r->present!=0) a->setup_wanted|=1u<<i;
         }
+    }
+    if(a->setup.action==2) {
+        a->setup_loaded=0;
+        if(a->page==CP_UNINSTALL)build(a);
+        text(a,C_STATUS,a->setup.error ? "Startup disk could not be created. Check the disk and retry." : "Startup disk created and verified.");
+        if(a->setup.error) {
+            char message[256];snprintf(message,sizeof(message),"Cannot create the startup disk (%s). Insert a writable floppy in drive A: and choose Create Disk to retry.",strerror(-a->setup.error));
+            du_message(a->ui,CP_SETUP_CREATE,"Startup Disk",message,DU_DLG_ICON_WARNING,NULL,0,0,0);
+        }
+        if(a->close_pending)cp_close(a);return;
     }
     int error=a->setup.error;
     if (!error) {
@@ -84,6 +94,15 @@ static int setup_event(struct cp_app *a,const struct du_event *e)
     if (e->id==CP_SETUP_CONFIRM && e->type==DU_EV_DIALOG) {
         if (!e->index && setup_admin(a)) a->setup_wanted=a->setup_pending;
         build(a); return 1;
+    }
+    if(e->id==CP_SETUP_CREATE && e->type==DU_EV_ACTIVATE && a->setup_tab==2) {
+        if(!setup_admin(a)) { text(a,C_STATUS,"You must be an administrator to create a startup disk.");return 1; }
+        static const char *const buttons[]={"Create Disk","Cancel"};
+        du_message(a->ui,CP_SETUP_CREATE,"Startup Disk","Insert a floppy disk in drive A:. All files on that disk will be erased. Continue?",DU_DLG_ICON_WARNING,buttons,2,1,1);
+        return 1;
+    }
+    if(e->id==CP_SETUP_CREATE && e->type==DU_EV_DIALOG) {
+        if(!e->index && setup_admin(a))setup_issue(a,2,"");return 1;
     }
     if (a->setup_tab!=1) return 0;
     if (e->id>=CP_SETUP_CHECK && e->id<CP_SETUP_CHECK+(int)CP_COMPONENT_MAX && e->type==DU_EV_CHANGE) {
@@ -151,11 +170,15 @@ static void setup_build(struct cp_app *a)
 {
     int admin=setup_admin(a);
     if (a->setup_tab==2) {
-        add(a,DU_LABEL,8400,24,52,500,56,"Create a bootable rescue disk in drive A: to start the computer when the installed system cannot start.");
-        add(a,DU_BUTTON,CP_SETUP_CREATE,24,124,128,26,"Create Disk...")->disabled=1;
-        add(a,DU_LABEL,8401,24,170,500,72,admin ?
-            "Startup Disk is deferred until after 1.0.0 beta. Use the CiukiOS Setup CD Rescue page." :
-            "Startup Disk is deferred until after 1.0.0 beta. Use the CiukiOS Setup CD Rescue page. Administrator rights are required to create disks.");
+        add(a,DU_LABEL,8400,24,52,500,18,"Create a rescue disk in drive A: to start the computer when");
+        add(a,DU_LABEL,8403,24,76,500,18,"the installed system cannot start.");
+        add(a,DU_BUTTON,CP_SETUP_CREATE,24,124,128,26,"Create Disk...")->disabled=!admin || !a->host.setup_begin || a->setup_busy;
+        add(a,DU_LABEL,8401,24,170,500,18,admin ?
+            "CiukiDOS file and log recovery commands are included." :
+            "Administrator rights are required to create a startup disk.");
+        add(a,DU_LABEL,8404,24,194,500,18,"Use Setup CD Rescue for account repair and hardware reports.");
+        struct du_widget *progress=add(a,DU_PROGRESS,CP_SETUP_PROGRESS,24,280,508,18,"");
+        progress->value=(int)a->setup.progress;progress->total=100;
         return;
     }
     add(a,DU_LABEL,8402,24,46,500,22,"Components (clear a check box to remove its installed files):");

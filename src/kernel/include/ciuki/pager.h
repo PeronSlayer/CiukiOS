@@ -11,7 +11,7 @@
 #define PAGER_PAGE 4096u
 #define PAGER_EXTENT_BYTES (16u << 20)                 /* initial size and growth step */
 #define PAGER_EXTENT_SLOTS (PAGER_EXTENT_BYTES / PAGER_PAGE)
-#define PAGER_MAX_EXTENTS 64u                          /* 1 GiB: bounded slot metadata */
+#define PAGER_MAX_EXTENTS 65u                          /* 1 GiB plus one short first extent */
 #define PAGER_MIN_EXTENTS 1u                           /* configured minimum: 16 MiB */
 #define PAGER_RESERVE_FLOOR (16ull << 20)              /* disk-free reserve floor */
 #define PAGER_RESERVE_PERCENT 5u                       /* max(16 MiB, 5% of capacity) */

@@ -120,7 +120,7 @@ static int trident_capture_start(struct audio_dma_device *d)
     return audio_hw_read(d, 0xc4, 1) == 0xf9 ? 0 : -EIO;
 }
 static const struct audio_capture_ops trident_capture_ops = {
-    trident_capture_start, trident_capture_halt, trident_capture_cursor
+    trident_capture_start, trident_capture_halt, trident_capture_cursor,0
 };
 static int trident_restore(struct audio_dma_device *d)
 {

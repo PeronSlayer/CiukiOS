@@ -1729,8 +1729,27 @@ static void test_folder_windows(void)
     cleanup(); puts("PASS fx-select folder windows: bounded full-length UTF-8 publication/retry/authorization, plain and Shift caption closes, strict ancestors, close deferral/cancellation");
 }
 
+static void test_web_desktop_layer(void)
+{
+    setup(640,480);desk_shell_enable(&d);d.sh.cfg.desktop_icons=0;
+    unsigned n=640*480;uint32_t *pixels=calloc(n,4),*reference=calloc(n,4);assert(pixels && reference);d.pixels=pixels;
+    int web=client(10,11,100,80,0x123456),normal=client(12,13,100,80,0xabcdef);
+    struct desk_client *c=&d.clients[web];c->version=DESK_V3_VERSION;c->v3_style=DESK_V3_POPUP|DESK_V3_DESKTOP;c->web_slot=1;
+    c->frame=(struct desk_box){200,160,100,80};c->order=1000;
+    desk_move(&d,normal,200,160);
+    assert(!desk_task_visible(c) && desk_task_visible(&d.clients[normal]));
+    assert(desk_hit(&d,220,200)==normal); /* normal is above Web despite older order */
+    equivalent(reference,n);assert(d.pixels[200*640+220]==0xabcdef);
+    desk_move(&d,normal,400,260);equivalent(reference,n);
+    assert(d.pixels[200*640+220]==0x123456 && desk_hit(&d,220,200)==web);
+    d.sh.user_gate=1;assert(!desk_web_paint(&d,(struct desk_box){200,160,100,80}));d.sh.user_gate=0;
+    cleanup();free(reference);free(pixels);
+    puts("PASS Web desktop: under ordinary windows, no task button, live exposure repaint, page hit, trusted gate");
+}
+
 int main(void)
 {
+    test_web_desktop_layer();
     test_creation_typeahead();
     test_joystick_broker();
     test_protocol(); test_titles(); test_folder_windows(); test_cursor_requests(); test_resize_protocol(); test_damage();

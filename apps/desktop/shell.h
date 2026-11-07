@@ -154,6 +154,9 @@ struct sh_service_notice {
     uint32_t pid, flags;
 };
 struct desk_shell {
+    uint32_t web_hash[CFG_WEB_ITEMS];
+    uint64_t web_retry[CFG_WEB_ITEMS];
+    unsigned web_started, web_tries[CFG_WEB_ITEMS];
     struct lr_state lowres;
     unsigned icon_generation;   /* fx-exeicons: du_file_icons_generation() last painted */
     struct sh_program_tray program_tray[SH_PROGRAM_TRAY];

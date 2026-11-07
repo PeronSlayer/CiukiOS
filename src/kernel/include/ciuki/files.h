@@ -8,7 +8,9 @@
 
 enum px_kind { PX_FILE, PX_DIRECTORY, PX_NULL, PX_CONSOLE, PX_MNT, PX_DEV, PX_AUDIO, PX_MIXER, PX_NET, PX_MEDIA, PX_COM, PX_LPT, PX_DISK };
 struct px_namespace;
+struct px_network_node;
 struct px_node {
+    struct px_network_node *network;
     struct px_namespace *space;
     struct px_node *next, *parent;
     struct fat_volume *volume;
@@ -36,11 +38,15 @@ struct px_node {
     bool stale;
 };
 struct audio_stream;
+struct audio_dma_device;
 struct file_description {
     struct proc_object object;
+    int network_token;
+    unsigned network_open_flags;
     struct file_description *next;
     struct px_node *node;
     struct audio_stream *audio;
+    struct audio_dma_device *capture_device; /* frozen physical capture route */
     uint32_t capture_generation, capture_source, capture_gain;
     struct vfs_file_identity *identity; /* common FAT identity retained through final close */
     struct vfs_node lock_node;

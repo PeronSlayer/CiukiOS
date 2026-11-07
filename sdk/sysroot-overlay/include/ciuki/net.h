@@ -25,4 +25,5 @@ int ciuki_net_control(unsigned operation, struct ciuki_net_control *);
 /* Read-only CONFIG, SOCKETS, STATS or ROUTES snapshot; no capability.
  * operation is CIUKI_NET_INFO_*; bytes must match the corresponding record. */
 int ciuki_net_info(unsigned operation, void *record, uint32_t bytes);
+int ciuki_dialup_control(unsigned operation, struct ciuki_dialup *);
 #endif

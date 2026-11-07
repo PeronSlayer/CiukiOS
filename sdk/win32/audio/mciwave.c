@@ -323,7 +323,7 @@ static uint32_t start(struct mci_device *d, struct wave *w, uint32_t from,
   if (!release_output(d, w)) return MCIERR_DEVICE_NOT_READY;
   if (!w->spb)
     return MCIERR_WAVE_OUTPUTSUNSUITABLE;
-  uint32_t r = waveOutOpen(&w->out, 0, &w->pcm, 0, 0, 0);
+  uint32_t r = waveOutOpen(&w->out, UINT32_MAX, &w->pcm, 0, 0, 0);
   if (r)
     return r == WA_ALLOCATED ? MCIERR_WAVE_OUTPUTSINUSE
            : r == 32         ? MCIERR_WAVE_OUTPUTSUNSUITABLE

@@ -43,6 +43,65 @@ if [[ ${1:-} == --chaincache ]]; then
     python3 -B tests/host/fs/chaincache.py --evidence "${@:2}"
     exit 0
 fi
+group_pagefile() {
+# f0-49: production pagefile adapter: slot map oracle, in-place growth and
+# shrink, exclusivity, reserved records, I/O failures and power cuts.
+clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
+    -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
+    -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c src/kernel/fs/partition.c \
+    src/kernel/fs/path.c src/kernel/fs/fat.c src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c src/kernel/fs/iso9660.c src/kernel/fs/pagefile.c \
+    tests/host/fs/fake.c tests/host/fs/scan.c tests/host/fs/test_pagefile.c -o build/host/fs/test_pagefile
+rm -f build/host/fs/pagefile32.img
+truncate -s 288M build/host/fs/pagefile32.img
+mkfs.fat --invariant -F 32 -S 512 -s 8 -f 2 -i 00C1A049 build/host/fs/pagefile32.img > /dev/null
+MTOOLSRC=build/host/fs/mtoolsrc mcopy -i build/host/fs/pagefile32.img build/host/fs/seed.bin ::/SEED.BIN
+cp --sparse=always build/host/fs/fat32.img build/host/fs/pagefile-small.img
+cp --sparse=always build/host/fs/fat16.img build/host/fs/pagefile-full.img
+build/host/fs/test_pagefile build/host/fs/pagefile32.img build/host/fs/pagefile-small.img build/host/fs/pagefile-full.img
+fsck.fat -n build/host/fs/pagefile32.img > /dev/null
+MTOOLSRC=build/host/fs/mtoolsrc mcopy -n -i build/host/fs/pagefile32.img ::/SEED.BIN build/host/fs/pagefile-seed.bin
+cmp build/host/fs/seed.bin build/host/fs/pagefile-seed.bin
+# Fractional-cluster pager capacity uses real FAT32 8-KiB clusters.
+truncate -s 1024M build/host/fs/pagefile-subcluster.img
+mkfs.fat --invariant -F 32 -S 512 -s 16 -f 2 -i 00C1A050 build/host/fs/pagefile-subcluster.img > /dev/null
+build/host/fs/test_pagefile build/host/fs/pagefile-subcluster.img --subcluster
+rm build/host/fs/pagefile-subcluster.img
+rm -f build/host/fs/pagefile32.img build/host/fs/pagefile-small.img build/host/fs/pagefile-full.img build/host/fs/pagefile-seed.bin
+
+}
+
+group_kernel_compile() {
+python3 tests/host/fs/kernel_compile.py
+
+}
+
+group_storage() {
+clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
+    -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
+    -Isrc/kernel/include -Isrc/kernel/fs -Isrc/kernel/include \
+    src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c src/kernel/fs/partition.c \
+    src/kernel/fs/path.c src/kernel/fs/fat.c src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c src/kernel/fs/iso9660.c src/kernel/fs/ntfs_fs.c src/kernel/fs/ntfs_ro.c src/kernel/fs/mount.c \
+    src/kernel/core/bootlog.c src/kernel/drivers/blkpart.c src/kernel/probes/fat_probes.c \
+    src/kernel/lib/sha256.c src/kernel/lib/fmt.c tests/host/fs/fake.c tests/host/fs/scan.c tests/host/fs/test_storage.c \
+    -o build/host/fs/test_storage
+cp --sparse=always build/host/fs/fat32.img build/host/fs/storage-work.img
+build/host/fs/test_storage build/host/fs/storage-work.img build/host/fs/fat12.img build/host/fs/fat16.img
+fsck.fat -n build/host/fs/storage-work.img
+rm build/host/fs/storage-work.img
+
+}
+
+# Focused Control Panel consumers reuse the exact full-suite recipes and lock.
+if [[ ${1:-} == --control-performance ]]; then
+    ((missing == 0)) || exit 1
+    python3 -B tests/host/fs/fixtures.py
+    host_run_group pagefile group_pagefile
+    host_run_group kernel-compile group_kernel_compile
+    host_run_group storage group_storage
+    host_run_group selected-swap python3 -B tests/host/fs/control_performance.py
+    host_summary control-performance
+    exit $?
+fi
 # The RAM logger's production pacing/retention model uses this runner's
 # standard filesystem sanitizer policy; no disk/image fixture is needed.
 if [[ ${1:-} == --bootlog ]]; then
@@ -450,28 +509,8 @@ bash scripts/test/host_libsetup_tests.sh
 
 }
 host_run_group libsetup group_libsetup
-group_pagefile() {
-# f0-49: production pagefile adapter: slot map oracle, in-place growth and
-# shrink, exclusivity, reserved records, I/O failures and power cuts.
-clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
-    -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
-    -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c src/kernel/fs/partition.c \
-    src/kernel/fs/path.c src/kernel/fs/fat.c src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c src/kernel/fs/iso9660.c src/kernel/fs/pagefile.c \
-    tests/host/fs/fake.c tests/host/fs/scan.c tests/host/fs/test_pagefile.c -o build/host/fs/test_pagefile
-rm -f build/host/fs/pagefile32.img
-truncate -s 288M build/host/fs/pagefile32.img
-mkfs.fat --invariant -F 32 -S 512 -s 8 -f 2 -i 00C1A049 build/host/fs/pagefile32.img > /dev/null
-MTOOLSRC=build/host/fs/mtoolsrc mcopy -i build/host/fs/pagefile32.img build/host/fs/seed.bin ::/SEED.BIN
-cp --sparse=always build/host/fs/fat32.img build/host/fs/pagefile-small.img
-cp --sparse=always build/host/fs/fat16.img build/host/fs/pagefile-full.img
-build/host/fs/test_pagefile build/host/fs/pagefile32.img build/host/fs/pagefile-small.img build/host/fs/pagefile-full.img
-fsck.fat -n build/host/fs/pagefile32.img > /dev/null
-MTOOLSRC=build/host/fs/mtoolsrc mcopy -n -i build/host/fs/pagefile32.img ::/SEED.BIN build/host/fs/pagefile-seed.bin
-cmp build/host/fs/seed.bin build/host/fs/pagefile-seed.bin
-rm -f build/host/fs/pagefile32.img build/host/fs/pagefile-small.img build/host/fs/pagefile-full.img build/host/fs/pagefile-seed.bin
-
-}
 host_run_group pagefile group_pagefile
+host_run_group selected-swap python3 -B tests/host/fs/control_performance.py
 group_cluster_cursor() {
 # f3-51c: per-open-file FAT cluster cursor (linear sequential read of a
 # 27,336,704-byte games disk on FAT32 with 4 KiB clusters, as C:, plus the
@@ -647,10 +686,6 @@ build/host/fs/test_throughput_dma
 
 }
 host_run_group throughput-dma group_throughput_dma
-group_kernel_compile() {
-python3 tests/host/fs/kernel_compile.py
-
-}
 host_run_group kernel-compile group_kernel_compile
 group_write_in_place() {
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
@@ -663,21 +698,6 @@ build/host/fs/test_write_in_place build/host/fs/fat12.img build/host/fs/fat16.im
 
 }
 host_run_group write-in-place group_write_in_place
-group_storage() {
-clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
-    -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
-    -Isrc/kernel/include -Isrc/kernel/fs -Isrc/kernel/include \
-    src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c src/kernel/fs/partition.c \
-    src/kernel/fs/path.c src/kernel/fs/fat.c src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c src/kernel/fs/iso9660.c src/kernel/fs/ntfs_fs.c src/kernel/fs/ntfs_ro.c src/kernel/fs/mount.c \
-    src/kernel/core/bootlog.c src/kernel/drivers/blkpart.c src/kernel/probes/fat_probes.c \
-    src/kernel/lib/sha256.c src/kernel/lib/fmt.c tests/host/fs/fake.c tests/host/fs/scan.c tests/host/fs/test_storage.c \
-    -o build/host/fs/test_storage
-cp --sparse=always build/host/fs/fat32.img build/host/fs/storage-work.img
-build/host/fs/test_storage build/host/fs/storage-work.img build/host/fs/fat12.img build/host/fs/fat16.img
-fsck.fat -n build/host/fs/storage-work.img
-rm build/host/fs/storage-work.img
-
-}
 host_run_group storage group_storage
 # Every legacy mode and geometry is independent; write/fsck/readback remain
 # one transaction group because the latter checks depend on that write.

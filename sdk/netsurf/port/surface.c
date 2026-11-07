@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Byte-encoded desktop v3 binding, testable without a kernel or framebuffer. */
 #include <errno.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -10,6 +11,21 @@ extern void ciuki_chrome_launch_result(const struct desk_packet *) __attribute__
 #include "apps/libdeskui/keymap.h"
 #include "third_party/pixman/pixman-region32.c"
 
+struct ciuki_web_geometry ciuki_web_component;
+int ciuki_browser_web_argument(const char *text)
+{
+    struct ciuki_web_geometry g={0};unsigned *fields[]={&g.slot,&g.x,&g.y,&g.width,&g.height};
+    const char *p=text;
+    for(unsigned i=0;i<5;i++) {
+        if(*p<'0' || *p>'9') return -1;
+        unsigned n=0;
+        while(*p>='0' && *p<='9') { if(n>4096) return -1;n=n*10+(unsigned)(*p++-'0'); }
+        *fields[i]=n;
+        if(i<4) { if(*p++!=',')return -1; } else if(*p)return -1;
+    }
+    if(g.slot<1 || g.slot>4 || g.x>4096 || g.y>4096 || g.width<300 || g.width>1024 || g.height<200 || g.height>768) return -1;
+    ciuki_web_component=g;return 0;
+}
 static void damage_release(struct ciuki_browser_surface *s)
 {
     if(s->damage_region) { pixman_region32_fini(s->damage_region);free(s->damage_region);s->damage_region=NULL; }
@@ -46,8 +62,11 @@ int ciuki_browser_open(struct ciuki_browser_surface *s,const struct ciuki_browse
     s->window=1; s->generation=1;
     if(allocate(s,&s->current,w,h)) goto fail;
     if(du3_connect(&s->connection,channel,&s->ops.transport)) goto fail;
-    uint8_t b[100]={0}; const char *title="NetSurf - CiukiOS";
-    desk_put32(b,DESK_V3_OVERLAPPED); desk_put32(b+12,40); desk_put32(b+16,40);
+    uint8_t b[100]={0}; const char *title="NetSurf - CiukiOS";char component_title[32];
+    if(ciuki_browser_web()) { snprintf(component_title,sizeof(component_title),"Desktop Web %u",ciuki_web_component.slot);title=component_title; }
+    desk_put32(b,ciuki_browser_web() ? DESK_V3_POPUP|DESK_V3_DESKTOP : DESK_V3_OVERLAPPED);
+    desk_put32(b+12,ciuki_browser_web() ? ciuki_web_component.x : 40);
+    desk_put32(b+16,ciuki_browser_web() ? ciuki_web_component.y : 40);
     desk_put32(b+20,w); desk_put32(b+24,h); desk_put32(b+28,1);
     desk_put32(b+32,strlen(title)); memcpy(b+36,title,strlen(title));
     s->create_request=du3_request(&s->connection,DESK_CREATE_WINDOW,s->window,s->generation,b,36+strlen(title),s->current.fd);

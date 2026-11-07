@@ -419,7 +419,7 @@ static void mock_write(void *cookie, uint16_t port, uint32_t value, unsigned wid
         if (off==11 && !(h->input_stop_stuck && value==0)) {
             CHECK(width==1);
             h->input_cr=value;
-            if (value==2) { h->input_cr=0; h->input_civ=0; h->input_remaining=512; h->input_sr=AC97_DCH; }
+            if (value==2) { h->input_cr=0; h->input_civ=0; h->input_remaining=h->device->sis ? 1024 : 512; h->input_sr=AC97_DCH; }
             if (value==1) { h->input_start_at=h->tick+h->start_delay; if (!h->start_delay && !h->input_start_stuck) h->input_sr &= ~AC97_DCH; }
             if (value==0) h->input_sr |= AC97_DCH;
         }
@@ -478,14 +478,15 @@ static void mock_sleep(void *cookie,uint32_t ms) {
     if (!h->input_model || h->input_cr!=1 || (h->input_sr & AC97_DCH)) return;
     struct ac97_bd *bd=P2V(h->input_bdbar);
     for (unsigned i=0;i<ms*48;i++) {
-        CHECK(bd[h->input_civ].length==512);
+        unsigned units=h->device->sis ? 1024 : 512, step=h->device->sis ? 4 : 2;
+        CHECK(bd[h->input_civ].length==units);
         struct audio_frame *pcm=P2V(bd[h->input_civ].address);
-        unsigned frame=(512-h->input_remaining)/2;
+        unsigned frame=(units-h->input_remaining)/step;
         pcm[frame]=(struct audio_frame){(int16_t)(h->input_civ*256+frame),-123};
-        h->input_remaining-=2;
+        h->input_remaining-=step;
         if (!h->input_remaining) {
             if (h->input_civ==h->input_lvi) { h->input_sr |= AC97_DCH; break; }
-            h->input_civ=(h->input_civ+1)%32; h->input_remaining=512;
+            h->input_civ=(h->input_civ+1)%32; h->input_remaining=units;
         }
     }
 }
@@ -1793,6 +1794,20 @@ static void test_registry_master(void)
 #endif
 static void test_ich_input(void) {
     unsigned before=pages_used;
+    /* The SiS input engine uses swapped registers and byte counts. */
+    hardware_setup(&ac97); ac97.ready=true; ac97.sis=true; hw.input_model=true;
+    audio.quarantined=false; audio.ready=true; second_claim_next=12; second_claim_failure=-1;
+    ac97_capture_attach();
+    uint32_t sis_generation;
+    CHECK(audio_dma.capture_ops && !audio_capture_open(&audio_dma,&sis_generation));
+    struct ac97_bd *sis_bd=P2V(hw.input_bdbar);
+    CHECK(sis_bd[0].length==1024 && sis_bd[31].length==1024);
+    mock_sleep(&hw,15);
+    struct audio_frame sis_frames[128];
+    CHECK(audio_capture_read(&audio_dma,sis_generation,sis_frames,128)==128);
+    CHECK(sis_frames[127].left==127 && sis_frames[127].right==-123);
+    CHECK(!audio_capture_close(&audio_dma,sis_generation) && pages_used==before);
+    CHECK(!voice_pins && !ac97.quarantine);
     hardware_setup(&ac97); ac97.ready=true; hw.input_model=true;
     audio.quarantined=false; audio.error=0; audio.ready=true;
     ac97.codec.variable_rate=true; hw.codec[0x32/2]=44100;
@@ -1863,6 +1878,12 @@ static void test_ich_input(void) {
     CHECK(!audio_line_control(&stereo,true) && hw.codec[0x10/2]==0x8080);
     CHECK(!audio_lines_restore() && hw.codec[0x10/2]==0x0909);
     audio_dma.codec.profile=NULL;
+    struct ciuki_mixer_line boost={.version=1,.size=sizeof(boost),.line=CIUKI_MIXER_MIC_BOOST,.left=100,.right=100};
+    hw.codec[0x0e/2]=0x8003;
+    CHECK(!audio_line_control(&boost,true) && boost.available && hw.codec[0x0e/2]==0x8043);
+    mic.left=mic.right=75;mic.available=0;
+    CHECK(!audio_line_control(&mic,true) && (hw.codec[0x0e/2]&0x40));
+    CHECK(!audio_lines_restore() && hw.codec[0x0e/2]==0x8003);
     mic.left=101; mic.available=0; CHECK(audio_line_control(&mic,true)==-EINVAL);
     struct ciuki_mixer_line recording={.version=1,.size=sizeof(recording),.line=CIUKI_MIXER_LINE,.recording=1,.left=75,.right=75,.selected=1};
     CHECK(!audio_line_control(&recording,true) && recording.selected && audio.record_gain==75);
@@ -1909,6 +1930,7 @@ static void test_ich_input(void) {
 #ifndef CIUKI_AUDIO_FIXTURE_MAIN
 #define CIUKI_AUDIO_FIXTURE_MAIN main
 #endif
+#include "multiple_devices_test.inc"
 int CIUKI_AUDIO_FIXTURE_MAIN(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IOLBF,0);
@@ -1938,6 +1960,7 @@ int CIUKI_AUDIO_FIXTURE_MAIN(int argc,char **argv)
     test_ac97_qualification();
     test_emu10k1();
     test_emu10k1_public();
+    test_multiple_audio_devices();
 security_done:
     all_closed();stop_collect(client);for(unsigned i=0;i<2;i++)CHECK(!vfs_detach(&vfs,i+2));vfs_destroy(&vfs);cache_destroy(&cache);
     for(unsigned i=0;i<2;i++){fake_reset(&disk[i]);fake_close(&disk[i]);}

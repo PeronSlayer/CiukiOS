@@ -23,6 +23,8 @@
 #include <ciuki/security.h>
 #include <ciuki/desktop.h>
 #include <ciuki/files.h>
+#include "../fs/network_runtime.h"
+#pragma weak network_session_end
 
 extern int files_session_console(struct process *, int32_t *) __attribute__((weak));
 extern unsigned dosvm_session_revoke(uint32_t) __attribute__((weak));
@@ -195,6 +197,7 @@ void secure_console_poll(void)
         unsigned retained = 0;
         if (dosvm_session_revoke) retained += dosvm_session_revoke(session);
         if (w32_session_revoke) retained += w32_session_revoke(session);
+        if(network_session_end)network_session_end(session);
         if (joystick_settings_session_end) joystick_settings_session_end(session); /* sec-user-04 */
         drain_passes++;
         /* The record may have been released while the drain yielded. */

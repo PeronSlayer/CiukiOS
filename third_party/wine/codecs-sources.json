@@ -11,6 +11,8 @@
     "codecs/msacm32/msacm32.spec": "e5a41b55fac09dd0d60594d5c4f4df65339cc68006dfd3e9e1220b17a9acf483",
     "codecs/msadp32.acm/Makefile.in": "7a9d11ef3d5213caaf6bfaa9ed92ed15407e883fc2513f3cf6b8904f2beef34b",
     "codecs/msadp32.acm/msadp32.acm.spec": "8959fc514fc0a97b57e203d74edbdcf15ff1b86919bfe8b0ebf50e09cb706a5e",
+    "codecs/msgsm32.acm/Makefile.in": "edc21e33faad4392b68313a2c7c90e00ae40b7ebd7fe4c466e386802982a8c5b",
+    "codecs/msgsm32.acm/msgsm32.acm.spec": "4c60cecba214684d51f1cba1b777e9c0291291af29e7c11b9dcfd7162a41cbe4",
     "codecs/msrle32/Makefile.in": "6235361a7934d54ea87b666379db41899740ec4318485a81f7d9421912539465",
     "codecs/msrle32/msrle32.spec": "723f04dd0019ff6207006445b0e9f721a3a52f6bc43a0ed5f5bf15277801e768",
     "codecs/msvfw32/Makefile.in": "8114d19a3ad0a70ff7fc23c98e8c02984dee53fd4547de55266fc4c0533492d5",

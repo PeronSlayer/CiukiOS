@@ -216,6 +216,27 @@ stored; `hp_store.active` is whatever the file says (first profile by default) a
 not read the stored disable/remove/driver state yet; the General tab of System Properties still reports memory read at
 start-up; the pager has no user-mode query.
 
+## fx-bc Device Manager reports
+
+Device Manager's Print action implements the three report choices described
+in the Windows 98 Resource Kit, `wrkc24_3.htm`: System summary, Selected class
+or device, and All devices and system summary. The selected report is disabled
+at the Computer root. A report includes the retained inventory generation,
+an explicit truncation marker when needed, device status/driver/profile
+policy and assigned resources. Unknown resource extents remain bases;
+known half-open kernel ranges are printed with their inclusive last address.
+No report causes hardware discovery or raw device access.
+
+After report selection the standard native Print dialog supplies printer,
+copies, page range and Print to File. Its worker owns an immutable text copy
+and publishes through the existing spooler. The applet routes toolkit worker
+notifications to the completion channel its custom event loop actually waits
+on; Close joins the producer before releasing UI/notification resources.
+Keyboard's Hardware button opens this same Device Manager at the first
+retained keyboard record without changing the language layout.
+Host integration tests cover report scopes, cancellation, queue production,
+printer-output readback and failures (`docs/validation/fx-bc-cp.md`).
+
 ## G30B runtime settings (2026-10-24)
 
 Research before implementation: the owner's Windows 98 Resource Kit, `wrkc24_3.htm`
@@ -260,14 +281,23 @@ Implementation decisions:
   MAC and availability changes rebase each source; a reset never creates a large
   rate. No new syscall or counter ABI is needed.
 - Performance edits persist in `/system/settings/performance.cfg`, with restart
-  notice and validation. Graphics exposes the implemented Full/None choices;
-  intermediate Windows driver compatibility levels are not emulated. Virtual
-  memory uses the existing system-volume backing file and 16 MiB extent granularity;
-  manual limits stay inside the existing 1 GiB metadata limit and keep the disk
-  free-space reserve. File-system read-ahead can be disabled; Mobile uses a shorter
-  dirty-age interval; Server a longer one (500/1000/2000 ms are CiukiOS
-  scheduling choices, not Windows registry constants). Name/path cache sizing
-  remains a gap: this filesystem has no corresponding VFAT name-cache model. No unmeasured physical-memory/cache ceiling is increased.
+  notice and validation. fx-bc-cp adds all four acceleration levels (Full,
+  software cursor, reduced MMIO/blits, None); the presenter and native batch
+  gates enforce the selected cursor policy. Legacy value 1 stays Full.
+  Virtual memory keeps the automatic 16 MiB steps, 1 GiB ceiling and disk
+  reserve; manual KiB limits use short first/last extents, including a zero
+  minimum. The minimum rounds up and maximum down to whole 4-KiB pages;
+  the UI rejects a range containing no page. Old MiB configuration keys are
+  converted when loading. FAT allocation slack is excluded from capacity
+  and budgeted conservatively against the disk reserve. A mounted fixed FAT
+  letter can be selected; deferred census/write qualification keeps the
+  request pending before binding, independently of log initialization. Removable and read-only media are
+  refused. Desktop/Mobile/Server select the Resource Kit's 677/337/2729 name
+  and 32/16/64 path cache capacities, allocated lazily and invalidated by FAT
+  publication/media generations and raw-rewrite epochs. Read-ahead can be
+  disabled; Mobile/Server keep the existing 500/1000/2000 ms dirty ages.
+  Automatic memory limits are unchanged. See `docs/validation/fx-bc-cp.md`.
+
 
 G30B host evidence and limits: assembled loader replay covers default/timeout,
 manual choice and exact retained configuration; production runtime models cover

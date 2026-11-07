@@ -191,7 +191,7 @@ static void test_voice_engines(void)
         vh.codec_busy_until=vh.command_delay=0;
         CHECK(audio.caps.backend == (unsigned)kind && audio.caps.output_rate == 48000 && audio.caps.codec_id == 0x41445348);
         CHECK(!audio_backend_master(&(struct ciuki_mixer_master){.mute=1}) && (vh.codec[1] & 0x8000));
-        CHECK(!audio_backend_master(&(struct ciuki_mixer_master){0}) && !(vh.codec[1] & 0x8000));
+        CHECK(!audio_backend_master(&(struct ciuki_mixer_master){.left=100,.right=100}) && !(vh.codec[1] & 0x8000));
         for (unsigned i = 0; i < 8; i++) CHECK(!audio_backend_publish(marker));
         CHECK(!audio_backend_start());
         unsigned voice = kind == AUDIO_ALI5451 ? 0 : 32;
@@ -299,7 +299,7 @@ static void test_voice_engines(void)
         CHECK(audio_backend_init()==-EIO && d->state.quarantine);
         for(unsigned j=0;j<8;j++) if(d->claims[j]>=0) CHECK(registry_get(d->claims[j])->state==RS_QUARANTINED);
         unsigned writes = vh.codec_writes;
-        CHECK(audio_backend_master(&(struct ciuki_mixer_master){0})==-EIO && vh.codec_writes==writes);
+        CHECK(audio_backend_master(&(struct ciuki_mixer_master){.left=100,.right=100})==-EIO && vh.codec_writes==writes);
         vh.stop_stuck = false; audio_backend_shutdown();
         CHECK(pages_used == held && d->state.quarantine && vh.codec_writes == writes);
         voice_dispose_quarantine();

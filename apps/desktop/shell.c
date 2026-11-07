@@ -3929,9 +3929,20 @@ static uint32_t desktop_colour(const struct desktop *d)
 {
     return d->sh.cfg.desktop_color == CFG_DESKTOP_COLOR ? desk_theme->desktop : d->sh.cfg.desktop_color;
 }
+int desk_web_icon_hit(const struct desktop *d,int x,int y)
+{ return d->sh.cfg.desktop_icons && icon_hit(d,x,y)>=0; }
 void desk_shell_background(struct desktop *d, struct desk_box clip)
 {
     bind(d);
+    if(desk_web_paint(d,(struct desk_box){0})) {
+        /* Changing HTML invalidates the cached icon background. Rebuild only
+         * the damaged rectangle, then paint icons over those live pixels. */
+        d->sh.background_valid=0;
+        if(d->sh.wall && d->sh.wall_valid && d->sh.wall_w==d->width && d->sh.wall_h==d->height) {
+            for(int y=clip.y;y<clip.y+clip.h;y++) memcpy(d->pixels+(size_t)y*d->width+clip.x,d->sh.wall+(size_t)y*d->width+clip.x,(size_t)clip.w*4);
+        } else { struct du_canvas c=canvas(d,clip);du_fill(&c,R(clip),desktop_colour(d)); }
+        desk_web_paint(d,clip);draw_icons(d,clip);draw_band(d,clip);return;
+    }
     if (d->sh.wall && d->sh.wall_valid && d->sh.wall_w == d->width && d->sh.wall_h == d->height) {
         struct desk_shell *s=&d->sh;
         int outline=d->focus<0 && !s->levels;
@@ -5550,9 +5561,48 @@ void desk_shell_motion(struct desktop *d)
         d->sh.hover_since=target ? (d->now_ns ? d->now_ns : 1) : 0;
     } else if (target && !d->sh.hover_since) d->sh.hover_since=d->now_ns ? d->now_ns : 1;
 }
+static uint32_t web_hash(const struct cfg_web_item *item,unsigned revision,int enabled)
+{
+    uint32_t h=2166136261u;
+    for(const unsigned char *p=(const unsigned char *)item->url;*p;p++) h=(h^*p)*16777619u;
+    unsigned values[]={(unsigned)item->x,(unsigned)item->y,(unsigned)item->width,(unsigned)item->height,revision,(unsigned)enabled};
+    for(unsigned i=0;i<sizeof(values)/sizeof(*values);i++) h=(h^values[i])*16777619u;
+    return h ? h : 1;
+}
+static void web_sync(struct desktop *d)
+{
+    if(d->sh.user_gate || d->sh.gate || d->power.state || d->saver_active || d->v3_lease_state) return;
+    for(unsigned slot=0;slot<CFG_WEB_ITEMS;slot++) {
+        struct cfg_web_item *item=&d->sh.cfg.web[slot];
+        uint32_t hash=web_hash(item,d->sh.cfg.web_revision,d->sh.cfg.web_enabled);
+        int changed=d->sh.web_hash[slot]!=hash,existing=0;
+        if(changed) { d->sh.web_hash[slot]=hash;d->sh.web_started&=~(1u<<slot);d->sh.web_tries[slot]=0;d->sh.web_retry[slot]=0; }
+        for(int i=0;i<DESK_CLIENTS;i++) if(d->clients[i].window && d->clients[i].web_slot==slot+1) {
+            existing=1;if(changed) desk_request_close(d,i);
+        }
+        if(existing || !d->sh.cfg.web_enabled || !*item->url || !cfg_web_url_valid(item->url) ||
+            d->now_ns<d->sh.web_retry[slot] || d->sh.web_tries[slot]>=3) continue;
+        /* The asynchronous launcher may not yet have created its window. */
+        if(d->sh.web_started&(1u<<slot)) d->sh.web_started&=~(1u<<slot);
+        int width=item->width<(int)d->width ? item->width : (int)d->width;
+        int height=item->height<(int)d->height-2*DESK_BAR ? item->height : (int)d->height-2*DESK_BAR;
+        if(width<300 || height<200) continue;
+        int x=item->x,y=item->y;if(x+width>(int)d->width)x=(int)d->width-width;
+        if(y<DESK_BAR)y=DESK_BAR;
+        if(y+height>(int)d->height-DESK_BAR)y=(int)d->height-DESK_BAR-height;
+        char geometry[80];snprintf(geometry,sizeof(geometry),"--desktop-web=%u,%d,%d,%d,%d",slot+1,x,y,width,height);
+        const char *args[]={geometry,item->url};
+        int e=desk_task_launch_args(d,"netsurf",args,2);
+        d->sh.web_tries[slot]++;d->sh.web_retry[slot]=d->now_ns+30000000000ull;
+        if(e>=0) d->sh.web_started|=1u<<slot;
+        /* One queued launch per shell turn keeps ordinary startup responsive. */
+        return;
+    }
+}
 void desk_shell_tick(struct desktop *d)
 {
     if (!d->shell) return;
+    web_sync(d);
     service_notice_next(d);
     for (int i=0;i<DESK_CLIENTS;i++) {
         struct desk_client *c=&d->clients[i];

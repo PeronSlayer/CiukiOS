@@ -7,17 +7,28 @@
 extern int audio_power_quiesce(void);
 extern int usb_power_quiesce(void);
 extern int net_power_quiesce(void);
+extern bool input_power_resume_ready(void) __attribute__((weak));
 /* Optional only for standalone host/provider harnesses. The kernel links
  * the DOS owner: return/capture it before touching device or firmware state. */
 extern int dosvm_fullscreen_prepare_power(void) __attribute__((weak));
 extern void dosvm_fullscreen_finish_power(void) __attribute__((weak));
-static bool display_terminal;
+static bool display_terminal,display_held;
 static int display_prepare(void)
 { return dosvm_fullscreen_prepare_power ? dosvm_fullscreen_prepare_power() : 0; }
 static void display_resume(void)
 {
-    if (!display_terminal && dosvm_fullscreen_finish_power) dosvm_fullscreen_finish_power();
+    if (!display_terminal && !display_held && dosvm_fullscreen_finish_power) dosvm_fullscreen_finish_power();
 }
+/* ACPI must return a DOS hardware owner before saving the physical VBE
+ * state, and retain inhibition until the restored desktop is published. */
+int power_devices_display_prepare(void)
+{
+    if(display_held)return -EBUSY;
+    display_terminal=false;int e=display_prepare();
+    if(e)display_resume();else display_held=true;return e;
+}
+void power_devices_display_finish(void)
+{if(display_held){display_held=false;display_resume();}}
 /* The platform's quiesce step (APM critical suspend, the forced fence's
  * first part): network, audio and USB. Never storage: a critical suspend
  * resumes, and ATA has its own reversible transition (ata_power_suspend /
@@ -85,9 +96,10 @@ int power_devices_quiesce_preflight(struct power_refusal *out)
  * rolls back its own partial work; this coordinator reverses earlier ones. */
 static unsigned sleep_stage;
 static bool sleep_failed, sleep_preparing;
+void power_devices_resume_failed(void){sleep_failed=true;}
 bool power_devices_resume_ready(void)
 {
-    return !sleep_failed && net_power_resume_ready() && audio_power_resume_ready() &&
+    return !sleep_failed && (!input_power_resume_ready || input_power_resume_ready()) && net_power_resume_ready() && audio_power_resume_ready() &&
         usb_power_resume_ready() && ata_power_resume_ready();
 }
 int power_devices_resume(void)
@@ -107,7 +119,7 @@ int power_devices_suspend(void)
     if (sleep_stage || sleep_preparing) return -EBUSY;
     if (!power_devices_resume_ready()) return -ENOTSUP;
     sleep_preparing = true;
-    int e = display_prepare();
+    int e = display_held ? 0 : display_prepare();
     if (e) { display_resume(); sleep_preparing = false; return e; }
     e = net_power_suspend();
     if (!e) { sleep_stage = 1; e = audio_power_suspend(); }

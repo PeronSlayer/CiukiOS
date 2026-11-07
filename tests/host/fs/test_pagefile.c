@@ -6,6 +6,9 @@
  * f0-49b: trailing trim then regrowth over a cluster another file reused.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "pagefile.h"
+#include <ciuki/system_settings.h>
+static struct system_perf manual_performance={0,3,1,0,16384,1048576,2};
+const struct system_perf *system_performance(void) { return &manual_performance; }
 #include "fat.h"
 #include "fake.h"
 #include "scan.h"
@@ -443,6 +446,81 @@ static void trim_regrow_reuse(void)
            released, n);
 }
 
+/* fx-bc-cp: exact short extents with independent file-size and page readback.
+ * The ordinary policy remains in force for every earlier case. */
+static void short_extents(void)
+{
+    CHECK(!fake_open(&f,image));mount();
+    struct vfs_table table;CHECK(!vfs_table_init(&space,&table,2));
+    struct fat_entry entry;
+    CHECK(!vfs_stat(&table,"C:/SEED.BIN",&entry));
+    unsigned hits=space.name_cache_hits,paths=space.path_cache_hits;
+    CHECK(!vfs_stat(&table,"C:/SEED.BIN",&entry));
+    CHECK(space.name_cache_hits>hits && space.path_cache_hits>paths);
+    int file=vfs_open(&table,"C:/CACHED.TXT",VFS_WRITE|VFS_CREATE,VFS_DENY_NONE,0);CHECK(file>=0);
+    size_t written;CHECK(!vfs_write(&table,file,"old",3,&written) && written==3);CHECK(!vfs_close(&table,file));
+    CHECK(!vfs_stat(&table,"C:/CACHED.TXT",&entry) && entry.size==3);
+    CHECK(!vfs_delete(&table,"C:/CACHED.TXT"));
+    CHECK(vfs_stat(&table,"C:/CACHED.TXT",&entry)==-FS_ENOENT);
+    file=vfs_open(&table,"C:/CACHED.TXT",VFS_WRITE|VFS_CREATE,VFS_DENY_NONE,0);CHECK(file>=0);
+    CHECK(!vfs_write(&table,file,"new-longer",10,&written) && written==10);CHECK(!vfs_close(&table,file));
+    CHECK(!vfs_stat(&table,"C:/CACHED.TXT",&entry) && entry.size==10);
+    CHECK(!vfs_delete(&table,"C:/CACHED.TXT"));vfs_table_destroy(&table);
+    manual_performance.vm=1;manual_performance.min_kib=7168;manual_performance.max_kib=39936;
+    uint32_t existing;open_pagefile(&existing);CHECK(existing==1);
+    struct pager_map map;
+    for(unsigned i=0;i<3;i++) {
+        CHECK(!pagefile_backend.grow(&pf,i,&map));
+        CHECK(mapped(&map)==(i ? 4096u : 1792u));
+        unsigned slot=mapped(&map)-1;fill(slot,0x12+i);CHECK(!page_io(true,&map,slot,page,PAGER_MANDATORY));
+        uint8_t copy[PAGER_PAGE];memcpy(copy,page,sizeof(copy));memset(page,0,sizeof(copy));
+        CHECK(!page_io(false,&map,slot,page,PAGER_DEMAND) && !memcmp(copy,page,sizeof(copy)));
+    }
+    CHECK(pagefile_backend.grow(&pf,3,&map)==-FS_ENOSPC);
+    CHECK(!vfs_handle_stat(&pf.table,pf.handle,&entry,0) && entry.size==39*MIB);
+    CHECK(!pagefile_backend.shrink(&pf,1));CHECK(!vfs_handle_stat(&pf.table,pf.handle,&entry,0) && entry.size==7*MIB);
+    pagefile_close(&pf);open_pagefile(&existing);CHECK(existing==1);pagefile_close(&pf);
+    /* New maximum below 16 MiB, and zero minimum. */
+    manual_performance.min_kib=0;manual_performance.max_kib=3072;
+    open_pagefile(&existing);CHECK(existing==1);
+    CHECK(!pagefile_backend.grow(&pf,0,&map) && mapped(&map)==768);
+    CHECK(!vfs_handle_stat(&pf.table,pf.handle,&entry,0) && entry.size==3*MIB);
+    CHECK(!pagefile_backend.shrink(&pf,0));pagefile_close(&pf);
+    manual_performance=system_perf_default();open_pagefile(&existing);CHECK(!existing);
+    CHECK(!pagefile_backend.grow(&pf,0,&map));pagefile_close(&pf);
+    unmount();clean_scan(false);CHECK(!fsck_status());fake_close(&f);
+    puts("PASS fx-bc-cp role name/path hits, mutation invalidation, exact 7/39 and 0/3 MiB pagefiles, page readback and clean fsck");
+}
+
+/* KiB boundaries inside 8-KiB FAT clusters: two extents share a physical
+ * cluster without sharing any page; the last allocation's slack stays hidden. */
+static void subcluster_extents(void)
+{
+    CHECK(!fake_open(&f,image));mount();
+    manual_performance.vm=1;manual_performance.min_kib=4;manual_performance.max_kib=21;
+    uint32_t existing;open_pagefile(&existing);CHECK(!existing && pf.cluster_bytes==8192);
+    uint64_t raw,free_bytes,capacity;uint32_t cb;
+    CHECK(!vfs_free_space(&pf.table,pf.drive,&raw,&cb) && cb==8192);
+    CHECK(!pagefile_backend.space(&pf,&free_bytes,&capacity) && free_bytes+4096==raw);
+    struct pager_map first,last;CHECK(!pagefile_backend.grow(&pf,0,&first) && mapped(&first)==1);
+    struct vfs_pagefile_run beyond[1];struct vfs_pagefile_cursor cursor={0};unsigned used=0;uint32_t got=0;
+    CHECK(vfs_pagefile_map(&pf.table,pf.handle,&cursor,1,1,beyond,1,&used,&got,0)==-FS_EINVAL);
+    fill(0,0x123);uint8_t saved[PAGER_PAGE];memcpy(saved,page,sizeof(saved));
+    CHECK(!page_io(true,&first,0,page,PAGER_MANDATORY));
+    CHECK(!pagefile_backend.grow(&pf,1,&last) && mapped(&last)==4);
+    CHECK(last.run[0].lba==first.run[0].lba+8);
+    for(unsigned i=0;i<4;i++) { fill(i,0x987);CHECK(!page_io(true,&last,i,page,PAGER_MANDATORY)); }
+    memset(page,0,sizeof(saved));CHECK(!page_io(false,&first,0,page,PAGER_DEMAND) && !memcmp(page,saved,sizeof(saved)));
+    struct fat_entry entry;CHECK(!vfs_handle_stat(&pf.table,pf.handle,&entry,0) && entry.size==20480);
+    CHECK(pagefile_backend.grow(&pf,2,&last)==-FS_ENOSPC);
+    pagefile_close(&pf);manual_performance.max_kib=13;
+    open_pagefile(&existing);CHECK(existing==2);
+    CHECK(!vfs_handle_stat(&pf.table,pf.handle,&entry,0) && entry.size==12288);
+    CHECK(!pagefile_backend.grow(&pf,1,&last) && mapped(&last)==2);
+    pagefile_close(&pf);unmount();clean_scan(false);CHECK(!fsck_status());fake_close(&f);
+    puts("PASS KiB 4/21 then 4/13: 8-KiB FAT cluster, distinct partial-extent pages, bounded maximum, reopen and fsck");
+}
+
 /* ---- 3: small clusters and a full volume ---- */
 static void small_and_full(const char *small, const char *full)
 {
@@ -479,12 +557,14 @@ static void small_and_full(const char *small, const char *full)
 
 int main(int argc, char **argv)
 {
-    CHECK(argc == 4);
+    CHECK(argc == 4 || (argc==3 && !strcmp(argv[2],"--subcluster")));
     image = argv[1];
+    if(argc==3) { subcluster_extents();CHECK(!blk_request_pool_host_cleanup());return 0; }
     lifecycle();
     persistent_reboots();
     power_cuts();
     trim_regrow_reuse();
+    short_extents();
     small_and_full(argv[2], argv[3]);
     CHECK(!blk_request_pool_host_cleanup());
     printf("PASS M4-FS pagefile adapter checks=%u\n", checks);

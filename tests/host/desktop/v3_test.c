@@ -113,6 +113,9 @@ static void protocol(void)
     msg(&m,DESK_CREATE_WINDOW,36,1,1); m.fd_count=1; m.fds[0]=9;
     desk_put32(m.data+16,DESK_V3_CONTEXTHELP); desk_put32(m.data+36,32); desk_put32(m.data+40,32); desk_put32(m.data+44,1); desk_put32(m.data+48,0);
     assert(desk_parse(&m,1,&s,&p) && p.style==DESK_V3_CONTEXTHELP);
+    desk_put32(m.data+16,DESK_V3_POPUP|DESK_V3_DESKTOP);check_packet(&m,1,&s);
+    desk_put32(m.data+16,DESK_V3_DESKTOP);assert(!desk_parse(&m,1,&s,&p));
+    desk_put32(m.data+16,DESK_V3_POPUP|DESK_V3_DESKTOP|DESK_V3_TOPMOST);assert(!desk_parse(&m,1,&s,&p));
     desk_put32(m.data+16,DESK_V3_STYLES+1); assert(!desk_parse(&m,1,&s,&p));   /* hidden-at-create is the versioned state tail, not a style bit */
     msg(&m,DESK_V3_PLACE,28,1,1); desk_put32(m.data+24,32); desk_put32(m.data+28,32); desk_put32(m.data+32,1); desk_put32(m.data+40,DESK_V3_CONTEXTHELP|DESK_V3_TOPMOST);
     assert(desk_parse(&m,1,&s,&p) && p.style==(DESK_V3_CONTEXTHELP|DESK_V3_TOPMOST));
@@ -167,6 +170,26 @@ static void cleanup(void)
     desk_render_release(&d); fake_ops.unmap(d.pixels,(800*600*4+4095)&~4095u); fake_ops.close(1);
     free(d.sh.icons); free(d.sh.wall); free(d.sh.background); free(d.v3_links);
     assert(!fake_live());
+}
+static void web_admission(void)
+{
+    setup();int root=peer(10,42);int focused=d.focus;
+    for(unsigned attempt=0;attempt<4;attempt++) {
+        int fd=20+(int)attempt;fake_surface(fd,320,240,0x123456);
+        struct ciuki_message m;msg(&m,DESK_CREATE_WINDOW,49,1,1);m.fd_count=1;m.fds[0]=fd;
+        desk_put32(m.data+16,DESK_V3_POPUP|DESK_V3_DESKTOP);
+        desk_put32(m.data+28,160);desk_put32(m.data+32,100);desk_put32(m.data+36,320);desk_put32(m.data+40,240);desk_put32(m.data+44,1);
+        desk_put32(m.data+48,13);memcpy(m.data+52,"Desktop Web 1",13);
+        int e=desk_v3_receive(&d,root,&m);
+        if(attempt<3)assert(e==-EPERM);else assert(!e);
+        if(attempt==0)strcpy(d.clients[root].application,"netsurf");
+        if(attempt==1)d.sh.cfg.web_enabled=1;
+        if(attempt==2)strcpy(d.sh.cfg.web[0].url,"file:///Documents/Desktop.html");
+    }
+    int web=-1;for(int i=0;i<DESK_CLIENTS;i++)if(d.clients[i].web_slot==1)web=i;
+    assert(web>=0 && !desk_task_visible(&d.clients[web]) && d.focus==focused);
+    assert(!desk_minimize_all(&d) && !d.clients[web].minimized);
+    cleanup();puts("PASS Web admission: launched NetSurf identity, enabled/configured slot, no focus or task button, Show Desktop preserves content");
 }
 static void flush(void)
 { for (int i=0;i<DESK_CLIENTS;i++) desk_flush(&d,i); }
@@ -1190,6 +1213,6 @@ int main(int argc,char **argv)
 #ifdef DESKTOP_ADAPTER_FIXTURE
     production_lease_replay();
 #endif
-    creation_typeahead(); protocol(); appearance_snapshots(); high_contrast_snapshot(); ownership(); modal_page_shown(); stale_updates(); window_order(); help_broker(); context_help(); input_and_lease(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); ping_receive_budget(); frames(argv[2]);
+    web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); high_contrast_snapshot(); ownership(); modal_page_shown(); stale_updates(); window_order(); help_broker(); context_help(); input_and_lease(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); ping_receive_budget(); frames(argv[2]);
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

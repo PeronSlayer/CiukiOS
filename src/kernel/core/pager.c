@@ -17,12 +17,12 @@
 static unsigned pager_min_extents(void)
 {
     const struct system_perf *p = system_performance ? system_performance() : 0;
-    return p && p->vm == 1 ? p->min_mb / 16 : PAGER_MIN_EXTENTS;
+    return p && p->vm == 1 ? system_swap_count(p, p->min_kib) : PAGER_MIN_EXTENTS;
 }
 static unsigned pager_max_extents(void)
 {
     const struct system_perf *p = system_performance ? system_performance() : 0;
-    return p && p->vm == 1 ? p->max_mb / 16 : PAGER_MAX_EXTENTS;
+    return p && p->vm == 1 ? system_swap_count(p, p->max_kib) : 64u;
 }
 
 #include <ciuki/sync.h>
@@ -490,7 +490,9 @@ static int grow_one(void)
     if (pager.extents >= pager_max_extents()) return -PAGER_ENOSPC;
     uint64_t free = 0, capacity = 0;
     int e = pager.backend->space ? pager.backend->space(pager.ctx, &free, &capacity) : -PAGER_EIO;
-    if (!e && free < disk_reserve(capacity) + PAGER_EXTENT_BYTES) e = -PAGER_ENOSPC;
+    const struct system_perf *p = system_performance ? system_performance() : 0;
+    unsigned bytes = (system_swap_end_kib(p, pager.extents + 1) - system_swap_end_kib(p, pager.extents)) << 10;
+    if (!e && free < disk_reserve(capacity) + bytes) e = -PAGER_ENOSPC;
     struct pager_map map;
     if (!e) e = pager.backend->grow(pager.ctx, pager.extents, &map);
     if (!e) e = publish_extent(pager.extents, &map);
@@ -502,7 +504,7 @@ static int grow_one(void)
     }
     pager.stats.grows++;
     klog("[pager] grow extents=%u capacity=%u runs=%u free_mib=%u",
-         pager.extents, pager.capacity, map.runs, (unsigned)((free - PAGER_EXTENT_BYTES) >> 20));
+         pager.extents, pager.capacity, map.runs, (unsigned)((free - bytes) >> 20));
     return 0;
 }
 static bool open_store(void)
@@ -537,7 +539,7 @@ static bool open_store(void)
     pager.opened = true;
     pager.state = PAGER_ACTIVE;
     while (!e && pager.extents < pager_min_extents()) e = grow_one();
-    if (!pager.extents) {
+    if (!pager.extents && (e || pager_min_extents())) {
         pager.state = PAGER_FAILED; publish();
         klog("[pager] attach result=%d swap=none commit=ram", e ? e : -PAGER_ENOSPC);
         return false;

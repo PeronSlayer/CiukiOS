@@ -166,7 +166,8 @@ static void count(uint16_t event)
  * the session is concealed before the machine sleeps; LOGON then locks an
  * owner with a password and restores a passwordless one. ACPI sleeping
  * states are entered only by OSPM (ACPI 1.0b/2.0 section 9.1) and CiukiOS
- * enters none (power-policy.md, Stand by item 21). */
+ * now enters qualified S1 through the exclusive ACPI worker and the same
+ * trusted desktop gate. S3 still requires its separate waking context. */
 void security_attention_resume(void) __attribute__((weak));
 /* A call-73 Stand by returned: the BIOS's own resume notification of that
  * suspend (APM 1.2 4.3.4) may still be queued. It is consumed by the next
@@ -218,6 +219,24 @@ int power_source_standby(void)
     struct power_source_ops ops = provider_ops; off_running = true; irq_restore(f);
     int e = ops.standby ? ops.standby(ops.ctx) : -ENOTSUP;
     f = irq_save(); off_running = false; resume_echo = true; irq_restore(f);   /* sec-k08 */
+    return e;
+}
+bool power_source_can_hibernate(void)
+{
+    uint32_t f=irq_save();struct power_source_ops ops=provider_ops;
+    bool ready=source.active && !stopped && !off_running && !handoff_pending;
+    irq_restore(f);
+    return ready && ops.can_hibernate && ops.hibernate && ops.can_hibernate(ops.ctx) &&
+        power_devices_resume_ready && power_devices_resume_ready();
+}
+int power_source_hibernate(void)
+{
+    if(!power_source_can_hibernate())return -ENOTSUP;
+    uint32_t f=irq_save();
+    if(off_running || stopped || handoff_pending || !source.active) { irq_restore(f);return -EBUSY; }
+    struct power_source_ops ops=provider_ops;off_running=true;irq_restore(f);
+    int e=ops.hibernate(ops.ctx);
+    f=irq_save();off_running=false;resume_echo=true;irq_restore(f);
     return e;
 }
 int power_source_cancel_standby(void)

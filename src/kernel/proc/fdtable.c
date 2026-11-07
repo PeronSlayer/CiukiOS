@@ -8,6 +8,18 @@
 #include <ciuki/supervisor.h>
 #include <ciuki/signal.h>
 #include "fd_storage.h"
+#include "../fs/network_runtime.h"
+#include "../fs/network_native.h"
+#pragma weak np_open
+#pragma weak np_io
+#pragma weak np_close
+#pragma weak np_handle_check
+#pragma weak px_network_io_locked
+#pragma weak px_network_resize_locked
+#pragma weak px_network_close_locked
+#pragma weak px_network_flush_locked
+#pragma weak network_runtime_init
+#pragma weak network_session_restore
 #include <ciuki/audio.h>
 #include <ciuki/com.h>
 #pragma weak com_device_close
@@ -112,7 +124,7 @@ struct file_description *file_description_new(uint32_t flags)
  * (not yet provisioned) volume keeps that ban until it is bound. */
 static bool win32_protected_file(const struct file_description *d)
 {
-    if (!d->win32) return false;
+    if (!d->win32 || (d->node && d->node->network)) return false;
     bool managed = d->node && d->node->drive < 26 && d->node->space->vfs->policy[d->node->drive];
     const struct px_node *child = 0;
     for (const struct px_node *n=d->node;n && n->parent && n!=n->parent;child=n,n=n->parent)
@@ -140,8 +152,9 @@ int file_description_close(struct file_description *d)
         while (*at && *at != d) at = &(*at)->next;
         if (*at) *at = d->next;
         vfs_description_unlock_locked(s->vfs,&d->lock_description);
-        if (d->delete_on_close && !win32_protected_file(d)) d->node->delete_pending=true;
-        if (d->node->generation==s->vfs->generation[d->node->drive] && d->node->volume==s->vfs->volumes[d->node->drive])
+        if (d->delete_on_close && !d->node->network && !win32_protected_file(d)) d->node->delete_pending=true;
+        if(d->node->network) err=px_network_close_locked(d);
+        if (!d->node->network && d->node->generation==s->vfs->generation[d->node->drive] && d->node->volume==s->vfs->volumes[d->node->drive])
             err=px_delete_finish_locked(d->node);
         vfs_identity_put(s->vfs,d->identity);
         { int drop=px_drop_locked(d->node); if (!err) err=drop; }
@@ -249,6 +262,13 @@ int file_open(struct process *p, const char *path, uint32_t flags, uint32_t mode
 
 int file_seek_locked(struct file_description *d, int64_t off, uint32_t whence, int64_t *out)
 {
+    if(d->node->network) {
+        int e=d->network_token ? VFS_PROVIDER_IO(d->node->space->vfs,np_handle_check(d->node->space->vfs->network,d->node->network->id,d->network_token)) : 0;
+        if(e) return e;
+        uint64_t base=whence==SEEK_SET ? 0 : whence==SEEK_CUR ? d->position : d->node->network->info.size;
+        if(whence>SEEK_END || (off<0 && (uint64_t)(-(off+1))+1>base) || (off>=0 && (uint64_t)off>(uint64_t)INT64_MAX-base)) return -EINVAL;
+        d->position=off<0 ? base-((uint64_t)(-(off+1))+1) : base+(uint64_t)off; d->cursor=0; *out=(int64_t)d->position; return 0;
+    }
     int live=px_ro_check_locked(d->node); if (live) return live;
     if (!vfs_identity_live(d->node->space->vfs,d->identity)) return -EIO;
     if (whence > SEEK_END) return -EINVAL;
@@ -346,6 +366,10 @@ int file_description_authorize_locked(struct file_description *d, unsigned acces
 {
     struct px_node *n = d ? d->node : 0;
     if (!n || !access) return 0;
+    if(n->network && d->network_token) {
+        int e=VFS_PROVIDER_IO(n->space->vfs,np_handle_check(n->space->vfs->network,n->network->id,d->network_token));
+        if(e) return e;
+    }
     if (n->kind != PX_FILE && n->kind != PX_DIRECTORY && n->kind != PX_MNT && n->kind != PX_DEV) return 0;
     struct process *p = proc_current ? proc_current() : 0;
     if (!p) return 0; /* kernel task: SYSTEM work, no user process context */
@@ -413,6 +437,7 @@ static void share_merge(struct px_node *n, const struct fat_cursor *c, struct fa
 static int description_io_locked(struct file_description *d, void *buffer, size_t bytes, bool write,
                     bool positioned, uint64_t offset, size_t *done, bool section)
 {
+    if(d->node->network) return px_network_io_locked(d,buffer,bytes,write,positioned,offset,done);
     vfs_tag_locked(d->node->space->vfs,write ? "write" : "read");
     vfs_site_locked(d->node->space->vfs,"native");
     *done = 0;
@@ -513,6 +538,7 @@ int file_section_io_locked(struct file_description *d,void *buffer,size_t bytes,
 }
 int file_truncate_locked(struct file_description *d, uint64_t length)
 {
+    if(d->node->network) return px_network_resize_locked(d,length);
     vfs_tag_locked(d->node->space->vfs,"truncate");
     vfs_site_locked(d->node->space->vfs,"native");
     if (win32_protected_file(d)) return -EACCES;
@@ -538,6 +564,7 @@ int file_truncate_locked(struct file_description *d, uint64_t length)
 }
 int file_sync_locked(struct file_description *d)
 {
+    if(d->node->network) return px_network_flush_locked(d);
     vfs_tag_locked(d->node->space->vfs,"commit");
     vfs_site_locked(d->node->space->vfs,"native");
     int live=px_ro_check_locked(d->node); if (live) return live;
@@ -549,6 +576,11 @@ int file_sync_locked(struct file_description *d)
 }
 int files_stdio(struct process *p)
 {
+    if(network_session_restore && p->cwd && p->subject) {
+        struct px_node *cwd=p->cwd;
+        int e=network_session_restore(cwd->space->vfs,p->subject);
+        if(e && e!=-EACCES && e!=-ENODEV && klog) klog("[net] restore errno=%d",e);
+    }
     int fd = file_open(p, "/dev/null", O_RDONLY, 0);
     if (fd < 0) return fd;
     if (fd != 0) { file_dup(p, fd, 0, true, 0); file_close(p, fd); }
@@ -593,6 +625,10 @@ int files_bootstrap(struct vfs *v)
     struct px_namespace *s;
     int err = files_attach(v, &s);
     if (err) return err;
+    if(network_runtime_init) {
+        int e=network_runtime_init(v);
+        if(e && klog) klog("[net] provider registration errno=%d",e);
+    }
     struct process *p = proc_supervisor();
     if (!p->cwd) { p->cwd = s->root; px_retain(p->cwd); p->cwd_retain = px_retain; p->cwd_release = px_release; }
     if (!p->fds) { p->fds = proc_fds_new(); if (!p->fds) return -ENOMEM; }
@@ -686,6 +722,7 @@ static int image_store(struct file_image *image, uint32_t index, const uint8_t *
 /* One positioned read of exactly `bytes` into the run buffer. */
 struct image_source {
     int (*read)(struct image_source *, uint32_t offset, uint32_t bytes);
+    int network_token;
     uint8_t *buffer;
     bool whole;
     struct px_namespace *space;
@@ -898,6 +935,16 @@ static int image_fat(struct px_namespace *s, struct px_node *n, struct file_imag
     int drop = px_drop_locked(n);
     return err ? err : drop;
 }
+static int image_network_read(struct image_source *src,uint32_t offset,uint32_t bytes)
+{
+    struct vfs *v=src->space->vfs; unsigned done=0;
+    while(done<bytes) {
+        int n=VFS_PROVIDER_IO(v,np_io(v->network,src->node->network->id,src->network_token,
+                                    (uint64_t)offset+done,src->buffer+done,bytes-done,false));
+        if(n<=0) return n ? n : -EIO; done+=(unsigned)n;
+    }
+    return 0;
+}
 /* sec-k03: executable bytes are authorized as the subject that will run
  * them (READ|EXEC on the resolved object) before any byte is read; every
  * open re-authorizes, so a snapshot or image cache is never a grant. */
@@ -926,7 +973,21 @@ static int image_snapshot_open(void *cwd_arg, const struct security_subject *sub
         image->bytes<BLKDEV_READ_BYTES ? image->bytes : BLKDEV_READ_BYTES;
     void *buffer=!err && buffer_bytes ? fs_contig_alloc(buffer_bytes) : 0;
     if (!err && buffer_bytes && !buffer) err=-ENOMEM;
-    if (!err && !r.node->ro && r.node->volume) err = image_fat(s, r.node, image, buffer, whole);
+    if(!err && r.node->network) {
+        struct np_info info; struct px_network_node *remote=r.node->network;
+        px_retain(r.node);
+        int token=VFS_PROVIDER_IO(s->vfs,np_open(s->vfs->network,remote->id,remote->display,
+                     O_RDONLY|NP_OPEN_SHARE_VALID|(1u<<NP_OPEN_SHARE_SHIFT),&info));
+        if(token<0) err=token;
+        else {
+            if(info.size>UINT32_MAX) err=-ENOEXEC;
+            else { image->bytes=(uint32_t)info.size;
+                struct image_source src={.read=image_network_read,.network_token=token,.buffer=buffer,.whole=whole,.space=s,.node=r.node};
+                err=image_snapshot(image,&src); }
+            int close=VFS_PROVIDER_IO(s->vfs,np_close(s->vfs->network,remote->id,token)); if(!err) err=close;
+        }
+        px_release(r.node);
+    } else if (!err && !r.node->ro && r.node->volume) err = image_fat(s, r.node, image, buffer, whole);
     else if (!err) {
         struct image_source src = { .read = image_ro_read, .buffer = buffer, .whole = whole, .space = s, .node = r.node };
         err = image_snapshot(image, &src);

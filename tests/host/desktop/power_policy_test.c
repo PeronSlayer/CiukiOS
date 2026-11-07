@@ -27,6 +27,11 @@ static void apm_battery(struct ciuki_power_status *p, unsigned i, uint32_t prese
 }
 static void test_schemes(void)
 {
+    struct pp_config h;assert(!pp_load(&h,"power_button=hibernate\npower_lid=hibernate\npower_hibernate=0\n"));
+    assert(h.power_button==PP_BUTTON_HIBERNATE && h.lid==PP_LID_HIBERNATE && !h.hibernate);
+    char encoded[4096];assert(!pp_store(&h,encoded,sizeof(encoded)));
+    assert(strstr(encoded,"power_button=hibernate") && strstr(encoded,"power_hibernate=0"));
+
     struct pp_config c; pp_defaults(&c);
     assert(c.count == PP_BUILTIN && c.active == -1 && c.show_meter && c.power_button == PP_BUTTON_SHUTDOWN && c.lid == PP_LID_NONE);
     assert(!strcmp(c.schemes[PP_HOME].name, "Home/Office Desk") && !strcmp(c.schemes[PP_PORTABLE].name, "Portable/Laptop") &&
@@ -104,7 +109,7 @@ static void test_persistence(void)
     /* Rejected lines keep their defaults. */
     struct pp_config d;
     assert(pp_load(&d, "power_scheme=9\npower_scheme0=Wrong,1,2,3,4,5,6\npower_scheme1=Portable/Laptop,1200,900,1800,300,120,7\n"
-                       "power_scheme4=Gap,0,0,0,0,0,0\npower_alarm_low=1,101,0,1,0,0\npower_meter=2\npower_button=hibernate\n"
+                       "power_scheme4=Gap,0,0,0,0,0,0\npower_alarm_low=1,101,0,1,0,0\npower_meter=2\npower_button=hibernate-invalid\n"
                        "power_lid\npower_unknown=1\nother=kept\n") == 9);
     pp_defaults(&back); assert(!memcmp(&d, &back, sizeof(d)));
     assert(!pp_load(&d, NULL) && !memcmp(&d, &back, sizeof(d)));

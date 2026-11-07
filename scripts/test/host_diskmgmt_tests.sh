@@ -12,7 +12,7 @@ clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror -g -O1 
     src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c src/kernel/fs/partition.c \
     src/kernel/fs/path.c src/kernel/fs/fat.c src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c \
     src/kernel/fs/iso9660.c src/kernel/fs/ntfs_ro.c src/kernel/fs/ntfs_fs.c src/kernel/fs/mount.c \
-    src/kernel/fs/disklease.c src/kernel/drivers/blkpart.c src/kernel/lib/fmt.c \
+    src/kernel/fs/disklease.c src/kernel/fs/pagefile.c src/kernel/drivers/blkpart.c src/kernel/lib/fmt.c \
     sdk/libdisk/disk.c sdk/libdisk/format.c sdk/libdisk/sha256.c \
     apps/systools/diskmgmt_model.c tests/host/fs/fake.c tests/host/fs/test_diskmgmt.c -o "$out/test"
 "$out/test" "$out/disk.img" "$@"

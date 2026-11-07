@@ -1,0 +1,205 @@
+# Network filesystem providers
+
+CP worktree scope: native MPR/SMB and the management extension below are
+ported and host-tested here. References below to nw1 Win32/DOS front ends
+describe that lane's complete contract; their remaining changes/counter
+additions require lead integration and are not runtime evidence here.
+
+The lead's fx-bc nw1 decision uses the Windows 98 IFS Manager and Multiple
+Provider Router model. Network redirectors register as filesystem providers;
+file APIs resolve UNC paths and redirected drive letters through the same
+provider. The provider owns connections and remote handles for a logon session.
+
+The router, VFS ownership, SMB provider, production registration and profile
+backend are implemented. Host fixtures exercise real native descriptors,
+Win32 file-service calls, DOS INT 21h dispatch and persistent mapping restore
+against the shared router. The kernel netconn transport compiles for i686;
+independent Windows 98/Samba interoperability and guest qualification remain
+unverified. This remains a partial NW-12 implementation: it does not provide
+every WNet entry point, SMB authentication mode or file API. Files supplies the
+remembered-drive credential prompt through its storage worker.
+
+## Sources and comparison
+
+Windows 98 Resource Kit `wrkc28_5.htm`, **Installable File System Manager**,
+describes redirectors as filesystems registered under IFS Manager. Chapter 29
+describes the MPR; chapters 16 and 18 describe persistent connections and
+network logon. The local book was read from the owner's read-only extraction.
+[Microsoft's redirector description](https://learn.microsoft.com/en-us/windows/win32/fileio/network-redirectors)
+confirms that remote file operations pass through a filesystem driver.
+[WNetAddConnection2](https://learn.microsoft.com/en-us/windows/win32/api/winnetwk/nf-winnetwk-wnetaddconnection2w)
+distinguishes successful remembered device mappings from temporary connections.
+[WNetCancelConnection2](https://learn.microsoft.com/en-us/windows/win32/api/winnetwk/nf-winnetwk-wnetcancelconnection2w)
+defines busy disconnect and removal of remembered mappings.
+These are operation semantics; NT authentication/session architecture is not
+used as a description of Windows 98.
+
+The round-1 Files VFS kept its connection and mapping tables in each process.
+The new `src/kernel/fs/network_provider.[ch]` is the shared router core. Its
+`np_ops` registration interface separates filesystem operations from SMB wire
+transport and from user-profile storage. A registration is kernel-owned, never
+an arbitrary function pointer supplied by an application.
+`vfs_network_register` attaches that router to a VFS instance and
+`vfs_destroy` releases it. `vfs_network_smb_register` registers the SMB engine
+through `np_ops`; its platform transport supplies open/close and deadline
+callbacks. The kernel compiles the original SMB engine in its own translation
+unit. Native Files now uses ordinary file descriptors and
+`NET_PROVIDER_CONTROL`; its earlier private adapter is retained only for the
+standalone host wire/VFS fixture and is excluded from the native build.
+
+`files_bootstrap` registers the production SMB provider. `network_runtime.c`
+uses the verified session profile and the existing local FAT rename-replace
+transaction for `NETWORK.DAT`. A missing network provider cannot redirect a UNC
+path to an identically named local directory. `VFS_PROVIDER_IO` releases
+namespace and volume mutexes without requiring a physical disk reservation.
+Native descriptors retain server tokens and their opener's subject. SMB share
+masks and NT delete-on-close are sent to the server; a legacy dialect unable
+to express delete-on-close returns an explicit unsupported error.
+
+The canonical unified DOS backend consumes the same 5F parser through its
+existing direct-AH bitmap. It synchronizes mapped letters into the existing
+local-IFS CDS transport and routes their SFT operations to the shared VFS;
+IOCTL reports those letters as remote. CDS removal retains an owned tombstone
+for old SFTs, so force disconnect cannot chain a stale network handle into FAT.
+This does not complete canonical short/LFN UNC path dispatch: the earlier
+`dos_file.c` UNC test covers the older dispatcher only.
+
+## Ownership and resolution
+
+Every connection is identified by both UID and logon session ID, obtained by
+the frontend from a retained live security subject. A caller cannot choose
+another session. Multiple processes in the same session share mapping state.
+UNC paths retain their server/share root; normalization rejects traversal above
+it. Native `/mnt/x/path` and DOS/Win32 `X:\path` resolve to the corresponding
+session map. Drive-relative `X:path` requires the frontend's drive cwd expansion.
+Physical drives, including empty removable-media slots, reserve their letters.
+Late physical-letter conflicts fail explicitly; they never redirect an existing
+handle to the physical device.
+
+Canonical UNC names identify cached objects, while the actual calldown retains
+the original mapped letter. Two letters pointing at the same share must still
+have separate disconnect lifetimes. Native/legacy/metadata/listing/executable
+paths follow that rule; the integration test removes Y with Z still mapped
+and checks native handles, legacy handles and unified DOS SFTs.
+
+Remote handles carry monotonically increasing tokens, not SMB FIDs. Ownership
+is checked on every operation. Closing a handle retires it even if the server's
+close fails. No ordinary operation retries a failed write, rename or deletion.
+Force disconnect invalidates surviving handles; subsequent operations fail,
+and closing them only retires bookkeeping. A reused letter cannot revive them.
+Session logoff disconnects all providers and erases credentials; remembered
+targets remain available for the next logon. Router destruction is quiescent.
+
+## Persistence and reconnect
+
+The profile backend atomically replaces the complete remembered-map set for
+the verified user. The router serializes map/disconnect and storage updates;
+a failed save leaves the prior published map intact. Records contain only
+letter, flags, canonical target, user, domain and the DOS user-data word.
+Passwords never enter that backend.
+Only a successfully connected, directory-checked Map becomes remembered.
+Logon restores records using `NP_RESTORE`, reserving the letters while offline;
+first access connects through the registered provider. Authentication failure
+must be presented by the interactive frontend; it is never a successful map.
+Credentials may be supplied to reconnect during the same session and are wiped
+at disconnect/logoff. A persistent password-cache facility is a separate service.
+Implicit UNC access to another share on an authenticated server reuses that
+session's account and in-memory password; another UID/session's secrets are
+never borrowed. Offline restore records still need successful authentication
+or explicit reconnect. Files queries an offline mapping after an authentication
+failure, prompts with its immutable target/account, and retries the original
+folder after successful reconnect. A rejected password is erased before the
+prompt is displayed again. A refusal on an already connected file is treated
+as an access error, rather than prompting for a different password. Other
+frontends do not yet supply an interactive prompt.
+Disconnect without profile removal retains an inactive remembered record;
+ordinary access fails until explicit reconnect. It remains in later complete
+profile saves. Force disconnect leaves old handle tokens invalid even after
+the same mapping reconnects.
+
+The kernel transport provides fresh client nonce bytes from the entropy service.
+Encrypted user sessions use LMv2/NTLMv2; the private test adapter retains an
+explicit legacy v1 mode, and share-level Windows 9x tree passwords use LM.
+An entropy error aborts user authentication without downgrading it. Classic
+session setup uses the negotiate FILETIME and a bounded domain target-info
+record. NTLMSSP/SPNEGO and mandatory signing remain unsupported, as does
+non-ASCII account uppercasing. Passwords and file paths may be UTF-16.
+
+## Concurrency and failure
+
+The router uses one sleepable mutex. Provider calls are serialized and run
+without any VFS namespace, volume or block-cache lock. Callbacks must not
+reenter the router. Transport callbacks enforce deadlines and cancellation.
+There are at most four providers, 26 live connections and 128 remote handles;
+exhaustion returns an error. Connections and handles allocate on demand.
+No panic is introduced. A device-less UNC connection may share an existing
+server/share connection in its session; a mapped subfolder changes only the
+letter's path prefix. Provider handles remain pinned through callbacks.
+Timeout, lost connection and invalid framing invalidate every token for that
+connection. The mapping becomes offline and explicit reconnect is required;
+close still retires the invalid tokens. The interrupted request is never
+replayed. Server file errors such as access denied and disk full leave the
+connection live.
+
+## Required integration evidence
+
+The shared core alone does not prove native/Win32/DOS integration. Each frontend
+must call it with its actual security subject, release namespace locks for
+transport, and preserve file sharing, cancellation and descriptor lifetimes.
+Logon must restore the verified user's records; logoff must invoke cleanup.
+The SMB provider must register at startup. Host tests must exercise the actual
+adapter, persistence failures, concurrent callers, stale tokens, cross-session
+denial, physical conflicts and interrupted writes. Guest and independent-peer
+qualification are recorded separately in the lane validation document.
+
+## Round-3 implementation limits
+
+Native and legacy metadata updates currently cover attributes and modification
+time. Creation/access timestamps, remote free-space and filesystem/version/
+section semantics need further work. Legacy searches reject names exceeding
+the bounded stored search path. The native directory adapter re-enumerates to
+advance its cursor; the wire engine itself implements paged FindFirst/FindNext.
+The MPR control exposes map/query/disconnect/reconnect; public Wine MPR/WNet
+entry points still need binding. Host fixtures do not imply an independent
+peer, hardware result or complete NW client-row gate. See the validation and
+lane report for the remaining rows and exact commands.
+
+
+## fx-bc cp administration extension
+
+`NET_PROVIDER_ADMIN` is **0x4305**. nw1's independently added
+`NET_GET_COUNTERS` owns 0x4304; they must remain distinct at integration.
+The version-1 `ciuki_network_admin` record is 516 bytes, all fields copied
+and the writable response pinned before a mutation. GET returns the current
+machine generation, installed client/transport bits, adapter bindings and
+WINS policy. SET requires the retained SYSTEM/Administrator credential,
+checks the generation and refuses active connections/open network handles.
+The native transaction publishes NETWORK.CFG before publishing the new
+router policy. Failed/stale/busy saves leave the old policy in force. Recheck subject
+liveness after blocking persistence and immediately before namespace publication.
+
+The private `np_configure` and `np_configuration` interface preserves the
+positional `np_ops` layout. `np_password_register` attaches a password callback
+to an already registered provider; `np_password_change` selects it with the
+verified UID/session identity. The old/new password is transient. Successful
+change retires only that session's matching server/user credentials and marks
+old handles dead. The router never retries a lost password-change reply.
+The SMB provider uses MS-RAP NetUserPasswordSet2 (opcode 0x73), the exact
+LANMAN parameter descriptors and IPC$ transport. Its legacy remote-password
+format accepts 1..14 ASCII characters; rejected/malformed replies are errors.
+This operation is separate from map/reconnect authentication and from the
+native account service and local sharing-resource password store.
+
+WINS policy selects DHCP option 44 (up to twelve servers), two explicit
+servers, or no WINS; an explicit scope overrides DHCP option 47. DNS-encoded
+scope labels are bounded. Transport queries WINS before broadcast and checks
+transaction, owner name, source port and unicast server. A single adapter
+binding is also applied to the actual lwIP connection; no bound live adapter
+returns ENETDOWN. The bindings are client policy; they do not uninstall the
+machine's shared IP stack. The transport's policy reads occur while its
+router operation holds the router lock; DHCP's acquired values use the core
+port protection.
+
+Protocol and failure evidence: `tests/host/net/control_admin_run.py` and
+`tests/host/lwip/run.py`; the CP pages use completion workers and masked
+secret canvases. Independent Windows 98/Samba acceptance remains a lead run.

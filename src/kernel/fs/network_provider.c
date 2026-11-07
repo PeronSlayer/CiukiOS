@@ -1,0 +1,451 @@
+/* Windows 98 IFS redirector / MPR ownership model. SPDX-License-Identifier: MIT */
+#ifndef FS_HOST
+#include <ciuki/abi.h>
+#endif
+#include "network_provider.h"
+#ifdef FS_HOST
+#include <errno.h>
+#else
+static int strcmp(const char *a,const char *b) { return strncmp(a,b,(size_t)-1); }
+static const void *memchr(const void *v,int c,size_t n)
+{ const unsigned char *p=v; for(size_t i=0;i<n;i++) if(p[i]==(unsigned char)c) return p+i; return 0; }
+#endif
+struct np_connection {
+    struct np_identity identity;
+    struct np_mapping mapping;
+    const struct np_ops *ops;
+    void *provider, *context;
+    unsigned refs;
+    bool detached, inactive;
+    char password[128];
+};
+struct np_handle {
+    struct np_connection *connection;
+    uint32_t remote, token;
+    bool dead;
+};
+static bool same(struct np_identity a,struct np_identity b)
+{ return a.uid==b.uid && a.session==b.session; }
+static void wipe(void *v,size_t n)
+{ volatile unsigned char *p=v; while(n--) *p++=0; }
+static void release(struct np_connection *c)
+{
+    if(c->context) c->ops->disconnect(c->context);
+    wipe(c,sizeof(*c)); fs_contig_free(c,sizeof(*c));
+}
+void np_init(struct np_router *r,struct np_host host)
+{ memset(r,0,sizeof(*r)); fs_lock_init(&r->lock); r->host=host;r->installed=3;r->bindings=3;r->configuration_generation=1; }
+void np_destroy(struct np_router *r)
+{
+    for(unsigned i=0;i<NP_HANDLES;i++) if(r->handles[i]) {
+        struct np_handle *h=r->handles[i]; struct np_connection *c=h->connection;
+        if(!h->dead && c->context) (void)c->ops->close(c->context,h->remote);
+        if(!--c->refs && c->detached) release(c);
+        fs_contig_free(h,sizeof(*h));
+    }
+    for(unsigned i=0;i<NP_CONNECTIONS;i++) if(r->connections[i]) release(r->connections[i]);
+    fs_lock_destroy(&r->lock); memset(r,0,sizeof(*r));
+}
+int np_register(struct np_router *r,const struct np_ops *ops,void *ctx)
+{
+    if(!ops || !ops->name || !ops->accepts || !ops->connect || !ops->disconnect || !ops->stat ||
+       !ops->list || !ops->open || !ops->close || !ops->io || !ops->flush || !ops->truncate || !ops->mutate || !ops->lock) return -EINVAL;
+    fs_lock_take(&r->lock); int result=-ENOSPC;
+    for(unsigned i=0;i<NP_PROVIDERS;i++) {
+        if(r->providers[i] && !strcmp(r->providers[i]->name,ops->name)) { result=-EEXIST; break; }
+        if(!r->providers[i]) { r->providers[i]=ops; r->provider_context[i]=ctx; result=0; break; }
+    }
+    fs_lock_drop(&r->lock); return result;
+}
+static int letter(unsigned c)
+{ if(c>='a' && c<='z') c-=32; return c>='A' && c<='Z' ? (int)c : 0; }
+static bool sep(char c) { return c=='/' || c=='\\'; }
+/* Canonical UNC. Dot segments may not consume the server/share components. */
+static int canonical(const char *in,char out[NP_PATH])
+{
+    if(!in || !sep(in[0]) || !sep(in[1]) || sep(in[2])) return -EINVAL;
+    unsigned n=2, components=0, floor=0; out[0]=out[1]='\\'; in+=2;
+    while(*in) {
+        while(sep(*in)) in++;
+        const char *start=in; while(*in && !sep(*in)) {
+            if((unsigned char)*in<32 || *in==':' || *in=='*' || *in=='?' || *in=='"' || *in=='<' || *in=='>' || *in=='|') return -EINVAL;
+            in++;
+        }
+        size_t k=(size_t)(in-start); if(!k) break;
+        if(k==1 && *start=='.') { if(components<2) return -EINVAL; continue; }
+        if(k==2 && start[0]=='.' && start[1]=='.') {
+            if(components<=2 || n<=floor) return -EACCES;
+            while(n>floor && out[n-1]!='\\') n--; if(n>floor) n--; components--; continue;
+        }
+        if(n+k+2>NP_PATH || (components<2 && k>255)) return -ENAMETOOLONG;
+        if(components) out[n++]='\\';
+        memmove(out+n,start,k); n+=(unsigned)k; components++;
+        if(components==2) floor=n;
+    }
+    out[n]=0; return components<2 ? -EINVAL : 0;
+}
+static unsigned root_length(const char *p)
+{ unsigned n=2; while(p[n] && p[n]!='\\') n++; if(p[n]) n++; while(p[n] && p[n]!='\\') n++; return n; }
+static bool equal_prefix(const char *a,const char *b,unsigned n)
+{
+    for(unsigned i=0;i<n;i++) {
+        unsigned x=(unsigned char)a[i],y=(unsigned char)b[i];
+        if(x>='a'&&x<='z') x-=32; if(y>='a'&&y<='z') y-=32;
+        if(x!=y) return false;
+    }
+    return true;
+}
+static bool equal_root(const char *a,const char *b)
+{ unsigned n=root_length(a); return n==root_length(b) && equal_prefix(a,b,n); }
+static bool equal_server(const char *a,const char *b)
+{
+    unsigned n=2,m=2; while(a[n] && a[n]!='\\') n++; while(b[m] && b[m]!='\\') m++;
+    return n==m && equal_prefix(a,b,n);
+}
+static int resolve(struct np_router *r,struct np_identity who,const char *p,char out[NP_PATH])
+{
+    if(!p) return -EINVAL;
+    if(sep(p[0]) && sep(p[1])) { int e=canonical(p,out); return e?e:1; }
+    unsigned drive=0; const char *tail=0;
+    if(p[0] && p[1]==':') { drive=(unsigned)letter((unsigned char)p[0]); tail=p+2; if(*tail && !sep(*tail)) return -EINVAL; }
+    else if(!strncmp(p,"/mnt/",5) && p[5] && (!p[6] || sep(p[6]))) { drive=(unsigned)letter((unsigned char)p[5]); tail=p+6; }
+    if(!drive) return 0;
+    for(unsigned i=0;i<NP_CONNECTIONS;i++) {
+        struct np_connection *c=r->connections[i];
+        if(!c || !same(c->identity,who) || c->mapping.letter!=drive) continue;
+        uint32_t occupied=r->host.occupied ? r->host.occupied(r->host.ctx) : 0;
+        if(occupied&(1u<<(drive-'A'))) return -EBUSY;
+        /* Normalize the letter's suffix in its own synthetic share first.
+         * This prevents .. escaping a map to a subdirectory of a share. */
+        char *joined=fs_contig_alloc(NP_PATH); if(!joined) return -ENOMEM;
+        size_t t=strlen(tail); int e=0;
+        if(t+9>=NP_PATH) e=-ENAMETOOLONG;
+        else { memcpy(joined,"\\\\x\\y",6); memcpy(joined+5,tail,t+1); e=canonical(joined,out); }
+        if(!e) {
+            size_t n=strlen(c->mapping.target); t=strlen(out+5);
+            if(n+t+1>NP_PATH) e=-ENAMETOOLONG;
+            else { memcpy(joined,c->mapping.target,n); memcpy(joined+n,out+5,t+1); memcpy(out,joined,n+t+1); }
+        }
+        fs_contig_free(joined,NP_PATH); return e?e:1;
+    }
+    return 0;
+}
+int np_resolve(struct np_router *r,struct np_identity who,const char *p,char out[NP_PATH])
+{ fs_lock_take(&r->lock); int e=resolve(r,who,p,out); fs_lock_drop(&r->lock); return e; }
+static int ready(struct np_router *r,struct np_connection *c)
+{
+    if(r->installed!=3 || !r->bindings)return -ENETDOWN;
+    if(c->detached||c->inactive)return -ENOTCONN;
+    if(c->context)return 0;
+    if(!c->password[0]) for(unsigned i=0;i<NP_CONNECTIONS;i++) {
+        struct np_connection *other=r->connections[i];
+        if(other&&other!=c&&other->context&&!other->inactive&&!other->detached&&
+           same(c->identity,other->identity)&&equal_server(c->mapping.target,other->mapping.target)&&
+           !strcmp(c->mapping.user,other->mapping.user)&&!strcmp(c->mapping.domain,other->mapping.domain)) {
+            memcpy(c->password,other->password,sizeof(c->password));break;
+        }
+    }
+    return c->ops->connect(c->provider,&c->mapping,c->password,&c->context);
+}
+static int result(struct np_router *r,struct np_connection *c,int e)
+{
+    /* A transport whose framing or delivery is lost cannot keep live remote
+     * handles. Retire the whole connection without replaying this request. */
+    if(c&&c->context&&(e==-ENOTCONN||e==-ECONNRESET||e==-ECONNABORTED||e==-ETIMEDOUT||
+       e==-EPIPE||e==-EPROTO||e==-ENETDOWN||e==-ENETUNREACH||e==-EHOSTUNREACH||e==-EINTR||e==-ECANCELED)) {
+        for(unsigned i=0;i<NP_HANDLES;i++)
+            if(r->handles[i]&&r->handles[i]->connection==c)r->handles[i]->dead=true;
+        c->ops->disconnect(c->context);c->context=0;c->inactive=true;
+        wipe(c->password,sizeof(c->password));
+    }
+    return e;
+}
+static int create(struct np_router *r,struct np_identity who,const struct np_mapping *m,const char *password,struct np_connection **out)
+{
+    struct np_connection *c=fs_contig_alloc(sizeof(*c)); if(!c) return -ENOMEM;
+    memset(c,0,sizeof(*c)); c->identity=who; c->mapping=*m;
+    if(!password || strlen(password)>=sizeof(c->password)) { release(c); return -EINVAL; }
+    memcpy(c->password,password,strlen(password)+1);
+    for(unsigned i=0;i<NP_PROVIDERS;i++) if(r->providers[i] && r->providers[i]->accepts(m->target)) {
+        c->ops=r->providers[i]; c->provider=r->provider_context[i]; *out=c; return 0;
+    }
+    release(c); return -ENODEV;
+}
+static int save(struct np_router *r,struct np_identity who,int replace,struct np_connection *candidate)
+{
+    if(!r->host.save) return -EOPNOTSUPP;
+    struct np_mapping *maps=fs_contig_alloc(NP_CONNECTIONS*sizeof(*maps)); if(!maps) return -ENOMEM;
+    unsigned count=0;
+    for(unsigned i=0;i<NP_CONNECTIONS;i++) {
+        struct np_connection *c=(int)i==replace ? candidate : r->connections[i];
+        if(c && same(who,c->identity) && (c->mapping.flags&NP_REMEMBER)) maps[count++]=c->mapping;
+    }
+    int e=r->host.save(r->host.ctx,who,maps,count); fs_contig_free(maps,NP_CONNECTIONS*sizeof(*maps)); return e;
+}
+int np_map(struct np_router *r,struct np_identity who,const struct np_mapping *m,const char *password)
+{
+    if(!who.session || !m || !memchr(m->target,0,sizeof(m->target)) || !memchr(m->user,0,sizeof(m->user)) ||
+       !memchr(m->domain,0,sizeof(m->domain)) || (m->flags&~(NP_REMEMBER|NP_RESTORE)) || (m->letter&&!letter(m->letter))) return -EINVAL;
+    struct np_mapping *copy=fs_contig_alloc(sizeof(*copy)); if(!copy) return -ENOMEM;
+    *copy=*m; copy->letter=(unsigned)letter(copy->letter); int e=canonical(m->target,copy->target);
+    if(!copy->letter)copy->flags=0; /* WNet device-less connections are temporary. */
+    if(e) { fs_contig_free(copy,sizeof(*copy)); return e; }
+    fs_lock_take(&r->lock);
+    unsigned slot=NP_CONNECTIONS;
+    uint32_t occupied=r->host.occupied ? r->host.occupied(r->host.ctx) : 0;
+    if(copy->letter && (occupied&(1u<<(copy->letter-'A')))) e=-EEXIST;
+    for(unsigned i=0;!e && i<NP_CONNECTIONS;i++) {
+        struct np_connection *c=r->connections[i];
+        if(!c && slot==NP_CONNECTIONS) slot=i;
+        if(c && same(c->identity,who) && c->mapping.letter==copy->letter &&
+           (copy->letter || equal_root(c->mapping.target,copy->target))) e=-EEXIST;
+        if(c && same(c->identity,who) && equal_server(c->mapping.target,copy->target) &&
+           (strcmp(c->mapping.user,copy->user) || strcmp(c->mapping.domain,copy->domain) ||
+            (!(copy->flags&NP_RESTORE) && c->context && strcmp(c->password,password?password:"")))) e=-EACCES;
+    }
+    if(!e && slot==NP_CONNECTIONS) e=-ENFILE;
+    struct np_connection *c=0;
+    if(!e) e=create(r,who,copy,password,&c);
+    if(!e && !(copy->flags&NP_RESTORE)) {
+        e=ready(r,c); struct np_info info;
+        unsigned root=root_length(copy->target); const char *path=copy->target[root]?copy->target+root:"\\";
+        if(!e) e=c->ops->stat(c->context,path,&info);
+        if(!e && !(info.attributes&16)) e=-ENOTDIR;
+    }
+    if(!e && (copy->flags&NP_REMEMBER) && !(copy->flags&NP_RESTORE)) e=save(r,who,(int)slot,c);
+    if(!e) { c->mapping.flags&=~NP_RESTORE; r->connections[slot]=c; c=0; }
+    if(c) release(c);
+    fs_lock_drop(&r->lock); fs_contig_free(copy,sizeof(*copy)); return e;
+}
+static void detach(struct np_router *r,unsigned slot)
+{
+    struct np_connection *c=r->connections[slot]; r->connections[slot]=0; c->detached=true;
+    for(unsigned i=0;i<NP_HANDLES;i++) if(r->handles[i] && r->handles[i]->connection==c) r->handles[i]->dead=true;
+    if(c->context) { c->ops->disconnect(c->context); c->context=0; }
+    wipe(c->password,sizeof(c->password)); if(!c->refs) release(c);
+}
+static int disconnect_matching(struct np_router *r,struct np_identity who,unsigned drive,const char *name,unsigned flags)
+{
+    if(flags&~(NP_REMEMBER|NP_FORCE))return -EINVAL;
+    fs_lock_take(&r->lock); int e=-ENOENT;
+    for(unsigned i=0;i<NP_CONNECTIONS;i++) {
+        struct np_connection *c=r->connections[i]; if(!c || !same(c->identity,who) ||
+            (name ? c->mapping.letter || !equal_root(name,c->mapping.target) : c->mapping.letter!=drive)) continue;
+        e=c->refs && !(flags&NP_FORCE) ? -EBUSY : 0;
+        if(!e && (flags&NP_REMEMBER) && (c->mapping.flags&NP_REMEMBER)) e=save(r,who,(int)i,0);
+        if(!e && (c->mapping.flags&NP_REMEMBER) && !(flags&NP_REMEMBER)) {
+            for(unsigned h=0;h<NP_HANDLES;h++) if(r->handles[h] && r->handles[h]->connection==c) r->handles[h]->dead=true;
+            if(c->context) { c->ops->disconnect(c->context); c->context=0; }
+            wipe(c->password,sizeof(c->password)); c->inactive=true;
+        } else if(!e) detach(r,i);
+        if(e || !name)break;
+    }
+    fs_lock_drop(&r->lock); return e;
+}
+int np_disconnect(struct np_router *r,struct np_identity who,unsigned drive,unsigned flags)
+{
+    drive=(unsigned)letter(drive);return drive?disconnect_matching(r,who,drive,0,flags):-EINVAL;
+}
+int np_cancel_name(struct np_router *r,struct np_identity who,const char *name,unsigned flags)
+{
+    char *normal=fs_contig_alloc(NP_PATH);if(!normal)return -ENOMEM;
+    int e=canonical(name,normal);if(!e)e=disconnect_matching(r,who,0,normal,flags);
+    fs_contig_free(normal,NP_PATH);return e;
+}
+int np_reconnect(struct np_router *r,struct np_identity who,unsigned drive,const char *password)
+{
+    drive=(unsigned)letter(drive);
+    if(!drive || !password || strlen(password)>=128) return -EINVAL;
+    fs_lock_take(&r->lock); int e=-ENOENT;
+    for(unsigned i=0;i<NP_CONNECTIONS;i++) {
+        struct np_connection *c=r->connections[i];
+        if(!c || !same(c->identity,who) || c->mapping.letter!=drive) continue;
+        if(c->context) { e=-EEXIST; break; }
+        e=0;
+        for(unsigned j=0;j<NP_CONNECTIONS;j++) {
+            struct np_connection *other=r->connections[j];
+            if(other && other!=c && other->context && same(other->identity,who) &&
+               equal_server(other->mapping.target,c->mapping.target) && strcmp(other->password,password)) e=-EACCES;
+        }
+        if(e) break;
+        memcpy(c->password,password,strlen(password)+1); c->inactive=false; e=ready(r,c);
+        if(e) { wipe(c->password,sizeof(c->password)); c->inactive=true; }
+        break;
+    }
+    fs_lock_drop(&r->lock); return e;
+}
+void np_logoff(struct np_router *r,struct np_identity who)
+{
+    fs_lock_take(&r->lock);
+    for(unsigned i=0;i<NP_CONNECTIONS;i++) if(r->connections[i] && same(r->connections[i]->identity,who)) detach(r,i);
+    fs_lock_drop(&r->lock);
+}
+static int query(struct np_router *r,struct np_identity who,unsigned index,struct np_mapping *m,bool *connected,bool all)
+{
+    if(!m || !connected) return -EINVAL; fs_lock_take(&r->lock); int e=-ENOENT;
+    for(unsigned i=0;i<NP_CONNECTIONS;i++) {
+        struct np_connection *c=r->connections[i]; if(!c || (!all&&!c->mapping.letter) || !same(c->identity,who)) continue;
+        if(index--) continue; *m=c->mapping; *connected=c->context!=0; e=0; break;
+    }
+    fs_lock_drop(&r->lock); return e;
+}
+int np_query(struct np_router *r,struct np_identity who,unsigned index,struct np_mapping *m,bool *connected)
+{ return query(r,who,index,m,connected,false); }
+int np_query_resource(struct np_router *r,struct np_identity who,unsigned index,struct np_mapping *m,bool *connected)
+{ return query(r,who,index,m,connected,true); }
+/* Device-less connections are shared by UNC access within one logon session.
+ * A mapped subdirectory never changes how direct UNC paths are resolved. */
+static int lookup(struct np_router *r,struct np_identity who,const char *p,struct np_connection **out,char path[NP_PATH])
+{
+    if(!who.session) return -EACCES;
+    int e=resolve(r,who,p,path); if(e<=0) return e?e:-ENOENT;
+    unsigned drive=0;
+    if(p[0] && p[1]==':') drive=(unsigned)letter((unsigned char)p[0]);
+    else if(!strncmp(p,"/mnt/",5) && p[5] && (!p[6] || sep(p[6]))) drive=(unsigned)letter((unsigned char)p[5]);
+    for(unsigned i=0;i<NP_CONNECTIONS;i++) {
+        struct np_connection *c=r->connections[i];
+        if(c && same(c->identity,who) && (drive ? c->mapping.letter==drive : !c->mapping.letter) && equal_root(path,c->mapping.target)) {
+            *out=c; unsigned root=root_length(path); memmove(path,path+root,strlen(path+root)+1); if(!*path) memcpy(path,"\\",2); return ready(r,c);
+        }
+    }
+    unsigned slot=0; while(slot<NP_CONNECTIONS && r->connections[slot]) slot++;
+    if(slot==NP_CONNECTIONS) return -ENFILE;
+    struct np_mapping *m=fs_contig_alloc(sizeof(*m)); if(!m) return -ENOMEM;
+    memset(m,0,sizeof(*m)); unsigned root=root_length(path); memcpy(m->target,path,root); m->target[root]=0;
+    const char *password="";
+    /* UNC access to another share uses this session's server credentials;
+     * never borrow a different user's connection or a logged-off secret. */
+    for(unsigned i=0;i<NP_CONNECTIONS;i++) {
+        struct np_connection *old=r->connections[i];
+        if(old && !old->inactive && !old->detached && same(old->identity,who) && equal_server(path,old->mapping.target)) {
+            memcpy(m->user,old->mapping.user,sizeof(m->user)); memcpy(m->domain,old->mapping.domain,sizeof(m->domain));
+            password=old->password; break;
+        }
+    }
+    struct np_connection *c=0; e=create(r,who,m,password,&c); fs_contig_free(m,sizeof(*m));
+    if(!e) e=ready(r,c);
+    if(e) { if(c) release(c); return e; }
+    r->connections[slot]=c; *out=c; memmove(path,path+root,strlen(path+root)+1); if(!*path) memcpy(path,"\\",2); return 0;
+}
+static struct np_handle *handle(struct np_router *r,struct np_identity who,int token)
+{
+    if(token<=0) return 0; unsigned slot=(unsigned)token%NP_HANDLES; struct np_handle *h=r->handles[slot];
+    return h && h->token==(uint32_t)token && same(h->connection->identity,who) ? h : 0;
+}
+int np_handle_check(struct np_router *r,struct np_identity who,int token)
+{
+    fs_lock_take(&r->lock); struct np_handle *h=handle(r,who,token);
+    int e=!h ? -EBADF : h->dead || !h->connection->context ? -ENOTCONN : 0;
+    fs_lock_drop(&r->lock); return e;
+}
+int np_open(struct np_router *r,struct np_identity who,const char *p,unsigned flags,struct np_info *info)
+{
+    if(!info) return -EINVAL; fs_lock_take(&r->lock);
+    unsigned slot=0; while(slot<NP_HANDLES && r->handles[slot]) slot++;
+    int e=slot==NP_HANDLES ? -EMFILE : r->serial>=(INT32_MAX/NP_HANDLES)-1 ? -EOVERFLOW : 0;
+    struct np_handle *h=!e?fs_contig_alloc(sizeof(*h)):0;
+    char *path=!e?fs_contig_alloc(NP_PATH):0; if(!e && (!h || !path)) e=-ENOMEM;
+    struct np_connection *c=0;
+    if(!e) e=lookup(r,who,p,&c,path);
+    if(!e)e=result(r,c,c->ops->open(c->context,path,flags,&h->remote,info));
+    if(!e) { h->connection=c; h->dead=false; h->token=(++r->serial)*NP_HANDLES+slot; c->refs++; r->handles[slot]=h; e=(int)h->token; h=0; }
+    fs_contig_free(h,sizeof(*h)); fs_contig_free(path,NP_PATH); fs_lock_drop(&r->lock); return e;
+}
+int np_close(struct np_router *r,struct np_identity who,int token)
+{
+    fs_lock_take(&r->lock); struct np_handle *h=handle(r,who,token); int e=-EBADF;
+    if(h) {
+        struct np_connection *c=h->connection; e=h->dead ? 0 : result(r,c,c->ops->close(c->context,h->remote));
+        r->handles[(unsigned)token%NP_HANDLES]=0; fs_contig_free(h,sizeof(*h));
+        if(!--c->refs && c->detached) release(c);
+    }
+    fs_lock_drop(&r->lock); return e;
+}
+int np_io(struct np_router *r,struct np_identity who,int token,uint64_t off,void *data,unsigned bytes,bool write)
+{
+    if(bytes && !data) return -EINVAL;
+    if(off>UINT64_MAX-bytes) return -EOVERFLOW;
+    fs_lock_take(&r->lock); struct np_handle *h=handle(r,who,token);
+    int e=!h ? -EBADF : h->dead ? -ENOTCONN : result(r,h->connection,h->connection->ops->io(h->connection->context,h->remote,off,data,bytes,write));
+    fs_lock_drop(&r->lock); return e;
+}
+static int control(struct np_router *r,struct np_identity who,int token,unsigned op,uint64_t start,uint64_t length,bool unlock)
+{
+    fs_lock_take(&r->lock); struct np_handle *h=handle(r,who,token); int e=!h ? -EBADF : h->dead ? -ENOTCONN : 0;
+    if(!e) { struct np_connection *c=h->connection;
+        e=op==0 ? c->ops->flush(c->context,h->remote) : op==1 ? c->ops->truncate(c->context,h->remote,start) :
+            c->ops->lock(c->context,h->remote,start,length,unlock);e=result(r,c,e); }
+    fs_lock_drop(&r->lock); return e;
+}
+int np_flush(struct np_router *r,struct np_identity who,int h) { return control(r,who,h,0,0,0,false); }
+int np_truncate(struct np_router *r,struct np_identity who,int h,uint64_t n) { return control(r,who,h,1,n,0,false); }
+int np_lock(struct np_router *r,struct np_identity who,int h,uint64_t off,uint64_t n,bool unlock)
+{ if(!n || off>UINT64_MAX-n) return -EINVAL; return control(r,who,h,2,off,n,unlock); }
+static int path_op(struct np_router *r,struct np_identity who,const char *p,struct np_info *info,np_emit emit,void *arg)
+{
+    char *path=fs_contig_alloc(NP_PATH); if(!path) return -ENOMEM;
+    fs_lock_take(&r->lock); struct np_connection *c=0; int e=lookup(r,who,p,&c,path);
+    if(!e)e=result(r,c,emit ? c->ops->list(c->context,path,emit,arg) : c->ops->stat(c->context,path,info));
+    fs_lock_drop(&r->lock); fs_contig_free(path,NP_PATH); return e;
+}
+int np_stat(struct np_router *r,struct np_identity who,const char *p,struct np_info *info)
+{ return info ? path_op(r,who,p,info,0,0) : -EINVAL; }
+int np_list(struct np_router *r,struct np_identity who,const char *p,np_emit emit,void *arg)
+{ return emit ? path_op(r,who,p,0,emit,arg) : -EINVAL; }
+int np_mutate(struct np_router *r,struct np_identity who,unsigned op,const char *a,const char *b,const struct np_info *info)
+{
+    if(op>4 || (op==3 && !b) || (op==4 && !info)) return -EINVAL;
+    char *paths=fs_contig_alloc(NP_PATH*2); if(!paths) return -ENOMEM;
+    fs_lock_take(&r->lock); struct np_connection *c=0,*other=0; int e=lookup(r,who,a,&c,paths);
+    if(!e && b) {
+        e=lookup(r,who,b,&other,paths+NP_PATH);
+        if(!e && other!=c && (other->ops!=c->ops || !equal_root(other->mapping.target,c->mapping.target) ||
+           strcmp(other->mapping.user,c->mapping.user) || strcmp(other->mapping.domain,c->mapping.domain)))e=-EXDEV;
+    }
+    if(!e)e=result(r,c,c->ops->mutate(c->context,op,paths,b?paths+NP_PATH:0,info));
+    fs_lock_drop(&r->lock); fs_contig_free(paths,NP_PATH*2); return e;
+}
+
+int np_password_register(struct np_router *r,const char *name,int (*callback)(void *,const char *,const char *,const char *,const char *))
+{
+    fs_lock_take(&r->lock);int e=-ENOENT;
+    for(unsigned i=0;i<NP_PROVIDERS;i++)if(r->providers[i] && !strcmp(r->providers[i]->name,name)) {r->password_callbacks[i]=callback;e=0;break;}
+    fs_lock_drop(&r->lock);return e;
+}
+int np_password_change(struct np_router *r,struct np_identity id,const char *server,const char *user,const char *old,const char *replacement)
+{
+    if(!id.session || !server || !user || !old || !replacement)return -EINVAL;
+    fs_lock_take(&r->lock);int e=-ENODEV;
+    if(r->installed!=3 || !r->bindings)e=-ENETDOWN;
+    else for(unsigned i=0;i<NP_PROVIDERS;i++)if(r->providers[i] && r->password_callbacks[i]) {
+        e=r->password_callbacks[i](r->provider_context[i],server,user,old,replacement);break;
+    }
+    /* Retire cached authentication after a completed remote change. Server
+     * handles are not replayed. Other UID/session credentials are untouched. */
+    if(!e)for(unsigned i=0;i<NP_CONNECTIONS;i++) {
+        struct np_connection *c=r->connections[i];if(!c || !same(c->identity,id) || strcmp(c->mapping.user,user))continue;
+        const char *p=c->mapping.target+2;unsigned n=0;while(p[n] && p[n]!='\\')n++;
+        if(strlen(server)!=n || !equal_prefix(server,p,n))continue;
+        if(c->context) {c->ops->disconnect(c->context);c->context=0;}
+        wipe(c->password,sizeof(c->password));c->inactive=true;
+        for(unsigned h=0;h<NP_HANDLES;h++)if(r->handles[h] && r->handles[h]->connection==c)r->handles[h]->dead=true;
+    }
+    fs_lock_drop(&r->lock);return e;
+}
+void np_configuration(struct np_router *r,uint32_t *installed,uint32_t *bindings,uint32_t *generation)
+{
+    fs_lock_take(&r->lock);*installed=r->installed;*bindings=r->bindings;*generation=r->configuration_generation;fs_lock_drop(&r->lock);
+}
+int np_configure(struct np_router *r,uint32_t installed,uint32_t bindings,uint32_t generation,int (*save_policy)(void *,uint32_t,uint32_t,uint32_t),void *ctx)
+{
+    if(installed&~3u || bindings&~3u || !save_policy)return -EINVAL;
+    fs_lock_take(&r->lock);int e=generation!=r->configuration_generation ? -EAGAIN : 0;
+    for(unsigned i=0;!e && i<NP_CONNECTIONS;i++)if(r->connections[i] && (r->connections[i]->context || r->connections[i]->refs))e=-EBUSY;
+    /* Forced disconnect may detach a connection while descriptors still
+     * reference it. Those resources also prevent a binding change. */
+    for(unsigned i=0;!e && i<NP_HANDLES;i++)if(r->handles[i])e=-EBUSY;
+    uint32_t next=generation+1;if(!next)next=1;
+    if(!e)e=save_policy(ctx,installed,bindings,next);
+    if(!e) {r->installed=installed;r->bindings=bindings;r->configuration_generation=next;}
+    fs_lock_drop(&r->lock);return e;
+}

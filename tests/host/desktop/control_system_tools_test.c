@@ -226,14 +226,21 @@ static void performance(void)
     click("Graphics..."); render("g30-performance-graphics"); ui.dialog.items[4].value = 0;
     assert(ui.dialog.accept(&ui, 0, ui.dialog.accept_ctx) == 0 && !perf_saved.graphics);
     at_tap(&ui, DU_KEY_ESC);
+    click("Graphics...");ui.dialog.items[4].value=1;
+    assert(!ui.dialog.accept(&ui,0,ui.dialog.accept_ctx) && perf_saved.graphics==2);at_tap(&ui,DU_KEY_ESC);
+    click("Graphics...");ui.dialog.items[4].value=2;
+    assert(!ui.dialog.accept(&ui,0,ui.dialog.accept_ctx) && perf_saved.graphics==3);at_tap(&ui,DU_KEY_ESC);
     click("Virtual Memory..."); render("g30-performance-vm"); ui.dialog.items[4].value = 0; ui.dialog.items[5].value = 1;
     strcpy(ui.dialog.items[7].text, "32"); strcpy(ui.dialog.items[8].text, "128");
-    assert(ui.dialog.accept(&ui, 0, ui.dialog.accept_ctx) == 0 && perf_saved.vm == 1 && perf_saved.min_mb == 32 && perf_saved.max_mb == 128);
+    assert(ui.dialog.accept(&ui, 0, ui.dialog.accept_ctx) == 0 && perf_saved.vm == 1 && perf_saved.min_kib == 32 && perf_saved.max_kib == 128);
     strcpy(ui.dialog.items[7].text, "129");
-    assert(ui.dialog.accept(&ui, 0, ui.dialog.accept_ctx) == 1 && perf_saved.min_mb == 32);
+    assert(ui.dialog.accept(&ui, 0, ui.dialog.accept_ctx) == 1 && perf_saved.min_kib == 32);
     strcpy(ui.dialog.items[7].text, "64"); fail_save = 1;
-    assert(ui.dialog.accept(&ui, 0, ui.dialog.accept_ctx) == 1 && app.perf_settings.min_mb == 32);
-    fail_save = 0; at_tap(&ui, DU_KEY_ESC);
+    assert(ui.dialog.accept(&ui, 0, ui.dialog.accept_ctx) == 1 && app.perf_settings.min_kib == 32);
+    fail_save=0;strcpy(ui.dialog.items[7].text,"7");strcpy(ui.dialog.items[8].text,"39");strcpy(ui.dialog.items[10].text,"E:");
+    assert(!ui.dialog.accept(&ui,0,ui.dialog.accept_ctx) && perf_saved.min_kib==7 && perf_saved.max_kib==39 && perf_saved.swap_drive==4);
+    strcpy(ui.dialog.items[10].text,"A:");assert(ui.dialog.accept(&ui,0,ui.dialog.accept_ctx)==1 && perf_saved.swap_drive==4);
+    at_tap(&ui, DU_KEY_ESC);
 
     /* acceleration from the accelerator record, a CardBus bridge counts as a PC Card socket */
     sample.devices[0].id = CIUKI_DEVICE_ACCELERATOR_ID; sample.devices[0].accel_ready = 1;
@@ -304,6 +311,50 @@ static void profiles(void)
     assert(hp_save(&app.hp, again, sizeof(again)) > 0);
 }
 
+static void display_acceleration(void)
+{
+    reset_file();attach(CP_DISPLAY);tab(CP_SCREEN_SETTINGS);click("Advanced...");
+    assert(du_dialog_id(&ui)==4134 && ui.dialog.items[11].kind==DU_TRACKBAR);
+    assert(ui.dialog.items[11].lo==0 && ui.dialog.items[11].hi==3 && ui.dialog.items[11].value==3);
+    render("g30-display-acceleration");
+    ui.dialog.items[11].value=0;
+    assert(ui.dialog.accept(&ui,0,ui.dialog.accept_ctx)==1 && !perf_saved.graphics && !app.perf_settings.graphics);
+    click("Advanced...");ui.dialog.items[11].value=1;fail_save=1;
+    assert(ui.dialog.accept(&ui,0,ui.dialog.accept_ctx)==1 && !app.perf_settings.graphics);
+    assert(strstr(ui.dialog.items[9].text,"could not be saved"));
+    fail_save=0;assert(ui.dialog.accept(&ui,1,ui.dialog.accept_ctx)==1 && !app.perf_settings.graphics);
+    reset_file();attach(CP_DISPLAY);tab(CP_SCREEN_SETTINGS);click("Advanced...");
+    struct du_widget *driver=&ui.dialog.items[12];assert(driver->id==4155);
+    at_click(&ui,driver->box.x+driver->box.w/2,driver->box.y+driver->box.h/2);
+    assert(app.page==CP_DEVICES && !du_dialog_id(&ui));
+}
+static void web_properties(void)
+{
+    reset_file();attach(CP_DISPLAY);app.host.save=hw_save;tab(CP_WEB);
+    assert(du_get(&ui,CP_WEB_LIST) && du_get(&ui,CP_WEB_URL));
+    du_post(&ui,DU_EV_ACTIVATE,CP_WEB_ENABLE,0);assert(app.cfg.web_enabled);
+    du_set_text(du_get(&ui,CP_WEB_URL),"file:///Documents/Desktop.html");du_post(&ui,DU_EV_CHANGE,CP_WEB_URL,0);
+    du_set_text(du_get(&ui,CP_WEB_WIDTH),"400");du_post(&ui,DU_EV_CHANGE,CP_WEB_WIDTH,0);
+    render("g30-display-web");
+    assert(!cp_display_store(&app) && strstr(file,"web0_url=file:///Documents/Desktop.html"));
+    struct ciuki_settings cfg;cfg_defaults(&cfg);assert(!cfg_parse(&cfg,file,strlen(file)));
+    assert(cfg.web_enabled && cfg.web[0].width==400 && !strcmp(cfg.web[0].url,"file:///Documents/Desktop.html"));
+    du_set_text(du_get(&ui,CP_WEB_URL),"javascript:invalid");du_post(&ui,DU_EV_CHANGE,CP_WEB_URL,0);
+    assert(cp_display_store(&app)<0 && !strstr(file,"javascript:"));
+    tab(CP_SCREEN_SETTINGS);assert(app.display_tab==CP_WEB);
+    du_post(&ui,DU_EV_SELECT,CP_WEB_LIST,1);assert(app.web_selected==0);
+    du_set_text(du_get(&ui,CP_WEB_URL),"https://example.org/");du_post(&ui,DU_EV_CHANGE,CP_WEB_URL,0);
+    assert(!cp_display_store(&app));
+    du_set_text(du_get(&ui,CP_WEB_WIDTH),"0");du_post(&ui,DU_EV_CHANGE,CP_WEB_WIDTH,0);
+    assert(cp_display_store(&app)<0);tab(CP_BACKGROUND);assert(app.display_tab==CP_WEB);
+    du_set_text(du_get(&ui,CP_WEB_WIDTH),"400");du_post(&ui,DU_EV_CHANGE,CP_WEB_WIDTH,0);
+    char long_url[220];memset(long_url,'a',sizeof(long_url)-1);memcpy(long_url,"https://",8);long_url[sizeof(long_url)-1]=0;
+    du_set_text(du_get(&ui,CP_WEB_URL),long_url);du_post(&ui,DU_EV_CHANGE,CP_WEB_URL,0);assert(cp_display_store(&app)<0);
+    du_set_text(du_get(&ui,CP_WEB_URL),"https://example.org/");du_post(&ui,DU_EV_CHANGE,CP_WEB_URL,0);assert(!cp_display_store(&app));
+    unsigned revision=app.cfg.web_revision;click("Refresh Web items");assert(app.cfg.web_revision==revision+1);
+    click("Remove item");assert(!app.cfg.web[0].url[0]);assert(!cp_display_store(&app));
+    puts("PASS Web Display: add/edit, per-user serialization, invalid URL refusal, refresh, remove");
+}
 static void reboot_state(void)
 {
     device_fixture(&sample); reset_file();
@@ -324,7 +375,7 @@ static void reboot_state(void)
 int main(int argc, char **argv)
 {
     assert(argc == 2); renders = argv[1];
-    device_actions(); update_driver(); add_hardware(); add_hardware_more(); performance(); profiles(); reboot_state();
+    device_actions(); update_driver(); add_hardware(); add_hardware_more(); performance(); profiles(); reboot_state(); display_acceleration(); web_properties();
     device_fixture(&sample);reset_file();attach(CP_SYSTEM);
     render("g30-disk-management");click("Disk Management...");assert(disk_launches==1);
     cp_detach(&app);

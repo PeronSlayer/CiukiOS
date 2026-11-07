@@ -377,6 +377,8 @@ Contract constants use their published names. No host headers required.
 #define ENAMETOOLONG 36
 #define ENOSYS 38
 #define ENOTEMPTY 39
+#define EPROTO 71
+#define CIUKI_EPROTO EPROTO
 #define EOVERFLOW 75
 #define EILSEQ 84
 #define ENOTSOCK 88
@@ -1251,6 +1253,67 @@ Initialize version/size and zero reserved fields before NET_GET_STATE.
 #define CIUKI_NET_VERSION 1u
 #define NET_GET_STATE 0x4301u
 #define NET_QUERY_DRIVER_PACK 0x4302u
+```
+
+Native MPR management: GET/SET bindings and provider password callbacks.
+GET/SET is machine policy, password is a session operation. All strings
+are bounded copied records. Old/new password fields are always erased.
+
+```c
+#define NET_PROVIDER_ADMIN 0x4305u
+#define CIUKI_NETWORK_ADMIN_GET 0u
+#define CIUKI_NETWORK_ADMIN_SET 1u
+#define CIUKI_NETWORK_ADMIN_PASSWORD 2u
+#define CIUKI_NETWORK_CLIENT 1u
+#define CIUKI_NETWORK_TCPIP 2u
+struct ciuki_network_admin {
+    uint32_t version;
+    uint32_t size;
+    uint32_t operation;
+    uint32_t generation;
+    uint32_t installed;
+    uint32_t bindings;
+    char server[256];
+    char user[128];
+    char old_password[16];
+    char password[16];
+    uint32_t wins_mode;
+```
+
+0 DHCP, 1 explicit, 2 disabled
+
+```c
+uint32_t wins[2];
+    char scope[64];
+};
+#define NET_PROVIDER_CONTROL 0x4303u
+#define CIUKI_NETWORK_VERSION 1u
+#define CIUKI_NETWORK_MAP 1u
+#define CIUKI_NETWORK_DISCONNECT 2u
+#define CIUKI_NETWORK_QUERY 3u
+#define CIUKI_NETWORK_RECONNECT 4u
+#define CIUKI_NETWORK_ENUM 5u
+#define CIUKI_NETWORK_REMEMBER 1u
+#define CIUKI_NETWORK_FORCE 4u
+```
+
+Session is derived from the retained caller, never supplied by userspace.
+Query returns target/user/domain and clears password. No password is saved.
+
+```c
+struct ciuki_network_mapping {
+    uint32_t version;
+    uint32_t size;
+    uint32_t operation;
+    uint32_t flags;
+    uint32_t letter;
+    uint32_t index;
+    uint32_t connected;
+    char target[1040];
+    char user[128];
+    char domain[128];
+    char password[128];
+};
 #define CIUKI_DRIVER_PACK_VERSION 1u
 ```
 
@@ -1313,6 +1376,45 @@ DHCP renew/release are transient. No user pointers occur in these records.
 #define CIUKI_NETCTL_SET 1u
 #define CIUKI_NETCTL_RENEW 2u
 #define CIUKI_NETCTL_RELEASE 3u
+```
+
+Call 90, distinct copied record. CONNECT queues work; GET never dials.
+A link belongs to its verified interactive UID/session, not its caller PID.
+Secrets are input-only and cleared in every returned record.
+
+```c
+#define CIUKI_DUN_VERSION 1u
+#define CIUKI_DUN_GET 16u
+#define CIUKI_DUN_CONNECT 17u
+#define CIUKI_DUN_DISCONNECT 18u
+#define CIUKI_DUN_OFFLINE 0u
+#define CIUKI_DUN_DIALING 1u
+#define CIUKI_DUN_NEGOTIATING 2u
+#define CIUKI_DUN_CONNECTED 3u
+#define CIUKI_DUN_FAILED 4u
+#define CIUKI_DUN_ENCRYPTED_PASSWORD 1u
+#define CIUKI_DUN_ENCRYPT_DATA 2u
+#define CIUKI_DUN_DEFAULT_ROUTE 4u
+#define CIUKI_DUN_DIRECT 8u
+struct ciuki_dialup {
+    uint32_t version;
+    uint32_t size;
+    uint32_t generation;
+    uint32_t state;
+    uint32_t port;
+    uint32_t baud;
+    uint32_t flags;
+    uint32_t idle_seconds;
+    uint32_t address;
+    uint32_t peer;
+    uint32_t dns[2];
+    int32_t error;
+    uint32_t received;
+    uint32_t transmitted;
+    char phone[64];
+    char user[128];
+    char password[128];
+};
 #define CIUKI_NET_MEDIA_AUTO 1u
 #define CIUKI_NET_MEDIA_10 2u
 #define CIUKI_NET_MEDIA_100 4u
@@ -1603,7 +1705,33 @@ background (FAT32 FSInfo unknown) and free_clusters is its upper bound.
 Read-only mount diagnostics; slot enumeration also includes refused volumes.
 Unused slots return ENOENT. Input: version, size, slot; other fields zero.
 
+Copied live pager state; does no file I/O. No pagefile contents exposed.
+
 ```c
+#define MEDIA_GET_PAGER 0x4d23u
+#define CIUKI_PAGER_STATUS_VERSION 1u
+#define CIUKI_PAGER_OFF 0u
+#define CIUKI_PAGER_ACTIVE 1u
+#define CIUKI_PAGER_QUIESCED 2u
+#define CIUKI_PAGER_FAILED 3u
+struct ciuki_pager_status {
+    uint32_t version;
+    uint32_t size;
+    uint32_t state;
+    uint32_t drive;
+```
+
+0..25 or 26 when no backing file is bound
+
+```c
+uint32_t capacity_pages;
+    uint32_t used_pages;
+    uint32_t free_pages;
+    uint32_t reserved_pages;
+    uint32_t min_kib;
+    uint32_t max_kib;
+    int32_t error;
+};
 #define MEDIA_GET_NTFS_STATUS 0x4d22u
 #define CIUKI_MEDIA_NTFS_SLOTS 8u
 struct ciuki_ntfs_status {
@@ -2510,6 +2638,24 @@ retains its ownership across START/STOP until RELEASE or last close.
 ```c
 #define AUDIO_CAPTURE_ACQUIRE 0x410eu
 #define AUDIO_CAPTURE_RELEASE 0x410fu
+#define AUDIO_MIDI_SELECT 0x4113u
+```
+
+ciuki_audio_endpoint: select before first MIDI byte
+
+```c
+#define AUDIO_PLAYBACK_SELECT 0x4114u
+```
+
+ciuki_audio_endpoint: select before first PCM write
+
+```c
+#define AUDIO_CAPTURE_SELECT 0x4115u
+```
+
+ciuki_audio_endpoint: select before reservation/start
+
+```c
 #define AUDIO_MIDI_WRITE 0x4110u
 #define AUDIO_SET_PRODUCER_TARGET 0x4112u
 ```
@@ -2590,6 +2736,12 @@ struct ciuki_audio_defaults {
 #define CIUKI_MIXER_CD 3u
 #define CIUKI_MIXER_LINE 4u
 #define CIUKI_MIXER_MIC 5u
+#define CIUKI_MIXER_MIC_BOOST 6u
+```
+
+boolean hardware boost, gain 0 or 100
+
+```c
 #define CIUKI_AUDIO_MIXED 6u
 ```
 
@@ -3028,6 +3180,8 @@ an orderly REBOOT/OFF is still running.
 ```c
 #define CIUKI_POWER_FORCE_REBOOT 9u
 #define CIUKI_POWER_FORCE_OFF 10u
+#define CIUKI_POWER_HIBERNATE 11u
+#define CIUKI_POWER_CAN_HIBERNATE 32u
 #define CIUKI_POWER_CAN_STANDBY 16u
 #define CIUKI_POWER_POLICY_VERSION 1u
 #define CIUKI_POWER_EVENTS_VERSION 1u
@@ -4941,6 +5095,7 @@ Display authority may query via syscall 74 operations 4/5 as well.
 ```c
 #define CIUKI_DISPLAY_MONITOR 4u
 #define CIUKI_DISPLAY_REFRESH 5u
+#define CIUKI_DISPLAY_SET_REFRESH 6u
 #define DISPLAY_GET_MONITOR 0x53540005u
 #define DISPLAY_GET_REFRESH 0x53540006u
 #define CIUKI_MONITOR_VERSION 1u
@@ -4973,6 +5128,12 @@ struct ciuki_monitor_info {
     struct ciuki_monitor_timing timings[4];
     uint8_t edid[128];
 };
+#define CIUKI_DISPLAY_REFRESH_V1_SIZE 92u
+```
+
+legacy prefix without timing selector
+
+```c
 struct ciuki_display_refresh {
     uint32_t version;
     uint32_t size;
@@ -4990,6 +5151,12 @@ uint32_t supported_count;
 ```
 
 monitor timings, not a mode-setting promise
+
+```c
+uint32_t timing_millihz;
+```
+
+selected EDID timing; 0: firmware default
 
 ```c
 };
@@ -7662,7 +7829,13 @@ v2.1: header byte 2; v1/v2.0 remain unchanged
 G15 WS_EX_CONTEXTHELP: the "?" caption button (it replaces minimise and zoom)
 
 ```c
-#define DESK_V3_STYLES 31u
+#define DESK_V3_DESKTOP 32u
+```
+
+frameless Web component, beneath icons; POPUP only
+
+```c
+#define DESK_V3_STYLES 63u
 ```
 
 CREATE_WINDOW: legacy payload = 36 + title bytes, initially shown.
@@ -8533,6 +8706,7 @@ Query requires version=CIUKI_DISPLAY_VERSION and size=sizeof(*info).
 ```c
 int ciuki_display_query(struct ciuki_display_info *);
 int ciuki_display_set(uint16_t mode_id);
+int ciuki_display_set_refresh(uint16_t mode_id,uint32_t millihz);
 int ciuki_display_monitor(struct ciuki_monitor_info *);
 int ciuki_display_refresh(struct ciuki_display_refresh *);
 #endif
@@ -8968,6 +9142,7 @@ operation is CIUKI_NET_INFO_*; bytes must match the corresponding record.
 
 ```c
 int ciuki_net_info(unsigned operation, void *record, uint32_t bytes);
+int ciuki_dialup_control(unsigned operation, struct ciuki_dialup *);
 #endif
 ```
 

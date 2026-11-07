@@ -1,0 +1,95 @@
+/* Session network filesystem router. SPDX-License-Identifier: MIT */
+#ifndef CIUKI_NETWORK_PROVIDER_H
+#define CIUKI_NETWORK_PROVIDER_H
+#include "fs_port.h"
+#define NP_PATH 1040u
+#define NP_PROVIDERS 4u
+#define NP_CONNECTIONS 26u
+#define NP_HANDLES 128u
+#define NP_REMEMBER 1u
+#define NP_RESTORE 2u
+#define NP_FORCE 4u
+#define NP_OPEN_SHARE_VALID 0x10000000u
+#define NP_OPEN_SHARE_SHIFT 24u
+#define NP_OPEN_DELETE_ON_CLOSE 0x20000000u
+struct np_identity { uint32_t uid, session; };
+struct np_mapping {
+    unsigned letter, flags;
+    unsigned dos_data;
+    char target[NP_PATH], user[128], domain[128];
+};
+struct np_info { uint64_t size, allocated; int64_t modified; uint32_t attributes; char alias[40]; };
+typedef int (*np_emit)(void *,const char *,const struct np_info *);
+/* Callbacks run with the router serialized, WITHOUT the VFS namespace lock.
+ * connect returns an owned context; failure must release all partial state.
+ * disconnect always releases the context, including after a wire failure.
+ * No callback may reenter the router. Never replay a mutating request. */
+struct np_ops {
+    const char *name;
+    int (*accepts)(const char *unc);
+    int (*connect)(void *,const struct np_mapping *,const char *,void **);
+    void (*disconnect)(void *);
+    int (*stat)(void *,const char *,struct np_info *);
+    int (*list)(void *,const char *,np_emit,void *);
+    int (*open)(void *,const char *,unsigned,uint32_t *,struct np_info *);
+    int (*close)(void *,uint32_t);
+    int (*io)(void *,uint32_t,uint64_t,void *,unsigned,bool);
+    int (*flush)(void *,uint32_t);
+    int (*truncate)(void *,uint32_t,uint64_t);
+    int (*mutate)(void *,unsigned,const char *,const char *,const struct np_info *);
+    int (*lock)(void *,uint32_t,uint64_t,uint64_t,bool);
+};
+/* Atomic replacement of the complete remembered mapping set for this user.
+ * No passwords are passed to storage. Failure leaves published maps intact.
+ * occupied includes empty physical drive slots, not just inserted media. */
+struct np_host {
+    void *ctx;
+    uint32_t (*occupied)(void *);
+    int (*save)(void *,struct np_identity,const struct np_mapping *,unsigned);
+};
+struct np_connection;
+struct np_handle;
+struct np_router {
+    fs_lock lock;
+    struct np_host host;
+    const struct np_ops *providers[NP_PROVIDERS];
+    void *provider_context[NP_PROVIDERS];
+    struct np_connection *connections[NP_CONNECTIONS];
+    struct np_handle *handles[NP_HANDLES];
+    uint32_t serial;
+    uint32_t installed,bindings,configuration_generation,wins_mode,wins[2];
+    char scope[64];
+    int (*password_callbacks[NP_PROVIDERS])(void *,const char *,const char *,const char *,const char *);
+
+};
+void np_init(struct np_router *,struct np_host);
+void np_destroy(struct np_router *);
+int np_register(struct np_router *,const struct np_ops *,void *);
+int np_password_register(struct np_router *,const char *,int (*)(void *,const char *,const char *,const char *,const char *));
+int np_password_change(struct np_router *,struct np_identity,const char *,const char *,const char *,const char *);
+/* Serialized native callback; save is durable and runs before publication.
+ * Refuse a binding/component change while any connection owns resources. */
+int np_configure(struct np_router *,uint32_t,uint32_t,uint32_t,int (*)(void *,uint32_t,uint32_t,uint32_t),void *);
+void np_configuration(struct np_router *,uint32_t *,uint32_t *,uint32_t *);
+int np_map(struct np_router *,struct np_identity,const struct np_mapping *,const char *password);
+int np_disconnect(struct np_router *,struct np_identity,unsigned letter,unsigned flags);
+int np_cancel_name(struct np_router *,struct np_identity,const char *unc,unsigned flags);
+int np_reconnect(struct np_router *,struct np_identity,unsigned letter,const char *password);
+int np_query(struct np_router *,struct np_identity,unsigned index,struct np_mapping *,bool *connected);
+int np_query_resource(struct np_router *,struct np_identity,unsigned index,struct np_mapping *,bool *connected);
+void np_logoff(struct np_router *,struct np_identity);
+/* 1 means a network path, 0 a local path, negative means a network-path error.
+ * Accepts UNC, X:\\path and /mnt/x/path. A bare mapped drive means its root. */
+int np_resolve(struct np_router *,struct np_identity,const char *,char out[NP_PATH]);
+int np_stat(struct np_router *,struct np_identity,const char *,struct np_info *);
+int np_list(struct np_router *,struct np_identity,const char *,np_emit,void *);
+int np_open(struct np_router *,struct np_identity,const char *,unsigned flags,struct np_info *);
+int np_close(struct np_router *,struct np_identity,int);
+int np_handle_check(struct np_router *,struct np_identity,int);
+int np_io(struct np_router *,struct np_identity,int,uint64_t,void *,unsigned,bool);
+int np_flush(struct np_router *,struct np_identity,int);
+int np_truncate(struct np_router *,struct np_identity,int,uint64_t);
+int np_lock(struct np_router *,struct np_identity,int,uint64_t,uint64_t,bool);
+/* 0 mkdir, 1 unlink, 2 rmdir, 3 rename, 4 metadata. */
+int np_mutate(struct np_router *,struct np_identity,unsigned,const char *,const char *,const struct np_info *);
+#endif

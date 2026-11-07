@@ -6,6 +6,12 @@
 #ifndef CIUKI_CONTROL_H
 #define CIUKI_CONTROL_H
 #include "components.h"
+#include "provider.h"
+#include "dialup.h"
+#include "multimedia.h"
+#include "codecs.h"
+#include "network_admin.h"
+#include "certificates.h"
 struct cp_setup_result {
     struct cp_component rows[CP_COMPONENT_MAX];
     int count, error, action;
@@ -54,7 +60,7 @@ enum { CP_SETUP_TABS=8100, CP_SETUP_APPLY, CP_SETUP_REFRESH, CP_SETUP_PREV, CP_S
 #define CP_WIDTH 560
 #define CP_HEIGHT 436   /* tab body 356 high, a 10 px hint strip, then the 24 px button row with a 10 px margin */
 #define CP_WALLPAPERS 40
-enum { CP_BACKGROUND, CP_APPEARANCE, CP_SCREEN_SETTINGS, CP_SCREEN_SAVER, CP_EFFECTS, CP_THEMES, CP_DISPLAY_TABS };
+enum { CP_BACKGROUND, CP_APPEARANCE, CP_SCREEN_SETTINGS, CP_SCREEN_SAVER, CP_EFFECTS, CP_THEMES, CP_WEB, CP_DISPLAY_TABS };
 enum { CP_DISPLAY_TABS_ID = 960, CP_OK, CP_CANCEL, CP_CATEGORY, CP_POWER_ACTION, CP_OPEN_LOG, CP_LOG_PREV, CP_LOG_NEXT, CP_LOG_VIEW, CP_LOG_STATUS };
 enum { CP_WALL_PATTERN=2001 };
 enum { CP_ICON_APPEARANCE=1990, CP_ICON_APPEARANCE_BACK, CP_ICON_SPACE_X, CP_ICON_SPACE_Y, CP_ICON_FONT, CP_ICON_SPACE_X_VALUE, CP_ICON_SPACE_Y_VALUE };
@@ -172,6 +178,8 @@ struct cp_host {
     int (*joystick)(void *, const struct ciuki_joystick_control *);
     int (*joystick_save_game)(void *, unsigned, const struct ciuki_joystick_control *);
     int (*devices)(void *, struct ciuki_devices_info *);
+    /* Copies the immutable report before returning; uses the native Print dialog. */
+    int (*print_text)(void *, const char *title, const char *text, size_t bytes);
     int (*firmware)(void *, struct ciuki_firmware_page *);
     int (*hwid_name)(void *, unsigned vendor, unsigned device, char *out, size_t size);
     int (*usb_hwid_name)(void *, unsigned vendor, unsigned device, char *out, size_t size);
@@ -193,7 +201,20 @@ struct cp_host {
     int (*network)(void *, struct ciuki_net_state *);
     int (*network_begin)(void *, unsigned, const struct ciuki_net_control *, const char *);
     int (*network_poll)(void *, struct cp_network_result *);
+    int (*mm_begin)(void *,const char *); /* NULL refresh, exact catalogued path configure */
+    int (*mm_poll)(void *,struct cp_mm_view *);
+    int (*codec_begin)(void *,const struct cpc_request *);
+    int (*codec_poll)(void *,struct cpc_result *);
+    int (*np_begin)(void *,const struct ciuki_network_admin *);
+    int (*np_poll)(void *,struct cp_np_result *);
+    int (*dun_begin)(void *,const struct cp_dun_request *);
+    int (*dun_poll)(void *,struct cp_dun_view *);
+    int (*provider_begin)(void *,const struct cp_provider_request *);
+    int (*provider_poll)(void *,struct cp_provider_view *);
+    int (*cert_begin)(void *,const struct cp_cert_request *);
+    int (*cert_poll)(void *,struct cp_cert_view *);
     int (*log_read)(void *, uint32_t offset, char *, size_t cap, size_t *length, uint32_t *total);
+    int (*power_capabilities)(void *);
     int (*power)(void *); /* opens the shell's safe shutdown dialog */
     int (*power_status)(void *, struct ciuki_power_status *);
     int (*power_events)(void *, struct ciuki_power_events *);   /* G11: call-73 EVENTS; NULL: unavailable */
@@ -230,6 +251,7 @@ struct cp_host {
     int (*hw_save)(void *, const char *text, size_t length);
     uint32_t (*boot_serial)(void *); /* existing recovery-status boots counter */
     int (*perf_load)(void *, struct system_perf *);
+    int (*pager_status)(void *, struct ciuki_pager_status *);
     int (*perf_save)(void *, const struct system_perf *);
     /* Installed driver-pack entries as Add New Hardware models (class NETWORK); count or -errno. NULL: none. */
     /* Current memory totals (call 70), KiB; NULL: the startup values mem_total_k and mem_free_k. */
@@ -247,7 +269,35 @@ struct cp_host {
     int (*font_install)(void *, const char *, int copy);
     int (*font_remove)(void *, const struct cp_font_entry *);
 };
+enum { CP_WEB_ENABLE=6200, CP_WEB_LIST, CP_WEB_URL, CP_WEB_X, CP_WEB_Y, CP_WEB_WIDTH, CP_WEB_HEIGHT, CP_WEB_REMOVE, CP_WEB_REFRESH };
 struct cp_app {
+    struct cp_cert_view certificates;
+    struct cp_cert_request cert_request;
+    struct du_item cert_items[CP_CERT_MAX],cert_stores[CP_CERT_STORES];
+    unsigned cert_selected,cert_busy;
+    unsigned web_selected, web_invalid;
+    struct du_item web_items[CFG_WEB_ITEMS];
+    struct ciuki_network_admin np_record;
+    unsigned np_active,np_password,np_busy;
+    char np_confirm[16];
+    struct cpc_result codec_catalog,codec_next;
+    struct du_item codec_items[CPC_MAX];
+    char codec_labels[CPC_MAX][96],codec_note[160];
+    unsigned codec_selected,codec_serial,codec_action,codec_install_kind,codec_install_handler;
+    int codec_open,codec_busy,codec_refresh_needed;
+    struct cp_mm_view mm;
+    unsigned mm_active,mm_selected,mm_busy;
+    struct du_item mm_items[CP_MM_CODECS];
+    struct cp_dun_view dun;
+    unsigned dun_selected,dun_busy,dun_operation;
+    uint64_t dun_next;
+    char dun_password[128];
+    struct du_item dun_items[CP_DUN_ENTRIES];
+    struct cp_provider_view provider;
+    struct cp_provider_request provider_request;
+    struct du_item provider_items[CP_PROVIDER_ROWS];
+    unsigned provider_selected, provider_active, provider_busy;
+    char provider_note[128];
     int settings_directory_reported; /* same unresolved file collision: one dialog */
     struct users_view users;
     struct users_request user_request;
@@ -272,6 +322,10 @@ struct cp_app {
     int regional_saving, regional_accept;
     struct cp_internet_options internet;
     int internet_loaded,internet_tab;
+    struct pics_service *rating_service;
+    struct pics_policy rating_policy;
+    unsigned rating_slot,rating_category,rating_value;
+    struct du_item rating_categories[PICS_CATEGORIES],rating_values[PICS_VALUES];
     struct cp_menu_result menu;
     struct du_item taskbar_tabs[2],menu_items[CP_MENU_MAX];
     struct sh_edit_request menu_edit;
@@ -320,8 +374,8 @@ struct cp_app {
     struct pp_config pw_cfg;
     struct pp_summary pw_summary;
     struct ciuki_power_events pw_events;
-    int pw_events_ok, pw_lid_known, pw_tab, pw_details, pw_popup_owner, pw_tab_count, pw_tabs_map[4];
-    struct du_item pw_tabs[4];
+    int pw_hibernate, pw_events_ok, pw_lid_known, pw_tab, pw_details, pw_popup_owner, pw_tab_count, pw_tabs_map[5];
+    struct du_item pw_tabs[5];
     struct du_menu_item pw_menu[16];
     char pw_menu_labels[16][PP_NAME_MAX];
     int pw_menu_value[16];
@@ -336,6 +390,7 @@ struct cp_app {
     int display_accept, display_leaving, close_pending;
     int navigation_pending, next_page;
     uint16_t display_original_mode;
+    uint32_t display_original_refresh;
     int category, applet_pages[CP_PAGES];
     struct du_item category_items[CP_CATEGORIES], display_tabs[CP_DISPLAY_TABS];
     char engine_line[160];
@@ -418,6 +473,11 @@ struct cp_app {
     unsigned area_count, depth_count, area, depth;
     int display_ok, mode_state;
     uint16_t previous_mode, pending_mode;
+    uint32_t previous_refresh,pending_refresh,advanced_refresh;
+    struct du_item rate_items[17];
+    char rate_labels[17][32];
+    uint32_t rate_values[17];
+    unsigned rate_count;
     uint64_t mode_deadline;
     uint64_t mode_retry_ns; int mode_retry;
     char adapter_lines[10][160];
@@ -450,6 +510,7 @@ struct cp_app {
     char hp_wait_text[8], hp_status[96];
     char hp_loaded_note[96];
     uint32_t dm_pending_id; int dm_pending_action; int dm_updating;
+    int dm_report_selection, dm_report_kind;
     unsigned dm_candidates[AW_CATALOG_MAX], dm_candidate_count, dm_candidate;
     struct du_item dm_items[AW_CATALOG_MAX];
     struct aw_model aw_catalog[AW_CATALOG_MAX]; uint8_t aw_from_pack[AW_CATALOG_MAX]; unsigned aw_catalog_count;
