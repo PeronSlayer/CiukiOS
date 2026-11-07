@@ -3920,14 +3920,8 @@
        "pause": 1
       },
       {
-       "sleep": 30
-      }
-     ]
-    },
-    {
-     "name": "quit",
-     "check": "exit",
-     "actions": [
+       "screendump": "active-gameplay"
+      },
       {
        "keys": [
         "f10"
@@ -3938,6 +3932,16 @@
       {
        "sleep": 2
       },
+      {
+       "sleep": 30
+      }
+     ],
+     "note": "fx-acc25: capture live Up/Ctrl and mouse input, then open F10's quit confirmation before the audio observation. The img25 failure screenshots show lives falling from 3 to 2 with health restored to 100%; leaving combat running can put the quit keys in the death/restart path. Keep the existing music and delivered-audio checks in the blocking confirmation, then send Y without reopening gameplay. This candidate needs fresh lead review of survival, the F10 dialog, sustained audio, natural return and cleanup; do not promote from the old checkpoint alone."
+    },
+    {
+     "name": "quit",
+     "check": "exit",
+     "actions": [
       {
        "keys": [
         "y"
@@ -6003,16 +6007,7 @@
      "actions": [
       {
        "keys": [
-        "esc"
-       ],
-       "pause": 1,
-       "hold": 0.2
-      },
-      {
-       "sleep": 2
-      },
-      {
-       "keys": [
+        "esc",
         "up",
         "ctrl"
        ],
@@ -6035,14 +6030,8 @@
        "pause": 1
       },
       {
-       "sleep": 30
-      }
-     ]
-    },
-    {
-     "name": "quit",
-     "check": "exit",
-     "actions": [
+       "screendump": "active-gameplay"
+      },
       {
        "keys": [
         "esc"
@@ -6054,8 +6043,18 @@
        "sleep": 4
       },
       {
+       "sleep": 30
+      }
+     ],
+     "note": "fx-swcal: movement/attack and mouse input are captured before the blocking menu or quit dialog. Observe audio there instead of leaving the player exposed to enemies for 30 seconds; continue the existing quit route without reopening gameplay. Lead must verify survival, audio and clean return. img23 reached health 62, then Up/Enter entered New Game and the player died. Use the Q shortcut independently of cursor position."
+    },
+    {
+     "name": "quit",
+     "check": "exit",
+     "actions": [
+      {
        "keys": [
-        "up"
+        "q"
        ],
        "pause": 1,
        "hold": 0.2
@@ -7347,6 +7346,30 @@
        "sleep": 6
       },
       {
+       "wait_screen": {
+        "region": [
+         312,
+         264,
+         56,
+         18
+        ],
+        "sha256": "e1d94f216bb512fa103ef6adee12b66070895864533f4a4d3b5f56632fd71b46",
+        "timeout": 120
+       }
+      },
+      {
+       "wait_screen": {
+        "region": [
+         312,
+         286,
+         80,
+         18
+        ],
+        "sha256": "4df20e92eef846faf597f5b341400f5b4e7ab1967e99734c466db9fe6eb8b1d1",
+        "timeout": 120
+       }
+      },
+      {
        "keys": [
         "a",
         "c",
@@ -7440,7 +7463,16 @@
        "hold": 0.2
       },
       {
-       "sleep": 40
+       "wait_screen": {
+        "region": [
+         608,
+         0,
+         32,
+         400
+        ],
+        "sha256": "bd548f0128d4ccbf7e14b99a1276e79235aa4677f28f824dc12e445332535a5e",
+        "timeout": 120
+       }
       }
      ]
     },
@@ -14140,16 +14172,7 @@
        "actions": [
         {
          "keys": [
-          "esc"
-         ],
-         "pause": 1,
-         "hold": 0.2
-        },
-        {
-         "sleep": 2
-        },
-        {
-         "keys": [
+          "esc",
           "up",
           "ctrl"
          ],
@@ -14192,7 +14215,7 @@
         },
         {
          "keys": [
-          "up"
+          "q"
          ],
          "pause": 1,
          "hold": 0.2
@@ -14475,16 +14498,7 @@
        "actions": [
         {
          "keys": [
-          "esc"
-         ],
-         "pause": 1,
-         "hold": 0.2
-        },
-        {
-         "sleep": 2
-        },
-        {
-         "keys": [
+          "esc",
           "up",
           "ctrl"
          ],
@@ -14527,7 +14541,7 @@
         },
         {
          "keys": [
-          "up"
+          "q"
          ],
          "pause": 1,
          "hold": 0.2

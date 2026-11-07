@@ -495,16 +495,16 @@
       ],
       "lan": null,
       "calibration": {
-        "image_sha256": "940c330e0d25d5e3822fa558c30e73cae4254597d379605fb9f5e27fc7748893",
+        "image_sha256": "27a7f6b6114fcae694181431f09b36759f3e6a783d184aaa151a9ba0ae12c814",
         "profile": "qemu-t23",
         "reviewer": "Lead",
-        "when": "2026-11-05T20:33:17Z",
-        "run_id": "1999b65e",
-        "steps_identity": "ed15362e88c05baa2aa6a62066b2c25e6a31f6b67cb1cc14212451393c00386a",
+        "when": "2026-11-07T11:32:30Z",
+        "run_id": "d5fbfe86",
+        "steps_identity": "0f23f849d0e9f4b485df98d0d05f5e50cdf84fd0c80f532dd0563f30fd226483",
         "captures": {
-          "checkpoint.log": "ef80dde808f5ca41d0714fee9de7272008a9c607b80c027e1f3f674d879abc01",
-          "checkpoint.png": "8f9299d17ffc3a3f91134afec2c0df3433a21404e6ed14fe15e5e10e78d030e7",
-          "checkpoint.ppm": "eba1116c865ca8f085b129c466f9c166667ae59ec519ef4942bfd738a8039c75"
+          "checkpoint.log": "da055b34d16cb7bbd67407615fdb575447436e751917504ceb5911af699405b5",
+          "checkpoint.png": "b21874e3bba9589aaeba63cd52fbfb9a42f9fd3409795a7879d10999f0c4dcfc",
+          "checkpoint.ppm": "33b0b97aed5ce69f561f6f3220721498d382499301773ce1ed0f67dc9595cfd3"
         },
         "single": {
           "region": [
@@ -589,7 +589,14 @@
         ]
       },
       "terms_reviewed": true,
-      "music": "opl"
+      "music": "opl",
+      "idle": [
+        "f10",
+        {
+          "wait": 2
+        }
+      ],
+      "gameplay_note": "fx-acc25: capture live Up/Ctrl and mouse input, then open F10's quit confirmation before the audio observation. The img25 failure screenshots show lives falling from 3 to 2 with health restored to 100%; leaving combat running can put the quit keys in the death/restart path. Keep the existing music and delivered-audio checks in the blocking confirmation, then send Y without reopening gameplay. This candidate needs fresh lead review of survival, the F10 dialog, sustained audio, natural return and cleanup; do not promote from the old checkpoint alone."
     },
     {
       "id": "rott",
@@ -2091,9 +2098,6 @@
       ],
       "play": [
         "esc",
-        {
-          "wait": 2
-        },
         "up",
         "ctrl"
       ],
@@ -2102,7 +2106,7 @@
         {
           "wait": 4
         },
-        "up",
+        "q",
         {
           "wait": 2
         },
@@ -2132,16 +2136,16 @@
         "join_executable": null
       },
       "calibration": {
-        "image_sha256": "e75442ac9e482bfd4492499b90efaf495041ee3731acf3ff7ea6aa87ca59d73a",
+        "image_sha256": "27a7f6b6114fcae694181431f09b36759f3e6a783d184aaa151a9ba0ae12c814",
         "profile": "qemu-t23",
         "reviewer": "Lead",
-        "when": "2026-11-04T22:18:46Z",
-        "run_id": "9ebd047b",
-        "steps_identity": "6885af344be3feb98fae976e2a641f385aebc4870be13681cee97c9cdc7b6607",
+        "when": "2026-11-07T11:32:30Z",
+        "run_id": "fe94d4a7",
+        "steps_identity": "5f7b96f9cb8932e1501c89a0c6d1b2e5cd9df57cb04573ccf47f79e134b4a855",
         "captures": {
-          "checkpoint.log": "51232a266cfd72552fac600d23cabd0c00a0beb2e5e5fef50be90c3d86c91326",
-          "checkpoint.png": "2e5025c6a9d6120cd8c7a6fb7e950d41f422098fa1c7de42c580da4d1dce9e59",
-          "checkpoint.ppm": "6b85825524416adbde338048a91badc15644e7131cc38003e4fb37d60345fff4"
+          "checkpoint.log": "65511d2a7ab6073991bbe09a8e1d4bb8c22c259fada5dcb69e56ff04bdfb5f28",
+          "checkpoint.png": "8eddd0df56133df09a3bd06f70b2ab3ac1b480e8edd6dfb2bd510468b68f12d2",
+          "checkpoint.ppm": "f1f619a23f553af2a528394351f066f04760f99395001c9f4bbf40cd3ffe02fd"
         },
         "single": {
           "region": [
@@ -2231,7 +2235,14 @@
         ]
       },
       "terms_reviewed": true,
-      "music": "opl"
+      "music": "opl",
+      "idle": [
+        "esc",
+        {
+          "wait": 4
+        }
+      ],
+      "gameplay_note": "fx-swcal: movement/attack and mouse input are captured before the blocking menu or quit dialog. Observe audio there instead of leaving the player exposed to enemies for 30 seconds; continue the existing quit route without reopening gameplay. Lead must verify survival, audio and clean return. img23 reached health 62, then Up/Enter entered New Game and the player died. Use the Q shortcut independently of cursor position."
     },
     {
       "id": "wacky",
@@ -2575,7 +2586,30 @@
         }
       ],
       "lan": null,
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "27a7f6b6114fcae694181431f09b36759f3e6a783d184aaa151a9ba0ae12c814",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-11-07T11:32:30Z",
+        "run_id": "a5fde516",
+        "steps_identity": "3fb8d3e1f146536ef0e80ef66132591a11205a8fe1c81c3724c577fe8eb34d6c",
+        "captures": {
+          "checkpoint.log": "f30f855efe653212bff0364c2f54f516bfcef802d8ea2d70c0e767834e63f553",
+          "checkpoint.png": "bdc5e49c46ff76b409124855210f6b82b9650e6fc856b7af63c1f34cd517123a",
+          "checkpoint.ppm": "d2e91ee1f73114d52c2be8b9402478e054433b481ee54515ff6288a2c5b62598"
+        },
+        "single": {
+          "region": [
+            0,
+            306,
+            640,
+            86
+          ],
+          "sha256": "87c46fc6b282babf9ebd6e2576de143d61cd3dab6d41851a1c18f0fdb44488ff"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/cosmo-installed",
         "files": [
@@ -2733,7 +2767,30 @@
         }
       ],
       "lan": null,
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "27a7f6b6114fcae694181431f09b36759f3e6a783d184aaa151a9ba0ae12c814",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-11-07T11:32:30Z",
+        "run_id": "ef09318f",
+        "steps_identity": "8dce6b7e1f4ead5234ad78df27ffb6a89ee1d149d539768f1e613f47990c1b38",
+        "captures": {
+          "checkpoint.log": "05474af58b0dfeda4c01bd9b9eff1b9117955b99ed5f7f1d8237549df44b2b4c",
+          "checkpoint.png": "dbf37e533b33ac1ad6e66ced8fd61c49ba702acfd5ce7afe9a860afa8dc6a4b6",
+          "checkpoint.ppm": "6bb10802ba353c4b74f5f4dbd0f087b653ade16071241823f4f48d7c973d8cb3"
+        },
+        "single": {
+          "region": [
+            16,
+            338,
+            512,
+            58
+          ],
+          "sha256": "9ec13e28a5dbb6e0f23ddd74941bb27d91bf6705c9344b8f4a7d4b651f806a04"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/duke2-installed",
         "files": [
@@ -2862,6 +2919,30 @@
         {
           "wait": 6
         },
+        {
+          "wait_screen": {
+            "region": [
+              312,
+              264,
+              56,
+              18
+            ],
+            "sha256": "e1d94f216bb512fa103ef6adee12b66070895864533f4a4d3b5f56632fd71b46",
+            "timeout": 120
+          }
+        },
+        {
+          "wait_screen": {
+            "region": [
+              312,
+              286,
+              80,
+              18
+            ],
+            "sha256": "4df20e92eef846faf597f5b341400f5b4e7ab1967e99734c466db9fe6eb8b1d1",
+            "timeout": 120
+          }
+        },
         "a",
         "c",
         "e",
@@ -2902,7 +2983,16 @@
         },
         "ret",
         {
-          "wait": 40
+          "wait_screen": {
+            "region": [
+              608,
+              0,
+              32,
+              400
+            ],
+            "sha256": "bd548f0128d4ccbf7e14b99a1276e79235aa4677f28f824dc12e445332535a5e",
+            "timeout": 120
+          }
         }
       ],
       "play": [
@@ -2949,16 +3039,16 @@
       ],
       "lan": null,
       "calibration": {
-        "image_sha256": "940c330e0d25d5e3822fa558c30e73cae4254597d379605fb9f5e27fc7748893",
+        "image_sha256": "27a7f6b6114fcae694181431f09b36759f3e6a783d184aaa151a9ba0ae12c814",
         "profile": "qemu-t23",
         "reviewer": "Lead",
-        "when": "2026-11-05T20:33:17Z",
-        "run_id": "2fd0857e",
-        "steps_identity": "5008fdb97b3e60b93ccfe0fd583d56bcdbcaf08452b33a614c393b453617e4f5",
+        "when": "2026-11-07T11:32:30Z",
+        "run_id": "3930c270",
+        "steps_identity": "6b7cde67591994ab30ae8f5451d1954ea0bfaec46fee80f393e39fc50d2a6695",
         "captures": {
-          "checkpoint.log": "5c794fcb2bd7d7ab229ddc36e23d094a79ecb58c9f8e9c79f2c7744c6ecc0f8f",
-          "checkpoint.png": "031f570290e70b8a1afcb31e158c18eb3899b25e83e3ea9c75a4f1a3f65bd728",
-          "checkpoint.ppm": "cc8a9fbc597f1de9711071ffbfb3634e1b52535fb39dce08a9fbe02a029fd585"
+          "checkpoint.log": "53aa6cfe91fb21132a61a0825175c58293ebb73eba65e45b37ab1330907a5581",
+          "checkpoint.png": "ecd7069359977745bb11b5d6287c4d3d76a727221a3a70cb265706f91d2c77ba",
+          "checkpoint.ppm": "15217a669b1dd4ccece322ef47f87783d6240a9ac8f85813c35bc979a996f4cc"
         },
         "single": {
           "region": [
@@ -2967,7 +3057,7 @@
             32,
             400
           ],
-          "sha256": "bd548f0128d4ccbf7e14b99a1276e79235aa4677f28f824dc12e445332535a5e"
+          "sha256": "60aa3df4555ca97444d11970163be7bcbaf383364c4f98d2a74cf88041f21892"
         },
         "host": null,
         "join": null
@@ -3018,7 +3108,8 @@
         ]
       },
       "terms_reviewed": true,
-      "music": "opl"
+      "music": "opl",
+      "gameplay_note": "Unverified candidate: separate stable NAME and CALLSIGN label barriers before typing (img25 run 1cbf4695, excluding editable fields/cursor), then the existing candidate HUD hash instead of a fixed 40 s sleep. Reviewed run 2fd0857e is unavailable; no comparison or complete-route verification is claimed. The lead calibrates intermediate transitions and the gameplay checkpoint in QEMU, reviews it, then promotes."
     },
     {
       "id": "hocus",
@@ -3510,7 +3601,30 @@
         "ret"
       ],
       "lan": null,
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "27a7f6b6114fcae694181431f09b36759f3e6a783d184aaa151a9ba0ae12c814",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-11-07T11:32:30Z",
+        "run_id": "f2aae49b",
+        "steps_identity": "6e4ebdbf562a09bad2e1a1ee3ed274a737c4e2491b8619380ba9ff679f19ff4e",
+        "captures": {
+          "checkpoint.log": "e0ec7e5e9783754cd35c042891cd8a3cfc21f03d2c659904ce071e39c7e46e8e",
+          "checkpoint.png": "f97e3fdc2ab2973a3e5ef070e2d36f8a5f56ab084b0967a759239925b66e907b",
+          "checkpoint.ppm": "fe487d8beed8269c76c620dc92ffecb406a21f054d97e14dc8d0556cadd448dd"
+        },
+        "single": {
+          "region": [
+            0,
+            0,
+            640,
+            28
+          ],
+          "sha256": "2af31ec7bc38a711fe2f022e60cf6489578c22cddbcd7bb3c5bb9b25d0642396"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/blakestone-installed",
         "files": [
