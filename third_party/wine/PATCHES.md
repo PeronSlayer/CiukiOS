@@ -238,3 +238,18 @@ options helper are also part of the corresponding-source set and recorded
 by hash. The environment enumerator retains one snapshot for sizing and
 copying; TWAIN cleanup advances states only after successful acknowledgments;
 the OLE edit loop rejects a busy DoVerb status before waiting for OnClose.
+
+## fx-t31-ddraw: the Windows 3.1-style Directories list
+
+`0023-comdlg32-fd31-folder-tree.patch` (upper recipe, after 0017) changes
+`dlls/comdlg32/filedlg31.c` only. The old-style Open/Save dialog's folder
+list (`lst2`) holds the drive root and every folder of the current path,
+each with the open-folder icon and indented one level deeper (the current
+folder last of them, selected), then the current folder's subfolders sorted
+case-insensitively with the closed-folder icon one level below, as plain
+names (no brackets, no `[..]`); a double click opens the folder the item
+names. Evidence: Wine bug 48589 (Windows XP/7/10 show this tree; an
+application hook reading the list strings failed on Wine's bracketed
+names). No Microsoft page giving the exact item layout was found; the
+8-pixel indent per level and the selection covering the name only are
+CiukiOS choices. Host test: `tests/host/win32/wine/test_fd31_tree.py`.
