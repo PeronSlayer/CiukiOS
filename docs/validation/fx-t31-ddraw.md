@@ -173,11 +173,21 @@ does the same (`lock_surface`).
     8-pixel indent and the name-only highlight are CiukiOS choices.
   - Upper record: `scripts/win32/wine_upper.py` `PATCHES` and `config/wine-upper.json`
     `recipe.patches` list the patch with its hash, the generated table in
-    `docs/design/win32-wine-dependency-audit.md` shows it. The lead's canonical build
-    rebuilds the upper DLLs and re-pins the record: only `comdlg32.dll` changes
-    (`sha256` `176fcef6ffd2e78b…`, `file_bytes`/`size_of_image` 999,424 and its memory
-    figures in `config/wine-upper.json` `dlls`); `config/wine-d3d.json` `patches` is
-    re-recorded by the next `--d3d-build`.
+    `docs/design/win32-wine-dependency-audit.md` shows it. `config/wine-d3d.json`
+    `patches` is re-recorded by the next `--d3d-build`.
+  - Upper re-record (img33, 2026-11-08): two upper builds give 22 identical PE hashes;
+    only `comdlg32.dll` changes, from `176fcef6ffd2e78b…` to
+    `fc0abf6318de3dc18bc187392816b9530db3279a63b22bb0ea6bf6b800b1c7d0` (`file_bytes`,
+    `size_of_image` 999,424, memory figures, resource entries and every other DLL base
+    unchanged); its import table gains one KERNEL32 and one MSVCRT import, both present
+    in the core, so the audit adds no decision row. `wine_upper.py record`, then the
+    exact-hash H0 binding, H1 DllMain and upstream conformance runs, then
+    `record-evidence`: H0 binds all 21 reused PEs and H1 loads all 21 with every attach
+    TRUE and attach/detach sets equal; the comdlg32 H0/H1 rows are identical to the
+    previous evidence (8 DllMains attach and detach), and comdlg32 is qualified and staged
+    again (19 qualified). Conformance: `comdlg32:finddlg`, `printdlg` completed as
+    before, the new `fontdlg` row completed, and `filedlg` still crashes on the adapter
+    (c0000005, as recorded before 0023).
 - **Quake III demo (VISE):** the engine (`vise32ex.dll`, unpacked at run time into
   `C:\WINDOWS\TEMP\~visNNNN`) imports shell32, comctl32 and comdlg32 (H1 run log,
   DLLMAIN records); its packing is not raw deflate, so the Browse API was not identified
