@@ -299,6 +299,111 @@ III; (b)–(d) keep it from being lost again.
   `fx-26-3d.md`; `docs/design/savage-modes-vram.md` (the cached 50 ms
   engine check); `render3d_scalar.c` (top-left coverage).
 
+## Review round (lead's independent review of b86cc0422)
+
+- **F1 — enter wait charged as engine time.** `probe_draw` started the
+  `probe_cost[2]` clock before `probe_enter()`, whose `-EBUSY` retries
+  (drawing claim or display batch held while a game starts) go through
+  `probe_checkpoint` → `task_yield`, so an 86 ms yield landed in
+  `engine_us` and the cached re-validation could still refuse with
+  `budget_revalidate`. Now the engine clock starts after `probe_enter`
+  succeeds; the ownership wait is `probe_cost[5]`, printed as
+  `cost_io=… enter_us=`. Regression: backend fault 27 (`img30-enter`,
+  three refusals with an 86 ms yield each: `enter_us=259422
+  engine_us=9430`); on b86cc0422 the 259 ms sit in `probe_cost[2]`.
+- **F2 — a 3D wait must not spin the single CPU.** The stream ran with
+  the presenter held and pause disabled, so a slow or hung 3D unit could
+  spin up to three independent 500 ms waits. Now (lead decision) every
+  untimed wait of a stream window (command FIFO waits and the fence)
+  shares one deadline, `window start + RENDER3D_WAIT_US`, never
+  restarted per wait; and once a window's wait has passed `WAIT_US`
+  (20 ms) a runtime job yields the presenter every `SLICE_US` through
+  `d->job_yield` (`fbdev_render3d_yield`: presenter released, drawing
+  claim and `accel_inflight` kept, so no 2D command can interleave). The
+  `savage2d` hook is `stream_yield/stream_yield_arg`, installed by
+  `draw_stream` for runtime jobs only; qualification's engine windows do
+  not yield (unchanged). `[3d] stream … yields=` counts them. Detection
+  stays bounded: a hang is contained at 500 ms from the window start.
+  Regressions (transport): `img30_fence` 24/60 ms complete with 4/40
+  yields, none before 20 ms, gaps ≤ 1 ms; a dead fence is contained at
+  500 000 µs with 480 yields; `img30_shared` (300 ms FIFO stall, then a
+  dead fence) is contained at 500 005 µs — b86cc0422 takes 800 000 µs and
+  never yields.
+- **F3 — comment.** X.Org `WaitIdleEmpty4` loops `MAXLOOP` = 0xffffff
+  reads (`savage_regs.h` 210), not 500000; fixed in `savage2d.c` and the
+  transport test (this document already had the right value).
+- **F4 — `x=/y=` only on a comparison refusal.** `fail_valid` is set by
+  `fullsize_compare` and the precision compare only; the `fullsize`,
+  `precision` and `attachment` records print `x=-1 y=-1` for every other
+  outcome (a phase-4 hang, a timeout). `test_savage_qualification.py`
+  uses its own synthetic lines (prefix match) and owner variant 61 does
+  not read these fields.
+
+## Primary-documentation round (RE046-B, SI052-A; `docs/design/savage-3d-architecture.md`)
+
+- **H1 — the hang path had no 3D reset.** `reset_engine` pulses CR66
+  bit 1, which RE046-B p. 89 (and MM8504 bit 15, p. 133) documents as the
+  **2D** graphics engine software reset. The 3D engine software reset is
+  CR3F bit 3 (p. 77) and takes effect only while CR6F bit 0 is set (p. 93:
+  set only to program CR3F, cleared immediately after; CR6F also carries
+  SGRAM timing bits). Linux savagefb `savage_init_hw`
+  (`savagefb_driver.c` 1902–1913) pulses CR3F bit 3, 10 ms set and 10 ms
+  clear, right after its CR66 pulse, on this chip. img29's `07c00000`
+  after a CR66 pulse (bit 21 clear) fits a command parser still waiting
+  for the rest of a half-sent triangle, which a 2D reset does not clear.
+  Now `render3d_hang` and the stop's second reset (`stop_reset`) run
+  `reset_engine3d` after the CR66 pulse: read CR6F, set bit 0, read CR3F,
+  set bit 3, 10 ms, clear bit 3, 10 ms, write CR6F back with bit 0 clear,
+  with readback of every step (`reset3d_readback_failed` otherwise; CR3F
+  is unlocked by CR38=48h and CR6F by CR39=A0h, both written at
+  activation). The strict idle after both pulses is `reset=ok`; the
+  fx-t29 3D-only containment (`ge_idle`) is granted only if the 3D reset
+  was applied. `reset3d_error`, `reset3d_cr3f/cr6f` are recorded.
+- **H2 — status bits undocumented.** The bit 21/22/23 reading stays the
+  observed one (RE046-B pp. 224 and 231 contradict each other). The raw
+  MM48C60 is now kept at each step of a hang: before the resets, after
+  the CR66 pulse, after the CR3F pulse, after the idle check
+  (`reset_raw[0..3]`), printed as `[accel] savage reset3d applied= error=
+  cr3f= cr6f= raw=a/b/c/d` after the deferred quarantined record and in
+  `[3d] engine_hang … reset3d= cr3f= cr6f= raw=a/b/c/d`. The next T23
+  hang says which pulse cleared which bit.
+- **H3 — MM48C24 only with an idle command interface.** RE046-B p. 2 allows
+  an MMIO write to 8C20h–8C24h only while the command interface is idle.
+  Every MM48C24 write (`power_on`, the restores, `pending_restore`) now
+  goes through `power_write`: one status read, the idle signature on it
+  and the driver's own proof (last wait completed, no event pending); a
+  busy interface refuses the write (`-EBUSY`, refusal `power_busy`, the
+  raw status in `actual`, printed by `probe phase=power … refusal=`),
+  `power_on` turns that into the clean `-ENXIO` refusal (nothing written,
+  minimum kept).
+- **H4 — stencil with alpha test.** RE046-B p. 201 forbids the stencil
+  test together with the alpha test. `validate` refuses the combination
+  with `-EOPNOTSUPP`; `render3d.c` (437) then draws it on the scalar path
+  under `R3D_AUTO`, as for every other unsupported state. The D24/S8 gate
+  no longer runs its former phase 33 (stencil test with alpha NEVER): 33
+  phases remain. Quake III uses stencil only with `cg_shadows 2`.
+- **H5 — destination control bit 7.** Mesa 7.7 `savagestate.c` 1429 sets
+  it (`destCtrl.ui = 1<<7`, uncommented, under `#if 1`) and the S3 ICD
+  too; RE046-B p. 204 (MM485DC) marks bit 7 reserved. Documented reason
+  not to align: the register manual, and the T23 drew the minimum and
+  full-size indexes 1–3 correctly with bit 7 = 0 (img30 BOOT.LOG
+  386–429). It stays 0; the sweep's `SWEEP_DEST_BIT7` case remains the
+  bounded hardware trial of the alternative (`savage3d.c` comment cites
+  both lines).
+- **SI052-A #42 (destination flush hang, ECLK > MCLK).** Requires MM485EC
+  bits 31:30 = 01b and a zero destination-write low watermark (RE046-B
+  pp. 188, 206). Our word is `4F000000` (`savage3d.c` state word 16): bits
+  31:30 = 01b, low watermark 0. Satisfied; unchanged.
+
+Regressions (new code passes, b86cc0422 tree `build/host/fx-t30r-old/`
+with `-DFX_T30R_BEFORE` fails): transport `img30_fence(never)` with
+`fence_only3d` (a 3D unit the CR66 pulse leaves running stops on the CR3F
+pulse, CR6F bit 0 set around it and cleared after, `reset_raw` =
+07800000/07800000/07e00000/07e00000); backend `img30-power` fault 28 (a
+busy status read at the MM48C24 write: `-ENXIO power_busy`, nothing
+written); backend `probe2-format` H4 (`validate` 0 → `-EOPNOTSUPP` with
+alpha test → 0 without stencil).
+
 ## Verification
 
 Host only, `nice -n 19`, UBSan (ASan+UBSan for `savage2d_test`), no QEMU,

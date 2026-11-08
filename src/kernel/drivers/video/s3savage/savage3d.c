@@ -302,20 +302,36 @@ static bool power_matches(uint32_t value,uint32_t expected)
  * of the job and given back by restore_state, so outside a 3D job the 2D
  * owner and the firmware keep what the video BIOS left. An unverifiable
  * write is undone and refused before any BCI command. */
+/* fx-t30 review H3: RE046-B p. 2 allows an MMIO write to 8C20h-8C24h only
+ * while the command interface is idle. Every MM48C24 write first takes one
+ * status observation and requires the driver's idle proof (the last wait
+ * completed, no event pending) and the idle signature on that read; a busy
+ * engine refuses the write (-EBUSY, refusal "power_busy", the raw status
+ * in actual) instead of writing. */
+static int power_write(struct savage3d_device *d,uint32_t value)
+{
+    struct savage2d *s=d->engine;
+    uint32_t raw=s->io.read32(s->io.ctx,s->status_reg);
+    bool idle=raw!=UINT32_MAX && (raw&s->idle_mask)==s->idle_value && s->cpu_safe && !s->event_pending;
+    if (!idle) {
+        d->expected=s->idle_value; d->actual=raw; d->refusal="power_busy";
+        return -EBUSY;
+    }
+    s->io.write32(s->io.ctx,SAVAGE3D_BCI_POWER,value);
+    s->io.drain(s->io.ctx);
+    return 0;
+}
 static int power_on(struct savage3d_device *d,const struct saved_state *saved)
 {
-    struct savage_io *io=&d->engine->io;
     if (power_matches(saved->power,SAVAGE3D_VENDOR_POWER)) return 0;
+    if (power_write(d,SAVAGE3D_VENDOR_POWER)) return -ENXIO; /* a clean refusal: nothing written */
     d->dirty|=SAVAGE3D_DIRTY_POWER;
-    io->write32(io->ctx,SAVAGE3D_BCI_POWER,SAVAGE3D_VENDOR_POWER);
-    io->drain(io->ctx);
     uint32_t check=mmio_read(d,SAVAGE3D_BCI_POWER);
     if (tracing(d) && !d->evidence.power_written) {
         d->evidence.power_written=SAVAGE3D_VENDOR_POWER; d->evidence.power_readback=check;
     }
     if (power_matches(check,SAVAGE3D_VENDOR_POWER)) return 0;
-    io->write32(io->ctx,SAVAGE3D_BCI_POWER,saved->power);
-    io->drain(io->ctx);
+    if (power_write(d,saved->power)) return -EIO;
     if (!power_matches(mmio_read(d,SAVAGE3D_BCI_POWER),saved->power)) return -EIO;
     d->dirty&=~SAVAGE3D_DIRTY_POWER;
     d->expected=SAVAGE3D_VENDOR_POWER; d->actual=check; d->refusal="power_unverified";
@@ -373,9 +389,7 @@ static int restore_state(struct savage3d_device *d,const struct saved_state *sav
     if (d->dirty&SAVAGE3D_DIRTY_TILE) e=tile_restore(d,saved->tile);
     if (!e && (d->dirty&SAVAGE3D_DIRTY_POWER)) {
         /* Engine idle: the last event fence, or no command at all. */
-        struct savage_io *io=&d->engine->io;
-        io->write32(io->ctx,SAVAGE3D_BCI_POWER,saved->power);
-        io->drain(io->ctx);
+        if (power_write(d,saved->power)) e=-EBUSY;
         uint32_t read=mmio_read(d,SAVAGE3D_BCI_POWER);
         if (!power_matches(read,saved->power)) {
             if (!d->refusal) { d->expected=saved->power; d->actual=read; }
@@ -399,10 +413,8 @@ static int restore_borrowed(struct savage3d_device *d,uint32_t tile,uint32_t pow
     int e=0;
     if (d->dirty&SAVAGE3D_DIRTY_TILE) e=tile_restore(d,tile);
     if (!e && (d->dirty&SAVAGE3D_DIRTY_POWER)) {
-        struct savage_io *io=&d->engine->io;
-        io->write32(io->ctx,SAVAGE3D_BCI_POWER,power);
-        io->drain(io->ctx);
-        if (power_matches(mmio_read(d,SAVAGE3D_BCI_POWER),power)) d->dirty&=~SAVAGE3D_DIRTY_POWER;
+        if (power_write(d,power)) e=-EBUSY;
+        else if (power_matches(mmio_read(d,SAVAGE3D_BCI_POWER),power)) d->dirty&=~SAVAGE3D_DIRTY_POWER;
         else e=-EIO;
     }
     return e ? e : d->dirty ? -EIO : 0;
@@ -592,6 +604,10 @@ static int validate(void *device,const struct render3d_request *q,struct render3
     if (q->clear_depth>zmax || (r[1] && r[1]->kind==R3D_D24S8 &&
         !d->depth24_testing && !d->depth24_qualified) ||
         ((q->flags&(R3D_STENCIL_TEST|R3D_CLEAR_STENCIL)) && (!r[1] || r[1]->kind!=R3D_D24S8))) return -EOPNOTSUPP;
+    /* fx-t30 review H4: RE046-B p. 201 (MM485D0, stencil control) forbids
+     * the stencil test together with the alpha test. Refused as unsupported
+     * state: render3d.c falls back to the scalar path under R3D_AUTO. */
+    if ((q->flags&R3D_STENCIL_TEST) && q->state.alpha_test) return -EOPNOTSUPP;
     for (unsigned stage=0;stage<2;stage++) if (q->flags&(stage ? R3D_TEXTURE1 : R3D_TEXTURED)) {
         const struct render3d_resource *t=r[stage ? 4 : 2];
         unsigned limit=d->perspective_qualified || d->fullsize_testing ? 256 : 64;
@@ -887,7 +903,12 @@ static int state(struct savage3d_device *d,const struct render3d_request *q,stru
             ((q->flags&R3D_DEPTH_TEST) ? depth_func[q->state.depth_func] : 7u),
         r[1] ? (base(r[1])>>11)|(((r[1]->width+(d24 ? 31 : 63))>>(d24 ? 5 : 6))<<25)|(d24 ? 0x80000000u : 0) : 0,
         /* RE046-B MM485DC and S3 ICD 6957f2a3: format is bit 31.
-         * Bit 7 is reserved in the manual despite both ICD/Mesa init values. */
+         * Bit 7 is reserved in the manual (p. 204) despite both ICD/Mesa
+         * init values (Mesa 7.7 savagestate.c 1429, an uncommented
+         * `destCtrl.ui = 1<<7` under `#if 1`). fx-t30 review H5: kept at 0,
+         * the value the T23 minimum and full-size indexes 1-3 drew with
+         * (img30 BOOT.LOG 386-429); the sweep's SWEEP_DEST_BIT7 case stays
+         * the bounded hardware trial of the alternative. */
         (r[0]->kind==R3D_COLOR565 ? 0 : 0x80000000u)|((base(r[0])>>11)<<8)|
             ((r[0]->width+(r[0]->kind==R3D_COLOR565 ? 63 : 31))>>(r[0]->kind==R3D_COLOR565 ? 6 : 5)),
         0x800u|(q->state.alpha_ref<<24),(1u<<26)|(r[0]->width-1)|((r[0]->height-1)<<12)|
@@ -1071,6 +1092,8 @@ static void stream_note(struct savage3d_device *d,const struct savage_stream_rec
         d->color565_testing ? "rgb565" : "fullsize";
     d->stream_width=d->mode_width; d->stream_height=d->mode_height; d->stream_noted_windows=d->stream_windows;
 }
+static void stream_yield_hook(void *ctx)
+{ struct savage3d_device *d=ctx; d->job_yield(d->memory.ctx); }
 static int draw_stream(struct savage3d_device *d,unsigned total)
 {
     unsigned done=0;
@@ -1078,6 +1101,12 @@ static int draw_stream(struct savage3d_device *d,unsigned total)
     struct savage_stream_record closed={0};
     d->stream_windows=0;
     d->dirty|=SAVAGE3D_DIRTY_BCI;
+    /* fx-t30 review F2: a runtime job yields the presenter in slices once
+     * a window's wait has passed 20 ms (claim and accel_inflight kept);
+     * qualification keeps its engine windows unyielded as before. */
+    bool runtime=d->locked && d->job_yield && !d->probe_checkpoint;
+    d->engine->stream_yield=runtime ? stream_yield_hook : 0;
+    d->engine->stream_yield_arg=d;
     while (!e && done<total) {
         if (now_us(d)-d->slice_started>=20000) { e=-ETIMEDOUT; break; }
         if (d->stream_windows>=SAVAGE3D_STREAM_WINDOWS) { e=-ETIMEDOUT; break; }
@@ -1092,6 +1121,7 @@ static int draw_stream(struct savage3d_device *d,unsigned total)
             d->slice_started=now_us(d);
         }
     }
+    d->engine->stream_yield=0; d->engine->stream_yield_arg=0;
     /* The failing window, else the first one that closed early. */
     stream_note(d,e || !closed.stage ? &d->engine->stream : &closed,e!=0);
     if (!e) d->packets++;
@@ -1472,9 +1502,16 @@ static int probe_draw(struct savage3d_device *d,const struct render3d_request *q
 
     }
     d->probe_cost[1]+=probe_clock(d)-cost;
+    /* fx-t30 review F1: the wait for engine ownership (a drawing claim or
+     * display batch held while a game starts; probe_enter retries through
+     * the checkpoint, whose yields can last 86 ms each) is charged to its
+     * own counter, never to the engine windows that bound the cached
+     * re-validation (probe_cost[2]). */
     cost=probe_clock(d);
     e=probe_enter(d);
-    if (e) { d->probe_cost[2]+=probe_clock(d)-cost; return e; }
+    d->probe_cost[5]+=probe_clock(d)-cost;
+    if (e) return e;
+    cost=probe_clock(d);
     d->probe_transfers=d->probe_checkpoint!=0;
     uint64_t start=d->engine->io.now_us(d->engine->io.ctx);
     e=execute(d,q,r);
@@ -1935,7 +1972,7 @@ static int fullsize_compare(struct savage3d_device *d,struct render3d_resource *
             unsigned i=row*hw[0]->width+x;
             if (!(x%128)) { int e=probe_work_pause(d); if (e) return e; }
             /* fx-t30: a refused sample names its position (fail_x/fail_y). */
-#define FULLSIZE_REFUSE(E,A) do { d->expected=(E); d->actual=(A); d->fail_x=x; d->fail_y=row; return -EILSEQ; } while (0)
+#define FULLSIZE_REFUSE(E,A) do { d->expected=(E); d->actual=(A); d->fail_x=x; d->fail_y=row; d->fail_valid=true; return -EILSEQ; } while (0)
             if (a[i]!=copy[i] || (a[i]==clear)!=(b[i]==clear)) FULLSIZE_REFUSE(b[i],a[i]);
             for (unsigned shift=0;shift<32;shift+=8) {
                 unsigned ac=a[i]>>shift&255,bc=b[i]>>shift&255,delta=ac>bc ? ac-bc : bc-ac;
@@ -2084,7 +2121,7 @@ static int precision_probe(struct savage3d_device *d,struct render3d_request *q,
                  * from colour envelopes and never inherit their tolerance. */
                 if (a[at]!=copy[at] ||
                     !precision_pixel_controlled(q,hw,x,y,a[at],az[at],d->sample_delta_q16,d->filter_fraction_bits,&work)) {
-                    d->expected=0; d->actual=a[at]; d->fail_x=x; d->fail_y=y;
+                    d->expected=0; d->actual=a[at]; d->fail_x=x; d->fail_y=y; d->fail_valid=true;
                     e=work.error ? work.error : -EILSEQ; break;
                 }
                 d->precision_samples++;
@@ -2184,7 +2221,9 @@ static int attachment_probe(struct savage3d_device *d,struct render3d_service *r
     struct render3d_request *q=(void *)d->consumer->ring[0];
     const char *name=depth24 ? "d24s8" : "rgb565";
     int e=0;
-    for (unsigned phase=0;phase<(depth24 ? 34u : 4u) && !e;phase++) {
+    /* fx-t30 review H4: the former phase 33 (stencil test with alpha NEVER)
+     * is a combination RE046-B p. 201 forbids; 33 D24/S8 phases remain. */
+    for (unsigned phase=0;phase<(depth24 ? 33u : 4u) && !e;phase++) {
         probe_phase(d,name,phase+1,true,0);
         fullsize_scene(q,d->mode_width,d->mode_height,phase<4 ? phase : 0);
         if (depth24) {
@@ -2220,7 +2259,6 @@ static int attachment_probe(struct savage3d_device *d,struct render3d_service *r
             if (phase==30) q->flags&=~(R3D_CLEAR_DEPTH|R3D_DEPTH_TEST|R3D_DEPTH_WRITE); /* stencil only */
             if (phase==31) q->flags&=~R3D_CLEAR_STENCIL; /* depth-only clear preserves stencil */
             if (phase==32) { q->flags&=~R3D_STENCIL_TEST; q->state.alpha_test=1; q->state.alpha_func=R3D_NEVER; }
-            if (phase==33) { q->state.alpha_test=1; q->state.alpha_func=R3D_NEVER; }
             /* Vary the D24 plane below D16 resolution, away from endpoints. */
             for (unsigned i=0;i<q->count;i++) {
                 q->vertices[i].z=0x123450u+(i%3)*7;

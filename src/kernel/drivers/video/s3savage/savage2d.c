@@ -206,13 +206,28 @@ static bool idle_status(struct savage2d *s, uint32_t value)
  * v6.1 savage_bci.c SAVAGE_DEFAULT_USEC_TIMEOUT 1000000 for every FIFO
  * wait (savage_bci_wait_fifo_s4) and SAVAGE_EVENT_USEC_TIMEOUT 5000000 for
  * the event wait (savage_bci_wait_event_reg); X.Org WaitIdleEmpty4 loops
- * 500000 reads. A 3D stream wait here is bounded by RENDER3D_WAIT_US, the
- * qualification's own hardware window allowance (SAVAGE3D_PROBE_PHASE_US):
- * twenty times the measured worst case and still inside upstream's bound.
- * A real hang is contained after it as before (render3d_hang). */
+ * MAXLOOP = 0xffffff reads (savage_regs.h:210). A 3D stream wait here is
+ * bounded by RENDER3D_WAIT_US, the qualification's own hardware window
+ * allowance (SAVAGE3D_PROBE_PHASE_US): twenty times the measured worst
+ * case and still inside upstream's bound. fx-t30 review F2: the bound is
+ * one deadline per stream window (deadline), shared by every command's
+ * FIFO wait and the fence, never restarted per wait; and once a window's
+ * wait has passed WAIT_US a runtime job yields the presenter in SLICE_US
+ * slices (stream_yield, yield_after). A real hang is contained after the
+ * deadline as before (render3d_hang). */
 #define RENDER3D_WAIT_US 500000u
 #define RENDER3D_POLLS (RENDER3D_WAIT_US / POLL_US + 1u)
-struct bci_budget { uint64_t start, last, max_gap; unsigned reads; bool untimed; };
+struct bci_budget { uint64_t start, last, max_gap, deadline, yield_after; unsigned reads; bool untimed; };
+/* Untimed waits: past WAIT_US of the window, yield every SLICE_US. */
+static void stream_yield_slice(struct savage2d *s, const struct bci_budget *budget, uint64_t now, uint64_t *last)
+{
+    if (!budget || !budget->untimed || !s->stream_yield || now < budget->yield_after || now - *last < SLICE_US) return;
+    s->stream.yields++;
+    s->stream_yield(s->stream_yield_arg);
+    *last = s->io.now_us(s->io.ctx);
+}
+static uint64_t deadline_left(const struct bci_budget *budget, uint64_t now)
+{ return budget->deadline > now ? budget->deadline - now : 0; }
 static bool final_observation(const struct bci_budget *budget)
 { return budget && budget->untimed; }
 static uint32_t wait_bound_us(const struct bci_budget *budget)
@@ -275,7 +290,8 @@ static int wait_idle_budget(struct savage2d *s,struct bci_budget *budget)
     const uint32_t bound = wait_bound_us(budget);
     /* Buffer status diagnostics until after the polling budget. At 38400
      * baud a single log can exceed the entire wait. */
-    uint64_t start = s->io.now_us(s->io.ctx), slice = start;
+    uint64_t start = s->io.now_us(s->io.ctx), slice = start, yielded = start;
+    const bool untimed = final_observation(budget);
     int result = -EIO;
     bool last_idle = false;
     for (unsigned i = 0; i < polls; i++) {
@@ -284,16 +300,20 @@ static int wait_idle_budget(struct savage2d *s,struct bci_budget *budget)
          * already settled; only consecutive busy reads need the interval. */
         if (i) {
             uint64_t now = s->io.now_us(s->io.ctx), elapsed = now - start;
-            if (elapsed >= bound && !final_observation(budget)) break;
-            final = elapsed >= bound; /* paced, then one last read */
+            /* A stream wait is bounded by its window's shared deadline. */
+            bool over = untimed ? now >= budget->deadline : elapsed >= bound;
+            if (over && !untimed) break;
+            final = over; /* paced, then one last read */
             if (sliced && now - slice >= SLICE_US) {
                 /* The engine runs on; the next read follows the usual pacing. */
                 s->pauses++;
                 (void)s->pause(s->pause_arg);
                 slice = s->io.now_us(s->io.ctx);
             }
+            stream_yield_slice(s, budget, now, &yielded);
             uint32_t delay = interval;
-            if (!final && delay > bound - elapsed) delay = (uint32_t)(bound - elapsed);
+            uint64_t left = untimed ? deadline_left(budget, now) : bound - elapsed;
+            if (!final && delay > left) delay = (uint32_t)left;
             if (s->io.delay_us(s->io.ctx, delay)) { s->reason = "delay_failed"; break; }
         }
         if (!budget_read(s,budget)) break;
@@ -323,7 +343,7 @@ static int wait_idle_budget(struct savage2d *s,struct bci_budget *budget)
             result = 0; break;
         }
         if (status == UINT32_MAX || (s->reason && !strncmp(s->reason, "status_contradiction", sizeof("status_contradiction"))) ||
-            elapsed >= bound || final) break;
+            (!untimed && elapsed >= bound) || final) break;
     }
     s->poll_us += s->io.now_us(s->io.ctx) - start;
     if (first && count) {
@@ -386,6 +406,51 @@ static int reset_engine(struct savage2d *s)
         s->reason="reset_readback_failed"; return -EIO;
     }
     return 0;
+}
+
+/* fx-t30 review H1: the 3D engine reset. RE046-B p. 89 and p. 133: CR66
+ * bit 1 (and MM8504 bit 15) is the software reset of the 2D graphics
+ * engine only. The 3D engine software reset is CR3F bit 3 (p. 77), and
+ * CR3F takes effect only while CR6F bit 0 is set (p. 93: "set only if CR3F
+ * is to be programmed, and immediately cleared to 0 after programming
+ * CR3F"); CR6F also carries SGRAM timing bits, so it is read, bit 0 set,
+ * and the value restored with bit 0 clear. Linux savagefb savage_init_hw
+ * (savagefb_driver.c 1902-1913) pulses CR3F bit 3 on this chip, 10 ms
+ * set and 10 ms clear, right after its CR66 pulse. img29's 07c00000 after
+ * a CR66 pulse (bit 21 clear) is a command parser still waiting for the
+ * rest of a half-sent triangle, which a 2D reset does not clear. CR3F is
+ * unlocked by CR38=48h and CR6F by CR39=A0h, both written at activation;
+ * a readback that does not show the bit says so (reset3d_readback). */
+static uint32_t status_raw(struct savage2d *s)
+{
+    uint32_t raw = s->io.read32(s->io.ctx, s->status_reg);
+    (void)s->io.delay_us(s->io.ctx, POLL_US); /* keeps the next read paced */
+    return raw;
+}
+static int reset_engine3d(struct savage2d *s)
+{
+    uint8_t cr6f = port_cr_read(s, 0x6f), cr3f = port_cr_read(s, 0x3f);
+    s->reset3d_done = true; s->reset3d_cr6f = cr6f; s->reset3d_cr3f = cr3f;
+    uint64_t start = s->io.now_us(s->io.ctx);
+    port_cr_write(s, 0x6f, cr6f | 1u);
+    uint8_t gated = port_cr_read(s, 0x6f);
+    port_cr_write(s, 0x3f, cr3f | 8u);
+    int delay = s->io.delay_us(s->io.ctx, 10000);
+    uint8_t asserted = port_cr_read(s, 0x3f);
+    init_record("cr", 0x3f, 8, cr3f | 8u, asserted);
+    port_cr_write(s, 0x3f, cr3f & ~8u);
+    int settled = s->io.delay_us(s->io.ctx, 10000);
+    uint8_t cleared = port_cr_read(s, 0x3f);
+    init_record("cr", 0x3f, 8, cr3f & ~8u, cleared);
+    port_cr_write(s, 0x6f, cr6f & ~1u);
+    uint8_t restored = port_cr_read(s, 0x6f);
+    init_record("cr", 0x6f, 8, cr6f & ~1u, restored);
+    s->reset_us += s->io.now_us(s->io.ctx) - start;
+    int e = 0;
+    if (delay || settled) { s->reason = "delay_failed"; e = -EIO; }
+    else if (!(gated & 1u) || !(asserted & 8u) || (cleared & 8u) || (restored & 1u)) { s->reason = "reset3d_readback_failed"; e = -EIO; }
+    s->reset3d_error = e;
+    return e;
 }
 
 static int disable_bci(struct savage2d *s, uint32_t control)
@@ -495,12 +560,23 @@ static int render3d_hang(struct savage2d *s)
     int e = -ENODEV;
     if (s->touched && s->io.read_port && s->io.write_port) {
         s->reason = 0;
+        /* H2: the raw status at every step, for the next T23 log. */
+        s->reset_raw[0] = s->hang_status; s->reset_raw[1] = s->reset_raw[2] = s->reset_raw[3] = 0;
+        s->reset3d_done = false; s->reset3d_error = 0;
         e = reset_engine(s);
+        if (!e) s->reset_raw[1] = status_raw(s);
+        /* H1: the 2D pulse above does not stop the 3D unit; CR3F bit 3
+         * does (savagefb's sequence). A reset that could not be applied
+         * (readback) keeps the strict proof below as the only acceptance:
+         * the 3D-only containment is not granted without it. */
+        int e3d = e ? -ENODEV : reset_engine3d(s);
+        if (!e) s->reset_raw[2] = status_raw(s);
         if (!e) {
             s->event_pending = false; e = wait_idle(s);
+            s->reset_raw[3] = s->last_raw;
             /* fx-t29: the whole engine did not prove idle; X.Org's own reset
              * test may still show the graphics engine idle and empty. */
-            if (e) s->ge_idle = ge_reset_idle(s, s->last_raw);
+            if (e) s->ge_idle = !e3d && ge_reset_idle(s, s->last_raw);
         }
         else s->cpu_safe = false;
         if (!e && s->render3d_restore) (void)s->render3d_restore(s->render3d_restore_ctx);
@@ -585,21 +661,24 @@ static unsigned fifo_free; /* entries known free since that read */
 static int fifo_space(struct savage2d *s, unsigned need,struct bci_budget *budget)
 {
     if (fifo_free >= need) return 0;
-    uint64_t start = s->io.now_us(s->io.ctx), slice = start;
+    uint64_t start = s->io.now_us(s->io.ctx), slice = start, yielded = start;
     bool sliced = s->pause && !initializing && !probing;
+    const bool untimed = final_observation(budget);
     const uint32_t bound = wait_bound_us(budget);
     const unsigned polls = wait_bound_polls(budget);
     for (unsigned i = 0; i < polls; i++) {
         bool final = false;
         if (i) {
             uint64_t now = s->io.now_us(s->io.ctx);
-            if (now - start >= bound && !final_observation(budget)) break;
-            final = now - start >= bound;
+            bool over = untimed ? now >= budget->deadline : now - start >= bound;
+            if (over && !untimed) break;
+            final = over;
             if (sliced && now - slice >= SLICE_US) {
                 s->pauses++;
                 (void)s->pause(s->pause_arg);
                 slice = s->io.now_us(s->io.ctx);
             }
+            stream_yield_slice(s, budget, now, &yielded);
         }
         /* Busy reads keep the completion wait's pacing. */
         if ((i || fifo_busy) && s->io.delay_us(s->io.ctx, POLL_US)) { s->reason = "delay_failed"; return -EIO; }
@@ -684,13 +763,15 @@ int savage2d_render3d_stream(struct savage2d *s,const uint32_t *words,unsigned n
         uint64_t start=s->io.now_us(s->io.ctx);
         s->stream=(struct savage_stream_record){.stage="feed",.total=n,.event_expected=s->event_tag};
         struct bci_budget window={.start=start};
+        /* One 3D deadline for the whole window; yields past WAIT_US. */
+        const uint64_t deadline=start+RENDER3D_WAIT_US,yield_after=start+WAIT_US;
         unsigned at=0;
         while (at<n) {
             /* The window is a submission limit checked between commands
              * only; the first command always goes (progress per window). */
             if (at && window_closed(s,&window)) { s->stream.closed=true; break; }
             unsigned size=words[at]==0x800300c8u ? 22 : 28;
-            struct bci_budget command={.start=s->io.now_us(s->io.ctx),.untimed=true};
+            struct bci_budget command={.start=s->io.now_us(s->io.ctx),.untimed=true,.deadline=deadline,.yield_after=yield_after};
             e=fifo_send_budget(s,words+at,size,&command);
             stream_merge(s,&command);
             if (e) break;
@@ -698,7 +779,7 @@ int savage2d_render3d_stream(struct savage2d *s,const uint32_t *words,unsigned n
         }
         s->stream.words=at;
         /* Always close the stream: WAIT both engines, then the tag. */
-        struct bci_budget tail={.start=s->io.now_us(s->io.ctx),.untimed=true};
+        struct bci_budget tail={.start=s->io.now_us(s->io.ctx),.untimed=true,.deadline=deadline,.yield_after=yield_after};
         if (!e) {
             s->stream.stage="fence";
             const uint32_t fence[]={BCI_WAIT_2D|0x00010000u,BCI_EVENT|s->event_tag};
@@ -1067,6 +1148,7 @@ static int start_chip_config(struct savage2d *s, const struct savage_io *io, con
         s->render3d_hang = s->render3d_reset = false; s->hang_status = 0; s->hang_reset_error = 0;
         s->hang_offscreen = s->lockup_confirmed = false;
         s->ge_idle = false; s->hang_first = s->hang_end = 0;
+        s->reset3d_done = false; s->reset3d_error = 0;
     }
     s->last_raw = 0;
     s->stream = (struct savage_stream_record){0};
@@ -1717,10 +1799,14 @@ static int stop_reset(struct savage2d *s)
     }
     bool pulsed = false;
     if (!e) { e = reset_engine(s); pulsed = !e; }
-    if (!e) { s->event_pending = false; s->final_idle_checked = true; e = wait_idle(s); }
+    /* fx-t30 review H1: the stop's second reset of a 3D hang also pulses
+     * the 3D engine reset; a containment needs it applied. */
+    int e3d = 0;
+    if (!e && s->render3d_hang) { s->reset_raw[1] = status_raw(s); e3d = reset_engine3d(s); s->reset_raw[2] = status_raw(s); }
+    if (!e) { s->event_pending = false; s->final_idle_checked = true; e = wait_idle(s); if (s->render3d_hang) s->reset_raw[3] = s->last_raw; }
     /* fx-t29: X.Org SavageGEReset's own success test after this pulse. */
     if (e && s->render3d_hang && !s->render3d_reset) {
-        if (!pulsed) s->ge_idle = false;
+        if (!pulsed || e3d) s->ge_idle = false;
         else if (raw_observed(s)) s->ge_idle = ge_reset_idle(s, s->last_raw);
     }
     klog("[accel] savage stop_reset error=%d reason=%s status=%08x cpu_safe=%u ports=%s raw=%08x ge_idle=%u",
@@ -1925,6 +2011,12 @@ static void fault_record(void)
         engine.render3d_fault ? "render3d" : "2d", engine.last_raw,
         now >= summary_state.fault_us ? now - summary_state.fault_us : 0,
         engine.render3d_hang ? 1u : 0u, engine.hang_status);
+    /* fx-t30 review H1/H2: the 3D reset of this hang and the raw status at
+     * each step (before, after CR66, after CR3F, after the idle check). */
+    if (engine.render3d_hang)
+        klog("[accel] savage reset3d applied=%u error=%d cr3f=%02x cr6f=%02x raw=%08x/%08x/%08x/%08x",
+            engine.reset3d_done ? 1u : 0u, engine.reset3d_error, engine.reset3d_cr3f, engine.reset3d_cr6f,
+            engine.reset_raw[0], engine.reset_raw[1], engine.reset_raw[2], engine.reset_raw[3]);
     summary(false, reason);
 }
 /* Desktop and device list: false until a decision exists. */

@@ -17,6 +17,17 @@
 #define T30(x) (x)
 #define T30_POLLS RENDER3D_POLLS
 #endif
+/* FX_T30R_BEFORE: the fx-t30 review checks against b86cc0422 (no stream
+ * yield field; per-wait 500 ms bounds). */
+#if defined(FX_T30R_BEFORE) || defined(FX_T30_BEFORE)
+#define T30R(x) 1
+#define T30R_RESET_US 20000
+#define T30R_DELAYS 2
+#else
+#define T30R(x) (x)
+#define T30R_RESET_US 40000
+#define T30R_DELAYS 6
+#endif
 static uint32_t stream[32];
 static unsigned stream_words;
 static bool drop_event;
@@ -125,8 +136,9 @@ static void clear_completion(unsigned variant,unsigned done_us)
         m.reg[SAVAGE_EVENT_STATUS/4]=0x8f;
         struct fb_rect r={0,0,1,1}; CHECK(!s->ops.fill_rect(s,&r,0xabcdef));
     } else {
-        /* Bounded: the 20 ms wait, the 2 x 10 ms reset and one 20 ms idle check. */
-        CHECK(!s->event_pending && m.us-clear_started<=60000+POLL_US && m.delays-delays<=4000+2+WAIT_POLLS);
+        /* Bounded: the 20 ms wait, the 2D and (fx-t30 review H1) 3D resets
+         * of 2 x 10 ms each, and one 20 ms idle check. */
+        CHECK(!s->event_pending && m.us-clear_started<=T30R_RESET_US+40000+3*POLL_US && m.delays-delays<=4000+T30R_DELAYS+WAIT_POLLS);
         CHECK(s->render3d_hang && s->render3d_fault && s->render3d_reset==reset_ok &&
             s->hang_status==(variant==1 ? 0x07e00000u : 0x07400000u));
         CHECK(savage2d_render3d_packet(s,words,ARRAY_SIZE(words))==-EIO && stream_words==8);
@@ -285,16 +297,34 @@ static void img29_reset_status(uint32_t after,bool ge)
  * unit busy, graphics engine idle), the CR66 pulse reset a working engine
  * and the record said engine_hang. A 3D stream wait is now bounded like
  * upstream bounds it (Linux savage_bci.c: 1 s per FIFO wait, 5 s per
- * event; X.Org WaitIdleEmpty4: 500000 reads), by RENDER3D_WAIT_US; a real
+ * event; X.Org WaitIdleEmpty4: MAXLOOP 0xffffff reads), by RENDER3D_WAIT_US; a real
  * hang is still contained after that bound. */
 static uint64_t fence_started,fence_done_us;
 static uint32_t fence_tag;
 static bool fence_pending,fence_never;
 static unsigned fence_resets,fence_index;
+/* fx-t30 review F2: the runtime job's presenter yield, past WAIT_US of a
+ * window's wait, in SLICE_US slices; and a FIFO that stays full for
+ * fifo_stall_us after the first triangle (the window's waits share one
+ * deadline: a stalled feed plus a dead fence end at 500 ms, not 800). */
+static unsigned fence_yields;
+static uint64_t fence_last_yield,fence_yield_gap_max,fence_stall_until,fifo_stall_us;
+static __attribute__((unused)) void fence_yield(void *arg)
+{
+    CHECK(arg==&m);
+    if (fence_yields && m.us-fence_last_yield>fence_yield_gap_max) fence_yield_gap_max=m.us-fence_last_yield;
+    fence_last_yield=m.us; fence_yields++;
+}
+/* fx-t30 review H1: CR3F bit 3 pulses (the 3D engine reset), whether CR6F
+ * bit 0 gated them (RE046-B p. 93) and was cleared again afterwards. */
+static __attribute__((unused)) unsigned fence_resets3d,fence_cr6f_gated,fence_cr6f_left;
+static bool fence_only3d; /* the hang ends only on the 3D reset */
 static void fence_outb(void *ctx,uint16_t port,uint8_t value)
 {
     if (port==0x3d4) fence_index=value;
     else if (port==0x3d5 && fence_index==0x66 && (value&2u)) fence_resets++;
+    else if (port==0x3d5 && fence_index==0x3f && (value&8u)) { fence_resets3d++; if (m.cr[0x6f]&1u) fence_cr6f_gated++; }
+    else if (port==0x3d5 && fence_index==0x6f) fence_cr6f_left=value&1u;
     model_port_write(ctx,port,value);
 }
 static void fence_write(void *ctx,uint32_t reg,uint32_t value)
@@ -302,7 +332,10 @@ static void fence_write(void *ctx,uint32_t reg,uint32_t value)
     (void)ctx;
     CHECK(reg>=SAVAGE_BCI && reg<SAVAGE_BCI+128 && !(reg&3));
     batch_words++;
-    if (command_left) { command_left--; return; }
+    if (command_left) {
+        if (!--command_left && fifo_stall_us && !fence_stall_until) fence_stall_until=m.us+fifo_stall_us;
+        return;
+    }
     if (value==0x80030008u || value==0x800300c8u) { command_left=value==0x80030008u ? 27 : 21; return; }
     if (value==0xc0030000u) { CHECK(!fence_wait); fence_wait=true; return; }
     CHECK(fence_wait && (value&0xffff0000u)==0x98000000u && (value&65535));
@@ -313,10 +346,13 @@ static uint32_t fence_read(void *ctx,uint32_t reg)
     if (fence_pending && !fence_never && m.us-fence_started>=fence_done_us) {
         fence_pending=false; m.reg[SAVAGE_EVENT_STATUS/4]=fence_tag;
     }
-    /* The CR66 pulse ends a hung 3D unit (the img30 reset=ok outcome). */
-    if (fence_pending && fence_never && fence_resets) { fence_pending=false; fence_never=false; }
+    /* The CR66 pulse ends a hung 3D unit (the img30 reset=ok outcome), or
+     * only the CR3F bit-3 pulse does (fence_only3d: a 3D unit the 2D reset
+     * leaves running, img29's 07c00000). */
+    if (fence_pending && fence_never && (fence_only3d ? fence_resets3d : fence_resets)) { fence_pending=false; fence_never=false; }
     if (reg==SAVAGE_STATUS) {
         m.status_reads++;
+        if (fence_stall_until && m.us<fence_stall_until) return 0x07800000u|32u; /* FIFO full */
         return fence_pending ? 0x07800000u : 0x07e00000u;
     }
     return model_read(ctx,reg);
@@ -326,8 +362,13 @@ static void img30_fence(uint64_t done_us,bool never)
     prepare(32); struct savage2d *s=&test_engine;
     batch_words=command_left=0; fence_wait=fence_ok=false;
     fence_pending=false; fence_never=never; fence_done_us=done_us; fence_tag=0; fence_resets=0;
+    fence_yields=0; fence_yield_gap_max=0; fence_stall_until=0;
+    fence_resets3d=fence_cr6f_gated=0; fence_cr6f_left=0;
     m.exact_clock=true; m.reg[SAVAGE_EVENT_STATUS/4]=0x12a;
     s->io.write32=fence_write; s->io.read32=fence_read; s->io.write_port=fence_outb; s->render3d_qualified=true;
+#ifndef FX_T30R_BEFORE
+    s->stream_yield=fence_yield; s->stream_yield_arg=&m; /* a runtime job */
+#endif
     static uint32_t words[56]; memset(words,0,sizeof(words));
     words[0]=words[28]=0x80030008u;
     uint64_t started=m.us; unsigned delays=m.delays;
@@ -342,18 +383,66 @@ static void img30_fence(uint64_t done_us,bool never)
         CHECK(!strcmp(s->stream.stage,"done") && s->stream.us>=done_us && s->stream.last_status==0x07e00000u);
         CHECK(s->event_status==0x12b && !fence_pending && !fence_resets);
         CHECK(m.us-started<done_us+2*POLL_US+WAIT_US);
-        printf("img30 1024x768 fence drawn in %llu us: completed, no engine_hang %s\n",
-            (unsigned long long)done_us,failures ? "FAIL" : "PASS");
+        /* F2: no yield before WAIT_US, then one per SLICE_US until done. */
+        unsigned expected_yields=done_us>WAIT_US ? (unsigned)((done_us-WAIT_US)/SLICE_US) : 0;
+        CHECK(fence_yields+1>=expected_yields && fence_yields<=expected_yields+2 && fence_yield_gap_max<=SLICE_US+2*POLL_US);
+        CHECK(T30R(s->stream.yields==fence_yields));
+        printf("img30 1024x768 fence drawn in %llu us: completed, no engine_hang, %u presenter yields %s\n",
+            (unsigned long long)done_us,fence_yields,failures ? "FAIL" : "PASS");
     } else {
         /* Never completed: contained after the 3D bound, not before it. */
         CHECK(e==-EIO && s->quarantined && s->render3d_hang && s->render3d_fault && s->render3d_reset && fence_resets==1);
         CHECK(s->hang_status==0x07800000u && !s->event_pending && s->cpu_safe);
+        /* H1: the 3D reset followed the 2D pulse, gated by CR6F bit 0 and
+         * restored; H2: the raw status at each step is kept. */
+        CHECK(T30R(fence_resets3d==1 && fence_cr6f_gated==1 && !fence_cr6f_left && !(m.cr[0x6f]&1u) && !(m.cr[0x3f]&8u)));
+        CHECK(T30R(s->reset3d_done && !s->reset3d_error && s->reset_raw[0]==0x07800000u &&
+            (fence_only3d ? s->reset_raw[1]==0x07800000u : s->reset_raw[1]==0x07e00000u) &&
+            s->reset_raw[2]==0x07e00000u && s->reset_raw[3]==0x07e00000u));
         CHECK(s->stream.us>=500000 && s->stream.us<500000+20*POLL_US);
-        CHECK(m.us-started<=500000+20000+2*20000+20*POLL_US); /* bound, pulse, idle */
-        CHECK(m.delays-delays<=100001+2+WAIT_POLLS+8);
-        printf("img30 fence never completes: engine_hang after the 3D bound (%llu us), reset proves idle %s\n",
-            (unsigned long long)s->stream.us,failures ? "FAIL" : "PASS");
+        CHECK(m.us-started<=500000+20000+2*20000+20000+20*POLL_US); /* bound, 2D and 3D pulses, idle */
+        CHECK(m.delays-delays<=100001+4+2+WAIT_POLLS+8);
+        /* F2: the hung wait yielded every SLICE_US past WAIT_US, and the
+         * detection stayed bounded. */
+        CHECK(fence_yields>=(500000-WAIT_US)/SLICE_US-1 && fence_yield_gap_max<=SLICE_US+2*POLL_US);
+        printf("img30 fence never completes: engine_hang after the 3D bound (%llu us), reset proves idle, %u yields %s\n",
+            (unsigned long long)s->stream.us,fence_yields,failures ? "FAIL" : "PASS");
     }
+#ifndef FX_T30R_BEFORE
+    s->stream_yield=0;
+#endif
+    finish();
+}
+/* fx-t30 review F2: a 300 ms FIFO stall while feeding the second triangle,
+ * then a fence that never completes. Every wait of the window shares one
+ * 500 ms deadline from the window start: the hang is declared at 500 ms
+ * from the window start (b86cc0422 restarted 500 ms per wait: 800 ms). */
+static void img30_shared(void)
+{
+    prepare(32); struct savage2d *s=&test_engine;
+    batch_words=command_left=0; fence_wait=fence_ok=false;
+    fence_pending=false; fence_never=true; fence_done_us=0; fence_tag=0; fence_resets=0;
+    fence_yields=0; fence_yield_gap_max=0; fence_stall_until=0; fifo_stall_us=300000;
+    m.exact_clock=true; m.reg[SAVAGE_EVENT_STATUS/4]=0x12a;
+    s->io.write32=fence_write; s->io.read32=fence_read; s->io.write_port=fence_outb; s->render3d_qualified=true;
+#ifndef FX_T30R_BEFORE
+    s->stream_yield=fence_yield; s->stream_yield_arg=&m;
+#endif
+    static uint32_t words[56]; memset(words,0,sizeof(words));
+    words[0]=words[28]=0x80030008u;
+    uint64_t started=m.us;
+    int e=savage2d_render3d_batch(s,words,56);
+    CHECK(!command_left && !fence_wait && batch_words==58 && fence_stall_until && m.us>fence_stall_until);
+    CHECK(e==-EIO && s->quarantined && s->render3d_hang && s->render3d_reset && fence_resets==1);
+    CHECK(s->stream.us>=500000 && s->stream.us<500000+2*SLICE_US);
+    CHECK(m.us-started<=500000+20000+2*20000+20000+2*SLICE_US);
+    CHECK(fence_yields>=(500000-WAIT_US)/SLICE_US-2);
+    printf("img30 shared window deadline: 300 ms FIFO stall + dead fence contained at %llu us (not 800 ms), %u yields %s\n",
+        (unsigned long long)s->stream.us,fence_yields,failures ? "FAIL" : "PASS");
+    fifo_stall_us=0;
+#ifndef FX_T30R_BEFORE
+    s->stream_yield=0;
+#endif
     finish();
 }
 int main(void)
@@ -368,6 +457,9 @@ int main(void)
     img30_fence(19995,false);
     img30_fence(60000,false);
     img30_fence(0,true);
+    /* H1: a 3D unit the 2D reset leaves running is stopped by CR3F bit 3. */
+    fence_only3d=true; img30_fence(0,true); fence_only3d=false;
+    img30_shared();
     clear_completion(0,1702); clear_completion(0,4000);
     clear_completion(0,19995); clear_completion(0,20000); clear_completion(0,20005);
     for (unsigned i=1;i<=3;i++) clear_completion(i,1702);

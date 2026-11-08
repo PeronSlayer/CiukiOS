@@ -10,6 +10,7 @@ static int qualification_checkpoint3d(void *ctx)
     FULL_CHECK(!locks && !drawing && !accel_inflight && !count3d);
     FULL_CHECK(!m.reg[0x48c40/4] && !m.reg[0x850c/4] && !m.reg[0x48c24/4]);
     qualification_yields3d++;
+    if (enter_refused3d) { enter_refused3d=false; m.us+=enter_yield_us3d; }
     return 0;
 }
 /* FX_T30_BEFORE builds the fx-t30 checks against the fx-t29 sources: the
@@ -91,6 +92,8 @@ static void fullsize3d(unsigned w,unsigned h,unsigned fault)
     ge_triangle3d=fault==24 ? 6+100 : 0; ge_hung3d=false;
     clear_busy_count3d=0; clear_busy_until3d=0; clear_event3d=0;
     sampling3d.integer_center=fault==25;
+    transient_busy3d=fault==27 ? 3 : 0; enter_yield_us3d=fault==27 ? 86474 : 0; enter_refused3d=false;
+    if (fault==28) m.busy=1; /* one busy status read: at the MM48C24 write */
     fence_busy_us3d=fault==26 ? 24000 : 0; fence_busy_until3d=0; fence_event3d=0; fence_busy_count3d=0; triangles_pending3d=false;
     if (fault==4) gpu3d.heap.bytes-=4*1024*1024; /* preflight, before entry/writes */
     read_delay3d=fault==5 ? 2 : fault==6 ? 9 : 0;
@@ -103,13 +106,13 @@ static void fullsize3d(unsigned w,unsigned h,unsigned fault)
     tile_dead3d=false; clear_busy_us3d=0; clear_hang3d=false;
     gpu3d.probe_checkpoint=0;
     read_delay3d=0; slow_guard3d=false; sampling3d.affine=false; sampling3d.bias=0; probe_filter_bits3d=0; probe_lod_bias3d=0; probe_address_bits3d=0;
-    sampling3d.integer_center=false; fence_busy_us3d=0;
+    sampling3d.integer_center=false; fence_busy_us3d=0; transient_busy3d=0; enter_yield_us3d=0;
     if (e) fprintf(stderr,"fullsize %ux%u fault=%u error=%d phase=%u expected=%08x actual=%08x channel=%u depth=%u ref=%u:%u:%u:%u\n",
         w,h,fault,e,gpu3d.failed_phase,gpu3d.expected,gpu3d.actual,gpu3d.max_channel_error,gpu3d.max_depth_error,
         gpu3d.probe_reference[0],gpu3d.probe_reference[1],gpu3d.probe_reference[2],gpu3d.probe_reference[3]);
     stall_triangle3d=0; ge_triangle3d=0;
     bool success=!fault || fault==5 || (fault>=8 && fault<=14) || fault==19 || fault==20 || fault==23 ||
-        T30_SUCCESS(fault==25 || fault==26);
+        T30_SUCCESS(fault==25 || fault==26) || fault==27;
     FULL_CHECK((e==0)==success && gpu3d.fullsize_qualified==success);
     if (fault==7) FULL_CHECK(e==-EIO && gpu3d.lost && test_engine.quarantined && gpu3d.guard_offset==gpu3d.heap.first+508);
     if (fault>=8 && fault<=13) FULL_CHECK(!gpu3d.perspective_qualified && gpu3d.precision_error==-EILSEQ && !gpu3d.lost && gpu3d.fullsize_qualified);
@@ -198,6 +201,28 @@ static void fullsize3d(unsigned w,unsigned h,unsigned fault)
             !test_engine.render3d_hang && !test_engine.quarantined && !gpu3d.hang_gate && !gpu3d.stream_gate &&
             test_engine.cpu_safe && !test_engine.event_pending && gpu3d.fullsize_us>=4*24000);
 #endif
+    }
+    /* fx-t30 review F1: the three -EBUSY entries and their 86 ms retry
+     * yields (259 ms) are the engine-ownership wait (probe_cost[5]); the
+     * engine windows (probe_cost[2], the cached re-validation's bound) do
+     * not carry them. b86cc0422 charged them to probe_cost[2]. */
+    if (fault==27) {
+        FULL_CHECK(!e && gpu3d.fullsize_qualified && !transient_busy3d && !enter_refused3d);
+#if defined(FX_T30R_BEFORE)
+        FULL_CHECK(gpu3d.probe_cost[2]<3*86474ull); /* fails on b86cc0422: charged to engine_us */
+#elif !defined(FX_T30_BEFORE)
+        FULL_CHECK(gpu3d.probe_cost[5]>=3*86474ull && gpu3d.probe_cost[2]<3*86474ull);
+        printf("img30-enter: enter_us=%llu engine_us=%llu PASS\n",(unsigned long long)gpu3d.probe_cost[5],(unsigned long long)gpu3d.probe_cost[2]);
+#endif
+    }
+    /* fx-t30 review H3 (RE046-B p. 2): the MM48C24 write finds the command
+     * interface busy: refused cleanly before any write, the minimum kept.
+     * b86cc0422 wrote it regardless and qualified. */
+    if (fault==28) {
+        FULL_CHECK(e==-ENXIO && gpu3d.refusal && !strcmp(gpu3d.refusal,"power_busy") && !gpu3d.lost &&
+            gpu3d.qualified && !gpu3d.fullsize_qualified && !gpu3d.dirty && !m.busy && !m.reg[0x48c24/4] &&
+            !test_engine.quarantined);
+        puts("review H3: MM48C24 write refused with the command interface busy (power_busy), nothing written PASS");
     }
     if (fault==18) FULL_CHECK(e==-EIO && gpu3d.failed_phase==8 && !gpu3d.lost && !gpu3d.refused &&
         gpu3d.qualified && test_engine.render3d_qualified && !gpu3d.dirty && !gpu3d.guard_offset &&
@@ -663,7 +688,7 @@ static void attachments3d(unsigned w,unsigned h,bool d24,unsigned fault,bool pac
     if (fault==6) FULL_CHECK(e==-ETIMEDOUT && !gpu3d.lost);
     /* Paced: one begin/end record per phase and checkpoints with every
      * window restored and the presenter released (qualification_checkpoint3d). */
-    if (paced && !fault) FULL_CHECK(qualification_yields3d && attachment_phases3d==(d24 ? 34u : 4u));
+    if (paced && !fault) FULL_CHECK(qualification_yields3d && attachment_phases3d==(d24 ? 33u : 4u));
     attachment_fault3d=read_delay3d=corruption3d=0; bad_restore3d=false;
     if (d24 && !fault && !paced && w==640) runtime_partial3d(w,h);
     FULL_CHECK(!render3d_close(&scratch3d) && !render3d_close(&reference3d) && !allocations3d);

@@ -451,9 +451,13 @@ static void memory_write3d(void *ctx,bool alias,uint32_t offset,uint32_t value,u
     store3d(offset,value,bytes);
 }
 static unsigned transient_busy3d;
+/* fx-t30 review F1: a refused engine entry whose retry checkpoint yields
+ * enter_yield_us3d (an 86 ms scheduler yield while a game starts). */
+static uint64_t enter_yield_us3d;
+static bool enter_refused3d;
 static int lock3d(void *ctx,uint32_t generation) {
     (void)ctx;
-    if (transient_busy3d) { transient_busy3d--; return -EBUSY; }
+    if (transient_busy3d) { transient_busy3d--; enter_refused3d=true; return -EBUSY; }
     return fbdev_render3d_enter(generation);
 }
 static void unlock3d(void *ctx) { (void)ctx; fbdev_render3d_leave(); }
@@ -730,6 +734,27 @@ static void backend3d(unsigned fault,bool variants)
         unsigned before=writes3d; r[0]->offset-=4096;
         CHECK(savage3d_backend()->validate(&gpu3d,&q,r)==-EINVAL && writes3d==before);
         r[0]->offset+=4096;
+        /* fx-t30 review H4: RE046-B p. 201 forbids stencil with alpha test;
+         * refused as unsupported state (scalar fallback under R3D_AUTO). */
+        {
+            struct render3d_resource *d24[R3D_REFS]={0}; d24[0]=r[0];
+            struct render3d_resource depth=*r[1]; depth.kind=R3D_D24S8; d24[1]=&depth;
+            depth.pitch=depth.width*4; depth.bytes=depth.pitch*depth.height; depth.reserved=depth.bytes+8192;
+            uint32_t pool=gpu3d.heap.first+gpu3d.heap.bytes-(gpu3d.texture_bytes ? gpu3d.texture_bytes : SAVAGE3D_TEXTURE_MIN);
+            depth.offset=(pool-0x10000u)&~4095u; /* free, below the texture pool */
+            struct render3d_request t={.flags=R3D_DEPTH_TEST|R3D_STENCIL_TEST,.count=3,
+                .stencil={.function=R3D_ALWAYS,.read_mask=255,.write_mask=255}};
+            t.vertices[1].x=8<<16; t.vertices[2].y=8<<16;
+            for (unsigned i=0;i<3;i++) t.vertices[i].rhw=65536;
+            bool was=gpu3d.depth24_qualified; gpu3d.depth24_qualified=true; /* a D24/S8 target is admitted */
+            CHECK(savage3d_backend()->validate(&gpu3d,&t,d24)==0);
+            t.state.alpha_test=1; t.state.alpha_func=R3D_GEQUAL;
+            CHECK(savage3d_backend()->validate(&gpu3d,&t,d24)==-EOPNOTSUPP && writes3d==before);
+            t.flags&=~R3D_STENCIL_TEST;
+            CHECK(savage3d_backend()->validate(&gpu3d,&t,d24)==0);
+            gpu3d.depth24_qualified=was;
+            puts("review H4: stencil test with alpha test refused as unsupported state PASS");
+        }
         if (probe_capture3d) probe2_no_texture3d();
         if (variants) { variants3d(&host); fixed_function3d(&host); texture_security3d(&host); texture_lru3d(&host); mip_addresses3d(); }
         native_consumer3d(&host,texture);
@@ -1045,7 +1070,12 @@ int main(int argc,char **argv)
     else if (argc==2 && !strcmp(argv[1],"img29")) { fullsize3d(640,480,23); fullsize3d(640,480,24); }
     /* fx-t30 (img30): the hardware's sample point on the 256-triangle
      * hypotenuses (25), and a 1024x768 full-screen list drawn in 24 ms (26). */
-    else if (argc==2 && !strcmp(argv[1],"img30")) { fullsize3d(640,480,25); fullsize3d(1024,768,25); fullsize3d(1024,768,26); }
+    else if (argc==2 && !strcmp(argv[1],"img30")) { fullsize3d(640,480,25); fullsize3d(1024,768,25); fullsize3d(1024,768,26); fullsize3d(64,64,27); }
+    /* fx-t30 review F1: engine entry refused three times, each retry's
+     * checkpoint yielding 86 ms: charged to enter_us, not engine_us. */
+    else if (argc==2 && !strcmp(argv[1],"img30-enter")) fullsize3d(64,64,27);
+    /* fx-t30 review H3: a busy command interface at the MM48C24 write. */
+    else if (argc==2 && !strcmp(argv[1],"img30-power")) fullsize3d(64,64,28);
     else if (argc==2 && !strcmp(argv[1],"probe2-format")) backend3d(0,false);
     else if (argc==2 && !strcmp(argv[1],"probe2-decisions")) probe2_decisions3d();
     else if (argc==2 && !strcmp(argv[1],"t23")) {
