@@ -84,6 +84,15 @@ struct savage2d {
     bool render3d_hang, render3d_reset;
     uint32_t hang_status;
     int hang_reset_error;
+    /* fx-t30 review H1/H2: the 3D engine reset of the hang path (RE046-B
+     * p. 77 CR3F bit 3, gated by CR6F bit 0, p. 93; Linux savagefb
+     * savage_init_hw) and the raw MM48C60 at each step: before the resets,
+     * after the CR66 (2D) pulse, after the CR3F (3D) pulse, after the idle
+     * check. reset3d_error: 0 applied with readback, else why not. */
+    bool reset3d_done;
+    int reset3d_error;
+    uint8_t reset3d_cr3f, reset3d_cr6f;
+    uint32_t reset_raw[4];
     /* Set by the 3D owner around one job: gives back the MMIO registers the
      * job borrowed once the reset proved idle, before fault() hands the
      * MMIO enable (CR40) back to the firmware value. Presenter held. */
@@ -116,11 +125,19 @@ struct savage2d {
     struct savage_stream_record {
         const char *stage;
         unsigned words, total, commands, reads;
+        unsigned yields; /* fx-t30 review F2: presenter yields inside the window's waits */
         uint32_t last_status, event_expected, event_actual;
         uint64_t us, max_gap_us, last_read_us;
         bool closed; /* the window closed at a command boundary */
         int error;
     } stream;
+    /* fx-t30 review F2: a runtime 3D job's yield (fbdev_render3d_yield:
+     * presenter released, drawing claim and accel_inflight kept), called in
+     * SLICE_US slices once a window's untimed wait has passed WAIT_US, so a
+     * slow or hung 3D unit never spins the single CPU for the 3D bound.
+     * Null for qualification (its engine windows do not yield). */
+    void (*stream_yield)(void *);
+    void *stream_yield_arg;
     enum savage_chip chip;
     uint32_t status_reg, fifo_mask, cob_offset, saved_cob;
     /* fx-q3vbe: what the video BIOS left in the VGA enable, I/O address

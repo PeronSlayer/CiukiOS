@@ -180,8 +180,10 @@ struct savage3d_probe_work {
 };
 struct savage3d_device {
     /* Qualification phase wall time: scalar, upload/guards, engine, read,
-     * compare. Owner records scheduler time separately (overlaps these). */
-    uint64_t probe_cost[5];
+     * compare, and (fx-t30 review F1) the wait for engine ownership before
+     * a window (probe_enter's -EBUSY retries and their yields), which is
+     * never engine time. Owner records scheduler time separately. */
+    uint64_t probe_cost[6];
     /* Last reference cursor: phase, triangle, row, column. A timed-out
      * reference has not compared pixels; retain its progress separately. */
     uint32_t probe_reference[4];
@@ -218,6 +220,7 @@ struct savage3d_device {
     /* fx-t30: the sampled pixel a full-size/attachment comparison refused
      * (T23 img30: 15:0, a centre exactly on the hypotenuse of triangle 0). */
     uint32_t fail_x, fail_y;
+    bool fail_valid; /* set by a comparison refusal only */
     /* fx-savage3d: a clean pre-command refusal names its reason (with
      * expected/actual). */
     const char *refusal;

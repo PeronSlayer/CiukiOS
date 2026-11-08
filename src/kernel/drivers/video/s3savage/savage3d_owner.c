@@ -113,13 +113,13 @@ static void cancel_prepare(void)
 }
 static unsigned phase_slices[3];
 static uint64_t phase_slice_max[3];
-/* Three modes, each with 4 raster + 23 precision + 34 D24/S8 + 4 RGB565
+/* Three modes, each with 4 raster + 23 precision + 33 D24/S8 + 4 RGB565
  * phases and preparation, plus mandatory phases/retries. No UART waits
  * from these extra records are charged to qualification. */
 static struct probe_cost_record {
     const char *name;
     unsigned index, width, height, yields;
-    uint64_t elapsed, work[5], yield_us;
+    uint64_t elapsed, work[6], yield_us;
     uint32_t reference[4];
     unsigned slices[3];
     uint64_t slice_max[3];
@@ -289,8 +289,8 @@ static void log_costs(void)
          * bounded records; even full-width counters must survive intact. */
         klog("[3d] probe cost=%s index=%u width=%u height=%u elapsed_us=%llu scalar_us=%llu upload_us=%llu",
             r->name,r->index,r->width,r->height,r->elapsed,r->work[0],r->work[1]);
-        klog("[3d] probe cost_io=%s index=%u width=%u height=%u engine_us=%llu read_us=%llu compare_us=%llu",
-            r->name,r->index,r->width,r->height,r->work[2],r->work[3],r->work[4]);
+        klog("[3d] probe cost_io=%s index=%u width=%u height=%u engine_us=%llu read_us=%llu compare_us=%llu enter_us=%llu",
+            r->name,r->index,r->width,r->height,r->work[2],r->work[3],r->work[4],r->work[5]);
         klog("[3d] probe cost_work=%s index=%u width=%u height=%u yields=%u yield_us=%llu ref=%u:%u:%u:%u",
             r->name,r->index,r->width,r->height,r->yields,r->yield_us,
             r->reference[0],r->reference[1],r->reference[2],r->reference[3]);
@@ -879,21 +879,26 @@ static int fullsize_diagnostic(struct render3d_service **scratch)
         device.consumer=0;
     }
     if (reference) { (void)render3d_close(reference); host_free(0,reference); }
-    /* fx-t30: x/y name the sampled pixel of a phase-9 refusal (img30: 15:0,
-     * on the hypotenuse); expected/actual are its reference/hardware words. */
-    klog("[3d] fullsize result=%s error=%d width=%u height=%u samples=%u reference=%08x hardware=%08x channel_error=%u depth_error=%u elapsed_us=%llu phase=%u guard=%u quarantined=%u x=%u y=%u",
+    /* fx-t30: x/y name the sampled pixel of a comparison refusal (img30:
+     * 15:0, on the hypotenuse); expected/actual are its reference/hardware
+     * words. -1 for any other outcome (review F4). */
+    bool full_sample=e && device.failed_phase==9 && device.fail_valid;
+    bool precision_sample=!e && !device.perspective_qualified && device.precision_error==-EILSEQ && device.fail_valid;
+    klog("[3d] fullsize result=%s error=%d width=%u height=%u samples=%u reference=%08x hardware=%08x channel_error=%u depth_error=%u elapsed_us=%llu phase=%u guard=%u quarantined=%u x=%d y=%d",
         !e ? "qualified" : "refused",e,device.mode_width,device.mode_height,device.sample_count,
         device.reference_checksum,device.hardware_checksum,device.max_channel_error,device.max_depth_error,
-        device.fullsize_us,device.failed_phase,device.guard_offset,device.lost,device.fail_x,device.fail_y);
-    klog("[3d] precision result=%s error=%d delta_q16=%u filter_bits=%u lod_delta_q8=16 phase=%u samples=%u levels0=%u levels1=%u expected=%08x actual=%08x x=%u y=%u",
+        device.fullsize_us,device.failed_phase,device.guard_offset,device.lost,
+        full_sample ? (int)device.fail_x : -1,full_sample ? (int)device.fail_y : -1);
+    klog("[3d] precision result=%s error=%d delta_q16=%u filter_bits=%u lod_delta_q8=16 phase=%u samples=%u levels0=%u levels1=%u expected=%08x actual=%08x x=%d y=%d",
         device.perspective_qualified ? "qualified" : "refused",device.precision_error,
         device.sample_delta_q16,device.filter_fraction_bits,device.precision_phase,device.precision_samples,
         device.measured_filter_levels[0],device.measured_filter_levels[1],device.expected,device.actual,
-        device.fail_x,device.fail_y);
+        precision_sample ? (int)device.fail_x : -1,precision_sample ? (int)device.fail_y : -1);
     return e;
 }
 static int attachment_diagnostic(struct render3d_service **scratch,bool depth24)
 {
+    device.fail_valid=false;
     /* Never started after a budget overrun or an integrity failure. */
     if (!device.fullsize_qualified || device.lost) return -ENODEV;
     if (budget_reason) return -ETIMEDOUT;
@@ -913,9 +918,10 @@ static int attachment_diagnostic(struct render3d_service **scratch,bool depth24)
     }
     device.depth24_testing=device.color565_testing=false;
     if (reference) { (void)render3d_close(reference); host_free(0,reference); }
-    klog("[3d] attachment format=%s result=%s error=%d width=%u height=%u depth_error=%u expected=%08x actual=%08x quarantined=%u budget=%s",
+    klog("[3d] attachment format=%s result=%s error=%d width=%u height=%u depth_error=%u expected=%08x actual=%08x quarantined=%u budget=%s x=%d y=%d",
         depth24 ? "D24S8" : "RGB565",(depth24 ? device.depth24_qualified : device.color565_qualified) ? "qualified" : "refused",e,device.mode_width,device.mode_height,
-        device.max_depth_error,device.expected,device.actual,device.lost,budget_reason ? budget_reason : "ok");
+        device.max_depth_error,device.expected,device.actual,device.lost,budget_reason ? budget_reason : "ok",
+        e==-EILSEQ && device.fail_valid ? (int)device.fail_x : -1,e==-EILSEQ && device.fail_valid ? (int)device.fail_y : -1);
     return e;
 }
 
@@ -1106,7 +1112,7 @@ static void qualification(void)
                     device.sample_count=device.reference_checksum=device.hardware_checksum=0;
                     device.max_channel_error=device.max_depth_error=device.failed_phase=0;
                     device.expected=device.actual=device.guard_offset=0; device.fullsize_us=0;
-                    device.fail_x=device.fail_y=0;
+                    device.fail_x=device.fail_y=0; device.fail_valid=false;
                     device.precision_error=0; device.precision_phase=device.precision_samples=0;
                     device.fullsize_qualified=device.perspective_qualified=device.depth24_qualified=device.color565_qualified=false;
                     (void)fullsize_diagnostic(&scratch);
@@ -1243,11 +1249,13 @@ static void qualification(void)
         marker_fresh || marker_retained ? "retained" : marker_unknown ? "unknown" : "clear",
         device.contained,engine->active && !engine->quarantined,probe_now()-probe_started);
     if (device.hang_gate)
-        klog("[3d] engine_hang gate=%s width=%u height=%u phase=%u status=%08x reset=%s reset_error=%d minimum=%s scope=boot marker=%s recovery=render3d_fault",
+        klog("[3d] engine_hang gate=%s width=%u height=%u phase=%u status=%08x reset=%s reset_error=%d minimum=%s scope=boot marker=%s recovery=render3d_fault reset3d=%s cr3f=%02x cr6f=%02x raw=%08x/%08x/%08x/%08x",
             device.hang_gate,device.hang_width,device.hang_height,device.failed_phase,engine->hang_status,
             engine->render3d_reset ? "ok" : engine->ge_idle ? "ge" : "failed",engine->hang_reset_error,
             requalify ? "kept" : device.refused ? "refused" : "disabled",
-            marker_fresh || marker_retained ? "retained" : marker_unknown ? "unknown" : "clear");
+            marker_fresh || marker_retained ? "retained" : marker_unknown ? "unknown" : "clear",
+            !engine->reset3d_done ? "none" : engine->reset3d_error ? "failed" : "ok",
+            engine->reset3d_cr3f,engine->reset3d_cr6f,engine->reset_raw[0],engine->reset_raw[1],engine->reset_raw[2],engine->reset_raw[3]);
     /* fx-t29 trial evidence: how the first multi-window, refused or hung
      * triangle stream of this attempt ended. words/total: submitted whole
      * commands; reads and max_gap_us separate an engine that stopped
@@ -1255,10 +1263,10 @@ static void qualification(void)
      * raw: the last MM48C60 read; event: expected/observed MM48C64 tag. */
     if (device.stream_gate) {
         const struct savage_stream_record *t=&device.stream_evidence;
-        klog("[3d] stream gate=%s width=%u height=%u stage=%s words=%u/%u commands=%u windows=%u closed=%u reads=%u max_gap_us=%llu us=%llu raw=%08x event=%04x/%08x error=%d",
+        klog("[3d] stream gate=%s width=%u height=%u stage=%s words=%u/%u commands=%u windows=%u closed=%u reads=%u max_gap_us=%llu us=%llu raw=%08x event=%04x/%08x error=%d yields=%u",
             device.stream_gate,device.stream_width,device.stream_height,t->stage ? t->stage : "none",t->words,t->total,
             t->commands,device.stream_noted_windows,t->closed,t->reads,t->max_gap_us,t->us,t->last_status,
-            t->event_expected,t->event_actual,t->error);
+            t->event_expected,t->event_actual,t->error,t->yields);
     }
     /* Probe2 P2: this buffered dump can wait for UART capacity. Finish all
      * deadline checks, marker decisions and cleanup first, including the

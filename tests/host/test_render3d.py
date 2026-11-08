@@ -264,9 +264,11 @@ class RenderTests(unittest.TestCase):
         self.run_shader_case("img29")
 
     def test_t23_img30_edge_and_fence(self):
-        # fx-t30: the hardware's sample point on the 256-triangle hypotenuses
-        # and a 1024x768 full-screen list drawn for 24 ms after its fence.
+        # fx-t30: the hardware's sample point on the 256-triangle hypotenuses,
+        # a 1024x768 full-screen list drawn for 24 ms after its fence, and
+        # (review F1) refused engine entries whose retry yields are enter_us.
         self.run_shader_case("img30")
+        self.run_shader_case("img30-power")
 
     def test_cache_epoch(self):
         self.run_shader_case("cache")

@@ -144,7 +144,7 @@ static void background_attachment3d(unsigned slow)
     bool success=!slow || slow==3;
     FULL_CHECK(gpu3d.depth24_qualified==success && (e==0)==success && (success || e==-ETIMEDOUT));
     FULL_CHECK(background_total3d==(slow==2) && (slow!=2 || background_phases3d==1));
-    if (success) FULL_CHECK(background_phases3d==34 && gpu3d.sample_count==34*19840 &&
+    if (success) FULL_CHECK(background_phases3d==33 && gpu3d.sample_count==33*19840 &&
         !gpu3d.probe_work.kind && !gpu3d.probe_work.active);
     if (slow==3) FULL_CHECK(background_credit3d>SAVAGE3D_PROBE_TOTAL_US);
     FULL_CHECK(!render3d_close(&scratch3d) && !render3d_close(&reference3d) && !allocations3d);
