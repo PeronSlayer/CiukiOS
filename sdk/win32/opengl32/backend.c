@@ -406,7 +406,7 @@ static struct hw_batch *batch(struct gl_context *c, unsigned mask,
   if (!h || !h->context) return 0;
   int accepted=h->driver->accept(h->context, &c->sw, mask, v, v ? 3 : 0);
   if (accepted<0) { refuse(c); return 0; }
-  if (!accepted) { c->refusals++; return 0; }
+  if (!accepted) { if (!c->refusals++) gl_hw_refusal_record(c,mask,v,0); return 0; }
   uint64_t work=v ? gl_hw_triangle_work(v) : 0;
   if (v && !gl_hw_batch_room(&h->caps,0,0,work)) { refuse(c); return 0; }
   if (h->batches == GL_HW_BATCHES) drop_journal(c);
@@ -441,7 +441,7 @@ static struct hw_batch *batch(struct gl_context *c, unsigned mask,
 rejected:
   for (unsigned u = 0; u < 2; u++)
     if (textures[u] && textures[u]->pins) textures[u]->pins--;
-  c->refusals++;
+  if (!c->refusals++) gl_hw_refusal_record(c,mask,v,"texture-upload");
   return 0;
 }
 int gl_hw_triangle(struct gl_context *c, const struct sw_vertex *v) {

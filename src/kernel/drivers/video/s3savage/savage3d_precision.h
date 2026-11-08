@@ -2,6 +2,22 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #ifndef CIUKI_SAVAGE3D_PRECISION_H
 #define CIUKI_SAVAGE3D_PRECISION_H
+#include "savage3d.h"
+/* fx-t31 (T23 img31c BOOT.LOG 345, 475): the final channel allowance of
+ * the sample envelope is the Savage colour policy, SAVAGE3D_COLOR_ERROR
+ * (three levels, fx-t24 round 3, measured on img23 and reproduced by the
+ * img31c full-size gates at channel_error=3), no longer one level. The
+ * precision phases refused perspective at their first pixels with the
+ * hardware two to three levels under a one-level envelope (ff0c0d00 at
+ * 1:0 of 640x480 against 13..16, ff040d00 at 0:0 of 1024x768 against
+ * 6..8): the chip's accepted RGB deviation, not a sampling error. The
+ * common (u,v,LOD) witness within CIUKI_R3D_SAMPLE_DELTA_Q16 and the
+ * filter-level count of phase 6 are unchanged. RE046-B MM4858C/MM485A8
+ * document filtering and perspective, not their arithmetic widths; Mesa
+ * 7.7 savage records the family as not exact (savagetex.c 52-55 LOD
+ * offset "somewhere close to software rendering"; glean exactRGBA is the
+ * one test the driver fails, Mesa commit cbc8d759). */
+#define PRECISION_COLOR_ALLOWANCE SAVAGE3D_COLOR_ERROR
 struct precision_arithmetic { unsigned bits; bool rounded,separable; };
 static int32_t sample_floor(int32_t a)
 { return a>=0 ? a/65536 : -1-(-1-a)/65536; }
@@ -198,7 +214,7 @@ static bool precision_outcome(const struct render3d_request *q,const unsigned lo
         if (q->state.blend) precision_blend(&q->state,lo,hi,lower[3],upper[3],
             q->clear_color>>shift&255,q->clear_color>>24,&lo,&hi);
         unsigned c=actual>>shift&255;
-        if (c+1<lo || c>hi+1) return false;
+        if (c+PRECISION_COLOR_ALLOWANCE<lo || c>hi+PRECISION_COLOR_ALLOWANCE) return false;
     }
     return true;
 }

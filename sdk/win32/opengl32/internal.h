@@ -115,6 +115,7 @@ struct gl_context {
 int gl_target(HDC, unsigned *, unsigned *, unsigned *);
 void gl_census_open(struct gl_context *);
 void gl_sw_record(const struct gl_context *, int);
+void gl_hw_refusal_record(struct gl_context *, unsigned, const struct sw_vertex *, const char *);
 void gl_census_draw(struct gl_context *, const struct sw_vertex *);
 void gl_census_clear(struct gl_context *, unsigned);
 void gl_census_frame(struct gl_context *);

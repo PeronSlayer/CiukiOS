@@ -1977,7 +1977,27 @@ static int fullsize_compare(struct savage3d_device *d,struct render3d_resource *
             /* fx-t30: a refused sample names its position (fail_x/fail_y). */
 #define FULLSIZE_REFUSE(E,A) do { d->expected=(E); d->actual=(A); d->fail_x=x; d->fail_y=row; d->fail_valid=true; return -EILSEQ; } while (0)
             if (a[i]!=copy[i] || (a[i]==clear)!=(b[i]==clear)) FULLSIZE_REFUSE(b[i],a[i]);
-            for (unsigned shift=0;shift<32;shift+=8) {
+            if (hw[0]->kind==R3D_COLOR565) {
+                /* fx-t31 (T23 img31c BOOT.LOG 357, 490: expected ff212429,
+                 * actual ff182429 at 0:0): an RGB565 destination (RE046-B
+                 * p. 204, DestCtrl DPF=0) holds 5/6/5 bits; both sides pack
+                 * by truncation (Mesa 7.7 spantmp2.h PACK_COLOR_565, the
+                 * scalar reference's render3d_pack565; dither off, DrawCtrl1
+                 * bit 24 as Mesa's non-dither option). The reference's 8-bit
+                 * red was exactly 32, a 5-bit boundary: the chip's accepted
+                 * deviation (up to three levels, SAVAGE3D_COLOR_ERROR, less
+                 * than one 6-bit quantum of four) moves a boundary value to
+                 * the neighbouring packed field, nine expanded levels. The
+                 * packed fields are compared, one quantum apart at most. */
+                uint32_t pa=render3d_pack565(a[i]),pb=render3d_pack565(b[i]);
+                unsigned fields[3][2]={{pa>>11,pb>>11},{pa>>5&63,pb>>5&63},{pa&31,pb&31}};
+                for (unsigned f=0;f<3;f++) {
+                    unsigned delta=fields[f][0]>fields[f][1] ? fields[f][0]-fields[f][1] : fields[f][1]-fields[f][0];
+                    unsigned expanded=delta*(f==1 ? 4 : 8);
+                    if (expanded>d->max_channel_error) d->max_channel_error=expanded;
+                    if (delta>1) FULLSIZE_REFUSE(b[i],a[i]);
+                }
+            } else for (unsigned shift=0;shift<32;shift+=8) {
                 unsigned ac=a[i]>>shift&255,bc=b[i]>>shift&255,delta=ac>bc ? ac-bc : bc-ac;
                 if (delta>d->max_channel_error) d->max_channel_error=delta;
                 if (delta>SAVAGE3D_COLOR_ERROR) FULLSIZE_REFUSE(b[i],a[i]);
@@ -1986,7 +2006,25 @@ static int fullsize_compare(struct savage3d_device *d,struct render3d_resource *
             if (d24 && (az24[i]>>24)!=(bz24[i]>>24)) FULLSIZE_REFUSE(bz24[i],az24[i]);
             unsigned delta=za>zb ? za-zb : zb-za;
             if (delta>d->max_depth_error) d->max_depth_error=delta;
-            if (delta>1) FULLSIZE_REFUSE(zb,za);
+            /* fx-t31 (T23 img31c BOOT.LOG 352, 485: expected 00800000, actual
+             * 0080007f, depth_error=127 at 0:0, both modes): with ZBufCtrl
+             * bit 31 set the chip stores the Z it is sent (RE046-B p. 202:
+             * Rev. A "Z is not inverted by the hardware", Rev. B "Use Z
+             * Buffer"; fixed Z, FZ=0, exponent offset 0, as Mesa 7.7
+             * savagestate.c 1432-1440 without float_depth). The float sent
+             * was 0.5-2^-25 (3EFFFFFF, normalized_depth_ieee of 7FFFFF/
+             * FFFFFF); the stored 24-bit word was 7FFF80: the float's
+             * mantissa kept 16 significant bits, exactly. RE046-B p. 202
+             * documents the Z32 fixed storage and the exponent offset, not
+             * the conversion width; Mesa's float_depth commit e3748eb1
+             * records the fixed format's "loss of accuracy". D16 is exact
+             * to one level because 16 bits are all it stores. The D24
+             * allowance is the truncation bound of 16 significant bits:
+             * below 2^(e-15) for a stored word in [2^e, 2^(e+1)), i.e.
+             * raw>>15 (256 at the top of the range, 1 at the far plane).
+             * The stencil byte, the compare and the clear stay exact. */
+            unsigned allowed=d24 ? ((0xffffffu^zb)>>15)+1 : 1;
+            if (delta>allowed) FULLSIZE_REFUSE(zb,za);
 #undef FULLSIZE_REFUSE
             /* Sampled rows cover every column, tile boundaries and corners.
              * Raw hashes are evidence; tolerance comparisons above are normative. */

@@ -70,9 +70,7 @@ void gl_census_open(struct gl_context *c) {
 }
 /* The reference is the fully qualified Savage profile, independent of the
  * installed adapter. The same encoder used by GDI makes the final verdict. */
-static unsigned verdict(struct gl_context *context) {
-  struct gl_census *c=context->census;
-  struct gl_hw_command *g=&c->command;
+static unsigned verdict_command(const struct gl_context *context,struct gl_hw_command *g,struct render3d_request *request) {
   const struct sw_state *s=&g->state;
   const struct gl_hw_format format={s->width,s->height,context->depth_bits,
     context->stencil_bits,(unsigned)s->rgb565};
@@ -82,7 +80,7 @@ static unsigned verdict(struct gl_context *context) {
     .max_vertices=R3D_VERTICES,.texture_units=2,.max_texture_size=256,.depth_functions=255,
     .alpha_functions=255,.blend_factors=1023,.combine_modes=15,.filters=31,
     .sampling_features=CIUKI_R3D_AFFINE_EXACT|CIUKI_R3D_PROJECTIVE_BILINEAR};
-  if (!gl_hw_encode(&caps,g,1,2,0,&c->request)) return C_ADMIT;
+  if (!gl_hw_encode(&caps,g,1,2,0,request)) return C_ADMIT;
   if (g->clear_mask&~(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT|GL_STENCIL_BUFFER_BIT)) return C_STATE;
   if (!gl_hw_scissor_full(s)) return C_SCISSOR;
   if (s->color_disabled || s->color2 || s->color_mask!=~0u) return C_MASK;
@@ -117,6 +115,10 @@ static unsigned verdict(struct gl_context *context) {
     if (!gl_hw_projective_bilinear(&caps,g,0,u)) return C_MIP;
   }
   return C_STATE;
+}
+static unsigned verdict(struct gl_context *context) {
+  struct gl_census *c=context->census;
+  return verdict_command(context,&c->command,&c->request);
 }
 static unsigned bucket(unsigned n) {
   unsigned b=0;
@@ -294,6 +296,37 @@ void gl_sw_record(const struct gl_context *c, int closing) {
   field(&l," packed_draws=",c->sw_statistics.packed_draws);
   field(&l," scalar_draws=",c->sw_statistics.scalar_draws);
   word(&l,"\n"); gl_debug_write(l.data,l.used);
+}
+/* fx-t31 (owner directive: no silent software fallback). The first draw or
+ * clear that a hardware context's provider refuses is recorded once, with
+ * the census class of the command under the fully qualified profile: a
+ * class name when the command is outside the hardware subset for any
+ * adapter, "device-caps" when the profile admits it and only this adapter's
+ * qualification (the kernel's [3d] precision/attachment/fullsize records)
+ * refused it, "texture-upload" when the texture could not be made resident.
+ * Later refusals of the same context are counted (refusals=) and summarized
+ * by the f7-14 completion record, never logged one by one. */
+void gl_hw_refusal_record(struct gl_context *c,unsigned mask,const struct sw_vertex *v,const char *what) {
+  struct gl_hw_command *g=gl_alloc(sizeof(*g));
+  struct render3d_request *r=gl_alloc(sizeof(*r));
+  const char *reason=what;
+  if (!reason && g && r) {
+    g->state=c->sw; g->clear_mask=mask; g->count=v ? 3 : 0;
+    g->clear_depth=c->sw.depth24 ? 16777215u : 65535u;
+    if (v) memcpy(g->vertices,v,3*sizeof(*v));
+    unsigned n=verdict_command(c,g,r);
+    reason=n ? reasons[n] : "device-caps";
+  }
+  struct census_line l={0};
+  word(&l,"[gl] path=render3d phase=refusal reason="); word(&l,reason ? reason : "unknown");
+  field(&l," c=",(uintptr_t)c->handle);
+  field(&l," hardware_draws=",c->hardware_draws); field(&l," refusals=",c->refusals);
+  field(&l," width=",c->sw.width); field(&l," height=",c->sw.height);
+  field(&l," depth=",c->depth_bits); field(&l," stencil=",c->stencil_bits); field(&l," rgb565=",c->sw.rgb565);
+  field(&l," textured=",c->sw.unit[0].enabled+(c->sw.unit[1].enabled ? 2u : 0u));
+  word(&l,"\n"); gl_debug_write(l.data,l.used);
+  if (g) gl_dealloc(g);
+  if (r) gl_dealloc(r);
 }
 static void emit(const struct gl_context *context,struct census_line *l) {
   static unsigned serial;
