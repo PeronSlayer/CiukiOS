@@ -1075,7 +1075,7 @@ int main(int argc,char **argv)
      * checkpoint yielding 86 ms: charged to enter_us, not engine_us. */
     else if (argc==2 && !strcmp(argv[1],"img30-enter")) fullsize3d(64,64,27);
     /* fx-t30 review H3: a busy command interface at the MM48C24 write. */
-    else if (argc==2 && !strcmp(argv[1],"img30-power")) fullsize3d(64,64,28);
+    else if (argc==2 && !strcmp(argv[1],"img30-power")) { fullsize3d(64,64,28); fullsize3d(64,64,29); }
     else if (argc==2 && !strcmp(argv[1],"probe2-format")) backend3d(0,false);
     else if (argc==2 && !strcmp(argv[1],"probe2-decisions")) probe2_decisions3d();
     else if (argc==2 && !strcmp(argv[1],"t23")) {

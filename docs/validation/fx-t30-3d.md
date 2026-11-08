@@ -404,6 +404,45 @@ busy status read at the MM48C24 write: `-ENXIO power_busy`, nothing
 written); backend `probe2-format` H4 (`validate` 0 → `-EOPNOTSUPP` with
 alpha test → 0 without stencil).
 
+## Second review (3d0506707)
+
+1. **CR6F needs CR39 = A5h (blocker).** RE046-B p. 76 ("A5H allows CR36,
+   CR37, CR68 and CR6F to be written") and p. 93 (CR6F "accessed only after
+   A5H is written to CR39"); the activation writes A0h (`savage2d.c`
+   `init_cr_write(s, 0x39, 0xa0)`), which opens CR40–CRFF but not CR6F, so
+   on the T23 the CR6F bit-0 write would have been ignored, the gated
+   readback failed on every hang and the fx-t29 containment withheld
+   (`ge_idle = !e3d && …`), i.e. the img29 lockup again. `reset_engine3d`
+   now saves CR39, writes A5h (still 101xxxxx, CR40–CRFF stay open;
+   `supersavage_mode.c` already uses A5h on this chip), runs the sequence
+   and restores CR39. Only the CR3F readbacks (asserted, cleared) and the
+   delays decide `reset3d_error`; the CR6F gated/restored bytes are
+   diagnostics. The transport mock now drops CR6F writes unless CR39
+   (bit 3 masked: the hardware reads A0h back as A8h) is A5h and counts a
+   CR3F pulse only while CR6F bit 0 is set: the 3D-only case fails on
+   3d0506707 (gate dropped, pulse not gated, containment withheld) and
+   passes now with CR39 restored.
+2. **Diagnostics.** `reset3d_step` ("none", "cr3f_other_resets", "delay",
+   "cr3f_assert", "cr3f_clear") and the four readback bytes (CR6F gated,
+   CR3F asserted, CR3F cleared, CR6F restored) plus CR39 before the unlock
+   are kept in the engine and printed in `[accel] savage reset3d applied=
+   error= step= cr39= cr3f= cr6f= bytes=g/a/c/r raw=…` and in a separate
+   `[3d] engine_hang_reset3d step= error= cr39= cr3f= cr6f= bytes= raw=`
+   record; `[3d] engine_hang` carries only `reset3d=ok|failed|none` and
+   stays under the klog line length. `render3d_hang` restoring `s->reason`
+   no longer loses the step.
+3. **Sequence.** CR6F bit 0 is cleared right after the CR3F deassert write,
+   before the 10 ms settle (p. 93). If `cr3f & 0x37` is non-zero (bits 0
+   memory interface, 1 PCI master, 2 AGP master, 4 master engine, 5
+   MC/LPB already asserted) the reset is refused (`cr3f_other_resets`,
+   `-EBUSY`) instead of pulsing those bits through the read-modify-write.
+4. **MM48C24 guard.** `power_write` uses `savage2d_status_idle`, the
+   waits' own `idle_status` (learns the mask on the first idle read, notes
+   contradictions), so a mask of 0 can no longer pass vacuously (backend
+   fault 29: idle mask unlearned, busy read → `power_busy`; 3d0506707
+   wrote and qualified). In `restore_state` a refused (busy) write keeps
+   `DIRTY_POWER` whatever the readback shows.
+
 ## Verification
 
 Host only, `nice -n 19`, UBSan (ASan+UBSan for `savage2d_test`), no QEMU,

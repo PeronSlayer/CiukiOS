@@ -165,31 +165,7 @@ static void restore_ports(struct savage2d *s)
     s->ports_saved = false;
 }
 static uint32_t xy(uint32_t x, uint32_t y) { return (y << 16) | x; }
-static bool idle_status(struct savage2d *s, uint32_t value)
-{
-    if (s->chip == SAVAGE_3D || s->chip == SAVAGE_MX) {
-        if (value == UINT32_MAX) { s->reason = "dead_mmio"; return false; }
-        /* Linux v6.12 savage3D_waitidle / X.Org WaitIdleEmpty3D:
-         * engine idle AND every queued entry consumed, not just bit 19. */
-        s->idle_mask = 0x0008ffffu; s->idle_value = 0x00080000u;
-        return (value & s->idle_mask) == s->idle_value;
-    }
-    /* X.Org uses this same empty/idle mask for SuperSavage and Savage4.
-     * RE046-B assigns PF/idle differently (p. 231); accept only a complete
-     * signature. No reference supports discarding SuperSavage FIFO bits. */
-    bool xorg = (value & 0x00e1ffffu) == 0x00e00000u;
-    bool manual = (value & 0x00cfffffu) == 0x004e0000u;
-    if (value == UINT32_MAX) { s->reason = "dead_mmio"; return false; }
-    if (!s->idle_mask) {
-        if (xorg) { s->idle_mask = 0x00e1ffffu; s->idle_value = 0x00e00000u; }
-        else if (manual) { s->idle_mask = 0x00cfffffu; s->idle_value = 0x004e0000u; }
-    } else if ((s->idle_value == 0x00e00000u && manual) ||
-               (s->idle_value == 0x004e0000u && xorg)) {
-        s->reason = "status_contradiction";
-        return false;
-    }
-    return s->idle_mask && (value & s->idle_mask) == s->idle_value;
-}
+static bool idle_status(struct savage2d *s, uint32_t value) { return savage2d_status_idle(s, value); }
 /* fx-t29: last/max_gap measure the CPU time between two consecutive status
  * reads of one stream window (diagnostic only, never a deadline). */
 /* untimed (fx-t29, 3D stream commands and fence): only the read cap; each
@@ -429,26 +405,45 @@ static uint32_t status_raw(struct savage2d *s)
 }
 static int reset_engine3d(struct savage2d *s)
 {
+    /* Review (RE046-B p. 76, p. 93): CR6F is written only after A5h in
+     * CR39; the activation's A0h opens CR40-CRFF but not CR6F. A5h still
+     * matches 101xxxxx (CR40-CRFF stay open; supersavage_mode.c uses it on
+     * this chip); CR39 is restored afterwards. */
+    uint8_t cr39 = port_cr_read(s, 0x39);
+    s->reset3d_done = true; s->reset3d_cr39 = cr39; s->reset3d_step = "none";
+    for (unsigned i = 0; i < 4; i++) s->reset3d_bytes[i] = 0;
+    port_cr_write(s, 0x39, 0xa5);
     uint8_t cr6f = port_cr_read(s, 0x6f), cr3f = port_cr_read(s, 0x3f);
-    s->reset3d_done = true; s->reset3d_cr6f = cr6f; s->reset3d_cr3f = cr3f;
-    uint64_t start = s->io.now_us(s->io.ctx);
-    port_cr_write(s, 0x6f, cr6f | 1u);
-    uint8_t gated = port_cr_read(s, 0x6f);
-    port_cr_write(s, 0x3f, cr3f | 8u);
-    int delay = s->io.delay_us(s->io.ctx, 10000);
-    uint8_t asserted = port_cr_read(s, 0x3f);
-    init_record("cr", 0x3f, 8, cr3f | 8u, asserted);
-    port_cr_write(s, 0x3f, cr3f & ~8u);
-    int settled = s->io.delay_us(s->io.ctx, 10000);
-    uint8_t cleared = port_cr_read(s, 0x3f);
-    init_record("cr", 0x3f, 8, cr3f & ~8u, cleared);
-    port_cr_write(s, 0x6f, cr6f & ~1u);
-    uint8_t restored = port_cr_read(s, 0x6f);
-    init_record("cr", 0x6f, 8, cr6f & ~1u, restored);
-    s->reset_us += s->io.now_us(s->io.ctx) - start;
+    s->reset3d_cr6f = cr6f; s->reset3d_cr3f = cr3f;
     int e = 0;
-    if (delay || settled) { s->reason = "delay_failed"; e = -EIO; }
-    else if (!(gated & 1u) || !(asserted & 8u) || (cleared & 8u) || (restored & 1u)) { s->reason = "reset3d_readback_failed"; e = -EIO; }
+    /* Bits 0 (memory interface), 1, 2, 4, 5 of CR3F are other resets; a
+     * read-modify-write would pulse them too. Never do that. */
+    if (cr3f & 0x37u) { s->reset3d_step = "cr3f_other_resets"; e = -EBUSY; }
+    else {
+        uint64_t start = s->io.now_us(s->io.ctx);
+        port_cr_write(s, 0x6f, cr6f | 1u);
+        uint8_t gated = port_cr_read(s, 0x6f);
+        port_cr_write(s, 0x3f, cr3f | 8u);
+        int delay = s->io.delay_us(s->io.ctx, 10000);
+        uint8_t asserted = port_cr_read(s, 0x3f);
+        init_record("cr", 0x3f, 8, cr3f | 8u, asserted);
+        port_cr_write(s, 0x3f, cr3f & ~8u);
+        /* p. 93: CR6F bit 0 is cleared immediately after programming CR3F. */
+        port_cr_write(s, 0x6f, cr6f & ~1u);
+        int settled = s->io.delay_us(s->io.ctx, 10000);
+        uint8_t cleared = port_cr_read(s, 0x3f);
+        init_record("cr", 0x3f, 8, cr3f & ~8u, cleared);
+        uint8_t restored = port_cr_read(s, 0x6f);
+        init_record("cr", 0x6f, 8, cr6f & ~1u, restored);
+        s->reset3d_bytes[0] = gated; s->reset3d_bytes[1] = asserted;
+        s->reset3d_bytes[2] = cleared; s->reset3d_bytes[3] = restored;
+        s->reset_us += s->io.now_us(s->io.ctx) - start;
+        /* Only the CR3F readbacks decide; the CR6F bytes are diagnostics. */
+        if (delay || settled) { s->reset3d_step = "delay"; e = -EIO; }
+        else if (!(asserted & 8u)) { s->reset3d_step = "cr3f_assert"; e = -EIO; }
+        else if (cleared & 8u) { s->reset3d_step = "cr3f_clear"; e = -EIO; }
+    }
+    port_cr_write(s, 0x39, cr39);
     s->reset3d_error = e;
     return e;
 }
@@ -2014,8 +2009,10 @@ static void fault_record(void)
     /* fx-t30 review H1/H2: the 3D reset of this hang and the raw status at
      * each step (before, after CR66, after CR3F, after the idle check). */
     if (engine.render3d_hang)
-        klog("[accel] savage reset3d applied=%u error=%d cr3f=%02x cr6f=%02x raw=%08x/%08x/%08x/%08x",
-            engine.reset3d_done ? 1u : 0u, engine.reset3d_error, engine.reset3d_cr3f, engine.reset3d_cr6f,
+        klog("[accel] savage reset3d applied=%u error=%d step=%s cr39=%02x cr3f=%02x cr6f=%02x bytes=%02x/%02x/%02x/%02x raw=%08x/%08x/%08x/%08x",
+            engine.reset3d_done ? 1u : 0u, engine.reset3d_error, engine.reset3d_step ? engine.reset3d_step : "none",
+            engine.reset3d_cr39, engine.reset3d_cr3f, engine.reset3d_cr6f,
+            engine.reset3d_bytes[0], engine.reset3d_bytes[1], engine.reset3d_bytes[2], engine.reset3d_bytes[3],
             engine.reset_raw[0], engine.reset_raw[1], engine.reset_raw[2], engine.reset_raw[3]);
     summary(false, reason);
 }

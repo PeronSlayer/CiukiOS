@@ -312,7 +312,8 @@ static int power_write(struct savage3d_device *d,uint32_t value)
 {
     struct savage2d *s=d->engine;
     uint32_t raw=s->io.read32(s->io.ctx,s->status_reg);
-    bool idle=raw!=UINT32_MAX && (raw&s->idle_mask)==s->idle_value && s->cpu_safe && !s->event_pending;
+    /* Review: the waits' own idle test (never a vacuous mask of 0). */
+    bool idle=savage2d_status_idle(s,raw) && s->cpu_safe && !s->event_pending;
     if (!idle) {
         d->expected=s->idle_value; d->actual=raw; d->refusal="power_busy";
         return -EBUSY;
@@ -388,10 +389,12 @@ static int restore_state(struct savage3d_device *d,const struct saved_state *sav
     int e=0;
     if (d->dirty&SAVAGE3D_DIRTY_TILE) e=tile_restore(d,saved->tile);
     if (!e && (d->dirty&SAVAGE3D_DIRTY_POWER)) {
-        /* Engine idle: the last event fence, or no command at all. */
+        /* Engine idle: the last event fence, or no command at all. A busy
+         * (refused) write keeps DIRTY_POWER whatever the readback shows. */
         if (power_write(d,saved->power)) e=-EBUSY;
         uint32_t read=mmio_read(d,SAVAGE3D_BCI_POWER);
-        if (!power_matches(read,saved->power)) {
+        if (e) { /* refused: nothing written, the register stays dirty */ }
+        else if (!power_matches(read,saved->power)) {
             if (!d->refusal) { d->expected=saved->power; d->actual=read; }
             e=-EIO;
         } else d->dirty&=~SAVAGE3D_DIRTY_POWER;

@@ -469,6 +469,7 @@ static uint32_t power3;
 static uint32_t read_engine3(void *ctx,uint32_t reg)
 {
     (void)ctx; assert(locked3 && size_of(THREE_KEY)==14 && !opened && !table_open);
+    if (reg==SAVAGE_STATUS && variant3!=7) return 0x07e00000u; /* idle, FIFO empty (T23) */
     if (variant3>=30 && variant3<=36) return reg==SAVAGE3D_BCI_POWER ? power3 : reg<sizeof(regs30) ? regs30[reg/4] : 0;
     if (variant3!=7 && reg==0x48c40) return regs30[reg/4];
     return variant3==7 ? UINT32_MAX : reg==SAVAGE3D_BCI_POWER ? power3 : 0;
@@ -699,7 +700,10 @@ int main(int argc,char **argv)
     if (argc==3) { assert(variant3==23); fail_page3=(unsigned)atoi(argv[2]); }
     g_boot.display.vram_bytes=16*1024*1024;
     strcpy(g_boot.options,variant3==0 ? "x3d=probe 3d=probeX" : "3d=probe");
+    /* fx-t30 review 4: the activated engine knows its status register and
+     * idle signature; the MM48C24 guard reads them (no vacuous mask of 0). */
     engine3=(struct savage2d){.chip=SAVAGE_SUPER,.active=true,.cpu_safe=true,
+        .status_reg=SAVAGE_STATUS,.idle_mask=0x00e1ffffu,.idle_value=0x00e00000u,
         .width=1024,.height=768,.rows=2048,.cursor_offset=0xfff000,
         .io={.read32=read_engine3,.write32=write_engine3,.now_us=clock_engine3,
             .drain=drain_engine3,.fault=fault_engine3,.read16=read16_engine3}};
