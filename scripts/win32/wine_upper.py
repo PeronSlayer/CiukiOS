@@ -50,9 +50,9 @@ PATCHES = ('0001-in-process-rpc-only.patch', '0002-disable-rpcss-activation.patc
            '0010-msvcrt-sbcs-code-page.patch',
            '0011-directplay-lan.patch', '0012-directplay-lobby.patch',
            '0013-directplay-enumeration.patch', '0014-directplay-ipx.patch', '0015-directplay-lobby-lifetime.patch', '0016-wininet-no-tls.patch',
-           '0017-comdlg32-mru-multiselect.patch', '0018-directplay-lobby-messages.patch')
-# fx-t31-ddraw 0023-comdlg32-fd31-folder-tree.patch (the Windows 3.1-style Directories list as Windows
-# draws it) is registered only after its comdlg32.dll H0/H1 load evidence is recorded (deferred from img33).
+           '0017-comdlg32-mru-multiselect.patch', '0018-directplay-lobby-messages.patch',
+           # fx-t31-ddraw: the Windows 3.1-style Directories list as Windows draws it.
+           '0023-comdlg32-fd31-folder-tree.patch')
 CFLAGS = '-O2 -g0 -march=pentiumpro -mno-sse -mno-sse2 -mno-mmx -fno-ident'
 LDFLAGS = '--no-default-config -Wl,-timestamp:0'
 # Fixed CiukiOS builtin-region bases, packed in MODULES order with 64 KiB
