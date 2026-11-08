@@ -510,6 +510,26 @@ static void scenario_attention_restore(void)
 #endif
 
 /* ---- scenarios ------------------------------------------------------------ */
+/* fx-t31-ui review: INPUT_POINTER_TRACK through grant_input_devctl reaches
+ * the tracker (it was numbered as INPUT_FORCE_CONTROL and refused). */
+static unsigned track_publications;
+static struct ciuki_pointer_track track_seen;
+int pointer_track_publish(const struct ciuki_pointer_track *t)
+{ track_publications++; track_seen=*t; return t->size==sizeof(*t) ? 0 : -EINVAL; }
+static int track_call(struct process *p, struct ciuki_pointer_track *t, unsigned bytes)
+{
+    int32_t input=-1;
+    for (int32_t fd=0;fd<CIUKI_OPEN_MAX;fd++) {
+        struct desktop_description *d=desktop_fd(p,fd);
+        if (d && d->kind==DESKTOP_INPUT) input=fd;
+    }
+    CHECK(input>=0);
+    desktop_select(thread_of(p));
+    CHECK(!ua_write(p->memory,U_OUT,t,sizeof(*t)));
+    int e=grant_input_devctl(p,input,INPUT_POINTER_TRACK,U_OUT,bytes);
+    park();
+    return e;
+}
 static int pointer_call(struct process *p, uint32_t op, struct ciuki_pointer_position *pos, unsigned bytes)
 {
     int32_t input=-1;
@@ -556,6 +576,13 @@ static void scenario_ready(void)
     CHECK(pointer_call(dp,INPUT_POINTER_SET,&pos,sizeof(pos))==-EAGAIN);
     pos.generation--;pos.x=-1;
     CHECK(pointer_call(dp,INPUT_POINTER_SET,&pos,sizeof(pos))==-EINVAL);
+    {   /* fx-t31-ui review: the pointer tracker's publication */
+        struct ciuki_pointer_track t={.size=sizeof(t),.generation=1,.flags=CIUKI_POINTER_TRACK_ARMED,.sequence=7,.x=31,.y=27,.speed=8};
+        CHECK(INPUT_POINTER_TRACK!=INPUT_FORCE_CONTROL);
+        CHECK(!track_call(dp,&t,sizeof(t)) && track_publications==1 && track_seen.x==31 && track_seen.sequence==7);
+        CHECK(track_call(dp,&t,sizeof(t)-4)==-EINVAL && track_publications==1);
+        CHECK(track_call(ui_p,&t,sizeof(t))==-EBUSY && track_publications==1);
+    }
     for (unsigned i = 0; i < CIUKI_OPEN_MAX; i++) authority += dp->fds[i].object && proc_authority_object(dp->fds[i].object);
     CHECK(authority == 1);
     struct lgn_state st = state();

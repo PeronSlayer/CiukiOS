@@ -622,25 +622,33 @@ static unsigned disk_count(const char *needle)
 static void statistic_budget(void)
 {
     char line[256];
-    /* Capacity: three logs keep at least 16 MiB (fx-t31-ui: an hour of trial
-     * records in one log), batch-aligned, within budget. */
-    CHECK((uint64_t)BOOTLOG_LIMIT*3>=16u*1024u*1024u && BOOTLOG_LIMIT%BOOTLOG_BATCH==0);
+    /* Capacity: three logs keep at least 8 MiB, batch-aligned, within budget. */
+    CHECK((uint64_t)BOOTLOG_LIMIT*3>=8u*1024u*1024u && BOOTLOG_LIMIT%BOOTLOG_BATCH==0);
     CHECK((uint64_t)BOOTLOG_LIMIT*3+3*65536u<=BOOTLOG_BUDGET && BOOTLOG_RING>BOOTLOG_RAM);
     /* Summary format and the overall/per-kind limits: `full` kinds fill the
      * window exactly; two more kinds (the last two lines longer) are dropped. */
     const unsigned per=BOOTLOG_BUDGET_KIND_LINES, full=BOOTLOG_BUDGET_LINES/BOOTLOG_BUDGET_KIND_LINES, kinds=full+2;
     CHECK(full*per==BOOTLOG_BUDGET_LINES && kinds<=10);
     reset_model();CHECK(!bootlog_activate(&fs,true,1));
+    /* fx-t31-ui review: spend the boot's complete-dump allowance first (one
+     * overflowing kind per window), so the window below has the ordinary
+     * limits; it starts within a minute of the last complete dump. */
+    for (unsigned w=0;w<BOOTLOG_DUMP_FULL;w++) {
+        for (unsigned i=0;i<BOOTLOG_BUDGET_KIND_LINES+1;i++) { int n=snprintf(line,sizeof(line),"[cpu] spend=%u\n",i);bootlog_capture_ring(line,(size_t)n); }
+        model_now+=BOOTLOG_BUDGET_WINDOW_MS;
+    }
+    CHECK(!snapshot().budget_dropped_lines);   /* all complete */
+    unsigned base_windows=snapshot().budget_windows;   /* the next line closes the last window */
     unsigned bytes=0, lost=0;
     for (unsigned k=0;k<kinds;k++) for (unsigned i=0;i<per+(k==kinds-1?2:0);i++) {
         int n=snprintf(line,sizeof(line),"[cpu] k%u=%u\n",k,i);bootlog_capture_ring(line,(size_t)n);
         if (k>=full) { bytes+=(unsigned)n; lost++; }
     }
     struct bootlog_stats st=snapshot();
-    CHECK(lost==2*per+2 && st.budget_dropped_lines==lost && !st.dropped && !st.budget_windows);
-    model_now=2000;
+    CHECK(lost==2*per+2 && st.budget_dropped_lines==lost && !st.dropped && st.budget_windows==base_windows);
+    model_now+=BOOTLOG_BUDGET_WINDOW_MS;
     bootlog_capture_ring("[cpu] task=next\n",16);   /* closes the window, opens the next */
-    st=snapshot();CHECK(st.budget_windows==1 && st.budget_dropped_lines==lost);
+    st=snapshot();CHECK(st.budget_windows==base_windows+1 && st.budget_dropped_lines==lost);
     CHECK(!bootlog_shutdown());
     char expect[256];
     snprintf(expect,sizeof(expect),"[bootlog] budget_dropped window_ms=2000 limit=%u/%u kept=%u dropped=%u bytes=%u "
@@ -651,12 +659,32 @@ static void statistic_budget(void)
     snprintf(expect,sizeof(expect),"[cpu] k%u=%u\n",full-1,per-1);CHECK(disk_count(expect)==1);
     snprintf(expect,sizeof(expect),"[cpu] k%u=0\n",full);CHECK(!disk_count(expect));
     CHECK(disk_count("[cpu] task=next\n")==1);
-    /* fx-t31-ui: a whole stall dump of 70 tasks fits one window. */
+    /* fx-t31-ui review: whole stall dumps of 70 tasks for the first
+     * BOOTLOG_DUMP_FULL windows, then cut to the ordinary per-kind limit
+     * until a minute has passed since the last whole one. */
     reset_model();CHECK(!bootlog_activate(&fs,true,1));
-    for (unsigned i=0;i<70;i++) { int n=snprintf(line,sizeof(line),"[cpu] task=t%u#%u class=2\n",i,i);bootlog_capture_ring(line,(size_t)n); }
-    CHECK(!snapshot().budget_dropped_lines);
-    CHECK(!bootlog_shutdown());
-    CHECK(disk_count("[cpu] task=t69#69 class=2\n")==1);
+    unsigned window_ms=0, dumps=0;
+    for (unsigned w=0;w<BOOTLOG_DUMP_FULL+2;w++) {
+        unsigned before=snapshot().budget_dropped_lines;
+        for (unsigned i=0;i<70;i++) { int n=snprintf(line,sizeof(line),"[cpu] task=t%u#%u dump=%u\n",i,w,w);bootlog_capture_ring(line,(size_t)n); }
+        unsigned dropped=snapshot().budget_dropped_lines-before;
+        if (w<BOOTLOG_DUMP_FULL) { CHECK(!dropped); dumps++; }
+        else CHECK(dropped==70-BOOTLOG_BUDGET_KIND_LINES);
+        drain();   /* the storage task drains between windows (RAM queue) */
+        model_now+=BOOTLOG_BUDGET_WINDOW_MS; window_ms+=BOOTLOG_BUDGET_WINDOW_MS;
+    }
+    model_now+=BOOTLOG_DUMP_INTERVAL_MS;   /* a minute later: whole again, once */
+    for (unsigned w=0;w<2;w++) {
+        unsigned before=snapshot().budget_dropped_lines;
+        for (unsigned i=0;i<70;i++) { int n=snprintf(line,sizeof(line),"[cpu] task=t%u#%u late=%u\n",i,w,w);bootlog_capture_ring(line,(size_t)n); }
+        CHECK(snapshot().budget_dropped_lines-before==(w ? 70-BOOTLOG_BUDGET_KIND_LINES : 0u));
+        drain(); model_now+=BOOTLOG_BUDGET_WINDOW_MS;
+    }
+    bootlog_capture_ring("[cpu] task=close\n",17);
+    CHECK(!bootlog_shutdown() && dumps==BOOTLOG_DUMP_FULL && window_ms);
+    CHECK(disk_count("[cpu] task=t69#7 dump=7\n")==1 && !disk_count("[cpu] task=t69#8 dump=8\n"));
+    CHECK(disk_count("[cpu] task=t69#0 late=0\n")==1 && !disk_count("[cpu] task=t69#1 late=1\n"));
+    CHECK(disk_count(" limit=40/8 kept=8 dropped=62 ")>=1);   /* the cut dumps are summarised */
     /* A flood of statistics across many windows never drops protected lines. */
     reset_model();CHECK(!bootlog_activate(&fs,true,1));
     for (unsigned w=0;w<300;w++) {
@@ -675,7 +703,7 @@ static void statistic_budget(void)
     drain();CHECK(!bootlog_shutdown());
     st=snapshot();
     CHECK(!st.dropped_protected && !st.records_dropped_protected && st.budget_windows==75 &&
-          st.budget_dropped_lines>75u*(800u-BOOTLOG_BUDGET_LINES)*9u/10u);   /* 800 statistic lines a window */
+          st.budget_dropped_lines>50000);
     /* The ring wrapped (2.75 MiB log): the last protected lines are present. */
     for (unsigned w=299;w>=290;w--) {
         snprintf(line,sizeof(line),"[user 46] stderr w=%04u\n",w);CHECK(disk_count(line)==1);
@@ -713,8 +741,8 @@ static void statistic_budget(void)
     long us=(b.tv_sec-a.tv_sec)*1000000L+(b.tv_nsec-a.tv_nsec)/1000;
     CHECK(us/400000<50 && calls==io_before); /* mean < 50 us per call (sanitizers), zero storage I/O */
     bootlog_resume_drain();CHECK(!bootlog_shutdown());
-    printf("PASS bootlog f0-56/fx-t31-ui: statistic budget %u lines/2 s (%u per kind, a 70-task stall dump whole) with one summary line, protected classes survive a flood and a saturated queue, 3 x %u KiB retention, producers never block on disk\n",
-           BOOTLOG_BUDGET_LINES,BOOTLOG_BUDGET_KIND_LINES,BOOTLOG_LIMIT/1024u);
+    printf("PASS bootlog f0-56/fx-t31-ui: statistic budget %u lines/2 s (%u per kind; the first %u stall dumps and then one a minute whole) with one summary line, protected classes survive a flood and a saturated queue, 3 x %u KiB retention, producers never block on disk\n",
+           BOOTLOG_BUDGET_LINES,BOOTLOG_BUDGET_KIND_LINES,BOOTLOG_DUMP_FULL,BOOTLOG_LIMIT/1024u);
 }
 
 static void report_snapshot(void)

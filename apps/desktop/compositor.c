@@ -14,7 +14,6 @@
 #include "../../assets/cursors/ciuki_ani.h"
 #include "../libdeskui/deskui.h"
 #pragma weak du_commands
-#pragma weak cfg_mouse_numerator   /* fx-t31-ui: programs without the shell's settings */
 /* f2-95 (lead amendment): damage and clip regions are the X11 sample
  * server's region algorithms as maintained in pixman 0.46.4 (MIT,
  * third_party/pixman, pinned in its README.md), compiled into this unit
@@ -1939,8 +1938,20 @@ static int pointer_load(struct desktop *d)
         return error;
     }
     memcpy(q.cursor_mask,r.mask,sizeof(q.cursor_mask)); memcpy(q.cursor_image,r.image,sizeof(q.cursor_image));
+    /* fx-t31-ui review: a shown legacy cursor (an animation frame, a hover
+     * shape) is replaced and shown in one request; the scanout has no
+     * software pointer then (never both pointers, f2-96). */
+#ifdef CIUKI_CURSOR_SET_SHOW
+    int replace=d->hw_cursor && d->hw_cursor_shown && !d->hw_colour_cursor;
+    if (replace) {
+        struct desk_box box=pointer_box(d);
+        q.rect=(struct ciuki_rect){0,0,box.x,box.y,CIUKI_CURSOR_SET_SHOW,0};
+    }
+#else
+    int replace=0;   /* an SDK sysroot older than the fx-t31-ui review ABI */
+#endif
     int error=accel_call(d,&q);
-    if (!error) { d->hw_colour_cursor=0; d->hw_cursor=1; d->hw_cursor_shown=0; d->cursor_loaded=d->cursor_shape; d->cursor_dirty=1; }
+    if (!error) { d->hw_colour_cursor=0; d->hw_cursor=1; d->hw_cursor_shown=replace; d->cursor_loaded=d->cursor_shape; d->cursor_dirty=1; }
     return error;
 }
 /* Hide a hardware cursor that no longer owns the pointer. A refusal other
@@ -2820,6 +2831,11 @@ int desk_pointer_sync(struct desktop *d)
  * every other pointer (software, colour, hidden, captured, relative, saver,
  * power, lease) disarms it, so the desktop alone moves that pointer. Sent
  * only when it changes; a refusal disarms. */
+/* fx-t31-ui review: programs linking the compositor without the shell's
+ * settings (LOGON) get this default (1:1); settings.c's definition wins
+ * elsewhere. A weak default definition, never an undefined weak symbol
+ * (sdk/tests/check_sdk.py refuses those in app ELFs). */
+__attribute__((weak)) int cfg_mouse_numerator(int speed) { (void)speed; return 8; }
 static void pointer_track_state(struct desktop *d)
 {
 #ifndef INPUT_POINTER_TRACK
@@ -2829,8 +2845,10 @@ static void pointer_track_state(struct desktop *d)
     struct ciuki_pointer_track t={.size=sizeof(t)};
     const struct desk_client *v=d->v3_pointer_window>0 && d->v3_pointer_window<=DESK_CLIENTS ?
         &d->clients[d->v3_pointer_window-1] : NULL;
+    /* The hotspot is the current shape's, also just before it replaces the
+     * loaded one (pointer_load with SET_SHOW at the tracker's position). */
     int armed=d->accel && d->hw_cursor && d->hw_cursor_shown && !d->hw_colour_cursor &&
-        d->cursor_loaded==d->cursor_shape && !d->v3_cursor_hidden && !d->v3_cursor_id &&
+        !d->v3_cursor_hidden && !d->v3_cursor_id &&
         !d->power.state && !d->recovering_fence && !d->v3_lease_state && !d->saver_active &&
         d->input_sequence && !(v && (v->v3_pointer&(DESK_V3_RELATIVE|DESK_V3_HIDDEN))) &&
         !(d->shell && d->sh.cfg.mouse_trails>1);
@@ -2840,7 +2858,7 @@ static void pointer_track_state(struct desktop *d)
         struct desk_box b=pointer_box(d);
         t.generation=d->accel_generation; t.flags=CIUKI_POINTER_TRACK_ARMED; t.sequence=d->input_sequence;
         t.x=d->mouse_x; t.y=d->mouse_y; t.hot_x=d->mouse_x-b.x; t.hot_y=d->mouse_y-b.y;
-        t.speed=d->shell && cfg_mouse_numerator ? (uint32_t)cfg_mouse_numerator((d->sh.cfg.mouse_spi_speed+1)/2) : 8u;
+        t.speed=d->shell ? (uint32_t)cfg_mouse_numerator((d->sh.cfg.mouse_spi_speed+1)/2) : 8u;
         t.rx=d->shell ? d->sh.motion_rx : 0; t.ry=d->shell ? d->sh.motion_ry : 0;
         if (v && (v->v3_pointer&DESK_V3_CLIP)) {
             t.flags|=CIUKI_POINTER_TRACK_CLIP; t.clip_x=clip.x; t.clip_y=clip.y; t.clip_w=clip.w; t.clip_h=clip.h;
@@ -2852,11 +2870,18 @@ static void pointer_track_state(struct desktop *d)
     if (!armed && !(was.flags&CIUKI_POINTER_TRACK_ARMED) && was.size) return;
     int saved=errno, e=d->pointer_track(d,&t);
     if (e) {
+        /* fx-t31-ui review: a kernel without the tracker stops the
+         * publications for good; another refusal disarms once and the
+         * refused state is remembered, so it is not sent again every frame
+         * (the first image sent two failing calls per frame). */
         d->pointer_track_errors++;
-        struct ciuki_pointer_track off={.size=sizeof(off)};
-        if (armed && !d->pointer_track(d,&off)) memcpy(d->pointer_published,&off,sizeof(off));
-        else memset(d->pointer_published,0,sizeof(d->pointer_published));
-    } else memcpy(d->pointer_published,&t,sizeof(t));
+        if (e==-ENOTTY || e==-ENOSYS || e==-EOPNOTSUPP) { d->pointer_track=NULL; errno=saved; return; }
+        if (armed && (was.flags&CIUKI_POINTER_TRACK_ARMED)) {
+            struct ciuki_pointer_track off={.size=sizeof(off)};
+            (void)d->pointer_track(d,&off);
+        }
+    }
+    memcpy(d->pointer_published,&t,sizeof(t));
     errno=saved;
 #endif
 }
@@ -3066,6 +3091,9 @@ static int redraw_frame(struct desktop *d)
         /* f2-96: busy/stale answers keep the hardware owner and retry on the
          * next frame (cursor_dirty stays set; the scanout is complete). Any
          * other refusal hides the hardware cursor before software draws. */
+        /* fx-t31-ui review: the tracker learns the new shape's hotspot
+         * before the shape is replaced at its position. */
+        if (d->cursor_loaded!=d->cursor_shape && !d->hw_colour_cursor) pointer_track_state(d);
         int error=d->cursor_loaded!=d->cursor_shape ? pointer_load(d) : 0;
         struct desk_box box=pointer_box(d);
         struct ciuki_accel_request q={.operation=CIUKI_ACCEL_CURSOR_MOVE,.rect={0,0,box.x,box.y,0,0}};
@@ -3077,8 +3105,7 @@ static int redraw_frame(struct desktop *d)
         } else {
             /* fx-t31-ui: before the MOVE the kernel substitutes its own
              * (newer) position into, the tracker learns this shape's
-             * hotspot; a shape just loaded (hidden until SHOW) disarms it
-             * for this MOVE, and the frame's end arms it again. */
+             * hotspot (a first, hidden load disarms it for this MOVE). */
             if (!error) pointer_track_state(d);
             if (!error) error=accel_call(d,&q);
             q.operation=CIUKI_ACCEL_CURSOR_SHOW; q.colour=1;

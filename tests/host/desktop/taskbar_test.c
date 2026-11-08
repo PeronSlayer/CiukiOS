@@ -425,6 +425,15 @@ static void start_menu_activation(void)
     assert(!d.menu_open && !d.sh.levels && d.focus==b);
     frame_matches("a new window closes the Start menu");
     tap(DU_KEY_ESC); assert(d.focus==b && !d.menu_open);
+    /* fx-t31-ui review: a background window closing while the menu is open
+     * activates nothing, so the menu stays; if it was the window the menu
+     * will give the focus back to, the menu gives it to the next one */
+    { int c2=window_new(45,"calc"); desk_focus(&d,b); tap(KEY_WIN); assert(d.menu_open && d.menu_focus==b);
+      desk_drop_client(&d,c2); assert(d.menu_open && d.sh.levels && d.focus<0 && d.menu_focus==b);
+      int c3=window_new(46,"calc"); assert(!d.menu_open && d.focus==c3);   /* a new window still closes it */
+      tap(KEY_WIN); assert(d.menu_open && d.menu_focus==c3);
+      desk_drop_client(&d,c3); assert(d.menu_open && d.focus<0 && d.menu_focus>=0 && d.menu_focus!=c3 && d.clients[d.menu_focus].window);
+      tap(DU_KEY_ESC); assert(!d.menu_open && d.focus>=0 && d.clients[d.focus].window); desk_focus(&d,b); }
     /* Ctrl+Esc opens it; another program's activation closes it and keeps
      * that program active */
     with(DU_KEY_LCTRL,DU_KEY_ESC); assert(d.menu_open && d.focus<0 && d.menu_focus==b);

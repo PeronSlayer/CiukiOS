@@ -38,7 +38,14 @@ static int service(int display,const struct ciuki_accel_request *q)
     switch (q->operation) {
     case CIUKI_ACCEL_QUERY: return 3;
     case CIUKI_ACCEL_OFFSCREEN: case CIUKI_ACCEL_COPY: case CIUKI_ACCEL_FILL: return 0;
-    case CIUKI_ACCEL_CURSOR_SET: hw.shown=0; hw.loaded=1; hw.sets++; return 0;
+    case CIUKI_ACCEL_CURSOR_SET:
+        hw.shown=0; hw.loaded=1; hw.sets++;
+        if (q->rect.width&CIUKI_CURSOR_SET_SHOW) {   /* fbdev.c: the tracker's position wins */
+            hw.x=q->rect.dst_x; hw.y=q->rect.dst_y;
+            if (kernel.armed && kernel.generation==55) { hw.x=kernel.x-kernel.hot_x; hw.y=kernel.y-kernel.hot_y; }
+            hw.shown=1;
+        }
+        return 0;
     case CIUKI_ACCEL_CURSOR_MOVE: {
         /* fbdev.c: an armed tracker's position wins over the frame's. */
         int32_t x=q->rect.dst_x, y=q->rect.dst_y;
@@ -160,8 +167,12 @@ int main(void)
     assert(kernel.armed && hw.x==d.mouse_x-kernel.hot_x && kernel.hot_x!=4);
     stall_then_read(50,3);
     d.cursor_shape=DESK_CURSOR_ARROW; d.cursor_dirty=1; frame();
-    /* the animated busy cursor stays armed (two-colour hardware frames) */
+    /* the animated busy cursor stays armed (two-colour hardware frames),
+     * also across its frame changes (fx-t31-ui review: no disarm/arm pair) */
     d.cursor_shape=DESK_CURSOR_BUSY; d.cursor_dirty=1; frame(); assert(kernel.armed && kernel.hot_x==15);
+    { unsigned before=disarms, sets=hw.sets;
+      for (unsigned k=0;k<10;k++) { clock_ns+=100000000ull; frame(); assert(kernel.armed && hw.shown); }
+      assert(hw.sets>=sets+8 && disarms==before); }
     stall_then_read(50,5);
     d.cursor_shape=DESK_CURSOR_ARROW; d.cursor_dirty=1; frame();
     /* a client-hidden pointer and the software pointer disarm */

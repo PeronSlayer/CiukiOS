@@ -141,6 +141,8 @@ static int service(int display,const struct ciuki_accel_request *q)
     } else if (q->operation==CIUKI_ACCEL_CURSOR_SET) {
         if (fail_cursor_set) { caps=0; shown=0; fail_cursor_set=0; return -EIO; }
         cursor=*q;
+        /* fx-t31-ui review: SET_SHOW moves and shows in the same request (fbdev.c) */
+        if (q->rect.width&CIUKI_CURSOR_SET_SHOW) { cursor_moves++; cursor_x=q->rect.dst_x; cursor_y=q->rect.dst_y; shown=1; }
     }
     else if (q->operation==CIUKI_ACCEL_CURSOR_MOVE) {
         if (fail_cursor) { caps=0; shown=0; fail_cursor=0; return -EIO; }

@@ -21,10 +21,25 @@ int main(void)
     assert(t.x==105 && t.y==100);              /* the unread motion replayed */
     assert(ptrack_motion(&t,1,-7,11) && t.y==93);
     p=at(105,93,11,8); ptrack_set(&t,&p); assert(t.x==105 && t.y==93);   /* all read */
-    /* log overflow past the published sequence: the desktop's position stands */
-    for (uint32_t s=12;s<12+PTRACK_LOG+5;s++) ptrack_motion(&t,0,1,s);
-    p=at(200,200,11,8); ptrack_set(&t,&p); assert(t.x==200 && t.y==200);
-    p=at(200,200,12+PTRACK_LOG+3,8); ptrack_set(&t,&p); assert(t.x==201);   /* within the log */
+    /* fx-t31-ui review, input read, stall, publish: the desktop read up to
+     * sequence 11 (x=105), stalled while more motion than the log holds
+     * arrived (the kernel moved the pointer with it), then published its old
+     * state. The pointer stays where the motion put it, never back at 105. */
+    uint32_t seq=12;
+    for (unsigned k=0;k<PTRACK_LOG+40;k++) ptrack_motion(&t,k&1,(k&1) ? 0 : 1,seq++);
+    int32_t ahead=t.x; assert(ahead==105+(int32_t)(PTRACK_LOG+40)/2 && t.lost_valid);
+    p=at(105,93,11,8); ptrack_set(&t,&p); assert(t.x==ahead && t.y==93);
+    p=at(105,93,11,8); p.hot_x=15; p.hot_y=15; p.num=12; ptrack_set(&t,&p);   /* new shape and speed taken */
+    assert(t.x==ahead && t.hot_x==15 && t.num==12);
+    /* once the desktop has read everything, its position is the pointer */
+    p=at(ahead,93,seq-1,8); ptrack_set(&t,&p); assert(t.x==ahead);
+    /* a disarmed tracker that lost motion takes the desktop's position */
+    struct ptrack q={0};
+    for (uint32_t s=1;s<PTRACK_LOG+20;s++) ptrack_motion(&q,0,1,s);
+    p=at(300,300,3,8); ptrack_set(&q,&p); assert(q.x==300 && q.y==300);
+    p=at(300,300,PTRACK_LOG+15,8); ptrack_set(&q,&p); assert(q.x==304);   /* within the log: replayed */
+    /* a lost log after a mode change (other screen) also takes the desktop's */
+    p=at(200,200,1,8); p.width=800; p.height=600; ptrack_set(&t,&p); assert(t.x==200);
     /* sequence wrap */
     struct ptrack w={0}; p=at(10,10,0xfffffffeu,8); ptrack_set(&w,&p);
     ptrack_motion(&w,0,3,0xffffffffu); ptrack_motion(&w,0,4,0u); ptrack_motion(&w,0,5,1u);
@@ -39,6 +54,6 @@ int main(void)
     struct ptrack c={0}; p=at(150,150,200,8); p.clip=true; p.clip_x=100; p.clip_y=100; p.clip_w=100; p.clip_h=50;
     ptrack_set(&c,&p); ptrack_motion(&c,0,500,201); ptrack_motion(&c,1,-500,202);
     assert(c.x==199 && c.y==100);
-    puts("PASS fx-t31-ui pointer track core: unread motion replayed, lost log falls back, sequence wrap, speed remainders, clip");
+    puts("PASS fx-t31-ui pointer track core: unread motion replayed, input read/stall/publish keeps the pointer, lost log after disarm or mode change takes the desktop, sequence wrap, speed remainders, clip");
     return 0;
 }

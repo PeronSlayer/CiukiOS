@@ -11,6 +11,10 @@
 struct icon {
   DWORD id, resource;
   BOOL cursor, shared;
+  /* fx-t31-ui review: a shared resource image's module and resource handle
+   * (LoadCursor/LoadIcon return the same handle for the same resource, as
+   * Wine's CURSORICON_Load finds an LR_SHARED image by module and HRSRC). */
+  HANDLE module, rsrc;
   UINT hotx, hoty;
   uint8_t *cursor_file;
   UINT cursor_bytes, cursor_size;
@@ -302,6 +306,13 @@ static void group_small(HANDLE module, const uint8_t *g, DWORD gn, struct icon *
   i->has_small = group_image(module, g, gn, 16, i->small);
 }
 static HCURSOR cursor_memory(uint8_t *data,DWORD bytes,int cx,int cy,UINT flags);
+static HANDLE shared_resource(HINSTANCE module, HANDLE rsrc, BOOL cursor) {
+  for (UINT k = 0; k < 64; k++)
+    if (icons[k].id && icons[k].shared && icons[k].rsrc == rsrc && icons[k].module == module &&
+        icons[k].cursor == cursor)
+      return (HANDLE)(uintptr_t)icons[k].id;
+  return 0;
+}
 static HANDLE load(HINSTANCE instance, const char *name, BOOL cursor) {
   if (!instance) {
     if (cursor) {
@@ -359,6 +370,9 @@ static HANDLE load(HINSTANCE instance, const char *name, BOOL cursor) {
      * RT_GROUP_CURSOR of that name and builds the cursor from the RIFF ACON
      * data (CURSORICON_CreateIconFromANI); LoadCursor's handle is shared. */
     HANDLE ani = FindResourceA(instance, name, (void *)(uintptr_t)21);
+    HANDLE known = ani ? shared_resource(instance, ani, 1) : 0;
+    if (known)
+      return known;
     const uint8_t *bits = ani ? LoadResource(instance, ani) : 0;
     DWORD bytes = ani ? SizeofResource(instance, ani) : 0;
     uint8_t *copy = bits && bytes && bytes <= CURSORX_FILE_MAX ? u32_alloc(bytes) : 0;
@@ -367,12 +381,16 @@ static HANDLE load(HINSTANCE instance, const char *name, BOOL cursor) {
     w32_copy(copy, bits, bytes);
     HCURSOR h = cursor_memory(copy, bytes, 0, 0, 0x40);
     struct icon *i = h ? find(h) : 0;
-    if (i)
-      i->shared = 1;
+    if (i) {
+      i->shared = 1; i->module = instance; i->rsrc = ani;
+    }
     return h;
   }
   if (!group)
     return 0;
+  HANDLE known = shared_resource(instance, group, cursor);
+  if (known)
+    return known;
   const uint8_t *g = LoadResource(instance, group);
   DWORD gn = SizeofResource(instance, group);
   if (!g || gn < 6 || w32_u16(g + 2) != (cursor ? 2 : 1) || !w32_u16(g + 4) ||
@@ -404,7 +422,7 @@ static HANDLE load(HINSTANCE instance, const char *name, BOOL cursor) {
   struct icon *i = from_bits(b, n, cursor);
   if (!i)
     return 0;
-  i->shared = 1;
+  i->shared = 1; i->module = instance; i->rsrc = group;
   if (!cursor)
     group_small(instance, g, gn, i);
   return (HANDLE)(uintptr_t)i->id;

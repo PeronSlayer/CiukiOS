@@ -6407,7 +6407,7 @@ struct ciuki_pointer_position {
  * cursor to x-hot_x, y-hot_y at once. Flag 1 arms, flag 2 clips. Generation,
  * screen, hotspot (0..63), speed (1..64), remainder (|r|<8) and clip bounds
  * are checked; a disarmed publication stops the kernel's moves. */
-#define INPUT_POINTER_TRACK 0x490Au
+#define INPUT_POINTER_TRACK 0x490Bu   /* 0x490a is INPUT_FORCE_CONTROL */
 #define CIUKI_POINTER_TRACK_ARMED 1u
 #define CIUKI_POINTER_TRACK_CLIP 2u
 struct ciuki_pointer_track {
@@ -6416,6 +6416,12 @@ struct ciuki_pointer_track {
     uint32_t speed;
     int32_t clip_x, clip_y, clip_w, clip_h;
 };
+
+/* fx-t31-ui review: CIUKI_ACCEL_CURSOR_SET with rect.width containing
+ * CIUKI_CURSOR_SET_SHOW replaces a visible cursor's shape and shows it at
+ * (rect.dst_x, rect.dst_y) in one request (the kernel's tracked position wins
+ * while INPUT_POINTER_TRACK is armed). */
+#define CIUKI_CURSOR_SET_SHOW 1u
 
 struct ciuki_touchpad_settings {
     uint32_t version;

@@ -4166,6 +4166,9 @@ static void test_cursor_files(void) {
    * a shared animated cursor whose ANI reaches the desktop whole. */
   cursor_fixture=desk_hourglass_ani; cursor_fixture_bytes=sizeof(desk_hourglass_ani); ani_resource=1;
   HCURSOR animated=LoadCursorA((HINSTANCE)0x400000,(const char *)(uintptr_t)5); CHECK(animated);
+  /* fx-t31-ui review: the shared handle is found again, not copied per call */
+  CHECK(LoadCursorA((HINSTANCE)0x400000,(const char *)(uintptr_t)5)==animated);
+  CHECK(!DestroyCursor(animated) || LoadCursorA((HINSTANCE)0x400000,(const char *)(uintptr_t)5)==animated);
   CHECK(!LoadCursorA((HINSTANCE)0x400000,(const char *)(uintptr_t)6));
   begin=outgoing_count; SetCursor(animated); installed=0;
   for(UINT k=begin;k<outgoing_count;k++) if(outgoing[k].data[1]==DESK_V3_CURSOR_FILE) {

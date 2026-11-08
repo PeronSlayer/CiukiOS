@@ -180,12 +180,10 @@ Decisions:
   `vfs_log_rotate`), the analogue of Windows 98's `BOOTLOG.PRV`; the trial
   copy took only `BOOT.LOG`, and `scripts/capture_physical_logs.py` copied
   only the old `SYSTEM/BOOT.LOG` path.
-- Decision (within the storage contract: preallocated reservations, same
-  rotation, recovery and power-cut rules): each log 5.5 MiB (about an hour at
-  the trial's ~1.4 KB/s), budget 17 MiB for the three; statistics budget 160
-  lines per 2 s window, 80 per kind (a 70-task stall dump fits); the capture
-  script copies `SYSTEM/LOGS/BOOT.LOG`, `BOOT1.LOG`, `BOOT2.LOG` and
-  `CIUKIST.LOG`. A fourth file (BOOT3) was not added: the three-name rotation
+- Decision (superseded by the review, item 8 below): the first version made
+  each log 5.5 MiB; the lead kept 2.75 MiB and rate-limited the stall dumps.
+  The capture script copies `SYSTEM/LOGS/BOOT.LOG`, `BOOT1.LOG`, `BOOT2.LOG`
+  and `CIUKIST.LOG`. A fourth file (BOOT3) was not added: the three-name rotation
   is one locked, power-cut-tested operation (`test_powercuts`,
   `test_log_recovery`); widening it needs that matrix redone.
 
@@ -226,6 +224,46 @@ before), beside the pill. The hit test is the pill shape.
   PIF keeps Ctrl+Esc keeps this chord; a full-screen DOS VM owns the keyboard
   (unchanged rules). This is the Windows NT/2000 shortcut — Windows 98 has no
   Ctrl+Shift+Esc; its Close Program list stays on Ctrl+Alt+Del.
+
+## Review amendments (after commit 9463fcd62)
+
+1. `INPUT_POINTER_TRACK` was 0x490a, already `INPUT_FORCE_CONTROL`;
+   `grant_input_devctl` took the force-feedback branch and refused every
+   publication (-EINVAL), so the tracker never armed and the desktop sent two
+   failing calls a frame. Now 0x490b (free); `tests/host/abi_devctl_unique.py`
+   (run by `host_abi_tests.sh`) fails on any duplicate devctl number in the
+   kernel ABI headers; `logon_service_test.c` publishes through
+   `grant_input_devctl`. The desktop stops publishing after -ENOTTY/-ENOSYS/
+   -EOPNOTSUPP and does not resend a refused state every frame.
+2. A stall longer than the motion log made the tracker fall back to the
+   desktop's stale position (pointer snapped back, then jumped). When unread
+   motion was lost and the tracker was armed for the same mode, it now keeps
+   its own position (old base plus every motion) and takes only speed, clip,
+   hotspot and screen; the log holds 512 axis events (~2 s at 125 Hz).
+3. USB and serial motion arrives with interrupts off: the tracker wakes its
+   task with `kwait_wake_irq(&changed,false)` (sync.h contract).
+4. While the Start menu is open the focus is parked (-1): a closing
+   background window no longer activates the next one (which dismissed the
+   menu); if it was the window the menu restores, the menu restores the next.
+5. Animation frames: `CIUKI_CURSOR_SET_SHOW` (rect.width flag of
+   `CIUKI_ACCEL_CURSOR_SET`) replaces a visible cursor's shape and shows it in
+   one locked request at the tracker's position; the desktop keeps the tracker
+   armed across frame and shape changes (it publishes the new hotspot first).
+6. The Start text uses the fixed `DESK_FONT_TITLE` face, never the
+   Appearance title font (the pill is fixed size). Inter 13 Bold instead of
+   Liberation Sans 14 is accepted by the lead.
+7. `LoadCursor`/`LoadIcon` return the same shared handle for the same
+   resource (module + HRSRC, as Wine's `CURSORICON_Load` finds LR_SHARED
+   images), for `RT_ANICURSOR` and group resources.
+8. Boot log sizing per the lead: back to 3 × 2.75 MiB; the first 8 stall
+   dumps and then one a minute are kept whole (section 5 and
+   `docs/design/boot-log-publication.md`); unclean-mount log recovery stops
+   after a zero run longer than the protected prefix plus one batch instead of
+   reading every reserved sector; the power-cut matrix is back to its
+   original sizes.
+9. Canonical build: `#pragma weak cfg_mouse_numerator` left an undefined weak
+   symbol in LOGON (`sdk/tests/check_sdk.py` refuses those); the compositor
+   now carries a weak default definition (1:1) that settings.c overrides.
 
 ## Tests (regressions fail on the code before this change)
 

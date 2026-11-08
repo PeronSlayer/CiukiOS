@@ -24,7 +24,7 @@ static struct desktop d;
 static uint64_t clock_ns=1000000000ull;
 static uint64_t test_clock(void) { return clock_ns; }
 void desk_test_profile(const char *name) { (void)name; }
-static struct { int shown, loaded, x, y; uint32_t mask[32], image[32]; unsigned sets, moves; } hw;
+static struct { int shown, loaded, x, y; uint32_t mask[32], image[32]; unsigned sets, moves, hidden_sets; } hw;
 static int service(int display,const struct ciuki_accel_request *q)
 {
     assert(display==7 && q->size==sizeof(*q));
@@ -34,8 +34,13 @@ static int service(int display,const struct ciuki_accel_request *q)
     case CIUKI_ACCEL_OFFSCREEN: return 0;
     case CIUKI_ACCEL_COPY: case CIUKI_ACCEL_FILL: return 0;
     case CIUKI_ACCEL_CURSOR_SET:
+        /* fbdev.c: hide, load; with CIUKI_CURSOR_SET_SHOW move and show in
+         * the same request (fx-t31-ui review) */
+        if (hw.shown && !(q->rect.width&CIUKI_CURSOR_SET_SHOW)) hw.hidden_sets++;
         hw.shown=0; memcpy(hw.mask,q->cursor_mask,sizeof(hw.mask)); memcpy(hw.image,q->cursor_image,sizeof(hw.image));
-        hw.loaded=1; hw.sets++; return 0;
+        hw.loaded=1; hw.sets++;
+        if (q->rect.width&CIUKI_CURSOR_SET_SHOW) { hw.x=q->rect.dst_x; hw.y=q->rect.dst_y; hw.shown=1; }
+        return 0;
     case CIUKI_ACCEL_CURSOR_MOVE: hw.x=q->rect.dst_x; hw.y=q->rect.dst_y; hw.moves++; return 0;
     case CIUKI_ACCEL_CURSOR_SHOW: if (q->colour && !hw.loaded) return -ENODEV; hw.shown=q->colour!=0; return 0;
     }
@@ -94,8 +99,12 @@ int main(void)
     d.accel=service; desk_accel_reset(&d,55);
     d.mouse_x=160; d.mouse_y=120; settle();
     assert(d.hw_cursor && hw.shown);
+    hw.hidden_sets=0;
     run(DESK_CURSOR_BUSY,desk_ciuki_busy_ani,sizeof(desk_ciuki_busy_ani));
     run(DESK_CURSOR_ARROW_BUSY,desk_ciuki_working_ani,sizeof(desk_ciuki_working_ani));
+    /* fx-t31-ui review: a frame (or shape) change of the shown cursor never
+     * leaves it hidden until a later SHOW: no 100 ms flicker */
+    assert(!hw.hidden_sets);
     /* the arrow is static again: no animation deadline */
     d.cursor_shape=DESK_CURSOR_ARROW; d.cursor_dirty=1; settle();
     unsigned sets=hw.sets; clock_ns+=1000000000ull; settle(); assert(hw.sets==sets && !d.pointer_next && d.hw_cursor);

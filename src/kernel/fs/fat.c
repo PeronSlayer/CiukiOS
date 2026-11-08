@@ -2438,7 +2438,7 @@ static int recover_log_size(struct fat_volume *v, struct fat_entry *file) {
     if (!file->first || file->size>=BOOTLOG_LIMIT) return 0;
     /* Start in the last published sector, even for an aligned EOF: a cut
      * during finalization may already have detached its following cluster. */
-    uint32_t cb=(uint32_t)v->spc*512, pos=(file->size ? file->size-1 : 0)&~511u, c;
+    uint32_t cb=(uint32_t)v->spc*512, pos=(file->size ? file->size-1 : 0)&~511u, c, zeros=0;
     int e=chain_at(v,file->first,pos/cb,&c); if (e) return e;
     for (uint32_t walked=0;walked<v->clusters;walked++) {
         for (unsigned off=pos%cb;off<cb && pos<BOOTLOG_LIMIT;off+=512,pos+=512) {
@@ -2453,6 +2453,13 @@ static int recover_log_size(struct fat_volume *v, struct fat_entry *file) {
             }
             for (unsigned i=length;i<512;i++) if (sector[i]) return 0;
             if (length && pos+length>file->size) file->size=pos+length;
+            /* fx-t31-ui review: zero sectors are skipped (the prefix/ring
+             * gap, a torn batch), but a zero run longer than the protected
+             * prefix (the largest legitimate gap) ends the text: an unclean
+             * mount no longer reads every reserved zero sector of the three
+             * logs up to BOOTLOG_LIMIT. */
+            zeros=length ? 0 : zeros+512;
+            if (zeros>BOOTLOG_PROTECTED+BOOTLOG_BATCH) return 0;
         }
         if (pos>=BOOTLOG_LIMIT) return 0;
         uint32_t next;
