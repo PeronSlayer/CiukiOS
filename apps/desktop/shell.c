@@ -4238,7 +4238,7 @@ static void draw_start(struct desktop *d, struct du_canvas *c)
     static uint32_t text[TW*TH];
     memset(text,0,sizeof(text));
     struct du_canvas tc={text,TW,TH,{0,0,TW,TH}};
-    du_text_font(&tc,desk_theme->font_title,0,0,"Start",0xffffffu);
+    du_text_font(&tc,DESK_FONT_TITLE,0,0,"Start",0xffffffu);   /* fixed face: the pill is fixed (not the Appearance title font) */
     int ink_top=TH, ink_bottom=-1;
     for (int yy=0; yy<TH; yy++) for (int xx=0; xx<TW; xx++) if (text[yy*TW+xx]&0xff) {
         if (yy<ink_top) ink_top=yy;

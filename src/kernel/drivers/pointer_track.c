@@ -40,7 +40,9 @@ void pointer_track_motion(unsigned axis, int32_t delta, uint32_t sequence)
     bool moved = ptrack_motion(&track, axis, delta, sequence);
     if (moved) stats.motions++;
     irq_restore(f);
-    if (moved && mover) kwait_wake_all(&changed);
+    /* fx-t31-ui review: USB and serial mice report with interrupts off
+     * (input_external_event); sync.h allows only kwait_wake_irq there. */
+    if (moved && mover) kwait_wake_irq(&changed, false);
 }
 void pointer_track_disarm(void)
 {

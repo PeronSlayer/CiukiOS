@@ -82,15 +82,19 @@ The FAT layout remains three 320 KiB files with a 128 KiB prefix each and the
 existing 1 MiB total reservation budget. Runtime disk rotation can retire older
 persisted evidence; this contract protects admission through the RAM queue.
 
-## Amendment fx-t31-ui (2026-11-08)
+## Amendment fx-t31-ui (2026-11-08, after the lead's review)
 
 T23 trial img31c (`3ad8ec67`) ran 37 minutes: the 2.75 MiB log wrapped its
 runtime ring once (`rotations=1`) and kept only the 128 KiB prefix and the
 last 190 s; `budget_dropped_lines=2084` were `[cpu] task=` lines of stall
-dumps cut at 8 per kind. Each of the three logs (`BOOT.LOG`, `BOOT1.LOG`,
-`BOOT2.LOG`: this boot and the two previous ones) is now 5.5 MiB (17 MiB
-budget), about an hour of trial records; the statistic budget is 160 lines a
-window, 80 per kind, so a whole stall dump is kept. Record classes, RAM
-queue, pacing and the reservation/recovery contract are unchanged.
-`scripts/capture_physical_logs.py` copies all three logs. Evidence:
-`docs/validation/fx-t31-ui.md`.
+dumps cut at 8 per kind. Lead decision: keep the three 2.75 MiB logs
+(`BOOT.LOG`, `BOOT1.LOG`, `BOOT2.LOG`: this boot and the two previous ones)
+and make the dumps complete without flooding the ring: the first
+`BOOTLOG_DUMP_FULL` (8) statistic windows that exceed the ordinary budget
+(40 lines, 8 per kind) take the dump limits (160 lines, 80 per kind), then at
+most one such window a minute (`BOOTLOG_DUMP_INTERVAL_MS`); the summary line
+names the limits the window had. Unclean-mount log recovery still skips
+zero sectors, but a zero run longer than the protected prefix plus one batch
+ends the text, so it no longer reads every reserved sector of the three logs.
+`scripts/capture_physical_logs.py` copies all three logs and `CIUKIST.LOG`.
+Evidence: `docs/validation/fx-t31-ui.md`.

@@ -73,6 +73,7 @@ static int service(int display,const struct ciuki_accel_request *q)
         if (hw.busy_set) { hw.busy_set--; hw.busy++; return -EBUSY; }
         hw.shown=0; /* savage2d cursor_set: cursor_show(false) first */
         memcpy(hw.mask,q->cursor_mask,sizeof(hw.mask)); memcpy(hw.image,q->cursor_image,sizeof(hw.image));
+        if (q->rect.width&CIUKI_CURSOR_SET_SHOW) { hw.x=q->rect.dst_x; hw.y=q->rect.dst_y; hw.shown=1; hw.moves++; hw.shows++; }   /* fx-t31-ui review */
         hw.fg=q->colour; hw.bg=q->background; hw.loaded=1; hw.sets++;
         return 0;
     case CIUKI_ACCEL_CURSOR_MOVE:

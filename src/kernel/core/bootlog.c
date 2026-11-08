@@ -163,7 +163,7 @@ static bool coalescible_line(const char *s, unsigned n)
 #define BUDGET_KINDS 16u
 #define BUDGET_NAME 24u
 static struct {
-    bool open;
+    bool open, wide;   /* wide: this window takes the stall-dump limits */
     uint32_t start;
     unsigned lines, dropped_lines, dropped_bytes, kinds;
     struct { char name[BUDGET_NAME]; unsigned seen, dropped; } kind[BUDGET_KINDS];
@@ -217,8 +217,8 @@ static void budget_close_locked(uint32_t now)
     if (budget.dropped_lines) {
         char b[BOOTLOG_RECORD_BYTES];unsigned o=0;
         put_str(b,&o,"[bootlog] budget_dropped window_ms=");put_num(b,&o,now-budget.start);
-        put_str(b,&o," limit=");put_num(b,&o,BOOTLOG_BUDGET_LINES);
-        put_str(b,&o,"/");put_num(b,&o,BOOTLOG_BUDGET_KIND_LINES);
+        put_str(b,&o," limit=");put_num(b,&o,budget.wide ? BOOTLOG_DUMP_LINES : BOOTLOG_BUDGET_LINES);
+        put_str(b,&o,"/");put_num(b,&o,budget.wide ? BOOTLOG_DUMP_KIND_LINES : BOOTLOG_BUDGET_KIND_LINES);
         put_str(b,&o," kept=");put_num(b,&o,budget.lines);
         put_str(b,&o," dropped=");put_num(b,&o,budget.dropped_lines);
         put_str(b,&o," bytes=");put_num(b,&o,budget.dropped_bytes);
@@ -233,10 +233,11 @@ static void budget_close_locked(uint32_t now)
         admit_locked(b,o,true,false,false);
         stats.captured+=o;
     }
-    budget.open=false;budget.lines=budget.dropped_lines=budget.dropped_bytes=budget.kinds=0;
+    budget.open=false;budget.wide=false;budget.lines=budget.dropped_lines=budget.dropped_bytes=budget.kinds=0;
     for (unsigned k=0;k<BUDGET_KINDS;k++) budget.kind[k].name[0]=0,budget.kind[k].seen=budget.kind[k].dropped=0;
 }
 /* RAM lock held. True when this statistic line is within its window budget. */
+static unsigned dump_windows; static uint32_t dump_last;   /* fx-t31-ui review */
 static bool budget_admit(const char *s, unsigned take)
 {
     uint32_t now=fs_now_ms();
@@ -244,7 +245,13 @@ static bool budget_admit(const char *s, unsigned take)
     if (!budget.open) { budget.open=true;budget.start=now; }
     char name[BUDGET_NAME];kind_name(s,take,name);
     unsigned k=kind_find(name);
-    if (budget.lines>=BOOTLOG_BUDGET_LINES || budget.kind[k].seen>=BOOTLOG_BUDGET_KIND_LINES) {
+    if (!budget.wide && (budget.lines>=BOOTLOG_BUDGET_LINES || budget.kind[k].seen>=BOOTLOG_BUDGET_KIND_LINES) &&
+        (dump_windows<BOOTLOG_DUMP_FULL || (uint32_t)(now-dump_last)>=BOOTLOG_DUMP_INTERVAL_MS)) {
+        budget.wide=true; dump_windows++; dump_last=now;
+    }
+    unsigned lines=budget.wide ? BOOTLOG_DUMP_LINES : BOOTLOG_BUDGET_LINES;
+    unsigned kind_lines=budget.wide ? BOOTLOG_DUMP_KIND_LINES : BOOTLOG_BUDGET_KIND_LINES;
+    if (budget.lines>=lines || budget.kind[k].seen>=kind_lines) {
         budget.kind[k].dropped++;budget.dropped_lines++;budget.dropped_bytes+=take;
         stats.budget_dropped_lines++;
         return false;
@@ -759,7 +766,7 @@ void bootlog_reset(void)
     if (attached || draining) return;
     memset(&stats, 0, sizeof(stats)); used=boot_used=boot_sent=record_count=free_count=0;
     head=tail=diag_head=diag_tail=NONE;slots_ready=pressure=false;ring_captured=pressure_ring=0;pressure_boot=0;
-    memset(&budget,0,sizeof(budget));
+    memset(&budget,0,sizeof(budget)); dump_windows=0; dump_last=0;
     history=0;history_size=history_sent=0;boot_capacity=BOOTLOG_PROTECTED;
     ring_position = BOOTLOG_PROTECTED; handle = -1; disabled = false;
     stopping=metadata_dirty=drain_started=false; last_drain=last_metadata=pending_since=0;

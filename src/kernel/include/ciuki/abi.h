@@ -3378,6 +3378,12 @@ struct ciuki_rect {
     uint32_t height; /* 20 */
 };
 
+/* fx-t31-ui review: CIUKI_ACCEL_CURSOR_SET with rect.width flag SET_SHOW
+ * replaces the shape of a visible hardware cursor and shows it at
+ * (rect.dst_x, rect.dst_y) in the same locked request (hide, load, move,
+ * show: no frame of the desktop without a pointer between animation frames).
+ * Without the flag CURSOR_SET loads the shape hidden, as before. */
+#define CIUKI_CURSOR_SET_SHOW 1u
 /* Optional display-grant service. Native rectangles have software fallback;
  * cursor returns -EOPNOTSUPP when the desktop must draw its overlay.
  * Generation prevents stale operations across a firmware mode change. */
@@ -3697,7 +3703,9 @@ _Static_assert(sizeof(struct ciuki_pointer_position)==16,"pointer position size"
  * remainders, speed the numerator over 8, hot the loaded shape's hotspot,
  * clip the pointer clip rectangle (flag 2). Flag 1 arms; a disarmed
  * publication stops the kernel's moves. Generation checked, on screen. */
-#define INPUT_POINTER_TRACK 0x490Au
+/* fx-t31-ui review: 0x490a is INPUT_FORCE_CONTROL (above); 0x490b is free
+ * (abi_layout_test.c checks every INPUT_* devctl number is distinct). */
+#define INPUT_POINTER_TRACK 0x490Bu
 #define CIUKI_POINTER_TRACK_ARMED 1u
 #define CIUKI_POINTER_TRACK_CLIP 2u
 struct ciuki_pointer_track {

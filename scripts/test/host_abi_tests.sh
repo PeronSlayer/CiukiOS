@@ -43,3 +43,5 @@ clang "${abi_flags[@]}" -I "$root/src/kernel/include" \
     "$root/tests/host/abi_layout_test.c" "$root/sdk/win32/input/formats.c" -o "$out/abi_layout_test"
 "$out/abi_layout_test" "$out/abi-layout.json"
 
+# fx-t31-ui review: devctl command numbers are unique across the ABI headers.
+python3 "$root/tests/host/abi_devctl_unique.py"

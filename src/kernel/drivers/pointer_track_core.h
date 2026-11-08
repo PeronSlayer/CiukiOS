@@ -27,7 +27,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define PTRACK_LOG 64u
+/* fx-t31-ui review: 512 axis events, about 2 s of a 125 Hz mouse: the trial's
+ * desktop stalls lasted 0.6-1.8 s (64 entries covered ~0.25 s). */
+#define PTRACK_LOG 512u
 struct ptrack_entry { uint32_t sequence; int32_t delta; uint8_t axis; };
 struct ptrack {
     bool armed, clip;
@@ -90,18 +92,35 @@ static inline bool ptrack_after(uint32_t a, uint32_t b) { return (int32_t)(a - b
 /* The desktop's position as of input `sequence`, advanced by the motion it
  * had not read yet. Without the complete log the desktop's own position
  * stands (the next publication catches up). */
+/* fx-t31-ui review: when the log has lost motion the desktop had not read
+ * (a stall longer than the log), the desktop's position is older than the
+ * pointer the user sees. If the tracker was armed for this mode, its own
+ * position already holds the old base plus every motion since: keep it and
+ * take only the speed, clip, hotspot and screen (snapping back to the
+ * desktop's stale position made the pointer jump back, then forward). */
 static inline void ptrack_set(struct ptrack *t, const struct ptrack_publish *p)
 {
+    bool lost = t->lost_valid && ptrack_after(t->lost, p->sequence);
+    bool keep = lost && t->armed && p->armed && t->generation == p->generation &&
+                t->width == p->width && t->height == p->height;
     t->armed = p->armed; t->clip = p->clip && p->clip_w > 0 && p->clip_h > 0;
     t->generation = p->generation; t->num = p->num; t->published = p->sequence;
-    t->x = p->x; t->y = p->y; t->rx = p->rx; t->ry = p->ry;
     t->hot_x = p->hot_x; t->hot_y = p->hot_y; t->width = p->width; t->height = p->height;
     t->clip_x = p->clip_x; t->clip_y = p->clip_y; t->clip_w = p->clip_w; t->clip_h = p->clip_h;
-    if (t->armed && !(t->lost_valid && ptrack_after(t->lost, p->sequence)))
-        for (unsigned k = 0; k < t->count; k++) {
-            const struct ptrack_entry *e = &t->log[(t->head + k) % PTRACK_LOG];
-            if (ptrack_after(e->sequence, p->sequence) && e->delta) ptrack_apply(t, e->axis, e->delta);
+    if (keep) {
+        t->x = ptrack_clamp(t->x, 0, t->width - 1); t->y = ptrack_clamp(t->y, 0, t->height - 1);
+        if (t->clip) {
+            t->x = ptrack_clamp(t->x, t->clip_x, t->clip_x + t->clip_w - 1);
+            t->y = ptrack_clamp(t->y, t->clip_y, t->clip_y + t->clip_h - 1);
         }
+    } else {
+        t->x = p->x; t->y = p->y; t->rx = p->rx; t->ry = p->ry;
+        if (t->armed && !lost)
+            for (unsigned k = 0; k < t->count; k++) {
+                const struct ptrack_entry *e = &t->log[(t->head + k) % PTRACK_LOG];
+                if (ptrack_after(e->sequence, p->sequence) && e->delta) ptrack_apply(t, e->axis, e->delta);
+            }
+    }
     t->serial++;
 }
 #endif

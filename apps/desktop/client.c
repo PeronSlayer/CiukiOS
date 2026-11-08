@@ -269,7 +269,18 @@ void desk_drop_client(struct desktop *d, int i)
     memset(c, 0, sizeof(*c));
     c->channel = c->surface = -1;
     for (int j=0;j<DESK_CLIENTS;j++) if (d->clients[j].owner_id==id) d->clients[j].owner_id=0;
-    if (was_focused || (d->focus < 0 && !background_notice)) {
+    /* fx-t31-ui review: while the Start menu is open the focus is parked at
+     * -1 by the menu, not lost: a closing window activates nothing (that
+     * activation would dismiss the menu); if it was the window the menu will
+     * restore, the menu restores the next one instead of a freed slot. */
+    if (d->menu_open) {
+        if (d->menu_focus==i) {
+            int next=desk_next_window(d,i,pid,application);
+            for (int j=0;j<DESK_CLIENTS;j++) if (owner && d->clients[j].window_id==owner &&
+                d->clients[j].window && !d->clients[j].minimized) next=j;
+            d->menu_focus=next;
+        }
+    } else if (was_focused || (d->focus < 0 && !background_notice)) {
         int next=desk_next_window(d,i,pid,application);
         for (int j=0;j<DESK_CLIENTS;j++) if (owner && d->clients[j].window_id==owner &&
             d->clients[j].window && !d->clients[j].minimized) next=j;

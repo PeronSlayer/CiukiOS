@@ -856,6 +856,14 @@ int fbdev_accel_request(const struct ciuki_accel_request *q)
         err=acceleration->cursor_show(acceleration->ctx,false);
         if (!err) err=acceleration->cursor_set(acceleration->ctx,&cursor);
         if (!err) batch_cursor_shape=true;
+        if (!err && (q->rect.width & CIUKI_CURSOR_SET_SHOW)) {
+            /* fx-t31-ui review: the next animation frame, shown at once at
+             * the tracker's position (or the request's). */
+            int32_t x=q->rect.dst_x, y=q->rect.dst_y;
+            if (pointer_track_position) (void)pointer_track_position(device.generation,&x,&y);
+            err=acceleration->cursor_move(acceleration->ctx,x,y);
+            if (!err) err=acceleration->cursor_show(acceleration->ctx,true);
+        }
     } else if (q->operation == CIUKI_ACCEL_CURSOR_MOVE) {
         /* fx-t31-ui: while the motion-time tracker is armed it owns the
          * position: the desktop's frame may lag the motion it has not read

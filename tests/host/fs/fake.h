@@ -2,9 +2,7 @@
 #ifndef FS_FAKE_H
 #define FS_FAKE_H
 #include "blkdev.h"
-/* fx-t31-ui: 5.5 MiB boot logs (bootlog.h): four cold boots of full rings
- * outgrow 32768 undo sectors (16 MiB) between power-cut checkpoints. */
-#define FAKE_LIMIT 65536u
+#define FAKE_LIMIT 32768u
 #define FAKE_TRACE_LIMIT 131072u
 struct fake_sector { uint64_t lba; uint8_t data[512]; };
 struct fake_event { uint64_t lba; char kind; };

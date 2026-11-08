@@ -54,8 +54,8 @@ static void click(void)
 }
 /* fx-t31-ui: the medallion interior (radius 9 around its centre) and the
  * fully opaque white text pixels, per state; all states must agree. */
-static uint32_t medallion[4][22*22];
-static unsigned char text_mask[4][62*26];
+static uint32_t medallion[5][22*22];
+static unsigned char text_mask[5][62*26];
 static unsigned captured;
 static void state_capture(unsigned k, struct desk_box b)
 {
@@ -116,6 +116,13 @@ static void exercise(const char *directory)
     assert(desk_shell_key(&d,0x15b,1));
     assert(desk_shell_key(&d,0x15b,0)); assert(d.menu_open); parity();
     state_capture(3,b); states_aligned();   /* the Windows key shows the same pressed state */
+    {   /* fx-t31-ui review: an Appearance title font (here the 22 px face)
+         * never reaches the fixed pill: its text is the fixed title face */
+        const struct desk_theme *saved=desk_theme; struct desk_theme large=*saved;
+        large.font_title=DESK_FONT_LARGE; desk_theme=&large; d.damage.count=0;
+        state_capture(4,b); desk_theme=saved; full();
+        assert(!memcmp(text_mask[4],text_mask[2],sizeof(text_mask[2])));
+    }
     assert(desk_shell_key(&d,DU_KEY_ESC,1)); assert(!d.menu_open); parity();
     desk_menu_open(&d,SH_MENU_DESKTOP,100,100); parity();
     point(cx,py); parity(); click();

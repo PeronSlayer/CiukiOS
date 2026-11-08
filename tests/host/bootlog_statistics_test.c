@@ -144,7 +144,8 @@ int main(void)
     reset_model(); CHECK(!bootlog_activate(&fs,true,1));
     klog("initial event"); CHECK(!bootlog_drain()); model_now=1000;
     window_active=true;
-    for (unsigned i=0;i<BOOTLOG_BUDGET_KIND_LINES+1;i++)
+    /* fx-t31-ui review: the boot's first windows take the stall-dump limit */
+    for (unsigned i=0;i<BOOTLOG_DUMP_KIND_LINES+1;i++)
         klog_periodic("[cpu] task=flood sample=%u",i);
     CHECK(snapshot().budget_dropped_lines==1);
     klog_periodic("[kernel] fault vector=14");
