@@ -238,7 +238,15 @@ HWND W32API CreateWindowExA(DWORD ex, const char *klass, const char *title,
   w->handle = (HWND)(uintptr_t)r.key;
   w->tid = u32_tid();
   w->pid = u32_pid();
-  w->style = style;
+  /* fx-t31-ddraw review: a WS_VISIBLE window is created hidden and shown
+   * after WM_CREATE (Wine 10.0 win32u/window.c create_window: the window
+   * gets cs.style & ~WS_VISIBLE, then NtUserShowWindow): during
+   * WM_NCCREATE/WM_CREATE GetWindowLong(GWL_STYLE) has no WS_VISIBLE and
+   * the window is not painted (a WM_CREATE that moves it with repaint, or
+   * centres it, gets no WM_PAINT before its members exist). The CREATE
+   * packet tells the desktop a hidden window. CREATESTRUCT keeps the
+   * requested style. */
+  w->style = style & ~WS_VISIBLE;
   w->modal_prompt = !!(ex & U32_EX_MODAL_PROMPT);   /* review 4, finding 6: per-window, before the CREATE packet */
   ex &= ~U32_EX_MODAL_PROMPT;
   w->exstyle = ex;
@@ -354,21 +362,20 @@ HWND W32API CreateWindowExA(DWORD ex, const char *klass, const char *title,
     if (!(w = u32_window(hwnd)))
       return 0;
   }
-  if (style & WS_VISIBLE) {
+  if ((style & WS_VISIBLE) && (w = u32_window(hwnd)) && !(w->style & WS_VISIBLE)) {
     /* fx-winpos: the show at creation (Wine create_window, ShowWindow):
      * WM_SHOWWINDOW, WM_WINDOWPOSCHANGING and WM_WINDOWPOSCHANGED with
-     * SWP_SHOWWINDOW (Wine's WmCreateVisibleChildSeq). The window keeps
-     * WS_VISIBLE through its creation messages, as before; the desktop
-     * already shows and activates a top-level one (its CREATE packet), so
-     * nothing is placed or activated again, and the erase stays deferred
-     * to the first WM_PAINT as before. */
+     * SWP_SHOWWINDOW (Wine's WmCreateVisibleChildSeq); the erase stays
+     * deferred to the first WM_PAINT. fx-t31-ddraw review: the window was
+     * hidden through its creation messages, so a top-level one is now
+     * placed on the desktop and activated here, as ShowWindow(SW_SHOW)
+     * does on Windows (a WM_CREATE that showed it itself skips this). */
     u32_invoke(hwnd, WM_SHOWWINDOW, 1, 0);
-    if ((w = u32_window(hwnd)) && (w->style & WS_VISIBLE)) {
-      w->style &= ~WS_VISIBLE;
+    if ((w = u32_window(hwnd)) && !(w->style & WS_VISIBLE)) {
       WINDOWPOS pos = {hwnd, HWND_TOP, 0, 0, 0, 0,
-                       SWP_SHOWWINDOW | SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER |
-                           SWP_DEFERERASE};
-      u32_set_window_pos(&pos, w->parent ? 0 : U32_POS_NOWIRE);
+                       SWP_SHOWWINDOW | SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_DEFERERASE |
+                           (w->parent ? SWP_NOACTIVATE : 0)};
+      u32_set_window_pos(&pos, 0);
     }
     InvalidateRect(hwnd, 0, 1);
     if ((w = u32_window(hwnd)) && !w->parent && w->need_size)
@@ -1040,10 +1047,12 @@ static BOOL set_pos(WINDOWPOS *pos, UINT mode) {
   BOOL geometry = !EqualRect(&old, &rect);
   if (!(flags & SWP_NOREDRAW)) {
     if (flags & SWP_SHOWWINDOW) {
-      if (w->parent)
-        u32_child_shown(w);
-      else
-        InvalidateRect(h, 0, 1);
+      /* fx-t31-ddraw review: a window becoming visible is invalidated with
+       * all its children, whatever WS_CLIPCHILDREN says (Wine 10.0
+       * server/window.c set_window_pos: redraw_window(..., RDW_INVALIDATE |
+       * RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN)): a control shown while its
+       * dialog was hidden paints when the dialog is shown. */
+      u32_child_shown(w);
     } else if (w->parent && (old_style & WS_VISIBLE) && (w->style & WS_VISIBLE)) {
       if (geometry || above != sibling_rank(w))
         u32_child_moved(w, old);

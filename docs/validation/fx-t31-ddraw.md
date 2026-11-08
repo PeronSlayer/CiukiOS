@@ -97,6 +97,40 @@ caller's previous `lpSurface` in the description. Wine 10.0 `dlls/ddraw/surface.
 rect is invalid"), after `ddraw_surface7_Lock`'s `DDERR_SURFACELOST` return. CiukiOS now
 does the same (`lock_surface`).
 
+### Review fixes (fourth round)
+
+- **A shown window repaints all its children.** A window becoming visible
+  (`SWP_SHOWWINDOW`, top-level ones included) goes through `u32_child_shown`: it and every
+  visible child are invalidated whatever `WS_CLIPCHILDREN` says (Wine 10.0
+  `server/window.c` `set_window_pos`: `redraw_window(..., RDW_INVALIDATE | RDW_ERASE |
+  RDW_FRAME | RDW_ALLCHILDREN)`). Before, a top-level show did `InvalidateRect` only, so a
+  control shown while its `WS_CLIPCHILDREN` dialog was hidden (its style bit alone is set)
+  was never painted, and show/hide/show skipped children. The frame flag
+  (`internal_paint`) stays for children: a top-level frame is the desktop's.
+- **Created hidden, shown after `WM_CREATE`.** `CreateWindowEx` keeps `WS_VISIBLE` out of
+  the window style through `WM_NCCREATE`/`WM_CREATE` (Wine 10.0 `win32u/window.c`
+  `create_window`: `style = cs.style & ~WS_VISIBLE`, then `NtUserShowWindow`); the
+  `CREATESTRUCT` keeps the requested style, the desktop's CREATE packet is hidden, and the
+  show after `WM_CREATE` (`WM_SHOWWINDOW`, `SWP_SHOWWINDOW`) places a top-level window on
+  the desktop and activates it as `ShowWindow(SW_SHOW)` does; a `WM_CREATE` that showed the
+  window itself skips it. A `WM_CREATE` that moves itself with repaint or calls
+  `UpdateWindow` gets no `WM_PAINT` (the Half-Life crash class).
+- **First frame on show: recorded, not changed.** Erasing into the surface before the
+  desktop placement would send `WM_ERASEBKGND` before activation; Wine's `set_window_pos`
+  activates first and erases after (`erase_now` after `WM_CHILDACTIVATE`/activation, before
+  `WM_WINDOWPOSCHANGED`), which CiukiOS follows. The erased pixels reach the desktop on the
+  thread's next flush (at most one 17 ms frame, or at once when the thread waits).
+- **Patch 0023:** hidden and system folders are left out (as `DlgDirList(DDL_DIRECTORY |
+  DDL_EXCLUSIVE)` left them, `controls.c` `dir_fill`); a current directory that is not on a
+  drive (UNC) keeps `DlgDirListW`'s bracketed list, and a double click on its `[name]`
+  opens it relatively, as before; the subfolders are sorted with `qsort` (`lstrcmpiW`).
+  New patch hash `74d0f5ccd0b4365d…` in `config/wine-upper.json` and the audit table.
+- Tests: `test_show_children_and_create_hidden` (user32) fails on 7f9e6b512 at
+  `user32_test.c:2175` (child not repainted on show) and, with only the creation change
+  reverted, at `user32_test.c:2187` (`WS_VISIBLE` in `GWL_STYLE` during `WM_NCCREATE`/
+  `WM_CREATE`); `fd31_tree_test.c` with 7f9e6b512's 0023 fails on the hidden `SYSDATA`
+  folder and the UNC list (lines 216, 282, 284).
+
 ## 2. Installer Browse dialogs
 
 - **Half-Life (InstallShield 5):** the Browse dialog is `_isres.dll` template 10500
