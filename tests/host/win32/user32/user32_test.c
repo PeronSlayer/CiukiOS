@@ -2071,6 +2071,11 @@ static intptr_t W32API hidden_dialog_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) 
     CHECK(RedrawWindow(h, 0, 0, 1 | 4 | 0x200 /* RDW_ERASENOW */));
     RECT r;
     GetUpdateRect(h, &r, 1);
+    /* A program pumping its queue here (a modal loop, PeekMessage) gets no
+     * WM_PAINT for the hidden dialog either (lead decision on q3exec4). */
+    MSG msg;
+    for (UINT i = 0; i < 64 && PeekMessageA(&msg, 0, 0, 0, 1); i++)
+      DispatchMessageA(&msg);
     hidden_ready = 1; /* the slider exists from here on */
     return 1;
   }
@@ -2084,10 +2089,15 @@ static void test_hidden_no_sync_paint(void) {
   HWND dlg = CreateDialogIndirectParamA(0, &hidden_template.t, 0, hidden_dialog_proc, 0);
   CHECK(dlg && hidden_ready && !IsWindowVisible(dlg));
   CHECK(!hidden_early && !hidden_paints && !hidden_erases);
-  /* Shown, it is erased and painted as before. */
+  /* Still hidden: the queue holds no WM_PAINT for it. */
+  MSG msg;
+  CHECK(!PeekMessageA(&msg, dlg, WM_PAINT, WM_PAINT, 0));
+  /* Shown, it is erased at once and its first WM_PAINT comes from the queue. */
   ShowWindow(dlg, 5);
-  CHECK(UpdateWindow(dlg));
-  CHECK(hidden_paints >= 1 && !hidden_early);
+  CHECK(hidden_erases >= 1 && !hidden_paints);
+  CHECK(PeekMessageA(&msg, dlg, WM_PAINT, WM_PAINT, 0));
+  discard();
+  CHECK(hidden_paints == 1 && !hidden_early);
   CHECK(DestroyWindow(dlg));
   /* A plain hidden top-level window and a hidden child of a visible parent. */
   HWND top = CreateWindowExA(0, "fx-hlrun erase", "hidden", WS_POPUP, 30, 30, 90, 60, 0, 0, 0, 0);
@@ -2101,9 +2111,16 @@ static void test_hidden_no_sync_paint(void) {
   CHECK(RedrawWindow(top, 0, 0, 1 | 4 | 0x100 | 0x200));
   CHECK(InvalidateRect(child, 0, 1) && UpdateWindow(child) && MoveWindow(child, 12, 12, 44, 32, 1));
   CHECK(RedrawWindow(parent, 0, 0, 1 | 4 | 0x80 | 0x100));
+  discard();
   CHECK(!erase_find(top, WM_PAINT) && !erase_find(top, WM_ERASEBKGND));
   CHECK(!erase_find(child, WM_PAINT) && !erase_find(child, WM_ERASEBKGND));
   CHECK(erase_find(parent, WM_PAINT));
+  /* The hidden top-level window keeps its update region and paints once
+   * shown, from the queue (its first frame). */
+  CHECK(u32_window(top)->update.n);
+  ShowWindow(top, 5);
+  discard();
+  CHECK(erase_find(top, WM_PAINT) && !u32_window(top)->update.n);
   /* MoveWindow(FALSE) on a visible window: no repainting of any kind. */
   discard();
   ValidateRect(parent, 0);
@@ -2116,7 +2133,8 @@ static void test_hidden_no_sync_paint(void) {
   CHECK(DestroyWindow(child) && DestroyWindow(parent) && DestroyWindow(top));
   discard();
   puts("TRACE fx-t31-ddraw hidden windows: no WM_PAINT/WM_ERASEBKGND from UpdateWindow, MoveWindow, "
-       "RedrawWindow or GetUpdateRect before the show; MoveWindow(FALSE) repaints nothing");
+       "RedrawWindow, GetUpdateRect or the queue before the show, first WM_PAINT after it; "
+       "MoveWindow(FALSE) repaints nothing");
 }
 
 /* Last WINDOW_ORDER request sent for W, as {flags, after, gen, owner, gen}. */

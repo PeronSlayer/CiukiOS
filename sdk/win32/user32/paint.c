@@ -225,8 +225,10 @@ static HDC acquire(HWND h, BOOL frame, const struct u32_region *paint) {
   struct u32_region include =
       paint ? *paint : (struct u32_region){.r = {client}, .n = 1};
   /* q3exec4: a hidden child (or the child of a hidden window) has an empty
-   * visible region: what it draws is discarded, as on Windows. */
-  if (!u32_paintable(w))
+   * visible region: what it draws is discarded, as on Windows. A hidden
+   * top-level window draws into its own surface, which nobody sees until
+   * the show repaints it whole (fx-t31-ddraw). */
+  if (w->parent && !u32_paintable(w))
     include.n = 0;
   for (UINT i = 0; i < include.n; i++)
     OffsetRect(&include.r[i], o.x, o.y);
@@ -623,11 +625,19 @@ BOOL W32API UpdateWindow(HWND h) {
   return 1;
 }
 /* q3exec4: Windows paints only visible windows; a child that is hidden, or
- * whose parent is, keeps no pixels in the parent's surface. Top-level
- * windows keep painting their own surface while hidden (it is shown only
- * with the window, whose first frame it is). */
+ * whose parent is, keeps no pixels in the parent's surface.
+ * fx-t31-ddraw (lead decision): the same holds for top-level windows. No
+ * WM_PAINT is generated (queue, QS_PAINT, UpdateWindow) for a window that
+ * is not visible: Wine 10.0 server/window.c get_window_update_flags returns
+ * no flags unless is_visible(); Microsoft "Window Visibility": the system
+ * does not draw a hidden window. The update region is kept, and showing the
+ * window (ShowWindow, SetWindowPos SWP_SHOWWINDOW) invalidates it whole, so
+ * its first WM_PAINT follows the show. A top-level window used to paint
+ * here while hidden (its first frame ready at the show); Half-Life's video
+ * options dialog then got WM_PAINT before its WM_INITDIALOG had created
+ * what its WM_PAINT reads. */
 BOOL u32_paintable(struct u32_window *w) {
-  return !w->parent || IsWindowVisible(w->handle);
+  return IsWindowVisible(w->handle);
 }
 /* Invalidate, in WINDOW's client coordinates, every visible child of
  * WINDOW but SKIP that meets R, and their children, whatever their parents'

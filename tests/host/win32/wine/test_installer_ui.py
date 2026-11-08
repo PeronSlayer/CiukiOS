@@ -114,6 +114,10 @@ class InstallerUIContracts(unittest.TestCase):
         cls.image = program()
 
     def test_i686_fixture_imports_resolve_to_production_providers(self):
+        if not wu.CORE_DIR.is_dir() or not (wu.CACHE / 'pe').is_dir():
+            # Missing build products, not a resolution failure: make CAP= apps
+            # (build/apps/win32) and make CAP= upper (build/win32/upper/pe).
+            self.skipTest('production providers unavailable: ' + str(wu.CORE_DIR) + ', ' + str(wu.CACHE / 'pe'))
         pe = census.PE(self.image.read_bytes())
         self.assertEqual(pe.u16(pe.u32(60) + 4), 0x14c)
         images = {}

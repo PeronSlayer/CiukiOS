@@ -2,7 +2,8 @@
 /* fx-bc-pr gdi32 printing imports this harness's kernel32/ntdll lack. The
  * spool owner and worker ring are not modelled here: the exchange answers
  * ERROR_NOT_SUPPORTED, so owner records keep the plain PID. */
-void W32API GetSystemTime(SYSTEMTIME *time) { memset(time,0,sizeof(*time)); }
+/* GetSystemTime: user32_test.c's weak definition (this file is included in
+ * the same translation unit through harness.c). */
 uint32_t w32_server_exchange(const void *in,uint32_t n,void *out,uint32_t cap,uint32_t *used)
 { (void)in;(void)n;(void)out;(void)cap;*used=0;return 50; }
 BOOL W32API FreeLibrary(HANDLE module) { (void)module;return 1; }

@@ -66,10 +66,24 @@ during the nested paint.
 - `sdk/win32/user32/windows.c` `MoveWindow`: bRepaint FALSE moves with `SWP_NOREDRAW`
   (it moved with redraw and erased synchronously).
 
-Decision: the queue keeps delivering `WM_PAINT` to hidden top-level windows (q3exec4: a
-top-level window renders its first frame before the desktop shows it). Windows never
-does; a program that pumps messages inside its `WM_INITDIALOG` would still see one.
-Changing it touches the desktop's first-frame contract and is left to the lead.
+Second round (lead decision on 7e7ce371a): the message queue follows Windows too.
+`u32_paintable` is now "the window and its ancestors are visible" for every window, so
+no `WM_PAINT` is generated for a hidden top-level window (`PeekMessage`/`GetMessage`,
+`QS_PAINT` in `u32_mark`, `UpdateWindow`). Wine 10.0 `server/window.c`
+`get_window_update_flags` (`if (!is_visible( win )) return 0`); Microsoft
+[Window Features, Window Visibility](https://learn.microsoft.com/en-us/windows/win32/winmsg/window-features#window-visibility):
+the system does not draw a hidden window.
+
+Why q3exec4 had kept it (commit `7ee8525b1`, `docs/design/win32-personality-contract.md`
+"q3exec4"): that round stopped painting hidden *children* (VISE's hidden option check
+boxes); top-level windows were left painting while hidden only so that their first frame
+would be ready at the show, with no Windows behaviour behind it. That case now works the
+Windows way: the update region is kept, the show (`ShowWindow`, `SetWindowPos`
+`SWP_SHOWWINDOW`, `CreateWindowEx` with `WS_VISIBLE`) invalidates the whole window,
+erases it at once (`WM_ERASEBKGND`, Wine `set_window_pos`) and its first `WM_PAINT`
+comes from the queue; user32 sends damage to the desktop only for visible windows
+(`flush`), so nothing reached the screen earlier anyway. A hidden top-level window's own
+DC still draws into its surface (nobody sees it; the show repaints it whole).
 
 ### DirectDraw audit (the directive's suspected class)
 
@@ -91,38 +105,80 @@ does the same (`lock_surface`).
   drives, `lst1`/`cmb1`/`chx1`/`pshHelp` hidden or placed at negative coordinates, `edt1`
   at x=-142), i.e. comdlg32's Windows 3.1-style dialog (Wine 10.0
   `dlls/comdlg32/filedlg31.c`, reused). fx-claude-w32ui fixed `DlgDirList`, the
-  fixed-height measure and the owner-drawn combo. Wine's `FD31_WMDrawItem` still draws a
-  flat list (`[..]`, `[name]`, one closed-folder icon). Windows uses its Windows 3.1 code
-  for old-style dialogs ([The Old New Thing, 2018-09-17](https://devblogs.microsoft.com/oldnewthing/20180917-00/?p=99745)),
-  which shows the current path as an indented hierarchy; the only description found is
-  a Wine bug report ([wine-bugs 2020-02](https://www.winehq.org/pipermail/wine-bugs/2020-February/529101.html))
-  that also says applications' hooks read the bracketed names (the page could not be
-  opened from this host, behind a browser check; known only from a search summary,
-  so it is not a basis for a change). Without a primary
-  Windows 98 description and without the hook's expectations measured, no change was
-  made to the reused comdlg32 in this lane.
+  fixed-height measure and the owner-drawn combo.
+- **What Windows draws (sources reachable from this host):** Microsoft uses its Windows
+  3.1 code for old-style dialogs
+  ([The Old New Thing, 2018-09-17](https://devblogs.microsoft.com/oldnewthing/20180917-00/?p=99745);
+  [Open and Save As dialog boxes](https://github.com/MicrosoftDocs/win32/blob/docs/desktop-src/dlgbox/open-and-save-as-dialog-boxes.md):
+  an old-style box is `OFNHookProcOldStyle` without `OFN_EXPLORER`). Wine bug 48589
+  (February 2020, comdlg32; the report and the patch thread
+  [wine-devel 2020-02 160457](https://www.winehq.org/pipermail/wine-devel/2020-February/160457.html)
+  are behind a browser check from here and are known through search abstracts only)
+  states that Windows shows the drive root and every folder of the current path, each
+  indented one level deeper, then the current folder's subfolders, **with the plain
+  folder names, without square brackets**, and that an application hook (HP
+  ChemStation) reading the list strings fails on Wine's bracketed `[name]` and `[..]`.
+  Current Wine master `filedlg31.c` (fetched 2026-11-08) still has the flat list.
+  No Microsoft primary text describing the list's items, icons or indentation was found.
+- **Not implemented in this lane (reported to the lead):**
+  1. The lead's instruction keeps the item text unchanged and changes only the
+     owner-draw. The only description of Windows found says the opposite for the text
+     (plain names, path components as items, no `[..]`); the Windows list cannot be drawn
+     from Wine's items, which hold neither the root nor the path components. The text
+     format needs the lead's decision.
+  2. The change is a patch to the reused Wine comdlg32 (`third_party/wine/patches`): it
+     needs `make CAP= apps`, a full `make CAP= upper` rebuild of every reused Wine DLL,
+     two identical builds and `wine_upper.py record` for `config/wine-upper.json`, and
+     an H1 frame test on the built PEs (`tests/host/win32/wine/test_filedlg.py`). None of
+     those outputs exist in this worktree and the build is outside this lane's resource
+     rules (no capped scope).
+  Proposed patch (for the lead's build): `FD31_ScanDir` fills `lst2` itself, without
+  `LBS_SORT` effects (`LB_INSERTSTRING`): `"c:\"`, each path component, the current
+  folder (item data: level, open icon), then the subfolders sorted case-insensitively
+  (level + 1, closed icon), and selects the current folder; `FD31_WMDrawItem` draws
+  `hFolder2` (open) or `hFolder` (closed) at `rcItem.left + level * indent`;
+  `FD31_DirListDblClick` builds the path from items 0..i (path part) or current +
+  name (subfolder). Text per the decision in 1.
 - **Quake III demo (VISE):** the engine (`vise32ex.dll`, unpacked at run time into
   `C:\WINDOWS\TEMP\~visNNNN`) imports shell32, comctl32 and comdlg32 (H1 run log,
-  DLLMAIN records); its packing is not raw deflate, so the Browse API (`SHBrowseForFolder`
-  over Wine `brsfolder.c` and comctl32's tree view, or comdlg32) was not identified
-  statically. The img31c log has no Browse click in the VISE run (no window created
-  between the destination page's show and close).
+  DLLMAIN records); its packing is not raw deflate, so the Browse API was not identified
+  statically. The img31c log has no Browse click in the VISE run.
 - The section 1 fix also applies to installers: dialogs laid out with
   `MoveWindow(..., TRUE)` or `SetWindowPos` in `WM_INITDIALOG` are no longer painted
-  while hidden, and `MoveWindow(..., FALSE)` (layout code, USER's own MessageBox)
-  repaints nothing.
+  while hidden, and `MoveWindow(..., FALSE)` repaints nothing.
 
 ## 3. Tests
 
 - `tests/host/win32/user32/user32_test.c` `test_hidden_no_sync_paint`: an MFC-style
   dialog without `WS_VISIBLE` calls `MoveWindow(TRUE)`, `UpdateWindow`,
-  `RedrawWindow(RDW_UPDATENOW)`, `RDW_ERASENOW` and `GetUpdateRect(TRUE)` in
-  `WM_INITDIALOG` and must get no `WM_PAINT`/`WM_ERASEBKGND` before it is ready; then a
-  hidden top-level window and a hidden child; `MoveWindow(FALSE)` on a visible window
-  sends nothing and leaves no update region; `MoveWindow(TRUE)` paints it. On the old
-  code: `user32_test.c:2086` fails (`!hidden_early && !hidden_paints && !hidden_erases`).
+  `RedrawWindow(RDW_UPDATENOW)`, `RDW_ERASENOW`, `GetUpdateRect(TRUE)` and then pumps its
+  queue in `WM_INITDIALOG`, and must get no `WM_PAINT`/`WM_ERASEBKGND` before it is
+  ready; the queue holds no `WM_PAINT` for it while hidden; `ShowWindow` erases it at
+  once and its first `WM_PAINT` comes from the queue; a hidden top-level window keeps
+  its update region and paints after its show; a hidden child gets nothing;
+  `MoveWindow(FALSE)` on a visible window sends nothing and leaves no update region;
+  `MoveWindow(TRUE)` paints it. Old code: `user32_test.c:2086` (before 7e7ce371a) and
+  `user32_test.c:2091` (on 7e7ce371a: the pump in `WM_INITDIALOG` delivered `WM_PAINT`).
+- q3exec4 scenario: `tests.host.win32.dialogs.test_dialogs` `test_vise_wizard_pages`
+  (hidden option check boxes drawn nowhere, pages shown and painted) passes.
 - `tests/host/win32/ddraw/engine.c`: a busy lock and an out-of-range lock return
-  `lpSurface` NULL. On the old code: `engine.c:310` fails (`!lock.old.pixels`).
+  `lpSurface` NULL. Old code: `engine.c:310` fails (`!lock.old.pixels`).
+
+## 3a. Integration breaks of the candidate (full Win32 run)
+
+- `test_dialogs` setUpClass: `printer.inc` (fx-bc-pr, merged in `ee3ccf070`) defined
+  `GetSystemTime`, which `user32/user32_test.c` line 56 already defines (weak) in the same
+  translation unit (`harness.c` includes `user32_test.c`). The definition in
+  `printer.inc` is removed; 27 tests OK.
+- `test_ddraw` indexed PE replay: the replay links the production gdi32 objects, whose
+  fx-bc-pr printing code imports `KERNEL32!GetSystemTime` (`printing.c`) and
+  `FreeLibrary` (`printprops.c`); the replay's `pe_support.c` stubs gained both. 19 OK.
+- `test_d3d` `NativeRenderingTests` and `test_installer_ui`: missing build products in a
+  fresh worktree, not code breaks. The first needs the pinned Wine Direct3D sources
+  (`bash scripts/win32/build-wine-dlls.sh --d3d-build`, output `build/win32/d3d`), the
+  second the production providers (`make CAP= apps` for `build/apps/win32`, `make CAP=
+  upper` for `build/win32/upper/pe`). Both now skip with that reason, as their sibling
+  classes already did, instead of erroring.
 
 ## 4. What the next trial must show
 

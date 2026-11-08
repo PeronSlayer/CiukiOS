@@ -45,6 +45,10 @@ BOOL W32API DeleteFileA(const char *a) { (void)a;return 0; }
 void *W32API LoadLibraryA(const char *a) { (void)a;return 0; }
 void *W32API GetModuleHandleA(const char *a) { (void)a;return 0; }
 void *W32API GetProcAddress(void *m,const char *a) { (void)m;(void)a;return 0; }
+/* fx-bc-pr gdi32 printing (printing.c submission time, printprops.c driver
+ * module release) imports these from KERNEL32; the replay prints nothing. */
+void W32API GetSystemTime(void *t) { uint8_t *p=t;for(int i=0;i<16;i++)p[i]=0; }
+BOOL W32API FreeLibrary(void *m) { (void)m;return 1; }
 DWORD w32r_gate(DWORD n,DWORD a,DWORD b,DWORD c) { (void)n;(void)a;(void)b;(void)c;return (DWORD)-38; }
 void W32API SetLastError(DWORD n) { (void)n; }
 DWORD W32API GetLastError(void) { return 2; }

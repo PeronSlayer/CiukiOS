@@ -145,7 +145,11 @@ class NativeRenderingTests(unittest.TestCase):
     """
     @classmethod
     def setUpClass(cls):
-        from .native_build import build_runner
+        from .native_build import SOURCE, build_runner
+        if not (SOURCE / 'dlls/wined3d/Makefile.in').is_file():
+            # A missing build product, as in the class above: provision with
+            # bash scripts/win32/build-wine-dlls.sh --d3d-build (pinned Wine 10.0).
+            raise unittest.SkipTest('pinned Wine Direct3D sources unavailable (' + str(SOURCE) + ')')
         cls.binary = build_runner()
 
     def route(self, version, route):
