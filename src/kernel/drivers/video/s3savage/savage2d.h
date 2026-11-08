@@ -91,7 +91,14 @@ struct savage2d {
      * check. reset3d_error: 0 applied with readback, else why not. */
     bool reset3d_done;
     int reset3d_error;
-    uint8_t reset3d_cr3f, reset3d_cr6f;
+    /* review: the step that failed ("none", "cr3f_other_resets", "delay",
+     * "cr3f_assert", "cr3f_clear"), CR39 before the A5h unlock, the CR6F
+     * and CR3F values read, and the four readback bytes (CR6F gated, CR3F
+     * asserted, CR3F cleared, CR6F restored); only the CR3F readbacks
+     * decide, the CR6F bytes are diagnostics. */
+    const char *reset3d_step;
+    uint8_t reset3d_cr3f, reset3d_cr6f, reset3d_cr39;
+    uint8_t reset3d_bytes[4];
     uint32_t reset_raw[4];
     /* Set by the 3D owner around one job: gives back the MMIO registers the
      * job borrowed once the reset proved idle, before fault() hands the
@@ -149,6 +156,35 @@ struct savage2d {
 };
 /* Idle presenter/drawing exclusion is required for a cache transfer. */
 int savage2d_cache_transfer(void *, bool);
+/* fx-t30 review: the idle test of a status read, as the waits judge it
+ * (learns the mask on the first idle read, notes contradictions). Inline
+ * so the 3D owner's MM48C24 idle guard (RE046-B p. 2) needs no link to
+ * the 2D driver in host fixtures. */
+static inline bool savage2d_status_idle(struct savage2d *s, uint32_t value)
+{
+    if (s->chip == SAVAGE_3D || s->chip == SAVAGE_MX) {
+        if (value == UINT32_MAX) { s->reason = "dead_mmio"; return false; }
+        /* Linux v6.12 savage3D_waitidle / X.Org WaitIdleEmpty3D:
+         * engine idle AND every queued entry consumed, not just bit 19. */
+        s->idle_mask = 0x0008ffffu; s->idle_value = 0x00080000u;
+        return (value & s->idle_mask) == s->idle_value;
+    }
+    /* X.Org uses this same empty/idle mask for SuperSavage and Savage4.
+     * RE046-B assigns PF/idle differently (p. 231); accept only a complete
+     * signature. No reference supports discarding SuperSavage FIFO bits. */
+    bool xorg = (value & 0x00e1ffffu) == 0x00e00000u;
+    bool manual = (value & 0x00cfffffu) == 0x004e0000u;
+    if (value == UINT32_MAX) { s->reason = "dead_mmio"; return false; }
+    if (!s->idle_mask) {
+        if (xorg) { s->idle_mask = 0x00e1ffffu; s->idle_value = 0x00e00000u; }
+        else if (manual) { s->idle_mask = 0x00cfffffu; s->idle_value = 0x004e0000u; }
+    } else if ((s->idle_value == 0x00e00000u && manual) ||
+               (s->idle_value == 0x004e0000u && xorg)) {
+        s->reason = "status_contradiction";
+        return false;
+    }
+    return s->idle_mask && (value & s->idle_mask) == s->idle_value;
+}
 bool savage2d_supported(const struct pci_func *);
 /* f2-92: engine-only rows [first, end) for a mode, VRAM size and cursor
  * page offset (0: none); false when nothing fits. */

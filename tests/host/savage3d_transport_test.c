@@ -19,6 +19,13 @@
 #endif
 /* FX_T30R_BEFORE: the fx-t30 review checks against b86cc0422 (no stream
  * yield field; per-wait 500 ms bounds). */
+/* FX_T30S_BEFORE: the review-2 checks against 3d0506707 (no step/bytes
+ * fields; CR39 left at A0h, so the mock drops the CR6F gate write). */
+#if defined(FX_T30S_BEFORE) || defined(FX_T30R_BEFORE) || defined(FX_T30_BEFORE)
+#define T30S(x) 1
+#else
+#define T30S(x) (x)
+#endif
 #if defined(FX_T30R_BEFORE) || defined(FX_T30_BEFORE)
 #define T30R(x) 1
 #define T30R_RESET_US 20000
@@ -317,14 +324,21 @@ static __attribute__((unused)) void fence_yield(void *arg)
 }
 /* fx-t30 review H1: CR3F bit 3 pulses (the 3D engine reset), whether CR6F
  * bit 0 gated them (RE046-B p. 93) and was cleared again afterwards. */
-static __attribute__((unused)) unsigned fence_resets3d,fence_cr6f_gated,fence_cr6f_left;
+static __attribute__((unused)) unsigned fence_resets3d,fence_cr6f_gated,fence_cr6f_left,fence_cr6f_dropped;
 static bool fence_only3d; /* the hang ends only on the 3D reset */
+/* Review: RE046-B p. 76/93: CR6F accepts a write only after A5h in CR39
+ * (the hardware reads CR39 back with bit 3 set, as the activation log
+ * shows A0h -> A8h); the mock drops the write otherwise, and a CR3F bit-3
+ * pulse counts as a 3D reset only while CR6F bit 0 is set. */
 static void fence_outb(void *ctx,uint16_t port,uint8_t value)
 {
     if (port==0x3d4) fence_index=value;
     else if (port==0x3d5 && fence_index==0x66 && (value&2u)) fence_resets++;
-    else if (port==0x3d5 && fence_index==0x3f && (value&8u)) { fence_resets3d++; if (m.cr[0x6f]&1u) fence_cr6f_gated++; }
-    else if (port==0x3d5 && fence_index==0x6f) fence_cr6f_left=value&1u;
+    else if (port==0x3d5 && fence_index==0x3f && (value&8u)) { if (m.cr[0x6f]&1u) { fence_resets3d++; fence_cr6f_gated++; } }
+    else if (port==0x3d5 && fence_index==0x6f) {
+        if ((m.cr[0x39]&0xf7u)!=0xa5u) { fence_cr6f_dropped++; return; }
+        fence_cr6f_left=value&1u;
+    }
     model_port_write(ctx,port,value);
 }
 static void fence_write(void *ctx,uint32_t reg,uint32_t value)
@@ -363,7 +377,8 @@ static void img30_fence(uint64_t done_us,bool never)
     batch_words=command_left=0; fence_wait=fence_ok=false;
     fence_pending=false; fence_never=never; fence_done_us=done_us; fence_tag=0; fence_resets=0;
     fence_yields=0; fence_yield_gap_max=0; fence_stall_until=0;
-    fence_resets3d=fence_cr6f_gated=0; fence_cr6f_left=0;
+    fence_resets3d=fence_cr6f_gated=0; fence_cr6f_left=0; fence_cr6f_dropped=0;
+    uint8_t cr39_before __attribute__((unused))=m.cr[0x39];
     m.exact_clock=true; m.reg[SAVAGE_EVENT_STATUS/4]=0x12a;
     s->io.write32=fence_write; s->io.read32=fence_read; s->io.write_port=fence_outb; s->render3d_qualified=true;
 #ifndef FX_T30R_BEFORE
@@ -399,6 +414,12 @@ static void img30_fence(uint64_t done_us,bool never)
         CHECK(T30R(s->reset3d_done && !s->reset3d_error && s->reset_raw[0]==0x07800000u &&
             (fence_only3d ? s->reset_raw[1]==0x07800000u : s->reset_raw[1]==0x07e00000u) &&
             s->reset_raw[2]==0x07e00000u && s->reset_raw[3]==0x07e00000u));
+        /* Review 1-3: CR39 was A5h around the sequence and is restored, no
+         * CR6F write was dropped, the gated byte shows bit 0, the restored
+         * one does not, CR3F asserted/cleared as written. */
+        CHECK(T30S(!fence_cr6f_dropped && m.cr[0x39]==cr39_before && s->reset3d_cr39==cr39_before &&
+            !strcmp(s->reset3d_step,"none") && (s->reset3d_bytes[0]&1u) && (s->reset3d_bytes[1]&8u) &&
+            !(s->reset3d_bytes[2]&8u) && !(s->reset3d_bytes[3]&1u)));
         CHECK(s->stream.us>=500000 && s->stream.us<500000+20*POLL_US);
         CHECK(m.us-started<=500000+20000+2*20000+20000+20*POLL_US); /* bound, 2D and 3D pulses, idle */
         CHECK(m.delays-delays<=100001+4+2+WAIT_POLLS+8);

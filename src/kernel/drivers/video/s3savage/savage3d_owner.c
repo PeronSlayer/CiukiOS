@@ -1249,13 +1249,19 @@ static void qualification(void)
         marker_fresh || marker_retained ? "retained" : marker_unknown ? "unknown" : "clear",
         device.contained,engine->active && !engine->quarantined,probe_now()-probe_started);
     if (device.hang_gate)
-        klog("[3d] engine_hang gate=%s width=%u height=%u phase=%u status=%08x reset=%s reset_error=%d minimum=%s scope=boot marker=%s recovery=render3d_fault reset3d=%s cr3f=%02x cr6f=%02x raw=%08x/%08x/%08x/%08x",
+        klog("[3d] engine_hang gate=%s width=%u height=%u phase=%u status=%08x reset=%s reset_error=%d minimum=%s scope=boot marker=%s recovery=render3d_fault reset3d=%s",
             device.hang_gate,device.hang_width,device.hang_height,device.failed_phase,engine->hang_status,
             engine->render3d_reset ? "ok" : engine->ge_idle ? "ge" : "failed",engine->hang_reset_error,
             requalify ? "kept" : device.refused ? "refused" : "disabled",
             marker_fresh || marker_retained ? "retained" : marker_unknown ? "unknown" : "clear",
-            !engine->reset3d_done ? "none" : engine->reset3d_error ? "failed" : "ok",
-            engine->reset3d_cr3f,engine->reset3d_cr6f,engine->reset_raw[0],engine->reset_raw[1],engine->reset_raw[2],engine->reset_raw[3]);
+            !engine->reset3d_done ? "none" : engine->reset3d_error ? "failed" : "ok");
+    /* Review: the 3D reset's own record (under the klog line length). */
+    if (device.hang_gate && engine->reset3d_done)
+        klog("[3d] engine_hang_reset3d step=%s error=%d cr39=%02x cr3f=%02x cr6f=%02x bytes=%02x/%02x/%02x/%02x raw=%08x/%08x/%08x/%08x",
+            engine->reset3d_step ? engine->reset3d_step : "none",engine->reset3d_error,engine->reset3d_cr39,
+            engine->reset3d_cr3f,engine->reset3d_cr6f,engine->reset3d_bytes[0],engine->reset3d_bytes[1],
+            engine->reset3d_bytes[2],engine->reset3d_bytes[3],
+            engine->reset_raw[0],engine->reset_raw[1],engine->reset_raw[2],engine->reset_raw[3]);
     /* fx-t29 trial evidence: how the first multi-window, refused or hung
      * triangle stream of this attempt ended. words/total: submitted whole
      * commands; reads and max_gap_us separate an engine that stopped

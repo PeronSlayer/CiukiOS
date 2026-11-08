@@ -93,7 +93,11 @@ static void fullsize3d(unsigned w,unsigned h,unsigned fault)
     clear_busy_count3d=0; clear_busy_until3d=0; clear_event3d=0;
     sampling3d.integer_center=fault==25;
     transient_busy3d=fault==27 ? 3 : 0; enter_yield_us3d=fault==27 ? 86474 : 0; enter_refused3d=false;
-    if (fault==28) m.busy=1; /* one busy status read: at the MM48C24 write */
+    if (fault==28 || fault==29) m.busy=1; /* one busy status read: at the MM48C24 write */
+    /* Review 4: an engine whose idle mask is not learned yet must not pass
+     * the MM48C24 guard vacuously ((raw & 0) == 0). */
+    uint32_t mask_before=test_engine.idle_mask,value_before=test_engine.idle_value;
+    if (fault==29) { test_engine.idle_mask=0; test_engine.idle_value=0; }
     fence_busy_us3d=fault==26 ? 24000 : 0; fence_busy_until3d=0; fence_event3d=0; fence_busy_count3d=0; triangles_pending3d=false;
     if (fault==4) gpu3d.heap.bytes-=4*1024*1024; /* preflight, before entry/writes */
     read_delay3d=fault==5 ? 2 : fault==6 ? 9 : 0;
@@ -218,11 +222,13 @@ static void fullsize3d(unsigned w,unsigned h,unsigned fault)
     /* fx-t30 review H3 (RE046-B p. 2): the MM48C24 write finds the command
      * interface busy: refused cleanly before any write, the minimum kept.
      * b86cc0422 wrote it regardless and qualified. */
-    if (fault==28) {
+    if (fault==29) { test_engine.idle_mask=mask_before; test_engine.idle_value=value_before; }
+    if (fault==28 || fault==29) {
         FULL_CHECK(e==-ENXIO && gpu3d.refusal && !strcmp(gpu3d.refusal,"power_busy") && !gpu3d.lost &&
             gpu3d.qualified && !gpu3d.fullsize_qualified && !gpu3d.dirty && !m.busy && !m.reg[0x48c24/4] &&
             !test_engine.quarantined);
-        puts("review H3: MM48C24 write refused with the command interface busy (power_busy), nothing written PASS");
+        printf("review %s: MM48C24 write refused with the command interface busy (power_busy), nothing written PASS\n",
+            fault==28 ? "H3" : "4 (idle mask not learned)");
     }
     if (fault==18) FULL_CHECK(e==-EIO && gpu3d.failed_phase==8 && !gpu3d.lost && !gpu3d.refused &&
         gpu3d.qualified && test_engine.render3d_qualified && !gpu3d.dirty && !gpu3d.guard_offset &&
