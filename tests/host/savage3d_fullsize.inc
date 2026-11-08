@@ -137,6 +137,8 @@ static void fullsize3d(unsigned w,unsigned h,unsigned fault)
      * phases (30; T23 img31c 345/475) and a sub-texel sampling offset at
      * 800x600 (33; img31c 499: the gate textures' REPEAT seam). */
     precision_bias3d=fault==30 ? -3 : 0;
+    /* 34: the per-span reciprocal position model (see sampling_model3d). */
+    sampling3d.span_reciprocal=fault==34 ? 2 : 0;
     /* 33: the img31c 800x600 words (expected bf263235, actual c0223034) are
      * reproduced by a mip level below the reference's (LOD 2.77 sampled at
      * level 2) and a half-texel address offset at the mip levels, both
@@ -154,13 +156,13 @@ static void fullsize3d(unsigned w,unsigned h,unsigned fault)
     gpu3d.probe_checkpoint=0;
     read_delay3d=0; slow_guard3d=false; sampling3d.affine=false; sampling3d.bias=0; probe_filter_bits3d=0; probe_lod_bias3d=0; probe_address_bits3d=0;
     sampling3d.integer_center=false; fence_busy_us3d=0; transient_busy3d=0; enter_yield_us3d=0;
-    precision_bias3d=0; gate_lod_bias3d=0;
+    precision_bias3d=0; gate_lod_bias3d=0; sampling3d.span_reciprocal=0;
     if (e) fprintf(stderr,"fullsize %ux%u fault=%u error=%d phase=%u expected=%08x actual=%08x channel=%u depth=%u ref=%u:%u:%u:%u x=%u y=%u\n",
         w,h,fault,e,gpu3d.failed_phase,gpu3d.expected,gpu3d.actual,gpu3d.max_channel_error,gpu3d.max_depth_error,
         gpu3d.probe_reference[0],gpu3d.probe_reference[1],gpu3d.probe_reference[2],gpu3d.probe_reference[3],gpu3d.fail_x,gpu3d.fail_y);
     stall_triangle3d=0; ge_triangle3d=0;
     bool success=!fault || fault==5 || (fault>=8 && fault<=14) || fault==19 || fault==20 || fault==23 ||
-        T30_SUCCESS(fault==25 || fault==26) || fault==27 || fault==30 || T31_SUCCESS(fault==33);
+        T30_SUCCESS(fault==25 || fault==26) || fault==27 || fault==30 || fault==34 || T31_SUCCESS(fault==33);
     FULL_CHECK((e==0)==success && gpu3d.fullsize_qualified==success);
     if (fault==7) FULL_CHECK(e==-EIO && gpu3d.lost && test_engine.quarantined && gpu3d.guard_offset==gpu3d.heap.first+508);
     if (fault>=8 && fault<=13) FULL_CHECK(!gpu3d.perspective_qualified && gpu3d.precision_error==-EILSEQ && !gpu3d.lost && gpu3d.fullsize_qualified);
@@ -274,21 +276,51 @@ static void fullsize3d(unsigned w,unsigned h,unsigned fault)
         printf("review %s: MM48C24 write refused with the command interface busy (power_busy), nothing written PASS\n",
             fault==28 ? "H3" : "4 (idle mask not learned)");
     }
-    /* fx-t31 (T23 img31c BOOT.LOG 345, 475): the precision phases met the
-     * chip's RGB deviation (three levels, fx-t24 round 3) with a one-level
-     * allowance and refused perspective at the first pixels (actual
-     * ff0c0d00 at 1:0, ff040d00 at 0:0, two to three levels under the
-     * envelope). The envelope now ends with the same three-level
-     * allowance as the full-size gates; the UV/LOD witness is unchanged. */
-    if (fault==30) {
-        printf("img31 precision bias %d: perspective %s error=%d phase=%u x=%d y=%d actual=%08x\n",-3,
+    /* fx-t31 (T23 img31c BOOT.LOG 345, 475), on review of 4e554abb4: the
+     * precision envelope keeps its one-level allowance. A three-level
+     * colour bias under the precision phases (30) is a fault the gate must
+     * find (4e554abb4 absorbed it); a position model that reproduces the
+     * recorded 640x480 words (34: ff0c0d00 at 1:0 after an exact 0:0) is
+     * refused at phase 1 as the T23 was, and the hardware profile drawn
+     * after the gate records the perspective/affine difference. */
+    if (fault==30 || fault==34) {
+        printf("img31 %s: perspective %s error=%d phase=%u x=%d y=%d actual=%08x\n",
+            fault==30 ? "colour bias -3" : "span reciprocal",
             gpu3d.perspective_qualified ? "qualified" : "refused",gpu3d.precision_error,gpu3d.precision_phase,
             gpu3d.fail_valid ? (int)gpu3d.fail_x : -1,gpu3d.fail_valid ? (int)gpu3d.fail_y : -1,gpu3d.actual);
+#ifndef FX_T31_BEFORE
+        for (unsigned kind=0;kind<SAVAGE3D_PROFILE_KINDS;kind++) {
+            printf("img31 profile kind=%u valid=%u red=",kind,gpu3d.profile.valid[kind]);
+            for (unsigned i=0;i<SAVAGE3D_PROFILE_POINTS;i++) printf("%s%u",i ? "," : "",gpu3d.profile.red[kind][i]);
+            printf("\n");
+        }
+#endif
 #ifdef FX_T31_BEFORE
-        FULL_CHECK(!e && gpu3d.fullsize_qualified && !gpu3d.perspective_qualified && gpu3d.precision_error==-EILSEQ &&
-            gpu3d.precision_phase==1);
+        /* 4e554abb4: the three-level allowance passed the colour fault and
+         * hid the position model's first 268 pixels (refused at x=269). */
+        FULL_CHECK(!e && gpu3d.fullsize_qualified && (fault==30 ? gpu3d.perspective_qualified :
+            !gpu3d.perspective_qualified && gpu3d.fail_valid && gpu3d.fail_x>1));
 #else
-        FULL_CHECK(!e && gpu3d.fullsize_qualified && gpu3d.perspective_qualified && !gpu3d.precision_error);
+        FULL_CHECK(!e && gpu3d.fullsize_qualified && !gpu3d.perspective_qualified && gpu3d.precision_error==-EILSEQ &&
+            gpu3d.precision_phase==1 && gpu3d.fail_valid && !gpu3d.fail_y);
+        FULL_CHECK(gpu3d.profile.valid[0] && gpu3d.profile.valid[1] && gpu3d.profile.valid[2] && gpu3d.profile.valid[3] && !gpu3d.profile.error);
+        if (fault==34 && w==640) {
+            /* The T23 word is ff0c0d00: red 12 reproduced; the model's green
+             * is 12 where the chip kept 13, because a held reciprocal moves
+             * stage 1's y-only coordinate too and the chip did not. */
+            FULL_CHECK(gpu3d.fail_x==1 && (gpu3d.actual>>16&255)==12);
+            /* perspective 12 at x=1 (the reference's 14); the affine ramp
+             * (u -2+1385/65536 .. 2, W 1) reads texel 4.9 at x=0 and 6.5 at
+             * x=1, untouched by the span model. */
+            FULL_CHECK(gpu3d.profile.red[0][1]==12 && gpu3d.profile.red[0][0]==8 &&
+                gpu3d.profile.red[1][0]>=5 && gpu3d.profile.red[1][0]<=6 && gpu3d.profile.red[1][1]>=6 && gpu3d.profile.red[1][1]<=7);
+            /* mip kind: red = 16*LOD+8 with the mock's exact log2 LOD at
+             * 480 rows (3.09): 57; texel-centre kind at the OpenGL centre:
+             * texel -0.47 at x=0 (120), 0.03 at x=8 (8), 0.53 at x=16 (135). */
+            FULL_CHECK(gpu3d.profile.red[2][0]>=56 && gpu3d.profile.red[2][0]<=59);
+            FULL_CHECK(gpu3d.profile.red[3][0]>=116 && gpu3d.profile.red[3][0]<=124 && gpu3d.profile.red[3][8]<=10 &&
+                gpu3d.profile.red[3][10]>=131 && gpu3d.profile.red[3][10]<=139);
+        }
 #endif
     }
     /* fx-t31 (T23 img31c BOOT.LOG 499): 800x600 phase 2 (bilinear-mip,
@@ -758,7 +790,7 @@ static void attachments3d(unsigned w,unsigned h,bool d24,unsigned fault,bool pac
      * 0.5-2^-25 -> raw 7FFF80, read back 0080007F against 00800000), and
      * its one-level RGB deviation at the 5-bit boundary of an RGB565
      * target (8: 8-bit 20 -> 1f packs to 3 against 4: ff182429 vs ff212429). */
-    d24_significant_bits3d=fault==7 ? 16 : 0;
+    d24_significant_bits3d=fault==7 ? 16 : fault==9 ? 15 : 0;
     gate_bias3d=fault==8 ? -1 : 0;
     if (fault==3) corruption3d=1;
     if (fault==4) corruption3d=2;
@@ -768,22 +800,24 @@ static void attachments3d(unsigned w,unsigned h,bool d24,unsigned fault,bool pac
     if (paced) { gpu3d.probe_checkpoint=qualification_checkpoint3d; gpu3d.probe_phase=attachment_phase3d; }
     int e=d24 ? savage3d_depth24_probe(&gpu3d,&reference3d) : savage3d_color565_probe(&gpu3d,&reference3d);
     gpu3d.probe_checkpoint=0; gpu3d.probe_phase=0;
-    bool expected_success=!fault || T31_SUCCESS(fault==7 || fault==8);
-    if (fault==7 || fault==8) printf("img31 attachment %s %ux%u fault=%u: error=%d expected=%08x actual=%08x depth_error=%u x=%d y=%d\n",
+    /* fx-t31: 7 (the chip's 16 significant bits) and 8 (one level at a
+     * 565 boundary) qualify under the exact models; 9 (a 15-bit chip) must
+     * be refused. FX_T31_BEFORE is 4e554abb4, whose bound (raw>>15)+1
+     * accepted 7 and 8 and lets 9 through at the top of the range. */
+    bool expected_success=!fault || fault==7 || fault==8;
+#ifdef FX_T31_BEFORE
+    if (fault==9) expected_success=e==0; /* 4e554abb4's bound: outcome printed, not asserted */
+#endif
+    if (fault>=7 && fault<=9) printf("img31 attachment %s %ux%u fault=%u: error=%d expected=%08x actual=%08x depth_error=%u x=%d y=%d\n",
         d24 ? "D24S8" : "RGB565",w,h,fault,e,gpu3d.expected,gpu3d.actual,gpu3d.max_depth_error,
         gpu3d.fail_valid ? (int)gpu3d.fail_x : -1,gpu3d.fail_valid ? (int)gpu3d.fail_y : -1);
     if (e && expected_success) fprintf(stderr,"attachment d24=%u %ux%u paced=%u error=%d expected=%08x actual=%08x zerror=%u\n",
         d24,w,h,paced,e,gpu3d.expected,gpu3d.actual,gpu3d.max_depth_error);
     FULL_CHECK((e==0)==expected_success);
     FULL_CHECK((d24 ? gpu3d.depth24_qualified : gpu3d.color565_qualified)==expected_success);
-#ifdef FX_T31_BEFORE
-    /* The recorded img31c words: phase 1, the first sampled pixel. */
-    if (fault==7) FULL_CHECK(e==-EILSEQ && gpu3d.expected==0x00800000u && gpu3d.actual==0x0080007fu && gpu3d.max_depth_error==127);
-    /* The owner's textures: the T23 words themselves at 0:0. */
-    if (fault==8) FULL_CHECK(e==-EILSEQ && gpu3d.failed_phase==9 && gpu3d.expected==0xff212429u && gpu3d.actual==0xff182429u &&
-        !gpu3d.fail_x && !gpu3d.fail_y);
-#else
+#ifndef FX_T31_BEFORE
     if (fault==7) FULL_CHECK(gpu3d.max_depth_error>=127 && gpu3d.max_depth_error<=256);
+    if (fault==9) FULL_CHECK(e==-EILSEQ && !gpu3d.depth24_qualified && !gpu3d.lost);
 #endif
     if (fault==1 || fault==2 || fault==4) FULL_CHECK(e==-EILSEQ && !gpu3d.lost && gpu3d.fullsize_qualified);
     if (fault==3 || fault==5) FULL_CHECK(gpu3d.lost && test_engine.quarantined);

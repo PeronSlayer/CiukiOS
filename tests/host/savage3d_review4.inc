@@ -105,25 +105,7 @@ static void joint_layout3d(void)
             bool good=oracle_pixel3d(&g,0,63,a),bad=oracle_pixel3d(&g,0,63,b);
             if (!good || bad) fprintf(stderr,"layout alpha=%u stage=%u pair=%u a=%08x b=%08x good=%d bad=%d\n",alpha,stage,pair,a,b,good,bad);
             FULL_CHECK(good && !bad);
-            /* fx-t31: the Savage oracle ends with the chip's three-level
-             * allowance (PRECISION_COLOR_ALLOWANCE), the GL oracle above
-             * with one. A layout fault whose blended difference stays
-             * within that allowance in every channel is accepted by
-             * policy; one beyond twice the allowance is still refused.
-             * Between the two, the conservative blend interval (DST_COLOR
-             * and SRC_COLOR factors scale the swap down to a few levels and
-             * precision_blend keeps every corner) may accept: printed, not
-             * asserted. */
-            unsigned worst=0;
-            for (unsigned shift=0;shift<32;shift+=8) {
-                unsigned x=a>>shift&255,y=b>>shift&255,delta=x>y ? x-y : y-x;
-                if (delta>worst) worst=delta;
-            }
-            bool savage_bad=precision_pixel(&q,r,0,0,b,1000,4096,8);
-            fprintf(stderr,"review4 layout alpha=%u stage=%u pair=%u a=%08x b=%08x worst=%u savage_accepts_b=%d\n",alpha,stage,pair,a,b,worst,savage_bad);
-            FULL_CHECK(precision_pixel(&q,r,0,0,a,1000,4096,8));
-            if (worst<=PRECISION_COLOR_ALLOWANCE) FULL_CHECK(savage_bad);
-            else if (worst>2*PRECISION_COLOR_ALLOWANCE) FULL_CHECK(!savage_bad);
+            FULL_CHECK(precision_pixel(&q,r,0,0,a,1000,4096,8) && !precision_pixel(&q,r,0,0,b,1000,4096,8));
         }
         if (alpha) {
             g.state.blend=q.state.blend=0; g.state.alpha_test=q.state.alpha_test=1;

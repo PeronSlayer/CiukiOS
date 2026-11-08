@@ -34,7 +34,8 @@ static int query(unsigned dc,const struct gl_hw_format *f,struct gl_hw_caps *out
       result==-EBUSY ? GL_HW_QUERY_BUSY : result<0 ? GL_HW_QUERY_FAILED : GL_HW_QUERY_OK;
     return 0;
   }
-  *out=(struct gl_hw_caps){GL_HW_VERSION,c.generation,c.max_size,c.max_vertices,c.texture_units,c.texture_bytes,c.max_pixel_work,0};
+  *out=(struct gl_hw_caps){GL_HW_VERSION,c.generation,c.max_size,c.max_vertices,c.texture_units,c.texture_bytes,c.max_pixel_work,0,
+    c.polygon_offset};
   return 1;
 }
 static struct ciuki_w32_render3d_args args(struct provider_context *c,unsigned action) {

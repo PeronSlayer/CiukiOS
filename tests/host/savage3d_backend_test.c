@@ -83,8 +83,15 @@ static bool background_minimum3d;
  * a pixel above the centre the scalar reference uses, so a centre exactly
  * on a hypotenuse x+y=c is inside for the hardware and a top-left-rule
  * tie for the reference. Raster gates only (precision_phase==0). */
-struct sampling_model3d { unsigned interpolant_bits, address_bits, filter_bits; bool round_weights, affine, integer_center; long double bias; unsigned address_integer_bits; };
-static struct sampling_model3d sampling3d={24,12,8,false,false,false,0,14};
+/* fx-t31 review: span_reciprocal N models a perspective divide that takes
+ * the reciprocal of 1/W once per N-pixel span (hardware x multiple of N)
+ * and multiplies each pixel's interpolated U/W by it. With N=2 the 640x480
+ * ramp of precision phase 0 gives the T23's ff0c0d00 at 1:0 (texel 12.1
+ * against the reference's 14.4) while 0:0 stays exact, as recorded
+ * (img31c BOOT.LOG 345). No single such model also gives the 1024x768
+ * ff040d00 at 0:0 (475); the hardware profile records decide. */
+struct sampling_model3d { unsigned interpolant_bits, address_bits, filter_bits; bool round_weights, affine, integer_center; long double bias; unsigned address_integer_bits; unsigned span_reciprocal; };
+static struct sampling_model3d sampling3d={24,12,8,false,false,false,0,14,0};
 static unsigned probe_filter_bits3d;
 static unsigned probe_address_bits3d;
 static long double probe_lod_bias3d;
@@ -224,6 +231,13 @@ static void raster3d(void)
             if (!(stage ? second : textured)) continue;
             long double *us=stage ? u1 : u,*vs=stage ? v1 : v;
             long double denom=interpolant3d(rhw/area);
+            if (sampling3d.span_reciprocal) {
+                long double sx=floorl((long double)xx/sampling3d.span_reciprocal)*sampling3d.span_reciprocal+0.5L;
+                long double sa=(x[1]-sx)*(y[2]-py)-(y[1]-py)*(x[2]-sx);
+                long double sb=(x[2]-sx)*(y[0]-py)-(y[2]-py)*(x[0]-sx);
+                long double sc=area-sa-sb;
+                denom=interpolant3d((sa*rw[0]+sb*rw[1]+sc*rw[2])/area);
+            }
             long double uu=interpolant3d((a*interpolant3d(us[0]*rw[0])+b*interpolant3d(us[1]*rw[1])+c*interpolant3d(us[2]*rw[2]))/area)/denom;
             long double vv=interpolant3d((a*interpolant3d(vs[0]*rw[0])+b*interpolant3d(vs[1]*rw[1])+c*interpolant3d(vs[2]*rw[2]))/area)/denom;
             if (sampling3d.affine) { uu=(a*us[0]+b*us[1]+c*us[2])/area; vv=(a*vs[0]+b*vs[1]+c*vs[2])/area; }
@@ -1103,8 +1117,10 @@ int main(int argc,char **argv)
      * (30), its 16-significant-bit 24-bit Z (attachment 7), its deviation at
      * an RGB565 boundary (attachment 8) and the 800x600 REPEAT seam (33). */
     else if (argc==2 && !strcmp(argv[1],"img31")) {
-        fullsize3d(640,480,30); fullsize3d(1024,768,30);
+        fullsize3d(640,480,30);
+        fullsize3d(640,480,34); fullsize3d(1024,768,34);
         attachments3d(640,480,true,7,false); attachments3d(1024,768,true,7,false);
+        attachments3d(640,480,true,9,false);
         attachments3d(640,480,false,8,false); attachments3d(1024,768,false,8,false);
         fullsize3d(800,600,33);
     }

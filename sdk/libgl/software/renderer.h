@@ -45,6 +45,10 @@ struct sw_state {
   struct sw_unit unit[2];
   /* Optional D24/S8 attachments; absent attachments preserve native D16. */
   uint32_t *depth24;
+  /* fx-t31: significant bits the hardware target keeps of a 24-bit depth
+   * word (0 = exact). The scalar path stores and compares the same
+   * truncated word so passes split across paths agree (Savage: 16). */
+  unsigned depth24_bits;
   uint8_t *stencil;
   int stencil_test, stencil_func, stencil_ref;
   unsigned stencil_mask, stencil_write_mask;

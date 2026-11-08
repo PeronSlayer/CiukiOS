@@ -83,16 +83,71 @@ remain unchanged", fx-t24 round 3), so the same chip that passes the
 full-size gates at three levels must fail the precision gate at its first
 pixel whose deviation exceeds one.
 
-**Decision: the reference is wrong.** The oracle's final channel
-allowance is now `SAVAGE3D_COLOR_ERROR` (three levels,
-`PRECISION_COLOR_ALLOWANCE` in `savage3d_precision.h`). The common
-(u,v,LOD) witness within 1/16 texel, the 8 filter-fraction bits, the LOD
-delta and the phase-6 filter-level count (≥192 distinct values) are
-unchanged: a three-level slack can be traded for position only where the
-texture changes by 48 levels per texel (the 0/255 checker phases), i.e. for
-0.012 texel. The two recorded pixels now qualify (12 within 11..18, 4
-within 4..10); the remaining 22 phases have never run on the T23. The
-`[3d] precision` record carries the allowance (`allowance=3`).
+**First decision (commit 4e554abb4) and its review.** The first fix widened
+the oracle's final channel allowance to the three-level colour policy. The
+independent review rejected it: in phase 0 the red channel *is* the sampled
+texel column (one level per texel), so `12` against `14.4` and `4` against
+`6.9` are texel **position** deviations of 2.4 and 2.9 texels (0.4 and 0.7
+pixel at the edge gradient of 6.4 and 4 texels per pixel), and a three-level
+allowance buys three texels of position on every ramp phase while the
+0/255 checker phases (never run on hardware) would still refuse. The
+allowance is back to one level (`PRECISION_COLOR_ALLOWANCE 1`, as
+savage-fullsize-admission.md round 2 declares), so the gate keeps refusing
+these words until their cause is known.
+
+**What the setup check found (review item 1).**
+
+- *Sample position.* `savage3d_hw_triangle_packet` sends every draw,
+  precision scenes included, with Mesa's SUBPIXEL_X −0.5 / SUBPIXEL_Y −0.375
+  (savagecontext.h 318–319, applied in savageCalcViewport 696–698): the
+  chip's integer raster position *i* is window *x* = *i*+0.5, the pixel
+  centre the reference samples in X; the Y eighth is irrelevant to phase 0,
+  whose u/w and 1/w planes do not depend on y (both left vertices share x,
+  W and u). Consistent.
+- *W and texture coordinates.* Mesa's Savage4 vertex carries W = 1/w from
+  `EMIT_4F_VIEWPORT` (the NDC w) and plain s,t from `EMIT_2F`
+  (savagetris.c 957, 983); the chip forms u·W itself. Ours is the same
+  (`draw_packet`: `savage3d_fixed_ieee(rhw)`, `signed_ieee(u)`). Consistent.
+- *Texel centre.* The reference uses OpenGL's u·w−0.5; the chip's
+  convention is documented nowhere (RE046-B p. 190–198). A half-texel
+  convention would shift phase 0 by +0.5 texel (red higher), not lower by
+  2.4–2.9, so it is not this cause; it is now measured (profile kind 3).
+- *LOD bias unit.* RE046-B p. 190–191 define MIPMAP LEVEL BIAS as S4.4
+  (bits 11–3), so dBias 10 is +0.625 level; Mesa writes `LodBias*32 + 10`
+  into the same 9-bit field (savagetex.c 1374, savage_3d_reg.h 152), i.e.
+  it treats the field as S3.5 and its own comment measures the needed
+  offset as "~0.3". Phase 0 is not mipmapped (EM=0, bias 8 pinned by the
+  minimum), so the unit cannot cause this refusal; it decides the 800x600
+  question below and is now measured (profile kind 2).
+- *Perspective.* No uniform position offset fits the three data points
+  (0:0 exact at 640x480, 1:0 low by 2.4 texels, 0:0 low by 2.9 at
+  1024x768). A perspective divide that takes the reciprocal of 1/W once per
+  two-pixel span and multiplies each pixel's interpolated u/W by it gives
+  the 640x480 red words exactly (0:0 exact, 1:0 → texel 12.1 → `0c`) and
+  is the fixture's position model (`sampling3d.span_reciprocal`); it does
+  not give the 1024x768 `04` at 0:0, and it moves stage 1's y-only
+  coordinate as well (green 12 in the fixture) where the chip kept green
+  `0d` exact at both failing pixels. The chip's deviation is therefore in
+  the x-varying interpolant of stage 0 (u/W or its plane), not in a shared
+  1/W or divide. The host cannot settle the perspective arithmetic of the
+  chip.
+
+**Hardware diagnostics added (review items 1 and 7).** After the precision
+gate, qualified or refused, `precision_profile` draws four scenes on the
+same allocations and records row 0's red at x = 0..8, 12, 16, 32, 64, 128,
+256 and w−1 (`[3d] precision_profile kind=… red=…`, never a decision input):
+`perspective` (phase 0 as drawn), `affine` (the same ramp with every W = 1:
+a difference between the two is the perspective divide, a shared deviation
+is sample position or texel addressing), `mip` (stage 0 a texture whose
+level *l* is red 16·*l*+8, TRILINEAR, sixteen repeats, so red = 16·LOD+8:
+with GL LOD log2(16·256/h) = 3.09/2.77/2.42 at 480/600/768 rows, an S4.4
+bias reads +0.625 above it, Mesa's ×32 reading +0.3125, and a lower native
+LOD shows as such), and `centre` (0/255 texel columns magnified sixteen
+times: with the OpenGL centre u·w−0.5 the pixel centres read 120 at x=0,
+8 at x=8 and 135 at x=16; a half-texel convention moves the profile by
+eight pixels). The next T23 log therefore gives the chip's
+sampling position profile, its LOD and bias unit and its texel-centre
+convention in four lines.
 
 ## 2. D24S8 — `depth_error=127 expected=00800000 actual=0080007f`
 
@@ -122,20 +177,40 @@ is specific to the fixed conversion, which is what we and Mesa's default
 use. D16 is exact to one level in the same gates because 16 bits are all
 it stores.
 
-**Decision: the reference is wrong.** No document promises 24-bit
+**Decision: the reference is wrong, and two consumers of the 24-bit depth
+must follow the chip (review items 2–4).** No document promises 24-bit
 interpolation precision; the chip's conversion is documented only by its
-own output. The gate keeps the stencil byte, the compare semantics, the
-clear and the write mask exact and allows the depth component the
-truncation bound of 16 significant bits: for a stored word in
-[2^e, 2^(e+1)) the error is below 2^(e−15), i.e. `allowed = (raw>>15)+1`
-with `raw = 0xffffff ^ reference_z` (256 at the top of the range, 1 at the
-far plane). The recorded 127 at raw `0x7fffff` is inside; a wrong plane, a
-missing write or a stencil fault is still thousands of levels away.
-`depth_error=` in the `[3d] attachment` record now shows the chip's real
-deviation (expected ≤ 256). Changing the hardware state to Mesa's
-`float_depth` (zExpOffset 32, FZ=1) would change the stored format and
-the clear/readback/stencil contract; it is not a stability fix and is not
-done.
+output. The gate models that output exactly: the stored word (the readback
+XOR undone) must equal the reference's reversed word, or that word ±1 (the
+reference rounds its own interpolation to one step), with every bit below
+2^(e−15) cleared (`savage3d_d24_truncate`, `SAVAGE3D_D24_SIGNIFICANT_BITS`
+16), or the untruncated word itself (a device keeping all 24 bits, as the
+host fixture's ideal model does). Whether the chip scales the truncated
+fraction back by 2^24 (the cleared word) or by 2^24−1 (one step below it)
+is not separable with the one sample, where both give `7FFF80`; both are
+accepted. A 15- or 17-bit chip (fixture attachment fault 9: 15 bits,
+refused), a rounding chip (its word exceeds the reference's truncation
+except at a step boundary), a wrong plane, a missing write or a stencil
+fault all fail; the recorded `7FFF80` for `7FFFFF` passes. The
+first fix's bound `(raw>>15)+1` (up to 512 near the top, and satisfied by a
+15-bit chip) is gone. `depth_error=` reports the measured maximum (≤256).
+
+- *Polygon offset.* OpenGL 1.1 §4.1.4 defines the offset as m·factor +
+  r·units with r "the minimum resolvable difference in window coordinate
+  depth values"; Mesa's float-depth commit e3748eb1 notes that on this
+  chip the offset unit has to be "as big as the lowest resolution of depth
+  values". The GL engine applied units as raw 24-bit steps, so Quake III's
+  `glPolygonOffset(-1,-2)` marks and Half-Life decals would z-fight on a
+  target that resolves 256 steps near the camera. The previously unused
+  `ciuki_r3d_caps.polygon_offset` (abi.h, layout unchanged, row already in
+  the ABI oracle) now carries the D24S8 unit: Savage reports 2^(24−16) =
+  256 when D24S8 is qualified; `gl_hw_caps.depth_unit` receives it and
+  `engine.c` multiplies `offset_units` by it for 24-bit contexts.
+- *Scalar fallback.* `gl_hw_software` reads hardware depth back and the
+  scalar path then wrote exact 24-bit words, so a GL_EQUAL/GL_LEQUAL pass
+  split across the two paths disagreed. `sw_state.depth24_bits` (16 on a
+  Savage D24 context, from the same unit) makes the scalar path store and
+  compare the chip's truncated word.
 
 ## 3. RGB565 — `expected=ff212429 actual=ff182429 x=0 y=0`
 
@@ -160,13 +235,15 @@ reference sits at a boundary.
 **Decision: the reference is wrong.** `fullsize_compare` compares RGB565
 targets in packed 5/6/5 fields, one quantum apart at most (reported as
 expanded levels in `channel_error=`); ARGB8888 targets keep the three-level
-rule. Truncation versus rounding in the chip is not separable from this
+rule. The `[3d] attachment` record names the rule (`allowance=9` for
+RGB565: one quantum, at most nine expanded levels; `allowance=256` for
+D24S8: the largest truncation step) and now carries `channel_error=`. Truncation versus rounding in the chip is not separable from this
 sample (a rounding chip would also be within one quantum) and does not
 need to be.
 
 ## 4. Full-size 800x600 — `phase=9 channel_error=4 x=80 y=224 expected=bf263235 actual=c0223034`
 
-**Decoding.** Phase 3 of the full-size gate (`fullsize_scene(2)`): blend
+**Decoding (corrected on review).** Phase 3 of the full-size gate (`fullsize_scene(2)`): blend
 SRC_ALPHA/INV_SRC_ALPHA of vertex alpha 0x80 over phase 0's colour
 (`ff252a2a` at this pixel), stage 0 BILINEAR_MIP and stage 1 TRILINEAR,
 REPEAT at 16 repeats, with the owner's gate textures (ramps 96+x·32/side
@@ -177,13 +254,18 @@ sampled stage 0 one level below the reference's (LOD 2.77 taken at level
 2). Red and green depend on where in texel space the bilinear filter sat:
 row 224 at 800x600 has v = 5.9867, which places both textures inside the
 REPEAT seam cell (texel 31.07 of the 32-texel level), where the ramp
-jumps from 127 back to 96; a half-texel address offset at that level
-mixes 60 % of the wrapped texel instead of 7 %, and with the level choice
-reproduces R `20`, G `36`, B `3d` → after the blend `22 30 34`, the
-recorded word (alpha `c0` against `bf` is a one-level blend rounding, within
-policy). At 640x480 and 1024x768 no sampled row (y%16 == 0 or the last
-row) falls that deep into a seam cell, which is why they passed at
-`channel_error=3`.
+jumps from 127 back to 96. One arithmetic fit of the word (a level below
+the reference plus a half-texel address offset in the seam cell) was
+offered in the first version of this document; the review points out that
+a half-texel offset contradicts the 1/16-texel policy the 0/255 checker
+phases enforce and would have failed them outright, so that fit is
+withdrawn as an explanation. What stands: the deviation sits in a REPEAT
+seam cell, where any LOD or sub-texel difference the chip has (undocumented
+in RE046-B; Mesa's LOD remark) is multiplied by a 32-level jump, and at
+640x480 and 1024x768 no sampled row (y%16 == 0 or the last row) falls that
+deep into a seam cell, which is why they passed at `channel_error=3`. The
+chip's LOD, bias unit and texel-centre convention are now measured by the
+profile diagnostics above, in the same boot and the same modes.
 
 **What the documents say.** RE046-B gives MIPMAP LEVEL BIAS as S4.4 and MAX
 D LEVEL (p. 190–191) and no LOD or filter arithmetic; the D performance
@@ -196,7 +278,7 @@ three-level deviation. A flat three-level comparison cannot hold on a
 REPEAT seam, so the fixture violated the assumptions of its own
 reference, exactly as the fx-t30 (a) fixture sampled an edge tie.
 
-**Decision: the fixture is wrong.** The gate textures (owner
+**Decision: the fixture is wrong (unchanged on review).** The gate textures (owner
 `scratch_create`, fixture `gate_texture3d`, the reference-cost scene) are
 now triangle waves of the same range (0..32), continuous across the wrap
 (levels of four texels or less are flat). The scene's purpose (blend,
@@ -237,43 +319,49 @@ refusals are counted, not logged.
 
 - `tests/host/savage3d_backend_test.c`, `savage3d_fullsize.inc`,
   `savage3d_sampling.inc`: mock properties `precision_bias3d` (−3 levels
-  under the precision phases), `d24_significant_bits3d` (16: the stored
-  Z keeps 16 significant bits of the sent float), `gate_bias3d` (−1 level
-  on the full-size/attachment scenes), `gate_lod_bias3d` and
-  `sampling3d.bias` (−0.3 octave and +0.5 texel on the full-size phases);
-  the fixture's gate textures are the owner's (`gate_texture3d`, seamed
-  under `FX_T31_BEFORE`); faults 30 (precision), 33 (800x600 seam) and
-  attachment faults 7 (D24) and 8 (RGB565); case `img31`.
-- Old code (`-DFX_T31_BEFORE`, HEAD `savage3d.c`/`savage3d_precision.h`,
-  seamed textures): refused with the log's own words — precision
-  `phase=1 x=0 y=0`, D24S8 `expected=00800000 actual=0080007f
-  depth_error=127`, RGB565 `expected=ff212429 actual=ff182429 x=0 y=0`,
-  800x600 `phase=9 channel=4` with the log's reference hash `7b791ac5`.
-- New code (`shader img31`, 7 min 35 s): precision qualified at both
-  modes (23 phases under a −3 bias), D24S8 qualified (`depth_error=256`,
-  the bound), RGB565 qualified, 800x600 qualified (`samples=124800`).
-- Suites (`nice -n 19`): `test_render3d` 31 OK (2589 s), `test_libgl`
-  4 of 5 ok with the installed-SDK parity assertion waiting for the
-  lead's SDK rebuild (fresh builds reproducible), `test_display_driver_model`
-  14 OK, `test_savage_family` 1 OK, `test_selftest` 13 OK,
-  `test_splash_progress` 4 OK, `test_savage_qualification` 13 OK,
-  `test_savage_cost` 1 OK.
+  under the precision phases), `sampling3d.span_reciprocal` (the position
+  model: reciprocal of 1/W held per N-pixel span), `d24_significant_bits3d`
+  (16: the stored Z keeps 16 significant bits of the sent float),
+  `gate_bias3d` (−1 level on the full-size/attachment scenes),
+  `gate_lod_bias3d` and `sampling3d.bias` (−0.3 octave and +0.5 texel on
+  the full-size phases); the fixture's gate textures are the owner's
+  (`gate_texture3d`, seamed under `FX_T31_BEFORE`); faults 30 (colour
+  bias), 34 (position model), 33 (800x600 seam) and attachment faults 7
+  (D24, 16 bits), 8 (RGB565) and 9 (a 15-bit D24 word); case `img31`. The profile records are printed by
+  the fixture (`img31 profile kind=…`).
+- Against 4e554abb4 (`-DFX_T31_BEFORE`, that commit's `savage3d.c` and
+  `savage3d_precision.h`): fault 30 is *accepted* (the three-level
+  allowance absorbed a colour fault) and fault 34 is refused only at
+  x=269 (the first 268 pixels' position deviations absorbed); against the
+  fx-t30 sources the img31c words themselves (precision `phase=1 x=0 y=0`,
+  D24S8 `00800000/0080007f depth_error=127`, RGB565 `ff212429/ff182429
+  x=0 y=0`, 800x600 `phase=9 channel=4` with the log's reference hash
+  `7b791ac5`) were reproduced in the first round.
+- New code: fault 30 refused at phase 1 (0:0, `ff050b00`); fault 34 refused
+  at phase 1, 1:0, red `0c` (the T23's), with the profile's perspective
+  red 8,12 at x=0,1 against the affine ramp's 6,7, mip red 57 (16·3.06+8
+  at 480 rows) and centre 120/8/135 at x=0/8/16; D24S8 and RGB565
+  attachments qualify under the exact truncation model and the packed-field
+  rule; 800x600 fault 33 qualifies. Figures in the report.
 - `tests/host/test_savage_cost.py`: golden `4b099ac1`.
-- `tests/host/savage3d_review4.inc` (joint layout): the Savage oracle's
-  RG-swap checks now follow the allowance: a blended swap within three
-  levels is accepted by policy, one beyond six is refused, the band
-  between (DST_COLOR/SRC_COLOR pairs scale the swap to four levels and the
-  conservative blend interval accepts) is printed, not asserted. The GL
-  oracle's one-level checks are unchanged.
+- `tests/host/savage3d_review4.inc`: unchanged from fx-t30 (the one-level
+  allowance is back).
 
 ## Records to read on the next T23 boot
 
-1. `[3d] precision result=qualified ... delta_q16=4096 filter_bits=8
-   phase=0 samples=<n> levels0=<≥192> levels1=<≥192>` at 640x480 and
-   1024x768; a refusal now names `phase=` (2..23 are new ground) and
-   `x= y= actual=`.
-2. `[3d] attachment format=D24S8 result=qualified ... depth_error=<≤256>`
-   and `format=RGB565 result=qualified ... channel_error=<≤9>` per mode.
+1. `[3d] precision result=… allowance=1 …`: the phase-0 refusal is
+   expected to recur at the same pixels (`x=1 y=0 actual=ff0c0d00`,
+   `x=0 y=0 actual=ff040d00`) until its cause is found; then the four
+   `[3d] precision_profile kind=perspective|affine|mip|centre … x=0,1,2,…
+   red=…` lines per mode: perspective against affine at the same x
+   separates the perspective arithmetic from position/addressing; `mip`
+   red = 16·LOD+8 (GL LOD 3.09/2.42 at 480/768 rows: 57/47 exact, 67/57
+   with +0.625, 62/52 with +0.3125) decides the dBias unit; `centre`
+   120/8/135 at x=0/8/16 confirms the OpenGL texel centre, a shift by eight
+   pixels a half-texel convention.
+2. `[3d] attachment format=D24S8 result=qualified … depth_error=<≤256>
+   allowance=256` and `format=RGB565 result=qualified … channel_error=<≤9>
+   allowance=9` per mode; D24S8 phases 2..33 are new ground.
 3. `[3d] fullsize result=qualified ... width=800 height=600
    channel_error=<≤3> reference=<new hash>` (the reference hash is no
    longer `7b791ac5`).

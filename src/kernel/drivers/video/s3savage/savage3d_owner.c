@@ -909,13 +909,29 @@ static int fullsize_diagnostic(struct render3d_service **scratch)
         device.reference_checksum,device.hardware_checksum,device.max_channel_error,device.max_depth_error,
         device.fullsize_us,device.failed_phase,device.guard_offset,device.lost,
         full_sample ? (int)device.fail_x : -1,full_sample ? (int)device.fail_y : -1);
-    /* fx-t31: allowance= is the envelope's final channel allowance
-     * (SAVAGE3D_COLOR_ERROR, the Savage colour policy), one level before. */
+    /* fx-t31: allowance= is the envelope's final channel allowance (one
+     * level, savage-fullsize-admission.md round 2). */
     klog("[3d] precision result=%s error=%d delta_q16=%u filter_bits=%u lod_delta_q8=16 allowance=%u phase=%u samples=%u levels0=%u levels1=%u expected=%08x actual=%08x x=%d y=%d",
         device.perspective_qualified ? "qualified" : "refused",device.precision_error,
-        device.sample_delta_q16,device.filter_fraction_bits,SAVAGE3D_COLOR_ERROR,device.precision_phase,device.precision_samples,
+        device.sample_delta_q16,device.filter_fraction_bits,1u /* PRECISION_COLOR_ALLOWANCE, savage3d_precision.h */,device.precision_phase,device.precision_samples,
         device.measured_filter_levels[0],device.measured_filter_levels[1],device.expected,device.actual,
         precision_sample ? (int)device.fail_x : -1,precision_sample ? (int)device.fail_y : -1);
+    /* fx-t31 review: the hardware sampling profile (savage3d.c
+     * precision_profile): row 0 red at x= for the perspective ramp, the
+     * affine ramp, the mip-level texture (red=16*LOD+8) and the texel-centre
+     * pattern. Evidence for the next trial, never a decision input. */
+    static const char *const kinds[SAVAGE3D_PROFILE_KINDS]={"perspective","affine","mip","centre"};
+    const struct savage3d_precision_profile *pf=&device.profile;
+    for (unsigned kind=0;kind<SAVAGE3D_PROFILE_KINDS;kind++) {
+        char xs[SAVAGE3D_PROFILE_POINTS*5],reds[SAVAGE3D_PROFILE_POINTS*4]; unsigned nx=0,nr=0;
+        for (unsigned i=0;i<SAVAGE3D_PROFILE_POINTS;i++) {
+            nx+=(unsigned)ksnprintf(xs+nx,sizeof(xs)-nx,"%s%u",i ? "," : "",pf->x[i]);
+            nr+=(unsigned)ksnprintf(reds+nr,sizeof(reds)-nr,"%s%u",i ? "," : "",pf->valid[kind] ? pf->red[kind][i] : 0);
+        }
+        klog("[3d] precision_profile kind=%s width=%u height=%u row=0 valid=%u error=%d engine_us=%llu elapsed_us=%llu x=%s red=%s",
+            kinds[kind],device.mode_width,device.mode_height,pf->valid[kind],
+            pf->valid[kind] ? 0 : pf->error,(unsigned long long)pf->us,(unsigned long long)pf->elapsed_us,xs,reds);
+    }
     return e;
 }
 static int attachment_diagnostic(struct render3d_service **scratch,bool depth24)
@@ -940,9 +956,14 @@ static int attachment_diagnostic(struct render3d_service **scratch,bool depth24)
     }
     device.depth24_testing=device.color565_testing=false;
     if (reference) { (void)render3d_close(reference); host_free(0,reference); }
-    klog("[3d] attachment format=%s result=%s error=%d width=%u height=%u depth_error=%u expected=%08x actual=%08x quarantined=%u budget=%s x=%d y=%d",
+    /* fx-t31: allowance= names the comparison rule of the format: D24S8
+     * depth words truncated to SAVAGE3D_D24_SIGNIFICANT_BITS significant bits
+     * (the largest step, 2^(24-16)); RGB565 one packed quantum (at most 9
+     * expanded levels). channel_error/depth_error report the measured
+     * maximum under that rule. */
+    klog("[3d] attachment format=%s result=%s error=%d width=%u height=%u depth_error=%u channel_error=%u allowance=%u expected=%08x actual=%08x quarantined=%u budget=%s x=%d y=%d",
         depth24 ? "D24S8" : "RGB565",(depth24 ? device.depth24_qualified : device.color565_qualified) ? "qualified" : "refused",e,device.mode_width,device.mode_height,
-        device.max_depth_error,device.expected,device.actual,device.lost,budget_reason ? budget_reason : "ok",
+        device.max_depth_error,device.max_channel_error,depth24 ? 1u<<(24-SAVAGE3D_D24_SIGNIFICANT_BITS) : 9u,device.expected,device.actual,device.lost,budget_reason ? budget_reason : "ok",
         e==-EILSEQ && device.fail_valid ? (int)device.fail_x : -1,e==-EILSEQ && device.fail_valid ? (int)device.fail_y : -1);
     return e;
 }

@@ -291,6 +291,15 @@ void gl_hw_probe(struct gl_context *c) {
     }
   }
   reason="qualified";
+  /* fx-t31 review (Mesa e3748eb1: the fixed 24-bit Z's "lowest resolution
+   * of depth values" sets the polygon-offset unit): adopt the device's
+   * unit, and quantize scalar-path depth writes the same way so a
+   * GL_EQUAL/GL_LEQUAL pass drawn on the CPU over hardware depth agrees. */
+  if (c->depth_bits==24 && caps.depth_unit>1) {
+    c->depth_unit=caps.depth_unit;
+    unsigned bits=0; while ((1u<<bits)<caps.depth_unit) bits++;
+    c->sw.depth24_bits=(1u<<bits)==caps.depth_unit && bits<24 ? 24-bits : 0;
+  }
 selected:
   if (c->path_reason!=reason || c->path_hardware!=(unsigned)gl_hw_active(c)) {
     c->path_reason=reason; c->path_hardware=gl_hw_active(c);
