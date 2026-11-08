@@ -58,9 +58,12 @@ static void resources(struct render3d_resource storage[R3D_REFS],
         if (i==2 || i==4) for (unsigned level=0;level<r[i]->levels;level++) {
             unsigned side=r[i]->width>>level; if (!side) side=1;
             uint32_t *p=(void *)((uint8_t *)r[i]->shadow+r[i]->level_offset[level]);
-            for (unsigned y=0;y<side;y++) for (unsigned x=0;x<side;x++)
-                p[y*side+x]=0xff000000u|((96+x*32/side+level*4)<<16)|
-                    ((112+y*32/side+level*4)<<8)|(128+level*4+i);
+            /* fx-t31: the owner's seamless triangle-wave ramps (gate_ramp). */
+            for (unsigned y=0;y<side;y++) for (unsigned x=0;x<side;x++) {
+                unsigned tx=x*64/side,ty=y*64/side;
+                unsigned rx=side<8 ? 16 : tx<32 ? tx : 64-tx,ry=side<8 ? 16 : ty<32 ? ty : 64-ty;
+                p[y*side+x]=0xff000000u|((96+rx+level*4)<<16)|((112+ry+level*4)<<8)|(128+level*4+i);
+            }
         }
     }
 }

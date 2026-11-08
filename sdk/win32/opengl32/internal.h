@@ -69,6 +69,12 @@ struct gl_context {
   HDC dc;
   unsigned tid, format;
   unsigned depth_bits, stencil_bits, doublebuffer, clear_stencil;
+  /* fx-t31: polygon-offset unit of the qualified device for this context's
+   * 24-bit depth (gl_hw_caps.depth_unit), 1 for one step. Once a hardware
+   * target was used its depth words have the device's resolution, so the
+   * unit and the scalar path's matching quantization (sw.depth24_bits)
+   * stay for the context's life. */
+  unsigned depth_unit;
   unsigned draw_buffer, read_buffer;
   uint32_t *back_color, *front_color;
   GLContext tiny;
@@ -115,6 +121,7 @@ struct gl_context {
 int gl_target(HDC, unsigned *, unsigned *, unsigned *);
 void gl_census_open(struct gl_context *);
 void gl_sw_record(const struct gl_context *, int);
+void gl_hw_refusal_record(struct gl_context *, unsigned, const struct sw_vertex *, const char *);
 void gl_census_draw(struct gl_context *, const struct sw_vertex *);
 void gl_census_clear(struct gl_context *, unsigned);
 void gl_census_frame(struct gl_context *);

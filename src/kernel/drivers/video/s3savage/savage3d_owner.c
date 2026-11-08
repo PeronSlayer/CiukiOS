@@ -807,6 +807,26 @@ static void host_free(void *ctx,void *data)
 }
 static uint64_t host_now(void *ctx)
 { (void)ctx; return device.engine->io.now_us(device.engine->io.ctx); }
+/* fx-t31 (T23 img31c BOOT.LOG 499: 800x600 full-size phase 2 refused at
+ * 80:224, channel_error=4; 640x480 and 1024x768 passed at 3). The gate
+ * textures were ramps 96+x*32/side that jump back by 32 levels from texel
+ * side-1 to texel 0. Phase 2 samples them with REPEAT at 16 repeats, a
+ * bilinear-mip and a trilinear unit, so the seam cell is filtered once per
+ * repeat; at 800x600 a sampled row (224) falls inside it. There the
+ * admitted sampling policy alone (1/16 texel, 1/16 octave,
+ * savage-fullsize-admission.md round 2) moves the bilinear result by two
+ * levels, and the chip's accepted three-level deviation adds to it, so a
+ * flat three-level comparison cannot hold on a seam. RE046-B documents no
+ * LOD or filter arithmetic and Mesa 7.7 savagetex.c 52-55 records the
+ * family's LOD as only approximately GL's. The ramp is now a triangle wave
+ * of the same range (0..32), continuous across the wrap; levels of four
+ * texels or less are flat (no wave fits), as the small mips of fx-t24. */
+static unsigned gate_ramp(unsigned x,unsigned side)
+{
+    if (side<8) return 16;
+    unsigned t=x*64/side;
+    return t<32 ? t : 64-t;
+}
 static int scratch_create(struct render3d_service **out,unsigned width,unsigned height,bool full,bool hardware)
 {
     /* The existing inventory-derived pool must contain both mip chains and
@@ -838,7 +858,7 @@ static int scratch_create(struct render3d_service **out,unsigned width,unsigned 
                 for (unsigned y=0;y<side && !e;y++) {
                     e=probe_checkpoint(0); if (e) break;
                     for (unsigned x=0;x<side;x++)
-                    pixels[offset+y*side+x]=0xff000000u|((96+x*32/side+level*4)<<16)|((112+y*32/side+level*4)<<8)|(128+level*4+i);
+                    pixels[offset+y*side+x]=0xff000000u|((96+gate_ramp(x,side)+level*4)<<16)|((112+gate_ramp(y,side)+level*4)<<8)|(128+level*4+i);
                 }
                 desc.image[level]=(struct render3d_texture_image){pixels+offset,side*side*4,side*4};
                 offset+=side*side;
@@ -889,11 +909,29 @@ static int fullsize_diagnostic(struct render3d_service **scratch)
         device.reference_checksum,device.hardware_checksum,device.max_channel_error,device.max_depth_error,
         device.fullsize_us,device.failed_phase,device.guard_offset,device.lost,
         full_sample ? (int)device.fail_x : -1,full_sample ? (int)device.fail_y : -1);
-    klog("[3d] precision result=%s error=%d delta_q16=%u filter_bits=%u lod_delta_q8=16 phase=%u samples=%u levels0=%u levels1=%u expected=%08x actual=%08x x=%d y=%d",
+    /* fx-t31: allowance= is the envelope's final channel allowance (one
+     * level, savage-fullsize-admission.md round 2). */
+    klog("[3d] precision result=%s error=%d delta_q16=%u filter_bits=%u lod_delta_q8=16 allowance=%u phase=%u samples=%u levels0=%u levels1=%u expected=%08x actual=%08x x=%d y=%d",
         device.perspective_qualified ? "qualified" : "refused",device.precision_error,
-        device.sample_delta_q16,device.filter_fraction_bits,device.precision_phase,device.precision_samples,
+        device.sample_delta_q16,device.filter_fraction_bits,1u /* PRECISION_COLOR_ALLOWANCE, savage3d_precision.h */,device.precision_phase,device.precision_samples,
         device.measured_filter_levels[0],device.measured_filter_levels[1],device.expected,device.actual,
         precision_sample ? (int)device.fail_x : -1,precision_sample ? (int)device.fail_y : -1);
+    /* fx-t31 review: the hardware sampling profile (savage3d.c
+     * precision_profile): row 0 red at x= for the perspective ramp, the
+     * affine ramp, the mip-level texture (red=16*LOD+8) and the texel-centre
+     * pattern. Evidence for the next trial, never a decision input. */
+    static const char *const kinds[SAVAGE3D_PROFILE_KINDS]={"perspective","affine","mip","centre"};
+    const struct savage3d_precision_profile *pf=&device.profile;
+    for (unsigned kind=0;kind<SAVAGE3D_PROFILE_KINDS;kind++) {
+        char xs[SAVAGE3D_PROFILE_POINTS*5],reds[SAVAGE3D_PROFILE_POINTS*4]; unsigned nx=0,nr=0;
+        for (unsigned i=0;i<SAVAGE3D_PROFILE_POINTS;i++) {
+            nx+=(unsigned)ksnprintf(xs+nx,sizeof(xs)-nx,"%s%u",i ? "," : "",pf->x[i]);
+            nr+=(unsigned)ksnprintf(reds+nr,sizeof(reds)-nr,"%s%u",i ? "," : "",pf->valid[kind] ? pf->red[kind][i] : 0);
+        }
+        klog("[3d] precision_profile kind=%s width=%u height=%u row=0 valid=%u error=%d engine_us=%llu elapsed_us=%llu x=%s red=%s",
+            kinds[kind],device.mode_width,device.mode_height,pf->valid[kind],
+            pf->valid[kind] ? 0 : pf->error,(unsigned long long)pf->us,(unsigned long long)pf->elapsed_us,xs,reds);
+    }
     return e;
 }
 static int attachment_diagnostic(struct render3d_service **scratch,bool depth24)
@@ -918,9 +956,14 @@ static int attachment_diagnostic(struct render3d_service **scratch,bool depth24)
     }
     device.depth24_testing=device.color565_testing=false;
     if (reference) { (void)render3d_close(reference); host_free(0,reference); }
-    klog("[3d] attachment format=%s result=%s error=%d width=%u height=%u depth_error=%u expected=%08x actual=%08x quarantined=%u budget=%s x=%d y=%d",
+    /* fx-t31: allowance= names the comparison rule of the format: D24S8
+     * depth words truncated to SAVAGE3D_D24_SIGNIFICANT_BITS significant bits
+     * (the largest step, 2^(24-16)); RGB565 one packed quantum (at most 9
+     * expanded levels). channel_error/depth_error report the measured
+     * maximum under that rule. */
+    klog("[3d] attachment format=%s result=%s error=%d width=%u height=%u depth_error=%u channel_error=%u allowance=%u expected=%08x actual=%08x quarantined=%u budget=%s x=%d y=%d",
         depth24 ? "D24S8" : "RGB565",(depth24 ? device.depth24_qualified : device.color565_qualified) ? "qualified" : "refused",e,device.mode_width,device.mode_height,
-        device.max_depth_error,device.expected,device.actual,device.lost,budget_reason ? budget_reason : "ok",
+        device.max_depth_error,device.max_channel_error,depth24 ? 1u<<(24-SAVAGE3D_D24_SIGNIFICANT_BITS) : 9u,device.expected,device.actual,device.lost,budget_reason ? budget_reason : "ok",
         e==-EILSEQ && device.fail_valid ? (int)device.fail_x : -1,e==-EILSEQ && device.fail_valid ? (int)device.fail_y : -1);
     return e;
 }

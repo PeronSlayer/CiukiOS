@@ -18,6 +18,9 @@ struct gl_hw_caps {
   unsigned version, generation, max_size, max_vertices, texture_units, texture_bytes;
   unsigned max_pixel_work;
   unsigned query_error;
+  /* fx-t31: the device's polygon-offset unit for a 24-bit depth target in
+   * 24-bit steps (ciuki_r3d_caps.polygon_offset); 0 or 1 is one step. */
+  unsigned depth_unit;
 };
 /* GL bottom-left coordinates and the exact sw_vertex fixed-point scales.
  * State contains process-local RAM pointers for checkpoint/replay only.

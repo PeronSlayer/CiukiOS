@@ -82,8 +82,13 @@ void gl_triangle(GLContext *tiny, GLVertex *a, GLVertex *b, GLVertex *d) {
         dzdx = -dzdx;
       if (dzdy < 0)
         dzdy = -dzdy;
+      /* fx-t31: units scale by the device's minimum resolvable depth
+       * difference r (OpenGL 1.1 4.1.4; a Savage D24 target resolves
+       * 2^(24-16) steps near the camera), so glPolygonOffset decals and
+       * marks separate on hardware as they do on an exact depth buffer. */
+      float unit = c->depth_bits == 24 && c->depth_unit > 1 ? (float)c->depth_unit : 1.0f;
       c->sw.offset = (int)compat_clamp(
-          (float)(c->offset_units +
+          (float)(c->offset_units * unit +
                   c->offset_factor * (dzdx > dzdy ? dzdx : dzdy)),
           c->depth_bits == 24 ? -16777215 : -65535,
           c->depth_bits == 24 ? 16777215 : 65535);

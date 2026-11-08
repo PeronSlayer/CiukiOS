@@ -97,6 +97,15 @@ struct savage3d_probe_sample {
     uint32_t us;
     int error;
 };
+#define SAVAGE3D_PROFILE_KINDS 4u
+#define SAVAGE3D_PROFILE_POINTS 16u
+struct savage3d_precision_profile {
+    bool valid[SAVAGE3D_PROFILE_KINDS];
+    uint8_t red[SAVAGE3D_PROFILE_KINDS][SAVAGE3D_PROFILE_POINTS];
+    uint16_t x[SAVAGE3D_PROFILE_POINTS];
+    int error; unsigned failed_kind;
+    uint64_t us, elapsed_us; /* engine windows (kept out of fullsize_us) and wall clock */
+};
 struct savage3d_probe_result {
     bool valid;
     uint32_t color, copy, depth, edge, outside_color, outside_depth;
@@ -114,6 +123,9 @@ struct savage3d_probe_result {
  * Scalar/minimum/full-size only: the projective oracle retains its separate
  * UV/LOD witness and one final channel level. COPY equality stays exact. */
 #define SAVAGE3D_COLOR_ERROR 3u
+/* fx-t31: significant bits of the float the chip keeps in a 24-bit Z word. */
+#define SAVAGE3D_D24_SIGNIFICANT_BITS 16u
+uint32_t savage3d_d24_truncate(uint32_t word);
 #define SAVAGE3D_SWEEP_CASES 14u
 /* Private boot evidence, never a public control or an admission result. */
 struct savage3d_sweep_result {
@@ -202,6 +214,13 @@ struct savage3d_device {
     bool depth24_qualified, depth24_testing, color565_qualified, color565_testing;
     uint32_t sample_delta_q16, filter_fraction_bits, precision_samples;
     uint32_t measured_filter_levels[2];
+    /* fx-t31 review: hardware sampling profile drawn after the precision
+     * gate (never a decision input): row 0 red at profile_x for the
+     * perspective ramp (kind 0), the same ramp affine (1), a trilinear
+     * texture whose level l is red 16*l+8 at sixteen repeats (2: the
+     * chip's LOD and its bias unit), and a two-texel 0/255 column pattern
+     * magnified sixteen times (3: the texel-centre convention). */
+    struct savage3d_precision_profile profile;
     int32_t precision_error;
     uint32_t precision_phase;
     uint32_t mode_width, mode_height;

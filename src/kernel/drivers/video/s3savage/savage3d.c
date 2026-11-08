@@ -136,6 +136,17 @@ int savage3d_plan_vram(uint32_t vram, const struct render3d_extent *reserved, un
     *out=plan; return 0;
 }
 
+/* fx-t31: the 24-bit word the SuperSavage stores keeps this many significant
+ * bits of the float it was sent (T23 img31c: 3EFFFFFF -> 7FFF80; RE046-B
+ * p. 202 documents no conversion width). One place for the gate, the
+ * polygon-offset unit (query_caps) and the host fixtures. */
+uint32_t savage3d_d24_truncate(uint32_t word)
+{
+    if (word<(1u<<SAVAGE3D_D24_SIGNIFICANT_BITS)) return word;
+    unsigned top=31-(unsigned)__builtin_clz(word);
+    uint32_t mask=(1u<<(top+1-SAVAGE3D_D24_SIGNIFICANT_BITS))-1;
+    return word&~mask;
+}
 /* Correctly rounded positive rational <= 1, no floating point. The largest
  * remainder is <2^24; the 24-bit mantissa never needs a wide division. */
 static uint32_t normalized_depth_ieee(uint32_t numerator,uint32_t maximum)
@@ -1579,8 +1590,15 @@ static void query_caps(void *owner,struct ciuki_r3d_caps *out)
     const struct savage3d_device *d=owner;
     *out=*savage3d_backend()->capabilities;
     if (d && d->color565_qualified && !d->lost) out->color_formats|=CIUKI_R3D_RGB565;
-    if (d && d->depth24_qualified && !d->lost) out->depth_formats|=CIUKI_R3D_D24S8;
-    else out->features&=~(R3D_STENCIL_TEST|R3D_CLEAR_STENCIL);
+    if (d && d->depth24_qualified && !d->lost) {
+        out->depth_formats|=CIUKI_R3D_D24S8;
+        /* fx-t31 review: the polygon-offset unit r of the D24S8 target
+         * (OpenGL 1.1 section 4.1.4: "the minimum resolvable difference")
+         * is the largest truncation step of the stored word, 2^(24-16):
+         * glPolygonOffset units are scaled by it so decals and marks
+         * (Quake III -1,-2; Half-Life) separate near the camera too. */
+        out->polygon_offset=1u<<(24-SAVAGE3D_D24_SIGNIFICANT_BITS);
+    } else out->features&=~(R3D_STENCIL_TEST|R3D_CLEAR_STENCIL);
     if (d && d->fullsize_qualified && !d->lost) {
         out->max_size=d->mode_width>d->mode_height ? d->mode_width : d->mode_height;
         out->max_width=d->mode_width; out->max_height=d->mode_height;
@@ -1977,7 +1995,27 @@ static int fullsize_compare(struct savage3d_device *d,struct render3d_resource *
             /* fx-t30: a refused sample names its position (fail_x/fail_y). */
 #define FULLSIZE_REFUSE(E,A) do { d->expected=(E); d->actual=(A); d->fail_x=x; d->fail_y=row; d->fail_valid=true; return -EILSEQ; } while (0)
             if (a[i]!=copy[i] || (a[i]==clear)!=(b[i]==clear)) FULLSIZE_REFUSE(b[i],a[i]);
-            for (unsigned shift=0;shift<32;shift+=8) {
+            if (hw[0]->kind==R3D_COLOR565) {
+                /* fx-t31 (T23 img31c BOOT.LOG 357, 490: expected ff212429,
+                 * actual ff182429 at 0:0): an RGB565 destination (RE046-B
+                 * p. 204, DestCtrl DPF=0) holds 5/6/5 bits; both sides pack
+                 * by truncation (Mesa 7.7 spantmp2.h PACK_COLOR_565, the
+                 * scalar reference's render3d_pack565; dither off, DrawCtrl1
+                 * bit 24 as Mesa's non-dither option). The reference's 8-bit
+                 * red was exactly 32, a 5-bit boundary: the chip's accepted
+                 * deviation (up to three levels, SAVAGE3D_COLOR_ERROR, less
+                 * than one 6-bit quantum of four) moves a boundary value to
+                 * the neighbouring packed field, nine expanded levels. The
+                 * packed fields are compared, one quantum apart at most. */
+                uint32_t pa=render3d_pack565(a[i]),pb=render3d_pack565(b[i]);
+                unsigned fields[3][2]={{pa>>11,pb>>11},{pa>>5&63,pb>>5&63},{pa&31,pb&31}};
+                for (unsigned f=0;f<3;f++) {
+                    unsigned delta=fields[f][0]>fields[f][1] ? fields[f][0]-fields[f][1] : fields[f][1]-fields[f][0];
+                    unsigned expanded=delta*(f==1 ? 4 : 8);
+                    if (expanded>d->max_channel_error) d->max_channel_error=expanded;
+                    if (delta>1) FULLSIZE_REFUSE(b[i],a[i]);
+                }
+            } else for (unsigned shift=0;shift<32;shift+=8) {
                 unsigned ac=a[i]>>shift&255,bc=b[i]>>shift&255,delta=ac>bc ? ac-bc : bc-ac;
                 if (delta>d->max_channel_error) d->max_channel_error=delta;
                 if (delta>SAVAGE3D_COLOR_ERROR) FULLSIZE_REFUSE(b[i],a[i]);
@@ -1986,7 +2024,43 @@ static int fullsize_compare(struct savage3d_device *d,struct render3d_resource *
             if (d24 && (az24[i]>>24)!=(bz24[i]>>24)) FULLSIZE_REFUSE(bz24[i],az24[i]);
             unsigned delta=za>zb ? za-zb : zb-za;
             if (delta>d->max_depth_error) d->max_depth_error=delta;
-            if (delta>1) FULLSIZE_REFUSE(zb,za);
+            /* fx-t31 (T23 img31c BOOT.LOG 352, 485: expected 00800000, actual
+             * 0080007f, depth_error=127 at 0:0, both modes): with ZBufCtrl
+             * bit 31 set the chip stores the Z it is sent (RE046-B p. 202:
+             * Rev. A "Z is not inverted by the hardware", Rev. B "Use Z
+             * Buffer"; fixed Z, FZ=0, exponent offset 0, as Mesa 7.7
+             * savagestate.c 1432-1440 without float_depth). The float sent
+             * was 0.5-2^-25 (3EFFFFFF, normalized_depth_ieee of 7FFFFF/
+             * FFFFFF); the stored 24-bit word was 7FFF80: the float's
+             * mantissa truncated to SAVAGE3D_D24_SIGNIFICANT_BITS (16),
+             * exactly. RE046-B p. 202 documents the Z32 fixed storage and
+             * the exponent offset, not the conversion width; Mesa's
+             * float_depth commit e3748eb1 records the fixed format's "loss
+             * of accuracy". D16 is exact to one level because 16 bits are
+             * all it stores. The D24 comparison models that truncation
+             * exactly (review of 4e554abb4): the stored word must equal the
+             * reference's reversed word with every bit below 2^(e-15)
+             * cleared, for the reference word or its neighbours (the
+             * reference rounds its own interpolation to one step), or the
+             * untruncated word itself (a device storing all 24 bits). The
+             * truncated fraction scaled back by 2^24 gives the cleared word
+             * itself, by 2^24-1 one step less; the one sample (7FFF80, where
+             * both agree) does not separate them, so the cleared word and
+             * the word one below it are both accepted. A 15- or 17-bit chip,
+             * a rounding chip or a wrong plane fails; the stencil byte, the
+             * compare and the clear stay exact. */
+            if (d24) {
+                uint32_t raw=az24[i]&0xffffffu; /* the stored word, before the readback XOR */
+                raw^=0xffffffu; /* read_pixel XORs the whole 24 bits; undo */
+                bool fits=false;
+                for (int n=-1;n<=1 && !fits;n++) {
+                    int64_t candidate=(int64_t)(0xffffffu^zb)+n;
+                    if (candidate<0 || candidate>0xffffff) continue;
+                    uint32_t cleared=savage3d_d24_truncate((uint32_t)candidate);
+                    fits=raw==(uint32_t)candidate || raw==cleared || (cleared && raw==cleared-1);
+                }
+                if (!fits) FULLSIZE_REFUSE(zb,za);
+            } else if (delta>1) FULLSIZE_REFUSE(zb,za);
 #undef FULLSIZE_REFUSE
             /* Sampled rows cover every column, tile boundaries and corners.
              * Raw hashes are evidence; tolerance comparisons above are normative. */
@@ -2032,11 +2106,18 @@ static int precision_scene(struct savage3d_device *d,struct render3d_request *q,
                 unsigned alpha=phase>=9 ? ((x*17+y*29+level*37)&255) : 255;
                 pixels[y*width+x]=(alpha<<24)|(stage ? 0xff0000u|(ramp<<8)|cross : 0x00ff00u|(ramp<<16)|cross);
                 if (phase==6) pixels[y*width+x]=stage ? 0xffff00ffu|(((x&1)*255)<<8) : 0xff00ffffu|(((x&1)*255)<<16);
+                /* fx-t31 phase 23 (lead decision): level-coded flat levels,
+                 * red 16*level+8 in both units, so the sampled colour is
+                 * the LOD itself wherever the sample lands: mip selection
+                 * and the LOD bias are checked independently of the
+                 * sample-position allowance (TRILINEAR, 16 repeats, W 1). */
+                if (phase==23) pixels[y*width+x]=0xff00ffffu|((16*level+8)<<16);
             }
         }
         t->resident=false;
         q->state.sampler[stage]=(struct render3d_sampler){R3D_MODULATE,
-            phase<4 || (phase>=6 && phase<10) || phase>=21 ? R3D_BILINEAR : phase==4 || phase==10 ? R3D_BILINEAR_MIP : R3D_TRILINEAR,phase<21,phase<21};
+            phase==23 ? R3D_TRILINEAR : phase<4 || (phase>=6 && phase<10) || phase>=21 ? R3D_BILINEAR : phase==4 || phase==10 ? R3D_BILINEAR_MIP : R3D_TRILINEAR,
+            phase<21 || phase==23,phase<21 || phase==23};
     }
     for (unsigned i=0;i<6;i++) {
         struct render3d_vertex *v=&q->vertices[i];
@@ -2065,11 +2146,16 @@ static int precision_scene(struct savage3d_device *d,struct render3d_request *q,
             q->uv1[i][0]=(int32_t)(y*28*65536)-14*65536+3522;
             q->uv1[i][1]=(int32_t)(x*30*65536)-15*65536+3570;
         }
-        if (phase>=21) {
+        if (phase>=21 && phase<23) {
             /* Constant extreme coordinates isolate address overflow before
              * CLAMP_TO_EDGE; REPEAT alone can hide lost high address bits. */
             v->u=(phase==21 ? -16 : 16)*65536; v->v=-v->u;
             q->uv1[i][0]=-v->u; q->uv1[i][1]=v->u;
+        }
+        if (phase==23) {
+            v->rhw=65536;
+            v->u=(int32_t)(x*16*65536); v->v=(int32_t)(y*16*65536);
+            q->uv1[i][0]=v->v; q->uv1[i][1]=v->u;
         }
     }
     if (phase>=9 && phase<21) {
@@ -2090,7 +2176,7 @@ static int precision_probe(struct savage3d_device *d,struct render3d_request *q,
     d->sample_delta_q16=CIUKI_R3D_SAMPLE_DELTA_Q16;
     d->filter_fraction_bits=CIUKI_R3D_FILTER_FRACTION_BITS;
     int e=0;
-    for (unsigned phase=0;phase<23 && !e;phase++) {
+    for (unsigned phase=0;phase<24 && !e;phase++) {
         probe_phase(d,"precision",phase+1,true,0);
         struct render3d_resource *hw[R3D_REFS];
         for (unsigned i=0;i<R3D_REFS;i++) hw[i]=hardware[i];
@@ -2151,6 +2237,72 @@ static int precision_probe(struct savage3d_device *d,struct render3d_request *q,
     if (!e) d->precision_phase=0;
     return e;
 }
+/* fx-t31 review: hardware sampling profile, drawn after the precision gate
+ * on the same allocations and never a decision input. Row 0 red at
+ * profile_x (clamped to the mode width) of four draws:
+ *   0 perspective ramp: precision phase 0 as drawn (W 0.5 -> 2.0);
+ *   1 the same ramp affine (every W 1): a difference between 0 and 1 is
+ *     the chip's perspective interpolation, a shared deviation is its
+ *     sample position or texel address;
+ *   2 mip level: stage 0 is a texture whose level l is red 16*l+8,
+ *     TRILINEAR, sixteen repeats, so red = 16*LOD+8 on the chip; the GL
+ *     LOD is log2(16*256/height) (3.09 at 480, 2.77 at 600, 2.42 at 768)
+ *     and dBias 10 is +0.625 level if RE046-B's S4.4 (p. 190-191) holds,
+ *     +0.3125 if Mesa's x32 (savagetex.c 1374) does; the readout decides;
+ *   3 texel centre: stage 0 level 0 has 0/255 columns (x&1), bilinear,
+ *     one texel every sixteen pixels: with the OpenGL centre u*w-0.5 the
+ *     pixel centres sample texel -0.47 at x=0 (red 120), 0.03 at x=8 (8)
+ *     and 0.53 at x=16 (135); a half-texel convention moves that profile
+ *     by eight pixels (0 or 255 at x=0).
+ * Stage 1 keeps red 255 (MODULATE passes stage 0's red). */
+static const uint16_t profile_x[SAVAGE3D_PROFILE_POINTS]={0,1,2,3,4,5,6,7,8,12,16,32,64,128,256,0xffff};
+static int precision_profile(struct savage3d_device *d,struct render3d_request *q,
+    struct render3d_resource *const hw[R3D_REFS])
+{
+    struct savage3d_precision_profile *pf=&d->profile;
+    uint64_t start=probe_clock(d);
+    memset(pf,0,sizeof(*pf));
+    unsigned w=hw[0]->width;
+    for (unsigned i=0;i<SAVAGE3D_PROFILE_POINTS;i++) pf->x[i]=profile_x[i]>=w ? (uint16_t)(w-1) : profile_x[i];
+    d->diagnosing=true;
+    int e=0;
+    for (unsigned kind=0;kind<SAVAGE3D_PROFILE_KINDS && !e;kind++) {
+        e=probe_work_begin(d,SAVAGE3D_PROBE_REFERENCE);
+        if (!e) e=precision_scene(d,q,hw,0);
+        e=probe_work_end(d,e);
+        if (e) break;
+        struct render3d_resource *t=hw[2];
+        if (kind) for (unsigned i=0;i<6;i++) q->vertices[i].rhw=65536;
+        if (kind>=2) {
+            for (unsigned level=0;level<t->levels;level++) {
+                unsigned side=t->width>>level; if (!side) side=1;
+                uint32_t *pixels=(void *)((uint8_t *)t->shadow+t->level_offset[level]);
+                for (unsigned y=0;y<side;y++) for (unsigned x=0;x<side;x++)
+                    pixels[y*side+x]=kind==2 ? 0xff000000u|((16*level+8)<<16) : (x&1) ? 0xffff0000u : 0xff000000u;
+            }
+            t->resident=false;
+            q->state.sampler[0]=(struct render3d_sampler){R3D_MODULATE,kind==2 ? R3D_TRILINEAR : R3D_BILINEAR,1,1};
+            for (unsigned i=0;i<6;i++) {
+                unsigned x=q->vertices[i].x!=0,y=q->vertices[i].y!=0;
+                /* kind 2: sixteen repeats; kind 3: one texel per sixteen
+                 * pixels (u spans width/16 texels of 256), v on row 0. */
+                q->vertices[i].u=kind==2 ? (int32_t)(x*16*65536) : (int32_t)(x*w*16);
+                q->vertices[i].v=kind==2 ? (int32_t)(y*16*65536) : 0;
+            }
+        }
+        if (!e) e=validate(d,q,hw);
+        if (!e) e=probe_draw(d,q,hw);
+        if (e) { pf->error=e; pf->failed_kind=kind; break; }
+        const uint32_t *a=hw[0]->shadow;
+        for (unsigned i=0;i<SAVAGE3D_PROFILE_POINTS;i++) pf->red[kind][i]=(uint8_t)(a[pf->x[i]]>>16);
+        pf->valid[kind]=true;
+        e=probe_checkpoint(d);
+        if (e) { pf->error=e; pf->failed_kind=kind; }
+    }
+    d->diagnosing=false;
+    pf->elapsed_us=probe_clock(d)-start;
+    return e;
+}
 int savage3d_fullsize_probe(struct savage3d_device *d,struct render3d_service *reference)
 {
     if (!d || !d->qualified || d->lost || d->fullsize_qualified || !d->consumer || !reference ||
@@ -2188,8 +2340,18 @@ int savage3d_fullsize_probe(struct savage3d_device *d,struct render3d_service *r
         d->fullsize_qualified=true; d->failed_phase=0;
         d->fullsize_testing=true;
         d->precision_error=precision_probe(d,q,hw);
-        d->fullsize_testing=false;
         d->perspective_qualified=!d->precision_error;
+        /* fx-t31 review: the profile runs after the gate, qualified or
+         * refused, unless the gate lost the engine; its own hardware
+         * failure keeps the gate's containment (lost/timeouts) and is
+         * reported in the profile record, never as a qualification. */
+        if (!d->lost && (!d->precision_error || d->precision_error==-EILSEQ)) {
+            uint64_t before=d->fullsize_us;
+            int pe=precision_profile(d,q,hw);
+            d->profile.us=d->fullsize_us-before; d->fullsize_us=before; /* reported apart */
+            if (pe && (d->lost || pe==-EIO || pe==-ENXIO)) d->precision_error=pe;
+        }
+        d->fullsize_testing=false;
         /* A restored numeric mismatch refuses perspective only. Integrity,
          * engine and restoration failures keep their existing containment. */
         if (d->lost || (d->precision_error && d->precision_error!=-EILSEQ &&

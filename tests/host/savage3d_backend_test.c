@@ -25,6 +25,14 @@ static bool sweep_bit7_works3d,sweep_bit7_expire3d;
 static bool sweep_reset_fail3d,probe_img23_colors3d;
 static int probe_color_bias3d;
 static unsigned fullsize_color_fault3d;
+/* fx-t31 (T23 img31c BOOT.LOG 345/352/357/475/485/490/499): the chip's
+ * accepted colour deviation (fx-t24 round 3, up to three levels) applied
+ * to the precision phases (precision_bias3d) and to the full-size/attachment
+ * gates (gate_bias3d), and the 24-bit Z the chip stores with 16 significant
+ * bits of the float it was sent (d24_significant_bits3d; img31c 0080007f). */
+static int precision_bias3d, gate_bias3d;
+static unsigned d24_significant_bits3d;
+static long double gate_lod_bias3d; /* mip LOD offset in the full-size phases */
 static unsigned clear_busy_us3d, clear_busy_count3d;
 static uint64_t clear_busy_until3d;
 static uint32_t clear_event3d;
@@ -75,8 +83,15 @@ static bool background_minimum3d;
  * a pixel above the centre the scalar reference uses, so a centre exactly
  * on a hypotenuse x+y=c is inside for the hardware and a top-left-rule
  * tie for the reference. Raster gates only (precision_phase==0). */
-struct sampling_model3d { unsigned interpolant_bits, address_bits, filter_bits; bool round_weights, affine, integer_center; long double bias; unsigned address_integer_bits; };
-static struct sampling_model3d sampling3d={24,12,8,false,false,false,0,14};
+/* fx-t31 review: span_reciprocal N models a perspective divide that takes
+ * the reciprocal of 1/W once per N-pixel span (hardware x multiple of N)
+ * and multiplies each pixel's interpolated U/W by it. With N=2 the 640x480
+ * ramp of precision phase 0 gives the T23's ff0c0d00 at 1:0 (texel 12.1
+ * against the reference's 14.4) while 0:0 stays exact, as recorded
+ * (img31c BOOT.LOG 345). No single such model also gives the 1024x768
+ * ff040d00 at 0:0 (475); the hardware profile records decide. */
+struct sampling_model3d { unsigned interpolant_bits, address_bits, filter_bits; bool round_weights, affine, integer_center; long double bias; unsigned address_integer_bits; unsigned span_reciprocal; long double position_px; };
+static struct sampling_model3d sampling3d={24,12,8,false,false,false,0,14,0,0};
 static unsigned probe_filter_bits3d;
 static unsigned probe_address_bits3d;
 static long double probe_lod_bias3d;
@@ -191,13 +206,29 @@ static void raster3d(void)
         long double b=(x[2]-px)*(y[0]-py)-(y[2]-py)*(x[0]-px);
         long double c=(x[0]-px)*(y[1]-py)-(y[0]-py)*(x[1]-px);
         if (a<0 || b<0 || c<0 || (!a && !inclusive[0]) || (!b && !inclusive[1]) || (!c && !inclusive[2])) continue;
-        unsigned depth=(unsigned)((a*z[0]+b*z[1]+c*z[2])*zmax/area+0.5L);
+        long double zsent=(a*z[0]+b*z[1]+c*z[2])/area;
+        if (d24_significant_bits3d && d24) {
+            /* The stored 24-bit Z keeps only the top significant bits of
+             * the float the vertex carried (T23 img31c: 3EFFFFFF -> 7FFF80). */
+            int exponent; long double mantissa=frexpl(zsent,&exponent),scale=ldexpl(1,d24_significant_bits3d);
+            zsent=ldexpl(floorl(mantissa*scale)/scale,exponent);
+        }
+        unsigned depth=(unsigned)(zsent*zmax+0.5L);
         uint32_t da=depth_enabled ? destination3d(zb,zp,zbytes,xx,yy) : 0;
         uint32_t old=depth_enabled ? load3d(da,zbytes) : 0;
         bool zpass=!depth_enabled || compare3d(depth,old&zmax,comparison);
         bool spass=!stencil_enabled || compare3d((zctrl>>16&255)&(stencil>>4&255),
             (old>>24)&(stencil>>4&255),stencil&7);
         if (!dropping3d && !stencil_enabled && !zpass) continue;
+        /* fx-t31 (lead decision): position_px moves the attribute sample
+         * along x by a sub-pixel amount while coverage keeps the centre,
+         * the deviation class img31c showed (0.4/0.7 px at the left edge). */
+        if (sampling3d.position_px) {
+            long double sx=px+sampling3d.position_px;
+            a=(x[1]-sx)*(y[2]-py)-(y[1]-py)*(x[2]-sx);
+            b=(x[2]-sx)*(y[0]-py)-(y[2]-py)*(x[0]-sx);
+            c=area-a-b;
+        }
         long double rhw=a*rw[0]+b*rw[1]+c*rw[2];
         uint32_t color=0;
         for (unsigned shift=0;shift<32;shift+=8) {
@@ -209,6 +240,13 @@ static void raster3d(void)
             if (!(stage ? second : textured)) continue;
             long double *us=stage ? u1 : u,*vs=stage ? v1 : v;
             long double denom=interpolant3d(rhw/area);
+            if (sampling3d.span_reciprocal) {
+                long double sx=floorl((long double)xx/sampling3d.span_reciprocal)*sampling3d.span_reciprocal+0.5L;
+                long double sa=(x[1]-sx)*(y[2]-py)-(y[1]-py)*(x[2]-sx);
+                long double sb=(x[2]-sx)*(y[0]-py)-(y[2]-py)*(x[0]-sx);
+                long double sc=area-sa-sb;
+                denom=interpolant3d((sa*rw[0]+sb*rw[1]+sc*rw[2])/area);
+            }
             long double uu=interpolant3d((a*interpolant3d(us[0]*rw[0])+b*interpolant3d(us[1]*rw[1])+c*interpolant3d(us[2]*rw[2]))/area)/denom;
             long double vv=interpolant3d((a*interpolant3d(vs[0]*rw[0])+b*interpolant3d(vs[1]*rw[1])+c*interpolant3d(vs[2]*rw[2]))/area)/denom;
             if (sampling3d.affine) { uu=(a*us[0]+b*us[1]+c*us[2])/area; vv=(a*vs[0]+b*vs[1]+c*vs[2])/area; }
@@ -250,6 +288,16 @@ static void raster3d(void)
         uint32_t dest=load3d(ca,colorbytes);
         if (color565) dest=expand_color565_3d(dest);
         color=blend3d(color,dest,local);
+        /* fx-t31: the chip's accepted RGB deviation on the gate scenes. */
+        int gate_bias=gpu3d.precision_phase ? precision_bias3d : gpu3d.fullsize_testing ? gate_bias3d : 0;
+        if (gate_bias) {
+            uint32_t adjusted=color&0xff000000u;
+            for (unsigned shift=0;shift<24;shift+=8) {
+                int c=(int)(color>>shift&255)+gate_bias;
+                adjusted|=(uint32_t)(c<0 ? 0 : c>255 ? 255 : c)<<shift;
+            }
+            color=adjusted;
+        }
         /* Quantize produced RGB before COPY. No coordinate/depth or
          * cleared-outside pixel is changed by this independent fixture. */
         if (gpu3d.probing && !gpu3d.diagnosing && probe_color_bias3d) {
@@ -1074,6 +1122,20 @@ int main(int argc,char **argv)
     /* fx-t30 review F1: engine entry refused three times, each retry's
      * checkpoint yielding 86 ms: charged to enter_us, not engine_us. */
     else if (argc==2 && !strcmp(argv[1],"img30-enter")) fullsize3d(64,64,27);
+    /* fx-t31 lead decision: the recorded position class alone. */
+    else if (argc==2 && !strcmp(argv[1],"img31-position")) { fullsize3d(640,480,35); fullsize3d(1024,768,35); }
+    /* fx-t31 (img31c): the chip's RGB deviation under the precision phases
+     * (30), its 16-significant-bit 24-bit Z (attachment 7), its deviation at
+     * an RGB565 boundary (attachment 8) and the 800x600 REPEAT seam (33). */
+    else if (argc==2 && !strcmp(argv[1],"img31")) {
+        fullsize3d(640,480,30);
+        fullsize3d(640,480,34); fullsize3d(1024,768,34);
+        fullsize3d(640,480,35); fullsize3d(1024,768,35);
+        attachments3d(640,480,true,7,false); attachments3d(1024,768,true,7,false);
+        attachments3d(640,480,true,9,false);
+        attachments3d(640,480,false,8,false); attachments3d(1024,768,false,8,false);
+        fullsize3d(800,600,33);
+    }
     /* fx-t30 review H3: a busy command interface at the MM48C24 write. */
     else if (argc==2 && !strcmp(argv[1],"img30-power")) { fullsize3d(64,64,28); fullsize3d(64,64,29); }
     else if (argc==2 && !strcmp(argv[1],"probe2-format")) backend3d(0,false);

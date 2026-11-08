@@ -107,6 +107,16 @@ void sw_fragment(struct sw_state *s, int x, int y, int z, const int rgba[4]) {
   unsigned at = (s->height - 1 - (unsigned)y) * s->width + (unsigned)x;
   int maximum = s->depth24 ? 16777215 : 65535;
   z = clamp(z + s->offset, 0, maximum);
+  if (s->depth24 && s->depth24_bits && s->depth24_bits < 24) {
+    /* The device stores the reversed word with only depth24_bits
+     * significant bits (fx-t31, Savage D24: 16): truncate the same way. */
+    unsigned raw = 16777215u - (unsigned)z;
+    if (raw >= (1u << s->depth24_bits)) {
+      unsigned top = 31u - (unsigned)__builtin_clz(raw);
+      raw &= ~((1u << (top + 1u - s->depth24_bits)) - 1u);
+    }
+    z = (int)(16777215u - raw);
+  }
   int stencil = s->stencil && s->stencil_test;
   int pass = !stencil ||
              compare(s->stencil_func, s->stencil_ref & (int)s->stencil_mask,

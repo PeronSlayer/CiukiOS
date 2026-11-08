@@ -99,6 +99,8 @@ static uint32_t sample3d(unsigned stage,long double u,long double v,long double 
     CHECK(filter!=2 && ((tc>>3)&511)==((tc&4) ? 10 : 8)); /* pinned Mesa mip LOD offset */
     long double l=(tc&4) && rho>1 ? log2l(rho) : 0;
     if (gpu3d.fullsize_qualified && gpu3d.fullsize_testing) l+=probe_lod_bias3d;
+    if (gpu3d.fullsize_testing && !gpu3d.precision_phase) l+=gate_lod_bias3d; /* fx-t31 */
+    if (l<0) l=0;
     if (l>max) l=max;
     unsigned level=filter==3 ? (unsigned)l : (unsigned)(l+.5L);
     bool linear=filter!=0;

@@ -291,6 +291,15 @@ void gl_hw_probe(struct gl_context *c) {
     }
   }
   reason="qualified";
+  /* fx-t31 review (Mesa e3748eb1: the fixed 24-bit Z's "lowest resolution
+   * of depth values" sets the polygon-offset unit): adopt the device's
+   * unit, and quantize scalar-path depth writes the same way so a
+   * GL_EQUAL/GL_LEQUAL pass drawn on the CPU over hardware depth agrees. */
+  if (c->depth_bits==24 && caps.depth_unit>1) {
+    c->depth_unit=caps.depth_unit;
+    unsigned bits=0; while ((1u<<bits)<caps.depth_unit) bits++;
+    c->sw.depth24_bits=(1u<<bits)==caps.depth_unit && bits<24 ? 24-bits : 0;
+  }
 selected:
   if (c->path_reason!=reason || c->path_hardware!=(unsigned)gl_hw_active(c)) {
     c->path_reason=reason; c->path_hardware=gl_hw_active(c);
@@ -406,7 +415,7 @@ static struct hw_batch *batch(struct gl_context *c, unsigned mask,
   if (!h || !h->context) return 0;
   int accepted=h->driver->accept(h->context, &c->sw, mask, v, v ? 3 : 0);
   if (accepted<0) { refuse(c); return 0; }
-  if (!accepted) { c->refusals++; return 0; }
+  if (!accepted) { if (!c->refusals++) gl_hw_refusal_record(c,mask,v,0); return 0; }
   uint64_t work=v ? gl_hw_triangle_work(v) : 0;
   if (v && !gl_hw_batch_room(&h->caps,0,0,work)) { refuse(c); return 0; }
   if (h->batches == GL_HW_BATCHES) drop_journal(c);
@@ -441,7 +450,7 @@ static struct hw_batch *batch(struct gl_context *c, unsigned mask,
 rejected:
   for (unsigned u = 0; u < 2; u++)
     if (textures[u] && textures[u]->pins) textures[u]->pins--;
-  c->refusals++;
+  if (!c->refusals++) gl_hw_refusal_record(c,mask,v,"texture-upload");
   return 0;
 }
 int gl_hw_triangle(struct gl_context *c, const struct sw_vertex *v) {

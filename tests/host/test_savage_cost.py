@@ -56,7 +56,9 @@ class SavageCostTests(unittest.TestCase):
         self.assertEqual(outputs[0].splitlines()[-1], outputs[1].splitlines()[-1])
         # fx-t30: the 256-triangle scene's hypotenuse corners moved half a
         # pixel out (no sampled centre on an edge); the reference changed.
-        self.assertEqual(outputs[0].splitlines()[-1], 'REFERENCE hash=496e8df9')
+        # fx-t31: the gate textures became seamless triangle-wave ramps
+        # (T23 img31c 800x600 phase 2 refused inside a REPEAT seam cell).
+        self.assertEqual(outputs[0].splitlines()[-1], 'REFERENCE hash=4b099ac1')
         resumed = [dict((k, int(v)) for k,v in re.findall(r'(\w+)=(\d+)', line))
                    for line in outputs[1].splitlines() if line.startswith('RESUME')]
         self.assertEqual(len(resumed), 36)
