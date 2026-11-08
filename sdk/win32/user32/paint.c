@@ -526,7 +526,11 @@ void u32_flush_now(void) { flush(1); }
  * unless RDW_ALLCHILDREN). */
 void u32_erase_window(HWND h) {
   struct u32_window *w = u32_window(h);
-  if (!w || w->erase != U32_ERASE_PENDING || !w->update.n || !u32_paintable(w) || IsIconic(h))
+  /* fx-t31-ddraw: no synchronous WM_ERASEBKGND for a window that is not
+   * visible (GetUpdateRect/GetUpdateRgn with bErase, RDW_ERASENOW): Wine
+   * 10.0 dlls/win32u/dce.c erase_now/send_ncpaint get no region from
+   * server/window.c get_window_update_flags unless is_visible(). */
+  if (!w || w->erase != U32_ERASE_PENDING || !w->update.n || !IsWindowVisible(h) || IsIconic(h))
     return;
   w->erase = 0;
   struct u32_region region = w->update;
@@ -574,7 +578,17 @@ void u32_erase_now(HWND h, UINT flags) { erase_tree(h, flags, 0); }
  * RedrawWindow(RDW_UPDATENOW | RDW_ALLCHILDREN). */
 static void update_now(HWND h, UINT flags, UINT depth) {
   struct u32_window *w = u32_window(h);
-  if (!w || depth > 16)
+  /* fx-t31-ddraw: nothing is painted now in a window that is not visible
+   * (it or an ancestor lacks WS_VISIBLE): Wine 10.0 server/window.c
+   * get_window_update_flags returns no update flags unless is_visible(),
+   * and redraw_window ("nothing to do") keeps no update region for it;
+   * Microsoft UpdateWindow sends WM_PAINT only when the update region is
+   * not empty. Hidden top-level windows still paint their own surface
+   * from the queue (q3exec4 below), never synchronously from UpdateWindow,
+   * RedrawWindow(RDW_UPDATENOW) or MoveWindow(TRUE): Half-Life's video
+   * options dialog moves itself in WM_INITDIALOG, before it creates the
+   * slider its WM_PAINT reads (img31c, hl.exe+00036900). */
+  if (!w || depth > 16 || !IsWindowVisible(h))
     return;
   if (w->redraw && w->update.n && u32_paintable(w))
     SendMessageA(h, WM_PAINT, 0, 0);

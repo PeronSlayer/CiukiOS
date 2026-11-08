@@ -1126,9 +1126,14 @@ BOOL W32API SetWindowPos(HWND h, HWND after, int x, int y, int cx, int cy,
   WINDOWPOS pos = {h, after, x, y, cx, cy, flags & ~(SWP_NOCLIENTSIZE | SWP_NOCLIENTMOVE)};
   return u32_set_window_pos(&pos, 0);
 }
+/* fx-t31-ddraw: bRepaint FALSE is SWP_NOREDRAW, "no repainting of any
+ * kind occurs" (Microsoft MoveWindow; Wine 10.0 dlls/win32u/window.c
+ * NtUserMoveWindow); TRUE moves with redraw and then calls UpdateWindow
+ * (Microsoft MoveWindow remarks), which paints only a visible window. */
 BOOL W32API MoveWindow(HWND h, int x, int y, int cx, int cy, BOOL paint) {
   U32_GUARD;
-  BOOL r = SetWindowPos(h, 0, x, y, cx, cy, SWP_NOZORDER | SWP_NOACTIVATE);
+  BOOL r = SetWindowPos(h, 0, x, y, cx, cy,
+                        SWP_NOZORDER | SWP_NOACTIVATE | (paint ? 0 : SWP_NOREDRAW));
   if (r && paint)
     UpdateWindow(h);
   return r;

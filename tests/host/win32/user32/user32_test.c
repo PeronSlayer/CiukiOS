@@ -2035,6 +2035,90 @@ static void test_erase_now(void) {
        "nested BeginPaint validates, unhandled erase as fErase, CONFIGURE repaints only a new size");
 }
 
+/* fx-t31-ddraw: no synchronous painting of a window that is not visible.
+ * Half-Life's video options dialog (MFC, IDD 149) moves itself to 640x480
+ * with MoveWindow(..., TRUE) in WM_INITDIALOG, before it creates the slider
+ * object its WM_PAINT handler reads: UpdateWindow there painted the hidden
+ * dialog and hl.exe faulted on the NULL slider (img31c, hl.exe+00036900,
+ * ecx=0). Windows paints only visible windows: Wine 10.0 server/window.c
+ * get_window_update_flags and redraw_window return early unless
+ * is_visible(); Microsoft UpdateWindow sends WM_PAINT only for a non-empty
+ * update region. bRepaint FALSE is SWP_NOREDRAW (Microsoft MoveWindow; Wine
+ * 10.0 win32u/window.c NtUserMoveWindow). */
+static UINT hidden_early, hidden_paints, hidden_erases;
+static int hidden_ready;
+static intptr_t W32API hidden_dialog_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  (void)wp; (void)lp;
+  if (m == WM_PAINT || m == WM_ERASEBKGND) {
+    if (!hidden_ready)
+      hidden_early++;
+    if (m == WM_PAINT) {
+      hidden_paints++;
+      PAINTSTRUCT ps;
+      CHECK(BeginPaint(h, &ps));
+      CHECK(EndPaint(h, &ps));
+      return 1;
+    }
+    hidden_erases++;
+    return 0;
+  }
+  if (m == WM_INITDIALOG) {
+    CHECK(!IsWindowVisible(h));
+    CHECK(MoveWindow(h, 20, 20, 640, 480, 1));
+    CHECK(UpdateWindow(h));
+    CHECK(RedrawWindow(h, 0, 0, 1 /* RDW_INVALIDATE */ | 4 /* RDW_ERASE */ | 0x80 /* RDW_ALLCHILDREN */ |
+                                    0x100 /* RDW_UPDATENOW */));
+    CHECK(RedrawWindow(h, 0, 0, 1 | 4 | 0x200 /* RDW_ERASENOW */));
+    RECT r;
+    GetUpdateRect(h, &r, 1);
+    hidden_ready = 1; /* the slider exists from here on */
+    return 1;
+  }
+  return 0;
+}
+static void test_hidden_no_sync_paint(void) {
+  static const struct { DLGTEMPLATE t; uint16_t menu, klass, title; } hidden_template = {
+      .t = {.style = WS_POPUP | WS_CAPTION | DS_MODALFRAME, .cdit = 0, .x = 0, .y = 0, .cx = 200, .cy = 140}};
+  hidden_early = hidden_paints = hidden_erases = 0;
+  hidden_ready = 0;
+  HWND dlg = CreateDialogIndirectParamA(0, &hidden_template.t, 0, hidden_dialog_proc, 0);
+  CHECK(dlg && hidden_ready && !IsWindowVisible(dlg));
+  CHECK(!hidden_early && !hidden_paints && !hidden_erases);
+  /* Shown, it is erased and painted as before. */
+  ShowWindow(dlg, 5);
+  CHECK(UpdateWindow(dlg));
+  CHECK(hidden_paints >= 1 && !hidden_early);
+  CHECK(DestroyWindow(dlg));
+  /* A plain hidden top-level window and a hidden child of a visible parent. */
+  HWND top = CreateWindowExA(0, "fx-hlrun erase", "hidden", WS_POPUP, 30, 30, 90, 60, 0, 0, 0, 0);
+  HWND parent = CreateWindowExA(0, "fx-hlrun erase", "parent", WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN, 40, 40,
+                                120, 90, 0, 0, 0, 0);
+  HWND child = CreateWindowExA(0, "fx-hlrun erase", 0, WS_CHILD, 10, 10, 40, 30, parent, 0, 0, 0);
+  CHECK(top && parent && child);
+  discard();
+  erase_count = 0;
+  CHECK(InvalidateRect(top, 0, 1) && UpdateWindow(top) && MoveWindow(top, 32, 32, 100, 70, 1));
+  CHECK(RedrawWindow(top, 0, 0, 1 | 4 | 0x100 | 0x200));
+  CHECK(InvalidateRect(child, 0, 1) && UpdateWindow(child) && MoveWindow(child, 12, 12, 44, 32, 1));
+  CHECK(RedrawWindow(parent, 0, 0, 1 | 4 | 0x80 | 0x100));
+  CHECK(!erase_find(top, WM_PAINT) && !erase_find(top, WM_ERASEBKGND));
+  CHECK(!erase_find(child, WM_PAINT) && !erase_find(child, WM_ERASEBKGND));
+  CHECK(erase_find(parent, WM_PAINT));
+  /* MoveWindow(FALSE) on a visible window: no repainting of any kind. */
+  discard();
+  ValidateRect(parent, 0);
+  erase_count = 0;
+  CHECK(MoveWindow(parent, 44, 44, 130, 96, 0));
+  CHECK(!erase_count && !u32_window(parent)->update.n);
+  /* MoveWindow(TRUE) on a visible window paints it now (UpdateWindow). */
+  CHECK(MoveWindow(parent, 46, 46, 120, 90, 1));
+  CHECK(erase_find(parent, WM_PAINT));
+  CHECK(DestroyWindow(child) && DestroyWindow(parent) && DestroyWindow(top));
+  discard();
+  puts("TRACE fx-t31-ddraw hidden windows: no WM_PAINT/WM_ERASEBKGND from UpdateWindow, MoveWindow, "
+       "RedrawWindow or GetUpdateRect before the show; MoveWindow(FALSE) repaints nothing");
+}
+
 /* Last WINDOW_ORDER request sent for W, as {flags, after, gen, owner, gen}. */
 static BOOL last_order(struct u32_window *w, UINT out[5]) {
   for (UINT i = outgoing_count; i--;)
@@ -4490,6 +4574,7 @@ static void run(void) {
   test_cbt();
   test_child_paint_validates_parent();
   test_erase_now();
+  test_hidden_no_sync_paint();
   #ifndef U32_TEST_EXTERNAL_MODULES
   test_help_requests();
   #endif

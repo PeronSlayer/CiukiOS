@@ -465,6 +465,12 @@ static DDRESULT API lock_surface(DD *c, const RECT *rect, DDDESC *out,
     return DDERR_INVALIDPARAMS;
   if (s->lost)
     return DDERR_SURFACELOST;
+  /* fx-t31-ddraw: a lock that fails past the lost check (busy, still
+   * drawing, invalid rectangle) hands back lpSurface NULL, never the
+   * caller's stale pointer: Wine 10.0 dlls/ddraw/surface.c surface_lock
+   * ("Windows zeroes this if the rect is invalid"), reached after
+   * ddraw_surface7_Lock's DDERR_SURFACELOST return. */
+  out->pixels = 0;
   if (s->locked || s->dc)
     return DDERR_SURFACEBUSY;
   DWORD waiting = (flags & DDLOCK_WAIT) ||

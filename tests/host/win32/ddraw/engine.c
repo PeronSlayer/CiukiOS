@@ -302,13 +302,25 @@ static void state(const char *path) {
   RECT r = {2, 3, 11, 8};
   assert(LOCK(back, &r, &lock.old, DDLOCK_WAIT) == 0);
   assert(lock.old.pitch == 640 && lock.old.width == 9 && lock.old.height == 5);
+  void *locked_bits = lock.old.pixels;
+  assert(locked_bits);
+  /* fx-t31-ddraw: a failed lock returns lpSurface NULL (Wine surface_lock),
+   * not the previous lock's pointer; an invalid rectangle likewise. */
   assert(LOCK(back, 0, &lock.old, DDLOCK_WAIT) == DDERR_SURFACEBUSY);
+  assert(!lock.old.pixels);
   assert(FLIP(p, 0, DDFLIP_WAIT) == DDERR_SURFACEBUSY);
   assert(host_play_frames==frame_count);
   assert(BLT(back, 0, 0, 0, 0, 0) == DDERR_INVALIDPARAMS);
-  memset(lock.old.pixels, 0x19, 9);
+  memset(locked_bits, 0x19, 9);
   assert(UNLOCK(back, &r) == 0);
   assert(UNLOCK(back, 0) == DDERR_NOTLOCKED);
+  {
+    DDDESC2 bad = {0};
+    bad.old.size = sizeof(bad);
+    bad.old.pixels = locked_bits;
+    RECT outside = {600, 400, 700, 500};
+    assert(LOCK(back, &outside, &bad.old, DDLOCK_WAIT) == DDERR_INVALIDRECT && !bad.old.pixels);
+  }
   assert(FLIP(p, 0, DDFLIP_WAIT) == 0);
   assert(FLIP(p, 0, DDFLIP_DONOTWAIT) == DDERR_WASSTILLDRAWING);
   assert(host_play_frames==frame_count);
