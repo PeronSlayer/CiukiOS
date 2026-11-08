@@ -560,7 +560,8 @@ class CatalogTests(unittest.TestCase):
             with self.assertRaisesRegex(EvidenceNotRun, 'archive_pin_pending'): games.precheck(spec, root)
             title, pin = ready_title(root)
             self.assertEqual(games.precheck(spec, root, 'a' * 64)[0]['id'], 'heretic')
-            with self.assertRaisesRegex(ValueError, 'image mismatch'): games.precheck(spec, root, 'b' * 64)
+            # 2026-11-08: a reviewed calibration is not bound to the image (the gameplay frame is checked live).
+            self.assertEqual(games.precheck(spec, root, 'b' * 64)[0]['id'], 'heretic')
             for field, value, message in [('terms_reviewed', False, 'terms_review'), ('installed', {**title['installed'], 'files': []}, 'tree_pending'), ('calibration', None, 'calibration_pending')]:
                 bad = copy.deepcopy(title); bad[field] = value; save_title(root, bad)
                 with self.assertRaisesRegex(EvidenceNotRun, message): games.precheck(spec, root)

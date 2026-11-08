@@ -465,8 +465,11 @@ def precheck(spec, root=ROOT, image_sha256=None):
     c = title['calibration']
     if c is None or c[spec['role']] is None:
         raise EvidenceNotRun('gameplay_calibration_pending: ' + title['id'] + '/' + spec['role'])
-    if image_sha256 is not None:
-        require(c['image_sha256'] == image_sha256, 'gameplay calibration image mismatch')
+    # Lead decision 2026-11-08 (owner: calibrate once, not per image): a reviewed calibration is the
+    # recipe plus its checkpoint; the gameplay step compares the live frame with that checkpoint on
+    # every image, so the calibration is no longer bound to the image it was recorded on. Recalibrate
+    # only when a recipe changes or its gameplay step fails. `image_sha256` stays for callers' records.
+    del image_sha256
     if spec['role'] != 'single':
         lan = title['lan']
         if lan is None or lan[spec['role'] + '_args'] is None or lan[spec['role'] + '_input'] is None or lan[spec['role'] + '_executable'] is None:
