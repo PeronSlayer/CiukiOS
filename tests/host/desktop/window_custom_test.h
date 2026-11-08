@@ -54,11 +54,13 @@ static void row_start_custom(unsigned m)
 {
     row_name="G20 Start drag context icons and scroll";wm_begin(m,1);wm_custom_snapshot();
     desk_menu_open(&d,SH_MENU_START,0,0);step("pinned Start menu large icons");
-    struct sh_menu *s=&d.sh.menus[0];int x=s->box.x+60,y=s->box.y+3+s->row_h/2;
+    /* fx-t31-ui: the large-icon menu reaches the top of the screen; its first
+     * row lies beside the C2 pill (x 3..89), so press right of it. */
+    struct sh_menu *s=&d.sh.menus[0];int x=s->box.x+100,y=s->box.y+3+s->row_h/2;
     pointer_to(x,y);press(1,1);pointer_to(x,y+2*s->row_h);step("Start menu item being dragged");press(1,0);
     assert(d.sh.edit.operation==SH_EDIT_ORDER);step("Start menu reordered");d.sh.edit.operation=0;
     d.sh.cfg.start_small=1;desk_menu_open(&d,SH_MENU_START,0,0);step("small Start menu icons");
-    s=&d.sh.menus[0];click(s->box.x+60,s->box.y+3+s->row_h/2,2);assert(d.sh.menus[0].kind==SH_MENU_START_ITEM);step("Start item context menu");tap(DU_KEY_ESC);
+    s=&d.sh.menus[0];click(s->box.x+100,s->box.y+3+s->row_h/2,2);assert(d.sh.menus[0].kind==SH_MENU_START_ITEM);step("Start item context menu");tap(DU_KEY_ESC);
     d.sh.custom->count=24;
     for (unsigned k=3;k<24;k++) {
         d.sh.custom->entries[k]=d.sh.custom->entries[0];snprintf(d.sh.custom->entries[k].label,64,"Pin %u",k);
@@ -84,7 +86,7 @@ static void row_shell_custom_prompts(unsigned m)
     desk_menu_open(&d,SH_MENU_TOOLBARS,100,100);struct sh_menu *s=&d.sh.menus[0];
     int y=s->box.y+3;for (int k=0;k<s->count;k++) { if (s->items[k].action==SH_ACT_NEW_TOOLBAR) { click(s->box.x+60,y+s->row_h/2,1);break; }y+=s->items[k].flags&SH_ITEM_SEPARATOR ? SH_SEPARATOR : s->row_h; }
     assert(d.sh.prompt_mode==2);step("New Toolbar folder dialog");tap(DU_KEY_ESC);step("New Toolbar cancelled");
-    desk_menu_open(&d,SH_MENU_START,0,0);s=&d.sh.menus[0];click(s->box.x+60,s->box.y+3+s->row_h/2,2);
+    desk_menu_open(&d,SH_MENU_START,0,0);s=&d.sh.menus[0];click(s->box.x+100,s->box.y+3+s->row_h/2,2);
     s=&d.sh.menus[0];click(s->box.x+60,s->box.y+3+2*s->row_h+s->row_h/2,1);
     assert(d.sh.prompt_mode==3);step("Start item Rename dialog");tap(DU_KEY_ESC);step("Rename cancelled");
     free(d.sh.custom);d.sh.custom=NULL;wm_end();

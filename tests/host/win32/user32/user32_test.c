@@ -215,10 +215,11 @@ BOOL W32API GlobalUnlock(HANDLE h) {
 }
 DWORD W32API GlobalSize(HANDLE h) { return h ? ((DWORD *)h)[-7] : 0; }
 #ifndef U32_TEST_EXTERNAL_MODULES
+/* fx-t31-ui: one RT_ANICURSOR resource (id 5) when ani_resource is set. */
+static int ani_resource;
 HANDLE W32API FindResourceA(HANDLE h, const void *n, const void *t) {
   (void)h;
-  (void)n;
-  (void)t;
+  if (ani_resource && (uintptr_t)t == 21 && (uintptr_t)n == 5) return (HANDLE)0x744;
   return 0;
 }
 HANDLE W32API FindResourceW(HANDLE h,const WCHAR *name,const WCHAR *type) {
@@ -227,13 +228,11 @@ HANDLE W32API FindResourceW(HANDLE h,const WCHAR *name,const WCHAR *type) {
 }
 HANDLE W32API LoadResource(HANDLE h, HANDLE r) {
   (void)h;
-  (void)r;
-  return 0;
+  return ani_resource && r == (HANDLE)0x744 ? (HANDLE)cursor_fixture : 0;
 }
 DWORD W32API SizeofResource(HANDLE h, HANDLE r) {
   (void)h;
-  (void)r;
-  return 0;
+  return ani_resource && r == (HANDLE)0x744 ? cursor_fixture_bytes : 0;
 }
 HANDLE W32API GetModuleHandleA(const char *);
 HANDLE W32API LoadLibraryA(const char *s) { return GetModuleHandleA(s); }
@@ -4329,9 +4328,21 @@ static void test_cursor_files(void) {
   CHECK(DestroyCursor(h) && !DestroyCursor(h)); /* FromFile handles are owned, as in Wine */
   cursor_fixture=desk_hourglass_ani+76; cursor_fixture_bytes=desk_get32(desk_hourglass_ani+72);
   HCURSOR cur=LoadImageA(0,"a.ani",2,64,64,0x10); CHECK(cur && DestroyCursor(cur));
+  /* fx-t31-ui: LoadCursor of an RT_ANICURSOR resource (Wine CURSORICON_Load):
+   * a shared animated cursor whose ANI reaches the desktop whole. */
+  cursor_fixture=desk_hourglass_ani; cursor_fixture_bytes=sizeof(desk_hourglass_ani); ani_resource=1;
+  HCURSOR animated=LoadCursorA((HINSTANCE)0x400000,(const char *)(uintptr_t)5); CHECK(animated);
+  CHECK(!LoadCursorA((HINSTANCE)0x400000,(const char *)(uintptr_t)6));
+  begin=outgoing_count; SetCursor(animated); installed=0;
+  for(UINT k=begin;k<outgoing_count;k++) if(outgoing[k].data[1]==DESK_V3_CURSOR_FILE) {
+    CHECK(outgoing[k].fd_count==1 && desk_get32(outgoing[k].data+20)==cursor_fixture_bytes);
+    installed++;
+  }
+  CHECK(installed==1);
+  ani_resource=0;
   cursor_fixture=0;
   discard();
-  puts("TRACE WM-21 LoadCursorFromFile A/W, LoadImage CUR/ANI 64px transport, truncation rejection, cached install, owned copies and owned FromFile handles");
+  puts("TRACE WM-21 LoadCursorFromFile A/W, LoadImage CUR/ANI 64px transport, truncation rejection, cached install, owned copies and owned FromFile handles; fx-t31-ui LoadCursor RT_ANICURSOR");
 }
 #endif
 static unsigned font_changes[3];

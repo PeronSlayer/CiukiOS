@@ -20,17 +20,17 @@ ROOT = Path(__file__).resolve().parents[3]
 # F2-99: balloon, notification and tooltip contain the new arrow/shadow; other pins unchanged.
 # fx-semver: tooltip-task includes About's human version and build metadata.
 GOLDENS = {
-    "balloon": "a3f647ee5ff5e1abc672c9dac66bf21df543b9c200b908a7a6716616f9b08e65",
+    "balloon": "7f6712bb995fb52da529d338d772f2ce787131fc7303b1c5916e6c70b81381e7",
     "error": "310f334a2b31f450caf39691beba785a2fc3b989d24731bcca509449bcdc6d5a",
     "info": "50e827a231ec558500bc59905d529a42ecaca3851d9a7a2c7ec06c0b9a203c53",
     "loading": "b96ea6bcef932c42a679e56328565af242c93ece5322b4e44c3c3a02fdcf3274",
-    "notification": "680c5ed0f82a1ffcfc7cd06bc533ba0424376b0d41097f108993efb45d82c1f7",
+    "notification": "687b354127e5e47dd828a8ceecfcc6431564c27e54c58d4a13ec5e75939623d9",
     "question": "a1ed1a8b878ff15b9f6a251573a41d6f268d33e137d42ceeaea7e4df665c3c06",
-    "tooltip": "fef12522e6167924248038e129469f662a3132f692aec9c9d6db707ef09e8a70",
-    "tooltip-media": "796c6cf62a8b97ed5089f597a17971608519c50390fe603b89ba65aa50f52bd0",
-    "tooltip-network": "6af05645c34788e125249ccae6bf6412debc03cee211586d42718079981cf46e",
-    "tooltip-task": "e69c6272aadb9e3a0d27eecaaf411d12b8a4d0079a222a73ec4e9b168913a03e",
-    "tooltip-volume": "cfc6e2084d5a82b502fdc2f659f749a61256c90cb735c10c9ef066be7fcb2720",
+    "tooltip": "72be2a5fbbfb2920d0ea938e5098cf49d060aaf22ee59eb8eecb47834f17b5a2",
+    "tooltip-media": "62d59e21bc14b45641dd6ce41b28c8388be56ccef023cf8f3709c6a85a501483",
+    "tooltip-network": "37fec21fb558a11eeaf60f98b0da51e62aa999dbf5e26a916fbd2f5ea8ddce43",
+    "tooltip-task": "385c897ffed4cdfeca98bb7744f2912bffa69c068edbf383f93c5a834081d09b",
+    "tooltip-volume": "47395f944f124bbdac644675d084194f51314c333dc4d71159cd111317b175aa",
     "warning": "43a94b327cd5807be7f35b7c2aad42f07341c63d8208f757cf6b3000c4951177"
 }
 

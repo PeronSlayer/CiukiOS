@@ -398,14 +398,14 @@
                   "type": "rel",
                   "data": {
                     "axis": "x",
-                    "value": 25
+                    "value": 46
                   }
                 },
                 {
                   "type": "rel",
                   "data": {
                     "axis": "y",
-                    "value": 19
+                    "value": 16
                   }
                 }
               ],
@@ -441,7 +441,7 @@
                   "type": "rel",
                   "data": {
                     "axis": "y",
-                    "value": 31
+                    "value": 34
                   }
                 }
               ],
@@ -477,7 +477,7 @@
                   "type": "rel",
                   "data": {
                     "axis": "x",
-                    "value": 215
+                    "value": 194
                   }
                 }
               ],
@@ -1323,14 +1323,14 @@
                   "type": "rel",
                   "data": {
                     "axis": "x",
-                    "value": 25
+                    "value": 46
                   }
                 },
                 {
                   "type": "rel",
                   "data": {
                     "axis": "y",
-                    "value": 19
+                    "value": 16
                   }
                 }
               ],
@@ -1366,7 +1366,7 @@
                   "type": "rel",
                   "data": {
                     "axis": "y",
-                    "value": 31
+                    "value": 34
                   }
                 }
               ],
@@ -1402,7 +1402,7 @@
                   "type": "rel",
                   "data": {
                     "axis": "x",
-                    "value": 215
+                    "value": 194
                   }
                 }
               ],

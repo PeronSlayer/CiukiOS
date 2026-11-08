@@ -111,8 +111,21 @@ static int remember(struct block_cache *c, struct blkdev *d, int e) {
     if (s && e && !s->error) s->error=e;
     return e;
 }
+/* fx-t31-ui: a kick only has to end the writer's next wait. The writer
+ * captures its wake ticket under the cache lock after clearing
+ * writer_kick_pending (cache_writer_wait), and it re-checks
+ * cache_writeback_due() before every wait, so a second kick before that wait
+ * adds nothing: as before, a kick that lands while the writer is not waiting
+ * is consumed by that due check. Only the first kick per wait walks the wait
+ * queue (kwait_wake_all: interrupts off over every waiter); the pass's
+ * per-dirty-block rescheduling used to wake it for every block (T23 img31c
+ * 3ad8ec67: 1,558,309 kicks in 2 s, storage-writer stretch 1788 ms sampled
+ * in wait_wake, every task held off while the Quake III setup copied). */
 static void kick_writer(struct block_cache *c) {
-    __atomic_add_fetch(&c->writer_kicks,1,__ATOMIC_RELAXED); fs_event_wake(&c->writer_kick);
+    __atomic_add_fetch(&c->writer_kicks,1,__ATOMIC_RELAXED);
+    if (__atomic_exchange_n(&c->writer_kick_pending,true,__ATOMIC_ACQ_REL)) return;
+    __atomic_add_fetch(&c->writer_wakes,1,__ATOMIC_RELAXED);
+    fs_event_wake(&c->writer_kick);
 }
 void cache_writer_kick(struct block_cache *c) { if (c) kick_writer(c); }
 /* fx-23: a background (idle-class) caller's blocks keep the cold end. */
@@ -1725,6 +1738,8 @@ bool cache_writeback_due(const struct block_cache *c, uint32_t now) {
 }
 void cache_writer_wait(struct block_cache *c, uint32_t ms) {
     (void)fs_lock_retake(&c->lock,VFS_WAIT_CACHE);
+    /* Kicks from here on (publishers hold the cache lock) wake this wait. */
+    __atomic_store_n(&c->writer_kick_pending,false,__ATOMIC_RELEASE);
     if (!cache_writeback_due(c,fs_now_ms())) wait_event(c,&c->writer_kick,ms);
     fs_lock_drop(&c->lock);
 }
@@ -1785,6 +1800,10 @@ int cache_writeback_tick(struct block_cache *c, uint32_t now) {
     /* fx-w32write: the dirty lists, not every descriptor; restarted as in
      * write_batch (recomputing a minimum twice is harmless). */
     unsigned work=0;
+    /* fx-t31-ui: the earliest deadline of the pass is published once, after
+     * the scan; schedule_writeback keeps the minimum, so one call with the
+     * minimum is the same schedule as one call per dirty block. */
+    uint32_t earliest=0; bool scheduled=false;
     for (unsigned list=0;list<2;list++) {
         uint32_t moves; struct cache_block *last;
     rescan:
@@ -1794,15 +1813,18 @@ int cache_writeback_tick(struct block_cache *c, uint32_t now) {
             struct cache_device *owner=!b->invalid ? device(c,b->dev) : 0;
             if (owner && !owner->error) {
                 if ((int32_t)(b->since-owner->oldest)<0) owner->oldest=b->since;
-                schedule_writeback(c,owner->ordered_pending ?
+                uint32_t due=owner->ordered_pending ?
                     (ordered_due(owner,fs_now_ms()) ? fs_now_ms() : owner->ordered_since+CACHE_DIRTY_AGE_MS) :
-                    owner->requested || owner->dirty_bytes>=c->dirty_budget ? fs_now_ms() : b->since+cache_dirty_age());
+                    owner->requested || owner->dirty_bytes>=c->dirty_budget ? fs_now_ms() : b->since+cache_dirty_age();
+                if (!scheduled || (int32_t)(due-earliest)<0) earliest=due;
+                scheduled=true;
             }
             next=b==last ? 0 : b->next;
             scan_service(&work);
             if (c->dirty_moves!=moves) goto rescan;
         }
     }
+    if (scheduled) schedule_writeback(c,earliest);
     uint32_t ms=fs_now_ms()-start; if (ms>c->max_flush_ms) c->max_flush_ms=ms;
     fs_lock_drop(&c->lock); return result;
 }

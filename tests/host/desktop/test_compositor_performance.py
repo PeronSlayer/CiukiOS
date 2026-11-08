@@ -34,8 +34,8 @@ THEMES = ("Platinum", "Ciuki Blue")
 # G4: the shell menus underline their access keys (SM-9).
 # fixd: visually reviewed combined G11/G19/G23/G30 integration frames (2026-10-24).
 GOLDENS = {
-    "Ciuki Blue": "1bdef6d8f0798f5aa4c59dc5aebba6a00c3e1470d10ac091d92eaf3c0f9d91fd",
-    "Platinum": "46dbc788911c70885b676af91af8bddd54cc6e91a9f9cf35bd183a56e0c200f8"
+    "Ciuki Blue": "26884636ddc863bf04d19444662728e5a88662d512ad1a6fea9139fe0ebf6237",
+    "Platinum": "c7ac213391d2ab81c9876f39c1edc758fbd86e0fdbbb7ad4dfaa0366c7038e3a"
 }
 SOURCES = ["apps/desktop/" + n + ".c" for n in
            ("client", "protocol", "input", "compositor", "theme", "shell", "autoplay", "autoplay_content", "settings", "power_policy",

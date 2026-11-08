@@ -96,6 +96,51 @@ class AccelerationTests(unittest.TestCase):
                 if line.startswith("[selftest] "):
                     self.assertLessEqual(len(line), 240)   # sys_debug_write's bound
 
+    def test_animated_pointer(self):
+        # fx-t31-ui: the Standard Busy/Working roles are the animated Ciuki
+        # .ani cursors, shown frame by frame by the hardware cursor.
+        subprocess.run(["python3", str(ROOT / "scripts/cursors/build_ciuki_ani.py"), "--check"], check=True)
+        out = ROOT / "build/host"
+        out.mkdir(parents=True, exist_ok=True)
+        sources = [ROOT / "apps/desktop" / name for name in
+                   ("protocol.c", "client.c", "input.c", "compositor.c", "theme.c", "shell.c", "autoplay.c", "autoplay_content.c", "settings.c", "power_policy.c", "wallpaper.c", "keymap.c", "folder.c", "../files/model.c", "../files/transfer.c")]
+        sources += [*(ROOT / "apps/libdeskui" / n for n in ("draw.c","widgets.c","list.c","menu.c","dialog.c", "controls.c", "commdlg.c","textarea.c","icons.c","icon_map.c","iconx.c","fileicon.c")), ROOT / "tests/host/desktop/fake.c", ROOT / "tests/host/desktop/animated_pointer_test.c"]
+        with tempfile.TemporaryDirectory(prefix="animated-pointer-", dir=out) as directory:
+            binary = Path(directory) / "animated_pointer_test"
+            subprocess.run(["clang", "-std=c17", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+                            "-fno-sanitize-recover=undefined",
+                            "-include", str(ROOT / "tests/host/desktop/replay_base.h"),
+                            "-include", str(ROOT / "tests/host/desktop/paint_probe.h"),
+                            "-I", str(ROOT / "src/kernel/include"), "-I", str(ROOT / "apps/desktop"),
+                            *map(str, sources), "-o", str(binary)], check=True)
+            result = subprocess.run([str(binary)], env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"},
+                                    text=True, capture_output=True)
+            print(result.stdout, end="")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr[-4000:])
+            self.assertIn("PASS fx-t31-ui animated pointer", result.stdout)
+
+    def test_pointer_track(self):
+        # fx-t31-ui: the kernel's motion-time hardware pointer (tracker core)
+        # and the production desktop agree event for event.
+        out = ROOT / "build/host"
+        out.mkdir(parents=True, exist_ok=True)
+        sources = [ROOT / "apps/desktop" / name for name in
+                   ("protocol.c", "client.c", "input.c", "compositor.c", "theme.c", "shell.c", "autoplay.c", "autoplay_content.c", "settings.c", "power_policy.c", "wallpaper.c", "keymap.c", "folder.c", "../files/model.c", "../files/transfer.c")]
+        sources += [*(ROOT / "apps/libdeskui" / n for n in ("draw.c","widgets.c","list.c","menu.c","dialog.c", "controls.c", "commdlg.c","textarea.c","icons.c","icon_map.c","iconx.c","fileicon.c")), ROOT / "tests/host/desktop/fake.c", ROOT / "tests/host/desktop/pointer_track_test.c"]
+        with tempfile.TemporaryDirectory(prefix="pointer-track-", dir=out) as directory:
+            binary = Path(directory) / "pointer_track_test"
+            subprocess.run(["clang", "-std=c17", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+                            "-fno-sanitize-recover=undefined",
+                            "-include", str(ROOT / "tests/host/desktop/replay_base.h"),
+                            "-include", str(ROOT / "tests/host/desktop/paint_probe.h"),
+                            "-I", str(ROOT / "src/kernel/include"), "-I", str(ROOT / "apps/desktop"),
+                            *map(str, sources), "-o", str(binary)], check=True)
+            result = subprocess.run([str(binary)], env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"},
+                                    text=True, capture_output=True)
+            print(result.stdout, end="")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr[-4000:])
+            self.assertIn("PASS fx-t31-ui pointer track", result.stdout)
+
     def test_pointer_goldens(self):
         # f2-96: hardware and software pointer never both visible; golden
         # frames of each state and switch. CIUKI_RECORD_POINTER=1 rewrites

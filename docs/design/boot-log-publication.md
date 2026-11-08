@@ -81,3 +81,16 @@ storage turns. Host evidence does not qualify throughput on physical hardware.
 The FAT layout remains three 320 KiB files with a 128 KiB prefix each and the
 existing 1 MiB total reservation budget. Runtime disk rotation can retire older
 persisted evidence; this contract protects admission through the RAM queue.
+
+## Amendment fx-t31-ui (2026-11-08)
+
+T23 trial img31c (`3ad8ec67`) ran 37 minutes: the 2.75 MiB log wrapped its
+runtime ring once (`rotations=1`) and kept only the 128 KiB prefix and the
+last 190 s; `budget_dropped_lines=2084` were `[cpu] task=` lines of stall
+dumps cut at 8 per kind. Each of the three logs (`BOOT.LOG`, `BOOT1.LOG`,
+`BOOT2.LOG`: this boot and the two previous ones) is now 5.5 MiB (17 MiB
+budget), about an hour of trial records; the statistic budget is 160 lines a
+window, 80 per kind, so a whole stall dump is kept. Record classes, RAM
+queue, pacing and the reservation/recovery contract are unchanged.
+`scripts/capture_physical_logs.py` copies all three logs. Evidence:
+`docs/validation/fx-t31-ui.md`.

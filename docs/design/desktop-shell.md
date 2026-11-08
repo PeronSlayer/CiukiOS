@@ -655,6 +655,21 @@ average of the approved portrait. Hover brightens the gloss; menu-open
 inverts the gradient and shifts the portrait one pixel. The existing scaler
 already supports 24 pixels; no additional bitmap is required.
 
+**Amendment fx-t31-ui (2026-11-08, owner-approved mockup C2).** The orb is
+replaced by an 86x26 pill at (3,3) entirely inside the 32 px bar (no well,
+no protrusion, no shadow): vertical gradient (normal #6888B0->#2E486C,
+hover #7C9EC8->#385680, pressed #283E5E->#466288), a white gloss at alpha
+46 over the upper half (normal/hover), a 1 px #121E30 border and a 1 px
+inner line (#AAC4E4 at 110, pressed #0A1424 at 120), a medallion of radius
+11 at (13,13) (#F0E4C8, #121E30 outline) holding the approved portrait at
+18 px (the same deterministic area scaler, circular mask), and "Start" in
+white bold (the UI family's Inter 13 Bold; the mockup's Liberation Sans is
+not part of the font set) at x 29 with a blurred black shadow at (+1,+1),
+alpha 150. Pressed (menu open, also by the Windows key or Ctrl+Esc)
+changes only the gradient and the inner line; the medallion and text never
+move (`start_orb_test.c` compares them across the states). The menu drops
+from y 32 at x 3. The paragraphs above describe the earlier orb.
+
 `convert_portrait.py --geometry` generates `start-orb.h` and `start-orb.json`
 from one geometry definition. The build validates both; the desktop uses
 the header and runner observers use the JSON for the orb and portrait boxes.

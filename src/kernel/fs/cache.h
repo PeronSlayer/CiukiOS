@@ -96,6 +96,12 @@ struct block_cache {
      * writer likewise runs on a timer (once a second), not per cache event. */
     struct fs_event writer_kick;
     uint32_t writer_kicks; uint64_t background_fills;
+    /* fx-t31-ui: one wake per writer wait. Set by the first kick after the
+     * writer last began to wait, cleared under the cache lock when it next
+     * waits; later kicks only count (T23 img31c 3ad8ec67: writer_busy
+     * kicks=1558309 in 2 s, a 1788 ms storage-writer stretch). */
+    bool writer_kick_pending;
+    uint32_t writer_wakes;
     struct cache_fill *fills;
     struct cache_page inline_page;  /* first page header: no descriptor page needed */
     struct cache_meta *meta;

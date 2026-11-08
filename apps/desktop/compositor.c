@@ -11,8 +11,10 @@
 #include <pthread.h>
 #include "worker_role.h"
 #include "../../assets/cursors/hourglass.h"
+#include "../../assets/cursors/ciuki_ani.h"
 #include "../libdeskui/deskui.h"
 #pragma weak du_commands
+#pragma weak cfg_mouse_numerator   /* fx-t31-ui: programs without the shell's settings */
 /* f2-95 (lead amendment): damage and clip regions are the X11 sample
  * server's region algorithms as maintained in pixman 0.46.4 (MIT,
  * third_party/pixman, pinned in its README.md), compiled into this unit
@@ -389,19 +391,22 @@ int32_t desk_menu_row(const struct desktop *d)
 { return d->sh.cfg.start_small ? SH_SUB_ROW : SH_START_ROW; }
 /* The Ciuki (Start) button at the left end of the top bar. */
 struct desk_box desk_start_button(const struct desktop *d)
-{ (void)d; return (struct desk_box){desk_scale(DESK_START_X),desk_scale(DESK_START_Y),desk_scale(DESK_START_W),desk_scale(DESK_START_H)}; }
+{ (void)d; return (struct desk_box){DESK_START_X,DESK_START_Y,DESK_START_W,DESK_START_H}; }   /* fx-t31-ui: fixed in the 32 px bar */
 struct desk_box desk_start_bounds(const struct desktop *d)
 {
     struct desk_box b=desk_start_button(d);
     b.h+=DESK_START_SHADOW;
     return b;
 }
+/* fx-t31-ui: the C2 pill, a rectangle with fully rounded ends. */
 int desk_start_contains(const struct desktop *d, int32_t x, int32_t y)
 {
     struct desk_box b=desk_start_button(d);
     if (!inside(b,x,y)) return 0;
-    int dx=2*(x-b.x)+1-b.w, dy=2*(y-b.y)+1-b.h;
-    return dx*dx+dy*dy<=b.w*b.w;
+    int r=b.h/2, px=2*(x-b.x)+1, py=2*(y-b.y)+1;
+    int cx=px<2*r ? 2*r : px>2*(b.w-r) ? 2*(b.w-r) : px;
+    int dx=px-cx, dy=py-2*r;
+    return dx*dx+dy*dy<=4*r*r;
 }
 int desk_shell_chrome_intersects(const struct desktop *d, struct desk_box box)
 {
@@ -913,11 +918,29 @@ static struct desk_cursor_raster cursor_raster(const struct desktop *d)
     return scheme_raster(d,raster,large);
 }
 
+/* fx-t31-ui: the Standard scheme's Busy (IDC_WAIT) and Working in
+ * Background (IDC_APPSTARTING) roles are the animated Ciuki cursors
+ * (assets/cursors/ciuki_*.ani, scripts/cursors/build_ciuki_ani.py), decoded
+ * once on first use; a browsed role file or another scheme replaces them,
+ * and the accessibility Large/Inverse options keep their static rasters.
+ * Every frame is two-colour, so the hardware pointer shows it. */
+static struct desk_pointer_image *ciuki_animated[2];
+static const struct desk_pointer_image *standard_animated(const struct desktop *d)
+{
+    unsigned shape=d->cursor_shape;
+    if (shape!=DESK_CURSOR_BUSY && shape!=DESK_CURSOR_ARROW_BUSY) return NULL;
+    if (d->pointer_scheme_loaded>0 || d->sh.cfg.pointer_scheme || d->sh.cfg.access.pointer) return NULL;
+    unsigned k=shape==DESK_CURSOR_ARROW_BUSY;
+    if (!ciuki_animated[k])
+        ciuki_animated[k]=k ? desk_pointer_decode(desk_ciuki_working_ani,sizeof(desk_ciuki_working_ani),32) :
+                              desk_pointer_decode(desk_ciuki_busy_ani,sizeof(desk_ciuki_busy_ani),32);
+    return ciuki_animated[k];
+}
 static const struct desk_pointer_image *pointer_image(const struct desktop *d)
 {
     if (d->v3_cursor_id) return d->clients[d->v3_cursor_slot].v3_cursor_image[d->v3_cursor_id-1];
     if (d->shell) for (unsigned r=0;r<CFG_POINTER_ROLES;r++)
-        if (cfg_pointer_shapes[r]==d->cursor_shape) return d->pointer_roles[r];
+        if (cfg_pointer_shapes[r]==d->cursor_shape) return d->pointer_roles[r] ? d->pointer_roles[r] : standard_animated(d);
     return NULL;
 }
 static unsigned pointer_image_frame(const struct desktop *d,const struct desk_pointer_image *p)
@@ -1053,6 +1076,7 @@ void desk_pointer_release(struct desktop *d)
         pthread_cond_destroy(&w->changed); pthread_mutex_destroy(&w->lock); free(w); d->pointer_worker=NULL;
     }
     for (unsigned r=0;r<CFG_POINTER_ROLES;r++) { free(d->pointer_roles[r]); d->pointer_roles[r]=NULL; }
+    for (unsigned k=0;k<2;k++) { free(ciuki_animated[k]); ciuki_animated[k]=NULL; }
     memset(d->pointer_paths,0,sizeof(d->pointer_paths)); d->pointer_scheme_loaded=-1;
     d->pointer_animation=NULL; d->pointer_next=0;
 }
@@ -1577,9 +1601,14 @@ static void cursor_draw(struct desktop *d, struct desk_box clip, const struct po
                     d->clients[d->v3_cursor_slot].v3_cursor_pixels[d->v3_cursor_id-1][py*32+px];
                 unsigned alpha=colour>>24, inv=255-alpha;
                 if (p && p->invert && colour==0xffffffffu) { dst[x]^=0xffffffu; continue; }
-                unsigned red=(((colour>>16)&255)*alpha+((dst[x]>>16)&255)*inv+127)/255;
-                unsigned green=(((colour>>8)&255)*alpha+((dst[x]>>8)&255)*inv+127)/255;
-                unsigned blue=((colour&255)*alpha+(dst[x]&255)*inv+127)/255;
+                if (!alpha) continue;
+                /* fx-t31-ui: as the raster shadow below, blend over the colour
+                 * the display shows (16 bpp: quantised), so a translucent
+                 * image pixel is the same on every redraw path. */
+                uint32_t under=alpha==255 ? 0 : cursor_display_rgb(d,dst[x]);
+                unsigned red=(((colour>>16)&255)*alpha+((under>>16)&255)*inv+127)/255;
+                unsigned green=(((colour>>8)&255)*alpha+((under>>8)&255)*inv+127)/255;
+                unsigned blue=((colour&255)*alpha+(under&255)*inv+127)/255;
                 dst[x]=(red<<16)|(green<<8)|blue; continue;
             }
             unsigned column=(unsigned)(b.x+x-box.x);
@@ -1797,9 +1826,46 @@ static void command_query(struct desktop *d)
         if (!d->display_info(d->display,&format)) d->command_format=format;
     }
 }
+/* fx-t31-ui: the current frame of a pointer image as the two-colour
+ * AND/XOR raster the hardware cursor takes (every pixel opaque black,
+ * opaque white, transparent or a translucent black drop shadow, which the
+ * hardware leaves out as it does for the static cursors; at most 32x32), or
+ * 0. Windows' display drivers likewise take a monochrome pointer shape in
+ * hardware and leave colour shapes to the software pointer (Windows 95/98
+ * DDK, display minidriver SetCursor/MoveCursor; Win32 SDK "Cursors"). */
+static int image_raster(const struct desktop *d, const struct desk_pointer_image *p, struct desk_cursor_raster *out)
+{
+    if (!p || p->invert || !p->size || p->size>32) return 0;
+    unsigned f=pointer_image_frame(d,p);
+    const uint32_t *px=p->pixels+(size_t)f*p->size*p->size;
+    memset(out,0,sizeof(*out));
+    out->hot_x=p->hot_x[f]; out->hot_y=p->hot_y[f]; out->width=out->height=p->size;
+    for (unsigned y=0;y<p->size;y++) for (unsigned x=0;x<p->size;x++) {
+        uint32_t v=px[y*p->size+x], bit=0x80000000u>>x;
+        if (!(v>>24) || ((v>>24)!=255u && !(v&0xffffffu))) continue;   /* transparent or shadow */
+        if ((v>>24)!=255u || ((v&0xffffffu) && (v&0xffffffu)!=0xffffffu)) return 0;
+        out->mask[y]|=bit;
+        if (v&0xffffffu) out->image[y]|=bit;
+    }
+    return 1;
+}
+/* An image the colour (ARGB) hardware cursor takes whole. */
+static int image_argb(const struct desktop *d, const struct desk_pointer_image *p)
+{
+    return p && !p->invert && (d->command_caps&CIUKI_CAP_CURSOR_ARGB) &&
+           p->size<=d->colour_cursor_width && p->size<=d->colour_cursor_height;
+}
 static int pointer_capable(const struct desktop *d)
-{ return !pointer_image(d) && !(d->shell && (pointer_scheme(d) || d->sh.cfg.mouse_trails>1)) &&
-    ((d->accel_caps&2u) || (d->command_caps&CIUKI_CAP_CURSOR_ARGB)); }
+{
+    if (d->shell && (pointer_scheme(d) || d->sh.cfg.mouse_trails>1)) return 0;
+    if (!((d->accel_caps&2u) || (d->command_caps&CIUKI_CAP_CURSOR_ARGB))) return 0;
+    const struct desk_pointer_image *p=pointer_image(d);
+    struct desk_cursor_raster r;
+    /* fx-t31-ui: animated and application cursors stay in hardware when
+     * their frame fits it, instead of falling back to the software pointer
+     * that only moves when the compositor draws a frame. */
+    return !p || image_argb(d,p) || ((d->accel_caps&2u) && image_raster(d,p,&r));
+}
 /* No caller retries a failed admitted batch. The authoritative RAM scene is
  * reconstructed after CPU safety, and unsafe fences suppress presentation. */
 static int command_submit_targets(struct desktop *d, const struct ciuki_batch_record *records, unsigned count,
@@ -1847,7 +1913,18 @@ static int command_submit(struct desktop *d, const struct ciuki_batch_record *re
 static int pointer_load(struct desktop *d)
 {
     struct ciuki_accel_request q={.operation=CIUKI_ACCEL_CURSOR_SET,.colour=0xffffff,.background=cursor_background()};
+    const struct desk_pointer_image *p=pointer_image(d);
     struct desk_cursor_raster r=cursor_raster(d);
+    if (p && image_argb(d,p)) {
+        /* fx-t31-ui: the image's current frame, alpha and all. */
+        unsigned f=pointer_image_frame(d,p);
+        struct ciuki_batch_record record={.opcode=CIUKI_CMD_CURSOR_ARGB_SET,.dw=p->size,.dh=p->size,
+            .origin_x=(int)p->hot_x[f],.origin_y=(int)p->hot_y[f],.stride=p->size*4,.data_bytes=p->size*p->size*4};
+        int error=command_submit(d,&record,1,p->pixels+(size_t)f*p->size*p->size,record.data_bytes);
+        if (!error) { d->hw_colour_cursor=1; d->hw_cursor=1; d->hw_cursor_shown=0; d->cursor_loaded=d->cursor_shape; d->cursor_dirty=1; }
+        return error;
+    }
+    if (p && !image_raster(d,p,&r)) return -EOPNOTSUPP;
     if ((d->command_caps&CIUKI_CAP_CURSOR_ARGB) && r.width<=d->colour_cursor_width && r.height<=d->colour_cursor_height) {
         uint32_t *argb=calloc((size_t)r.width*r.height,4); if (!argb) return -ENOMEM;
         for (unsigned y=0;y<r.height;y++) for (unsigned x=0;x<r.width;x++) {
@@ -2736,7 +2813,61 @@ int desk_pointer_sync(struct desktop *d)
     }
     return 0;
 }
+/* fx-t31-ui: publish the state the kernel's motion-time hardware pointer
+ * follows (drivers/pointer_track.c, INPUT_POINTER_TRACK). Armed only while
+ * a two-colour hardware cursor of the current shape is shown and the
+ * desktop moves it by the plain speed/clip arithmetic the kernel repeats;
+ * every other pointer (software, colour, hidden, captured, relative, saver,
+ * power, lease) disarms it, so the desktop alone moves that pointer. Sent
+ * only when it changes; a refusal disarms. */
+static void pointer_track_state(struct desktop *d)
+{
+#ifndef INPUT_POINTER_TRACK
+    (void)d;   /* an SDK sysroot older than the fx-t31-ui ABI: the desktop moves the pointer alone */
+#else
+    if (!d->pointer_track) return;
+    struct ciuki_pointer_track t={.size=sizeof(t)};
+    const struct desk_client *v=d->v3_pointer_window>0 && d->v3_pointer_window<=DESK_CLIENTS ?
+        &d->clients[d->v3_pointer_window-1] : NULL;
+    int armed=d->accel && d->hw_cursor && d->hw_cursor_shown && !d->hw_colour_cursor &&
+        d->cursor_loaded==d->cursor_shape && !d->v3_cursor_hidden && !d->v3_cursor_id &&
+        !d->power.state && !d->recovering_fence && !d->v3_lease_state && !d->saver_active &&
+        d->input_sequence && !(v && (v->v3_pointer&(DESK_V3_RELATIVE|DESK_V3_HIDDEN))) &&
+        !(d->shell && d->sh.cfg.mouse_trails>1);
+    struct desk_box clip={0,0,(int)d->width,(int)d->height};
+    if (armed && v && (v->v3_pointer&DESK_V3_CLIP) && !desk_intersect(v->v3_clip,clip,&clip)) armed=0;
+    if (armed) {
+        struct desk_box b=pointer_box(d);
+        t.generation=d->accel_generation; t.flags=CIUKI_POINTER_TRACK_ARMED; t.sequence=d->input_sequence;
+        t.x=d->mouse_x; t.y=d->mouse_y; t.hot_x=d->mouse_x-b.x; t.hot_y=d->mouse_y-b.y;
+        t.speed=d->shell && cfg_mouse_numerator ? (uint32_t)cfg_mouse_numerator((d->sh.cfg.mouse_spi_speed+1)/2) : 8u;
+        t.rx=d->shell ? d->sh.motion_rx : 0; t.ry=d->shell ? d->sh.motion_ry : 0;
+        if (v && (v->v3_pointer&DESK_V3_CLIP)) {
+            t.flags|=CIUKI_POINTER_TRACK_CLIP; t.clip_x=clip.x; t.clip_y=clip.y; t.clip_w=clip.w; t.clip_h=clip.h;
+        }
+    }
+    _Static_assert(sizeof(t)==sizeof(d->pointer_published),"pointer track record");
+    struct ciuki_pointer_track was; memcpy(&was,d->pointer_published,sizeof(was));
+    if (!memcmp(&t,&was,sizeof(t))) return;
+    if (!armed && !(was.flags&CIUKI_POINTER_TRACK_ARMED) && was.size) return;
+    int saved=errno, e=d->pointer_track(d,&t);
+    if (e) {
+        d->pointer_track_errors++;
+        struct ciuki_pointer_track off={.size=sizeof(off)};
+        if (armed && !d->pointer_track(d,&off)) memcpy(d->pointer_published,&off,sizeof(off));
+        else memset(d->pointer_published,0,sizeof(d->pointer_published));
+    } else memcpy(d->pointer_published,&t,sizeof(t));
+    errno=saved;
+#endif
+}
+static int redraw_frame(struct desktop *d);
 int desk_redraw(struct desktop *d)
+{
+    int r=redraw_frame(d);
+    pointer_track_state(d);
+    return r;
+}
+static int redraw_frame(struct desktop *d)
 {
     int sync_error=desk_pointer_sync(d);
     if (sync_error) { errno=-sync_error; return -1; }
@@ -2944,6 +3075,11 @@ int desk_redraw(struct desktop *d)
             if (!error) error=command_submit(d,records,2,NULL,0);
             if (!error) d->hw_cursor_shown=1;
         } else {
+            /* fx-t31-ui: before the MOVE the kernel substitutes its own
+             * (newer) position into, the tracker learns this shape's
+             * hotspot; a shape just loaded (hidden until SHOW) disarms it
+             * for this MOVE, and the frame's end arms it again. */
+            if (!error) pointer_track_state(d);
             if (!error) error=accel_call(d,&q);
             q.operation=CIUKI_ACCEL_CURSOR_SHOW; q.colour=1;
             if (!error && !(error=accel_call(d,&q))) d->hw_cursor_shown=1;

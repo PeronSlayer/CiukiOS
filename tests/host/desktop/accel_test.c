@@ -3,6 +3,8 @@
 #include "fake.h"
 #include "../../../apps/libdeskui/deskui.h"
 #include "../../../assets/cursors/paint.h"
+#include "../../../apps/desktop/pointer_image.h"
+#include "../../../assets/cursors/ciuki_ani.h"   /* fx-t31-ui */
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -161,6 +163,23 @@ static void identical_frame(void)
          * Large now uses a decoded software image, never a scaled HW mask. */
         struct desk_tool_cursor art=desk_tool_cursor_scheme(d.cursor_shape,d.sh.cfg.access.pointer);
         unsigned width=32,height=32; int hx=art.hot_x,hy=art.hot_y;
+        /* fx-t31-ui: the Standard scheme's Busy/Working roles are the
+         * animated Ciuki .ani files; the hardware shows the opaque pixels of
+         * the current frame, decoded here from the committed file. */
+        if (d.shell && !d.sh.cfg.pointer_scheme && d.pointer_scheme_loaded<=0 && !d.sh.cfg.access.pointer &&
+            (d.cursor_shape==DESK_CURSOR_BUSY || d.cursor_shape==DESK_CURSOR_ARROW_BUSY)) {
+            int busy=d.cursor_shape==DESK_CURSOR_BUSY;
+            struct desk_pointer_image *ani=busy ? desk_pointer_decode(desk_ciuki_busy_ani,sizeof(desk_ciuki_busy_ani),32) :
+                desk_pointer_decode(desk_ciuki_working_ani,sizeof(desk_ciuki_working_ani),32);
+            assert(ani);
+            unsigned f=d.pointer_animation && d.pointer_frame<ani->animation.frames ? d.pointer_frame : 0;
+            memset(art.mask,0,sizeof(art.mask)); memset(art.image,0,sizeof(art.image));
+            for (unsigned y=0;y<32;y++) for (unsigned x=0;x<32;x++) {
+                uint32_t v=ani->pixels[f*1024+y*32+x];
+                if ((v>>24)==255u) { art.mask[y]|=0x80000000u>>x; if (v&0xffffffu) art.image[y]|=0x80000000u>>x; }
+            }
+            hx=(int)ani->hot_x[f]; hy=(int)ani->hot_y[f]; free(ani);
+        }
         for(unsigned y=0;y<height;y++) for(unsigned x=0;x<width;x++) {
             unsigned sx=x,sy=y;
             int px=d.mouse_x-hx+(int)x,py=d.mouse_y-hy+(int)y;

@@ -3691,6 +3691,33 @@ struct ciuki_pointer_position {
     int32_t y;
 };
 _Static_assert(sizeof(struct ciuki_pointer_position)==16,"pointer position size");
+/* fx-t31-ui: the desktop's pointer state for the kernel's motion-time
+ * hardware cursor moves (drivers/pointer_track_core.h). Its position x/y
+ * includes every input event up to `sequence`; rx/ry are its speed
+ * remainders, speed the numerator over 8, hot the loaded shape's hotspot,
+ * clip the pointer clip rectangle (flag 2). Flag 1 arms; a disarmed
+ * publication stops the kernel's moves. Generation checked, on screen. */
+#define INPUT_POINTER_TRACK 0x490Au
+#define CIUKI_POINTER_TRACK_ARMED 1u
+#define CIUKI_POINTER_TRACK_CLIP 2u
+struct ciuki_pointer_track {
+    uint32_t size;
+    uint32_t generation;
+    uint32_t flags;
+    uint32_t sequence;
+    int32_t x;
+    int32_t y;
+    int32_t rx;
+    int32_t ry;
+    int32_t hot_x;
+    int32_t hot_y;
+    uint32_t speed;
+    int32_t clip_x;
+    int32_t clip_y;
+    int32_t clip_w;
+    int32_t clip_h;
+};
+_Static_assert(sizeof(struct ciuki_pointer_track)==60,"pointer track size");
 struct ciuki_touchpad_settings {
     uint32_t version;
     uint32_t size;

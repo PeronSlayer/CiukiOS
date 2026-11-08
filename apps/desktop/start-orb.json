@@ -1,20 +1,34 @@
 {
   "bar_height": 32,
+  "button_box": [
+    3,
+    3,
+    86,
+    26
+  ],
+  "medallion": {
+    "centre": [
+      13,
+      13
+    ],
+    "radius": 11
+  },
   "orb_box": [
-    6,
-    0,
-    38,
-    38
+    3,
+    3,
+    86,
+    26
   ],
   "portrait": {
     "offset": [
-      7,
-      7
+      4,
+      4
     ],
-    "pressed_shift": 1,
-    "size": 24
+    "pressed_shift": 0,
+    "size": 18
   },
-  "shadow": 1,
-  "version": 1,
-  "well_diameter": 42
+  "radius": 13,
+  "shadow": 0,
+  "text_x": 29,
+  "version": 2
 }

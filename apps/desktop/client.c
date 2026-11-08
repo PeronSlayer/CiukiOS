@@ -1077,11 +1077,11 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         if(c->minor!=DESK_PLACEMENT_MINOR) configure(d,i,1);
         if (c->awaiting_frame) c->window_ns=client_clock(d);
         if (c->awaiting_frame && d->launch_mark) d->launch_mark(CIUKI_LAUNCH_CONFIGURE,c->pid,0);
+        /* fx-t31-ui: a new top-level window is activated, as a Win32 one
+         * is (DESK_V3 path); the activation closes an open Start menu
+         * (desk_focus) instead of leaving the menu above the new window. */
         if (desk_web_client(c) || desk_autoplay_present_blocked(d,c)) desk_background(d,i);
-        else if (d->shell && d->menu_open) {
-            c->order=++d->order; desk_v3_restack(d); d->menu_focus=i;
-            desk_message(&reply,DESK_FOCUS,8); desk_queue(d,i,&reply);
-        } else desk_focus(d, i);
+        else desk_focus(d, i);
         if (p.placement_version) {
             desk_move(d,i,p.placement.normal_x,p.placement.normal_y);
             if (p.placement.show&CIUKI_DESKTOP_MAXIMIZED) desk_zoom(d,i);

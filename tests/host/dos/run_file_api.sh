@@ -39,6 +39,18 @@ ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
 
 }
 host_run_group cache-barrier group_cache_barrier
+group_cache_writer_kick() {
+# fx-t31-ui: one storage-writer wake per wait, one schedule per write-back scan.
+clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
+    -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+    -fno-omit-frame-pointer -pthread -Isrc/kernel/include -Isrc/kernel/fs \
+    src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c \
+    tests/host/fs/cache_writer_kick_test.c -o build/host/dos/cache_writer_kick_test
+ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
+    build/host/dos/cache_writer_kick_test
+
+}
+host_run_group cache-writer-kick group_cache_writer_kick
 group_admission() {
 # Keep H49 itself unchanged; qualify its admission contract together with
 # f1-83's ticket retirement and ticket-free per-file read/seek paths.

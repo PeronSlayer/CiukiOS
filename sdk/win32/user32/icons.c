@@ -301,6 +301,7 @@ static BOOL group_image(HANDLE module, const uint8_t *g, DWORD gn, UINT size, ui
 static void group_small(HANDLE module, const uint8_t *g, DWORD gn, struct icon *i) {
   i->has_small = group_image(module, g, gn, 16, i->small);
 }
+static HCURSOR cursor_memory(uint8_t *data,DWORD bytes,int cx,int cy,UINT flags);
 static HANDLE load(HINSTANCE instance, const char *name, BOOL cursor) {
   if (!instance) {
     if (cursor) {
@@ -352,6 +353,24 @@ static HANDLE load(HINSTANCE instance, const char *name, BOOL cursor) {
   }
   HANDLE group =
       FindResourceA(instance, name, (void *)(uintptr_t)(cursor ? 12 : 14));
+  if (!group && cursor) {
+    /* fx-t31-ui: an animated cursor resource. Wine's CURSORICON_Load
+     * (dlls/user32/cursoricon.c) tries RT_ANICURSOR (21) when there is no
+     * RT_GROUP_CURSOR of that name and builds the cursor from the RIFF ACON
+     * data (CURSORICON_CreateIconFromANI); LoadCursor's handle is shared. */
+    HANDLE ani = FindResourceA(instance, name, (void *)(uintptr_t)21);
+    const uint8_t *bits = ani ? LoadResource(instance, ani) : 0;
+    DWORD bytes = ani ? SizeofResource(instance, ani) : 0;
+    uint8_t *copy = bits && bytes && bytes <= CURSORX_FILE_MAX ? u32_alloc(bytes) : 0;
+    if (!copy)
+      return ani ? (HANDLE)(uintptr_t)u32_fail(13) : 0;
+    w32_copy(copy, bits, bytes);
+    HCURSOR h = cursor_memory(copy, bytes, 0, 0, 0x40);
+    struct icon *i = h ? find(h) : 0;
+    if (i)
+      i->shared = 1;
+    return h;
+  }
   if (!group)
     return 0;
   const uint8_t *g = LoadResource(instance, group);
@@ -1002,6 +1021,11 @@ HCURSOR u32_cursor_file(const char *path,int cx,int cy,UINT flags) {
   BOOL read=data && ReadFile(f,data,bytes,&got,0) && got==bytes;
   CloseHandle(f);
   if (!read) { u32_free(data); return (HCURSOR)(uintptr_t)u32_fail(13); }
+  return cursor_memory(data,bytes,cx,cy,flags);
+}
+/* fx-t31-ui: a CUR/ANI image in memory (owned `data`, freed on failure),
+ * shared by files and RT_ANICURSOR resources. */
+static HCURSOR cursor_memory(uint8_t *data,DWORD bytes,int cx,int cy,UINT flags) {
   struct iconx *x=u32_alloc(sizeof(*x));
   uint32_t *pixels=u32_alloc(64*64*4);
   struct cursorx a;
