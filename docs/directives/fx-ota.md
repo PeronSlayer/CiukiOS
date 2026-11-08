@@ -26,3 +26,13 @@
    - Host side: documented `ssh`/`scp` usage in `docs/build-and-run.md` and a key-provisioning helper (`scripts/ciuki_ssh_setup.py`) that writes the owner's public key into the trial configuration.
 
 Every lane: host tests that fail on the old code; QEMU is run by the lead (network in QEMU user-mode/tap for the end-to-end check). The lead integrates the three lanes into one image and runs an end-to-end QEMU test: boot, logs arrive on the host, an update package built from a one-line change is pushed, applied at reboot, the identity changes, and the loader rollback restores the previous identity.
+
+## Autonomous operation (owner requirement 2026-11-08 23:55: "Devi poterlo gestire tu in autonomia")
+
+The lead must be able to run the whole trial cycle on the T23 from the development PC without the owner touching the machine:
+
+- **Lead key:** a dedicated SSH key pair for the lead generated on the development PC (private key untracked in `legacy/local/`), its public key installed by the trial configuration with administrator authority, next to the owner's key.
+- **One-command cycle:** `scripts/ciuki_deploy.py` (host): build the update package from the current canonical build, push it over scp, stage it with `ciuki-update`, reboot, wait for the machine to come back on SSH, verify the new installed identity in `[update] identity=`, and collect the boot logs (netlog files and `ciuki-logs`) into `legacy/local/physical/<identity>/`. It reports success/failure in one line and keeps a local journal of deployments.
+- **Self-recovery, never needing a hand on the machine:** automatic loader fallback to the previous version when the new one fails to reach the desktop and SSH (Last Known Good model) within N boots; kernel panic and watchdog timeout lead to an automatic reboot after the crash record is written to disk (and streamed by netlog); a software watchdog on the desktop/SSH liveness in trial configuration; the boot loader never waits for a key press in trial configuration.
+- **Remote session control:** from SSH the lead can start and stop programs and test cases (including the DOS/Win32 games and the self-test boot) and capture the screen to a file (a `ciuki-screenshot` command), so a trial can be observed without the owner.
+- Anything that still needs physical access (power loss, BIOS settings) is listed in `docs/design/ciukios-update.md` with the recovery procedure.
